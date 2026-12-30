@@ -41,6 +41,9 @@ struct cal_tell {
 /* fields: the CE_F_* of a change; not used for a removal. */
 void cal_tell_of(const struct ce_group *group, unsigned reach, const char *name, int remove, unsigned fields, struct cal_tell *tell);
 
+/* The sentence of who is told, as the question page says it. */
+void cal_tell_sentence(const struct cal_tell *tell, char *line, size_t room);
+
 /* The CE_MORE_* marks in words, cut at a word with "…" past the room; returns the bytes written, 0 for none. */
 size_t cal_more_words(unsigned more, char *text, size_t room);
 

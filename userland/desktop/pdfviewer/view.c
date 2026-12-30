@@ -78,6 +78,10 @@
 /* The wheel's travel that turns a page in the page mode, in pixels. */
 #define VIEW_WHEEL_TURN		90.0
 
+/* The size of the Open button of a window without a document. */
+#define VIEW_OPEN_WIDTH		112
+#define VIEW_OPEN_HEIGHT	34
+
 /* The longest a message stays by default, in milliseconds. */
 #define VIEW_MESSAGE_MS		6000U
 
@@ -123,6 +127,7 @@ static const char *reason_of(int error);
 static double page_mode_top(const struct pv_app *app);
 static int open_document(struct pv_app *app, const char *path, const char *password);
 static void relayout(struct pv_app *app);
+static void show_contents(struct pv_app *app);
 static int sidebar_takes(const struct pv_app *app, const struct pv_event *event, int sidebar);
 static void sidebar_event(struct pv_app *app, const struct pv_event *event);
 static int thumbnail_at(const struct pv_app *app, int y, size_t *index);
@@ -221,10 +226,14 @@ pv_app_close_document(
 	app->thumbnail_pressed = 0;
 	app->thumbnail_dragging = 0;
 	app->thumbnail_scroll = 0.0;
+	app->contents = 0;
+	app->contents_scroll = 0.0;
 	app->dirty = 1;
 
-	/* Nothing selected or found (the pages' words went with them). */
+	/* Nothing selected or found (the pages' words went with them), no page asked for and no print asked. */
 	pv_find_clear(app);
+	pv_page_bar_close(app);
+	app->ask_print = 0;
 
 	/* The pages take the whole window again: the sidebar needs a document. */
 	app->width = app->window_width;
@@ -355,6 +364,7 @@ pv_app_action(
 	enum pv_action action)
 {
 	size_t page;
+	unsigned quarters;
 
 	/* The page the view is on, which most actions keep. */
 	page = current_page(app);
@@ -446,9 +456,32 @@ pv_app_action(
 		relayout(app);
 		pv_log("THUMBNAILS shown=%d sidebar=%d", app->thumbnails, pv_app_sidebar_width(app));
 		break;
+	case PV_ACTION_CONTENTS:
+		show_contents(app);
+		break;
 	case PV_ACTION_FIND:
 		/* The titlebar's find field takes the keyboard (main.c, ws128-p004). */
 		app->want_find_focus = 1;
+		break;
+	case PV_ACTION_ROTATE_RIGHT:
+	case PV_ACTION_ROTATE_LEFT:
+		/* Every page a quarter turn; the page in view stays at its top, and a fit is chosen anew. */
+		if (!app->has_document)
+			break;
+		quarters = 1U;
+		if (action == PV_ACTION_ROTATE_LEFT)
+			quarters = 3U;
+		pv_document_turn(&app->document, quarters);
+		app->scroll_x = 0.0;
+		app->swipe = 0.0;
+		app->turning = 0;
+		app->thumbnail_followed = (size_t)-1;
+		show_page(app, page);
+		pv_log("ROTATE turns=%u", app->document.turns);
+		break;
+	case PV_ACTION_GO_TO_PAGE:
+		/* The panel inside the window asks the page's number, with the titlebar too. */
+		pv_page_bar_open(app);
 		break;
 	case PV_ACTION_FIND_NEXT:
 		pv_find_next(app, 1);
@@ -598,6 +631,7 @@ pv_app_prefetch(
 	double scale;
 	double difference;
 	int sidebar;
+	int contents;
 	int error;
 
 	/* Nothing while there is no document, or while the view moves (by the pointer or by touch) or the window is resized. */
@@ -609,9 +643,10 @@ pv_app_prefetch(
 	    app->resizing)
 		return 0;
 
-	/* The sidebar's thumbnails in view and just past it, one at a time. */
+	/* The sidebar's thumbnails in view and just past it, one at a time (not while it shows the contents). */
 	sidebar = pv_app_sidebar_width(app);
-	if (sidebar > 0 && !app->thumbnail_pressed) {
+	contents = pv_contents_shown(app);
+	if (sidebar > 0 && !contents && !app->thumbnail_pressed) {
 		pv_thumbnail_range(app, &first, &last);
 		last += VIEW_THUMBNAIL_AHEAD;
 		if (last >= app->document.count)
@@ -834,7 +869,8 @@ pv_app_content_width(
 }
 
 /*
- * Shows a message over the view for a while (0: until replaced).
+ * Shows a message of something that went wrong over the view for a while
+ * (0: until replaced), in red.
  */
 void
 pv_app_message(
@@ -848,7 +884,36 @@ pv_app_message(
 	if (duration != 0)
 		app->message_until = app->now + duration;
 	app->dirty = 1;
+	app->message_plain = 0;
 	pv_log("MESSAGE %s", message);
+}
+
+/* Shows a message of how something went, as pv_app_message, in the ordinary text's colour. */
+void
+pv_app_tell(
+	struct pv_app *app,
+	const char *message,
+	uint64_t duration)
+{
+	/* The same card, its words plain. */
+	pv_app_message(app, message, duration);
+	app->message_plain = 1;
+}
+
+/* Places the button that opens a file on a window without a document. */
+void
+pv_app_open_button(
+	const struct pv_app *app,
+	int *x,
+	int *y,
+	int *width,
+	int *height)
+{
+	/* Under the words, in the middle. */
+	*width = VIEW_OPEN_WIDTH;
+	*height = VIEW_OPEN_HEIGHT;
+	*x = (app->width - VIEW_OPEN_WIDTH) / 2;
+	*y = app->height / 2 + 44;
 }
 
 /*
@@ -918,7 +983,7 @@ pv_thumbnail_range(
 
 	/* The slots across the view's top and its bottom, within the document. */
 	top = app->thumbnail_scroll - PV_THUMBNAIL_TOP;
-	bottom = top + (double)app->height;
+	bottom = top + (double)(app->height - pv_contents_switch_height(app));
 	if (top < 0.0)
 		top = 0.0;
 	*first = (size_t)(top / PV_THUMBNAIL_SLOT);
@@ -958,7 +1023,7 @@ pv_thumbnail_place(
 	*height = (int)ceil(page->height * scale - 1e-6);
 
 	/* The box in the slot, under the slot's top space; the thumbnail centred across it, on its bottom. */
-	slot_top = PV_THUMBNAIL_TOP + (double)index * PV_THUMBNAIL_SLOT - app->thumbnail_scroll;
+	slot_top = pv_contents_switch_height(app) + PV_THUMBNAIL_TOP + (double)index * PV_THUMBNAIL_SLOT - app->thumbnail_scroll;
 	*x = (PV_SIDEBAR_WIDTH - *width) / 2;
 	*y = (int)floor(slot_top) + 8 + (PV_THUMBNAIL_HEIGHT - *height);
 }
@@ -1432,6 +1497,8 @@ toggle_key(
 		case PV_KEY_E:
 		case PV_KEY_0:
 		case PV_KEY_F:
+		case PV_KEY_G:
+		case PV_KEY_R:
 		case PV_KEY_C:
 			return 1;
 		default:
@@ -1520,6 +1587,16 @@ handle_key(
 		case PV_KEY_F:
 			pv_app_action(app, PV_ACTION_FIND);
 			break;
+		case PV_KEY_G:
+			pv_app_action(app, PV_ACTION_GO_TO_PAGE);
+			break;
+		case PV_KEY_R:
+			/* Right, or left with Shift. */
+			if ((event->modifiers & PV_MOD_SHIFT) != 0)
+				pv_app_action(app, PV_ACTION_ROTATE_LEFT);
+			else
+				pv_app_action(app, PV_ACTION_ROTATE_RIGHT);
+			break;
 		case PV_KEY_C:
 			pv_app_action(app, PV_ACTION_COPY);
 			break;
@@ -1601,6 +1678,12 @@ handle_key(
 	case PV_KEY_END:
 		pv_app_action(app, PV_ACTION_LAST);
 		break;
+	case PV_KEY_ENTER:
+	case PV_KEY_KP_ENTER:
+		/* Presses the Open button of a window without a document. */
+		if (!app->has_document)
+			pv_app_action(app, PV_ACTION_OPEN);
+		break;
 	case PV_KEY_F9:
 		pv_app_action(app, PV_ACTION_THUMBNAILS);
 		break;
@@ -1613,6 +1696,11 @@ handle_key(
 		break;
 	case PV_KEY_ESCAPE:
 		/* The selection and the places found let go, and the find field inside the window closes (ws177-p043). */
+		if (app->bar_open && app->bar_page) {
+			/* A page's panel closes alone, the marks kept. */
+			pv_page_bar_close(app);
+			break;
+		}
 		pv_find_clear(app);
 		pv_find_bar_close(app);
 		break;
@@ -1632,9 +1720,22 @@ handle_button(
 	struct pv_app *app,
 	const struct pv_event *event)
 {
+	int x;
+	int y;
+	int width;
+	int height;
+
 	/* Only the left button. */
 	if (event->button != PV_BUTTON_LEFT)
 		return;
+
+	/* Without a document only the Open button acts. */
+	if (!app->has_document) {
+		pv_app_open_button(app, &x, &y, &width, &height);
+		if (event->pressed && event->x >= x && event->x < x + width && event->y >= y && event->y < y + height)
+			pv_app_action(app, PV_ACTION_OPEN);
+		return;
+	}
 
 	/* A press starts a drag from where the view is. */
 	if (event->pressed) {
@@ -1929,6 +2030,8 @@ open_document(
 	app->indicator_until = app->now + VIEW_INDICATOR_MS;
 	app->thumbnail_scroll = 0.0;
 	app->thumbnail_followed = 0;
+	app->contents = 0;
+	app->contents_scroll = 0.0;
 	app->width = app->window_width - pv_app_sidebar_width(app);
 	clamp_view(app);
 	app->dirty = 1;
@@ -1955,6 +2058,37 @@ relayout(
 	clamp_view(app);
 	clamp_sidebar(app);
 	app->dirty = 1;
+}
+
+/* Shows the table of contents in the sidebar, opening it if need be; asked again while shown, the thumbnails. */
+static void
+show_contents(
+	struct pv_app *app)
+{
+	int switch_height;
+	int sidebar;
+
+	/* Only a document with a table of contents. */
+	switch_height = pv_contents_switch_height(app);
+	if (switch_height == 0)
+		return;
+
+	/* The other column when the contents are shown, else the contents, the sidebar open. */
+	sidebar = pv_app_sidebar_width(app);
+	if (sidebar > 0 && app->contents) {
+		app->contents = 0;
+	} else {
+		app->contents = 1;
+		if (!app->thumbnails) {
+			app->thumbnails = 1;
+			app->thumbnail_followed = (size_t)-1;
+			relayout(app);
+		}
+	}
+
+	clamp_sidebar(app);
+	app->dirty = 1;
+	pv_log("CONTENTS shown=%d", app->contents);
 }
 
 /*
@@ -1998,8 +2132,8 @@ sidebar_takes(
 
 /*
  * Handles the sidebar's pointer input: a press and a release in place
- * shows the page of the thumbnail under it, a press moved along drags the
- * column, and the wheel scrolls it.
+ * chooses the switch's column, the contents' row or the thumbnail under it,
+ * a press moved along drags the column, and the wheel scrolls it.
  */
 static void
 sidebar_event(
@@ -2007,8 +2141,19 @@ sidebar_event(
 	const struct pv_event *event)
 {
 	size_t index;
+	size_t row;
+	double *scroll;
+	int arrow;
 	int moved;
 	int found;
+	int contents;
+	int switch_height;
+
+	/* The column the sidebar shows. */
+	contents = pv_contents_shown(app);
+	scroll = &app->thumbnail_scroll;
+	if (contents)
+		scroll = &app->contents_scroll;
 
 	/* Handles it by its kind. */
 	switch (event->type) {
@@ -2022,7 +2167,7 @@ sidebar_event(
 			app->thumbnail_pressed = 1;
 			app->thumbnail_dragging = 0;
 			app->thumbnail_press_y = event->y;
-			app->thumbnail_press_scroll = app->thumbnail_scroll;
+			app->thumbnail_press_scroll = *scroll;
 			return;
 		}
 
@@ -2030,6 +2175,24 @@ sidebar_event(
 		app->thumbnail_pressed = 0;
 		if (app->thumbnail_dragging) {
 			app->thumbnail_dragging = 0;
+			return;
+		}
+
+		/* The switch over the columns chooses one by its half. */
+		switch_height = pv_contents_switch_height(app);
+		if (event->y < switch_height) {
+			app->contents = event->x >= PV_SIDEBAR_WIDTH / 2;
+			clamp_sidebar(app);
+			app->dirty = 1;
+			pv_log("CONTENTS shown=%d", app->contents);
+			return;
+		}
+
+		/* The contents' row under the release. */
+		if (contents) {
+			found = pv_contents_row_at(app, event->y, &row, &arrow, event->x);
+			if (found)
+				pv_contents_choose(app, row, arrow);
 			return;
 		}
 
@@ -2050,13 +2213,13 @@ sidebar_event(
 		}
 
 		/* The column follows the pointer. */
-		app->thumbnail_scroll = app->thumbnail_press_scroll - (double)moved;
+		*scroll = app->thumbnail_press_scroll - (double)moved;
 		clamp_sidebar(app);
 		app->dirty = 1;
 		break;
 	case PV_EVENT_AXIS:
 		/* The wheel scrolls the column. */
-		app->thumbnail_scroll += (double)event->scroll;
+		*scroll += (double)event->scroll;
 		clamp_sidebar(app);
 		app->dirty = 1;
 		break;
@@ -2076,8 +2239,8 @@ thumbnail_at(
 {
 	double place;
 
-	/* The place in the column, under the space above the first slot. */
-	place = (double)y + app->thumbnail_scroll - PV_THUMBNAIL_TOP;
+	/* The place in the column, under the switch and the space above the first slot. */
+	place = (double)(y - pv_contents_switch_height(app)) + app->thumbnail_scroll - PV_THUMBNAIL_TOP;
 	if (place < 0.0)
 		return 0;
 
@@ -2097,8 +2260,8 @@ clamp_sidebar(
 {
 	double largest;
 
-	/* The column's height, with the space above and below, less the view's. */
-	largest = 2.0 * PV_THUMBNAIL_TOP + (double)app->document.count * PV_THUMBNAIL_SLOT - (double)app->height;
+	/* The column's height, with the space above and below, less the view's below the switch. */
+	largest = 2.0 * PV_THUMBNAIL_TOP + (double)app->document.count * PV_THUMBNAIL_SLOT - (double)(app->height - pv_contents_switch_height(app));
 	if (!app->has_document)
 		largest = 0.0;
 	if (largest < 0.0)
@@ -2109,6 +2272,9 @@ clamp_sidebar(
 		app->thumbnail_scroll = largest;
 	if (app->thumbnail_scroll < 0.0)
 		app->thumbnail_scroll = 0.0;
+
+	/* The contents' column too. */
+	pv_contents_clamp(app);
 }
 
 /* Scrolls the sidebar the least that shows a page's whole slot. */
@@ -2119,16 +2285,18 @@ reveal_thumbnail(
 {
 	double top;
 	double bottom;
+	double view;
 
 	/* The slot's top and bottom in the column, with the space around it. */
 	top = (double)index * PV_THUMBNAIL_SLOT;
 	bottom = top + PV_THUMBNAIL_SLOT + 2.0 * PV_THUMBNAIL_TOP;
 
-	/* Up to its top, or down to its bottom. */
+	/* Up to its top, or down to its bottom, in the view below the switch. */
+	view = (double)(app->height - pv_contents_switch_height(app));
 	if (top < app->thumbnail_scroll)
 		app->thumbnail_scroll = top;
-	if (bottom > app->thumbnail_scroll + (double)app->height)
-		app->thumbnail_scroll = bottom - (double)app->height;
+	if (bottom > app->thumbnail_scroll + view)
+		app->thumbnail_scroll = bottom - view;
 	clamp_sidebar(app);
 	app->dirty = 1;
 }
@@ -2371,6 +2539,9 @@ image_at(
 	pv_app_place_at(app, (double)x, (double)y, &place);
 	if (place.page >= app->document.count)
 		return 0;
+
+	/* The point as libpdf knows the page, before the turns. */
+	pv_document_unturn_point(&app->document, place.page, &place.x, &place.y);
 
 	/* The page's objects, and the one at the point. */
 	error = pdf_page_editor_open(app->document.document, place.page, &editor);

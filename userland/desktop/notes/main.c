@@ -9,7 +9,7 @@
  * Notes, the handwritten notebook (plan/ws079/design-input-notes.md
  * section 5).
  *
- *   notes [--fullscreen] [--width=W] [--height=H] [--timeout-s=S] [FILE.pdf]
+ *   notes [--fullscreen] [--width=W] [--height=H] [--timeout-s=S] [--page=N] [FILE.pdf]
  *
  * One process shows one notebook of A4 pages.  The pointer (and, once the
  * compositor offers the tablet protocol, a pen) draws strokes with the
@@ -421,6 +421,15 @@ struct notes_app {
 	char path[MAIN_PATH_MAX];
 	const char *name;
 
+	/*
+	 * Whether the notebook began empty in this run at a name Notes gave it
+	 * and only the autosave wrote it, whether it did, and the file as it left
+	 * it: such a notebook left blank is not kept.
+	 */
+	int fresh;
+	int fresh_saved;
+	struct stat fresh_file;
+
 	/* The clean copy saved last this session (empty: none), which File > Open Clean Copy opens (ws177-p011). */
 	char clean_path[MAIN_PATH_MAX];
 
@@ -524,6 +533,7 @@ static void app_sample(struct notes_app *app, const struct notes_input *input);
 static void app_end_contact(struct notes_app *app, const struct notes_input *input);
 static void app_changed(struct notes_app *app);
 static int app_save(struct notes_app *app, const char *reason);
+static void app_drop_blank(struct notes_app *app);
 static void app_draw(struct notes_app *app);
 static VkResult app_picture(struct notes_app *app, const struct notes_page *page, struct notes_view *view);
 static struct notes_frame *app_page_frame(struct notes_app *app, const struct notes_page *page, float scale, int *clear);
@@ -621,6 +631,8 @@ main(
 	int is_width;
 	int is_height;
 	int is_timeout;
+	int is_page;
+	size_t page;
 	int timeout;
 	int status;
 	int error;
@@ -628,6 +640,7 @@ main(
 
 	/* The options and the file. */
 	file = NULL;
+	page = 0U;
 	fullscreen = 0;
 	width = MAIN_WIDTH;
 	height = MAIN_HEIGHT;
@@ -637,6 +650,7 @@ main(
 		is_width = strncmp(argv[arg], "--width=", 8U);
 		is_height = strncmp(argv[arg], "--height=", 9U);
 		is_timeout = strncmp(argv[arg], "--timeout-s=", 12U);
+		is_page = strncmp(argv[arg], "--page=", 7U);
 
 		/* Each option takes its value; anything else is the file. */
 		if (is_fullscreen == 0) {
@@ -653,8 +667,10 @@ main(
 			value = strtoul(argv[arg] + 12, NULL, 10);
 			if (value != 0U)
 				app.deadline = notes_clock() + (uint64_t)value * 1000U;
+		} else if (is_page == 0) {
+			page = strtoul(argv[arg] + 7, NULL, 10);
 		} else if (argv[arg][0] == '-') {
-			fprintf(stderr, "usage: notes [--fullscreen] [--width=W] [--height=H] [--timeout-s=S] [FILE.pdf]\n");
+			fprintf(stderr, "usage: notes [--fullscreen] [--width=W] [--height=H] [--timeout-s=S] [--page=N] [FILE.pdf]\n");
 			return 2;
 		} else {
 			file = argv[arg];
@@ -673,6 +689,13 @@ main(
 	if (error != 0) {
 		fprintf(stderr, "notes: cannot start a notebook: %s\n", strerror(error));
 		return 1;
+	}
+
+	/* The page asked for (counted from 1), or the last when there are fewer. */
+	if (page != 0U && app.document.page_count > 0U) {
+		if (page > app.document.page_count)
+			page = app.document.page_count;
+		app.page = page - 1U;
 	}
 
 	/* The window. */
@@ -863,7 +886,8 @@ main(
 			app_box_close(&app);
 	}
 
-	/* The notebook saved when it changed. */
+	/* The notebook saved when it changed; one that is blank again goes. */
+	app_drop_blank(&app);
 	if (app.document.dirty)
 		(void)app_save(&app, "close");
 
@@ -1043,6 +1067,8 @@ app_start_document(
 	}
 
 	/* Otherwise a new notebook, at the given path or a new one. */
+	app->fresh = 0;
+	app->fresh_saved = 0;
 	if (!found) {
 		error = notes_document_init(&app->document, app_unix_ms());
 		if (error != 0)
@@ -1051,6 +1077,11 @@ app_start_document(
 			error = app_new_path(app->path, sizeof(app->path));
 			if (error != 0)
 				return error;
+
+			/* The name is Notes' own while no file has it. */
+			exists = stat(app->path, &status);
+			if (exists != 0 && errno == ENOENT)
+				app->fresh = 1;
 		}
 	}
 
@@ -1377,6 +1408,10 @@ app_state(
 	/* A clean copy saved this session can be opened. */
 	if (app->clean_path[0] != '\0')
 		state->can_open_clean = 1;
+
+	/* The next words' font and size, by which the toolbar keeps the Text tool's room with every tool. */
+	state->font_label = app_font_label(app->text_font);
+	state->text_size = app->text_size;
 
 	/* A line of text chosen: its words in the box unless they cannot change, its font and size. */
 	if (app->selected != MAIN_NONE && app->selected_kind == PDF_EDIT_TEXT) {
@@ -2375,6 +2410,7 @@ app_save(
 	size_t edited_pages;
 	size_t edits;
 	size_t bytes;
+	int automatic;
 	int error;
 
 	/* The file's folder, then the file. */
@@ -2396,6 +2432,15 @@ app_save(
 	if (app->document.journal != NULL)
 		(void)notes_journal_discard(app->document.journal);
 
+	/* A save the user asked for keeps the notebook, blank or not. */
+	automatic = strcmp(reason, "autosave");
+	if (automatic != 0)
+		app->fresh = 0;
+	app->fresh_saved = 1;
+	error = stat(app->path, &app->fresh_file);
+	if (error != 0)
+		app->fresh = 0;
+
 	/* The file is among the recent ones. */
 	(void)kl_recent_add(app->path, "notes");
 
@@ -2408,6 +2453,53 @@ app_save(
 
 	/* Succeeded: the file is the notebook as it stands. */
 	return 0;
+}
+
+/*
+ * Lets go of a notebook that began in this run and is blank as it is left
+ * (everything drawn on it was taken back): its journal, and the file the
+ * autosave wrote.  Any other notebook stays as it is.
+ */
+static void
+app_drop_blank(
+	struct notes_app *app)
+{
+	const struct notes_page *page;
+	struct stat status;
+	int result;
+
+	/* Only one Notes named and saved by itself, on no other PDF. */
+	if (!app->fresh || app->document.base != NULL)
+		return;
+
+	/* A second page, a stroke or an edit is something to keep. */
+	if (app->document.page_count != 1U)
+		return;
+	page = app->document.pages[0];
+	if (page->stroke_count != 0U || page->edit_count != 0U)
+		return;
+
+	/* The file the autosave wrote goes, unless another program has written it since or it cannot go. */
+	if (app->fresh_saved) {
+		result = stat(app->path, &status);
+		if (result != 0)
+			return;
+		if (status.st_ino != app->fresh_file.st_ino ||
+		    status.st_size != app->fresh_file.st_size ||
+		    status.st_mtime != app->fresh_file.st_mtime)
+			return;
+		result = unlink(app->path);
+		if (result != 0)
+			return;
+		(void)kl_recent_remove(app->path);
+	}
+
+	/* Then the journal, and nothing is left to save. */
+	if (app->document.journal != NULL)
+		(void)notes_journal_discard(app->document.journal);
+	app->document.dirty = 0;
+	app->fresh_saved = 0;
+	printf("NOTES BLANK dropped path=%s\n", app->path);
 }
 
 /*
@@ -3290,6 +3382,7 @@ app_open_file(
 	/* The notebook shown is kept: a stroke being drawn ends, and changes are saved. */
 	if (app->live != NULL)
 		app_end_contact(app, NULL);
+	app_drop_blank(app);
 	if (app->document.dirty) {
 		error = app_save(app, "open");
 		if (error != 0)

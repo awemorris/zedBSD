@@ -874,6 +874,14 @@ enum fm_checksum_state {
 	FM_CHECKSUM_FAILED
 };
 
+/* How far the adding up of what a folder holds went. */
+enum {
+	FM_SIZE_NONE,
+	FM_SIZE_RUNNING,
+	FM_SIZE_DONE,
+	FM_SIZE_FAILED
+};
+
 /*
  * What the information card (Get Info) shows of one file or folder,
  * gathered when the card opens: its status as lstat sees it (and the
@@ -889,6 +897,12 @@ enum fm_checksum_state {
  * selected (0 for one item): path is then the first one's, folders how
  * many of them are folders, size the files' total, and mime their kind
  * when they share one (NULL otherwise).
+ *
+ * What the folders hold is added up a piece at a time (size_state):
+ * size_total and size_files grow while it runs, size_context is the walk,
+ * size_unread is set when a folder could not be read, size_cloud when a
+ * folder in cloud storage was left out, and size_shown_at is when the
+ * running total was last drawn.
  */
 struct fm_info {
 	char path[FM_PATH_MAX];
@@ -918,6 +932,13 @@ struct fm_info {
 	int checksum_descriptor;
 	void *checksum_context;
 	uint64_t checksum_done;
+	unsigned size_state;
+	uint64_t size_total;
+	uint64_t size_files;
+	int size_unread;
+	int size_cloud;
+	uint64_t size_shown_at;
+	void *size_context;
 };
 
 /*
@@ -988,6 +1009,7 @@ enum fm_action {
 	FM_ACTION_CLOUD_DOWNLOAD,
 	FM_ACTION_CLOUD_FREE,
 	FM_ACTION_CLOUD_DETAILS,
+	FM_ACTION_SET_WALLPAPER,
 	FM_ACTION_COLUMN_FIRST = 100,
 	FM_ACTION_OPEN_WITH_FIRST = 200,
 	FM_ACTION_ALWAYS_WITH_FIRST = 400,
@@ -1508,6 +1530,9 @@ struct fm_app {
 	char **select_paths;
 	size_t select_count;
 
+	/* Whether the next frame scrolls the item with the cursor into sight (the items selected so may be far down). */
+	int show_cursor;
+
 	/* The search: the field, when it was last typed in (0 when the search is up to date), the scope, the folder it was started from, and the walk. */
 	struct fm_field search_field;
 	uint64_t search_typed_at;
@@ -1681,6 +1706,7 @@ void fm_desktop_dropped(struct fm_app *app, char *const *paths, size_t count);
 /* The desktop's context menus' actions and its keys for the file operations (ui-desktop-actions.c). */
 void fm_desktop_action(struct fm_app *app, unsigned action);
 int fm_desktop_operation_key(struct fm_app *app, const struct fm_event *event);
+void fm_desktop_set_wallpaper(const char *path);
 void fm_desktop_rename_end(struct fm_app *app, int commit);
 int fm_desktop_can_change_wallpaper(void);
 
@@ -1914,6 +1940,8 @@ int fm_info_gather(struct fm_info *info, const char *path);
 int fm_info_gather_path(struct fm_info *info, const char *path, int sniff);
 int fm_info_checksum_start(struct fm_info *info);
 int fm_info_checksum_step(struct fm_info *info, uint64_t budget_ms);
+int fm_info_size_add(struct fm_info *info, const char *path);
+int fm_info_size_step(struct fm_info *info, uint64_t budget_ms);
 void fm_info_release(struct fm_info *info);
 void fm_mode_text(mode_t mode, char *text, size_t size);
 

@@ -16,9 +16,7 @@ msg	Bluetooth	蓝牙
 # userland/desktop/locale/settings.keys:10
 msg	Pair and connect wireless devices.	配对并连接无线设备。
 # userland/desktop/locale/settings.keys:11
-msg	VPN	VPN
 # userland/desktop/locale/settings.keys:12
-msg	Connect securely to other networks.	安全连接到其他网络。
 # userland/desktop/locale/settings.keys:13
 msg	Network	网络
 # userland/desktop/locale/settings.keys:14
@@ -81,8 +79,6 @@ msg	The time zone of this computer.	此计算机的时区。
 msg	Users	用户
 # userland/desktop/locale/settings.keys:43
 msg	Accounts on this computer.	此计算机上的账户。
-# userland/desktop/locale/settings.keys:44, userland/desktop/settings/page-cloud-files.c:183
-msg	Cloud	云
 # userland/desktop/locale/settings.keys:45
 msg	The accounts you use for mail, calendars and files.	用于邮件、日历和文件的账户。
 # userland/desktop/locale/settings.keys:46
@@ -136,7 +132,7 @@ msg	The time for everyone on this computer.	此计算机上所有人使用的时
 # userland/desktop/locale/settings.keys:73
 msg	Add your accounts	添加账户
 # userland/desktop/locale/settings.keys:74
-msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	在此使用您的邮件、日历和文件。您也可以稍后在“设置”的“云”中添加账户。
+msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.	在此使用您的邮件、日历和文件。您也可以稍后在“设置”的“在线账户”中添加账户。
 # userland/desktop/locale/settings.keys:75
 msg	Keys to know	常用快捷键
 # userland/desktop/locale/settings.keys:76
@@ -1072,7 +1068,7 @@ msg	Refresh rate	刷新率
 # userland/desktop/settings/page-display.c:2224
 msg	This display has one resolution, which cannot be changed.	此显示器只有一个分辨率，无法更改。
 # userland/desktop/settings/page-display.c:2226
-msg	The resolution can be changed on the display the desktop is shown on.	可在显示桌面的显示器上更改分辨率。
+msg	This display shows no desktop of its own now, so its resolution cannot be changed.	此显示器目前没有显示自己的桌面，因此无法更改其分辨率。
 # userland/desktop/settings/page-display.c:2228, userland/desktop/settings/page-display.c:2770
 msg	The resolution can be changed while this display is the only one shown.	仅当此显示器为唯一显示时才能更改分辨率。
 # userland/desktop/settings/page-display.c:2230
@@ -1178,6 +1174,18 @@ msg	Output volume	输出音量
 # userland/desktop/settings/page-input.c:297
 msg	Muted	已静音
 msg	{1} (default)	{1}（默认）
+# userland/desktop/settings/page-look.c
+msg	Choose Picture…	选择图片…
+# userland/desktop/settings/look.c
+msg	This picture cannot be used as a wallpaper.	此图片无法用作墙纸。
+# userland/desktop/settings/look.c
+msg	The picture could not be saved: {1}	无法保存图片: {1}
+# userland/desktop/settings/look.c
+msg	Wallpaper changed	已更换墙纸
+# userland/desktop/settings/look.c
+msg	The picture's name is too long.	图片名称过长。
+# userland/desktop/settings/look.c
+msg	Pictures	图片
 msg	Opaque windows	不透明窗口
 msg	{1} available	可用 {1}
 msg	No sound service	没有声音服务
@@ -1570,9 +1578,9 @@ msg	Log in with	登录方式
 # userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	云存储
 # userland/desktop/settings/page-sharing.c:122
-msg	Online accounts are under Cloud.	在线账户位于“云”页面。
+msg	The cloud accounts are under Online Accounts.	云账户位于“在线账户”页面。
 # userland/desktop/settings/page-sharing.c:123
-msg	Open Cloud	打开“云”
+msg	Open Online Accounts	打开“在线账户”
 # userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	此桌面无法更改远程登录。
 # userland/desktop/settings/page-sharing.c:234
@@ -1774,7 +1782,6 @@ msg	Not known	未知
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	没有与“{1}”匹配的结果。
 # userland/desktop/settings/search.c:534
-msg	Coming in a later version	将在后续版本中提供
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	没有可分析的主文件夹。
 # userland/desktop/settings/storage.c:61
@@ -1823,7 +1830,6 @@ msg	This desktop cannot change the wired settings.	此桌面无法更改有线�
 msg	Another network change is under way. Try again in a moment.	另一项网络更改正在进行中。请稍后重试。
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	无法应用设置。
-msg	This page is coming in a later version of {1}.	此页面将在 {1} 的后续版本中提供。
 msg	{1} d {2} h {3} min	{1} 天 {2} 小时 {3} 分钟
 msg	{1} h {2} min	{1} 小时 {2} 分钟
 msg	{1} min	{1} 分钟

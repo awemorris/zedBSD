@@ -6,12 +6,11 @@
  */
 
 /*
- * The Power page (ws052-p013; the design is plan/ws052/phase007/phase.md
- * section 8, the 2026-10-05 user decision N4): how long without input
- * before the computer sleeps, on the power adapter and on battery (Never,
- * 5, 10, 15, 30, 60 or 120 minutes; 30 and 15 unless chosen).  The screen
- * goes out at half that time; that is said, not chosen.  A computer that
- * cannot sleep says so, and the times still put the screen out at half.
+ * The Power page: how long without input before the computer sleeps, on the
+ * power adapter and on battery (Never, 5, 10, 15, 30, 60 or 120 minutes; 30
+ * and 15 unless chosen).  The screen goes out at half that time; that is
+ * said, not chosen.  A computer that cannot sleep says so, and the times
+ * still put the screen out at half.
  *
  * The two sliders step through the times; the release saves the time into
  * the user's preferences (look.c: power.sleep.ac and power.sleep.battery),

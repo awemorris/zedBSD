@@ -49,6 +49,7 @@
 /* The items of View. */
 #define MENU_THUMBNAILS		19U
 #define MENU_THUMBNAILS_LINE	29U
+#define MENU_CONTENTS		49U
 #define MENU_SCROLL		20U
 #define MENU_PAGES		21U
 #define MENU_VIEW_LINE		22U
@@ -58,6 +59,9 @@
 #define MENU_ZOOM_IN		26U
 #define MENU_ZOOM_OUT		27U
 #define MENU_ZOOM_RESET		28U
+#define MENU_ROTATE_LINE	46U
+#define MENU_ROTATE_RIGHT	47U
+#define MENU_ROTATE_LEFT	48U
 
 /* The items of Go. */
 #define MENU_PREVIOUS		30U
@@ -65,6 +69,8 @@
 #define MENU_GO_LINE		32U
 #define MENU_FIRST		33U
 #define MENU_LAST		34U
+#define MENU_GO_PAGE		35U
+#define MENU_GO_PAGE_LINE	36U
 
 /* The keysyms of the shortcuts' keys that are not letters. */
 #define MENU_KEY_PLUS		0x2bU
@@ -90,6 +96,7 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_FIND_PREVIOUS, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Find Previous", PV_ACTION_FIND_PREVIOUS, KL_MENU_ROLE_NONE, KL_MENU_SHIFT, MENU_KEY_F3 },
 	{ MENU_VIEW, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_THUMBNAILS, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Page Thumbnails", PV_ACTION_THUMBNAILS, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_CONTENTS, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Contents", PV_ACTION_CONTENTS, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_THUMBNAILS_LINE, MENU_VIEW, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_SCROLL, MENU_VIEW, KL_MENU_ITEM_RADIO, "Continuous Scroll", PV_ACTION_MODE_SCROLL, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_PAGES, MENU_VIEW, KL_MENU_ITEM_RADIO, "Single Page", PV_ACTION_MODE_PAGE, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -100,12 +107,17 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_ZOOM_IN, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Zoom In", PV_ACTION_ZOOM_IN, KL_MENU_ROLE_ZOOM_IN, KL_MENU_CTRL, MENU_KEY_PLUS },
 	{ MENU_ZOOM_OUT, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Zoom Out", PV_ACTION_ZOOM_OUT, KL_MENU_ROLE_ZOOM_OUT, KL_MENU_CTRL, MENU_KEY_MINUS },
 	{ MENU_ZOOM_RESET, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Reset Zoom", PV_ACTION_ZOOM_RESET, KL_MENU_ROLE_NONE, KL_MENU_CTRL, MENU_KEY_ZERO },
+	{ MENU_ROTATE_LINE, MENU_VIEW, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_ROTATE_RIGHT, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Rotate Right", PV_ACTION_ROTATE_RIGHT, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'r' },
+	{ MENU_ROTATE_LEFT, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Rotate Left", PV_ACTION_ROTATE_LEFT, KL_MENU_ROLE_NONE, KL_MENU_CTRL | KL_MENU_SHIFT, 'r' },
 	{ MENU_GO, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Go", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_PREVIOUS, MENU_GO, KL_MENU_ITEM_NORMAL, "Previous Page", PV_ACTION_PREVIOUS, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_NEXT, MENU_GO, KL_MENU_ITEM_NORMAL, "Next Page", PV_ACTION_NEXT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_GO_LINE, MENU_GO, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_FIRST, MENU_GO, KL_MENU_ITEM_NORMAL, "First Page", PV_ACTION_FIRST, KL_MENU_ROLE_NONE, 0U, 0U },
-	{ MENU_LAST, MENU_GO, KL_MENU_ITEM_NORMAL, "Last Page", PV_ACTION_LAST, KL_MENU_ROLE_NONE, 0U, 0U }
+	{ MENU_LAST, MENU_GO, KL_MENU_ITEM_NORMAL, "Last Page", PV_ACTION_LAST, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_GO_PAGE_LINE, MENU_GO, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_GO_PAGE, MENU_GO, KL_MENU_ITEM_NORMAL, "Go to Page...", PV_ACTION_GO_TO_PAGE, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'g' }
 };
 
 
@@ -206,10 +218,13 @@ pv_menu_refresh(
 	menu_action_state(menu, PV_ACTION_LAST, state->has_document, 0);
 	menu_action_state(menu, PV_ACTION_ZOOM_IN, state->has_document, 0);
 	menu_action_state(menu, PV_ACTION_ZOOM_OUT, state->has_document, 0);
-	menu_action_state(menu, PV_ACTION_PAGE_INFO, state->has_document, 0);
+	menu_action_state(menu, PV_ACTION_GO_TO_PAGE, state->has_document, 0);
+	menu_action_state(menu, PV_ACTION_ROTATE_RIGHT, state->has_document, 0);
+	menu_action_state(menu, PV_ACTION_ROTATE_LEFT, state->has_document, 0);
 
 	/* The ones in force checked. */
 	menu_action_state(menu, PV_ACTION_THUMBNAILS, state->has_document, state->thumbnails);
+	menu_action_state(menu, PV_ACTION_CONTENTS, state->has_contents, state->contents);
 	menu_action_state(menu, PV_ACTION_MODE_SCROLL, 1, scrolling);
 	menu_action_state(menu, PV_ACTION_MODE_PAGE, 1, paging);
 	menu_action_state(menu, PV_ACTION_FIT_WIDTH, state->has_document, fitting_width);

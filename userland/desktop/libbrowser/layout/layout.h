@@ -569,9 +569,11 @@ struct layout_box {
 	 * A whole copy of a box (the saved box of a placement, a paint's placed and snapped boxes) keeps pointing at the original's own_style, and nothing writes through it.
 	 */
 	struct css_style *own_style;
-	/* The box's own copies of its style's template tracks, room for CSS_TRACKS each (layout writes the repeats into them), or NULL. */
+	/* The box's own copies of its style's template tracks (layout writes the repeats into them), or NULL, and how many each holds. */
 	struct css_track *own_columns;
 	struct css_track *own_rows;
+	int own_column_room;
+	int own_row_room;
 	struct layout_box *parent;
 	struct layout_box *first_child;
 	struct layout_box *last_child;
@@ -767,6 +769,17 @@ struct layout_box {
 	layout_unit natural_height;
 	int has_baseline;
 	layout_unit control_baseline;
+
+	/*
+	 * A textarea sized by its content (field-sizing: content): the width of its longest line and of its longest word, and
+	 * one line's height, 0 for any other box; and the inline size its lines were last counted at, with their number
+	 * (0 before they are counted).
+	 */
+	layout_unit field_widest;
+	layout_unit field_word;
+	layout_unit field_line;
+	layout_unit field_room;
+	size_t field_rows;
 
 	/* The background image the style names, decoded (NULL when there is none, or it could not be had). */
 	const struct img_bitmap *background;
@@ -1332,6 +1345,7 @@ struct layout_font_memo {
 	const struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
 	uint32_t family_generics;
+	uint16_t palettes[CSS_FAMILIES_MAX];
 	int weight;
 	int italic;
 	int default_face;
@@ -1749,6 +1763,8 @@ void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
 layout_unit layout_placed_top(const struct layout_box *box);
 void layout_flow_shift(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 int layout_is_positioned(const struct layout_box *box);
+/* Tells whether a box and what is in it are neither painted nor hit: hidden with its anchor, or turned away with its backface hidden. */
+int layout_box_unseen(const struct layout_box *box);
 int layout_makes_context(const struct layout_box *box);
 /* Tells whether a box of an element can take what a new style of the element paints of it, and its transform, and stay what a layout would make. */
 int layout_box_paint_patchable(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *from);
@@ -1803,7 +1819,7 @@ struct layout_paint_map {
 	layout_unit origin_x, origin_y;
 };
 int layout_paint_map(const struct layout_box *box, struct layout_paint_map *out);
-int layout_paint_map_plain(const struct layout_paint_map *map);
+int layout_paint_map_plain(const struct layout_box *box, const struct layout_paint_map *map);
 void layout_map_bounds(const struct layout_paint_map *map, layout_unit *bounds);
 int layout_layer_clips(const struct layout_box *layer, const struct layout_box **around, int max);
 void layout_inline_offset(const struct layout_box *box, const struct layout_box *block, layout_unit *dx, layout_unit *dy);
@@ -2135,11 +2151,14 @@ int layout_transition_group_rect(const struct layout_transition_name *name, cons
 
 /*
  * Gives a box its own copies of its style's tracks in the tree's arena
- * (the templates with room for CSS_TRACKS, the implicit tracks as many as
- * they are) and points its style at them; a box that has them already is
- * left as it is.  Returns 0 or ENOMEM.
+ * (the templates and the implicit tracks as many as they are) and points
+ * its style at them; a box that has them already is left as it is.
+ * Returns 0 or ENOMEM.
  */
 int layout_box_own_tracks(struct layout_tree *tree, struct layout_box *box);
+
+/* Makes room for count tracks in a box's own copy of its template's columns or rows; the tracks there stay.  Returns 0 or ENOMEM. */
+int layout_box_tracks_room(struct layout_tree *tree, struct layout_box *box, int columns, int count);
 
 /* Makes a copy of a box's style that keeps its own tracks (a copy that is later put back with layout_box_put_tracks). */
 int layout_style_keep_tracks(struct layout_tree *tree, struct css_style *copy, const struct layout_box *box);
@@ -2179,6 +2198,16 @@ int layout_position(struct layout_tree *tree);
 int layout_position_box(struct layout_tree *tree, struct layout_box *box);
 /* Scroll containers' offsets (scroll.c): the content of each moves by its scroll, and a box anchored inside one follows it. */
 int layout_scroll_apply(struct layout_tree *tree);
+/* Scroll anchoring (scroll-anchor.c): the box a scroller holds in place, the first one its view (left, top, right, bottom) meets. */
+int layout_anchor_find(const struct layout_box *box, const layout_unit view[4], int depth, const struct layout_box **found);
+/* What places and sizes an element's box and the ones around it up to a box (NULL: the root's), as one value to compare. */
+uint64_t layout_anchor_path(const struct layout_box *box, const struct layout_box *last);
+/* Adds a scroller's anchor to a list of notes that has room for one more. */
+void layout_anchor_note(struct dom_scroll_anchor *notes, size_t *count, const struct dom_node *scroller, const struct layout_box *box, const layout_unit view[4], layout_unit base);
+/* How far the anchor noted for a scroller moved in its content since, unless the page moved it itself. */
+layout_unit layout_anchor_moved(const struct dom_document *document, const struct dom_node *scroller, const struct layout_box *box, layout_unit base);
+/* Notes the anchor of a frame's viewport in its document, for the next layout. */
+void layout_anchor_frame_note(struct dom_document *document, const struct layout_tree *tree, double zoom);
 int layout_scroll_offset(const struct layout_box *box, double *x, double *y);
 void layout_scroll_flow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 void layout_scroll_measure(const struct layout_box *box, layout_unit moved_x, layout_unit moved_y, struct layout_scroll_extent *extent);
@@ -2435,7 +2464,7 @@ int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit
 int layout_table(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 int layout_table_fixed(const struct layout_box *box);
 int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
-int layout_table_span(const struct dom_element *element, const char *name);
+int layout_table_span(const struct dom_element *element, const char *name, int zero, int most);
 int layout_item_scrolls(const struct layout_box *child, int horizontal);
 layout_unit layout_flex_content_width(const struct layout_box *box);
 int layout_flex_item_width(struct layout_tree *tree, const struct layout_box *box, struct layout_box *child, int (*measure)(struct layout_tree *, struct layout_box *, layout_unit *), layout_unit *width);
@@ -2630,10 +2659,32 @@ int layout_control_file(const struct layout_tree *tree, struct text_system *text
 void layout_file_release(struct layout_file *file);
 
 /* Form controls (control.c). */
-#define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
 #define LAYOUT_RANGE_TICK_ROOM	6	/* the room beside a slider's track for its datalist's ticks, in pixels */
+
+/*
+ * The scroll bar of a list box: where it lies from the box's content box, and its parts from its own top (layout units;
+ * a bar of no width is none, a thumb of no length is none).
+ */
+struct layout_list_bar {
+	layout_unit x;
+	layout_unit width;
+	layout_unit rows_x;	/* where the rows start: past the bar when it is at the left */
+	layout_unit top;	/* the padding box's top, from the content box (0 or less) */
+	layout_unit height;
+	layout_unit button;	/* the room each arrow stands in, at either end */
+	layout_unit track;	/* the room the thumb moves in, and where it starts */
+	layout_unit track_at;
+	layout_unit thumb;
+	layout_unit thumb_at;
+};
+
+/* Finds the scroll bar of a list box scrolled to a place (in the layout's units). */
+void layout_list_bar(const struct layout_box *box, layout_unit scrolled, struct layout_list_bar *bar);
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
+int layout_control_field_text(const struct layout_box *box, struct dom_element *element, struct layout_shown *shown, int *hinted);
+int layout_control_textarea_placeholder(struct dom_element *element, struct wb_units *shown);
+int layout_control_fit(const struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room);
 void layout_control_font(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_control_line(const struct layout_tree *tree, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(const struct layout_tree *tree, const struct layout_box *box, layout_unit *line, layout_unit *ascent);

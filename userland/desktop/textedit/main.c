@@ -23,6 +23,7 @@
 
 #include "window.h"
 
+#include "userland/desktop/drop-path/drop-path.h"
 #include "userland/desktop/paths.h"
 #include "userland/desktop/typed-log.h"
 
@@ -98,6 +99,9 @@
 /* The longest window title. */
 #define MAIN_TITLE_MAX		(TE_PATH_MAX + 64)
 
+/* What the window takes dropped: text, inserted, and files, of which the first is opened. */
+#define MAIN_DROPS		(KL_DROP_TEXT | KL_DROP_URIS)
+
 /*
  * What the command line asked for.
  */
@@ -121,6 +125,9 @@ struct main_options {
  * editor's queue of inputs, from the start of the run to its end.
  */
 static struct te_window main_window;
+
+/* Whether the drag now over the window carries files (a list of URIs); set when it enters. */
+static int main_drop_files;
 
 /* The size frames are drawn at (the presenter's), set when the window opens and when it changes size. */
 static uint32_t main_width;
@@ -262,6 +269,7 @@ static void main_context_menu(void *data, int x, int y);
 static int main_choose(void *data, int saving, const char *folder, const char *name);
 static int main_drag_text(void *data, const char *text, size_t length);
 static void main_drop_event(const struct kl_window_event *event);
+static void main_drop_uris(const struct kl_window_event *event, char *list, size_t length);
 static void main_window_event(const struct kl_window_event *event);
 static void main_fingers(uint64_t now_us);
 static unsigned main_bar(void);
@@ -368,8 +376,8 @@ main(
 		return 1;
 	}
 
-	/* Text dragged from other windows is taken (ws189-p003). */
-	error = kl_window_accept_drops(main_window.kui, KL_DROP_TEXT);
+	/* Text and files dragged from other windows are taken. */
+	error = kl_window_accept_drops(main_window.kui, MAIN_DROPS);
 	if (error != 0)
 		te_log("DND none errno=%d", error);
 
@@ -1511,10 +1519,11 @@ main_drag_text(
 }
 
 /*
- * Takes drag and drop's inputs (ws189-p003): a drag of text over the
- * window shows where it would go and is answered for that place, a drop
- * inserts it there, and the end of the window's own drag lets the window
- * take drops again.
+ * Takes drag and drop's inputs: a drag of text over the window shows where
+ * it would go and is answered for that place, and a drop inserts it there;
+ * a drag of files is taken anywhere in the window and a drop opens the
+ * first one; the end of the window's own drag lets the window take drops
+ * again.
  */
 static void
 main_drop_event(
@@ -1528,12 +1537,32 @@ main_drop_event(
 	char length_room[TYPED_LOG_ROOM];
 	const char *said_length;
 
+	/* What the drag carries (files, as a list of URIs, or text) is told when it comes. */
+	if (event->kind == KL_WINDOW_DROP_ENTER) {
+		main_drop_files = 0;
+		if ((event->code & KL_DROP_URIS) != 0U)
+			main_drop_files = 1;
+	}
+
 	/* Each of the drag and drop inputs. */
 	switch (event->kind) {
 	case KL_WINDOW_DROP_ENTER:
 	case KL_WINDOW_DROP_MOTION:
-		/* Over the text it is taken as a copy; elsewhere not. */
-		taken = te_app_drop_over(&main_app, (int)event->x, (int)event->y);
+		/*
+		 * Files are taken anywhere in the window, without a caret, unless a
+		 * dialog or the chooser is up or the drag is the window's own.  Text
+		 * is taken as a copy over the text, not elsewhere.
+		 */
+		if (main_drop_files) {
+			te_app_drop_leave(&main_app);
+			taken = 0;
+			if (main_app.dialog == TE_DIALOG_NONE && !main_app.choosing && !main_app.dragging_out)
+				taken = 1;
+		} else {
+			taken = te_app_drop_over(&main_app, (int)event->x, (int)event->y);
+		}
+
+		/* The answer. */
 		if (taken) {
 			kl_window_answer_drop(main_window.kui, KL_DND_COPY, KL_DND_COPY);
 		} else {
@@ -1546,8 +1575,14 @@ main_drop_event(
 		te_app_drop_leave(&main_app);
 		break;
 	case KL_WINDOW_DROP:
-		/* The text, inserted where the caret was; the drop finished as a copy, or given up. */
+		/* What was dropped, read: a list of files, or text. */
 		error = kl_window_receive_drop(main_window.kui, &text, &length, &type);
+		if (error == 0 && type == KL_DROP_URIS) {
+			main_drop_uris(event, text, length);
+			break;
+		}
+
+		/* The text, inserted where the caret was; the drop finished as a copy, or given up. */
 		if (error != 0 || type != KL_DROP_TEXT || !main_app.drop_over) {
 			te_log("DND drop refused errno=%d type=%u", error, type);
 			free(text);
@@ -1566,12 +1601,76 @@ main_drop_event(
 	case KL_WINDOW_DRAG_DONE:
 		/* The window's own drag ended: it takes drops again. */
 		te_app_drag_done(&main_app);
-		(void)kl_window_accept_drops(main_window.kui, KL_DROP_TEXT);
+		(void)kl_window_accept_drops(main_window.kui, MAIN_DROPS);
 		te_log("DND drag done dropped=%u", event->code);
 		break;
 	default:
 		break;
 	}
+}
+
+/*
+ * Takes a dropped list of URIs, which it frees: the first file of this
+ * machine in it is opened; a list that names none (a link) is inserted as
+ * the text it is, where the pointer is over the text.  Nothing is taken
+ * under a dialog or the chooser.
+ */
+static void
+main_drop_uris(
+	const struct kl_window_event *event,
+	char *list,
+	size_t length)
+{
+	char path[TE_PATH_MAX];
+	unsigned files;
+	int taken;
+	int error;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
+
+	/* A dialog that came up during the drag keeps what it asks about. */
+	if (main_app.dialog != TE_DIALOG_NONE || main_app.choosing || main_app.dragging_out) {
+		te_log("DND drop refused errno=%d type=%u", EBUSY, KL_DROP_URIS);
+		free(list);
+		kl_window_finish_drop(main_window.kui, 0U);
+		return;
+	}
+
+	/* The first file of this machine the list names. */
+	error = dp_first_path(list, length, path, sizeof(path), &files);
+	te_log("DROP files=%u error=%d", files, error);
+
+	/* A file: the source is let go before it is read. */
+	if (error == 0) {
+		free(list);
+		kl_window_finish_drop(main_window.kui, KL_DND_COPY);
+		te_app_drop_file(&main_app, path);
+		return;
+	}
+
+	/* A list that names a file which cannot be given is given up. */
+	if (error != ENOENT) {
+		free(list);
+		kl_window_finish_drop(main_window.kui, 0U);
+		return;
+	}
+
+	/* A link: its text without the last line's end, inserted where the pointer is over the text. */
+	while (length > 0U && (list[length - 1U] == '\n' || list[length - 1U] == '\r'))
+		length--;
+	taken = te_app_drop_over(&main_app, (int)event->x, (int)event->y);
+	if (!taken) {
+		free(list);
+		kl_window_finish_drop(main_window.kui, 0U);
+		return;
+	}
+
+	/* Inserted, and finished as a copy. */
+	te_app_drop_text(&main_app, list, length);
+	free(list);
+	kl_window_finish_drop(main_window.kui, KL_DND_COPY);
+	said_length = typed_log_bytes(length_room, length);
+	te_log("DND drop%s", said_length);
 }
 
 /* Copies text to the clipboard. */

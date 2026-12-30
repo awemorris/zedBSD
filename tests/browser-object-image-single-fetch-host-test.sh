@@ -1,7 +1,7 @@
 #!/bin/sh
 # Verifies that an <object data="..."> pointing to an image (with or without
 # type="image/png") fetches the URL only once in --async mode, renders its
-# intrinsic size, and respects X-Content-Type-Options: nosniff.
+# intrinsic size, and that text the server forbids sniffing is shown in a frame.
 # Last line: browser-object-image-single-fetch-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-object-image-single-fetch-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -38,7 +38,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 '<!doctype html><meta charset="utf-8"><body>'
                 '<object id="o1" data="/pic.png"></object>'
                 '<object id="o2" data="/pic2.png" type="image/png"></object>'
-                '<object id="o3" data="/nosniff.png"></object>'
+                '<object id="o3" data="/nosniff"></object>'
                 '<script>'
                 'setTimeout(function() {'
                 '  var r1 = o1.getBoundingClientRect();'
@@ -73,7 +73,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(png_bytes)))
             self.end_headers()
             self.wfile.write(png_bytes)
-        elif self.path == '/nosniff.png':
+        elif self.path == '/nosniff':
             hits['nosniff'] += 1
             with open(log_file, 'w') as lf:
                 json.dump(hits, lf)
@@ -119,7 +119,7 @@ line=$(grep -m1 '^OBJ_SIZE ' "$out" || true)
 hits=$(cat "$log_file")
 echo "$line | hits=$hits"
 case "$line" in
-	"OBJ_SIZE o1=2x2 o2=2x2 o3=0x"*) ;;
+	"OBJ_SIZE o1=2x2 o2=2x2 o3=300x150"*) ;;
 	*) echo "$name: FAIL (size)"; exit 1 ;;
 esac
 case "$hits" in

@@ -6,15 +6,17 @@
  */
 
 /*
- * The search of Settings (ws089-p008): the titlebar's field finds pages by
- * their names and words, and the settings on the pages by theirs.
+ * The search of Settings: the titlebar's field finds pages by their names and
+ * words, and the settings on the pages by theirs.  In a language other than
+ * English the names as they are shown, and the pages' summaries, are searched
+ * too.
  *
- * While the query has a word in it, the page pane shows the results in
- * place of the page; the page stays the history's step and comes back when
- * the search ends.  One result is chosen (the first of a new list, drawn as
- * the list of pages draws the page shown); Up and Down choose another
- * (ws089-p012), Enter opens the chosen one, Esc ends the search, and a
- * result clicked opens its page.  A search is not a step of the history.
+ * While the query has a word in it, the page pane shows the results in place
+ * of the page; the page stays the history's step and comes back when the
+ * search ends.  One result is chosen (the first of a new list, drawn as the
+ * list of pages draws the page shown); Up and Down choose another, Enter
+ * opens the chosen one, Esc ends the search, and a result clicked opens its
+ * page.  A search is not a step of the history.
  */
 
 #include "settings.h"
@@ -101,7 +103,8 @@ static const struct search_setting search_settings[] = {
 };
 
 static void search_split(const char *query, struct search_words *words);
-static int search_matches(const struct search_words *words, const char *name, const char *more);
+static int search_matches(const struct search_words *words, const char *name, const char *more, const char *summary);
+static int search_shown(const char *text, const char *needle);
 static int search_begins(const char *haystack, const char *needle);
 static void search_add(struct se_app *app, unsigned page, const char *setting);
 static void search_row(struct se_app *app, struct kl_canvas *canvas, unsigned index, int x, int y, int width, int last);
@@ -152,14 +155,14 @@ se_search_set(
 	/* The pages whose name or words hold every word of the query (Home is not a result). */
 	for (index = SE_PAGE_HOME + 1; index < SE_PAGES; index++) {
 		page = &se_pages[index];
-		matched = search_matches(&words, page->name, page->keywords);
+		matched = search_matches(&words, page->name, page->keywords, page->summary);
 		if (matched != 0)
 			search_add(app, index, NULL);
 	}
 
 	/* Then the settings on the pages. */
 	for (index = 0; index < sizeof(search_settings) / sizeof(search_settings[0]); index++) {
-		matched = search_matches(&words, search_settings[index].name, search_settings[index].words);
+		matched = search_matches(&words, search_settings[index].name, search_settings[index].words, NULL);
 		if (matched != 0)
 			search_add(app, search_settings[index].page, search_settings[index].name);
 	}
@@ -386,12 +389,17 @@ search_split(
 		words->count++;
 }
 
-/* Tells whether every word of a query begins a word of a name or of its further words. */
+/*
+ * Tells whether every word of a query is found: at the start of a word of
+ * a name or of its further words, or in the name or the summary (NULL for
+ * none) as the display language shows them.
+ */
 static int
 search_matches(
 	const struct search_words *words,
 	const char *name,
-	const char *more)
+	const char *more,
+	const char *summary)
 {
 	int index;
 	int found;
@@ -405,6 +413,16 @@ search_matches(
 
 		/* Or in the further words. */
 		found = search_begins(more, words->word[index]);
+		if (found != 0)
+			continue;
+
+		/* Or in the name as the page shows it. */
+		found = search_shown(name, words->word[index]);
+		if (found != 0)
+			continue;
+
+		/* Or in the summary as the page shows it. */
+		found = search_shown(summary, words->word[index]);
 		if (found == 0)
 			return 0;
 	}
@@ -414,8 +432,38 @@ search_matches(
 }
 
 /*
+ * Tells whether a lowered word is in the display language's words for a
+ * text (NULL for none).  A text without a translation is not searched:
+ * its English is what the caller looks through itself.
+ */
+static int
+search_shown(
+	const char *text,
+	const char *needle)
+{
+	const char *shown;
+	int found;
+
+	/* No text holds nothing. */
+	if (text == NULL)
+		return 0;
+
+	/* The language's words, when it has its own. */
+	shown = kl_tr(text);
+	if (shown == text)
+		return 0;
+
+	/* Reports whether the word is among them. */
+	found = search_begins(shown, needle);
+	return found;
+}
+
+/*
  * Tells whether a lowered word begins one of a text's words, ignoring the
  * text's case ("wi" finds "Wi-Fi" and "wired", not "bandwidth").
+ * Only ASCII letters and digits hold a word together, so that a word may
+ * begin after any other character: a language written without spaces is
+ * found from any of its characters.
  */
 static int
 search_begins(
@@ -439,7 +487,7 @@ search_begins(
 		/* The word's characters against the text's from there. */
 		for (offset = 0; needle[offset] != '\0'; offset++) {
 			character = tolower((unsigned char)haystack[start + offset]);
-			if (character != needle[offset])
+			if (character != (unsigned char)needle[offset])
 				break;
 		}
 
@@ -488,7 +536,6 @@ search_row(
 	struct kl_rect row;
 	char where[96];
 	const char *name;
-	kl_color glyph;
 	int left;
 	int right;
 	int lit;
@@ -516,22 +563,17 @@ search_row(
 	if (index == app->search.chosen && app->search.reveal != 0)
 		search_reveal(app, &row);
 
-	/* The page's picture: the accent for a page that works, quiet for one that is coming. */
-	glyph = SE_COLOR_ACCENT;
-	if (page->ready == 0)
-		glyph = SE_COLOR_ICON;
+	/* The page's picture. */
 	left = x + SEARCH_PAD + 2;
-	se_glyph_draw(canvas, page->glyph, (float)left, (float)y + 15.0f, 22.0f, glyph);
+	se_glyph_draw(canvas, page->glyph, (float)left, (float)y + 15.0f, 22.0f, SE_COLOR_ACCENT);
 
 	/* The name found: the setting's, or the page's own; under it, where it is. */
 	name = kl_tr(page->name);
 	if (result->setting != NULL) {
-		name = result->setting;
+		name = kl_tr(result->setting);
 		(void)snprintf(where, sizeof(where), "%s", kl_tr(page->name));
-	} else if (page->ready != 0) {
-		(void)se_named(where, sizeof(where), kl_tr(page->summary));
 	} else {
-		(void)snprintf(where, sizeof(where), "%s", kl_tr("Coming in a later version"));
+		(void)se_named(where, sizeof(where), kl_tr(page->summary));
 	}
 
 	/* The two lines, beside the picture and short of the chevron. */

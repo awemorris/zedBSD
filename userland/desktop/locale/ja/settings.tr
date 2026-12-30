@@ -16,9 +16,7 @@ msg	Bluetooth	Bluetooth
 # userland/desktop/locale/settings.keys:10
 msg	Pair and connect wireless devices.	無線の機器をペアリングして接続します。
 # userland/desktop/locale/settings.keys:11
-msg	VPN	VPN
 # userland/desktop/locale/settings.keys:12
-msg	Connect securely to other networks.	ほかのネットワークに安全に接続します。
 # userland/desktop/locale/settings.keys:13
 msg	Network	ネットワーク
 # userland/desktop/locale/settings.keys:14
@@ -81,8 +79,6 @@ msg	The time zone of this computer.	このコンピュータの時間帯。
 msg	Users	ユーザー
 # userland/desktop/locale/settings.keys:43
 msg	Accounts on this computer.	このコンピュータのアカウント。
-# userland/desktop/locale/settings.keys:44, userland/desktop/settings/page-cloud-files.c:183
-msg	Cloud	クラウド
 # userland/desktop/locale/settings.keys:45
 msg	The accounts you use for mail, calendars and files.	メール、カレンダー、ストレージで使うアカウントです。
 # userland/desktop/locale/settings.keys:46
@@ -136,7 +132,7 @@ msg	The time for everyone on this computer.	このコンピュータを使う全
 # userland/desktop/locale/settings.keys:73
 msg	Add your accounts	アカウントを追加
 # userland/desktop/locale/settings.keys:74
-msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	お使いのメール、カレンダー、ストレージをここで使えるようにします。あとで「設定」の「クラウド」からも追加できます。
+msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.	お使いのメール、カレンダー、ストレージをここで使えるようにします。あとで「設定」の「外部アカウント」からも追加できます。
 # userland/desktop/locale/settings.keys:75
 msg	Keys to know	覚えておきたいキー
 # userland/desktop/locale/settings.keys:76
@@ -1072,7 +1068,7 @@ msg	Refresh rate	リフレッシュレート
 # userland/desktop/settings/page-display.c:2224
 msg	This display has one resolution, which cannot be changed.	このディスプレイの解像度は 1 つだけで、変えられません。
 # userland/desktop/settings/page-display.c:2226
-msg	The resolution can be changed on the display the desktop is shown on.	解像度は、デスクトップを表示しているディスプレイで変えられます。
+msg	This display shows no desktop of its own now, so its resolution cannot be changed.	このディスプレイは今、独自のデスクトップを表示していないため、解像度を変えられません。
 # userland/desktop/settings/page-display.c:2228, userland/desktop/settings/page-display.c:2770
 msg	The resolution can be changed while this display is the only one shown.	解像度は、このディスプレイだけを表示している時に変えられます。
 # userland/desktop/settings/page-display.c:2230
@@ -1178,6 +1174,18 @@ msg	Output volume	出力音量
 # userland/desktop/settings/page-input.c:297
 msg	Muted	消音
 msg	{1} (default)	{1}（既定）
+# userland/desktop/settings/page-look.c
+msg	Choose Picture…	画像を選択…
+# userland/desktop/settings/look.c
+msg	This picture cannot be used as a wallpaper.	この画像は壁紙に使えません。
+# userland/desktop/settings/look.c
+msg	The picture could not be saved: {1}	画像を保存できませんでした: {1}
+# userland/desktop/settings/look.c
+msg	Wallpaper changed	壁紙を変更しました
+# userland/desktop/settings/look.c
+msg	The picture's name is too long.	画像の名前が長すぎます。
+# userland/desktop/settings/look.c
+msg	Pictures	画像
 msg	Opaque windows	不透明なウインドウ
 msg	{1} available	空き {1}
 msg	No sound service	音声サービスがありません
@@ -1570,9 +1578,9 @@ msg	Log in with	ログイン方法
 # userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	クラウドストレージ
 # userland/desktop/settings/page-sharing.c:122
-msg	Online accounts are under Cloud.	外部アカウントは「クラウド」のページにあります。
+msg	The cloud accounts are under Online Accounts.	クラウドのアカウントは「外部アカウント」のページにあります。
 # userland/desktop/settings/page-sharing.c:123
-msg	Open Cloud	クラウドを開く
+msg	Open Online Accounts	外部アカウントを開く
 # userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	このデスクトップではリモートログインを変更できません。
 # userland/desktop/settings/page-sharing.c:234
@@ -1774,7 +1782,6 @@ msg	Not known	不明
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	「{1}」に一致する項目はありません。
 # userland/desktop/settings/search.c:534
-msg	Coming in a later version	今後のバージョンで対応予定
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	解析するホームフォルダがありません。
 # userland/desktop/settings/storage.c:61
@@ -1823,7 +1830,6 @@ msg	This desktop cannot change the wired settings.	このデスクトップで�
 msg	Another network change is under way. Try again in a moment.	別のネットワーク変更が進行中です。しばらくしてからやり直してください。
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	設定を適用できませんでした。
-msg	This page is coming in a later version of {1}.	このページは {1} の今後のバージョンで使えるようになります。
 msg	{1} d {2} h {3} min	{1} 日 {2} 時間 {3} 分
 msg	{1} h {2} min	{1} 時間 {2} 分
 msg	{1} min	{1} 分

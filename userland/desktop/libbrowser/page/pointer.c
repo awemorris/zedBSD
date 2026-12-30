@@ -69,7 +69,9 @@ static int pointer_release_capture(struct page *page, struct page_pointer_state 
 static int pointer_cancel(struct page *page, struct page_pointer_state *state, const struct page_pointer *input);
 static size_t pointer_chain(struct dom_node *node, struct dom_node **chain);
 static size_t pointer_user_chain(struct page *page, struct dom_node *target, struct dom_element **items);
-static void pointer_user_set(struct page_user_chain *kept, struct dom_element *const *items, size_t count, unsigned state);
+static size_t pointer_user_labels(struct dom_element **items, size_t count);
+static void pointer_user_set(struct page *page, struct page_user_chain *kept, struct dom_element *const *items, size_t count, unsigned state);
+static void pointer_user_painted(struct page *page, const struct dom_element *element);
 static void pointer_user_sweep(struct page *page, struct page_user_chain *kept, unsigned states);
 static int pointer_top_layer(const struct dom_element *element);
 static size_t pointer_focus_chain(struct dom_element *element, struct dom_element **items);
@@ -232,46 +234,46 @@ page_hover_set(
 	struct dom_node *target)
 {
 	struct dom_element *items[PAGE_POINTER_CHAIN_MAX];
-	struct dom_element *control;
-	size_t around;
 	size_t count;
-	size_t index;
-	size_t at;
-	int is_label;
 
 	/* The elements around the node. */
 	count = 0;
 	if (target != NULL)
 		count = pointer_user_chain(page, target, items);
 
-	/*
-	 * A label under the pointer has its labeled control hovered too, though not what is around the control.  A control
-	 * around the node already, or another label's, is listed once.
-	 */
-	around = count;
-	for (index = 0; index < around && count < PAGE_POINTER_CHAIN_MAX; index++) {
-		is_label = dom_element_is(&items[index]->node, DOM_NS_HTML, DOM_TAG_LABEL);
-		if (!is_label)
-			continue;
-		control = dom_label_control(items[index]);
-		if (control == NULL)
-			continue;
-
-		/* Looks for the control among the elements listed. */
-		for (at = 0; at < count; at++) {
-			if (items[at] == control)
-				break;
-		}
-
-		/* One not listed goes after them. */
-		if (at == count) {
-			items[count] = control;
-			count++;
-		}
-	}
+	/* A label's control is hovered with it. */
+	count = pointer_user_labels(items, count);
 
 	/* The state moves to them. */
-	pointer_user_set(&page->hover, items, count, DOM_USER_HOVER);
+	pointer_user_set(page, &page->hover, items, count, DOM_USER_HOVER);
+}
+
+/*
+ * The mouse, a tap or Space (only: the element alone) presses a node, or nothing is pressed (NULL): the elements around it, and
+ * the labeled controls of the labels among them, get :active in place of the ones that had it.
+ */
+void
+page_active_set(
+	struct page *page,
+	struct dom_node *target,
+	int only)
+{
+	struct dom_element *items[PAGE_POINTER_CHAIN_MAX];
+	size_t count;
+
+	/* The elements around the node, or the element alone. */
+	count = 0;
+	if (target != NULL && only) {
+		items[0] = (struct dom_element *)target;
+		count = 1;
+	} else if (target != NULL) {
+		count = pointer_user_chain(page, target, items);
+		count = pointer_user_labels(items, count);
+	}
+
+	/* The state moves to them, and ends with the next release. */
+	page->active_due = 0.0;
+	pointer_user_set(page, &page->active, items, count, DOM_USER_ACTIVE);
 }
 
 /*
@@ -282,8 +284,9 @@ void
 page_user_sweep(
 	struct page *page)
 {
-	/* The mouse's chain, then the focus's. */
+	/* The mouse's chain, the press's, then the focus's. */
 	pointer_user_sweep(page, &page->hover, DOM_USER_HOVER);
+	pointer_user_sweep(page, &page->active, DOM_USER_ACTIVE);
 	pointer_user_sweep(page, &page->focus_within, DOM_USER_FOCUS | DOM_USER_FOCUS_VISIBLE | DOM_USER_FOCUS_WITHIN);
 }
 
@@ -888,11 +891,54 @@ pointer_user_chain(
 }
 
 /*
+ * Lists after the elements of a chain the labeled controls of the labels among them, without what is around a control; one
+ * listed already, or another label's, is listed once.  Returns the new count.
+ */
+static size_t
+pointer_user_labels(
+	struct dom_element **items,
+	size_t count)
+{
+	struct dom_element *control;
+	size_t around;
+	size_t index;
+	size_t at;
+	int is_label;
+
+	/* The labels among the elements. */
+	around = count;
+	for (index = 0; index < around && count < PAGE_POINTER_CHAIN_MAX; index++) {
+		is_label = dom_element_is(&items[index]->node, DOM_NS_HTML, DOM_TAG_LABEL);
+		if (!is_label)
+			continue;
+		control = dom_label_control(items[index]);
+		if (control == NULL)
+			continue;
+
+		/* Looks for the control among the elements listed. */
+		for (at = 0; at < count; at++) {
+			if (items[at] == control)
+				break;
+		}
+
+		/* One not listed goes after them. */
+		if (at == count) {
+			items[count] = control;
+			count++;
+		}
+	}
+
+	/* The chain and the controls. */
+	return count;
+}
+
+/*
  * Gives a state to the elements of a chain (innermost first) in place of the ones the page gave it before.  The ends the two
  * share are left alone; of the rest, those not in the new one lose it before the new ones get it.
  */
 static void
 pointer_user_set(
+	struct page *page,
 	struct page_user_chain *kept,
 	struct dom_element *const *items,
 	size_t count,
@@ -918,13 +964,17 @@ pointer_user_set(
 			if (items[other] == kept->items[at])
 				break;
 		}
-		if (other == fresh)
+		if (other == fresh) {
 			dom_element_set_user_state(kept->items[at], state, 0);
+			pointer_user_painted(page, kept->items[at]);
+		}
 	}
 
 	/* The new rest gets it. */
-	for (at = 0; at < fresh; at++)
+	for (at = 0; at < fresh; at++) {
 		dom_element_set_user_state(items[at], state, 1);
+		pointer_user_painted(page, items[at]);
+	}
 
 	/* The chain is the one the page gave the state to. */
 	for (at = 0; at < count; at++)
@@ -932,6 +982,35 @@ pointer_user_set(
 	for (at = count; at < kept->count; at++)
 		kept->items[at] = NULL;
 	kept->count = count;
+}
+
+/* Has the page painted again after a state of the pointer's came to or left a control the theme draws, whose colors follow it with no rule of a sheet. */
+static void
+pointer_user_painted(
+	struct page *page,
+	const struct dom_element *element)
+{
+	const struct layout_box *box;
+	int kind;
+	int disabled;
+
+	/* Only a control that can be used answers the pointer. */
+	kind = dom_control_kind(element);
+	if (kind == DOM_CONTROL_NONE || kind == DOM_CONTROL_HIDDEN)
+		return;
+	disabled = dom_element_disabled(element);
+	if (disabled)
+		return;
+
+	/* A control of the page's own document whose look the page gives does not change; an iframe's is painted again in any case. */
+	if (element->node.document == page->document) {
+		box = layout_box_of(&page->layout, &element->node);
+		if (box == NULL)
+			return;
+		if (!box->style->native_look && kind != DOM_CONTROL_CHECKBOX && kind != DOM_CONTROL_RADIO && kind != DOM_CONTROL_RANGE)
+			return;
+	}
+	page->focus_generation++;
 }
 
 /* Takes the states of a chain from the elements the page no longer shows, and drops them from it. */
@@ -1678,6 +1757,10 @@ pointer_press(
 	if (!blank)
 		state->down = target;
 
+	/* The first button down presses it (:active), before the page hears of the press. */
+	if (before == 0U)
+		page_active_set(page, target, 0);
+
 	/* The element and the ones around it, held while the listeners run: mousedown goes to the first of them still in the document. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
@@ -1781,6 +1864,10 @@ pointer_release(
 	state->click_captured = 0;
 	state->link = NULL;
 	state->buttons = input->buttons;
+
+	/* With the main button or the last one up nothing is pressed, before the page hears of the release. */
+	if (state->buttons == 0U || input->button == 0)
+		page_active_set(page, NULL, 0);
 	held_in_document = 0;
 	error = pointer_process_capture(page, state, input, input->button);
 	if (error == 0) {
@@ -1915,7 +2002,8 @@ pointer_leave(
 {
 	int error;
 
-	/* The view lets the buttons go with the pointer. */
+	/* The view lets the buttons go with the pointer, and nothing is pressed. */
+	page_active_set(page, NULL, 0);
 	state->buttons = 0U;
 	state->prevent_mouse = 0;
 	state->down = NULL;
@@ -2071,6 +2159,7 @@ page_pointer_compat(
 
 	/* The press: the boundary events with no button down, mousemove, then mousedown with the button. */
 	if (what == PAGE_POINTER_PRESS) {
+		page_active_set(page, target, 0);
 		state->buttons = 0U;
 		old = NULL;
 		if (state->over != NULL)
@@ -2095,7 +2184,8 @@ page_pointer_compat(
 		goto done;
 	}
 
-	/* The release: mouseup. */
+	/* The release: mouseup; what was tapped stays pressed to :active for a moment, to be seen. */
+	page->active_due = page->now + PAGE_TAP_ACTIVE_MS;
 	state->buttons = pointer->buttons;
 	error = 0;
 	if (!prevented)
@@ -2470,6 +2560,9 @@ page_pointer_put_away(
 {
 	size_t index;
 
+	/* Nothing is pressed any longer. */
+	page_active_set(page, NULL, 0);
+
 	/* Clears any active mouse press state so a restored page never retains a stale pressed document. */
 	page->pointers[0].buttons = 0U;
 	page->pointers[0].prevent_mouse = 0;
@@ -2564,7 +2657,8 @@ pointer_cancel(
 {
 	int error;
 
-	/* No button is held, and no click waits for a release. */
+	/* No button is held, nothing is pressed, and no click waits for a release. */
+	page_active_set(page, NULL, 0);
 	state->buttons = 0U;
 	state->prevent_mouse = 0;
 	state->pressed = NULL;

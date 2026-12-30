@@ -6,19 +6,16 @@
  */
 
 /*
- * The Languages page (WS154 p002, ws158-p004):
+ * The Languages page:
  *
  *   Input method      which input method the keyboard types through:
  *                     Japanese (the system's own), SKK, or none
- *                     (English); one is
- *                     chosen at a time, and the desktop starts the input
+ *                     (English); one is chosen at a time, and the desktop starts the input
  *                     method again with it at once (ime.method).
- *   Display language  the language of the desktop's words (ui.language,
- *                     WS158): English or Japanese, each named in its own
- *                     language; the desktop and its programs follow at once.
+ *   Display language  the language of the desktop's words (ui.language),
+ *                     each named in its own language; the desktop and its programs follow at once.
  *   Login screen      for an administrator only: the language of the login
- *                     screen (the system's, which the desktop reads,
- *                     ws188-p002: libkeiland's
+ *                     screen (the system's, which the desktop reads:
  *                     kl_system_machine_login_language), changed through
  *                     the compositor's dialog, in which the administrator
  *                     allows the change, and account-admin's system-language.
@@ -330,7 +327,7 @@ se_languages_result(
 	/*
 	 * Made: the language is read again by the desktop, and the change's
 	 * log line waits for that reading (se_languages_reloaded), so that it
-	 * carries the language set (ws188-p002).
+	 * carries the language set.
 	 */
 	if (error == 0) {
 		(void)snprintf(languages->message, sizeof(languages->message), "%s", kl_tr("Changed. The login screen uses it from the next time it shows."));

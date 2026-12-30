@@ -150,9 +150,10 @@ const struct bind_interface bind_dom_string_map_interface = {
 };
 
 static uint32_t query_context_flags(const struct dom_node *root);
-static int query_prepare(struct vm_realm *realm, struct bind_window *window, const struct dom_node *root, vm_value argument, const char *method, struct css_engine **engine, const struct css_query **query, int *owned);
+static int query_prepare(struct vm_realm *realm, struct bind_window *window, const struct dom_node *root, const vm_value *args, unsigned count, const char *method, struct css_engine **engine, const struct css_query **query, int *owned);
 static int query_root(struct vm_realm *realm, vm_value this_value, struct dom_node **root);
 static int query_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
+static int query_matches(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *method, vm_value *result);
 static int query_find(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, int all, vm_value *result);
 static int token_list_element(struct vm_realm *realm, vm_value this_value, struct dom_element **element, const struct token_list_kind **kind);
 static int token_list_read(struct vm_realm *realm, struct dom_element *element, const struct token_list_kind *kind, struct vm_object **tokens);
@@ -249,16 +250,46 @@ bind_query_selector_all(
 	return 0;
 }
 
-/*
- * Tells whether an element matches a selector list (matches and
- * webkitMatchesSelector).
- */
+/* Tells whether an element matches a selector list. */
 int
 bind_matches(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
 	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* Its errors name matches(). */
+	status = query_matches(realm, this_value, args, count, "matches", result);
+	return status;
+}
+
+/* matches() by its older name, which its errors give. */
+int
+bind_webkit_matches_selector(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The same test. */
+	status = query_matches(realm, this_value, args, count, "webkitMatchesSelector", result);
+	return status;
+}
+
+/* Tells whether an element matches a selector list, for the method its errors name. */
+static int
+query_matches(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	const char *method,
 	vm_value *result)
 {
 	struct bind_window *window;
@@ -280,7 +311,7 @@ bind_matches(
 		window = bind_document_window(element->node.document);
 
 	/* Parses or looks up the selector list and readies the engine. */
-	status = query_prepare(realm, window, &element->node, js_argument(args, count, 0), "matches", &engine, &query, &owned);
+	status = query_prepare(realm, window, &element->node, args, count, method, &engine, &query, &owned);
 	if (status != 0)
 		return status;
 
@@ -331,7 +362,7 @@ bind_closest(
 		window = bind_document_window(element->node.document);
 
 	/* Parses or looks up the selector list and readies the engine. */
-	status = query_prepare(realm, window, &element->node, js_argument(args, count, 0), "closest", &engine, &query, &owned);
+	status = query_prepare(realm, window, &element->node, args, count, "closest", &engine, &query, &owned);
 	if (status != 0)
 		return status;
 
@@ -696,7 +727,7 @@ query_find(
 	method = "querySelector";
 	if (all)
 		method = "querySelectorAll";
-	status = query_prepare(realm, window, root, js_argument(args, count, 0), method, &engine, &query, &owned);
+	status = query_prepare(realm, window, root, args, count, method, &engine, &query, &owned);
 	if (status != 0)
 		return status;
 
@@ -777,7 +808,8 @@ query_prepare(
 	struct vm_realm *realm,
 	struct bind_window *window,
 	const struct dom_node *root,
-	vm_value argument,
+	const vm_value *args,
+	unsigned count,
 	const char *method,
 	struct css_engine **engine,
 	const struct css_query **query,
@@ -793,10 +825,25 @@ query_prepare(
 	unsigned states;
 	int quirks;
 	int cached;
+	char refusal[120];
 	int status;
 
+	/* The interface the errors name. */
+	interface = "Element";
+	if (root->type == DOM_DOCUMENT)
+		interface = "Document";
+	if (root->type == DOM_DOCUMENT_FRAGMENT)
+		interface = "DocumentFragment";
+
+	/* The selector list is required (undefined is the selector "undefined"). */
+	if (count == 0) {
+		snprintf(refusal, sizeof(refusal), "Failed to execute '%s' on '%s': 1 argument required, but only 0 present.", method, interface);
+		status = vm_throw_type_error(realm, refusal);
+		return status;
+	}
+
 	/* Converts the selector argument to a string first to preserve JS evaluation order. */
-	status = bind_to_string(realm, argument, &text);
+	status = bind_to_string(realm, args[0], &text);
 	if (status != 0)
 		return status;
 	text_root = &text->cell;
@@ -843,11 +890,6 @@ query_prepare(
 	/* Formats and throws SyntaxError on invalid selectors (reloads text after any GC). */
 	text = (struct vm_string *)text_root;
 	if (status == EINVAL) {
-		interface = "Element";
-		if (root->type == DOM_DOCUMENT)
-			interface = "Document";
-		if (root->type == DOM_DOCUMENT_FRAGMENT)
-			interface = "DocumentFragment";
 		wb_buffer_init(&message);
 		status = wb_buffer_printf(&message, "Failed to execute '%s' on '%s': ", method, interface);
 		if (status == 0 && text->length == 0)

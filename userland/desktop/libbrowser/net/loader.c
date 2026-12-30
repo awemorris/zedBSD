@@ -523,7 +523,7 @@ loader_start(
 		made->worker = send->worker;
 		made->track = send->track;
 		made->speculative = send->speculative != 0;
-		made->background = send->background != 0 && kind == NET_FETCH_IMAGE;
+		made->background = kind == NET_FETCH_IMAGE ? send->background : 0;
 		if (send->body != NULL && send->body_length > 0) {
 			made->body = malloc(send->body_length);
 			if (made->body != NULL) {
@@ -719,6 +719,36 @@ net_request_urge(
 	wb_mutex_lock(&loader->lock);
 
 	request->asked_urge = 1;
+	loader->urge_asked = 1;
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* The network thread wakes to take it before a place is next given. */
+	loader_poke(loader);
+}
+
+/*
+ * Has an image wait for its place as far behind the other images as asked
+ * (0 to NET_BACKGROUND_LAST); one that has its place already goes on, and
+ * the server of its HTTP/2 stream is told.
+ */
+void
+net_request_background(
+	struct net_request *request,
+	int background)
+{
+	struct net_loader *loader;
+
+	/* Nothing to place: none, one called back already, one cancelled, or no image. */
+	if (request == NULL || request->delivered || request->dropped || request->kind != NET_FETCH_IMAGE)
+		return;
+
+	/* The network thread is asked to place it. */
+	loader = request->loader;
+	wb_mutex_lock(&loader->lock);
+
+	request->asked_background = background;
+	request->asked_place = 1;
 	loader->urge_asked = 1;
 
 	wb_mutex_unlock(&loader->lock);
@@ -1894,20 +1924,22 @@ loader_intake(
 	for (request = taken; request != NULL; request = request->queue_next) {
 		request->cancelled = request->asked_cancel;
 		request->expiry = request->asked_expiry;
-		if (request->asked_urge) {
+		if (request->asked_urge)
 			request->speculative = 0;
-			request->background = 0;
-		}
+		if (request->asked_place)
+			request->background = request->asked_background;
+		request->asked_place = 0;
 	}
 
-	/* The running requests whose urge was asked wait as the others do. */
+	/* The running requests whose urge was asked wait as the others do, and an image waits as far behind the others as was asked. */
 	urged = loader->urge_asked;
 	if (loader->urge_asked) {
 		for (request = loader->requests; request != NULL; request = request->next) {
-			if (request->asked_urge) {
+			if (request->asked_urge)
 				request->speculative = 0;
-				request->background = 0;
-			}
+			if (request->asked_place)
+				request->background = request->asked_background;
+			request->asked_place = 0;
 		}
 		loader->urge_asked = 0;
 	}
@@ -2450,11 +2482,11 @@ loader_begin(
 	if (leader != NULL) {
 		request->awaits = leader;
 		request->follow_since = now;
-		if ((leader->speculative && !request->speculative) || (leader->background && !request->background)) {
+		if ((leader->speculative && !request->speculative) || leader->background > request->background) {
 			if (!request->speculative)
 				leader->speculative = 0;
-			if (!request->background)
-				leader->background = 0;
+			if (leader->background > request->background)
+				leader->background = request->background;
 			if (leader->link != NULL)
 				loader_h2_reprioritize(leader);
 		}
@@ -3010,6 +3042,12 @@ loader_connect(
 		status = wb_os_socket_connect(request->addresses, request->address_index, 0, &request->socket);
 		if (status == 0 || status == EINPROGRESS) {
 			request->wants = WB_OS_POLL_WRITABLE;
+
+			/*
+			 * What this round's wait found is not of this socket: its
+			 * number may be that of a connection closed in the round.
+			 */
+			request->step_round = request->loader->round;
 
 			/* An address that has a successor may stay silent for a step; the last one, and all together, for the connect's own deadline. */
 			request->deadline = request->connect_deadline;
@@ -4560,8 +4598,8 @@ loader_connections(
  * Tells what a request is worth in the order of those that wait for a
  * place (the lower goes first): 0 for a document, a style sheet, a script
  * or what a script fetches, 1 for what is fetched ahead and may not be used
- * (net_send's speculative, until it is urged), 2 for an image, 3 for an
- * image sent in the background (net_send's background, until it is urged).
+ * (net_send's speculative, until it is urged), and from 2 up for an image,
+ * one more for each step it is behind the others (net_send's background).
  */
 static int
 loader_priority(
@@ -4569,7 +4607,7 @@ loader_priority(
 {
 	/* An image waits for what the page is made of and what its scripts fetch, and for what may be used. */
 	if (request->kind == NET_FETCH_IMAGE)
-		return request->background ? 3 : 2;
+		return 2 + request->background;
 
 	/* What may not be used waits for what is. */
 	if (request->speculative)

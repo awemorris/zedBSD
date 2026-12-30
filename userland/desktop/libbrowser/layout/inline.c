@@ -465,6 +465,7 @@ static int inline_fragment_et(const struct layout_fragment *fragment);
 static int inline_bidi_class(uint32_t code_point);
 static const struct layout_box *inline_isolate_of(const struct layout_box *box, int edge, int *depth);
 static int inline_isolates(const struct layout_box *box);
+static int inline_overrides(const struct layout_box *box);
 static const struct layout_box *inline_isolate_at(const struct layout_box *inner, int depth, int want);
 static int inline_level_of(int class, int e);
 static int inline_neutral_level(const unsigned char *kind, const unsigned char *depth, size_t from, size_t to, size_t index, size_t next, int d, int e, int sos, int eos);
@@ -2795,9 +2796,15 @@ inline_add_replaced(
 	struct inline_piece *piece;
 	layout_unit width;
 	int wrap;
+	int error;
 
 	/* Its margins, borders, paddings and size. */
 	layout_box_model(box, cutter->width);
+	error = layout_control_fit(cutter->tree, box, cutter->width, cutter->width);
+	if (error != 0) {
+		cutter->error = error;
+		return;
+	}
 	layout_replaced_size(box, cutter->width, cutter->width, cutter->tree->containing_height, cutter->tree->containing_height_definite);
 	width = inline_pen_clamp((int64_t)box->margin[CSS_LEFT] + (int64_t)box->border[CSS_LEFT] +
 	    (int64_t)box->padding[CSS_LEFT] + (int64_t)box->width +
@@ -6869,16 +6876,22 @@ inline_reorder_pairs(
 }
 
 /*
- * Whether an inline box isolates its content from the text around it (unicode-bidi: isolate, isolate-override or plaintext,
- * the last laid out like isolate) on a horizontal line.
+ * Whether an inline box isolates its content from the text around it (any unicode-bidi but normal: embed, bidi-override and
+ * plaintext are laid out like isolates of their direction) on a horizontal line.
  */
 static int
 inline_isolates(const struct layout_box *box)
 {
 	if (box == NULL || box->kind != LAYOUT_INLINE || box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
-	return box->style->unicode_bidi == CSS_UNICODE_BIDI_ISOLATE || box->style->unicode_bidi == CSS_UNICODE_BIDI_ISOLATE_OVERRIDE ||
-	    box->style->unicode_bidi == CSS_UNICODE_BIDI_PLAINTEXT;
+	return box->style->unicode_bidi != CSS_UNICODE_BIDI_NORMAL;
+}
+
+/* Whether the text of a box takes the box's direction whatever its characters are (unicode-bidi: bidi-override or isolate-override). */
+static int
+inline_overrides(const struct layout_box *box)
+{
+	return box->style->unicode_bidi == CSS_UNICODE_BIDI_BIDI_OVERRIDE || box->style->unicode_bidi == CSS_UNICODE_BIDI_ISOLATE_OVERRIDE;
 }
 
 /*
@@ -6985,7 +6998,7 @@ inline_neutral_level(
 }
 
 /*
- * Gives the pieces from up to to (of the count of the line's pieces) that are d isolating boxes deep (owner is the innermost of them, NULL at depth 0) their
+ * Gives the pieces from up to to (of the count of the line's pieces) that are d isolating boxes deep (owner is the innermost of them, the block at depth 0) their
  * levels at embedding level e, between sos and eos.  The pieces deeper in are skipped as neutrals; each run of them in one
  * isolating box is resolved in turn inside it, and the levels of the isolate's start and end are put in cut (the one at the
  * start of a piece, lowered if one is there already).
@@ -7014,8 +7027,8 @@ inline_resolve(
 	int dir;
 	int inner_e;
 
-	/* Inside an isolating override box (bdo), every piece takes the box's direction. */
-	if (owner != NULL && owner->style->unicode_bidi == CSS_UNICODE_BIDI_ISOLATE_OVERRIDE) {
+	/* Inside an override box (bdo), every piece takes the box's direction. */
+	if (owner != NULL && inline_overrides(owner)) {
 		for (index = from; index < to; index++) {
 			if (depth[index] == d && line->fragments[index].edge == 0)
 				kind[index] = owner->style->direction == CSS_DIRECTION_RTL ? INLINE_BIDI_RIGHT : INLINE_BIDI_LEFT;
@@ -7133,6 +7146,7 @@ inline_reorder(
 	size_t piece_end)
 {
 	struct layout_fragment *copy;
+	const struct layout_box *block;
 	const struct layout_box **inner;
 	unsigned char *depth;
 	unsigned char *cut;
@@ -7218,7 +7232,13 @@ inline_reorder(
 		after = strong == INLINE_BIDI_LEFT ? INLINE_BIDI_LEFT : INLINE_BIDI_RIGHT;
 	else if (after == INLINE_BIDI_NEUTRAL)
 		after = base;
-	inline_resolve(line, kind, depth, inner, level, cut, count, 0, count, 0, low, before, after, NULL);
+	/* The pieces of a control's text (layout_bidi_runs) come from no box. */
+	block = line->fragments[0].box;
+	if (block != NULL)
+		block = block->parent;
+	while (block != NULL && block->kind == LAYOUT_INLINE)
+		block = block->parent;
+	inline_resolve(line, kind, depth, inner, level, cut, count, 0, count, 0, low, before, after, block);
 
 	/*
 	 * An inline box's edge is no character: it goes with the content next to it inside the box (or the edge of an isolating
@@ -9625,6 +9645,10 @@ inline_textarea_lines(
 		}
 	}
 	*line_height = rows > 0 ? box->natural_height / (layout_unit)rows : 0;
+
+	/* A textarea sized by its content has its line's height, whatever rows says. */
+	if (box->field_line != 0)
+		*line_height = box->field_line;
 
 	/* Counts hard line breaks in the textarea's value (at least one line). */
 	lines = 1U;

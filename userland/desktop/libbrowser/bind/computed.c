@@ -205,6 +205,7 @@ enum computed_property {
 	COMPUTED_OUTLINE,
 	COMPUTED_PLACE_ITEMS,
 	COMPUTED_FONT,
+	COMPUTED_BACKGROUND,
 	COMPUTED_PERSPECTIVE_ORIGIN,
 	COMPUTED_GAP,
 	COMPUTED_MASK,
@@ -291,6 +292,7 @@ enum computed_property {
 	COMPUTED_LIGHTING_COLOR,
 	COMPUTED_STROKE_MITERLIMIT,
 	COMPUTED_APPEARANCE,
+	COMPUTED_FIELD_SIZING,
 	COMPUTED_ASPECT_RATIO,
 	COMPUTED_CLIP,
 	COMPUTED_CLIP_PATH,
@@ -304,6 +306,8 @@ enum computed_property {
 	COMPUTED_FILL_RULE,
 	COMPUTED_OBJECT_FIT,
 	COMPUTED_OVERFLOW_ANCHOR,
+	COMPUTED_BACKFACE_VISIBILITY,
+	COMPUTED_TRANSFORM_STYLE,
 	COMPUTED_STROKE_LINECAP,
 	COMPUTED_STROKE_LINEJOIN,
 	COMPUTED_TEXT_ANCHOR,
@@ -374,7 +378,19 @@ enum computed_property {
 
 	/* The corner radii: the four physical corners (as border-radius lists them), then the flow-relative ones (start-start, start-end, end-end, end-start). */
 	COMPUTED_RADIUS_FIRST,
-	COMPUTED_RADIUS_LAST = COMPUTED_RADIUS_FIRST + 7
+	COMPUTED_RADIUS_LAST = COMPUTED_RADIUS_FIRST + 7,
+
+	/* The other shorthands that can be read, the markers and line-break. */
+	COMPUTED_BORDER_IMAGE,
+	COMPUTED_COLUMNS,
+	COMPUTED_PLACE_CONTENT,
+	COMPUTED_PLACE_SELF,
+	COMPUTED_TEXT_STROKE,
+	COMPUTED_MARKER,
+	COMPUTED_MARKER_START,
+	COMPUTED_MARKER_MID,
+	COMPUTED_MARKER_END,
+	COMPUTED_LINE_BREAK
 };
 
 /*
@@ -440,6 +456,12 @@ static int computed_style_take(struct bind_window *window, struct dom_element *e
 static int computed_layout_bound(int property);
 static int computed_write_used(const struct css_style *style, const struct bind_box *box, int found, int property, struct wb_units *out);
 static int computed_write_keyword(const struct css_style *style, int property, struct wb_units *out);
+static int computed_pair_of(const struct css_style *style, int align, int justify, struct wb_units *out);
+static int computed_columns(const struct css_style *style, struct wb_units *out);
+static int computed_units_are(const struct wb_units *units, const char *text);
+static int computed_border_image_shorthand(const struct css_style *style, struct wb_units *out);
+static int computed_marker_url(const struct vm_string *url, struct wb_units *out);
+static int computed_same_url(const struct vm_string *one, const struct vm_string *other);
 static int computed_write_text_wrap(const struct css_style *style, struct wb_units *out);
 static int computed_write_transform(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
 static int computed_write_origin(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
@@ -463,6 +485,7 @@ static int computed_write_url(const struct vm_string *url, struct wb_units *out)
 static int computed_cursor_images(const struct css_cursor_images *images, struct wb_units *out);
 static int computed_write_image_set(const struct css_image_set *set, struct wb_units *out);
 static int computed_background_image(const struct css_style *style, struct wb_units *out);
+static int computed_background_picture(const struct css_background_layer *layer, struct wb_units *out);
 static int computed_background_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
 static int computed_mask_list(const struct css_style *style, int property, struct wb_units *out);
@@ -510,9 +533,9 @@ static int computed_write_url_units(const uint16_t *units, size_t length, struct
 static int computed_write_offset(const struct css_style *style, int side, struct wb_units *out);
 static int computed_write_font_family(const struct css_style *style, struct wb_units *out);
 static int computed_grid_template(struct bind_window *window, struct dom_element *element, const struct css_style *style, struct wb_units *out);
-static int computed_write_tracks(const struct css_track *tracks, int count, const struct css_line_names *names, struct wb_units *out);
+static int computed_write_tracks(const struct css_track *tracks, int count, const struct css_name_lines *names, struct wb_units *out);
 static int computed_anchor_names(const struct css_anchor_names *names, const char *none, struct wb_units *out);
-static void computed_line_names(const struct css_line_names *names, const struct css_track_repeat *repeat, int repeats, int line, struct css_line_names *out);
+static void computed_line_names(const struct css_name_lines *names, const struct css_track_repeat *repeat, int repeats, int line, struct css_line_names *out);
 static void computed_names_add(struct css_line_names *out, const struct css_line_names *from, int first, int end);
 
 static int computed_track_minimum(const struct css_track *track, struct wb_units *out);
@@ -565,7 +588,6 @@ struct computed_fallback {
 };
 
 static const struct computed_fallback computed_fallbacks[] = {
-	{ "line-break", "auto" },
 	{ "text-align-last", "auto" },
 	{ "text-size-adjust", "auto" },
 	{ "font-variant", "normal" },
@@ -579,8 +601,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "resize", "none" },
 	{ "forced-color-adjust", "auto" },
 	{ "print-color-adjust", "economy" },
-	{ "backface-visibility", "visible" },
-	{ "transform-style", "flat" },
 	{ "mask-type", "luminance" },
 	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
@@ -778,6 +798,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "filter", COMPUTED_FILTER },
 	{ "z-index", COMPUTED_Z_INDEX },
 	{ "font", COMPUTED_FONT },
+	{ "background", COMPUTED_BACKGROUND },
 	{ "font-size", COMPUTED_FONT_SIZE },
 	{ "font-weight", COMPUTED_FONT_WEIGHT },
 	{ "font-style", COMPUTED_FONT_STYLE },
@@ -833,6 +854,20 @@ static const struct computed_entry computed_entries[] = {
 	{ "justify-content", COMPUTED_JUSTIFY_CONTENT },
 	{ "justify-items", COMPUTED_JUSTIFY_ITEMS },
 	{ "place-items", COMPUTED_PLACE_ITEMS },
+	{ "border-image", COMPUTED_BORDER_IMAGE },
+	{ "-webkit-border-image", COMPUTED_BORDER_IMAGE },
+	{ "columns", COMPUTED_COLUMNS },
+	{ "-webkit-columns", COMPUTED_COLUMNS },
+	{ "place-content", COMPUTED_PLACE_CONTENT },
+	{ "place-self", COMPUTED_PLACE_SELF },
+	{ "-webkit-text-stroke", COMPUTED_TEXT_STROKE },
+	{ "-webkit-column-rule", COMPUTED_COLUMN_RULE },
+	{ "line-break", COMPUTED_LINE_BREAK },
+	{ "-webkit-line-break", COMPUTED_LINE_BREAK },
+	{ "marker", COMPUTED_MARKER },
+	{ "marker-start", COMPUTED_MARKER_START },
+	{ "marker-mid", COMPUTED_MARKER_MID },
+	{ "marker-end", COMPUTED_MARKER_END },
 	{ "align-items", COMPUTED_ALIGN_ITEMS },
 	{ "align-self", COMPUTED_ALIGN_SELF },
 	{ "justify-self", COMPUTED_JUSTIFY_SELF },
@@ -909,6 +944,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "shape-outside", COMPUTED_SHAPE_OUTSIDE },
 	{ "object-position", COMPUTED_OBJECT_POSITION },
 	{ "appearance", COMPUTED_APPEARANCE },
+	{ "field-sizing", COMPUTED_FIELD_SIZING },
 	{ "aspect-ratio", COMPUTED_ASPECT_RATIO },
 	{ "clip", COMPUTED_CLIP },
 	{ "clip-path", COMPUTED_CLIP_PATH },
@@ -921,6 +957,8 @@ static const struct computed_entry computed_entries[] = {
 	{ "fill-rule", COMPUTED_FILL_RULE },
 	{ "object-fit", COMPUTED_OBJECT_FIT },
 	{ "overflow-anchor", COMPUTED_OVERFLOW_ANCHOR },
+	{ "backface-visibility", COMPUTED_BACKFACE_VISIBILITY },
+	{ "transform-style", COMPUTED_TRANSFORM_STYLE },
 	{ "stroke-linecap", COMPUTED_STROKE_LINECAP },
 	{ "stroke-linejoin", COMPUTED_STROKE_LINEJOIN },
 	{ "text-anchor", COMPUTED_TEXT_ANCHOR },
@@ -960,6 +998,10 @@ static const char *const computed_object_fits[] = { "fill", "contain", "cover", 
 /* The names of overflow-anchor, by enum css_overflow_anchor. */
 static const char *const computed_overflow_anchors[] = { "auto", "none" };
 
+/* The names of backface-visibility and of transform-style, by the style's number for each. */
+static const char *const computed_backface_visibilities[] = { "visible", "hidden" };
+static const char *const computed_transform_styles[] = { "flat", "preserve-3d" };
+
 /* The names of transform-box, by enum css_transform_box. */
 static const char *const computed_transform_boxes[] = { "view-box", "content-box", "border-box", "fill-box", "stroke-box" };
 
@@ -991,7 +1033,9 @@ static const char *const computed_floats[] = { "none", "left", "right", "both" }
 static const char *const computed_visibilities[] = { "visible", "hidden", "collapse" };
 
 /* The names of pointer-events, by its computed number (the SVG values compute to auto here). */
-static const char *const computed_pointer_events[] = { "auto", "none" };
+static const char *const computed_pointer_events[] = {
+	"auto", "none", "visiblepainted", "visiblefill", "visiblestroke", "visible", "painted", "fill", "stroke", "all", "bounding-box"
+};
 
 /* The names of user-select, by its computed number (css_user_select). */
 static const char *const computed_user_selects[] = { "auto", "text", "none", "all" };
@@ -1009,6 +1053,9 @@ static const char *const computed_scrollbar_gutters[] = { "auto", "stable", "sta
 
 /* The names of a radial gradient's size keywords, by enum css_gradient_extent (the first stands for an explicit size and is never written). */
 static const char *const computed_extents[] = { "", "closest-side", "closest-corner", "farthest-side", "farthest-corner" };
+
+/* How many items of a shadow or filter list the kind of its value for a transition tells the sorts of (bind_computed_smooth). */
+#define COMPUTED_KIND_ITEMS	8
 
 /* The reserved color a gradient stop keeps for currentcolor (the cascade's encoding, css/internal.h). */
 #define COMPUTED_CURRENT_COLOR 0x00000001U
@@ -1039,6 +1086,9 @@ static const char *const computed_writing_modes[] = { "horizontal-tb", "vertical
 
 /* What a computed font-size-adjust writes before its ratio, by enum css_font_adjust (none, and the default ex-height: nothing). */
 static const char *const computed_font_adjusts[] = { "", "", "cap-height ", "ch-width ", "ic-width ", "ic-height " };
+
+/* The keywords of field-sizing, by enum css_field_sizing. */
+static const char *const computed_field_sizings[] = { "fixed", "content" };
 
 /* The keywords of font-palette, by enum css_font_palette (a named one is written as its name). */
 static const char *const computed_font_palettes[] = { "normal", "light", "dark" };
@@ -1116,6 +1166,7 @@ static const char *const computed_white_spaces[] = {
 /* The names of white-space-collapse, by the collapse part of enum css_white_space, and of text-wrap-style. */
 static const char *const computed_white_collapses[] = { "collapse", "preserve", "preserve-breaks", "break-spaces" };
 static const char *const computed_wrap_styles[] = { "auto", "balance", "stable", "pretty" };
+static const char *const computed_line_breaks[] = { "auto", "loose", "normal", "strict", "anywhere" };
 
 /* The names of vertical-align's keywords, by enum css_vertical_align. */
 static const char *const computed_vertical_aligns[] = {
@@ -2011,12 +2062,40 @@ computed_order_compare(
 	return strcmp(first, second);
 }
 
+/* The shorthands of the tables: they are read by name but not listed, as in other browsers. */
+static const char *const computed_unlisted[] = {
+	"-webkit-border-image", "-webkit-column-rule", "-webkit-columns", "-webkit-line-break", "-webkit-text-stroke",
+	"background", "border-image", "columns", "font", "gap", "marker", "mask", "outline", "place-content",
+	"place-items", "place-self", NULL
+};
+
+/* Reports whether item() leaves a name out: a shorthand, or the name before it once more. */
+static int
+computed_is_unlisted(
+	const char *name,
+	const char *previous)
+{
+	size_t index;
+
+	/* A name that both tables have is listed once. */
+	if (previous != NULL && strcmp(name, previous) == 0)
+		return 1;
+	for (index = 0; computed_unlisted[index] != NULL; index++) {
+		if (strcmp(name, computed_unlisted[index]) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 /* Sorts the listed names (run once). */
 static void
 computed_order_make(
 	void *argument)
 {
+	const char *previous;
+	const char *name;
 	size_t index;
+	size_t kept;
 
 	UNUSED_PARAMETER(argument);
 	computed_order_count = 0;
@@ -2025,6 +2104,18 @@ computed_order_make(
 	for (index = 0; index < COMPUTED_FALLBACK_COUNT && computed_order_count < COMPUTED_ORDER_MAX; index++)
 		computed_order[computed_order_count++] = (uint16_t)(COMPUTED_ORDER_FALLBACK | index);
 	qsort(computed_order, computed_order_count, sizeof(computed_order[0]), computed_order_compare);
+
+	/* The shorthands and the repeated names are taken out. */
+	previous = NULL;
+	kept = 0;
+	for (index = 0; index < computed_order_count; index++) {
+		name = computed_order_name(computed_order[index]);
+		if (computed_is_unlisted(name, previous))
+			continue;
+		computed_order[kept++] = computed_order[index];
+		previous = name;
+	}
+	computed_order_count = kept;
 }
 
 /* Reports how many properties a computed declaration lists (length). */
@@ -3791,7 +3882,7 @@ computed_write_subgrid(
 	int columns,
 	struct wb_units *out)
 {
-	struct css_line_names lines[CSS_TRACKS + 1];
+	struct css_line_names *lines;
 	struct wb_vector sizes;
 	const struct css_subgrid_names *declared;
 	int span;
@@ -3823,7 +3914,9 @@ computed_write_subgrid(
 	/* The declared lists laid over the lines. */
 	if (span > CSS_TRACKS)
 		span = CSS_TRACKS;
-	memset(lines, 0, sizeof(lines));
+	lines = calloc((size_t)span + 1U, sizeof(*lines));
+	if (lines == NULL)
+		return ENOMEM;
 	declared = columns ? style->column_subgrid_names : style->row_subgrid_names;
 	css_subgrid_lines(declared, span + 1, lines);
 
@@ -3834,6 +3927,7 @@ computed_write_subgrid(
 		if (error == 0)
 			error = css_line_names_serialize(&lines[line], out);
 	}
+	free(lines);
 	return error;
 }
 
@@ -3848,7 +3942,7 @@ computed_write_grid(
 	int *handled)
 {
 	struct wb_vector sizes;
-	const struct css_line_names *names;
+	const struct css_name_lines *names;
 	const double *tracks;
 	size_t index;
 	int explicit_count;
@@ -4768,7 +4862,7 @@ bind_computed_property_text(
 	return 1;
 }
 
-_Static_assert(CSS_SHADOWS <= 8 && CSS_FILTERS <= 8, "a list's kind has four bits for each item");
+_Static_assert(CSS_SHADOWS <= COMPUTED_KIND_ITEMS, "a list's kind has four bits for each item");
 _Static_assert(CSS_FILTER_URL + 2 <= 15, "a filter function's sort fits in four bits");
 
 /*
@@ -4843,13 +4937,14 @@ bind_computed_smooth(
 		return kind != 0U ? kind : 1U;
 	case COMPUTED_FILTER:
 	case COMPUTED_BACKDROP_FILTER:
-		/* A list: each function's sort, its kind and 2; none is 1, and a list with a url() is moved to nothing. */
+		/* A list: the sort of each of its first functions, its kind and 2; none is 1, and a list with a url() is moved to nothing. */
 		filters = property == COMPUTED_FILTER ? style->filters : style->backdrop_filters;
 		count = property == COMPUTED_FILTER ? style->filter_count : style->backdrop_filter_count;
 		for (at = 0, kind = 0U; at < count && filters != NULL; at++) {
 			if (filters[at].kind == CSS_FILTER_URL)
 				return 0;
-			kind |= ((uint32_t)filters[at].kind + 2U) << (4 * at);
+			if (at < COMPUTED_KIND_ITEMS)
+				kind |= ((uint32_t)filters[at].kind + 2U) << (4 * at);
 		}
 		return kind != 0U ? kind : 1U;
 	case COMPUTED_Z_INDEX:
@@ -5097,6 +5192,154 @@ computed_write_text_wrap(
 	if (error != 0)
 		return error;
 	return computed_name(computed_wrap_styles, 4, style->text_wrap_style, out);
+}
+
+/*
+ * Writes a place shorthand: the value of its align property, then that of its
+ * justify property when they differ.  A first baseline alignment of the
+ * content leaves the justification at start.
+ */
+static int
+computed_pair_of(
+	const struct css_style *style,
+	int align,
+	int justify,
+	struct wb_units *out)
+{
+	struct wb_units first;
+	struct wb_units second;
+	int baseline;
+	int same;
+	int error;
+
+	/* Each half on its own. */
+	wb_units_init(&first);
+	wb_units_init(&second);
+	error = computed_write_keyword(style, align, &first);
+	baseline = error == 0 && align == COMPUTED_ALIGN_CONTENT &&
+	    (style->align_content == CSS_ALIGN_BASELINE);
+	if (error == 0 && baseline)
+		error = computed_ascii("start", &second);
+	else if (error == 0)
+		error = computed_write_keyword(style, justify, &second);
+
+	/* The first, and the second when it says something else. */
+	if (error == 0)
+		error = wb_units_append(out, first.data, first.length);
+	same = first.length == second.length &&
+	    (first.length == 0U || memcmp(first.data, second.data, first.length * sizeof(*first.data)) == 0);
+	if (error == 0 && !same) {
+		error = computed_ascii(" ", out);
+		if (error == 0)
+			error = wb_units_append(out, second.data, second.length);
+	}
+	wb_units_release(&second);
+	wb_units_release(&first);
+	return error;
+}
+
+/* Writes the columns shorthand: auto, the width or the count alone when the other is auto, or both. */
+static int
+computed_columns(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	struct wb_units width;
+	struct wb_units count;
+	int width_auto;
+	int count_auto;
+	int error;
+
+	/* Each longhand on its own. */
+	wb_units_init(&width);
+	wb_units_init(&count);
+	error = computed_write_keyword(style, COMPUTED_COLUMN_WIDTH, &width);
+	if (error == 0)
+		error = computed_write_keyword(style, COMPUTED_COLUMN_COUNT, &count);
+
+	/* The ones that are not auto, or auto. */
+	width_auto = computed_units_are(&width, "auto");
+	count_auto = computed_units_are(&count, "auto");
+	if (error == 0 && !width_auto)
+		error = wb_units_append(out, width.data, width.length);
+	if (error == 0 && !width_auto && !count_auto)
+		error = computed_ascii(" ", out);
+	if (error == 0 && !count_auto)
+		error = wb_units_append(out, count.data, count.length);
+	if (error == 0 && width_auto && count_auto)
+		error = computed_ascii("auto", out);
+	wb_units_release(&count);
+	wb_units_release(&width);
+	return error;
+}
+
+/* Tells whether units are an ASCII text. */
+static int
+computed_units_are(
+	const struct wb_units *units,
+	const char *text)
+{
+	size_t index;
+
+	for (index = 0; index < units->length; index++) {
+		if (text[index] == '\0' || units->data[index] != (uint16_t)(unsigned char)text[index])
+			return 0;
+	}
+	return text[index] == '\0';
+}
+
+/*
+ * Writes the border-image shorthand: none without a source, else the source,
+ * the slice, width and outset between slashes, and the repeat.
+ */
+static int
+computed_border_image_shorthand(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	static const int parts[4] = {
+		COMPUTED_BORDER_IMAGE_SLICE, COMPUTED_BORDER_IMAGE_WIDTH, COMPUTED_BORDER_IMAGE_OUTSET, COMPUTED_BORDER_IMAGE_REPEAT
+	};
+	static const char *const joins[4] = { " ", " / ", " / ", " " };
+	struct css_border_image image;
+	size_t index;
+	int error;
+
+	/* Without a source the other longhands say nothing. */
+	css_border_image_get(style, &image);
+	if (image.image_set == NULL && image.gradient == NULL && image.image == NULL)
+		return computed_ascii("none", out);
+
+	/* The source, then each part after what joins it. */
+	error = computed_border_image(style, COMPUTED_BORDER_IMAGE_SOURCE, out);
+	for (index = 0; error == 0 && index < 4U; index++) {
+		error = computed_ascii(joins[index], out);
+		if (error == 0)
+			error = computed_border_image(style, parts[index], out);
+	}
+	return error;
+}
+
+/* Writes the value of a marker property: none, or its URL. */
+static int
+computed_marker_url(
+	const struct vm_string *url,
+	struct wb_units *out)
+{
+	if (url == NULL)
+		return computed_ascii("none", out);
+	return computed_write_url(url, out);
+}
+
+/* Tells whether two marker values are the same. */
+static int
+computed_same_url(
+	const struct vm_string *one,
+	const struct vm_string *other)
+{
+	if (one == NULL || other == NULL)
+		return one == other;
+	return vm_string_equal(one, other);
 }
 
 /* Writes a property's computed value (the ones that do not depend on the layout). */
@@ -5449,6 +5692,7 @@ computed_write_keyword(
 		/* The image of each layer, with ", " between them. */
 		error = computed_background_image(style, out);
 		break;
+	case COMPUTED_BACKGROUND:
 	case COMPUTED_BACKGROUND_REPEAT:
 	case COMPUTED_BACKGROUND_ATTACHMENT:
 	case COMPUTED_BACKGROUND_ORIGIN:
@@ -5789,7 +6033,7 @@ computed_write_keyword(
 			error = computed_name(computed_cursors, sizeof(computed_cursors) / sizeof(computed_cursors[0]), style->cursor, out);
 		break;
 	case COMPUTED_POINTER_EVENTS:
-		error = computed_name(computed_pointer_events, 2, style->pointer_events, out);
+		error = computed_name(computed_pointer_events, sizeof(computed_pointer_events) / sizeof(computed_pointer_events[0]), style->pointer_events, out);
 		break;
 	case COMPUTED_USER_SELECT:
 		error = computed_name(computed_user_selects, 4, style->user_select, out);
@@ -6128,7 +6372,7 @@ computed_write_keyword(
 			error = computed_name(computed_flex_wraps, 3, style->flex_wrap, out);
 		break;
 	case COMPUTED_JUSTIFY_CONTENT:
-		error = computed_align(style->justify_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->justify_content, style->flex_keywords, 1u, out);
+		error = computed_align(style->justify_content, style->flex_keywords, 1u, out);
 		break;
 	case COMPUTED_JUSTIFY_ITEMS:
 		error = 0;
@@ -6137,32 +6381,47 @@ computed_write_keyword(
 		if (error == 0)
 			error = computed_align(style->justify_items, style->flex_keywords, 0x200u, out);
 		break;
-	case COMPUTED_PLACE_ITEMS: {
-		struct wb_units align_part;
-		struct wb_units justify_part;
-
-		wb_units_init(&align_part);
-		wb_units_init(&justify_part);
-		if (style->last_baselines & 4u)
-			error = computed_ascii("last baseline", &align_part);
-		else
-			error = computed_align(style->align_items, style->flex_keywords, 4u, &align_part);
-		if (error == 0 && (style->flex_keywords & 0x4000000u) != 0U)
-			error = computed_ascii("legacy ", &justify_part);
-		if (error == 0)
-			error = computed_align(style->justify_items, style->flex_keywords, 0x200u, &justify_part);
-		if (error == 0)
-			error = wb_units_append(out, align_part.data, align_part.length);
-		if (error == 0 && (align_part.length != justify_part.length ||
-		    (align_part.length != 0U && memcmp(align_part.data, justify_part.data, align_part.length * sizeof(uint16_t)) != 0))) {
-			error = computed_ascii(" ", out);
-			if (error == 0)
-				error = wb_units_append(out, justify_part.data, justify_part.length);
-		}
-		wb_units_release(&justify_part);
-		wb_units_release(&align_part);
+	case COMPUTED_PLACE_ITEMS:
+		error = computed_pair_of(style, COMPUTED_ALIGN_ITEMS, COMPUTED_JUSTIFY_ITEMS, out);
 		break;
-	}
+	case COMPUTED_PLACE_CONTENT:
+		error = computed_pair_of(style, COMPUTED_ALIGN_CONTENT, COMPUTED_JUSTIFY_CONTENT, out);
+		break;
+	case COMPUTED_PLACE_SELF:
+		error = computed_pair_of(style, COMPUTED_ALIGN_SELF, COMPUTED_JUSTIFY_SELF, out);
+		break;
+	case COMPUTED_COLUMNS:
+		error = computed_columns(style, out);
+		break;
+	case COMPUTED_TEXT_STROKE:
+		error = computed_write_keyword(style, COMPUTED_TEXT_STROKE_WIDTH, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_write_keyword(style, COMPUTED_TEXT_STROKE_COLOR, out);
+		break;
+	case COMPUTED_BORDER_IMAGE:
+		error = computed_border_image_shorthand(style, out);
+		break;
+	case COMPUTED_MARKER:
+		/* Nothing when the three differ. */
+		error = 0;
+		if (computed_same_url(style->marker_start_url, style->marker_mid_url) &&
+		    computed_same_url(style->marker_start_url, style->marker_end_url))
+			error = computed_marker_url(style->marker_start_url, out);
+		break;
+	case COMPUTED_MARKER_START:
+		error = computed_marker_url(style->marker_start_url, out);
+		break;
+	case COMPUTED_MARKER_MID:
+		error = computed_marker_url(style->marker_mid_url, out);
+		break;
+	case COMPUTED_MARKER_END:
+		error = computed_marker_url(style->marker_end_url, out);
+		break;
+	case COMPUTED_LINE_BREAK:
+		error = computed_name(computed_line_breaks, 5, style->line_break, out);
+		break;
 	case COMPUTED_ALIGN_ITEMS:
 		if (style->last_baselines & 4u)
 			error = computed_ascii("last baseline", out);
@@ -6182,7 +6441,9 @@ computed_write_keyword(
 			error = computed_align(style->justify_self, style->flex_keywords, 0x100u, out);
 		break;
 	case COMPUTED_ALIGN_CONTENT:
-		error = computed_align(style->align_content == CSS_ALIGN_STRETCH ? CSS_ALIGN_NORMAL : style->align_content, style->flex_keywords, 2u, out);
+		/* The initial normal is kept as stretch, which a declared one tells apart. */
+		error = computed_align(style->align_content == CSS_ALIGN_STRETCH && (style->flex_keywords & CSS_FLEX_CONTENT_STRETCH) == 0U ?
+		    CSS_ALIGN_NORMAL : style->align_content, style->flex_keywords, 2u, out);
 		break;
 	case COMPUTED_ORDER:
 		error = computed_number(style->order, out);
@@ -6304,6 +6565,9 @@ computed_write_keyword(
 		error = computed_ascii(computed_pseudo == 0 && style->appearance != CSS_APPEARANCE_NONE && computed_owner != NULL &&
 		    computed_control(computed_owner) ? "auto" : "none", out);
 		break;
+	case COMPUTED_FIELD_SIZING:
+		error = computed_name(computed_field_sizings, 2, style->field_sizing, out);
+		break;
 	case COMPUTED_ASPECT_RATIO:
 		/* The ratio is kept as width over height, so it is written over 1. */
 		if (style->aspect_ratio <= 0.0f) {
@@ -6361,6 +6625,12 @@ computed_write_keyword(
 		break;
 	case COMPUTED_OVERFLOW_ANCHOR:
 		error = computed_name(computed_overflow_anchors, 2, style->overflow_anchor, out);
+		break;
+	case COMPUTED_BACKFACE_VISIBILITY:
+		error = computed_name(computed_backface_visibilities, 2, style->backface_hidden, out);
+		break;
+	case COMPUTED_TRANSFORM_STYLE:
+		error = computed_name(computed_transform_styles, 2, style->transform_3d, out);
 		break;
 	case COMPUTED_STROKE_LINECAP:
 		error = computed_name(computed_linecaps, 3, style->stroke_linecap, out);
@@ -6519,7 +6789,7 @@ computed_anchor_names(
  */
 static void
 computed_line_names(
-	const struct css_line_names *names,
+	const struct css_name_lines *names,
 	const struct css_track_repeat *repeat,
 	int repeats,
 	int line,
@@ -6534,32 +6804,32 @@ computed_line_names(
 	at = repeat->at;
 	length = repeat->length;
 	if (length <= 0 || repeats <= 1) {
-		computed_names_add(out, &names[line], 0, names[line].count);
+		computed_names_add(out, css_name_line(names, line), 0, CSS_LINE_NAMES);
 		return;
 	}
 
 	/* Before the repeat, at its first line, and after it. */
 	if (line <= at) {
-		computed_names_add(out, &names[line], 0, names[line].count);
+		computed_names_add(out, css_name_line(names, line), 0, CSS_LINE_NAMES);
 		return;
 	}
 	offset = line - at;
 	if (offset >= repeats * length) {
 		line -= (repeats - 1) * length;
-		computed_names_add(out, &names[line], 0, names[line].count);
+		computed_names_add(out, css_name_line(names, line), 0, CSS_LINE_NAMES);
 		return;
 	}
 
 	/* Between two repetitions: the last line's own names, then the first line's own ones. */
 	if (offset % length == 0) {
-		computed_names_add(out, &names[at + length], 0, repeat->name_end);
-		computed_names_add(out, &names[at], repeat->name_prefix, names[at].count);
+		computed_names_add(out, css_name_line(names, at + length), 0, repeat->name_end);
+		computed_names_add(out, css_name_line(names, at), repeat->name_prefix, CSS_LINE_NAMES);
 		return;
 	}
 
 	/* A line inside a repetition. */
 	line = at + offset % length;
-	computed_names_add(out, &names[line], 0, names[line].count);
+	computed_names_add(out, css_name_line(names, line), 0, CSS_LINE_NAMES);
 }
 
 /* Adds the names first to end of a line to a list (as many as it holds). */
@@ -6572,7 +6842,13 @@ computed_names_add(
 {
 	int index;
 
+	/* A line with no name adds none. */
+	if (from == NULL)
+		return;
+
 	/* Each name in turn. */
+	if (end > from->count)
+		end = from->count;
 	for (index = first; index < end && out->count < CSS_LINE_NAMES; index++)
 		out->names[out->count++] = from->names[index];
 }
@@ -6582,10 +6858,11 @@ static int
 computed_write_tracks(
 	const struct css_track *tracks,
 	int count,
-	const struct css_line_names *names,
+	const struct css_name_lines *names,
 	struct wb_units *out)
 {
 	const struct css_track *track;
+	const struct css_line_names *line_names;
 	int index;
 	int bounded;
 	int error;
@@ -6611,8 +6888,9 @@ computed_write_tracks(
 		}
 
 		/* The names of the line before the track. */
-		if (names != NULL && names[index].count > 0) {
-			error = css_line_names_serialize(&names[index], out);
+		line_names = css_name_line(names, index);
+		if (line_names != NULL) {
+			error = css_line_names_serialize(line_names, out);
 			if (error != 0)
 				return error;
 			error = computed_ascii(" ", out);
@@ -6660,11 +6938,12 @@ computed_write_tracks(
 	}
 
 	/* The names of the line after the last track. */
-	if (names != NULL && names[count].count > 0) {
+	line_names = css_name_line(names, count);
+	if (line_names != NULL) {
 		error = computed_ascii(" ", out);
 		if (error != 0)
 			return error;
-		error = css_line_names_serialize(&names[count], out);
+		error = css_line_names_serialize(line_names, out);
 		if (error != 0)
 			return error;
 	}
@@ -6939,23 +7218,28 @@ computed_background_image(
 			if (error != 0)
 				return error;
 		}
-
-		/* An image-set(), a gradient, the URL in quotes, or none. */
-		if (layer.image_set != NULL) {
-			error = computed_write_image_set(layer.image_set, out);
-		} else if (layer.gradient != NULL) {
-			error = computed_gradient(layer.gradient, out);
-		} else if (layer.image == NULL) {
-			error = computed_ascii("none", out);
-		} else {
-			error = computed_write_url(layer.image, out);
-		}
+		error = computed_background_picture(&layer, out);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: every layer is written. */
 	return 0;
+}
+
+/* Writes one layer's image: an image-set(), a gradient, the URL in quotes, or none. */
+static int
+computed_background_picture(
+	const struct css_background_layer *layer,
+	struct wb_units *out)
+{
+	if (layer->image_set != NULL)
+		return computed_write_image_set(layer->image_set, out);
+	if (layer->gradient != NULL)
+		return computed_gradient(layer->gradient, out);
+	if (layer->image == NULL)
+		return computed_ascii("none", out);
+	return computed_write_url(layer->image, out);
 }
 
 /* Writes a background longhand (or background-position) that has an entry for each layer, with ", " between them. */
@@ -6979,6 +7263,16 @@ computed_background_list(
 			if (error != 0)
 				return error;
 		}
+
+		/* The shorthand's color is the last layer's. */
+		if (property == COMPUTED_BACKGROUND && index == layers - 1) {
+			error = computed_slot_color(style, CSS_COLOR_SLOT_BACKGROUND, style->background_color,
+			    (style->current_colors & (1U << 4)) != 0U, out);
+			if (error == 0)
+				error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+		}
 		error = computed_background_entry(&layer, property, out);
 		if (error != 0)
 			return error;
@@ -6995,7 +7289,23 @@ computed_background_entry(
 	int property,
 	struct wb_units *out)
 {
+	static const int parts[] = {
+		COMPUTED_BACKGROUND_REPEAT, COMPUTED_BACKGROUND_ATTACHMENT, COMPUTED_BACKGROUND_POSITION, COMPUTED_BACKGROUND_SIZE,
+		COMPUTED_BACKGROUND_ORIGIN, COMPUTED_BACKGROUND_CLIP
+	};
+	size_t index;
 	int error;
+
+	/* The shorthand's layer: its image and then the entry of each longhand, the size after a slash. */
+	if (property == COMPUTED_BACKGROUND) {
+		error = computed_background_picture(layer, out);
+		for (index = 0; error == 0 && index < sizeof(parts) / sizeof(parts[0]); index++) {
+			error = computed_ascii(parts[index] == COMPUTED_BACKGROUND_SIZE ? " / " : " ", out);
+			if (error == 0)
+				error = computed_background_entry(layer, parts[index], out);
+		}
+		return error;
+	}
 
 	/* The keywords. */
 	if (property == COMPUTED_BACKGROUND_REPEAT) {
@@ -8731,6 +9041,8 @@ computed_calc_function(
 		open = "mod(";
 	if (calc->operation == CSS_CALC_KEPT_REM)
 		open = "rem(";
+	if (calc->operation == CSS_CALC_KEPT_HYPOT)
+		open = calc->count == 1 ? "abs(" : "hypot(";
 
 	/* The arguments in order, each a sum of its own. */
 	error = computed_ascii(open, out);

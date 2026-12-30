@@ -406,6 +406,9 @@ layout_block_beside(
 
 	/* A replaced box (an <img> as a block) is sized by its image, and has no content to lay out. */
 	if (box->replaced) {
+		error = layout_control_fit(tree, box, containing_width, room);
+		if (error != 0)
+			return error;
 		layout_replaced_size(box, containing_width, room, tree->containing_height, tree->containing_height_definite);
 		layout_auto_margins(box, room);
 		box->collapsed_top = layout_margin_from(box->margin[CSS_TOP]);
@@ -684,7 +687,7 @@ layout_block_beside(
 	 * A flex or a grid container shares out the height its ratio gives as a
 	 * height of its own, once its content turns out to be no taller.
 	 */
-	if (error == 0 && ratio_shares && ratio_inside > box->height) {
+	if (error == 0 && ratio_shares && ratio_inside >= 0 && ratio_inside > box->height) {
 		if (written == NULL)
 			written = layout_style_w(tree, box);
 		error = ENOMEM;
@@ -1984,9 +1987,11 @@ layout_owns_context(
 	if ((layout_containment(box) & 6U) != 0)
 		return 1;
 
-	/* A box that clips its overflow. */
+	/* A box that clips its overflow and can be scrolled (overflow: clip makes no formatting context). */
 	clips = layout_clips(box);
-	if (clips)
+	if (clips &&
+	    ((box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP) ||
+	     (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)))
 		return 1;
 
 	/* The displays that make a formatting context (an inline block, a flow-root, and the table cells laid out as blocks in this pass). */

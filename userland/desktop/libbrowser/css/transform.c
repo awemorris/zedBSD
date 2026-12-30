@@ -260,6 +260,47 @@ css_transform_own_matrix_moved(
 	transform_own_parts(&parts, width, height, offset, out);
 }
 
+/*
+ * Which way a style's own transform turns its front: 1 towards the viewer,
+ * -1 away, and 0 when it leaves no area.  The front is turned away when the
+ * determinant in the plane and the one in depth differ in sign: a turn about
+ * x or y by a half flips the plane only, while a mirror (scaleX(-1)) flips
+ * both.
+ * https://drafts.csswg.org/css-transforms-2/#backface-visibility-property
+ */
+int
+css_transform_facing(
+	const struct css_style *style)
+{
+	struct css_matrix plane_matrix;
+	double depth_matrix[16];
+	double plane;
+	double depth;
+
+	/* No transform shows the front. */
+	if (style->transform_op_count == 0 && style->transform_own == 0)
+		return 1;
+
+	/* The determinant of the matrix drawn, which is the plane's. */
+	css_transform_own_matrix(style, 0.0f, 0.0f, &plane_matrix);
+	plane = (double)plane_matrix.a * (double)plane_matrix.d - (double)plane_matrix.b * (double)plane_matrix.c;
+
+	/* The determinant in depth: the functions', times the scale property's (the turns and moves have one). */
+	css_transform_list_matrix3d(style->transform_ops, style->transform_op_count, 0.0f, 0.0f, depth_matrix);
+	depth = depth_matrix[0] * (depth_matrix[5] * depth_matrix[10] - depth_matrix[9] * depth_matrix[6]) -
+	    depth_matrix[4] * (depth_matrix[1] * depth_matrix[10] - depth_matrix[9] * depth_matrix[2]) +
+	    depth_matrix[8] * (depth_matrix[1] * depth_matrix[6] - depth_matrix[5] * depth_matrix[2]);
+	if ((style->transform_own & CSS_OWN_SCALE) != 0)
+		depth *= (double)style->scale_own[0] * (double)style->scale_own[1] * (double)style->scale_own[2];
+
+	/* A quarter turn shows its edge, and neither side. */
+	if (fabs(plane) < TRANSFORM_SINGULAR || depth == 0.0)
+		return 0;
+
+	/* The signs alike are the front. */
+	return (plane > 0.0) == (depth > 0.0) ? 1 : -1;
+}
+
 /* Takes a style's transform apart: the functions, the individual properties, the origin and the zoom (the list stays the style's). */
 void
 css_transform_parts_of(

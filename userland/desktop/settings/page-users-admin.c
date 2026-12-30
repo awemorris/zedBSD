@@ -6,11 +6,10 @@
  */
 
 /*
- * The Users page's administration (ws089-p026; docs/architecture/
- * security.md, "Account administration"): what an administrator changes
- * of the people's accounts, through the desktop
- * (kl_system_account_administer; on zedBSD the compositor runs
- * account-admin).  Settings holds no privilege.
+ * The Users page's administration (docs/architecture/security.md, "Account
+ * administration"): what an administrator changes of the people's accounts,
+ * through the desktop (kl_system_account_administer; on zedBSD the compositor
+ * runs account-admin).  Settings holds no privilege.
  *
  * The card shows under the list of users, for an administrator on a
  * desktop that administers the accounts (KL_SYSTEM_HAS_ADMINISTER).  A
@@ -43,9 +42,9 @@
 #define ADMIN_CANCEL		42
 
 /*
- * The most bytes account-admin takes of a name (ADMIN_NAME_MAX), a full
- * name (admin_display_valid) and a password (ACCOUNT_PASSWORD_MAX), which
- * the fields are limited to (ws177-p004).
+ * The most bytes account-admin takes of a name (ADMIN_NAME_MAX), a full name
+ * (admin_display_valid) and a password (ACCOUNT_PASSWORD_MAX), which the
+ * fields are limited to.
  */
 #define ADMIN_NAME_LIMIT	32U
 #define ADMIN_FULL_NAME_LIMIT	64U
@@ -116,7 +115,7 @@ se_users_admin_available(
 	if ((bits & KL_SYSTEM_HAS_ADMINISTER) == 0U)
 		return 0;
 
-	/* Not an administrator, as the desktop told of the user's own account (ws188-p002). */
+	/* Not an administrator, as the desktop told of the user's own account. */
 	if (!app->users.self_admin)
 		return 0;
 
@@ -225,8 +224,8 @@ se_users_admin_press(
 	int ready;
 
 	/*
-	 * While the list is read again (ws188-p002), its rows and changes wait:
-	 * a row chosen now could be another user's in the new list.
+	 * While the list is read again, its rows and changes wait: a row
+	 * chosen now could be another user's in the new list.
 	 */
 	users = &app->users;
 	reading = se_machine_reading(app, KL_MACHINE_USERS);
@@ -343,7 +342,7 @@ se_users_admin_key(
 	if (!users->admin_asked)
 		users->admin_message[0] = '\0';
 
-	/* The names' lengths for the tests (ws177-p004: the limits); a password's is not told. */
+	/* The names' lengths for the tests (the limits); a password's is not told. */
 	if (users->admin_focus == SE_ADMIN_NAME || users->admin_focus == SE_ADMIN_FULL_NAME)
 		se_log("USERS admin field=%d length=%lu", users->admin_focus, (unsigned long)users->admin_fields[users->admin_focus].length);
 
@@ -429,9 +428,9 @@ se_users_admin_wipe(
 		se_field_clear(&users->admin_fields[index]);
 
 	/*
-	 * Each field takes no more than account-admin does (ws177-p004): a
-	 * name of 32 bytes, a full name of 64 and passwords of 256, so a text
-	 * it would refuse cannot be typed.
+	 * Each field takes no more than account-admin does: a name of 32
+	 * bytes, a full name of 64 and passwords of 256, so a text it would
+	 * refuse cannot be typed.
 	 */
 	kl_field_set_limit(&users->admin_fields[SE_ADMIN_NAME], ADMIN_NAME_LIMIT);
 	kl_field_set_limit(&users->admin_fields[SE_ADMIN_FULL_NAME], ADMIN_FULL_NAME_LIMIT);
@@ -533,7 +532,7 @@ admin_ready(
 	if (users->admin_asked || users->admin_mode == SE_ADMIN_NONE)
 		return 0;
 
-	/* Not while the list is read again (its rows may name other users then, ws188-p002). */
+	/* Not while the list is read again (its rows may name other users then). */
 	reading = se_machine_reading(app, KL_MACHINE_USERS);
 	if (reading)
 		return 0;
@@ -807,7 +806,7 @@ admin_field_draw(
 	/* A click on it gives it the keyboard. */
 	se_ui_hit(app, &box, SE_HIT_CONTROL, ADMIN_FIELD_FIRST + index);
 
-	/* libkeiland's field: a password as dots, the login name plain, the full name with an input method (ws090-p007). */
+	/* libkeiland's field: a password as dots, the login name plain, the full name with an input method. */
 	kind = SE_FIELD_TEXT;
 	if (index == SE_ADMIN_NAME)
 		kind = SE_FIELD_PLAIN;

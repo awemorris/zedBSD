@@ -262,6 +262,8 @@ struct svg_style {
 	enum svg_baseline align;
 	/* visibility is hidden (or collapse): its own paints are not drawn, though its children's may be. */
 	int invisible;
+	/* pointer-events (css_pointer): which of its own paints a hit test finds. */
+	int pointer;
 	/* The id of the paint server (a gradient) the fill and the stroke name with a url(); empty for a plain paint. */
 	char fill_ref[SVG_REF_MAX];
 	char stroke_ref[SVG_REF_MAX];
@@ -926,6 +928,7 @@ static int svg_draws_nothing(const struct dom_element *svg);
 static int svg_text_color_glyph(struct svg_text *text, const struct dom_element *element, const struct svg_style *style, struct svg_shape *shape, const struct text_font *font, float size, uint32_t code_point);
 static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_text_box(struct svg_run *run, const struct dom_element *element, const struct svg_style *style, float box[4], int *has);
+static void svg_pointer_paints(struct svg_style *style);
 static int svg_paint_shape(struct svg_canvas *canvas, const struct dom_element *element, struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_has_markers(const struct dom_element *element, const struct svg_style *style);
 static int svg_paint_markers(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
@@ -1477,6 +1480,7 @@ svg_style_start(
 	style->baseline = SVG_BASELINE_AUTO;
 	style->align = SVG_BASELINE_AUTO;
 	style->invisible = 0;
+	style->pointer = CSS_POINTER_AUTO;
 	style->fill_ref[0] = '\0';
 	style->stroke_ref[0] = '\0';
 	style->marker_start[0] = '\0';
@@ -2550,7 +2554,7 @@ svg_draw_image(
 		covered = 0;
 		if (error == 0)
 			covered = svg_shape_covers(&shape, canvas->run->hit_x, canvas->run->hit_y, SVG_NONZERO);
-		if (covered)
+		if (covered && style->pointer != CSS_POINTER_NONE)
 			canvas->run->hit = canvas->run->use_count > 0 ? canvas->run->uses[0] : element;
 		free(shape.points);
 		return error;
@@ -2687,7 +2691,8 @@ svg_draw_element(
 	int error;
 
 	/* A shape with neither a fill, a stroke nor markers draws nothing. */
-	if (style->fill_none && style->stroke_none && !svg_has_markers(element, style))
+	if (style->fill_none && style->stroke_none && !svg_has_markers(element, style) &&
+	    (!canvas->run->hit_mode || style->pointer <= CSS_POINTER_VISIBLE_PAINTED))
 		return 0;
 	memset(&shape, 0, sizeof(shape));
 
@@ -2706,6 +2711,47 @@ svg_draw_element(
 	error = svg_paint_shape(canvas, element, &shape, matrix, style);
 	free(shape.points);
 	return error;
+}
+
+/*
+ * Makes the paints of a style the ones its pointer-events lets a hit test
+ * find: a fill or a stroke it names counts even when none is painted, and
+ * one it leaves out does not.
+ */
+static void
+svg_pointer_paints(
+	struct svg_style *style)
+{
+	int filled;
+	int stroked;
+
+	/* What is painted counts for the other values. */
+	switch (style->pointer) {
+	case CSS_POINTER_VISIBLE_FILL:
+	case CSS_POINTER_FILL:
+		filled = 1;
+		stroked = 0;
+		break;
+	case CSS_POINTER_VISIBLE_STROKE:
+	case CSS_POINTER_STROKE:
+		filled = 0;
+		stroked = 1;
+		break;
+	case CSS_POINTER_VISIBLE:
+	case CSS_POINTER_ALL:
+	case CSS_POINTER_BOUNDING_BOX:
+		filled = 1;
+		stroked = 1;
+		break;
+	default:
+		return;
+	}
+
+	/* A plain paint stands for each one, whatever paints it. */
+	style->fill_ref[0] = '\0';
+	style->stroke_ref[0] = '\0';
+	style->fill_none = !filled;
+	style->stroke_none = !stroked;
 }
 
 /* Fills and then strokes a shape's outline with an element's paints; a hit test notes the element when the outline covers its point. */
@@ -2728,6 +2774,7 @@ svg_paint_shape(
 	float bbox[4];
 	float scale;
 	float reach;
+	int touched;
 	int error;
 	struct svg_style hit_style;
 	struct svg_gradient gradient;
@@ -2738,12 +2785,19 @@ svg_paint_shape(
 	if (style->invisible)
 		return 0;
 
+	/* What opts out of the pointer is not hit either (it still gives a clip path its shape, and has a place). */
+	touched = canvas->run->hit_mode && canvas->run->find == NULL && canvas->run->clip_count <= canvas->run->mask_count;
+	if (touched && style->pointer == CSS_POINTER_NONE)
+		return 0;
+
 	/* A hit test finds a paint that is not none however faint it is drawn: the opacities do not count. */
 	if (canvas->run->hit_mode) {
 		hit_style = *style;
 		hit_style.fill_opacity = 1.0f;
 		hit_style.stroke_opacity = 1.0f;
 		hit_style.opacity = 1.0f;
+		if (touched)
+			svg_pointer_paints(&hit_style);
 		style = &hit_style;
 	}
 	error = 0;
@@ -3859,7 +3913,7 @@ svg_text_font(
 		if (((computed->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
-	(void)text_select_families(run->text, run->font_scope, families, (size_t)computed->family_count, style->font_weight, computed->font_italic, font, &serial);
+	(void)text_select_families(run->text, run->font_scope, families, (size_t)computed->family_count, computed->font_palettes, style->font_weight, computed->font_italic, font, &serial);
 }
 
 /*
@@ -9240,6 +9294,7 @@ svg_css_apply(
 		style->font_weight = computed->font_weight;
 	style->monospace = computed->generic_family == CSS_FAMILY_MONOSPACE;
 	style->invisible = computed->visibility != 0;
+	style->pointer = computed->pointer_events;
 	/* The lengths of its shape: svg_geometry holds the first seven in order, and the width and height follow them. */
 	memcpy(style->geometry, computed->svg_geometry, sizeof(computed->svg_geometry));
 	style->geometry[SVG_GEOMETRY_WIDTH] = computed->width;
@@ -9311,6 +9366,7 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->font_adjust, sizeof(computed->font_adjust));
 	hash = svg_hash_bytes(hash, &computed->family_count, sizeof(computed->family_count));
 	hash = svg_hash_bytes(hash, &computed->family_generics, sizeof(computed->family_generics));
+	hash = svg_hash_bytes(hash, computed->font_palettes, sizeof(computed->font_palettes));
 	for (index = 0; index < computed->family_count; index++)
 		hash = svg_hash_string(hash, computed->families[index]);
 	hash = svg_hash_bytes(hash, &computed->visibility, sizeof(computed->visibility));

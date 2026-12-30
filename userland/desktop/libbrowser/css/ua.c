@@ -170,6 +170,7 @@ const char css_user_agent_sheet[] =
 	"input[type=date], input[type=datetime-local], input[type=month], input[type=week], input[type=time] {"
 	" padding: 0; padding-inline-start: 1px; font-family: monospace; }\n"
 	"select { border: 1px solid light-dark(#767676, #858585); background-color: Field; box-sizing: border-box; cursor: default; }\n"
+	"select:not([multiple]):is(:not([size]), [size=\"\"], [size=\"0\"], [size=\"1\"]) { background-color: ButtonFace; }\n"
 	"label { cursor: default; }\n"
 	"optgroup { font-weight: bolder; }\n"
 	"option { font-weight: normal; display: block; padding-inline: 2px; padding-block: 0 1px; white-space: nowrap;"

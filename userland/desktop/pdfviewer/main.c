@@ -25,6 +25,7 @@
 #include "window.h"
 #include "../picture/png-write.h"
 
+#include "userland/desktop/drop-path/drop-path.h"
 #include "userland/desktop/paths.h"
 #include "userland/desktop/typed-log.h"
 
@@ -33,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* The font used unless told otherwise. */
@@ -53,6 +55,9 @@
 
 /* The application's identity in the compositor and the recent files. */
 #define MAIN_APPLICATION	"pdfviewer"
+
+/* The most bytes of a file's name the question before a print shows. */
+#define MAIN_ASK_NAME		80U
 
 /* An image dragged out of the window: drawn at twice the page's points, its longer side at most this (ws189-p003). */
 #define MAIN_DRAG_SCALE		2.0
@@ -119,6 +124,9 @@ static struct pv_bar main_bar;
  */
 static struct kl_file_chooser *main_chooser;
 
+/* Whether the drag now over the window is the window's own, which is not taken; set when it enters. */
+static int main_drop_own;
+
 /*
  * The application (WS131 p017, libkeiland's kl_app): the connection, its
  * one queue of inputs (the window's, the actions of its menus and
@@ -156,6 +164,7 @@ static int main_loop(const struct main_options *options);
 static int main_frame(void);
 static int main_resize(void);
 static void main_window_event(const struct kl_window_event *event);
+static void main_drop(const struct kl_window_event *event);
 static void main_event(enum pv_event_type type, const struct kl_window_event *event, struct pv_event *input);
 static int main_keyboard_inset(void *data, int right, int bottom, unsigned reason);
 static void main_choose(void);
@@ -165,6 +174,7 @@ static int main_canvas_make(void);
 static void main_state(struct pv_state *state);
 static void main_opened(void);
 static void main_annotate(void);
+static void main_print_ask(void);
 static void main_print(void);
 static void main_print_follow(void);
 static void main_appearance_changed(void);
@@ -241,6 +251,11 @@ main(
 		pv_app_action(&main_app, PV_ACTION_MODE_PAGE);
 	if (options.file != NULL)
 		(void)pv_app_open(&main_app, options.file);
+
+	/* Files dragged from other windows are taken and the first one opened. */
+	error = kl_window_accept_drops(main_window.kui, KL_DROP_URIS);
+	if (error != 0)
+		pv_log("DND none errno=%d", error);
 
 	/* The accent of the desktop's theme (the application's); the viewer's other colours follow the theme by themselves (draw.c). */
 	main_accent();
@@ -526,9 +541,13 @@ main_loop(
 			main_annotate();
 		}
 
-		/* A print asked for (ws145-p007), and the one under way followed. */
+		/* A print asked for is asked about first; answered Print, it is sent. */
 		if (main_app.want_print) {
 			main_app.want_print = 0;
+			main_print_ask();
+		}
+		if (main_app.want_print_now) {
+			main_app.want_print_now = 0;
 			main_print();
 		}
 
@@ -539,6 +558,7 @@ main_loop(
 		if (main_app.want_find_focus) {
 			main_app.want_find_focus = 0;
 			if (main_titlebar.shown) {
+				pv_page_bar_close(&main_app);
 				pv_titlebar_focus_find(&main_titlebar);
 			} else {
 				pv_find_bar_open(&main_app);
@@ -721,6 +741,15 @@ main_window_event(
 	struct pv_event input;
 	int taken;
 
+	/* A drag from another window is the window's, whatever is shown over the pages. */
+	if (event->kind == KL_WINDOW_DROP_ENTER ||
+	    event->kind == KL_WINDOW_DROP_MOTION ||
+	    event->kind == KL_WINDOW_DROP_LEAVE ||
+	    event->kind == KL_WINDOW_DROP) {
+		main_drop(event);
+		return;
+	}
+
 	/* The find field inside the window takes its inputs first (ws177-p043). */
 	taken = pv_bar_input(&main_bar, &main_app, event);
 	if (taken)
@@ -792,6 +821,85 @@ main_window_event(
 		break;
 	case KL_WINDOW_CLOSE:
 		main_closed = 1;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Takes drag and drop's inputs: a drag of files is taken as a copy, unless
+ * a question, the password card or the chooser is up or the drag is the
+ * window's own, and a drop opens the first file in this window.  A folder
+ * is refused.
+ */
+static void
+main_drop(
+	const struct kl_window_event *event)
+{
+	struct stat status;
+	char path[PV_PATH_MAX];
+	char *list;
+	size_t length;
+	unsigned type;
+	unsigned files;
+	int refused;
+	int error;
+	int found;
+
+	/* Whose drag it is, told when it comes. */
+	if (event->kind == KL_WINDOW_DROP_ENTER)
+		main_drop_own = event->pressed;
+	refused = 0;
+	if (main_drop_own || main_app.choosing || main_app.ask_print || main_app.asking_password)
+		refused = 1;
+
+	/* Each of the drag and drop inputs. */
+	switch (event->kind) {
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+		if (refused) {
+			kl_window_answer_drop(main_window.kui, 0U, 0U);
+		} else {
+			kl_window_answer_drop(main_window.kui, KL_DND_COPY, KL_DND_COPY);
+		}
+
+		/* Answered. */
+		break;
+	case KL_WINDOW_DROP_LEAVE:
+		main_drop_own = 0;
+		break;
+	case KL_WINDOW_DROP:
+		/* The list of files dropped. */
+		error = kl_window_receive_drop(main_window.kui, &list, &length, &type);
+		if (refused || error != 0 || type != KL_DROP_URIS) {
+			pv_log("DND drop refused errno=%d type=%u", error, type);
+			free(list);
+			kl_window_finish_drop(main_window.kui, 0U);
+			break;
+		}
+
+		/* The first file of this machine it names. */
+		error = dp_first_path(list, length, path, sizeof(path), &files);
+		free(list);
+		pv_log("DROP files=%u error=%d", files, error);
+		if (error != 0) {
+			kl_window_finish_drop(main_window.kui, 0U);
+			break;
+		}
+
+		/* A folder or anything else that is not a file is refused; a path with nothing there is left to the open to tell. */
+		found = stat(path, &status);
+		if (found == 0 && !S_ISREG(status.st_mode)) {
+			pv_log("DND drop refused errno=%d type=%u", EISDIR, type);
+			kl_window_finish_drop(main_window.kui, 0U);
+			break;
+		}
+
+		/* The source is let go before the document is read, then it is opened. */
+		kl_window_finish_drop(main_window.kui, KL_DND_COPY);
+		(void)pv_app_open(&main_app, path);
+		main_app.dirty = 1;
 		break;
 	default:
 		break;
@@ -947,6 +1055,8 @@ main_state(
 	state->fit = (int)main_app.fit;
 	state->thumbnails = main_app.thumbnails;
 	state->has_selection = main_app.has_selection;
+	state->has_contents = main_app.has_document && main_app.document.outline != NULL;
+	state->contents = main_app.thumbnails && main_app.contents;
 }
 
 /* After a document opened: the window's title names it, and it joins the recent files. */
@@ -991,7 +1101,8 @@ main_annotate(void)
 {
 	struct kl_launch_options options;
 	char resolved[PATH_MAX];
-	const char *arguments[3];
+	const char *arguments[4];
+	char page[32];
 	char *absolute;
 	int usable;
 	int error;
@@ -1009,10 +1120,12 @@ main_annotate(void)
 	if (absolute == NULL)
 		snprintf(resolved, sizeof(resolved), "%s", main_app.document.path);
 
-	/* Starts Notes with the path. */
+	/* Starts Notes with the path, on the page shown here. */
+	(void)snprintf(page, sizeof(page), "--page=%lu", (unsigned long)pv_app_current_page(&main_app) + 1UL);
 	arguments[0] = MAIN_NOTES;
-	arguments[1] = resolved;
-	arguments[2] = NULL;
+	arguments[1] = page;
+	arguments[2] = resolved;
+	arguments[3] = NULL;
 	memset(&options, 0, sizeof(options));
 	options.argv = arguments;
 	options.from = main_window.kui;
@@ -1049,6 +1162,99 @@ main_accent(void)
 	/* The theme's accent colours. */
 	theme = kl_theme_default();
 	pv_draw_set_accent(theme->accent, theme->accent_ink);
+}
+
+/*
+ * Asks whether to print the document, naming the default printer and the
+ * pages (a press of Ctrl+P by mistake sends no paper); without a printer it
+ * says so.
+ */
+static void
+main_print_ask(void)
+{
+	struct kl_printer printers[KL_PRINTERS_MAX];
+	struct kl_system *system;
+	const struct kl_printer *printer;
+	const char *name;
+	const char *slash;
+	const char *where;
+	const char *more;
+	unsigned long pages;
+	unsigned capabilities;
+	unsigned changed;
+	size_t length;
+	size_t count;
+	size_t index;
+
+	/* A document to print, and no question asked already. */
+	if (!main_app.has_document || main_app.ask_print)
+		return;
+
+	/* The desktop's printers. */
+	system = kl_app_system(main_kl);
+	capabilities = 0U;
+	if (system != NULL)
+		capabilities = kl_system_capabilities(system);
+	if ((capabilities & KL_SYSTEM_HAS_PRINTERS) == 0U) {
+		pv_app_message(&main_app, "This desktop cannot print.", 4000U);
+		pv_log("PRINT none");
+		return;
+	}
+
+	/* As the compositor has them now (a print under way keeps them fresh, and its changes are its own to take). */
+	if (main_print_request == 0U && main_print_job == 0U)
+		(void)kl_system_dispatch(system, &changed);
+	count = kl_system_printers_get(system, printers, KL_PRINTERS_MAX);
+	if (count == 0U) {
+		pv_app_message(&main_app, "No printer is set up. Add one in Settings.", 4000U);
+		pv_log("PRINT no-printer");
+		return;
+	}
+
+	/* A question that cannot be drawn is not asked, and nothing is sent without it. */
+	if (!main_bar.text_ready) {
+		pv_app_message(&main_app, "The document could not be printed.", 4000U);
+		return;
+	}
+
+	/* The default printer, else the first. */
+	printer = &printers[0];
+	for (index = 0U; index < count; index++) {
+		if ((printers[index].flags & KL_PRINTER_DEFAULT) != 0U) {
+			printer = &printers[index];
+			break;
+		}
+	}
+	where = printer->name;
+	if (where[0] == '\0')
+		where = printer->host;
+
+	/* The file's name, a long one cut at a character's start. */
+	name = main_app.document.path;
+	slash = strrchr(name, '/');
+	if (slash != NULL)
+		name = slash + 1;
+	length = strlen(name);
+	more = "";
+	if (length > MAIN_ASK_NAME) {
+		length = MAIN_ASK_NAME;
+		while (length > 0U && ((unsigned char)name[length] & 0xc0U) == 0x80U)
+			length--;
+		more = "\xe2\x80\xa6";
+	}
+
+	/* The question's words. */
+	(void)snprintf(main_app.ask_title, sizeof(main_app.ask_title), "Print \"%.*s%s\"?", (int)length, name, more);
+	pages = (unsigned long)main_app.document.count;
+	if (pages == 1UL)
+		(void)snprintf(main_app.ask_body, sizeof(main_app.ask_body), "1 page will be sent to %s.", where);
+	else
+		(void)snprintf(main_app.ask_body, sizeof(main_app.ask_body), "%lu pages will be sent to %s.", pages, where);
+
+	/* Asked. */
+	main_app.ask_print = 1;
+	main_app.dirty = 1;
+	pv_log("PRINT ask");
 }
 
 /*
@@ -1090,7 +1296,7 @@ main_print(void)
 	}
 
 	/* Answered later. */
-	pv_app_message(&main_app, "Sending to the printer...", 0U);
+	pv_app_tell(&main_app, "Sending to the printer...", 0U);
 }
 
 /* Follows the print under way: its answer, then its job to its end. */
@@ -1146,9 +1352,9 @@ main_print_follow(void)
 		pv_log("PRINT job=%u state=%u detail=%s", jobs[index].job, jobs[index].state, jobs[index].detail);
 		main_print_job = 0U;
 		if (jobs[index].state == KL_PRINT_DONE)
-			pv_app_message(&main_app, "Printed.", 4000U);
+			pv_app_tell(&main_app, "Printed.", 4000U);
 		else if (jobs[index].state == KL_PRINT_CANCELLED)
-			pv_app_message(&main_app, "The printing was cancelled.", 4000U);
+			pv_app_tell(&main_app, "The printing was cancelled.", 4000U);
 		else
 			pv_app_message(&main_app, "The printer could not print the document.", 5000U);
 	}

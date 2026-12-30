@@ -7373,6 +7373,7 @@ frame_tree(
 	double high_y;
 	double exact_width;
 	double exact_height;
+	layout_unit moved_by;
 	int viewport_width;
 	int viewport_height;
 	int current_width;
@@ -7417,6 +7418,14 @@ frame_tree(
 	/* A scroll the document no longer reaches (it shrank, or its frame grew) is kept inside it, and laid out at that. */
 	if (status == 0) {
 		page_scroll_limits(&record->tree, (double)viewport_width, (double)viewport_height, &low_x, &high_x, &low_y, &high_y);
+
+		/* What moved the content above the viewport's anchor moves the scroll by as much (css-scroll-anchoring). */
+		if (transition == NULL && !apart && scroll_y > 0.0 && record->tree.root != NULL) {
+			moved_by = layout_anchor_moved(document, &document->node, record->tree.root, 0);
+			scroll_y += (double)layout_to_px(moved_by) / zoom;
+		}
+
+		/* The scroll kept within what the document scrolls over. */
 		page_scroll_clamp(&scroll_x, low_x / zoom, high_x / zoom);
 		page_scroll_clamp(&scroll_y, low_y / zoom, high_y / zoom);
 		if (scroll_x != document->scroll_x || scroll_y != document->scroll_y) {
@@ -7425,6 +7434,10 @@ frame_tree(
 
 			/* Its scroll events are noted on the page's thread once the lend is back (this may be a painting). */
 			frame_scroll_note(page, &document->node);
+
+			/* The containers this tree held elsewhere are written back before the tree goes: its notes are already the new ones. */
+			if (transition == NULL)
+				frame_scroll_settle(page, &record->tree);
 			page_child_tree_unref(record);
 			page->frame_why = PAGE_FRAME_WHY_SCROLL;
 
@@ -7459,8 +7472,13 @@ frame_tree(
 	*out = record;
 
 	/* The elements the layout held are written back, not in a view transition's tree, and noted as the document is. */
-	if (transition == NULL)
+	if (transition == NULL) {
 		frame_scroll_settle(page, &record->tree);
+
+		/* What the viewport now holds in place is noted for the next layout. */
+		if (!apart)
+			layout_anchor_frame_note(document, &record->tree, zoom);
+	}
 	page_frame_scrolls_note(page);
 
 	/* The tree holds its engine itself. */
@@ -9195,7 +9213,7 @@ frame_scroll_kept(
 	/* The viewport of a frame takes its root's behavior, whether or not the document overflows it. */
 	if (!document) {
 		/* Only a scroll container has a behavior: a list, a textarea, or a box that clips and may be scrolled. */
-		list = box->kind == LAYOUT_REPLACED && box->control == DOM_CONTROL_SELECT;
+		list = box->control == DOM_CONTROL_SELECT && (box->kind == LAYOUT_REPLACED || (box->kind == LAYOUT_BLOCK && box->list_rows != NULL));
 		textarea = (box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_BLOCK) && box->control == DOM_CONTROL_TEXTAREA;
 		if (!list && !textarea) {
 			if (box->kind != LAYOUT_BLOCK)

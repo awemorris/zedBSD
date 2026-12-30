@@ -81,6 +81,12 @@
   var SAFE_PROMISE = Promise, PROMISE_THEN = UNCURRY(Promise.prototype.then), PROMISE_RESOLVE = Promise.resolve.bind(Promise), PROMISE_REJECT = Promise.reject.bind(Promise);
   var EVENT_TARGET_ADD = UNCURRY(EventTarget.prototype.addEventListener), EVENT_TARGET_REMOVE = UNCURRY(EventTarget.prototype.removeEventListener),
       EVENT_TARGET_DISPATCH = UNCURRY(EventTarget.prototype.dispatchEvent);
+  // Dispatches an event the browser fires (it is trusted) of a type; one a page's own constructor made instead, or a target or
+  // event of another kind, goes as a script's.
+  function fireOwn(target, ev, type) {
+    try { return native.fire(target, ev, type); } catch (e) { }
+    return EVENT_TARGET_DISPATCH(target, ev);
+  }
   // The built-ins a request is checked with, taken before any script of the page runs.  String's replace and split look
   // RegExp's members up as the page has them even when taken here, so the checks go through a string by its indexes.
   var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, SAFE_DOM_EXCEPTION = g.DOMException, REGEXP_EXEC = UNCURRY(RegExp.prototype.exec);
@@ -1937,12 +1943,12 @@
     var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : total === undefined ?
       new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded }) :
       new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total, lengthComputable: total > 0 });
-    EVENT_TARGET_DISPATCH(target, ev);
+    fireOwn(target, ev, type);
   }
   // An event of the upload object of an XMLHttpRequest: the events of its start and end tell the body's length even when it
   // is 0 (total), and those of a failure (no total) tell of nothing.
   function fireUpload(xhr, type, loaded, total) {
-    EVENT_TARGET_DISPATCH(xhr._upload, new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total || 0, lengthComputable: total !== undefined }));
+    fireOwn(xhr._upload, new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total || 0, lengthComputable: total !== undefined }), type);
   }
   // The length of a request's body as it is sent: a string goes as UTF-8 (an unpaired surrogate as U+FFFD).
   function sentLength(src) {
@@ -2079,6 +2085,8 @@
     get responseType() { return this._responseType; }
     set responseType(v) {
       if (this._state >= 3) throw new DOMException("Failed to set the 'responseType' property on 'XMLHttpRequest': responseType is fixed once the request is LOADING or DONE.", 'InvalidStateError');
+      if (this._state !== 0 && !this._async && native.scopeBase() === null)
+        throw new DOMException("Failed to set the 'responseType' property on 'XMLHttpRequest': a synchronous request made from a document has no response type of its own.", 'InvalidAccessError');
       var type = String(v);
       // A worker makes no documents, so it keeps the type it had.
       if (type === 'document' && native.scopeBase() !== null) return;
@@ -2168,6 +2176,8 @@
       if (!REGEXP_TEST(/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, m)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'open' on 'XMLHttpRequest': '" + m + "' is not a valid HTTP method.", 'SyntaxError');
       if (REGEXP_TEST(/^(connect|trace|track)$/i, m)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'open' on 'XMLHttpRequest': '" + m + "' HTTP method is unsupported.", 'SecurityError');
       if (METHODS[STRING_UPPER(m)]) m = STRING_UPPER(m);
+      if (async !== undefined && !async && this._responseType !== '' && native.scopeBase() === null)
+        throw new SAFE_DOM_EXCEPTION("Failed to execute 'open' on 'XMLHttpRequest': a synchronous request made from a document cannot have a response type set.", 'InvalidAccessError');
       this._abortQuiet();
       this._method = m;
       this._url = absoluteURL(SAFE_STRING(url), apiBase());

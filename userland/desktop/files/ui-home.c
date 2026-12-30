@@ -383,7 +383,7 @@ fm_home_draw(
 
 /*
  * Carries out a click on the dashboard: a folder card or pill opens its
- * folder, a recent file shows it in its folder, Show all opens the home
+ * folder, a recent file opens, Show all opens the home
  * folder or Recents.
  */
 void
@@ -422,7 +422,7 @@ fm_home_click(
 		location.kind = FM_LOCATION_RECENTS;
 		fm_ui_go(app, &location);
 	} else if (kind == FM_HIT_RECENT && index >= 0 && index < app->dashboard.recent_count) {
-		/* A recent file: its folder, with it selected (a double click opens it). */
+		/* A recent file opens at once, as the page's folders do; its folder is shown behind it, with it selected. */
 		snprintf(folder, sizeof(folder), "%s", app->dashboard.recents[index].path);
 		slash = strrchr(folder, '/');
 		if (slash == NULL)
@@ -435,7 +435,7 @@ fm_home_click(
 		tab = fm_ui_tab(app);
 		found = fm_select_find(tab, slash + 1);
 		fm_select_only(tab, found);
-		if (double_click != 0 && found >= 0)
+		if (found >= 0)
 			fm_ui_open(app, found);
 	}
 }

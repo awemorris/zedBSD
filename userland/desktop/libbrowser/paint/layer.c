@@ -125,8 +125,6 @@ static void layer_record_stage(struct paint_gpu *gpu, VkCommandBuffer commands, 
 static int build_other(struct layer_build *build, size_t grab, size_t *spare, int *spare_taken, size_t current, uint32_t width, uint32_t height, size_t *target);
 static void layer_barrier(VkCommandBuffer commands, const struct paint_gpu_layer *layer, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags source_stage, VkPipelineStageFlags target_stage, VkAccessFlags source_access, VkAccessFlags target_access);
 
-_Static_assert(CSS_FILTERS <= LAYER_FUNCTIONS, "a composition applies every color function a filter list can end with");
-
 /*
  * Makes the pool of pictures for a renderer: the render pass and the samplers
  * and descriptors the pictures use, and the two pipelines that compose and
@@ -378,6 +376,7 @@ layer_acquire(
 			continue;
 		layer->used = gpu->frame;
 		layer->stamp = wb_stats_now_us();
+		layer->found = 1;
 		layers->taken++;
 		*index = slot;
 		*cached = 1;
@@ -415,11 +414,14 @@ layer_acquire(
 		}
 	}
 
-	/* A drawn picture of a group is given up for the new one only when the budget has no room for another image. */
+	/*
+	 * A drawn picture of a group is given up for the new one only when the budget has no room for another image, or when
+	 * no frame has found it since it was drawn: a group that changes with each frame then goes through a few pictures.
+	 */
 	estimate = (size_t)round_width * (size_t)round_height * 4U;
 	stale = NULL;
 	stale_index = 0;
-	if (best != NULL && best->state == LAYER_DRAWN && !best->temp && layers->bytes + estimate <= layers->budget && layer_room(layers)) {
+	if (best != NULL && best->state == LAYER_DRAWN && !best->temp && (best->found || best->used + LAYER_UNFOUND_FRAMES > gpu->frame) && layers->bytes + estimate <= layers->budget && layer_room(layers)) {
 		stale = best;
 		stale_index = best_index;
 		best = NULL;
@@ -446,6 +448,7 @@ layer_acquire(
 	best->discard = 0;
 	best->temp = temp;
 	best->shared = 0;
+	best->found = 0;
 	best->used = gpu->frame;
 	best->stamp = wb_stats_now_us();
 	best->state = LAYER_RESERVED;
@@ -3215,9 +3218,9 @@ layer_filters(
 		functions++;
 	}
 
-	/* The color functions the list ends with go with the composition (unless the picture is turned: the CPU renderer applies them before it resamples the picture, which the composition would do after). */
+	/* The color functions the list ends with go with the composition (unless the picture is turned: the CPU renderer applies them before it resamples the picture, which the composition would do after); one composition applies LAYER_FUNCTIONS at most, as layer_filter_lead counts. */
 	trail = 0;
-	while (!turned && trail < functions && layer_filter_is_color(used[functions - 1 - trail]))
+	while (!turned && trail < functions && trail < LAYER_FUNCTIONS && layer_filter_is_color(used[functions - 1 - trail]))
 		trail++;
 	lead = functions - trail;
 

@@ -879,6 +879,10 @@ struct shell_tab_row {
 #define SHELL_MENU_CONTEXT_PASTE	9U
 #define SHELL_MENU_CONTEXT_ALL		10U
 
+/* The window menu's items that open a tab, and the one closed last again. */
+#define SHELL_MENU_TAB_NEW	11U
+#define SHELL_MENU_TAB_REOPEN	12U
+
 /* How many choices of the menu wait for the main loop at most. */
 #define SHELL_MENU_EVENTS	16U
 

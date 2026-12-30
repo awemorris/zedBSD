@@ -433,6 +433,8 @@ class GraphMailStore:
 
     def _become_sent(self, message):
         message["draft"] = False
+        # A sent message is dated when it was sent, as the service dates it.
+        message["date"] = int(datetime.datetime.now(tz=datetime.timezone.utc).timestamp())
         self.sent_ids.add(message["id"])
         self._move_message(message["id"], self._find_folder("sentitems")["id"])
 

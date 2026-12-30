@@ -8,7 +8,7 @@
 /*
  * The conversation of the PDF helper (protocol.h): one document, opened
  * once from the bytes that follow the first request, then the sizes of its
- * pages and tiles of them.  The process holds nothing of the program that
+ * pages, tiles of them, and their links and text.  The process holds nothing of the program that
  * started it and computes only: every request is checked, and a request
  * that is not as the protocol says ends it.
  *
@@ -23,6 +23,7 @@
 #include "userland/desktop/pdfhelper/protocol.h"
 
 #include <errno.h>
+#include <math.h>
 #include <pdf.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -81,6 +82,11 @@ static float serve_side(double side);
 static int serve_tile(struct serve *serve, const struct pdfp_message *request);
 static int serve_draw(struct serve *serve, const struct pdfp_message *request);
 static int serve_blank(uint32_t *tile, size_t count);
+static int serve_links(struct serve *serve, const struct pdfp_message *request);
+static int serve_links_payload(const struct serve *serve, const struct pdf_page_links *links, unsigned char **payload, uint32_t *count, uint32_t *uris_length);
+static int serve_text(struct serve *serve, const struct pdfp_message *request);
+static int serve_text_payload(const struct pdf_page_text *text, unsigned char **payload, uint32_t *count);
+static float serve_coordinate(double coordinate);
 static int serve_page_list(struct serve *serve, uint32_t page, struct pdf_display_list **list);
 static struct serve_page *serve_oldest(struct serve *serve, const struct serve_page *except);
 static void serve_trim(struct serve *serve, const struct serve_page *keep);
@@ -281,6 +287,12 @@ serve_request(
 	case PDFP_TILE:
 		status = serve_tile(serve, &request);
 		break;
+	case PDFP_LINKS:
+		status = serve_links(serve, &request);
+		break;
+	case PDFP_TEXT:
+		status = serve_text(serve, &request);
+		break;
 	default:
 		status = PDFP_EXIT_BAD_REQUEST;
 		break;
@@ -470,6 +482,279 @@ serve_blank(
 
 	/* Reports whether the tile is all white. */
 	return blank;
+}
+
+/* Answers the links of a page. */
+static int
+serve_links(
+	struct serve *serve,
+	const struct pdfp_message *request)
+{
+	struct pdfp_message reply;
+	struct pdf_page_links *links;
+	unsigned char *payload;
+	int error;
+
+	/* The page is the document's. */
+	if (request->page >= serve->page_count)
+		return PDFP_EXIT_BAD_REQUEST;
+
+	/* Reads the links; with no memory, the other pages' lists are let go and it is tried once more. */
+	links = NULL;
+	error = pdf_page_links_open(serve->document, (size_t)request->page, &links);
+	if (error == ENOMEM) {
+		serve_drop_others(serve, request->page);
+		error = pdf_page_links_open(serve->document, (size_t)request->page, &links);
+	}
+
+	/* The entries and URIs, without any for a page that could not be read. */
+	memset(&reply, 0, sizeof(reply));
+	payload = NULL;
+	if (error == 0)
+		error = serve_links_payload(serve, links, &payload, &reply.count, &reply.uris_length);
+	pdf_page_links_close(links);
+
+	/* The answer. */
+	reply.kind = PDFP_LINKS_REPLY;
+	reply.sequence = request->sequence;
+	reply.page = request->page;
+	reply.status = serve_status(error);
+	error = serve_answer(serve, &reply, payload);
+	free(payload);
+	if (error != 0)
+		return PDFP_EXIT_IO;
+
+	/* Succeeded: the next request may come. */
+	return SERVE_GO_ON;
+}
+
+/*
+ * Makes a LINKS answer's payload: the entries, then the URIs.  A link past
+ * what one answer holds is left out, and so is one the program would refuse.
+ * 0 or ENOMEM; count and uris_length are 0 on a failure.
+ */
+static int
+serve_links_payload(
+	const struct serve *serve,
+	const struct pdf_page_links *links,
+	unsigned char **payload,
+	uint32_t *count,
+	uint32_t *uris_length)
+{
+	const struct pdf_link *link;
+	struct pdfp_link entry;
+	unsigned char *bytes;
+	size_t total;
+	size_t uris;
+	size_t wanted;
+	size_t length;
+	size_t at;
+	uint32_t made;
+	uint32_t used;
+	int valid;
+
+	/* Nothing yet, and a page without links has no payload. */
+	*payload = NULL;
+	*count = 0U;
+	*uris_length = 0U;
+	total = links->count;
+	if (total > PDFP_LINKS_MAX)
+		total = PDFP_LINKS_MAX;
+	if (total == 0U)
+		return 0;
+
+	/* Room for every entry and for as many of the URIs as one answer holds. */
+	wanted = 0U;
+	for (at = 0U; at < total; at++) {
+		if (links->links[at].kind == PDF_LINK_URI)
+			wanted += strlen(links->links[at].uri);
+	}
+
+	if (wanted > PDFP_URIS_MAX)
+		wanted = PDFP_URIS_MAX;
+	bytes = malloc(total * PDFP_LINK_ENTRY + wanted);
+	if (bytes == NULL)
+		return ENOMEM;
+
+	/* The URIs go after the room of every entry, and are moved up once the entries are counted. */
+	uris = total * PDFP_LINK_ENTRY;
+	made = 0U;
+	used = 0U;
+	for (at = 0U; at < total; at++) {
+		link = &links->links[at];
+		memset(&entry, 0, sizeof(entry));
+		entry.left = serve_coordinate(link->left);
+		entry.top = serve_coordinate(link->top);
+		entry.right = serve_coordinate(link->right);
+		entry.bottom = serve_coordinate(link->bottom);
+
+		/* What the link goes to. */
+		length = 0U;
+		if (link->kind == PDF_LINK_URI) {
+			length = strlen(link->uri);
+			if (length > wanted - used)
+				break;
+			entry.kind = PDFP_LINK_URI;
+			entry.value = used;
+			entry.length = (uint32_t)length;
+		} else {
+			entry.kind = PDFP_LINK_PAGE;
+			entry.value = (uint32_t)link->page;
+			entry.page_top = -1.0f;
+			if (link->page_top >= 0.0)
+				entry.page_top = serve_coordinate(link->page_top);
+		}
+
+		/* One the program would refuse is not sent. */
+		valid = pdfp_link_valid(&entry, used + (uint32_t)length, serve->page_count);
+		if (!valid)
+			continue;
+		if (link->kind == PDF_LINK_URI)
+			memcpy(bytes + uris + used, link->uri, length);
+		used += (uint32_t)length;
+		pdfp_link_encode(bytes + (size_t)made * PDFP_LINK_ENTRY, &entry);
+		made++;
+	}
+
+	/* The URIs right after the last entry. */
+	memmove(bytes + (size_t)made * PDFP_LINK_ENTRY, bytes + uris, used);
+
+	/* Succeeded: the payload is the caller's to free. */
+	*payload = bytes;
+	*count = made;
+	*uris_length = used;
+	return 0;
+}
+
+/* Answers the text of a page. */
+static int
+serve_text(
+	struct serve *serve,
+	const struct pdfp_message *request)
+{
+	struct pdfp_message reply;
+	struct pdf_page_text *text;
+	unsigned char *payload;
+	int error;
+
+	/* The page is the document's. */
+	if (request->page >= serve->page_count)
+		return PDFP_EXIT_BAD_REQUEST;
+
+	/* Reads the text; with no memory, the other pages' lists are let go and it is tried once more. */
+	text = NULL;
+	error = pdf_page_text_open(serve->document, (size_t)request->page, &text);
+	if (error == ENOMEM) {
+		serve_drop_others(serve, request->page);
+		error = pdf_page_text_open(serve->document, (size_t)request->page, &text);
+	}
+
+	/* The entries, without any for a page that could not be read. */
+	memset(&reply, 0, sizeof(reply));
+	payload = NULL;
+	if (error == 0)
+		error = serve_text_payload(text, &payload, &reply.count);
+	pdf_page_text_close(text);
+
+	/* The answer. */
+	reply.kind = PDFP_TEXT_REPLY;
+	reply.sequence = request->sequence;
+	reply.page = request->page;
+	reply.status = serve_status(error);
+	error = serve_answer(serve, &reply, payload);
+	free(payload);
+	if (error != 0)
+		return PDFP_EXIT_IO;
+
+	/* Succeeded: the next request may come. */
+	return SERVE_GO_ON;
+}
+
+/*
+ * Makes a TEXT answer's payload: each character's code and the box of its
+ * four corners.  Characters past what one answer holds are cut off, the last
+ * one kept marked as ending its line.  0 or ENOMEM; count is 0 on a failure.
+ */
+static int
+serve_text_payload(
+	const struct pdf_page_text *text,
+	unsigned char **payload,
+	uint32_t *count)
+{
+	const struct pdf_text_character *character;
+	struct pdfp_character entry;
+	unsigned char *bytes;
+	size_t total;
+	size_t at;
+	size_t corner;
+	float across;
+	float down;
+
+	/* Nothing yet, and a page without text has no payload. */
+	*payload = NULL;
+	*count = 0U;
+	total = text->count;
+	if (total > PDFP_CHARACTERS_MAX)
+		total = PDFP_CHARACTERS_MAX;
+	if (total == 0U)
+		return 0;
+	bytes = malloc(total * PDFP_CHARACTER_ENTRY);
+	if (bytes == NULL)
+		return ENOMEM;
+
+	/* Each character, its corners' extremes. */
+	for (at = 0U; at < total; at++) {
+		character = &text->characters[at];
+		memset(&entry, 0, sizeof(entry));
+		entry.left = serve_coordinate(character->quad[0]);
+		entry.right = entry.left;
+		entry.top = serve_coordinate(character->quad[1]);
+		entry.bottom = entry.top;
+		for (corner = 1U; corner < 4U; corner++) {
+			across = serve_coordinate(character->quad[2U * corner]);
+			down = serve_coordinate(character->quad[2U * corner + 1U]);
+			if (across < entry.left)
+				entry.left = across;
+			if (across > entry.right)
+				entry.right = across;
+			if (down < entry.top)
+				entry.top = down;
+			if (down > entry.bottom)
+				entry.bottom = down;
+		}
+
+		/* A code no text has is shown as the replacement character. */
+		entry.character = character->character;
+		if (entry.character == 0U ||
+		    entry.character > 0x10ffffU ||
+		    (entry.character >= 0xd800U && entry.character <= 0xdfffU))
+			entry.character = 0xfffdU;
+
+		/* The line's end, also where the text is cut off. */
+		if ((character->flags & PDF_TEXT_LINE_END) != 0U)
+			entry.line_end = 1U;
+		if (at + 1U == total && total < text->count)
+			entry.line_end = 1U;
+		pdfp_character_encode(bytes + at * PDFP_CHARACTER_ENTRY, &entry);
+	}
+
+	/* Succeeded: the payload is the caller's to free. */
+	*payload = bytes;
+	*count = (uint32_t)total;
+	return 0;
+}
+
+/* A place on the shown page as a float within a page's largest size; 0 for one that is not a finite number. */
+static float
+serve_coordinate(
+	double coordinate)
+{
+	/* Not a number and no page's place. */
+	if (!isfinite(coordinate) || coordinate < 0.0)
+		return 0.0f;
+	if (coordinate > (double)PDFP_SIDE_MAX)
+		return PDFP_SIDE_MAX;
+	return (float)coordinate;
 }
 
 /* Finds a page's display list, reading the page when it is not kept; 0 or an errno value. */

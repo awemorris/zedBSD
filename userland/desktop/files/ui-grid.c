@@ -48,6 +48,7 @@
 
 static void grid_panel(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
 static void grid_title(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
+static void grid_show_cursor(struct fm_app *app);
 static void grid_items(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner);
 static void grid_field(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner, const struct kl_rect *slot);
 static void grid_cell(struct fm_app *app, struct kl_canvas *canvas, struct fm_entry *entry, int index, const struct kl_rect *slot);
@@ -126,6 +127,7 @@ fm_grid_draw(
 	/* The items, as a list or a grid, and the rubber band over them. */
 	kl_canvas_clip_push(canvas, &inner);
 	if (app->view == FM_VIEW_LIST) {
+		grid_show_cursor(app);
 		fm_list_draw(app, canvas, &inner);
 	} else {
 		grid_items(app, canvas, &inner);
@@ -320,6 +322,40 @@ grid_title(
 	(void)kl_text_draw(app->text, canvas, area->x + 24 + width + 12, baseline, count, strlen(count), GRID_TEXT_COUNT, 0, FM_COLOR_TEXT_SECONDARY);
 }
 
+/* Scrolls the item with the cursor into sight, once, when it was selected by a path (the items' place is laid out by now). */
+static void
+grid_show_cursor(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	struct kl_rect item;
+	int top;
+	int bottom;
+
+	/* Only when asked for. */
+	if (app->show_cursor == 0)
+		return;
+	app->show_cursor = 0;
+
+	/* An item that is still there. */
+	tab = fm_ui_tab(app);
+	if (tab->cursor < 0 || (size_t)tab->cursor >= tab->listing.count)
+		return;
+
+	/* Above the top: up to it; below the bottom: down to it; one in sight moves nothing. */
+	fm_view_item_rect(app, tab->cursor, &item);
+	top = app->layout.items.y;
+	if (app->view == FM_VIEW_LIST)
+		top += FM_LIST_HEADER;
+	bottom = app->layout.items.y + app->layout.items.height;
+	if (item.y < top)
+		tab->scroll -= top - item.y;
+	else if (item.y + item.height > bottom)
+		tab->scroll += item.y + item.height - bottom;
+	if (tab->scroll < 0)
+		tab->scroll = 0;
+}
+
 /* Draws the rows of cells that are in sight with libkeiland's grid, and records each cell. */
 static void
 grid_items(
@@ -343,6 +379,7 @@ grid_items(
 	app->layout.cell_width = GRID_CELL_WIDTH;
 	app->layout.cell_height = GRID_CELL_HEIGHT;
 	app->layout.content_height = grid.content_height + GRID_TITLE_HEIGHT + 8;
+	grid_show_cursor(app);
 
 	/* Each cell whose row is in sight. */
 	for (index = 0; index < tab->listing.count; index++) {

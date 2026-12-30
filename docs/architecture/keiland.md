@@ -1330,6 +1330,18 @@ Each document has one client, one thread and one reader process, `keiland-pdf`
 The page's thread never waits for the reader: it puts requests on a list and
 takes answers off one.
 
+The viewer asks the links of the pages on the screen and keeps those of up to
+32 pages. A click or a tap on one moves to its page and height, or follows an
+`http` or `https` URL (the frame's only, for a viewer in a frame) with no
+referrer; other schemes and a mouse moved from where it was pressed do nothing.
+
+Text is selected by the viewer in its own characters, not in the page's
+`Selection` (`pdf/pdf-text.c`): a press and drag, double and triple clicks,
+Shift, a finger's long press and Control with A; the characters of a page are
+asked of the reader only when a selection reaches it. A copy puts plain text,
+a newline between lines and pages, on the clipboard once its pages are read,
+and is given up past 4 MiB with a note.
+
 A reader is started only for a document that shows. The browser keeps the
 document's bytes in its own memory and sends them down a pipe each time a
 reader starts. The pixels come back in a shared file of two slots, and the
@@ -2059,13 +2071,13 @@ copy cannot replace it; only the log says so, and the file in `~/Pictures` is
 not affected.
 
 A notification tells how it went. "Screenshot saved" gives the file's name,
-with its number if it has one. "Screenshot not saved" gives the reason, for
+with its number if it has one; a click on it opens the picture in Image Viewer. "Screenshot not saved" gives the reason, for
 example that the disk is full. Only the file in `~/Pictures` counts as saved: when it could not be written
 but the copy in `/tmp` was, the notification still says "Screenshot not
 saved", and adds where the copy is. The notification is posted after the
 picture was taken, so it is not in the picture it speaks of. Like every
 notification, it does not cover a full-screen window; it is then only in the
-log of notifications, which **Super+N** opens.
+log of notifications, which **Super+N** opens, and the Notifications row of the panel under the status pill.
 
 There is no screenshot in these cases:
 

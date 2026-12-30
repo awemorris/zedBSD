@@ -2385,7 +2385,7 @@ compile_infer_names(
 		name_length = own->length;
 	}
 	compile_function_name(node, &name, &name_length);
-	js_infer_names(compiler->arena, compiler->stack_start, node, info->class_node, name, name_length);
+	js_infer_names(compiler->realm->heap, compiler->arena, compiler->stack_start, node, info->class_node, name, name_length);
 }
 
 /* Gives a function's name: the one given, or the node's own; the hidden binding of a default export names it default. */
@@ -2937,6 +2937,41 @@ compile_map_arguments(
 	js_emit3(fc, VM_OP_MAP_ARGUMENTS, fc->arguments_register, fc->env_register, constant);
 }
 
+/* Checks every name a program declares, so that one that is refused leaves none of them declared. */
+static void
+compile_check_globals(
+	struct js_function_compiler *fc)
+{
+	struct js_function_info *info;
+	struct js_global_lexical *lexical;
+	struct js_global_name *global;
+	struct js_hoisted *hoisted;
+	uint32_t key;
+	uint32_t mode;
+
+	/* The let and const, then the vars and functions against the realm's let and const. */
+	info = fc->info;
+	for (lexical = info->global_lexicals; lexical != NULL; lexical = lexical->next) {
+		key = js_constant_key(fc, lexical->name, lexical->length);
+		js_emit2(fc, VM_OP_DEFINE_GLOBAL_LEXICAL, key, VM_GLOBAL_CHECK_LEXICAL);
+	}
+	for (global = info->global_vars; global != NULL; global = global->next) {
+		key = js_constant_key(fc, global->name, global->length);
+		js_emit2(fc, VM_OP_DEFINE_GLOBAL_LEXICAL, key, VM_GLOBAL_CHECK_VAR);
+	}
+
+	/* The functions against the global object's properties. */
+	mode = VM_GLOBAL_CHECK_FUNCTION;
+	if (info->eval != 0)
+		mode = VM_GLOBAL_CHECK_EVAL_FUNCTION;
+	for (hoisted = info->hoisted; hoisted != NULL; hoisted = hoisted->next) {
+		if ((hoisted->node->flags & JS_FLAG_BLOCK_FUNCTION) != 0U)
+			continue;
+		key = js_constant_key(fc, hoisted->node->text, hoisted->node->text_length);
+		js_emit2(fc, VM_OP_DEFINE_GLOBAL_LEXICAL, key, mode);
+	}
+}
+
 /* Makes the function declarations of a function (the program's become globals, its vars too). */
 static void
 compile_hoisted(
@@ -2960,10 +2995,11 @@ compile_hoisted(
 		return;
 	}
 
-	/* A global that cannot be declared (a let of a name already taken) is thrown from the program's start. */
+	/* A global that cannot be declared (a let of a name already taken) is thrown from the program's start, before any is made. */
 	if (js_vars_are_global(info)) {
 		fc->line = info->node->line;
 		fc->column = info->node->column;
+		compile_check_globals(fc);
 	}
 
 	/* Each declaration (not one its block makes): its closure, bound to its name. */
@@ -3006,7 +3042,7 @@ compile_hoisted(
 	/* The program's let and const, in the realm's record, not usable before their declarations run. */
 	for (lexical = info->global_lexicals; lexical != NULL; lexical = lexical->next) {
 		key = js_constant_key(fc, lexical->name, lexical->length);
-		js_emit2(fc, VM_OP_DEFINE_GLOBAL_LEXICAL, key, (uint32_t)lexical->is_const);
+		js_emit2(fc, VM_OP_DEFINE_GLOBAL_LEXICAL, key, lexical->is_const ? VM_GLOBAL_DECLARE_CONST : VM_GLOBAL_DECLARE_LET);
 	}
 }
 
@@ -3703,11 +3739,16 @@ compile_for_await(
 	js_emit3(fc, VM_OP_GET_PROP, method, result, compile_ascii_key(fc, "done"));
 	js_emit_jump(fc, VM_OP_JUMP_IF_TRUE, method, ended);
 	js_emit3(fc, VM_OP_GET_PROP, value, result, compile_ascii_key(fc, "value"));
+
+	/*
+	 * The step is over once the value is read: a synchronous iterator is closed when the value it gave is awaited
+	 * and rejects (AsyncFromSyncIteratorContinuation), as for an exception from the body.
+	 */
+	js_load_value(fc, stepping, VM_VALUE_FALSE);
 	skip = js_label_new(fc);
 	js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, sync, skip);
 	compile_await_value(fc, value);
 	js_label_place(fc, skip);
-	js_load_value(fc, stepping, VM_VALUE_FALSE);
 
 	/* Each run of the body has its own let or const binding: a new environment for it. */
 	if (node->scope != NULL && node->scope->has_env)

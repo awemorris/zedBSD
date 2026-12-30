@@ -303,6 +303,8 @@ static const struct motion_field motion_fields[] = {
 	{ "content-visibility", "", MOTION_FIELD_CONTENT_VISIBILITY, 0 },
 	{ "object-fit", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, object_fit) },
 	{ "overflow-anchor", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_anchor) },
+	{ "backface-visibility", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, backface_hidden) },
+	{ "transform-style", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, transform_3d) },
 	{ "isolation", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, isolation) },
 	{ "mix-blend-mode", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, mix_blend_mode) },
 	{ "box-sizing", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, box_sizing) },
@@ -467,7 +469,7 @@ motion_svg_opacity_at(
 typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= CSS_MOTION_MASK_WORDS * 64 ? 1 : -1];
 
 /* How many items of a list of a transition's longhands are read, and the longest an item may be. */
-#define MOTION_ITEMS 16
+#define MOTION_ITEMS 32
 #define MOTION_TEXT 96
 
 /* The slots of the names of the lists of transition-property (a power of two). */
@@ -545,10 +547,13 @@ struct motion_value {
 	const struct vm_string *url;
 };
 
-/* Where a mix writes the lists it makes: the functions of transform, a grid's tracks, the shadows, the filter functions or a shape. */
+/*
+ * Where a mix writes the lists it makes: the functions of transform, a grid's tracks, the shadows, the filter functions or a shape.
+ * The tracks and the path data are allocated, NULL until a mix makes them, and freed by the buffer's owner.
+ */
 struct motion_buffer {
 	struct css_transform_op ops[CSS_TRANSFORMS];
-	struct css_track tracks[CSS_TRACKS];
+	struct css_track *tracks;
 	struct css_shadow shadows[CSS_SHADOWS];
 	struct css_filter filters[CSS_FILTERS];
 	char *path_data;
@@ -621,6 +626,7 @@ struct motion_clock {
 	double delay;
 	double duration;
 	double iterations;
+	double rate;
 	int forwards;
 	int has_held;
 	int has_progress;
@@ -774,6 +780,7 @@ static const char *const motion_names[MOTION_LENGTH_FIRST] = {
 static unsigned motion_shape_lengths(const struct css_shape *shape);
 static struct css_length *motion_shape_length(const struct css_shape *shape, unsigned index);
 static struct css_shape *motion_shape_copy(const struct css_shape *from);
+static void motion_mix_tracks(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static void motion_mix_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static void motion_scale_shape(struct motion_value *value, float ratio, const struct motion_value *near, struct css_calc_holder *holder);
 static void motion_scale_length(struct css_length *length, float ratio, const struct css_length *near, struct css_calc_holder *holder);
@@ -789,6 +796,7 @@ static int motion_channels_take(struct css_calc_holder *holder, struct motion_re
 static double motion_clock_span(const struct motion_clock *clock);
 static double motion_clock_end_time(const struct motion_clock *clock);
 static double motion_clock_elapsed(const struct motion_clock *clock, double now);
+static double motion_clock_rate(const struct motion_clock *clock);
 static double motion_run_elapsed(const struct motion_run *run, double now);
 static void motion_fill_run_listed(const struct motion_record *record, int kind, const struct motion_run *run, double elapsed, struct css_motion_listed *item);
 static void motion_fill_clock_listed(const struct motion_record *record, int kind, const struct motion_clock *clock, double elapsed, int ended, struct css_motion_listed *item);
@@ -2905,28 +2913,37 @@ motion_mix_track_length(
 }
 
 /*
- * Mixes two lists of a grid's tracks into tracks: the tracks that blend move (motion_track_blends), the others change at the halfway
- * point.  Lists of different lengths give the second (b is the cascade's value, whose line names and repeat the style keeps).
- * Returns how many tracks it wrote.
+ * Mixes two lists of a grid's tracks into out: the tracks that blend move (motion_track_blends), the others change at the halfway
+ * point.  The mixed tracks are in the buffer's own run.  Lists of different lengths, and no memory for the run, give the second list
+ * as it is (b is the cascade's value, whose line names and repeat the style keeps).
  */
-static int
+static void
 motion_mix_tracks(
 	const struct motion_value *a,
 	const struct motion_value *b,
 	float t,
 	struct css_calc_holder *holder,
-	struct css_track *tracks)
+	struct motion_value *out,
+	struct motion_buffer *buffer)
 {
 	const struct css_track *from;
 	const struct css_track *to;
+	struct css_track *tracks;
 	int index;
 
-	if (a->track_count != b->track_count) {
-		if (b->track_count > 0)
-			memcpy(tracks, b->tracks, (size_t)b->track_count * sizeof(*tracks));
-		return b->track_count;
-	}
-	for (index = 0; index < a->track_count && index < CSS_TRACKS; index++) {
+	/* The second list as it is, unless the two can be mixed. */
+	out->tracks = b->tracks;
+	out->track_count = b->track_count;
+	if (a->track_count != b->track_count || b->track_count <= 0)
+		return;
+
+	/* A run for the mixed tracks. */
+	tracks = malloc((size_t)b->track_count * sizeof(*tracks));
+	if (tracks == NULL)
+		return;
+
+	/* Each track of the two. */
+	for (index = 0; index < b->track_count; index++) {
 		from = &a->tracks[index];
 		to = &b->tracks[index];
 		tracks[index] = t < 0.5f ? *from : *to;
@@ -2941,7 +2958,11 @@ motion_mix_tracks(
 		if (from->minimum_rule == CSS_TRACK_MINIMUM_LENGTH)
 			tracks[index].minimum = motion_mix_track_length(&from->minimum, &to->minimum, t, holder);
 	}
-	return index;
+
+	/* The buffer's earlier run is freed only now, since a or b may have been in it. */
+	free(buffer->tracks);
+	buffer->tracks = tracks;
+	out->tracks = tracks;
 }
 
 /* A color that may be currentcolor of the text shadows, as the element's color. */
@@ -3488,8 +3509,7 @@ motion_mix(
 		break;
 	case MOTION_GRID_COLUMNS:
 	case MOTION_GRID_ROWS:
-		out->track_count = motion_mix_tracks(a, b, t, holder, buffer->tracks);
-		out->tracks = out->track_count > 0 ? buffer->tracks : NULL;
+		motion_mix_tracks(a, b, t, holder, out, buffer);
 		out->keyword = t < 0.5f ? a->keyword : b->keyword;
 		break;
 	default:
@@ -4134,6 +4154,16 @@ motion_clock_end_time(
 	return end_time;
 }
 
+/* The playback rate a clock's time runs at: a script's may be other than 1, the clock of a style's animation keeps none. */
+static double
+motion_clock_rate(
+	const struct motion_clock *clock)
+{
+	if (clock->rate == 0.0)
+		return 1.0;
+	return clock->rate;
+}
+
 /* Returns the current elapsed time of a CSS animation clock in seconds, clamping natural finish at end time. */
 static double
 motion_clock_elapsed(
@@ -4153,7 +4183,7 @@ motion_clock_elapsed(
 		return clock->ahead;
 
 	/* Clamps naturally finished unseeked animations to their non-negative end time. */
-	elapsed = now - clock->start;
+	elapsed = (now - clock->start) * motion_clock_rate(clock);
 	if (!clock->seeked && clock->has_progress) {
 		end_time = motion_clock_end_time(clock);
 		finite_end = isfinite(end_time);
@@ -4388,6 +4418,7 @@ motion_channel_apply(
 	int error;
 
 	buffer.path_data = NULL;
+	buffer.tracks = NULL;
 	memset(&buffer.room, 0, sizeof(buffer.room));
 	motion_get(style, kind, &base);
 
@@ -4489,6 +4520,7 @@ motion_channel_apply(
 			fresh = calloc(1U, sizeof(*fresh));
 			if (fresh == NULL) {
 				free(buffer.path_data);
+				free(buffer.tracks);
 				css_shape_room_free(&buffer.room);
 				return ENOMEM;
 			}
@@ -4509,6 +4541,7 @@ motion_channel_apply(
 			}
 			if (error != 0) {
 				free(buffer.path_data);
+				free(buffer.tracks);
 				css_shape_room_free(&buffer.room);
 				motion_run_free(fresh);
 				return error;
@@ -4538,6 +4571,7 @@ motion_channel_apply(
 			error = motion_keep(&active_run->to, &base, holder);
 			if (error != 0) {
 				free(buffer.path_data);
+				free(buffer.tracks);
 				css_shape_room_free(&buffer.room);
 				return error;
 			}
@@ -4547,7 +4581,9 @@ motion_channel_apply(
 			motion_bump_revision(motions);
 		}
 		free(buffer.path_data);
+		free(buffer.tracks);
 		buffer.path_data = NULL;
+		buffer.tracks = NULL;
 		css_shape_room_free(&buffer.room);
 	}
 	if (channel->moved) {
@@ -4575,6 +4611,7 @@ motion_channel_apply(
 	motion_current(kind, run, now, style->color, holder, &from, &buffer);
 	error = motion_put(intern, style, kind, &from);
 	free(buffer.path_data);
+	free(buffer.tracks);
 	css_shape_room_free(&buffer.room);
 	return error;
 }
@@ -6464,8 +6501,10 @@ css_motions_animation_progress(
 	double new_delay;
 	double new_duration;
 	double new_iterations;
+	double rate;
 	int infinite;
 	int ended;
+	int moving;
 	int paused;
 	int reverse;
 	int state_changed;
@@ -6523,17 +6562,26 @@ css_motions_animation_progress(
 		clock->pending = 1;
 		state_changed = 1;
 	}
-	elapsed = clock->has_held ? clock->held : now - clock->start;
+	rate = motion_clock_rate(clock);
+	elapsed = clock->has_held ? clock->held : (now - clock->start) * rate;
 	time = elapsed - clock->delay;
 	duration = clock->duration;
 	infinite = animation->iterations < 0.0f;
 	span_ms = duration_ms <= 0.0 ? 0.0 : (infinite ? HUGE_VAL : duration_ms * (double)animation->iterations);
 	span = infinite && duration_ms > 0.0 ? HUGE_VAL : span_ms / 1000.0;
+
+	/* Running backwards (a script's), the end itself is still in it, and it moves until it is back before its delay. */
 	ended = time >= span - MOTION_SLACK;
-	clock->end = infinite && duration_ms > 0.0 ? HUGE_VAL : clock->start + (delay_ms + span_ms) / 1000.0;
-	if (clock->timed != (!paused && !ended))
+	moving = !paused && !ended;
+	clock->end = infinite && duration_ms > 0.0 ? HUGE_VAL : clock->start + (delay_ms + span_ms) / 1000.0 / rate;
+	if (rate < 0.0) {
+		ended = time > span + MOTION_SLACK;
+		moving = !paused && time > 0.0;
+		clock->end = clock->start;
+	}
+	if (clock->timed != moving)
 		state_changed = 1;
-	clock->timed = !paused && !ended;
+	clock->timed = moving;
 	if (state_changed)
 		motion_bump_revision(motions);
 
@@ -6555,15 +6603,15 @@ css_motions_animation_progress(
 	/* The time shown, for the clock to become still at. */
 	clock->shown = time;
 
-	if (time < 0.0) {
+	if (time < 0.0 || (rate < 0.0 && time <= 0.0)) {
 		/* Before its delay. */
 		if (!animation->backwards)
 			return 0;
 		whole = 0.0;
 		at = 0.0;
-	} else if (ended) {
-		/* After its end: the end of the last iteration, or where a fractional count stops. */
-		if (!animation->forwards)
+	} else if (ended || time >= span - MOTION_SLACK) {
+		/* At its end or after it: the end of the last iteration, or where a fractional count stops. */
+		if (ended && !animation->forwards)
 			return 0;
 		at = infinite ? 1.0 : (double)animation->iterations;
 		whole = floor(at);
@@ -6613,7 +6661,7 @@ css_motions_animation_elapsed(
 	else if (clock->pending)
 		*elapsed = clock->ahead;
 	else
-		*elapsed = motion_now(motions) - clock->start;
+		*elapsed = (motion_now(motions) - clock->start) * motion_clock_rate(clock);
 	return 1;
 }
 
@@ -7902,8 +7950,8 @@ motion_scripted_find(
 /*
  * Sets an element's script animation of a number (a new one goes in the order of the numbers; when the element has CSS_SCRIPTED already, the
  * one of the lowest number is let go): its keyframes (the table owns the sheet from now on, on a failure too), its timing,
- * the easing of its whole iteration, and its clock at the time current (seconds), which runs or is held there.  The element's style
- * is computed again.  Gives ENOMEM when it cannot be kept.
+ * the easing of its whole iteration, and its clock at the time current (seconds), which runs at the playback rate (negative
+ * backwards; 0 is taken as 1) or is held there.  The element's style is computed again.  Gives ENOMEM when it cannot be kept.
  */
 int
 css_motions_scripted_set(
@@ -7914,6 +7962,7 @@ css_motions_scripted_set(
 	const struct css_animation *timing,
 	const char *easing,
 	double current,
+	double rate,
 	int running)
 {
 	struct motion_record *record;
@@ -7979,7 +8028,8 @@ css_motions_scripted_set(
 	now = motion_now(motions);
 	entry->clock.pending = 0;
 	entry->clock.still = 0;
-	entry->clock.start = now - current;
+	entry->clock.rate = isfinite(rate) && rate != 0.0 ? rate : 1.0;
+	entry->clock.start = now - current / entry->clock.rate;
 	entry->clock.has_held = !running;
 	entry->clock.held = running ? 0.0 : current;
 	entry->clock.end = HUGE_VAL;
@@ -8070,12 +8120,14 @@ css_motion_style_mix(
 	int error;
 
 	buffer.path_data = NULL;
+	buffer.tracks = NULL;
 	memset(&buffer.room, 0, sizeof(buffer.room));
 	motion_get(a, channel, &left);
 	motion_get(b, channel, &right);
 	motion_mix(channel, &left, &right, t, a->color, holder, &mixed, &buffer);
 	error = motion_put(intern, out, channel, &mixed);
 	free(buffer.path_data);
+	free(buffer.tracks);
 	css_shape_room_free(&buffer.room);
 	return error;
 }

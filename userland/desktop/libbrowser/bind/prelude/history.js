@@ -779,11 +779,19 @@
       }
       return out + STRING_SLICE(s, from);
     }
+    // What writes the string a javascript: URL gave in place of a top-level window's document.
+    var OPEN_DOCUMENT = document.open, WRITE_DOCUMENT = document.write, CLOSE_DOCUMENT = document.close;
     function runJavascriptURL(url) {
       var source = percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1));
       // Inline code: a policy that does not allow it stops the URL, quietly (the policy has said so).
       if (!native.javascriptURLAllowed('javascript:' + source)) return;
-      SET_TIMEOUT(function () { native.javascriptURLRun(source); }, 0);
+      SET_TIMEOUT(function () {
+        var made = native.javascriptURLRun(source);
+        if (typeof made !== 'string') return;
+        REFLECT_APPLY(OPEN_DOCUMENT, document, []);
+        REFLECT_APPLY(WRITE_DOCUMENT, document, [made]);
+        REFLECT_APPLY(CLOSE_DOCUMENT, document, []);
+      }, 0);
     }
     // Whether the policy of this window lets a URL it navigates another window to run: a javascript: URL runs in the window it is navigated in,
     // but the window that started the navigation is the one whose policy says (the other window's own check stays, as well).
@@ -1469,21 +1477,11 @@
     }));
     def(LocationProto, 'reload', function reload() { locationReload(); });
     (function () {
-      var loc = g.location, d = Object.getOwnPropertyDescriptor(g, 'location'), proto, dd;
+      var loc = g.location, d = Object.getOwnPropertyDescriptor(g, 'location');
       if (d && d.configurable) {
         OBJECT_DEFINE_PROPERTY(g, 'location', { get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get location() { return loc; } }, 'location').get,
           set: navigationEntry('set location', function (v) { setHref(String(v)); }),
           configurable: false, enumerable: true });
-      }
-      for (proto = document; proto && !Object.prototype.hasOwnProperty.call(proto, 'location'); proto = Object.getPrototypeOf(proto));
-      dd = proto ? Object.getOwnPropertyDescriptor(proto, 'location') : null;
-      if (dd && dd.get && dd.configurable) {
-        OBJECT_DEFINE_PROPERTY(proto, 'location', { get: dd.get, set: navigationEntry('set location', function (v) {
-            var l = REFLECT_APPLY(dd.get, this, []);
-            if (l === loc) setHref(String(v));
-            else if (l) l.href = v;
-          }),
-          configurable: true, enumerable: dd.enumerable });
       }
     })();
 
@@ -2574,10 +2572,11 @@
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
     // Without a form it is a clicked button's: the place an image button was clicked at (user and y), or else its popover is
-    // shown or hidden.
+    // shown or hidden; or it is a popover whose attribute changed (user is false).
     native.setFormSubmitter(function (form, submitter, user, y) {
       if (form !== null) submitForm(form, submitter, user);
       else if (user === null) activateInvoker(submitter);
+      else if (user === false) popoverChanged(submitter);
       else if (typeof shared.imageClicked === 'function') shared.imageClicked(submitter, user, y);
     });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {

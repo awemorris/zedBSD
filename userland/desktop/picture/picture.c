@@ -129,9 +129,9 @@ kl_picture_exif_orientation(
 
 	/* Looks through the directory's entries (twelve bytes each) for the orientation. */
 	for (index = 0; index < count; index++) {
-		/* An entry past the end of the block ends the search. */
+		/* An entry past the end of the block ends the search; a TIFF header too short holds none. */
 		offset = directory + 2U + (unsigned long)index * 12U;
-		if (offset > tiff_size - 12U)
+		if (tiff_size < 12U || offset > tiff_size - 12U)
 			return 1;
 
 		/* Another tag is passed over. */

@@ -974,6 +974,9 @@ dom_lookup_release(
 	struct dom_document *document)
 {
 	/* The lists were made with malloc. */
+	free(document->scroll_anchors);
+	document->scroll_anchors = NULL;
+	document->scroll_anchor_count = 0;
 	free(document->embedders);
 	document->embedders = NULL;
 	document->embedder_count = 0;

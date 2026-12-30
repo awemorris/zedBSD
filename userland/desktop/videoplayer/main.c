@@ -26,15 +26,20 @@
 
 #include <keiland/keiland.h>
 
-
+#include "userland/desktop/drop-path/drop-path.h"
 #include "userland/desktop/paths.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+
+/* The name the desktop knows the application by. */
+#define VP_APPLICATION		"videoplayer"
 
 /* The fonts, the window's size until the compositor gives one, and the longest wait while nothing moves (ms). */
 #define VP_FONT			KEILAND_DATADIR "/fonts/keiland.ttf"
@@ -166,6 +171,9 @@ struct vp_player {
 	int32_t click_x;
 	int32_t click_y;
 
+	/* Whether the drag now over the window is the window's own, which is not taken; set when it enters. */
+	int drop_own;
+
 	/*
 	 * The presenter (VP_GPU_PRESENT): whether it is open, when the overlay
 	 * (the bar, a notice, a picture the CPU scaled) was last drawn,
@@ -226,8 +234,10 @@ static int vp_parse(int argc, char **argv, unsigned *width, unsigned *height, un
 static void vp_media_log(void *context, const char *line);
 static int vp_loop(struct vp_player *player, unsigned timeout);
 static void vp_input(struct vp_player *player, const struct kl_window_event *event);
+static void vp_drop(struct vp_player *player, const struct kl_window_event *event);
 static void vp_action(struct vp_player *player, uint32_t action);
 static void vp_open(struct vp_player *player, const char *path);
+static void vp_opened(struct vp_player *player, const char *path);
 static void vp_toggle(struct vp_player *player);
 static void vp_states(struct vp_player *player);
 static void vp_choose(struct vp_player *player);
@@ -295,7 +305,7 @@ main(
 
 	/* The application and its window. */
 	memset(&app_options, 0, sizeof(app_options));
-	app_options.application = "videoplayer";
+	app_options.application = VP_APPLICATION;
 	player.app = kl_app_open(&app_options);
 	if (player.app == NULL) {
 		vp_log("FAILED operation=app error=%d", errno);
@@ -317,6 +327,11 @@ main(
 		kl_app_close(player.app);
 		return 1;
 	}
+
+	/* Files dragged from other windows are taken and the first one opened. */
+	error = kl_window_accept_drops(player.window, KL_DROP_URIS);
+	if (error != 0)
+		vp_log("DND none errno=%d", error);
 
 	/* Follow the compositor's scale. */
 	error = kl_window_follow_scale(player.window);
@@ -651,6 +666,12 @@ vp_input(
 		else if (event->code == VP_KEY_ESC && full)
 			vp_action(player, VP_ACTION_FULLSCREEN);
 		break;
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+	case KL_WINDOW_DROP_LEAVE:
+	case KL_WINDOW_DROP:
+		vp_drop(player, event);
+		break;
 	case KL_WINDOW_RESIZE:
 		player->resized = 1;
 		break;
@@ -667,6 +688,85 @@ vp_input(
 		break;
 	case KL_WINDOW_CLOSE:
 		player->quit = 1;
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Takes drag and drop's inputs: a drag of files is taken as a copy, unless
+ * the chooser is up or the drag is the window's own, and a drop opens the
+ * first file in this window.  A folder is refused.
+ */
+static void
+vp_drop(
+	struct vp_player *player,
+	const struct kl_window_event *event)
+{
+	struct stat status;
+	char path[PATH_MAX];
+	char *list;
+	size_t length;
+	unsigned type;
+	unsigned files;
+	int refused;
+	int error;
+	int found;
+
+	/* Whose drag it is, told when it comes. */
+	if (event->kind == KL_WINDOW_DROP_ENTER)
+		player->drop_own = event->pressed;
+	refused = 0;
+	if (player->drop_own || player->chooser != NULL)
+		refused = 1;
+
+	/* Each of the drag and drop inputs. */
+	switch (event->kind) {
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+		if (refused) {
+			kl_window_answer_drop(player->window, 0U, 0U);
+		} else {
+			kl_window_answer_drop(player->window, KL_DND_COPY, KL_DND_COPY);
+		}
+
+		/* Answered. */
+		break;
+	case KL_WINDOW_DROP_LEAVE:
+		player->drop_own = 0;
+		break;
+	case KL_WINDOW_DROP:
+		/* The list of files dropped. */
+		error = kl_window_receive_drop(player->window, &list, &length, &type);
+		if (refused || error != 0 || type != KL_DROP_URIS) {
+			vp_log("DND drop refused errno=%d type=%u", error, type);
+			free(list);
+			kl_window_finish_drop(player->window, 0U);
+			break;
+		}
+
+		/* The first file of this machine it names. */
+		error = dp_first_path(list, length, path, sizeof(path), &files);
+		free(list);
+		vp_log("DROP files=%u error=%d", files, error);
+		if (error != 0) {
+			kl_window_finish_drop(player->window, 0U);
+			break;
+		}
+
+		/* A folder or anything else that is not a file is refused; a path with nothing there is left to the open to tell. */
+		found = stat(path, &status);
+		if (found == 0 && !S_ISREG(status.st_mode)) {
+			vp_log("DND drop refused errno=%d type=%u", EISDIR, type);
+			kl_window_finish_drop(player->window, 0U);
+			break;
+		}
+
+		/* The source is let go before the file is read, then it is opened. */
+		kl_window_finish_drop(player->window, KL_DND_COPY);
+		vp_open(player, path);
+		player->dirty = 1;
 		break;
 	default:
 		break;
@@ -748,9 +848,13 @@ vp_open(
 	error = vp_media_open(&player->media, path);
 	vp_log("OPENED path=%s error=%d codec=%d", path, error, player->media.codec_problem);
 	if (error != 0) {
+		kl_window_set_title(player->window, "Video Player");
 		vp_notice(player, error, player->media.codec_problem);
 		return;
 	}
+
+	/* The window names the file, and the file is among the recent ones. */
+	vp_opened(player, path);
 
 	/* The first picture as soon as it is decoded, and playing. */
 	player->need_picture = 1;
@@ -761,7 +865,40 @@ vp_open(
 	vp_states(player);
 }
 
-/* Plays or pauses. */
+/* After a file opened: the window's title names it, and it joins the recent files. */
+static void
+vp_opened(
+	struct vp_player *player,
+	const char *path)
+{
+	char resolved[PATH_MAX];
+	char title[NAME_MAX + 32];
+	const char *name;
+	char *absolute;
+	int error;
+
+	/* The file's name without its folders. */
+	name = strrchr(path, '/');
+	if (name == NULL) {
+		name = path;
+	} else {
+		name++;
+	}
+
+	/* The title: the file's name and the application's. */
+	snprintf(title, sizeof(title), "%.*s \xe2\x80\x94 Video Player", NAME_MAX, name);
+	kl_window_set_title(player->window, title);
+
+	/* The recent files, by the absolute path. */
+	absolute = realpath(path, resolved);
+	if (absolute == NULL)
+		return;
+	error = kl_recent_add(resolved, VP_APPLICATION);
+	if (error != 0)
+		vp_log("RECENT failed error=%d", error);
+}
+
+/* Plays or pauses; with no file open, asks for one. */
 static void
 vp_toggle(
 	struct vp_player *player)
@@ -784,6 +921,8 @@ vp_toggle(
 		vp_log("PLAY shown=%u time_ms=%lld", player->shown, (long long)(vp_media_clock(&player->media) * 1000.0));
 		vp_media_play(&player->media);
 		player->dirty = 1;
+	} else {
+		vp_choose(player);
 	}
 }
 
@@ -1234,6 +1373,8 @@ vp_draw_picture(
 	struct kl_rect whole;
 	struct kl_text_line line;
 	struct app_frame *picture;
+	const char *message;
+	unsigned state;
 	int picture_width;
 	int picture_height;
 	int fitted;
@@ -1252,14 +1393,23 @@ vp_draw_picture(
 	kl_canvas_fill(&player->canvas, &whole, KL_RGB(0x000000));
 	picture = player->picture;
 
-	/* Without a picture, what the window has to say, in the middle. */
+	/* Without a picture, what the window has to say, in the middle: the notice, or how to open a file while none is open. */
 	if (picture == NULL) {
-		if (player->notice[0] == '\0')
+		kl_mutex_lock(&player->media.lock);
+
+		state = player->media.state;
+
+		kl_mutex_unlock(&player->media.lock);
+
+		message = player->notice;
+		if (message[0] == '\0' && state == VP_EMPTY)
+			message = "Open a video with Ctrl+O, or from Files";
+		if (message[0] == '\0')
 			return;
 		kl_text_metrics(&player->text, 16U, &line);
-		text_width = kl_text_width(&player->text, player->notice, strlen(player->notice), 16U, 0);
-		(void)kl_text_draw(&player->text, &player->canvas, ((int)player->width - text_width) / 2, (int)player->height / 2 + line.ascent / 2,
-		    player->notice, strlen(player->notice), 16U, 0, KL_RGB(0xe0e0e0));
+		text_width = kl_text_width(&player->text, message, strlen(message), 16U, 0);
+		(void)kl_text_draw(&player->text, &player->canvas, ((int)player->logical_width - text_width) / 2, (int)player->logical_height / 2 + line.ascent / 2,
+		    message, strlen(message), 16U, 0, KL_RGB(0xe0e0e0));
 		return;
 	}
 
@@ -1649,7 +1799,7 @@ vp_draw_bar(
 	bar.height = VP_BAR_HEIGHT;
 	kl_canvas_fill(&player->canvas, &bar, KL_RGBA(0x000000, 160));
 
-	/* Play or pause. */
+	/* Play or pause, or a file to open while none is. */
 	button.x = 12;
 	button.y = bar.y + 12;
 	button.width = 84;
@@ -1657,9 +1807,15 @@ vp_draw_bar(
 	label = "Play";
 	if (state == VP_PLAYING)
 		label = "Pause";
+	if (state == VP_EMPTY)
+		label = "Open\xe2\x80\xa6";
 	pressed = kl_button(player->ui, &player->style, VP_ID_PLAY, &button, label, 0U);
 	if (pressed)
 		vp_toggle(player);
+
+	/* Without a file there is no time to show. */
+	if (state == VP_EMPTY)
+		return;
 
 	/* The time now and the length. */
 	clock = vp_media_clock(&player->media);

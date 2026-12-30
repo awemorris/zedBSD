@@ -59,6 +59,7 @@ struct mr_view {
 	struct mr_line *lines;		/* the newest first */
 	size_t count;
 	size_t refused;			/* changes of reading, moving and removing that were refused */
+	size_t unsent;			/* messages the service refused to send */
 	struct mb_draft *drafts;	/* on this computer, the newest saved first */
 	size_t draft_count;
 	char (*going)[37];		/* drafts that were sent: they are to be removed */

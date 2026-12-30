@@ -1209,7 +1209,7 @@ wait_dropped(
 	}
 }
 
-/* T1: a turn the table holds: one reading of it and one change. */
+/* A turn the table holds: one reading of it and one change. */
 static void
 test_held(void)
 {
@@ -1278,7 +1278,7 @@ test_held(void)
 	teardown(watch, accountd, daemon);
 }
 
-/* T2: a moved turn, held or not: only that turn changes or goes. */
+/* A moved turn, held or not: only that turn changes or goes. */
 static void
 test_moved(void)
 {
@@ -1316,7 +1316,7 @@ test_moved(void)
 	}
 }
 
-/* T3: moved far: a yearly turn by 200 days, and a weekly one out of the span. */
+/* Moved far: a yearly turn by 200 days, and a weekly one out of the span. */
 static void
 test_far(void)
 {
@@ -1351,7 +1351,7 @@ test_far(void)
 	teardown(watch, accountd, daemon);
 }
 
-/* T4: a turn or series removed elsewhere, and a turn nobody knows. */
+/* A turn or series removed elsewhere, and a turn nobody knows. */
 static void
 test_gone(void)
 {
@@ -1406,7 +1406,7 @@ test_gone(void)
 	}
 }
 
-/* T5: the clock of the series' zone names the turn, over its changes. */
+/* The clock of the series' zone names the turn, over its changes. */
 static void
 test_zones(void)
 {
@@ -1451,7 +1451,7 @@ test_zones(void)
 	}
 }
 
-/* T6: every request of the search and of the writing cut or refused. */
+/* Every request of the search and of the writing cut or refused. */
 static void
 test_faults(void)
 {
@@ -1518,7 +1518,7 @@ test_faults(void)
 	}
 }
 
-/* T6: the daemon killed at each step, and during each request. */
+/* The daemon killed at each step, and during each request. */
 static void
 test_kills(void)
 {
@@ -1603,7 +1603,7 @@ test_kills(void)
 	}
 }
 
-/* T7: somebody else's change of the turn: kept, a clash, or between. */
+/* Somebody else's change of the turn: kept, a clash, or between. */
 static void
 test_elsewhere(void)
 {
@@ -1648,7 +1648,7 @@ test_elsewhere(void)
 	}
 }
 
-/* T8: nobody is told without the user's word; only the turn counts. */
+/* Nobody is told without the user's word; only the turn counts. */
 static void
 test_guests(void)
 {
@@ -1690,7 +1690,7 @@ test_guests(void)
 	}
 }
 
-/* T9: a turn moved over the next one is refused. */
+/* A turn moved over the next one is refused. */
 static void
 test_crossing(void)
 {
@@ -1822,7 +1822,7 @@ wait_empty(
 }
 
 /*
- * T10: "this and later" over three removed turns: the new series has none of
+ * "This and later" over three removed turns: the new series has none of
  * them, once, also when the creation's answer is lost and when the daemon is
  * killed between the removals added.
  */

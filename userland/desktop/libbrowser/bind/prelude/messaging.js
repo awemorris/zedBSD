@@ -50,7 +50,7 @@
           continue;
         }
         ev = new MESSAGE_EVENT('message', { __proto__: null, data: item.data, ports: item.ports });
-        EVENT_TARGET_DISPATCH(port, ev);
+        fireOwn(port, ev, 'message');
       }
       portFlush(port);
     }, 0);

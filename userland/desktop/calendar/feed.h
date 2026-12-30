@@ -10,21 +10,31 @@
  * own (feed.c): the tables the daemon writes, with the changes that wait.
  * The window takes snapshots and gives the part of each to the model, and
  * hands the thread what the user did with an account's event (wish.h),
- * which the thread makes into changes that wait.
+ * which the thread makes into changes that wait, and what the user chose for
+ * a change that could not be made (cf_settle).
  */
 
 #ifndef CALENDAR_FEED_H
 #define CALENDAR_FEED_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 struct ca_calendar;
 struct ca_event;
+struct ca_refused;
 struct cal_calendar;
 struct cal_days;
 struct cal_part;
 struct cal_wish;
 struct ol_status;
+
+/* What the user may choose for a change that could not be made (cf_settle). */
+#define CF_SETTLE_AGAIN		1U	/* the daemon sends it again */
+#define CF_SETTLE_TWICE		2U	/* again, knowing it may arrive twice */
+#define CF_SETTLE_DROP		3U	/* it is discarded */
+#define CF_SETTLE_MINE		4U	/* made again on the event as it is now, then the old one discarded */
+#define CF_SETTLE_REMAKE	5U	/* the event the service removed made anew, then the change discarded */
 
 /* An account as the feed has it: its calendars are count of the snapshot's from first on. */
 struct cf_account {
@@ -45,6 +55,9 @@ struct cf_snapshot {
 	size_t calendar_count;
 	const struct ca_event **events;			/* a turn's item is an index into these */
 	size_t event_count;
+	const struct ca_refused **refused;		/* every account's, in the accounts' order */
+	size_t *refused_accounts;			/* the index of the account of each */
+	size_t refused_count;
 	struct cal_part *part;				/* the taker hands it to cal_model_join and sets NULL */
 	void *kept;					/* feed.c's */
 };
@@ -58,6 +71,8 @@ void cf_look(struct cf_feed *feed);					/* read again now: something was put int
 void cf_sync(struct cf_feed *feed);					/* ask the daemon to ask the services */
 int cf_put(struct cf_feed *feed, struct cal_wish *wish);		/* takes the wish; EBUSY: the one before is not answered yet */
 int cf_put_done(struct cf_feed *feed, int *error, int *half);		/* 1: the answer, once, after its snapshot was taken; half: only the first of two changes was put */
+int cf_settle(struct cf_feed *feed, const char *account, uint64_t seq, unsigned how, int tell);	/* EBUSY: the one before is not done */
+int cf_settle_done(struct cf_feed *feed, int *error, int *half);		/* 1: the answer, once, after its snapshot was taken; half: a new change was put but the old one not discarded */
 int cf_take(struct cf_feed *feed, struct cf_snapshot **snapshot);	/* 1: a newer one, the caller's */
 int cf_status(struct cf_feed *feed, struct ol_status *status);		/* 1: changed since the last time */
 void cf_snapshot_free(struct cf_snapshot *snapshot);

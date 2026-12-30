@@ -821,6 +821,18 @@ struct terminal_window {
 	unsigned search_cells;
 
 	/*
+	 * The question before closing a tab or the window while a program runs
+	 * in it (run.c): whether its bar is shown (the keys then answer it
+	 * instead of going to the shell), whether the answer was to close, and
+	 * what is to close: the whole window, or the tab of the ID (which is
+	 * also the tab the bar is shown on).
+	 */
+	int close_open;
+	int close_answer;
+	int close_whole;
+	uint32_t close_tab;
+
+	/*
 	 * The tabs in the titlebar (tabs.c): the tabs and the active one as
 	 * last shown (and whether ever shown), and what the titlebar asked and
 	 * the main loop has not yet carried out, oldest first.

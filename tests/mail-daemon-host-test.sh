@@ -142,6 +142,9 @@ build_one feed "$MAILER/feed.c" -DML_FEED_RECHECK_MS=600 -DML_FEED_FRONT_MS=200 
 for unit in account-read shown store mime jis code parts; do
 	build_one "$unit" "$MAILER/$unit.c"
 done
+# The feed frees what the writing view waits to keep; the rest of that part
+# belongs to the window and is left out by the link.
+build_one writing "$MAILER/writing.c" -ffunction-sections
 build_one pending "$ONLINE/pending.c"
 
 # The three programs differ in the intervals of a round.
@@ -169,7 +172,8 @@ done
 	"$OUT/obj/sync-core.o" "$OUT/obj/queue.o" "$OUT/obj/mjson.o" "$OUT/obj/mailbox.o" "$OUT/obj/waiting.o" "$OUT/obj/sha2.o" \
 	"$OUT/obj/pending.o" "$OUT/obj/feed.o" "$OUT/obj/account-read.o" "$OUT/obj/shown.o" \
 	"$OUT/obj/store.o" "$OUT/obj/mime.o" "$OUT/obj/jis.o" "$OUT/obj/code.o" \
-	-o "$OUT/mail-daemon-host-test" -lcrypto
+	"$OUT/obj/writing.o" "$OUT/obj/draft.o" "$OUT/obj/local.o" "$OUT/obj/compose.o" \
+	-Wl,--gc-sections -o "$OUT/mail-daemon-host-test" -lcrypto
 
 RUN=$(mktemp -d "$OUT/r.XXXXXX")
 mkdir -p "$RUN/certs" "$ROOT/build/tmp"

@@ -215,6 +215,12 @@ struct gpu_level {
 	struct paint_gpu_job job;
 };
 
+/* A faded group that is drawn as its items: the index of its end, and the opacity each of them is drawn with (1 inside a picture that has the opacity itself). */
+struct gpu_fade {
+	size_t end;
+	float fade;
+};
+
 /*
  * What one staging of a frame keeps: the page's level and the levels of the groups drawn as pictures that are
  * open (the last depth of them), and the video state the keys of pictures and the items in them see (the page's
@@ -229,6 +235,9 @@ struct gpu_stager {
 	struct gpu_level *nested;
 	size_t depth;
 	struct paint_video_state inner;
+	/* The faded groups drawn as their items that are open, the innermost last: the index where each ends, and what its items are faded by. */
+	struct gpu_fade fades[PAINT_CLIP_DEPTH];
+	size_t fade_count;
 };
 
 /*
@@ -2903,6 +2912,21 @@ gpu_jobs_release(
 	wb_vector_clear(&gpu->commands);
 }
 
+/* Starts fading the items up to end by an opacity (those nested deeper than the frame keeps are faded by what is around them). */
+static void
+gpu_fade_open(
+	struct gpu_stager *stager,
+	size_t end,
+	float fade)
+{
+	/* The room is as deep as the clips'. */
+	if (stager->fade_count >= PAINT_CLIP_DEPTH)
+		return;
+	stager->fades[stager->fade_count].end = end;
+	stager->fades[stager->fade_count].fade = fade;
+	stager->fade_count++;
+}
+
 /*
  * Opens a transformed or filtered group (one the page draws turned or with
  * filters) as a picture of its own: the picture is the group's rectangle,
@@ -3254,9 +3278,10 @@ retry:
 	job.height = texel_height;
 	job.scale = scale;
 	job.fade = 1.0f;
+	if (group->faded)
+		job.fade = group->fade;
 	if (programmed) {
-		/* A <filter>'s program is measured from its box's border box, and the opacity goes on what it makes. */
-		job.fade = group->filter_fade;
+		/* A <filter>'s program is measured from its box's border box. */
 		job.filter_origin[0] = layout_to_px(group->x + group->filter_x) - (float)source_x;
 		job.filter_origin[1] = layout_to_px(group->y + group->filter_y - group_scroll) - (float)source_y;
 	}
@@ -3874,6 +3899,8 @@ gpu_stage(
 	int status;
 	int apart;
 	int holds;
+	int only;
+	int away;
 
 	/* Starts the frame's instances, commands and jobs empty, and what a frame drawn again would need. */
 	gpu->backdrop_now_count = 0;
@@ -3911,6 +3938,7 @@ gpu_stage(
 	stager.scroll = scroll;
 	stager.nested = NULL;
 	stager.depth = 0;
+	stager.fade_count = 0;
 	memset(&stager.inner, 0, sizeof(stager.inner));
 	if (video != NULL) {
 		stager.inner.picture = video->picture;
@@ -3964,10 +3992,19 @@ gpu_stage(
 		/* An item of the page at its scroll, or of a picture at the picture's coordinates (every item at the group's scroll, taken off with the picture's origin). */
 		level = gpu_level_top(&stager);
 		item = wb_vector_at(&list->items, index);
+		while (stager.fade_count > 0 && index >= stager.fades[stager.fade_count - 1U].end)
+			stager.fade_count--;
 
 		/* A group's mask items are not drawn by the GPU: the CPU covers the group by them. */
 		if (item->masking)
 			continue;
+
+		/* An item that draws only above or below the picture it is in is passed over (the picture's key leaves it out too). */
+		if (stager.depth > 0) {
+			away = layer_item_away(item, level->shift_y, (float)level->extent.height);
+			if (away)
+				continue;
+		}
 		used = item;
 		item_scroll = 0;
 		if (stager.depth == 0) {
@@ -3980,6 +4017,14 @@ gpu_stage(
 				shifted.map_x -= level->shift_x;
 				shifted.map_y -= level->shift_y;
 			}
+			used = &shifted;
+		}
+
+		/* An item of a faded group that has no picture is faded itself. */
+		if (stager.fade_count > 0) {
+			if (used == item)
+				shifted = *item;
+			paint_item_fade(&shifted, stager.fades[stager.fade_count - 1U].fade);
 			used = &shifted;
 		}
 
@@ -4020,8 +4065,13 @@ gpu_stage(
 			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
 			if (!apart && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
 				end = list->items.count;
-			if (paint_group_shows_layer(list, index, end, level->video))
+
+			/* One that is a hole's, or that only fades and holds a backdrop filter, is its items, each faded. */
+			only = paint_group_only_fades(used);
+			if (paint_group_shows_layer(list, index, end, level->video) || (only && holds)) {
+				gpu_fade_open(&stager, end, used->faded ? used->fade : 1.0f);
 				continue;
+			}
 			gpu->layer_short = 0;
 			if (!apart) {
 				status = gpu_stage_layer(&stager, index, end, used, item_scroll, &outcome);
@@ -4030,6 +4080,10 @@ gpu_stage(
 				if (outcome != GPU_LAYER_APART) {
 					if (outcome == GPU_LAYER_DONE || outcome == GPU_LAYER_SKIP)
 						index = end;
+					else if (outcome == GPU_LAYER_OPENED && stager.fade_count > 0)
+						gpu_fade_open(&stager, end, 1.0f);
+					else if (outcome == GPU_LAYER_FLAT && used->faded)
+						gpu_fade_open(&stager, end, used->fade);
 					continue;
 				}
 			}
@@ -5127,6 +5181,9 @@ gpu_stage_rect(
 			instance.source[corner] = layout_to_px(item->radius[corner][0]);
 			instance.texels[corner] = layout_to_px(item->radius[corner][1]);
 		}
+
+		/* A ring keeps its width in whole pixels, which the shader cuts from the shape. */
+		instance.atlas[0] = paint_ring_pixels(item, instance.rect[2] - instance.rect[0], instance.rect[3] - instance.rect[1]);
 	}
 
 	/* Cut to the clip; a rectangle outside it draws nothing. */
@@ -5165,9 +5222,10 @@ gpu_stage_rect(
 /*
  * Stages a rounded rectangle already cut to its clip and on whole pixels: a large one as seven pieces that do not
  * overlap, its middle band and the parts above and below between the corners as plain rectangles, and the four
- * corners as rounded ones with the whole shape and radii.  The pixels of the plain pieces lie outside every corner's
- * box, where the rounded shader would cover them whole, and each piece is cut by the corners of the clips around it
- * that cut its own pixels.  Any other is staged whole.
+ * corners as rounded ones with the whole shape and radii.  A ring, of any size, is its four straight bars as plain
+ * rectangles and its four corners as rounded ones, and nothing of its hole.  The pixels of the plain pieces lie
+ * outside every corner's box, where the rounded shader would cover them whole, and each piece is cut by the corners
+ * of the clips around it that cut its own pixels.  Any other is staged whole.
  */
 static int
 gpu_stage_rounded(
@@ -5177,27 +5235,41 @@ gpu_stage_rounded(
 {
 	struct gpu_instance piece;
 	float boxes[GPU_SPLIT_PIECES][4];
+	float cut[GPU_RING_PIECES][4];
+	float radius_x[4];
+	float radius_y[4];
 	float area;
+	float ring;
+	int corner;
+	int count;
+	int plain;
 	int edge;
 	int index;
 	int error;
 	int fits;
 	int middle;
 
-	/* Only a large one on whole pixels is worth its pieces. */
+	/* Only a ring or a large one on whole pixels is worth its pieces. */
+	ring = whole->atlas[0];
 	area = (whole->rect[2] - whole->rect[0]) * (whole->rect[3] - whole->rect[1]);
 	fits = 0;
-	if (area >= GPU_SPLIT_AREA_MIN)
+	if (area >= GPU_SPLIT_AREA_MIN || ring > 0.0f)
 		fits = 1;
 	for (edge = 0; edge < 4; edge++) {
 		if (whole->rect[edge] != floorf(whole->rect[edge]))
 			fits = 0;
 	}
 
+	/* The corners' boxes reach as far as their radii and a ring's width. */
+	for (corner = 0; corner < 4; corner++) {
+		radius_x[corner] = fmaxf(whole->source[corner], ring);
+		radius_y[corner] = fmaxf(whole->texels[corner], ring);
+	}
+
 	/* The middle and the corners of one worth splitting. */
 	middle = 0;
 	if (fits)
-		middle = gpu_round_boxes(whole->rect, whole->shape, whole->source, whole->texels, boxes);
+		middle = gpu_round_boxes(whole->rect, whole->shape, radius_x, radius_y, boxes);
 
 	/* One without a middle, or not worth splitting, is staged whole. */
 	if (!middle) {
@@ -5209,24 +5281,36 @@ gpu_stage_rounded(
 		return 0;
 	}
 
+	/* A ring's bars and corners, or the bands and corners. */
+	if (ring > 0.0f) {
+		gpu_ring_boxes(whole->shape, ring, (const float (*)[4])boxes, cut);
+		count = GPU_RING_PIECES;
+		plain = GPU_RING_BARS;
+	} else {
+		memcpy(cut, boxes, sizeof(boxes));
+		count = GPU_SPLIT_PIECES;
+		plain = GPU_SPLIT_BANDS;
+	}
+
 	/* Each box cut to the rectangle, in this order; an empty one is left out. */
-	for (index = 0; index < GPU_SPLIT_PIECES; index++) {
+	for (index = 0; index < count; index++) {
 		piece = *whole;
-		if (boxes[index][0] > piece.rect[0])
-			piece.rect[0] = boxes[index][0];
-		if (boxes[index][1] > piece.rect[1])
-			piece.rect[1] = boxes[index][1];
-		if (boxes[index][2] < piece.rect[2])
-			piece.rect[2] = boxes[index][2];
-		if (boxes[index][3] < piece.rect[3])
-			piece.rect[3] = boxes[index][3];
+		if (cut[index][0] > piece.rect[0])
+			piece.rect[0] = cut[index][0];
+		if (cut[index][1] > piece.rect[1])
+			piece.rect[1] = cut[index][1];
+		if (cut[index][2] < piece.rect[2])
+			piece.rect[2] = cut[index][2];
+		if (cut[index][3] < piece.rect[3])
+			piece.rect[3] = cut[index][3];
 
 		/* A box outside the rectangle makes no piece. */
 		if (piece.rect[0] >= piece.rect[2] || piece.rect[1] >= piece.rect[3])
 			continue;
 
-		/* The bands are plain rectangles, without the shape. */
-		if (index < GPU_SPLIT_BANDS) {
+		/* The bands and bars are plain rectangles, without the shape. */
+		if (index < plain) {
+			piece.atlas[0] = 0.0f;
 			piece.atlas[2] = GPU_KIND_RECT;
 			memset(piece.source, 0, sizeof(piece.source));
 			memset(piece.texels, 0, sizeof(piece.texels));

@@ -4569,7 +4569,7 @@ canvas_text_font(
 			families[count] = NULL;
 		count++;
 	}
-	(void)text_select_families(system, scope, families, count, state->font.weight, state->font.italic, font, NULL);
+	(void)text_select_families(system, scope, families, count, NULL, state->font.weight, state->font.italic, font, NULL);
 	return 0;
 }
 

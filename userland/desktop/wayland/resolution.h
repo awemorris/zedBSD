@@ -67,7 +67,9 @@
  * Why a display's resolution cannot be chosen now (the same bits as
  * libkeiland's KL_DISPLAY_RESOLUTION_WHY_*): it offers one mode, another
  * display is shown beside it (or the same desktop on several), a game is
- * shown on it, or it is not the display the desktop is shown on.
+ * shown, or it has no desktop of its own now: it is neither the display the
+ * desktop is shown on nor one of the extended mode's others, which change
+ * on their own.
  */
 #define KWL_RESOLUTION_WHY_FIXED	0x1U
 #define KWL_RESOLUTION_WHY_ALONE	0x2U

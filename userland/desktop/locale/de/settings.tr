@@ -16,9 +16,7 @@ msg	Bluetooth	Bluetooth
 # userland/desktop/locale/settings.keys:10
 msg	Pair and connect wireless devices.	Drahtlosgeräte koppeln und verbinden.
 # userland/desktop/locale/settings.keys:11
-msg	VPN	VPN
 # userland/desktop/locale/settings.keys:12
-msg	Connect securely to other networks.	Sicher mit anderen Netzwerken verbinden.
 # userland/desktop/locale/settings.keys:13
 msg	Network	Netzwerk
 # userland/desktop/locale/settings.keys:14
@@ -81,8 +79,6 @@ msg	The time zone of this computer.	Die Zeitzone dieses Computers.
 msg	Users	Benutzer
 # userland/desktop/locale/settings.keys:43
 msg	Accounts on this computer.	Konten auf diesem Computer.
-# userland/desktop/locale/settings.keys:44, userland/desktop/settings/page-cloud-files.c:183
-msg	Cloud	Cloud
 # userland/desktop/locale/settings.keys:45
 msg	The accounts you use for mail, calendars and files.	Die Konten, die Sie für Mail, Kalender und Dateien verwenden.
 # userland/desktop/locale/settings.keys:46
@@ -136,7 +132,7 @@ msg	The time for everyone on this computer.	Die Uhrzeit für alle, die diesen Co
 # userland/desktop/locale/settings.keys:73
 msg	Add your accounts	Konten hinzufügen
 # userland/desktop/locale/settings.keys:74
-msg	Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.	Verwenden Sie hier Ihre E-Mails, Kalender und Dateien. Konten können Sie auch später in den Einstellungen unter „Cloud“ hinzufügen.
+msg	Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.	Verwenden Sie hier Ihre E-Mails, Kalender und Dateien. Konten können Sie auch später in den Einstellungen unter „Online-Accounts“ hinzufügen.
 # userland/desktop/locale/settings.keys:75
 msg	Keys to know	Wichtige Tasten
 # userland/desktop/locale/settings.keys:76
@@ -1072,7 +1068,7 @@ msg	Refresh rate	Bildwiederholrate
 # userland/desktop/settings/page-display.c:2224
 msg	This display has one resolution, which cannot be changed.	Dieser Bildschirm hat nur eine unveränderliche Auflösung.
 # userland/desktop/settings/page-display.c:2226
-msg	The resolution can be changed on the display the desktop is shown on.	Die Auflösung kann auf dem Bildschirm geändert werden, der den Desktop zeigt.
+msg	This display shows no desktop of its own now, so its resolution cannot be changed.	Dieser Bildschirm zeigt gerade keinen eigenen Desktop, daher kann seine Auflösung nicht geändert werden.
 # userland/desktop/settings/page-display.c:2228, userland/desktop/settings/page-display.c:2770
 msg	The resolution can be changed while this display is the only one shown.	Die Auflösung kann geändert werden, wenn nur dieser Bildschirm angezeigt wird.
 # userland/desktop/settings/page-display.c:2230
@@ -1178,6 +1174,18 @@ msg	Output volume	Ausgabelautstärke
 # userland/desktop/settings/page-input.c:297
 msg	Muted	Stumm
 msg	{1} (default)	{1} (Standard)
+# userland/desktop/settings/page-look.c
+msg	Choose Picture…	Bild auswählen…
+# userland/desktop/settings/look.c
+msg	This picture cannot be used as a wallpaper.	Dieses Bild kann nicht als Hintergrundbild verwendet werden.
+# userland/desktop/settings/look.c
+msg	The picture could not be saved: {1}	Das Bild konnte nicht gespeichert werden: {1}
+# userland/desktop/settings/look.c
+msg	Wallpaper changed	Hintergrundbild geändert
+# userland/desktop/settings/look.c
+msg	The picture's name is too long.	Der Name des Bildes ist zu lang.
+# userland/desktop/settings/look.c
+msg	Pictures	Bilder
 msg	Opaque windows	Undurchsichtige Fenster
 msg	{1} available	{1} verfügbar
 msg	No sound service	Kein Audiodienst
@@ -1570,9 +1578,9 @@ msg	Log in with	Anmelden mit
 # userland/desktop/settings/page-sharing.c:121
 msg	Cloud storage	Cloud-Speicher
 # userland/desktop/settings/page-sharing.c:122
-msg	Online accounts are under Cloud.	Online-Konten finden Sie unter „Cloud“.
+msg	The cloud accounts are under Online Accounts.	Die Cloud-Konten finden Sie unter „Online-Accounts“.
 # userland/desktop/settings/page-sharing.c:123
-msg	Open Cloud	Cloud öffnen
+msg	Open Online Accounts	Online-Accounts öffnen
 # userland/desktop/settings/page-sharing.c:160, userland/desktop/settings/page-sharing.c:240
 msg	This desktop cannot change Remote Login.	Dieser Desktop kann die entfernte Anmeldung nicht ändern.
 # userland/desktop/settings/page-sharing.c:234
@@ -1774,7 +1782,6 @@ msg	Not known	Unbekannt
 # userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	Keine Treffer für „{1}“.
 # userland/desktop/settings/search.c:534
-msg	Coming in a later version	Kommt in einer späteren Version
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	Kein persönlicher Ordner zum Analysieren vorhanden.
 # userland/desktop/settings/storage.c:61
@@ -1823,7 +1830,6 @@ msg	This desktop cannot change the wired settings.	Dieser Desktop kann die Kabel
 msg	Another network change is under way. Try again in a moment.	Eine andere Netzwerkänderung läuft bereits. Versuchen Sie es gleich erneut.
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	Die Einstellungen konnten nicht angewendet werden.
-msg	This page is coming in a later version of {1}.	Diese Seite kommt in einer späteren Version von {1}.
 msg	{1} d {2} h {3} min	{1} Tg. {2} Std. {3} Min.
 msg	{1} h {2} min	{1} Std. {2} Min.
 msg	{1} min	{1} Min.
