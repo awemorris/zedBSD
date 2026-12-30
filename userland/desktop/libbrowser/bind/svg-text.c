@@ -471,7 +471,7 @@ svg_text_read(
 	window = element->node.document->view;
 	if (window == NULL || window->detached || window->host.node_svg_text == NULL)
 		return 0;
-	connected = dom_is_inclusive_ancestor(&window->document->node, &element->node);
+	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
 

@@ -23,3 +23,7 @@
 = 30
 = 10,95
 = 10,0
+@@ sizes-in-shadow
+<div id=h></div><script>var r = $('h').attachShadow({mode: 'open'}); r.innerHTML = '<img style="width:30px;height:20px"><svg><text>abc</text></svg>';
+t(r.querySelector('img').width, r.querySelector('img').height, r.querySelector('text').getComputedTextLength() > 5)</script>
+= 30 20 true
