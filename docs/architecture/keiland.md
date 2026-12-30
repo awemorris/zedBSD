@@ -1566,6 +1566,14 @@ pixels once more, gives them to the canvas element and writes its width and
 height attributes to the picture's size, and the canvas keeps that picture
 until another comes.
 
+An OffscreenCanvas transferred to another agent carries a hidden message port
+with it (`bind/prelude/messaging.js`), over which the update sends each
+picture to the canvas element's agent. That end puts the picture on the canvas
+and answers at its next frame, and the OffscreenCanvas's end sends the next
+only after the answer, so pictures never pile up and the last one always
+comes. Where ports cannot cross, a message of one heap hands the placeholder
+over to the OffscreenCanvas it makes.
+
 ## libbrowser: drawing the page on the GPU
 
 The renderer (`userland/desktop/libbrowser/paint/vulkan.c`) draws the page's

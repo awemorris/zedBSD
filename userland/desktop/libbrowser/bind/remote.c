@@ -54,6 +54,7 @@
  */
 
 #include "bind/canvas-offscreen.h"
+#include "bind/canvas-placeholder.h"
 #include "bind/internal.h"
 #include "image/image.h"
 #include "js/builtin.h"
@@ -162,7 +163,10 @@ static const char remote_source_head[] =
 	"    STRING = 6, BIGINT = 7, ERROR = 8, BUFFER = 9, TYPED = 10, DATA_VIEW = 11, MAP = 12, SET = 13, PLATFORM = 14;\n"
 	"  var KEPT = {__proto__: null, ImageBitmap: true, OffscreenCanvas: true, CryptoKey: true,\n"
 	"    ReadableStream: true, WritableStream: true, TransformStream: true};\n"
-	"  // An ImageBitmap that is transferred is written and emptied instead of kept, so that the sender's is empty.\n"
+	"  var held = [];\n"
+	"  // An ImageBitmap that is transferred is written and emptied instead of kept, so that the sender's is empty, and so is\n"
+	"  // an OffscreenCanvas with a placeholder, whose picture then comes back over a port the message carries.  Where ports\n"
+	"  // cannot cross, a message of this heap hands the placeholder over to the one read (held, in the order written).\n"
 	"  var BIGINT_RE = /^-?[0-9]+$/, BIGINT_MAX = 1048576;\n"
 	"  // Why an ImageBitmap or an OffscreenCanvas (as transferKind numbers it) cannot be transferred.\n"
 	"  function refuseTransfer(kind, i, pre) {\n"
@@ -172,7 +176,8 @@ static const char remote_source_head[] =
 	"  }\n"
 	"  // keep: the message may also go as it is, between windows of one heap; null says that it does, and nothing was taken.\n"
 	"  function write(value, transfer, source, what, keep) {\n"
-	"    var tape = [], seen = new B.Map(), next = 0, list = [], ports = [], kept = false, moving = false, i, t, kind, name, blocks = 0;\n"
+	"    if (keep) held.length = 0;\n"
+	"    var tape = [], seen = new B.Map(), next = 0, list = [], ports = [], kept = false, moving = false, placed = [], i, t, kind, name, blocks = 0;\n"
 	"    var pre = \"Failed to execute 'postMessage' on '\" + (what || 'Window') + \"': \";\n"
 	"    function fail(what) { return new B.DOMException(pre + what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"    // The bytes of a buffer or a view go to C, which copies them into a block of the message; the tape says which block.\n"
@@ -194,7 +199,8 @@ static const char remote_source_head[] =
 	"      }\n"
 	"      name = native.platform(t);\n"
 	"      if (name === 'ImageBitmap') moving = true;\n"
-	"      if (keep && KEPT[name] && name !== 'ImageBitmap') {\n"
+	"      if (name === 'OffscreenCanvas' && native.canvasPlaced(t) !== 0) { moving = true; push(placed, t); }\n"
+	"      if (keep && KEPT[name] && name !== 'ImageBitmap' && indexOf(placed, t) < 0) {\n"
 	"        if (indexOf(list, t) !== i) throw new B.DOMException(pre + 'Value at index ' + i + ' is a duplicate of an earlier value.', 'DataCloneError');\n"
 	"        kept = true;\n"
 	"        continue;\n"
@@ -284,7 +290,7 @@ static const char remote_source_head[] =
 	"      }\n"
 	"      if (is === PLATFORM) {\n"
 	"        name = native.platform(x);\n"
-	"        if (keep && KEPT[name] && !(moving && name === 'ImageBitmap')) { kept = true; return; }\n"
+	"        if (keep && KEPT[name] && !(moving && name === 'ImageBitmap') && indexOf(placed, x) < 0) { kept = true; return; }\n"
 	"        // A picture is copied into the message now, so that a transfer that empties it afterwards takes nothing from the copy.\n"
 	"        if (name === 'ImageBitmap' || name === 'OffscreenCanvas') {\n"
 	"          kind = native.transferKind(x);\n"
@@ -295,7 +301,14 @@ static const char remote_source_head[] =
 	"            refuseTransfer(kind, indexOf(list, x), pre);\n"
 	"          }\n"
 	"          v = native.transferCopy(x);\n"
-	"          B.mapSet(seen, x, next++); push(tape, name === 'ImageBitmap' ? 'K' : 'O', v); return;\n"
+	"          B.mapSet(seen, x, next++);\n"
+	"          if (name === 'ImageBitmap') { push(tape, 'K', v); return; }\n"
+	"          // The port the placeholder's picture comes back over goes with the message, but not to the page.\n"
+	"          p = native.portsCross() ? native.canvasCarry(x) : null;\n"
+	"          i = -1;\n"
+	"          if (p !== null && p !== undefined) { i = ports.length; push(ports, p); }\n"
+	"          else if (keep && indexOf(placed, x) >= 0) { i = -2; push(held, v); }\n"
+	"          push(tape, 'O', v, i); return;\n"
 	"        }\n"
 	"        if (name === 'DOMException') {\n"
 	"          v = native.readException(x);\n"
@@ -360,7 +373,7 @@ static const char remote_source_head[] =
 static const char remote_source_tail[] =
 	"  var HOLE = {};\n"
 	"  function read(tape) {\n"
-	"    var at = 0, refs = [], ports = [], blocks = [], count, j, r;\n"
+	"    var at = 0, refs = [], ports = [], hidden = {__proto__: null}, shown = [], blocks = [], nth = 0, count, j, r;\n"
 	"    function upTo(limit) {\n"
 	"      var n = tape[at++];\n"
 	"      if (typeof n !== 'number' || n !== B.mathFloor(n) || n < 0 || n > limit) throw fail('A message');\n"
@@ -410,9 +423,16 @@ static const char remote_source_tail[] =
 	"        if (n >= 0) { b = new B.ArrayBuffer(B.taLength(u), { __proto__: null, maxByteLength: n }); B.taSet(new B.Uint8Array(b), u); }\n"
 	"        push(refs, b); return b;\n"
 	"      // A picture the tape's array already holds as this heap's object.\n"
-	"      case 'K': case 'O':\n"
+	"      case 'K':\n"
 	"        r = tape[at++]; if (typeof r !== 'object' || r === null) throw fail('A message');\n"
 	"        push(refs, r); return r;\n"
+	"      case 'O':\n"
+	"        r = tape[at++]; if (typeof r !== 'object' || r === null) throw fail('A message');\n"
+	"        push(refs, r);\n"
+	"        n = tape[at++]; if (typeof n !== 'number' || n !== B.mathFloor(n) || n >= ports.length) throw fail('A message');\n"
+	"        if (n >= 0) { native.canvasAdopt(r, ports[n]); hidden[n] = true; }\n"
+	"        else if (n === -2 && nth < held.length) { native.canvasTake(r, held[nth]); held[nth++] = null; }\n"
+	"        return r;\n"
 	"      case 'V': case 'W':\n"
 	"        name = tag === 'W' ? 'DataView' : text();\n"
 	"        if (name !== 'DataView' && !B.VIEWS[name]) throw fail(name);\n"
@@ -478,7 +498,9 @@ static const char remote_source_tail[] =
 	"    r = get();\n"
 	"    // A tape is read to its end and no further.\n"
 	"    if (at !== tape.length) throw fail('A message');\n"
-	"    return [r, B.ObjectFreeze(ports)];\n"
+	"    // A port that carries a canvas's picture is not the page's.\n"
+	"    for (j = 0; j < ports.length; j++) if (!hidden[j]) push(shown, ports[j]);\n"
+	"    return [r, B.ObjectFreeze(shown)];\n"
 	"  }\n"
 	"  var REFUSALS = [null,\n"
 	"    \"The frame attempting navigation of the top-level window is sandboxed, but the flag of 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' is not set.\",\n"
@@ -1823,6 +1845,10 @@ bind_remote_ready(
 		{ "portKind", 1, bind_port_kind },
 		{ "portExport", 1, bind_port_export },
 		{ "portAdopt", 1, bind_port_adopt },
+		{ "canvasPlaced", 1, bind_canvas_placed },
+		{ "canvasCarry", 1, bind_port_canvas_carry },
+		{ "canvasAdopt", 2, bind_port_canvas_adopt },
+		{ "canvasTake", 2, bind_canvas_take },
 	};
 	struct vm_realm *realm;
 	struct vm_string *source;
