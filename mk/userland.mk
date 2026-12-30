@@ -213,6 +213,7 @@ $(BUILD)/packages/suika3/.stamp:       $(BUILD)/packages/libplayfield/.stamp $(B
 $(BUILD)/packages/dispsink/.stamp:    $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/calendar/.stamp:    $(KEILAND_COMMON_DEPS)
 $(BUILD)/packages/mailer/.stamp:      $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
+$(BUILD)/packages/mailsync/.stamp:    $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/monitor/.stamp:     $(KEILAND_COMMON_DEPS)
 $(BUILD)/packages/phone/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/preview/.stamp $(BUILD)/packages/libz/.stamp
 $(BUILD)/packages/mediastorage/.stamp: $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/preview/.stamp

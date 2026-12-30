@@ -313,6 +313,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	libwayland \
 	libwoff \
 	mailer \
+	mailsync \
 	mediastorage \
 	monitor \
 	music \
