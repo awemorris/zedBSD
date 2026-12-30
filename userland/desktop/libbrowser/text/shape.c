@@ -39,7 +39,8 @@
 
 #include <string.h>
 
-static void shape_alternate(struct text_system *system, const struct text_font *font, unsigned alternates, struct text_glyph *glyph);
+static void shape_alternate(struct text_system *system, const struct text_font *font, unsigned alternates, int upright, struct text_glyph *glyph);
+static int shape_stands(const struct text_font *font, uint32_t character);
 static void shape_order_begin(struct text_shape_walk *walk, uint32_t code_point);
 static void shape_order_glyph(struct text_shape_walk *walk, struct text_shaped *shaped);
 static int shape_arabic(struct text_shape_walk *walk, struct text_shaped *shaped, uint32_t code_point);
@@ -198,6 +199,7 @@ text_shaped_glyph(
 	uint32_t next;
 	unsigned alternates;
 	size_t after;
+	int upright;
 	int error;
 
 	/* The glyph itself, which the character before it may have asked for already. */
@@ -210,10 +212,17 @@ text_shaped_glyph(
 	}
 	walk->next_code_point = 0;
 
-	/* The place and room the alternates asked for give it. */
+	/* Whether it stands upright in a vertical line: a ligature's glyph or a picture lies, but not a character in its text form. */
+	upright = 0;
+	if (shaped->code_point < TEXT_GLYPH_NUMBERED || TEXT_GLYPH_IS_PLAIN(shaped->code_point))
+		upright = shape_stands(walk->font, shaped->character);
+
+	/* The place and room the alternates asked for give it, along the line or down it. */
 	alternates = walk->font->alternates & (TEXT_ALTERNATE_PALT | TEXT_ALTERNATE_HALT);
+	if (upright)
+		alternates = walk->font->alternates & (TEXT_ALTERNATE_VPAL | TEXT_ALTERNATE_VHAL);
 	if (alternates != 0U)
-		shape_alternate(walk->system, walk->font, alternates, glyph);
+		shape_alternate(walk->system, walk->font, alternates, upright, glyph);
 
 	/* A part of a sign, and the last character of the text, have none after them to be kerned with. */
 	after = shaped->offset + shaped->units;
@@ -284,17 +293,22 @@ text_kern_before(
 	return text_kern_units(face->bytes, glyph->index, other->index, size);
 }
 
-/* Sets a glyph in its alternates, where the file of its face has them: where it is drawn, and its advance. */
+/*
+ * Sets a glyph in its alternates, where the file of its face has them: where it is drawn, and its advance.  A glyph
+ * standing in a vertical line is looked up by its vertical form, which is drawn there.
+ */
 static void
 shape_alternate(
 	struct text_system *system,
 	const struct text_font *font,
 	unsigned alternates,
+	int upright,
 	struct text_glyph *glyph)
 {
 	struct text_face *face;
 	int32_t place;
 	int32_t advance;
+	unsigned index;
 	float size;
 
 	/* Only a glyph of an open face. */
@@ -305,11 +319,40 @@ shape_alternate(
 		return;
 	text_tables_read(system, face);
 
+	/* The vertical form of an upright glyph (the fallback face's forms are other characters' glyphs). */
+	index = glyph->index;
+	if (upright && glyph->face != TEXT_FACE_FALLBACK)
+		index = text_vertical_index(system, glyph->face, glyph->index);
+
 	/* What the file says of it, at the size the face is drawn at. */
 	size = text_face_size(system, glyph->face, font);
-	text_alternate_units(face->bytes, glyph->index, alternates, size, &place, &advance);
+	text_alternate_units(face->bytes, index, alternates, size, &place, &advance);
 	glyph->place_units = place;
 	glyph->advance_units += advance;
+	glyph->alternate_units = advance;
+}
+
+/* Tells whether a character stands upright in the lines a font sets. */
+static int
+shape_stands(
+	const struct text_font *font,
+	uint32_t character)
+{
+	int orientation;
+
+	/* A horizontal line has no upright text, and an upright one has no other. */
+	if (font->line == TEXT_LINE_ACROSS)
+		return 0;
+	if (font->line == TEXT_LINE_UPRIGHT)
+		return 1;
+
+	/* A mixed line turns only the characters whose orientation is rotated. */
+	orientation = text_orientation(character);
+	if (orientation == TEXT_ORIENTATION_R)
+		return 0;
+
+	/* Succeeded: it stands. */
+	return 1;
 }
 
 /*

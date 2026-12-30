@@ -221,6 +221,10 @@ text_alternate_units(
 	scale = size * 64.0f / (float)kern->units_per_em;
 	*place = (int32_t)lroundf((float)moved * scale);
 	*advance = (int32_t)lroundf((float)wider * scale);
+
+	/* What a vertical alternate changes of an advance down a line is taken in whole pixels. */
+	if ((alternates & (TEXT_ALTERNATE_VPAL | TEXT_ALTERNATE_VHAL)) != 0)
+		*advance = (int32_t)lroundf((float)wider * scale / 64.0f) * 64;
 }
 
 /* Adds what one feature's lookups change for a glyph: the first subtable of each lookup with the glyph adjusts it. */

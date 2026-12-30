@@ -427,7 +427,10 @@ struct text_chain {
  * whose second character stands upright in a vertical line, whose kerning
  * across the line says nothing of the room along it.  And which alternates of
  * its glyphs it asks for (alternates, TEXT_ALTERNATE_* bits), such as
- * full-width glyphs set in the room their ink needs.  With a size adjustment (font_adjust_metric, text_font_adjust),
+ * full-width glyphs set in the room their ink needs, and which lines it sets
+ * (line, TEXT_LINE_*): a horizontal one, where its glyphs lie, or a vertical
+ * one, where the characters that stand upright take the alternates along the
+ * line instead.  With a size adjustment (font_adjust_metric, text_font_adjust),
  * each face draws at the size that makes its metric font_adjust times the
  * font's size, in place of its size-adjust.
  */
@@ -441,6 +444,11 @@ struct text_chain {
 #define TEXT_ALTERNATE_VPAL	4U
 #define TEXT_ALTERNATE_VHAL	8U
 #define TEXT_ALTERNATE_PWID	16U
+
+/* The lines a font sets: horizontal ones (or all glyphs turned), vertical ones with mixed orientation, or all upright. */
+#define TEXT_LINE_ACROSS	0
+#define TEXT_LINE_MIXED		1
+#define TEXT_LINE_UPRIGHT	2
 
 /* What of a face a size adjustment holds to a share of the font's size (font-size-adjust; the order of css_font_adjust). */
 enum text_font_adjust {
@@ -465,6 +473,7 @@ struct text_font {
 	int slant;
 	int no_kern;
 	unsigned alternates;
+	int line;
 	int font_adjust_metric;
 	float font_adjust;
 	/* The text's colour as the layers of a colour face take it (0xFF000000 | 0xRRGGBB; 0: not decided, drawn black). */
@@ -497,8 +506,10 @@ struct text_metrics {
  * glyph names that face (the number of the declared face plus one; 0 for
  * none).  bold tells whether the glyph is drawn bold (from its face's bold
  * companion, or emboldened), and slant whether it is drawn leaning.
- * place_units is how far right of the pen it is drawn, in 1/64 pixels, which
- * text_shaped_glyph sets (text_glyph: 0).
+ * place_units is how far along the line past the pen it is drawn, and
+ * alternate_units what the font's alternates added to its advance (which a
+ * glyph standing upright adds to its em), in 1/64 pixels; text_shaped_glyph
+ * sets both (text_glyph: 0).
  */
 struct text_glyph {
 	int face;
@@ -509,6 +520,7 @@ struct text_glyph {
 	int advance;
 	int32_t advance_units;
 	int32_t place_units;
+	int32_t alternate_units;
 	int width;
 	int height;
 	int left;

@@ -2730,7 +2730,7 @@ layout_font_features(
 	struct text_font *font)
 {
 	int kern;
-	int palt;
+	int named;
 
 	/* font-size-adjust, whose metrics the style and the text count alike (css_font_adjust, text_font_adjust). */
 	font->font_adjust_metric = style->font_adjust_metric;
@@ -2744,11 +2744,25 @@ layout_font_features(
 	else if (kern < 0 && style->font_kerning == CSS_FONT_KERNING_NONE)
 		font->no_kern = TEXT_KERN_NONE;
 
-	/* The proportional alternates are of horizontal text. */
-	palt = box_font_feature(style, "\"palt\"");
+	/* The alternates the style's features ask for. */
 	font->alternates = 0U;
-	if (palt > 0 && style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
-		font->alternates = TEXT_ALTERNATE_PALT;
+	font->line = TEXT_LINE_ACROSS;
+	named = box_font_feature(style, "\"palt\"");
+	if (named > 0)
+		font->alternates |= TEXT_ALTERNATE_PALT;
+	named = box_font_feature(style, "\"halt\"");
+	if (named > 0)
+		font->alternates |= TEXT_ALTERNATE_HALT;
+	named = box_font_feature(style, "\"vpal\"");
+	if (named > 0)
+		font->alternates |= TEXT_ALTERNATE_VPAL;
+	named = box_font_feature(style, "\"vhal\"");
+	if (named > 0)
+		font->alternates |= TEXT_ALTERNATE_VHAL;
+
+	/* A box of a vertical mode not laid out as a logical one has none of them. */
+	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		font->alternates = 0U;
 }
 
 /*
@@ -2777,7 +2791,7 @@ layout_font_of(
 	font->slant = style->font_italic;
 	layout_font_features(style, font);
 
-	/* A vertical box, laid out as a horizontal one, has no proportional alternates across the line. */
+	/* A vertical box, laid out as a horizontal one, has no alternates across the line (the text of one sets its own). */
 	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
 		font->alternates = 0U;
 
