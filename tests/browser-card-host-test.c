@@ -134,11 +134,13 @@ shell_render_overlay(
 	struct shell_render *target,
 	const uint32_t *pixels,
 	uint32_t width,
-	uint32_t height)
+	uint32_t height,
+	int top)
 {
 	(void)target;
 	(void)width;
 	(void)height;
+	(void)top;
 	overlays++;
 	if (pixels != NULL && !card_given)
 		card_us = card_late ? 0U : now_us;
