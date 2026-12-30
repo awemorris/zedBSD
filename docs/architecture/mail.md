@@ -30,6 +30,8 @@ window itself, which keeps the messages in memory.
 | `k/body/<key>` | how far the message's body is: `state` (`asked`, `there`, `words` or `failed`), `error` (why it failed) and `opened` (seconds, when the user last asked for it) |
 | `k/found` | the last search: `serial`, `text`, `done`, `more` (the service has more than is here) and `error` |
 | `k/found/<serial>/<key>` | one result of that search, with the record of a message |
+| `k/send/<uuid>` | how far the send of the change `<uuid>` has come (see Sending) |
+| `k/sent-draft/<uuid>` | for a draft written in Mail: `change`, the change that sent it, and `at` |
 
 `<stream>` names a folder: the first sixteen hex digits of the SHA-256 of the
 folder's id at the service.  `<id>` is the service's id of the message, with
@@ -151,3 +153,45 @@ sent:
 | read | read | one read with the later flag |
 | move from A to B | move from B to C | one move from A to C, also when C is A |
 | anything else, or an earlier one that may have been sent | | not joined |
+
+## Sending
+
+A request to send cannot be made again without the chance of a second copy,
+and a request whose answer is cut may or may not have been taken: a draft that
+is still at the service is no proof that it was not (it may only be waiting
+there).  The rules are one for all services (`mailsync/send.[ch]`); a service
+only says how its own requests are made.
+
+The record `k/send/<uuid>` holds `stage`, `draft` (the service's id of the
+draft), `attached` (the files it has), `since` (when the last request was
+about to be made), `maybe`, `told` (the user was told it could not be sent)
+and `copies` (failed tries of the copy); what is 0 or absent is not written.
+
+| Stage | Means |
+| --- | --- |
+| none | nothing was done yet |
+| `draft` | the service has a draft of the message |
+| `send` | the last request, which delivers, was made or is about to be |
+| `sent` | it was accepted; only the copy into the Sent folder is left |
+
+1. Right before the last request the stage `send` is committed.  When that
+   commit fails, the request is not made.
+2. What stopped at `send`, or carries `maybe`, may have arrived.  `maybe` is
+   never cleared once set.  Nothing is sent again by itself: a proof that it
+   arrived settles it; without one, the change is kept with the word
+   `unknown` and the user is asked.
+3. Only 401 and 429 surely turned the request away before it was looked at,
+   and only the codes a service names are surely a refusal.  Every other
+   answer, 404 too, is not known.
+4. A record that cannot be read, and a change taken from a damaged table, are
+   not known either.
+5. After `sent` nothing says the message was not sent: the copy into Sent is
+   tried three times, then it is done without it.
+6. "Try again" asks the service first.  Only the choice made knowing that it
+   may arrive twice sends again.
+7. A draft at the service is taken away only while `maybe` is not set.
+
+The queue removes `k/send/<uuid>` in the same commit that finishes the change
+or discards it; the sending code never removes it.  A trouble of a sending
+server of its own (SMTP), or a wait the last request got, holds back only the
+sends, not the account's other changes.
