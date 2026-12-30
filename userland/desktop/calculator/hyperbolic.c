@@ -62,6 +62,7 @@ number_sinh(
 	if (beyond != 0)
 		return NUMBER_TOO_LARGE;
 
+	/* Works the sine out and rounds it. */
 	hyperbolic_sine_work(&sine, value);
 	status = hyperbolic_give(result, &sine, 0);
 	if (status != NUMBER_OK)
@@ -98,6 +99,7 @@ number_cosh(
 	if (beyond != 0)
 		return NUMBER_TOO_LARGE;
 
+	/* Works the cosine out and rounds it. */
 	hyperbolic_cosine_work(&cosine, value);
 	status = hyperbolic_give(result, &cosine, 0);
 	if (status != NUMBER_OK)
@@ -276,6 +278,8 @@ number_artanh(
 	order = number_compare_magnitude(value, &one);
 	if (order == 0)
 		return NUMBER_NOT_DEFINED;
+
+	/* A value past 1 is no tangent. */
 	if (order > 0)
 		return NUMBER_NOT_REAL;
 
@@ -361,9 +365,12 @@ hyperbolic_sine_work(
 		done = hyperbolic_series_done(&term, &sum);
 		if (done != 0)
 			break;
+
+		/* The next term takes the next two whole numbers. */
 		n += 2;
 	}
 
+	/* Gives the sum of the series. */
 	*result = sum;
 }
 
@@ -442,10 +449,12 @@ hyperbolic_give(
 	struct number answer;
 	enum number_status status;
 
-	/* A series never gives an exact value. */
+	/* Gives the value its sign. */
 	answer = *value;
 	if (negative != 0)
 		number_negate(&answer);
+
+	/* A series never gives an exact value. */
 	answer.exact = 0;
 
 	/* Rounds it and puts it in range. */
