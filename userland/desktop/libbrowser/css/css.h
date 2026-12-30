@@ -3705,6 +3705,16 @@ int css_motion_style_mix(int channel, const struct css_style *a, const struct cs
 /* Whether a channel has the same value in two styles. */
 int css_motion_style_equal(int channel, const struct css_style *a, const struct css_style *b);
 int css_motion_style_compose(int channel, int accumulate, const struct css_style *under, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *value);
+/* A timing function read once from its computed text; kept for the life of the program and shared by every engine. */
+struct css_timing;
+/* The timing function of a computed text (one item); NULL when there is no memory for a new one or the text is none (it then runs linearly). */
+const struct css_timing *css_timing_of(const char *text, size_t length);
+/* The same of an item of a list a style keeps (string NULL: ease); index counts from 0 and repeats past the list's end. */
+const struct css_timing *css_timing_item(const struct vm_string *string, size_t index);
+/* The computed text of a timing function (NULL: "linear"). */
+const char *css_timing_text(const struct css_timing *timing);
+/* Its value at a progress (NULL: the progress itself). */
+float css_timing_apply(const struct css_timing *timing, float progress);
 /* The value of a timing function (a transition-timing-function item as text) at a progress from 0 to 1. */
 float css_timing_ease(float progress, const char *text);
 int css_engine_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);
