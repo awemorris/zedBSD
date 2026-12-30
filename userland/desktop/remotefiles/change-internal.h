@@ -1,0 +1,198 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What change.c, change-send.c and change-units.c share: a change, the changes
+ * of one mount, and the functions one of them calls in another.  Only those
+ * three files include this.
+ *
+ * One lock, changes->lock, guards the list of the changes and their flags; it
+ * is the last lock taken, and nothing of the disk, the backend or a callback
+ * is called with it held (but fstat, which reads the inode in memory).  The
+ * record, the hashes and the server's file of a change belong to the thread
+ * that set its busy flag.  A change is freed only by the thread that set
+ * ending, when no content uses it and nobody waits for it.
+ */
+
+#ifndef REMOTEFILES_CHANGE_INTERNAL_H
+#define REMOTEFILES_CHANGE_INTERNAL_H
+
+#include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "userland/desktop/remotefiles/change.h"
+
+/* The most units a change keeps hashes of, 16 GiB of them; a unit past them is always sent. */
+#define CHANGE_UNITS_MOST	(UINT64_C(16) * 1024U * 1024U * 1024U / RF_UNIT)
+
+/* The units one write sends at the most: 1 MiB. */
+#define CHANGE_BATCH		16U
+
+/* The bytes of a unit's hash that are kept. */
+#define CHANGE_HASH_SIZE	16U
+
+/* How many times a change is tried again after EIO before it is blocked. */
+#define CHANGE_EIO_MOST		3U
+
+/* The longest wait between tries, in retry_ms: after what passes, and after EBUSY, whose first is five. */
+#define CHANGE_BACKOFF_MOST	30
+#define CHANGE_HELD_FIRST	5
+#define CHANGE_HELD_MOST	300
+
+/* How long a MODIFY or a truncating open waits for a change a sender has. */
+#define CHANGE_TAKE_MS		10000
+
+/* How often a sleeping sender or watcher looks at the connection at the least. */
+#define CHANGE_POLL_MS		1000
+
+/* How long a change waits for a connection that is being checked. */
+#define CHANGE_STANDING_MS	100
+
+/* What the server holds when it cannot be told. */
+#define CHANGE_UNKNOWN		UINT64_MAX
+
+/* A round stopped without a failure: to be taken up again at once, or after a little while. */
+#define CHANGE_YIELD		(-1)
+#define CHANGE_LATER		(-2)
+
+/* A record could not be saved for want of room on this disk; the server's being full is ENOSPC. */
+#define CHANGE_DISK_FULL	(-3)
+
+/* What the server is known to have of one unit: length bytes of this hash; a length of 0 is not known. */
+struct change_unit {
+	uint32_t length;
+	uint8_t hash[CHANGE_HASH_SIZE];
+};
+
+/*
+ * One fsync that waits.  It lives on its change until it is answered, is
+ * moved to an answer list under the lock, and is freed after done was called.
+ */
+struct change_waiter {
+	struct change_waiter *next;
+	void (*done)(void *context, int error);
+	void *context;
+	int error;			/* what done is told */
+	int64_t deadline_ms;
+	int64_t offline_ms;		/* when the connection was first seen gone; 0: not since */
+	int durable;			/* the bytes were made durable after it came */
+	int sync_marked;		/* it was there when the running flush of the bytes began */
+	int lost;			/* one loss of the connection was waited out */
+};
+
+/*
+ * One changed file, from the MODIFY until the server has it.  Newer is
+ * held_by: a truncating open made it, and this one is not sent while it
+ * lives.  over is the older one this one holds.  A change with a node and
+ * neither unwanted nor held_by is the node's; there is at most one.
+ */
+struct rf_change {
+	struct rf_change *next;		/* every change of the mount, the newest first */
+	struct rf_change *held_by;
+	struct rf_change *over;
+	uint64_t node;
+	struct rf_edit *edit;
+	int descriptor;			/* the sender's own on the bytes */
+	struct change_waiter *waiters;
+	unsigned users;			/* the contents that use it */
+	unsigned modifiers;		/* those of them that were answered to MODIFY and did not release */
+	uint64_t epoch;			/* one more at each release of a changed content */
+	uint64_t closed_epoch;		/* the epoch whose bytes are durable with the record CLOSED */
+	int empty;			/* it began with a truncating open */
+	int unwanted;			/* nobody wants it: only to be put away */
+	int sent;			/* the server has all of it */
+	int blocked;			/* the errno that stops the sending; 0: none */
+	int unflushed;			/* the bytes or the record could not be made durable */
+	int latched;			/* a failed flush of the bytes that no fsync was told yet */
+	int record_unsure;		/* the record on the disk may say SENT */
+	int busy;			/* a thread has the record, the hashes and the server's file */
+	int ending;			/* the busy thread frees it */
+	unsigned wanted;		/* threads that wait for it */
+	struct rf_turn *turn;		/* the backend call under way; NULL: none */
+	int writing;			/* that call is a write */
+	struct timespec modified;	/* the times of the last RELEASE */
+	struct timespec changed;
+	int64_t since_ms;		/* when it began to wait to be sent */
+	int64_t due_ms;			/* not tried before */
+	int64_t disk_due_ms;		/* nothing of it, the disk's part either, before this; 0: at once */
+	int64_t interval_ms;		/* the wait after the last failure; 0: none failed */
+	unsigned eio_tries;
+	int offline;			/* a sender saw it without a connection */
+	int64_t moved_ms;		/* when a call of the backend last went well */
+	struct rf_file *file;		/* open on the server for writing; NULL: none */
+	uint64_t generation;		/* of the connection file is open on */
+	int written;			/* file was written or cut since seen was taken from the server */
+	int known;			/* the hashes hold although sending is set: the handle was closed and told its version */
+	int timed;			/* a time was asked for and not yet seen to be taken */
+	struct timespec timed_at;	/* that time */
+	uint64_t server_size;		/* the size of the server's file; CHANGE_UNKNOWN */
+	struct change_unit *units;
+	uint64_t unit_count;
+	uint64_t asks;			/* one more at each fsync that has to wait */
+	uint64_t cursor;		/* the units before it the server has, as of cursor_epoch and cursor_asks */
+	uint64_t cursor_epoch;
+	uint64_t cursor_asks;
+	int settled;			/* rf_changes_halt or close has seen it */
+};
+
+/* One sender thread, its buffer and the fsyncs it answers once it let go of the change. */
+struct change_sender {
+	struct rf_changes *changes;
+	pthread_t thread;
+	uint8_t *buffer;		/* CHANGE_BATCH units */
+	struct change_waiter *answers;
+};
+
+/*
+ * The changes of one mount.  lock guards list, idle, halting and the flags of
+ * the changes; wake is broadcast when any of them changes.
+ */
+struct rf_changes {
+	struct rf_changes_options options;
+	pthread_mutex_t lock;
+	pthread_cond_t wake;
+	struct rf_change *list;
+	struct change_sender *senders;
+	unsigned started;		/* senders running */
+	unsigned idle;			/* senders sleeping */
+	pthread_t watcher;		/* times out the fsyncs */
+	int watching;
+	int halting;			/* set once, by rf_changes_halt */
+	int joined;			/* the threads were joined */
+	unsigned left;			/* changes an earlier run left */
+};
+
+/* change.c: the clock, the list and the answers to the fsyncs. */
+int64_t rf_change_now_ms(void);
+void rf_change_wait(struct rf_changes *changes, int64_t until_ms);
+int rf_change_modify_error(int error);
+void rf_change_give_back(struct rf_changes *changes, struct rf_change *change);
+void rf_change_unlink(struct rf_changes *changes, struct rf_change *change);
+void rf_change_free(struct rf_change *change);
+void rf_change_answer(struct change_waiter *waiter, int error, struct change_waiter **answers);
+void rf_change_answer_all(struct rf_change *change, int error, struct change_waiter **answers);
+void rf_change_deliver(struct change_waiter *answers);
+void rf_change_move_waiters(struct rf_change *from, struct rf_change *to);
+
+/* change-send.c: the senders and the calls of one round. */
+void *rf_change_sender_main(void *argument);
+int rf_change_disk(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
+int rf_change_put_away(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
+int rf_change_enter(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int writing);
+void rf_change_leave_call(struct rf_changes *changes, struct rf_change *change, struct rf_turn *turn, int error);
+int rf_change_mark_sending(struct rf_changes *changes, struct rf_change *change);
+int rf_change_more_urgent(struct rf_changes *changes, struct rf_change *change);
+
+/* change-units.c: the hashes of the units, and the sending of those that differ. */
+void rf_change_hash_base(struct rf_changes *changes, struct rf_change *change);
+void rf_change_fit(struct rf_change *change, uint64_t size);
+void rf_change_forget(struct rf_change *change);
+void rf_change_forget_beyond(struct rf_change *change, uint64_t size);
+int rf_change_send_units(struct change_sender *sender, struct rf_change *change, uint64_t size);
+
+#endif
