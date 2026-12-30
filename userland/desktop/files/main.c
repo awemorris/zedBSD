@@ -654,6 +654,7 @@ main_loop(
 	uint64_t menu_checked_at;
 	uint64_t deadline;
 	unsigned pane_flags;
+	unsigned cursor;
 	int inputs;
 	int taken;
 	int pane;
@@ -787,6 +788,10 @@ main_loop(
 			save_error = pn_keep_save(&main_app.panes, "files", now_us, 0);
 			if (save_error != 0)
 				fm_log("PANE save errno=%d", save_error);
+
+			/* The pointer's shape follows the gap under it; the same shape again sends nothing. */
+			cursor = pn_cursor(&main_app.panes);
+			(void)kl_window_set_cursor(main_window.kui, cursor);
 		}
 
 		/* The menus show the state after input at once, and otherwise now and then (a task's end changes it); the desktop's context menu goes when it closed. */
