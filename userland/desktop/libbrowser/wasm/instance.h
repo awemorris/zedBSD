@@ -68,6 +68,7 @@ struct wasm_instance {
 	struct vm_raw_instance raw;	/* first: the loop reads it */
 	struct wasm_shared_module *shared;	/* NULL for a function of the embedder's */
 	vm_value memory;		/* the memory's body, or VM_VALUE_EMPTY */
+	vm_value exports;		/* the object of the exports scripts see, or VM_VALUE_EMPTY */
 	vm_value *table_values;		/* the bodies of the tables */
 	vm_value *global_values;	/* and of the globals */
 	struct wasm_segment *elements;	/* what is left of each segment of elements */
@@ -95,6 +96,9 @@ int wasm_instance_function(struct vm_realm *realm, struct wasm_instance *instanc
 /* Tells whether a value is a function of WebAssembly's (instance.c). */
 int wasm_value_is_function(vm_value value);
 
+/* The body of the instance an object a script sees shows, or NULL (instance.c). */
+struct wasm_instance *wasm_instance_of_object(vm_value value);
+
 #endif
 
 /* Takes a module, which wasm_module_check passed, to be shared: 0, or an errno value (the module stays the caller's). */
@@ -113,6 +117,12 @@ int wasm_host_function_new(struct vm_realm *realm, uint32_t type_number, uint64_
  * VM_THROWN with a LinkError, a RuntimeError or what start threw, or ENOMEM.
  */
 int wasm_instance_new(struct vm_realm *realm, struct wasm_shared_module *shared, const vm_value *imports, vm_value *result);
+
+/* The same, with who heading the messages of the errors it throws ("WebAssembly.Instance()"). */
+int wasm_instance_new_for(struct vm_realm *realm, const char *who, struct wasm_shared_module *shared, const vm_value *imports, vm_value *result);
+
+/* Throws the LinkError of one of a module's imports: who, its number and names, then text: VM_THROWN or ENOMEM (instance.c). */
+int wasm_instance_link_error(struct vm_realm *realm, const char *who, const struct wasm_module *module, uint32_t number, const char *text);
 
 /* The value of an export, by its place in the module's list; a function's is made now. */
 int wasm_instance_export(struct vm_realm *realm, const vm_value *instance, uint32_t index, vm_value *result);

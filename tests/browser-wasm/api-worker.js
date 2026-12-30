@@ -17,5 +17,9 @@
 	} catch (error) {
 		thrown = error instanceof WebAssembly.CompileError ? 'CompileError' : error.name;
 	}
-	postMessage([typeof WebAssembly, made instanceof WebAssembly.Module, WebAssembly.Module.exports(made).length, thrown].join());
+	var said = [typeof WebAssembly, made instanceof WebAssembly.Module, WebAssembly.Module.exports(made).length, thrown];
+	WebAssembly.instantiate(empty).then(function (pair) {
+		said.push(pair.instance instanceof WebAssembly.Instance);
+		postMessage(said.join());
+	});
 })();

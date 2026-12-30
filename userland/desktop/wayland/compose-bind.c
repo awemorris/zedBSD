@@ -60,6 +60,10 @@ kwl_compose_pass_scale(
 {
 	const struct kwl_head *head;
 
+	/* A recorded window's picture has its own scale (record-window.c). */
+	if (server->view_pixels_scale120 != 0U)
+		return server->view_pixels_scale120;
+
 	/* A head's pass: its head, found by the view's output. */
 	if (server->view_width != 0U) {
 		head = pass_head(server);
@@ -92,6 +96,13 @@ kwl_compose_pass_size(
 	float *height)
 {
 	const struct kwl_head *head;
+
+	/* A recorded window's picture has its own pixels. */
+	if (server->view_pixels_width != 0U) {
+		*width = (float)server->view_pixels_width;
+		*height = (float)server->view_pixels_height;
+		return;
+	}
 
 	/* A head's pass: its head, found by the view's output. */
 	if (server->view_width != 0U) {

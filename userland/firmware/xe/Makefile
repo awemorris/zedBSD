@@ -166,7 +166,7 @@ xe-firmware-cache:
 		exit 0; \
 	fi; \
 	if test '$(XE_FIRMWARE_LICENSE_PROMPT)' = y; then \
-		$(XE_FIRMWARE_LICENSE_COMMANDS); \
+		$(XE_FIRMWARE_LICENSE_COMMANDS) || exit 1; \
 	fi; \
 	parent=$${cache%/*}; \
 	mkdir -p "$$parent"; \

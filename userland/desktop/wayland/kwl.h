@@ -1845,6 +1845,15 @@ struct kwl_server {
 	int32_t view_y;
 	uint32_t view_width;
 	uint32_t view_height;
+
+	/*
+	 * The picture a recorded window is drawn into (record-window.c): its
+	 * pixels and its scale in 120ths, read for the view in place of the
+	 * display's; zero otherwise.
+	 */
+	uint32_t view_pixels_width;
+	uint32_t view_pixels_height;
+	unsigned view_pixels_scale120;
 	unsigned modifier_keys;
 	uint32_t modifiers;
 	/* The Windows key pressed alone (super-tap.c, ws142-p002): armed from its press until something else happens. */
@@ -2019,6 +2028,7 @@ struct kwl_server {
 	int32_t touchpad_speed;
 	int32_t touchpad_acceleration;
 	int32_t touchpad_natural;
+	int32_t touchpad_scroll_speed;
 	int64_t pointer_remainder_x;
 	int64_t pointer_remainder_y;
 	int32_t repeat_rate;
@@ -3194,6 +3204,9 @@ void kwl_accent_done(struct kwl_server *server, unsigned previous);
 int kwl_glass_open_docked(struct kwl_server *server, struct kwl_object *surface);
 unsigned kwl_glass_covers(struct kwl_server *server);
 void kwl_glass_open_wiseview(struct kwl_server *server, const char *via);
+
+/* Closes Wiseview when it shows (for choosing a window to record). */
+void kwl_glass_close_wiseview(struct kwl_server *server);
 
 /* The applications' icons in the system bar and their previews (apps-bar.c, ws142-p004; the drawing is in glass.h). */
 int kwl_apps_bar_motion(struct kwl_server *server);

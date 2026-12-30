@@ -46,6 +46,7 @@
 
 #include "record.h"
 #include "record-pictures.h"
+#include "record-window.h"
 #include "compose.h"
 #include "ime.h"
 #include "key-ask.h"
@@ -303,7 +304,9 @@ static void record_broken(struct kwl_server *server, const char *what);
 static void record_protocol_broken(struct kwl_server *server, const char *what);
 static void record_end(struct kwl_server *server);
 static void record_close_tick(struct kwl_server *server);
-static void record_pictures_drop(void);
+static void record_pictures_drop(struct kwl_server *server);
+static int record_due(struct kwl_server *server, int64_t *now);
+static void record_take(struct kwl_server *server, struct kwl_list *command, VkImage source, VkImageLayout layout, int64_t now);
 static void record_slots_drop(void);
 static void record_tell_end(struct kwl_server *server);
 static void record_tell_ended(struct kwl_server *server);
@@ -392,7 +395,9 @@ kwl_record_stop(
  * the login and lock screens, while a dialog asks for a password or a
  * security key (and the rest of that typing), and while a password or a
  * passphrase is typed on the on-screen keyboard, whose lit keys would tell
- * it.  A password typed on a keyboard shows only as dots, and is taken.
+ * it.  A password typed on a keyboard shows only as dots, and is taken.  A
+ * recording of one window has neither the dialogs nor the keyboard in its
+ * picture, so of those only a password field of that window holds it.
  */
 int
 kwl_record_holds(
@@ -401,17 +406,19 @@ kwl_record_holds(
 	int showing;
 	int keyboard;
 	int secret;
+	int window;
 
 	/* The login and lock screens. */
 	if (server->greeter || server->locked)
 		return 1;
 
 	/* The admin and security key dialogs, and what is left of a PIN's typing after one. */
+	window = record_view.choice.range == KWL_RECORD_WINDOW;
 	showing = kwl_system_dialog_showing();
-	if (showing)
+	if (showing && !window)
 		return 1;
 	showing = kwl_key_view_draining(server);
-	if (showing)
+	if (showing && !window)
 		return 1;
 
 	/* Without the on-screen keyboard no key lights up. */
@@ -419,12 +426,14 @@ kwl_record_holds(
 	if (!keyboard)
 		return 0;
 
-	/* A password field, or the network's passphrase field. */
+	/* A password field (for a window's recording, its own), or the network's passphrase field. */
 	secret = kwl_text_input_secret(server);
+	if (secret && window)
+		secret = kwl_record_window_owns(server->focus);
 	if (secret)
 		return 1;
 	secret = kwl_network_secret();
-	if (secret)
+	if (secret && !window)
 		return 1;
 
 	/* Succeeded: the picture is taken. */
@@ -462,8 +471,12 @@ kwl_record_begin(
 	if (record_view.state != RECORD_STATE_OFF)
 		return EBUSY;
 
-	/* The choice is kept, a waiting start takes it too. */
+	/* The choice is kept, a waiting start takes it too; its window is record-window.c's to hold. */
 	record_view.choice = *choice;
+	record_view.choice.window = NULL;
+	kwl_record_window_keep(NULL);
+	if (choice->range == KWL_RECORD_WINDOW)
+		kwl_record_window_keep(choice->window);
 	record_start(server, "panel");
 	if (record_view.state == RECORD_STATE_OFF)
 		return ENODEV;
@@ -700,12 +713,7 @@ kwl_record_probe(
 		kwl_timer_wake_at(server, &record_probe.timer, "record-probe", record_probe.deadline_ms);
 }
 
-/*
- * Records into a frame's list the copy of the drawn image (in layout) into a
- * grab, when a picture is due and it does not stand still; with no recording
- * running nothing is added to the list.  compose->recorded then holds the
- * grab for the frame's completion.
- */
+/* Copies the finished picture of the display (or of an area of it) into a grab, after the frame's pass. */
 void
 kwl_record_draw(
 	struct kwl_server *server,
@@ -713,63 +721,59 @@ kwl_record_draw(
 	VkImage source,
 	VkImageLayout layout)
 {
-	struct kwl_compose *compose;
-	unsigned grab;
 	int64_t now;
-	int held;
-	int same;
+	int due;
 
-	/* Without a running recording the frame is as ever. */
-	if (record_view.state != RECORD_STATE_ON)
+	/* A window's picture is drawn and taken before the frame's pass (kwl_record_draw_window). */
+	if (record_view.choice.range == KWL_RECORD_WINDOW)
 		return;
 
-	/* A desktop of another size or angle ends the recording. */
-	same = record_output_same(server);
-	if (!same) {
-		kwl_record_stop(server, KWL_RECORD_DISPLAY);
-		return;
-	}
+	/* A picture due now is copied. */
+	due = record_due(server, &now);
+	if (due)
+		record_take(server, command, source, layout, now);
+}
 
-	/* A picture that stands still takes no new one; the change is owed for after it. */
-	now = record_now_ns();
-	held = kwl_record_holds(server);
-	if (held) {
-		record_view.owed = 1;
-		record_view.owed_ns = now;
-		return;
-	}
+/*
+ * Draws the recorded window into its own picture and copies that into a
+ * grab, before the frame's pass: nothing for a recording of the display.
+ */
+void
+kwl_record_draw_window(
+	struct kwl_server *server,
+	struct kwl_list *command)
+{
+	VkImage image;
+	unsigned drawable;
+	int64_t now;
+	int due;
 
-	/* Too soon after the picture before: owed until the interval passed. */
-	if (record_view.drawn_ns != 0 && now - record_view.drawn_ns < RECORD_INTERVAL_NS) {
-		record_view.owed = 1;
-		record_view.owed_ns = record_view.drawn_ns + RECORD_INTERVAL_NS;
+	/* Only a window's recording with a picture due. */
+	if (record_view.choice.range != KWL_RECORD_WINDOW)
 		return;
-	}
+	due = record_due(server, &now);
+	if (!due)
+		return;
 
-	/* The copy, or owed until a grab is free. */
-	compose = server->compose;
-	grab = kwl_record_pictures_draw(record_view.pictures, command, source, layout, &record_view.source);
-	if (grab == 0U) {
+	/* The window is drawn only with a grab free to take it. */
+	drawable = kwl_record_pictures_drawable(record_view.pictures);
+	if (!drawable) {
 		record_view.owed = 1;
 		record_view.owed_ns = now;
 		record_missed();
 		return;
 	}
 
-	/* The file's time starts at its first picture. */
-	if (record_view.first_ms == 0U)
-		record_view.first_ms = kwl_milliseconds();
-	record_view.taken++;
-	record_view.missed_ms = 0U;
-
-	/* Succeeded: this frame's picture is taken. */
-	compose->recorded = grab;
-	record_view.drawn_ns = now;
-	record_view.owed = 0;
-
-	/* A stop asked waited for this change: it goes now. */
-	if (record_view.flush_ms != 0U)
-		record_stop_now(server, "key");
+	/* One that cannot be drawn now (or has ended the recording) is tried again after the interval. */
+	image = kwl_record_window_draw(server, command);
+	if (image == VK_NULL_HANDLE) {
+		if (record_view.state == RECORD_STATE_ON) {
+			record_view.owed = 1;
+			record_view.owed_ns = now + RECORD_INTERVAL_NS;
+		}
+		return;
+	}
+	record_take(server, command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, now);
 }
 
 /*
@@ -873,7 +877,7 @@ kwl_record_tick(
 		if (flying == 0U && waiting == 0U) {
 			if (record_view.stop_pending)
 				record_queue_stop(server);
-			record_pictures_drop();
+			record_pictures_drop(server);
 		}
 	}
 
@@ -964,7 +968,7 @@ kwl_record_gpu_gone(
 		return;
 
 	/* The pictures wait for the lane, then go. */
-	record_pictures_drop();
+	record_pictures_drop(server);
 	record_slots_drop();
 	if (record_view.state == RECORD_STATE_CLOSING) {
 		record_view.state = RECORD_STATE_OFF;
@@ -1013,7 +1017,7 @@ kwl_record_finish(
 	}
 
 	/* The pictures wait for the lane, then go; the STOP is the last word. */
-	record_pictures_drop();
+	record_pictures_drop(server);
 	record_slots_drop();
 	if (record_view.state == RECORD_STATE_CLOSING) {
 		record_view.state = RECORD_STATE_OFF;
@@ -1219,6 +1223,8 @@ record_begin(
 	int error;
 	int flags;
 	int inside;
+	struct kwl_object *window;
+	VkExtent2D extent;
 
 	/* An area chosen on a display of another size than now cannot be taken. */
 	compose = server->compose;
@@ -1230,11 +1236,36 @@ record_begin(
 		}
 	}
 
+	/* A window's picture is made at its size now; one gone or too small records nothing. */
+	memset(&extent, 0, sizeof(extent));
+	if (record_view.choice.range == KWL_RECORD_WINDOW) {
+		window = kwl_record_window_shown();
+		if (window == NULL) {
+			record_tell(server, kl_tr("Recording not started"), kl_tr("The window was closed."));
+			return;
+		}
+		error = kwl_record_window_open(server, window);
+		if (error == 0)
+			error = kwl_record_window_ready(server, window, &extent);
+		if (error != 0)
+			kwl_record_window_keep(NULL);
+		if (error == ERANGE) {
+			record_tell(server, kl_tr("Recording not started"), kl_tr("This window is too small to record."));
+			return;
+		}
+		if (error != 0) {
+			record_tell(server, kl_tr("Recording not started"), kl_tr("This display cannot be captured."));
+			return;
+		}
+	}
+
 	/* The compositor keeps one end of a pair, without waiting; the recorder gets the other. */
 	error = socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
 	if (error != 0) {
 		printf("KWL RECORD socketpair errno=%d\n", errno);
 		record_tell(server, kl_tr("Recording not started"), strerror(errno));
+		kwl_record_window_keep(NULL);
+		kwl_record_window_close(server);
 		return;
 	}
 	(void)fcntl(pair[0], F_SETFD, FD_CLOEXEC);
@@ -1265,6 +1296,8 @@ record_begin(
 	record_view.source.extent.height = compose->target_height;
 	if (record_view.choice.range == KWL_RECORD_AREA)
 		record_view.source = record_view.choice.area;
+	if (record_view.choice.range == KWL_RECORD_WINDOW)
+		record_view.source.extent = extent;
 	record_view.deadline_ms = kwl_milliseconds() + RECORD_READY_MS;
 	record_view.stop_pending = 0;
 	record_view.gone = 0;
@@ -1295,7 +1328,7 @@ record_begin(
 	record_view.slow_told = 0;
 	record_reader_start(&record_view.reader);
 
-	/* What is asked: the desktop's picture, or its chosen rectangle's, on this device. */
+	/* What is asked: the desktop's picture, its chosen rectangle's or a window's, on this device. */
 	memset(&start, 0, sizeof(start));
 	record_header_set(&start.header, RECORD_START, sizeof(start.start));
 	start.start.width = record_view.source.extent.width;
@@ -1332,6 +1365,8 @@ record_begin(
 	if (record_view.choice.range == KWL_RECORD_AREA)
 		printf("KWL RECORD area x=%d y=%d width=%u height=%u\n", record_view.source.offset.x, record_view.source.offset.y,
 		    record_view.source.extent.width, record_view.source.extent.height);
+	if (record_view.choice.range == KWL_RECORD_WINDOW)
+		printf("KWL RECORD window width=%u height=%u\n", record_view.source.extent.width, record_view.source.extent.height);
 }
 
 /* Looks whether the output a waiting start needs is open; gives up after a while. */
@@ -1509,6 +1544,88 @@ record_uuids(
 	get(compose->physical, &properties);
 	memcpy(start->device_uuid, identity.deviceUUID, sizeof(start->device_uuid));
 	memcpy(start->driver_uuid, identity.driverUUID, sizeof(start->driver_uuid));
+}
+
+/*
+ * Tells whether this frame's picture is to be taken: a running recording of
+ * the desktop as it started, not standing still and not too soon after the
+ * one before.  One put off is owed.  *now is when it was asked.
+ */
+static int
+record_due(
+	struct kwl_server *server,
+	int64_t *now)
+{
+	int held;
+	int same;
+
+	/* Without a running recording the frame is as ever. */
+	if (record_view.state != RECORD_STATE_ON)
+		return 0;
+
+	/* A desktop of another size or angle ends the recording. */
+	same = record_output_same(server);
+	if (!same) {
+		kwl_record_stop(server, KWL_RECORD_DISPLAY);
+		return 0;
+	}
+
+	/* A picture that stands still takes no new one; the change is owed for after it. */
+	*now = record_now_ns();
+	held = kwl_record_holds(server);
+	if (held) {
+		record_view.owed = 1;
+		record_view.owed_ns = *now;
+		return 0;
+	}
+
+	/* Too soon after the picture before: owed until the interval passed. */
+	if (record_view.drawn_ns != 0 && *now - record_view.drawn_ns < RECORD_INTERVAL_NS) {
+		record_view.owed = 1;
+		record_view.owed_ns = record_view.drawn_ns + RECORD_INTERVAL_NS;
+		return 0;
+	}
+
+	/* Succeeded: it is taken. */
+	return 1;
+}
+
+/* Records the copy of a picture into a free grab, or owes it until one is free. */
+static void
+record_take(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	VkImage source,
+	VkImageLayout layout,
+	int64_t now)
+{
+	struct kwl_compose *compose;
+	unsigned grab;
+
+	/* The copy, or owed until a grab is free. */
+	compose = server->compose;
+	grab = kwl_record_pictures_draw(record_view.pictures, command, source, layout, &record_view.source);
+	if (grab == 0U) {
+		record_view.owed = 1;
+		record_view.owed_ns = now;
+		record_missed();
+		return;
+	}
+
+	/* The file's time starts at its first picture. */
+	if (record_view.first_ms == 0U)
+		record_view.first_ms = kwl_milliseconds();
+	record_view.taken++;
+	record_view.missed_ms = 0U;
+
+	/* Succeeded: this frame's picture is taken. */
+	compose->recorded = grab;
+	record_view.drawn_ns = now;
+	record_view.owed = 0;
+
+	/* A stop asked waited for this change: it goes now. */
+	if (record_view.flush_ms != 0U)
+		record_stop_now(server, "key");
 }
 
 /* Tells whether the desktop is still the one the recording started on: open, of the same size and angle. */
@@ -1980,6 +2097,7 @@ record_end(
 	unsigned flying;
 
 	server->dirty = 1;
+	kwl_record_window_keep(NULL);
 	record_slots_drop();
 	record_reader_close(&record_view.reader);
 	record_reader_start(&record_view.reader);
@@ -2009,7 +2127,7 @@ record_end(
 		record_view.state = RECORD_STATE_CLOSING;
 		return;
 	}
-	record_pictures_drop();
+	record_pictures_drop(server);
 	record_view.state = RECORD_STATE_OFF;
 }
 
@@ -2028,14 +2146,17 @@ record_close_tick(
 		return;
 
 	/* Succeeded: nothing of the recording is left. */
-	record_pictures_drop();
+	record_pictures_drop(server);
 	record_view.state = RECORD_STATE_OFF;
 }
 
 /* Destroys the pictures (no frame holds a grab; the lane's last job is waited for). */
 static void
-record_pictures_drop(void)
+record_pictures_drop(
+	struct kwl_server *server)
 {
+	/* The window's picture goes with them: no frame holds either. */
+	kwl_record_window_close(server);
 	if (record_view.pictures == NULL)
 		return;
 	kwl_record_pictures_close(record_view.pictures);
@@ -2235,6 +2356,10 @@ record_end_words(
 		return kl_tr("The graphics device was reset.");
 	case KWL_RECORD_DISK:
 		return kl_tr("The disk is almost full.");
+	case KWL_RECORD_RESIZED:
+		return kl_tr("The window changed its size.");
+	case KWL_RECORD_CLOSED:
+		return kl_tr("The window was closed.");
 	default:
 		return NULL;
 	}
@@ -2256,6 +2381,10 @@ record_end_name(
 		return "gpu lost";
 	case KWL_RECORD_DISK:
 		return "disk";
+	case KWL_RECORD_RESIZED:
+		return "window resized";
+	case KWL_RECORD_CLOSED:
+		return "window closed";
 	default:
 		return "user";
 	}

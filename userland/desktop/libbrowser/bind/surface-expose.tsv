@@ -1141,6 +1141,22 @@ M	BaseAudioContext	createWaveShaper	absent
 M	BaseAudioContext	decodeAudioData	absent
 M	BaseAudioContext	renderQuantumSize	script:web-audio
 M	BaseAudioContext	audioWorklet	absent
+X	AudioContext	lazy	script:web-audio	wrap
+R	AudioContext	surface:BaseAudioContext
+M	AudioContext	baseLatency	script:web-audio
+M	AudioContext	outputLatency	script:web-audio
+M	AudioContext	onerror	script:web-audio
+M	AudioContext	close	script:web-audio
+M	AudioContext	createMediaElementSource	absent
+M	AudioContext	createMediaStreamDestination	absent
+M	AudioContext	createMediaStreamSource	absent
+M	AudioContext	getOutputTimestamp	script:web-audio
+M	AudioContext	resume	script:web-audio
+M	AudioContext	suspend	script:web-audio
+M	AudioContext	playbackStats	absent
+M	AudioContext	sinkId	absent
+M	AudioContext	onsinkchange	absent
+M	AudioContext	setSinkId	absent
 X	OfflineAudioCompletionEvent	lazy	event:Event	wrap
 R	OfflineAudioCompletionEvent	bind:BIND_EVENT
 M	OfflineAudioCompletionEvent	renderedBuffer	native:bind_surface_event_get

@@ -501,8 +501,8 @@ window_axis(
 	int pixels;
 	int wheel;
 
-	/* A touch pad's fingers scroll the page as fingers do, with libkeiland's scroller, unrounded. */
-	if (input->axis_source == KL_AXIS_SOURCE_FINGER && input->dy != 0.0) {
+	/* A touch pad's fingers scroll as fingers do, with libkeiland's scroller, unrounded, both ways (a move of no distance is their rest). */
+	if (input->axis_source == KL_AXIS_SOURCE_FINGER) {
 		window_pad_push(window, SHELL_TOUCH_PAD, input);
 		return;
 	}
@@ -799,9 +799,9 @@ window_drag(
 }
 
 /*
- * Queues a touch pad's scrolling among the touch inputs: a move (as the wheel
- * scrolls, unrounded) or the fingers' lift, at the compositor's time; a full
- * queue drops it.
+ * Queues a touch pad's scrolling among the touch inputs: a move (x right and y
+ * down, as a wheel turns, unrounded) or the fingers' lift, at the compositor's
+ * time; a full queue drops it.
  */
 static void
 window_pad_push(
@@ -823,10 +823,10 @@ window_pad_push(
 	event->time = (uint32_t)(input->time_us / 1000U);
 	event->arrival = input->arrival_us;
 
-	/* A move's distances at the browser's scale. */
+	/* A move's distances, as the fingers went (window pixels). */
 	if (type == SHELL_TOUCH_PAD) {
-		event->x = (float)(input->dx / WINDOW_SCROLL_UNIT * (double)WINDOW_SCROLL_SCALE);
-		event->y = (float)(input->dy / WINDOW_SCROLL_UNIT * (double)WINDOW_SCROLL_SCALE);
+		event->x = (float)input->dx;
+		event->y = (float)input->dy;
 	}
 }
 

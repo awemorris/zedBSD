@@ -181,6 +181,7 @@ main(
 	server.touchpad_speed = 100;
 	server.touchpad_acceleration = KWL_ACCEL_MEDIUM;
 	server.touchpad_natural = 1;
+	server.touchpad_scroll_speed = 100;
 	server.repeat_rate = 25;
 	server.repeat_delay_ms = 400;
 	server.ime_method = 0;

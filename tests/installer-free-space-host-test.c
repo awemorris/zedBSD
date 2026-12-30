@@ -9,8 +9,10 @@
  * Host check for the installer's free spaces: the free ranges of a disk
  * with and without partitions marked for deletion, the refusals of the
  * ways of using a disk, S4's choice and marks, the sizes of the three
- * partitions, the request sent and what S10 lists.  The expected numbers
- * are worked out by hand from the layouts given here.
+ * partitions, the request sent and what S10 lists; and the words and
+ * colours that S2, S3, S8 and the deletion's dialog draw (screens.c, the
+ * widgets and the canvas stubbed).  The expected numbers are worked out by
+ * hand from the layouts given here.
  */
 
 #include "userland/desktop/installer/flow.c"
@@ -18,11 +20,28 @@
 #include <uapi/block.h>
 #include <uapi/gpt-type.h>
 
+#include "userland/desktop/artwork/mark.h"
+
 #include <stdio.h>
 #include <string.h>
 
 /* The base unit's bytes the catalog of the test holds. */
 #define TEST_BASE_BYTES		(4ULL * INST_GIB)
+
+/* The most texts one drawn frame records, and the longest of one. */
+#define TEST_TEXTS		128U
+#define TEST_TEXT_MAX		512U
+
+/* The colours of the theme that the checks tell apart. */
+#define TEST_ACCENT		KL_RGB(0x0000aa)
+#define TEST_DANGER		KL_RGB(0xaa0000)
+#define TEST_BAD		KL_RGB(0xcc2200)
+
+/* One text a frame drew, with its colour. */
+struct test_drawn {
+	char text[TEST_TEXT_MAX];
+	kl_color color;
+};
 
 /* Count of failed assertions reported by the run. */
 static int test_failures;
@@ -32,6 +51,22 @@ static struct inst_app test_app;
 
 /* The last request the flow sent to the helper. */
 static char test_request[INST_REQUEST_MAX];
+
+/* The texts of the last frame drawn, and the colours of the dialog it showed (0 with none). */
+static struct test_drawn test_drawn[TEST_TEXTS];
+static unsigned test_drawn_count;
+static kl_color test_dialog_accent;
+static char test_dialog_button[TEST_TEXT_MAX];
+
+/* The theme the frames are drawn with. */
+static const struct kl_theme test_theme = {
+	.accent = TEST_ACCENT,
+	.danger = TEST_DANGER,
+	.bad = TEST_BAD,
+	.control_height = 30,
+	.switch_width = 40,
+	.switch_height = 22
+};
 
 static void test_check(int condition, const char *what);
 static void test_disk(uint32_t sector_bytes, uint64_t mib, const char *table);
@@ -51,6 +86,14 @@ static void test_order(void);
 static void test_default_room(void);
 static void test_marks(void);
 static void test_request_text(void);
+static void test_field_values(void);
+static void test_parse(void);
+static void test_switch_ways(void);
+static void test_damaged(void);
+static void test_delete_dialog(void);
+static void test_draw(enum inst_screen screen);
+static const struct test_drawn *test_find(const char *words);
+static void test_record(const char *text, size_t length, kl_color color);
 
 /*
  * Stubs for installer symbols outside flow.c and disk.c.
@@ -267,6 +310,361 @@ kl_system_power_action(
 	return ENOTSUP;
 }
 
+void
+inst_control(
+	struct inst_app *app,
+	const char *name,
+	const struct kl_rect *rect,
+	int enabled)
+{
+	/* No log of the controls in the host test. */
+	(void)app;
+	(void)name;
+	(void)rect;
+	(void)enabled;
+}
+
+int
+inst_license_load(
+	struct inst_app *app,
+	unsigned index)
+{
+	/* No licence file in the host test. */
+	(void)app;
+	(void)index;
+	return 0;
+}
+
+void
+inst_license_close(
+	struct inst_app *app)
+{
+	/* No licence is open in the host test. */
+	(void)app;
+}
+
+/* The canvas draws nothing. */
+void
+kl_canvas_circle(struct kl_canvas *canvas, float cx, float cy, float radius, kl_color color)
+{
+	(void)canvas;
+	(void)cx;
+	(void)cy;
+	(void)radius;
+	(void)color;
+}
+
+void
+kl_canvas_clip_pop(struct kl_canvas *canvas)
+{
+	(void)canvas;
+}
+
+void
+kl_canvas_clip_push(struct kl_canvas *canvas, const struct kl_rect *rect)
+{
+	(void)canvas;
+	(void)rect;
+}
+
+void
+kl_canvas_fill(struct kl_canvas *canvas, const struct kl_rect *rect, kl_color color)
+{
+	(void)canvas;
+	(void)rect;
+	(void)color;
+}
+
+void
+kl_canvas_gradient(struct kl_canvas *canvas, const struct kl_rect *rect, kl_color top, kl_color bottom)
+{
+	(void)canvas;
+	(void)rect;
+	(void)top;
+	(void)bottom;
+}
+
+void
+kl_canvas_mask(struct kl_canvas *canvas, int x, int y, const uint8_t *mask, int width, int height, size_t stride, kl_color color)
+{
+	(void)canvas;
+	(void)x;
+	(void)y;
+	(void)mask;
+	(void)width;
+	(void)height;
+	(void)stride;
+	(void)color;
+}
+
+void
+kl_canvas_ring(struct kl_canvas *canvas, float cx, float cy, float radius, float thickness, float fraction, kl_color color)
+{
+	(void)canvas;
+	(void)cx;
+	(void)cy;
+	(void)radius;
+	(void)thickness;
+	(void)fraction;
+	(void)color;
+}
+
+void
+kl_canvas_round(struct kl_canvas *canvas, float x, float y, float width, float height, float radius, kl_color color)
+{
+	(void)canvas;
+	(void)x;
+	(void)y;
+	(void)width;
+	(void)height;
+	(void)radius;
+	(void)color;
+}
+
+void
+kl_canvas_round_border(struct kl_canvas *canvas, float x, float y, float width, float height, float radius, float thickness, kl_color color)
+{
+	(void)canvas;
+	(void)x;
+	(void)y;
+	(void)width;
+	(void)height;
+	(void)radius;
+	(void)thickness;
+	(void)color;
+}
+
+kl_color
+kl_color_mix(kl_color from, kl_color to, float amount)
+{
+	(void)to;
+	(void)amount;
+	return from;
+}
+
+void
+kl_mark_raster(unsigned layer, unsigned pixels, uint8_t *coverage, size_t stride)
+{
+	(void)layer;
+	(void)pixels;
+	(void)coverage;
+	(void)stride;
+}
+
+/* The widgets draw nothing and are not pressed; the dialog's colours and main button are kept. */
+int
+kl_header(const struct kl_style *style, int x, int y, int width, const char *title, const char *summary)
+{
+	(void)style;
+	(void)x;
+	(void)width;
+	test_record(title, strlen(title), 0U);
+	(void)summary;
+	return y + 60;
+}
+
+int
+kl_button(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, const char *label, unsigned flags)
+{
+	(void)ui;
+	(void)style;
+	(void)id;
+	(void)rect;
+	(void)label;
+	(void)flags;
+	return 0;
+}
+
+int
+kl_button_width(const struct kl_style *style, const char *label)
+{
+	(void)style;
+	(void)label;
+	return 80;
+}
+
+int
+kl_dialog(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *area, const char *title, const char *body, const char *const *labels, int count)
+{
+	(void)ui;
+	(void)id;
+	(void)area;
+	(void)title;
+	(void)body;
+	(void)count;
+	test_dialog_accent = style->theme->accent;
+	(void)snprintf(test_dialog_button, sizeof(test_dialog_button), "%s", labels[0]);
+	return -1;
+}
+
+unsigned
+kl_field(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_field *field, const char *placeholder)
+{
+	(void)ui;
+	(void)style;
+	(void)id;
+	(void)rect;
+	(void)field;
+	(void)placeholder;
+	return 0U;
+}
+
+void
+kl_panel(const struct kl_style *style, const struct kl_rect *rect, int sidebar)
+{
+	(void)style;
+	(void)rect;
+	(void)sidebar;
+}
+
+void
+kl_progress(const struct kl_style *style, const struct kl_rect *rect, double fraction, uint64_t now_us)
+{
+	(void)style;
+	(void)rect;
+	(void)fraction;
+	(void)now_us;
+}
+
+int
+kl_row(const struct kl_style *style, int x, int y, int width, const char *label, const char *value, int last)
+{
+	(void)style;
+	(void)x;
+	(void)width;
+	(void)label;
+	(void)value;
+	(void)last;
+	return y + 30;
+}
+
+int
+kl_scroll_draw_bars(const struct kl_scroll *scroll, struct kl_canvas *canvas, const struct kl_rect *viewport, const struct kl_theme *theme, uint64_t now_us)
+{
+	(void)scroll;
+	(void)canvas;
+	(void)viewport;
+	(void)theme;
+	(void)now_us;
+	return 0;
+}
+
+void
+kl_scroll_set_size(struct kl_scroll *scroll, double content_width, double content_height, double viewport_width, double viewport_height)
+{
+	(void)scroll;
+	(void)content_width;
+	(void)content_height;
+	(void)viewport_width;
+	(void)viewport_height;
+}
+
+int
+kl_switch(struct kl_ui *ui, const struct kl_style *style, uint32_t id, int x, int y, int *on, unsigned flags)
+{
+	(void)ui;
+	(void)style;
+	(void)id;
+	(void)x;
+	(void)y;
+	(void)on;
+	(void)flags;
+	return 0;
+}
+
+/* The text is one line whatever its width, and each draw is recorded with its colour. */
+size_t
+kl_text_break(struct kl_text *text, const char *string, unsigned pixels, int bold, int width)
+{
+	(void)text;
+	(void)pixels;
+	(void)bold;
+	(void)width;
+	return strlen(string);
+}
+
+int
+kl_text_center(unsigned pixels, int top, int height)
+{
+	(void)pixels;
+	(void)height;
+	return top;
+}
+
+int
+kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color)
+{
+	(void)text;
+	(void)canvas;
+	(void)baseline;
+	(void)pixels;
+	(void)bold;
+	test_record(string, length, color);
+	return x;
+}
+
+int
+kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color)
+{
+	(void)text;
+	(void)canvas;
+	(void)baseline;
+	(void)pixels;
+	(void)bold;
+	(void)width;
+	test_record(string, strlen(string), color);
+	return x;
+}
+
+void
+kl_text_metrics(struct kl_text *text, unsigned pixels, struct kl_text_line *line)
+{
+	(void)text;
+	(void)pixels;
+	line->ascent = 11;
+	line->descent = 3;
+	line->height = 14;
+}
+
+int
+kl_text_width(struct kl_text *text, const char *string, size_t length, unsigned pixels, int bold)
+{
+	(void)text;
+	(void)string;
+	(void)pixels;
+	(void)bold;
+	return (int)length;
+}
+
+unsigned
+kl_ui_hit(struct kl_ui *ui, uint32_t id, uint32_t index, const struct kl_rect *rect)
+{
+	(void)ui;
+	(void)id;
+	(void)index;
+	(void)rect;
+	return 0U;
+}
+
+unsigned
+kl_ui_hit_still(struct kl_ui *ui, uint32_t id, uint32_t index, const struct kl_rect *rect)
+{
+	(void)ui;
+	(void)id;
+	(void)index;
+	(void)rect;
+	return 0U;
+}
+
+void
+kl_ui_scroll_region(struct kl_ui *ui, uint32_t id, const struct kl_rect *rect, struct kl_scroll *scroll)
+{
+	(void)ui;
+	(void)id;
+	(void)rect;
+	(void)scroll;
+}
+
 /*
  * Runs the checks.
  */
@@ -290,6 +688,11 @@ main(void)
 	test_default_room();
 	test_marks();
 	test_request_text();
+	test_field_values();
+	test_parse();
+	test_switch_ways();
+	test_damaged();
+	test_delete_dialog();
 	printf("installer-free-space-host-test: %s (%d failures)\n",
 	       test_failures == 0 ? "PASS" : "FAIL",
 	       test_failures);
@@ -730,11 +1133,13 @@ test_default_room(void)
 	test_app.screen = INST_S3;
 	inst_next(&test_app);
 	test_check(test_app.screen == INST_S4 && test_app.has_room && test_app.room_start == 60000U * 2048U, "the largest free space chosen");
-	test_size_field("its whole size", "39999 MiB");
+	test_size_field("its whole size, a tenth cut down", "39.0 GiB");
+
+	/* Half is below the smallest; 21.9 GiB would read back short of it. */
 	inst_room_use(&test_app, 1);
-	test_size_field("half would be too small, so the smallest", "22426 MiB");
+	test_size_field("half would be too small, so the smallest in GiB", "22.0 GiB");
 	inst_room_use(&test_app, 0);
-	test_size_field("all again", "39999 MiB");
+	test_size_field("all again", "39.0 GiB");
 
 	/* S4 left and entered again keeps what was typed. */
 	kl_field_set(&test_app.room_size, "30000 MiB");
@@ -785,7 +1190,7 @@ test_marks(void)
 	inst_dialog_answer(&test_app, 0);
 	test_check(test_app.removed_count == 1U && !test_app.has_selected && !test_app.erase_agreed, "marked, the agreement asked again");
 	test_check(test_app.has_room && test_app.room_start == 40101U * 2048U, "the joined space chosen");
-	test_size_field("all 59898 MiB of it", "59898 MiB");
+	test_size_field("all 59898 MiB of it", "58.4 GiB");
 
 	/* The dialog's other answer marks nothing. */
 	inst_tuple_of(&test_app.probe.part[1], &test_app.selected);
@@ -806,7 +1211,7 @@ test_marks(void)
 	inst_part_mark(&test_app, 0);
 	test_check(test_app.removed_count == 0U && !test_app.erase_agreed && !test_app.has_selected, "kept again");
 	test_check(test_app.has_room && test_app.room_start == 40101U * 2048U, "the space at the old start chosen");
-	test_size_field("its 20000 MiB", "20000 MiB");
+	test_size_field("its 20000 MiB", "19.5 GiB");
 
 	/* A partition gone at a new list takes its mark and the agreement. */
 	inst_tuple_of(&test_app.probe.part[2], &test_app.selected);
@@ -832,7 +1237,7 @@ test_request_text(void)
 	char expected[1024];
 	int same;
 
-	/* The disk of the marks, the last data deleted, 59898 MiB of the joined space. */
+	/* The disk of the marks, the last data deleted, 58.4 GiB (59801 MiB) of the joined space of 59898 MiB. */
 	test_disk(512U, 100000U, "gpt");
 	test_part(1U, 1U, 101U, KERN_GPT_TYPE_EFI_SYSTEM);
 	test_part(2U, 101U, 40101U, KERN_GPT_TYPE_BASIC_DATA);
@@ -849,7 +1254,7 @@ test_request_text(void)
 	test_app.packages[0] = '\0';
 	flow_install(&test_app);
 	(void)snprintf(expected, sizeof(expected),
-		       "install disk 7 nvme0n1 512 204800000 %s free 82126848 122671104 536870912 17179869184 delete 1 "
+		       "install disk 7 nvme0n1 512 204800000 %s free 82126848 122472448 536870912 17179869184 delete 1 "
 		       "7:123086848:79665152:11111111-2222-4333-8444-000000000003 units 0 user ", digest);
 	same = strncmp(test_request, expected, strlen(expected));
 	if (same != 0)
@@ -874,4 +1279,236 @@ test_request_text(void)
 	test_check(same == 0, "the whole disk's request");
 	flow_install_line(&test_app, (char[]){ "STATE table written, reload-failed" });
 	test_check(test_app.write_count == 0U, "nothing listed for the whole disk");
+}
+
+/*
+ * A free space of 22426 MiB (21.9004 GiB) is the smallest: 21.9 GiB reads
+ * back short and 22.0 GiB is past it, so it is written in MiB.  A free
+ * space of 138956 MiB (135.699 GiB) is written 135.6 GiB, which reads back
+ * 138854 MiB, within it.
+ */
+static void
+test_field_values(void)
+{
+	uint64_t bytes;
+	int error;
+
+	/* The smallest free space that holds the installation. */
+	test_disk(512U, 22428U, "gpt");
+	test_app.disk = 7U;
+	test_app.whole = 0;
+	test_app.screen = INST_S3;
+	inst_next(&test_app);
+	test_size_field("the smallest free space in MiB", "22426 MiB");
+	test_next("and it may be installed", INST_S4, NULL);
+
+	/* A larger one, cut down to a tenth. */
+	test_disk(512U, 138958U, "gpt");
+	test_app.screen = INST_S3;
+	inst_next(&test_app);
+	test_size_field("135.6 GiB of 138956 MiB", "135.6 GiB");
+	error = inst_size_parse(test_app.room_size.text, &bytes);
+	test_check(error == 0 && bytes == 138854ULL * INST_MIB, "which reads back within it");
+}
+
+/* What is no size is refused. */
+static void
+test_parse(void)
+{
+	static const char *const refused[] = { "nan", "NaN GiB", "-nan", "inf", "infinity GiB", "-inf", "-1 GiB", "0", "" };
+	char what[128];
+	uint64_t bytes;
+	unsigned i;
+	int error;
+
+	/* Each text. */
+	for (i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+		error = inst_size_parse(refused[i], &bytes);
+		(void)snprintf(what, sizeof(what), "\"%s\" is no size", refused[i]);
+		test_check(error == EINVAL, what);
+	}
+
+	/* A size is still read. */
+	error = inst_size_parse(" 135.6 GiB ", &bytes);
+	test_check(error == 0 && bytes == 138854ULL * INST_MIB, "a size is read");
+}
+
+/*
+ * A partition marked on S4 stays marked while S3's way is the whole disk
+ * and back; what was agreed to is asked again, and S8 lists the partition.
+ */
+static void
+test_switch_ways(void)
+{
+	const struct test_drawn *drawn;
+
+	/* A disk of the Windows shape with the data marked. */
+	test_disk(512U, 100000U, "gpt");
+	test_part(1U, 1U, 101U, KERN_GPT_TYPE_EFI_SYSTEM);
+	test_part(3U, 60101U, 99000U, KERN_GPT_TYPE_BASIC_DATA);
+	test_app.probe.disk[0].entries = 2U;
+	test_app.disk = 7U;
+	test_app.whole = 0;
+	test_app.screen = INST_S3;
+	inst_next(&test_app);
+	inst_tuple_of(&test_app.probe.part[1], &test_app.selected);
+	test_app.has_selected = 1;
+	inst_part_mark(&test_app, 1);
+	test_app.erase_agreed = 1;
+
+	/* To the whole disk: the agreement goes, the mark stays. */
+	inst_way_choose(&test_app, 1);
+	test_check(test_app.whole == 1 && !test_app.erase_agreed && test_app.removed_count == 1U, "whole: the mark stays, the agreement goes");
+	test_app.erase_agreed = 1;
+	inst_way_choose(&test_app, 1);
+	test_check(test_app.erase_agreed, "the same way keeps the agreement");
+
+	/* Back to the free space: asked again. */
+	inst_way_choose(&test_app, 0);
+	test_check(!test_app.erase_agreed && test_app.removed_count == 1U, "free again: the mark stays, the agreement asked again");
+	test_next("S8 asks again", INST_S8, "Agree that the partitions listed are deleted.");
+
+	/* S8 lists the partition marked, in the colour of the warning. */
+	test_draw(INST_S8);
+	drawn = test_find("Deleted: 3  38.0 GiB  Microsoft basic data");
+	test_check(drawn != NULL && drawn->color == TEST_BAD, "S8 lists the partition deleted");
+}
+
+/*
+ * A disk whose table cannot be read: S2 says so, S3 refuses a free space
+ * and warns of the whole disk, S8 warns again above the agreement, and a
+ * table that became unread takes the agreement.
+ */
+static void
+test_damaged(void)
+{
+	static const char warning[] = "The partition table of this disk cannot be read. The disk may look empty, but another system or data may still be on it. Using the whole disk erases all of it.";
+	const struct test_drawn *drawn;
+	const struct inst_disk *disk;
+
+	/* The disk as the probe tells it: no partitions. */
+	test_disk(512U, 100000U, "damaged");
+	disk = &test_app.probe.disk[0];
+	test_app.probe.uefi = 1;
+	test_app.probe_state = 2;
+	test_app.disk = 7U;
+	test_app.whole = -1;
+	test_refusal("no free space of a table unread", inst_free_refusal(&test_app, disk),
+		     "The disk's partition table is damaged, so its free space is not known.");
+	test_refusal("the whole disk may be used", inst_whole_refusal(&test_app, disk), NULL);
+
+	/* S2 names the damage and counts no partitions. */
+	test_draw(INST_S2);
+	test_check(test_find("Partition table: damaged") != NULL, "S2 says damaged");
+
+	/* S3 warns under the whole disk, before it is chosen too. */
+	test_draw(INST_S3);
+	drawn = test_find(warning);
+	test_check(drawn != NULL && drawn->color == TEST_BAD, "S3 warns of the whole disk");
+
+	/* S8 warns, and its agreement names what it takes. */
+	inst_way_choose(&test_app, 1);
+	test_next("S8 asks for the agreement", INST_S8, "Agree that everything on the disk is erased.");
+	test_draw(INST_S8);
+	drawn = test_find(warning);
+	test_check(drawn != NULL && drawn->color == TEST_BAD, "S8 warns of the whole disk");
+	test_check(test_find("Erase the disk and anything still on it") != NULL, "S8's agreement names what it takes");
+
+	/* A disk that reads well has neither. */
+	test_disk(512U, 100000U, "gpt");
+	test_draw(INST_S8);
+	test_check(test_find(warning) == NULL && test_find("Erase the disk") != NULL, "no warning on a table that reads");
+	test_draw(INST_S3);
+	test_check(test_find(warning) == NULL, "none on S3 either");
+
+	/* A new list that finds the table unread takes the agreement given. */
+	test_app.erase_agreed = 1;
+	test_app.incoming = test_app.probe;
+	(void)snprintf(test_app.incoming.disk[0].table, sizeof(test_app.incoming.disk[0].table), "damaged");
+	flow_probe_read(&test_app);
+	test_check(!test_app.erase_agreed, "the agreement is asked again with the warning");
+
+	/* Found unread again: what was agreed with the warning stays. */
+	test_app.erase_agreed = 1;
+	test_app.incoming = test_app.probe;
+	flow_probe_read(&test_app);
+	test_check(test_app.erase_agreed, "a second reading keeps it");
+}
+
+/* The deletion's dialog has its main button in the colour of danger; the others keep the accent. */
+static void
+test_delete_dialog(void)
+{
+	/* The dialog of a partition selected. */
+	test_disk(512U, 100000U, "gpt");
+	test_part(1U, 1U, 101U, KERN_GPT_TYPE_EFI_SYSTEM);
+	test_app.disk = 7U;
+	test_app.whole = 0;
+	inst_tuple_of(&test_app.probe.part[0], &test_app.selected);
+	test_app.has_selected = 1;
+	test_app.dialog = INST_DIALOG_DELETE;
+	test_dialog_accent = 0;
+	test_draw(INST_S4);
+	test_check(test_dialog_accent == TEST_DANGER && strcmp(test_dialog_button, "Delete") == 0, "Delete is drawn as dangerous");
+
+	/* Another dialog keeps the accent, and the style is left as it was. */
+	test_app.dialog = INST_DIALOG_CANCEL;
+	test_dialog_accent = 0;
+	test_draw(INST_S4);
+	test_check(test_dialog_accent == TEST_ACCENT && test_app.style.theme->accent == TEST_ACCENT, "the others keep the accent");
+	test_app.dialog = INST_DIALOG_NONE;
+}
+
+/* Draws one frame of a screen, keeping its texts. */
+static void
+test_draw(
+	enum inst_screen screen)
+{
+	/* A window of the installer's size and the test's theme. */
+	test_app.screen = screen;
+	test_app.style.theme = &test_theme;
+	test_app.logical_width = 900U;
+	test_app.logical_height = 640U;
+	test_drawn_count = 0U;
+	inst_draw(&test_app, 0ULL);
+}
+
+/* Gives the text of the last frame that is exactly `words`, or NULL. */
+static const struct test_drawn *
+test_find(
+	const char *words)
+{
+	unsigned i;
+	int same;
+
+	/* Each text drawn. */
+	for (i = 0; i < test_drawn_count; i++) {
+		same = strcmp(test_drawn[i].text, words);
+		if (same == 0)
+			return &test_drawn[i];
+	}
+
+	/* Not drawn. */
+	return NULL;
+}
+
+/* Keeps one drawn text while there is room. */
+static void
+test_record(
+	const char *text,
+	size_t length,
+	kl_color color)
+{
+	struct test_drawn *drawn;
+
+	/* The next place. */
+	if (test_drawn_count >= TEST_TEXTS)
+		return;
+	drawn = &test_drawn[test_drawn_count];
+	if (length >= sizeof(drawn->text))
+		length = sizeof(drawn->text) - 1U;
+	memcpy(drawn->text, text, length);
+	drawn->text[length] = '\0';
+	drawn->color = color;
+	test_drawn_count++;
 }

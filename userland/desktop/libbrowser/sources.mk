@@ -158,7 +158,8 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/template.c \
 	$(LIBBROWSER_DIR)/wgsl/tree.c \
 	$(LIBBROWSER_DIR)/wgsl/parse.c \
-	$(LIBBROWSER_DIR)/wgsl/parse-expression.c
+	$(LIBBROWSER_DIR)/wgsl/parse-expression.c \
+	$(LIBBROWSER_DIR)/wgsl/parse-statement.c
 
 # The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
 ifneq ($(LIBBROWSER_HEAP),old)
@@ -168,7 +169,10 @@ LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
 	$(LIBBROWSER_DIR)/wasm/host.c \
 	$(LIBBROWSER_DIR)/wasm/errors.c \
 	$(LIBBROWSER_DIR)/wasm/api.c \
-	$(LIBBROWSER_DIR)/wasm/api-module.c
+	$(LIBBROWSER_DIR)/wasm/api-module.c \
+	$(LIBBROWSER_DIR)/wasm/api-function.c \
+	$(LIBBROWSER_DIR)/wasm/api-instance.c \
+	$(LIBBROWSER_DIR)/wasm/api-async.c
 endif
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
@@ -575,4 +579,5 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/query.c \
 	$(LIBBROWSER_DIR)/webgl/present.c \
 	$(LIBBROWSER_DIR)/webgl/program.c \
-	$(LIBBROWSER_DIR)/webgl/uniform.c
+	$(LIBBROWSER_DIR)/webgl/uniform.c \
+	$(LIBBROWSER_DIR)/webgl/draw.c

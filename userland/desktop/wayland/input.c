@@ -1436,6 +1436,10 @@ update_capabilities(
 	server->capabilities = capabilities;
 	kwl_seat_capabilities(server);
 
+	/* The login screen's and the lock screen's keypad comes and goes with a keyboard (greeter.c). */
+	if (server->greeter || server->locked)
+		server->dirty = 1;
+
 	/* Succeeded: every seat binding agrees with the open devices. */
 	return;
 }
@@ -2177,6 +2181,7 @@ input_settings(
 	settings->touchpad_speed = server->touchpad_speed;
 	settings->touchpad_acceleration = server->touchpad_acceleration;
 	settings->touchpad_natural = server->touchpad_natural;
+	settings->touchpad_scroll_speed = server->touchpad_scroll_speed;
 
 	/* App Home showing, or on its way to. */
 	home = kwl_home_progress(server);

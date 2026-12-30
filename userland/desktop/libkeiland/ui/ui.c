@@ -390,6 +390,7 @@ static int ui_rects_near(const struct kl_rect *first, const struct kl_rect *seco
 static void ui_rect_union(struct kl_rect *into, const struct kl_rect *rect);
 static long ui_rect_area(const struct kl_rect *rect);
 static int ui_scroll_shown(const struct kl_ui *ui, const struct kl_scroll *scroll);
+static int ui_scroll_glides(const struct kl_scroll *scroll);
 static int ui_inside(const struct kl_rect *rect, double x, double y);
 static int ui_same(const struct ui_key *key, uint32_t id, uint32_t index);
 static int ui_target(const struct ui_key *target, uint32_t id, uint32_t index);
@@ -874,8 +875,10 @@ kl_ui_wheel(
  * axis event glides the scroll under the pointer as kl_ui_wheel does; a
  * touch pad's fingers hold the scroll under the pointer when they began
  * and move it at once, and their end (KL_WINDOW_AXIS_STOP) lets it fly on.
- * Scrolling with nothing to scroll is the application's wheel.  Returns 1
- * when the input was taken (or queued for the application).
+ * Two fingers that only came to the pad (nothing on either axis) stop the
+ * content that glides under the pointer and do nothing else.  Scrolling with
+ * nothing to scroll is the application's wheel.  Returns 1 when the input was
+ * taken (or queued for the application).
  */
 int
 kl_ui_axis(
@@ -887,6 +890,8 @@ kl_ui_axis(
 	struct kl_scroll *scroll;
 	int shown;
 	int taken;
+	int resting;
+	int gliding;
 
 	/* The fingers' end: the scroll they held flies on, if the frame still has it. */
 	if (event->kind == KL_WINDOW_AXIS_STOP) {
@@ -913,6 +918,11 @@ kl_ui_axis(
 		return taken;
 	}
 
+	/* Fingers that came to the pad and have not moved. */
+	resting = 0;
+	if (event->dx == 0.0 && event->dy == 0.0)
+		resting = 1;
+
 	/* The fingers: the scroll they already hold, while the frame has it, else the one under the pointer. */
 	scroll = ui->axis_scroll;
 	if (scroll != NULL) {
@@ -926,6 +936,15 @@ kl_ui_axis(
 		record = ui_find(ui, ui->pointer_x, ui->pointer_y, 1);
 		if (record != NULL)
 			scroll = record->scroll;
+	}
+
+	/* Fingers that only rest there stop content that glides, and leave content at rest alone. */
+	if (resting) {
+		gliding = 0;
+		if (scroll != NULL)
+			gliding = ui_scroll_glides(scroll);
+		if (!gliding)
+			return 0;
 	}
 
 	/* Nothing scrolls there: the application's wheel. */
@@ -3812,6 +3831,21 @@ ui_scroll_shown(
 	}
 
 	/* Not among them. */
+	return 0;
+}
+
+/* Tells whether a scroll's content moves by itself: a wheel's glide, or the flight after a finger lifted. */
+static int
+ui_scroll_glides(
+	const struct kl_scroll *scroll)
+{
+	/* A wheel's or a key's glide. */
+	if (scroll->gliding)
+		return 1;
+
+	/* A finger's or a touch pad's flight: the scroller still has the content after the lift. */
+	if (scroll->touched && scroll->released)
+		return 1;
 	return 0;
 }
 

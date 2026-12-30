@@ -106,9 +106,10 @@
 #define SHELL_TOUCH_WHEEL_UNDO_US	2000000ULL
 
 /*
- * A touch pad's two fingers: a move of the scroll (y as a wheel scrolls,
- * surface pixels) and their lift, which libkeiland's scroller turns into the
- * same flight as a finger's on the screen.
+ * A touch pad's two fingers: a move of the scroll (x and y as a wheel
+ * scrolls, surface pixels; neither: the fingers rest) and their lift, which
+ * libkeiland's scroller turns into the same flight as a finger's on the
+ * screen.
  */
 #define SHELL_TOUCH_PAD		4U
 #define SHELL_TOUCH_PAD_STOP	5U
@@ -366,6 +367,9 @@ struct shell_touch {
 	double guess_base_y;
 	double guess_pad_x;
 	double guess_pad_y;
+
+	/* How far the touch pad's fingers moved sideways over the page, not taken by the main loop yet (pixels). */
+	double across;
 	uint64_t tick_us;
 	uint64_t ask_us;
 	uint32_t ended;
@@ -454,6 +458,8 @@ int shell_touch_open(struct shell_touch *touch);
 void shell_touch_close(struct shell_touch *touch);
 void shell_touch_held(struct shell_touch *touch, unsigned long token, double shift);
 void shell_touch_layout(struct shell_touch *touch, unsigned long token, double scroll, double largest, double height, int pending);
+void shell_touch_scale(struct shell_touch *touch, unsigned scale);
+int shell_touch_across(struct shell_touch *touch);
 void shell_touch_event(struct shell_touch *touch, const struct shell_touch_event *event);
 int shell_touch_tick(struct shell_touch *touch, uint64_t now);
 int shell_touch_scroll(struct shell_touch *touch, double *scroll, double *overscroll);

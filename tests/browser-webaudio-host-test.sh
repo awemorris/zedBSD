@@ -8,9 +8,12 @@
 # many large buffers, as the collector usually runs and as it moves, where the process must stay under 600 MiB.  Of an
 # OfflineAudioContext's rendering, tests/browser-webaudio/offline.html checks the promise, the events, the stops and
 # the ended sources, as the collector usually runs and as it moves, and tests/browser-webaudio/offline-frames.html that
-# a rendering whose document goes stops, and that the browser does not wait for one when the page ends.  A page prints
-# WEBAUDIO PASS name or
-# WEBAUDIO FAIL name why on the console and WEBAUDIO DONE when it ran to the end.  The files in WORK_DIR are written
+# a rendering whose document goes stops, and that the browser does not wait for one when the page ends.  Of an
+# AudioContext, computed in real time, tests/browser-webaudio/live.html checks the states, the time, the promises and the
+# leaving of documents, hidden, with BROWSER_AUTOPLAY=1 (which counts as the user's activation) as the collector usually
+# runs and as it moves, and as a page that ends with contexts still playing; and tests/browser-webaudio/live-gesture.html,
+# with a click from --click and without BROWSER_AUTOPLAY, what the user's first click changes.  A page prints WEBAUDIO
+# PASS name or WEBAUDIO FAIL name why on the console and WEBAUDIO DONE when it ran to the end.  The files in WORK_DIR are written
 # over, and none is removed.
 # Last line: browser-webaudio-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-webaudio-host-test.sh [WORK_DIR]
@@ -100,6 +103,41 @@ if [ "$spent" -ge 7000 ]; then
 else
 	echo "ok: frames left after ${spent} ms"
 fi
+
+# The contexts computed in real time, which need no audio device: hidden, as the collector usually runs, as it moves.
+page=$root/tests/browser-webaudio/live.html
+(cd "$work" && env -u BROWSER_WEBAUDIO timeout 120 "$browser" --render --settle-ms=500 --output=live-hidden.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>live-hidden.log)
+judge live-hidden $? hidden
+(cd "$work" && BROWSER_WEBAUDIO=1 BROWSER_AUTOPLAY=1 timeout 120 "$browser" --render --settle-ms=30000 \
+	--output=live.ppm --width=200 --height=200 "$page" >/dev/null 2>live.log)
+judge live $? "l1" "l2" "l5" "l6" "l7" "l8" "l9" "l10" "l11" "l12" "l13" "l14" "l16"
+(cd "$work" && BROWSER_WEBAUDIO=1 BROWSER_AUTOPLAY=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 600 "$browser" --render \
+	--settle-ms=30000 --output=live-moving.ppm --width=200 --height=200 "$page" >/dev/null 2>live-moving.log)
+judge live-moving $? "l1" "l2" "l5" "l6" "l7" "l8" "l9" "l10" "l11" "l12" "l13" "l14" "l16"
+
+# The page given 2 s ends with contexts still playing, which the browser is not to wait for.
+sed "s/^var MODE = 'all';/var MODE = 'leave';/" "$page" >"$work/live-leave.html"
+started=$(date +%s%N)
+(cd "$work" && BROWSER_WEBAUDIO=1 BROWSER_AUTOPLAY=1 timeout 120 "$browser" --render --settle-ms=2000 \
+	--output=leave.ppm --width=200 --height=200 live-leave.html >/dev/null 2>leave.log)
+status=$?
+spent=$(( ($(date +%s%N) - started) / 1000000 ))
+judge leave "$status" "l14"
+if [ "$spent" -ge 7000 ]; then
+	echo "FAIL: live left after ${spent} ms"
+	failures=$((failures + 1))
+else
+	echo "ok: live left after ${spent} ms"
+fi
+
+# The click of the user, which --run gives; its console goes to the standard output, so it is marked as the others are.
+page=$root/tests/browser-webaudio/live-gesture.html
+(cd "$work" && env -u BROWSER_AUTOPLAY BROWSER_WEBAUDIO=1 timeout 120 "$browser" --run --click=20,20 \
+	--output=gesture.ppm --width=200 --height=200 "$page" >gesture.out 2>gesture.err)
+status=$?
+sed 's/^WEBAUDIO /console: WEBAUDIO /' "$work/gesture.out" >"$work/gesture.log"
+judge gesture "$status" "g3" "g4" "g5" "g6" "g7" "g8"
 
 # Renders buffers.html, with the collector as the arguments' environment sets it, and prints the process's peak memory
 # in KiB (nothing when the page did not run to the end).  The name is of the run's files.

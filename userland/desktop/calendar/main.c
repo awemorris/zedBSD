@@ -911,6 +911,7 @@ cal_input(
 	const struct kl_window_event *event)
 {
 	struct kl_rect cell;
+	struct kl_window_event axis;
 	unsigned pane_flags;
 	double tx;
 	double ty;
@@ -1027,7 +1028,13 @@ cal_input(
 	case KL_WINDOW_AXIS:
 	case KL_WINDOW_AXIS_STOP:
 		/* The wheel glides; a touch pad's fingers hold the content, and it flies on when they lift (BUG-211). */
-		taken = kl_ui_axis(calendar->ui, event);
+		/* A touch pad's distances are the window's pixels, which kl_ui takes in logical ones; a wheel's are as they were. */
+		axis = *event;
+		if (axis.axis_source == KL_AXIS_SOURCE_FINGER) {
+			axis.dx = cal_units(calendar->scale, axis.dx);
+			axis.dy = cal_units(calendar->scale, axis.dy);
+		}
+		taken = kl_ui_axis(calendar->ui, &axis);
 		if (taken == KL_UI_AXIS_FLUNG)
 			cal_log("KINETIC fling source=finger");
 		break;
