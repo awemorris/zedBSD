@@ -619,8 +619,12 @@ msg	{1} did not accept the key. The saved key was removed.	{1} n'a pas accepté 
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	Le périphérique Wi-Fi a échoué en rejoignant {1} ; la clé n'a été ni vérifiée ni enregistrée
 # userland/desktop/wayland/notify-log.c:216
 msg	No notifications	Aucune notification
+# userland/desktop/wayland/status-panel.c:1122
+plural	{1} notification	{1} notifications	{1} notification	{1} notifications
 # userland/desktop/wayland/notify-log.c:232
 msg	Clear all notifications	Effacer toutes les notifications
+# userland/desktop/wayland/notify-shell.c:209
+msg	System	Système
 # userland/desktop/wayland/notify-system.c:192
 msg	{1}% of the battery is left	{1}% de batterie restante
 # userland/desktop/wayland/notify-system.c:198

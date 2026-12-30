@@ -28,6 +28,8 @@
 #include "model.h"
 #include "ask.h"
 #include "sheet.h"
+#include "copy-page.h"
+#include "copy-all.h"
 
 #include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/panes/panes.h"
@@ -90,6 +92,11 @@ struct cal_item {
 #define CAL_ACTION_QUIT		5U
 #define CAL_ACTION_SYNC		6U
 #define CAL_ACTION_ACCOUNTS	7U	/* the view asks for Settings */
+#define CAL_ACTION_MONTH	8U	/* the views, in the order of CAL_MODE_* */
+#define CAL_ACTION_WEEK		9U
+#define CAL_ACTION_DAY		10U
+#define CAL_ACTION_NEW		11U	/* a new event of the day chosen */
+#define CAL_ACTION_MORE		12U	/* the view asks for the menu of the three dots */
 
 /* The mark beside an account's heading. */
 #define CAL_ACCOUNT_CALM	0U
@@ -98,6 +105,9 @@ struct cal_item {
 #define CAL_ACCOUNT_MISSING	3U
 #define CAL_ACCOUNT_REFUSED	4U	/* changes that could not be made */
 #define CAL_ACCOUNT_TROUBLE	5U	/* the user has to do something in Settings */
+
+/* The colors a calendar may take. */
+#define CAL_PALETTE		8U
 
 /* The most choices of the view the window has not taken yet. */
 #define CAL_CHOICES_MAX		8U
@@ -156,10 +166,89 @@ struct cal_account {
 	size_t count;
 };
 
-/* Something chosen in the view for the window to keep: a calendar shown or hidden. */
+/* The kinds of a choice. */
+#define CAL_CHOICE_SHOWN	0U
+#define CAL_CHOICE_COLOR	1U	/* value: 0xRRGGBB, -1: the calendar's own again */
+#define CAL_CHOICE_QUIET	2U
+#define CAL_CHOICE_NAME		3U	/* key is now "local/<name>" for the one in was */
+#define CAL_CHOICE_GONE		4U	/* the folder of key was removed */
+
+/*
+ * Something chosen in the view for the window to keep: a calendar shown or
+ * hidden, colored, kept quiet or renamed.
+ */
 struct cal_choice {
 	char key[CAL_KEY_ROOM];
-	int shown;
+	char was[CAL_KEY_ROOM];
+	unsigned kind;
+	int shown;		/* also quiet */
+	long value;
+};
+
+/* What the sidebar's name field names. */
+#define CAL_NAMING_NONE		0
+#define CAL_NAMING_NEW		1
+#define CAL_NAMING_RENAME	2
+
+/*
+ * The sidebar's menu of a calendar, its name field and its question (side.c).
+ *
+ * The menu: whether it is open, the calendar's key and its number in the
+ * picture, where its row stood when it opened, whether the frame drew that
+ * row, whether it opened since the last frame and the item the keys are on
+ * (-1: none).  A right click or a long press not looked up yet, and its
+ * point.  The name field: what it names (CAL_NAMING_*), the folder renamed,
+ * the field, whether the name is another's or cannot be a folder's, whether
+ * the field takes the keyboard when next drawn and whether the frame drew
+ * it.  The question whether a folder of this computer's is deleted, and the
+ * folder.
+ */
+struct cal_side {
+	int menu;
+	char menu_key[CAL_KEY_ROOM];
+	size_t menu_index;
+	struct kl_rect menu_row;
+	int menu_seen;
+	int menu_fresh;
+	int menu_at;
+
+	int context;
+	double context_x;
+	double context_y;
+
+	int naming;
+	unsigned naming_list;
+	struct kl_field name;
+	int name_taken;
+	int name_bad;
+	int name_focus;
+	int name_seen;
+
+	int asking;
+	unsigned asking_list;
+};
+
+/* The states of the card of a copy of a whole calendar (side.c). */
+#define CAL_ALL_NONE		0
+#define CAL_ALL_ASK		1	/* asked to be agreed to */
+#define CAL_ALL_RUNNING		2	/* how far it is, with "Stop" */
+#define CAL_ALL_END		3	/* what was copied, or why not */
+
+/* What the window is asked to do with it (cal_view_take_all). */
+#define CAL_ALL_START		1
+#define CAL_ALL_STOP		2
+
+/* The copy of a whole calendar of an account, as the view shows it. */
+struct cal_all {
+	int state;		/* CAL_ALL_* */
+	int asked;		/* CAL_ALL_START or STOP, not taken by the window yet */
+	char key[CAL_KEY_ROOM];	/* the calendar copied, its name and what it holds */
+	char name[128];
+	unsigned events;
+	char from[9];
+	char to[9];
+	struct ca_all_state progress;
+	struct kl_rect card;	/* where the card shows while it runs; width 0: not shown */
 };
 
 /*
@@ -262,6 +351,18 @@ struct cal_repeat_form {
 	struct cal_date until;
 	int count;
 	int last;
+};
+
+/* The kinds of deletion that may be taken back for a while (undo.c). */
+#define CAL_UNDO_NONE		0U
+#define CAL_UNDO_STORE		1U	/* of a file of this computer */
+#define CAL_UNDO_ACCOUNT	2U	/* of an account's event, held before it is sent */
+
+/* The deletion offered to be taken back, and until when. */
+struct cal_undo {
+	unsigned kind;
+	uint64_t until_us;
+	struct cal_wish *wish;	/* an account's, not handed to the feed yet */
 };
 
 struct cal_view {
@@ -425,6 +526,20 @@ struct cal_view {
 	int today_y;
 	char notice[256];
 	uint64_t notice_until;
+
+	/*
+	 * A deletion that may be taken back (undo.c); the accounts' deletions
+	 * let go but not handed to the feed, oldest first; the one at the feed,
+	 * whose event stays hidden until the answer; and a count of the changes
+	 * of what is hidden.
+	 */
+	struct cal_undo undo;
+	struct cal_wish *undo_sends;
+	int held_out;
+	char held_out_calendar[CAL_KEY_ROOM];
+	char *held_out_key;
+	unsigned held_revision;
+
 	int glass;
 	int quit;
 	int again;
@@ -448,11 +563,21 @@ struct cal_view {
 	struct cal_choice choices[CAL_CHOICES_MAX];
 	size_t choice_count;
 	unsigned ask;
+	struct kl_rect more;	/* the three dots of the bar */
 
 	/* The changes that could not be made (sheet.c). */
 	struct cal_sheet sheet;
 
+	/* The copy of one event being made (copy-page.c). */
+	struct cal_copying copying;
+
+	/* The copy of a whole calendar (side.c; main.c runs it). */
+	struct cal_all all;
+
+	/* The sidebar's scroll, menu and name field, and this computer's calendars kept quiet (a bit for each number). */
 	struct kl_scroll side_scroll;
+	struct cal_side side;
+	uint64_t quiet;
 	char range_note[256];
 
 	struct r3_target target;
@@ -499,15 +624,29 @@ int cal_store_put(long index, unsigned list, const struct ce_group *after, long 
 void cal_store_close(void);
 const struct cal_item *cal_items(size_t *count);
 int cal_store_save_event(long index, const struct cal_item *item, long *kept);
+int cal_store_keep(long index);						/* before a removal that writes the file anew */
 int cal_store_delete(long index);
+int cal_store_delete_turns(long index, const struct ce_group *left);		/* turns written out: left is the series after */
+int cal_store_can_undo(void);							/* 1: the removal before can be put back */
+int cal_store_undo(void);							/* puts it back; ESTALE: the file was changed since */
+void cal_store_undo_forget(void);
+int cal_store_folder(unsigned list, char *path, size_t size);			/* of one of this computer's calendars */
+int cal_store_copy_source(long index, char **text, int *foreign);		/* the file's text, the caller's; NULL when it holds more */
+void cal_store_touched(void);							/* a file was written beside the store */
 void cal_store_uid(char *uid, size_t size);
 int cal_store_part(long index, const struct ce_group *kept, const struct ce_group *made, long *new_index);
 int cal_store_add_memo(const struct cal_date *date, const char *text);
 const char *cal_store_memo(void);
 int cal_store_set_memo(const char *text);
+int cal_store_make(const char *name, unsigned *list);				/* EEXIST, EINVAL, ENOSPC: no number is left */
+int cal_store_rename(unsigned list, const char *name, unsigned *now);		/* EPERM for the four */
+int cal_store_remove(unsigned list, size_t *left);				/* left: files that stayed */
+int cal_store_remove_empty(unsigned list);					/* only the folder, when nothing is in it */
+int cal_store_room(void);							/* 1: another calendar of its own may be made */
 const char *cal_list_name(unsigned list);
 const char *cal_list_log(unsigned list);	/* the name of one of the four; a folder's name is the user's, so "other" */
 kl_color cal_list_color(unsigned list);
+kl_color cal_palette_color(unsigned at);	/* the colors a calendar may take, CAL_PALETTE of them */
 int cal_list_count(void);			/* one past the highest number given */
 int cal_list_there(unsigned list);		/* 1: its folder was there at the last reading (the four always) */
 size_t cal_lists_sorted(unsigned lists[CAL_LOCAL_MAX]);	/* those there, in the order shown */
@@ -540,11 +679,18 @@ void cal_view_text_failed(struct cal_view *view, uint64_t now_us);
 int cal_view_accounts(struct cal_view *view, const struct cal_account *accounts, size_t count);	/* copied; ENOMEM */
 void cal_view_hide(struct cal_view *view, unsigned list, int hidden);			/* a local calendar, as kept */
 int cal_view_take_choice(struct cal_view *view, struct cal_choice *choice);			/* 1: one taken */
+void cal_view_choose(struct cal_view *view, const char *key, int shown);		/* leaves a choice for the window */
+void cal_view_keep(struct cal_view *view, unsigned kind, const char *key, const char *was, int shown, long value);
+void cal_view_quiet(struct cal_view *view, const char *key, int quiet);		/* as kept */
+void cal_view_context(struct cal_view *view, double x, double y);			/* a right click or a long press */
+int cal_view_popup(const struct cal_view *view);					/* 1: a menu or a question is over the window */
 void cal_view_range_note(struct cal_view *view, const char *note);				/* the line under the heading; "": none */
 int cal_view_take_open(struct cal_view *view, size_t *item);				/* 1: an account's turn was pressed, its number in the snapshot */
 void cal_view_open(struct cal_view *view, const struct cal_opened *opened, uint64_t now_us);	/* opens the editor on the turn pressed */
 int cal_view_take_wish(struct cal_view *view, struct cal_wish **wish);			/* 1: one to hand to the feed, the caller's */
 void cal_view_wish_done(struct cal_view *view, int error, int half, uint64_t now_us);	/* the feed's answer to it */
+int cal_view_take_all(struct cal_view *view, char *key, size_t size);		/* CAL_ALL_START of key or CAL_ALL_STOP; 0: nothing */
+void cal_view_all(struct cal_view *view, const struct ca_all_state *state);	/* how far the copy of a calendar is, or its end */
 int cal_view_take_link(struct cal_view *view, char *link, size_t room);			/* 1: a web page for the browser to open */
 
 /* The log for the tests (main.c, and the host tests' own). */

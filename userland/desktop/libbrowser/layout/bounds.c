@@ -1231,12 +1231,10 @@ bounds_empty_line_x(
 	if (room < 0)
 		room = 0;
 
-	/* The alignment, with start and end on their sides. */
-	align = block->style->text_align;
-	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY)
+	/* The alignment of a last line (an empty one is), a justified one at its start. */
+	align = css_text_align_line(block->style, 1);
+	if (align == CSS_TEXT_ALIGN_JUSTIFY)
 		align = rtl ? CSS_TEXT_ALIGN_RIGHT : CSS_TEXT_ALIGN_LEFT;
-	else if (align == CSS_TEXT_ALIGN_END)
-		align = rtl ? CSS_TEXT_ALIGN_LEFT : CSS_TEXT_ALIGN_RIGHT;
 	if (align == CSS_TEXT_ALIGN_CENTER)
 		return left + room / 2;
 	if (align == CSS_TEXT_ALIGN_RIGHT)
@@ -1397,6 +1395,9 @@ bounds_same_font(
 	    a->family_generics != b->family_generics)
 		return 0;
 	if (a->font_adjust_metric != b->font_adjust_metric || a->font_adjust != b->font_adjust)
+		return 0;
+	if (a->font_stretch != b->font_stretch || a->font_variation_settings != b->font_variation_settings ||
+	    (a->font_non_shorthand & CSS_FONT_OPTICAL_NONE) != (b->font_non_shorthand & CSS_FONT_OPTICAL_NONE))
 		return 0;
 	for (index = 0; index < a->family_count; index++) {
 		if (a->families[index] != b->families[index])

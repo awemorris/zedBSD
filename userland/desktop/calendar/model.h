@@ -58,6 +58,11 @@ struct cal_calendar {
 	int can_write;
 	unsigned state;
 	int alarm_before;	/* an alert may only be before the start */
+	int quiet;		/* no alerts, as the user chose */
+	kl_color own;		/* an account's color before the user's */
+	unsigned events;	/* an account's: the events held, series counted once */
+	char from[9];		/* and the days they are held for, YYYYMMDD; "" no limit */
+	char to[9];
 };
 
 /*
@@ -103,7 +108,7 @@ struct cal_joined {
 	unsigned marks;
 };
 
-/* The accounts' events over some days; never changed once made but for what cal_model_show and cal_model_color set. */
+/* The accounts' events over some days; never changed once made but for what cal_model_show, cal_model_color and cal_model_conceal set. */
 struct cal_part;
 
 /*
@@ -118,11 +123,18 @@ void cal_part_free(struct cal_part *part);
 /* Shows a part with the store's events from now on, in place of the one before (freed); the model's.  NULL: none. */
 void cal_model_join(struct cal_part *part);
 
+/* Hides a given event of the part from the days, or shows it again. */
+void cal_model_conceal(size_t item, int concealed);
+
 /* The days pictures are wanted for now. */
 void cal_model_days(struct cal_days *days);
 
 /* Gives a calendar of the part another color. */
 void cal_model_color(const char *key, kl_color color);
+
+/* Gives a calendar its own color again, and keeps an account's calendar quiet or not. */
+void cal_model_color_own(const char *key);
+void cal_model_quiet(const char *key, int quiet);
 
 /*
  * Starts the model's thread on the store's root (the store is open) and asks
@@ -173,5 +185,17 @@ int cal_model_loaded(void);
  */
 int cal_model_rings(int64_t after, int64_t until, uint64_t hidden, int (*each)(void *context, long item, const struct ce_ring *ring), void *context);
 int64_t cal_model_ring_next(int64_t until, uint64_t hidden);
+
+/* An event of an account looked at for alarms beside the store's: its group, its calendar's own alarms and the number it is given back with. */
+struct cal_alarmed {
+	const struct ce_group *group;
+	const int *standard;
+	size_t standard_count;
+	long item;
+};
+
+/* The same for those events, the caller's choice of which calendars may remind. */
+int cal_model_other_rings(const struct cal_alarmed *events, size_t count, int64_t after, int64_t until, int (*each)(void *context, long item, const struct ce_ring *ring), void *context);
+int64_t cal_model_other_ring_next(const struct cal_alarmed *events, size_t count, int64_t until);
 
 #endif

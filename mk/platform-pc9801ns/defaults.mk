@@ -123,6 +123,7 @@ BASE_PROGS := \
 	uname \
 	uncompress \
 	uniq \
+	unzip \
 	useradd \
 	userdel \
 	usermod \

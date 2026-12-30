@@ -84,6 +84,13 @@
 #define FONT_NORMAL_WEIGHT	400
 #define FONT_WEIGHT_AXIS	0x77676874U	/* 'wght' */
 
+/* The tags of the axes font-stretch and font-optical-sizing set. */
+#define FONT_WIDTH_AXIS		0x77647468U	/* 'wdth' */
+#define FONT_OPTICAL_AXIS	0x6f70737aU	/* 'opsz' */
+
+/* What is added to a width's distance on the side a style's width looks at only after the other. */
+#define FONT_WIDTH_OTHER_SIDE	1.0e9
+
 /* The step a weight asked of a variable font is rounded to, so that a weight that moves takes only so many faces. */
 #define FONT_WEIGHT_STEP	10
 
@@ -144,7 +151,7 @@ static struct wb_once font_defaults_once = WB_ONCE_INIT;
 static struct wb_buffer font_defaults[TEXT_PATHS];
 
 /* What a face no @font-face rule overrides has: its own measures, its glyphs not scaled. */
-static const struct text_adjust font_unadjusted = { -1.0f, -1.0f, -1.0f, 1.0f, 0.0f };
+static const struct text_adjust font_unadjusted = { -1.0f, -1.0f, -1.0f, 1.0f, 0.0f, { 0, { { 0, 0.0f } } } };
 
 /*
  * A font file read once for the process: its path (a copy) and its bytes,
@@ -234,6 +241,7 @@ static void font_defaults_make(void *argument);
 static const char *font_default_name(int path);
 static unsigned font_script_find(struct text_system *system, enum truetype_script script, uint32_t code_point, int *face_index);
 static void font_script_open(struct text_system *system, enum truetype_script script);
+static void font_own_open(struct text_system *system, int face);
 static uint64_t font_key(const struct text_font *font, uint32_t code_point);
 static struct text_look font_look(const struct text_font *font);
 static size_t font_hash(const struct text_system *system, uint64_t key, struct text_look look);
@@ -244,6 +252,7 @@ static int font_grow(struct text_system *system);
 static void font_entry_free(struct text_glyph_entry *entry);
 static void font_bytes_count(struct text_bytes *bytes);
 static unsigned font_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int color, int *face_index, int *waiting, int *bold, int *used);
+static unsigned font_find_glyph(struct text_system *system, const struct text_font *font, uint32_t code_point, int color, int *face_index, int *waiting, int *bold, int *used);
 static int font_glyph_palette(const struct text_system *system, const struct text_font *font, int face, int used);
 static int font_face_entry(const struct text_system *system, const struct text_font *font);
 static int font_measure(struct text_system *system, const struct text_font *font, uint32_t code_point, struct text_glyph_entry *entry);
@@ -272,29 +281,39 @@ static void font_fallback_ja_open(struct text_system *system);
 static void font_cache_clear(struct text_system *system);
 static uint64_t font_generation_next(void);
 static const unsigned char *font_table(const struct wb_buffer *data, const char *tag, size_t length);
+static unsigned font_math_u16(const unsigned char *table, size_t length, size_t at);
+static int font_math_covered(const unsigned char *table, size_t length, size_t at, unsigned glyph, unsigned *place);
+static void font_math_assemble(const unsigned char *table, size_t length, size_t parts, unsigned overlap, float scale, float target,
+    struct text_math_shape *shape);
 static int font_base_read_u16(const unsigned char *bytes, size_t length, size_t offset, unsigned *value);
 static int font_base_coord(const unsigned char *values, size_t values_len, size_t coord_count, int index, int *coordinate);
 static void font_typo_metrics(const struct text_face *face, struct truetype_design_metrics *design);
 static void font_want(struct text_system *system, int entry);
 static int font_open_member(struct text_system *system, int entry, struct text_bytes *bytes);
 static int font_same_face(const struct text_system *system, const struct text_bytes *bytes, const struct text_adjust *adjust, int italic);
-static int font_open_slot(struct text_system *system, struct text_bytes *bytes, const struct text_adjust *adjust, float weight, int script, int extra, int italic, int *slot);
-static int font_member_face(struct text_system *system, const struct text_family *member, int weight);
-static float font_axis_weight(const struct text_face *face, float weight);
-static int font_nearest_slot(const struct text_system *system, const struct text_bytes *bytes, const struct text_adjust *adjust, float weight, int italic);
+static const struct text_face *font_file_face(const struct text_system *system, const struct text_bytes *bytes);
+static int font_open_slot(struct text_system *system, struct text_bytes *bytes, const struct text_adjust *instance, struct truetype_face *made, int script, int extra, int italic, int *slot);
+static int font_set_axes(struct truetype_face *face, const struct text_adjust *instance);
+static void font_instance(const struct truetype_face *file, const struct text_family *member, const struct text_composite *composite, const struct text_variation *variation, int weight, struct text_adjust *instance);
+static void font_axis_put(struct text_axis *list, int *count, int room, uint32_t tag, float value);
+static float font_axis_clamp(const struct truetype_axis *axis, float value);
+static int font_variation_add(struct text_system *system, const struct text_variation *variation);
+static void font_variation_of(const struct text_system *system, int number, struct text_variation *variation);
+static int font_member_face(struct text_system *system, const struct text_family *member, int weight, const struct text_variation *variation);
+static int font_nearest_slot(const struct text_system *system, const struct text_bytes *bytes, const struct text_adjust *instance, int italic);
 static int font_slot_used(const struct text_system *system, int slot);
 static int font_composite_weight(const struct text_composite *composite, int weight);
 static int font_range_weight(const struct text_composite *composite, int weight);
-static int font_composite_get(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, int italic, int *composite);
+static int font_composite_get(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, float stretch_min, float stretch_max, int italic, int *composite);
 static int font_chain_bold(const struct text_system *system, const struct text_chain *chain, int entry, int face);
 static int font_range_contains(const struct text_family *family, uint32_t code_point);
 static int font_family_is(const struct text_system *system, const void *key, const void *family);
-static const struct text_composite *font_family_composite(struct text_system *system, uint32_t scope, const void *family, int weight, int italic);
-static int font_first_available(struct text_system *system, const struct text_composite *composite, int weight, struct text_font *font, int *waiting);
+static const struct text_composite *font_family_composite(struct text_system *system, uint32_t scope, const void *family, float stretch, int weight, int italic);
+static int font_first_available(struct text_system *system, const struct text_composite *composite, int weight, const struct text_variation *variation, struct text_font *font, int *waiting);
 static int font_chain_varies(const struct text_system *system, const struct text_font *font);
 static int font_chain_add(struct text_system *system, const struct text_chain *chain);
 static int font_face_bold(const struct text_system *system, const struct text_font *font);
-static unsigned font_composite_find(struct text_system *system, int composite, int weight, uint32_t code_point, int *face_index, int *waiting);
+static unsigned font_composite_find(struct text_system *system, int composite, int weight, const struct text_variation *variation, uint32_t code_point, int *face_index, int *waiting);
 static unsigned font_face_find(struct text_system *system, int face, uint32_t code_point, int *face_index);
 static const struct font_space *font_space_of(uint32_t code_point);
 static void font_lock(struct text_system *system);
@@ -304,7 +323,7 @@ static size_t font_l1_index(uint64_t key, struct text_look look);
 static void font_measure_aspects(struct text_face *face);
 static int font_outline_top(const struct truetype_face *face, uint32_t code_point, float *top);
 static int font_advance_share(const struct truetype_face *face, uint32_t code_point, unsigned units_per_em, float *share);
-static int font_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, const uint16_t *palettes, int weight, int italic, struct text_font *font);
+static int font_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, const uint16_t *palettes, int weight, int italic, const struct text_variation *variation, struct text_font *font);
 static int font_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
 static void font_want_point(struct text_system *system, const struct text_font *font, uint32_t code_point);
 static struct text_want_seen *font_want_seen(struct text_system *system, const struct text_font *font);
@@ -440,6 +459,7 @@ text_system_close(
 	free(system->families);
 	free(system->composites);
 	free(system->chains);
+	free(system->variations);
 	for (index = 0; index < system->want_seen_count; index++)
 		free(system->want_seen[index]);
 
@@ -531,7 +551,9 @@ text_select_font(
 	/* Page text applies letter-spacing separately; control paths set their own. */
 	font->letter = 0;
 	font->no_kern = TEXT_KERN_ALL;
-	font->palt = 0;
+	font->alternates = 0U;
+	font->line = TEXT_LINE_ACROSS;
+	font->trims = 0;
 	font->font_adjust_metric = TEXT_FONT_ADJUST_NONE;
 	font->font_adjust = 0.0f;
 
@@ -547,6 +569,8 @@ font_composite_get(
 	const void *family,
 	int weight_min,
 	int weight_max,
+	float stretch_min,
+	float stretch_max,
 	int italic,
 	int *composite)
 {
@@ -559,7 +583,8 @@ font_composite_get(
 	/* The one there is. */
 	for (index = 0; index < system->composite_count; index++) {
 		entry = &system->composites[index];
-		if (entry->scope != scope || entry->weight_min != weight_min || entry->weight_max != weight_max)
+		if (entry->scope != scope || entry->weight_min != weight_min || entry->weight_max != weight_max ||
+		    entry->stretch_min != stretch_min || entry->stretch_max != stretch_max)
 			continue;
 		if (entry->italic != italic)
 			continue;
@@ -590,6 +615,8 @@ font_composite_get(
 	entry->family = family;
 	entry->weight_min = weight_min;
 	entry->weight_max = weight_max;
+	entry->stretch_min = stretch_min;
+	entry->stretch_max = stretch_max;
 	entry->any_auto = 0;
 	entry->italic = italic;
 	entry->last = -1;
@@ -618,6 +645,8 @@ text_declare_face(
 	const void *family,
 	int weight_min,
 	int weight_max,
+	float stretch_min,
+	float stretch_max,
 	int italic,
 	const struct text_range *ranges,
 	size_t range_count,
@@ -657,7 +686,7 @@ text_declare_face(
 	}
 
 	/* The composite of the same family, weights and style, or a new one. */
-	error = font_composite_get(system, scope, family, weight_min, weight_max, italic, &index);
+	error = font_composite_get(system, scope, family, weight_min, weight_max, stretch_min, stretch_max, italic, &index);
 	if (error != 0) {
 		free(kept);
 		return error;
@@ -679,6 +708,7 @@ text_declare_face(
 	member->weight_auto = 0;
 	member->listed = 1;
 	member->adjust = font_unadjusted;
+	memset(&member->settings, 0, sizeof(member->settings));
 	*entry = system->family_count;
 	composite->last = system->family_count;
 	composite->live++;
@@ -711,6 +741,26 @@ text_adjust_face(
 }
 
 /*
+ * Gives a declared face the values its @font-face rule's
+ * font-variation-settings give the axes, which it takes when it opens.
+ * EINVAL for a face that is not declared or is open.
+ */
+int
+text_face_settings(
+	struct text_system *system,
+	int entry,
+	const struct text_axes *settings)
+{
+	/* Only a declared face whose glyphs were not measured yet. */
+	if (entry < 0 || entry >= system->family_count || system->families[entry].state == TEXT_DECLARED_LOADED)
+		return EINVAL;
+	system->families[entry].settings = *settings;
+
+	/* Succeeded: the face opens with them. */
+	return 0;
+}
+
+/*
  * Says a declared face is one a script made.  Script faces open at most
  * TEXT_SCRIPT_WEB_FACES web faces of their own, so that the style sheets'
  * faces keep the rest.
@@ -723,6 +773,75 @@ text_script_face(
 	/* Only a declared face. */
 	if (entry >= 0 && entry < system->family_count)
 		system->families[entry].script = 1;
+}
+
+/*
+ * Gives a declared face the widths and the axis values its rule has now, as a
+ * rule edited through the CSSOM asks without its file being read again.  The
+ * face moves to the composite of its new widths and is listed there; its
+ * glyphs are picked and measured again from now on.
+ */
+int
+text_restyle_face(
+	struct text_system *system,
+	int entry,
+	float stretch_min,
+	float stretch_max,
+	const struct text_axes *settings)
+{
+	struct text_family *member;
+	struct text_composite *composite;
+	struct text_composite kept;
+	int *link;
+	int index;
+	int error;
+
+	/* Only a declared face. */
+	if (entry < 0 || entry >= system->family_count)
+		return EINVAL;
+	member = &system->families[entry];
+
+	/* The composite of the new widths (the table may move, so the old one is copied first). */
+	kept = system->composites[member->composite];
+	error = font_composite_get(system, kept.scope, kept.family, kept.weight_min, kept.weight_max, stretch_min, stretch_max, kept.italic, &index);
+	if (error != 0)
+		return error;
+
+	/* A listed face leaves its composite's list and becomes the last of the new one. */
+	if (index != member->composite && member->listed) {
+		composite = &system->composites[member->composite];
+		for (link = &composite->last; *link >= 0; link = &system->families[*link].previous) {
+			if (*link == entry) {
+				*link = member->previous;
+				break;
+			}
+		}
+		if (member->state != TEXT_DECLARED_FAILED)
+			composite->live--;
+		composite = &system->composites[index];
+		member->previous = composite->last;
+		composite->last = entry;
+		if (member->state != TEXT_DECLARED_FAILED)
+			composite->live++;
+	}
+	member->composite = index;
+
+	/* A face whose rule gives no weight keeps its composite varying. */
+	composite = &system->composites[index];
+	if (member->weight_auto && !composite->any_auto) {
+		if (composite->weight_max == composite->weight_min)
+			system->varying++;
+		composite->any_auto = 1;
+	}
+	member->settings = *settings;
+
+	/* Fonts are picked again from now on. */
+	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
+	portable_atomic_store(&system->prepare_serial, font_generation_next(), PORTABLE_RELEASE);
+	font_cache_clear(system);
+
+	/* Succeeded: the face answers for its new widths. */
+	return 0;
 }
 
 /*
@@ -926,8 +1045,11 @@ font_open_member(
 	int entry,
 	struct text_bytes *bytes)
 {
+	const struct text_face *open;
+	const struct truetype_face *file;
+	struct truetype_face *made;
+	struct text_adjust instance;
 	struct text_family *member;
-	int weight;
 	int index;
 	int error;
 
@@ -938,11 +1060,23 @@ font_open_member(
 	if (member->state == TEXT_DECLARED_LOADED || member->state == TEXT_DECLARED_FAILED)
 		return EINVAL;
 
-	/* A variable font opens at the normal weight, kept within the face's; texts of other weights open their own. */
-	weight = FONT_NORMAL_WEIGHT;
-	if (!member->weight_auto)
-		weight = font_range_weight(&system->composites[member->composite], weight);
-	error = font_open_slot(system, bytes, &member->adjust, (float)weight, member->script, 0, system->composites[member->composite].italic, &index);
+	/* The axes the file has are read from a face open on it, else from one opened now, which the slot takes. */
+	made = NULL;
+	open = font_file_face(system, bytes);
+	if (open == NULL) {
+		error = truetype_open(bytes->data.data, bytes->data.length, 0, &made);
+		if (error != 0)
+			return error;
+		file = made;
+	} else {
+		file = open->face;
+	}
+
+	/* A variable font opens at the normal weight and width, as its rule says; texts that ask otherwise open their own. */
+	instance = member->adjust;
+	if (open == NULL || open->varies)
+		font_instance(file, member, &system->composites[member->composite], NULL, FONT_NORMAL_WEIGHT, &instance);
+	error = font_open_slot(system, bytes, &instance, made, member->script, 0, system->composites[member->composite].italic, &index);
 	if (error != 0)
 		return error;
 
@@ -957,7 +1091,7 @@ font_open_member(
 	return 0;
 }
 
-/* The open web face on these bytes with these measures, or -1. */
+/* The open web face on these bytes with these measures and instance, or -1. */
 static int
 font_same_face(
 	const struct text_system *system,
@@ -979,11 +1113,31 @@ font_same_face(
 	return -1;
 }
 
+/* An open web face on these bytes, whatever its instance, whose file tells the axes; NULL when there is none. */
+static const struct text_face *
+font_file_face(
+	const struct text_system *system,
+	const struct text_bytes *bytes)
+{
+	const struct text_face *face;
+	int index;
+
+	/* The first web face opened on the file. */
+	for (index = TEXT_FACE_WEB; index < TEXT_FACE_WEB + system->web_count; index++) {
+		face = &system->faces[index];
+		if (face->open && face->bytes == bytes)
+			return face;
+	}
+
+	/* The file has none. */
+	return NULL;
+}
+
 /*
- * Finds the open web face on these bytes with these measures at a weight, or
- * opens one: a variable font's face is set to the weight (kept within its
- * axis), another's is the one face of the file whatever the weight.  An extra
- * face, one for another weight of an open member's file, counts against
+ * Finds the open web face on these bytes with these measures at an instance,
+ * or opens one and sets its axes; made is a face already opened on the bytes
+ * for it (NULL: none), which it takes or closes.  An extra face, one for
+ * another instance of an open member's file, counts against
  * TEXT_WEIGHT_FACES.  ENOSPC when no more open, or the error of a file that
  * does not open.
  */
@@ -991,8 +1145,8 @@ static int
 font_open_slot(
 	struct text_system *system,
 	struct text_bytes *bytes,
-	const struct text_adjust *adjust,
-	float weight,
+	const struct text_adjust *instance,
+	struct truetype_face *made,
 	int script,
 	int extra,
 	int italic,
@@ -1001,66 +1155,51 @@ font_open_slot(
 	struct truetype_axis axis;
 	struct text_adjust wanted;
 	struct text_face *face;
+	const unsigned char *table;
+	size_t length;
 	int index;
 	int error;
 
-	/* The one of a file that has no weight axis (a retired one is in use again). */
-	wanted = *adjust;
-	wanted.weight = 0.0f;
+	/* The one open at the instance already (a retired one is in use again). */
+	wanted = *instance;
 	index = font_same_face(system, bytes, &wanted, italic);
 	if (index >= 0) {
+		if (made != NULL)
+			truetype_close(made);
 		system->faces[index].retired = 0U;
 		*slot = index;
 		return 0;
 	}
 
-	/* A file open already tells its axis, within which the weight is looked for. */
-	wanted.weight = weight;
-	for (index = TEXT_FACE_WEB; index < TEXT_FACE_WEB + system->web_count; index++) {
-		if (system->faces[index].bytes == bytes && system->faces[index].weight_max > 0.0f) {
-			wanted.weight = font_axis_weight(&system->faces[index], weight);
-			break;
-		}
-	}
-	index = font_same_face(system, bytes, &wanted, italic);
-	if (index >= 0) {
-		system->faces[index].retired = 0U;
-		*slot = index;
-		return 0;
-	}
-
-	/* The first closed web face slot, or the one after the last (script faces and weights take only their share of them). */
-	if (script && system->script_web_count >= TEXT_SCRIPT_WEB_FACES)
-		return ENOSPC;
-	if (extra && system->weight_count >= TEXT_WEIGHT_FACES)
-		return ENOSPC;
+	/* The first closed web face slot, or the one after the last (script faces and instances take only their share of them). */
 	for (index = TEXT_FACE_WEB; index < TEXT_FACE_WEB + system->web_count; index++) {
 		if (!system->faces[index].open && system->faces[index].bytes == NULL)
 			break;
 	}
-	if (index >= TEXT_FACE_WEB + TEXT_WEB_FACES)
+	if ((script && system->script_web_count >= TEXT_SCRIPT_WEB_FACES) ||
+	    (extra && system->weight_count >= TEXT_WEIGHT_FACES) || index >= TEXT_FACE_WEB + TEXT_WEB_FACES) {
+		if (made != NULL)
+			truetype_close(made);
 		return ENOSPC;
+	}
 	face = &system->faces[index];
 
 	/* The face opens on the bytes, which it holds until the system closes (the faces that share it take no hold). */
-	error = truetype_open(bytes->data.data, bytes->data.length, 0, &face->face);
-	if (error != 0)
-		return error;
-
-	/* The weight axis is set before any other thread sees the face. */
-	face->weight_min = 0.0f;
-	face->weight_max = 0.0f;
-	error = truetype_find_axis(face->face, FONT_WEIGHT_AXIS, &axis);
-	if (error == 0) {
-		face->weight_min = axis.minimum;
-		face->weight_max = axis.maximum;
-		wanted.weight = font_axis_weight(face, wanted.weight);
-		error = truetype_set_axis(face->face, FONT_WEIGHT_AXIS, wanted.weight);
+	if (made == NULL) {
+		error = truetype_open(bytes->data.data, bytes->data.length, 0, &made);
+		if (error != 0)
+			return error;
 	}
+	face->face = made;
+
+	/* The axes are set before any other thread sees the face; a file whose outlines are not varied keeps its own shapes. */
+	table = text_font_table(&bytes->data, "fvar", 16U, &length);
+	face->varies = table != NULL;
+	error = font_set_axes(face->face, &wanted);
 	if (error == ENOENT || error == ENOTSUP) {
-		face->weight_min = 0.0f;
-		face->weight_max = 0.0f;
+		face->varies = 0;
 		wanted.weight = 0.0f;
+		memset(&wanted.axes, 0, sizeof(wanted.axes));
 		error = 0;
 	}
 	if (error != 0) {
@@ -1068,6 +1207,11 @@ font_open_slot(
 		face->face = NULL;
 		return error;
 	}
+
+	/* From a font with an optical size axis on, a style's optical size is part of what a chain asks. */
+	error = truetype_find_axis(face->face, FONT_OPTICAL_AXIS, &axis);
+	if (error == 0 && face->varies)
+		portable_atomic_store(&system->optical_sizes, 1, PORTABLE_RELEASE);
 
 	/* Reads the colour layers before any other thread sees the face. */
 	text_layers_read(&bytes->data, &face->layers);
@@ -1093,39 +1237,188 @@ font_open_slot(
 	return 0;
 }
 
+/* Sets a face just opened to an instance's weight and other axes: 0, or what setting one reported. */
+static int
+font_set_axes(
+	struct truetype_face *face,
+	const struct text_adjust *instance)
+{
+	int index;
+	int error;
+
+	/* The weight, when the instance has one. */
+	if (instance->weight != 0.0f) {
+		error = truetype_set_axis(face, FONT_WEIGHT_AXIS, instance->weight);
+		if (error != 0)
+			return error;
+	}
+
+	/* Each other axis away from its default. */
+	for (index = 0; index < instance->axes.count; index++) {
+		error = truetype_set_axis(face, instance->axes.axis[index].tag, instance->axes.axis[index].value);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the face is at the instance. */
+	return 0;
+}
+
 /*
- * The face of an open member at a weight: its own face when that is a static
- * font's or already at the weight, else another on the same file.  When no
- * more open, the open one of the file nearest the weight draws.
+ * The instance of a member's variable font that a weight and what a style
+ * asks (variation, NULL for nothing) take: the member's measures, the value
+ * of the wght axis (0: the file has none) and of the other axes the file has
+ * whose value is away from the default, in the order of their tags.  The
+ * weight and the width come first, kept within the ranges its rule gives,
+ * then the optical size, the rule's font-variation-settings and the style's,
+ * which are kept within the axes' ranges alone.
+ */
+static void
+font_instance(
+	const struct truetype_face *file,
+	const struct text_family *member,
+	const struct text_composite *composite,
+	const struct text_variation *variation,
+	int weight,
+	struct text_adjust *instance)
+{
+	struct text_axis asked[2 + TEXT_AXES * 2];
+	struct truetype_axis axis;
+	float value;
+	int count;
+	int index;
+	int error;
+
+	/* The member's measures, with no axis set yet. */
+	*instance = member->adjust;
+	instance->weight = 0.0f;
+	memset(&instance->axes, 0, sizeof(instance->axes));
+
+	/* What is asked of the axes, the later of two values of a tag counting. */
+	count = 0;
+	value = 100.0f;
+	if (variation != NULL)
+		value = variation->stretch;
+	if (composite->stretch_min > 0.0f && value < composite->stretch_min)
+		value = composite->stretch_min;
+	if (composite->stretch_min > 0.0f && value > composite->stretch_max)
+		value = composite->stretch_max;
+	font_axis_put(asked, &count, 2 + TEXT_AXES * 2, FONT_WIDTH_AXIS, value);
+	if (variation != NULL && variation->optical > 0.0f)
+		font_axis_put(asked, &count, 2 + TEXT_AXES * 2, FONT_OPTICAL_AXIS, variation->optical);
+	for (index = 0; index < member->settings.count; index++)
+		font_axis_put(asked, &count, 2 + TEXT_AXES * 2, member->settings.axis[index].tag, member->settings.axis[index].value);
+	if (variation != NULL) {
+		for (index = 0; index < variation->settings.count; index++)
+			font_axis_put(asked, &count, 2 + TEXT_AXES * 2, variation->settings.axis[index].tag, variation->settings.axis[index].value);
+	}
+
+	/* The weight: within the rule's range (unless it gives none), then the settings' value, within the axis. */
+	error = truetype_find_axis(file, FONT_WEIGHT_AXIS, &axis);
+	if (error == 0) {
+		if (!member->weight_auto)
+			weight = font_range_weight(composite, weight);
+		value = (float)weight;
+		for (index = 0; index < count; index++) {
+			if (asked[index].tag == FONT_WEIGHT_AXIS)
+				value = asked[index].value;
+		}
+		instance->weight = font_axis_clamp(&axis, value);
+	}
+
+	/* The other axes the file has, those at their default left out so that one shape opens one face. */
+	for (index = 0; index < count; index++) {
+		if (asked[index].tag == FONT_WEIGHT_AXIS)
+			continue;
+		error = truetype_find_axis(file, asked[index].tag, &axis);
+		if (error != 0)
+			continue;
+		value = font_axis_clamp(&axis, asked[index].value);
+		if (value != axis.normal)
+			font_axis_put(instance->axes.axis, &instance->axes.count, TEXT_AXES, asked[index].tag, value);
+	}
+}
+
+/* Gives a tag a value in a list kept by tag, replacing the value it had; a new tag past the list's room is left out. */
+static void
+font_axis_put(
+	struct text_axis *list,
+	int *count,
+	int room,
+	uint32_t tag,
+	float value)
+{
+	int at;
+
+	/* The tag's place, or where it goes. */
+	for (at = 0; at < *count && list[at].tag < tag; at++)
+		continue;
+	if (at < *count && list[at].tag == tag) {
+		list[at].value = value;
+		return;
+	}
+
+	/* A new tag moves those past it up. */
+	if (*count >= room)
+		return;
+	memmove(&list[at + 1], &list[at], (size_t)(*count - at) * sizeof(*list));
+	list[at].tag = tag;
+	list[at].value = value;
+	(*count)++;
+}
+
+/* Keeps a value within an axis's range (a value that is no number takes the default). */
+static float
+font_axis_clamp(
+	const struct truetype_axis *axis,
+	float value)
+{
+	if (value != value)
+		return axis->normal;
+	if (value < axis->minimum)
+		return axis->minimum;
+	if (value > axis->maximum)
+		return axis->maximum;
+
+	/* The value is on the axis. */
+	return value;
+}
+
+/*
+ * The face of an open member at a weight and variation: its own face when that
+ * is a static font's or already at the instance, else another on the same
+ * file.  When no more open, the open one of the file nearest the instance
+ * draws.
  */
 static int
 font_member_face(
 	struct text_system *system,
 	const struct text_family *member,
-	int weight)
+	int weight,
+	const struct text_variation *variation)
 {
 	const struct text_face *face;
-	float asked;
+	struct text_adjust instance;
+	int differs;
 	int slot;
 	int error;
 
-	/* A static font is its own face at every weight. */
+	/* A static font is its own face at every instance. */
 	face = &system->faces[member->face];
-	if (face->adjust.weight == 0.0f)
+	if (!face->varies)
 		return member->face;
 
-	/* A face with a weight of its own keeps within its rule's, and every face within the file's axis. */
-	if (!member->weight_auto)
-		weight = font_range_weight(&system->composites[member->composite], weight);
-	asked = font_axis_weight(face, (float)weight);
-	if (face->adjust.weight == asked)
+	/* The member's own face may be at the instance already. */
+	font_instance(face->face, member, &system->composites[member->composite], variation, weight, &instance);
+	differs = memcmp(&face->adjust, &instance, sizeof(instance));
+	if (differs == 0)
 		return member->face;
-	error = font_open_slot(system, face->bytes, &member->adjust, asked, member->script, 1, face->italic, &slot);
+	error = font_open_slot(system, face->bytes, &instance, NULL, member->script, 1, face->italic, &slot);
 	if (error == 0)
 		return slot;
 
-	/* No face at the weight: the nearest there is (the member's own at least). */
-	slot = font_nearest_slot(system, face->bytes, &member->adjust, asked, face->italic);
+	/* No face at the instance: the nearest there is (the member's own at least). */
+	slot = font_nearest_slot(system, face->bytes, &instance, face->italic);
 	if (slot < 0)
 		return member->face;
 
@@ -1134,60 +1427,55 @@ font_member_face(
 	return slot;
 }
 
-/* Keeps a weight within the wght axis of a variable font's face. */
-static float
-font_axis_weight(
-	const struct text_face *face,
-	float weight)
-{
-	if (weight < face->weight_min)
-		return face->weight_min;
-	if (weight > face->weight_max)
-		return face->weight_max;
-
-	/* The weight is on the axis. */
-	return weight;
-}
-
-/* The open variable web face on these bytes with these measures whose weight is nearest, the lighter of two as near, or -1. */
+/*
+ * The open variable web face on these bytes with these measures that is
+ * nearest an instance, or -1: one with the same axes besides the weight if
+ * there is one, then the nearest weight, the lighter of two as near.
+ */
 static int
 font_nearest_slot(
 	const struct text_system *system,
 	const struct text_bytes *bytes,
-	const struct text_adjust *adjust,
-	float weight,
+	const struct text_adjust *instance,
 	int italic)
 {
 	struct text_adjust other;
 	float distance;
 	float best_distance;
 	float best_weight;
+	int best_same;
+	int same;
 	int best;
 	int index;
 	int differs;
 
 	/* Each web face of the file opened so far. */
 	best = -1;
+	best_same = 0;
 	best_distance = 0.0f;
 	best_weight = 0.0f;
 	for (index = TEXT_FACE_WEB; index < TEXT_FACE_WEB + system->web_count; index++) {
-		if (system->faces[index].bytes != bytes || system->faces[index].adjust.weight == 0.0f)
+		if (system->faces[index].bytes != bytes || !system->faces[index].varies)
 			continue;
 		if (system->faces[index].italic != italic)
 			continue;
 
-		/* The same measures, whatever the weight. */
+		/* The same measures, whatever the instance. */
 		other = system->faces[index].adjust;
-		other.weight = adjust->weight;
-		differs = memcmp(&other, adjust, sizeof(other));
+		other.weight = instance->weight;
+		other.axes = instance->axes;
+		differs = memcmp(&other, instance, sizeof(other));
 		if (differs != 0)
 			continue;
 
-		/* The nearer weight wins, the lighter of two as near. */
-		distance = fabsf(system->faces[index].adjust.weight - weight);
-		if (best < 0 || distance < best_distance ||
-		    (distance == best_distance && system->faces[index].adjust.weight < best_weight)) {
+		/* The same axes first, then the nearer weight, the lighter of two as near. */
+		differs = memcmp(&system->faces[index].adjust.axes, &instance->axes, sizeof(instance->axes));
+		same = differs == 0;
+		distance = fabsf(system->faces[index].adjust.weight - instance->weight);
+		if (best < 0 || same > best_same || (same == best_same && (distance < best_distance ||
+		    (distance == best_distance && system->faces[index].adjust.weight < best_weight)))) {
 			best = index;
+			best_same = same;
 			best_distance = distance;
 			best_weight = system->faces[index].adjust.weight;
 		}
@@ -1483,11 +1771,13 @@ font_slot_used(
 		if (system->faces[member->face].bytes != face->bytes)
 			continue;
 
-		/* The same measures, whatever the weight. */
+		/* The same measures, whatever the instance. */
 		mine = system->faces[member->face].adjust;
 		other = face->adjust;
 		mine.weight = 0.0f;
 		other.weight = 0.0f;
+		memset(&mine.axes, 0, sizeof(mine.axes));
+		memset(&other.axes, 0, sizeof(other.axes));
 		if (memcmp(&mine, &other, sizeof(mine)) == 0)
 			return 1;
 	}
@@ -1610,13 +1900,14 @@ text_select_families(
 	const uint16_t *palettes,
 	int weight,
 	int italic,
+	const struct text_variation *variation,
 	struct text_font *font,
 	uint64_t *serial)
 {
 	int picked;
 
 	font_lock(system);
-	picked = font_select_families(system, scope, families, family_count, palettes, weight, italic, font);
+	picked = font_select_families(system, scope, families, family_count, palettes, weight, italic, variation, font);
 	if (serial != NULL)
 		*serial = portable_atomic_load(&system->select_serial, PORTABLE_ACQUIRE);
 	font_unlock(system);
@@ -1633,10 +1924,12 @@ font_select_families(
 	const uint16_t *palettes,
 	int weight,
 	int italic,
+	const struct text_variation *variation,
 	struct text_font *font)
 {
 	const struct text_composite *best;
 	struct text_chain chain;
+	float stretch;
 	size_t index;
 	int composite;
 	int entry;
@@ -1645,13 +1938,18 @@ font_select_families(
 	int added;
 	int drawn;
 
+	/* The width asked, which picks among a family's composites before style and weight. */
+	stretch = 100.0f;
+	if (variation != NULL)
+		stretch = variation->stretch;
+
 	/* Each family's composite, once, in the order of the list. */
 	memset(&chain, 0, sizeof(chain));
 	for (index = 0; index < family_count && chain.count < TEXT_CHAIN_MAX; index++) {
 		best = NULL;
 		composite = TEXT_CHAIN_DEFAULT;
 		if (families[index] != NULL) {
-			best = font_family_composite(system, scope, families[index], weight, italic);
+			best = font_family_composite(system, scope, families[index], stretch, weight, italic);
 			drawn = 0;
 			if (best == NULL && system->family_drawn != NULL)
 				drawn = system->family_drawn(families[index]);
@@ -1693,8 +1991,11 @@ font_select_families(
 	for (entry = 0; entry < chain.count && !chosen; entry++) {
 		if (chain.composites[entry] == TEXT_CHAIN_DEFAULT)
 			break;
-		chosen = font_first_available(system, &system->composites[chain.composites[entry]], chain.weights[entry], font, &waiting);
+		chosen = font_first_available(system, &system->composites[chain.composites[entry]], chain.weights[entry], variation, font, &waiting);
 	}
+
+	/* What the style asks of the axes, after the faces it opened told whether an optical size counts. */
+	chain.variation = font_variation_add(system, variation);
 
 	/* The chain, the one the system has or a new one; without room, the font stays its default face. */
 	added = font_chain_add(system, &chain);
@@ -1707,56 +2008,42 @@ font_select_families(
 }
 
 /*
- * Picks a family's composite for a weight and a style, as CSS font matching
- * does in short: the composites of the style asked for (or of the other
- * style when the family has none), the weight nearest the one asked for
- * (text_weight_distance).  A composite whose every member failed is not the
- * family's.  NULL when the family has none.
+ * Picks a family's composite for a width, a weight and a style, as CSS font
+ * matching does in short: the nearest width first, then the composites of the
+ * style asked for (or of the other style when the family has none), then the
+ * weight nearest the one asked for (text_weight_distance).  A composite whose
+ * every member failed is not the family's.  NULL when the family has none.
  */
 static const struct text_composite *
 font_family_composite(
 	struct text_system *system,
 	uint32_t scope,
 	const void *family,
+	float stretch,
 	int weight,
 	int italic)
 {
 	const struct text_composite *entry;
 	const struct text_composite *best;
-	int best_style;
-	int best_distance;
-	int style_matches;
-	int distance;
+	struct text_fit fit;
+	struct text_fit best_fit;
+	int better;
 	int index;
 
-	/* The family's composites, the best by style, then by weight. */
+	/* The family's composites, the best fit first declared winning a tie. */
 	best = NULL;
-	best_style = 0;
-	best_distance = 0;
+	memset(&best_fit, 0, sizeof(best_fit));
 	for (index = 0; index < system->composite_count; index++) {
 		entry = &system->composites[index];
 		if (entry->scope != scope || entry->live == 0 || !font_family_is(system, entry->family, family))
 			continue;
-
-		/* How well the composite fits. */
-		style_matches = 0;
-		if (entry->italic == italic)
-			style_matches = 1;
-		distance = text_weight_distance(entry->weight_min, entry->weight_max, weight);
-
-		/* A composite of the right style wins; among those of the same style, the nearer weight. */
-		if (best == NULL) {
+		text_fit_of(entry->stretch_min, entry->stretch_max, entry->italic, entry->weight_min, entry->weight_max, stretch, italic, weight, &fit);
+		better = 1;
+		if (best != NULL)
+			better = text_fit_better(&fit, &best_fit);
+		if (better) {
 			best = entry;
-		} else if (style_matches > best_style) {
-			best = entry;
-		} else if (style_matches == best_style && distance < best_distance) {
-			best = entry;
-		}
-
-		/* The best so far. */
-		if (best == entry) {
-			best_style = style_matches;
-			best_distance = distance;
+			best_fit = fit;
 		}
 	}
 	return best;
@@ -1775,6 +2062,7 @@ font_first_available(
 	struct text_system *system,
 	const struct text_composite *composite,
 	int weight,
+	const struct text_variation *variation,
 	struct text_font *font,
 	int *waiting)
 {
@@ -1793,7 +2081,7 @@ font_first_available(
 
 		/* An open member gives the font's face; an unloaded one is wanted only when no earlier member is awaited. */
 		if (member->state == TEXT_DECLARED_LOADED) {
-			font->face = font_member_face(system, member, weight);
+			font->face = font_member_face(system, member, weight, variation);
 			member->used = 1;
 			return 1;
 		}
@@ -1918,7 +2206,7 @@ text_want_faces(
 		return;
 	font_lock(system);
 	varies = 0;
-	if (system->varying > 0)
+	if (system->varying > 0 || system->variation_count > 0)
 		varies = font_chain_varies(system, font);
 	if (system->unloaded <= 0 && !varies) {
 		font_unlock(system);
@@ -1972,8 +2260,12 @@ font_chain_varies(
 	if (font->composite <= 0 || font->composite - 1 >= system->chain_count)
 		return 0;
 
-	/* Each composite of the chain, not the generic families' places. */
+	/* A chain that asks something of the axes may open faces. */
 	chain = &system->chains[font->composite - 1];
+	if (chain->variation != 0)
+		return 1;
+
+	/* Each composite of the chain, not the generic families' places. */
 	for (entry = 0; entry < chain->count; entry++) {
 		if (chain->composites[entry] == TEXT_CHAIN_DEFAULT)
 			continue;
@@ -2043,6 +2335,7 @@ font_want_point(
 	uint32_t code_point)
 {
 	const struct text_chain *chain;
+	struct text_variation variation;
 	unsigned index;
 	unsigned emoji;
 	int presentation;
@@ -2062,6 +2355,7 @@ font_want_point(
 
 	/* The composites in order, up to the one that has the character or whose member is awaited for it. */
 	chain = &system->chains[font->composite - 1];
+	font_variation_of(system, chain->variation, &variation);
 	waiting = 0;
 	for (entry = 0; entry < chain->count; entry++) {
 		if (chain->composites[entry] == TEXT_CHAIN_DEFAULT) {
@@ -2072,7 +2366,7 @@ font_want_point(
 				return;
 			continue;
 		}
-		index = font_composite_find(system, chain->composites[entry], chain->weights[entry], code_point, &face_index, &waiting);
+		index = font_composite_find(system, chain->composites[entry], chain->weights[entry], &variation, code_point, &face_index, &waiting);
 		if (index != 0 || waiting != 0)
 			return;
 	}
@@ -2283,6 +2577,8 @@ text_system_use_face(
 	struct text_face *slot;
 	int same;
 	int error;
+	const unsigned char *table;
+	size_t length;
 
 	/* The face it is already. */
 	*changed = 0;
@@ -2318,18 +2614,18 @@ text_system_use_face(
 	if (error != 0)
 		return error;
 
-	/* A variable font's face takes the other system's weight. */
-	if (adjust->weight != 0.0f) {
-		error = truetype_set_axis(slot->face, FONT_WEIGHT_AXIS, adjust->weight);
-		if (error != 0) {
-			truetype_close(slot->face);
-			slot->face = NULL;
-			return error;
-		}
+	/* A variable font's face takes the other system's instance. */
+	error = font_set_axes(slot->face, adjust);
+	if (error != 0) {
+		truetype_close(slot->face);
+		slot->face = NULL;
+		return error;
 	}
 	portable_atomic_fetch_add(&bytes->refs, 1U, PORTABLE_RELAXED);
 	slot->bytes = bytes;
 	slot->adjust = *adjust;
+	table = text_font_table(&bytes->data, "fvar", 16U, &length);
+	slot->varies = table != NULL;
 	text_layers_read(&bytes->data, &slot->layers);
 	slot->open = 1;
 
@@ -2467,6 +2763,90 @@ text_family_count(
 	return portable_atomic_load(&system->family_count, PORTABLE_ACQUIRE);
 }
 
+/* Whether a web face with an optical size axis was ever opened, so that a style's optical size picks a face. */
+int
+text_optical_sizes(
+	const struct text_system *system)
+{
+	return portable_atomic_load(&system->optical_sizes, PORTABLE_ACQUIRE);
+}
+
+/* Gives an axis a value in a list kept by tag, the latest value of a tag counting; a tag past the list's room is left out. */
+void
+text_axes_put(
+	struct text_axes *axes,
+	uint32_t tag,
+	float value)
+{
+	font_axis_put(axes->axis, &axes->count, TEXT_AXES, tag, value);
+}
+
+/*
+ * Finds what a style asks of the axes in the system's table, or adds it: its
+ * number plus one, or 0 when it asks nothing (or the table cannot grow, and
+ * the faces stay at their rules' instances).  An optical size asks nothing
+ * until a font with that axis was opened.
+ */
+static int
+font_variation_add(
+	struct text_system *system,
+	const struct text_variation *variation)
+{
+	struct text_variation kept;
+	struct text_variation *variations;
+	int capacity;
+	int index;
+	int differs;
+
+	/* Nothing asked. */
+	if (variation == NULL)
+		return 0;
+	kept = *variation;
+	if (!system->optical_sizes)
+		kept.optical = 0.0f;
+	if (kept.stretch == 100.0f && kept.optical == 0.0f && kept.settings.count == 0)
+		return 0;
+
+	/* The same one (the unused places are zero in both). */
+	for (index = 0; index < system->variation_count; index++) {
+		differs = memcmp(&system->variations[index], &kept, sizeof(kept));
+		if (differs == 0)
+			return index + 1;
+	}
+
+	/* A new one, in a table that grows by doubling. */
+	if (system->variation_count >= TEXT_DECLARED_MAX)
+		return 0;
+	if (system->variation_count >= system->variation_capacity) {
+		capacity = system->variation_capacity * 2;
+		if (capacity == 0)
+			capacity = 8;
+		variations = realloc(system->variations, (size_t)capacity * sizeof(*variations));
+		if (variations == NULL)
+			return 0;
+		system->variations = variations;
+		system->variation_capacity = capacity;
+	}
+	system->variations[system->variation_count] = kept;
+	system->variation_count++;
+	return system->variation_count;
+}
+
+/* Copies what a chain's variation number asks of the axes: the defaults for none. */
+static void
+font_variation_of(
+	const struct text_system *system,
+	int number,
+	struct text_variation *variation)
+{
+	/* The defaults: the normal width, no optical size and no settings. */
+	memset(variation, 0, sizeof(*variation));
+	variation->stretch = 100.0f;
+	if (number <= 0 || number > system->variation_count)
+		return;
+	*variation = system->variations[number - 1];
+}
+
 /* Reports the number the picks of text_select_families hold under: another when what they pick may change. */
 uint64_t
 text_select_serial(
@@ -2520,6 +2900,65 @@ text_weight_distance(
 
 	/* A lighter face comes between the two. */
 	return 1000 + weight - weight_max;
+}
+
+/*
+ * Measures how a face whose rule covers the widths stretch_min to stretch_max
+ * (both 0: normal), is italic or not, and covers the weights weight_min to
+ * weight_max, fits a style of a width, style and weight.  A width within the
+ * range fits exactly; else, up to 100%, narrower faces come before wider ones,
+ * and past 100% wider ones before narrower ones, each the nearer first.
+ */
+void
+text_fit_of(
+	float stretch_min,
+	float stretch_max,
+	int italic,
+	int weight_min,
+	int weight_max,
+	float stretch,
+	int italic_asked,
+	int weight,
+	struct text_fit *fit)
+{
+	/* A face without widths is of the normal one. */
+	if (stretch_min <= 0.0f) {
+		stretch_min = 100.0f;
+		stretch_max = 100.0f;
+	}
+
+	/* The width: the distance on the side looked at first, or past it on the other side. */
+	fit->width = 0.0;
+	if (stretch > stretch_max && stretch <= 100.0f)
+		fit->width = (double)(stretch - stretch_max);
+	else if (stretch > stretch_max)
+		fit->width = FONT_WIDTH_OTHER_SIDE + (double)(stretch - stretch_max);
+	else if (stretch < stretch_min && stretch > 100.0f)
+		fit->width = (double)(stretch_min - stretch);
+	else if (stretch < stretch_min)
+		fit->width = FONT_WIDTH_OTHER_SIDE + (double)(stretch_min - stretch);
+
+	/* The style, then the weight. */
+	fit->style = italic != italic_asked;
+	fit->weight = text_weight_distance(weight_min, weight_max, weight);
+}
+
+/* Tells whether a face fits strictly better than the best so far: by the width, then the style, then the weight. */
+int
+text_fit_better(
+	const struct text_fit *fit,
+	const struct text_fit *best)
+{
+	/* The width decides first. */
+	if (fit->width != best->width)
+		return fit->width < best->width;
+
+	/* Then the style. */
+	if (fit->style != best->style)
+		return fit->style < best->style;
+
+	/* Then the weight. */
+	return fit->weight < best->weight;
 }
 
 /*
@@ -2698,6 +3137,259 @@ text_font_x_height(
 	*x_height = (float)x_height_units * text_face_size(system, font->face, font) / (float)units_per_em;
 
 	/* Succeeded: the x-height is reported. */
+	return 0;
+}
+
+/*
+ * Reports the thickness of a font's underline in pixels, unrounded: the post
+ * table's underlineThickness scaled to the font's size.  Returns ENOENT when
+ * the face lacks the tables or gives no thickness.
+ */
+int
+text_font_underline(
+	struct text_system *system,
+	const struct text_font *font,
+	float *thickness)
+{
+	const unsigned char *head;
+	const unsigned char *post;
+	struct text_face *face;
+	unsigned units_per_em;
+	int thickness_units;
+
+	/* The two tables of the face's file. */
+	face = &system->faces[font->face];
+	if (face->bytes == NULL)
+		return ENOENT;
+	head = font_table(&face->bytes->data, "head", 44U);
+	post = font_table(&face->bytes->data, "post", 32U);
+	if (head == NULL || post == NULL)
+		return ENOENT;
+
+	/* unitsPerEm from head and underlineThickness from post (big-endian). */
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	thickness_units = (int)(int16_t)(((unsigned)post[10] << 8) | (unsigned)post[11]);
+	if (units_per_em == 0 || thickness_units <= 0)
+		return ENOENT;
+
+	/* Scaled to the size and left fractional. */
+	*thickness = (float)thickness_units * text_face_size(system, font->face, font) / (float)units_per_em;
+
+	/* Succeeded: the thickness is reported. */
+	return 0;
+}
+
+/*
+ * Makes the system's mathematical font (Noto Sans Math) the font's face and
+ * default face, opening it when it is first asked for.  A system without it
+ * leaves the font as it is.
+ */
+void
+text_select_math(
+	struct text_system *system,
+	struct text_font *font)
+{
+	int face;
+	int open;
+
+	/* The face of the mathematical script, which is also the fallback of its characters. */
+	face = TEXT_FACE_SCRIPT + (int)TRUETYPE_SCRIPT_MATH - 1;
+	font_lock(system);
+	font_script_open(system, TRUETYPE_SCRIPT_MATH);
+	font_unlock(system);
+	open = portable_atomic_load(&system->faces[face].open, PORTABLE_ACQUIRE);
+	if (!open)
+		return;
+
+	/* The characters it lacks are looked for where those of any face are. */
+	font->face = face;
+	font->default_face = face;
+}
+
+/*
+ * Reads the MathConstants of the font face's MATH table: the script shares
+ * and the raise of a root's index, and every value scaled to the font's size.
+ * The bytes may be a page's web font, so every length is checked.  Returns
+ * ENOENT when the face lacks the tables or they are too short.
+ */
+int
+text_font_math(
+	struct text_system *system,
+	const struct text_font *font,
+	struct text_math *math)
+{
+	const unsigned char *head;
+	const unsigned char *table;
+	const unsigned char *constants;
+	const unsigned char *record;
+	struct text_face *face;
+	unsigned units_per_em;
+	size_t length;
+	size_t offset;
+	float scale;
+	int index;
+
+	/* The head table and the MATH table of the face's file. */
+	face = &system->faces[font->face];
+	if (face->bytes == NULL)
+		return ENOENT;
+	head = font_table(&face->bytes->data, "head", 44U);
+	table = text_font_table(&face->bytes->data, "MATH", 10U, &length);
+	if (head == NULL || table == NULL)
+		return ENOENT;
+
+	/* MathConstants, 214 bytes from its offset in the MATH header. */
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	offset = ((size_t)table[4] << 8) | (size_t)table[5];
+	if (units_per_em == 0 || offset == 0 || offset + 214U > length)
+		return ENOENT;
+	constants = table + offset;
+
+	/* The percentages, at the start and at the end (big-endian, signed). */
+	math->script = (float)(int16_t)(((unsigned)constants[0] << 8) | (unsigned)constants[1]) / 100.0f;
+	math->script_script = (float)(int16_t)(((unsigned)constants[2] << 8) | (unsigned)constants[3]) / 100.0f;
+	math->raise = (float)(int16_t)(((unsigned)constants[212] << 8) | (unsigned)constants[213]) / 100.0f;
+
+	/* The values: each record is a signed value in font units and the offset of a device table, which is not read. */
+	scale = text_face_size(system, font->face, font) / (float)units_per_em;
+	math->large = (float)(((unsigned)constants[6] << 8) | (unsigned)constants[7]) * scale;
+	for (index = 0; index < TEXT_MATH_VALUES; index++) {
+		record = constants + 8 + 4 * index;
+		math->value[index] = (float)(int16_t)(((unsigned)record[0] << 8) | (unsigned)record[1]) * scale;
+	}
+
+	/* Succeeded: the constants are read. */
+	return 0;
+}
+
+/*
+ * Gives the mirror image a character is shown by in text read from the right
+ * (brackets, comparisons and set relations of Unicode's Bidi_Mirrored), or the
+ * character itself.
+ */
+uint32_t
+text_mirrored(
+	uint32_t code_point)
+{
+	/* The pairs, each character followed by its mirror image; the table is read and never written. */
+	static const uint32_t pairs[] = {
+		0x0028U, 0x0029U, 0x003cU, 0x003eU, 0x005bU, 0x005dU, 0x007bU, 0x007dU,
+		0x00abU, 0x00bbU, 0x2039U, 0x203aU, 0x2045U, 0x2046U, 0x207dU, 0x207eU,
+		0x208dU, 0x208eU, 0x2208U, 0x220bU, 0x2209U, 0x220cU, 0x2264U, 0x2265U,
+		0x226aU, 0x226bU, 0x227aU, 0x227bU, 0x2282U, 0x2283U, 0x2286U, 0x2287U,
+		0x22a2U, 0x22a3U, 0x2308U, 0x2309U, 0x230aU, 0x230bU, 0x27e6U, 0x27e7U,
+		0x27e8U, 0x27e9U, 0x27eaU, 0x27ebU, 0x3008U, 0x3009U, 0x300aU, 0x300bU,
+		0x300cU, 0x300dU, 0x300eU, 0x300fU, 0x3010U, 0x3011U
+	};
+	size_t index;
+
+	/* The other of its pair. */
+	for (index = 0; index < sizeof(pairs) / sizeof(pairs[0]); index++) {
+		if (pairs[index] == code_point)
+			return pairs[index ^ 1U];
+	}
+	return code_point;
+}
+
+/*
+ * Finds the glyph of a character stretched upwards to at least target pixels,
+ * or across to about target pixels, from the MATH table's MathVariants (target
+ * 0 asks for the smallest): the first size variant as large (across, the one
+ * before it when that is nearer), else an assembly of parts, else the largest
+ * variant.  The bytes may be a page's web font, so every offset and count is
+ * checked.  Returns ENOENT when the face has no table or no construction for
+ * the character.
+ */
+int
+text_math_stretch(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	int across,
+	float target,
+	struct text_math_shape *shape)
+{
+	const unsigned char *head;
+	const unsigned char *table;
+	struct text_face *face;
+	size_t length;
+	size_t variants;
+	size_t coverage;
+	size_t construction;
+	size_t parts;
+	unsigned units_per_em;
+	unsigned glyph;
+	unsigned place;
+	unsigned count;
+	unsigned overlap;
+	unsigned index;
+	unsigned growing;
+	float scale;
+	float shorter;
+	int covered;
+
+	/* The head table and the MATH table of the face's file. */
+	memset(shape, 0, sizeof(*shape));
+	face = &system->faces[font->face];
+	if (face->bytes == NULL || face->face == NULL)
+		return ENOENT;
+	head = font_table(&face->bytes->data, "head", 44U);
+	table = text_font_table(&face->bytes->data, "MATH", 10U, &length);
+	if (head == NULL || table == NULL)
+		return ENOENT;
+
+	/* MathVariants, and the character's construction by its place in the coverage of those that grow that way. */
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	variants = font_math_u16(table, length, 8U);
+	if (units_per_em == 0U || variants == 0U)
+		return ENOENT;
+	coverage = font_math_u16(table, length, variants + (across ? 4U : 2U));
+	growing = font_math_u16(table, length, variants + (across ? 8U : 6U));
+	glyph = truetype_glyph_index(face->face, code_point);
+	if (coverage == 0U || glyph == 0U)
+		return ENOENT;
+	covered = font_math_covered(table, length, variants + coverage, glyph, &place);
+	if (!covered || place >= growing)
+		return ENOENT;
+
+	/* The constructions of those that grow across follow those that grow upwards. */
+	if (across)
+		place += font_math_u16(table, length, variants + 6U);
+	construction = font_math_u16(table, length, variants + 10U + 2U * (size_t)place);
+	if (construction == 0U)
+		return ENOENT;
+	construction += variants;
+	overlap = font_math_u16(table, length, variants);
+	scale = text_face_size(system, font->face, font) / (float)units_per_em;
+
+	/* The size variants, from the smallest; the character's own glyph when there is none. */
+	shape->count = 1;
+	shape->repeat = 1;
+	shape->part[0].glyph = TEXT_GLYPH_NUMBERED + glyph;
+	count = font_math_u16(table, length, construction + 2U);
+	for (index = 0; index < count; index++) {
+		shorter = shape->size;
+		shape->part[0].glyph = TEXT_GLYPH_NUMBERED + font_math_u16(table, length, construction + 4U + 4U * (size_t)index);
+		shape->part[0].length = (float)font_math_u16(table, length, construction + 6U + 4U * (size_t)index) * scale;
+		shape->size = shape->part[0].length;
+		if (shape->size < target)
+			continue;
+
+		/* Across, the nearer of the two sizes around the target. */
+		if (across && index > 0U && target - shorter < shape->size - target) {
+			shape->part[0].glyph = TEXT_GLYPH_NUMBERED + font_math_u16(table, length, construction + 4U * (size_t)index);
+			shape->part[0].length = shorter;
+			shape->size = shorter;
+		}
+		return 0;
+	}
+
+	/* None is as tall: parts put together, when the font has them. */
+	parts = font_math_u16(table, length, construction);
+	if (parts != 0U)
+		font_math_assemble(table, length, construction + parts, overlap, scale, target, shape);
+
+	/* Succeeded: the shape is the assembly, or the largest variant. */
 	return 0;
 }
 
@@ -3298,6 +3990,10 @@ font_look(
 	look.ink = font->ink;
 	look.palette = (unsigned)font->palette;
 
+	/* A font whose default face is the mathematical one shares no glyph with one whose is not (their fallbacks differ). */
+	if (font->default_face == TEXT_FACE_SCRIPT + (int)TRUETYPE_SCRIPT_MATH - 1)
+		look.palette |= 0x80000000U;
+
 	/* The width leaves the highest bit of its half free. */
 	look.outline = font->stroke & ~FONT_LOOK_SLANT;
 	if (font->slant != 0)
@@ -3622,6 +4318,34 @@ font_bytes_count(
 }
 
 /*
+ * Finds the glyph of a code point as font_find_glyph does, then takes the
+ * alternate the instance of its variable font's face requires (a vertical
+ * form, which is made of the glyph so chosen, is left as it is).
+ */
+static unsigned
+font_find(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	int color,
+	int *face_index,
+	int *waiting,
+	int *bold,
+	int *used)
+{
+	unsigned index;
+
+	/* The glyph, its face, and whether it is bold. */
+	index = font_find_glyph(system, font, code_point, color, face_index, waiting, bold, used);
+	if (TEXT_GLYPH_IS_UPRIGHT(code_point))
+		return index;
+
+	/* Succeeded: the glyph the face's instance draws. */
+	index = text_required_index(system, *face_index, index);
+	return index;
+}
+
+/*
  * Finds the face that draws a code point of a font and its glyph's index
  * there (0 when none has it): a member of the font's composite that covers
  * the code point and has the glyph (the one declared last first; in a
@@ -3646,7 +4370,7 @@ font_bytes_count(
  * preferred.
  */
 static unsigned
-font_find(
+font_find_glyph(
 	struct text_system *system,
 	const struct text_font *font,
 	uint32_t code_point,
@@ -3657,6 +4381,7 @@ font_find(
 	int *used)
 {
 	const struct text_chain *chain;
+	struct text_variation variation;
 	unsigned index;
 	unsigned form;
 	unsigned emoji;
@@ -3706,8 +4431,17 @@ font_find(
 
 	/* A glyph by its number (a ligature's) is the font's own face's. */
 	if (code_point >= TEXT_GLYPH_NUMBERED) {
-		if (font->face < 0 || font->face >= TEXT_FACES || !system->faces[font->face].open)
+		if (font->face < 0 || font->face >= TEXT_FACES)
 			return 0;
+
+		/* The number may have been found in another system of the same fonts, before this one needed the face. */
+		if (font->face < TEXT_FACE_WEB)
+			font_own_open(system, font->face);
+		if (!system->faces[font->face].open) {
+			/* A font file that is not there: the sans face's missing glyph. */
+			*face_index = TEXT_FACE_SANS;
+			return 0;
+		}
 		*bold = font_face_bold(system, font);
 		*used = font_face_entry(system, font);
 		return code_point - TEXT_GLYPH_NUMBERED;
@@ -3733,6 +4467,7 @@ font_find(
 	if (font->composite > 0 && font->composite - 1 < system->chain_count) {
 		chained = 1;
 		chain = &system->chains[font->composite - 1];
+		font_variation_of(system, chain->variation, &variation);
 		for (entry = 0; entry < chain->count; entry++) {
 			/* A generic family's place: the default face alone (the fallback faces stay after the chain, so the families after it draw what it lacks). */
 			if (chain->composites[entry] == TEXT_CHAIN_DEFAULT) {
@@ -3745,7 +4480,7 @@ font_find(
 				}
 				continue;
 			}
-			index = font_composite_find(system, chain->composites[entry], chain->weights[entry], code_point, face_index, waiting);
+			index = font_composite_find(system, chain->composites[entry], chain->weights[entry], &variation, code_point, face_index, waiting);
 			if (index != 0) {
 				*used = entry;
 				*bold = font_chain_bold(system, chain, entry, *face_index);
@@ -4125,6 +4860,7 @@ font_composite_find(
 	struct text_system *system,
 	int composite,
 	int weight,
+	const struct text_variation *variation,
 	uint32_t code_point,
 	int *face_index,
 	int *waiting)
@@ -4158,7 +4894,7 @@ font_composite_find(
 		if (index == 0 && code_point == 0xa0U)
 			index = truetype_glyph_index(system->faces[member->face].face, 0x20U);
 		if (index != 0) {
-			*face_index = font_member_face(system, member, weight);
+			*face_index = font_member_face(system, member, weight, variation);
 			return index;
 		}
 	}
@@ -5193,6 +5929,178 @@ font_widen(
 	}
 }
 
+/* Reads a 16-bit value of a MATH table, 0 past its end. */
+static unsigned
+font_math_u16(
+	const unsigned char *table,
+	size_t length,
+	size_t at)
+{
+	if (at >= length || length - at < 2U)
+		return 0;
+
+	/* Big-endian. */
+	return ((unsigned)table[at] << 8) | (unsigned)table[at + 1U];
+}
+
+/* Finds a glyph in a coverage table of a MATH table: 1 with its place in place, else 0. */
+static int
+font_math_covered(
+	const unsigned char *table,
+	size_t length,
+	size_t at,
+	unsigned glyph,
+	unsigned *place)
+{
+	unsigned format;
+	unsigned count;
+	unsigned index;
+	unsigned first;
+	unsigned last;
+
+	/* Format 1 lists glyphs, format 2 ranges of them with the place of each range's first. */
+	format = font_math_u16(table, length, at);
+	count = font_math_u16(table, length, at + 2U);
+	for (index = 0; index < count; index++) {
+		if (format == 1U) {
+			first = font_math_u16(table, length, at + 4U + 2U * (size_t)index);
+			if (first != glyph)
+				continue;
+			*place = index;
+			return 1;
+		}
+		if (format != 2U)
+			break;
+		first = font_math_u16(table, length, at + 4U + 6U * (size_t)index);
+		last = font_math_u16(table, length, at + 6U + 6U * (size_t)index);
+		if (glyph < first || glyph > last)
+			continue;
+		*place = font_math_u16(table, length, at + 8U + 6U * (size_t)index) + (glyph - first);
+		return 1;
+	}
+
+	/* Not covered. */
+	return 0;
+}
+
+/*
+ * Makes the shape of target pixels from an assembly's parts, the extenders
+ * repeated as few times as reach it with the least overlap and the overlaps
+ * then grown to meet it.  Leaves the shape as it is when the parts cannot
+ * make one.
+ */
+static void
+font_math_assemble(
+	const unsigned char *table,
+	size_t length,
+	size_t parts,
+	unsigned overlap,
+	float scale,
+	float target,
+	struct text_math_shape *shape)
+{
+	size_t at;
+	unsigned count;
+	unsigned index;
+	unsigned start;
+	unsigned end;
+	unsigned connector;
+	unsigned flags;
+	unsigned least_connector;
+	int fixed_count;
+	int grown_count;
+	int total;
+	int repeat;
+	float fixed;
+	float grown;
+	float least;
+	float most;
+	float height;
+	float between;
+	float times;
+	float step;
+
+	/* The parts from the bottom up: an italic correction, the count, then ten bytes a part. */
+	count = font_math_u16(table, length, parts + 4U);
+	if (count == 0U || count > TEXT_MATH_PARTS)
+		return;
+
+	/*
+	 * The heights of the parts that stay and of those that repeat, and the
+	 * most they can lie over each other: the shortest connector between two,
+	 * the outer side of an end part not counted.  An extender's two sides
+	 * are alike, so the longer of them is taken (some fonts write the outer
+	 * side of an end extender as none).
+	 */
+	fixed = 0.0f;
+	grown = 0.0f;
+	fixed_count = 0;
+	grown_count = 0;
+	least_connector = 0xffffU;
+	for (index = 0; index < count; index++) {
+		at = parts + 6U + 10U * (size_t)index;
+		start = font_math_u16(table, length, at + 2U);
+		end = font_math_u16(table, length, at + 4U);
+		height = (float)font_math_u16(table, length, at + 6U) * scale;
+		flags = font_math_u16(table, length, at + 8U);
+		if ((flags & 1U) != 0U) {
+			grown += height;
+			grown_count++;
+			connector = start > end ? start : end;
+		} else {
+			fixed += height;
+			fixed_count++;
+			connector = start < end ? start : end;
+			if (index == 0U)
+				connector = end;
+			if (index + 1U == count)
+				connector = start;
+		}
+		if (connector < least_connector)
+			least_connector = connector;
+	}
+	least = (float)overlap * scale;
+	most = (float)least_connector * scale;
+	step = grown - least * (float)grown_count;
+	if (most < least || grown_count == 0 || step <= 0.0f)
+		return;
+
+	/* The fewest repeats that reach the target with the least overlap. */
+	times = (target - fixed + least * (float)(fixed_count - 1)) / step;
+	repeat = 0;
+	if (times > 4096.0f)
+		repeat = 4096;
+	else if (times > 0.0f)
+		repeat = (int)ceilf(times);
+	total = fixed_count + repeat * grown_count;
+	if (total == 0) {
+		repeat = 1;
+		total = grown_count;
+	}
+
+	/* The overlaps that make the height just the target. */
+	between = least;
+	if (total > 1) {
+		between = (fixed + (float)repeat * grown - target) / (float)(total - 1);
+		if (between < least)
+			between = least;
+		if (between > most)
+			between = most;
+	}
+
+	/* The assembly. */
+	shape->count = (int)count;
+	shape->repeat = repeat;
+	shape->overlap = between;
+	shape->size = fixed + (float)repeat * grown - between * (float)(total - 1);
+	for (index = 0; index < count; index++) {
+		at = parts + 6U + 10U * (size_t)index;
+		shape->part[index].glyph = TEXT_GLYPH_NUMBERED + font_math_u16(table, length, at);
+		shape->part[index].length = (float)font_math_u16(table, length, at + 6U) * scale;
+		shape->part[index].extender = (int)(font_math_u16(table, length, at + 8U) & 1U);
+	}
+}
+
 /*
  * Finds a table of a font file by its tag in the table directory, when it
  * lies inside the file with at least length bytes; NULL otherwise.
@@ -5555,6 +6463,23 @@ font_script_open(
 	error = font_open_face(&system->faces[face], path, 1);
 	if (error != 0)
 		portable_atomic_store(&system->faces[face].open, 0, PORTABLE_RELEASE);
+}
+
+/* Opens one of the system's own faces when it opens the first time it is needed and was not needed yet. */
+static void
+font_own_open(
+	struct text_system *system,
+	int face)
+{
+	/* The fallbacks and the emoji font, or a script's font; the sans and monospace faces are open from the start. */
+	if (face == TEXT_FACE_FALLBACK)
+		font_fallback_open(system);
+	else if (face == TEXT_FACE_FALLBACK_JA)
+		font_fallback_ja_open(system);
+	else if (face == TEXT_FACE_EMOJI)
+		font_emoji_open(system);
+	else if (face >= TEXT_FACE_SCRIPT)
+		font_script_open(system, (enum truetype_script)(face - TEXT_FACE_SCRIPT + 1));
 }
 
 /* Names the file of a default font by its path's number (TEXT_FACE_* below TEXT_FACE_WEB, or TEXT_PATH_*). */

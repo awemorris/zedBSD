@@ -65,7 +65,7 @@
  * corner's place in the parent's pixels and in the picture, and the clip that
  * cuts it (its rectangle and its corners' two radii).
  */
-#define LAYER_VERTEX_BYTES	64U
+#define LAYER_VERTEX_BYTES	80U
 
 /*
  * The uniform buffer holds blocks a shader reads by dynamic offset (a blur's
@@ -203,8 +203,9 @@ struct paint_gpu_stage {
  * only its composition is drawn.  origin_x and origin_y are the picture's top
  * left in its parent's pixels before the map, width and height its size in
  * texels, scale the pixels a texel stands for along each axis (1 but for a
- * wide blur's picture and one too large to draw whole), map the group's map (a, b, c, d: x' = a x + c y,
- * y' = b x + d y) about the point map_x and map_y in the parent's pixels.
+ * wide blur's picture and one too large to draw whole), map the group's map about the point map_x and map_y
+ * in the parent's pixels (a, b, c, d, e, f, g, h: w = 1 + g x + h y, x' = (a x + c y + e) / w and
+ * y' = (b x + d y + f) / w, e to h 0 but in perspective).
  * The composition is cut to the scissor (the parent's clip in whole pixels)
  * and by the rounded corners of clip (its rectangle) with its radii.  commands
  * are what draws the picture (struct paint_gpu_command), the compositions of
@@ -246,7 +247,7 @@ struct paint_gpu_job {
 	uint32_t width;
 	uint32_t height;
 	uint32_t scale;
-	float map[4];
+	float map[8];
 	float map_x;
 	float map_y;
 	int scissor[4];

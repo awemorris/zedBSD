@@ -44,6 +44,7 @@ int wl_display_get_fd(struct wl_display *display);
 int wl_display_flush(struct wl_display *display);
 int wl_display_dispatch_pending(struct wl_display *display);
 int wl_display_dispatch(struct wl_display *display);
+int wl_display_roundtrip(struct wl_display *display);
 #endif
 STUB
 
@@ -123,18 +124,21 @@ CFLAGS="$CFLAGS -idirafter $ROOT/include/libc"
 CALENDAR_CORE="$CORE/record.c $CORE/item.c $CORE/item-group.c $CORE/event.c $CORE/event-ics.c $CORE/ical.c $CORE/recur.c $CORE/zone.c $CORE/zone-data.c $CORE/windows-zones.c $CORE/change.c $CORE/compare.c $CORE/join.c"
 ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE/detail.c $ONLINE/sync-core.c $ONLINE/queue.c $ONLINE/pending.c $ONLINE/link.c $ROOT/userland/desktop/mediastorage/json.c $ROOT/src/libc/openbsd-sha2.c"
 
-# The build that writes, and one that only looked at the calendars.
+# The build as it is, and one that only looks at the calendars.
 build_daemon() {
 	writes=$1
 	out=$2
 	"$CC" -I"$OUT/short" $CFLAGS -pthread \
 		-DOL_DAEMON_TIME_DIV=120LL -DCALENDARSYNC_TEST_CLOCK -DCG_POLL_MS=5000LL -DCS_ROUND_MS=1000LL \
-		-DCG_WRITES=$writes -DOL_QUEUE_TEST_HOOKS \
+		$writes -DOL_QUEUE_TEST_HOOKS \
 		"$SYNC/main.c" "$SYNC/round.c" "$SYNC/calendars.c" "$SYNC/graph.c" "$SYNC/graph-read.c" \
+		"$SYNC/google.c" "$SYNC/google-read.c" "$SYNC/google-event.c" "$SYNC/google-write.c" "$SYNC/google-json.c" \
 		"$SYNC/graph-event.c" "$SYNC/graph-rule.c" "$SYNC/notes.c" \
 		"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/graph-turn.c" "$SYNC/queue.c" \
 		"$ROOT/tests/calendarsync-services.c" \
 		"$ROOT/userland/desktop/calendar/choices.c" \
+		"$SYNC/alarms.c" "$ROOT/userland/desktop/calendar/account-read.c" "$ROOT/userland/desktop/calendar/words.c" \
+		"$CORE/alarm.c" "$CORE/folder.c" "$CORE/overlay.c" "$ROOT/tests/calendarsync-alarm-stubs.c" \
 		$CALENDAR_CORE $ONLINE_CORE \
 		"$ONLINE/daemon.c" "$ONLINE/leave.c" "$OUT/control.o" "$OUT/keep.o" \
 		"$ONLINE/sync.c" "$ONLINE/queue-run.c" "$ONLINE/tls.c" "$ONLINE/http.c" "$ONLINE/accounts.c" "$ONLINE/session.c" \
@@ -144,8 +148,8 @@ build_daemon() {
 		"$OUT/daemon-host-stubs.c" \
 		-o "$out" -lssl -lcrypto || exit 2
 }
-build_daemon 1 "$OUT/calendarsync"
-build_daemon 0 "$OUT/calendarsync-old"
+build_daemon "" "$OUT/calendarsync"
+build_daemon -DCG_WRITES=0 "$OUT/calendarsync-old"
 
 CALENDAR="$ROOT/userland/desktop/calendar"
 "$CC" $CFLAGS -pthread \

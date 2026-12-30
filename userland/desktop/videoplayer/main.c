@@ -6,13 +6,13 @@
  */
 
 /*
- * Video Player's window (WS122 p002; videoplayer.h): a libkeiland
- * application with one window, its menu (File: Open, Close, Quit; Playback:
- * Play or Pause, Stop, Back and Forward 10 s; View: Full Screen) and, over
- * the bottom of the picture, a bar of controls -- play or pause, the time,
- * and the position to drag -- shown while paused and for a few seconds
- * after the pointer moves.  The picture is fitted to the window (black
- * bands around it) by libswscale straight into the frame.
+ * Video Player's window (videoplayer.h): a libkeiland application with one
+ * window, its menu (File: Open, Close, Quit; Playback: Play or Pause, Stop,
+ * Back and Forward 10 s; View: Full Screen) and, over the bottom of the
+ * picture, a bar of controls -- play or pause, the time, and the position to
+ * drag -- shown while paused and for a few seconds after the pointer moves.
+ * The picture is fitted to the window (black bands around it) by libswscale
+ * straight into the frame.
  *
  * Keys: Space plays or pauses, Left and Right go 10 s back and forward,
  * F the full screen, Esc leaves it, Ctrl+O opens, Ctrl+W closes, Ctrl+Q
@@ -53,7 +53,7 @@
 #define VP_BAR_US		3000000U
 #define VP_BAR_STEP_US		250000U
 
-/* In full screen the bar shows for less after the pointer moved (ws122-p005a, us). */
+/* In full screen the bar shows for less after the pointer moved (us). */
 #define VP_BAR_FULL_US		2000000U
 
 /* A double click on the picture toggles full screen: the second press this soon (us) and this near (pixels). */
@@ -68,8 +68,8 @@
 
 /*
  * After the end of the file, a heard position that stands still this long
- * (us) is the end of the sound (BUG-300); and how often the clock is logged
- * while playing (us).
+ * (us) is the end of the sound; and how often the clock is logged while
+ * playing (us).
  */
 #define VP_END_STALL_US		500000U
 #define VP_CLOCK_LOG_US		1000000U
@@ -88,6 +88,10 @@
 #define VP_KEY_SPACE		57U
 #define VP_KEY_LEFT		105U
 #define VP_KEY_RIGHT		106U
+
+/* The keysyms that the menu shows beside its items (XKB). */
+#define VP_KEYSYM_SPACE		0x20U
+#define VP_KEYSYM_F11		0xffc8U
 
 /* The actions of the menu. */
 #define VP_ACTION_OPEN		1U
@@ -149,10 +153,10 @@ struct vp_player {
 	int need_picture;
 
 	/*
-	 * The watch on the sound after the end of the file: the position heard
-	 * when it last moved, and when (us).  A position that stands still after
-	 * the end is the end (BUG-300).  It starts again whenever the player is
-	 * not playing at the end.
+	 * The watch on the sound after the end of the file: the position
+	 * heard when it last moved, and when (us).  A position that stands
+	 * still after the end is the end.  It starts again whenever the
+	 * player is not playing at the end.
 	 */
 	int end_watching;
 	uint64_t end_heard;
@@ -215,13 +219,13 @@ static const struct kl_menu_entry vp_menu[] = {
 	{ 3U, 1U, KL_MENU_ITEM_NORMAL, "Close", VP_ACTION_CLOSE, KL_MENU_ROLE_CLOSE, KL_MENU_CTRL, 'w' },
 	{ 4U, 1U, KL_MENU_ITEM_NORMAL, "Quit Video Player", VP_ACTION_QUIT, KL_MENU_ROLE_QUIT, KL_MENU_CTRL, 'q' },
 	{ 5U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Playback", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
-	{ 6U, 5U, KL_MENU_ITEM_NORMAL, "Play or Pause", VP_ACTION_PLAY, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 6U, 5U, KL_MENU_ITEM_NORMAL, "Play or Pause", VP_ACTION_PLAY, KL_MENU_ROLE_NONE, 0U, VP_KEYSYM_SPACE },
 	{ 7U, 5U, KL_MENU_ITEM_NORMAL, "Stop", VP_ACTION_STOP, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 8U, 5U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 9U, 5U, KL_MENU_ITEM_NORMAL, "Back 10 Seconds", VP_ACTION_BACK, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 10U, 5U, KL_MENU_ITEM_NORMAL, "Forward 10 Seconds", VP_ACTION_FORWARD, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 11U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
-	{ 12U, 11U, KL_MENU_ITEM_CHECKBOX, "Full Screen", VP_ACTION_FULLSCREEN, KL_MENU_ROLE_FULLSCREEN, 0U, 0U }
+	{ 12U, 11U, KL_MENU_ITEM_CHECKBOX, "Full Screen", VP_ACTION_FULLSCREEN, KL_MENU_ROLE_FULLSCREEN, 0U, VP_KEYSYM_F11 }
 };
 
 /* The files the chooser offers. */
@@ -256,6 +260,7 @@ static int vp_frame_due(int dirty, int playing, int bar, int overlay_shown, uint
 static void vp_retire_picture(struct vp_player *player);
 static void vp_reap(struct vp_player *player, int all);
 static void vp_notice(struct vp_player *player, int error, int problem);
+static void vp_open_words(struct vp_player *player, int error);
 static void vp_draw_bar(struct vp_player *player, uint64_t now_us);
 static void vp_time_text(double seconds, char *text, size_t size);
 static uint64_t vp_bar_time(struct vp_player *player);
@@ -342,12 +347,12 @@ main(
 		player.scale = KL_SCALE_BASE;
 	kl_ui_set_scale(player.ui, player.scale);
 
-	/* The window shows a video: in full screen the compositor may show it without composing (game mode, ws122-p005b). */
+	/* The window shows a video: in full screen the compositor may show it without composing (game mode). */
 	(void)kl_window_set_content_type(player.window, KL_CONTENT_VIDEO);
 
 	/*
-	 * The player's own presenter draws the pictures the GPU holds
-	 * (ws236-p011); the decoders are asked for them from the start.
+	 * The player's own presenter draws the pictures the GPU holds; the
+	 * decoders are asked for them from the start.
 	 */
 	if (VP_GPU_PRESENT) {
 		result = vp_present_open(&player.present, player.window);
@@ -543,7 +548,7 @@ vp_loop(
 			if (!taken)
 				break;
 
-			/* The desktop's appearance changed: the theme's colours are new, the window is drawn again (ws089-p017). */
+			/* The desktop's appearance changed: the theme's colours are new, the window is drawn again. */
 			if (event.kind == KL_APP_THEME) {
 				player->dirty = 1;
 				continue;
@@ -614,7 +619,7 @@ vp_input(
 		if (event->code == KL_BUTTON_LEFT)
 			(void)kl_ui_pointer_button(player->ui, event->pressed, event->arrival_us);
 
-		/* A double click on the picture toggles full screen (ws122-p005a). */
+		/* A double click on the picture toggles full screen. */
 		doubled = vp_double_click(player, event, now);
 		if (doubled) {
 			vp_log("FULLSCREEN toggle via=double-click");
@@ -643,7 +648,7 @@ vp_input(
 		ctrl = (event->modifiers & KL_MOD_CTRL) != 0U;
 		alt = (event->modifiers & KL_MOD_ALT) != 0U;
 		if (event->code == VP_KEY_F11) {
-			/* F11 and Alt+Enter toggle full screen, as F does (ws122-p005a, the 2026-10-06 user request). */
+			/* F11 and Alt+Enter toggle full screen, as F does. */
 			vp_log("FULLSCREEN toggle via=f11");
 			vp_action(player, VP_ACTION_FULLSCREEN);
 		} else if (alt && event->code == VP_KEY_ENTER) {
@@ -1096,9 +1101,9 @@ vp_draw(
 	vp_log_clock(player, clock, played_out, now_us);
 
 	/*
-	 * The picture whose time has come (the first one at once after an open
-	 * or a seek).  Once the sound has played out, every picture left is due:
-	 * the clock stops short of the end with the position heard.
+	 * The picture whose time has come (the first one at once after an
+	 * open or a seek).  Once the sound has played out, every picture left
+	 * is due: the clock stops short of the end with the position heard.
 	 */
 	due = clock;
 	if (played_out)
@@ -1204,7 +1209,7 @@ vp_draw(
 	if (status != EAGAIN && status != EBUSY)
 		player->present_error = status;
 
-	/* The first frame shown at a new size, and how long after the size came (ws122-p005a, T1-235; the loop's time is from before the resize, T1-237). */
+	/* The first frame shown at a new size, and how long after the size came (the loop's time is from before the resize). */
 	if (status == 0 && (player->width != player->presented_width || player->height != player->presented_height)) {
 		player->presented_width = player->width;
 		player->presented_height = player->height;
@@ -1217,9 +1222,10 @@ vp_draw(
 }
 
 /*
- * Tells whether the sound has played out at the end of the file while playing (BUG-300):
- * the device side has taken all the sound written but the last frame at most, or the
- * position heard has stood still for a while; without sound, the clock is at the length.
+ * Tells whether the sound has played out at the end of the file while
+ * playing: the device side has taken all the sound written but the last frame
+ * at most, or the position heard has stood still for a while; without sound,
+ * the clock is at the length.
  */
 static int
 vp_played_out(
@@ -1263,9 +1269,9 @@ vp_played_out(
 	}
 
 	/*
-	 * The device side has taken all the sound written.  The rate converter
-	 * keeps a last frame waiting for a next one to blend towards, which never
-	 * comes, so one frame short is the end as well.
+	 * The device side has taken all the sound written.  The rate
+	 * converter keeps a last frame waiting for a next one to blend
+	 * towards, which never comes, so one frame short is the end as well.
 	 */
 	read_frames = vp_audio_read_position(&player->audio);
 	written_frames = vp_audio_write_position(&player->audio);
@@ -1289,7 +1295,7 @@ vp_played_out(
 	return 0;
 }
 
-/* Logs the clock, the sound's counts and the pictures waiting, once a second while playing (BUG-300). */
+/* Logs the clock, the sound's counts and the pictures waiting, once a second while playing. */
 static void
 vp_log_clock(
 	struct vp_player *player,
@@ -1750,13 +1756,43 @@ vp_notice(
 		(void)snprintf(player->notice, sizeof(player->notice), "The video's format is not supported.");
 		break;
 	default:
-		(void)snprintf(player->notice, sizeof(player->notice), "The file could not be opened (error %d).", error);
+		vp_open_words(player, error);
 		break;
 	}
 
 	/* The notice is drawn with the next frame. */
-	vp_log("NOTICE problem=%d text=%s", problem, player->notice);
+	vp_log("NOTICE problem=%d error=%d text=%s", problem, error, player->notice);
 	player->dirty = 1;
+}
+
+/* Says why a file could not be opened, by its error number. */
+static void
+vp_open_words(
+	struct vp_player *player,
+	int error)
+{
+	const char *words;
+
+	/* The errors with words of their own; any other has the system's. */
+	switch (error) {
+	case EINVAL:
+	case ENOTSUP:
+		words = "This file is not a video Video Player can play.";
+		break;
+	case ENOENT:
+		words = "The file is no longer there.";
+		break;
+	case EACCES:
+	case EPERM:
+		words = "You do not have permission to open this file.";
+		break;
+	default:
+		(void)snprintf(player->notice, sizeof(player->notice), "The file could not be opened: %s.", strerror(error));
+		return;
+	}
+
+	/* Succeeded: the words. */
+	(void)snprintf(player->notice, sizeof(player->notice), "%s", words);
 }
 
 /* Draws the bar of controls while it shows: play or pause, the times, the position. */
@@ -1913,7 +1949,7 @@ vp_wait(
 	return wait;
 }
 
-/* Gives how long the bar stays after the pointer moved: less in full screen (ws122-p005a). */
+/* Gives how long the bar stays after the pointer moved: less in full screen. */
 static uint64_t
 vp_bar_time(
 	struct vp_player *player)

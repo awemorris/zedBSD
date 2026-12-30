@@ -5252,6 +5252,13 @@ bind_window_post_origin(
 		error = net_url_parse(wb_buffer_string(&text), text.length, NULL, &url);
 	if (error == 0)
 		error = bind_origin_of_url(&url, origin);
+
+	/* A socket's or an ftp server's URL has an origin too, which no document is of. */
+	if (error == 0 && url.scheme != NULL && (strcmp(url.scheme, "ws") == 0 || strcmp(url.scheme, "wss") == 0 || strcmp(url.scheme, "ftp") == 0)) {
+		memset(origin, 0, sizeof(*origin));
+		origin->kind = BIND_ORIGIN_TUPLE;
+		snprintf(origin->text, sizeof(origin->text), "%s://", url.scheme);
+	}
 	net_url_release(&url);
 
 	/* No URL ("null" among them), or one whose origin no window can be the same as. */
@@ -5842,6 +5849,7 @@ window_trace(
 	vm_heap_visit(heap, &window->object_url_reader);
 	vm_heap_visit(heap, &window->media_query_hook);
 	vm_heap_visit(heap, &window->cookie_hook);
+	vm_heap_visit(heap, &window->svg_string_hook);
 	vm_heap_visit(heap, &window->viewport_hook);
 	vm_heap_visit(heap, &window->fullscreen_hook);
 	vm_heap_visit(heap, &window->fullscreen_asker);

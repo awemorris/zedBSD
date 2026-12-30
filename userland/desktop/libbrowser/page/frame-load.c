@@ -4765,7 +4765,7 @@ frame_load_activate(
 					/* A picture whose response keeps this origin out is one that cannot be shown. */
 					allowed = 1;
 					if (parent != NULL && !parent->detached) {
-						allowed = page_policy_resource_allows((const char *)load->response.headers.data, load->response.headers.length,
+						allowed = net_http_resource_allows((const char *)load->response.headers.data, load->response.headers.length,
 						    bind_window_origin(parent)->text, wb_buffer_string(&load->response.url), load->response.url.length);
 					}
 					if (!allowed) {
@@ -4897,6 +4897,9 @@ frame_load_activate(
 			/* The fetch of the document, for its navigation entry. */
 			page_navigation_timing(window, wb_buffer_string(&load->response.url), load->response.status, (const char *)load->response.content_type.data,
 			    load->response.content_type.length, load->response.body.length, &load->timing, load->navigation_type);
+		} else if (load->srcdoc) {
+			/* A srcdoc document has no response: its navigation entry tells the text and how it was reached. */
+			page_navigation_timing(window, "about:srcdoc", 0, "", 0, load->response.body.length, &load->timing, load->navigation_type);
 		}
 
 		/* Roots the executing child realm before the parser can invoke scripts. */

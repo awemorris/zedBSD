@@ -61,8 +61,8 @@
 static unsigned write_classify(const struct ol_call *call, const struct ol_reply *reply, const char *word, unsigned kind);
 static void write_word(struct ol_outcome *outcome);
 static void write_fetch_turn(struct ol_worker *worker, const struct ol_change *change, struct cs_there *there, struct ol_outcome *outcome);
-static void write_series(struct ol_worker *worker, const char *key, struct ce_item **series, struct ol_outcome *outcome);
 static void write_settle(struct ol_worker *worker, const char *stream, struct mj_value *event, int spread, const char *original, struct ol_settle *settle, struct ol_outcome *outcome);
+static void write_changed_series(struct ol_worker *worker, const char *id, const char *stream, struct mj_value *reply, int spread, struct ol_settle *settle, struct ol_outcome *outcome);
 static int write_calendar(struct ol_worker *worker, const char *stream, char **id, int *can_write);
 static int write_of_shared(struct ol_worker *worker, struct mj_value *of, int *shared);
 static int write_window(struct mj_value *event, char *from, char *to, size_t room);
@@ -396,7 +396,7 @@ cg_created(
 		free(found);
 		return;
 	}
-	url = cg_url(base, "%s/me/events/%s", found, outcome);
+	url = cg_url(base, CG_EVENT_ADDRESS, found, outcome);
 	free(found);
 	if (url == NULL)
 		return;
@@ -484,7 +484,7 @@ cg_fetch(
 		cg_end(outcome, OL_REFUSED, "unreadable");
 		return;
 	}
-	url = cg_url(base, "%s/me/events/%s", wanted, outcome);
+	url = cg_url(base, CG_EVENT_ADDRESS, wanted, outcome);
 	if (url == NULL) {
 		ce_item_free(record);
 		return;
@@ -529,7 +529,8 @@ cg_fetch(
  *
  * A change of an online meeting's notes would lose what the service wrote
  * into them, and is refused.  A success that does not tell the event is read
- * back; when that fails too, the next round brings it.
+ * back, and so is a changed series, whose reply does not name its removed
+ * turns; when that fails too, the next round brings it.
  */
 void
 cg_change(
@@ -557,6 +558,7 @@ cg_change(
 	size_t length;
 	int spread;
 	int timed;
+	int series;
 	int answered;
 	int error;
 
@@ -633,17 +635,32 @@ cg_change(
 	original = NULL;
 	if (change->op == CE_OP_CHANGE_ONE)
 		original = there->item->event->original;
+
+	/* A series the service took is read again, its reply kept in case. */
+	answered = outcome->status >= 200 && outcome->status <= 299;
+	series = there->item->kind == CE_ITEM_SERIES;
+	if (series != 0 && answered != 0 && (outcome->kind == OL_DONE || outcome->kind == OL_BROKEN)) {
+		free(url);
+		write_changed_series(worker, id, stream, root, spread, settle, outcome);
+		mj_free(root);
+		return;
+	}
 	if (outcome->kind == OL_DONE) {
 		write_settle(worker, stream, root, spread, original, settle, outcome);
 		mj_free(root);
 	}
-	answered = outcome->status >= 200 && outcome->status <= 299;
 	if (outcome->kind != OL_BROKEN || answered == 0) {
 		free(url);
 		return;
 	}
 
 	/* Done but not told: asked for, and left to the next round otherwise. */
+	free(url);
+	url = cg_url(base, CG_EVENT_ADDRESS, id, outcome);
+	if (url == NULL) {
+		cg_end(outcome, OL_DONE, "");
+		return;
+	}
 	root = NULL;
 	cg_read(worker, url, 1U, &root, outcome);
 	free(url);
@@ -763,7 +780,7 @@ cg_answer(
 		mj_free(body);
 		return;
 	}
-	read_url = cg_url(base, "%s/me/events/%s", id, outcome);
+	read_url = cg_url(base, CG_EVENT_ADDRESS, id, outcome);
 	if (read_url == NULL) {
 		mj_free(body);
 		free(url);
@@ -1030,6 +1047,101 @@ cg_moment(
 		       (unsigned)clock.hour % 100U, (unsigned)clock.minute % 100U, (unsigned)clock.second % 100U);
 }
 
+/*
+ * The record of a series: the table's, unless the service took it away, else
+ * the service's.  OL_DONE with none says the service has no series.
+ */
+void
+cg_series(
+	struct ol_worker *worker,
+	const char *key,
+	struct ce_item **series,
+	struct ol_outcome *outcome)
+{
+	const struct ol_account *account;
+	struct cg_where where;
+	struct ce_item *record;
+	struct mj_value *root;
+	struct ol_db *db;
+	const char *base;
+	const char *wanted;
+	void *value;
+	char stream[OL_DB_KEY_MAX + 1U];
+	char id[OL_DB_KEY_MAX + 1U];
+	char *url;
+	size_t length;
+	int gone;
+	int error;
+
+	/* The table's record. */
+	*series = NULL;
+	db = ol_worker_db(worker);
+	value = NULL;
+	length = 0U;
+	gone = 0;
+	record = NULL;
+	error = ol_item_get(db, key, &value, &length, &gone);
+	if (error == 0)
+		error = ce_item_read(value, length, &record);
+	free(value);
+	if (error == ENOMEM) {
+		cg_end(outcome, OL_FAILED, "");
+		return;
+	}
+	if (error == 0 && gone == 0 && record->kind == CE_ITEM_SERIES) {
+		*series = record;
+		cg_end(outcome, OL_DONE, "");
+		return;
+	}
+
+	/* The service's, by the record's id or the key's. */
+	base = cg_base(worker);
+	error = cg_key_parts(key, stream, id, sizeof(stream));
+	wanted = id;
+	if (record != NULL && record->event->id != NULL && record->event->id[0] != '\0')
+		wanted = record->event->id;
+	if (base == NULL || error != 0 || wanted[0] == '#') {
+		ce_item_free(record);
+		cg_end(outcome, OL_REFUSED, "refused");
+		return;
+	}
+	url = cg_url(base, CG_EVENT_ADDRESS, wanted, outcome);
+	ce_item_free(record);
+	if (url == NULL)
+		return;
+	root = NULL;
+	cg_read(worker, url, 1U, &root, outcome);
+	free(url);
+	if (outcome->kind == OL_MISSING) {
+		cg_end(outcome, OL_DONE, "");
+		return;
+	}
+	if (outcome->kind != OL_DONE)
+		return;
+	account = ol_worker_account(worker);
+	memset(&where, 0, sizeof(where));
+	where.stream = stream;
+	where.address = account->address;
+	record = NULL;
+	error = cg_event_read(root, &where, &record);
+	mj_free(root);
+	if (error != 0) {
+		cg_end(outcome, OL_BROKEN, "");
+		if (error == ENOMEM)
+			cg_end(outcome, OL_FAILED, "");
+		return;
+	}
+
+	/* One that no longer repeats has no turns to find. */
+	if (record->kind != CE_ITEM_SERIES) {
+		ce_item_free(record);
+		cg_end(outcome, OL_REFUSED, "TurnNotFound");
+		return;
+	}
+	*series = record;
+	cg_end(outcome, OL_DONE, "");
+}
+
 /* A refusal of one shared calendar stops that change, not the account. */
 static unsigned
 write_classify(
@@ -1104,7 +1216,7 @@ write_fetch_turn(
 		return;
 	}
 	series = NULL;
-	write_series(worker, key, &series, outcome);
+	cg_series(worker, key, &series, outcome);
 	if (outcome->kind != OL_DONE || series == NULL) {
 		free(key);
 		return;
@@ -1117,101 +1229,6 @@ write_fetch_turn(
 	ce_item_free(series);
 	if (outcome->kind == OL_DONE && found == CG_TURN_UNKNOWN)
 		cg_end(outcome, OL_REFUSED, "TurnNotFound");
-}
-
-/*
- * The record of a series: the table's, unless the service took it away, else
- * the service's.  OL_DONE with none says the service has no series.
- */
-static void
-write_series(
-	struct ol_worker *worker,
-	const char *key,
-	struct ce_item **series,
-	struct ol_outcome *outcome)
-{
-	const struct ol_account *account;
-	struct cg_where where;
-	struct ce_item *record;
-	struct mj_value *root;
-	struct ol_db *db;
-	const char *base;
-	const char *wanted;
-	void *value;
-	char stream[OL_DB_KEY_MAX + 1U];
-	char id[OL_DB_KEY_MAX + 1U];
-	char *url;
-	size_t length;
-	int gone;
-	int error;
-
-	/* The table's record. */
-	*series = NULL;
-	db = ol_worker_db(worker);
-	value = NULL;
-	length = 0U;
-	gone = 0;
-	record = NULL;
-	error = ol_item_get(db, key, &value, &length, &gone);
-	if (error == 0)
-		error = ce_item_read(value, length, &record);
-	free(value);
-	if (error == ENOMEM) {
-		cg_end(outcome, OL_FAILED, "");
-		return;
-	}
-	if (error == 0 && gone == 0 && record->kind == CE_ITEM_SERIES) {
-		*series = record;
-		cg_end(outcome, OL_DONE, "");
-		return;
-	}
-
-	/* The service's, by the record's id or the key's. */
-	base = cg_base(worker);
-	error = cg_key_parts(key, stream, id, sizeof(stream));
-	wanted = id;
-	if (record != NULL && record->event->id != NULL && record->event->id[0] != '\0')
-		wanted = record->event->id;
-	if (base == NULL || error != 0 || wanted[0] == '#') {
-		ce_item_free(record);
-		cg_end(outcome, OL_REFUSED, "refused");
-		return;
-	}
-	url = cg_url(base, "%s/me/events/%s", wanted, outcome);
-	ce_item_free(record);
-	if (url == NULL)
-		return;
-	root = NULL;
-	cg_read(worker, url, 1U, &root, outcome);
-	free(url);
-	if (outcome->kind == OL_MISSING) {
-		cg_end(outcome, OL_DONE, "");
-		return;
-	}
-	if (outcome->kind != OL_DONE)
-		return;
-	account = ol_worker_account(worker);
-	memset(&where, 0, sizeof(where));
-	where.stream = stream;
-	where.address = account->address;
-	record = NULL;
-	error = cg_event_read(root, &where, &record);
-	mj_free(root);
-	if (error != 0) {
-		cg_end(outcome, OL_BROKEN, "");
-		if (error == ENOMEM)
-			cg_end(outcome, OL_FAILED, "");
-		return;
-	}
-
-	/* One that no longer repeats has no turns to find. */
-	if (record->kind != CE_ITEM_SERIES) {
-		ce_item_free(record);
-		cg_end(outcome, OL_REFUSED, "TurnNotFound");
-		return;
-	}
-	*series = record;
-	cg_end(outcome, OL_DONE, "");
 }
 
 /*
@@ -1280,6 +1297,47 @@ write_settle(
 	settle->length = length;
 	settle->gone = 0;
 	outcome->kind = OL_DONE;
+}
+
+/*
+ * The record of a changed series: read again, because the reply to the change
+ * does not name its removed turns.  When that fails the reply is taken, if it
+ * told the series, and a round is asked for to bring the rest.  The change is
+ * done either way.
+ */
+static void
+write_changed_series(
+	struct ol_worker *worker,
+	const char *id,
+	const char *stream,
+	struct mj_value *reply,
+	int spread,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	struct mj_value *root;
+	const char *base;
+	char *url;
+
+	base = cg_base(worker);
+	url = cg_url(base, CG_EVENT_ADDRESS, id, outcome);
+	if (url != NULL) {
+		root = NULL;
+		cg_read(worker, url, 1U, &root, outcome);
+		free(url);
+		if (outcome->kind == OL_DONE) {
+			write_settle(worker, stream, root, spread, NULL, settle, outcome);
+			mj_free(root);
+			if (outcome->kind == OL_DONE)
+				return;
+		}
+	}
+
+	/* The reply stands for it until the next round. */
+	if (reply != NULL)
+		write_settle(worker, stream, reply, spread, NULL, settle, outcome);
+	ol_worker_wake(worker, stream);
+	cg_end(outcome, OL_DONE, "");
 }
 
 /* The service's id and write permission of the calendar of a stream. */

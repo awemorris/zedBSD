@@ -882,7 +882,7 @@ displayctl_why(
 	if ((why & KL_DISPLAY_RESOLUTION_WHY_FIXED) != 0U)
 		fprintf(stream, "This display's resolution cannot be changed: it offers one mode.\n");
 	if ((why & KL_DISPLAY_RESOLUTION_WHY_ALONE) != 0U)
-		fprintf(stream, "The resolution can be changed only while one display is shown.\n");
+		fprintf(stream, "This display's resolution cannot be changed while another is shown beside it or shows the same.\n");
 	if ((why & KL_DISPLAY_RESOLUTION_WHY_GAME) != 0U)
 		fprintf(stream, "The resolution cannot be changed while a game is shown.\n");
 	if ((why & KL_DISPLAY_RESOLUTION_WHY_ANCHOR) != 0U)

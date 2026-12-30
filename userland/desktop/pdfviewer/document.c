@@ -13,11 +13,10 @@
  * is kept until the scale changes or the cache needs its memory, the least
  * recently shown page going first.
  *
- * A page's thumbnail (ws079-p015) is rasterized once to fit the sidebar's
- * box.  A page interpreted only for its thumbnail gives its display list
- * up again, so that a long document's thumbnails do not keep every page's
- * list; the thumbnails far from the sidebar's view go when they pass their
- * share of memory.
+ * A page's thumbnail is rasterized once to fit the sidebar's box.  A page
+ * interpreted only for its thumbnail gives its display list up again, so that
+ * a long document's thumbnails do not keep every page's list; the thumbnails
+ * far from the sidebar's view go when they pass their share of memory.
  *
  * The pages may be turned by quarter turns clockwise (Rotate): their sizes
  * and their words are then as shown, and their rasters are drawn unturned
@@ -137,7 +136,7 @@ pv_document_close(
 {
 	size_t index;
 
-	/* Frees each page's list, raster, thumbnail, words (ws128-p004) and Find's keys (ws177-p041). */
+	/* Frees each page's list, raster, thumbnail, words and Find's keys. */
 	for (index = 0; document->pages != NULL && index < document->count; index++) {
 		pdf_display_list_destroy(document->pages[index].list);
 		free(document->pages[index].raster);

@@ -424,6 +424,16 @@ struct svg_source {
 	float height;
 };
 
+/* The most pictures of data: URLs a picture of its own document keeps while it is drawn (more are not drawn). */
+#define SVG_EMBEDDED_MAX 64
+
+/* The pictures the <image>s of a picture of its own document hold in data: URLs, decoded as the drawing meets them. */
+struct svg_embedded {
+	const struct dom_element *elements[SVG_EMBEDDED_MAX];
+	struct img_bitmap bitmaps[SVG_EMBEDDED_MAX];
+	int count;
+};
+
 /* What one picture's drawing has done so far: the <use> and clip paths being drawn, and its totals. */
 struct svg_run {
 	const struct dom_element *uses[SVG_USE_DEPTH];
@@ -498,6 +508,8 @@ struct svg_run {
 	int covering;
 	/* The page whose SVG documents a use may name by URL (NULL: a use names an element of its own document only). */
 	struct page *page;
+	/* The pictures the document holds itself, when it is drawn as an image and has no page to fetch with (NULL otherwise). */
+	struct svg_embedded *embedded;
 	/*
 	 * A hit test instead of a drawing (hit_mode): the point, in the bitmap's
 	 * pixels; whether the shape being filled covers it; and the element drawn
@@ -763,6 +775,8 @@ static void svg_matrix_give(const struct svg_matrix *matrix, float values[6]);
 static void svg_empty_box(const struct dom_element *element, const struct svg_style *style, float box[4]);
 static const struct dom_node *svg_switch_choice(const struct dom_node *node);
 static int svg_draw_element(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
+static const struct img_bitmap *svg_embedded_picture(struct svg_embedded *embedded, const struct dom_element *element);
+static void svg_embedded_free(struct svg_embedded *embedded);
 static int svg_image_rect(const struct svg_run *run, const struct dom_element *element, const struct svg_style *style, float box[4], const struct img_bitmap **bitmap_out, float natural_out[4]);
 static int svg_draw_image(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_image_reduce(const struct img_bitmap *bitmap, float wide, float tall, struct img_bitmap *reduced);
@@ -1631,6 +1645,10 @@ svg_render(
 
 	svg_style_start(svg, paint, stretch, &run, &style);
 
+	/* An image has no page to fetch pictures with, but may hold some itself (without room, they are not drawn). */
+	if (stretch && hit == NULL && run.page == NULL)
+		run.embedded = calloc(1, sizeof(*run.embedded));
+
 	/* The children, in document order; the root's opacity (an image's) fades the whole picture at the end (a hit test's is not faded). */
 	root_opacity = style.opacity;
 	style.opacity = 1.0f;
@@ -1709,6 +1727,8 @@ svg_render(
 	}
 	free(run.scratch);
 	run.scratch = NULL;
+	svg_embedded_free(run.embedded);
+	run.embedded = NULL;
 	svg_tiles_free(&run);
 	while (run.spare_count > 0) {
 		run.spare_count--;
@@ -2473,6 +2493,8 @@ svg_image_rect(
 	bitmap = NULL;
 	if (run != NULL && run->page != NULL)
 		bitmap = page_svg_image(run->page, element);
+	else if (run != NULL && run->embedded != NULL)
+		bitmap = svg_embedded_picture(run->embedded, element);
 	natural[0] = 0.0f;
 	natural[1] = 0.0f;
 	natural[2] = 0.0f;
@@ -2508,7 +2530,8 @@ svg_image_rect(
  * Draws an <image>: the picture its href names, as the page fetched it, in
  * the rectangle of x, y, width and height (auto: the picture's size, or its
  * ratio with the other side), placed there by preserveAspectRatio.  A picture
- * of an <img> draws none: it has no page to fetch with.
+ * of an <img> has no page to fetch with: it draws the ones it holds itself, in
+ * data: URLs.
  */
 static int
 svg_draw_image(
@@ -2538,7 +2561,7 @@ svg_draw_image(
 
 	/* Hidden, part of a clip path's geometry or of a picture that fetches nothing: not drawn. */
 	if (style->invisible ||
-	    canvas->run->page == NULL ||
+	    (canvas->run->page == NULL && canvas->run->embedded == NULL) ||
 	    canvas->run->clip_count > canvas->run->mask_count)
 		return 0;
 
@@ -2601,6 +2624,80 @@ svg_draw_image(
 	free(shape.points);
 	free(reduced.pixels);
 	return error;
+}
+
+/*
+ * Gives the picture an <image> of an svg drawn as an image names by a data:
+ * URL, decoded the first time it is asked for (a raster format; an SVG
+ * document inside another is not drawn); NULL for any other location and for
+ * one that does not decode.
+ */
+static const struct img_bitmap *
+svg_embedded_picture(
+	struct svg_embedded *embedded,
+	const struct dom_element *element)
+{
+	struct img_bitmap *bitmap;
+	struct net_data data;
+	struct net_url url;
+	struct wb_buffer buffer;
+	const char *text;
+	int index;
+	int error;
+
+	/* One met before, whether or not it decoded. */
+	for (index = 0; index < embedded->count; index++) {
+		if (embedded->elements[index] == element)
+			return embedded->bitmaps[index].pixels != NULL ? &embedded->bitmaps[index] : NULL;
+	}
+	if (embedded->count == SVG_EMBEDDED_MAX)
+		return NULL;
+
+	/* A place of its own, empty unless it decodes. */
+	bitmap = &embedded->bitmaps[embedded->count];
+	embedded->elements[embedded->count] = element;
+	embedded->count++;
+
+	/* Only a data: URL is read. */
+	wb_buffer_init(&buffer);
+	text = svg_href(element, &buffer);
+	if (text == NULL || strncmp(text, "data:", 5U) != 0) {
+		wb_buffer_release(&buffer);
+		return NULL;
+	}
+	error = net_url_parse(text, strlen(text), NULL, &url);
+	wb_buffer_release(&buffer);
+	if (error != 0)
+		return NULL;
+	error = net_data_parse(&url, &data);
+	net_url_release(&url);
+	if (error != 0)
+		return NULL;
+
+	/* Its pixels. */
+	error = img_decode(data.body.data, data.body.length, bitmap);
+	net_data_release(&data);
+	if (error != 0) {
+		memset(bitmap, 0, sizeof(*bitmap));
+		return NULL;
+	}
+
+	/* Succeeded: the picture's bitmap. */
+	return bitmap->pixels != NULL ? bitmap : NULL;
+}
+
+/* Frees the pictures the document held (NULL: none). */
+static void
+svg_embedded_free(
+	struct svg_embedded *embedded)
+{
+	int index;
+
+	if (embedded == NULL)
+		return;
+	for (index = 0; index < embedded->count; index++)
+		img_bitmap_release(&embedded->bitmaps[index]);
+	free(embedded);
 }
 
 /*
@@ -3878,7 +3975,9 @@ svg_text_font(
 {
 	const void *families[CSS_FAMILIES_MAX];
 	const struct css_style *computed;
+	struct text_variation variation;
 	uint64_t serial;
+	float optical;
 	float size;
 	int language;
 	int count;
@@ -3913,7 +4012,11 @@ svg_text_font(
 		if (((computed->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
-	(void)text_select_families(run->text, run->font_scope, families, (size_t)computed->family_count, computed->font_palettes, style->font_weight, computed->font_italic, font, &serial);
+	optical = 0.0f;
+	if ((computed->font_non_shorthand & CSS_FONT_OPTICAL_NONE) == 0)
+		optical = layout_optical_size(computed->font_size);
+	layout_font_variation(computed->font_stretch, optical, computed->font_variation_settings, &variation);
+	(void)text_select_families(run->text, run->font_scope, families, (size_t)computed->family_count, computed->font_palettes, style->font_weight, computed->font_italic, &variation, font, &serial);
 }
 
 /*
@@ -9319,6 +9422,7 @@ svg_hash_paint(
 	uint64_t hash,
 	const struct css_style *computed)
 {
+	uint32_t optical_none;
 	int none;
 	int contents;
 	int index;
@@ -9367,6 +9471,10 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->family_count, sizeof(computed->family_count));
 	hash = svg_hash_bytes(hash, &computed->family_generics, sizeof(computed->family_generics));
 	hash = svg_hash_bytes(hash, computed->font_palettes, sizeof(computed->font_palettes));
+	hash = svg_hash_bytes(hash, &computed->font_stretch, sizeof(computed->font_stretch));
+	optical_none = computed->font_non_shorthand & CSS_FONT_OPTICAL_NONE;
+	hash = svg_hash_bytes(hash, &optical_none, sizeof(optical_none));
+	hash = svg_hash_string(hash, computed->font_variation_settings);
 	for (index = 0; index < computed->family_count; index++)
 		hash = svg_hash_string(hash, computed->families[index]);
 	hash = svg_hash_bytes(hash, &computed->visibility, sizeof(computed->visibility));

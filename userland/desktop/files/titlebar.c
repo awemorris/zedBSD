@@ -63,8 +63,8 @@ static int titlebar_same(unsigned value, unsigned named);
  * Gives the compositor the window's titlebar, showing a state; the window's
  * controls' inputs come here from then on.
  *
- * Returns 0, or an errno value (ENOTSUP for a compositor without the
- * titlebar) when the titlebar could not be made.
+ * Returns 0, also when the compositor has no titlebar presentation, or an
+ * errno value when the titlebar could not be made.
  */
 int
 fm_titlebar_open(
@@ -78,8 +78,14 @@ fm_titlebar_open(
 	memset(titlebar, 0, sizeof(*titlebar));
 	titlebar->window = window;
 
-	/* The controls always there. */
+	/* The controls always there; a compositor without the titlebar leaves the menus and the keys. */
 	error = titlebar_controls_send(titlebar, 0);
+	if (error == ENOTSUP) {
+		fm_log("TITLEBAR none errno=%d", error);
+		return 0;
+	}
+
+	/* Another failure is told; the controls are shown. */
 	if (error != 0)
 		return error;
 	titlebar->controls = 1;

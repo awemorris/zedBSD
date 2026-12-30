@@ -583,6 +583,19 @@ enum css_display {
 #define CSS_DISPLAY_LEGACY_BOX 0x800
 
 /*
+ * The flag a parsed display value carries with block or inline-block when
+ * its inner type is math (the layout of MathML); the cascade gives the flow
+ * display and keeps the flag as math.
+ */
+#define CSS_DISPLAY_MATH 0x8000
+
+/* The values of math-style and math-shift: whether the parts of a formula are set in full (normal) or small or cramped (compact). */
+enum css_math_style {
+	CSS_MATH_STYLE_NORMAL,
+	CSS_MATH_STYLE_COMPACT
+};
+
+/*
  * The flags a parsed display value carries with table-row-group when it is
  * table-header-group or table-footer-group; the cascade gives the rest as
  * the display and sets the style's table_group.
@@ -789,7 +802,9 @@ enum css_text_align {
 	CSS_TEXT_ALIGN_WEBKIT_RIGHT,
 	CSS_TEXT_ALIGN_WEBKIT_CENTER,
 	/* The heading cell of a table (the user agent's): the centre, unless an alignment is inherited. */
-	CSS_TEXT_ALIGN_INTERNAL_CENTER
+	CSS_TEXT_ALIGN_INTERNAL_CENTER,
+	/* text-align-last's alone: the last line takes text-align's. */
+	CSS_TEXT_ALIGN_AUTO
 };
 
 /* The predefined cursor selected by computed style; images are not stored here. */
@@ -887,7 +902,9 @@ enum css_text_transform {
 	CSS_TEXT_TRANSFORM_NONE,
 	CSS_TEXT_TRANSFORM_CAPITALIZE,
 	CSS_TEXT_TRANSFORM_UPPERCASE,
-	CSS_TEXT_TRANSFORM_LOWERCASE
+	CSS_TEXT_TRANSFORM_LOWERCASE,
+	/* MathML's math-auto: a text of one letter is written in mathematical italic. */
+	CSS_TEXT_TRANSFORM_MATH_AUTO
 };
 
 /* What a fill or stroke paints: nothing, a color, or currentcolor (kept as such, so that each element resolves it against its own color). */
@@ -1001,6 +1018,14 @@ enum css_text_wrap_style {
 	CSS_TEXT_WRAP_STYLE_PRETTY
 };
 
+/* The values of text-spacing-trim: how runs of full-width punctuation close up. */
+enum css_text_spacing_trim {
+	CSS_TEXT_SPACING_TRIM_NORMAL,
+	CSS_TEXT_SPACING_TRIM_SPACE_ALL,
+	CSS_TEXT_SPACING_TRIM_SPACE_FIRST,
+	CSS_TEXT_SPACING_TRIM_TRIM_START
+};
+
 /* Tells whether a white-space value keeps white space as written. */
 static inline int
 css_white_space_preserves(
@@ -1072,6 +1097,7 @@ enum css_list_style {
 	CSS_LIST_DISCLOSURE_CLOSED,
 	CSS_LIST_DISCLOSURE_OPEN,
 	CSS_LIST_STRING,		/* The characters of list_style_text. */
+	CSS_LIST_NAMED,			/* A counter style this engine has not, named by list_style_text: numbered in decimals. */
 	/* The numbered ones but for decimal: CSS_LIST_NUMBERED and the place of the name in css_counter_style_names. */
 	CSS_LIST_NUMBERED
 };
@@ -1215,7 +1241,9 @@ enum css_align {
 enum css_generic_family {
 	CSS_FAMILY_SERIF,
 	CSS_FAMILY_SANS_SERIF,
-	CSS_FAMILY_MONOSPACE
+	CSS_FAMILY_MONOSPACE,
+	/* math: the system's mathematical font first. */
+	CSS_FAMILY_MATH
 };
 
 /* The language of an element's text, as far as the choice of its fonts depends on it. */
@@ -1541,7 +1569,10 @@ enum css_font_display {
 
 /*
  * One @font-face rule: the family it names (an atom), the
- * range of weights it covers, whether it is italic (or oblique), its
+ * range of weights it covers, the range of widths (font-stretch or
+ * font-width, in percent; both 0 when it gives none) and its
+ * font-variation-settings (an atom in the form the property keeps, NULL for
+ * normal), whether it is italic (or oblique), its
  * unicode-range (sorted, with the touching ranges joined, in the sheet's
  * arena; none for every code point), its font-display (a
  * css_font_display), the measures it overrides (ascent-override,
@@ -1560,6 +1591,9 @@ struct css_font_face {
 	int weight_max;
 	/* Whether the rule gives no weight (or auto): a variable font takes the weight asked for. */
 	int weight_auto;
+	float stretch_min;
+	float stretch_max;
+	struct vm_string *variation_settings;
 	int italic;
 	const struct css_unicode_range *ranges;
 	size_t range_count;
@@ -1745,6 +1779,22 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_DISCLOSURE_OPEN,
 	CSS_COUNTER_STYLE_DISCLOSURE_CLOSED,
 	CSS_COUNTER_STYLE_NONE,
+	/* Those that end their marker with a period (the Korean and Ethiopic ones with a sign of their own) come first. */
+	CSS_COUNTER_STYLE_HEBREW,
+	CSS_COUNTER_STYLE_ARMENIAN,
+	CSS_COUNTER_STYLE_LOWER_ARMENIAN,
+	CSS_COUNTER_STYLE_GEORGIAN,
+	CSS_COUNTER_STYLE_HANGUL,
+	CSS_COUNTER_STYLE_HANGUL_CONSONANT,
+	CSS_COUNTER_STYLE_ETHIOPIC_NUMERIC,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_AM,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ER,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ET,
+	CSS_COUNTER_STYLE_KOREAN_HANGUL_FORMAL,
+	CSS_COUNTER_STYLE_KOREAN_HANJA_INFORMAL,
+	CSS_COUNTER_STYLE_KOREAN_HANJA_FORMAL,
+	/* From here to the digits, an ideographic comma ends the marker. */
 	CSS_COUNTER_STYLE_CJK_DECIMAL,
 	CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC,
 	CSS_COUNTER_STYLE_JAPANESE_INFORMAL,
@@ -1752,6 +1802,12 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_HIRAGANA_IROHA,
 	CSS_COUNTER_STYLE_KATAKANA,
 	CSS_COUNTER_STYLE_KATAKANA_IROHA,
+	CSS_COUNTER_STYLE_CJK_EARTHLY_BRANCH,
+	CSS_COUNTER_STYLE_CJK_HEAVENLY_STEM,
+	CSS_COUNTER_STYLE_SIMP_CHINESE_INFORMAL,
+	CSS_COUNTER_STYLE_SIMP_CHINESE_FORMAL,
+	CSS_COUNTER_STYLE_TRAD_CHINESE_FORMAL,
+	CSS_COUNTER_STYLE_JAPANESE_FORMAL,
 	/* Decimal in a script's own digits: this and the script's zero, which its other digits follow. */
 	CSS_COUNTER_STYLE_DIGITS = 0x10000
 };
@@ -2203,6 +2259,9 @@ struct css_spaced_color {
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
  */
+/* The bit of css_style.font_non_shorthand set for font-optical-sizing: none (the bit of its property, counted from font-kerning). */
+#define CSS_FONT_OPTICAL_NONE	(1U << 7)
+
 /* The bit of css_style.flex_keywords that says align-content was declared stretch (its initial normal is kept as stretch). */
 #define CSS_FLEX_CONTENT_STRETCH	0x8000000U
 
@@ -2218,6 +2277,8 @@ struct css_style {
 	int table_group;
 	/* Whether the display is ruby or ruby-text (enum css_ruby). */
 	int ruby;
+	/* Whether the inner display is math (CSS_DISPLAY_MATH), which only a MathML element keeps. */
+	int math;
 	int position;
 	int float_side;
 	int clear;
@@ -2644,6 +2705,8 @@ struct css_style {
 	uint16_t font_non_shorthand;
 	/* font-kerning (css_font_kerning). */
 	uint8_t font_kerning;
+	/* Whether font-variant-east-asian asks for proportional-width. */
+	uint8_t font_east_asian_proportional;
 	/* Resolved computed values for font-feature-settings and font-variation-settings (NULL for initial). */
 	struct vm_string *font_feature_settings;
 	struct vm_string *font_variation_settings;
@@ -2668,6 +2731,8 @@ struct css_style {
 	int text_align;
 	/* Whether text-align was a -webkit- alignment keyword (blocks align too, and tables do not inherit it). */
 	int text_align_webkit;
+	/* text-align-last (css_text_align: auto, start, end, left, right, center or justify), for a block's last line and each before a forced break. */
+	int text_align_last;
 	struct css_length text_indent;
 	/* The spacing added after each grapheme cluster (pixels, or a percentage of the font size; zero for normal). */
 	struct css_length letter_spacing;
@@ -2696,6 +2761,10 @@ struct css_style {
 	int ruby_position;
 	int ruby_align;
 	int ruby_overhang;
+	/* math-style, math-shift (both css_math_style) and math-depth (all inherited). */
+	int math_style;
+	int math_depth;
+	int math_shift;
 	/*
 	 * text-emphasis (inherited): the mark (css_emphasis_mark), whether it is
 	 * the open one, the string drawn when the mark is one, the color (or
@@ -2730,6 +2799,8 @@ struct css_style {
 	int widows_target;
 	int white_space;
 	int text_wrap_style;
+	/* text-spacing-trim (css_text_spacing_trim). */
+	uint8_t text_spacing_trim;
 	int text_transform;
 	int text_overflow;
 	/* -webkit-box-orient (enum css_box_orient) and -webkit-line-clamp (the most lines shown; 0 is none). */
@@ -2771,7 +2842,7 @@ struct css_style {
 	uint32_t text_decoration_color;
 	int text_decoration_current_color;
 	int list_style;
-	struct vm_string *list_style_text;	/* The string of CSS_LIST_STRING (an atom), else NULL. */
+	struct vm_string *list_style_text;	/* The string of CSS_LIST_STRING or the name of CSS_LIST_NAMED (an atom), else NULL. */
 	/*
 	 * list-style-image: the URL as written (an atom; NULL for none) with how
 	 * many image pixels make a CSS pixel (image-set()), or a gradient (in the
@@ -2793,6 +2864,8 @@ struct css_style {
 	 */
 	int content_kind;
 	const struct css_content *content;
+	/* content: none as written, which normal is not: a ::marker shows nothing, where normal leaves it the list style's marker. */
+	int content_none;
 	/* quotes (NULL is auto), and the counter lists (NULL is none), in the engine's arena. */
 	const struct css_quotes *quotes;
 	const struct css_counter_list *counter_reset;
@@ -2882,6 +2955,14 @@ struct css_style {
 	/* The properties an !important declaration sets, one bit per property (by the cascade's number, a group by its first): animations leave them. */
 	unsigned char animation_held[CSS_STYLE_HELD_BYTES];
 };
+
+/*
+ * What a line is aligned by (css_text_align), last when no wrap ends it: the
+ * value, which may be start or end, and the side it stands at by the style's
+ * direction: left, right, center or justify (cascade.c).
+ */
+int css_text_align_value(const struct css_style *style, int last);
+int css_text_align_line(const struct css_style *style, int last);
 
 /* Whether a style is a list item, block-level or inline-level (cascade.c). */
 int css_style_list_item(const struct css_style *style);
@@ -2977,7 +3058,10 @@ enum css_font_measure {
 	CSS_FONT_MEASURE_CAP,
 	CSS_FONT_MEASURE_IDEOGRAPH,
 	/* The ratio of the first face's measure (the key's font_adjust_metric) to its em, which font-size-adjust: from-font takes. */
-	CSS_FONT_MEASURE_ASPECT
+	CSS_FONT_MEASURE_ASPECT,
+	/* The shares of the size a MATH table gives scripts and scripts of scripts (1 is 100 %), which font-size: math takes. */
+	CSS_FONT_MEASURE_SCRIPT,
+	CSS_FONT_MEASURE_SCRIPT_SCRIPT
 };
 
 /*
@@ -2998,6 +3082,10 @@ struct css_zero_font {
 	/* font-size-adjust of the style (css_font_adjust and its ratio), which changes the size the glyphs are measured at. */
 	int font_adjust_metric;
 	float font_adjust;
+	/* What picks the instance of a variable font: font-stretch, font-variation-settings (an atom) and font-optical-sizing: auto. */
+	float stretch;
+	const struct vm_string *variation_settings;
+	int optical;
 };
 
 /* Tells a measure (the key's) of a document's font in pixels; negative when no font tells it. */
@@ -3296,6 +3384,8 @@ int css_engine_media_holds(const struct css_engine *engine, const struct css_med
 /* The pixels an em is worth where no element has one (the initial font size), as in a media query. */
 #define CSS_MEDIA_EM_PIXELS 16.0f
 
+struct css_token;
+
 /* What a media query is tested against: the viewport (CSS pixels), the color scheme, the resolution (dppx) and the screen (CSS pixels; 0 or less: the viewport stands for it). */
 struct css_media_env {
 	float width;
@@ -3325,6 +3415,8 @@ struct css_media_env {
 	 */
 	float (*measure)(void *context, int measure, int root);
 	void *measure_context;
+	/* Answers what is inside a container condition's style() (1, 0, or -1 for unknown), with measure_context too; NULL: unknown. */
+	int (*style)(void *context, const struct css_token *tokens, size_t count);
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 /*
@@ -3533,6 +3625,8 @@ int css_engine_calc_crowded(const struct css_engine *engine);
 /* How many styles the engine keeps now. */
 uint64_t css_engine_kept_styles(const struct css_engine *engine);
 uint64_t css_engine_detached_styles(const struct css_engine *engine);
+/* Whether a style the engine keeps for an element, stale or not, names an animation (one of a pseudo-element is not kept). */
+int css_engine_keeps_animated(const struct css_engine *engine);
 /* How many styles the engine computed, how many it gave from the ones it kept and how many it dropped, since it was made. */
 void css_engine_counts(const struct css_engine *engine, uint64_t *computed, uint64_t *hits, uint64_t *dropped);
 /* A value that stays while every style the engine keeps for an SVG element stays the same and current (no two engines give the same). */
@@ -3643,14 +3737,14 @@ int css_motion_channel(const char *name);
 int css_transition_physical(const struct css_style *style, const char *item, char names[CSS_TRANSITION_PHYSICAL][CSS_TRANSITION_NAME]);
 /* What the last computation of an element's style found of a channel's value from the cascade: 1 changed, 0 the same, -1 not known. */
 int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);
-/* Whether a transition runs on a channel of an element (the styles show its value in place of the cascade's). */
-int css_motions_channel_runs(const struct css_motions *motions, const struct dom_element *element, int channel);
+/* Whether a transition runs on a channel of an element or of one of its pseudo-elements (CSS_PSEUDO_ELEMENT_NONE: the element's own). */
+int css_motions_channel_runs(const struct css_motions *motions, const struct dom_element *element, int pseudo, int channel);
 /* The part of its time a transition that runs on a channel takes: below 1 for one that goes back the way another had gone. */
-double css_motions_channel_shorten(const struct css_motions *motions, const struct dom_element *element, int channel);
+double css_motions_channel_shorten(const struct css_motions *motions, const struct dom_element *element, int pseudo, int channel);
 /* The serial of the transition that runs on a channel of an element (the one css_motions_control takes); 0 when none runs. */
-uint32_t css_motions_channel_serial(const struct css_motions *motions, const struct dom_element *element, int channel);
-/* The serial of an element's animation (the index of its name in animation-name, not of a pseudo-element); 0 when it has no clock. */
-uint32_t css_motions_clock_serial(const struct css_motions *motions, const struct dom_element *element, int index);
+uint32_t css_motions_channel_serial(const struct css_motions *motions, const struct dom_element *element, int pseudo, int channel);
+/* The serial of an animation of an element or of one of its pseudo-elements (the index of its name in animation-name); 0 when it has no clock. */
+uint32_t css_motions_clock_serial(const struct css_motions *motions, const struct dom_element *element, int pseudo, int index);
 /* Copies a style with the cascade's values in place of the element's running transitions'; gives 0, copying nothing, when none runs. */
 int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
@@ -3734,6 +3828,18 @@ int css_motion_style_mix(int channel, const struct css_style *a, const struct cs
 /* Whether a channel has the same value in two styles. */
 int css_motion_style_equal(int channel, const struct css_style *a, const struct css_style *b);
 int css_motion_style_compose(int channel, int accumulate, const struct css_style *under, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *value);
+/* A timing function read once from its computed text; kept for the life of the program and shared by every engine. */
+struct css_timing;
+/* The timing function of a computed text (one item); NULL when there is no memory for a new one or the text is none (it then runs linearly). */
+const struct css_timing *css_timing_of(const char *text, size_t length);
+/* The same of an item of a list a style keeps (string NULL: ease); index counts from 0 and repeats past the list's end. */
+const struct css_timing *css_timing_item(const struct vm_string *string, size_t index);
+/* The computed text of a timing function (NULL: "linear"). */
+const char *css_timing_text(const struct css_timing *timing);
+/* Its value at a progress (NULL: the progress itself). */
+float css_timing_apply(const struct css_timing *timing, float progress);
+/* Reads an easing as a script writes it into its computed text; EINVAL when it is none, or ENOMEM. */
+int css_timing_canonical(const uint16_t *units, size_t length, struct wb_buffer *out);
 /* The value of a timing function (a transition-timing-function item as text) at a progress from 0 to 1. */
 float css_timing_ease(float progress, const char *text);
 int css_engine_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);
@@ -4024,6 +4130,14 @@ void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, 
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
 void css_transform_own_matrix_moved(const struct css_style *style, float width, float height, const struct css_matrix *offset, struct css_matrix *out);
+/*
+ * A style's own transform in depth: translate, rotate and scale, the motion-path offset (NULL: none), then the functions of
+ * transform, about the depth of the transform-origin; sixteen numbers column by column.  The origin's place in the plane and the
+ * parent's perspective are not in it.
+ */
+void css_transform_own_matrix3d(const struct css_style *style, float width, float height, const struct css_matrix *offset, double *out);
+/* Whether the functions of a style's transform divide by depth: a perspective(), or a matrix3d() that does. */
+int css_transform_divides(const struct css_style *style);
 /* Takes a style's transform apart (the list of functions stays the style's). */
 void css_transform_parts_of(const struct css_style *style, struct css_transform_parts *parts);
 /*

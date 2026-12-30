@@ -26,6 +26,7 @@ main(
 	struct pdf_document_outline *outline;
 	const struct pdf_outline_row *row;
 	unsigned deepest;
+	unsigned mode;
 	size_t at;
 	int counting;
 	int error;
@@ -70,6 +71,13 @@ main(
 	if (counting)
 		printf("deepest %u\n", deepest);
 	pdf_document_outline_close(outline);
+
+	/* What the document asks to be shown beside its pages, and a missing document. */
+	mode = pdf_document_page_mode(document);
+	printf("mode %u\n", mode);
+	mode = pdf_document_page_mode(NULL);
+	if (mode != 0U)
+		printf("mode-null wrong\n");
 
 	/* A missing place for the answer is a misuse. */
 	error = pdf_document_outline_open(document, NULL);

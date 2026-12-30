@@ -29,6 +29,7 @@
 #include "canvas/canvas.h"
 #include "html/encoding.h"
 #include "net/net.h"
+#include "paint/mapping.h"
 #include "pdf/pdf-client.h"
 #include "pdf/pdf-view.h"
 #include "vm/jit/jit.h"
@@ -255,6 +256,7 @@ static void page_pdf_point(struct page *page, const struct dom_document *documen
 static void page_pdf_copy_take(struct page *page);
 static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
 static int page_gather_styles(struct page *page, const char *why);
+static int page_boxes_animated(const struct layout_box *box, int depth);
 static const char *page_styles_again(struct page *page, unsigned *asks);
 static int page_sheets_anew(void);
 static int page_layout_run(struct page *page, int width, int height);
@@ -274,6 +276,7 @@ static int page_layout_verify(struct page *page, const struct page_layout_args *
 static int page_unskip_work(void *argument);
 static int page_layout_whole(struct page *page, const struct page_layout_args *args, struct layout_tree *given, int serial, struct layout_tree *whole, struct css_engine **made);
 static int page_layout_parallel_verify(struct page *page, const struct page_layout_args *args);
+static int page_gate_boxless(void *context, const struct dom_node *node);
 static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
 static int page_reframe_work(void *argument);
 static int page_reframe_verify(struct page *page, const struct paint_scene *scene);
@@ -304,6 +307,8 @@ struct page_paint_clip_box {
  * layout coordinates to viewport-relative layout coordinates
  * (x' = a * x + c * y + tx, y' = b * x + d * y + ty), together with the outer
  * viewport clip depth active when the outermost transformed group was entered.
+ * unknown is set inside a group seen in perspective, which the affine transform
+ * does not describe: everything there is taken to be seen.
  */
 struct page_paint_transform {
 	double a;
@@ -313,6 +318,7 @@ struct page_paint_transform {
 	double tx;
 	double ty;
 	unsigned outer_clip;
+	int unknown;
 };
 
 /*
@@ -431,6 +437,9 @@ static int page_paint_work(void *argument);
 static int page_sticky_work(void *argument);
 static void page_motion_scope_of(struct page *page, struct page_motion_scope *scope);
 static void page_animations_sync(const struct page_motion_scope *scope);
+static void page_animations_pump(const struct page_motion_scope *scope);
+static void page_animations_tell(struct page *page);
+static int page_animations_told(const struct page *page);
 static double page_motion_clock(void *context);
 static void page_turn_measure_begin(struct page *page, int alone, int64_t spent);
 static void page_turn_measure_check(struct page *page);
@@ -3931,10 +3940,10 @@ page_layout_run(
 	uint32_t old_visits;
 	const struct layout_auto *listed;
 	struct page_paint_patch patch;
-	struct page_motion_scope scope;
 	int patched;
 	int gated;
 	int stuck;
+	int told;
 	int frames_moved;
 	uint32_t shape;
 
@@ -3949,7 +3958,11 @@ page_layout_run(
 	page->layout_gated = 0;
 	page->motions_control_clean = 0;
 	if (page->motions != NULL) {
+		/* The layout's own step of the revision is no change to tell the prelude of (page_animations_told). */
+		told = page->motions_told_revision == css_motions_revision(page->motions);
 		css_motions_layout_begin(page->motions);
+		if (told)
+			page->motions_told_revision = css_motions_revision(page->motions);
 		page->motions_generation = page_generation(page);
 	}
 
@@ -4140,6 +4153,7 @@ page_layout_run(
 				page_paint_drop(page);
 			page->layout_serial++;
 			page->motions_none = 0;
+			page->motions_told = 0;
 		}
 
 		/*
@@ -4152,8 +4166,7 @@ page_layout_run(
 		page_styles_settle(page);
 		if ((patched && !page->motions_none) || css_motions_running(page->motions) ||
 		    css_motions_cancels(page->motions) != page->motions_cancels) {
-			page_motion_scope_of(page, &scope);
-			page_animations_sync(&scope);
+			page_animations_tell(page);
 		}
 
 		/*
@@ -4217,16 +4230,18 @@ page_layout_run(
 
 	/* A new layout from here on: the indexes made of the old one's boxes are not to be read by what follows. */
 	page->layout_serial++;
-	page_motion_scope_of(page, &scope);
-	page_animations_sync(&scope);
+	page->motions_told = 0;
+	page_animations_tell(page);
 	page->laid_out_transition = page->transition_generation;
 	page->laid_out_transition_frame = page->transition_frame;
 	page->laid_out_visits = page->visits_generation;
 
 	/* The elements with content-visibility auto it has: a scroll and a layout ask for an update that judges them. */
 	page->auto_count = 0;
-	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next)
-		page->auto_count++;
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next) {
+		if (listed->box->style->content_visibility == 1)
+			page->auto_count++;
+	}
 	page_publish_waiting(page);
 
 	/* A new layout moves what an observer watches, in this window and in the frames below it (a failure for memory only loses this evaluation). */
@@ -4981,7 +4996,7 @@ page_layout_work(
 
 	/* With the cache being verified, the tree is compared with one made whole, and the whole one is used. */
 	if (page_cache_mode() == PAGE_CACHE_VERIFY) {
-		error = page_layout_verify(page, args, &page->layout, 0, NULL);
+		error = page_layout_verify(page, args, &page->layout, 1, NULL);
 		if (error != 0)
 			return error;
 	}
@@ -5317,8 +5332,8 @@ page_touch_actions_find(
  * again for another (the caller has them placed); the styles of every
  * element are current (page_restyle_work) and none came out different, and
  * no change of the document since reaches what
- * a box is made of (its layout bits are all clear; a style that came out
- * different set one).  Then nothing a box is made of can be different: they
+ * a box is made of (its layout bits are all clear, but those in elements
+ * without boxes, a head's; a style that came out different set one).  Then nothing a box is made of can be different: they
  * are the style, the element's attributes the layout reads, its state, its
  * children and text, the resources and the sizes, and each of them leaves a
  * mark (a pseudo-element's rules are told by the element's style).  The
@@ -5339,6 +5354,7 @@ page_layout_gate(
 	const struct layout_tree *previous;
 	const struct dom_document *document;
 	int scrolled;
+	int outside;
 
 	/* Only with the cache on and the styles made current for this layout. */
 	if (page_cache_mode() == PAGE_CACHE_OFF || !page->restyled)
@@ -5366,7 +5382,8 @@ page_layout_gate(
 
 	/* No change of the document that reaches a box (a style that came out different set its bit), and no style that asked for a container's size that was not known. */
 	document = page->document;
-	if (document->change_full_layout != 0U || (document->node.change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U)
+	outside = dom_changes_boxless(document, page_gate_boxless, page);
+	if (!outside)
 		return 0;
 	if (css_engine_container_missed(page->css))
 		return 0;
@@ -5376,6 +5393,22 @@ page_layout_gate(
 	if (*iframes != page->laid_out_iframes)
 		return 0;
 	return 1;
+}
+
+/* Tells whether an element makes no box now: its style, which is current, is of display: none (a dom_changes_boxless of page_layout_gate). */
+static int
+page_gate_boxless(
+	void *context,
+	const struct dom_node *node)
+{
+	const struct css_style *style;
+	struct page *page;
+
+	page = context;
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	style = css_engine_kept_style(page->css, (const struct dom_element *)node);
+	return style != NULL && style->display == CSS_DISPLAY_NONE;
 }
 
 /* Verifies the tree a layout stood for, with the display list made of it (a work lent by page_layout; the page is laid out with that tree when it runs). */
@@ -6344,14 +6377,42 @@ page_list_work(
 }
 
 /*
- * Tells the prelude of the animations of an element's style (a name with @keyframes): an element that went out of the document since it
- * was last named is named so that its animation starts anew, and a paused one is named so (8 added to the op).
+ * Gives the element whose ::before or ::after a box is (NULL for any other box): the box stands in the element's box, or
+ * in an anonymous box that wraps the element's inline content.
+ */
+static struct dom_element *
+page_box_pseudo_owner(
+	const struct layout_box *box)
+{
+	const struct layout_box *parent;
+
+	/* A ::before's or ::after's box itself, not a part cut from one or a transition's picture. */
+	if (box->pseudo != CSS_PSEUDO_ELEMENT_BEFORE && box->pseudo != CSS_PSEUDO_ELEMENT_AFTER)
+		return NULL;
+	if (box->split_of != NULL || box->continuation != 0 || box->vt_tree)
+		return NULL;
+
+	/* The element's box, past the anonymous ones. */
+	for (parent = box->parent; parent != NULL; parent = parent->parent) {
+		if (parent->node != NULL || parent->pseudo != CSS_PSEUDO_ELEMENT_NONE)
+			break;
+	}
+	if (parent == NULL || parent->node == NULL || parent->node->type != DOM_ELEMENT)
+		return NULL;
+	return (struct dom_element *)parent->node;
+}
+
+/*
+ * Tells the prelude of the animations of the style of an element or of a pseudo-element of it (pseudo, a name with
+ * @keyframes; the prelude is told it in the op, shifted by 4): an element that went out of the document since it was last
+ * named is named so that its animations start anew, and a paused one is named so (8 added to the op).
  */
 static void
 page_animations_name(
 	const struct page_motion_scope *scope,
 	struct dom_element *element,
-	const struct css_style *style)
+	const struct css_style *style,
+	int pseudo)
 {
 	struct css_animation animation;
 	int count;
@@ -6365,9 +6426,9 @@ page_animations_name(
 		css_animation_at(style, index, &animation);
 		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(scope->css, style->animation_tree, animation.name))
 			continue;
-		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
+		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0) + (pseudo << 4), element,
 		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations,
-		    css_motions_clock_serial(scope->motions, element, index));
+		    css_motions_clock_serial(scope->motions, element, pseudo, index));
 		sent = 1;
 	}
 	if (sent)
@@ -6404,8 +6465,45 @@ page_animations_svg(
 		if (element->transition_count != 0U || css_style_animates(kept) || kept->transition_duration != NULL)
 			*found = 1;
 		if (css_style_animates(kept))
-			page_animations_name(scope, element, kept);
+			page_animations_name(scope, element, kept, CSS_PSEUDO_ELEMENT_NONE);
 		page_animations_svg(scope, element, depth + 1, found);
+	}
+}
+
+/*
+ * Tells the prelude of the animations of the elements of display: contents above a node that has a box, the outermost first: they have no
+ * box of their own.  *found is set as the walk sets it for a box.
+ */
+static void
+page_animations_contents(
+	const struct page_motion_scope *scope,
+	struct dom_node *up,
+	int depth,
+	int *found)
+{
+	const struct css_style *kept;
+	struct dom_element *element;
+	uint32_t pass;
+	int animates;
+
+	/* Only an element of display: contents, up to the first that is not. */
+	if (depth > LAYOUT_DEPTH_MAX || up == NULL || up->type != DOM_ELEMENT)
+		return;
+	element = (struct dom_element *)up;
+	kept = css_engine_kept_style(scope->css, element);
+	if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
+		return;
+
+	/* The ones above it come first. */
+	page_animations_contents(scope, up->parent, depth + 1, found);
+
+	/* Its own animations, told once in a pass (the pass of the transitions that comes after this walk numbers it). */
+	pass = scope->window->transition_pass + 1U;
+	animates = css_style_animates(kept);
+	if (animates && element->animation_contents_pass != pass) {
+		element->animation_contents_pass = pass;
+		*found = 1;
+		page_animations_name(scope, element, kept, CSS_PSEUDO_ELEMENT_NONE);
 	}
 }
 
@@ -6421,11 +6519,18 @@ page_animations_walk(
 	int *found)
 {
 	const struct layout_box *child;
+	const struct dom_node *climbed;
 	struct dom_element *element;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
+	climbed = NULL;
 	for (child = box; child != NULL; child = child->next) {
+		/* The elements of display: contents above the first of the boxes that follow each other under one parent. */
+		if (child->node != NULL && !child->vt_tree && child->node->parent != climbed) {
+			climbed = child->node->parent;
+			page_animations_contents(scope, child->node->parent, 0, found);
+		}
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && (((const struct dom_element *)child->node)->transition_count != 0U ||
 		    (child->style != NULL && (css_style_animates(child->style) || child->style->transition_duration != NULL))))
 			*found = 1;
@@ -6433,9 +6538,19 @@ page_animations_walk(
 		    child->split_of == NULL) {
 			element = (struct dom_element *)child->node;
 			if (css_style_animates(child->style))
-				page_animations_name(scope, element, child->style);
+				page_animations_name(scope, element, child->style, CSS_PSEUDO_ELEMENT_NONE);
 			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
 				page_animations_svg(scope, element, depth + 1, found);
+		}
+
+		/* A ::before or ::after box has no node: its animations and transitions are its element's. */
+		if (child->node == NULL) {
+			element = page_box_pseudo_owner(child);
+			if (element != NULL && (css_style_animates(child->style) || child->style->transition_duration != NULL)) {
+				*found = 1;
+				if (css_style_animates(child->style))
+					page_animations_name(scope, element, child->style, child->pseudo);
+			}
 		}
 		page_animations_walk(scope, child->first_child, depth + 1, found);
 	}
@@ -7073,7 +7188,10 @@ page_transition_record(
 	return &element->transitions[element->transition_count++];
 }
 
-/* Drops the records the pass did not report (the properties that no longer have a transition). */
+/*
+ * Drops the element's own records the pass did not report (the properties that no longer have a transition).  A
+ * pseudo-element's stay: one the pass did not reach is stale, which is as if there were none.
+ */
 static void
 page_transition_forget(
 	struct dom_element *element,
@@ -7084,7 +7202,7 @@ page_transition_forget(
 
 	kept = 0U;
 	for (index = 0; index < element->transition_count; index++) {
-		if (element->transitions[index].pass == pass)
+		if (element->transitions[index].pass == pass || (element->transitions[index].property >> DOM_TRANSITION_PSEUDO_SHIFT) != 0)
 			element->transitions[kept++] = element->transitions[index];
 	}
 	element->transition_count = kept;
@@ -7475,7 +7593,7 @@ page_transition_report(
 		 * the new one already.  The value jumps (or stays) then, and the transition that ran is cancelled.
 		 */
 		if (changed && shown && entry->motion >= 0 && pass->scope->motions != NULL &&
-		    !css_motions_channel_runs(pass->scope->motions, element, entry->motion))
+		    !css_motions_channel_runs(pass->scope->motions, element, CSS_PSEUDO_ELEMENT_NONE, entry->motion))
 			record->born = pass->number;
 
 		/*
@@ -7484,7 +7602,7 @@ page_transition_report(
 		 * transition from that style, and its events start as the change's would.
 		 */
 		started = (added || record->pass + 1U != pass->number) && entry->motion >= 0 && !moving &&
-		    css_motions_channel_runs(pass->scope->motions, element, entry->motion);
+		    css_motions_channel_runs(pass->scope->motions, element, CSS_PSEUDO_ELEMENT_NONE, entry->motion);
 		record->key = taken_key;
 		record->smooth = taken == compared ? smooth : bind_computed_smooth(taken, entry->property);
 		record->zoom = taken->zoom_base;
@@ -7496,10 +7614,10 @@ page_transition_report(
 			continue;
 
 		/* One that goes back takes a part of the time, and of a delay that begins it part of the way. */
-		shorten = css_motions_channel_shorten(pass->scope->motions, element, entry->motion);
+		shorten = css_motions_channel_shorten(pass->scope->motions, element, CSS_PSEUDO_ELEMENT_NONE, entry->motion);
 		status = bind_transition_start(pass->scope->window, element, entry->name, entry->property,
 		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten,
-		    css_motions_channel_serial(pass->scope->motions, element, entry->motion));
+		    css_motions_channel_serial(pass->scope->motions, element, CSS_PSEUDO_ELEMENT_NONE, entry->motion));
 		if (status != 0)
 			break;
 	}
@@ -7507,6 +7625,63 @@ page_transition_report(
 	if (status != 0)
 		return status;
 	page_transition_forget(element, pass->number);
+	return 0;
+}
+
+/*
+ * Reports the transitions of an element's ::before or ::after (its box's style gave the plan): one starts its events when
+ * the motions started a run of it since the pass before, and one whose run went is cancelled or ends.  No value is
+ * compared: a new run is the change.  Gives the status of the prelude's call, or ENOMEM when a record cannot be kept.
+ */
+static int
+page_transition_pseudo_report(
+	struct page_transition_pass *pass,
+	struct dom_element *element,
+	int pseudo,
+	const struct page_transition_plan *plan)
+{
+	const struct page_transition_entry *entry;
+	struct dom_transition_record *record;
+	struct css_motions *motions;
+	double shorten;
+	uint32_t serial;
+	uint32_t before;
+	size_t index;
+	int number;
+	int added;
+	int status;
+
+	motions = pass->scope->motions;
+	for (index = 0; index < plan->count; index++) {
+		entry = &plan->entries[index];
+		if (entry->motion < 0)
+			continue;
+		serial = css_motions_channel_serial(motions, element, pseudo, entry->motion);
+		number = entry->property | (pseudo << DOM_TRANSITION_PSEUDO_SHIFT);
+		record = page_transition_record(element, number, index, &added);
+		if (record == NULL)
+			return ENOMEM;
+		if (record->pass == pass->number)
+			continue;
+
+		/* The run the pass before saw; none when it did not report the property. */
+		before = added || record->pass + 1U != pass->number ? 0U : (uint32_t)record->key;
+
+		/* The record is written before the call: the prelude's code runs in it. */
+		record->pass = pass->number;
+		record->key = (double)serial;
+		if (serial == 0U && before != 0U)
+			record->born = pass->number;
+		if (serial == 0U || serial == before)
+			continue;
+
+		/* A new run: its events start, with the delay and the duration the element's would have. */
+		shorten = css_motions_channel_shorten(motions, element, pseudo, entry->motion);
+		status = bind_transition_start(pass->scope->window, element, entry->name, number,
+		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten, serial);
+		if (status != 0)
+			return status;
+	}
 	return 0;
 }
 
@@ -7719,6 +7894,8 @@ page_style_restyling(
 	/* A change of an element that has a transition or an animation is one only a layout can tell the events of. */
 	page = context;
 	page->restyling_last = element;
+	if (!ticked)
+		page->motions_told = 0;
 	if (!ticked && !page->timed_changes) {
 		timed = page_style_timed(page, element, before);
 		if (!timed)
@@ -7861,6 +8038,18 @@ page_transitions_walk(
 			}
 			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
 				status = page_transitions_svg(pass, element, depth + 1);
+				if (status != 0)
+					return status;
+			}
+		}
+
+		/* A ::before's or ::after's transitions are its element's. */
+		if (child->node == NULL && child->style->transition_duration != NULL) {
+			element = page_box_pseudo_owner(child);
+			if (element != NULL) {
+				status = page_transition_plan(pass->cache, child->style, &plan);
+				if (status == 0)
+					status = page_transition_pseudo_report(pass, element, child->pseudo, plan);
 				if (status != 0)
 					return status;
 			}
@@ -8226,12 +8415,13 @@ page_animations_sync(
 		pass.number = bind_transition_begin(scope->window);
 		pass.contents_found = 0;
 
-		/* The bases the walk will want, made in one lend (a failed lend leaves them for the walk to make). */
+		/* The bases the walk will want, of the elements with an animation too, made in one lend (a failed lend leaves them for the walk to make). */
 		memset(&bases, 0, sizeof(bases));
 		bases.page = scope->page;
 		bases.css = scope->css;
 		pass.bases = &bases;
-		page_transition_bases_collect(&pass, scope->layout->root, 0);
+		if (found)
+			page_transition_bases_collect(&pass, scope->layout->root, 0);
 		if (bases.count != 0U)
 			(void)page_lend(scope->page, page_transition_bases_work, &bases);
 		walked = page_transitions_walk(&pass, scope->layout->root, 0);
@@ -8254,12 +8444,68 @@ page_animations_sync(
 	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
 	*scope->none = !found;
 
-	/* A transition or animation that runs needs a frame after each one, until it ends; one that only turns, a frame at each step (the frame's tick tells whether it is in sight). */
+	/* The frames of what runs. */
+	page_animations_pump(scope);
+	*scope->syncing = 0;
+}
+
+/* Asks for the frames of what runs: a transition or an animation needs one after each, until it ends; one that only turns, a frame at each step (the frame's tick tells whether it is in sight). */
+static void
+page_animations_pump(
+	const struct page_motion_scope *scope)
+{
 	if (css_motions_running(scope->motions))
 		bind_animation_sync(scope->window, 3, NULL, NULL, 0.0, 0.0, 0.0, 0U);
 	else if (css_motions_turn_rest(scope->motions, NULL, NULL) != 0)
 		bind_animation_sync(scope->window, 5, NULL, NULL, 0.0, 0.0, 0.0, 0U);
-	*scope->syncing = 0;
+}
+
+/*
+ * Tells the prelude the animations and transitions of the page's layout.  When it was told them of this tree and nothing since
+ * could change them, which is so of most frames of an animation, only the next frame is asked for: the walks look at every box
+ * several times, and the prelude keeps the time of what runs itself.
+ */
+static void
+page_animations_tell(
+	struct page *page)
+{
+	struct page_motion_scope scope;
+	uint32_t generation;
+	uint32_t revision;
+	int told;
+
+	/* Nothing to tell but that frames are needed. */
+	page_motion_scope_of(page, &scope);
+	told = page_animations_told(page);
+	if (told) {
+		page_animations_pump(&scope);
+		return;
+	}
+
+	/* What the walks look at is as it is before them (a change they make is told by the next). */
+	generation = page->document->shape_generation;
+	revision = css_motions_revision(page->motions);
+	page->motions_told = 1;
+	page->motions_told_generation = generation;
+	page->motions_told_revision = revision;
+	page_animations_sync(&scope);
+}
+
+/*
+ * Whether the prelude knows all the walks of page_animations_sync would tell of the page's layout: they walked this tree, no style
+ * changed since but by the animations' own steps, nor the document, nor what the motions have going, and no transition runs.
+ */
+static int
+page_animations_told(
+	const struct page *page)
+{
+	if (!page->motions_told || page->window == NULL || page->window->transition_live)
+		return 0;
+	if (page->motions_told_generation != page->document->shape_generation)
+		return 0;
+	if (page->motions_told_revision != css_motions_revision(page->motions))
+		return 0;
+	return css_motions_cancels(page->motions) == page->motions_cancels;
 }
 
 /*
@@ -8373,7 +8619,7 @@ page_turn_measure_check(
 		return;
 
 	/* A script, a load or an input changed the document. */
-	generation = page_generation(page);
+	generation = page->document->shape_generation;
 	if (generation != page->turn_generation)
 		page->turn_alone = 0;
 
@@ -8608,7 +8854,7 @@ page_script_animation(
 	if (frames != NULL && frames->motions_state != NULL)
 		frames->motions_state->wake = 1;
 	else
-		page->motions_none = 0;
+		page->motions_none = page->motions_told = 0;
 	return window != NULL ? bind_rendering_request(window) : 0;
 }
 
@@ -8853,6 +9099,7 @@ page_paint_list_scan(
 	int64_t bx1;
 	int64_t by1;
 	double det;
+	int divides;
 	double la;
 	double lb;
 	double lc;
@@ -8915,6 +9162,7 @@ page_paint_list_scan(
 	tx_stack[0].tx = -(double)scroll_x;
 	tx_stack[0].ty = -(double)scroll_y;
 	tx_stack[0].outer_clip = 0U;
+	tx_stack[0].unknown = 0;
 
 	/* Caches direct array pointers, child frame slot cursor, and optional scene span cursor. */
 	items = (const struct paint_item *)list->items.items;
@@ -9117,10 +9365,12 @@ page_paint_list_scan(
 
 			/* Composes transformed groups and culls degenerate or offscreen groups whole. */
 			if (item->transformed) {
+				/* A map seen in perspective is not an affine one: its group and what is inside it are not culled by it. */
+				divides = paint_map_divides(item->map);
 				det = (double)item->map[0] * (double)item->map[3] - (double)item->map[1] * (double)item->map[2];
 				if (det < 0.0)
 					det = -det;
-				if (det <= 1e-6 || item->width <= 0 || item->height <= 0) {
+				if ((!divides && det <= 1e-6) || item->width <= 0 || item->height <= 0) {
 					*has_candidate = 1;
 					index = paint_group_end(list, index, item_end);
 					break;
@@ -9142,6 +9392,7 @@ page_paint_list_scan(
 					next_tx.tx = ltx - (double)scroll_x;
 					next_tx.ty = lty - (double)item_scroll;
 					next_tx.outer_clip = clip_depth;
+					next_tx.unknown = divides;
 				} else {
 					parent_tx = &tx_stack[transformed_depth];
 					next_tx.a = parent_tx->a * la + parent_tx->c * lb;
@@ -9151,11 +9402,12 @@ page_paint_list_scan(
 					next_tx.tx = parent_tx->a * ltx + parent_tx->c * lty + parent_tx->tx;
 					next_tx.ty = parent_tx->b * ltx + parent_tx->d * lty + parent_tx->ty;
 					next_tx.outer_clip = parent_tx->outer_clip;
+					next_tx.unknown = divides || parent_tx->unknown;
 				}
 
 				/* Culls the transformed group when its transformed bounds miss the outer clip. */
 				programmed = paint_filters_programmed(item->filters, item->filter_count);
-				if (!programmed) {
+				if (!programmed && !next_tx.unknown) {
 					g_left = (int64_t)item->x;
 					g_top = (int64_t)item->y;
 					g_right = g_left + (int64_t)item->width;
@@ -10071,6 +10323,10 @@ page_paint_item_visible(
 	outer_clip = &clip_stack[tx->outer_clip];
 	if (outer_clip->right <= outer_clip->left || outer_clip->bottom <= outer_clip->top)
 		return 0;
+
+	/* Inside a group seen in perspective, where it lands is not worked out: it is taken to be seen. */
+	if (tx->unknown)
+		return 1;
 	page_paint_transform_bounds(tx, left, top, right, bottom, &vx0, &vy0, &vx1, &vy1);
 	if (vx1 <= outer_clip->left || vx0 >= outer_clip->right)
 		return 0;
@@ -11431,8 +11687,10 @@ int
 page_update_styles(
 	struct page *page)
 {
+	const struct layout_tree *stands;
 	const char *why;
 	unsigned asks;
+	int animates;
 	int synced;
 	int pending;
 	int sheets_changed;
@@ -11517,10 +11775,16 @@ page_update_styles(
 
 	/*
 	 * An @keyframes that came or went starts and ends animations of styles that come out the same (a pseudo-element's
-	 * among them), which only a layout finds.
+	 * among them), which only a layout finds.  One that no style has an animation for reaches nothing.
 	 */
-	if ((asks & CSS_SHEET_WIDE_KEYFRAMES) != 0U)
-		dom_changes_mark_layout(&page->document->node);
+	if ((asks & CSS_SHEET_WIDE_KEYFRAMES) != 0U) {
+		stands = page->laid_out ? &page->layout : &page->previous_layout;
+		animates = css_engine_keeps_animated(page->css) || (!page->laid_out && !page->previous_laid_out);
+		if (!animates)
+			animates = page_boxes_animated(stands->root, 0);
+		if (animates)
+			dom_changes_mark_layout(&page->document->node);
+	}
 	page->styled_generation = page_generation(page);
 	if (!synced)
 		return 0;
@@ -11531,6 +11795,28 @@ page_update_styles(
 	/* The new style elements tell their scripts, once everything is brought up (a handler may change the document). */
 	error = page_sheets_fire_links(page);
 	return error;
+}
+
+/* Tells whether a box of a list of siblings, or one below them, has a style that names an animation (too deep a tree says yes). */
+static int
+page_boxes_animated(
+	const struct layout_box *box,
+	int depth)
+{
+	int animates;
+
+	if (box != NULL && depth > LAYOUT_DEPTH_MAX)
+		return 1;
+	for (; box != NULL; box = box->next) {
+		animates = box->style != NULL && css_style_animates(box->style);
+		if (!animates)
+			animates = page_boxes_animated(box->first_child, depth + 1);
+		if (animates)
+			return 1;
+	}
+
+	/* None does. */
+	return 0;
 }
 
 /*
@@ -11869,7 +12155,6 @@ page_paint_patch_work(
 	size_t marked;
 	size_t contents;
 	size_t index;
-	int anchored;
 	int error;
 
 	/* How many elements are marked. */
@@ -11893,8 +12178,13 @@ page_paint_patch_work(
 	if (walk->found != marked)
 		goto cleanup;
 	if (walk->moving != 0U || walk->shown != 0U) {
-		anchored = page_paint_anchored(tree);
-		if (anchored)
+		/* The layout alone anchors a box: a tree is looked through once, however many frames move its boxes. */
+		if (!page->anchored_known || page->anchored_serial != page->layout_serial) {
+			page->anchored = page_paint_anchored(tree);
+			page->anchored_serial = page->layout_serial;
+			page->anchored_known = 1;
+		}
+		if (page->anchored)
 			goto cleanup;
 	}
 
@@ -12062,9 +12352,12 @@ page_paint_patch_walk(
 	seen[0] = NULL;
 	box = tree->root;
 	while (box != NULL) {
-		/* A box of a child of the parent box's element, marked or with a mark below it: one fewer of them is left to see. */
+		/*
+		 * A box of a child of the parent box's element, marked or with a mark below it: one fewer of them is left to see.
+		 * An inline box cut around blocks with a part after them is not counted: that part, past the box, has boxes of the child too.
+		 */
 		node = box->node;
-		if (left[depth] != PAGE_PAINT_ALL && left[depth] != 0U && node != NULL && node != seen[depth] && box->parent != NULL &&
+		if (left[depth] != PAGE_PAINT_ALL && left[depth] != 0U && node != NULL && node != seen[depth] && box->parent != NULL && box->split_tail == NULL &&
 		    node->parent == box->parent->node && (node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U) {
 			left[depth]--;
 			seen[depth] = node;

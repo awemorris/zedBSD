@@ -1,0 +1,55 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+@font-face { font-family: M; src: url(../../userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf); }
+body { margin: 0; font: 100px M; }
+math { font-family: M; }
+div { white-space: nowrap; }
+i { display: inline-block; width: 0; height: 0; }
+</style>
+<body><div id="d"></div><script>
+// How far over and under the baseline the operators of a row reach, stretched to the others of it, and the large ones of a display.
+const s = (w, h, e) => `<mspace width="${w}px" height="${h}px" depth="${e}px"></mspace>`, n = s(10, 1, 1);
+// What Chromium has, but for the bars and the floor of 200 and 700, which it leaves short; a glyph's edge rounded another way is a pixel.
+const want = [
+  [75, 20], [99, 43], [146, 90], [181, 126], [256, 200], [756, 700], [75, 20], [99, 43], [146, 91], [181, 126], [256, 200], [756, 700], [75, 20],
+  [99, 43], [146, 91], [181, 126], [256, 200], [756, 700], [75, 20], [99, 43], [146, 90], [181, 126], [256, 200], [756, 700], [75, 20], [99, 43],
+  [146, 90], [181, 126], [263, 208], [75, 20], [99, 43], [146, 90], [182, 126], [256, 200], [756, 700], [75, 20], [99, 43], [146, 90], [181, 126],
+  [256, 200], [756, 700], [79, 16], [79, 16], [79, 16], [79, 16], [79, 16], [79, 16], [72, 24], [72, 24], [72, 24], [72, 24], [72, 24], [72, 24],
+  [89, 24], [89, 24], [89, 24], [89, 24], [89, 24], [89, 24], [73, 18], [42, 49], [80, 80], [120, 120], [200, 200], [700, 700], [47, -8], [47, -8],
+  [47, -8], [47, -8], [47, -8], [47, -8], [110, 55], [109, 9], [158, 102], [9, 109], [158, 102], [156, 56], [216, 161], [56, 156], [300, 244],
+  [310, 20], [79, 16], [75, 20], [75, 20, 75, 20], [256, 200, 256, 200], [181, 126], [205, 149], [99, 43], [110, 55], [134, 78], [205, 149],
+  [123, 67], [205, 149], [181, 126], [181, 126], [31, 276], [204, 104], [256, 200], [110, 55, 110, 55], [158, 102, 53, -4], [158, 102, 158, 102],
+  [193, 137, 193, 137], [72, 24], [72, 24], [95, 39], [72, 24], [89, 24], [89, 24], [144, 88], [89, 24], [71, 25], [71, 25], [95, 40], [71, 25],
+  [72, 24], [72, 24], [95, 40], [72, 24], [53, -4], [53, -4], [53, -4], [53, -4], [54, 0], [54, 0], [54, 0], [54, 0], [24, 89], [53, 60], [83, 30],
+  [113, 73], [143, 80], [223, 100], [423, 200], [133, 53]
+];
+let at = 0;
+function t(name, html) {
+  d.innerHTML = '<i></i><math>' + html + '</math>';
+  const base = d.firstChild.getBoundingClientRect().bottom;
+  const got = [...d.querySelectorAll('mo, msqrt')].flatMap((e) => { const r = e.getBoundingClientRect(); return [Math.round(base - r.y), Math.round(r.bottom - base)]; });
+  const right = want[at++] || [];
+  console.log('TT ' + name + ' ' + (got.length === right.length && got.every((x, i) => Math.abs(x - right[i]) <= 2) ? 'ok' : got + ' for ' + right));
+}
+document.fonts.load('100px M').then(() => {
+  for (const c of ['(', '[', '{', '|', '\u27e8', '\u230a', '\u2016', '/', '\u2211', '\u222b', '\u2191', '\u2192'])
+    for (const h of [0, 40, 80, 120, 200, 700]) if (c != '\u27e8' || h < 300) t(c + ' ' + h, '<mo>' + c + '</mo>' + s(10, h, h));
+  for (const h of [[100, 0], [0, 100], [150, 50], [50, 150], [300, 10]]) { t('( ' + h, '<mo>(</mo>' + s(10, ...h)); t('( not symmetric ' + h, '<mo symmetric="false">(</mo>' + s(10, ...h)); }
+  t('not stretchy', '<mo stretchy="false">(</mo>' + s(10, 200, 200));
+  t('alone', '<mo>(</mo>');
+  t('only stretchy ones', '<mo>(</mo><mo>[</mo>');
+  t('a pair', '<mo>(</mo>' + s(10, 200, 200) + '<mo>)</mo>');
+  for (const a of ['minsize="300px"', 'maxsize="150px"', 'minsize="2em"', 'minsize="200%"', 'minsize="300px" maxsize="100px"', 'symmetric="false" minsize="300px"'])
+    { t('small ' + a, '<mo ' + a + '>(</mo>' + s(10, 20, 40)); t('tall ' + a, '<mo ' + a + '>(</mo>' + s(10, 200, 100)); }
+  t('in a row', '<mrow><mo>(</mo></mrow>' + s(10, 200, 200));
+  t('rows', '<mrow><mo>(</mo>' + s(10, 50, 50) + '<mn>1</mn><mo>)</mo></mrow>' + s(10, 300, 300));
+  t('beside another', '<mo>(</mo><mo>+</mo>' + s(10, 100, 100));
+  t('in cells', '<mtable><mtr><mtd><mo>(</mo>' + s(10, 100, 100) + '<mo>)</mo></mtd></mtr></mtable>');
+  t('around a table', '<mo>(</mo><mtable><mtr><mtd>' + s(10, 50, 50) + '</mtd></mtr><mtr><mtd>' + s(10, 50, 50) + '</mtd></mtr></mtable><mo>)</mo>');
+  for (const c of ['\u2211', '\u222b', '\u220f', '\u22c3', '+', 'x'])
+    for (const v of ['compact', 'normal']) for (const l of ['', 'largeop="false"']) t('large ' + c + ' ' + v + ' ' + l, '<mrow style="math-style: ' + v + '"><mo ' + l + '>' + c + '</mo></mrow>');
+  for (const h of [1, 30, 60, 90, 120, 200, 400]) t('root ' + h, '<msqrt>' + s(20, h, h / 2) + '</msqrt>');
+  t('root display', '<mstyle displaystyle="true"><msqrt>' + s(20, 100, 20) + '</msqrt></mstyle>');
+});
+</script>

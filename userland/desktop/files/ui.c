@@ -67,6 +67,9 @@
 /* A second click this soon after the first on the same region is a double click, in milliseconds. */
 #define UI_DOUBLE_CLICK_MS	400U
 
+/* The most items of the folder shown whose status one check reads, so that a check of a long folder stays short. */
+#define UI_CHECK_ITEMS		128U
+
 /*
  * The gap between panels and their corner radius for the opaque look (index 0)
  * and the glass look (index 1).  Panels reach the window's outer edges so they
@@ -98,6 +101,7 @@ static void ui_leave(struct fm_tab *tab);
 static void ui_mark_cut(struct fm_tab *tab);
 static void ui_start_file(struct fm_app *app, struct fm_location *location);
 static void ui_select_paths(struct fm_app *app, struct fm_tab *tab);
+static void ui_tick_entries(struct fm_app *app, struct fm_tab *tab);
 static uint64_t ui_listing_digest(const struct fm_tab *tab);
 static uint64_t ui_digest_bytes(uint64_t digest, const void *bytes, size_t length);
 static void ui_message_show(struct fm_app *app, const char *message);
@@ -224,6 +228,7 @@ fm_app_release(
 	/* The operations, stopped and let go, the widgets' input, the hero's pictures, the thumbnails and what the preview read. */
 	fm_cloud_end(app);
 	fm_actions_release(app);
+	fm_extract_close(app);
 	fm_widgets_release(app);
 	if (app->hero_pending != 0)
 		fm_picture_cancel(FM_PICTURE_HERO);
@@ -283,6 +288,10 @@ fm_ui_event(
 	case FM_EVENT_FOCUS:
 		app->focused = event->focused;
 		app->dirty = 1;
+
+		/* Back in front, the menu's ways to open are read again (Settings may have changed them). */
+		if (event->focused)
+			app->menu_openers_path[0] = '\0';
 		break;
 	case FM_EVENT_ACTION:
 		fm_ui_action(app, event->action);
@@ -323,6 +332,7 @@ fm_ui_tick(
 	uint64_t before;
 	uint64_t after;
 	int made;
+	int stale;
 	int error;
 
 	/* The time now, which the lists' dates and the messages are measured by. */
@@ -332,6 +342,7 @@ fm_ui_tick(
 	/* The tasks and the search move on. */
 	fm_cloud_tick(app);
 	(void)fm_actions_tick(app);
+	(void)fm_extract_tick(app);
 	fm_search_tick(app);
 
 	/* The path's field suggests folders once its typing rests. */
@@ -368,15 +379,33 @@ fm_ui_tick(
 		return;
 	tab->checked_at = now;
 
-	/* Only a folder is watched. */
+	/* The Today page counts its folders' items again when one of them changed. */
 	visit = &tab->history[tab->history_index];
+	if (visit->location.kind == FM_LOCATION_TODAY) {
+		stale = fm_home_stale(app);
+		if (stale != 0) {
+			fm_home_gather(app);
+			app->dirty = 1;
+		}
+
+		/* It has no items of its own. */
+		return;
+	}
+
+	/* Otherwise only a folder is watched. */
 	if (visit->location.kind != FM_LOCATION_FOLDER)
 		return;
 
 	/* A folder whose modification time moved is read again. */
 	error = stat(visit->location.path, &status);
-	if (error != 0 || status.st_mtime == tab->listing.modified)
+	if (error != 0)
 		return;
+
+	/* One whose time stands still keeps its items; a file in it may have been written. */
+	if (status.st_mtime == tab->listing.modified) {
+		ui_tick_entries(app, tab);
+		return;
+	}
 
 	/*
 	 * Reads it again, and draws it again only when its items or the cursor
@@ -718,6 +747,7 @@ fm_ui_go(
 	tab->scroll = 0;
 	fm_dir_free(&tab->listing);
 	fm_ui_reload(app, tab);
+	fm_home_key_clear(app);
 	app->focus = FM_FOCUS_CONTENT;
 	app->band = 0;
 	app->dirty = 1;
@@ -793,6 +823,10 @@ fm_ui_wait(
 		return 20;
 	if (app->task_count > 0)
 		return 0;
+
+	/* The program extracting an archive: looked at again soon. */
+	if (app->extract.process != NULL)
+		return 20;
 	if (app->search.active != 0)
 		return 0;
 	if (app->info_open != 0 && app->info.checksum_state == FM_CHECKSUM_RUNNING)
@@ -833,8 +867,9 @@ fm_ui_wait(
 /*
  * Reports how long the main loop may sleep before fm_ui_tick has timed
  * work, in milliseconds: the message shown runs out, or the folder shown
- * is checked for changes (every two seconds).  Returns -1 when neither is
- * due (only input and the file manager's work wake the loop).
+ * (or the folders on the Today page) is checked for changes, every two
+ * seconds.  Returns -1 when neither is due (only input and the file
+ * manager's work wake the loop).
  */
 int
 fm_ui_due(
@@ -862,10 +897,11 @@ fm_ui_due(
 			earliest = check;
 	}
 
-	/* The folder shown, checked two seconds after the last check. */
+	/* The folder shown, or Today's folders, checked two seconds after the last check. */
 	tab = fm_ui_tab(app);
 	visit = &tab->history[tab->history_index];
-	if (visit->location.kind == FM_LOCATION_FOLDER) {
+	if (visit->location.kind == FM_LOCATION_FOLDER ||
+	    visit->location.kind == FM_LOCATION_TODAY) {
 		check = tab->checked_at + 2000U;
 		if (check < earliest)
 			earliest = check;
@@ -1152,7 +1188,8 @@ fm_ui_back(
 	if (tab->history_index == 0)
 		return;
 
-	/* The step before, at the scroll it was left with. */
+	/* The step before, at the scroll it was left with, without Today's ring. */
+	fm_home_key_clear(app);
 	ui_leave(tab);
 	tab->history_index--;
 	fm_dir_free(&tab->listing);
@@ -1175,7 +1212,8 @@ fm_ui_forward(
 	if (tab->history_index + 1 >= tab->history_count)
 		return;
 
-	/* The step after, at the scroll it was left with. */
+	/* The step after, at the scroll it was left with, without Today's ring. */
+	fm_home_key_clear(app);
 	ui_leave(tab);
 	tab->history_index++;
 	fm_dir_free(&tab->listing);
@@ -1294,13 +1332,13 @@ ui_layout(
 	layout->content.height -= row;
 }
 
-/* Draws the sidebar: Favorites, Devices and Locations, the place shown lit. */
+/* Draws the sidebar: Favorites, Devices, Cloud and Locations, the place shown lit. */
 static void
 ui_draw_sidebar(
 	struct fm_app *app,
 	struct kl_canvas *canvas)
 {
-	static const char *const titles[] = { "Favorites", "Locations", "Devices" };
+	static const char *const titles[] = { "Favorites", "Locations", "Devices", "Cloud" };
 	const struct fm_device *device;
 	const char *title;
 	struct kl_style style;
@@ -1367,9 +1405,11 @@ ui_draw_sidebar(
 		if (bright < 1.0f)
 			kl_canvas_round(canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 9.0f, KL_RGBA(FM_COLOR_ACCENT, (uint32_t)((1.0f - bright) * 110.0f)));
 
-		/* libkeiland's place: faint when it is not there, quiet for a device not mounted until a double click mounts it. */
+		/* libkeiland's place: faint when it is not there, quiet for a device not mounted until a double click mounts it or a cloud folder offline. */
 		flags = 0U;
 		if (device != NULL && !device->mounted)
+			flags = KL_PLACE_QUIET;
+		if (place->quiet != 0)
 			flags = KL_PLACE_QUIET;
 		if (place->missing != 0)
 			flags = KL_PLACE_FAINT;
@@ -1385,6 +1425,8 @@ ui_draw_sidebar(
 			if (current != 0)
 				cloud_ink = style.theme->accent_text;
 			fm_cloud_draw_icon(canvas, (float)row.x + 8.0f, (float)row.y + ((float)row.height - 18.0f) * 0.5f, 18.0f, cloud_ink);
+			if (place->mark != FM_CLOUD_NONE)
+				fm_cloud_draw_badge(canvas, (float)(row.x + row.width - 24), (float)row.y + ((float)row.height - 16.0f) * 0.5f, 16.0f, place->mark);
 		}
 		fm_ui_hit(app, &row, FM_HIT_PLACE, index);
 
@@ -1667,7 +1709,7 @@ ui_draw_frame(
 		fm_panes_draw(app, canvas);
 
 	/* The tasks' list at the top right when open (the titlebar's progress control opens it). */
-	if (app->show_tasks != 0 && app->task_count > 0)
+	if (app->show_tasks != 0 && (app->task_count > 0 || app->extract.process != NULL))
 		fm_tasks_draw(app, canvas, app->width - UI_MARGIN - 8, UI_MARGIN + 6);
 
 	/* Quick Look, the information or Help over all of it, and a question over that. */
@@ -1735,6 +1777,29 @@ ui_rect_union(
 		into->y = rect->y;
 	into->width = right - into->x;
 	into->height = bottom - into->y;
+}
+
+/*
+ * Looks at the next items of the folder shown for files written since they
+ * were listed, and draws the frame again when there are some.  A long
+ * folder is gone through over several checks.
+ */
+static void
+ui_tick_entries(
+	struct fm_app *app,
+	struct fm_tab *tab)
+{
+	size_t changed;
+
+	/* The items from where the last check stopped; from the first one again after the last. */
+	if (tab->check_next >= tab->listing.count)
+		tab->check_next = 0;
+	changed = fm_dir_refresh(&tab->listing, tab->check_next, UI_CHECK_ITEMS);
+	tab->check_next += UI_CHECK_ITEMS;
+
+	/* The new sizes and times are shown. */
+	if (changed != 0U)
+		app->dirty = 1;
 }
 
 /*

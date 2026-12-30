@@ -4,7 +4,8 @@
 # to stderr, and runs tests/calendarsync-turn-host-test.c against accountd-fake
 # and tests/online-fake/{server.py,graph_calendar.py}: a change of one turn of a
 # series reaches that turn and no other, and a turn that cannot be found is
-# never taken as removed.  No title, place, address or id may reach the
+# never taken as removed, and a series parted at a turn does not bring back the
+# turns removed at the service.  No title, place, address or id may reach the
 # daemon's log.
 #
 #   sh tests/calendarsync-turn-host-test.sh OUTDIR
@@ -43,6 +44,7 @@ int wl_display_get_fd(struct wl_display *display);
 int wl_display_flush(struct wl_display *display);
 int wl_display_dispatch_pending(struct wl_display *display);
 int wl_display_dispatch(struct wl_display *display);
+int wl_display_roundtrip(struct wl_display *display);
 #endif
 STUB
 
@@ -126,10 +128,13 @@ ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE
 	-DOL_DAEMON_TIME_DIV=120LL -DCALENDARSYNC_TEST_CLOCK -DCG_POLL_MS=5000LL -DCS_ROUND_MS=1000LL \
 	-DCG_WRITES=1 -DOL_QUEUE_TEST_HOOKS \
 	"$SYNC/main.c" "$SYNC/round.c" "$SYNC/calendars.c" "$SYNC/graph.c" "$SYNC/graph-read.c" \
+	"$SYNC/google.c" "$SYNC/google-read.c" "$SYNC/google-event.c" "$SYNC/google-write.c" "$SYNC/google-json.c" \
 	"$SYNC/graph-event.c" "$SYNC/graph-rule.c" "$SYNC/notes.c" \
 	"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/graph-turn.c" "$SYNC/queue.c" \
 	"$ROOT/tests/calendarsync-services.c" \
 	"$ROOT/userland/desktop/calendar/choices.c" \
+	"$SYNC/alarms.c" "$ROOT/userland/desktop/calendar/account-read.c" "$ROOT/userland/desktop/calendar/words.c" \
+	"$CORE/alarm.c" "$CORE/folder.c" "$CORE/overlay.c" "$ROOT/tests/calendarsync-alarm-stubs.c" \
 	$CALENDAR_CORE $ONLINE_CORE \
 	"$ONLINE/daemon.c" "$ONLINE/leave.c" "$OUT/control.o" "$OUT/keep.o" \
 	"$ONLINE/sync.c" "$ONLINE/queue-run.c" "$ONLINE/tls.c" "$ONLINE/http.c" "$ONLINE/accounts.c" "$ONLINE/session.c" \
@@ -169,7 +174,7 @@ if ! grep -q 'online service=' "$HOMES"/*/daemon.log; then
 	echo "the daemon's log was not captured"
 	failures=$((failures + 1))
 fi
-if grep -q -E 'token-|example\.com|AAMk|Weekly|Sixfold|Chores|Anniversary|Review|Room|Thursday|https?:' "$HOMES"/*/daemon.log; then
+if grep -q -E 'token-|example\.com|AAMk|Weekly|Sixfold|Chores|Anniversary|Daily|Spring|Later|Review|Room|Thursday|https?:' "$HOMES"/*/daemon.log; then
 	echo "a log holds a token, an address, a name, a title or an id"
 	failures=$((failures + 1))
 fi

@@ -4555,6 +4555,7 @@ canvas_text_font(
 	/* The default face of the generic family. */
 	text_select_font(system, state->font.monospace, state->font.size, state->font.weight, font);
 	font->no_kern = state->font_kerning == CANVAS_FONT_KERNING_NONE;
+	font->trims = 1;
 
 	/* The web fonts of the named families draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (system->family_count == 0)
@@ -4569,7 +4570,7 @@ canvas_text_font(
 			families[count] = NULL;
 		count++;
 	}
-	(void)text_select_families(system, scope, families, count, NULL, state->font.weight, state->font.italic, font, NULL);
+	(void)text_select_families(system, scope, families, count, NULL, state->font.weight, state->font.italic, NULL, font, NULL);
 	return 0;
 }
 

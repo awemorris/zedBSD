@@ -18,6 +18,7 @@ MAILER_SOURCES := \
 	userland/desktop/mailer/writing.c \
 	userland/desktop/mailer/store.c \
 	userland/desktop/mailer/shown.c \
+	userland/desktop/mailer/outbox.c \
 	userland/desktop/mailer/account-read.c \
 	userland/desktop/mailer/feed.c \
 	userland/desktop/mailer/sync.c \

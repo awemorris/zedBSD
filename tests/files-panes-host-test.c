@@ -608,6 +608,12 @@ size_t fm_action_collision_left(const struct fm_app *a) { UNUSED_PARAMETER(a); r
 void fm_action_remove_favorite(struct fm_app *a, int p) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(p); }
 int fm_actions_tick(struct fm_app *a) { UNUSED_PARAMETER(a); return 0; }
 void fm_actions_release(struct fm_app *a) { UNUSED_PARAMETER(a); }
+void fm_extract_add(struct fm_app *a, const char *p) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(p); }
+int fm_extract_tick(struct fm_app *a) { UNUSED_PARAMETER(a); return 0; }
+void fm_extract_cancel(struct fm_app *a) { UNUSED_PARAMETER(a); }
+void fm_extract_close(struct fm_app *a) { UNUSED_PARAMETER(a); }
+int fm_extract_text(const struct fm_app *a, char *t, size_t s) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(t); UNUSED_PARAMETER(s); return 0; }
+int fm_apps_is_extract(const struct ow_way *o) { UNUSED_PARAMETER(o); return 0; }
 void fm_ui_action(struct fm_app *a, unsigned act) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(act); }
 void fm_desktop_rename_end(struct fm_app *a, int c) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(c); }
 int fm_clip_get(unsigned *m, char ***p, size_t *c) { *m = 0U; *p = NULL; *c = 0U; return ENOENT; }
@@ -634,10 +640,10 @@ void fm_peek_read_entry(struct fm_peek *pk, const struct fm_entry *e, int sniff)
 void fm_peek_picture(struct fm_peek *pk, int s) { UNUSED_PARAMETER(pk); UNUSED_PARAMETER(s); }
 int fm_peek_tick(struct fm_peek *pk) { UNUSED_PARAMETER(pk); return 0; }
 void fm_peek_release(struct fm_peek *pk) { UNUSED_PARAMETER(pk); }
-int fm_apps_for(const char *p, const struct fm_mime *m, mode_t md, struct fm_opener *o, int c) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(m); UNUSED_PARAMETER(md); UNUSED_PARAMETER(o); UNUSED_PARAMETER(c); return 0; }
-int fm_apps_is_quicklook(const struct fm_opener *o) { UNUSED_PARAMETER(o); return 0; }
+int fm_apps_for(const char *p, const struct fm_mime *m, mode_t md, struct ow_way *o, int c) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(m); UNUSED_PARAMETER(md); UNUSED_PARAMETER(o); UNUSED_PARAMETER(c); return 0; }
+int fm_apps_is_quicklook(const struct ow_way *o) { UNUSED_PARAMETER(o); return 0; }
 int fm_apps_has_default(const char *t) { UNUSED_PARAMETER(t); return 0; }
-int fm_apps_launch(const struct fm_opener *o, const char *p) { UNUSED_PARAMETER(o); UNUSED_PARAMETER(p); return 0; }
+int fm_apps_launch(const struct ow_way *o, const char *p) { UNUSED_PARAMETER(o); UNUSED_PARAMETER(p); return 0; }
 int fm_info_gather(struct fm_info *in, const char *p) { memset(in, 0, sizeof(*in)); in->checksum_descriptor = -1; in->mime = fm_mime_guess(p, S_IFREG); snprintf(in->path, sizeof(in->path), "%s", p); return 0; }
 int fm_info_gather_path(struct fm_info *in, const char *p, int sniff) { UNUSED_PARAMETER(sniff); return fm_info_gather(in, p); }
 int fm_info_checksum_start(struct fm_info *in) { UNUSED_PARAMETER(in); return 0; }

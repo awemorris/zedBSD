@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><button id=b style="position:absolute;left:20px;top:20px;width:100px;height:40px">b</button>
+<script>
+var out=(...x)=>console.log('TT '+x.join(' ')),d=Object.getOwnPropertyDescriptor(Performance.prototype,'interactionCount');
+out('attribute',typeof d.get,d.get.name,d.set,d.enumerable,d.configurable);
+try{d.get.call({})}catch(e){out('brand',e.name)}
+out('start',performance.interactionCount);
+b.click();b.dispatchEvent(new PointerEvent('pointerdown'));b.dispatchEvent(new PointerEvent('pointerup'));dispatchEvent(new KeyboardEvent('keydown'));
+out('scripted',performance.interactionCount);
+b.addEventListener('pointerdown',()=>out('in pointerdown',performance.interactionCount));
+b.addEventListener('pointerup',()=>setTimeout(()=>out('after pointerup',performance.interactionCount),50));
+addEventListener('keydown',()=>out('in keydown',performance.interactionCount));
+addEventListener('keyup',()=>setTimeout(()=>out('after keyup',performance.interactionCount,performance.getEntriesByType('first-input').map(e=>e.name)),200));
+</script>

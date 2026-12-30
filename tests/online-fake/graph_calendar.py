@@ -32,6 +32,9 @@
 # the events left, the mails sent to other people and the lines of the events
 # ("title|MM-DDTHH:MM" in UTC, from 2027-01-01 to 2027-04-01).
 #
+# With "cancelled_shift" N the days a master names as removed are N days off,
+# as a service that counted them in another zone would give them.
+#
 # With "answer_delay" N an answer is told by the event's reads only after N of
 # them; with "decline_removes" a declined invitation is taken away.
 #
@@ -143,6 +146,7 @@ class CalendarStore:
         self.answers = []
         self.answer_delay = 0
         self.decline_removes = False
+        self.cancelled_shift = 0
 
     def load(self, data):
         with self.lock:
@@ -162,6 +166,7 @@ class CalendarStore:
             self.answers = []
             self.answer_delay = int(data.get("answer_delay", 0))
             self.decline_removes = bool(data.get("decline_removes", False))
+            self.cancelled_shift = int(data.get("cancelled_shift", 0))
             self.marks = {}
             self.bodies = []
             self.mails = {}
@@ -425,6 +430,10 @@ class CalendarStore:
         """The days the rule of a series gives, removed ones too."""
         return [d.isoformat() for d in occurrence_days(event["rule"], datetime.date(2030, 6, 1))]
 
+    def told_day(self, day):
+        """A removed day as the master names it."""
+        return (datetime.date.fromisoformat(day) + datetime.timedelta(days=self.cancelled_shift)).isoformat()
+
     def turn_of(self, wanted):
         """The series and day of a turn's id; None when there is no such turn."""
         if ".o." not in wanted:
@@ -437,25 +446,34 @@ class CalendarStore:
             return None
         return event, day
 
+    def selected(self, req, element):
+        """The members of an element that $select names; id and tag always."""
+        names = req["query"].get("$select", [""])[0]
+        if not names:
+            return element
+        kept = names.split(",") + ["id", "@odata.etag"]
+        return {key: value for key, value in element.items() if key in kept}
+
     def one_event(self, req, wanted):
         self.answer_shows(wanted)
         turn = self.turn_of(wanted)
         if turn:
             event, day = turn
-            out = reply(200, self.turn_element(event, day, True))
+            out = reply(200, self.selected(req, self.turn_element(event, day, True)))
         else:
             event, day = self.events.get(wanted), None
             if event is None:
                 return error_reply(404, "ErrorItemNotFound")
             element = self.element_of(event)
             if "cancelledOccurrences" in req["query"].get("$select", [""])[0]:
-                element["cancelledOccurrences"] = [f"OID.{wanted}.{d}" for d in event.get("cancelled", [])]
+                element["cancelledOccurrences"] = [f"OID.{wanted}.{self.told_day(d)}"
+                                                   for d in event.get("cancelled", [])]
             if req["query"].get("$expand") == ["exceptionOccurrences"]:
                 element["exceptionOccurrences"] = [self.turn_element(event, d)
                                                    for d in sorted(event.get("changes", {}))
                                                    if d not in event.get("cancelled", [])]
-                return reply(200, element)
-            out = reply(200, element)
+                return reply(200, self.selected(req, element))
+            out = reply(200, self.selected(req, element))
         meddle = self.meddle
         if meddle and meddle["id"] == wanted and meddle.get("times", 1) != 0:
             meddle["times"] = meddle.get("times", 1) - 1

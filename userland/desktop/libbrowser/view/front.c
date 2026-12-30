@@ -78,6 +78,14 @@
  */
 #define FRONT_TICKS_MAX		60U
 
+/*
+ * How long the page's tasks have the script thread to themselves in a round, before the frame that is owed or due: half
+ * as long as the last round took without them (which laid the page out and drew it), within these bounds, in
+ * microseconds.
+ */
+#define FRONT_TURN_MIN_US	4000
+#define FRONT_TURN_MAX_US	25000
+
 /* How far away the next timer must be for a collection that is due soon to run while the script thread waits, in milliseconds. */
 #define FRONT_IDLE_COLLECT_MS	30
 
@@ -148,7 +156,8 @@ enum front_note_kind {
 	FRONT_NOTE_FILES,
 	FRONT_NOTE_CONTEXT_MENU,
 	FRONT_NOTE_DRAG_START,
-	FRONT_NOTE_RESUBMIT
+	FRONT_NOTE_RESUBMIT,
+	FRONT_NOTE_ZOOM
 };
 
 /*
@@ -376,6 +385,9 @@ struct view_front {
 	int64_t tick_us;
 	int64_t chance_us;
 	unsigned ticks;
+	/* What the last round took without the turn of the page's tasks, and how long that turn is in this one so far (the script thread's). */
+	int64_t round_us;
+	int64_t turn_us;
 	uint64_t drawn_serial;
 	int64_t drawn_input_us;
 	int64_t drawn_place_us;
@@ -446,7 +458,8 @@ static void front_focus_left(void *context, struct browser_view *view, int backw
 static void front_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 static int front_drag_start(void *context, struct browser_view *view, const struct browser_drag *drag);
 static void front_drag_answer(void *context, struct browser_view *view, unsigned action);
-static void front_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits);
+static void front_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
+static void front_zoom(void *context, struct browser_view *view, int step);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void front_clipboard_tell(struct browser_view *view, const struct front_item *item);
 static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
@@ -520,6 +533,8 @@ view_front_create(
 		front->inner.context_menu = front_context_menu;
 	if (front->program.resubmit != NULL)
 		front->inner.resubmit = front_resubmit;
+	if (front->program.zoom != NULL)
+		front->inner.zoom = front_zoom;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -2297,6 +2312,47 @@ view_front_yield_wanted(
 }
 
 /*
+ * Tells, on the script thread, whether the page's tasks that are due go on
+ * running in the round (1), elapsed microseconds after their turn began:
+ * without it a page whose frames each take longer than a present's time
+ * would run one task between two of them.  An iframe's thread that is waited
+ * for ends the turn, and so does an entry in the mailbox once the turn had
+ * its least time.
+ */
+int
+view_front_turn_left(
+	const struct browser_view *view,
+	int64_t elapsed)
+{
+	struct view_front *front;
+	int64_t limit;
+	int ending;
+	int asked;
+
+	/* A view of the caller's thread runs a round for each call. */
+	front = view_front_of(view);
+	if (front == NULL)
+		return 0;
+	front->turn_us = elapsed;
+
+	/* What waits for the thread. */
+	wb_mutex_lock(&front->lock);
+	asked = front->items.count != 0;
+	ending = front->ending;
+	wb_mutex_unlock(&front->lock);
+	if (ending || view_frames_top_waiting(front->frames))
+		return 0;
+
+	/* Half as long as the last round's own work, within the bounds; the least when something was asked for. */
+	limit = asked ? 0 : front->round_us / 2;
+	if (limit < FRONT_TURN_MIN_US)
+		limit = FRONT_TURN_MIN_US;
+	if (limit > FRONT_TURN_MAX_US)
+		limit = FRONT_TURN_MAX_US;
+	return elapsed < limit;
+}
+
+/*
  * Reports how many works the view's pages lent to its style thread and how
  * long they waited for them in all, in nanoseconds (0 and 0 for a view of
  * the caller's thread); any thread may ask.
@@ -2602,6 +2658,7 @@ front_loop(
 	int64_t waited;
 	int64_t opportunity_us;
 	int64_t idle_us;
+	int64_t round_started;
 	double chain_base;
 	double chain_held;
 	int opportunity;
@@ -2653,6 +2710,10 @@ front_loop(
 		ending = front->ending;
 
 		wb_mutex_unlock(&front->lock);
+
+		/* The round's own work is timed without the turn its tasks have. */
+		round_started = wb_stats_now_us();
+		front->turn_us = 0;
 
 		/* How long the thread had nothing to do. */
 		if (front->watch != NULL)
@@ -2795,6 +2856,7 @@ front_loop(
 		changed = view_rendering_checkpoint(front->view);
 		if (changed)
 			front_publish(front);
+		front->round_us = wb_stats_now_us() - round_started - front->turn_us;
 
 		/* Settles any published page lost during this round's processing before the thread may sleep. */
 		view_opener_settle(front->view);
@@ -4914,6 +4976,7 @@ front_open_copy(
 	copy->sandbox = request->sandbox;
 	copy->noopener = request->noopener;
 	copy->popup = request->popup;
+	copy->background = request->background;
 	copy->width = request->width;
 	copy->height = request->height;
 	return copy;
@@ -5079,7 +5142,8 @@ front_context_menu(
 	struct browser_view *view,
 	float x,
 	float y,
-	unsigned edits)
+	unsigned edits,
+	const char *link)
 {
 	struct front_note note;
 
@@ -5092,7 +5156,29 @@ front_context_menu(
 	note.caret[0] = x;
 	note.caret[1] = y;
 
+	/* The link there, copied (a lack of memory shows the menu without it). */
+	if (link != NULL)
+		note.text = front_copy(link);
+
 	/* A lack of memory shows no menu. */
+	(void)front_note(context, &note);
+}
+
+/* The page asked larger or smaller (on the script thread): the program is told on its thread, each step in its order. */
+static void
+front_zoom(
+	void *context,
+	struct browser_view *view,
+	int step)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification (only a lack of memory loses it: the page stays as large as it was). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_ZOOM;
+	note.state = step;
 	(void)front_note(context, &note);
 }
 
@@ -5340,7 +5426,11 @@ front_tell(
 		break;
 	case FRONT_NOTE_CONTEXT_MENU:
 		if (calls->context_menu != NULL)
-			calls->context_menu(calls->context, view, note->caret[0], note->caret[1], (unsigned)note->state);
+			calls->context_menu(calls->context, view, note->caret[0], note->caret[1], (unsigned)note->state, note->text);
+		break;
+	case FRONT_NOTE_ZOOM:
+		if (calls->zoom != NULL)
+			calls->zoom(calls->context, view, note->state);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

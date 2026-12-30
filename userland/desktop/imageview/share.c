@@ -6,8 +6,8 @@
  */
 
 /*
- * What Image Viewer shares with Files (ws128-p005): moving the image shown
- * to the trash, and the applications that open it.
+ * What Image Viewer shares with Files: moving the image shown to the trash,
+ * and the applications that open it.
  *
  * Both are Files' own code, built into the viewer from Files' sources, so
  * that the two follow one set of rules: the trash is the freedesktop.org
@@ -15,6 +15,10 @@
  * (files/trash.c), and the applications are the ones Files offers for the
  * image's type, its chosen default first (files/apps.c).  Nothing here
  * draws or knows about the window.
+ *
+ * The images moved to the trash are remembered, so that Undo can put them
+ * back where they were: never over a file that is there, and the trash's
+ * record of one goes only once it is back.
  */
 
 #include "imageview.h"
@@ -37,9 +41,32 @@
 /* How many bytes one step of a copy into a trash on another file system moves. */
 #define SHARE_COPY_CHUNK	65536U
 
-static int share_ways(const char *path, const char *format, struct fm_opener *openers);
+/* How many images moved to the trash Undo remembers; the oldest is forgotten first. */
+#define SHARE_UNDO_MAX		16U
+
+/*
+ * One image moved to the trash: the whole path it had, and its path among
+ * the trash's files.
+ */
+struct share_trashed {
+	char original[FM_OPS_PATH_MAX];
+	char trashed[FM_OPS_PATH_MAX];
+};
+
+/*
+ * The images this window moved to the trash, the newest last (Undo takes
+ * them back in that order).  Only the first share_undo_count entries hold
+ * anything; they last as long as the program, and nothing else than this
+ * file touches them.
+ */
+static struct share_trashed share_undo[SHARE_UNDO_MAX];
+static size_t share_undo_count;
+
+static int share_ways(const char *path, const char *format, struct ow_way *openers);
 static int share_absolute(const char *path, char *absolute, size_t size);
 static int share_trash_place(const char *path, const struct stat *status, char *trashed, size_t size);
+static void share_remember(const char *original, const char *trashed);
+static int share_put_back(const struct share_trashed *entry, mode_t mode);
 static int share_copy(const char *source, const char *target, mode_t mode);
 static int share_copy_bytes(int in, int out);
 static const char *share_type(const char *format);
@@ -122,7 +149,104 @@ iv_share_trash(
 	if (error != 0)
 		return error;
 
+	/* Undo can take it back. */
+	share_remember(absolute, trashed);
+
 	/* Succeeded: the file is in the trash. */
+	return 0;
+}
+
+/*
+ * Puts the last image moved to the trash back where it was, and writes that
+ * path.  A file that is there is never replaced, and the trash's record of
+ * the image goes only once it is back.
+ *
+ * Returns 0, ENOENT when there is nothing to put back or the image is no
+ * longer in the trash (it is then forgotten), EEXIST when another file is
+ * where it was, ENOTDIR when the folder it was in is gone, or another errno
+ * value (the image stays in the trash, and can be tried again).
+ */
+int
+iv_share_undo(
+	char *path,
+	size_t size)
+{
+	struct share_trashed *entry;
+	struct stat status;
+	char trash[FM_OPS_PATH_MAX];
+	char original[FM_OPS_PATH_MAX];
+	char record[2 * FM_OPS_PATH_MAX + 32];
+	time_t deleted;
+	int match;
+	int error;
+
+	/* Without an image moved there is nothing to put back. */
+	if (share_undo_count == 0U)
+		return ENOENT;
+
+	/* The newest one. */
+	entry = &share_undo[share_undo_count - 1U];
+
+	/* It must still be in the trash; one emptied out or restored elsewhere is forgotten. */
+	error = lstat(entry->trashed, &status);
+	if (error != 0) {
+		error = errno;
+		if (error == ENOENT)
+			share_undo_count--;
+		return error;
+	}
+
+	/*
+	 * And it must still be that image: the record names where it was.
+	 * Another file may have taken the name since the trash was emptied.
+	 */
+	error = fm_trash_of(entry->trashed, trash, sizeof(trash));
+	if (error == 0)
+		error = fm_trash_info_read(trash, share_base(entry->trashed), original, sizeof(original), &deleted);
+	if (error != 0) {
+		share_undo_count--;
+		return ENOENT;
+	}
+
+	/* A record of another path is of another file. */
+	match = strcmp(original, entry->original);
+	if (match != 0) {
+		share_undo_count--;
+		return ENOENT;
+	}
+
+	/* The image back to its place. */
+	error = share_put_back(entry, status.st_mode);
+
+	/* A folder that is gone is told apart from an image that left the trash. */
+	if (error == ENOENT)
+		return ENOTDIR;
+	if (error != 0)
+		return error;
+
+	/* Only now the record goes; a record left behind names a file the trash no longer has. */
+	snprintf(record, sizeof(record), "%s/info/%s.trashinfo", trash, share_base(entry->trashed));
+	(void)unlink(record);
+
+	/* The path for the caller; the image is remembered no longer. */
+	snprintf(path, size, "%s", entry->original);
+	share_undo_count--;
+
+	/* Succeeded: the image is where it was. */
+	return 0;
+}
+
+/*
+ * Reports whether Undo has an image to put back.
+ */
+int
+iv_share_can_undo(void)
+{
+	/* Any image moved to the trash and not yet put back. */
+	if (share_undo_count != 0U)
+		return 1;
+
+	/* Nothing moved. */
 	return 0;
 }
 
@@ -139,7 +263,7 @@ iv_share_openers(
 	char names[][IV_OPENER_NAME],
 	int capacity)
 {
-	struct fm_opener openers[FM_OPENERS];
+	struct ow_way openers[FM_OPENERS];
 	size_t length;
 	int count;
 	int index;
@@ -174,7 +298,7 @@ iv_share_open_with(
 	const char *format,
 	int index)
 {
-	struct fm_opener openers[FM_OPENERS];
+	struct ow_way openers[FM_OPENERS];
 	int count;
 	int error;
 
@@ -220,7 +344,7 @@ static int
 share_ways(
 	const char *path,
 	const char *format,
-	struct fm_opener *openers)
+	struct ow_way *openers)
 {
 	struct fm_mime mime;
 	int count;
@@ -369,7 +493,71 @@ share_trash_place(
 	return 0;
 }
 
-/* Copies a regular file to a new path with its permissions; returns 0 or an errno value. */
+/* Remembers an image moved to the trash for Undo, forgetting the oldest when the list is full. */
+static void
+share_remember(
+	const char *original,
+	const char *trashed)
+{
+	struct share_trashed *entry;
+	size_t original_length;
+	size_t trashed_length;
+
+	/* A path too long to keep whole is not remembered (it could name another file). */
+	original_length = strlen(original);
+	trashed_length = strlen(trashed);
+	if (original_length >= FM_OPS_PATH_MAX || trashed_length >= FM_OPS_PATH_MAX)
+		return;
+
+	/* A full list loses its oldest entry. */
+	if (share_undo_count == SHARE_UNDO_MAX) {
+		memmove(&share_undo[0], &share_undo[1], (SHARE_UNDO_MAX - 1U) * sizeof(share_undo[0]));
+		share_undo_count--;
+	}
+
+	/* The newest entry, at the end. */
+	entry = &share_undo[share_undo_count];
+	memcpy(entry->original, original, original_length + 1U);
+	memcpy(entry->trashed, trashed, trashed_length + 1U);
+	share_undo_count++;
+}
+
+/*
+ * Moves a trashed image back to where it was: a rename that takes nothing's
+ * place, or a copy into a new file and the trash's file's removal across
+ * file systems.  Returns 0, or an errno value with the image still in the
+ * trash.
+ */
+static int
+share_put_back(
+	const struct share_trashed *entry,
+	mode_t mode)
+{
+	int error;
+
+	/* Within one file system a rename that refuses a taken place. */
+	error = fm_ops_rename_new(entry->trashed, entry->original);
+	if (error == 0)
+		return 0;
+	if (error != EXDEV)
+		return error;
+
+	/* Across file systems a copy into a new file, never over one that is there. */
+	error = share_copy(entry->trashed, entry->original, mode);
+	if (error != 0)
+		return error;
+
+	/* The image is back; the trash's file left behind loses nothing. */
+	(void)unlink(entry->trashed);
+
+	/* Succeeded: the image is where it was. */
+	return 0;
+}
+
+/*
+ * Copies a regular file to a new path with its permissions; returns 0 or an
+ * errno value, having removed the file it made (never one that was there).
+ */
 static int
 share_copy(
 	const char *source,
@@ -379,6 +567,7 @@ share_copy(
 	int in;
 	int out;
 	int regular;
+	int synced;
 	int closed;
 	int error;
 
@@ -400,16 +589,27 @@ share_copy(
 		return error;
 	}
 
-	/* The bytes, then both files closed (a failed close of the copy loses its last bytes). */
+	/* The bytes. */
 	error = share_copy_bytes(in, out);
+
+	/* On the disk before the source may be removed, so that a loss of power leaves no empty copy. */
+	if (error == 0) {
+		synced = fsync(out);
+		if (synced != 0)
+			error = errno;
+	}
+
+	/* Both files closed (a failed close of the copy loses its last bytes). */
 	close(in);
 	closed = close(out);
 	if (closed != 0 && error == 0)
 		error = errno;
 
-	/* Reports a copy that failed. */
-	if (error != 0)
+	/* A copy that failed takes back the file it made; its source is as it was. */
+	if (error != 0) {
+		(void)unlink(target);
 		return error;
+	}
 
 	/* Succeeded: the copy is whole. */
 	return 0;

@@ -107,6 +107,28 @@ struct position_entry {
 	int depth;
 };
 
+/*
+ * One plane of a 3D rendering context being listed (the context's root and
+ * each box in it that has a map of its own): how far it is toward the viewer,
+ * its z-index, and its turns in the context's list.
+ */
+struct position_plane {
+	float depth;
+	int z;
+	size_t first;
+	size_t end;
+};
+
+/* A 3D rendering context being listed: its root, its planes in tree order and their turns. */
+struct position_space {
+	const struct layout_box *root;
+	struct wb_vector planes;
+	struct wb_vector turns;
+};
+
+/* How near two planes are taken to be at the same depth (CSS pixels). */
+#define POSITION_SAME_DEPTH	0.01f
+
 /* What a measurement of a box's content changes on the box, kept to be put back (position_widths_save). */
 struct position_widths {
 	struct css_length width;
@@ -200,7 +222,12 @@ static layout_unit position_outer_height(const struct layout_box *box);
 static int position_top_emit(struct wb_vector *tops, struct wb_vector *boxes);
 static int position_top_place(const struct layout_box *box);
 static int position_collect(const struct layout_box *box, struct wb_vector *entries, struct wb_vector *tops, int depth);
-static int position_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, struct wb_vector *tops, size_t *flow_index);
+static int position_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, struct wb_vector *tops, size_t *flow_index,
+    struct position_space *space);
+static int position_starts_space(const struct layout_box *box);
+static int position_space_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, struct wb_vector *tops);
+static int position_plane_emit(struct position_space *space, const struct layout_box *box, int z, int depth, struct wb_vector *tops);
+static void position_planes_sort(struct wb_vector *planes);
 static int position_level(const struct layout_box *box, int *context);
 static int position_splits(const struct layout_box *box);
 static layout_unit position_measured_width(const struct layout_box *box, int narrow, const struct position_floats *before, int depth);
@@ -358,7 +385,7 @@ layout_stacking_order(
 
 	/* Lists the root's own stacking context, then the top layer, wherever its boxes are in the tree. */
 	wb_vector_init(&tops, sizeof(struct position_top));
-	error = position_emit(tree->root, 0, boxes, &tops, flow_index);
+	error = position_emit(tree->root, 0, boxes, &tops, flow_index, NULL);
 	if (error == 0 && tops.count != 0)
 		error = position_top_emit(&tops, boxes);
 	wb_vector_release(&tops);
@@ -422,7 +449,7 @@ position_top_emit(
 	for (index = 0; error == 0 && index < tops->count; index++) {
 		moved = *(struct position_top *)wb_vector_at(tops, index);
 		moved.first = turns.count;
-		error = position_emit(moved.box, moved.depth, &turns, tops, NULL);
+		error = position_emit(moved.box, moved.depth, &turns, tops, NULL, NULL);
 		moved.end = turns.count;
 
 		/* A stable insertion among those listed before it. */
@@ -531,7 +558,9 @@ layout_stacking_kept(
  * that makes a context of its own is followed by what that context holds.
  * flow_index is set only for the root's context; any other context root
  * is listed here, split around its negative layers when it has some.
- * The boxes of the top layer are not listed, but added to tops.
+ * The boxes of the top layer are not listed, but added to tops.  space is the
+ * 3D rendering context the root is in (NULL: none): the planes of it are
+ * listed apart, in it, to be put in order of depth.
  */
 static int
 position_emit(
@@ -539,16 +568,29 @@ position_emit(
 	int depth,
 	struct wb_vector *boxes,
 	struct wb_vector *tops,
-	size_t *flow_index)
+	size_t *flow_index,
+	struct position_space *space)
 {
 	struct wb_vector entries;
 	struct position_entry *entry;
 	struct position_entry moved;
 	struct layout_stack_entry turn;
+	const struct layout_box *chain_root;
 	size_t index;
 	size_t place;
 	int split;
+	int starts;
+	int in_3d;
 	int error;
+
+	/* A 3D rendering context that starts here lists its planes in order of depth. */
+	starts = 0;
+	if (flow_index == NULL && (space == NULL || space->root != root))
+		starts = position_starts_space(root);
+	if (starts) {
+		error = position_space_emit(root, depth, boxes, tops);
+		return error;
+	}
 
 	/* The positioned boxes of the context in tree order. */
 	wb_vector_init(&entries, sizeof(struct position_entry));
@@ -600,8 +642,17 @@ position_emit(
 				return error;
 			}
 		}
-		if (entry->context) {
-			error = position_emit(entry->box, entry->depth, boxes, tops, NULL);
+		/* A plane of the 3D rendering context is listed apart, in the context's order of depth. */
+		in_3d = 0;
+		chain_root = NULL;
+		if (space != NULL)
+			in_3d = layout_box_in_3d(entry->box);
+		if (in_3d)
+			chain_root = layout_map_root(entry->box);
+		if (in_3d && chain_root == space->root) {
+			error = position_plane_emit(space, entry->box, entry->z, entry->depth, tops);
+		} else if (entry->context) {
+			error = position_emit(entry->box, entry->depth, boxes, tops, NULL, space);
 		} else {
 			turn.box = entry->box;
 			turn.part = LAYOUT_STACK_WHOLE;
@@ -631,6 +682,147 @@ position_emit(
 	/* Succeeded: the order is listed. */
 	wb_vector_release(&entries);
 	return 0;
+}
+
+/* Tells whether a box starts a 3D rendering context: an element that keeps the depth of its children, in none itself. */
+static int
+position_starts_space(
+	const struct layout_box *box)
+{
+	const struct layout_box *root;
+	int preserves;
+
+	/* A block or a replaced box of an element under the root element. */
+	if ((box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED) || box->parent == NULL || !box->node_element)
+		return 0;
+	preserves = css_style_preserves_3d(box->style);
+	if (!preserves)
+		return 0;
+
+	/* Whether an element above keeps its depth, and so lists it. */
+	root = layout_map_root(box);
+	if (root != box)
+		return 0;
+
+	/* Succeeded: the context starts here. */
+	return 1;
+}
+
+/*
+ * Lists a 3D rendering context: the planes of it (the root's own, and each box
+ * in it that has a map) from the farthest to the nearest, those at one depth by
+ * z-index and then in tree order.
+ */
+static int
+position_space_emit(
+	const struct layout_box *root,
+	int depth,
+	struct wb_vector *boxes,
+	struct wb_vector *tops)
+{
+	struct position_space space;
+	struct position_plane *plane;
+	size_t index;
+	size_t turn;
+	int error;
+
+	/* The root's own plane, then those in it. */
+	space.root = root;
+	wb_vector_init(&space.planes, sizeof(struct position_plane));
+	wb_vector_init(&space.turns, sizeof(struct layout_stack_entry));
+	error = position_plane_emit(&space, root, 0, depth, tops);
+
+	/* The planes in order of depth. */
+	if (error == 0)
+		position_planes_sort(&space.planes);
+	for (index = 0; error == 0 && index < space.planes.count; index++) {
+		plane = wb_vector_at(&space.planes, index);
+		for (turn = plane->first; error == 0 && turn < plane->end; turn++)
+			error = wb_vector_push(boxes, wb_vector_at(&space.turns, turn));
+	}
+	wb_vector_release(&space.turns);
+	wb_vector_release(&space.planes);
+
+	/* Reports why the context could not be listed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the context is listed. */
+	return 0;
+}
+
+/* Lists one plane of a 3D rendering context (a box of it with what it holds, but the planes inside it, listed after it). */
+static int
+position_plane_emit(
+	struct position_space *space,
+	const struct layout_box *box,
+	int z,
+	int depth,
+	struct wb_vector *tops)
+{
+	struct position_plane plane;
+	struct position_plane *held;
+	struct wb_vector turns;
+	size_t at;
+	size_t index;
+	int error;
+
+	/* Its place among the planes is taken before those inside it take theirs. */
+	memset(&plane, 0, sizeof(plane));
+	plane.depth = layout_map_depth(box);
+	plane.z = z;
+	at = space->planes.count;
+	error = wb_vector_push(&space->planes, &plane);
+	if (error != 0)
+		return error;
+
+	/* Its turns, then put after those of the planes inside it. */
+	wb_vector_init(&turns, sizeof(struct layout_stack_entry));
+	error = position_emit(box, depth, &turns, tops, NULL, space);
+	held = wb_vector_at(&space->planes, at);
+	held->first = space->turns.count;
+	for (index = 0; error == 0 && index < turns.count; index++)
+		error = wb_vector_push(&space->turns, wb_vector_at(&turns, index));
+	held = wb_vector_at(&space->planes, at);
+	held->end = space->turns.count;
+	wb_vector_release(&turns);
+
+	/* Reports why the plane could not be listed. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the plane is listed. */
+	return 0;
+}
+
+/* Sorts planes from the farthest to the nearest, stably, those at one depth by z-index. */
+static void
+position_planes_sort(
+	struct wb_vector *planes)
+{
+	struct position_plane *entry;
+	struct position_plane moved;
+	size_t index;
+	size_t place;
+	float nearer;
+
+	/* A stable insertion sort. */
+	for (index = 1; index < planes->count; index++) {
+		entry = wb_vector_at(planes, index);
+		moved = *entry;
+		for (place = index; place > 0; place--) {
+			entry = wb_vector_at(planes, place - 1U);
+			nearer = entry->depth - moved.depth;
+			if (nearer < -POSITION_SAME_DEPTH)
+				break;
+			if (nearer <= POSITION_SAME_DEPTH && entry->z <= moved.z)
+				break;
+			*(struct position_plane *)wb_vector_at(planes, place) = *entry;
+		}
+
+		/* The plane goes into the gap. */
+		*(struct position_plane *)wb_vector_at(planes, place) = moved;
+	}
 }
 
 /*
@@ -1621,10 +1813,6 @@ position_row_width(
 		position_edges_restore(item, &edges);
 		if (error != 0)
 			break;
-
-		/* An item laid out for its measurement is no longer as the container's layout left it. */
-		if (!item->reuse_recorded)
-			box->reuse_recorded = 0;
 		sum += least;
 		items++;
 	}
@@ -2008,6 +2196,7 @@ position_composed_width(
 	layout_unit *width)
 {
 	struct layout_box *child;
+	struct position_edges edges;
 	layout_unit height;
 	layout_unit widest;
 	layout_unit inner;
@@ -2026,6 +2215,7 @@ position_composed_width(
 			continue;
 
 		/* Its content, held within its limits, with its frame and its margins. */
+		position_edges_save(child, &edges);
 		error = layout_narrowest(tree, child, &inner);
 		if (error != 0)
 			break;
@@ -2034,6 +2224,9 @@ position_composed_width(
 		inner = position_sum(inner, position_fixed_frame(child));
 		inner = position_sum(inner, position_side_margin(box, child, CSS_LEFT));
 		inner = position_sum(inner, position_side_margin(box, child, CSS_RIGHT));
+
+		/* The box may keep the layout it has: the child's edges are those of that layout, not of a room of nothing. */
+		position_edges_restore(child, &edges);
 		if (inner > widest)
 			widest = inner;
 	}
@@ -2552,6 +2745,8 @@ position_measured_width(
 	int floats_only;
 	int own_context;
 	int columns;
+	int given;
+	int wanted;
 	int verifying;
 	const struct img_bitmap *picture;
 
@@ -2571,8 +2766,9 @@ position_measured_width(
 	/* Size containment (or inline-size containment) gives the box the intrinsic width contain-intrinsic-width says, not its content's. */
 	columns = layout_multicol_wanted(box);
 	if (!box->replaced && (layout_containment(box) & 17U) != 0) {
-		width = layout_contained_size(box, 0);
-		if (columns)
+		width = 0;
+		given = layout_contained_given(box, 0, &width);
+		if (columns && !given)
 			width = position_multicol_width(box, narrow, width, 0);
 		return width;
 	}
@@ -2606,6 +2802,15 @@ position_measured_width(
 	if (box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID)
 		return box->grid_content;
 	if (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE)
+		return box->grid_content;
+
+	/* A formula is as wide as the content math.c placed. */
+	wanted = layout_math_wanted(box);
+	if (wanted)
+		return box->grid_content;
+
+	/* An operator drawn with a glyph of its size is as wide as the glyph. */
+	if (box->style->math && box->math_glyph != NULL)
 		return box->grid_content;
 
 	/* A physical horizontal flex main axis is as wide as its items before they flexed. */
@@ -3642,8 +3847,8 @@ position_walk(
 		if (error != 0)
 			return error;
 
-		/* Its descendants (not those of a box that was taken from the previous tree, plain all the way down). */
-		if (layout_reuse_frozen(tree, child)) {
+		/* Its descendants (not those of a box that was taken from the previous tree, plain all the way down, unless a box above it contains some of them). */
+		if (layout_reuse_frozen(tree, child) && !child->reuse_escape) {
 			if (child->reuse_oof)
 				position_frozen_extent(tree, child, 0);
 			continue;
@@ -4100,6 +4305,8 @@ position_fits(
 	const struct layout_box *box,
 	const struct position_block *containing)
 {
+	layout_unit x;
+	layout_unit y;
 	layout_unit left;
 	layout_unit top;
 	layout_unit right;
@@ -4112,11 +4319,13 @@ position_fits(
 	if (box->area_overflow)
 		return 0;
 
-	/* The margin box against the block. */
-	left = box->x - box->margin[CSS_LEFT];
-	top = box->y - box->margin[CSS_TOP];
-	right = box->x + position_frame(box) + box->width + box->margin[CSS_RIGHT];
-	bottom = box->y + position_outer_height(box) + box->margin[CSS_BOTTOM];
+	/* The margin box against the block, where the layout placed it: a transform (of an entry animation, say) does not count. */
+	x = box->x - box->transform_dx;
+	y = box->y - box->transform_dy;
+	left = x - box->margin[CSS_LEFT];
+	top = y - box->margin[CSS_TOP];
+	right = x + position_frame(box) + box->width + box->margin[CSS_RIGHT];
+	bottom = y + position_outer_height(box) + box->margin[CSS_BOTTOM];
 	return left >= box->imcb[0] && top >= box->imcb[2] && right <= box->imcb[1] && bottom <= box->imcb[3];
 }
 

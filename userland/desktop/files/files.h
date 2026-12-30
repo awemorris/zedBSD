@@ -24,6 +24,7 @@
 #include <keiland/keiland.h>
 #include "ops.h"
 
+#include "userland/desktop/open-with/open-with.h"
 #include "userland/desktop/panes/panes.h"
 #include "userland/desktop/paths.h"
 
@@ -449,15 +450,19 @@ struct fm_tab {
 	int cursor;
 	int anchor;
 	uint64_t checked_at;
+	/* The item from which the next check looks for files written since. */
+	size_t check_next;
 };
 
 /*
- * The sections of the sidebar.
+ * The sections of the sidebar.  The value finds the title in ui_draw_sidebar;
+ * the order on the screen is the order fm_places_init adds the places in.
  */
 enum fm_place_section {
 	FM_SECTION_FAVORITES,
 	FM_SECTION_LOCATIONS,
-	FM_SECTION_DEVICES
+	FM_SECTION_DEVICES,
+	FM_SECTION_CLOUD
 };
 
 /* The most removable devices shown, and how long and how often a new one blinks. */
@@ -498,18 +503,23 @@ enum fm_cloud_state {
 };
 
 /*
- * One mounted cloud storage folder reported by the sync daemon.
+ * One mounted cloud storage folder reported by the sync daemon, the account
+ * it belongs to, and how that account is: its mark (enum fm_cloud_state) and
+ * whether it is offline or turned off.
  */
 struct fm_cloud_place {
+	char account[33];
 	char service[32];
 	char path[FM_PATH_MAX];
+	unsigned mark;
+	int quiet;
 };
 
 /*
  * One place in the sidebar: its section, icon, label and where it leads;
  * missing marks a favorite whose folder is not there, fixed one of the
  * two places that head the Favorites (Today and Home), and cloud a mounted
- * cloud storage folder.
+ * cloud storage folder, with its account's mark and whether it is quiet.
  */
 struct fm_place {
 	unsigned section;
@@ -520,6 +530,8 @@ struct fm_place {
 	int fixed;
 	int device;
 	int cloud;
+	unsigned mark;
+	int quiet;
 };
 
 /*
@@ -541,7 +553,7 @@ struct fm_places {
 	struct fm_device devices[FM_DEVICES_MAX];
 	int device_count;
 
-	/* The cloud storage mounts, which fm_places_init keeps at the head of Locations. */
+	/* The cloud storage mounts, which fm_places_init keeps and shows in the Cloud section. */
 	struct fm_cloud_place clouds[FM_CLOUD_PLACES];
 	int cloud_count;
 };
@@ -745,6 +757,8 @@ struct fm_home_card {
 	char path[FM_PATH_MAX];
 	char label[64];
 	int count;
+	time_t modified;	/* the folder's, when its items were counted */
+	time_t counted;		/* when they were */
 };
 
 /*
@@ -835,21 +849,11 @@ struct fm_peek {
 	int picture_pending;
 };
 
-/* The longest name and command of a way to open files, and how many ways a file is offered. */
-#define FM_OPENER_NAME		64
-#define FM_OPENER_COMMAND	512
-#define FM_OPENERS		8
+/* How many ways a file is offered (open-with.h: a way's name and command). */
+#define FM_OPENERS		OW_WAYS
 
-/*
- * One way to open a file: the name the window shows ("Terminal (less)")
- * and the command, where %f stands for the file's path.  A command that
- * starts with "@terminal " runs the rest in a new terminal window, and
- * "@quicklook" shows the file in Quick Look (apps.c).
- */
-struct fm_opener {
-	char name[FM_OPENER_NAME];
-	char command[FM_OPENER_COMMAND];
-};
+/* The most archives waiting to be extracted. */
+#define FM_EXTRACT_QUEUE	32
 
 /* How many extended attributes the information lists, and the longest name it keeps of one. */
 #define FM_INFO_ATTRIBUTES	12
@@ -924,7 +928,7 @@ struct fm_info {
 	struct fm_attribute attributes[FM_INFO_ATTRIBUTES];
 	int attribute_count;
 	int attributes_more;
-	struct fm_opener openers[FM_OPENERS];
+	struct ow_way openers[FM_OPENERS];
 	int opener_count;
 	unsigned checksum_state;
 	char checksum[72];
@@ -1010,6 +1014,7 @@ enum fm_action {
 	FM_ACTION_CLOUD_FREE,
 	FM_ACTION_CLOUD_DETAILS,
 	FM_ACTION_SET_WALLPAPER,
+	FM_ACTION_EXTRACT,
 	FM_ACTION_COLUMN_FIRST = 100,
 	FM_ACTION_OPEN_WITH_FIRST = 200,
 	FM_ACTION_ALWAYS_WITH_FIRST = 400,
@@ -1112,8 +1117,9 @@ struct fm_menu_state {
 	int hidden;
 	int tabs;
 	int opener_count;
-	char openers[FM_OPENERS][FM_OPENER_NAME];
+	char openers[FM_OPENERS][OW_NAME];
 	int user_default;
+	int extractable;	/* everything selected is an archive Files can extract */
 };
 
 /*
@@ -1213,6 +1219,23 @@ struct fm_cloud;
  * One lives for the whole run.  The tabs are allocated (each holds its
  * history) and freed with the app.
  */
+/*
+ * The extraction of archives (extract.c): one child process extracts one
+ * archive into the folder made for it, and the other archives wait their
+ * turn.
+ */
+struct fm_extract {
+	char *waiting[FM_EXTRACT_QUEUE];	/* the archives still to extract, oldest first */
+	int waiting_count;
+	struct kl_process *process;		/* the program at work, NULL when none is */
+	char archive[FM_PATH_MAX];
+	char folder[FM_PATH_MAX];		/* the folder made for it */
+	unsigned long lines;			/* the items the program named so far */
+	unsigned long errors;			/* its lines of errors so far */
+	uint64_t drawn_at;			/* when the progress was last drawn */
+	int stopping;				/* the user gave it up */
+};
+
 struct fm_app {
 	/*
 	 * The fonts, the window's size in units, the time of the input being
@@ -1355,6 +1378,10 @@ struct fm_app {
 	int press_index;
 	int pressing;
 
+	/* The card or row of the Today page the keyboard is on (FM_HIT_NONE for none). */
+	unsigned home_key_kind;
+	int home_key_index;
+
 	/* The last click, which a second one soon after on the same region makes a double click. */
 	uint64_t click_time;
 	unsigned click_kind;
@@ -1470,6 +1497,9 @@ struct fm_app {
 	int task_count;
 	int show_tasks;
 	uint64_t task_drawn_at;
+
+	/* The archives being extracted (extract.c). */
+	struct fm_extract extract;
 
 	/* The undo and redo histories. */
 	struct fm_undo undo;
@@ -1608,7 +1638,7 @@ struct fm_app {
 	int context_place;
 
 	/* The ways to open the selection the menus last showed, kept for the file they were read for (its path and time). */
-	struct fm_opener menu_openers[FM_OPENERS];
+	struct ow_way menu_openers[FM_OPENERS];
 	int menu_opener_count;
 	char menu_openers_path[FM_PATH_MAX];
 	time_t menu_openers_modified;
@@ -1652,6 +1682,7 @@ enum fm_dialog {
 #define FM_BUTTON_MERGE		20
 #define FM_BUTTON_CLEAR_RECENTS	21
 #define FM_BUTTON_CLOUD_DOWNLOAD 22
+#define FM_BUTTON_EXTRACT_CANCEL 23
 #define FM_BUTTON_TASK_CANCEL	100
 #define FM_BUTTON_OPENER	180
 
@@ -1818,11 +1849,14 @@ void fm_search_stop(struct fm_search *search);
 /* Today, the dashboard (ui-home.c). */
 void fm_home_gather(struct fm_app *app);
 void fm_home_summary(struct fm_app *app);
+int fm_home_stale(const struct fm_app *app);
 void fm_home_folder_opened(const char *folder);
 void fm_home_draw(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner);
 int fm_home_tick(struct fm_app *app);
 void fm_mark_draw(struct kl_canvas *canvas, int x, int y, unsigned units, float opacity);
 void fm_home_click(struct fm_app *app, unsigned kind, int index, int double_click);
+int fm_home_key(struct fm_app *app, const struct fm_event *event);
+void fm_home_key_clear(struct fm_app *app);
 
 /* The places that are not one folder and the search field (ui-search.c). */
 void fm_search_focus(struct fm_app *app);
@@ -1845,6 +1879,7 @@ void fm_action_clear_recents(struct fm_app *app);
 void fm_action_confirm(struct fm_app *app, int confirmed);
 void fm_action_put_back(struct fm_app *app);
 void fm_action_new_folder(struct fm_app *app);
+void fm_action_extracted(struct fm_app *app, const char *folder);
 void fm_action_rename_begin(struct fm_app *app);
 void fm_action_rename_end(struct fm_app *app, int commit);
 void fm_action_undo(struct fm_app *app, int redo);
@@ -1881,6 +1916,7 @@ int fm_dir_read(struct fm_listing *listing, const char *path, int hidden);
 void fm_dir_sort(struct fm_listing *listing, unsigned sort, int reverse);
 void fm_dir_free(struct fm_listing *listing);
 struct fm_entry *fm_dir_add(struct fm_listing *listing, const char *folder, const char *name);
+size_t fm_dir_refresh(struct fm_listing *listing, size_t first, size_t count);
 int fm_dir_count(const char *path, int hidden);
 int fm_dir_read_trash(struct fm_listing *listing);
 void fm_dir_size_text(uint64_t size, char *text, size_t length);
@@ -1924,13 +1960,26 @@ void fm_look_step(struct fm_app *app, int step);
 int fm_preview_item(struct fm_app *app);
 
 /* The applications that open files (apps.c). */
-int fm_apps_for(const char *path, const struct fm_mime *mime, mode_t mode, struct fm_opener *openers, int capacity);
-int fm_apps_is_quicklook(const struct fm_opener *opener);
-int fm_apps_set_default(const char *type, const struct fm_opener *opener);
+int fm_apps_for(const char *path, const struct fm_mime *mime, mode_t mode, struct ow_way *openers, int capacity);
+int fm_apps_is_quicklook(const struct ow_way *opener);
+int fm_apps_set_default(const char *type, const struct ow_way *opener);
 int fm_apps_clear_default(const char *type);
 int fm_apps_has_default(const char *type);
 void fm_apps_attach(struct kl_app *app, struct kl_window *window);
-int fm_apps_launch(const struct fm_opener *opener, const char *path);
+struct kl_app *fm_apps_application(void);
+int fm_apps_is_extract(const struct ow_way *opener);
+size_t fm_extract_suffix(const char *name);
+int fm_extract_is_archive(const char *path);
+
+/* Extracting archives (extract.c). */
+int fm_extract_name(const char *path, char *name, size_t size);
+int fm_extract_command(const char *path, const char *folder, const char *argv[8]);
+void fm_extract_add(struct fm_app *app, const char *path);
+int fm_extract_tick(struct fm_app *app);
+void fm_extract_cancel(struct fm_app *app);
+void fm_extract_close(struct fm_app *app);
+int fm_extract_text(const struct fm_app *app, char *text, size_t size);
+int fm_apps_launch(const struct ow_way *opener, const char *path);
 int fm_apps_spawn(char *const arguments[]);
 int fm_apps_parse_url(const char *data, size_t size, char *out, size_t out_size);
 int fm_apps_read_url(const char *path, char *out, size_t out_size);
@@ -1952,7 +2001,7 @@ void fm_info_draw(struct fm_app *app, struct kl_canvas *canvas);
 void fm_info_tick(struct fm_app *app);
 void fm_info_button(struct fm_app *app, int index);
 void fm_open_entry(struct fm_app *app, int index, int opener);
-void fm_open_with(struct fm_app *app, const struct fm_opener *opener, const char *path);
+void fm_open_with(struct fm_app *app, const struct ow_way *opener, const char *path);
 
 /* The menus' actions and state (ui-menu.c). */
 void fm_ui_action(struct fm_app *app, unsigned action);

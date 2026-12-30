@@ -38,6 +38,7 @@
 #include "notify-flow.h"
 #include "notify-view.h"
 
+#include "userland/desktop/line-start.h"
 #include "userland/desktop/typed-log.h"
 
 #include <stdio.h>
@@ -57,6 +58,9 @@
 /* The application's icon, and the close sign's square at the top right. */
 #define POPUP_ICON		36
 #define POPUP_CLOSE		24
+
+/* From one line of the body to the next. */
+#define POPUP_LINE		20
 
 /* The parts of a board a press lands on. */
 #define POPUP_PART_NONE		0U
@@ -591,6 +595,7 @@ kwl_notify_draw_card(
 	int32_t text_left;
 	int32_t text_width;
 	int32_t app_width;
+	int32_t text_top;
 	size_t at;
 
 	/* The inks, as opaque as the card. */
@@ -615,13 +620,21 @@ kwl_notify_draw_card(
 		return;
 	}
 
+	/* The text in the middle of the height: a body of one line, or none, leaves half of the lines it does not fill above it. */
+	at = popup_line_break(server, item, text_width);
+	text_top = top;
+	if (at == 0U)
+		text_top += POPUP_LINE / 2;
+	if (item->body[0] == '\0')
+		text_top += POPUP_LINE / 2;
+
 	/* The application's name (its window's ID when it gave none), faint, then the title on the same line. */
 	app = item->app;
 	if (app[0] == '\0')
 		app = kwl_notify_app_id(server, item->client);
 	app_width = 0;
 	if (app[0] != '\0') {
-		glass_draw_text(server, command, SIZE_BAR, text_left, top + 22, app, text_width / 3, faint);
+		glass_draw_text(server, command, SIZE_BAR, text_left, text_top + 22, app, text_width / 3, faint);
 		app_width = glass_text_width(server, SIZE_BAR, app);
 		if (app_width > text_width / 3)
 			app_width = text_width / 3;
@@ -629,16 +642,15 @@ kwl_notify_draw_card(
 	}
 
 	/* The title after it. */
-	glass_draw_text(server, command, SIZE_TITLE, text_left + app_width, top + 22, item->title, text_width - app_width, ink);
+	glass_draw_text(server, command, SIZE_TITLE, text_left + app_width, text_top + 22, item->title, text_width - app_width, ink);
 
 	/* The body on two lines, the second cut short with an ellipsis. */
-	at = popup_line_break(server, item, text_width);
 	if (at == 0U) {
-		glass_draw_text(server, command, SIZE_BAR, text_left, top + 44, item->body, text_width, ink);
+		glass_draw_text(server, command, SIZE_BAR, text_left, text_top + 44, item->body, text_width, ink);
 	} else {
 		(void)snprintf(first, sizeof(first), "%.*s", (int)at, item->body);
-		glass_draw_text(server, command, SIZE_BAR, text_left, top + 44, first, text_width, ink);
-		glass_draw_text(server, command, SIZE_BAR, text_left, top + 64, item->body + at, text_width, ink);
+		glass_draw_text(server, command, SIZE_BAR, text_left, text_top + 44, first, text_width, ink);
+		glass_draw_text(server, command, SIZE_BAR, text_left, text_top + 44 + POPUP_LINE, item->body + at, text_width, ink);
 	}
 
 	/* The close sign at the top right. */
@@ -744,9 +756,10 @@ popup_draw_icon(
 
 /*
  * Finds where a notification's body breaks into two lines in a width: the
- * byte after the last space of the longest beginning that fits, or the
- * last whole character that fits when no space does; 0 for a body that
- * fits on one line.  Measured once a notification.
+ * byte after the last space of the longest beginning that fits, or where
+ * a line may start (line-start.h) nearest its end when no space does, or
+ * only one in the first half of a Japanese line; 0 for a body that fits on
+ * one line.  Measured once a notification.
  */
 static size_t
 popup_line_break(
@@ -790,9 +803,9 @@ popup_line_break(
 			space = at;
 	}
 
-	/* After the last space when there is one, else where the characters stop fitting. */
-	popup.line_break.at = fits;
-	if (space > 0U)
+	/* After the last space unless it leaves almost nothing of a Japanese line, else where the characters stop fitting. */
+	popup.line_break.at = desktop_line_start_back(item->body, fits);
+	if (space > 0U && (space * 2U >= fits || (unsigned char)item->body[fits] < DESKTOP_LINE_WIDE))
 		popup.line_break.at = space;
 	return popup.line_break.at;
 }

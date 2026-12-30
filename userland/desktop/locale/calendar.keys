@@ -1,6 +1,7 @@
 # Calendar's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
 # The menu (main.c cal_menu_set).
 msg	File
+msg	New Event
 msg	Add Online Account
 msg	Sync Now
 msg	Quit Calendar
@@ -8,6 +9,10 @@ msg	View
 msg	Today
 msg	Previous Month
 msg	Next Month
+msg	Previous Week
+msg	Next Week
+msg	Previous Day
+msg	Next Day
 msg	Reduce Motion
 # The sidebar's places and the views (view.c).
 msg	Month View
@@ -67,6 +72,11 @@ msg	Ends after some times
 msg	This Event
 msg	This and Later Events
 msg	All Events
+# What a copy lacks (copy-page.c).
+msg	The end of the details
+msg	Invitation and people
+msg	Attachments and online meeting
+msg	Occurrences changed on their own
 # What does not carry over to a new repeat, and the separator of the list (ask.c).
 msg	Attachments
 msg	Online meeting

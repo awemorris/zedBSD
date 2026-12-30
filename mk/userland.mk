@@ -267,5 +267,5 @@ $(BUILD)/packages/glxtest/.stamp $(BUILD)/packages/zgears/.stamp: $(BUILD)/packa
 $(BUILD)/packages/sandboxtest/.stamp:      $(BUILD)/packages/sandbox-child/.stamp
 $(BUILD)/packages/pdfhelpertest/.stamp:    $(BUILD)/packages/pdfhelper/.stamp
 $(BUILD)/packages/klsudo/.stamp:           $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp
-$(BUILD)/packages/gzip/.stamp $(BUILD)/packages/gunzip/.stamp $(BUILD)/packages/zcat/.stamp: $(BUILD)/packages/libz/.stamp
+$(BUILD)/packages/gzip/.stamp $(BUILD)/packages/gunzip/.stamp $(BUILD)/packages/zcat/.stamp $(BUILD)/packages/unzip/.stamp: $(BUILD)/packages/libz/.stamp
 $(BUILD)/packages/overlay-probe/.stamp:    $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libwayland/.stamp

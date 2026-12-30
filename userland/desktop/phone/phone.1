@@ -4,7 +4,9 @@ phone \- calls and messages with a paired phone
 .SH SYNOPSIS
 \fBphone\fR [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-peer\fR \fInumber\fR]
 .SH DESCRIPTION
-\fBphone\fR shows the contacts and their timelines of calls and messages, in the way of the messages of other phones, in a window of the desktop. The File menu has Quit (\fBCtrl+Q\fR); the Conversation menu has Call, Send Message and Attach File.... A message written is kept as sending and sent through the compositor's phone service; a call is made and kept with how it ended; a new contact is kept; the messages of a contact are marked read when it is shown. A message that comes is kept under its sender's contact (a new one for a number not known) and announced as a notification.
+\fBphone\fR shows the contacts and their timelines of calls and messages, in the way of the messages of other phones, in a window of the desktop. The File menu has Quit (\fBCtrl+Q\fR); the Conversation menu has Call, Send Message, Attach File..., Edit Contact... and Delete Contact. \fBCtrl+F\fR goes to the search field, and \fBEsc\fR in it ends the search. The search field shows the contacts whose name or number holds what is typed; a number typed with at least three digits also finds the numbers that hold its digits, however either is written (with or without the spaces, hyphens or country code). A number of at least three digits typed there that no conversation has is offered below the contacts as a new conversation; a click or \fBEnter\fR starts it. A click on a web link in a message (starting with http:// or https://) opens it in the browser; the right button on a message, or a long press of a finger, offers Copy, and Copy Link on a link. A message written is kept as sending and sent through the compositor's phone service; a call is made and kept with how it ended; a new contact is kept; the messages of a contact are marked read when it is shown. A message that comes is kept under its sender's contact (a new one for a number not known) and announced as a notification.
+.PP
+The Conversation menu's Edit Contact... changes the shown contact's name and number (other lines of its file, such as ones another program wrote, are kept); on a conversation of a number without a contact it makes one. A number another conversation has is refused. Delete Contact, after asking, removes the contact's file; its messages stay as the conversation of its number.
 .PP
 The messages of the paired phone (a Bluetooth phone) are brought in by this program: it listens for them and synchronizes when it starts, when the phone says its messages are ready, after a drop, every five minutes while the phone tells of no new message, and over the last seven days once a day; how far it came is kept, advanced only by a synchronization that ended well. A message that came by itself is kept and announced; one of a synchronization is kept and not announced. Texts go to the paired phone as SMS; one that the phone may or may not have sent is kept as unknown, and one still not sent an hour later, after one more synchronization, is marked failed. Messages read here are marked read on the phone. What happens is logged to standard error as \fBPHONE\fR lines (never the numbers or the words), which are for tests.
 .PP
@@ -29,6 +31,9 @@ One item of a timeline: \fBKey: value\fR lines (\fBKind\fR, \fBChannel\fR, \fBDi
 .TP
 ~/Documents/Phone/sync/bt\-\fIaddress\fR.state
 How far the messages of the paired phone were brought in.
+.TP
+~/.config/keiland/phone.conf
+The width of the contacts column.
 .SH EXIT STATUS
 .TP
 0

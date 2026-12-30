@@ -1,0 +1,14 @@
+TT rows in cells | 0 159x133 | mtable 0,0 159x133 | mtr 0,0 159x71 | mtd 0,0 72x71 | mspace 16,11 20x40 | mspace 36,31 20x30 | mtd 72,0 87x71 | mspace 91,36 50x10 | mtr 0,71 159x61 | mtd 0,71 72x61 | mspace 31,82 10x40 | mtd 72,71 87x61 | mrow 88,82 55x35 | mspace 88,107 50x10 | mspace 138,82 5x35
+TT one | 0 52x61 | mtable 0,0 52x61 | mtr 0,0 52x61 | mtd 0,0 52x61 | mspace 16,11 20x40
+TT align left | 0 112x123 | mtable 0,0 112x123 | mtr 0,0 112x61 | mtd 0,0 112x61 | mspace 16,11 20x40 | mtr 0,61 112x61 | mtd 0,61 112x61 | mspace 16,72 80x40
+TT align -webkit-right | 0 112x123 | mtable 0,0 112x123 | mtr 0,0 112x61 | mtd 0,0 112x61 | mspace 76,11 20x40 | mtr 0,61 112x61 | mtd 0,61 112x61 | mspace 16,72 80x40
+TT align -webkit-center | 0 112x123 | mtable 0,0 112x123 | mtr 0,0 112x61 | mtd 0,0 112x61 | mspace 46,11 20x40 | mtr 0,61 112x61 | mtd 0,61 112x61 | mspace 16,72 80x40
+TT columnalign | 0 224x123 | mtable 0,0 224x123 | mtr 0,0 224x61 | mtd 0,0 112x61 | mspace 46,11 20x40 | mtd 112,0 112x61 | mspace 158,11 20x40 | mtr 0,61 224x61 | mtd 0,61 112x61 | mspace 16,72 80x40 | mtd 112,61 112x61 | mspace 128,72 80x40
+TT fraction in a cell | 0 94x107 | mtable 0,0 94x107 | mtr 0,0 94x107 | mtd 0,0 94x107 | mfrac 16,11 42x86 | mspace 27,11 20x40 | mspace 17,57 40x40 | mspace 58,34 20x40
+TT table in a cell | 0 109x83 | mtable 0,0 109x83 | mtr 0,0 109x83 | mtd 0,0 109x83 | mtable 16,11 57x61 | mtr 16,11 57x61 | mtd 16,11 57x61 | mspace 32,21 20x40 | mspace 52,46 5x10 | mspace 73,22 20x40
+TT center | 285 30x40 | mrow 0,0 30x40 | mspace 0,0 20x40 | mspace 20,20 10x20
+TT center block | 0 600x40 | mrow 285,0 30x40 | mspace 285,0 20x40 | mspace 305,20 10x20
+TT right | 568 32x86 | mfrac 0,0 32x86 | mrow 1,0 30x40 | mspace 1,0 20x40 | mspace 21,20 10x20 | mrow 1,46 30x40 | mspace 1,46 20x40 | mspace 21,66 10x20
+TT float | 0 30x40 | mrow 0,0 30x40 | mspace 0,0 20x40 | mspace 20,20 10x20
+TT html cell | 3 30x40 | mrow 0,0 30x40 | mspace 0,0 20x40 | mspace 20,20 10x20
+TT auto margins | 0 20x10 | mspace 0,0 20x10

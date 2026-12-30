@@ -221,9 +221,13 @@ struct paint_item {
 	/* A group's blend with what is under it (PAINT_GROUP): 0 normal, 1 plus-lighter, 2 and up css_blend_names; and whether it is drawn apart over nothing (isolate), so that blends inside see only what it holds. */
 	uint8_t blend;
 	uint8_t isolate;
-	/* A group of a transformed box (PAINT_GROUP): what is in it is mapped by map (a, b, c, d: x' = a x + c y, y' = b x + d y) about the point (map_x, map_y). */
+	/*
+	 * A group of a transformed box (PAINT_GROUP): what is in it is mapped about the point (map_x, map_y) by map, which is
+	 * a, b, c, d, e, f, g, h: w = 1 + g x + h y, x' = (a x + c y + e) / w, y' = (b x + d y + f) / w.  e to h are 0 but
+	 * under a perspective (e and f in layout units, g and h for each layout unit).
+	 */
 	int transformed;
-	float map[4];
+	float map[8];
 	layout_unit map_x;
 	layout_unit map_y;
 	/* The box of the list's own tree whose transform a transformed group's map is (NULL: none, such as a group copied from a frame's list). */
@@ -1094,6 +1098,7 @@ void paint_budget_release(struct paint_budget *budget);
 /* The CPU reference renderer (software.c). */
 int paint_bitmap_create(struct paint_bitmap *bitmap, int width, int height);
 void paint_bitmap_release(struct paint_bitmap *bitmap);
+int paint_glyph_failed(const struct paint_item *item, uint32_t code_point, int error);
 int paint_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_software_part(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, const struct paint_clip *part);

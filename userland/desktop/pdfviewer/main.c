@@ -6,20 +6,20 @@
  */
 
 /*
- * PDF Viewer (ws079-p006): a PDF document in a Wayland window, drawn on
- * the CPU with libpdf and shown with Vulkan.
+ * PDF Viewer: a PDF document in a Wayland window, drawn on the CPU with
+ * libpdf and shown with Vulkan.
  *
  *   pdfviewer [--display=NAME] [--font=PATH] [--width=N] [--height=N]
  *             [--mode=scroll|page] [--timeout-s=N] [FILE]
  *
- * The file is opened from the command line (Files' Open With runs this
- * with the file), or with File > Open (Ctrl+O).  "Annotate in Notes"
- * (Ctrl+E) starts /usr/bin/notes on the file.  The outcome is one line on
- * standard error: PDFVIEWER DONE with the reason, or PDFVIEWER FAILED
- * naming what failed; PDFVIEWER READY says the first frame is shown.
- * ws081-p012: the touch screen scrolls with inertia, zooms with two
- * fingers and swipes pages (touch.c).  ws090-p008: the window, its input
- * and the frames shown with Vulkan are libkeiland's (kl_window).
+ * The file is opened from the command line (Files' Open With runs this with
+ * the file), or with File > Open (Ctrl+O).  "Annotate in Notes" (Ctrl+E)
+ * starts /usr/bin/notes on the file.  The outcome is one line on standard
+ * error: PDFVIEWER DONE with the reason, or PDFVIEWER FAILED naming what
+ * failed; PDFVIEWER READY says the first frame is shown.  The touch screen
+ * scrolls with inertia, zooms with two fingers and swipes pages (touch.c).
+ * The window, its input and the frames shown with Vulkan are libkeiland's
+ * (kl_window).
  */
 
 #include "window.h"
@@ -59,7 +59,7 @@
 /* The most bytes of a file's name the question before a print shows. */
 #define MAIN_ASK_NAME		80U
 
-/* An image dragged out of the window: drawn at twice the page's points, its longer side at most this (ws189-p003). */
+/* An image dragged out of the window: drawn at twice the page's points, its longer side at most this. */
 #define MAIN_DRAG_SCALE		2.0
 #define MAIN_DRAG_SIDE		2048.0
 
@@ -115,7 +115,7 @@ static struct pv_titlebar main_titlebar;
 /* The touch screen's gestures and scroller, made with the viewer (without them fingers do nothing). */
 static struct pv_touch main_touch;
 
-/* The find field inside the window where the compositor shows no titlebar (ws177-p043), made with the window. */
+/* The find field inside the window where the compositor shows no titlebar, made with the window. */
 static struct pv_bar main_bar;
 
 /*
@@ -128,14 +128,13 @@ static struct kl_file_chooser *main_chooser;
 static int main_drop_own;
 
 /*
- * The application (WS131 p017, libkeiland's kl_app): the connection, its
- * one queue of inputs (the window's, the actions of its menus and
- * controls), and the desktop's appearance, which the viewer draws in
- * (draw.c, ws089-p017).
+ * The application (libkeiland's kl_app): the connection, its one queue of
+ * inputs (the window's, the actions of its menus and controls), and the
+ * desktop's appearance, which the viewer draws in (draw.c).
  */
 static struct kl_app *main_kl;
 
-/* The print under way (ws145-p007): its request until it is answered, then its job until it ends (0 for none). */
+/* The print under way: its request until it is answered, then its job until it ends (0 for none). */
 static uint32_t main_print_request;
 static uint32_t main_print_job;
 
@@ -268,7 +267,7 @@ main(
 	if (error != 0)
 		pv_log("TOUCH failed errno=%d", error);
 
-	/* The find field inside the window (ws177-p043); without memory for it Ctrl+F does nothing without a titlebar. */
+	/* The find field inside the window; without memory for it Ctrl+F does nothing without a titlebar. */
 	error = pv_bar_open(&main_bar, options.font);
 	if (error != 0)
 		pv_log("BAR failed errno=%d", error);
@@ -506,9 +505,9 @@ main_loop(
 		}
 
 		/*
-		 * Waits; a lost connection ends the run.  A key held repeats within,
-		 * after the compositor's input, so that its release is seen first
-		 * (BUG-111).
+		 * Waits; a lost connection ends the run.  A key held repeats
+		 * within, after the compositor's input, so that its release
+		 * is seen first.
 		 */
 		status = kl_app_dispatch(main_kl, timeout);
 		if (status != 0) {
@@ -554,7 +553,7 @@ main_loop(
 		/* The print under way followed. */
 		main_print_follow();
 
-		/* The find field asked for (Ctrl+F, ws128-p004): the titlebar's, or without it the one inside the window (ws177-p043). */
+		/* The find field asked for (Ctrl+F): the titlebar's, or without it the one inside the window. */
 		if (main_app.want_find_focus) {
 			main_app.want_find_focus = 0;
 			if (main_titlebar.shown) {
@@ -571,7 +570,7 @@ main_loop(
 			pv_bar_focus(&main_bar, &main_app);
 		}
 
-		/* A drag out of the window the view asked for: the selection's words or an image (ws189-p003). */
+		/* A drag out of the window the view asked for: the selection's words or an image. */
 		if (main_app.drag_request != PV_DRAG_NONE)
 			main_drag();
 
@@ -634,7 +633,7 @@ main_frame(void)
 		started = pv_clock();
 		pv_draw(&main_app, &main_canvas);
 
-		/* The find field inside the window over it (ws177-p043), which may want the next frame. */
+		/* The find field inside the window over it, which may want the next frame. */
 		again = pv_bar_draw(&main_bar, &main_app, main_window.kui, main_pixels, (size_t)main_width, (int)main_width, (int)main_height,
 				    kl_clock_us());
 		if (again)
@@ -674,9 +673,9 @@ main_frame(void)
 }
 
 /*
- * Follows a page turn's frames (ws079-p016): the longest frame while the
- * page changes, and once it rests, the time from the action to its frame
- * shown ("TURN done", which the demo's test reads).
+ * Follows a page turn's frames: the longest frame while the page changes, and
+ * once it rests, the time from the action to its frame shown ("TURN done",
+ * which the demo's test reads).
  */
 static void
 main_turn_frame(
@@ -750,7 +749,7 @@ main_window_event(
 		return;
 	}
 
-	/* The find field inside the window takes its inputs first (ws177-p043). */
+	/* The find field inside the window takes its inputs first. */
 	taken = pv_bar_input(&main_bar, &main_app, event);
 	if (taken)
 		return;
@@ -773,7 +772,7 @@ main_window_event(
 		pv_app_event(&main_app, &input);
 		break;
 	case KL_WINDOW_AXIS:
-		/* A touch pad's fingers scroll the view as fingers do, with libkeiland's scroller (ws090-p019). */
+		/* A touch pad's fingers scroll the view as fingers do, with libkeiland's scroller. */
 		if (event->axis_source == KL_AXIS_SOURCE_FINGER) {
 			pv_touch_pad(&main_touch, &main_app, event);
 			break;
@@ -813,7 +812,7 @@ main_window_event(
 		break;
 	case KL_WINDOW_CONTROL_TEXT:
 	case KL_WINDOW_CONTROL_DONE:
-		/* The titlebar's find field's text (ws128-p004). */
+		/* The titlebar's find field's text. */
 		pv_titlebar_input(&main_titlebar, &main_app, event);
 		break;
 	case KL_WINDOW_RESIZE:
@@ -1048,14 +1047,16 @@ main_state(
 {
 	/* A clean state, so that states compare by their bytes. */
 	memset(state, 0, sizeof(*state));
-	state->has_document = main_app.has_document;
+
+	/* The document shown, which nothing acts on while the password card is over it. */
+	state->has_document = main_app.has_document && !main_app.asking_password;
 	state->count = main_app.document.count;
 	state->page = pv_app_current_page(&main_app);
 	state->mode = (int)main_app.mode;
 	state->fit = (int)main_app.fit;
 	state->thumbnails = main_app.thumbnails;
 	state->has_selection = main_app.has_selection;
-	state->has_contents = main_app.has_document && main_app.document.outline != NULL;
+	state->has_contents = state->has_document && main_app.document.outline != NULL;
 	state->contents = main_app.thumbnails && main_app.contents;
 }
 
@@ -1153,7 +1154,7 @@ main_appearance_changed(void)
 	pv_log("APPEARANCE appearance=%u accent=%u", appearance, kl_accent_get());
 }
 
-/* Gives the frame the accent the user chose and its ink, as libkeiland's theme has them (ws179-p002). */
+/* Gives the frame the accent the user chose and its ink, as libkeiland's theme has them. */
 static void
 main_accent(void)
 {
@@ -1258,8 +1259,8 @@ main_print_ask(void)
 }
 
 /*
- * Prints the document on the default printer (ws145-p007): the desktop is
- * given its file; the answer and the job's end come later as messages.
+ * Prints the document on the default printer: the desktop is given its file;
+ * the answer and the job's end come later as messages.
  */
 static void
 main_print(void)
@@ -1361,10 +1362,10 @@ main_print_follow(void)
 }
 
 /*
- * Starts the drag out of the window the view asked for (ws189-p003): the
- * selection's words as text, or the image under a press held still as a
- * picture (the page drawn within its corners, a PNG), with the picture
- * under the pointer.  The press is the drag's from here.
+ * Starts the drag out of the window the view asked for: the selection's words
+ * as text, or the image under a press held still as a picture (the page drawn
+ * within its corners, a PNG), with the picture under the pointer.  The press
+ * is the drag's from here.
  */
 static void
 main_drag(void)

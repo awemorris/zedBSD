@@ -197,6 +197,10 @@ fm_input_motion(
 	app->hover_kind = kind;
 	app->hover_index = index;
 	app->hover_moved = 1;
+
+	/* Drawing only the lit regions could cut Today's ring: the whole frame then. */
+	if (app->home_key_kind != FM_HIT_NONE)
+		app->dirty = 1;
 }
 
 /*
@@ -281,6 +285,10 @@ fm_input_button(
 		if (taken != 0)
 			return;
 	}
+
+	/* A press takes over from the keyboard: Today's ring goes. */
+	if (event->pressed != 0)
+		fm_home_key_clear(app);
 
 	/* A press, and the selection it left. */
 	if (event->pressed != 0) {
@@ -427,6 +435,13 @@ fm_input_key(
 
 	/* The file operations' keys. */
 	handled = input_operation_key(app, event);
+	if (handled != 0) {
+		input_report(app);
+		return;
+	}
+
+	/* Today's cards and rows take the arrows, Tab, and Enter and Esc on the one chosen. */
+	handled = fm_home_key(app, event);
 	if (handled != 0) {
 		input_report(app);
 		return;
@@ -1604,6 +1619,8 @@ input_button(
 		fm_action_empty_trash(app);
 	} else if (index == FM_BUTTON_CLEAR_RECENTS) {
 		fm_action_clear_recents(app);
+	} else if (index == FM_BUTTON_EXTRACT_CANCEL) {
+		fm_extract_cancel(app);
 	} else if (index == FM_BUTTON_CLOUD_DOWNLOAD) {
 		item = fm_preview_item(app);
 		if (item >= 0) {

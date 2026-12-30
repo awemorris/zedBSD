@@ -6,15 +6,14 @@
  */
 
 /*
- * The canvas of Image Viewer (ws091): the viewer's own words and cards,
- * drawn over the image (which the presenter draws beneath it) only when
- * they change.  The canvas is clear wherever the image or the window's
- * glass should show.
+ * The canvas of Image Viewer: the viewer's own words and cards, drawn over
+ * the image (which the presenter draws beneath it) only when they change.
+ * The canvas is clear wherever the image or the window's glass should show.
  *
- * It holds the empty window (the mark, what to do, the Open button),
- * the card of an image that cannot be shown, the chip at the bottom (the
- * image's name, its place in the folder, its size and the zoom), a
- * message (the file chooser is libkeiland's window of its own, ws090-p008).
+ * It holds the empty window (the mark, what to do, the Open button), the card
+ * of an image that cannot be shown, the chip at the bottom (the image's name,
+ * its place in the folder, its size and the zoom), a message (the file
+ * chooser is libkeiland's window of its own).
  */
 
 #include "imageview.h"
@@ -305,8 +304,8 @@ draw_mark(
 	unsigned pixels)
 {
 	/*
-	 * The layers at the size last drawn (zero before the first); a new size
-	 * renders them again.  They live for the program's life.
+	 * The layers at the size last drawn (zero before the first); a new
+	 * size renders them again.  They live for the program's life.
 	 */
 	static uint8_t layers[KL_MARK_LAYERS][DRAW_MARK_MAX * DRAW_MARK_MAX];
 	static unsigned layers_pixels;

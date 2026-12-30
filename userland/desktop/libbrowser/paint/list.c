@@ -39,12 +39,11 @@
  * offset, blurred by the renderer (it computes each pixel's share of the
  * shape under a Gaussian of half the blur radius); an outline is four rectangles around the border box (rows of
  * its corners as a border's around a round one); and
- * a box's opacity scales the
- * alpha of the rectangles, text and images painted for it and its content
- * (an inline box's own background and borders, and an inline block, float or
- * inline replaced box inside it, with the opacity of the inline boxes around
- * them; a positioned box, painted in its own turn, with its ancestors'), a box
- * of no opacity painting nothing.  A clip-path inset() clips the box's
+ * a box's opacity makes
+ * a group of what is painted for it and its content, whose picture is drawn with
+ * it; when none of the group's items covers another (a line of text, an icon) it
+ * scales the alpha of each instead, which looks the same and takes no picture.  A
+ * box of no opacity paints nothing.  A clip-path inset() clips the box's
  * painting, its shadows included, to its border box moved in (or out) by the
  * inset.
  */
@@ -55,6 +54,7 @@
 #include "svg/svg-filter-program.h"
 #include "vector/vec-raster.h"
 #include "paint/instance.h"
+#include "paint/mapping.h"
 #include "vector/vec-rrect.h"
 #include "userland/desktop/artwork/compose.h"
 #include "userland/desktop/portable.h"
@@ -90,8 +90,26 @@
 /* The largest font size a text item's glyphs are drawn at (the rasterizer draws none larger). */
 #define LIST_TEXT_PIXELS_MAX	1024.0f
 
+/* The most parts of a stretched operator's glyph drawn: taller ones end past any window. */
+#define LIST_MATH_PARTS		512
+
+/* The corners of a root's sign, and the lines through each row of pixels its coverage is sampled on. */
+#define LIST_SURD_POINTS	9
+#define LIST_SURD_LINES		4
+
+/* The left of the least ink of a root's sign and its width, in em. */
+#define LIST_SURD_LEAST		0.051f
+#define LIST_SURD_WIDTH		0.71f
+
+/* The most bands of pixel rows a root's sign is painted in (a taller one has bands of several rows), and the widest em it is drawn at. */
+#define LIST_SURD_BANDS		4096
+#define LIST_SURD_EM		2048.0f
+
 /* The deepest boxes the search for the columns in use looks into. */
 #define LIST_COLUMN_DEPTH	64
+
+/* The most items of a faded group that are looked at for covering one another (each against the ones before it). */
+#define LIST_FADE_BOXES		64
 
 /* An opacity at or under which a box and its content are not painted at all. */
 #define LIST_OPACITY_NONE	0.002f
@@ -123,6 +141,10 @@
 /* The most pixels a clip-path's coverage is drawn in (stretched over a larger shape), and the longest side of a shape drawn at all. */
 #define LIST_CLIP_PIXELS		(4.0f * 1024.0f * 1024.0f)
 #define LIST_CLIP_SIDE			65536
+
+/* The most rows a corner where two borders meet is drawn in (a taller one's rows are taller), and the most dashes along a side (a longer one's are further apart). */
+#define LIST_CORNER_ROWS	16384
+#define LIST_DASHES_MAX		262144
 
 /* A gradient's tile of this many pixels or more is painted from a color ramp; a smaller one is drawn whole. */
 #define LIST_RAMP_GRADIENT_PIXELS	(128 * 128)
@@ -405,6 +427,16 @@ struct list_caption_place {
  */
 struct list_text_fill;
 
+/* How many of the gradients drawn last a walk keeps for the boxes after them. */
+#define LIST_GRADIENTS_KEPT	8
+
+/* A gradient drawn, the list its bitmap lasts as long as (NULL: an empty place), and the bitmap. */
+struct list_gradient_kept {
+	const struct paint_list *list;
+	const struct css_gradient *gradient;
+	const struct img_bitmap *bitmap;
+};
+
 struct list_walk {
 	struct paint_list *list;
 	struct text_system *text;
@@ -431,6 +463,9 @@ struct list_walk {
 	int loop_groups;
 	/* The layers whose filter groups are open in that loop. */
 	const struct layout_box *groups[16];
+	/* The gradients drawn last, and the place the next one takes. */
+	struct list_gradient_kept gradients[LIST_GRADIENTS_KEPT];
+	unsigned gradient_next;
 	/* The index of each open group's PAINT_GROUP item, which is fitted to what it holds when it ends. */
 	size_t group_items[16];
 	/* How many clips were added around each open group (those of the boxes around its box, which cut it after it is filtered or turned). */
@@ -535,6 +570,15 @@ struct list_shape {
 	layout_unit width;
 	layout_unit height;
 	layout_unit radius[4][2];
+};
+
+/* What an item of a faded group covers, and how thin a part of it another may cover without counting (list_fade_apart). */
+struct list_fade_box {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit thin;
 };
 
 /*
@@ -643,7 +687,7 @@ static void list_flow(struct list_walk *walk, const struct layout_box *box, cons
 static const struct layout_box **list_children_ordered(const struct layout_box *box);
 static const struct layout_box *list_child(const struct layout_box *from, const struct layout_box **ordered, size_t index);
 static void list_backdrop(struct list_walk *walk, const struct layout_box *box);
-static void list_group_end(struct list_walk *walk, size_t start, const struct layout_box *box, const struct layout_box *placed, int layered, float pending, float applied);
+static void list_group_end(struct list_walk *walk, size_t start, const struct layout_box *box, const struct layout_box *placed, int layered, float opacity);
 static int list_filter_url(const struct layout_box *box);
 static int list_filter_programs(struct list_walk *walk, size_t start, const struct layout_box *box, const struct layout_box *placed, int layered);
 static int list_filter_bounds(struct list_walk *walk, size_t start, layout_unit bounds[4]);
@@ -665,12 +709,16 @@ static void list_group_fit(struct list_walk *walk, size_t start, size_t end);
 static int list_remap_run(struct paint_list *list, size_t first, size_t end, const struct layout_box *const *boxes, const struct layout_paint_map *maps, size_t count,
     size_t *found, struct wb_vector *edits);
 static void list_group_turned_bounds(const struct paint_item *group, layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height);
+static void list_group_map(struct paint_item *group, const struct layout_paint_map *map);
+static void list_group_map_scale(struct paint_item *group, float scale_x, float scale_y);
 static void list_group_begin(struct list_walk *walk, const struct layout_box *box);
-static int list_backdrop_before(const struct layout_box *box);
+static int list_backdrop_before(const struct list_walk *walk, const struct layout_box *box);
 static void list_group_backdrop(struct list_walk *walk, const struct layout_box *box, int around);
 static void list_groups_close(struct list_walk *walk, const struct layout_box *layer);
 static void list_layer_groups(struct list_walk *walk, const struct layout_box *layer);
 static int list_filter_grouped(const struct layout_box *box);
+static int list_opacity_grouped(const struct list_walk *walk, const struct layout_box *box);
+static int list_group_holds(const struct list_walk *walk, const struct layout_box *box);
 static int list_box_turns(const struct layout_box *box);
 static int list_effect_grouped(const struct list_walk *walk, const struct layout_box *box);
 static int list_box_isolates(const struct list_walk *walk, const struct layout_box *box);
@@ -698,6 +746,9 @@ static int list_paints_whole(const struct list_walk *walk, const struct layout_b
 static int list_box_grouped(const struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int part);
 static void list_filter_items(struct list_walk *walk, const struct layout_box *box, const struct css_filter *filters, int filter_count, int kind);
 static void list_fade(struct list_walk *walk, size_t first, float opacity);
+static int list_fade_apart(const struct list_walk *walk, size_t start);
+static int list_fade_area(const struct paint_item *item, struct list_fade_box *area);
+static int list_fade_meets(const struct list_fade_box *one, const struct list_fade_box *other);
 static void list_scale(struct list_walk *walk, size_t first, const struct layout_box *box);
 static layout_unit list_scale_side(const struct paint_item *item, layout_unit length, float scale, layout_unit origin, layout_unit *start);
 static int list_border_shape(const struct layout_box *box, struct list_shape *shape);
@@ -721,6 +772,7 @@ static void list_shadow_open(layout_unit *x, layout_unit *y, layout_unit *width,
     layout_unit beyond);
 static layout_unit list_shadow_unit(int64_t value);
 static layout_unit list_shadow_length(float px);
+static void list_whole_shape(struct list_shape *shape);
 static layout_unit list_whole_pixel(int64_t position);
 static void list_inset_shadows(struct list_walk *walk, const struct layout_box *box, int open);
 static void list_inset_shadow(struct list_walk *walk, const struct list_shape *padding, const struct css_shadow *shadow, int open);
@@ -729,9 +781,9 @@ static void list_grow_shape(const struct list_shape *shape, layout_unit amount, 
 static void list_outline(struct list_walk *walk, const struct layout_box *box);
 static const struct layout_box *list_table_grid(const struct layout_box *box, struct layout_box *grid);
 static const struct layout_box *list_fieldset(const struct layout_box *box, struct layout_box *framed, const struct layout_box **legend);
-static float list_inline_opacity(const struct layout_box *box, const struct layout_box *top);
-static float list_inline_own_opacity(const struct layout_box *box);
-static float list_layer_opacity(const struct layout_box *layer, const struct layout_box *top);
+static float list_inline_opacity(const struct list_walk *walk, const struct layout_box *box);
+static float list_inline_own_opacity(const struct list_walk *walk, const struct layout_box *box);
+static float list_layer_opacity(const struct list_walk *walk, const struct layout_box *layer, const struct layout_box *top);
 static void list_layer_scale(struct list_walk *walk, size_t first, const struct layout_box *layer, const struct layout_box *top);
 static int list_clip_path(struct list_walk *walk, const struct layout_box *box);
 static void list_clip_push(struct list_walk *walk, const struct layout_clip_shape *shape, layout_unit origin_x, layout_unit origin_y);
@@ -743,6 +795,11 @@ static int list_inline_paints(const struct layout_box *box, int outline);
 static uint32_t list_side_color(const struct layout_box *box, int side);
 static void list_borders(struct list_walk *walk, const struct layout_box *box);
 static void list_column_rules(struct list_walk *walk, const struct layout_box *box);
+static void list_math(struct list_walk *walk, const struct layout_box *box);
+static void list_math_glyph(struct list_walk *walk, const struct layout_box *box);
+static void list_surd(struct list_walk *walk, const struct layout_box *box, layout_unit left, layout_unit line_top, layout_unit bottom);
+static size_t list_surd_crossings(float points[LIST_SURD_POINTS][2], float height, float *crossings);
+static float list_surd_cover(float crossings[LIST_SURD_LINES][LIST_SURD_POINTS], const size_t *counts, int column);
 static int list_columns_used(const struct layout_box *box, const struct list_area *run, layout_unit pitch, int mirror, int depth);
 static void list_cut_borders(struct list_walk *walk, const struct layout_box *box, const struct layout_box *legend, const struct list_shape *rounded);
 static void list_collapsed_borders(struct list_walk *walk, const struct layout_box *box);
@@ -833,6 +890,7 @@ static void list_replaced_vertical(struct list_walk *walk, const struct layout_f
 static void list_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_pdf(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static int list_clip_content(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
+static int list_image_overflows(const struct layout_box *box);
 static void list_image_fit(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, int clipped);
 static void list_image_shown(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static void list_captions(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, layout_unit image_top, layout_unit image_height);
@@ -879,6 +937,8 @@ static uint32_t list_control_color(const struct css_style *style);
 static int list_caret_offset(const struct layout_units_line *line, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
 static void list_textarea(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static void list_list_box(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font);
+static layout_unit list_corner_step(layout_unit tall);
+static layout_unit list_row_lead(const struct layout_list_row *entry, layout_unit wide, layout_unit label);
 static void list_list_bar(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, const struct layout_list_bar *bar);
 static void list_select(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static void list_control_record(struct list_walk *walk, const struct layout_box *box, struct dom_control *control, const struct list_area *content, const struct text_font *font, layout_unit text_x, layout_unit caret_x, layout_unit line_top, layout_unit ascent);
@@ -1015,6 +1075,7 @@ paint_build_items(
 	float fade;
 	size_t flow_index;
 	size_t index;
+	int held;
 	int clips;
 	int error;
 
@@ -1091,6 +1152,12 @@ paint_build_items(
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
 			list_layer_groups(&walk, layer);
+			fade = 1.0f;
+			for (up = layer->parent; up != NULL && up->vt_tree; up = up->parent) {
+				held = list_group_holds(&walk, up);
+				if (!held)
+					fade *= up->style->opacity;
+			}
 			clips = list_layer_clips(&walk, layer, NULL, 1);
 			first = list->items.count;
 
@@ -1213,12 +1280,13 @@ list_turn_paint(
 
 	/* A layer is painted apart from its ancestors, so their opacity is applied here; one of none paints nothing. */
 	layer = turn->box;
-	fade = list_layer_opacity(layer, NULL);
+	fade = list_layer_opacity(NULL, layer, NULL);
 	if (fade <= LIST_OPACITY_NONE)
 		return;
 
-	/* The groups and clips around it, and the pin that moves it. */
+	/* The groups and clips around it, and the pin that moves it; a group applies its box's opacity when it ends. */
 	list_layer_groups(walk, layer);
+	fade = list_layer_opacity(walk, layer, NULL);
 	clips = list_layer_clips(walk, layer, NULL, 1);
 	list_pin_box(walk, layer);
 
@@ -1655,7 +1723,7 @@ paint_around_begin(
 	count = layout_layer_clips(box, clips, LAYOUT_CLIP_DEPTH);
 	clip = 0;
 	maps = 0;
-	for (up = box; up != NULL && around->count < PAINT_AROUND_DEPTH; up = layout_above(up)) {
+	for (up = box; up != NULL && around->count < PAINT_AROUND_DEPTH; up = layout_map_above(up)) {
 		cut = up == box ? own && layout_clip_axes(up) != 0U : clip < count && clips[clip] == up;
 		if (up != box && cut)
 			clip++;
@@ -1684,12 +1752,7 @@ paint_around_begin(
 				item.width = up->border[CSS_LEFT] + up->padding[CSS_LEFT] + up->width + up->padding[CSS_RIGHT] + up->border[CSS_RIGHT];
 				item.height = up->border[CSS_TOP] + up->padding[CSS_TOP] + up->height + up->padding[CSS_BOTTOM] + up->border[CSS_BOTTOM];
 				item.transformed = 1;
-				item.map[0] = map.a;
-				item.map[1] = map.b;
-				item.map[2] = map.c;
-				item.map[3] = map.d;
-				item.map_x = map.origin_x;
-				item.map_y = map.origin_y;
+				list_group_map(&item, &map);
 				item.turned_by = up;
 				item.magnify = list_magnify(up);
 				item.pin = layout_pin_of(tree, up);
@@ -2870,7 +2933,7 @@ list_box_part(
 {
 	size_t first;
 	size_t group_at;
-	float pending;
+	int held;
 	int positioned;
 	int clipped;
 	int grouped;
@@ -2921,16 +2984,12 @@ list_box_part(
 	/* A transformed box scales what was painted for it. */
 	list_scale(walk, first, box);
 
-	/* A translucent box fades what was painted for it (one whose group has a filter's program, its filtered pixels, at its end). */
-	pending = 1.0f;
-	if (grouped && list_filter_url(box))
-		pending = box->style->opacity;
-	else if (box->style->opacity < 1.0f)
-		list_fade(walk, first, box->style->opacity);
-
-	/* The box's filter group ends with its painting. */
+	/* A translucent box fades what was painted for it: its group at its end (the loop's group of a layer when that ends), or each item. */
+	held = list_group_holds(walk, box);
 	if (grouped)
-		list_group_end(walk, group_at, box, box, 0, pending, 1.0f);
+		list_group_end(walk, group_at, box, box, 0, box->style->opacity);
+	else if (box->style->opacity < 1.0f && !held)
+		list_fade(walk, first, box->style->opacity);
 }
 
 /* Tells whether a box's painting is its own filter group (a layer's is the loop's when the loop makes the groups). */
@@ -2989,12 +3048,7 @@ list_group_begin(
 	layout_paint_map(box, &map);
 	item = wb_vector_at(&walk->list->items, at);
 	item->transformed = 1;
-	item->map[0] = map.a;
-	item->map[1] = map.b;
-	item->map[2] = map.c;
-	item->map[3] = map.d;
-	item->map_x = map.origin_x;
-	item->map_y = map.origin_y;
+	list_group_map(item, &map);
 	item->turned_by = box;
 	item->magnify = list_magnify(box);
 }
@@ -3009,11 +3063,10 @@ list_groups_close(
 	const struct layout_box *box;
 	const struct layout_box *placed;
 	struct layout_box lined;
-	float applied;
 	int clips;
 
 	while (walk->group_depth > 0) {
-		for (up = layer; up != NULL; up = layout_above(up)) {
+		for (up = layer; up != NULL; up = layout_map_above(up)) {
 			if (up == walk->groups[walk->group_depth - 1])
 				break;
 		}
@@ -3023,7 +3076,7 @@ list_groups_close(
 		if (walk->error != 0)
 			continue;
 
-		/* The items of its layers are faded by its opacity and its ancestors' already, and scaled by their scales. */
+		/* The items of its layers are scaled by its ancestors' scales already. */
 		box = walk->groups[walk->group_depth];
 		placed = NULL;
 		if (box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_ANONYMOUS_BLOCK) {
@@ -3034,8 +3087,7 @@ list_groups_close(
 			lined.y = walk->group_y[walk->group_depth];
 			placed = &lined;
 		}
-		applied = box->style->opacity * list_layer_opacity(box, NULL);
-		list_group_end(walk, walk->group_items[walk->group_depth], box, placed, 1, 1.0f, applied);
+		list_group_end(walk, walk->group_items[walk->group_depth], box, placed, 1, box->style->opacity);
 
 		/* The clips around a group that turns what is in it end after it. */
 		for (clips = walk->group_clips[walk->group_depth]; clips > 0; clips--)
@@ -3050,9 +3102,38 @@ list_filter_grouped(const struct layout_box *box)
 	return box->style->filter_count != 0 && box->parent != NULL;
 }
 
+/* Tells whether a box's opacity makes a group of its painting (not the root's, nor in a capture of a view transition, whose loop makes no groups). */
+static int
+list_opacity_grouped(
+	const struct list_walk *walk,
+	const struct layout_box *box)
+{
+	return walk->loop_groups && box->style->opacity < 1.0f && box->parent != NULL;
+}
+
+/* Tells whether the loop over the layers has a box's group open: the group applies the box's opacity when it ends. */
+static int
+list_group_holds(
+	const struct list_walk *walk,
+	const struct layout_box *box)
+{
+	int open;
+
+	/* Each open group. */
+	for (open = 0; open < walk->group_depth; open++) {
+		if (walk->groups[open] == box)
+			return 1;
+	}
+
+	/* None is the box's. */
+	return 0;
+}
+
 /* Tells whether a box's backdrop is drawn before its filter group starts (a group is drawn apart and sees nothing under it); one that turns keeps it inside. */
 static int
-list_backdrop_before(const struct layout_box *box)
+list_backdrop_before(
+	const struct list_walk *walk,
+	const struct layout_box *box)
 {
 	int grouped;
 	int turns;
@@ -3060,7 +3141,7 @@ list_backdrop_before(const struct layout_box *box)
 	/* Only a box with a backdrop filter whose own filter makes a group. */
 	if (box->style->backdrop_filter_count == 0)
 		return 0;
-	grouped = list_filter_grouped(box);
+	grouped = list_filter_grouped(box) || (box->kind != LAYOUT_INLINE && list_opacity_grouped(walk, box));
 	if (!grouped)
 		return 0;
 
@@ -3095,7 +3176,7 @@ list_group_backdrop(
 	 * Only a box whose backdrop goes before its group, and that paints its own.  An inline box has no border box of
 	 * its own here (its spans are where its lines put them, and its group is fitted to them): it draws none.
 	 */
-	before = list_backdrop_before(box);
+	before = list_backdrop_before(walk, box);
 	if (!before || box->kind == LAYOUT_INLINE || box->style->visibility == LIST_VISIBILITY_HIDDEN || walk->error != 0)
 		return;
 
@@ -3103,7 +3184,7 @@ list_group_backdrop(
 	fade = 1.0f;
 	clips = 0;
 	if (around) {
-		fade = list_layer_opacity(box, NULL);
+		fade = list_layer_opacity(walk, box, NULL);
 		if (fade <= LIST_OPACITY_NONE)
 			return;
 		clips = list_layer_clips(walk, box, NULL, 1);
@@ -3115,7 +3196,7 @@ list_group_backdrop(
 	clipped = list_clip_path(walk, box);
 	at = walk->list->items.count;
 	list_backdrop(walk, box);
-	if (walk->list->items.count > at)
+	if (walk->list->items.count > at && list_filter_grouped(box))
 		list_filter_items(walk, box, box->style->filters, box->style->filter_count, PAINT_BACKDROP);
 	if (clipped)
 		list_unclip(walk);
@@ -3157,7 +3238,7 @@ list_effect_grouped(
 	const struct list_walk *walk,
 	const struct layout_box *box)
 {
-	return list_filter_grouped(box) || list_box_turns(box) || (walk->blends != 0 && list_box_blends(box)) || list_box_isolates(walk, box) || list_mask_grouped(walk, box);
+	return list_filter_grouped(box) || list_opacity_grouped(walk, box) || list_box_turns(box) || (walk->blends != 0 && list_box_blends(box)) || list_box_isolates(walk, box) || list_mask_grouped(walk, box);
 }
 
 /* Tells whether a box's mask makes its painting a group (one that paints only its background color is masked by list_mask instead). */
@@ -4032,7 +4113,7 @@ list_layer_groups(
 
 	list_groups_close(walk, layer);
 	count = 0;
-	for (up = layer; up != NULL; up = layout_above(up)) {
+	for (up = layer; up != NULL; up = layout_map_above(up)) {
 		if (!list_effect_grouped(walk, up))
 			continue;
 		for (open = 0; open < walk->group_depth; open++) {
@@ -4359,7 +4440,7 @@ list_box_own(
 		list_shadows(walk, paint_box, 0);
 
 	/* The backdrop filter works on what is drawn so far, under the box's own background (one whose filter makes a group drew it before the group). */
-	before = list_backdrop_before(box);
+	before = list_backdrop_before(walk, box);
 	if (own && box->style->backdrop_filter_count != 0 && box->parent != NULL && !before)
 		list_backdrop(walk, paint_box);
 
@@ -4402,6 +4483,13 @@ list_box_own(
 	/* The lines between its columns. */
 	if (own && box->style->column_rule_style != CSS_BORDER_NONE && box->style->column_rule_style != CSS_BORDER_HIDDEN)
 		list_column_rules(walk, box);
+
+	/*
+	 * A formula's fraction bar, a root's line and sign, or a stretched operator's glyph (math.c keeps a line of no
+	 * height and no glyph when there is none).
+	 */
+	if (own && box->style->math && (box->math_line[3] > 0 || box->math_glyph != NULL))
+		list_math(walk, box);
 
 	/* The theme draws the progress bar. */
 	if (own && themed && !framed)
@@ -4616,7 +4704,7 @@ list_inline_floats(
 		if (child->out_of_flow || child->atomic)
 			continue;
 		if (child->floating != CSS_FLOAT_NONE) {
-			opacity = list_inline_opacity(child, walk->inline_turn);
+			opacity = list_inline_opacity(walk, child);
 			if (opacity <= LIST_OPACITY_NONE)
 				continue;
 			clips = list_inline_clips(walk, block, box);
@@ -4829,6 +4917,8 @@ list_dash_count(
 
 	/* The two counts around the length over a dash and a gap. */
 	fewer = (length + gap) / (dash + gap);
+	if (fewer > LIST_DASHES_MAX)
+		return LIST_DASHES_MAX;
 	more = fewer + 1;
 	if (more < 2)
 		return 1;
@@ -4972,6 +5062,19 @@ list_mitered(
 	return row_count != 1 || column_count != 1 || rows[0].color != columns[0].color;
 }
 
+/* Tells how tall the rows are that a corner (tall) is drawn in: a pixel, or more for one too tall for so many. */
+static layout_unit
+list_corner_step(
+	layout_unit tall)
+{
+	/* The rows of a corner of this height, a pixel each. */
+	if (tall / LAYOUT_UNIT <= LIST_CORNER_ROWS)
+		return LAYOUT_UNIT;
+
+	/* So many rows, and no more. */
+	return tall / LIST_CORNER_ROWS;
+}
+
 /*
  * Draws a mitered corner (across: the top or bottom, down: the left or
  * right), a pixel row at a time: the part of a row nearer the outer edge
@@ -4990,6 +5093,7 @@ list_corner(
 	layout_unit tall;
 	layout_unit wide;
 	layout_unit row;
+	layout_unit step;
 	layout_unit next;
 	layout_unit split;
 	layout_unit from;
@@ -5005,8 +5109,9 @@ list_corner(
 	wide = edges->side[down];
 	row_count = list_bands(edges, across, rows);
 	column_count = list_bands(edges, down, columns);
+	step = list_corner_step(tall);
 	for (row = 0; row < tall && walk->error == 0; row = next) {
-		next = row + LAYOUT_UNIT;
+		next = row + step;
 		if (next > tall)
 			next = tall;
 		split = (layout_unit)((int64_t)wide * (row + next) / 2 / tall);
@@ -5357,6 +5462,309 @@ list_column_rules(
 		    spanning->margin[CSS_BOTTOM];
 		spanning = spanning->next;
 	}
+}
+
+/*
+ * Draws the glyph of a stretched operator or of a root's sign, the parts of
+ * an assembly one over the other from the bottom up, or across one after the
+ * other on the baseline.
+ */
+static void
+list_math_glyph(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct layout_math_glyph *sign;
+	const struct text_math_part *part;
+	struct paint_glyph *drawn;
+	struct paint_item item;
+	struct text_glyph glyph;
+	float bottom;
+	float left;
+	int repeats;
+	int drawn_parts;
+	int index;
+	int again;
+	int error;
+
+	/* What every part shares: the font, the element's color and the place from the left. */
+	sign = box->math_glyph;
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_TEXT;
+	item.font = sign->font;
+	item.color = box->style->color;
+	item.width = sign->width;
+	item.x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + sign->x;
+	bottom = layout_to_px(box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + sign->bottom);
+
+	/*
+	 * Each part with the bottom (across, the left) of its ink on that of its
+	 * place; no more of them than the limit.
+	 */
+	left = layout_to_px(item.x);
+	drawn_parts = 0;
+	for (index = 0; index < sign->shape.count; index++) {
+		part = &sign->shape.part[index];
+		repeats = part->extender ? sign->shape.repeat : 1;
+		for (again = 0; again < repeats && drawn_parts < LIST_MATH_PARTS; again++) {
+			error = text_glyph(walk->text, &sign->font, part->glyph, 0, &glyph);
+			if (error != 0) {
+				walk->error = error;
+				return;
+			}
+			drawn = wb_arena_alloc(&walk->list->arena, sizeof(*drawn));
+			if (drawn == NULL) {
+				walk->error = ENOMEM;
+				return;
+			}
+			memset(drawn, 0, sizeof(*drawn));
+			drawn->code_point = part->glyph;
+			item.glyphs = drawn;
+			item.glyph_count = 1;
+			if (sign->across) {
+				item.x = layout_from_px(left) - (layout_unit)glyph.left * LAYOUT_UNIT;
+				item.y = layout_from_px(bottom);
+				left += part->length - sign->shape.overlap;
+			} else {
+				item.y = layout_from_px(bottom) - (layout_unit)(glyph.height - glyph.top) * LAYOUT_UNIT;
+				bottom -= part->length - sign->shape.overlap;
+			}
+			error = list_push_text(walk, &item);
+			if (error != 0) {
+				walk->error = error;
+				return;
+			}
+			drawn_parts++;
+		}
+	}
+}
+
+/* Adds the line of a fraction or of a root, and the root's sign, in the box's text color. */
+static void
+list_math(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	layout_unit left;
+	layout_unit top;
+	layout_unit line_top;
+	layout_unit line_bottom;
+	layout_unit sign_left;
+
+	/* The line, where math.c placed it in the content box. */
+	left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+
+	/* Its edges on whole pixels, at least one pixel of them: a line thinner than a pixel is not lost. */
+	line_top = list_snap_pixel(top + box->math_line[1] + LAYOUT_UNIT / 2, 0);
+	line_bottom = list_snap_pixel(top + box->math_line[1] + box->math_line[3] + LAYOUT_UNIT / 2, 0);
+	if (line_bottom <= line_top)
+		line_bottom = line_top + LAYOUT_UNIT;
+	if (box->math_line[3] > 0)
+		list_rect(walk, left + box->math_line[0], line_top, box->math_line[2], line_bottom - line_top, box->style->color);
+
+	/* A sign drawn with a glyph: a stretched operator's or a root's. */
+	if (box->math_glyph != NULL) {
+		list_math_glyph(walk, box);
+		return;
+	}
+
+	/*
+	 * A root's sign ends where its line starts (read from the right, starts
+	 * where its line ends), and reaches from the line to the content's bottom.
+	 */
+	if (box->math_surd == 0)
+		return;
+	sign_left = left + box->math_line[0] - box->math_surd;
+	if (box->style->direction == CSS_DIRECTION_RTL)
+		sign_left = left + box->math_line[0] + box->math_line[2];
+	list_surd(walk, box, sign_left, line_top, top + box->height);
+}
+
+/*
+ * Paints a root's sign: a polygon given in em, its two top corners at the
+ * line's top and the others above the content's bottom (drawn shorter when
+ * the sign is less than 1em tall), rasterized by pixel runs of rows.  Read
+ * from the right, it is turned round.
+ */
+static void
+list_surd(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	layout_unit left,
+	layout_unit line_top,
+	layout_unit bottom)
+{
+	/* The corners, x from the sign's left and y up from its bottom, in em; a y of 1 stands for the line's top. */
+	static const float shape[LIST_SURD_POINTS][2] = {
+		{ 0.274f, 0.0f },
+		{ 0.139f, 0.38f },
+		{ 0.051f, 0.38f },
+		{ 0.051f, 0.45f },
+		{ 0.194f, 0.45f },
+		{ 0.307f, 0.121f },
+		{ 0.639f, 1.0f },
+		{ 0.71f, 1.0f },
+		{ 0.339f, 0.0f }
+	};
+	float points[LIST_SURD_POINTS][2];
+	float crossings[LIST_SURD_LINES][LIST_SURD_POINTS];
+	size_t counts[LIST_SURD_LINES];
+	uint32_t color;
+	uint32_t alpha;
+	float em;
+	float high;
+	float low;
+	float reach;
+	float cover;
+	float next;
+	float height;
+	size_t corner;
+	int first;
+	int last;
+	int step;
+	int rows;
+	int row;
+	int sample;
+	int column;
+	int columns_first;
+	int columns_last;
+	int start;
+	int rtl;
+
+	/* The size of the sign, and how far it reaches. */
+	em = box->style->font_size;
+	if (em > LIST_SURD_EM)
+		em = LIST_SURD_EM;
+	high = layout_to_px(line_top);
+	low = layout_to_px(bottom);
+	if (em <= 0.0f || low <= high)
+		return;
+	reach = low - high;
+	if (reach > em)
+		reach = em;
+
+	/* The corners in pixels, x from the sign's left and y down the page. */
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
+	for (corner = 0; corner < LIST_SURD_POINTS; corner++) {
+		points[corner][0] = shape[corner][0] * em;
+		if (rtl)
+			points[corner][0] = (LIST_SURD_WIDTH - shape[corner][0]) * em;
+		points[corner][1] = low - shape[corner][1] * reach;
+		if (shape[corner][1] == 1.0f)
+			points[corner][1] = high;
+	}
+
+	/* The rows of pixels it is on, in bands when there are very many, and the columns it reaches. */
+	first = (int)floorf(high);
+	last = (int)ceilf(low);
+	step = (last - first + LIST_SURD_BANDS - 1) / LIST_SURD_BANDS;
+	if (step < 1)
+		step = 1;
+	columns_first = (int)floorf(LIST_SURD_LEAST * em);
+	columns_last = (int)ceilf(LIST_SURD_WIDTH * em);
+	if (rtl) {
+		columns_first = 0;
+		columns_last = (int)ceilf((LIST_SURD_WIDTH - LIST_SURD_LEAST) * em);
+	}
+	color = box->style->color;
+
+	/* The runs of each band's pixels. */
+	for (row = first; row < last && walk->error == 0; row += step) {
+		/* Where the lines through the band cross the sign's edges. */
+		for (sample = 0; sample < LIST_SURD_LINES; sample++) {
+			height = (float)row + ((float)sample + 0.5f) * (float)step / (float)LIST_SURD_LINES;
+			counts[sample] = list_surd_crossings(points, height, crossings[sample]);
+		}
+
+		/* The band is of the rows left when it is the last one. */
+		rows = last - row;
+		if (rows > step)
+			rows = step;
+
+		/* Each run of pixels of one coverage is one rectangle. */
+		start = columns_first;
+		cover = list_surd_cover(crossings, counts, columns_first);
+		for (column = columns_first + 1; column <= columns_last; column++) {
+			next = 0.0f;
+			if (column < columns_last)
+				next = list_surd_cover(crossings, counts, column);
+			if (next == cover && column < columns_last)
+				continue;
+
+			/* A pixel the edges cut is as faint as it is little covered. */
+			alpha = (uint32_t)((float)(color >> 24) * cover + 0.5f);
+			list_rect(walk, left + start * LAYOUT_UNIT, row * LAYOUT_UNIT, (column - start) * LAYOUT_UNIT, rows * LAYOUT_UNIT,
+			    (alpha << 24) | (color & 0x00ffffffU));
+			start = column;
+			cover = next;
+		}
+	}
+}
+
+/* Gives the places, in order, where a level line crosses the edges of a root's sign, and how many there are. */
+static size_t
+list_surd_crossings(
+	float points[LIST_SURD_POINTS][2],
+	float height,
+	float *crossings)
+{
+	float crossing;
+	size_t count;
+	size_t corner;
+	size_t next;
+	size_t at;
+	int above;
+	int next_above;
+
+	count = 0;
+	for (corner = 0; corner < LIST_SURD_POINTS; corner++) {
+		/* An edge is crossed when its ends are on the two sides of the line. */
+		next = (corner + 1U) % LIST_SURD_POINTS;
+		above = points[corner][1] <= height;
+		next_above = points[next][1] <= height;
+		if (above == next_above)
+			continue;
+		crossing = points[corner][0] +
+		    (height - points[corner][1]) * (points[next][0] - points[corner][0]) / (points[next][1] - points[corner][1]);
+
+		/* Kept in order. */
+		for (at = count; at > 0U && crossings[at - 1U] > crossing; at--)
+			crossings[at] = crossings[at - 1U];
+		crossings[at] = crossing;
+		count++;
+	}
+
+	/* The count of crossings. */
+	return count;
+}
+
+/* Tells how much of the pixel at a column (from 0 to 1) a root's sign covers, by the crossings of the lines through the row. */
+static float
+list_surd_cover(
+	float crossings[LIST_SURD_LINES][LIST_SURD_POINTS],
+	const size_t *counts,
+	int column)
+{
+	float cover;
+	float from;
+	float to;
+	size_t at;
+	int sample;
+
+	cover = 0.0f;
+	for (sample = 0; sample < LIST_SURD_LINES; sample++) {
+		/* The sign is between each pair of crossings (the even-odd rule). */
+		for (at = 0; at + 1U < counts[sample]; at += 2U) {
+			from = fmaxf((float)column, crossings[sample][at]);
+			to = fminf((float)column + 1.0f, crossings[sample][at + 1U]);
+			if (to > from)
+				cover += (to - from) / (float)LIST_SURD_LINES;
+		}
+	}
+
+	/* No more than the whole pixel. */
+	return fminf(cover, 1.0f);
 }
 
 /*
@@ -6091,6 +6499,7 @@ list_point_borders(
 	layout_unit height;
 	layout_unit row;
 	layout_unit row_height;
+	layout_unit step;
 	layout_unit left;
 	layout_unit right;
 	layout_unit distance;
@@ -6110,8 +6519,9 @@ list_point_borders(
 		return 0;
 
 	/* Each row is split at the diagonals from the outer corners to the padding point. */
-	for (row = 0; row < height; row += LAYOUT_UNIT) {
-		row_height = LAYOUT_UNIT;
+	step = list_corner_step(height);
+	for (row = 0; row < height; row += step) {
+		row_height = step;
 		if (row + row_height > height)
 			row_height = height - row;
 
@@ -6165,7 +6575,7 @@ list_line_fragment(
 
 	/* An inline block paints itself where the line put it, faded by the inline boxes around it. */
 	if (fragment->box->atomic) {
-		opacity = list_inline_opacity(fragment->box, walk->inline_turn);
+		opacity = list_inline_opacity(walk, fragment->box);
 		if (opacity <= LIST_OPACITY_NONE)
 			return;
 		first = walk->list->items.count;
@@ -7202,7 +7612,7 @@ list_inline_decoration(
 		return;
 
 	/* Its opacity and the inline boxes' around it fade it; none paints nothing. */
-	opacity = list_inline_own_opacity(decoration->box) * list_inline_opacity(decoration->box, walk->inline_turn);
+	opacity = list_inline_own_opacity(walk, decoration->box) * list_inline_opacity(walk, decoration->box);
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
 
@@ -7402,7 +7812,7 @@ list_inline_paint(
 
 	/* The shadows go under the box, then its backdrop filter over what is drawn so far (as a block's, over its span), then its background color. */
 	list_shadows(walk, placed, open);
-	if (placed->style->backdrop_filter_count != 0 && !list_backdrop_before(placed))
+	if (placed->style->backdrop_filter_count != 0 && !list_backdrop_before(walk, placed))
 		list_backdrop(walk, placed);
 	list_background_color(walk, placed);
 
@@ -7477,7 +7887,7 @@ list_inline_decoration_vertical(
 		return;
 
 	/* Its opacity and the inline boxes' around it fade it; none paints nothing. */
-	opacity = list_inline_own_opacity(decoration->box) * list_inline_opacity(decoration->box, walk->inline_turn);
+	opacity = list_inline_own_opacity(walk, decoration->box) * list_inline_opacity(walk, decoration->box);
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
 
@@ -7750,9 +8160,6 @@ list_vertical_glyph(
 	return code_point;
 }
 
-/* The brackets a right-to-left run shows the other way round, in pairs. */
-static const uint32_t list_mirrored[] = { '(', ')', '[', ']', '{', '}', '<', '>', 0xabU, 0xbbU };
-
 /*
  * Turns the glyphs of a piece at a right-to-left level (their starts and ends run from the left, up to width) so that
  * they show from the right; a mark with no advance stays with the character before it (an Arabic or Thaana vowel
@@ -7772,7 +8179,6 @@ list_glyphs_turn(
 	layout_unit base_end;
 	uint32_t mark;
 	size_t index;
-	size_t pair;
 	int rightward;
 
 	base_start = 0;
@@ -7797,12 +8203,7 @@ list_glyphs_turn(
 		base_start = start;
 		base_end = ends[index];
 		glyphs[index].x = list_pen_sub(width, ends[index]);
-		for (pair = 0; pair < sizeof(list_mirrored) / sizeof(list_mirrored[0]); pair++) {
-			if (glyphs[index].code_point == list_mirrored[pair]) {
-				glyphs[index].code_point = list_mirrored[pair ^ 1U];
-				break;
-			}
-		}
+		glyphs[index].code_point = text_mirrored(glyphs[index].code_point);
 	}
 }
 
@@ -8000,7 +8401,11 @@ list_fragment(
 	item.font = fragment->font;
 	item.glyphs = glyphs;
 	item.glyph_count = count;
-	opacity = list_inline_opacity(fragment->box, walk->inline_turn);
+	opacity = list_inline_opacity(walk, fragment->box);
+
+	/* A stretched operator's text takes its place without showing: its box draws the glyph. */
+	if (fragment->box->parent != NULL && fragment->box->parent->math_glyph != NULL)
+		hidden = 1;
 
 	/* The backgrounds cut to text that reach it go under its shadow. */
 	if (walk->fills != NULL && !hidden)
@@ -8623,7 +9028,7 @@ list_highlight_shadows(
 			return;
 		}
 		if (given->blur > 0.0f)
-			list_group_end(walk, start, NULL, NULL, 0, 1.0f, 1.0f);
+			list_group_end(walk, start, NULL, NULL, 0, 1.0f);
 	}
 }
 
@@ -9304,7 +9709,7 @@ list_text_shadows(
 			return 0;
 		}
 		if (blurs[index] > 0.0f) {
-			list_group_end(walk, start, NULL, NULL, 0, 1.0f, 1.0f);
+			list_group_end(walk, start, NULL, NULL, 0, 1.0f);
 			if (walk->error != 0)
 				return 0;
 		}
@@ -10131,13 +10536,18 @@ list_replaced(
 	size_t first;
 	size_t group_at;
 	float opacity;
-	float pending;
+	int held;
 	int rounded;
 	int clipped;
 	int grouped;
 
 	/* Its opacity and the inline boxes' around it fade all it paints (in its own turn, the loop over the layers fades it by theirs); none paints nothing. */
-	opacity = box->style->opacity * (box == walk->replaced_turn ? 1.0f : list_inline_opacity(box, walk->inline_turn));
+	opacity = box->style->opacity;
+	held = list_group_holds(walk, box);
+	if (held)
+		opacity = 1.0f;
+	if (box != walk->replaced_turn)
+		opacity *= list_inline_opacity(walk, box);
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
 
@@ -10177,13 +10587,10 @@ list_replaced(
 		if (clipped)
 			list_unclip(walk);
 		list_scale(walk, first, box);
-		pending = 1.0f;
-		if (grouped && list_filter_url(box))
-			pending = opacity;
+		if (grouped)
+			list_group_end(walk, group_at, box, &placed, 0, opacity);
 		else if (opacity < 1.0f)
 			list_fade(walk, first, opacity);
-		if (grouped)
-			list_group_end(walk, group_at, box, &placed, 0, pending, 1.0f);
 		return;
 	}
 
@@ -10221,13 +10628,10 @@ list_replaced(
 	if (clipped)
 		list_unclip(walk);
 	list_scale(walk, first, box);
-	pending = 1.0f;
-	if (grouped && list_filter_url(box))
-		pending = opacity;
+	if (grouped)
+		list_group_end(walk, group_at, box, &placed, 0, opacity);
 	else if (opacity < 1.0f)
 		list_fade(walk, first, opacity);
-	if (grouped)
-		list_group_end(walk, group_at, box, &placed, 0, pending, 1.0f);
 }
 
 /*
@@ -11883,8 +12287,6 @@ list_part_end(
 	const struct layout_box *part,
 	const struct list_part *begun)
 {
-	float pending;
-
 	/* The clip-path ends first. */
 	if (begun->clipped)
 		list_unclip(walk);
@@ -11892,16 +12294,11 @@ list_part_end(
 	/* The part's scale applies to what it painted. */
 	list_scale(walk, begun->first, part);
 
-	/* So does its opacity (with a filter's program, to the filtered pixels). */
-	pending = 1.0f;
-	if (begun->grouped && list_filter_url(part))
-		pending = part->style->opacity;
+	/* So does its opacity, to its group's picture when it has one. */
+	if (begun->grouped)
+		list_group_end(walk, begun->group_at, part, part, 0, part->style->opacity);
 	else if (part->style->opacity < 1.0f)
 		list_fade(walk, begun->first, part->style->opacity);
-
-	/* Its group closes around it all. */
-	if (begun->grouped)
-		list_group_end(walk, begun->group_at, part, part, 0, pending, 1.0f);
 }
 
 /*
@@ -11965,6 +12362,7 @@ list_control_text(
 	int hinted;
 	int drawn;
 	int empty;
+	int align;
 	int rtl;
 	int error;
 
@@ -12103,16 +12501,12 @@ list_control_text(
 			icon = layout_from_px(16.0f * zoom);
 		total = width + icon;
 
-		/* A label that runs from the right, or starts or ends a line, is placed as a line is; a centered one stays centered. */
-		if (rtl || box->style->text_align == CSS_TEXT_ALIGN_START || box->style->text_align == CSS_TEXT_ALIGN_END) {
-			left = content.x + layout_control_lead(box->style, rtl, content.width, indent, total, 0);
-		} else {
-			left = content.x + indent;
-			if (box->style->text_align == CSS_TEXT_ALIGN_CENTER)
-				left = content.x + indent + (content.width - indent - total) / 2;
-			if (box->style->text_align == CSS_TEXT_ALIGN_RIGHT)
-				left = content.x + content.width - total;
-		}
+		/* The label is a last line, placed as a field's line is; a centered one running from the left stays centered. */
+		align = css_text_align_line(box->style, 1);
+		if (align == CSS_TEXT_ALIGN_CENTER && !rtl)
+			left = content.x + indent + (content.width - indent - total) / 2;
+		else
+			left = content.x + layout_control_lead(box->style, rtl, content.width, indent, total, 0, 1);
 
 		/* Paints the broken-image icon on the inline-start side and shifts the label past it. */
 		text_left = left;
@@ -12177,10 +12571,10 @@ list_control_text(
 	}
 
 	/* The line's place in the box.  An empty field's caret stands where a line of no width would, not by its placeholder. */
-	lead = layout_control_lead(shown_style, rtl, content.width, indent, width, 0);
+	lead = layout_control_lead(shown_style, rtl, content.width, indent, width, 0, 1);
 	caret_lead = lead;
 	if (empty)
-		caret_lead = layout_control_lead(box->style, rtl, content.width, indent, 0, 0);
+		caret_lead = layout_control_lead(box->style, rtl, content.width, indent, 0, 0, 1);
 
 	/* A kana input's caret covers the next character, or a character's width at the line's end and in an empty field. */
 	blocked = list_caret_blocks(walk, box, element);
@@ -12212,7 +12606,7 @@ list_control_text(
 	/* A negative indent is never scrolled into view: a line that runs from the right takes its scroll's range without it. */
 	bound = lead;
 	if (rtl && indent < 0)
-		bound = layout_control_lead(box->style, rtl, content.width, 0, width, 0);
+		bound = layout_control_lead(box->style, rtl, content.width, 0, width, 0, 1);
 
 	/* The scroll keeps the caret inside the content box, and no more of the box empty than it must. */
 	if (caret_lead + caret - control->scroll_x > content.width - room)
@@ -12927,7 +13321,7 @@ list_textarea(
 
 			/* An empty field's caret stands where a line of no width would, not by its placeholder. */
 			if (hinted) {
-				lead = layout_control_lead(box->style, rtl, content->width, 0, 0, 0);
+				lead = layout_control_lead(box->style, rtl, content->width, 0, 0, 0, 1);
 				caret_x = content->x - shift_x + lead;
 			}
 
@@ -13058,7 +13452,7 @@ list_select(
 		indent = layout_from_px(box->style->text_indent.value);
 		if (css_length_relative(&box->style->text_indent))
 			indent = layout_length_percent(content->width, &box->style->text_indent);
-		lead = layout_control_lead(box->style, rtl, inner.width, indent, ordered.width, 0);
+		lead = layout_control_lead(box->style, rtl, inner.width, indent, ordered.width, 0, 1);
 		list_units_line(walk, &ordered, list_control_color(box->style), inner.x + lead, top + ascent);
 		layout_units_line_end(&ordered);
 	}
@@ -13079,8 +13473,52 @@ list_select(
 }
 
 /*
+ * Tells how far from the left of a list box's row (wide) its label starts: at the side its style gives it, inside its paddings, or
+ * at its start when it is wider than they leave (an optgroup's has the room before a row at both ends).
+ */
+static layout_unit
+list_row_lead(
+	const struct layout_list_row *entry,
+	layout_unit wide,
+	layout_unit label)
+{
+	layout_unit room;
+	layout_unit end;
+
+	/* What the label may take; the room at its end is its padding, and the rest of what stands before it. */
+	end = entry->padding[CSS_RIGHT] + entry->text_x - entry->padding[CSS_LEFT];
+	room = wide - entry->text_x - end;
+
+	/* One that does not fit shows its start. */
+	if (entry->indent + label > room) {
+		if (entry->rtl)
+			return entry->text_x + room - entry->indent - label;
+		return entry->text_x + entry->indent;
+	}
+
+	/* At the right, the indent before it when it runs from there. */
+	if (entry->align == CSS_TEXT_ALIGN_RIGHT) {
+		if (entry->rtl)
+			return entry->text_x + room - entry->indent - label;
+		return entry->text_x + room - label;
+	}
+
+	/* In the middle of what the indent leaves. */
+	if (entry->align == CSS_TEXT_ALIGN_CENTER) {
+		if (entry->rtl)
+			return entry->text_x + (room - entry->indent - label) / 2;
+		return entry->text_x + entry->indent + (room - entry->indent - label) / 2;
+	}
+
+	/* At the left. */
+	if (entry->rtl)
+		return entry->text_x;
+	return entry->text_x + entry->indent;
+}
+
+/*
  * Draws a list box: a row for each option and optgroup in the place the layout gave it (its margins, paddings
- * and height from its own style), its label after its padding, a chosen option's row shaded, clipped to the
+ * and height from its own style), its label at the side its text-align gives, a chosen option's row shaded, clipped to the
  * content box less the room of its scroll bar, which is drawn at the right
  * (at the left of a right-to-left box).
  */
@@ -13110,7 +13548,6 @@ list_list_box(
 	size_t cursor;
 	int disabled;
 	int nested;
-	int rtl;
 	int error;
 
 	/* The rows' colors are those of the box's color scheme. */
@@ -13130,7 +13567,6 @@ list_list_box(
 	wb_units_init(&label);
 	layout_shown_init(&shown);
 	disabled = dom_element_disabled(element);
-	rtl = box->style->direction == CSS_DIRECTION_RTL;
 	cursor = 0;
 	error = 0;
 	for (row = dom_select_row_next(&element->node, NULL, &nested); row != NULL && error == 0;
@@ -13168,9 +13604,9 @@ list_list_box(
 		if (error == 0)
 			error = layout_shown_transform(box->style->text_transform, label.data, label.length, &shown);
 		if (error == 0)
-			error = layout_units_line_begin(&ordered, walk->text, &used, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
+			error = layout_units_line_begin(&ordered, walk->text, &used, shown.text.data, shown.text.length, 0, shown.text.length, entry->rtl);
 		if (error == 0) {
-			list_units_line(walk, &ordered, color, inner.x + entry->x + entry->text_x,
+			list_units_line(walk, &ordered, color, inner.x + entry->x + list_row_lead(entry, width, ordered.width),
 			    top + entry->text_y + layout_leading_above(entry->line - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) +
 			    (layout_unit)metrics.ascent * LAYOUT_UNIT);
 			layout_units_line_end(&ordered);
@@ -14104,6 +14540,33 @@ list_broken_image(
 }
 
 /*
+ * Tells whether the picture of an HTML element may be seen outside its content box: its overflow is visible, or it is
+ * clip with a margin or a box of its own.  An <svg>'s drawing is cut as it is drawn.
+ */
+static int
+list_image_overflows(
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+	const struct dom_element *element;
+
+	/* Only an HTML element's own picture. */
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+
+	/* Both axes are visible, or both clip. */
+	style = box->style;
+	if (style->overflow_x != style->overflow_y)
+		return 0;
+	if (style->overflow_x == CSS_OVERFLOW_VISIBLE)
+		return layout_clip_axes(box) == 0U;
+	return style->overflow_x == CSS_OVERFLOW_CLIP && (style->clip_margin != 0.0f || style->clip_margin_box != CSS_CLIP_CONTENT_BOX);
+}
+
+/*
  * Adds a replaced box's image over its content box, whose top left is at a
  * point, cut to the content box's rounded corners when it has any.
  */
@@ -14114,12 +14577,27 @@ list_image(
 	layout_unit x,
 	layout_unit y)
 {
+	struct layout_box placed;
 	int clipped;
 
 	/* A broken replaced box paints its fallback frame and icon inside its content box. */
 	if (box->image == NULL && box->broken != 0) {
 		clipped = list_clip_content(walk, box, x, y);
 		list_broken_image(walk, box, x, y);
+		if (clipped)
+			list_unclip(walk);
+		return;
+	}
+
+	/* An element's image is cut as its overflow says when that is not to the content box. */
+	if (box->image != NULL && list_image_overflows(box)) {
+		placed = *box;
+		placed.x = x - box->padding[CSS_LEFT] - box->border[CSS_LEFT];
+		placed.y = y - box->padding[CSS_TOP] - box->border[CSS_TOP];
+		clipped = box->style->overflow_x == CSS_OVERFLOW_CLIP;
+		if (clipped)
+			list_clip(walk, &placed);
+		list_image_fit(walk, box, x, y, 1);
 		if (clipped)
 			list_unclip(walk);
 		return;
@@ -15849,11 +16327,14 @@ list_gradient(
 	layout_unit height,
 	int axis)
 {
+	struct list_gradient_kept *kept;
 	struct css_gradient scaled;
+	struct css_gradient *copy;
 	struct img_bitmap *bitmap;
 	float fit;
 	int pixel_width;
 	int pixel_height;
+	int index;
 	int error;
 
 	/* The tile's size in pixels. */
@@ -15873,6 +16354,14 @@ list_gradient(
 		pixel_height = list_fit_side((float)pixel_height * fit);
 	}
 
+	/* The same gradient drawn a while ago in the same size is the same picture (a page has many boxes of one style; equal gradients have equal bytes). */
+	for (index = 0; index < LIST_GRADIENTS_KEPT; index++) {
+		kept = &walk->gradients[index];
+		if (kept->list == walk->list && kept->bitmap->width == pixel_width && kept->bitmap->height == pixel_height &&
+		    memcmp(kept->gradient, gradient, sizeof(*gradient)) == 0)
+			return kept->bitmap;
+	}
+
 	/* The bitmap record and its pixels last as long as the list. */
 	bitmap = wb_arena_alloc(&walk->list->arena, sizeof(*bitmap));
 	if (bitmap == NULL) {
@@ -15885,6 +16374,17 @@ list_gradient(
 		if (error == ENOMEM)
 			walk->error = error;
 		return NULL;
+	}
+
+	/* Kept for the boxes after this one, in the place of the oldest (without memory it is only not kept). */
+	copy = wb_arena_alloc(&walk->list->arena, sizeof(*copy));
+	if (copy != NULL) {
+		memcpy(copy, gradient, sizeof(*copy));
+		kept = &walk->gradients[walk->gradient_next];
+		kept->list = walk->list;
+		kept->gradient = copy;
+		kept->bitmap = bitmap;
+		walk->gradient_next = (walk->gradient_next + 1U) % LIST_GRADIENTS_KEPT;
 	}
 
 	/* Succeeded: the gradient's bitmap. */
@@ -16330,12 +16830,7 @@ list_remap_run(
 					magnify = list_magnify(boxes[box]);
 					if (magnify != item->magnify)
 						return EAGAIN;
-					item->map[0] = maps[box].a;
-					item->map[1] = maps[box].b;
-					item->map[2] = maps[box].c;
-					item->map[3] = maps[box].d;
-					item->map_x = maps[box].origin_x;
-					item->map_y = maps[box].origin_y;
+					list_group_map(item, &maps[box]);
 					error = paint_edit_add(edits, index, index + 1U, 0);
 					if (error != 0)
 						return error;
@@ -16393,6 +16888,42 @@ list_remap_run(
 	return 0;
 }
 
+/* Gives a transformed group the map of its box, about the box's origin. */
+static void
+list_group_map(
+	struct paint_item *group,
+	const struct layout_paint_map *map)
+{
+	group->map[0] = map->a;
+	group->map[1] = map->b;
+	group->map[2] = map->c;
+	group->map[3] = map->d;
+	group->map[4] = map->e;
+	group->map[5] = map->f;
+	group->map[6] = map->g;
+	group->map[7] = map->h;
+	group->map_x = map->origin_x;
+	group->map_y = map->origin_y;
+}
+
+/*
+ * Puts a scale around a transformed group's map: the map then takes what is in the scaled group to where the scale puts
+ * what the map drew.  Its point is scaled by the caller.
+ */
+static void
+list_group_map_scale(
+	struct paint_item *group,
+	float scale_x,
+	float scale_y)
+{
+	group->map[1] = group->map[1] * scale_y / scale_x;
+	group->map[2] = group->map[2] * scale_x / scale_y;
+	group->map[4] *= scale_x;
+	group->map[5] *= scale_y;
+	group->map[6] /= scale_x;
+	group->map[7] /= scale_y;
+}
+
 /* Gives the bounds of where a group that turns what it holds draws its rectangle. */
 static void
 list_group_turned_bounds(
@@ -16412,8 +16943,11 @@ list_group_turned_bounds(
 	float dy;
 	float mapped_x;
 	float mapped_y;
+	float weight;
+	int divides;
 	int index;
 
+	divides = paint_map_divides(group->map);
 	corner_x[0] = (float)group->x;
 	corner_y[0] = (float)group->y;
 	corner_x[1] = (float)(group->x + group->width);
@@ -16429,8 +16963,17 @@ list_group_turned_bounds(
 	for (index = 0; index < 4; index++) {
 		dx = corner_x[index] - (float)group->map_x;
 		dy = corner_y[index] - (float)group->map_y;
-		mapped_x = (float)group->map_x + group->map[0] * dx + group->map[2] * dy;
-		mapped_y = (float)group->map_y + group->map[1] * dx + group->map[3] * dy;
+		if (divides) {
+			/* A corner behind the viewer is held at the nearest depth drawn. */
+			weight = 1.0f + group->map[6] * dx + group->map[7] * dy;
+			if (weight < LAYOUT_MAP_NEAR)
+				weight = LAYOUT_MAP_NEAR;
+			mapped_x = (float)group->map_x + (group->map[0] * dx + group->map[2] * dy + group->map[4]) / weight;
+			mapped_y = (float)group->map_y + (group->map[1] * dx + group->map[3] * dy + group->map[5]) / weight;
+		} else {
+			mapped_x = (float)group->map_x + group->map[0] * dx + group->map[2] * dy;
+			mapped_y = (float)group->map_y + group->map[1] * dx + group->map[3] * dy;
+		}
 		if (index == 0 || mapped_x < left)
 			left = mapped_x;
 		if (index == 0 || mapped_x > right)
@@ -16440,10 +16983,10 @@ list_group_turned_bounds(
 		if (index == 0 || mapped_y > bottom)
 			bottom = mapped_y;
 	}
-	*x = (layout_unit)floorf(left);
-	*y = (layout_unit)floorf(top);
-	*width = (layout_unit)ceilf(right) - *x;
-	*height = (layout_unit)ceilf(bottom) - *y;
+	*x = layout_from_units(floorf(left));
+	*y = layout_from_units(floorf(top));
+	*width = layout_from_units(ceilf(right)) - *x;
+	*height = layout_from_units(ceilf(bottom)) - *y;
 }
 
 /*
@@ -16543,10 +17086,12 @@ list_group_fit(
 /*
  * Ends the filter group of a box (NULL: a blur group of its own) at start: it
  * is fitted to what it holds, and each url() of the box's filter is made into
- * its program.  pending is the box's opacity not yet applied to what it holds,
- * applied what has been (layered: by the loop over the layers, whose items the
- * scales of the boxes around it are applied to as well); placed is the box
- * where its border box was painted (NULL: a box of a line has none of its own).
+ * its program.  opacity is what its picture is drawn with: a group that does
+ * nothing else, whose items do not cover one another, is drawn as its items, each
+ * faded by it, and takes no picture.  layered tells that the loop over the
+ * layers ends it (the scales of the boxes around it are applied to its items);
+ * placed is the box where its border box was painted (NULL: a box of a line has
+ * none of its own).
  */
 static void
 list_group_end(
@@ -16555,12 +17100,13 @@ list_group_end(
 	const struct layout_box *box,
 	const struct layout_box *placed,
 	int layered,
-	float pending,
-	float applied)
+	float opacity)
 {
 	struct paint_item *group;
 	struct paint_item item;
 	int programmed;
+	int draws;
+	int apart;
 	int url;
 	int error;
 
@@ -16581,18 +17127,21 @@ list_group_end(
 	if (walk->error != 0)
 		return;
 
-	/* The opacity of a group with a program is applied to its filtered pixels, not to what it holds. */
-	if (programmed) {
-		if (applied < 1.0f && applied > 0.0f)
-			list_fade(walk, start + 1U, 1.0f / applied);
-		group = wb_vector_at(&walk->list->items, start);
-		group->faded = 1;
-		group->fade = applied * pending;
-
-		/* What the program names may change with no box of the list changing: the list is painted again whole. */
+	/* What the program names may change with no box of the list changing: the list is painted again whole. */
+	if (programmed)
 		walk->url_clips = 1;
-	} else if (pending < 1.0f) {
-		list_fade(walk, start + 1U, pending);
+
+	/* The opacity: the picture's, or each item's when no picture is needed. */
+	if (opacity < 1.0f) {
+		group = wb_vector_at(&walk->list->items, start);
+		draws = paint_group_draws(group);
+		apart = draws || list_fade_apart(walk, start);
+		if (apart) {
+			group->faded = 1;
+			group->fade = opacity;
+		} else {
+			list_fade(walk, start + 1U, opacity);
+		}
 	}
 	memset(&item, 0, sizeof(item));
 	item.kind = PAINT_GROUP_END;
@@ -17024,7 +17573,7 @@ list_filter_scale(
 	scale[1] = 1.0f;
 	offset[0] = 0.0f;
 	offset[1] = 0.0f;
-	for (up = box; up != NULL; up = layered ? layout_above(up) : NULL) {
+	for (up = box; up != NULL; up = layered ? layout_map_above(up) : NULL) {
 		if (!layout_paint_scale(up, &scale_x, &scale_y, &origin_x, &origin_y))
 			continue;
 		scale[0] *= scale_x;
@@ -17314,35 +17863,166 @@ list_fade(
 	float opacity)
 {
 	struct paint_item *item;
-	uint32_t alpha;
 	size_t index;
+	int draws;
 
 	/* Each rectangle's, text item's, image's and video's alpha (clips keep theirs). */
 	for (index = first; index < walk->list->items.count; index++) {
 		item = wb_vector_at(&walk->list->items, index);
 
-		/* A group with a filter's program fades its filtered pixels, not what it holds. */
-		if (item->kind == PAINT_GROUP && paint_filters_programmed(item->filters, item->filter_count)) {
-			item->fade *= opacity;
-			index = paint_group_end(walk->list, index, walk->list->items.count);
+		/* A group with a picture fades the picture, not what it holds. */
+		if (item->kind == PAINT_GROUP) {
+			draws = paint_group_draws(item);
+			paint_item_fade(item, opacity);
+			if (draws)
+				index = paint_group_end(walk->list, index, walk->list->items.count);
 			continue;
 		}
 
 		/* A frame's videos are drawn by the page too when it is faded (its own items keep their alpha). */
 		if (item->kind == PAINT_FRAME)
 			item->layer_ok = 0;
-		if (item->masking || (item->kind != PAINT_RECT && item->kind != PAINT_TEXT && item->kind != PAINT_BACKDROP &&
-		    item->kind != PAINT_IMAGE && item->kind != PAINT_VIDEO))
+		if (item->masking)
 			continue;
-		alpha = (uint32_t)((float)(item->color >> 24) * opacity + 0.5f);
-		if (alpha > 255U)
-			alpha = 255U;
-		item->color = (item->color & 0x00ffffffU) | (alpha << 24);
+		paint_item_fade(item, opacity);
 
 		/* A layer below the window shows a video opaque: a faded one is drawn by the page. */
 		if ((item->kind == PAINT_IMAGE || item->kind == PAINT_VIDEO) && item->layer != 0)
 			item->layer_ok = 0;
 	}
+}
+
+/*
+ * Tells whether an opacity over a group's items (from the group's PAINT_GROUP
+ * at start to the list's end) needs them drawn apart: whether one of them
+ * covers a part of another, which then shows through it when each is faded.  A
+ * group of more than LIST_FADE_BOXES items is taken to.
+ */
+static int
+list_fade_apart(
+	const struct list_walk *walk,
+	size_t start)
+{
+	struct list_fade_box areas[LIST_FADE_BOXES];
+	const struct paint_item *item;
+	size_t index;
+	size_t other;
+	size_t count;
+	int draws;
+	int meets;
+
+	/* Each item of the group that draws, against those before it. */
+	count = 0;
+	for (index = start + 1U; index < walk->list->items.count; index++) {
+		item = wb_vector_at(&walk->list->items, index);
+
+		/* What a frame committed apart shows is not known here. */
+		if (item->kind == PAINT_FRAME)
+			return 1;
+		draws = list_fade_area(item, &areas[count]);
+
+		/* A group with a picture counts as the picture's rectangle (what draws it has been passed over). */
+		if (item->kind == PAINT_GROUP && draws)
+			index = paint_group_end(walk->list, index, walk->list->items.count);
+		if (!draws)
+			continue;
+
+		/* Against each one before it. */
+		for (other = 0; other < count; other++) {
+			meets = list_fade_meets(&areas[other], &areas[count]);
+			if (meets)
+				return 1;
+		}
+		count++;
+		if (count == LIST_FADE_BOXES)
+			return 1;
+	}
+
+	/* None covers another. */
+	return 0;
+}
+
+/* Gives the rectangle an item covers for list_fade_apart; 0 when it draws nothing. */
+static int
+list_fade_area(
+	const struct paint_item *item,
+	struct list_fade_box *area)
+{
+	layout_unit size;
+	int draws;
+
+	/* Clips, ends and what has no size or color draw nothing. */
+	memset(area, 0, sizeof(*area));
+	if (item->kind == PAINT_CLIP || item->kind == PAINT_UNCLIP || item->kind == PAINT_GROUP_END || item->masking)
+		return 0;
+	if (item->kind == PAINT_GROUP) {
+		draws = paint_group_draws(item);
+		if (!draws)
+			return 0;
+		area->x = item->x;
+		area->y = item->y;
+		area->width = item->width;
+		area->height = item->height;
+		if (item->transformed)
+			list_group_turned_bounds(item, &area->x, &area->y, &area->width, &area->height);
+		return area->width > 0 && area->height > 0;
+	}
+	if ((item->color >> 24) == 0U)
+		return 0;
+
+	/* A run of glyphs: from the top of its tall letters to the bottom of its low ones, so that lines set close do not meet; a rule as thin as an underline does not count over it. */
+	if (item->kind == PAINT_TEXT) {
+		size = layout_from_px(item->font.size);
+		if (item->reach > item->font.size)
+			size = layout_from_px(item->reach);
+		area->thin = size / 8;
+		if (item->vertical) {
+			area->x = item->x + item->middle - size / 2;
+			area->y = item->vertical == 2 ? item->y - item->width : item->y;
+			area->width = size;
+			area->height = item->width;
+		} else {
+			area->x = item->x;
+			area->y = item->y - size * 4 / 5;
+			area->width = item->width;
+			area->height = size;
+		}
+		return item->glyph_count != 0U && item->width > 0;
+	}
+
+	/* Any other: its rectangle. */
+	area->x = item->x;
+	area->y = item->y;
+	area->width = item->width;
+	area->height = item->height;
+	return item->width > 0 && item->height > 0;
+}
+
+/* Tells whether two rectangles of list_fade_apart cover a common part, more than the edge of a pixel they share and more than a thin rule of a text. */
+static int
+list_fade_meets(
+	const struct list_fade_box *one,
+	const struct list_fade_box *other)
+{
+	layout_unit least;
+	layout_unit left;
+	layout_unit top;
+	layout_unit right;
+	layout_unit bottom;
+
+	/* The part of both. */
+	left = one->x > other->x ? one->x : other->x;
+	top = one->y > other->y ? one->y : other->y;
+	right = one->x + one->width < other->x + other->width ? one->x + one->width : other->x + other->width;
+	bottom = one->y + one->height < other->y + other->height ? one->y + one->height : other->y + other->height;
+
+	/* The least that counts. */
+	least = LAYOUT_UNIT / 4;
+	if (one->thin > least)
+		least = one->thin;
+	if (other->thin > least)
+		least = other->thin;
+	return right - left > least && bottom - top > least;
 }
 
 /*
@@ -17396,15 +18076,15 @@ list_scale(
 				}
 				shadow_from = item->shadow;
 			}
-			shadow_x = origin_x + (layout_unit)((float)(item->x + item->shadow_x - origin_x) * scale_x);
-			shadow_y = origin_y + (layout_unit)((float)(item->y + item->shadow_y - origin_y) * scale_y);
+			shadow_x = origin_x + layout_from_units((float)(item->x + item->shadow_x - origin_x) * scale_x);
+			shadow_y = origin_y + layout_from_units((float)(item->y + item->shadow_y - origin_y) * scale_y);
 			item->shadow = shadow_to;
 		} else {
 			shadow_x = 0;
 			shadow_y = 0;
 		}
-		item->x = origin_x + (layout_unit)((float)(item->x - origin_x) * scale_x);
-		item->y = origin_y + (layout_unit)((float)(item->y - origin_y) * scale_y);
+		item->x = origin_x + layout_from_units((float)(item->x - origin_x) * scale_x);
+		item->y = origin_y + layout_from_units((float)(item->y - origin_y) * scale_y);
 		if (item->shadow != NULL) {
 			item->shadow_x = shadow_x - item->x;
 			item->shadow_y = shadow_y - item->y;
@@ -17425,10 +18105,9 @@ list_scale(
 
 		/* A group's map is applied before this scale, so the scale goes through it: the same map as the scaled group draws it. */
 		if (item->kind == PAINT_GROUP && item->transformed && scale_x > 0.0f && scale_y > 0.0f) {
-			item->map_x = origin_x + (layout_unit)((float)(item->map_x - origin_x) * scale_x);
-			item->map_y = origin_y + (layout_unit)((float)(item->map_y - origin_y) * scale_y);
-			item->map[1] = item->map[1] * scale_y / scale_x;
-			item->map[2] = item->map[2] * scale_x / scale_y;
+			item->map_x = origin_x + layout_from_units((float)(item->map_x - origin_x) * scale_x);
+			item->map_y = origin_y + layout_from_units((float)(item->map_y - origin_y) * scale_y);
+			list_group_map_scale(item, scale_x, scale_y);
 		}
 		if (item->kind == PAINT_TEXT) {
 			unsigned pixels;
@@ -17437,7 +18116,7 @@ list_scale(
 
 			/* The glyphs' pen positions follow the scale of the axis they run on, the size the vertical one. */
 			along = item->vertical ? scale_y : scale_x;
-			item->middle = (layout_unit)((float)item->middle * scale_x);
+			item->middle = layout_from_units((float)item->middle * scale_x);
 			glyphs = wb_arena_alloc(&walk->list->arena, item->glyph_count * sizeof(*glyphs));
 			if (glyphs == NULL) {
 				walk->error = ENOMEM;
@@ -17445,10 +18124,10 @@ list_scale(
 			}
 			for (glyph = 0; glyph < item->glyph_count; glyph++) {
 				glyphs[glyph].code_point = item->glyphs[glyph].code_point;
-				glyphs[glyph].x = (layout_unit)((float)item->glyphs[glyph].x * along);
+				glyphs[glyph].x = layout_from_units((float)item->glyphs[glyph].x * along);
 			}
 			item->glyphs = glyphs;
-			pixels = (unsigned)((float)item->font.pixels * scale_y + 0.5f);
+			pixels = (unsigned)layout_from_units((float)item->font.pixels * scale_y + 0.5f);
 			item->font.pixels = pixels < 1U ? 1U : pixels;
 			item->font.size *= scale_y;
 			item->reach *= scale_y;
@@ -17462,22 +18141,22 @@ list_scale(
 			}
 
 			/* The tile its glyphs show, from the item's origin. */
-			item->fill_x = (layout_unit)((float)item->fill_x * scale_x);
-			item->fill_y = (layout_unit)((float)item->fill_y * scale_y);
-			item->fill_width = (layout_unit)((float)item->fill_width * scale_x);
-			item->fill_height = (layout_unit)((float)item->fill_height * scale_y);
+			item->fill_x = layout_from_units((float)item->fill_x * scale_x);
+			item->fill_y = layout_from_units((float)item->fill_y * scale_y);
+			item->fill_width = layout_from_units((float)item->fill_width * scale_x);
+			item->fill_height = layout_from_units((float)item->fill_height * scale_y);
 			continue;
 		}
 		item->width = list_scale_side(item, item->width, scale_x, origin_x, &item->x);
 		item->height = list_scale_side(item, item->height, scale_y, origin_y, &item->y);
 		if (item->rounded) {
 			for (corner = 0; corner < 4; corner++) {
-				item->radius[corner][0] = (layout_unit)((float)item->radius[corner][0] * scale_x);
-				item->radius[corner][1] = (layout_unit)((float)item->radius[corner][1] * scale_y);
+				item->radius[corner][0] = layout_from_units((float)item->radius[corner][0] * scale_x);
+				item->radius[corner][1] = layout_from_units((float)item->radius[corner][1] * scale_y);
 			}
 
 			/* A ring is one width all around: the two scales' mean stands for both. */
-			item->ring = (layout_unit)((float)item->ring * (fabsf(scale_x) + fabsf(scale_y)) * 0.5f);
+			item->ring = layout_from_units((float)item->ring * (fabsf(scale_x) + fabsf(scale_y)) * 0.5f);
 		}
 	}
 }
@@ -17497,7 +18176,7 @@ list_scale_side(
 	layout_unit scaled;
 
 	/* The side as the scale makes it, which is it for all but a border's piece scaled to less than a pixel (not to nothing). */
-	scaled = (layout_unit)((float)length * scale);
+	scaled = layout_from_units((float)length * scale);
 	if (!item->edge ||
 	    length < LAYOUT_UNIT ||
 	    scaled >= LAYOUT_UNIT ||
@@ -17514,25 +18193,27 @@ list_scale_side(
 
 /*
  * Multiplies the opacities of the inline boxes around a text box, up to the
- * block that holds its line, or up to and with top (the positioned inline box
- * whose turn paints it: the loop over the layers applies those around top).
+ * block that holds its line, or up to and with the inline box whose turn
+ * paints it (the loop over the layers applies those around that one).
  */
 static float
 list_inline_opacity(
-	const struct layout_box *box,
-	const struct layout_box *top)
+	const struct list_walk *walk,
+	const struct layout_box *box)
 {
 	const struct layout_box *ancestor;
+	const struct layout_box *top;
 	float opacity;
 
 	/* The inline boxes up to the first box that is not one, or up to top. */
 	opacity = 1.0f;
+	top = walk->inline_turn;
 	if (box == top)
 		return opacity;
 	for (ancestor = box->parent; ancestor != NULL; ancestor = ancestor->parent) {
 		if (ancestor->kind != LAYOUT_INLINE)
 			break;
-		opacity *= list_inline_own_opacity(ancestor);
+		opacity *= list_inline_own_opacity(walk, ancestor);
 		if (ancestor == top)
 			break;
 	}
@@ -17541,35 +18222,52 @@ list_inline_opacity(
 	return opacity;
 }
 
-/* The opacity an inline box applies to what it paints in its lines: a part of a cut box between its blocks is inside the cut box, whose painting is faded already. */
+/* The opacity an inline box applies to what it paints in its lines: a part of a cut box between its blocks is inside the cut box, whose painting is faded already, and the group of a layer applies its own. */
 static float
 list_inline_own_opacity(
+	const struct list_walk *walk,
 	const struct layout_box *box)
 {
-	if (box->split_part == 3)
+	int held;
+
+	/* A cut box's part between its blocks, or one whose layer's group applies it. */
+	held = list_group_holds(walk, box);
+	if (box->split_part == 3 || held)
 		return 1.0f;
+
+	/* Succeeded: the box's own opacity. */
 	return box->style->opacity;
 }
 
 /*
  * Multiplies the opacities of a layer's ancestors up to and with a box (NULL:
- * up to the root): a layer is painted in its own turn, apart from them.
+ * up to the root): a layer is painted in its own turn, apart from them.  Those
+ * whose groups the walk has open (NULL: none) are left out: their groups apply
+ * them.
  */
 static float
 list_layer_opacity(
+	const struct list_walk *walk,
 	const struct layout_box *layer,
 	const struct layout_box *top)
 {
 	const struct layout_box *ancestor;
 	float opacity;
+	int held;
 
 	/* Each ancestor up to the top. */
 	opacity = 1.0f;
-	for (ancestor = layout_above(layer); ancestor != NULL; ancestor = layout_above(ancestor)) {
+	for (ancestor = layout_map_above(layer); ancestor != NULL; ancestor = layout_map_above(ancestor)) {
 		/* What is in a box that is not seen is not seen either. */
 		if (layout_box_unseen(ancestor))
 			return 0.0f;
-		opacity *= ancestor->style->opacity;
+
+		/* A box whose group the walk has open applies its own. */
+		held = 0;
+		if (walk != NULL)
+			held = list_group_holds(walk, ancestor);
+		if (!held)
+			opacity *= ancestor->style->opacity;
 		if (ancestor == top)
 			break;
 	}
@@ -17593,7 +18291,7 @@ list_layer_scale(
 	const struct layout_box *up;
 
 	/* Each ancestor that scales, up to the top. */
-	for (up = layout_above(layer); up != NULL; up = layout_above(up)) {
+	for (up = layout_map_above(layer); up != NULL; up = layout_map_above(up)) {
 		list_scale(walk, first, up);
 		if (up == top)
 			break;
@@ -18685,8 +19383,13 @@ list_shadows(
 	if (box->style->shadow_count == 0)
 		return;
 
-	/* The border box's shape, which the shadows follow. */
+	/*
+	 * The border box's shape, which the shadows follow, on the whole pixels
+	 * its background is drawn on: at a fraction a sharp shadow would show a
+	 * line along a side it does not reach past.
+	 */
 	list_border_shape(box, &border);
+	list_whole_shape(&border);
 
 	/* The shadows from the last to the first. */
 	for (index = box->style->shadow_count - 1; index >= 0; index--) {
@@ -18926,6 +19629,22 @@ list_whole_pixel(int64_t position)
 	return list_shadow_unit(pixels * LAYOUT_UNIT);
 }
 
+/* Puts each side of a shape on its nearest whole pixel (the radii stay). */
+static void
+list_whole_shape(
+	struct list_shape *shape)
+{
+	layout_unit right;
+	layout_unit bottom;
+
+	right = list_whole_pixel((int64_t)shape->x + shape->width);
+	bottom = list_whole_pixel((int64_t)shape->y + shape->height);
+	shape->x = list_whole_pixel(shape->x);
+	shape->y = list_whole_pixel(shape->y);
+	shape->width = list_shadow_unit((int64_t)right - shape->x);
+	shape->height = list_shadow_unit((int64_t)bottom - shape->y);
+}
+
 /*
  * Paints a box's inset shadows over its background, the last listed lowest:
  * inside its padding box, cut by the padding box's rounded corners when it
@@ -18939,8 +19658,6 @@ list_inset_shadows(
 {
 	struct list_shape padding;
 	struct paint_item item;
-	layout_unit right;
-	layout_unit bottom;
 	int rounded;
 	int index;
 	int any;
@@ -18954,12 +19671,7 @@ list_inset_shadows(
 	rounded = list_clip_shape(box, 1, &padding);
 
 	/* On the whole pixels the renderers round the background and borders to, so that a line keeps its width at a fraction. */
-	right = list_whole_pixel((int64_t)padding.x + padding.width);
-	bottom = list_whole_pixel((int64_t)padding.y + padding.height);
-	padding.x = list_whole_pixel(padding.x);
-	padding.y = list_whole_pixel(padding.y);
-	padding.width = list_shadow_unit((int64_t)right - padding.x);
-	padding.height = list_shadow_unit((int64_t)bottom - padding.y);
+	list_whole_shape(&padding);
 	if (!any || walk->error != 0 || padding.width <= 0 || padding.height <= 0)
 		return;
 
@@ -19636,7 +20348,7 @@ list_vt_paint(
 			layer = turn->box;
 			if (list_vt_blocked(&sub, layer, NULL))
 				continue;
-			fade = list_layer_opacity(layer, NULL);
+			fade = list_layer_opacity(&sub, layer, NULL);
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
 			clips = list_layer_clips(&sub, layer, NULL, 1);
@@ -19686,7 +20398,7 @@ list_vt_paint(
 				;
 			if (up == NULL || list_vt_blocked(&sub, layer, capture))
 				continue;
-			fade = list_layer_opacity(layer, capture);
+			fade = list_layer_opacity(&sub, layer, capture);
 			if (fade <= LIST_OPACITY_NONE)
 				continue;
 			clips = list_layer_clips(&sub, layer, capture, 1);
@@ -19787,10 +20499,8 @@ list_vt_remap(
 		if (item->kind == PAINT_GROUP && item->transformed) {
 			item->map_x = dx + list_vt_scale(item->map_x - from->x, dw, from->width);
 			item->map_y = dy + list_vt_scale(item->map_y - from->y, dh, from->height);
-			if (scale_x > 0.0f && scale_y > 0.0f) {
-				item->map[1] = item->map[1] * scale_y / scale_x;
-				item->map[2] = item->map[2] * scale_x / scale_y;
-			}
+			if (scale_x > 0.0f && scale_y > 0.0f)
+				list_group_map_scale(item, scale_x, scale_y);
 		}
 		if (item->kind != PAINT_TEXT) {
 			item->width = list_vt_scale(item->width, dw, from->width);
@@ -20489,7 +21199,15 @@ list_region_run_of(
 	size_t end;
 	size_t index;
 	int is_context;
+	int preserves;
 	int inside;
+
+	/* A 3D rendering context's planes are listed in order of depth, so its turns do not follow one another: the whole is painted. */
+	for (context = box; context != NULL; context = layout_above(context)) {
+		preserves = css_style_preserves_3d(context->style);
+		if (preserves)
+			return EAGAIN;
+	}
 
 	/* Each context from the box outwards. */
 	from = box;

@@ -6,12 +6,12 @@
  */
 
 /*
- * The touch screen of the browser's window (ws081-p006): the fingers are
- * the page's touch pointers and scroll the page with libkeiland's
- * gestures and scroller (whichever the page's touch-action leaves to
- * them), stretch it past its ends, and tell the page of taps and long
- * presses (touch.h).  The lines starting with "ZBROWSER TOUCH" (on
- * standard output, as the shell's own) are what the tests read.
+ * The touch screen of the browser's window: the fingers are the page's touch
+ * pointers and scroll the page with libkeiland's gestures and scroller
+ * (whichever the page's touch-action leaves to them), stretch it past its
+ * ends, and tell the page of taps and long presses (touch.h).  The lines
+ * starting with "ZBROWSER TOUCH" (on standard output, as the shell's own) are
+ * what the tests read.
  */
 
 #include "shell/touch.h"
@@ -362,7 +362,7 @@ shell_touch_event(
 		/* Nothing else. */
 		break;
 	case SHELL_TOUCH_PAD:
-		/* A touch pad's fingers scroll the page (ws090-p019). */
+		/* A touch pad's fingers scroll the page. */
 		touch_pad(touch, event, time);
 		break;
 	case SHELL_TOUCH_PAD_STOP:
@@ -752,8 +752,10 @@ touch_place(
 	double next_y;
 
 	/*
-	 * An inner scroller moves inside its range by the distance from where it was put last (no stretch past an end), once the scroller
-	 * was given its range; until then (the drag still waits for the page's answer) the scroller is the page's where the page is.
+	 * An inner scroller moves inside its range by the distance from where
+	 * it was put last (no stretch past an end), once the scroller was
+	 * given its range; until then (the drag still waits for the page's
+	 * answer) the scroller is the page's where the page is.
 	 */
 	if (touch->target == SHELL_TOUCH_TARGET_INNER && touch->inner_bounds) {
 		next_x = x < touch->inner_low_x ? touch->inner_low_x : (x > touch->inner_high_x ? touch->inner_high_x : x);
@@ -1045,9 +1047,11 @@ touch_cancel_fingers(
 }
 
 /*
- * The fingers left while their drag waited for an answer (the view's of which scroller it moves, or the page's touch-action): the drag
- * moved nothing, so the view's question for it is closed as the page's scroll.  The view is told the gesture ended once it was asked; a
- * question it was not given yet is dropped.
+ * The fingers left while their drag waited for an answer (the view's of which
+ * scroller it moves, or the page's touch-action): the drag moved nothing, so
+ * the view's question for it is closed as the page's scroll.  The view is
+ * told the gesture ended once it was asked; a question it was not given yet
+ * is dropped.
  */
 static void
 touch_drop_waiting(
@@ -1329,10 +1333,10 @@ touch_to_page(
 
 /*
  * A touch pad's two fingers move the page by the event's y (pixels, as a
- * wheel scrolls) at the compositor's time (ws090-p019): libkeiland's
- * scroller takes the page at their first move (from where it is, unless
- * it already owns it; a glide is caught) and follows them.  Fingers on the
- * screen keep it from them.
+ * wheel scrolls) at the compositor's time: libkeiland's scroller takes the
+ * page at their first move (from where it is, unless it already owns it; a
+ * glide is caught) and follows them.  Fingers on the screen keep it from
+ * them.
  */
 static void
 touch_pad(
@@ -1354,8 +1358,10 @@ touch_pad(
 		touch_pad_drop(touch);
 
 	/*
-	 * The first move with nothing gliding begins a gesture: the view is asked which scroller it moves, and the moves
-	 * wait for the answer (they are dropped meanwhile); then the scroller starts from that one's scroll.
+	 * The first move with nothing gliding begins a gesture: the view is
+	 * asked which scroller it moves, and the moves wait for the answer
+	 * (they are dropped meanwhile); then the scroller starts from that
+	 * one's scroll.
 	 */
 	holding = kl_scroller_axis_holding(touch->scroller);
 	if (!holding && !touch->moving && touch->pad_down && (touch->target == SHELL_TOUCH_TARGET_PAGE || touch->guessed)) {
@@ -1408,7 +1414,7 @@ touch_pad_answered(
 		touch_own_page(touch);
 }
 
-/* The touch pad's fingers lift: the page flies on at their velocity, as libkeiland's scroller throws it (ws090-p019). */
+/* The touch pad's fingers lift: the page flies on at their velocity, as libkeiland's scroller throws it. */
 static void
 touch_pad_stop(
 	struct shell_touch *touch,
@@ -1642,8 +1648,9 @@ shell_touch_snaps(
 }
 
 /*
- * Tells whether a gesture that ended (shell_touch_ended) is to be released to the view, and takes the velocity of its
- * scroll (pixels a second, positive scrolls down and right).  Returns 1 with one, 0 when the gesture just ends.
+ * Tells whether a gesture that ended (shell_touch_ended) is to be released to
+ * the view, and takes the velocity of its scroll (pixels a second, positive
+ * scrolls down and right).  Returns 1 with one, 0 when the gesture just ends.
  */
 int
 shell_touch_released(
@@ -1794,9 +1801,10 @@ touch_ask(
 }
 
 /*
- * Tells whether the drag may go on: the view's answer is in, or it was not given within a short while and the page is moved for the time
- * being (the question stays open for the answer to take that back), or it was waited for long enough and the page's scroll is the one
- * (the question is closed).
+ * Tells whether the drag may go on: the view's answer is in, or it was not
+ * given within a short while and the page is moved for the time being (the
+ * question stays open for the answer to take that back), or it was waited for
+ * long enough and the page's scroll is the one (the question is closed).
  */
 static int
 touch_target_ready(
@@ -1833,8 +1841,10 @@ touch_target_ready(
 }
 
 /*
- * A drag that moves the page for the time being while the view's answer is out: closes the question as the page's when the answer is too
- * late, or when the drag is over (the answer can take nothing back from a drag that is over; the page glides as it was moved).
+ * A drag that moves the page for the time being while the view's answer is
+ * out: closes the question as the page's when the answer is too late, or when
+ * the drag is over (the answer can take nothing back from a drag that is
+ * over; the page glides as it was moved).
  */
 static void
 touch_guess_expire(
@@ -1867,8 +1877,10 @@ touch_guess_expire(
 }
 
 /*
- * The view's answer named an inner scroller while the page was moved for the time being: the page's scroll goes back to where it was, and
- * what the drag moved since goes to the inner scroller (the finger's drag from its start, the touch pad's moves given to the page).
+ * The view's answer named an inner scroller while the page was moved for the
+ * time being: the page's scroll goes back to where it was, and what the drag
+ * moved since goes to the inner scroller (the finger's drag from its start,
+ * the touch pad's moves given to the page).
  */
 static void
 touch_guess_take_back(
@@ -1940,8 +1952,9 @@ touch_snapping(
 }
 
 /*
- * The fingers lifted from an inner scroller that snaps at a velocity of its scroll: what they moved it goes to the view
- * with the gesture's end and the velocity, and nothing glides here.
+ * The fingers lifted from an inner scroller that snaps at a velocity of its
+ * scroll: what they moved it goes to the view with the gesture's end and the
+ * velocity, and nothing glides here.
  */
 static void
 touch_release_inner(
@@ -2219,11 +2232,13 @@ touch_wheel_begin(
 	int cached;
 
 	/*
-	 * An earlier gesture's question still open (on this page, and within its while: touch_wheel_run lets go of
-	 * the others), asked near here, goes on for this gesture: its answer is taken for these turns too, so that a
-	 * wheel turned in short bursts over a busy page is taken back as a whole.  One asked farther away is let go
-	 * (the page keeps the turns placed for it): only one question is open at a time, and the answer there need
-	 * not be the one here.
+	 * An earlier gesture's question still open (on this page, and within
+	 * its while: touch_wheel_run lets go of the others), asked near here,
+	 * goes on for this gesture: its answer is taken for these turns too,
+	 * so that a wheel turned in short bursts over a busy page is taken
+	 * back as a whole.  One asked farther away is let go (the page keeps
+	 * the turns placed for it): only one question is open at a time, and
+	 * the answer there need not be the one here.
 	 */
 	adopted = 0;
 	if (touch->wheel_asked != 0U) {

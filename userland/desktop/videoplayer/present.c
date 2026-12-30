@@ -6,8 +6,8 @@
  */
 
 /*
- * Video Player's own presenter (ws236-p011, after Image Viewer's): a
- * window of KL_PRESENT_NONE drawn with standard Vulkan and Wayland WSI.
+ * Video Player's own presenter (after Image Viewer's): a window of
+ * KL_PRESENT_NONE drawn with standard Vulkan and Wayland WSI.
  *
  * Each frame clears a swapchain image to black, draws the decoded picture
  * the GPU holds as a quad where the player fits it -- its two planes

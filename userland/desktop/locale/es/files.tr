@@ -28,6 +28,8 @@ msg	Favorites	Favoritos
 msg	Locations	Ubicaciones
 # userland/desktop/locale/files.keys:17
 msg	Devices	Dispositivos
+# userland/desktop/locale/files.keys:18
+msg	Cloud	Nube
 # userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	Aún no está en este equipo
 # userland/desktop/locale/files.keys:20
@@ -137,3 +139,36 @@ msg	Skip	Omitir
 # userland/desktop/files/ui-overlay.c:424
 msg	Fetching from the cloud...	Descargando de la nube...
 msg	There is no app to open "{1}".	No hay ninguna app para abrir «{1}».
+# userland/desktop/files/ui-list.c, the times of the lists
+msg	Today {1}	Hoy {1}
+msg	Yesterday {1}	Ayer {1}
+ctx	date and time	{1} {2} {3}	{2} {1} {3}
+ctx	date	{1} {2}, {3}	{2} {1} {3}
+# userland/desktop/locale/files.keys, the months of the lists' times
+ctx	month	Jan	ene
+ctx	month	Feb	feb
+ctx	month	Mar	mar
+ctx	month	Apr	abr
+ctx	month	May	mayo
+ctx	month	Jun	jun
+ctx	month	Jul	jul
+ctx	month	Aug	ago
+ctx	month	Sep	sep
+ctx	month	Oct	oct
+ctx	month	Nov	nov
+ctx	month	Dec	dic
+# userland/desktop/files/extract.c, ui-context.c and ui-menu.c, extracting archives
+msg	Extract	Extraer
+msg	Put it back first to extract it.	Primero devuélvelo a su sitio para extraerlo.
+msg	Too many archives are waiting to be extracted.	Hay demasiados archivos comprimidos esperando a extraerse.
+msg	Out of memory	Memoria insuficiente
+msg	Extracting "{1}"...	Extrayendo «{1}»…
+msg	Couldn't extract "{1}": {2}	No se pudo extraer «{1}»: {2}
+msg	Stopped.	Detenido.
+msg	Stopped. What was extracted is in "{1}".	Detenido. Lo extraído está en «{1}».
+msg	Couldn't extract "{1}".	No se pudo extraer «{1}».
+msg	Some items in "{1}" couldn't be extracted.	No se pudieron extraer algunos elementos de «{1}».
+msg	What was extracted is in "{1}".	Lo extraído está en «{1}».
+msg	Extracted "{1}"	Se extrajo «{1}»
+msg	This system can't open ZIP archives.	Este sistema no puede abrir archivos ZIP.
+msg	This system can't open tar archives.	Este sistema no puede abrir archivos tar.

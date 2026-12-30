@@ -37,6 +37,7 @@ KEILAND_LINUX_FILES_SOURCES := \
 	userland/desktop/files/undo.c \
 	userland/desktop/files/clip.c \
 	userland/desktop/files/actions.c \
+	userland/desktop/files/extract.c \
 	userland/desktop/files/ui-overlay.c \
 	userland/desktop/files/search.c \
 	userland/desktop/files/ui-search.c \
@@ -46,6 +47,7 @@ KEILAND_LINUX_FILES_SOURCES := \
 	userland/desktop/files/peek.c \
 	userland/desktop/files/ui-preview.c \
 	userland/desktop/files/apps.c \
+	userland/desktop/open-with/open-with.c \
 	userland/desktop/files/info.c \
 	userland/desktop/files/ui-info.c \
 	userland/desktop/files/ui-menu.c \

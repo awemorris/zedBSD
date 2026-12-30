@@ -467,7 +467,7 @@ cleanup:
  * The Document interface.
  */
 const struct bind_interface bind_document_interface = {
-	"Document", BIND_NODE, 0, NULL, document_attributes, document_operations, NULL
+	"Document", BIND_NODE, 0, bind_document_construct, document_attributes, document_operations, NULL
 };
 
 /*

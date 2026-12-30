@@ -212,6 +212,8 @@ struct bind_box {
 	int spacing_styled;
 	/* Successful layout proved this node generates no box; zero also covers unavailable geometry. */
 	int no_generated_box;
+	/* Whether the box is in content that is skipped (content-visibility, a closed details): it was measured in a layout with that content made. */
+	int skipped;
 	/* A box out of the flow's used insets (top, right, bottom, left) from its containing block, when inset_known. */
 	int inset_known;
 	double inset[4];
@@ -922,6 +924,8 @@ struct bind_clipboard_calls {
 #define BIND_FOCUS_WINDOW	6
 /* Or the focus() a label's click of the mouse gives its control, which counts as a press of the mouse and shows no ring. */
 #define BIND_FOCUS_MOUSE	7
+/* Or the element a fragment navigation just reached: it takes the focus when it can, else the focus goes and Tab starts from it. */
+#define BIND_FOCUS_FRAGMENT	8
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
@@ -1401,7 +1405,8 @@ struct bind_host {
 	 * shows), what a label's click of the mouse does (BIND_FOCUS_MOUSE) or its blur() (BIND_FOCUS_BLUR: the focus
 	 * leaves the element if it has it), or moves it into a dialog or a popover that was just shown (BIND_FOCUS_DIALOG,
 	 * _POPOVER: to the element of it that takes it, which settles the document's autofocus), or into the element's
-	 * document as its window's focus() does (BIND_FOCUS_WINDOW).  Nothing happens for an element that cannot be
+	 * document as its window's focus() does (BIND_FOCUS_WINDOW), or to where a fragment navigation went
+	 * (BIND_FOCUS_FRAGMENT).  Nothing happens for an element that cannot be
 	 * focused; the events run before focus returns.
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
@@ -1979,7 +1984,8 @@ void bind_window_set_response_status(struct bind_window *window, int status);
  * its permission to open local files is judged from (base; about:blank for none), that document's origin (as the program's storage names it),
  * the method ("POST" with a body and its content type, else NULL), the sandboxing flags the window is born in, whether
  * it has no opener, the referrer policy (a NET_REFERRER_*) the request was made under, whether window.open()'s features
- * ask for a popup window, and the size of its page they ask for in CSS pixels (0 for none).
+ * ask for a popup window, the size of its page they ask for in CSS pixels (0 for none), and whether the person asked
+ * for it in a window behind the page.
  */
 struct bind_open_request {
 	char *url;
@@ -1997,6 +2003,7 @@ struct bind_open_request {
 	int popup;
 	unsigned width;
 	unsigned height;
+	int background;
 };
 int bind_take_open(struct bind_window *window, struct bind_open_request *request);
 /*
@@ -2441,6 +2448,9 @@ int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, c
 int bind_fire_mouse_event_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_fire_mouse_event_ex_covered(struct vm_cover cover, struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
+/* How a link is followed (bind_click_follow): by the user, and in a window behind the page. */
+#define BIND_CLICK_USER		1
+#define BIND_CLICK_APART	2
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
 int bind_click_activate(struct bind_window *window, struct dom_element *element, const struct bind_mouse *mouse, int *handled);
 int bind_click_made_summary(struct bind_window *window, struct dom_element *details);

@@ -250,6 +250,25 @@ its group; a file that no longer holds what was read gives `ESTALE`.
   caller writes it (`ce_ics_split`) before changing the old file
   (`ce_ics_apply`).
 
+## Taking back a deletion
+
+For eight seconds after a deletion the window offers Undo (`undo.c`).
+
+A deletion from a local file is written at once.  The store
+(`cal_store_delete`, `cal_store_delete_turns`) keeps the file's bytes before
+and after it, and `cal_store_undo` writes the earlier bytes back only while
+the file is still as the deletion left it, or still absent (`ESTALE`
+otherwise).  The copy under `.original` is left in place.  Only the last
+deletion is kept, and the next change of an event forgets it.
+
+A deletion of a whole event or series of an account is not handed to the
+daemon during those seconds: the view holds the wish and the model leaves the
+event out (`cal_model_conceal`), so that Undo sends nothing.  The wish is let
+go when the time ends, before the next change, and when the window closes.
+The window hands the feed one wish at a time, and the event stays hidden until
+the feed answers.  A program that is killed first sends nothing, so the event
+stays.  A deletion of one turn or of the later turns is sent at once.
+
 ## Alarms
 
 The alarms of an event are minutes before its start (negative after it).  An
@@ -284,10 +303,34 @@ rules of one look:
 A look gives at most 5 notifications, copies with the same title, start and
 moment being one; more are summed into one.  The window of Calendar looks at
 its start, at the next alarm's moment (at the latest after a minute) and after
-a change, without waiting for the lock.  A click on a notification opens its
-day; `calendar --show=YYYY-MM-DD` opens a day, handed to the copy that runs.
+a change, without waiting for the lock.  It looks at this computer's events
+and, from the accounts' snapshot, at theirs, with each calendar's own alarms;
+hidden and quiet calendars and events a deletion on the screen holds back ring
+nothing.  A click on a notification opens its day;
+`calendar --show=YYYY-MM-DD` opens a day, handed to the copy that runs.
 
-Host test: `tests/calendar-alarm-host-test.sh`.
+While no window looks, the daemon `calendarsync` tells the alarms
+(`calendarsync/alarms.c`), by the same rules and the same record, so each is
+told once whichever of the two runs.  A thread of its own keeps the events of
+this computer's folders (Work, Personal, Family, Study, then the other folders
+by name but `Memos`, links and hidden names, as Calendar lists them) and of
+every account under the daemon's directory, with the changes that wait laid
+over them; an account that is no longer listed there rings nothing.  Folder
+times are looked at every minute and every file's size and time every five
+minutes, and only what changed is read again; the tables are read again when a
+round wrote them.  Which calendar is shown or quiet is the user's choice, read
+only (a folder of the user's own that no window has looked at yet stays
+silent).  The thread waits to the next alarm, a minute at most.
+
+The thread offers what is due to the daemon's main thread, which posts the
+notifications with the words of the desktop's language (catalog `calendar`);
+only when the desktop took every one are they marked told.  One not taken in
+time is offered again at once; one refused or not answered, a minute on.  A
+press on a notification starts `calendar --show=` with its day, today for one
+the daemon does not remember.
+
+Host tests: `tests/calendar-alarm-host-test.sh`,
+`tests/calendarsync-alarm-host-test.sh`.
 
 ## Synchronized calendars
 
@@ -440,6 +483,7 @@ caller's work.
 | A turn with the same name as a change or a removal | The turn is dropped |
 | Two changes of one name | The first one |
 | A change and a removal of one name | The removal |
+| In a spread series, a day the rules remove (`EXDATE`) that a changed or spread turn names | The turn is shown; the day is not taken as removed |
 | No master, one change or turn | That one alone, with nothing allowed, since its series cannot be reached |
 | No master, several changes or turns; no record; a missing argument | `EINVAL` |
 | No master, only removals | `ENOENT` |
@@ -607,7 +651,8 @@ Host test: `tests/calendar-compare-host-test.sh`.
 `calendarsync` (`usr/libexec`) runs while an account is used for calendars; the
 compositor starts it.  It is built on libonline's common daemon, with one row
 per service: Microsoft Graph for accounts of a company or a school and for
-personal ones.  An account of another service shows as broken.  A Microsoft
+personal ones, and Google Calendar.  An account of another service shows as
+broken.  Google's calendars are only looked at (`can_write` 0).  A Microsoft
 calendar the service says can be edited (`canEdit`) is written (`can_write` 1),
 and Calendar puts changes for it: new events, changes and removals of an event,
 a whole series or one turn, and answers to invitations are sent (below).  The
@@ -668,6 +713,15 @@ name as it came, with the moment, and the event is not moved.  `original` is
 in the event.  The calendar's own right to write (`can_write`) is not put into
 `can`: the reader looks at both.
 
+A master is read with `GET /me/events/{id}` and a `$select` naming the members
+of an event and `cancelledOccurrences`, which only such a request gives.  Each
+entry, `OID.<id>.<YYYY-MM-DD>`, becomes the name of a removed turn in an
+`EXDATE` line after the rule (`EXDATE;VALUE=DATE` for a series of whole days),
+with the start's time of day, in order of time, each once, the newest 5,000.
+The service does not say which zone's date it is; it is read as the date on the
+series' clock, and a turn that is there wins over it.  A `PATCH` or a `DELETE`
+goes to the address without `$select`.
+
 A list of more than 200 people keeps the account and the organizer among the
 first 200, and `people_count` tells how many there are.
 
@@ -687,7 +741,10 @@ The delta gives a turn of a series with its times only, and may not give the
 series itself.  The master of a turn is asked for (`me/events/<id>`) unless
 this reading of the calendar has already seen it, and goes into the same page
 as the turn, so no turn is ever kept without its series; a master the service
-does not have takes its turns with it.  A request that fails fails the whole
+does not have takes its turns with it.  A master that a page gives is asked for
+too, since a page does not name its removed turns, and so is the master of a
+removed element whose record in the table is a turn of a series; a master that
+is itself removed is not asked for.  A request that fails fails the whole
 page, which is asked for again.  A page too large to take is asked for again
 with 25 and then 5 items.
 
@@ -700,6 +757,200 @@ A round that has read events for 30 seconds stops after the page at hand and
 asks for another round, which starts with the calendar not finished.
 
 Host test: `tests/calendarsync-graph-host-test.sh`.
+
+### What Google gives
+
+`calendarsync/google-event.c` reads one element of Google Calendar's events or
+calendar list into the records above.  It uses no network and no table.
+
+| Element | `kind` | Read |
+| --- | --- | --- |
+| `status` `cancelled`, no `recurringEventId` | (removed) | Nothing; the head says so |
+| `status` `cancelled` with `recurringEventId` | `gone` | The id, the entity tag, `series` and `original` |
+| `recurringEventId` | `change` | Everything, `series` and `original` |
+| `recurrence` | `series` | Everything, the lines in `rules`; the service spreads no turns |
+| Any other | `one` | Everything |
+
+A time comes as a date, or as a moment with an offset and an IANA zone.  The
+record holds the clock of that zone, whatever the offset; a time with no zone
+is the calendar's, or UTC.  A moment with no offset is read on that zone's
+clock.  In a zone nobody knows the clock of UTC is kept under the name as it
+came, with the moment, and the event is not moved.  A day's end is the day
+after the last.  `original` is `originalStartTime` on the clock of the series.
+`RRULE`, `RDATE` and `EXDATE` lines are kept, at most 64 lines and 128 KiB; an
+`EXRULE` or another line is left out and sets `partly`.
+
+| What may be done | When |
+| --- | --- |
+| Nothing | `eventType` other than `default` |
+| `change`, `when`, `notes`, `delete`, `alarm`, `quiet`, `quiet_one` | The account organizes the event, or nobody else is in it |
+| `alarm`, `delete`, `quiet`, `quiet_one`; `answer` with a row of one's own; `change`, `when`, `notes` with `guestsCanModify` | The account is invited |
+| Without `change`, `when`, `notes`, `delete` | `locked` |
+| Without `when` | A zone nobody knows (of the series too), or a line left out |
+
+`tells` holds `change` and `delete` whenever anyone but the account is in the
+event.  `alarm` is not in it: a change of reminders only is sent so that nobody
+else is told.  The calendar's own right to write (`can_write`) is not put into
+`can`: the reader looks at both.
+
+The organizer is put in front of the attendees when none of them is marked as
+the organizer, unless the list is empty or the account organizes an event with
+nobody else.  A list of more than 200 people keeps the account and the
+organizer among the first 200, and `people_count` tells how many are listed.
+`attendeesOmitted` means there are others, but adds no number.
+
+A calendar that only tells busy times, or that was removed from the list, is
+not shown.
+
+Host test: `tests/calendarsync-google-event-host-test.sh`.
+
+The list of calendars (`calendarsync/google.c`) is `users/me/calendarList`,
+page after page, the primary one first, at most 200.  A 403 is told apart by
+its reason: `rateLimitExceeded`, `userRateLimitExceeded`, `quotaExceeded`
+(here a count of requests) and `dailyLimitExceeded` are waited for, and
+`forbidden` and `forbiddenForNonOrganizer` refuse the one request.  The daemon
+keeps an account under 300 requests a minute.
+
+The events of a calendar (`calendarsync/google-read.c`) are first all of them
+that did not end before the first day (`timeMin`), as masters and their
+changed and removed turns (`singleEvents=false`, `showDeleted=true`), then the
+changes since the sync token that reading ended with.  A request with a sync
+token cannot have `timeMin`, so it has none, and an event that happens once and
+ended before the first day is left out, or removed when the table has it.  The
+first day is the record's `from`, else the first of this month a year ago; it
+stays when a month passes, and `to` is empty: there is no last day.  The scope
+of the marks is `v1`.
+
+A removed turn is kept as an item of its series (`gone`): the service need not
+tell it again.  When the service says an event is gone, the items of its series
+in the table and in the page go with it, as the service may not name them.  A
+turn told before its master is kept and shows once the master comes; its
+`original` is read on the zone of its master, of the page or of the table, or
+else of its own `originalStartTime`.  A sync token the service no longer takes
+(410) reads the calendar whole again, and what was shown stays until it is
+read.  A page too large to take is asked for again with 50 events.
+
+Host test: `tests/calendarsync-google-host-test.sh`.
+
+### What is sent to Google
+
+`calendarsync/google-json.c` makes the body of a request from a waiting
+change.  It uses no network and no table.
+
+A new event is sent with the id `kl` and the 32 hex digits of the change's
+uuid, so that a creation sent twice makes one event.
+
+| Calendar's field | What is sent |
+| --- | --- |
+| `title`, `place` | `summary`, `location` |
+| `notes` | `description`, as it is, lines ending in LF.  Only a text with a `<` and a `>` after it is wrapped in `<span>` … `</span>`, with `&`, `<`, `>` written as `&amp;`, `&lt;`, `&gt;` and each LF as `<br>`, so that its signs are not read as decoration |
+| `when` with times | `start` and `end`, both.  `dateTime` is the clock and the offset of its zone at that moment (`+00:00` on UTC), `timeZone` the IANA name; a time of no zone is read on the system's zone and told on `UTC`.  A change also sends `"date":null` |
+| `when` of days | `{"date"}`, the end the day after the last.  A change also sends `"dateTime":null,"timeZone":null` |
+| `alarms` `[]` | `{"useDefault":false,"overrides":[]}` and the event's `email` rows as they are |
+| `alarms` of minutes | `useDefault` false, a `popup` row for each minute once, the closest first, then the `email` rows |
+| `alarms` `"default"` | `{"useDefault":true,"overrides":[]}` |
+| `rules` of a new event | `recurrence`: the `RRULE` lines, then one `EXDATE` line of `gone` and one `RDATE` line of `dates`; with no rule it is left out.  An `UNTIL` with a time and no mark of UTC is told on UTC (RFC 5545), read on the zone of the start or else the system's |
+| `rules` taken away | `"recurrence":null` |
+
+A series whose `when`, `rules` or cut changes, and that is still a series
+afterwards, has all of `recurrence` sent again: the change's `RRULE` lines, or
+the ones it has when the change carries none, then every removed and added turn
+of the series as the change leaves it, on the clock of its new zone.  They are
+worked out with the arithmetic that shows the change (`core/event.h`), with the
+removed turns the table holds as `gone` items among them.  A line holds all of
+its days once, in time order:
+
+| Days | Line |
+| --- | --- |
+| Times in a zone | `EXDATE;TZID=Asia/Tokyo:20270119T100000,20270202T100000` |
+| Whole days | `EXDATE;VALUE=DATE:20270119,20270202` |
+| Times of no zone | `EXDATE:20270119T010000Z` |
+
+A cut series sends `recurrence` only.  A changed turn sends its new values and
+has no `recurrence`.  A change of the reminders alone is marked quiet: nobody
+else needs to hear of it.
+
+| Refused before anything is sent | Word |
+| --- | --- |
+| A reminder after the start or more than 40,320 minutes before it, more than five `popup` and `email` rows together, a time in a zone nobody knows | `refused` |
+| A change of the times or rules of a series told in part (`partly`), or one the arithmetic cannot make | `rule` |
+
+An answer to an invitation is `{"attendeesOmitted":true,"attendees":[…]}` with
+one's own row alone (`accepted`, `tentative` or `declined`).  A turn is asked
+about by its original start: the moment of UTC of its name on the series'
+clock, or the day.
+
+Host test: `tests/calendarsync-google-json-host-test.sh`.
+
+#### The requests
+
+`calendarsync/google-write.c` sends the changes that wait: a new event, a
+change and a removal of a whole event or series.  A change of one turn and an
+answer to an invitation are not sent yet.  The calendars stay looked at only
+(`writes` 0 in the service's row) until the writing side is whole.
+
+| Change | Request | Id | `If-Match` | `sendUpdates` |
+| --- | --- | --- | --- | --- |
+| New event | `POST /calendars/{calendar}/events` | `kl` and the uuid's hex digits, in the body | | `none`: no new event has other people |
+| Change | `PATCH …/events/{id}` after `GET` of it | the service's, of the record or the key | the `etag` of that `GET` | `all` when the user chose to tell the others, else `none`; `none` for a change of reminders alone |
+| Removal | `DELETE …/events/{id}` after `GET` of it | as above | the `etag` of that `GET` | `all` when the user chose to tell, else `none` |
+
+Every request that writes names `sendUpdates`: left out, the service would
+mail the other people.  Somebody who came into an event after the user looked
+is not mailed when the user did not choose to tell, so such a change goes
+without asking again.
+
+A new event refused because its id is used (409) was made before: it is read,
+and one removed since counts as made.  The creation sends the removed days of
+a series in its own body, so no removals are queued after it.  A change on an
+older version (412) is read, compared and sent again.  An event the service
+lets only its organizer change (403) is refused as `read_only`; the account's
+other changes go on.  After a change of the times or rules of a series the
+next round is started at once, for its turns.  The log names the operation,
+its result and the HTTP status only.
+
+Host test: `tests/calendarsync-google-write-host-test.sh`.
+
+### What a CalDAV object gives
+
+`calendarsync/caldav-item.c` reads one object of a CalDAV calendar, the whole
+text of an iCalendar file, into one record.  It uses no network and no table.
+The text is in `raw`, byte for byte, and the application reads the series out
+of it with the reader of files; `event` is a copy of the master, and `rules`
+are the master's `RRULE`, `RDATE`, `EXDATE` and `EXRULE` lines with their
+folding undone.  The `kind` is `series` when the master has an `RRULE` or an
+`RDATE`, else `one`.  A turn whose master is not in the object (an invitation
+to one turn) is a record of kind `one`.
+
+The user is every `ORGANIZER` or `ATTENDEE` whose address, without `mailto:`
+and in any case, is one of the account's.  A user named only in a changed turn
+is added to the master's people.  The `answer` is `host` when the user is the
+organizer, else the `PARTSTAT` of the user's attendee line, and `none` when
+nobody else is in the event.  Someone else in any turn is someone else in the
+event.  Whether the server sends invitations and answers itself (RFC 6638) is
+given by the account.
+
+| Event | `can` | `tells` |
+| --- | --- | --- |
+| Nobody else | `change`, `when`, `notes`, `delete`, `alarm`, `quiet`, `quiet_one` | none |
+| The user organizes, the server sends | `change`, `when`, `notes`, `delete`, `alarm` | `change`, `delete`, `alarm` |
+| The user organizes, the server does not | those five, `quiet`, `quiet_one` | none |
+| Invited, the server sends, and the organizer's `SCHEDULE-AGENT` is not `CLIENT` or `NONE` | `answer` (with a line of one's own), `alarm`, `delete`, `quiet` | `delete` |
+| Any other invitation | `alarm`, `delete`, `quiet`, `quiet_one` | none |
+
+An invited user may not remove one turn quietly (`quiet_one`): removing one
+turn always tells the organizer of a decline.  Attendees without an organizer
+are the user's own event and tell nobody.  `when` is left out for a time in a
+zone that neither the system nor the object knows.
+
+| Object | Result |
+| --- | --- |
+| No event, or a cancelled one (`VTODO`, `VJOURNAL`) | No record |
+| Not UTF-8, not readable, a part that never ends, over 4 MiB, an event without a start | Refused |
+| Two events of different `UID` | The first, without `raw` and with nothing to do; a series is `partly` |
+| Over 512 KiB | No `raw`, the title, the times and the rules only, nothing to do; a series is `partly` |
+
+Host test: `tests/calendarsync-caldav-item-host-test.sh`.
 
 ### Sending to Microsoft Graph
 
@@ -732,7 +983,33 @@ created with its rule alone.  Before the creation is done, the removal of each
 of those turns is added to the queue (`DELETE_ONE`, `tell` 0), with a mark made
 from the creation's and the turn's name, so that a creation sent again adds
 each once.  Stopping in between leaves turns the user removed, never loses
-one.
+one.  A removal is added only for a turn the new series' rule has (a series
+told in part keeps every one): a turn it never has would only be refused.
+
+The table may not yet hold the turns somebody removed from the old series at
+the service, so the new half of a parted series (`from` `split`, with rules) asks for
+them before anything is made, with
+`GET /me/events/{id}?$select=id,cancelledOccurrences`.  Each entry ends in a
+date, read on the old series' clock; the service does not say which zone's
+date it is, so a date alone removes nothing:
+
+- only a name from the parted turn (`of.original`) on, that the old series'
+  rule has (as the table holds it, before the cut is sent), and that
+  `cg_turn_find` then says is gone, is taken.  One that is there or that nobody
+  knows is not.
+- a turn the creation names in `gone` is checked the same way, moved back to
+  the old clock: one the old series still has, or one its rule never had, is
+  left out; one gone or unknown stays.
+- when the old series' record is not in the table, or its rule is told in part,
+  the rule is not checked.
+
+A name moves to the new series by the clock: a time by the difference between
+the two starts' clocks (so that a clock change between them does not shift it),
+a day by the difference of their days, and a day that becomes a time takes the
+new start's time.  When a request for the removed turns fails, nothing is
+created and the change is tried again; one found after an hour is not done
+until they were asked for.  A series the service has no more, a copy and an
+event without rules ask nothing more.
 
 A request whose answer did not come is sent again with the same mark for an
 hour after the first time.  After that the service may have forgotten the mark,
@@ -767,6 +1044,10 @@ somebody else's after its answer was lost.
 | A field has another value | The change waits as `conflict`; nothing is sent. |
 | The event is gone | A change waits as `conflict` and the record is marked gone at the next round; a removal is done. |
 | `412` | Read and compared again; sent again at most five times, then `conflict`. |
+
+A series the service took a change of is read again, since the reply to the
+`PATCH` does not name its removed turns.  When that fails, the reply is written
+and a round is asked for.
 
 `If-Match` is not documented for events, so the event is always read first: a
 service that ignores the header only loses a change of the same field made
@@ -862,7 +1143,10 @@ one name, or more than twenty pages, are not a match.
 | | Found | Removed, or no series | Not found |
 | --- | --- | --- | --- |
 | `CHANGE_ONE` | compared and `PATCH`ed as a whole event is | `conflict`; its record goes | `refused`, detail `TurnNotFound` |
-| `DELETE_ONE` | `DELETE` | done; its record goes | `refused`, detail `TurnNotFound` |
+| `DELETE_ONE` | `DELETE` | done; its record becomes that of a removed turn | `refused`, detail `TurnNotFound` |
+
+The record of a turn removed here stays in the table as a removed turn, so the
+series goes on naming it until the next round, which reads the master again.
 
 A turn that cannot be found is never taken as removed: that would leave it at
 the service while it is gone here.  A change with `tell` 0 is not sent when

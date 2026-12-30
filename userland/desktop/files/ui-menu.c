@@ -28,6 +28,8 @@ static void menu_go_folder(struct fm_app *app, const char *name);
 static void menu_go_kind(struct fm_app *app, unsigned kind, const char *path);
 static void menu_openers(struct fm_app *app, struct fm_menu_state *state);
 static int menu_in_field(struct fm_app *app);
+static int menu_extractable(const struct fm_tab *tab);
+static void menu_extract(struct fm_app *app);
 static void menu_always(struct fm_app *app, int item, int opener);
 static void menu_system_default(struct fm_app *app, int item);
 
@@ -118,6 +120,9 @@ fm_ui_action(
 		break;
 	case FM_ACTION_DUPLICATE:
 		fm_action_duplicate(app);
+		break;
+	case FM_ACTION_EXTRACT:
+		menu_extract(app);
 		break;
 	case FM_ACTION_SELECT_ALL:
 		if (app->focus == FM_FOCUS_LOCATION)
@@ -289,8 +294,66 @@ fm_ui_menu_state(
 	state->preview = app->show_preview;
 	state->hidden = app->show_hidden;
 
+	/* Extract: when every item selected is an archive, outside the trash. */
+	if (state->selection > 0 && state->trash == 0)
+		state->extractable = menu_extractable(tab);
+
 	/* The ways to open the selection. */
 	menu_openers(app, state);
+}
+
+/* Tells whether every selected item is an archive by its name (the file itself is looked at when it is extracted). */
+static int
+menu_extractable(
+	const struct fm_tab *tab)
+{
+	const struct fm_entry *entry;
+	size_t index;
+	size_t suffix;
+
+	/* A folder, or a name without an archive's ending, ends it. */
+	for (index = 0; index < tab->listing.count; index++) {
+		entry = &tab->listing.entries[index];
+		if (entry->selected == 0)
+			continue;
+		if (entry->folder != 0)
+			return 0;
+		suffix = fm_extract_suffix(entry->name);
+		if (suffix == 0U)
+			return 0;
+	}
+
+	/* Succeeded: all of them are archives. */
+	return 1;
+}
+
+/* Extracts every selected archive, in the listing's order. */
+static void
+menu_extract(
+	struct fm_app *app)
+{
+	char **paths;
+	size_t count;
+	size_t index;
+	int archive;
+	int error;
+
+	/* The selected items' paths, taken before anything changes. */
+	paths = NULL;
+	count = 0;
+	error = fm_selected_paths(app, &paths, &count);
+	if (error != 0) {
+		fm_ui_message(app, kl_tr("Out of memory"));
+		return;
+	}
+
+	/* Each archive waits its turn. */
+	for (index = 0; index < count; index++) {
+		archive = fm_extract_is_archive(paths[index]);
+		if (archive != 0)
+			fm_extract_add(app, paths[index]);
+	}
+	fm_paths_free(paths, count);
 }
 
 /* Goes to a folder under the home folder by its name, saying so when it is not there. */
@@ -414,7 +477,7 @@ menu_always(
 	int item,
 	int opener)
 {
-	struct fm_opener openers[FM_OPENERS];
+	struct ow_way openers[FM_OPENERS];
 	const struct fm_mime *mime;
 	struct fm_entry *entry;
 	struct fm_tab *tab;

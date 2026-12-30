@@ -6,39 +6,36 @@
  */
 
 /*
- * Find and the selection of PDF Viewer (ws128-p004): the words of the
- * pages, as libpdf reads them (pdf_page_text_open: each character with its
- * corners on the page), searched and selected.
+ * Find and the selection of PDF Viewer: the words of the pages, as libpdf
+ * reads them (pdf_page_text_open: each character with its corners on the
+ * page), searched and selected.
  *
- * Find: the titlebar's find field (Ctrl+F gives it the keyboard; without
- * the titlebar, the find field inside the window, ws177-p043) brings the
- * words as they are typed; the first place they are found from the page
- * in view is shown and marked, and Enter in the field, F3 or Edit > Find
- * Next go on to the next (Shift+F3, Find Previous: back), round the
- * document.  Every place the words are found on a page drawn is marked in
- * yellow, the one shown in orange.
+ * Find: the titlebar's find field (Ctrl+F gives it the keyboard; without the
+ * titlebar, the find field inside the window) brings the words as they are
+ * typed; the first place they are found from the page in view is shown and
+ * marked, and Enter in the field, F3 or Edit > Find Next go on to the next
+ * (Shift+F3, Find Previous: back), round the document.  Every place the words
+ * are found on a page drawn is marked in yellow, the one shown in orange.
  *
- * ws177-p041: the words and each page's characters are compared as keys:
- * the characters folded (the cases of Latin, Greek and Cyrillic letters,
- * full and half width, a voiced mark composed with its kana, ligatures and
- * a sharp s spelled out), each run of spaces one space, and after a line's
- * end a space that may be passed over (a hyphen that ends a line may be
- * too), so that a word broken across lines is found as one.  As the clock
- * ticks, the pages are read in turn and the places counted ("Match 3 of
- * 17"); words found nowhere when some characters could not be read
- * (U+FFFD) say so.
+ * The words and each page's characters are compared as keys: the characters
+ * folded (the cases of Latin, Greek and Cyrillic letters, full and half
+ * width, a voiced mark composed with its kana, ligatures and a sharp s
+ * spelled out), each run of spaces one space, and after a line's end a space
+ * that may be passed over (a hyphen that ends a line may be too), so that a
+ * word broken across lines is found as one.  As the clock ticks, the pages
+ * are read in turn and the places counted ("Match 3 of 17"); words found
+ * nowhere when some characters could not be read (U+FFFD) say so.
  *
- * The selection: a press of the pointer on a character of a page starts
- * a selection there instead of a drag of the view; the drag selects the
- * characters up to the one nearest the pointer, on whichever page it is
- * over (ws177-p042), in the pages' order; a press without a drag lets it
- * go.  Two clicks select a word, three a line; Ctrl+A (Edit > Select All)
- * the whole document.  A long press of a finger selects a word and shows
- * two handles, which a finger moves (touch.c).  Ctrl+C (Edit > Copy) copies
- * the characters, a newline at each line's and each page's end, for main.c
- * to put on the clipboard.  Esc lets the selection and the marks go.  The
- * marks fill each character's corners as they lie (a turned character
- * turned).
+ * The selection: a press of the pointer on a character of a page starts a
+ * selection there instead of a drag of the view; the drag selects the
+ * characters up to the one nearest the pointer, on whichever page it is over,
+ * in the pages' order; a press without a drag lets it go.  Two clicks select
+ * a word, three a line; Ctrl+A (Edit > Select All) the whole document.  A
+ * long press of a finger selects a word and shows two handles, which a finger
+ * moves (touch.c).  Ctrl+C (Edit > Copy) copies the characters, a newline at
+ * each line's and each page's end, for main.c to put on the clipboard.  Esc
+ * lets the selection and the marks go.  The marks fill each character's
+ * corners as they lie (a turned character turned).
  *
  * The pages' words and keys are read once a page and kept with the page
  * (document.c frees them).
@@ -65,10 +62,10 @@
 /* Where the place shown stands in the view: across its middle, a third down. */
 #define FIND_SHOW_DOWN		3.0
 
-/* How far a press in the selection moves before its words are dragged out of the window (pixels, ws189-p003). */
+/* How far a press in the selection moves before its words are dragged out of the window (pixels). */
 #define FIND_DRAG_DISTANCE	6
 
-/* How long the ticks may read pages to count the places found, each time (milliseconds, ws177-p041). */
+/* How long the ticks may read pages to count the places found, each time (milliseconds). */
 #define FIND_COUNT_BUDGET_MS	8U
 
 /* How long the message of a place found stays (milliseconds). */
@@ -314,11 +311,11 @@ pv_find_next(
 }
 
 /*
- * Moves the count of the places found on (ws177-p041): reads and counts
- * the pages not counted yet for the words, in the pages' order, for at
- * most FIND_COUNT_BUDGET_MS of the clock (at least one page), and logs the
- * total once every page is counted.  Returns how many milliseconds until
- * it wants the next tick (-1: nothing left to count).
+ * Moves the count of the places found on: reads and counts the pages not
+ * counted yet for the words, in the pages' order, for at most
+ * FIND_COUNT_BUDGET_MS of the clock (at least one page), and logs the total
+ * once every page is counted.  Returns how many milliseconds until it wants
+ * the next tick (-1: nothing left to count).
  */
 int
 pv_find_tick(
@@ -468,7 +465,7 @@ pv_select_button(
 	if (event->button != PV_BUTTON_LEFT || !app->has_document)
 		return 0;
 
-	/* A release of a press in the selection that did not drag: a click, which lets the selection go (ws189-p003). */
+	/* A release of a press in the selection that did not drag: a click, which lets the selection go. */
 	if (!event->pressed && app->text_drag_armed) {
 		app->text_drag_armed = 0;
 		app->has_selection = 0;
@@ -547,7 +544,7 @@ pv_select_button(
 		return 1;
 	}
 
-	/* A press in the selection may drag its words out of the window, once it moves (ws189-p003). */
+	/* A press in the selection may drag its words out of the window, once it moves. */
 	if (app->has_selection) {
 		find_bounds(app, &first_page, &low, &last_page, &high);
 		inside = 0;
@@ -606,7 +603,7 @@ pv_select_motion(
 	int distance_y;
 	int hit;
 
-	/* A press in the selection moved far enough: its words are dragged out (main.c, ws189-p003). */
+	/* A press in the selection moved far enough: its words are dragged out (main.c). */
 	if (app->text_drag_armed) {
 		distance_x = abs(event->x - app->text_press_x);
 		distance_y = abs(event->y - app->text_press_y);
@@ -668,9 +665,8 @@ pv_select_all(
 }
 
 /*
- * Selects the word under a point of the pages' view (a finger's long
- * press, ws177-p042) and shows the handles.  Returns 1 when a word was
- * selected.
+ * Selects the word under a point of the pages' view (a finger's long press)
+ * and shows the handles.  Returns 1 when a word was selected.
  */
 int
 pv_select_word_at(
@@ -869,9 +865,8 @@ pv_select_copy(
 }
 
 /*
- * Opens the find field inside the window (ws177-p043: Ctrl+F or Edit >
- * Find without the titlebar's field) and asks main.c to give it the
- * keyboard.
+ * Opens the find field inside the window (Ctrl+F or Edit > Find without the
+ * titlebar's field) and asks main.c to give it the keyboard.
  */
 void
 pv_find_bar_open(
@@ -1972,9 +1967,9 @@ find_across(
 }
 
 /*
- * Fills the corners of characters of a page drawn at a place and a scale
- * with a translucent colour, each as its four corners lie (a turned
- * character turned, ws177-p042).
+ * Fills the corners of characters of a page drawn at a place and a scale with
+ * a translucent colour, each as its four corners lie (a turned character
+ * turned).
  */
 static void
 find_mark(

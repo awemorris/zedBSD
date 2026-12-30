@@ -6,7 +6,8 @@
  */
 
 /*
- * The Date & Time page, and the Time zone card the Welcome shares with it:
+ * The Date & Time page: a card with the date and the time now, and the Time
+ * zone card the Welcome shares with it:
  *
  *   Now        the zone reported by the desktop (KL_MACHINE_TIME_ZONE,
  *              asked through machine.c), or "Not set (UTC)".
@@ -30,6 +31,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 /* The hit indices of the card's controls: the region buttons, the zone rows' switches (by zone number), and Apply. */
 #define TIMEZONE_REGION_FIRST	1
@@ -38,6 +40,7 @@
 
 /* The card's margin, the space between cards, the heights of a region's row and a zone's row, the button's height, and the text sizes. */
 #define TIMEZONE_PAD		18
+#define TIMEZONE_GAP		14
 #define TIMEZONE_REGION_ROW	40
 #define TIMEZONE_ROW		48
 #define TIMEZONE_BUTTON		32
@@ -51,6 +54,7 @@
 /* The room for the zone now as text: a city, its offset, and the brackets. */
 #define TIMEZONE_NOW_TEXT	128
 
+static int clock_draw_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static int timezone_draw_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static int timezone_regions_draw(struct se_app *app, struct kl_canvas *canvas, int x, int y, int width, int draw);
 static int timezone_region_count(int region);
@@ -76,8 +80,9 @@ se_date_time_draw(
 {
 	int bottom;
 
-	/* The Time zone card is the page's only card. */
-	bottom = se_timezone_draw(app, canvas, x, top, width);
+	/* The date and the time now, then the zone they are in. */
+	bottom = clock_draw_card(app, canvas, x, top, width);
+	bottom = se_timezone_draw(app, canvas, x, bottom + TIMEZONE_GAP, width);
 
 	/* The edge below the cards. */
 	return bottom;
@@ -285,6 +290,38 @@ se_timezone_close(
 		kl_process_close(zone->proc);
 		zone->proc = NULL;
 	}
+}
+
+/* Draws the card of the date and the time now, in the system's zone (ui.c draws the page again each minute).  Returns the edge below it. */
+static int
+clock_draw_card(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int top,
+	int width)
+{
+	const struct tm *local;
+	struct tm parts;
+	time_t now;
+	char text[32];
+	int height;
+	int y;
+
+	/* The time now, as this computer's zone tells it; a dash when it cannot be told. */
+	now = time(NULL);
+	(void)snprintf(text, sizeof(text), "-");
+	local = localtime_r(&now, &parts);
+	if (local != NULL)
+		(void)strftime(text, sizeof(text), "%Y-%m-%d %H:%M", local);
+
+	/* The card and its one row. */
+	height = se_card_height(1, 0);
+	y = se_card_begin(app, canvas, x, top, width, height, NULL, NULL);
+	(void)se_row_value(app, canvas, x, y, width, kl_tr("Date & Time"), text, 1);
+
+	/* The edge below the card. */
+	return top + height;
 }
 
 /*

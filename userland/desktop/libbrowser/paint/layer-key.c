@@ -436,6 +436,10 @@ key_item(
 		hash = key_float(hash, item->map[1]);
 		hash = key_float(hash, item->map[2]);
 		hash = key_float(hash, item->map[3]);
+		hash = key_float(hash, item->map[4]);
+		hash = key_float(hash, item->map[5]);
+		hash = key_float(hash, item->map[6]);
+		hash = key_float(hash, item->map[7]);
 		hash = key_word(hash, (uint32_t)item->map_x - origin_x);
 		hash = key_word(hash, (uint32_t)item->map_y - scroll_y - origin_y);
 		return hash;

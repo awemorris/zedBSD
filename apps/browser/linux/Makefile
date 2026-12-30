@@ -142,6 +142,7 @@ $(eval $(call KEILAND_LINUX_DATA,share/licenses/libbrotli/RFC7932-BSD-2-Clause,u
 # The licenses of the browser engine's tables and of zedBSD itself.
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/WHATWG-entities,userland/base/licenses/browser/WHATWG-entities))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/WHATWG-encoding,userland/base/licenses/browser/WHATWG-encoding))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/W3C-MathML-Core,userland/base/licenses/browser/W3C-MathML-Core))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/Unicode-License-V3,userland/base/licenses/browser/Unicode-License-V3))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/Public-Suffix-List-MPL-2.0,userland/base/licenses/browser/Public-Suffix-List-MPL-2.0))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/zedbsd/LICENSE,LICENSE))
@@ -205,6 +206,8 @@ MIKUSCAPE_LINUX_ENGINE_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_LINUX_BUILD)/obj/%.
 MIKUSCAPE_LINUX_ENGINE_WARNINGS := $(if $(MIKUSCAPE_LINUX_CC_IS_CLANG),,-Wno-maybe-uninitialized)
 $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CPPFLAGS += -Iuserland/desktop/libbrowser -Iuserland/desktop/browser -Iuserland/desktop/libmedia
 $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CFLAGS += $(MIKUSCAPE_LINUX_ENGINE_WARNINGS)
+# Sums of a page's extreme lengths wrap, as in the engine's own Makefile (a sanitizer's build tells of them instead).
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CFLAGS += $(if $(MIKUSCAPE_LINUX_SANITIZE),,-fwrapv)
 # LIBBROWSER_HEAP=old builds the engine with the heap of vm/heap.c; new, which it is without it, with the one of vm/cell.h.
 ifneq ($(LIBBROWSER_HEAP),old)
 $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CPPFLAGS += -DVM_HEAP_NEW=1
@@ -264,6 +267,7 @@ MIKUSCAPE_LINUX_CODE_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/lice
 	libbrotli/RFC7932-BSD-2-Clause \
 	browser/WHATWG-entities \
 	browser/WHATWG-encoding \
+	browser/W3C-MathML-Core \
 	browser/Unicode-License-V3 \
 	browser/Public-Suffix-List-MPL-2.0 \
 	zedbsd/LICENSE \

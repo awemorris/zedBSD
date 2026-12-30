@@ -11,8 +11,8 @@
  * Favorites are Today (the dashboard), the home folder and the user's
  * favorite folders (by default the usual ones under the home folder);
  * Devices are the removable devices the desktop tells, mounted
- * or not; Locations are the recent files, the trash and the computer's
- * root.  A favorite whose folder does not exist is kept (pale), so the
+ * or not; Cloud are the mounted cloud storage folders; Locations are the
+ * recent files, the trash and the computer's root.  A favorite whose folder does not exist is kept (pale), so the
  * sidebar keeps its shape on a new account.
  */
 
@@ -71,8 +71,9 @@ static int places_write(struct fm_places *places, int moved, int to, int removed
 
 /*
  * Fills the sidebar: Favorites (Today, the home folder, and the user's
- * folders or the usual ones) and Locations (recent files, the trash, the
- * computer and mounted volumes).
+ * folders or the usual ones), Devices, Cloud (the mounted cloud storage
+ * folders) and Locations (recent files, the trash, the computer and mounted
+ * volumes).
  */
 void
 fm_places_init(
@@ -116,8 +117,10 @@ fm_places_init(
 	/* Devices: the removable devices. */
 	places_devices(places);
 
-	/* Locations: cloud mounts first, then recent files, trash, computer root and volumes. */
+	/* Cloud: the mounted cloud storage folders. */
 	places_clouds(places);
+
+	/* Locations: recent files, trash, computer root and volumes. */
 	(void)places_add(places, FM_SECTION_LOCATIONS, KL_ICON_RECENTS, "Recents", FM_LOCATION_RECENTS, "");
 	(void)places_add(places, FM_SECTION_LOCATIONS, KL_ICON_TRASH, "Trash", FM_LOCATION_TRASH, "");
 	(void)places_add(places, FM_SECTION_LOCATIONS, KL_ICON_COMPUTER, "Computer", FM_LOCATION_FOLDER, "/");
@@ -125,7 +128,7 @@ fm_places_init(
 }
 
 /*
- * Stores the cloud storage mounts to show at the head of Locations.
+ * Stores the cloud storage mounts to show in the Cloud section.
  */
 void
 fm_places_set_cloud(
@@ -486,7 +489,7 @@ places_add_folder(
 	return;
 }
 
-/* Adds the cloud storage folders at the head of Locations, named by their folder basename. */
+/* Adds the cloud storage folders to the Cloud section, named by their folder basename. */
 static void
 places_clouds(
 	struct fm_places *places)
@@ -502,9 +505,12 @@ places_clouds(
 		if (fm_path_copy(location.path, sizeof(location.path), places->clouds[index].path) != 0)
 			continue;
 		label = fm_location_name(&location, "");
-		place = places_add(places, FM_SECTION_LOCATIONS, KL_ICON_FOLDER_LINE, label, FM_LOCATION_FOLDER, places->clouds[index].path);
-		if (place != NULL)
+		place = places_add(places, FM_SECTION_CLOUD, KL_ICON_FOLDER_LINE, label, FM_LOCATION_FOLDER, places->clouds[index].path);
+		if (place != NULL) {
 			place->cloud = 1;
+			place->mark = places->clouds[index].mark;
+			place->quiet = places->clouds[index].quiet;
+		}
 	}
 }
 
@@ -620,7 +626,7 @@ places_mounts(
 		if (match != 0)
 			hidden = 1;
 
-		/* A cloud storage mount is already shown at the head of Locations. */
+		/* A cloud storage mount is already shown in the Cloud section. */
 		match = places_cloud_path(places, mount.path);
 		if (match != 0)
 			hidden = 1;

@@ -102,7 +102,7 @@ fm_dnd_start(
 
 /*
  * Answers the compositor for the drag over the window: its file names are taken
- * (with move preferred, or copy) or not.
+ * with the actions accepted (FM_DND_*) and the one preferred, or not (0).
  */
 void
 fm_dnd_answer(
@@ -110,9 +110,9 @@ fm_dnd_answer(
 	int accept,
 	uint32_t preferred)
 {
-	/* Move, copy or ask with the one preferred, or nothing. */
+	/* The actions with the one preferred, or nothing. */
 	if (accept != 0) {
-		kl_window_answer_drop(window->kui, KL_DND_COPY | KL_DND_MOVE | KL_DND_ASK, preferred);
+		kl_window_answer_drop(window->kui, (unsigned)accept, preferred);
 	} else {
 		kl_window_answer_drop(window->kui, 0U, 0U);
 	}

@@ -14,6 +14,7 @@ include $(REPO_ROOT)/userland/desktop/calendarsync/sources.mk
 
 CALENDARSYNC_SOURCES := \
 	userland/desktop/calendarsync/main.c \
+	userland/desktop/calendarsync/alarms.c \
 	userland/desktop/calendarsync/round.c \
 	userland/desktop/calendarsync/calendars.c \
 	userland/desktop/calendarsync/graph.c \
@@ -23,7 +24,11 @@ CALENDARSYNC_SOURCES := \
 	userland/desktop/calendarsync/queue.c \
 	userland/desktop/calendarsync/services.c \
 	$(CALENDARSYNC_GRAPH_SOURCES) \
+	$(CALENDARSYNC_GOOGLE_SOURCES) \
+	$(CALENDARSYNC_CALDAV_SOURCES) \
 	userland/desktop/calendar/choices.c \
+	userland/desktop/calendar/account-read.c \
+	userland/desktop/calendar/words.c \
 	$(CALENDAR_CORE_SOURCES) \
 	$(CALENDAR_CORE_JSON_SOURCES) \
 	$(LIBONLINE_CORE_SOURCES) \

@@ -199,6 +199,7 @@ static const struct layout_box *geometry_unskipped_box(struct page *page, const 
 static void geometry_scroll_place(struct page *page, double x, double y, int laid_out);
 static int geometry_scroll_within(const struct page *page);
 static void geometry_scroll_keep(struct page *page);
+static void geometry_auto_tell(struct page *page);
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
 static int geometry_auto_held(struct page *page, const struct dom_element *element);
 static int geometry_auto_top(struct dom_node *node, int depth);
@@ -213,7 +214,7 @@ static void geometry_edges(const struct layout_box *box, layout_unit margin[4], 
 static layout_unit geometry_side(const struct css_length *length, layout_unit width);
 static void geometry_scale_rect(const struct layout_box *box, struct layout_rect *rect);
 static void geometry_map_rect(const struct layout_box *box, const struct layout_box *end, struct layout_rect *rect);
-static int geometry_map_points(const struct layout_box *box, const struct layout_box *end, float *xs, float *ys, int count);
+static int geometry_map_points(const struct layout_box *box, const struct layout_box *end, float *xs, float *ys, unsigned char *behind, int count);
 static int geometry_svg_query(const struct layout_tree *tree, struct dom_node *node, struct geometry_svg_query *query);
 static int geometry_svg_box(const struct layout_tree *tree, struct dom_node *node, struct bind_box *box);
 static void geometry_box_moved(const struct layout_box *first, struct bind_box *box);
@@ -627,7 +628,7 @@ geometry_svg_query(
 	ys[1] = (float)top;
 	xs[2] = (float)left;
 	ys[2] = (float)((double)top + span * unit);
-	geometry_map_points(box, NULL, xs, ys, 3);
+	geometry_map_points(box, NULL, xs, ys, NULL, 3);
 	zoom = geometry_box_zoom(box);
 	map[0] = ((double)xs[1] - (double)xs[0]) / span / unit / zoom;
 	map[1] = ((double)ys[1] - (double)ys[0]) / span / unit / zoom;
@@ -705,6 +706,7 @@ geometry_node_box(
 	if (first == NULL && geometry_skipped(page, node, &holder)) {
 		tree = geometry_unskipped_tree(page, holder);
 		first = tree != NULL ? geometry_unskipped_box(page, node) : NULL;
+		box->skipped = 1;
 		if (first != NULL)
 			return geometry_tree_box(tree, first, node, box, scroll);
 	}
@@ -983,7 +985,7 @@ geometry_edges_map(
 
 	/* One that nothing maps stays as it is. */
 	while (box != NULL && box != end && !layout_paint_map(box, &map))
-		box = layout_above(box);
+		box = layout_map_above(box);
 	if (box == NULL || box == end)
 		return;
 
@@ -1324,6 +1326,7 @@ geometry_box_plain(
 	const struct css_style *style;
 	struct layout_paint_map map;
 	int masked;
+	int mapped;
 
 	if (box->style->visibility != 0)
 		return 0;
@@ -1334,9 +1337,11 @@ geometry_box_plain(
 		    style->clip_url != NULL || style->clip_shape != NULL || around->anchor_hidden)
 			return 0;
 
-		/* A translation or an even scale that does not shrink leaves it as it is seen. */
-		if (layout_paint_map(around, &map) &&
-		    (fabsf(map.b) > 1e-5f || fabsf(map.c) > 1e-5f || fabsf(map.a - map.d) > 1e-5f || map.a < 1.0f - 1e-5f))
+		/* A translation or an even scale that does not shrink leaves it as it is seen; a perspective does not. */
+		mapped = layout_paint_map(around, &map);
+		if (mapped && (map.e != 0.0f || map.f != 0.0f || map.g != 0.0f || map.h != 0.0f))
+			return 0;
+		if (mapped && (fabsf(map.b) > 1e-5f || fabsf(map.c) > 1e-5f || fabsf(map.a - map.d) > 1e-5f || map.a < 1.0f - 1e-5f))
 			return 0;
 	}
 	return 1;
@@ -2126,6 +2131,9 @@ page_rendering(
 	}
 	page->rendering = 0;
 
+	/* Tells the page of the elements whose content is shown or skipped otherwise than their last event told. */
+	geometry_auto_tell(page);
+
 	/* Builds the display list once in virtual-clock mode to record paint timing before animation-frame observers run. */
 	if (laid_out && !page->frames_presented)
 		page_paint_for_timing(page);
@@ -2567,7 +2575,7 @@ page_auto_judge(
 	count = 0;
 	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next) {
 		element = (struct dom_element *)listed->box->node;
-		if (!new_only || element->auto_state == DOM_AUTO_NEW)
+		if (listed->box->style->content_visibility == 1 && (!new_only || element->auto_state == DOM_AUTO_NEW))
 			items[count++].target = &element->node;
 	}
 
@@ -2618,9 +2626,11 @@ page_auto_judge(
 }
 
 /*
- * Keeps the size each element with content-visibility auto has with its content laid out.
+ * Keeps the size each element with content-visibility auto or an auto contain-intrinsic-size has with its content laid out.
  *
- * The element has that size again while its content is skipped (the last remembered size).
+ * The element has that size again while its content is skipped (the last remembered size).  It is kept as inline and block
+ * sizes, of the axes its style asks for (content-visibility auto asks for both), and counts the updates that kept the sizes,
+ * by which an element that left the document loses them.
  */
 void
 page_auto_remember(
@@ -2629,20 +2639,35 @@ page_auto_remember(
 	const struct layout_auto *listed;
 	const struct layout_box *box;
 	struct dom_element *element;
+	float sizes[2];
+	int vertical;
+	int logical;
+	int axis;
 
 	/* Nothing to keep until the page is laid out. */
 	if (!page->laid_out)
 		return;
 
+	/* An element out of the document since before this update has its sizes no more. */
+	page->document->remember_count++;
+
 	/* Takes the size of each whose content is laid out. */
 	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next) {
 		box = listed->box;
-		if ((layout_containment(box) & 1U) != 0 || box->physical_style != NULL || !(box->style->zoom_eff > 0.0f))
+		if (layout_box_skips(box) || box->physical_style != NULL || !(box->style->zoom_eff > 0.0f))
 			continue;
 		element = (struct dom_element *)box->node;
-		element->auto_size[0] = layout_to_px(box->width) / box->style->zoom_eff;
-		element->auto_size[1] = layout_to_px(box->height) / box->style->zoom_eff;
-		element->auto_sized = 3;
+		/* A list's scroll bar is no part of the size it is remembered with. */
+		sizes[0] = layout_to_px(box->width - layout_control_bar(box)) / box->style->zoom_eff;
+		sizes[1] = layout_to_px(box->height) / box->style->zoom_eff;
+		vertical = box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+		for (axis = 0; axis < 2; axis++) {
+			if (box->style->content_visibility != 1 && box->style->contain_intrinsic_auto[axis] == 0U)
+				continue;
+			logical = vertical ? 1 - axis : axis;
+			element->auto_size[logical] = sizes[axis];
+			element->auto_sized |= (uint8_t)(1U << logical);
+		}
 	}
 }
 
@@ -6214,6 +6239,32 @@ page_unskipped_release(
 	page->unskipped_css = NULL;
 }
 
+/* Queues contentvisibilityautostatechange for each element with content-visibility auto whose content is shown or skipped otherwise than its last event told. */
+static void
+geometry_auto_tell(
+	struct page *page)
+{
+	const struct layout_auto *listed;
+	struct dom_element *element;
+	int status;
+
+	/* Only a page with a script hears of it, and only its laid out elements are judged. */
+	if (page->window == NULL || !page->laid_out)
+		return;
+
+	/* Queues a task for each (one for which there is no memory is told of in a later update). */
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next) {
+		/* One not judged yet, or shown or skipped as its last event told, has nothing to hear. */
+		element = (struct dom_element *)listed->box->node;
+		if (element->auto_state == DOM_AUTO_NEW || element->auto_state == element->auto_told)
+			continue;
+
+		status = bind_visibility_changed(page->window, element);
+		if (status != 0)
+			return;
+	}
+}
+
 /* Marks an element with content-visibility auto whose content is to be shown or skipped otherwise than the layout has it. */
 static void
 geometry_auto_set(
@@ -6240,7 +6291,7 @@ geometry_auto_set(
 	page->auto_generation++;
 }
 
-/* Tells whether an element is, or has in it (in the flat tree), the focused element. */
+/* Tells whether an element is, or has in it (in the flat tree), the focused element, or has some of the selection in it. */
 static int
 geometry_auto_held(
 	struct page *page,
@@ -6260,8 +6311,12 @@ geometry_auto_held(
 		walk = dom_flat_parent(walk);
 	}
 
-	/* The focus is not in it. */
-	return 0;
+	/* Nor is the selection in a document with none. */
+	if (page->window == NULL || page->window->selection_range == NULL)
+		return 0;
+
+	/* Tells whether the selection covers any of it. */
+	return bind_range_meets(page->window->selection_range, (struct dom_node *)&element->node);
 }
 
 /* Tells whether a node is an element of the top layer, or has one in it (in the flat tree, to a depth past which there are no boxes). */
@@ -6782,8 +6837,10 @@ geometry_map_rect(
 	float right;
 	float bottom;
 	float limit;
+	unsigned char behind[4];
 	int index;
 	int mapped;
+	int first;
 
 	/* The corners. */
 	corner_x[0] = (float)rect->x;
@@ -6796,16 +6853,24 @@ geometry_map_rect(
 	corner_y[3] = (float)((int64_t)rect->y + (int64_t)rect->height);
 
 	/* The box, then each ancestor that maps what is inside it. */
-	mapped = geometry_map_points(box, end, corner_x, corner_y, 4);
+	memset(behind, 0, sizeof(behind));
+	mapped = geometry_map_points(box, end, corner_x, corner_y, behind, 4);
 	if (!mapped)
 		return;
 
-	/* The bounds of the mapped corners. */
-	left = corner_x[0];
-	right = corner_x[0];
-	top = corner_y[0];
-	bottom = corner_y[0];
-	for (index = 1; index < 4; index++) {
+	/* The bounds of the mapped corners before the viewer (of all of them when none is). */
+	first = 0;
+	while (first < 3 && behind[first])
+		first++;
+	if (behind[first])
+		first = 0;
+	left = corner_x[first];
+	right = corner_x[first];
+	top = corner_y[first];
+	bottom = corner_y[first];
+	for (index = first + 1; index < 4; index++) {
+		if (behind[index] && !behind[first])
+			continue;
 		if (corner_x[index] < left)
 			left = corner_x[index];
 		if (corner_x[index] > right)
@@ -6831,7 +6896,8 @@ geometry_map_rect(
 /*
  * Moves points of a box's layout (in layout units) to where they are painted:
  * each is mapped by the transform of the box and then of each ancestor up to
- * end (not of end), about each one's origin, as the painting maps them.  Tells
+ * end (not of end), about each one's origin, as the painting maps them.  behind
+ * (NULL: not wanted) gets 1 for a point some box put behind its viewer.  Tells
  * whether any box mapped them.
  */
 static int
@@ -6840,26 +6906,27 @@ geometry_map_points(
 	const struct layout_box *end,
 	float *xs,
 	float *ys,
+	unsigned char *behind,
 	int count)
 {
 	const struct layout_box *up;
 	struct layout_paint_map map;
-	float dx;
-	float dy;
 	int index;
 	int mapped;
+	int seen;
 
 	/* The box, then each ancestor that maps what is inside it. */
 	mapped = 0;
-	for (up = box; up != NULL && up != end; up = layout_above(up)) {
+	for (up = box; up != NULL && up != end; up = layout_map_above(up)) {
 		if (!layout_paint_map(up, &map))
 			continue;
 		mapped = 1;
+
+		/* A point behind the viewer is held at the nearest depth drawn, and told. */
 		for (index = 0; index < count; index++) {
-			dx = xs[index] - (float)map.origin_x;
-			dy = ys[index] - (float)map.origin_y;
-			xs[index] = (float)map.origin_x + map.a * dx + map.c * dy;
-			ys[index] = (float)map.origin_y + map.b * dx + map.d * dy;
+			seen = layout_map_point(&map, xs[index], ys[index], &xs[index], &ys[index]);
+			if (!seen && behind != NULL)
+				behind[index] = 1;
 		}
 	}
 

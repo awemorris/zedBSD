@@ -20,19 +20,18 @@
  * graphical login (login=graphical), when there is no greeter or no display,
  * and when the graphical login fails to start (fallback-rules.c says what a
  * failure is): after six failures in a row, the waits between the tries
- * growing from 1 to 16 seconds (a GPU that a crashed compositor
- * left behind may take a while to be usable again), or once failures in a
- * row have kept the screen for a minute and a half.  The automatic login's session
- * at boot that does not take the display within a minute is ended and is
- * the first of them.  sessiond then exits 0, and init starts the console's
- * getty that the greeter service replaces.  When the graphical login was
- * asked for, it first gives the screen back to the text console through
- * /dev/system: the kernel's messages go to the console again,
- * as with kmsg=console, the boot logo goes, and a line on the console says
- * why the console's login came.  A GPU driver may publish the display
- * (/dev/gpu0) a moment after init has started the services; while the
- * kernel reports a GPU device still attaching (hw.gpu.attaching), sessiond
- * waits for the display for a bounded time.
+ * growing from 1 to 16 seconds (a GPU that a crashed compositor left behind
+ * may take a while to be usable again), or once failures in a row have kept
+ * the screen for a minute and a half.  The automatic login's session at boot
+ * that does not take the display within a minute is ended and is the first of
+ * them.  sessiond then exits 0, and init starts the console's getty that the
+ * greeter service replaces.  When the graphical login was asked for, it first
+ * gives the screen back to the text console through /dev/system: the kernel's
+ * messages go to the console again, as with kmsg=console, the boot logo goes,
+ * and a line on the console says why the console's login came.  A GPU driver
+ * may publish the display (/dev/gpu0) a moment after init has started the
+ * services; while the kernel reports a GPU device still attaching
+ * (hw.gpu.attaching), sessiond waits for the display for a bounded time.
  *
  * A user's session that crashes is not a new login: the same user's
  * session starts again at once, without the login screen, and with the
@@ -106,7 +105,7 @@
 /* The probe child's exit code when it could not become the greeter's account. */
 #define MAIN_GPU_PROBE_NOACCOUNT	255
 
-/* The file naming the account logged in by itself at boot (2026-09-29 user decision); without it, the greeter. */
+/* The file naming the account logged in by itself at boot (user decision); without it, the greeter. */
 #define MAIN_AUTOLOGIN_PATH	"/etc/keiland/autologin"
 
 /* The room of the automatic login's shadow entry. */
@@ -708,9 +707,9 @@ main_wait_display(
 			break;
 
 		/*
-		 * No GPU device is on its way, so the display will not come.  A
-		 * node published between the look and the count is taken by a
-		 * last look.
+		 * No GPU device is on its way, so the display will not come.
+		 * A node published between the look and the count is taken by
+		 * a last look.
 		 */
 		if (step == SESSIOND_DISPLAY_NONE) {
 			error = stat(MAIN_DISPLAY_PATH, &status);

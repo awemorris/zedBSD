@@ -17,19 +17,18 @@
  * or fast enough, turns to the next or the previous page, which slides in
  * (a swipe); the keys and the wheel turn pages too.
  *
- * ws079-p015: the sidebar of page thumbnails takes the left of the window
- * while it is shown; a click on a thumbnail shows its page, the wheel and a
- * drag scroll the column, and the column follows the page in view.  An
- * encrypted document the empty password does not open shows the password
- * card, which takes every key and click until the document opens or the
- * card is cancelled.
+ * The sidebar of page thumbnails takes the left of the window while it is
+ * shown; a click on a thumbnail shows its page, the wheel and a drag scroll
+ * the column, and the column follows the page in view.  An encrypted document
+ * the empty password does not open shows the password card, which takes every
+ * key and click until the document opens or the card is cancelled.
  *
- * ws128-p004: Find and the selection (find.c): Ctrl+F gives the titlebar's
- * find field the keyboard, F3 and Shift+F3 show the next and the previous
- * place found, a press on a page's words selects instead of dragging the
- * view, Ctrl+C copies the selection, Esc lets both go.
+ * Find and the selection (find.c): Ctrl+F gives the titlebar's find field the
+ * keyboard, F3 and Shift+F3 show the next and the previous place found, a
+ * press on a page's words selects instead of dragging the view, Ctrl+C copies
+ * the selection, Esc lets both go.
  *
- * ws081-p012: the touch screen's gestures (touch.c) use the places below
+ * The touch screen's gestures (touch.c) use the places below
  * (pv_app_place_at, pv_app_show_place) to keep the point under two fingers
  * while they zoom, and end a swipe as the pointer's release does.
  *
@@ -69,9 +68,9 @@
 #define VIEW_INDICATOR_MS	1400U
 
 /*
- * How long the window's size must stay still before the pages are drawn
- * again at their new scale, in milliseconds (BUG-259, the 2026-10-08 UAT:
- * while the window is resized the pages' rasters are stretched).
+ * How long the window's size must stay still before the pages are drawn again
+ * at their new scale, in milliseconds (while the window is resized
+ * the pages' rasters are stretched).
  */
 #define VIEW_RESIZE_SETTLE_MS	200U
 
@@ -181,8 +180,8 @@ pv_app_release(
 
 /*
  * Opens a PDF file in place of the one shown; a file that cannot be opened
- * leaves a message and no document, and an encrypted one the empty
- * password does not open shows the password card.
+ * leaves a message and the document shown before, and an encrypted one the
+ * empty password does not open shows the password card.
  *
  * Returns 0, or an errno value (PDF_EPASSWORD while the card asks).
  */
@@ -226,6 +225,7 @@ pv_app_close_document(
 	app->thumbnail_pressed = 0;
 	app->thumbnail_dragging = 0;
 	app->thumbnail_scroll = 0.0;
+	pv_contents_end(app);
 	app->contents = 0;
 	app->contents_scroll = 0.0;
 	app->dirty = 1;
@@ -240,10 +240,10 @@ pv_app_close_document(
 }
 
 /*
- * Takes a new window size, keeping the page in view.  The pages are not
- * drawn again for it at once: until the size has stayed still for
+ * Takes a new window size, keeping the page in view.  The pages are not drawn
+ * again for it at once: until the size has stayed still for
  * VIEW_RESIZE_SETTLE_MS (pv_app_tick), the frame shows their rasters
- * stretched to the new scale (BUG-259).
+ * stretched to the new scale.
  */
 void
 pv_app_resize(
@@ -288,8 +288,8 @@ pv_app_event(
 
 	/*
 	 * Each key pressed or repeated is logged for the tests, except on the
-	 * password card, whose keys make the password.  A key's code tells what
-	 * was typed, so it is written only when asked for.
+	 * password card, whose keys make the password.  A key's code tells
+	 * what was typed, so it is written only when asked for.
 	 */
 	if (event->type == PV_EVENT_KEY && event->pressed && !app->asking_password) {
 		shown = typed_log_shown();
@@ -301,8 +301,8 @@ pv_app_event(
 
 	/*
 	 * A key held repeats only where more of the same makes sense (moving,
-	 * zooming); a key that opens, closes, toggles or confirms does not, since
-	 * a late release would do it again (BUG-111).
+	 * zooming); a key that opens, closes, toggles or confirms does not,
+	 * since a late release would do it again.
 	 */
 	if (event->type == PV_EVENT_KEY && event->repeat) {
 		taken = toggle_key(event);
@@ -328,7 +328,7 @@ pv_app_event(
 	local = *event;
 	local.x -= sidebar;
 
-	/* Handles it by its kind (the selection takes the button and the motion first, ws128-p004). */
+	/* Handles it by its kind (the selection takes the button and the motion first). */
 	switch (local.type) {
 	case PV_EVENT_KEY:
 		if (local.pressed)
@@ -452,6 +452,7 @@ pv_app_action(
 	case PV_ACTION_THUMBNAILS:
 		/* The sidebar comes or goes; the pages are laid out again around the same page, which it then shows. */
 		app->thumbnails = !app->thumbnails;
+		app->sidebar_asked = 0;
 		app->thumbnail_followed = (size_t)-1;
 		relayout(app);
 		pv_log("THUMBNAILS shown=%d sidebar=%d", app->thumbnails, pv_app_sidebar_width(app));
@@ -460,7 +461,7 @@ pv_app_action(
 		show_contents(app);
 		break;
 	case PV_ACTION_FIND:
-		/* The titlebar's find field takes the keyboard (main.c, ws128-p004). */
+		/* The titlebar's find field takes the keyboard (main.c). */
 		app->want_find_focus = 1;
 		break;
 	case PV_ACTION_ROTATE_RIGHT:
@@ -550,7 +551,7 @@ pv_app_tick(
 		app->dirty = 1;
 	}
 
-	/* A resize settled (BUG-259): the pages are drawn again at their new scale. */
+	/* A resize settled: the pages are drawn again at their new scale. */
 	if (app->resizing && now >= app->resized_at + VIEW_RESIZE_SETTLE_MS) {
 		app->resizing = 0;
 		app->dirty = 1;
@@ -599,7 +600,7 @@ pv_app_tick(
 			due = (int)(app->message_until - now);
 	}
 
-	/* The places of Find are counted a few pages a tick (ws177-p041). */
+	/* The places of Find are counted a few pages a tick. */
 	counting = pv_find_tick(app);
 	if (counting >= 0 && (due < 0 || counting < due))
 		due = counting;
@@ -1029,8 +1030,8 @@ pv_thumbnail_place(
 }
 
 /*
- * Places the password card in the middle of the window, or of the part
- * of it the on-screen keyboard leaves (ws090-p008).
+ * Places the password card in the middle of the window, or of the part of it
+ * the on-screen keyboard leaves.
  */
 void
 pv_password_layout(
@@ -1224,8 +1225,8 @@ pv_app_show_place(
 }
 
 /*
- * Shows a page (ws128-p004: the page of a place found): its top in the
- * scroll mode, the page itself in the page mode.
+ * Shows a page (the page of a place found): its top in the scroll mode, the
+ * page itself in the page mode.
  */
 void
 pv_app_go_to(
@@ -1688,14 +1689,14 @@ handle_key(
 		pv_app_action(app, PV_ACTION_THUMBNAILS);
 		break;
 	case PV_KEY_F3:
-		/* The next place found, the one before with Shift (ws128-p004). */
+		/* The next place found, the one before with Shift. */
 		if ((event->modifiers & PV_MOD_SHIFT) != 0)
 			pv_app_action(app, PV_ACTION_FIND_PREVIOUS);
 		else
 			pv_app_action(app, PV_ACTION_FIND_NEXT);
 		break;
 	case PV_KEY_ESCAPE:
-		/* The selection and the places found let go, and the find field inside the window closes (ws177-p043). */
+		/* The selection and the places found let go, and the find field inside the window closes. */
 		if (app->bar_open && app->bar_page) {
 			/* A page's panel closes alone, the marks kept. */
 			pv_page_bar_close(app);
@@ -1798,7 +1799,7 @@ handle_motion(
 		if (distance_x < VIEW_DRAG_START && distance_y < VIEW_DRAG_START)
 			return;
 
-		/* A press held still on an image first drags the image out of the window, not the view (ws189-p003). */
+		/* A press held still on an image first drags the image out of the window, not the view. */
 		if (event->time - app->press_time >= PV_DRAG_HOLD_MS) {
 			found = image_at(app, app->press_x, app->press_y);
 			if (found) {
@@ -1960,9 +1961,9 @@ reason_of(
 
 /*
  * Opens a document with a password (NULL: none) in place of the one shown.
- * A file that cannot be opened leaves a message and no document; an
- * encrypted one the password does not open shows the password card, saying
- * so when a password was tried.
+ * A file that cannot be opened leaves a message and the document shown
+ * before; an encrypted one the password does not open shows the password
+ * card, saying so when a password was tried.
  *
  * Returns 0, or an errno value.
  */
@@ -1973,17 +1974,15 @@ open_document(
 	const char *password)
 {
 	char message[sizeof(app->message)];
+	struct pv_document opened;
 	const char *name;
 	const char *reason;
 	int encrypted;
 	int checked;
 	int error;
 
-	/* Closes the document shown. */
-	pv_app_close_document(app);
-
-	/* Opens the new one. */
-	error = pv_document_open(&app->document, path, password);
+	/* Opens the new one, the one shown staying until it is open. */
+	error = pv_document_open(&opened, path, password);
 	if (error != 0) {
 		name = strrchr(path, '/');
 		if (name == NULL) {
@@ -2015,6 +2014,10 @@ open_document(
 		return error;
 	}
 
+	/* The document shown before goes, and the new one takes its place. */
+	pv_app_close_document(app);
+	app->document = opened;
+
 	/* Starts at its first page, fitting the mode, the sidebar at its top. */
 	app->has_document = 1;
 	app->opened = 1;
@@ -2032,6 +2035,7 @@ open_document(
 	app->thumbnail_followed = 0;
 	app->contents = 0;
 	app->contents_scroll = 0.0;
+	pv_contents_start(app);
 	app->width = app->window_width - pv_app_sidebar_width(app);
 	clamp_view(app);
 	app->dirty = 1;
@@ -2072,6 +2076,7 @@ show_contents(
 	switch_height = pv_contents_switch_height(app);
 	if (switch_height == 0)
 		return;
+	app->sidebar_asked = 0;
 
 	/* The other column when the contents are shown, else the contents, the sidebar open. */
 	sidebar = pv_app_sidebar_width(app);
@@ -2519,9 +2524,9 @@ page_mode_top(
 }
 
 /*
- * Finds the image of the page under a point of the pages' view (ws189-p003):
- * 1 with its page and corners kept for the drag (app->drag_page and
- * drag_quad, page points from the top left), 0 when no image is there.
+ * Finds the image of the page under a point of the pages' view: 1 with its
+ * page and corners kept for the drag (app->drag_page and drag_quad, page
+ * points from the top left), 0 when no image is there.
  */
 static int
 image_at(

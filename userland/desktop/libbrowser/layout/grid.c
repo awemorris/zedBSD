@@ -117,6 +117,9 @@ static const struct css_track *grid_column_track(const struct css_style *style, 
 static const struct css_track *grid_row_track(const struct css_style *style, int row);
 static int grid_size_columns(struct layout_tree *tree, struct layout_box *box, struct grid_state *grid, layout_unit gap);
 static int grid_lay_item(struct layout_tree *tree, struct layout_box *item, layout_unit width, int justify);
+static int grid_orthogonal_measure(struct layout_tree *tree, struct grid_item *item, layout_unit width, int justify, int squeezed);
+static int grid_rows_squeeze(const struct layout_box *box, const struct grid_item *item);
+static int grid_orthogonal_changes(const struct grid_state *grid, const struct grid_item *item, layout_unit gap);
 static layout_unit grid_ratio_height(const struct layout_tree *tree, struct layout_box *item, layout_unit width);
 static layout_unit grid_transfer_ratio_width(const struct layout_box *item, int box_sizing, layout_unit content_height, layout_unit frame_x, layout_unit frame_y);
 static int grid_stretch_asked(const struct layout_box *item);
@@ -889,11 +892,21 @@ grid_layout(
 		child->item_column_span = item->column_span;
 		child->grid_orthogonal = 0;
 		child->grid_room = -1;
+
+		/* A second pass keeps what the first one measured. */
+		if (box->grid_row_hint == NULL) {
+			child->grid_least = -1;
+			child->grid_most = -1;
+		}
 		if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
 		    child->style->writing_mode == CSS_WRITING_HORIZONTAL_TB ||
 		    child->replaced || child->atomic)
 			continue;
 		child->grid_orthogonal = 1;
+
+		/* In a second pass the rows the first one sized are its room. */
+		if (grid_hint_rows_height(box, item, row_gap, &child->grid_room))
+			continue;
 		if (item->row_span == 1 &&
 		    grid_row_track(box->style, item->row)->kind == CSS_TRACK_LENGTH &&
 		    grid_row_track(box->style, item->row)->size.unit == CSS_UNIT_PX)
@@ -1027,11 +1040,25 @@ grid_layout(
 		    (item_style->margin[CSS_TOP].unit == CSS_UNIT_AUTO || item_style->margin[CSS_BOTTOM].unit == CSS_UNIT_AUTO))
 			item_style->align_self = CSS_ALIGN_START;
 
+		/* An item of a vertical writing mode in rows not yet fixed says how tall its lines make them. */
+		if (item->box->grid_orthogonal && box->grid_row_hint == NULL &&
+		    !grid_fixed_rows_height(box, item, row_gap, &known_height)) {
+			error = grid_orthogonal_measure(tree, item, area_width, justify, grid_rows_squeeze(box, item));
+			if (error != 0) {
+				grid_release(&grid);
+				return error;
+			}
+		}
+
 		/* An item the rows' heights lay out again is only asked for its sizes now, which its record may know: a nest of grids is not laid out twice at each level. */
 		began = layout_profile_start(profile);
 		relaid = grid_relays(box, item->box);
 		tree->sizing += relaid;
-		error = grid_lay_item(tree, item->box, area_width, justify);
+		error = 0;
+
+		/* An item measured without its room fixed is already laid out as it would be here. */
+		if (item->box->grid_most < 0 || item->box->grid_room >= 0)
+			error = grid_lay_item(tree, item->box, area_width, justify);
 		tree->sizing -= relaid;
 		layout_profile_add(profile, LAYOUT_PROFILE_L, began);
 		item_style->align_self = align;
@@ -1055,12 +1082,22 @@ grid_layout(
 		return error;
 	}
 
-	/* An item whose height is a percentage of rows that were not fixed contributes to the columns by that height: the columns are resolved once more with the rows the first pass gave. */
-	if (box->grid_row_hint == NULL && tree->measuring == 0 && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
+	/*
+	 * An item whose height is a percentage of rows that were not fixed, or whose width the rows' heights change (an item
+	 * of a vertical writing mode), contributes to the columns by that height: the columns are resolved once more with the
+	 * rows the first pass gave.
+	 */
+	if (box->grid_row_hint == NULL && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
 		size_t again;
 
 		for (again = 0; again < grid.item_count; again++) {
 			item = &grid.items[again];
+
+			/* An orthogonal item's lines are broken at its rows' height, which the columns follow even while the grid is measured. */
+			if (grid_orthogonal_changes(&grid, item, row_gap))
+				break;
+			if (tree->measuring != 0)
+				continue;
 			if (item->box->style->width.unit == CSS_UNIT_AUTO && !grid_fixed_rows_height(box, item, row_gap, &area_height) &&
 			    !(grid_single_row_height(tree, box, grid.row_count, item, &area_height) && grid.row_count == 1 && grid.rows[0] == area_height) &&
 			    ((css_length_relative(&item->box->style->height) &&
@@ -3656,8 +3693,7 @@ grid_subgrid_line_names(
 {
 	struct css_style *own;
 	const struct css_subgrid_names *declared;
-	const struct css_name_lines *outer;
-	const struct css_line_names *outer_line;
+	struct css_line_names outer;
 	struct css_name_lines *lines;
 	int line;
 	int same;
@@ -3678,16 +3714,12 @@ grid_subgrid_line_names(
 	css_subgrid_lines(declared, count, lines->lines);
 
 	/* The parent's names of the same lines. */
-	outer = columns ? parent->style->column_names : parent->style->row_names;
-	for (line = 0; outer != NULL && line < count; line++) {
+	for (line = 0; line < count; line++) {
 		same = first + line;
 		if (grid_subgrid_flipped(sub, columns))
 			same = first + count - 1 - line;
-
-		/* Lines past the parent's template have no names of it. */
-		outer_line = css_name_line(outer, same);
-		if (outer_line != NULL)
-			grid_names_merge(&lines->lines[line], outer_line);
+		layout_grid_names_line(parent, columns, same, &outer);
+		grid_names_merge(&lines->lines[line], &outer);
 	}
 
 	own = layout_style_w(tree, sub);
@@ -5257,6 +5289,151 @@ struct grid_row_context {
 };
 
 /*
+ * Measures an item of a vertical writing mode in rows not yet fixed: with no
+ * line broken (grid_most), and, where its rows may be lower than that
+ * (squeezed), with its lines broken wherever they may (grid_least, else the
+ * same).  A percentage of the rows counts as auto, a maximum as none.  The
+ * item is left laid out with no line broken.
+ */
+static int
+grid_orthogonal_measure(
+	struct layout_tree *tree,
+	struct grid_item *item,
+	layout_unit width,
+	int justify,
+	int squeezed)
+{
+	struct css_style *own;
+	struct css_length saved_height;
+	struct css_length saved_min;
+	struct css_length saved_max;
+	layout_unit saved_containing_height;
+	layout_unit saved_room;
+	int saved_definite;
+	int saved_align;
+	int error;
+
+	/* The item's own style, which the measurements change and put back. */
+	own = layout_style_w(tree, item->box);
+	if (own == NULL)
+		return ENOMEM;
+
+	/* Keeps what the two measurements change. */
+	saved_align = own->align_self;
+	saved_height = own->height;
+	saved_min = own->min_height;
+	saved_max = own->max_height;
+	saved_room = item->box->grid_room;
+	saved_containing_height = tree->containing_height;
+	saved_definite = tree->containing_height_definite;
+	if (css_length_relative(&own->height))
+		own->height.unit = CSS_UNIT_AUTO;
+	if (css_length_relative(&own->min_height))
+		own->min_height.unit = CSS_UNIT_AUTO;
+	if (css_length_relative(&own->max_height))
+		own->max_height.unit = CSS_UNIT_NONE;
+	tree->sizing++;
+	error = 0;
+
+	/* The least: the lines in no room at all, so that every break is taken. */
+	if (squeezed) {
+		own->align_self = CSS_ALIGN_START;
+		tree->containing_height = 0;
+		tree->containing_height_definite = 1;
+		item->box->grid_room = 0;
+		error = grid_lay_item(tree, item->box, width, justify);
+		item->box->grid_least = grid_outer_height(item->box);
+		own->align_self = saved_align;
+	}
+
+	/* The most: the lines in a room with no end. */
+	if (error == 0) {
+		tree->containing_height = 0;
+		tree->containing_height_definite = 0;
+		item->box->grid_room = -1;
+		error = grid_lay_item(tree, item->box, width, justify);
+		item->box->grid_most = grid_outer_height(item->box);
+		if (!squeezed)
+			item->box->grid_least = item->box->grid_most;
+	}
+
+	/* Puts everything back. */
+	tree->sizing--;
+	own->height = saved_height;
+	own->min_height = saved_min;
+	own->max_height = saved_max;
+	item->box->grid_room = saved_room;
+	tree->containing_height = saved_containing_height;
+	tree->containing_height_definite = saved_definite;
+
+	/* Reports a layout's failure. */
+	return error;
+}
+
+/*
+ * Tells whether an item's rows may be lower than its content makes them: the
+ * grid has a height or a limit of one, or one of the rows is a length, has a
+ * minimum or is limited by less than its content.  Rows of auto, max-content
+ * and fr in a grid as tall as its content are never lower.
+ */
+static int
+grid_rows_squeeze(
+	const struct layout_box *box,
+	const struct grid_item *item)
+{
+	const struct css_track *track;
+	int row;
+
+	/* The grid's own height. */
+	if (box->style->height.unit != CSS_UNIT_AUTO || box->style->max_height.unit != CSS_UNIT_NONE)
+		return 1;
+
+	/* Each row the item spans. */
+	for (row = item->row; row < item->row + item->row_span; row++) {
+		track = grid_row_track(box->style, row);
+		if (track->kind == CSS_TRACK_LENGTH || track->minimum_rule != CSS_TRACK_MINIMUM_NONE ||
+		    (track->maximum_rule != CSS_TRACK_MAXIMUM_DEFAULT && track->maximum_rule != CSS_TRACK_MAXIMUM_MAX_CONTENT))
+			return 1;
+	}
+
+	/* The rows are as tall as the content. */
+	return 0;
+}
+
+/*
+ * Tells whether the rows the first pass sized change the width of an item of
+ * a vertical writing mode: its height or limit is a percentage of them, or
+ * they are lower than it is with no line broken.
+ */
+static int
+grid_orthogonal_changes(
+	const struct grid_state *grid,
+	const struct grid_item *item,
+	layout_unit gap)
+{
+	const struct css_style *style;
+	layout_unit height;
+	int row;
+
+	/* Only a measured item. */
+	if (item->box->grid_most < 0)
+		return 0;
+
+	/* A percentage is solved against the rows. */
+	style = item->box->style;
+	if (css_length_relative(&style->height) || css_length_relative(&style->max_height))
+		return 1;
+
+	/* The rows it spans and the gaps between them. */
+	height = gap * (layout_unit)(item->row_span - 1);
+	for (row = item->row; row < item->row + item->row_span; row++)
+		height += grid->rows[row];
+
+	/* Succeeded: the lines break when the rows are lower. */
+	return height < item->box->grid_most;
+}
+
+/*
  * Answers the track sizing for a row entry: its margin box's height once
  * laid out in its columns (a stand-in is a baseline group of a row or a
  * subgrid's edge).  The minimum contribution of an item with an auto height
@@ -5273,6 +5450,7 @@ grid_row_answer(
 	const struct grid_row_context *state;
 	const struct grid_flat *entry;
 	const struct layout_box *item;
+	layout_unit height;
 	layout_unit outer;
 	layout_unit frame;
 	layout_unit bound;
@@ -5286,9 +5464,15 @@ grid_row_answer(
 	if (entry->box == NULL)
 		return 0;
 
-	/* The item's margin box, with what a subgrid's edges and gap add. */
+	/* The item's margin box, with what a subgrid's edges and gap add; an orthogonal item's was measured both ways. */
 	item = entry->box;
-	outer = grid_clamp_unit((int64_t)grid_outer_height(item) + entry->extra + entry->shim);
+	height = grid_outer_height(item);
+	if (item->grid_orthogonal && item->grid_least >= 0) {
+		height = item->grid_least;
+		if (kind == GRID_CONTRIBUTION_MAX_CONTENT)
+			height = item->grid_most;
+	}
+	outer = grid_clamp_unit((int64_t)height + entry->extra + entry->shim);
 	if (outer < 0)
 		outer = 0;
 	if (kind != GRID_CONTRIBUTION_MINIMUM)

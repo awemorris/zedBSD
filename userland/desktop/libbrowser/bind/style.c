@@ -3464,19 +3464,25 @@ style_canonical_factor(
 	struct wb_units canonical;
 	uint32_t index;
 	int zeros;
+	int called;
 	int handled;
 	int status;
 
 	/*
 	 * A custom property, and a value whose numbers are already so written, keep their representation; a zero
-	 * may be a length that is written with its unit.
+	 * may be a length that is written with its unit, as may one in a function.
 	 */
 	*out = value;
 	zeros = 0;
 	for (index = 0; index < value->length && !zeros; index++)
 		zeros = vm_string_at(value, index) == '0';
+	called = 0;
+	for (index = 0; index < value->length && zeros && !called; index++)
+		called = vm_string_at(value, index) == '(';
+	if (called && style_name_starts(name, "--"))
+		called = 0;
 	zeros = zeros && style_zero_length_name(name, NULL);
-	if (!zeros && !style_number_maybe(name, value))
+	if (!zeros && !called && !style_number_maybe(name, value))
 		return 0;
 	wb_units_init(&source);
 	wb_units_init(&canonical);
@@ -4525,9 +4531,9 @@ style_canonical_display(
 	struct vm_string *value,
 	struct vm_string **out)
 {
-	static const char *const inners[] = { "flow", "flow-root", "table", "flex", "grid", "ruby" };
-	static const char *const blocks[] = { "block", "flow-root", "table", "flex", "grid", "block ruby" };
-	static const char *const inlines[] = { "inline", "inline-block", "inline-table", "inline-flex", "inline-grid", "ruby" };
+	static const char *const inners[] = { "flow", "flow-root", "table", "flex", "grid", "ruby", "math" };
+	static const char *const blocks[] = { "block", "flow-root", "table", "flex", "grid", "block ruby", "block math" };
+	static const char *const inlines[] = { "inline", "inline-block", "inline-table", "inline-flex", "inline-grid", "ruby", "math" };
 	char words[3][16];
 	const char *canonical;
 	uint16_t unit;
@@ -4602,8 +4608,8 @@ style_canonical_display(
 		else
 			canonical = blocks[inner];
 
-		/* An inline outer type, or ruby alone (whose outer type is inline), takes the inline name. */
-		if (!list && (outer == 1 || (outer < 0 && inner == 5)))
+		/* An inline outer type, or ruby or math alone (whose outer type is inline), takes the inline name. */
+		if (!list && (outer == 1 || (outer < 0 && inner >= 5)))
 			canonical = inlines[inner];
 	}
 

@@ -1,0 +1,26 @@
+T of ReferenceError: Cannot access 'x' before initialization
+T of let ReferenceError: Cannot access 'x' before initialization
+T in ReferenceError: Cannot access 'x' before initialization
+T in computed ReferenceError: Cannot access 'x' before initialization
+T member 3
+T property [3]
+T outer ReferenceError: Cannot access 'x' before initialization
+T pattern ReferenceError: Cannot access 'b' before initialization
+T pattern2 ReferenceError: Cannot access 'c' before initialization
+T closure ["Cannot access 'x' before initialization"]
+T closure body [1,2,"Cannot access 'x' before initialization"]
+T shadow [2,4]
+T shadow captured [2,4]
+T typeof ReferenceError: Cannot access 'x' before initialization
+T eval ReferenceError: Cannot access 'x' before initialization
+T eval ok [4]
+T var [true]
+T assign ReferenceError: Cannot access 'x' before initialization
+T chain ReferenceError: Cannot access 'x' before initialization
+T nested [2,4]
+T continue [4]
+T generator [1,7,2,true]
+T throw out ReferenceError: Cannot access 'x' before initialization
+T hot 100000
+T await Cannot access 'x' before initialization
+T await 1,2

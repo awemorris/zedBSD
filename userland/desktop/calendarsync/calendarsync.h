@@ -17,6 +17,7 @@
 
 #include "userland/desktop/calendar/core/item.h"
 #include "userland/desktop/calendar/core/record.h"
+#include "userland/desktop/calendar/core/recur.h"
 #include "userland/desktop/libonline/daemon.h"
 #include "userland/desktop/libonline/queue.h"
 
@@ -64,6 +65,16 @@ struct cs_service {
 	void (*others)(struct ol_worker *worker, const struct cs_there *there, int *others, struct ol_outcome *outcome);	/* 1: someone but the user is in some part of it */
 	int (*as_told)(const struct ce_item *item, struct mj_value *patch);	/* rewrites the new values of a change as the service will tell them back; errno */
 	void (*answer)(struct ol_worker *worker, const struct ol_change *change, const struct cs_there *there, unsigned answer, struct ol_settle *settle, struct ol_outcome *outcome);	/* answers an invitation; answer: CE_ANSWER_YES, _MAYBE or _NO */
+
+	/*
+	 * Adds to names, an array of texts, the original names from "from" on that the
+	 * service says were removed from a series; a series that is gone adds none.
+	 * They are only to be looked at: whether a turn is gone is asked with fetch.
+	 * NULL: the service has no such list.
+	 */
+	void (*cancelled)(struct ol_worker *worker, const char *key, const char *from, struct mj_value *names, struct ol_outcome *outcome);
+
+	int days_inside;	/* 1: create sends the removed days of a new series itself */
 };
 
 extern const struct ol_queue_ops cs_queue_ops;	/* queue.c */
@@ -75,6 +86,8 @@ int cs_begin(struct ol_worker *worker);
 void cs_round(struct ol_worker *worker, unsigned why, struct ol_outcome *outcome);
 void cs_end(struct ol_worker *worker);
 
+void cs_table_written(void);			/* main.c: the alarms look again */
+
 /* Makes the table's calendars those found, at the pace the text above calendars.c tells. */
 int cs_calendars_put(struct ol_db *db, const struct cs_found *found, int writes, int64_t now);	/* errno */
 int cs_calendars_read(struct ol_db *db, struct ce_calendar **calendars, size_t *count);		/* in their order */
@@ -82,5 +95,8 @@ void cs_calendars_free(struct ce_calendar *calendars, size_t count);
 
 void cs_there_clear(struct cs_there *there);		/* queue.c */
 int cs_json_copy(const struct mj_value *from, struct mj_value **copy);	/* queue.c; EINVAL, EMSGSIZE, ENOMEM */
+
+/* The name a turn gets when the clock of its series goes from one start to another; all are names as ce_name_of gives them. */
+int cs_moved_name(const char *name, const char *from, const char *to, char moved[CE_NAME_ROOM]);	/* queue.c; EINVAL */
 
 #endif

@@ -101,7 +101,11 @@
 /* The positions ahead of a start position that words can end at, plus one. */
 #define LATTICE_RING		(LATTICE_WORD_UNITS_MAX + 1U)
 
-/* The candidates of a clause, the longest queue of partial ways, and the most entries taken off it. */
+/*
+ * The candidates of a clause, the longest queue of partial ways, and the most
+ * entries taken off it.  CONVERT_LISTED_MAX of ja-convert.c must keep the
+ * same value as LATTICE_CANDIDATES.
+ */
 #define LATTICE_CANDIDATES	12U
 #define LATTICE_QUEUE		512U
 #define LATTICE_POPS		4096U

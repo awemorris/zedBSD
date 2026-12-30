@@ -91,7 +91,7 @@ static int pointer_kept_moved(struct page_pointer_state *state, size_t level, st
 static int pointer_cross_in(struct page *page, struct page_pointer_state *state, size_t level, struct dom_node *inner, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
 static int pointer_cross(struct page *page, struct page_pointer_state *state, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
 static int pointer_exit(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button, int kinds);
-static int pointer_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
+static int pointer_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int moves, int *canceled);
 static int pointer_light_dismiss(struct page *page, struct dom_node *target, const struct page_pointer *input, int released);
 static int pointer_press(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
 static int pointer_release(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
@@ -126,7 +126,10 @@ page_pointer_mouse(
 	state = &page->pointers[0];
 	switch (what) {
 	case PAGE_POINTER_MOVE:
-		error = pointer_move(page, state, pointer, canceled);
+		error = pointer_move(page, state, pointer, 1, canceled);
+		break;
+	case PAGE_POINTER_OVER:
+		error = pointer_move(page, state, pointer, 0, canceled);
 		break;
 	case PAGE_POINTER_PRESS:
 		error = pointer_press(page, state, pointer, canceled);
@@ -1624,12 +1627,13 @@ pointer_cross(
 	return 0;
 }
 
-/* The mouse moves: the boundary events of the element it is over, pointermove, and mousemove. */
+/* The mouse moves: the boundary events of the element it is over, then (moves; not when only the page moved under it) pointermove and mousemove. */
 static int
 pointer_move(
 	struct page *page,
 	struct page_pointer_state *state,
 	const struct page_pointer *input,
+	int moves,
 	int *canceled)
 {
 	struct dom_node *target;
@@ -1668,8 +1672,8 @@ pointer_move(
 		page_hover_set(page, target);
 	}
 
-	/* The move (none in a blank document, where nothing listens). */
-	if (blank) {
+	/* The move (none in a blank document, where nothing listens, nor of a mouse that stayed). */
+	if (blank || !moves) {
 		error = 0;
 		goto done;
 	}
@@ -1846,42 +1850,27 @@ pointer_release(
 	int *canceled)
 {
 	struct dom_node *target;
-	struct dom_node *natural;
 	struct dom_node *old;
-	struct dom_document *down_document;
 	int pointer_canceled;
 	int captured;
-	int held_in_document;
 	int ended;
 	int held;
 	int blank;
-	int natural_blank;
 	int error;
 
 	/* The buttons held now; a capture asked for takes hold first. */
 	state->pressed = NULL;
 	state->click = NULL;
-	state->click_captured = 0;
+	state->click_far = 0;
 	state->link = NULL;
 	state->buttons = input->buttons;
 
 	/* With the main button or the last one up nothing is pressed, before the page hears of the release. */
 	if (state->buttons == 0U || input->button == 0)
 		page_active_set(page, NULL, 0);
-	held_in_document = 0;
 	error = pointer_process_capture(page, state, input, input->button);
-	if (error == 0) {
-		down_document = NULL;
-		if (state->capture == NULL)
-			down_document = pointer_down_document(page, state);
+	if (error == 0)
 		error = pointer_target(page, state, input, 0, &target, &blank);
-		if (error == 0 && down_document != NULL && target != NULL && !blank) {
-			/* Checks whether the release crossed out of the pressed document and was held inside it. */
-			error = page_input_target_at(page, input->x, input->y, 0, &natural, &natural_blank);
-			if (error == 0 && (natural == NULL || natural_blank || natural->document != down_document))
-				held_in_document = 1;
-		}
-	}
 	if (error != 0 || target == NULL || blank) {
 		state->down = NULL;
 		if (state->buttons == 0U)
@@ -1945,9 +1934,9 @@ pointer_release(
 		state->click = pointer_click_target(page, state->down, target, captured);
 	state->down = NULL;
 
-	/* A captured mouse's click, or one held in the pressed document across a frame boundary, comes regardless of distance (single-document slop is unchanged). */
-	if ((captured || held_in_document) && state->click != NULL && !state->down_drags)
-		state->click_captured = 1;
+	/* The click comes however far from the press the release is (a selection's drag too), but for a press that could have begun a drag and drop. */
+	if (state->click != NULL && !state->down_drags)
+		state->click_far = 1;
 
 	/* The last button up ends the press: the mouse events come again and the pressed document is released. */
 	ended = 0;
@@ -2573,7 +2562,7 @@ page_pointer_put_away(
 	page->pointers[0].down_tried = 0;
 	page->pointers[0].given_up = 0;
 	page->pointers[0].click = NULL;
-	page->pointers[0].click_captured = 0;
+	page->pointers[0].click_far = 0;
 	page->pointers[0].link = NULL;
 
 	/* Each pointer but the mouse's, which stays. */
@@ -2667,7 +2656,7 @@ pointer_cancel(
 	state->down_drags = 0;
 	state->down_tried = 0;
 	state->click = NULL;
-	state->click_captured = 0;
+	state->click_far = 0;
 	state->link = NULL;
 
 	/* The capture goes, a script's or a slider thumb's. */

@@ -290,7 +290,8 @@ void view_remotes_presented(struct view_remotes *remotes);
 
 /*
  * The actions of the keys that are the view's own, not a page's (the history,
- * reloading and stopping): which one a key asks for with the modifiers held
+ * reloading and stopping, and the page larger, smaller or at its own size):
+ * which one a key asks for with the modifiers held
  * (BROWSER_MOD_), and doing it, on the page's own thread (view.c).
  */
 #define VIEW_HISTORY_NONE 0
@@ -298,6 +299,9 @@ void view_remotes_presented(struct view_remotes *remotes);
 #define VIEW_HISTORY_FORWARD 2
 #define VIEW_HISTORY_RELOAD 3
 #define VIEW_HISTORY_STOP 4
+#define VIEW_ZOOM_IN 5
+#define VIEW_ZOOM_OUT 6
+#define VIEW_ZOOM_NONE 7
 int view_history_of_key(const char *key, uint32_t modifiers);
 void view_history_do(struct browser_view *view, int action);
 

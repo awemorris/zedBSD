@@ -28,6 +28,8 @@ msg	Favorites	个人收藏
 msg	Locations	位置
 # userland/desktop/locale/files.keys:17
 msg	Devices	设备
+# userland/desktop/locale/files.keys:18
+msg	Cloud	云端
 # userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	尚未下载到此计算机
 # userland/desktop/locale/files.keys:20
@@ -137,3 +139,36 @@ msg	Skip	跳过
 # userland/desktop/files/ui-overlay.c:424
 msg	Fetching from the cloud...	正在从云端获取…
 msg	There is no app to open "{1}".	没有可打开“{1}”的应用。
+# userland/desktop/files/ui-list.c, the times of the lists
+msg	Today {1}	今天 {1}
+msg	Yesterday {1}	昨天 {1}
+ctx	date and time	{1} {2} {3}	{1}{2}日 {3}
+ctx	date	{1} {2}, {3}	{3}年{1}{2}日
+# userland/desktop/locale/files.keys, the months of the lists' times
+ctx	month	Jan	1月
+ctx	month	Feb	2月
+ctx	month	Mar	3月
+ctx	month	Apr	4月
+ctx	month	May	5月
+ctx	month	Jun	6月
+ctx	month	Jul	7月
+ctx	month	Aug	8月
+ctx	month	Sep	9月
+ctx	month	Oct	10月
+ctx	month	Nov	11月
+ctx	month	Dec	12月
+# userland/desktop/files/extract.c, ui-context.c and ui-menu.c, extracting archives
+msg	Extract	解压缩
+msg	Put it back first to extract it.	请先放回原处，再解压缩。
+msg	Too many archives are waiting to be extracted.	等待解压缩的归档文件过多。
+msg	Out of memory	内存不足
+msg	Extracting "{1}"...	正在解压缩“{1}”…
+msg	Couldn't extract "{1}": {2}	无法解压缩“{1}”：{2}
+msg	Stopped.	已停止。
+msg	Stopped. What was extracted is in "{1}".	已停止。已解压缩的内容在“{1}”中。
+msg	Couldn't extract "{1}".	无法解压缩“{1}”。
+msg	Some items in "{1}" couldn't be extracted.	“{1}”中的部分项目无法解压缩。
+msg	What was extracted is in "{1}".	已解压缩的内容在“{1}”中。
+msg	Extracted "{1}"	已解压缩“{1}”
+msg	This system can't open ZIP archives.	此系统无法打开 ZIP 归档文件。
+msg	This system can't open tar archives.	此系统无法打开 tar 归档文件。

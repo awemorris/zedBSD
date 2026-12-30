@@ -17,10 +17,13 @@ include $(REPO_ROOT)/userland/desktop/libonline/sources.mk
 CALENDAR_SOURCES := \
 	userland/desktop/calendar/main.c \
 	userland/desktop/calendar/view.c \
+	userland/desktop/calendar/side.c \
 	userland/desktop/calendar/editor.c \
 	userland/desktop/calendar/ask.c \
 	userland/desktop/calendar/trouble.c \
 	userland/desktop/calendar/sheet.c \
+	userland/desktop/calendar/copy-page.c \
+	userland/desktop/calendar/copy-all.c \
 	userland/desktop/calendar/meeting.c \
 	userland/desktop/calendar/meeting-draw.c \
 	userland/desktop/calendar/store.c \
@@ -28,6 +31,7 @@ CALENDAR_SOURCES := \
 	userland/desktop/calendar/feed.c \
 	userland/desktop/calendar/account-read.c \
 	userland/desktop/calendar/wish.c \
+	userland/desktop/calendar/undo.c \
 	userland/desktop/calendar/choices.c \
 	userland/desktop/calendar/words.c \
 	userland/desktop/calendar/labels.c \

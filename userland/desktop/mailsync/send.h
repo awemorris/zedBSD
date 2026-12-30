@@ -19,24 +19,9 @@
 
 #include "userland/desktop/libonline/db.h"
 #include "userland/desktop/libonline/queue.h"
+#include "userland/desktop/mailsync/stage.h"
 
 #include <stdint.h>
-
-/* How far one message to send has come, as the table holds it under k/send/<uuid>. */
-#define MAIL_STAGE_NONE		0U
-#define MAIL_STAGE_DRAFT	1U	/* the service has a draft of it */
-#define MAIL_STAGE_SEND		2U	/* the last request was made, or is about to be */
-#define MAIL_STAGE_SENT		3U	/* it was accepted; only the copy into Sent is left */
-
-struct mail_stage {
-	unsigned stage;
-	char *draft;		/* the service's id of the draft, or NULL; owned */
-	unsigned attached;	/* how many files the draft has got */
-	int64_t since;		/* when SEND was last written */
-	int maybe;		/* it may have arrived: once 1, always 1 */
-	int told;		/* the user was told that it could not be sent */
-	unsigned copies;	/* the tries of the copy that failed */
-};
 
 /* What became of the last request.  0 is the one that never sends again. */
 #define MAIL_DELIVER_UNSURE	0U	/* everything not known to be one of the others */
@@ -88,9 +73,7 @@ int mail_send_commit(struct mail_sending *sending);
 /* For the services: the answer to a last request over HTTP.  refused: pairs of a service's code and our word, ended by NULL. */
 unsigned mail_deliver_of(struct ol_outcome *outcome, const char *const *refused);
 
-/* The record. */
-void mail_stage_clear(struct mail_stage *stage);
-int mail_stage_read(struct ol_db *db, const char *uuid, struct mail_stage *stage);	/* ENOENT; EINVAL, ENOTSUP: there, but not to be read */
+/* Keeps the record of a send (stage.h), with the mark of the draft it came from. */
 int mail_stage_store(struct mail_sending *sending, const struct ol_change *change, const struct mail_stage *stage);
 
 #endif

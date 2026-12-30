@@ -1,0 +1,79 @@
+TT math: math | 100px | compact | 0
+TT semantics: block math | 100px | compact | 0
+TT mrow: block math | 100px | compact | 0
+TT mi: block math | 100px | compact | 0
+TT mo: block math | 100px | compact | 0
+TT mn: block math | 100px | compact | 0
+TT mtext: block math | 100px | compact | 0
+TT ms: block math | 100px | compact | 0
+TT mspace: block math | 100px | compact | 0
+TT annotation: none | 100px | compact | 0
+TT annotation-xml: none | 100px | compact | 0
+TT math: block math | 100px | normal | 0
+TT mfrac: block math | 100px | normal | 0
+TT mfrac: block math | 100px | compact | 0
+TT mi: block math | 71px | compact | 1
+TT mi: block math | 71px | compact | 1
+TT mi: block math | 100px | compact | 0
+TT math: math | 100px | compact | 0
+TT mfrac: block math | 100px | compact | 0
+TT mfrac: block math | 71px | compact | 1
+TT mi: block math | 50.41px | compact | 2
+TT mi: block math | 50.41px | compact | 2
+TT mi: block math | 71px | compact | 1
+TT math: math | 100px | compact | 0
+TT msup: block math | 100px | compact | 0
+TT mi: block math | 100px | compact | 0
+TT msub: block math | 71px | compact | 1
+TT mi: block math | 71px | compact | 1
+TT mi: block math | 50.41px | compact | 2
+TT msubsup: block math | 100px | compact | 0
+TT mi: block math | 100px | compact | 0
+TT mi: block math | 71px | compact | 1
+TT mi: block math | 71px | compact | 1
+TT mroot: block math | 100px | compact | 0
+TT mi: block math | 100px | compact | 0
+TT mi: block math | 50.41px | compact | 2
+TT msqrt: block math | 100px | compact | 0
+TT mi: block math | 100px | compact | 0
+TT math: math | 100px | compact | 0
+TT mstyle: block math | 100px | normal | 0
+TT mfrac: block math | 100px | normal | 0
+TT mi: block math | 100px | compact | 0
+TT mi: block math | 100px | compact | 0
+TT mstyle: block math | 100px | compact | 0
+TT mi: block math | 100px | compact | 0
+TT math: block math | 100px | normal | 0
+TT mi: block math | 100px | normal | 0
+TT math: math | 100px | compact | 0
+TT maction: block math | 100px | compact | 0
+TT mi: block math | 100px | compact | 0
+TT mi: none | 100px | compact | 0
+TT mphantom: block math | 100px | compact | 0
+TT mi: block math | 100px | compact | 0
+TT math font: math | normal | 400 | normal | 0px | normal | ltr
+TT merror: 1px | solid | rgb(255, 0, 0) | rgb(255, 255, 224)
+TT mfrac: 1px | 1px | 0px
+TT mphantom: hidden
+TT mtable: table | start
+TT mtr: table-row | start
+TT mtd: table-cell | -webkit-center
+TT display: math -> math / inline true
+TT display: block math -> block math / block true
+TT display: inline math -> math / inline true
+TT display: math inline -> math / inline true
+TT display: math math ->  / block false
+TT math-style: compact -> compact / compact true
+TT math-style: x ->  / normal false
+TT math-depth: auto-add -> auto-add / 0 true
+TT math-depth: add(2) -> add(2) / 2 true
+TT math-depth: add(-1) -> add(-1) / -1 true
+TT math-depth: 3 -> 3 / 3 true
+TT math-depth: -3 -> -3 / -3 true
+TT math-depth: 1.5 ->  / 0 false
+TT math-depth: add(1.5) ->  / 0 false
+TT math-depth: add() ->  / 0 false
+TT font-size: math -> math / 100px true
+TT inherited b: compact | 2 | 100px
+TT inherited u: compact | 2 | 100px
+TT inherited s: compact | 3 | 71px

@@ -434,17 +434,7 @@ transition_ease(
 	float progress,
 	const struct vm_string *timing)
 {
-	char text[96];
-	size_t index;
-	size_t length;
-
-	if (timing == NULL)
-		return css_timing_ease(progress, "ease");
-	length = timing->length < sizeof(text) - 1U ? timing->length : sizeof(text) - 1U;
-	for (index = 0; index < length; index++)
-		text[index] = (char)vm_string_at(timing, index);
-	text[length] = '\0';
-	return css_timing_ease(progress, text);
+	return css_timing_apply(css_timing_item(timing, 0), progress);
 }
 
 /* The seconds the animations of a name's pseudo-element (0 group, 1 pair, 2 old, 3 new) have run. */

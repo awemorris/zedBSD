@@ -115,7 +115,8 @@ const char css_user_agent_sheet[] =
 	"fieldset { margin-inline-start: 2px; margin-inline-end: 2px; border: 2px groove threedface;"
 	" padding: 0.35em 0.75em 0.625em; min-inline-size: min-content; }\n"
 	"legend { padding-inline-start: 2px; padding-inline-end: 2px; }\n"
-	"iframe { border: 2px inset; }\n"
+	"iframe { border: 2px inset; overflow: clip !important; overflow-clip-margin: content-box !important; }\n"
+	"img, video, canvas, embed, object, input[type=image i] { overflow: clip; overflow-clip-margin: content-box; }\n"
 	"video { object-fit: contain; }\n"
 	"iframe[frameborder=\"0\"], iframe[frameborder=\"no\" i] { border: none; }\n"
 	"@media (scripting) { noscript { display: none !important; } }\n"
@@ -216,3 +217,34 @@ const char css_user_agent_any_sheet[] =
 	" margin: 0 !important; box-sizing: border-box !important; min-width: 0 !important; max-width: none !important; min-height: 0 !important;"
 	" max-height: none !important; width: 100% !important; height: 100% !important; transform: none !important; object-fit: contain; }\n"
 	":not(:root):fullscreen::backdrop { display: block; position: fixed; top: 0; right: 0; bottom: 0; left: 0; background-color: black; }\n";
+
+/*
+ * The rules of the user agent for the MathML elements alone (MathML Core):
+ * every one of them is laid out as math at a font size that follows its
+ * math-depth, the parts of fractions and scripts are smaller and compact,
+ * what annotates a formula is not shown, and the table of a matrix is a table.
+ */
+const char css_user_agent_math_sheet[] =
+	"* { font-size: math; display: block math; writing-mode: horizontal-tb !important; }\n"
+	"math { direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal; word-spacing: normal; font-family: math;"
+	" font-size: inherit; font-style: normal; font-weight: normal; display: inline math; math-style: compact; math-shift: normal; math-depth: 0; }\n"
+	"math[display=block i] { display: block math; math-style: normal; }\n"
+	"math[display=inline i] { display: inline math; math-style: compact; }\n"
+	"[displaystyle=false i] { math-style: compact; }\n"
+	"[displaystyle=true i] { math-style: normal; }\n"
+	"semantics > :not(:first-child), maction > :not(:first-child) { display: none; }\n"
+	"mfrac { padding-inline: 1px; }\n"
+	"mfrac > * { math-depth: auto-add; math-style: compact; }\n"
+	"msub > :not(:first-child), msup > :not(:first-child), msubsup > :not(:first-child), mmultiscripts > :not(:first-child),"
+	" munder > :not(:first-child), mover > :not(:first-child), munderover > :not(:first-child) { math-depth: add(1); math-style: compact; }\n"
+	"munder[accentunder=true i] > :nth-child(2), mover[accent=true i] > :nth-child(2), munderover[accentunder=true i] > :nth-child(2),"
+	" munderover[accent=true i] > :nth-child(3) { font-size: inherit; }\n"
+	"mroot > :not(:first-child) { math-depth: add(2); math-style: compact; }\n"
+	"mfrac > :nth-child(2), msub > :nth-child(2), msubsup > :nth-child(2), mmultiscripts > :nth-child(even), msqrt, mroot { math-shift: compact; }\n"
+	"mi { text-transform: math-auto; }\n"
+	"mi[mathvariant=normal i] { text-transform: none; }\n"
+	"merror { border: 1px solid red; background-color: lightyellow; }\n"
+	"mphantom { visibility: hidden; }\n"
+	"mtable { display: table; math-style: compact; }\n"
+	"mtr { display: table-row; }\n"
+	"mtd { display: table-cell; text-align: -webkit-center; padding: 0.5ex 0.4em; }\n";

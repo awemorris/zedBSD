@@ -7,9 +7,8 @@
 
 /*
  * The PNG writer shared by the programs that hand a picture to another
- * program (ws189-p003, plan/ws189/phase001/phase.md section 4.0): the
- * image of a drag and drop.  It needs libz only, so a program that
- * reads no pictures itself can compile it in.
+ * program: the image of a drag and drop.  It needs libz only, so a program
+ * that reads no pictures itself can compile it in.
  */
 
 #ifndef KEILAND_PNG_WRITE_H

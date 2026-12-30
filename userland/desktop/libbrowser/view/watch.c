@@ -781,7 +781,7 @@ watch_mix_group(
 		return hash;
 
 	/* The map, by the bits of its numbers, and the point it is about. */
-	for (index = 0; index < 4U; index++) {
+	for (index = 0; index < 8U; index++) {
 		memcpy(&bits, &item->map[index], sizeof(bits));
 		hash = watch_mix(hash, (uint64_t)bits);
 	}

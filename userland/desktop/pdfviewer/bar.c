@@ -6,16 +6,16 @@
  */
 
 /*
- * The find field inside PDF Viewer's window (ws177-p043): where the
- * compositor shows no titlebar, Ctrl+F (Edit > Find) opens a panel at the
- * top right of the pages with libkeiland's field in it, drawn by kl_ui over
- * the frame after the viewer's own drawing.  The field is libkeiland's own
- * (an input method composes in it, the on-screen keyboard types in it, and
- * it has its undo and its clipboard).  As its text changes the viewer looks
- * for it; Enter goes to the next place, Shift+Enter to the one before, Esc
- * closes the panel; the place's number ("Match 3 of 17") stands at the
- * field's right.  A press outside the panel leaves the keyboard to the
- * pages; one on the field gives it back.
+ * The find field inside PDF Viewer's window: where the compositor shows no
+ * titlebar, Ctrl+F (Edit > Find) opens a panel at the top right of the pages
+ * with libkeiland's field in it, drawn by kl_ui over the frame after the
+ * viewer's own drawing.  The field is libkeiland's own (an input method
+ * composes in it, the on-screen keyboard types in it, and it has its undo and
+ * its clipboard).  As its text changes the viewer looks for it; Enter goes to
+ * the next place, Shift+Enter to the one before, Esc closes the panel; the
+ * place's number ("Match 3 of 17") stands at the field's right.  A press
+ * outside the panel leaves the keyboard to the pages; one on the field gives
+ * it back.
  *
  * The panel's state and place are the viewer's (find.c); this file is
  * the part that speaks to libkeiland.

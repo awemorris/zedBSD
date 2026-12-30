@@ -530,8 +530,8 @@ struct page_pointer_state {
 	/* The root element (documentElement) of the document the first button's press landed in, which holds moves and releases in that document until every button is let go (NULL for none). */
 	struct dom_node *down_root;
 	struct dom_node *click;
-	/* Whether that click is a captured mouse's, which comes however far from its press the release was. */
-	int click_captured;
+	/* Whether that click comes however far from its press the release was. */
+	int click_far;
 	/* Whether the main button's press could begin a drag and drop (of a link, an image or a draggable element): a move is that drag's then, and only a release near the press clicks. */
 	int down_drags;
 	/* Where the main button went down (as struct page_pointer has it), and whether a move from there tried to begin a drag. */
@@ -1252,6 +1252,10 @@ struct page {
 	int animations_syncing;
 	/* Set by the walk for those events when no box had an animation or a transition (boxes that take new painted values keep it so). */
 	int motions_none;
+	/* Whether the walk told the prelude all of the tree that stands and no style changed since but by an animation's step, and the document's shape_generation and the motions' revision it was made at. */
+	int motions_told;
+	uint32_t motions_told_generation;
+	uint32_t motions_told_revision;
 	/* The motions' count of the transitions they cancelled (css_motions_cancels) at the last walk for those events. */
 	uint32_t motions_cancels;
 	/* Set while a layout runs (one asked for meanwhile is not started, and what would run a script waits for page_set_time). */
@@ -1740,6 +1744,8 @@ struct page {
 	size_t autofocus_count;
 	int autofocus_done;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
+	/* Whether the click being carried out asks for its link in a window behind the page (Control held alone). */
+	int click_apart;
 	/* The elements around the mouse's place, which :hover matches. */
 	struct page_user_chain hover;
 	/* The elements around what the mouse, a tap or Space presses, which :active matches, and when a tap's end it (page->now; 0: not by itself). */
@@ -1939,6 +1945,10 @@ struct page {
 	int settle_based;
 	double settle_base;
 	uint32_t layout_serial;
+	/* Whether an anchor places a box of the tree of the layout anchored_serial names (anchored_known: one was looked through). */
+	int anchored_known;
+	int anchored;
+	uint32_t anchored_serial;
 	/*
 	 * The layouts of frames' documents (geometry.c), one a document, read again while nothing one was made from
 	 * changed (struct page_child_tree *; child_tree_clock stamps the lends).  A frame inside a frame asks its parent's
@@ -2040,6 +2050,7 @@ struct page_pointer {
 #define PAGE_POINTER_RELEASE 2
 #define PAGE_POINTER_LEAVE 3
 #define PAGE_POINTER_CANCEL 4
+#define PAGE_POINTER_OVER 5		/* it stayed and the page moved under it */
 
 /* What a finger did, for page_pointer_touch (the numbers of BROWSER_TOUCH_*, which the view passes on). */
 #define PAGE_TOUCH_DOWN 0
@@ -2187,8 +2198,6 @@ enum page_opener_policy page_policy_opener(const char *headers, size_t headers_l
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
 int page_policy_nosniff(const char *headers, size_t headers_length);
-/* Tells whether a response's Cross-Origin-Resource-Policy lets a document of an origin show it (frame-policy.c). */
-int page_policy_resource_allows(const char *headers, size_t headers_length, const char *origin, const char *url, size_t url_length);
 /*
  * Asks the img-src policy of a window (asker; NULL: the page's) whether it refuses a picture's location, or the URL
  * redirects reached from it (reached; NULL: none), and tells the violation unless quiet is set.  *refused is 1 when it
@@ -2508,7 +2517,7 @@ void page_child_verify(struct page *page, struct dom_document *document, struct 
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
 int page_wheel_event(struct page *page, const struct page_pointer *pointer, int cancelable, int *canceled);
-int page_wheel_turn(struct page *page, const struct page_pointer *pointer, int *canceled, int *scrolled);
+int page_wheel_turn(struct page *page, const struct page_pointer *pointer, int zooms, int *canceled, int *scrolled, int *zoomed);
 int page_pointer_mouse(struct page *page, int what, const struct page_pointer *pointer, int *canceled);
 int page_pointer_capture(void *context, struct dom_element *element, int32_t id, int op, int *answer);
 int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);
@@ -2703,6 +2712,7 @@ int page_activate_focused(struct page *page, int space, struct wb_buffer *href, 
 int page_space_press(struct page *page);
 int page_space_release(struct page *page);
 int page_click_activate(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);
+int page_link_click_apart(struct page *page, const struct page_pointer *pointer);
 int page_mouse_click(struct page *page, const struct page_pointer *pointer, int *canceled);
 int page_focus_pressable(struct page *page);
 int page_focus_rect(struct page *page, struct layout_rect *rect);

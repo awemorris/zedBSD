@@ -236,6 +236,7 @@ static struct js_target *compile_target_push(struct js_function_compiler *fc, in
 static void compile_target_pop(struct js_function_compiler *fc, struct js_target *target);
 static void compile_for(struct js_function_compiler *fc, struct js_node *node);
 static void compile_for_in(struct js_function_compiler *fc, struct js_node *node);
+static void compile_for_object(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void compile_for_of(struct js_function_compiler *fc, struct js_node *node);
 static void compile_for_await(struct js_function_compiler *fc, struct js_node *node);
 static void compile_await_value(struct js_function_compiler *fc, uint32_t value);
@@ -3450,6 +3451,28 @@ compile_for(
 		js_scope_leave(fc, saved_scope, saved_env);
 }
 
+/* Compiles the object of a for-in or for-of: where it may read a name of the head, in a scope of its own that never gives the name a value. */
+static void
+compile_for_object(
+	struct js_function_compiler *fc,
+	struct js_node *node,
+	uint32_t target)
+{
+	struct js_scope *saved_scope;
+	uint32_t saved_env;
+
+	/* Any other's names are the ones around the statement. */
+	if ((node->flags & JS_FLAG_HEAD_NAMED) == 0U) {
+		js_compile_expression(fc, node->second, target);
+		return;
+	}
+
+	/* The head's names, without a value. */
+	js_scope_enter(fc, node->scope, &saved_scope, &saved_env);
+	js_compile_expression(fc, node->second, target);
+	js_scope_leave(fc, saved_scope, saved_env);
+}
+
 /* Compiles a for-in statement: the body runs once for each enumerable key, assigned to the left side. */
 static void
 compile_for_in(
@@ -3489,7 +3512,7 @@ compile_for_in(
 	iterator = js_temp(fc);
 	key = js_temp(fc);
 	object = js_temp(fc);
-	js_compile_expression(fc, node->second, object);
+	compile_for_object(fc, node, object);
 	js_emit2(fc, VM_OP_FOR_IN_START, iterator, object);
 
 	/* A let or const on the left has its scope around the body. */
@@ -3572,7 +3595,7 @@ compile_for_of(
 	iterator = js_temp(fc);
 	value = js_temp(fc);
 	iterable = js_temp(fc);
-	js_compile_expression(fc, node->second, iterable);
+	compile_for_object(fc, node, iterable);
 	js_emit2(fc, VM_OP_ITER_START, iterator, iterable);
 
 	/* A let or const on the left has its scope around the body. */
@@ -3701,7 +3724,7 @@ compile_for_await(
 	result = js_temp(fc);
 	value = js_temp(fc);
 	iterable = js_temp(fc);
-	js_compile_expression(fc, node->second, iterable);
+	compile_for_object(fc, node, iterable);
 	js_emit3(fc, VM_OP_ASYNC_ITER_START, iterator, sync, iterable);
 
 	/* A let or const on the left has its scope around the body. */
@@ -4475,11 +4498,19 @@ compile_parameters(
 			continue;
 		}
 
+		/* A default cannot read its own name or a later one; a pattern's names are bound one by one. */
+		fc->pending_parameter = parameter->next;
+		if (parameter->kind == JS_NODE_ASSIGNMENT_PATTERN && parameter->first->kind == JS_NODE_IDENTIFIER)
+			fc->pending_parameter = parameter;
+
 		/* A default or a pattern takes its argument. */
 		if (parameter->kind != JS_NODE_IDENTIFIER)
 			js_bind_pattern(fc, parameter, index, JS_BIND_VAR);
 		index++;
 	}
+
+	/* The body reads every parameter. */
+	fc->pending_parameter = NULL;
 }
 
 /* Compiles a class declaration: the class, then its name's binding takes it. */

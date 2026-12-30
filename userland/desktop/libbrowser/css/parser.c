@@ -350,6 +350,7 @@ static const struct parser_pseudo_name parser_pseudo_functions[] = {
 
 static size_t parser_skip_block(const struct css_token *tokens, size_t count, size_t index);
 static int parser_block_closer(int type);
+static int parser_close_value(struct wb_arena *arena, struct token_range *value);
 static int parser_declaration_value(struct token_range value, int custom);
 static int parser_whole_curly_decl(const struct css_token *tokens, size_t count, size_t colon, size_t *end_out);
 static int parser_var_arguments(const struct css_token *tokens, size_t count, size_t index);
@@ -398,6 +399,9 @@ static int parser_font_format(const struct css_token *format);
 static int parser_font_tech_list(const struct css_token *tokens, size_t count);
 static int parser_font_local(const struct css_token *tokens, size_t count);
 static int parser_font_percentage(const struct css_token *tokens, size_t count, int normal_allowed, float *share);
+static void parser_font_stretch(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
+static int parser_font_width(struct css_parse *parse, const struct css_token *token, float *width);
+static int parser_font_variations(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_keep_font_faces(struct parser_state *state);
 static int parser_keep_palettes(struct parser_state *state);
 static int parser_palette_rule(struct parser_state *state, const struct css_token *name_tokens, size_t name_count, const struct css_token *body, size_t body_count, const struct css_media *media);
@@ -2624,9 +2628,56 @@ parser_at_rule(
 	return 0;
 }
 
+/* Whether a token is a keyframe offset (from, to or a percentage from 0% to 100%), which is stored in *offset. */
+static int
+parser_keyframe_offset(
+	const struct css_token *token,
+	float *offset)
+{
+	if (token->type == CSS_TOKEN_IDENT && css_ident_equal(token, "from")) {
+		*offset = 0.0f;
+		return 1;
+	}
+	if (token->type == CSS_TOKEN_IDENT && css_ident_equal(token, "to")) {
+		*offset = 1.0f;
+		return 1;
+	}
+	if (token->type == CSS_TOKEN_PERCENTAGE && token->number >= 0 && token->number <= 100) {
+		*offset = (float)(token->number / 100.0);
+		return 1;
+	}
+
+	/* Anything else is no offset. */
+	return 0;
+}
+
+/* Whether tokens[start..end) is a list of keyframe offsets separated by commas. */
+static int
+parser_keyframe_list(
+	const struct css_token *tokens,
+	size_t start,
+	size_t end)
+{
+	float offset;
+	size_t at;
+	int wanted;
+
+	/* An offset and a comma take turns, an offset first and last. */
+	wanted = 1;
+	for (at = start; at < end; at++) {
+		if (tokens[at].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (wanted ? !parser_keyframe_offset(&tokens[at], &offset) : tokens[at].type != CSS_TOKEN_COMMA)
+			return 0;
+		wanted = !wanted;
+	}
+	return !wanted;
+}
+
 /*
  * Reads an @keyframes rule: its name (an identifier or a string) and its keyframes, each a list of offsets (from, to or
- * a percentage) with the declarations of its block (one keyframe a offset).
+ * a percentage) with the declarations of its block (one keyframe a offset).  A keyframe whose list holds anything else
+ * is dropped.
  */
 static int
 parser_keyframes(
@@ -2676,6 +2727,10 @@ parser_keyframes(
 		if (open >= body_count)
 			break;
 		end = parser_skip_block(body, body_count, open);
+		if (!parser_keyframe_list(body, index, open)) {
+			index = end;
+			continue;
+		}
 		block.tokens = body + open + 1U;
 		block.count = end - open - 1U;
 		if (block.count > 0 && block.tokens[block.count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
@@ -2687,13 +2742,7 @@ parser_keyframes(
 
 		/* One keyframe for each offset of the list. */
 		for (at = index; at < open; at++) {
-			if (body[at].type == CSS_TOKEN_IDENT && css_ident_equal(&body[at], "from"))
-				frame.offset = 0.0f;
-			else if (body[at].type == CSS_TOKEN_IDENT && css_ident_equal(&body[at], "to"))
-				frame.offset = 1.0f;
-			else if (body[at].type == CSS_TOKEN_PERCENTAGE && body[at].number >= 0 && body[at].number <= 100)
-				frame.offset = (float)(body[at].number / 100.0);
-			else
+			if (!parser_keyframe_offset(&body[at], &frame.offset))
 				continue;
 			error = wb_vector_push(&frames, &frame);
 			if (error != 0)
@@ -5778,6 +5827,15 @@ parser_declarations(
 		if (keyframe && important)
 			continue;
 
+		/* The end of the text closes what the last value leaves open (a custom property keeps its text). */
+		if (end == block.count && !(name->length > 2U && name->text[0] == '-' && name->text[1] == '-')) {
+			error = parser_close_value(arena, &value);
+			if (error != 0) {
+				wb_vector_release(&list);
+				return error;
+			}
+		}
+
 		/* all gives its CSS-wide keyword to every longhand (a keyframe ignores it, as it does the animation shorthand). */
 		if (css_ident_equal(name, "all")) {
 			if (keyframe)
@@ -5861,6 +5919,55 @@ parser_declarations(
 	wb_vector_release(&list);
 
 	/* Succeeded: the declarations are in the arena. */
+	return 0;
+}
+
+/*
+ * Closes the functions and blocks a value leaves open at its end, as the end of the text does: the value becomes a copy
+ * in the arena with their closing tokens.  A value nested deeper than the parser reads is left as it is.  0, or ENOMEM.
+ */
+static int
+parser_close_value(
+	struct wb_arena *arena,
+	struct token_range *value)
+{
+	int closers[PARSER_NEST_MAX];
+	struct css_token *closed;
+	size_t depth;
+	size_t index;
+	int closer;
+
+	/* The tokens that would close what is open, the innermost last. */
+	depth = 0;
+	for (index = 0; index < value->count; index++) {
+		closer = parser_block_closer(value->tokens[index].type);
+		if (closer >= 0) {
+			if (depth == PARSER_NEST_MAX)
+				return 0;
+			closers[depth++] = closer;
+		} else if (depth > 0 && value->tokens[index].type == closers[depth - 1U]) {
+			depth--;
+		}
+	}
+
+	/* Most values leave nothing open. */
+	if (depth == 0)
+		return 0;
+
+	/* The value with them. */
+	closed = wb_arena_alloc(arena, (value->count + depth) * sizeof(*closed));
+	if (closed == NULL)
+		return ENOMEM;
+	memcpy(closed, value->tokens, value->count * sizeof(*closed));
+	memset(closed + value->count, 0, depth * sizeof(*closed));
+	value->tokens = closed;
+	while (depth > 0) {
+		depth--;
+		closed[value->count].type = closers[depth];
+		value->count++;
+	}
+
+	/* Succeeded: every block of the value is closed. */
 	return 0;
 }
 
@@ -6628,6 +6735,18 @@ parser_font_descriptor(
 		return 0;
 	}
 
+	/* font-stretch (or font-width): auto, a width, or two for a range (one that does not read is passed by). */
+	if (css_ident_equal(name, "font-stretch") || css_ident_equal(name, "font-width")) {
+		parser_font_stretch(state, tokens, count, face);
+		return 0;
+	}
+
+	/* font-variation-settings: normal, or the axes' values the face is set to. */
+	if (css_ident_equal(name, "font-variation-settings")) {
+		error = parser_font_variations(state, tokens, count, face);
+		return error;
+	}
+
 	/* font-style: a style, or an oblique angle or range (one that does not read is passed by). */
 	is_style = css_ident_equal(name, "font-style");
 	if (is_style) {
@@ -6691,6 +6810,109 @@ parser_font_descriptor(
 	}
 
 	/* A descriptor this pass does not use. */
+	return 0;
+}
+
+/*
+ * Reads an @font-face font-stretch or font-width descriptor: auto (no width
+ * given), one width or two for a range, whose ends are swapped when they come
+ * the wrong way round.  A value that does not read leaves the face as it was.
+ */
+static void
+parser_font_stretch(
+	struct parser_state *state,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_font_face *face)
+{
+	struct css_parse parse;
+	size_t second;
+	float low;
+	float high;
+	float swap;
+	int error;
+
+	/* auto: the face's widths are its font's. */
+	if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "auto")) {
+		face->stretch_min = 0.0f;
+		face->stretch_max = 0.0f;
+		return;
+	}
+
+	/* The first width, and the second of a range. */
+	parse.heap = state->heap;
+	parse.arena = &state->sheet->arena;
+	parse.quirks = 0;
+	error = parser_font_width(&parse, &tokens[0], &low);
+	if (error != 0)
+		return;
+	high = low;
+	second = 1;
+	while (second < count && tokens[second].type == CSS_TOKEN_WHITESPACE)
+		second++;
+	if (second < count) {
+		error = parser_font_width(&parse, &tokens[second], &high);
+		if (error != 0 || second + 1U != count)
+			return;
+	}
+	if (high < low) {
+		swap = low;
+		low = high;
+		high = swap;
+	}
+	face->stretch_min = low;
+	face->stretch_max = high;
+}
+
+/* Reads one width of a descriptor, a keyword or a percentage as font-stretch reads it; a width of 0 is kept above 0, which means none. */
+static int
+parser_font_width(
+	struct css_parse *parse,
+	const struct css_token *token,
+	float *width)
+{
+	struct css_declaration read;
+	size_t made;
+	int error;
+
+	/* The property's own reading of one token. */
+	made = 0;
+	error = css_parse_value_as(parse, CSS_PROP_FONT_STRETCH, token, 1U, &read, &made);
+	if (error != 0)
+		return error;
+	*width = read.value.number;
+	if (*width < 0.001f)
+		*width = 0.001f;
+
+	/* Succeeded: the width is read. */
+	return 0;
+}
+
+/* Reads an @font-face font-variation-settings descriptor as the property reads it (one that does not read is passed by). */
+static int
+parser_font_variations(
+	struct parser_state *state,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_font_face *face)
+{
+	struct css_parse parse;
+	struct css_declaration read;
+	size_t made;
+	int error;
+
+	/* The property's own reading of the value; normal keeps no atom. */
+	parse.heap = state->heap;
+	parse.arena = &state->sheet->arena;
+	parse.quirks = 0;
+	made = 0;
+	error = css_parse_value_as(&parse, CSS_PROP_FONT_VARIATION_SETTINGS, tokens, count, &read, &made);
+	if (error == ENOMEM)
+		return error;
+	if (error == 0)
+		face->variation_settings = read.value.ident;
+
+	/* Succeeded: the descriptor is read. */
 	return 0;
 }
 

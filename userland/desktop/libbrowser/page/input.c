@@ -142,6 +142,7 @@ static int input_window_focus_event(struct page *page, struct dom_document *docu
 static int input_focus_dropped(struct page *page);
 static int input_paint_ring(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 static int input_focusable(struct page *page, const struct dom_element *element, long *order);
+static int input_focus_fragment(struct page *page, void *context, struct dom_element *element);
 static int input_focusable_kind(struct page *page, const struct dom_element *element, long *order);
 static void input_autofocus_inserted(void *context, struct dom_node *node);
 static struct dom_node *input_next_including(const struct dom_node *node, const struct dom_node *root);
@@ -186,6 +187,7 @@ static const struct dom_element *input_radio_group_stop(const struct input_stop 
 static struct dom_element *input_radio_next(struct page *page, struct dom_element *element, int backward);
 static int input_activate_link(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 static int input_click_carry(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);
+static int input_click_user(const struct page *page);
 static int input_click_activate(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found, int *activated);
 static int input_element_at(struct page *page, int x, int y, int deep, int make, struct dom_node **target, int *blank);
 static int input_mouse_event_at(struct page *page, struct dom_node *target, const char *type, const struct page_pointer *pointer, int activate, int *canceled);
@@ -481,14 +483,17 @@ page_wheel_event(
  * Turns the wheel at a point of the page: the wheel event goes to the element under it, and unless a listener cancels
  * it the innermost scroller around that element that can move takes the distance (*scrolled says one did; otherwise
  * the view scrolls the page).  The element is looked for once; one the listeners took out of the document is looked
- * for again, on the page as it is now.
+ * for again, on the page as it is now.  With zooms, Control with the wheel (neither Alt nor Meta) that neither a
+ * listener nor a PDF viewer took scrolls nothing and sets *zoomed, for the view's page to be made larger or smaller.
  */
 int
 page_wheel_turn(
 	struct page *page,
 	const struct page_pointer *pointer,
+	int zooms,
 	int *canceled,
-	int *scrolled)
+	int *scrolled,
+	int *zoomed)
 {
 	struct dom_node *target;
 	int blank;
@@ -497,6 +502,7 @@ page_wheel_turn(
 	/* The element under the point, held while the listeners run. */
 	*canceled = 0;
 	*scrolled = 0;
+	*zoomed = 0;
 	error = input_element_at(page, pointer->x, pointer->y, 1, 0, &target, &blank);
 	if (error != 0)
 		return error;
@@ -510,7 +516,12 @@ page_wheel_turn(
 	/* Control with the wheel over a PDF viewer zooms it; nothing scrolls then. */
 	if (error == 0 && !*canceled && (pointer->modifiers & BIND_MOD_CTRL) != 0U && page_pdf_wheel(page, target, pointer))
 		*scrolled = 1;
-	if (error == 0 && !*canceled && !*scrolled) {
+
+	/* Over anything else, Control with the wheel is the view's zoom, when it has one. */
+	if (error == 0 && !*canceled && !*scrolled && zooms &&
+	    (pointer->modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) == BIND_MOD_CTRL)
+		*zoomed = 1;
+	if (error == 0 && !*canceled && !*scrolled && !*zoomed) {
 		/* The scrollers are those of the page as the listeners left it. */
 		(void)page_layout_current(page);
 
@@ -2182,6 +2193,44 @@ page_compose_session(
 }
 
 /*
+ * Moves the focus to where a fragment navigation of the document that has
+ * the focus went: to the element when it can be focused; else no element
+ * has the focus, and the next Tab starts from the element.
+ */
+static int
+input_focus_fragment(
+	struct page *page,
+	void *context,
+	struct dom_element *element)
+{
+	long order;
+	int focusable;
+	int connected;
+	int error;
+
+	/* A document that has not the focus takes it from no other. */
+	if (input_focus_document(page) != element->node.document)
+		return 0;
+
+	/* An element that can be focused. */
+	focusable = input_focusable(page, element, &order);
+	if (focusable && !input_made_summary_only(page, element))
+		return page_focus_host(context, element, BIND_FOCUS_SCRIPT | BIND_FOCUS_KEEP_SCROLL);
+
+	/* Another only marks the place, unless a listener moved the focus or took the element away. */
+	error = input_set_focus(page, NULL, 0);
+	if (error != 0)
+		return error;
+	connected = dom_is_connected(&element->node);
+	if (page->focused != NULL || !connected || input_focus_document(page) != element->node.document)
+		return 0;
+	page->tab_from = &element->node;
+	page->tab_from_prev = NULL;
+	page->tab_from_gap = 0;
+	return 0;
+}
+
+/*
  * Does what an element's focus() or blur() asks (bind_host.focus): blur()
  * takes the focus from the element when it has it; focus() moves it to an
  * element of the document that can be focused and is drawn (the page is
@@ -2232,6 +2281,10 @@ page_focus_host(
 	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
+
+	/* Where a fragment navigation went. */
+	if (how == BIND_FOCUS_FRAGMENT)
+		return input_focus_fragment(page, context, element);
 
 	/* A window's focus(): its document, drawn or not. */
 	if (how == BIND_FOCUS_WINDOW)
@@ -2539,7 +2592,7 @@ input_activate_link(
 	if (element->node.document != page->document || bind_click_targeted(element) ||
 	    input_link_by_window(page, &element->node, wb_buffer_string(href))) {
 		*found = 0;
-		error = bind_click_follow(page_input_window(page, &element->node), element, 1);
+		error = bind_click_follow(page_input_window(page, &element->node), element, BIND_CLICK_USER);
 		if (error != 0)
 			return error;
 	}
@@ -2669,14 +2722,15 @@ input_click_follow(
 	}
 	if (anchor == NULL || anchor->type != DOM_ELEMENT)
 		return 0;
-	return bind_click_follow(page_input_window(page, anchor), (struct dom_element *)anchor, 1);
+	return bind_click_follow(page_input_window(page, anchor), (struct dom_element *)anchor, input_click_user(page));
 }
 
 /*
  * Follows a link of the page's own document by the activation of the
  * page's window when the window navigates it: one that names a browsing
  * context to open in, or one the window follows (input_link_by_window),
- * which fires its navigate event first.
+ * which fires its navigate event first.  A click that asks for the link in a
+ * window behind the page hands the window any link, whatever it names.
  */
 static int
 input_click_follow_targeted(
@@ -2692,7 +2746,14 @@ input_click_follow_targeted(
 	*handled = 0;
 	if (target == NULL || target->type != DOM_ELEMENT)
 		return 0;
-	if (!bind_click_targeted((struct dom_element *)target)) {
+	if (page->click_apart) {
+		/* The window asks for a new window of the link, which the view does not follow in place of the page. */
+		wb_buffer_init(&href);
+		error = page_link_of(page, target, &href, &found);
+		wb_buffer_release(&href);
+		if (error != 0 || !found)
+			return error;
+	} else if (!bind_click_targeted((struct dom_element *)target)) {
 		wb_buffer_init(&href);
 		error = input_link_of(page, target, &href, &found);
 		inside = error == 0 && found && input_link_by_window(page, target, wb_buffer_string(&href));
@@ -2703,7 +2764,7 @@ input_click_follow_targeted(
 			return 0;
 	}
 	*handled = 1;
-	return bind_click_follow(page->window, (struct dom_element *)target, 1);
+	return bind_click_follow(page->window, (struct dom_element *)target, input_click_user(page));
 }
 
 /* What a click does after its element is found, in the order of its checks (page_click_activate); the link followed is the one around anchor. */
@@ -2779,11 +2840,70 @@ page_click_activate(
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&clicked);
 	if (error != 0)
 		return error;
+
+	/* Control held alone asks for the link clicked in a window behind the page. */
+	page->click_apart = (pointer->modifiers & (BIND_MOD_SHIFT | BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) == BIND_MOD_CTRL;
 	error = input_click_carry(page, pointer, href, follow);
+	page->click_apart = 0;
 	if (error == 0 && clicked != NULL)
 		error = input_double_click(page, clicked, pointer);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&clicked);
 	return error;
+}
+
+/* How the link the click being carried out landed on is followed (bind_click_follow). */
+static int
+input_click_user(
+	const struct page *page)
+{
+	/* In a window behind the page when the click asked for it. */
+	if (page->click_apart)
+		return BIND_CLICK_USER | BIND_CLICK_APART;
+
+	/* Where the link says. */
+	return BIND_CLICK_USER;
+}
+
+/*
+ * Opens the link under the middle button's click, which no listener canceled, in a window behind the page: the link's own
+ * window follows it, apart from the page that asked.  Nothing happens where there is no link.
+ */
+int
+page_link_click_apart(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct dom_node *target;
+	struct wb_buffer href;
+	int blank;
+	int found;
+	int error;
+
+	/* The element under the point on the page as the click's listeners left it. */
+	(void)page_layout_current(page);
+	error = input_element_at(page, pointer->x, pointer->y, 1, 0, &target, &blank);
+	if (error != 0)
+		return error;
+	if (blank || target == NULL || target->type != DOM_ELEMENT)
+		return 0;
+
+	/* The element, held while its link is followed. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
+	if (error != 0)
+		return error;
+
+	/* The link around it, if there is one, which its window follows apart from the page. */
+	wb_buffer_init(&href);
+	error = page_link_of(page, target, &href, &found);
+	wb_buffer_release(&href);
+	if (error == 0 && found)
+		error = bind_click_follow(page_input_window(page, target), (struct dom_element *)target, BIND_CLICK_USER | BIND_CLICK_APART);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the link, if any, is asked for. */
+	return 0;
 }
 
 /* Does what the click does, for page_click_activate. */
@@ -3686,6 +3806,9 @@ input_paint_ring(
 	struct layout_rect rect;
 	struct dom_element *element;
 	const struct layout_box *box;
+	const struct layout_box *walk;
+	float shown;
+	uint32_t color;
 	layout_unit gap;
 	size_t first;
 	uint32_t pin;
@@ -3712,6 +3835,15 @@ input_paint_ring(
 	if (box != NULL && box->node == &element->node && box->style->outline_style_declared)
 		return 0;
 
+	/* The ring is as see-through as the element: a control made invisible over what stands for it shows none. */
+	shown = 1.0f;
+	for (walk = box; walk != NULL; walk = walk->parent)
+		shown *= walk->style->opacity;
+	color = (uint32_t)((float)(INPUT_RING_COLOR >> 24) * shown + 0.5f);
+	if (color == 0)
+		return 0;
+	color = color << 24 | (INPUT_RING_COLOR & 0xffffffU);
+
 	/* Cut as the element is by the clipping boxes around it (not by its own, which the ring is outside of). */
 	error = paint_around_begin(list, tree, box, 0, &around);
 	if (error != 0)
@@ -3727,7 +3859,7 @@ input_paint_ring(
 		rect.width + 2 * gap,
 		rect.height + 2 * gap,
 		INPUT_RING_WIDTH * LAYOUT_UNIT,
-		INPUT_RING_COLOR);
+		color);
 	if (error != 0)
 		return error;
 

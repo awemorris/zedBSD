@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+# SPDX-License-Identifier: Zlib
+"""Generates the tables of Unicode's word and sentence breaks (UAX #29).
+
+  gen-unicode-segment.py WordBreakProperty.txt SentenceBreakProperty.txt Scripts.txt LineBreak.txt OUTPUT.c
+
+The files are the Unicode Character Database's: the first three of Unicode 17.0.0, downloaded and checked by
+tools/regenerate.sh, and LineBreak.txt the host's; they are not kept in the source tree, and the output
+(text/segment-table.c) is committed.  The word table holds the Word_Break value of each code point that is not
+Other, tailored as web browsers tailor it: a colon (U+003A, U+FE55, U+FF1A) is not MidLetter, and a full stop
+(U+002E, U+FF0E) is MidNum rather than MidNumLet, so that it joins digits and not letters.  Of the code points
+that are Other there, the ideographs (Script=Han, and U+3005 to U+3007), the Hiragana and those of the scripts
+written without spaces (Line_Break=SA) get values of their own.  The sentence table holds the Sentence_Break
+value of each code point that is not Other.  Adjacent code points of the same value are one range.
+"""
+
+import sys
+
+# The values of each table, in the order of text/segment.h; Other is 0 and left out of the tables.
+WORD_NAMES = [
+    ("Other", "OTHER"),
+    ("CR", "CR"),
+    ("LF", "LF"),
+    ("Newline", "NEWLINE"),
+    ("Extend", "EXTEND"),
+    ("ZWJ", "ZWJ"),
+    ("Format", "FORMAT"),
+    ("Regional_Indicator", "RI"),
+    ("Katakana", "KATAKANA"),
+    ("Hebrew_Letter", "HEBREW_LETTER"),
+    ("ALetter", "ALETTER"),
+    ("Single_Quote", "SINGLE_QUOTE"),
+    ("Double_Quote", "DOUBLE_QUOTE"),
+    ("MidNumLet", "MIDNUMLET"),
+    ("MidLetter", "MIDLETTER"),
+    ("MidNum", "MIDNUM"),
+    ("Numeric", "NUMERIC"),
+    ("ExtendNumLet", "EXTENDNUMLET"),
+    ("WSegSpace", "WSEGSPACE"),
+    ("Han", "HAN"),
+    ("Hiragana", "HIRAGANA"),
+    ("SA", "SA"),
+]
+SENTENCE_NAMES = [
+    ("Other", "OTHER"),
+    ("CR", "CR"),
+    ("LF", "LF"),
+    ("Sep", "SEP"),
+    ("Extend", "EXTEND"),
+    ("Format", "FORMAT"),
+    ("Sp", "SP"),
+    ("Lower", "LOWER"),
+    ("Upper", "UPPER"),
+    ("OLetter", "OLETTER"),
+    ("Numeric", "NUMERIC"),
+    ("ATerm", "ATERM"),
+    ("STerm", "STERM"),
+    ("Close", "CLOSE"),
+    ("SContinue", "SCONTINUE"),
+]
+
+COLONS = (0x003A, 0xFE55, 0xFF1A)
+FULL_STOPS = (0x002E, 0xFF0E)
+IDEOGRAPHIC_MARKS = (0x3005, 0x3006, 0x3007)
+
+
+def read(path):
+    """Gives a map from each code point of a list to the value in its second field."""
+    values = {}
+    with open(path, encoding="utf-8") as stream:
+        for line in stream:
+            line = line.split("#")[0].strip()
+            if not line:
+                continue
+            fields = [field.strip() for field in line.split(";")]
+            span = fields[0].split("..")
+            for c in range(int(span[0], 16), int(span[-1], 16) + 1):
+                values[c] = fields[1]
+    return values
+
+
+def ranges_of(values):
+    """Gives the ranges of adjacent code points of one value, in order."""
+    ranges = []
+    for c in sorted(values):
+        value = values[c]
+        if ranges and ranges[-1][1] == c - 1 and ranges[-1][2] == value:
+            ranges[-1][1] = c
+        else:
+            ranges.append([c, c, value])
+    return ranges
+
+
+def write_table(out, table, prefix, names, values):
+    """Writes one table and its length."""
+    macro = {name: "TEXT_%s_%s" % (prefix, macro_name) for name, macro_name in names}
+    out.write("\nconst struct text_segment_range %s[] = {\n" % table)
+    for first, last, value in ranges_of(values):
+        out.write("\t{ 0x%05X, 0x%05X, %s },\n" % (first, last, macro[value]))
+    out.write("};\n\nconst size_t %s_count = sizeof(%s) / sizeof(%s[0]);\n" % (table[:-1], table, table))
+
+
+def main():
+    if len(sys.argv) != 6:
+        sys.exit("usage: gen-unicode-segment.py WordBreakProperty.txt SentenceBreakProperty.txt "
+                 "Scripts.txt LineBreak.txt OUTPUT.c")
+    word_path, sentence_path, scripts_path, line_path, output_path = sys.argv[1:]
+
+    words = read(word_path)
+    for c in COLONS:
+        if words.get(c) != "MidLetter":
+            sys.exit("gen-unicode-segment.py: U+%04X is not the MidLetter expected" % c)
+        del words[c]
+    for c in FULL_STOPS:
+        if words.get(c) != "MidNumLet":
+            sys.exit("gen-unicode-segment.py: U+%04X is not the MidNumLet expected" % c)
+        words[c] = "MidNum"
+
+    # The characters of the scripts written without spaces, which are Other in the list.
+    for c, script in read(scripts_path).items():
+        if c not in words and script in ("Han", "Hiragana"):
+            words[c] = script
+    for c, line_break in read(line_path).items():
+        if c not in words and line_break == "SA":
+            words[c] = "SA"
+    for c in IDEOGRAPHIC_MARKS:
+        words[c] = "Han"
+
+    sentences = read(sentence_path)
+
+    with open(output_path, "w", encoding="utf-8") as out:
+        out.write("""/*
+ * Generated by userland/desktop/libbrowser/tools/gen-unicode-segment.py; do not edit.
+ * Regenerate with userland/desktop/libbrowser/tools/regenerate.sh, which
+ * pins the files' URLs and SHA-256.
+ *
+ * From the Unicode Character Database (WordBreakProperty.txt,
+ * SentenceBreakProperty.txt and Scripts.txt of 17.0.0, and LineBreak.txt).
+ * Copyright (C) 1991-2026 Unicode, Inc.  Distributed under the Unicode
+ * License V3 (https://www.unicode.org/license.txt): the copyright and
+ * permission notice appears with all copies of the data files, in
+ * userland/base/licenses/browser/Unicode-License-V3, which is installed as
+ * /usr/share/licenses/browser/Unicode-License-V3.
+ *
+ * SPDX-License-Identifier: Unicode-3.0
+ */
+
+#include "text/segment.h"
+""")
+        write_table(out, "text_word_ranges", "WB", WORD_NAMES, words)
+        write_table(out, "text_sentence_ranges", "SB", SENTENCE_NAMES, sentences)
+
+
+main()

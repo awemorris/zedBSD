@@ -29,6 +29,8 @@
 #include "userland/desktop/calendar/main.c"
 #undef main
 
+#include "userland/desktop/calendar/side.h"
+
 #include "userland/desktop/libkeiland/settings-private.h"
 
 #include <math.h>
@@ -49,14 +51,14 @@
  * Calendar's view without pane changes (today 2026-12-29, empty store, light theme,
  * Mahora-Regular / Mahora-Bold / JetBrainsMono / DroidSansFallbackFull).
  */
-static const char *const test_sha_1280_opaque = "c939bccd4906797f5dfedddb15bcc59f6bce187f1d5f860c8341ff74ad8a7524";
-static const char *const test_sha_1280_glass = "7cffde6c2c741413db5af2656d3ef2972d10170a794141b729a8a26641311956";
-static const char *const test_sha_1600_opaque = "382d9bb55f6aaf6163239bc5ee7db98752cb0053ac4643407e8e8fb243e43a16";
-static const char *const test_sha_1600_glass = "2a371c329973eebb96a795295cbc53437315725fba4817d3abefd98b0a1c3e77";
-static const char *const test_sha_1019_opaque = "131901168501fce08347d22d2ee4a42b96f97d1854d72ea690810b53bb813cf4";
-static const char *const test_sha_1019_glass = "d34893732922575fbeb8f2988de5caa6a69983759dd829b6a0a8e44ac3ef4ce1";
-static const char *const test_sha_1019_opaque_editor = "db6d3a2286d7c165d7ff34f7a579b85db37d68d4daa79de6003b7fe764dccb48";
-static const char *const test_sha_1019_glass_editor = "5fdbcc8b46118c59e955644954cf93ca904fe8a22be1fb84d3a97275973dbf68";
+static const char *const test_sha_1280_opaque = "d37dd2b31d3382e77b9ab5898355673b2897b90fa502a9ae2eb19f11ff1e1f68";
+static const char *const test_sha_1280_glass = "c4c658d90f6da0eb9aa8f2201966a24a211ca88e59145577d385b70231c85973";
+static const char *const test_sha_1600_opaque = "17aee5760bd2c2494db4bd79c3f0a978b0fdbcb23015fd435f87589b45515494";
+static const char *const test_sha_1600_glass = "f07c6a35e00ce77a6a8f3fcaf17bacc9783ddc72c89f2fc25a00e82c13b39064";
+static const char *const test_sha_1019_opaque = "9ff7702a198c600b066e26577a9f499fc619bf54136f99d3a9c7483c9af7ec88";
+static const char *const test_sha_1019_glass = "10435b8ba3f0291381212f66a247810dd70b1ef4b65100e928fa9ee9a47314a6";
+static const char *const test_sha_1019_opaque_editor = "29bee55c066f422d7b737c47dd61e430d7593fb6c52184a0a9a2b22d586e0bab";
+static const char *const test_sha_1019_glass_editor = "5db62c41e464ec3ad71628d694415ab55bd09277ef55e2aaca809568e299831b";
 static const char *const test_sha_759_opaque = "f75319974cd683b40f106fff05798724695b1cb784e54fe72b5792559aa072a8";
 static const char *const test_sha_759_glass = "098e733f423bb184edd244b13200008a8cd75cebc800c2da3fa8bc28ef067eca";
 
@@ -66,6 +68,13 @@ static unsigned stub_cursor = TEST_NO_CURSOR;
 
 /* Rounds of cal_loop left before the stub dispatch ends the loop. */
 static unsigned stub_rounds_left;
+
+/* The name of the step back in the window's menu last set, and what the menu opened last held: its rows, that name, and its place. */
+static char stub_menu_back[64];
+static char stub_popup_back[64];
+static size_t stub_popup_count;
+static int stub_popup_x;
+static int stub_popup_y;
 
 /* Virtual clock, window size, glass state, and present counters for the stub window. */
 static uint64_t stub_now_us = 1000000000ULL;
@@ -111,6 +120,7 @@ int kl_window_follow_scale(struct kl_window *window);
 unsigned kl_window_scale(const struct kl_window *window);
 int kl_window_set_pacing(struct kl_window *window, unsigned flags, unsigned max_fps);
 int kl_window_set_menu(struct kl_window *window, const struct kl_menu_entry *entries, size_t count);
+int kl_window_popup_menu(struct kl_window *window, const struct kl_menu_entry *entries, size_t count, int x, int y);
 int kl_window_set_action_state(struct kl_window *window, uint32_t action, unsigned state);
 int kl_window_present_resize(struct kl_window *window, uint32_t *width, uint32_t *height);
 int kl_window_see_through(const struct kl_window *window);
@@ -154,6 +164,7 @@ static void test_guide_mode_whole_draws(void);
 static void test_keyboard_tab_and_keep(void);
 static void test_run_round(struct cal_window *cal);
 static void test_pointer_shape(void);
+static void test_menus(void);
 
 /*
  * Runs all Calendar resizable-pane checks on the host.
@@ -198,6 +209,7 @@ main(
 	test_guide_mode_whole_draws();
 	test_keyboard_tab_and_keep();
 	test_pointer_shape();
+	test_menus();
 
 	/* Releases shared font resources and any open store. */
 	cal_store_close();
@@ -548,11 +560,15 @@ int
 cf_put_done(
 	struct cf_feed *feed,
 	int *error,
-	int *half)
+	int *half,
+	unsigned *lacks,
+	struct cal_date *span)
 {
 	UNUSED_PARAMETER(feed);
 	UNUSED_PARAMETER(error);
 	UNUSED_PARAMETER(half);
+	UNUSED_PARAMETER(lacks);
+	UNUSED_PARAMETER(span);
 	return 0;
 }
 
@@ -582,6 +598,74 @@ cf_settle_done(
 	UNUSED_PARAMETER(error);
 	UNUSED_PARAMETER(half);
 	return 0;
+}
+
+/*
+ * Stubs for the copy of a whole calendar: there is no feed, so none starts.
+ */
+void *
+cf_view_hold(
+	const struct cf_snapshot *snapshot,
+	size_t calendar)
+{
+	UNUSED_PARAMETER(snapshot);
+	UNUSED_PARAMETER(calendar);
+	return NULL;
+}
+
+void
+cf_view_release(
+	void *held)
+{
+	UNUSED_PARAMETER(held);
+}
+
+int
+ca_all_start(
+	const char *root,
+	const struct ca_calendar *calendar,
+	void (*notify)(void *context),
+	void *context,
+	struct ca_all **all)
+{
+	UNUSED_PARAMETER(root);
+	UNUSED_PARAMETER(calendar);
+	UNUSED_PARAMETER(notify);
+	UNUSED_PARAMETER(context);
+	*all = NULL;
+	return ENOENT;
+}
+
+void
+ca_all_get(
+	struct ca_all *all,
+	struct ca_all_state *state)
+{
+	UNUSED_PARAMETER(all);
+	memset(state, 0, sizeof(*state));
+}
+
+void
+ca_all_stop(
+	struct ca_all *all)
+{
+	UNUSED_PARAMETER(all);
+}
+
+void
+ca_all_close(
+	struct ca_all *all)
+{
+	UNUSED_PARAMETER(all);
+}
+
+void
+ca_all_sweep(
+	const char *root,
+	int64_t now)
+{
+	UNUSED_PARAMETER(root);
+	UNUSED_PARAMETER(now);
 }
 
 /*
@@ -687,6 +771,62 @@ cal_choices_show(
 }
 
 int
+cal_choices_quiet(
+	const struct cal_choices *choices,
+	const char *key)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
+	return 0;
+}
+
+int
+cal_choices_set_quiet(
+	struct cal_choices *choices,
+	const char *key,
+	int quiet)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
+	UNUSED_PARAMETER(quiet);
+	return 0;
+}
+
+int
+cal_choices_set_color(
+	struct cal_choices *choices,
+	const char *key,
+	const uint32_t *color)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
+	UNUSED_PARAMETER(color);
+	return 0;
+}
+
+int
+cal_choices_rename(
+	struct cal_choices *choices,
+	const char *from,
+	const char *to)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(from);
+	UNUSED_PARAMETER(to);
+	return 0;
+}
+
+int
+cal_choices_forget(
+	struct cal_choices *choices,
+	const char *key)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
+	return 0;
+}
+
+int
 cal_choices_refresh(
 	struct cal_choices *choices)
 {
@@ -776,11 +916,45 @@ kl_window_set_menu(
 	const struct kl_menu_entry *entries,
 	size_t count)
 {
+	size_t index;
+
 	UNUSED_PARAMETER(window);
-	UNUSED_PARAMETER(entries);
-	UNUSED_PARAMETER(count);
+
+	/* Keeps the name of the step back. */
+	for (index = 0; index < count; index++) {
+		if (entries[index].action == CAL_ACTION_PREVIOUS)
+			(void)snprintf(stub_menu_back, sizeof(stub_menu_back), "%s", entries[index].label);
+	}
 
 	/* Reports menu set. */
+	return 0;
+}
+
+/*
+ * Keeps what the context menu opened holds.
+ */
+int
+kl_window_popup_menu(
+	struct kl_window *window,
+	const struct kl_menu_entry *entries,
+	size_t count,
+	int x,
+	int y)
+{
+	size_t index;
+
+	UNUSED_PARAMETER(window);
+
+	/* Its rows, the name of the step back, and its place. */
+	stub_popup_count = count;
+	stub_popup_x = x;
+	stub_popup_y = y;
+	for (index = 0; index < count; index++) {
+		if (entries[index].action == CAL_ACTION_PREVIOUS)
+			(void)snprintf(stub_popup_back, sizeof(stub_popup_back), "%s", entries[index].label);
+	}
+
+	/* Reports the menu opened. */
 	return 0;
 }
 
@@ -2614,6 +2788,7 @@ test_keyboard_tab_and_keep(
 	void)
 {
 	struct cal_window cal;
+	uint32_t list;
 	int error;
 	int wait_ms;
 
@@ -2626,7 +2801,15 @@ test_keyboard_tab_and_keep(
 	test_window_settle(&cal);
 	kl_ui_clear_focus(cal.ui);
 
-	/* Walks Tab order: left gap -> memo -> Today -> right gap. */
+	/* Walks Tab order: the calendars' "+", each row's "…" -> left gap -> memo -> Today -> right gap. */
+	test_send_key(&cal, TEST_KEY_TAB, 1, 0U);
+	test_window_step(&cal, 16000ULL);
+	test_expect("tab-add-calendar", kl_ui_has_focus(cal.ui, CAL_ID_ADD_CALENDAR, 0U) == 1);
+	for (list = 0; list < CAL_LISTS; list++) {
+		test_send_key(&cal, TEST_KEY_TAB, 1, 0U);
+		test_window_step(&cal, 16000ULL);
+		test_expect("tab-row-menu", kl_ui_has_focus(cal.ui, CAL_ID_ROW_MORE + list, 0U) == 1);
+	}
 	test_send_key(&cal, TEST_KEY_TAB, 1, 0U);
 	test_window_step(&cal, 16000ULL);
 	test_expect("tab-1-left-gap", kl_ui_has_focus(cal.ui, cal.view.panes.id + CAL_PANE_CALENDARS, 0U) == 1);
@@ -2686,6 +2869,47 @@ test_run_round(
 	stub_cursor = TEST_NO_CURSOR;
 	stub_now_us += 16000ULL;
 	(void)cal_loop(cal, 0U);
+}
+
+/* Checks that the window's menu names its steps after the view, and that the three dots open a menu with the same names under them. */
+static void
+test_menus(void)
+{
+	struct cal_window cal;
+	double x;
+	int error;
+
+	/* A window, whose menu is of the months. */
+	test_open_fresh_store();
+	error = test_window_init(&cal, 1280U, TEST_HEIGHT, 1);
+	test_expect("menus-init", error == 0);
+	if (error != 0)
+		return;
+	test_window_settle(&cal);
+	cal_menu_set(&cal);
+	test_expect("menu-month", strcmp(stub_menu_back, "Previous Month") == 0);
+
+	/* The week chosen from the menu. */
+	cal_action(&cal, CAL_ACTION_WEEK);
+	test_run_round(&cal);
+	test_expect("menu-week", strcmp(stub_menu_back, "Previous Week") == 0);
+
+	/* The three dots. */
+	x = (double)(cal.view.more.x + 16);
+	test_send_motion(&cal, x, 30.0);
+	test_send_button(&cal, KL_BUTTON_LEFT, 1, x, 30.0);
+	test_run_round(&cal);
+	test_send_button(&cal, KL_BUTTON_LEFT, 0, x, 30.0);
+	test_run_round(&cal);
+	test_expect("more-rows", stub_popup_count == sizeof(cal_more) / sizeof(cal_more[0]));
+	test_expect("more-week", strcmp(stub_popup_back, "Previous Week") == 0);
+	test_expect("more-place", stub_popup_x == cal.view.more.x && stub_popup_y > cal.view.more.y);
+
+	/* A new event from the menu opens the editor. */
+	cal_action(&cal, CAL_ACTION_NEW);
+	test_expect("menu-new", cal.view.editing);
+
+	test_window_release(&cal);
 }
 
 /* Checks that the loop passes the shape of the gap under the pointer. */

@@ -619,8 +619,12 @@ msg	{1} did not accept the key. The saved key was removed.	{1} がパスワー�
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	{1} への接続中に Wi-Fi 機器が失敗しました。パスワードは確認も保存もされていません
 # userland/desktop/wayland/notify-log.c:216
 msg	No notifications	通知はありません
+# userland/desktop/wayland/status-panel.c:1122
+plural	{1} notification	{1} notifications	通知 {1} 件
 # userland/desktop/wayland/notify-log.c:232
 msg	Clear all notifications	通知をすべて消去
+# userland/desktop/wayland/notify-shell.c:209
+msg	System	システム
 # userland/desktop/wayland/notify-system.c:192
 msg	{1}% of the battery is left	バッテリーの残りは {1}%です
 # userland/desktop/wayland/notify-system.c:198

@@ -81,6 +81,7 @@ static int test_hit(void *context, const struct ce_event *event, const struct ce
 static void test_example(void);
 static void test_one(void);
 static void test_spread(void);
+static void test_removed_days(void);
 static void test_names(void);
 static void test_without_master(void);
 static void test_strange(void);
@@ -96,6 +97,7 @@ main(void)
 	test_example();
 	test_one();
 	test_spread();
+	test_removed_days();
 	test_names();
 	test_without_master();
 	test_strange();
@@ -399,6 +401,89 @@ test_spread(void)
 		CHECK(hits.count == 0);
 		ce_group_free(group);
 	}
+}
+
+/* Removed days named by the lines of the rule, beside turns that are there. */
+static void
+test_removed_days(
+	void)
+{
+#define REMOVED_DAYS "\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=5\"," \
+	"\"EXDATE:20270112T100000,20270119T100000,20270126T100000,20270202T100000\"]}"
+	static const char *const spread[] = {
+		SERIES ",\"turns\":1," REMOVED_DAYS,
+		TURN("t1", "20270105T100000", "20270105T110000"),
+		TURN("t2", "20270112T100000", "20270112T110000"),
+		CHANGE("c1", "20270119T100000", "Moved", "20270119T100000", "20270119T110000"),
+		TURN("t3", "20270126T100000", "20270126T110000"),
+		GONE("g1", "20270126T100000")
+	};
+	static const char *const walked[] = {
+		SERIES "," REMOVED_DAYS,
+		TURN("t1", "20270105T100000", "20270105T110000"),
+		TURN("t2", "20270112T100000", "20270112T110000"),
+		CHANGE("c1", "20270119T100000", "Moved", "20270119T100000", "20270119T110000")
+	};
+	static const char *const days[] = {
+		"{\"v\":1,\"kind\":\"series\",\"id\":\"s1\",\"uid\":\"u1\",\"title\":\"Cleaning\","
+		"\"start\":{\"t\":\"20270105\"},\"end\":{\"t\":\"20270106\"},\"turns\":1,"
+		"\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=5\",\"EXDATE;VALUE=DATE:20270112,20270119\"]}",
+		"{\"v\":1,\"kind\":\"turn\",\"id\":\"t2\",\"series\":\"i/x/s1\",\"original\":\"20270119\","
+		"\"start\":{\"t\":\"20270119\"},\"end\":{\"t\":\"20270120\"}}"
+	};
+	struct ce_group *group;
+	struct test_hits hits;
+	int error;
+
+	/* Spread: a turn that is there holds over the line; one removed by itself does not come back. */
+	group = NULL;
+	error = test_make(spread, 6, &group);
+	CHECK(error == 0);
+	if (error == 0) {
+		CHECK(group->gone_count == 2);
+		if (group->gone_count == 2) {
+			CHECK(strcmp(group->gone[0], "20270202T100000") == 0);
+			CHECK(strcmp(group->gone[1], "20270126T100000") == 0);
+		}
+		test_list(group, &hits);
+		CHECK(hits.count == 3);
+		if (hits.count == 3) {
+			CHECK(strcmp(hits.name[0], "20270105T100000") == 0);
+			CHECK(strcmp(hits.name[1], "20270112T100000") == 0);
+			CHECK(strcmp(hits.name[2], "20270119T100000") == 0);
+			CHECK(strcmp(hits.title[2], "Moved") == 0);
+		}
+		ce_group_free(group);
+	}
+
+	/* Not spread: the lines hold, the records of turns are old. */
+	group = NULL;
+	error = test_make(walked, 4, &group);
+	CHECK(error == 0);
+	if (error == 0) {
+		CHECK(group->gone_count == 4);
+		test_list(group, &hits);
+		CHECK(hits.count == 1);
+		if (hits.count == 1)
+			CHECK(strcmp(hits.name[0], "20270105T100000") == 0);
+		ce_group_free(group);
+	}
+
+	/* A series of days. */
+	group = NULL;
+	error = test_make(days, 2, &group);
+	CHECK(error == 0);
+	if (error == 0) {
+		CHECK(group->gone_count == 1);
+		if (group->gone_count == 1)
+			CHECK(strcmp(group->gone[0], "20270112") == 0);
+		test_list(group, &hits);
+		CHECK(hits.count == 1);
+		if (hits.count == 1)
+			CHECK(strcmp(hits.name[0], "20270119") == 0);
+		ce_group_free(group);
+	}
+#undef REMOVED_DAYS
 }
 
 /* Items of the same turn. */

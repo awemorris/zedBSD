@@ -40,6 +40,7 @@ struct caret_best {
 static const struct layout_box *caret_box(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node);
 static const struct layout_box *caret_letter_rest(const struct layout_box *box);
 static size_t caret_block_rects(const struct layout_tree *tree, const struct layout_box *block, const struct dom_node *node, size_t start, size_t end, struct layout_rect *rects, size_t max, size_t first_line, size_t end_line);
+static void caret_stand_up(const struct layout_box *block, struct layout_rect *rect);
 static size_t caret_index(const struct dom_node *node);
 static size_t caret_text_length(const struct dom_node *node);
 static const struct layout_box *caret_block_of(const struct layout_box *box);
@@ -344,6 +345,7 @@ layout_fragment_shape(
 	}
 	joins = layout_shape_joins(layout_letter_spacing(fragment->box->style), layout_stands_upright(fragment->box));
 	text_shape_begin(walk, system, &fragment->font, text, length, base, base + fragment->length, joins);
+	walk->beside = fragment->beside;
 	return base;
 }
 
@@ -919,9 +921,9 @@ caret_block_rects(
 	size_t item;
 	int found;
 
-	/* A block whose lines are laid out as the page's are. */
+	/* The block whose lines hold the text. */
 	count = 0;
-	if (block == NULL || block->vertical_inline)
+	if (block == NULL)
 		return 0;
 
 	/* Each line of the range. */
@@ -971,6 +973,10 @@ caret_block_rects(
 			caret_fragment_rect(block, line, fragment, from + pushed - pulled - fragment->hang, &piece);
 			piece.width = to - from;
 
+			/* A vertical line is measured lying down, its font's height about its central baseline. */
+			if (block->vertical_inline)
+				piece.y += line->central - line->baseline + fragment->ascent - piece.height / 2;
+
 			/* The union with the line's other parts. */
 			if (!found) {
 				line_rect = piece;
@@ -991,11 +997,35 @@ caret_block_rects(
 			line_rect.height = bottom - line_rect.y;
 		}
 		if (found) {
+			if (block->vertical_inline)
+				caret_stand_up(block, &line_rect);
 			rects[count] = line_rect;
 			count++;
 		}
 	}
 	return count;
+}
+
+/* Turns a rectangle of a vertical block's line, measured lying down from the content box's corner, to where it is drawn: down the line's band, or up it (sideways-lr). */
+static void
+caret_stand_up(
+	const struct layout_box *block,
+	struct layout_rect *rect)
+{
+	layout_unit left;
+	layout_unit top;
+	layout_unit along;
+	layout_unit length;
+
+	caret_origin(block, &left, &top);
+	along = rect->x - left;
+	length = rect->width;
+	if (block->vertical_inline == 2)
+		along = block->height - along - length;
+	rect->x = left + rect->y - top;
+	rect->y = top + along;
+	rect->width = rect->height;
+	rect->height = length;
 }
 
 /*

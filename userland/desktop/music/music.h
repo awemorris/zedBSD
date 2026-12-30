@@ -173,6 +173,7 @@ struct mu_order {
 struct mu_view {
 	long album;
 	struct kl_field search;
+	int search_focus;	/* whether Ctrl+F was pressed: the search field takes the keyboard at the next frame, its words selected */
 	struct kl_scroll albums_scroll;
 	struct kl_scroll songs_scroll;
 	long chosen;
@@ -201,6 +202,9 @@ struct mu_view {
 	size_t *shown;
 	size_t shown_room;
 	int cover_told;
+
+	/* Whether a click changed what this frame drew already (the search field, the row chosen before): the next one is drawn at once. */
+	int again;
 
 	/*
 	 * The bar's button last pressed (its widget id, 0 for none)

@@ -50,6 +50,9 @@ _Static_assert(CSS_BACKGROUND_LAYERS <= 8, "a mask layer has a bit of a box's ma
 /* The farthest an overflow-clip-margin reaches, in pixels. */
 #define BOX_CLIP_MARGIN_MAX	1048576.0f
 
+/* The most boxes of one 3D rendering context's chain whose transforms are put together; those farther up count as flat. */
+#define BOX_CHAIN_MAX		32
+
 /*
  * Where the walk over a block's inline content has got to: the forced
  * breaks passed, the last box of the content walked so far, the last one
@@ -79,6 +82,87 @@ static const uint8_t box_iroha[47] = {
 /* The ten digits as ideographs, for cjk-decimal. */
 static const uint16_t box_ideograph_digits[10] = { 0x3007U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU };
 
+/* One value of an additive counter style and the letters that stand for it (ended by 0). */
+struct box_additive {
+	int value;
+	uint16_t letters[3];
+};
+
+/* The Hebrew letters of the numbers up to 400; 15 and 16 are not written with the letters of 10 and 5 or 6 (the names of God). */
+static const struct box_additive box_hebrew[] = {
+	{ 400, { 0x05eaU } }, { 300, { 0x05e9U } }, { 200, { 0x05e8U } }, { 100, { 0x05e7U } }, { 90, { 0x05e6U } },
+	{ 80, { 0x05e4U } }, { 70, { 0x05e2U } }, { 60, { 0x05e1U } }, { 50, { 0x05e0U } }, { 40, { 0x05deU } },
+	{ 30, { 0x05dcU } }, { 20, { 0x05dbU } }, { 19, { 0x05d9U, 0x05d8U } }, { 18, { 0x05d9U, 0x05d7U } },
+	{ 17, { 0x05d9U, 0x05d6U } }, { 16, { 0x05d8U, 0x05d6U } }, { 15, { 0x05d8U, 0x05d5U } }, { 10, { 0x05d9U } },
+	{ 9, { 0x05d8U } }, { 8, { 0x05d7U } }, { 7, { 0x05d6U } }, { 6, { 0x05d5U } }, { 5, { 0x05d4U } },
+	{ 4, { 0x05d3U } }, { 3, { 0x05d2U } }, { 2, { 0x05d1U } }, { 1, { 0x05d0U } }, { 0, { 0U } }
+};
+
+/* The Georgian letters of the numbers up to 10000. */
+static const struct box_additive box_georgian[] = {
+	{ 10000, { 0x10f5U } }, { 9000, { 0x10f0U } }, { 8000, { 0x10efU } }, { 7000, { 0x10f4U } }, { 6000, { 0x10eeU } },
+	{ 5000, { 0x10edU } }, { 4000, { 0x10ecU } }, { 3000, { 0x10ebU } }, { 2000, { 0x10eaU } }, { 1000, { 0x10e9U } },
+	{ 900, { 0x10e8U } }, { 800, { 0x10e7U } }, { 700, { 0x10e6U } }, { 600, { 0x10e5U } }, { 500, { 0x10e4U } },
+	{ 400, { 0x10f3U } }, { 300, { 0x10e2U } }, { 200, { 0x10e1U } }, { 100, { 0x10e0U } }, { 90, { 0x10dfU } },
+	{ 80, { 0x10deU } }, { 70, { 0x10ddU } }, { 60, { 0x10f2U } }, { 50, { 0x10dcU } }, { 40, { 0x10dbU } },
+	{ 30, { 0x10daU } }, { 20, { 0x10d9U } }, { 10, { 0x10d8U } }, { 9, { 0x10d7U } }, { 8, { 0x10f1U } },
+	{ 7, { 0x10d6U } }, { 6, { 0x10d5U } }, { 5, { 0x10d4U } }, { 4, { 0x10d3U } }, { 3, { 0x10d2U } },
+	{ 2, { 0x10d1U } }, { 1, { 0x10d0U } }, { 0, { 0U } }
+};
+
+/* The twelve earthly branches and the ten heavenly stems. */
+static const uint16_t box_earthly_branches[12] = { 0x5b50U, 0x4e11U, 0x5bc5U, 0x536fU, 0x8fb0U, 0x5df3U, 0x5348U, 0x672aU, 0x7533U, 0x9149U, 0x620cU, 0x4ea5U };
+static const uint16_t box_heavenly_stems[10] = { 0x7532U, 0x4e59U, 0x4e19U, 0x4e01U, 0x620aU, 0x5df1U, 0x5e9aU, 0x8f9bU, 0x58ecU, 0x7678U };
+
+/* The letters of the alphabetic Hangul and Ethiopic styles, in their order. */
+static const uint32_t box_hangul[14] = { 0xac00U, 0xb098U, 0xb2e4U, 0xb77cU, 0xb9c8U, 0xbc14U, 0xc0acU, 0xc544U, 0xc790U, 0xcc28U, 0xce74U, 0xd0c0U, 0xd30cU, 0xd558U };
+static const uint32_t box_hangul_consonants[14] = { 0x3131U, 0x3134U, 0x3137U, 0x3139U, 0x3141U, 0x3142U, 0x3145U, 0x3147U, 0x3148U, 0x314aU, 0x314bU, 0x314cU, 0x314dU, 0x314eU };
+static const uint32_t box_halehame[26] = { 0x1200U, 0x1208U, 0x1210U, 0x1218U, 0x1220U, 0x1228U, 0x1230U, 0x1240U, 0x1260U, 0x1270U, 0x1280U, 0x1290U, 0x12a0U, 0x12a8U, 0x12c8U, 0x12d0U, 0x12d8U, 0x12e8U, 0x12f0U, 0x1308U, 0x1320U, 0x1330U, 0x1338U, 0x1340U, 0x1348U, 0x1350U };
+static const uint32_t box_halehame_am[33] = { 0x1200U, 0x1208U, 0x1210U, 0x1218U, 0x1220U, 0x1228U, 0x1230U, 0x1238U, 0x1240U, 0x1260U, 0x1270U, 0x1278U, 0x1280U, 0x1290U, 0x1298U, 0x12a0U, 0x12a8U, 0x12b8U, 0x12c8U, 0x12d0U, 0x12d8U, 0x12e0U, 0x12e8U, 0x12f0U, 0x1300U, 0x1308U, 0x1320U, 0x1328U, 0x1330U, 0x1338U, 0x1340U, 0x1348U, 0x1350U };
+static const uint32_t box_halehame_ti_er[31] = { 0x1200U, 0x1208U, 0x1210U, 0x1218U, 0x1228U, 0x1230U, 0x1238U, 0x1240U, 0x1250U, 0x1260U, 0x1270U, 0x1278U, 0x1290U, 0x1298U, 0x12a0U, 0x12a8U, 0x12b8U, 0x12c8U, 0x12d0U, 0x12d8U, 0x12e0U, 0x12e8U, 0x12f0U, 0x1300U, 0x1308U, 0x1320U, 0x1328U, 0x1330U, 0x1338U, 0x1348U, 0x1350U };
+static const uint32_t box_halehame_ti_et[34] = { 0x1200U, 0x1208U, 0x1210U, 0x1218U, 0x1220U, 0x1228U, 0x1230U, 0x1238U, 0x1240U, 0x1250U, 0x1260U, 0x1270U, 0x1278U, 0x1280U, 0x1290U, 0x1298U, 0x12a0U, 0x12a8U, 0x12b8U, 0x12c8U, 0x12d0U, 0x12d8U, 0x12e0U, 0x12e8U, 0x12f0U, 0x1300U, 0x1308U, 0x1320U, 0x1328U, 0x1330U, 0x1338U, 0x1340U, 0x1348U, 0x1350U };
+
+/* One East Asian counter style that writes a number with the names of its places (CSS Counter Styles 3 section 7). */
+struct box_cjk_style {
+	uint16_t digits[10];
+	uint16_t places[3];		/* Ten, hundred, thousand. */
+	uint16_t groups[2];		/* Ten thousand, a hundred million. */
+	uint16_t negative[7];		/* What stands before a negative number, ended by 0. */
+	int limit;			/* The greatest number written this way, on both sides of 0; others are cjk-decimal. */
+	int omit;			/* A one before a place or a group's name is left out. */
+	int ten_omit;			/* The one of a leading ten is left out. */
+	int zeros;			/* A zero stands for the places left empty between digits. */
+	int spaced;			/* A space stands between the groups. */
+};
+
+static const struct box_cjk_style box_simp_informal = {
+	{ 0x96f6U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU }, { 0x5341U, 0x767eU, 0x5343U }, { 0x4e07U, 0x4ebfU }, { 0x8d1fU, 0U }, 2147483647, 0, 1, 1, 0
+};
+static const struct box_cjk_style box_simp_formal = {
+	{ 0x96f6U, 0x58f9U, 0x8d30U, 0x53c1U, 0x8086U, 0x4f0dU, 0x9646U, 0x67d2U, 0x634cU, 0x7396U }, { 0x62feU, 0x4f70U, 0x4edfU }, { 0x4e07U, 0x4ebfU }, { 0x8d1fU, 0U }, 2147483647, 0, 0, 1, 0
+};
+static const struct box_cjk_style box_trad_informal = {
+	{ 0x96f6U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU }, { 0x5341U, 0x767eU, 0x5343U }, { 0x842cU, 0x5104U }, { 0x8ca0U, 0U }, 2147483647, 0, 1, 1, 0
+};
+static const struct box_cjk_style box_trad_formal = {
+	{ 0x96f6U, 0x58f9U, 0x8cb3U, 0x53c3U, 0x8086U, 0x4f0dU, 0x9678U, 0x67d2U, 0x634cU, 0x7396U }, { 0x62feU, 0x4f70U, 0x4edfU }, { 0x842cU, 0x5104U }, { 0x8ca0U, 0U }, 2147483647, 0, 0, 1, 0
+};
+static const struct box_cjk_style box_japanese_informal = {
+	{ 0x3007U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU }, { 0x5341U, 0x767eU, 0x5343U }, { 0U }, { 0x30deU, 0x30a4U, 0x30caU, 0x30b9U, 0U }, 9999, 1, 0, 0, 0
+};
+static const struct box_cjk_style box_japanese_formal = {
+	{ 0x96f6U, 0x58f1U, 0x5f10U, 0x53c2U, 0x56dbU, 0x4f0dU, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU }, { 0x62feU, 0x767eU, 0x9621U }, { 0U }, { 0x30deU, 0x30a4U, 0x30caU, 0x30b9U, 0U }, 9999, 0, 0, 0, 0
+};
+static const struct box_cjk_style box_korean_hangul = {
+	{ 0xc601U, 0xc77cU, 0xc774U, 0xc0bcU, 0xc0acU, 0xc624U, 0xc721U, 0xce60U, 0xd314U, 0xad6cU }, { 0xc2edU, 0xbc31U, 0xcc9cU }, { 0xb9ccU, 0xc5b5U }, { 0xb9c8U, 0xc774U, 0xb108U, 0xc2a4U, 0x0020U, 0U }, 2147483647, 0, 0, 0, 1
+};
+static const struct box_cjk_style box_korean_hanja_informal = {
+	{ 0x96f6U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU }, { 0x5341U, 0x767eU, 0x5343U }, { 0x842cU, 0x5104U }, { 0xb9c8U, 0xc774U, 0xb108U, 0xc2a4U, 0x0020U, 0U }, 2147483647, 1, 0, 0, 1
+};
+static const struct box_cjk_style box_korean_hanja_formal = {
+	{ 0x96f6U, 0x58f9U, 0x8cb3U, 0x53c3U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU }, { 0x62feU, 0x767eU, 0x4edfU }, { 0x842cU, 0x5104U }, { 0xb9c8U, 0xc774U, 0xb108U, 0xc2a4U, 0x0020U, 0U }, 2147483647, 0, 0, 0, 1
+};
+
 static void layout_measure_font(struct text_system *text, uint32_t scope, const struct css_zero_font *font, struct text_font *picked);
 static int box_clips_table_whole(const struct layout_box *box);
 static const struct layout_box *box_first_body(const struct layout_box *box);
@@ -88,7 +172,7 @@ static struct css_track *box_copy_tracks(struct layout_tree *tree, const struct 
 static int box_own_effects(struct layout_tree *tree, struct css_style *style);
 static int box_own_shape(struct layout_tree *tree, const struct css_shape **shape);
 static int box_find_layer_images(struct layout_tree *tree, struct layout_box *box);
-static int box_font_memo_holds(const struct layout_font_memo *memo, uint64_t serial, const struct css_style *style, int default_face);
+static int box_font_memo_holds(const struct layout_font_memo *memo, uint64_t serial, const struct css_style *style, float optical, int default_face);
 static int box_font_feature(const struct css_style *style, const char *name);
 static int box_own_rooms(struct layout_tree *tree, struct layout_box *box, struct css_style *style);
 static int box_intrinsic_unit(int unit);
@@ -102,6 +186,7 @@ static int box_fonts_inline_level(const struct layout_box *box);
 static int box_positioned_inline(const struct layout_box *box);
 static int box_makes_context(const struct layout_box *box, const struct css_style *style);
 static void box_mark_below(struct layout_box *top);
+static void box_forget_size(struct dom_element *element, const struct css_style *style);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_contents(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent, int depth);
 static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
@@ -129,6 +214,8 @@ static int box_details_content(struct layout_tree *tree, struct layout_box *box,
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_line(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_marker_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
+static int box_marker_content(struct layout_tree *tree, const struct dom_element *element, struct layout_box *box, const struct css_style *marker);
+static int box_content_item_text(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, const struct css_content_item *item, struct wb_units *text);
 static int box_control_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, const struct css_style *parent, struct layout_box *box, int pseudo, const struct layout_box **out);
 static int box_build_gauge(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_gauge_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int pseudo, struct layout_box **out);
@@ -157,7 +244,14 @@ static int box_marker(struct layout_tree *tree, struct layout_box *box, int numb
 static int box_marker_picture(struct layout_tree *tree, const struct layout_box *item, const struct img_bitmap **image, const struct css_gradient **gradient, layout_unit *width, layout_unit *height);
 static int box_inline_marker_picture(struct layout_tree *tree, struct layout_box *box);
 static int box_marker_text(const struct layout_box *item, int number, struct wb_units *text, int *tight);
-static int box_append_ideographic(struct wb_units *text, int value, int japanese);
+static int box_append_cjk_decimal(struct wb_units *text, int value);
+static int box_append_cjk(struct wb_units *text, int value, const struct box_cjk_style *style);
+static int box_append_additive(struct wb_units *text, int value, const struct box_additive *table);
+static int box_append_hebrew(struct wb_units *text, int value);
+static int box_append_armenian(struct wb_units *text, int value, uint16_t first);
+static int box_append_ethiopic(struct wb_units *text, int value);
+static uint32_t box_counter_suffix(int counter_style, int *tight);
+static void box_marker_visual(struct wb_units *text);
 static int box_inline_marker(struct layout_tree *tree, struct layout_box *box, int number);
 static void box_list_end_take(struct layout_tree *tree, const struct dom_element *element, struct layout_box *box, int depth);
 static void box_list_end_give(struct layout_tree *tree, const struct dom_element *element, const struct layout_box *box, int depth);
@@ -170,6 +264,16 @@ static void box_relative_within(const struct layout_box *box, const struct layou
 static void box_relative_insets(struct layout_box *box, const struct layout_box *containing);
 static void box_inline_relative(struct layout_box *block);
 static void box_transform_reference(const struct layout_box *box, layout_unit *offset_x, layout_unit *offset_y, layout_unit *width, layout_unit *height);
+static const struct layout_box *box_perspective(const struct layout_box *box);
+static int box_depth_map(const struct layout_box *box, const struct layout_box *root, const struct layout_box *viewer, struct layout_paint_map *out);
+static int box_map(const struct layout_box *box, const struct layout_box *root, struct layout_paint_map *out);
+static int box_transformed(const struct layout_box *box);
+static void box_transform_origin(const struct layout_box *box, layout_unit *x, layout_unit *y);
+static void box_eye(const struct layout_box *viewer, layout_unit *x, layout_unit *y);
+static void box_chain_matrix(const struct layout_box *box, const struct layout_box *root, int seen, double *m, double *moved_x, double *moved_y);
+static void box_multiply3d(double *m, const double *right);
+static void box_translate3d(double *m, double x, double y);
+static int box_chain_facing(const struct layout_box *box, const struct layout_box *root);
 static void box_transform_offset(struct layout_box *box, layout_unit x, layout_unit y, layout_unit *dx, layout_unit *dy);
 static void box_piece_place(const struct layout_box *block, struct layout_line *line, const struct layout_fragment *fragment);
 static int box_patch_colors(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
@@ -1184,11 +1288,11 @@ layout_from_px(
 	units = px * (float)LAYOUT_UNIT;
 	if (units != units)
 		return 0;
-	limit = (float)INT32_MAX;
+	limit = (float)LAYOUT_LENGTH_MAX;
 	if (units >= limit)
-		return INT32_MAX;
+		return LAYOUT_LENGTH_MAX;
 	if (units <= -limit)
-		return -INT32_MAX;
+		return -LAYOUT_LENGTH_MAX;
 
 	/* Rounds ordinary values away from zero at the half. */
 	if (units < 0)
@@ -1199,12 +1303,38 @@ layout_from_px(
 }
 
 /*
+ * Takes a number of layout units a calculation in floats gave, truncated: no number is 0, and one past what a length
+ * can be is an endless one.
+ */
+layout_unit
+layout_from_units(
+	float units)
+{
+	/* Neither a NaN nor what does not fit is cast. */
+	if (units != units)
+		return 0;
+	if (units >= (float)LAYOUT_LENGTH_MAX)
+		return LAYOUT_LENGTH_MAX;
+	if (units <= -(float)LAYOUT_LENGTH_MAX)
+		return -LAYOUT_LENGTH_MAX;
+
+	/* The whole units. */
+	return (layout_unit)units;
+}
+
+/*
  * Converts layout units to pixels.
  */
 float
 layout_to_px(
 	layout_unit value)
 {
+	/* An endless length is told as the pixels that stand for one. */
+	if (value == LAYOUT_LENGTH_MAX)
+		return LAYOUT_ENDLESS_PX;
+	if (value == -LAYOUT_LENGTH_MAX)
+		return -LAYOUT_ENDLESS_PX;
+
 	/* Divides by the units in a pixel. */
 	return (float)value / (float)LAYOUT_UNIT;
 }
@@ -1225,16 +1355,16 @@ layout_percent(
 
 	/* Takes the share in units, truncated, while it fits. */
 	units = (float)whole * percent / 100.0f;
-	limit = (float)INT32_MAX;
+	limit = (float)LAYOUT_LENGTH_MAX;
 	if (units != units || units >= limit || units <= -limit)
 		return layout_from_px(layout_to_px(whole) * percent / 100.0f + offset);
 
 	/* Adds the rounded pixels without overflowing. */
 	sum = (int64_t)(layout_unit)units + (int64_t)layout_from_px(offset);
-	if (sum > INT32_MAX)
-		return INT32_MAX;
-	if (sum < -INT32_MAX)
-		return -INT32_MAX;
+	if (sum > LAYOUT_LENGTH_MAX)
+		return LAYOUT_LENGTH_MAX;
+	if (sum < -LAYOUT_LENGTH_MAX)
+		return -LAYOUT_LENGTH_MAX;
 	return (layout_unit)sum;
 }
 
@@ -1378,14 +1508,14 @@ layout_is_positioned(
  * with its anchor, or turned away with its backface hidden.  A side is
  * turned away by its own transform and by those of the boxes above it that
  * keep the depth of their children (preserve-3d), up to the first one that
- * does not.
+ * does not: the whole chain's matrix says which side shows.
  * https://drafts.csswg.org/css-transforms-2/#backface-visibility-property
  */
 int
 layout_box_unseen(
 	const struct layout_box *box)
 {
-	const struct layout_box *up;
+	const struct layout_box *root;
 	int facing;
 
 	/* position-visibility hides it. */
@@ -1400,15 +1530,12 @@ layout_box_unseen(
 	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED)
 		return 0;
 
-	/* Its own turn, and the turns of the elements above that keep its depth (an anonymous box has no style of its own to say). */
-	facing = css_transform_facing(box->style);
-	for (up = box->parent; up != NULL; up = up->parent) {
-		if (!up->node_element)
-			continue;
-		if (!css_style_preserves_3d(up->style))
-			break;
-		facing *= css_transform_facing(up->style);
-	}
+	/* Its own turn, or the turn of the chain of the boxes that keep its depth. */
+	root = layout_map_root(box);
+	if (root == box)
+		facing = css_transform_facing(box->style);
+	else
+		facing = box_chain_facing(box, root);
 
 	/* A side turned away shows nothing. */
 	return facing < 0;
@@ -1603,48 +1730,352 @@ box_linear_part(
 }
 
 /*
+ * Finds the box a box's map leads to the parent's plane of: the box itself, or
+ * the topmost box of the preserve-3d elements it stands in (anonymous boxes
+ * have no style of their own to say, and the root element's box is not
+ * counted).
+ */
+const struct layout_box *
+layout_map_root(
+	const struct layout_box *box)
+{
+	const struct layout_box *root;
+	const struct layout_box *up;
+	int preserves;
+
+	/* Each element above that keeps the depth of its children; an inline box takes no transform. */
+	root = box;
+	for (up = layout_above(box); up != NULL && up->parent != NULL; up = layout_above(up)) {
+		if (!up->node_element)
+			continue;
+		if (up->kind == LAYOUT_INLINE)
+			break;
+		preserves = css_style_preserves_3d(up->style);
+		if (!preserves)
+			break;
+		root = up;
+	}
+
+	/* Succeeded: the box's chain starts there. */
+	return root;
+}
+
+/*
+ * Tells whether a box is a plane of its own in a 3D rendering context: a
+ * transformed block or replaced box inside an element that keeps the depth of
+ * its children.
+ */
+int
+layout_box_in_3d(
+	const struct layout_box *box)
+{
+	const struct layout_box *root;
+	int transformed;
+
+	/* Only a box that takes a transform. */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED)
+		return 0;
+	transformed = box_transformed(box);
+	if (!transformed)
+		return 0;
+
+	/* Whether an element above keeps its depth. */
+	root = layout_map_root(box);
+	if (root == box)
+		return 0;
+
+	/* Succeeded: the box is a plane of its own. */
+	return 1;
+}
+
+/*
+ * Gives the box whose maps go on from a box: its parent, or for a plane of a 3D
+ * rendering context the box above the context, as the plane's own map carries
+ * it to that box's plane.
+ */
+struct layout_box *
+layout_map_above(
+	const struct layout_box *box)
+{
+	int in_3d;
+
+	/* A plane of its own goes on above its chain. */
+	in_3d = layout_box_in_3d(box);
+	if (in_3d)
+		return layout_above(layout_map_root(box));
+
+	/* Any other box by its parent. */
+	return layout_above(box);
+}
+
+/*
+ * How far the middle of a box's border box is toward the viewer (CSS pixels),
+ * in the space of its map's root.
+ */
+float
+layout_map_depth(
+	const struct layout_box *box)
+{
+	const struct layout_box *root;
+	double m[16];
+	double moved_x;
+	double moved_y;
+	double x;
+	double y;
+	layout_unit width;
+	layout_unit height;
+
+	/* The chain's matrix, and the middle before the moves the layout made of the chain. */
+	root = layout_map_root(box);
+	box_chain_matrix(box, root, 1, m, &moved_x, &moved_y);
+	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	x = (double)layout_to_px(box->x) + (double)layout_to_px(width) / 2.0 - moved_x;
+	y = (double)layout_to_px(box->y) + (double)layout_to_px(height) / 2.0 - moved_y;
+
+	/* The z row of the point on the plane z = 0. */
+	return (float)(m[2] * x + m[6] * y + m[14]);
+}
+
+/*
  * Reports the map the painting applies to what is painted for a box and
- * inside it (the linear part of its transform about its transform-origin in
- * the document): a block or a replaced piece of a line with a linear part
- * that is not the identity; 0 when the painting maps nothing.
+ * inside it (its transform about its transform-origin in the document, seen
+ * through the perspective of its parent): a block or a replaced piece of a
+ * line whose map is not the identity; 0 when the painting maps nothing.  For a
+ * plane of a 3D rendering context the map is that of the whole chain, to the
+ * plane above the context (layout_map_above).
  */
 int
 layout_paint_map(
 	const struct layout_box *box,
 	struct layout_paint_map *out)
 {
-	const struct css_length *origin;
+	const struct layout_box *root;
+	int transformed;
+
+	/* Most boxes have no transform at all. */
+	transformed = box_transformed(box);
+	if (!transformed)
+		return 0;
+
+	/* Succeeded: the map through the box's chain. */
+	root = layout_map_root(box);
+	return box_map(box, root, out);
+}
+
+/*
+ * Reports the map of a box's own transform to its parent's plane, leaving out
+ * the chain of a 3D rendering context: what a box covers in its parent's
+ * scrolled area.
+ */
+int
+layout_paint_map_own(
+	const struct layout_box *box,
+	struct layout_paint_map *out)
+{
+	int transformed;
+
+	/* Most boxes have no transform at all. */
+	transformed = box_transformed(box);
+	if (!transformed)
+		return 0;
+
+	/* Succeeded: the box's own map. */
+	return box_map(box, box, out);
+}
+
+/* Tells whether a box has a transform: a function, an individual property or a motion path's. */
+static int
+box_transformed(
+	const struct layout_box *box)
+{
+	/* The properties' transforms, then a motion path's. */
+	if (box->style->transform_op_count != 0 || box->style->transform_own != 0)
+		return 1;
+	if (box->motion != NULL && box->motion->set)
+		return 1;
+	return 0;
+}
+
+/* The map of a box with a transform, through the chain from root down to it (root is the box: its own alone). */
+static int
+box_map(
+	const struct layout_box *box,
+	const struct layout_box *root,
+	struct layout_paint_map *out)
+{
+	const struct layout_box *viewer;
 	struct css_matrix matrix;
+	int linear;
+	int divides;
+
+	/* A block, or a replaced piece of a line (which has its place too). */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK && box->kind != LAYOUT_REPLACED)
+		return 0;
+
+	/* What makes depth matter: a chain, the parent's perspective, or a division of the transform's own. */
+	viewer = box_perspective(box);
+	divides = css_transform_divides(box->style);
+
+	/* Without depth, only a linear part is painted. */
+	linear = 0;
+	if (root == box && viewer == NULL && !divides) {
+		linear = box_linear_part(box, box->style, &matrix);
+		if (!linear)
+			return 0;
+		out->a = matrix.a;
+		out->b = matrix.b;
+		out->c = matrix.c;
+		out->d = matrix.d;
+		out->e = 0.0f;
+		out->f = 0.0f;
+		out->g = 0.0f;
+		out->h = 0.0f;
+	}
+
+	/* The origin of the box's own transform, in the document. */
+	box_transform_origin(box, &out->origin_x, &out->origin_y);
+	if (linear)
+		return 1;
+
+	/* Succeeded: whether the map in depth, about that origin, is one. */
+	return box_depth_map(box, root, viewer, out);
+}
+
+/* The point of the document a box's transform turns about: transform-origin in its reference box. */
+static void
+box_transform_origin(
+	const struct layout_box *box,
+	layout_unit *x,
+	layout_unit *y)
+{
+	const struct css_length *origin;
 	layout_unit offset_x;
 	layout_unit offset_y;
 	layout_unit width;
 	layout_unit height;
 
-	/* A block, or a replaced piece of a line (which has its place too), whose transform has a linear part. */
-	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_ANONYMOUS_BLOCK && box->kind != LAYOUT_REPLACED)
-		return 0;
-	if (!box_linear_part(box, box->style, &matrix))
-		return 0;
-	out->a = matrix.a;
-	out->b = matrix.b;
-	out->c = matrix.c;
-	out->d = matrix.d;
-
 	/* The origin, from the reference box's top left. */
 	box_transform_reference(box, &offset_x, &offset_y, &width, &height);
 	origin = box->style->transform_origin;
-	out->origin_x = 0;
-	out->origin_y = 0;
+	*x = 0;
+	*y = 0;
 	if (origin[0].unit == CSS_UNIT_PX)
-		out->origin_x = layout_from_px(origin[0].value);
+		*x = layout_from_px(origin[0].value);
 	else if (css_length_relative(&origin[0]))
-		out->origin_x = layout_length_percent(width, &origin[0]);
+		*x = layout_length_percent(width, &origin[0]);
 	if (origin[1].unit == CSS_UNIT_PX)
-		out->origin_y = layout_from_px(origin[1].value);
+		*y = layout_from_px(origin[1].value);
 	else if (css_length_relative(&origin[1]))
-		out->origin_y = layout_length_percent(height, &origin[1]);
-	out->origin_x += box->x + offset_x;
-	out->origin_y += box->y + offset_y;
+		*y = layout_length_percent(height, &origin[1]);
+	*x += box->x + offset_x;
+	*y += box->y + offset_y;
+}
+
+/*
+ * Puts a point (layout units) where a map puts it.  Reports 0 when it is
+ * behind the viewer, its place then being that of the nearest depth drawn.
+ */
+int
+layout_map_point(
+	const struct layout_paint_map *map,
+	float x,
+	float y,
+	float *out_x,
+	float *out_y)
+{
+	float dx;
+	float dy;
+	float w;
+	int seen;
+
+	dx = x - (float)map->origin_x;
+	dy = y - (float)map->origin_y;
+
+	/* A map without a division. */
+	if (map->g == 0.0f && map->h == 0.0f) {
+		*out_x = (float)map->origin_x + map->a * dx + map->c * dy + map->e;
+		*out_y = (float)map->origin_y + map->b * dx + map->d * dy + map->f;
+		return 1;
+	}
+
+	/* The point's distance from the viewer, held at the nearest depth drawn. */
+	w = 1.0f + map->g * dx + map->h * dy;
+	seen = 1;
+	if (w < LAYOUT_MAP_NEAR) {
+		w = LAYOUT_MAP_NEAR;
+		seen = 0;
+	}
+	*out_x = (float)map->origin_x + (map->a * dx + map->c * dy + map->e) / w;
+	*out_y = (float)map->origin_y + (map->b * dx + map->d * dy + map->f) / w;
+
+	/* Succeeded: whether the point is before the viewer. */
+	return seen;
+}
+
+/*
+ * Finds the point a map puts at a place (both in layout units).  Reports 0
+ * when there is none: the map flattens the plane, or the place is where only
+ * a point behind the viewer would go.
+ */
+int
+layout_map_back(
+	const struct layout_paint_map *map,
+	float x,
+	float y,
+	float *out_x,
+	float *out_y)
+{
+	double inverse[9];
+	double determinant;
+	double u;
+	double v;
+	double q;
+	double at_x;
+	double at_y;
+	float back_x;
+	float back_y;
+	float seen_x;
+	float seen_y;
+	int seen;
+
+	/* The determinant of the map of the homogeneous plane, [a c e; b d f; g h 1]. */
+	determinant = (double)map->a * ((double)map->d - (double)map->f * (double)map->h) -
+	    (double)map->c * ((double)map->b - (double)map->f * (double)map->g) +
+	    (double)map->e * ((double)map->b * (double)map->h - (double)map->d * (double)map->g);
+	if (fabs(determinant) < 1e-6)
+		return 0;
+
+	/* Its cofactors, transposed: the inverse times the determinant. */
+	inverse[0] = (double)map->d - (double)map->f * (double)map->h;
+	inverse[1] = (double)map->e * (double)map->h - (double)map->c;
+	inverse[2] = (double)map->c * (double)map->f - (double)map->e * (double)map->d;
+	inverse[3] = (double)map->f * (double)map->g - (double)map->b;
+	inverse[4] = (double)map->a - (double)map->e * (double)map->g;
+	inverse[5] = (double)map->e * (double)map->b - (double)map->a * (double)map->f;
+	inverse[6] = (double)map->b * (double)map->h - (double)map->d * (double)map->g;
+	inverse[7] = (double)map->c * (double)map->g - (double)map->a * (double)map->h;
+	inverse[8] = (double)map->a * (double)map->d - (double)map->c * (double)map->b;
+
+	/* The place in the homogeneous plane of the box; the sign of q over the determinant is that of the point's w. */
+	at_x = (double)x - (double)map->origin_x;
+	at_y = (double)y - (double)map->origin_y;
+	u = inverse[0] * at_x + inverse[1] * at_y + inverse[2];
+	v = inverse[3] * at_x + inverse[4] * at_y + inverse[5];
+	q = inverse[6] * at_x + inverse[7] * at_y + inverse[8];
+	if (!(q / determinant > 0.0))
+		return 0;
+
+	/* The point, which must be before the viewer where the map puts it. */
+	back_x = (float)((double)map->origin_x + u / q);
+	back_y = (float)((double)map->origin_y + v / q);
+	seen = layout_map_point(map, back_x, back_y, &seen_x, &seen_y);
+	if (!seen)
+		return 0;
+	*out_x = back_x;
+	*out_y = back_y;
+
+	/* Succeeded: the point is found. */
 	return 1;
 }
 
@@ -1661,6 +2092,10 @@ layout_paint_map_plain(
 	const struct layout_paint_map *map)
 {
 	float larger;
+
+	/* A perspective, or a move about the eye that the painting of items one by one does not make. */
+	if (map->e != 0.0f || map->f != 0.0f || map->g != 0.0f || map->h != 0.0f)
+		return 0;
 
 	/* A turn, a skew or a mirror. */
 	if (fabsf(map->b) >= 1e-5f || fabsf(map->c) >= 1e-5f)
@@ -1704,17 +2139,25 @@ layout_paint_scale(
 /*
  * Tells whether a box applies an effect to what is painted for it and its
  * content (and not to the layers inside it, which are painted in their own
- * turns): a transform that scales, turns or skews, a filter, a clip-path inset() or a clip: rect().
+ * turns): a transform that scales, turns or skews, or that a perspective maps,
+ * a filter, a clip-path inset() or a clip: rect().
  */
 static int
 layout_paints_effect(
 	const struct layout_box *box)
 {
 	struct css_matrix matrix;
+	struct layout_paint_map map;
 	int masked;
+	int mapped;
 
 	/* A transform with a linear part. */
 	if (box_linear_part(box, box->style, &matrix))
+		return 1;
+
+	/* One that only moves in depth, seen through a perspective. */
+	mapped = layout_paint_map(box, &map);
+	if (mapped)
 		return 1;
 
 	/* A filter (the root's is not applied), a clip-path, a clip: rect() of a positioned box. */
@@ -1801,12 +2244,24 @@ layout_is_layered(
 	const struct layout_box *box)
 {
 	const struct layout_box *up;
+	int preserves;
+	int in_3d;
 
 	/*
 	 * Positioned boxes (an inline replaced box and a relatively or stickily positioned inline box too), and flex and grid
 	 * items with a z-index.
 	 */
 	if (layout_is_positioned(box) || box_positioned_inline(box) || layout_z_index_applies(box))
+		return 1;
+
+	/* An element that keeps the depth of its children, and the planes of the 3D rendering context it makes. */
+	if ((box->kind == LAYOUT_BLOCK || box->kind == LAYOUT_REPLACED) && box->parent != NULL && box->node_element) {
+		preserves = css_style_preserves_3d(box->style);
+		if (preserves)
+			return 1;
+	}
+	in_3d = layout_box_in_3d(box);
+	if (in_3d)
 		return 1;
 
 	/* Only a block, an inline replaced box or an inline box under the root that makes a stacking context is layered otherwise. */
@@ -2136,18 +2591,18 @@ layout_border_radii(
 	if (!round)
 		return 0;
 
-	/* The radii shrink by the same factor until no two on a side overlap. */
+	/* The radii shrink by the same factor until no two on a side overlap (the sum of two very long ones is only had as a float). */
 	factor = 1.0f;
-	room = (float)whole[0] / (float)(radius[CSS_TOP_LEFT][0] + radius[CSS_TOP_RIGHT][0] + 1);
+	room = (float)whole[0] / ((float)radius[CSS_TOP_LEFT][0] + (float)radius[CSS_TOP_RIGHT][0] + 1.0f);
 	if (room < factor)
 		factor = room;
-	room = (float)whole[0] / (float)(radius[CSS_BOTTOM_LEFT][0] + radius[CSS_BOTTOM_RIGHT][0] + 1);
+	room = (float)whole[0] / ((float)radius[CSS_BOTTOM_LEFT][0] + (float)radius[CSS_BOTTOM_RIGHT][0] + 1.0f);
 	if (room < factor)
 		factor = room;
-	room = (float)whole[1] / (float)(radius[CSS_TOP_LEFT][1] + radius[CSS_BOTTOM_LEFT][1] + 1);
+	room = (float)whole[1] / ((float)radius[CSS_TOP_LEFT][1] + (float)radius[CSS_BOTTOM_LEFT][1] + 1.0f);
 	if (room < factor)
 		factor = room;
-	room = (float)whole[1] / (float)(radius[CSS_TOP_RIGHT][1] + radius[CSS_BOTTOM_RIGHT][1] + 1);
+	room = (float)whole[1] / ((float)radius[CSS_TOP_RIGHT][1] + (float)radius[CSS_BOTTOM_RIGHT][1] + 1.0f);
 	if (room < factor)
 		factor = room;
 	if (factor < 1.0f) {
@@ -2385,6 +2840,8 @@ layout_measure_font(
 	struct text_font *picked)
 {
 	const void *families[CSS_FAMILIES_MAX];
+	struct text_variation variation;
+	float optical;
 	int monospace;
 	int index;
 
@@ -2393,6 +2850,8 @@ layout_measure_font(
 	if (font->generic_family == CSS_FAMILY_MONOSPACE)
 		monospace = 1;
 	text_select_font(text, monospace, font->size, font->weight, picked);
+	if (font->generic_family == CSS_FAMILY_MATH)
+		text_select_math(text, picked);
 
 	/* A language that chooses the forms of the kanji chooses them here too. */
 	if (font->language != CSS_LANGUAGE_DEFAULT)
@@ -2411,7 +2870,11 @@ layout_measure_font(
 			if (((font->family_generics >> index) & 1U) != 0)
 				families[index] = NULL;
 		}
-		(void)text_select_families(text, scope, families, (size_t)font->family_count, NULL, font->weight, font->italic, picked, NULL);
+		optical = 0.0f;
+		if (font->optical != 0)
+			optical = layout_optical_size(font->size);
+		layout_font_variation(font->stretch, optical, font->variation_settings, &variation);
+		(void)text_select_families(text, scope, families, (size_t)font->family_count, NULL, font->weight, font->italic, &variation, picked, NULL);
 	}
 }
 
@@ -2456,6 +2919,7 @@ layout_font_measure(
 	struct text_font picked;
 	struct text_metrics metrics;
 	struct text_glyph glyph;
+	struct text_math math;
 	float height;
 	int error;
 
@@ -2488,6 +2952,18 @@ layout_font_measure(
 	case CSS_FONT_MEASURE_ASPECT:
 		/* The ratio of the face that gives the font's measures. */
 		return text_face_aspect(text, picked.face, font->font_adjust_metric);
+	case CSS_FONT_MEASURE_SCRIPT:
+		/* The face's MATH table's share for scripts. */
+		error = text_font_math(text, &picked, &math);
+		if (error == 0)
+			return math.script;
+		break;
+	case CSS_FONT_MEASURE_SCRIPT_SCRIPT:
+		/* And the one for scripts of scripts. */
+		error = text_font_math(text, &picked, &math);
+		if (error == 0)
+			return math.script_script;
+		break;
 	case CSS_FONT_MEASURE_IDEOGRAPH:
 		/* The advance of the ideograph, from the face that has it. */
 		error = text_glyph(text, &picked, 0x6c34U, 0, &glyph);
@@ -2523,6 +2999,7 @@ box_font_memo_holds(
 	const struct layout_font_memo *memo,
 	uint64_t serial,
 	const struct css_style *style,
+	float optical,
 	int default_face)
 {
 	int index;
@@ -2530,11 +3007,88 @@ box_font_memo_holds(
 	if (memo->serial != serial || memo->family_count != style->family_count || memo->family_generics != style->family_generics || memo->weight != (int)style->font_weight ||
 	    memo->italic != style->font_italic || memo->default_face != default_face)
 		return 0;
+	if (memo->stretch != style->font_stretch || memo->optical != optical || memo->variation_settings != style->font_variation_settings)
+		return 0;
 	for (index = 0; index < style->family_count; index++) {
 		if (memo->families[index] != style->families[index] || memo->palettes[index] != style->font_palettes[index])
 			return 0;
 	}
 	return 1;
+}
+
+/* The optical size a font size asks for under font-optical-sizing: auto: the size in whole pixels, so that close sizes share a face. */
+float
+layout_optical_size(
+	float size)
+{
+	/* The nearest whole pixel. */
+	return floorf(size + 0.5f);
+}
+
+/*
+ * Reads what a normalized font-variation-settings value gives each axis: the
+ * atom lists each tag in quotes, a space and its number, joined by commas
+ * (NULL for normal).  The latest value of a tag counts.
+ */
+void
+layout_variation_settings(
+	const struct vm_string *settings,
+	struct text_axes *axes)
+{
+	char number[64];
+	uint32_t tag;
+	uint16_t unit;
+	size_t at;
+	size_t end;
+	size_t index;
+	int valid;
+
+	/* Nothing given. */
+	memset(axes, 0, sizeof(*axes));
+	if (settings == NULL)
+		return;
+
+	/* Each entry: a quote, four letters, a quote, a space and the number. */
+	for (at = 0; at + 7U < settings->length; at = end + 2U) {
+		/* The tag, whose letters are printable ASCII. */
+		tag = 0;
+		valid = 1;
+		for (index = 0; index < 4U; index++) {
+			unit = vm_string_at(settings, at + 1U + index);
+			if (unit < 0x20U || unit > 0x7eU)
+				valid = 0;
+			tag = (tag << 8) | (uint32_t)(unit & 0xffU);
+		}
+
+		/* The number runs to the next comma or the end. */
+		for (end = at + 7U; end < settings->length; end++) {
+			unit = vm_string_at(settings, end);
+			if (unit == ',')
+				break;
+		}
+		index = 0;
+		while (index + 1U < sizeof(number) && at + 7U + index < end) {
+			number[index] = (char)vm_string_at(settings, at + 7U + index);
+			index++;
+		}
+		number[index] = '\0';
+		if (valid)
+			text_axes_put(axes, tag, (float)strtod(number, NULL));
+	}
+}
+
+/* What a style asks of the axes of a variable font besides its weight. */
+void
+layout_font_variation(
+	float stretch,
+	float optical,
+	const struct vm_string *settings,
+	struct text_variation *variation)
+{
+	/* The width, the optical size and the settings. */
+	variation->stretch = stretch;
+	variation->optical = optical;
+	layout_variation_settings(settings, &variation->settings);
 }
 
 /*
@@ -2584,7 +3138,7 @@ layout_font_features(
 	struct text_font *font)
 {
 	int kern;
-	int palt;
+	int named;
 
 	/* font-size-adjust, whose metrics the style and the text count alike (css_font_adjust, text_font_adjust). */
 	font->font_adjust_metric = style->font_adjust_metric;
@@ -2598,11 +3152,38 @@ layout_font_features(
 	else if (kern < 0 && style->font_kerning == CSS_FONT_KERNING_NONE)
 		font->no_kern = TEXT_KERN_NONE;
 
-	/* The proportional alternates are of horizontal text. */
-	palt = box_font_feature(style, "\"palt\"");
-	font->palt = 0;
-	if (palt > 0 && style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
-		font->palt = 1;
+	/* The alternates the style's features ask for. */
+	font->alternates = 0U;
+	font->line = TEXT_LINE_ACROSS;
+	named = box_font_feature(style, "\"palt\"");
+	if (named > 0)
+		font->alternates |= TEXT_ALTERNATE_PALT;
+	named = box_font_feature(style, "\"halt\"");
+	if (named > 0)
+		font->alternates |= TEXT_ALTERNATE_HALT;
+	named = box_font_feature(style, "\"vpal\"");
+	if (named > 0)
+		font->alternates |= TEXT_ALTERNATE_VPAL;
+	named = box_font_feature(style, "\"vhal\"");
+	if (named > 0)
+		font->alternates |= TEXT_ALTERNATE_VHAL;
+
+	/* The proportional forms too are asked for by font-variant-east-asian, which the feature named goes before. */
+	named = box_font_feature(style, "\"pwid\"");
+	if (named > 0 || (named < 0 && style->font_east_asian_proportional != 0))
+		font->alternates |= TEXT_ALTERNATE_PWID;
+
+	/*
+	 * A run of full-width punctuation closes up unless text-spacing-trim keeps it apart or the style names alternates
+	 * of its own, for either direction of line.
+	 */
+	font->trims = 0;
+	if (style->text_spacing_trim != CSS_TEXT_SPACING_TRIM_SPACE_ALL && font->alternates == 0U)
+		font->trims = 1;
+
+	/* A box of a vertical mode not laid out as a logical one has none of them. */
+	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		font->alternates = 0U;
 }
 
 /*
@@ -2616,6 +3197,10 @@ layout_font_of(
 {
 	const void *families[CSS_FAMILIES_MAX];
 	struct layout_font_memo *memo;
+	struct text_variation variation;
+	float optical;
+	float keyed;
+	int sized;
 	uintptr_t hash;
 	uint64_t serial;
 	int monospace;
@@ -2627,17 +3212,28 @@ layout_font_of(
 	if (style->generic_family == CSS_FAMILY_MONOSPACE)
 		monospace = 1;
 	text_select_font(tree->text, monospace, style->font_size, style->font_weight, font);
+	if (style->generic_family == CSS_FAMILY_MATH)
+		text_select_math(tree->text, font);
 	layout_font_language(style, font);
 	font->slant = style->font_italic;
 	layout_font_features(style, font);
 
-	/* A vertical box, laid out as a horizontal one, has no proportional alternates across the line. */
+	/* A vertical box, laid out as a horizontal one, has no alternates across the line (the text of one sets its own). */
 	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
-		font->palt = 0;
+		font->alternates = 0U;
 
 	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (text_family_count(tree->text) == 0)
 		return;
+
+	/* The optical size the style asks for; until a font takes one it is no part of what is remembered. */
+	optical = 0.0f;
+	if ((style->font_non_shorthand & CSS_FONT_OPTICAL_NONE) == 0)
+		optical = layout_optical_size(style->font_size);
+	keyed = 0.0f;
+	sized = text_optical_sizes(tree->text);
+	if (sized)
+		keyed = optical;
 
 	/* The same list, weight, style and default face picked under the same faces of the text system pick the same again. */
 	memo = NULL;
@@ -2645,10 +3241,11 @@ layout_font_of(
 	if (tree->font_memo != NULL && serial != 0) {
 		hash = (uintptr_t)style->family_count * 31U + (uintptr_t)style->font_weight * 7U + (uintptr_t)style->font_italic +
 		    (uintptr_t)font->default_face * 3U;
+		hash = hash * 31U + ((uintptr_t)style->font_variation_settings >> 4) + (uintptr_t)style->font_stretch * 3U + (uintptr_t)keyed;
 		for (index = 0; index < style->family_count; index++)
 			hash = hash * 31U + ((uintptr_t)style->families[index] >> 4) + (uintptr_t)style->font_palettes[index] * 5U;
 		memo = &tree->font_memo[(hash ^ (hash >> 12)) & (LAYOUT_FONT_MEMO - 1)];
-		if (box_font_memo_holds(memo, serial, style, font->default_face)) {
+		if (box_font_memo_holds(memo, serial, style, keyed, font->default_face)) {
 			font->face = memo->face;
 			font->composite = memo->composite;
 			return;
@@ -2659,7 +3256,8 @@ layout_font_of(
 		if (((style->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
-	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_palettes, style->font_weight, style->font_italic, font, &serial);
+	layout_font_variation(style->font_stretch, optical, style->font_variation_settings, &variation);
+	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_palettes, style->font_weight, style->font_italic, &variation, font, &serial);
 
 	/* Remembered under the faces the pick was made under (picking may have opened one; another thread may open one after); a pick that could not grow the chain is not. */
 	if (memo != NULL && !(failed != 0 && font->composite == 0)) {
@@ -2672,6 +3270,9 @@ layout_font_of(
 		memo->family_generics = style->family_generics;
 		memo->weight = (int)style->font_weight;
 		memo->italic = style->font_italic;
+		memo->stretch = style->font_stretch;
+		memo->optical = keyed;
+		memo->variation_settings = style->font_variation_settings;
 		memo->default_face = font->default_face;
 		memo->face = font->face;
 		memo->composite = font->composite;
@@ -3332,6 +3933,33 @@ layout_build_element(
 	return box_build_element(tree, css, element, parent_style, parent, depth);
 }
 
+/*
+ * Forgets the last remembered sizes of an element whose box is made: all of them when a rendering update found it out of
+ * the document, else that of each axis its style does not ask for with auto.
+ */
+static void
+box_forget_size(
+	struct dom_element *element,
+	const struct css_style *style)
+{
+	int vertical;
+	int axis;
+
+	/* It left the document, and an update came before it was put back. */
+	if (element->auto_left != 0U && element->auto_left != element->node.document->remember_count + 1U)
+		element->auto_sized = 0;
+	element->auto_left = 0;
+
+	/* The style does not ask for the size (content-visibility auto asks for both). */
+	if (style->content_visibility == 1)
+		return;
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	for (axis = 0; axis < 2; axis++) {
+		if (style->contain_intrinsic_auto[axis] == 0U)
+			element->auto_sized &= (uint8_t)~(1U << (vertical ? 1 - axis : axis));
+	}
+}
+
 /* Builds the box of an element (none for display: none) and of its children. */
 static int
 box_build_element(
@@ -3387,6 +4015,7 @@ box_build_element(
 	size_t saved_counter_floor;
 	int saved_quote_depth;
 	int saved_ordered;
+	int saved_slotted;
 	int sets_counter;
 	int scoped_style;
 	int atomic;
@@ -3427,6 +4056,8 @@ box_build_element(
 			sets_counter = box_style_counts(box->style);
 			if (sets_counter != 0)
 				tree->ordered_content = 1;
+			if (box->slotted)
+				tree->slotted_content = 1;
 
 			/* The marker it carried is that of the list item it was in, which may have none now, or give it to another block. */
 			box_marker_drop(box);
@@ -3463,6 +4094,9 @@ box_build_element(
 	saved_ordered = tree->ordered_content;
 	tree->ordered_content = 0;
 
+	/* Whether what is around it has a slot of a shadow tree. */
+	saved_slotted = tree->slotted_content;
+
 	/* The element's counters are set, in the order of the document, before anything of it or inside it. */
 	box_counters_apply(tree, element, style, depth);
 	list_value = tree->list_value;
@@ -3484,6 +4118,9 @@ box_build_element(
 		free(style);
 		return error;
 	}
+
+	/* Whether its box has one is told apart from that. */
+	tree->slotted_content = 0;
 
 	/* A button whose display is inline-level is laid out as an inline block (HTML's button layout). */
 	layout_button_style(element, style);
@@ -3661,9 +4298,10 @@ box_build_element(
 					own->aspect_auto = 0;
 				}
 			}
-			if (own->overflow_x == CSS_OVERFLOW_VISIBLE)
+			/* The clip a picture has from the default style gives way too: a clipped box would stand on its text. */
+			if (own->overflow_x == CSS_OVERFLOW_VISIBLE || own->overflow_x == CSS_OVERFLOW_CLIP)
 				own->overflow_x = CSS_OVERFLOW_HIDDEN;
-			if (own->overflow_y == CSS_OVERFLOW_VISIBLE)
+			if (own->overflow_y == CSS_OVERFLOW_VISIBLE || own->overflow_y == CSS_OVERFLOW_CLIP)
 				own->overflow_y = CSS_OVERFLOW_HIDDEN;
 		} else if (!inline_broken) {
 			/* Non-inline broken images keep dimensions and clip overflow without altering inline-block baselines. */
@@ -3768,6 +4406,16 @@ box_build_element(
 		box_append(parent, box);
 	}
 
+	/* A list item's ::marker comes before all else in it: its content's counters and quotes are those of this place. */
+	started = 0;
+	if (tree->construct_profile)
+		started = layout_profile_construct_start();
+	error = box_marker_pseudo(tree, css, element, box);
+	if (tree->construct_profile)
+		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
+	if (error != 0)
+		goto done;
+
 	/* A line break and a break opportunity have no boxes below them, whatever a script put in the element or a rule generates there. */
 	if (kind == LAYOUT_LINE_BREAK || (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_WBR)) {
 		error = 0;
@@ -3784,26 +4432,16 @@ box_build_element(
 		goto done;
 	}
 
-	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
-	if (replaced || is_iframe || is_loaded_object) {
-		/* Nor has it the boxes of a ::before and an ::after, which rules may name. */
-		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BEFORE);
-		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_AFTER);
-		error = 0;
-		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
-			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
-		}
-		goto done;
-	}
-
 	/* The content of a box with content-visibility hidden, or auto while it is far from the viewport, is skipped: the box has no children, as if it were size-contained. */
 	item = parent != NULL && !out_of_flow && (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID);
 	listable = 0;
-	if (parent != NULL && box->style->content_visibility == 1)
+	if (element->auto_sized != 0U)
+		box_forget_size(element, box->style);
+	if (parent != NULL && box->style->content_visibility != 2)
 		listable = layout_skippable(kind, box->style, item);
 	if (listable) {
-		/* Lists a box of content-visibility auto for the page to judge, and marks it where its content is skipped now. */
+		/* Lists a box for the page to remember its size and to judge one of content-visibility auto, and marks it where its content is skipped now. */
 		listed = wb_arena_zalloc(&tree->arena, sizeof(*listed));
 		if (listed == NULL) {
 			error = ENOMEM;
@@ -3817,6 +4455,23 @@ box_build_element(
 		tree->auto_last = listed;
 		box->auto_skipped = (unsigned char)layout_auto_skips(element, box->style);
 	}
+
+	/* A control's natural size is its text's until size containment takes it away. */
+	if (is_control)
+		layout_control_contain(box);
+
+	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
+	if (replaced || is_iframe || is_loaded_object) {
+		/* Nor has it the boxes of a ::before and an ::after, which rules may name. */
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BEFORE);
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_AFTER);
+		error = 0;
+		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
+			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
+		}
+		goto done;
+	}
+
 	skips = layout_skips_content(element, kind, box->style, item);
 	if (skips && parent != NULL) {
 		if (!tree->unskip) {
@@ -3894,8 +4549,6 @@ box_build_element(
 		error = box_first_letter(tree, css, element, box);
 	if (error == 0)
 		error = box_first_line(tree, css, element, box);
-	if (error == 0)
-		error = box_marker_pseudo(tree, css, element, box);
 	if (tree->construct_profile)
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error != 0)
@@ -3932,8 +4585,14 @@ done:
 		box_list_end_take(tree, element, box, depth);
 
 	/* The box keeps whether its own part read or set a counter or a quote (its own counter properties are set again when it is taken). */
-	if (box != NULL)
+	if (box != NULL) {
 		box->ordered = tree->ordered_content;
+		box->slotted = tree->slotted_content;
+	}
+
+	/* What holds the element has its slots. */
+	if (saved_slotted)
+		tree->slotted_content = 1;
 
 	/* What holds the element counts its part, with its own counter properties. */
 	sets_counter = box_style_counts(style);
@@ -4080,7 +4739,85 @@ box_marker_pseudo(
 			box->marker_style = kept;
 		}
 	}
+
+	/* content: none, or a list of what to write, stands in place of the list style's marker. */
+	if (error == 0 && (style->content_none || style->content_kind == CSS_CONTENT_LIST))
+		error = box_marker_content(tree, element, box, style);
 	free(style);
+	return error;
+}
+
+/*
+ * Works out what a list item's ::marker content writes and keeps it with the
+ * box: nothing for none or an empty list, the characters of the items, or the
+ * picture of a url() with nothing but spaces beside it (a url() among other
+ * text shows the text alone).  Returns 0, or ENOMEM.
+ */
+static int
+box_marker_content(
+	struct layout_tree *tree,
+	const struct dom_element *element,
+	struct layout_box *box,
+	const struct css_style *marker)
+{
+	struct layout_marker_content *made;
+	const struct css_content_item *item;
+	struct vm_string *url;
+	struct wb_units text;
+	uint16_t *units;
+	float density;
+	size_t index;
+	int blank;
+	int error;
+
+	/* Kept with the box, in the tree's arena: the engine's values may end before a box taken into a later tree. */
+	made = wb_arena_zalloc(&tree->arena, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	box->marker_content = made;
+
+	/* none writes nothing. */
+	if (marker->content_none)
+		return 0;
+
+	/* The items in order (the alternative text is not drawn). */
+	wb_units_init(&text);
+	url = NULL;
+	density = 1.0f;
+	error = 0;
+	for (index = 0; index < marker->content->count && error == 0; index++) {
+		item = &marker->content->items[index];
+		if (item->is_alt)
+			continue;
+		if (item->kind == CSS_CONTENT_ITEM_URL) {
+			url = item->text;
+			density = item->density;
+			continue;
+		}
+		error = box_content_item_text(tree, element, marker, item, &text);
+	}
+
+	/* A picture takes the place of the characters when only spaces stand with it. */
+	blank = 1;
+	for (index = 0; index < text.length; index++) {
+		if (text.data[index] != 0x20U)
+			blank = 0;
+	}
+	if (error == 0 && url != NULL && blank) {
+		made->url = url;
+		made->density = density;
+		made->spaced = text.length != 0;
+	} else if (error == 0 && text.length != 0) {
+		units = wb_arena_alloc(&tree->arena, text.length * sizeof(uint16_t));
+		if (units == NULL) {
+			error = ENOMEM;
+		} else {
+			memcpy(units, text.data, text.length * sizeof(uint16_t));
+			made->text = units;
+			made->length = text.length;
+		}
+	}
+	wb_units_release(&text);
 	return error;
 }
 
@@ -4347,7 +5084,9 @@ box_letter_punctuation(
 
 /*
  * Moves the first units of a text box (child, in parent; end of them) into a box of the element's ::first-letter before
- * it.  The box inherits from the one the text is in, as the letter would without it.
+ * it.  The box inherits from the one the text is in, as the letter would without it.  The boxes between the element's
+ * and the text are not taken for a later tree, as their text is cut for this one; one taken from the previous tree for
+ * this one is laid out again.
  */
 static int
 box_first_letter_part(
@@ -4361,6 +5100,7 @@ box_first_letter_part(
 	struct layout_box *part;
 	struct layout_box *letter;
 	struct layout_box *last;
+	struct layout_box *up;
 	struct layout_box **link;
 	int error;
 
@@ -4394,6 +5134,18 @@ box_first_letter_part(
 	child->text += end;
 	child->text_length -= end;
 	child->text_source += end;
+
+	/* The boxes up to the element's hold a text cut for it: what was kept of their layout goes, and they are built again next time. */
+	for (up = child; up != NULL && up->node != &element->node; up = up->parent) {
+		up->ordered = 1;
+		up->reuse_recorded = 0;
+		layout_forget_widths(up);
+		layout_memo_clear(up);
+	}
+
+	/* A box taken from the previous tree has the fonts of the letter picked. */
+	if (parent->born != tree->serial)
+		tree->marker_taken = 1;
 
 	/* Succeeded: the letter has the pseudo-element's box. */
 	return 0;
@@ -5046,9 +5798,10 @@ box_counters_apply(
 	 * it), unless the author's counter-set takes the hint's place.
 	 *
 	 * The boxes taken from the tree do not pass through here, so a box is not taken when an item in it changes a count its
-	 * parent list did not start: that changes what follows its parent.  Nor when a numbered item counts with one no list
-	 * started (one made in its place or by an earlier sibling item): a list or item put before it later would carry the count
-	 * on to it.  A count an earlier sibling list started is given back from the list's box when the list is taken.
+	 * parent list did not start: that changes what follows its parent.  Nor when an item starts a count itself, whatever its
+	 * marker shows, or a numbered item counts with one an earlier sibling item started: a list or item put before it later,
+	 * or its parent become an item, would carry a count on to it, and on from it to what follows.  A count an earlier
+	 * sibling list started is given back from the list's box when the list is taken.
 	 */
 	if (css_style_list_item(style)) {
 		counter = box_counter_scoped(tree, NULL);
@@ -5058,9 +5811,9 @@ box_counters_apply(
 		if ((counts || numbered) && counter != NULL && counter->depth < depth &&
 		    (counter->depth != depth - 1 || element == NULL || !box_list_element(element->node.parent)))
 			tree->ordered_content = 1;
-		if ((counts || numbered) && (style->list_style == CSS_LIST_DECIMAL || style->list_style >= CSS_LIST_NUMBERED) && (counter == NULL || (counter->depth == depth && !counter->list)))
+		if ((counts || numbered) && counter == NULL)
 			tree->ordered_content = 1;
-		if ((counts || numbered) && counter == NULL && tree->counter_floor > 0 && box_counter_innermost(tree, NULL) != NULL)
+		if ((counts || numbered) && (style->list_style == CSS_LIST_DECIMAL || style->list_style == CSS_LIST_NAMED || style->list_style >= CSS_LIST_NUMBERED) && counter != NULL && counter->depth == depth && !counter->list)
 			tree->ordered_content = 1;
 		if (counts)
 			box_counter_add(tree, NULL, counter != NULL && counter->reversed ? -1 : 1, depth);
@@ -5205,50 +5958,298 @@ box_append_alphabetic(
 	return error;
 }
 
-/* Appends a value from 0 to 9999 in ideographs, the Chinese way (a hundred and one has a one before the hundred and a zero after it) or the Japanese one (neither). */
+/* Appends the decimal digits of a number as ideographs (cjk-decimal; a negative one in ASCII digits). */
 static int
-box_append_ideographic(
+box_append_cjk_decimal(
+	struct wb_units *text,
+	int value)
+{
+	size_t at;
+	int error;
+
+	if (value < 0)
+		return box_append_decimal(text, value, 0);
+
+	/* The decimal digits, each as its ideograph. */
+	at = text->length;
+	error = box_append_decimal(text, value, 0);
+	for (; error == 0 && at < text->length; at++)
+		text->data[at] = box_ideograph_digits[text->data[at] - '0'];
+	return error;
+}
+
+/*
+ * Appends a number written with the names of its places, group by group of
+ * four digits: each digit with its place, zeros and ones left out as the
+ * style says, the group's name after it.  A number past the style's limit is
+ * written in cjk-decimal.
+ */
+static int
+box_append_cjk(
 	struct wb_units *text,
 	int value,
-	int japanese)
+	const struct box_cjk_style *style)
 {
-	static const uint16_t digits[10] = { 0x96f6U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU };
-	static const uint16_t units[4] = { 0U, 0x5341U, 0x767eU, 0x5343U };
-	int divisor;
-	int digit;
+	int64_t magnitude;
+	int groups[3];
+	int count;
+	int group;
 	int place;
+	int digit;
+	int divisor;
+	int written;
 	int begun;
-	int zeros;
+	int pending;
+	int leading;
+	int drop;
+	size_t at;
 	int error;
 
 	/* Zero has a character of its own. */
 	if (value == 0)
-		return wb_units_append_code_point(text, japanese ? 0x3007U : digits[0]);
+		return wb_units_append_code_point(text, style->digits[0]);
+	magnitude = value < 0 ? -(int64_t)value : (int64_t)value;
+	if (magnitude > style->limit)
+		return box_append_cjk_decimal(text, value);
 
-	/* Each digit with its place; one zero stands for those between two digits. */
-	divisor = 1000;
-	begun = 0;
-	zeros = 0;
+	/* The sign. */
 	error = 0;
+	for (at = 0; value < 0 && error == 0 && style->negative[at] != 0U; at++)
+		error = wb_units_append_code_point(text, style->negative[at]);
+
+	/* The groups of four digits, the lowest first. */
+	for (count = 0; magnitude != 0 && count < 3; count++) {
+		groups[count] = (int)(magnitude % 10000);
+		magnitude /= 10000;
+	}
+
+	/* Written from the highest. */
+	written = 0;
+	pending = 0;
+	for (group = count - 1; error == 0 && group >= 0; group--) {
+		if (groups[group] == 0) {
+			pending = written;
+			continue;
+		}
+		if (written && style->spaced)
+			error = wb_units_append_code_point(text, ' ');
+
+		/* The group's digits with their places. */
+		begun = 0;
+		divisor = 1000;
+		for (place = 3; error == 0 && place >= 0; place--) {
+			digit = groups[group] / divisor % 10;
+			divisor /= 10;
+			if (digit == 0) {
+				if (written || begun)
+					pending = 1;
+				continue;
+			}
+			if (pending && style->zeros)
+				error = wb_units_append_code_point(text, style->digits[0]);
+			pending = 0;
+
+			/* A one is left out before a place or a group's name, or only that of a leading ten. */
+			leading = style->ten_omit && place == 1 && !written && !begun;
+			drop = digit == 1 && (leading || (style->omit && (place != 0 || (group > 0 && groups[group] == 1))));
+			if (error == 0 && !drop)
+				error = wb_units_append_code_point(text, style->digits[digit]);
+			if (error == 0 && place != 0)
+				error = wb_units_append_code_point(text, style->places[place - 1]);
+			begun = 1;
+		}
+
+		/* The group's name, and nothing is owed for the zeros that end it. */
+		if (error == 0 && group > 0)
+			error = wb_units_append_code_point(text, style->groups[group - 1]);
+		written = 1;
+		pending = 0;
+	}
+	return error;
+}
+
+/* Appends a number as the letters of an additive system, the greatest values first. */
+static int
+box_append_additive(
+	struct wb_units *text,
+	int value,
+	const struct box_additive *table)
+{
+	size_t at;
+	int error;
+
+	error = 0;
+	for (; error == 0 && table->value != 0; table++) {
+		while (error == 0 && value >= table->value) {
+			for (at = 0; error == 0 && at < 3U && table->letters[at] != 0U; at++)
+				error = wb_units_append_code_point(text, table->letters[at]);
+			value -= table->value;
+		}
+	}
+	return error;
+}
+
+/* Appends a number from 1 to 10999 in Hebrew letters: the thousands as a number followed by a geresh, then the rest. */
+static int
+box_append_hebrew(
+	struct wb_units *text,
+	int value)
+{
+	int error;
+
+	if (value < 1 || value > 10999)
+		return box_append_decimal(text, value, 0);
+
+	/* The thousands. */
+	error = 0;
+	if (value >= 1000) {
+		error = box_append_additive(text, value / 1000, box_hebrew);
+		if (error == 0)
+			error = wb_units_append_code_point(text, 0x05f3U);
+		value %= 1000;
+	}
+	if (error != 0)
+		return error;
+	return box_append_additive(text, value, box_hebrew);
+}
+
+/* Appends a number from 1 to 9999 in Armenian letters: nine letters from first for each of the four places. */
+static int
+box_append_armenian(
+	struct wb_units *text,
+	int value,
+	uint16_t first)
+{
+	int place;
+	int divisor;
+	int digit;
+	int error;
+
+	if (value < 1 || value > 9999)
+		return box_append_decimal(text, value, 0);
+	error = 0;
+	divisor = 1000;
 	for (place = 3; error == 0 && place >= 0; place--) {
 		digit = value / divisor % 10;
 		divisor /= 10;
-		if (digit == 0) {
-			zeros = begun;
-			continue;
-		}
-		if (zeros && !japanese)
-			error = wb_units_append_code_point(text, digits[0]);
-		zeros = 0;
-
-		/* A one is left out before a place in Japanese, and in Chinese where the number starts with ten. */
-		if (error == 0 && (digit != 1 || place == 0 || (!japanese && (begun || place != 1))))
-			error = wb_units_append_code_point(text, digits[digit]);
-		if (error == 0 && place != 0)
-			error = wb_units_append_code_point(text, units[place]);
-		begun = 1;
+		if (digit != 0)
+			error = wb_units_append_code_point(text, (uint32_t)(first + place * 9 + digit - 1));
 	}
 	return error;
+}
+
+/*
+ * Appends a number in the Ethiopic numerals (CSS Counter Styles 3 section
+ * 7.2): pairs of digits, each followed by the sign of a hundred (odd pairs)
+ * or of ten thousand (even ones), a one left out where the sign says it.
+ */
+static int
+box_append_ethiopic(
+	struct wb_units *text,
+	int value)
+{
+	int pairs[5];
+	int count;
+	int index;
+	int pair;
+	int drop;
+	int error;
+
+	if (value < 1)
+		return box_append_decimal(text, value, 0);
+	if (value == 1)
+		return wb_units_append_code_point(text, 0x1369U);
+
+	/* The pairs of digits, the lowest first. */
+	for (count = 0; value != 0 && count < 5; count++) {
+		pairs[count] = value % 100;
+		value /= 100;
+	}
+
+	/* Written from the highest: the tens, the units and the sign of the pair's place. */
+	error = 0;
+	for (index = count - 1; error == 0 && index >= 0; index--) {
+		pair = pairs[index];
+		drop = pair == 0 || (pair == 1 && (index == count - 1 || index % 2 == 1));
+		if (!drop && pair >= 10)
+			error = wb_units_append_code_point(text, (uint32_t)(0x1372 + pair / 10 - 1));
+		if (error == 0 && !drop && pair % 10 != 0)
+			error = wb_units_append_code_point(text, (uint32_t)(0x1369 + pair % 10 - 1));
+		if (error == 0 && index % 2 == 1 && pair != 0)
+			error = wb_units_append_code_point(text, 0x137bU);
+		if (error == 0 && index % 2 == 0 && index != 0)
+			error = wb_units_append_code_point(text, 0x137cU);
+	}
+	return error;
+}
+
+/*
+ * The character that ends a numbered marker of a counter style, and whether
+ * no space follows it: an ideographic comma for the ideographs and the kana,
+ * a comma for the Korean styles, a slash for Ethiopic numerals, a preface
+ * colon for the Ethiopic letters, and a period for the rest.
+ */
+static uint32_t
+box_counter_suffix(
+	int counter_style,
+	int *tight)
+{
+	*tight = 0;
+	switch (counter_style) {
+	case CSS_COUNTER_STYLE_KOREAN_HANGUL_FORMAL:
+	case CSS_COUNTER_STYLE_KOREAN_HANJA_INFORMAL:
+	case CSS_COUNTER_STYLE_KOREAN_HANJA_FORMAL:
+		return ',';
+	case CSS_COUNTER_STYLE_ETHIOPIC_NUMERIC:
+		return '/';
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME:
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_AM:
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ER:
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ET:
+		*tight = 1;
+		return 0x1366U;
+	default:
+		break;
+	}
+	if (counter_style >= CSS_COUNTER_STYLE_CJK_DECIMAL && counter_style < CSS_COUNTER_STYLE_DIGITS) {
+		*tight = 1;
+		return 0x3001U;
+	}
+	return '.';
+}
+
+/*
+ * Turns round each run of Hebrew letters (and their gereshes) in a marker's
+ * characters: the marker is drawn from left to right as it stands, and these
+ * read from the right.
+ */
+static void
+box_marker_visual(
+	struct wb_units *text)
+{
+	uint16_t unit;
+	size_t start;
+	size_t end;
+	size_t low;
+	size_t high;
+
+	for (start = 0; start < text->length; start = end) {
+		/* The run of them that starts here, if any. */
+		end = start;
+		while (end < text->length && ((text->data[end] >= 0x05d0U && text->data[end] <= 0x05eaU) || text->data[end] == 0x05f3U || text->data[end] == 0x05f4U))
+			end++;
+		if (end == start) {
+			end++;
+			continue;
+		}
+
+		/* Turned round where it stands. */
+		for (low = start, high = end - 1U; low < high; low++, high--) {
+			unit = text->data[low];
+			text->data[low] = text->data[high];
+			text->data[high] = unit;
+		}
+	}
 }
 
 /* Appends a value in a counter style (a value out of the style's range is drawn as a decimal one). */
@@ -5338,20 +6339,69 @@ box_counter_format(
 			letters[entry] = moved + box_iroha[entry];
 		return box_append_alphabetic(text, value, letters, (int)sizeof(box_iroha));
 	case CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC:
+		return box_append_cjk(text, value, &box_trad_informal);
+	case CSS_COUNTER_STYLE_SIMP_CHINESE_INFORMAL:
+		return box_append_cjk(text, value, &box_simp_informal);
+	case CSS_COUNTER_STYLE_SIMP_CHINESE_FORMAL:
+		return box_append_cjk(text, value, &box_simp_formal);
+	case CSS_COUNTER_STYLE_TRAD_CHINESE_FORMAL:
+		return box_append_cjk(text, value, &box_trad_formal);
 	case CSS_COUNTER_STYLE_JAPANESE_INFORMAL:
-		if (value < 0 || value > 9999)
-			return box_append_decimal(text, value, 0);
-		return box_append_ideographic(text, value, counter_style == CSS_COUNTER_STYLE_JAPANESE_INFORMAL);
+		return box_append_cjk(text, value, &box_japanese_informal);
+	case CSS_COUNTER_STYLE_JAPANESE_FORMAL:
+		return box_append_cjk(text, value, &box_japanese_formal);
+	case CSS_COUNTER_STYLE_KOREAN_HANGUL_FORMAL:
+		return box_append_cjk(text, value, &box_korean_hangul);
+	case CSS_COUNTER_STYLE_KOREAN_HANJA_INFORMAL:
+		return box_append_cjk(text, value, &box_korean_hanja_informal);
+	case CSS_COUNTER_STYLE_KOREAN_HANJA_FORMAL:
+		return box_append_cjk(text, value, &box_korean_hanja_formal);
+	case CSS_COUNTER_STYLE_CJK_EARTHLY_BRANCH:
+		if (value < 1 || value > 12)
+			return box_append_cjk_decimal(text, value);
+		return wb_units_append_code_point(text, box_earthly_branches[value - 1]);
+	case CSS_COUNTER_STYLE_CJK_HEAVENLY_STEM:
+		if (value < 1 || value > 10)
+			return box_append_cjk_decimal(text, value);
+		return wb_units_append_code_point(text, box_heavenly_stems[value - 1]);
 	case CSS_COUNTER_STYLE_CJK_DECIMAL:
-		if (value < 0)
+		return box_append_cjk_decimal(text, value);
+	case CSS_COUNTER_STYLE_HEBREW:
+		return box_append_hebrew(text, value);
+	case CSS_COUNTER_STYLE_ARMENIAN:
+		return box_append_armenian(text, value, 0x0531U);
+	case CSS_COUNTER_STYLE_LOWER_ARMENIAN:
+		return box_append_armenian(text, value, 0x0561U);
+	case CSS_COUNTER_STYLE_GEORGIAN:
+		if (value < 1 || value > 19999)
 			return box_append_decimal(text, value, 0);
-
-		/* The decimal digits as ideographs. */
-		at = text->length;
-		error = box_append_decimal(text, value, 0);
-		for (; error == 0 && at < text->length; at++)
-			text->data[at] = box_ideograph_digits[text->data[at] - '0'];
-		return error;
+		return box_append_additive(text, value, box_georgian);
+	case CSS_COUNTER_STYLE_ETHIOPIC_NUMERIC:
+		return box_append_ethiopic(text, value);
+	case CSS_COUNTER_STYLE_HANGUL:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		return box_append_alphabetic(text, value, box_hangul, 14);
+	case CSS_COUNTER_STYLE_HANGUL_CONSONANT:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		return box_append_alphabetic(text, value, box_hangul_consonants, 14);
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		return box_append_alphabetic(text, value, box_halehame, 26);
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_AM:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		return box_append_alphabetic(text, value, box_halehame_am, 33);
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ER:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		return box_append_alphabetic(text, value, box_halehame_ti_er, 31);
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ET:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		return box_append_alphabetic(text, value, box_halehame_ti_et, 34);
 	case CSS_COUNTER_STYLE_DISC:
 		return wb_units_append_code_point(text, 0x2022U);
 	case CSS_COUNTER_STYLE_CIRCLE:
@@ -5519,16 +6569,9 @@ box_build_pseudo(
 	const struct css_style *own;
 	struct layout_box *generated;
 	const struct css_content_item *item;
-	const struct vm_string *part;
-	struct dom_attribute *attribute;
 	struct wb_units text;
 	struct layout_counter *counter;
-	const struct vm_string *key;
-	uint16_t unit;
 	size_t index;
-	size_t position;
-	size_t unit_at;
-	size_t found;
 	int out_of_flow;
 	int floating;
 	int atomic;
@@ -5625,52 +6668,6 @@ box_build_pseudo(
 		if (item->is_alt)
 			continue;
 
-		/* A counter's number (0 when none is in scope), or every one in scope of the name joined by the separator. */
-		if (item->kind == CSS_CONTENT_ITEM_COUNTER || item->kind == CSS_CONTENT_ITEM_COUNTERS) {
-			tree->ordered_content = 1;
-			key = box_counter_key(item->text);
-			if (item->kind == CSS_CONTENT_ITEM_COUNTER) {
-				counter = box_counter_innermost(tree, key);
-				error = box_counter_format(&text, counter != NULL ? counter->value : 0, item->counter_style);
-				continue;
-			}
-			found = 0;
-			for (position = 0; position < tree->counter_count && error == 0; position++) {
-				if (!box_counter_named(&tree->counters[position], key))
-					continue;
-				if (found > 0) {
-					for (unit_at = 0; unit_at < item->separator->length && error == 0; unit_at++) {
-						unit = vm_string_at(item->separator, unit_at);
-						error = wb_units_append(&text, &unit, 1);
-					}
-				}
-				if (error == 0)
-					error = box_counter_format(&text, tree->counters[position].value, item->counter_style);
-				found++;
-			}
-			if (found == 0 && error == 0)
-				error = box_counter_format(&text, 0, item->counter_style);
-			continue;
-		}
-
-		/* The quotes: an opening one is one level in, a closing one is one level out (when there is a level). */
-		if (item->kind == CSS_CONTENT_ITEM_OPEN_QUOTE || item->kind == CSS_CONTENT_ITEM_NO_OPEN_QUOTE) {
-			tree->ordered_content = 1;
-			if (item->kind == CSS_CONTENT_ITEM_OPEN_QUOTE)
-				error = box_quote_append(&text, style, tree->quote_depth, 1);
-			tree->quote_depth++;
-			continue;
-		}
-		if (item->kind == CSS_CONTENT_ITEM_CLOSE_QUOTE || item->kind == CSS_CONTENT_ITEM_NO_CLOSE_QUOTE) {
-			tree->ordered_content = 1;
-			if (tree->quote_depth > 0) {
-				tree->quote_depth--;
-				if (item->kind == CSS_CONTENT_ITEM_CLOSE_QUOTE)
-					error = box_quote_append(&text, style, tree->quote_depth, 0);
-			}
-			continue;
-		}
-
 		/* A picture: the text before it gets its box, then the picture's. */
 		if (item->kind == CSS_CONTENT_ITEM_URL) {
 			error = box_pseudo_text(tree, generated, style, &text);
@@ -5679,24 +6676,8 @@ box_build_pseudo(
 			continue;
 		}
 
-		/* A string or an attribute's value adds its characters; the other items add nothing here. */
-		if (item->kind != CSS_CONTENT_ITEM_STRING && item->kind != CSS_CONTENT_ITEM_ATTR)
-			continue;
-		part = item->text;
-		if (item->kind == CSS_CONTENT_ITEM_ATTR) {
-			part = NULL;
-			attribute = dom_element_find_attribute(element, DOM_NS_NONE, item->text);
-			if (attribute != NULL)
-				part = attribute->value;
-		}
-
-		/* A missing attribute adds nothing; the rest adds its characters. */
-		if (part == NULL)
-			continue;
-		for (position = 0; position < part->length && error == 0; position++) {
-			unit = vm_string_at(part, position);
-			error = wb_units_append(&text, &unit, 1);
-		}
+		/* The other items add characters. */
+		error = box_content_item_text(tree, element, style, item, &text);
 	}
 
 	/* Memory ran out on the way. */
@@ -5737,6 +6718,95 @@ box_build_pseudo(
 
 	/* Succeeded: the pseudo-element's box is built. */
 	return 0;
+}
+
+/*
+ * Adds the characters one item of generated content writes: a string, an
+ * attribute's value, a counter's number (or every one of the name in scope),
+ * or a quote of the style (which moves the quote depth).  A url() and the
+ * other items add nothing here.  Returns 0, or ENOMEM.
+ */
+static int
+box_content_item_text(
+	struct layout_tree *tree,
+	const struct dom_element *element,
+	const struct css_style *style,
+	const struct css_content_item *item,
+	struct wb_units *text)
+{
+	const struct vm_string *part;
+	const struct vm_string *key;
+	const struct dom_attribute *attribute;
+	struct layout_counter *counter;
+	uint16_t unit;
+	size_t position;
+	size_t unit_at;
+	size_t found;
+	int error;
+
+	/* A counter's number (0 when none is in scope), or every one in scope of the name joined by the separator. */
+	error = 0;
+	if (item->kind == CSS_CONTENT_ITEM_COUNTER || item->kind == CSS_CONTENT_ITEM_COUNTERS) {
+		tree->ordered_content = 1;
+		key = box_counter_key(item->text);
+		if (item->kind == CSS_CONTENT_ITEM_COUNTER) {
+			counter = box_counter_innermost(tree, key);
+			return box_counter_format(text, counter != NULL ? counter->value : 0, item->counter_style);
+		}
+		found = 0;
+		for (position = 0; position < tree->counter_count && error == 0; position++) {
+			if (!box_counter_named(&tree->counters[position], key))
+				continue;
+			if (found > 0) {
+				for (unit_at = 0; unit_at < item->separator->length && error == 0; unit_at++) {
+					unit = vm_string_at(item->separator, unit_at);
+					error = wb_units_append(text, &unit, 1);
+				}
+			}
+			if (error == 0)
+				error = box_counter_format(text, tree->counters[position].value, item->counter_style);
+			found++;
+		}
+		if (found == 0 && error == 0)
+			error = box_counter_format(text, 0, item->counter_style);
+		return error;
+	}
+
+	/* The quotes: an opening one is one level in, a closing one is one level out (when there is a level). */
+	if (item->kind == CSS_CONTENT_ITEM_OPEN_QUOTE || item->kind == CSS_CONTENT_ITEM_NO_OPEN_QUOTE) {
+		tree->ordered_content = 1;
+		if (item->kind == CSS_CONTENT_ITEM_OPEN_QUOTE)
+			error = box_quote_append(text, style, tree->quote_depth, 1);
+		tree->quote_depth++;
+		return error;
+	}
+	if (item->kind == CSS_CONTENT_ITEM_CLOSE_QUOTE || item->kind == CSS_CONTENT_ITEM_NO_CLOSE_QUOTE) {
+		tree->ordered_content = 1;
+		if (tree->quote_depth > 0) {
+			tree->quote_depth--;
+			if (item->kind == CSS_CONTENT_ITEM_CLOSE_QUOTE)
+				error = box_quote_append(text, style, tree->quote_depth, 0);
+		}
+		return error;
+	}
+
+	/* A string or an attribute's value adds its characters; a missing attribute adds nothing. */
+	if (item->kind != CSS_CONTENT_ITEM_STRING && item->kind != CSS_CONTENT_ITEM_ATTR)
+		return 0;
+	part = item->text;
+	if (item->kind == CSS_CONTENT_ITEM_ATTR) {
+		part = NULL;
+		attribute = dom_element_find_attribute(element, DOM_NS_NONE, item->text);
+		if (attribute != NULL)
+			part = attribute->value;
+	}
+	if (part == NULL)
+		return 0;
+	for (position = 0; position < part->length && error == 0; position++) {
+		unit = vm_string_at(part, position);
+		error = wb_units_append(text, &unit, 1);
+	}
+	return error;
 }
 
 /* Adds the text gathered for a pseudo-element's box as a text box of it, if there is any, and empties it. */
@@ -6255,6 +7325,7 @@ box_build_children(
 	if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_SLOT)) {
 		host = dom_shadow_host(dom_tree_root(node));
 		if (host != NULL) {
+			tree->slotted_content = 1;
 			assigned = 0;
 			for (child = dom_slot_next_assigned((struct dom_element *)node, NULL); child != NULL;
 			    child = dom_slot_next_assigned((struct dom_element *)node, child)) {
@@ -6771,6 +7842,8 @@ box_transform_patchable(
 	int turned;
 	int before;
 	int moved_before;
+	int in_3d;
+	int preserves;
 
 	/* A box with an offset-path before or after requires a full layout pass. */
 	if (box->style->offset_path != NULL || from->offset_path != NULL)
@@ -6784,6 +7857,17 @@ box_transform_patchable(
 	if (box->pseudo == 0 && (box->node == NULL || !box->node_element))
 		return 0;
 	if (!(box->style->transform_set || box->style->transform_own != 0) || !(from->transform_set || from->transform_own != 0))
+		return 0;
+
+	/* In a 3D rendering context the maps of the planes and their order of depth go through the transform. */
+	in_3d = layout_box_in_3d(box);
+	if (in_3d)
+		return 0;
+	preserves = css_style_preserves_3d(box->style);
+	if (preserves)
+		return 0;
+	preserves = css_style_preserves_3d(from);
+	if (preserves)
 		return 0;
 
 	/* A box with something inside keeps whether its transform has a linear part, which decides how that is painted. */
@@ -7011,6 +8095,9 @@ box_styles_paint_same(
 	if (memcmp(style->background_position, with->background_position, sizeof(style->background_position)) != 0 ||
 	    memcmp(style->background_size, with->background_size, sizeof(style->background_size)) != 0 ||
 	    style->background_size_keyword != with->background_size_keyword ||
+	    memcmp(style->mask_position, with->mask_position, sizeof(style->mask_position)) != 0 ||
+	    memcmp(style->mask_size, with->mask_size, sizeof(style->mask_size)) != 0 ||
+	    style->mask_size_keyword != with->mask_size_keyword ||
 	    memcmp(style->object_position, with->object_position, sizeof(style->object_position)) != 0)
 		return 0;
 	if ((style->background_more == NULL) != (with->background_more == NULL) ||
@@ -7077,10 +8164,13 @@ box_patch_colors(
 	style->opacity = from->opacity;
 	style->visibility = from->visibility;
 
-	/* The place and size of the background, and the place of the content. */
+	/* The place and size of the background and of the mask, and the place of the content. */
 	memcpy(style->background_position, from->background_position, sizeof(style->background_position));
 	memcpy(style->background_size, from->background_size, sizeof(style->background_size));
 	style->background_size_keyword = from->background_size_keyword;
+	memcpy(style->mask_position, from->mask_position, sizeof(style->mask_position));
+	memcpy(style->mask_size, from->mask_size, sizeof(style->mask_size));
+	style->mask_size_keyword = from->mask_size_keyword;
 	memcpy(style->object_position, from->object_position, sizeof(style->object_position));
 
 	/* The lists of the layers (only their places and sizes, and the gradients of the layers, differ): over the box's own copy, which box_own_effects made. */
@@ -7174,7 +8264,7 @@ static int
 box_stacking_key(
 	const struct layout_box *box)
 {
-	return layout_makes_context(box) | (layout_paints_effect(box) << 1);
+	return layout_makes_context(box) | (layout_paints_effect(box) << 1) | (css_style_preserves_3d(box->style) << 2);
 }
 
 /*
@@ -7921,7 +9011,7 @@ box_fix_children(
 
 	/* An inside list marker is an inline box before the list item's first child. */
 	if (box->style->display == CSS_DISPLAY_LIST_ITEM && box->style->list_style_inside &&
-	    box->style->list_style != CSS_LIST_NONE) {
+	    layout_has_marker(box)) {
 		anonymous = box_new(tree, LAYOUT_ANONYMOUS_BLOCK, NULL, &style, box_writable(&style, NULL, box, 0, 0, CSS_FLOAT_NONE, 0));
 		if (anonymous == NULL)
 			return ENOMEM;
@@ -8630,6 +9720,7 @@ box_anonymous_style(
 	style->language = parent->language;
 	style->line_height = parent->line_height;
 	style->text_align = parent->text_align;
+	style->text_align_last = parent->text_align_last;
 	style->text_indent = parent->text_indent;
 	style->letter_spacing = parent->letter_spacing;
 	style->word_spacing = parent->word_spacing;
@@ -8645,6 +9736,9 @@ box_anonymous_style(
 	style->ruby_position = parent->ruby_position;
 	style->ruby_align = parent->ruby_align;
 	style->ruby_overhang = parent->ruby_overhang;
+	style->math_style = parent->math_style;
+	style->math_depth = parent->math_depth;
+	style->math_shift = parent->math_shift;
 	style->text_emphasis_mark = parent->text_emphasis_mark;
 	style->text_emphasis_open = parent->text_emphasis_open;
 	style->text_emphasis_text = parent->text_emphasis_text;
@@ -8654,6 +9748,7 @@ box_anonymous_style(
 	style->text_emphasis_left = parent->text_emphasis_left;
 	style->white_space = parent->white_space;
 	style->text_wrap_style = parent->text_wrap_style;
+	style->text_spacing_trim = parent->text_spacing_trim;
 	style->text_transform = parent->text_transform;
 	style->word_break = parent->word_break;
 	style->line_break = parent->line_break;
@@ -8743,6 +9838,19 @@ box_marker_target(
 }
 
 /*
+ * Tells whether a list item shows a marker: by what ::marker's content gives
+ * when a rule gives it, else by its list style.
+ */
+int
+layout_has_marker(
+	const struct layout_box *box)
+{
+	if (box->marker_content != NULL)
+		return box->marker_content->length != 0 || box->marker_content->url != NULL;
+	return box->style->list_style != CSS_LIST_NONE;
+}
+
+/*
  * Takes away the marker a box taken from the previous tree carries for a list item that was above it: the item the box
  * goes under gives it one again when it still holds its first line.
  */
@@ -8805,6 +9913,7 @@ box_marker(
 	/* Its characters, by the item's list style. */
 	wb_units_init(&text);
 	error = box_marker_text(item, number, &text, &box->marker_tight);
+	box_marker_visual(&text);
 	if (error == 0 && text.length != 0 &&
 	    (text.length != box->marker_length || memcmp(text.data, box->marker, text.length * sizeof(uint16_t)) != 0)) {
 		units = wb_arena_alloc(&tree->arena, text.length * sizeof(uint16_t));
@@ -8851,23 +9960,34 @@ box_marker_picture(
 {
 	const struct css_style *style;
 	const struct img_bitmap *bitmap;
+	const struct css_gradient *ramp;
+	const struct vm_string *url;
 	struct text_font font;
 	layout_unit em;
 	float scale;
 	float density;
+	float resolution;
 	int own_width;
 	int own_height;
 
-	/* The item's list style; no picture is the usual case. */
+	/* The picture of ::marker's content, else of the item's list style; no picture is the usual case. */
 	style = item->style;
-	if (style->list_style_image == NULL && style->list_style_gradient == NULL)
+	url = style->list_style_image;
+	ramp = style->list_style_gradient;
+	resolution = style->list_style_density;
+	if (item->marker_content != NULL) {
+		url = item->marker_content->url;
+		ramp = NULL;
+		resolution = item->marker_content->density;
+	}
+	if (url == NULL && ramp == NULL)
 		return 0;
 	layout_font_of(tree, item->marker_style != NULL ? item->marker_style : style, &font);
 	em = layout_from_px(font.size);
 
 	/* A gradient is drawn at 1em square. */
-	if (style->list_style_gradient != NULL) {
-		*gradient = style->list_style_gradient;
+	if (ramp != NULL) {
+		*gradient = ramp;
 		*width = em;
 		*height = em;
 		return 1;
@@ -8876,7 +9996,7 @@ box_marker_picture(
 	/* The image, once its pixels are there. */
 	if (tree->url_lookup == NULL)
 		return 0;
-	bitmap = tree->url_lookup(tree->image_context, tree->document, style->list_style_image);
+	bitmap = tree->url_lookup(tree->image_context, tree->document, url);
 	if (bitmap == NULL || bitmap->waiting || bitmap->width <= 0 || bitmap->height <= 0)
 		return 0;
 	*image = bitmap;
@@ -8893,7 +10013,7 @@ box_marker_picture(
 	own_height = bitmap->has_natural ? bitmap->natural_height : bitmap->height;
 	if (own_width <= 0 || own_height <= 0)
 		return 0;
-	density = style->list_style_density > 0.0f ? style->list_style_density : 1.0f;
+	density = resolution > 0.0f ? resolution : 1.0f;
 	scale = style->zoom_eff / density;
 	*width = layout_from_px((float)own_width * scale);
 	*height = layout_from_px((float)own_height * scale);
@@ -8914,8 +10034,8 @@ box_marker_text(
 	const struct css_style *style;
 	size_t index;
 	size_t length;
+	uint32_t suffix;
 	int counter_style;
-	int ideographic;
 	int rtl;
 	int error;
 
@@ -8924,6 +10044,26 @@ box_marker_text(
 	*tight = 0;
 	error = 0;
 	rtl = style->direction == CSS_DIRECTION_RTL && item->physical_style == NULL && style->writing_mode == CSS_WRITING_HORIZONTAL_TB;
+
+	/* ::marker's content: its characters are all, and no space follows them (one follows a picture that stands with one). */
+	if (item->marker_content != NULL) {
+		*tight = item->marker_content->url == NULL || !item->marker_content->spaced;
+		if (item->marker_content->length == 0)
+			return 0;
+		error = wb_units_append(text, item->marker_content->text, item->marker_content->length);
+
+		/* The spaces that end them are beside the content of a right-to-left item too. */
+		length = text->length;
+		while (error == 0 && rtl && length > 0 && text->data[length - 1U] == 0x20U)
+			length--;
+		if (error == 0 && length != 0 && length != text->length) {
+			memmove(&text->data[text->length - length], text->data, length * sizeof(text->data[0]));
+			for (index = 0; index < text->length - length; index++)
+				text->data[index] = 0x20U;
+		}
+		return error;
+	}
+
 	switch (style->list_style) {
 	case CSS_LIST_DISC:
 		return wb_units_append_code_point(text, BOX_BULLET_DISC);
@@ -8953,16 +10093,15 @@ box_marker_text(
 		break;
 	}
 
-	/* A number, which the ideographs and the kana end with an ideographic comma that has its own space. */
+	/* A number and the character that ends it (a style this engine has not is numbered in decimals). */
 	counter_style = CSS_COUNTER_STYLE_DECIMAL;
 	if (style->list_style >= CSS_LIST_NUMBERED)
 		counter_style = css_counter_style_names[style->list_style - CSS_LIST_NUMBERED].style;
-	ideographic = counter_style >= CSS_COUNTER_STYLE_CJK_DECIMAL && counter_style < CSS_COUNTER_STYLE_DIGITS;
-	*tight = ideographic;
+	suffix = box_counter_suffix(counter_style, tight);
 
 	/* In a horizontal right-to-left list the marker is in its visual order: the period, the number, and a minus sign at the end. */
-	if (rtl && !ideographic) {
-		error = wb_units_append_code_point(text, '.');
+	if (rtl && !*tight) {
+		error = wb_units_append_code_point(text, suffix);
 		if (error != 0)
 			return error;
 		length = text->length;
@@ -8979,7 +10118,7 @@ box_marker_text(
 	/* The number and its end. */
 	error = box_counter_format(text, number, counter_style);
 	if (error == 0)
-		error = wb_units_append_code_point(text, ideographic ? 0x3001U : '.');
+		error = wb_units_append_code_point(text, suffix);
 	return error;
 }
 
@@ -9011,6 +10150,10 @@ box_inline_marker(
 	pictured = box_inline_marker_picture(tree, box);
 	if (pictured < 0)
 		return ENOMEM;
+
+	/* No space follows the picture of a ::marker content that has none. */
+	if (pictured && box->marker_content != NULL && !box->marker_content->spaced)
+		return 0;
 	wb_units_init(&marker);
 	tight = 0;
 	error = 0;
@@ -9059,7 +10202,7 @@ box_inline_marker(
 	}
 
 	/* A numbered one is remade with what comes before it: the box is not taken from this tree for the next one. */
-	if (box->style->list_style == CSS_LIST_DECIMAL || box->style->list_style >= CSS_LIST_NUMBERED)
+	if (box->style->list_style == CSS_LIST_DECIMAL || box->style->list_style == CSS_LIST_NAMED || box->style->list_style >= CSS_LIST_NUMBERED)
 		tree->ordered_content = 1;
 	return 0;
 }
@@ -9110,6 +10253,326 @@ box_inline_marker_picture(
 	if (box->last_child == NULL)
 		box->last_child = picture;
 	return 1;
+}
+
+/*
+ * Finds the element whose perspective a box is seen through: the element it is a child of (an anonymous box has no style of
+ * its own to say), when its perspective is not none; NULL when there is none.
+ */
+static const struct layout_box *
+box_perspective(
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+
+	/* The nearest element above. */
+	for (up = box->parent; up != NULL; up = up->parent) {
+		if (up->node_element)
+			break;
+	}
+
+	/* A perspective does not apply to an inline box, which takes no transform. */
+	if (up == NULL || up->kind == LAYOUT_INLINE || up->style->perspective.unit == CSS_UNIT_NONE)
+		return NULL;
+
+	/* Succeeded: the element the box is seen through. */
+	return up;
+}
+
+/* The point of the document a viewer sees from: its perspective-origin in its border box. */
+static void
+box_eye(
+	const struct layout_box *viewer,
+	layout_unit *x,
+	layout_unit *y)
+{
+	const struct css_length *origin;
+	layout_unit border_width;
+	layout_unit border_height;
+
+	/* The border box the percentages are of. */
+	border_width = viewer->border[CSS_LEFT] + viewer->padding[CSS_LEFT] + viewer->width + viewer->padding[CSS_RIGHT] + viewer->border[CSS_RIGHT];
+	border_height = viewer->border[CSS_TOP] + viewer->padding[CSS_TOP] + viewer->height + viewer->padding[CSS_BOTTOM] + viewer->border[CSS_BOTTOM];
+
+	/* The origin from its top left. */
+	origin = viewer->style->perspective_origin;
+	*x = viewer->x;
+	*y = viewer->y;
+	if (origin[0].unit == CSS_UNIT_PX)
+		*x += layout_from_px(origin[0].value);
+	else if (css_length_relative(&origin[0]))
+		*x += layout_length_percent(border_width, &origin[0]);
+	if (origin[1].unit == CSS_UNIT_PX)
+		*y += layout_from_px(origin[1].value);
+	else if (css_length_relative(&origin[1]))
+		*y += layout_length_percent(border_height, &origin[1]);
+}
+
+/*
+ * Puts into m the transforms of a box's chain from root down to it, each about
+ * its origin and (seen nonzero) through its parent's perspective, in the
+ * coordinates the layout would have without the moves of those transforms
+ * (pixels, column-major), and into moved_x and moved_y the sum of the moves.
+ */
+static void
+box_chain_matrix(
+	const struct layout_box *box,
+	const struct layout_box *root,
+	int seen,
+	double *m,
+	double *moved_x,
+	double *moved_y)
+{
+	const struct layout_box *chain[BOX_CHAIN_MAX];
+	const struct layout_box *up;
+	const struct layout_box *viewer;
+	const struct css_matrix *offset;
+	struct css_matrix flat;
+	double own[16];
+	double perspective[16];
+	layout_unit offset_x;
+	layout_unit offset_y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit x;
+	layout_unit y;
+	double from_x;
+	double from_y;
+	double distance;
+	int transformed;
+	int count;
+	int index;
+
+	/* The box, then the elements above it up to the root of its chain; those farther than the most kept count as flat. */
+	count = 0;
+	chain[count++] = box;
+	for (up = box; up != root && count < BOX_CHAIN_MAX;) {
+		up = layout_above(up);
+		if (up == NULL)
+			break;
+		if (up->node_element)
+			chain[count++] = up;
+	}
+
+	/* The identity. */
+	for (index = 0; index < 16; index++)
+		m[index] = index % 5 == 0 ? 1.0 : 0.0;
+	*moved_x = 0.0;
+	*moved_y = 0.0;
+
+	/* From the root down, each on the right of what is above it. */
+	while (count > 0) {
+		up = chain[--count];
+
+		/* Its parent's perspective, seen from the perspective-origin, before its own move. */
+		viewer = NULL;
+		if (seen)
+			viewer = box_perspective(up);
+		if (viewer != NULL) {
+			box_eye(viewer, &x, &y);
+			from_x = (double)layout_to_px(x) - *moved_x;
+			from_y = (double)layout_to_px(y) - *moved_y;
+			distance = (double)viewer->style->perspective.value;
+			if (!(distance > 1.0))
+				distance = 1.0;
+			for (index = 0; index < 16; index++)
+				perspective[index] = index % 5 == 0 ? 1.0 : 0.0;
+			perspective[11] = -1.0 / distance;
+			box_translate3d(m, from_x, from_y);
+			box_multiply3d(m, perspective);
+			box_translate3d(m, -from_x, -from_y);
+		}
+
+		/* Its own transform about its origin, the layout's move of it taken off. */
+		transformed = box_transformed(up);
+		if (!transformed)
+			continue;
+		box_transform_reference(up, &offset_x, &offset_y, &width, &height);
+		offset = up->motion != NULL && up->motion->set ? &up->motion->matrix : NULL;
+		css_transform_own_matrix3d(up->style, layout_to_px(width), layout_to_px(height), offset, own);
+		css_transform_own_matrix_moved(up->style, layout_to_px(width), layout_to_px(height), offset, &flat);
+		*moved_x += (double)layout_to_px(layout_from_px(flat.e));
+		*moved_y += (double)layout_to_px(layout_from_px(flat.f));
+		box_transform_origin(up, &x, &y);
+		from_x = (double)layout_to_px(x) - *moved_x;
+		from_y = (double)layout_to_px(y) - *moved_y;
+		box_translate3d(m, from_x, from_y);
+		box_multiply3d(m, own);
+		box_translate3d(m, -from_x, -from_y);
+	}
+}
+
+/* Multiplies a column-major 4x4 matrix by another on its right. */
+static void
+box_multiply3d(
+	double *m,
+	const double *right)
+{
+	double product[16];
+	int column;
+	int row;
+
+	for (column = 0; column < 4; column++) {
+		for (row = 0; row < 4; row++) {
+			product[column * 4 + row] = m[row] * right[column * 4] + m[4 + row] * right[column * 4 + 1] +
+			    m[8 + row] * right[column * 4 + 2] + m[12 + row] * right[column * 4 + 3];
+		}
+	}
+	memcpy(m, product, sizeof(product));
+}
+
+/* Multiplies a column-major 4x4 matrix by a move in the plane on its right. */
+static void
+box_translate3d(
+	double *m,
+	double x,
+	double y)
+{
+	int row;
+
+	for (row = 0; row < 4; row++)
+		m[12 + row] += m[row] * x + m[4 + row] * y;
+}
+
+/*
+ * Which way the whole chain turns a box's front, as css_transform_facing does
+ * for one transform: 1 towards the viewer, -1 away, and 0 when it leaves no
+ * area.
+ */
+static int
+box_chain_facing(
+	const struct layout_box *box,
+	const struct layout_box *root)
+{
+	double m[16];
+	double moved_x;
+	double moved_y;
+	double plane;
+	double depth;
+
+	/* The matrix without the perspectives: the determinant in the plane and the one in depth. */
+	box_chain_matrix(box, root, 0, m, &moved_x, &moved_y);
+	plane = m[0] * m[5] - m[1] * m[4];
+	depth = m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2]) + m[8] * (m[1] * m[6] - m[5] * m[2]);
+
+	/* A quarter turn shows its edge, and neither side. */
+	if (fabs(plane) < 1e-6 || depth == 0.0)
+		return 0;
+
+	/* The signs alike are the front. */
+	if ((plane > 0.0) == (depth > 0.0))
+		return 1;
+	return -1;
+}
+
+/*
+ * Fills the map in depth of a box, about the origin already in out: its own
+ * transform in depth, or that of its chain from root down to it, seen through
+ * the perspective of viewer (the box's parent's; NULL: none), put on the plane
+ * of the box, and less the moves the layout already made (the translations in
+ * the plane).  Reports whether the map is not the identity.
+ */
+static int
+box_depth_map(
+	const struct layout_box *box,
+	const struct layout_box *root,
+	const struct layout_box *viewer,
+	struct layout_paint_map *out)
+{
+	double m[16];
+	struct css_matrix flat;
+	const struct css_matrix *offset;
+	layout_unit offset_x;
+	layout_unit offset_y;
+	layout_unit ref_width;
+	layout_unit ref_height;
+	layout_unit eye_x;
+	layout_unit eye_y;
+	double moved_x;
+	double moved_y;
+	double from_x;
+	double from_y;
+	double distance;
+	double k;
+	int column;
+
+	/* A chain: its matrix (the perspectives in it), taken about the box's origin before the moves. */
+	if (root != box) {
+		box_chain_matrix(box, root, 1, m, &moved_x, &moved_y);
+		from_x = (double)layout_to_px(out->origin_x) - moved_x;
+		from_y = (double)layout_to_px(out->origin_y) - moved_y;
+		box_translate3d(m, from_x, from_y);
+		for (column = 0; column < 4; column++) {
+			m[column * 4 + 0] -= from_x * m[column * 4 + 3];
+			m[column * 4 + 1] -= from_y * m[column * 4 + 3];
+		}
+	} else {
+		/* The box's own transform in depth, and the translation in the plane the layout made of it (box_transform_offset). */
+		box_transform_reference(box, &offset_x, &offset_y, &ref_width, &ref_height);
+		offset = box->motion != NULL && box->motion->set ? &box->motion->matrix : NULL;
+		css_transform_own_matrix3d(box->style, layout_to_px(ref_width), layout_to_px(ref_height), offset, m);
+		css_transform_own_matrix_moved(box->style, layout_to_px(ref_width), layout_to_px(ref_height), offset, &flat);
+		moved_x = (double)layout_to_px(layout_from_px(flat.e));
+		moved_y = (double)layout_to_px(layout_from_px(flat.f));
+	}
+
+	/* The parent's perspective, seen from its perspective-origin in its border box (the chain's matrix has it). */
+	if (root == box && viewer != NULL) {
+		box_eye(viewer, &eye_x, &eye_y);
+
+		/* The eye from the box's transform origin before its own move; a distance under 1px is taken as 1px. */
+		from_x = (double)layout_to_px(eye_x - out->origin_x) + moved_x;
+		from_y = (double)layout_to_px(eye_y - out->origin_y) + moved_y;
+		distance = (double)viewer->style->perspective.value;
+		if (!(distance > 1.0))
+			distance = 1.0;
+
+		/* translate(eye) perspective(distance) translate(-eye) on the left: it adds multiples of the z row to the x, y and w rows. */
+		for (column = 0; column < 4; column++) {
+			m[column * 4 + 0] -= from_x / distance * m[column * 4 + 2];
+			m[column * 4 + 1] -= from_y / distance * m[column * 4 + 2];
+			m[column * 4 + 3] -= m[column * 4 + 2] / distance;
+		}
+	}
+
+	/* A box whose origin is at or behind the viewer is pressed to a point: nothing of it is drawn or hit. */
+	k = m[15];
+	if (!(k >= (double)LAYOUT_MAP_NEAR)) {
+		out->a = 0.0f;
+		out->b = 0.0f;
+		out->c = 0.0f;
+		out->d = 0.0f;
+		out->e = 0.0f;
+		out->f = 0.0f;
+		out->g = 0.0f;
+		out->h = 0.0f;
+		return 1;
+	}
+
+	/* The map of the plane z = 0, taking off the move the layout made, with e and f in layout units and g and h for each. */
+	out->g = (float)(m[3] / k / (double)LAYOUT_UNIT);
+	out->h = (float)(m[7] / k / (double)LAYOUT_UNIT);
+	out->a = (float)(m[0] / k - moved_x * m[3] / k);
+	out->c = (float)(m[4] / k - moved_x * m[7] / k);
+	out->e = (float)((m[12] / k - moved_x) * (double)LAYOUT_UNIT);
+	out->b = (float)(m[1] / k - moved_y * m[3] / k);
+	out->d = (float)(m[5] / k - moved_y * m[7] / k);
+	out->f = (float)((m[13] / k - moved_y) * (double)LAYOUT_UNIT);
+
+	/* A rounding of the move, with no division, is none: the map is then painted as a plain one is. */
+	if (fabsf(out->g) < 1e-9f && fabsf(out->h) < 1e-9f) {
+		out->g = 0.0f;
+		out->h = 0.0f;
+		if (fabsf(out->e) <= 0.5f && fabsf(out->f) <= 0.5f) {
+			out->e = 0.0f;
+			out->f = 0.0f;
+		}
+	}
+
+	/* Succeeded: whether it maps anything. */
+	if (out->g != 0.0f || out->h != 0.0f || out->e != 0.0f || out->f != 0.0f)
+		return 1;
+	return fabsf(out->a - 1.0f) >= 1e-5f || fabsf(out->d - 1.0f) >= 1e-5f || fabsf(out->b) >= 1e-5f || fabsf(out->c) >= 1e-5f;
 }
 
 /*
@@ -9334,7 +10797,10 @@ box_piece_place(
 	float dx;
 	float dy;
 	float at;
+	float seen_x;
+	float seen_y;
 	int mapped;
+	int flat;
 	int index;
 
 	/* The piece's border box's size, and the place the box holds now. */
@@ -9364,19 +10830,29 @@ box_piece_place(
 	piece->y += piece->margin[CSS_TOP];
 
 	/* Where the mapped corners lie across the line, past the line's own extent. */
-	mapped = layout_paint_map(piece, &map);
+	mapped = layout_paint_map_own(piece, &map);
 	if (mapped) {
 		low = 0;
 		high = 0;
+		flat = 0;
+		if (map.e == 0.0f && map.f == 0.0f && map.g == 0.0f && map.h == 0.0f)
+			flat = 1;
 		for (index = 0; index < 4; index++) {
 			dx = (float)(piece->x + ((index & 1) != 0 ? width : 0) - map.origin_x);
 			dy = (float)(piece->y + ((index & 2) != 0 ? height : 0) - map.origin_y);
 
 			/* A line lies across y when horizontal, across x when vertical. */
-			if (block->vertical_inline != 0)
+			if (!flat) {
+				(void)layout_map_point(&map, (float)map.origin_x + dx, (float)map.origin_y + dy, &seen_x, &seen_y);
+				if (block->vertical_inline != 0)
+					at = seen_x - (float)(left + line->y);
+				else
+					at = seen_y - (float)(top + line->y);
+			} else if (block->vertical_inline != 0) {
 				at = (float)(map.origin_x - left - line->y) + map.a * dx + map.c * dy;
-			else
+			} else {
 				at = (float)(map.origin_y - top - line->y) + map.b * dx + map.d * dy;
+			}
 
 			/* How far before the line's start side and past its end side. */
 			if (at < (float)low)
@@ -10141,11 +11617,9 @@ box_empty_line_start(
 		left = block->empty_line_left;
 		size = block->empty_line_room;
 	}
-	align = block->style->text_align;
-	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY)
+	align = css_text_align_line(block->style, 1);
+	if (align == CSS_TEXT_ALIGN_JUSTIFY)
 		align = rtl ? CSS_TEXT_ALIGN_RIGHT : CSS_TEXT_ALIGN_LEFT;
-	else if (align == CSS_TEXT_ALIGN_END)
-		align = rtl ? CSS_TEXT_ALIGN_LEFT : CSS_TEXT_ALIGN_RIGHT;
 	pos = left;
 	if (align == CSS_TEXT_ALIGN_CENTER)
 		pos = left + size / 2;

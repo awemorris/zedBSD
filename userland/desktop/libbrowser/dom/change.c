@@ -658,14 +658,14 @@ change_record(
 	if (anchor != node && (document->change_scope == NULL || change_moves_shadow(node, kind, child, attribute))) {
 		/*
 		 * A style engine finds what the slots below the tree's own host move, so that host's subtree alone is styled
-		 * again.  The outermost host is laid out again.
+		 * again.  It and the outermost host are laid out again.
 		 */
 		styled = anchor;
 		if (document->change_scope != NULL)
 			styled = &dom_shadow_of(dom_tree_root(node))->host->node;
 
 		/* The styles and the layout that are computed again. */
-		change_mark(styled, DOM_CHANGED_STYLE_SUBTREE);
+		change_mark(styled, DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_LAYOUT);
 		change_mark(anchor, DOM_CHANGED_LAYOUT);
 		if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL)
 			change_clear_subtree(child);
@@ -1129,8 +1129,8 @@ done:
  * of its box, for the box to take the new values without a new layout.  An
  * inline svg and the elements drawn in its picture mark the svg, whose box
  * draws the picture again.  One whose box the mark cannot tell of is marked
- * for a new layout instead: one inside a shadow tree (any change there is
- * one of its host's), and any other SVG element or one under an SVG element.
+ * for a new layout instead: one inside a shadow tree (with its host, as any
+ * change there is one of the host's), and any other SVG element or one under an SVG element.
  */
 void
 dom_changes_mark_paint(
@@ -1157,6 +1157,8 @@ dom_changes_mark_paint(
 	/* One the paint bit cannot tell of. */
 	if (anchor != node || node->type != DOM_ELEMENT || ((const struct dom_element *)node)->ns != DOM_NS_HTML || change_in_svg(node)) {
 		change_mark(anchor, DOM_CHANGED_LAYOUT);
+		if (anchor != node)
+			change_mark(node, DOM_CHANGED_LAYOUT);
 		return;
 	}
 
@@ -1212,6 +1214,53 @@ dom_changes_within(
 	return child == &element->node.document->node;
 }
 
+/*
+ * Tells whether every change recorded for the layout is inside elements that
+ * make no box, before or now: a head whose style and script elements came and
+ * went.  The caller tells of an element whether it makes none now; one whose
+ * own box may have changed (it came, or its style came out different) may have
+ * had one.
+ */
+int
+dom_changes_boxless(
+	const struct dom_document *document,
+	int (*boxless)(void *context, const struct dom_node *node),
+	void *context)
+{
+	const struct dom_node *node;
+	int none;
+
+	/* A change of everything. */
+	if (document->change_full_layout != 0U)
+		return 0;
+
+	/* Each node with a layout bit on it or below it, down to the elements without boxes. */
+	node = &document->node;
+	for (;;) {
+		none = 1;
+		if ((node->change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U && (node->change & DOM_CHANGED_BOX) == 0U)
+			none = boxless(context, node);
+		else if ((node->change & DOM_CHANGED_BOX) != 0U)
+			return 0;
+		if (!none) {
+			/* A change of the box, or in the element's shadow tree. */
+			if ((node->change & DOM_CHANGED_LAYOUT) != 0U || change_shadow(node, CHANGE_LAYOUT_KIND) != NULL)
+				return 0;
+			if (node->first_child != NULL) {
+				node = node->first_child;
+				continue;
+			}
+		}
+
+		/* The next node after its subtree. */
+		while (node->next == NULL && node->parent != NULL)
+			node = node->parent;
+		if (node->parent == NULL)
+			return 1;
+		node = node->next;
+	}
+}
+
 /* Marks an element whose kept style is stale or missing (and the host of a shadow tree it is in: the walk goes through the whole of a host's tree). */
 void
 dom_changes_mark_restyle(
@@ -1247,7 +1296,7 @@ dom_changes_mark_restyle_children(
 		change_mark_restyle(node, DOM_CHANGED_RESTYLE_BELOW);
 }
 
-/* Marks a node for a new layout of its box; one inside a shadow tree marks its host, as any change in it does. */
+/* Marks a node for a new layout of its box; one inside a shadow tree marks its host too, as any change in it does. */
 void
 dom_changes_mark_layout(
 	struct dom_node *node)
@@ -1256,8 +1305,11 @@ dom_changes_mark_layout(
 	int connected;
 
 	anchor = change_anchor(node, &connected);
-	if (connected)
-		change_mark(anchor, DOM_CHANGED_LAYOUT);
+	if (!connected)
+		return;
+	change_mark(anchor, DOM_CHANGED_LAYOUT);
+	if (anchor != node)
+		change_mark(node, DOM_CHANGED_LAYOUT);
 }
 
 /* Tells whether a node is an HTML element a document may answer to by a name (an img, form, embed, iframe or object). */
@@ -2247,7 +2299,10 @@ change_count_step(
 		(*count)--;
 }
 
-/* Clears top-layer state (popover, modal dialog, fullscreen) and scroll offsets for a subtree removed from its document, including shadow trees. */
+/*
+ * Clears top-layer state (popover, modal dialog, fullscreen) and scroll offsets for a subtree removed from its document,
+ * including shadow trees, and marks when the elements with a remembered size left it.
+ */
 static void
 change_leave_top_layer(
 	struct dom_node *root,
@@ -2266,6 +2321,8 @@ change_leave_top_layer(
 			element->fullscreen = 0;
 			element->scroll_x = 0.0;
 			element->scroll_y = 0.0;
+			if (element->auto_sized != 0U)
+				element->auto_left = node->document->remember_count + 1U;
 			if (element->control != NULL)
 				element->control->scroll_x = 0;
 			if (element->shadow_root != NULL && depth < 64U)

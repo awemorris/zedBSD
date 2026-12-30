@@ -37,6 +37,9 @@
 #define SHAPE_ROWS_PER_PIXEL	8
 #define SHAPE_EDGE		(1.0f / 128.0f)
 
+/* The farthest a clip-path's edge is kept from its box, in pixels: past any box, and where a pixel still has eighths. */
+#define SHAPE_CLIP_FAR		1048576.0f
+
 /* The most intervals along a gradient line where it is opaque enough. */
 #define SHAPE_INTERVALS	(CSS_GRADIENT_STOPS + 2)
 
@@ -81,6 +84,7 @@ struct layout_shape {
 static float shape_length(const struct css_length *length, float reference);
 static void shape_point(int mode, float width, float height, float x, float y, float *out_x, float *out_y);
 static void shape_clip_corners(struct layout_clip_shape *out, const float *radius_x, const float *radius_y);
+static void shape_clip_edges(struct layout_clip_shape *out, float left, float top, float right, float bottom);
 static int shape_clip_reference(const struct layout_box *box, const struct css_shape *spec, float width, float height, float *left, float *top, float *right, float *bottom);
 static int shape_clip_lines(const struct css_shape *spec, float left, float top, float width, float height, float zoom, struct vec_lines *lines);
 static void shape_lines_bounds(const struct vec_lines *lines, struct layout_clip_shape *out);
@@ -1249,8 +1253,8 @@ layout_clip_path_shape(
 			else
 				radius_y = shape_length(&spec->radius[1], reference_height);
 		}
-		radius_x = fmaxf(radius_x, 0.0f);
-		radius_y = fmaxf(radius_y, 0.0f);
+		radius_x = fminf(fmaxf(radius_x, 0.0f), SHAPE_CLIP_FAR);
+		radius_y = fminf(fmaxf(radius_y, 0.0f), SHAPE_CLIP_FAR);
 		out->x = center_x - radius_x;
 		out->y = center_y - radius_y;
 		out->width = 2.0f * radius_x;
@@ -1262,10 +1266,11 @@ layout_clip_path_shape(
 		return 1;
 	case CSS_SHAPE_INSET:
 		/* The edges moved in from the reference box, and the round corners (a percentage of the inset rectangle) shrunk until they fit. */
-		out->x = left + shape_length(&spec->inset[CSS_LEFT], reference_width);
-		out->y = top + shape_length(&spec->inset[CSS_TOP], reference_height);
-		out->width = fmaxf(right - shape_length(&spec->inset[CSS_RIGHT], reference_width) - out->x, 0.0f);
-		out->height = fmaxf(bottom - shape_length(&spec->inset[CSS_BOTTOM], reference_height) - out->y, 0.0f);
+		min_x = left + shape_length(&spec->inset[CSS_LEFT], reference_width);
+		min_y = top + shape_length(&spec->inset[CSS_TOP], reference_height);
+		max_x = right - shape_length(&spec->inset[CSS_RIGHT], reference_width);
+		max_y = bottom - shape_length(&spec->inset[CSS_BOTTOM], reference_height);
+		shape_clip_edges(out, min_x, min_y, max_x, max_y);
 		if (spec->rounded) {
 			for (index = 0; index < 4U; index++) {
 				corner_x[index] = fmaxf(shape_length(&spec->round[index][0], out->width), 0.0f);
@@ -1339,14 +1344,33 @@ layout_clip_path_shape(
 			max_x = fmaxf(max_x, center_x);
 			max_y = fmaxf(max_y, center_y);
 		}
-		out->x = min_x;
-		out->y = min_y;
-		out->width = max_x - min_x;
-		out->height = max_y - min_y;
+		shape_clip_edges(out, min_x, min_y, max_x, max_y);
 		return 1;
 	default:
 		return 0;
 	}
+}
+
+/*
+ * Sets a clip's rectangle from its edges.  An edge past any box is brought nearer, so that the edge across from it is
+ * still where it was when it is found again from the width.
+ */
+static void
+shape_clip_edges(
+	struct layout_clip_shape *out,
+	float left,
+	float top,
+	float right,
+	float bottom)
+{
+	left = fminf(fmaxf(left, -SHAPE_CLIP_FAR), SHAPE_CLIP_FAR);
+	top = fminf(fmaxf(top, -SHAPE_CLIP_FAR), SHAPE_CLIP_FAR);
+	right = fminf(fmaxf(right, -SHAPE_CLIP_FAR), SHAPE_CLIP_FAR);
+	bottom = fminf(fmaxf(bottom, -SHAPE_CLIP_FAR), SHAPE_CLIP_FAR);
+	out->x = left;
+	out->y = top;
+	out->width = fmaxf(right - left, 0.0f);
+	out->height = fmaxf(bottom - top, 0.0f);
 }
 
 /*
@@ -1534,10 +1558,7 @@ shape_lines_bounds(
 		high_x = fmaxf(high_x, lines->vertices[index].x);
 		high_y = fmaxf(high_y, lines->vertices[index].y);
 	}
-	out->x = low_x;
-	out->y = low_y;
-	out->width = high_x - low_x;
-	out->height = high_y - low_y;
+	shape_clip_edges(out, low_x, low_y, high_x, high_y);
 }
 
 /*
