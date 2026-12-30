@@ -25,6 +25,7 @@
 #include "kwl.h"
 #include "plain-bar-layout.h"
 #include "popup.h"
+#include "record-window.h"
 #include "toplevel.h"
 #include "extras.h"
 #include <poll.h>
@@ -736,6 +737,8 @@ adopt_commit(
 		kwl_glass_mapped(server, surface);
 		server->home_picture_stale = 1U;
 	} else if (surface->current == NULL && surface->mapped) {
+		/* A recording of the window ends as it unmaps (record-window.c). */
+		kwl_record_window_gone(server, surface);
 		surface->mapped = 0;
 		server->home_picture_stale = 1U;
 		kwl_callbacks_done(&surface->committed_callbacks);

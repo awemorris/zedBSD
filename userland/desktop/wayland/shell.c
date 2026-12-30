@@ -1941,6 +1941,20 @@ kwl_glass_raise(
 	window_raise(server, surface);
 }
 
+/* Closes Wiseview when it shows or is opening, with its usual fade. */
+void
+kwl_glass_close_wiseview(
+	struct kwl_server *server)
+{
+	int showing;
+
+	/* Closed, or already closing. */
+	showing = wiseview_showing(server);
+	if (!showing)
+		return;
+	wiseview_close(server, "record");
+}
+
 /*
  * Finds the topmost window whose title bar or body is at a point (for the
  * menus, whose items in a title bar another window may cover); NULL when
