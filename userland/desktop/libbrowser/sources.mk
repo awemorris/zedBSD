@@ -167,7 +167,10 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/layout.c \
 	$(LIBBROWSER_DIR)/wgsl/declare.c \
 	$(LIBBROWSER_DIR)/wgsl/type-name.c \
-	$(LIBBROWSER_DIR)/wgsl/constant.c
+	$(LIBBROWSER_DIR)/wgsl/constant.c \
+	$(LIBBROWSER_DIR)/wgsl/value.c \
+	$(LIBBROWSER_DIR)/wgsl/scalar.c \
+	$(LIBBROWSER_DIR)/wgsl/half.c
 
 # The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
 ifneq ($(LIBBROWSER_HEAP),old)

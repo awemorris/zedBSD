@@ -1519,7 +1519,7 @@ random_float(void)
 	return value;
 }
 
-/* 5: f32 arithmetic and the conversion of abstract ints against the C float. */
+/* f32 arithmetic and the conversion of abstract ints against the C float. */
 static void
 test_rounding(void)
 {
@@ -1583,10 +1583,10 @@ test_rounding(void)
 	}
 	printf("rounding pairs compared: %ld\n", checked);
 	check(checked > ROUND_PAIRS / 4, "enough pairs are compared");
-	section("5: f32 against the C float", &before);
+	section("rounding: f32 against the C float", &before);
 }
 
-/* 6: every binary16 pattern. */
+/* Every binary16 pattern. */
 static void
 test_half(void)
 {
@@ -1626,10 +1626,10 @@ test_half(void)
 	check(status == 0 && rounded == 0.0 && signbit(rounded), "half the smallest goes to -0");
 	status = wgsl_half_round(0x1.8p-24, &rounded);
 	check(status == 0 && rounded == 0x1p-23, "one and a half of the smallest goes to even");
-	section("6: binary16", &before);
+	section("binary16: every pattern", &before);
 }
 
-/* 7: the table of values at its limits. */
+/* The table of values at its limits. */
 static void
 test_value_table(void)
 {
@@ -1676,7 +1676,7 @@ test_value_table(void)
 
 	wgsl_values_release(&values);
 	wgsl_types_release(&types);
-	section("7: the value table", &before);
+	section("value table at its limits", &before);
 }
 
 /* One step of the script the failures are tried on. */
@@ -1733,7 +1733,7 @@ script_step(
 	}
 }
 
-/* 8: each allocation failing in turn. */
+/* Each allocation failing in turn. */
 static void
 test_allocation_failures(void)
 {
@@ -1778,13 +1778,15 @@ test_allocation_failures(void)
 		if (!failed)
 			break;
 		failing++;
+		if (failing > 1000)
+			break;
 	}
 	printf("allocation failures tried: %ld\n", failing - 1);
-	check(failing > 3, "several allocations were failed");
-	section("8: each allocation failing", &before);
+	check(failing > 3 && failing <= 1000, "several allocations were failed, and then none");
+	section("each allocation failing", &before);
 }
 
-/* 9: random operations on random types. */
+/* Random operations on random types. */
 static void
 check_mutations(
 	long times)
@@ -1803,5 +1805,5 @@ check_mutations(
 		LLVMFuzzerTestOneInput(bytes, length);
 	}
 	printf("random runs: %ld\n", times);
-	section("9: random operations", &before);
+	section("random operations", &before);
 }
