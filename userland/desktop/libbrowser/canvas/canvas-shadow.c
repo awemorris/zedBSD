@@ -15,10 +15,14 @@
  * shadow's color, is a second picture, laid on the canvas before the drawing
  * itself.  The offset and the blur are in canvas pixels, whatever the
  * transform is.
+ *
+ * The canvas's filter changes the first picture before its shadow is made,
+ * with the functions the page's own filters use (paint/blend.h).
  */
 
 #include "canvas/canvas.h"
 
+#include "paint/blend.h"
 #include "paint/layer-filter.h"
 
 #include <errno.h>
@@ -32,6 +36,9 @@
 
 /* The most weights on each side of a pixel for a deviation below that. */
 #define CANVAS_SHADOW_REACH	6
+
+/* The most pixels a filter works on, sixteen bytes each. */
+#define CANVAS_FILTER_PIXELS_MAX	((size_t)1 << 24)
 
 /* A pixel's alpha of 255 in the planes the blur works on, which keep eight bits below a level. */
 #define CANVAS_SHADOW_ONE	(255U << 8)
@@ -390,5 +397,104 @@ canvas_shadow_box_columns(
 	free(sums);
 
 	/* Succeeded: the plane averaged. */
+	return 0;
+}
+
+/*
+ * Grows a window (left, top, right, bottom) by the pixels a filter brings
+ * into it: what a blur or a drop shadow spreads to one side comes from the
+ * other.
+ */
+void
+canvas_filter_window(
+	const struct canvas_filter *filter,
+	int window[4])
+{
+	int left;
+	int top;
+	int right;
+	int bottom;
+
+	/* The spread of the functions together. */
+	layer_filter_outset(filter->functions, filter->count, 0, &left, &top, &right, &bottom);
+	window[0] -= right;
+	window[1] -= bottom;
+	window[2] += left;
+	window[3] += top;
+}
+
+/*
+ * Applies a filter to a picture at (*left, *top), its alphas scaled first;
+ * the picture is replaced by one with room for what the functions spread, and
+ * its place moved.  Returns 0, or ENOMEM (the picture is as it was).
+ */
+int
+canvas_filter_apply(
+	const struct canvas_filter *filter,
+	double alpha,
+	struct img_bitmap *picture,
+	int *left,
+	int *top)
+{
+	struct img_bitmap made;
+	float *colors;
+	float *alphas;
+	uint32_t pixel;
+	size_t count;
+	size_t at;
+	int grow[4];
+	int width;
+	int height;
+	int row;
+	int column;
+	int error;
+
+	/* The size with the spread of the functions around it. */
+	layer_filter_outset(filter->functions, filter->count, 0, &grow[0], &grow[1], &grow[2], &grow[3]);
+	width = picture->width + grow[0] + grow[2];
+	height = picture->height + grow[1] + grow[3];
+	if (width > CANVAS_SIDE_MAX || height > CANVAS_SIDE_MAX || (size_t)width * (size_t)height > CANVAS_FILTER_PIXELS_MAX)
+		return ENOMEM;
+	count = (size_t)width * (size_t)height;
+
+	/* The picture as the functions work on it, transparent around. */
+	colors = calloc(count, 3U * sizeof(*colors));
+	alphas = calloc(count, sizeof(*alphas));
+	if (colors == NULL || alphas == NULL) {
+		free(colors);
+		free(alphas);
+		return ENOMEM;
+	}
+	for (row = 0; row < picture->height; row++) {
+		for (column = 0; column < picture->width; column++) {
+			pixel = picture->pixels[(size_t)row * (size_t)picture->width + (size_t)column];
+			at = (size_t)(row + grow[1]) * (size_t)width + (size_t)(column + grow[0]);
+			colors[3U * at] = (float)((pixel >> 16) & 0xffU) / 255.0f;
+			colors[3U * at + 1U] = (float)((pixel >> 8) & 0xffU) / 255.0f;
+			colors[3U * at + 2U] = (float)(pixel & 0xffU) / 255.0f;
+			alphas[at] = (float)((double)(pixel >> 24) / 255.0 * alpha);
+		}
+	}
+
+	/* Each function, and the pixels that come of them. */
+	error = paint_filter_pixels(colors, alphas, width, height, filter->functions, filter->count);
+	if (error == 0)
+		error = img_bitmap_create(&made, width, height);
+	if (error == 0) {
+		for (at = 0; at < count; at++) {
+			made.pixels[at] = ((uint32_t)(alphas[at] * 255.0f + 0.5f) << 24) | ((uint32_t)(colors[3U * at] * 255.0f + 0.5f) << 16) |
+			    ((uint32_t)(colors[3U * at + 1U] * 255.0f + 0.5f) << 8) | (uint32_t)(colors[3U * at + 2U] * 255.0f + 0.5f);
+		}
+		img_bitmap_release(picture);
+		*picture = made;
+		*left -= grow[0];
+		*top -= grow[1];
+	}
+	free(colors);
+	free(alphas);
+	if (error != 0)
+		return ENOMEM;
+
+	/* Succeeded: the picture is what the filter made of it. */
 	return 0;
 }

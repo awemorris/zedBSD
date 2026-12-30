@@ -331,9 +331,10 @@ struct canvas_apart {
 	int opaque;
 	double alpha;
 	int active;
-	/* Whether the drawing casts a shadow; its window then starts at (origin_x, origin_y) of the canvas, and the canvas's own size and transform are put away. */
+	/* Whether the drawing casts a shadow, and the filter it goes through (NULL for none); its window then starts at (origin_x, origin_y) of the canvas, and the canvas's own size and transform are put away. */
 	int shadow;
 	uint32_t shadow_color;
+	struct canvas_filter *filter;
 	int origin_x;
 	int origin_y;
 	int width;
@@ -472,7 +473,9 @@ void canvas_filter_release(struct canvas_filter *filter);
 void canvas_save(struct canvas_surface *surface);
 int canvas_state_is_plain(const struct canvas_state *state);
 
-/* The shadows of the drawings (canvas-shadow.c). */
+/* The shadows and the filters of the drawings (canvas-shadow.c). */
+void canvas_filter_window(const struct canvas_filter *filter, int window[4]);
+int canvas_filter_apply(const struct canvas_filter *filter, double alpha, struct img_bitmap *picture, int *left, int *top);
 int canvas_shadow_window(const struct canvas_state *state, const int seen[4], int window[4]);
 int canvas_shadow_make(const struct canvas_state *state, const struct img_bitmap *picture, int left, int top, const int area[4], struct img_bitmap *shadow, int *shadow_left, int *shadow_top);
 
