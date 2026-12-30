@@ -1223,7 +1223,6 @@ test_types(
 		"{\"id\":\"r\",\"start\":{\"date\":\"2027-02-02\"},\"end\":{\"dateTime\":\"2027-02-02T01:00:00Z\"}}",
 		"{\"id\":\"r\",\"recurringEventId\":\"m\",\"originalStartTime\":5,\"start\":{\"date\":\"2027-02-02\"}}"
 	};
-	char json[1024];
 	char *long_id;
 	size_t i;
 	struct ce_item *item;
@@ -1237,10 +1236,8 @@ test_types(
 	}
 
 	/* A time or an id that cannot be read refuses the element. */
-	for (i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
-		snprintf(json, sizeof(json), "%s", refused[i]);
-		test_refused(json, NULL);
-	}
+	for (i = 0; i < sizeof(refused) / sizeof(refused[0]); i++)
+		test_refused(refused[i], NULL);
 
 	/* An id of 2,049 bytes is refused. */
 	long_id = malloc(4096U);

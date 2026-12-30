@@ -937,12 +937,16 @@ google_people_collect(
 	name = google_string(organizer, "displayName");
 	mail = google_string(organizer, "email");
 	organizer_me = google_flag(organizer, "self");
-	if (name == NULL && mail == NULL)
+	if (name == NULL && mail == NULL) {
+		/* The event names nobody. */
 		return;
-	if (hosted != 0 || used == 0U)
+	} else if (hosted != 0 || used == 0U) {
 		return;
-	if (organizer_me != 0 && others == 0)
+	} else if (organizer_me != 0 && others == 0) {
 		return;
+	}
+
+	/* The organizer takes the first place. */
 	memmove(people + 1, people, used * sizeof(*people));
 	memset(&people[0], 0, sizeof(people[0]));
 	people[0].name = name;
@@ -1559,9 +1563,10 @@ google_extras(
 	struct ce_event *event)
 {
 	struct mj_value *attachments;
+	struct mj_value *conference;
+	struct mj_value *properties;
 	const char *link;
 	const char *color;
-	int conference;
 	int transparent;
 	int tentative;
 	int private_one;
@@ -1586,10 +1591,8 @@ google_extras(
 
 	/* A meeting online. */
 	link = google_string(json, "hangoutLink");
-	conference = 0;
-	if (ol_json_object(json, "conferenceData") != NULL)
-		conference = 1;
-	if (link != NULL || conference != 0)
+	conference = ol_json_object(json, "conferenceData");
+	if (link != NULL || conference != NULL)
 		event->more |= CE_MORE_ONLINE;
 
 	/* A colour of its own. */
@@ -1606,7 +1609,8 @@ google_extras(
 	}
 
 	/* Properties that other programs keep. */
-	if (ol_json_object(json, "extendedProperties") != NULL)
+	properties = ol_json_object(json, "extendedProperties");
+	if (properties != NULL)
 		event->more |= CE_MORE_OTHER;
 }
 

@@ -23,6 +23,7 @@ CALENDARSYNC_SOURCES := \
 	userland/desktop/calendarsync/queue.c \
 	userland/desktop/calendarsync/services.c \
 	$(CALENDARSYNC_GRAPH_SOURCES) \
+	$(CALENDARSYNC_GOOGLE_SOURCES) \
 	userland/desktop/calendar/choices.c \
 	$(CALENDAR_CORE_SOURCES) \
 	$(CALENDAR_CORE_JSON_SOURCES) \

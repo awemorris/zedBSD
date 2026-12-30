@@ -701,6 +701,52 @@ asks for another round, which starts with the calendar not finished.
 
 Host test: `tests/calendarsync-graph-host-test.sh`.
 
+### What Google gives
+
+`calendarsync/google-event.c` reads one element of Google Calendar's events or
+calendar list into the records above.  It uses no network and no table.
+
+| Element | `kind` | Read |
+| --- | --- | --- |
+| `status` `cancelled`, no `recurringEventId` | (removed) | Nothing; the head says so |
+| `status` `cancelled` with `recurringEventId` | `gone` | The id, the entity tag, `series` and `original` |
+| `recurringEventId` | `change` | Everything, `series` and `original` |
+| `recurrence` | `series` | Everything, the lines in `rules`; the service spreads no turns |
+| Any other | `one` | Everything |
+
+A time comes as a date, or as a moment with an offset and an IANA zone.  The
+record holds the clock of that zone, whatever the offset; a time with no zone
+is the calendar's, or UTC.  A moment with no offset is read on that zone's
+clock.  In a zone nobody knows the clock of UTC is kept under the name as it
+came, with the moment, and the event is not moved.  A day's end is the day
+after the last.  `original` is `originalStartTime` on the clock of the series.
+`RRULE`, `RDATE` and `EXDATE` lines are kept, at most 64 lines and 128 KiB; an
+`EXRULE` or another line is left out and sets `partly`.
+
+| What may be done | When |
+| --- | --- |
+| Nothing | `eventType` other than `default` |
+| `change`, `when`, `notes`, `delete`, `alarm`, `quiet`, `quiet_one` | The account organizes the event, or nobody else is in it |
+| `alarm`, `delete`, `quiet`, `quiet_one`; `answer` with a row of one's own; `change`, `when`, `notes` with `guestsCanModify` | The account is invited |
+| Without `change`, `when`, `notes`, `delete` | `locked` |
+| Without `when` | A zone nobody knows (of the series too), or a line left out |
+
+`tells` holds `change` and `delete` whenever anyone but the account is in the
+event.  `alarm` is not in it: a change of reminders only is sent so that nobody
+else is told.  The calendar's own right to write (`can_write`) is not put into
+`can`: the reader looks at both.
+
+The organizer is put in front of the attendees when none of them is marked as
+the organizer, unless the list is empty or the account organizes an event with
+nobody else.  A list of more than 200 people keeps the account and the
+organizer among the first 200, and `people_count` tells how many are listed.
+`attendeesOmitted` means there are others, but adds no number.
+
+A calendar that only tells busy times, or that was removed from the list, is
+not shown.
+
+Host test: `tests/calendarsync-google-event-host-test.sh`.
+
 ### Sending to Microsoft Graph
 
 #### New events
