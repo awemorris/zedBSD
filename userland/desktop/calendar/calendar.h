@@ -92,6 +92,11 @@ struct cal_item {
 #define CAL_ACTION_QUIT		5U
 #define CAL_ACTION_SYNC		6U
 #define CAL_ACTION_ACCOUNTS	7U	/* the view asks for Settings */
+#define CAL_ACTION_MONTH	8U	/* the views, in the order of CAL_MODE_* */
+#define CAL_ACTION_WEEK		9U
+#define CAL_ACTION_DAY		10U
+#define CAL_ACTION_NEW		11U	/* a new event of the day chosen */
+#define CAL_ACTION_MORE		12U	/* the view asks for the menu of the three dots */
 
 /* The mark beside an account's heading. */
 #define CAL_ACCOUNT_CALM	0U
@@ -532,6 +537,7 @@ struct cal_view {
 	struct cal_choice choices[CAL_CHOICES_MAX];
 	size_t choice_count;
 	unsigned ask;
+	struct kl_rect more;	/* the three dots of the bar */
 
 	/* The changes that could not be made (sheet.c). */
 	struct cal_sheet sheet;

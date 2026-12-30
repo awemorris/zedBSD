@@ -332,7 +332,7 @@ msg	Update the system to continue. Nothing was erased.	システムを更新す�
 # userland/desktop/locale/settings.keys:186
 msg	A folder cannot be created in this location.	この場所にフォルダを作れません。
 # userland/desktop/locale/settings.keys:187
-msg	Check Settings.	Settings で確かめてください。
+msg	Check Settings.	「設定」で確かめてください。
 # userland/desktop/locale/settings.keys:188
 msg	There are too many files, so only some are shown.	ファイルが多すぎて、一部だけを見せています。
 # userland/desktop/locale/settings.keys:190

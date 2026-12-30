@@ -439,10 +439,30 @@ main(
 	test_click(&view, ui, &style, TEST_CANCEL_X, TEST_SAVE_Y);
 	test_check("blank-week-cancel", "EDIT cancel");
 
-	/* The day. */
+	/* Back and forward go by a week in the week; the one of September 27 goes over into October, and its heading has both months. */
+	test_click(&view, ui, &style, 256, 30);
+	test_expect("week-back", view.selected.month == 9 && view.selected.day == 30);
+	test_now += 1000000U;
+	test_frame(&view, ui, &style);
+	(void)test_save(&view, &canvas, argv[3], "week-months", 0);
+	test_click(&view, ui, &style, 294, 30);
+	test_expect("week-forward", view.selected.month == 10 && view.selected.day == 7);
+
+	/* Month View of the sidebar shows the months again; then the week as before. */
+	test_click(&view, ui, &style, 80, 81);
+	test_check("place-month", "MODE Month");
+	test_click(&view, ui, &style, 596, 30);
+
+	/* The day; back and forward go by a day. */
 	test_now += 1000000U;
 	test_click(&view, ui, &style, 657, 30);
 	test_check("day", "MODE Day");
+	test_click(&view, ui, &style, 256, 30);
+	test_expect("day-back", view.selected.day == 6);
+	test_click(&view, ui, &style, 294, 30);
+	test_expect("day-forward", view.selected.day == 7);
+	test_now += 1000000U;
+	test_frame(&view, ui, &style);
 	(void)test_save(&view, &canvas, argv[3], "day", 0);
 
 	/* Anywhere under the day's name (the 7th chosen, with no item): a new event of the 7th; Cancel closes it. */
