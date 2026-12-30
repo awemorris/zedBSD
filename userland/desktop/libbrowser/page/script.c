@@ -20,6 +20,7 @@
 #include "page/page.h"
 #include "base/encoding.h"
 #include "bind/internal.h"
+#include "bind/webgl.h"
 #include "canvas/canvas.h"
 #include "base/os-file.h"
 #include "base/os-time.h"
@@ -9207,6 +9208,7 @@ script_settle_rounds(
 			return error;
 		page_media_process(page);
 		bind_web_audio_process(page);
+		bind_webgl_process(page);
 
 		/*
 		 * A document changed since its layout, whose styles may start an animation or a transition, is laid out in

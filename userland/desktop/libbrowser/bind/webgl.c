@@ -482,7 +482,7 @@ webgl_asked_read(
 
 	/* The dictionary is read over scripts that may collect. */
 	mark = vm_pin_enter(realm->heap);
-	vm_pin_local(realm->heap, &options);
+	vm_pin_argument(realm->heap, &options);
 
 	status = webgl_flag_read(realm, options, "alpha", &asked->drawing.alpha);
 	if (status == 0)
