@@ -1009,10 +1009,6 @@ layout_reuse_take(
 	if ((element->scroll_x != 0.0 || element->scroll_y != 0.0) && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY))
 		return NULL;
 
-	/* Not one in a shadow tree: the marks there do not tell of what its slots show, which changes on the host. */
-	if (dom_tree_root(&element->node) != &document->node)
-		return NULL;
-
 	/*
 	 * Nor a child of an SVG element: it has a box only when its svg could not be drawn, and what changes in an svg (its
 	 * children and text too) marks the svg, whose picture draws it, not the element.
@@ -1035,6 +1031,10 @@ layout_reuse_take(
 
 	/* A subtree taken does not pass through the counters and quotes of the walk, which would then number what follows wrongly. */
 	if (box->ordered)
+		return NULL;
+
+	/* Nor one in a shadow tree with a slot under it: the marks there do not tell of what the slot shows, which changes on the host. */
+	if (box->slotted && dom_tree_root(&element->node) != &document->node)
 		return NULL;
 
 	/* A ruby's annotation is one only in its ruby's lines, and no box is taken there. */
