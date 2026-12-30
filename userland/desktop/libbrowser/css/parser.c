@@ -66,6 +66,8 @@ struct parser_state {
 	/* The text offset of each @import's at-keyword (size_t), in step with imports. */
 	struct wb_vector import_starts;
 	struct wb_vector font_faces;
+	/* The @font-palette-values rules (struct css_sheet_palette). */
+	struct wb_vector palettes;
 	struct wb_vector try_rules;
 	struct wb_vector keyframes;
 	struct wb_vector properties;
@@ -395,6 +397,8 @@ static int parser_font_tech_list(const struct css_token *tokens, size_t count);
 static int parser_font_local(const struct css_token *tokens, size_t count);
 static int parser_font_percentage(const struct css_token *tokens, size_t count, int normal_allowed, float *share);
 static int parser_keep_font_faces(struct parser_state *state);
+static int parser_keep_palettes(struct parser_state *state);
+static int parser_palette_rule(struct parser_state *state, const struct css_token *name_tokens, size_t name_count, const struct css_token *body, size_t body_count, const struct css_media *media);
 static int parser_add_rule(struct parser_state *state, struct token_range prelude, struct token_range block, const struct css_media *media);
 static uint32_t parser_selector_depth(const struct css_selector *selector);
 static int parser_selectors(struct vm_heap *heap, struct wb_arena *arena, struct token_range prelude, struct css_selector **selectors, size_t *count);
@@ -573,6 +577,7 @@ parser_sheet_back(
 	wb_vector_init(&state.import_media, sizeof(struct css_media *));
 	wb_vector_init(&state.import_starts, sizeof(size_t));
 	wb_vector_init(&state.font_faces, sizeof(struct css_font_face));
+	wb_vector_init(&state.palettes, sizeof(struct css_sheet_palette));
 	wb_vector_init(&state.try_rules, sizeof(struct css_try_rule));
 	wb_vector_init(&state.keyframes, sizeof(struct css_keyframes_rule));
 	wb_vector_init(&state.properties, sizeof(struct css_property_rule));
@@ -597,6 +602,8 @@ parser_sheet_back(
 		error = parser_keep_layers(&state);
 	if (error == 0)
 		error = parser_keep_font_faces(&state);
+	if (error == 0)
+		error = parser_keep_palettes(&state);
 	if (error == 0 && state.try_rules.count != 0) {
 		sheet->try_rules = wb_arena_alloc(&sheet->arena, state.try_rules.count * sizeof(struct css_try_rule));
 		if (sheet->try_rules == NULL)
@@ -609,6 +616,7 @@ parser_sheet_back(
 	wb_vector_release(&state.import_media);
 	wb_vector_release(&state.import_starts);
 	wb_vector_release(&state.font_faces);
+	wb_vector_release(&state.palettes);
 	if (error == 0 && state.keyframes.count != 0) {
 		sheet->keyframes = wb_arena_alloc(&sheet->arena, state.keyframes.count * sizeof(struct css_keyframes_rule));
 		if (sheet->keyframes == NULL)
@@ -2285,6 +2293,7 @@ parser_at_rule(
 	int is_keyframes;
 	int is_property;
 	int is_starting;
+	int is_palette;
 	int is_kept;
 	int outer_starting;
 	int holds;
@@ -2316,13 +2325,13 @@ parser_at_rule(
 	is_keyframes = css_ident_equal(&tokens[0], "keyframes") || css_ident_equal(&tokens[0], "-webkit-keyframes");
 	is_property = css_ident_equal(&tokens[0], "property");
 	is_starting = css_ident_equal(&tokens[0], "starting-style");
+	is_palette = css_ident_equal(&tokens[0], "font-palette-values");
 
 	/* The rules the CSSOM keeps that are not acted on here: their block ends the place of an @import all the same. */
 	is_kept = css_ident_equal(&tokens[0], "page") || css_ident_equal(&tokens[0], "counter-style") ||
-	    css_ident_equal(&tokens[0], "font-feature-values") || css_ident_equal(&tokens[0], "font-palette-values") ||
-	    css_ident_equal(&tokens[0], "view-transition");
+	    css_ident_equal(&tokens[0], "font-feature-values") || css_ident_equal(&tokens[0], "view-transition");
 	if (!is_media && !is_supports && !is_layer && !is_font_face && !is_scope && !is_container && !is_try && !is_keyframes &&
-	    !is_property && !is_starting && !is_kept)
+	    !is_property && !is_starting && !is_palette && !is_kept)
 		return 0;
 	open = 1;
 	while (open < count && tokens[open].type != CSS_TOKEN_OPEN_CURLY) {
@@ -2348,7 +2357,7 @@ parser_at_rule(
 	}
 
 	/* In a style rule, and right in an @scope nested in one, only the blocks that group rules count. */
-	if ((state->style != NULL || state->rules_depth == state->scope_depth) && (is_font_face || is_keyframes || is_property || is_try))
+	if ((state->style != NULL || state->rules_depth == state->scope_depth) && (is_font_face || is_keyframes || is_property || is_try || is_palette))
 		return 0;
 
 	/* What is before the block.  An @layer block with a bad name is dropped, as if it were not there: an @import may still follow. */
@@ -2378,6 +2387,12 @@ parser_at_rule(
 		if (error == ENOMEM)
 			return error;
 		return 0;
+	}
+
+	/* An @font-palette-values block's descriptors (kept with the media list it is nested in). */
+	if (is_palette) {
+		error = parser_palette_rule(state, tokens + 1, open - 1U, tokens + open + 1U, body_count, media);
+		return error;
 	}
 
 	/* An @keyframes block's keyframes, kept under its name (with the media list it is nested in). */
@@ -7058,6 +7073,31 @@ parser_keep_font_faces(
 	return 0;
 }
 
+/* Moves the @font-palette-values rules into the sheet's arena. */
+static int
+parser_keep_palettes(
+	struct parser_state *state)
+{
+	struct css_sheet *sheet;
+	size_t count;
+
+	/* A sheet without rules keeps nothing. */
+	sheet = state->sheet;
+	count = state->palettes.count;
+	if (count == 0)
+		return 0;
+
+	/* The rules. */
+	sheet->palettes = wb_arena_alloc(&sheet->arena, count * sizeof(struct css_sheet_palette));
+	if (sheet->palettes == NULL)
+		return ENOMEM;
+	memcpy(sheet->palettes, state->palettes.items, count * sizeof(struct css_sheet_palette));
+
+	/* Succeeded: the sheet has its rules. */
+	sheet->palette_count = count;
+	return 0;
+}
+
 /*
  * Keeps in the sheet the identifier tokens that may name a data-*, aria-*,
  * role or tabindex attribute.  Every such name of a selector or of attr() is one of them;
@@ -8610,6 +8650,37 @@ css_property_text_valid(
 	}
 	wb_arena_release(&arena);
 	return error == ENOMEM ? ENOMEM : 0;
+}
+
+/* Reads a sheet's @font-palette-values rule, kept when its name reads. */
+static int
+parser_palette_rule(
+	struct parser_state *state,
+	const struct css_token *name_tokens,
+	size_t name_count,
+	const struct css_token *body,
+	size_t body_count,
+	const struct css_media *media)
+{
+	struct css_sheet_palette palette;
+	int valid;
+	int error;
+
+	/* The rule, its lists in the sheet's arena. */
+	error = parser_palette_parse(state->heap, &state->sheet->arena, name_tokens, name_count, body, body_count, &palette.rule, &valid);
+	if (error != 0)
+		return error;
+	if (!valid)
+		return 0;
+
+	/* Kept with the @media around it. */
+	palette.media = media;
+	error = wb_vector_push(&state->palettes, &palette);
+	if (error != 0)
+		return ENOMEM;
+
+	/* Succeeded: the sheet has the rule. */
+	return 0;
 }
 
 /* Finds the name of an @font-palette-values rule in its prelude: one <dashed-ident>, or NULL. */

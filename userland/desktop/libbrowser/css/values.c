@@ -12623,8 +12623,12 @@ values_families(
 				if (face >= 0)
 					value->family_face = (uint16_t)face;
 			}
-			if (name.length != 0 && value->family_count < CSS_DECLARED_FAMILIES) {
-				names[value->family_count] = css_atom_from_units(parse->heap, name.data, name.length);
+			/* A quoted name is a family's even when it is empty. */
+			if ((name.length != 0 || quoted) && value->family_count < CSS_DECLARED_FAMILIES) {
+				if (name.length == 0)
+					names[value->family_count] = css_atom_from_ascii(parse->heap, "");
+				else
+					names[value->family_count] = css_atom_from_units(parse->heap, name.data, name.length);
 
 				/* A generic family's keyword is kept in small letters; the same name in quotes is a family's own. */
 				generic = NULL;
@@ -28763,4 +28767,36 @@ values_quirks_rewrite(
 
 	/* Succeeded: *tokens points to the rewritten sequence when any token changed. */
 	return 0;
+}
+
+/* Tells whether two names name one font family, ignoring ASCII case. */
+int
+css_family_same(
+	const struct vm_string *left,
+	const struct vm_string *right)
+{
+	uint16_t one;
+	uint16_t other;
+	size_t index;
+
+	/* One string names one family; two of different lengths do not. */
+	if (left == right)
+		return 1;
+	if (left->length != right->length)
+		return 0;
+
+	/* Unit by unit, capital letters as small ones. */
+	for (index = 0; index < left->length; index++) {
+		one = vm_string_at(left, index);
+		other = vm_string_at(right, index);
+		if (one >= 'A' && one <= 'Z')
+			one = (uint16_t)(one + 0x20U);
+		if (other >= 'A' && other <= 'Z')
+			other = (uint16_t)(other + 0x20U);
+		if (one != other)
+			return 0;
+	}
+
+	/* Succeeded: one family. */
+	return 1;
 }
