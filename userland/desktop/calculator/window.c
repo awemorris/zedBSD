@@ -363,8 +363,10 @@ calc_window_wait(
 			wait = WINDOW_MOVING_MS;
 	}
 
-	/* The message's end, a held key, and a long press. */
+	/* The message's end, a held key, and a long press; an end already due waits for the frame that draws it. */
 	other = calc_view_wait(&w->view, now);
+	if (other == 0 && w->dirty != 0)
+		other = -1;
 	wait = window_sooner(wait, other);
 	other = calc_keypad_wait(&w->view.keypad, now);
 	wait = window_sooner(wait, other);
