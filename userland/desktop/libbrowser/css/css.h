@@ -1720,7 +1720,9 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_HIRAGANA,
 	CSS_COUNTER_STYLE_HIRAGANA_IROHA,
 	CSS_COUNTER_STYLE_KATAKANA,
-	CSS_COUNTER_STYLE_KATAKANA_IROHA
+	CSS_COUNTER_STYLE_KATAKANA_IROHA,
+	/* Decimal in a script's own digits: this and the script's zero, which its other digits follow. */
+	CSS_COUNTER_STYLE_DIGITS = 0x10000
 };
 
 /* The name of a counter style, as list-style-type and counter() write it. */

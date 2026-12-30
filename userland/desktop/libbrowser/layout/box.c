@@ -5113,6 +5113,17 @@ box_counter_format(
 	int error;
 	int remaining;
 
+	/* The decimal digits as those of another script, after the minus sign. */
+	if (counter_style >= CSS_COUNTER_STYLE_DIGITS) {
+		at = text->length;
+		error = box_append_decimal(text, value, 0);
+		for (; error == 0 && at < text->length; at++) {
+			if (text->data[at] >= '0' && text->data[at] <= '9')
+				text->data[at] = (uint16_t)(counter_style - CSS_COUNTER_STYLE_DIGITS + text->data[at] - '0');
+		}
+		return error;
+	}
+
 	switch (counter_style) {
 	case CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO:
 		/* The sign counts among the two. */
@@ -8781,7 +8792,7 @@ box_marker_text(
 	counter_style = CSS_COUNTER_STYLE_DECIMAL;
 	if (style->list_style >= CSS_LIST_NUMBERED)
 		counter_style = css_counter_style_names[style->list_style - CSS_LIST_NUMBERED].style;
-	ideographic = counter_style >= CSS_COUNTER_STYLE_CJK_DECIMAL;
+	ideographic = counter_style >= CSS_COUNTER_STYLE_CJK_DECIMAL && counter_style < CSS_COUNTER_STYLE_DIGITS;
 	*tight = ideographic;
 
 	/* In a horizontal right-to-left list the marker is in its visual order: the period, the number, and a minus sign at the end. */
