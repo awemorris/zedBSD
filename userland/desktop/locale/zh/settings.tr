@@ -1181,6 +1181,10 @@ msg	This picture cannot be used as a wallpaper.	此图片无法用作墙纸。
 # userland/desktop/settings/look.c
 msg	The picture could not be saved: {1}	无法保存图片: {1}
 # userland/desktop/settings/look.c
+msg	Wallpaper changed	已更换墙纸
+# userland/desktop/settings/look.c
+msg	The picture's name is too long.	图片名称过长。
+# userland/desktop/settings/look.c
 msg	Pictures	图片
 msg	Opaque windows	不透明窗口
 msg	{1} available	可用 {1}

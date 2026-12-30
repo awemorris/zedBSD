@@ -1181,6 +1181,10 @@ msg	This picture cannot be used as a wallpaper.	Cette image ne peut pas servir d
 # userland/desktop/settings/look.c
 msg	The picture could not be saved: {1}	Impossible d’enregistrer l’image : {1}
 # userland/desktop/settings/look.c
+msg	Wallpaper changed	Fond d’écran modifié
+# userland/desktop/settings/look.c
+msg	The picture's name is too long.	Le nom de l’image est trop long.
+# userland/desktop/settings/look.c
 msg	Pictures	Images
 msg	Opaque windows	Fenêtres opaques
 msg	{1} available	{1} disponibles

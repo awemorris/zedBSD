@@ -1181,6 +1181,10 @@ msg	This picture cannot be used as a wallpaper.	この画像は壁紙に使え�
 # userland/desktop/settings/look.c
 msg	The picture could not be saved: {1}	画像を保存できませんでした: {1}
 # userland/desktop/settings/look.c
+msg	Wallpaper changed	壁紙を変更しました
+# userland/desktop/settings/look.c
+msg	The picture's name is too long.	画像の名前が長すぎます。
+# userland/desktop/settings/look.c
 msg	Pictures	画像
 msg	Opaque windows	不透明なウインドウ
 msg	{1} available	空き {1}

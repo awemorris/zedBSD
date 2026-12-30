@@ -988,6 +988,7 @@ enum fm_action {
 	FM_ACTION_CLOUD_DOWNLOAD,
 	FM_ACTION_CLOUD_FREE,
 	FM_ACTION_CLOUD_DETAILS,
+	FM_ACTION_SET_WALLPAPER,
 	FM_ACTION_COLUMN_FIRST = 100,
 	FM_ACTION_OPEN_WITH_FIRST = 200,
 	FM_ACTION_ALWAYS_WITH_FIRST = 400,
@@ -1684,6 +1685,7 @@ void fm_desktop_dropped(struct fm_app *app, char *const *paths, size_t count);
 /* The desktop's context menus' actions and its keys for the file operations (ui-desktop-actions.c). */
 void fm_desktop_action(struct fm_app *app, unsigned action);
 int fm_desktop_operation_key(struct fm_app *app, const struct fm_event *event);
+void fm_desktop_set_wallpaper(const char *path);
 void fm_desktop_rename_end(struct fm_app *app, int commit);
 int fm_desktop_can_change_wallpaper(void);
 
