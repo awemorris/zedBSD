@@ -42,6 +42,8 @@
 #define LIBRARY_MENU_FOLDER_RENAME	9U
 #define LIBRARY_MENU_FOLDER_DELETE	10U
 #define LIBRARY_MENU_FOLDER_NEW		11U
+#define LIBRARY_MENU_IMPORT		12U
+#define LIBRARY_MENU_EXPORT		13U
 
 /* The room inside a panel, and the space between its parts. */
 #define LIBRARY_PADDING			12
@@ -62,6 +64,7 @@
 #define LIBRARY_ID_MOVE_LIST		12U
 #define LIBRARY_ID_MOVE			13U
 #define LIBRARY_ID_DIALOG		14U
+#define LIBRARY_ID_MORE			15U
 
 /* The most glass panels the window lists. */
 #define LIBRARY_PANELS			2U
@@ -110,7 +113,9 @@ enum library_act_kind {
 	LIBRARY_ACT_COPY,		/* the page's URL to the clipboard */
 	LIBRARY_ACT_ERASE,		/* visits taken out of the history */
 	LIBRARY_ACT_MENU,		/* the rows' menu, at a point of the window */
-	LIBRARY_ACT_CHANGE		/* a change of the bookmarks, answered by library_view_answer */
+	LIBRARY_ACT_CHANGE,		/* a change of the bookmarks, answered by library_view_answer */
+	LIBRARY_ACT_IMPORT,		/* a file of bookmarks to choose and read */
+	LIBRARY_ACT_EXPORT		/* a file to choose and write the bookmarks to */
 };
 
 struct library_act {
@@ -164,6 +169,9 @@ struct library_view {
 	int menu_wanted;		/* a menu was asked at a point, for the next frame */
 	int menu_x;
 	int menu_y;
+	int menu_more;			/* the menu asked is the button's beside the search */
+	int choosing;			/* a file is being chosen, read or written (the owner sets it) */
+	char notice[256];		/* what a reading of a file did, under the search ("" for none) */
 
 	/* The bookmarks, the program's (NULL while not read), and why they could not be read, or 0. */
 	const struct bookmark_list *bookmarks;
@@ -240,6 +248,15 @@ void library_view_quiet(struct library_view *view);
  * before this.  After a success the sheet goes; a failure keeps it with why.
  */
 void library_view_answer(struct library_view *view, int error, uint32_t id);
+
+/*
+ * A reading of a file of bookmarks is over (the new bookmarks have been taken
+ * before this): a success says how many pages came in, a failure why.
+ */
+void library_view_imported(struct library_view *view, enum bookmark_import outcome, size_t imported);
+
+/* A writing of the bookmarks to a file is over, with an errno value when it failed. */
+void library_view_exported(struct library_view *view, int error);
 
 /* Asks for the rows' menu at a point of the window (the right button); the next frame chooses the row under it. */
 void library_view_context(struct library_view *view, int x, int y);
