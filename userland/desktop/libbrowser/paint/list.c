@@ -336,9 +336,9 @@ struct list_caption_place {
 /* The character a password field shows for each of its characters. */
 #define LIST_PASSWORD_BULLET	0x2022U
 
-/* A select's arrow: how far its left is from the content box's right, and the side of the square it is drawn in, in pixels. */
-#define LIST_ARROW_RIGHT	14
-#define LIST_ARROW_WIDTH	9
+/* A select's arrow: how far the square it is drawn in is from the padding box's side, and the side of that square, in pixels. */
+#define LIST_ARROW_GAP		3
+#define LIST_ARROW_WIDTH	10
 
 /* An open select picker's frame, ground and scroll thumb. */
 #define LIST_PICKER_FRAME	0xff767676U
@@ -12622,10 +12622,11 @@ list_textarea_placeholder(
 }
 
 /*
- * Draws a select: its chosen option's label after the room the theme keeps
- * at the content box's left, on a line centered in its height, and (when
- * drawn by the theme) a small arrow pointing down in the room kept at its
- * right.
+ * Draws a select: its chosen option's label by its text-align, between the
+ * room the theme keeps at the content box's start and the arrow's at its
+ * end, on a line centered in its height, and (when drawn by the theme) a
+ * small arrow pointing down at its end side (the left, right to left),
+ * whatever the padding.
  */
 static void
 list_select(
@@ -12646,6 +12647,9 @@ list_select(
 	layout_unit top;
 	layout_unit start;
 	layout_unit end;
+	layout_unit indent;
+	layout_unit lead;
+	layout_unit side;
 	layout_unit arrow_x;
 	layout_unit arrow_y;
 	int rtl;
@@ -12684,19 +12688,23 @@ list_select(
 	top = content->y + room / 2 + (box->natural_height - line) / 2;
 	layout_control_select_inset(box->style, &start, &end);
 	inner = *content;
-	inner.x = content->x + start;
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
+	inner.x = content->x + (rtl ? end : start);
 	inner.y = content->y - box->padding[CSS_TOP];
 	inner.width = content->width - start - end;
 	inner.height = content->height + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
 	if (inner.width < 0)
 		inner.width = 0;
 	list_clip_rect(walk, &inner);
-	rtl = box->style->direction == CSS_DIRECTION_RTL;
 	error = layout_units_line_begin(&ordered, walk->text, font, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
 	if (error != 0) {
 		walk->error = error;
 	} else {
-		list_units_line(walk, &ordered, list_control_color(box->style), inner.x, top + ascent);
+		indent = layout_from_px(box->style->text_indent.value);
+		if (css_length_relative(&box->style->text_indent))
+			indent = layout_length_percent(content->width, &box->style->text_indent);
+		lead = layout_control_lead(box->style, rtl, inner.width, indent, ordered.width, 0);
+		list_units_line(walk, &ordered, list_control_color(box->style), inner.x + lead, top + ascent);
 		layout_units_line_end(&ordered);
 	}
 	list_unclip(walk);
@@ -12706,10 +12714,13 @@ list_select(
 	if (box->style->appearance == CSS_APPEARANCE_NONE)
 		return;
 
-	/* The arrow: two strokes that point down, in the middle of the height. */
-	arrow_x = content->x + content->width - LIST_ARROW_RIGHT * LAYOUT_UNIT;
-	arrow_y = content->y + (content->height - LIST_ARROW_WIDTH * LAYOUT_UNIT) / 2;
-	list_strokes(walk, list_select_mark, 2, arrow_x, arrow_y, LIST_ARROW_WIDTH * LAYOUT_UNIT, box->style->color);
+	/* The arrow: two strokes that point down, by the padding box's side and in the middle of its height. */
+	side = layout_from_px((float)LIST_ARROW_WIDTH * box->style->zoom_eff);
+	arrow_x = content->x - box->padding[CSS_LEFT] + layout_from_px((float)LIST_ARROW_GAP * box->style->zoom_eff);
+	if (!rtl)
+		arrow_x = content->x + content->width + box->padding[CSS_RIGHT] - layout_from_px((float)LIST_ARROW_GAP * box->style->zoom_eff) - side;
+	arrow_y = content->y - box->padding[CSS_TOP] + (box->padding[CSS_TOP] + content->height + box->padding[CSS_BOTTOM] - side) / 2;
+	list_strokes(walk, list_select_mark, 2, arrow_x, arrow_y, side, box->style->color);
 }
 
 /*
