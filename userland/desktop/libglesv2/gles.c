@@ -1436,7 +1436,9 @@ glPolygonOffset(
 }
 
 /*
- * Sets the sample coverage (kept; surfaces have one sample).
+ * Sets the sample coverage: the share, clamped to [0, 1], of a
+ * multisampled buffer's samples that a draw writes with
+ * GL_SAMPLE_COVERAGE on, or with invert the samples it leaves.
  */
 GL_APICALL void GL_APIENTRY
 glSampleCoverage(
@@ -1445,10 +1447,16 @@ glSampleCoverage(
 {
 	struct gles_state *state;
 
-	/* Kept for glGet. */
+	/* A context's state. */
 	state = gles_state(gles_context());
 	if (state == NULL)
 		return;
+
+	/* The share, clamped. */
+	if (!(value > 0.0f))
+		value = 0.0f;
+	if (value > 1.0f)
+		value = 1.0f;
 	state->sample_coverage_value = value;
 	state->sample_coverage_invert = invert;
 }

@@ -3281,6 +3281,8 @@ draw_raster(
 	unsigned index;
 	uint32_t channels;
 	uint32_t buffers;
+	uint32_t covered;
+	uint32_t coverage;
 
 	/* Everything not set is 0, so equal states compare equal. */
 	memset(raster, 0, sizeof(*raster));
@@ -3363,6 +3365,15 @@ draw_raster(
 	raster->sample_mask = 0xffffffffU;
 	if (state->sample_mask)
 		raster->sample_mask = (uint32_t)state->sample_mask_value;
+
+	/* Of a multisampled target's (at most 8), the share the sample coverage keeps: the first ones, or inverted the others. */
+	if (state->sample_coverage && target->samples > 1U) {
+		covered = (uint32_t)(state->sample_coverage_value * (float)target->samples + 0.5f);
+		coverage = (1U << covered) - 1U;
+		if (state->sample_coverage_invert)
+			coverage = ~coverage;
+		raster->sample_mask &= coverage;
+	}
 
 	/* Per-sample shading, of a multisample target (a fraction of 0 shades as without it). */
 	if (state->sample_shading && target->samples > 1U && state->min_sample_shading > 0.0f)
