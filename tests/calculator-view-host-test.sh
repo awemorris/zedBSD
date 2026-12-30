@@ -52,7 +52,7 @@ compile() {
 	done
 }
 
-compile "$strict" tests/calculator-view-host-test.c $calc/view.c $calc/view-keys.c $calc/view-text.c \
+compile "$strict" tests/calculator-view-host-test.c $calc/view.c $calc/view-keys.c $calc/view-text.c $calc/view-lines.c \
 	$calc/number.c $calc/number-root.c $calc/function.c $calc/angle.c $calc/hyperbolic.c \
 	$calc/expression.c $calc/evaluate.c $calc/format.c $calc/paste.c $calc/engine.c \
 	$calc/layout.c $calc/keypad.c $calc/input.c

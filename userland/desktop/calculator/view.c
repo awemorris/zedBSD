@@ -6,15 +6,15 @@
  */
 
 /*
- * The window as drawn: on the upper card the expression, broken into lines at
- * its items, with the caret, and under it the answer; the lower card holds the
- * keys (view-keys.c).  A press on the expression puts the caret at the nearest
- * edge between two items.  A number too long for a line is broken after a group
- * mark, which stays at the end of the line.
+ * The window as drawn: on the upper card the expression, broken into lines
+ * (view-lines.c), with the caret, and under it the answer; the lower card
+ * holds the keys (view-keys.c).  A press on the expression puts the caret at
+ * the nearest edge between two items.
  */
 
 #include "view.h"
 #include "view-keys.h"
+#include "view-lines.h"
 #include "view-text.h"
 
 #include <keiland/keiland_text.h>
@@ -56,23 +56,6 @@
 #define VIEW_CARET_WIDTH	2
 
 /*
- * Where the parts of one frame go, and how wide each item of the expression is.
- */
-struct view_frame {
-	struct kl_rect expression;	/* The lines' viewport. */
-	struct kl_rect answer;		/* The line under them. */
-	int right;			/* Where the lines end. */
-	int room;			/* How wide a line may be. */
-	int origin;			/* The first line's top. */
-	unsigned pixels;		/* The expression's text size. */
-	int line_height;
-	int widths[CALC_ITEMS_MAX];	/* Each item's. */
-	int trims[CALC_ITEMS_MAX];	/* The part of it that is space at its end. */
-	int marks[CALC_ITEMS_MAX];	/* The part of it that is a group mark at its start. */
-	unsigned char binary[CALC_ITEMS_MAX];	/* It may not start a line. */
-};
-
-/*
  * The margins and the corner of the cards: on an opaque window, and on glass.
  */
 static const struct {
@@ -91,22 +74,14 @@ static const unsigned view_answer_sizes[] = {44U, 34U, 26U};
 static const unsigned view_live_sizes[] = {VIEW_TEXT_LIVE};
 
 static void view_ground(const struct kl_style *style);
-static void view_place(const struct calc_view *view, const struct calc_engine *engine, struct view_frame *frame);
-static void view_measure(const struct calc_view *view, const struct kl_style *style, const struct calc_expression *expression, struct view_frame *frame);
-static void view_break(struct calc_view *view, const struct calc_expression *expression, const struct view_frame *frame);
-static int view_chunk_end(const struct calc_expression *expression, int start);
-static int view_group_before(const struct calc_expression *expression, const struct view_frame *frame, int first, int index);
-static int view_is_number_part(const struct calc_expression *expression, int index);
-static void view_scroll_lines(struct calc_view *view, const struct calc_engine *engine, struct view_frame *frame, uint64_t now_us);
-static int view_caret_line(const struct calc_view *view, const struct calc_expression *expression);
-static int view_boundary_x(const struct calc_view *view, const struct view_frame *frame, int count, int line, int index);
-static int view_item_width(const struct view_frame *frame, int first, int index);
-static void view_input(struct calc_view *view, struct kl_ui *ui, struct calc_engine *engine, const struct view_frame *frame);
-static void view_press(struct calc_view *view, struct kl_ui *ui, struct calc_engine *engine, const struct view_frame *frame);
-static void view_draw_expression(const struct calc_view *view, const struct kl_style *style, const struct calc_engine *engine, const struct view_frame *frame);
-static void view_draw_answer(const struct calc_view *view, const struct kl_style *style, const struct calc_engine *engine, const struct view_frame *frame);
+static void view_place(const struct calc_view *view, const struct calc_engine *engine, struct calc_view_frame *frame);
+static void view_scroll_lines(struct calc_view *view, const struct calc_engine *engine, struct calc_view_frame *frame, uint64_t now_us);
+static void view_input(struct calc_view *view, struct kl_ui *ui, struct calc_engine *engine, const struct calc_view_frame *frame);
+static void view_press(struct calc_view *view, struct kl_ui *ui, struct calc_engine *engine, const struct calc_view_frame *frame);
+static void view_draw_expression(const struct calc_view *view, const struct kl_style *style, const struct calc_engine *engine, const struct calc_view_frame *frame);
+static void view_draw_answer(const struct calc_view *view, const struct kl_style *style, const struct calc_engine *engine, const struct calc_view_frame *frame);
 static unsigned view_fit(const struct calc_view *view, const struct kl_style *style, const struct number *number, const unsigned *sizes, int size_count, int bold, int room, char *text, size_t size);
-static void view_draw_right(const struct kl_style *style, const struct view_frame *frame, const char *text, unsigned pixels, int bold, kl_color color);
+static void view_draw_right(const struct kl_style *style, const struct calc_view_frame *frame, const char *text, unsigned pixels, int bold, kl_color color);
 static const char *view_failure_words(enum calc_status status);
 static void view_draw_unit(const struct calc_view *view, const struct kl_style *style, const struct calc_engine *engine);
 static void view_draw_message(struct calc_view *view, const struct kl_style *style, uint64_t now_us);
@@ -178,7 +153,7 @@ calc_view_draw(
 	struct calc_engine *engine,
 	uint64_t now_us)
 {
-	struct view_frame frame;
+	struct calc_view_frame frame;
 	int moving;
 
 	/* A new frame: nothing changed or moving yet. */
@@ -193,8 +168,8 @@ calc_view_draw(
 
 	/* The expression's lines, where they are scrolled to, and a press on them. */
 	view_place(view, engine, &frame);
-	view_measure(view, style, &engine->expression, &frame);
-	view_break(view, &engine->expression, &frame);
+	calc_view_measure(view, style, &engine->expression, &frame);
+	calc_view_break(view, &engine->expression, &frame);
 	view_scroll_lines(view, engine, &frame, now_us);
 	view_input(view, ui, engine, &frame);
 
@@ -304,7 +279,7 @@ static void
 view_place(
 	const struct calc_view *view,
 	const struct calc_engine *engine,
-	struct view_frame *frame)
+	struct calc_view_frame *frame)
 {
 	const struct kl_rect *card;
 	int bottom_height;
@@ -356,211 +331,12 @@ view_place(
 	frame->origin = frame->expression.y;
 }
 
-/* Measures each item as it is shown. */
-static void
-view_measure(
-	const struct calc_view *view,
-	const struct kl_style *style,
-	const struct calc_expression *expression,
-	struct view_frame *frame)
-{
-	const struct calc_item *item;
-	char text[CALC_ANSWER_ROOM];
-	size_t length;
-	size_t group;
-	int space;
-	int mark;
-	int order;
-	int i;
-
-	/* The widths of the space beside an operator and of the mark between groups of digits. */
-	space = kl_text_width(style->text, " ", 1U, frame->pixels, 0);
-	group = strlen(view->locale->group);
-	mark = kl_text_width(style->text, view->locale->group, group, frame->pixels, 0);
-	for (i = 0; i < expression->count; i++) {
-		length = calc_format_item(expression, i, view->locale, text, sizeof(text));
-		frame->widths[i] = calc_view_text_width(style, text, length, frame->pixels, 0);
-
-		/* A digit that starts a group is written with the mark before it. */
-		frame->marks[i] = 0;
-		item = &expression->items[i];
-		if (item->kind == CALC_DIGIT && group != 0U && length > group) {
-			order = strncmp(text, view->locale->group, group);
-			if (order == 0)
-				frame->marks[i] = mark;
-		}
-
-		/* An operator between two operands takes spaces on both sides. */
-		frame->trims[i] = 0;
-		if (length > 0U && text[length - 1U] == ' ')
-			frame->trims[i] = space;
-		frame->binary[i] = 0;
-		if (text[0] == ' ')
-			frame->binary[i] = 1;
-
-		/* A power and a root join their two operands, too. */
-		if (item->kind == CALC_POWER || item->kind == CALC_ROOT)
-			frame->binary[i] = 1;
-	}
-}
-
-/*
- * Breaks the expression into lines: a number stays whole, and an operator
- * between two operands goes with the one before it.  Only a unit wider than a
- * line is broken, between its items: after a group mark where the number has
- * one on the line, which then ends the line.
- */
-static void
-view_break(
-	struct calc_view *view,
-	const struct calc_expression *expression,
-	const struct view_frame *frame)
-{
-	int start;
-	int end;
-	int width;
-	int full;
-	int trim;
-	int split;
-	int over;
-	int mark;
-	int from;
-	int i;
-
-	view->lines[0] = 0;
-	view->line_count = 1;
-	width = 0;
-	for (start = 0; start < expression->count; start = end) {
-		/* A number, or one item, and the operators that go with it. */
-		end = view_chunk_end(expression, start);
-		while (end < expression->count && frame->binary[end] != 0)
-			end++;
-		full = 0;
-		for (i = start; i < end; i++)
-			full += frame->widths[i];
-		trim = frame->trims[end - 1];
-
-		/* It starts a new line when it does not fit this one. */
-		if (width > 0 && width + full - trim > frame->room) {
-			view->lines[view->line_count] = start;
-			view->line_count++;
-			width = 0;
-		}
-
-		/* A number wider than a line is broken between its digits. */
-		split = 0;
-		if (width == 0 && full - trim > frame->room)
-			split = 1;
-		if (split == 0) {
-			width += full;
-			continue;
-		}
-		for (i = start; i < end; i++) {
-			/* Room is kept for the next item's mark, which stays here if the line ends after this one. */
-			mark = 0;
-			if (i + 1 < end)
-				mark = frame->marks[i + 1];
-			over = 0;
-			if (width > 0 && width + frame->widths[i] + mark - frame->trims[i] > frame->room)
-				over = 1;
-			if (over == 0 || frame->binary[i] != 0) {
-				width += frame->widths[i];
-				continue;
-			}
-
-			/* A new line, from the last group mark when there is one; the item is then tried on it. */
-			from = view_group_before(expression, frame, view->lines[view->line_count - 1], i);
-			view->lines[view->line_count] = from;
-			view->line_count++;
-			width = -frame->marks[from];
-			for (; from < i; from++)
-				width += frame->widths[from];
-			if (i == view->lines[view->line_count - 1])
-				width += frame->widths[i];
-			else
-				i--;
-		}
-	}
-	view->lines[view->line_count] = expression->count;
-}
-
-/* Finds where to end a full line before an item: after the last group mark of its digits, or right there. */
-static int
-view_group_before(
-	const struct calc_expression *expression,
-	const struct view_frame *frame,
-	int first,
-	int index)
-{
-	int i;
-
-	/* Back over the digits of the line, but not to its start. */
-	for (i = index; i > first; i--) {
-		if (frame->marks[i] != 0)
-			return i;
-		if (expression->items[i - 1].kind != CALC_DIGIT)
-			break;
-	}
-
-	/* Succeeded: no mark to break after. */
-	return index;
-}
-
-/* Finds where the unit starting at an item ends: a whole number, or the item alone. */
-static int
-view_chunk_end(
-	const struct calc_expression *expression,
-	int start)
-{
-	int part;
-	int end;
-
-	end = start + 1;
-	part = view_is_number_part(expression, start);
-	if (part == 0)
-		return end;
-
-	/* Every part of the number that follows. */
-	for (; end < expression->count; end++) {
-		part = view_is_number_part(expression, end);
-		if (part == 0)
-			break;
-	}
-
-	/* Succeeded: the number's end. */
-	return end;
-}
-
-/* Tells whether an item is written as part of a number: a digit, the point, an exponent or its sign. */
-static int
-view_is_number_part(
-	const struct calc_expression *expression,
-	int index)
-{
-	enum calc_kind kind;
-	enum calc_kind before;
-
-	kind = (enum calc_kind)expression->items[index].kind;
-	if (kind == CALC_DIGIT || kind == CALC_POINT || kind == CALC_EXPONENT)
-		return 1;
-
-	/* A sign right after the exponent's mark is the exponent's. */
-	if (index == 0 || (kind != CALC_ADD && kind != CALC_SUBTRACT))
-		return 0;
-	before = (enum calc_kind)expression->items[index - 1].kind;
-	if (before == CALC_EXPONENT)
-		return 1;
-
-	/* Succeeded: not a part of a number. */
-	return 0;
-}
-
 /* Scrolls the lines, bringing the caret's into sight when it or the expression changed. */
 static void
 view_scroll_lines(
 	struct calc_view *view,
 	const struct calc_engine *engine,
-	struct view_frame *frame,
+	struct calc_view_frame *frame,
 	uint64_t now_us)
 {
 	struct kl_rect line;
@@ -580,7 +356,7 @@ view_scroll_lines(
 		view->shown_caret = caret;
 		view->shown_count = engine->expression.count;
 		line.x = 0;
-		line.y = view_caret_line(view, &engine->expression) * frame->line_height;
+		line.y = calc_view_caret_line(view, &engine->expression) * frame->line_height;
 		line.width = frame->expression.width;
 		line.height = frame->line_height;
 		kl_scroll_reveal(&view->scroll, &line, now_us);
@@ -596,80 +372,13 @@ view_scroll_lines(
 		frame->origin = frame->expression.y - (int)view->scroll.y;
 }
 
-/* Finds the line the caret is shown on: the later one at a break, the last at the end. */
-static int
-view_caret_line(
-	const struct calc_view *view,
-	const struct calc_expression *expression)
-{
-	int line;
-
-	if (expression->caret >= expression->count)
-		return view->line_count - 1;
-
-	/* The line that holds the item after the caret. */
-	for (line = 0; line < view->line_count - 1; line++) {
-		if (expression->caret < view->lines[line + 1])
-			break;
-	}
-
-	/* Succeeded: the caret's line. */
-	return line;
-}
-
-/* Finds the x of the edge before an item of a line; the lines end at the right margin. */
-static int
-view_boundary_x(
-	const struct calc_view *view,
-	const struct view_frame *frame,
-	int count,
-	int line,
-	int index)
-{
-	int first;
-	int last;
-	int width;
-	int x;
-	int i;
-
-	/* A line broken before the end drops its last space and takes the next item's mark. */
-	first = view->lines[line];
-	last = view->lines[line + 1];
-	width = 0;
-	for (i = first; i < last; i++)
-		width += view_item_width(frame, first, i);
-	if (last < count)
-		width += frame->marks[last] - frame->trims[last - 1];
-
-	x = frame->right - width;
-	for (i = first; i < index; i++)
-		x += view_item_width(frame, first, i);
-
-	/* Succeeded: the edge's place. */
-	return x;
-}
-
-/* Tells how wide an item is on a line that starts at first: the first one's mark is on the line before. */
-static int
-view_item_width(
-	const struct view_frame *frame,
-	int first,
-	int index)
-{
-	if (index == first)
-		return frame->widths[index] - frame->marks[index];
-
-	/* Succeeded: the whole item. */
-	return frame->widths[index];
-}
-
 /* Registers the expression and the answer, and takes a press on the expression. */
 static void
 view_input(
 	struct calc_view *view,
 	struct kl_ui *ui,
 	struct calc_engine *engine,
-	const struct view_frame *frame)
+	const struct calc_view_frame *frame)
 {
 	unsigned state;
 
@@ -690,7 +399,7 @@ view_press(
 	struct calc_view *view,
 	struct kl_ui *ui,
 	struct calc_engine *engine,
-	const struct view_frame *frame)
+	const struct calc_view_frame *frame)
 {
 	double x;
 	double y;
@@ -716,7 +425,7 @@ view_press(
 	caret = view->lines[line];
 	nearest = -1.0;
 	for (i = view->lines[line]; i <= view->lines[line + 1]; i++) {
-		edge = view_boundary_x(view, frame, count, line, i);
+		edge = calc_view_boundary_x(view, frame, count, line, i);
 		distance = x - (double)edge;
 		if (distance < 0.0)
 			distance = -distance;
@@ -737,7 +446,7 @@ view_draw_expression(
 	const struct calc_view *view,
 	const struct kl_style *style,
 	const struct calc_engine *engine,
-	const struct view_frame *frame)
+	const struct calc_view_frame *frame)
 {
 	char text[CALC_ANSWER_ROOM];
 	const char *shown;
@@ -757,7 +466,7 @@ view_draw_expression(
 	if (engine->answered != 0)
 		color = style->theme->text_secondary;
 	count = engine->expression.count;
-	caret_line = view_caret_line(view, &engine->expression);
+	caret_line = calc_view_caret_line(view, &engine->expression);
 	bottom = frame->expression.y + frame->expression.height;
 	kl_canvas_clip_push(style->canvas, &frame->expression);
 	for (line = 0; line < view->line_count; line++) {
@@ -767,7 +476,7 @@ view_draw_expression(
 
 		/* Item by item, so that the press finds the same edges. */
 		baseline = kl_text_center(frame->pixels, top, frame->line_height);
-		x = view_boundary_x(view, frame, count, line, view->lines[line]);
+		x = calc_view_boundary_x(view, frame, count, line, view->lines[line]);
 		for (i = view->lines[line]; i < view->lines[line + 1]; i++) {
 			length = calc_format_item(&engine->expression, i, view->locale, text, sizeof(text));
 			shown = text;
@@ -778,7 +487,7 @@ view_draw_expression(
 				length -= strlen(view->locale->group);
 			}
 			(void)calc_view_text_draw(style, x, baseline, shown, length, frame->pixels, 0, color);
-			x += view_item_width(frame, view->lines[line], i);
+			x += calc_view_item_width(frame, view->lines[line], i);
 		}
 
 		/* The next line's first mark ends this one. */
@@ -791,7 +500,7 @@ view_draw_expression(
 		/* The caret, while the window has the keyboard and no answer shows. */
 		if (line != caret_line || view->active == 0 || engine->answered != 0)
 			continue;
-		x = view_boundary_x(view, frame, count, line, engine->expression.caret);
+		x = calc_view_boundary_x(view, frame, count, line, engine->expression.caret);
 		kl_canvas_round(style->canvas, (float)(x - VIEW_CARET_WIDTH / 2), (float)(top + frame->line_height / 10),
 		    (float)VIEW_CARET_WIDTH, (float)(frame->line_height * 8 / 10), 0.0f, style->theme->accent);
 	}
@@ -804,7 +513,7 @@ view_draw_answer(
 	const struct calc_view *view,
 	const struct kl_style *style,
 	const struct calc_engine *engine,
-	const struct view_frame *frame)
+	const struct calc_view_frame *frame)
 {
 	char text[CALC_ANSWER_ROOM];
 	const char *words;
@@ -877,7 +586,7 @@ view_fit(
 static void
 view_draw_right(
 	const struct kl_style *style,
-	const struct view_frame *frame,
+	const struct calc_view_frame *frame,
 	const char *text,
 	unsigned pixels,
 	int bold,
