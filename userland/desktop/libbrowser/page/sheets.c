@@ -331,6 +331,9 @@ static int sheets_link_location(const struct dom_element *element, const char *b
 static int sheets_collect_frame_links(struct page *page);
 static int sheets_link_event_follows(const struct page *page, const struct dom_document *document, size_t left, size_t index, int loading);
 static int sheets_frame_links_scan(struct page *page, struct dom_document *document);
+static int sheets_frame_tree_scan(struct page *page, struct dom_node *root, const char *base);
+static int sheets_frame_style_settle(struct page *page, struct dom_element *element, const char *base);
+static int sheets_is_style_element(const struct dom_node *node);
 static int sheets_add_link_sheet(struct page *page, struct css_engine *engine, struct dom_element *element, struct page_sheet *entry, const struct css_media **chain, struct bind_sheet_waits *waits);
 static int sheets_start_imports(struct page *page, struct page_sheet *entry, struct dom_element *owner, struct bind_window *window, size_t depth);
 static int sheets_frame_style(struct page *page, struct dom_element *element, const char *base, struct page_sheet **found);
@@ -1510,7 +1513,8 @@ sheets_import_find_remembered(
 }
 
 /*
- * Tells whether every sheet a sheet imports (and the ones those import) has arrived or failed; failed is set when one failed.
+ * Tells whether every sheet a sheet imports (and the ones those import) has arrived or failed; failed is set when one
+ * it imports itself failed (what failed further down is not told of, as in other browsers).
  */
 static int
 sheets_imports_settled(
@@ -1531,6 +1535,7 @@ sheets_imports_settled(
 	size_t policies;
 	size_t count;
 	size_t index;
+	int below_failed;
 	int child_settled;
 	int error;
 	int settled;
@@ -1599,7 +1604,8 @@ sheets_imports_settled(
 			settled = 0;
 			continue;
 		}
-		child_settled = sheets_imports_settled(page, imported, NULL, window, depth + 1U, failed);
+		below_failed = 0;
+		child_settled = sheets_imports_settled(page, imported, NULL, window, depth + 1U, &below_failed);
 		if (!child_settled)
 			settled = 0;
 	}
@@ -3856,12 +3862,9 @@ sheets_free(
 }
 
 /*
- * Fires the load (or error) event of the links whose sheets arrived since
- * the last styling; a handler may change the document, which styles it again.
- * A layout or a script of the page that styled them in (a geometry or style
- * query) runs no handler: the events wait for page_set_time.
+ * Scans a frame's document for stylesheet links, and style elements that import others, whose sheets have not yet
+ * fired load/error, starting fetches and queuing the event of the settled ones.
  */
-/* Scans a frame's document for stylesheet links whose sheets have not yet fired load/error, starting fetches and queuing settled ones. */
 static int
 sheets_frame_links_scan(
 	struct page *page,
@@ -3869,13 +3872,6 @@ sheets_frame_links_scan(
 {
 	struct net_url url;
 	struct wb_buffer base;
-	struct wb_buffer location;
-	struct dom_node *walk;
-	struct dom_element *element;
-	struct bind_window *elem_window;
-	struct page_sheet *entry;
-	int settled;
-	int failed;
 	int error;
 
 	if (document == NULL)
@@ -3890,16 +3886,64 @@ sheets_frame_links_scan(
 		wb_buffer_release(&base);
 		return error == ENOMEM ? error : 0;
 	}
-	walk = bind_following(&document->node, &document->node);
+
+	/* The document's own tree, and the shadow trees in it. */
+	error = sheets_frame_tree_scan(page, &document->node, wb_buffer_string(&base));
+	wb_buffer_release(&base);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: what has settled is queued. */
+	return 0;
+}
+
+/* Scans one tree of a frame's document, and the shadow trees in it, as sheets_frame_links_scan says. */
+static int
+sheets_frame_tree_scan(
+	struct page *page,
+	struct dom_node *root,
+	const char *base)
+{
+	struct wb_buffer location;
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct bind_window *elem_window;
+	struct page_sheet *entry;
+	int style;
+	int settled;
+	int failed;
+	int error;
+
+	/* Each element of the tree, in order. */
+	walk = bind_following(root, root);
 	while (walk != NULL) {
 		if (walk->type == DOM_ELEMENT) {
 			element = (struct dom_element *)walk;
+
+			/* A style element's event waits for its imports (one that imports nothing had its own queued). */
+			style = 0;
+			if ((element->node.flags & DOM_NODE_LINK_LOADED) == 0U)
+				style = sheets_is_style_element(walk);
+			if (style) {
+				error = sheets_frame_style_settle(page, element, base);
+				if (error == ENOMEM)
+					return error;
+			}
+
+			/* Its shadow tree. */
+			if (element->shadow_root != NULL) {
+				error = sheets_frame_tree_scan(page, element->shadow_root, base);
+				if (error != 0)
+					return error;
+			}
+
+			/* A link's sheet. */
 			if (dom_element_is(walk, DOM_NS_HTML, DOM_TAG_LINK) &&
 			    (element->node.flags & DOM_NODE_LINK_LOADED) == 0U) {
 				wb_buffer_init(&location);
 				entry = NULL;
 				elem_window = sheets_element_window(page, element);
-				error = sheets_link_location(element, wb_buffer_string(&base), &location);
+				error = sheets_link_location(element, base, &location);
 				if (error == 0) {
 					error = sheets_link_external(page, element, wb_buffer_string(&location), elem_window, 0, &entry);
 					if (error == 0 && entry != NULL) {
@@ -3924,15 +3968,50 @@ sheets_frame_links_scan(
 					}
 				}
 				wb_buffer_release(&location);
-				if (error == ENOMEM) {
-					wb_buffer_release(&base);
+				if (error == ENOMEM)
 					return error;
-				}
 			}
 		}
-		walk = bind_following(walk, &document->node);
+		walk = bind_following(walk, root);
 	}
-	wb_buffer_release(&base);
+
+	/* Succeeded: what has settled is queued. */
+	return 0;
+}
+
+/* Starts what a style element of a frame's document imports, and queues its load (or error) event once all of it has arrived or failed. */
+static int
+sheets_frame_style_settle(
+	struct page *page,
+	struct dom_element *element,
+	const char *base)
+{
+	struct page_sheet *entry;
+	struct bind_window *window;
+	int failed;
+	int settled;
+	int error;
+
+	/* The element's sheet; none when it imports nothing. */
+	error = sheets_frame_style(page, element, base, &entry);
+	if (error != 0)
+		return error;
+	if (entry == NULL)
+		return 0;
+
+	/* Something it imports is still on its way. */
+	window = sheets_element_window(page, element);
+	failed = 0;
+	settled = sheets_imports_settled(page, entry, element, window, 1, &failed);
+	if (!settled)
+		return 0;
+
+	/* The event, once. */
+	error = sheets_queue_link_event(page, element, NULL, failed);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the event waits. */
 	return 0;
 }
 
@@ -4629,6 +4708,12 @@ page_style_parsed(
 	return 0;
 }
 
+/*
+ * Fires the load (or error) event of the links whose sheets arrived since
+ * the last styling; a handler may change the document, which styles it again.
+ * A layout or a script of the page that styled them in (a geometry or style
+ * query) runs no handler: the events wait for page_set_time.
+ */
 int
 page_sheets_fire_links(
 	struct page *page)
@@ -5156,7 +5241,7 @@ sheets_start_imports(
  * its style elements that import others: starts their sheets
  * (SHEETS_FRAME_START), tells whether any is still on its way
  * (SHEETS_FRAME_PENDING, *pending), or fires the load (or error) event of
- * the links whose sheet is in or failed (SHEETS_FRAME_FIRE, in window).
+ * those whose sheet is in or failed (SHEETS_FRAME_FIRE, in window).
  * SHEETS_FRAME_BLOCKING starts them too and tells whether one the parser's
  * scripts wait for is still on its way (*pending): one a parser's link or
  * style element names or imports, whose media hold.
@@ -5209,10 +5294,10 @@ sheets_frame_walk(
 		return error == ENOMEM ? error : 0;
 	}
 
-	/* The style elements are left out when they have no event here, or none imported and nothing changed the document (or the CSSOM a sheet) since. */
+	/* The style elements are left out when none imported and nothing changed the document (or the CSSOM a sheet) since. */
 	generation = document->generation;
 	imports = 0;
-	skipped = mode == SHEETS_FRAME_FIRE || (document->style_imports_none && document->style_imports_generation == generation);
+	skipped = document->style_imports_none && document->style_imports_generation == generation;
 
 	/* Each link and style element of the connected document, in order. */
 	walk = bind_following(&document->node, &document->node);
@@ -5287,7 +5372,7 @@ sheets_frame_walk(
 			failed = entry->failed;
 			if (!entry->failed && entry->sheet != NULL && css_sheet_import_count(entry->sheet) != 0U) {
 				failed = 0;
-				settled = sheets_imports_settled(page, entry, NULL, window, 1, &failed);
+				settled = sheets_imports_settled(page, entry, style ? element : NULL, window, 1, &failed);
 			}
 			if (settled) {
 				element->node.flags |= DOM_NODE_LINK_LOADED;
@@ -5406,15 +5491,21 @@ sheets_frame_media_holds(
 	return css_engine_media_holds(engine, chain[0]);
 }
 
-/* Fires the load (or error) event of the links of a frame's document whose sheets are in or failed. */
+/* Fires the load (or error) event of the links of a frame's document, and of its style elements that import others, whose sheets are in or failed. */
 int
 page_sheets_frame_fire(
 	struct page *page,
 	struct bind_window *window)
 {
 	int pending;
+	int error;
 
-	/* The links' events. */
+	/* The events queued as the sheets arrived come before the document's own load. */
+	error = page_sheets_fire_links(page);
+	if (error != 0 || window->detached)
+		return error;
+
+	/* The links' and the styles' events that none queued. */
 	return sheets_frame_walk(page, window->document, window, SHEETS_FRAME_FIRE, &pending);
 }
 
