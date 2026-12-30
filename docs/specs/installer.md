@@ -147,7 +147,9 @@ through the helper. Each screen's Next is refused as follows.
 | How to use the disk | the whole disk, or a free space on it | nothing chosen, or the way chosen is not open on the disk |
 | Free space (only for a free space) | the free space and the size used of it, partitions marked for deletion; nothing is written | see **Free space** below |
 | Install | items, the default packages and firmware licences | the root is too small, or Firmware is on without accepting its licences |
-| User | name, display name, password, PIN, automatic login, hostname | a field breaks its rule |
+| User | name, display name, automatic login, hostname | a field breaks its rule |
+| PIN | the PIN, typed twice with a keypad | always: OK, the arrow or Enter ends a typing and goes on |
+| Password | the user's password, typed twice | the password is empty or breaks its rule, or the two differ |
 | Confirm | the whole plan | with the whole disk, the erase box is not ticked; with a free space, the size no longer holds, or partitions are marked for deletion and the box is not ticked |
 | Progress, Failure, Finished | steps and bytes; the failing step and what the target now holds (Start over or Close); how to start the installed system | |
 
@@ -223,10 +225,21 @@ Rules the screens apply (the helper checks them again, section 4.3):
   UFS root; with the whole disk the root takes the rest of the disk.
 - **User.** Login name: a lower-case letter followed by lower-case letters,
   digits, `-` and `_`, at most 32 bytes, not `root` or a system account;
-  display name at most 64 bytes; the password non-empty and repeated; a PIN
-  of four to six digits, repeated, which the user signs in with at the login
-  and lock screens; hostname of lower-case letters, digits and `-`, at most 63
-  bytes. No password is asked for root. Automatic login can always be chosen.
+  display name at most 64 bytes; hostname of lower-case letters, digits and
+  `-`, at most 63 bytes. Automatic login can always be chosen.
+- **PIN.** Four to six digits, which the user signs in with at the login and
+  lock screens. It has its own screen with a field, shown as dots, and a keypad.
+  Neither the keyboard on the screen nor an input method comes up for the field;
+  the computer's keyboard types into it. A first typing that is not four to six
+  digits is refused, and a second typing that differs from the first starts
+  both again. Back from the Password screen also starts the PIN again.
+- **Password.** Non-empty and typed twice; it serves SSH, the text screen and
+  the times when the PIN cannot be used. No password is asked for root: the
+  installed system's root has no usable password, so the system is administered
+  with `sudo`. A system configured without `sudo` needs another means of
+  administration, and the installer then gives root the user's password (4.4).
+  The Confirm screen says how the user signs in, and whether root is locked or
+  has the user's password (by whether a `setid` record of the index names sudo).
 
 Text is translated through the `installer` domain and follows the desktop's
 language.

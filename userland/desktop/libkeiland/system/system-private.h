@@ -213,6 +213,10 @@ struct system_view {
 	unsigned key_touch;
 	unsigned methods_known;
 	unsigned methods;
+	unsigned sign_in_known;
+	unsigned sign_in_pin;
+	unsigned sign_in_secure;
+	unsigned sign_in_password;
 	struct kl_sharing_state sharing;
 	struct kl_sharing_state sharing_pending;
 	unsigned sharing_touched;
