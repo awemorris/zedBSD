@@ -224,12 +224,12 @@ struct list_control_colors {
 
 /* The strokes of a checked checkbox's tick, and of a select's arrow, in shares of the square they are drawn in (list_strokes). */
 static const float list_tick[2][4][2] = {
-	{ { 0.2566f, 0.4434f }, { 0.3934f, 0.5802f }, { 0.4066f, 0.8198f }, { 0.1434f, 0.5566f } },
+	{ { 0.2566f, 0.4434f }, { 0.4300f, 0.6168f }, { 0.4066f, 0.8198f }, { 0.1434f, 0.5566f } },
 	{ { 0.3934f, 0.5802f }, { 0.7375f, 0.1500f }, { 0.8625f, 0.2500f }, { 0.4066f, 0.8198f } }
 };
 static const float list_select_mark[2][4][2] = {
-	{ { 0.12f, 0.27f }, { 0.50f, 0.65f }, { 0.50f, 0.87f }, { 0.01f, 0.38f } },
-	{ { 0.88f, 0.27f }, { 0.50f, 0.65f }, { 0.50f, 0.87f }, { 0.99f, 0.38f } }
+	{ { 0.19f, 0.22f }, { 0.55f, 0.60f }, { 0.50f, 0.82f }, { 0.04f, 0.34f } },
+	{ { 0.81f, 0.22f }, { 0.50f, 0.55f }, { 0.50f, 0.82f }, { 0.96f, 0.34f } }
 };
 
 /* How round the corners of the theme's buttons and fields are, in its pixels. */
@@ -10637,7 +10637,12 @@ list_strokes(
 	float cross;
 	float left;
 	float right;
+	float cover;
 	layout_unit row;
+	uint32_t alpha;
+	int column;
+	int last;
+	int run;
 	int stroke;
 	int corner;
 
@@ -10657,9 +10662,23 @@ list_strokes(
 				right = fmaxf(right, cross);
 			}
 
-			/* A stroke the row misses has no width, and draws nothing. */
-			list_rect(walk, x + (layout_unit)lroundf(left * (float)side), y + row,
-			    (layout_unit)lroundf((right - left) * (float)side), LAYOUT_UNIT, color);
+			/* A stroke the row misses draws nothing; of the others, a pixel an end is in is as faint as it is little covered. */
+			if (left >= right)
+				continue;
+			left = layout_to_px(x) + left * layout_to_px(side);
+			right = layout_to_px(x) + right * layout_to_px(side);
+			last = (int)ceilf(right);
+			for (column = (int)floorf(left); column < last; column += run) {
+				/* The pixels wholly between the ends are one rectangle. */
+				run = 1;
+				if ((float)column >= left && (float)(column + 1) <= right)
+					run = (int)floorf(right) - column;
+				cover = 1.0f;
+				if (run == 1)
+					cover = fminf(right, (float)(column + 1)) - fmaxf(left, (float)column);
+				alpha = (uint32_t)((float)(color >> 24) * cover + 0.5f);
+				list_rect(walk, column * LAYOUT_UNIT, y + row, run * LAYOUT_UNIT, LAYOUT_UNIT, (alpha << 24) | (color & 0x00ffffffU));
+			}
 		}
 	}
 }
