@@ -33,6 +33,7 @@
 #define KEY_A		30U
 #define KEY_Q		16U
 #define KEY_DOWN_CODE	108U
+#define KEY_DELETE_CODE	111U
 
 /* The moment of the sample, 2026-12-30 15:00 in Tokyo, and its visits. */
 #define NOW_MS		1798610400000LL
@@ -76,9 +77,11 @@ static int height = 620;
 static uint64_t now_us = 1000000U;
 static struct library_act chosen;
 static char chosen_url[256];
+static char chosen_host[256];
 
 static void check(int ok, const char *what);
 static void draw(void);
+static void keep(const struct library_act *act);
 static void frames(void);
 static void press(uint32_t key, unsigned modifiers);
 static void click(int x, int y);
@@ -95,6 +98,9 @@ static void test_words(void);
 static void test_search(void);
 static void test_open(void);
 static void test_japanese(void);
+static void take_after(const char *without);
+static void test_remove(void);
+static void test_menu(void);
 static void test_pictures(void);
 static void test_speed(void);
 static void write_picture(const char *name, int pixel_width, int pixel_height);
@@ -185,10 +191,31 @@ draw(void)
 	rows_drawn = 0U;
 	now_us += 20000U;
 	library_view_draw(&view, ui, &style, width, height, now_us, &act);
-	if (act.kind != LIBRARY_ACT_NONE) {
-		chosen = act;
-		(void)snprintf(chosen_url, sizeof(chosen_url), "%s", act.url);
+	if (act.kind != LIBRARY_ACT_NONE)
+		keep(&act);
+}
+
+/* Keeps what a frame or a menu chose, with copies of its words. */
+static void
+keep(
+	const struct library_act *act)
+{
+	const char *url;
+	const char *host;
+
+	chosen = *act;
+	url = act->url;
+	host = NULL;
+	if (act->kind == LIBRARY_ACT_ERASE) {
+		url = act->erase.url;
+		host = act->erase.host;
 	}
+	chosen_url[0] = '\0';
+	if (url != NULL)
+		(void)snprintf(chosen_url, sizeof(chosen_url), "%s", url);
+	chosen_host[0] = '\0';
+	if (host != NULL)
+		(void)snprintf(chosen_host, sizeof(chosen_host), "%s", host);
 }
 
 /* Draws as the window would: the keys nothing took go to the view, until nothing is left to show. */
@@ -520,6 +547,196 @@ test_japanese(void)
 	check(find("12月1日") != NULL && find("2025年11月5日") != NULL, "the dates in Japanese");
 }
 
+/* The sample's visits without one URL (or without today's, for NULL "today"), taken as the read after an erase. */
+static void
+take_after(
+	const char *without)
+{
+	static const struct {
+		long long when_ms;
+		const char *url;
+		const char *title;
+	} sample[] = {
+		{ AT_LAST_YEAR, "https://old.example/", "Old" },
+		{ AT_DECEMBER, "https://dec.example/", "December" },
+		{ AT_YESTERDAY, "https://y.example/", "Yesterday's page" },
+		{ AT_1300, "https://site.test/notes", "" },
+		{ AT_1402, "https://example.org/cats", "Cats" }
+	};
+	struct history_list list;
+	unsigned index;
+
+	memset(&list, 0, sizeof(list));
+	for (index = 0U; index < 5U; index++) {
+		if (strcmp(sample[index].url, without) == 0)
+			continue;
+		if (strcmp(without, "today") == 0 && sample[index].when_ms >= AT_1300)
+			continue;
+		add(&list, sample[index].when_ms, sample[index].url, sample[index].title);
+	}
+	library_view_erased(&view, 0);
+	library_view_take(&view, &list, 0, NOW_MS);
+	frames();
+}
+
+/* Removing visits with the Delete key: a page, a day, the wait, a failure and the row selected after. */
+static void
+test_remove(void)
+{
+	struct history_list list;
+	int64_t from;
+	int64_t to;
+	char url[64];
+	double scrolled;
+	int i;
+
+	library_day(NOW_MS, &from, &to);
+	view_start();
+	take_sample();
+	frames();
+	click(200, row_y(1));
+	press(KEY_DELETE_CODE, 0U);
+	check(chosen.kind == LIBRARY_ACT_ERASE && strcmp(chosen_url, "https://example.org/cats") == 0 && chosen_host[0] == '\0', "r1 Delete asks to remove the page");
+	check(chosen.erase.from_ms == from && chosen.erase.to_ms == to, "r1 on that day alone");
+	press(KEY_DELETE_CODE, 0U);
+	check(view.busy && chosen.kind == LIBRARY_ACT_NONE, "r10 nothing is removed while one removal runs");
+	take_after("https://example.org/cats");
+	check(!view.busy && view.list.selected == 1 && view.rows.count == 8U, "r8 the row at the same place is selected after");
+	check(strcmp(view.visits.visits[view.rows.rows[1].visit].url, "https://site.test/notes") == 0, "r8 which is the next page");
+
+	view_start();
+	take_sample();
+	frames();
+	click(200, row_y(0));
+	press(KEY_DELETE_CODE, 0U);
+	check(chosen.kind == LIBRARY_ACT_ERASE && chosen_url[0] == '\0' && chosen_host[0] == '\0', "r2 Delete on a heading asks to remove the day");
+	check(chosen.erase.from_ms == from && chosen.erase.to_ms == to, "r2 the whole of that day");
+	take_after("today");
+	check(view.list.selected == 1 && !view.rows.rows[1].heading, "r8 after a day, the page below the heading at its place");
+
+	view_start();
+	take_sample();
+	frames();
+	click(200, row_y(8));
+	press(KEY_DELETE_CODE, 0U);
+	take_after("https://old.example/");
+	check(view.rows.count == 7U && view.list.selected == 6, "r8 after the last row, the new last row");
+
+	view_start();
+	take_sample();
+	frames();
+	click(200, row_y(1));
+	press(KEY_DELETE_CODE, 0U);
+	library_view_erased(&view, EIO);
+	frames();
+	check(!view.busy && view.list.selected == 1 && find("The history could not be changed.") != NULL, "r9 a failed removal is said");
+	check(find("Cats") != NULL, "r9 and nothing is taken from the list");
+	library_view_quiet(&view);
+	frames();
+	check(find("The history could not be changed.") == NULL, "r9 the next action takes the word away");
+
+	click(200, 8 + 12 + style.theme->control_height / 2);
+	press(KEY_C, 0U);
+	view.list.selected = 1;
+	press(KEY_DELETE_CODE, 0U);
+	check(view.typing && chosen.kind == LIBRARY_ACT_NONE, "r1 Delete in the search is the field's");
+
+	view_start();
+	memset(&list, 0, sizeof(list));
+	for (i = 0; i < 100; i++) {
+		(void)snprintf(url, sizeof(url), "https://example.org/%d", i);
+		add(&list, AT_1402 - (long long)i * 1000LL, url, "A page");
+	}
+	library_view_take(&view, &list, 0, NOW_MS);
+	frames();
+	view.list.scroll.y = 400.0;
+	view.list.selected = 20;
+	scrolled = view.list.scroll.y;
+	memset(&list, 0, sizeof(list));
+	for (i = 1; i < 100; i++) {
+		(void)snprintf(url, sizeof(url), "https://example.org/%d", i);
+		add(&list, AT_1402 - (long long)i * 1000LL, url, "A page");
+	}
+	library_view_erased(&view, 0);
+	library_view_take(&view, &list, 0, NOW_MS);
+	frames();
+	check(view.list.scroll.y == scrolled, "r8 the scroll is kept");
+}
+
+/* The rows' menu: its rows, what each asks, and the right button and a long press on a row. */
+static void
+test_menu(void)
+{
+	struct kl_menu_entry rows[LIBRARY_MENU_ROWS];
+	struct library_act act;
+	const char *host;
+	struct history_list list;
+	size_t count;
+	size_t length;
+
+	view_start();
+	take_sample();
+	frames();
+	click(200, row_y(1));
+	length = library_view_site(&view, &host);
+	check(length == strlen("example.org") && strncmp(host, "example.org", length) == 0, "r3 the host of the row chosen");
+	count = library_view_menu_rows(&view, rows, LIBRARY_MENU_ROWS);
+	check(count == 6U && strcmp(rows[0].label, "Open") == 0 && strcmp(rows[1].label, "Open in New Tab") == 0 &&
+	    strcmp(rows[2].label, "Copy Link") == 0 && rows[3].type == KL_MENU_ITEM_SEPARATOR &&
+	    strcmp(rows[4].label, "Remove") == 0 && strcmp(rows[5].label, "Remove All from example.org") == 0, "r4 the menu of a page");
+	check(rows[0].action == LIBRARY_MENU_OPEN && rows[1].action == LIBRARY_MENU_OPEN_BEHIND && rows[2].action == LIBRARY_MENU_COPY &&
+	    rows[4].action == LIBRARY_MENU_REMOVE && rows[5].action == LIBRARY_MENU_REMOVE_SITE, "r4 each row asks its own");
+
+	library_view_menu(&view, LIBRARY_MENU_OPEN, &act);
+	check(act.kind == LIBRARY_ACT_OPEN && strcmp(act.url, "https://example.org/cats") == 0, "r4 Open");
+	library_view_menu(&view, LIBRARY_MENU_OPEN_BEHIND, &act);
+	check(act.kind == LIBRARY_ACT_OPEN_BEHIND, "r4 Open in New Tab");
+	library_view_menu(&view, LIBRARY_MENU_COPY, &act);
+	check(act.kind == LIBRARY_ACT_COPY && strcmp(act.url, "https://example.org/cats") == 0, "r4 Copy Link");
+	library_view_menu(&view, LIBRARY_MENU_REMOVE_SITE, &act);
+	keep(&act);
+	check(chosen.kind == LIBRARY_ACT_ERASE && strcmp(chosen_host, "example.org") == 0 && chosen_url[0] == '\0' &&
+	    chosen.erase.from_ms == INT64_MIN && chosen.erase.to_ms == INT64_MAX, "r3 Remove All from the host, of every day");
+	library_view_menu(&view, LIBRARY_MENU_REMOVE, &act);
+	check(act.kind == LIBRARY_ACT_NONE, "r10 nothing more while the removal runs");
+	library_view_erased(&view, EIO);
+	library_view_menu(&view, LIBRARY_MENU_REMOVE, &act);
+	keep(&act);
+	check(chosen.kind == LIBRARY_ACT_ERASE && strcmp(chosen_url, "https://example.org/cats") == 0, "r1 the menu's Remove");
+	library_view_erased(&view, EIO);
+
+	click(200, row_y(0));
+	count = library_view_menu_rows(&view, rows, LIBRARY_MENU_ROWS);
+	check(count == 1U && strcmp(rows[0].label, "Remove") == 0 && rows[0].action == LIBRARY_MENU_REMOVE, "r4 a heading's menu removes alone");
+
+	view_start();
+	memset(&list, 0, sizeof(list));
+	add(&list, AT_1402, "file:///home/a/notes.html", "Notes");
+	library_view_take(&view, &list, 0, NOW_MS);
+	frames();
+	click(200, row_y(1));
+	count = library_view_menu_rows(&view, rows, LIBRARY_MENU_ROWS);
+	check(count == 5U && strcmp(rows[4].label, "Remove") == 0, "r3 a file has no host to remove");
+
+	view_start();
+	take_sample();
+	frames();
+	memset(&chosen, 0, sizeof(chosen));
+	library_view_context(&view, 200, row_y(2));
+	frames();
+	check(chosen.kind == LIBRARY_ACT_MENU && view.list.selected == 2 && chosen.x == 200 && chosen.y == row_y(2), "r12 the right button chooses the row and asks its menu");
+
+	memset(&chosen, 0, sizeof(chosen));
+	now_us += 1000000U;
+	(void)kl_ui_touch_down(ui, 1, now_us, now_us, 200, row_y(1));
+	frames();
+	now_us += 700000U;
+	frames();
+	(void)kl_ui_touch_up(ui, 1, now_us, now_us);
+	frames();
+	check(chosen.kind == LIBRARY_ACT_MENU && view.list.selected == 1, "r12 a long press does too, and opens nothing");
+}
+
 /* The glass panel, and the pictures in each appearance and scale. */
 static void
 test_pictures(void)
@@ -654,6 +871,8 @@ main(
 		test_words();
 		test_search();
 		test_open();
+		test_remove();
+		test_menu();
 		test_pictures();
 		test_japanese();
 	}

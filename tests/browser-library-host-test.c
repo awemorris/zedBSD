@@ -56,6 +56,7 @@ static void test_failing(void);
 static void test_closing(void);
 static void test_none(void);
 static void test_answers(void);
+static void test_after_erase(void);
 
 /* Counts the appends, then does the real one. */
 int
@@ -400,6 +401,42 @@ test_answers(void)
 	shell_library_close(library);
 }
 
+/* Case 14: a visit that comes after an erase was asked stays, one of this program or of another on the same folder. */
+static void
+test_after_erase(void)
+{
+	struct shell_library_answer answer;
+	struct shell_library *first;
+	struct shell_library *second;
+	struct history_erase erase;
+	char directory[600];
+	char folder[640];
+	int error;
+	int got;
+
+	first = open_in("after", folder, sizeof(folder));
+	snprintf(directory, sizeof(directory), "%s/after", root);
+	error = shell_library_open(&second, directory, wake, NULL);
+	check(error == 0, "14 another program's library on the same folder");
+	shell_library_visit(first, TEST_NOW, "https://e.org/old", "Old");
+	erase.from_ms = INT64_MIN;
+	erase.to_ms = INT64_MAX;
+	erase.url = NULL;
+	erase.host = NULL;
+	check(shell_library_erase(first, &erase) == 0, "14 everything is erased");
+	shell_library_visit(first, TEST_NOW + 1, "https://e.org/own", "Own");
+	got = wait_answer(first, &answer);
+	check(got && answer.kind == SHELL_LIBRARY_ERASED && answer.error == 0 && answer.removed == 1U, "14 the old visit is gone");
+	shell_library_visit(second, TEST_NOW + 2, "https://e.org/other", "Other");
+	shell_library_close(second);
+	check(shell_library_load(first) == 0, "14 a load after");
+	got = wait_answer(first, &answer);
+	check(got && answer.kind == SHELL_LIBRARY_HISTORY && answer.list.count == 2U, "14 the visits that came after stay");
+	if (got)
+		history_release(&answer.list);
+	shell_library_close(first);
+}
+
 int
 main(
 	int argc,
@@ -416,6 +453,7 @@ main(
 	test_closing();
 	test_none();
 	test_answers();
+	test_after_erase();
 	if (failures != 0) {
 		printf("browser-library-host-test: FAIL (%d)\n", failures);
 		return 1;
