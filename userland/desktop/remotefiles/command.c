@@ -82,6 +82,7 @@ struct command {
 	char password[COMMAND_SECRET_SIZE];
 	int have_password;		/* --password-fd's, not used yet */
 	int used_password;
+	int gave_up;			/* the user said no: what is asked after it is turned down too */
 };
 
 /* The signal that arrived while a question waited, and the pipe it wakes the wait by. */
@@ -116,6 +117,7 @@ static void command_needs(const char *name);
 static void command_failed(const struct rf_client_server *server);
 static void command_refused(const struct rf_client_result *result, const char *name);
 static void command_busy(uint32_t busy);
+static void command_changes(uint32_t pending, const char *name, const char *tail);
 static int command_ask(const char *prompt, int echo, char *out, size_t size);
 static int command_ask_read(int terminal, int wake, char *out, size_t size);
 static void command_on_signal(int number);
@@ -557,10 +559,7 @@ command_disconnect(
 		return 1;
 	}
 	if (result.pending != 0U) {
-		fprintf(stderr,
-			"remotefiles: %lu changes made to \"%s\" were not sent yet. Use --force to disconnect anyway.\n",
-			(unsigned long)result.pending,
-			server.entry.name);
+		command_changes(result.pending, server.entry.name, "yet. Use --force to disconnect anyway.");
 		return 1;
 	}
 
@@ -602,10 +601,7 @@ command_remove(
 	if (status != 0)
 		return status;
 	if (result.error == ENOTEMPTY) {
-		fprintf(stderr,
-			"remotefiles: %lu changes made to \"%s\" were not sent and would be lost. Use --discard to remove it anyway.\n",
-			(unsigned long)result.pending,
-			server.entry.name);
+		command_changes(result.pending, server.entry.name, "and would be lost. Use --discard to remove it anyway.");
 		return 1;
 	}
 	if (result.error == EBUSY) {
@@ -634,6 +630,7 @@ command_leave(
 	enum rf_client_state state;
 	uint32_t ticket;
 	int64_t start_ms;
+	int64_t now_ms;
 	int status;
 	int same;
 	int error;
@@ -663,10 +660,7 @@ command_leave(
 		if (result.pending == 0U)
 			break;
 		if (options->discard == 0) {
-			fprintf(stderr,
-				"remotefiles: %lu changes made to \"%s\" were not sent and would be lost. Use --discard to remove it anyway.\n",
-				(unsigned long)result.pending,
-				server->entry.name);
+			command_changes(result.pending, server->entry.name, "and would be lost. Use --discard to remove it anyway.");
 			return 1;
 		}
 		how = "now";
@@ -687,7 +681,8 @@ command_leave(
 			fprintf(stderr, "remotefiles: Remote Files did not start.\n");
 			return 1;
 		}
-		if (command_now_ms() - start_ms >= COMMAND_LEAVE_MS) {
+		now_ms = command_now_ms();
+		if (now_ms - start_ms >= COMMAND_LEAVE_MS) {
 			fprintf(stderr, "remotefiles: \"%s\" did not disconnect.\n", server->entry.name);
 			return 1;
 		}
@@ -1088,6 +1083,12 @@ command_question(
 	const char *again;
 	int error;
 
+	/* A try that was queued before the user said no asks again; it is turned down. */
+	if (command->gave_up != 0) {
+		(void)rf_client_cancel(command->client, question->number);
+		return 0;
+	}
+
 	command_printable(subject, sizeof(subject), question->subject);
 	command_printable(detail, sizeof(detail), question->detail);
 	again = question->again != 0 ? "That was not right.\n" : "";
@@ -1144,6 +1145,7 @@ command_answer_secret(
 	}
 	error = command_ask(prompt, 0, secret, sizeof(secret));
 	if (error == ECANCELED) {
+		command->gave_up = 1;
 		(void)rf_client_cancel(command->client, question->number);
 		return 0;
 	}
@@ -1182,6 +1184,7 @@ command_answer_yes(
 	for (;;) {
 		error = command_ask(prompt, 1, line, sizeof(line));
 		if (error == ECANCELED) {
+			command->gave_up = 1;
 			(void)rf_client_cancel(command->client, question->number);
 			return 0;
 		}
@@ -1195,10 +1198,12 @@ command_answer_yes(
 			break;
 		prompt = "Type yes or no: ";
 	}
-	if (yes == 0)
+	if (yes == 0) {
 		(void)rf_client_answer(command->client, question->number, NULL, NULL, 0);
-	else
-		(void)rf_client_cancel(command->client, question->number);
+		return 0;
+	}
+	command->gave_up = 1;
+	(void)rf_client_cancel(command->client, question->number);
 	return 0;
 }
 
@@ -1272,6 +1277,19 @@ command_refused(
 		fprintf(stderr, "remotefiles: %s\n", strerror(result->error));
 		break;
 	}
+}
+
+/* Says that changes were not sent; tail ends the sentence. */
+static void
+command_changes(
+	uint32_t pending,
+	const char *name,
+	const char *tail)
+{
+	if (pending == 1U)
+		fprintf(stderr, "remotefiles: 1 change made to \"%s\" was not sent %s\n", name, tail);
+	else
+		fprintf(stderr, "remotefiles: %lu changes made to \"%s\" were not sent %s\n", (unsigned long)pending, name, tail);
 }
 
 /* Says that files are open. */

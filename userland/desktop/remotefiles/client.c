@@ -11,9 +11,10 @@
  *
  * The parent is started by the compositor when it sees the held marker.  While
  * the client waits for it, the marker is made again and the watch is opened
- * again every 2 seconds, as the watch's own reconnection waits longer each time
- * and would see a new parent late.  After 15 seconds the parent counts as
- * absent; it is looked for every 10 seconds then.
+ * again every 2 seconds and once more shortly before it is given up, as the
+ * watch's own reconnection waits longer each time and would see a new parent
+ * late.  After 15 seconds the parent counts as absent; it is looked for every
+ * 10 seconds then.
  *
  * Only one LIST and one QUESTIONS are under way at a time.  A client that
  * answers says so first after each connection, so that a request queued after
@@ -45,6 +46,7 @@
 #define CLIENT_ABSENT_MS	15000LL
 #define CLIENT_RETRY_MS		2000LL
 #define CLIENT_LOOK_MS		10000LL
+#define CLIENT_LAST_MS		500LL
 
 /* The requests that wait or are under way, and the results not taken. */
 #define CLIENT_REQUESTS_MOST	16U
@@ -637,6 +639,7 @@ client_state(
 	int running,
 	int64_t now_ms)
 {
+	int64_t last_ms;
 	int needed;
 
 	/* A parent that went: something asked or registered asks for it again. */
@@ -683,6 +686,11 @@ client_state(
 			client_hold(client);
 			client_watch_again(client);
 			client->next_ms = now_ms + CLIENT_RETRY_MS / RF_TIME_DIV;
+
+			/* One more look shortly before it is given up, for one that came late. */
+			last_ms = client->started_ms + (CLIENT_ABSENT_MS - CLIENT_LAST_MS) / RF_TIME_DIV;
+			if (now_ms < last_ms && client->next_ms > last_ms)
+				client->next_ms = last_ms;
 		}
 		return;
 	}
@@ -880,8 +888,7 @@ client_take_result(
 	/* What a success or a refusal tells. */
 	client_copy_text(root, "detail", result.detail, sizeof(result.detail));
 	client_copy_text(root, "name", result.name, sizeof(result.name));
-	if (ol_json_text(root, "id") != NULL)
-		client_copy_text(root, "id", result.id, sizeof(result.id));
+	client_copy_text(root, "id", result.id, sizeof(result.id));
 	number = 0;
 	error = ol_json_integer(root, "busy", &number);
 	if (error == 0 && number > 0)
@@ -1185,7 +1192,12 @@ client_queue_server(
 	if (body == NULL)
 		return ENOMEM;
 	server = mj_new(MJ_OBJECT);
-	if (server == NULL || mj_attach(body, "server", server) != 0) {
+	if (server == NULL) {
+		mj_free(body);
+		return ENOMEM;
+	}
+	error = mj_attach(body, "server", server);
+	if (error != 0) {
 		mj_free(server);
 		mj_free(body);
 		return ENOMEM;
