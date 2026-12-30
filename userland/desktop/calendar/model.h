@@ -186,4 +186,16 @@ int cal_model_loaded(void);
 int cal_model_rings(int64_t after, int64_t until, uint64_t hidden, int (*each)(void *context, long item, const struct ce_ring *ring), void *context);
 int64_t cal_model_ring_next(int64_t until, uint64_t hidden);
 
+/* An event of an account looked at for alarms beside the store's: its group, its calendar's own alarms and the number it is given back with. */
+struct cal_alarmed {
+	const struct ce_group *group;
+	const int *standard;
+	size_t standard_count;
+	long item;
+};
+
+/* The same for those events, the caller's choice of which calendars may remind. */
+int cal_model_other_rings(const struct cal_alarmed *events, size_t count, int64_t after, int64_t until, int (*each)(void *context, long item, const struct ce_ring *ring), void *context);
+int64_t cal_model_other_ring_next(const struct cal_alarmed *events, size_t count, int64_t until);
+
 #endif
