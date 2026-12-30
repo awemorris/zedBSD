@@ -702,7 +702,7 @@ msg	This display cannot be captured.	このディスプレイは撮影できま�
 # userland/desktop/wayland/record-panel.c:784, userland/desktop/wayland/record.c:1174, userland/desktop/wayland/record.c:1520
 msg	Screen recording is not available on this device yet.	このデバイスでは画面の録画はまだ使えません。
 # userland/desktop/wayland/record-panel.c:786, userland/desktop/wayland/record.c:1253
-msg	This window is too small to record.	このウィンドウは小さすぎて録画できません。
+msg	This window is too small to record.	このウインドウは小さすぎて録画できません。
 # userland/desktop/wayland/record-panel.c:798, userland/desktop/wayland/record-panel.c:1026
 ctx	record	Start	開始
 # userland/desktop/wayland/record-panel.c:880
@@ -716,13 +716,13 @@ msg	Microphone	マイク
 # userland/desktop/wayland/record-panel.c:1129
 ctx	record	Screen	画面
 # userland/desktop/wayland/record-panel.c:1130
-ctx	record	Window	ウィンドウ
+ctx	record	Window	ウインドウ
 # userland/desktop/wayland/record-panel.c:1131
 ctx	record	Area	範囲
 # userland/desktop/wayland/record.c:1167, userland/desktop/wayland/record.c:1174, userland/desktop/wayland/record.c:1234
 msg	Recording not started	録画を開始できませんでした
 # userland/desktop/wayland/record.c:1244, userland/desktop/wayland/record.c:2362
-msg	The window was closed.	ウィンドウが閉じられました。
+msg	The window was closed.	ウインドウが閉じられました。
 # userland/desktop/wayland/record.c:1904, userland/desktop/wayland/record.c:1997, userland/desktop/wayland/record.c:2188
 msg	The recording stopped.	録画が停止しました。
 # userland/desktop/wayland/record.c:2189, userland/desktop/wayland/record.c:2277, userland/desktop/wayland/record.c:2305
@@ -752,7 +752,7 @@ msg	The display changed.	ディスプレイの設定が変わりました。
 # userland/desktop/wayland/record.c:2356
 msg	The graphics device was reset.	グラフィックスがリセットされました。
 # userland/desktop/wayland/record.c:2360
-msg	The window changed its size.	ウィンドウの大きさが変わりました。
+msg	The window changed its size.	ウインドウの大きさが変わりました。
 # userland/desktop/wayland/record.c:2414
 msg	The disk is almost full	ディスクの空きが残りわずかです
 # userland/desktop/wayland/record.c:2414
