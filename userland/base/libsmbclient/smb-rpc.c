@@ -431,15 +431,19 @@ smb_rpc_bind_check(
 	size_t at;
 	unsigned result;
 
-	/* Only a whole answer to the bind. */
+	/* Only a whole answer. */
 	if (answer->error != 0 || !answer->whole)
 		return EPROTO;
+
+	/* Only the answer to the bind. */
 	if (answer->call != RPC_CALL_BIND)
 		return EPROTO;
 
 	/* A server that refuses the whole bind says so with a bind_nak. */
 	if (answer->type == RPC_TYPE_BIND_NAK)
 		return EOPNOTSUPP;
+
+	/* Anything else than a bind_ack is no answer to a bind. */
 	if (answer->type != RPC_TYPE_BIND_ACK)
 		return EPROTO;
 
@@ -482,17 +486,23 @@ smb_rpc_share(
 	size_t length;
 	int error;
 
-	/* Only a whole answer; a fault says why the call did not succeed. */
+	/* Only a whole answer. */
 	if (answer->error != 0 || !answer->whole)
 		return EPROTO;
+
+	/* A fault says why the call did not succeed. */
 	if (answer->verdict != 0)
 		return answer->verdict;
 
 	/* Only the answer to the list. */
 	if (answer->type != RPC_TYPE_RESPONSE || answer->call != RPC_CALL_ENUM)
 		return EPROTO;
+
+	/* A list that did not read, or that the server refused, gives no share. */
 	if (answer->share_error != 0)
 		return answer->share_error;
+
+	/* Past the last share. */
 	if (index >= answer->share_count)
 		return ENOENT;
 
@@ -604,6 +614,7 @@ rpc_fragment_start(
 	flags = head[3];
 	call = smb_get32(head + 12U);
 	if (answer->fragments == 0) {
+		/* It must be marked as the first. */
 		if ((flags & RPC_FLAG_FIRST) == 0)
 			return EPROTO;
 		answer->type = type;
@@ -616,10 +627,12 @@ rpc_fragment_start(
 		return EPROTO;
 	}
 
-	/* The answer stays within its limits, told before any room is made for it. */
+	/* The answer stays within its count of fragments. */
 	answer->fragments++;
 	if (answer->fragments > RPC_FRAGMENTS_MAX)
 		return EPROTO;
+
+	/* And within its bytes, told before any room is made for them. */
 	answer->total += length;
 	if (answer->total > RPC_ANSWER_MAX)
 		return EPROTO;
@@ -746,10 +759,16 @@ rpc_shares_read(
 	array = rpc_read_long(&reader);
 	if (reader.failed)
 		return 0;
-	if (level != RPC_LEVEL || tag != RPC_LEVEL || container == 0)
+
+	/* The level asked for, told twice. */
+	if (level != RPC_LEVEL || tag != RPC_LEVEL)
 		return 0;
-	if (count > RPC_SHARES_MAX)
+
+	/* A container, with no more shares than a list may hold. */
+	if (container == 0 || count > RPC_SHARES_MAX)
 		return 0;
+
+	/* Shares need an array. */
 	if (array == 0 && count != 0)
 		return 0;
 
@@ -758,6 +777,8 @@ rpc_shares_read(
 		most = rpc_read_long(&reader);
 		if (reader.failed)
 			return 0;
+
+		/* It holds what the count says, and its parts are in the stub. */
 		if (most < count || most > (reader.size - reader.at) / RPC_SHARE_ENTRY)
 			return 0;
 	}
@@ -873,11 +894,19 @@ rpc_read_string(
 	if (reader->failed)
 		return;
 
-	/* The string starts at its first unit and holds its NUL, all within the stub. */
-	if (first != 0 || actual == 0 || actual > most || actual > (reader->size - reader->at) / 2U) {
+	/* The string starts at its first unit and holds at least its NUL. */
+	if (first != 0 || actual == 0) {
 		reader->failed = 1;
 		return;
 	}
+
+	/* Its units are within its maximum and within the stub. */
+	if (actual > most || actual > (reader->size - reader->at) / 2U) {
+		reader->failed = 1;
+		return;
+	}
+
+	/* The last unit is the NUL. */
 	last = smb_get16(reader->bytes + reader->at + ((size_t)actual - 1U) * 2U);
 	if (last != 0) {
 		reader->failed = 1;

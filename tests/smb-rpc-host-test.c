@@ -29,7 +29,7 @@
 #include "userland/base/libsmbclient/smb-rpc.h"
 #include "userland/base/libsmbclient/smb-wire.h"
 
-/* The bytes of the two requests for the host "127.0.0.1", as the server of Samba took them. */
+/* The bytes of the two requests for the host "127.0.0.1" (C706 chapter 12, MS-SRVS 3.1.4.8). */
 #define BIND_HEX	"05000b03100000004800000001000000b810b810000000000100000000000100" \
 			"c84f324b7016d30112785a47bf6ee18803000000045d888aeb1cc9119fe808002b10486002000000"
 #define ENUM_HEX	"050000031000000060000000020000004800000000000f00" \
