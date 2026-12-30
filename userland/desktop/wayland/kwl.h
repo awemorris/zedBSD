@@ -2189,6 +2189,18 @@ struct kwl_server {
 	 */
 	unsigned band_fullscreen;
 	uint32_t band_time;
+	/* Whether App Home covered the desktop when the held press began: a swipe down opens nothing then (edge.h). */
+	unsigned band_dead;
+	/*
+	 * A left press whose swipe in from its edge does nothing (edge.h), held
+	 * by the shell until its release so that nothing else hears it; whether
+	 * it may still be a tap (on Wiseview's bottom edge, which closes
+	 * Wiseview), and where it was.
+	 */
+	unsigned edge_dead;
+	unsigned edge_dead_tap;
+	int32_t edge_dead_x;
+	int32_t edge_dead_y;
 	/* Whether the gesture is the touch pad's (ws142-p003), and how far it has opened Wiseview by the fingers' travel. */
 	unsigned wiseview_pad;
 	float wiseview_pad_progress;
@@ -3179,6 +3191,7 @@ void kwl_accent_colour(const struct kwl_server *server, int dark_ground, unsigne
 unsigned kwl_accent_as_is(struct kwl_server *server);
 void kwl_accent_done(struct kwl_server *server, unsigned previous);
 int kwl_glass_open_docked(struct kwl_server *server, struct kwl_object *surface);
+unsigned kwl_glass_covers(struct kwl_server *server);
 void kwl_glass_open_wiseview(struct kwl_server *server, const char *via);
 
 /* The applications' icons in the system bar and their previews (apps-bar.c, ws142-p004; the drawing is in glass.h). */
@@ -3427,7 +3440,6 @@ int kwl_home_settled(struct kwl_server *server);
 void kwl_home_layer(struct kwl_server *server, float progress, float *x, float *y, float *scale, float *opacity);
 void kwl_home_pad(struct kwl_server *server, uint32_t phase, int32_t travel_um, int32_t speed);
 int kwl_home_edge_press(struct kwl_server *server);
-void kwl_home_close_now(struct kwl_server *server, const char *via);
 int kwl_home_button(struct kwl_server *server, uint32_t button, uint32_t state);
 int kwl_home_motion(struct kwl_server *server);
 int kwl_home_key(struct kwl_server *server, uint32_t key, uint32_t state);
