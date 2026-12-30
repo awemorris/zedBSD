@@ -693,6 +693,7 @@ test_go_returns(
 	struct fm_location location;
 	pthread_t opener;
 	int waits;
+	int closed;
 
 	/* The gate is closed, and opens by itself after a while. */
 	gate_close();
@@ -707,8 +708,9 @@ test_go_returns(
 	/* It came back before the gate opened, and asked nothing of the folder itself. */
 	pthread_mutex_lock(&gate_lock);
 	waits = gate_window_waits;
+	closed = gate_closed;
 	pthread_mutex_unlock(&gate_lock);
-	check("go: returns while the folder is silent", !waits && gate_closed);
+	check("go: returns while the folder is silent", !waits && closed);
 	check("go: the window's thread makes no call on the folder", gate_window_calls == 0U);
 	pthread_join(opener, NULL);
 }
