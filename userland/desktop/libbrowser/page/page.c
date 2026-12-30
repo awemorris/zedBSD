@@ -6356,14 +6356,12 @@ page_list_work(
 
 /*
  * Tells the prelude of the animations of an element's style (a name with @keyframes): an element that went out of the document since it
- * was last named is named so that its animation starts anew, and a paused one is named so (8 added to the op).  Those of its ::before
- * or ::after are named with 16 or 32 added.
+ * was last named is named so that its animation starts anew, and a paused one is named so (8 added to the op).
  */
 static void
 page_animations_name(
 	const struct page_motion_scope *scope,
 	struct dom_element *element,
-	int pseudo,
 	const struct css_style *style)
 {
 	struct css_animation animation;
@@ -6378,9 +6376,9 @@ page_animations_name(
 		css_animation_at(style, index, &animation);
 		if (animation.name == NULL || animation.duration < 0.0f || !css_engine_has_keyframes(scope->css, style->animation_tree, animation.name))
 			continue;
-		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0) + 16 * pseudo, element,
+		bind_animation_sync(scope->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
 		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations,
-		    css_motions_clock_serial(scope->motions, element, pseudo, index));
+		    css_motions_clock_serial(scope->motions, element, index));
 		sent = 1;
 	}
 	if (sent)
@@ -6417,7 +6415,7 @@ page_animations_svg(
 		if (element->transition_count != 0U || css_style_animates(kept) || kept->transition_duration != NULL)
 			*found = 1;
 		if (css_style_animates(kept))
-			page_animations_name(scope, element, CSS_PSEUDO_ELEMENT_NONE, kept);
+			page_animations_name(scope, element, kept);
 		page_animations_svg(scope, element, depth + 1, found);
 	}
 }
@@ -6455,7 +6453,7 @@ page_animations_contents(
 	if (animates && element->animation_contents_pass != pass) {
 		element->animation_contents_pass = pass;
 		*found = 1;
-		page_animations_name(scope, element, CSS_PSEUDO_ELEMENT_NONE, kept);
+		page_animations_name(scope, element, kept);
 	}
 }
 
@@ -6471,7 +6469,6 @@ page_animations_walk(
 	int *found)
 {
 	const struct layout_box *child;
-	const struct layout_box *around;
 	const struct dom_node *climbed;
 	struct dom_element *element;
 
@@ -6491,20 +6488,9 @@ page_animations_walk(
 		    child->split_of == NULL) {
 			element = (struct dom_element *)child->node;
 			if (css_style_animates(child->style))
-				page_animations_name(scope, element, CSS_PSEUDO_ELEMENT_NONE, child->style);
+				page_animations_name(scope, element, child->style);
 			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
 				page_animations_svg(scope, element, depth + 1, found);
-		}
-
-		/* The box of an element's ::before or ::after, which has no node: its animations are the element's. */
-		if ((child->pseudo == CSS_PSEUDO_ELEMENT_BEFORE || child->pseudo == CSS_PSEUDO_ELEMENT_AFTER) && child->continuation == 0 &&
-		    child->split_of == NULL && css_style_animates(child->style)) {
-			for (around = child->parent; around != NULL && around->node == NULL; around = around->parent)
-				;
-			if (around != NULL && around->node->type == DOM_ELEMENT) {
-				*found = 1;
-				page_animations_name(scope, (struct dom_element *)around->node, child->pseudo, child->style);
-			}
 		}
 		page_animations_walk(scope, child->first_child, depth + 1, found);
 	}

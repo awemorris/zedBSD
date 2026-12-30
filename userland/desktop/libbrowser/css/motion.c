@@ -6172,12 +6172,11 @@ css_motions_channel_serial(
 	return motion_find(motions, element)->channel[channel].run->serial;
 }
 
-/* Gives the serial of the clock of the animation of an element (or of its pseudo-element) at a position of its animation-name; 0 when it has none. */
+/* Gives the serial of the clock of an element's animation at a position of its animation-name; 0 when it has none. */
 uint32_t
 css_motions_clock_serial(
 	const struct css_motions *motions,
 	const struct dom_element *element,
-	int pseudo,
 	int index)
 {
 	const struct motion_record *record;
@@ -6185,7 +6184,7 @@ css_motions_clock_serial(
 	/* The element may have no record, and the position no clock. */
 	if (motions == NULL || index < 0)
 		return 0U;
-	record = motion_find_pseudo(motions, element, pseudo);
+	record = motion_find(motions, element);
 	if (record == NULL ||
 	    index >= record->anim_count ||
 	    record->anim[index].name == NULL)
