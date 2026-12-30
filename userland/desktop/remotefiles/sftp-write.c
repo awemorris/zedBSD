@@ -604,6 +604,7 @@ rf_sftp_rename(
 	struct rf_sftp_request request;
 	struct rf_sftp_told told;
 	struct rf_sftp_place *place;
+	struct rf_info looked;
 	enum rf_kind kind;
 	int replace;
 	int exists;
@@ -623,6 +624,32 @@ rf_sftp_rename(
 
 		/* Reports that the server cannot. */
 		return EOPNOTSUPP;
+	}
+
+	/*
+	 * A rename that must not replace looks at the target first: a server that
+	 * takes a name that is there over would destroy what it holds.  Version 3
+	 * has no request that does both in one step, so another client can still
+	 * make the name between the look and the rename.
+	 */
+	if (replace == 0) {
+		error = write_dead(place);
+		if (error != 0)
+			return error;
+
+		/* The name itself, so that a link is there even when it leads nowhere. */
+		error = rf_sftp_backend.look(place, call, to, 0, &looked);
+
+		/* A name that is there is kept. */
+		if (error == 0)
+			return EEXIST;
+
+		/* A target that cannot be looked at is not renamed onto either. */
+		if (error != ENOENT)
+			return error;
+
+		/* The server's words of a name that is not there are not an error's. */
+		call->detail[0] = '\0';
 	}
 
 	/* Sends the rename that fits. */

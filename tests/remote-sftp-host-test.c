@@ -2074,6 +2074,75 @@ test_write_broken(
 	rf_sftp_backend.close(place);
 }
 
+/* A rename that must not replace, and what it left in the call's words and doubt. */
+static void
+rename_check(
+	struct rf_sftp_place *place,
+	const char *to,
+	int64_t timeout_ms,
+	int wanted,
+	const char *what)
+{
+	struct rf_call call;
+	int error;
+
+	begin(&call, timeout_ms);
+	error = rf_sftp_backend.rename(place, &call, "from", to, 0);
+	check_error(error, wanted, what);
+	check(call.unsure == 0, "nothing is left in doubt");
+	if (wanted == 0)
+		check(call.detail[0] == '\0', "no words are left of the look before a rename");
+}
+
+/*
+ * A server that takes a name that is there over when told to rename: the
+ * backend looks first, and only a name that is not there is renamed onto.
+ */
+static void
+test_rename_onto(
+	unsigned port)
+{
+	struct rf_sftp_place *place;
+	char path[PATH_SIZE];
+	char line[128];
+	FILE *file;
+	int renames = 0;
+	int others = 0;
+
+	place = connect_to(port, "/fake");
+	if (place == NULL)
+		return;
+	rename_check(place, "taken", 30000, EEXIST, "a rename onto a file");
+	rename_check(place, "TAKEN", 30000, EEXIST, "a rename onto a name a case-folding server has");
+	rename_check(place, "from", 30000, EEXIST, "a rename onto itself");
+	rename_check(place, "dir-a", 30000, EEXIST, "a rename onto a folder");
+	rename_check(place, "loop", 30000, EEXIST, "a rename onto a link");
+	rename_check(place, "dangling", 30000, EEXIST, "a rename onto a broken link");
+	rename_check(place, "rename-hidden", 30000, EACCES, "a rename onto a name that may not be looked at");
+	rename_check(place, "err-utf8", 30000, EIO, "a rename onto a name whose look fails");
+	rename_check(place, "missing", 30000, 0, "a rename onto a name that is not there");
+	rename_check(place, "stall-lstat", 300, ETIMEDOUT, "a rename whose look is not answered in time");
+	rename_check(place, "lstat-cut", 30000, ENOTCONN, "a rename whose look ends the connection");
+	rf_sftp_backend.close(place);
+
+	/* The server was asked to rename once: onto the name that is not there. */
+	path_in(path, scripts, "fake.log");
+	file = fopen(path, "r");
+	check(file != NULL, "the scripted server's log");
+	if (file == NULL)
+		return;
+	while (fgets(line, sizeof(line), file) != NULL) {
+		if (strncmp(line, "rename ", 7) != 0)
+			continue;
+		if (strcmp(line, "rename from missing\n") == 0)
+			renames++;
+		else
+			others++;
+	}
+	(void)fclose(file);
+	check(renames == 1 && others == 0, "no RENAME for a name that is there or cannot be looked at");
+}
+
 /* A full or a read-only file system, on a server that runs where a small one is mounted. */
 static void
 test_full(
@@ -2352,6 +2421,7 @@ main(
 		rf_sftp_backend.close(place);
 	}
 	test_write_broken(servers[3].port);
+	test_rename_onto(servers[3].port);
 	test_cut(servers[3].port);
 	test_leak(&servers[2]);
 	test_changes(&servers[0], 1);

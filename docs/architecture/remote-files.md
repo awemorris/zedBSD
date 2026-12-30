@@ -274,6 +274,13 @@ is empty, `.`, `..` or has a `/` is left out.
   `EINVAL`.
 - Replacing a name is `posix-rename@openssh.com`; without it a rename that must
   replace is `EOPNOTSUPP`.
+- A rename that must not replace looks at the target first (`LSTAT`): a name
+  that is there is `EEXIST`, and a target that cannot be looked at is that
+  errno; in both cases no `RENAME` is sent, since a server that replaces would
+  destroy what the name holds.  Version 3 has no request that does both in one
+  step, so a name another client makes between the look and the `RENAME` can
+  still be replaced by such a server.  On a server that folds case, a rename
+  that changes only the case of a name finds the name there and is `EEXIST`.
 
 `tests/remote-sftp-host-test.sh` checks it against servers on the loopback,
 among them one that answers badly, one whose extensions are refused and, where
