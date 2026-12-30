@@ -5,6 +5,7 @@
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
-ZEDBSD_BC_SOURCES := userland/base/bc/main.c userland/base/bc/number.c
+ZEDBSD_BC_SOURCES := userland/base/bc/main.c userland/base/bc/number.c \
+	userland/base/bc/decimal.c
 
 $(eval $(call USERLAND_PACKAGE,bc,bc,*,y,basic,$(ZEDBSD_BC_SOURCES),y,base,,,,,,,usr/bin))
