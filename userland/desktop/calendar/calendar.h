@@ -164,6 +164,7 @@ struct cal_account {
 #define CAL_CHOICE_COLOR	1U	/* value: 0xRRGGBB, -1: the calendar's own again */
 #define CAL_CHOICE_QUIET	2U
 #define CAL_CHOICE_NAME		3U	/* key is now "local/<name>" for the one in was */
+#define CAL_CHOICE_GONE		4U	/* the folder of key was removed */
 
 /*
  * Something chosen in the view for the window to keep: a calendar shown or

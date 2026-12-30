@@ -2195,6 +2195,10 @@ cal_choices_one(
 	case CAL_CHOICE_QUIET:
 		error = cal_choices_set_quiet(calendar->choices, choice->key, choice->shown);
 		break;
+	case CAL_CHOICE_GONE:
+		/* A folder of its name later starts anew. */
+		error = cal_choices_forget(calendar->choices, choice->key);
+		break;
 	case CAL_CHOICE_NAME:
 		/* The choices follow the new name. */
 		error = cal_choices_rename(calendar->choices, choice->was, choice->key);

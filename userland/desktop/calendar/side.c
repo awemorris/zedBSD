@@ -1191,6 +1191,7 @@ side_remove(
 	unsigned list,
 	uint64_t now_us)
 {
+	char key[CAL_KEY_ROOM];
 	size_t left;
 	int there;
 	int error;
@@ -1199,11 +1200,14 @@ side_remove(
 	error = cal_store_remove(list, &left);
 	cal_log("LIST removed error=%d left=%zu", error, left);
 
-	/* A folder gone leaves no bits for a folder of its name later. */
+	/* A folder gone leaves nothing chosen for a folder of its name later. */
 	there = cal_list_there(list);
 	if (!there) {
 		view->hidden &= ~((uint64_t)1 << list);
 		view->quiet &= ~((uint64_t)1 << list);
+		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(list));
+		cal_model_color_own(key);
+		cal_view_keep(view, CAL_CHOICE_GONE, key, NULL, 0, 0);
 	}
 
 	if (error != 0)
