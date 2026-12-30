@@ -13,7 +13,8 @@
  *               when let go, and whether their glass panels are frosted, a
  *               switch;
  *               glass or solid for the next sign-in, a switch;
- *   Wallpaper   the pictures, the default first, one click to choose;
+ *   Wallpaper   a tile to choose a picture of one's own, then the
+ *               pictures, the default first, one click to choose;
  *   Display     the screen's mode, read only (changing it comes later);
  *   Storage     each file system's use.
  *
@@ -32,6 +33,7 @@
 #define LOOK_FROSTED		3
 #define LOOK_SOLID		4
 #define LOOK_ACCENT_FIRST	90
+#define LOOK_CHOOSE		99
 #define LOOK_PICTURE_FIRST	100
 
 /* The space between two cards, a card's inner margin, and the text sizes. */
@@ -48,6 +50,9 @@
 #define LOOK_TILE_WIDTH		200
 #define LOOK_TILE_GAP		16
 #define LOOK_TILE_NAME		30
+
+/* The picture's mark in the choosing tile. */
+#define LOOK_CHOOSE_GLYPH	40.0f
 
 /* A file system's bar. */
 #define LOOK_BAR_HEIGHT		10
@@ -74,6 +79,7 @@
 static int look_note(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *text);
 static int look_message(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 static void look_tile(struct se_app *app, struct kl_canvas *canvas, unsigned index, int x, int y, int width, int height);
+static void look_choose_tile(struct se_app *app, struct kl_canvas *canvas, int x, int y, int width, int height);
 static int look_volume(struct se_app *app, struct kl_canvas *canvas, const struct se_volume *volume, int x, int top, int width);
 static int look_accents(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int enabled);
 
@@ -182,8 +188,9 @@ se_appearance_draw(
 }
 
 /*
- * Draws the Wallpaper page: the pictures as tiles, the one shown ringed in
- * the accent.  Returns the edge below it.
+ * Draws the Wallpaper page: the tile that chooses a picture of one's own,
+ * then the pictures as tiles, the one shown ringed in the accent.  Returns
+ * the edge below it.
  */
 int
 se_wallpaper_draw(
@@ -213,8 +220,9 @@ se_wallpaper_draw(
 	tile = (width - (columns - 1) * LOOK_TILE_GAP) / columns;
 	picture = tile * 10 / 16;
 
-	/* Each picture, a new row when one fills. */
-	column = 0;
+	/* The choosing tile first, then each picture, a new row when one fills. */
+	look_choose_tile(app, canvas, x, y, tile, picture);
+	column = 1;
 	for (index = 0; index < app->look.wallpaper_count; index++) {
 		/* A full row moves down one. */
 		if (column == columns) {
@@ -316,6 +324,12 @@ se_look_press(
 		se_look_set_number(app, "appearance.accent", app->look.accent, 0);
 		se_log("ACCENT index=%d", app->look.accent);
 		app->dirty = 1;
+		return;
+	}
+
+	/* The choosing tile: a picture of the user's own. */
+	if (index == LOOK_CHOOSE) {
+		se_look_choose_picture(app);
 		return;
 	}
 
@@ -549,6 +563,41 @@ look_tile(
 	rect.width = width;
 	rect.height = height + LOOK_TILE_NAME;
 	se_ui_hit(app, &rect, SE_HIT_CONTROL, LOOK_PICTURE_FIRST + (int)index);
+}
+
+/* Draws the tile that chooses a picture of the user's own: the picture mark on a quiet card, and its name. */
+static void
+look_choose_tile(
+	struct se_app *app,
+	struct kl_canvas *canvas,
+	int x,
+	int y,
+	int width,
+	int height)
+{
+	struct kl_rect rect;
+	int lit;
+
+	/* The card and the mark in its middle. */
+	kl_canvas_round(canvas, (float)x, (float)y, (float)width, (float)height, 10.0f, SE_COLOR_CARD);
+	se_glyph_draw(canvas, SE_GLYPH_PICTURE, (float)x + ((float)width - LOOK_CHOOSE_GLYPH) * 0.5f, (float)y + ((float)height - LOOK_CHOOSE_GLYPH) * 0.5f, LOOK_CHOOSE_GLYPH, SE_COLOR_ICON);
+
+	/* The ring under the pointer, as a picture's. */
+	lit = se_ui_lit(app, SE_HIT_CONTROL, LOOK_CHOOSE);
+	if (lit != 0)
+		kl_canvas_round_border(canvas, (float)x - 2.0f, (float)y - 2.0f, (float)width + 4.0f, (float)height + 4.0f, 12.0f, 2.0f, KL_RGBA(0x5a6b85, 90));
+	else
+		kl_canvas_round_border(canvas, (float)x, (float)y, (float)width, (float)height, 10.0f, 1.0f, SE_COLOR_CARD_EDGE);
+
+	/* The name under it. */
+	(void)kl_text_draw_fit(app->text, canvas, x + 2, y + height + 20, kl_tr("Choose Picture\xe2\x80\xa6"), LOOK_TEXT_SMALL, 0, width - 4, SE_COLOR_TEXT);
+
+	/* A click asks for a picture. */
+	rect.x = x;
+	rect.y = y;
+	rect.width = width;
+	rect.height = height + LOOK_TILE_NAME;
+	se_ui_hit(app, &rect, SE_HIT_CONTROL, LOOK_CHOOSE);
 }
 
 /* Draws one file system's card: where it is, a bar of its use, the bytes used and free. Returns the edge below it. */
