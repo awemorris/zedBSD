@@ -133,6 +133,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/builtin_symbol.c \
 	$(LIBBROWSER_DIR)/js/builtin_bigint.c \
 	$(LIBBROWSER_DIR)/js/builtin_typed.c \
+	$(LIBBROWSER_DIR)/js/builtin_base64.c \
 	$(LIBBROWSER_DIR)/js/builtin_iterator_helpers.c \
 	$(LIBBROWSER_DIR)/js/builtin_resource.c \
 	$(LIBBROWSER_DIR)/js/builtin_iterator.c \
