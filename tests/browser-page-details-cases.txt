@@ -328,3 +328,9 @@ t(box('a')); [[110, 60], [110, 20], [60, 60], [175, 60], [175, 90], [180, 150], 
 = b -12,59,175,153
 = c 0,180,150,90
 = d 77,314,0,2
+@@ perspective-origin-changed-with-a-transform
+<style>.p{perspective:200px;width:200px;height:200px;transform:rotate(0deg)}.p>div{width:200px;height:200px;transform:rotateY(60deg)}</style>
+<div class=p id=p><div id=a></div></div>
+<script>t(box('a')); $('p').style.cssText = 'transform:rotate(0.001deg);perspective-origin:0 0'; t(box('a'));</script>
+= 12,-76,123,353
+= 88,0,16,353

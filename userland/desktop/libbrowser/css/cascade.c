@@ -6729,7 +6729,6 @@ css_style_paint_only(
 		mixed.transform_op_count = kept->transform_op_count;
 		memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
 		mixed.transform_origin_z = kept->transform_origin_z;
-		memcpy(mixed.perspective_origin, kept->perspective_origin, sizeof(mixed.perspective_origin));
 		mixed.transform_set = kept->transform_set;
 		memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
 		mixed.translate_own_z = kept->translate_own_z;
@@ -6806,6 +6805,10 @@ css_style_paint_fits(
 	/* What the layout reads of the painted values. */
 	same = cascade_painted_reads_same(kept, style);
 	if (!same)
+		return 0;
+
+	/* The point a perspective is seen from, which the maps of the boxes inside are made of. */
+	if (memcmp(kept->perspective_origin, style->perspective_origin, sizeof(kept->perspective_origin)) != 0)
 		return 0;
 
 	/* The first layer: its image with the resolution it is shown at, and how it is drawn. */
