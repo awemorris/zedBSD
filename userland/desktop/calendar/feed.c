@@ -2015,7 +2015,6 @@ feed_replace(
 	const struct ol_change *change;
 	const struct ca_view *view;
 	struct ce_changes changes;
-	const char *rule;
 	char path[PATH_MAX];
 	int written;
 	int different;
@@ -2036,13 +2035,10 @@ feed_replace(
 			return ENOENT;
 		error = ce_change_again(change, refused->theirs, refused->etag, choice->tell, &changes);
 	} else {
-		/* Made anew, without its people, in the calendar it was in. */
+		/* Made anew, without its people, in the calendar it was in, with the days of its series. */
 		if (!refused->gone || refused->mine == NULL || refused->calendar >= view->count)
 			return ENOENT;
-		rule = NULL;
-		if (refused->mine->rule_count != 0U)
-			rule = refused->mine->rule_text[0];
-		error = ce_change_create(view->calendars[refused->calendar].info.stream, refused->mine->master, rule, NULL, &changes);
+		error = ce_change_create_series(view->calendars[refused->calendar].info.stream, refused->mine, NULL, &changes);
 	}
 
 	if (error == 0) {
