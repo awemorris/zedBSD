@@ -14,13 +14,13 @@ c.width=60;T('width set',px(c)+' '+size(c));b=pic(20,10,'blue');r.transferFromIm
 r.transferFromImageBitmap(pic(20,10,'lime'));r.transferFromImageBitmap(null);T('null',px(c)+' '+size(c));
 E('no argument',()=>r.transferFromImageBitmap());E('wrong',()=>r.transferFromImageBitmap({}));E('undefined',()=>r.transferFromImageBitmap(undefined));
 const o=el(20,20),q=o.getContext('bitmaprenderer',{alpha:false});T('opaque empty',px(o));q.transferFromImageBitmap(pic(20,20,'rgba(255,0,0,.5)'));T('opaque',px(o));const h=el(20,20),hq=h.getContext('bitmaprenderer');hq.transferFromImageBitmap(pic(20,20,'rgba(255,0,0,.5)'));T('alpha',px(h));
-T('data url',o.toDataURL().length>100);T('empty url',el(5,5).toDataURL().slice(0,22));o.toBlob(x=>T('blob',x.type));
+T('data url',o.toDataURL().length>100);T('empty url',el(5,5).toDataURL().slice(0,22));
 T('attributes',q.getContextAttributes?JSON.stringify(q.getContextAttributes()):'none');
 const f=new OffscreenCanvas(16,16),fr=f.getContext('bitmaprenderer');T('offscreen',fr&&fr.constructor.name+' '+(fr.canvas===f)+' '+f.getContext('2d'));fr.transferFromImageBitmap(pic(16,16,'yellow'));T('offscreen pixel',px(f));E('offscreen take',()=>{const t=f.transferToImageBitmap();return t.width+' '+px(t)+' then '+px(f)});
 E('offscreen blob',()=>f.convertToBlob({}));
 const z=el(0,10),zr=z.getContext('bitmaprenderer');zr.transferFromImageBitmap(pic(5,5,'red'));T('zero',size(z));
 const s=el();const sr=s.getContext('bitmaprenderer');sr.transferFromImageBitmap(pic(7,9,'red'));T('default',size(s)+' '+px(s));s.style.width='70px';T('css width',size(s));s.style.cssText='width:auto;height:18px';T('css height',size(s));
 const m=await createImageBitmap(c);T('createImageBitmap',m.width+'x'+m.height);const cp=el(9,9),cr=cp.getContext('bitmaprenderer');cr.transferFromImageBitmap(pic(9,9,'red'));T('copy',px(await createImageBitmap(cp)));
-const img=await createImageBitmap(cp),ch=new MessageChannel();ch.port1.postMessage(img,[img]);E('transferred',()=>cr.transferFromImageBitmap(img));const cl=pic(3,3,'red');cl.close();E('closed',()=>cr.transferFromImageBitmap(cl));
+const img=await createImageBitmap(cp);structuredClone(img,{transfer:[img]});E('transferred',()=>cr.transferFromImageBitmap(img));const cl=pic(3,3,'red');cl.close();E('closed',()=>cr.transferFromImageBitmap(cl));
 T('clone',px(cp.cloneNode()));T('pattern',(()=>{const x=el(30,30).getContext('2d');x.fillStyle=x.createPattern(cp,'repeat');x.fillRect(0,0,30,30);return [...x.getImageData(20,20,1,1).data].join()})());
-await new Promise(k=>setTimeout(k,50));T('done',1)}</script>
+o.toBlob(x=>T('blob',x.type));await new Promise(k=>setTimeout(k,50));T('done',1)}</script>
