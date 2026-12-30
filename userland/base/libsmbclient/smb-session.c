@@ -1269,6 +1269,14 @@ tree_answer(
 	if (header->status != 0U)
 		return 0;
 
+	/*
+	 * The header of an asynchronous answer has the AsyncId where TreeId
+	 * would be (MS-SMB2 2.2.1.1), so a tree answered that way has no id
+	 * and only this request fails.
+	 */
+	if ((header->flags & SMB_HEADER_ASYNC) != 0U)
+		return EPROTO;
+
 	/* The fixed body. */
 	error = smb_wire_body(message, size, 16U, 16U, &body);
 	if (error != 0)
@@ -1319,7 +1327,7 @@ tree_answer(
 		return 0;
 	}
 
-	/* Keeps it and tells the caller. */
+	/* Keeps it, with whatever id the server chose, and tells the caller. */
 	tree->used = 1;
 	tree->leaving = 0;
 	tree->id = header->tree;
