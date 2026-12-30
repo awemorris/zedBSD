@@ -885,6 +885,7 @@ test_clears(
 	GLuint program;
 	GLuint vertex;
 	GLuint fragment;
+	GLboolean written[4];
 	int enabled;
 	int error;
 
@@ -900,6 +901,8 @@ test_clears(
 	webgl_clear_color(context, 0.5f, 0.25f, 0.0f, 0.0f);
 	webgl_clear(context, GL_COLOR_BUFFER_BIT);
 	check(pixel_is(3, 3, 128, 64, 0, 255), "without alpha a clear of alpha 0 reads alpha 1");
+	glGetBooleanv(GL_COLOR_WRITEMASK, written);
+	check(written[0] == GL_TRUE && written[1] == GL_TRUE && written[2] == GL_TRUE && written[3] == GL_FALSE, "the alpha mask is closed again after the clear");
 	error = webgl_context_present(context, &image);
 	check(error == 0, "a clear makes a picture");
 	if (error == 0)

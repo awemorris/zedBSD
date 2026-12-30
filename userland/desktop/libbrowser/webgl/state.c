@@ -21,6 +21,7 @@ static int state_effective_stencil_test(const struct webgl_context *context);
 static GLboolean state_effective_alpha_mask(const struct webgl_context *context);
 static GLfloat state_effective_clear_alpha(const struct webgl_context *context);
 static int state_ready(struct webgl_context *context);
+static int state_clear_writes_alpha(const struct webgl_context *context, GLbitfield mask);
 static void state_set_capability(struct webgl_context *context, GLenum capability, int on, const char *function);
 static void state_blend_equations(struct webgl_context *context, GLenum rgb, GLenum alpha, const char *function);
 static void state_blend_functions(struct webgl_context *context, GLenum source_rgb, GLenum destination_rgb, GLenum source_alpha, GLenum destination_alpha, const char *function);
@@ -1004,6 +1005,7 @@ webgl_clear(
 {
 	int ready;
 	int lost;
+	int whole;
 
 	/* A lost context does nothing. */
 	lost = webgl_context_lost(context);
@@ -1019,7 +1021,18 @@ webgl_clear(
 	ready = state_ready(context);
 	if (!ready)
 		return;
+
+	/*
+	 * A colour mask that keeps some channels off makes a clear cost a draw.
+	 * The clear value of alpha is already 1 where there is no alpha, so the
+	 * mask is opened for the clear and put back.
+	 */
+	whole = state_clear_writes_alpha(context, mask);
+	if (whole)
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 	glClear(mask);
+	if (whole)
+		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
 
 	/* The drawing buffer was written, unless the page's own framebuffer was. */
 	if (mask != 0U && context->bindings.framebuffer == NULL)
@@ -1072,6 +1085,31 @@ state_ready(
 		return 0;
 
 	/* Succeeded: current. */
+	return 1;
+}
+
+/* Whether a colour clear of a buffer without alpha may write every channel: the page masks none of its colours. */
+static int
+state_clear_writes_alpha(
+	const struct webgl_context *context,
+	GLbitfield mask)
+{
+	const GLboolean *colours;
+
+	/* Only a colour clear of the drawing buffer that has no alpha. */
+	if ((mask & GL_COLOR_BUFFER_BIT) == 0U)
+		return 0;
+	if (context->bindings.framebuffer != NULL || context->attributes.alpha)
+		return 0;
+
+	/* The page's own three colours, each written. */
+	colours = context->state.color_mask;
+	if (!colours[0] ||
+	    !colours[1] ||
+	    !colours[2])
+		return 0;
+
+	/* Succeeded: the mask may be opened. */
 	return 1;
 }
 
