@@ -2734,6 +2734,7 @@ int page_editing_end(struct page *page, int how);
 int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
 int page_editing_press_ends(struct page *page, int x, int y);
 struct dom_element *page_editing_host_of_node(const struct dom_node *node);
+int page_selection_allows(const struct css_style *style, const struct dom_node *node);
 int page_editing_selection(struct page *page, struct dom_element *host, struct wb_units *text, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
 int page_editing_cut(struct page *page, struct dom_element *host, int script);
 int page_editing_paste(struct page *page, struct dom_element *host, const struct bind_clipboard_data *data);
@@ -2820,6 +2821,7 @@ int page_drag_press(struct page *page, const struct page_pointer *pointer, int *
 void page_compose_marks(struct page *page, struct layout_tree *tree, const struct dom_document *document);
 /* The custom highlights over a tree's texts, made for one painting of it and freed after (highlight.c). */
 void page_highlights_refresh(struct page *page);
+int page_highlights_selection(struct page *page, struct bind_window *window, struct bind_highlight_range *range);
 void page_highlights_make(struct page *page, struct css_engine *engine, struct layout_tree *tree, struct bind_window *window);
 void page_highlights_release(struct layout_tree *tree);
 void page_caret_block(struct page *page, struct layout_tree *tree, const struct dom_document *document);

@@ -224,7 +224,7 @@ static void frame_collect_hidden_frame(struct page *page, const struct paint_fra
 static void frame_check_slot_pixels(struct page *page, const struct paint_list *list, const struct paint_frame_slot *slots, size_t slot_count, size_t base_offset, int64_t origin_x, int64_t origin_y, int depth, int *still_unrecorded);
 static void frame_scroll_note(struct page *page, struct dom_node *node);
 static void frame_scroll_settle(struct page *page, const struct layout_tree *tree);
-static struct bind_style_context *frame_highlight_styles(struct bind_window *window, float zoom, struct css_engine **engine);
+static struct bind_style_context *frame_highlight_styles(struct page *page, struct bind_window *window, float zoom, struct css_engine **engine);
 static uint64_t frame_document_sum(struct dom_document *document, int depth, size_t *iframes);
 static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
@@ -7383,27 +7383,31 @@ frame_scroll_settle(
 
 /*
  * Holds the cascade of a frame's window, under the frame's zoom, for the
- * styles of its custom highlights; NULL, and no engine, for a window without
- * highlights.  The holder goes with bind_window_child_styles_discard.
+ * styles of its custom highlights and of its selection; NULL, and no engine,
+ * for a window without either.  The holder goes with bind_window_child_styles_discard.
  */
 static struct bind_style_context *
 frame_highlight_styles(
+	struct page *page,
 	struct bind_window *window,
 	float zoom,
 	struct css_engine **engine)
 {
 	struct bind_highlight given;
+	struct bind_highlight_range range;
 	struct bind_style_context *styles;
 	int viewport_width;
 	int viewport_height;
 	int found;
 	int status;
 
-	/* A frame without highlights takes no engine. */
+	/* A frame without highlights and selection takes no engine. */
 	*engine = NULL;
 	if (window == NULL)
 		return NULL;
 	found = bind_highlights_at(window, 0, &given);
+	if (found == 0)
+		found = page_highlights_selection(page, window, &range);
 	if (found == 0)
 		return NULL;
 
@@ -7488,7 +7492,7 @@ frame_make_held(
 		page->touch_actions_used = 1;
 
 	/* The frame's own highlights are painted over it, with the styles of its document. */
-	styles = frame_highlight_styles(window0, zoom, &engine);
+	styles = frame_highlight_styles(page, window0, zoom, &engine);
 	status = page_lend_paint(page, &frame->list, tree, engine, window0);
 	if (styles != NULL)
 		bind_window_child_styles_discard(styles);

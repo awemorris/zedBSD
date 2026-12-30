@@ -6143,10 +6143,9 @@ page_list_work(
 	struct page_paint_args *args;
 	int error;
 
-	/* The highlights of the tree's document, made for this painting only; without an engine there are none. */
+	/* The highlights and the selection of the tree's document, made for this painting only; without an engine there are none. */
 	args = argument;
-	if (args->engine != NULL)
-		page_highlights_make(args->page, args->engine, args->tree, args->window);
+	page_highlights_make(args->page, args->engine, args->tree, args->window);
 
 	/* The list. */
 	error = paint_build(args->list, args->tree);

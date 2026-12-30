@@ -1108,6 +1108,9 @@ layout_release(
 	/* The words kept for blocks are apart from the arena, and end before the boxes that hold them. */
 	layout_cuts_release(tree);
 
+	/* The texts the selection painted. */
+	wb_vector_release(&tree->selection_texts);
+
 	/* Everything lives in the arena, and the bytes counted for it go. */
 	wb_stats_memory_add(WB_MEMORY_LAYOUT, -(int64_t)tree->stats_bytes);
 	tree->stats_bytes = 0;
