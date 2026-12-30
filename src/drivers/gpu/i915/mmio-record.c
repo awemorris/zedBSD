@@ -280,7 +280,7 @@ drv_i915_mmio_record_log(
 	drv_i915_mmio_record_close(&digest);
 
 	/* Reports the digest, which two starts are compared by. */
-	kern_logf("i915: w: %u writes in %u entries (%u runs), %u interrupt-register writes counted only, %u dropped%s; order 0x%08x set 0x%08x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: w: %u writes in %u entries (%u runs), %u interrupt-register writes counted only, %u dropped%s; order 0x%08x set 0x%08x\n",
 	    digest.writes,
 	    digest.entries,
 	    digest.runs,
@@ -304,14 +304,14 @@ drv_i915_mmio_record_log(
 		if (pairs != 0U &&
 		    (entry->count == 0U ||
 		     pairs == I915_MMIO_RECORD_LINE_PAIRS)) {
-			kern_logf("i915: w%s\n", line);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: w%s\n", line);
 			length = 0U;
 			pairs = 0U;
 		}
 
 		/* A name stands on its own line. */
 		if (entry->count == 0U) {
-			kern_logf("i915: w step %s\n", entry->mark);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: w step %s\n", entry->mark);
 			continue;
 		}
 
@@ -330,7 +330,7 @@ drv_i915_mmio_record_log(
 
 	/* Writes the last, partly filled line. */
 	if (pairs != 0U)
-		kern_logf("i915: w%s\n", line);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: w%s\n", line);
 }
 
 /*
