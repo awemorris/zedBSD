@@ -34,6 +34,7 @@
 static int api_wanted = -1;
 
 static int api_make_space(struct vm_realm *realm, vm_value *value);
+static int api_store_prototype(struct vm_realm *realm, int which, const char *tag);
 
 /*
  * Tells whether the environment variable BROWSER_WASM is 1, which alone
@@ -123,7 +124,7 @@ wasm_api_throw(
 	return status;
 }
 
-/* Makes the namespace object with its tag, its error classes, Module and validate. */
+/* Makes the namespace object with its tag, its error classes, Module, Instance and validate. */
 static int
 api_make_space(
 	struct vm_realm *realm,
@@ -162,6 +163,22 @@ api_make_space(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
+	/* Instance. */
+	status = wasm_api_install_instance(realm, &space);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The prototypes of what an instance exports beside functions. */
+	status = api_store_prototype(realm, VM_INTRINSIC_WASM_MEMORY_PROTOTYPE, "WebAssembly.Memory");
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = api_store_prototype(realm, VM_INTRINSIC_WASM_TABLE_PROTOTYPE, "WebAssembly.Table");
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = api_store_prototype(realm, VM_INTRINSIC_WASM_GLOBAL_PROTOTYPE, "WebAssembly.Global");
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
 	/* validate, which scripts enumerate, unlike a built-in method. */
 	status = js_builtin_function(realm, "validate", 1, wasm_api_validate, NULL, &validate);
 	if (status != 0)
@@ -174,5 +191,33 @@ api_make_space(
 	*value = space;
 
 	/* Succeeded: the object is whole. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/* Makes the prototype of the objects of one kind of body, with its Symbol.toStringTag, among the intrinsics. */
+static int
+api_store_prototype(
+	struct vm_realm *realm,
+	int which,
+	const char *tag)
+{
+	vm_value prototype;
+	size_t mark;
+	int status;
+
+	/* Keeps in a slot the prototype while its tag is put. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &prototype);
+
+	/* The object, then its tag, then the realm keeps it. */
+	status = vm_object_new(realm->heap, realm->object_prototype, &prototype);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = js_builtin_tag(realm, vm_object_of(prototype), tag);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	realm->intrinsics[which] = vm_object_of(prototype);
+
+	/* Succeeded: the realm has the prototype. */
 	return vm_pin_return(realm->heap, mark, 0);
 }

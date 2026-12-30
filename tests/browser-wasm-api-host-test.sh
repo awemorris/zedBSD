@@ -1,13 +1,14 @@
 #!/bin/sh
-# Checks the WebAssembly object of scripts (libbrowser/wasm/api.c and
-# api-module.c) on the Linux host: without BROWSER_WASM it is not there; with
-# BROWSER_WASM=1 the checks of tests/browser-wasm/api-module.js pass in
-# "browser --js", and tests/browser-wasm/api-page.html passes in a window, a
-# Worker and a frame, served on 127.0.0.1.  When WPT_JSAPI names the directory
-# wasm/jsapi of the web platform tests, the pages of Module, validate and the
-# error classes are run too and must pass as many tests as they have.  Last, a
-# script makes and lets go of modules of 1 MiB, where four times as many must
-# not take much more memory.  The environment's VM_GC_MOVE and VM_GC_BODIES
+# Checks the WebAssembly object of scripts (libbrowser/wasm/api.c and the
+# other api-*.c) on the Linux host: without BROWSER_WASM it is not there; with
+# BROWSER_WASM=1 the checks of tests/browser-wasm/api-module.js and
+# api-instance.js pass in "browser --js", and tests/browser-wasm/api-page.html
+# passes in a window, a Worker and a frame, served on 127.0.0.1.  When
+# WPT_JSAPI names the directory wasm/jsapi of the web platform tests, the
+# pages of Module, Instance, validate and the error classes are run too and
+# must pass as many tests as they are known to pass.  Last, scripts make and
+# let go of modules of 1 MiB and of instances whose imports hold their exports,
+# where several times as many must not take much more memory.  The environment's VM_GC_MOVE and VM_GC_BODIES
 # are passed on to every run.  The files in WORK_DIR are written over, and none
 # is removed.
 # Last line: browser-wasm-api-host-test: PASS or FAIL.
@@ -38,22 +39,31 @@ else
 	fail "hidden ($got)"
 fi
 
-# The checks of the script, one group for each thing decided of the object.
-BROWSER_WASM=1 timeout 900 "$browser" --js "$root/tests/browser-wasm/api-module.js" >"$work/module.log" 2>&1
-status=$?
-passes=$(grep -c '^ok ' "$work/module.log")
-fails=$(grep -c '^not ok ' "$work/module.log")
-done_lines=$(grep -c '^DONE$' "$work/module.log")
-missing=
-for group in 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21; do
-	grep -q "^ok $group " "$work/module.log" || missing="$missing $group"
-done
-if [ "$status" -ne 0 ] || [ "$fails" -ne 0 ] || [ "$done_lines" -ne 1 ] || [ -n "$missing" ]; then
-	fail "api-module.js (status $status, $passes passed, $fails failed, missing:$missing)"
-	grep -v '^ok ' "$work/module.log" | head -20
-else
-	echo "ok: api-module.js ($passes checks)"
-fi
+# The checks of one script: its log, and each group that must have a passing check.
+script() {
+	file=$1
+	shift
+	log=$work/${file%.js}.log
+	BROWSER_WASM=1 timeout 900 "$browser" --js "$root/tests/browser-wasm/$file" >"$log" 2>&1
+	status=$?
+	passes=$(grep -c '^ok ' "$log")
+	fails=$(grep -c '^not ok ' "$log")
+	done_lines=$(grep -c '^DONE$' "$log")
+	missing=
+	for group in "$@"; do
+		grep -q "^ok $group " "$log" || missing="$missing $group"
+	done
+	if [ "$status" -ne 0 ] || [ "$fails" -ne 0 ] || [ "$done_lines" -ne 1 ] || [ -n "$missing" ]; then
+		fail "$file (status $status, $passes passed, $fails failed, missing:$missing)"
+		grep -v '^ok ' "$log" | head -20
+	else
+		echo "ok: $file ($passes checks)"
+	fi
+}
+
+# One group for each thing decided of the object, the Instance and the conversions.
+script api-module.js 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+script api-instance.js 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 i32 i64 f32 f64 ext func reentry trap recursion
 
 # The page, served on 127.0.0.1 so that its Worker starts.
 cat >"$work/run.py" <<'PY'
@@ -105,10 +115,14 @@ page shown 11 $?
 # scripts its META lines name, the page and the lines that report.
 if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 	wpt=$(cd "$WPT_JSAPI/../.." && pwd)
-	for entry in module/constructor:10 module/customSections:9 module/exports:11 module/imports:11 module/toString:2 \
-	    constructor/validate:62 constructor/toStringTag:4 error-interfaces-no-symbol-tostringtag:3; do
-		page_name=${entry%:*}
+	for entry in module/constructor:10:10 module/customSections:9:9 module/exports:11:11 module/imports:11:11 \
+	    module/toString:2:2 constructor/validate:62:62 constructor/toStringTag:4:4 \
+	    error-interfaces-no-symbol-tostringtag:3:3 instance/exports:4:4 instance/toString:2:2 \
+	    instance/constructor:18:29 prototypes:2:5; do
+		page_name=${entry%%:*}
 		count=${entry#*:}
+		total=${count#*:}
+		count=${count%:*}
 		source=$WPT_JSAPI/$page_name.any.js
 		[ -f "$source" ] || source=$WPT_JSAPI/$page_name.js
 		script=$work/wpt-$(echo "$page_name" | tr / -).js
@@ -122,10 +136,10 @@ if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 		BROWSER_WASM=1 timeout 900 "$browser" --js "$script" >"$log" 2>&1
 		passes=$(grep -c '^PASS ' "$log")
 		fails=$(grep -c '^FAIL ' "$log")
-		if [ "$passes" -eq "$count" ] && [ "$fails" -eq 0 ] && grep -q "^DONE $count " "$log"; then
-			echo "ok: wpt $page_name ($passes/$count)"
+		if [ "$passes" -eq "$count" ] && [ "$fails" -eq $((total - count)) ] && grep -q "^DONE $total " "$log"; then
+			echo "ok: wpt $page_name ($passes/$total)"
 		else
-			fail "wpt $page_name ($passes passed, $fails failed, of $count)"
+			fail "wpt $page_name ($passes passed, $fails failed; $count of $total expected)"
 			grep -v '^PASS ' "$log" | head -10
 		fi
 	done
@@ -133,9 +147,19 @@ else
 	echo "SKIP wpt"
 fi
 
-# Modules of 1 MiB made and let go: the process's peak memory in KiB (nothing when the script did not run to the end).
-peak() {
-	cat >"$work/churn-$1.js" <<JS
+# The process's peak memory in KiB while a script runs (nothing when it did not run to the end).
+measure() {
+	BROWSER_WASM=1 "$python" -I -c '
+import resource, subprocess, sys
+run = subprocess.run(sys.argv[1:], capture_output=True, text=True, timeout=900)
+if run.returncode == 0 and run.stdout.strip() == "DONE":
+	print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
+' "$browser" --js "$1"
+}
+
+# Modules of 1 MiB made and let go.
+modules_peak() {
+	cat >"$work/churn-modules-$1.js" <<JS
 var size = 1 << 20;
 var bytes = new Uint8Array(8 + 4 + size);
 bytes.set([0, 97, 115, 109, 1, 0, 0, 0, 0, size % 128 + 128, (size >> 7) % 128 + 128, size >> 14]);
@@ -143,27 +167,55 @@ for (var i = 0; i < $1; i++)
 	new WebAssembly.Module(bytes);
 print('DONE');
 JS
-	BROWSER_WASM=1 "$python" -I -c '
-import resource, subprocess, sys
-run = subprocess.run(sys.argv[1:], capture_output=True, text=True, timeout=900)
-if run.returncode == 0 and run.stdout.strip() == "DONE":
-	print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
-' "$browser" --js "$work/churn-$1.js"
+	measure "$work/churn-modules-$1.js"
 }
-few=$(peak 500)
-many=$(peak 2000)
-case "$few/$many" in
-*[!0-9/]*|/*|*/)
-	fail "lifetime (500 modules: $few, 2000 modules: $many)"
-	;;
-*)
-	if [ $((many * 2)) -gt $((few * 3)) ]; then
-		fail "lifetime (peak ${few} KiB with 500 modules, ${many} KiB with 2000)"
-	else
-		echo "ok: lifetime (peak ${few} KiB with 500 modules, ${many} KiB with 2000)"
-	fi
-	;;
-esac
+
+# Instances with a memory of one page, whose imported function holds their export, made and let go.
+instances_peak() {
+	cat >"$work/churn-instances-$1.js" <<JS
+// A module that imports m.f, has a memory of a page and exports g, which calls m.f, and the memory.
+var bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
+	1, 4, 1, 0x60, 0, 0,
+	2, 7, 1, 1, 109, 1, 102, 0, 0,
+	3, 2, 1, 0,
+	5, 3, 1, 0, 1,
+	7, 11, 2, 1, 103, 0, 1, 3, 109, 101, 109, 2, 0,
+	10, 6, 1, 4, 0, 0x10, 0, 0x0b]);
+var module = new WebAssembly.Module(bytes);
+function make() {
+	var held;
+	var instance = new WebAssembly.Instance(module, { m: { f: function () { return held; } } });
+	held = instance.exports.g;
+	held();
+}
+for (var i = 0; i < $1; i++)
+	make();
+print('DONE');
+JS
+	measure "$work/churn-instances-$1.js"
+}
+
+# Fails unless the peak of the larger count is at most half again that of the smaller.
+lifetime() {
+	what=$1
+	few=$2
+	many=$3
+	case "$few/$many" in
+	*[!0-9/]*|/*|*/)
+		fail "lifetime of $what (fewer: $few, more: $many)"
+		;;
+	*)
+		if [ $((many * 2)) -gt $((few * 3)) ]; then
+			fail "lifetime of $what (peak ${few} KiB with fewer, ${many} KiB with more)"
+		else
+			echo "ok: lifetime of $what (peak ${few} KiB with fewer, ${many} KiB with more)"
+		fi
+		;;
+	esac
+}
+
+lifetime "modules (500, 2000)" "$(modules_peak 500)" "$(modules_peak 2000)"
+lifetime "instances (1000, 5000)" "$(instances_peak 1000)" "$(instances_peak 5000)"
 
 if [ $failures -eq 0 ]; then
 	echo "$name: PASS"

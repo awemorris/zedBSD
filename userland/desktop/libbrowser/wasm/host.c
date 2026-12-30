@@ -34,6 +34,7 @@ static int host_memory_init(struct vm_realm *realm, struct wasm_instance *instan
 static int host_table(struct vm_realm *realm, struct wasm_instance *instance, const uint32_t *words, uint64_t *registers);
 static int host_table_init(struct vm_realm *realm, struct wasm_instance *instance, const uint32_t *words, const uint64_t *registers);
 static int host_call(struct vm_realm *realm, struct wasm_instance *instance, const struct vm_code *code, uint64_t *registers);
+static void host_note_results(struct wasm_instance *body, const struct wasm_function_type *type);
 
 /* The operations the virtual machine asks of the instances of this part. */
 const struct vm_raw_host wasm_instance_host = { host_trap, host_function, host_ready, host_operation };
@@ -44,8 +45,8 @@ const struct vm_raw_host wasm_instance_host = { host_trap, host_function, host_r
  *
  * call is what a call of it does, and callee is given to it each time.  The
  * function is stored in result, a slot the caller has pinned or one that is
- * read before anything collects.  Returns 0, or an errno value.  It may
- * collect.
+ * read before anything collects.  Returns 0, EINVAL for a number of no type,
+ * or an errno value.  It may collect.
  */
 int
 wasm_host_function_new(
@@ -58,10 +59,16 @@ wasm_host_function_new(
 {
 	struct vm_heap *heap;
 	struct wasm_instance *body;
+	struct wasm_function_type type;
 	vm_value self;
 	vm_value made;
 	size_t mark;
 	int status;
+
+	/* The type of the number, which says which results may be any value. */
+	status = wasm_type_of(type_number, &type);
+	if (status != 0)
+		return status;
 
 	/* The body and the function, held while each is made. */
 	heap = realm->heap;
@@ -82,6 +89,7 @@ wasm_host_function_new(
 	body->type_number = type_number;
 	body->shape = shape;
 	vm_native_write(heap, &body->raw.native, &body->callee, callee);
+	host_note_results(body, &type);
 
 	/* The function, whose code is a stub until it is first called. */
 	status = vm_raw_function_new(realm, &self, type_number, 0U, &made);
@@ -512,4 +520,30 @@ host_call(
 
 	/* Succeeded: the results are in the registers. */
 	return 0;
+}
+
+/*
+ * Sets a bit for each reference result of a function of the embedder's that
+ * may be any value: those of type externref.  The others are checked to be
+ * functions or null after each call.
+ */
+static void
+host_note_results(
+	struct wasm_instance *body,
+	const struct wasm_function_type *type)
+{
+	uint32_t index;
+	uint32_t reference;
+	uint8_t result_type;
+
+	/* A bit for each reference result, in the order of the results. */
+	reference = 0U;
+	for (index = 0U; index < type->results; index++) {
+		result_type = type->types[type->parameters + index];
+		if (result_type != WASM_TYPE_FUNCREF && result_type != WASM_TYPE_EXTERNREF)
+			continue;
+		if (result_type == WASM_TYPE_EXTERNREF)
+			body->any_results[reference / 32U] |= (uint32_t)1U << (reference % 32U);
+		reference++;
+	}
 }
