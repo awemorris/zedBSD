@@ -488,7 +488,7 @@ keyboard logs in and unlocks with the PIN on the screen's keypad, so a rule
 that asked for the password first after a restart would lock it out. After
 five wrong PINs in a row the PIN is turned off until the account logs in or
 unlocks with its password or a security key, or proves its password to set
-or remove its PIN or a key. Because the wrong PINs are kept in their file, a
+or remove its PIN or a key, to change its sign-in settings or to reset a key. Because the wrong PINs are kept in their file, a
 restart, which anyone at the login screen can cause, gives no new PIN
 attempts. A security key counts its own wrong PINs and locks
 itself after eight.
@@ -501,10 +501,15 @@ disk before it looks at the PIN, and holds the file's lock until the check is
 done: a try cut short counts as wrong, and tries made at once get no more than
 five between them. At five every PIN is answered `pin-off`, the hash not being
 computed. passkey's count starts again after a right PIN, an `auth` with the
-password or a security key, `auth-fido2`, `enroll-pin`, `remove-pin`,
-`enroll-fido2` or `remove-fido2`. A count that cannot be read, written or made
-sense of also answers `pin-off`; the password and the keys still sign in, and
-they repair a damaged file. sessiond keeps its own count beside passkey's.
+password or a security key, `auth-fido2`, and `enroll-pin`, `remove-pin`,
+`enroll-fido2`, `remove-fido2`, `set-options`, `set-methods` or `key-reset`
+that ends well. A count that cannot be read, written or made sense of also
+answers `pin-off`; the password and the keys still sign in, and they repair a
+damaged file.
+
+sessiond keeps its own count beside passkey's, and the same events start both
+again, with one difference: sessiond's starts again as soon as a key reset's
+password has proved right, passkey's only when the reset ends well.
 
 ### /etc/passkey
 

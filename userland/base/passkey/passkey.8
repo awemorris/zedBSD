@@ -8,7 +8,7 @@ passkey \- check a credential or change the sign\-in data of an account
 .PP
 Passwords and PINs are checked here with the library's \fBcrypt\fR only. Requests of the security key style are handed to \fBpasskey\-fido2\fR with the same request; while it runs \fBpasskey\fR ignores \fBSIGTERM\fR, \fBSIGHUP\fR and \fBSIGPIPE\fR and waits for it.
 .PP
-\fBpasskey\fR counts the wrong PINs in a row of each account. After five the PIN is off, whichever program asks, and a right PIN is answered \fBpin\-off\fR too. The count starts again after a right PIN, after the password or a security key signs in, and after the PIN or a security key is set or removed. When the count cannot be kept, the PIN is off.
+\fBpasskey\fR counts the wrong PINs in a row of each account. After five the PIN is off, whichever program asks, and a right PIN is answered \fBpin\-off\fR too. The count starts again after a right PIN, after the password or a security key signs in, after the PIN or a security key is set or removed, after the sign\-in settings are changed (\fBset\-options\fR, \fBset\-methods\fR) and after a security key is reset. When the count cannot be kept, the PIN is off.
 .SH REQUEST
 A request is one field on each line, every line ended by a newline, the first line being the operation. The number of fields is fixed for each operation; there must be no control character other than the newline, and the request is at most 4096 bytes with at most 1024 bytes in a field. The operations and their fields after the operation word are:
 .SH OPERATIONS

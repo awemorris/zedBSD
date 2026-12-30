@@ -131,11 +131,13 @@ main(
 	if (request.operation == PASSKEY_OP_AUTH && strcmp(request.fields[2], "fido2") == 0)
 		same = 1;
 	if (same) {
-		/* A sign-in or a change with a key proves the account, whose PIN's tries then start again. */
+		/* A sign-in or a change with a key, and a reset (the password), prove the account, whose PIN's tries then start again. */
 		proves = 0;
 		if (request.operation == PASSKEY_OP_AUTH || request.operation == PASSKEY_OP_AUTH_FIDO2)
 			proves = 1;
 		if (request.operation == PASSKEY_OP_ENROLL_FIDO2 || request.operation == PASSKEY_OP_REMOVE_FIDO2)
+			proves = 1;
+		if (request.operation == PASSKEY_OP_KEY_RESET)
 			proves = 1;
 
 		/* Its user ID, looked up before the request (and the name in it) is wiped; none for an unknown name. */
@@ -810,6 +812,9 @@ passkey_options_write(
 	(void)sigprocmask(SIG_SETMASK, &previous, NULL);
 	if (error != 0)
 		return passkey_fail("internal");
+
+	/* The password proved the account to change its sign-in settings: its PIN's tries start again, before the answer is out. */
+	passkey_tries_clear(uid);
 
 	/* Succeeded. */
 	return passkey_ok(uid, NULL);
