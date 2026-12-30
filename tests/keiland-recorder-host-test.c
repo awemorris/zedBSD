@@ -819,6 +819,18 @@ test_environment(void)
 	(void)waitpid(child, &waited, 0);
 	CHECK(WIFEXITED(waited) && WEXITSTATUS(waited) == 2, "no socket: exit 2");
 
+	/* The probe needs no socket; this host has no hardware encoder. */
+	child = fork();
+	if (child == 0) {
+		(void)unsetenv(RECORD_SOCKET_VARIABLE);
+		(void)setenv(RECORD_PROBE_VARIABLE, "1", 1);
+		execl(recorder_path, recorder_path, (char *)NULL);
+		_exit(127);
+	}
+	waited = 0;
+	(void)waitpid(child, &waited, 0);
+	CHECK(WIFEXITED(waited) && WEXITSTATUS(waited) == RECORD_PROBE_UNUSABLE, "probe without a hardware encoder: unusable");
+
 	status = run_open(&run, NULL, RLIM_INFINITY);
 	CHECK(status == 0, "started");
 	run_start(&run, 640, 360);

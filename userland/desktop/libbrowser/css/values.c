@@ -22825,9 +22825,18 @@ values_one_shadow(
 		/* Otherwise a color, written once. */
 		if (colors_seen)
 			return EINVAL;
-		error = css_parse_color(tokens + starts[index], lengths[index], &shadow->color);
-		if (error != 0)
-			return error;
+		if (parse != NULL) {
+			memset(&candidate, 0, sizeof(candidate));
+			error = values_color_into(parse, tokens + starts[index], lengths[index], &candidate);
+			if (error != 0)
+				return error;
+			shadow->color = candidate.color;
+			shadow->spaced = candidate.spaced;
+		} else {
+			error = css_parse_color(tokens + starts[index], lengths[index], &shadow->color);
+			if (error != 0)
+				return error;
+		}
 		colors_seen = 1;
 		lengths_closed = lengths_seen > 0;
 	}

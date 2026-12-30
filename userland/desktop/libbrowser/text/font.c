@@ -6286,6 +6286,18 @@ font_open_face(
 }
 
 /*
+ * Takes a hold on the bytes of a bundled font's file for a local() source: the
+ * file is kept for the process and shared with the text systems that open it.
+ */
+int
+text_local_bytes(
+	const char *path,
+	struct text_bytes **bytes)
+{
+	return font_file_get(path, 1, bytes);
+}
+
+/*
  * Takes a hold on the bytes of a font file.  The first request for a path
  * reads the file into the process's table, which keeps the bytes for the
  * life of the program; the others share them.  A path the table has no

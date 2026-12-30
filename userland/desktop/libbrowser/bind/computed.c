@@ -584,7 +584,6 @@ static int computed_number(double value, struct wb_units *out);
 static int computed_integer(int value, struct wb_units *out);
 static int computed_line_clamp(int count, struct wb_units *out);
 static int computed_color(uint32_t color, struct wb_units *out);
-static int computed_keyed_color(uint32_t color, int current, struct wb_units *out);
 static int computed_paint(const struct css_style *style, int slot, const struct vm_string *url, int fallback, int kind, uint32_t color, struct wb_units *out);
 static int computed_slot_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out);
 static int computed_slot_keyed_color(const struct css_style *style, int slot, uint32_t color, int current, struct wb_units *out);
@@ -602,7 +601,7 @@ static int computed_transition(const struct css_style *style, struct wb_units *o
 static int computed_text_shadow(const struct css_style *style, struct wb_units *out);
 static int computed_box_shadow(const struct css_style *style, struct wb_units *out);
 static int computed_backdrop_filter(const struct css_style *style, struct wb_units *out);
-static int computed_filter_list(const struct css_filter *filters, int count, unsigned current, struct wb_units *out);
+static int computed_filter_list(const struct css_style *style, const struct css_filter *filters, int count, unsigned current, int slot, struct wb_units *out);
 
 /* The state of a computed declaration, which marks its element's object. */
 static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL, VM_CELL_FIXED };
@@ -5966,7 +5965,7 @@ computed_write_keyword(
 		error = computed_backdrop_filter(style, out);
 		break;
 	case COMPUTED_FILTER:
-		error = computed_filter_list(style->filters, style->filter_count, style->current_filters, out);
+		error = computed_filter_list(style, style->filters, style->filter_count, style->current_filters, CSS_COLOR_SLOT_FILTER_SHADOW, out);
 		break;
 	case COMPUTED_BOX_SHADOW:
 		error = computed_box_shadow(style, out);
@@ -10095,15 +10094,21 @@ computed_backdrop_filter(
 	const struct css_style *style,
 	struct wb_units *out)
 {
-	return computed_filter_list(style->backdrop_filters, style->backdrop_filter_count, style->current_backdrops, out);
+	return computed_filter_list(style, style->backdrop_filters, style->backdrop_filter_count, style->current_backdrops,
+	    CSS_COLOR_SLOT_BACKDROP_SHADOW, out);
 }
 
-/* Serializes a filter list (current: which items' drop shadows were currentcolor, bit n the n-th's). */
+/*
+ * Serializes a filter list of a style (current: which items' drop shadows were currentcolor, bit n the n-th's; slot: the
+ * slot of the first item's color).
+ */
 static int
 computed_filter_list(
+	const struct css_style *style,
 	const struct css_filter *filters,
 	int count,
 	unsigned current,
+	int slot,
 	struct wb_units *out)
 {
 	static const char *const names[] = {
@@ -10130,7 +10135,8 @@ computed_filter_list(
 		if (error == 0)
 			error = computed_ascii("(", out);
 		if (error == 0 && filter->kind == CSS_FILTER_DROP_SHADOW) {
-			error = computed_keyed_color(filter->color, index < CSS_FILTERS && (current & (1U << index)) != 0U, out);
+			error = computed_slot_keyed_color(style, slot + index, filter->color,
+			    index < CSS_FILTERS && (current & (1U << index)) != 0U, out);
 			if (error == 0)
 				error = computed_ascii(" ", out);
 			if (error == 0)
@@ -10177,8 +10183,10 @@ computed_text_shadow(
 		shadow = &style->text_shadows[index];
 		if (index != 0)
 			error = computed_ascii(", ", out);
-		if (error == 0)
-			error = computed_color(shadow->color == CSS_CURRENT_COLOR ? style->color : shadow->color, out);
+		if (error == 0) {
+			error = computed_slot_color(style, CSS_COLOR_SLOT_TEXT_SHADOW + index,
+			    shadow->color == CSS_CURRENT_COLOR ? style->color : shadow->color, shadow->color == CSS_CURRENT_COLOR, out);
+		}
 		if (error == 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)
@@ -10221,8 +10229,10 @@ computed_box_shadow(
 			error = computed_ascii(", ", out);
 
 		/* The color, then the offsets, the blur (never negative) and the spread. */
-		if (error == 0)
-			error = computed_color(shadow->color, out);
+		if (error == 0) {
+			error = computed_slot_color(style, CSS_COLOR_SLOT_BOX_SHADOW + index, shadow->color,
+			    (style->current_shadows & (1U << index)) != 0U, out);
+		}
 		if (error == 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)
@@ -10419,18 +10429,6 @@ computed_line_clamp(
 	/* Succeeded: the text. */
 	error = computed_ascii(text, out);
 	return error;
-}
-
-/* Writes a color that may have been currentcolor: the keyword when a transition's key is being written and it was, else the color. */
-static int
-computed_keyed_color(
-	uint32_t color,
-	int current,
-	struct wb_units *out)
-{
-	if (computed_keying && current)
-		return computed_ascii("currentcolor", out);
-	return computed_color(color, out);
 }
 
 /*

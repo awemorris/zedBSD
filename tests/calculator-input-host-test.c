@@ -102,12 +102,23 @@ static void test_places(void);
 static void test_place_one(const struct test_window *window);
 static void test_sweep(void);
 static void test_sweep_one(int width, int height, int gap, int usable);
+static void test_history_places(void);
 static void test_touch(void);
 static void test_contacts(void);
 static void test_repeat(void);
 static void test_focus(void);
 static void test_typed(void);
 static void test_keys(void);
+static void test_scientific_places(void);
+static void test_scientific_one(int width, int height, int gap);
+static void test_scientific_focus(void);
+static int test_has(const struct calc_layout *layout, enum calc_key key);
+static void test_scientific_keys(void);
+static void test_after_answer(enum calc_key key, enum calc_did did, const char *expected);
+static void test_names_typed(void);
+static void test_type(const char *text);
+static void test_random(void);
+static int test_letters_begin_names(void);
 static void test_center(const struct calc_layout *layout, enum calc_key key, double *x, double *y);
 static const struct calc_key_place *test_find(const struct calc_layout *layout, enum calc_key key);
 static int test_down(struct calc_keypad *keypad, const struct calc_layout *layout, int32_t id, enum calc_key key, uint64_t now_us);
@@ -126,12 +137,18 @@ main(void)
 	/* The places, the fingers and the characters. */
 	test_places();
 	test_sweep();
+	test_history_places();
 	test_touch();
 	test_contacts();
 	test_repeat();
 	test_focus();
 	test_typed();
 	test_keys();
+	test_scientific_places();
+	test_scientific_focus();
+	test_scientific_keys();
+	test_names_typed();
+	test_random();
 
 	/* The verdict. */
 	if (test_failures != 0) {
@@ -164,7 +181,7 @@ test_place_one(
 	int least_height;
 	int i;
 
-	calc_layout_make(&layout, window->width, window->height, window->gap);
+	calc_layout_make(&layout, window->width, window->height, window->gap, 0);
 	if (memcmp(&layout.display, &window->display, sizeof(layout.display)) != 0 ||
 	    memcmp(&layout.keypad, &window->keypad, sizeof(layout.keypad)) != 0) {
 		printf("%dx%d: display %d,%d %dx%d keypad %d,%d %dx%d\n", window->width, window->height,
@@ -235,7 +252,7 @@ test_sweep_one(
 	int i;
 	int j;
 
-	calc_layout_make(&layout, width, height, gap);
+	calc_layout_make(&layout, width, height, gap, 0);
 	bad = 0;
 	if (layout.display.width < 1 || layout.display.height < 1 ||
 	    layout.keypad.width < 1 || layout.keypad.height < 1)
@@ -256,7 +273,7 @@ test_sweep_one(
 			bad = 1;
 	}
 	for (i = CALC_KEY_0; i < CALC_KEYS; i++) {
-		if (seen[i] != 1)
+		if (seen[i] != (i <= CALC_KEY_EQUALS))
 			bad = 1;
 	}
 	if (usable == 1 && (test_inside(&layout.display, width, height) == 0 ||
@@ -269,6 +286,50 @@ test_sweep_one(
 		printf("%dx%d gap %d\n", width, height, gap);
 		test_expect(0, "sweep");
 	}
+}
+
+/* Checks where the history stands: a pane at the right, or the keys' place. */
+static void
+test_history_places(void)
+{
+	struct calc_layout layout;
+	struct calc_layout_wish wish;
+	const struct kl_rect *rect;
+	int bad;
+	int i;
+
+	/* Nowhere: without a wish, or with an empty one, there is no history. */
+	calc_layout_make(&layout, 720, 540, 10, 0);
+	test_expect(layout.history.width == 0, "no history without a wish");
+	memset(&wish, 0, sizeof(wish));
+	calc_layout_make(&layout, 720, 540, 10, &wish);
+	test_expect(layout.history.width == 0 && layout.key_count == 20, "no history wished");
+	test_expect(layout.keypad.width == 700, "cards full width");
+
+	/* In a pane: at the right edge inside the margin, the cards at its left. */
+	wish.history_width = 260;
+	calc_layout_make(&layout, 720, 540, 10, &wish);
+	test_expect(layout.history.x == 450 && layout.history.y == 10, "pane place");
+	test_expect(layout.history.width == 260 && layout.history.height == 520, "pane size");
+	test_expect(layout.display.x == 10 && layout.display.width == 430, "display narrowed");
+	test_expect(layout.keypad.x == 10 && layout.keypad.width == 430, "keypad narrowed");
+	test_expect(layout.key_count == 20, "keys beside the pane");
+	bad = 0;
+	for (i = 0; i < layout.key_count; i++) {
+		rect = &layout.keys[i].rect;
+		if (rect->x + rect->width > 440 || test_overlap(rect, &layout.history) != 0)
+			bad = 1;
+	}
+	test_expect(bad == 0, "keys inside the narrowed card");
+
+	/* Over the keys: the keys' card holds the history and no key; the width is not used. */
+	wish.history_over = 1;
+	calc_layout_make(&layout, 360, 540, 10, &wish);
+	test_expect(layout.history.x == 10 && layout.history.y == 203, "over place");
+	test_expect(layout.history.width == 340 && layout.history.height == 327, "over size");
+	test_expect(layout.keypad.width == 340 && layout.display.height == 183, "display stays");
+	test_expect(layout.key_count == 0, "no key under the history");
+	test_expect(calc_layout_key_at(&layout, 180.0, 400.0) == -1, "no key at a place");
 }
 
 /* Presses, moves and lifts one finger and the mouse. */
@@ -284,7 +345,7 @@ test_touch(void)
 	int took;
 	int changed;
 
-	calc_layout_make(&layout, 360, 540, 10);
+	calc_layout_make(&layout, 360, 540, 10, 0);
 	memset(&keypad, 0, sizeof(keypad));
 
 	/* Pressed and lifted on the same key: it is entered at the lift. */
@@ -356,7 +417,7 @@ test_contacts(void)
 	double y;
 	int took;
 
-	calc_layout_make(&layout, 360, 540, 10);
+	calc_layout_make(&layout, 360, 540, 10, 0);
 	memset(&keypad, 0, sizeof(keypad));
 
 	/* A second finger comes before the first leaves: both enter, in the lifts' order. */
@@ -400,7 +461,7 @@ test_repeat(void)
 	double y;
 	int took;
 
-	calc_layout_make(&layout, 360, 540, 10);
+	calc_layout_make(&layout, 360, 540, 10, 0);
 	memset(&keypad, 0, sizeof(keypad));
 	test_center(&layout, CALC_KEY_DELETE, &x, &y);
 
@@ -471,7 +532,7 @@ test_focus(void)
 	size_t i;
 
 	/* The first move gives the first key; after it, moves stop at the edges. */
-	calc_layout_make(&layout, 360, 540, 10);
+	calc_layout_make(&layout, 360, 540, 10, 0);
 	memset(&keypad, 0, sizeof(keypad));
 	for (i = 0; i < sizeof(moves) / sizeof(moves[0]); i++) {
 		calc_keypad_focus_move(&keypad, &layout, moves[i].columns, moves[i].rows);
@@ -494,8 +555,8 @@ test_typed(void)
 	for (i = 0; i < sizeof(test_texts) / sizeof(test_texts[0]); i++) {
 		row = &test_texts[i];
 		calc_engine_init(&test_engine);
-		calc_input_text(&test_engine, "7");
-		did = calc_input_text(&test_engine, row->text);
+		calc_input_text(&test_engine, "7", 0);
+		did = calc_input_text(&test_engine, row->text, 0);
 		if (did != row->did) {
 			printf("\"%s\": did %d\n", row->text, (int)did);
 			test_expect(0, "did");
@@ -505,14 +566,14 @@ test_typed(void)
 
 	/* A calculation is told apart from other changes. */
 	calc_engine_init(&test_engine);
-	test_expect(calc_input_text(&test_engine, "=") == CALC_DID_NOTHING, "= on empty");
-	calc_input_text(&test_engine, "1");
-	calc_input_text(&test_engine, "+");
-	test_expect(calc_input_text(&test_engine, "=") == CALC_DID_CHANGE, "= unfinished");
-	test_expect(calc_input_text(&test_engine, "=") == CALC_DID_NOTHING, "= unfinished again");
-	calc_input_text(&test_engine, "2");
-	test_expect(calc_input_text(&test_engine, "=") == CALC_DID_ANSWER, "= answer");
-	test_expect(calc_input_text(&test_engine, "=") == CALC_DID_NOTHING, "= again");
+	test_expect(calc_input_text(&test_engine, "=", 0) == CALC_DID_NOTHING, "= on empty");
+	calc_input_text(&test_engine, "1", 0);
+	calc_input_text(&test_engine, "+", 0);
+	test_expect(calc_input_text(&test_engine, "=", 0) == CALC_DID_CHANGE, "= unfinished");
+	test_expect(calc_input_text(&test_engine, "=", 0) == CALC_DID_NOTHING, "= unfinished again");
+	calc_input_text(&test_engine, "2", 0);
+	test_expect(calc_input_text(&test_engine, "=", 0) == CALC_DID_ANSWER, "= answer");
+	test_expect(calc_input_text(&test_engine, "=", 0) == CALC_DID_NOTHING, "= again");
 }
 
 /* Enters keys of the keypad. */
@@ -530,20 +591,392 @@ test_keys(void)
 	/* Each key enters its item. */
 	calc_engine_init(&test_engine);
 	for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
-		did = calc_input_key(&test_engine, keys[i]);
+		did = calc_input_key(&test_engine, keys[i], 0);
 		test_expect(did == CALC_DID_CHANGE, "key");
 	}
 	test_written("keys", "(1.5+2)*3-4/67890%");
 
 	/* Backspace, equals and clear. */
-	test_expect(calc_input_key(&test_engine, CALC_KEY_DELETE) == CALC_DID_CHANGE, "delete");
+	test_expect(calc_input_key(&test_engine, CALC_KEY_DELETE, 0) == CALC_DID_CHANGE, "delete");
 	test_written("delete", "(1.5+2)*3-4/67890");
-	test_expect(calc_input_key(&test_engine, CALC_KEY_EQUALS) == CALC_DID_ANSWER, "equals");
-	test_expect(calc_input_key(&test_engine, CALC_KEY_CLEAR) == CALC_DID_CHANGE, "clear");
+	test_expect(calc_input_key(&test_engine, CALC_KEY_EQUALS, 0) == CALC_DID_ANSWER, "equals");
+	test_expect(calc_input_key(&test_engine, CALC_KEY_CLEAR, 0) == CALC_DID_CHANGE, "clear");
 	test_written("clear", "");
-	test_expect(calc_input_key(&test_engine, CALC_KEY_CLEAR) == CALC_DID_NOTHING, "clear empty");
-	test_expect(calc_input_key(&test_engine, CALC_KEY_DELETE) == CALC_DID_NOTHING, "delete empty");
-	test_expect(calc_input_key(&test_engine, CALC_KEY_NONE) == CALC_DID_NOTHING, "no key");
+	test_expect(calc_input_key(&test_engine, CALC_KEY_CLEAR, 0) == CALC_DID_NOTHING, "clear empty");
+	test_expect(calc_input_key(&test_engine, CALC_KEY_DELETE, 0) == CALC_DID_NOTHING, "delete empty");
+	test_expect(calc_input_key(&test_engine, CALC_KEY_NONE, 0) == CALC_DID_NOTHING, "no key");
+}
+
+/* The places of the Scientific keys, wide and folded. */
+static void
+test_scientific_places(void)
+{
+	static const struct calc_layout_wish wish = {0, 0, 1, 0};
+	static const struct calc_layout_wish functions = {0, 0, 1, 1};
+	struct calc_layout layout;
+	const struct calc_key_place *left;
+	const struct calc_key_place *right;
+	int least;
+	int width;
+	int height;
+	int i;
+
+	/* A card of 580 holds both groups, 14 apart, keys of 56. */
+	calc_layout_make(&layout, 596, 540, 8, &wish);
+	test_expect(layout.folded == 0 && layout.key_count == 45, "wide at 580");
+	least = 100000;
+	for (i = 0; i < layout.key_count; i++) {
+		if (layout.keys[i].rect.width < least)
+			least = layout.keys[i].rect.width;
+	}
+	test_expect(least == 56, "keys of 56");
+	left = test_find(&layout, CALC_KEY_FACTORIAL);
+	right = test_find(&layout, CALC_KEY_CLEAR);
+	test_expect(right->rect.x - (left->rect.x + left->rect.width) == 14, "the groups apart");
+	left = test_find(&layout, CALC_KEY_INVERSE);
+	right = test_find(&layout, CALC_KEY_UNIT);
+	test_expect(right->rect.x - (left->rect.x + left->rect.width) == 6, "keys 6 apart");
+	right = test_find(&layout, CALC_KEY_DIVIDE);
+	test_expect(right->rect.x + right->rect.width == layout.keypad.x + layout.keypad.width - 8, "right margin");
+
+	/* A unit narrower shows the digits, with the key of the functions. */
+	calc_layout_make(&layout, 595, 540, 8, &wish);
+	test_expect(layout.folded == 1 && layout.key_count == 21, "folded digits");
+	test_expect(test_has(&layout, CALC_KEY_FUNCTIONS) != 0 && test_has(&layout, CALC_KEY_SIN) == 0, "digits shown");
+	calc_layout_make(&layout, 595, 540, 8, &functions);
+	test_expect(layout.folded == 1 && layout.key_count == 25, "folded functions");
+	test_expect(test_has(&layout, CALC_KEY_DIGITS) != 0 && test_has(&layout, CALC_KEY_SIN) != 0, "functions shown");
+	test_expect(test_has(&layout, CALC_KEY_EXPONENT) == 0, "Digits in the place of EXP");
+
+	/* Basic is as before even where the functions are asked for. */
+	calc_layout_make(&layout, 800, 540, 8, NULL);
+	test_expect(layout.folded == 0 && layout.key_count == 20, "Basic");
+
+	for (width = 320; width <= 1920; width += 7) {
+		for (height = 480; height <= 1200; height += 97) {
+			test_scientific_one(width, height, 10);
+			test_scientific_one(width, height, 8);
+		}
+	}
+}
+
+/* One window: no overlap, keys of 48 or more, and every key in one group or the other. */
+static void
+test_scientific_one(
+	int width,
+	int height,
+	int gap)
+{
+	struct calc_layout_wish wish = {0, 0, 1, 0};
+	struct calc_layout layout;
+	int seen[CALC_KEYS];
+	int groups;
+	int group;
+	int key;
+	int i;
+	int j;
+
+	memset(seen, 0, sizeof(seen));
+	groups = 1;
+	for (group = 0; group < groups; group++) {
+		wish.functions = group;
+		calc_layout_make(&layout, width, height, gap, &wish);
+		if (layout.folded != 0)
+			groups = 2;
+		for (i = 0; i < layout.key_count; i++) {
+			seen[layout.keys[i].key] = 1;
+			if (layout.keys[i].rect.width < 48 || layout.keys[i].rect.height < 48 ||
+			    test_inside(&layout.keys[i].rect, width, height) == 0) {
+				printf("%dx%d: key %d\n", width, height, (int)layout.keys[i].key);
+				test_expect(0, "a Scientific key's size");
+				return;
+			}
+			for (j = 0; j < i; j++)
+				test_expect(test_overlap(&layout.keys[i].rect, &layout.keys[j].rect) == 0, "Scientific keys apart");
+		}
+	}
+
+	/* The narrow groups have the keys that change them, and no EXP. */
+	for (key = CALC_KEY_NONE + 1; key < CALC_KEYS; key++) {
+		if (groups == 1 && (key == CALC_KEY_FUNCTIONS || key == CALC_KEY_DIGITS))
+			continue;
+		if (groups == 2 && key == CALC_KEY_EXPONENT)
+			continue;
+		if (seen[key] == 0) {
+			printf("%dx%d: no key %d\n", width, height, key);
+			test_expect(0, "every key");
+			return;
+		}
+	}
+}
+
+/* Tells whether a layout shows a key. */
+static int
+test_has(
+	const struct calc_layout *layout,
+	enum calc_key key)
+{
+	int i;
+
+	for (i = 0; i < layout->key_count; i++) {
+		if (layout->keys[i].key == key)
+			return 1;
+	}
+
+	/* It does not. */
+	return 0;
+}
+
+/* The arrow keys across the nine columns. */
+static void
+test_scientific_focus(void)
+{
+	static const struct calc_layout_wish wish = {0, 0, 1, 0};
+	struct calc_keypad keypad;
+	struct calc_layout layout;
+
+	calc_layout_make(&layout, 720, 540, 8, &wish);
+	memset(&keypad, 0, sizeof(keypad));
+	calc_keypad_focus_move(&keypad, &layout, 1, 0);
+	test_expect(keypad.focus == CALC_KEY_INVERSE, "the first key");
+	calc_keypad_focus_move(&keypad, &layout, 8, 0);
+	test_expect(keypad.focus == CALC_KEY_DIVIDE, "to the last column");
+	calc_keypad_focus_move(&keypad, &layout, 1, 0);
+	test_expect(keypad.focus == CALC_KEY_DIVIDE, "no further");
+	calc_keypad_focus_move(&keypad, &layout, 0, 1);
+	test_expect(keypad.focus == CALC_KEY_MULTIPLY, "a row down");
+	calc_keypad_focus_move(&keypad, &layout, -4, 0);
+	test_expect(keypad.focus == CALC_KEY_LOG, "across the groups");
+}
+
+/* Each function key's items, with "inv" and after "=". */
+static void
+test_scientific_keys(void)
+{
+	static const struct {
+		const char *before;
+		enum calc_key key;
+		int inverse;
+		const char *expression;
+	} rows[] = {
+		{"", CALC_KEY_SIN, 0, "sin("}, {"", CALC_KEY_SIN, 1, "asin("}, {"", CALC_KEY_COS, 0, "cos("},
+		{"", CALC_KEY_COS, 1, "acos("}, {"", CALC_KEY_TAN, 0, "tan("}, {"", CALC_KEY_TAN, 1, "atan("},
+		{"", CALC_KEY_SINH, 0, "sinh("}, {"", CALC_KEY_SINH, 1, "asinh("}, {"", CALC_KEY_COSH, 0, "cosh("},
+		{"", CALC_KEY_COSH, 1, "acosh("}, {"", CALC_KEY_TANH, 0, "tanh("}, {"", CALC_KEY_TANH, 1, "atanh("},
+		{"", CALC_KEY_LN, 0, "ln("}, {"", CALC_KEY_LN, 1, "ln("}, {"", CALC_KEY_LOG, 1, "log("},
+		{"", CALC_KEY_LOG2, 0, "log2("}, {"", CALC_KEY_ABSOLUTE, 1, "abs("}, {"", CALC_KEY_SQUARE_ROOT, 0, "sqrt("},
+		{"", CALC_KEY_CUBE_ROOT, 1, "cbrt("}, {"", CALC_KEY_PI, 0, "p"}, {"", CALC_KEY_EULER, 0, "e"},
+		{"5", CALC_KEY_FACTORIAL, 0, "5!"}, {"5", CALC_KEY_SQUARE, 0, "5s"}, {"5", CALC_KEY_CUBE, 0, "5^3"},
+		{"5", CALC_KEY_RECIPROCAL, 0, "5^-1"}, {"5", CALC_KEY_POWER, 0, "5^"}, {"5", CALC_KEY_EXP, 0, "5e^("},
+		{"", CALC_KEY_TEN, 0, "10^("}, {"5", CALC_KEY_TEN, 0, "5*10^("}, {"5+", CALC_KEY_TEN, 0, "5+10^("},
+		{"8", CALC_KEY_ROOT, 0, "8r"}, {"5", CALC_KEY_EXPONENT, 0, "5E"}
+	};
+	enum calc_did did;
+	size_t i;
+
+	/* The key after what was typed, and one undo takes it back. */
+	for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+		calc_engine_init(&test_engine);
+		test_type(rows[i].before);
+		did = calc_input_key(&test_engine, rows[i].key, rows[i].inverse);
+		test_expect(did == CALC_DID_CHANGE, "a function key");
+		test_written("function key", rows[i].expression);
+		(void)calc_engine_undo(&test_engine);
+		test_written("one undo", rows[i].before);
+	}
+
+	test_after_answer(CALC_KEY_CUBE, CALC_DID_CHANGE, "[5e0]^3");
+	test_after_answer(CALC_KEY_RECIPROCAL, CALC_DID_CHANGE, "[5e0]^-1");
+	test_after_answer(CALC_KEY_EXP, CALC_DID_CHANGE, "e^(");
+	test_after_answer(CALC_KEY_TEN, CALC_DID_CHANGE, "10^(");
+	test_after_answer(CALC_KEY_SIN, CALC_DID_CHANGE, "sin(");
+	test_after_answer(CALC_KEY_EXPONENT, CALC_DID_NOTHING, "2+3");
+
+	/* The keys that change what shows enter nothing. */
+	calc_engine_init(&test_engine);
+	test_expect(calc_input_key(&test_engine, CALC_KEY_INVERSE, 0) == CALC_DID_NOTHING, "inv");
+	test_expect(calc_input_key(&test_engine, CALC_KEY_UNIT, 0) == CALC_DID_NOTHING, "deg");
+	test_expect(calc_input_key(&test_engine, CALC_KEY_FUNCTIONS, 0) == CALC_DID_NOTHING, "functions");
+	test_expect(calc_input_key(&test_engine, CALC_KEY_DIGITS, 0) == CALC_DID_NOTHING, "digits");
+}
+
+/* A key pressed on the answer of 2+3. */
+static void
+test_after_answer(
+	enum calc_key key,
+	enum calc_did did,
+	const char *expected)
+{
+	enum calc_did got;
+
+	calc_engine_init(&test_engine);
+	test_type("2+3=");
+	got = calc_input_key(&test_engine, key, 0);
+	test_expect(got == did, "after =");
+	test_written("after =", expected);
+}
+
+/* The names typed character by character, as Scientific takes them. */
+static void
+test_names_typed(void)
+{
+	static const struct {
+		const char *typed;
+		const char *expression;
+	} rows[] = {
+		{"s", "'s"}, {"si", "'s'i"}, {"sin", "'s'i'n"}, {"sin3", "sin(3"}, {"sin30", "sin(30"}, {"sin(3", "sin(3"},
+		{"sinh1", "sinh(1"}, {"2pi+", "2p+"}, {"2pisin1", "2psin(1"}, {"pix2", "p*2"}, {"log2", "log2("},
+		{"log21", "log2(1"}, {"log(2", "log(2"}, {"q", ""}, {"sz", "'s"}, {"2e3", "2e3"}, {"SIN3", "sin(3"},
+		{"ans+", "'a'n's+"}
+	};
+	char text[64];
+	size_t i;
+
+	for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+		calc_engine_init(&test_engine);
+		test_type(rows[i].typed);
+		test_written(rows[i].typed, rows[i].expression);
+	}
+
+	/* An unfinished name is left unfinished. */
+	calc_engine_init(&test_engine);
+	test_type("si=");
+	test_written("si=", "'s'i");
+	test_expect(test_engine.answered == 0 && test_engine.failure == CALC_UNFINISHED, "Unfinished");
+	(void)calc_input_key(&test_engine, CALC_KEY_DELETE, 0);
+	test_written("Backspace", "'s");
+
+	/* "ans" with no answer. */
+	calc_engine_init(&test_engine);
+	test_type("ans+=");
+	test_expect(test_engine.answered == 0 && test_engine.failure == CALC_UNFINISHED, "ans with no answer");
+
+	/* pi alone. */
+	calc_engine_init(&test_engine);
+	test_type("pi=");
+	test_expect(test_engine.answered == 1, "pi answered");
+	(void)number_to_text(&test_engine.answer, text, sizeof(text));
+	test_expect(strncmp(text, "~3.14159265358979", 17) == 0, "pi");
+
+	/* e as a factor: 2 e 3 is 6e. */
+	calc_engine_init(&test_engine);
+	test_type("2e3=");
+	(void)number_to_text(&test_engine.answer, text, sizeof(text));
+	test_expect(strncmp(text, "~1.630969097", 12) == 0, "2 times e times 3");
+
+	/* "ans" after an answer. */
+	calc_engine_init(&test_engine);
+	test_type("2+3=7+ans=");
+	test_written("ans", "7+[5e0]");
+
+	/* A settled name and the key after it are two changes. */
+	calc_engine_init(&test_engine);
+	test_type("sin");
+	test_expect(calc_input_key(&test_engine, CALC_KEY_3, 0) == CALC_DID_CHANGE, "a key settles");
+	test_written("settled", "sin(3");
+
+	/* Basic types no names; "x" is the times sign in both. */
+	calc_engine_init(&test_engine);
+	test_expect(calc_input_text(&test_engine, "s", 0) == CALC_DID_NOTHING, "no names in Basic");
+	test_written("Basic", "");
+	(void)calc_input_text(&test_engine, "2", 0);
+	(void)calc_input_text(&test_engine, "x", 0);
+	test_written("x", "2*");
+}
+
+/* Types ASCII characters one by one, as Scientific takes them. */
+static void
+test_type(
+	const char *text)
+{
+	char one[2];
+	size_t i;
+
+	one[1] = '\0';
+	for (i = 0; text[i] != '\0'; i++) {
+		one[0] = text[i];
+		(void)calc_input_text(&test_engine, one, 1);
+	}
+}
+
+/* Many random keys and characters; the letters left in place always begin a name. */
+static void
+test_random(void)
+{
+	static const char *const characters[] = {
+		"0", "1", "2", "3", "9", ".", "+", "-", "*", "/", "x", "^", "(", ")", "%", "!", "=", " ",
+		"a", "b", "c", "e", "g", "h", "i", "l", "n", "o", "p", "q", "r", "s", "t", "A", "P", "S"
+	};
+	unsigned long state;
+	long step;
+	int choice;
+	int good;
+
+	state = 17UL;
+	calc_engine_init(&test_engine);
+	for (step = 0; step < 200000L; step++) {
+		state = state * 1103515245UL + 12345UL;
+		choice = (int)((state >> 16) % 100UL);
+		state = state * 1103515245UL + 12345UL;
+		if (choice < 70) {
+			choice = (int)((state >> 16) % (sizeof(characters) / sizeof(characters[0])));
+			(void)calc_input_text(&test_engine, characters[choice], 1);
+		} else if (choice < 96) {
+			choice = (int)((state >> 16) % (unsigned long)CALC_KEYS);
+			(void)calc_input_key(&test_engine, (enum calc_key)choice, (int)((state >> 8) & 1UL));
+		} else if (choice < 98) {
+			(void)calc_engine_undo(&test_engine);
+		} else {
+			(void)calc_input_key(&test_engine, CALC_KEY_CLEAR, 0);
+		}
+
+		good = test_letters_begin_names();
+		if (good == 0) {
+			printf("step %ld\n", step);
+			test_expect(0, "letters that begin no name");
+			return;
+		}
+	}
+}
+
+/* Tells whether every run of letters begins a name. */
+static int
+test_letters_begin_names(void)
+{
+	static const char *const names[] = {
+		"sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+		"ln", "log", "lb", "sqrt", "cbrt", "abs", "pi", "e", "ans"
+	};
+	const struct calc_expression *expression;
+	char run[CALC_ITEMS_MAX + 1];
+	int length;
+	int i;
+	size_t name;
+	int found;
+
+	expression = &test_engine.expression;
+	length = 0;
+	for (i = 0; i <= expression->count; i++) {
+		if (i < expression->count && expression->items[i].kind == CALC_LETTER) {
+			run[length] = (char)expression->items[i].detail;
+			length++;
+			continue;
+		}
+		if (length == 0)
+			continue;
+		run[length] = '\0';
+		length = 0;
+		found = 0;
+		for (name = 0; name < sizeof(names) / sizeof(names[0]); name++) {
+			if (strncmp(names[name], run, strlen(run)) == 0)
+				found = 1;
+		}
+		if (found == 0)
+			return 0;
+	}
+
+	/* Every run begins one. */
+	return 1;
 }
 
 /* Gives the middle of a key. */
