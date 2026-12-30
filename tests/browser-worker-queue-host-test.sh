@@ -51,7 +51,7 @@ HTML
 
 # Runs one page: its console is exactly the lines given.
 run() {
-	got=$(BROWSER_WORKER=1 timeout 120 "$browser" --run --async --threads --settle-ms=20000 "$work/$1.html" 2>&1 | sort)
+	got=$(timeout 120 "$browser" --run --async --threads --settle-ms=20000 "$work/$1.html" 2>&1 | sort)
 	if [ "$got" = "$2" ]; then
 		echo "PASS $1"
 	else

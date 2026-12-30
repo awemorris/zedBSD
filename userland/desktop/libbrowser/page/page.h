@@ -601,6 +601,8 @@ struct page_modules {
 	unsigned busy;
 	/* Whether the modules the graph is loading now come from a script that a policy's nonce or its 'strict-dynamic' let in (the modules they import are then let in too). */
 	int loading_trusted;
+	/* Whether the graph is loading a worker's own module script, whose imports are asked of the maker's worker-src. */
+	int loading_worker;
 	/* The modules fetched ahead for the graph that is about to run (struct page_module_ahead *), and the runs under way that use them. */
 	struct wb_vector ahead;
 	unsigned ahead_users;
@@ -2873,9 +2875,11 @@ int page_load_worker(struct page *page, const char *url, const struct bind_origi
  * Content-Type; credentials is a BIND_CREDENTIALS_* for what it imports).
  * *loaded says whether it and all it imports came and linked: when not,
  * nothing ran, and the console was told why.  An exception of a script is
- * reported as any other.  Returns 0, ENOMEM or VM_TERMINATED.
+ * reported as any other.  headers (NULL: none) are the header lines of the
+ * script's response, whose policies the script runs under.  Returns 0, ENOMEM
+ * or VM_TERMINATED.
  */
-int page_run_worker_module(struct page *page, const char *url, const uint16_t *units, size_t length, const char *mime, int credentials, int *loaded);
+int page_run_worker_module(struct page *page, const char *url, const uint16_t *units, size_t length, const char *mime, int credentials, const char *headers, int *loaded);
 int page_load_begin(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *finish);
 int page_load_finish(struct page *page);
 int page_load_start(struct page *page, const unsigned char *bytes, size_t length, const char *location, const char *mime, size_t mime_length, int *pieces);
