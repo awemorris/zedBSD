@@ -222,6 +222,7 @@ struct page_tree_lookups {
 	layout_clip_cover clip_cover;
 	layout_filter_lookup filter_lookup;
 	layout_overlay_lookup overlay_lookup;
+	layout_caption_lookup caption_lookup;
 };
 
 struct page_paint_args {
@@ -4695,6 +4696,7 @@ page_layout_work(
 	page->layout.clip_cover = page_svg_clip_cover;
 	page->layout.filter_lookup = page_svg_filter_lookup;
 	page->layout.overlay_lookup = page_media_overlay;
+	page->layout.caption_lookup = page_media_captions;
 	page_layout_count(page);
 	if (error != 0)
 		return error;
@@ -4779,6 +4781,7 @@ page_layout_work(
 		page->layout.clip_cover = page_svg_clip_cover;
 		page->layout.filter_lookup = page_svg_filter_lookup;
 		page->layout.overlay_lookup = page_media_overlay;
+		page->layout.caption_lookup = page_media_captions;
 		page_layout_count(page);
 		if (error != 0)
 			return error;
@@ -5623,6 +5626,7 @@ page_layout_whole(
 	whole->clip_cover = page_svg_clip_cover;
 	whole->filter_lookup = page_svg_filter_lookup;
 	whole->overlay_lookup = page_media_overlay;
+	whole->caption_lookup = page_media_captions;
 
 	/* Succeeded: the tree and its engine are the caller's. */
 	*made = fresh;
@@ -5983,6 +5987,7 @@ page_tree_lookups_plain(
 	kept->clip_cover = tree->clip_cover;
 	kept->filter_lookup = tree->filter_lookup;
 	kept->overlay_lookup = tree->overlay_lookup;
+	kept->caption_lookup = tree->caption_lookup;
 	tree->image_variant = NULL;
 	tree->image_pending = NULL;
 	tree->frame_paint = NULL;
@@ -5991,6 +5996,7 @@ page_tree_lookups_plain(
 	tree->clip_cover = page_svg_clip_cover;
 	tree->filter_lookup = page_svg_filter_lookup;
 	tree->overlay_lookup = NULL;
+	tree->caption_lookup = NULL;
 }
 
 /* Gives a tree back what page_tree_lookups_plain set aside. */
@@ -6007,6 +6013,7 @@ page_tree_lookups_restore(
 	tree->clip_cover = kept->clip_cover;
 	tree->filter_lookup = kept->filter_lookup;
 	tree->overlay_lookup = kept->overlay_lookup;
+	tree->caption_lookup = kept->caption_lookup;
 }
 
 /* Counts the bits set. */

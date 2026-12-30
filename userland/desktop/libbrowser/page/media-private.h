@@ -195,6 +195,10 @@ struct page_media {
 	struct media_fetch fetches[MEDIA_RANGE_REQUESTS];
 	struct page *page;
 
+	/* The cues the video's captions show (NULL for none), one allocation with their words after them, and their count. */
+	struct layout_caption *captions;
+	size_t caption_count;
+
 	/* The cell that keeps the element (a root of the page's heap), NULL once the record let the element go. */
 	struct media_keep *keep;
 	/* The bytes outside the heap that the heap was told of for the record (media_told_follow). */
