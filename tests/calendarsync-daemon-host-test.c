@@ -47,6 +47,7 @@
 #define LINE_A		ID_A "\t1\t2\t0\tuser@example.com\tUser\ttoken-a\t3600\n"
 #define LINE_B		ID_B "\t2\t2\t0\tsecond@example.com\tSecond\ttoken-b\t3600\n"
 #define LINE_C		ID_C "\t3\t2\t0\tthird@example.com\tThird\ttoken-c\t3600\n"
+#define LINE_B_OUT	ID_B "\t2\t2\t2\tsecond@example.com\tSecond\ttoken-b\t3600\n"
 
 /* Two calendars: the main one, listed second, and one only looked at. */
 #define TWO_CALENDARS \
@@ -735,7 +736,7 @@ watch_notify(
 	(void)context;
 }
 
-/* Waits until an account shows a phase and, when given, a reason. */
+/* Waits until an account shows, when given, a phase and a reason. */
 static int
 wait_account(
 	struct ol_watch *watch,
@@ -754,7 +755,7 @@ wait_account(
 		if (status.running != 0) {
 			for (at = 0; at < status.count; at++) {
 				if (strcmp(status.accounts[at].id, id) == 0 &&
-				    strcmp(status.accounts[at].phase, phase) == 0 &&
+				    (phase == NULL || strcmp(status.accounts[at].phase, phase) == 0) &&
 				    (error == NULL || strcmp(status.accounts[at].error, error) == 0))
 					return 1;
 			}
@@ -942,7 +943,7 @@ test_daemon_pages(void)
 	(void)stop_process(accountd);
 }
 
-/* A rejected token, a service not served and an account with no mailbox. */
+/* An account to sign in again, a rejected token, a service not served and no mailbox. */
 static void
 test_daemon_accounts(void)
 {
@@ -955,13 +956,26 @@ test_daemon_accounts(void)
 	(void)snprintf(home, sizeof(home), "%s/3", work_path);
 	make_directory(home);
 	load_calendars(TWO_CALENDARS, 100);
-	CHECK(ctrl_post("/tokens", "{\"require_auth\":true,\"reject\":[\"token-b\",\"token-b1\",\"token-b2\",\"token-b3\"]}") == 0);
-	accountd = start_accountd(home, LINE_A LINE_B LINE_C);
+	accountd = start_accountd(home, LINE_A LINE_B_OUT LINE_C);
 	daemon = start_daemon(home);
 	watch = watch_open(home);
 	CHECK(wait_account(watch, ID_B, "sign_in", NULL, 20000));
 	CHECK(wait_account(watch, ID_A, "idle", "", 20000));
 	CHECK(wait_account(watch, ID_C, "broken", NULL, 20000));
+	ol_watch_close(watch);
+	CHECK(stop_process(daemon) == 76);
+	(void)stop_process(accountd);
+
+	/* A token the service keeps refusing, while the account daemon gives new ones. */
+	(void)snprintf(home, sizeof(home), "%s/6", work_path);
+	make_directory(home);
+	load_calendars(TWO_CALENDARS, 100);
+	CHECK(ctrl_post("/tokens", "{\"require_auth\":true,\"reject\":[\"token-b\",\"token-b1\",\"token-b2\",\"token-b3\"]}") == 0);
+	accountd = start_accountd(home, LINE_A LINE_B);
+	daemon = start_daemon(home);
+	watch = watch_open(home);
+	CHECK(wait_account(watch, ID_B, NULL, "service", 20000));
+	CHECK(wait_account(watch, ID_A, "idle", "", 20000));
 	ol_watch_close(watch);
 	CHECK(stop_process(daemon) == 76);
 	(void)stop_process(accountd);
