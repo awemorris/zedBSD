@@ -138,6 +138,8 @@ calc_paste_read(
 	reader.group = (uint32_t)(unsigned char)locale->group[0];
 	if (reader.group >= 0x80U)
 		reader.group = ' ';
+
+	/* Decodes the text into codes. */
 	taken = paste_decode(&reader, text, length);
 	if (taken == 0)
 		return 0;
@@ -146,6 +148,7 @@ calc_paste_read(
 	calc_expression_clear(&reader.expression);
 	reader.position = 0;
 	while (reader.position < reader.count) {
+		/* Spaces and line ends part things and say nothing more. */
 		if (reader.code[reader.position] == ' ' || reader.code[reader.position] == '\n') {
 			reader.position++;
 			continue;
@@ -155,17 +158,23 @@ calc_paste_read(
 		if (reader.code[reader.position] == '=') {
 			if (reader.expression.count > 0)
 				break;
+
+			/* Passes it over. */
 			reader.position++;
 			continue;
 		}
 
+		/* Reads the next thing at this place. */
 		taken = paste_read_next(&reader);
 		if (taken == 0)
 			return 0;
 	}
 
+	/* A text that put nothing in is no expression. */
 	if (reader.expression.count == 0)
 		return 0;
+
+	/* Gives the expression read. */
 	*expression = reader.expression;
 
 	/* Succeeded: the text is an expression. */
@@ -184,6 +193,7 @@ paste_decode(
 	size_t used;
 	uint32_t code;
 
+	/* Starts before the first byte. */
 	bytes = (const unsigned char *)text;
 	reader->count = 0;
 	for (offset = 0; offset < length; offset += used) {
@@ -198,10 +208,16 @@ paste_decode(
 		/* Every space is a space, and every line end a line end. */
 		if (code >= 0x0aU && code <= 0x0dU)
 			code = '\n';
-		if (code == 0x09U || code == PASTE_NO_BREAK_SPACE || code == PASTE_THIN_SPACE ||
-		    code == PASTE_NARROW_SPACE || code == PASTE_WIDE_SPACE)
+
+		/* Every other space is a space too. */
+		if (code == 0x09U ||
+		    code == PASTE_NO_BREAK_SPACE ||
+		    code == PASTE_THIN_SPACE ||
+		    code == PASTE_NARROW_SPACE ||
+		    code == PASTE_WIDE_SPACE)
 			code = ' ';
 
+		/* Keeps the code. */
 		reader->code[reader->count] = code;
 		reader->count++;
 	}
@@ -245,17 +261,25 @@ paste_decode_one(
 	/* The continuation bytes. */
 	if (size > length)
 		return 0;
+
+	/* Takes the six bits of each. */
 	for (i = 1; i < size; i++) {
 		if ((bytes[i] & 0xc0U) != 0x80U)
 			return 0;
+
+		/* Shifts its bits in. */
 		value = (value << 6) | (bytes[i] & 0x3fU);
 	}
 
 	/* An overlong form, a surrogate or a value past the last is not taken. */
 	if (value < least || value > 0x10ffffU)
 		return 0;
+
+	/* A surrogate is no character. */
 	if (value >= 0xd800U && value <= 0xdfffU)
 		return 0;
+
+	/* Gives the code. */
 	*code = value;
 
 	/* Succeeded: one code is decoded. */
@@ -291,21 +315,26 @@ paste_read_next(
 	taken = paste_read_name(reader, &matched);
 	if (matched != 0)
 		return taken;
+
+	/* A raised digit or minus is a square or a power. */
 	raised = paste_raised_digit(code);
 	if (raised >= 0 || code == PASTE_RAISED_MINUS) {
 		taken = paste_read_raised(reader);
 		return taken;
 	}
 
-	/* Any other "e" is the constant. */
-	if (code == 'e' || code == 'E') {
-		reader->position++;
-		taken = paste_put(reader, CALC_EULER, 0U);
-		return taken;
-	}
+	/* Anything else but the constant "e" cannot be read. */
+	if (code != 'e' && code != 'E')
+		return 0;
 
-	/* The text holds something that cannot be read. */
-	return 0;
+	/* Puts the constant. */
+	reader->position++;
+	taken = paste_put(reader, CALC_EULER, 0U);
+	if (taken == 0)
+		return 0;
+
+	/* Succeeded: the constant is read. */
+	return 1;
 }
 
 /* Reads a number's digits and point, taking the group marks between them. */
@@ -326,7 +355,9 @@ paste_read_number(
 
 	/* A space does not join two parts of a number. */
 	last = paste_last_kind(reader);
-	if (reader->position > 0 && (last == CALC_DIGIT || last == CALC_POINT)) {
+	if (reader->position > 0 &&
+	    (last == CALC_DIGIT ||
+	     last == CALC_POINT)) {
 		before = reader->code[reader->position - 1];
 		if (before == ' ' || before == '\n')
 			return 0;
@@ -337,7 +368,10 @@ paste_read_number(
 	count = reader->expression.count;
 	if (last == CALC_EXPONENT)
 		fraction = 1;
-	if ((last == CALC_ADD || last == CALC_SUBTRACT) && count > 1 &&
+
+	/* So are the digits after an exponent's sign. */
+	if ((last == CALC_ADD || last == CALC_SUBTRACT) &&
+	    count > 1 &&
 	    reader->expression.items[count - 2].kind == CALC_EXPONENT)
 		fraction = 1;
 	group_digits = 0;
@@ -350,15 +384,20 @@ paste_read_number(
 			taken = paste_put(reader, CALC_DIGIT, code - '0');
 			if (taken == 0)
 				return 0;
+
+			/* Counts the digit of the group. */
 			group_digits++;
 			reader->position++;
 			continue;
 		}
 
+		/* The point ends the integer part. */
 		if (code == reader->point) {
 			taken = paste_put(reader, CALC_POINT, 0U);
 			if (taken == 0)
 				return 0;
+
+			/* Digits after the point are not grouped. */
 			fraction = 1;
 			reader->position++;
 			continue;
@@ -367,8 +406,13 @@ paste_read_number(
 		/* A group mark, or spaces, before exactly three digits joins them. */
 		if (code != ' ' && code != reader->group)
 			break;
+
+		/* Looks at the three digits the mark would stand before. */
 		grouped = paste_group(reader, reader->position, &after);
-		if (grouped != 0 && fraction == 0 && group_digits > 0 && group_digits <= 3) {
+		if (grouped != 0 &&
+		    fraction == 0 &&
+		    group_digits > 0 &&
+		    group_digits <= 3) {
 			reader->position = after;
 			group_digits = 0;
 			continue;
@@ -377,6 +421,8 @@ paste_read_number(
 		/* Spaces that do not group end the number; a mark that does not is wrong. */
 		if (code != ' ')
 			return 0;
+
+		/* A space ends the number. */
 		break;
 	}
 
@@ -410,9 +456,13 @@ paste_group(
 		if (digit == 0)
 			return 0;
 	}
+
+	/* Looks for a fourth digit. */
 	digit = paste_is_digit(reader, next + 3);
 	if (digit != 0)
 		return 0;
+
+	/* Gives where the group starts. */
 	*after = next;
 
 	/* Succeeded: it is a group. */
@@ -438,9 +488,13 @@ paste_read_exponent(
 	*matched = 0;
 	if (reader->position == 0)
 		return 1;
+
+	/* A power of ten follows only a digit or a point. */
 	last = paste_last_kind(reader);
 	if (last != CALC_DIGIT && last != CALC_POINT)
 		return 1;
+
+	/* A space between them parts the "e" from the number. */
 	before = reader->code[reader->position - 1];
 	if (before == ' ' || before == '\n')
 		return 1;
@@ -453,11 +507,17 @@ paste_read_exponent(
 		minus = paste_is_minus(code);
 		if (code == '+')
 			sign = CALC_ADD;
+
+		/* Or a minus. */
 		if (minus != 0)
 			sign = CALC_SUBTRACT;
+
+		/* The digits start past the sign. */
 		if (sign >= 0)
 			next++;
 	}
+
+	/* Looks for the first digit of the power. */
 	digit = paste_is_digit(reader, next);
 	if (digit == 0)
 		return 1;
@@ -467,11 +527,15 @@ paste_read_exponent(
 	taken = paste_put(reader, CALC_EXPONENT, 0U);
 	if (taken == 0)
 		return 0;
+
+	/* Puts the sign, if the text wrote one. */
 	if (sign >= 0) {
 		taken = paste_put(reader, (enum calc_kind)sign, 0U);
 		if (taken == 0)
 			return 0;
 	}
+
+	/* The digits are read from here. */
 	reader->position = next;
 
 	/* Succeeded: the power's mark is read. */
@@ -505,19 +569,28 @@ paste_read_raised(
 		digit = paste_raised_digit(reader->code[position]);
 		if (digit < 0)
 			break;
+
+		/* A raised 3 before the root sign belongs to the cube root. */
 		if (reader->code[position] == PASTE_RAISED_3 &&
-		    position + 1 < reader->count && reader->code[position + 1] == PASTE_ROOT)
+		    position + 1 < reader->count &&
+		    reader->code[position + 1] == PASTE_ROOT)
 			break;
 		digits[count] = digit;
 		count++;
 		position++;
 	}
+
+	/* A raised minus alone is no power. */
 	if (count == 0)
 		return 0;
+
+	/* Takes the run. */
 	reader->position = position;
 
 	/* A single raised 2 is a square. */
-	if (negative == 0 && count == 1 && digits[0] == 2) {
+	if (negative == 0 &&
+	    count == 1 &&
+	    digits[0] == 2) {
 		taken = paste_put(reader, CALC_SQUARE, 0U);
 		return taken;
 	}
@@ -526,10 +599,17 @@ paste_read_raised(
 	taken = paste_put(reader, CALC_POWER, 0U);
 	if (taken != 0 && negative != 0)
 		taken = paste_put(reader, CALC_SUBTRACT, 0U);
+
+	/* Puts the digits of the power. */
 	for (i = 0; taken != 0 && i < count; i++)
 		taken = paste_put(reader, CALC_DIGIT, (unsigned)digits[i]);
 
-	return taken;
+	/* An item the keys refused stops the reading. */
+	if (taken == 0)
+		return 0;
+
+	/* Succeeded: the power is read. */
+	return 1;
 }
 
 /* Reads the longest name or sign at the position, if one matches. */
@@ -555,12 +635,18 @@ paste_read_name(
 	found = CALC_DIGIT;
 	for (kind = CALC_ADD; kind < CALC_KINDS; kind++) {
 		word = calc_kind_shown(kind);
-		if (word[0] == '\0' || kind == CALC_EULER || kind == CALC_SQUARE)
+		if (word[0] == '\0' ||
+		    kind == CALC_EULER ||
+		    kind == CALC_SQUARE)
 			continue;
+
+		/* A function takes its "(" with it. */
 		opens = calc_kind_opens(kind);
 		call = 0;
 		if (opens != 0 && kind != CALC_OPEN)
 			call = 1;
+
+		/* Keeps the longest match. */
 		length = paste_match(reader, word, call, kind);
 		if (length > best) {
 			best = length;
@@ -577,14 +663,18 @@ paste_read_name(
 		}
 	}
 
+	/* Nothing matched: something else may read it. */
 	*matched = 0;
 	if (best == 0)
 		return 1;
+
+	/* Takes the matched codes. */
 	*matched = 1;
 	reader->position += best;
 
 	/* A root sign with no parenthesis takes the number or pi after it. */
-	if ((found == CALC_SQUARE_ROOT || found == CALC_CUBE_ROOT) && reader->code[reader->position - 1] != '(') {
+	if ((found == CALC_SQUARE_ROOT || found == CALC_CUBE_ROOT) &&
+	    reader->code[reader->position - 1] != '(') {
 		taken = paste_read_root(reader, found);
 		return taken;
 	}
@@ -595,12 +685,19 @@ paste_read_name(
 		ends = 0;
 		if (last >= 0)
 			ends = calc_kind_ends((enum calc_kind)last);
+
+		/* A plus with no operand before it is passed over. */
 		if (ends == 0)
 			return 1;
 	}
 
+	/* Puts the item the name stands for. */
 	taken = paste_put(reader, found, 0U);
-	return taken;
+	if (taken == 0)
+		return 0;
+
+	/* Succeeded: the name is read. */
+	return 1;
 }
 
 /* Reads what a bare root sign stands over, and closes it. */
@@ -617,8 +714,12 @@ paste_read_root(
 	taken = paste_put(reader, kind, 0U);
 	if (taken == 0)
 		return 0;
+
+	/* Passes the spaces before what the root covers. */
 	while (reader->position < reader->count && reader->code[reader->position] == ' ')
 		reader->position++;
+
+	/* A root sign at the end covers nothing. */
 	if (reader->position >= reader->count)
 		return 0;
 
@@ -633,11 +734,18 @@ paste_read_root(
 	} else {
 		return 0;
 	}
+
+	/* Stops where the keys would not take what was read. */
 	if (taken == 0)
 		return 0;
 
+	/* Closes the root's parenthesis. */
 	taken = paste_put(reader, CALC_CLOSE, 0U);
-	return taken;
+	if (taken == 0)
+		return 0;
+
+	/* Succeeded: the root and what it covers are read. */
+	return 1;
 }
 
 /*
@@ -662,6 +770,7 @@ paste_match(
 	int next;
 	int letter;
 	int is_root;
+	int order;
 
 	/* A call's word is compared without its "(". */
 	length = strlen(word);
@@ -674,11 +783,17 @@ paste_match(
 		bytes = paste_decode_one((const unsigned char *)word + used, length - used, &wanted);
 		if (bytes == 0 || position >= reader->count)
 			return 0;
+
+		/* Takes the text's code at this place. */
 		code = reader->code[position];
 		if (code >= 'A' && code <= 'Z')
 			code += 'a' - 'A';
+
+		/* The word does not match a different code. */
 		if (code != wanted)
 			return 0;
+
+		/* Moves past it. */
 		position++;
 	}
 
@@ -687,11 +802,21 @@ paste_match(
 		next = position;
 		while (next < reader->count && reader->code[next] == ' ')
 			next++;
+
+		/* The "(" may stand after spaces. */
 		if (next < reader->count && reader->code[next] == '(')
 			return next + 1 - reader->position;
-		is_root = kind == CALC_SQUARE_ROOT || kind == CALC_CUBE_ROOT;
+
+		/* A root sign may stand without one. */
+		is_root = 0;
+		if (kind == CALC_SQUARE_ROOT || kind == CALC_CUBE_ROOT)
+			is_root = 1;
+
+		/* Its match ends at the sign. */
 		if (is_root != 0 && reader->code[position - 1] == PASTE_ROOT)
 			return position - reader->position;
+
+		/* A call with no "(" is no match. */
 		return 0;
 	}
 
@@ -702,7 +827,10 @@ paste_match(
 		if (letter != 0)
 			return 0;
 	}
-	if (strcmp(word, "x") == 0) {
+
+	/* "x" is a times sign only between no letters. */
+	order = strcmp(word, "x");
+	if (order == 0) {
 		letter = paste_is_letter(reader, reader->position - 1);
 		if (letter != 0)
 			return 0;
@@ -730,6 +858,8 @@ paste_put(
 	if (kind == CALC_SUBTRACT && last == CALC_ADD) {
 		if (expression->count >= CALC_ITEMS_MAX)
 			return 0;
+
+		/* Puts the minus after the plus. */
 		expression->items[expression->count].kind = CALC_SUBTRACT;
 		expression->items[expression->count].detail = 0;
 		expression->count++;
@@ -771,6 +901,8 @@ paste_is_digit(
 	/* Past the end there is none. */
 	if (position < 0 || position >= reader->count)
 		return 0;
+
+	/* Only the ASCII digits are read as digits. */
 	if (reader->code[position] < '0' || reader->code[position] > '9')
 		return 0;
 
@@ -786,12 +918,20 @@ paste_raised_digit(
 	/* 1, 2 and 3 stand apart from the others. */
 	if (code == PASTE_RAISED_1)
 		return 1;
+
+	/* A raised 2. */
 	if (code == PASTE_RAISED_2)
 		return 2;
+
+	/* A raised 3. */
 	if (code == PASTE_RAISED_3)
 		return 3;
+
+	/* The raised 0 stands before the others. */
 	if (code == PASTE_RAISED_0)
 		return 0;
+
+	/* The raised 4 to 9 are in order. */
 	if (code >= PASTE_RAISED_4 && code <= PASTE_RAISED_9)
 		return (int)(code - PASTE_RAISED_4) + 4;
 
@@ -805,7 +945,11 @@ paste_is_minus(
 	uint32_t code)
 {
 	/* The hyphen, the minus sign and the dashes used for it. */
-	if (code == '-' || code == 0x2212U || code == 0x2013U || code == 0x2010U || code == 0x2011U)
+	if (code == '-' ||
+	    code == 0x2212U ||
+	    code == 0x2013U ||
+	    code == 0x2010U ||
+	    code == 0x2011U)
 		return 1;
 
 	/* Succeeded: it is none of them. */
@@ -823,8 +967,11 @@ paste_is_letter(
 	/* Past either end there is none. */
 	if (position < 0 || position >= reader->count)
 		return 0;
+
+	/* Takes the code. */
 	code = reader->code[position];
-	if ((code >= 'a' && code <= 'z') || (code >= 'A' && code <= 'Z'))
+	if ((code >= 'a' && code <= 'z') ||
+	    (code >= 'A' && code <= 'Z'))
 		return 1;
 
 	/* Succeeded: it is no letter. */

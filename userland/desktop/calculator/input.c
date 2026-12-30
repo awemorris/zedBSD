@@ -120,10 +120,15 @@ calc_input_key(
 	enum calc_did did;
 	int used;
 
-	if (key == CALC_KEY_NONE || key == CALC_KEY_INVERSE || key == CALC_KEY_UNIT ||
-	    key == CALC_KEY_FUNCTIONS || key == CALC_KEY_DIGITS)
+	/* A key that enters nothing into the calculator. */
+	if (key == CALC_KEY_NONE ||
+	    key == CALC_KEY_INVERSE ||
+	    key == CALC_KEY_UNIT ||
+	    key == CALC_KEY_FUNCTIONS ||
+	    key == CALC_KEY_DIGITS)
 		return CALC_DID_NOTHING;
 
+	/* The name typed before is a change even where the key does nothing. */
 	name = calc_names_settle(engine, 0, &used);
 	did = input_dispatch(engine, key, inverse);
 	if (did == CALC_DID_NOTHING && name != CALC_NAME_NONE)
@@ -155,8 +160,12 @@ calc_input_text(
 
 	/* A letter but "x", which is always the times sign. */
 	letter = (unsigned char)text[0];
-	if (text[0] != '\0' && text[1] == '\0' && letter != 'x' && letter != 'X' &&
-	    ((letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z'))) {
+	if (text[0] != '\0' &&
+	    text[1] == '\0' &&
+	    letter != 'x' &&
+	    letter != 'X' &&
+	    ((letter >= 'a' && letter <= 'z') ||
+	     (letter >= 'A' && letter <= 'Z'))) {
 		did = input_letter(engine, letter, scientific);
 		return did;
 	}
@@ -165,8 +174,11 @@ calc_input_text(
 	next = 0;
 	if (text[0] != '\0' && text[1] == '\0')
 		next = letter;
+
+	/* A character the name took presses nothing more. */
 	name = calc_names_settle(engine, next, &used);
-	if (used != 0 || (name == CALC_NAME_FUNCTION && next == '('))
+	if (used != 0 ||
+	    (name == CALC_NAME_FUNCTION && next == '('))
 		return CALC_DID_CHANGE;
 
 	/* "=" works the expression out; any other character presses its item. */
@@ -175,6 +187,8 @@ calc_input_text(
 		did = input_equals(engine);
 	else
 		did = input_character_press(engine, text);
+
+	/* The name made is a change even where the character does nothing. */
 	if (did == CALC_DID_NOTHING && name != CALC_NAME_NONE)
 		return CALC_DID_CHANGE;
 
@@ -206,13 +220,18 @@ input_dispatch(
 		found = &input_keys[i];
 		if (found->key != key)
 			continue;
+
+		/* With "inv", the key presses its other item. */
 		kind = found->kind;
 		if (inverse != 0)
 			kind = found->inverse;
+
+		/* Succeeded: the item is pressed. */
 		did = input_press(engine, kind, 0U);
 		return did;
 	}
 
+	/* The keys of several items, and those that act on the expression. */
 	switch (key) {
 	case CALC_KEY_CUBE:
 		did = input_items(engine, input_cube, (int)(sizeof(input_cube) / sizeof(input_cube[0])));
@@ -246,6 +265,7 @@ input_dispatch(
 		break;
 	}
 
+	/* Succeeded: what the key did. */
 	return did;
 }
 
@@ -259,9 +279,11 @@ input_items(
 	enum calc_did did;
 	int changed;
 
+	/* The engine takes the items as one press. */
 	changed = calc_engine_press_items(engine, 0, items, count);
 	did = input_changed(changed);
 
+	/* Succeeded: what they did. */
 	return did;
 }
 
@@ -281,13 +303,17 @@ input_ten_power(
 	ends = 0;
 	if (engine->answered == 0 && expression->caret > 0)
 		ends = calc_kind_ends((enum calc_kind)expression->items[expression->caret - 1].kind);
+
+	/* Without an operand before it, the table's first item is skipped. */
 	skip = 1;
 	if (ends != 0)
 		skip = 0;
 
+	/* The table without its times sign, or the whole of it. */
 	count = (int)(sizeof(input_ten) / sizeof(input_ten[0])) - skip;
 	did = input_items(engine, input_ten + skip, count);
 
+	/* Succeeded: what they did. */
 	return did;
 }
 
@@ -305,9 +331,11 @@ input_letter(
 	if (scientific == 0)
 		return CALC_DID_NOTHING;
 
+	/* The letter goes on the name being typed. */
 	changed = calc_names_type(engine, letter);
 	did = input_changed(changed);
 
+	/* Succeeded: what the letter did. */
 	return did;
 }
 
@@ -322,6 +350,7 @@ input_character_press(
 	int order;
 	size_t i;
 
+	/* Looks the character up in the table. */
 	for (i = 0; i < sizeof(input_characters) / sizeof(input_characters[0]); i++) {
 		character = &input_characters[i];
 		order = strcmp(text, character->text);
@@ -345,9 +374,11 @@ input_press(
 	enum calc_did did;
 	int changed;
 
+	/* The engine says whether the expression took it. */
 	changed = calc_engine_press(engine, kind, detail);
 	did = input_changed(changed);
 
+	/* Succeeded: what the item did. */
 	return did;
 }
 
@@ -366,6 +397,8 @@ input_equals(
 	made = calc_engine_equals(engine);
 	if (made != 0)
 		return CALC_DID_ANSWER;
+
+	/* The same answer or failure still showing is no change. */
 	if (engine->answered == answered && engine->failure == failure)
 		return CALC_DID_NOTHING;
 
