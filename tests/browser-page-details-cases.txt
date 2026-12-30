@@ -97,3 +97,11 @@ $('a').removeAttribute('src'); await wait(20); s(); $('a').src = 'a.svg?delay=10
 = true 40 60
 = true 0 0
 = false 0 0
+@@ design-mode
+<iframe id=f></iframe><script>var d = $('f').contentDocument; d.designMode = 'on'; d.body.innerHTML = 'abc'; $('f').contentWindow.focus(); d.getSelection().collapse(d.body, 0);
+t(d.execCommand('insertText', false, 'z'), d.body.innerHTML, d.body.isContentEditable, d.body.contentEditable);
+d.getSelection().selectAllChildren(d.body); t(d.execCommand('bold'), d.body.innerHTML, d.queryCommandState('bold'));
+d.designMode = 'off'; t(d.execCommand('insertText', false, 'n'), d.body.innerHTML, d.body.isContentEditable)</script>
+= true zabc true inherit
+= true <b>zabc</b> true
+= false <b>zabc</b> false
