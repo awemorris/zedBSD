@@ -1073,6 +1073,8 @@ struct bind_host {
 	 * no such states).
 	 */
 	void (*user_states_settle)(void *context);
+	/* Whether a PDF is shown in a viewer here, as navigator.pdfViewerEnabled says (context is the page's; NULL: it is not). */
+	int (*pdf_viewer)(void *context);
 	/* Whether the program opens new windows for the page's requests (context is the page's; NULL: it does not). */
 	int (*window_opener)(void *context);
 	/* Whether the program can make its window fullscreen for the page's requests (context is the page's; NULL: it cannot). */

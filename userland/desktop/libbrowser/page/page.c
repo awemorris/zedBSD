@@ -1355,10 +1355,6 @@ int
 page_pdf_available(
 	void)
 {
-	/* A build that does not let it in shows none. */
-	if (WB_PDF_ENTRY == 0)
-		return 0;
-
 	/* What the system has is looked at once. */
 	wb_once_run(&page_pdf_once, page_pdf_look, NULL);
 
