@@ -36,7 +36,7 @@
 #define KEIUI_CHOOSER_RECENT_MAX	64
 
 /* The longest message shown, with its NUL. */
-#define KEIUI_CHOOSER_MESSAGE_MAX	192
+#define KEIUI_CHOOSER_MESSAGE_MAX	512
 
 /* The window's size unless the compositor says otherwise, and the smallest it may be. */
 #define KEIUI_CHOOSER_WIDTH		760

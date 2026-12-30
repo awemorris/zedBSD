@@ -801,3 +801,14 @@ put(w);var o=$('i');o.remove();v.appendChild(o);o.focus();L=[];o.blur();say('aga
 = moved in blur change:i blur:i focusout:i v BODY
 = host blur:DIV focusout:DIV  BODY
 = again blur:i focusout:i x BODY
+@@ js-super-property-in-direct-eval
+<script>class A{m(){return 'am'}get g(){return 'ag'+this.n}static s(){return 'as'}}class B extends A{n=1;m(){return eval('super.m()')+eval('(()=>super.g)()')+(()=>eval('super["g"]'))()+eval("eval('super.m()')")}static s(){return eval('super.s()')}f=eval('super.m()');static k=eval('super.s()');w(){eval('super.z=5');return this.z}get h(){return eval('super.g')}async a(){return eval('super.m()')}}var b=new B;t(b.m());t(B.s(),B.k,b.f,b.w(),b.h);b.a().then(function(v){t('a',v)});var o={__proto__:{q(){return 'oq'}},q(){return eval('super.q()')},r:function(){return why(function(){eval('super.q()')})}};t(o.q(),o.r());</script>
+= amag1ag1am
+= as as am 5 ag1
+= oq SyntaxError
+= a am
+@@ js-super-property-in-eval-refused
+<script>t(why(function(){eval('super.x')}));t(why(function(){(0,eval)('super.x')}));class A{m(){return why(function(){(0,eval)('super.x')})}n(){return why(function(){eval('super.x')})}o(){return why(()=>eval('super()'))}p(){return why(()=>eval('(function(){super.x})'))}q(){return why(()=>eval('new Function("super.x")'))}}var a=new A;t(a.m(),a.n(),a.o(),a.p(),a.q())</script>
+= SyntaxError
+= SyntaxError
+= SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError

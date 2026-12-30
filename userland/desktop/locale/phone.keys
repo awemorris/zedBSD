@@ -1,0 +1,92 @@
+# Phone's texts that reach kl_tr through a variable (mk/tools/tr.py reads this with the source).
+# The menus (main.c's tables) and the message's context menu.
+msg	File
+msg	Quit Phone
+msg	Conversation
+msg	Call
+msg	Send Message
+msg	Attach File...
+msg	Attach Photo or Video...
+msg	Sync Now
+msg	Edit Contact...
+msg	Delete Contact
+msg	Copy
+msg	Copy Link
+# The app's name: the title, the list's heading, the carrier's channel and a name the phone gave.
+# The new and edited contact, and the question before removing one.
+# The list, the conversation and the writing field.
+# The cards of the timeline and the lines of the list.
+# A sent message's state (store.c keeps it in English in the message's file).
+msg	Sending
+msg	Sent
+msg	Delivered
+msg	Not delivered
+# The conversations Phone keeps for messages without a number of their own (their files keep the English).
+msg	Other numbers
+msg	No caller ID
+# A day's date: {1} the weekday, {2} the day of the month, {3} the month.
+ctx	date	{1}, {2} {3}
+msg	Today
+msg	Yesterday
+# The weekdays.
+ctx	weekday	Sun
+ctx	weekday	Mon
+ctx	weekday	Tue
+ctx	weekday	Wed
+ctx	weekday	Thu
+ctx	weekday	Fri
+ctx	weekday	Sat
+# The months.
+ctx	month	Jan
+ctx	month	Feb
+ctx	month	Mar
+ctx	month	Apr
+ctx	month	May
+ctx	month	Jun
+ctx	month	Jul
+ctx	month	Aug
+ctx	month	Sep
+ctx	month	Oct
+ctx	month	Nov
+ctx	month	Dec
+# The paired phone's call.
+# The notifications ({1}: the other side's name).
+# The chooser of photos, videos and files.
+msg	Photos and Videos
+msg	All Files
+# The notices at the bottom of the window.
+msg	No phone is set up: in Settings, Bluetooth, press Use as phone on your phone.
+msg	The phone is not connected: turn its Bluetooth on and keep it near. Settings, Bluetooth shows its state.
+msg	Allow access to the messages on the phone.
+msg	A number is needed.
+msg	Calls are not connected to the phone yet.
+msg	Close a viewer before opening another attachment.
+msg	Media could not be saved; sync to retry
+msg	No phone: the compositor has none.
+msg	Only photos and videos can be attached.
+msg	Photos and videos are sent through a paired phone.
+msg	Some dropped items could not be added to the draft.
+msg	Some older messages were not brought in.
+msg	Some photos or videos could not be attached.
+msg	The attachment viewer could not be started.
+msg	The browser could not be opened.
+msg	The contact could not be kept.
+msg	The contact could not be removed.
+msg	The contact is no longer there.
+msg	The conversation could not be started.
+msg	The file chooser could not be opened.
+msg	The file could not be attached.
+msg	The media library is unavailable.
+msg	The message could not be kept.
+msg	The number is taken.
+msg	The number or the message cannot be sent.
+msg	The phone could not be asked.
+msg	The phone does not share its messages.
+msg	The phone does not take texts to send.
+msg	The photos and videos are too large for one message.
+msg	The photos and videos cannot be sent.
+msg	The photos and videos could not be kept in the library.
+msg	The photos and videos could not be read.
+msg	The selector could not be opened.
+msg	This desktop cannot send photos and videos to the phone.
+msg	Write the contact's number.

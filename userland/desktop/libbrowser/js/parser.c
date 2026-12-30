@@ -173,6 +173,8 @@ parser_run(
 		parser->context.in_async = 1;
 	if ((how & JS_PARSE_NEW_TARGET) != 0U)
 		parser->context.new_target = 1;
+	if ((how & JS_PARSE_SUPER) != 0U)
+		parser->context.super_property = 1;
 	if ((how & JS_PARSE_NO_ARGUMENTS) != 0U)
 		parser->context.no_arguments = 1;
 

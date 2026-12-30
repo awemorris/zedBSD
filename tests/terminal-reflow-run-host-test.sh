@@ -17,7 +17,7 @@ T=userland/desktop/terminal
 timeout 300 "${CC:-cc}" -std=gnu11 -Wall -Wextra -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all \
 	-I. -Iapps/keiland/include -I"$T" tests/terminal-reflow-run-host-test.c \
 	"$T/run.c" "$T/window.c" "$T/screen.c" "$T/search.c" "$T/tabs.c" "$T/clipboard.c" "$T/primary.c" \
-	"$T/menu.c" "$T/keys.c" "$T/width.c" "$T/marks.c" -o "$OUT/terminal-reflow-run-host-test" || exit 2
+	"$T/menu.c" "$T/keys.c" "$T/width.c" "$T/marks.c" userland/desktop/libkeiland/translate.c -o "$OUT/terminal-reflow-run-host-test" || exit 2
 ASAN_OPTIONS=detect_leaks=0 timeout 120 "$OUT/terminal-reflow-run-host-test" >"$OUT/run.log" 2>&1
 status=$?
 grep -E "FAIL|scenario |PASS|ERROR: |runtime error" "$OUT/run.log" || tail -5 "$OUT/run.log"

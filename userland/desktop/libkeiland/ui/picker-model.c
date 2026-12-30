@@ -64,7 +64,7 @@ keiui_picker_init(
 	picker->cursor = -1L;
 
 	/* The title the window gets. */
-	title = "Photos & Videos";
+	title = kl_tr("Photos & Videos");
 	if (options != NULL && options->title != NULL)
 		title = options->title;
 	(void)snprintf(picker->title, sizeof(picker->title), "%s", title);
@@ -413,7 +413,7 @@ keiui_picker_toggle(
 
 	/* The limit refuses one more. */
 	if (picker->selected >= picker->limit) {
-		(void)snprintf(picker->message, sizeof(picker->message), "You can choose up to %zu items.", picker->limit);
+		(void)snprintf(picker->message, sizeof(picker->message), kl_tr("You can choose up to %zu items."), picker->limit);
 		return;
 	}
 
@@ -469,7 +469,7 @@ keiui_picker_accept(
 	/* The answer's room. */
 	answer = calloc(picker->selected, sizeof(answer[0]));
 	if (answer == NULL) {
-		(void)snprintf(picker->message, sizeof(picker->message), "Not enough memory to choose these items.");
+		(void)snprintf(picker->message, sizeof(picker->message), "%s", kl_tr("Not enough memory to choose these items."));
 		return;
 	}
 

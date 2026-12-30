@@ -320,17 +320,60 @@ times are looked at every minute and every file's size and time every five
 minutes, and only what changed is read again; the tables are read again when a
 round wrote them.  Which calendar is shown or quiet is the user's choice, read
 only (a folder of the user's own that no window has looked at yet stays
-silent).  The thread waits to the next alarm, a minute at most.
+silent).  The thread waits to the next alarm, a minute at most; an event of
+this computer added with its alarm less than a minute away is so told by the
+window, or up to a minute late.
 
-The thread offers what is due to the daemon's main thread, which posts the
+The thread offers what is due to the daemon's main thread, waking it
+(`ol_daemon_tick_soon`), which posts the
 notifications with the words of the desktop's language (catalog `calendar`);
 only when the desktop took every one are they marked told.  One not taken in
 time is offered again at once; one refused or not answered, a minute on.  A
 press on a notification starts `calendar --show=` with its day, today for one
 the daemon does not remember.
 
+#### When the daemon runs without an account
+
+The compositor starts `calendarsync` while an account is used for calendars, or
+while the setting `calendar.background` (0 or 1, on at first) is 1, so that the
+alarms of this computer's events are told with the window closed.  Calendar
+writes it, only when the value changes, as it looks at its alarms (at its
+start, after a change of the events and after a calendar is hidden or made
+quiet): 1 while an alarm is to come within ten years (`ce_ring_next`), of this
+computer's events or an account's, of a calendar that is shown and not quiet; a
+repeating event without an end so has one to come.  The daemon writes only 0, once a look of its thread
+finds no alarm to come; it then ends by the common daemon's idle rule, or the
+compositor stops it, unless an account keeps it.
+
+#### What does not synchronize
+
+Every ten minutes, and a minute after a table changed, the thread counts for
+each account the changes that wait for the user (refused, and not of a word
+the queue tries again by itself).  It waits ten minutes after it starts, and
+after the time jumped by more than five (the machine slept), so that the
+accounts have a chance to synchronize.  The main thread adds how each account is
+from the daemon's own status (it watches its control socket): the last success,
+and whether it is offline, to be signed in to again, paused or leaving.
+`calendarsync/trouble.c` then picks at most one thing to say:
+
+- the number of waiting changes rose since it was last told ("Changes could not
+  be synchronized"; a press starts `calendar --unsent`);
+- an account has had no success for 24 hours during which it could have had one
+  ("Calendar is not up to date"; a press starts `calendar`).  The day is
+  counted from the last success, or from when the account came back from
+  offline, sign-in or pause if that is later.
+
+Each is said at most once a day for an account and a kind, and is recorded only
+when the desktop took it.  The record, `notified` under the daemon's directory
+(0600, replaced by rename), names accounts by a part of the digest of their id,
+keeps the last success seen (the daemon's status knows only those since it
+started), and forgets a kind once it is put right.  The lock screen shows only
+that Calendar needs attention.
+
 Host tests: `tests/calendar-alarm-host-test.sh`,
-`tests/calendarsync-alarm-host-test.sh`.
+`tests/calendarsync-alarm-host-test.sh`,
+`tests/calendarsync-trouble-host-test.sh`,
+`tests/wayland-online-daemons-host-test.sh`.
 
 ## Synchronized calendars
 
@@ -648,8 +691,8 @@ Host test: `tests/calendar-compare-host-test.sh`.
 
 ### The daemon
 
-`calendarsync` (`usr/libexec`) runs while an account is used for calendars; the
-compositor starts it.  It is built on libonline's common daemon, with one row
+`calendarsync` (`usr/libexec`) runs while an account is used for calendars, or
+while `calendar.background` is 1 (above); the compositor starts it.  It is built on libonline's common daemon, with one row
 per service: Microsoft Graph for accounts of a company or a school and for
 personal ones, Google Calendar, and CalDAV for Apple accounts (iCloud).  An
 account of another service shows as broken.  Google's and Apple's calendars
@@ -885,10 +928,10 @@ Host test: `tests/calendarsync-google-json-host-test.sh`.
 
 #### The requests
 
-`calendarsync/google-write.c` sends the changes that wait: a new event, a
-change and a removal of a whole event or series.  A change of one turn and an
-answer to an invitation are not sent yet.  The calendars stay looked at only
-(`writes` 0 in the service's row) until the writing side is whole.
+`calendarsync/google-write.c` and `google-turn.c` send the changes that wait:
+a new event, a change and a removal of an event, a series or one turn of it,
+and an answer to an invitation.  The calendars stay looked at only (`writes` 0
+in the service's row) until the writing side is whole.
 
 | Change | Request | Id | `If-Match` | `sendUpdates` |
 | --- | --- | --- | --- | --- |
@@ -910,7 +953,40 @@ other changes go on.  After a change of the times or rules of a series the
 next round is started at once, for its turns.  The log names the operation,
 its result and the HTTP status only.
 
-Host test: `tests/calendarsync-google-write-host-test.sh`.
+A change and a removal of one turn, and an answer to one, carry the series'
+key and the turn's original start.  The series is the table's record, or is
+read from the service when the table has none; its start gives the clock the
+turn is named on.  The turn is then asked for with `GET
+…/events/{series}/instances?originalStart=…&showDeleted=true`, which finds it
+whether it stands where the rule puts it, was moved or was removed.  The
+original start is the moment of UTC of the name, or the day.
+
+| The lookup finds | Change of the turn | Removal of the turn |
+| --- | --- | --- |
+| The turn | `PATCH` of its id on its own `etag`, without `recurrence` | `DELETE` of its id |
+| A cancelled turn, or no series (404, 410) | Blocked as `conflict` | Done; the table is left to the next round |
+| No turn at that time | Refused as `refused` | Refused as `refused` |
+
+The record the service answers is written under the turn's own key; a removed
+one is kept there as a removed turn, so that the rule does not show it again
+before the next round.
+
+An answer is a `PATCH` of the event or the turn with `attendeesOmitted` and
+one's own row only, which leaves the other people as they are.  It names
+`sendUpdates` `all` when the organizer is to be told, else `none`.  An answer
+the service has already is not sent; the organizer's own event, and an
+invitation the account has no row in, are refused as `not_invited`.  An
+invitation that is gone is declined, but cannot be accepted.  A declined one
+stays in the calendar, as at the service.
+
+"This and later" parts a series in two.  The turns the service removed
+meanwhile are asked for with `GET …/events?iCalUID=…&singleEvents=false&showDeleted=true`,
+page after page: the series' cancelled turns from the cut on, and its excluded
+times, so that the new series leaves them out too.
+
+Host tests: `tests/calendarsync-google-write-host-test.sh`,
+`tests/calendarsync-google-turn-host-test.sh` and
+`tests/calendarsync-all-host-test.sh OUTDIR google`.
 
 ### What a CalDAV calendar gives
 

@@ -18,6 +18,12 @@
  * same), lists the alarms of the last day, offers the notifications to the
  * main thread and marks them told only when the desktop took every one.
  *
+ * The changes of an account that wait for the user are counted from its view,
+ * those the queue tries again by itself left out.  The count is made every ten
+ * minutes and a minute after a table changed, but not for ten minutes after
+ * the thread starts or after the time jumped (the machine slept), so that the
+ * accounts have a chance to synchronize before they are judged.
+ *
  * Which calendar is shown and which is quiet is the user's choice, read
  * only.  Folders of the user's own that no window has looked at yet stay
  * silent, so that a copy kept there does not suddenly remind.
@@ -31,6 +37,7 @@
 #include "userland/desktop/calendar/core/folder.h"
 #include "userland/desktop/calendar/core/ical.h"
 #include "userland/desktop/libonline/pending.h"
+#include "userland/desktop/libonline/words.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -51,7 +58,7 @@
 /* The most calendars of this computer (as many as Calendar shows), the four always there first, and the most accounts. */
 #define ALARMS_FOLDERS		64U
 #define ALARMS_OWN		4U
-#define ALARMS_ACCOUNTS		64U
+#define ALARMS_ACCOUNTS		CS_ALARMS_ACCOUNTS
 
 /* The most alarms one look says anything about. */
 #define ALARMS_RINGS		256U
@@ -59,6 +66,11 @@
 /* How often the folders and accounts are looked at, and every file (seconds). */
 #define ALARMS_SCAN_S		60
 #define ALARMS_FULL_S		300
+
+/* How often the accounts are looked at for trouble, how soon after a table changed, and the jump of the time that means a sleep (seconds). */
+#define ALARMS_TROUBLE_S	600
+#define ALARMS_CHANGED_S	60
+#define ALARMS_GAP_S		300
 
 /* How far back alarms are listed, and the longest sleep between looks (seconds). */
 #define ALARMS_BACK_S		86400
@@ -122,7 +134,9 @@ struct alarms_look {
 
 /*
  * The thread's state.  The lock guards changed, the words, the offer
- * (hand, refused, says, say_count) and next; the rest is the thread's own.
+ * (hand, refused, says, say_count), next, nothing and nothing_untold, and
+ * the accounts' counts (seen, seen_count, seen_new); the rest is the
+ * thread's own.
  */
 struct cs_alarms {
 	char kind_directory[CE_PATH_MAX];
@@ -135,12 +149,18 @@ struct cs_alarms {
 	unsigned changed;		/* how many times a table was written */
 	int words_given;
 	struct alarms_words words;
+	void (*wake_main)(void);	/* wakes the main thread for an offer; NULL: it looks on its own */
 
 	int hand;			/* ALARMS_IDLE and on */
 	int refused;
 	struct ce_say says[CE_SAY_MAX];
 	size_t say_count;
 	int64_t next;			/* the wall clock of the next alarm or retry */
+	int nothing;			/* the last look found nothing to come */
+	int nothing_untold;		/* and the main thread has not heard yet */
+	struct cs_trouble_seen seen[ALARMS_ACCOUNTS];
+	size_t seen_count;
+	int seen_new;			/* counted since the main thread took them */
 
 	/* The thread's own. */
 	struct cal_choices *choices;
@@ -152,6 +172,8 @@ struct cs_alarms {
 	struct alarms_account accounts[ALARMS_ACCOUNTS];
 	size_t account_count;
 	int64_t accounts_at;		/* the accounts were last read */
+	int64_t trouble_due;		/* when the accounts are counted next */
+	int64_t looped_at;		/* the time of the last look */
 	struct alarms_look look;
 
 #ifdef CS_ALARMS_TEST_CLOCK
@@ -185,6 +207,8 @@ static void alarms_file_clear(struct alarms_file *file);
 static void alarms_folder_clear(struct alarms_folder *folder);
 static int64_t alarms_path_time(const char *path);
 static void alarms_read_accounts(struct cs_alarms *alarms);
+static void alarms_count_troubles(struct cs_alarms *alarms, int64_t now, int changed);
+static size_t alarms_choices(const struct ca_view *view);
 static void alarms_account_clear(struct alarms_account *account);
 static void alarms_each_group(struct cs_alarms *alarms, alarms_visit_fn visit, void *context);
 static int alarms_calendar_silent(const struct cs_alarms *alarms, const char *key, int shown);
@@ -367,6 +391,22 @@ cs_alarms_words(
 	(void)pthread_mutex_unlock(&alarms->lock);
 }
 
+/*
+ * Names what wakes the main thread when notifications wait to be taken, so
+ * that it need not wake on its own to find them.
+ */
+void
+cs_alarms_wake_by(
+	struct cs_alarms *alarms,
+	void (*wake)(void))
+{
+	if (alarms == NULL)
+		return;
+	(void)pthread_mutex_lock(&alarms->lock);
+	alarms->wake_main = wake;
+	(void)pthread_mutex_unlock(&alarms->lock);
+}
+
 #ifdef CS_ALARMS_TEST_CLOCK
 /*
  * Reports how many files a test's alarms read.
@@ -411,6 +451,54 @@ alarms_now(
 	now = (int64_t)time(NULL);
 	return now;
 #endif
+}
+
+/*
+ * Gives that no alarm is to come any more: 1 once after a look found none,
+ * again only after one was to come in between.
+ */
+int
+cs_alarms_nothing(
+	struct cs_alarms *alarms)
+{
+	int untold;
+
+	if (alarms == NULL)
+		return 0;
+	(void)pthread_mutex_lock(&alarms->lock);
+	untold = alarms->nothing_untold;
+	alarms->nothing_untold = 0;
+	(void)pthread_mutex_unlock(&alarms->lock);
+
+	return untold;
+}
+
+/*
+ * Gives the accounts' counts of the changes that wait, when the thread made
+ * them anew: 1 with them copied into seen, their last and quiet left zero for
+ * the caller to fill from the daemon's status; 0 without new ones.
+ */
+int
+cs_alarms_seen(
+	struct cs_alarms *alarms,
+	struct cs_trouble_seen seen[CS_ALARMS_ACCOUNTS],
+	size_t *count)
+{
+	int taken;
+
+	if (alarms == NULL || seen == NULL || count == NULL)
+		return 0;
+	taken = 0;
+	(void)pthread_mutex_lock(&alarms->lock);
+	if (alarms->seen_new != 0) {
+		memcpy(seen, alarms->seen, alarms->seen_count * sizeof(seen[0]));
+		*count = alarms->seen_count;
+		alarms->seen_new = 0;
+		taken = 1;
+	}
+	(void)pthread_mutex_unlock(&alarms->lock);
+
+	return taken;
 }
 
 /* The thread: looks, then sleeps to the next alarm (a minute at most) or until a table changes. */
@@ -463,6 +551,7 @@ alarms_run(
 			alarms->accounts_at = now;
 		}
 		done = seen;
+		alarms_count_troubles(alarms, now, changed);
 
 		/* The alarms due, and when the next one is. */
 		next = alarms_once(alarms, now, &words);
@@ -564,6 +653,10 @@ alarms_offer(
 	alarms->hand = ALARMS_OFFERED;
 	alarms->next = alarms_now();
 
+	/* The main thread may sleep long; it is woken to take them now. */
+	if (alarms->wake_main != NULL)
+		alarms->wake_main();
+
 	/* The main thread's take and answer. */
 	error = 0;
 	while (alarms->hand != ALARMS_ANSWERED && error == 0)
@@ -585,7 +678,74 @@ alarms_publish(
 {
 	(void)pthread_mutex_lock(&alarms->lock);
 	alarms->next = next;
+	if (next == INT64_MAX && alarms->nothing == 0)
+		alarms->nothing_untold = 1;
+	alarms->nothing = next == INT64_MAX;
+	if (alarms->nothing == 0)
+		alarms->nothing_untold = 0;
 	(void)pthread_mutex_unlock(&alarms->lock);
+}
+
+/* Counts the accounts' changes that wait when it is time (see the file's comment). */
+static void
+alarms_count_troubles(
+	struct cs_alarms *alarms,
+	int64_t now,
+	int changed)
+{
+	const struct alarms_account *account;
+	struct cs_trouble_seen *seen;
+	size_t at;
+	int jumped;
+
+	/* A start or a jump of the time puts it off; a changed table brings it near. */
+	jumped = alarms->looped_at == 0 || now - alarms->looped_at > ALARMS_GAP_S || now < alarms->looped_at;
+	alarms->looped_at = now;
+	if (jumped) {
+		alarms->trouble_due = now + ALARMS_TROUBLE_S;
+		return;
+	}
+	if (changed && alarms->trouble_due > now + ALARMS_CHANGED_S)
+		alarms->trouble_due = now + ALARMS_CHANGED_S;
+	if (now < alarms->trouble_due)
+		return;
+	alarms->trouble_due = now + ALARMS_TROUBLE_S;
+
+	/* Every account's id, address and number of changes for the main thread. */
+	(void)pthread_mutex_lock(&alarms->lock);
+	for (at = 0; at < alarms->account_count; at++) {
+		account = &alarms->accounts[at];
+		seen = &alarms->seen[at];
+		memset(seen, 0, sizeof(*seen));
+		(void)snprintf(seen->id, sizeof(seen->id), "%s", account->card.id);
+		(void)snprintf(seen->address, sizeof(seen->address), "%s", account->card.address);
+		seen->choices = alarms_choices(account->view);
+	}
+	alarms->seen_count = alarms->account_count;
+	alarms->seen_new = 1;
+	(void)pthread_mutex_unlock(&alarms->lock);
+}
+
+/* The changes of a view that wait for the user: the ones not tried again by themselves. */
+static size_t
+alarms_choices(
+	const struct ca_view *view)
+{
+	const struct ol_word *word;
+	size_t choices;
+	size_t at;
+
+	if (view == NULL)
+		return 0U;
+	choices = 0U;
+	for (at = 0; at < view->refused_count; at++) {
+		word = ol_word_find(view->refused[at].error);
+		if ((word->flags & OL_WORD_AUTO) == 0U)
+			choices++;
+	}
+
+	/* Succeeded: their number. */
+	return choices;
 }
 
 /* A moment of the monotonic clock seconds from now. */

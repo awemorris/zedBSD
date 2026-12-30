@@ -9,7 +9,7 @@ belongs.
 ## Purpose
 
 A user registers a server and a place on it; the place appears as
-`~/Remote/<name>` and every program uses it as it uses any folder.  One
+`~/Servers/<name>` and every program uses it as it uses any folder.  One
 registration is one server, one place, one mount and one process.  Writes are
 kept on the local disk until the server has them; nothing a program wrote is
 lost because a connection ended.
@@ -111,6 +111,97 @@ lock of its own.
 
 `tests/remote-link-host-test.sh` checks it against a server on the loopback.
 
+## Signing in with SSH
+
+The SFTP backend puts the SSH engine and the SFTP client of `userland/base/ssh`
+(`ssh-client-engine.c`, `sftp-client.c`, both without I/O) together as the engine
+of a link (`sftp-session.c`).  `sftp-connect.c` signs in on the thread that
+opens: it connects the socket, then takes the engine's questions one at a time
+while the network thread carries the exchange.  The questions are not asked on
+the network thread, so a server that leaves meanwhile is still noticed.
+
+The configuration is read as `ssh` reads it: `~/.ssh/config`, then
+`/etc/ssh/ssh_config`, for the host as registered.  `HostName`, `Port`, `User`,
+`IdentityFile`, `UserKnownHostsFile`, `GlobalKnownHostsFile`,
+`StrictHostKeyChecking`, `PubkeyAuthentication`, `PasswordAuthentication` and
+`ConnectTimeout` take effect; a user, a port or a key file of the registration
+wins over the file.  Without a user in either the local account is used.  A line
+that cannot be read is `EINVAL`, with the file and the line in the detail.  A
+host behind a `ProxyCommand` cannot be reached (`EOPNOTSUPP`).  The keepalive
+of the file is not used: after the login one goes after 15 seconds of silence,
+and the connection ends when two go unanswered.
+
+The identity files are tried in their order, and one that is not there or cannot
+be read is passed over.  A key file of the registration is used alone and must
+be readable.  The files are read again for each connection and wiped once the
+engine has copied them.
+
+### The server's key
+
+Only an `ssh-ed25519` key is accepted.  It is looked up in the user's and the
+system's known_hosts, and `BatchMode` is not looked at, as the asker knows
+whether somebody can answer.
+
+| The key | What happens |
+| --- | --- |
+| known for the host | accepted, nothing asked |
+| host not known, `StrictHostKeyChecking ask` (the default) | `RF_ASK_NEW_KEY` with `ED25519 SHA256:…`; yes adds the key, no is `ECANCELED` |
+| host not known, `accept-new` or `no` | added |
+| host not known, `yes` | `EPERM`, `key-unknown: …` |
+| another key known for the host | `EPERM`, `key-changed: <file> line <N>`, never asked |
+| revoked | `EPERM`, `key-revoked: <file> line <N>` |
+| a known_hosts that cannot be read | `EPERM`, `key-unknown: …` |
+
+A key is added as one line in one write, one writer of the process at a time,
+making `~/.ssh` (0700) and the file (0644) when needed; nothing is written for
+`/dev/null`.  A file that cannot be written does not stop the connection: one
+line on stderr, which does not name the server, says so.
+
+### Questions
+
+A passphrase (`RF_ASK_PASSPHRASE`, the subject is the key file) is asked only
+when the server would take the key, and a password (`RF_ASK_PASSWORD`,
+`user@host`) after the keys; each three times at most, with `again` set from the
+second.  When every method is refused the answer is `EPERM`, `password: …` when
+a password was refused and `method: …` otherwise.
+
+A question is asked with no lock held, and the time it takes is added to the
+call's deadline.  Nobody to answer is `EAGAIN`, and a user who gives up is
+`ECANCELED`.  When the server ended the connection while the user was thinking,
+the answer is kept, the connection is made once more and the answer is used for
+the same question (for a new key, the same fingerprint); a second time gives the
+connection's errno.  Every answer is wiped after use, and no password or
+passphrase is written to a message.
+
+### After the sign-in
+
+The server's `limits@openssh.com`, when it has it, gives the size of one read
+and write (64 KiB at most, 32 KiB when not told).  The top is the folder of the
+registration, an absolute path as it is and another under the folder the sign-in
+starts in, as the server's `REALPATH` writes it; it must be a folder.  The
+extensions decide `RF_CAN_REPLACE`, `RF_CAN_SPACE` and `RF_CAN_FLUSH`.
+
+The connection ends with these errnos, the server's words in the detail where it
+gave any:
+
+| errno | When |
+| --- | --- |
+| `EADDRNOTAVAIL` | the name has no address |
+| `ECONNREFUSED` and other errnos of `connect` | no address answers |
+| `EPROTONOSUPPORT` | no version or algorithm in common |
+| `EOPNOTSUPP` | no `sftp` subsystem, or `ProxyCommand` |
+| `ENOENT`, `ENOTDIR` | the folder |
+| `ECANCELED`, `ETIMEDOUT` | the call was given up, or its deadline passed |
+| `ENOTCONN` | the connection ended otherwise |
+
+Each request of a session is on the heap: a caller that gives up leaves it, and
+it is freed when the server's answer comes or the session closes.  At most 64
+are under way, and `rf_sftp_room` waits for a place.  The channel's window is
+given back only once the SFTP client took all of a piece of data.
+
+`tests/remote-sftp-connect-host-test.sh` checks the sign-in on the loopback
+against the host's `sshd` and against one built from zedBSD's sources.
+
 ## Names
 
 Names are strings of bytes and are carried as they are, UTF-8 or not; neither
@@ -128,6 +219,83 @@ A server and a place in it can be written as a URL (`target.c`):
 address in brackets.  SFTP's path is absolute; with none, the folder is the
 one the sign-in starts in.  A URL with a password is refused, so that one never
 stays in a history or a file.
+
+What programs see of the server's names is kept by `folder.c`.  A name the
+server does not show as a file or a folder (a device, a socket), or one no
+program could use (longer than the server allows, with `/`, `.` or `..`), is
+left out of lists and answers `ENOENT`; the count of those left out is printed
+once per list.  Of two equal names in a list the first is kept.  On a server
+where names differ only in case, a name is found through its folder's list, so
+that only the list's spelling exists.
+
+## Lists and their age
+
+A question to the server is about one name (a look) or one folder (a list),
+and is asked once however many wait for it; each waiter is then answered from
+the cache.  The cache holds each folder's list and the attributes told on their
+own for a node; of the two the newer is used.  A name that a list still in date
+does not have is `ENOENT` without asking.
+
+- A list is good for attributes for 3 seconds, and for `ls` for 1 second, from
+  when the call that told it began.  A call that took long adds 4 times (lists
+  for attributes) or 2 times (for `ls`) that to the time, or a slow server's
+  list would be old before it was read.  A change made by somebody else shows in
+  `ls` within a second and in `stat` within three on a quick server.
+- So `ls -l` after `ls` costs no further question.
+- A list answered from the cache is made on a worker, so that a big one keeps no
+  receiving thread.
+- The attributes of one name are asked for when no list of its folder is in
+  date; a look that answers `ENOENT` forgets the name and makes the folder's list
+  old.  A list that says its folder is gone or no folder forgets the folder
+  (`ESTALE`).
+- While there is no connection nothing from the cache is shown.  A request
+  waits for a reconnection as long as the grace allows, then answers
+  `ENETUNREACH`.
+- A request waits for at most 10 seconds (a look) or 25 seconds (a list), then
+  answers `ETIMEDOUT`; while the server is silent, at once.  The call under way
+  goes on and fills the cache.
+- A list may have at most 1,000,000 names (`EFBIG`).  The names of a list get
+  their numbers 4,096 at a time, so that others are served meanwhile.
+
+## Links
+
+A link is shown as what it leads to: a link to a folder is a directory and a
+link to a file a file, with the target's attributes.  These are shown as a
+file of size 0 and mode 0 (with the link's own times):
+
+- a link that leads to nothing, to itself, or to what may not be seen;
+- a link to a folder that is a folder above it (by the words of the link folded
+  from its folder, or by the identity the server gives, when it gives one), so
+  that a walk of the tree ends;
+- a link to a folder that is already below four folders reached through links.
+
+Following links has a budget: 2 seconds each and 5 seconds for all those of one
+list.  A link past it is listed as a file and its attributes are asked for when
+somebody wants them.  The next list within 60 seconds reuses the kind of a
+link whose modification time did not change.  A program cannot make or read a
+link: a target is a path on the server, not on this machine.
+
+## The mount
+
+One server is mounted read-only with userfs on `~/Servers/<name>` (`mount.c`).
+`~/Servers` is a directory of the user's own with mode 0700, never a link; the
+mount's directory is empty with mode 0500, and one with anything in it is left
+alone (`EEXIST`).  A directory the daemon used before is taken over, also with
+the mount an earlier daemon left.  The source of the mount is
+`<scheme>:<host>`, cut to the 31 bytes the mount table holds.
+
+Two threads take the kernel's requests (lookup, getattr, opendir) and never
+wait: what the cache knows is answered at once, the rest later from a worker.
+The kernel's node 1 is the top of the folders.  The mount is read-only, so the
+kernel refuses changes with `EROFS`.  The permissions of the server that anybody
+has are the user's: a mode is `(m | m >> 3 | m >> 6) & 7` as the owner's bits and
+the rest as told; without a mode, 0644 for a file and 0755 for a directory.
+A time the server did not tell is the modification time's.
+
+Closing goes in this order, so that every request is answered before the
+channel is closed: the receiving threads, the waiting requests (`ECANCELED`),
+the server, the workers, the folders, the session.  A mount taken away by
+`umount` is reported once to its owner.  A user may have 12 userfs mounts.
 
 ## The node tree
 

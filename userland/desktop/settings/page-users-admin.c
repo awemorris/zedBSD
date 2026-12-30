@@ -144,6 +144,8 @@ se_users_admin_draw(
 	int buttons;
 	int shown;
 	int height;
+	const char *apply_words;
+	const char *cancel_words;
 	int right;
 	int index;
 	int y;
@@ -162,7 +164,7 @@ se_users_admin_draw(
 	/* The form of the change being made: its title, its fields, its switch, Cancel and its button. */
 	if (users->admin_mode != SE_ADMIN_NONE) {
 		/* Its title. */
-		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 22, admin_title(app), ADMIN_TEXT_ROW, 1, width - 40, SE_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 22, kl_tr(admin_title(app)), ADMIN_TEXT_ROW, 1, width - 40, SE_COLOR_TEXT);
 		y += 34;
 
 		/* Its fields. */
@@ -184,18 +186,20 @@ se_users_admin_draw(
 		else if (users->admin_mode == SE_ADMIN_REMOVE)
 			switch_label = "Also delete the home folder and its files";
 		if (switch_label != NULL) {
-			(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(ADMIN_TEXT_ROW, y + 8, 36), switch_label, ADMIN_TEXT_ROW, 0, width - 120, SE_COLOR_TEXT);
+			(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(ADMIN_TEXT_ROW, y + 8, 36), kl_tr(switch_label), ADMIN_TEXT_ROW, 0, width - 120, SE_COLOR_TEXT);
 			se_toggle_draw(app, canvas, x + width - 20 - 44, y + 14, users->admin_flag, 1, ADMIN_SWITCH);
 			y += ADMIN_ROW;
 		}
 
 		/* Cancel and the change's button at the right. */
 		right = x + width - 20;
-		apply = se_button_width(app, admin_apply_label(app));
-		cancel = se_button_width(app, "Cancel");
+		apply_words = kl_tr(admin_apply_label(app));
+		cancel_words = kl_tr("Cancel");
+		apply = se_button_width(app, apply_words);
+		cancel = se_button_width(app, cancel_words);
 		enabled = admin_ready(app);
-		(void)se_button_draw(app, canvas, right - apply, y + 8, admin_apply_label(app), 1, enabled, ADMIN_APPLY);
-		(void)se_button_draw(app, canvas, right - apply - 8 - cancel, y + 8, "Cancel", 0, 1, ADMIN_CANCEL);
+		(void)se_button_draw(app, canvas, right - apply, y + 8, apply_words, 1, enabled, ADMIN_APPLY);
+		(void)se_button_draw(app, canvas, right - apply - 8 - cancel, y + 8, cancel_words, 0, 1, ADMIN_CANCEL);
 		y += ADMIN_BUTTONS;
 	}
 
@@ -375,7 +379,7 @@ se_users_admin_result(
 
 	/* Done: the form goes and the list is read again. */
 	if (error == 0) {
-		(void)snprintf(users->admin_message, sizeof(users->admin_message), "Done.");
+		(void)snprintf(users->admin_message, sizeof(users->admin_message), "%s", kl_tr("Done."));
 		users->admin_bad = 0;
 		users->admin_mode = SE_ADMIN_NONE;
 		users->keyboard = SE_USERS_KEYBOARD_PASSWORD;
@@ -405,7 +409,7 @@ se_users_admin_result(
 	}
 
 	/* Shown under the buttons, and logged for the tests (without any password). */
-	(void)snprintf(users->admin_message, sizeof(users->admin_message), "%s", saying);
+	(void)snprintf(users->admin_message, sizeof(users->admin_message), "%s", kl_tr(saying));
 	users->admin_bad = 1;
 	app->dirty = 1;
 	se_log("USERS admin result request=%u errno=%d reason=%s", request, error, word);
@@ -640,7 +644,7 @@ admin_apply(
 	/* Fields too long for one operation (libkeiland's fields hold more than account-admin takes) are said so. */
 	if (written < 0 || (size_t)written >= sizeof(operation)) {
 		memset(operation, 0, sizeof(operation));
-		(void)snprintf(users->admin_message, sizeof(users->admin_message), "The names or the password are too long.");
+		(void)snprintf(users->admin_message, sizeof(users->admin_message), "%s", kl_tr("The names or the password are too long."));
 		users->admin_bad = 1;
 		return;
 	}
@@ -653,7 +657,7 @@ admin_apply(
 
 	/* Not asked: said at once. */
 	if (error != 0) {
-		(void)snprintf(users->admin_message, sizeof(users->admin_message), "The change could not be asked (%s).", strerror(error));
+		(void)kl_tr_format(users->admin_message, sizeof(users->admin_message), kl_tr("The change could not be asked ({1})."), strerror(error), (const char *)NULL);
 		users->admin_bad = 1;
 		se_log("USERS admin errno=%d", error);
 		return;
@@ -662,7 +666,7 @@ admin_apply(
 	/* Succeeded: the answer comes as a result. */
 	users->admin_asked = 1;
 	users->admin_request = request;
-	(void)snprintf(users->admin_message, sizeof(users->admin_message), "Changing...");
+	(void)snprintf(users->admin_message, sizeof(users->admin_message), "%s", kl_tr("Changing..."));
 	users->admin_bad = 0;
 	se_log("USERS admin request=%u mode=%d", request, (int)users->admin_mode);
 }
@@ -711,6 +715,7 @@ admin_buttons_draw(
 {
 	const struct se_user_row *row;
 	const char *labels[5];
+	const char *shown;
 	enum se_admin_mode modes[5];
 	int count;
 	int left;
@@ -753,7 +758,8 @@ admin_buttons_draw(
 	line = 0;
 	for (i = 0; i < count; i++) {
 		/* A new line when it does not fit. */
-		button = se_button_width(app, labels[i]);
+		shown = kl_tr(labels[i]);
+		button = se_button_width(app, shown);
 		if (left + button > x + width - 20 && left > x + 20) {
 			left = x + 20;
 			line++;
@@ -761,7 +767,7 @@ admin_buttons_draw(
 
 		/* Drawn, the change being made in the accent. */
 		if (draw)
-			(void)se_button_draw(app, canvas, left, y + 4 + line * ADMIN_BUTTONS, labels[i], app->users.admin_mode == modes[i], 1, ADMIN_START_FIRST + (int)modes[i]);
+			(void)se_button_draw(app, canvas, left, y + 4 + line * ADMIN_BUTTONS, shown, app->users.admin_mode == modes[i], 1, ADMIN_START_FIRST + (int)modes[i]);
 		left += button + 8;
 	}
 
@@ -792,7 +798,7 @@ admin_field_draw(
 
 	/* The label. */
 	users = &app->users;
-	(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(ADMIN_TEXT_ROW, y + 8, 36), admin_labels[index], ADMIN_TEXT_ROW, 0, ADMIN_FIELD_X - 30, SE_COLOR_TEXT);
+	(void)kl_text_draw_fit(app->text, canvas, x + 20, kl_text_center(ADMIN_TEXT_ROW, y + 8, 36), kl_tr(admin_labels[index]), ADMIN_TEXT_ROW, 0, ADMIN_FIELD_X - 30, SE_COLOR_TEXT);
 
 	/* The field's place, and whether it has the keyboard. */
 	box.x = x + ADMIN_FIELD_X;
@@ -812,7 +818,7 @@ admin_field_draw(
 		kind = SE_FIELD_PLAIN;
 	if (admin_secret[index])
 		kind = SE_FIELD_SECRET;
-	(void)se_field_draw(app, canvas, &users->admin_fields[index], &box, admin_placeholders[index], kind, focused);
+	(void)se_field_draw(app, canvas, &users->admin_fields[index], &box, kl_tr(admin_placeholders[index]), kind, focused);
 }
 
 /*

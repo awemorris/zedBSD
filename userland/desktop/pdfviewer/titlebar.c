@@ -101,7 +101,7 @@ pv_titlebar_open(
 	titlebar->shown = 1;
 
 	/* The find field's placeholder. */
-	error = kl_window_set_control_text(window->kui, CONTROL_FIND, "", "Find");
+	error = kl_window_set_control_text(window->kui, CONTROL_FIND, "", kl_tr("Find"));
 	if (error != 0)
 		return error;
 
@@ -122,7 +122,9 @@ pv_titlebar_refresh(
 	struct pv_titlebar *titlebar,
 	const struct pv_state *state)
 {
-	char label[64];
+	char label[128];
+	char number[24];
+	char total[24];
 	int error;
 
 	/* Without a titlebar nothing is sent. */
@@ -130,14 +132,38 @@ pv_titlebar_refresh(
 		return;
 
 	/* Where the view is. */
-	snprintf(label, sizeof(label), "No document");
-	if (state->has_document)
-		snprintf(label, sizeof(label), "Page %lu of %lu", (unsigned long)(state->page + 1), (unsigned long)state->count);
+	(void)snprintf(label, sizeof(label), "No document");
+	if (state->has_document) {
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)(state->page + 1));
+		(void)snprintf(total, sizeof(total), "%lu", (unsigned long)state->count);
+		(void)kl_tr_format(label, sizeof(label), kl_tr("Page {1} of {2}"), number, total, (const char *)NULL);
+	}
 
 	/* Sent when it changed (libkeiland compares the table). */
 	error = titlebar_send(titlebar, label);
 	if (error != 0)
 		pv_log("TITLEBAR update-failed errno=%d", error);
+}
+
+/*
+ * Gives the find field its hint in the desktop's language, which changed
+ * (the other words go with the next refresh of the controls).
+ */
+void
+pv_titlebar_language(
+	struct pv_titlebar *titlebar,
+	const struct pv_app *app)
+{
+	int error;
+
+	/* Without a titlebar nothing is sent. */
+	if (!titlebar->shown)
+		return;
+
+	/* The words looked for stay in the field. */
+	error = kl_window_set_control_text(titlebar->window->kui, CONTROL_FIND, app->find_query, kl_tr("Find"));
+	if (error != 0)
+		pv_log("TITLEBAR language-failed errno=%d", error);
 }
 
 /*
@@ -212,7 +238,7 @@ pv_titlebar_input(
 	 */
 	if (!titlebar->shown)
 		return;
-	error = kl_window_set_control_text(titlebar->window->kui, CONTROL_FIND, input->text, "Find");
+	error = kl_window_set_control_text(titlebar->window->kui, CONTROL_FIND, input->text, kl_tr("Find"));
 	if (error == 0)
 		error = kl_window_focus_control_mode(titlebar->window->kui, CONTROL_FIND, KL_FOCUS_EDIT);
 	pv_log("FIND keep error=%d", error);
@@ -228,18 +254,25 @@ pv_titlebar_close(
 	memset(titlebar, 0, sizeof(*titlebar));
 }
 
-/* Gives libkeiland the controls with the page's text as its control's label; 0 or an errno value. */
+/* Gives libkeiland the controls in the desktop's language with the page's text as its control's label; 0 or an errno value. */
 static int
 titlebar_send(
 	struct pv_titlebar *titlebar,
 	const char *page)
 {
 	struct kl_control_entry controls[sizeof(titlebar_controls) / sizeof(titlebar_controls[0])];
+	size_t index;
 	int error;
 
 	/* The table, with the page's text. */
 	memcpy(controls, titlebar_controls, sizeof(controls));
 	controls[TITLEBAR_PAGE_INDEX].label = page;
+
+	/* The words of the desktop's language (a sign stays as it is). */
+	for (index = 0; index < sizeof(controls) / sizeof(controls[0]); index++) {
+		if (controls[index].label[0] != '\0')
+			controls[index].label = kl_tr(controls[index].label);
+	}
 
 	/* libkeiland sends what changed. */
 	error = kl_window_set_controls(titlebar->window->kui, controls, sizeof(controls) / sizeof(controls[0]));

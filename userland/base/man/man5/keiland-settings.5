@@ -145,6 +145,14 @@ it.
 Switch, default 1.
 Whether the notifications of the application are shown.
 .TP
+.B calendar.background
+Switch, default 1.
+1 keeps the synchronization of calendars running without an online account,
+so that the alarms of the events of this computer are told while Calendar is
+closed.
+Calendar sets it as it has alarms to come, and the synchronization sets it to 0
+when none is left.
+.TP
 .B phone.backend
 Number, 0 to 2, default 0.
 How the phone application reaches a phone: 0 not at all, 1 by a loopback used

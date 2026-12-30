@@ -10,7 +10,7 @@
  * (run.h / run.c), and TERMINAL_READY_TAB opening a normal terminal grid
  * connection via run_tab_connection_open().
  *
- * cc -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -I. -Iapps/keiland/include -Iuserland/desktop/terminal tests/terminal-open-vi-host-test.c userland/desktop/terminal/run.c userland/desktop/terminal/window.c userland/desktop/terminal/screen.c userland/desktop/terminal/search.c userland/desktop/terminal/tabs.c userland/desktop/terminal/clipboard.c userland/desktop/terminal/primary.c userland/desktop/terminal/menu.c userland/desktop/terminal/keys.c userland/desktop/terminal/width.c userland/desktop/terminal/marks.c -o <out> && <out>
+ * cc -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -I. -Iapps/keiland/include -Iuserland/desktop/terminal tests/terminal-open-vi-host-test.c userland/desktop/terminal/run.c userland/desktop/terminal/window.c userland/desktop/terminal/screen.c userland/desktop/terminal/search.c userland/desktop/terminal/tabs.c userland/desktop/terminal/clipboard.c userland/desktop/terminal/primary.c userland/desktop/terminal/menu.c userland/desktop/terminal/keys.c userland/desktop/terminal/width.c userland/desktop/terminal/marks.c userland/desktop/libkeiland/translate.c -o <out> && <out>
  */
 
 #include "run.h"
@@ -221,6 +221,7 @@ mock_open_vi(void *data, struct terminal_window *window, unsigned cols, unsigned
 uint64_t kl_monotonic_us(void) { return mock_clock_val; }
 uint64_t kl_clock_us(void) { return mock_clock_val; }
 struct kl_app *kl_app_open(const struct kl_app_options *o) { (void)o; return &mock_app_obj; }
+const char *kl_app_language(const struct kl_app *a) { (void)a; return "en"; }
 struct kl_window *kl_app_window_create(struct kl_app *a, const struct kl_window_options *o) { (void)a; (void)o; return &mock_win_obj; }
 void kl_app_close(struct kl_app *a) { (void)a; }
 int kl_app_dispatch(struct kl_app *a, int t) { (void)a; (void)t; mock_dispatch_budget = 1; return 0; }

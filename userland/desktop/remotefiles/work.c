@@ -75,6 +75,7 @@ rf_work_open(
 	if (made == NULL)
 		return ENOMEM;
 
+	/* Makes the places of the threads. */
 	made->threads = calloc(threads, sizeof(*made->threads));
 	if (made->threads == NULL) {
 		free(made);
@@ -151,6 +152,8 @@ rf_work_add(
 		queue->first = job;
 	else
 		queue->last->next = job;
+
+	/* It is the newest now. */
 	queue->last = job;
 
 	/* A short-lane worker would not do for a long job, so all are woken. */
@@ -281,9 +284,12 @@ work_take_from(
 	if (job == NULL)
 		return NULL;
 
+	/* Takes it off the queue. */
 	queue->first = job->next;
 	if (queue->first == NULL)
 		queue->last = NULL;
+
+	/* It is in no queue. */
 	job->next = NULL;
 
 	/* Succeeded: the job is the caller's to run. */

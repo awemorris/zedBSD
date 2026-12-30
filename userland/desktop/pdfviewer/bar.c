@@ -276,7 +276,9 @@ pv_bar_draw(
 	struct kl_event event;
 	struct kl_rect rect;
 	const struct kl_theme *theme;
+	const char *labels[2];
 	unsigned reported;
+	unsigned index;
 	int answer;
 	int again;
 	int taken;
@@ -320,7 +322,9 @@ pv_bar_draw(
 		rect.y = 0;
 		rect.width = width;
 		rect.height = height;
-		answer = kl_dialog(bar->ui, &style, BAR_DIALOG, &rect, app->ask_title, app->ask_body, bar_print_labels, 2);
+		for (index = 0; index < 2U; index++)
+			labels[index] = kl_tr(bar_print_labels[index]);
+		answer = kl_dialog(bar->ui, &style, BAR_DIALOG, &rect, app->ask_title, app->ask_body, labels, 2);
 		bar->focused = 0;
 	}
 	again = kl_ui_end(bar->ui, now_us);
@@ -421,9 +425,9 @@ bar_panel(
 	rect.y = place.field_y;
 	rect.width = place.field_width;
 	rect.height = place.field_height;
-	placeholder = "Find";
+	placeholder = kl_tr("Find");
 	if (app->bar_page)
-		placeholder = "Page";
+		placeholder = kl_tr("Page");
 	reported = kl_field(bar->ui, style, BAR_FIELD, &rect, &bar->field, placeholder);
 
 	/* The place's number at its right, or the pages there are for a page's number. */
@@ -478,6 +482,8 @@ bar_status(
 	char *out,
 	size_t size)
 {
+	char count[24];
+
 	/* The words looked for: the place's number. */
 	if (!app->bar_page) {
 		pv_find_status(app, out, size);
@@ -485,10 +491,14 @@ bar_status(
 	}
 
 	/* A page's number. */
-	if (app->bar_wrong)
-		(void)snprintf(out, size, "Not a page");
-	else
-		(void)snprintf(out, size, "of %lu", (unsigned long)app->document.count);
+	if (app->bar_wrong) {
+		(void)snprintf(out, size, "%s", kl_tr("Not a page"));
+		return;
+	}
+
+	/* The pages there are. */
+	(void)snprintf(count, sizeof(count), "%lu", (unsigned long)app->document.count);
+	(void)kl_tr_format(out, size, kl_tr("of {1}"), count, (const char *)NULL);
 }
 
 /* Shows the page whose number the field holds, and closes the panel; a text that is no number keeps it open. */

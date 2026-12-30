@@ -52,7 +52,7 @@ ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE
 "$CC" $CFLAGS -pthread \
 	"$ROOT/tests/calendarsync-google-host-test.c" \
 	"$SYNC/google.c" "$SYNC/google-read.c" "$SYNC/google-event.c" "$SYNC/notes.c" "$SYNC/calendars.c" \
-	"$SYNC/google-write.c" "$SYNC/google-json.c" "$ROOT/tests/calendarsync-services.c" \
+	"$SYNC/google-write.c" "$SYNC/google-turn.c" "$SYNC/google-json.c" "$ROOT/tests/calendarsync-services.c" \
 	"$CALENDAR/account-read.c" "$CORE/overlay.c" "$CORE/compare.c" "$CORE/change.c" \
 	$CALENDAR_CORE $ONLINE_CORE "$OUT/control.o" \
 	"$ONLINE/sync.c" "$ONLINE/queue-run.c" "$ONLINE/tls.c" "$ONLINE/http.c" "$ONLINE/accounts.c" "$ONLINE/session.c" \

@@ -767,28 +767,28 @@ fm_ui_message(
 }
 
 /*
- * Shows a short message that quotes what the user typed, made of before,
- * typed and after.  The pill shows the whole message; the log line says the
+ * Shows a short message that quotes what the user typed at the {1} of a
+ * pattern in the display language.  The pill shows the whole message; the log line says the
  * typed part only by its length unless it was asked for.
  */
 void
 fm_ui_message_typed(
 	struct fm_app *app,
-	const char *before,
-	const char *typed,
-	const char *after)
+	const char *pattern,
+	const char *typed)
 {
 	char message[FM_PATH_MAX + 64];
 	char room[TYPED_LOG_ROOM];
 	const char *said;
 
 	/* The message on the status pill. */
-	snprintf(message, sizeof(message), "%s%s%s", before, typed, after);
+	(void)kl_tr_format(message, sizeof(message), pattern, typed, (const char *)NULL);
 	ui_message_show(app, message);
 
 	/* The log line the tests read. */
 	said = typed_log_text(room, typed);
-	fm_log("MESSAGE %s%s%s", before, said, after);
+	(void)kl_tr_format(message, sizeof(message), pattern, said, (const char *)NULL);
+	fm_log("MESSAGE %s", message);
 }
 
 /*

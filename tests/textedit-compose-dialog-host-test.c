@@ -63,12 +63,6 @@ te_clock(void)
 	return 1000U;
 }
 
-const char *
-kl_tr_language(void)
-{
-	return "ja";
-}
-
 unsigned
 kl_appearance_get(const struct kl_appearance *appearance)
 {

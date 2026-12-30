@@ -6,15 +6,17 @@
  */
 
 /*
- * Checks Video Player's vp_opened(), cut out of main.c: the title names
- * the file without its folders, and the recent list gets the absolute
- * path.  It runs in a folder that has movies/film.mp4.
+ * Checks Video Player's vp_title() and vp_opened(), cut out of main.c: the
+ * title names the file without its folders, and the recent list gets the
+ * absolute path.  It runs in a folder that has movies/film.mp4.
  */
 
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include <keiland/keiland_tr.h>
 
 /* What the function under test is given of the player. */
 struct kl_window;

@@ -6,10 +6,10 @@
  */
 
 /*
- * cloudsync: the daemon that shows the files of online accounts as folders of
- * the home (~/OneDrive, ~/Google Drive) and keeps them and the service alike.
- * The compositor starts it when an account is used for storage
- * (docs/architecture/cloud-storage.md).
+ * cloudsync: the daemon that shows the files of online accounts as folders in
+ * ~/Cloud of the home (~/Cloud/OneDrive, ~/Cloud/Google Drive) and keeps them
+ * and the service alike.  The compositor starts it when an account is used for
+ * storage (docs/architecture/cloud-storage.md).
  *
  * The loop, the account threads and the control socket are libonline's; run.c
  * puts each account together, and this file gives the loop the kind's table.

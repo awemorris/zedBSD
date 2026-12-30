@@ -149,6 +149,7 @@ storage_use_card(
 	const struct se_scan_view *view;
 	const struct se_scan_group *group;
 	struct kl_rect hit;
+	char number[32];
 	char line[SE_MESSAGE];
 	char size[32];
 	const char *label;
@@ -227,7 +228,8 @@ storage_use_card(
 
 	/* The folders that could not be read. */
 	if (view->unreadable != 0U) {
-		(void)snprintf(line, sizeof(line), "%llu folders could not be read and are not counted.", (unsigned long long)view->unreadable);
+		(void)snprintf(number, sizeof(number), "%llu", (unsigned long long)view->unreadable);
+		(void)kl_tr_format(line, sizeof(line), kl_trn("{1} folder could not be read and is not counted.", "{1} folders could not be read and are not counted.", (unsigned long)view->unreadable), number, (const char *)NULL);
 		(void)kl_text_draw_fit(app->text, canvas, x + STORAGE_PAD, y + 14, line, STORAGE_TEXT_SUB, 0, width - 2 * STORAGE_PAD, SE_COLOR_TEXT_FAINT);
 	}
 
@@ -412,7 +414,7 @@ storage_recent_toggle(
 
 	/* A failure is said and the switch stays. */
 	if (error != 0) {
-		(void)snprintf(storage->recent_message, sizeof(storage->recent_message), "The recent list could not be changed (%s).", strerror(error));
+		(void)kl_tr_format(storage->recent_message, sizeof(storage->recent_message), kl_tr("The recent list could not be changed ({1})."), strerror(error), (const char *)NULL);
 		storage->recent_bad = 1;
 		return;
 	}
@@ -422,7 +424,7 @@ storage_recent_toggle(
 	storage->recent_bad = 0;
 	storage->recent_message[0] = '\0';
 	if (!keep)
-		(void)snprintf(storage->recent_message, sizeof(storage->recent_message), "%s", "The recent list was cleared and is not kept.");
+		(void)snprintf(storage->recent_message, sizeof(storage->recent_message), "%s", kl_tr("The recent list was cleared and is not kept."));
 }
 
 /* Gives the folder above a path ("/" for the top). */

@@ -2,22 +2,39 @@
 # Builds calendarsync with writing on, the addresses of
 # tests/calendarsync-services.c, short waits, stop points and its log written
 # to stderr, and runs tests/calendarsync-all-host-test.c against accountd-fake
-# and tests/online-fake/{server.py,graph_calendar.py}: Calendar's changes, answers
-# among them, reach the service once, through kills, faults and changes made
-# elsewhere.  A second build that only looks at the calendars makes the table of
+# and tests/online-fake/server.py with graph_calendar.py (Microsoft, the
+# default) or gcal.py (google): Calendar's changes, answers among them, reach
+# the service once, through kills, faults and changes made elsewhere.  A second build that only looks at the calendars makes the table of
 # a build before writing.  No title, place, address or id may reach the daemon's
 # log.
 #
-#   sh tests/calendarsync-all-host-test.sh OUTDIR
+#   sh tests/calendarsync-all-host-test.sh OUTDIR [microsoft|google]
 #
 # The last line is `calendarsync-all: PASS` or `calendarsync-all: FAIL (N)`;
 # exits 2 if it cannot build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
-if [ $# -ne 1 ]; then
-	echo "usage: $0 OUTDIR" >&2
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+	echo "usage: $0 OUTDIR [microsoft|google]" >&2
 	exit 2
 fi
+SERVICE=${2:-microsoft}
+case $SERVICE in
+microsoft)
+	MODULE=graph_calendar
+	NOW_WRITES=
+	OLD_WRITES=-DCG_WRITES=0
+	;;
+google)
+	MODULE=gcal
+	NOW_WRITES=-DCALENDARSYNC_GOOGLE_WRITES=1
+	OLD_WRITES=-DCALENDARSYNC_GOOGLE_WRITES=0
+	;;
+*)
+	echo "usage: $0 OUTDIR [microsoft|google]" >&2
+	exit 2
+	;;
+esac
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 mkdir -p "$1" || exit 2
 OUT=$(cd "$1" && pwd -P)
@@ -132,14 +149,14 @@ build_daemon() {
 		-DOL_DAEMON_TIME_DIV=120LL -DCALENDARSYNC_TEST_CLOCK -DCG_POLL_MS=5000LL -DCS_ROUND_MS=1000LL \
 		$writes -DOL_QUEUE_TEST_HOOKS \
 		"$SYNC/main.c" "$SYNC/round.c" "$SYNC/calendars.c" "$SYNC/graph.c" "$SYNC/graph-read.c" \
-		"$SYNC/google.c" "$SYNC/google-read.c" "$SYNC/google-event.c" "$SYNC/google-write.c" "$SYNC/google-json.c" \
+		"$SYNC/google.c" "$SYNC/google-read.c" "$SYNC/google-event.c" "$SYNC/google-write.c" "$SYNC/google-turn.c" "$SYNC/google-json.c" \
 		"$SYNC/caldav.c" "$SYNC/caldav-read.c" "$SYNC/caldav-item.c" "$SYNC/xml.c" \
 		"$SYNC/graph-event.c" "$SYNC/graph-rule.c" "$SYNC/notes.c" \
 		"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/graph-turn.c" "$SYNC/queue.c" \
 		"$ROOT/tests/calendarsync-services.c" \
 		"$ROOT/userland/desktop/calendar/choices.c" \
 		"$SYNC/alarms.c" "$ROOT/userland/desktop/calendar/account-read.c" "$ROOT/userland/desktop/calendar/words.c" \
-		"$CORE/alarm.c" "$CORE/folder.c" "$CORE/overlay.c" "$ROOT/tests/calendarsync-alarm-stubs.c" \
+		"$CORE/alarm.c" "$CORE/folder.c" "$CORE/overlay.c" "$SYNC/trouble.c" "$ROOT/userland/desktop/calendar/date.c" "$ROOT/tests/calendarsync-alarm-stubs.c" \
 		$CALENDAR_CORE $ONLINE_CORE \
 		"$ONLINE/daemon.c" "$ONLINE/leave.c" "$OUT/control.o" "$OUT/keep.o" \
 		"$ONLINE/sync.c" "$ONLINE/queue-run.c" "$ONLINE/tls.c" "$ONLINE/http.c" "$ONLINE/accounts.c" "$ONLINE/session.c" \
@@ -149,8 +166,8 @@ build_daemon() {
 		"$OUT/daemon-host-stubs.c" \
 		-o "$out" -lssl -lcrypto || exit 2
 }
-build_daemon "" "$OUT/calendarsync"
-build_daemon -DCG_WRITES=0 "$OUT/calendarsync-old"
+build_daemon "$NOW_WRITES" "$OUT/calendarsync"
+build_daemon "$OLD_WRITES" "$OUT/calendarsync-old"
 
 CALENDAR="$ROOT/userland/desktop/calendar"
 "$CC" $CFLAGS -pthread \
@@ -166,13 +183,13 @@ mkdir -p "$RUN/certs"
 online_fake_certs "$RUN/certs"
 printf '{}\n' > "$RUN/data.json"
 online_fake_start_server "$ROOT" "$RUN/certs/server.pem" "$RUN/certs/server.key" \
-	"$RUN/port" "$RUN/ctrl" "graph_calendar" "$RUN/data.json" "$RUN/server.log"
+	"$RUN/port" "$RUN/ctrl" "$MODULE" "$RUN/data.json" "$RUN/server.log"
 PORT=$(online_fake_wait_file "$RUN/port")
 CTRL=$(online_fake_wait_file "$RUN/ctrl")
 
 failures=0
 if ! timeout 3600 "$OUT/calendarsync-all-host-test" \
-	"$OUT/calendarsync" "$OUT/calendarsync-old" "$OUT/accountd-fake" "$HOMES" "$PORT" "$CTRL" "$RUN/certs/ca.pem" > "$OUT/run.log" 2>&1; then
+	"$OUT/calendarsync" "$OUT/calendarsync-old" "$OUT/accountd-fake" "$HOMES" "$PORT" "$CTRL" "$RUN/certs/ca.pem" "$SERVICE" > "$OUT/run.log" 2>&1; then
 	failures=$((failures + 1))
 fi
 cat "$OUT/run.log"
@@ -182,7 +199,7 @@ if ! grep -q 'online service=' "$HOMES"/*/daemon.log; then
 	echo "the daemon's log was not captured"
 	failures=$((failures + 1))
 fi
-if grep -q -E 'token-|example\.com|AAMk|Sixfold|Chores|Review|Party|Lunch|Standup|Dentist|Latest|Many0|Changed0|https?:' "$HOMES"/*/daemon.log; then
+if grep -q -E 'token-|example\.com|AAMk|Sixfold|Chores|Review|Party|Lunch|Standup|Dentist|Latest|Many0|Changed0|group\.v\.calendar|https?:' "$HOMES"/*/daemon.log; then
 	echo "a log holds a token, an address, a name, a title or an id"
 	failures=$((failures + 1))
 fi

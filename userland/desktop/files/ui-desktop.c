@@ -1183,12 +1183,12 @@ desktop_message(
 	struct kl_canvas *canvas)
 {
 	struct kl_style style;
-	char text[256];
+	char text[512];
 
 	/* A message while it lasts, or the first operation's progress. */
 	text[0] = '\0';
 	if (app->message[0] != '\0' && app->now < app->message_until)
-		snprintf(text, sizeof(text), "%s", app->message);
+		snprintf(text, sizeof(text), "%s", kl_tr(app->message));
 	if (text[0] == '\0' && app->task_count > 0)
 		fm_task_text(app->tasks[0], text, sizeof(text));
 	if (text[0] == '\0')

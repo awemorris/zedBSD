@@ -347,7 +347,7 @@ struct iv_app {
 	int sliding;
 	double slide_from;
 	uint64_t slide_start;
-	char message[160];
+	char message[512];
 	uint64_t message_until;
 	uint64_t chip_until;
 	int chip_x;

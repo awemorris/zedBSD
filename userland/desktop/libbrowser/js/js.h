@@ -30,6 +30,7 @@
 #define JS_PARSE_NO_SOURCE	0x10U	/* the browser's own code: its functions keep no source text (toString says native code) */
 #define JS_PARSE_NO_ARGUMENTS	0x20U	/* eval code whose top level may not use arguments (its call is in a class's field initializer or static block) */
 #define JS_PARSE_BUILTIN	0x40U	/* with JS_PARSE_NO_SOURCE, the language's built-ins written in it: the built-in natives it calls show their frames */
+#define JS_PARSE_SUPER		0x80U	/* eval code whose top level may use super's properties (its call is in a method) */
 
 /*
  * The kinds of syntax-tree node.  The comment of each names what its
@@ -148,6 +149,7 @@ enum js_node_kind {
 #define JS_FLAG_FIELD_NEW_TARGET	0x100000U	/* made by the compiler: a new.target in an instance field's initializer, or a direct eval's call in a class's field initializer or static block (the code's new.target is undefined, and it cannot use arguments) */
 #define JS_FLAG_HEAD_NAMED	0x4000000U	/* set by the compiler: a for-in or for-of whose object may read a name its head declares, and so runs in a scope of its own where that name has no value yet */
 #define JS_FLAG_STATICS_NAMED	0x2000000U	/* set by the compiler: a class whose static blocks the walk of the code around it named (js_infer_names), which its static function does not walk again */
+#define JS_FLAG_EVAL_SUPER	0x8000000U	/* made by the parser: a call where super's properties are allowed, for the code of a direct eval */
 
 /* The kinds of property and method (op of JS_NODE_PROPERTY and JS_NODE_METHOD). */
 enum js_property_kind {

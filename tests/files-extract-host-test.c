@@ -869,12 +869,11 @@ fm_ui_message(
 void
 fm_ui_message_typed(
 	struct fm_app *app,
-	const char *before,
-	const char *typed,
-	const char *after)
+	const char *pattern,
+	const char *typed)
 {
 	UNUSED_PARAMETER(app);
-	snprintf(test_message, sizeof(test_message), "%s%s%s", before, typed, after);
+	(void)kl_tr_format(test_message, sizeof(test_message), pattern, typed, (const char *)NULL);
 }
 
 void

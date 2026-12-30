@@ -261,6 +261,10 @@ struct notes_window {
 	struct wl_display *display;
 	struct xdg_toplevel *toplevel;
 
+	/* The desktop's language heard last, and whether it changed since the main loop took it. */
+	char language[KL_TR_NAME_MAX + 1U];
+	int language_changed;
+
 	/* The size the compositor gave, whether it changed since taken, and whether the window is fullscreen. */
 	uint32_t width;
 	uint32_t height;

@@ -71,6 +71,7 @@ se_keys_soft_draw(
 {
 	const char *apply;
 	const char *state;
+	const char *remove_words;
 	int available;
 	int busy;
 	int set;
@@ -94,25 +95,26 @@ se_keys_soft_draw(
 
 	/* Whether a PIN is set now, once the desktop has told it. */
 	known = soft_is_set(app, &set);
-	state = "Looking for your PIN...";
+	state = kl_tr("Looking for your PIN...");
 	if (known && !set)
-		state = "No PIN is set. The login and locked screens take your password.";
+		state = kl_tr("No PIN is set. The login and locked screens take your password.");
 	if (known && set)
-		state = "A PIN is set. The login and locked screens ask for it first.";
+		state = kl_tr("A PIN is set. The login and locked screens ask for it first.");
 	(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 22, state, SOFT_TEXT_SUB, 0, width - 40, SE_COLOR_TEXT_SECONDARY);
 	y += 36;
 
 	/* The buttons at the right: Set Up PIN (Change PIN), and Remove left of it when one is set; none while a change is under way. */
 	right = x + width - 20;
-	apply = "Set Up PIN";
+	apply = kl_tr("Set Up PIN");
 	if (set)
-		apply = "Change PIN";
+		apply = kl_tr("Change PIN");
 	busy = app->keys.asked || app->dialog.open;
 	apply_width = se_button_width(app, apply);
 	(void)se_button_draw(app, canvas, right - apply_width, y + 8, apply, 1, known && !busy, SOFT_APPLY);
 	if (set) {
-		remove_width = se_button_width(app, "Remove");
-		(void)se_button_draw(app, canvas, right - apply_width - 8 - remove_width, y + 8, "Remove", 0, !busy, SOFT_REMOVE);
+		remove_words = kl_tr("Remove");
+		remove_width = se_button_width(app, remove_words);
+		(void)se_button_draw(app, canvas, right - apply_width - 8 - remove_width, y + 8, remove_words, 0, !busy, SOFT_REMOVE);
 	}
 
 	/* The edge below the card. */
@@ -180,7 +182,7 @@ se_keys_soft_act(
 	if (action == SE_DIALOG_IDLE) {
 		if (keys->step > SOFT_STEP_PASSWORD && !keys->asked) {
 			soft_step(app, SOFT_STEP_PASSWORD);
-			se_dialog_error(app, "For your security, type your password again.");
+			se_dialog_error(app, kl_tr("For your security, type your password again."));
 		}
 
 		/* Nothing else. */
@@ -273,11 +275,11 @@ se_keys_soft_result(
 
 	/* Done: the end. */
 	if (error == 0) {
-		done = "The PIN is set. The login and locked screens take it from now on.";
+		done = kl_tr("The PIN is set. The login and locked screens take it from now on.");
 		if (removing)
-			done = "The PIN is removed. The login and locked screens take your password.";
+			done = kl_tr("The PIN is removed. The login and locked screens take your password.");
 		keys->step = 0U;
-		se_dialog_step(app, "Software Security Key", 0U, 0U, done, "Done", 0);
+		se_dialog_step(app, kl_tr("Software Security Key"), 0U, 0U, done, kl_tr("Done"), 0);
 		se_dialog_final(app);
 		return;
 	}
@@ -290,21 +292,21 @@ se_keys_soft_result(
 		locked = 1;
 		if (refused)
 			locked = strcmp(reason, "locked-account");
-		message = "The password is wrong.";
+		message = kl_tr("The password is wrong.");
 		if (locked == 0)
-			message = "Your account is locked: it cannot have a PIN.";
+			message = kl_tr("Your account is locked: it cannot have a PIN.");
 		break;
 	case EINVAL:
-		message = "The PIN is not accepted: use four to six digits.";
+		message = kl_tr("The PIN is not accepted: use four to six digits.");
 		break;
 	case ENOTSUP:
-		message = "This desktop cannot set a PIN.";
+		message = kl_tr("This desktop cannot set a PIN.");
 		break;
 	case EBUSY:
-		message = "Another check is under way. Try again in a moment.";
+		message = kl_tr("Another check is under way. Try again in a moment.");
 		break;
 	default:
-		message = "The PIN could not be changed.";
+		message = kl_tr("The PIN could not be changed.");
 		break;
 	}
 
@@ -391,21 +393,21 @@ soft_step(
 	if (step == SOFT_STEP_PASSWORD) {
 		se_field_clear(&keys->password);
 		if (keys->flow == SE_KEYS_FLOW_PIN_REMOVE) {
-			se_dialog_step(app, "Remove the PIN", 1U, steps, "Type your password to remove the PIN. The login and locked screens will take your password.", "Remove", 0);
+			se_dialog_step(app, kl_tr("Remove the PIN"), 1U, steps, kl_tr("Type your password to remove the PIN. The login and locked screens will take your password."), kl_tr("Remove"), 0);
 		} else {
-			se_dialog_step(app, "Software Security Key", 1U, steps, "Type your password to set the PIN.", "Next", 0);
+			se_dialog_step(app, kl_tr("Software Security Key"), 1U, steps, kl_tr("Type your password to set the PIN."), kl_tr("Next"), 0);
 		}
 
 		/* Its field. */
-		se_dialog_field(app, "Password", "Your password now", SE_FIELD_SECRET, 0U);
+		se_dialog_field(app, kl_tr("Password"), kl_tr("Your password now"), SE_FIELD_SECRET, 0U);
 		return;
 	}
 
 	/* The new PIN, twice. */
-	se_dialog_step(app, "Software Security Key", 2U, steps, "Choose four to six digits.", "Set PIN", 1);
-	se_dialog_field(app, "New PIN", "Four to six digits", SE_FIELD_SECRET, 0U);
+	se_dialog_step(app, kl_tr("Software Security Key"), 2U, steps, kl_tr("Choose four to six digits."), kl_tr("Set PIN"), 1);
+	se_dialog_field(app, kl_tr("New PIN"), kl_tr("Four to six digits"), SE_FIELD_SECRET, 0U);
 	se_dialog_digits(app, 0U, SOFT_DIGITS);
-	se_dialog_field(app, "New PIN again", "The same again", SE_FIELD_SECRET, 0U);
+	se_dialog_field(app, kl_tr("New PIN again"), kl_tr("The same again"), SE_FIELD_SECRET, 0U);
 	se_dialog_digits(app, 1U, SOFT_DIGITS);
 }
 
@@ -433,7 +435,7 @@ soft_ask(
 	/* Not asked: said at once, at the password. */
 	if (error != 0) {
 		soft_step(app, SOFT_STEP_PASSWORD);
-		se_dialog_error(app, "The PIN could not be changed.");
+		se_dialog_error(app, kl_tr("The PIN could not be changed."));
 		se_log("KEYS pin errno=%d", error);
 		return;
 	}
@@ -441,6 +443,6 @@ soft_ask(
 	/* Succeeded: busy until the answer. */
 	keys->asked = 1;
 	keys->request = request;
-	se_dialog_busy(app, "Checking the password...", 0);
+	se_dialog_busy(app, kl_tr("Checking the password..."), 0);
 	se_log("KEYS pin request=%u remove=%d", request, keys->flow == SE_KEYS_FLOW_PIN_REMOVE);
 }

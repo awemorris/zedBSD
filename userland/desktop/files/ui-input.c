@@ -1219,7 +1219,7 @@ fm_input_location_go(
 	if (error == 0)
 		folder = S_ISDIR(status.st_mode);
 	if (folder == 0) {
-		fm_ui_message_typed(app, "No folder at ", location.path, "");
+		fm_ui_message_typed(app, kl_tr("No folder at {1}"), location.path);
 		return;
 	}
 
