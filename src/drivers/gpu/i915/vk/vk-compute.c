@@ -203,11 +203,11 @@ drv_i915_gfx_dispatch(
  * counts, the textures and samplers the kernel reads and the CURBE -- the
  * cross-thread push data, then each thread's IDs.
  *
- * The textures and the push data come from the compute bind point's sets.  The system
- * storage buffer (DRV_GPU_IR_SYSTEM_SET) points at the group counts: the
- * slot's, or an indirect dispatch's in its buffer.  Returns EINVAL when the
- * sets do not give the kernel its textures and buffers or the CURBE does
- * not fit the slot.
+ * The textures and the push data come from the compute bind point's sets.
+ * The system storage buffer (DRV_GPU_IR_SYSTEM_SET) points at the group
+ * counts: the slot's, or an indirect dispatch's in its buffer.  Returns
+ * EINVAL when the sets do not give the kernel its textures and buffers or
+ * the CURBE does not fit the slot.
  */
 int
 drv_i915_gfx_dispatch_write(
