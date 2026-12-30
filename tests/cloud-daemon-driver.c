@@ -16,6 +16,7 @@
 #include "userland/desktop/libonline/db.h"
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/mediastorage/json.h"
+#include "userland/desktop/cloudsync/tree.h"
 
 #include "tests/cloud-daemon-driver.h"
 #include "tests/cloud-kernel-fake.h"
@@ -51,10 +52,13 @@ unsigned google_port;
 unsigned google_ctrl;
 int failures;
 static int case_number;
+static int list_fails;		/* "fail-list": a folder cannot be listed, as without memory */
 static struct fake_file *held;	/* the file "hold" keeps open, in the daemon */
 
 static void *script_thread(void *argument);
 static void script_line(char *line);
+int __real_cl_tree_each(struct cl_tree *tree, const char *parent, size_t *at, struct cl_seen *seen);	/* the daemon's, by --wrap */
+int __wrap_cl_tree_each(struct cl_tree *tree, const char *parent, size_t *at, struct cl_seen *seen);
 static int script_write(struct userfs_session *session, const char *path, const char *text);
 static int script_read(struct userfs_session *session, const char *path, char *text, size_t room);
 static int script_hold(struct userfs_session *session, const char *path, int writing);
@@ -770,6 +774,22 @@ script_thread(
 	}
 }
 
+/* The daemon's walk of a folder, which the test can make fail (--wrap). */
+int
+__wrap_cl_tree_each(
+	struct cl_tree *tree,
+	const char *parent,
+	size_t *at,
+	struct cl_seen *seen)
+{
+	int failing;
+
+	failing = __atomic_load_n(&list_fails, __ATOMIC_SEQ_CST);
+	if (failing != 0)
+		return ENOMEM;
+	return __real_cl_tree_each(tree, parent, at, seen);
+}
+
 /* One operation: its verb, the mount, the path and the text, tab separated. */
 static void
 script_line(
@@ -823,6 +843,8 @@ script_line(
 		held = NULL;
 	} else if (error == 0 && strcmp(fields[0], "fill") == 0) {
 		error = script_fill(session, fields[2], fields[3] != NULL ? (unsigned)atoi(fields[3]) : 0U);
+	} else if (error == 0 && strcmp(fields[0], "fail-list") == 0) {
+		__atomic_store_n(&list_fails, fields[2] != NULL && strcmp(fields[2], "1") == 0, __ATOMIC_SEQ_CST);
 	} else if (error == 0 && strcmp(fields[0], "space") == 0) {
 		fake_space(session, &space);
 		(void)snprintf(text, sizeof(text), "%llu", (unsigned long long)space.blocks);

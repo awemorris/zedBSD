@@ -91,7 +91,7 @@ cp "$ROOT/userland/desktop/locale/ja/cloudsync.tr" "$OUT/data/keiland/locale/ja/
 "$CC" $FLAGS -D_GNU_SOURCE -DKEILAND_DATADIR="\"$OUT/data\"" -c "$KEILAND/translate.c" -o "$OUT/translate.o"
 "$CC" $FLAGS -Dmain=cloudsync_main -c "$CLOUD/main.c" -o "$OUT/main.o"
 
-"$CC" $FLAGS -pthread \
+"$CC" $FLAGS -pthread -Wl,--wrap=cl_tree_each \
 	-DOL_DAEMON_TIME_DIV="${TIME_DIV}LL" \
 	"$ROOT/tests/$NAME-host-test.c" \
 	"$ROOT/tests/cloud-daemon-driver.c" \
