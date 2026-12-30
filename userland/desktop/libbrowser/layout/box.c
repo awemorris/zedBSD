@@ -8791,6 +8791,8 @@ box_anonymous_style(
 	style->ruby_position = parent->ruby_position;
 	style->ruby_align = parent->ruby_align;
 	style->ruby_overhang = parent->ruby_overhang;
+	style->math_style = parent->math_style;
+	style->math_depth = parent->math_depth;
 	style->text_emphasis_mark = parent->text_emphasis_mark;
 	style->text_emphasis_open = parent->text_emphasis_open;
 	style->text_emphasis_text = parent->text_emphasis_text;

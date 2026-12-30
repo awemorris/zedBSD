@@ -826,6 +826,15 @@ struct layout_box {
 	/* A grid container's (or a table's) columns and gaps at their content's sizes, which its content is as wide as (grid.c, table.c). */
 	layout_unit grid_content;
 
+	/*
+	 * A formula's box (math.c): its baseline below the content box's top; the width of a root's sign (0 for no sign),
+	 * which ends where its line starts; and the line of a fraction or a root in the content box (x, y, width and height,
+	 * a height of 0 for no line).  Its content's width is kept in grid_content.
+	 */
+	layout_unit math_baseline;
+	layout_unit math_surd;
+	layout_unit math_line[4];
+
 	/* Final horizontal Grid tracks in CSS pixels, owned by this layout tree's arena. */
 	double *grid_used_columns;
 	double *grid_used_rows;
@@ -2455,6 +2464,10 @@ int layout_first_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_last_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_flex(struct layout_tree *tree, struct layout_box *box);
 int layout_grid(struct layout_tree *tree, struct layout_box *box);
+/* The layout of a box of a formula: whether math.c places a box's content, the placing, and a token element's fit to its ink. */
+int layout_math_wanted(const struct layout_box *box);
+int layout_math(struct layout_tree *tree, struct layout_box *box);
+int layout_math_token(struct layout_tree *tree, struct layout_box *box);
 /* Finds the height a grid's percentage height limits are of (its parent's height as written, or the containing height): 0 when there is none. */
 int layout_grid_parent_height(const struct layout_tree *tree, const struct layout_box *box, layout_unit *basis);
 

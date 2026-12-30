@@ -235,6 +235,8 @@ enum computed_property {
 	COMPUTED_RUBY_POSITION,
 	COMPUTED_RUBY_ALIGN,
 	COMPUTED_RUBY_OVERHANG,
+	COMPUTED_MATH_STYLE,
+	COMPUTED_MATH_DEPTH,
 	COMPUTED_COLOR_SCHEME,
 	COMPUTED_TOUCH_ACTION,
 	COMPUTED_FILL,
@@ -823,6 +825,8 @@ static const struct computed_entry computed_entries[] = {
 	{ "ruby-position", COMPUTED_RUBY_POSITION },
 	{ "ruby-align", COMPUTED_RUBY_ALIGN },
 	{ "ruby-overhang", COMPUTED_RUBY_OVERHANG },
+	{ "math-style", COMPUTED_MATH_STYLE },
+	{ "math-depth", COMPUTED_MATH_DEPTH },
 	{ "cursor", COMPUTED_CURSOR },
 	{ "pointer-events", COMPUTED_POINTER_EVENTS },
 	{ "user-select", COMPUTED_USER_SELECT },
@@ -1153,6 +1157,9 @@ static const char *const computed_hyphens[] = { "none", "manual", "auto" };
 static const char *const computed_ruby_positions[] = { "over", "under" };
 static const char *const computed_ruby_aligns[] = { "space-around", "start", "center", "space-between" };
 static const char *const computed_ruby_overhangs[] = { "auto", "none", "spaces" };
+
+/* The names of math-style, by its enum in css.h. */
+static const char *const computed_math_styles[] = { "normal", "compact" };
 
 /* The text decoration keyword names follow their computed enums. */
 static const char *const computed_decoration_styles[] = { "solid", "double", "dotted", "dashed", "wavy" };
@@ -5367,6 +5374,10 @@ computed_write_keyword(
 			error = computed_ascii("-webkit-box", out);
 		else if (style->legacy_box == CSS_LEGACY_BOX_PLAIN && style->display == CSS_DISPLAY_INLINE_BLOCK)
 			error = computed_ascii("-webkit-inline-box", out);
+		else if (style->math && style->display == CSS_DISPLAY_BLOCK)
+			error = computed_ascii("block math", out);
+		else if (style->math && style->display == CSS_DISPLAY_INLINE_BLOCK)
+			error = computed_ascii("math", out);
 		else if (style->ruby == CSS_RUBY_CONTAINER && style->display == CSS_DISPLAY_BLOCK)
 			error = computed_ascii("block ruby", out);
 		else if (style->ruby == CSS_RUBY_CONTAINER && style->display == CSS_DISPLAY_INLINE)
@@ -6065,6 +6076,12 @@ computed_write_keyword(
 		break;
 	case COMPUTED_RUBY_OVERHANG:
 		error = computed_name(computed_ruby_overhangs, 3, style->ruby_overhang, out);
+		break;
+	case COMPUTED_MATH_STYLE:
+		error = computed_name(computed_math_styles, 2, style->math_style, out);
+		break;
+	case COMPUTED_MATH_DEPTH:
+		error = computed_integer(style->math_depth, out);
 		break;
 	case COMPUTED_TEXT_DECORATION:
 		error = computed_decoration(style, out);
