@@ -275,6 +275,7 @@ static void redraw(const char *line, size_t length, size_t point, size_t from);
 static void prompt_drawn(void);
 static void display_follow(const char *line);
 static void line_position(const char *line, size_t upto, size_t width, size_t *row, size_t *col);
+static void cursor_position(const char *line, size_t point, size_t width, size_t *row, size_t *col);
 static void text_advance(const char *text, size_t size, size_t width, size_t *row, size_t *col);
 static size_t char_width(const unsigned char *bytes, size_t size, size_t *used);
 static int char_listed(const struct columns_range *table, size_t count, unsigned long value);
@@ -1137,7 +1138,7 @@ update_display(
 	/* Only the cursor moves. */
 	if (changed_from == (size_t)-1) {
 		display_width = terminal_columns();
-		line_position(line, point, display_width, &row, &col);
+		cursor_position(line, point, display_width, &row, &col);
 		cursor_to(row, col);
 		display_point = point;
 		return;
@@ -1218,7 +1219,7 @@ redraw(
 	display_length = length;
 
 	/* The cursor at point. */
-	line_position(line, point, width, &row, &col);
+	cursor_position(line, point, width, &row, &col);
 	cursor_to(row, col);
 	display_width = width;
 	display_point = point;
@@ -1273,7 +1274,7 @@ display_follow(
 		return;
 
 	/* The cursor's place, and the end of the text drawn, at the new width. */
-	line_position(line, display_point, width, &display_row, &display_col);
+	cursor_position(line, display_point, width, &display_row, &display_col);
 	line_position(line, display_length, width, &display_end_row, &display_end_col);
 
 	/* The width counted from now on. */
@@ -1300,6 +1301,41 @@ line_position(
 
 	/* The pending wrap is the next row's start. */
 	if (*col >= width) {
+		(*row)++;
+		*col = 0;
+	}
+}
+
+/*
+ * Tells the row and column the cursor is put at for a byte offset of the
+ * line: line_position's, except before a character too wide for what is left
+ * of its row, where it is that character's place at the next row's start.  A
+ * terminal that lays the line out again in a new width takes the cursor with
+ * the character it is on, not with a cell left over beside it.
+ */
+static void
+cursor_position(
+	const char *line,
+	size_t point,
+	size_t width,
+	size_t *row,
+	size_t *col)
+{
+	size_t length;
+	size_t used;
+	size_t cells;
+
+	/* The place after the text before the offset. */
+	line_position(line, point, width, row, col);
+
+	/* At the line's end nothing follows it there. */
+	length = strlen(line);
+	if (point >= length)
+		return;
+
+	/* A character with no room left is on the next row. */
+	cells = char_width((const unsigned char *)line + point, length - point, &used);
+	if (*col + cells > width) {
 		(*row)++;
 		*col = 0;
 	}
