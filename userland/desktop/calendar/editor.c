@@ -3698,10 +3698,14 @@ editor_delete(
 	if (reach != CE_REACH_ALL)
 		error = ce_group_remove(cal_store_group(view->edit_index), reach, view->edit_name, &left);
 	items = cal_items(&count);
-	if (error == 0 && left != NULL)
-		error = cal_store_put(view->edit_index, items[view->edit_index].list, left, &kept);
-	else if (error == 0)
+	if (error == 0 && left != NULL) {
+		/* The turns written out stay with the files as they were. */
+		error = cal_store_keep(view->edit_index);
+		if (error == 0)
+			error = cal_store_put(view->edit_index, items[view->edit_index].list, left, &kept);
+	} else if (error == 0) {
 		error = cal_store_delete(view->edit_index);
+	}
 	ce_group_free(left);
 	cal_log("EVENT deleted index=%ld error=%d", view->edit_index, error);
 	if (error == ESTALE) {

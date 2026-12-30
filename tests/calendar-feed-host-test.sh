@@ -61,6 +61,7 @@ build() {
 		"$CORE/event.c" \
 		"$CORE/event-ics.c" \
 		"$CORE/folder.c" \
+		"$CORE/copy.c" \
 		"$CORE/alarm.c" \
 		"$CORE/ical.c" \
 		"$CORE/recur.c" \
