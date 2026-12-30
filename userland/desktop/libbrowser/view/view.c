@@ -1036,6 +1036,7 @@ static void view_process_round(struct browser_view *view);
 static void *view_net_unit_begin(void *context);
 static void view_net_unit_end(void *context, void *unit);
 static int view_page_yield(void *context);
+static int view_tasks_due(const struct browser_view *view);
 static void view_stats_poll(struct browser_view *view);
 static int view_draw_software(const struct paint_list *list, struct text_system *text, layout_unit scroll_y, struct paint_bitmap *bitmap, struct paint_video_state *video);
 static int view_draw_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
@@ -2532,6 +2533,7 @@ view_process_round(
 {
 	void *phase;
 	uint64_t budget;
+	int64_t started;
 	struct page *shown;
 	int changed;
 	int error;
@@ -2593,6 +2595,14 @@ view_process_round(
 	phase = view_front_unit_begin(view, 1);
 	error = page_set_time(view->page, view_since(view->page_epoch));
 	view_front_unit_end(phase);
+
+	/* A rendering update among them may have taken long: the tasks they and it made due have a turn of their own. */
+	started = wb_stats_now_us();
+	while (error == 0 && view_tasks_due(view) && view_front_turn_left(view, wb_stats_now_us() - started)) {
+		phase = view_front_unit_begin(view, 1);
+		error = page_set_time(view->page, view_since(view->page_epoch));
+		view_front_unit_end(phase);
+	}
 
 	/* A script whose task was asked to end is no error of the page (the console said so). */
 	if (error == VM_TERMINATED)
@@ -2665,6 +2675,23 @@ view_process_round(
 	view_redraw(view);
 	view_update_title(view);
 	view_front_unit_end(phase);
+}
+
+/* Tells whether a timer of the page is due already and nothing it asked for waits for the round to go on. */
+static int
+view_tasks_due(
+	const struct browser_view *view)
+{
+	double due;
+	int found;
+
+	/* A navigation the scripts asked for leaves the page. */
+	if (bind_navigation_pending(view->page->window))
+		return 0;
+
+	/* The next timer (an animation frame that waits for its present is none). */
+	found = page_next_timer(view->page, &due);
+	return found && due <= view_since(view->page_epoch);
 }
 
 /* Starts a unit of the script thread's work for a callback of the loader (the view is the context); NULL in a view of the caller's own thread. */

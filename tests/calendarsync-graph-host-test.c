@@ -150,6 +150,13 @@ static void test_unreadable(void);
 static void test_large(void);
 static void test_failing(void);
 static void test_rounds(void);
+static int gone_read(const char *home, const char *title, char *out, size_t room);
+static int name_compare(const void *a, const void *b);
+static void gone_wait(const char *home, const char *title, const char *expected, int line);
+static void test_removed(void);
+static void test_removed_series(void);
+static void test_removed_whole(void);
+static void test_removed_failing(void);
 
 /* The month of the base events: Delta is at 10:00 in New York, Alpha at 09:00 in Tokyo. */
 static const char *const base_month[] = {
@@ -192,6 +199,10 @@ main(
 	test_large();
 	test_failing();
 	test_rounds();
+	test_removed();
+	test_removed_series();
+	test_removed_whole();
+	test_removed_failing();
 
 	if (failures != 0) {
 		printf("calendarsync-graph-test: FAIL (%d)\n", failures);
@@ -1450,6 +1461,258 @@ test_rounds(void)
 	watch = watch_open(home);
 	count_wait(home, 200U, 40000, __LINE__);
 	CHECK(wait_account(watch, "idle", "", 20000));
+	ol_watch_close(watch);
+	stop_daemon(daemon);
+	stop_process(accountd);
+}
+
+/* The removed turns' names of the series shown under a title, in order, with commas; 0: no such series. */
+static int
+gone_read(
+	const char *home,
+	const char *title,
+	char *out,
+	size_t room)
+{
+	struct ca_view *view;
+	const struct ce_group *group;
+	const char **names;
+	const char *shown;
+	size_t used;
+	size_t at;
+	size_t event;
+	size_t name;
+	int found;
+
+	out[0] = '\0';
+	view = view_read(home);
+	if (view == NULL)
+		return 0;
+	found = 0;
+	for (at = 0; at < view->count && !found; at++) {
+		for (event = 0; event < view->calendars[at].count && !found; event++) {
+			group = view->calendars[at].events[event].group;
+			shown = group->master->title;
+			if (shown == NULL || strcmp(shown, title) != 0)
+				continue;
+			found = 1;
+			names = calloc(group->gone_count + 1U, sizeof(*names));
+			if (names == NULL)
+				break;
+			for (name = 0; name < group->gone_count; name++)
+				names[name] = group->gone[name];
+			qsort(names, group->gone_count, sizeof(*names), name_compare);
+			used = 0U;
+			for (name = 0; name < group->gone_count && used + CE_NAME_ROOM + 1U < room; name++)
+				used += (size_t)snprintf(out + used, room - used, "%s%s", name == 0U ? "" : ",", names[name]);
+			free(names);
+		}
+	}
+	ca_view_free(view);
+	return found;
+}
+
+static int
+name_compare(
+	const void *a,
+	const void *b)
+{
+	return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* Waits until a series shows exactly the removed turns named. */
+static void
+gone_wait(
+	const char *home,
+	const char *title,
+	const char *expected,
+	int line)
+{
+	char got[1024];
+	int64_t start;
+	int found;
+
+	start = clock_ms();
+	for (;;) {
+		found = gone_read(home, title, got, sizeof(got));
+		if (found && strcmp(got, expected) == 0)
+			return;
+		if (clock_ms() - start > 15000) {
+			do_check(0, line, "the removed turns are not the expected ones");
+			printf("  got: %s%s\n", found ? "" : "(no series) ", got);
+			return;
+		}
+		sleep_ms(100);
+	}
+}
+
+/* Turns removed at the service are among the series' removed turns, the master in the delta or not. */
+static void
+test_removed(void)
+{
+	static const char *const later[] = {
+		"Calendar|Delta|Room W|2027-01-04T15:00|2027-01-04T16:00",
+		"Calendar|Alpha|Room 1|2027-01-12T00:00|2027-01-12T01:00",
+		"Calendar|Bravo||2027-01-15T00:00|2027-01-16T00:00",
+		"Calendar|Delta moved|Room 2|2027-01-19T17:00|2027-01-19T18:00",
+		"Calendar|Charlie|Cafe|2027-01-20T13:30|2027-01-20T14:00"
+	};
+	static const char *const options[] = { ",\"master_in_delta\":true", ",\"master_in_delta\":false" };
+	char home[256];
+	struct ol_watch *watch;
+	pid_t accountd;
+	pid_t daemon;
+	size_t at;
+
+	printf("== test_removed\n");
+	for (at = 0; at < sizeof(options) / sizeof(options[0]); at++) {
+		home_new(home, sizeof(home));
+		load(MAIN_CALENDAR, BASE_EVENTS, options[at]);
+		accountd = start_accountd(home);
+		daemon = start_daemon(home, NOW_JAN);
+		watch = watch_open(home);
+		CHECK(wait_account(watch, "idle", "", 20000));
+		lines_wait(home, MONTH_FROM, MONTH_TO, base_month, BASE_COUNT, __LINE__);
+		gone_wait(home, "Delta", "20270125T100000", __LINE__);
+		CHECK(requests_to("/me/events/w1") == 1U);
+
+		/* Removed at the service later: the next round asks the master once more. */
+		change("{\"op\":\"turn_cancel\",\"id\":\"w1\",\"date\":\"2027-01-11\"}");
+		ctrl_post("/reset", "{}");
+		sync_wait(watch);
+		gone_wait(home, "Delta", "20270111T100000,20270125T100000", __LINE__);
+		lines_wait(home, MONTH_FROM, MONTH_TO, later, 5U, __LINE__);
+		CHECK(requests_to("/me/events/w1") == 1U);
+
+		/* Quiet rounds leave them there. */
+		ctrl_post("/reset", "{}");
+		sync_wait(watch);
+		sync_wait(watch);
+		CHECK(requests_to("/me/events/") == 0U);
+		gone_wait(home, "Delta", "20270111T100000,20270125T100000", __LINE__);
+		ol_watch_close(watch);
+		stop_daemon(daemon);
+		stop_process(accountd);
+	}
+}
+
+#define D_HUNDRED \
+	"{\"id\":\"d1\",\"calendar\":\"AAMkMain\",\"type\":\"series\",\"subject\":\"Daily\",\"zone\":\"UTC\"," \
+	"\"start\":\"2027-01-04T09:00:00\",\"end\":\"2027-01-04T09:30:00\"," \
+	"\"rule\":{\"pattern\":{\"type\":\"daily\",\"interval\":1},\"range\":{\"type\":\"numbered\",\"startDate\":\"2027-01-04\"," \
+	"\"numberOfOccurrences\":100}},\"cancelled\":[\"2027-01-06\"]}"
+
+/*
+ * A series removed whole asks for its master at most once, however many turns
+ * go; after the marks expire the removed turns are there again.
+ */
+static void
+test_removed_series(void)
+{
+	static const char *const options[] = { ",\"master_in_delta\":true", ",\"master_in_delta\":false,\"page\":10" };
+	char home[256];
+	struct ol_watch *watch;
+	pid_t accountd;
+	pid_t daemon;
+	size_t at;
+
+	printf("== test_removed_series\n");
+	for (at = 0; at < sizeof(options) / sizeof(options[0]); at++) {
+		home_new(home, sizeof(home));
+		load(MAIN_CALENDAR, D_HUNDRED, options[at]);
+		accountd = start_accountd(home);
+		daemon = start_daemon(home, NOW_JAN);
+		watch = watch_open(home);
+		CHECK(wait_account(watch, "idle", "", 20000));
+		count_wait(home, 99U, 20000, __LINE__);
+		gone_wait(home, "Daily", "20270106T090000", __LINE__);
+
+		change("{\"op\":\"expire_marks\"}");
+		ctrl_post("/reset", "{}");
+		sync_wait(watch);
+		CHECK(requests_to("/me/events/d1") == 1U);
+		count_wait(home, 99U, 20000, __LINE__);
+		gone_wait(home, "Daily", "20270106T090000", __LINE__);
+
+		change("{\"op\":\"event_remove\",\"id\":\"d1\"}");
+		ctrl_post("/reset", "{}");
+		sync_wait(watch);
+		count_wait(home, 0U, 20000, __LINE__);
+		CHECK(requests_to("/me/events/d1") <= 1U);
+		ol_watch_close(watch);
+		stop_daemon(daemon);
+		stop_process(accountd);
+	}
+}
+
+/* A calendar without a delta, read whole, keeps the removed turns too. */
+static void
+test_removed_whole(void)
+{
+	static const char events[] =
+		"{\"id\":\"w2\",\"calendar\":\"AAMkOther\",\"type\":\"series\",\"subject\":\"Hotel\",\"location\":\"Lab\","
+		"\"zone\":\"UTC\",\"start\":\"2027-01-05T09:00:00\",\"end\":\"2027-01-05T10:00:00\","
+		"\"rule\":{\"pattern\":{\"type\":\"weekly\",\"interval\":1,\"daysOfWeek\":[\"tuesday\"],\"firstDayOfWeek\":\"sunday\"},"
+		"\"range\":{\"type\":\"numbered\",\"startDate\":\"2027-01-05\",\"numberOfOccurrences\":3}}}";
+	char home[256];
+	struct ol_watch *watch;
+	pid_t accountd;
+	pid_t daemon;
+
+	printf("== test_removed_whole\n");
+	home_new(home, sizeof(home));
+	load(MAIN_CALENDAR "," OTHER_CALENDAR, events, ",\"no_delta\":[\"AAMkOther\"]");
+	accountd = start_accountd(home);
+	daemon = start_daemon(home, NOW_JAN);
+	watch = watch_open(home);
+	CHECK(wait_account(watch, "idle", "", 20000));
+	count_wait(home, 3U, 20000, __LINE__);
+	gone_wait(home, "Hotel", "", __LINE__);
+	change("{\"op\":\"turn_cancel\",\"id\":\"w2\",\"date\":\"2027-01-12\"}");
+	sleep_ms(5200);
+	ctrl_post("/reset", "{}");
+	sync_wait(watch);
+	count_wait(home, 2U, 20000, __LINE__);
+	gone_wait(home, "Hotel", "20270112T090000", __LINE__);
+	ol_watch_close(watch);
+	stop_daemon(daemon);
+	stop_process(accountd);
+}
+
+/* A master that cannot be had leaves the page for later and the table as it was. */
+static void
+test_removed_failing(void)
+{
+	char home[256];
+	struct ol_watch *watch;
+	pid_t accountd;
+	pid_t daemon;
+	int64_t start;
+
+	printf("== test_removed_failing\n");
+	home_new(home, sizeof(home));
+	load(MAIN_CALENDAR, BASE_EVENTS, ",\"master_in_delta\":false");
+	accountd = start_accountd(home);
+	daemon = start_daemon(home, NOW_JAN);
+	watch = watch_open(home);
+	CHECK(wait_account(watch, "idle", "", 20000));
+	lines_wait(home, MONTH_FROM, MONTH_TO, base_month, BASE_COUNT, __LINE__);
+
+	change("{\"op\":\"turn_cancel\",\"id\":\"w1\",\"date\":\"2027-01-11\"}");
+	plan("{\"path\":\"/me/events/w1$\",\"from\":1,\"count\":null,\"do\":{\"status\":503,\"retry_after\":1,\"reason\":\"serviceNotAvailable\"}}");
+	CHECK(ol_watch_send(watch, 0U, OL_OP_SYNC, "{}", NULL) == 0);
+	start = clock_ms();
+	while (requests_to("/me/events/w1") == 0U && clock_ms() - start < 20000)
+		sleep_ms(50);
+	CHECK(requests_to("/me/events/w1") != 0U);
+	sleep_ms(500);
+	lines_wait(home, MONTH_FROM, MONTH_TO, base_month, BASE_COUNT, __LINE__);
+	gone_wait(home, "Delta", "20270125T100000", __LINE__);
+
+	plan("");
+	CHECK(ol_watch_send(watch, 0U, OL_OP_SYNC, "{}", NULL) == 0);
+	count_wait(home, BASE_COUNT - 1U, 30000, __LINE__);
+	gone_wait(home, "Delta", "20270111T100000,20270125T100000", __LINE__);
 	ol_watch_close(watch);
 	stop_daemon(daemon);
 	stop_process(accountd);
