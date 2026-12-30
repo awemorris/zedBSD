@@ -2874,6 +2874,9 @@ int css_rule_model_rewrite_import(struct css_rule_model *model, const uint16_t *
 
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
+/* The same, of a document in quirks mode when quirks is nonzero; and whether a sheet was parsed so. */
+int css_sheet_create_quirks(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length, int quirks);
+int css_sheet_is_quirks(const struct css_sheet *sheet);
 /* One more holder of a sheet; css_sheet_destroy lets one go, and the last one frees it. */
 void css_sheet_destroy(struct css_sheet *sheet);
 struct css_sheet *css_sheet_hold(struct css_sheet *sheet);
@@ -2895,7 +2898,7 @@ int css_sheet_resolve_urls(struct css_sheet *sheet, css_url_resolver resolve, vo
 /* A sheet whose first part (no heap) was parsed on another thread (parser.c); css_sheet_prepare asks stop now and then and ends with ECANCELED once it returns non-zero. */
 struct css_prepared;
 int css_sheet_prepare(const uint16_t *units, size_t length, int (*stop)(void *context), void *stop_context, struct css_prepared **prepared);
-int css_sheet_finish(struct css_prepared *prepared, struct vm_heap *heap, struct css_sheet **sheet);
+int css_sheet_finish(struct css_prepared *prepared, struct vm_heap *heap, int quirks, struct css_sheet **sheet);
 void css_prepared_destroy(struct css_prepared *prepared);
 
 /* The selector lists of scripts (parser.c, cascade.c). */
