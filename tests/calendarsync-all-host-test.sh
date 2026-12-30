@@ -132,6 +132,7 @@ build_daemon() {
 		$writes -DOL_QUEUE_TEST_HOOKS \
 		"$SYNC/main.c" "$SYNC/round.c" "$SYNC/calendars.c" "$SYNC/graph.c" "$SYNC/graph-read.c" \
 		"$SYNC/google.c" "$SYNC/google-read.c" "$SYNC/google-event.c" \
+	"$SYNC/caldav.c" "$SYNC/caldav-read.c" "$SYNC/caldav-item.c" "$SYNC/xml.c" \
 		"$SYNC/graph-event.c" "$SYNC/graph-rule.c" "$SYNC/notes.c" \
 		"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/graph-turn.c" "$SYNC/queue.c" \
 		"$ROOT/tests/calendarsync-services.c" \

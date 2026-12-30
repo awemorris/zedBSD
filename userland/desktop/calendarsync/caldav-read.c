@@ -203,6 +203,7 @@ cd_page(
 	size_t taken;
 	int synced;
 	int same;
+	int untold;
 	int order;
 	int again;
 	int error;
@@ -233,7 +234,8 @@ cd_page(
 	/* A collection whose tag did not move has nothing to ask for. */
 	if (read.kind == 'C' && !whole) {
 		same = strcmp(read.fields[0], calendar->etag);
-		if (same == 0 && strcmp(calendar->etag, "-") != 0) {
+		untold = strcmp(calendar->etag, "-");
+		if (same == 0 && untold != 0) {
 			cd_mark_clear(&read);
 			page->done = strdup(mark);
 			if (page->done == NULL) {
