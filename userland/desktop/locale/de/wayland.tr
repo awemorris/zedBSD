@@ -723,6 +723,8 @@ msg	Cloud Storage	Cloud-Speicher
 msg	Input	Eingabe
 # userland/desktop/wayland/status-panel.c:1088
 msg	Tap to switch the language	Tippen zum Sprachwechsel
+# userland/desktop/wayland/status-panel.c
+msg	Notifications	Benachrichtigungen
 # userland/desktop/wayland/status-panel.c:1097
 msg	Battery	Akku
 # userland/desktop/wayland/status-panel.c:1099

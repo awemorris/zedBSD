@@ -157,6 +157,8 @@ check rs-start-after-getline '{xx}[aa3|]' "$(printf 'xx;;aa3' | run awk -v RS='^
 check rs-long-record 2:400001 "$({ head -c 400000 /dev/zero | tr '\0' a; printf ',b'; } | timeout 10 "$BIN/awk" -v RS='[,;]+' '{n+=length($0)} END{print NR ":" n}')"
 
 # What is read of a pipe is used at once, and a match that reaches its end waits.
+check rs-long-record-pipe 2:16000001 "$({ head -c 16000000 /dev/zero | tr '\0' a; printf ',b'; } | timeout 10 "$BIN/awk" -v RS='[,;]+' '{n+=length($0)} END{print NR ":" n}')"
+check rs-long-pipe-now 3000000 "$( (head -c 3000000 /dev/zero | tr '\0' a; printf ',b'; sleep 5) | timeout 4 "$BIN/awk" -v RS=',+' '{print length($0); fflush()}')"
 check rs-pipe-now a "$( (printf 'a,b'; sleep 2; printf ',c') | timeout 1 "$BIN/awk" -v RS=',+' '{print; fflush()}')"
 check rs-pipe-may-grow '' "$( (printf 'a,'; sleep 2) | timeout 1 "$BIN/awk" -v RS=',+' '{print; fflush()}')"
 check rs-split-character '[x|éé][y|]' "$( (printf 'x\303'; sleep 1; printf '\251\303\251y') | run awk -v RS='é+' "$records")"

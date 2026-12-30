@@ -82,6 +82,18 @@ static const char *const card_rules[SM_RULE_COUNT] = { "CPU", "Memory", "Swap", 
 /* How much of its colour a stratum of the memory has: little enough that the pale words on it read (4.5 to 1). */
 #define STRATA_FILL		0.30f
 
+/*
+ * The CPU card's list of processes: the share of the chart the graph keeps
+ * above it, a row's height and its End button's width in logical pixels
+ * (a finger's size).
+ */
+#define SCENE_PROCESS_GRAPH	0.4f
+#define SCENE_PROCESS_ROW	34.0f
+#define SCENE_PROCESS_BUTTON	72.0f
+
+/* What the button of a row says, in the order of enum sm_end_state. */
+static const char *const process_labels[] = { "End", "End?", "Ending", "Force", "Force?" };
+
 /* How long a value's slide takes, and how far it moves, in milliseconds and logical pixels. */
 #define SCENE_SLIDE_MS		180U
 #define SCENE_SLIDE_DISTANCE	4.0f
@@ -111,6 +123,9 @@ static void card_text(const struct sm_app *app, enum sm_plate plate, char *value
 static void card_chart(struct sm_app *app, enum sm_plate plate, const struct sm_box *chart, float shift);
 static void card_cores(struct sm_app *app, const struct sm_box *chart);
 static void card_list(struct sm_app *app, enum sm_plate plate, const struct sm_box *chart, float alpha);
+static void card_cpu(struct sm_app *app, const struct sm_box *chart, float shift, float alpha);
+static void card_processes(struct sm_app *app, const struct sm_box *box, float alpha);
+static void card_process_button(struct sm_app *app, const struct sm_process_row *row, float x, float y, float height, float alpha);
 static float ease_out(float progress);
 
 /*
@@ -214,6 +229,9 @@ sm_scene_build(
 		return error;
 	sm_scene_clear(&app->scene);
 	layout = &app->layout;
+
+	/* The card's buttons are where this frame draws them, or nowhere. */
+	app->processes.button_count = 0U;
 
 	/*
 	 * How far the graphs have slid towards the next sample (none with the
@@ -1554,7 +1572,7 @@ card_chart(
 	/* Each plate's chart. */
 	switch (plate) {
 	case SM_PLATE_CPU:
-		scene_graph(app, chart, SM_SERIES_CPU, 1.0f, sm_rgb(TOKEN_CYAN, 1.0f), 1, shift);
+		card_cpu(app, chart, shift, alpha);
 		break;
 	case SM_PLATE_CORES:
 		card_cores(app, chart);
@@ -1586,6 +1604,141 @@ card_chart(
 		card_list(app, plate, chart, alpha);
 		break;
 	}
+}
+
+/* Draws the CPU's card: its graph, and under it the processes that use the CPU when they can be listed. */
+static void
+card_cpu(
+	struct sm_app *app,
+	const struct sm_box *chart,
+	float shift,
+	float alpha)
+{
+	struct sm_box graph;
+	struct sm_box list;
+	float gap;
+
+	/* Without a list, the graph has the whole chart. */
+	if (!app->processes.listed) {
+		scene_graph(app, chart, SM_SERIES_CPU, 1.0f, sm_rgb(TOKEN_CYAN, 1.0f), 1, shift);
+		return;
+	}
+
+	/* The graph at the top. */
+	graph = *chart;
+	graph.height = chart->height * SCENE_PROCESS_GRAPH;
+	scene_graph(app, &graph, SM_SERIES_CPU, 1.0f, sm_rgb(TOKEN_CYAN, 1.0f), 1, shift);
+
+	/* The processes under it. */
+	gap = 8.0f * app->layout.scale;
+	list = *chart;
+	list.y = graph.y + graph.height + gap;
+	list.height = chart->height - graph.height - gap;
+	card_processes(app, &list, alpha);
+}
+
+/* Draws the rows of the processes that fit a box: name, ID, share of one CPU, and End where the person may. */
+static void
+card_processes(
+	struct sm_app *app,
+	const struct sm_box *box,
+	float alpha)
+{
+	const struct sm_process_row *row;
+	const struct sm_processes *list;
+	struct sm_color text;
+	struct sm_color dim;
+	char number[16];
+	float s;
+	float height;
+	float baseline;
+	float y;
+	float button_x;
+	unsigned rows;
+	unsigned index;
+
+	/* Nothing until a row fits as the card comes out. */
+	s = app->layout.scale;
+	height = SCENE_PROCESS_ROW * s;
+	if (box->height < height)
+		return;
+	rows = (unsigned)(box->height / height);
+	list = &app->processes;
+	text = sm_rgb(TOKEN_TEXT, alpha);
+	dim = sm_rgb(TOKEN_TEXT_DIM, alpha);
+
+	/* Before two samples, and when nothing uses the CPU, a line says so. */
+	if (!list->measured) {
+		(void)sm_draw_text(app, SM_STYLE_NOTE, box->x, box->y + 22.0f * s, "Measuring...", dim, 0);
+		return;
+	}
+	if (list->row_count == 0U) {
+		(void)sm_draw_text(app, SM_STYLE_NOTE, box->x, box->y + 22.0f * s, "Nothing is using the CPU", dim, 0);
+		return;
+	}
+
+	/* The busiest first, as many as fit. */
+	button_x = box->x + box->width - SCENE_PROCESS_BUTTON * s;
+	for (index = 0U; index < list->row_count && index < rows; index++) {
+		row = &list->rows[index];
+		y = box->y + height * (float)index;
+		baseline = y + 22.0f * s;
+		(void)sm_draw_text(app, SM_STYLE_NOTE, box->x, baseline, row->name, text, 0);
+		(void)snprintf(number, sizeof(number), "%d", row->pid);
+		(void)sm_draw_text(app, SM_STYLE_NOTE, box->x + box->width * 0.62f, baseline, number, dim, 2);
+		(void)snprintf(number, sizeof(number), "%u%%", row->percent);
+		(void)sm_draw_text(app, SM_STYLE_NOTE, button_x - 16.0f * s, baseline, number, text, 2);
+		if (row->endable)
+			card_process_button(app, row, button_x, y, height, alpha);
+	}
+}
+
+/* Draws a row's button (or Ending), and keeps its place for a tap once the card is all the way out. */
+static void
+card_process_button(
+	struct sm_app *app,
+	const struct sm_process_row *row,
+	float x,
+	float y,
+	float height,
+	float alpha)
+{
+	struct sm_process_button *button;
+	struct sm_color edge;
+	float s;
+	float width;
+	float middle;
+	float baseline;
+
+	s = app->layout.scale;
+	width = SCENE_PROCESS_BUTTON * s;
+	middle = x + width * 0.5f;
+	baseline = y + height * 0.5f + 4.0f * s;
+
+	/* A signalled process says so, with nothing to press. */
+	if (row->state == SM_END_SENT) {
+		(void)sm_draw_text(app, SM_STYLE_SMALL, middle, baseline, process_labels[row->state], sm_rgb(TOKEN_TEXT_DIM, alpha), 1);
+		return;
+	}
+
+	/* The button, its edge amber while it asks or offers Force. */
+	edge = sm_rgb(TOKEN_EDGE_2, alpha);
+	if (row->state != SM_END_NONE)
+		edge = sm_rgb(TOKEN_AMBER, alpha);
+	sm_draw_round(&app->scene, x, y + 3.0f * s, width, height - 6.0f * s, 8.0f * s, sm_rgb(TOKEN_SURFACE_1, alpha), edge);
+	(void)sm_draw_text(app, SM_STYLE_SMALL, middle, baseline, process_labels[row->state], sm_rgb(TOKEN_TEXT, alpha), 1);
+
+	/* Pressed only where it has come to rest; the whole row's height, for a finger. */
+	if (app->focus.progress < 1.0f || app->processes.button_count >= SM_PROCESS_ROWS)
+		return;
+	button = &app->processes.buttons[app->processes.button_count];
+	app->processes.button_count++;
+	button->x = x;
+	button->y = y;
+	button->width = width;
+	button->height = height;
+	button->pid = row->pid;
+	button->started = row->started;
 }
 
 /* Draws the cores' bars across a chart, each as high as its core's load (amber past 85%). */

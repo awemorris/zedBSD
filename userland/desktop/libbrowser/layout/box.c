@@ -1373,6 +1373,47 @@ layout_is_positioned(
 	return 0;
 }
 
+/*
+ * Tells whether a box and what is in it are neither painted nor hit: hidden
+ * with its anchor, or turned away with its backface hidden.  A side is
+ * turned away by its own transform and by those of the boxes above it that
+ * keep the depth of their children (preserve-3d), up to the first one that
+ * does not.
+ * https://drafts.csswg.org/css-transforms-2/#backface-visibility-property
+ */
+int
+layout_box_unseen(
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+	int facing;
+
+	/* position-visibility hides it. */
+	if (box->anchor_hidden)
+		return 1;
+
+	/* Most boxes show whatever side faces the viewer. */
+	if (!box->style->backface_hidden)
+		return 0;
+
+	/* Only a box that takes a transform has a side. */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED)
+		return 0;
+
+	/* Its own turn, and the turns of the elements above that keep its depth (an anonymous box has no style of its own to say). */
+	facing = css_transform_facing(box->style);
+	for (up = box->parent; up != NULL; up = up->parent) {
+		if (!up->node_element)
+			continue;
+		if (!css_style_preserves_3d(up->style))
+			break;
+		facing *= css_transform_facing(up->style);
+	}
+
+	/* A side turned away shows nothing. */
+	return facing < 0;
+}
+
 /* Tells whether a box is the containing block of the boxes out of the flow inside it: a positioned box (an inline one too) or one with a transform. */
 int
 layout_contains_absolute(
@@ -5115,6 +5156,17 @@ box_counter_format(
 	int error;
 	int remaining;
 
+	/* The decimal digits as those of another script, after the minus sign. */
+	if (counter_style >= CSS_COUNTER_STYLE_DIGITS) {
+		at = text->length;
+		error = box_append_decimal(text, value, 0);
+		for (; error == 0 && at < text->length; at++) {
+			if (text->data[at] >= '0' && text->data[at] <= '9')
+				text->data[at] = (uint16_t)(counter_style - CSS_COUNTER_STYLE_DIGITS + text->data[at] - '0');
+		}
+		return error;
+	}
+
 	switch (counter_style) {
 	case CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO:
 		/* The sign counts among the two. */
@@ -7872,6 +7924,8 @@ box_split_inline(
 	style->transform_set = 0;
 	style->transform_own = 0;
 	style->perspective.unit = CSS_UNIT_NONE;
+	style->transform_3d = 0;
+	style->backface_hidden = 0;
 	style->offset_rotate = 0.0f;
 	style->offset_rotate_fixed = 0;
 	style->offset_path = NULL;
@@ -8324,7 +8378,7 @@ box_table_column(
 
 	/* A column, or a group of no columns of its own. */
 	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP))
-		return box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span"));
+		return box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 	own = malloc(sizeof(*own));
 	if (own == NULL)
 		return ENOMEM;
@@ -8336,12 +8390,12 @@ box_table_column(
 		error = css_engine_compute(css, (struct dom_element *)child, style, own);
 		if (error != 0 || own->display != CSS_DISPLAY_TABLE_COLUMN)
 			continue;
-		error = box_table_column_add(tree, parent, &own->width, &style->width, layout_table_span((struct dom_element *)child, "span"));
+		error = box_table_column_add(tree, parent, &own->width, &style->width, layout_table_span((struct dom_element *)child, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 		count++;
 	}
 	free(own);
 	if (error == 0 && count == 0)
-		error = box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span"));
+		error = box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 	return error;
 }
 
@@ -8786,7 +8840,7 @@ box_marker_text(
 	counter_style = CSS_COUNTER_STYLE_DECIMAL;
 	if (style->list_style >= CSS_LIST_NUMBERED)
 		counter_style = css_counter_style_names[style->list_style - CSS_LIST_NUMBERED].style;
-	ideographic = counter_style >= CSS_COUNTER_STYLE_CJK_DECIMAL;
+	ideographic = counter_style >= CSS_COUNTER_STYLE_CJK_DECIMAL && counter_style < CSS_COUNTER_STYLE_DIGITS;
 	*tight = ideographic;
 
 	/* In a horizontal right-to-left list the marker is in its visual order: the period, the number, and a minus sign at the end. */

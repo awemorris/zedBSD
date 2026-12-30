@@ -70,7 +70,8 @@ static int pointer_cancel(struct page *page, struct page_pointer_state *state, c
 static size_t pointer_chain(struct dom_node *node, struct dom_node **chain);
 static size_t pointer_user_chain(struct page *page, struct dom_node *target, struct dom_element **items);
 static size_t pointer_user_labels(struct dom_element **items, size_t count);
-static void pointer_user_set(struct page_user_chain *kept, struct dom_element *const *items, size_t count, unsigned state);
+static void pointer_user_set(struct page *page, struct page_user_chain *kept, struct dom_element *const *items, size_t count, unsigned state);
+static void pointer_user_painted(struct page *page, const struct dom_element *element);
 static void pointer_user_sweep(struct page *page, struct page_user_chain *kept, unsigned states);
 static int pointer_top_layer(const struct dom_element *element);
 static size_t pointer_focus_chain(struct dom_element *element, struct dom_element **items);
@@ -244,7 +245,7 @@ page_hover_set(
 	count = pointer_user_labels(items, count);
 
 	/* The state moves to them. */
-	pointer_user_set(&page->hover, items, count, DOM_USER_HOVER);
+	pointer_user_set(page, &page->hover, items, count, DOM_USER_HOVER);
 }
 
 /*
@@ -272,7 +273,7 @@ page_active_set(
 
 	/* The state moves to them, and ends with the next release. */
 	page->active_due = 0.0;
-	pointer_user_set(&page->active, items, count, DOM_USER_ACTIVE);
+	pointer_user_set(page, &page->active, items, count, DOM_USER_ACTIVE);
 }
 
 /*
@@ -937,6 +938,7 @@ pointer_user_labels(
  */
 static void
 pointer_user_set(
+	struct page *page,
 	struct page_user_chain *kept,
 	struct dom_element *const *items,
 	size_t count,
@@ -962,13 +964,17 @@ pointer_user_set(
 			if (items[other] == kept->items[at])
 				break;
 		}
-		if (other == fresh)
+		if (other == fresh) {
 			dom_element_set_user_state(kept->items[at], state, 0);
+			pointer_user_painted(page, kept->items[at]);
+		}
 	}
 
 	/* The new rest gets it. */
-	for (at = 0; at < fresh; at++)
+	for (at = 0; at < fresh; at++) {
 		dom_element_set_user_state(items[at], state, 1);
+		pointer_user_painted(page, items[at]);
+	}
 
 	/* The chain is the one the page gave the state to. */
 	for (at = 0; at < count; at++)
@@ -976,6 +982,35 @@ pointer_user_set(
 	for (at = count; at < kept->count; at++)
 		kept->items[at] = NULL;
 	kept->count = count;
+}
+
+/* Has the page painted again after a state of the pointer's came to or left a control the theme draws, whose colors follow it with no rule of a sheet. */
+static void
+pointer_user_painted(
+	struct page *page,
+	const struct dom_element *element)
+{
+	const struct layout_box *box;
+	int kind;
+	int disabled;
+
+	/* Only a control that can be used answers the pointer. */
+	kind = dom_control_kind(element);
+	if (kind == DOM_CONTROL_NONE || kind == DOM_CONTROL_HIDDEN)
+		return;
+	disabled = dom_element_disabled(element);
+	if (disabled)
+		return;
+
+	/* A control of the page's own document whose look the page gives does not change; an iframe's is painted again in any case. */
+	if (element->node.document == page->document) {
+		box = layout_box_of(&page->layout, &element->node);
+		if (box == NULL)
+			return;
+		if (!box->style->native_look && kind != DOM_CONTROL_CHECKBOX && kind != DOM_CONTROL_RADIO && kind != DOM_CONTROL_RANGE)
+			return;
+	}
+	page->focus_generation++;
 }
 
 /* Takes the states of a chain from the elements the page no longer shows, and drops them from it. */

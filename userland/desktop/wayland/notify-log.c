@@ -333,6 +333,30 @@ kwl_notify_log_showing(void)
 	return log_view.open;
 }
 
+/* Opens the board for a press elsewhere (the control panel's row); an open one stays as it is. */
+void
+kwl_notify_log_show(
+	struct kwl_server *server)
+{
+	/* Already open. */
+	if (log_view.open)
+		return;
+
+	/* Opens on the newest. */
+	log_open(server);
+}
+
+/* Reports how many notifications the log keeps. */
+size_t
+kwl_notify_log_length(void)
+{
+	size_t count;
+
+	/* The log's own count. */
+	count = log_count();
+	return count;
+}
+
 /* Opens the board on the newest notification. */
 static void
 log_open(

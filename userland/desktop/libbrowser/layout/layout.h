@@ -1761,6 +1761,8 @@ void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
 layout_unit layout_placed_top(const struct layout_box *box);
 void layout_flow_shift(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 int layout_is_positioned(const struct layout_box *box);
+/* Tells whether a box and what is in it are neither painted nor hit: hidden with its anchor, or turned away with its backface hidden. */
+int layout_box_unseen(const struct layout_box *box);
 int layout_makes_context(const struct layout_box *box);
 /* Tells whether a box of an element can take what a new style of the element paints of it, and its transform, and stay what a layout would make. */
 int layout_box_paint_patchable(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *from);
@@ -2457,7 +2459,7 @@ int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit
 int layout_table(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 int layout_table_fixed(const struct layout_box *box);
 int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
-int layout_table_span(const struct dom_element *element, const char *name);
+int layout_table_span(const struct dom_element *element, const char *name, int zero, int most);
 int layout_item_scrolls(const struct layout_box *child, int horizontal);
 layout_unit layout_flex_content_width(const struct layout_box *box);
 int layout_flex_item_width(struct layout_tree *tree, const struct layout_box *box, struct layout_box *child, int (*measure)(struct layout_tree *, struct layout_box *, layout_unit *), layout_unit *width);

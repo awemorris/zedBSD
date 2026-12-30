@@ -602,6 +602,9 @@ enum css_property {
 	CSS_PROP_TAB_SIZE,
 	/* The distance from the viewer to the plane z = 0 of the children, or none. */
 	CSS_PROP_PERSPECTIVE,
+	/* backface-visibility: visible or hidden; transform-style: flat or preserve-3d. */
+	CSS_PROP_BACKFACE_VISIBILITY,
+	CSS_PROP_TRANSFORM_STYLE,
 	/* offset-rotate: auto or reverse and an angle, or an angle alone. */
 	CSS_PROP_OFFSET_ROTATE,
 	/* text-underline-offset: auto, or a length or percentage (of the font size), a negative one too. */

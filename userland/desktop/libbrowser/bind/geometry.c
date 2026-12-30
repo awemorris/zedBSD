@@ -1544,6 +1544,38 @@ bind_scroll_into_view(
 }
 
 /*
+ * Scrolls as scrollIntoView does an element that is not wholly in view (scrollIntoViewIfNeeded): to the middle, or with
+ * false to the nearest edge.
+ */
+int
+bind_scroll_into_view_if_needed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int align;
+	int status;
+
+	/* The element. */
+	*result = VM_VALUE_UNDEFINED;
+	status = geometry_element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* The middle, unless the argument is given and false. */
+	align = ALIGN_CENTER_IF_NEEDED;
+	if (count != 0U && args[0] != VM_VALUE_UNDEFINED && !vm_to_boolean(args[0]))
+		align = ALIGN_NEAREST;
+
+	/* Succeeded: the element's scroll containers, document and frames moved. */
+	geometry_reveal(bind_window_of(realm), element, NULL, align, align, 0, 0);
+	return 0;
+}
+
+/*
  * Finds where a target is in its window's document, in CSS pixels: the anchor's border box, or the part of it that
  * starts part[0], part[1] from its top left and is part[2] by part[3] (part NULL for all of it).  With a caret, the
  * target is the caret's line, one pixel wide, and the anchor, which holds it, only tells how it scrolls; drawn is then

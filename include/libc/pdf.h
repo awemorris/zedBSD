@@ -641,6 +641,32 @@ struct pdf_page_links {
 int pdf_page_links_open(struct pdf_document *document, size_t index, struct pdf_page_links **links);
 void pdf_page_links_close(struct pdf_page_links *links);
 
+/*
+ * A document's outline (its bookmarks), a row after another as a table of
+ * contents reads: a row's children follow it, one deeper (depth, 0 for the
+ * top).  title is UTF-8 without control characters.  page is the index of
+ * the page the row goes to and top how far down that page, as shown, its
+ * place is (below 0 when it does not say), or PDF_OUTLINE_NO_PAGE for a row
+ * that goes to no page of this document.  PDF_OUTLINE_CLOSED marks a row
+ * whose children the document asks to be shown closed.  A document without
+ * an outline has none (0, count 0).
+ */
+#define PDF_OUTLINE_NO_PAGE	((size_t)-1)
+#define PDF_OUTLINE_CLOSED	0x1U
+struct pdf_outline_row {
+	const char *title;
+	size_t page;
+	double top;
+	unsigned depth;
+	unsigned flags;
+};
+struct pdf_document_outline {
+	size_t count;
+	struct pdf_outline_row *rows;
+};
+int pdf_document_outline_open(struct pdf_document *document, struct pdf_document_outline **outline);
+void pdf_document_outline_close(struct pdf_document_outline *outline);
+
 #ifdef __cplusplus
 }
 #endif

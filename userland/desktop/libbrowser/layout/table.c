@@ -48,6 +48,9 @@
 #define TABLE_COLUMN_FIXED	1
 #define TABLE_COLUMN_PERCENT	2
 
+/* The most rows a cell spans, as HTML has it; a rowspan of 0 is read as this, for the row group's end cuts it. */
+#define TABLE_ROW_SPAN_MAX	65534
+
 /*
  * One cell on its way through the algorithm: its box, its row's index and
  * first column, and how many columns it spans.
@@ -115,10 +118,11 @@ struct table_sizes {
 
 static int table_collect(struct layout_box *box, struct table_state *state);
 static int table_collect_row(struct layout_box *row, struct table_state *state);
+static void table_group_end(struct table_state *state, size_t *first);
 static int table_group_pass(const struct layout_box *group);
 static int table_slot_taken(const struct table_state *state, size_t row, int column);
 static int table_cover(struct table_state *state, size_t row, int column, int span, int row_span);
-static int table_span(const struct layout_box *cell, const char *name);
+static int table_span(const struct layout_box *cell, const char *name, int zero, int most);
 static int table_measure(struct layout_tree *tree, struct layout_box *box, struct table_state *state);
 static int table_cell_widths(struct layout_tree *tree, struct layout_box *cell, layout_unit containing, layout_unit *least, layout_unit *most, int *fixed, float *percent);
 static layout_unit table_wanted(const struct table_state *state, layout_unit spacing, layout_unit sum_most);
@@ -415,16 +419,18 @@ layout_table_fixed(
 
 /*
  * Reads a table span attribute as an HTML non-negative integer, clamped to
- * one through the most columns a table spans.
+ * one through most; zero is what the value 0 stands for.
  *
  * Leading ASCII whitespace is skipped, an optional sign is accepted (a
- * negative non-zero value is an error), and any invalid or zero value
- * falls back to one.
+ * negative non-zero value is an error), and any invalid value falls back
+ * to one.
  */
 int
 layout_table_span(
 	const struct dom_element *element,
-	const char *name)
+	const char *name,
+	int zero,
+	int most)
 {
 	const struct vm_string *attribute;
 	size_t index;
@@ -467,23 +473,23 @@ layout_table_span(
 	if (unit < '0' || unit > '9')
 		return 1;
 
-	/* Collects the base-ten digits, saturating at the table span limit. */
+	/* Collects the base-ten digits, saturating at the limit. */
 	span = 0;
 	while (index < attribute->length) {
 		unit = vm_string_at(attribute, index);
 		if (unit < '0' || unit > '9')
 			break;
 		span = span * 10 + (int)(unit - '0');
-		if (span > LAYOUT_TABLE_SPAN_MAX)
-			span = LAYOUT_TABLE_SPAN_MAX;
+		if (span > most)
+			span = most;
 		index++;
 	}
 
-	/* Any non-zero negative integer is an error, and zero falls back to one. */
+	/* Any non-zero negative integer is an error, and zero is the caller's. */
 	if (negative && span != 0)
 		return 1;
-	if (span < 1)
-		return 1;
+	if (span == 0)
+		return zero;
 
 	/* Succeeded: reports the clamped span. */
 	return span;
@@ -497,10 +503,12 @@ table_collect(
 {
 	struct layout_box *child;
 	struct layout_box *row;
+	size_t first;
 	int pass;
 	int error;
 
 	/* The rows among the table's children, and in its row groups: the head's first, the foot's last. */
+	first = 0;
 	for (pass = 0; pass < 3; pass++) {
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (child->out_of_flow) {
@@ -522,6 +530,7 @@ table_collect(
 				continue;
 			if (table_group_pass(child) != pass)
 				continue;
+			table_group_end(state, &first);
 			for (row = child->first_child; row != NULL; row = row->next) {
 				if (row->out_of_flow) {
 					row->static_x = 0;
@@ -533,11 +542,42 @@ table_collect(
 				if (error != 0)
 					return error;
 			}
+			table_group_end(state, &first);
 		}
 	}
 
+	/* The rows of the table's own after its last group end here. */
+	table_group_end(state, &first);
+
 	/* Succeeded: the rows and cells are gathered. */
 	return 0;
+}
+
+/*
+ * Ends a row group at the last row gathered: no cell gathered from *first
+ * on spans past it, nor covers a column of the rows to come.  *first moves
+ * to the cell the next group starts with.
+ */
+static void
+table_group_end(
+	struct table_state *state,
+	size_t *first)
+{
+	struct table_cell *cell;
+	int column;
+
+	/* The cells of the group. */
+	for (; *first < state->cells.count; (*first)++) {
+		cell = wb_vector_at(&state->cells, *first);
+		if ((size_t)cell->row_span > state->rows.count - cell->row)
+			cell->row_span = (int)(state->rows.count - cell->row);
+	}
+
+	/* The columns they covered. */
+	for (column = 0; column < state->slots; column++) {
+		if (state->free_from[column] > state->rows.count)
+			state->free_from[column] = state->rows.count;
+	}
 }
 
 /* Tells when a row group's rows go: 0 for a table head (first), 2 for a table foot (last), 1 otherwise. */
@@ -575,7 +615,6 @@ table_collect_row(
 	struct table_cell cell;
 	struct layout_box *child;
 	size_t row_number;
-	int offset;
 	int column;
 	int taken;
 	int error;
@@ -595,27 +634,14 @@ table_collect_row(
 		}
 		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
 			continue;
-		cell.span = table_span(child, "colspan");
-		cell.row_span = table_span(child, "rowspan");
-		for (;;) {
-			/* Skips columns occupied by a cell from an earlier row. */
+		cell.span = table_span(child, "colspan", 1, LAYOUT_TABLE_SPAN_MAX);
+		cell.row_span = table_span(child, "rowspan", TABLE_ROW_SPAN_MAX, TABLE_ROW_SPAN_MAX);
+
+		/* The first column that no cell from an earlier row covers; the cell's further columns may lie over such a cell. */
+		taken = table_slot_taken(state, row_number, column);
+		while (taken) {
+			column++;
 			taken = table_slot_taken(state, row_number, column);
-			while (taken) {
-				column++;
-				taken = table_slot_taken(state, row_number, column);
-			}
-
-			/* Finds whether the complete colspan is free here. */
-			for (offset = 0; offset < cell.span; offset++) {
-				taken = table_slot_taken(state, row_number, column + offset);
-				if (taken)
-					break;
-			}
-
-			/* A free run is the cell's place; otherwise resumes after the obstruction. */
-			if (offset == cell.span)
-				break;
-			column += offset + 1;
 		}
 
 		/* Remembers the cell and the rows and columns it covers. */
@@ -649,11 +675,7 @@ table_slot_taken(
 	size_t row,
 	int column)
 {
-	/*
-	 * Cells are gathered row by row, and each is put only where no cell
-	 * still covers, so the last cell put in a column is the one that
-	 * reaches farthest down it.  A column past the slots is covered by none.
-	 */
+	/* A column past the slots is covered by none. */
 	if (column >= state->slots)
 		return 0;
 	return state->free_from[column] > row;
@@ -702,9 +724,11 @@ table_cover(
 		state->slots = (int)room;
 	}
 
-	/* Each column of the cell stays covered until the row after its last. */
-	for (index = (size_t)column; index < need; index++)
-		state->free_from[index] = row + (size_t)row_span;
+	/* Each column of the cell stays covered until the row after its last (or after that of a longer cell it lies over). */
+	for (index = (size_t)column; index < need; index++) {
+		if (state->free_from[index] < row + (size_t)row_span)
+			state->free_from[index] = row + (size_t)row_span;
+	}
 
 	/* Succeeded: the columns are marked. */
 	return 0;
@@ -714,7 +738,9 @@ table_cover(
 static int
 table_span(
 	const struct layout_box *cell,
-	const char *name)
+	const char *name,
+	int zero,
+	int most)
 {
 	int span;
 
@@ -723,7 +749,7 @@ table_span(
 		return 1;
 
 	/* Parses the span attribute of the cell element. */
-	span = layout_table_span((const struct dom_element *)cell->node, name);
+	span = layout_table_span((const struct dom_element *)cell->node, name, zero, most);
 
 	/* Succeeded: reports the cell's span. */
 	return span;

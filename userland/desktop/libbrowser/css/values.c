@@ -352,6 +352,10 @@ static const struct values_name values_names[] = {
 	{ "aspect-ratio", SHORT_ASPECT_RATIO },
 	{ "object-fit", CSS_PROP_OBJECT_FIT },
 	{ "overflow-anchor", CSS_PROP_OVERFLOW_ANCHOR },
+	{ "backface-visibility", CSS_PROP_BACKFACE_VISIBILITY },
+	{ "-webkit-backface-visibility", CSS_PROP_BACKFACE_VISIBILITY },
+	{ "transform-style", CSS_PROP_TRANSFORM_STYLE },
+	{ "-webkit-transform-style", CSS_PROP_TRANSFORM_STYLE },
 	{ "object-position", SHORT_OBJECT_POSITION },
 	{ "transform-origin", SHORT_TRANSFORM_ORIGIN },
 	{ "-webkit-transform-origin", SHORT_TRANSFORM_ORIGIN },
@@ -781,6 +785,8 @@ static const struct values_alias values_aliases[] = {
 	{ "-webkit-transform-origin", "transform-origin" },
 	{ "-webkit-perspective", "perspective" },
 	{ "-webkit-perspective-origin", "perspective-origin" },
+	{ "-webkit-backface-visibility", "backface-visibility" },
+	{ "-webkit-transform-style", "transform-style" },
 	{ "-webkit-box-sizing", "box-sizing" },
 	{ "-webkit-flex", "flex" },
 	{ "-webkit-flex-direction", "flex-direction" },
@@ -1559,6 +1565,20 @@ static const struct values_keyword values_object_fit[] = {
 static const struct values_keyword values_overflow_anchor[] = {
 	{ "auto", CSS_OVERFLOW_ANCHOR_AUTO },
 	{ "none", CSS_OVERFLOW_ANCHOR_NONE },
+	{ NULL, 0 }
+};
+
+/* The keywords of backface-visibility. */
+static const struct values_keyword values_backface_visibility[] = {
+	{ "visible", 0 },
+	{ "hidden", 1 },
+	{ NULL, 0 }
+};
+
+/* The keywords of transform-style. */
+static const struct values_keyword values_transform_style[] = {
+	{ "flat", 0 },
+	{ "preserve-3d", 1 },
 	{ NULL, 0 }
 };
 
@@ -8238,7 +8258,7 @@ static const char *const values_case_counter_styles[] = {
 	"decimal", "decimal-leading-zero", "arabic-indic", "armenian", "upper-armenian", "lower-armenian",
 	"bengali", "cambodian", "khmer", "cjk-decimal", "devanagari", "georgian", "gujarati", "gurmukhi", "hebrew",
 	"kannada", "lao", "malayalam", "mongolian", "myanmar", "oriya", "persian", "lower-roman", "upper-roman",
-	"tamil", "telugu", "thai", "tibetan", "lower-alpha", "lower-latin", "upper-alpha", "upper-latin",
+	"tamil", "telugu", "thai", "tibetan", "urdu", "lower-alpha", "lower-latin", "upper-alpha", "upper-latin",
 	"lower-greek", "hiragana", "hiragana-iroha", "katakana", "katakana-iroha", "disc", "circle", "square",
 	"disclosure-open", "disclosure-closed", "cjk-earthly-branch", "cjk-heavenly-stem", "cjk-ideographic",
 	"japanese-informal", "japanese-formal", "korean-hangul-formal", "korean-hanja-informal",
@@ -12027,6 +12047,12 @@ values_single(
 		break;
 	case CSS_PROP_OVERFLOW_ANCHOR:
 		table = values_overflow_anchor;
+		break;
+	case CSS_PROP_BACKFACE_VISIBILITY:
+		table = values_backface_visibility;
+		break;
+	case CSS_PROP_TRANSFORM_STYLE:
+		table = values_transform_style;
 		break;
 	case CSS_PROP_BORDER_COLLAPSE:
 		table = values_border_collapse;
@@ -20191,6 +20217,25 @@ const struct css_counter_style_name css_counter_style_names[] = {
 	{"hiragana-iroha", CSS_COUNTER_STYLE_HIRAGANA_IROHA},
 	{"katakana", CSS_COUNTER_STYLE_KATAKANA},
 	{"katakana-iroha", CSS_COUNTER_STYLE_KATAKANA_IROHA},
+	{"arabic-indic", CSS_COUNTER_STYLE_DIGITS + 0x0660},
+	{"persian", CSS_COUNTER_STYLE_DIGITS + 0x06f0},
+	{"urdu", CSS_COUNTER_STYLE_DIGITS + 0x06f0},
+	{"devanagari", CSS_COUNTER_STYLE_DIGITS + 0x0966},
+	{"bengali", CSS_COUNTER_STYLE_DIGITS + 0x09e6},
+	{"gurmukhi", CSS_COUNTER_STYLE_DIGITS + 0x0a66},
+	{"gujarati", CSS_COUNTER_STYLE_DIGITS + 0x0ae6},
+	{"oriya", CSS_COUNTER_STYLE_DIGITS + 0x0b66},
+	{"tamil", CSS_COUNTER_STYLE_DIGITS + 0x0be6},
+	{"telugu", CSS_COUNTER_STYLE_DIGITS + 0x0c66},
+	{"kannada", CSS_COUNTER_STYLE_DIGITS + 0x0ce6},
+	{"malayalam", CSS_COUNTER_STYLE_DIGITS + 0x0d66},
+	{"thai", CSS_COUNTER_STYLE_DIGITS + 0x0e50},
+	{"lao", CSS_COUNTER_STYLE_DIGITS + 0x0ed0},
+	{"tibetan", CSS_COUNTER_STYLE_DIGITS + 0x0f20},
+	{"myanmar", CSS_COUNTER_STYLE_DIGITS + 0x1040},
+	{"khmer", CSS_COUNTER_STYLE_DIGITS + 0x17e0},
+	{"cambodian", CSS_COUNTER_STYLE_DIGITS + 0x17e0},
+	{"mongolian", CSS_COUNTER_STYLE_DIGITS + 0x1810},
 	{NULL, 0}
 };
 

@@ -63,6 +63,7 @@ struct cs_service {
 	void (*remove)(struct ol_worker *worker, const struct ol_change *change, const struct cs_there *there, struct ol_settle *settle, struct ol_outcome *outcome);
 	void (*others)(struct ol_worker *worker, const struct cs_there *there, int *others, struct ol_outcome *outcome);	/* 1: someone but the user is in some part of it */
 	int (*as_told)(const struct ce_item *item, struct mj_value *patch);	/* rewrites the new values of a change as the service will tell them back; errno */
+	void (*answer)(struct ol_worker *worker, const struct ol_change *change, const struct cs_there *there, unsigned answer, struct ol_settle *settle, struct ol_outcome *outcome);	/* answers an invitation; answer: CE_ANSWER_YES, _MAYBE or _NO */
 };
 
 extern const struct ol_queue_ops cs_queue_ops;	/* queue.c */

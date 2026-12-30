@@ -16,6 +16,10 @@
  * about also stops when somebody else is in any part of the event, or for a
  * change of one turn, in that turn.
  *
+ * An answer to an invitation is not sent when the service already tells it.
+ * One whose sending is not known is sent once more if the service does not
+ * tell it, then left for the user.
+ *
  * A new series whose turns were removed is created first; the removals of
  * those turns then wait in the queue as changes of their own, each with a mark
  * made from the creation's, so that adding them twice adds one.
@@ -46,6 +50,8 @@ static unsigned queue_conflict(void *context, struct ol_change *change, struct o
 static int queue_join(void *context, struct ol_change *earlier, const struct ol_change *later);
 static const struct cs_service *queue_service(struct ol_worker *worker);
 static int queue_writes(const struct cs_service *service);
+static void queue_answer(struct ol_worker *worker, const struct cs_service *service, const struct ol_change *change, const void *item, size_t length, struct ol_settle *settle, struct ol_outcome *outcome);
+static unsigned queue_answer_of(struct mj_value *patch);
 static int queue_of_event(unsigned op);
 static int queue_removal(unsigned op);
 static void queue_gone(struct ol_worker *worker, const struct ol_change *change, const struct ol_settle *settle, struct ol_outcome *outcome);
@@ -155,10 +161,12 @@ queue_send(
 	writes = queue_writes(service);
 	of_event = queue_of_event(change->op);
 	removal = queue_removal(change->op);
-	if (change->op == CE_OP_CREATE && service != NULL && service->create != NULL) {
+	if (change->op == CE_OP_CREATE && service != NULL && service->writes != 0 && service->create != NULL) {
 		service->create(context, change, settle, outcome);
 		if (outcome->kind == OL_DONE)
 			queue_gone(context, change, settle, outcome);
+	} else if (change->op == CE_OP_ANSWER && writes != 0 && service->answer != NULL) {
+		queue_answer(context, service, change, item, length, settle, outcome);
 	} else if (of_event != 0 && writes != 0 && removal != 0) {
 		queue_delete(context, service, change, item, length, settle, outcome);
 	} else if (of_event != 0 && writes != 0) {
@@ -175,7 +183,9 @@ queue_send(
 /*
  * Tells whether a change that may have arrived did.  A new event that is not
  * found may only not be listed yet, so it is never said to be absent; a
- * change or a removal is compared with what the service has.
+ * change or a removal is compared with what the service has.  An answer the
+ * service does not tell is sent once more only, since each one reaches the
+ * organizer and the service may be slow to tell it.
  */
 static unsigned
 queue_probe(
@@ -190,6 +200,17 @@ queue_probe(
 
 	service = queue_service(context);
 	of_event = queue_of_event(change->op);
+	if (change->op == CE_OP_ANSWER) {
+		queue_now(context, change, settle, outcome);
+		if (outcome->kind != OL_DONE)
+			return OL_PROBE_LATER;
+		same = queue_same(context, change, settle);
+		if (same != 0)
+			return OL_PROBE_DONE;
+		if (change->attempts <= 1U)
+			return OL_PROBE_NOT_DONE;
+		return OL_PROBE_LATER;
+	}
 	if (of_event != 0) {
 		queue_now(context, change, settle, outcome);
 		if (outcome->kind != OL_DONE)
@@ -230,6 +251,7 @@ queue_now(
 	struct cs_there there;
 	struct mj_value *left;
 	unsigned answer;
+	unsigned wanted;
 	int of_event;
 	int removal;
 	int writes;
@@ -245,7 +267,7 @@ queue_now(
 	}
 	writes = queue_writes(service);
 	of_event = queue_of_event(change->op);
-	if (of_event == 0 || writes == 0) {
+	if ((of_event == 0 && change->op != CE_OP_ANSWER) || writes == 0) {
 		queue_refuse(outcome);
 		return;
 	}
@@ -259,7 +281,10 @@ queue_now(
 	removal = queue_removal(change->op);
 	if (there.item == NULL) {
 		settle->gone = 1;
-		if (change->op != CE_OP_CHANGE)
+		wanted = CE_ANSWER_NONE;
+		if (change->op == CE_OP_ANSWER)
+			wanted = queue_answer_of(change->patch);
+		if (change->op != CE_OP_CHANGE && (change->op != CE_OP_ANSWER || wanted == CE_ANSWER_NO))
 			queue_settle_gone(&there, settle, outcome);
 		if (removal == 0)
 			ol_worker_wake(context, NULL);
@@ -268,7 +293,7 @@ queue_now(
 	}
 
 	/* A change that is all there is shown the way it is meant. */
-	if (removal == 0) {
+	if (removal == 0 && change->op != CE_OP_ANSWER) {
 		left = NULL;
 		answer = CE_CLASH;
 		error = queue_compare(service, there.item, change->patch, &answer, &left);
@@ -291,12 +316,32 @@ queue_same(
 	struct ce_item *item;
 	struct mj_value *left;
 	unsigned answer;
+	unsigned wanted;
 	int of_event;
 	int removal;
+	int same;
 	int error;
 
 	if (change->op == CE_OP_CREATE)
 		return settle->gone == 0 && settle->key != NULL;
+
+	/* An answer is there when the service tells it; a declined event may go. */
+	if (change->op == CE_OP_ANSWER) {
+		wanted = queue_answer_of(change->patch);
+		if (settle->gone != 0)
+			return wanted == CE_ANSWER_NO;
+		item = NULL;
+		if (settle->value == NULL)
+			return 0;
+		error = ce_item_read(settle->value, settle->length, &item);
+		if (error != 0)
+			return 0;
+		same = item->event->answer == wanted;
+		ce_item_free(item);
+		if (same != 0)
+			ol_worker_wake(context, NULL);
+		return same;
+	}
 	removal = queue_removal(change->op);
 	if (removal != 0)
 		return settle->gone != 0;
@@ -358,6 +403,16 @@ queue_conflict(
 	writes = queue_writes(service);
 	of_event = queue_of_event(change->op);
 	removal = queue_removal(change->op);
+
+	/* An answer goes again; a declined event that is gone is answered. */
+	if (change->op == CE_OP_ANSWER && writes != 0) {
+		if (settle->gone == 0)
+			return OL_CONFLICT_AGAIN;
+		answer = queue_answer_of(change->patch);
+		if (answer == CE_ANSWER_NO)
+			return OL_CONFLICT_DONE;
+		return OL_CONFLICT_BLOCK;
+	}
 	if (of_event == 0 || writes == 0) {
 		queue_refuse(outcome);
 		return OL_CONFLICT_BLOCK;
@@ -478,16 +533,84 @@ queue_service(
 	return service;
 }
 
-/* Whether a service can change and remove events. */
+/*
+ * Whether a service can change and remove events.  A build whose calendars
+ * are only looked at sends nothing that still waits.
+ */
 static int
 queue_writes(
 	const struct cs_service *service)
 {
-	if (service == NULL || service->fetch == NULL || service->change == NULL)
+	if (service == NULL || service->writes == 0 || service->fetch == NULL || service->change == NULL)
 		return 0;
 
 	/* Succeeded: it has the whole writing side. */
 	return service->remove != NULL && service->others != NULL;
+}
+
+/*
+ * Answers an invitation, unless the service already tells the answer.  An
+ * event that is gone can only be declined.
+ */
+static void
+queue_answer(
+	struct ol_worker *worker,
+	const struct cs_service *service,
+	const struct ol_change *change,
+	const void *item,
+	size_t length,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	struct cs_there there;
+	unsigned wanted;
+
+	wanted = queue_answer_of(change->patch);
+	if (wanted == CE_ANSWER_NONE) {
+		queue_refuse(outcome);
+		return;
+	}
+	memset(&there, 0, sizeof(there));
+	service->fetch(worker, change, item, length, &there, outcome);
+	if (outcome->kind != OL_DONE) {
+		cs_there_clear(&there);
+		return;
+	}
+	if (there.item == NULL && wanted == CE_ANSWER_NO)
+		queue_settle_gone(&there, settle, outcome);
+	else if (there.item == NULL)
+		queue_end(outcome, OL_CONFLICT);
+	else if (there.item->event->answer == wanted)
+		queue_settle_there(&there, settle, outcome);
+	else
+		service->answer(worker, change, &there, wanted, settle, outcome);
+	cs_there_clear(&there);
+	if (outcome->kind == OL_DONE)
+		ol_worker_wake(worker, NULL);
+}
+
+/* The answer a change gives; CE_ANSWER_NONE: none. */
+static unsigned
+queue_answer_of(
+	struct mj_value *patch)
+{
+	static const char *const words[] = { "yes", "maybe", "no" };
+	static const unsigned answers[] = { CE_ANSWER_YES, CE_ANSWER_MAYBE, CE_ANSWER_NO };
+	const char *word;
+	size_t at;
+	int order;
+
+	word = ol_json_text(patch, "answer");
+	if (word == NULL)
+		return CE_ANSWER_NONE;
+	for (at = 0U; at < sizeof(words) / sizeof(words[0]); at++) {
+		order = strcmp(word, words[at]);
+		if (order == 0)
+			return answers[at];
+	}
+
+	/* Succeeded: not a word of an answer. */
+	return CE_ANSWER_NONE;
 }
 
 /* Whether a change is of an event or a turn the service has. */
