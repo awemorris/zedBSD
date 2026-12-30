@@ -42,6 +42,7 @@ KEILAND_FILES_SOURCES := \
 	userland/desktop/files/undo.c \
 	userland/desktop/files/clip.c \
 	userland/desktop/files/actions.c \
+	userland/desktop/files/extract.c \
 	userland/desktop/files/ui-overlay.c \
 	userland/desktop/files/search.c \
 	userland/desktop/files/ui-search.c \
