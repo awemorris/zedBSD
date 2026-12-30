@@ -7872,6 +7872,8 @@ box_split_inline(
 	style->transform_set = 0;
 	style->transform_own = 0;
 	style->perspective.unit = CSS_UNIT_NONE;
+	style->transform_3d = 0;
+	style->backface_hidden = 0;
 	style->offset_rotate = 0.0f;
 	style->offset_rotate_fixed = 0;
 	style->offset_path = NULL;

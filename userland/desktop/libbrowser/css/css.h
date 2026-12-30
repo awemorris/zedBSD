@@ -2450,6 +2450,10 @@ struct css_style {
 	/* perspective-origin: x and y (default 50% 50%). */
 	struct css_length perspective_origin[2];
 
+	/* backface-visibility: hidden, and transform-style: preserve-3d (0: the initial values). */
+	int backface_hidden;
+	int transform_3d;
+
 	/* transform-box (enum css_transform_box); selects the reference box for transform-origin and transform percentages. */
 	int transform_box;
 
@@ -3428,6 +3432,10 @@ uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 const struct css_style *css_engine_kept_style(struct css_engine *engine, const struct dom_element *element);
 /* Tells whether a style makes its box a stacking context without an integer z-index; contained: layout and paint containment apply to the box. */
 int css_style_makes_context(const struct css_style *style, int contained);
+/* Whether a style's transform-style keeps the depth of its children (what groups the element's painting makes it flat). */
+int css_style_preserves_3d(const struct css_style *style);
+/* Which way a style's own transform turns its front: 1 towards the viewer, -1 away, 0 when it has no area. */
+int css_transform_facing(const struct css_style *style);
 /*
  * Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is
  * made of); root: the element is the document's root; pseudo_takes: a pseudo-element of it took a value by an explicit inherit.

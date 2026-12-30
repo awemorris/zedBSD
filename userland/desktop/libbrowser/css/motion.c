@@ -303,6 +303,8 @@ static const struct motion_field motion_fields[] = {
 	{ "content-visibility", "", MOTION_FIELD_CONTENT_VISIBILITY, 0 },
 	{ "object-fit", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, object_fit) },
 	{ "overflow-anchor", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_anchor) },
+	{ "backface-visibility", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, backface_hidden) },
+	{ "transform-style", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, transform_3d) },
 	{ "isolation", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, isolation) },
 	{ "mix-blend-mode", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, mix_blend_mode) },
 	{ "box-sizing", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, box_sizing) },

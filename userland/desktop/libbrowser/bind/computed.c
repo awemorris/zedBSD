@@ -305,6 +305,8 @@ enum computed_property {
 	COMPUTED_FILL_RULE,
 	COMPUTED_OBJECT_FIT,
 	COMPUTED_OVERFLOW_ANCHOR,
+	COMPUTED_BACKFACE_VISIBILITY,
+	COMPUTED_TRANSFORM_STYLE,
 	COMPUTED_STROKE_LINECAP,
 	COMPUTED_STROKE_LINEJOIN,
 	COMPUTED_TEXT_ANCHOR,
@@ -581,8 +583,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "resize", "none" },
 	{ "forced-color-adjust", "auto" },
 	{ "print-color-adjust", "economy" },
-	{ "backface-visibility", "visible" },
-	{ "transform-style", "flat" },
 	{ "mask-type", "luminance" },
 	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
@@ -924,6 +924,8 @@ static const struct computed_entry computed_entries[] = {
 	{ "fill-rule", COMPUTED_FILL_RULE },
 	{ "object-fit", COMPUTED_OBJECT_FIT },
 	{ "overflow-anchor", COMPUTED_OVERFLOW_ANCHOR },
+	{ "backface-visibility", COMPUTED_BACKFACE_VISIBILITY },
+	{ "transform-style", COMPUTED_TRANSFORM_STYLE },
 	{ "stroke-linecap", COMPUTED_STROKE_LINECAP },
 	{ "stroke-linejoin", COMPUTED_STROKE_LINEJOIN },
 	{ "text-anchor", COMPUTED_TEXT_ANCHOR },
@@ -962,6 +964,10 @@ static const char *const computed_object_fits[] = { "fill", "contain", "cover", 
 
 /* The names of overflow-anchor, by enum css_overflow_anchor. */
 static const char *const computed_overflow_anchors[] = { "auto", "none" };
+
+/* The names of backface-visibility and of transform-style, by the style's number for each. */
+static const char *const computed_backface_visibilities[] = { "visible", "hidden" };
+static const char *const computed_transform_styles[] = { "flat", "preserve-3d" };
 
 /* The names of transform-box, by enum css_transform_box. */
 static const char *const computed_transform_boxes[] = { "view-box", "content-box", "border-box", "fill-box", "stroke-box" };
@@ -6403,6 +6409,12 @@ computed_write_keyword(
 		break;
 	case COMPUTED_OVERFLOW_ANCHOR:
 		error = computed_name(computed_overflow_anchors, 2, style->overflow_anchor, out);
+		break;
+	case COMPUTED_BACKFACE_VISIBILITY:
+		error = computed_name(computed_backface_visibilities, 2, style->backface_hidden, out);
+		break;
+	case COMPUTED_TRANSFORM_STYLE:
+		error = computed_name(computed_transform_styles, 2, style->transform_3d, out);
 		break;
 	case COMPUTED_STROKE_LINECAP:
 		error = computed_name(computed_linecaps, 3, style->stroke_linecap, out);
