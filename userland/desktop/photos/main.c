@@ -192,6 +192,9 @@ struct ph_window {
 	int drop_own;
 };
 
+/* The most items one of the menus has. */
+#define PH_MENU_MAX		32U
+
 /* The window's menu. */
 static const struct kl_menu_entry ph_menu[] = {
 	{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "File", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -233,6 +236,10 @@ static void ph_import_pictures(struct ph_window *photos);
 static void ph_delete_dialog(struct ph_window *photos, uint64_t now_us);
 static void ph_album_dialog(struct ph_window *photos, uint64_t now_us);
 static int ph_album_context(struct ph_window *photos, const struct kl_window_event *event);
+static void ph_words_open(const char *language);
+static void ph_language(struct ph_window *photos, const char *language);
+static size_t ph_menu_translate(const struct kl_menu_entry *entries, size_t count, struct kl_menu_entry *copy);
+static void ph_menu_show(struct ph_window *photos);
 static int ph_confirming(const struct ph_window *photos);
 static void ph_refresh(struct ph_window *photos);
 static void ph_show_file(struct ph_window *photos);
@@ -335,6 +342,9 @@ main(
 		return 1;
 	}
 
+	/* The words in the user's language, before anything is said. */
+	ph_words_open(kl_app_language(photos.app));
+
 	/* Obtains metadata through the compositor before creating the initial view. */
 	photos.system = kl_system_open(kl_app_display(photos.app));
 	error = ph_media_worker_start();
@@ -353,7 +363,7 @@ main(
 
 	/* Its window. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "Photos";
+	window_options.title = kl_tr("Photos");
 	window_options.width = width;
 	window_options.height = height;
 	window_options.present = KL_PRESENT_VULKAN;
@@ -409,7 +419,7 @@ main(
 		ph_log("FAILED operation=gesture");
 
 	/* The menu and the style (opaque until the first frame finds whether the window can stand on glass). */
-	(void)kl_window_set_menu(photos.window, ph_menu, sizeof(ph_menu) / sizeof(ph_menu[0]));
+	ph_menu_show(&photos);
 	photos.style.text = &photos.text;
 	photos.style.theme = kl_theme_default();
 	photos.style.glass = 0;
@@ -768,7 +778,7 @@ ph_choose(
 	struct ph_window *photos,
 	unsigned purpose)
 {
-	static const struct kl_file_filter filters[] = {
+	struct kl_file_filter filters[] = {
 	    {"Photos and Videos", "jpg jpeg jpe png gif mp4 mov m4v 3gp webm mkv avi"},
 	    {"All files", NULL}};
 	static const struct kl_file_chooser_listener listener = {
@@ -783,6 +793,10 @@ ph_choose(
 		return;
 	photos->chooser_for = purpose;
 
+	/* The filters' names in the user's language. */
+	filters[0].label = kl_tr(filters[0].label);
+	filters[1].label = kl_tr(filters[1].label);
+
 	/* From the home's Pictures folder. */
 	home = getenv("HOME");
 	folder[0] = '\0';
@@ -790,10 +804,10 @@ ph_choose(
 		(void)snprintf(folder, sizeof(folder), "%s/Pictures", home);
 	memset(&options, 0, sizeof(options));
 	options.mode = KL_FILE_CHOOSER_OPEN;
-	options.title = "Import Photo";
+	options.title = kl_tr("Import Photo");
 	if (purpose == PH_ACTION_IMPORT_FOLDER) {
 		options.mode = KL_FILE_CHOOSER_FOLDER;
-		options.title = "Import Folder";
+		options.title = kl_tr("Import Folder");
 	}
 
 	/* The chooser belongs to this Photos window. */
@@ -957,6 +971,12 @@ ph_loop(
 			/* The desktop's appearance changed: the theme's colours are new. */
 			if (event.kind == KL_APP_THEME) {
 				photos->dirty = 1;
+				continue;
+			}
+
+			/* The user's language changed: the words are new. */
+			if (event.kind == KL_APP_LANGUAGE) {
+				ph_language(photos, event.language);
 				continue;
 			}
 
@@ -2552,11 +2572,12 @@ ph_delete_dialog(
 	struct ph_window *photos,
 	uint64_t now_us)
 {
-	static const char *const labels[] = {"Delete", "Cancel"};
+	const char *labels[2];
 	struct kl_rect area;
 	const char *title;
 	const char *text;
-	char heading[48];
+	char heading[PH_MESSAGE_MAX];
+	char number[24];
 	int answer;
 
 	/* The confirmation covers both the managed file and its library entry. */
@@ -2564,12 +2585,15 @@ ph_delete_dialog(
 	area.y = 0;
 	area.width = (int)photos->logical_width;
 	area.height = (int)photos->logical_height;
-	title = "Delete media?";
-	text = "Permanently delete this item from the library? The original import source is kept.";
+	labels[0] = kl_tr("Delete");
+	labels[1] = kl_tr("Cancel");
+	title = kl_tr("Delete media?");
+	text = kl_tr("Permanently delete this item from the library? The original import source is kept.");
 	if (photos->removing_count > 1U) {
-		(void)snprintf(heading, sizeof(heading), "Delete %lu items?", (unsigned long)photos->removing_count);
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)photos->removing_count);
+		(void)kl_tr_format(heading, sizeof(heading), kl_tr("Delete {1} items?"), number, (const char *)NULL);
 		title = heading;
-		text = "Permanently delete these items from the library? The original import sources are kept.";
+		text = kl_tr("Permanently delete these items from the library? The original import sources are kept.");
 	}
 	answer = kl_dialog(photos->ui, &photos->style, 100U, &area, title, text, labels, 2);
 	if (answer < 0)
@@ -2614,10 +2638,10 @@ ph_album_dialog(
 	struct ph_window *photos,
 	uint64_t now_us)
 {
-	static const char *const labels[] = {"Delete", "Cancel"};
+	const char *labels[2];
 	const struct ph_album *albums;
 	struct kl_rect area;
-	char title[PH_NAME_MAX + 32];
+	char title[PH_MESSAGE_MAX];
 	size_t count;
 	size_t index;
 	int answer;
@@ -2641,8 +2665,10 @@ ph_album_dialog(
 	area.y = 0;
 	area.width = (int)photos->logical_width;
 	area.height = (int)photos->logical_height;
-	(void)snprintf(title, sizeof(title), "Delete the album \"%s\"?", albums[index].name);
-	answer = kl_dialog(photos->ui, &photos->style, 101U, &area, title, "The photos stay in the library.", labels, 2);
+	labels[0] = kl_tr("Delete");
+	labels[1] = kl_tr("Cancel");
+	(void)kl_tr_format(title, sizeof(title), kl_tr("Delete the album \"{1}\"?"), albums[index].name, (const char *)NULL);
+	answer = kl_dialog(photos->ui, &photos->style, 101U, &area, title, kl_tr("The photos stay in the library."), labels, 2);
 	if (answer < 0)
 		return;
 
@@ -2660,6 +2686,8 @@ ph_album_context(
 	struct ph_window *photos,
 	const struct kl_window_event *event)
 {
+	struct kl_menu_entry copy[PH_MENU_MAX];
+	size_t count;
 	int album;
 	int error;
 
@@ -2673,7 +2701,8 @@ ph_album_context(
 		return 0;
 
 	/* The compositor shows the menu at the press; without the System Menu nothing opens. */
-	error = kl_window_popup_menu(photos->window, ph_album_menu, sizeof(ph_album_menu) / sizeof(ph_album_menu[0]), (int)event->x, (int)event->y);
+	count = ph_menu_translate(ph_album_menu, sizeof(ph_album_menu) / sizeof(ph_album_menu[0]), copy);
+	error = kl_window_popup_menu(photos->window, copy, count, (int)event->x, (int)event->y);
 	ph_log("MENU album error=%d", error);
 	photos->dirty = 1;
 
@@ -2861,4 +2890,70 @@ ph_part_pixels(
 		pixels[index].width = right > left ? right - left : 0;
 		pixels[index].height = bottom > top ? bottom - top : 0;
 	}
+}
+
+/* Loads Photos' words and the shared ones for a language. */
+static void
+ph_words_open(
+	const char *language)
+{
+	int error;
+
+	/* A missing catalog leaves the English; only a failure to read one is logged. */
+	error = kl_tr_open("photos", language);
+	if (error != 0)
+		ph_log("WORDS error=%d", error);
+}
+
+/* The user's language changed: the title, the menu and the view's words. */
+static void
+ph_language(
+	struct ph_window *photos,
+	const char *language)
+{
+	/* The new catalog, then the words the window holds. */
+	ph_words_open(language);
+	kl_window_set_title(photos->window, kl_tr("Photos"));
+	ph_menu_show(photos);
+	photos->dirty = 1;
+}
+
+/*
+ * Copies a menu's items with their words in the user's language; returns
+ * how many were copied.
+ */
+static size_t
+ph_menu_translate(
+	const struct kl_menu_entry *entries,
+	size_t count,
+	struct kl_menu_entry *copy)
+{
+	size_t index;
+
+	/* A table longer than the copy is cut (none is). */
+	if (count > PH_MENU_MAX)
+		count = PH_MENU_MAX;
+
+	/* Each item's word. */
+	for (index = 0; index < count; index++) {
+		copy[index] = entries[index];
+		if (copy[index].label[0] != '\0')
+			copy[index].label = kl_tr(copy[index].label);
+	}
+
+	/* The copy's items. */
+	return count;
+}
+
+/* Sends the window's menu in the user's language. */
+static void
+ph_menu_show(
+	struct ph_window *photos)
+{
+	struct kl_menu_entry copy[PH_MENU_MAX];
+	size_t count;
+
+	/* The menu. */
+	count = ph_menu_translate(ph_menu, sizeof(ph_menu) / sizeof(ph_menu[0]), copy);
+	(void)kl_window_set_menu(photos->window, copy, count);
 }

@@ -1,12 +1,12 @@
 #!/bin/sh
-# Builds and runs tests/media-words-host-test.c against Music's view with
-# userland/desktop/panes and libkeiland under ASan and UBSan, with the
-# Japanese catalogs of userland/desktop/locale.
+# Builds and runs tests/media-words-host-test.c against Music's and
+# Photos' views with userland/desktop/panes and libkeiland under ASan and
+# UBSan, with the Japanese catalogs of userland/desktop/locale.
 #
 #   sh tests/media-words-host-test.sh [OUTDIR]
 #
-# The last line is `media-words-host-test: PASS (N checks)` or FAIL; exits 2
-# if it cannot build.
+# The last line is `media-words-host-test: PASS` or FAIL; exits 2 if it cannot
+# build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
@@ -54,11 +54,33 @@ compile kl "$UI_FLAGS" \
 	userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
 	"$U/libpng/read.c"
 compile tt "$TT_FLAGS" "$U"/libtruetype/*.c
-compile test "$STRICT" tests/media-words-host-test.c
-compile view "$UI_FLAGS" "$U/music/view.c"
+# One app's view: its own compile of the test and its view, linked with the rest.
+run_app() {
+	name=$1
+	macro=$2
+	shift 2
+	test_obj="$OUT/obj/test-$name.o"
+	bin="$OUT/media-words-$name"
+	extra_obj=""
+	timeout 120 "$CC" $STRICT $SAN -D"$macro" -c tests/media-words-host-test.c -o "$test_obj" || exit 2
+	for src in "$@"; do
+		obj="$OUT/obj/$name-$(basename "$src" .c).o"
+		timeout 120 "$CC" $UI_FLAGS $SAN -c "$src" -o "$obj" || exit 2
+		extra_obj="$extra_obj $obj"
+	done
+	timeout 120 "$CC" $SAN -o "$bin" "$test_obj" $extra_obj $OBJECTS -lm || exit 2
+	timeout 120 "$bin" \
+		"$U/fonts/mahora/Mahora-Regular.ttf" \
+		"$U/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf" \
+		"$U/locale" || FAILS=$((FAILS + 1))
+}
 
-timeout 120 "$CC" $SAN -o "$OUT/media-words-host-test" $OBJECTS -lm || exit 2
-timeout 120 "$OUT/media-words-host-test" \
-	"$U/fonts/mahora/Mahora-Regular.ttf" \
-	"$U/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf" \
-	"$U/locale"
+FAILS=0
+run_app music MEDIA_WORDS_MUSIC "$U/music/view.c"
+run_app photos MEDIA_WORDS_PHOTOS "$U/photos/view.c" "$U/photos/pick.c" "$U/photos/zoom.c"
+
+if [ "$FAILS" -ne 0 ]; then
+	echo "media-words-host-test: FAIL ($FAILS)"
+	exit 1
+fi
+echo "media-words-host-test: PASS"
