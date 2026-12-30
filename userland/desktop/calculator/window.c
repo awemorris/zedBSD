@@ -23,6 +23,7 @@
 #include "history.h"
 #include "input.h"
 #include "menu.h"
+#include "names.h"
 #include "paste.h"
 #include "view.h"
 
@@ -38,6 +39,7 @@
 
 /* The window's size at 100 % and its title. */
 #define WINDOW_WIDTH		360U
+#define WINDOW_WIDTH_SCIENTIFIC	720U
 #define WINDOW_HEIGHT		540U
 #define WINDOW_TITLE		"Calculator"
 
@@ -53,6 +55,7 @@
 
 /* The setting that keeps the angle's unit: 0 for degrees, 1 for radians. */
 #define WINDOW_ANGLE_KEY	"calculator.angle"
+#define WINDOW_MODE_KEY		"calculator.scientific"
 
 /* The program's name, and the settings that keep whether the history shows and is kept. */
 #define WINDOW_APP		"calculator"
@@ -80,6 +83,8 @@
 #define WINDOW_KEY_C		46U
 #define WINDOW_KEY_V		47U
 #define WINDOW_KEY_H		35U
+#define WINDOW_KEY_1		2U
+#define WINDOW_KEY_2		3U
 
 /* The room of an expression with its answer. */
 #define WINDOW_COPY_ROOM	(CALC_EXPRESSION_ROOM + CALC_ANSWER_ROOM + 4U)
@@ -124,6 +129,8 @@ struct calc_window {
 	char folder[CALC_HISTORY_PATH];	/* The history's, "" when it has none. */
 	int history_shown;
 	int history_kept;
+	int scientific;			/* The Scientific keys are shown. */
+	int functions;			/* A narrow window shows the functions. */
 	uint64_t save_at_us;		/* When the history is saved; 0 while there is nothing to save. */
 	int save_told;			/* The failure to save was said. */
 	int recall;			/* The calculation Up shows, or -1. */
@@ -145,7 +152,9 @@ static int window_focus_key(struct calc_window *w, const struct kl_window_event 
 static int window_edit_key(struct calc_window *w, const struct kl_window_event *event);
 static void window_action(struct calc_app *app, uint32_t action);
 static void window_press_key(struct calc_window *w, enum calc_key key);
-static void window_set_unit(struct calc_app *app, enum number_angle unit);
+static void window_set_unit(struct calc_window *w, enum number_angle unit);
+static void window_set_mode(struct calc_window *w, int scientific);
+static void window_keep_focus(struct calc_window *w);
 static void window_copy_answer(struct calc_window *w);
 static void window_copy_expression(struct calc_window *w);
 static void window_paste(struct calc_window *w);
@@ -225,6 +234,8 @@ calc_window_open(
 		radians = kl_settings_get_int(app->own, WINDOW_ANGLE_KEY, 0);
 	if (radians == 1)
 		calc_engine_set_unit(&w->engine, NUMBER_RADIANS);
+	if (app->own != NULL)
+		w->scientific = kl_settings_get_int(app->own, WINDOW_MODE_KEY, 0);
 
 	/* The widgets' input. */
 	w->ui = kl_ui_create();
@@ -238,6 +249,8 @@ calc_window_open(
 	options.application = "calculator";
 	options.title = WINDOW_TITLE;
 	options.width = WINDOW_WIDTH;
+	if (w->scientific != 0)
+		options.width = WINDOW_WIDTH_SCIENTIFIC;
 	options.height = WINDOW_HEIGHT;
 	options.present = KL_PRESENT_VULKAN;
 	errno = 0;
@@ -839,6 +852,12 @@ window_control_key(
 	case WINDOW_KEY_H:
 		window_action(app, CALC_ACTION_HISTORY);
 		break;
+	case WINDOW_KEY_1:
+		window_action(app, CALC_ACTION_BASIC);
+		break;
+	case WINDOW_KEY_2:
+		window_action(app, CALC_ACTION_SCIENTIFIC);
+		break;
 	default:
 		break;
 	}
@@ -963,10 +982,16 @@ window_action(
 		(void)calc_engine_clear(&w->engine);
 		break;
 	case CALC_ACTION_DEGREES:
-		window_set_unit(app, NUMBER_DEGREES);
+		window_set_unit(app->window, NUMBER_DEGREES);
 		break;
 	case CALC_ACTION_RADIANS:
-		window_set_unit(app, NUMBER_RADIANS);
+		window_set_unit(app->window, NUMBER_RADIANS);
+		break;
+	case CALC_ACTION_BASIC:
+		window_set_mode(w, 0);
+		break;
+	case CALC_ACTION_SCIENTIFIC:
+		window_set_mode(w, 1);
 		break;
 	case CALC_ACTION_HISTORY:
 		window_show_history(w, w->history_shown == 0);
@@ -994,41 +1019,119 @@ window_action(
 	}
 }
 
-/* Enters a key of the keypad. */
+/* Enters a key of the keypad, or does what it says about the keys themselves. */
 static void
 window_press_key(
 	struct calc_window *w,
 	enum calc_key key)
 {
+	enum number_angle unit;
 	enum calc_did did;
 
-	if (key == CALC_KEY_NONE)
+	switch (key) {
+	case CALC_KEY_NONE:
 		return;
-	did = calc_input_key(&w->engine, key, 0);
+	case CALC_KEY_INVERSE:
+		w->view.inverse = w->view.inverse == 0;
+		w->dirty = 1;
+		return;
+	case CALC_KEY_UNIT:
+		unit = NUMBER_RADIANS;
+		if (w->engine.unit == NUMBER_RADIANS)
+			unit = NUMBER_DEGREES;
+		window_set_unit(w, unit);
+		return;
+	case CALC_KEY_FUNCTIONS:
+	case CALC_KEY_DIGITS:
+		w->functions = key == CALC_KEY_FUNCTIONS;
+		window_layout(w);
+		w->dirty = 1;
+		return;
+	default:
+		break;
+	}
+
+	did = calc_input_key(&w->engine, key, w->view.inverse);
+	if (did == CALC_DID_NOTHING)
+		return;
 	if (did == CALC_DID_ANSWER)
 		window_remember(w);
+
+	/* "inv" is for one entry, and a narrow window goes back to the digits. */
+	w->view.inverse = 0;
+	if (w->functions != 0 && w->view.layout.folded != 0) {
+		w->functions = 0;
+		window_layout(w);
+	}
 }
 
 /* Counts angles in a unit, and keeps the choice for the next time. */
 static void
 window_set_unit(
-	struct calc_app *app,
+	struct calc_window *w,
 	enum number_angle unit)
 {
-	struct calc_window *w;
 	int radians;
 	int error;
 
-	w = app->window;
 	calc_engine_set_unit(&w->engine, unit);
-	if (app->own == NULL)
+	w->dirty = 1;
+	if (w->own == NULL)
 		return;
 	radians = 0;
 	if (unit == NUMBER_RADIANS)
 		radians = 1;
-	error = kl_settings_set_int(app->own, WINDOW_ANGLE_KEY, radians, NULL);
+	error = kl_settings_set_int(w->own, WINDOW_ANGLE_KEY, radians, NULL);
 	if (error != 0)
 		fprintf(stderr, "calculator: the angle's unit could not be saved: %s\n", strerror(error));
+}
+
+/* Shows the Basic or the Scientific keys, and keeps the choice for the next time; the window keeps its size. */
+static void
+window_set_mode(
+	struct calc_window *w,
+	int scientific)
+{
+	int error;
+
+	/* The keys move: nothing stays held or focused, and "inv" goes off. */
+	w->scientific = scientific;
+	w->functions = 0;
+	w->view.inverse = 0;
+	calc_keypad_cancel(&w->view.keypad);
+	w->view.keypad.focus = CALC_KEY_NONE;
+	w->press_due_us = 0U;
+	window_layout(w);
+	w->dirty = 1;
+	if (w->own == NULL)
+		return;
+	error = kl_settings_set_int(w->own, WINDOW_MODE_KEY, scientific, NULL);
+	if (error != 0)
+		fprintf(stderr, "calculator: the mode could not be saved: %s\n", strerror(error));
+}
+
+/* The keyboard's focus stays on a key shown: the key that changes the groups, else none. */
+static void
+window_keep_focus(
+	struct calc_window *w)
+{
+	const struct calc_layout *layout;
+	struct calc_keypad *keypad;
+	enum calc_key other;
+	int i;
+
+	keypad = &w->view.keypad;
+	if (keypad->focus == CALC_KEY_NONE)
+		return;
+	layout = &w->view.layout;
+	other = CALC_KEY_NONE;
+	for (i = 0; i < layout->key_count; i++) {
+		if (layout->keys[i].key == keypad->focus)
+			return;
+		if (layout->keys[i].key == CALC_KEY_FUNCTIONS || layout->keys[i].key == CALC_KEY_DIGITS)
+			other = layout->keys[i].key;
+	}
+	keypad->focus = other;
 }
 
 /* Copies the answer, or the answer so far. */
@@ -1084,6 +1187,7 @@ window_paste(
 	struct calc_window *w)
 {
 	size_t length;
+	int used;
 	int taken;
 
 	/* Nothing there, or more than a calculation could be. */
@@ -1092,6 +1196,8 @@ window_paste(
 		window_message(w, "Nothing to paste");
 		return;
 	}
+	/* A name being typed is made first, then the text follows it. */
+	(void)calc_names_settle(&w->engine, 0, &used);
 	taken = calc_engine_paste(&w->engine, w->paste, length, w->view.locale);
 	if (taken == 0)
 		window_message(w, "Not a calculation");
@@ -1452,12 +1558,17 @@ window_layout(
 	normal[0] = WINDOW_PANE_NORMAL;
 	pn_layout(&w->panes, width - 2 * gap, gap, normal, shown);
 
+	/* The keys the mode and the group ask for. */
+	w->view.wish.scientific = w->scientific;
+	w->view.wish.functions = w->functions;
+
 	/* Else the history over the keys, which then take no press. */
 	w->view.wish.history_width = pn_width(&w->panes, 0U);
 	w->view.wish.history_over = 0;
 	if (w->history_shown != 0 && shown == 0U)
 		w->view.wish.history_over = 1;
 	calc_view_layout(&w->view, &w->style, width, (int)w->logical_height);
+	window_keep_focus(w);
 }
 
 /* A part or the whole of the window is to be drawn again for the pane. */
@@ -1522,7 +1633,7 @@ window_type(
 {
 	enum calc_did did;
 
-	did = calc_input_text(&w->engine, text, 0);
+	did = calc_input_text(&w->engine, text, w->scientific);
 	if (did == CALC_DID_ANSWER)
 		window_remember(w);
 }
@@ -1666,10 +1777,14 @@ window_insert(
 	struct calc_window *w,
 	int index)
 {
+	int used;
 	int took;
 
 	if (index < 0 || index >= w->history.count)
 		return 0;
+
+	/* A name being typed is made first, then the answer follows it. */
+	(void)calc_names_settle(&w->engine, 0, &used);
 	took = calc_engine_insert_value(&w->engine, &w->history.entries[index].answer);
 	w->dirty = 1;
 
@@ -1833,7 +1948,7 @@ window_states(
 	history.empty = 0;
 	if (w->history.count == 0)
 		history.empty = 1;
-	calc_menu_states(w->window, &w->engine, &history);
+	calc_menu_states(w->window, &w->engine, &history, w->scientific);
 }
 
 /* The sooner of two waits, where -1 is never. */

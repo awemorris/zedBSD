@@ -36,6 +36,8 @@ enum calc_action {
 	CALC_ACTION_ROW_COPY_EXPRESSION,
 	CALC_ACTION_ROW_INSERT,
 	CALC_ACTION_ROW_DELETE,
+	CALC_ACTION_BASIC,
+	CALC_ACTION_SCIENTIFIC,
 	CALC_ACTIONS
 };
 
@@ -49,10 +51,10 @@ struct calc_menu_history {
 /* Gives the window its menus in the desktop's language.  Returns 0 (also without a System Menu) or an errno value. */
 int calc_menu_send(struct kl_window *window);
 
-/* Tells the menus the calculator's and the history's state, when it differs from what they show. */
-void calc_menu_states(struct kl_window *window, const struct calc_engine *engine, const struct calc_menu_history *history);
+/* Tells the menus the calculator's mode and state and the history's, when they differ from what they show. */
+void calc_menu_states(struct kl_window *window, const struct calc_engine *engine, const struct calc_menu_history *history, int scientific);
 
-/* Gives the window the titlebar's History button.  Returns 0 (also without a titlebar) or an errno value. */
+/* Gives the window the titlebar's Basic, Scientific and History buttons.  Returns 0 (also without a titlebar) or an errno value. */
 int calc_menu_titlebar(struct kl_window *window);
 
 /* Opens the context menu at (x, y) of the window, in pixels, for its last press.  Returns 0 or an errno value. */

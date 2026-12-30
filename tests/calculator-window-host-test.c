@@ -58,6 +58,7 @@ static struct {
 	int shown;
 	int kept;
 	int pane_width;
+	int scientific;
 	uint32_t width;
 	uint32_t height;
 	int controls_error;
@@ -243,7 +244,7 @@ kl_window_set_controls(struct kl_window *window, const struct kl_control_entry *
 	(void)window;
 	if (count != 0U) {
 		seen.controls = count;
-		seen.control_action = entries[0].action;
+		seen.control_action = entries[count - 1U].action;
 	}
 	return seen.controls_error;
 }
@@ -300,6 +301,8 @@ kl_settings_get_int(const struct kl_settings *settings, const char *key, int fal
 		return seen.kept;
 	if (strcmp(key, "calculator.pane.history") == 0)
 		return seen.pane_width;
+	if (strcmp(key, "calculator.scientific") == 0)
+		return seen.scientific;
 	return fallback;
 }
 
@@ -318,6 +321,8 @@ kl_settings_set_int(struct kl_settings *settings, const char *key, int value, ui
 		seen.kept = value;
 	if (strcmp(key, "calculator.pane.history") == 0)
 		seen.pane_width = value;
+	if (strcmp(key, "calculator.scientific") == 0)
+		seen.scientific = value;
 	return 0;
 }
 
@@ -590,8 +595,10 @@ test_open(void)
 	check(strcmp(seen.options.application, "calculator") == 0, "application id");
 	check(strcmp(seen.options.title, "Calculator") == 0, "title");
 	check(seen.options.width == 360U && seen.options.height == 540U, "size 360x540");
-	check(seen.menu_count == 19U, "the menus are sent");
-	check(seen.controls == 1U && seen.control_action == CALC_ACTION_HISTORY, "the titlebar's History");
+	check(seen.menu_count == 22U, "the menus are sent");
+	check(seen.controls == 3U && seen.control_action == CALC_ACTION_HISTORY, "the titlebar's buttons");
+	check(seen.states[CALC_ACTION_BASIC] == KL_ACTION_CHECKED, "Basic checked at first");
+	check(seen.states[CALC_ACTION_SCIENTIFIC] == 0U, "Scientific unchecked at first");
 	check(seen.states[CALC_ACTION_HISTORY] == 0U, "history hidden at first");
 	check(seen.states[CALC_ACTION_KEEP_HISTORY] == KL_ACTION_CHECKED, "history kept at first");
 	check(seen.states[CALC_ACTION_UNDO] == KL_ACTION_DISABLED, "undo disabled at first");
@@ -1284,6 +1291,68 @@ test_history_menu(void)
 	seen.height = 0U;
 }
 
+/* The Scientific keys: the mode, the groups of a narrow window, "inv", the unit and the names. */
+static void
+test_scientific(void)
+{
+	/* Scientific is chosen in a narrow window, which keeps its size and shows the digits. */
+	open_window(KL_SCALE_BASE);
+	action(CALC_ACTION_CLEAR);
+	type_text("sin");
+	expect("", "no names in Basic");
+	key(3U, KL_MOD_CTRL, "2");
+	check(seen.scientific == 1, "Ctrl+2 keeps the mode");
+	check(seen.states[CALC_ACTION_SCIENTIFIC] == KL_ACTION_CHECKED, "Scientific checked");
+	check(app.window->view.layout.folded == 1 && app.window->view.layout.key_count == 21, "the digits, folded");
+
+	/* The function key shows the functions; "inv" gives the inverse, and the digits come back. */
+	tap(CALC_KEY_FUNCTIONS);
+	check(app.window->view.layout.key_count == 25, "the functions");
+	tap(CALC_KEY_INVERSE);
+	check(app.window->view.inverse == 1, "inv on");
+	tap(CALC_KEY_SIN);
+	expect("sin\xe2\x81\xbb\xc2\xb9(", "the inverse sine");
+	check(app.window->view.inverse == 0 && app.window->view.layout.key_count == 21, "inv off, the digits again");
+
+	/* The unit's key switches; the functions stay. */
+	tap(CALC_KEY_FUNCTIONS);
+	tap(CALC_KEY_UNIT);
+	check(app.window->engine.unit == NUMBER_RADIANS && app.window->view.layout.key_count == 25, "radians");
+	tap(CALC_KEY_UNIT);
+	check(app.window->engine.unit == NUMBER_DEGREES, "degrees again");
+
+	/* The keyboard on the functions' key moves to the key that comes back. */
+	tap(CALC_KEY_DIGITS);
+	action(CALC_ACTION_CLEAR);
+	key(KL_KEY_TAB, 0U, "\t");
+	check(app.window->view.keypad.focus == CALC_KEY_FUNCTIONS, "the focus on the first key");
+	key(KL_KEY_ENTER, 0U, "\r");
+	check(app.window->view.keypad.focus == CALC_KEY_DIGITS, "the focus stays on the groups' key");
+	key(KL_KEY_ENTER, 0U, "\r");
+	check(app.window->view.keypad.focus == CALC_KEY_FUNCTIONS, "and back");
+	key(KL_KEY_ESC, 0U, "\033");
+
+	/* Names typed, settled before a paste. */
+	type_text("cos60");
+	expect("cos(60", "a name typed");
+	action(CALC_ACTION_CLEAR);
+	type_text("pi");
+	(void)snprintf(seen.clipboard, sizeof(seen.clipboard), "2");
+	seen.clipboard_length = 1U;
+	action(CALC_ACTION_PASTE);
+	expect("\xcf\x80" "2", "the name made before the paste");
+
+	/* The next window opens wide and shows both groups. */
+	close_window();
+	open_window(KL_SCALE_BASE);
+	check(seen.options.width == 720U && seen.options.height == 540U, "size 720x540");
+	resize_to(720U, 540U);
+	check(app.window->view.layout.folded == 0 && app.window->view.layout.key_count == 45, "both groups");
+	action(CALC_ACTION_BASIC);
+	check(seen.scientific == 0 && app.window->view.layout.key_count == 20, "Basic again");
+	close_window();
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1312,6 +1381,7 @@ main(int argc, char **argv)
 	test_close();
 	test_history_pane();
 	test_history_menu();
+	test_scientific();
 
 	kl_text_close(&app.text);
 	if (failures != 0) {

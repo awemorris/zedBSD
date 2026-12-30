@@ -7,7 +7,7 @@
 
 /*
  * The calculator's menus: File, Edit, View and History in the compositor's
- * System Menu, a History button in its titlebar, Copy, Copy Expression and
+ * System Menu, the Basic, Scientific and History buttons in its titlebar, Copy, Copy Expression and
  * Paste in the context menu, and Copy, Copy Expression, Insert and Delete in
  * the context menu of a calculation of the history.  The compositor chooses an
  * item for its shortcut; the choice comes back as a KL_WINDOW_ACTION input.
@@ -57,8 +57,16 @@
 #define MENU_ROW_LINE		63U
 #define MENU_ROW_DELETE		64U
 
-/* The titlebar's History button. */
+/* The View menu's modes. */
+#define MENU_BASIC		70U
+#define MENU_SCIENTIFIC		71U
+#define MENU_MODE_LINE		72U
+
+/* The titlebar's buttons; the two modes make one group. */
 #define CONTROL_HISTORY		1U
+#define CONTROL_BASIC		2U
+#define CONTROL_SCIENTIFIC	3U
+#define CONTROL_MODE_GROUP	1U
 
 /*
  * The window's menus, in the order they are shown.
@@ -76,6 +84,9 @@ static const struct kl_menu_entry menu_items[] = {
 	{MENU_EDIT_LINE_2, MENU_EDIT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U},
 	{MENU_CLEAR, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Clear", CALC_ACTION_CLEAR, KL_MENU_ROLE_NONE, 0U, 0U},
 	{MENU_VIEW, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U},
+	{MENU_BASIC, MENU_VIEW, KL_MENU_ITEM_RADIO, "Basic", CALC_ACTION_BASIC, KL_MENU_ROLE_NONE, KL_MENU_CTRL, '1'},
+	{MENU_SCIENTIFIC, MENU_VIEW, KL_MENU_ITEM_RADIO, "Scientific", CALC_ACTION_SCIENTIFIC, KL_MENU_ROLE_NONE, KL_MENU_CTRL, '2'},
+	{MENU_MODE_LINE, MENU_VIEW, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U},
 	{MENU_DEGREES, MENU_VIEW, KL_MENU_ITEM_RADIO, "Degrees", CALC_ACTION_DEGREES, KL_MENU_ROLE_NONE, 0U, 0U},
 	{MENU_RADIANS, MENU_VIEW, KL_MENU_ITEM_RADIO, "Radians", CALC_ACTION_RADIANS, KL_MENU_ROLE_NONE, 0U, 0U},
 	{MENU_HISTORY, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "History", 0U, KL_MENU_ROLE_NONE, 0U, 0U},
@@ -138,14 +149,15 @@ calc_menu_send(
 }
 
 /*
- * Tells the menus what can be done now, which unit the angles are in and
- * how the history stands.
+ * Tells the menus what can be done now, which mode is shown, which unit the
+ * angles are in and how the history stands.
  */
 void
 calc_menu_states(
 	struct kl_window *window,
 	const struct calc_engine *engine,
-	const struct calc_menu_history *history)
+	const struct calc_menu_history *history,
+	int scientific)
 {
 	unsigned states[CALC_ACTIONS];
 	int can_undo;
@@ -164,6 +176,10 @@ calc_menu_states(
 		states[CALC_ACTION_COPY] = KL_ACTION_DISABLED;
 	if (engine->expression.count == 0)
 		states[CALC_ACTION_CLEAR] = KL_ACTION_DISABLED;
+	if (scientific != 0)
+		states[CALC_ACTION_SCIENTIFIC] = KL_ACTION_CHECKED;
+	else
+		states[CALC_ACTION_BASIC] = KL_ACTION_CHECKED;
 	if (engine->unit == NUMBER_RADIANS)
 		states[CALC_ACTION_RADIANS] = KL_ACTION_CHECKED;
 	else
@@ -209,29 +225,42 @@ calc_menu_popup(
 }
 
 /*
- * Gives the window the History button in the titlebar; its state is its
- * action's.
+ * Gives the window the Basic, Scientific and History buttons in the titlebar;
+ * each one's state is its action's.
  */
 int
 calc_menu_titlebar(
 	struct kl_window *window)
 {
-	struct kl_control_entry control;
+	struct kl_control_entry controls[3];
 	int error;
 
-	memset(&control, 0, sizeof(control));
-	control.id = CONTROL_HISTORY;
-	control.role = KL_CONTROL_GENERIC;
-	control.priority = KL_PRIORITY_PRIMARY;
-	control.label = kl_tr("History");
-	control.action = CALC_ACTION_HISTORY;
-	error = kl_window_set_controls(window, &control, 1U);
+	/* The two modes side by side, then the history, kept longest when room runs short. */
+	memset(controls, 0, sizeof(controls));
+	controls[0].id = CONTROL_BASIC;
+	controls[0].role = KL_CONTROL_GENERIC;
+	controls[0].priority = KL_PRIORITY_NORMAL;
+	controls[0].group = CONTROL_MODE_GROUP;
+	controls[0].label = kl_tr("Basic");
+	controls[0].action = CALC_ACTION_BASIC;
+	controls[1].id = CONTROL_SCIENTIFIC;
+	controls[1].role = KL_CONTROL_GENERIC;
+	controls[1].priority = KL_PRIORITY_NORMAL;
+	controls[1].group = CONTROL_MODE_GROUP;
+	controls[1].label = kl_tr("Scientific");
+	controls[1].action = CALC_ACTION_SCIENTIFIC;
+	controls[2].id = CONTROL_HISTORY;
+	controls[2].role = KL_CONTROL_GENERIC;
+	controls[2].priority = KL_PRIORITY_PRIMARY;
+	controls[2].label = kl_tr("History");
+	controls[2].action = CALC_ACTION_HISTORY;
+	error = kl_window_set_controls(window, controls, 3U);
 	if (error == ENOTSUP)
 		return 0;
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the compositor shows the button. */
+	/* Succeeded: the compositor shows the buttons. */
 	return 0;
 }
 
