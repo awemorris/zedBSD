@@ -23,7 +23,7 @@ check() {
 	timeout 120 "$browser" --run --threads ${BROWSER_FONT:+"--font=$BROWSER_FONT"} --settle-ms=4000 --steps="$3" \
 	    "$root/tests/browser-active-state/$2.html" > "$work/$1.log" 2>&1
 	status=$?
-	grep -o 'TT .*' "$work/$1.log" | awk '/^TT begin/ { n = 0 } { line[n++] = $0 } END { for (i = 0; i < n; i++) print line[i] }' > "$work/$1.got"
+	grep -o 'TT .*' "$work/$1.log" | awk '/^TT begin/ { n = 0 } { sub(/ *$/, ""); line[n++] = $0 } END { for (i = 0; i < n; i++) print line[i] }' > "$work/$1.got"
 	if ! diff "$root/tests/browser-active-state/$1.want" "$work/$1.got" > "$work/$1.diff"; then
 		echo "FAIL: $1 (exit $status, $work/$1.diff)"
 		head -n 12 "$work/$1.diff"
