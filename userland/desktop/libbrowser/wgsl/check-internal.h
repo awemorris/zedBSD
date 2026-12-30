@@ -7,8 +7,8 @@
 
 /*
  * What the files that check the declarations of a module (check.h) share
- * among themselves: one run over a module, the types its NAMEs name and the
- * integer constants.
+ * among themselves: one run over a module, the types its NAMEs name, the walk
+ * over its expressions, the operators and the integer constants.
  *
  * Every function that returns an int and not a truth value gives 0, EINVAL
  * after writing the error, or ENOMEM.
@@ -26,6 +26,14 @@ struct wgsl_checker {
 	struct wgsl_error *error;
 	uint32_t *member_marks;		/* by symbol: the last STRUCT node with a member of this name, or 0 */
 	struct wb_vector members;	/* struct wgsl_member: the members of the structure being made */
+	uint32_t *guards;		/* by node: the innermost && or || whose right side it is in, or 0 */
+	uint8_t *quiet;			/* by && or || node: whether its right side is not evaluated; 0 not known yet */
+};
+
+/* The scalar kinds some arguments share, as the choice of one kind for all of them needs them. */
+struct wgsl_share {
+	uint32_t allowed;		/* a bit, 1 << kind, for each kind the variable may be */
+	uint32_t kinds;			/* a bit, 1 << kind, for each kind an argument has */
 };
 
 /* Refusing at a node, and turning a refusal of the type table into one at a node (declare.c). */
@@ -37,9 +45,26 @@ int wgsl_type_name(struct wgsl_checker *checker, uint32_t node);
 int wgsl_type_required(struct wgsl_checker *checker, uint32_t node, uint32_t *type);
 int wgsl_type_enumerant(struct wgsl_checker *checker, uint32_t node, uint32_t first, uint32_t last, const char *text, uint32_t *number);
 
-/* The integer constants (constant.c): a node that is one known so far, one that must be an i32 or u32, and noting a CONST's value. */
-int wgsl_constant_integer(const struct wgsl_checker *checker, uint32_t node, struct wgsl_constant *constant);
+/* The walk over expressions (expression.c). */
+int wgsl_expression_prepare(struct wgsl_checker *checker);
+int wgsl_expression_node(struct wgsl_checker *checker, uint32_t node);
+int wgsl_expression_quiet(struct wgsl_checker *checker, uint32_t node);
+int wgsl_expression_value(struct wgsl_checker *checker, uint32_t node, uint32_t *type);
+int wgsl_expression_use(struct wgsl_checker *checker, uint32_t node, uint32_t type);
+int wgsl_expression_concrete(struct wgsl_checker *checker, uint32_t node, uint32_t type, uint32_t *concrete);
+void wgsl_expression_give(struct wgsl_checker *checker, uint32_t node, uint32_t type, enum wgsl_stage stage, uint32_t value);
+int wgsl_expression_need(struct wgsl_checker *checker, uint32_t node, enum wgsl_stage most, const char *text);
+
+/* Choosing the scalar kind some arguments share (expression.c). */
+void wgsl_share_begin(struct wgsl_share *share, uint32_t allowed);
+void wgsl_share_add(struct wgsl_share *share, uint32_t kind);
+uint32_t wgsl_share_choose(const struct wgsl_share *share, int constant);
+
+/* The operators (operator.c). */
+int wgsl_operator_unary(struct wgsl_checker *checker, uint32_t node);
+int wgsl_operator_binary(struct wgsl_checker *checker, uint32_t node);
+
+/* A value that must be a constant i32 or u32 (constant.c). */
 int wgsl_constant_required(struct wgsl_checker *checker, uint32_t node, int64_t *value);
-void wgsl_constant_declare(struct wgsl_checker *checker, uint32_t node);
 
 #endif

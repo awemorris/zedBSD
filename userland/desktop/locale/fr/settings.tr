@@ -1988,7 +1988,7 @@ plural	{1} folder could not be read and is not counted.	{1} folders could not be
 msg	The recent list could not be changed ({1}).	La liste des éléments récents n’a pas pu être modifiée ({1}).
 msg	The recent list was cleared and is not kept.	La liste des éléments récents a été effacée et n’est plus conservée.
 msg	The setting could not be changed (error {1}).	Le réglage n’a pas pu être modifié (erreur {1}).
-msg	Dawn	Aube
+msg	Tokyo Morning	Matin à Tokyo
 msg	Verification Code: {1}	Code de vérification : {1}
 msg	Resolution: {1}	Résolution : {1}
 msg	{1} ({2}) — Connected	{1} ({2}) — Connecté

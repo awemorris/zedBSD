@@ -346,7 +346,7 @@ write_type(
 		"r32uint", "r32sint", "r32float", "rg32uint", "rg32sint", "rg32float", "rgba32uint", "rgba32sint",
 		"rgba32float", "bgra8unorm"
 	};
-	static const char *const scalars[] = { "none", "bool", "i32", "u32", "f32", "f16", "abstract-int", "abstract-float" };
+	static const char *const scalars[] = { "none", "bool", "i32", "u32", "f32", "f16", "AbstractInt", "AbstractFloat" };
 	const struct wgsl_type *found;
 	const struct wgsl_node *node;
 	const char *spelled;
@@ -719,7 +719,7 @@ check_type_table(void)
 	check_same("t1 same", aliases, "a", "b", 1);
 
 	check_types("t2", particles,
-		    "n: - P: P c: vec3<f32> r: f32 ps: ref<storage,array<P,4>,read_write>");
+		    "n: AbstractInt P: P c: vec3<f32> r: f32 ps: ref<storage,array<P,4>,read_write>");
 	check_layout("t2 layout", particles, "P", "0,12", 32U);
 	checked = check_source("t2 stride", particles, &module);
 	if (checked != NULL) {
@@ -731,7 +731,7 @@ check_type_table(void)
 	}
 
 	check_types("t3", counted,
-		    "n: - a: ref<workgroup,array<i32,override n>,read_write> b: ref<workgroup,array<i32,override n>,read_write> "
+		    "n: i32 a: ref<workgroup,array<i32,override n>,read_write> b: ref<workgroup,array<i32,override n>,read_write> "
 		    "c: ref<workgroup,array<i32,override (n)>,read_write>");
 	check_same("t3 same", counted, "a", "b", 1);
 	check_same("t3 differ", counted, "a", "c", 0);
@@ -869,7 +869,8 @@ check_arrays(void)
 	static const char fits[] = "the value does not fit an i32";
 	static const char least[] = "an array needs at least one element";
 	static const char override[] = "an array's size must be an i32 or a u32";
-	static const char constant[] = "this must be a constant integer";
+	static const char count[] = "this must be a constant or an override expression";
+	static const char mismatched[] = "the value does not have the type needed here";
 	static const char same[] =
 		"alias a = array<f32, 4>; alias b = array<f32, 4u>; const n = 4; alias c = array<f32, n>; const m: u32 = n; alias d = array<f32, m>;";
 	static const char chain[] = "const a = 4; const b = a; const c: i32 = b; alias d = array<f32, c>;";
@@ -879,34 +880,34 @@ check_arrays(void)
 	check_same("7 4u", same, "a", "b", 1);
 	check_same("7 name", same, "a", "c", 1);
 	check_same("7 u32 name", same, "a", "d", 1);
-	check_types("7 chain", chain, "a: - b: - c: i32 d: array<f32,4>");
+	check_types("7 chain", chain, "a: AbstractInt b: AbstractInt c: i32 d: array<f32,4>");
 	check_accepted("7 parenthesised", "const n = 4; alias a = array<f32, (n)>; alias b = array<f32, (4)>;");
 
 	check_split("7 abstract too large", "alias a = array<f32, ", "2147483648", ">;", fits);
 	check_split("7 name too large", "const n = 2147483648; alias a = array<f32, ", "n", ">;", fits);
 	check_split("7 zero", "alias a = array<i32, ", "0", ">;", least);
 	check_split("7 named zero", "const z = 0; alias a = array<i32, ", "z", ">;", least);
-	check_split("7 float", "alias a = array<i32, ", "1.5", ">;", constant);
-	check_split("7 bool", "alias a = array<i32, ", "true", ">;", constant);
-	check_split("7 minus", "alias a = array<i32, ", "-1", ">;", constant);
-	check_split("7 sum", "alias a = array<i32, ", "2 * 2", ">;", constant);
-	check_split("7 typed float", "const f: f32 = 4; alias a = array<i32, ", "f", ">;", constant);
-	check_split("7 float value", "const f = 4.0; alias a = array<i32, ", "f", ">;", constant);
-	check_split("7 mismatched suffix", "const n: i32 = 4u; alias a = array<i32, ", "n", ">;", constant);
-	check_split("7 too large for i32", "const n: i32 = 2147483648; alias a = array<i32, ", "n", ">;", constant);
-	check_split("7 variable", "var<private> v: i32; alias a = array<i32, ", "v", ">;", constant);
-	check_split("7 let", "fn f() { let n = 4; var a: array<i32, ", "n", ">; }", constant);
-	check_split("7 parameter", "fn f(n: i32) { var a: array<i32, ", "n", ">; }", constant);
+	check_split("7 float", "alias a = array<i32, ", "1.5", ">;", override);
+	check_split("7 bool", "alias a = array<i32, ", "true", ">;", override);
+	check_split("7 minus", "alias a = array<i32, ", "-1", ">;", least);
+	check_same("7 sum", "alias a = array<i32, 2 * 2>; alias b = array<i32, 4>;", "a", "b", 1);
+	check_split("7 typed float", "const f: f32 = 4; alias a = array<i32, ", "f", ">;", override);
+	check_split("7 float value", "const f = 4.0; alias a = array<i32, ", "f", ">;", override);
+	check_split("7 mismatched suffix", "const n: i32 = ", "4u", "; alias a = array<i32, n>;", mismatched);
+	check_split("7 too large for i32", "const n: i32 = ", "2147483648", "; alias a = array<i32, n>;", fits);
+	check_split("7 variable", "var<private> v: i32; alias a = array<i32, ", "v", ">;", count);
+	check_split("7 let", "fn f() { let n = 4; var a: array<i32, ", "n", ">; }", count);
+	check_split("7 parameter", "fn f(n: i32) { var a: array<i32, ", "n", ">; }", count);
 
 	check_types("7 override", "override n: u32; var<workgroup> v: array<i32, n>;",
 		    "n: u32 v: ref<workgroup,array<i32,override n>,read_write>");
 	check_types("7 override i32", "override n: i32 = 4; alias a = array<i32, n>;", "n: i32 a: array<i32,override n>");
-	check_accepted("7 untyped override", "override n = 1.5; var<workgroup> v: array<i32, n>;");
+	check_split("7 untyped override", "override n = 1.5; var<workgroup> v: array<i32, ", "n", ">;", override);
 	check_accepted("7 initialised override", "override n: u32 = 0; var<workgroup> a: array<i32, n>;");
 	check_split("7 f32 override", "override n: f32 = 1.0; alias a = array<i32, ", "n", ">;", override);
 	check_split("7 bool override", "override n: bool; alias a = array<i32, ", "n", ">;", override);
 	check_split("7 parenthesised f32", "override n: f32; alias a = array<i32, ", "(n)", ">;", override);
-	check_split("7 override expression", "override n = 1; alias a = array<i32, ", "n + 1", ">;", constant);
+	check_same("7 override expression", "override n = 1; alias a = array<i32, n + 1>; alias b = array<i32, n + 1>;", "a", "b", 0);
 }
 
 /* Pointer types. */
@@ -944,7 +945,8 @@ static void
 check_structures(void)
 {
 	static const char positive[] = "the value must be positive";
-	static const char constant[] = "this must be a constant integer";
+	static const char integer[] = "this must be an i32 or a u32";
+	static const char constant[] = "this must be a constant expression";
 	static const char fits[] = "the value does not fit an i32";
 	static const char cannot[] = "a structure cannot hold this type";
 	static const char last[] = "only the last member of a structure may be a runtime-sized array";
@@ -977,8 +979,8 @@ check_structures(void)
 	check_split("10 zero", "struct S { @align(", "0", ") a: i32 }", positive);
 	check_split("10 zero size", "struct S { @size(", "0", ") a: i32 }", positive);
 	check_split("10 named zero", "const z = 0; struct S { @size(", "z", ") a: i32 }", positive);
-	check_split("10 float", "struct S { @align(", "1.5", ") a: i32 }", constant);
-	check_split("10 bool", "struct S { @size(", "true", ") a: i32 }", constant);
+	check_split("10 float", "struct S { @align(", "1.5", ") a: i32 }", integer);
+	check_split("10 bool", "struct S { @size(", "true", ") a: i32 }", integer);
 	check_split("10 override", "override o = 4; struct S { @align(", "o", ") a: i32 }", constant);
 	check_split("10 too large", "struct S { @align(", "2147483648", ") a: i32 }", fits);
 }

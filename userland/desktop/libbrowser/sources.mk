@@ -168,6 +168,8 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/declare.c \
 	$(LIBBROWSER_DIR)/wgsl/type-name.c \
 	$(LIBBROWSER_DIR)/wgsl/constant.c \
+	$(LIBBROWSER_DIR)/wgsl/expression.c \
+	$(LIBBROWSER_DIR)/wgsl/operator.c \
 	$(LIBBROWSER_DIR)/wgsl/value.c \
 	$(LIBBROWSER_DIR)/wgsl/scalar.c \
 	$(LIBBROWSER_DIR)/wgsl/half.c
@@ -213,6 +215,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/panner.c \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/resample.c \
+	$(LIBBROWSER_DIR)/webaudio/script.c \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webgpu/format.c \

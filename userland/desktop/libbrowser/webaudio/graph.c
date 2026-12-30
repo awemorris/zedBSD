@@ -17,6 +17,8 @@
  * alone does not keep it.  The destination gives its mixed input on at its
  * one output, and what it gives the graph's owner is that input mixed by the
  * speakers rules to the graph's channels, whatever its own count is.  The
+ * graph keeps for the script processors (script.c) how many of them need an
+ * answer before the next quantum and whether one filled a block.  The
  * graph's listener is a node with parameters and nothing else: it is no part
  * of any connection of its own, and it is computed, before the nodes that
  * hear it, only when one of them is.
@@ -112,6 +114,8 @@ struct webaudio_graph {
 	int loose;			/* nodes may be left on a loop that nothing keeps */
 	struct webaudio_node *ended_first;	/* the sources that ended and were not told yet */
 	struct webaudio_node *ended_last;
+	uint32_t script_holds;		/* the script processors whose answer the next quantum needs; computed offline only when 0 */
+	int script_filled;		/* a script processor filled a block and it was not asked about since */
 	struct webaudio_bus given;	/* the destination's input mixed to channels, where its own count differs */
 };
 
@@ -520,6 +524,93 @@ webaudio_graph_active(
 
 	/* Reports whether something sounds. */
 	return active;
+}
+
+/*
+ * Tells whether a script processor's answer is needed before the next quantum.
+ */
+int
+webaudio_graph_blocked(
+	struct webaudio_graph *graph)
+{
+	int blocked;
+
+	/* Looks at the count the processors keep. */
+	wb_mutex_lock(&graph->lock);
+
+	blocked = 0;
+	if (graph->script_holds != 0)
+		blocked = 1;
+
+	wb_mutex_unlock(&graph->lock);
+
+	/* Reports whether the computing has to wait. */
+	return blocked;
+}
+
+/*
+ * Tells whether a script processor filled a block since the last call, and
+ * forgets it.
+ */
+int
+webaudio_graph_script_ready(
+	struct webaudio_graph *graph)
+{
+	int filled;
+
+	/* Reads the mark the computation sets and takes it back. */
+	wb_mutex_lock(&graph->lock);
+
+	filled = graph->script_filled;
+	graph->script_filled = 0;
+
+	wb_mutex_unlock(&graph->lock);
+
+	/* Reports whether there is a block to tell the script of. */
+	return filled;
+}
+
+/*
+ * Notes that a script processor filled a block; the lock is held.
+ */
+void
+webaudio_graph_script_filled(
+	struct webaudio_graph *graph)
+{
+	graph->script_filled = 1;
+}
+
+/*
+ * Counts one script processor more, or one fewer, whose answer the next
+ * quantum needs; the lock is held.
+ */
+void
+webaudio_graph_script_holds(
+	struct webaudio_graph *graph,
+	int holds)
+{
+	/* One count for each processor that waits, taken back once. */
+	if (holds) {
+		graph->script_holds++;
+	} else {
+		graph->script_holds--;
+	}
+}
+
+/*
+ * Gives every node of the graph to a function; the lock is held.
+ */
+void
+webaudio_graph_each(
+	struct webaudio_graph *graph,
+	void (*visit)(struct webaudio_node *node, void *context),
+	void *context)
+{
+	struct webaudio_node *node;
+
+	/* The graph's list, newest first. */
+	for (node = graph->first; node != NULL; node = node->next)
+		visit(node, context);
 }
 
 /*
@@ -1558,12 +1649,16 @@ graph_end_sources(
 	graph_settle(graph, pending);
 }
 
-/* Puts a source at the end of the list of ended ones. */
+/* Puts a source at the end of the list of ended ones, once. */
 static void
 graph_ended_add(
 	struct webaudio_graph *graph,
 	struct webaudio_node *node)
 {
+	/* A processor run again may end again before it was told of. */
+	if (node->listed)
+		return;
+
 	node->ended_previous = graph->ended_last;
 	node->ended_next = NULL;
 	if (graph->ended_last != NULL) {

@@ -1988,7 +1988,7 @@ plural	{1} folder could not be read and is not counted.	{1} folders could not be
 msg	The recent list could not be changed ({1}).	最近使った項目の一覧を変更できませんでした ({1})。
 msg	The recent list was cleared and is not kept.	最近使った項目の一覧を消去しました。今後は保存しません。
 msg	The setting could not be changed (error {1}).	設定を変更できませんでした (エラー {1})。
-msg	Dawn	夜明け
+msg	Tokyo Morning	東京の朝
 msg	Verification Code: {1}	確認コード: {1}
 msg	Resolution: {1}	解像度: {1}
 msg	{1} ({2}) — Connected	{1} ({2}) — 接続済み
