@@ -1854,6 +1854,9 @@ static void cascade_spaced_replace(struct css_engine *engine, struct css_style *
 static void cascade_spaced_set(struct css_engine *engine, struct css_style *style, int slot, const struct css_value *value);
 static void cascade_spaced_copy(struct css_engine *engine, struct css_style *style, int slot, const struct css_style *from);
 static int cascade_formula_attach(struct css_engine *engine, int property, int quirks, const struct css_token *tokens, size_t count, uint32_t with, struct css_declaration *declarations, size_t made, struct wb_arena *scratch);
+static uint32_t *cascade_slot_color(struct css_style *style, int slot);
+static int cascade_formula_color(struct css_engine *engine, const struct css_color_formula *formula, uint32_t with, struct css_spaced_color *color, struct wb_arena *scratch);
+static int cascade_formulas_inherited(struct css_engine *engine, struct css_style *style, struct wb_arena *scratch);
 static const struct css_spaced_color *cascade_spaced_inherited(struct css_engine *engine, const struct css_spaced_color *list);
 static int cascade_spaced_inherited_same(const struct css_spaced_color *kept, const struct css_spaced_color *list, int first);
 static void cascade_svg_target_own(const struct css_style *style, struct css_svg_target *target);
@@ -8873,6 +8876,18 @@ cascade_compute(
 	engine->work.animation_match_count = 0U;
 
 	/* The match list and scratch arena are no longer needed. */
+	/*
+	 * A color function of currentcolor taken from the parent is worked out again with the element's color.  Only now is it
+	 * the color the element stays with: a color declared earlier in the cascade may be applied after the one that takes the
+	 * parent's color.
+	 */
+	error = cascade_formulas_inherited(engine, style, &scratch);
+	if (error != 0) {
+		wb_vector_release(&list);
+		wb_arena_release(&scratch);
+		return error;
+	}
+
 	wb_vector_release(&list);
 	wb_arena_release(&scratch);
 
@@ -17760,20 +17775,21 @@ cascade_formula_attach(
 	if (kept == NULL)
 		return ENOMEM;
 
-	/* Zeroed first, so that the same formula has the same bytes. */
-	memset(&shape, 0, sizeof(shape));
-	shape.text = kept;
-	shape.length = length;
-	shape.property = property;
-	shape.quirks = quirks;
-	formula = cascade_keep(engine, &shape, sizeof(shape));
-	if (formula == NULL)
-		return ENOMEM;
-
-	/* Each color declared gets a node with the formula, with the space it was written in when it has one. */
+	/* Each color declared gets a node with its formula, with the space it was written in when it has one. */
 	for (index = 0; index < made; index++) {
 		if (declarations[index].value.kind != CSS_VALUE_COLOR)
 			continue;
+
+		/* Zeroed first, so that the same formula has the same bytes. */
+		memset(&shape, 0, sizeof(shape));
+		shape.text = kept;
+		shape.length = length;
+		shape.property = property;
+		shape.longhand = declarations[index].property;
+		shape.quirks = quirks;
+		formula = cascade_keep(engine, &shape, sizeof(shape));
+		if (formula == NULL)
+			return ENOMEM;
 		node = wb_arena_alloc(scratch, sizeof(*node));
 		if (node == NULL)
 			return ENOMEM;
@@ -35962,7 +35978,10 @@ cascade_spaced_set(
 	cascade_spaced_replace(engine, style, slot, color);
 }
 
-/* Takes the written color space of a property from another style (the parent's), or takes it away. */
+/*
+ * Takes the written color space of a property from another style (the parent's), or takes it away.  The caller has copied the
+ * property's 8-bit color already; one the other style worked out of currentcolor is worked out again with this style's color.
+ */
 static void
 cascade_spaced_copy(
 	struct css_engine *engine,
@@ -35971,11 +35990,174 @@ cascade_spaced_copy(
 	const struct css_style *from)
 {
 	const struct css_spaced_color *color;
+	struct css_spaced_color made;
+	struct wb_arena scratch;
+	uint32_t *packed;
+	int error;
 
+	/* Nothing to take and nothing kept, as with most colors. */
 	color = cascade_spaced_find(from->spaced_colors, slot);
 	if (color == NULL && style->spaced_colors == NULL)
 		return;
+
+	/* A formula of the color the style took (not a stale one), worked out with another color, is worked out again. */
+	if (color != NULL && color->formula != NULL && color->with != style->color) {
+		packed = cascade_slot_color(style, slot);
+		if (*packed == color->packed) {
+			wb_arena_init(&scratch, 0);
+			error = cascade_formula_color(engine, color->formula, style->color, &made, &scratch);
+			wb_arena_release(&scratch);
+			if (error == 0) {
+				*packed = made.packed;
+				cascade_spaced_replace(engine, style, slot, &made);
+				return;
+			}
+		}
+	}
 	cascade_spaced_replace(engine, style, slot, color);
+}
+
+/* Gives the style's 8-bit color of a slot. */
+static uint32_t *
+cascade_slot_color(
+	struct css_style *style,
+	int slot)
+{
+	switch (slot) {
+	case CSS_COLOR_SLOT_TEXT_EMPHASIS:
+		return &style->text_emphasis_color;
+	case CSS_COLOR_SLOT_TEXT_FILL:
+		return &style->text_fill_color;
+	case CSS_COLOR_SLOT_TEXT_STROKE:
+		return &style->text_stroke_color;
+	case CSS_COLOR_SLOT_ACCENT:
+		return &style->accent_color;
+	case CSS_COLOR_SLOT_CARET:
+		return &style->caret_color;
+	case CSS_COLOR_SLOT_FILL:
+		return &style->fill_color;
+	case CSS_COLOR_SLOT_STROKE:
+		return &style->stroke_color;
+	case CSS_COLOR_SLOT_BACKGROUND:
+		return &style->background_color;
+	case CSS_COLOR_SLOT_BORDER_TOP:
+	case CSS_COLOR_SLOT_BORDER_TOP + 1:
+	case CSS_COLOR_SLOT_BORDER_TOP + 2:
+	case CSS_COLOR_SLOT_BORDER_TOP + 3:
+		return &style->border_color[slot - CSS_COLOR_SLOT_BORDER_TOP];
+	case CSS_COLOR_SLOT_OUTLINE:
+		return &style->outline_color;
+	case CSS_COLOR_SLOT_COLUMN_RULE:
+		return &style->column_rule_color;
+	case CSS_COLOR_SLOT_TEXT_DECORATION:
+		return &style->text_decoration_color;
+	case CSS_COLOR_SLOT_STOP:
+		return &style->stop_color;
+	case CSS_COLOR_SLOT_FLOOD:
+		return &style->flood_color;
+	case CSS_COLOR_SLOT_LIGHTING:
+		return &style->lighting_color;
+	default:
+		return &style->color;
+	}
+}
+
+/* Works a formula out with a color: *color is the color of its longhand, with the formula in it.  Returns 0, EINVAL for no color or ENOMEM. */
+static int
+cascade_formula_color(
+	struct css_engine *engine,
+	const struct css_color_formula *formula,
+	uint32_t with,
+	struct css_spaced_color *color,
+	struct wb_arena *scratch)
+{
+	struct css_declaration expanded[CASCADE_EXPANSION_MAX];
+	struct css_parse parse;
+	struct css_token *tokens;
+	size_t count;
+	size_t made;
+	size_t index;
+	int error;
+
+	/* The formula's tokens (without the tokenizer's end of file), currentcolor in its color functions this color. */
+	error = css_tokenize(scratch, formula->text, formula->length, &tokens, &count);
+	if (error != 0)
+		return error;
+	if (count > 0U)
+		count--;
+	error = css_current_color_tokens(scratch, tokens, count, with, NULL);
+	if (error != 0)
+		return error;
+
+	/* Parsed as the property (or the shorthand) it is the value of. */
+	parse.heap = engine->heap;
+	parse.arena = scratch;
+	parse.quirks = formula->quirks;
+	made = 0;
+	error = css_parse_property(&parse, formula->property, tokens, count, expanded, &made);
+	if (error != 0)
+		return error;
+
+	/* The formula's longhand among the declarations made (a logical one stays logical, as it was declared). */
+	for (index = 0; index < made; index++) {
+		if (expanded[index].property != formula->longhand || expanded[index].value.kind != CSS_VALUE_COLOR)
+			continue;
+
+		/* Zeroed first; a color written in no space of its own has none. */
+		memset(color, 0, sizeof(*color));
+		if (expanded[index].value.spaced != NULL && expanded[index].value.spaced->packed == expanded[index].value.color) {
+			*color = *expanded[index].value.spaced;
+		} else {
+			color->packed = expanded[index].value.color;
+			color->space = -1;
+		}
+		color->formula = formula;
+		color->with = with;
+
+		/* Succeeded: the longhand's color. */
+		return 0;
+	}
+
+	/* No color of the formula's longhand. */
+	return EINVAL;
+}
+
+/* Works out again with its own color each formula of a style's colors that was worked out with another color. */
+static int
+cascade_formulas_inherited(
+	struct css_engine *engine,
+	struct css_style *style,
+	struct wb_arena *scratch)
+{
+	const struct css_spaced_color *color;
+	struct css_spaced_color made;
+	uint32_t *packed;
+	int slot;
+	int error;
+
+	/* Most styles have no written color at all. */
+	if (style->spaced_colors == NULL)
+		return 0;
+
+	/* Each slot whose formula was worked out with another color, when the color the style has is that one (not a stale node). */
+	for (slot = CSS_COLOR_SLOT_COLOR + 1; slot < CSS_COLOR_SLOTS; slot++) {
+		color = cascade_spaced_find(style->spaced_colors, slot);
+		if (color == NULL || color->formula == NULL || color->with == style->color)
+			continue;
+		packed = cascade_slot_color(style, slot);
+		if (*packed != color->packed)
+			continue;
+		error = cascade_formula_color(engine, color->formula, style->color, &made, scratch);
+		if (error == ENOMEM)
+			return error;
+		if (error != 0)
+			continue;
+		*packed = made.packed;
+		cascade_spaced_replace(engine, style, slot, &made);
+	}
+
+	/* Succeeded: the inherited colors are the style's own. */
+	return 0;
 }
 
 /* Gives the list a child starts with: the parent's nodes of the slots that are inherited. */

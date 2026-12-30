@@ -76,5 +76,17 @@ document.body.append(later);
 const [declared, alone] = later.querySelectorAll("p");
 say("inherit before color", get(declared, "background-color"));
 say("a child with its color alone", get(alone, "caret-color") + " > " + get(alone, "fill"));
+
+/* What is declared after the inherit takes its place: a plain color, a color in a space of its own, and a formula of its own. */
+const sheet = document.createElement("style");
+sheet.textContent = ".over { background-color: inherit; caret-color: inherit }";
+document.head.append(sheet);
+const over = document.createElement("div");
+over.innerHTML = `<div style="color: red; background-color: ${half}; caret-color: ${half}">` +
+	`<p class="over" style="background-color: rgb(1, 2, 3); caret-color: color(srgb 0 0 1); color: green"></p>` +
+	`<p class="over" style="background-color: color-mix(in srgb, currentcolor, blue); color: green"></p></div>`;
+document.body.append(over);
+const [plain, own] = over.querySelectorAll("p");
+say("overridden after inherit", [get(plain, "background-color"), get(plain, "caret-color"), get(own, "background-color")].join(" | "));
 say("done", 1);
 </script>

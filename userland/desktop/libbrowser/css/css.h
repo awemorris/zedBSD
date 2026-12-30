@@ -2098,12 +2098,14 @@ enum css_color_slot {
 
 /*
  * A color written with currentcolor inside a color function, before it is worked out: the declaration's text, with its var()
- * and light-dark() replaced, and the property it is the value of (a shorthand's whole value).  Kept by the engine.
+ * and light-dark() replaced, the property it is the value of (a shorthand's whole value) and the longhand of that value the
+ * color is.  Kept by the engine.
  */
 struct css_color_formula {
 	const uint16_t *text;
 	size_t length;
 	int property;
+	int longhand;
 	int quirks;
 };
 
