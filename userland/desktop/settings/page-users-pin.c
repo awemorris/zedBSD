@@ -162,6 +162,8 @@ se_keys_soft_result(
 		se_log("KEYS pin result under a popup");
 		return;
 	}
+
+	/* No change under way any more. */
 	keys->flow = SE_KEYS_FLOW_NONE;
 
 	/* Made, or not gone on with: nothing to say. */
