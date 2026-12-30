@@ -65,10 +65,17 @@
 /* The fastest fling (px/s). */
 #define SCROLL_SPEED_MAX		20000.0
 
-/* The rubber band's stiffness under a finger on the screen and under a touch pad's, and the spring's rate (1/s). */
+/* The rubber band's stiffness under a finger on the screen and under a touch pad's. */
 #define SCROLL_RUBBER			0.55
 #define SCROLL_PAD_RUBBER		0.26
-#define SCROLL_SPRING_RATE		16.0
+
+/*
+ * A finger's return from past an end, d(t) = (d0 + (v0 + r d0) t) e^(-r t)
+ * of the distance that shows, at the rate r (1/s); a fling takes no more than
+ * SCROLL_INTO_END_MAX (px/s) past the end.
+ */
+#define SCROLL_SPRING_RATE		10.0
+#define SCROLL_INTO_END_MAX		5000.0
 
 /* The most of the viewport's size a pull shows when its stiffness changes under it. */
 #define SCROLL_RUBBER_MOST		0.95
@@ -81,11 +88,11 @@
 #define SCROLL_PAD_SPEED_MAX		20000.0
 #define SCROLL_PAD_LAG_MOST		20000U
 
-/* How many times an axis passes from momentum to rebound and back within one step at most. */
-#define SCROLL_PAD_PHASES		4U
+/* How many times an axis passes from flying to coming back and back again within one step at most. */
+#define SCROLL_PHASES			4U
 
-/* The rounding allowed in the time a momentum reaches an end, against the time it was last inside (s). */
-#define SCROLL_PAD_TIME_SLACK		0.001
+/* The rounding allowed in the time a flight reaches an end, against the time it was last inside (s). */
+#define SCROLL_TIME_SLACK		0.001
 
 /* A spring rests when it is this close (px) and this slow (px/s), or after this long (s). */
 #define SCROLL_SPRING_CLOSE		0.25
@@ -121,8 +128,7 @@ enum scroll_mode {
 /*
  * One axis: its bounds and viewport, the raw position, what it is doing,
  * and the phase's start: its time, and for a fling the start position,
- * velocity and the step it ends at, for a spring the bound and the
- * raw distance and velocity at the start.  spring_pending asks the next
+ * velocity and the step it ends at.  spring_pending asks the next
  * step to start a spring at rest (the bounds shrank under it).
  * press_position is where a drag started; locked says the drag's lock
  * holds this axis still.  unit is the scale of the motion under way, and
@@ -130,9 +136,9 @@ enum scroll_mode {
  * took the content chose.
  *
  * A momentum starts at start_position and goes its share (-1..1) of the way
- * of its flight; seen is how far into it the last step was, inside the ends.
- * A rebound starts at bound with overshoot as the distance that shows (d0)
- * and start_velocity (v0).
+ * of its flight; seen is how far into a fling or a momentum the last step was,
+ * inside the ends.  A spring or a rebound starts at bound with overshoot as
+ * the distance that shows (d0) and start_velocity (v0).
  */
 struct scroll_axis {
 	double minimum;
@@ -192,17 +198,16 @@ static int scroller_press(struct kl_scroller *scroller, uint64_t now_us, double 
 static int scroller_release(struct kl_scroller *scroller, uint64_t now_us, double vx, double vy, int pad, uint64_t momentum_us);
 static void axis_stiffen(struct scroll_axis *axis, double stiffness);
 static void axis_fling(struct scroll_axis *axis, uint64_t now_us, double velocity, double speed);
-static void axis_spring(struct scroll_axis *axis, uint64_t now_us, double velocity);
+static void axis_return(struct scroll_axis *axis, enum scroll_mode mode, uint64_t start_us, double bound, double distance, double velocity);
 static void axis_settle(struct scroll_axis *axis, uint64_t now_us, double velocity, int pad);
 static void axis_momentum(struct scroll_axis *axis, uint64_t start_us, double velocity, double speed);
-static void axis_rebound(struct scroll_axis *axis, uint64_t start_us, double bound, double distance, double velocity);
 static int axis_advance(struct scroll_axis *axis, uint64_t now_us, double *velocity);
-static int axis_advance_pad(struct scroll_axis *axis, uint64_t now_us, double *velocity);
+static int fling_advance(struct scroll_axis *axis, uint64_t now_us, double *velocity);
 static int momentum_at(struct scroll_axis *axis, uint64_t now_us, double *velocity);
-static int rebound_at(struct scroll_axis *axis, uint64_t now_us, double *velocity);
+static int return_at(struct scroll_axis *axis, uint64_t now_us, double *velocity);
 static int fling_at(const struct scroll_axis *axis, double t, double *position, double *velocity);
 static double fling_way(const struct scroll_axis *axis, unsigned steps);
-static void spring_at(const struct scroll_axis *axis, double t, double *distance, double *velocity);
+static double fling_when(const struct scroll_axis *axis, double way, double *velocity);
 static double seconds_since(uint64_t now_us, uint64_t start_us);
 static double angle_between(double ax, double ay, double bx, double by);
 static unsigned axis_track_slot(const struct kl_axis_track *track, unsigned age);
@@ -1069,29 +1074,36 @@ axis_fling(
 	axis->start_position = axis->position;
 	axis->start_velocity = velocity;
 	axis->end_step = steps;
+	axis->seen = 0.0;
 	axis->spring_pending = 0;
 }
 
-/* Starts a spring back to the bound an axis is past, with a velocity. */
+/*
+ * Starts the return to a bound, a finger's spring or a touch pad's rebound:
+ * the distance that shows past it, and the velocity.
+ */
 static void
-axis_spring(
+axis_return(
 	struct scroll_axis *axis,
-	uint64_t now_us,
+	enum scroll_mode mode,
+	uint64_t start_us,
+	double bound,
+	double distance,
 	double velocity)
 {
-	/* The bound it is past and how far. */
-	axis->mode = SCROLL_SPRING;
-	axis->start_us = now_us;
-	axis->bound = axis_nearest_bound(axis, axis->position);
-	axis->overshoot = axis->position - axis->bound;
+	/* Where it comes back to, from how far, how fast. */
+	axis->mode = mode;
+	axis->start_us = start_us;
+	axis->bound = bound;
+	axis->overshoot = distance;
 	axis->start_velocity = velocity;
 	axis->spring_pending = 0;
 }
 
 /*
- * Lets an axis settle: past a bound it springs back with the velocity (a
- * touch pad's with its rebound, from the distance that shows), otherwise it
- * rests.
+ * Lets an axis settle: past a bound it comes back from the distance that
+ * shows (a touch pad's with its rebound, a finger's with its spring, at the
+ * finger's speed as the rubber band shows it), otherwise it rests.
  */
 static void
 axis_settle(
@@ -1102,31 +1114,40 @@ axis_settle(
 {
 	double bound;
 	double shown;
+	double pulled;
+	double stretched;
+	double slope;
 	int outside;
 
-	/* Past a bound it comes back. */
+	/* Within the bounds it stays. */
 	outside = axis_outside(axis, axis->position);
-	if (outside) {
-		if (pad) {
-			bound = axis_nearest_bound(axis, axis->position);
-			shown = axis_shown(axis);
-			axis_rebound(axis, now_us, bound, shown - bound, velocity);
-			return;
-		}
-		axis_spring(axis, now_us, velocity);
+	if (!outside) {
+		axis->mode = SCROLL_REST;
+		axis->spring_pending = 0;
 		return;
 	}
 
-	/* Otherwise it stays. */
-	axis->mode = SCROLL_REST;
-	axis->spring_pending = 0;
+	/* The bound it is past, and how far past it shows. */
+	bound = axis_nearest_bound(axis, axis->position);
+	shown = axis_shown(axis);
+	if (pad) {
+		axis_return(axis, SCROLL_REBOUND, now_us, bound, shown - bound, velocity);
+		return;
+	}
+
+	/* A finger's speed shows as the rubber band's slope there, c L^2 / (c d + L)^2, lets it. */
+	pulled = fabs(axis->position - bound);
+	stretched = axis->stiffness * pulled + axis->viewport;
+	slope = axis->stiffness * axis->viewport * axis->viewport / (stretched * stretched);
+	axis_return(axis, SCROLL_SPRING, now_us, bound, shown - bound, velocity * slope);
 }
 
 /*
- * Moves an axis on to a time: a fling that passes a bound hands on to a
- * spring, a spring that crosses the bound inwards to a fling, and each
- * comes to rest; a touch pad's momentum and rebound pass likewise.  Gives the
- * axis's velocity then and reports whether it still moves by itself.
+ * Moves an axis on to a time: a fling or a momentum that passes a bound hands
+ * on to a spring or a rebound, one of those that crosses the bound inwards to
+ * a fling or a momentum, and each comes to rest, through as many of these as
+ * the time passes.  Gives the axis's velocity then and reports whether it
+ * still moves by itself.
  */
 static int
 axis_advance(
@@ -1134,18 +1155,19 @@ axis_advance(
 	uint64_t now_us,
 	double *velocity)
 {
-	double position;
-	double distance;
-	double t;
-	int outside;
-	int resting;
+	enum scroll_mode mode;
+	double bound;
+	double shown;
+	unsigned phase;
 	int moving;
 
 	/* Waiting to spring (the bounds shrank under it): the spring starts now, with the screen's rubber band. */
 	*velocity = 0.0;
 	if (axis->spring_pending) {
 		axis->stiffness = SCROLL_RUBBER;
-		axis_spring(axis, now_us, 0.0);
+		bound = axis_nearest_bound(axis, axis->position);
+		shown = axis_shown(axis);
+		axis_return(axis, SCROLL_SPRING, now_us, bound, shown - bound, 0.0);
 		return 1;
 	}
 
@@ -1153,63 +1175,101 @@ axis_advance(
 	if (axis->mode == SCROLL_REST || axis->mode == SCROLL_DRAG)
 		return 0;
 
-	/* A touch pad's momentum and rebound. */
-	if (axis->mode == SCROLL_MOMENTUM || axis->mode == SCROLL_REBOUND) {
-		moving = axis_advance_pad(axis, now_us, velocity);
-		if (moving == 0)
-			return 0;
-		return 1;
-	}
-	t = seconds_since(now_us, axis->start_us);
+	/* The phase the axis is in, and those it passes into by the time. */
+	moving = 0;
+	for (phase = 0U; phase < SCROLL_PHASES; phase++) {
+		mode = axis->mode;
 
-	/* A fling: where its steps put it. */
-	if (axis->mode == SCROLL_FLING) {
-		moving = fling_at(axis, t, &position, velocity);
-		axis->position = position;
-
-		/* Past a bound the spring takes over, with the fling's velocity. */
-		outside = axis_outside(axis, position);
-		if (outside) {
-			axis_spring(axis, now_us, *velocity);
-			return 1;
+		/* On in that phase to the time. */
+		if (mode == SCROLL_FLING) {
+			moving = fling_advance(axis, now_us, velocity);
+		} else if (mode == SCROLL_MOMENTUM) {
+			moving = momentum_at(axis, now_us, velocity);
+		} else {
+			moving = return_at(axis, now_us, velocity);
 		}
 
-		/* A fling that has stopped rests. */
+		/* The same phase still, or at rest: that is where it is. */
+		if (axis->mode == mode)
+			break;
+
+		/* A phase that ended it. */
+		if (axis->mode == SCROLL_REST)
+			break;
+	}
+
+	/* Succeeded: whether it moves on. */
+	if (moving == 0)
+		return 0;
+	return 1;
+}
+
+/*
+ * Puts a finger's fling where it is at a time; past a bound its spring takes
+ * over from when it reached it, with the speed of that step.
+ */
+static int
+fling_advance(
+	struct scroll_axis *axis,
+	uint64_t now_us,
+	double *velocity)
+{
+	double t;
+	double position;
+	double bound;
+	double reach;
+	double reached;
+	double into;
+	double most;
+	int moving;
+	int outside;
+
+	/* Where its steps put it by the time. */
+	t = seconds_since(now_us, axis->start_us);
+	moving = fling_at(axis, t, &position, velocity);
+
+	/* Within the ends it goes on, or rests where it ended. */
+	outside = axis_outside(axis, position);
+	if (!outside) {
+		axis->position = position;
+		axis->seen = t;
 		if (moving == 0) {
 			axis->mode = SCROLL_REST;
 			return 0;
 		}
-
-		/* The fling goes on. */
 		return 1;
 	}
 
-	/* A spring: the distance past the bound. */
-	spring_at(axis, t, &distance, velocity);
+	/* The time it reached the bound, within its step, and its speed there. */
+	bound = axis_nearest_bound(axis, position);
+	reach = bound - axis->start_position;
+	reached = -1.0;
+	into = *velocity;
+	if (reach * axis->start_velocity >= 0.0)
+		reached = fling_when(axis, fabs(reach), &into);
 
-	/* Crossed inwards: the bound, and a fling with the spring's velocity. */
-	if (distance * axis->overshoot < 0.0) {
-		axis->position = axis->bound;
-		axis_fling(axis, now_us, *velocity, fabs(*velocity));
+	/* No more than the spring takes. */
+	most = SCROLL_INTO_END_MAX * axis->unit;
+	if (into > most)
+		into = most;
+	if (into < -most)
+		into = -most;
+
+	/* From that time, the spring. */
+	if (reached >= 0.0 && reached + SCROLL_TIME_SLACK >= axis->seen) {
+		*velocity = into;
+		axis->position = bound;
+		axis_return(axis, SCROLL_SPRING, axis->start_us + (uint64_t)(reached * 1.0e6), bound, 0.0, into);
 		return 1;
 	}
 
-	/* Close and slow enough, or long enough: at the bound, at rest. */
-	resting = 0;
-	if (distance < SCROLL_SPRING_CLOSE * axis->unit && distance > -SCROLL_SPRING_CLOSE * axis->unit &&
-	    *velocity < SCROLL_SPRING_SLOW * axis->unit && *velocity > -SCROLL_SPRING_SLOW * axis->unit)
-		resting = 1;
-	if (t >= SCROLL_SPRING_LONGEST)
-		resting = 1;
-	if (resting) {
-		axis->position = axis->bound;
-		axis->mode = SCROLL_REST;
-		*velocity = 0.0;
-		return 0;
-	}
-
-	/* Succeeded: the spring goes on. */
-	axis->position = axis->bound + distance;
+	/* The end moved back past the content: it comes back from where it shows. */
+	if (*velocity > most)
+		*velocity = most;
+	if (*velocity < -most)
+		*velocity = -most;
+	axis->position = position;
+	axis_return(axis, SCROLL_SPRING, now_us, bound, position - bound, *velocity);
 	return 1;
 }
 
@@ -1231,64 +1291,6 @@ axis_momentum(
 
 	/* The flight, in logical pixels. */
 	pad_flight_start(&axis->flight, speed / axis->unit);
-}
-
-/* Starts a touch pad's rebound to a bound: the distance that shows past it, and the velocity. */
-static void
-axis_rebound(
-	struct scroll_axis *axis,
-	uint64_t start_us,
-	double bound,
-	double distance,
-	double velocity)
-{
-	/* Where it comes back to, from how far, how fast. */
-	axis->mode = SCROLL_REBOUND;
-	axis->start_us = start_us;
-	axis->bound = bound;
-	axis->overshoot = distance;
-	axis->start_velocity = velocity;
-	axis->spring_pending = 0;
-}
-
-/*
- * Moves a touch pad's momentum or rebound on to a time, through each passing
- * from one to the other on the way.  Gives the velocity then and returns 1
- * while the axis moves.
- */
-static int
-axis_advance_pad(
-	struct scroll_axis *axis,
-	uint64_t now_us,
-	double *velocity)
-{
-	enum scroll_mode mode;
-	unsigned phase;
-	int moving;
-
-	/* The phase the axis is in, and those it passes into by the time. */
-	moving = 0;
-	for (phase = 0U; phase < SCROLL_PAD_PHASES; phase++) {
-		mode = axis->mode;
-
-		/* On in that phase to the time. */
-		if (mode == SCROLL_MOMENTUM) {
-			moving = momentum_at(axis, now_us, velocity);
-		} else {
-			moving = rebound_at(axis, now_us, velocity);
-		}
-
-		/* The same phase still, or at rest: that is where it is. */
-		if (axis->mode == mode)
-			break;
-
-		/* A phase that ended it. */
-		if (axis->mode == SCROLL_REST)
-			break;
-	}
-
-	/* Succeeded: whether it moves on. */
-	return moving;
 }
 
 /* Puts a momentum where it is at a time; past a bound its rebound takes over from when it reached it. */
@@ -1338,60 +1340,91 @@ momentum_at(
 	}
 
 	/* From that time, the rebound, with the speed it had there. */
-	if (reached >= 0.0 && reached + SCROLL_PAD_TIME_SLACK >= axis->seen) {
+	if (reached >= 0.0 && reached + SCROLL_TIME_SLACK >= axis->seen) {
 		again = axis->flight;
 		(void)pad_flight_at(&again, reached, &way, &speed);
 		*velocity = axis->share * speed * axis->unit;
 		axis->position = bound;
-		axis_rebound(axis, axis->start_us + (uint64_t)(reached * 1.0e6), bound, 0.0, *velocity);
+		axis_return(axis, SCROLL_REBOUND, axis->start_us + (uint64_t)(reached * 1.0e6), bound, 0.0, *velocity);
 		return 1;
 	}
 
 	/* The end moved back past the content: it comes back from where it shows. */
 	axis->position = position;
-	axis_rebound(axis, now_us, bound, position - bound, *velocity);
+	axis_return(axis, SCROLL_REBOUND, now_us, bound, position - bound, *velocity);
 	return 1;
 }
 
 /*
- * Puts a rebound where it is at a time; one that comes back inside the ends
- * flies on from there, and one close and slow enough rests at its bound.
+ * Puts a spring or a rebound where it is at a time: d(t) = (d0 + lead t)
+ * e^(-r t) of the distance that shows.  One that comes back inside the ends
+ * flies on from there (a finger's with a fling, a touch pad's with its
+ * momentum), and one close and slow enough rests at its bound.
  */
 static int
-rebound_at(
+return_at(
 	struct scroll_axis *axis,
 	uint64_t now_us,
 	double *velocity)
 {
+	enum scroll_mode mode;
 	double t;
 	double side;
+	double rate;
 	double lead;
 	double crossed;
 	double speed;
-	double inwards;
+	double onward;
 	double decay;
 	double distance;
 	double target;
 	double bound;
 	double position;
+	uint64_t crossed_us;
 	int outside;
 	int resting;
 
-	/* The side of the end it is on, and the part of v0 that pushes it. */
+	/* The side of the end it is on. */
+	mode = axis->mode;
 	t = seconds_since(now_us, axis->start_us);
 	side = 1.0;
 	if (axis->overshoot < 0.0)
 		side = -1.0;
 	if (axis->overshoot == 0.0 && axis->start_velocity < 0.0)
 		side = -1.0;
-	lead = SCROLL_REBOUND_SPEED * axis->start_velocity;
 
-	/* Pushed back inside: from when it crosses the bound it flies on, at v0 e^(-r t), if that is fast enough. */
+	/* Its rate, and the part of the start that pushes it: a finger's spring has v0 + r d0, a touch pad's rebound 0.31 v0. */
+	if (mode == SCROLL_REBOUND) {
+		rate = SCROLL_REBOUND_RATE;
+		lead = SCROLL_REBOUND_SPEED * axis->start_velocity;
+	} else {
+		rate = SCROLL_SPRING_RATE;
+		lead = axis->start_velocity + rate * axis->overshoot;
+	}
+
+	/* Pushed back inside: from when it crosses the bound it flies on, if that is fast enough. */
 	if (lead * side < 0.0) {
 		crossed = -axis->overshoot / lead;
 		if (crossed <= t && crossed <= SCROLL_SPRING_LONGEST) {
-			speed = fabs(axis->start_velocity) * exp(-SCROLL_REBOUND_RATE * crossed);
+			decay = exp(-rate * crossed);
+			crossed_us = axis->start_us + (uint64_t)(crossed * 1.0e6);
 			axis->position = axis->bound;
+
+			/* A finger's flies on at the spring's speed there, and rests when that is too slow. */
+			if (mode == SCROLL_SPRING) {
+				onward = lead * decay;
+				speed = fabs(onward);
+				axis_fling(axis, crossed_us, onward, speed);
+				*velocity = 0.0;
+				if (axis->mode == SCROLL_REST)
+					return 0;
+				*velocity = onward;
+				return 1;
+			}
+
+			/* A touch pad's at v0 e^(-r t). */
+			onward = axis->start_velocity * decay;
+			speed = fabs(onward);
 			if (speed < KL_SCROLLER_PAD_FLING_MIN * axis->unit) {
 				axis->mode = SCROLL_REST;
 				*velocity = 0.0;
@@ -1399,27 +1432,24 @@ rebound_at(
 			}
 
 			/* The flight from the bound, the way v0 goes. */
-			inwards = speed;
-			if (axis->start_velocity < 0.0)
-				inwards = -speed;
-			*velocity = inwards;
-			axis_momentum(axis, axis->start_us + (uint64_t)(crossed * 1.0e6), inwards, speed);
+			*velocity = onward;
+			axis_momentum(axis, crossed_us, onward, speed);
 			return 1;
 		}
 	}
 
-	/* d(t) = (d0 + k v0 t) e^(-r t), and its velocity. */
-	decay = exp(-SCROLL_REBOUND_RATE * t);
+	/* The distance and its speed. */
+	decay = exp(-rate * t);
 	distance = (axis->overshoot + lead * t) * decay;
-	*velocity = (lead - SCROLL_REBOUND_RATE * (axis->overshoot + lead * t)) * decay;
+	*velocity = (lead - rate * (axis->overshoot + lead * t)) * decay;
 
-	/* An end that moved back past the rebound's: it goes on from where it shows to the new end. */
+	/* An end that moved back past the return's: it goes on from where it shows to the new end. */
 	outside = axis_outside(axis, axis->bound);
 	if (outside) {
 		target = axis->bound + distance;
 		bound = axis_nearest_bound(axis, axis->bound);
 		distance = target - bound;
-		axis_rebound(axis, now_us, bound, distance, *velocity);
+		axis_return(axis, mode, now_us, bound, distance, *velocity);
 		t = 0.0;
 	}
 
@@ -1508,24 +1538,37 @@ fling_way(
 	return way;
 }
 
-/* Gives a spring's distance past its bound and its velocity t seconds after it started. */
-static void
-spring_at(
+/*
+ * Gives the seconds after the start at which a fling has gone a way (px, not
+ * signed) and its velocity in that step, or a number below 0 when it ends
+ * short of the way.
+ */
+static double
+fling_when(
 	const struct scroll_axis *axis,
-	double t,
-	double *distance,
+	double way,
 	double *velocity)
 {
-	double rate;
-	double decay;
-	double lead;
+	double before;
+	double after;
+	double part;
+	double seconds;
+	unsigned step;
 
-	/* d(t) = (d0 + (v0 + w d0) t) e^(-w t); v(t) = (v0 - w (v0 + w d0) t) e^(-w t). */
-	rate = SCROLL_SPRING_RATE;
-	decay = exp(-rate * t);
-	lead = axis->start_velocity + rate * axis->overshoot;
-	*distance = (axis->overshoot + lead * t) * decay;
-	*velocity = (axis->start_velocity - rate * lead * t) * decay;
+	/* The steps in turn, up to the one that reaches the way. */
+	for (step = 0U; step < axis->end_step; step++) {
+		before = fabs(fling_way(axis, step));
+		after = fabs(fling_way(axis, step + 1U));
+		if (after >= way) {
+			*velocity = (fling_way(axis, step + 1U) - fling_way(axis, step)) * SCROLL_STEPS;
+			part = (way - before) / (after - before);
+			seconds = ((double)step + part) / SCROLL_STEPS;
+			return seconds;
+		}
+	}
+
+	/* It ends short of it. */
+	return -1.0;
 }
 
 /* Gives the seconds from a start to now (zero when now is earlier). */
