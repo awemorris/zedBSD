@@ -1,0 +1,38 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The UEFI loader's running of the boot menu: the pictures it draws on, the
+ * keys and seconds it takes, and what it does on its own.
+ */
+
+#ifndef KERN_BOOTLOADER_UEFI_MENU_RUN_H
+#define KERN_BOOTLOADER_UEFI_MENU_RUN_H
+
+#include "include/uefi.h"
+#include "menu-wait.h"
+#include "bootloader/common/boot-menu.h"
+
+/* What the menu runs on; read_list fills the machine's list, sorted, and returns whether it is whole. */
+struct zbl_uefi_menu_run {
+	EFI_SYSTEM_TABLE *system;
+	EFI_GRAPHICS_OUTPUT_PROTOCOL *gop;
+	struct zbl_uefi_wait *wait;
+	struct zbl_menu *menu;
+	int (*read_list)(void *context);
+	void *context;
+};
+
+/*
+ * Shows the menu until a start or a leave is asked for, beginning with an
+ * action the caller still has to have done (DRAW for a new menu).  Every
+ * page it took is given back.  Returns BOOT or LEAVE, or NONE when the menu
+ * could not be shown.
+ */
+enum zbl_menu_action zbl_uefi_menu_run(struct zbl_uefi_menu_run *run, enum zbl_menu_action first);
+
+#endif
