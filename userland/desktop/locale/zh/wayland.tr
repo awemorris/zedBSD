@@ -703,6 +703,8 @@ msg	This display cannot be captured.	无法截取此显示器的画面。
 msg	Screen recording is not available on this device yet.	此设备暂不支持屏幕录制。
 # userland/desktop/wayland/record-panel.c:786, userland/desktop/wayland/record.c:1253
 msg	This window is too small to record.	此窗口太小，无法录制。
+# userland/desktop/wayland/record-panel.c, userland/desktop/wayland/record.c
+msg	This window is too large to record.	此窗口太大，无法录制。
 # userland/desktop/wayland/record-panel.c:798, userland/desktop/wayland/record-panel.c:1026
 ctx	record	Start	开始
 # userland/desktop/wayland/record-panel.c:880

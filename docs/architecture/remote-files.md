@@ -1,6 +1,6 @@
 # Remote Files
 
-Status: design
+Status: SFTP servers are shown read-only; writing, SMB and the window are to come
 
 This document describes how Remote Files shows a place on a server (SFTP, SMB
 and later others) as a folder of the home, and where each part of that work
@@ -24,6 +24,13 @@ lost because a connection ended.
 
 A server that stops answering, or a parser that fails, affects only its own
 process and mount.
+
+The compositor starts `remotefilesd` for the user while
+`~/.local/share/keiland/remote/held` exists (the command makes that file when it
+needs the daemon); with no registration there is no process at all.  The command and the daemon
+are two packages, `remotefiles` and `remotefilesd`, built from the same
+directory of sources.  The mounts are read-only for now: the kernel refuses every
+change, and the part that keeps unsent changes is not part of the daemon.
 
 ## The backend port
 
@@ -600,6 +607,10 @@ environment carries a password.
 - One disconnection waits at a time (a second is refused with `EALREADY`), but a
   "now" takes the place of an "ask", which is answered `canceled`.  A child told
   to disconnect now that has not ended after 10 seconds is killed.
+- A serving child that answers a disconnection with no file open is ending.
+  The parent shows it off at once and takes its questions back; a connection
+  asked for meanwhile starts it again when it is gone, and another
+  disconnection is answered as for one that does not run.
 - A result that a child did not send is made up for it: success when it was told
   to disconnect now and ended with 0, else `lost`.  Every request gets one (a
   disconnection of a test only cancels it; the test's result answers that).
@@ -651,6 +662,45 @@ buffer go, on both sides of the socket, and `ol_json_parse` wipes its own copy
 of the text, so a password that passed through them does not stay on the heap.
 A client wipes what it built itself.
 
+## The command
+
+`remotefiles` (`command.c`, over the client's side of the protocol in
+`client.c`) does from a terminal what the app does:
+
+```
+remotefiles add URL [--name NAME] [--key FILE] [--no-login] [--no-remember] [--no-connect] [--password-fd N]
+remotefiles list
+remotefiles connect NAME [--password-fd N]
+remotefiles disconnect NAME [--force]
+remotefiles remove NAME [--force] [--discard]
+```
+
+- `URL` is `sftp://[user@]host[:port][/path]`; one with a password in it is
+  refused.  A name is matched without regard to capitals.
+- The exit status is 0, 1 when it could not be done, or 2 for a wrong call.
+  `list` writes one line per server: name, phase, URL and path, split by tabs.
+- The questions of the connection are asked on the controlling terminal
+  (`/dev/tty`), a password or a passphrase with the echo off; the terminal is
+  put back also when a signal ends the command.  `--password-fd` gives the
+  first password on a descriptor instead.  A password is never taken from an
+  argument or the environment.  Without a terminal and without that
+  descriptor, a question ends the command with a note to run it in a terminal.
+- A "no", or the end of input at a prompt, cancels the question, and any
+  question that the same try asks after it.
+- `connect` waits until the server is connected or has not taken the
+  connection.  A server that cannot be reached is a failure of the command,
+  though the parent keeps trying.
+- `disconnect` and `remove` do not break open files or lose changes that were
+  not sent: `--force` disconnects anyway, `--discard` removes anyway.
+
+The client (`client.h`) is what a program links to talk to the parent without
+waiting.  When the parent is not there it keeps `held` in place and opens the
+watch again every 2 seconds, once more shortly before the 15th second, and
+then counts the parent as absent and looks every 10 seconds.
+
+`tests/remote-command-host-test.sh` runs the command against the real parent
+and children on a host.
+
 ## The child
 
 A child (`child.c`) is `remotefilesd` started by the parent with its socket as
@@ -664,10 +714,14 @@ descriptor 3; START says what it is for.
   taking over what an earlier child left.  The copies of the files read are in
   `<id>/cache/`; the mark of the boot START carries tells them apart from an
   earlier boot's (a serving START without a mark of 32 hexadecimal digits ends
-  the child with 78).  A mount that cannot be made leaves the
-  phase failed (`occupied`, `many` or `mount`) until a retry.  STATE is sent only
-  when something changed; the space is asked after the mount and every 60
-  seconds.
+  the child with 78).  While programs keep files open of the mount an earlier
+  child left, the mount is busy: the child stays `connecting` without a limit,
+  tries it again every 2 seconds (at once on a retry) and mounts when the files
+  are closed.  Meanwhile what was already fetched reads and the rest answers
+  `EIO`, as what a daemon that went had open is not taken over.  Another mount
+  that cannot be made leaves the phase failed (`occupied`, `many` or `mount`)
+  until a retry.  STATE is sent only when something changed; the space is asked
+  after the mount and every 60 seconds.
 - **A question** is first answered from the account's secret store (a password
   or a passphrase, once for each try).  Else QUESTION goes to the parent: with
   `answered` false when nobody answers (the try ends and the phase is

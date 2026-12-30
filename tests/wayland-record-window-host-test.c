@@ -17,10 +17,24 @@
  *             window's popup, a see-through corner on the appearance's ground
  *   cursor    drawn while the pointer is over the window, not while another
  *             window is over that point
+ *   secret    no cursor while a dialog, the on-screen keyboard or a screen of
+ *             the compositor is at the pointer (the compositor's own rule of
+ *             a secret's place, input-secret.c)
+ *   drag      the window's own client's drag with its icon; another client's
+ *             drag only as the arrow
+ *   mark      the picture's mark (kwl_record_window_mark): the same while a
+ *             dialog is typed into or another window changes, another for a
+ *             commit of the window's parts and the pointer's moves over it,
+ *             minimized or on another desktop too
+ *   nested    a sheet hung under the window's sheet is the window's too
+ *   opacity   the windows' opacity setting does not thin the picture's parts
+ *   large     a window over the GPU's largest image is refused
  *   hidden    half off the desktop and minimized, drawn whole
  *   scale     at 125 % an even picture of the window's size
  *   size      a window of another size ends the recording; one too small
  *             is refused
+ *   head      a second display's own pass (heads.c) draws the recording's
+ *             panel there, and is drawn again while the panel is on it
  *   screen    the frame's own pass gives the same bytes with the window's
  *             pass before it as without
  *   gone      the window destroyed while two frames that draw it are in
@@ -96,7 +110,27 @@ static struct window menu;
 static struct window edge;
 static struct window sheet;
 static struct window other_menu;
+static struct window nested;
 static struct kwl_import arrow;
+
+/* The opacity of the windows as the drawing read it. */
+static float opacity_drawn;
+
+/* What the compositor shows over the desktop, played. */
+static int dialog_shows;
+static int keyboard_shows;
+static int menu_shows;
+static int power_shows;
+
+/* Another client, its drag's origin and its drag's icon. */
+static struct kwl_client other_client;
+static struct window drag_icon;
+static struct kwl_object other_origin;
+
+/* The recording's panel, played: whether it is on the other displays, and the passes that drew it. */
+static int panel_spreads;
+static unsigned panel_draws;
+static unsigned panel_output;
 
 /* The stops record-window.c asked, and the checks. */
 static unsigned stops;
@@ -120,6 +154,13 @@ static void expect_at(const char *what, VkExtent2D extent, int32_t x, int32_t y,
 static void draw_screen(int with_window, uint8_t *out);
 static void case_picture(void);
 static void case_cursor(void);
+static void case_secret(void);
+static void case_drag(void);
+static void case_mark(void);
+static void case_head(void);
+static void case_nested(void);
+static void expect_mark(const char *what, int changed);
+static void expect_cursor(const char *what, int drawn);
 static void case_hidden(void);
 static void case_scale(void);
 static void case_screen(void);
@@ -135,6 +176,11 @@ main(
 	scene();
 	case_picture();
 	case_cursor();
+	case_secret();
+	case_drag();
+	case_mark();
+	case_head();
+	case_nested();
 	case_hidden();
 	case_scale();
 	case_screen();
@@ -215,6 +261,314 @@ case_cursor(
 	check(draw_picture(extent, 1), "drawn");
 	expect_at("no cursor of a point under another window", extent, 81, 81, red);
 	server.arrow = NULL;
+}
+
+/* No cursor while something of the compositor's is at the pointer: its place would tell what is typed there. */
+static void
+case_secret(
+	void)
+{
+	server.arrow = &arrow;
+	server.pointer_x = 23;
+	server.pointer_y = 150;
+	expect_cursor("the cursor with nothing over it", 1);
+	dialog_shows = 1;
+	expect_cursor("no cursor while a dialog shows", 0);
+	dialog_shows = 0;
+	keyboard_shows = 1;
+	expect_cursor("no cursor on the on-screen keyboard", 0);
+	keyboard_shows = 0;
+	server.pointer_secret = 1U;
+	expect_cursor("no cursor of a place set while a secret was typed", 0);
+	server.pointer_secret = 0U;
+	menu_shows = 1;
+	expect_cursor("no cursor while a menu is open", 0);
+	menu_shows = 0;
+	power_shows = 1;
+	expect_cursor("no cursor while the power dialog shows", 0);
+	power_shows = 0;
+	server.home_to = 1.0f;
+	expect_cursor("no cursor over App Home", 0);
+	server.home_to = 0.0f;
+	server.wiseview = 1.0f;
+	expect_cursor("no cursor over Wiseview", 0);
+	server.wiseview = 0.0f;
+	expect_cursor("the cursor again", 1);
+	server.arrow = NULL;
+}
+
+/* A drag's icon goes into the picture only when the window's own client drags. */
+static void
+case_drag(
+	void)
+{
+	VkExtent2D extent = { 160U, 140U };
+
+	server.arrow = &arrow;
+	server.pointer_x = 23;
+	server.pointer_y = 120;
+	server.dnd_active = 1U;
+	server.dnd_icon = &drag_icon.surface;
+
+	/* The window's own client's drag: its icon and the arrow. */
+	drag_icon.surface.client = &client;
+	other_origin.client = &client;
+	server.dnd_origin = &other_origin;
+	check(draw_picture(extent, 1), "drawn");
+	expect_at("its own drag's icon", extent, 25, 115, cyan);
+
+	/* Another client's: the arrow alone. */
+	drag_icon.surface.client = &other_client;
+	other_origin.client = &other_client;
+	check(draw_picture(extent, 1), "drawn");
+	expect_at("not another's drag's icon", extent, 25, 115, red);
+	expect_at("the arrow of another's drag", extent, 4, 101, white);
+
+	/* Another's drag over something secret: nothing. */
+	dialog_shows = 1;
+	check(draw_picture(extent, 1), "drawn");
+	expect_at("no arrow of a drag over a dialog", extent, 4, 101, red);
+	dialog_shows = 0;
+
+	server.dnd_active = 0U;
+	server.dnd_icon = NULL;
+	server.dnd_origin = NULL;
+	server.arrow = NULL;
+}
+
+/*
+ * The picture's mark changes only when the picture would: a frame drawn for a
+ * dialog's typing or another window must not make the recording take one.
+ */
+static void
+case_mark(
+	void)
+{
+	server.arrow = &arrow;
+	server.pointer_x = 23;
+	server.pointer_y = 150;
+	expect_mark("the first look", 1);
+	expect_mark("nothing happened", 0);
+
+	/* A commit of each of the window's parts, not of another's. */
+	lower.surface.adoptions++;
+	expect_mark("the window's commit", 1);
+	child.surface.adoptions++;
+	expect_mark("its sub-surface's commit", 1);
+	menu.surface.adoptions++;
+	expect_mark("its popup's commit", 1);
+	sheet.surface.adoptions++;
+	expect_mark("its sheet's commit", 1);
+	upper.surface.adoptions++;
+	other_menu.surface.adoptions++;
+	expect_mark("another window's commits", 0);
+
+	/* Places: a sub-surface's counts, the window's own on the desktop does not. */
+	child.surface.sub_x = 11;
+	expect_mark("its sub-surface moved", 1);
+	child.surface.sub_x = 10;
+	expect_mark("and back", 1);
+	server.pointer_x = 300;
+	server.pointer_y = 10;
+	expect_mark("the pointer left", 1);
+	server.pointer_x = 301;
+	expect_mark("its moves elsewhere", 0);
+	lower.surface.x += 1;
+	sheet.surface.x += 1;
+	expect_mark("the window moved as a whole", 0);
+	lower.surface.x -= 1;
+	sheet.surface.x -= 1;
+
+	/* The pointer over the window. */
+	server.pointer_x = 23;
+	server.pointer_y = 150;
+	expect_mark("the pointer back", 1);
+	server.pointer_x = 24;
+	expect_mark("its move over the window", 1);
+
+	/* While a dialog is typed into, the on-screen keyboard is pressed or a menu chosen from: the cursor goes, and nothing after. */
+	dialog_shows = 1;
+	expect_mark("a dialog opens over it", 1);
+	server.pointer_x = 30;
+	server.pointer_y = 151;
+	expect_mark("the pointer on the dialog", 0);
+	upper.surface.adoptions++;
+	expect_mark("a frame of the dialog's typing", 0);
+	dialog_shows = 0;
+	keyboard_shows = 1;
+	expect_mark("still no cursor, on the keyboard", 0);
+	server.pointer_x = 26;
+	expect_mark("its keys pressed with the pointer", 0);
+	keyboard_shows = 0;
+	menu_shows = 1;
+	expect_mark("a menu open", 0);
+	server.pointer_x = 31;
+	expect_mark("the pointer on the menu", 0);
+	menu_shows = 0;
+	expect_mark("the cursor again", 1);
+
+	/* Another client's drag shows the arrow alone: its icon changes nothing. */
+	other_origin.client = &other_client;
+	drag_icon.surface.client = &other_client;
+	server.dnd_active = 1U;
+	server.dnd_origin = &other_origin;
+	server.dnd_icon = &drag_icon.surface;
+	expect_mark("another's drag begins", 1);
+	drag_icon.surface.adoptions++;
+	expect_mark("another's icon changes", 0);
+	other_origin.client = &client;
+	drag_icon.surface.client = &client;
+	expect_mark("its own drag", 1);
+	drag_icon.surface.adoptions++;
+	expect_mark("its own icon changes", 1);
+	server.dnd_active = 0U;
+	server.dnd_origin = NULL;
+	server.dnd_icon = NULL;
+	expect_mark("the drag ends", 1);
+
+	/* Minimized and on another desktop, its commits still count. */
+	server.pointer_x = 300;
+	server.pointer_y = 10;
+	lower.surface.minimized = 1U;
+	expect_mark("minimized", 1);
+	lower.surface.adoptions++;
+	expect_mark("a commit while minimized", 1);
+	lower.surface.minimized = 0U;
+	lower.surface.desktop = 1U;
+	lower.surface.adoptions++;
+	expect_mark("a commit on another desktop", 1);
+	lower.surface.desktop = 0U;
+	server.arrow = NULL;
+}
+
+/*
+ * The pass of a second display (the extended desktop) draws the panel, which
+ * holds the chosen window's frame and count there, and is remembered so that
+ * the display is drawn again when the panel leaves it.
+ */
+static void
+case_head(
+	void)
+{
+	static struct kwl_list list;
+	struct kwl_head *head;
+
+	head = &compose.heads[0];
+	compose.display_mode = KWL_DISPLAYS_EXTENDED;
+	head->in_frame = 1U;
+	head->open = 1U;
+	head->x = TARGET_WIDTH;
+	head->width = TARGET_WIDTH;
+	head->height = TARGET_HEIGHT;
+	head->output.width = TARGET_WIDTH;
+	head->output.height = TARGET_HEIGHT;
+
+	/* The pointer far from that display, which would draw it for the cursor. */
+	server.pointer_x = 0;
+	server.pointer_y = 0;
+
+	panel_spreads = 1;
+	panel_draws = 0U;
+	kwl_list_reset(&list);
+	kwl_heads_record(&server, &list, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	check(panel_draws == 1U && panel_output == 1U, "the panel drawn on the second display");
+	check(head->showed != 0U, "that display is drawn again");
+
+	panel_spreads = 0;
+	kwl_list_reset(&list);
+	kwl_heads_record(&server, &list, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	check(head->showed == 0U, "then left as it is");
+	head->in_frame = 0U;
+	head->open = 0U;
+	kwl_compose_bind_forget(&compose);
+}
+
+/* The recording's panel (record-panel.c), played. */
+void
+kwl_record_panel_draw(
+	struct kwl_server *desktop,
+	struct kwl_list *command)
+{
+	(void)command;
+	panel_draws++;
+	panel_output = desktop->view_output;
+}
+
+int
+kwl_record_panel_spreads(void)
+{
+	return panel_spreads;
+}
+
+/*
+ * A sheet over the window's sheet belongs to the window: drawn, its own for
+ * what holds the picture and for a press; and the parts are drawn as opaque
+ * as they are whatever the windows' opacity is set to.
+ */
+static void
+case_nested(
+	void)
+{
+	VkExtent2D extent = { 160U, 140U };
+	struct kwl_object *found;
+	struct kwl_object **link;
+
+	/* A second sheet, hung under the first, over a part of the window. */
+	make_window(&nested, 20U, 20U, cyan, KWL_TOPLEVEL);
+	nested.surface.parent_window = &sheet.surface;
+	nested.surface.x = 140;
+	nested.surface.y = 30;
+	nested.surface.map_order = 4U;
+
+	server.window_opacity = 0.5f;
+	opacity_drawn = 0.0f;
+	check(draw_picture(extent, 1), "drawn");
+	expect_at("a sheet of the sheet", extent, 125, 15, cyan);
+	check(opacity_drawn == 1.0f, "the parts drawn at full opacity");
+	check(server.window_opacity == 0.5f, "the setting given back");
+	server.window_opacity = 1.0f;
+	check(kwl_record_window_owns(&nested.surface), "the nested sheet is its own");
+	found = kwl_record_window_at(&server, 145, 35);
+	check(found == &lower.surface, "a press on the nested sheet is the window's");
+
+	/* It goes again. */
+	for (link = &client.objects; *link != NULL; ) {
+		if (*link == &nested.surface || *link == &nested.top) {
+			*link = (*link)->next;
+			continue;
+		}
+		link = &(*link)->next;
+	}
+}
+
+/* Looks at the mark and says whether it changed since the look before. */
+static void
+expect_mark(
+	const char *what,
+	int changed)
+{
+	static uint64_t before;
+	uint64_t mark;
+
+	mark = kwl_record_window_mark(&server);
+	check(mark != 0U && (mark != before) == (changed != 0), what);
+	before = mark;
+}
+
+/* The arrow at the pointer's place in the picture, or the window there. */
+static void
+expect_cursor(
+	const char *what,
+	int drawn)
+{
+	VkExtent2D extent = { 160U, 140U };
+	struct colour colour;
+
+	colour = red;
+	if (drawn)
+		colour = white;
+	check(draw_picture(extent, 1), "drawn");
+	expect_at(what, extent, 4, 131, colour);
 }
 
 /* Hidden from the desktop, the picture is the same. */
@@ -304,6 +658,16 @@ case_size(
 	lower.width = 127U;
 	error = kwl_record_window_ready(&server, &lower.surface, &extent);
 	check(error == ERANGE, "too small");
+	lower.width = 160U;
+
+	/* Past the GPU's largest image, and past what the recorder takes. */
+	server.gpu_device.max_dimension = 150U;
+	error = kwl_record_window_ready(&server, &lower.surface, &extent);
+	check(error == E2BIG, "too large for the GPU");
+	server.gpu_device.max_dimension = 0U;
+	lower.width = 16386U;
+	error = kwl_record_window_ready(&server, &lower.surface, &extent);
+	check(error == E2BIG, "too large for the recorder");
 	lower.width = 160U;
 }
 
@@ -554,6 +918,20 @@ scene(
 
 	/* The compositor's arrow. */
 	fill_image(&arrow, 8U, 8U, white, 0U);
+
+	/* A drag's icon, ten units off the pointer, of no window. */
+	other_client.server = &server;
+	fill_image(&drag_icon.image, 20U, 20U, cyan, 0U);
+	drag_icon.width = 20U;
+	drag_icon.height = 20U;
+	drag_icon.surface.kind = KWL_SURFACE;
+	drag_icon.surface.client = &client;
+	drag_icon.surface.current = &drag_icon.buffer;
+	drag_icon.surface.shm_image = &drag_icon.image;
+	drag_icon.surface.offset_x = 10;
+	drag_icon.surface.offset_y = 10;
+	drag_icon.buffer.client = &client;
+	drag_icon.buffer.shm = (void *)&drag_icon;
 }
 
 /* A surface with a buffer and an image of one colour, a toplevel, a popup or neither. */
@@ -917,6 +1295,7 @@ kwl_viewport_source(
 	float *uv)
 {
 	(void)surface;
+	opacity_drawn = server.window_opacity;
 	uv[0] = 0.0f;
 	uv[1] = 0.0f;
 	uv[2] = 1.0f;
@@ -933,13 +1312,31 @@ kwl_sheet_parent(
 	return surface->parent_window;
 }
 
-/* One display. */
-unsigned
-kwl_window_output(
-	struct kwl_object *surface)
+/* No wallpaper, and no system dialog's darkening on a second display. */
+const struct kwl_import *
+kwl_glass_wallpaper(
+	struct kwl_server *desktop)
 {
-	(void)surface;
-	return 0U;
+	(void)desktop;
+	return NULL;
+}
+
+void
+kwl_admin_ask_draw_head(
+	struct kwl_server *desktop,
+	struct kwl_list *command)
+{
+	(void)desktop;
+	(void)command;
+}
+
+void
+kwl_key_ask_draw_head(
+	struct kwl_server *desktop,
+	struct kwl_list *command)
+{
+	(void)desktop;
+	(void)command;
 }
 
 /* App Home shut. */
@@ -992,7 +1389,138 @@ int
 kwl_system_dialog_showing(
 	void)
 {
+	return dialog_shows;
+}
+
+/* No rest of a security key's PIN. */
+int
+kwl_key_view_draining(
+	struct kwl_server *desktop)
+{
+	(void)desktop;
 	return 0;
+}
+
+/* No password field of an application, and an ordinary text field focused. */
+int
+kwl_text_input_secret(
+	struct kwl_server *desktop)
+{
+	(void)desktop;
+	return 0;
+}
+
+int
+kwl_text_input_enabled(
+	struct kwl_server *desktop)
+{
+	(void)desktop;
+	return 1;
+}
+
+int
+kwl_network_secret(
+	void)
+{
+	return 0;
+}
+
+/* The on-screen keyboard, played: it shows when a test says so, over every point. */
+int
+kwl_keyboard_at(
+	int32_t x,
+	int32_t y)
+{
+	(void)x;
+	(void)y;
+	return keyboard_shows;
+}
+
+int
+kwl_keyboard_showing(
+	void)
+{
+	return keyboard_shows;
+}
+
+/* The compositor's screens a test opens: a menu, and the others shut. */
+int
+kwl_menu_is_open(
+	void)
+{
+	return menu_shows;
+}
+
+int
+kwl_network_is_open(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_bluetooth_is_open(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_cloud_is_open(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_power_menu_is_open(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_volume_is_open(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_status_panel_is_open(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_arrange_showing(
+	struct kwl_server *desktop)
+{
+	(void)desktop;
+	return 0;
+}
+
+int
+kwl_notify_log_showing(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_bluetooth_ask_showing(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_power_dialog_showing(
+	struct kwl_server *desktop)
+{
+	(void)desktop;
+	return power_shows;
 }
 
 int
@@ -1005,30 +1533,6 @@ kwl_bridge_cursor_takes(
 
 int
 kwl_scanout_cursor_hidden(
-	struct kwl_server *desktop)
-{
-	(void)desktop;
-	return 0;
-}
-
-int
-kwl_input_secret(
-	struct kwl_server *desktop)
-{
-	(void)desktop;
-	return 0;
-}
-
-int
-kwl_log_frames(
-	struct kwl_server *desktop)
-{
-	(void)desktop;
-	return 0;
-}
-
-int
-kwl_pointer_hidden(
 	struct kwl_server *desktop)
 {
 	(void)desktop;

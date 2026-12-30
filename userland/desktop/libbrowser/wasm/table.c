@@ -9,7 +9,9 @@
  * The tables and the globals of WebAssembly, bodies that instances share.
  *
  * A table's items are references in memory outside the heap, which its body's
- * visit hands to the collector; every write tells the collector of it.  A
+ * visit hands to the collector; every write tells the collector of it.  The
+ * collector is told of the items' memory too, so that it brings a collection
+ * nearer.  A
  * global is 64 bits of a number or one reference; the place of its bits never
  * moves, so that an instance keeps the address.
  */
@@ -22,9 +24,11 @@
 
 static void table_visit(struct vm_visitor *visitor, struct vm_cell *cell);
 static void table_finalize(struct vm_heap *heap, struct vm_native *native);
+static size_t table_external(const struct vm_native *native);
+static void table_tell(struct vm_heap *heap, struct wasm_table *table);
 static void variable_visit(struct vm_visitor *visitor, struct vm_cell *cell);
 static int table_holds(const struct wasm_table *table, uint32_t index, uint32_t count);
-static int table_make_room(struct wasm_table *table, uint32_t count);
+static int table_make_room(struct vm_heap *heap, struct wasm_table *table, uint32_t count);
 static void table_put(struct vm_heap *heap, struct wasm_table *table, uint32_t index, uint32_t count, vm_value value);
 
 /* A table's body: the items are visited, and go with it. */
@@ -32,7 +36,7 @@ static const struct vm_native_class table_class = {
 	{ "wasm-table", table_visit, NULL, VM_CELL_NATIVE, NULL, NULL, NULL },
 	NULL,
 	table_finalize,
-	NULL,
+	table_external,
 	0U
 };
 
@@ -104,6 +108,7 @@ wasm_table_new(
 	table->room = limits.minimum;
 	if (limits.minimum != 0U)
 		vm_write_range(heap, native, items, limits.minimum);
+	table_tell(heap, table);
 
 	/* Succeeded: the value of the body. */
 	*result = vm_value_cell(native);
@@ -177,7 +182,7 @@ wasm_table_grow(
 
 	/* The items may need more memory. */
 	if (wanted > table->room) {
-		error = table_make_room(table, (uint32_t)wanted);
+		error = table_make_room(heap, table, (uint32_t)wanted);
 		if (error != 0)
 			return -1;
 	}
@@ -426,7 +431,7 @@ table_visit(
 		vm_visit_values(visitor, table->raw.items, table->raw.count);
 }
 
-/* Frees the items of a dead table. */
+/* Frees the items of a dead table, and takes back what the collector was told. */
 static void
 table_finalize(
 	struct vm_heap *heap,
@@ -434,12 +439,45 @@ table_finalize(
 {
 	struct wasm_table *table;
 
-	/* The heap counts nothing of them. */
-	(void)heap;
-
-	/* A body that is all zero has no items. */
+	/* A body that is all zero was told of nothing and has no items. */
 	table = (struct wasm_table *)(void *)native;
+	if (table->told != 0U)
+		vm_heap_external(heap, -(ptrdiff_t)table->told);
 	free(table->raw.items);
+}
+
+/* Reports the bytes outside the heap that a table's body keeps. */
+static size_t
+table_external(
+	const struct vm_native *native)
+{
+	const struct wasm_table *table;
+
+	/* Those it told of. */
+	table = (const struct wasm_table *)(const void *)native;
+	return table->told;
+}
+
+/*
+ * Tells the collector of the memory the items now take, which only grows while
+ * the table lives.  The most items take far less than the heap's signed count
+ * can hold, on any machine.
+ */
+static void
+table_tell(
+	struct vm_heap *heap,
+	struct wasm_table *table)
+{
+	size_t bytes;
+
+	/* The bytes the items may use, and nothing when it is what was told. */
+	bytes = (size_t)table->room * sizeof(*table->raw.items);
+	if (bytes <= table->told)
+		return;
+
+	/* The body keeps them until it dies. */
+	vm_heap_external(heap, (ptrdiff_t)(bytes - table->told));
+	table->told = bytes;
 }
 
 /* Visits the reference of a global. */
@@ -476,6 +514,7 @@ table_holds(
  */
 static int
 table_make_room(
+	struct vm_heap *heap,
 	struct wasm_table *table,
 	uint32_t count)
 {
@@ -501,6 +540,7 @@ table_make_room(
 		return ENOMEM;
 	table->raw.items = items;
 	table->room = (uint32_t)room;
+	table_tell(heap, table);
 
 	/* Succeeded. */
 	return 0;

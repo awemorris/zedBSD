@@ -7,7 +7,8 @@
 
 /*
  * Host test of the boot menu's state (bootloader/common/boot-menu.c,
- * boot-menu-config.c, boot-menu-edits.c and boot-menu-options.c), linked with the configuration editor, the loader's two
+ * boot-menu-config.c, boot-menu-edits.c, boot-menu-options.c,
+ * boot-menu-recovery.c and boot-menu-cli.c), linked with the configuration editor, the loader's two
  * parsers and the list of kernels and images.
  *
  * Every screen is written out as a block of text and compared with a block
@@ -68,7 +69,8 @@
 /* The text of the screen that saves, under its title, for each state of zedbsd.cfg. */
 #define SAVE_SUB_GOOD "Written to zedbsd.cfg on the EFI partition. The file there now is kept as zedbsd.bak."
 #define SAVE_SUB_ABSENT "Written to zedbsd.cfg on the EFI partition."
-#define SAVE_SUB_REPLACED "Written to zedbsd.cfg on the EFI partition. The file there now cannot be used and is replaced."
+#define SAVE_SUB_REJECTED "Written to zedbsd.cfg on the EFI partition. The file there now cannot be used and is kept as zedbsd.bad."
+#define SAVE_SUB_UNREADABLE "Written to zedbsd.cfg on the EFI partition. The file there now cannot be read."
 #define SAVE_WARNING "If the system does not come up with the new settings, the next start uses the old ones."
 
 /* The refusals of a line changed by hand. */
@@ -159,6 +161,19 @@ static void test_edits_before(void);
 static void test_broken(void);
 static void test_refusal_first(void);
 static void test_long_line(void);
+static void expect_text_of(const char *what, const struct zbl_config *config, const char *wanted);
+static void expect_special(const char *name, const char *wanted);
+static void open_recovery(void);
+static void open_cli(void);
+static enum zbl_menu_action command(const char *line);
+static enum zbl_menu_action expect_output(const char *line, const char *wanted);
+static void test_recovery(void);
+static void test_failed(void);
+static void test_cli(void);
+static void test_cli_many(void);
+static void test_cli_room(void);
+static void test_cli_equals_screens(void);
+static void test_list_once(void);
 
 int
 main(void)
@@ -188,6 +203,13 @@ main(void)
 	test_broken();
 	test_refusal_first();
 	test_long_line();
+	test_recovery();
+	test_failed();
+	test_cli();
+	test_cli_many();
+	test_cli_room();
+	test_cli_equals_screens();
+	test_list_once();
 	test_random();
 	printf("%d checks, %d failed\n", checks, failures);
 	printf("%s\n", failures == 0 ? "PASS" : "FAIL");
@@ -360,6 +382,10 @@ screen(void)
 			APPEND("%c%c _%s_\n", index == page.selected ? '>' : ' ', row.off ? 'x' : ' ', row.name);
 			continue;
 		}
+		if (row.kind == ZBL_MENU_ROW_TEXT) {
+			APPEND("  | %s\n", row.name);
+			continue;
+		}
 		APPEND("%c%c %s%s", index == page.selected ? '>' : ' ', row.off ? 'x' : ' ', marks[row.mark], row.name);
 		if (row.detail[0] != '\0')
 			APPEND("  [%s]", row.detail);
@@ -379,6 +405,8 @@ screen(void)
 		APPEND("space: %s\n", page.space);
 	if (strcmp(page.enter, "choose") != 0)
 		APPEND("enter: %s\n", page.enter);
+	if (page.console)
+		APPEND("console\n");
 #undef APPEND
 	return screen_text;
 }
@@ -567,14 +595,26 @@ test_mock_screens(void)
 		    ">  (*) data.img  [keeps changes, 2 GB]\n"
 		    "   ( ) data-test.img  [keeps changes, 512 MB]\n");
 
-	/* The other screens have their title and no row yet. */
+	/* The recovery and the command line, with nothing on the disk. */
 	machine_reset(PARTITION_CFG);
 	start();
-	expect(choose("Recovery") == ZBL_MENU_DRAW, "recovery");
-	expect_text("recovery", screen(), "# Recovery\n");
+	expect(choose("Recovery") == ZBL_MENU_LIST, "recovery");
+	zbl_menu_listed(&menu, 1);
+	expect_text("recovery", screen(),
+		    "# Recovery\n"
+		    "sub: Starts a system image from the EFI partition with a text console. The installed system is not used and stays as it is.\n"
+		    "  = Image\n"
+		    "  = No system was found.\n"
+		    "warning: No system image on the EFI partition. Copy rootfs-VERSION.img, vmunix-VERSION and data.img to it.\n");
 	press(ZBL_MENU_KEY_ESCAPE);
 	expect(choose("Command line") == ZBL_MENU_DRAW, "cli");
-	expect_text("cli", screen(), "# Command line\n");
+	expect_text("cli", screen(),
+		    "# Command line\n"
+		    "sub: Everything the menu does, typed.\n"
+		    "  | zedBSD boot loader. Type help for the commands.\n"
+		    ">  _> _\n"
+		    "enter: run\n"
+		    "console\n");
 	press(ZBL_MENU_KEY_ESCAPE);
 	choose("Choose what to start");
 	expect(choose("Options") == ZBL_MENU_DRAW, "options");
@@ -2167,8 +2207,8 @@ test_save(void)
 	} cases[] = {
 		{ ZBL_BOOT_FILE_GOOD, SAVE_SUB_GOOD },
 		{ ZBL_BOOT_FILE_ABSENT, SAVE_SUB_ABSENT },
-		{ ZBL_BOOT_FILE_REJECTED, SAVE_SUB_REPLACED },
-		{ ZBL_BOOT_FILE_UNREADABLE, SAVE_SUB_REPLACED },
+		{ ZBL_BOOT_FILE_REJECTED, SAVE_SUB_REJECTED },
+		{ ZBL_BOOT_FILE_UNREADABLE, SAVE_SUB_UNREADABLE },
 	};
 	const struct zbl_config *result;
 	struct zbl_menu_page page;
@@ -2441,6 +2481,955 @@ test_long_line(void)
 	expect(page.console == 1, "the command line");
 }
 
+/* The line under the title of a recovery and of the command line. */
+#define RECOVERY_SUB "sub: Starts a system image from the EFI partition with a text console. The installed system is not used and stays as it is.\n"
+#define CLI_HEAD "# Command line\nsub: Everything the menu does, typed.\n"
+#define GREETING "zedBSD boot loader. Type help for the commands."
+
+/* What a recovery of the given version and data image boots. */
+#define RECOVERY_CFG(version, data) \
+	"kernel=vmunix-" version "\n" \
+	"overlay-root=boot0:rootfs-" version ".img\n" \
+	"overlay-data=boot0:" data "\n" \
+	"login=console\n" \
+	"kmsg=console\n" \
+	"init=/bin/sh\n"
+
+/* The reason a failed start gives in these tests. */
+#define REASON "The kernel /boot/vmunix was not found on the zedBSD partition."
+
+/* The partition's configuration that boots the kernel before. */
+#define OLD_CFG "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE SWAP_LINE "login=graphical\n"
+
+/* The help the command line writes. */
+#define HELP_TEXT \
+	"show            what would be started\n" \
+	"ls [PART]       kernels and images\n" \
+	"kernel NAME     choose the kernel\n" \
+	"system NAME     choose the system image, or partition [N]\n" \
+	"data NAME       choose the data image\n" \
+	"set NAME=VALUE  add an option\n" \
+	"unset NAME      take an option away\n" \
+	"before          take the settings before\n" \
+	"boot            start once\n" \
+	"save            save as the usual start\n" \
+	"menu            back to the menu\n"
+
+/* Compares the whole text of a configuration. */
+static void
+expect_text_of(const char *what, const struct zbl_config *config, const char *wanted)
+{
+	static char got[ZBL_KERN_CONFIG_FILE_MAX + 1];
+	struct zbl_config_report report;
+
+	expect(config != NULL, what);
+	if (config == NULL)
+		return;
+	memcpy(got, config->text, config->size);
+	got[config->size] = '\0';
+	expect_text(what, got, wanted);
+	expect(zbl_config_check(config->text, config->size, ZBL_CONFIG_FOR_BOOT, VOLUME_UUID, &workspace, &report), what);
+}
+
+/* Takes the row of that name and checks that it boots the text of a recovery or of the kernel before. */
+static void
+expect_special(const char *name, const char *wanted)
+{
+	expect(choose(name) == ZBL_MENU_BOOT, name);
+	expect(zbl_menu_result(&menu) == &menu.special, name);
+	expect_text_of(name, zbl_menu_result(&menu), wanted);
+}
+
+/* Opens the recovery from the main screen, reading the disk when asked to. */
+static void
+open_recovery(void)
+{
+	if (choose("Recovery") == ZBL_MENU_LIST)
+		zbl_menu_listed(&menu, 1);
+}
+
+/* Opens the command line from the main screen, reading the disk when asked to. */
+static void
+open_cli(void)
+{
+	if (choose("Command line") == ZBL_MENU_LIST)
+		zbl_menu_listed(&menu, 1);
+}
+
+/* Types a command and Enter. */
+static enum zbl_menu_action
+command(const char *line)
+{
+	type_text(line);
+	return press(ZBL_MENU_KEY_ENTER);
+}
+
+/* Types a command and compares what it adds to the output. */
+static enum zbl_menu_action
+expect_output(const char *line, const char *wanted)
+{
+	static char got[ZBL_MENU_LOG_SIZE + 1];
+	enum zbl_menu_action action;
+	size_t before;
+	size_t added;
+
+	before = menu.log_length;
+	action = command(line);
+	added = menu.log_length - before;
+	memcpy(got, menu.log + before, added);
+	got[added] = '\0';
+	expect_text(line, got, wanted);
+	return action;
+}
+
+/* The images a recovery offers, the data it takes and the text it boots. */
+static void
+test_recovery(void)
+{
+	struct zbl_menu_page page;
+
+	/* The example's two images, and nothing before the disk is read. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	expect(choose("Recovery") == ZBL_MENU_LIST, "recovery asks for the disk");
+	expect_text("reading", screen(), "# Recovery\n" RECOVERY_SUB "  = Reading the disk.\n");
+	zbl_menu_listed(&menu, 1);
+	expect_text("two images", screen(),
+		    "# Recovery\n"
+		    RECOVERY_SUB
+		    "  = Image\n"
+		    ">  rootfs-UAT-35.img  [UAT-35]\n"
+		    "   rootfs-UAT-34.img  [UAT-34]\n");
+	expect_special("rootfs-UAT-34.img", RECOVERY_CFG("UAT-34", "data.img"));
+	expect_special("rootfs-UAT-35.img", RECOVERY_CFG("UAT-35", "data.img"));
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect(strcmp(selected_name(), "Recovery") == 0, "back on the main screen");
+
+	/* What was chosen on Choose stays and has no part in a recovery. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	choose("Choose what to start");
+	open_list("System");
+	choose("rootfs-UAT-35.img");
+	press(ZBL_MENU_KEY_ESCAPE);
+	open_recovery();
+	expect_special("rootfs-UAT-34.img", RECOVERY_CFG("UAT-34", "data.img"));
+	press(ZBL_MENU_KEY_ESCAPE);
+	choose("Choose what to start");
+	expect_config("the choice stays", IMAGE_CFG);
+
+	/* data-recovery.img comes before data.img, data.img before the rest, and then the first of the list. */
+	machine_reset(PARTITION_CFG);
+	add_item("rootfs-UAT-35.img", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("vmunix-UAT-35", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("data.img", 1 << 20, 2026, 12, 28, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("data-recovery.img", 1 << 20, 2026, 12, 1, 10, 0, ZBL_BOOT_PLACE_FAT);
+	start();
+	open_recovery();
+	expect_special("rootfs-UAT-35.img", RECOVERY_CFG("UAT-35", "data-recovery.img"));
+
+	machine_reset(PARTITION_CFG);
+	add_item("rootfs-UAT-35.img", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("vmunix-UAT-35", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("data-x.img", 1 << 20, 2026, 12, 1, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("data-test.img", 1 << 20, 2026, 12, 28, 10, 0, ZBL_BOOT_PLACE_FAT);
+	start();
+	open_recovery();
+	expect_special("rootfs-UAT-35.img", RECOVERY_CFG("UAT-35", "data-test.img"));
+
+	/* The saved settings, broken or naming another volume, have no part in it. */
+	machine_reset("#x\nkernel=\n" PARTITION_CFG "boot0=UUID=0000-0000\nmenu.option=a b\n");
+	add_example();
+	start();
+	open_recovery();
+	expect_special("rootfs-UAT-35.img", RECOVERY_CFG("UAT-35", "data.img"));
+
+	machine_reset(NULL);
+	add_example();
+	start();
+	open_recovery();
+	expect_special("rootfs-UAT-34.img", RECOVERY_CFG("UAT-34", "data.img"));
+
+	/* An image without its kernel or without a data image cannot be taken. */
+	machine_reset(PARTITION_CFG);
+	add_item("rootfs-UAT-35.img", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("rootfs-UAT-33.img", 1 << 20, 2026, 12, 27, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("vmunix-UAT-35", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	start();
+	open_recovery();
+	expect_text("off rows", screen(),
+		    "# Recovery\n"
+		    RECOVERY_SUB
+		    "  = Image\n"
+		    ">x rootfs-UAT-35.img  [no data image]\n"
+		    " x rootfs-UAT-33.img  [no kernel of this version]\n");
+	expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_NONE, "a row that is off does nothing");
+	expect(zbl_menu_result(&menu) == NULL, "nothing booted");
+
+	/* A kernel on a partition does not go with an image. */
+	machine_reset(PARTITION_CFG);
+	add_partition(2, (uint64_t)459 << 30, ROOT_GUID);
+	add_item("rootfs-UAT-35.img", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("vmunix-UAT-35", 1 << 20, 2026, 12, 29, 10, 0, 2);
+	add_item("data.img", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	start();
+	open_recovery();
+	expect_text("a partition's kernel is not one", screen(),
+		    "# Recovery\n"
+		    RECOVERY_SUB
+		    "  = Image\n"
+		    ">x rootfs-UAT-35.img  [no kernel of this version]\n");
+
+	/* rootfs.img carries no version and goes with vmunix. */
+	machine_reset(PARTITION_CFG);
+	add_item("rootfs.img", 1 << 20, 2026, 12, 30, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("rootfs-UAT-35.img", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("vmunix", 1 << 20, 2026, 12, 30, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("vmunix-UAT-35", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("data.img", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	start();
+	open_recovery();
+	expect_text("three images", screen(),
+		    "# Recovery\n"
+		    RECOVERY_SUB
+		    "  = Image\n"
+		    ">  rootfs.img\n"
+		    "   rootfs-UAT-35.img  [UAT-35]\n");
+	expect_special("rootfs.img",
+		       "kernel=vmunix\n"
+		       "overlay-root=boot0:rootfs.img\n"
+		       "overlay-data=boot0:data.img\n"
+		       "login=console\n"
+		       "kmsg=console\n"
+		       "init=/bin/sh\n");
+
+	/* A data image whose name the file cannot hold is refused and the screen stays. */
+	machine_reset(PARTITION_CFG);
+	add_item("rootfs-UAT-35.img", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("vmunix-UAT-35", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("data-a:b.img", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	start();
+	open_recovery();
+	expect(choose("rootfs-UAT-35.img") == ZBL_MENU_DRAW, "refused");
+	expect(zbl_menu_result(&menu) == NULL, "nothing booted");
+	expect_text("why", page_warning(), "These settings cannot be written: bad-value.");
+
+	/* No image at all. */
+	machine_reset(PARTITION_CFG);
+	add_item("vmunix", 1 << 20, 2026, 12, 30, 10, 0, ZBL_BOOT_PLACE_FAT);
+	add_item("data.img", 1 << 20, 2026, 12, 29, 10, 0, ZBL_BOOT_PLACE_FAT);
+	start();
+	open_recovery();
+	expect_text("no system", screen(),
+		    "# Recovery\n"
+		    RECOVERY_SUB
+		    "  = Image\n"
+		    "  = No system was found.\n"
+		    "warning: No system image on the EFI partition. Copy rootfs-VERSION.img, vmunix-VERSION and data.img to it.\n");
+	expect(press(ZBL_MENU_KEY_ENTER) == ZBL_MENU_NONE, "nothing to take");
+	zbl_menu_page(&menu, &page);
+	expect(page.selected == page.rows, "nothing selected");
+	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_DRAW, "back");
+}
+
+/* The failed screen of a failed start, its rows and what each does. */
+static void
+test_failed(void)
+{
+	static const char before_text[] = "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE;
+	static struct zbl_config broken;
+	struct zbl_menu_page page;
+	unsigned index;
+
+	/* The kernel before is offered on the partition the saved settings boot. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	expect(zbl_menu_fail(&menu, REASON, &saved_config) == ZBL_MENU_LIST, "the disk is asked for");
+	zbl_menu_listed(&menu, 1);
+	expect_text("failed", screen(),
+		    "# zedBSD could not be started\n"
+		    "sub: " REASON "\n"
+		    ">  Start the kernel before  [vmunix.old]\n"
+		    "   Choose what to start\n"
+		    "   Recovery\n"
+		    "   Command line\n"
+		    "  -\n"
+		    "   Restart\n");
+	expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "nothing counts");
+	expect_special("Start the kernel before", OLD_CFG);
+	expect(memcmp(saved_config.text, PARTITION_CFG, strlen(PARTITION_CFG)) == 0, "the saved text stays");
+
+	/* The other rows go on and Escape comes back. */
+	expect(choose("Choose what to start") == ZBL_MENU_DRAW, "choose");
+	zbl_menu_page(&menu, &page);
+	expect_text("choose", page.title, "Choose what to start");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect(strcmp(selected_name(), "Choose what to start") == 0, "back on the failed screen");
+	expect(choose("Recovery") == ZBL_MENU_DRAW, "recovery");
+	zbl_menu_page(&menu, &page);
+	expect_text("recovery", page.title, "Recovery");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect(choose("Command line") == ZBL_MENU_DRAW, "command line");
+	zbl_menu_page(&menu, &page);
+	expect_text("command line", page.title, "Command line");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect(choose("Restart") == ZBL_MENU_RESTART, "restart");
+
+	/* Escape goes to the main screen with nothing behind, and there it leaves. */
+	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_DRAW, "to the main screen");
+	expect_text("main", screen(),
+		    "# zedBSD\n"
+		    "sub: Choose what to do. Nothing here changes the disk unless you save it.\n"
+		    MAIN_ROWS);
+	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_LEAVE, "leaves");
+
+	/* The kernel tried is the one before: no row for it.  A second failure replaces the first. */
+	expect(zbl_config_load(&before_config, OLD_CFG, strlen(OLD_CFG)) == ZBL_CONFIG_OK, "load");
+	expect(zbl_menu_fail(&menu, "Again.", &before_config) == ZBL_MENU_DRAW, "the disk is read");
+	expect_text("the kernel before was tried", screen(),
+		    "# zedBSD could not be started\n"
+		    "sub: Again.\n"
+		    ">  Choose what to start\n"
+		    "   Recovery\n"
+		    "   Command line\n"
+		    "  -\n"
+		    "   Restart\n");
+
+	/* An image, a broken text, a partition of another disk and nothing tried: no kernel before. */
+	for (index = 0; index < 4; index++) {
+		const char *text = IMAGE_CFG;
+
+		if (index == 1)
+			text = "#x\n";
+		else if (index == 2)
+			text = "kernel=rootpart:/boot/vmunix\nrootpart=PARTUUID=" OTHER_GUID "\n";
+		expect(zbl_config_load(&broken, text, strlen(text)) == ZBL_CONFIG_OK, "load");
+		zbl_menu_fail(&menu, REASON, index == 3 ? NULL : &broken);
+		expect(strcmp(selected_name(), "Choose what to start") == 0, "no kernel before");
+	}
+
+	/* A partition with no vmunix.old. */
+	machine_reset(PARTITION_CFG);
+	add_partition(2, (uint64_t)459 << 30, ROOT_GUID);
+	add_item("vmunix", 1 << 20, 2026, 12, 30, 10, 0, 2);
+	start();
+	zbl_menu_fail(&menu, REASON, &saved_config);
+	zbl_menu_listed(&menu, 1);
+	expect(strcmp(selected_name(), "Choose what to start") == 0, "no vmunix.old");
+
+	/* A vmunix.old of another partition is not this one's. */
+	machine_reset(PARTITION_CFG);
+	add_partition(2, (uint64_t)459 << 30, ROOT_GUID);
+	add_partition(5, (uint64_t)100 << 30, OTHER_GUID);
+	add_item("vmunix.old", 1 << 20, 2026, 12, 30, 10, 0, 5);
+	start();
+	zbl_menu_fail(&menu, REASON, &saved_config);
+	zbl_menu_listed(&menu, 1);
+	expect(strcmp(selected_name(), "Choose what to start") == 0, "another partition's");
+
+	/* The settings before, when they differ from what was tried. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	expect(zbl_config_load(&before_config, before_text, strlen(before_text)) == ZBL_CONFIG_OK, "load");
+	machine.before = &before_config;
+	start();
+	zbl_menu_fail(&menu, REASON, &saved_config);
+	zbl_menu_listed(&menu, 1);
+	expect_text("with the settings before", screen(),
+		    "# zedBSD could not be started\n"
+		    "sub: " REASON "\n"
+		    ">  Start the kernel before  [vmunix.old]\n"
+		    "   Choose what to start\n"
+		    "   Start with the settings before  [zedbsd.bak]\n"
+		    "   Recovery\n"
+		    "   Command line\n"
+		    "  -\n"
+		    "   Restart\n");
+	expect(choose("Start with the settings before") == ZBL_MENU_DRAW, "taken");
+	expect_text("choose with them", screen(),
+		    "# Choose what to start\n"
+		    "sub: Start once keeps the saved settings as they are.\n"
+		    ">  Kernel  [vmunix.old]\n"
+		    "   System  [zedBSD partition]\n"
+		    " x Data  [in the partition]\n"
+		    "   Options  [none added]\n"
+		    "  -\n"
+		    "   Start once\n"
+		    "   Save and start  [becomes the usual start]\n"
+		    "line: kernel=rootpart:/boot/vmunix.old rootpart=PARTUUID=" ROOT_GUID "\n");
+	expect_config("the text before", before_text);
+	press(ZBL_MENU_KEY_ESCAPE);
+	zbl_menu_page(&menu, &page);
+	expect_text("back on the failed screen", page.title, "zedBSD could not be started");
+
+	/* Tried and the same as the settings before: no row, even when they differ from the saved. */
+	zbl_menu_fail(&menu, REASON, &before_config);
+	screen();
+	expect(strstr(screen_text, "settings before") == NULL, "the same as tried");
+
+	/* The same as the saved ones but not as tried: the row, and Choose has none. */
+	machine.before = &saved_config;
+	start();
+	expect(zbl_config_load(&broken, before_text, strlen(before_text)) == ZBL_CONFIG_OK, "load");
+	zbl_menu_fail(&menu, REASON, &broken);
+	zbl_menu_listed(&menu, 1);
+	expect(move_to("Start with the settings before"), "offered against what was tried");
+	press(ZBL_MENU_KEY_ENTER);
+	screen();
+	expect(strstr(screen_text, "settings before") == NULL, "not on Choose");
+
+	/* Nothing tried: the row is there when the settings before are good. */
+	machine.before = &before_config;
+	start();
+	zbl_menu_fail(&menu, REASON, NULL);
+	zbl_menu_listed(&menu, 1);
+	screen();
+	expect(strstr(screen_text, "settings before") != NULL, "nothing tried");
+
+	/* Settings before that cannot be booted are not offered. */
+	expect(zbl_config_load(&broken, "#x\n", 3) == ZBL_CONFIG_OK, "load");
+	machine.before = &broken;
+	start();
+	zbl_menu_fail(&menu, REASON, NULL);
+	zbl_menu_listed(&menu, 1);
+	screen();
+	expect(strstr(screen_text, "settings before") == NULL, "broken settings before");
+
+	/* The made text tried is copied: later choices do not change it. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	choose("Choose what to start");
+	choose("Options");
+	choose("Show kernel messages");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect(start_once() == ZBL_MENU_BOOT, "start once");
+	expect(zbl_menu_fail(&menu, REASON, zbl_menu_result(&menu)) == ZBL_MENU_LIST, "the disk is asked for");
+	zbl_menu_listed(&menu, 1);
+	choose("Choose what to start");
+	choose("Options");
+	choose("Show kernel messages");
+	press(ZBL_MENU_KEY_ESCAPE);
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect_special("Start the kernel before", OLD_CFG "kmsg=console\n");
+
+	/* A special text tried is copied too. */
+	zbl_menu_fail(&menu, REASON, zbl_menu_result(&menu));
+	screen();
+	expect(strstr(screen_text, "Start the kernel before") == NULL, "the kernel before was tried");
+
+	/* The choices stay for another try. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	choose("Choose what to start");
+	open_list("System");
+	choose("rootfs-UAT-35.img");
+	start_once();
+	zbl_menu_fail(&menu, REASON, zbl_menu_result(&menu));
+	choose("Choose what to start");
+	expect_config("the choice stays", IMAGE_CFG);
+
+	/* A failure after seconds counted ends the countdown for good. */
+	start();
+	for (index = 0; index < 30; index++)
+		zbl_menu_second(&menu);
+	zbl_menu_fail(&menu, REASON, &saved_config);
+	for (index = 0; index < 100; index++)
+		expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "never again");
+	zbl_menu_page(&menu, &page);
+	expect(page.note[0] == '\0', "no note");
+	press(ZBL_MENU_KEY_ESCAPE);
+	zbl_menu_page(&menu, &page);
+	expect(page.note[0] == '\0', "no note on the main screen");
+	for (index = 0; index < 100; index++)
+		expect(zbl_menu_second(&menu) == ZBL_MENU_NONE, "nor after");
+
+	/* From deep in the menu a failure leaves nothing behind. */
+	start();
+	choose("Choose what to start");
+	choose("Save and start");
+	zbl_menu_fail(&menu, REASON, &saved_config);
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_LEAVE, "nothing behind");
+}
+
+/* The command line's commands and their output. */
+static void
+test_cli(void)
+{
+	static const char before_text[] = "kernel=rootpart:/boot/vmunix.old\n" ROOT_LINE;
+	static char wanted[ZBL_MENU_LOG_SIZE];
+	struct zbl_menu_page page;
+	struct zbl_menu_row row;
+	size_t used;
+	unsigned index;
+
+	/* The screen. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	expect(choose("Command line") == ZBL_MENU_LIST, "the command line asks for the disk");
+	zbl_menu_listed(&menu, 1);
+	expect_text("cli", screen(),
+		    CLI_HEAD
+		    "  | " GREETING "\n"
+		    ">  _> _\n"
+		    "enter: run\n"
+		    "console\n");
+
+	/* The keys that move do nothing. */
+	expect(press(ZBL_MENU_KEY_UP) == ZBL_MENU_NONE, "up");
+	expect(press(ZBL_MENU_KEY_HOME) == ZBL_MENU_NONE, "home");
+	expect(press(ZBL_MENU_KEY_PAGE_UP) == ZBL_MENU_NONE, "page up");
+	expect(press(ZBL_MENU_KEY_LEFT) == ZBL_MENU_NONE, "left");
+	expect(strcmp(selected_name(), "> ") == 0, "the typed row stays selected");
+
+	/* Nothing typed does nothing; letters with Ctrl or Alt are not typed; Backspace takes one back. */
+	expect_output("", "");
+	expect(press(ZBL_MENU_KEY_BACKSPACE) == ZBL_MENU_NONE, "nothing to erase");
+	expect(type_char('x', ZBL_BOOT_OVERRIDE_KMSG) == ZBL_MENU_NONE, "ctrl letter");
+	expect(type_char('x', ZBL_BOOT_OVERRIDE_ALT) == ZBL_MENU_NONE, "alt letter");
+	type_text("helpx");
+	expect(press(ZBL_MENU_KEY_BACKSPACE) == ZBL_MENU_DRAW, "erase");
+	expect(menu.typed_length == 4, "four letters");
+	expect_output("", "> help\n" HELP_TEXT);
+
+	/* The commands named by nothing known, and their echo. */
+	expect_output("foo bar", "> foo bar\nfoo: no such command. Type help.\n");
+
+	/* show writes the made configuration. */
+	expect_output("show",
+		      "> show\n"
+		      "kernel=rootpart:/boot/vmunix\n"
+		      "rootpart=PARTUUID=" ROOT_GUID "\n"
+		      "swap0=PARTUUID=" SWAP_GUID "\n"
+		      "login=graphical\n");
+
+	/* ls writes the kernels, the images and the data, as the lists say them. */
+	used = (size_t)snprintf(wanted, sizeof(wanted), "> ls\n");
+	{
+		static const char *const items[][2] = {
+			{ "vmunix", "in use, Dec 31 03:20" },
+			{ "vmunix.old", "the one before, Dec 30 22:41" },
+			{ "vmunix-bd5d915f1f", "Dec 30 18:00" },
+			{ "vmunix-0554e950d9", "Dec 29 18:01" },
+			{ "vmunix-7b1d1ee4e0", "Dec 28 18:02" },
+			{ "vmunix-a88284cd75", "Dec 27 18:03" },
+			{ "vmunix-c0957bb519", "Dec 26 18:04" },
+			{ "vmunix-e6b966a411", "Dec 25 18:05" },
+			{ "vmunix-f93ecbdda8", "Dec 24 18:06" },
+			{ "vmunix-20255d95c9", "Dec 23 18:07" },
+			{ "vmunix-UAT-35", "version UAT-35" },
+			{ "vmunix-UAT-34", "version UAT-34" },
+			{ "rootfs-UAT-35.img", "read-only image, 312 MB" },
+			{ "rootfs-UAT-34.img", "read-only image, 308 MB" },
+			{ "data.img", "keeps changes, 2 GB" },
+			{ "data-test.img", "keeps changes, 512 MB" },
+		};
+
+		for (index = 0; index < sizeof(items) / sizeof(items[0]); index++)
+			used += (size_t)snprintf(wanted + used, sizeof(wanted) - used, "%-24s%s\n", items[index][0], items[index][1]);
+	}
+	expect_output("ls", wanted);
+	expect_output("ls UAT-34",
+		      "> ls UAT-34\n"
+		      "vmunix-UAT-34           version UAT-34\n"
+		      "rootfs-UAT-34.img       read-only image, 308 MB\n");
+	expect_output("ls nothing", "> ls nothing\n");
+
+	/* kernel chooses a partition's kernel first, the FAT volume's by name of any case. */
+	expect_output("kernel vmunix.old", "> kernel vmunix.old\nkernel: vmunix.old\n");
+	expect_made("kernel before", OLD_CFG);
+	expect_output("kernel VMUNIX.OLD", "> kernel VMUNIX.OLD\nnot found: VMUNIX.OLD\n");
+	expect_output("kernel boot0:vmunix.old", "> kernel boot0:vmunix.old\nnot found: boot0:vmunix.old\n");
+	expect_output("kernel vmunix-uat-35", "> kernel vmunix-uat-35\nkernel: vmunix-UAT-35\n");
+	expect_made("a FAT kernel", "kernel=vmunix-UAT-35\n" ROOT_LINE SWAP_LINE "login=graphical\n");
+	expect_output("kernel boot0:vmunix-UAT-34", "> kernel boot0:vmunix-UAT-34\nkernel: vmunix-UAT-34\n");
+	expect_output("kernel", "> kernel\nnot found: (no name)\n");
+	expect_output("kernel nothing", "> kernel nothing\nnot found: nothing\n");
+
+	/* A name with a slash is written as kernel=. */
+	expect_output("kernel rootpart:/boot/vmunix.x", "> kernel rootpart:/boot/vmunix.x\nkernel: rootpart:/boot/vmunix.x\n");
+	expect_made("a typed kernel", "kernel=rootpart:/boot/vmunix.x\n" ROOT_LINE SWAP_LINE "login=graphical\n");
+
+	/* system takes an image or a partition. */
+	expect_output("system rootfs-UAT-35.img", "> system rootfs-UAT-35.img\nsystem: rootfs-UAT-35.img\n");
+	expect_made("an image", IMAGE_CFG);
+	expect_output("kernel vmunix.old", "> kernel vmunix.old\nnot found: vmunix.old\n");
+	expect_output("kernel x/y", "> kernel x/y\nChoose the kernel of an image with Kernel.\n");
+	expect_made("refused", IMAGE_CFG);
+	expect(page_warning()[0] == '\0', "no warning field for the refusal");
+
+	/* data chooses the image's data. */
+	expect_output("data data-test.img", "> data data-test.img\ndata: data-test.img\n");
+	expect_made("a data image", IMAGE_HEAD
+		    "kernel=vmunix-UAT-35\n"
+		    "overlay-root=boot0:rootfs-UAT-35.img\n"
+		    "overlay-data=boot0:data-test.img\n");
+	expect_output("data nope", "> data nope\nnot found: nope\n");
+	expect_output("data", "> data\nnot found: (no name)\n");
+	expect_output("system nothing.img", "> system nothing.img\nnot found: nothing.img\n");
+	expect_output("system", "> system\nnot found: (no name)\n");
+	expect_output("system partition 9", "> system partition 9\nnot found: partition 9\n");
+	expect_output("system partition", "> system partition\nsystem: zedBSD partition\n");
+	expect_made("the partition again", PARTITION_CFG);
+	expect_output("data data.img", "> data data.img\nData is in the partition.\n");
+
+	/* set and unset record lines; a refusal keeps nothing. */
+	expect_output("set", "> set\nusage: set NAME=VALUE\n");
+	expect_output("unset", "> unset\nusage: unset NAME\n");
+	expect_output("unset a b", "> unset a b\nusage: unset NAME\n");
+	expect_output("unset a=1", "> unset a=1\nusage: unset NAME\n");
+	expect_output("set a", "> set a\nWrite each option as name=value.\n");
+	expect_output("set a=1 b", "> set a=1 b\nWrite each option as name=value.\n");
+	expect_made("nothing kept", PARTITION_CFG);
+	expect_output("set xe.native=off display.mode=1920x1080", "> set xe.native=off display.mode=1920x1080\n");
+	expect_made("two set", PARTITION_CFG "xe.native=off\ndisplay.mode=1920x1080\n");
+	expect_output("unset login", "> unset login\n");
+	expect_made("login taken out", "kernel=rootpart:/boot/vmunix\n" ROOT_LINE SWAP_LINE "xe.native=off\ndisplay.mode=1920x1080\n");
+
+	/* Without the settings before there is nothing to take. */
+	expect_output("before", "> before\nThere are no other settings.\n");
+
+	/* boot starts once; save goes to the screen that saves. */
+	expect(expect_output("boot", "> boot\n") == ZBL_MENU_BOOT, "boot");
+	expect(zbl_menu_result(&menu) == &menu.made, "the made text");
+	expect(expect_output("save", "> save\n") == ZBL_MENU_DRAW, "save");
+	zbl_menu_page(&menu, &page);
+	expect_text("the screen that saves", page.title, "Save as the usual start?");
+	expect(choose("Cancel") == ZBL_MENU_DRAW, "cancel");
+	zbl_menu_page(&menu, &page);
+	expect_text("back", page.title, "Command line");
+	expect(strcmp(selected_name(), "> ") == 0, "the typed row");
+	command("save");
+	expect(choose("Save and start") == ZBL_MENU_SAVE_AND_BOOT, "saved");
+	press(ZBL_MENU_KEY_ESCAPE);
+	zbl_menu_page(&menu, &page);
+	expect_text("back again", page.title, "Command line");
+
+	/* menu and Escape go back; the typed text is dropped, the output stays. */
+	expect(command("menu") == ZBL_MENU_DRAW, "menu");
+	zbl_menu_page(&menu, &page);
+	expect_text("the main screen", page.title, "zedBSD");
+	choose("Command line");
+	type_text("half");
+	expect(press(ZBL_MENU_KEY_ESCAPE) == ZBL_MENU_DRAW, "escape");
+	choose("Command line");
+	expect(strcmp(selected_name(), "> ") == 0, "typed again from nothing");
+	screen();
+	expect(strstr(screen_text, "> menu") != NULL, "the output stays");
+
+	/* The settings before, by Choose's rule. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	expect(zbl_config_load(&before_config, before_text, strlen(before_text)) == ZBL_CONFIG_OK, "load");
+	machine.before = &before_config;
+	start();
+	open_cli();
+	expect_output("before", "> before\nThe settings before are chosen.\n");
+	expect_made("the settings before", before_text);
+	expect_output("before", "> before\nThere are no other settings.\n");
+
+	/* From a failed screen the rule of the failed start stands: differing from what was tried. */
+	machine.before = &saved_config;
+	start();
+	expect(zbl_config_load(&before_config, before_text, strlen(before_text)) == ZBL_CONFIG_OK, "load");
+	zbl_menu_fail(&menu, REASON, &before_config);
+	zbl_menu_listed(&menu, 1);
+	choose("Command line");
+	expect_output("before", "> before\nThe settings before are chosen.\n");
+	start();
+	zbl_menu_fail(&menu, REASON, &saved_config);
+	zbl_menu_listed(&menu, 1);
+	choose("Command line");
+	expect_output("before", "> before\nThere are no other settings.\n");
+	press(ZBL_MENU_KEY_ESCAPE);
+	press(ZBL_MENU_KEY_ESCAPE);
+	open_cli();
+	expect_output("before", "> before\nThere are no other settings.\n");
+
+	/* No system: show, boot and save say why. */
+	machine_reset(NULL);
+	start();
+	open_cli();
+	expect_output("show", "> show\nChoose a system first.\n");
+	expect(expect_output("boot", "> boot\nChoose a system first.\n") == ZBL_MENU_DRAW, "no boot");
+	expect(zbl_menu_result(&menu) == NULL, "nothing booted");
+	expect_output("save", "> save\nChoose a system first.\n");
+	machine_reset(PARTITION_CFG);
+	machine.may_save = 0;
+	start();
+	open_cli();
+	expect_output("save", "> save\nNothing can be saved here.\n");
+
+	/* Settings that start once but cannot be saved. */
+	machine_reset(PARTITION_CFG "menu.option=a b\n");
+	start();
+	open_cli();
+	expect(expect_output("boot", "> boot\n") == ZBL_MENU_BOOT, "once");
+	expect_output("save", "> save\nThese settings can be used once but not saved: invalid-character.\n");
+
+	/* A problem follows the answer of kernel, system and data. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	add_item("rootfs-UAT-33.img", 1 << 20, 2026, 1, 1, 0, 0, ZBL_BOOT_PLACE_FAT);
+	start();
+	open_cli();
+	expect_output("system rootfs-UAT-33.img",
+		      "> system rootfs-UAT-33.img\n"
+		      "system: rootfs-UAT-33.img\n"
+		      "The image needs a kernel on the EFI partition. Copy vmunix-UAT-33 to i\n"
+		      "t.\n");
+
+	/* An image cannot be taken where boot0= names another volume. */
+	machine_reset(PARTITION_CFG "boot0=UUID=0000-0000\n");
+	add_example();
+	start();
+	open_cli();
+	expect_output("system rootfs-UAT-35.img",
+		      "> system rootfs-UAT-35.img\n"
+		      "boot0= names another partition, so an image cannot be chosen.\n");
+
+	/* Two partitions are told by their numbers. */
+	machine_reset(PARTITION_CFG);
+	add_example();
+	add_partition(5, (uint64_t)100 << 30, OTHER_GUID);
+	start();
+	open_cli();
+	expect_output("system partition", "> system partition\nnot found: (no name)\n");
+	expect_output("system partition 5", "> system partition 5\nsystem: zedBSD partition 5\n");
+
+	/* The typed line holds 255 characters and shows its end. */
+	machine_reset(PARTITION_CFG);
+	start();
+	open_cli();
+	for (index = 0; index < 300; index++)
+		type_char((char)('a' + index % 26), 0);
+	expect(menu.typed_length == 255, "255 characters");
+	zbl_menu_row(&menu, 1, &row);
+	expect(strlen(row.name) == ZBL_MENU_ROW_NAME_SIZE - 1, "the row is full");
+	expect(strncmp(row.name, "...", 3) == 0, "the start is dropped");
+	expect(strlen(row.name) != 0 && row.name[strlen(row.name) - 1] == 'a' + 254 % 26, "the end is shown");
+	press(ZBL_MENU_KEY_ENTER);
+
+	/* 255 and 29 characters of the answer: four lines of seventy and one of four. */
+	expect(menu.log_length > 6 && memcmp(menu.log + menu.log_length - 6, "\nelp.\n", 6) == 0, "a long command");
+}
+
+/* ls shows forty names and says how many more there are. */
+static void
+test_cli_many(void)
+{
+	static const unsigned counts[] = { 39, 40, 41, 400 };
+	static const char *const more[] = { NULL, NULL, "1 more. Type ls PART to narrow them.\n", "360 more. Type ls PART to narrow them.\n" };
+	static char name[64];
+	static struct zbl_boot_item item;
+	size_t before;
+	unsigned which;
+	unsigned index;
+	unsigned lines;
+	size_t at;
+
+	for (which = 0; which < 4; which++) {
+		machine_reset(PARTITION_CFG);
+		add_partition(2, (uint64_t)459 << 30, ROOT_GUID);
+		for (index = 0; index < counts[which]; index++) {
+			memset(&item, 0, sizeof(item));
+			snprintf(item.name, sizeof(item.name), "vmunix-%03u", index);
+			item.size = 1 << 20;
+			item.modified = 100000 - index;
+			item.place = 2;
+			zbl_boot_list_add(&list, &item);
+		}
+		zbl_boot_list_sort(&list);
+		start();
+		open_cli();
+		before = menu.log_length;
+		command("ls");
+		lines = 0;
+		for (at = before; at < menu.log_length; at++) {
+			if (menu.log[at] == '\n')
+				lines++;
+		}
+		expect(lines == 1 + (counts[which] > 40 ? 41 : counts[which]), "forty at most");
+		snprintf(name, sizeof(name), "vmunix-%03u", counts[which] > 40 ? 39 : counts[which] - 1);
+		menu.log[menu.log_length - 1] = '\0';
+		expect(strstr(menu.log + before, name) != NULL, "the last shown");
+		menu.log[menu.log_length - 1] = '\n';
+		if (more[which] != NULL)
+			expect(memcmp(menu.log + menu.log_length - strlen(more[which]), more[which], strlen(more[which])) == 0, "how many more");
+		else
+			expect(strstr(menu.log + before, "narrow them.") == NULL, "no more");
+	}
+}
+
+/* Long lines split at seventy characters; the output keeps its newest lines. */
+static void
+test_cli_room(void)
+{
+	static const char *const help_lines[] = {
+		"> help", "show            what would be started", "ls [PART]       kernels and images",
+		"kernel NAME     choose the kernel", "system NAME     choose the system image, or partition [N]",
+		"data NAME       choose the data image", "set NAME=VALUE  add an option", "unset NAME      take an option away",
+		"before          take the settings before", "boot            start once", "save            save as the usual start",
+		"menu            back to the menu",
+	};
+	static char long_cfg[1024];
+	static char wanted[1024];
+	struct zbl_menu_page page;
+	struct zbl_menu_row row;
+	size_t used;
+	size_t at;
+	size_t length;
+	unsigned index;
+	unsigned line;
+	unsigned lines;
+	int whole;
+
+	/* A line of 511 bytes: seven of seventy and one of twenty-one. */
+	used = (size_t)snprintf(long_cfg, sizeof(long_cfg), "a=");
+	memset(long_cfg + used, 'x', 509);
+	used += 509;
+	long_cfg[used++] = '\n';
+	long_cfg[used] = '\0';
+	machine_reset(long_cfg);
+	start();
+	open_cli();
+	used = (size_t)snprintf(wanted, sizeof(wanted), "> show\n");
+	for (index = 0; index < 7; index++) {
+		memcpy(wanted + used, long_cfg + index * 70, 70);
+		used += 70;
+		wanted[used++] = '\n';
+	}
+	memcpy(wanted + used, long_cfg + 490, 21);
+	used += 21;
+	used += (size_t)snprintf(wanted + used, sizeof(wanted) - used, "\nChoose a system first.\n");
+	expect_output("show", wanted);
+
+	/* Exactly seventy is one line, seventy-one two. */
+	machine_reset("a=12345678901234567890123456789012345678901234567890123456789012345678\nb=123456789012345678901234567890123456789012345678901234567890123456789\n");
+	start();
+	open_cli();
+	expect_output("show",
+		      "> show\n"
+		      "a=12345678901234567890123456789012345678901234567890123456789012345678\n"
+		      "b=12345678901234567890123456789012345678901234567890123456789012345678\n"
+		      "9\n"
+		      "Choose a system first.\n");
+
+	/* The output drops whole lines from its start when full. */
+	machine_reset(PARTITION_CFG);
+	start();
+	open_cli();
+	for (index = 0; index < 60; index++)
+		command("help");
+	expect(menu.log_length <= ZBL_MENU_LOG_SIZE, "within the room");
+	expect(menu.log_length > ZBL_MENU_LOG_SIZE - 100, "nearly full");
+	expect(menu.log[menu.log_length - 1] == '\n', "ends a line");
+	lines = 0;
+	whole = 1;
+	at = 0;
+	while (at < menu.log_length) {
+		length = 0;
+		while (at + length < menu.log_length && menu.log[at + length] != '\n')
+			length++;
+		for (line = 0; line < sizeof(help_lines) / sizeof(help_lines[0]); line++) {
+			if (strlen(help_lines[line]) == length && memcmp(menu.log + at, help_lines[line], length) == 0)
+				break;
+		}
+		if (line == sizeof(help_lines) / sizeof(help_lines[0]))
+			whole = 0;
+		at += length + 1;
+		lines++;
+	}
+	expect(whole, "every line whole");
+	zbl_menu_page(&menu, &page);
+	expect(page.rows == lines + 1, "a row a line and the typed one");
+	expect(page.selected == page.rows - 1, "the typed row is selected");
+	zbl_menu_row(&menu, lines - 1, &row);
+	expect(row.kind == ZBL_MENU_ROW_TEXT, "a line of output");
+	expect_text("the newest line last", row.name, "menu            back to the menu");
+
+	/* Many short lines stay within a thousand rows. */
+	machine_reset("#x\n");
+	start();
+	open_cli();
+	for (index = 0; index < 1500; index++)
+		command("boot");
+	zbl_menu_page(&menu, &page);
+	expect(page.rows <= 1001, "a thousand lines at most");
+}
+
+/* The command line makes the same text as the screens do. */
+static void
+test_cli_equals_screens(void)
+{
+	static const char wanted[] =
+		IMAGE_HEAD
+		"kernel=vmunix-UAT-34\n"
+		"overlay-root=boot0:rootfs-UAT-34.img\n"
+		"overlay-data=boot0:data-test.img\n"
+		"kmsg=console\n"
+		"xe.native=off\n";
+
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	choose("Choose what to start");
+	open_list("System");
+	choose("rootfs-UAT-34.img");
+	open_list("Data");
+	choose("data-test.img");
+	choose("Options");
+	choose("Show kernel messages");
+	type_and_enter("xe.native=off");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect_config("on the screens", wanted);
+
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	open_cli();
+	command("system rootfs-UAT-34.img");
+	command("data data-test.img");
+	command("set kmsg=console");
+	command("set xe.native=off");
+	expect(command("boot") == ZBL_MENU_BOOT, "boot");
+	expect_text_of("on the command line", zbl_menu_result(&menu), wanted);
+}
+
+/* The disk is asked for once, from whichever screen needs it first. */
+static void
+test_list_once(void)
+{
+	machine_reset(PARTITION_CFG);
+	add_example();
+	start();
+	expect(choose("Recovery") == ZBL_MENU_LIST, "recovery first");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect(choose("Command line") == ZBL_MENU_DRAW, "not again");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect(zbl_menu_fail(&menu, REASON, &saved_config) == ZBL_MENU_DRAW, "not from a failure");
+
+	start();
+	expect(choose("Command line") == ZBL_MENU_LIST, "the command line first");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect(choose("Recovery") == ZBL_MENU_DRAW, "not again");
+	press(ZBL_MENU_KEY_ESCAPE);
+	choose("Choose what to start");
+	expect(choose("Kernel") == ZBL_MENU_DRAW, "nor for a list");
+
+	start();
+	expect(zbl_menu_fail(&menu, REASON, &saved_config) == ZBL_MENU_LIST, "the failure first");
+	expect(choose("Recovery") == ZBL_MENU_DRAW, "not again");
+	press(ZBL_MENU_KEY_ESCAPE);
+	expect(choose("Command line") == ZBL_MENU_DRAW, "nor for the command line");
+}
+
 /* A small generator, so that every run types the same keys. */
 static uint32_t
 random_number(uint32_t bound)
@@ -2490,11 +3479,17 @@ random_machine(unsigned which)
 	machine.before = &before_config;
 }
 
-/* Random keys and seconds; what boots passes the parsers and is the saved or made text, and what is saved passes them for a save. */
+/* Random keys, seconds, failures and commands; what boots passes the parsers and is the saved, made or special text, and what is saved passes them for a save. */
 static void
 test_random(void)
 {
-	static const char letters[] = "vmunix-UAT345rootfsdatb= = ";
+	static const char letters[] = "vmunix-UAT345rootfsdatb= = /:hlpsow";
+	static const char *const commands[] = {
+		"help", "show", "ls", "ls UAT", "kernel vmunix.old", "kernel vmunix-UAT-35", "kernel a/b", "system rootfs-UAT-35.img",
+		"system partition", "system partition 5", "data data-test.img", "set kmsg=console xe.native=off", "set a=b c",
+		"unset login", "before", "boot", "save", "menu", "",
+	};
+	const struct zbl_config *given;
 	struct zbl_config_report report;
 	const struct zbl_config *result;
 	struct zbl_menu_page page;
@@ -2505,6 +3500,10 @@ test_random(void)
 	unsigned boots = 0;
 	unsigned lists = 0;
 	unsigned saves = 0;
+	unsigned specials = 0;
+	unsigned fails = 0;
+	unsigned typed = 0;
+	uint32_t which;
 	int good = 1;
 
 	random_state = RANDOM_SEED;
@@ -2515,8 +3514,29 @@ test_random(void)
 			random_machine(random_number(7));
 			start();
 		}
+		zbl_menu_page(&menu, &page);
+		if (random_number(200) == 0) {
+			which = random_number(5);
+			given = NULL;
+			if (which == 1)
+				given = machine.saved;
+			else if (which == 2)
+				given = machine.before;
+			else if (which == 3)
+				given = &menu.made;
+			else if (which == 4)
+				given = &menu.special;
+			if (zbl_menu_fail(&menu, "It did not start.", given) == ZBL_MENU_LIST)
+				zbl_menu_listed(&menu, random_number(2));
+			fails++;
+			continue;
+		}
 		key = random_number(24);
-		if (key < 8)
+		if (page.console && random_number(3) == 0) {
+			type_text(commands[random_number(sizeof(commands) / sizeof(commands[0]))]);
+			action = press(ZBL_MENU_KEY_ENTER);
+			typed++;
+		} else if (key < 8)
 			action = press(ZBL_MENU_KEY_ENTER);
 		else if (key < 11)
 			action = press(ZBL_MENU_KEY_DOWN);
@@ -2540,7 +3560,9 @@ test_random(void)
 		if (action == ZBL_MENU_BOOT) {
 			boots++;
 			result = zbl_menu_result(&menu);
-			if (result == NULL || (result != machine.saved && result != &menu.made))
+			if (result == &menu.special)
+				specials++;
+			if (result == NULL || (result != machine.saved && result != &menu.made && result != &menu.special))
 				good = 0;
 			else if (!zbl_config_check(result->text, result->size, ZBL_CONFIG_FOR_BOOT, VOLUME_UUID, &workspace, &report))
 				good = 0;
@@ -2565,6 +3587,9 @@ test_random(void)
 			if (row.kind != ZBL_MENU_ROW_ITEM && row.kind != ZBL_MENU_ROW_TYPED)
 				good = 0;
 		}
+		if (page.console && page.rows > 1001) {
+			good = 0;
+		}
 		if (page.rows != 0) {
 			zbl_menu_row(&menu, random_number((uint32_t)page.rows), &row);
 			if (strlen(row.name) >= ZBL_MENU_ROW_NAME_SIZE)
@@ -2577,4 +3602,7 @@ test_random(void)
 	expect(boots > 200, "random: boots happen");
 	expect(lists > 10, "random: lists happen");
 	expect(saves > 10, "random: saves happen");
+	expect(specials > 10, "random: recoveries and kernels before happen");
+	expect(fails > 100, "random: failures happen");
+	expect(typed > 100, "random: commands happen");
 }

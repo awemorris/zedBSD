@@ -26,6 +26,9 @@
 #define MENU_PROBLEM_UNUSABLE 5
 #define MENU_PROBLEM_NOT_SAVABLE 6
 
+/* Why an image cannot be chosen where boot0= names another volume. */
+#define MENU_TEXT_BOOT0_ELSEWHERE "boot0= names another partition, so an image cannot be chosen."
+
 /* The row codes from here on are rows that cannot be selected. */
 #define MENU_CODE_UNSELECTABLE 0x2000U
 
@@ -65,12 +68,15 @@ struct menu_kernel {
 
 /* Moving between screens and making their rows, in boot-menu.c. */
 enum zbl_menu_action menu_go(struct zbl_menu *menu, enum zbl_menu_screen screen);
+enum zbl_menu_action menu_start_over(struct zbl_menu *menu, enum zbl_menu_screen screen);
 void menu_back(struct zbl_menu *menu);
 void menu_show(struct zbl_menu *menu);
 void menu_show_add(struct zbl_menu *menu, unsigned code);
 void menu_select_first(struct zbl_menu *menu);
 void menu_row_name(struct zbl_menu_row *row, const char *name);
 void menu_row_detail(struct zbl_menu_row *row, const char *detail);
+void menu_partition_name(const struct zbl_menu *menu, unsigned partition, struct menu_text *text);
+void menu_item_detail(const struct zbl_menu *menu, const struct zbl_boot_item *item, struct menu_text *text);
 
 /* Putting texts together, in boot-menu.c. */
 void menu_text_start(struct menu_text *text, char *bytes, size_t capacity);
@@ -80,6 +86,8 @@ void menu_number(struct menu_text *text, uint64_t number);
 
 /* Making the configuration, in boot-menu-config.c. */
 void menu_config_init(struct zbl_menu *menu);
+void menu_config_copy(struct zbl_config *to, const struct zbl_config *from);
+int menu_config_same(const struct zbl_config *first, const struct zbl_config *second);
 void menu_rebuild(struct zbl_menu *menu);
 void menu_base_set(struct zbl_menu *menu, const struct zbl_config *base);
 int menu_before_offered(const struct zbl_menu *menu);
@@ -118,5 +126,23 @@ void menu_save_fill(struct zbl_menu *menu);
 void menu_save_row(const struct zbl_menu *menu, unsigned code, struct zbl_menu_row *row);
 enum zbl_menu_action menu_save_enter(struct zbl_menu *menu, unsigned code);
 void menu_save_sub(const struct zbl_menu *menu, struct menu_text *sub);
+
+/* The screens of a recovery and of a failed start, in boot-menu-recovery.c. */
+void menu_recovery_fill(struct zbl_menu *menu);
+void menu_recovery_row(const struct zbl_menu *menu, unsigned code, struct zbl_menu_row *row);
+enum zbl_menu_action menu_recovery_enter(struct zbl_menu *menu, unsigned code);
+const char *menu_recovery_warning(const struct zbl_menu *menu);
+void menu_failed_fill(struct zbl_menu *menu);
+void menu_failed_row(const struct zbl_menu *menu, unsigned code, struct zbl_menu_row *row);
+enum zbl_menu_action menu_failed_enter(struct zbl_menu *menu, unsigned code);
+int menu_failed_key(struct zbl_menu *menu, const struct zbl_menu_key *key, enum zbl_menu_action *action);
+int menu_failed_before_offered(const struct zbl_menu *menu);
+
+/* The command line, in boot-menu-cli.c. */
+void menu_cli_init(struct zbl_menu *menu);
+void menu_cli_fill(struct zbl_menu *menu);
+void menu_cli_row(const struct zbl_menu *menu, unsigned code, struct zbl_menu_row *row);
+enum zbl_menu_action menu_cli_enter(struct zbl_menu *menu, unsigned code);
+int menu_cli_key(struct zbl_menu *menu, const struct zbl_menu_key *key, enum zbl_menu_action *action);
 
 #endif

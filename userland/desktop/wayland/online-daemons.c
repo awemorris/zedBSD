@@ -7,7 +7,8 @@
 
 /*
  * Launching and watching the per-kind online synchronization daemons
- * (mailsync, calendarsync, cloudsync).
+ * (mailsync, calendarsync, cloudsync) and the daemon of Remote Files
+ * (remotefilesd).
  *
  * A daemon whose words the compositor has to believe (mailsync, for the
  * arrivals of mail) is started on a connection the compositor made, and
@@ -19,6 +20,7 @@
  * --testing).  Each kind is wanted while at least one account enables its
  * use (once the account list is readable), its background settings key is
  * 1, or its local held marker exists under ~/.local/share/keiland/<kind>.
+ * remotefilesd has no account: only its held marker starts it.
  * While the account list is unreadable, background keys and held markers
  * still start daemons, and no running daemon is stopped.  A held marker is
  * a file that no event tells of, so while a kind is not running a timer
@@ -45,7 +47,7 @@
 #include <unistd.h>
 
 /* Number of managed online daemon kinds. */
-#define ONLINE_DAEMONS_MAX	3U
+#define ONLINE_DAEMONS_MAX	4U
 
 /* Grace period after SIGTERM before sending SIGKILL, in milliseconds. */
 #define ONLINE_STOP_KILL_MS	10000ULL
@@ -87,12 +89,14 @@ struct online_daemon_state {
  * The fourth field names the settings key that keeps the daemon running
  * without an account: the calendar's is on while an alarm of this computer's
  * events is to come; mail adds its own with its key.  The fifth is set for
- * the daemon started on a lent connection.
+ * the daemon started on a lent connection.  Use 0 is a daemon no account
+ * starts.
  */
 static const struct kwl_online_daemon_spec online_default_specs[ONLINE_DAEMONS_MAX] = {
 	{ KL_ONLINE_USE_MAIL, "mail", KEILAND_LIBEXECDIR "/mailsync", NULL, 1U },
 	{ KL_ONLINE_USE_CALENDAR, "calendar", KEILAND_LIBEXECDIR "/calendarsync", "calendar.background", 0U },
-	{ KL_ONLINE_USE_STORAGE, "cloud", KEILAND_LIBEXECDIR "/cloudsync", NULL, 0U }
+	{ KL_ONLINE_USE_STORAGE, "cloud", KEILAND_LIBEXECDIR "/cloudsync", NULL, 0U },
+	{ 0U, "remote", KEILAND_LIBEXECDIR "/remotefilesd", NULL, 0U }
 };
 
 /*

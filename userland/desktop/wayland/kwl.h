@@ -629,6 +629,8 @@ struct kwl_object {
 	unsigned acknowledged;
 	uint32_t configure_serial;
 	uint64_t commit_order;
+	/* The surface's commits taken (display.c), by which a window's recording tells that its picture changed (record-window.c). */
+	uint64_t adoptions;
 	/* A buffer's Vulkan image for window mode. */
 	struct kwl_import *import;
 	/*

@@ -30,17 +30,21 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <syslog.h>
 #include <unistd.h>
 
-/* Room for the name of one of the four files as the directory holds it. */
+/* Room for the name of one of the volume's files as the directory holds it. */
 #define CONFIRM_NAME_SIZE 32U
 
 /* The serial the parsers want the form of; which one does not matter here. */
 #define CONFIRM_VOLUME_UUID "0000-0000"
 
-/* The most bytes read of a file: one more than the largest a loader takes. */
-#define CONFIRM_READ_SIZE (ZBL_KERN_CONFIG_FILE_MAX + 1)
+/* The largest unusable configuration that is kept. */
+#define CONFIRM_BROKEN_MAX 65536U
+
+/* The most bytes read of a file: one more than the largest that is read whole. */
+#define CONFIRM_READ_SIZE (CONFIRM_BROKEN_MAX + 1U)
 
 /*
  * The bytes of the file read last.  One thread uses it, and it holds nothing
@@ -49,13 +53,17 @@
 static unsigned char read_buffer[CONFIRM_READ_SIZE];
 
 static int name_find(int directory, const char *wanted, char *name, size_t size);
-static enum zbl_boot_file_state file_read(int directory, const char *wanted, size_t *size, int *directory_error);
+static enum zbl_boot_file_state file_read(int directory, const char *wanted, size_t limit, size_t *size, int *directory_error);
 static enum zbl_boot_file_state config_read(int directory, const char *wanted, struct zbl_config *config, int *directory_error);
 static enum zbl_boot_file_state mark_read(int directory, uint64_t *hash, int *directory_error);
 static int file_write(int directory, const char *wanted, const void *bytes, size_t size);
 static int bytes_write(int descriptor, const void *bytes, size_t size);
 static int file_remove(int directory, const char *wanted);
 static int directory_sync(int directory);
+static void broken_keep(struct confirm_volume *volume);
+static const char *broken_copy(int directory);
+static const char *broken_room(int directory, uint64_t size);
+static uint64_t cluster_rounded(uint64_t bytes, uint64_t cluster);
 static int lock_take(const struct confirm_volume *volume);
 static void lock_give(const struct confirm_volume *volume);
 static const char *step_name(enum zbl_boot_confirm_step step);
@@ -253,6 +261,10 @@ confirm_run(
 			error = EIO;
 			break;
 		}
+
+		/* The mark commits to replacing the usual file, so an unusable one is kept first. */
+		if (step == ZBL_BOOT_CONFIRM_WRITE_MARK && state.files.zedbsd == ZBL_BOOT_FILE_REJECTED)
+			broken_keep(volume);
 
 		/* Takes the step, and stops at the first one that fails. */
 		error = confirm_step(volume, &state, step);
@@ -535,12 +547,14 @@ name_find(
 
 /*
  * Reads one file into read_buffer.  GOOD means read whole, with the size in
- * size; REJECTED means too long or not a file.
+ * size; REJECTED means longer than limit, which is at most
+ * CONFIRM_BROKEN_MAX, or not a file.
  */
 static enum zbl_boot_file_state
 file_read(
 	int directory,
 	const char *wanted,
+	size_t limit,
 	size_t *size,
 	int *directory_error)
 {
@@ -583,10 +597,10 @@ file_read(
 		return ZBL_BOOT_FILE_REJECTED;
 	}
 
-	/* Reads until the end of the file or a full buffer. */
+	/* Reads until the end of the file or one byte past the limit. */
 	used = 0;
-	while (used < sizeof(read_buffer)) {
-		got = read(descriptor, read_buffer + used, sizeof(read_buffer) - used);
+	while (used < limit + 1U) {
+		got = read(descriptor, read_buffer + used, limit + 1U - used);
 		if (got < 0 && errno == EINTR)
 			continue;
 		if (got < 0) {
@@ -599,8 +613,8 @@ file_read(
 	}
 	(void)close(descriptor);
 
-	/* A file that fills the buffer is longer than a loader takes. */
-	if (used == sizeof(read_buffer))
+	/* A file that fills the room is longer than wanted. */
+	if (used > limit)
 		return ZBL_BOOT_FILE_REJECTED;
 
 	/* Succeeded: read_buffer holds the whole file. */
@@ -624,7 +638,7 @@ config_read(
 	int usable;
 
 	/* Reads the bytes. */
-	state = file_read(directory, wanted, &size, directory_error);
+	state = file_read(directory, wanted, ZBL_KERN_CONFIG_FILE_MAX, &size, directory_error);
 	if (state != ZBL_BOOT_FILE_GOOD)
 		return state;
 
@@ -654,7 +668,7 @@ mark_read(
 	int parsed;
 
 	/* Reads the bytes. */
-	state = file_read(directory, ZBL_BOOT_NAME_MARK, &size, directory_error);
+	state = file_read(directory, ZBL_BOOT_NAME_MARK, ZBL_KERN_CONFIG_FILE_MAX, &size, directory_error);
 	if (state != ZBL_BOOT_FILE_GOOD)
 		return state;
 
@@ -710,7 +724,7 @@ file_write(
 
 	/* Reads it back, since a write that reported success may not have happened. */
 	directory_error = 0;
-	written_state = file_read(directory, wanted, &written_size, &directory_error);
+	written_state = file_read(directory, wanted, size, &written_size, &directory_error);
 	if (written_state != ZBL_BOOT_FILE_GOOD || written_size != size)
 		return EIO;
 	difference = memcmp(read_buffer, bytes, size);
@@ -799,6 +813,149 @@ directory_sync(
 
 	/* Succeeded: nothing more can be asked. */
 	return 0;
+}
+
+/*
+ * Keeps the usual file, which cannot be used, under another name.  A failure
+ * is only logged, since it must not stop the confirmation.
+ */
+static void
+broken_keep(
+	struct confirm_volume *volume)
+{
+	const char *reason;
+
+	/* Copies the file, and says why when it could not. */
+	reason = broken_copy(volume->directory);
+	if (reason != NULL) {
+		syslog(LOG_WARNING, "the unusable %s could not be kept as %s: %s", ZBL_BOOT_NAME_ZEDBSD, ZBL_BOOT_NAME_BROKEN, reason);
+		return;
+	}
+
+	/* Succeeded: a person can read what was replaced. */
+	syslog(LOG_NOTICE, "the unusable %s was kept as %s", ZBL_BOOT_NAME_ZEDBSD, ZBL_BOOT_NAME_BROKEN);
+}
+
+/*
+ * Copies the usual file to the name it is kept under, over an earlier copy.
+ * Returns NULL, or why not; a copy that was begun is removed.
+ */
+static const char *
+broken_copy(
+	int directory)
+{
+	/* The bytes being written, apart from read_buffer, which the check of a write reads into. */
+	static unsigned char kept[CONFIRM_BROKEN_MAX];
+	char name[CONFIRM_NAME_SIZE];
+	struct stat information;
+	const char *reason;
+	enum zbl_boot_file_state read_state;
+	size_t size;
+	int directory_error;
+	int status;
+	int error;
+
+	/* Finds the usual file under the name the directory holds. */
+	error = name_find(directory, ZBL_BOOT_NAME_ZEDBSD, name, sizeof(name));
+	if (error != 0)
+		return strerror(error);
+
+	/* Only a file of a bounded size can be copied. */
+	status = fstatat(directory, name, &information, AT_SYMLINK_NOFOLLOW);
+	if (status != 0)
+		return strerror(errno);
+	if (!S_ISREG(information.st_mode))
+		return "it is not a file";
+	if ((uint64_t)information.st_size > CONFIRM_BROKEN_MAX)
+		return "it is too large";
+
+	/* Leaves room for what the confirmation writes next. */
+	reason = broken_room(directory, (uint64_t)information.st_size);
+	if (reason != NULL)
+		return reason;
+
+	/* Reads the bytes, and takes them out of the buffer the write reads back into. */
+	directory_error = 0;
+	read_state = file_read(directory, ZBL_BOOT_NAME_ZEDBSD, CONFIRM_BROKEN_MAX, &size, &directory_error);
+	if (read_state != ZBL_BOOT_FILE_GOOD)
+		return "it cannot be read";
+	memcpy(kept, read_buffer, size);
+
+	/* Writes the copy; a part of one is not left behind. */
+	error = file_write(directory, ZBL_BOOT_NAME_BROKEN, kept, size);
+	if (error != 0) {
+		(void)file_remove(directory, ZBL_BOOT_NAME_BROKEN);
+		return strerror(error);
+	}
+
+	/* Succeeded: the copy is durable. */
+	return NULL;
+}
+
+/*
+ * Reports whether a copy of size bytes leaves room for the mark and a new
+ * usual file.  Returns NULL when it does, or why not.
+ */
+static const char *
+broken_room(
+	int directory,
+	uint64_t size)
+{
+	char name[CONFIRM_NAME_SIZE];
+	struct statvfs volume_room;
+	struct stat information;
+	uint64_t cluster;
+	uint64_t free_bytes;
+	uint64_t needed;
+	uint64_t taken;
+	int status;
+	int error;
+
+	/* Asks the volume for its cluster size and its free clusters. */
+	status = fstatvfs(directory, &volume_room);
+	if (status != 0)
+		return strerror(errno);
+	cluster = volume_room.f_frsize;
+	if (cluster == 0U)
+		return "the volume does not say its cluster size";
+	free_bytes = (uint64_t)volume_room.f_bavail * cluster;
+
+	/* An earlier copy gives its room back when it is written over. */
+	error = name_find(directory, ZBL_BOOT_NAME_BROKEN, name, sizeof(name));
+	if (error == 0) {
+		status = fstatat(directory, name, &information, AT_SYMLINK_NOFOLLOW);
+		if (status == 0 && S_ISREG(information.st_mode)) {
+			taken = cluster_rounded((uint64_t)information.st_size, cluster);
+			free_bytes += taken;
+		}
+	}
+
+	/* The copy, the mark and the new usual file, each in whole clusters. */
+	needed = cluster_rounded(size, cluster);
+	taken = cluster_rounded(ZBL_KERN_CONFIG_FILE_MAX, cluster);
+	needed += 2U * taken;
+	if (free_bytes < needed)
+		return "there is too little room";
+
+	/* Succeeded: the copy can be made. */
+	return NULL;
+}
+
+/* The bytes a file of this size takes in clusters of the given size. */
+static uint64_t
+cluster_rounded(
+	uint64_t bytes,
+	uint64_t cluster)
+{
+	uint64_t clusters;
+	uint64_t rounded;
+
+	/* A part of a cluster takes all of it. */
+	clusters = (bytes + cluster - 1U) / cluster;
+	rounded = clusters * cluster;
+
+	/* The space the file occupies. */
+	return rounded;
 }
 
 /* Waits for the lock the steps are serialized by. */

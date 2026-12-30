@@ -16,6 +16,16 @@ function is(name, got, want) {
 	report(name, Object.is(got, want), 'got ' + String(got) + ' want ' + String(want));
 }
 
+// The name and message of what a call throws, or 'nothing'.
+function thrownBy(run) {
+	try {
+		run();
+	} catch (error) {
+		return error.name + ': ' + error.message;
+	}
+	return 'nothing';
+}
+
 function fromWorker() {
 	return new Promise(function (resolve) {
 		var worker = new Worker('api-worker.js');
@@ -81,6 +91,38 @@ onload = async function () {
 		});
 		await new Promise(function (resolve) { setTimeout(resolve, 100); });
 		is(group + ' removed frame', (await WebAssembly.instantiate(made)) instanceof WebAssembly.Instance, true);
+
+		// A memory of the frame's, and what may not be done with the buffer of one.
+		var foreign = new other.WebAssembly.Memory({ initial: 1 });
+		var theirBuffer = foreign.buffer;
+		is(group + ' frame memory buffer', theirBuffer instanceof other.ArrayBuffer && theirBuffer.byteLength === 65536, true);
+		var reader = Object.getOwnPropertyDescriptor(WebAssembly.Memory.prototype, 'buffer').get;
+		is(group + ' ours reads their memory', reader.call(foreign), theirBuffer);
+		var memory = new WebAssembly.Memory({ initial: 1 });
+		new Uint8Array(memory.buffer)[2] = 5;
+		var plain = new ArrayBuffer(4);
+		var cloneHead = "TypeError: Failed to execute 'structuredClone' on 'Window': ";
+		var refused = ' is not detachable and could not be transferred.';
+		is(group + ' clone transfer', thrownBy(function () { structuredClone(0, { transfer: [plain, memory.buffer] }); }),
+		    cloneHead + 'ArrayBuffer at index 1' + refused);
+		is(group + ' clone transfers nothing', plain.byteLength, 4);
+		var copied = structuredClone(memory.buffer);
+		is(group + ' clone copies', copied !== memory.buffer && new Uint8Array(copied)[2] === 5 && copied.byteLength === 65536, true);
+		is(group + ' window post', thrownBy(function () { window.postMessage(null, '*', [memory.buffer]); }),
+		    "TypeError: Failed to execute 'postMessage' on 'Window': ArrayBuffer at index 0" + refused);
+		var channel = new MessageChannel();
+		is(group + ' port post', thrownBy(function () { channel.port1.postMessage(null, [memory.buffer]); }),
+		    "TypeError: Failed to execute 'postMessage' on 'MessagePort': ArrayBuffer at index 0" + refused);
+		is(group + ' memory kept', memory.buffer.byteLength, 65536);
+
+		// A table of the frame's takes a function of ours, which is called through it.
+		var answering = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 0x60, 0, 1, 0x7f, 3, 2, 1, 0,
+		    7, 5, 1, 1, 0x66, 0, 0, 10, 6, 1, 4, 0, 0x41, 7, 0x0b]);
+		var ours = new WebAssembly.Instance(new WebAssembly.Module(answering)).exports.f;
+		var theirTable = new other.WebAssembly.Table({ element: 'anyfunc', initial: 1 });
+		theirTable.set(0, ours);
+		is(group + ' frame table', theirTable.get(0), ours);
+		is(group + ' frame table call', theirTable.get(0)(), 7);
 
 		is(group + ' worker', await fromWorker(), 'object,true,0,CompileError,true');
 	}

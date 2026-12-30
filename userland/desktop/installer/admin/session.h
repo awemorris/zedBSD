@@ -13,7 +13,8 @@
  *   STEP N TOTAL NAME     the step begun
  *   BYTES DONE TOTAL      the bytes unpacked so far
  *   UNIT NAME             the unit being unpacked
- *   STATE TEXT            what the disk holds now
+ *   STATE TEXT            what the disk holds now ("disk unchanged" before
+ *                         FAIL: the request wrote nothing to the disk)
  *   DONE                  the request is done
  *   FAIL STEP ERRNO TEXT  the request failed at a step
  *

@@ -8,7 +8,7 @@
 /*
  * Host test of the calculator's history and its file (calculator/history.c):
  * reading good and broken files, adding, removing and clearing, two windows
- * saving into one file, and a folder that cannot be written.  Every folder is
+ * saving into one file, two processes saving at the same time, and a folder that cannot be written.  Every folder is
  * made new under the directory named by the argument and left there.
  *
  *   calculator-history-host-test OUTDIR
@@ -18,6 +18,7 @@
 
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 
 #include <errno.h>
 #include <stdio.h>
@@ -31,6 +32,10 @@
 
 /* The room of a file read back. */
 #define TEST_FILE_ROOM		(2L * 1024L * 1024L)
+
+/* The processes saving at the same time, and the calculations each adds: all fit in a history. */
+#define TEST_SAVERS		2
+#define TEST_SAVES		80
 
 /* The first line of a history file. */
 #define TEST_FIRST_LINE		"calculator-history 1\n"
@@ -64,6 +69,8 @@ static void test_repeat(void);
 static void test_full(void);
 static void test_remove(void);
 static void test_two_windows(void);
+static void test_two_processes(void);
+static int save_many(const char *folder, int saver);
 static void test_unwritable(void);
 static void test_forget(void);
 static void test_keep(void);
@@ -90,6 +97,7 @@ main(
 	test_full();
 	test_remove();
 	test_two_windows();
+	test_two_processes();
 	test_unwritable();
 	test_forget();
 	test_keep();
@@ -624,6 +632,82 @@ test_two_windows(
 	error = calc_history_save(&test_other);
 	check(error == 0, "saves a tie");
 	expect(&test_other, ties, 2, "a tie");
+}
+
+/* Two processes adding and saving at the same time: the file has every calculation of both. */
+static void
+test_two_processes(
+	void)
+{
+	char folder[TEST_PATH_ROOM];
+	char expression[64];
+	pid_t child[TEST_SAVERS];
+	pid_t waited;
+	int status;
+	int order;
+	int found;
+	int error;
+	int i;
+	int j;
+
+	folder_new(folder);
+	(void)fflush(stdout);
+	for (i = 0; i < TEST_SAVERS; i++) {
+		child[i] = fork();
+		if (child[i] == 0)
+			_exit(save_many(folder, i));
+		check(child[i] > 0, "a process starts");
+	}
+	for (i = 0; i < TEST_SAVERS; i++) {
+		if (child[i] <= 0)
+			continue;
+		waited = waitpid(child[i], &status, 0);
+		check(waited == child[i] && status == 0, "every save of a process succeeds");
+	}
+
+	/* Each calculation of each process is in the file. */
+	error = calc_history_open(&test_third, folder);
+	check(error == 0, "the file opens after both");
+	found = 0;
+	for (i = 0; i < TEST_SAVERS * TEST_SAVES; i++) {
+		(void)snprintf(expression, sizeof(expression), "%d+%d", i / TEST_SAVES + 1, i % TEST_SAVES);
+		for (j = 0; j < test_third.count; j++) {
+			order = strcmp(entry_text(&test_third, j), expression);
+			if (order == 0) {
+				found++;
+				break;
+			}
+		}
+	}
+	if (found != TEST_SAVERS * TEST_SAVES) {
+		printf("FAIL: two processes: %d of %d calculations are left\n", found, TEST_SAVERS * TEST_SAVES);
+		test_failures++;
+	}
+}
+
+/* A process of test_two_processes: saves after each calculation.  Returns its exit status. */
+static int
+save_many(
+	const char *folder,
+	int saver)
+{
+	char expression[64];
+	int error;
+	int i;
+
+	error = calc_history_open(&test_history, folder);
+	if (error != 0)
+		return 1;
+	for (i = 0; i < TEST_SAVES; i++) {
+		(void)snprintf(expression, sizeof(expression), "%d+%d", saver + 1, i);
+		add(&test_history, 1000L + i, NUMBER_DEGREES, expression, "1");
+		error = calc_history_save(&test_history);
+		if (error != 0)
+			return 1;
+	}
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* A folder that cannot be written, and no folder. */

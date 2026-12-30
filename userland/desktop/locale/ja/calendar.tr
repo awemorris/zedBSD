@@ -619,10 +619,6 @@ msg	This event will be lost.	この予定は無くなります。
 msg	Discard	破棄
 # userland/desktop/calendar/side.c:200
 msg	Add Account...	アカウントを追加...
-# userland/desktop/calendar/side.c:218
-msg	A more organized you	整った毎日を
-# userland/desktop/calendar/side.c:219
-msg	Plan today for a brighter tomorrow.	今日の計画が明日を明るくします。
 # userland/desktop/calendar/side.c:682
 msg	Not found	見つかりません
 # userland/desktop/calendar/side.c:825
@@ -747,3 +743,7 @@ msg	Calendar is not up to date	カレンダーは最新ではありません
 msg	{1} could not be synchronized since {2} {3}.	{1} は {2}{3}日から同期できていません。
 # userland/desktop/calendarsync/main.c
 msg	Calendar needs your attention	カレンダーの確認が必要です
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	A more organized you	整った毎日を
+# msg	Plan today for a brighter tomorrow.	今日の計画が明日を明るくします。

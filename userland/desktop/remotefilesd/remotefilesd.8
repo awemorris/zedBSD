@@ -1,0 +1,42 @@
+.TH REMOTEFILESD 8
+.SH NAME
+remotefilesd \- Remote Files daemon
+.SH SYNOPSIS
+\fBremotefilesd\fR
+.SH DESCRIPTION
+\fBremotefilesd\fR keeps the servers that a user registered with \fBremotefiles\fR(1) connected and shows a folder of each as \fI~/Servers/NAME\fR, read\-only for now. The compositor starts it for the user while \fI~/.local/share/keiland/remote/held\fR exists, which is kept while a server is registered. With none registered no process runs.
+.PP
+One runs for each user. It keeps the list of servers, their state and the questions for the user, and watches over a process for each connected server, which has one connection and one mount. It starts itself for each server. A server that stops answering, or a parser that fails, affects only its own process.
+.PP
+At login it connects the servers that are to be connected then. It tries again when the network comes back or the machine slept, and starts again a process of a server that failed, after a wait. While programs still have files open in the folder an earlier process mounted, the new one waits, still connecting, and mounts when they are closed.
+.PP
+It ends 30 seconds after no server is registered and nobody is connected to it.
+.SH FILES
+.TP
+\fB~/.local/share/keiland/remote/control.sock\fR
+The control socket of the command.
+.TP
+\fB~/.local/share/keiland/remote/lock\fR
+Held by the daemon of the user that runs.
+.TP
+\fB~/.local/share/keiland/remote/held\fR
+Exists while a server is registered; the compositor starts the daemon for it.
+.TP
+\fB~/.local/share/keiland/remote/\fIID\fB/cache\fR
+The copies of the files read of one server.
+.SH EXIT STATUS
+.TP
+0
+Nothing was registered for 30 seconds, or it was told to end (by \fBSIGTERM\fR or \fBSIGINT\fR).
+.TP
+75
+Another \fBremotefilesd\fR of the user is running.
+.TP
+76
+It could not wait for what to do next, or a process of a server did not end in time when told to.
+.TP
+78
+The home directory or its own files cannot be used.
+.SH SEE ALSO
+.BR remotefiles (1),
+.BR ssh (1)

@@ -151,6 +151,7 @@ int kwl_record_panel_is_open(void);
 int kwl_record_panel_covers(void);
 unsigned kwl_record_panel_open_output(void);
 int kwl_record_panel_showing(void);
+int kwl_record_panel_spreads(void);
 int kwl_record_panel_box(struct kwl_server *server, struct kwl_overlay_box *box);
 void kwl_record_panel_draw(struct kwl_server *server, struct kwl_list *command);
 int kwl_record_panel_button(struct kwl_server *server, uint32_t button, uint32_t state);

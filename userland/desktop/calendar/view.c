@@ -12,17 +12,18 @@
  * reaching the window's edges, with no ground between (the desktop shows
  * through); on an opaque window, white cards on a quiet blue ground.  At
  * the left the sidebar -- the places (Month View, Today, Search,
- * Settings), the calendars with their colors to show or hide, and a small
- * card of encouragement; in the middle the bar of the view (back and
+ * Settings) and the calendars with their colors to show or hide; in the
+ * middle the bar of the view (back and
  * forward a month, Today, Month / Week / Day, the search) over the months
  * one under another, Sunday's column a faint red and Saturday's a faint
  * blue, today in the accent, each day's events as small pills of their
  * calendar's color and its memos as outlined pills with a note; at the
- * right the panel to add an event -- a card for each kind with its icon in
- * 3D, to drag onto a date -- over the application's one memo (dragged by
- * its header onto a date, a copy is kept there as a memo) and the day
- * chosen: a small desk calendar in 3D, the date, and its events and memos
- * in full.  An item opens in the editor (to change, keep or delete it)
+ * right the panel to add an event -- a card for each kind with its line
+ * picture in its calendar's color (icons.h), to drag onto a date -- over
+ * the application's one memo (dragged by its header onto a date, a copy is
+ * kept there as a memo) and the day chosen: the day's number in a circle
+ * of the accent, the date, and its events and memos in full.  An item
+ * opens in the editor (to change, keep or delete it)
  * with a double click or tap on its pill in the months, or a click on its
  * row in the card of the day, the week or the day (ws155-p006); a click or
  * tap on a day where it has no item -- in the months, the week or the day
@@ -34,16 +35,16 @@
  * A window too narrow for the panel shows the editor as a card over the
  * months, which takes every click on them while it is open.
  *
- * The motion is little and calm: the small desk calendar's page turns
- * over when the day chosen changes, and the cell something is dropped on
- * sinks for a moment.  Nothing moves by itself; with the motion reduced,
- * every change is at once.
+ * The motion is little and calm: the cell something is dropped on sinks
+ * for a moment.  Nothing moves by itself; with the motion reduced, every
+ * change is at once.
  */
 
 #include "calendar.h"
 #include "labels.h"
 #include "editor.h"
 #include "event-text.h"
+#include "icons.h"
 #include "model.h"
 #include "side.h"
 #include "undo.h"
@@ -86,31 +87,39 @@
  * places, a calendar's row and the step to the next, an account's heading,
  * the room under the last row, and the room of an account's mark.
  */
-#define CAL_SIDE_TOP		147
+#define CAL_SIDE_PLACES		12
+#define CAL_SIDE_TOP		95
 
 /* An event's pill: its height and the space between. */
 #define CAL_PILL		18
 #define CAL_PILL_GAP		3
 
-/* The panel's cards of the kinds of event, and the size of their icons. */
-#define CAL_ICON		56
+/*
+ * The panel's cards of the kinds of event: the box of their pictures and the
+ * middle of it under a card's top; the box of the picture that follows a drag.
+ */
+#define CAL_KIND_ICON		30
+#define CAL_KIND_ICON_MIDDLE	34
+#define CAL_GHOST_ICON		26
 
-/* The 3D target's factor over the picture, and the desk calendar's distance from the camera. */
-#define CAL_SUPERSAMPLE		2
-#define CAL_DESK_DISTANCE	6.4f
-
-/* The motion's times: a page's turn, a cell's sink, a frame while something moves. */
-#define CAL_FLIP_US		560000U
+/* The motion's times: a cell's sink, a frame while something moves. */
 #define CAL_SINK_US		300000U
 #define CAL_MOVING_MS		16
 
-/* The memo: its header's and its words' heights, and the small desk calendar of the day chosen. */
+/* The memo: its header's and its words' heights. */
 #define CAL_MEMO_HEADER		30
 #define CAL_MEMO_HEIGHT		150
 #define CAL_MEMO_LEAST		60
-#define CAL_DAY_MIN		(CAL_DAY_DESK_HEIGHT + 44)
-#define CAL_DAY_DESK_WIDTH	76
-#define CAL_DAY_DESK_HEIGHT	88
+
+/*
+ * The card of the day chosen: its header's height, the least height of the
+ * card, and the middle and radius of the circle of the day's number.
+ */
+#define CAL_DAY_HEADER		88
+#define CAL_DAY_MIN		(CAL_DAY_HEADER + 44)
+#define CAL_DAY_CIRCLE_X	42
+#define CAL_DAY_CIRCLE_Y	50
+#define CAL_DAY_CIRCLE_RADIUS	24
 
 /* How far a press on a kind's card moves before it is a drag, and how long a notice shows. */
 #define CAL_DRAG_START		6.0
@@ -118,10 +127,6 @@
 
 /* The key code of Z. */
 #define VIEW_KEY_Z		44U
-
-/* A page's picture. */
-#define CAL_PAGE_WIDTH		240
-#define CAL_PAGE_HEIGHT		272
 
 /* The most events a cell lists. */
 #define CAL_DAY_EVENTS		16U
@@ -166,11 +171,6 @@
 #define CAL_COLOR_SATURDAY	KL_RGBA(0x2f7cf6U, 12)
 #define CAL_COLOR_SUNDAY_TEXT	KL_RGB(0xd2434a)
 #define CAL_COLOR_SATURDAY_TEXT	KL_RGB(0x2b6fd6)
-#define CAL_COLOR_WHITE		KL_RGB(0xffffff)
-
-/* The ink of the small desk calendar, whose paper is white in every appearance: the day's number, and the day of the week. */
-#define CAL_COLOR_PAPER_TEXT	KL_RGB(0x1e2632)
-#define CAL_COLOR_PAPER_SOFT	KL_RGB(0x56606f)
 
 /* Where the parts of a frame are. */
 struct view_layout {
@@ -225,9 +225,6 @@ static void view_list_heading(const struct cal_view *view, const struct kl_style
 static void view_grid(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_cell(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *cell, const struct kl_rect *band, const struct cal_date *date, int inside, uint64_t now_us);
 static void view_panel(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
-static void view_desk(struct cal_view *view, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
-static int view_page(struct cal_view *view, const struct kl_style *style, int index, const struct cal_date *date);
-static void view_keep_under(struct cal_view *view, const struct kl_style *style, const struct kl_rect *area);
 static void view_let_go(struct cal_view *view, int kind, double x, double y, uint64_t now_us);
 static unsigned view_drag_source(struct cal_view *view, struct kl_ui *ui, uint32_t id, int kind, const struct kl_rect *rect, uint64_t now_us);
 static int view_memo(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int top, int height, uint64_t now_us);
@@ -243,7 +240,6 @@ static void view_ghost(struct cal_view *view, struct kl_ui *ui, const struct kl_
 static size_t view_day(const struct cal_view *view, const struct cal_date *date, struct view_entry *entries, size_t size);
 static int view_marks(const struct kl_style *style, const struct view_entry *entry, int right, int middle);
 static void view_model_show(const struct cal_view *view);
-static void view_show(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
 static void view_drop(struct cal_view *view, unsigned list, const struct cal_date *date, uint64_t now_us);
 static int view_add(struct cal_view *view, const struct cal_item *item, uint64_t now_us, long *kept);
 static unsigned view_first_list(const struct cal_view *view);
@@ -258,11 +254,11 @@ static int view_in_clip(const struct kl_canvas *canvas, const struct kl_rect *re
 static int view_pill_at(struct cal_view *view, struct kl_ui *ui, const struct kl_rect *cell, const struct cal_date *date, struct view_entry *found);
 static void view_centred(const struct kl_style *style, int cx, int baseline, const char *text, unsigned pixels, int bold, kl_color color);
 static void view_centred_fit(const struct kl_style *style, int cx, int baseline, const char *text, unsigned pixels, int bold, int max_width, kl_color color);
-static float view_ease(float t);
+static kl_color view_calendar_color(enum cal_list list);
 
 /*
- * Makes the view's state for a day as today: the day chosen and shown is
- * today, the months go six before and after it, the icons are drawn.
+ * Makes the view's state for a day as today: the day chosen is today, and
+ * the months go six before and after it.
  */
 int
 cal_view_init(
@@ -270,18 +266,12 @@ cal_view_init(
 	const struct cal_date *today,
 	uint64_t now_us)
 {
-	struct r3_target target;
-	struct r3_matrix turn;
-	struct r3_matrix tilt;
-	struct r3_matrix place;
 	int error;
-	int i;
 
 	/* The days. */
 	memset(view, 0, sizeof(view[0]));
 	view->today = *today;
 	view->selected = *today;
-	view->shown = *today;
 	view->first_month = *today;
 	view->first_month.day = 1;
 	cal_add_months(&view->first_month, -(CAL_MONTHS / 2));
@@ -326,51 +316,6 @@ cal_view_init(
 		return error;
 	}
 
-	/* The mesh the 3D things are made in. */
-	view->mesh = malloc(sizeof(view->mesh[0]));
-	if (view->mesh == NULL) {
-		cal_sheet_release(&view->sheet);
-		kl_scroll_release(&view->side_scroll);
-		kl_scroll_release(&view->edit_scroll);
-		kl_scroll_release(&view->scroll);
-		return ENOMEM;
-	}
-
-	/* The icons of the kinds, drawn once in 3D, twice as large and averaged down. */
-	error = r3_target_init(&target, CAL_ICON * CAL_SUPERSAMPLE, CAL_ICON * CAL_SUPERSAMPLE);
-	if (error != 0) {
-		cal_view_release(view);
-		return error;
-	}
-
-	/* Each kind's icon. */
-	for (i = 0; i < SC_ICONS; i++) {
-		/* The icon's picture. */
-		error = kl_image_create(&view->icons[i], CAL_ICON, CAL_ICON);
-		if (error != 0)
-			break;
-
-		/* Turned a little to show its sides, and lit from the upper left. */
-		r3_target_clear(&target);
-		target.focal = (float)target.width * 1.9f;
-		r3_rotate_y(&turn, -0.5f);
-		r3_rotate_x(&tilt, 0.32f);
-		r3_translate(&place, 0.0f, 0.0f, 4.2f);
-		r3_combine(&tilt, &turn, &turn);
-		r3_combine(&place, &turn, &turn);
-		sc_mesh_clear(view->mesh);
-		sc_icon(view->mesh, (enum sc_icon)i);
-		sc_draw(&target, view->mesh, &turn, NULL);
-		r3_resolve(&target, CAL_SUPERSAMPLE, &view->icons[i]);
-	}
-
-	/* The target goes; a picture not made fails the view. */
-	r3_target_release(&target);
-	if (error != 0) {
-		cal_view_release(view);
-		return error;
-	}
-
 	/* Succeeded: the first frame draws the rest. */
 	cal_log("READY today=%04d-%02d-%02d", today->year, today->month, today->day);
 	return 0;
@@ -383,21 +328,10 @@ void
 cal_view_release(
 	struct cal_view *view)
 {
-	int i;
-
-	/* The pictures. */
-	for (i = 0; i < SC_ICONS; i++)
-		kl_image_release(&view->icons[i]);
-	for (i = 0; i < SC_TEXTURES; i++)
-		kl_image_release(&view->pages[i]);
-	kl_image_release(&view->picture);
-	kl_image_release(&view->under);
+	/* The picture of the ground. */
 	kl_image_release(&view->ground);
 
-	/* The 3D target, the mesh and the scroll. */
-	r3_target_release(&view->target);
-	free(view->mesh);
-	view->mesh = NULL;
+	/* The scrolls and the page of changes. */
 	kl_scroll_release(&view->scroll);
 	kl_scroll_release(&view->edit_scroll);
 	kl_scroll_release(&view->side_scroll);
@@ -467,15 +401,11 @@ cal_view_action(
 		cal_log("MODE %s", view_segments[view->mode]);
 		break;
 	case CAL_ACTION_MOTION:
-		/* The motion reduced or brought back (a page turning ends at once). */
+		/* The motion reduced or brought back. */
 		if (view->reduce_motion)
 			view->reduce_motion = 0;
 		else
 			view->reduce_motion = 1;
-		if (view->flipping) {
-			view->flipping = 0;
-			view->shown = view->flip_to;
-		}
 
 		/* A cell sinking comes back at once. */
 		view->sinking = 0;
@@ -501,19 +431,6 @@ cal_view_show(
 {
 	cal_view_select(view, date, now_us);
 	cal_view_reveal(view, date);
-}
-
-/*
- * Draws the words of the interface again after the display's language
- * changed: the pages of the desk calendar are made anew.
- */
-void
-cal_view_language(
-	struct cal_view *view)
-{
-	memset(view->page_dates, 0, sizeof(view->page_dates));
-	view->picture_still = 0;
-	view->desk_valid = 0;
 }
 
 /*
@@ -636,12 +553,6 @@ cal_view_draw(
 	editing = view->editing;
 	mode = view->mode;
 
-	/* A page that has turned shows its new day. */
-	if (view->flipping && now_us - view->flip_us >= CAL_FLIP_US) {
-		view->flipping = 0;
-		view->shown = view->flip_to;
-	}
-
 	/* A cell that has sunk comes back. */
 	if (view->sinking && now_us - view->sink_us >= CAL_SINK_US)
 		view->sinking = 0;
@@ -674,16 +585,11 @@ cal_view_draw(
 	/*
 	 * The panel, when there is room for it, before the months: a drop it
 	 * takes (on the cells of the frame shown) is in the months drawn next.
-	 * What the last frame kept under the desk calendar stays kept only
-	 * while the desk calendar is in the frame (view_desk), and the card of
-	 * the day chosen is known only while it is drawn.
+	 * The card of the day chosen is known only while it is drawn.
 	 */
-	view->desk_seen = 0;
 	memset(&view->day_card, 0, sizeof(view->day_card));
 	if (layout.panel.width > 0)
 		view_panel(view, ui, style, &layout.panel, now_us);
-	if (!view->desk_seen)
-		view->desk_valid = 0;
 
 	/* On the months' card: its bar, the days of the week, the months. */
 	view_topbar(view, ui, style, &layout.topbar, now_us);
@@ -742,8 +648,7 @@ cal_view_draw(
 	/*
 	 * A click that opened or closed the editor, or changed what the months
 	 * show asks for the whole view again: what was drawn before it (the
-	 * panel) shows the old, and the frames of the desk calendar alone that
-	 * follow would keep it (ws210-p014).
+	 * panel) shows the old.
 	 */
 	view->redraw_count = 0;
 	if (hidden != view->hidden || edit_index != view->edit_index)
@@ -1102,8 +1007,8 @@ cal_view_wait(
 	int offer;
 	int wait;
 
-	/* A page turning, a cell sinking or a drag: every frame. */
-	if (view->flipping || view->sinking || view->dragging >= 0)
+	/* A cell sinking or a drag: every frame. */
+	if (view->sinking || view->dragging >= 0)
 		return CAL_MOVING_MS;
 
 	/* A notice and the offer to take back a deletion, until the first goes. */
@@ -1121,43 +1026,20 @@ cal_view_wait(
 }
 
 /*
- * Reports whether something of the view moves by itself (a page turning,
- * a cell sinking, a card dragged), so that it wants frames while it does;
+ * Reports whether something of the view moves by itself (a cell sinking,
+ * a card dragged), so that it wants frames while it does;
  * a notice that shows until a time does not (ws210-p014).
  */
 int
 cal_view_animating(
 	const struct cal_view *view)
 {
-	/* A page turning, a cell sinking or a drag. */
-	if (view->flipping || view->sinking || view->dragging >= 0)
+	/* A cell sinking or a drag. */
+	if (view->sinking || view->dragging >= 0)
 		return 1;
 
 	/* Nothing moves. */
 	return 0;
-}
-
-/*
- * Reports whether the next frame may be the desk calendar's alone: only it
- * moves (it turns a page), and the last full frame kept what is under it.
- */
-int
-cal_view_desk_only(
-	const struct cal_view *view)
-{
-	int popup;
-
-	/* A cell sinking, a drag or a menu over the window needs the whole frame. */
-	popup = cal_view_popup(view);
-	if (view->sinking || view->dragging >= 0 || popup || view->all.state != CAL_ALL_NONE)
-		return 0;
-
-	/* The last frame kept what is under the desk calendar. */
-	if (!view->desk_valid)
-		return 0;
-
-	/* Only the desk calendar moves. */
-	return 1;
 }
 
 /*
@@ -1200,38 +1082,6 @@ cal_view_cell_at(
 
 	/* No cell there. */
 	return 0;
-}
-
-/*
- * Draws a frame of the desk calendar alone over what the last full frame
- * kept under it (the rest of the canvas is as that frame left it); no
- * widget is drawn, so the caller does not begin or end a frame of input.
- */
-void
-cal_view_draw_desk(
-	struct cal_view *view,
-	const struct kl_style *style,
-	uint64_t now_us)
-{
-	size_t row;
-	size_t width;
-	uint32_t *line;
-
-	/* A page that has turned shows its new day. */
-	if (view->flipping && now_us - view->flip_us >= CAL_FLIP_US) {
-		view->flipping = 0;
-		view->shown = view->flip_to;
-	}
-
-	/* What was under it, back on the canvas. */
-	width = (size_t)view->desk_area.width;
-	for (row = 0; row < (size_t)view->desk_area.height; row++) {
-		line = style->canvas->pixels + ((size_t)view->desk_area.y + row) * style->canvas->stride + (size_t)view->desk_area.x;
-		memcpy(line, view->under.pixels + row * view->under.stride, width * sizeof(line[0]));
-	}
-
-	/* The desk calendar over it (which keeps it again). */
-	view_desk(view, style, &view->desk_area, now_us);
 }
 
 /* Reports the card gap and corner radius for the view's opaque or glass look. */
@@ -1496,9 +1346,9 @@ view_ground_draw(
 }
 
 /*
- * Draws the sidebar: the application's mark and name and the places, which
- * stay, and under them the calendars to show or hide -- this computer's and
- * each account's -- which scroll when they do not fit.
+ * Draws the sidebar: the places, which stay, and under them the calendars
+ * to show or hide -- this computer's and each account's -- which scroll when
+ * they do not fit.
  */
 static void
 view_sidebar(
@@ -1512,20 +1362,11 @@ view_sidebar(
 	struct kl_rect region;
 	int clicked;
 	int current;
-	int x;
 	int y;
 	int i;
 
-	/* The mark: a small page with a red band, and the name. */
-	x = area->x + 16;
-	y = area->y + 16;
-	kl_canvas_round(style->canvas, (float)x, (float)y, 32.0f, 32.0f, 8.0f, style->theme->accent);
-	kl_canvas_round(style->canvas, (float)x + 6.0f, (float)y + 7.0f, 20.0f, 19.0f, 4.0f, CAL_COLOR_WHITE);
-	kl_canvas_round(style->canvas, (float)x + 6.0f, (float)y + 7.0f, 20.0f, 6.0f, 3.0f, KL_RGB(0xe5484d));
-	cal_label_draw(style, x + 42, y + 22, kl_tr("Calendar"), 17U, 1, style->theme->text);
-
 	/* The places. */
-	y = area->y + 64;
+	y = area->y + CAL_SIDE_PLACES;
 	for (i = 0; i < 2; i++) {
 		/* One place; Month View is the one shown while the months are. */
 		row.x = area->x + 8;
@@ -2208,8 +2049,8 @@ view_in_clip(
 
 /*
  * Draws the panel to add an event: its title and what to do, a card for
- * each kind (dragged onto a date, it adds an event), Custom, and the desk
- * calendar in 3D with its words.
+ * each kind (dragged onto a date, it adds an event), Custom, the memo, and
+ * the day chosen.
  */
 static void
 view_panel(
@@ -2275,7 +2116,7 @@ view_panel(
 	day.y = top + 12;
 	day.width = area->width - 28;
 	day.height = area->y + area->height - 14 - day.y;
-	if (day.height >= CAL_DAY_DESK_HEIGHT + 8) {
+	if (day.height >= CAL_DAY_HEADER + 8) {
 		view->day_card = day;
 		view_chosen_day(view, ui, style, &day, now_us);
 	}
@@ -2293,6 +2134,7 @@ view_kind_cards(
 	struct kl_rect card;
 	const char *line;
 	kl_color ground;
+	kl_color color;
 	unsigned hit;
 	size_t length;
 	int card_width;
@@ -2309,7 +2151,7 @@ view_kind_cards(
 	/* The kinds' cards, two by two. */
 	card_width = (area->width - 2 * 14 - 8) / 2;
 	top = area->y + 92;
-	for (i = 0; i < SC_ICONS; i++) {
+	for (i = 0; i < CAL_LISTS; i++) {
 		/* The card and its input: a press held and moved is a drag. */
 		card.x = area->x + 14 + (i % 2) * (card_width + 8);
 		card.y = top + (i / 2) * (CAL_KIND_HEIGHT + 8);
@@ -2317,7 +2159,7 @@ view_kind_cards(
 		card.height = CAL_KIND_HEIGHT;
 		hit = view_drag_source(view, ui, CAL_ID_KIND, i, &card, now_us);
 
-		/* Drawn: white (a lighter veil on glass), tinted under the pointer, its icon, its kind and what it holds. */
+		/* Drawn: white (a lighter veil on glass), tinted under the pointer, its picture, its kind and what it holds. */
 		ground = CAL_COLOR_SURFACE;
 		if (view->glass)
 			ground = CAL_COLOR_KIND_GLASS;
@@ -2325,7 +2167,9 @@ view_kind_cards(
 		if ((hit & (KL_HIT_HOT | KL_HIT_ACTIVE)) != 0U)
 			kl_canvas_round(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, KL_RGBA(style->theme->accent, 16));
 		kl_canvas_round_border(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, 1.0f, style->theme->panel_edge);
-		kl_canvas_image(style->canvas, &view->icons[i], (float)(card.x + (card.width - CAL_ICON) / 2), (float)card.y + 6.0f, (float)CAL_ICON, (float)CAL_ICON, 0.0f, 1.0f);
+		color = view_calendar_color(view_kind_lists[i]);
+		color = cal_kind_icon_color(color);
+		cal_kind_icon_draw(style->canvas, view_kind_lists[i], (float)(card.x + (card.width - CAL_KIND_ICON) / 2), (float)(card.y + CAL_KIND_ICON_MIDDLE - CAL_KIND_ICON / 2), (float)CAL_KIND_ICON, color);
 		view_centred_fit(style, card.x + card.width / 2, card.y + 78, kl_tr(view_kinds[i]), 13U, 1, card.width - 8, style->theme->text);
 		view_centred_fit(style, card.x + card.width / 2, card.y + 96, kl_tr(view_kind_lines[i]), 10U, 0, card.width - 8, style->theme->text_secondary);
 	}
@@ -2352,300 +2196,6 @@ view_kind_cards(
 
 	/* Succeeded: the bottom of the Custom card. */
 	return card.y + card.height;
-}
-
-/*
- * Draws the small desk calendar of the day chosen in 3D in an area: still,
- * its page turning over when the day changes, a soft shadow under.
- */
-static void
-view_desk(
-	struct cal_view *view,
-	const struct kl_style *style,
-	const struct kl_rect *area,
-	uint64_t now_us)
-{
-	struct r3_texture textures[SC_TEXTURES];
-	struct r3_matrix turn;
-	struct r3_matrix tilt;
-	struct r3_matrix place;
-	struct cal_date next;
-	float flip;
-	float opacity;
-	float progress;
-	struct kl_rect clip;
-	int seen;
-	int drew_page;
-	int drew_next;
-	int error;
-	int still;
-	int whole;
-	int same;
-	int i;
-
-	/*
-	 * A frame drawn only in a part away from the desk calendar (a lit
-	 * widget, BUG-226) leaves it as it is: its 3D picture is not made
-	 * again, which was most of a hover's frame (2026-10-12, the Pi 4).
-	 * What was kept under it stays kept, as nothing was drawn there
-	 * (ws210-p014), when it was kept for this area.
-	 */
-	view->desk_seen = 1;
-	same = 0;
-	if (view->desk_area.x == area->x &&
-	    view->desk_area.y == area->y &&
-	    view->desk_area.width == area->width &&
-	    view->desk_area.height == area->height)
-		same = 1;
-	if (!same)
-		view->desk_valid = 0;
-	seen = view_in_clip(style->canvas, area);
-	if (!seen)
-		return;
-
-	/*
-	 * Drawn again: what is under it is kept again below, but only when the
-	 * frame draws all of its area; one drawn in a part that cuts it keeps
-	 * nothing (the rest of the area still holds the last frame's desk
-	 * calendar), and the next frame of the desk alone draws the whole view.
-	 */
-	view->desk_valid = 0;
-	whole = 0;
-	kl_canvas_logical(style->canvas, &style->canvas->clip, &clip);
-	if (area->x >= clip.x &&
-	    area->y >= clip.y &&
-	    area->x + area->width <= clip.x + clip.width &&
-	    area->y + area->height <= clip.y + clip.height)
-		whole = 1;
-
-	/* The target and the picture at the area's size (made again when it changes). */
-	if (view->picture.width != area->width || view->picture.height != area->height) {
-		kl_image_release(&view->picture);
-		r3_target_release(&view->target);
-		error = kl_image_create(&view->picture, area->width, area->height);
-		if (error != 0)
-			return;
-		error = r3_target_init(&view->target, area->width * CAL_SUPERSAMPLE, area->height * CAL_SUPERSAMPLE);
-		if (error != 0) {
-			kl_image_release(&view->picture);
-			return;
-		}
-		view->picture_still = 0;
-	}
-
-	/* The pages' pictures: the day shown, and under it the day it turns to. */
-	next = view->shown;
-	if (view->flipping)
-		next = view->flip_to;
-	drew_page = view_page(view, style, SC_TEXTURE_PAGE, &view->shown);
-	drew_next = view_page(view, style, SC_TEXTURE_NEXT, &next);
-
-	/*
-	 * Still, with the pages the picture was made of: the picture as it is
-	 * (ws210-p014, 2026-10-12: the desk calendar made again in 3D for each
-	 * frame was a quarter of a whole frame's time on the Pi 4).  A page
-	 * that starts to turn in this frame has not moved yet and hides the
-	 * page under it, so the still picture is its first frame too (the
-	 * frame of the click that chose the day).
-	 */
-	still = 0;
-	if (view->picture_still && !drew_page) {
-		if (!view->flipping && !drew_next)
-			still = 1;
-		else if (view->flipping && now_us <= view->flip_us)
-			still = 1;
-	}
-
-	/* Otherwise the desk calendar made in 3D into the picture. */
-	if (!still) {
-		/* The pages as its textures. */
-		for (i = 0; i < SC_TEXTURES; i++) {
-			textures[i].pixels = view->pages[i].pixels;
-			textures[i].width = view->pages[i].width;
-			textures[i].height = view->pages[i].height;
-			textures[i].stride = view->pages[i].stride;
-		}
-
-		/* The page turning: over the top, eased, fading out from a third of the way. */
-		flip = 0.0f;
-		opacity = 1.0f;
-		if (view->flipping) {
-			progress = (float)(now_us - view->flip_us) / (float)CAL_FLIP_US;
-			flip = 0.85f * CAL_PI * view_ease(progress);
-			if (progress > 0.3f)
-				opacity = 1.0f - view_ease((progress - 0.3f) / 0.6f);
-		}
-
-		/* The camera: the desk calendar a little turned and tilted, before it. */
-		view->target.focal = (float)view->target.height * 2.3f;
-		view->target.cx = (float)view->target.width * 0.5f;
-		view->target.cy = (float)view->target.height * 0.5f;
-		r3_rotate_y(&turn, -0.3f);
-		r3_rotate_x(&tilt, 0.18f);
-		r3_translate(&place, 0.0f, 0.0f, CAL_DESK_DISTANCE);
-		r3_combine(&tilt, &turn, &turn);
-		r3_combine(&place, &turn, &turn);
-
-		/* The desk calendar, into the picture; a still one is kept. */
-		r3_target_clear(&view->target);
-		sc_mesh_clear(view->mesh);
-		sc_desk_calendar(view->mesh, flip, opacity);
-		sc_draw(&view->target, view->mesh, &turn, textures);
-		r3_resolve(&view->target, CAL_SUPERSAMPLE, &view->picture);
-		view->picture_still = 0;
-		if (!view->flipping)
-			view->picture_still = 1;
-	}
-
-	/* What is under it, kept for the frames of the desk alone (when the frame draws all of it), and the shadow on the desk. */
-	if (whole)
-		view_keep_under(view, style, area);
-	kl_canvas_shadow(style->canvas, (float)area->x + (float)area->width * 0.2f, (float)area->y + (float)area->height * 0.8f, (float)area->width * 0.6f, 5.0f, 3.0f, 6.0f, KL_RGBA(0x1f3a66, 40));
-
-	/* The picture over it. */
-	kl_canvas_image(style->canvas, &view->picture, (float)area->x, (float)area->y, (float)area->width, (float)area->height, 0.0f, 1.0f);
-}
-
-/*
- * Keeps what is on the canvas under the desk calendar's area, for the
- * frames of the desk alone; the area must lie within the canvas.
- */
-static void
-view_keep_under(
-	struct cal_view *view,
-	const struct kl_style *style,
-	const struct kl_rect *area)
-{
-	const uint32_t *line;
-	size_t row;
-	int error;
-
-	/* Desk-only shortcut uses pixel-exact copy at 100 % scale. */
-	if (style->canvas->scale != 0U && style->canvas->scale != KL_SCALE_BASE) {
-		view->desk_valid = 0;
-		return;
-	}
-
-	/* Within the canvas, or not kept. */
-	if (area->x < 0 ||
-	    area->y < 0 ||
-	    area->x + area->width > style->canvas->width ||
-	    area->y + area->height > style->canvas->height)
-		return;
-
-	/* A picture of the area's size (made again when it changes). */
-	if (view->under.width != area->width || view->under.height != area->height) {
-		kl_image_release(&view->under);
-		error = kl_image_create(&view->under, area->width, area->height);
-		if (error != 0)
-			return;
-	}
-
-	/* The canvas's rows under it. */
-	for (row = 0; row < (size_t)area->height; row++) {
-		line = style->canvas->pixels + ((size_t)area->y + row) * style->canvas->stride + (size_t)area->x;
-		memcpy(view->under.pixels + row * view->under.stride, line, (size_t)area->width * sizeof(line[0]));
-	}
-
-	/* Kept: a frame of the desk alone may follow. */
-	view->desk_area = *area;
-	view->desk_valid = 1;
-}
-
-/*
- * Draws a page's picture for a day, unless it shows that day already: a
- * band with the month (red on a Sunday), the day's number large, and the
- * day of the week.  Returns 1 when it drew the page, 0 when not.
- */
-static int
-view_page(
-	struct cal_view *view,
-	const struct kl_style *style,
-	int index,
-	const struct cal_date *date)
-{
-	struct kl_style page_style;
-	struct kl_canvas canvas;
-	struct kl_image *image;
-	struct kl_rect rect;
-	char text[32];
-	kl_color band;
-	kl_color band_ink;
-	kl_color ink;
-	int weekday;
-	int error;
-	int same;
-	size_t i;
-	char number[24];
-
-	/* The picture, made once. */
-	image = &view->pages[index];
-	if (image->pixels == NULL) {
-		error = kl_image_create(image, CAL_PAGE_WIDTH, CAL_PAGE_HEIGHT);
-		if (error != 0)
-			return 0;
-		view->page_dates[index].year = 0;
-	}
-
-	/* Showing the day already, in the accent the user chose now (ws179-p002). */
-	same = cal_same_day(&view->page_dates[index], date);
-	if (same && view->page_accents[index] == style->theme->accent)
-		return 0;
-
-	/* A canvas on it. */
-	error = kl_canvas_init(&canvas, image->pixels, image->stride, image->width, image->height);
-	if (error != 0)
-		return 0;
-
-	/* The colors: the band in the accent the user chose with its ink (red with white on a Sunday), the number red on a Sunday and blue on a Saturday. */
-	weekday = cal_weekday(date);
-	band = style->theme->accent;
-	band_ink = style->theme->accent_ink;
-	ink = CAL_COLOR_PAPER_TEXT;
-	if (weekday == 0) {
-		band = KL_RGB(0xe5484d);
-		band_ink = CAL_COLOR_WHITE;
-		ink = CAL_COLOR_SUNDAY_TEXT;
-	} else if (weekday == 6) {
-		ink = CAL_COLOR_SATURDAY_TEXT;
-	}
-
-	/* The paper, and the band at its top. */
-	rect.x = 0;
-	rect.y = 0;
-	rect.width = image->width;
-	rect.height = image->height;
-	kl_canvas_fill(&canvas, &rect, CAL_COLOR_WHITE);
-	rect.height = 64;
-	kl_canvas_fill(&canvas, &rect, band);
-
-	/* The month in capitals and the year on the band. */
-	(void)snprintf(number, sizeof(number), "%d", date->year);
-	(void)kl_tr_format(text, sizeof(text), kl_trc("month of a year", "{1} {2}"), cal_month_label(date->month), number, NULL);
-	for (i = 0; text[i] != '\0'; i++) {
-		/* One letter in capitals. */
-		if (text[i] >= 'a' && text[i] <= 'z')
-			text[i] = (char)(text[i] - 'a' + 'A');
-	}
-
-	/* The words, centred, through a style on the page's canvas. */
-	page_style = *style;
-	page_style.canvas = &canvas;
-	view_centred(&page_style, image->width / 2, 42, text, 20U, 1, band_ink);
-	(void)snprintf(text, sizeof(text), "%d", date->day);
-	view_centred(&page_style, image->width / 2, 196, text, 118U, 1, ink);
-	view_centred(&page_style, image->width / 2, 240, cal_weekday_label(weekday), 22U, 0, CAL_COLOR_PAPER_SOFT);
-
-	/* The page's lower edge, a faint line. */
-	rect.y = image->height - 2;
-	rect.height = 2;
-	kl_canvas_fill(&canvas, &rect, KL_RGB(0xe3e8f0));
-
-	/* Done: it shows the day. */
-	kl_canvas_release(&canvas);
-	view->page_dates[index] = *date;
-	view->page_accents[index] = style->theme->accent;
-	return 1;
 }
 
 /*
@@ -2832,9 +2382,8 @@ view_memo(
 }
 
 /*
- * Draws the day chosen on a card: its small desk calendar in 3D (its page
- * turning when the day changes), its date, and its events and memos (a
- * memo's words in full).
+ * Draws the day chosen on a card: the day's number in a circle of the
+ * accent, its date, and its events and memos (a memo's words in full).
  */
 static void
 view_chosen_day(
@@ -2845,7 +2394,6 @@ view_chosen_day(
 	uint64_t now_us)
 {
 	struct view_entry entries[CAL_DAY_EVENTS];
-	struct kl_rect desk;
 	struct kl_rect row;
 	unsigned hit;
 	int top;
@@ -2861,12 +2409,10 @@ view_chosen_day(
 	/* The card, a faint veil. */
 	kl_canvas_round(style->canvas, (float)card->x, (float)card->y, (float)card->width, (float)card->height, 14.0f, KL_RGBA(style->theme->accent, 14));
 
-	/* The small desk calendar at the left of its header. */
-	desk.x = card->x + 6;
-	desk.y = card->y + 4;
-	desk.width = CAL_DAY_DESK_WIDTH;
-	desk.height = CAL_DAY_DESK_HEIGHT;
-	view_desk(view, style, &desk, now_us);
+	/* The day's number, white in a circle of the accent at the left of the header, as today's in the months. */
+	kl_canvas_circle(style->canvas, (float)(card->x + CAL_DAY_CIRCLE_X), (float)(card->y + CAL_DAY_CIRCLE_Y), (float)CAL_DAY_CIRCLE_RADIUS, style->theme->accent);
+	(void)snprintf(number, sizeof(number), "%d", view->selected.day);
+	view_centred(style, card->x + CAL_DAY_CIRCLE_X, card->y + CAL_DAY_CIRCLE_Y + 7, number, 20U, 1, style->theme->accent_ink);
 
 	/* The day's date and how many things it holds. */
 	weekday = cal_weekday(&view->selected);
@@ -2882,7 +2428,7 @@ view_chosen_day(
 
 	/* Its items under the header, as far as the card goes. */
 	kl_canvas_clip_push(style->canvas, card);
-	y = card->y + CAL_DAY_DESK_HEIGHT + 14;
+	y = card->y + CAL_DAY_HEADER + 14;
 	for (i = 0; i < count && y < card->y + card->height; i++) {
 		/* A memo: its note and its words in full. */
 		top = y;
@@ -2918,7 +2464,7 @@ view_chosen_day(
 	/* The clip goes; a day with nothing says so. */
 	kl_canvas_clip_pop(style->canvas);
 	if (count == 0U)
-		cal_label_draw(style, card->x + 14, card->y + CAL_DAY_DESK_HEIGHT + 14, kl_tr("Nothing on this day."), 12U, 0, style->theme->text_faint);
+		cal_label_draw(style, card->x + 14, card->y + CAL_DAY_HEADER + 14, kl_tr("Nothing on this day."), 12U, 0, style->theme->text_faint);
 }
 
 /*
@@ -3066,7 +2612,33 @@ view_words(
 }
 
 /*
- * Draws the kind being dragged at the pointer: its icon and name on a
+ * Reports the color the picture shows one of this computer's calendars in:
+ * the user's choice, else its own.
+ */
+static kl_color
+view_calendar_color(
+	enum cal_list list)
+{
+	const struct cal_picture *picture;
+	const struct cal_calendar *calendars;
+	size_t count;
+	kl_color color;
+
+	/* The calendars of the newest picture. */
+	picture = cal_model_take();
+	calendars = cal_picture_calendars(picture, &count);
+
+	/* Its own color, unless the picture has it with another. */
+	color = cal_list_color((unsigned)list);
+	if (calendars != NULL && (size_t)list < count && calendars[list].key[0] != '\0')
+		color = calendars[list].color;
+
+	/* Succeeded: the color it shows in. */
+	return color;
+}
+
+/*
+ * Draws the kind being dragged at the pointer: its picture and name on a
  * small card, a little see-through.
  */
 static void
@@ -3079,6 +2651,8 @@ view_ghost(
 	double py;
 	float x;
 	float y;
+	enum cal_list list;
+	kl_color color;
 
 	/* Only a drag that has moved. */
 	if (view->dragging < 0 || !view->drag_moved)
@@ -3103,8 +2677,11 @@ view_ghost(
 		return;
 	}
 
-	/* A kind: its icon and its name. */
-	kl_canvas_image(style->canvas, &view->icons[view->dragging], x + 4.0f, y + 4.0f, 36.0f, 36.0f, 0.0f, 1.0f);
+	/* A kind: its picture and its name. */
+	list = view_kind_lists[view->dragging];
+	color = view_calendar_color(list);
+	color = cal_kind_icon_color(color);
+	cal_kind_icon_draw(style->canvas, list, x + 22.0f - CAL_GHOST_ICON / 2.0f, y + 22.0f - CAL_GHOST_ICON / 2.0f, (float)CAL_GHOST_ICON, color);
 	(void)kl_text_draw_fit(style->text, style->canvas, (int)x + 46, (int)y + 27, kl_tr(view_kinds[view->dragging]), 13U, 1, 82, style->theme->text);
 }
 
@@ -3212,7 +2789,7 @@ view_model_show(
 }
 
 /*
- * Chooses a day: the desk calendar turns to it.
+ * Chooses a day: the card of the day chosen shows it.
  */
 void
 cal_view_select(
@@ -3220,17 +2797,18 @@ cal_view_select(
 	const struct cal_date *date,
 	uint64_t now_us)
 {
-	/* The day, and the page. */
+	UNUSED_PARAMETER(now_us);
+
+	/* The day chosen. */
 	view->selected = *date;
 	cal_log("SELECT date=%04d-%02d-%02d", date->year, date->month, date->day);
-	view_show(view, date, now_us);
 }
 
 /*
  * Lists the parts a click that chose another day changed, to be drawn
  * again in the same frame: the cell of the day chosen before (its ring),
  * when the frame drew it, and the card of the day chosen (its date, its
- * items and the desk calendar), when the frame drew it.
+ * items), when the frame drew it.
  */
 static void
 view_redraw_day(
@@ -3258,49 +2836,6 @@ view_redraw_day(
 		view->redraw[view->redraw_count] = view->day_card;
 		view->redraw_count++;
 	}
-}
-
-/*
- * Turns the desk calendar's page to a day: at once when the motion is
- * reduced, else over the top (a page still turning ends first).
- */
-static void
-view_show(
-	struct cal_view *view,
-	const struct cal_date *date,
-	uint64_t now_us)
-{
-	int same;
-
-	/* A page still turning ends where it was going. */
-	if (view->flipping) {
-		view->flipping = 0;
-		view->shown = view->flip_to;
-	}
-
-	/* The day shown already. */
-	same = cal_same_day(&view->shown, date);
-	if (same)
-		return;
-
-	/* With the motion reduced, at once. */
-	cal_log("FLIP from=%04d-%02d-%02d to=%04d-%02d-%02d reduced=%d",
-		view->shown.year,
-		view->shown.month,
-		view->shown.day,
-		date->year,
-		date->month,
-		date->day,
-		view->reduce_motion);
-	if (view->reduce_motion) {
-		view->shown = *date;
-		return;
-	}
-
-	/* The page turns from now. */
-	view->flipping = 1;
-	view->flip_us = now_us;
-	view->flip_to = *date;
 }
 
 /*
@@ -3810,23 +3345,6 @@ view_centred_fit(
 	/* Clips wider text with an ellipsis so it stays within the card. */
 	if (max_width > 0)
 		(void)kl_text_draw_fit(style->text, style->canvas, cx - max_width / 2, baseline, text, pixels, bold, max_width, color);
-}
-
-/*
- * Reports an ease in and out (a smooth step) of a time from 0 to 1.
- */
-static float
-view_ease(
-	float t)
-{
-	/* Within 0 and 1. */
-	if (t <= 0.0f)
-		return 0.0f;
-	if (t >= 1.0f)
-		return 1.0f;
-
-	/* The cubic's value. */
-	return t * t * (3.0f - 2.0f * t);
 }
 
 /*

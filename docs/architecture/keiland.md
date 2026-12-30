@@ -2300,7 +2300,9 @@ bluetooth, sound, battery, input method, virtual desktops). They are driven by
 the same compositor and reached by applications such as Settings through
 libkeiland. While a user session is active, the compositor also supervises the
 per-kind online synchronization daemons (`mailsync`, `calendarsync`,
-`cloudsync`) when enabled by accounts, background settings, or held local state.
+`cloudsync`) when enabled by accounts, background settings, or held local state,
+and the daemon of Remote Files (`remotefilesd`), which only its held local state
+starts.
 `mailsync` is started on a connection the compositor makes itself
 (`WAYLAND_SOCKET`), so its news of new mail (`kl_system_mail_arrived`) is
 believed by that connection and not by an `app_id` it could claim; a daemon that
@@ -2432,17 +2434,38 @@ is dimmed or framed while it is recorded.
 ### A window's picture
 
 Only the window is recorded: its body with its sub-surfaces (no title bar,
-shadow or rounded corners), its sheets and popups where they lie within it,
-and the cursor while the pointer is on it. It is drawn again into an image of
-its own before each frame's pass and copied from there into the grab, so that
-other windows, notifications, the bar and the recording mark are never in the
-file; where the window is translucent, the ground is one plain colour (light
-`#F2F3F5`, dark `#1E1F22`). The size is the window's size in units times its
-display's scale, rounded down to even pixels, and stays for the whole file: a
-window of another size, even by a pixel, ends the recording, as does a window
-that closes. A window that is covered, minimized, on another desktop or under
-App Home is recorded on and its client is told its frames were shown. Other
-applications' notifications show as usual while a window is recorded.
+shadow or rounded corners), its sheets (and the sheets hung under them) and
+popups where they lie within it, and the cursor while the window has the
+pointer. It is drawn again into an image of its own before the frame's pass
+and copied from there into the grab, so that other windows, notifications, the
+bar and the recording mark are never in the file; where the window is
+translucent, the ground is one plain colour (light `#F2F3F5`, dark
+`#1E1F22`), and the parts are drawn as opaque as the window's body whatever
+the windows' opacity setting is. The size is the window's size in units times
+its display's scale, rounded down to even pixels, at most the GPU's largest
+image and 16384 a side, and stays for the whole file: a window of another
+size, even by a pixel, ends the recording, as does a window that closes. A
+window that is covered, minimized, on another desktop or under App Home is
+recorded on and its client is told its frames were shown. Other applications'
+notifications show as usual while a window is recorded.
+
+The pointer's place can tell what is typed with it, as the keys of a dialog's
+keypad or of the on-screen keyboard, which are not in the window's picture. So
+the cursor is left out while a system dialog, App Home, Wiseview, the
+application switcher, an open menu or panel, the pairing's window or the power
+dialog shows, while the pointer is on the on-screen keyboard, and while a
+secret is typed or the pointer was last placed during one (the places the log
+keeps quiet about). A drag's icon is taken only when the recorded window's own
+application drags; another application's drag shows as the plain arrow.
+
+A new picture of a window is taken only when the picture would change: a
+commit, a place or a size of the window's parts, or what it shows of the
+pointer. The frames drawn for anything else (a dialog being typed into,
+another window) add no picture, whose time would tell when a key was pressed;
+the last picture is still written again once a second.
+
+The panel's cover and frame while a window is chosen, and the window's count,
+are drawn on every display, so that a window on any of them can be chosen.
 
 The file is `~/Videos/recording-YYYYMMDD-HHMMSS.mp4` (`-2` to `-999` for a
 taken name), mode 0600: H.264 pictures (BT.709, limited range), at most 30 a
@@ -2464,6 +2487,7 @@ whole fragment.
 | The display gone, or of another size or angle | stops | The display changed. |
 | A recorded window of another size | stops | The window changed its size. |
 | A recorded window closed, or its client gone | stops | The window was closed. |
+| The chosen window closed while its start waits for the display | nothing is recorded | Recording not started: The window was closed. |
 | The GPU lost | stops | The graphics device was reset. |
 | Under 1 GB free on the file's disk | warns once a recording, and goes on | |
 | Under 300 MB free | stops | The disk is almost full. |

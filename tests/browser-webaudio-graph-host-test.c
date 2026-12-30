@@ -93,6 +93,7 @@ static void check_constant(void);
 static void check_muted_source(void);
 static void check_memory(void);
 static void check_many(void);
+static void check_destination(void);
 static void check_threads(void);
 static void thread_render(void *argument);
 
@@ -149,6 +150,7 @@ main(
 		check_muted_source();
 		check_memory();
 		check_many();
+		check_destination();
 	}
 
 	/* Reports the outcome. */
@@ -467,6 +469,51 @@ check_example(
 	check(webaudio_graph_frame(graph) == WEBAUDIO_QUANTUM, "example: one quantum of frames");
 	render(graph, out);
 	check(all_are(out[0], 0.5f) && webaudio_graph_frame(graph) == 2 * WEBAUDIO_QUANTUM, "example: the next quantum");
+	webaudio_graph_destroy(graph);
+}
+
+/*
+ * The destination mixed to one channel, by its own count or by the count of
+ * what comes in, still gives both of the graph's channels, and it has an
+ * output of its own.
+ */
+static void
+check_destination(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *destination;
+	struct webaudio_node *source;
+	struct webaudio_node *taker;
+	float out[2][WEBAUDIO_QUANTUM];
+	int error;
+
+	graph = graph_new(2);
+	destination = webaudio_graph_destination(graph);
+	source = constant_new(graph, 0.5f);
+	error = webaudio_connect(source, 0, destination, 0);
+	check(error == 0, "destination: connect");
+
+	/* One channel of its own. */
+	error = webaudio_node_set_channels(destination, 1, WEBAUDIO_COUNT_EXPLICIT, WEBAUDIO_SPEAKERS);
+	check(error == 0, "destination: one channel");
+	render(graph, out);
+	check(all_are(out[0], 0.5f) && all_are(out[1], 0.5f), "destination: one channel is heard on both");
+
+	/* As many channels as come in, here one. */
+	error = webaudio_node_set_channels(destination, 2, WEBAUDIO_COUNT_MAX, WEBAUDIO_SPEAKERS);
+	check(error == 0, "destination: channels of what comes in");
+	render(graph, out);
+	check(all_are(out[0], 0.5f) && all_are(out[1], 0.5f), "destination: a mono source is heard on both");
+
+	/* Its output goes to another node. */
+	taker = gain_new(graph, 1.0f);
+	error = webaudio_connect(destination, 0, taker, 0);
+	check(error == 0, "destination: its output connects");
+	error = webaudio_connect(destination, 1, taker, 0);
+	check(error == ERANGE, "destination: it has one output");
+	render(graph, out);
+	check(all_are(out[0], 0.5f) && all_are(out[1], 0.5f), "destination: and is still heard");
 	webaudio_graph_destroy(graph);
 }
 

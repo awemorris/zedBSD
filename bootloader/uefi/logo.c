@@ -16,11 +16,11 @@
  * token stays among the kernel's parameters, where the kernel only sees
  * that there is a logo.
  *
- * A picture whose header has the comment "fit=contain" (the boot
- * splash, 1920x1080, mk/tools/make-boot-splash.py) is drawn
- * whole in the middle of a black screen: at its own size when the screen
- * holds it, else shrunk bilinearly, its proportions kept, to the largest
- * size the screen holds.  The sides it does not reach stay black bars.
+ * A picture whose header has the comment "fit=contain" (a boot splash,
+ * 1920x1080) is drawn whole in the middle of a black screen: at its own
+ * size when the screen holds it, else shrunk bilinearly, its proportions
+ * kept, to the largest size the screen holds.  The sides it does not reach
+ * stay black bars.
  */
 
 #include "logo.h"

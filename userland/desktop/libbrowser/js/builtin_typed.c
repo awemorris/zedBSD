@@ -51,8 +51,11 @@ static const char *const typed_names[TYPED_TYPES] = {
 /* The bytes of an element of each type. */
 static const unsigned typed_sizes[TYPED_TYPES] = {1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8, 2};
 
-/* The most bytes a buffer holds. */
+/* The most bytes a buffer that owns its bytes holds. */
 #define TYPED_BYTES_MAX	(1UL << 30)
+
+/* The most bytes a buffer over lent bytes holds, and the largest offset or length a view takes over one. */
+#define TYPED_LENT_MAX	(1UL << 31)
 
 /* The least bytes a detached buffer gives up at once (js_typed_detach); fewer go with its cell. */
 #define TYPED_LATER_MIN	(64U * 1024U)
@@ -80,6 +83,8 @@ struct typed_buffer {
 	int detached;
 	/* Made with a maxByteLength: resize changes its length (data never moves). */
 	int resizable;
+	/* Only its owner may detach it: scripts cannot transfer it (js_typed_buffer_hold). */
+	int held;
 };
 
 /* A typed array's view of a buffer. */
@@ -895,8 +900,8 @@ js_typed_buffer_lend(
 	if (bytes == NULL && length != 0U)
 		return EINVAL;
 
-	/* A length too large throws a RangeError (VM_THROWN), as a new buffer's does. */
-	if (length > TYPED_BYTES_MAX) {
+	/* A length too large throws a RangeError (VM_THROWN), as a new buffer's does; lent bytes may be more than owned ones. */
+	if (length > TYPED_LENT_MAX) {
 		status = vm_throw_range_error(realm, "Array buffer allocation failed");
 		return status;
 	}
@@ -913,6 +918,42 @@ js_typed_buffer_lend(
 
 	/* Succeeded: the buffer, a new object of the realm. */
 	return 0;
+}
+
+/*
+ * Keeps an ArrayBuffer for its owner to detach: a script cannot transfer it,
+ * and the host's clone and message writers refuse to transfer it.  Nothing
+ * for another value.  js_typed_detach still detaches it.
+ */
+void
+js_typed_buffer_hold(
+	vm_value value)
+{
+	struct typed_buffer *buffer;
+
+	/* Only a buffer can be held. */
+	buffer = typed_buffer_of(value);
+	if (buffer == NULL)
+		return;
+
+	/* Its owner alone detaches it from now on. */
+	buffer->held = 1;
+}
+
+/* Tells whether a value is an ArrayBuffer only its owner may detach (js_typed_buffer_hold). */
+int
+js_typed_buffer_held(
+	vm_value value)
+{
+	struct typed_buffer *buffer;
+
+	/* Only a buffer can be held. */
+	buffer = typed_buffer_of(value);
+	if (buffer == NULL)
+		return 0;
+
+	/* Reports the mark. */
+	return buffer->held;
 }
 
 /*
@@ -1496,6 +1537,7 @@ typed_hold_bytes(
 	buffer->tracked_bytes = 0U;
 	buffer->detached = 0;
 	buffer->resizable = resizable;
+	buffer->held = 0;
 	buffer->data = data;
 	buffer->done = done;
 	buffer->done_context = done_context;
@@ -1518,6 +1560,7 @@ typed_hold_bytes(
 	buffer->max_length = max_length;
 	buffer->detached = 0;
 	buffer->resizable = resizable;
+	buffer->held = 0;
 	buffer->data = data;
 	buffer->done = done;
 	buffer->done_context = done_context;
@@ -1688,7 +1731,7 @@ typed_to_index(
 	status = js_builtin_integer(realm, value, index);
 	if (status != 0)
 		return status;
-	if (*index < 0.0 || *index > (double)TYPED_BYTES_MAX) {
+	if (*index < 0.0 || *index > (double)TYPED_LENT_MAX) {
 		*thrown = 1;
 		return vm_throw_range_error(realm, "Invalid length");
 	}
@@ -3532,6 +3575,10 @@ buffer_copy_and_detach(struct vm_realm *realm, vm_value this_value, const vm_val
 	}
 	if (buffer->detached) {
 		status = vm_throw_type_error(realm, "Cannot transfer a detached ArrayBuffer");
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	if (buffer->held) {
+		status = vm_throw_type_error(realm, "ArrayBuffer is not detachable and could not be cloned.");
 		return vm_pin_return(realm->heap, mark, status);
 	}
 	if (length > (double)TYPED_BYTES_MAX) {

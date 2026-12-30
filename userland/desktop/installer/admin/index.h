@@ -66,8 +66,8 @@ struct index_unit {
 };
 
 /*
- * One boot file: the loader, which goes to the ESP, or the kernel and the
- * logo, which go to the installed root.
+ * One boot file: the loader, which goes to the ESP, or the kernel, which
+ * goes to the installed root.
  */
 struct index_boot {
 	char name[INDEX_NAME_MAX];

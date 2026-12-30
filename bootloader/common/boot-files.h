@@ -20,6 +20,9 @@
 #define ZBL_BOOT_NAME_TRIAL "zedtry.cfg"
 #define ZBL_BOOT_NAME_MARK "zedtry.ok"
 
+/* An unusable zedbsd.cfg a save replaced; the system keeps it for a person, and the loader never reads it. */
+#define ZBL_BOOT_NAME_BROKEN "zedbsd.bad"
+
 /*
  * The firmware variable that says this boot tries zedtry.cfg: eight bytes,
  * the hash of the file, little endian.  It is gone at a power cycle.

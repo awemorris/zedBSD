@@ -504,6 +504,7 @@ inst_free_size(
 {
 	const struct inst_disk *disk;
 	struct inst_room room;
+	const char *refusal;
 	char least_text[32];
 	uint64_t room_bytes;
 	uint64_t least;
@@ -519,6 +520,13 @@ inst_free_size(
 	disk = flow_disk(app);
 	if (disk == NULL) {
 		*reason = kl_tr("The disk is gone.");
+		return 0;
+	}
+
+	/* The table still allows a free space: a list read again may have found it damaged, with no partition left to see. */
+	refusal = inst_free_refusal(app, disk);
+	if (refusal != NULL) {
+		*reason = kl_tr(refusal);
 		return 0;
 	}
 
@@ -820,6 +828,7 @@ inst_start_over(
 	app->write_count = 0;
 	app->state_count = 0;
 	app->canceled = 0;
+	app->disk_unchanged = 0;
 	app->fail_step[0] = '\0';
 	app->fail_text[0] = '\0';
 	app->stop_asked = 0;
@@ -1352,6 +1361,16 @@ flow_install_line(
 	matched = sscanf(line, "STATE boot-entry %7s", app->boot_entry);
 	if (matched == 1)
 		return;
+
+	/* The helper's word that nothing was written, not listed; an earlier attempt that may have written overrules it. */
+	same = strcmp(line, "STATE disk unchanged");
+	if (same == 0) {
+		if (!app->may_have_written)
+			app->disk_unchanged = 1;
+		return;
+	}
+
+	/* The writes of a free range, listed once the table is written. */
 	same = strncmp(line, "STATE table written", 19U);
 	if (same == 0 && app->whole == 0)
 		flow_record_free(app);
@@ -1405,6 +1424,9 @@ flow_failed(
 	int error,
 	const char *text)
 {
+	int same_check;
+	int same_start;
+
 	/* What failed, and whether it was the cancellation. */
 	app->ended_us = kl_clock_us();
 	app->canceled = 0;
@@ -1416,6 +1438,12 @@ flow_failed(
 	app->fail_errno = error;
 	(void)snprintf(app->fail_text, sizeof(app->fail_text), "%s", text);
 	inst_log("INSTALL failed step=%s errno=%d", step, error);
+
+	/* A failure past the check without the helper's word may have written the disk. */
+	same_check = strcmp(step, "check");
+	same_start = strcmp(step, "start");
+	if (!app->disk_unchanged && same_check != 0 && same_start != 0)
+		app->may_have_written = 1;
 	inst_show(app, INST_S10);
 }
 
@@ -1638,6 +1666,7 @@ flow_install(
 	app->unit_name[0] = '\0';
 	app->stop_asked = 0;
 	app->state_count = 0;
+	app->disk_unchanged = 0;
 	app->loader_path[0] = '\0';
 	app->boot_entry[0] = '\0';
 	app->started_us = kl_clock_us();

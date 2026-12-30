@@ -130,11 +130,12 @@ run_view_variant() {
 		failed=1
 		return
 	}
+	# WebGL's objects are left out: they need EGL, and none of the others calls them.
 	objects=$(ZEDBSD_DIRECT_PYTHON=1 TMPDIR="$root/build/tmp" \
 	    make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile \
 	    CC="$cc_san" MIKUSCAPE_LINUX_BUILD="$build_dir" MIKUSCAPE_LINUX_SANITIZE="$sanitize" \
 	    "$build_dir/lib/libbrowser.so" |
-	    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -v '/view/opener\.o$')
+	    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -v '/webgl/' | grep -v '/view/opener\.o$')
 	if [ -z "$objects" ]; then
 		echo "FAIL objects-$variant"
 		failed=1
@@ -149,7 +150,7 @@ run_view_variant() {
 	    -fsanitize="$sanitize" -fno-omit-frame-pointer -DOPENER_VIEW_TEST \
 	    -I. -Iapps/keiland/include -I"$build_dir/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
 	    tests/browser-opener-host-test.c userland/tests/browser-threads/threads-posix.c $objects \
-	    -L"$build_dir/lib" -ltruetype -ljpeg -lpng -lz -lgif -l:libvulkan.so.1 \
+	    -L"$build_dir/lib" -ltruetype -ljpeg -lpng -lz -lgif -lzed-egl -lzed-gles -l:libvulkan.so.1 \
 	    -Wl,-rpath,"$root/$build_dir/lib" -Wl,-rpath-link,"$build_dir/lib" \
 	    -lm -ldl -lpthread -o "$work/view-$variant" 2>"$work/link-view-$variant.log" || {
 		echo "FAIL link-view-$variant (see $work/link-view-$variant.log)"

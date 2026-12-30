@@ -11,8 +11,9 @@
  * A directory stands for the volume.  write, fsync, unlinkat and an openat
  * for writing are counted, so that a child process can stop just before the n-th of them
  * (and, for a write, halfway through it), which is what a power cut leaves.
- * They can also be made to fail or to do nothing.  The mark of the graphical
- * login, the accounting records and init's answer are stood in for too.
+ * They can also be made to fail or to do nothing.  The volume's free space, the
+ * mark of the graphical login, the accounting records and init's answer are
+ * stood in for.
  *
  *   sh tests/bootconfirm-host-test.sh [WORKDIR]
  */
@@ -30,6 +31,7 @@
 #include <strings.h>
 #include <syslog.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -43,6 +45,7 @@ static int test_openat(int directory, const char *name, int flags, ...);
 static ssize_t test_write(int descriptor, const void *bytes, size_t size);
 static int test_fsync(int descriptor);
 static int test_unlinkat(int directory, const char *name, int flags);
+static int test_fstatvfs(int descriptor, struct statvfs *information);
 static struct dirent *test_readdir(DIR *stream);
 static void test_syslog(int priority, const char *format, ...);
 
@@ -53,6 +56,7 @@ static char test_mark_path[PATH_MAX];
 #define write(...) test_write(__VA_ARGS__)
 #define fsync(descriptor) test_fsync(descriptor)
 #define unlinkat(...) test_unlinkat(__VA_ARGS__)
+#define fstatvfs(...) test_fstatvfs(__VA_ARGS__)
 #define readdir(stream) test_readdir(stream)
 #define syslog(...) test_syslog(__VA_ARGS__)
 #define CONFIRM_LOGIN_MARK test_mark_path
@@ -64,6 +68,7 @@ static char test_mark_path[PATH_MAX];
 #undef write
 #undef fsync
 #undef unlinkat
+#undef fstatvfs
 #undef readdir
 #undef syslog
 
@@ -113,6 +118,11 @@ static long change_count;
 static long fsync_count;
 static long fsync_fail_at;
 static int corrupt_write;
+static long write_count;
+static long write_fail_at;
+static long corrupt_write_at;
+static uint64_t free_clusters;
+static int statvfs_fail;
 static int ignore_unlink;
 static int readdir_fail;
 static const char *open_fail_name;
@@ -201,6 +211,7 @@ test_write(
 
 	call_count++;
 	change_count++;
+	write_count++;
 	if (cut_at != 0 && call_count == cut_at) {
 		if (cut_half) {
 			written = write(descriptor, bytes, size / 2);
@@ -209,7 +220,16 @@ test_write(
 		_exit(CUT_STATUS);
 	}
 
-	if (corrupt_write && size > 0 && size < sizeof(altered)) {
+	/* A volume that fills up takes a part of the write and then refuses it. */
+	if (write_fail_at != 0 && write_count == write_fail_at) {
+		written = write(descriptor, bytes, size / 2);
+		(void)written;
+		errno = ENOSPC;
+		return -1;
+	}
+
+	if ((corrupt_write || (corrupt_write_at != 0 && write_count == corrupt_write_at)) &&
+	    size > 0 && size < sizeof(altered)) {
 		memcpy(altered, bytes, size);
 		altered[0] ^= 1;
 		return write(descriptor, altered, size);
@@ -270,6 +290,24 @@ test_unlinkat(
 	return unlinkat(directory, name, flags);
 }
 
+static int
+test_fstatvfs(
+	int descriptor,
+	struct statvfs *information)
+{
+	(void)descriptor;
+	if (statvfs_fail) {
+		errno = EIO;
+		return -1;
+	}
+	memset(information, 0, sizeof(*information));
+	information->f_bsize = 4096;
+	information->f_frsize = 4096;
+	information->f_bavail = free_clusters;
+	information->f_bfree = free_clusters;
+	return 0;
+}
+
 static struct dirent *
 test_readdir(
 	DIR *stream)
@@ -314,6 +352,11 @@ reset_hooks(
 	fsync_count = 0;
 	fsync_fail_at = 0;
 	corrupt_write = 0;
+	write_count = 0;
+	write_fail_at = 0;
+	corrupt_write_at = 0;
+	free_clusters = 1048576;
+	statvfs_fail = 0;
 	ignore_unlink = 0;
 	readdir_fail = 0;
 	open_fail_name = NULL;
@@ -535,11 +578,11 @@ check_no_twins(
 	const char *what,
 	const char *directory)
 {
-	static const char *const names[] = { "zedbsd.cfg", "zedbsd.bak", "zedtry.cfg", "zedtry.ok" };
+	static const char *const names[] = { "zedbsd.cfg", "zedbsd.bak", "zedtry.cfg", "zedtry.ok", "zedbsd.bad" };
 	char text[TEXT_SIZE];
 	unsigned index;
 
-	for (index = 0; index < 4; index++)
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++)
 		check(get_file(directory, names[index], text, sizeof(text)) <= 1, "%s: two names for %s", what, names[index]);
 }
 
@@ -722,6 +765,17 @@ static const struct test_case cases[] = {
 	{ "backup already the usual file", { T_OLD, T_OLD, T_NEW, M_NONE }, 1, { T_NEW, T_OLD, T_NONE, M_NONE }, CONFIRM_KEPT },
 };
 
+/* The cases that replace an unusable usual file, which keeps it as zedbsd.bad. */
+static const char *
+broken_kept_by(
+	const char *name)
+{
+	if (strcmp(name, "broken usual file, backup kept") == 0 ||
+	    strcmp(name, "broken usual and backup") == 0)
+		return BROKEN_TEXT;
+	return NULL;
+}
+
 /* (a) and (c): the files a run leaves and how it says it ended. */
 static void
 test_table(
@@ -743,6 +797,7 @@ test_table(
 		check(error == 0, "%s: error %d, log %s", what, error, log_text);
 		check(end == entry->end, "%s: ended %d, expected %d", what, (int)end, (int)entry->end);
 		check_volume(what, directory, &entry->after);
+		check_file(what, directory, "zedbsd.bad", broken_kept_by(entry->name));
 		check_no_twins(what, directory);
 	}
 }
@@ -780,6 +835,28 @@ check_choice(
 }
 
 /*
+ * The unusable usual file is kept whole before the mark stands and before the
+ * usual file is written over.
+ */
+static void
+check_kept_first(
+	const char *what,
+	const char *directory)
+{
+	char usual[TEXT_SIZE];
+	char mark[TEXT_SIZE];
+	uint64_t hash;
+	int marked;
+
+	(void)get_file(directory, "zedbsd.cfg", usual, sizeof(usual));
+	marked = 0;
+	if (get_file(directory, "zedtry.ok", mark, sizeof(mark)) != 0)
+		marked = zbl_boot_mark_parse(mark, strlen(mark), &hash);
+	if (marked || strcmp(usual, BROKEN_TEXT) != 0)
+		check_file(what, directory, "zedbsd.bad", BROKEN_TEXT);
+}
+
+/*
  * (b) and (c): every cut of a confirming run, and of the run after it, leaves
  * a volume the loader starts whole, and a next run finishes the work.
  */
@@ -814,20 +891,28 @@ test_cuts(
 			for (n = 1; n < 200; n++) {
 				reset_hooks();
 				make_volume(&start->before, upper, directory, sizeof(directory));
+				if (upper && start->before.zedbsd == T_BROKEN)
+					put_file(directory, "ZEDBSD.BAD", "kept before\n");
 				if (!run_cut(directory, 1, n, half))
 					break;
 				cuts++;
 				snprintf(what, sizeof(what), "%s cut %ld%s%s", start->name, n, half ? " half" : "", upper ? " capitals" : "");
 				check_choice(what, directory, start->chosen_before);
 				check_no_twins(what, directory);
+				if (start->before.zedbsd == T_BROKEN)
+					check_kept_first(what, directory);
 
 				/* The same start goes on, as when only the program died. */
 				make_volume(&start->before, upper, second, sizeof(second));
+				if (upper && start->before.zedbsd == T_BROKEN)
+					put_file(second, "ZEDBSD.BAD", "kept before\n");
 				(void)run_cut(second, 1, n, half);
 				reset_hooks();
 				error = run_on(second, 1, answer_reached, &end);
 				check(error == 0, "%s: going on: error %d, %s", what, error, log_text);
 				check_volume(what, second, &after);
+				check_file(what, second, "zedbsd.bad", start->before.zedbsd == T_BROKEN ? BROKEN_TEXT : NULL);
+				check_no_twins(what, second);
 
 				/* The next start after a power cut: the trial variable is gone. */
 				loader_choice(directory, chosen, sizeof(chosen));
@@ -978,6 +1063,331 @@ test_failures(
 	check(change_count == 0, "an unreadable backup: %ld changes", change_count);
 	open_fail_name = NULL;
 	check_volume("unreadable backup", directory, &trial);
+}
+
+/* The bytes of a file too long to be a configuration, of the given size. */
+static unsigned char *
+long_bytes(
+	size_t size)
+{
+	static unsigned char bytes[65537];
+	size_t index;
+
+	for (index = 0; index < size; index++)
+		bytes[index] = (unsigned char)(index * 31U + 7U);
+	return bytes;
+}
+
+static void
+put_bytes(
+	const char *directory,
+	const char *name,
+	const void *bytes,
+	size_t size)
+{
+	char path[PATH_MAX];
+	FILE *file;
+
+	snprintf(path, sizeof(path), "%s/%s", directory, name);
+	file = fopen(path, "w");
+	if (file == NULL || fwrite(bytes, 1, size, file) != size) {
+		perror(path);
+		exit(1);
+	}
+	fclose(file);
+}
+
+/* Checks that the one file of that name, in any case, holds these bytes. */
+static void
+check_bytes(
+	const char *what,
+	const char *directory,
+	const char *name,
+	const void *bytes,
+	size_t size)
+{
+	static unsigned char found[65540];
+	char path[PATH_MAX];
+	DIR *stream;
+	struct dirent *entry;
+	unsigned count;
+	size_t length;
+	FILE *file;
+
+	count = 0;
+	length = 0;
+	stream = opendir(directory);
+	if (stream == NULL) {
+		perror(directory);
+		exit(1);
+	}
+	for (;;) {
+		entry = readdir(stream);
+		if (entry == NULL)
+			break;
+		if (strcasecmp(entry->d_name, name) != 0)
+			continue;
+		count++;
+		snprintf(path, sizeof(path), "%s/%s", directory, entry->d_name);
+		file = fopen(path, "r");
+		if (file == NULL) {
+			perror(path);
+			exit(1);
+		}
+		length = fread(found, 1, sizeof(found), file);
+		fclose(file);
+	}
+	closedir(stream);
+	check(count == 1, "%s: %s has %u names", what, name, count);
+	check(length == size, "%s: %s has %zu bytes, expected %zu", what, name, length, size);
+	check(length != size || memcmp(found, bytes, size) == 0, "%s: %s holds other bytes", what, name);
+}
+
+/* How many times the log holds the words. */
+static unsigned
+logged_count(
+	const char *words)
+{
+	const char *at;
+	unsigned count;
+
+	count = 0;
+	at = strstr(log_text, words);
+	while (at != NULL) {
+		count++;
+		at = strstr(at + 1, words);
+	}
+	return count;
+}
+
+/* A volume with an unusable usual file and a new trial; the backup is optional. */
+static void
+make_broken_volume(
+	const void *usual,
+	size_t size,
+	int backup,
+	int upper,
+	char *directory,
+	size_t length)
+{
+	struct test_state state = { T_NONE, T_NONE, T_NEW, M_NONE };
+
+	if (backup)
+		state.backup = T_BEFORE;
+	make_volume(&state, upper, directory, length);
+	put_bytes(directory, upper ? "ZEDBSD.CFG" : "zedbsd.cfg", usual, size);
+}
+
+/* The confirmation went through and the unusable file was kept, byte for byte. */
+static void
+kept_case(
+	const char *what,
+	const void *usual,
+	size_t size,
+	int backup,
+	int upper,
+	const char *before)
+{
+	char directory[PATH_MAX];
+	enum confirm_end end;
+	int error;
+
+	make_broken_volume(usual, size, backup, upper, directory, sizeof(directory));
+	if (before != NULL)
+		put_file(directory, upper ? "ZEDBSD.BAD" : "zedbsd.bad", before);
+	error = run_on(directory, 1, answer_reached, &end);
+	check(error == 0 && end == CONFIRM_KEPT, "%s: error %d end %d, %s", what, error, (int)end, log_text);
+	check_file(what, directory, "zedbsd.cfg", NEW_TEXT);
+	check_file(what, directory, "zedbsd.bak", backup ? BEFORE_TEXT : NULL);
+	check_file(what, directory, "zedtry.cfg", NULL);
+	check_file(what, directory, "zedtry.ok", NULL);
+	check_bytes(what, directory, "zedbsd.bad", usual, size);
+	check_no_twins(what, directory);
+	check(logged("the unusable zedbsd.cfg was kept as zedbsd.bad"), "%s: not logged: %s", what, log_text);
+}
+
+/*
+ * The confirmation went through, the failure to keep the file was logged once,
+ * and zedbsd.bad is left as expected (NULL for absent).
+ */
+static void
+unkept_case(
+	const char *what,
+	const char *directory,
+	const char *expected)
+{
+	enum confirm_end end;
+	int error;
+
+	error = run_on(directory, 1, answer_reached, &end);
+	check(error == 0 && end == CONFIRM_KEPT, "%s: error %d end %d, %s", what, error, (int)end, log_text);
+	check_file(what, directory, "zedbsd.cfg", NEW_TEXT);
+	check_file(what, directory, "zedbsd.bak", BEFORE_TEXT);
+	check_file(what, directory, "zedtry.cfg", NULL);
+	check_file(what, directory, "zedtry.ok", NULL);
+	check_file(what, directory, "zedbsd.bad", expected);
+	check(logged_count("the unusable zedbsd.cfg could not be kept as zedbsd.bad: ") == 1, "%s: logged: %s", what, log_text);
+}
+
+/* A replaced usual file that cannot be used is kept as zedbsd.bad. */
+static void
+test_broken(
+	void)
+{
+	static const struct test_state marked = { T_BROKEN, T_OLD, T_NEW, M_MATCH };
+	static const struct test_state good = { T_OLD, T_BEFORE, T_NEW, M_NONE };
+	static const struct test_state other = { T_BROKEN, T_BEFORE, T_NEW, M_NONE };
+	char directory[PATH_MAX];
+	unsigned char *bytes;
+	enum confirm_end end;
+	int error;
+	int backup;
+	int at;
+
+	/* (a) With and without a backup, short and long, over an old zedbsd.bad. */
+	for (backup = 0; backup <= 1; backup++) {
+		reset_hooks();
+		kept_case("short", BROKEN_TEXT, strlen(BROKEN_TEXT), backup, 0, NULL);
+		reset_hooks();
+		kept_case("over an old one", BROKEN_TEXT, strlen(BROKEN_TEXT), backup, 0, "kept before\n");
+		bytes = long_bytes(5000);
+		reset_hooks();
+		kept_case("5000 bytes", bytes, 5000, backup, 0, NULL);
+		bytes = long_bytes(65536);
+		reset_hooks();
+		kept_case("65536 bytes", bytes, 65536, backup, 0, NULL);
+	}
+
+	/* (d) Only capitals: the one file is replaced under its name. */
+	reset_hooks();
+	kept_case("capitals", BROKEN_TEXT, strlen(BROKEN_TEXT), 1, 1, "kept before\n");
+
+	/* (b) One byte too long: nothing is copied, and an old one is left. */
+	bytes = long_bytes(65537);
+	reset_hooks();
+	make_broken_volume(bytes, 65537, 1, 0, directory, sizeof(directory));
+	unkept_case("65537 bytes", directory, NULL);
+	reset_hooks();
+	make_broken_volume(bytes, 65537, 1, 0, directory, sizeof(directory));
+	put_file(directory, "zedbsd.bad", "kept before\n");
+	unkept_case("65537 bytes, an old one", directory, "kept before\n");
+
+	/* The copy and the new mark and usual file need one and two clusters. */
+	reset_hooks();
+	make_broken_volume(BROKEN_TEXT, strlen(BROKEN_TEXT), 1, 0, directory, sizeof(directory));
+	free_clusters = 2;
+	unkept_case("too little room", directory, NULL);
+	reset_hooks();
+	make_broken_volume(BROKEN_TEXT, strlen(BROKEN_TEXT), 1, 0, directory, sizeof(directory));
+	free_clusters = 3;
+	error = run_on(directory, 1, answer_reached, &end);
+	check(error == 0 && end == CONFIRM_KEPT, "just enough room: error %d end %d", error, (int)end);
+	check_file("just enough room", directory, "zedbsd.bad", BROKEN_TEXT);
+	reset_hooks();
+	make_broken_volume(BROKEN_TEXT, strlen(BROKEN_TEXT), 1, 0, directory, sizeof(directory));
+	put_file(directory, "zedbsd.bad", "kept before\n");
+	free_clusters = 2;
+	error = run_on(directory, 1, answer_reached, &end);
+	check(error == 0 && end == CONFIRM_KEPT, "room of the old one: error %d end %d", error, (int)end);
+	check_file("room of the old one", directory, "zedbsd.bad", BROKEN_TEXT);
+	reset_hooks();
+	make_broken_volume(BROKEN_TEXT, strlen(BROKEN_TEXT), 1, 0, directory, sizeof(directory));
+	put_file(directory, "zedbsd.bad", "kept before\n");
+	free_clusters = 1;
+	unkept_case("too little room with an old one", directory, "kept before\n");
+	reset_hooks();
+	make_broken_volume(BROKEN_TEXT, strlen(BROKEN_TEXT), 1, 0, directory, sizeof(directory));
+	statvfs_fail = 1;
+	unkept_case("room unknown", directory, NULL);
+
+	/* A write or a sync that fails leaves no half of it. */
+	reset_hooks();
+	make_broken_volume(BROKEN_TEXT, strlen(BROKEN_TEXT), 1, 0, directory, sizeof(directory));
+	write_fail_at = 1;
+	unkept_case("a full volume", directory, NULL);
+	for (at = 1; at <= 2; at++) {
+		reset_hooks();
+		make_broken_volume(BROKEN_TEXT, strlen(BROKEN_TEXT), 1, 0, directory, sizeof(directory));
+		fsync_fail_at = at;
+		unkept_case(at == 1 ? "a failing sync of the copy" : "a failing sync of its entry", directory, NULL);
+	}
+	reset_hooks();
+	make_broken_volume(BROKEN_TEXT, strlen(BROKEN_TEXT), 1, 0, directory, sizeof(directory));
+	corrupt_write_at = 1;
+	unkept_case("a corrupting write", directory, NULL);
+	reset_hooks();
+	make_broken_volume(BROKEN_TEXT, strlen(BROKEN_TEXT), 1, 0, directory, sizeof(directory));
+	open_fail_name = "zedbsd.bad";
+	unkept_case("a copy that cannot be opened", directory, NULL);
+	open_fail_name = NULL;
+
+	/* (c) A good usual file, a start without the trial and a committed one keep nothing. */
+	reset_hooks();
+	make_volume(&good, 0, directory, sizeof(directory));
+	put_file(directory, "zedbsd.bad", "kept before\n");
+	error = run_on(directory, 1, answer_reached, &end);
+	check(error == 0 && end == CONFIRM_KEPT, "a good usual file: error %d end %d", error, (int)end);
+	check_file("a good usual file", directory, "zedbsd.bad", "kept before\n");
+	reset_hooks();
+	make_volume(&other, 0, directory, sizeof(directory));
+	put_file(directory, "zedbsd.bad", "kept before\n");
+	error = run_on(directory, 0, answer_reached, &end);
+	check(error == 0 && end == CONFIRM_DISCARDED, "another start: error %d end %d", error, (int)end);
+	check_file("another start", directory, "zedbsd.bad", "kept before\n");
+	reset_hooks();
+	make_volume(&marked, 0, directory, sizeof(directory));
+	put_file(directory, "zedbsd.bad", "kept before\n");
+	error = run_on(directory, 0, answer_reached, &end);
+	check(error == 0 && end == CONFIRM_KEPT, "a committed trial: error %d end %d", error, (int)end);
+	check_file("a committed trial", directory, "zedbsd.bad", "kept before\n");
+	check_file("a committed trial", directory, "zedbsd.cfg", NEW_TEXT);
+}
+
+/* (e) A backup that cannot be written leaves the usual file as it was. */
+static void
+test_full_backup(
+	void)
+{
+	static const struct test_state with = { T_OLD, T_BEFORE, T_NEW, M_NONE };
+	static const struct test_state without = { T_OLD, T_NONE, T_NEW, M_NONE };
+	const struct test_state *states[] = { &with, &without };
+	char directory[PATH_MAX];
+	enum confirm_end end;
+	unsigned index;
+	int error;
+
+	for (index = 0; index < 2; index++) {
+		reset_hooks();
+		make_volume(states[index], 0, directory, sizeof(directory));
+		write_fail_at = 1;
+		error = run_on(directory, 1, answer_reached, &end);
+		check(error == ENOSPC, "a full volume at the backup: error %d", error);
+		check_file("a full volume at the backup", directory, "zedbsd.cfg", OLD_TEXT);
+		check_file("a full volume at the backup", directory, "zedtry.cfg", NEW_TEXT);
+		check_file("a full volume at the backup", directory, "zedtry.ok", NULL);
+	}
+}
+
+/* A usual file that is a directory is not copied. */
+static void
+test_broken_directory(
+	void)
+{
+	static const struct test_state fresh = { T_NONE, T_BEFORE, T_NEW, M_NONE };
+	char directory[PATH_MAX];
+	char path[PATH_MAX];
+	enum confirm_end end;
+
+	reset_hooks();
+	make_volume(&fresh, 0, directory, sizeof(directory));
+	snprintf(path, sizeof(path), "%s/zedbsd.cfg", directory);
+	if (mkdir(path, 0755) != 0) {
+		perror(path);
+		exit(1);
+	}
+	(void)run_on(directory, 1, answer_reached, &end);
+	check(logged_count("could not be kept as zedbsd.bad: it is not a file") == 1, "a directory: logged: %s", log_text);
+	check_file("a directory", directory, "zedbsd.bad", NULL);
 }
 
 /* A usual start reads and writes nothing and asks nothing. */
@@ -1545,6 +1955,9 @@ main(
 	cuts = test_cuts(0);
 	cuts += test_cuts(1);
 	test_failures();
+	test_broken();
+	test_broken_directory();
+	test_full_backup();
 	test_usual_start();
 	test_unknown();
 	test_drop();

@@ -2,16 +2,17 @@
 # Checks the WebAssembly object of scripts (libbrowser/wasm/api.c and the
 # other api-*.c) on the Linux host: without BROWSER_WASM it is not there; with
 # BROWSER_WASM=1 the checks of tests/browser-wasm/api-module.js,
-# api-instance.js and api-async.js pass in "browser --js", and tests/browser-wasm/api-page.html
-# passes in a window, a Worker and a frame, served on 127.0.0.1.  When
-# WPT_JSAPI names the directory wasm/jsapi of the web platform tests, the
-# pages of Module, Instance, validate, compile, instantiate and the error
-# classes are run too and
-# must pass as many tests as they are known to pass.  When clang has the wasm32
+# api-instance.js, api-async.js, api-memory.js, api-table.js and api-global.js
+# pass in "browser --js", and tests/browser-wasm/api-page.html passes in a
+# window, a Worker and a frame, served on 127.0.0.1.  When WPT_JSAPI names the
+# directory wasm/jsapi of the web platform tests, the pages of Module, Instance,
+# Table, Memory, Global, validate, compile, instantiate and the error classes
+# are run too and must pass as many tests as they are known to pass.  When clang has the wasm32
 # target, SHA-256 written in C is built for it, instantiated with the script's
 # functions and compared with the same C built for the host.  Last, scripts make and
-# let go of modules of 1 MiB and of instances whose imports hold their exports,
-# where several times as many must not take much more memory.  The environment's VM_GC_MOVE and VM_GC_BODIES
+# let go of modules of 1 MiB, of instances whose imports hold their exports, of
+# memories of 1 MiB and of tables of a million items, where several times as
+# many must not take much more memory.  The environment's VM_GC_MOVE and VM_GC_BODIES
 # are passed on to every run.  The files in WORK_DIR are written over, and none
 # is removed.
 # Last line: browser-wasm-api-host-test: PASS or FAIL.
@@ -68,6 +69,18 @@ script() {
 script api-module.js 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
 script api-instance.js 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 i32 i64 f32 f64 ext func reentry trap recursion
 script api-async.js 10 11 12 13 14 15 16 17 18 19
+script api-memory.js 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 share stale convert outlive many
+script api-table.js 1 2 3 4 5 6 7 8 9 10 11 12 13 call share during reenter keep subclass
+script api-global.js 14 15 16 17 18 19 20 21 22 23 24 25 share during reenter keep subclass
+
+# The memory of 2 GiB is checked unless the machine refuses it.
+if grep -q '^SKIP large' "$work/api-memory.log"; then
+	echo "SKIP large memory"
+elif grep -q '^ok large ' "$work/api-memory.log"; then
+	echo "ok: large memory"
+else
+	fail "api-memory.js large"
+fi
 
 # The one rejection api-async.js leaves to no handler is told once.
 uncaught=$(grep -c '^Uncaught (in promise)' "$work/api-async.log")
@@ -121,7 +134,7 @@ page() {
 env -u BROWSER_WASM timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-hidden.log" 2>"$work/page-hidden.err"
 page hidden 3 $?
 BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-shown.log" 2>"$work/page-shown.err"
-page shown 14 $?
+page shown 24 $?
 
 # The web platform tests, each page made into one script of testharness.js, the
 # scripts its META lines name, the page and the lines that report.  wpt_run
@@ -150,8 +163,12 @@ if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 	for entry in module/constructor:10:10 module/customSections:9:9 module/exports:11:11 module/imports:11:11 \
 	    module/toString:2:2 constructor/validate:62:62 constructor/toStringTag:4:4 \
 	    error-interfaces-no-symbol-tostringtag:3:3 instance/exports:4:4 instance/toString:2:2 \
-	    instance/constructor:19:29 instance/constructor-caching:1:1 prototypes:2:5 \
-	    constructor/compile:9:9 constructor/multi-value:3:3 constructor/instantiate:37:57; do
+	    instance/constructor:29:29 instance/constructor-caching:1:1 prototypes:5:5 \
+	    constructor/compile:9:9 constructor/multi-value:3:3 constructor/instantiate:57:57 \
+	    memory/constructor:24:24 memory/grow:18:19 memory/buffer:4:4 memory/toString:2:2 \
+	    table/constructor:32:32 table/get-set:32:32 table/grow:18:18 table/length:4:4 table/toString:2:2 \
+	    global/constructor:60:60 global/value-get-set:68:68 global/valueOf:2:2 global/toString:2:2 \
+	    interface:72:72 instance/constructor-bad-imports:106:106 constructor/instantiate-bad-imports:212:212; do
 		page_name=${entry%%:*}
 		count=${entry#*:}
 		total=${count#*:}
@@ -164,24 +181,6 @@ if [ -n "${WPT_JSAPI:-}" ] && [ -d "$WPT_JSAPI" ]; then
 		else
 			fail "wpt $page_name ($passes passed, $fails failed; $count of $total expected)"
 			grep -v '^PASS ' "$log" | head -10
-		fi
-	done
-
-	# The pages that wait for the Memory, Table and Global classes: they must
-	# pass at least as many tests as they do without them.  A page that stops
-	# at its first use of one of those classes reports none.
-	for entry in instance/constructor-bad-imports:0 constructor/instantiate-bad-imports:0 interface:0 \
-	    memory/constructor:16 memory/grow:0 memory/buffer:0 memory/toString:0 \
-	    table/constructor:20 table/get-set:0 table/grow:0 table/length:0 table/toString:0 \
-	    global/constructor:13 global/toString:0 global/value-get-set:0 global/valueOf:0; do
-		page_name=${entry%%:*}
-		count=${entry#*:}
-		wpt_run "$page_name"
-		passes=$(grep -c '^PASS ' "$log")
-		if [ "$passes" -ge "$count" ]; then
-			echo "ok: wpt $page_name ($passes passed, at least $count)"
-		else
-			fail "wpt $page_name ($passes passed, at least $count expected)"
 		fi
 	done
 else
@@ -359,6 +358,26 @@ JS
 	measure "$work/churn-instances-$1.js"
 }
 
+# Memories of 16 pages, written over through their buffers, made and let go.
+memories_peak() {
+	cat >"$work/churn-memories-$1.js" <<JS
+for (var i = 0; i < $1; i++)
+	new Uint8Array(new WebAssembly.Memory({ initial: 16 }).buffer).fill(1);
+print('DONE');
+JS
+	measure "$work/churn-memories-$1.js"
+}
+
+# Tables of a million items, made and let go.
+tables_peak() {
+	cat >"$work/churn-tables-$1.js" <<JS
+for (var i = 0; i < $1; i++)
+	new WebAssembly.Table({ element: 'externref', initial: 1000000 });
+print('DONE');
+JS
+	measure "$work/churn-tables-$1.js"
+}
+
 # Fails unless the peak of the larger count is at most half again that of the smaller.
 lifetime() {
 	what=$1
@@ -380,6 +399,8 @@ lifetime() {
 
 lifetime "modules (500, 2000)" "$(modules_peak 500)" "$(modules_peak 2000)"
 lifetime "instances (1000, 5000)" "$(instances_peak 1000)" "$(instances_peak 5000)"
+lifetime "memories (500, 5000)" "$(memories_peak 500)" "$(memories_peak 5000)"
+lifetime "tables (100, 1000)" "$(tables_peak 100)" "$(tables_peak 1000)"
 
 if [ $failures -eq 0 ]; then
 	echo "$name: PASS"

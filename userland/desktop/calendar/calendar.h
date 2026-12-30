@@ -8,12 +8,10 @@
 /*
  * Calendar (WS155): Keiland's calendar.  The months one under another, a
  * week or a day, with the events of four calendars, a sidebar, a panel to
- * add an event by dragging its kind (an icon drawn in 3D, render3d.h and
- * scene.h) onto a date and to edit it, the application's one memo
- * (dragged onto a date, it is kept there as a memo), and the day chosen
- * with a small desk calendar in 3D that turns its page when the day
- * changes.  The events and memos are kept under ~/Documents/Calendar as
- * iCalendar files (store.c).
+ * add an event by dragging its kind (a line picture, icons.h) onto a date
+ * and to edit it, the application's one memo (dragged onto a date, it is
+ * kept there as a memo), and the day chosen.  The events and memos are kept
+ * under ~/Documents/Calendar as iCalendar files (store.c).
  *
  * The view (view.c) draws a frame with libkeiland's canvas and widgets and
  * knows nothing of the window, so that the host tests draw it into
@@ -24,7 +22,6 @@
 #define CALENDAR_CALENDAR_H
 
 #include "date.h"
-#include "scene.h"
 #include "model.h"
 #include "ask.h"
 #include "sheet.h"
@@ -254,18 +251,15 @@ struct cal_all {
 /*
  * The view's state.
  *
- * The days: today, the one chosen, the one the desk calendar shows, and
- * the first month of the scroll (six before today's).  The scroll of the
- * months, the month it is to go to at the next frame (0 for none), the
- * search field, and the calendars of this computer hidden (a bit for each
- * number).
+ * The days: today, the one chosen, and the first month of the scroll (six
+ * before today's).  The scroll of the months, the month it is to go to at
+ * the next frame (0 for none), the search field, and the calendars of this
+ * computer hidden (a bit for each number).
  *
- * The motion: whether it is reduced (pages and cells change at once),
- * when the view began, a page turning
- * (when it began, from which day to which), a cell sinking after a drop
- * (when and which), and a drag of a kind of event or of the memo (its
- * kind, CAL_DRAG_MEMO for the memo, -1 for none, and whether it has moved
- * off its card).
+ * The motion: whether it is reduced (cells change at once), when the view
+ * began, a cell sinking after a drop (when and which), and a drag of a kind
+ * of event or of the memo (its kind, CAL_DRAG_MEMO for the memo, -1 for
+ * none, and whether it has moved off its card).
  *
  * The memo of the application (libkeiland's text area, ws090-p022; the
  * store keeps it).
@@ -294,13 +288,6 @@ struct cal_all {
  * The picture of the ground and the cards (made once for a size, the glass,
  * the cards and the colours, and copied into each frame), and whether it is
  * made for these.
- *
- * The 3D: the desk calendar's target and picture, what the last full frame
- * had under it (its area, whether it is kept, and whether the frame being
- * drawn met the desk calendar), whether the picture shows the desk calendar
- * still with the pages it has now (drawn again as it is), its mesh, the icons of
- * the kinds of event, and the pictures of the two pages with their days
- * and the accent they were drawn in (ws179-p002).
  *
  * The accounts' calendars of the sidebar (copied; the calendars are the
  * picture's), the choices the window has not taken yet (the oldest first),
@@ -368,7 +355,6 @@ struct cal_undo {
 struct cal_view {
 	struct cal_date today;
 	struct cal_date selected;
-	struct cal_date shown;
 	struct cal_date first_month;
 	struct kl_scroll scroll;
 	int scroll_to;
@@ -377,9 +363,6 @@ struct cal_view {
 
 	int reduce_motion;
 	uint64_t started_us;
-	int flipping;
-	uint64_t flip_us;
-	struct cal_date flip_to;
 	int sinking;
 	uint64_t sink_us;
 	struct cal_date sink_date;
@@ -579,19 +562,6 @@ struct cal_view {
 	struct cal_side side;
 	uint64_t quiet;
 	char range_note[256];
-
-	struct r3_target target;
-	struct kl_image picture;
-	struct kl_image under;
-	struct kl_rect desk_area;
-	int desk_valid;
-	int desk_seen;
-	int picture_still;
-	struct sc_mesh *mesh;
-	struct kl_image icons[SC_ICONS];
-	struct kl_image pages[SC_TEXTURES];
-	struct cal_date page_dates[SC_TEXTURES];
-	kl_color page_accents[SC_TEXTURES];
 };
 
 /*
@@ -659,19 +629,16 @@ struct cal_wish;
 int cal_view_init(struct cal_view *view, const struct cal_date *today, uint64_t now_us);
 void cal_view_release(struct cal_view *view);
 void cal_view_action(struct cal_view *view, unsigned action, uint64_t now_us);
-void cal_view_language(struct cal_view *view);
 void cal_view_show(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
 void cal_view_key(struct cal_view *view, uint32_t key, unsigned modifiers, uint64_t now_us);
 void cal_view_draw(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height, uint64_t now_us);
 size_t cal_view_panels(const struct cal_view *view, int width, int height, struct kl_glass_panel *panels, size_t capacity);
 int cal_view_wait(const struct cal_view *view, uint64_t now_us);
 int cal_view_animating(const struct cal_view *view);
-int cal_view_desk_only(const struct cal_view *view);
 int cal_view_cell_at(const struct cal_view *view, double x, double y, struct kl_rect *rect);
 int cal_view_drag_begin(struct cal_view *view, double x, double y);
 int cal_view_drag_move(struct cal_view *view, double x, double y);
 int cal_view_drag_end(struct cal_view *view, double x, double y, uint64_t now_us, int cancel);
-void cal_view_draw_desk(struct cal_view *view, const struct kl_style *style, uint64_t now_us);
 unsigned cal_view_text_over(struct cal_view *view, double x, double y);
 void cal_view_text_leave(struct cal_view *view);
 int cal_view_text_drop(struct cal_view *view, const char *text, size_t length, const struct cal_date *today, int day_first, uint64_t now_us);

@@ -252,7 +252,7 @@ check_steps_person(
 	report_step(REPORT_STEP_PACKAGES);
 	capture_check("person steps",
 		      "Checking for updates...\nUnpacking and checking the files...\nReplacing the system files...\nInstalling the kernel...\n"
-		      "Updating the boot loader and the logo...\nRemoving old files...\nChecking the default packages...\nUpdating the packages...\n",
+		      "Updating the boot loader...\nRemoving old files...\nChecking the default packages...\nUpdating the packages...\n",
 		      "");
 
 	/* A download tells the size. */
