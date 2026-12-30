@@ -165,4 +165,15 @@ int sessiond_exchange_fd(const struct sessiond_exchange *exchange);
 int sessiond_exchange_busy(const struct sessiond_exchange *exchange);
 void sessiond_exchange_stop(struct sessiond_exchange *exchange);
 
+/*
+ * When the person last signed in or unlocked the screen by typing a secret
+ * (the monotonic milliseconds, for sessiond's life; 0 for never, and for
+ * another account than uid): a change asked for just after is not confirmed
+ * again (confirm-rules.h).  An automatic login, a security key alone and a
+ * screen that opens without a secret do not count.  It is forgotten when the
+ * screen locks, the machine sleeps or the session ends.
+ */
+long long sessiond_recent(uid_t uid);
+void sessiond_recent_forget(void);
+
 #endif
