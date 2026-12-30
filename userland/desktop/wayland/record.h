@@ -27,6 +27,7 @@
 #include <vulkan/vulkan.h>
 
 #include <stdint.h>
+#include <stdio.h>
 
 /* What a recording is asked to take: the system's sound, the microphone, and the display's own size. */
 struct kwl_record_choice {
@@ -46,6 +47,24 @@ enum kwl_record_phase {
 	KWL_RECORD_SAVING
 };
 
+/*
+ * Formats a recording's length as the bar's mark and the notification say it:
+ * mm:ss below an hour, h:mm:ss from an hour.
+ */
+static inline void
+kwl_record_time_text(
+	uint64_t seconds,
+	char *text,
+	size_t size)
+{
+	/* Hours appear only once there is one. */
+	if (seconds >= 3600U) {
+		(void)snprintf(text, size, "%llu:%02u:%02u", (unsigned long long)(seconds / 3600U), (unsigned)(seconds / 60U % 60U), (unsigned)(seconds % 60U));
+		return;
+	}
+	(void)snprintf(text, size, "%02u:%02u", (unsigned)(seconds / 60U), (unsigned)(seconds % 60U));
+}
+
 void kwl_record_toggle(struct kwl_server *server, const char *why);
 int kwl_record_begin(struct kwl_server *server, const struct kwl_record_choice *choice);
 void kwl_record_cancel(struct kwl_server *server, const char *why);
@@ -62,6 +81,24 @@ int kwl_record_child_ended(struct kwl_server *server, long child, int status);
 void kwl_record_gpu_gone(struct kwl_server *server);
 void kwl_record_output_changed(struct kwl_server *server);
 void kwl_record_finish(struct kwl_server *server);
+
+/*
+ * What the bar's mark shows (recording-bar.c): whether it shows (from the
+ * start of the pictures to the end of the recording), how long the file is so
+ * far and whether it is being saved.
+ */
+int kwl_record_elapsed(uint64_t now, uint64_t *milliseconds, int *saving);
+
+/*
+ * How many of the sound service's recordings of what is played are the
+ * recorder's own (0 or 1).  It counts from the START that asks for the sound
+ * until a second after the recording's end; *until is then when it stops
+ * counting (0 while it has no set end, or does not count).
+ */
+unsigned kwl_record_own_monitors(uint64_t now, uint64_t *until);
+
+/* Tells whether a notification is one of the recording's own (notify-popup.c). */
+int kwl_record_notice(uint32_t id);
 
 /*
  * Whether this machine can record: 1, 0, or -1 while the probe has not

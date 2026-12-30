@@ -1,7 +1,9 @@
 # SMB client
 
 Status: the wire, names, statuses, keys, signatures, the session with its
-trees, ECHO and LOGOFF are in the tree; files are not written yet
+trees, ECHO, LOGOFF, the requests on a handle (open, close, read, write,
+flush, change, transact) and giving a request up are in the tree; listings and
+the requests that name a path are declared and not yet written
 
 ## Purpose
 
@@ -21,9 +23,10 @@ SMB implementation would also install.
 
 | Part | Files | What it does |
 | --- | --- | --- |
-| Interface | `smb-client.h` | the connection, its requests and its replies (those of files are declared, not yet written) |
+| Interface | `smb-client.h` | the connection, its requests and its replies (listings and the requests on a path are declared, not yet written) |
 | Connection | `smb-client.c`, `smb-client-private.h` | frames, credits, message ids, the requests on their way |
 | Session | `smb-session.c` | NEGOTIATE, the sign-in, trees, the check of the negotiation, ECHO, LOGOFF |
+| Files | `smb-file.c` | the requests on a handle and their answers, the handles the engine closes itself |
 | Wire | `smb-wire.[ch]` | little endian integers, the header of a message, the checks of places told by the server |
 | Names | `smb-name.[ch]` | paths and names between UTF-8 and UTF-16LE, and FILETIME |
 | Statuses | `smb-status.c` | NTSTATUS to errno and to a name |
@@ -160,7 +163,7 @@ before anything of it is used.
 | a received frame before the session is ready | 128 KiB | the connection ends |
 | a received frame after | 1 MiB and 64 KiB | the connection ends |
 | room of the receive buffer | grows to twice what arrived, at most the frame | -- |
-| requests on their way | 128 | `EAGAIN` |
+| requests on their way and handles waiting to be closed | 128 together | `EAGAIN` |
 | credits counted | 8192 | the rest is not used |
 | unsent bytes | 4 MiB | `EAGAIN` for a new request |
 | largest read or write | the server's, at most 1 MiB, 64 KiB without large MTU | -- |
@@ -195,6 +198,50 @@ server gives it.
 LOGOFF is the last request: once it is queued no other is taken, and after
 its answer the connection has ended.
 
+## Requests on files
+
+A handle is what a CREATE gives.  It belongs to the tree the CREATE was sent
+in (the answer sent after an interim one names no tree), every request on it is
+sent in that tree, and a tree being left takes none; the server closes the
+handles of a tree with it.
+
+| Request | What is sent and taken |
+| --- | --- |
+| CREATE | opens a file or a folder, or with `SMB_OPEN_NEW` makes one whose name must be free.  Reading and writing ask for their rights; others may read, write and delete; no oplock; a folder is only read.  The reply holds the handle and the facts |
+| CLOSE | closes and asks for the facts the file was left with |
+| READ, WRITE | one request carries at most the server's maximum, 1 MiB, 64 KiB without large MTU, and what the credits pay; `*size` says how much.  While others are on their way, a request the credits pay less than 256 KiB of (or all of it, when it is smaller) waits with `EAGAIN`, so that a transfer is not cut into small pieces.  A place beyond 2^63 is refused |
+| FLUSH | asks the server to put what was written on its disk |
+| SET_INFO | the size first (FileEndOfFileInformation), then the times and attributes (FileBasicInformation); both make one compound of related messages, which needs two credits.  What is not set is sent as 0, which keeps it; the creation and change times are never set |
+| IOCTL | a message into a named pipe and its answer in one request (`FSCTL_PIPE_TRANSCEIVE`), each at most 64 KiB; what does not fit the room asked for stays in the pipe and is read with READ |
+
+The end of a file is a success: a READ past it, and one that gives no byte,
+set `end`; a READ that gives fewer bytes than asked does not.  A READ or an
+IOCTL cut to the room asked for (`STATUS_BUFFER_OVERFLOW`) is a success with
+`more` set.  A WRITE says how many bytes it wrote, which may be fewer than
+were sent.  An answer whose fields do not fit, that holds more than was asked,
+or says that a WRITE wrote nothing or more than was sent, fails only its
+request with `EPROTO`.  The bytes of a reply stay in the received frame until
+the next answer is taken.
+
+## Giving a request up
+
+`smb_client_cancel` sends one CANCEL for a request on its way: for the message
+the server said it is pending, else for the first one not yet answered.  A
+CANCEL takes no credit and no message id and has no answer; it carries the
+message id of the request, and after an interim answer the ASYNC flag and the
+AsyncId, else the tree.  It is encrypted as the request was, else signed.  The
+answer of the request still comes, with `STATUS_CANCELLED` or with whatever
+the server did before the CANCEL reached it.
+
+`smb_client_abandon` does the same and gives no reply.  The request keeps its
+place until the server answers, since its message id is still in use.  A
+handle that such a request opened, or one a request opened and nobody is told
+of, goes on a list; the engine sends its CLOSE as soon as a credit pays for it
+and takes nothing from that answer.  The list and the requests on their way
+together are at most 128, so the list cannot overflow.  A handle whose tree is
+being left is forgotten.  A tree connect and a LOGOFF cannot be abandoned.
+An id that is unknown or already answered does nothing.
+
 ## What a bad server gets
 
 | What the server does | What happens |
@@ -206,3 +253,4 @@ its answer the connection has ended.
 | a dialect or cipher not offered, contexts twice or missing, a sign-in without end, no credit with nothing on its way, a length, place or chain that does not fit, an answer to no request or of another command or session, a tree id twice, an interim answer without the ASYNC flag | `SMB_FAILURE_PROTOCOL` |
 | ends or forgets the session | `SMB_FAILURE_ENDED` with its status |
 | a `TREE_CONNECT` answer too short, of an unknown kind of share, or sent after an interim one | only that request fails, with `EPROTO` |
+| an answer of a request on files whose body does not fit, with more bytes than asked or a count of a WRITE that is 0 or more than sent | only that request fails, with `EPROTO` |

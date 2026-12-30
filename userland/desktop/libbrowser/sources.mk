@@ -271,6 +271,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/port.c \
 	$(LIBBROWSER_DIR)/bind/locks.c \
 	$(LIBBROWSER_DIR)/bind/scheduler.c \
+	$(LIBBROWSER_DIR)/bind/web-audio.c \
 	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
 	$(LIBBROWSER_DIR)/bind/geometry.c \

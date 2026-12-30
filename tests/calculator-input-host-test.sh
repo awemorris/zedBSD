@@ -19,7 +19,7 @@ if ! "$cc" -std=c89 -pedantic -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -I"
 	-o "$out/calculator-input-host-test" "$root/tests/calculator-input-host-test.c" \
 	"$dir/number.c" "$dir/number-root.c" "$dir/function.c" "$dir/angle.c" \
 	"$dir/hyperbolic.c" "$dir/expression.c" "$dir/evaluate.c" "$dir/format.c" \
-	"$dir/paste.c" "$dir/engine.c" "$dir/layout.c" "$dir/keypad.c" "$dir/input.c"; then
+	"$dir/paste.c" "$dir/engine.c" "$dir/names.c" "$dir/layout.c" "$dir/keypad.c" "$dir/input.c"; then
 	echo "calculator-input-host-test: build failed"
 	exit 2
 fi

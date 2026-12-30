@@ -277,7 +277,7 @@ drv_i915_head_claim(
 	mutex_unlock(&head->mutex);
 
 	/* Succeeded: the session holds the head; its first frame lights it. */
-	kern_logf("i915: display head: lease %llu claimed (connector %u, %s, pipe %c)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: lease %llu claimed (connector %u, %s, pipe %c)\n",
 	    (unsigned long long)*lease,
 	    connector,
 	    i915_head_kind_name(next.kind),
@@ -369,7 +369,7 @@ drv_i915_head_release(
 
 	mutex_unlock(&head->mutex);
 
-	kern_logf("i915: display head: lease %llu released after %llu frame(s) (connector %u)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: lease %llu released after %llu frame(s) (connector %u)\n",
 	    (unsigned long long)lease,
 	    (unsigned long long)frames,
 	    head->connector);
@@ -771,13 +771,13 @@ drv_i915_head_stop(
 
 		head->front = 0U;
 		head->dormant = 1;
-		kern_logf("i915: display head: stopped with the window (connector %u); its picture is kept for the next window\n", head->connector);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: stopped with the window (connector %u); its picture is kept for the next window\n", head->connector);
 		return;
 	}
 
 	/* Succeeded: the buffers are given back and the output is dark. */
 	i915_head_buffers_release(display, 1);
-	kern_logf("i915: display head: stopped (connector %u); the output is dark\n", head->connector);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: stopped (connector %u); the output is dark\n", head->connector);
 }
 
 /*
@@ -889,7 +889,7 @@ i915_head_light(
 
 	/* Succeeded: the head is lit; the DBUF state it left shows that both pipes have their share. */
 	i915_head_log_dbuf(display, "lit");
-	kern_logf("i915: display head: lit (connector %u, %s, %ux%u, pipe %c)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: lit (connector %u, %s, %ux%u, pipe %c)\n",
 	    head->connector,
 	    i915_head_kind_name(head->output.kind),
 	    head->buf[0].width,
@@ -1536,7 +1536,7 @@ i915_head_log_dbuf(
 	/* The head's screen's view of the DBUF. */
 	drv_i915_xd_picture_status(&display->xd.pictures, I915_XD_PICTURE_HEAD, &status);
 
-	kern_logf("i915: display head: DBUF %s: pipes 0x%x slices 0x%x MBUS joined %d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: DBUF %s: pipes 0x%x slices 0x%x MBUS joined %d\n",
 	    when,
 	    status.dbuf_active_pipes_now,
 	    (unsigned)status.dbuf_slices_now,

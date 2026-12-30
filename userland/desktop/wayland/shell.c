@@ -417,6 +417,7 @@ struct shell_bar {
 	int32_t bluetooth_x;
 	int32_t ime_x;
 	int32_t recording_x;
+	int32_t record_x;
 	int32_t desktops_x;
 	int32_t desktops_width;
 	int32_t desktops_line;
@@ -3842,6 +3843,7 @@ bar_layout_on(
 	int online_width;
 	int bluetooth_width;
 	int button;
+	int record_width;
 
 	/* The output's rectangle, the bar along its top. */
 	(void)kwl_output_rect(server, slot, &output);
@@ -3884,18 +3886,21 @@ bar_layout_on(
 	bar->clock_x -= shift;
 
 	/*
-	 * The status pill's slots: the network and the volume always, the
+	 * The status pill's slots: the network and the volume always, the screen
+	 * recording's mark while it records (its own width, at the left), the
 	 * recording marks while something records (one slot or two), the input
 	 * method's language and the removable media while they show, and the
 	 * battery on a machine that has one (the 2026-10-05 user decision), a
 	 * little wider while plugged in or charging for the "+".
 	 */
+	record_width = kwl_record_mark_width();
 	recording_width = kwl_recording_bar_width();
 	ime_width = kwl_ime_indicator_width(server);
 	media_width = kwl_media_width();
 	online_width = kwl_online_bar_width(server);
 	bluetooth_width = kwl_bluetooth_bar_width();
 	slots = 2 * BAR_SLOT;
+	slots += record_width;
 	slots += recording_width * BAR_SLOT;
 	if (ime_width > 0)
 		slots += BAR_SLOT;
@@ -3917,8 +3922,10 @@ bar_layout_on(
 	bar->status_width = slots + 2 * BAR_STATUS_PAD;
 	bar->status_x = bar->clock_pill_x - BAR_PILL_GAP - bar->status_width;
 
-	/* Each icon centred in its slot, from the left: the recording marks, the language, the media, Bluetooth, the network, the volume, the battery. */
+	/* Each icon centred in its slot, from the left after the screen recording's mark: the recording marks, the language, the media, Bluetooth, the network, the volume, the battery. */
 	place = bar->status_x + BAR_STATUS_PAD;
+	bar->record_x = place;
+	place += record_width;
 	bar->recording_x = place + (BAR_SLOT - 20) / 2;
 	place += recording_width * BAR_SLOT;
 	bar->ime_x = place + (BAR_SLOT - 26) / 2;
@@ -5564,8 +5571,9 @@ draw_status(
 	/* The date and time. */
 	glass_draw_text(server, command, SIZE_BAR, bar->clock_x, bar->top + BAR_BASELINE, bar->clock, 400, ink);
 
-	/* Every status icon. */
+	/* Every status icon, and the screen recording's mark. */
 	kwl_shell_status_icons(server, command, bar->top, bar->recording_x, bar->ime_x, bar->media_x, bar->online_x, bar->bluetooth_x, bar->signal_x, bar->volume_x, bar->battery_x, KWL_STATUS_ICON_ALL, ink);
+	kwl_record_mark_draw(server, command, bar->output, bar->record_x, bar->top, ink);
 }
 
 /*

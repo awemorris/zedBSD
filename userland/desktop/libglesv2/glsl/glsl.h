@@ -302,7 +302,8 @@ struct glsl_buffer_info {
  * One image uniform of a linked compute program: its name, its unit (the
  * layout's binding; its descriptor binding is GLSL_IMAGE_FIRST_BINDING
  * more) and how many images it is (an array's elements take the next
- * units, and are the descriptors of its one binding; 1 for one image),
+ * units, and are the descriptors of its one binding; 1 for one image) and
+ * whether it is an array (also one of one image),
  * its dimension (GLSL_SAMPLER_2D, _3D, _CUBE) and whether it is an
  * array of layers, the kind of its texels (GLSL_INFO_FLOAT, _INT, _UINT),
  * its format (GLSL_IMAGE_FORMAT_*), whether the shader only reads or only
@@ -312,6 +313,7 @@ struct glsl_image_info {
 	char *name;
 	unsigned unit;
 	unsigned count;
+	unsigned array;
 	unsigned dimension;
 	unsigned arrayed;
 	unsigned base;

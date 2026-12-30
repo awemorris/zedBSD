@@ -443,6 +443,9 @@ struct glsl_link_uniform {
 	uint32_t offset;
 	uint32_t binding;
 	unsigned sampler;
+
+	/* GLSL_PRECISION_* of the first stage that uses it (a web page's shaders must agree on it). */
+	unsigned precision;
 };
 
 /*

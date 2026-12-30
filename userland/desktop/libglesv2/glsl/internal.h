@@ -1164,6 +1164,7 @@ struct glsl_scope {
 	struct glsl_scope_entry *entries;
 	struct glsl_scope *parent;
 	unsigned float_precision;
+	unsigned int_precision;
 };
 
 /* arena.c: memory, text and the info log. */
@@ -1192,6 +1193,13 @@ void glsl_webgl_leave(struct glsl_shader *shader);
 void glsl_webgl_node(struct glsl_shader *shader, struct glsl_node *node);
 void glsl_webgl_parts(struct glsl_shader *shader, unsigned parts, unsigned line);
 void glsl_webgl_struct(struct glsl_shader *shader, struct glsl_type *type, unsigned line);
+
+/*
+ * limits.c: what OpenGL ES 2 lets a shader do in its loops and subscripts
+ * (the GLSL ES 1.00 specification's Appendix A), which WebGL 1 makes the
+ * most a page may do.  Called once a function's body is checked.
+ */
+void glsl_limits_function(struct glsl_shader *shader, struct glsl_function *function);
 
 /* preprocess.c: the preprocessed tokens of a source. */
 void glsl_preprocess(struct glsl_shader *shader, const char *source, unsigned default_version);

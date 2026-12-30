@@ -1,0 +1,73 @@
+# The calculator domain's texts in de (mk/tools/tr.py update).
+# userland/desktop/locale/calculator.keys:3
+msg	File	Datei
+# userland/desktop/locale/calculator.keys:4
+msg	Quit Calculator	Rechner beenden
+# userland/desktop/locale/calculator.keys:5
+msg	Edit	Bearbeiten
+# userland/desktop/locale/calculator.keys:6
+msg	Undo	Rückgängig
+# userland/desktop/locale/calculator.keys:7
+msg	Redo	Wiederholen
+# userland/desktop/locale/calculator.keys:8
+msg	Copy	Kopieren
+# userland/desktop/locale/calculator.keys:9
+msg	Copy Expression	Rechnung kopieren
+# userland/desktop/locale/calculator.keys:10
+msg	Paste	Einfügen
+# userland/desktop/locale/calculator.keys:11, userland/desktop/calculator/history-view.c:212, userland/desktop/calculator/history-view.c:353
+msg	Clear	Löschen
+# userland/desktop/locale/calculator.keys:12
+msg	View	Darstellung
+# userland/desktop/locale/calculator.keys:13, userland/desktop/calculator/menu.c:244
+msg	Basic	Standard
+# userland/desktop/locale/calculator.keys:14, userland/desktop/calculator/menu.c:250
+msg	Scientific	Wissenschaftlich
+# userland/desktop/locale/calculator.keys:15
+msg	Degrees	Grad
+# userland/desktop/locale/calculator.keys:16
+msg	Radians	Bogenmaß
+# userland/desktop/locale/calculator.keys:17, userland/desktop/calculator/history-view.c:333, userland/desktop/calculator/menu.c:255
+msg	History	Verlauf
+# userland/desktop/locale/calculator.keys:18
+msg	Show History	Verlauf einblenden
+# userland/desktop/locale/calculator.keys:19
+msg	Clear History...	Verlauf löschen...
+# userland/desktop/locale/calculator.keys:20
+msg	Keep History When Closed	Verlauf beim Schließen behalten
+# userland/desktop/locale/calculator.keys:21
+msg	Insert	Einsetzen
+# userland/desktop/locale/calculator.keys:22
+msg	Delete	Löschen
+# userland/desktop/locale/calculator.keys:24
+msg	Today	Heute
+# userland/desktop/locale/calculator.keys:25
+msg	Yesterday	Gestern
+# userland/desktop/locale/calculator.keys:26
+msg	Earlier	Früher
+# userland/desktop/locale/calculator.keys:28
+msg	Cannot divide by zero	Division durch 0 ist nicht möglich
+# userland/desktop/locale/calculator.keys:29
+msg	Not a real number	Keine reelle Zahl
+# userland/desktop/locale/calculator.keys:30
+msg	Too large	Zu groß
+# userland/desktop/locale/calculator.keys:31
+msg	Unfinished	Unvollständig
+# userland/desktop/locale/calculator.keys:32
+msg	Not defined	Nicht definiert
+# userland/desktop/locale/calculator.keys:34
+msg	Nothing to paste	Nichts zum Einfügen
+# userland/desktop/locale/calculator.keys:35
+msg	Not a calculation	Keine Rechnung
+# userland/desktop/locale/calculator.keys:36
+msg	The history could not be saved	Der Verlauf konnte nicht gespeichert werden
+# userland/desktop/calculator/history-view.c:213
+msg	Cancel	Abbrechen
+# userland/desktop/calculator/history-view.c:214
+msg	Clear the history?	Verlauf löschen?
+# userland/desktop/calculator/history-view.c:215
+msg	Every calculation in it is removed.	Alle Rechnungen darin werden entfernt.
+# userland/desktop/calculator/history-view.c:380
+msg	No calculations yet	Noch keine Rechnungen
+# userland/desktop/calculator/window.c:249, userland/desktop/calculator/window.c:561
+msg	Calculator	Rechner

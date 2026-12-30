@@ -312,7 +312,7 @@ int smb_client_logoff(struct smb_client *client, uint32_t *id);
  */
 void smb_client_cancel(struct smb_client *client, uint32_t id);
 
-/* The same, and the answer is not given out; what it opened is closed. */
+/* The same, and the answer is not given out; what it opened is closed.  The id of a tree or of a LOGOFF is ignored. */
 void smb_client_abandon(struct smb_client *client, uint32_t id);
 
 /*
