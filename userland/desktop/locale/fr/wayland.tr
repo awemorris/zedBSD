@@ -1,6 +1,22 @@
 # The wayland domain's texts in fr (mk/tools/tr.py update).
 # userland/desktop/locale/wayland.keys:3
 msg	Lock Screen	Verrouiller l'écran
+msg	Files	Fichiers
+msg	Browser	Navigateur
+msg	Mail	Courrier
+msg	Calendar	Calendrier
+msg	Phone	Téléphone
+msg	Notes	Notes
+msg	Photos	Photos
+msg	Music	Musique
+msg	Text Editor	Éditeur de texte
+msg	Remote Desktop	Bureau à distance
+msg	Terminal	Terminal
+msg	Image Viewer	Visionneuse d'images
+msg	Video Player	Lecteur vidéo
+msg	PDF Viewer	Visionneuse PDF
+msg	Installer	Installateur
+msg	System Monitor	Moniteur système
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:634
 msg	Log Out	Se déconnecter
 # userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1068
@@ -230,9 +246,9 @@ msg	The request failed.	La demande a échoué.
 # userland/desktop/wayland/bluetooth-bar.c:612
 msg	No paired devices	Aucun appareil jumelé
 # userland/desktop/wayland/bluetooth-bar.c:615
-msg	{1} more in Settings	{1} de plus dans Réglages
+msg	{1} more in Settings	{1} de plus dans Paramètres
 # userland/desktop/wayland/bluetooth-bar.c:621
-msg	Bluetooth Settings...	Réglages Bluetooth...
+msg	Bluetooth Settings...	Paramètres Bluetooth...
 # userland/desktop/wayland/bluetooth-bar.c:726
 msg	Bluetooth is busy. Try again.	Bluetooth est occupé. Réessayez.
 # userland/desktop/wayland/bluetooth-bar.c:830
@@ -258,7 +274,7 @@ msg	Moved to "{1}"	Déplacé vers « {1} »
 # userland/desktop/wayland/cloud-bar.c:1013, userland/desktop/wayland/cloud-bar.c:1426
 msg	Open	Ouvrir
 # userland/desktop/wayland/cloud-bar.c:1027
-msg	Cloud settings...	Réglages du cloud…
+msg	Cloud settings...	Paramètres du cloud…
 # userland/desktop/wayland/cloud-bar.c:1045
 msg	Cloud Storage Sync	Synchronisation cloud
 # userland/desktop/wayland/cloud-bar.c:1109
@@ -542,7 +558,7 @@ msg	Looking for networks...	Recherche de réseaux...
 # userland/desktop/wayland/network.c:1150
 msg	No networks found	Aucun réseau trouvé
 # userland/desktop/wayland/network.c:1203
-msg	{1} more in Settings > Wi-Fi	{1} de plus dans Réglages > Wi-Fi
+msg	{1} more in Settings > Wi-Fi	{1} de plus dans Paramètres > Wi-Fi
 # userland/desktop/wayland/network.c:1217
 msg	Wired ({1}): connected	Filaire ({1}) : connecté
 # userland/desktop/wayland/network.c:1219

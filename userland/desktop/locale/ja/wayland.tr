@@ -1,6 +1,22 @@
 # The compositor's texts in Japanese (domain wayland, WS158). mk/tools/tr.py update keeps the translations.
 # userland/desktop/locale/wayland.keys:3
 msg	Lock Screen	画面をロック
+msg	Files	ファイル
+msg	Browser	ブラウザ
+msg	Mail	メール
+msg	Calendar	カレンダー
+msg	Phone	電話
+msg	Notes	ノート
+msg	Photos	写真
+msg	Music	ミュージック
+msg	Text Editor	テキストエディタ
+msg	Remote Desktop	リモートデスクトップ
+msg	Terminal	ターミナル
+msg	Image Viewer	画像ビューア
+msg	Video Player	ビデオプレーヤー
+msg	PDF Viewer	PDF ビューア
+msg	Installer	インストーラ
+msg	System Monitor	システムモニタ
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:634
 msg	Log Out	ログアウト
 # userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1068
