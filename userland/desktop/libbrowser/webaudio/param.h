@@ -63,6 +63,7 @@ struct webaudio_param {
 	struct webaudio_event *events;	/* in the order of their times */
 	uint32_t event_count;
 	uint32_t event_room;
+	uint64_t computed;		/* the end of the last quantum it was computed for, 0 for none */
 	float value;			/* what the schedule gave last */
 	float read;			/* what a script reads */
 	int each_frame;

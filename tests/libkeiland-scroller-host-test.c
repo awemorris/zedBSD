@@ -9,12 +9,16 @@
  * The host check of libkeiland's scroller (scroll.c and scroll-pad.c, and
  * the scroll of ui/scroll.c over them).
  *
- * A touch screen's drags, flings and pulls past the ends must be what they
- * were: the table below holds the positions they gave, and they are compared
- * with a scale of 1 and, every length multiplied, with a scale of 1.5.
+ * A touch screen's fling is checked against the numbers of its model (the
+ * speed keeps 0.998 of itself each millisecond, worked out in steps of 1/60 s,
+ * and ends at 10 px/s; past an end a spring of rate 10 on the distance that
+ * shows): the distances after a release at several speeds, the same whatever
+ * the steps' spacing, the ends, the pulls past them, a fling that catches one,
+ * and the same with every length multiplied at a scale of 1.5.
  *
  * A touch pad's momentum is checked against the numbers of its model (the
- * finger's speed falls by 0.975 every 8 ms, faster below 15.9 mm/s, and the
+ * finger's speed falls by 0.975 every 8 ms, faster below 15.9 mm/s, worked
+ * out in steps of 1/60 s, and the
  * gain curve makes the screen's speed of it): the distances after a lift at
  * several speeds, the same whatever the steps' spacing, the rubber band and
  * the rebound past an end, the fingers that stop a flight, the throwing
@@ -66,176 +70,16 @@ static void pad_inwards(void);
 static void pad_end(void);
 static void pad_bounds(void);
 static void pad_scale(void);
-static void touch_sample(struct kl_scroller *scroller, uint64_t from, double *values, unsigned *count, int both);
 static struct kl_scroller *touch_start(double factor, double max_x, double max_y, double x, double y);
-static unsigned touch_scenarios(double factor, double *values);
-static void touch_unchanged(double factor);
-
-/* The times after a release at which a touch screen's motion is sampled (ms). */
-static const unsigned touch_times[] = { 0U, 16U, 50U, 100U, 200U, 400U, 800U, 2500U };
-
-#define TOUCH_TIMES	(sizeof(touch_times) / sizeof(touch_times[0]))
-
-/* The room for every number the touch screen's scenarios give. */
-#define TOUCH_VALUES	160U
-
-/* What the touch screen's scenarios gave before the touch pad had a momentum of its own. */
-static const double touch_expected[] = {
-	1.000000, 5120.000000, 5151.399845, 5214.283126, 5297.941540, 5437.735942,
-	5631.773867, 5810.370457, 5852.272461, 1.000000, 960.000000, 991.399845,
-	1028.781600, 1043.575619, 1021.881515, 1001.987562, 1000.000000, 1000.000000,
-	-51.461988, 0.000000, -51.461988, -50.126887, -42.140375, -27.865562,
-	-9.306530, -0.675683, 0.000000, 0.000000, 1.000000, 1.000000,
-	1.000000, 5297.941540, 5346.232509, 5443.076005, 5572.238195, 5789.187741,
-	6094.477041, 6390.142639, 6489.006406, 1.000000, 5100.000000, 5060.000000,
-	5123.545805, 5074.127483, 5170.673487, 5102.404092, 5233.306224, 5139.983735,
-	5337.742809, 5202.645686, 5481.871334, 5289.122800, 5611.595112, 5366.957067,
-	5637.682132, 5382.609279, 0.000000, 5030.000000, 5030.000000, 5030.000000,
-	5030.000000, 5030.000000, 5030.000000, 5030.000000, 5030.000000, 1.000000,
-	5000.000000, 5100.000000, 5000.000000, 5131.399845, 5000.000000, 5194.283126,
-	5000.000000, 5277.941540, 5000.000000, 5417.735942, 5000.000000, 5611.773867,
-	5000.000000, 5790.370457, 5000.000000, 5832.272461, 1.000000, 1046.615656,
-	1048.417136, 1043.689669, 1030.340216, 1010.574730, 1000.790618, 1000.000000,
-	1000.000000, 1.000000, 1096.703297, 1061.038888, 1014.558025, 1000.000000,
-	973.877187, 943.744348, 933.938291, 933.938291,
-};
-
-/* Takes the positions of a scroller at the sample times after a time. */
-static void
-touch_sample(
-	struct kl_scroller *scroller,
-	uint64_t from,
-	double *values,
-	unsigned *count,
-	int both)
-{
-	unsigned index;
-	double x;
-	double y;
-
-	for (index = 0; index < TOUCH_TIMES; index++) {
-		x = 0.0;
-		y = 0.0;
-		(void)kl_scroller_step(scroller, from + touch_times[index] * 1000U, &x, &y);
-		if (both)
-			values[(*count)++] = x;
-		values[(*count)++] = y;
-	}
-}
-
-/* A scroller over 0..max_x by 0..max_y with a 400 by 800 viewport, at (x, y), all in units of the factor. */
-static struct kl_scroller *
-touch_start(
-	double factor,
-	double max_x,
-	double max_y,
-	double x,
-	double y)
-{
-	struct kl_scroller *scroller;
-
-	scroller = scroller_make(factor);
-	(void)kl_scroller_set_bounds(scroller, 0.0, max_x * factor, 0.0, max_y * factor, 400.0 * factor, 800.0 * factor);
-	kl_scroller_set_position(scroller, x * factor, y * factor);
-	return scroller;
-}
-
-/*
- * A touch screen's drags, flings and pulls past the ends, with every length
- * and speed multiplied by a factor; gives their positions and returns how many.
- */
-static unsigned
-touch_scenarios(
-	double factor,
-	double *values)
-{
-	struct kl_scroller *s;
-	unsigned count;
-	double x;
-	double y;
-
-	count = 0U;
-
-	/* A fling in the middle. */
-	s = touch_start(factor, 0.0, 100000.0, 0.0, 5000.0);
-	(void)kl_scroller_press(s, START);
-	kl_scroller_drag(s, 0.0, -50.0 * factor);
-	kl_scroller_drag(s, 0.0, -120.0 * factor);
-	values[count++] = kl_scroller_release(s, START + 100000U, 0.0, -2000.0 * factor);
-	touch_sample(s, START + 100000U, values, &count, 0);
-	kl_scroller_destroy(s);
-
-	/* A fling into the end, which springs back. */
-	s = touch_start(factor, 0.0, 1000.0, 0.0, 900.0);
-	(void)kl_scroller_press(s, START);
-	kl_scroller_drag(s, 0.0, -60.0 * factor);
-	values[count++] = kl_scroller_release(s, START + 100000U, 0.0, -2000.0 * factor);
-	touch_sample(s, START + 100000U, values, &count, 0);
-	kl_scroller_destroy(s);
-
-	/* A pull past the start, let go still. */
-	s = touch_start(factor, 0.0, 1000.0, 0.0, 0.0);
-	(void)kl_scroller_press(s, START);
-	kl_scroller_drag(s, 0.0, 100.0 * factor);
-	(void)kl_scroller_step(s, START + 50000U, &x, &y);
-	values[count++] = y;
-	values[count++] = kl_scroller_release(s, START + 100000U, 0.0, 0.0);
-	touch_sample(s, START + 100000U, values, &count, 0);
-	kl_scroller_destroy(s);
-
-	/* A second fling that catches the first and adds its speed. */
-	s = touch_start(factor, 0.0, 100000.0, 0.0, 5000.0);
-	(void)kl_scroller_press(s, START);
-	kl_scroller_drag(s, 0.0, -80.0 * factor);
-	values[count++] = kl_scroller_release(s, START + 50000U, 0.0, -2000.0 * factor);
-	values[count++] = kl_scroller_press(s, START + 150000U);
-	kl_scroller_drag(s, 0.0, -40.0 * factor);
-	values[count++] = kl_scroller_release(s, START + 200000U, 0.0, -1500.0 * factor);
-	touch_sample(s, START + 200000U, values, &count, 0);
-	kl_scroller_destroy(s);
-
-	/* A diagonal fling on both axes. */
-	s = touch_start(factor, 100000.0, 100000.0, 5000.0, 5000.0);
-	(void)kl_scroller_press(s, START);
-	kl_scroller_drag(s, -100.0 * factor, -60.0 * factor);
-	values[count++] = kl_scroller_release(s, START + 100000U, -1500.0 * factor, -900.0 * factor);
-	touch_sample(s, START + 100000U, values, &count, 1);
-	kl_scroller_destroy(s);
-
-	/* A release too slow to fling. */
-	s = touch_start(factor, 0.0, 100000.0, 0.0, 5000.0);
-	(void)kl_scroller_press(s, START);
-	kl_scroller_drag(s, 0.0, -30.0 * factor);
-	values[count++] = kl_scroller_release(s, START + 100000U, 0.0, -200.0 * factor);
-	touch_sample(s, START + 100000U, values, &count, 0);
-	kl_scroller_destroy(s);
-
-	/* A drag near one axis, which locks the other. */
-	s = touch_start(factor, 100000.0, 100000.0, 5000.0, 5000.0);
-	(void)kl_scroller_press(s, START);
-	kl_scroller_drag(s, -3.0 * factor, -100.0 * factor);
-	values[count++] = kl_scroller_release(s, START + 100000U, -100.0 * factor, -2000.0 * factor);
-	touch_sample(s, START + 100000U, values, &count, 1);
-	kl_scroller_destroy(s);
-
-	/* A release past the end going on outwards. */
-	s = touch_start(factor, 0.0, 1000.0, 0.0, 990.0);
-	(void)kl_scroller_press(s, START);
-	kl_scroller_drag(s, 0.0, -100.0 * factor);
-	values[count++] = kl_scroller_release(s, START + 100000U, 0.0, -500.0 * factor);
-	touch_sample(s, START + 100000U, values, &count, 0);
-	kl_scroller_destroy(s);
-
-	/* A release past the end thrown back inwards. */
-	s = touch_start(factor, 0.0, 1000.0, 0.0, 1000.0);
-	(void)kl_scroller_press(s, START);
-	kl_scroller_drag(s, 0.0, -200.0 * factor);
-	values[count++] = kl_scroller_release(s, START + 100000U, 0.0, 6000.0 * factor);
-	touch_sample(s, START + 100000U, values, &count, 0);
-	kl_scroller_destroy(s);
-
-	return count;
-}
+static uint64_t touch_throw(struct kl_scroller *scroller, double vx, double vy, uint64_t from);
+static void touch_table(double factor);
+static void touch_into_end(double factor);
+static void touch_pulled(double factor);
+static void touch_again(double factor);
+static void touch_diagonal(double factor);
+static void touch_slow(void);
+static void touch_drag(void);
+static void touch_bounds(void);
 
 /* The speeds a touch pad's fingers are lifted at (px/s). */
 static const double pad_speeds[PAD_SPEEDS] = { 100.0, 330.0, 1000.0, 3000.0, 6000.0, 14000.0 };
@@ -336,6 +180,384 @@ step_to(
 		(void)position_at(scroller, *at);
 	}
 	return position_at(scroller, until);
+}
+
+/* The speeds of the table of a touch screen's distances (px/s), the times after the release and the ends (s). */
+#define TOUCH_SPEEDS	6U
+#define TOUCH_TIMES	8U
+
+static const double touch_speeds[TOUCH_SPEEDS] = { 120.0, 300.0, 1000.0, 2000.0, 4000.0, 8000.0 };
+
+static const unsigned touch_times[TOUCH_TIMES] = { 16U, 50U, 100U, 200U, 400U, 800U, 1600U, 5000U };
+
+/* The distances gone by those times (px), one row a speed. */
+static const double touch_distances[TOUCH_SPEEDS][TOUCH_TIMES] = {
+	{ 1.9, 5.7, 10.9, 19.8, 33.0, 47.9, 55.0, 55.0 },
+	{ 4.7, 14.3, 27.2, 49.4, 82.6, 119.6, 143.8, 144.9 },
+	{ 15.7, 47.6, 90.6, 164.8, 275.2, 398.8, 479.2, 494.7 },
+	{ 31.5, 95.2, 181.3, 329.6, 550.5, 797.6, 958.4, 994.0 },
+	{ 62.9, 190.3, 362.5, 659.2, 1101.0, 1595.3, 1916.8, 1993.1 },
+	{ 125.9, 380.6, 725.0, 1318.5, 2201.9, 3190.5, 3833.6, 3991.1 }
+};
+
+/* When each fling ends (s): the step at which the speed is down to 10 px/s. */
+static const double touch_ends[TOUCH_SPEEDS] = { 1.250, 1.700, 2.317, 2.650, 3.000, 3.350 };
+
+/* A scroller over 0..max_x by 0..max_y with a 400 by 800 viewport, at (x, y), all in units of the factor. */
+static struct kl_scroller *
+touch_start(
+	double factor,
+	double max_x,
+	double max_y,
+	double x,
+	double y)
+{
+	struct kl_scroller *scroller;
+
+	scroller = scroller_make(factor);
+	(void)kl_scroller_set_bounds(scroller, 0.0, max_x * factor, 0.0, max_y * factor, 400.0 * factor, 800.0 * factor);
+	kl_scroller_set_position(scroller, x * factor, y * factor);
+	return scroller;
+}
+
+/* Presses at a time and releases 100 ms later with a velocity of the finger; gives the time of the release. */
+static uint64_t
+touch_throw(
+	struct kl_scroller *scroller,
+	double vx,
+	double vy,
+	uint64_t from)
+{
+	(void)kl_scroller_press(scroller, from);
+	(void)kl_scroller_release(scroller, from + 100000U, vx, vy);
+	return from + 100000U;
+}
+
+/* The table of distances and the ends, at each cadence, in units of a factor. */
+static void
+touch_table(
+	double factor)
+{
+	struct kl_scroller *scroller;
+	uint64_t lift;
+	uint64_t at;
+	unsigned frame;
+	unsigned speed;
+	unsigned cadence;
+	unsigned time;
+	double gone;
+	double first[TOUCH_TIMES];
+	double difference;
+	double x;
+	double y;
+	int moving;
+
+	for (speed = 0U; speed < TOUCH_SPEEDS; speed++) {
+		for (cadence = 0U; cadence < CADENCES; cadence++) {
+			scroller = touch_start(factor, 0.0, PAD_END, 0.0, PAD_FROM);
+			lift = touch_throw(scroller, 0.0, -touch_speeds[speed] * factor, START);
+			at = lift;
+			frame = 0U;
+			for (time = 0U; time < TOUCH_TIMES; time++) {
+				gone = step_to(scroller, &cadences[cadence], &at, &frame, lift + touch_times[time] * 1000U) - PAD_FROM * factor;
+				difference = fabs(gone - touch_distances[speed][time] * factor);
+				check(difference <= 0.05 * factor, "touch: distance", gone, touch_distances[speed][time] * factor);
+
+				/* The same place at the same time, however the frames fell. */
+				if (cadence == 0U)
+					first[time] = gone;
+				difference = fabs(gone - first[time]);
+				check(difference <= 0.01, "touch: cadence", gone, first[time]);
+			}
+			kl_scroller_destroy(scroller);
+		}
+
+		/* It moves until its end and rests from then on. */
+		scroller = touch_start(factor, 0.0, PAD_END, 0.0, PAD_FROM);
+		lift = touch_throw(scroller, 0.0, -touch_speeds[speed] * factor, START);
+		moving = kl_scroller_step(scroller, lift + (uint64_t)((touch_ends[speed] - 0.002) * 1.0e6), &x, &y);
+		check(moving == 1, "touch: moving before the end", moving, 1.0);
+		moving = kl_scroller_step(scroller, lift + (uint64_t)((touch_ends[speed] + 0.002) * 1.0e6), &x, &y);
+		check(moving == 0, "touch: at rest after the end", moving, 0.0);
+		kl_scroller_destroy(scroller);
+	}
+}
+
+/* A fling of 2000 px/s into the end 40 px on: it goes past it and comes back, whatever the frames. */
+static void
+touch_into_end(
+	double factor)
+{
+	static const unsigned times[] = { 50U, 100U, 200U, 400U, 800U };
+	static const double past[] = { 41.82, 68.31, 56.72, 16.23, 0.61 };
+	struct kl_scroller *scroller;
+	uint64_t lift;
+	uint64_t at;
+	unsigned frame;
+	unsigned cadence;
+	unsigned index;
+	unsigned step;
+	double end;
+	double over;
+	double highest;
+	double highest_time;
+	double x;
+	double y;
+	int moving;
+
+	end = (5000.0 + 40.0) * factor;
+	for (cadence = 0U; cadence < CADENCES; cadence++) {
+		scroller = touch_start(factor, 0.0, 5040.0, 0.0, 5000.0);
+		lift = touch_throw(scroller, 0.0, -2000.0 * factor, START);
+		at = lift;
+		frame = 0U;
+		for (index = 0U; index < sizeof(times) / sizeof(times[0]); index++) {
+			over = step_to(scroller, &cadences[cadence], &at, &frame, lift + times[index] * 1000U) - end;
+			check(fabs(over - past[index] * factor) <= 0.1 * factor, "into end: past", over, past[index] * factor);
+		}
+		moving = kl_scroller_step(scroller, lift + 3000000U, &x, &y);
+		check(moving == 0, "into end: at rest", moving, 0.0);
+		check(fabs(y - end) <= 0.001, "into end: at the end", y, end);
+		kl_scroller_destroy(scroller);
+	}
+
+	/* It reaches the end at 20.46 ms. */
+	scroller = touch_start(factor, 0.0, 5040.0, 0.0, 5000.0);
+	lift = touch_throw(scroller, 0.0, -2000.0 * factor, START);
+	over = position_at(scroller, lift + 20400U) - end;
+	check(over < 0.0, "into end: not yet there", over, -0.1);
+	over = position_at(scroller, lift + 20520U) - end;
+	check(over > 0.0, "into end: there", over, 0.1);
+	kl_scroller_destroy(scroller);
+
+	/* The most past it, 69.99 px (the speed there is 1902.5 px/s), 100 ms after. */
+	scroller = touch_start(factor, 0.0, 5040.0, 0.0, 5000.0);
+	lift = touch_throw(scroller, 0.0, -2000.0 * factor, START);
+	highest = 0.0;
+	highest_time = 0.0;
+	for (step = 1U; step <= 1000U; step++) {
+		over = position_at(scroller, lift + step * 500U) - end;
+		if (over > highest) {
+			highest = over;
+			highest_time = step * 0.5;
+		}
+	}
+	check(fabs(highest - 69.99 * factor) <= 0.1 * factor, "into end: most past it", highest, 69.99 * factor);
+	check(fabs(highest_time - 120.5) <= 1.0, "into end: when (ms)", highest_time, 120.5);
+	kl_scroller_destroy(scroller);
+}
+
+/* A pull of 100 px past the start: let go still, thrown back in, or let go too slow to fling. */
+static void
+touch_pulled(
+	double factor)
+{
+	static const unsigned still_times[] = { 50U, 100U, 200U, 400U };
+	static const double still_places[] = { -46.82, -37.86, -20.89, -4.71 };
+	static const unsigned in_times[] = { 50U, 100U, 200U, 400U, 800U };
+	static const double in_places[] = { 52.5, 138.5, 286.6, 507.1, 753.9 };
+	struct kl_scroller *scroller;
+	uint64_t lift;
+	uint64_t at;
+	unsigned frame;
+	unsigned cadence;
+	unsigned index;
+	double place;
+	double x;
+	double y;
+	int flung;
+	int moving;
+
+	for (cadence = 0U; cadence < CADENCES; cadence++) {
+		/* Let go still. */
+		scroller = touch_start(factor, 0.0, 1000.0, 0.0, 0.0);
+		(void)kl_scroller_press(scroller, START);
+		kl_scroller_drag(scroller, 0.0, 100.0 * factor);
+		place = position_at(scroller, START + 50000U);
+		check(fabs(place + 51.46 * factor) <= 0.1 * factor, "pull: shown", place, -51.46 * factor);
+		lift = START + 100000U;
+		flung = kl_scroller_release(scroller, lift, 0.0, 0.0);
+		check(flung == 0, "pull: still throws nothing", flung, 0.0);
+		at = lift;
+		frame = 0U;
+		for (index = 0U; index < sizeof(still_times) / sizeof(still_times[0]); index++) {
+			place = step_to(scroller, &cadences[cadence], &at, &frame, lift + still_times[index] * 1000U);
+			check(fabs(place - still_places[index] * factor) <= 0.1 * factor, "pull: still", place,
+			      still_places[index] * factor);
+		}
+		moving = kl_scroller_step(scroller, lift + 2500000U, &x, &y);
+		check(moving == 0, "pull: at rest", moving, 0.0);
+		check(fabs(y) <= 0.001, "pull: at the start", y, 0.0);
+		kl_scroller_destroy(scroller);
+
+		/* Thrown back in at 6000 px/s: it crosses the start at 21.67 ms and flies on. */
+		scroller = touch_start(factor, 0.0, 1000.0, 0.0, 0.0);
+		(void)kl_scroller_press(scroller, START);
+		kl_scroller_drag(scroller, 0.0, 100.0 * factor);
+		lift = START + 100000U;
+		flung = kl_scroller_release(scroller, lift, 0.0, -6000.0 * factor);
+		check(flung == 1, "pull: thrown in", flung, 1.0);
+		at = lift;
+		frame = 0U;
+		for (index = 0U; index < sizeof(in_times) / sizeof(in_times[0]); index++) {
+			place = step_to(scroller, &cadences[cadence], &at, &frame, lift + in_times[index] * 1000U);
+			check(fabs(place - in_places[index] * factor) <= 0.1 * factor, "pull: in", place,
+			      in_places[index] * factor);
+		}
+		kl_scroller_destroy(scroller);
+	}
+
+	/* When it crosses the start. */
+	scroller = touch_start(factor, 0.0, 1000.0, 0.0, 0.0);
+	(void)kl_scroller_press(scroller, START);
+	kl_scroller_drag(scroller, 0.0, 100.0 * factor);
+	lift = START + 100000U;
+	(void)kl_scroller_release(scroller, lift, 0.0, -6000.0 * factor);
+	place = position_at(scroller, lift + 21600U);
+	check(place < 0.0, "pull: not yet in", place, -0.1);
+	place = position_at(scroller, lift + 21750U);
+	check(place > 0.0, "pull: in", place, 0.1);
+	kl_scroller_destroy(scroller);
+
+	/* Too slow to fling (90 px/s outwards), v0 = 90 c L^2 / (c d + L)^2 = 43.33: y(100 ms) = -39.46. */
+	scroller = touch_start(factor, 0.0, 1000.0, 0.0, 0.0);
+	(void)kl_scroller_press(scroller, START);
+	kl_scroller_drag(scroller, 0.0, 100.0 * factor);
+	lift = START + 100000U;
+	flung = kl_scroller_release(scroller, lift, 0.0, 90.0 * factor);
+	check(flung == 0, "pull: slow throws nothing", flung, 0.0);
+	place = position_at(scroller, lift + 100000U);
+	check(fabs(place + 39.46 * factor) <= 0.1 * factor, "pull: slow outwards", place, -39.46 * factor);
+	kl_scroller_destroy(scroller);
+}
+
+/* A fling that catches one 100 ms into its way: at 2000 all the speed caught adds, at 600 only a part. */
+static void
+touch_again(
+	double factor)
+{
+	static const double firsts[] = { 2000.0, 600.0 };
+	static const double seconds[] = { 1500.0, 600.0 };
+	static const double gone_200[] = { 512.6, 124.5 };
+	struct kl_scroller *scroller;
+	uint64_t lift;
+	unsigned index;
+	double start;
+	double gone;
+	int caught;
+
+	for (index = 0U; index < 2U; index++) {
+		scroller = touch_start(factor, 0.0, PAD_END, 0.0, PAD_FROM);
+		lift = touch_throw(scroller, 0.0, -firsts[index] * factor, START);
+		caught = kl_scroller_press(scroller, lift + 100000U);
+		check(caught == 1, "again: caught", caught, 1.0);
+		start = position_at(scroller, lift + 150000U);
+		(void)kl_scroller_release(scroller, lift + 150000U, 0.0, -seconds[index] * factor);
+		gone = position_at(scroller, lift + 350000U) - start;
+		check(fabs(gone - gone_200[index] * factor) <= 0.1 * factor, "again: the speeds", gone, gone_200[index] * factor);
+		kl_scroller_destroy(scroller);
+	}
+}
+
+/* A diagonal fling: each axis goes its share of the way, and both stop on the same step. */
+static void
+touch_diagonal(
+	double factor)
+{
+	struct kl_scroller *scroller;
+	uint64_t lift;
+	double x;
+	double y;
+	double before_x;
+	double before_y;
+	double after_x;
+	double after_y;
+	int moving;
+
+	scroller = touch_start(factor, PAD_END, PAD_END, PAD_FROM, PAD_FROM);
+	lift = touch_throw(scroller, -1500.0 * factor, -900.0 * factor, START);
+	(void)kl_scroller_step(scroller, lift + 200000U, &x, &y);
+	check(fabs(x - (PAD_FROM + 247.2) * factor) <= 0.1 * factor, "diagonal: across", x - PAD_FROM * factor, 247.2 * factor);
+	check(fabs(y - (PAD_FROM + 148.3) * factor) <= 0.1 * factor, "diagonal: down", y - PAD_FROM * factor, 148.3 * factor);
+
+	/* 1749.3 px/s keeps under 10 from step 155 on (2.5833 s). */
+	moving = kl_scroller_step(scroller, lift + 2582000U, &before_x, &before_y);
+	check(moving == 1, "diagonal: moving before the end", moving, 1.0);
+	moving = kl_scroller_step(scroller, lift + 2585000U, &after_x, &after_y);
+	check(moving == 0, "diagonal: at rest after it", moving, 0.0);
+	check(after_x > before_x, "diagonal: across to the last step", after_x, before_x);
+	check(after_y > before_y, "diagonal: down to the last step", after_y, before_y);
+	kl_scroller_destroy(scroller);
+}
+
+/* A release slower than 100 px/s does not fling. */
+static void
+touch_slow(void)
+{
+	struct kl_scroller *scroller;
+	double x;
+	double y;
+	int flung;
+	int moving;
+
+	scroller = touch_start(1.0, 0.0, PAD_END, 0.0, PAD_FROM);
+	(void)kl_scroller_press(scroller, START);
+	flung = kl_scroller_release(scroller, START + 100000U, 0.0, -90.0);
+	check(flung == 0, "slow: 90 px/s", flung, 0.0);
+	moving = kl_scroller_step(scroller, START + 600000U, &x, &y);
+	check(moving == 0, "slow: at rest", moving, 0.0);
+	check(y == PAD_FROM, "slow: where it was", y, PAD_FROM);
+	kl_scroller_destroy(scroller);
+}
+
+/* A drag under 8 px moves both axes; one near an axis locks the other. */
+static void
+touch_drag(void)
+{
+	struct kl_scroller *scroller;
+	double x;
+	double y;
+
+	scroller = touch_start(1.0, PAD_END, PAD_END, 5000.0, 5000.0);
+	(void)kl_scroller_press(scroller, START);
+	kl_scroller_drag(scroller, -3.0, -5.0);
+	(void)kl_scroller_step(scroller, START + 1000U, &x, &y);
+	check(x == 5003.0, "drag: short, across", x, 5003.0);
+	check(y == 5005.0, "drag: short, down", y, 5005.0);
+	kl_scroller_destroy(scroller);
+
+	scroller = touch_start(1.0, PAD_END, PAD_END, 5000.0, 5000.0);
+	(void)kl_scroller_press(scroller, START);
+	kl_scroller_drag(scroller, -3.0, -100.0);
+	(void)kl_scroller_release(scroller, START + 100000U, -100.0, -2000.0);
+	(void)kl_scroller_step(scroller, START + 300000U, &x, &y);
+	check(x == 5000.0, "lock: across stays", x, 5000.0);
+	check(fabs(y - (5100.0 + 329.6)) <= 0.05, "lock: down flies", y, 5429.6);
+	kl_scroller_destroy(scroller);
+}
+
+/* The end moves back past a fling: it comes back from where it shows, without a jump. */
+static void
+touch_bounds(void)
+{
+	struct kl_scroller *scroller;
+	uint64_t lift;
+	double before;
+	double after;
+	double x;
+	double y;
+	int moving;
+
+	scroller = touch_start(1.0, 0.0, PAD_END, 0.0, PAD_FROM);
+	lift = touch_throw(scroller, 0.0, -2000.0, START);
+	before = position_at(scroller, lift + 200000U);
+	(void)kl_scroller_set_bounds(scroller, 0.0, 0.0, 0.0, before - 50.0, 400.0, PAD_VIEW);
+	after = position_at(scroller, lift + 200000U);
+	check(fabs(after - before) <= 0.5, "touch shrink: no jump", after, before);
+	moving = kl_scroller_step(scroller, lift + 3000000U, &x, &y);
+	check(moving == 0, "touch shrink: at rest", moving, 0.0);
+	check(fabs(y - (before - 50.0)) <= 0.001, "touch shrink: at the new end", y, before - 50.0);
+	kl_scroller_destroy(scroller);
 }
 
 /* The table of distances, at each cadence, in units of a factor. */
@@ -481,7 +703,7 @@ pad_throwing(void)
 	check(fabs(gone - 1563.36) <= 0.5, "cap: 20000 px/s", gone, 1563.36);
 	kl_scroller_destroy(scroller);
 
-	/* A second flick that catches the first adds the speed it caught (950.77 px/s at 100 ms). */
+	/* A second flick that catches the first adds the speed it caught (936.96 px/s at 100 ms). */
 	scroller = pad_start(1.0, PAD_END, PAD_FROM);
 	lift = pad_move(scroller, 1.0, 1000.0, START);
 	(void)kl_scroller_axis_stop(scroller, lift, lift, NULL, NULL);
@@ -489,7 +711,7 @@ pad_throwing(void)
 	start = position_at(scroller, lift);
 	(void)kl_scroller_axis_stop(scroller, lift, lift, NULL, NULL);
 	gone = position_at(scroller, lift + 200000U) - start;
-	check(fabs(gone - 353.57) <= 0.5, "again: the speeds add", gone, 353.57);
+	check(fabs(gone - 351.10) <= 0.5, "again: the speeds add", gone, 351.10);
 	kl_scroller_destroy(scroller);
 }
 
@@ -743,34 +965,22 @@ pad_scale(void)
 	kl_scroll_release(&scroll);
 }
 
-/* The touch screen's motion, as it was: at a scale of 1, and every length multiplied at 1.5. */
-static void
-touch_unchanged(
-	double factor)
-{
-	double values[TOUCH_VALUES];
-	unsigned count;
-	unsigned index;
-
-	count = touch_scenarios(factor, values);
-	check(count == sizeof(touch_expected) / sizeof(touch_expected[0]), "touch: count", count,
-	      sizeof(touch_expected) / sizeof(touch_expected[0]));
-	for (index = 0U; index < count && index < sizeof(touch_expected) / sizeof(touch_expected[0]); index++) {
-		/* The flags (a fling, a catch) are not lengths; every other number here is past 1. */
-		if (touch_expected[index] == 0.0 || touch_expected[index] == 1.0) {
-			check(values[index] == touch_expected[index], "touch: flag", values[index], touch_expected[index]);
-			continue;
-		}
-		check(fabs(values[index] - touch_expected[index] * factor) <= 0.001 * factor, "touch: position",
-		      values[index], touch_expected[index] * factor);
-	}
-}
-
 int
 main(void)
 {
-	touch_unchanged(1.0);
-	touch_unchanged(1.5);
+	touch_table(1.0);
+	touch_table(1.5);
+	touch_into_end(1.0);
+	touch_into_end(1.5);
+	touch_pulled(1.0);
+	touch_pulled(1.5);
+	touch_again(1.0);
+	touch_again(1.5);
+	touch_diagonal(1.0);
+	touch_diagonal(1.5);
+	touch_slow();
+	touch_drag();
+	touch_bounds();
 	pad_table(1.0);
 	pad_table(1.5);
 	pad_stop();

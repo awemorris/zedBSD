@@ -119,6 +119,7 @@ webaudio_param_compute(
 
 	/* What the schedule gives for the quantum. */
 	constant = param_schedule(param, quantum);
+	param->computed = quantum->frame + WEBAUDIO_QUANTUM;
 
 	/* A script reads the schedule's value at the quantum's start. */
 	param->read = param_clamp(param->info, param->values[0]);
@@ -484,6 +485,7 @@ webaudio_param_write(
 	if (error == 0) {
 		param->value = value;
 		param->read = param_clamp(param->info, value);
+		param->computed = webaudio_graph_position(param->node->graph);
 	}
 
 	webaudio_graph_unlock(param->node->graph);
@@ -498,17 +500,32 @@ webaudio_param_write(
 
 /*
  * Reports the value a script reads: the schedule's at the start of the last
- * quantum computed, or the one written since.
+ * quantum computed, or the one written since.  A parameter of a node that the
+ * last quantum did not compute reads the schedule's value of that time.
  */
 float
 webaudio_param_read(
 	struct webaudio_param *param)
 {
+	uint64_t position;
+	double rate;
+	double time;
+	double scheduled;
 	float value;
 
 	webaudio_graph_lock(param->node->graph);
 
-	value = param->read;
+	/* Before any quantum, and after a quantum that computed it, the value kept holds. */
+	position = webaudio_graph_position(param->node->graph);
+	if (position == 0 || param->computed == position) {
+		value = param->read;
+	} else {
+		/* Nobody computed it: the schedule says, at the start of the last quantum. */
+		rate = webaudio_graph_rate(param->node->graph);
+		time = (double)(position - WEBAUDIO_QUANTUM) / rate;
+		scheduled = param_value_at(param, time);
+		value = param_clamp(param->info, (float)scheduled);
+	}
 
 	webaudio_graph_unlock(param->node->graph);
 

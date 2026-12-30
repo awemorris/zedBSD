@@ -361,16 +361,21 @@ The two kinds of finger move differently:
 | | A finger on the screen | A touch pad's two fingers |
 | --- | --- | --- |
 | Speed at the lift | The caller's (the gesture's) | The mean of the last 40 ms of moves; none when the fingers rested 40 ms |
-| Throw | From 300 px/s, at most 8000 px/s | From 14 px/s, at most 20000 px/s, started up to 20 ms back, at the last move |
-| Slowing | `dv/dt = -v/0.45 - 300` | The momentum below |
+| Throw | From 100 px/s, at most 20000 px/s | From 14 px/s, at most 20000 px/s, started up to 20 ms back, at the last move |
+| Slowing | 0.998 of the speed kept each millisecond, ending at 10 px/s | The momentum below |
+| A throw that catches a glide (within 400 ms and 30 degrees) | Adds `min(c, 0.000816 c^1.967)` of the caught speed `c` | Adds all of `c` |
 | Rubber band `L c d / (c d + L)` | `c` = 0.55 | `c` = 0.26 |
-| Past an end | A critically damped spring, 16/s | `(d0 + 0.31 v0 t) e^(-12.5 t)` of the distance that shows |
+| Past an end | `(d0 + (v0 + 10 d0) t) e^(-10 t)` of the distance that shows; a glide hands on at most 5000 px/s | `(d0 + 0.31 v0 t) e^(-12.5 t)` of the distance that shows |
+
+Both inertias are worked out in steps of 1/60 s, a line between the steps, so
+the same time gives the same place however the frames fall.
 
 The touch pad's momentum (`scroll-pad.c`) works on the speed of the fingers
 on the pad, not on the screen's: the speed thrown is turned back into the
 fingers' through the gain curve, the fingers' speed keeps 0.975 of itself
-every 8 ms (less below 15.9 mm/s, and it ends at 1.9 mm/s), and each step's way
-on the screen is the gain of that speed. So it falls fastest where it is fast
+every 8 ms (less below 15.9 mm/s, and it ends at 1.9 mm/s), and each step of
+1/60 s keeps what its parts of 8 ms keep, its way on the screen the gain of the
+speed at their middle. So it falls fastest where it is fast
 and ends short, as on macOS. The gain curve and the decay come from Apple's
 published scroll acceleration tables and published source; the rebound's
 values are those of Chromium's macOS overscroll. The position is a function of
