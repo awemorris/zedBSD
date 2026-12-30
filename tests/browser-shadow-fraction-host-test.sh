@@ -39,10 +39,11 @@ def red(x0, x1, y0, y1):
     return sum(pixels[(y * width + x) * 3:][:3] == b'\xff\x00\x00' for y in range(y0, y1) for x in range(x0, x1))
 bad = 0
 for index in range(10):
-    top = index * 30
-    for label, x0, x1, want in (('left', 0, 100, 40), ('below', 100, 200, 40)):
-        got = red(x0, x1, top, top + 30 + (index == 9))
-        if not (got == want or (label == 'left' and got in (38, 40, 42))):
+    top = index * 30 + 5
+    for label, x0, x1 in (('left', 0, 100), ('below', 100, 200)):
+        want = 40
+        got = red(x0, x1, top, top + 30)
+        if got != want:
             print('%s %d: %d red pixels, want %d' % (label, index, got, want))
             bad = 1
 sys.exit(bad)
