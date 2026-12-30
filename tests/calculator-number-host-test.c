@@ -614,8 +614,8 @@ test_vector_line(
 	const char *found;
 	test_operation answer;
 	enum number_status status;
-	int is_add;
-	int is_subtract;
+	int not_add;
+	int not_subtract;
 	int order;
 
 	/* Reads the operands and names the case. */
@@ -624,13 +624,13 @@ test_vector_line(
 	sprintf(label, "%s %d %s %s", operation, precision, left_text, right_text);
 
 	/* Picks the step function and the answering one. */
-	is_add = strcmp(operation, "add") == 0;
-	is_subtract = strcmp(operation, "sub") == 0;
+	not_add = strcmp(operation, "add");
+	not_subtract = strcmp(operation, "sub");
 	number_zero(&result);
-	if (is_add) {
+	if (not_add == 0) {
 		number_add_at(&result, &left, &right, precision);
 		answer = number_add;
-	} else if (is_subtract) {
+	} else if (not_subtract == 0) {
 		number_subtract_at(&result, &left, &right, precision);
 		answer = number_subtract;
 	} else {
