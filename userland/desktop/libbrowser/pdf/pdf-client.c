@@ -13,8 +13,10 @@
  * each time one is started (a restart, a page brought back, a password
  * typed again).  The helper is started only while the document is visible.
  * A helper that fails or takes too long is ended; a document is restarted
- * twice, the page it was drawing shown plain, and then given up.  Whatever
- * the helper says is checked against what was asked (protocol.h).  The
+ * twice, the page it was drawing shown plain, and then given up.  A helper
+ * that fails while reading a page's links or text costs only those: they are
+ * not asked of the document again, and its restarts are not counted.
+ * Whatever the helper says is checked against what was asked (protocol.h).  The
  * number of clients is limited, for a page and for the process, since each
  * holds a thread and descriptors even without a helper.
  *
@@ -87,8 +89,8 @@
 #define CLIENT_WRITE_CHUNK	((size_t)256 * 1024)
 #define CLIENT_READ_MESSAGES	4U
 
-/* The requests sent and not answered: one SIZES and a TILE in each slot. */
-#define CLIENT_FLIGHT_MAX	(1U + PDFP_SLOTS)
+/* The requests sent and not answered: one SIZES, one LINKS or TEXT, and a TILE in each slot. */
+#define CLIENT_FLIGHT_MAX	(2U + PDFP_SLOTS)
 
 /* The room for the headers to be written: an OPEN with its password, or the requests sent. */
 #define CLIENT_OUT_BYTES	(PDFP_HEADER_SIZE * (CLIENT_FLIGHT_MAX + 1U) + PDFP_PASSWORD_MAX)
@@ -108,7 +110,7 @@
  */
 struct pdf_request {
 	struct pdf_request *next;
-	uint32_t kind;			/* PDFP_SIZES or PDFP_TILE */
+	uint32_t kind;			/* PDFP_SIZES, PDFP_TILE, PDFP_LINKS or PDFP_TEXT */
 	uint32_t sequence;		/* as sent */
 	uint32_t slot;			/* a TILE's, while in flight */
 	int retried;			/* sent once again after a helper ran out of memory */
@@ -184,7 +186,8 @@ struct wb_pdf_client {
 	unsigned char in_header[PDFP_HEADER_SIZE];
 	size_t in_done;
 	struct pdfp_message reply;
-	unsigned char *payload;		/* room for one SIZES answer */
+	unsigned char *payload;		/* room for an answer's payload, grown as answers need */
+	size_t payload_room;
 	size_t payload_done;
 	size_t payload_need;
 	uint32_t sequence;
@@ -201,6 +204,7 @@ struct wb_pdf_client {
 	uint32_t pages_total;		/* as the helper says */
 	unsigned char *failed_pages;	/* one bit for each shown page not to be asked again */
 	int told_too_many;		/* 1: said it waits for a helper */
+	int details_off;		/* 1: a helper failed reading links or text, and they are not asked again */
 };
 
 /*
@@ -251,6 +255,9 @@ static void client_read(struct wb_pdf_client *client);
 static int client_message(struct wb_pdf_client *client);
 static int client_opened_message(struct wb_pdf_client *client);
 static int client_sizes_message(struct wb_pdf_client *client, struct pdf_request *request);
+static int client_links_message(struct wb_pdf_client *client, struct pdf_request *request);
+static int client_text_message(struct wb_pdf_client *client, struct pdf_request *request);
+static int client_ask_details(struct wb_pdf_client *client, uint32_t kind, uint32_t page);
 static int client_tile_message(struct wb_pdf_client *client, struct pdf_request *request);
 static void client_tick(struct wb_pdf_client *client);
 static void client_child_ended(struct wb_pdf_client *client, int ours);
@@ -323,8 +330,9 @@ wb_pdf_client_create(
 	made->reply_fd = -1;
 	made->slot_fd = -1;
 
-	/* Room for the sizes an answer carries. */
-	made->payload = malloc(PDFP_SIZES_MAX * PDFP_SIZES_ENTRY);
+	/* Room for the sizes an answer carries; a longer answer makes more. */
+	made->payload_room = PDFP_SIZES_MAX * PDFP_SIZES_ENTRY;
+	made->payload = malloc(made->payload_room);
 	if (made->payload == NULL) {
 		free(made);
 		return ENOMEM;
@@ -572,6 +580,44 @@ wb_pdf_client_ask_tile(
 }
 
 /*
+ * Asks the links of a page.
+ */
+int
+wb_pdf_client_ask_links(
+	struct wb_pdf_client *client,
+	uint32_t page)
+{
+	int error;
+
+	/* Listed as the other questions about a page are. */
+	error = client_ask_details(client, PDFP_LINKS, page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: an answer will come. */
+	return 0;
+}
+
+/*
+ * Asks the text of a page.
+ */
+int
+wb_pdf_client_ask_text(
+	struct wb_pdf_client *client,
+	uint32_t page)
+{
+	int error;
+
+	/* Listed as the other questions about a page are. */
+	error = client_ask_details(client, PDFP_TEXT, page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: an answer will come. */
+	return 0;
+}
+
+/*
  * Takes back a tile not sent yet.
  */
 int
@@ -667,6 +713,9 @@ wb_pdf_answer_release(
 	/* The arrays, and then the answer is empty. */
 	free(answer->sizes);
 	free(answer->pixels);
+	free(answer->links);
+	free(answer->uris);
+	free(answer->characters);
 	memset(answer, 0, sizeof(*answer));
 }
 
@@ -1228,6 +1277,15 @@ client_request_settled(
 	if (!client->opened)
 		return 0;
 
+	/* Links and text of a page past the last one, or once a helper failed at them. */
+	if (request->kind == PDFP_LINKS || request->kind == PDFP_TEXT) {
+		if (request->answer.page >= client->page_count || client->details_off)
+			return 1;
+
+		/* Those of a page the document has. */
+		return 0;
+	}
+
 	/* A tile past the last page, or of a page not to be asked again. */
 	if (request->kind == PDFP_TILE) {
 		page = request->answer.tile.page;
@@ -1284,6 +1342,43 @@ client_wants_child(
 	wb_mutex_unlock(&client->lock);
 
 	return asked;
+}
+
+/* Lists a question about one page's links or text; 0, EINVAL or ENOMEM. */
+static int
+client_ask_details(
+	struct wb_pdf_client *client,
+	uint32_t kind,
+	uint32_t page)
+{
+	struct pdf_request *request;
+
+	/* Refuses no client, or a page the protocol cannot name. */
+	if (client == NULL || page >= PDFP_PAGES_MAX)
+		return EINVAL;
+
+	/* The request, which becomes the answer. */
+	request = calloc(1, sizeof(*request));
+	if (request == NULL)
+		return ENOMEM;
+	request->kind = kind;
+	request->answer.kind = WB_PDF_ANSWER_LINKS;
+	if (kind == PDFP_TEXT)
+		request->answer.kind = WB_PDF_ANSWER_TEXT;
+	request->answer.page = page;
+
+	/* Listed. */
+	wb_mutex_lock(&client->lock);
+
+	queue_push(&client->asked, request);
+
+	wb_mutex_unlock(&client->lock);
+
+	/* The thread looks again. */
+	wb_os_waker_ring(client->waker);
+
+	/* Succeeded: an answer will come. */
+	return 0;
 }
 
 /* Takes a place among the helpers and starts one. */
@@ -1463,10 +1558,12 @@ client_send_requests(
 		client->sequence++;
 		message.sequence = client->sequence;
 		request->sequence = client->sequence;
-		if (request->kind == PDFP_SIZES) {
+		switch (request->kind) {
+		case PDFP_SIZES:
 			message.first = request->answer.first;
 			message.count = request->answer.count;
-		} else {
+			break;
+		case PDFP_TILE:
 			message.page = request->answer.tile.page;
 			message.scale = request->answer.tile.scale;
 			message.x = request->answer.tile.x;
@@ -1474,6 +1571,10 @@ client_send_requests(
 			message.width = request->answer.tile.width;
 			message.height = request->answer.tile.height;
 			message.slot = request->slot;
+			break;
+		default:
+			message.page = request->answer.page;
+			break;
 		}
 		pdfp_encode(&message, client->out + client->out_length);
 		client->out_length += PDFP_HEADER_SIZE;
@@ -1488,7 +1589,7 @@ client_send_requests(
 	}
 }
 
-/* Takes the first asked request that can be sent now (one SIZES, and a TILE for each free slot). */
+/* Takes the first asked request that can be sent now (one SIZES, one LINKS or TEXT, and a TILE for each free slot). */
 static struct pdf_request *
 client_next_sendable(
 	struct wb_pdf_client *client)
@@ -1499,19 +1600,28 @@ client_next_sendable(
 	uint32_t used;
 	uint32_t slot;
 	int sizes;
+	int details;
 	int settled;
 
 	/* What is in flight. */
 	if (client->flight_count >= CLIENT_FLIGHT_MAX)
 		return NULL;
 	sizes = 0;
+	details = 0;
 	used = 0U;
 	for (index = 0U; index < client->flight_count; index++) {
 		request = client->flight[index];
-		if (request->kind == PDFP_SIZES)
+		switch (request->kind) {
+		case PDFP_SIZES:
 			sizes = 1;
-		else
+			break;
+		case PDFP_TILE:
 			used |= 1U << request->slot;
+			break;
+		default:
+			details = 1;
+			break;
+		}
 	}
 
 	/* The lowest slot not in use, PDFP_SLOTS when every one is. */
@@ -1531,6 +1641,8 @@ client_next_sendable(
 			if (request->kind == PDFP_SIZES && !sizes)
 				break;
 			if (request->kind == PDFP_TILE && slot < PDFP_SLOTS)
+				break;
+			if ((request->kind == PDFP_LINKS || request->kind == PDFP_TEXT) && !details)
 				break;
 		}
 		before = request;
@@ -1766,6 +1878,7 @@ client_read(
 {
 	size_t count;
 	size_t messages;
+	unsigned char *grown;
 	int complete;
 	int error;
 	int decoded;
@@ -1803,9 +1916,20 @@ client_read(
 			if (client->in_done < PDFP_HEADER_SIZE)
 				continue;
 			decoded = pdfp_decode_reply(client->in_header, &client->reply);
-			if (decoded != 0 || client->reply.payload_length > PDFP_SIZES_MAX * PDFP_SIZES_ENTRY) {
+			if (decoded != 0 || client->reply.payload_length > PDFP_REPLY_PAYLOAD_MAX) {
 				client_child_ended(client, 1);
 				return;
+			}
+
+			/* More room for a longer answer; a helper is ended when there is none. */
+			if (client->reply.payload_length > client->payload_room) {
+				grown = realloc(client->payload, client->reply.payload_length);
+				if (grown == NULL) {
+					client_child_ended(client, 1);
+					return;
+				}
+				client->payload = grown;
+				client->payload_room = client->reply.payload_length;
 			}
 			client->payload_need = client->reply.payload_length;
 			client->payload_done = 0U;
@@ -1853,12 +1977,18 @@ client_message(
 	memset(&asked, 0, sizeof(asked));
 	asked.kind = request->kind;
 	asked.sequence = request->sequence;
-	if (request->kind == PDFP_SIZES) {
+	switch (request->kind) {
+	case PDFP_SIZES:
 		asked.first = request->answer.first;
 		asked.count = request->answer.count;
-	} else {
+		break;
+	case PDFP_TILE:
 		asked.page = request->answer.tile.page;
 		asked.slot = request->slot;
+		break;
+	default:
+		asked.page = request->answer.page;
+		break;
 	}
 
 	/* The answer is for it, or for nothing. */
@@ -1867,10 +1997,20 @@ client_message(
 		return -1;
 
 	/* The kind's own work. */
-	if (request->kind == PDFP_SIZES)
+	switch (request->kind) {
+	case PDFP_SIZES:
 		error = client_sizes_message(client, request);
-	else
+		break;
+	case PDFP_TILE:
 		error = client_tile_message(client, request);
+		break;
+	case PDFP_LINKS:
+		error = client_links_message(client, request);
+		break;
+	default:
+		error = client_text_message(client, request);
+		break;
+	}
 
 	/* Reports an answer the helper must be ended for. */
 	if (error != 0)
@@ -2000,6 +2140,172 @@ client_sizes_message(
 	/* Answered. */
 	request->answer.sizes = sizes;
 	request->answer.count = count;
+	client_flight_remove(client, 0U);
+	client->waited_ms = 0U;
+	client_answer(client, request);
+	return 0;
+}
+
+/*
+ * Takes the links of a LINKS; 0, or -1 for a helper to be ended.  Every
+ * entry and every byte of a URI is checked before any is taken, and the URIs
+ * have to follow one another, so that together they are no longer than the
+ * helper said.
+ */
+static int
+client_links_message(
+	struct wb_pdf_client *client,
+	struct pdf_request *request)
+{
+	const unsigned char *uris;
+	struct pdfp_link entry;
+	struct wb_pdf_link *links;
+	struct wb_pdf_link *link;
+	char *copies;
+	uint32_t count;
+	uint32_t uris_length;
+	uint32_t index;
+	uint32_t at;
+	uint32_t used;
+	size_t filled;
+	int valid;
+
+	/* A page the helper could not read is answered so, and the helper goes on. */
+	count = client->reply.count;
+	uris_length = client->reply.uris_length;
+	if (client->reply.status != PDFP_OK) {
+		client_flight_remove(client, 0U);
+		client->waited_ms = 0U;
+		client_answer(client, request);
+		return 0;
+	}
+
+	/* Each entry, its URI after the one before it and made of printable ASCII only. */
+	uris = client->payload + (size_t)count * PDFP_LINK_ENTRY;
+	used = 0U;
+	for (index = 0U; index < count; index++) {
+		pdfp_link_decode(client->payload + (size_t)index * PDFP_LINK_ENTRY, &entry);
+		valid = pdfp_link_valid(&entry, uris_length, client->pages_total);
+		if (!valid)
+			return -1;
+		if (entry.kind != PDFP_LINK_URI)
+			continue;
+		if (entry.value != used)
+			return -1;
+		for (at = 0U; at < entry.length; at++) {
+			if (uris[used + at] < 0x21U || uris[used + at] > 0x7eU)
+				return -1;
+		}
+		used += entry.length;
+	}
+
+	/* Room for the links and the URIs, each with its NUL; without it the page is not read. */
+	links = NULL;
+	copies = NULL;
+	if (count != 0U) {
+		links = calloc(count, sizeof(*links));
+		copies = malloc((size_t)uris_length + (size_t)count);
+		if (links == NULL || copies == NULL) {
+			free(links);
+			free(copies);
+			client_flight_remove(client, 0U);
+			client->waited_ms = 0U;
+			client_answer(client, request);
+			return 0;
+		}
+	}
+
+	/* The links as the page's side sees them. */
+	filled = 0U;
+	for (index = 0U; index < count; index++) {
+		pdfp_link_decode(client->payload + (size_t)index * PDFP_LINK_ENTRY, &entry);
+		link = &links[index];
+		link->left = entry.left;
+		link->top = entry.top;
+		link->right = entry.right;
+		link->bottom = entry.bottom;
+		if (entry.kind == PDFP_LINK_PAGE) {
+			link->page = entry.value;
+			link->page_top = entry.page_top;
+			continue;
+		}
+
+		/* The URI's own copy, ended. */
+		memcpy(copies + filled, uris + entry.value, entry.length);
+		copies[filled + entry.length] = '\0';
+		link->uri = copies + filled;
+		filled += (size_t)entry.length + 1U;
+	}
+
+	/* Answered. */
+	request->answer.count = count;
+	request->answer.read = 1;
+	request->answer.links = links;
+	request->answer.uris = copies;
+	client_flight_remove(client, 0U);
+	client->waited_ms = 0U;
+	client_answer(client, request);
+	return 0;
+}
+
+/* Takes the characters of a TEXT; 0, or -1 for a helper to be ended. */
+static int
+client_text_message(
+	struct wb_pdf_client *client,
+	struct pdf_request *request)
+{
+	struct pdfp_character entry;
+	struct wb_pdf_character *characters;
+	struct wb_pdf_character *character;
+	uint32_t count;
+	uint32_t index;
+	int valid;
+
+	/* A page the helper could not read is answered so, and the helper goes on. */
+	count = client->reply.count;
+	if (client->reply.status != PDFP_OK) {
+		client_flight_remove(client, 0U);
+		client->waited_ms = 0U;
+		client_answer(client, request);
+		return 0;
+	}
+
+	/* Every entry is checked before any is taken. */
+	for (index = 0U; index < count; index++) {
+		pdfp_character_decode(client->payload + (size_t)index * PDFP_CHARACTER_ENTRY, &entry);
+		valid = pdfp_character_valid(&entry);
+		if (!valid)
+			return -1;
+	}
+
+	/* Room for the characters; without it the page is not read. */
+	characters = NULL;
+	if (count != 0U) {
+		characters = calloc(count, sizeof(*characters));
+		if (characters == NULL) {
+			client_flight_remove(client, 0U);
+			client->waited_ms = 0U;
+			client_answer(client, request);
+			return 0;
+		}
+	}
+
+	/* The characters as the page's side sees them. */
+	for (index = 0U; index < count; index++) {
+		pdfp_character_decode(client->payload + (size_t)index * PDFP_CHARACTER_ENTRY, &entry);
+		character = &characters[index];
+		character->character = entry.character;
+		character->line_end = (int)entry.line_end;
+		character->left = entry.left;
+		character->top = entry.top;
+		character->right = entry.right;
+		character->bottom = entry.bottom;
+	}
+
+	/* Answered. */
+	request->answer.count = count;
+	request->answer.read = 1;
+	request->answer.characters = characters;
 	client_flight_remove(client, 0U);
 	client->waited_ms = 0U;
 	client_answer(client, request);
@@ -2140,6 +2446,21 @@ client_child_ended(
 		return;
 	}
 
+	/*
+	 * A helper that failed reading links or text costs only those: they are
+	 * not asked again, and the failure is not held against the pages.
+	 */
+	head = NULL;
+	if (client->flight_count != 0U)
+		head = client->flight[0];
+	if (head != NULL && (head->kind == PDFP_LINKS || head->kind == PDFP_TEXT)) {
+		client->details_off = 1;
+		client_flight_remove(client, 0U);
+		client_answer(client, head);
+		client_requeue(client);
+		return;
+	}
+
 	/* The statuses that say it could not start. */
 	if (!ours &&
 	    !killed &&
@@ -2162,9 +2483,6 @@ client_child_ended(
 	}
 
 	/* An OPEN or a SIZES fails the same way every time. */
-	head = NULL;
-	if (client->flight_count != 0U)
-		head = client->flight[0];
 	if (was_open ||
 	    (head != NULL && head->kind == PDFP_SIZES)) {
 		client_terminal(client, WB_PDF_FAILURE_CRASHED);
