@@ -20,7 +20,7 @@ msg	Recents	最近使った項目
 # userland/desktop/locale/files.keys:12
 msg	Trash	ゴミ箱
 # userland/desktop/locale/files.keys:13, userland/desktop/files/ui.c:979
-msg	Computer	コンピューター
+msg	Computer	コンピュータ
 # userland/desktop/locale/files.keys:15
 msg	Favorites	よく使う項目
 # userland/desktop/locale/files.keys:16
@@ -44,7 +44,7 @@ msg	Cloud documents cannot be moved. Open them from the cloud website.	クラウ
 # userland/desktop/files/cloud.c:348, userland/desktop/files/cloud.c:628, userland/desktop/files/cloud.c:653
 msg	You are offline.	オフラインです
 # userland/desktop/files/cloud.c:1403, userland/desktop/files/cloud.c:1450
-msg	Not enough free space on this computer.	このコンピューターの空きが足りません
+msg	Not enough free space on this computer.	このコンピュータの空きが足りません
 # userland/desktop/files/cloud.c:1438
 msg	Could not free up space.	容量を空けられませんでした
 # userland/desktop/files/cloud.c:1446
@@ -66,7 +66,7 @@ msg	Go to folder	フォルダへ移動
 # userland/desktop/files/titlebar.c:317
 msg	Search	検索
 # userland/desktop/files/ui-context.c:340
-msg	Free Up Space on This Computer	このコンピューターの容量を空ける
+msg	Free Up Space on This Computer	このコンピュータの容量を空ける
 # userland/desktop/files/ui-context.c:342
 msg	Sync Details...	同期の詳細…
 # userland/desktop/files/ui-grid.c:102

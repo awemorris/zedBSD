@@ -4762,7 +4762,7 @@ collection_cached(
 	 * The lists follow the shape of their tree and their members' tags (an option's owner is decided by its
 	 * ancestors' tags alone).  A class, a name or a links list also follows those attributes, or href.  A form's
 	 * lists also follow form owners (the form attributes and the ids of the tree), names, ids and an input's type,
-	 * and a document's named members their names and ids.
+	 * a fieldset's the custom elements that become controls, and a document's named members their names and ids.
 	 */
 	document = state->root->document;
 
@@ -4772,6 +4772,7 @@ collection_cached(
 	case COLLECTION_ELEMENT_NAME:
 	case COLLECTION_LINKS:
 	case COLLECTION_CONTROLS:
+	case COLLECTION_FIELDSET:
 	case COLLECTION_RADIO:
 	case COLLECTION_RADIO_IMAGES:
 	case COLLECTION_DOCUMENT_NAMED:
@@ -4794,7 +4795,6 @@ collection_cached(
 	case COLLECTION_ROW_CELLS:
 	case COLLECTION_NAMESPACE_NAME:
 	case COLLECTION_EMBEDS:
-	case COLLECTION_FIELDSET:
 	case COLLECTION_DATALIST:
 		generation = document->shape_generation;
 		break;

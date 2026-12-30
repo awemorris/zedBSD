@@ -166,7 +166,6 @@ se_wifi_page_draw(
 {
 	const struct se_network *network;
 	struct kl_text_line line;
-	char words[96];
 	int on;
 	int y;
 
@@ -181,8 +180,7 @@ se_wifi_page_draw(
 
 	/* A note on where the keys are kept. */
 	kl_text_metrics(app->text, NETWORK_TEXT_SMALL, &line);
-	(void)snprintf(words, sizeof(words), "%s", kl_tr("Keys are kept in your account and used again when a network is in reach."));
-	(void)kl_text_draw_fit(app->text, canvas, x + 4, y + 14 + line.ascent, words, NETWORK_TEXT_SMALL, 0, width - 8, SE_COLOR_TEXT_SECONDARY);
+	(void)kl_text_draw_fit(app->text, canvas, x + 4, y + 14 + line.ascent, kl_tr("Keys are kept in your account and used again when a network is in reach."), NETWORK_TEXT_SMALL, 0, width - 8, SE_COLOR_TEXT_SECONDARY);
 
 	/* The edge below the note. */
 	return y + 14 + line.height;
@@ -1335,7 +1333,7 @@ network_speed_text(
 
 	/* A speed the driver has not heard. */
 	if (mbps == 0U) {
-		(void)snprintf(text, size, "%s", "Unknown");
+		(void)snprintf(text, size, "%s", kl_tr("Unknown"));
 		return;
 	}
 

@@ -49,6 +49,9 @@
 #define LANGUAGES_TEXT_TITLE	15U
 #define LANGUAGES_TEXT_SMALL	13U
 
+/* The height of a row's switch, whose middle a language's name stands at. */
+#define LANGUAGES_SWITCH	24
+
 /* Where the current value starts in the card. */
 #define LANGUAGES_FIELD_X	200
 
@@ -147,11 +150,12 @@ se_languages_display_draw(
 	int y;
 	int i;
 
-	height = se_card_height(0, width > 360 ? 1 : 0) + LANGUAGES_COUNT * LANGUAGES_SHORT_ROW + 4;
+	/* The card, which has its title whether or not the words under it have room. */
+	height = se_card_height(0, 1) + LANGUAGES_COUNT * LANGUAGES_SHORT_ROW + 4;
 	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("Display language"), width > 360 ? kl_tr("The language of the desktop's words. The change applies at once.") : NULL);
 	kl_text_metrics(app->text, LANGUAGES_TEXT_TITLE, &line);
 	for (i = 0; i < LANGUAGES_COUNT; i++) {
-		(void)kl_text_draw_fit(app->text, canvas, x + LANGUAGES_PAD + 2, y + 10 + line.ascent, languages_names[i], LANGUAGES_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, x + LANGUAGES_PAD + 2, y + 10 + (LANGUAGES_SWITCH - line.height) / 2 + line.ascent, languages_names[i], LANGUAGES_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 		se_toggle_draw(app, canvas, x + width - LANGUAGES_PAD - 44, y + 10, app->look.ui_language == i, app->look.writable, base_index + i);
 		y += LANGUAGES_SHORT_ROW;
 	}
@@ -210,7 +214,7 @@ languages_draw_system(
 	kl_text_metrics(app->text, LANGUAGES_TEXT_TITLE, &line);
 	for (i = 0; i < LANGUAGES_COUNT; i++) {
 		/* The name, and its switch (on for the one chosen). */
-		(void)kl_text_draw_fit(app->text, canvas, x + LANGUAGES_PAD + 2, y + 10 + line.ascent, languages_names[i], LANGUAGES_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, x + LANGUAGES_PAD + 2, y + 10 + (LANGUAGES_SWITCH - line.height) / 2 + line.ascent, languages_names[i], LANGUAGES_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 		se_toggle_draw(app, canvas, x + width - LANGUAGES_PAD - 44, y + 10, languages->chosen == i, 1, LANGUAGES_SYSTEM_EN + i);
 		y += LANGUAGES_SHORT_ROW;
 	}

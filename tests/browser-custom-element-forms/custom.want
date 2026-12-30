@@ -1,0 +1,17 @@
+TT parsed: e1=f1 e3=f3
+TT elements: e1 |  | s1,e3,s2,i3
+TT fieldset: e3,s2,i3 | i3
+TT upgraded: l1=f1 l3=f3
+TT elements after: e1,l1 |  | s1,e3,s2,l3,i3
+TT fieldset after: e3,s2,l3,i3 | l3,i3
+TT named: RadioNodeList e1,l1
+TT named after a change: e1 l1
+TT reset(): e1 reset l1 reset
+TT after a microtask: 
+TT click: 
+TT click, after a microtask: e1 reset l1 reset
+TT disabled: e3 disabled true l3 disabled true
+TT disabled, after a microtask: 
+TT form set: e1=f3 | l1,b
+TT removed: e1=null
+TT done: 1

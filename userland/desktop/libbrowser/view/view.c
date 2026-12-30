@@ -10092,6 +10092,7 @@ view_keep(
 	size_t slot;
 	int error;
 	int stopped;
+	int let_go;
 	int rests;
 
 	/*
@@ -10103,10 +10104,19 @@ view_keep(
 	 * while it is not shown.
 	 */
 	stopped = bind_window_was_terminated(page->window);
-	rests = view_workers_rest(view_page_workers(view), page->window->number, 0);
-	if (page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page) ||
-	    bind_windows_event_sources(page->window, page->windows) ||
-	    bind_windows_holds_locks(page->window, page->windows) || !rests) {
+	let_go = page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page) ||
+	    bind_windows_event_sources(page->window, page->windows) || bind_windows_holds_locks(page->window, page->windows);
+
+	/*
+	 * The workers of a page that may be kept are put away before it hears
+	 * pagehide, so that what its handlers send them waits until the page is
+	 * shown again and does not set them to work.
+	 */
+	if (!let_go) {
+		rests = view_workers_rest(view_page_workers(view), page->window->number);
+		let_go = !rests;
+	}
+	if (let_go) {
 		if (!stopped) {
 			(void)page_unload(page);
 			view_left_hold(view, page, index);
@@ -10154,8 +10164,8 @@ view_keep(
 	/* The step holds what a document loaded again takes, should the page be let go before the step is gone to. */
 	view_left_hold(view, page, index);
 
-	/* Its workers are put away with it, unless one went to work while pagehide was heard: then the page goes. */
-	rests = view_workers_rest(view_page_workers(view), page->window->number, 1);
+	/* A worker made while pagehide was heard is put away too, unless it is still at work: then the page goes. */
+	rests = view_workers_rest(view_page_workers(view), page->window->number);
 	if (!rests) {
 		page_destroy(page);
 		return;
