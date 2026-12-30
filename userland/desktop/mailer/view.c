@@ -2242,6 +2242,12 @@ view_take_away(
 	if (action == ML_ACTION_ARCHIVE && role == MB_ROLE_ARCHIVE)
 		return;
 
+	/* What was sent and what is being written stay where they are: a service need not let them be archived. */
+	if (action == ML_ACTION_ARCHIVE && (role == MB_ROLE_SENT || role == MB_ROLE_DRAFTS)) {
+		ml_view_notice(view, "Sent messages and drafts cannot be archived.", now_us);
+		return;
+	}
+
 	/* The folder it goes to must be there. */
 	has = view_has_role(account, MB_ROLE_TRASH);
 	if (action == ML_ACTION_ARCHIVE)
@@ -2285,9 +2291,9 @@ view_offers(
 	if (place != NULL)
 		role = place->role;
 
-	/* Archive: with an Archive folder, outside it. */
+	/* Archive: with an Archive folder, outside it, the sent messages and the drafts. */
 	if (action == ML_ACTION_ARCHIVE) {
-		if (role == MB_ROLE_ARCHIVE)
+		if (role == MB_ROLE_ARCHIVE || role == MB_ROLE_SENT || role == MB_ROLE_DRAFTS)
 			return 0;
 		has = view_has_role(account, MB_ROLE_ARCHIVE);
 		return has;
