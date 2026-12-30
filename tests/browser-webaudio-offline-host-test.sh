@@ -1,8 +1,9 @@
 #!/bin/sh
 # Checks the computing of an offline Web Audio context (webaudio/offline.c)
 # with its graph (webaudio/context.c, webaudio/graph.c, webaudio/bus.c,
-# webaudio/param.c, webaudio/source.c, webaudio/oscillator.c), linked alone
-# with the engine's threads over POSIX, under ASan and UBSan, then under TSan.
+# webaudio/param.c, webaudio/source.c, webaudio/oscillator.c,
+# webaudio/fourier.c), linked alone with the engine's threads over POSIX,
+# under ASan and UBSan, then under TSan.
 # Last line: browser-webaudio-offline-host-test: PASS or FAIL.
 #   sh tests/browser-webaudio-offline-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -19,7 +20,7 @@ includes="-I. -Iapps/keiland/include -I$library"
 cflags="-std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror"
 sources="$library/base/thread.c $library/base/once.c userland/tests/browser-threads/threads-posix.c tests/browser-webaudio-offline-host-test.c
     $library/webaudio/offline.c $library/webaudio/context.c $library/webaudio/graph.c $library/webaudio/bus.c
-    $library/webaudio/param.c $library/webaudio/source.c $library/webaudio/oscillator.c"
+    $library/webaudio/param.c $library/webaudio/source.c $library/webaudio/oscillator.c $library/webaudio/fourier.c"
 failed=0
 
 build() {
