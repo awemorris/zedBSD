@@ -333,3 +333,5 @@ msg	Security Key
 msg	Not set up: set a PIN on the Security Keys page.
 msg	No key registered: add one on the Security Keys page.
 msg	The password or a security key must stay on.
+# Remote Desktop, Storage, the look's pages and the network displays.
+msg	Dawn

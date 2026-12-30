@@ -1972,3 +1972,15 @@ msg	New PIN	Nouveau PIN
 msg	Four to six digits	Quatre à six chiffres
 msg	New PIN again	Nouveau PIN (confirmation)
 msg	Checking the password...	Vérification du mot de passe...
+# Remote Desktop, Storage, the look's pages and the network displays.
+msg	Enter your account password.	Saisissez le mot de passe de votre compte.
+plural	{1} folder could not be read and is not counted.	{1} folders could not be read and are not counted.	{1} dossier illisible n’est pas compté.	{1} dossiers illisibles ne sont pas comptés.
+msg	The recent list could not be changed ({1}).	La liste des éléments récents n’a pas pu être modifiée ({1}).
+msg	The recent list was cleared and is not kept.	La liste des éléments récents a été effacée et n’est plus conservée.
+msg	The setting could not be changed (error {1}).	Le réglage n’a pas pu être modifié (erreur {1}).
+msg	Dawn	Aube
+msg	Verification Code: {1}	Code de vérification : {1}
+msg	Resolution: {1}	Résolution : {1}
+msg	{1} ({2}) — Connected	{1} ({2}) — Connecté
+msg	{1} ({2}) — Connecting...	{1} ({2}) — Connexion...
+msg	Network Display {1} ({2} — {3})	Écran réseau {1} ({2} — {3})

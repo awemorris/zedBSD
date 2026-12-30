@@ -1972,3 +1972,15 @@ msg	New PIN	新しい PIN
 msg	Four to six digits	4〜6 桁の数字
 msg	New PIN again	新しい PIN をもう一度
 msg	Checking the password...	パスワードを確認しています...
+# Remote Desktop, Storage, the look's pages and the network displays.
+msg	Enter your account password.	アカウントのパスワードを入力してください。
+plural	{1} folder could not be read and is not counted.	{1} folders could not be read and are not counted.	{1} 個のフォルダを読み取れず、集計に含まれていません。
+msg	The recent list could not be changed ({1}).	最近使った項目の一覧を変更できませんでした ({1})。
+msg	The recent list was cleared and is not kept.	最近使った項目の一覧を消去しました。今後は保存しません。
+msg	The setting could not be changed (error {1}).	設定を変更できませんでした (エラー {1})。
+msg	Dawn	夜明け
+msg	Verification Code: {1}	確認コード: {1}
+msg	Resolution: {1}	解像度: {1}
+msg	{1} ({2}) — Connected	{1} ({2}) — 接続済み
+msg	{1} ({2}) — Connecting...	{1} ({2}) — 接続しています...
+msg	Network Display {1} ({2} — {3})	ネットワークディスプレイ {1} ({2} — {3})
