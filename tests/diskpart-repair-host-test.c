@@ -9,16 +9,57 @@
  * Host check for diskpart's GPT codec and its repair command.
  *
  * The disk is memory: every call the codec makes is logged, and a write that
- * reaches a range it must not touch fails the run.  No device is opened.
+ * reaches a range it must not touch fails the run.  No device is opened: the
+ * command runs over a fake one, whose calls go to the same memory.
  */
 
 #include "userland/base/diskpart/table.h"
 
+#include <uapi/block.h>
+#include <uapi/gpt-type.h>
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+/* The descriptor the fake device's open gives. */
+#define TEST_FD			100
+
+static int test_open(const char *path, int flags, ...);
+static int test_fstat(int fd, struct stat *st);
+static int test_ioctl(int fd, unsigned long request, ...);
+static ssize_t test_pread(int fd, void *data, size_t size, off_t offset);
+static ssize_t test_pwrite(int fd, const void *data, size_t size, off_t offset);
+static int test_fsync(int fd);
+static int test_close(int fd);
+
+/* The command's device calls go to the fake device below. */
+#define open(...)		test_open(__VA_ARGS__)
+#define fstat(fd, st)		test_fstat(fd, st)
+#define ioctl(...)		test_ioctl(__VA_ARGS__)
+#define pread(fd, p, n, at)	test_pread(fd, p, n, at)
+#define pwrite(fd, p, n, at)	test_pwrite(fd, p, n, at)
+#define fsync(fd)		test_fsync(fd)
+#define close(fd)		test_close(fd)
+#define main			diskpart_main
+#include "userland/base/diskpart/main.c"
+#undef main
+#undef open
+#undef fstat
+#undef ioctl
+#undef pread
+#undef pwrite
+#undef fsync
+#undef close
 
 /* The disks the test makes: their sector count and the data partitions' GUIDs. */
 #define TEST_SECTORS		2048U
@@ -108,6 +149,17 @@ static int test_failures;
 /* Count of checks the run made. */
 static unsigned test_checks;
 
+/* The disk behind the fake device, and how the fake answers. */
+static struct test_disk *fake_disk;
+static int fake_reserve_error;
+static int fake_reload_error;
+static int fake_read_only;
+
+/* What the command asked of the fake device in the run. */
+static int fake_open_flags;
+static unsigned fake_reserves;
+static unsigned fake_reloads;
+
 static void test_check(int condition, const char *what);
 static int test_read(void *context, uint64_t offset, void *data, size_t size);
 static int test_write(void *context, uint64_t offset, const void *data, size_t size);
@@ -154,13 +206,29 @@ static void test_refused_writes(uint32_t sector_size);
 static void test_apply(struct test_disk *disk, const struct test_record *record, const unsigned char *chosen);
 static int test_same_outside(const struct test_disk *disk, const struct test_disk *other, uint64_t first, uint64_t count);
 static uint32_t test_random(uint32_t *state);
+static int test_command(const char *directory, const char *line, const char *answer);
+static int test_output_find(const char *directory, const char *text);
+static int test_output_has(const char *directory, const char *text);
+static void test_arguments(const char *directory);
+static void test_report(const char *directory, uint32_t sector_size);
+static void test_command_look(const char *directory, uint32_t sector_size);
+static void test_command_repair(const char *directory, uint32_t sector_size);
+static void test_command_refused(const char *directory, uint32_t sector_size);
+static void test_fake(struct test_disk *disk);
 
 int
 main(
-	void)
+	int argc,
+	char **argv)
 {
 	uint32_t sizes[2] = { 512U, 4096U };
 	unsigned index;
+
+	/* The command's output goes to files in the directory given. */
+	if (argc != 2) {
+		fprintf(stderr, "usage: diskpart-repair-host-test DIRECTORY\n");
+		return 2;
+	}
 
 	/* Failed checks are shown even when a later one crashes. */
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -178,7 +246,12 @@ main(
 		test_failures_of_writes(sizes[index]);
 		test_power_loss(sizes[index]);
 		test_interrupted_edit(sizes[index]);
+		test_report(argv[1], sizes[index]);
+		test_command_look(argv[1], sizes[index]);
+		test_command_repair(argv[1], sizes[index]);
+		test_command_refused(argv[1], sizes[index]);
 	}
+	test_arguments(argv[1]);
 
 	/* Reports the run's result. */
 	printf("diskpart-repair-host-test: %s (%u checks, %d failures)\n",
@@ -1730,4 +1803,556 @@ test_interrupted_edit(
 	}
 	test_disk_destroy(&base);
 	free(record);
+}
+
+/* Opens the fake device, the only path that exists. */
+static int
+test_open(
+	const char *path,
+	int flags,
+	...)
+{
+	int differs;
+
+	/* Only the fake disk is there. */
+	differs = strcmp(path, "/dev/tdisk");
+	if (differs != 0 || fake_disk == NULL) {
+		errno = ENOENT;
+		return -1;
+	}
+	fake_open_flags = flags;
+
+	/* The fake's descriptor. */
+	return TEST_FD;
+}
+
+/* Says the fake descriptor is a block device. */
+static int
+test_fstat(
+	int fd,
+	struct stat *st)
+{
+	/* Only the fake descriptor is known. */
+	if (fd != TEST_FD) {
+		errno = EBADF;
+		return -1;
+	}
+	memset(st, 0, sizeof(*st));
+	st->st_mode = S_IFBLK;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Answers the block device requests the command makes. */
+static int
+test_ioctl(
+	int fd,
+	unsigned long request,
+	...)
+{
+	struct kern_block_info *info;
+	va_list arguments;
+
+	/* Only the fake descriptor is known. */
+	if (fd != TEST_FD) {
+		errno = EBADF;
+		return -1;
+	}
+
+	/* The disk's size. */
+	if (request == (unsigned long)BLKGETINFO) {
+		va_start(arguments, request);
+		info = va_arg(arguments, struct kern_block_info *);
+		va_end(arguments);
+		snprintf(info->name, sizeof(info->name), "tdisk");
+		info->device = 7;
+		info->sector_size = fake_disk->sector_size;
+		info->sector_count = fake_disk->sectors;
+		if (fake_read_only)
+			info->flags = KERN_BLOCK_READ_ONLY;
+		return 0;
+	}
+
+	/* The reservation, as set. */
+	if (request == (unsigned long)BLKRESERVE) {
+		fake_reserves++;
+		if (fake_reserve_error != 0) {
+			errno = fake_reserve_error;
+			return -1;
+		}
+		return 0;
+	}
+
+	/* The reload, as set. */
+	if (request == (unsigned long)BLKREREADPART) {
+		fake_reloads++;
+		if (fake_reload_error != 0) {
+			errno = fake_reload_error;
+			return -1;
+		}
+		return 0;
+	}
+
+	/* No other request is expected. */
+	errno = EINVAL;
+	return -1;
+}
+
+/* Reads through the disk's logged read. */
+static ssize_t
+test_pread(
+	int fd,
+	void *data,
+	size_t size,
+	off_t offset)
+{
+	int error;
+
+	/* The disk behind the descriptor. */
+	(void)fd;
+	error = test_read(fake_disk, (uint64_t)offset, data, size);
+	if (error != 0) {
+		errno = error;
+		return -1;
+	}
+
+	/* The whole read. */
+	return (ssize_t)size;
+}
+
+/* Writes through the disk's logged, guarded write. */
+static ssize_t
+test_pwrite(
+	int fd,
+	const void *data,
+	size_t size,
+	off_t offset)
+{
+	int error;
+
+	/* The disk behind the descriptor. */
+	(void)fd;
+	error = test_write(fake_disk, (uint64_t)offset, data, size);
+	if (error != 0) {
+		errno = error;
+		return -1;
+	}
+
+	/* The whole write. */
+	return (ssize_t)size;
+}
+
+/* Flushes through the disk's flush. */
+static int
+test_fsync(
+	int fd)
+{
+	int error;
+
+	/* The disk behind the descriptor. */
+	(void)fd;
+	error = test_flush(fake_disk);
+	if (error != 0) {
+		errno = error;
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Closes the fake descriptor. */
+static int
+test_close(
+	int fd)
+{
+	(void)fd;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Runs one command line, words separated by spaces, with answer on standard
+ * input, and keeps what it prints in DIRECTORY/command.log.  Returns its
+ * exit status.
+ */
+static int
+test_command(
+	const char *directory,
+	const char *line,
+	const char *answer)
+{
+	char words[256];
+	char path[512];
+	char *argument[16];
+	char *word;
+	FILE *input;
+	int count;
+	int output;
+	int saved_output;
+	int saved_error;
+	int status;
+
+	/* The words. */
+	snprintf(words, sizeof(words), "%s", line);
+	count = 0;
+	for (word = strtok(words, " "); word != NULL; word = strtok(NULL, " "))
+		argument[count++] = word;
+	argument[count] = NULL;
+
+	/* The answer the operator types. */
+	snprintf(path, sizeof(path), "%s/answer", directory);
+	input = fopen(path, "w");
+	if (input == NULL)
+		return -1;
+	fputs(answer, input);
+	fclose(input);
+	if (freopen(path, "r", stdin) == NULL)
+		return -1;
+
+	/* Standard output and error go to the log for the run. */
+	snprintf(path, sizeof(path), "%s/command.log", directory);
+	output = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (output < 0)
+		return -1;
+	fflush(stdout);
+	fflush(stderr);
+	saved_output = dup(STDOUT_FILENO);
+	saved_error = dup(STDERR_FILENO);
+	dup2(output, STDOUT_FILENO);
+	dup2(output, STDERR_FILENO);
+	status = diskpart_main(count, argument);
+	fflush(stdout);
+	fflush(stderr);
+	dup2(saved_output, STDOUT_FILENO);
+	dup2(saved_error, STDERR_FILENO);
+	close(saved_output);
+	close(saved_error);
+	close(output);
+	clearerr(stdout);
+
+	/* The command's exit status. */
+	return status;
+}
+
+/* Looks for the text in what the last command printed. */
+static int
+test_output_find(
+	const char *directory,
+	const char *text)
+{
+	char path[512];
+	static char buffer[65536];
+	FILE *log;
+	size_t length;
+
+	/* The whole log. */
+	snprintf(path, sizeof(path), "%s/command.log", directory);
+	log = fopen(path, "r");
+	if (log == NULL)
+		return 0;
+	length = fread(buffer, 1, sizeof(buffer) - 1, log);
+	fclose(log);
+	buffer[length] = 0;
+
+	/* Whether the text is in it. */
+	if (strstr(buffer, text) != NULL)
+		return 1;
+
+	/* It is not. */
+	return 0;
+}
+
+/* Says whether the last command printed the text, and shows the output if not. */
+static int
+test_output_has(
+	const char *directory,
+	const char *text)
+{
+	char path[512];
+	char line[256];
+	FILE *log;
+	int found;
+
+	/* Looks for it. */
+	found = test_output_find(directory, text);
+	if (found)
+		return 1;
+
+	/* Shows what was printed instead. */
+	printf("output lacks: %s\n", text);
+	snprintf(path, sizeof(path), "%s/command.log", directory);
+	log = fopen(path, "r");
+	if (log == NULL)
+		return 0;
+	while (fgets(line, sizeof(line), log) != NULL)
+		fputs(line, stdout);
+	fclose(log);
+
+	/* It is not there. */
+	return 0;
+}
+
+/* Puts a scenario's disk behind the fake device, answering as a plain disk. */
+static void
+test_fake(
+	struct test_disk *disk)
+{
+	/* The disk and the fake's usual answers. */
+	fake_disk = disk;
+	fake_reserve_error = 0;
+	fake_reload_error = 0;
+	fake_read_only = 0;
+	fake_reserves = 0;
+	fake_reloads = 0;
+	fake_open_flags = -1;
+	disk->reads = 0;
+	disk->writes = 0;
+	disk->flushes = 0;
+}
+
+/* The command lines that are wrong or name no disk. */
+static void
+test_arguments(
+	const char *directory)
+{
+	const char *wrong[] = {
+		"diskpart repair",
+		"diskpart repair no/such from",
+		"diskpart repair no/such from both",
+		"diskpart repair no/such into primary",
+		"diskpart repair no/such from primary more",
+		"diskpart --machine repair no/such",
+	};
+	unsigned index;
+	int status;
+
+	/* Each is refused with the usage and status 2. */
+	fake_disk = NULL;
+	for (index = 0; index < sizeof(wrong) / sizeof(wrong[0]); index++) {
+		status = test_command(directory, wrong[index], "");
+		if (status != 2)
+			printf("%s: status %d\n", wrong[index], status);
+		test_check(status == 2, "a wrong command line exits 2");
+	}
+
+	/* A disk that cannot be named or opened is a failure. */
+	status = test_command(directory, "diskpart repair no/such", "");
+	test_check(status == 1, "a bad disk name exits 1");
+	status = test_command(directory, "diskpart repair no/such from primary", "");
+	test_check(status == 1, "a bad disk name with from exits 1");
+}
+
+/* The report of two differing copies has both tables, the slots and both commands. */
+static void
+test_report(
+	const char *directory,
+	uint32_t sector_size)
+{
+	struct test_disk disk;
+	int status;
+
+	/* The backup lost the second partition. */
+	test_scenario(&disk, sector_size, TEST_DIFFERENT_PARTITIONS);
+	test_fake(&disk);
+	status = test_command(directory, "diskpart repair tdisk", "");
+	test_check(status == 4, "differing copies exit 4");
+	test_check(test_output_has(directory, "Primary copy (sector 1): valid"), "the primary is reported");
+	test_check(test_output_has(directory, "Backup copy (sector 2047): valid"), "the backup is reported");
+	test_check(test_output_has(directory, "uuid=11111111-2222-4333-8444-555555555552"), "a table is shown");
+	test_check(test_output_has(directory, "2 active partitions"), "the primary's table is shown");
+	test_check(test_output_has(directory, "1 active partitions"), "the backup's table is shown");
+	test_check(test_output_has(directory, "Partition entries differ in slot(s): 2\n"), "the differing slot is named");
+	test_check(test_output_has(directory, "the backup is the newer one"), "the order of the writes is told");
+	test_check(test_output_has(directory, "diskpart repair tdisk from primary\n"), "one command");
+	test_check(test_output_has(directory, "diskpart repair tdisk from backup\n"), "and the other");
+	test_disk_destroy(&disk);
+
+	/* Only the headers differ. */
+	test_scenario(&disk, sector_size, TEST_DIFFERENT_DISK_UUID);
+	test_fake(&disk);
+	status = test_command(directory, "diskpart repair tdisk", "");
+	test_check(status == 4, "differing headers exit 4");
+	test_check(test_output_has(directory, "No partition entry differs; the headers do."), "only the headers differ");
+	test_disk_destroy(&disk);
+}
+
+/* A look without "from": nothing is written, reserved or reloaded. */
+static void
+test_command_look(
+	const char *directory,
+	uint32_t sector_size)
+{
+	struct test_disk disk;
+	struct test_disk before;
+	int status;
+	int same;
+
+	/* A damaged primary: status 4 and the one command. */
+	test_scenario(&disk, sector_size, TEST_PRIMARY_ENTRIES);
+	test_disk_copy(&before, &disk);
+	test_fake(&disk);
+	status = test_command(directory, "diskpart repair tdisk", "WRITE tdisk:7\n");
+	test_check(status == 4, "a repairable disk exits 4");
+	test_check(test_output_has(directory, "Primary copy (sector 1): damaged entries"), "the damage is named");
+	test_check(test_output_has(directory, "diskpart repair tdisk from backup\n"), "the repair is offered");
+	test_check(fake_open_flags == O_RDONLY, "the disk is opened for reading only");
+	test_check(disk.writes == 0 && disk.flushes == 0, "a look writes nothing");
+	test_check(fake_reserves == 0 && fake_reloads == 0, "a look reserves and reloads nothing");
+	same = memcmp(before.bytes, disk.bytes, (size_t)disk.sectors * disk.sector_size);
+	test_check(same == 0, "a look changes no byte");
+
+	/* A look works while the disk is busy. */
+	fake_reserve_error = EBUSY;
+	status = test_command(directory, "diskpart repair tdisk", "");
+	test_check(status == 4, "a busy disk can still be looked at");
+	test_disk_destroy(&before);
+	test_disk_destroy(&disk);
+
+	/* Copies that agree, and a refused disk. */
+	test_base(&disk, sector_size);
+	test_fake(&disk);
+	status = test_command(directory, "diskpart repair tdisk", "");
+	test_check(status == 0, "agreeing copies exit 0");
+	test_check(test_output_has(directory, "The two copies agree; there is nothing to repair."), "it says so");
+	test_damage(&disk, 0, TEST_DAMAGE_HEADER);
+	test_damage(&disk, 1, TEST_DAMAGE_HEADER);
+	status = test_command(directory, "diskpart repair tdisk", "");
+	test_check(status == 1, "two damaged copies exit 1");
+	test_check(test_output_has(directory, "Backup copy (sector 2047): damaged header"), "the states are shown");
+	test_check(test_output_has(directory, "Neither copy of the partition table is valid"), "the reason is given");
+	test_check(disk.writes == 0, "a refused look writes nothing");
+	test_disk_destroy(&disk);
+}
+
+/* A repair with "from": only the other copy is written. */
+static void
+test_command_repair(
+	const char *directory,
+	uint32_t sector_size)
+{
+	struct test_disk disk;
+	struct test_disk before;
+	uint64_t count;
+	uint64_t first;
+	int status;
+	int same;
+
+	/* A damaged primary repaired from the backup, with writes kept to the primary. */
+	test_scenario(&disk, sector_size, TEST_PRIMARY_ZERO);
+	test_disk_copy(&before, &disk);
+	test_fake(&disk);
+	count = test_blocks(&disk) + 1;
+	disk.guard_first = 1;
+	disk.guard_count = count;
+	status = test_command(directory, "diskpart repair tdisk from backup", "WRITE tdisk:7\n");
+	test_check(status == 0, "the repair succeeds");
+	test_check(test_output_has(directory, "This writes the PRIMARY copy (sectors 1 to "), "the written sectors are told");
+	test_check(test_output_has(directory, "The backup copy, the protective MBR and all partition data are not written."), "and the unwritten ones");
+	test_check(test_output_has(directory, "Copy repaired, flushed, verified; kernel partition devices reloaded."), "success is told");
+	test_check(fake_reserves == 1 && fake_reloads == 1, "the disk is reserved and reloaded once");
+	test_check(fake_open_flags == O_RDWR, "the disk is opened for writing");
+	test_check(disk.writes == 2U && disk.flushes == 1U, "one copy is written and flushed");
+	same = test_same_outside(&disk, &before, 1, count);
+	test_check(same, "the MBR, the backup and the data are unchanged");
+	test_disk_destroy(&before);
+	test_disk_destroy(&disk);
+
+	/* A damaged backup repaired from the primary. */
+	test_scenario(&disk, sector_size, TEST_BACKUP_HEADER);
+	test_disk_copy(&before, &disk);
+	test_fake(&disk);
+	first = test_entries_lba(&disk, 1);
+	disk.guard_first = first;
+	disk.guard_count = count;
+	status = test_command(directory, "diskpart repair tdisk from primary", "WRITE tdisk:7\n");
+	test_check(status == 0, "the backup is repaired");
+	test_check(test_output_has(directory, "This writes the BACKUP copy (sectors "), "the backup's sectors are told");
+	test_check(!test_output_find(directory, "cannot be brought back"), "a damaged copy is not called lost");
+	same = test_same_outside(&disk, &before, first, count);
+	test_check(same, "the MBR, the primary and the data are unchanged");
+	test_disk_destroy(&before);
+	test_disk_destroy(&disk);
+
+	/* Differing copies say that one is lost. */
+	test_scenario(&disk, sector_size, TEST_DIFFERENT_PARTITIONS);
+	test_fake(&disk);
+	status = test_command(directory, "diskpart repair tdisk from primary", "WRITE tdisk:7\n");
+	test_check(status == 0, "differing copies are repaired");
+	test_check(test_output_has(directory, "The other copy is replaced and cannot be brought back."), "the loss is told");
+	test_disk_destroy(&disk);
+
+	/* The kernel not rereading leaves status 3. */
+	test_scenario(&disk, sector_size, TEST_PRIMARY_HEADER);
+	test_fake(&disk);
+	fake_reload_error = EIO;
+	status = test_command(directory, "diskpart repair tdisk from backup", "WRITE tdisk:7\n");
+	test_check(status == 3, "a failed reload exits 3");
+	test_disk_destroy(&disk);
+
+	/* A failed write says that the kept copy is unchanged. */
+	test_scenario(&disk, sector_size, TEST_PRIMARY_HEADER);
+	test_fake(&disk);
+	disk.fail_write = 2;
+	status = test_command(directory, "diskpart repair tdisk from backup", "WRITE tdisk:7\n");
+	test_check(status == 1, "a failed write exits 1");
+	test_check(test_output_has(directory, "The copy the repair reads from is unchanged; run the repair again."), "and says what is safe");
+	test_check(fake_reloads == 0, "no reload after a failed write");
+	test_disk_destroy(&disk);
+}
+
+/* The repairs with "from" that write nothing. */
+static void
+test_command_refused(
+	const char *directory,
+	uint32_t sector_size)
+{
+	struct test_disk disk;
+	int status;
+
+	/* A wrong answer. */
+	test_scenario(&disk, sector_size, TEST_PRIMARY_HEADER);
+	test_fake(&disk);
+	status = test_command(directory, "diskpart repair tdisk from backup", "WRITE tdisk:8\n");
+	test_check(status == 1 && disk.writes == 0, "a wrong answer writes nothing");
+
+	/* No answer at all. */
+	status = test_command(directory, "diskpart repair tdisk from backup", "");
+	test_check(status == 1 && disk.writes == 0, "no answer writes nothing");
+
+	/* The damaged copy named as the one to keep. */
+	status = test_command(directory, "diskpart repair tdisk from primary", "WRITE tdisk:7\n");
+	test_check(status == 1 && disk.writes == 0, "a damaged source writes nothing");
+	test_check(test_output_has(directory, "The copy named by \"from\" is not valid."), "it says why");
+
+	/* A disk in use, one that cannot be reserved, and a read-only one. */
+	fake_reserve_error = EBUSY;
+	disk.reads = 0;
+	status = test_command(directory, "diskpart repair tdisk from backup", "WRITE tdisk:7\n");
+	test_check(status == 1 && disk.writes == 0 && disk.reads == 0, "a busy disk is not read or written");
+	test_check(test_output_has(directory, "The disk is in use. Unmount its partitions, or start from another medium."), "it says so");
+	fake_reserve_error = EOPNOTSUPP;
+	status = test_command(directory, "diskpart repair tdisk from backup", "WRITE tdisk:7\n");
+	test_check(status == 1 && disk.writes == 0, "a disk that cannot be reserved is not written");
+	fake_reserve_error = 0;
+	fake_read_only = 1;
+	status = test_command(directory, "diskpart repair tdisk from backup", "WRITE tdisk:7\n");
+	test_check(status == 1 && disk.writes == 0, "a read-only disk is not written");
+	test_check(fake_reloads == 0, "nothing is reloaded");
+	test_disk_destroy(&disk);
+
+	/* Copies that agree are not written, whatever "from" says. */
+	test_base(&disk, sector_size);
+	test_fake(&disk);
+	status = test_command(directory, "diskpart repair tdisk from primary", "WRITE tdisk:7\n");
+	test_check(status == 0 && disk.writes == 0 && fake_reloads == 0, "agreeing copies are not written");
+
+	/* A refused disk. */
+	test_damage(&disk, 0, TEST_DAMAGE_HEADER);
+	test_damage(&disk, 1, TEST_DAMAGE_HEADER);
+	status = test_command(directory, "diskpart repair tdisk from primary", "WRITE tdisk:7\n");
+	test_check(status == 1 && disk.writes == 0, "a refused disk is not written");
+	test_disk_destroy(&disk);
 }

@@ -99,6 +99,10 @@ static int batch_reserve_result(int error);
 static int batch_reread(void *context);
 static int batch_reload_written(int (*reload)(void *context), void *context);
 static int batch_disk(int argc, char **argv);
+static const char *repair_state_word(enum dp_copy_state state);
+static void repair_slots(const struct dp_repair *repair);
+static void repair_report(const struct dp_repair *repair, const char *disk, int offer);
+static int repair_disk(int argc, char **argv);
 
 static void
 machine_device(const struct kern_block_info *info)
@@ -162,6 +166,8 @@ static void help(void)
 	puts("       diskpart delete DISK SLOT");
 	puts("       diskpart init DISK DISKUUID [START COUNT TYPE PARTUUID NAME]...");
 	puts("       diskpart batch DISK OPERATION...");
+	puts("       diskpart repair DISK [from primary|backup]");
+	puts("repair: from names the copy that is kept; without it nothing is written.");
 	puts("OPERATION: add SLOT START COUNT TYPE PARTUUID NAME | delete SLOT |");
 	puts("           delete-exact SLOT START COUNT PARTUUID |");
 	puts("           set SLOT TYPE PARTUUID NAME ATTRIBUTES (GPT only, one write).");
@@ -434,7 +440,7 @@ int main(int argc, char **argv)
 	struct dp_table table;
 	struct dp_io io;
 	const char *verb;
-	int is_batch, status;
+	int is_batch, is_repair, status;
 	int error = 0, fd = -1, editing, started = 0;
 	uint64_t slot = 0, start = 0, count = 0;
 	machine_output = 0;
@@ -456,6 +462,15 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(verb, "init"))
 		return initialize_disk(argc, argv);
+
+	/* Hands a look at or a repair of a GPT's two copies to the repair command. */
+	is_repair = !strcmp(verb, "repair");
+	if (is_repair) {
+		status = repair_disk(argc, argv);
+
+		/* Reports the repair command's exit status. */
+		return status;
+	}
 
 	/* Hands a batch of edits to the batch command. */
 	is_batch = !strcmp(verb, "batch");
@@ -1117,4 +1132,359 @@ out:
 
 	/* Succeeded: the batch is written and the kernel uses it. */
 	return 0;
+}
+
+/* Says in a word what dp_inspect found of a copy. */
+static const char *
+repair_state_word(
+	enum dp_copy_state state)
+{
+	/* Each state has its own words. */
+	switch (state) {
+	case DP_COPY_VALID:
+		return "valid";
+	case DP_COPY_HEADER_BAD:
+		return "damaged header";
+	case DP_COPY_ENTRIES_BAD:
+		return "damaged entries";
+	case DP_COPY_RECORDS_BAD:
+		return "invalid entries";
+	case DP_COPY_UNREADABLE:
+		return "cannot be read";
+	}
+
+	/* A state that does not exist. */
+	return "unknown";
+}
+
+/* Prints the slots in which the two valid copies' entries differ. */
+static void
+repair_slots(
+	const struct dp_repair *repair)
+{
+	uint8_t empty[128];
+	const uint8_t *primary;
+	const uint8_t *backup;
+	unsigned slots;
+	unsigned slot;
+	unsigned found;
+	int differs;
+
+	/* A slot past the end of one table counts as empty there. */
+	memset(empty, 0, sizeof(empty));
+	slots = repair->view[0].slots;
+	if (repair->view[1].slots > slots)
+		slots = repair->view[1].slots;
+
+	/* Names each slot whose 128 bytes are not the same in both. */
+	found = 0;
+	for (slot = 0; slot < slots; slot++) {
+		primary = empty;
+		if (slot < repair->view[0].slots)
+			primary = repair->view[0].edited + (size_t)slot * 128U;
+		backup = empty;
+		if (slot < repair->view[1].slots)
+			backup = repair->view[1].edited + (size_t)slot * 128U;
+		differs = memcmp(primary, backup, 128);
+		if (differs != 0) {
+			if (found == 0)
+				printf("Partition entries differ in slot(s):");
+			printf(" %u", slot + 1);
+			found++;
+		}
+	}
+
+	/* Ends the line, or says that only the headers differ. */
+	if (found != 0)
+		printf("\n");
+	else
+		puts("No partition entry differs; the headers do.");
+}
+
+/*
+ * Prints what the two copies are and what may be done about them.  offer adds
+ * the commands to type next, for a look that writes nothing.
+ */
+static void
+repair_report(
+	const struct dp_repair *repair,
+	const char *disk,
+	int offer)
+{
+	const struct dp_table *view;
+	const char *word;
+	char guid[37];
+	uint64_t lba;
+	unsigned index;
+
+	/* Each copy: where it lies, its state and, when valid, its table. */
+	for (index = 0; index < 2; index++) {
+		view = &repair->view[index];
+		lba = 1;
+		if (index == 1)
+			lba = view->io.sectors - 1;
+		word = repair_state_word(repair->state[index]);
+		printf("%s copy (sector %llu): %s", index == 0 ? "Primary" : "Backup",
+		    (unsigned long long)lba, word);
+		if (repair->state[index] == DP_COPY_UNREADABLE)
+			printf(" (%s)", strerror(repair->read_error[index]));
+		printf("\n");
+
+		/* A valid copy shows its disk GUID and its partitions. */
+		if (repair->state[index] == DP_COPY_VALID) {
+			dp_guid_text(view->copy[index].header + 56, guid);
+			printf("Disk GUID: %s\n", guid);
+			show(view);
+		}
+	}
+
+	/* What the two copies mean together. */
+	switch (repair->verdict) {
+	case DP_REPAIR_SAME:
+		puts("The two copies agree; there is nothing to repair.");
+		break;
+	case DP_REPAIR_ONE:
+		/* The valid copy is the only one that can be kept. */
+		index = 0;
+		if (repair->state[0] != DP_COPY_VALID)
+			index = 1;
+		printf("Only the %s copy is valid.\n", index == 0 ? "primary" : "backup");
+		if (offer) {
+			puts("\"from\" names the copy that is kept; the other is rewritten from it:");
+			printf("  diskpart repair %s from %s\n", disk, index == 0 ? "primary" : "backup");
+		}
+		break;
+	case DP_REPAIR_DIFFERENT:
+		puts("Both copies are valid and differ.");
+		repair_slots(repair);
+		puts("diskpart and the installer write the backup copy first, so after a write that stopped part way the backup is the newer one.");
+		if (offer) {
+			puts("\"from\" names the copy that is kept; the other is replaced:");
+			printf("  diskpart repair %s from primary\n", disk);
+			printf("  diskpart repair %s from backup\n", disk);
+		}
+		break;
+	case DP_REPAIR_REFUSED:
+		/* The caller prints the reason with the refusal. */
+		break;
+	}
+}
+
+/*
+ * Shows the two copies of a disk's GPT, or rewrites one from the other.
+ *
+ * Without "from" the disk is opened for reading only and nothing is written.
+ * With it the disk is reserved until it is closed, and only the copy that is
+ * not named is written, after the operator has named the disk.  The exit
+ * status is 0 when the copies agree or the repair is done, 1 for a refusal or
+ * a failure, 2 for a bad command line, 3 when the copy is written and verified
+ * but the kernel did not reread the table, and 4 when a repairable difference
+ * was found and nothing was written.
+ */
+static int
+repair_disk(
+	int argc,
+	char **argv)
+{
+	struct kern_block_info info;
+	struct dp_repair repair;
+	struct dp_table loaded;
+	struct dp_io io;
+	const char *busy;
+	uint64_t blocks;
+	uint64_t first;
+	uint64_t last;
+	unsigned source;
+	unsigned count;
+	int writing;
+	int looked;
+	int started;
+	int reserved;
+	int differs;
+	int closed;
+	int flushed;
+	int status;
+	int error;
+	int fd;
+
+	/* Takes "repair DISK" or "repair DISK from primary|backup". */
+	if (argc != 3 && argc != 5) {
+		help();
+		return 2;
+	}
+	writing = 0;
+	source = 0;
+	if (argc == 5) {
+		writing = 1;
+		differs = strcmp(argv[3], "from");
+		if (differs != 0) {
+			help();
+			return 2;
+		}
+
+		/* The word after "from" is the copy that is kept. */
+		differs = strcmp(argv[4], "primary");
+		if (differs != 0) {
+			source = 1;
+			differs = strcmp(argv[4], "backup");
+			if (differs != 0) {
+				help();
+				return 2;
+			}
+		}
+	}
+
+	/* Opens the whole disk, for writing only when "from" was given. */
+	fd = -1;
+	looked = 0;
+	started = 0;
+	status = 1;
+	busy = "";
+	memset(&repair, 0, sizeof(repair));
+	error = device_open(argv[2], writing, &fd, &info);
+	if (error != 0)
+		goto out;
+
+	/*
+	 * Reserves a disk that will be written before it is read, so nothing
+	 * else changes it until it is closed.  A disk that cannot be reserved is
+	 * not written.
+	 */
+	if (writing) {
+		reserved = ioctl(fd, BLKRESERVE, &info);
+		if (reserved < 0) {
+			error = errno;
+			busy = " The disk is in use. Unmount its partitions, or start from another medium.";
+			goto out;
+		}
+	}
+
+	/* Looks at both copies, without a way to write when nothing will be written. */
+	io.context = &fd;
+	io.sectors = info.sector_count;
+	io.sector_size = info.sector_size;
+	io.read = fd_read;
+	io.write = NULL;
+	io.flush = NULL;
+	if (writing) {
+		io.write = fd_write;
+		io.flush = fd_flush;
+	}
+	error = dp_inspect(&repair, &io);
+	if (error != 0)
+		goto out;
+	looked = 1;
+
+	/* A look, or a repair that can go on, shows what it found. */
+	if (!writing || repair.verdict != DP_REPAIR_REFUSED) {
+		printf("Target /dev/%s registration=%u sector-size=%u sectors=%llu\n", info.name,
+		    info.device, info.sector_size, (unsigned long long)info.sector_count);
+		repair_report(&repair, argv[2], !writing);
+	}
+
+	/* A refusal ends the command without a write. */
+	if (repair.verdict == DP_REPAIR_REFUSED) {
+		fprintf(stderr, "diskpart: %s\n", repair.reason);
+		error = repair.refusal;
+		goto out;
+	}
+
+	/* Copies that agree need nothing, whether or not "from" was given. */
+	if (repair.verdict == DP_REPAIR_SAME) {
+		status = 0;
+		goto out;
+	}
+
+	/* A look stops here, saying that a repair is possible. */
+	if (!writing) {
+		status = 4;
+		goto out;
+	}
+
+	/* Refuses to keep a copy that is not valid. */
+	if (repair.state[source] != DP_COPY_VALID) {
+		fprintf(stderr, "diskpart: The copy named by \"from\" is not valid.\n");
+		error = EINVAL;
+		goto out;
+	}
+
+	/* Says which sectors will be written, and which will not. */
+	blocks = repair.view[source].copy[source].bytes / info.sector_size;
+	first = 1;
+	last = 1 + blocks;
+	if (source == 0) {
+		first = info.sector_count - 1 - blocks;
+		last = info.sector_count - 1;
+	}
+	printf("This writes the %s copy (sectors %llu to %llu) from the %s copy. The %s copy, the protective MBR and all partition data are not written.\n",
+	    source == 0 ? "BACKUP" : "PRIMARY", (unsigned long long)first, (unsigned long long)last,
+	    source == 0 ? "primary" : "backup", source == 0 ? "primary" : "backup");
+	if (repair.verdict == DP_REPAIR_DIFFERENT)
+		puts("The other copy is replaced and cannot be brought back.");
+
+	/* Asks the operator to name the disk. */
+	error = batch_confirm(&info);
+	if (error != 0)
+		goto out;
+
+	/* Writes the other copy and reads it back. */
+	count = repair.view[source].count;
+	error = dp_repair_write(&repair, source, &started);
+	if (error != 0) {
+		if (started)
+			fprintf(stderr, "diskpart: Write/flush/verification failed. The copy the repair reads from is unchanged; run the repair again.\n");
+		else
+			fprintf(stderr, "diskpart: Write preflight failed; no table bytes written.\n");
+		goto out;
+	}
+
+	/* The whole table must now load, unrestricted, with the kept copy's partitions. */
+	error = dp_load(&loaded, &io);
+	if (error == 0) {
+		if (loaded.restrictions != 0 || loaded.count != count)
+			error = EIO;
+		dp_free(&loaded);
+	}
+	if (error != 0) {
+		fprintf(stderr, "diskpart: The repaired table does not load. The copy the repair reads from is unchanged; run the repair again.\n");
+		goto out;
+	}
+
+	/* Makes the kernel use the repaired table; a failure leaves it written. */
+	error = batch_reload_written(batch_reread, &fd);
+	if (error != 0) {
+		fprintf(stderr, "diskpart: Copy repaired and verified, but reload failed: %s. Reboot required.\n",
+		    strerror(error));
+		dp_repair_free(&repair);
+		close(fd);
+		return 3;
+	}
+
+	/* Tells the operator the table is in use. */
+	puts("Copy repaired, flushed, verified; kernel partition devices reloaded.");
+	status = 0;
+
+out:
+	/* Releases the copies and the disk, keeping the first error. */
+	if (looked)
+		dp_repair_free(&repair);
+	if (fd >= 0) {
+		closed = close(fd);
+		if (closed < 0 && error == 0)
+			error = errno;
+	}
+
+	/* Flushes the output, keeping the first error. */
+	flushed = fflush(stdout);
+	if (flushed != 0 && error == 0)
+		error = EIO;
+
+	/* Reports a failure. */
+	if (error != 0) {
+		fprintf(stderr, "diskpart: %s: %s.%s\n", argv[2], strerror(error), busy);
+		return 1;
+	}
+
+	/* Succeeded: the status says what was found or done. */
+	return status;
 }
