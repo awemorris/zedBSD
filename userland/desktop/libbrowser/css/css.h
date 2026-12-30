@@ -2646,6 +2646,8 @@ struct css_style {
 	uint16_t font_non_shorthand;
 	/* font-kerning (css_font_kerning). */
 	uint8_t font_kerning;
+	/* Whether font-variant-east-asian asks for proportional-width. */
+	uint8_t font_east_asian_proportional;
 	/* Resolved computed values for font-feature-settings and font-variation-settings (NULL for initial). */
 	struct vm_string *font_feature_settings;
 	struct vm_string *font_variation_settings;

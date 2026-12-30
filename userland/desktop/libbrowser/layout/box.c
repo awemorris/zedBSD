@@ -2760,6 +2760,11 @@ layout_font_features(
 	if (named > 0)
 		font->alternates |= TEXT_ALTERNATE_VHAL;
 
+	/* The proportional forms too are asked for by font-variant-east-asian, which the feature named goes before. */
+	named = box_font_feature(style, "\"pwid\"");
+	if (named > 0 || (named < 0 && style->font_east_asian_proportional != 0))
+		font->alternates |= TEXT_ALTERNATE_PWID;
+
 	/* A box of a vertical mode not laid out as a logical one has none of them. */
 	if (style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		font->alternates = 0U;

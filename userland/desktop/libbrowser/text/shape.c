@@ -41,6 +41,7 @@
 
 static void shape_alternate(struct text_system *system, const struct text_font *font, unsigned alternates, int upright, struct text_glyph *glyph);
 static int shape_stands(const struct text_font *font, uint32_t character);
+static void shape_proportional(struct text_shape_walk *walk, struct text_shaped *shaped);
 static void shape_order_begin(struct text_shape_walk *walk, uint32_t code_point);
 static void shape_order_glyph(struct text_shape_walk *walk, struct text_shaped *shaped);
 static int shape_arabic(struct text_shape_walk *walk, struct text_shaped *shaped, uint32_t code_point);
@@ -108,6 +109,7 @@ text_shape_next(
 	int found;
 	int plain;
 	int ordered;
+	int arabic;
 
 	/* What is left of a reordered syllable, after its characters, comes first: it covers no units. */
 	shaped->tail = 0;
@@ -164,12 +166,19 @@ text_shape_next(
 		shape_order_glyph(walk, shaped);
 	} else if (walk->position < walk->emoji_end) {
 		shape_emoji_glyph(walk, shaped, used);
-	} else if (!plain && !shape_arabic(walk, shaped, code_point) && !walk->no_ligatures) {
-		found = text_ligature(walk->system, walk->font, walk->text, walk->end, walk->position, walk->required_only, &ligature, &ligature_units);
+	} else if (!plain) {
+		arabic = shape_arabic(walk, shaped, code_point);
+		found = 0;
+		if (!arabic && !walk->no_ligatures)
+			found = text_ligature(walk->system, walk->font, walk->text, walk->end, walk->position, walk->required_only, &ligature, &ligature_units);
 		if (found) {
 			shaped->code_point = ligature;
 			shaped->units = ligature_units;
 		}
+
+		/* A character that formed no ligature may have a proportional form. */
+		if (!arabic && !found)
+			shape_proportional(walk, shaped);
 	}
 
 	/* The walk over the clusters goes over the characters the glyph covers too. */
@@ -330,6 +339,35 @@ shape_alternate(
 	glyph->place_units = place;
 	glyph->advance_units += advance;
 	glyph->alternate_units = advance;
+}
+
+/* Gives a lying character's glyph its proportional form, when the font asks for it and its first face has one. */
+static void
+shape_proportional(
+	struct text_shape_walk *walk,
+	struct text_shaped *shaped)
+{
+	struct text_glyph glyph;
+	unsigned index;
+	int space;
+	int upright;
+	int error;
+
+	/* Only a font asking for them, and not for a character standing upright or a space. */
+	if ((walk->font->alternates & TEXT_ALTERNATE_PWID) == 0U)
+		return;
+	space = text_is_space(shaped->character);
+	upright = shape_stands(walk->font, shaped->character);
+	if (space || upright)
+		return;
+
+	/* Its glyph is of the first face, whose glyphs can be taken by number. */
+	error = text_glyph(walk->system, walk->font, shaped->code_point, 0, &glyph);
+	if (error != 0 || glyph.face != walk->font->face || glyph.index == 0)
+		return;
+	index = text_proportional_index(walk->system, glyph.face, glyph.index);
+	if (index != glyph.index)
+		shaped->code_point = TEXT_GLYPH_NUMBERED + index;
 }
 
 /* Tells whether a character stands upright in the lines a font sets. */
