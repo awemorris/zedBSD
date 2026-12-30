@@ -89,6 +89,8 @@ static void test_windows_disk(void);
 static void test_free(void);
 static void test_free_then_damaged(int empty_disk);
 static void test_busy(void);
+static void test_user(void);
+static void test_refusal(const char *pin, const char *pin_again, const char *english, const char *what);
 
 /*
  * Runs the pictures in each language and size.
@@ -139,6 +141,7 @@ main(
 			test_free_then_damaged(0);
 			test_free_then_damaged(1);
 			test_busy();
+			test_user();
 		}
 		kl_tr_close();
 	}
@@ -301,6 +304,67 @@ test_busy(void)
 		same = strcmp(kl_tr(busy), busy);
 		test_expect(same != 0, "s10-busy: the words are translated");
 	}
+}
+
+/* S7a: the user's fields, the PIN's two entries among them, and the PIN's refusals. */
+static void
+test_user(void)
+{
+	const struct inst_logged *control;
+
+	test_start();
+	test_probe_disk("gpt", 5, 1);
+	test_choose_disk();
+	test_to_confirm(0);
+	inst_show(&test_app, INST_S7A);
+	test_frame();
+	test_report("s7a-user");
+	test_expect_words("s7a-user", "PIN");
+	test_expect_words("s7a-user", "PIN again");
+	control = test_control("pin");
+	test_expect(control != NULL, "s7a: the PIN's field is drawn");
+	control = test_control("pin-again");
+	test_expect(control != NULL, "s7a: the PIN's second field is drawn");
+	control = test_control("root-password");
+	test_expect(control == NULL, "s7a: no field for root's password");
+
+	/* Four to six digits, typed twice alike. */
+	test_refusal("4829", "4829", NULL, "s7a: a PIN of four digits is taken");
+	test_refusal("123456", "123456", NULL, "s7a: a PIN of six digits is taken");
+	test_refusal("", "", "The PIN is four to six digits.", "s7a: an empty PIN is refused");
+	test_refusal("123", "123", "The PIN is four to six digits.", "s7a: a PIN of three digits is refused");
+	test_refusal("12a4", "12a4", "The PIN is four to six digits.", "s7a: a PIN with a letter is refused");
+	test_refusal("4829", "4828", "The two PINs differ.", "s7a: two PINs that differ are refused");
+
+	/* The field takes no seventh digit. */
+	kl_field_set(&test_app.pin, "1234567");
+	test_expect(test_app.pin.length == 6U, "s7a: the PIN's field holds six digits at most");
+}
+
+/* Checks what S7a says of the two PINs: english is the reason, or NULL when the answers are taken. */
+static void
+test_refusal(
+	const char *pin,
+	const char *pin_again,
+	const char *english,
+	const char *what)
+{
+	const char *reason;
+	int refused;
+	int same;
+
+	kl_field_set(&test_app.pin, pin);
+	kl_field_set(&test_app.pin_again, pin_again);
+	reason = NULL;
+	refused = inst_user_refusal(&test_app, &reason);
+	if (english == NULL) {
+		test_expect(refused == 0, what);
+		return;
+	}
+	same = 1;
+	if (reason != NULL)
+		same = strcmp(reason, kl_tr(english));
+	test_expect(refused != 0 && same == 0, what);
 }
 
 /* The window and the installer as the program sets them up, then the first screens' data. */
@@ -471,8 +535,8 @@ test_to_confirm(
 	kl_field_set(&test_app.fullname, "Alice");
 	kl_field_set(&test_app.password, "alice123");
 	kl_field_set(&test_app.password_again, "alice123");
-	kl_field_set(&test_app.root_password, "root123");
-	kl_field_set(&test_app.root_password_again, "root123");
+	kl_field_set(&test_app.pin, "4829");
+	kl_field_set(&test_app.pin_again, "4829");
 	kl_field_set(&test_app.hostname, "zedbsd");
 	inst_show(&test_app, INST_S8);
 }
