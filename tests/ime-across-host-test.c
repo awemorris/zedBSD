@@ -12,7 +12,7 @@
  * partial commit carry it, the clauses a reading is split into and the order
  * of its candidates when a particle's costs depend on the word before it,
  * and that order against an everyday word of the supplement dictionary,
- * conjugated or not.
+ * conjugated or not, and a helping verb after a て form.
  * The words and their
  * numbers are those of tests/ime-across-model.txt; the runner builds it as
  * written (v2.model) and without its particle and across lines (v1.model)
@@ -80,6 +80,12 @@
 #define WORD_GREET		"\xe8\xbf\x8e\xe3\x81\x88"
 #define WORD_PROCESS		"\xe5\x8a\xa0\xe5\xb7\xa5"
 #define WORD_HEAR		"\xe8\x81\x9e\xe3\x81\x93\xe3\x81\x86"
+#define WORD_EATING		"\xe9\xa3\x9f\xe3\x81\xb9\xe3\x81\xa6"
+#define WORD_READING		"\xe8\xaa\xad\xe3\x82\x93\xe3\x81\xa7"
+#define WORD_FIRST		"\xe5\x88\x9d\xe3\x82\x81\xe3\x81\xa6"
+#define WORD_AT_HOME		"\xe5\xae\xb6\xe3\x81\xa7"
+#define KANA_MIYOU		"\xe3\x81\xbf\xe3\x82\x88\xe3\x81\x86"
+#define WORD_SEE		"\xe8\xa6\x8b\xe3\x82\x88\xe3\x81\x86"
 
 /* The most candidates a case of their order looks at. */
 #define ORDER_MAX		4U
@@ -216,28 +222,37 @@ static const struct everyday_case everyday_cases[] = {
 };
 
 /*
- * Letters converted with the supplement dictionary: the writing the second
- * clause takes, when the table writes another word of the reading more
- * cheaply than the dictionary's conjugated word.
+ * Letters converted with the supplement dictionary into two clauses: the
+ * writing each of them takes.  A NULL first clause is not looked at.
  */
-struct conjugated_case {
+struct two_clause_case {
 	const char *what;
 	const char *letters;
+	const char *left;
 	const char *expected;
 };
 
 /*
- * The cases of the conjugated words; the table's costs of the writings are in
+ * The cases of the conjugated words: the table writes another word of the
+ * reading more cheaply than the dictionary's conjugated one, by the costs in
  * the model.  The table lists twelve candidates, the reading itself among
  * them: twelve nouns fill its list for E5, and ten leave it room for E6.
  */
-static const struct conjugated_case conjugated_cases[] = {
-	{ "E1 conjugated against a noun", "kutuwoikou", WORD_GO },
-	{ "E2 conjugated against a much cheaper noun", "kutuwookou", WORD_INCENSE },
-	{ "E3 one kana may end a noun", "kutuwoyaku", WORD_ROLE },
-	{ "E4 a verb against a verb", "kutuwomukae", WORD_GREET },
-	{ "E5 missing from a full list", "kutuwokakou", WORD_PROCESS },
-	{ "E6 missing from a list with room", "kutuwokikou", WORD_HEAR }
+static const struct two_clause_case conjugated_cases[] = {
+	{ "E1 conjugated against a noun", "kutuwoikou", WORD_SHOE_WO, WORD_GO },
+	{ "E2 conjugated against a much cheaper noun", "kutuwookou", WORD_SHOE_WO, WORD_INCENSE },
+	{ "E3 one kana may end a noun", "kutuwoyaku", WORD_SHOE_WO, WORD_ROLE },
+	{ "E4 a verb against a verb", "kutuwomukae", WORD_SHOE_WO, WORD_GREET },
+	{ "E5 missing from a full list", "kutuwokakou", WORD_SHOE_WO, WORD_PROCESS },
+	{ "E6 missing from a list with room", "kutuwokikou", WORD_SHOE_WO, WORD_HEAR }
+};
+
+/* The cases of a helping verb after a て form (みよう), and of the same verb after other words. */
+static const struct two_clause_case helper_cases[] = {
+	{ "T1 after a te form", "tabetemiyou", WORD_EATING, KANA_MIYOU },
+	{ "T2 after a voiced te form", "yondemiyou", WORD_READING, KANA_MIYOU },
+	{ "T3 after the particle de", "iedemiyou", WORD_AT_HOME, WORD_SEE },
+	{ "T4 after a word that only ends so", "hajimetemiyou", WORD_FIRST, WORD_SEE }
 };
 
 /* Whether the engine's cases open the supplement dictionary of the working directory. */
@@ -272,7 +287,8 @@ static void case_everyday(bool across);
 static void case_everyday_alone(const char *user_name, const char *letters, const char *expected);
 static void case_everyday_chosen(void);
 static void case_everyday_kept(void);
-static void case_conjugated(bool across);
+static void case_two_clauses(const struct two_clause_case *cases, size_t count, const char *group);
+static void case_helper_chosen(void);
 static bool open_core(struct ja_core *core, const char *user_name, bool learning);
 static bool convert_typed(struct ja_core *core, const char *letters);
 static bool choose(struct ja_core *core, const char *written);
@@ -374,10 +390,17 @@ main(
 	test_supplemented = true;
 	test_table = "v1.model";
 	case_everyday(false);
-	case_conjugated(false);
+	case_two_clauses(conjugated_cases, sizeof(conjugated_cases) / sizeof(conjugated_cases[0]), "conjugated-v1");
 	test_table = "v2.model";
 	case_everyday(true);
-	case_conjugated(true);
+	case_two_clauses(conjugated_cases, sizeof(conjugated_cases) / sizeof(conjugated_cases[0]), "conjugated-v2");
+
+	/* A helping verb, with the table that lists the particle で. */
+	case_two_clauses(helper_cases, sizeof(helper_cases) / sizeof(helper_cases[0]), "helper");
+	case_helper_chosen();
+
+	/* The same verb at the start of a sentence is written in its own letters. */
+	case_everyday_alone("user-miyou", "miyou", WORD_SEE);
 	case_everyday_alone("user-kiru", "kiru", WORD_CUT);
 	case_everyday_alone("user-siru", "siru", WORD_SOUP);
 	case_everyday_alone("user-neko", "neko", WORD_ROOT);
@@ -870,13 +893,15 @@ case_everyday(
 	}
 }
 
-/* The writing of the second clause, for every case of a conjugated word. */
+/* The writings of the two clauses, for every case of a group. */
 static void
-case_conjugated(
-	bool across)
+case_two_clauses(
+	const struct two_clause_case *cases,
+	size_t count,
+	const char *group)
 {
 	static struct ja_core core;
-	const struct conjugated_case *one;
+	const struct two_clause_case *one;
 	const struct ja_segment *segment;
 	char user_name[64];
 	size_t index;
@@ -885,10 +910,10 @@ case_conjugated(
 	int differs;
 
 	/* Each case with a user dictionary of its own. */
-	for (index = 0; index < sizeof(conjugated_cases) / sizeof(conjugated_cases[0]); index++) {
-		one = &conjugated_cases[index];
+	for (index = 0; index < count; index++) {
+		one = &cases[index];
 
-		(void)snprintf(user_name, sizeof(user_name), "user-conjugated-%d-%zu", (int)across, index);
+		(void)snprintf(user_name, sizeof(user_name), "user-%s-%zu", group, index);
 		ready = open_core(&core, user_name, true);
 		check(ready, one->what);
 		if (!ready)
@@ -896,21 +921,66 @@ case_conjugated(
 		ready = convert_typed(&core, one->letters);
 		same = ready && core.segment_count == 2U;
 
-		/* The writing of the second clause as expected. */
+		/* The clauses as expected. */
 		if (same) {
+			segment = &core.segments[0];
+			differs = strcmp(segment->candidates[segment->selected], one->left);
+			if (differs != 0)
+				same = false;
 			segment = &core.segments[1];
 			differs = strcmp(segment->candidates[segment->selected], one->expected);
-			if (differs != 0) {
+			if (differs != 0)
 				same = false;
-				fprintf(stderr, "  %s\n", segment->candidates[segment->selected]);
-			}
+			if (!same)
+				fprintf(stderr, "  %s | %s\n", core.segments[0].candidates[core.segments[0].selected],
+					segment->candidates[segment->selected]);
 		}
 
 		if (!same)
-			fprintf(stderr, "%s with across costs: %d\n", one->what, (int)across);
+			fprintf(stderr, "%s in %s\n", one->what, group);
 		check(same, one->what);
 		ja_core_close(&core);
 	}
+}
+
+/* A writing of the verb the user chose after a te form comes first the next time. */
+static void
+case_helper_chosen(void)
+{
+	static struct ja_core core;
+	static struct ime_output out;
+	const struct ja_segment *segment;
+	bool ready;
+	int differs;
+
+	/* Chooses the writing in its own letters and commits. */
+	ready = open_core(&core, "user-helper-chosen", true);
+	check(ready, "helper chosen: open");
+	if (!ready)
+		return;
+	ready = convert_typed(&core, "tabetemiyou");
+	ready = ready && core.segment_count == 2U;
+	if (ready) {
+		ja_core_move_focus(&core, 1);
+		ready = choose(&core, WORD_SEE);
+	}
+
+	check(ready, "helper chosen: choose the writing");
+	if (ready) {
+		ime_output_clear(&out);
+		ja_core_commit(&core, &out);
+
+		/* The same letters again. */
+		ready = convert_typed(&core, "tabetemiyou");
+		check(ready && core.segment_count == 2U, "helper chosen: converted again");
+		if (ready && core.segment_count == 2U) {
+			segment = &core.segments[1];
+			differs = strcmp(segment->candidates[segment->selected], WORD_SEE);
+			check(differs == 0, "helper chosen: the chosen writing is first");
+		}
+	}
+
+	ja_core_close(&core);
 }
 
 /* A word converted alone keeps the dictionary's first writing. */
