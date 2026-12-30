@@ -245,9 +245,10 @@ struct ph_view {
  * What a reread of the library keeps of the view, by ids (the photos'
  * indices change with the library): the list and its album, the photos
  * shown whole, chosen, on the album card and armed for a drag (empty for
- * none), whether the card that makes or renames an album showed, the photos selected (allocated; ph_view_restore frees them), the
- * picture shown whole with the turns it was made with and whether it
- * failed, the slideshow and when it goes on, and the grid's place.
+ * none), whether the card that makes or renames an album showed, the photos
+ * selected (allocated; ph_view_restore frees them), the picture shown whole
+ * with the turns it was made with and whether it failed, the slideshow and
+ * when it goes on, and the grid's place.
  */
 struct ph_view_keep {
 	int list;
