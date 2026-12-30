@@ -442,11 +442,13 @@ struct notes_ui {
 	int drawing;
 
 	/*
-	 * How the card fits the window's width (0: with its full room), and
-	 * the room kept before Undo, so that Undo and the buttons after it
-	 * stay put from one tool to another.
+	 * How the card fits the window's width (0: with its full room),
+	 * whether its buttons have the least room around them for long words,
+	 * and the room kept before Undo, so that Undo and the buttons after
+	 * it stay put from one tool to another.
 	 */
 	int tight;
+	int narrow;
 	int32_t spare;
 
 	/* The buttons, as last laid out. */

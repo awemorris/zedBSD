@@ -2196,6 +2196,19 @@ asks first, says what is lost, and is never done by Enter.
   counted on a row that opens the list in Settings.
 - The log names no file, address, folder or reason.
 
+## Moving windows with the keyboard
+
+The window keys act on the window in front of the desktop shown, and do what the buttons of its title bar do.
+
+| Keys | What happens |
+| --- | --- |
+| Shift+Alt+Up | Maximize; once more, back to the place and size it had |
+| Shift+Alt+Down | Minimize to the bar |
+| Shift+Alt+Delete | Ask the window with the keyboard to close |
+| Alt+F4 | The same |
+
+Up and Down act on a sheet's parent; a dialog with a parent stays where it is. Close acts on the window that has the keyboard, so a sheet or a dialog closes alone. A fullscreen window stays fullscreen at Shift+Alt+Up (F11 and Super+Down leave it), and Shift+Alt+Down puts it away, still fullscreen when it comes back. These keys never reach the application, whether a window moved or not. Where the right Alt is AltGr (US International, French, Spanish and German layouts), only the left Alt counts. They work while the text field of a title bar has the keyboard, also with an input method on.
+
 ## Screenshots
 
 **Shift+Super+S** takes a picture of the whole screen. The compositor does it
