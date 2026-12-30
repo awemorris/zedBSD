@@ -11992,7 +11992,6 @@ page_paint_patch_work(
 	size_t marked;
 	size_t contents;
 	size_t index;
-	int anchored;
 	int error;
 
 	/* How many elements are marked. */
@@ -12016,8 +12015,13 @@ page_paint_patch_work(
 	if (walk->found != marked)
 		goto cleanup;
 	if (walk->moving != 0U || walk->shown != 0U) {
-		anchored = page_paint_anchored(tree);
-		if (anchored)
+		/* The layout alone anchors a box: a tree is looked through once, however many frames move its boxes. */
+		if (!page->anchored_known || page->anchored_serial != page->layout_serial) {
+			page->anchored = page_paint_anchored(tree);
+			page->anchored_serial = page->layout_serial;
+			page->anchored_known = 1;
+		}
+		if (page->anchored)
 			goto cleanup;
 	}
 

@@ -1945,6 +1945,10 @@ struct page {
 	int settle_based;
 	double settle_base;
 	uint32_t layout_serial;
+	/* Whether an anchor places a box of the tree of the layout anchored_serial names (anchored_known: one was looked through). */
+	int anchored_known;
+	int anchored;
+	uint32_t anchored_serial;
 	/*
 	 * The layouts of frames' documents (geometry.c), one a document, read again while nothing one was made from
 	 * changed (struct page_child_tree *; child_tree_clock stamps the lends).  A frame inside a frame asks its parent's
