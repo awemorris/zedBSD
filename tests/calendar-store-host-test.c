@@ -952,6 +952,18 @@ test_folder_make(
 	CHECK(mkdir(test_path(name), 0700) == 0);
 }
 
+/* Renames a folder of the case's root (test_path's room is one). */
+static void
+test_folder_rename(
+	const char *from,
+	const char *to)
+{
+	char source[2048];
+
+	(void)snprintf(source, sizeof(source), "%s", test_path(from));
+	CHECK(rename(source, test_path(to)) == 0);
+}
+
 /* Finds the number of a calendar shown, or CAL_LOCAL_MAX. */
 static unsigned
 test_number(
@@ -995,8 +1007,7 @@ test_folders(void)
 	test_folder_make("Music");
 	test_folder_make(".x");
 	test_folder_make("MEMOS");
-	test_folder_make("outside");
-	CHECK(rename(test_path("outside"), test_path(".outside")) == 0);
+	test_folder_make(".outside");
 	CHECK(symlink(".outside", test_path("Link")) == 0);
 	test_put("NotADir", "text\n");
 	test_put("Music/song.ics", EVENT("song", "Song"));
@@ -1117,11 +1128,11 @@ test_folder_events(void)
 	CHECK(test_open() == 2U);
 	song = test_find("Song");
 	CHECK(song >= 0);
-	CHECK(rename(test_path("Music"), test_path(".gone")) == 0);
+	test_folder_rename("Music", ".gone");
 	CHECK(test_save(song, "Late", music) == ESTALE);
 	test_reload();
 	CHECK(cal_list_there(music) == 0 && test_find("Song") < 0);
-	CHECK(rename(test_path(".gone"), test_path("Music")) == 0);
+	test_folder_rename(".gone", "Music");
 	test_reload();
 	CHECK(cal_list_there(music) == 1 && test_number("Music") == music);
 }
@@ -1154,7 +1165,7 @@ test_folder_many(void)
 	CHECK(test_logs != 0U);
 
 	/* The first moved away: the next has no number left for it. */
-	CHECK(rename(test_path("d00"), test_path(".d00")) == 0);
+	test_folder_rename("d00", ".d00");
 	test_reload();
 	CHECK(cal_lists_sorted(lists) == 63U && test_number("d60") == CAL_LOCAL_MAX);
 }

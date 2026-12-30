@@ -506,7 +506,12 @@ int cal_store_add_memo(const struct cal_date *date, const char *text);
 const char *cal_store_memo(void);
 int cal_store_set_memo(const char *text);
 const char *cal_list_name(unsigned list);
+const char *cal_list_log(unsigned list);	/* the name of one of the four; a folder's name is the user's, so "other" */
 kl_color cal_list_color(unsigned list);
+int cal_list_count(void);			/* one past the highest number given */
+int cal_list_there(unsigned list);		/* 1: its folder was there at the last reading (the four always) */
+size_t cal_lists_sorted(unsigned lists[CAL_LOCAL_MAX]);	/* those there, in the order shown */
+uint64_t cal_data_there(const struct cal_data *data);	/* a bit for each number whose folder was read */
 
 struct cal_opened;
 struct cal_wish;
