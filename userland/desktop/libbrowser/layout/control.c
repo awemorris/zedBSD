@@ -2488,6 +2488,9 @@ layout_units_begin(
 
 	/* The glyphs of the line, as the drawing walks them. */
 	text_shape_begin(&walk->shape, text, font, units, length, start, end, layout_shape_joins((layout_unit)font->letter, 0));
+
+	/* An opening mark that heads the line stays whole, whatever ends the line before it. */
+	walk->shape.beside.head = TEXT_HEAD_WHOLE;
 }
 
 /*
@@ -3805,9 +3808,11 @@ layout_text_lines_begin(
 	lines->room = room;
 	lines->wrap = css_white_space_wraps(style->white_space);
 	lines->break_all = style->word_break == CSS_WORD_BREAK_BREAK_ALL;
+	lines->keep_all = style->word_break == CSS_WORD_BREAK_KEEP_ALL;
+	lines->ideographic_hangs = style->white_space != CSS_WHITE_SPACE_BREAK_SPACES;
 	lines->break_flags = layout_break_flags(style, style->language);
-	lines->anywhere = lines->break_all || style->word_break == CSS_WORD_BREAK_BREAK_WORD ||
-	    style->overflow_wrap != CSS_OVERFLOW_WRAP_NORMAL || style->line_break == CSS_LINE_BREAK_ANYWHERE;
+	lines->anywhere = style->word_break == CSS_WORD_BREAK_BREAK_WORD || style->overflow_wrap != CSS_OVERFLOW_WRAP_NORMAL ||
+	    style->line_break == CSS_LINE_BREAK_ANYWHERE;
 	lines->next = 0;
 	lines->hard = 0;
 	lines->done = 0;
@@ -3842,7 +3847,9 @@ layout_text_lines_next(
 	size_t used;
 	size_t wrap_at;
 	int joined;
+	uint32_t marked;
 	int space;
+	int hangs;
 	int can_break;
 	int over;
 	int error;
@@ -3876,22 +3883,26 @@ layout_text_lines_next(
 		cluster.flags = 0;
 		index = start;
 
-		/* The glyphs of the line, as the drawing walks them. */
+		/* The glyphs of the line, as the drawing walks them: an opening mark that heads it is whole. */
 		text_shape_begin(&walk, lines->text, &lines->font, lines->units, hard, start, hard, layout_shape_joins(letter, 0));
+		walk.beside.head = TEXT_HEAD_WHOLE;
 		more = text_shape_next(&walk, &shaped);
 		while (index < hard) {
 			used = wb_utf16_decode(lines->units + index, hard - index, &code_point);
 			joined = text_cluster_add(&cluster, code_point);
 			space = text_is_space(code_point);
+			hangs = space || (code_point == 0x3000U && lines->ideographic_hangs);
 
 			/* A break before this character (spaces stay on the line before it, a mark with its base). */
 			can_break = 0;
 			if (index > start && !space && !joined) {
-				if (lines->break_all) {
-					can_break = text_break_letters(previous, code_point, lines->break_flags);
-				} else {
-					can_break = text_break_between(previous, text_break_next(code_point, lines->units + index + used, hard - index - used), lines->break_flags);
-				}
+				marked = text_break_next(code_point, lines->units + index + used, hard - index - used);
+				if (lines->keep_all)
+					can_break = text_break_keep_all(previous, marked, lines->break_flags);
+				else
+					can_break = text_break_between(previous, marked, lines->break_flags);
+				if (lines->break_all && !can_break)
+					can_break = text_break_letters(previous, marked, lines->break_flags);
 			}
 			if (can_break) {
 				if (over) {
@@ -3923,9 +3934,9 @@ layout_text_lines_next(
 				} while (more > 0 && tail);
 			}
 
-			/* A character other than a space that passes the room wraps the line. */
+			/* A character other than one that hangs wraps the line when it passes the room. */
 			next_pen = layout_pen_advance(pen, advance);
-			if (index > start && !space && !joined && next_pen > lines->room) {
+			if (index > start && !hangs && !joined && next_pen > lines->room) {
 				if (wrap_at > start) {
 					line->end = wrap_at;
 					line->soft = 1;

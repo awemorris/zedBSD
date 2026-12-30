@@ -530,7 +530,7 @@ layout_reuse_list_rows(
 	    box->style->text_transform != style->text_transform || box->style->zoom_eff != style->zoom_eff)
 		return NULL;
 	if (box->style->font_stretch != style->font_stretch || box->style->font_variation_settings != style->font_variation_settings ||
-	    box->style->font_non_shorthand != style->font_non_shorthand)
+	    box->style->font_non_shorthand != style->font_non_shorthand || box->style->font_variant_caps != style->font_variant_caps)
 		return NULL;
 
 	/* Rebuilds the rows when the select's letter-spacing changed. */

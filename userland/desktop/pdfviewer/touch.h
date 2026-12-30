@@ -13,7 +13,8 @@
  * between them.  In the page mode a sideways drag of a page that fits across
  * swipes to the next or the previous page.  A double tap zooms in to twice
  * the scale, or back to the mode's fit.  A long press selects the word under
- * it, whose handles a finger then moves, and a tap lets the selection go.
+ * it, whose handles a finger then moves, or where there is no word opens the
+ * context menu; a tap lets the selection go.
  * Over the sidebar and the password card a finger plays the pointer's left
  * button.
  */

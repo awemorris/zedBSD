@@ -17,7 +17,9 @@
  * position with the times.
  *
  * The view asks the window for what it cannot do itself (playing, a
- * seek) as requests; the window tells it what plays.
+ * seek) as requests; the window tells it what plays.  Each frame keeps
+ * the places a right press can be on (the rows seen and the bar), by which
+ * the window opens its context menus.
  */
 
 #include "music.h"
@@ -119,6 +121,8 @@ static const struct pn_look *view_look(const struct mu_view *view);
 static int view_sidebar_default(int width);
 static void view_layout(const struct mu_view *view, int width, int height, struct view_layout *layout);
 static void view_request(struct mu_view *view, unsigned action, long song, double seconds);
+static void view_spot(struct mu_view *view, unsigned kind, long index, const struct kl_rect *rect, const struct kl_rect *clip);
+static void view_show_album(struct mu_view *view, long album, uint64_t now_us);
 static void view_sidebar(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_album_row(struct mu_view *view, const struct kl_style *style, long album, const struct kl_rect *row, int selected, uint64_t now_us);
 static void view_content(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
@@ -213,8 +217,10 @@ mu_view_forget_pictures(
 	size_t count;
 	size_t index;
 
+	/* The last frame's places name songs and albums by numbers about to change. */
+	view->spot_count = 0U;
+
 	/* The pictures of the covers. */
-	(void)view;
 	albums = mu_albums(&count);
 	for (index = 0; index < count; index++) {
 		kl_image_release(&albums[index].picture);
@@ -232,11 +238,13 @@ mu_view_action(
 	unsigned action,
 	uint64_t now_us)
 {
+	const struct mu_song *songs;
 	size_t *indices;
 	size_t count;
+	size_t total;
+	long chosen;
 
 	/* Each action. */
-	(void)now_us;
 	switch (action) {
 	case MU_ACTION_PLAY:
 		/* Nothing playing yet: the song chosen, or the first shown. */
@@ -260,6 +268,28 @@ mu_view_action(
 	case MU_ACTION_REPEAT_ALL:
 	case MU_ACTION_REPEAT_ONE:
 		view_request(view, action, view->playing, 0.0);
+		break;
+	case MU_ACTION_PLAY_CHOSEN:
+		/* The song chosen, or the first shown (the context menu's Play). */
+		(void)mu_songs(&total);
+		if (view->chosen >= 0 && (size_t)view->chosen < total) {
+			view_request(view, MU_ACTION_SONG, view->chosen, 0.0);
+			break;
+		}
+
+		/* No song chosen: an album's first. */
+		count = view_shown(view, &indices);
+		if (count > 0U)
+			view_request(view, MU_ACTION_SONG, (long)indices[0], 0.0);
+		break;
+	case MU_ACTION_SHOW_ALBUM:
+		/* The chosen song's album shown, the song still chosen. */
+		songs = mu_songs(&total);
+		if (view->chosen < 0 || (size_t)view->chosen >= total)
+			break;
+		chosen = view->chosen;
+		view_show_album(view, (long)songs[chosen].album, now_us);
+		view->chosen = chosen;
 		break;
 	case MU_ACTION_QUIT:
 		view->quit = 1;
@@ -402,6 +432,9 @@ mu_view_draw(
 	struct kl_rect between;
 	int normal;
 
+	/* The places a right press can be on are made anew by this frame. */
+	view->spot_count = 0U;
+
 	/* Resolves the current albums column width for this frame before laying out cards. */
 	look = view_look(view);
 	normal = view_sidebar_default(width);
@@ -437,6 +470,7 @@ mu_view_draw(
 	pn_handle(&view->panes, ui, style, 0U, &between);
 	view_content(view, ui, style, &layout.content, now_us);
 	view_bar(view, ui, style, &layout.bar, now_us);
+	view_spot(view, MU_CONTEXT_BAR, 0, &layout.bar, &layout.bar);
 
 	/* The notice over the bottom of the songs while it shows. */
 	if (view->notice[0] != '\0' && now_us < view->notice_until)
@@ -514,6 +548,60 @@ mu_view_take_request(
 		view->requests[index - 1U] = view->requests[index];
 	view->request_count--;
 	return 1;
+}
+
+/*
+ * Takes a right press at a place (units) of the last frame: chooses the song
+ * or shows the album under it, and the bar stays as it is.  Returns what it
+ * was on (MU_CONTEXT_*); MU_CONTEXT_NONE for an album without songs too.
+ */
+unsigned
+mu_view_context(
+	struct mu_view *view,
+	double x,
+	double y,
+	uint64_t now_us)
+{
+	const struct mu_spot *spot;
+	const struct kl_rect *rect;
+	size_t *indices;
+	size_t count;
+	size_t index;
+	unsigned on;
+	long target;
+
+	/* The place drawn last over the point. */
+	on = MU_CONTEXT_NONE;
+	target = -1;
+	for (index = view->spot_count; index > 0U; index--) {
+		spot = &view->spots[index - 1U];
+		rect = &spot->rect;
+		if (x < (double)rect->x || y < (double)rect->y ||
+		    x >= (double)(rect->x + rect->width) || y >= (double)(rect->y + rect->height))
+			continue;
+		on = spot->kind;
+		target = spot->index;
+		break;
+	}
+
+	/* A song is chosen; an album is shown, with no song chosen. */
+	if (on == MU_CONTEXT_SONG) {
+		view->chosen = target;
+	} else if (on == MU_CONTEXT_ALBUM) {
+		if (view->album != target || view->search.length > 0U)
+			view_show_album(view, target, now_us);
+		count = view_shown(view, &indices);
+		if (count == 0U)
+			on = MU_CONTEXT_NONE;
+		else
+			view->chosen = -1;
+	}
+
+	/* The log line the tests read. */
+	mu_log("CONTEXT on=%u index=%ld", on, target);
+
+	/* Succeeded: what was pressed. */
+	return on;
 }
 
 /*
@@ -627,6 +715,67 @@ view_request(
 	view->request_count++;
 }
 
+/* Keeps the part of a place seen within its clip, for a right press; a place past the frame's room is dropped. */
+static void
+view_spot(
+	struct mu_view *view,
+	unsigned kind,
+	long index,
+	const struct kl_rect *rect,
+	const struct kl_rect *clip)
+{
+	struct mu_spot *spot;
+	int left;
+	int top;
+	int right;
+	int bottom;
+
+	/* The part inside the clip. */
+	left = rect->x;
+	if (left < clip->x)
+		left = clip->x;
+	top = rect->y;
+	if (top < clip->y)
+		top = clip->y;
+	right = rect->x + rect->width;
+	if (right > clip->x + clip->width)
+		right = clip->x + clip->width;
+	bottom = rect->y + rect->height;
+	if (bottom > clip->y + clip->height)
+		bottom = clip->y + clip->height;
+
+	/* Nothing of it is seen, or no room is left. */
+	if (right <= left || bottom <= top)
+		return;
+	if (view->spot_count >= MU_SPOTS_MAX)
+		return;
+
+	/* Kept after the ones drawn before it. */
+	spot = &view->spots[view->spot_count];
+	spot->kind = kind;
+	spot->index = index;
+	spot->rect.x = left;
+	spot->rect.y = top;
+	spot->rect.width = right - left;
+	spot->rect.height = bottom - top;
+	view->spot_count++;
+}
+
+/* Shows an album (-1 for All Songs) from its top, and ends a search, which would hide its songs. */
+static void
+view_show_album(
+	struct mu_view *view,
+	long album,
+	uint64_t now_us)
+{
+	/* All of the album is shown, with no song chosen. */
+	kl_field_set(&view->search, "");
+	view->album = album;
+	view->chosen = -1;
+	kl_scroll_move_to(&view->songs_scroll, 0.0, 0.0, 0, now_us);
+	mu_log("ALBUM index=%ld", album);
+}
+
 /*
  * Draws the albums' column: the title, the search field, All Songs and
  * the albums.
@@ -704,17 +853,14 @@ view_sidebar(
 		if (row.y + row.height < list.y || row.y > list.y + list.height)
 			continue;
 
-		/* Its input. */
+		/* Its input, and its place for a right press. */
 		album = (long)index - 1;
 		hit = kl_ui_hit(ui, VIEW_ID_ALBUM, (uint32_t)index, &row);
+		view_spot(view, MU_CONTEXT_ALBUM, album, &row, &list);
 		if ((hit & KL_HIT_CLICKED) != 0U && (view->album != album || view->search.length > 0U)) {
-			/* All of what was clicked shows: a search left in the field would hide its songs. */
-			kl_field_set(&view->search, "");
-			view->album = album;
-			view->chosen = -1;
+			/* The album clicked shows, drawn again at once. */
+			view_show_album(view, album, now_us);
 			view->again = 1;
-			kl_scroll_move_to(&view->songs_scroll, 0.0, 0.0, 0, now_us);
-			mu_log("ALBUM index=%ld", album);
 		}
 
 		/* The ground under the pointer, and the row. */
@@ -834,8 +980,9 @@ view_content(
 		if (row.y + row.height < list.y || row.y > list.y + list.height)
 			continue;
 
-		/* Its input. */
+		/* Its input, and its place for a right press. */
 		hit = kl_ui_hit(ui, VIEW_ID_SONG, (uint32_t)indices[index], &row);
+		view_spot(view, MU_CONTEXT_SONG, (long)indices[index], &row, &list);
 		if ((hit & KL_HIT_CLICKED) != 0U)
 			view->chosen = (long)indices[index];
 		if ((hit & KL_HIT_CLICKED) != 0U && (hit & (KL_HIT_DOUBLE | KL_HIT_TOUCHED)) != 0U) {

@@ -12405,6 +12405,8 @@ prelude_fonts_load(
 /*
  * fontsDeclare(document, cssText, quiet): declares for the document the web
  * face of one @font-face rule a script made (quiet: no page text names it).
+ * A face made from bytes gives them too, and the number of its first declaration
+ * for the document (0: none), as fontsDeclare(document, cssText, quiet, bytes, first).
  * The number that drops it again, or 0 when the text names no face to fetch.
  */
 static int
@@ -12418,6 +12420,10 @@ prelude_fonts_declare(
 	struct bind_window *window;
 	struct dom_node *node;
 	struct vm_string *string;
+	struct bind_font_file file;
+	const struct bind_font_file *given;
+	unsigned char *bytes;
+	int found;
 	struct wb_units units;
 	uint32_t id;
 	int status;
@@ -12438,10 +12444,21 @@ prelude_fonts_declare(
 	wb_units_init(&units);
 	status = vm_string_append_units(string, &units);
 
+	/* The bytes of a face made from a buffer (nothing below moves or frees them), and the number of its first declaration. */
+	given = NULL;
+	if (status == 0 && count > 3U) {
+		found = js_typed_bytes(args[3], &bytes, &file.length);
+		if (found) {
+			file.bytes = bytes;
+			file.first = (uint32_t)vm_value_as_number(js_argument(args, count, 4));
+			given = &file;
+		}
+	}
+
 	/* The face, declared for the document. */
 	id = 0U;
 	if (status == 0)
-		status = window->host.fonts_declare(window->host.context, (struct dom_document *)node, units.data, units.length, js_argument(args, count, 2) == VM_VALUE_TRUE, &id);
+		status = window->host.fonts_declare(window->host.context, (struct dom_document *)node, units.data, units.length, js_argument(args, count, 2) == VM_VALUE_TRUE, given, &id);
 	wb_units_release(&units);
 
 	/* A text that names no face to fetch is told by the number 0. */

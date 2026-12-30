@@ -1116,15 +1116,17 @@ struct vm_stack_trace {
  * compiler's): the calling code is strict, it is scoped (its names may
  * be its function's scope objects'), it is an arrow function (its this
  * is passed in a register), a function that is not an arrow function is
- * around the call (the code may write new.target), and the call is in a
+ * around the call (the code may write new.target), the call is in a
  * class's field initializer or static block (its new.target is undefined
- * and it cannot use arguments; set along with the one before).
+ * and it cannot use arguments; set along with the one before), and the call
+ * is where super's properties are allowed (so is the code).
  */
 #define VM_EVAL_RECORD_STRICT	0x1U
 #define VM_EVAL_RECORD_SCOPED	0x2U
 #define VM_EVAL_RECORD_ARROW	0x4U
 #define VM_EVAL_RECORD_NEW_TARGET	0x8U
 #define VM_EVAL_RECORD_FIELD	0x10U
+#define VM_EVAL_RECORD_SUPER	0x20U
 
 /*
  * Runs the source of a direct eval (the compiler's, which the realm's eval

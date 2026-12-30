@@ -752,3 +752,63 @@ window.tell = (...given) => { t(...given); if (told++ === 0) setTimeout(() => $(
 = rgb(1, 2, 3)
 = rgb(0, 0, 0) rgb(0, 0, 0) rgb(0, 0, 0) rgb(0, 0, 0)
 = true
+@@ focused-element-leaves-the-document
+<input id=i><div id=w><textarea id=a></textarea></div><button id=b>x</button><div id=s tabindex=0></div><script>
+onload=function(){var L=[];['change','input','blur','focusout','focus','focusin','beforeinput'].forEach(function(n){document.addEventListener(n,function(e){L.push(n+':'+(e.target.id||e.target.nodeName)+':'+(e.relatedTarget&&e.relatedTarget.id)+':'+e.target.isConnected+':'+(document.activeElement&&(document.activeElement.id||document.activeElement.nodeName))+':'+e.isTrusted)},true)});
+function say(k){t(k,L.join(' ')||'-');L=[]}
+var i=$('i');i.focus();document.execCommand('insertText',false,'x');say('typed');i.remove();say('remove-input');
+$('a').focus();document.execCommand('insertText',false,'y');L=[];$('w').innerHTML='';say('innerHTML');
+$('b').focus();L=[];$('b').replaceWith('z');say('replace');
+$('s').focus();L=[];$('s').remove();say('tabindex');
+var f=document.createElement('input');f.id='f';document.body.append(f);f.focus();L=[];document.body.prepend(f);say('move');t(document.activeElement.nodeName);
+f.focus();L=[];f.style.display='none';f.offsetTop;say('display-none');
+requestAnimationFrame(function(){setTimeout(function(){say('after-frame');t(document.activeElement.nodeName);
+f.style.display='';f.focus();L=[];f.disabled=true;say('disabled');
+f.disabled=false;f.focus();L=[];f.addEventListener('blur',function(){L.push('handler');document.body.append(f)});f.remove();say('reinsert-in-blur');t(f.isConnected,document.activeElement.nodeName)},50)})}
+</script>
+= typed focus:i:null:true:i:true focusin:i:null:true:i:true input:i:undefined:true:i:true
+= remove-input change:i:undefined:true:BODY:true blur:i:null:true:BODY:true focusout:i:null:true:BODY:true
+= innerHTML change:a:undefined:true:BODY:true blur:a:null:true:BODY:true focusout:a:null:true:BODY:true
+= replace blur:b:null:true:BODY:true focusout:b:null:true:BODY:true
+= tabindex blur:s:null:true:BODY:true focusout:s:null:true:BODY:true
+= move blur:f:null:true:BODY:true focusout:f:null:true:BODY:true
+= BODY
+= display-none -
+= after-frame blur:f:null:true:BODY:true focusout:f:null:true:BODY:true
+= BODY
+= disabled -
+= reinsert-in-blur blur:f:null:true:BODY:true handler focusout:f:null:true:BODY:true
+= false BODY
+@@ focused-element-leaves-the-document-2
+<div id=w></div><div id=v></div><script>
+onload=function(){var L=[],w=$('w'),v=$('v');function log(n,o){o.addEventListener(n,function(e){L.push(n+':'+(e.target.id||e.target.nodeName))},true)}['change','blur','focusout','focus'].forEach(function(n){log(n,document)});
+function put(p){p.innerHTML='<input id=i>';$('i').focus();document.execCommand('insertText',false,'x');L=[]}
+function say(k,x){t(k,L.join(' ')||'-',x,document.activeElement.nodeName);L=[]}
+put(w);w.removeChild($('i'));say('removeChild');put(w);w.replaceChildren();say('replaceChildren');put(w);w.textContent='';say('textContent');put(w);w.outerHTML='<div id=w></div>';say('outerHTML');w=$('w');
+put(w);v.appendChild(w.firstChild);say('move',$('i').value);v.textContent='';L=[];
+put(w);w.removeAttribute('id');v.moveBefore&&v.moveBefore($('i'),null);say('moveBefore');v.textContent='';L=[];
+put(w);$('i').addEventListener('blur',function(){v.appendChild(this)});var i=$('i');t(why(function(){w.removeChild(i);return 'ok'}));say('moved in blur',i.parentNode&&i.parentNode.id);v.textContent='';w.textContent='';L=[];
+var h=document.createElement('div');w.appendChild(h);h.attachShadow({mode:'open'}).innerHTML='<input>';h.shadowRoot.firstChild.focus();L=[];h.remove();say('host');
+put(w);var o=$('i');o.remove();v.appendChild(o);o.focus();L=[];o.blur();say('again',o.value)}
+</script>
+= removeChild change:i blur:i focusout:i  BODY
+= replaceChildren change:i blur:i focusout:i  BODY
+= textContent change:i blur:i focusout:i  BODY
+= outerHTML change:i blur:i focusout:i  BODY
+= move change:i blur:i focusout:i x BODY
+= moveBefore -  INPUT
+= NotFoundError
+= moved in blur change:i blur:i focusout:i v BODY
+= host blur:DIV focusout:DIV  BODY
+= again blur:i focusout:i x BODY
+@@ js-super-property-in-direct-eval
+<script>class A{m(){return 'am'}get g(){return 'ag'+this.n}static s(){return 'as'}}class B extends A{n=1;m(){return eval('super.m()')+eval('(()=>super.g)()')+(()=>eval('super["g"]'))()+eval("eval('super.m()')")}static s(){return eval('super.s()')}f=eval('super.m()');static k=eval('super.s()');w(){eval('super.z=5');return this.z}get h(){return eval('super.g')}async a(){return eval('super.m()')}}var b=new B;t(b.m());t(B.s(),B.k,b.f,b.w(),b.h);b.a().then(function(v){t('a',v)});var o={__proto__:{q(){return 'oq'}},q(){return eval('super.q()')},r:function(){return why(function(){eval('super.q()')})}};t(o.q(),o.r());</script>
+= amag1ag1am
+= as as am 5 ag1
+= oq SyntaxError
+= a am
+@@ js-super-property-in-eval-refused
+<script>t(why(function(){eval('super.x')}));t(why(function(){(0,eval)('super.x')}));class A{m(){return why(function(){(0,eval)('super.x')})}n(){return why(function(){eval('super.x')})}o(){return why(()=>eval('super()'))}p(){return why(()=>eval('(function(){super.x})'))}q(){return why(()=>eval('new Function("super.x")'))}}var a=new A;t(a.m(),a.n(),a.o(),a.p(),a.q())</script>
+= SyntaxError
+= SyntaxError
+= SyntaxError SyntaxError SyntaxError SyntaxError SyntaxError

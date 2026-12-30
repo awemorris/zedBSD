@@ -2363,6 +2363,18 @@ scope_arrow_home(
 {
 	struct js_function_info *owner;
 
+	/* The nearest function around the use that is not an arrow function. */
+	owner = scope->function;
+	while (!owner->program && (owner->node->flags & JS_FLAG_ARROW) != 0U)
+		owner = owner->parent;
+
+	/* In a direct eval's code outside its functions, the binding of the method around the eval's call, and its this. */
+	if (owner->program && compiler->eval_record != NULL) {
+		scope_reference(compiler, scope, js_home_name, JS_HOME_NAME_LENGTH);
+		scope_arrow_this(compiler, scope);
+		return;
+	}
+
 	/* An ordinary function reads its own home object. */
 	owner = scope->function;
 	if (owner->program || (owner->node->flags & JS_FLAG_ARROW) == 0U)
@@ -2592,6 +2604,13 @@ scope_direct_eval(
 			scope_reference(compiler, scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH);
 	}
 
+	/* The home object the code's super reads: that function's (the method of the code around an eval's when it is the program). */
+	if ((node->flags & JS_FLAG_EVAL_SUPER) != 0U) {
+		if (!owner->program)
+			scope_declare(compiler, owner->scope, js_home_name, JS_HOME_NAME_LENGTH, JS_BINDING_HOME);
+		scope_reference(compiler, scope, js_home_name, JS_HOME_NAME_LENGTH);
+	}
+
 	/* A sloppy function's eval code declares its vars in an object its hidden binding holds (a script's, and eval code's own, are elsewhere). */
 	function = scope->function;
 	if (!function->program && !function->strict && function->scope->with == NULL) {
@@ -2712,6 +2731,8 @@ scope_record_units(
 		flags |= VM_EVAL_RECORD_NEW_TARGET;
 	if ((call->flags & JS_FLAG_FIELD_NEW_TARGET) != 0U)
 		flags |= VM_EVAL_RECORD_FIELD;
+	if ((call->flags & JS_FLAG_EVAL_SUPER) != 0U)
+		flags |= VM_EVAL_RECORD_SUPER;
 	SCOPE_RECORD_PUT(flags);
 
 	/* Each scope out from the call's. */

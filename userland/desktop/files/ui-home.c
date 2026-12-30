@@ -66,6 +66,11 @@
 /* The mark's size on the hero card. */
 #define HOME_HERO_MARK		56
 
+/* The hero card narrower than the first has smaller words and margins, and than the second a veil over it all; the most rows its greeting or its line is broken into. */
+#define HOME_HERO_NARROW	240
+#define HOME_HERO_ROWS_WIDTH	320
+#define HOME_HERO_ROWS		3
+
 /* The word beside the mark: slate, as the picture under it is light in either appearance. */
 #define HOME_HERO_WORD		KL_RGB(0x2e3a4c)
 
@@ -121,6 +126,7 @@ static struct kl_recent_item home_recent_items[FM_HOME_RECENTS * 4];
 static void home_hero(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width);
 static void home_hero_art(struct kl_image *image);
 static void home_hero_fallback(struct fm_app *app);
+static int home_hero_rows(struct fm_app *app, struct kl_canvas *canvas, const char *text, unsigned pixels, int bold, int x, int baseline, int width, kl_color color);
 static void home_hero_brand(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width);
 static int home_section(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width, const char *title, int link);
 static int home_cards(struct fm_app *app, struct kl_canvas *canvas, int x, int y, int width);
@@ -843,7 +849,12 @@ home_hero(
 	int crop_height;
 	int hero_width;
 	int hero_height;
+	int margin;
+	int baseline;
 	int error;
+	unsigned size;
+	unsigned shade;
+	float veil;
 
 	/*
 	 * Asks for the picture the first time, without waiting for it:
@@ -886,18 +897,30 @@ home_hero(
 		kl_canvas_round_gradient(canvas, (float)x, (float)y, (float)width, HOME_HERO_HEIGHT, 18.0f, KL_RGB(0xbcd9f4), KL_RGB(0xe8f2f6));
 	}
 
-	/* A veil darkens the lower part, under the words. */
+	/* A veil darkens the lower part, under the words; the whole card when it is narrow and the words take many rows. */
+	veil = HOME_HERO_HEIGHT * 0.35f;
+	shade = 0U;
+	if (width < HOME_HERO_ROWS_WIDTH) {
+		veil = 0.0f;
+		shade = 70U;
+	}
 	band.x = x;
 	band.y = y;
 	band.width = width;
 	band.height = HOME_HERO_HEIGHT;
 	kl_canvas_clip_push(canvas, &band);
-	kl_canvas_round_gradient(canvas, (float)x, (float)y + HOME_HERO_HEIGHT * 0.35f, (float)width, HOME_HERO_HEIGHT * 0.65f, 18.0f, KL_RGBA(0x0e1a2e, 0), KL_RGBA(0x0e1a2e, 120));
+	kl_canvas_round_gradient(canvas, (float)x, (float)y + veil, (float)width, HOME_HERO_HEIGHT - veil, 18.0f, KL_RGBA(0x0e1a2e, shade), KL_RGBA(0x0e1a2e, 120));
 	kl_canvas_clip_pop(canvas);
 
 	/* The greeting and the line about the files, in white at the lower left. */
-	(void)kl_text_draw_fit(app->text, canvas, x + 28, y + HOME_HERO_HEIGHT - 56, app->dashboard.greeting, 26U, 1, width - 56, KL_RGB(0xffffff));
-	(void)kl_text_draw_fit(app->text, canvas, x + 28, y + HOME_HERO_HEIGHT - 28, app->dashboard.summary, 14U, 0, width - 56, KL_RGBA(0xffffff, 230));
+	margin = 28;
+	size = 26U;
+	if (width < HOME_HERO_NARROW) {
+		margin = 16;
+		size = 20U;
+	}
+	baseline = home_hero_rows(app, canvas, app->dashboard.summary, 14U, 0, x + margin, y + HOME_HERO_HEIGHT - margin, width - 2 * margin, KL_RGBA(0xffffff, 230));
+	(void)home_hero_rows(app, canvas, app->dashboard.greeting, size, 1, x + margin, baseline - 28, width - 2 * margin, KL_RGB(0xffffff));
 
 	/* The mark and the system's name at the upper right. */
 	home_hero_brand(app, canvas, x, y, width);
@@ -963,6 +986,61 @@ fm_home_tick(
 
 	/* Succeeded: the picture is there, to be scaled for the card. */
 	return 1;
+}
+
+/*
+ * Draws the hero card's words broken into rows at a width, the last row on
+ * a baseline (cut when the rows are more than HOME_HERO_ROWS); returns the
+ * first row's baseline.
+ */
+static int
+home_hero_rows(
+	struct fm_app *app,
+	struct kl_canvas *canvas,
+	const char *text,
+	unsigned pixels,
+	int bold,
+	int x,
+	int baseline,
+	int width,
+	kl_color color)
+{
+	const char *rows[HOME_HERO_ROWS];
+	size_t lengths[HOME_HERO_ROWS];
+	size_t length;
+	int count;
+	int row;
+	int step;
+
+	/* Where each row starts, and how much of the text fits in it. */
+	count = 0;
+	while (text[0] != '\0' && count < HOME_HERO_ROWS) {
+		length = kl_text_break(app->text, text, pixels, bold, width);
+		if (length == 0U)
+			length = strlen(text);
+		rows[count] = text;
+		lengths[count] = length;
+		count++;
+
+		/* The next row starts after the spaces the break left. */
+		text += length;
+		while (text[0] == ' ')
+			text++;
+	}
+
+	/* The rows upwards from the last, which is cut when text is left over. */
+	step = (int)(pixels + pixels / 4U);
+	for (row = count - 1; row >= 0; row--) {
+		if (row == HOME_HERO_ROWS - 1)
+			(void)kl_text_draw_fit(app->text, canvas, x, baseline, rows[row], pixels, bold, width, color);
+		else
+			(void)kl_text_draw(app->text, canvas, x, baseline, rows[row], lengths[row], pixels, bold, color);
+		if (row > 0)
+			baseline -= step;
+	}
+
+	/* Reports where the first row is. */
+	return baseline;
 }
 
 /* Puts the drawn landscape in place of a wallpaper that cannot be read. */
@@ -1151,6 +1229,7 @@ home_section(
 	kl_color ink;
 	const char *label;
 	int label_width;
+	int title_width;
 	int room;
 
 	/* The width the title may take. */
@@ -1160,6 +1239,15 @@ home_section(
 	if (link >= 0) {
 		label = kl_tr("Show all \xe2\x86\x92");
 		label_width = kl_text_width(app->text, label, strlen(label), 13U, 0);
+
+		/* The arrow alone when the title has no room beside the words. */
+		title_width = kl_text_width(app->text, title, strlen(title), 16U, 1);
+		if (title_width > room - label_width - 16) {
+			label = "\xe2\x86\x92";
+			label_width = kl_text_width(app->text, label, strlen(label), 13U, 0);
+		}
+
+		/* The link's place, and what it leaves the title. */
 		room -= label_width + 16;
 		rect.x = x + width - label_width - 8;
 		rect.y = y;

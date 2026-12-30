@@ -139,9 +139,13 @@ static void table_fixed_columns(struct table_state *state, layout_unit room);
 static int table_lay_rows(struct layout_tree *tree, struct table_state *state, layout_unit used, layout_unit *cursor, layout_unit total);
 static void table_place_groups(struct layout_box *box, layout_unit edge, layout_unit used, layout_unit cursor);
 static void table_collapse(struct table_state *state);
-static int table_lay_cell(struct layout_tree *tree, struct layout_box *cell, layout_unit width, layout_unit *wanted);
+static int table_lay_cell(struct layout_tree *tree, struct layout_box *cell, layout_unit width, layout_unit height, layout_unit *wanted);
+static int table_cell_across(const struct layout_tree *tree, const struct layout_box *cell);
+static layout_unit table_height_across(const struct layout_tree *tree, const struct layout_box *cell);
+static int table_settle_across(struct layout_tree *tree, struct layout_box *cell, layout_unit height);
 static int table_cell_aligns(const struct layout_box *cell);
 static void table_row_baselines(struct table_state *state, layout_unit *baselines, layout_unit *heights);
+static void table_shift_across(struct layout_box *box, layout_unit offset, int all);
 static void table_shift(struct layout_box *cell, layout_unit offset);
 static void table_release(struct table_state *state);
 static int table_caption_least(struct layout_tree *tree, struct layout_box *box, layout_unit *caption_least);
@@ -872,6 +876,7 @@ table_cell_widths(
 	layout_unit frame;
 	layout_unit content;
 	layout_unit limit;
+	int across;
 	int error;
 
 	/* The widest: its content without width limits (measured with auto width and no max-width, in the cell's own copy of the style). */
@@ -903,6 +908,11 @@ table_cell_widths(
 	if (error != 0)
 		return error;
 	*least = content + frame;
+
+	/* Lines that run down stand side by side, which no narrower column brings closer. */
+	across = table_cell_across(tree, cell);
+	if (across && *least < *most)
+		*least = *most;
 
 	/* A width of its own in pixels sets the column's preferred width without raising its minimum. */
 	if (width.unit == CSS_UNIT_PX) {
@@ -1811,6 +1821,7 @@ table_lay_rows(
 	size_t last_row;
 	int column;
 	int align;
+	int across;
 	int error;
 
 	/* Each row starts at the height it explicitly asks for. */
@@ -1851,7 +1862,7 @@ table_lay_rows(
 		    column < cell->column + cell->span && column < state->columns;
 		    column++)
 			width += state->widths[column];
-		error = table_lay_cell(tree, cell->box, width, &wanted);
+		error = table_lay_cell(tree, cell->box, width, table_height_across(tree, cell->box), &wanted);
 		if (error != 0) {
 			free(row_baselines);
 			free(heights);
@@ -2003,6 +2014,18 @@ table_lay_rows(
 		target = height - table_frame_down(cell->box);
 		if (target < 0)
 			target = 0;
+
+		/* A cell whose lines run down is laid out again in the height it has now, and aligned across. */
+		across = table_cell_across(tree, cell->box);
+		if (across) {
+			error = table_settle_across(tree, cell->box, target);
+			if (error != 0) {
+				free(row_baselines);
+				free(heights);
+				return error;
+			}
+			continue;
+		}
 		offset = 0;
 		align = cell->box->style->vertical_align;
 		if (align == CSS_VALIGN_MIDDLE)
@@ -2389,15 +2412,16 @@ layout_table_collapse(
 
 /*
  * Lays a cell out as a block whose border box is a width, as tall as its
- * content (its style's sizes and margins are put back afterwards);
- * reports the content height its own height in pixels asks for (0 when
- * none).
+ * content or, when it is not negative, with a content height (its style's
+ * sizes and margins are put back afterwards); reports the content height
+ * its own height in pixels asks for (0 when none).
  */
 static int
 table_lay_cell(
 	struct layout_tree *tree,
 	struct layout_box *cell,
 	layout_unit width,
+	layout_unit height,
 	layout_unit *wanted)
 {
 	struct table_sizes saved;
@@ -2432,6 +2456,11 @@ table_lay_cell(
 	style->min_width.value = 0;
 	style->max_width.unit = CSS_UNIT_NONE;
 	style->height.unit = CSS_UNIT_AUTO;
+	if (height >= 0) {
+		style->height.unit = CSS_UNIT_PX;
+		style->height.value = layout_to_px(height);
+		style->height.offset = 0;
+	}
 	style->min_height.unit = CSS_UNIT_PX;
 	style->min_height.value = 0;
 	style->max_height.unit = CSS_UNIT_NONE;
@@ -2525,6 +2554,127 @@ table_row_baselines(
 		need = baselines[cell->row] + cell->box->height + table_frame_down(cell->box) - cell->baseline;
 		if (need > heights[cell->row])
 			heights[cell->row] = need;
+	}
+}
+
+/* Tells whether a cell's lines run down in a table laid out in horizontal lines. */
+static int
+table_cell_across(
+	const struct layout_tree *tree,
+	const struct layout_box *cell)
+{
+	/* A table in vertical lines has its cells turned with it. */
+	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
+		return 0;
+	return layout_physical_mode(cell) != CSS_WRITING_HORIZONTAL_TB;
+}
+
+/* The content height a cell whose lines run down asks for in pixels, which its lines are broken in, or -1. */
+static layout_unit
+table_height_across(
+	const struct layout_tree *tree,
+	const struct layout_box *cell)
+{
+	layout_unit height;
+	int across;
+
+	across = table_cell_across(tree, cell);
+	if (!across || cell->style->height.unit != CSS_UNIT_PX)
+		return -1;
+
+	/* The frame comes off a border-box height. */
+	height = layout_from_px(cell->style->height.value);
+	if (cell->style->box_sizing == CSS_BOX_SIZING_BORDER)
+		height -= table_frame_down(cell);
+	if (height < 0)
+		height = 0;
+	return height;
+}
+
+/*
+ * Lays out a cell whose lines run down again, in the content height its rows
+ * give it, and moves its content across the cell by its vertical-align.
+ */
+static int
+table_settle_across(
+	struct layout_tree *tree,
+	struct layout_box *cell,
+	layout_unit height)
+{
+	struct layout_box *child;
+	layout_unit wanted;
+	layout_unit x;
+	layout_unit slack;
+	layout_unit used;
+	size_t index;
+	int align;
+	int leftward;
+	int error;
+
+	/* The place in the row holds while the cell is laid out. */
+	x = cell->x;
+	error = table_lay_cell(tree, cell, cell->width + table_frame(cell), height, &wanted);
+	if (error != 0)
+		return error;
+	cell->x = x;
+	cell->y = 0;
+	cell->height = height;
+
+	/* How far the content reaches from the side its first line is at. */
+	leftward = layout_physical_mode(cell) == CSS_WRITING_VERTICAL_RL;
+	used = 0;
+	for (index = 0; cell->children_inline && index < cell->line_count; index++) {
+		slack = cell->lines[index].y + cell->lines[index].height;
+		if (leftward)
+			slack = cell->width - cell->lines[index].y;
+		if (slack > used)
+			used = slack;
+	}
+	for (child = cell->first_child; !cell->children_inline && child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+		slack = child->x + table_frame(child) + child->width + child->margin[CSS_RIGHT];
+		if (leftward)
+			slack = cell->width - child->x + child->margin[CSS_LEFT];
+		if (slack > used)
+			used = slack;
+	}
+
+	/* The room beyond it is shared by the alignment. */
+	slack = cell->width - used;
+	align = cell->style->vertical_align;
+	if (align == CSS_VALIGN_MIDDLE)
+		slack /= 2;
+	if (slack <= 0 || (align != CSS_VALIGN_MIDDLE && align != CSS_VALIGN_BOTTOM))
+		return 0;
+
+	/* A line's place down its block is across the cell here, from the left as a box's. */
+	if (leftward)
+		slack = -slack;
+	for (index = 0; cell->children_inline && index < cell->line_count; index++)
+		cell->lines[index].y += slack;
+	table_shift_across(cell, slack, !cell->children_inline);
+
+	/* Succeeded: the content is aligned. */
+	return 0;
+}
+
+/* Moves the boxes a box places to the right by an offset: all of them, or, among inline content, those that are not in the lines. */
+static void
+table_shift_across(
+	struct layout_box *box,
+	layout_unit offset,
+	int all)
+{
+	struct layout_box *child;
+
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			child->static_x += offset;
+		else if (all || child->floating != CSS_FLOAT_NONE || child->atomic || child->svg_foreign)
+			child->x += offset;
+		else if (child->kind == LAYOUT_INLINE)
+			table_shift_across(child, offset, 0);
 	}
 }
 

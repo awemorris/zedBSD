@@ -554,6 +554,7 @@ text_select_font(
 	font->alternates = 0U;
 	font->line = TEXT_LINE_ACROSS;
 	font->trims = 0;
+	font->caps = 0U;
 	font->font_adjust_metric = TEXT_FONT_ADJUST_NONE;
 	font->font_adjust = 0.0f;
 
@@ -3753,6 +3754,17 @@ text_glyph(
 		return 0;
 	}
 
+	/* A small capital is its character at a smaller size of the same font. */
+	if (TEXT_GLYPH_IS_SMALL(code_point)) {
+		text_small_font(font, &probe);
+		error = text_glyph(system, &probe, code_point - TEXT_GLYPH_SMALL, with_bitmap, glyph);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the small capital's glyph. */
+		return 0;
+	}
+
 	/* A size the rasterizer does not draw is measured at the largest it does and enlarged. */
 	ratio = font_probe(font, &probe);
 	if (ratio > 1.0f) {
@@ -3892,6 +3904,13 @@ text_glyph_cached(
 	/* A zero size, and an adjustment to nothing, have none. */
 	if (font->size == 0.0f || (font->font_adjust_metric != TEXT_FONT_ADJUST_NONE && font->font_adjust == 0.0f))
 		return 0;
+
+	/* A small capital is its character at a smaller size of the same font. */
+	if (TEXT_GLYPH_IS_SMALL(code_point)) {
+		text_small_font(font, &probe);
+		index = text_glyph_cached(system, &probe, code_point - TEXT_GLYPH_SMALL);
+		return index;
+	}
 
 	/* A size past the rasterizer's is measured, and so cached, at the largest it draws. */
 	(void)font_probe(font, &probe);
@@ -4150,12 +4169,58 @@ text_glyph_outline(
 	unsigned *units_per_em,
 	int *face)
 {
+	struct text_font small;
+	float scaled;
 	int error;
+
+	/*
+	 * A small capital's outline is its character's, drawn at a smaller size:
+	 * the caller divides the font's size by the em, so the em is made larger.
+	 */
+	if (TEXT_GLYPH_IS_SMALL(code_point)) {
+		text_small_font(font, &small);
+		error = text_glyph_outline(system, &small, code_point - TEXT_GLYPH_SMALL, outline, units_per_em, face);
+		if (error != 0)
+			return error;
+
+		/* A size-adjusted face's em is relative to the small size: that keeps, for this font's size. */
+		scaled = (float)*units_per_em / TEXT_SMALL_SCALE + 0.5f;
+		*units_per_em = (unsigned)scaled;
+
+		/* Succeeded: the outline of the smaller capital. */
+		return 0;
+	}
 
 	font_lock(system);
 	error = font_glyph_outline(system, font, code_point, outline, units_per_em, face);
 	font_unlock(system);
 	return error;
+}
+
+/*
+ * Makes the font a small capital is drawn with from the font its text has: the
+ * same font at TEXT_SMALL_SCALE of its size, drawing no small capitals of its
+ * own.
+ */
+void
+text_small_font(
+	const struct text_font *font,
+	struct text_font *small)
+{
+	float rounded;
+
+	/* The same font, smaller. */
+	*small = *font;
+	small->caps = 0U;
+	small->size = font->size * TEXT_SMALL_SCALE;
+
+	/* The rasterizer's whole pixels follow, kept within what it draws. */
+	rounded = small->size + 0.5f;
+	if (rounded < (float)FONT_PIXELS_MIN)
+		rounded = (float)FONT_PIXELS_MIN;
+	if (rounded > (float)FONT_PIXELS_MAX)
+		rounded = (float)FONT_PIXELS_MAX;
+	small->pixels = (unsigned)rounded;
 }
 
 /*

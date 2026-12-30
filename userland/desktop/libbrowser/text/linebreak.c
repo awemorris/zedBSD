@@ -71,6 +71,45 @@ static int linebreak_is_unspaced(uint32_t c);
 static int linebreak_cluster_break(uint32_t before, uint32_t after);
 
 /*
+ * The code points a justified line grows beside, in order: the ideographs, kana, bopomofo, fullwidth forms and CJK
+ * punctuation, and the symbols set as wide as an ideograph.
+ */
+static const uint32_t linebreak_justifies[][2] = {
+	{ 0x02c7U, 0x02c7U }, { 0x02caU, 0x02cbU }, { 0x02d9U, 0x02d9U }, { 0x2020U, 0x2021U },
+	{ 0x202eU, 0x202eU }, { 0x2030U, 0x2030U }, { 0x203bU, 0x203cU }, { 0x2042U, 0x2042U },
+	{ 0x2047U, 0x2049U }, { 0x2051U, 0x2051U }, { 0x2100U, 0x2100U }, { 0x2103U, 0x2103U },
+	{ 0x2105U, 0x2105U }, { 0x2109U, 0x210aU }, { 0x2113U, 0x2113U }, { 0x2116U, 0x2116U },
+	{ 0x2121U, 0x2121U }, { 0x212bU, 0x212bU }, { 0x213bU, 0x213bU }, { 0x2150U, 0x2152U },
+	{ 0x2156U, 0x215aU }, { 0x2160U, 0x216bU }, { 0x2170U, 0x217bU }, { 0x217fU, 0x217fU },
+	{ 0x2189U, 0x2189U }, { 0x2194U, 0x2195U }, { 0x2307U, 0x2307U }, { 0x2312U, 0x2312U },
+	{ 0x231aU, 0x231bU }, { 0x23beU, 0x23ccU }, { 0x23ceU, 0x23ceU }, { 0x23e9U, 0x23ecU },
+	{ 0x23f0U, 0x23f0U }, { 0x23f3U, 0x23f3U }, { 0x2423U, 0x2423U }, { 0x2460U, 0x2492U },
+	{ 0x249cU, 0x24ffU }, { 0x25a0U, 0x25a2U }, { 0x25aaU, 0x25abU }, { 0x25b1U, 0x25b3U },
+	{ 0x25b6U, 0x25b7U }, { 0x25bcU, 0x25bdU }, { 0x25c0U, 0x25c1U }, { 0x25c6U, 0x25c7U },
+	{ 0x25c9U, 0x25c9U }, { 0x25cbU, 0x25ccU }, { 0x25ceU, 0x25d3U }, { 0x25e2U, 0x25e6U },
+	{ 0x25efU, 0x25efU }, { 0x25fdU, 0x25feU }, { 0x2600U, 0x2603U }, { 0x2605U, 0x2606U },
+	{ 0x260eU, 0x260eU }, { 0x2614U, 0x2617U }, { 0x261dU, 0x261dU }, { 0x2620U, 0x2620U },
+	{ 0x2640U, 0x2640U }, { 0x2642U, 0x2642U }, { 0x2648U, 0x2653U }, { 0x2660U, 0x266fU },
+	{ 0x2672U, 0x267dU }, { 0x267fU, 0x267fU }, { 0x2693U, 0x2693U }, { 0x2695U, 0x2696U },
+	{ 0x26a0U, 0x26a1U }, { 0x26a7U, 0x26a7U }, { 0x26aaU, 0x26abU }, { 0x26bdU, 0x26beU },
+	{ 0x26c4U, 0x26c5U }, { 0x26ceU, 0x26ceU }, { 0x26d3U, 0x26d4U }, { 0x26eaU, 0x26eaU },
+	{ 0x26f2U, 0x26f3U }, { 0x26f5U, 0x26f5U }, { 0x26f9U, 0x26faU }, { 0x26fdU, 0x26fdU },
+	{ 0x2705U, 0x2705U }, { 0x2708U, 0x2708U }, { 0x270aU, 0x270dU }, { 0x2713U, 0x2713U },
+	{ 0x271aU, 0x271aU }, { 0x2728U, 0x2728U }, { 0x273fU, 0x2740U }, { 0x2744U, 0x2744U },
+	{ 0x274cU, 0x274cU }, { 0x274eU, 0x274eU }, { 0x2753U, 0x2757U }, { 0x2763U, 0x2764U },
+	{ 0x2776U, 0x277fU }, { 0x2795U, 0x2797U }, { 0x27a1U, 0x27a1U }, { 0x27b0U, 0x27b0U },
+	{ 0x27bfU, 0x27bfU }, { 0x2b1aU, 0x2b1cU }, { 0x2b50U, 0x2b50U }, { 0x2b55U, 0x2b55U },
+	{ 0x2e80U, 0x2fdfU }, { 0x2ff0U, 0x3029U }, { 0x3031U, 0x3098U }, { 0x309bU, 0x312fU },
+	{ 0x3190U, 0x31efU }, { 0x3200U, 0x9fffU }, { 0xf860U, 0xf862U }, { 0xf900U, 0xfaffU },
+	{ 0xfe10U, 0xfe12U }, { 0xfe19U, 0xfe19U }, { 0xfe30U, 0xfe6fU }, { 0xff00U, 0xff0cU },
+	{ 0xff0eU, 0xff1aU }, { 0xff1dU, 0xff1dU }, { 0xff1fU, 0xff9fU }, { 0xffa1U, 0xffefU },
+	{ 0x16fe0U, 0x18affU }, { 0x1b000U, 0x1b2ffU }, { 0x1f004U, 0x1f004U }, { 0x1f0cfU, 0x1f0cfU },
+	{ 0x1f100U, 0x1f169U }, { 0x1f170U, 0x1f189U }, { 0x1f18eU, 0x1f18eU }, { 0x1f191U, 0x1f19aU },
+	{ 0x1f1e6U, 0x1f6ffU }, { 0x1f7e0U, 0x1f7ebU }, { 0x1f7f0U, 0x1f7f0U }, { 0x1f900U, 0x1f9ffU },
+	{ 0x1fa70U, 0x1faf8U }, { 0x20000U, 0x3ffffU }
+};
+
+/*
  * Tells whether a code point is collapsible whitespace (space, tab or line
  * feed).
  */
@@ -344,6 +383,11 @@ text_break_letters(
 	int flags)
 {
 	uint32_t raw_before;
+	enum linebreak_class class_before;
+	enum linebreak_class class_after;
+	int quote_before;
+	int quote_after;
+	int allowed;
 	int forbidden;
 
 	if ((flags & TEXT_BREAK_ANYWHERE) != 0)
@@ -352,12 +396,28 @@ text_break_letters(
 	/* Strips any internal context flag before inspecting the previous character. */
 	raw_before = linebreak_strip_flags(before);
 
+	/* Quotation marks are no letters: they stay with their neighbors as in any other text. */
+	quote_before = linebreak_is_quote(raw_before);
+	quote_after = linebreak_is_quote(linebreak_strip_flags(after));
+	if (quote_before || quote_after) {
+		allowed = text_break_between(before, after, flags);
+		return allowed;
+	}
+
 	/* Both-ASCII pairs use the ASCII no-break lists so break-all allows breaking before '|'. */
 	if ((raw_before < 0x80U || raw_before == LINEBREAK_MINUS) && after < 0x80U) {
 		forbidden = linebreak_ascii_no_break_before(after);
 		if (forbidden)
 			return 0;
 		if (raw_before == '(' || raw_before == '[' || raw_before == '{')
+			return 0;
+
+		/* A dollar sign stays with what it is before, a percent sign with what it is after. */
+		class_before = linebreak_class_of(raw_before);
+		class_after = linebreak_class_of(after);
+		if (after == '%' && (class_before == LB_AL || class_before == LB_NU))
+			return 0;
+		if (raw_before == '$' && (class_after == LB_AL || class_after == LB_NU))
 			return 0;
 		return 1;
 	}
@@ -378,33 +438,53 @@ text_break_letters(
 	if (forbidden)
 		return 0;
 
+	/* A letter or a digit, each as an ideograph here, keeps a sign after a number or before one with it. */
+	class_before = linebreak_class_of(raw_before);
+	class_after = linebreak_class_of(after);
+	if (class_after == LB_PO &&
+	    (class_before == LB_ID || class_before == LB_AL || class_before == LB_NU || class_before == LB_CJ))
+		return 0;
+	if (class_before == LB_PR &&
+	    (class_after == LB_ID || class_after == LB_AL || class_after == LB_NU || class_after == LB_CJ))
+		return 0;
+
 	/* Anywhere else inside a word may break under break-all. */
 	return 1;
 }
 
 /*
  * Tells whether a justified line may grow beside a code point: a CJK
- * ideograph, kana, fullwidth form or CJK punctuation, between which there
- * are no spaces to grow.  Hangul is spaced by words, so it grows only at
- * its spaces.
+ * ideograph, kana, fullwidth form, CJK punctuation or a symbol as wide,
+ * between which there are no spaces to grow.  Hangul is spaced by words, so
+ * it grows only at its spaces.
  */
 int
 text_justifies_beside(
 	uint32_t code_point)
 {
 	uint32_t raw_code_point;
-	int cjk;
+	size_t middle;
+	size_t first;
+	size_t last;
 
 	/* Strips any internal context flag carried from text_break_previous. */
 	raw_code_point = linebreak_strip_flags(code_point);
 
-	/* Hangul is spaced by words rather than between syllables. */
-	if (raw_code_point >= 0xac00U && raw_code_point <= 0xd7afU)
-		return 0;
+	/* Halves the ranges until the one that could hold the code point is left. */
+	first = 0;
+	last = sizeof(linebreak_justifies) / sizeof(linebreak_justifies[0]);
+	while (first < last) {
+		middle = first + (last - first) / 2U;
+		if (raw_code_point > linebreak_justifies[middle][1])
+			first = middle + 1U;
+		else if (raw_code_point < linebreak_justifies[middle][0])
+			last = middle;
+		else
+			return 1;
+	}
 
-	/* Reports whether the code point is in a CJK block. */
-	cjk = linebreak_is_cjk(raw_code_point);
-	return cjk;
+	/* No range holds it. */
+	return 0;
 }
 
 /* Removes the context bits (LB25's and LB19a's) while preserving sentinel values. */
