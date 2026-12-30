@@ -19,6 +19,7 @@ cat > "$work/test.html" <<'HTML'
 <!DOCTYPE html><meta charset="utf-8"><title>identical text set</title>
 <style id="st">#target { color: rgb(1, 2, 3); }</style>
 <div id="target">abc</div>
+<span id="wide">abc</span>
 <script>
 var failed = 0;
 function check(label, ok, detail) {
@@ -86,10 +87,14 @@ window.addEventListener('load', function () {
 	}
 	console.log('PHASE_SAME_END');
 
+	// The width asked for is the text's own: a block's does not depend on it, and may be known without a layout.
+	var wide = document.getElementById('wide');
+	var before = wide.offsetWidth;
 	console.log('PHASE_DIFF_BEGIN');
-	text.nodeValue = 'abcdef';
-	var w1 = target.offsetWidth;
+	wide.firstChild.nodeValue = 'abcdef';
+	var w1 = wide.offsetWidth;
 	console.log('PHASE_DIFF_END ' + w1);
+	check('changed-text-width', w1 > before, 'got ' + w1 + ' after ' + before);
 
 	console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 });
