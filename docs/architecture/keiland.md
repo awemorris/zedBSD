@@ -2215,8 +2215,11 @@ The window keys act on the window in front of the desktop shown, and do what the
 | Shift+Alt+Down | Minimize to the bar |
 | Shift+Alt+Delete | Ask the window with the keyboard to close |
 | Alt+F4 | The same |
+| Super+Left, Super+Right | Put the window in the left or right half of the screen, where the arrangement's side by side has its two windows |
 
 Up and Down act on a sheet's parent; a dialog with a parent stays where it is. Close acts on the window that has the keyboard, so a sheet or a dialog closes alone. A fullscreen window stays fullscreen at Shift+Alt+Up (F11 and Super+Down leave it), and Shift+Alt+Down puts it away, still fullscreen when it comes back. These keys never reach the application, whether a window moved or not. Where the right Alt is AltGr (US International, French, Spanish and German layouts), only the left Alt counts. They work while the text field of a title bar has the keyboard, also with an input method on.
+
+A window in a half remembers where it was and how large before its first half: Shift+Alt+Up twice, or dragging its title, gives that back. From one half Super with the other arrow goes straight to the other; the same arrow again goes on to the display beside, to its far half, when there is one. A window whose smallest size is wider than half the screen reaches past the middle, one with a largest size keeps to the outer edge, and a window of a fixed size or larger than the whole work area stays where it is. Arranging, resizing by the frame or carrying a window to another display ends the half; full screen and back keeps it, and a change of the screen's size places it in the new half.
 
 ## Screenshots
 

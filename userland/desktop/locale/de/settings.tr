@@ -2000,8 +2000,8 @@ msg	Your account is locked: it cannot have a security key.	Ihr Konto ist gesperr
 msg	That key is no longer registered.	Dieser Schlüssel ist nicht mehr registriert.
 msg	The security key did not answer.	Der Sicherheitsschlüssel hat nicht geantwortet.
 msg	The security key could not be changed.	Der Sicherheitsschlüssel konnte nicht geändert werden.
-msg	Touch your security key, or hold it to the reader.	Schlüssel berühren oder ans Lesegerät halten.
-msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	Schlüssel neu anstecken oder ans Lesegerät halten.
+msg	Touch your security key, or hold it to the reader.	Berühren Sie Ihren Sicherheitsschlüssel oder halten Sie ihn an das Lesegerät.
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	Ziehen Sie den Schlüssel ab und stecken Sie ihn wieder ein (oder halten Sie ihn erneut ans Lesegerät).
 msg	PIN and touch	PIN und Berührung
 msg	Touch only (no PIN)	Nur Berührung (ohne PIN)
 msg	No PIN, and no touch to unlock	Ohne PIN und ohne Berührung zum Entsperren

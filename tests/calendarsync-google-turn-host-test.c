@@ -222,6 +222,7 @@ static void test_answers(void);
 static void test_answer_lost(void);
 static void test_declined(void);
 static void test_parted(void);
+static void test_parted_long(void);
 
 int
 main(
@@ -252,6 +253,7 @@ main(
 	test_answer_lost();
 	test_declined();
 	test_parted();
+	test_parted_long();
 
 	if (failures != 0) {
 		printf("calendarsync-google-turn-test: FAIL (%d)\n", failures);
@@ -1066,6 +1068,77 @@ test_parted(void)
 		check_writes();
 		teardown(watch, accountd, daemon);
 	}
+}
+
+/*
+ * A series with more removed turns than the pages read at once: nothing is
+ * written while the service's list cannot be read to its end, and the new
+ * series has every removed turn once it can.
+ */
+static void
+test_parted_long(void)
+{
+	char home[256];
+	char id[128];
+	struct ol_watch *watch;
+	struct mj_value *body;
+	struct mj_value *lines;
+	struct mj_value *entry;
+	struct op op;
+	struct sent sent;
+	struct tm day;
+	pid_t accountd;
+	pid_t daemon;
+	unsigned at;
+	int found;
+
+	printf("== test_parted_long\n");
+	setup(home, sizeof(home), WEEKLY("w3", "Weekly", "2027-01-12", "\"RRULE:FREQ=WEEKLY;COUNT=60\"", ORGANIZER_ME), NULL, &watch, &accountd, &daemon);
+	stop_daemon(daemon);
+
+	/* The turns of 2027-02-02 to 2027-11-23 go, and the service lists one event a page. */
+	for (at = 3U; at <= 45U; at++) {
+		memset(&day, 0, sizeof(day));
+		day.tm_year = 127;
+		day.tm_mday = 12 + (int)at * 7;
+		day.tm_isdst = -1;
+		(void)timegm(&day);
+		(void)snprintf(id, sizeof(id), "{\"op\":\"event_remove\",\"calendar\":\"" MAIN_CAL "\",\"id\":\"w3_%04d%02d%02dT010000Z\"}",
+			       day.tm_year + 1900, day.tm_mon + 1, day.tm_mday);
+		change(id);
+	}
+	change("{\"op\":\"set\",\"key\":\"page\",\"value\":1}");
+	op_init(&op, "Weekly");
+	op.reach = CE_REACH_LATER;
+	op.name = "20270126T100000";
+	op.title = "Later";
+	op.stopped = 1;
+	submit(home, watch, &op, &sent);
+	daemon = start_daemon(home, NULL);
+	CHECK(sent.count == 2U);
+	sleep_ms(8000);
+	CHECK(write_count("insert", 200) == 0U);
+
+	/* The list can be read whole. */
+	change("{\"op\":\"set\",\"key\":\"page\",\"value\":250}");
+	CHECK(wait_done(home, sent.uuid[0], 60000));
+	CHECK(wait_done(home, sent.uuid[1], 60000));
+	CHECK(write_count("insert", 200) == 1U);
+	body = last_body("insert");
+	lines = body != NULL ? mj_get(body, "recurrence") : NULL;
+	found = 0;
+	for (entry = lines != NULL ? lines->child : NULL; entry != NULL; entry = entry->next) {
+		if (entry->text == NULL || strncmp(entry->text, "EXDATE", 6U) != 0)
+			continue;
+		if (strstr(entry->text, "20270202T100000") != NULL)
+			found++;
+		if (strstr(entry->text, "20271123T100000") != NULL)
+			found++;
+	}
+	CHECK(found == 2);
+	mj_free(body);
+	check_writes();
+	teardown(watch, accountd, daemon);
 }
 
 static void

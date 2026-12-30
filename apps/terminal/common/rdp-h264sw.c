@@ -12,8 +12,8 @@
 
 #include "rdp-decoder.h"
 
-#include "userland/desktop/libmedia/h264sw-decoder.h"
-#include "userland/desktop/libmedia/vcodec-nal.h"
+#include "userland/desktop/libmedia/h264/h264sw-decoder.h"
+#include "userland/desktop/libmedia/video/vcodec-nal.h"
 #include "userland/desktop/librdp/rdp.h"
 
 #include <errno.h>

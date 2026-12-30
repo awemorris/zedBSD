@@ -213,6 +213,9 @@ unsigned kwl_window_output(struct kwl_object *surface) { (void)surface; return 0
 int kwl_title_tap_release(struct kwl_title_tap *tap, int32_t x, int32_t y, const void **window) { (void)tap; (void)x; (void)y; (void)window; return 0; }
 int kwl_arrange_key_swap(struct kwl_server *server, struct kwl_object *surface, uint32_t key, uint32_t state, int super) { (void)server; (void)surface; (void)key; (void)state; (void)super; return 0; }
 int kwl_half_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
+int kwl_half_place(struct kwl_server *server, struct kwl_object *surface, unsigned side, unsigned slot, const char *via) { (void)server; (void)surface; (void)side; (void)slot; (void)via; return 0; }
+int kwl_half_drag(struct kwl_server *server, struct kwl_object *surface) { (void)server; (void)surface; return 0; }
+void kwl_half_output_resized(struct kwl_server *server, unsigned slot) { (void)server; (void)slot; }
 
 /* The fakes of the compositor's other parts that the path reaches. */
 struct kwl_object *kwl_sheet_parent(const struct kwl_object *surface) { (void)surface; return NULL; }

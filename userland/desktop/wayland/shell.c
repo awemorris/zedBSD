@@ -94,6 +94,7 @@
 #include "layout.h"
 #include "edge.h"
 #include "arrange.h"
+#include "half.h"
 #include "../artwork/theme-colors.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 
@@ -220,8 +221,12 @@ static uint32_t desktop_key_eaten;
 #define DOCK_MS			120U
 #define LAUNCH_MS		220U
 
-/* The kind of the animation that is not a dock or an undock: a launched window growing from its icon (ws035-p071). */
+/*
+ * The kinds of the animations that are not a dock or an undock: a launched
+ * window growing from its icon, and a window placed elsewhere sliding there.
+ */
 #define ANIM_LAUNCH		2U
+#define ANIM_GLIDE		3U
 #define DOUBLE_CLICK_MS		400U
 #define PULL_DISTANCE		48
 
@@ -524,6 +529,7 @@ static int click_quick(struct kwl_server *server, struct kwl_object *surface, ui
 static int click_docked_third(struct kwl_server *server);
 static void window_resized(struct kwl_object *surface);
 static int window_waits_size(const struct kwl_object *surface);
+static void window_restore_half(struct kwl_object *surface);
 static void anim_begin(struct kwl_server *server, struct kwl_object *surface, unsigned kind, const struct shell_rect *from, const struct shell_rect *to, unsigned configure);
 static void anim_finish(struct kwl_server *server);
 static void window_lower(struct kwl_server *server, struct kwl_object *surface, const char *via);
@@ -3069,6 +3075,9 @@ kwl_glass_output_resized(
 		}
 	}
 
+	/* The windows in a half, in the halves of the new work area (half-shell.c). */
+	kwl_half_output_resized(server, KWL_PLANE_ANCHOR);
+
 	/* The anchor's arranged desktops, arranged again in its new work area (arrange-shell.c, ws177-p036). */
 	kwl_arrange_output_resized(server, KWL_PLANE_ANCHOR);
 
@@ -3293,6 +3302,7 @@ kwl_glass_place_body(
 	surface->window_height = (uint32_t)height;
 	surface->placed = 1;
 	surface->restore_default = 0U;
+	surface->half = KWL_HALF_NONE;
 	server->dirty = 1;
 
 	/* The client draws that size; until it does, its image is drawn at it. */
@@ -3326,6 +3336,34 @@ kwl_glass_dock_window(
 {
 	/* Back to where its slot is when it floats again. */
 	window_dock(server, surface, surface->x, surface->y, via);
+}
+
+/*
+ * Slides a window already at its new place from the rectangle it was drawn
+ * in (x, y, width, height of its body) to that place.  The client has been
+ * told its size already.
+ */
+void
+kwl_glass_glide(
+	struct kwl_server *server,
+	struct kwl_object *surface,
+	const int32_t from[4])
+{
+	struct shell_rect start;
+	struct shell_rect end;
+
+	/* Where the body was drawn, and where the window is now. */
+	start.x = from[0];
+	start.y = from[1];
+	start.width = from[2];
+	start.height = from[3];
+	end.x = surface->x;
+	end.y = surface->y;
+	end.width = (int32_t)surface->window_width;
+	end.height = (int32_t)surface->window_height;
+
+	/* Succeeded: slides there. */
+	anim_begin(server, surface, ANIM_GLIDE, &start, &end, 0U);
 }
 
 /*
@@ -4079,9 +4117,11 @@ draw_window(
 		return;
 	}
 
-	/* A window a launch from Home started grows out of the icon; its title bar fades in on it. */
-	if (server->anim == surface && server->anim_docking == ANIM_LAUNCH) {
+	/* A window a launch from Home started grows out of the icon, its title bar fading in; one placed elsewhere slides with its title. */
+	if (server->anim == surface && server->anim_docking >= ANIM_LAUNCH) {
 		t = animation_progress(server);
+		if (server->anim_docking == ANIM_GLIDE)
+			t = 1.0f;
 		draw_body(server, command, surface, &body, focused);
 		floating_title(&body, &panel);
 		draw_title_bar(server, command, surface, &panel, t, t, focused);
@@ -6770,6 +6810,9 @@ window_dock(
 	surface->restore_height = geometry_height;
 	body_rect(server, surface, &from);
 
+	/* A window in a half comes back to where it was before the half. */
+	window_restore_half(surface);
+
 	/* Docked: told the docked space, drawn there (a window of one size in its middle). */
 	surface->maximized = 1;
 	docked_rect(server, window_slot(surface), &to);
@@ -6891,6 +6934,27 @@ window_resized(
 
 	/* Succeeded: the window waits for its image of the new size. */
 	return;
+}
+
+/*
+ * Gives a window in a half the place and size it had before the half as the
+ * ones it comes back to, and forgets the half.
+ */
+static void
+window_restore_half(
+	struct kwl_object *surface)
+{
+	/* Only a window in a half. */
+	if (surface->half == KWL_HALF_NONE)
+		return;
+
+	/* The place and size it had before. */
+	surface->restore_default = 0U;
+	surface->restore_x = surface->half_x;
+	surface->restore_y = surface->half_y;
+	surface->restore_width = surface->half_width;
+	surface->restore_height = surface->half_height;
+	surface->half = KWL_HALF_NONE;
 }
 
 /* Tells whether a window docked or brought back still waits, for a while, for its client's image of the size it was sent. */
@@ -9897,6 +9961,9 @@ kwl_glass_unfullscreen_docks(
 		} else {
 			dock_restore_default(server, surface);
 		}
+
+		/* One in a half comes back to where it was before the half. */
+		window_restore_half(surface);
 	}
 
 	/* Docked: the space under the system bar, less what the on-screen keyboard's panel takes. */
@@ -11053,6 +11120,11 @@ glass_motion_take(
 	if (still)
 		return 1;
 
+	/* A window in a half takes its size back once dragged a little (half-shell.c). */
+	still = kwl_half_drag(server, surface);
+	if (still)
+		return 1;
+
 	/* The body follows the pointer; the title bar stays below the system bar (below the head's top on a head). */
 	measured = drag_measured(server);
 	if (measured)
@@ -11170,6 +11242,12 @@ display_move_key(
 	target = kwl_plane_neighbour(outputs, count, surface->output, direction);
 	if (target < 0) {
 		printf("KWL WINDOW output none surface=%u direction=%d why=key\n", surface->id, direction);
+		return 1;
+	}
+
+	/* A window in a half goes to the same half of the display beside. */
+	if (surface->half != KWL_HALF_NONE) {
+		(void)kwl_half_place(server, surface, surface->half, (unsigned)target, "move-key");
 		return 1;
 	}
 
@@ -11594,9 +11672,9 @@ kwl_glass_anim_picturable(
 	int centred;
 	int gliding;
 
-	/* A dock, an undock or a pull springing back, not a launch from Home. */
+	/* A dock, an undock or a pull springing back, not a launch from Home nor a slide elsewhere. */
 	surface = server->anim;
-	if (surface == NULL || server->anim_docking == ANIM_LAUNCH)
+	if (surface == NULL || server->anim_docking >= ANIM_LAUNCH)
 		return 0;
 
 	/* App Home closed and still, nothing else moving or covering the screen. */
