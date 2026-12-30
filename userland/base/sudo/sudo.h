@@ -74,7 +74,7 @@
 
 /* What --passkey came to (passkey_authenticate). */
 #define PASSKEY_SIGNED			0	/* the security key signed the caller in */
-#define PASSKEY_USE_PASSWORD		1	/* no PIN and no key: the password is asked, why said when there is a reason */
+#define PASSKEY_USE_PASSWORD		1	/* not signed in: the password is asked, why said when there is a reason */
 #define PASSKEY_GIVEN_UP		2	/* a PIN's prompt was given up: nothing runs */
 #define PASSKEY_SIGNED_PIN		3	/* the account's PIN signed the caller in */
 

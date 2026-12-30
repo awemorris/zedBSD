@@ -8,8 +8,8 @@
 /*
  * sudo --passkey: the caller is known by the account's PIN or by a security
  * key registered for the account, checked by /usr/sbin/passkey
- * (docs/architecture/security.md, "sudo").  They are those of this machine,
- * and a session over SSH asks them too.  Whatever keeps one from being used
+ * (docs/architecture/security.md, "sudo").  The PIN and the keys are those of
+ * this machine, and a session over SSH asks them too.  Whatever keeps one from being used
  * says why in one line and leaves the next way: the key after the PIN, the
  * password after both.
  *
