@@ -12,6 +12,7 @@
 #ifndef KERN_BC_RUN_H
 #define KERN_BC_RUN_H
 
+#include "userland/base/bc/array.h"
 #include "userland/base/bc/decimal.h"
 #include "userland/base/bc/program.h"
 
@@ -23,15 +24,24 @@ struct bc_variable {
 	struct bc_decimal value;
 };
 
+/* One array of the program; its name is apart from the variables'. */
+struct bc_named_array {
+	char *name;
+	struct bc_array array;
+};
+
 /*
- * The state of the program from one line to the next: the variables, scale,
- * ibase and obase, the column of the output line, the source of the lines
- * being run, and whether a statement failed.
+ * The state of the program from one line to the next: the variables, the
+ * arrays, scale, ibase and obase, the column of the output line, the source
+ * of the lines being run, and whether a statement failed.
  */
 struct bc_machine {
 	struct bc_variable *variables;
 	size_t count;
 	size_t capacity;
+	struct bc_named_array *arrays;
+	size_t array_count;
+	size_t array_capacity;
 	size_t scale;
 	unsigned ibase;
 	unsigned obase;

@@ -28,6 +28,12 @@
 #define RUN_IBASE_MAXIMUM	16
 #define RUN_OBASE_MAXIMUM	100
 
+/* A variable or an element about to be read or written. */
+struct run_target {
+	const struct bc_node *node;
+	size_t index;		/* of an element */
+};
+
 /* How a run goes on after a statement. */
 enum run_flow {
 	RUN_NEXT,
@@ -52,8 +58,12 @@ static int compare_values(struct bc_machine *machine, const struct bc_node *node
 static int evaluate_assignment(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
 static int evaluate_adjust(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
 static int evaluate_call_of(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
+static int resolve_target(struct bc_machine *machine, const struct bc_node *node, struct run_target *target);
+static int read_target(struct bc_machine *machine, const struct run_target *target, struct bc_decimal *result);
+static int write_target(struct bc_machine *machine, const struct run_target *target, struct bc_decimal *value);
 static int read_variable(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *result);
 static int write_variable(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *value);
+static struct bc_array *find_array(struct bc_machine *machine, const char *name, int create);
 static int set_special(struct bc_machine *machine, const struct bc_node *node, struct bc_decimal *value);
 static struct bc_variable *find_variable(struct bc_machine *machine, const char *name, int create);
 static int print_value(struct bc_machine *machine, const struct bc_node *node, const struct bc_decimal *value);
@@ -94,6 +104,16 @@ bc_machine_free(
 	machine->variables = NULL;
 	machine->count = 0;
 	machine->capacity = 0;
+
+	/* Each array and their table. */
+	for (index = 0; index < machine->array_count; index++) {
+		free(machine->arrays[index].name);
+		bc_array_free(&machine->arrays[index].array);
+	}
+	free(machine->arrays);
+	machine->arrays = NULL;
+	machine->array_count = 0;
+	machine->array_capacity = 0;
 }
 
 /*
@@ -328,6 +348,7 @@ evaluate(
 	const struct bc_node *node,
 	struct bc_decimal *result)
 {
+	struct run_target target;
 	int binary;
 	int status;
 
@@ -351,7 +372,10 @@ evaluate(
 	case BC_SCALE:
 	case BC_IBASE:
 	case BC_OBASE:
-		status = read_variable(machine, node, result);
+	case BC_ELEMENT:
+		status = resolve_target(machine, node, &target);
+		if (status == 0)
+			status = read_target(machine, &target, result);
 		break;
 	case BC_NEGATE:
 		status = evaluate(machine, node->left, result);
@@ -558,9 +582,9 @@ compare_values(
 }
 
 /*
- * = and op=: the value stored is the value of the assignment.  op= takes the
- * value the variable has before the right side is evaluated, as bc of other
- * systems does.
+ * = and op=: the value stored is the value of the assignment.  The index of an
+ * element is evaluated once, first; op= takes the value the target has before
+ * the right side is evaluated, as bc of other systems does.
  */
 static int
 evaluate_assignment(
@@ -568,12 +592,18 @@ evaluate_assignment(
 	const struct bc_node *node,
 	struct bc_decimal *result)
 {
+	struct run_target target;
 	struct bc_decimal value;
 	int status;
 
-	/* op= starts from the value the variable has. */
+	/* Where the value goes. */
+	status = resolve_target(machine, node->left, &target);
+	if (status != 0)
+		return -1;
+
+	/* op= starts from the value it has. */
 	if (node->operation != BC_ASSIGN) {
-		status = read_variable(machine, node->left, result);
+		status = read_target(machine, &target, result);
 		if (status != 0)
 			return -1;
 	}
@@ -598,8 +628,8 @@ evaluate_assignment(
 	if (status != 0)
 		return -1;
 
-	/* The variable takes it, within its range for scale, ibase and obase. */
-	status = write_variable(machine, node->left, result);
+	/* The target takes it, within its range for scale, ibase and obase. */
+	status = write_target(machine, &target, result);
 	if (status != 0)
 		return -1;
 
@@ -607,21 +637,25 @@ evaluate_assignment(
 	return 0;
 }
 
-/* ++ and --: the variable changes by one; a postfix one gives the old value. */
+/* ++ and --: the target changes by one; a postfix one gives the old value. */
 static int
 evaluate_adjust(
 	struct bc_machine *machine,
 	const struct bc_node *node,
 	struct bc_decimal *result)
 {
+	struct run_target target;
 	struct bc_decimal one;
 	struct bc_decimal changed;
 	int status;
 
 	/* The value it has, and one more or less. */
+	status = resolve_target(machine, node->left, &target);
+	if (status != 0)
+		return -1;
 	bc_decimal_init(&one);
 	bc_decimal_init(&changed);
-	status = read_variable(machine, node->left, result);
+	status = read_target(machine, &target, result);
 	if (status != 0)
 		goto done;
 	status = bc_decimal_from_long(&one, 1);
@@ -634,7 +668,7 @@ evaluate_adjust(
 	status = apply(machine, node, node->operation, &changed, &one);
 	if (status != 0)
 		goto done;
-	status = write_variable(machine, node->left, &changed);
+	status = write_target(machine, &target, &changed);
 	if (status != 0)
 		goto done;
 
@@ -694,6 +728,122 @@ evaluate_call_of(
 			report(machine, node, "square root of a negative number");
 		else
 			report_errno(machine, node);
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Finds the variable or element of a node, the index of an element with it. */
+static int
+resolve_target(
+	struct bc_machine *machine,
+	const struct bc_node *node,
+	struct run_target *target)
+{
+	struct bc_decimal value;
+	long index;
+	int status;
+
+	/* A variable is the node alone. */
+	target->node = node;
+	target->index = 0;
+	if (node->kind != BC_ELEMENT)
+		return 0;
+
+	/* The integer part of the index. */
+	bc_decimal_init(&value);
+	status = evaluate(machine, node->left, &value);
+	if (status != 0) {
+		bc_decimal_free(&value);
+		return -1;
+	}
+	errno = 0;
+	index = -1;
+	status = bc_decimal_to_long(&value, &index);
+	bc_decimal_free(&value);
+	if (status != 0 && errno != ERANGE) {
+		report_errno(machine, node);
+		return -1;
+	}
+	if (status != 0 || index < 0 || index >= (long)BC_ARRAY_ELEMENTS) {
+		report(machine, node, "array index out of range");
+		return -1;
+	}
+
+	/* Succeeded. */
+	target->index = (size_t)index;
+	return 0;
+}
+
+/* The value of a target. */
+static int
+read_target(
+	struct bc_machine *machine,
+	const struct run_target *target,
+	struct bc_decimal *result)
+{
+	const struct bc_decimal *element;
+	struct bc_array *array;
+	int status;
+
+	/* A variable. */
+	if (target->node->kind != BC_ELEMENT) {
+		status = read_variable(machine, target->node, result);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* An element never assigned is zero. */
+	array = find_array(machine, target->node->text, 0);
+	if (array == NULL)
+		return 0;
+	element = bc_array_read(array, target->index);
+	if (element == NULL)
+		return 0;
+	status = bc_decimal_copy(result, element);
+	if (status != 0) {
+		report_errno(machine, target->node);
+		return -1;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Gives a target a value. */
+static int
+write_target(
+	struct bc_machine *machine,
+	const struct run_target *target,
+	struct bc_decimal *value)
+{
+	struct bc_decimal *element;
+	struct bc_array *array;
+	int status;
+
+	/* A variable. */
+	if (target->node->kind != BC_ELEMENT) {
+		status = write_variable(machine, target->node, value);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* The element, made when it is past the held ones. */
+	array = find_array(machine, target->node->text, 1);
+	element = NULL;
+	if (array != NULL)
+		element = bc_array_element(array, target->index);
+	if (element == NULL) {
+		report(machine, target->node, "out of memory");
+		return -1;
+	}
+	status = bc_decimal_copy(element, value);
+	if (status != 0) {
+		report_errno(machine, target->node);
 		return -1;
 	}
 
@@ -883,6 +1033,50 @@ find_variable(
 	bc_decimal_init(&variable->value);
 	machine->count++;
 	return variable;
+}
+
+/* Finds an array by name, making it when asked; NULL when there is none. */
+static struct bc_array *
+find_array(
+	struct bc_machine *machine,
+	const char *name,
+	int create)
+{
+	struct bc_named_array *arrays;
+	struct bc_named_array *named;
+	size_t capacity;
+	size_t index;
+	char *copy;
+	int compare;
+
+	/* The one of that name. */
+	for (index = 0; index < machine->array_count; index++) {
+		compare = strcmp(machine->arrays[index].name, name);
+		if (compare == 0)
+			return &machine->arrays[index].array;
+	}
+	if (!create)
+		return NULL;
+
+	/* Room for one more. */
+	if (machine->array_count == machine->array_capacity) {
+		capacity = machine->array_capacity * 2U + 8U;
+		arrays = realloc(machine->arrays, capacity * sizeof(*arrays));
+		if (arrays == NULL)
+			return NULL;
+		machine->arrays = arrays;
+		machine->array_capacity = capacity;
+	}
+	copy = strdup(name);
+	if (copy == NULL)
+		return NULL;
+
+	/* Succeeded: a new one, empty. */
+	named = &machine->arrays[machine->array_count];
+	named->name = copy;
+	bc_array_init(&named->array);
+	machine->array_count++;
+	return &named->array;
 }
 
 /* Writes a value and the newline after it. */

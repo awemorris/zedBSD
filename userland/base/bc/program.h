@@ -48,7 +48,8 @@ enum bc_node_kind {
 	BC_BREAK,
 	BC_CONTINUE,
 	BC_RETURN,		/* left the value, NULL for none */
-	BC_STRING		/* a string written as it is, in text */
+	BC_STRING,		/* a string written as it is, in text */
+	BC_ELEMENT		/* an element of the array text, left the index */
 };
 
 /* One node of a statement.  The tree owns its children and its text. */

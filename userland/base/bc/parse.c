@@ -63,6 +63,7 @@ static struct bc_node *parse_power(struct parser *parser);
 static struct bc_node *parse_unary(struct parser *parser);
 static struct bc_node *parse_primary(struct parser *parser);
 static struct bc_node *parse_variable(struct parser *parser);
+static struct bc_node *parse_element(struct parser *parser, struct bc_node *node);
 static struct bc_node *parse_prefix_adjust(struct parser *parser);
 static struct bc_node *parse_postfix(struct parser *parser, struct bc_node *target);
 static struct bc_node *parse_group(struct parser *parser);
@@ -877,10 +878,16 @@ parse_variable(
 	struct bc_node *node;
 	enum bc_token kind;
 
-	/* A named one keeps its name. */
+	/* A named one keeps its name, and [ makes it an element of an array. */
 	kind = peek(parser);
 	if (kind == BC_TOKEN_NAME) {
 		node = new_text_node(parser, BC_VARIABLE);
+		if (node == NULL)
+			return NULL;
+		kind = peek(parser);
+		if (kind != BC_TOKEN_LEFT_BRACKET)
+			return node;
+		node = parse_element(parser, node);
 		return node;
 	}
 
@@ -893,6 +900,39 @@ parse_variable(
 		node = new_node(parser, BC_OBASE, NULL, NULL);
 	if (node != NULL)
 		bc_lexer_take(parser->lexer);
+	return node;
+}
+
+/* [index] after the name of an array; the node becomes the element. */
+static struct bc_node *
+parse_element(
+	struct parser *parser,
+	struct bc_node *node)
+{
+	int entered;
+	int status;
+
+	/* The index, which nests like a group. */
+	bc_lexer_take(parser->lexer);
+	entered = enter(parser);
+	if (!entered) {
+		bc_node_free(node);
+		return NULL;
+	}
+	node->kind = BC_ELEMENT;
+	node->left = parse_expression(parser);
+	parser->depth--;
+	if (node->left == NULL) {
+		bc_node_free(node);
+		return NULL;
+	}
+	status = expect(parser, BC_TOKEN_RIGHT_BRACKET);
+	if (status != 0) {
+		bc_node_free(node);
+		return NULL;
+	}
+
+	/* Succeeded: the element. */
 	return node;
 }
 
@@ -1108,8 +1148,8 @@ static int
 is_assignable(
 	const struct bc_node *node)
 {
-	/* The variables. */
-	if (node->kind == BC_VARIABLE)
+	/* The variables and the elements of arrays. */
+	if (node->kind == BC_VARIABLE || node->kind == BC_ELEMENT)
 		return 1;
 	if (node->kind == BC_SCALE)
 		return 1;
