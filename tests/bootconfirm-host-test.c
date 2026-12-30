@@ -11,8 +11,9 @@
  * A directory stands for the volume.  write, fsync, unlinkat and an openat
  * for writing are counted, so that a child process can stop just before the n-th of them
  * (and, for a write, halfway through it), which is what a power cut leaves.
- * They can also be made to fail or to do nothing.  The mark of the graphical
- * login, the accounting records and init's answer are stood in for too.
+ * They can also be made to fail or to do nothing.  The volume's free space, the
+ * mark of the graphical login, the accounting records and init's answer are
+ * stood in for.
  *
  *   sh tests/bootconfirm-host-test.sh [WORKDIR]
  */
@@ -44,7 +45,7 @@ static int test_openat(int directory, const char *name, int flags, ...);
 static ssize_t test_write(int descriptor, const void *bytes, size_t size);
 static int test_fsync(int descriptor);
 static int test_unlinkat(int directory, const char *name, int flags);
-static int test_fstatvfs(int descriptor, struct statvfs *information) __attribute__((unused));
+static int test_fstatvfs(int descriptor, struct statvfs *information);
 static struct dirent *test_readdir(DIR *stream);
 static void test_syslog(int priority, const char *format, ...);
 
