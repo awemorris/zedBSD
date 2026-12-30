@@ -3483,10 +3483,7 @@ task_same_folder(
 	return 1;
 }
 
-/*
- * Tells whether an item is in a trash of this computer, at any depth.  A
- * cloud service keeps a trash of its own, so its folders never count.
- */
+/* Tells whether an item is in a trash of this computer, at any depth (never in a cloud service's folders). */
 static int
 task_in_trash(
 	const char *path)
@@ -3495,28 +3492,21 @@ task_in_trash(
 	char trash[FM_OPS_PATH_MAX];
 	char *slash;
 	int error;
-	int cloud;
 
-	/* The service's folders. */
-	cloud = fm_mounts_is_cloud(path);
-	if (cloud != 0)
+	/* The service has a trash of its own. */
+	error = fm_path_copy(current, sizeof(current), path);
+	if (error != 0 || fm_mounts_is_cloud(path) != 0)
 		return 0;
 
 	/* The item, then each folder above it. */
-	error = fm_path_copy(current, sizeof(current), path);
-	if (error != 0)
-		return 0;
-	for (;;) {
+	do {
 		error = fm_trash_of(current, trash, sizeof(trash));
 		if (error == 0)
 			return 1;
-
-		/* The folder above, until the root. */
 		slash = strrchr(current, '/');
-		if (slash == NULL || slash == current)
-			break;
-		*slash = '\0';
-	}
+		if (slash != NULL)
+			*slash = '\0';
+	} while (slash != NULL);
 
 	/* No trash holds it. */
 	return 0;
