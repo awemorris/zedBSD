@@ -1075,6 +1075,14 @@ test_nothing(
 	home_look(&home, ANSWER_TAKE);
 	nothing = cs_alarms_nothing(home.alarms);
 	CHECK(nothing == 0);
+
+	/* An event months ahead is one to come. */
+	home_event(&home, "Work", "b.ics", "b", "Months ahead", NOON + 200 * 86400);
+	cs_alarms_test_clock = NOON + 761;
+	home_look(&home, ANSWER_TAKE);
+	nothing = cs_alarms_nothing(home.alarms);
+	CHECK(nothing == 0);
+	CHECK(cs_alarms_next(home.alarms) == NOON + 200 * 86400);
 }
 
 /* An account with one change of a moved event, blocked with a word. */

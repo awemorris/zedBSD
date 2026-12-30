@@ -320,9 +320,12 @@ times are looked at every minute and every file's size and time every five
 minutes, and only what changed is read again; the tables are read again when a
 round wrote them.  Which calendar is shown or quiet is the user's choice, read
 only (a folder of the user's own that no window has looked at yet stays
-silent).  The thread waits to the next alarm, a minute at most.
+silent).  The thread waits to the next alarm, a minute at most; an event of
+this computer added with its alarm less than a minute away is so told by the
+window, or up to a minute late.
 
-The thread offers what is due to the daemon's main thread, which posts the
+The thread offers what is due to the daemon's main thread, waking it
+(`ol_daemon_tick_soon`), which posts the
 notifications with the words of the desktop's language (catalog `calendar`);
 only when the desktop took every one are they marked told.  One not taken in
 time is offered again at once; one refused or not answered, a minute on.  A
@@ -336,9 +339,9 @@ while the setting `calendar.background` (0 or 1, on at first) is 1, so that the
 alarms of this computer's events are told with the window closed.  Calendar
 writes it, only when the value changes, as it looks at its alarms (at its
 start, after a change of the events and after a calendar is hidden or made
-quiet): 1 while an alarm is to come, of this computer's events or an account's,
-of a calendar that is shown and not quiet; a repeating event without an end
-always has one to come.  The daemon writes only 0, once a look of its thread
+quiet): 1 while an alarm is to come within ten years (`ce_ring_next`), of this
+computer's events or an account's, of a calendar that is shown and not quiet; a
+repeating event without an end so has one to come.  The daemon writes only 0, once a look of its thread
 finds no alarm to come; it then ends by the common daemon's idle rule, or the
 compositor stops it, unless an account keeps it.
 
