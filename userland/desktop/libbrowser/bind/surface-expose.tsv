@@ -149,10 +149,10 @@ R	CSSAnimation	global:Animation
 X	SVGUnitTypes	lazy	illegal	none
 X	SVGTransformList	lazy	illegal	wrap
 X	SVGTransform	lazy	illegal	wrap
-X	SVGStringList	lazy	illegal	none
+X	SVGStringList	lazy	illegal	wrap
 X	SVGRect	lazy	illegal	wrap
 X	SVGPreserveAspectRatio	lazy	illegal	wrap
-X	SVGPointList	lazy	illegal	none
+X	SVGPointList	lazy	illegal	wrap
 X	SVGPoint	lazy	illegal	wrap
 X	SVGNumberList	lazy	illegal	none
 X	SVGNumber	lazy	illegal	wrap
@@ -452,10 +452,10 @@ M	SVGRadialGradientElement	r	native:bind_svg_reflect_length
 M	SVGRadialGradientElement	fx	native:bind_svg_reflect_length
 M	SVGRadialGradientElement	fy	native:bind_svg_reflect_length
 M	SVGRadialGradientElement	fr	native:bind_svg_reflect_length
-M	SVGPolylineElement	points	absent
-M	SVGPolylineElement	animatedPoints	absent
-M	SVGPolygonElement	points	absent
-M	SVGPolygonElement	animatedPoints	absent
+M	SVGPolylineElement	points	native:bind_svg_reflect_points
+M	SVGPolylineElement	animatedPoints	native:bind_svg_reflect_animated_points
+M	SVGPolygonElement	points	native:bind_svg_reflect_points
+M	SVGPolygonElement	animatedPoints	native:bind_svg_reflect_animated_points
 M	SVGPatternElement	patternUnits	native:bind_svg_reflect_enumeration
 M	SVGPatternElement	patternContentUnits	native:bind_svg_reflect_enumeration
 M	SVGPatternElement	patternTransform	native:bind_svg_reflect_transforms
@@ -466,16 +466,16 @@ M	SVGPatternElement	height	native:bind_svg_reflect_length
 M	SVGPatternElement	viewBox	native:bind_svg_reflect_rect
 M	SVGPatternElement	preserveAspectRatio	native:bind_svg_reflect_aspect
 M	SVGPatternElement	href	native:bind_svg_reflect_href
-M	SVGPatternElement	requiredExtensions	absent
-M	SVGPatternElement	systemLanguage	absent
+M	SVGPatternElement	requiredExtensions	native:bind_svg_reflect_strings
+M	SVGPatternElement	systemLanguage	native:bind_svg_reflect_strings
 M	SVGMaskElement	maskUnits	native:bind_svg_reflect_enumeration
 M	SVGMaskElement	maskContentUnits	native:bind_svg_reflect_enumeration
 M	SVGMaskElement	x	native:bind_svg_reflect_length
 M	SVGMaskElement	y	native:bind_svg_reflect_length
 M	SVGMaskElement	width	native:bind_svg_reflect_length
 M	SVGMaskElement	height	native:bind_svg_reflect_length
-M	SVGMaskElement	requiredExtensions	absent
-M	SVGMaskElement	systemLanguage	absent
+M	SVGMaskElement	requiredExtensions	native:bind_svg_reflect_strings
+M	SVGMaskElement	systemLanguage	native:bind_svg_reflect_strings
 M	SVGMarkerElement	refX	native:bind_svg_reflect_length
 M	SVGMarkerElement	refY	native:bind_svg_reflect_length
 M	SVGMarkerElement	markerUnits	native:bind_svg_reflect_enumeration
@@ -698,8 +698,8 @@ M	SVGAnimationElement	targetElement	absent
 M	SVGAnimationElement	onbegin	absent
 M	SVGAnimationElement	onend	absent
 M	SVGAnimationElement	onrepeat	absent
-M	SVGAnimationElement	requiredExtensions	absent
-M	SVGAnimationElement	systemLanguage	absent
+M	SVGAnimationElement	requiredExtensions	native:bind_svg_reflect_strings
+M	SVGAnimationElement	systemLanguage	native:bind_svg_reflect_strings
 M	SVGAnimationElement	beginElement	absent
 M	SVGAnimationElement	beginElementAt	absent
 M	SVGAnimationElement	endElement	absent
@@ -872,6 +872,26 @@ M	SVGTransformList	insertItemBefore	script:svg-values
 M	SVGTransformList	removeItem	script:svg-values
 M	SVGTransformList	replaceItem	script:svg-values
 M	SVGTransformList	@@iterator	script:svg-values
+M	SVGPointList	length	script:svg-values
+M	SVGPointList	numberOfItems	script:svg-values
+M	SVGPointList	appendItem	script:svg-values
+M	SVGPointList	clear	script:svg-values
+M	SVGPointList	getItem	script:svg-values
+M	SVGPointList	initialize	script:svg-values
+M	SVGPointList	insertItemBefore	script:svg-values
+M	SVGPointList	removeItem	script:svg-values
+M	SVGPointList	replaceItem	script:svg-values
+M	SVGPointList	@@iterator	script:svg-values
+M	SVGStringList	length	script:svg-values
+M	SVGStringList	numberOfItems	script:svg-values
+M	SVGStringList	appendItem	script:svg-values
+M	SVGStringList	clear	script:svg-values
+M	SVGStringList	getItem	script:svg-values
+M	SVGStringList	initialize	script:svg-values
+M	SVGStringList	insertItemBefore	script:svg-values
+M	SVGStringList	removeItem	script:svg-values
+M	SVGStringList	replaceItem	script:svg-values
+M	SVGStringList	@@iterator	script:svg-values
 
 # Geometry: the values are made by the script group "geometry" (bind/surface-js/geometry.js).
 X	DOMPointReadOnly	lazy	script:geometry	wrap

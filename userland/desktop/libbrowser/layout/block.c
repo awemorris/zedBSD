@@ -459,7 +459,7 @@ layout_block_beside(
 			frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 			frame_y = sizing;
 		}
-		ratio_height = (layout_unit)((float)(box->width + frame_x) / box->style->aspect_ratio) - frame_y;
+		ratio_height = layout_from_units((float)(box->width + frame_x) / box->style->aspect_ratio) - frame_y;
 		if (ratio_height < 0)
 			ratio_height = 0;
 		ratio_floor = block_ratio_floor(tree, box);
@@ -738,7 +738,7 @@ layout_block_beside(
 
 	/* An outside-marker list item with no laid-out lines takes at least one line height so consecutive markers do not overlap. */
 	if (box->style->display == CSS_DISPLAY_LIST_ITEM &&
-	    box->style->list_style != CSS_LIST_NONE &&
+	    layout_has_marker(box) &&
 	    !box->style->list_style_inside &&
 	    (layout_containment(box) & 1U) == 0 &&
 	    !block_has_descendant_line(box, 0)) {
@@ -797,8 +797,9 @@ layout_block_beside(
 	if (table && box->height < content_height)
 		box->height = content_height;
 
-	/* A <button> centers its content in the height it was given beyond it. */
-	layout_center_button(box, content_height);
+	/* A <button> centers its content in the height it was given beyond it; a grid or a flex one has aligned it already. */
+	if (!ratio_shares)
+		layout_center_button(box, content_height);
 
 	/* What the layout was made with, for a later tree to take the content as it is. */
 	layout_reuse_record(tree, box, containing_width, room, own_context, floats_before);

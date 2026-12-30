@@ -395,6 +395,7 @@ struct notes_page {
 #define NOTES_UNDO_ADD_PAGE		3U
 #define NOTES_UNDO_ERASE_PARTS		4U
 #define NOTES_UNDO_EDIT_OBJECT		5U
+#define NOTES_UNDO_REMOVE_PAGE		6U
 
 /*
  * One change the undo history can take back.
@@ -403,7 +404,8 @@ struct notes_page {
  * strokes are kept with the places they were removed from, in the order
  * they were removed.  owned says whether the entry holds the strokes (or
  * the page) now: the strokes of a removal while it stands, the stroke of an
- * addition or the page of a page's addition while they are taken back.
+ * addition or the page of a page's addition while they are taken back, and
+ * the page of a page's removal while it stands.
  *
  * An eraser drag that cuts strokes (NOTES_UNDO_ERASE_PARTS) is kept as the
  * primitive changes it made, in order: each stroke taken off a page and
@@ -591,6 +593,8 @@ int notes_document_add_stroke_at(struct notes_document *document, size_t page, s
 int notes_document_seen_at(const struct notes_document *document, size_t page, float x, float y, size_t *index);
 int notes_stroke_contains(struct notes_stroke *stroke, float x, float y, int seen_only);
 int notes_document_add_page(struct notes_document *document, size_t index);
+int notes_document_delete_page(struct notes_document *document, size_t index);
+int notes_document_restore_page(struct notes_document *document, size_t index, struct notes_page *page);
 void notes_document_erase_begin(struct notes_document *document);
 int notes_document_erase_at(struct notes_document *document, size_t page, float x, float y, float radius, size_t *removed);
 int notes_document_erase_parts_at(struct notes_document *document, size_t page, float x, float y, float radius, size_t *cut);
@@ -672,6 +676,7 @@ const char *notes_journal_document_path(const struct notes_journal *journal);
 int notes_journal_add_stroke(struct notes_journal *journal, const struct notes_document *document, size_t page, size_t place, const struct notes_stroke *stroke);
 int notes_journal_remove_stroke(struct notes_journal *journal, const struct notes_document *document, size_t page, uint32_t id);
 int notes_journal_add_page(struct notes_journal *journal, const struct notes_document *document, size_t index);
+int notes_journal_rewrite(struct notes_journal *journal, const struct notes_document *document);
 int notes_journal_remove_page(struct notes_journal *journal, const struct notes_document *document, size_t index);
 int notes_journal_discard(struct notes_journal *journal);
 int notes_journal_put_edit(struct notes_journal *journal, const struct notes_document *document, size_t page, size_t place, const struct notes_edit *edit);

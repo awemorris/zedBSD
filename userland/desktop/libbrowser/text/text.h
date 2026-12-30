@@ -520,6 +520,22 @@ struct text_metrics {
 	int line_height;
 };
 
+/* The values of a MATH table's MathConstants, one MathValueRecord each, from MathLeading at 0 (the OpenType order). */
+#define TEXT_MATH_VALUES	51
+
+/*
+ * What a face's MATH table says of laying out formulas: the shares of the
+ * size of scripts and of scripts of scripts and the share of a root's height
+ * its index is raised to (1 is 100 %), and the values of MathConstants in
+ * pixels at the font's size.
+ */
+struct text_math {
+	float script;
+	float script_script;
+	float raise;
+	float value[TEXT_MATH_VALUES];
+};
+
 /*
  * One glyph as the layout and the painting use it: the face that has it,
  * its index, its advance (in whole pixels, and in 1/64 pixels from the
@@ -774,6 +790,10 @@ int text_emoji_ligature(struct text_system *system, const uint16_t *text, size_t
 unsigned text_emoji_index(struct text_system *system, uint32_t code_point);
 int text_emoji_draws(struct text_system *system, const struct text_font *font, uint32_t code_point, int selected);
 int text_font_underline(struct text_system *system, const struct text_font *font, float *thickness);
+/* Makes the system's mathematical font the default face of a font, when it opens (font-family: math). */
+void text_select_math(struct text_system *system, struct text_font *font);
+/* What the face's MATH table says; ENOENT when the face has none (font.c). */
+int text_font_math(struct text_system *system, const struct text_font *font, struct text_math *math);
 int text_font_x_height(struct text_system *system, const struct text_font *font, float *x_height);
 int text_font_baselines(struct text_system *system, const struct text_font *font, float *hanging, float *ideographic, int *has_hanging, int *has_ideographic);
 /* The height of the capitals in pixels, from the OS/2 table; ENOENT when the face does not tell it (font.c). */

@@ -1041,7 +1041,8 @@ scroll_child(
 	int mapped;
 
 	/* Among lines the fragments count; an inline box may hold floats and boxes out of the flow. */
-	mapped = layout_paint_map(child, &map);
+	/* The box's own map (a 3D context's chain leads past its parent, whose area is measured here). */
+	mapped = layout_paint_map_own(child, &map);
 	if (lines && !child->out_of_flow && child->floating == CSS_FLOAT_NONE && !mapped && child->kind == LAYOUT_INLINE) {
 		scroll_overflow(child, measure, within, depth + 1, left, top, right, bottom);
 		return;

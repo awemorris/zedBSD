@@ -1,0 +1,36 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<body><script>
+// The letters text-transform: math-auto writes a text of one character with, as innerText and a selection give them.
+const p = document.createElement('p');
+p.style.textTransform = 'math-auto';
+document.body.append(p);
+const hex = (t) => [...t].map((c) => c.codePointAt(0).toString(16)).join();
+let line = [];
+for (let c = 0x21; c < 0x2600; c++) {
+  if (c >= 0x600 && c < 0x2000) continue;
+  p.textContent = String.fromCodePoint(c);
+  const t = p.innerText;
+  if (t && t.codePointAt(0) != c) line.push(c.toString(16) + '>' + hex(t));
+  if (line.length == 16) { console.log('TT ' + line.join(' ')); line = []; }
+}
+console.log('TT ' + line.join(' '));
+for (const h of ['x<i></i>', '<i>x</i>', '<!--c-->x', 'x<i>y</i>', ' x', 'x ', 'xy', '<i>x</i><i>y</i>', 'x<!--c-->y', '<br>x', 'x<br>', '\u{1d434}', '\u{1f600}'])
+  { p.innerHTML = h; console.log('TT ' + JSON.stringify(h) + ' ' + hex(p.innerText)); }
+p.innerHTML = 'x';
+getSelection().selectAllChildren(p);
+console.log('TT selected ' + hex(getSelection().toString()));
+p.style.whiteSpace = 'nowrap';
+const math = document.createElement('div');
+math.innerHTML = '<math><mi>x</mi><mo>=</mo><mi>ab</mi><mi mathvariant="normal">y</mi></math>';
+document.body.append(math);
+console.log('TT text ' + math.querySelector('math').textContent);
+// Where a letter begins and ends is asked by its own offsets, though it is written as two units.
+const m = math.querySelector('mi').firstChild, r = document.createRange();
+r.setStart(m, 0); r.setEnd(m, 1);
+const all = r.getBoundingClientRect(), box = math.querySelector('mi').getBoundingClientRect();
+r.setStart(m, 1);
+console.log('TT range ' + (all.width > 1) + ' ' + (Math.abs(all.width - box.width) < 1) + ' ' + (Math.abs(r.getBoundingClientRect().x - box.right) < 1));
+const at = document.caretPositionFromPoint(box.x + 1, (all.top + all.bottom) / 2), to = document.caretPositionFromPoint(box.right - 1, (all.top + all.bottom) / 2);
+console.log('TT caret ' + (at.offsetNode === m) + ' ' + at.offset + ' ' + (to.offsetNode === m) + ' ' + to.offset);
+</script>

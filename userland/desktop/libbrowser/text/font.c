@@ -2743,6 +2743,88 @@ text_font_underline(
 }
 
 /*
+ * Makes the system's mathematical font (Noto Sans Math) the font's face and
+ * default face, opening it when it is first asked for.  A system without it
+ * leaves the font as it is.
+ */
+void
+text_select_math(
+	struct text_system *system,
+	struct text_font *font)
+{
+	int face;
+	int open;
+
+	/* The face of the mathematical script, which is also the fallback of its characters. */
+	face = TEXT_FACE_SCRIPT + (int)TRUETYPE_SCRIPT_MATH - 1;
+	font_lock(system);
+	font_script_open(system, TRUETYPE_SCRIPT_MATH);
+	font_unlock(system);
+	open = portable_atomic_load(&system->faces[face].open, PORTABLE_ACQUIRE);
+	if (!open)
+		return;
+
+	/* The characters it lacks are looked for where those of any face are. */
+	font->face = face;
+	font->default_face = face;
+}
+
+/*
+ * Reads the MathConstants of the font face's MATH table: the script shares
+ * and the raise of a root's index, and every value scaled to the font's size.
+ * The bytes may be a page's web font, so every length is checked.  Returns
+ * ENOENT when the face lacks the tables or they are too short.
+ */
+int
+text_font_math(
+	struct text_system *system,
+	const struct text_font *font,
+	struct text_math *math)
+{
+	const unsigned char *head;
+	const unsigned char *table;
+	const unsigned char *constants;
+	const unsigned char *record;
+	struct text_face *face;
+	unsigned units_per_em;
+	size_t length;
+	size_t offset;
+	float scale;
+	int index;
+
+	/* The head table and the MATH table of the face's file. */
+	face = &system->faces[font->face];
+	if (face->bytes == NULL)
+		return ENOENT;
+	head = font_table(&face->bytes->data, "head", 44U);
+	table = text_font_table(&face->bytes->data, "MATH", 10U, &length);
+	if (head == NULL || table == NULL)
+		return ENOENT;
+
+	/* MathConstants, 214 bytes from its offset in the MATH header. */
+	units_per_em = ((unsigned)head[18] << 8) | (unsigned)head[19];
+	offset = ((size_t)table[4] << 8) | (size_t)table[5];
+	if (units_per_em == 0 || offset == 0 || offset + 214U > length)
+		return ENOENT;
+	constants = table + offset;
+
+	/* The percentages, at the start and at the end (big-endian, signed). */
+	math->script = (float)(int16_t)(((unsigned)constants[0] << 8) | (unsigned)constants[1]) / 100.0f;
+	math->script_script = (float)(int16_t)(((unsigned)constants[2] << 8) | (unsigned)constants[3]) / 100.0f;
+	math->raise = (float)(int16_t)(((unsigned)constants[212] << 8) | (unsigned)constants[213]) / 100.0f;
+
+	/* The values: each record is a signed value in font units and the offset of a device table, which is not read. */
+	scale = text_face_size(system, font->face, font) / (float)units_per_em;
+	for (index = 0; index < TEXT_MATH_VALUES; index++) {
+		record = constants + 8 + 4 * index;
+		math->value[index] = (float)(int16_t)(((unsigned)record[0] << 8) | (unsigned)record[1]) * scale;
+	}
+
+	/* Succeeded: the constants are read. */
+	return 0;
+}
+
+/*
  * Reports a font's hanging and ideographic baselines in pixels relative to
  * the alphabetic (romn) baseline (up positive), read from the OpenType
  * BASE table's horizontal axis.  Each baseline found sets its presence flag
@@ -3338,6 +3420,10 @@ font_look(
 	/* The colour the text is drawn in, and the palette of a font without a chain (a chain's are in its number). */
 	look.ink = font->ink;
 	look.palette = (unsigned)font->palette;
+
+	/* A font whose default face is the mathematical one shares no glyph with one whose is not (their fallbacks differ). */
+	if (font->default_face == TEXT_FACE_SCRIPT + (int)TRUETYPE_SCRIPT_MATH - 1)
+		look.palette |= 0x80000000U;
 
 	/* The width leaves the highest bit of its half free. */
 	look.outline = font->stroke & ~FONT_LOOK_SLANT;

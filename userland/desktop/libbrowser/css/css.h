@@ -589,7 +589,7 @@ enum css_display {
  */
 #define CSS_DISPLAY_MATH 0x8000
 
-/* The values of math-style: whether the parts of a formula are set in full (normal) or small (compact). */
+/* The values of math-style and math-shift: whether the parts of a formula are set in full (normal) or small or cramped (compact). */
 enum css_math_style {
 	CSS_MATH_STYLE_NORMAL,
 	CSS_MATH_STYLE_COMPACT
@@ -902,7 +902,9 @@ enum css_text_transform {
 	CSS_TEXT_TRANSFORM_NONE,
 	CSS_TEXT_TRANSFORM_CAPITALIZE,
 	CSS_TEXT_TRANSFORM_UPPERCASE,
-	CSS_TEXT_TRANSFORM_LOWERCASE
+	CSS_TEXT_TRANSFORM_LOWERCASE,
+	/* MathML's math-auto: a text of one letter is written in mathematical italic. */
+	CSS_TEXT_TRANSFORM_MATH_AUTO
 };
 
 /* What a fill or stroke paints: nothing, a color, or currentcolor (kept as such, so that each element resolves it against its own color). */
@@ -1095,6 +1097,7 @@ enum css_list_style {
 	CSS_LIST_DISCLOSURE_CLOSED,
 	CSS_LIST_DISCLOSURE_OPEN,
 	CSS_LIST_STRING,		/* The characters of list_style_text. */
+	CSS_LIST_NAMED,			/* A counter style this engine has not, named by list_style_text: numbered in decimals. */
 	/* The numbered ones but for decimal: CSS_LIST_NUMBERED and the place of the name in css_counter_style_names. */
 	CSS_LIST_NUMBERED
 };
@@ -1238,7 +1241,9 @@ enum css_align {
 enum css_generic_family {
 	CSS_FAMILY_SERIF,
 	CSS_FAMILY_SANS_SERIF,
-	CSS_FAMILY_MONOSPACE
+	CSS_FAMILY_MONOSPACE,
+	/* math: the system's mathematical font first. */
+	CSS_FAMILY_MATH
 };
 
 /* The language of an element's text, as far as the choice of its fonts depends on it. */
@@ -1768,6 +1773,22 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_DISCLOSURE_OPEN,
 	CSS_COUNTER_STYLE_DISCLOSURE_CLOSED,
 	CSS_COUNTER_STYLE_NONE,
+	/* Those that end their marker with a period (the Korean and Ethiopic ones with a sign of their own) come first. */
+	CSS_COUNTER_STYLE_HEBREW,
+	CSS_COUNTER_STYLE_ARMENIAN,
+	CSS_COUNTER_STYLE_LOWER_ARMENIAN,
+	CSS_COUNTER_STYLE_GEORGIAN,
+	CSS_COUNTER_STYLE_HANGUL,
+	CSS_COUNTER_STYLE_HANGUL_CONSONANT,
+	CSS_COUNTER_STYLE_ETHIOPIC_NUMERIC,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_AM,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ER,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ET,
+	CSS_COUNTER_STYLE_KOREAN_HANGUL_FORMAL,
+	CSS_COUNTER_STYLE_KOREAN_HANJA_INFORMAL,
+	CSS_COUNTER_STYLE_KOREAN_HANJA_FORMAL,
+	/* From here to the digits, an ideographic comma ends the marker. */
 	CSS_COUNTER_STYLE_CJK_DECIMAL,
 	CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC,
 	CSS_COUNTER_STYLE_JAPANESE_INFORMAL,
@@ -1775,6 +1796,12 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_HIRAGANA_IROHA,
 	CSS_COUNTER_STYLE_KATAKANA,
 	CSS_COUNTER_STYLE_KATAKANA_IROHA,
+	CSS_COUNTER_STYLE_CJK_EARTHLY_BRANCH,
+	CSS_COUNTER_STYLE_CJK_HEAVENLY_STEM,
+	CSS_COUNTER_STYLE_SIMP_CHINESE_INFORMAL,
+	CSS_COUNTER_STYLE_SIMP_CHINESE_FORMAL,
+	CSS_COUNTER_STYLE_TRAD_CHINESE_FORMAL,
+	CSS_COUNTER_STYLE_JAPANESE_FORMAL,
 	/* Decimal in a script's own digits: this and the script's zero, which its other digits follow. */
 	CSS_COUNTER_STYLE_DIGITS = 0x10000
 };
@@ -2725,9 +2752,10 @@ struct css_style {
 	int ruby_position;
 	int ruby_align;
 	int ruby_overhang;
-	/* math-style (css_math_style) and math-depth (both inherited). */
+	/* math-style, math-shift (both css_math_style) and math-depth (all inherited). */
 	int math_style;
 	int math_depth;
+	int math_shift;
 	/*
 	 * text-emphasis (inherited): the mark (css_emphasis_mark), whether it is
 	 * the open one, the string drawn when the mark is one, the color (or
@@ -2805,7 +2833,7 @@ struct css_style {
 	uint32_t text_decoration_color;
 	int text_decoration_current_color;
 	int list_style;
-	struct vm_string *list_style_text;	/* The string of CSS_LIST_STRING (an atom), else NULL. */
+	struct vm_string *list_style_text;	/* The string of CSS_LIST_STRING or the name of CSS_LIST_NAMED (an atom), else NULL. */
 	/*
 	 * list-style-image: the URL as written (an atom; NULL for none) with how
 	 * many image pixels make a CSS pixel (image-set()), or a gradient (in the
@@ -2827,6 +2855,8 @@ struct css_style {
 	 */
 	int content_kind;
 	const struct css_content *content;
+	/* content: none as written, which normal is not: a ::marker shows nothing, where normal leaves it the list style's marker. */
+	int content_none;
 	/* quotes (NULL is auto), and the counter lists (NULL is none), in the engine's arena. */
 	const struct css_quotes *quotes;
 	const struct css_counter_list *counter_reset;
@@ -3019,7 +3049,10 @@ enum css_font_measure {
 	CSS_FONT_MEASURE_CAP,
 	CSS_FONT_MEASURE_IDEOGRAPH,
 	/* The ratio of the first face's measure (the key's font_adjust_metric) to its em, which font-size-adjust: from-font takes. */
-	CSS_FONT_MEASURE_ASPECT
+	CSS_FONT_MEASURE_ASPECT,
+	/* The shares of the size a MATH table gives scripts and scripts of scripts (1 is 100 %), which font-size: math takes. */
+	CSS_FONT_MEASURE_SCRIPT,
+	CSS_FONT_MEASURE_SCRIPT_SCRIPT
 };
 
 /*
@@ -4080,7 +4113,8 @@ void css_transform_own_matrix(const struct css_style *style, float width, float 
 void css_transform_own_matrix_moved(const struct css_style *style, float width, float height, const struct css_matrix *offset, struct css_matrix *out);
 /*
  * A style's own transform in depth: translate, rotate and scale, the motion-path offset (NULL: none), then the functions of
- * transform; sixteen numbers column by column.  The transform-origin and the parent's perspective are not in it.
+ * transform, about the depth of the transform-origin; sixteen numbers column by column.  The origin's place in the plane and the
+ * parent's perspective are not in it.
  */
 void css_transform_own_matrix3d(const struct css_style *style, float width, float height, const struct css_matrix *offset, double *out);
 /* Whether the functions of a style's transform divide by depth: a perspective(), or a matrix3d() that does. */

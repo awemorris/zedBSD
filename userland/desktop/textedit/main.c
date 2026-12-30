@@ -387,7 +387,8 @@ main(
 	main_host(&main_app);
 	main_app.glass = te_glass_open(&main_glass, &main_window, &main_app, kl_window_see_through(main_window.kui));
 
-	/* The file given on the command line. */
+	/* The file given on the command line, once the editor has the time: a file that cannot be opened says why for a while from now. */
+	main_app.now = te_clock();
 	if (options.file != NULL)
 		(void)te_app_open(&main_app, options.file);
 

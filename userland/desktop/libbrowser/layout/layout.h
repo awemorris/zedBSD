@@ -553,6 +553,19 @@ struct layout_kept_width {
 	uint64_t rest;
 };
 
+/*
+ * What a list item's ::marker content writes, worked out when the item's box was
+ * built (the counters and the quotes are those at the marker's place): its
+ * characters, or a picture when a url() stands with nothing but spaces.
+ */
+struct layout_marker_content {
+	const uint16_t *text;		/* The characters, or NULL. */
+	size_t length;			/* 0 with no url: there is no marker. */
+	struct vm_string *url;		/* The picture, or NULL: a style's URL atom, which the heap's atom table keeps and never moves. */
+	float density;			/* The picture's resolution. */
+	int spaced;			/* A space follows the picture. */
+};
+
 struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
@@ -754,6 +767,8 @@ struct layout_box {
 	layout_unit marker_picture_height;
 	/* The ::marker pseudo-element style of a list item when specified, or NULL to use the list item's own style. */
 	const struct css_style *marker_style;
+	/* What a list item's ::marker content gives in place of the list style's marker (content: none too), or NULL. */
+	const struct layout_marker_content *marker_content;
 	/* An ol, ul or menu's count of its items once they were built (its list-item counter's value), given to the counter again when the box is taken from the tree. */
 	int list_end;
 	/* Whether the element's boxes, or what makes them, read or set a counter or a quote the build carries on past them: such a box is not taken from the tree. */
@@ -1856,6 +1871,16 @@ int layout_map_point(const struct layout_paint_map *map, float x, float y, float
 /* Finds the point a map puts at a place; 0 when there is none. */
 int layout_map_back(const struct layout_paint_map *map, float x, float y, float *out_x, float *out_y);
 int layout_paint_map(const struct layout_box *box, struct layout_paint_map *out);
+/* The map of a box's own transform to its parent's plane, leaving out the chain of a 3D rendering context. */
+int layout_paint_map_own(const struct layout_box *box, struct layout_paint_map *out);
+/* The box whose parent's plane a box's map leads to: the box itself, or the topmost box of the preserve-3d boxes it stands in. */
+const struct layout_box *layout_map_root(const struct layout_box *box);
+/* Tells whether a box is a plane of its own in a 3D rendering context (transformed, inside preserve-3d). */
+int layout_box_in_3d(const struct layout_box *box);
+/* The box whose maps go on from a box's: its parent, or the box above its 3D rendering context for a plane of it. */
+struct layout_box *layout_map_above(const struct layout_box *box);
+/* How far a box's middle is toward the viewer (CSS pixels), in the space of its map's root. */
+float layout_map_depth(const struct layout_box *box);
 int layout_paint_map_plain(const struct layout_box *box, const struct layout_paint_map *map);
 void layout_map_bounds(const struct layout_paint_map *map, layout_unit *bounds);
 int layout_layer_clips(const struct layout_box *layer, const struct layout_box **around, int max);
@@ -2544,6 +2569,7 @@ struct layout_marker_symbol {
 	layout_unit bottom;
 };
 
+int layout_has_marker(const struct layout_box *box);
 int layout_marker_symbol(const struct layout_tree *tree, const struct layout_box *box, const struct text_font *font, struct layout_marker_symbol *symbol);
 void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);
 layout_unit layout_empty_line_height(const struct layout_tree *tree, const struct layout_box *box);
@@ -2556,6 +2582,8 @@ size_t layout_text_rects_in(const struct layout_tree *tree, const struct layout_
 void layout_fragment_part(const struct layout_tree *tree, const struct layout_fragment *fragment, size_t start, size_t end, layout_unit *from, layout_unit *to);
 int layout_line_above_reach(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, const struct layout_rect *rect, layout_unit *reach);
 layout_unit layout_from_px(float px);
+/* A number of layout units a calculation in floats gave: no number is 0, and one past the longest length is that. */
+layout_unit layout_from_units(float units);
 float layout_to_px(layout_unit value);
 layout_unit layout_percent(layout_unit whole, float percent, float offset);
 layout_unit layout_length_percent(layout_unit whole, const struct css_length *length);

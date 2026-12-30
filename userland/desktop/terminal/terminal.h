@@ -301,8 +301,8 @@ typedef char terminal_cell_size_check[sizeof(struct terminal_cell) == 16U ? 1 : 
 /*
  * The character grid and the state of the byte stream that fills it.
  *
- * One lives for the terminal's whole run; a resize keeps the cells that
- * still fit.
+ * One lives for the terminal's whole run; a resize keeps the row of the
+ * cursor, the rows above it going to the scrollback.
  */
 struct terminal_screen {
 	/* The grid's size in cells and its cells, row after row. */
@@ -327,6 +327,9 @@ struct terminal_screen {
 
 	/* Whether the cursor is shown (DECTCEM, CSI ? 25 h / l). */
 	int cursor_visible;
+
+	/* Whether a program has the alternate screen (CSI ? 1049 h / l), whose rows are never kept in the scrollback by a resize. */
+	int alternate;
 
 	/*
 	 * The keys' modes the program set: the cursor keys send ESC O, not
@@ -809,8 +812,11 @@ struct terminal_window {
 	 * next older match, -1 to the next newer, 0 none).  The main loop
 	 * answers with the match it found (search_found; its line, its first
 	 * column and how many cells it covers), which the drawing marks.
+	 * search_kept is set while the bar shows the text of the search before,
+	 * selected: what is typed takes its place.
 	 */
 	int search_open;
+	int search_kept;
 	char search_query[TERMINAL_SEARCH_BYTES];
 	size_t search_length;
 	int search_edited;

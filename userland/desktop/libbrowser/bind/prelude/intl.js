@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- Intl (the locale, the date and number formats, the plural rules and the relative time formats over the data of the languages in bind/intl/; the other formats are plain)
+  // ---- Intl (the locale, the date and number formats, the plural rules and the relative time formats over the data of the languages in bind/intl/; the collator and the segmenter over the engine's Unicode tables)
   if (!g.Intl) {
     (function () {
       var Intl_ = {};
@@ -1860,23 +1860,128 @@
       };
       hidden(String.prototype, 'localeCompare', STRING_METHODS.localeCompare);
 
-      // ---- The other formats, which do not follow the locale yet
-      function intlType(name, methods) {
-        var C = function () {
-          var l = arguments[0], o = arguments[1];
-          if (!(this instanceof C)) return new C(l, o);
-          hidden(this, '_l', resolveLocale(canonicalizeLocaleList(l), []).base);
-          hidden(this, '_o', o || {});
-          BRAND_PLATFORM(this, 'Intl.' + name);
-        };
-        OBJECT_DEFINE_PROPERTY(C, 'name', { __proto__: null, value: name });
-        Object.keys(methods).forEach(function (k) { hidden(C.prototype, k, methods[k]); });
-        hidden(C, 'supportedLocalesOf', supportedLocalesOf);
-        return C;
+      // ---- Segmenter (grapheme clusters, words and sentences, over the engine's rules: text/segment.c)
+      var SEGMENTER_STATE = new SAFE_WEAK_MAP(), SEGMENTS_STATE = new SAFE_WEAK_MAP(), SEGMENT_ITERATOR_STATE = new SAFE_WEAK_MAP();
+      var SEGMENTER_WHO = 'Intl.Segmenter';
+      var GRANULARITIES = ['grapheme', 'word', 'sentence'];
+      // The boundaries asked of the engine at once: a few for the first ones, then twice as many each time, up to the most it gives.
+      var SEGMENTS_FIRST = 32, SEGMENTS_MOST = 1024;
+      var SEGMENT_SLICE = UNCURRY(String.prototype.slice), SEGMENT_PUSH = UNCURRY(Array.prototype.push);
+      function incompatible(method, object) {
+        return new TypeError('Method ' + method + ' called on incompatible receiver ' +
+          (object !== null && (typeof object === 'object' || typeof object === 'function') ? '#<Object>' : String(object)));
       }
-      var Segmenter = intlType('Segmenter', {
-        segment: function (s) { s = String(s); return Array.from(s).map(function (c, i) { return { segment: c, index: i, input: s }; }); }
+      function segmenterState(object, method) {
+        var state = WEAK_MAP_GET(SEGMENTER_STATE, object);
+        if (state === undefined) throw incompatible(SEGMENTER_WHO + '.prototype.' + method, object);
+        return state;
+      }
+      function Segmenter() {
+        var requested, options, granularity, resolved;
+        if (!new.target) throw new TypeError("Constructor Intl.Segmenter requires 'new'");
+        requested = canonicalizeLocaleList(arguments[0]);
+        options = arguments[1];
+        if (options === undefined) options = OBJECT_CREATE(null);
+        else if (options === null || (typeof options !== 'object' && typeof options !== 'function')) {
+          throw new TypeError(SEGMENTER_WHO + ' takes an object of options');
+        }
+        getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit', SEGMENTER_WHO);
+        granularity = options.granularity;
+        if (granularity === undefined) granularity = 'grapheme';
+        granularity = `${granularity}`;
+        if (GRANULARITIES.indexOf(granularity) < 0) {
+          throw new RangeError('Value ' + granularity + ' out of range for ' + SEGMENTER_WHO + ' options property granularity');
+        }
+        resolved = resolveLocale(requested, []);
+        // The boundaries of the last text are kept: a page that asks segment() again for it does not divide it from the start.
+        WEAK_MAP_SET(SEGMENTER_STATE, this, { locale: resolved.base, granularity: granularity, kind: GRANULARITIES.indexOf(granularity), last: null });
+        BRAND_PLATFORM(this, SEGMENTER_WHO);
+        return this;
+      }
+      // Asks the engine for more of a text's boundaries, until one is past index or the text's end.
+      function segmentsUpTo(boundaries, index) {
+        var ends = boundaries.ends, from, found, i;
+        while (!boundaries.done && (ends.length === 0 || (ends[ends.length - 1] >>> 1) <= index)) {
+          from = ends.length === 0 ? 0 : ends[ends.length - 1] >>> 1;
+          found = native.segmentEnds(boundaries.string, from, boundaries.kind, boundaries.batch);
+          for (i = 0; i < found.length; i++) SEGMENT_PUSH(ends, found[i]);
+          if (boundaries.batch < SEGMENTS_MOST) boundaries.batch *= 2;
+          if (found.length === 0 || (ends[ends.length - 1] >>> 1) >= boundaries.string.length) boundaries.done = true;
+        }
+      }
+      // The segment of a text that is the at-th one, as the object a page gets.
+      function segmentData(boundaries, at) {
+        var ends = boundaries.ends, start = at === 0 ? 0 : ends[at - 1] >>> 1, data;
+        data = { segment: SEGMENT_SLICE(boundaries.string, start, ends[at] >>> 1), index: start, input: boundaries.string };
+        if (boundaries.kind === 1) data.isWordLike = (ends[at] & 1) === 1;
+        return data;
+      }
+      var SegmentsPrototype = OBJECT_CREATE(Object.prototype);
+      var SegmentIteratorPrototype = OBJECT_CREATE(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())));
+      var SEGMENTS_METHODS = {
+        containing(index) {
+          'use strict';
+          var boundaries = WEAK_MAP_GET(SEGMENTS_STATE, this), n, low, high, middle;
+          if (boundaries === undefined) throw incompatible('%Segments.prototype%.containing', this);
+          n = +index;
+          if (n !== n) n = 0;
+          n = n < 0 ? -MATH_FLOOR(-n) : MATH_FLOOR(n);
+          if (n < 0 || n >= boundaries.string.length) return undefined;
+          segmentsUpTo(boundaries, n);
+          low = 0;
+          high = boundaries.ends.length - 1;
+          while (low < high) {
+            middle = (low + high) >>> 1;
+            if ((boundaries.ends[middle] >>> 1) <= n) low = middle + 1;
+            else high = middle;
+          }
+          return segmentData(boundaries, low);
+        }
+      };
+      var SEGMENT_ITERATOR_METHODS = {
+        next() {
+          'use strict';
+          var state = WEAK_MAP_GET(SEGMENT_ITERATOR_STATE, this), boundaries, start;
+          if (state === undefined) throw incompatible('%SegmentIteratorPrototype%.next', this);
+          boundaries = state.boundaries;
+          start = state.at === 0 ? 0 : boundaries.ends[state.at - 1] >>> 1;
+          if (start >= boundaries.string.length) return { value: undefined, done: true };
+          segmentsUpTo(boundaries, start);
+          return { value: segmentData(boundaries, state.at++), done: false };
+        }
+      };
+      hidden(SegmentsPrototype, 'containing', SEGMENTS_METHODS.containing);
+      hidden(SegmentsPrototype, Symbol.iterator, ({
+        [Symbol.iterator]() {
+          'use strict';
+          var boundaries = WEAK_MAP_GET(SEGMENTS_STATE, this), iterator;
+          if (boundaries === undefined) throw incompatible('%Segments.prototype%[Symbol.iterator]', this);
+          iterator = OBJECT_CREATE(SegmentIteratorPrototype);
+          WEAK_MAP_SET(SEGMENT_ITERATOR_STATE, iterator, { boundaries: boundaries, at: 0 });
+          return iterator;
+        }
+      })[Symbol.iterator]);
+      hidden(SegmentIteratorPrototype, 'next', SEGMENT_ITERATOR_METHODS.next);
+      OBJECT_DEFINE_PROPERTY(SegmentIteratorPrototype, Symbol.toStringTag, { __proto__: null, value: 'Segmenter String Iterator', configurable: true });
+      tag(Segmenter, SEGMENTER_WHO);
+      hidden(Segmenter, 'supportedLocalesOf', supportedLocalesOf);
+      hidden(Segmenter.prototype, 'resolvedOptions', function resolvedOptions() {
+        var state = segmenterState(this, 'resolvedOptions');
+        return { locale: state.locale, granularity: state.granularity };
       });
+      hidden(Segmenter.prototype, 'segment', ({
+        segment(input) {
+          'use strict';
+          var state = segmenterState(this, 'segment'), string = `${input}`, segments;
+          if (state.last === null || state.last.string !== string) {
+            state.last = { string: string, kind: state.kind, ends: [], done: string.length === 0, batch: SEGMENTS_FIRST };
+          }
+          segments = OBJECT_CREATE(SegmentsPrototype);
+          WEAK_MAP_SET(SEGMENTS_STATE, segments, state.last);
+          return segments;
+        }
+      }).segment);
+
       [['DateTimeFormat', DateTimeFormat], ['NumberFormat', NumberFormat], ['Collator', Collator], ['PluralRules', PluralRules],
         ['RelativeTimeFormat', RelativeTimeFormat], ['ListFormat', ListFormat], ['Locale', Locale], ['Segmenter', Segmenter]].forEach(function (p) {
         hidden(Intl_, p[0], p[1]);
