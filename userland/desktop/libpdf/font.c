@@ -818,8 +818,12 @@ pdf_font_glyph(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the glyph's outline, which may be empty. */
+	/* An empty outline, such as a space's, has no arrays to point into. */
 	glyph->drawable = 1;
+	if (slot->verb_count == 0)
+		return 0;
+
+	/* Succeeded: the glyph's outline. */
 	glyph->verbs = font->verbs + slot->verb_start;
 	glyph->verb_count = slot->verb_count;
 	glyph->points = font->points + slot->point_start;
