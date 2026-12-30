@@ -48,7 +48,7 @@ TEST_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-trun
 UI_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitialized -I$OUT/inc -I. -I$K -I$L -I$U/libtruetype"
 TT_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -w -I$OUT/inc -I. -I$U/libtruetype"
 
-compile ml "$STRICT" "$U/mailer/view.c" "$U/mailer/services.c" "$U/mailer/store.c" "$U/mailer/shown.c" "$U/libonline/words.c" "$U/panes/panes.c" "$U/mailer/writing.c"
+compile ml "$STRICT" "$U/mailer/view.c" "$U/mailer/services.c" "$U/mailer/store.c" "$U/mailer/shown.c" "$U/mailer/outbox.c" "$U/libonline/words.c" "$U/panes/panes.c" "$U/mailer/writing.c"
 # What writing.c takes to make a message to send.
 compile ml "$STRICT" "$U/mailer/mime.c" "$U/mailer/jis.c" "$U/mailer/code.c" "$U/mailer/compose.c"
 # What writing.c takes from the drafts' part, and what that takes.

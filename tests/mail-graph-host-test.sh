@@ -53,6 +53,7 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O1 -g -Wall -Wextra -Werror -I$ROOT -I$ROOT/a
 	"$MAIL/graph-send.c" \
 	"$MAIL/graph-attach.c" \
 	"$MAIL/send.c" \
+	"$MAIL/stage.c" \
 	"$ROOT/userland/desktop/mailer/mime.c" \
 	"$ROOT/userland/desktop/mailer/code.c" \
 	"$ROOT/userland/desktop/mailer/jis.c" \
