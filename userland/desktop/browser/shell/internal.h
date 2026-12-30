@@ -1064,6 +1064,7 @@ struct shell_menu {
 	unsigned event_count;
 	int sent;
 	int fullscreen;
+	int bar;
 };
 
 /* The kinds of thing done with the titlebar. */
@@ -1393,7 +1394,8 @@ void shell_text_fill(char *out, size_t size, const char *pattern, const char *fi
 
 /* The menu (menu.c). */
 int shell_menu_open(struct shell_menu *menu, struct shell_window *window, int fullscreen);
-void shell_menu_refresh(struct shell_menu *menu, int fullscreen);
+void shell_menu_refresh(struct shell_menu *menu, int fullscreen, int bar);
+int shell_menu_bar(struct shell_menu *menu, const struct kl_menu_entry *rows, size_t count, int x, int y);	/* 0 or errno; a menu of the bar of bookmarks */
 int shell_menu_context(struct shell_menu *menu, unsigned edits, const char *link, const char *page_url, int x, int y);	/* 0 or errno; link is NULL away from one; x and y are the window's pixels */
 unsigned shell_zoom_next(unsigned zoom, int step);	/* the page's zoom in percent after a step: larger (1), smaller (-1) or its own (0) */
 void shell_menu_post(struct shell_menu *menu, const struct kl_window_event *event);

@@ -37,11 +37,11 @@ msg	Quit	Beenden
 msg	Bookmark added	Lesezeichen hinzugefügt
 # userland/desktop/locale/browser.keys:26
 msg	Already a bookmark	Schon ein Lesezeichen
-# userland/desktop/locale/browser.keys:27, userland/desktop/browser/shell/library-view.c:746
+# userland/desktop/locale/browser.keys:27, userland/desktop/browser/shell/library-view.c:748
 msg	The bookmark could not be saved.	Das Lesezeichen konnte nicht gespeichert werden.
 # userland/desktop/locale/browser.keys:28
 msg	Done	Fertig
-# userland/desktop/locale/browser.keys:29, userland/desktop/browser/shell/library-view.c:840
+# userland/desktop/locale/browser.keys:29, userland/desktop/browser/shell/library-view.c:842
 msg	Remove	Entfernen
 # userland/desktop/locale/browser.keys:31
 msg	Press Esc to leave full screen	Zum Beenden des Vollbilds Esc drücken
@@ -85,6 +85,12 @@ ctx	month	Nov	Nov
 ctx	month	Dec	Dez
 # userland/desktop/locale/browser.keys:56
 msg	Find in page	Auf der Seite suchen
+# userland/desktop/browser/shell/bookmark-bar.c:424
+msg	Bookmarks you add are shown here	Hinzugefügte Lesezeichen erscheinen hier
+# userland/desktop/browser/shell/bookmark-bar.c:718
+msg	Show All...	Alle anzeigen...
+# userland/desktop/browser/shell/bookmark-bar.c:722, userland/desktop/browser/shell/library-view.c:1885
+msg	No bookmarks here	Hier sind keine Lesezeichen
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	Ordner auswählen
 # userland/desktop/browser/shell/files.c:76
@@ -93,11 +99,11 @@ msg	Choose File	Datei auswählen
 msg	Files for this page	Dateien für diese Seite
 # userland/desktop/browser/shell/files.c:89
 msg	All files	Alle Dateien
-# userland/desktop/browser/shell/library-sheet.c:150, userland/desktop/browser/shell/library-sheet.c:312, userland/desktop/browser/shell/library-view.c:1057
+# userland/desktop/browser/shell/library-sheet.c:150, userland/desktop/browser/shell/library-sheet.c:312, userland/desktop/browser/shell/library-view.c:1059
 msg	New Folder	Neuer Ordner
 # userland/desktop/browser/shell/library-sheet.c:228
 msg	Delete "{1}"?	„{1}“ löschen?
-# userland/desktop/browser/shell/library-sheet.c:231, userland/desktop/browser/shell/library-view.c:1363, userland/desktop/browser/shell/library-view.c:1380
+# userland/desktop/browser/shell/library-sheet.c:231, userland/desktop/browser/shell/library-view.c:1365, userland/desktop/browser/shell/library-view.c:1382
 msg	Delete	Löschen
 # userland/desktop/browser/shell/library-sheet.c:233
 msg	The bookmarks in this folder are deleted too.	Die Lesezeichen in diesem Ordner werden auch gelöscht.
@@ -117,7 +123,7 @@ msg	Clear history?	Verlauf löschen?
 msg	The pages you visited are removed from this computer. Bookmarks, cookies and signed-in sites stay.	Die besuchten Seiten werden von diesem Computer entfernt. Lesezeichen, Cookies und angemeldete Websites bleiben erhalten.
 # userland/desktop/browser/shell/library-sheet.c:632
 msg	Last hour	Letzte Stunde
-# userland/desktop/browser/shell/library-sheet.c:633, userland/desktop/browser/shell/library-view.c:1945
+# userland/desktop/browser/shell/library-sheet.c:633, userland/desktop/browser/shell/library-view.c:1947
 msg	Today	Heute
 # userland/desktop/browser/shell/library-sheet.c:634
 msg	Last 7 days	Letzte 7 Tage
@@ -125,7 +131,7 @@ msg	Last 7 days	Letzte 7 Tage
 msg	All time	Gesamter Zeitraum
 # userland/desktop/browser/shell/library-sheet.c:657, userland/desktop/browser/shell/library-sheet.c:659
 msg	Clear	Löschen
-# userland/desktop/browser/shell/library-sheet.c:780, userland/desktop/browser/shell/library-view.c:1362
+# userland/desktop/browser/shell/library-sheet.c:780, userland/desktop/browser/shell/library-view.c:1364
 msg	Move To...	Verschieben nach...
 # userland/desktop/browser/shell/library-sheet.c:823, userland/desktop/browser/shell/library-sheet.c:825
 msg	Move	Verschieben
@@ -133,45 +139,43 @@ msg	Move	Verschieben
 msg	Bookmarks	Lesezeichen
 # userland/desktop/browser/shell/library-side.c:119
 msg	History	Verlauf
-# userland/desktop/browser/shell/library-view.c:711
+# userland/desktop/browser/shell/library-view.c:713
 msg	The history could not be changed.	Der Verlauf konnte nicht geändert werden.
-# userland/desktop/browser/shell/library-view.c:742, userland/desktop/browser/shell/library-view.c:1321
+# userland/desktop/browser/shell/library-view.c:744, userland/desktop/browser/shell/library-view.c:1323
 msg	The bookmark is no longer there.	Das Lesezeichen ist nicht mehr vorhanden.
-# userland/desktop/browser/shell/library-view.c:835, userland/desktop/browser/shell/library-view.c:1356
-msg	Open	Öffnen
-# userland/desktop/browser/shell/library-view.c:836, userland/desktop/browser/shell/library-view.c:1357
-msg	Open in New Tab	In neuem Tab öffnen
 # userland/desktop/browser/shell/library-view.c:837, userland/desktop/browser/shell/library-view.c:1358
+msg	Open	Öffnen
+# userland/desktop/browser/shell/library-view.c:838, userland/desktop/browser/shell/library-view.c:1359
+msg	Open in New Tab	In neuem Tab öffnen
+# userland/desktop/browser/shell/library-view.c:839, userland/desktop/browser/shell/library-view.c:1360
 msg	Copy Link	Link kopieren
-# userland/desktop/browser/shell/library-view.c:850
+# userland/desktop/browser/shell/library-view.c:852
 msg	Remove All from {1}	Alles von {1} entfernen
-# userland/desktop/browser/shell/library-view.c:1055, userland/desktop/browser/shell/library-view.c:1250
+# userland/desktop/browser/shell/library-view.c:1057, userland/desktop/browser/shell/library-view.c:1252
 msg	Clear History...	Verlauf löschen...
-# userland/desktop/browser/shell/library-view.c:1361
+# userland/desktop/browser/shell/library-view.c:1363
 msg	Edit...	Bearbeiten...
-# userland/desktop/browser/shell/library-view.c:1379
+# userland/desktop/browser/shell/library-view.c:1381
 msg	Rename...	Umbenennen...
-# userland/desktop/browser/shell/library-view.c:1532
-msg	Search history	Verlauf durchsuchen
 # userland/desktop/browser/shell/library-view.c:1534
+msg	Search history	Verlauf durchsuchen
+# userland/desktop/browser/shell/library-view.c:1536
 msg	Search bookmarks	Lesezeichen durchsuchen
-# userland/desktop/browser/shell/library-view.c:1877
+# userland/desktop/browser/shell/library-view.c:1879
 msg	Bookmarks cannot be read.	Die Lesezeichen können nicht gelesen werden.
-# userland/desktop/browser/shell/library-view.c:1879, userland/desktop/browser/shell/library-view.c:1888
+# userland/desktop/browser/shell/library-view.c:1881, userland/desktop/browser/shell/library-view.c:1890
 msg	Loading...	Wird geladen...
-# userland/desktop/browser/shell/library-view.c:1882, userland/desktop/browser/shell/library-view.c:1899
+# userland/desktop/browser/shell/library-view.c:1884, userland/desktop/browser/shell/library-view.c:1901
 msg	Nothing found	Nichts gefunden
-# userland/desktop/browser/shell/library-view.c:1883
-msg	No bookmarks here	Hier sind keine Lesezeichen
-# userland/desktop/browser/shell/library-view.c:1896
-msg	History cannot be read.	Der Verlauf kann nicht gelesen werden.
 # userland/desktop/browser/shell/library-view.c:1898
+msg	History cannot be read.	Der Verlauf kann nicht gelesen werden.
+# userland/desktop/browser/shell/library-view.c:1900
 msg	No pages yet	Noch keine Seiten
-# userland/desktop/browser/shell/library-view.c:1950
+# userland/desktop/browser/shell/library-view.c:1952
 msg	Yesterday	Gestern
-# userland/desktop/browser/shell/library-view.c:1972
+# userland/desktop/browser/shell/library-view.c:1974
 ctx	date	{1} {2}	{2}. {1}
-# userland/desktop/browser/shell/library-view.c:1977
+# userland/desktop/browser/shell/library-view.c:1979
 ctx	date	{1} {2}, {3}	{2}. {1} {3}
 # userland/desktop/browser/shell/library-window.c:144, userland/desktop/browser/shell/library-window.c:501
 msg	Library	Bibliothek

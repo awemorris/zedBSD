@@ -682,7 +682,8 @@ bar_menu_level(
 			continue;
 
 		/* The ones before the first to list. */
-		if (seen++ < skip)
+		seen++;
+		if (seen <= skip)
 			continue;
 
 		/* A full menu leaves the rest to the library. */

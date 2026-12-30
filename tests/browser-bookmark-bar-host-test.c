@@ -95,9 +95,13 @@ check(
 	int ok,
 	const char *what)
 {
-	printf("%s %s\n", ok ? "ok  " : "FAIL", what);
-	if (!ok)
-		failures++;
+	/* A line for each, and the failures counted. */
+	if (ok) {
+		printf("ok   %s\n", what);
+		return;
+	}
+	printf("FAIL %s\n", what);
+	failures++;
 }
 
 /* Adds a page (url) or a folder (url NULL) at the end of parent, and gives its id. */
@@ -129,7 +133,9 @@ item_width(
 	int width;
 
 	width = kl_text_width(&text, title, strlen(title), 13U, 0) + 24;
-	return width > 180 ? 180 : width;
+	if (width > 180)
+		width = 180;
+	return width;
 }
 
 /* The width of the root's item at a place, from its words. */
@@ -139,10 +145,13 @@ title_width(
 {
 	const struct bookmark *found;
 
+	/* A page with no title shows its URL. */
 	found = shell_bar_item(&bar, item);
 	if (found == NULL)
 		return 0;
-	return item_width(found->title[0] != '\0' ? found->title : found->url);
+	if (found->title[0] == '\0')
+		return item_width(found->url);
+	return item_width(found->title);
 }
 
 /* Where the root's item at a place starts: 4 units, then those before it packed. */
@@ -213,7 +222,7 @@ ink_in(
 	return found;
 }
 
-/* §: the height, and an empty root that says what goes there. */
+/* The height, and an empty root that says what goes there. */
 static void
 test_empty(void)
 {
@@ -242,6 +251,7 @@ test_items(void)
 	uint32_t longer;
 	uint32_t bare;
 	const struct bookmark *found;
+	uint32_t ids[4];
 	int index;
 
 	alpha = add(BOOKMARK_ROOT, "https://example.com/a", "Alpha");
@@ -249,6 +259,10 @@ test_items(void)
 	(void)add(work, "https://example.com/inside", "Inside");
 	longer = add(BOOKMARK_ROOT, "https://example.com/long", long_title);
 	bare = add(BOOKMARK_ROOT, "https://example.com/bare", "");
+	ids[0] = alpha;
+	ids[1] = work;
+	ids[2] = longer;
+	ids[3] = bare;
 	shell_bar_set(&bar, &list);
 	(void)shell_bar_draw(&bar);
 	write_picture("items");
@@ -257,8 +271,7 @@ test_items(void)
 	check(item_width(long_title) == 180, "the long title is cut at 180");
 	for (index = 0; index < 4; index++) {
 		found = shell_bar_item(&bar, index);
-		check(found != NULL && found->id == (index == 0 ? alpha : index == 1 ? work : index == 2 ? longer : bare),
-		    "the items in their order");
+		check(found != NULL && found->id == ids[index], "the items in their order");
 		check(hit_at(item_start(index)) == index && hit_at(item_start(index) + title_width(index) - 1) == index,
 		    "each item's span is its title and 24 units, packed");
 		check(shell_bar_left(&bar, index) == item_start(index), "its left edge");
