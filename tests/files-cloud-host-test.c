@@ -163,6 +163,7 @@ static void server_stop(void);
 static void pump_cloud(struct fm_app *app, unsigned max_ms);
 static void draw_frame(struct fm_app *app, struct kl_canvas *canvas, uint32_t *pixels);
 static int find_entry_index(const struct fm_app *app, const char *name);
+static int find_place(const struct fm_app *app, const char *label);
 static int find_hit(const struct fm_app *app, unsigned kind, int index, struct kl_rect *rect);
 static void test_cloud_lifecycle_and_protocol(struct kl_text *text, const char *work_dir);
 static void test_away_is_never_read(struct kl_text *text, const char *work_dir);
@@ -947,6 +948,21 @@ find_entry_index(
 	return -1;
 }
 
+/* Finds a sidebar place by its label, or -1. */
+static int
+find_place(
+	const struct fm_app *app,
+	const char *label)
+{
+	int index;
+
+	for (index = 0; index < app->places.count; index++) {
+		if (strcmp(app->places.items[index].label, label) == 0)
+			return index;
+	}
+	return -1;
+}
+
 /* Finds a recorded hit rectangle from the last frame. */
 static int
 find_hit(
@@ -988,6 +1004,9 @@ test_cloud_lifecycle_and_protocol(
 	int idx;
 	int loc_head_cloud;
 	int found_dup;
+	int cloud_in_locations;
+	int last_cloud;
+	int first_location;
 	unsigned i;
 	uint64_t deadline;
 
@@ -1057,21 +1076,30 @@ test_cloud_lifecycle_and_protocol(
 	check("t1_inside_docs", fm_cloud_inside(&test_app, p_away) == 1);
 	check("t1_outside_home", fm_cloud_inside(&test_app, home_dir) == 0);
 
-	/* Checks sidebar Locations head ordering and duplicate mount suppression. */
+	/* Checks the sidebar's cloud group, its place before Locations, and duplicate mount suppression. */
 	loc_head_cloud = 0;
 	found_dup = 0;
+	cloud_in_locations = 0;
+	last_cloud = -1;
+	first_location = -1;
 	for (i = 0U; (int)i < test_app.places.count; i++) {
-		if (test_app.places.items[i].section == FM_SECTION_LOCATIONS) {
-			if (test_app.places.items[i].cloud != 0 && test_app.places.items[i].device == 0) {
-				if (loc_head_cloud == 0)
-					check("t1_sidebar_cloud0_name", strcmp(test_app.places.items[i].label, "OneDrive") == 0);
-				loc_head_cloud++;
-			} else if (strcmp(test_app.places.items[i].location.path, onedrive) == 0) {
+		if (test_app.places.items[i].cloud != 0 && test_app.places.items[i].device == 0) {
+			if (loc_head_cloud == 0)
+				check("t1_sidebar_cloud0_name", strcmp(test_app.places.items[i].label, "OneDrive") == 0);
+			loc_head_cloud++;
+			last_cloud = (int)i;
+			if (test_app.places.items[i].section == FM_SECTION_LOCATIONS)
+				cloud_in_locations++;
+		} else {
+			if (test_app.places.items[i].section == FM_SECTION_LOCATIONS && first_location < 0)
+				first_location = (int)i;
+			if (strcmp(test_app.places.items[i].location.path, onedrive) == 0)
 				found_dup++;
-			}
 		}
 	}
 	check("t1_sidebar_head_clouds", loc_head_cloud == 2);
+	check("t1_sidebar_cloud_own_group", cloud_in_locations == 0);
+	check("t1_sidebar_cloud_before_locations", last_cloud >= 0 && last_cloud < first_location);
 	check("t1_sidebar_no_dup_mount", found_dup == 0);
 
 	/* Navigates into cloud folder and verifies MARKS + FRONT + mark priority. */
@@ -2383,6 +2411,15 @@ test_context_menu_combinations(
 	fm_ui_context(&test_app, &ctx);
 	check("t9_mix_away_failed_dl", ctx_has_label(&ctx, "Download Now") != 0);
 	check("t9_mix_away_failed_det", ctx_has_label(&ctx, "Sync Details...") != 0);
+
+	/* 8) A cloud row of the sidebar offers Sync Details; any other row does not. */
+	test_app.context_where = FM_CONTEXT_PLACE;
+	test_app.context_place = find_place(&test_app, "OneDrive");
+	fm_ui_context(&test_app, &ctx);
+	check("t9_place_has_details", test_app.context_place >= 0 && ctx_has_label(&ctx, "Sync Details...") != 0);
+	test_app.context_place = find_place(&test_app, "Computer");
+	fm_ui_context(&test_app, &ctx);
+	check("t9_other_place_no_details", test_app.context_place >= 0 && ctx_has_label(&ctx, "Sync Details...") == 0);
 
 	server_stop();
 	fm_app_release(&test_app);
