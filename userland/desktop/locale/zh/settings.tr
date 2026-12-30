@@ -1174,6 +1174,18 @@ msg	Output volume	输出音量
 # userland/desktop/settings/page-input.c:297
 msg	Muted	已静音
 msg	{1} (default)	{1}（默认）
+# userland/desktop/settings/page-look.c
+msg	Choose Picture…	选择图片…
+# userland/desktop/settings/look.c
+msg	This picture cannot be used as a wallpaper.	此图片无法用作墙纸。
+# userland/desktop/settings/look.c
+msg	The picture could not be saved: {1}	无法保存图片: {1}
+# userland/desktop/settings/look.c
+msg	Wallpaper changed	已更换墙纸
+# userland/desktop/settings/look.c
+msg	The picture's name is too long.	图片名称过长。
+# userland/desktop/settings/look.c
+msg	Pictures	图片
 msg	Opaque windows	不透明窗口
 msg	{1} available	可用 {1}
 msg	No sound service	没有声音服务

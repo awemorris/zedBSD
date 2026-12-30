@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		20
+#define BROWSER_API_VERSION		22
 
 /* What can be done now with the text where the menu is asked for (context_menu). */
 #define BROWSER_EDIT_COPY		1U
@@ -630,6 +630,10 @@ struct browser_authenticator_result {
  *   innerWidth, height or innerHeight), in CSS pixels; 0 where they ask for
  *   none.  They are the page's own words, up to 1000000: the program keeps
  *   the window within the screen.
+ * - background: nonzero when the person asked for a link in a tab behind the
+ *   page (Control with the click, or the middle button): the program keeps
+ *   the page that asked in front.  (BROWSER_API_VERSION 21: the request
+ *   gained background.)
  * (BROWSER_API_VERSION 12: the request gained popup, width and height.)
  */
 struct browser_open_request {
@@ -646,6 +650,7 @@ struct browser_open_request {
 	int popup;
 	unsigned width;
 	unsigned height;
+	int background;
 };
 
 /* What the clipboard callback is asked (struct browser_clipboard_request's operation). */
@@ -864,6 +869,12 @@ struct browser_drag {
  *   longer holds (the page or its step of the history went), except at the
  *   view's end.  NULL: the program's reload sends no POST again.
  *   (BROWSER_API_VERSION 20: the callbacks gained resubmit.)
+ * - zoom: the person asks for the page larger (step 1), smaller (-1) or at
+ *   its own size (0), with Control and the plus, the minus or the zero, or
+ *   Control with the wheel over it, and neither the page's scripts nor a
+ *   PDF's viewer took it.  The program lays the view out at another scale
+ *   (browser_view_resize_scaled).  NULL: the keys do nothing, and the wheel
+ *   scrolls the page.  (BROWSER_API_VERSION 22: the callbacks gained zoom.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -893,6 +904,7 @@ struct browser_callbacks {
 	void (*context_menu)(void *context, struct browser_view *view, float x, float y, unsigned edits);
 	int (*drag_start)(void *context, struct browser_view *view, const struct browser_drag *drag);
 	int (*resubmit)(void *context, struct browser_view *view, uint64_t id);
+	void (*zoom)(void *context, struct browser_view *view, int step);
 };
 
 /*

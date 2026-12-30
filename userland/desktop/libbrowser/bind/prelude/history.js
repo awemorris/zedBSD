@@ -779,11 +779,19 @@
       }
       return out + STRING_SLICE(s, from);
     }
+    // What writes the string a javascript: URL gave in place of a top-level window's document.
+    var OPEN_DOCUMENT = document.open, WRITE_DOCUMENT = document.write, CLOSE_DOCUMENT = document.close;
     function runJavascriptURL(url) {
       var source = percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1));
       // Inline code: a policy that does not allow it stops the URL, quietly (the policy has said so).
       if (!native.javascriptURLAllowed('javascript:' + source)) return;
-      SET_TIMEOUT(function () { native.javascriptURLRun(source); }, 0);
+      SET_TIMEOUT(function () {
+        var made = native.javascriptURLRun(source);
+        if (typeof made !== 'string') return;
+        REFLECT_APPLY(OPEN_DOCUMENT, document, []);
+        REFLECT_APPLY(WRITE_DOCUMENT, document, [made]);
+        REFLECT_APPLY(CLOSE_DOCUMENT, document, []);
+      }, 0);
     }
     // Whether the policy of this window lets a URL it navigates another window to run: a javascript: URL runs in the window it is navigated in,
     // but the window that started the navigation is the one whose policy says (the other window's own check stays, as well).
@@ -1012,12 +1020,12 @@
       }
       entries() {
         var out = [], r, i;
-        if (!native.fullyActive() || native.isOpaque()) return out;
+        if (!native.fullyActive() || native.isOpaque() || initialBlank()) return out;
         r = shownRange();
         for (i = r[0]; i <= r[1]; i++) listAdd(out, nhe(entries[i]));
         return out;
       }
-      get currentEntry() { return native.fullyActive() && !native.isOpaque() ? nhe(entries[current]) : null; }
+      get currentEntry() { return native.fullyActive() && !native.isOpaque() && !initialBlank() ? nhe(entries[current]) : null; }
       updateCurrentEntry(options) {
         var state;
         if (native.isOpaque()) throw domError('InvalidStateError', "Failed to execute 'updateCurrentEntry' on 'Navigation': The document has an opaque origin.");
@@ -1031,7 +1039,7 @@
         fire(this, new NavigationCurrentEntryChangeEvent('currententrychange', { __proto__: null, navigationType: null, from: nhe(entries[current]) }), 'currententrychange');
       }
       get transition() { return transition; }
-      get activation() { return activation; }
+      get activation() { return native.isOpaque() ? null : activation; }
       get canGoBack() { return native.fullyActive() && !native.isOpaque() && shownRange()[0] < current; }
       get canGoForward() { return native.fullyActive() && !native.isOpaque() && shownRange()[1] > current; }
       navigate(url, options = undefined) {
@@ -1224,7 +1232,7 @@
       try { activated = adoptSession(s); } catch (e) { entries = []; current = 0; docId = uuid(); classicState = null; activated = null; }
       if (!entries.length) {
         listAdd(entries, makeEntry(null, null, null, null));
-        activated = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
+        activated = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'replace');
       }
       activation = activated;
       if (s[4]) jointRecord(s[4][0], s[4][1]);
@@ -1539,7 +1547,8 @@
       if (f & SANDBOX_POPUPS) return popupRefused("the frame that asked is sandboxed without 'allow-popups'", u);
       if (native.canOpenWindow())
         return native.openWindow(u, name, false, extra.rel, extra.policy, null,
-            post ? post.body : undefined, post ? post.type : undefined) === true;
+            post ? post.body : undefined, post ? post.type : undefined,
+            OBJECT_HAS_OWN(extra, 'background') && extra.background === true) === true;
       // A program that opens no windows: in place of the top-level page (a user's click), as before.
       if (!user) return false;
       if (!topAllowed(true)) return popupRefused("this browser has no new window to give it, and the sandboxed frame may not put it in place of the top-level page, having neither 'allow-top-navigation' nor 'allow-top-navigation-by-user-activation'", u);
@@ -2413,7 +2422,7 @@
       if (!('origin' in g)) OBJECT_DEFINE_PROPERTY(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });
     })();
     // A link a script clicks (an a or area element, or SVG's a) navigates; a download link only fires its navigate event.
-    native.setHyperlinkFollower(function (link, user) {
+    native.setHyperlinkFollower(function (link, user, apart) {
       var svg = link.namespaceURI === 'http://www.w3.org/2000/svg', href, target, u, download;
       href = link.getAttribute('href');
       if (href === null && svg) href = link.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
@@ -2423,6 +2432,14 @@
       target = native.elementTarget(link, null);
       u = resolveURL(href);
       if (u === null) return;
+      // The person asked for the link in a window behind the page: whatever its target and download say, and only where the program opens
+      // windows (nothing is put in place of this page).
+      if (apart === true) {
+        if (/^javascript:/i.test(u) || !native.canOpenWindow()) return;
+        openNew('', u, true,
+            { rel: OPEN_GET_ATTRIBUTE(link, 'rel'), policy: svg ? null : OPEN_GET_ATTRIBUTE(link, 'referrerpolicy'), background: true });
+        return;
+      }
       download = !svg && link.hasAttribute('download') && !/^javascript:/i.test(u) ? link.getAttribute('download') : null;
       if (download !== null) {
         fireNavigate({ type: 'push', url: u, navState: null, sameDocument: false, sourceElement: link, downloadRequest: download });
@@ -2564,10 +2581,11 @@
     }
     // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.
     // Without a form it is a clicked button's: the place an image button was clicked at (user and y), or else its popover is
-    // shown or hidden.
+    // shown or hidden; or it is a popover whose attribute changed (user is false).
     native.setFormSubmitter(function (form, submitter, user, y) {
       if (form !== null) submitForm(form, submitter, user);
       else if (user === null) activateInvoker(submitter);
+      else if (user === false) popoverChanged(submitter);
       else if (typeof shared.imageClicked === 'function') shared.imageClicked(submitter, user, y);
     });
     if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {
@@ -2622,7 +2640,8 @@
     }
     if (!entries.length) {
       listAdd(entries, makeEntry(null, null, null, null));
-      activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), 'push');
+      // A frame's first document takes the place of its initial about:blank.
+      activation = initialBlank() ? null : new NavigationActivation(KEY, null, nhe(entries[0]), framed ? 'replace' : 'push');
     }
     noteHistory(false);
     native.setAttributeNavigator(attributeNavigate);

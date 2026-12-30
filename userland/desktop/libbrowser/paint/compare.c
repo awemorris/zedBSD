@@ -98,8 +98,10 @@ paint_items_differ(
 		return "filter_x";
 	else if (first->filter_y != second->filter_y)
 		return "filter_y";
-	else if (first->filter_fade != second->filter_fade)
-		return "filter_fade";
+	else if (first->faded != second->faded)
+		return "faded";
+	else if (first->fade != second->fade)
+		return "fade";
 	else if (first->live != second->live)
 		return "live";
 
@@ -455,7 +457,7 @@ compare_group(
 		return "magnify";
 
 	/* The map of a turned group. */
-	for (index = 0; index < 4; index++) {
+	for (index = 0; index < 8; index++) {
 		if (first->map[index] != second->map[index])
 			return "map";
 	}

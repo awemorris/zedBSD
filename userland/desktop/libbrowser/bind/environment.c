@@ -969,50 +969,50 @@ static const struct vm_native_operations environment_event_counts_native = {
 /* Getter part order is shared only by native installation and the immutable entry reader. */
 static const char *const environment_entry_parts[] = {
 	"name", "entryType", "startTime", "duration", "detail",
-	"paintTime", "presentationTime"
+	"paintTime", "presentationTime", "navigationId"
 };
 
 /* The members a resource entry adds, in the order toJSON gives them. */
 static const char *const environment_resource_parts[] = {
-	"initiatorType", "nextHopProtocol", "deliveryType", "workerStart", "redirectStart", "redirectEnd",
-	"fetchStart", "domainLookupStart", "domainLookupEnd", "connectStart", "connectEnd", "secureConnectionStart",
-	"requestStart", "responseStart", "responseEnd", "transferSize", "encodedBodySize", "decodedBodySize",
-	"serverTiming", "renderBlockingStatus", "responseStatus", "contentType", "contentEncoding",
-	"finalResponseHeadersStart", "firstInterimResponseStart", "workerRouterEvaluationStart",
-	"workerCacheLookupStart", "workerMatchedSourceType", "workerFinalSourceType", NULL
+	"initiatorType", "deliveryType", "nextHopProtocol", "renderBlockingStatus", "contentType", "contentEncoding",
+	"workerStart", "workerRouterEvaluationStart", "workerCacheLookupStart", "workerMatchedSourceType",
+	"workerFinalSourceType", "redirectStart", "redirectEnd", "fetchStart", "domainLookupStart", "domainLookupEnd",
+	"connectStart", "secureConnectionStart", "connectEnd", "requestStart", "responseStart",
+	"firstInterimResponseStart", "finalResponseHeadersStart", "responseEnd", "transferSize", "encodedBodySize",
+	"decodedBodySize", "responseStatus", "serverTiming", NULL
 };
 
 /* The indexes of environment_resource_parts. */
 enum {
 	ENVIRONMENT_PART_INITIATOR_TYPE,
-	ENVIRONMENT_PART_NEXT_HOP_PROTOCOL,
 	ENVIRONMENT_PART_DELIVERY_TYPE,
+	ENVIRONMENT_PART_NEXT_HOP_PROTOCOL,
+	ENVIRONMENT_PART_RENDER_BLOCKING_STATUS,
+	ENVIRONMENT_PART_CONTENT_TYPE,
+	ENVIRONMENT_PART_CONTENT_ENCODING,
 	ENVIRONMENT_PART_WORKER_START,
+	ENVIRONMENT_PART_WORKER_ROUTER_EVALUATION_START,
+	ENVIRONMENT_PART_WORKER_CACHE_LOOKUP_START,
+	ENVIRONMENT_PART_WORKER_MATCHED_SOURCE_TYPE,
+	ENVIRONMENT_PART_WORKER_FINAL_SOURCE_TYPE,
 	ENVIRONMENT_PART_REDIRECT_START,
 	ENVIRONMENT_PART_REDIRECT_END,
 	ENVIRONMENT_PART_FETCH_START,
 	ENVIRONMENT_PART_DOMAIN_LOOKUP_START,
 	ENVIRONMENT_PART_DOMAIN_LOOKUP_END,
 	ENVIRONMENT_PART_CONNECT_START,
-	ENVIRONMENT_PART_CONNECT_END,
 	ENVIRONMENT_PART_SECURE_CONNECTION_START,
+	ENVIRONMENT_PART_CONNECT_END,
 	ENVIRONMENT_PART_REQUEST_START,
 	ENVIRONMENT_PART_RESPONSE_START,
+	ENVIRONMENT_PART_FIRST_INTERIM_RESPONSE_START,
+	ENVIRONMENT_PART_FINAL_RESPONSE_HEADERS_START,
 	ENVIRONMENT_PART_RESPONSE_END,
 	ENVIRONMENT_PART_TRANSFER_SIZE,
 	ENVIRONMENT_PART_ENCODED_BODY_SIZE,
 	ENVIRONMENT_PART_DECODED_BODY_SIZE,
-	ENVIRONMENT_PART_SERVER_TIMING,
-	ENVIRONMENT_PART_RENDER_BLOCKING_STATUS,
 	ENVIRONMENT_PART_RESPONSE_STATUS,
-	ENVIRONMENT_PART_CONTENT_TYPE,
-	ENVIRONMENT_PART_CONTENT_ENCODING,
-	ENVIRONMENT_PART_FINAL_RESPONSE_HEADERS_START,
-	ENVIRONMENT_PART_FIRST_INTERIM_RESPONSE_START,
-	ENVIRONMENT_PART_WORKER_ROUTER_EVALUATION_START,
-	ENVIRONMENT_PART_WORKER_CACHE_LOOKUP_START,
-	ENVIRONMENT_PART_WORKER_MATCHED_SOURCE_TYPE,
-	ENVIRONMENT_PART_WORKER_FINAL_SOURCE_TYPE
+	ENVIRONMENT_PART_SERVER_TIMING
 };
 
 /* The entryType of each kind of entry, by its ENVIRONMENT_ENTRY_*.  The table is constant for the life of the program. */
@@ -1215,6 +1215,7 @@ static int environment_event_counts_snapshot(struct vm_realm *realm, vm_value re
 static int environment_counted_type_index(const struct vm_text *type);
 static uint32_t environment_event_count(const struct bind_window *window, size_t index);
 static int environment_mark_of(struct vm_realm *realm, vm_value receiver, int kinds, struct environment_mark **mark);
+static vm_value environment_navigation_id(struct vm_realm *realm);
 static int environment_entry_json(struct vm_realm *realm, const struct environment_mark *mark, vm_value *result);
 static int environment_mark_create(struct vm_realm *realm, const vm_value *args, unsigned count, struct environment_timeline *timeline, int construct, vm_value *result);
 static int environment_mark_part(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -1845,6 +1846,13 @@ bind_environment_attribute_mutation(
 	/* At most one details of a name group stays open; the one that closes tells of it in its own toggle task. */
 	if (exclusive >= 0) {
 		status = dom_details_exclusive(element, exclusive);
+		if (status != 0)
+			return status;
+	}
+
+	/* A shown popover whose popover attribute now says another kind, or is gone, is hidden. */
+	if (ns == DOM_NS_NONE && element->popover_open != 0 && vm_string_equal_ascii(name, "popover")) {
+		status = bind_popover_changed(element);
 		if (status != 0)
 			return status;
 	}
@@ -4405,6 +4413,8 @@ environment_mark_part(
 			return status;
 		}
 		*result = vm_value_number(mark->start);
+	} else if (part == 7) {
+		*result = environment_navigation_id(realm);
 	} else {
 		/* presentationTime reads paint timing entries only and stays null without presentation feedback. */
 		if (mark->kind != ENVIRONMENT_ENTRY_PAINT) {
@@ -4470,6 +4480,20 @@ environment_paint_json(
 
 	/* Succeeded: the caller holds the serialized paint entry dictionary. */
 	return 0;
+}
+
+/* The number the entries of a window's document have in common: another one for each document (0 where there is no window). */
+static vm_value
+environment_navigation_id(
+	struct vm_realm *realm)
+{
+	const struct bind_window *window;
+
+	/* It means nothing by itself, so the time the document's navigation began picks it. */
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return vm_value_int32(0);
+	return vm_value_int32((int32_t)(100 + (uint64_t)window->time_origin % 9900U));
 }
 
 /* Makes the dictionary an entry's toJSON returns; the caller keeps the entry alive. */
@@ -4545,6 +4569,11 @@ environment_entry_json(
 	/* The duration as the getter reports it. */
 	value = vm_value_number(environment_entry_duration(mark));
 	status = js_builtin_value(realm, vm_object_of(object), "duration", value, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto cleanup;
+
+	/* The navigation the document came from. */
+	status = js_builtin_value(realm, vm_object_of(object), "navigationId", environment_navigation_id(realm), VM_PROPERTY_DEFAULT);
 	if (status != 0)
 		goto cleanup;
 
@@ -5190,14 +5219,14 @@ environment_install_mark_fields(
 
 	/* Part selection stays private to each native getter's function data. */
 	realm = window->realm;
-	for (part = 0; part < 7; part++) {
+	for (part = 0; part < 8; part++) {
 		prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_ENTRY]);
 		name = environment_entry_parts[part];
 
 		/* Subclass attributes belong to their own interface prototypes. */
 		if (part == 4)
 			prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_MARK]);
-		else if (part >= 5)
+		else if (part == 5 || part == 6)
 			prototype = vm_value_cell(window->prototypes[BIND_PERFORMANCE_PAINT_TIMING]);
 
 		/* Existing accessor construction roots getter and accessor allocations. */

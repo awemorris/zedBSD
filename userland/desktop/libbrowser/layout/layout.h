@@ -770,6 +770,17 @@ struct layout_box {
 	int has_baseline;
 	layout_unit control_baseline;
 
+	/*
+	 * A textarea sized by its content (field-sizing: content): the width of its longest line and of its longest word, and
+	 * one line's height, 0 for any other box; and the inline size its lines were last counted at, with their number
+	 * (0 before they are counted).
+	 */
+	layout_unit field_widest;
+	layout_unit field_word;
+	layout_unit field_line;
+	layout_unit field_room;
+	size_t field_rows;
+
 	/* The background image the style names, decoded (NULL when there is none, or it could not be had). */
 	const struct img_bitmap *background;
 
@@ -1802,13 +1813,26 @@ struct vec_path;
 int layout_motion_point(const struct vec_path *path, float distance, int percent, int *closed, float *x, float *y, float *angle);
 void layout_motion_place(struct layout_box *box, layout_unit x, layout_unit y);
 
-/* The map the painting applies to a box and what is inside it: p' = origin + L (p - origin), L being x' = a x + c y and y' = b x + d y; the origin is in the document's layout units. */
+/*
+ * The map the painting applies to a box and what is inside it, about the origin (in the document's layout units): for
+ * d = p - origin, w = 1 + g d.x + h d.y and p' = origin + (a d.x + c d.y + e, b d.x + d d.y + f) / w.  e, f, g and h are
+ * zero but under a perspective (e and f in layout units, g and h for each layout unit).
+ */
 struct layout_paint_map {
 	float a, b, c, d;
+	float e, f, g, h;
 	layout_unit origin_x, origin_y;
 };
+
+/* The least w a point is divided by: what is nearer is behind the viewer. */
+#define LAYOUT_MAP_NEAR	0.05f
+
+/* Puts a point (layout units) where a map puts it; 0 when it is behind the viewer, its place then being that of the nearest depth drawn. */
+int layout_map_point(const struct layout_paint_map *map, float x, float y, float *out_x, float *out_y);
+/* Finds the point a map puts at a place; 0 when there is none. */
+int layout_map_back(const struct layout_paint_map *map, float x, float y, float *out_x, float *out_y);
 int layout_paint_map(const struct layout_box *box, struct layout_paint_map *out);
-int layout_paint_map_plain(const struct layout_paint_map *map);
+int layout_paint_map_plain(const struct layout_box *box, const struct layout_paint_map *map);
 void layout_map_bounds(const struct layout_paint_map *map, layout_unit *bounds);
 int layout_layer_clips(const struct layout_box *layer, const struct layout_box **around, int max);
 void layout_inline_offset(const struct layout_box *box, const struct layout_box *block, layout_unit *dx, layout_unit *dy);
@@ -2671,6 +2695,9 @@ struct layout_list_bar {
 /* Finds the scroll bar of a list box scrolled to a place (in the layout's units). */
 void layout_list_bar(const struct layout_box *box, layout_unit scrolled, struct layout_list_bar *bar);
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
+int layout_control_field_text(const struct layout_box *box, struct dom_element *element, struct layout_shown *shown, int *hinted);
+int layout_control_textarea_placeholder(struct dom_element *element, struct wb_units *shown);
+int layout_control_fit(const struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room);
 void layout_control_font(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_control_line(const struct layout_tree *tree, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(const struct layout_tree *tree, const struct layout_box *box, layout_unit *line, layout_unit *ascent);

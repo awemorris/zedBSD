@@ -626,6 +626,7 @@ struct motion_clock {
 	double delay;
 	double duration;
 	double iterations;
+	double rate;
 	int forwards;
 	int has_held;
 	int has_progress;
@@ -795,6 +796,7 @@ static int motion_channels_take(struct css_calc_holder *holder, struct motion_re
 static double motion_clock_span(const struct motion_clock *clock);
 static double motion_clock_end_time(const struct motion_clock *clock);
 static double motion_clock_elapsed(const struct motion_clock *clock, double now);
+static double motion_clock_rate(const struct motion_clock *clock);
 static double motion_run_elapsed(const struct motion_run *run, double now);
 static void motion_fill_run_listed(const struct motion_record *record, int kind, const struct motion_run *run, double elapsed, struct css_motion_listed *item);
 static void motion_fill_clock_listed(const struct motion_record *record, int kind, const struct motion_clock *clock, double elapsed, int ended, struct css_motion_listed *item);
@@ -4152,6 +4154,16 @@ motion_clock_end_time(
 	return end_time;
 }
 
+/* The playback rate a clock's time runs at: a script's may be other than 1, the clock of a style's animation keeps none. */
+static double
+motion_clock_rate(
+	const struct motion_clock *clock)
+{
+	if (clock->rate == 0.0)
+		return 1.0;
+	return clock->rate;
+}
+
 /* Returns the current elapsed time of a CSS animation clock in seconds, clamping natural finish at end time. */
 static double
 motion_clock_elapsed(
@@ -4171,7 +4183,7 @@ motion_clock_elapsed(
 		return clock->ahead;
 
 	/* Clamps naturally finished unseeked animations to their non-negative end time. */
-	elapsed = now - clock->start;
+	elapsed = (now - clock->start) * motion_clock_rate(clock);
 	if (!clock->seeked && clock->has_progress) {
 		end_time = motion_clock_end_time(clock);
 		finite_end = isfinite(end_time);
@@ -6489,8 +6501,10 @@ css_motions_animation_progress(
 	double new_delay;
 	double new_duration;
 	double new_iterations;
+	double rate;
 	int infinite;
 	int ended;
+	int moving;
 	int paused;
 	int reverse;
 	int state_changed;
@@ -6548,17 +6562,26 @@ css_motions_animation_progress(
 		clock->pending = 1;
 		state_changed = 1;
 	}
-	elapsed = clock->has_held ? clock->held : now - clock->start;
+	rate = motion_clock_rate(clock);
+	elapsed = clock->has_held ? clock->held : (now - clock->start) * rate;
 	time = elapsed - clock->delay;
 	duration = clock->duration;
 	infinite = animation->iterations < 0.0f;
 	span_ms = duration_ms <= 0.0 ? 0.0 : (infinite ? HUGE_VAL : duration_ms * (double)animation->iterations);
 	span = infinite && duration_ms > 0.0 ? HUGE_VAL : span_ms / 1000.0;
+
+	/* Running backwards (a script's), the end itself is still in it, and it moves until it is back before its delay. */
 	ended = time >= span - MOTION_SLACK;
-	clock->end = infinite && duration_ms > 0.0 ? HUGE_VAL : clock->start + (delay_ms + span_ms) / 1000.0;
-	if (clock->timed != (!paused && !ended))
+	moving = !paused && !ended;
+	clock->end = infinite && duration_ms > 0.0 ? HUGE_VAL : clock->start + (delay_ms + span_ms) / 1000.0 / rate;
+	if (rate < 0.0) {
+		ended = time > span + MOTION_SLACK;
+		moving = !paused && time > 0.0;
+		clock->end = clock->start;
+	}
+	if (clock->timed != moving)
 		state_changed = 1;
-	clock->timed = !paused && !ended;
+	clock->timed = moving;
 	if (state_changed)
 		motion_bump_revision(motions);
 
@@ -6580,15 +6603,15 @@ css_motions_animation_progress(
 	/* The time shown, for the clock to become still at. */
 	clock->shown = time;
 
-	if (time < 0.0) {
+	if (time < 0.0 || (rate < 0.0 && time <= 0.0)) {
 		/* Before its delay. */
 		if (!animation->backwards)
 			return 0;
 		whole = 0.0;
 		at = 0.0;
-	} else if (ended) {
-		/* After its end: the end of the last iteration, or where a fractional count stops. */
-		if (!animation->forwards)
+	} else if (ended || time >= span - MOTION_SLACK) {
+		/* At its end or after it: the end of the last iteration, or where a fractional count stops. */
+		if (ended && !animation->forwards)
 			return 0;
 		at = infinite ? 1.0 : (double)animation->iterations;
 		whole = floor(at);
@@ -6638,7 +6661,7 @@ css_motions_animation_elapsed(
 	else if (clock->pending)
 		*elapsed = clock->ahead;
 	else
-		*elapsed = motion_now(motions) - clock->start;
+		*elapsed = (motion_now(motions) - clock->start) * motion_clock_rate(clock);
 	return 1;
 }
 
@@ -7927,8 +7950,8 @@ motion_scripted_find(
 /*
  * Sets an element's script animation of a number (a new one goes in the order of the numbers; when the element has CSS_SCRIPTED already, the
  * one of the lowest number is let go): its keyframes (the table owns the sheet from now on, on a failure too), its timing,
- * the easing of its whole iteration, and its clock at the time current (seconds), which runs or is held there.  The element's style
- * is computed again.  Gives ENOMEM when it cannot be kept.
+ * the easing of its whole iteration, and its clock at the time current (seconds), which runs at the playback rate (negative
+ * backwards; 0 is taken as 1) or is held there.  The element's style is computed again.  Gives ENOMEM when it cannot be kept.
  */
 int
 css_motions_scripted_set(
@@ -7939,6 +7962,7 @@ css_motions_scripted_set(
 	const struct css_animation *timing,
 	const char *easing,
 	double current,
+	double rate,
 	int running)
 {
 	struct motion_record *record;
@@ -8004,7 +8028,8 @@ css_motions_scripted_set(
 	now = motion_now(motions);
 	entry->clock.pending = 0;
 	entry->clock.still = 0;
-	entry->clock.start = now - current;
+	entry->clock.rate = isfinite(rate) && rate != 0.0 ? rate : 1.0;
+	entry->clock.start = now - current / entry->clock.rate;
 	entry->clock.has_held = !running;
 	entry->clock.held = running ? 0.0 : current;
 	entry->clock.end = HUGE_VAL;

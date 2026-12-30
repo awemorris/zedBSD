@@ -148,7 +148,8 @@ enum front_note_kind {
 	FRONT_NOTE_FILES,
 	FRONT_NOTE_CONTEXT_MENU,
 	FRONT_NOTE_DRAG_START,
-	FRONT_NOTE_RESUBMIT
+	FRONT_NOTE_RESUBMIT,
+	FRONT_NOTE_ZOOM
 };
 
 /*
@@ -447,6 +448,7 @@ static void front_drag_text(void *context, struct browser_view *view, const stru
 static int front_drag_start(void *context, struct browser_view *view, const struct browser_drag *drag);
 static void front_drag_answer(void *context, struct browser_view *view, unsigned action);
 static void front_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits);
+static void front_zoom(void *context, struct browser_view *view, int step);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void front_clipboard_tell(struct browser_view *view, const struct front_item *item);
 static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
@@ -520,6 +522,8 @@ view_front_create(
 		front->inner.context_menu = front_context_menu;
 	if (front->program.resubmit != NULL)
 		front->inner.resubmit = front_resubmit;
+	if (front->program.zoom != NULL)
+		front->inner.zoom = front_zoom;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -4914,6 +4918,7 @@ front_open_copy(
 	copy->sandbox = request->sandbox;
 	copy->noopener = request->noopener;
 	copy->popup = request->popup;
+	copy->background = request->background;
 	copy->width = request->width;
 	copy->height = request->height;
 	return copy;
@@ -5093,6 +5098,24 @@ front_context_menu(
 	note.caret[1] = y;
 
 	/* A lack of memory shows no menu. */
+	(void)front_note(context, &note);
+}
+
+/* The page asked larger or smaller (on the script thread): the program is told on its thread, each step in its order. */
+static void
+front_zoom(
+	void *context,
+	struct browser_view *view,
+	int step)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification (only a lack of memory loses it: the page stays as large as it was). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_ZOOM;
+	note.state = step;
 	(void)front_note(context, &note);
 }
 
@@ -5341,6 +5364,10 @@ front_tell(
 	case FRONT_NOTE_CONTEXT_MENU:
 		if (calls->context_menu != NULL)
 			calls->context_menu(calls->context, view, note->caret[0], note->caret[1], (unsigned)note->state);
+		break;
+	case FRONT_NOTE_ZOOM:
+		if (calls->zoom != NULL)
+			calls->zoom(calls->context, view, note->state);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

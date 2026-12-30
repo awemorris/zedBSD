@@ -784,6 +784,7 @@ grid_names_area_edge(
 	const char *suffix)
 {
 	struct vm_string *cell;
+	struct vm_string *beside;
 	int row;
 	int column;
 	int first;
@@ -797,7 +798,7 @@ grid_names_area_edge(
 	/* Each area by its cells: the first line before its first cell, the last after its last. */
 	for (row = 0; row < areas->rows; row++) {
 		for (column = 0; column < areas->columns; column++) {
-			cell = areas->cells[row * CSS_AREA_TRACKS + column];
+			cell = css_grid_area_at(areas, row, column);
 			if (cell == NULL)
 				continue;
 
@@ -809,9 +810,12 @@ grid_names_area_edge(
 
 			/* NAME-start before the cell when no cell of the area comes before it. */
 			if (line == first) {
-				if (columns && column > 0 && areas->cells[row * CSS_AREA_TRACKS + column - 1] == cell)
-					continue;
-				if (!columns && row > 0 && areas->cells[(row - 1) * CSS_AREA_TRACKS + column] == cell)
+				/* The cell before it on this axis (none past the edge). */
+				if (columns)
+					beside = css_grid_area_at(areas, row, column - 1);
+				else
+					beside = css_grid_area_at(areas, row - 1, column);
+				if (beside == cell)
 					continue;
 				same = grid_names_edge(name, suffix, cell, "-start");
 				if (same)
@@ -820,9 +824,12 @@ grid_names_area_edge(
 
 			/* NAME-end after the cell when no cell of the area comes after it. */
 			if (line == after) {
-				if (columns && column + 1 < areas->columns && areas->cells[row * CSS_AREA_TRACKS + column + 1] == cell)
-					continue;
-				if (!columns && row + 1 < areas->rows && areas->cells[(row + 1) * CSS_AREA_TRACKS + column] == cell)
+				/* The cell after it on this axis (none past the edge). */
+				if (columns)
+					beside = css_grid_area_at(areas, row, column + 1);
+				else
+					beside = css_grid_area_at(areas, row + 1, column);
+				if (beside == cell)
 					continue;
 				same = grid_names_edge(name, suffix, cell, "-end");
 				if (same)

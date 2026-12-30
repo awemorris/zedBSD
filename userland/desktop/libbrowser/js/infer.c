@@ -71,6 +71,8 @@ struct infer_name {
  * ran out (then nothing more is named).
  */
 struct infer {
+	/* Asked for a request to stop while a long key is written. */
+	struct vm_heap *heap;
 	struct wb_arena *arena;
 	/* Where the C stack was when the compile started: too deep a source names nothing more (the code pass refuses it). */
 	const void *stack_start;
@@ -114,11 +116,12 @@ static int infer_is_capital(uint16_t unit);
  * program's) by what they are assigned to.  name is the function's own
  * name (NULL for none), which starts the stack when it starts with a
  * capital letter; class_node is the class whose static blocks a class's
- * static function runs (NULL for any other function).  Memory running out
- * names fewer functions; nothing fails.
+ * static function runs (NULL for any other function).  Memory running out,
+ * or a request to stop, names fewer functions; nothing fails.
  */
 void
 js_infer_names(
+	struct vm_heap *heap,
 	struct wb_arena *arena,
 	const void *stack_start,
 	struct js_node *node,
@@ -136,6 +139,7 @@ js_infer_names(
 
 	/* The stack starts with a constructor's name. */
 	memset(&infer, 0, sizeof(infer));
+	infer.heap = heap;
 	infer.arena = arena;
 	infer.stack_start = stack_start;
 	wb_vector_init(&infer.names, sizeof(struct infer_name));
@@ -432,7 +436,7 @@ infer_push_key(
 
 	/* A BigInt. */
 	if (key->kind == JS_NODE_BIGINT) {
-		numeral = js_bigint_numeral(infer->arena, key, &length);
+		numeral = js_bigint_numeral(infer->heap, infer->arena, key, &length, &error);
 		if (numeral == NULL) {
 			infer->failed = 1;
 			return;

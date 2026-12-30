@@ -621,6 +621,8 @@ msg	The Wi-Fi device failed while joining {1}; the key was not checked and not s
 msg	No notifications	Keine Benachrichtigungen
 # userland/desktop/wayland/notify-log.c:232
 msg	Clear all notifications	Alle Benachrichtigungen löschen
+# userland/desktop/wayland/notify-shell.c:209
+msg	System	System
 # userland/desktop/wayland/notify-system.c:192
 msg	{1}% of the battery is left	{1}% Akku verbleibend
 # userland/desktop/wayland/notify-system.c:198
@@ -750,3 +752,7 @@ msg	Output	Ausgabe
 # userland/desktop/wayland/notify-system.c
 msg	{1} is not responding	{1} reagiert nicht
 msg	Click here to force it to quit. Unsaved work in it is lost.	Klicken Sie hier, um das Beenden zu erzwingen. Nicht gespeicherte Änderungen gehen verloren.
+# userland/desktop/wayland/home.c
+msg	This app is not installed.	Diese App ist nicht installiert.
+# userland/desktop/wayland/greeter.c
+msg	Caps Lock is on.	Die Feststelltaste ist aktiviert.

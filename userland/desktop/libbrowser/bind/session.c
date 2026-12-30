@@ -1069,6 +1069,8 @@ session_commit(
 	memset(from, 0, sizeof(*from));
 	if (session->pending == SESSION_NONE || session->count == 0 ||
 	    (session->pending == SESSION_TRAVERSE && !session_find(session, session->target, &at))) {
+		/* The first document takes the place of the frame's initial about:blank. */
+		*type = SESSION_REPLACE;
 		for (index = 0; index < session->count; index++)
 			session_entry_release(&session->entries[index]);
 		session->count = 0;

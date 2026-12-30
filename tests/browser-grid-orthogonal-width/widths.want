@@ -1,0 +1,84 @@
+TT vertical-rl [] [] 30x30 500px / 30px
+TT vertical-rl [] [max-width:100%] 30x30 500px / 30px
+TT vertical-rl [] [max-width:50%] 30x30 500px / 30px
+TT vertical-rl [] [width:50%] 250x30 500px / 30px
+TT vertical-rl [] [width:100%] 500x30 500px / 30px
+TT vertical-rl [] [max-width:20px] 20x30 500px / 30px
+TT vertical-rl [] [min-width:50%] 250x30 500px / 30px
+TT vertical-rl [width:10px] [] 30x30 30px / 30px
+TT vertical-rl [width:10px] [max-width:100%] 30x30 30px / 30px
+TT vertical-rl [width:10px] [max-width:50%] 15x30 30px / 30px
+TT vertical-rl [width:10px] [width:50%] 15x30 30px / 30px
+TT vertical-rl [width:10px] [width:100%] 30x30 30px / 30px
+TT vertical-rl [width:10px] [max-width:20px] 20x30 20px / 30px
+TT vertical-rl [width:10px] [min-width:50%] 30x30 10px / 30px
+TT vertical-rl [width:10px;height:10px] [] 30x30 30px / 30px
+TT vertical-rl [width:10px;height:10px] [max-width:100%] 30x30 30px / 30px
+TT vertical-rl [width:10px;height:10px] [max-width:50%] 15x30 30px / 30px
+TT vertical-rl [width:10px;height:10px] [width:50%] 15x30 30px / 30px
+TT vertical-rl [width:10px;height:10px] [width:100%] 30x30 30px / 30px
+TT vertical-rl [width:10px;height:10px] [max-width:20px] 20x30 20px / 30px
+TT vertical-rl [width:10px;height:10px] [min-width:50%] 30x30 10px / 30px
+TT vertical-rl [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [] 30x30 3px 30px 4px / 1px 30px 2px
+TT vertical-rl [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [max-width:100%] 30x30 3px 30px 4px / 1px 30px 2px
+TT vertical-rl [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [max-width:50%] 15x30 3px 30px 4px / 1px 30px 2px
+TT vertical-rl [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [width:50%] 15x30 3px 30px 4px / 1px 30px 2px
+TT vertical-rl [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [width:100%] 30x30 3px 30px 4px / 1px 30px 2px
+TT vertical-rl [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [max-width:20px] 20x30 3px 20px 4px / 1px 30px 2px
+TT vertical-rl [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [min-width:50%] 30x30 3px 3px 4px / 1px 30px 2px
+TT vertical-lr [] [] 30x30 500px / 30px
+TT vertical-lr [] [max-width:100%] 30x30 500px / 30px
+TT vertical-lr [] [max-width:50%] 30x30 500px / 30px
+TT vertical-lr [] [width:50%] 250x30 500px / 30px
+TT vertical-lr [] [width:100%] 500x30 500px / 30px
+TT vertical-lr [] [max-width:20px] 20x30 500px / 30px
+TT vertical-lr [] [min-width:50%] 250x30 500px / 30px
+TT vertical-lr [width:10px] [] 30x30 30px / 30px
+TT vertical-lr [width:10px] [max-width:100%] 30x30 30px / 30px
+TT vertical-lr [width:10px] [max-width:50%] 15x30 30px / 30px
+TT vertical-lr [width:10px] [width:50%] 15x30 30px / 30px
+TT vertical-lr [width:10px] [width:100%] 30x30 30px / 30px
+TT vertical-lr [width:10px] [max-width:20px] 20x30 20px / 30px
+TT vertical-lr [width:10px] [min-width:50%] 30x30 10px / 30px
+TT vertical-lr [width:10px;height:10px] [] 30x30 30px / 30px
+TT vertical-lr [width:10px;height:10px] [max-width:100%] 30x30 30px / 30px
+TT vertical-lr [width:10px;height:10px] [max-width:50%] 15x30 30px / 30px
+TT vertical-lr [width:10px;height:10px] [width:50%] 15x30 30px / 30px
+TT vertical-lr [width:10px;height:10px] [width:100%] 30x30 30px / 30px
+TT vertical-lr [width:10px;height:10px] [max-width:20px] 20x30 20px / 30px
+TT vertical-lr [width:10px;height:10px] [min-width:50%] 30x30 10px / 30px
+TT vertical-lr [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [] 30x30 3px 30px 4px / 1px 30px 2px
+TT vertical-lr [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [max-width:100%] 30x30 3px 30px 4px / 1px 30px 2px
+TT vertical-lr [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [max-width:50%] 15x30 3px 30px 4px / 1px 30px 2px
+TT vertical-lr [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [width:50%] 15x30 3px 30px 4px / 1px 30px 2px
+TT vertical-lr [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [width:100%] 30x30 3px 30px 4px / 1px 30px 2px
+TT vertical-lr [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [max-width:20px] 20x30 3px 20px 4px / 1px 30px 2px
+TT vertical-lr [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [min-width:50%] 30x30 3px 3px 4px / 1px 30px 2px
+TT horizontal-tb [] [] 30x30 500px / 30px
+TT horizontal-tb [] [max-width:100%] 30x30 500px / 30px
+TT horizontal-tb [] [max-width:50%] 30x30 500px / 30px
+TT horizontal-tb [] [width:50%] 250x30 500px / 30px
+TT horizontal-tb [] [width:100%] 500x30 500px / 30px
+TT horizontal-tb [] [max-width:20px] 20x30 500px / 30px
+TT horizontal-tb [] [min-width:50%] 250x30 500px / 30px
+TT horizontal-tb [width:10px] [] 30x30 30px / 30px
+TT horizontal-tb [width:10px] [max-width:100%] 30x30 30px / 30px
+TT horizontal-tb [width:10px] [max-width:50%] 15x30 30px / 30px
+TT horizontal-tb [width:10px] [width:50%] 15x30 30px / 30px
+TT horizontal-tb [width:10px] [width:100%] 30x30 30px / 30px
+TT horizontal-tb [width:10px] [max-width:20px] 20x30 20px / 30px
+TT horizontal-tb [width:10px] [min-width:50%] 30x30 10px / 30px
+TT horizontal-tb [width:10px;height:10px] [] 30x30 30px / 30px
+TT horizontal-tb [width:10px;height:10px] [max-width:100%] 30x30 30px / 30px
+TT horizontal-tb [width:10px;height:10px] [max-width:50%] 15x30 30px / 30px
+TT horizontal-tb [width:10px;height:10px] [width:50%] 15x30 30px / 30px
+TT horizontal-tb [width:10px;height:10px] [width:100%] 30x30 30px / 30px
+TT horizontal-tb [width:10px;height:10px] [max-width:20px] 20x30 20px / 30px
+TT horizontal-tb [width:10px;height:10px] [min-width:50%] 30x30 10px / 30px
+TT horizontal-tb [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [] 30x30 3px 30px 4px / 1px 30px 2px
+TT horizontal-tb [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [max-width:100%] 30x30 3px 30px 4px / 1px 30px 2px
+TT horizontal-tb [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [max-width:50%] 15x30 3px 30px 4px / 1px 30px 2px
+TT horizontal-tb [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [width:50%] 15x30 3px 30px 4px / 1px 30px 2px
+TT horizontal-tb [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [width:100%] 30x30 3px 30px 4px / 1px 30px 2px
+TT horizontal-tb [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [max-width:20px] 20x30 3px 20px 4px / 1px 30px 2px
+TT horizontal-tb [grid:1px auto 2px/3px auto 4px;height:10px;width:10px] [min-width:50%] 30x30 3px 3px 4px / 1px 30px 2px

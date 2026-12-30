@@ -1646,8 +1646,8 @@ many small ones does not make many times the draws.
 
 ### Groups
 
-A group that filters, turns, blends or isolates what it holds is drawn into a
-picture of its own and composed (`paint/layer.c`). The Raspberry Pi cannot do
+A group that filters, turns, fades, blends or isolates what it holds is drawn into
+a picture of its own and composed (`paint/layer.c`). The Raspberry Pi cannot do
 the parts below. For each, the CPU renderer draws a group and the result is
 shown as an image, so only speed is lost:
 
@@ -1670,6 +1670,26 @@ the filter or the blend, and the pictures around them are not kept: the next
 frame draws them again.  A group with no filter that has no picture is drawn as
 its items are, not turned and not blended; inside a picture, when room in the
 frame was lacking, the pictures around it are not kept either.
+
+An element's `opacity` below 1 fades the element and all it holds as one picture,
+so that what one part covers does not show through it. The painting
+(`paint/list.c`) makes a group of it and decides at the group's end how it is
+faded. When the group does nothing else and no item covers a part of another (a
+line of text, an icon, tiles side by side), each item is faded by itself, which
+looks the same and takes no picture. Otherwise the group's item carries the
+opacity (`faded`, `fade`) and its picture is composed with it. The test compares
+the items' rectangles by pairs, up to 64 of them; a group of more takes a
+picture. The opacity is not in the key of the group's own picture, so an
+animation of the opacity alone draws the picture once and composes it again each
+frame. A fade that no picture can be had for is drawn as its items, each faded,
+by the GPU: it looks a little different and costs nothing more. The CPU renderer
+draws a group that only fades straight onto the page and mixes the page's earlier
+pixels back in.
+
+Two cases are not one picture: an inline box that is not a layer of its own
+fades item by item, and a box inside a transformed, filtered or clipped box that
+holds a positioned child fades in two parts, as the painting order puts that
+child in a group of its own.
 
 The CPU runs only so much of the `url()` filters' programs in a frame, counted
 as pixels times the weight of the program's steps (`paint/software.c`). Which
@@ -2071,7 +2091,7 @@ copy cannot replace it; only the log says so, and the file in `~/Pictures` is
 not affected.
 
 A notification tells how it went. "Screenshot saved" gives the file's name,
-with its number if it has one. "Screenshot not saved" gives the reason, for
+with its number if it has one; a click on it opens the picture in Image Viewer. "Screenshot not saved" gives the reason, for
 example that the disk is full. Only the file in `~/Pictures` counts as saved: when it could not be written
 but the copy in `/tmp` was, the notification still says "Screenshot not
 saved", and adds where the copy is. The notification is posted after the

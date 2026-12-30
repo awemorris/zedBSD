@@ -282,6 +282,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	browser \
 	calendar \
 	calendarsync \
+	cloudsync \
 	dispsink \
 	files \
 	imageview \

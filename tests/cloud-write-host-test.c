@@ -21,6 +21,7 @@
 #include "userland/desktop/cloudsync/engine.h"
 #include "userland/desktop/cloudsync/fetch.h"
 #include "userland/desktop/cloudsync/mount.h"
+#include "userland/desktop/cloudsync/mount-internal.h"
 #include "userland/desktop/cloudsync/names.h"
 #include "userland/desktop/cloudsync/order.h"
 #include "userland/desktop/cloudsync/store.h"
@@ -86,6 +87,7 @@ struct env {
 
 static int64_t test_mono(void);
 static void test_advance(int64_t delta_ms);
+static void advance_settles(struct env *env, int64_t delta_ms);
 static void test_hash(int descriptor, uint64_t size, struct ol_cancel *cancel, char version[513], char sha256[65], int *error);
 static void env_open(struct env *env, const char *base, const char *name, struct cl_model *model);
 static void env_close(struct env *env);
@@ -105,6 +107,7 @@ static void expect_file(struct env *env, const char *path, const char *want);
 static void test_written_while_dead(const char *base);
 static void test_appended_while_sending(const char *base);
 static void test_opened_while_finishing(const char *base);
+static void test_settle_thread_waits(const char *base);
 static void test_settle_fails(const char *base);
 static void test_truncate(const char *base);
 static void test_set_time(const char *base);
@@ -172,6 +175,21 @@ test_advance(
 	(void)pthread_mutex_lock(&clock_lock);
 	clock_ahead += delta_ms;
 	(void)pthread_mutex_unlock(&clock_lock);
+}
+
+/*
+ * Moves the account's clock while the settling thread sleeps, and wakes it to
+ * look at its times again: a real clock does not jump.
+ */
+static void
+advance_settles(
+	struct env *env,
+	int64_t delta_ms)
+{
+	test_advance(delta_ms);
+	(void)pthread_mutex_lock(&env->mount->lock);
+	(void)pthread_cond_broadcast(&env->mount->settle_work);
+	(void)pthread_mutex_unlock(&env->mount->lock);
 }
 
 /* The mount's hash, after waiting while slow_hash is set. */
@@ -320,11 +338,18 @@ cl_engine_test_stop_hook(
 	(void)tag;
 }
 
-/* The mount's test hook: the same kill. */
+/* How often the settling thread went to sleep. */
+static unsigned settle_sleeps;
+
+/* The mount's test hook: the same kill, and the count of the sleeps. */
 void
 cl_mount_test_stop_hook(
 	const char *tag)
 {
+	if (strcmp(tag, "settle-wait") == 0) {
+		(void)__atomic_add_fetch(&settle_sleeps, 1U, __ATOMIC_SEQ_CST);
+		return;
+	}
 	cl_store_test_stop_hook(tag);
 }
 
@@ -806,6 +831,61 @@ test_opened_while_finishing(
  * A settle that fails keeps the write: the program still sees its bytes, an
  * OPEN that truncates answers ENOSPC, and after five minutes it goes.
  */
+/*
+ * The settling thread sleeps until there is work: with nothing waiting it
+ * does not wake, and every way work comes wakes it, also the one that comes
+ * due by itself.
+ */
+static void
+test_settle_thread_waits(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	unsigned sleeps;
+	char id[128];
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	CHECK(cl_model_put_file(&model, model.root_id, "f.txt", "old", 3U, 1000, id) == 0);
+	CHECK(cl_model_put_file(&model, model.root_id, "g.txt", "old", 3U, 1000, id) == 0);
+	env_open(&env, base, "waits", &model);
+	env_round(&env);
+
+	/* Idle: it went to sleep once and stays there. */
+	(void)usleep(100000U);
+	sleeps = __atomic_load_n(&settle_sleeps, __ATOMIC_SEQ_CST);
+	CHECK(sleeps > 0U);
+	(void)usleep(700000U);
+	CHECK(__atomic_load_n(&settle_sleeps, __ATOMIC_SEQ_CST) == sleeps);
+
+	/* A close wakes it. */
+	program_write(&env, "f.txt", 0U, 0U, "new");
+	wait_settled(&env);
+
+	/* One that failed is tried when another went, without its five minutes. */
+	set_link_error(ENOSPC);
+	program_write(&env, "f.txt", 0U, 0U, "NEW");
+	(void)usleep(100000U);
+	CHECK(unsettled(&env) != 0);
+	set_link_error(0);
+	program_write(&env, "g.txt", 0U, 0U, "other");
+	wait_settled(&env);
+
+	/* And one comes due by itself: a second before its time, and no signal then. */
+	set_link_error(ENOSPC);
+	program_write(&env, "f.txt", 0U, 0U, "due");
+	(void)usleep(100000U);
+	CHECK(unsettled(&env) != 0);
+	set_link_error(0);
+	advance_settles(&env, 299000LL);
+	(void)usleep(100000U);
+	CHECK(unsettled(&env) != 0);
+	wait_settled(&env);
+
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
 static void
 test_settle_fails(
 	const char *base)
@@ -832,7 +912,7 @@ test_settle_fails(
 	CHECK(fake_open(env.session, "f.txt", USERFS_OPEN_TRUNCATE, &file) == ENOSPC);
 	expect_file(&env, "f.txt", "full disk");
 	set_link_error(0);
-	test_advance(301000LL);
+	advance_settles(&env, 301000LL);
 	wait_settled(&env);
 	expect_size(&env, "f.txt", 9U);
 	send_changes(&env);
@@ -2332,7 +2412,7 @@ test_opened_after_failed_finish(
 		CHECK(unsettled(now) != 0);
 		CHECK(fake_open(now->session, "f.txt", 0U, &file) == 0);
 		set_link_error(0);
-		test_advance(301000LL);
+		advance_settles(now, 301000LL);
 		CHECK(fake_write(file, 0U, "XX", 2U) == 0);
 		fake_close(file);
 		wait_settled(now);
@@ -2530,7 +2610,7 @@ test_moved_in(
 	expect_file(&env, "full.txt", "no room");
 	CHECK(unsettled(&env) != 0);
 	set_link_error(0);
-	test_advance(301000LL);
+	advance_settles(&env, 301000LL);
 	wait_settled(&env);
 
 	/* A name the service does not take: it waits, readable here. */
@@ -3509,6 +3589,8 @@ main(
 	printf("cloud-write: appended_while_sending ok\n");
 	test_opened_while_finishing(base);
 	printf("cloud-write: opened_while_finishing ok\n");
+	test_settle_thread_waits(base);
+	printf("cloud-write: settle_thread_waits ok\n");
 	test_settle_fails(base);
 	printf("cloud-write: settle_fails ok\n");
 	test_truncate(base);

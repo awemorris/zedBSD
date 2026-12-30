@@ -340,6 +340,7 @@ struct remote_up {
 	int popup;
 	unsigned width;
 	unsigned height;
+	int background;
 	/* Clipboard forms for a write queued to the view (NULL: none), and the shared deadline for a read. */
 	struct bind_clipboard_data *data;
 	int64_t due_us;
@@ -3886,6 +3887,7 @@ child_open(
 	up.target = BIND_REMOTE_TOP;
 	up.noopener = request->noopener;
 	up.popup = request->popup;
+	up.background = request->background;
 	up.width = request->width;
 	up.height = request->height;
 	up.sandbox = own.sandbox;
@@ -3962,6 +3964,7 @@ remote_deliver_open(
 	request.sandbox = up->sandbox;
 	request.noopener = up->noopener;
 	request.popup = up->popup;
+	request.background = up->background;
 	request.width = up->width;
 	request.height = up->height;
 	request.referrer_policy = up->referrer_policy;
@@ -7037,6 +7040,7 @@ remote_input(
 				(void)page_layout_current(page);
 				(void)page_focus_at(page, &pointer);
 				(void)page_list_box_press(page, &pointer);
+				page_list_bar_press(page, &pointer);
 				(void)page_picker_press_default(page, &pointer);
 			} else if (!canceled && pointer.button == BROWSER_BUTTON_SECONDARY) {
 				/* A menu's press places the focus and the selection, with no slider or list box. */
@@ -7053,6 +7057,7 @@ remote_input(
 		(void)page_pointer_compat(page, PAGE_POINTER_RELEASE, entry->contact, &pointer, &canceled);
 		if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 			(void)page_list_box_release(page, canceled);
+			page_list_bar_release(page);
 			(void)page_range_release(page);
 		}
 		remote_click(remote, &pointer);
@@ -7089,6 +7094,7 @@ remote_input(
 	if (order == 0) {
 		remote->press_button = -1;
 		(void)page_pointer_mouse(page, PAGE_POINTER_LEAVE, &pointer, &canceled);
+		page_list_bar_release(page);
 		(void)page_range_release(page);
 		page_selecting_forget(page);
 		return;
@@ -7101,6 +7107,7 @@ remote_input(
 		page->space_armed = 0;
 		(void)page_pointer_mouse(page, PAGE_POINTER_CANCEL, &pointer, &canceled);
 		(void)page_list_box_release(page, 1);
+		page_list_bar_release(page);
 		(void)page_range_release(page);
 		page_selecting_forget(page);
 		return;
@@ -7116,6 +7123,7 @@ remote_input(
 		(void)page_pointer_mouse(page, PAGE_POINTER_MOVE, &pointer, &canceled);
 		if (!canceled) {
 			(void)page_list_box_drag(page, &pointer);
+			page_list_bar_drag(page, &pointer);
 			(void)page_range_drag(page, &pointer);
 		}
 		(void)page_selecting_drag(page, &pointer);
@@ -7146,6 +7154,7 @@ remote_input(
 			(void)page_layout_current(page);
 			(void)page_focus_pressed(page, &pointer);
 			(void)page_list_box_press(page, &pointer);
+			page_list_bar_press(page, &pointer);
 			(void)page_picker_press_default(page, &pointer);
 		} else if (!canceled && pointer.button == BROWSER_BUTTON_SECONDARY) {
 			/* A menu's press places the focus and the selection, with no slider or list box. */
@@ -7181,6 +7190,7 @@ remote_input(
 	(void)page_pointer_mouse(page, PAGE_POINTER_RELEASE, &pointer, &canceled);
 	if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 		(void)page_list_box_release(page, canceled);
+		page_list_bar_release(page);
 		(void)page_range_release(page);
 	}
 	/* A captured mouse's click comes wherever the button went up. */
@@ -7311,6 +7321,13 @@ remote_key(
 	if (page_close_key(page, entry->key, entry->modifiers, &handled) != 0 || handled)
 		return;
 
+	/* A PDF's viewer at the focus takes its own zoom keys before the view's page is made larger or smaller. */
+	if (entry->history == VIEW_ZOOM_IN || entry->history == VIEW_ZOOM_OUT || entry->history == VIEW_ZOOM_NONE) {
+		handled = page_pdf_key(page, entry->key, entry->modifiers);
+		if (handled)
+			return;
+	}
+
 	/* The view's own action of the key, which the view does. */
 	if (entry->history != VIEW_HISTORY_NONE) {
 		(void)remote_say(remote, REMOTE_UP_HISTORY, entry->history, 0, entry->navigation);
@@ -7367,13 +7384,14 @@ remote_wheel(
 	struct page *page;
 	int canceled;
 	int scrolled;
+	int zoomed;
 	int kept;
 	int error;
 
-	/* The event, on the page as it is laid out now, and the scrollers inside. */
+	/* The event, on the page as it is laid out now, and the scrollers inside (Control with the wheel scrolls here: the view's zoom is its own). */
 	page = remote->own;
 	(void)page_layout_current(page);
-	error = page_wheel_turn(page, pointer, &canceled, &scrolled);
+	error = page_wheel_turn(page, pointer, 0, &canceled, &scrolled, &zoomed);
 	if (error != 0 || canceled || scrolled)
 		return;
 
@@ -7932,7 +7950,11 @@ remote_click(
 	page = remote->own;
 	remote_pointer_place(page, pointer);
 	if (pointer->button != BROWSER_BUTTON_PRIMARY) {
-		(void)page_mouse_event(page, "auxclick", pointer, &canceled);
+		error = page_mouse_event(page, "auxclick", pointer, &canceled);
+
+		/* The middle button's click the frame did not cancel opens the link under it in a window behind the page. */
+		if (error == 0 && !canceled && pointer->button == BROWSER_BUTTON_MIDDLE)
+			(void)page_link_click_apart(page, pointer);
 		return;
 	}
 

@@ -47,6 +47,7 @@
 #include "paint/instance.h"
 #include "paint/layer-key.h"
 #include "paint/layer.h"
+#include "paint/mapping.h"
 #include "paint/texture.h"
 #include "paint/video-gpu.h"
 #include "paint/shaders.h"
@@ -61,6 +62,12 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The sides of a group's picture in perspective that the cut at the viewer moved (gpu_stage_layer). */
+#define GPU_TRIM_LEFT	1U
+#define GPU_TRIM_TOP	2U
+#define GPU_TRIM_RIGHT	4U
+#define GPU_TRIM_BOTTOM	8U
 
 /* The bytes of textures a frame makes ahead of the screen that draws them. */
 #define GPU_PREFETCH_BYTES	((size_t)2U * 1024U * 1024U)
@@ -215,6 +222,12 @@ struct gpu_level {
 	struct paint_gpu_job job;
 };
 
+/* A faded group that is drawn as its items: the index of its end, and the opacity each of them is drawn with (1 inside a picture that has the opacity itself). */
+struct gpu_fade {
+	size_t end;
+	float fade;
+};
+
 /*
  * What one staging of a frame keeps: the page's level and the levels of the groups drawn as pictures that are
  * open (the last depth of them), and the video state the keys of pictures and the items in them see (the page's
@@ -229,6 +242,9 @@ struct gpu_stager {
 	struct gpu_level *nested;
 	size_t depth;
 	struct paint_video_state inner;
+	/* The faded groups drawn as their items that are open, the innermost last: the index where each ends, and what its items are faded by. */
+	struct gpu_fade fades[PAINT_CLIP_DEPTH];
+	size_t fade_count;
 };
 
 /*
@@ -2903,6 +2919,21 @@ gpu_jobs_release(
 	wb_vector_clear(&gpu->commands);
 }
 
+/* Starts fading the items up to end by an opacity (those nested deeper than the frame keeps are faded by what is around them). */
+static void
+gpu_fade_open(
+	struct gpu_stager *stager,
+	size_t end,
+	float fade)
+{
+	/* The room is as deep as the clips'. */
+	if (stager->fade_count >= PAINT_CLIP_DEPTH)
+		return;
+	stager->fades[stager->fade_count].end = end;
+	stager->fades[stager->fade_count].fade = fade;
+	stager->fade_count++;
+}
+
 /*
  * Opens a transformed or filtered group (one the page draws turned or with
  * filters) as a picture of its own: the picture is the group's rectangle,
@@ -2940,7 +2971,10 @@ gpu_stage_layer(
 	const struct paint_clip *clip;
 	layout_unit shift_x;
 	layout_unit shift_y;
-	float map[4];
+	float map[8];
+	float inverse[9];
+	float drawn[4];
+	float mapped[4];
 	float origin_x;
 	float origin_y;
 	float determinant;
@@ -2984,6 +3018,9 @@ gpu_stage_layer(
 	int cached;
 	int text;
 	int cut;
+	int divides;
+	int found;
+	unsigned trimmed;
 	int filtered;
 	int programmed;
 	int keep;
@@ -3003,21 +3040,25 @@ gpu_stage_layer(
 		return 0;
 
 	/* The map about its origin, as the CPU renderer reads it (a group that only filters does not move what it holds); one that turns the group to a line draws nothing. */
+	memset(map, 0, sizeof(map));
 	map[0] = 1.0f;
-	map[1] = 0.0f;
-	map[2] = 0.0f;
 	map[3] = 1.0f;
 	origin_x = 0.0f;
 	origin_y = 0.0f;
 	if (group->transformed) {
-		for (k = 0; k < 4; k++)
-			map[k] = group->map[k];
+		paint_map_pixels(group, map);
 		origin_x = layout_to_px(group->map_x);
 		origin_y = layout_to_px(group->map_y - group_scroll);
 	}
 	determinant = map[0] * map[3] - map[1] * map[2];
-	if (fabsf(determinant) < 1e-6f)
+	divides = paint_map_divides(map);
+	if (divides) {
+		found = paint_map_inverse(map, inverse);
+		if (!found)
+			return 0;
+	} else if (fabsf(determinant) < 1e-6f) {
 		return 0;
+	}
 
 	/* The filters spread the group's pixels past its rectangle: it grows by how far, before it is mapped. */
 	filtered = gpu_group_filtered(group);
@@ -3050,17 +3091,48 @@ gpu_stage_layer(
 	top = 0.0f;
 	right = 0.0f;
 	bottom = 0.0f;
-	for (k = 0; k < 4; k++) {
-		mapped_x = origin_x + map[0] * (corner_x[k] - origin_x) + map[2] * (corner_y[k] - origin_y);
-		mapped_y = origin_y + map[1] * (corner_x[k] - origin_x) + map[3] * (corner_y[k] - origin_y);
-		if (k == 0 || mapped_x < left)
-			left = mapped_x;
-		if (k == 0 || mapped_x > right)
-			right = mapped_x;
-		if (k == 0 || mapped_y < top)
-			top = mapped_y;
-		if (k == 0 || mapped_y > bottom)
-			bottom = mapped_y;
+	trimmed = 0U;
+	if (divides) {
+		/* In perspective, the rectangle is cut to what is before the viewer, and its cut corners bound where it goes. */
+		drawn[0] = rect_left - origin_x;
+		drawn[1] = rect_top - origin_y;
+		drawn[2] = rect_right - origin_x;
+		drawn[3] = rect_bottom - origin_y;
+		found = paint_map_cut(map, drawn);
+		if (!found)
+			return 0;
+		paint_map_bounds(map, drawn, mapped);
+		left = origin_x + mapped[0];
+		top = origin_y + mapped[1];
+		right = origin_x + mapped[2];
+		bottom = origin_y + mapped[3];
+
+		/* The sides the cut moved: the picture stops at them. */
+		if (drawn[0] > rect_left - origin_x)
+			trimmed |= GPU_TRIM_LEFT;
+		if (drawn[1] > rect_top - origin_y)
+			trimmed |= GPU_TRIM_TOP;
+		if (drawn[2] < rect_right - origin_x)
+			trimmed |= GPU_TRIM_RIGHT;
+		if (drawn[3] < rect_bottom - origin_y)
+			trimmed |= GPU_TRIM_BOTTOM;
+		rect_left = origin_x + drawn[0];
+		rect_top = origin_y + drawn[1];
+		rect_right = origin_x + drawn[2];
+		rect_bottom = origin_y + drawn[3];
+	} else {
+		for (k = 0; k < 4; k++) {
+			mapped_x = origin_x + map[0] * (corner_x[k] - origin_x) + map[2] * (corner_y[k] - origin_y);
+			mapped_y = origin_y + map[1] * (corner_x[k] - origin_x) + map[3] * (corner_y[k] - origin_y);
+			if (k == 0 || mapped_x < left)
+				left = mapped_x;
+			if (k == 0 || mapped_x > right)
+				right = mapped_x;
+			if (k == 0 || mapped_y < top)
+				top = mapped_y;
+			if (k == 0 || mapped_y > bottom)
+				bottom = mapped_y;
+		}
 	}
 
 	box_left = left;
@@ -3125,55 +3197,68 @@ gpu_stage_layer(
 	if ((!keep && group->transformed) || (filtered && stager->depth > 0))
 		limit = LAYER_SCALE_MAX;
 retry:
-	source_x = (int)floorf(rect_left) - 1;
-	source_y = (int)floorf(rect_top) - 1;
-	source_right = (int)ceilf(rect_right) + 1;
-	source_bottom = (int)ceilf(rect_bottom) + 1;
+	source_x = (trimmed & GPU_TRIM_LEFT) != 0U ? (int)ceilf(rect_left) : (int)floorf(rect_left) - 1;
+	source_y = (trimmed & GPU_TRIM_TOP) != 0U ? (int)ceilf(rect_top) : (int)floorf(rect_top) - 1;
+	source_right = (trimmed & GPU_TRIM_RIGHT) != 0U ? (int)floorf(rect_right) : (int)ceilf(rect_right) + 1;
+	source_bottom = (trimmed & GPU_TRIM_BOTTOM) != 0U ? (int)floorf(rect_bottom) : (int)ceilf(rect_bottom) + 1;
 	width = source_right - source_x;
 	height = source_bottom - source_y;
+	if (width <= 0 || height <= 0)
+		return 0;
 	if (!cut && (width > (int)(PAINT_GPU_LAYER_WHOLE * scale) || height > (int)(PAINT_GPU_LAYER_WHOLE * scale) ||
 	    (double)width * (double)height > 4.0 * (double)(scale * scale) * (double)parent->extent.width * (double)parent->extent.height))
 		cut = 1;
 	if (cut) {
 		/* The visible pixels put back by the map's inverse, cut to the rectangle, as wide again as the filters take pixels from. */
-		corner_x[0] = (float)bounds_x;
-		corner_y[0] = (float)bounds_y;
-		corner_x[1] = (float)bounds_right;
-		corner_y[1] = (float)bounds_y;
-		corner_x[2] = (float)bounds_x;
-		corner_y[2] = (float)bounds_bottom;
-		corner_x[3] = (float)bounds_right;
-		corner_y[3] = (float)bounds_bottom;
-		for (k = 0; k < 4; k++) {
-			mapped_x = origin_x + (map[3] * (corner_x[k] - origin_x) - map[2] * (corner_y[k] - origin_y)) / determinant;
-			mapped_y = origin_y + (map[0] * (corner_y[k] - origin_y) - map[1] * (corner_x[k] - origin_x)) / determinant;
-			if (k == 0 || mapped_x < left)
-				left = mapped_x;
-			if (k == 0 || mapped_x > right)
-				right = mapped_x;
-			if (k == 0 || mapped_y < top)
-				top = mapped_y;
-			if (k == 0 || mapped_y > bottom)
-				bottom = mapped_y;
-		}
-		left -= (float)grow_right;
-		top -= (float)grow_bottom;
-		right += (float)grow_left;
-		bottom += (float)grow_top;
-		if (left < rect_left)
+		if (divides) {
+			/* In perspective, the whole cut rectangle: the corners put back do not bound it where the division turns. */
 			left = rect_left;
-		if (top < rect_top)
 			top = rect_top;
-		if (right > rect_right)
 			right = rect_right;
-		if (bottom > rect_bottom)
 			bottom = rect_bottom;
+		} else {
+			corner_x[0] = (float)bounds_x;
+			corner_y[0] = (float)bounds_y;
+			corner_x[1] = (float)bounds_right;
+			corner_y[1] = (float)bounds_y;
+			corner_x[2] = (float)bounds_x;
+			corner_y[2] = (float)bounds_bottom;
+			corner_x[3] = (float)bounds_right;
+			corner_y[3] = (float)bounds_bottom;
+			for (k = 0; k < 4; k++) {
+				mapped_x = origin_x + (map[3] * (corner_x[k] - origin_x) - map[2] * (corner_y[k] - origin_y)) / determinant;
+				mapped_y = origin_y + (map[0] * (corner_y[k] - origin_y) - map[1] * (corner_x[k] - origin_x)) / determinant;
+				if (k == 0 || mapped_x < left)
+					left = mapped_x;
+				if (k == 0 || mapped_x > right)
+					right = mapped_x;
+				if (k == 0 || mapped_y < top)
+					top = mapped_y;
+				if (k == 0 || mapped_y > bottom)
+					bottom = mapped_y;
+			}
+			left -= (float)grow_right;
+			top -= (float)grow_bottom;
+			right += (float)grow_left;
+			bottom += (float)grow_top;
+			if (left < rect_left)
+				left = rect_left;
+			if (top < rect_top)
+				top = rect_top;
+			if (right > rect_right)
+				right = rect_right;
+			if (bottom > rect_bottom)
+				bottom = rect_bottom;
+		}
 		if (right <= left || bottom <= top)
 			return 0;
-		source_x = (int)floorf(left) - 1;
-		source_y = (int)floorf(top) - 1;
-		source_right = (int)ceilf(right) + 1;
-		source_bottom = (int)ceilf(bottom) + 1;
+		/* In perspective, the whole cut rectangle is taken already (source_x and the rest). */
+		if (!divides) {
+			source_x = (int)floorf(left) - 1;
+			source_y = (int)floorf(top) - 1;
+			source_right = (int)ceilf(right) + 1;
+			source_bottom = (int)ceilf(bottom) + 1;
+		}
 		width = source_right - source_x;
 		height = source_bottom - source_y;
 
@@ -3254,13 +3339,14 @@ retry:
 	job.height = texel_height;
 	job.scale = scale;
 	job.fade = 1.0f;
+	if (group->faded)
+		job.fade = group->fade;
 	if (programmed) {
-		/* A <filter>'s program is measured from its box's border box, and the opacity goes on what it makes. */
-		job.fade = group->filter_fade;
+		/* A <filter>'s program is measured from its box's border box. */
 		job.filter_origin[0] = layout_to_px(group->x + group->filter_x) - (float)source_x;
 		job.filter_origin[1] = layout_to_px(group->y + group->filter_y - group_scroll) - (float)source_y;
 	}
-	for (k = 0; k < 4; k++)
+	for (k = 0; k < 8; k++)
 		job.map[k] = map[k];
 	job.map_x = origin_x;
 	job.map_y = origin_y;
@@ -3874,6 +3960,8 @@ gpu_stage(
 	int status;
 	int apart;
 	int holds;
+	int only;
+	int away;
 
 	/* Starts the frame's instances, commands and jobs empty, and what a frame drawn again would need. */
 	gpu->backdrop_now_count = 0;
@@ -3911,6 +3999,7 @@ gpu_stage(
 	stager.scroll = scroll;
 	stager.nested = NULL;
 	stager.depth = 0;
+	stager.fade_count = 0;
 	memset(&stager.inner, 0, sizeof(stager.inner));
 	if (video != NULL) {
 		stager.inner.picture = video->picture;
@@ -3964,10 +4053,19 @@ gpu_stage(
 		/* An item of the page at its scroll, or of a picture at the picture's coordinates (every item at the group's scroll, taken off with the picture's origin). */
 		level = gpu_level_top(&stager);
 		item = wb_vector_at(&list->items, index);
+		while (stager.fade_count > 0 && index >= stager.fades[stager.fade_count - 1U].end)
+			stager.fade_count--;
 
 		/* A group's mask items are not drawn by the GPU: the CPU covers the group by them. */
 		if (item->masking)
 			continue;
+
+		/* An item that draws only above or below the picture it is in is passed over (the picture's key leaves it out too). */
+		if (stager.depth > 0) {
+			away = layer_item_away(item, level->shift_y, (float)level->extent.height);
+			if (away)
+				continue;
+		}
 		used = item;
 		item_scroll = 0;
 		if (stager.depth == 0) {
@@ -3980,6 +4078,14 @@ gpu_stage(
 				shifted.map_x -= level->shift_x;
 				shifted.map_y -= level->shift_y;
 			}
+			used = &shifted;
+		}
+
+		/* An item of a faded group that has no picture is faded itself. */
+		if (stager.fade_count > 0) {
+			if (used == item)
+				shifted = *item;
+			paint_item_fade(&shifted, stager.fades[stager.fade_count - 1U].fade);
 			used = &shifted;
 		}
 
@@ -4020,8 +4126,13 @@ gpu_stage(
 			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
 			if (!apart && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
 				end = list->items.count;
-			if (paint_group_shows_layer(list, index, end, level->video))
+
+			/* One that is a hole's, or that only fades and holds a backdrop filter, is its items, each faded. */
+			only = paint_group_only_fades(used);
+			if (paint_group_shows_layer(list, index, end, level->video) || (only && holds)) {
+				gpu_fade_open(&stager, end, used->faded ? used->fade : 1.0f);
 				continue;
+			}
 			gpu->layer_short = 0;
 			if (!apart) {
 				status = gpu_stage_layer(&stager, index, end, used, item_scroll, &outcome);
@@ -4030,6 +4141,10 @@ gpu_stage(
 				if (outcome != GPU_LAYER_APART) {
 					if (outcome == GPU_LAYER_DONE || outcome == GPU_LAYER_SKIP)
 						index = end;
+					else if (outcome == GPU_LAYER_OPENED && stager.fade_count > 0)
+						gpu_fade_open(&stager, end, 1.0f);
+					else if (outcome == GPU_LAYER_FLAT && used->faded)
+						gpu_fade_open(&stager, end, used->fade);
 					continue;
 				}
 			}

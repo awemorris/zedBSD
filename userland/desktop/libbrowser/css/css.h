@@ -40,7 +40,7 @@
 struct svg_filter_program;
 
 /* The most filter functions a style keeps (the ones after are dropped). */
-#define CSS_FILTERS 8
+#define CSS_FILTERS 16
 
 /* The kinds of filter function. */
 enum css_filter_kind {
@@ -93,9 +93,6 @@ struct css_filter {
 
 /* The most names one grid line keeps (the ones after are dropped). */
 #define CSS_LINE_NAMES 8
-
-/* The most rows and columns grid-template-areas takes (a larger one is invalid). */
-#define CSS_AREA_TRACKS 32
 
 /*
  * The pseudo-elements that make boxes, as numbers of the
@@ -835,6 +832,21 @@ enum css_cursor {
 	CSS_CURSOR_ZOOM_OUT
 };
 
+/* The keywords of pointer-events: only none keeps a box from the pointer, the others say which paints of an SVG shape take it. */
+enum css_pointer {
+	CSS_POINTER_AUTO,
+	CSS_POINTER_NONE,
+	CSS_POINTER_VISIBLE_PAINTED,
+	CSS_POINTER_VISIBLE_FILL,
+	CSS_POINTER_VISIBLE_STROKE,
+	CSS_POINTER_VISIBLE,
+	CSS_POINTER_PAINTED,
+	CSS_POINTER_FILL,
+	CSS_POINTER_STROKE,
+	CSS_POINTER_ALL,
+	CSS_POINTER_BOUNDING_BOX
+};
+
 /* The keywords of user-select (the computed value: a selection leaves out only what is none and is not edited, and takes auto as it takes text). */
 enum css_user_select {
 	CSS_USER_SELECT_AUTO,
@@ -895,6 +907,12 @@ enum css_text_overflow {
 enum css_appearance {
 	CSS_APPEARANCE_AUTO,
 	CSS_APPEARANCE_NONE
+};
+
+/* field-sizing: a control of its own size, or one as large as what it shows. */
+enum css_field_sizing {
+	CSS_FIELD_SIZING_FIXED,
+	CSS_FIELD_SIZING_CONTENT
 };
 
 /* The computed keywords of word-break retained by each native style. */
@@ -1227,7 +1245,8 @@ enum css_calc_kept_operation {
 	CSS_CALC_KEPT_MIX,
 	CSS_CALC_KEPT_ROUND,
 	CSS_CALC_KEPT_MOD,
-	CSS_CALC_KEPT_REM
+	CSS_CALC_KEPT_REM,
+	CSS_CALC_KEPT_HYPOT
 };
 
 /*
@@ -1677,13 +1696,15 @@ struct css_subgrid_names {
 
 /*
  * A grid-template-areas value: its rows and columns, and the name of each
- * cell, row after row (atoms; NULL for a null cell token).  The named
- * areas are the rectangles the cells of one name make.
+ * cell, row after row with no gap between the rows (atoms; NULL for a null
+ * cell token).  The named areas are the rectangles the cells of one name
+ * make.  No more than CSS_TRACKS rows and columns are taken (a larger value
+ * is invalid).
  */
 struct css_grid_areas {
 	int rows;
 	int columns;
-	struct vm_string *cells[CSS_AREA_TRACKS * CSS_AREA_TRACKS];
+	struct vm_string **cells;
 };
 
 /*
@@ -2182,6 +2203,9 @@ struct css_spaced_color {
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
  */
+/* The bit of css_style.flex_keywords that says align-content was declared stretch (its initial normal is kept as stretch). */
+#define CSS_FLEX_CONTENT_STRETCH	0x8000000U
+
 struct css_style {
 	/* The box; display_root is set when a block or list-item display's inner type is flow-root. */
 	int display;
@@ -2712,6 +2736,8 @@ struct css_style {
 	int box_orient;
 	int line_clamp;
 	int appearance;
+	/* field-sizing (css_field_sizing), which is not inherited. */
+	int field_sizing;
 	/* Of a <progress>, a <meter> and the boxes inside them: whether the theme's look stands (the appearance is not none, and the page's sheets give the element no background and no border). */
 	int native_look;
 	int word_break;
@@ -2721,7 +2747,7 @@ struct css_style {
 	int cursor;
 	/* The images before cursor's keyword (in the engine's arena; NULL for none). */
 	const struct css_cursor_images *cursor_images;
-	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
+	/* pointer-events (css_pointer; inherited): a box of none is not the target of the pointer. */
 	int pointer_events;
 	/* user-select (css_user_select; inherited): whether the pointer and a copy take the text. */
 	int user_select;
@@ -2836,7 +2862,10 @@ struct css_style {
 	float flex_shrink;
 	struct css_length flex_basis;
 	int align_self;
-	/* Which of justify-content, align-content, align-items and align-self was written flex-start or flex-end. */
+	/*
+	 * Which of justify-content, align-content, align-items and align-self was written flex-start or flex-end (and safe or
+	 * unsafe, and more); CSS_FLEX_CONTENT_STRETCH tells a declared align-content: stretch from the initial normal.
+	 */
 	unsigned flex_keywords;
 	/* Which of align-items (4), align-self (8) and justify-self (0x100) is last baseline (stored as end). */
 	unsigned last_baselines;
@@ -3104,6 +3133,7 @@ int css_grid_line_serialize(const struct css_grid_place *place, int end, struct 
 int css_grid_lines_serialize(const struct css_grid_place *place, struct wb_units *out);
 int css_grid_area_serialize(const struct css_grid_place *row, const struct css_grid_place *column, struct wb_units *out);
 int css_grid_areas_serialize(const struct css_grid_areas *areas, struct wb_units *out);
+struct vm_string *css_grid_area_at(const struct css_grid_areas *areas, int row, int column);
 int css_grid_declaration_serialize(struct vm_heap *heap, const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 const char *const *css_grid_shorthand_longhands(const struct vm_string *name);
 const char *const *css_flex_shorthand_longhands(const struct vm_string *name);
@@ -3685,8 +3715,8 @@ void css_motions_animation_unfollowed(struct css_motions *motions, const struct 
  */
 #define CSS_SCRIPTED 8
 struct css_sheet;
-/* Sets an element's script animation of a number: its keyframes (a sheet whose first @keyframes rule they are, which the table owns from then on, also on a failure), its timing (no name, no timing function: the keyframes' own easing), the easing of its whole iteration, the time it is at (seconds) and whether its time runs. */
-int css_motions_scripted_set(struct css_motions *motions, struct dom_element *element, uint32_t id, struct css_sheet *sheet, const struct css_animation *timing, const char *easing, double current, int running);
+/* Sets an element's script animation of a number: its keyframes (a sheet whose first @keyframes rule they are, which the table owns from then on, also on a failure), its timing (no name, no timing function: the keyframes' own easing), the easing of its whole iteration, the time it is at (seconds), the playback rate the time runs at (negative backwards) and whether it runs. */
+int css_motions_scripted_set(struct css_motions *motions, struct dom_element *element, uint32_t id, struct css_sheet *sheet, const struct css_animation *timing, const char *easing, double current, double rate, int running);
 /* Ends an element's script animation of a number; gives whether it had one left. */
 int css_motions_scripted_remove(struct css_motions *motions, struct dom_element *element, uint32_t id);
 /* How many script animations an element has. */
@@ -3994,6 +4024,13 @@ void css_transform_list_matrix3d(const struct css_transform_op *ops, int count, 
 /* The matrix of a style's own transform: translate, rotate, scale, then the functions of transform; with no origin. */
 void css_transform_own_matrix(const struct css_style *style, float width, float height, struct css_matrix *out);
 void css_transform_own_matrix_moved(const struct css_style *style, float width, float height, const struct css_matrix *offset, struct css_matrix *out);
+/*
+ * A style's own transform in depth: translate, rotate and scale, the motion-path offset (NULL: none), then the functions of
+ * transform; sixteen numbers column by column.  The transform-origin and the parent's perspective are not in it.
+ */
+void css_transform_own_matrix3d(const struct css_style *style, float width, float height, const struct css_matrix *offset, double *out);
+/* Whether the functions of a style's transform divide by depth: a perspective(), or a matrix3d() that does. */
+int css_transform_divides(const struct css_style *style);
 /* Takes a style's transform apart (the list of functions stays the style's). */
 void css_transform_parts_of(const struct css_style *style, struct css_transform_parts *parts);
 /*

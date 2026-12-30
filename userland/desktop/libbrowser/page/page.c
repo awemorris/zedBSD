@@ -29,6 +29,7 @@
 #include "canvas/canvas.h"
 #include "html/encoding.h"
 #include "net/net.h"
+#include "paint/mapping.h"
 #include "pdf/pdf-client.h"
 #include "pdf/pdf-view.h"
 #include "vm/jit/jit.h"
@@ -304,6 +305,8 @@ struct page_paint_clip_box {
  * layout coordinates to viewport-relative layout coordinates
  * (x' = a * x + c * y + tx, y' = b * x + d * y + ty), together with the outer
  * viewport clip depth active when the outermost transformed group was entered.
+ * unknown is set inside a group seen in perspective, which the affine transform
+ * does not describe: everything there is taken to be seen.
  */
 struct page_paint_transform {
 	double a;
@@ -313,6 +316,7 @@ struct page_paint_transform {
 	double tx;
 	double ty;
 	unsigned outer_clip;
+	int unknown;
 };
 
 /*
@@ -877,11 +881,13 @@ page_trace(
 				page_trace_slot(heap, (struct vm_cell **)&record->targets[axis][index].node);
 		}
 	}
-	page_trace_slot(heap, (struct vm_cell **)&page->motion.scroller);
+	for (index = 0; index < PAGE_SCROLL_MOTIONS; index++)
+		page_trace_slot(heap, (struct vm_cell **)&page->scroll_motions[index].scroller);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
 	page_trace_slot(heap, (struct vm_cell **)&page->bubble.owner);
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_from);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
+	page_trace_slot(heap, (struct vm_cell **)&page->bar_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
@@ -8518,7 +8524,7 @@ page_animation_elapsed(
 }
 
 /*
- * Sets an element's animation a script gave it (state 1 running, 2 held at current) from the block of an @keyframes rule, or ends it
+ * Sets an element's animation a script gave it (state 1 running at rate, 2 held at current) from the block of an @keyframes rule, or ends it
  * (state 0).  A frame's document keeps them in its window's table; an element of any other document has none; one of its
  * document out of its tree keeps it (it shows when it comes back).  0 or ENOMEM.
  */
@@ -8532,6 +8538,7 @@ page_script_animation(
 	const struct css_animation *timing,
 	const char *easing,
 	double current,
+	double rate,
 	int state)
 {
 	static const char head[] = "@keyframes a{";
@@ -8597,7 +8604,7 @@ page_script_animation(
 		css_sheet_destroy(sheet);
 		return error == ENOMEM ? error : 0;
 	}
-	error = css_motions_scripted_set(motions, element, id, sheet, timing, easing, current, state == 1);
+	error = css_motions_scripted_set(motions, element, id, sheet, timing, easing, current, rate, state == 1);
 	if (error != 0)
 		return error;
 
@@ -8850,6 +8857,7 @@ page_paint_list_scan(
 	int64_t bx1;
 	int64_t by1;
 	double det;
+	int divides;
 	double la;
 	double lb;
 	double lc;
@@ -8912,6 +8920,7 @@ page_paint_list_scan(
 	tx_stack[0].tx = -(double)scroll_x;
 	tx_stack[0].ty = -(double)scroll_y;
 	tx_stack[0].outer_clip = 0U;
+	tx_stack[0].unknown = 0;
 
 	/* Caches direct array pointers, child frame slot cursor, and optional scene span cursor. */
 	items = (const struct paint_item *)list->items.items;
@@ -9114,10 +9123,12 @@ page_paint_list_scan(
 
 			/* Composes transformed groups and culls degenerate or offscreen groups whole. */
 			if (item->transformed) {
+				/* A map seen in perspective is not an affine one: its group and what is inside it are not culled by it. */
+				divides = paint_map_divides(item->map);
 				det = (double)item->map[0] * (double)item->map[3] - (double)item->map[1] * (double)item->map[2];
 				if (det < 0.0)
 					det = -det;
-				if (det <= 1e-6 || item->width <= 0 || item->height <= 0) {
+				if ((!divides && det <= 1e-6) || item->width <= 0 || item->height <= 0) {
 					*has_candidate = 1;
 					index = paint_group_end(list, index, item_end);
 					break;
@@ -9139,6 +9150,7 @@ page_paint_list_scan(
 					next_tx.tx = ltx - (double)scroll_x;
 					next_tx.ty = lty - (double)item_scroll;
 					next_tx.outer_clip = clip_depth;
+					next_tx.unknown = divides;
 				} else {
 					parent_tx = &tx_stack[transformed_depth];
 					next_tx.a = parent_tx->a * la + parent_tx->c * lb;
@@ -9148,11 +9160,12 @@ page_paint_list_scan(
 					next_tx.tx = parent_tx->a * ltx + parent_tx->c * lty + parent_tx->tx;
 					next_tx.ty = parent_tx->b * ltx + parent_tx->d * lty + parent_tx->ty;
 					next_tx.outer_clip = parent_tx->outer_clip;
+					next_tx.unknown = divides || parent_tx->unknown;
 				}
 
 				/* Culls the transformed group when its transformed bounds miss the outer clip. */
 				programmed = paint_filters_programmed(item->filters, item->filter_count);
-				if (!programmed) {
+				if (!programmed && !next_tx.unknown) {
 					g_left = (int64_t)item->x;
 					g_top = (int64_t)item->y;
 					g_right = g_left + (int64_t)item->width;
@@ -9283,13 +9296,11 @@ static int
 page_paint_filter_invisible(
 	const struct paint_item *group)
 {
-	int programmed;
 	int zero_alpha;
 	int index;
 
-	/* Rejects programmed filter groups faded completely out. */
-	programmed = paint_filters_programmed(group->filters, group->filter_count);
-	if (programmed && group->filter_fade <= 0.0f)
+	/* Rejects groups faded completely out. */
+	if (group->faded && group->fade <= 0.0f)
 		return 1;
 
 	/* Tracks opacity(0) across the filter chain unless a later SVG filter program can synthesize alpha. */
@@ -10070,6 +10081,10 @@ page_paint_item_visible(
 	outer_clip = &clip_stack[tx->outer_clip];
 	if (outer_clip->right <= outer_clip->left || outer_clip->bottom <= outer_clip->top)
 		return 0;
+
+	/* Inside a group seen in perspective, where it lands is not worked out: it is taken to be seen. */
+	if (tx->unknown)
+		return 1;
 	page_paint_transform_bounds(tx, left, top, right, bottom, &vx0, &vy0, &vx1, &vy1);
 	if (vx1 <= outer_clip->left || vx0 >= outer_clip->right)
 		return 0;

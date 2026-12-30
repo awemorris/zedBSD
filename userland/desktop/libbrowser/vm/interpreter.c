@@ -3680,7 +3680,7 @@ interpreter_scope_body(
 		status = interpreter_throw_error(realm, words[1], run->code->constants[words[2]]);
 		return status;
 	case VM_OP_DEFINE_GLOBAL_LEXICAL:
-		status = vm_define_global_lexical(realm, run->code->constants[words[1]], words[2] != 0U);
+		status = vm_define_global_lexical(realm, run->code->constants[words[1]], words[2]);
 		return status;
 	case VM_OP_INIT_GLOBAL_LEXICAL:
 		status = vm_init_global_lexical(realm, run->code->constants[words[1]], registers[words[2]]);

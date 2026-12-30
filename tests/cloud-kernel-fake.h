@@ -18,6 +18,10 @@
  *
  * A program's writes stay with the kernel (in memory) until it writes them
  * back: at a flush, a sync or the last close.
+ *
+ * A daemon under test may serve itself: it finds the descriptor readable when
+ * a request waits, and once it made it non-blocking userfs_session_serve
+ * reports EAGAIN instead of waiting.  fake_run is then not called.
  */
 
 #ifndef TESTS_CLOUD_KERNEL_FAKE_H
@@ -36,6 +40,10 @@ struct fake_entry {
 	uint32_t type;
 	char name[256];
 };
+
+void fake_busy_opens(unsigned count);			/* the next count userfs_session_open report EBUSY */
+int fake_session_wait(const char *directory, struct userfs_session **session);	/* the session mounted on directory, waited for */
+void fake_space(struct userfs_session *session, struct userfs_space *space);	/* what userfs_space said last */
 
 void fake_run(struct userfs_session *session);		/* four threads serve the requests */
 void fake_halt(struct userfs_session *session);		/* the mount is gone: the threads end */

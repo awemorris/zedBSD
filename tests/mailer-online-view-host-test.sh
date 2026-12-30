@@ -49,6 +49,8 @@ UI_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uniniti
 TT_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -w -I$OUT/inc -I. -I$U/libtruetype"
 
 compile ml "$STRICT" "$U/mailer/view.c" "$U/mailer/services.c" "$U/mailer/store.c" "$U/mailer/shown.c" "$U/libonline/words.c" "$U/panes/panes.c" "$U/mailer/writing.c"
+# What writing.c takes to make a message to send.
+compile ml "$STRICT" "$U/mailer/mime.c" "$U/mailer/jis.c" "$U/mailer/code.c" "$U/mailer/compose.c"
 # What writing.c takes from the drafts' part, and what that takes.
 compile ol "$TEST_FLAGS -include tests/accountd-peer-host.h -idirafter include/libc" \
 	"$U/mailsync/draft.c" "$U/mailsync/waiting.c" "$U/mailsync/mailbox.c" \
