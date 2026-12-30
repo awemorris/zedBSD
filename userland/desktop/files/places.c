@@ -13,7 +13,7 @@
  * Devices are the removable devices the desktop tells, mounted
  * or not; Cloud are the mounted cloud storage folders; Locations are the
  * recent files, the trash and the computer's root.  A favorite whose folder does not exist is kept (pale), so the
- * sidebar keeps its shape on a new account.
+ * sidebar keeps its shape on a new account; one a server holds is not asked about and is shown as there.
  */
 
 #include "files.h"
@@ -443,7 +443,7 @@ places_favorites(
 	return;
 }
 
-/* Adds a favorite folder: the usual ones keep their icons, others get a folder's; a missing one is pale. */
+/* Adds a favorite folder: the usual ones keep their icons, others get a folder's; a missing one of this computer is pale. */
 static void
 places_add_folder(
 	struct fm_places *places,
@@ -457,6 +457,7 @@ places_add_folder(
 	char usual[FM_PATH_MAX];
 	unsigned icon;
 	size_t index;
+	int served;
 	int error;
 	int match;
 
@@ -478,6 +479,11 @@ places_add_folder(
 	label = fm_location_name(&location, home);
 	place = places_add(places, FM_SECTION_FAVORITES, icon, label, FM_LOCATION_FOLDER, path);
 	if (place == NULL)
+		return;
+
+	/* A folder a server holds is not asked about, so that a slow one does not hold the window: it is shown as there. */
+	served = fm_mounts_served(path);
+	if (served != 0)
 		return;
 
 	/* A missing folder is shown pale. */
