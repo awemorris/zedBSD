@@ -679,6 +679,7 @@ exception_text(
 	struct wb_buffer buffer;
 	vm_value result;
 	vm_key key;
+	int is_string;
 	int status;
 
 	/* The property of the thrown value. */
@@ -686,7 +687,8 @@ exception_text(
 	key = vm_key_from_ascii(test_heap, property);
 	result = VM_VALUE_UNDEFINED;
 	status = vm_property_get(test_realm, &test_realm->exception, key, &result);
-	if (status != 0 || !vm_value_is_string(result))
+	is_string = vm_value_is_string(result);
+	if (status != 0 || !is_string)
 		return;
 
 	/* Its bytes. */
@@ -718,7 +720,9 @@ host_new(
 	count = 0U;
 	memset(counts, 0, sizeof(counts));
 	for (pass = 0U; pass < 2U; pass++) {
-		letters = pass == 0U ? parameters : results;
+		letters = parameters;
+		if (pass == 1U)
+			letters = results;
 		for (at = 0U; letters[at] != '\0'; at++) {
 			switch (letters[at]) {
 			case 'i':

@@ -111,6 +111,30 @@ enum {
 	RUN_FUNCTION_COUNT
 };
 
+/* The commands, by their first word. */
+static const char *const run_commands[] = {
+	"file", "reset", "module", "alias", "register", "invalid", "instance", "inline",
+	"unlinkable", "uninstantiable", "return", "trap", "exhaust", "run"
+};
+
+enum {
+	RUN_FILE,
+	RUN_RESET,
+	RUN_MODULE,
+	RUN_ALIAS,
+	RUN_REGISTER,
+	RUN_INVALID,
+	RUN_INSTANCE,
+	RUN_INLINE,
+	RUN_UNLINKABLE,
+	RUN_UNINSTANTIABLE,
+	RUN_RETURN,
+	RUN_TRAP,
+	RUN_EXHAUST,
+	RUN_RUN,
+	RUN_COMMAND_COUNT
+};
+
 static struct vm_heap *run_heap;
 static struct vm_realm *run_realm;
 
@@ -159,6 +183,7 @@ static uint32_t result_values(const struct wasm_module *module, uint32_t type, c
 static enum run_state action(char **words, uint32_t count, struct run_value *values, uint32_t *value_count, char *error, size_t room);
 static int value_matches(const struct run_value *value, const char *expected);
 static int expected_matches(const struct run_value *values, uint32_t count, char *expected, char *reason, size_t room);
+static int command_of(const char *word);
 static void command(char **words, uint32_t count);
 
 /*
@@ -392,6 +417,7 @@ decode_hex(
 	size_t length;
 	size_t index;
 	unsigned value;
+	int matched;
 
 	/* Two digits a byte. */
 	length = (strlen(text) - 1U) / 2U;
@@ -399,7 +425,8 @@ decode_hex(
 	if (*bytes == NULL)
 		exit(2);
 	for (index = 0U; index < length; index++) {
-		if (sscanf(text + 1U + index * 2U, "%2x", &value) != 1)
+		matched = sscanf(text + 1U + index * 2U, "%2x", &value);
+		if (matched != 1)
 			exit(2);
 		(*bytes)[index] = (uint8_t)value;
 	}
@@ -455,6 +482,7 @@ thrown_name(
 	struct wb_buffer buffer;
 	vm_value result;
 	vm_key key;
+	int is_string;
 	int status;
 
 	/* The exception's name property. */
@@ -462,7 +490,8 @@ thrown_name(
 	key = vm_key_from_ascii(run_heap, "name");
 	result = VM_VALUE_UNDEFINED;
 	status = vm_property_get(run_realm, &run_realm->exception, key, &result);
-	if (status == 0 && vm_value_is_string(result)) {
+	is_string = vm_value_is_string(result);
+	if (status == 0 && is_string) {
 		wb_buffer_init(&buffer);
 		status = vm_string_to_utf8((struct vm_string *)(void *)vm_value_as_cell(result), &buffer);
 		if (status == 0)
@@ -506,6 +535,7 @@ host_call(
 	vm_value right;
 	uint32_t index;
 	int found;
+	int same;
 
 	/* What it was told, read before the results are written over it. */
 	(void)realm;
@@ -524,20 +554,27 @@ host_call(
 	case RUN_EQ_FUNCREF:
 		left = arguments.references[0];
 		right = arguments.references[1];
-		results.numbers[0] = (uint64_t)(left == right || vm_same_object(left, right));
+		same = left == right;
+		if (!same)
+			same = vm_same_object(left, right);
+		results.numbers[0] = (uint64_t)same;
 		break;
 	case RUN_IS_EXTERNREF:
 		left = arguments.references[0];
 		found = 0;
 		for (index = 0U; index < RUN_OBJECTS; index++) {
-			if (run_externrefs[index] != VM_VALUE_EMPTY && vm_same_object(run_externrefs[index], left))
+			if (run_externrefs[index] == VM_VALUE_EMPTY)
+				continue;
+			same = vm_same_object(run_externrefs[index], left);
+			if (same)
 				found = 1;
 		}
 		results.numbers[0] = (uint64_t)found;
 		break;
 	case RUN_IS_FUNCREF:
 		left = arguments.references[0];
-		results.numbers[0] = (uint64_t)wasm_value_is_function(left);
+		found = wasm_value_is_function(left);
+		results.numbers[0] = (uint64_t)found;
 		break;
 	default:
 		break;
@@ -669,7 +706,7 @@ find_export(
 		entry = &module->exports[at];
 		if (entry->name.length != length)
 			continue;
-		same = length == 0U ? 0 : memcmp(module->bytes + entry->name.offset, name, length);
+		same = memcmp(module->bytes + entry->name.offset, name, length);
 		if (same == 0) {
 			*index = at;
 			return 1;
@@ -724,11 +761,17 @@ import_values(
 				break;
 			}
 		}
-		if (exports != NULL && import->module.length == 6U && memcmp(where, "module", 6U) == 0)
+		same = -1;
+		if (exports != NULL && import->module.length == 6U)
+			same = memcmp(where, "module", 6U);
+		if (same == 0)
 			source = exports;
 
 		/* spectest, when nothing else took the name. */
-		if (source == NULL && import->module.length == 8U && memcmp(where, "spectest", 8U) == 0) {
+		same = -1;
+		if (source == NULL && import->module.length == 8U)
+			same = memcmp(where, "spectest", 8U);
+		if (same == 0) {
 			status = spectest_value(shared, import, field, import->name.length, &run_imports[number], error, room);
 			if (status != 0)
 				return RUN_FAILED;
@@ -826,6 +869,7 @@ value_arguments(
 	double value;
 	float single;
 	uint64_t bits;
+	int finite;
 	int same;
 
 	/* One token a parameter. */
@@ -862,7 +906,8 @@ value_arguments(
 		if (kind == WASM_TYPE_I32) {
 			/* ToInt32: the truncation modulo 2 to the 32. */
 			bits = 0U;
-			if (isfinite(value)) {
+			finite = isfinite(value);
+			if (finite) {
 				value = fmod(trunc(value), 4294967296.0);
 				if (value < 0.0)
 					value += 4294967296.0;
@@ -1054,7 +1099,10 @@ value_matches(
 	const struct run_value *value,
 	const char *expected)
 {
+	const vm_value *objects;
+	vm_value object;
 	double number;
+	int is_number;
 	int same;
 
 	/* A Number: Object.is's equality, which tells -0 from 0 and holds NaN equal to NaN. */
@@ -1062,22 +1110,42 @@ value_matches(
 		number = strtod(expected + 2, NULL);
 		if (value->kind != RUN_NUMBER)
 			return 0;
-		if (isnan(number))
-			return isnan(value->number);
+		is_number = isnan(number);
+		if (is_number) {
+			is_number = isnan(value->number);
+			return is_number;
+		}
 		return memcmp(&number, &value->number, sizeof(number)) == 0;
 	}
 	if (expected[0] == 'b' && expected[1] == ':')
 		return value->kind == RUN_BIGINT && value->big == (int64_t)strtoll(expected + 2, NULL, 10);
-	if (expected[0] == 'h' || (expected[0] == 'e' && expected[1] == ':'))
-		return value->kind == RUN_REFERENCE &&
-		    vm_same_object(value->reference,
-		    object_of(expected[0] == 'h' ? run_hostrefs : run_externrefs, strtoul(expected + 2, NULL, 10)));
+	/* hostref(n) or externref(n): the very object. */
+	objects = NULL;
+	if (expected[0] == 'h')
+		objects = run_hostrefs;
+	else if (expected[0] == 'e' && expected[1] == ':')
+		objects = run_externrefs;
+	if (objects != NULL) {
+		if (value->kind != RUN_REFERENCE)
+			return 0;
+		object = object_of((vm_value *)objects, strtoul(expected + 2, NULL, 10));
+		same = vm_same_object(value->reference, object);
+		return same;
+	}
 	same = strcmp(expected, "canonical") == 0 || strcmp(expected, "arithmetic") == 0 || strcmp(expected, "anynan") == 0;
-	if (same)
-		return value->kind == RUN_NUMBER && isnan(value->number);
+	if (same) {
+		if (value->kind != RUN_NUMBER)
+			return 0;
+		is_number = isnan(value->number);
+		return is_number;
+	}
 	same = strcmp(expected, "func") == 0;
-	if (same)
-		return value->kind == RUN_REFERENCE && wasm_value_is_function(value->reference);
+	if (same) {
+		if (value->kind != RUN_REFERENCE)
+			return 0;
+		same = wasm_value_is_function(value->reference);
+		return same;
+	}
 	same = strcmp(expected, "extern") == 0;
 	if (same)
 		return value->kind != RUN_REFERENCE || value->reference != VM_VALUE_NULL;
@@ -1103,14 +1171,17 @@ expected_matches(
 	if (same)
 		expected = NULL;
 	for (index = 0U; ; index++) {
-		token = expected == NULL ? NULL : strsep(&expected, ",");
+		token = NULL;
+		if (expected != NULL)
+			token = strsep(&expected, ",");
 		if (token == NULL)
 			break;
 		if (index >= count) {
 			snprintf(reason, room, "%u values given", (unsigned)count);
 			return 0;
 		}
-		if (!value_matches(&values[index], token)) {
+		same = value_matches(&values[index], token);
+		if (!same) {
 			snprintf(reason, room, "value %u is not %s (%g %lld)", (unsigned)index, token, values[index].number,
 			    (long long)values[index].big);
 			return 0;
@@ -1121,6 +1192,23 @@ expected_matches(
 		return 0;
 	}
 	return 1;
+}
+
+/* The command a line's first word names; RUN_COMMAND_COUNT for none. */
+static int
+command_of(
+	const char *word)
+{
+	int which;
+	int same;
+
+	/* Each name in turn. */
+	for (which = 0; which < RUN_COMMAND_COUNT; which++) {
+		same = strcmp(word, run_commands[which]);
+		if (same == 0)
+			break;
+	}
+	return which;
 }
 
 /* Runs one command. */
@@ -1137,8 +1225,9 @@ command(
 	enum run_state state;
 	char error[160];
 	char reason[256];
-	const char *kind;
 	const char *wanted;
+	int which;
+	int same;
 	unsigned long line;
 	uint32_t value_count;
 	uint8_t *bytes;
@@ -1147,23 +1236,23 @@ command(
 	int passed;
 
 	/* The kind of the command. */
-	kind = words[0];
+	which = command_of(words[0]);
 	error[0] = '\0';
 
 	/* A new file: nothing of the last stays. */
-	if (strcmp(kind, "file") == 0) {
+	if (which == RUN_FILE) {
 		reset_names();
 		snprintf(run_file, sizeof(run_file), "%s", words[1]);
 		run_number = 0U;
 		return;
 	}
-	if (strcmp(kind, "reset") == 0) {
+	if (which == RUN_RESET) {
 		reset_names();
 		return;
 	}
 
 	/* A module, refused or read. */
-	if (strcmp(kind, "module") == 0 && count >= 4U) {
+	if (which == RUN_MODULE && count >= 4U) {
 		entry = add_name(words[1]);
 		status = read_module(words[2], &entry->shared, error, sizeof(error));
 		if (status != 0) {
@@ -1173,7 +1262,7 @@ command(
 		}
 		return;
 	}
-	if (strcmp(kind, "alias") == 0) {
+	if (which == RUN_ALIAS) {
 		other = find_name(words[2]);
 		if (other == NULL)
 			return;
@@ -1187,7 +1276,7 @@ command(
 			__atomic_add_fetch(&entry->shared->uses, 1, __ATOMIC_RELAXED);
 		return;
 	}
-	if (strcmp(kind, "register") == 0) {
+	if (which == RUN_REGISTER) {
 		other = find_name(words[2]);
 		if (other == NULL || other->state == RUN_FAILED || run_registered_count >= RUN_REGISTERED)
 			return;
@@ -1200,20 +1289,23 @@ command(
 	}
 
 	/* A module that must be refused. */
-	if (strcmp(kind, "invalid") == 0) {
+	if (which == RUN_INVALID) {
 		line = strtoul(words[2], NULL, 10);
 		shared = NULL;
 		status = read_module(words[1], &shared, error, sizeof(error));
 		if (status == 0)
 			wasm_shared_module_release(shared);
-		report(status == EINVAL || status == ENOTSUP, line, status == 0 ? "not refused" : error);
+		passed = status == EINVAL || status == ENOTSUP;
+		if (status == 0)
+			snprintf(error, sizeof(error), "not refused");
+		report(passed, line, error);
 		return;
 	}
 
 	/* Instances: a check of their making, or of the error it must be. */
-	if (strcmp(kind, "instance") == 0 || strcmp(kind, "inline") == 0) {
+	if (which == RUN_INSTANCE || which == RUN_INLINE) {
 		exports = NULL;
-		if (kind[1] == 'n' && kind[2] == 'l') {
+		if (which == RUN_INLINE) {
 			exports = find_name(words[3]);
 			line = strtoul(words[4], NULL, 10);
 			if (exports != NULL && exports->state == RUN_FAILED) {
@@ -1240,9 +1332,11 @@ command(
 			report(entry->state == RUN_OK, line, entry->error);
 		return;
 	}
-	if (strcmp(kind, "unlinkable") == 0 || strcmp(kind, "uninstantiable") == 0) {
+	if (which == RUN_UNLINKABLE || which == RUN_UNINSTANTIABLE) {
 		line = strtoul(words[2], NULL, 10);
-		wanted = kind[2] == 'l' ? "LinkError" : "RuntimeError";
+		wanted = "RuntimeError";
+		if (which == RUN_UNLINKABLE)
+			wanted = "LinkError";
 		other = find_name(words[1]);
 		entry = add_name("__i");
 		instantiate(entry, other, NULL);
@@ -1250,13 +1344,16 @@ command(
 			report_unread(line);
 			return;
 		}
-		passed = entry->state == RUN_FAILED && strcmp(entry->error, wanted) == 0;
-		report(passed, line, entry->state == RUN_OK ? "instantiated" : entry->error);
+		same = strcmp(entry->error, wanted);
+		passed = entry->state == RUN_FAILED && same == 0;
+		if (entry->state == RUN_OK)
+			snprintf(entry->error, sizeof(entry->error), "instantiated");
+		report(passed, line, entry->error);
 		return;
 	}
 
 	/* The actions. */
-	if (strcmp(kind, "return") == 0) {
+	if (which == RUN_RETURN) {
 		line = strtoul(words[1], NULL, 10);
 		state = action(words + 3, count - 3U, values, &value_count, error, sizeof(error));
 		if (state == RUN_UNREAD)
@@ -1275,11 +1372,16 @@ command(
 		report_unread(line);
 		return;
 	}
-	if (strcmp(kind, "run") == 0) {
+	if (which == RUN_RUN) {
 		report(state == RUN_OK, line, error);
 		return;
 	}
-	wanted = strcmp(kind, "trap") == 0 ? "RuntimeError" : "RangeError";
-	passed = state == RUN_FAILED && strcmp(error, wanted) == 0;
-	report(passed, line, state == RUN_OK ? "returned" : error);
+	wanted = "RangeError";
+	if (which == RUN_TRAP)
+		wanted = "RuntimeError";
+	same = strcmp(error, wanted);
+	passed = state == RUN_FAILED && same == 0;
+	if (state == RUN_OK)
+		snprintf(error, sizeof(error), "returned");
+	report(passed, line, error);
 }
