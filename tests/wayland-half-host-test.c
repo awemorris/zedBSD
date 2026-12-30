@@ -7,12 +7,14 @@
 
 /*
  * Host test of the window keys' rules (half.c): which key with which
- * modifiers asks what, and what a window does then.
+ * modifiers asks what, what a window does then, and where a half of a
+ * work area is.
  */
 
 #include "half.h"
 
 #include <stdio.h>
+#include <string.h>
 
 /* The evdev codes of the keys tried. */
 #define TEST_F4		62U
@@ -35,8 +37,22 @@ struct test_action {
 	unsigned maximized;
 	unsigned fullscreen;
 	unsigned child;
+	unsigned fixed;
+	unsigned half;
 	unsigned asked;
 	unsigned action;
+};
+
+/*
+ * One half tried: the side, the title bar's height above the body, the
+ * window's smallest and largest sizes, whether it fits, and the frame.
+ */
+struct test_frame {
+	unsigned side;
+	int32_t title;
+	int32_t limits[4];
+	int fits;
+	struct kwl_arrange_rect frame;
 };
 
 /*
@@ -64,32 +80,83 @@ static const struct test_shortcut test_shortcuts[] = {
 	{ TEST_F4, 0x0cU, KWL_HALF_KEY_NONE },
 	{ TEST_LEFT, 0x09U, KWL_HALF_KEY_NONE },
 	{ TEST_RIGHT, 0x09U, KWL_HALF_KEY_NONE },
-	{ TEST_PAD_DOT, 0x09U, KWL_HALF_KEY_NONE }
+	{ TEST_PAD_DOT, 0x09U, KWL_HALF_KEY_NONE },
+	{ TEST_LEFT, 0x40U, KWL_HALF_KEY_LEFT },
+	{ TEST_RIGHT, 0x40U, KWL_HALF_KEY_RIGHT },
+	{ TEST_LEFT, 0x52U, KWL_HALF_KEY_LEFT },
+	{ TEST_LEFT, 0x41U, KWL_HALF_KEY_NONE },
+	{ TEST_RIGHT, 0x48U, KWL_HALF_KEY_NONE },
+	{ TEST_LEFT, 0xc0U, KWL_HALF_KEY_NONE }
 };
 
 /*
- * The windows tried, as { maximized, fullscreen, child, asked, action }: a
- * window with a parent keeps as it is, any other one is minimized by Down,
- * and Up maximizes a plain window, floats a maximized one and leaves a
- * fullscreen one.
+ * The windows tried, as { maximized, fullscreen, child, fixed, half, asked,
+ * action }: a window with a parent keeps as it is, any other one is
+ * minimized by Down, and Up maximizes a plain window, floats a maximized one
+ * and leaves a fullscreen one.  Left and Right put a window that can move to
+ * a half of its output, or past the edge of its half to the display beside.
  */
 static const struct test_action test_actions[] = {
-	{ 0U, 0U, 0U, KWL_HALF_KEY_UP, KWL_HALF_MAXIMIZE },
-	{ 1U, 0U, 0U, KWL_HALF_KEY_UP, KWL_HALF_FLOAT },
-	{ 0U, 1U, 0U, KWL_HALF_KEY_UP, KWL_HALF_KEEP },
-	{ 1U, 1U, 0U, KWL_HALF_KEY_UP, KWL_HALF_KEEP },
-	{ 0U, 0U, 1U, KWL_HALF_KEY_UP, KWL_HALF_KEEP },
-	{ 1U, 0U, 1U, KWL_HALF_KEY_UP, KWL_HALF_KEEP },
-	{ 0U, 1U, 1U, KWL_HALF_KEY_UP, KWL_HALF_KEEP },
-	{ 1U, 1U, 1U, KWL_HALF_KEY_UP, KWL_HALF_KEEP },
-	{ 0U, 0U, 0U, KWL_HALF_KEY_DOWN, KWL_HALF_MINIMIZE },
-	{ 1U, 0U, 0U, KWL_HALF_KEY_DOWN, KWL_HALF_MINIMIZE },
-	{ 0U, 1U, 0U, KWL_HALF_KEY_DOWN, KWL_HALF_MINIMIZE },
-	{ 1U, 1U, 0U, KWL_HALF_KEY_DOWN, KWL_HALF_MINIMIZE },
-	{ 0U, 0U, 1U, KWL_HALF_KEY_DOWN, KWL_HALF_KEEP },
-	{ 1U, 0U, 1U, KWL_HALF_KEY_DOWN, KWL_HALF_KEEP },
-	{ 0U, 1U, 1U, KWL_HALF_KEY_DOWN, KWL_HALF_KEEP },
-	{ 1U, 1U, 1U, KWL_HALF_KEY_DOWN, KWL_HALF_KEEP }
+	{ 0U, 0U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_UP, KWL_HALF_MAXIMIZE },
+	{ 1U, 0U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_UP, KWL_HALF_FLOAT },
+	{ 0U, 1U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_UP, KWL_HALF_KEEP },
+	{ 1U, 1U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_UP, KWL_HALF_KEEP },
+	{ 0U, 0U, 1U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_UP, KWL_HALF_KEEP },
+	{ 1U, 0U, 1U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_UP, KWL_HALF_KEEP },
+	{ 0U, 1U, 1U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_UP, KWL_HALF_KEEP },
+	{ 1U, 1U, 1U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_UP, KWL_HALF_KEEP },
+	{ 0U, 0U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_DOWN, KWL_HALF_MINIMIZE },
+	{ 1U, 0U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_DOWN, KWL_HALF_MINIMIZE },
+	{ 0U, 1U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_DOWN, KWL_HALF_MINIMIZE },
+	{ 1U, 1U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_DOWN, KWL_HALF_MINIMIZE },
+	{ 0U, 0U, 1U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_DOWN, KWL_HALF_KEEP },
+	{ 1U, 0U, 1U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_DOWN, KWL_HALF_KEEP },
+	{ 0U, 1U, 1U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_DOWN, KWL_HALF_KEEP },
+	{ 1U, 1U, 1U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_DOWN, KWL_HALF_KEEP },
+
+	/* A plain window, one in each half, and a maximized one. */
+	{ 0U, 0U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_LEFT, KWL_HALF_TO_LEFT },
+	{ 0U, 0U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_RIGHT, KWL_HALF_TO_RIGHT },
+	{ 0U, 0U, 0U, 0U, KWL_HALF_LEFT, KWL_HALF_KEY_LEFT, KWL_HALF_BESIDE_LEFT },
+	{ 0U, 0U, 0U, 0U, KWL_HALF_LEFT, KWL_HALF_KEY_RIGHT, KWL_HALF_TO_RIGHT },
+	{ 0U, 0U, 0U, 0U, KWL_HALF_RIGHT, KWL_HALF_KEY_LEFT, KWL_HALF_TO_LEFT },
+	{ 0U, 0U, 0U, 0U, KWL_HALF_RIGHT, KWL_HALF_KEY_RIGHT, KWL_HALF_BESIDE_RIGHT },
+	{ 1U, 0U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_LEFT, KWL_HALF_TO_LEFT },
+	{ 1U, 0U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_RIGHT, KWL_HALF_TO_RIGHT },
+
+	/* A window of one size (maximized too), a dialog, a fullscreen one (from a half too). */
+	{ 0U, 0U, 0U, 1U, KWL_HALF_NONE, KWL_HALF_KEY_LEFT, KWL_HALF_KEEP },
+	{ 0U, 0U, 0U, 1U, KWL_HALF_NONE, KWL_HALF_KEY_RIGHT, KWL_HALF_KEEP },
+	{ 1U, 0U, 0U, 1U, KWL_HALF_NONE, KWL_HALF_KEY_LEFT, KWL_HALF_KEEP },
+	{ 1U, 0U, 0U, 1U, KWL_HALF_NONE, KWL_HALF_KEY_RIGHT, KWL_HALF_KEEP },
+	{ 0U, 0U, 1U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_LEFT, KWL_HALF_KEEP },
+	{ 0U, 0U, 1U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_RIGHT, KWL_HALF_KEEP },
+	{ 0U, 1U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_LEFT, KWL_HALF_KEEP },
+	{ 0U, 1U, 0U, 0U, KWL_HALF_NONE, KWL_HALF_KEY_RIGHT, KWL_HALF_KEEP },
+	{ 0U, 1U, 0U, 0U, KWL_HALF_LEFT, KWL_HALF_KEY_LEFT, KWL_HALF_KEEP },
+	{ 0U, 1U, 0U, 0U, KWL_HALF_LEFT, KWL_HALF_KEY_RIGHT, KWL_HALF_KEEP },
+
+	/* A half changes nothing of Up and Down. */
+	{ 0U, 0U, 0U, 0U, KWL_HALF_LEFT, KWL_HALF_KEY_UP, KWL_HALF_MAXIMIZE },
+	{ 0U, 0U, 0U, 0U, KWL_HALF_LEFT, KWL_HALF_KEY_DOWN, KWL_HALF_MINIMIZE },
+	{ 0U, 0U, 0U, 0U, KWL_HALF_RIGHT, KWL_HALF_KEY_UP, KWL_HALF_MAXIMIZE },
+	{ 0U, 0U, 0U, 0U, KWL_HALF_RIGHT, KWL_HALF_KEY_DOWN, KWL_HALF_MINIMIZE }
+};
+
+/* The work area of the halves tried: 1440 wide under a bar, 860 high. */
+static const struct kwl_arrange_rect test_area = { 0, 40, 1440, 860 };
+
+/* The halves tried, as { side, title, limits, fits, frame }. */
+static const struct test_frame test_frames[] = {
+	{ KWL_HALF_LEFT, 52, { 0, 0, 0, 0 }, 1, { 8, 48, 708, 844 } },
+	{ KWL_HALF_RIGHT, 52, { 0, 0, 0, 0 }, 1, { 724, 48, 708, 844 } },
+	{ KWL_HALF_LEFT, 52, { 800, 0, 0, 0 }, 1, { 8, 48, 800, 844 } },
+	{ KWL_HALF_RIGHT, 52, { 800, 0, 0, 0 }, 1, { 632, 48, 800, 844 } },
+	{ KWL_HALF_RIGHT, 0, { 0, 0, 500, 600 }, 1, { 932, 48, 500, 600 } },
+	{ KWL_HALF_LEFT, 52, { 0, 0, 500, 600 }, 1, { 8, 48, 500, 652 } },
+	{ KWL_HALF_LEFT, 52, { 1424, 792, 0, 0 }, 1, { 8, 48, 1424, 844 } },
+	{ KWL_HALF_LEFT, 52, { 1425, 0, 0, 0 }, 0, { 0, 0, 0, 0 } },
+	{ KWL_HALF_LEFT, 52, { 0, 793, 0, 0 }, 0, { 0, 0, 0, 0 } }
 };
 
 /* The checks failed. */
@@ -98,6 +165,7 @@ static unsigned test_failures;
 static void check(int right, const char *what, unsigned row, unsigned got, unsigned wanted);
 static void test_the_shortcuts(void);
 static void test_the_actions(void);
+static void test_the_frames(void);
 
 /*
  * Runs the tests and tells whether all passed.
@@ -108,6 +176,7 @@ main(void)
 	/* Tries each rule. */
 	test_the_shortcuts();
 	test_the_actions();
+	test_the_frames();
 
 	/* Reports a failure to the caller. */
 	if (test_failures != 0U) {
@@ -171,7 +240,37 @@ test_the_actions(void)
 		window.maximized = row->maximized;
 		window.fullscreen = row->fullscreen;
 		window.child = row->child;
+		window.fixed = row->fixed;
+		window.half = row->half;
 		action = kwl_half_action(&window, row->asked);
 		check(action == row->action, "action", index, action, row->action);
+	}
+}
+
+/* Tries every half of the table. */
+static void
+test_the_frames(void)
+{
+	const struct test_frame *row;
+	struct kwl_arrange_rect frame;
+	unsigned index;
+	int fits;
+	int right;
+
+	/* Places each half and compares the frame. */
+	for (index = 0U; index < sizeof(test_frames) / sizeof(test_frames[0]); index++) {
+		row = &test_frames[index];
+		memset(&frame, 0, sizeof(frame));
+		fits = kwl_half_frame(&test_area, row->side, row->title, row->limits, &frame);
+		right = 0;
+		if (fits == row->fits && !fits)
+			right = 1;
+		if (fits && row->fits &&
+		    frame.x == row->frame.x &&
+		    frame.y == row->frame.y &&
+		    frame.width == row->frame.width &&
+		    frame.height == row->frame.height)
+			right = 1;
+		check(right, "frame", index, (unsigned)frame.width, (unsigned)row->frame.width);
 	}
 }
