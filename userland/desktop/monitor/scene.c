@@ -920,6 +920,7 @@ build_disk(
 
 	/* The plate and its title. */
 	s = app->layout.scale;
+	latency = &app->view.plates[SM_PLATE_LATENCY];
 	box = &app->view.plates[SM_PLATE_LANES];
 	state_plate(app, SM_PLATE_LANES, 1, 14.0f * s);
 	(void)sm_draw_text(app, SM_STYLE_TITLE, box->x + 18.0f * s, box->y + 28.0f * s, "Disk", sm_rgb(TOKEN_TEXT, 1.0f), 0);
@@ -928,12 +929,12 @@ build_disk(
 	(void)snprintf(note, sizeof(note), "Read %s   Write %s", first, second);
 	(void)sm_draw_text(app, SM_STYLE_NOTE, box->x + box->width - 172.0f * s, box->y + 28.0f * s, note, sm_rgb(TOKEN_TEXT_DIM, 1.0f), 2);
 
-	/* Two lanes: read above, write below, on one scale. */
+	/* Two lanes: read above, write below, on one scale, up to the latency's plate. */
 	peak = scene_peak(app, SM_SERIES_READ, SM_SERIES_WRITE, scene_ranges[app->range]);
 	for (lane = 0; lane < 2U; lane++) {
 		graph.x = box->x + 70.0f * s;
 		graph.y = box->y + 50.0f * s + (float)lane * 72.0f * s;
-		graph.width = box->width - 252.0f * s;
+		graph.width = latency->x - 26.0f * s - graph.x;
 		graph.height = 44.0f * s;
 		sm_draw_rect(&app->scene, graph.x, graph.y + graph.height, graph.width, 1.0f, sm_rgb(TOKEN_EDGE_0, 1.0f));
 		(void)sm_draw_text(app, SM_STYLE_SMALL, box->x + 18.0f * s, graph.y + graph.height * 0.5f + 4.0f * s, lane_names[lane],
@@ -954,7 +955,6 @@ build_disk(
 	}
 
 	/* The latency's plate, in front: its value and a word for it. */
-	latency = &app->view.plates[SM_PLATE_LATENCY];
 	state_plate(app, SM_PLATE_LATENCY, 2, 10.0f * s);
 	(void)sm_draw_text(app, SM_STYLE_NOTE, latency->x + 14.0f * s, latency->y + 24.0f * s, "Latency", sm_rgb(TOKEN_TEXT, 1.0f), 0);
 	(void)snprintf(value, sizeof(value), "%.1f ms", app->frame.disk_latency_ms);
