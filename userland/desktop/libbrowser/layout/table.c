@@ -135,6 +135,7 @@ static void table_auto_widths(struct layout_box *box, struct table_state *state)
 static void table_columns(struct table_state *state, layout_unit room);
 static void table_fixed_widths(struct layout_box *box, struct table_state *state);
 static void table_fixed_set(struct table_state *state, int first, int span, const struct css_length *width, layout_unit frame, int only_auto);
+static void table_fixed_least(const struct layout_box *box, struct table_state *state);
 static void table_fixed_columns(struct table_state *state, layout_unit room);
 static int table_lay_rows(struct layout_tree *tree, struct table_state *state, layout_unit used, layout_unit *cursor, layout_unit total);
 static void table_place_groups(struct layout_box *box, layout_unit edge, layout_unit used, layout_unit cursor);
@@ -1326,7 +1327,8 @@ table_given(
 /*
  * Gives the auto layout's columns the column elements' widths: one in
  * pixels is the column's widest (the cells' widths and narrowest still
- * count), a percentage its share of the table.
+ * count), a percentage its share of the table, and a min-width in pixels
+ * the least the column's narrowest starts from.
  */
 static void
 table_auto_widths(
@@ -1342,6 +1344,12 @@ table_auto_widths(
 		return;
 	for (index = 0; index < box->table_columns->count; index++) {
 		item = &box->table_columns->items[index];
+		for (column = item->first; column < item->first + item->span && column < state->columns; column++) {
+			if (state->least[column] < item->least)
+				state->least[column] = item->least;
+		}
+
+		/* The width, when it has one. */
 		if (!table_given(item, &width))
 			continue;
 		for (column = item->first; column < item->first + item->span && column < state->columns; column++) {
@@ -1626,6 +1634,45 @@ table_fixed_widths(
 		if (cell->box->style->box_sizing != CSS_BOX_SIZING_BORDER)
 			frame = table_frame(cell->box);
 		table_fixed_set(state, cell->column, cell->span, &cell->box->style->width, frame, 1);
+	}
+
+	/* The column elements' least widths come after the widths they limit. */
+	table_fixed_least(box, state);
+}
+
+/* Raises the fixed layout's columns that have a width to the least widths of their column elements (a column of no width shares what is left, whatever its least). */
+static void
+table_fixed_least(
+	const struct layout_box *box,
+	struct table_state *state)
+{
+	const struct layout_table_column *item;
+	layout_unit asked;
+	uint32_t number;
+	int column;
+
+	/* A table of no column elements has no least widths. */
+	if (box->table_columns == NULL)
+		return;
+
+	/* Each column of each element that asks for a least width. */
+	for (number = 0; number < box->table_columns->count; number++) {
+		item = &box->table_columns->items[number];
+		for (column = item->first; column < item->first + item->span && column < state->columns; column++) {
+			if (state->fixed[column] == TABLE_COLUMN_AUTO)
+				continue;
+
+			/* What the column asks for: its pixels, or its share of the table. */
+			asked = state->least[column];
+			if (state->fixed[column] == TABLE_COLUMN_PERCENT)
+				asked = (layout_unit)((float)box->width * state->percent[column]) + state->most[column];
+
+			/* Less than the least width: a column of that width in pixels. */
+			if (asked < item->least) {
+				state->fixed[column] = TABLE_COLUMN_FIXED;
+				state->least[column] = item->least;
+			}
+		}
 	}
 }
 

@@ -27,7 +27,9 @@
 
 /* The most components a flattened value has (a 4x4 matrix), and the most elements an aggregate has. */
 #define EMIT_MAX_SCALARS	16U
-#define EMIT_MAX_PARTS		64U
+
+/* GLSL.std.450's Trunc: the whole part toward zero. */
+#define EMIT_TRUNC		3U
 
 /* GLSL.std.450's FrexpStruct: a value's significand and exponent as a struct of two members. */
 #define EMIT_FREXP_STRUCT	52U
@@ -153,7 +155,7 @@ glsl_emit(
 {
 	struct emit_state *state;
 	struct glsl_module *module;
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t operands[4U + GLSL_MAX_OPERANDS];
 	uint32_t void_type;
 	uint32_t function_type;
 	uint32_t main_id;
@@ -274,7 +276,7 @@ glsl_emit_type(
 	struct emit_state *state,
 	const struct glsl_type *type)
 {
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t *operands;
 	uint32_t id;
 	unsigned slot;
 	unsigned index;
@@ -284,7 +286,8 @@ glsl_emit_type(
 	if (state->type_ids[slot] != 0U)
 		return state->type_ids[slot];
 
-	/* The kinds of types. */
+	/* The kinds of types, a struct with any number of members. */
+	operands = glsl_alloc(state->module->arena, ((size_t)type->field_count + 3U) * sizeof(*operands));
 	operands[0] = 0U;
 	switch (type->kind) {
 	case GLSL_KIND_VOID:
@@ -345,7 +348,7 @@ glsl_emit_type(
 		break;
 	default:
 		/* A struct: its members' types (a struct of its own, as two GLSL structs are two types). */
-		for (index = 0U; index < type->field_count && index + 1U < GLSL_MAX_OPERANDS; index++)
+		for (index = 0U; index < type->field_count; index++)
 			operands[index + 1U] = glsl_emit_type(state, type->fields[index].type);
 		id = glsl_module_declare(state->module, SPV_OP_TYPE_STRUCT, operands, type->field_count + 1U, 1);
 		break;
@@ -486,16 +489,15 @@ glsl_emit_op(
 	const uint32_t *operands,
 	unsigned count)
 {
-	uint32_t words[GLSL_MAX_OPERANDS];
+	uint32_t *words;
 	uint32_t id;
 	int contractible;
 
 	/* The result type, the result id, the operands. */
+	words = glsl_alloc(state->module->arena, ((size_t)count + 2U) * sizeof(*words));
 	id = glsl_module_id(state->module);
 	words[0] = result_type;
 	words[1] = id;
-	if (count > GLSL_MAX_OPERANDS - 2U)
-		count = GLSL_MAX_OPERANDS - 2U;
 	memcpy(words + 2, operands, count * sizeof(uint32_t));
 	glsl_words_add(state->module, &state->module->body, opcode, words, count + 2U);
 
@@ -892,7 +894,7 @@ emit_layout_type(
 	struct emit_state *state,
 	const struct glsl_type *type)
 {
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t *operands;
 	const struct glsl_type *field;
 	uint32_t stride;
 	uint32_t id;
@@ -915,6 +917,7 @@ emit_layout_type(
 		return state->layout_ids[slot];
 
 	/* An array: its element's layout, its length, its stride. */
+	operands = glsl_alloc(state->module->arena, ((size_t)type->field_count + 3U) * sizeof(*operands));
 	operands[0] = 0U;
 	if (type->kind == GLSL_KIND_ARRAY) {
 		operands[1] = emit_layout_type(state, type->element);
@@ -928,7 +931,7 @@ emit_layout_type(
 	}
 
 	/* A struct: its members' layouts (an array of row-major matrices has a stride of its own). */
-	for (index = 0U; index < type->field_count && index + 1U < GLSL_MAX_OPERANDS; index++) {
+	for (index = 0U; index < type->field_count; index++) {
 		field = type->fields[index].type;
 		if (type->fields[index].row_major && field->kind == GLSL_KIND_ARRAY && field->element->kind == GLSL_KIND_MATRIX) {
 			operands[index + 1U] = emit_layout_row_major_array(state, field);
@@ -1087,7 +1090,7 @@ emit_constant_part(
 	const union glsl_scalar *values,
 	unsigned *at)
 {
-	uint32_t parts[EMIT_MAX_PARTS];
+	uint32_t *parts;
 	uint32_t type_id;
 	uint32_t id;
 	uint64_t wide;
@@ -1122,9 +1125,8 @@ emit_constant_part(
 		count = type->field_count;
 	}
 
-	/* At most the parts the table holds. */
-	if (count > EMIT_MAX_PARTS)
-		count = EMIT_MAX_PARTS;
+	/* Each part. */
+	parts = glsl_alloc(state->module->arena, count * sizeof(*parts));
 	for (index = 0U; index < count; index++) {
 		if (type->kind == GLSL_KIND_STRUCT) {
 			parts[index] = emit_constant_part(state, type->fields[index].type, values, at);
@@ -1358,19 +1360,20 @@ emit_block(
 	struct emit_state *state)
 {
 	struct glsl_symbol *symbol;
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t *operands;
 	uint32_t structure;
 	uint32_t value;
 	unsigned count;
 	unsigned index;
 
 	/* The uniforms this stage uses, in the link's order, as members. */
+	operands = glsl_alloc(state->module->arena, ((size_t)state->uniform_count + 3U) * sizeof(*operands));
 	count = 0U;
 	for (index = 0U; index < state->uniform_count; index++) {
 		for (symbol = state->shader->globals; symbol != NULL; symbol = symbol->next_global) {
 			if (!symbol->used || symbol->where != GLSL_VAR_UNIFORM || symbol->uniform != index)
 				continue;
-			if (state->uniforms[index].sampler != 0U || count + 1U >= GLSL_MAX_OPERANDS)
+			if (state->uniforms[index].sampler != 0U)
 				continue;
 			state->members[index] = (int)count;
 			operands[count + 1U] = emit_layout_type(state, symbol->type);
@@ -3384,7 +3387,7 @@ emit_load_block(
 	const struct glsl_type *stored;
 	struct emit_path part;
 	struct emit_value value;
-	uint32_t parts[EMIT_MAX_PARTS];
+	uint32_t *parts;
 	uint32_t operands[2];
 	uint32_t pointer;
 	unsigned count;
@@ -3416,8 +3419,7 @@ emit_load_block(
 		count = type->field_count;
 	if (type->kind == GLSL_KIND_MATRIX)
 		count = type->columns;
-	if (count > EMIT_MAX_PARTS)
-		count = EMIT_MAX_PARTS;
+	parts = glsl_alloc(state->module->arena, count * sizeof(*parts));
 	for (index = 0U; index < count; index++) {
 		part = *path;
 		if (part.index_count == 16U)
@@ -4397,7 +4399,11 @@ emit_call(
 		return result;
 	}
 
-	/* A built-in that writes out arguments (frexp, uaddCarry, usubBorrow, umulExtended, imulExtended). */
+	/* A built-in that writes out arguments (modf, frexp, uaddCarry, usubBorrow, umulExtended, imulExtended). */
+	if (node->builtin != NULL && node->builtin->operation == GLSL_BI_SPECIAL && node->builtin->number == GLSL_SPECIAL_MODF) {
+		result = emit_out_call(state, node);
+		return result;
+	}
 	if (node->builtin != NULL &&
 	    node->builtin->operation == GLSL_BI_SPECIAL &&
 	    node->builtin->number >= GLSL_SPECIAL_FREXP &&
@@ -4448,7 +4454,7 @@ emit_constructor(
 	struct glsl_node *argument;
 	struct emit_value value;
 	struct emit_value result;
-	uint32_t parts[EMIT_MAX_PARTS];
+	uint32_t *parts;
 	uint32_t scalars[EMIT_MAX_SCALARS * 4U];
 	uint32_t columns[4];
 	uint32_t zero;
@@ -4458,11 +4464,12 @@ emit_constructor(
 	unsigned column;
 	unsigned row;
 
-	/* Structs and arrays: the arguments as they are. */
+	/* Structs and arrays: the arguments as they are (a vector's or a column's parts are at most 4). */
 	type = node->type;
+	parts = glsl_alloc(state->module->arena, ((size_t)type->length + type->field_count + 4U) * sizeof(*parts));
 	if (type->kind == GLSL_KIND_STRUCT || type->kind == GLSL_KIND_ARRAY) {
 		count = 0U;
-		for (argument = node->child[1]; argument != NULL && count < EMIT_MAX_PARTS; argument = argument->next) {
+		for (argument = node->child[1]; argument != NULL; argument = argument->next) {
 			value = glsl_emit_expression(state, argument);
 			parts[count] = value.id;
 			count++;
@@ -4901,7 +4908,7 @@ emit_layout430_type(
 	struct emit_state *state,
 	const struct glsl_type *type)
 {
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t *operands;
 	const struct glsl_type *field;
 	const struct glsl_type *element;
 	uint32_t stride;
@@ -4925,6 +4932,7 @@ emit_layout430_type(
 		return state->layout430_ids[slot];
 
 	/* An array: its element's layout, its length (none for a run-time array), its stride. */
+	operands = glsl_alloc(state->module->arena, ((size_t)type->field_count + 3U) * sizeof(*operands));
 	operands[0] = 0U;
 	if (type->kind == GLSL_KIND_ARRAY) {
 		operands[1] = emit_layout430_type(state, type->element);
@@ -4942,7 +4950,7 @@ emit_layout430_type(
 	}
 
 	/* A struct: its members' layouts, a type of its own. */
-	for (index = 0U; index < type->field_count && index + 1U < GLSL_MAX_OPERANDS; index++)
+	for (index = 0U; index < type->field_count; index++)
 		operands[index + 1U] = emit_layout430_type(state, type->fields[index].type);
 	id = glsl_module_declare(state->module, SPV_OP_TYPE_STRUCT, operands, type->field_count + 1U, 1);
 
@@ -5079,7 +5087,7 @@ emit_store_block(
 		count = type->field_count;
 	if (type->kind == GLSL_KIND_MATRIX)
 		count = type->columns;
-	for (index = 0U; index < count && index < EMIT_MAX_PARTS; index++) {
+	for (index = 0U; index < count; index++) {
 		part = *path;
 		if (part.index_count == 16U)
 			return;
@@ -5697,8 +5705,23 @@ emit_out_call(
 		count++;
 	}
 
-	/* The instruction and its struct: frexp's of the value's type and an int of its size, the others' of two of the integers. */
+	/* modf: the whole part toward zero into the out argument; what is left is the value. */
 	special = node->builtin->number;
+	if (special == GLSL_SPECIAL_MODF) {
+		part.type = values[0].type;
+		operands[0] = state->module->std450;
+		operands[1] = EMIT_TRUNC;
+		operands[2] = values[0].id;
+		part.id = glsl_emit_op(state, SPV_OP_EXT_INST, glsl_emit_type(state, part.type), operands, 3U);
+		operands[0] = values[0].id;
+		operands[1] = part.id;
+		values[0].id = glsl_emit_op(state, SPV_OP_F_SUB, glsl_emit_type(state, part.type), operands, 2U);
+		if (written[1])
+			emit_store(state, &paths[1], part);
+		return values[0];
+	}
+
+	/* The instruction and its struct: frexp's of the value's type and an int of its size, the others' of two of the integers. */
 	member = values[0].type;
 	if (special == GLSL_SPECIAL_FREXP) {
 		member = glsl_type_with_base(values[0].type, GLSL_BASE_INT);

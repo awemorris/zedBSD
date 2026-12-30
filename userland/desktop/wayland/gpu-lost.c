@@ -33,6 +33,7 @@
 #include "kwl.h"
 #include "compose.h"
 #include "netdisp.h"
+#include "record.h"
 #include "desktop.h"
 
 #include <errno.h>
@@ -230,6 +231,7 @@ kwl_gpu_release(
 	/* The captures give back what they hold of the device. */
 	kwl_shot_close(server);
 	kwl_screenshot_close(server);
+	kwl_record_gpu_gone(server);
 
 	/* Each client's images and copies of its wl_shm images go; the clients stay connected. */
 	for (client = server->clients; client != NULL; client = client->next)

@@ -1,0 +1,17 @@
+#version 450
+// The second of two dispatches: reads the image the first wrote and keeps the words of this round.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(push_constant, std430) uniform Push { uint round; } pc;
+layout(std430, set = 0, binding = 0) writeonly buffer Out { uint o[]; };
+layout(set = 0, binding = 1) uniform sampler2D tex;
+uint pack(vec4 v)
+{
+	uvec4 u = uvec4(v * 255.0 + 0.5);
+	return u.r | (u.g << 8) | (u.b << 16) | (u.a << 24);
+}
+void main()
+{
+	uint i = gl_GlobalInvocationID.x;
+	o[pc.round * 256u + i] = pack(texelFetch(tex, ivec2(int(i % 16u), int(i / 16u)), 0));
+}

@@ -843,3 +843,64 @@ t(E(function(){var n=0;class P{constructor(f){if(f)f();n++}}try{class Q extends 
 = Q,7
 = m
 = ReferenceError2
+@@ this-arrow-before-super
+<script>function E(f){try{return f()}catch(e){return e.name}}
+class P{constructor(){this.k=1}}
+t(E(function(){class Q extends P{constructor(){var f=()=>this;f();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>{this.z=1};f();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>super.toString;f();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){(()=>()=>this)()();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>eval('this');f();super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(a=(()=>this)()){super()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>{this;super()};f()}}new Q;return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>this;return {f}}}new Q().f();return 'none'}));
+t(E(function(){class Q extends P{constructor(){var f=()=>eval('1+1');var v=f();super();this.v=v}}return new Q().v}));
+t(E(function(){class Q extends P{constructor(a=()=>this){var c=0;try{a()}catch(e){c=1}super();this.a=a;this.c=c}}var q=new Q;return [q.a()===q,q.c,q.k].join()}));
+t(E(function(){class Q extends P{f=()=>this;static s=(()=>this)();}var q=new Q;return [q.f()===q,Q.s===Q].join()}));</script>
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= ReferenceError
+= 2
+= true,1,1
+= true,true
+@@ column-min-width
+<style>table{border-spacing:0}td{padding:0}.f{table-layout:fixed;width:400px}i{display:block;width:10px}</style>
+<table><col style="min-width:200px"><tr><td id=a><i></i></td><td id=b><i></i></td></tr></table>
+<table><col style="min-width:200px;width:50px"><tr><td id=c><i></i></td></tr></table>
+<table><col style="max-width:20px;width:200px"><tr><td id=d><i></i></td></tr></table>
+<table><colgroup style="min-width:200px"><col><col></colgroup><tr><td id=e><i></i></td><td id=f><i></i></td></tr></table>
+<table><colgroup style="min-width:200px" span=2></colgroup><tr><td id=g><i></i></td><td id=h><i></i></td></tr></table>
+<table style="width:400px"><col style="min-width:200px;width:30%"><tr><td id=i><i></i></td><td id=j><i></i></td></tr></table>
+<table class=f><col style="min-width:300px"><tr><td id=k>x</td><td id=l>x</td></tr></table>
+<table class=f><col style="min-width:300px;width:50px"><tr><td id=m>x</td><td id=n>x</td></tr></table>
+<table class=f><col style="min-width:300px;width:10%"><tr><td id=o>x</td><td id=p>x</td></tr></table>
+<table><col id=late><tr><td id=q><i></i></td></tr></table>
+<script>function w(names) { return names.split('').map(function (id) { return $(id).offsetWidth; }).join(' '); }
+t(w('abcdefghij')); t(w('klmnop')); t(w('q')); $('late').style.minWidth = '90px'; t(w('q')); $('late').style.minWidth = ''; t(w('q'));</script>
+= 200 10 200 200 10 10 200 200 200 200
+= 200 200 300 100 300 100
+= 10
+= 90
+= 10
+@@ frames-in-order-of-coming http
+<object id=o data=o.html></object><iframe id=a></iframe><iframe id=b src=o.html></iframe>
+<script>function names() { var list = []; for (var i = 0; i < frames.length; i++) list.push(frames[i].frameElement.id); return list.join(' '); }
+onload = function () {
+	t(names()); var c = document.createElement('iframe'); c.id = 'c'; document.body.prepend(c); t(names());
+	document.body.append($('a')); t(names()); $('b').remove(); t(names(), frames.length);
+	var box = document.createElement('div'); box.innerHTML = '<iframe id=d></iframe><iframe id=e></iframe>'; document.body.prepend(box); t(names());
+	t(frames[0] === $('o').contentWindow, frames[1] === c.contentWindow, frames[5] === undefined);
+}</script>
+%% o.html
+x
+= a b o
+= a b o c
+= b o c a
+= o c a 3
+= o c a d e
+= true true true

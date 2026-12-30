@@ -806,6 +806,8 @@ struct dom_element {
 	int frame_remote_loading;
 	/* The number windows of other agents name the iframe's browsing context by while it is the view's agent's (0: none given yet); never given again. */
 	uint64_t frame_number;
+	/* The place of the element's frame among the frames of its document, which stand in the order they came (0: none given yet, or the element left). */
+	uint64_t frame_order;
 	/* The target name of the iframe's browsing context (its window.name), and whether it has been taken from the name attribute yet. */
 	struct vm_string *frame_name;
 	int frame_named;
@@ -1136,6 +1138,12 @@ struct dom_document {
 	 */
 	uint32_t shape_generation;
 	uint32_t listed_generation;
+	/*
+	 * Grows when an element of the document that loads a resource of its own (img, input, object, embed, iframe,
+	 * video, audio, source, track, SVG image or use) may have gone in or out or moved, or the whole document changed:
+	 * the page's lists of them hold while it stays.
+	 */
+	uint32_t loader_generation;
 	/* The last number the parser gave a form of the document (0: it gave none). */
 	uint32_t parser_forms;
 	/*
@@ -1255,6 +1263,8 @@ struct dom_document {
 	size_t embedder_capacity;
 	uint32_t embedders_generation;
 	int embedders_valid;
+	/* The last place given to a frame of the document (frame_order). */
+	uint64_t frame_orders;
 	/* The elements by their id, as of ids_generation (lookup.c). */
 	struct dom_id_slot *ids;
 	size_t id_capacity;

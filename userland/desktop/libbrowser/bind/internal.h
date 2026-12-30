@@ -328,6 +328,10 @@ struct bind_motions {
 	void *context;
 	/* Set while the events of a layout are told (no restyle is recorded then). */
 	int syncing;
+	/* Set when a restyle made an element's first transition record, which its box may not tell of: the next walk combines the boxes' bits again. */
+	int walk_whole;
+	/* The engine that last computed the frame's styles with these records, which the restyle hook asks (NULL before). */
+	struct css_engine *engine;
 	/* Uses that keep the record while the window lets it go (bind_window_motions_hold), and set once it did. */
 	unsigned holds;
 	int released;
@@ -2240,8 +2244,8 @@ int bind_computed_animation_elapsed(struct vm_realm *realm, vm_value declaration
 int bind_computed_animation_root(struct vm_realm *realm, vm_value declaration, vm_value *result);
 int bind_computed_transition_change(struct vm_realm *realm, vm_value declaration, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 size_t bind_computed_count(void);
-size_t bind_computed_length(const struct dom_element *element);
-const char *bind_computed_name(size_t index);
+size_t bind_computed_length(struct dom_element *element);
+int bind_computed_name(struct dom_element *element, size_t index, struct vm_string **name);
 const char *bind_computed_fallback_name(size_t index);
 int bind_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_style_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

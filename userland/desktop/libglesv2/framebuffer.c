@@ -207,6 +207,7 @@ static unsigned framebuffer_slot_attachment(const struct gles_framebuffer *fbo, 
 static void framebuffer_mark(struct gles_state *state, struct framebuffer_images *images);
 static GLenum framebuffer_layered_of(struct gles_texture *texture, const struct gles_attachment *point, struct framebuffer_image *image);
 static GLenum framebuffer_layers(struct framebuffer_images *images);
+static int framebuffer_acquire(struct zegl_context *context, struct framebuffer_images *images);
 static void framebuffer_forget_views(struct gles_state *state, struct gles_framebuffer *fbo);
 static void framebuffer_leave(struct gles_state *state, struct zegl_surface *surface);
 static VkImageView framebuffer_slice(struct gles_state *state, struct gles_slice_image *slice, const struct framebuffer_image *image);
@@ -272,6 +273,7 @@ gles_target_open(
 	unsigned index;
 	GLenum status;
 	EGLint error;
+	int acquired;
 
 	/* A draw surface, whose frame records everything. */
 	surface = context->draw;
@@ -319,6 +321,11 @@ gles_target_open(
 		gles_error(context, GL_INVALID_FRAMEBUFFER_OPERATION);
 		return -1;
 	}
+
+	/* A memory object's images are taken before the pass, which this ends if one not yet taken is attached. */
+	acquired = framebuffer_acquire(context, &images);
+	if (acquired != 0)
+		return -1;
 
 	/* Its pass entered, unless it is the one open: the surface's pass or another object's ends first, the 3D slices it draws are copied in. */
 	if (state->open_fbo != fbo) {
@@ -510,6 +517,7 @@ gles_read_source(
 		read->image = image->renderbuffer->image;
 	} else {
 		read->image = image->texture->image;
+		read->texture = image->texture;
 	}
 
 	/* The copy's layer. */
@@ -817,7 +825,8 @@ gles_texture_fetch(
 				     0U, 0U, NULL, 0U, NULL, 1U, &barrier);
 	}
 
-	/* Done before the bytes are read. */
+	/* Done before the bytes are read; the memory objects' images taken go back outside with it. */
+	gles_memory_release(state);
 	surface->recorded = 1;
 	error = zegl_frame_flush(surface);
 	if (error != EGL_SUCCESS) {
@@ -3241,6 +3250,34 @@ framebuffer_slot_attachment(
 	return slot;
 }
 
+/* Takes the memory objects' images attached to a framebuffer object, before its pass.  Returns 0, or -1 with the error recorded. */
+static int
+framebuffer_acquire(
+	struct zegl_context *context,
+	struct framebuffer_images *images)
+{
+	struct framebuffer_image *image;
+	unsigned index;
+	int status;
+
+	/* Each attachment, the colour ones and the depth one. */
+	for (index = 0U; index <= GLES_COLOR_ATTACHMENTS; index++) {
+		image = &images->depth;
+		if (index < GLES_COLOR_ATTACHMENTS)
+			image = &images->colors[index];
+		if (image->format == NULL || image->texture == NULL)
+			continue;
+
+		/* Taken (an image of the context's own, or one taken already, is left). */
+		status = gles_memory_acquire(context, image->texture);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Succeeded: the frame has them. */
+	return 0;
+}
+
 /* Marks what a framebuffer object's pass draws into as used by this frame, and the textures' levels as newer on the device. */
 static void
 framebuffer_mark(
@@ -3258,6 +3295,13 @@ framebuffer_mark(
 			image = &images->colors[index];
 		if (image->format == NULL)
 			continue;
+
+		/* A memory object's image is written (glFlush submits it); it has no copy on the CPU. */
+		if (image->texture != NULL && image->texture->imported != NULL) {
+			image->texture->used = state->frame;
+			state->external_written = state->frame;
+			continue;
+		}
 
 		/* A texture's level on the CPU is older than the image from now on (a 3D slice's once it is copied back; every face of a layered cube map's). */
 		if (image->texture != NULL) {
@@ -3983,8 +4027,6 @@ framebuffer_resolve_depth(
 	struct framebuffer_side *side,
 	VkImageAspectFlags aspects)
 {
-	/* Whether a device that cannot resolve has been reported (once a process). */
-	static int reported;
 	struct gles_depth_resolve *resolve;
 	struct framebuffer_resolver *resolver;
 	struct gles_garbage garbage;
@@ -4025,9 +4067,7 @@ framebuffer_resolve_depth(
 	if (resolve != NULL)
 		resolver = framebuffer_resolver(state, resolve, side->vk, side->aspects);
 	if (resolver == NULL) {
-		if (!reported)
-			gles_report("a blit that resolves a multisampled depth or stencil buffer the device does not sample", -1);
-		reported = 1;
+		gles_report("a blit that resolves a multisampled depth or stencil buffer the device does not sample", -1);
 		gles_error(context, GL_INVALID_OPERATION);
 		return -1;
 	}
@@ -4671,6 +4711,7 @@ framebuffer_blit(
 	int32_t high_x;
 	int32_t high_y;
 	int inside;
+	int status;
 
 	/* Where the draw side may be written: its size, and the scissor box. */
 	low_x = 0;
@@ -4733,6 +4774,18 @@ framebuffer_blit(
 	region.dstOffsets[0].z = target->slice;
 	region.dstOffsets[1].z = target->slice + 1;
 
+	/* A memory object's images are taken before they are copied. */
+	if (source->texture != NULL) {
+		status = gles_memory_acquire(state->context, source->texture);
+		if (status != 0)
+			return;
+	}
+	if (target->texture != NULL) {
+		status = gles_memory_acquire(state->context, target->texture);
+		if (status != 0)
+			return;
+	}
+
 	/* The layouts of the copy (one layout both ways when a side is the other's own level and layer). */
 	source_layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 	target_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -4794,7 +4847,10 @@ framebuffer_blit(
 		source->renderbuffer->used = state->frame;
 	if (target->renderbuffer != NULL)
 		target->renderbuffer->used = state->frame;
-	if (target->texture != NULL) {
+	if (target->texture != NULL && target->texture->imported != NULL) {
+		target->texture->used = state->frame;
+		state->external_written = state->frame;
+	} else if (target->texture != NULL) {
 		target->texture->used = state->frame;
 		target->texture->gpu_levels[target->face] |= 1U << (unsigned)target->gl_level;
 	}

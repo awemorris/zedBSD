@@ -165,6 +165,7 @@ static void server_stop(void);
 static void pump_cloud(struct fm_app *app, unsigned max_ms);
 static void draw_frame(struct fm_app *app, struct kl_canvas *canvas, uint32_t *pixels);
 static int find_entry_index(const struct fm_app *app, const char *name);
+static int away_slot_failed(const struct fm_app *app, const char *name);
 static int find_place(const struct fm_app *app, const char *label);
 static int find_hit(const struct fm_app *app, unsigned kind, int index, struct kl_rect *rect);
 static void test_cloud_lifecycle_and_protocol(struct kl_text *text, const char *work_dir);
@@ -961,6 +962,23 @@ find_entry_index(
 	return -1;
 }
 
+/* Tells whether the thumbnail slot of a file was looked at and left without a picture. */
+static int
+away_slot_failed(
+	const struct fm_app *app,
+	const char *name)
+{
+	const struct fm_thumb *thumb;
+	int slot;
+
+	for (slot = 0; slot < FM_THUMBS; slot++) {
+		thumb = &app->thumbs[slot];
+		if (strstr(thumb->path, name) != NULL)
+			return thumb->failed != 0 && thumb->pending == 0;
+	}
+	return 0;
+}
+
 /* Finds a sidebar place by its label, or -1. */
 static int
 find_place(
@@ -1153,11 +1171,11 @@ test_cloud_lifecycle_and_protocol(
 	pump_cloud(&test_app, 1400U);
 	check("t1_marks_updated", fm_cloud_mark(&test_app, &test_app.tabs[0]->listing.entries[find_entry_index(&test_app, "failed.pptx")]) == FM_CLOUD_MOVING);
 	check("t1_marks_away_both", fm_cloud_mark(&test_app, &test_app.tabs[0]->listing.entries[find_entry_index(&test_app, "both.txt")]) == FM_CLOUD_AWAY);
+	/* Checked whenever there are calls enough to compare, and counted either way so that the count does not vary with timing. */
 	(void)pthread_mutex_lock(&test_server.lock);
-	if (test_server.marks_calls >= 3U) {
-		check("t1_marks_rate_limit",
-		      (test_server.marks_times[test_server.marks_calls - 1U] - test_server.marks_times[test_server.marks_calls - 2U]) >= 900);
-	}
+	check("t1_marks_rate_limit",
+	      test_server.marks_calls < 3U ||
+	      (test_server.marks_times[test_server.marks_calls - 1U] - test_server.marks_times[test_server.marks_calls - 2U]) >= 900);
 	(void)pthread_mutex_unlock(&test_server.lock);
 
 	/* Preview "Download Now" button sends op 262 and handles errors. */
@@ -1340,7 +1358,7 @@ test_away_is_never_read(
 	}
 	check("t2_cloud_ready", fm_cloud_inside(&test_app, cached_jpg) == 1);
 
-	/* Starts counting any open/openat/preview_start on files inside media. */
+	/* Starts counting any open/openat on files inside media (the thumbnails' jobs open their files). */
 	open_watch_reset(media);
 
 	memset(&loc, 0, sizeof(loc));
@@ -1398,6 +1416,9 @@ test_away_is_never_read(
 	}
 	draw_frame(&test_app, &test_canvas, test_pixels);
 
+	/* The jobs that look at the thumbnails' files end, and one of them saw an away file and opened nothing. */
+	pump_cloud(&test_app, 100U);
+	check("t2_away_looked_at", away_slot_failed(&test_app, "brochure.pdf"));
 	check("away_is_never_read_open_zero", open_watch_get() == 0U);
 	open_watch_reset(NULL);
 
@@ -1623,7 +1644,8 @@ kl_launch(
 uint64_t kl_clock_us(void) { return (uint64_t)test_now_ms() * 1000ULL; }
 int kl_app_post(struct kl_app *a, uint32_t c, void *d) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(c); UNUSED_PARAMETER(d); return 0; }
 
-int preview_start(const char *input, const char *output, const struct preview_request *request, struct preview_job *job) { UNUSED_PARAMETER(output); UNUSED_PARAMETER(request); UNUSED_PARAMETER(job); open_watch_record(input); return ENOENT; }
+int preview_start_open(int input, const char *output, const struct preview_request *request, uint64_t limit_ms, struct preview_job *job) { UNUSED_PARAMETER(output); UNUSED_PARAMETER(request); UNUSED_PARAMETER(limit_ms); UNUSED_PARAMETER(job); (void)close(input); return ENOENT; }
+uint64_t preview_limit_ms(int input) { UNUSED_PARAMETER(input); return PREVIEW_LIMIT_MS; }
 int preview_poll(struct preview_job *job) { UNUSED_PARAMETER(job); return 1; }
 int preview_wait(struct preview_job *job) { UNUSED_PARAMETER(job); return 0; }
 int preview_picture(const char *input, const struct preview_request *request, struct preview_picture *picture) { UNUSED_PARAMETER(request); UNUSED_PARAMETER(picture); open_watch_record(input); return ENOENT; }

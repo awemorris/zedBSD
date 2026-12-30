@@ -18,6 +18,7 @@ KEILAND_FREEBSD_KEILAND_SOURCES := \
 	userland/desktop/libkeiland/appearance.c \
 	userland/desktop/libkeiland/motion.c \
 	userland/desktop/libkeiland/scroll.c \
+	userland/desktop/libkeiland/scroll-pad.c \
 	userland/desktop/libkeiland/gesture.c \
 	userland/desktop/libkeiland/desktop.c \
 	userland/desktop/libkeiland/keyboard-inset.c \

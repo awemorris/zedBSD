@@ -5,9 +5,12 @@
 # set as it was.  A change that is meant to change the output records the new
 # hash.  The scenes of pictures that hardly change and the encoder's
 # reconstruction are checked against ffmpeg's decoding, and are skipped
-# without it.
+# without it.  The streams coded in bands are run twice for each number of
+# threads and must be the same bytes.  SANITIZE chooses the sanitizers
+# (address,undefined by default, or thread).
 # Last line: h264-encoder-host-test: PASS or FAIL.
 #   sh tests/h264-encoder-host-test.sh [WORK_DIR]
+#   SANITIZE=thread sh tests/h264-encoder-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 cd "$(dirname -- "$0")/.."
@@ -27,13 +30,22 @@ for file in "$media"/h264/h264enc-*.c; do
 done
 
 # shellcheck disable=SC2086
-${CC:-cc} -std=gnu17 -D_GNU_SOURCE -O2 -g -w -fsanitize=address,undefined -fno-sanitize-recover=all \
+${CC:-cc} -std=gnu17 -D_GNU_SOURCE -O2 -g -w -fsanitize="${SANITIZE:-address,undefined}" -fno-sanitize-recover=all \
 	-I"$out/include" -I. -I"$media" tests/h264-encoder-host-test.c $sources -lpthread -lm -o "$out/test" ||
 	{ echo "$name: FAIL (build)"; exit 1; }
 timeout 600 "$out/test" "$out/streams.h264" || { echo "$name: FAIL"; exit 1; }
 hash=$(sha256sum "$out/streams.h264" | cut -d' ' -f1)
 echo "streams: $(wc -c < "$out/streams.h264") bytes, sha256 $hash"
 [ "$hash" = "$expected" ] || { echo "$name: FAIL (the output differs from the recorded one)"; exit 1; }
+
+# The bit rate control alone.
+timeout 600 "$out/test" --rate || { echo "$name: FAIL (rate)"; exit 1; }
+
+# A pattern the rates do not hold, stopped: the picture is soon clear again.
+timeout 900 "$out/test" --recover 4 || { echo "$name: FAIL (recover)"; exit 1; }
+
+# The threads of the bands: a picture for one band, the caller's threads, opens and closes.
+timeout 600 "$out/test" --threads || { echo "$name: FAIL (threads)"; exit 1; }
 
 # The scenes of pictures that hardly change: encoded, decoded by ffmpeg and compared with what was sent.
 if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
@@ -58,6 +70,54 @@ if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
 		cmp "$kept.yuv" "$kept.dec.yuv" || { echo "$name: FAIL (the reconstruction of $kept is not what decodes)"; exit 1; }
 	done
 	echo "reconstruction: the same as ffmpeg's decoding"
+
+	# The pictures coded in bands, twice for each number of threads: the same bytes, decoded as reconstructed.
+	for threads in 2 3 4 9; do
+		for run in 1 2; do
+			mkdir -p "$out/bands-$threads-$run"
+			timeout 600 "$out/test" --bands "$out/bands-$threads-$run" $threads ||
+				{ echo "$name: FAIL (bands, $threads threads)"; exit 1; }
+		done
+		cmp "$out/bands-$threads-1/band.h264" "$out/bands-$threads-2/band.h264" ||
+			{ echo "$name: FAIL (bands, $threads threads: two runs differ)"; exit 1; }
+		kept="$out/bands-$threads-1/band"
+		errors=$(timeout 600 ffmpeg -nostdin -hide_banner -loglevel error -y -f h264 -i "$kept.h264" -f rawvideo \
+			-pix_fmt yuv420p "$kept.dec.yuv" 2>&1) || { echo "$errors"; echo "$name: FAIL (ffmpeg $kept)"; exit 1; }
+		[ -z "$errors" ] || { echo "$errors"; echo "$name: FAIL (ffmpeg found errors in $kept)"; exit 1; }
+		timeout 600 "$out/test" --bands-check "$out/bands-$threads-1" ||
+			{ echo "$name: FAIL (bands' pictures, $threads threads)"; exit 1; }
+		echo "bands, $threads threads: $(wc -c < "$kept.h264") bytes, sha256 $(sha256sum "$kept.h264" | cut -d' ' -f1)"
+	done
+
+	# The pictures under VBR, twice with one thread and with four: the same bytes, the rates kept, and clear once stopped.
+	for threads in 1 4; do
+		for run in 1 2; do
+			mkdir -p "$out/rated-$threads-$run"
+			timeout 900 "$out/test" --rated "$out/rated-$threads-$run" $threads >"$out/rated-$threads-$run/log" ||
+				{ cat "$out/rated-$threads-$run/log"; echo "$name: FAIL (rated, $threads threads)"; exit 1; }
+		done
+		cmp "$out/rated-$threads-1/rated.h264" "$out/rated-$threads-2/rated.h264" ||
+			{ echo "$name: FAIL (rated, $threads threads: two runs differ)"; exit 1; }
+		cat "$out/rated-$threads-1/log"
+		kept="$out/rated-$threads-1/rated"
+		errors=$(timeout 600 ffmpeg -nostdin -hide_banner -loglevel error -f h264 -i "$kept.h264" -f null - 2>&1) ||
+			{ echo "$errors"; echo "$name: FAIL (ffmpeg $kept)"; exit 1; }
+		[ -z "$errors" ] || { echo "$errors"; echo "$name: FAIL (ffmpeg found errors in $kept)"; exit 1; }
+		# The picture the page stopped at, number 209 from 0: 150 of the scroll and the last of the 60 stopped.
+		errors=$(timeout 600 ffmpeg -nostdin -hide_banner -loglevel error -y -f h264 -i "$kept.h264" \
+			-vf 'select=eq(n\,209)' -frames:v 1 -f rawvideo -pix_fmt yuv420p "$out/rated-$threads-1/still.dec.yuv" 2>&1) ||
+			{ echo "$errors"; echo "$name: FAIL (ffmpeg $kept)"; exit 1; }
+		timeout 600 "$out/test" --rated-check "$out/rated-$threads-1" ||
+			{ echo "$name: FAIL (rated, $threads threads: the stopped page is not clear)"; exit 1; }
+		read_as=
+		for entry in level color_range color_space color_transfer color_primaries; do
+			value=$(timeout 60 ffprobe -v error -f h264 -select_streams v:0 -show_entries stream=$entry \
+				-of default=noprint_wrappers=1:nokey=1 "$kept.h264")
+			read_as=${read_as:+$read_as,}$value
+		done
+		echo "rated, $threads threads: $(wc -c < "$kept.h264") bytes, sha256 $(sha256sum "$kept.h264" | cut -d' ' -f1), $read_as"
+		[ "$read_as" = 41,tv,bt709,bt709,bt709 ] || { echo "$name: FAIL (rated: level and colour $read_as)"; exit 1; }
+	done
 
 	# The colour description of the streams, as ffprobe reads it: range, matrix, transfer and primaries.
 	mkdir -p "$out/colour"

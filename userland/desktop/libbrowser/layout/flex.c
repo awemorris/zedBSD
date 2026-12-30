@@ -939,6 +939,7 @@ flex_pack_box(
 	copy.reuse_skipped = 0;
 	copy.replayed = 0;
 	copy.born = 0;
+	copy.within = 0;
 
 	/* The area a grid gives a box out of the flow is no part of this layout when the grid is not in the item: it is given after it. */
 	if (box->out_of_flow) {

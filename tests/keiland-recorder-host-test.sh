@@ -28,7 +28,7 @@ flags="-std=gnu17 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -g -O1 -fsanitize=address
 
 # The recorder, with the libmedia it uses; its own sources with every warning.
 objects=
-for source in $R/main.c $R/video.c $R/output.c $R/rate.c $R/record-wire.c tests/keiland-recorder-host-stub.c; do
+for source in $R/main.c $R/video.c $R/output.c $R/rate.c $R/record-wire.c $R/sound.c $R/sound-line.c $R/audio-source.c tests/keiland-recorder-host-stub.c; do
 	object="$OUT/$(basename "$source" .c).o"
 	"$CC" $flags -Wall -Wextra -Werror -c "$source" -o "$object" || { echo "$name: FAIL (build of $source)"; exit 2; }
 	objects="$objects $object"

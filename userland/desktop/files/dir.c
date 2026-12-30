@@ -280,7 +280,8 @@ fm_dir_add(
 /*
  * Fills an entry with what lstat (and stat for a link) says of its path.
  * Returns 0, or the errno value of an item whose status cannot be read (the
- * entry then keeps what it had, but for its kind).
+ * entry then keeps what it had, but for its kind).  Either way the entry's
+ * figures were asked for.
  */
 int
 fm_dir_status(
@@ -290,6 +291,9 @@ fm_dir_status(
 	struct stat target;
 	int error;
 	int link;
+
+	/* Asked for, whatever the answer: an item that cannot be read is not waited for. */
+	entry->known = 1;
 
 	/* The type its name alone tells, for an item that cannot be read. */
 	if (entry->mime == NULL)
@@ -332,6 +336,33 @@ fm_dir_status(
 }
 
 /*
+ * Tells whether an errno value means that a server did not answer, as of a
+ * file system served by another machine that is gone or silent.
+ */
+int
+fm_dir_unanswered(
+	int error)
+{
+	/* The network's errors, and a mount that lost its server. */
+	switch (error) {
+	case EIO:
+	case ETIMEDOUT:
+	case ENOTCONN:
+	case ECONNRESET:
+	case ECONNABORTED:
+	case ECONNREFUSED:
+	case EHOSTUNREACH:
+	case EHOSTDOWN:
+	case ENETUNREACH:
+	case ENETDOWN:
+	case ESTALE:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/*
  * Reads again what lstat says of some of a listing's items, from an index
  * on, and returns how many differ from before.
  *
@@ -367,7 +398,7 @@ fm_dir_refresh(
 			continue;
 
 		/* What it is now; a folder's items are counted again when it is drawn. */
-		entry->child_count = -1;
+		entry->child_count = FM_COUNT_UNKNOWN;
 		error = fm_dir_status(entry);
 		if (error == 0)
 			changed++;
@@ -738,7 +769,7 @@ dir_add_name(
 	/* The new entry, empty, with its name. */
 	entry = &listing->entries[listing->count];
 	memset(entry, 0, sizeof(*entry));
-	entry->child_count = -1;
+	entry->child_count = FM_COUNT_UNKNOWN;
 	entry->name = strdup(name);
 	if (entry->name == NULL)
 		return NULL;

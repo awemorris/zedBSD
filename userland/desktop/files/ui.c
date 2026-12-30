@@ -114,6 +114,8 @@ static int ui_place_current(struct fm_app *app, const struct fm_place *place);
 static const char *ui_location_kind_name(unsigned kind);
 static void ui_read(struct fm_app *app, struct fm_tab *tab, unsigned wait);
 static int ui_read_take(struct fm_app *app, struct fm_tab *tab);
+static void ui_read_part(struct fm_app *app, struct fm_tab *tab);
+static void ui_put_up_names(struct fm_app *app, struct fm_tab *tab);
 static void ui_keep(struct fm_tab *tab, struct ui_kept *kept);
 static void ui_put_up(struct fm_app *app, struct fm_tab *tab, struct ui_kept *kept, int last);
 static void ui_leave(struct fm_tab *tab);
@@ -265,6 +267,9 @@ fm_app_release(
 	fm_peek_release(&app->peek);
 	fm_info_release(&app->info);
 
+	/* The folders still to be counted. */
+	fm_count_forget(app);
+
 	/* Each tab's readings and listing, then the tab. */
 	for (index = 0; index < app->tab_count; index++) {
 		fm_ui_unread(app->tabs[index]);
@@ -414,6 +419,11 @@ fm_ui_tick(
 
 	/* The check of the shown tab that finished. */
 	ui_check_take(app);
+
+	/* The item counts of its folders, asked by the drawing, move on. */
+	made = fm_count_tick(app);
+	if (made != 0)
+		app->dirty = 1;
 
 	/* The words about a folder slow to be listed appear at their times. */
 	stage = ui_waiting_stage(app);
@@ -861,10 +871,20 @@ fm_ui_wait(
 			return 0;
 	}
 
+	/* Item counts that finished wait to be taken, and folders asked about to be counted: no sleep. */
+	if (tab->counting != NULL) {
+		done = fm_work_wait(tab->counting, 0U);
+		if (done != 0)
+			return 0;
+	} else if (app->count_wanted_count != 0U) {
+		return 0;
+	}
+
 	/*
 	 * A thumbnail asked for that a free maker can take: no sleep.  With
-	 * every maker at work the children are looked at below, every little
-	 * while, until one ends and takes the next.
+	 * every maker at work, a job looking at a file wakes the loop when it
+	 * ends, and the children are looked at below, every little while, until
+	 * one ends and takes the next.
 	 */
 	free_maker = fm_thumb_maker_free();
 	if (app->thumb_wanted[0][0] != '\0' && free_maker != 0)
@@ -956,7 +976,7 @@ fm_ui_due(
 
 	/* The words of a folder not listed yet, at their two times, until the frame for them was asked for. */
 	tab = fm_ui_tab(app);
-	if (tab->reading != NULL && tab->listed == 0 && tab->reading_since != 0U) {
+	if (tab->reading != NULL && tab->listed == 0 && tab->named == 0 && tab->reading_since != 0U) {
 		check = tab->reading_since + FM_LOADING_MS;
 		if (app->waited_stage < 1 && check < earliest)
 			earliest = check;
@@ -1194,11 +1214,14 @@ fm_ui_unread(
 	tab->reading = NULL;
 	fm_work_drop(tab->check);
 	tab->check = NULL;
+	fm_work_drop(tab->counting);
+	tab->counting = NULL;
 
 	/* Nothing is read, listed or waiting to open, and no item has the cursor. */
 	tab->reading_again = 0;
 	tab->slow = 0;
 	tab->listed = 0;
+	tab->named = 0;
 	tab->open_listed = 0;
 	tab->reading_since = 0U;
 	tab->cursor = -1;
@@ -1231,9 +1254,9 @@ fm_ui_waited(
 {
 	const struct fm_tab *tab;
 
-	/* Only a place not listed yet, with a reading timed. */
+	/* Only a place showing none of its items yet, with a reading timed. */
 	tab = fm_ui_tab(app);
-	if (tab->reading == NULL || tab->listed != 0 || tab->reading_since == 0U)
+	if (tab->reading == NULL || tab->listed != 0 || tab->named != 0 || tab->reading_since == 0U)
 		return 0U;
 
 	/* A clock behind the reading's beginning has waited for nothing. */
@@ -1320,6 +1343,14 @@ fm_ui_open(
 			return;
 		}
 		fm_ui_go(app, &location);
+		return;
+	}
+
+	/* A file still being asked about opens once it is listed: what opens it depends on its kind. */
+	if (entry->known == 0 && tab->reading != NULL) {
+		fm_select_only(tab, index);
+		tab->open_listed = 1;
+		app->dirty = 1;
 		return;
 	}
 
@@ -1647,6 +1678,7 @@ ui_read(
 		if (done == 0) {
 			tab->slow = 1;
 			fm_log("READING path=%s", location->path);
+			ui_read_part(app, tab);
 			break;
 		}
 
@@ -1675,12 +1707,14 @@ ui_read_take(
 	int last;
 	int done;
 
-	/* Only a reading that finished. */
+	/* Only a reading that finished is taken whole; one under way may have names and figures to show. */
 	if (tab->reading == NULL)
 		return 0;
 	done = fm_work_wait(tab->reading, 0U);
-	if (done == 0)
+	if (done == 0) {
+		ui_read_part(app, tab);
 		return 0;
+	}
 
 	/* Whether it is to be read once more, and whether this is the first listing of the place. */
 	again = tab->reading_again;
@@ -1720,16 +1754,83 @@ ui_read_take(
 		return 0;
 	}
 
-	/* The item with the cursor opens now that it is listed, in the tab shown. */
+	/* The item with the cursor opens now that it is listed, in the tab shown, unless the user gave the selection up. */
 	if (tab->open_listed == 0)
 		return 0;
 	tab->open_listed = 0;
 	if (tab != fm_ui_tab(app) || tab->cursor < 0)
 		return 0;
+	if (tab->listing.entries[tab->cursor].selected == 0)
+		return 0;
 	fm_ui_open(app, tab->cursor);
 
 	/* Succeeded: the item was opened. */
 	return 1;
+}
+
+/*
+ * Shows what a reading under way has so far, in a window not listed yet: the
+ * names once, then the figures of the items as they come.  The desktop waits
+ * for the whole listing, which its places are worked out from.
+ */
+static void
+ui_read_part(
+	struct fm_app *app,
+	struct fm_tab *tab)
+{
+	struct fm_listing names;
+	size_t changed;
+	int taken;
+
+	/* The desktop shows nothing part way. */
+	if (app->desktop != 0)
+		return;
+
+	/* The names, once, in a tab that shows none of the place yet. */
+	if (tab->listed == 0 && tab->named == 0) {
+		memset(&names, 0, sizeof(names));
+		taken = fm_read_names(tab->reading, &names);
+		if (taken != 0) {
+			fm_dir_free(&tab->listing);
+			tab->listing = names;
+			ui_put_up_names(app, tab);
+		}
+	}
+
+	/* The figures that came since. */
+	if (tab->named != 0) {
+		changed = fm_read_figures(tab->reading, &tab->listing);
+		if (changed != 0U)
+			app->dirty = 1;
+	}
+}
+
+/* Shows the names of a reading under way, in the names' order, with the scroll and cursor the place was left with. */
+static void
+ui_put_up_names(
+	struct fm_app *app,
+	struct fm_tab *tab)
+{
+	struct fm_visit *visit;
+	int found;
+
+	/* The names' order, which stays until every figure is there. */
+	visit = &tab->history[tab->history_index];
+	fm_dir_sort(&tab->listing, FM_SORT_NAME, 0);
+	ui_mark_cut(tab);
+
+	/* Where the place was left. */
+	tab->scroll = visit->scroll;
+	tab->cursor = -1;
+	tab->anchor = -1;
+	if (visit->cursor[0] != '\0') {
+		found = fm_select_find(tab, visit->cursor);
+		fm_select_only(tab, found);
+	}
+
+	/* The names are on the screen from the next frame. */
+	tab->named = 1;
+	app->dirty = 1;
 }
 
 /* Takes the names of the selected items and of the cursor's out of a tab's listing, which is about to be replaced. */
@@ -1742,6 +1843,13 @@ ui_keep(
 
 	/* Nothing kept yet, and room for as many names as there are items. */
 	memset(kept, 0, sizeof(*kept));
+
+	/* The cursor's name, copied first: the item may be selected too, and its name taken below. */
+	if (tab->cursor >= 0 &&
+	    (size_t)tab->cursor < tab->listing.count &&
+	    tab->listing.entries[tab->cursor].name != NULL)
+		kept->cursor = strdup(tab->listing.entries[tab->cursor].name);
+
 	if (tab->listing.count != 0U)
 		kept->names = calloc(tab->listing.count, sizeof(kept->names[0]));
 
@@ -1752,14 +1860,6 @@ ui_keep(
 		kept->names[kept->count] = tab->listing.entries[index].name;
 		tab->listing.entries[index].name = NULL;
 		kept->count++;
-	}
-
-	/* The cursor's name, taken the same way. */
-	if (tab->cursor >= 0 &&
-	    (size_t)tab->cursor < tab->listing.count &&
-	    tab->listing.entries[tab->cursor].name != NULL) {
-		kept->cursor = tab->listing.entries[tab->cursor].name;
-		tab->listing.entries[tab->cursor].name = NULL;
 	}
 }
 
@@ -1824,11 +1924,13 @@ ui_put_up(
 	if (last != 0)
 		ui_select_paths(app, tab);
 
-	/* A place shown for the first time gets the scroll it was left with. */
+	/* A place shown for the first time gets the scroll it was left with, unless its names showed it already. */
 	if (tab->listed == 0) {
-		tab->scroll = visit->scroll;
+		if (tab->named == 0)
+			tab->scroll = visit->scroll;
 		tab->listed = 1;
 	}
+	tab->named = 0;
 
 	/* A search's path is the typed query: said only when asked for. */
 	said = location->path;
@@ -1846,8 +1948,8 @@ ui_leave(
 {
 	struct fm_visit *visit;
 
-	/* A place never listed has nothing to keep, and what it was left with before stays. */
-	if (tab->listed == 0)
+	/* A place never shown has nothing to keep, and what it was left with before stays. */
+	if (tab->listed == 0 && tab->named == 0)
 		return;
 
 	/* The scroll. */
@@ -2207,6 +2309,7 @@ ui_listing_digest(
 		digest = ui_digest_bytes(digest, &entry->extra_time, sizeof(entry->extra_time));
 		digest = ui_digest_bytes(digest, &entry->folder, sizeof(entry->folder));
 		digest = ui_digest_bytes(digest, &entry->link, sizeof(entry->link));
+		digest = ui_digest_bytes(digest, &entry->known, sizeof(entry->known));
 		digest = ui_digest_bytes(digest, &entry->child_count, sizeof(entry->child_count));
 		digest = ui_digest_bytes(digest, &entry->selected, sizeof(entry->selected));
 		digest = ui_digest_bytes(digest, &entry->cut, sizeof(entry->cut));

@@ -1120,7 +1120,14 @@ apply_touchpad_actions(
 			if (held)
 				break;
 
-			/* On the lock screen two fingers up may open it: their own way, the scrolling's direction turned back (ws187-p002). */
+			/* Two fingers come to the pad: the client under the pointer alone hears it, not the lock screen. */
+			if (action->rest != 0U) {
+				if (!server->locked)
+					kwl_seat_axis_rest(server, time);
+				break;
+			}
+
+			/* On the lock screen two fingers up may open it: their own way, the scrolling's direction turned back. */
 			if (server->locked) {
 				down_um = (int64_t)action->vertical * KWL_TOUCHPAD_NOTCH_UM;
 				if (pad->natural_scroll)
@@ -1129,13 +1136,13 @@ apply_touchpad_actions(
 				break;
 			}
 
-			/* The switcher or Wiseview, while it shows, takes the two fingers' swipe (shell.c, ws142-p009). */
+			/* The switcher or Wiseview, while it shows, takes the two fingers' swipe (shell.c). */
 			taken = kwl_glass_pad_scroll(server, action->vertical, action->horizontal, pad->natural_scroll);
 			if (taken)
 				break;
 
-			/* Otherwise the fingers' scrolling, in the wheel's units (vertical positive down, as the seat takes them). */
-			kwl_seat_axis_finger(server, time, action->vertical, action->horizontal, action->vertical_units, action->horizontal_units);
+			/* Otherwise the fingers' scrolling (vertical positive down, as the seat takes them). */
+			kwl_seat_axis_finger(server, time, action->vertical, action->horizontal, action->vertical_fixed, action->horizontal_fixed);
 			activity = 1;
 			break;
 		case KWL_TOUCHPAD_GESTURE:
@@ -1144,11 +1151,11 @@ apply_touchpad_actions(
 			if (held)
 				break;
 
-			/* On the lock screen a touch's end may be a gesture up far enough to open it (ws187-p002). */
+			/* On the lock screen a touch's end may be a gesture up far enough to open it. */
 			if (server->locked)
 				lock_pad_gesture(server, action);
 
-			/* A gesture is the shell's (ws142-p003); the end of two fingers' scroll also ends the client's scrolling (BUG-211). */
+			/* A gesture is the shell's; the end of two fingers' rest or scroll also ends the client's scrolling. */
 			kwl_glass_gesture(server, action->gesture, action->phase, action->travel_um, action->speed);
 			if (action->gesture == KWL_TOUCHPAD_GESTURE_SWIPE2 && action->phase == KWL_TOUCHPAD_PHASE_END)
 				kwl_seat_axis_stop(server, time);

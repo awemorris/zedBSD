@@ -1,0 +1,40 @@
+#version 450
+// Stage 1: sixteen storage buffers in one set, fifteen read and one written (o = a chain of the fifteen by 31).
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) readonly buffer B0 { uint b0[]; };
+layout(std430, set = 0, binding = 1) readonly buffer B1 { uint b1[]; };
+layout(std430, set = 0, binding = 2) readonly buffer B2 { uint b2[]; };
+layout(std430, set = 0, binding = 3) readonly buffer B3 { uint b3[]; };
+layout(std430, set = 0, binding = 4) readonly buffer B4 { uint b4[]; };
+layout(std430, set = 0, binding = 5) readonly buffer B5 { uint b5[]; };
+layout(std430, set = 0, binding = 6) readonly buffer B6 { uint b6[]; };
+layout(std430, set = 0, binding = 7) readonly buffer B7 { uint b7[]; };
+layout(std430, set = 0, binding = 8) readonly buffer B8 { uint b8[]; };
+layout(std430, set = 0, binding = 9) readonly buffer B9 { uint b9[]; };
+layout(std430, set = 0, binding = 10) readonly buffer B10 { uint b10[]; };
+layout(std430, set = 0, binding = 11) readonly buffer B11 { uint b11[]; };
+layout(std430, set = 0, binding = 12) readonly buffer B12 { uint b12[]; };
+layout(std430, set = 0, binding = 13) readonly buffer B13 { uint b13[]; };
+layout(std430, set = 0, binding = 14) readonly buffer B14 { uint b14[]; };
+layout(std430, set = 0, binding = 15) writeonly buffer Out { uint o[]; };
+void main()
+{
+	uint i = gl_GlobalInvocationID.x;
+	uint v = b0[i];
+	v = v * 31u + b1[i];
+	v = v * 31u + b2[i];
+	v = v * 31u + b3[i];
+	v = v * 31u + b4[i];
+	v = v * 31u + b5[i];
+	v = v * 31u + b6[i];
+	v = v * 31u + b7[i];
+	v = v * 31u + b8[i];
+	v = v * 31u + b9[i];
+	v = v * 31u + b10[i];
+	v = v * 31u + b11[i];
+	v = v * 31u + b12[i];
+	v = v * 31u + b13[i];
+	v = v * 31u + b14[i];
+	o[i] = v;
+}
