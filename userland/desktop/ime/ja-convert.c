@@ -28,8 +28,9 @@
  * table's, unless the word before a particle decided the table's candidate,
  * or the table writes its own much more cheaply than the dictionary's: by
  * less when the words around it are known, except for a conjugated word
- * (行こう) against a word that is not one.  A helping verb after て is written
- * in kana (食べてみる, 置いておく).
+ * (行こう) against a word that is not one.  A writing that keeps the honorific
+ * お or ご in kana holds against one that reads it into another word.  A
+ * helping verb after て is written in kana (食べてみる, 置いておく).
  *
  * The table's lattice and the working buffers are allocated once when the
  * engine opens so that converting allocates nothing.
@@ -63,6 +64,13 @@
  * the dictionary's everyday words gives way to it (256 is one nat).
  */
 #define CONVERT_SPLIT_MARGIN	1536
+
+/*
+ * The same margin for a writing that keeps the honorific お or ご in kana
+ * where the table's writing does not; a writing the table does not list
+ * never gives way.
+ */
+#define CONVERT_HONORIFIC_MARGIN	4096
 
 /*
  * How many candidates the table lists at most (ja_lattice_candidates());
@@ -148,6 +156,7 @@ static void convert_weigh_splits(struct ja_convert *convert, const struct ja_tex
 static bool convert_split_cost(struct ja_convert *convert, const struct ja_text *text, const struct ja_left *left, uint32_t right, const struct ja_user *chosen, const struct ja_span *spans, size_t count, int32_t *cost);
 static size_t convert_ending(const struct ja_text *text, const struct ja_segment *segment, const char *writing);
 static bool convert_is_conjugated(const struct ja_text *text, size_t start, size_t end);
+static bool convert_is_honorific(const char *writing);
 static bool convert_table_cheaper(const struct ja_segment *listed, const char *writing, int32_t margin, bool absent);
 
 /*
@@ -633,6 +642,8 @@ ja_convert_candidates(
 	int32_t margin;
 	bool absent;
 	bool conjugated;
+	bool honorific;
+	bool table_honorific;
 	bool cheaper;
 	bool promote_dict;
 	bool across_wins;
@@ -800,6 +811,14 @@ ja_convert_candidates(
 				conjugated = convert_is_conjugated(text, segment->end - ending, segment->end);
 				if (conjugated && table_ending == 0U)
 					margin = CONVERT_EVERYDAY_MARGIN;
+
+				/* An honorific the dictionary keeps in kana, which the table reads into another word. */
+				honorific = convert_is_honorific(candidate);
+				table_honorific = convert_is_honorific(segment->candidates[0]);
+				if (honorific && !table_honorific) {
+					margin = CONVERT_HONORIFIC_MARGIN;
+					absent = false;
+				}
 			}
 
 			/* Takes the table's writing when the dictionary's is that much dearer. */
@@ -2986,6 +3005,25 @@ convert_is_conjugated(
 		return false;
 
 	/* Succeeded: two kana or more before any particle. */
+	return true;
+}
+
+/*
+ * Tells whether a writing begins with the honorific お or ご written in kana.
+ */
+static bool
+convert_is_honorific(
+	const char *writing)
+{
+	int differs_o;
+	int differs_go;
+
+	differs_o = strncmp(writing, "お", strlen("お"));
+	differs_go = strncmp(writing, "ご", strlen("ご"));
+	if (differs_o != 0 && differs_go != 0)
+		return false;
+
+	/* Succeeded: it begins with one. */
 	return true;
 }
 
