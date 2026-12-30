@@ -90,18 +90,18 @@ mode with HMAC-SHA256:
 | client to server | `SMB2AESCCM`, `ServerIn ` (with a space) | `SMBC2SCipherKey` |
 | server to client | `SMB2AESCCM`, `ServerOut` | `SMBS2CCipherKey` |
 
-The derivation is 256 bits long with the ciphers of 256 bits and 128 otherwise;
-the signing key is always its first 16 bytes.  MS-SMB2 gives the length of 256
-bits for those ciphers without saying how it applies to the signing key; the
-client reads it as written above.  The session key of NTLM is 16
-bytes, so it is also the full session key that 3.1.1 takes for the ciphers of
-256 bits (MS-SMB2 3.2.5.3.1); a sign-in with a longer key would have to pass
-all of it.  With 2.1 the session key signs
-and there is no encryption.  A signature is HMAC-SHA256, AES-CMAC or AES-GMAC
-of the whole message with the signature field zero.  Every request of a
-session with keys is signed unless it is encrypted, and every answer of such a
-session must be signed, except interim ones, unsolicited ones and those that
-were decrypted; a wrong or missing signature ends the connection.
+The length of the derivation (the "L" of MS-SMB2 3.1.4.2) is 256 bits for the
+cipher keys of the two ciphers of 256 bits and 128 otherwise; the signing key
+is always derived with 128.  MS-SMB2 gives 256 for those ciphers without saying
+how it applies to the signing key; a running server confirms 128.  The session
+key of NTLM is 16 bytes, so it is also the full session key that 3.1.1 takes
+for the ciphers of 256 bits (MS-SMB2 3.2.5.3.1); a sign-in with a longer key
+would have to pass all of it.  With 2.1 the session key signs and there is no
+encryption.  A signature is HMAC-SHA256, AES-CMAC or AES-GMAC of the whole
+message with the signature field zero.  Every request of a session with keys is
+signed unless it is encrypted, and every answer of such a session must be
+signed, except interim ones, unsolicited ones and those that were decrypted; a
+wrong or missing signature ends the connection.
 
 An encrypted frame is the 52-byte transform header and then the messages under
 AES-CCM or AES-GCM, with 128 or 256 bits of key.  The nonce is a 64-bit count
