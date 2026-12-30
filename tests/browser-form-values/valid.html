@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<style>input:invalid, select:invalid, textarea:invalid { color: rgb(1, 2, 3) } input, select, textarea { color: rgb(0, 0, 0) }</style>
+<body>
+<form id="f">
+<input type="checkbox" id="check" required disabled><input type="radio" name="r" id="radio" required disabled><input type="radio" name="r" id="other" disabled>
+<input type="file" id="file" required disabled><select id="select" required disabled><option value="">none</option></select>
+<input id="text" required disabled><textarea id="area" required disabled></textarea><input id="only" required readonly><input type="date" id="date" required readonly>
+</form>
+<script src="lib.js"></script>
+<script>
+for (var id of ['check', 'radio', 'other', 'file', 'select', 'text', 'area', 'only', 'date']) {
+  var e = document.getElementById(id), one = e.validity.valueMissing + ' ' + e.validity.valid + ' ' + e.willValidate + ' ' + e.checkValidity() + ' ' + getComputedStyle(e).color;
+  e.disabled = false; e.readOnly = false;
+  T(id, one + ' | ' + e.validity.valueMissing + ' ' + e.willValidate + ' ' + getComputedStyle(e).color);
+}
+T('form', document.getElementById('f').checkValidity());
+// A pattern that is no expression by itself is passed over.
+var i = document.createElement('input');
+i.value = 'zzz';
+for (var p of ['a)(b', '(', '[a-z]+', 'zz', '^zzz$', 'z|zzz', '(?:', 'zzz)|(', '[a-', '\\p{L}+', '\\-', '']) { i.pattern = p; T('pattern ' + p, i.validity.patternMismatch); }
+i.type = 'email'; i.multiple = true; i.pattern = '[a-c@.]+'; i.value = 'a@b.c, c@a.b'; T('pattern of a list', i.validity.patternMismatch);
+i.value = 'a@b.c, d@a.b'; T('pattern of a list that fails', i.validity.patternMismatch);
+</script>
