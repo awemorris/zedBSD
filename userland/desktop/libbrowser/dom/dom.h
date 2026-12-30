@@ -838,9 +838,14 @@ struct dom_element {
 	int fullscreen;
 	/* Whether the content of the element is shown while its content-visibility is auto (DOM_AUTO_*: what the page judged last). */
 	uint8_t auto_state;
-	/* Which of the element's last remembered sizes are known (bit 0 the width, bit 1 the height), and them: of the content box, in the element's own CSS pixels. */
+	/*
+	 * Which of the element's last remembered sizes are known (bit 0 the inline size, bit 1 the block size), and them: of the
+	 * content box, in the element's own CSS pixels.  auto_left is the document's remember_count as the element left the
+	 * document, plus 1 (0 while it did not): an update after that forgets them.
+	 */
 	uint8_t auto_sized;
 	float auto_size[2];
+	uint32_t auto_left;
 	/* What a custom element definition made of the element (DOM_CUSTOM_*); :defined reads it. */
 	int custom_state;
 	/* The last position-try fallback that fit (1-based, 0 for the base position) and the list it was found in. */
@@ -1287,6 +1292,8 @@ struct dom_document {
 	uint32_t style_imports_generation;
 	/* Whether the page judges which elements with content-visibility auto are near the viewport (else the content of all is shown). */
 	uint8_t auto_judged;
+	/* How many rendering updates kept the last remembered sizes of the document's elements. */
+	uint32_t remember_count;
 	/* The summary of the changes recorded since the style and layout last read them (change.c). */
 	uint32_t change_sheets;
 	/* A shadow tree's set of sheets may have changed: an engine compares the roots' stamps with those it kept. */

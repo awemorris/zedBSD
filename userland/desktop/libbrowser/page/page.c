@@ -4229,8 +4229,10 @@ page_layout_run(
 
 	/* The elements with content-visibility auto it has: a scroll and a layout ask for an update that judges them. */
 	page->auto_count = 0;
-	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next)
-		page->auto_count++;
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next) {
+		if (listed->box->style->content_visibility == 1)
+			page->auto_count++;
+	}
 	page_publish_waiting(page);
 
 	/* A new layout moves what an observer watches, in this window and in the frames below it (a failure for memory only loses this evaluation). */
