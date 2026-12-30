@@ -1214,6 +1214,25 @@ layout_from_px(
 }
 
 /*
+ * Takes a number of layout units a calculation in floats gave, truncated: no number is 0, and one past the longest length is that.
+ */
+layout_unit
+layout_from_units(
+	float units)
+{
+	/* Neither a NaN nor what does not fit is cast. */
+	if (units != units)
+		return 0;
+	if (units >= (float)LAYOUT_LENGTH_MAX)
+		return LAYOUT_LENGTH_MAX;
+	if (units <= -(float)LAYOUT_LENGTH_MAX)
+		return -LAYOUT_LENGTH_MAX;
+
+	/* The whole units. */
+	return (layout_unit)units;
+}
+
+/*
  * Converts layout units to pixels.
  */
 float

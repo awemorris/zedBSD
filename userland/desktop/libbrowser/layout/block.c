@@ -459,7 +459,7 @@ layout_block_beside(
 			frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 			frame_y = sizing;
 		}
-		ratio_height = (layout_unit)((float)(box->width + frame_x) / box->style->aspect_ratio) - frame_y;
+		ratio_height = layout_from_units((float)(box->width + frame_x) / box->style->aspect_ratio) - frame_y;
 		if (ratio_height < 0)
 			ratio_height = 0;
 		ratio_floor = block_ratio_floor(tree, box);

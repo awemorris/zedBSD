@@ -4080,7 +4080,8 @@ void css_transform_own_matrix(const struct css_style *style, float width, float 
 void css_transform_own_matrix_moved(const struct css_style *style, float width, float height, const struct css_matrix *offset, struct css_matrix *out);
 /*
  * A style's own transform in depth: translate, rotate and scale, the motion-path offset (NULL: none), then the functions of
- * transform; sixteen numbers column by column.  The transform-origin and the parent's perspective are not in it.
+ * transform, about the depth of the transform-origin; sixteen numbers column by column.  The origin's place in the plane and the
+ * parent's perspective are not in it.
  */
 void css_transform_own_matrix3d(const struct css_style *style, float width, float height, const struct css_matrix *offset, double *out);
 /* Whether the functions of a style's transform divide by depth: a perspective(), or a matrix3d() that does. */
