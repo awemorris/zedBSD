@@ -499,6 +499,7 @@ test_loopback_session(
 	scb.on_input_sync = peer_on_input_sync;
 	scb.on_auth_request = peer_on_auth;
 	scb.on_disconnect = peer_on_disconnect;
+	memset(&scfg, 0, sizeof(scfg));
 	scfg.width = 1280U;
 	scfg.height = 720U;
 	s = rdp_server_create(&scb, &sp, &scfg);
