@@ -99,6 +99,7 @@ rf_smb_connect(
 {
 	struct rf_smb_server *made;
 	char share[256];
+	size_t length;
 	int error;
 
 	/* Nothing is connected yet. */
@@ -116,7 +117,8 @@ rf_smb_connect(
 	error = connect_trim(target->place, share, sizeof(share));
 	if (error == 0)
 		error = connect_trim(target->folder, made->folder, sizeof(made->folder));
-	if (error == 0 && strlen(target->host) >= sizeof(made->host))
+	length = strlen(target->host);
+	if (error == 0 && length >= sizeof(made->host))
 		error = ENAMETOOLONG;
 	if (error != 0) {
 		(void)snprintf(call->detail, sizeof(call->detail), "%s", "the server's address is too long");
@@ -202,6 +204,8 @@ connect_sign_in(
 	unsigned flags;
 	int tries;
 	int refused;
+	int differs;
+	int again;
 	int error;
 
 	/* A guest without a name is not asked for anything. */
@@ -226,10 +230,19 @@ connect_sign_in(
 	/* One connection per try; only a refused password is tried again. */
 	for (tries = 0; tries < CONNECT_TRIES; tries++) {
 		call->detail[0] = '\0';
-		error = connect_try(target, asker, call, server, user, flags, tries != 0);
+		again = 0;
+		if (tries != 0)
+			again = 1;
+		error = connect_try(target, asker, call, server, user, flags, again);
+
+		/* The refusal of a password is told by the words of the detail. */
 		refused = 0;
-		if (error == EPERM && (flags & SMB_CLIENT_ANONYMOUS) == 0)
-			refused = strncmp(call->detail, "password: ", strlen("password: ")) == 0;
+		if (error == EPERM && (flags & SMB_CLIENT_ANONYMOUS) == 0) {
+			differs = strncmp(call->detail, "password: ", strlen("password: "));
+			if (differs == 0)
+				refused = 1;
+		}
+
 		if (refused == 0)
 			break;
 	}
@@ -259,6 +272,7 @@ connect_try(
 	struct timespec now;
 	unsigned port;
 	int64_t before_ms;
+	int64_t taken_ms;
 	int descriptor;
 	int anonymous;
 	int status;
@@ -275,11 +289,14 @@ connect_try(
 
 	/* The password, and a new socket after a slow answer. */
 	memset(&answer, 0, sizeof(answer));
-	anonymous = (flags & SMB_CLIENT_ANONYMOUS) != 0;
+	anonymous = 0;
+	if ((flags & SMB_CLIENT_ANONYMOUS) != 0)
+		anonymous = 1;
 	if (anonymous == 0) {
 		before_ms = connect_now_ms();
 		error = connect_ask_password(asker, call, server->host, user, again, &answer);
-		if (error == 0 && connect_now_ms() - before_ms > CONNECT_SLOW_MS) {
+		taken_ms = connect_now_ms() - before_ms;
+		if (error == 0 && taken_ms > CONNECT_SLOW_MS) {
 			(void)close(descriptor);
 			descriptor = -1;
 			error = rf_link_dial(server->host, port, 0, call, &descriptor);
@@ -460,7 +477,9 @@ connect_follow(
 		*info = reply.info;
 	if (reply.has_handle != 0) {
 		rf_smb_lock(server->smb);
+
 		rf_smb_drop(server->smb, &reply.handle);
+
 		rf_smb_unlock(server->smb);
 	}
 
@@ -494,7 +513,8 @@ connect_request(
 	}
 	ask = (struct connect_ask *)base;
 	client = rf_smb_client(smb);
-	base->tree = kind == CONNECT_TREE;
+	if (kind == CONNECT_TREE)
+		base->tree = 1;
 	flags = SMB_OPEN_READ;
 	if (kind == CONNECT_OPEN_FOLDER)
 		flags |= SMB_OPEN_FOLDER;
