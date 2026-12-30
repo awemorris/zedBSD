@@ -115,8 +115,13 @@ struct ph_view {
 
 	unsigned char *picked;
 	size_t picked_count;
+	size_t picked_logged;
 	long anchor;
 	int picking;
+
+	/* The modifiers held (main.c tracks them), and the ones at the last press of a button. */
+	unsigned modifiers;
+	unsigned press_modifiers;
 
 	long open;
 	struct kl_image picture;
@@ -185,9 +190,9 @@ struct ph_view {
  * What a reread of the library keeps of the view, by ids (the photos'
  * indices change with the library): the list and its album, the photos
  * shown whole, chosen, on the album card and armed for a drag (empty for
- * none), the picture shown whole with the turns it was made with and
- * whether it failed, the slideshow and when it goes on, and the grid's
- * place.
+ * none), the photos selected (allocated; ph_view_restore frees them), the
+ * picture shown whole with the turns it was made with and whether it
+ * failed, the slideshow and when it goes on, and the grid's place.
  */
 struct ph_view_keep {
 	int list;
@@ -196,6 +201,9 @@ struct ph_view_keep {
 	char chosen[PH_ID_SIZE];
 	char card[PH_ID_SIZE];
 	char drag[PH_ID_SIZE];
+	char (*picked)[PH_ID_SIZE];
+	size_t picked_count;
+	int picking;
 	struct kl_image picture;
 	int picture_turns;
 	int picture_failed;
@@ -246,6 +254,7 @@ int ph_view_reset(struct ph_view *view);
 void ph_view_remember(struct ph_view *view, struct ph_view_keep *keep);
 void ph_view_restore(struct ph_view *view, struct ph_view_keep *keep);
 void ph_view_action(struct ph_view *view, unsigned action, uint64_t now_us);
+void ph_view_modifiers(struct ph_view *view, unsigned modifiers);
 void ph_view_key(struct ph_view *view, uint32_t key, unsigned modifiers, uint64_t now_us);
 void ph_view_result(struct ph_view *view, struct ph_result *result);
 void ph_view_open(struct ph_view *view, long photo, uint64_t now_us);

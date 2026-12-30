@@ -65,6 +65,18 @@
 #define PH_APPLICATION		"photos"
 #define PH_CACHE		"keiland/photos"
 
+/* The Ctrl and Shift keys (their codes), each a bit of the keys held. */
+#define PH_KEY_LEFTCTRL		29U
+#define PH_KEY_RIGHTCTRL	97U
+#define PH_KEY_LEFTSHIFT	42U
+#define PH_KEY_RIGHTSHIFT	54U
+#define PH_HELD_LEFTCTRL	1U
+#define PH_HELD_RIGHTCTRL	2U
+#define PH_HELD_LEFTSHIFT	4U
+#define PH_HELD_RIGHTSHIFT	8U
+#define PH_HELD_CTRL		(PH_HELD_LEFTCTRL | PH_HELD_RIGHTCTRL)
+#define PH_HELD_SHIFT		(PH_HELD_LEFTSHIFT | PH_HELD_RIGHTSHIFT)
+
 /* The program that shows a photo's file in its folder. */
 #define PH_FILES		KEILAND_BINDIR "/files"
 
@@ -133,6 +145,9 @@ struct ph_window {
 	int lit_changed;
 	unsigned buttons_held;
 
+	/* The Ctrl and Shift keys held (PH_HELD_*), which a click of a press takes. */
+	unsigned held;
+
 	/*
 	 * The files dropped on the window that the media worker has not taken
 	 * yet (their paths, drops[drop_next] the next of drop_count), whether a
@@ -178,6 +193,7 @@ static void ph_chooser_done(void *data, struct kl_file_chooser *chooser, unsigne
 static void ph_chosen(struct ph_window *photos);
 static void ph_cache_folder(char *folder, size_t size);
 static int ph_loop(struct ph_window *photos, unsigned timeout);
+static void ph_held(struct ph_window *photos, const struct kl_window_event *event);
 static void ph_input(struct ph_window *photos, const struct kl_window_event *event);
 static void ph_drag(struct ph_window *photos, const struct kl_window_event *event);
 static void ph_drop(struct ph_window *photos, const char *list, size_t length);
@@ -957,6 +973,66 @@ ph_loop(
 }
 
 /*
+ * Follows the Ctrl and Shift keys held and gives them to the view; a press
+ * of a button keeps them for its click (which comes with a later frame,
+ * after the keys may be up).
+ */
+static void
+ph_held(
+	struct ph_window *photos,
+	const struct kl_window_event *event)
+{
+	unsigned modifiers;
+	unsigned bit;
+
+	/* The keys of their own; other keys say what is held with them. */
+	bit = 0U;
+	if (event->kind == KL_WINDOW_KEY) {
+		if (event->code == PH_KEY_LEFTCTRL)
+			bit = PH_HELD_LEFTCTRL;
+		else if (event->code == PH_KEY_RIGHTCTRL)
+			bit = PH_HELD_RIGHTCTRL;
+		else if (event->code == PH_KEY_LEFTSHIFT)
+			bit = PH_HELD_LEFTSHIFT;
+		else if (event->code == PH_KEY_RIGHTSHIFT)
+			bit = PH_HELD_RIGHTSHIFT;
+
+		if (bit != 0U) {
+			if (event->pressed)
+				photos->held |= bit;
+			else
+				photos->held &= ~bit;
+		} else {
+			/* A key held before the window had the keys, or a release it missed. */
+			if ((event->modifiers & KL_MOD_CTRL) == 0U)
+				photos->held &= ~PH_HELD_CTRL;
+			else if ((photos->held & PH_HELD_CTRL) == 0U)
+				photos->held |= PH_HELD_LEFTCTRL;
+
+			if ((event->modifiers & KL_MOD_SHIFT) == 0U)
+				photos->held &= ~PH_HELD_SHIFT;
+			else if ((photos->held & PH_HELD_SHIFT) == 0U)
+				photos->held |= PH_HELD_LEFTSHIFT;
+		}
+	}
+
+	/* The window losing the keys no longer sees them go up. */
+	if (event->kind == KL_WINDOW_FOCUS && !event->pressed)
+		photos->held = 0U;
+
+	/* The view's. */
+	modifiers = 0U;
+	if ((photos->held & PH_HELD_CTRL) != 0U)
+		modifiers |= KL_MOD_CTRL;
+	if ((photos->held & PH_HELD_SHIFT) != 0U)
+		modifiers |= KL_MOD_SHIFT;
+	ph_view_modifiers(&photos->view, modifiers);
+
+	if (event->kind == KL_WINDOW_BUTTON && event->pressed)
+		photos->view.press_modifiers = modifiers | (event->modifiers & (KL_MOD_CTRL | KL_MOD_SHIFT));
+}
+
+/*
  * Gives one input of the window to the view's widgets, or takes it as the
  * window's: Ctrl+Q, a new size, the close.
  */
@@ -968,6 +1044,8 @@ ph_input(
 	unsigned pane_flags;
 	long photo;
 	int taken;
+
+	ph_held(photos, event);
 
 	/* Ctrl+Q quits. */
 	if (event->kind == KL_WINDOW_KEY && event->pressed && (event->modifiers & KL_MOD_CTRL) != 0U && event->code == PH_KEY_Q) {
