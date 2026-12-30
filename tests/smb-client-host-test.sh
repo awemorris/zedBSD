@@ -17,7 +17,8 @@ mkdir -p "$out/include" "$out/obj" "$out/run"
 TMPDIR=$out
 export TMPDIR
 PYTHONUTF8=1
-export PYTHONUTF8
+PYTHONDONTWRITEBYTECODE=1
+export PYTHONUTF8 PYTHONDONTWRITEBYTECODE
 cc=${HOST_CC:-cc}
 ln -sfn "$root/include/libc/crypto" "$out/include/crypto"
 
