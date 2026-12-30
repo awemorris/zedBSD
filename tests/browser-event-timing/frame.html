@@ -1,0 +1,11 @@
+<!doctype html><meta charset=utf-8><style>*{margin:0}iframe{position:absolute;left:20px;width:200px;height:80px;border:0}</style>
+<iframe id=x style="top:20px" srcdoc="&lt;!doctype html>&lt;button id=k style='position:absolute;left:0;top:0;width:100px;height:40px'>k&lt;/button>&lt;script>k.onpointerdown=()=>{const e=performance.now()+30;while(performance.now()&lt;e);};new PerformanceObserver(l=>{for(const e of l.getEntries())if(e.name=='pointerdown')parent.got('child '+e.entryType,e)}).observe({type:'event',durationThreshold:16});new PerformanceObserver(l=>{for(const e of l.getEntries())parent.got('child '+e.entryType,e)}).observe({type:'first-input'})&lt;/script>"></iframe>
+<iframe id=y style="top:120px" srcdoc="&lt;!doctype html>&lt;button id=k style='position:absolute;left:0;top:0;width:100px;height:40px'>k&lt;/button>&lt;script>new PerformanceObserver(()=>{}).observe({type:'event',durationThreshold:16});k.onpointerdown=()=>{const e=performance.now()+30;while(performance.now()&lt;e);parent.y.remove();}&lt;/script>"></iframe>
+<div id=z style="position:absolute;left:20px;top:220px;width:100px;height:40px;background:#ddd">z</div>
+<script>
+var log=[];
+function got(who,e){log.push(who+' '+e.name+' '+(e.target?e.target.id:'null')+' '+(e.startTime<=performance.now()))}
+new PerformanceObserver(l=>{for(const e of l.getEntries())if(/pointerdown/.test(e.name))got('page '+e.entryType,e)}).observe({type:'event',durationThreshold:16});
+z.addEventListener('pointerdown',()=>{const e=performance.now()+30;while(performance.now()<e);});
+z.addEventListener('click',()=>setTimeout(()=>{for(const l of log.sort())console.log('TT '+l);console.log('TT frames '+frames.length+' first '+performance.getEntriesByType('first-input').map(e=>e.target&&e.target.id))},600));
+</script>

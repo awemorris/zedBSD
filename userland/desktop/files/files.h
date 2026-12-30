@@ -24,6 +24,7 @@
 #include <keiland/keiland.h>
 #include "ops.h"
 
+#include "userland/desktop/open-with/open-with.h"
 #include "userland/desktop/panes/panes.h"
 #include "userland/desktop/paths.h"
 
@@ -449,6 +450,8 @@ struct fm_tab {
 	int cursor;
 	int anchor;
 	uint64_t checked_at;
+	/* The item from which the next check looks for files written since. */
+	size_t check_next;
 };
 
 /*
@@ -745,6 +748,8 @@ struct fm_home_card {
 	char path[FM_PATH_MAX];
 	char label[64];
 	int count;
+	time_t modified;	/* the folder's, when its items were counted */
+	time_t counted;		/* when they were */
 };
 
 /*
@@ -835,21 +840,8 @@ struct fm_peek {
 	int picture_pending;
 };
 
-/* The longest name and command of a way to open files, and how many ways a file is offered. */
-#define FM_OPENER_NAME		64
-#define FM_OPENER_COMMAND	512
-#define FM_OPENERS		8
-
-/*
- * One way to open a file: the name the window shows ("Terminal (less)")
- * and the command, where %f stands for the file's path.  A command that
- * starts with "@terminal " runs the rest in a new terminal window, and
- * "@quicklook" shows the file in Quick Look (apps.c).
- */
-struct fm_opener {
-	char name[FM_OPENER_NAME];
-	char command[FM_OPENER_COMMAND];
-};
+/* How many ways a file is offered (open-with.h: a way's name and command). */
+#define FM_OPENERS		OW_WAYS
 
 /* How many extended attributes the information lists, and the longest name it keeps of one. */
 #define FM_INFO_ATTRIBUTES	12
@@ -924,7 +916,7 @@ struct fm_info {
 	struct fm_attribute attributes[FM_INFO_ATTRIBUTES];
 	int attribute_count;
 	int attributes_more;
-	struct fm_opener openers[FM_OPENERS];
+	struct ow_way openers[FM_OPENERS];
 	int opener_count;
 	unsigned checksum_state;
 	char checksum[72];
@@ -1112,7 +1104,7 @@ struct fm_menu_state {
 	int hidden;
 	int tabs;
 	int opener_count;
-	char openers[FM_OPENERS][FM_OPENER_NAME];
+	char openers[FM_OPENERS][OW_NAME];
 	int user_default;
 };
 
@@ -1612,7 +1604,7 @@ struct fm_app {
 	int context_place;
 
 	/* The ways to open the selection the menus last showed, kept for the file they were read for (its path and time). */
-	struct fm_opener menu_openers[FM_OPENERS];
+	struct ow_way menu_openers[FM_OPENERS];
 	int menu_opener_count;
 	char menu_openers_path[FM_PATH_MAX];
 	time_t menu_openers_modified;
@@ -1822,6 +1814,7 @@ void fm_search_stop(struct fm_search *search);
 /* Today, the dashboard (ui-home.c). */
 void fm_home_gather(struct fm_app *app);
 void fm_home_summary(struct fm_app *app);
+int fm_home_stale(const struct fm_app *app);
 void fm_home_folder_opened(const char *folder);
 void fm_home_draw(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner);
 int fm_home_tick(struct fm_app *app);
@@ -1887,6 +1880,7 @@ int fm_dir_read(struct fm_listing *listing, const char *path, int hidden);
 void fm_dir_sort(struct fm_listing *listing, unsigned sort, int reverse);
 void fm_dir_free(struct fm_listing *listing);
 struct fm_entry *fm_dir_add(struct fm_listing *listing, const char *folder, const char *name);
+size_t fm_dir_refresh(struct fm_listing *listing, size_t first, size_t count);
 int fm_dir_count(const char *path, int hidden);
 int fm_dir_read_trash(struct fm_listing *listing);
 void fm_dir_size_text(uint64_t size, char *text, size_t length);
@@ -1930,13 +1924,13 @@ void fm_look_step(struct fm_app *app, int step);
 int fm_preview_item(struct fm_app *app);
 
 /* The applications that open files (apps.c). */
-int fm_apps_for(const char *path, const struct fm_mime *mime, mode_t mode, struct fm_opener *openers, int capacity);
-int fm_apps_is_quicklook(const struct fm_opener *opener);
-int fm_apps_set_default(const char *type, const struct fm_opener *opener);
+int fm_apps_for(const char *path, const struct fm_mime *mime, mode_t mode, struct ow_way *openers, int capacity);
+int fm_apps_is_quicklook(const struct ow_way *opener);
+int fm_apps_set_default(const char *type, const struct ow_way *opener);
 int fm_apps_clear_default(const char *type);
 int fm_apps_has_default(const char *type);
 void fm_apps_attach(struct kl_app *app, struct kl_window *window);
-int fm_apps_launch(const struct fm_opener *opener, const char *path);
+int fm_apps_launch(const struct ow_way *opener, const char *path);
 int fm_apps_spawn(char *const arguments[]);
 int fm_apps_parse_url(const char *data, size_t size, char *out, size_t out_size);
 int fm_apps_read_url(const char *path, char *out, size_t out_size);
@@ -1958,7 +1952,7 @@ void fm_info_draw(struct fm_app *app, struct kl_canvas *canvas);
 void fm_info_tick(struct fm_app *app);
 void fm_info_button(struct fm_app *app, int index);
 void fm_open_entry(struct fm_app *app, int index, int opener);
-void fm_open_with(struct fm_app *app, const struct fm_opener *opener, const char *path);
+void fm_open_with(struct fm_app *app, const struct ow_way *opener, const char *path);
 
 /* The menus' actions and state (ui-menu.c). */
 void fm_ui_action(struct fm_app *app, unsigned action);

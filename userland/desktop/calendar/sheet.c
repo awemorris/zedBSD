@@ -24,6 +24,7 @@
 #include "userland/desktop/calendar/calendar.h"
 #include "userland/desktop/calendar/editor.h"
 #include "userland/desktop/calendar/feed.h"
+#include "userland/desktop/calendar/wish.h"
 
 #include <keiland/keiland.h>
 
@@ -76,6 +77,8 @@ static int sheet_value(const struct kl_style *style, int x, int y, int width, co
 static int sheet_button(struct kl_ui *ui, const struct kl_style *style, uint32_t id, struct kl_rect *button, const char *label, unsigned flags);
 static void sheet_two_lines(const struct kl_style *style, const struct kl_rect *button, const char *label, kl_color ink);
 static void sheet_copy(struct cal_sheet *sheet, const char *text);
+static void sheet_copy_of(struct cal_view *view);
+static int sheet_copy_page(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int top, uint64_t now_us);
 
 /*
  * Takes the changes that could not be made from now on (allocated, freed by
@@ -407,9 +410,14 @@ cal_sheet_draw(
 	top = area->y - (int)sheet->scroll.y;
 
 	/* The way back and between, then the change. */
-	end = sheet_header(view, ui, style, area, top);
-	if (sheet->open)
-		end = sheet_body(view, ui, style, area, end);
+	sheet_copy_of(view);
+	if (sheet->open && view->copying.sheet) {
+		end = sheet_copy_page(view, ui, style, area, top, now_us);
+	} else {
+		end = sheet_header(view, ui, style, area, top);
+		if (sheet->open)
+			end = sheet_body(view, ui, style, area, end);
+	}
 	kl_canvas_clip_pop(style->canvas);
 	(void)kl_scroll_draw_bars(&sheet->scroll, style->canvas, &region, style->theme, now_us);
 
@@ -467,7 +475,9 @@ cal_sheet_escape(
 	sheet = &view->sheet;
 	if (!sheet->open || view->editing || sheet->count == 0U)
 		return 0;
-	if (sheet->question != CAL_SHEET_ASK_NONE)
+	if (view->copying.sheet)
+		cal_copy_give_up(view);
+	else if (sheet->question != CAL_SHEET_ASK_NONE)
 		sheet->question = CAL_SHEET_ASK_NONE;
 	else
 		sheet_close(sheet);
@@ -914,7 +924,90 @@ sheet_buttons(
 			sheet_press(view, &choices[at]);
 	}
 
+	/* What was meant may be kept on this computer, whatever is chosen after. */
+	if (trouble->keeps && view->copying.offered) {
+		flags = 0U;
+		if (sheet->waits || view->copying.waits)
+			flags |= KL_BUTTON_DISABLED;
+		pressed = sheet_button(ui, style, CAL_ID_COPY_KEEP, &button, kl_tr("Keep a Copy"), flags);
+		if (pressed) {
+			view->copying.sheet = 1;
+			view->copying.lacks = 0U;
+			(void)snprintf(view->copying.account, sizeof(view->copying.account), "%s", trouble->account);
+			view->copying.seq = trouble->seq;
+			sheet->top = 1;
+			view->again = 1;
+		}
+	}
+
 	return button.y;
+}
+
+/* Leaves a copy's page when the change it was opened from is no longer the one shown. */
+static void
+sheet_copy_of(
+	struct cal_view *view)
+{
+	const struct cal_sheet *sheet;
+	const struct cal_trouble *trouble;
+	int different;
+
+	if (!view->copying.sheet)
+		return;
+	sheet = &view->sheet;
+	trouble = &sheet->troubles[sheet->at];
+	different = strcmp(view->copying.account, trouble->account);
+	if (!sheet->open || different != 0 || view->copying.seq != trouble->seq)
+		cal_copy_give_up(view);
+}
+
+/* Draws the page of the copy of what was meant: to this computer alone. */
+static int
+sheet_copy_page(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	int top,
+	uint64_t now_us)
+{
+	struct cal_sheet *sheet;
+	struct cal_copy_offer offer;
+	struct cal_wish *wish;
+	struct kl_rect button;
+	char label[64];
+	int clicked;
+	int pressed;
+	int end;
+
+	sheet = &view->sheet;
+	(void)snprintf(label, sizeof(label), "\xe2\x80\xb9 %s", kl_tr("Copy to..."));
+	button.x = area->x;
+	button.y = top;
+	button.width = kl_button_width(style, label);
+	button.height = 32;
+	clicked = kl_button(ui, style, CAL_ID_SHEET_BACK, &button, label, KL_BUTTON_QUIET);
+	if (clicked) {
+		cal_copy_give_up(view);
+		return top + 44;
+	}
+
+	memset(&offer, 0, sizeof(offer));
+	offer.local_only = 1;
+	offer.series = sheet->troubles[sheet->at].series;
+	pressed = cal_copy_draw(view, ui, style, area, top + 44, &offer, now_us, &end);
+	if (pressed == CAL_COPY_CHOSEN) {
+		wish = cal_wish_new();
+		if (wish == NULL) {
+			cal_view_copied(view, ENOMEM, 0U, NULL, now_us);
+		} else {
+			(void)snprintf(wish->source, sizeof(wish->source), "%s/", view->copying.account);
+			wish->seq = view->copying.seq;
+			cal_copy_send(view, wish, now_us);
+		}
+	}
+
+	return end;
 }
 
 /* Draws the question asked before a choice; returns where it ends. */

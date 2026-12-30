@@ -2148,6 +2148,10 @@ timer_run_frame(
 		status = bind_environment_rendering_covered(cover, window);
 		bind_unit_end(unit);
 	}
+
+	/* The update is shown: the events that waited for it become their entries. */
+	if (status == 0 && !window->detached)
+		bind_performance_event_presented(window);
 	window->rendering_active = 0;
 
 	/* A callback that stopped the update leaves the callbacks after it, and the observers, to the next update. */

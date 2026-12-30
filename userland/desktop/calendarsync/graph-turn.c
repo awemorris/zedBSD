@@ -69,7 +69,6 @@ static int turn_read(struct turn_search *search, struct mj_value *element, struc
 static int turn_named(struct turn_search *search, struct mj_value *element, int *named);
 static unsigned turn_take(struct turn_search *search, struct mj_value *element, struct cs_there *there, struct ol_outcome *outcome);
 static int turn_date_removed(const struct turn_search *search, const struct mj_value *list);
-static int turn_cancelled_name(const struct mj_value *entry, const struct ce_item *series, char name[CE_NAME_ROOM]);
 static int turn_yearly(const struct ce_item *series);
 
 /*
@@ -195,7 +194,7 @@ cg_cancelled(
 		entry = list->child;
 	error = 0;
 	for (; entry != NULL && error == 0; entry = entry->next) {
-		error = turn_cancelled_name(entry, series, name);
+		error = cg_cancelled_name(entry, &series->event->start, name);
 		if (error == EINVAL) {
 			error = 0;
 			continue;
@@ -737,51 +736,6 @@ turn_date_removed(
 	}
 
 	/* Succeeded: the day is not named. */
-	return 0;
-}
-
-/*
- * The name of the turn an entry "OID.<id>.<YYYY-MM-DD>" removes, on the clock
- * of its series; EINVAL for an entry of another shape.
- */
-static int
-turn_cancelled_name(
-	const struct mj_value *entry,
-	const struct ce_item *series,
-	char name[CE_NAME_ROOM])
-{
-	struct ce_time clock;
-	const char *dot;
-	char date[CE_NAME_ROOM];
-	size_t length;
-	int all_day;
-	int error;
-
-	/* The date after the last dot: ten characters, two of them dashes. */
-	if (entry->type != MJ_STRING || entry->text == NULL)
-		return EINVAL;
-	dot = strrchr(entry->text, '.');
-	if (dot == NULL)
-		return EINVAL;
-	length = strlen(dot + 1);
-	if (length != 10U || dot[5] != '-' || dot[8] != '-')
-		return EINVAL;
-	(void)snprintf(date, sizeof(date), "%.4s%.2s%.2s", dot + 1, dot + 6, dot + 9);
-	error = ce_name_read(date, &clock, &all_day);
-	if (error != 0)
-		return EINVAL;
-
-	/* Its turn starts at the time the series does. */
-	if (series->event->start.all_day == 0) {
-		clock.hour = series->event->start.clock.hour;
-		clock.minute = series->event->start.clock.minute;
-		clock.second = series->event->start.clock.second;
-	}
-	error = ce_name_of(&clock, series->event->start.all_day, name);
-	if (error != 0)
-		return EINVAL;
-
-	/* Succeeded: the name is written. */
 	return 0;
 }
 

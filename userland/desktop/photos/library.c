@@ -6,7 +6,7 @@
  */
 
 /*
- * The library in memory (ws157-p004; photos.h): the photos the database
+ * The library in memory (photos.h): the photos the database
  * and the imports gave, in the order of their dates (the newest first,
  * then of their paths), and the albums in the order of their names, each
  * with the sorted ids of its photos.  The lists the view shows (every

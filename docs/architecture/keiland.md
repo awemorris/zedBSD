@@ -1326,6 +1326,26 @@ math-auto`). The display list paints the bar or line in the text color after the
 background and border (`list_math` in `paint/list.c`), at least one pixel
 thick, and the root's sign as a polygon filled by runs of pixels.
 
+In a row an operator has room before and after it
+(`layout/math-operator.c`): the `lspace` and `rspace` of the operator
+dictionary of MathML Core for its text and form (`layout/math-operators.inc`),
+which the form and the attributes of its `mo` change. A box that carries an
+operator (a script of one, a row whose only child that is not space-like is
+one) is an operator too, and the room goes around it in the row outside.
+
+A stretchy operator of one character is as tall as the rest of its row: the
+row lays its parts out as they are, gives the operator's `mo` their reach
+above and below the baseline, and lays it out again. The glyph is the first of
+the font's size variants that is tall enough, else an assembly of the parts
+(MATH table's MathVariants, `text_math_stretch`); large operators of display
+style and root signs are chosen the same way. The text keeps its place
+without showing, and the box paints the glyph (`list_math_glyph`).
+
+A MathML element's `mathcolor`, `mathbackground`, `mathsize` and
+`scriptlevel` are presentational hints (`color`, `background-color`,
+`font-size`, `math-depth`), weaker than the page's sheets; `mathsize` takes a
+length, a percentage or a math function and none of `font-size`'s keywords.
+
 ## libbrowser: a picture, a sound or a video opened by itself
 
 A response of an image, audio or video type (`page/resource.c`) is not read
@@ -1469,7 +1489,10 @@ a new entry), for an `<object>` or an `<embed>` always, and for a `replace()`.
 - A picture's bytes go from that load to the page's picture table, so they are
   not fetched twice.
 - Only a picture follows the response's `Cross-Origin-Resource-Policy`
-  (`page/frame-policy.c`); a document does not.
+  (`net_http_resource_allows`); a document does not. A no-cors request of a
+  picture, a script, a style sheet or a script's `fetch` follows it in the
+  network layer (`net_http_resource_refused`): each redirect's response and the
+  final one, from the cache too, make it a network error.
 - The type is decided as for an iframe (`page_document_choose`); only a picture
   is left to the page's picture table. Data of a type that is not shown is
   `error` for an object, which shows its fallback content; an `<embed>` with a
@@ -1893,6 +1916,14 @@ times as wide as the base's cells is not drawn. Such slots take at most a
 quarter of the atlas; after that the base is shown alone. The table of drawn
 characters is looked up before any font, and the entries that only share
 another slot are limited to the same number, so the table keeps empty places.
+
+A program that draws the whole window takes the alternate screen (`?1049`,
+`?47`, `?1047`, as on xterm). The main screen's cells, cursor, saved place,
+pending wrap and colours are set aside while it has it, and come back when it
+leaves (`?47` and `?1047` bring back the cells and the saved place only). The
+alternate screen starts empty each time and its rows never go to the
+scrollback. A change of the window's size treats the main screen set aside as
+if it were shown, so its rows go to the scrollback and come back the same way.
 
 ## Touch input, on-screen keyboard and input method
 

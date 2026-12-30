@@ -434,7 +434,8 @@ struct text_chain {
  * full-width glyphs set in the room their ink needs, and which lines it sets
  * (line, TEXT_LINE_*): a horizontal one, where its glyphs lie, or a vertical
  * one, where the characters that stand upright take the alternates along the
- * line instead.  With a size adjustment (font_adjust_metric, text_font_adjust),
+ * line instead, and whether a run of its full-width punctuation closes up
+ * (trims, text-spacing-trim).  With a size adjustment (font_adjust_metric, text_font_adjust),
  * each face draws at the size that makes its metric font_adjust times the
  * font's size, in place of its size-adjust.
  */
@@ -453,6 +454,36 @@ struct text_chain {
 #define TEXT_LINE_ACROSS	0
 #define TEXT_LINE_MIXED		1
 #define TEXT_LINE_UPRIGHT	2
+
+/* The kinds of full-width marks a run of which closes up: an opening one, a closing one, a middle one, or a quotation mark. */
+enum text_mark {
+	TEXT_MARK_NONE,
+	TEXT_MARK_OPEN,
+	TEXT_MARK_CLOSE,
+	TEXT_MARK_MIDDLE,
+	TEXT_MARK_QUOTE_OPEN,
+	TEXT_MARK_QUOTE_CLOSE
+};
+
+/* How the first character of a line stands (struct text_beside head). */
+#define TEXT_HEAD_WHOLE		1U
+#define TEXT_HEAD_HALF		2U
+
+/*
+ * What stands beside a walk's range in the text of other boxes, and how the
+ * range stands in its line: the kind of mark (enum text_mark) before the first
+ * character, used when the range starts the text, and after the last one,
+ * used when it ends the text; head, when the first character heads its line,
+ * keeps it whole (TEXT_HEAD_WHOLE) or makes it half wide (TEXT_HEAD_HALF)
+ * whatever is before it; tail makes the last character half wide whatever
+ * follows it, at the end of a line.
+ */
+struct text_beside {
+	uint8_t before;
+	uint8_t after;
+	uint8_t head;
+	uint8_t tail;
+};
 
 /* What of a face a size adjustment holds to a share of the font's size (font-size-adjust; the order of css_font_adjust). */
 enum text_font_adjust {
@@ -478,6 +509,7 @@ struct text_font {
 	int no_kern;
 	unsigned alternates;
 	int line;
+	int trims;
 	int font_adjust_metric;
 	float font_adjust;
 	/* The text's colour as the layers of a colour face take it (0xFF000000 | 0xRRGGBB; 0: not decided, drawn black). */
@@ -508,7 +540,32 @@ struct text_math {
 	float script;
 	float script_script;
 	float raise;
+	/* The least height of a large operator in display style (displayOperatorMinHeight), in pixels. */
+	float large;
 	float value[TEXT_MATH_VALUES];
+};
+
+/* The most parts an assembly of a stretched glyph is made of. */
+#define TEXT_MATH_PARTS		16
+
+/* One part of a stretched glyph: its code point for text_glyph, whether it repeats, and its height in pixels. */
+struct text_math_part {
+	uint32_t glyph;
+	int extender;
+	float length;
+};
+
+/*
+ * A glyph as tall as asked (text_math_stretch): its parts from the bottom up
+ * (one when a single glyph does), how often each extender is repeated, how
+ * far neighbours lie over each other, and the whole height in pixels.
+ */
+struct text_math_shape {
+	int count;
+	int repeat;
+	float overlap;
+	float size;
+	struct text_math_part part[TEXT_MATH_PARTS];
 };
 
 /*
@@ -769,6 +826,7 @@ int text_font_underline(struct text_system *system, const struct text_font *font
 void text_select_math(struct text_system *system, struct text_font *font);
 /* What the face's MATH table says; ENOENT when the face has none (font.c). */
 int text_font_math(struct text_system *system, const struct text_font *font, struct text_math *math);
+int text_math_stretch(struct text_system *system, const struct text_font *font, uint32_t code_point, float target, struct text_math_shape *shape);
 int text_font_x_height(struct text_system *system, const struct text_font *font, float *x_height);
 int text_font_baselines(struct text_system *system, const struct text_font *font, float *hanging, float *ideographic, int *has_hanging, int *has_ideographic);
 /* The height of the capitals in pixels, from the OS/2 table; ENOENT when the face does not tell it (font.c). */
@@ -916,6 +974,9 @@ struct text_shape_walk {
 	/* Where the next glyph starts and where the range ends, in units of the text. */
 	size_t position;
 	size_t end;
+	/* Where the range starts, and what stands beside it past the text's ends (text_shape_begin: nothing). */
+	size_t start;
+	struct text_beside beside;
 	/* The walk over the range's grapheme clusters up to the next glyph. */
 	struct text_cluster cluster;
 	/*
@@ -961,6 +1022,7 @@ void text_shape_begin(struct text_shape_walk *walk, struct text_system *system, 
 int text_shape_next(struct text_shape_walk *walk, struct text_shaped *shaped);
 int text_shaped_glyph(struct text_shape_walk *walk, const struct text_shaped *shaped, struct text_glyph *glyph);
 int32_t text_kern_before(struct text_system *system, const struct text_font *font, const struct text_glyph *glyph, uint32_t next, struct text_glyph *other);
+enum text_mark text_mark_of(struct text_system *system, const struct text_font *font, uint32_t character, int *face);
 size_t text_shape_room(const uint16_t *text, size_t length);
 
 #endif

@@ -12,7 +12,8 @@
  * one whose content is text is laid out as lines, and a token element (mi,
  * mn, mo, ms, mtext) of one line is then as tall as its text's ink.  Every
  * child is measured at its content's width (a formula never folds) and
- * placed by its baseline.
+ * placed by its baseline, an operator of a row with room around it
+ * (math-operator.c).
  *
  * The lengths are the constants of the MATH table of the element's own font
  * (math_constant names them), a root's sign being 0.68em wide.  A font
@@ -27,7 +28,7 @@
  * text-align says.
  */
 
-#include "layout/layout.h"
+#include "layout/math.h"
 
 #include <errno.h>
 #include <math.h>
@@ -37,25 +38,11 @@
 /* The room a child is measured in: so wide that no formula folds in it. */
 #define MATH_ROOM		LAYOUT_MEASURE_ROOM
 
+/* The character of a root's sign. */
+#define MATH_RADICAL_SIGN	0x221aU
+
 /* The longest length an attribute is read as, in characters. */
 #define MATH_LENGTH_TEXT	32
-
-/* What a box of a MathML element is laid out as. */
-enum math_kind {
-	/* Not a box of a MathML element that is laid out here. */
-	MATH_NONE,
-	/* A token element, whose content is text (laid out as lines). */
-	MATH_TOKEN,
-	/* Its children side by side on one baseline. */
-	MATH_ROW,
-	MATH_FRACTION,
-	MATH_SUB,
-	MATH_SUP,
-	MATH_SUBSUP,
-	MATH_SQRT,
-	MATH_ROOT,
-	MATH_SPACE
-};
 
 /*
  * One MathML element and how it is laid out: children is the count of boxes
@@ -68,7 +55,7 @@ struct math_name {
 	int children;
 };
 
-/* The constants of a MATH table (MathConstants) the layout places by, at their places among its values. */
+/* The constants of a MATH table (MathConstants) the layout places by, at their places in a math_measure. */
 enum math_constant {
 	MATH_AXIS_HEIGHT = 1,
 	MATH_SUBSCRIPT_SHIFT_DOWN = 4,
@@ -119,16 +106,6 @@ struct math_extent {
 	layout_unit below;
 };
 
-/* The lengths of an element's own font that the layout places by. */
-struct math_measure {
-	layout_unit em;
-	layout_unit x_height;
-	/* The constants (math_constant), of the font's MATH table or of its other measures. */
-	layout_unit constant[TEXT_MATH_VALUES];
-	/* The share of a root's height its index is raised to (1 is 100%). */
-	float raise;
-};
-
 /* The MathML elements whose layout is not a row's, and the token elements; the table is read and never written. */
 static const struct math_name math_names[] = {
 	{ "mi", MATH_TOKEN, -1 },
@@ -145,13 +122,18 @@ static const struct math_name math_names[] = {
 	{ "mspace", MATH_SPACE, 0 }
 };
 
-static int math_kind(const struct layout_box *box);
-static void math_measure_font(const struct layout_tree *tree, const struct css_style *style, struct math_measure *measure);
 static void math_measure_without_table(const struct layout_tree *tree, const struct text_font *font, struct math_measure *measure);
 static layout_unit math_held(int64_t length);
 static layout_unit math_larger(layout_unit first, layout_unit second);
-static layout_unit math_length(const struct layout_box *box, const struct math_measure *measure, const char *name, layout_unit fallback);
+static int math_length_read(const struct layout_box *box, const struct math_measure *measure, const char *name, layout_unit base,
+    layout_unit *result);
 static int math_take(struct layout_tree *tree, struct layout_box *child, const struct math_measure *measure, struct math_part *part);
+static void math_part_of(struct layout_box *child, const struct math_measure *measure, struct math_part *part);
+static int math_stretches(const struct math_operator *operator);
+static struct layout_math_glyph *math_sign(struct layout_tree *tree, const struct math_measure *measure, uint32_t code_point,
+    layout_unit target, layout_unit *height);
+static void math_operator_sign(struct layout_tree *tree, struct layout_box *box, layout_unit *above, layout_unit *below);
+static int math_row_stretch(struct layout_tree *tree, struct layout_box *box, const struct math_measure *measure);
 static void math_place(const struct math_part *part, layout_unit x, layout_unit baseline);
 static int math_row(struct layout_tree *tree, struct layout_box *box, const struct math_measure *measure, struct math_extent *extent);
 static int math_parts(struct layout_tree *tree, struct layout_box *box, const struct math_measure *measure, struct math_part *parts);
@@ -179,7 +161,7 @@ layout_math_wanted(
 		return 0;
 
 	/* A token element is laid out as its lines, even when it has none. */
-	kind = math_kind(box);
+	kind = layout_math_kind(box);
 	if (kind == MATH_NONE || kind == MATH_TOKEN)
 		return 0;
 
@@ -210,11 +192,12 @@ layout_math(
 	int error;
 
 	/* The font's lengths, and no bar or sign left by an earlier layout. */
-	kind = math_kind(box);
-	math_measure_font(tree, box->style, &measure);
+	kind = layout_math_kind(box);
+	layout_math_measure_font(tree, box->style, &measure);
 	memset(&extent, 0, sizeof(extent));
 	memset(box->math_line, 0, sizeof(box->math_line));
 	box->math_surd = 0;
+	box->math_glyph = NULL;
 
 	/* The children's layouts move the origin of the content, which is given back afterwards. */
 	origin_x = tree->origin_x;
@@ -281,8 +264,11 @@ layout_math_token(
 	int error;
 
 	/* Only a token element of one line. */
-	kind = math_kind(box);
-	if (kind != MATH_TOKEN || box->line_count != 1U)
+	kind = layout_math_kind(box);
+	if (kind != MATH_TOKEN)
+		return 0;
+	box->math_glyph = NULL;
+	if (box->line_count != 1U)
 		return 0;
 
 	/* Elements inside it (a <br>, say) keep it a block of lines. */
@@ -323,6 +309,9 @@ layout_math_token(
 		}
 	}
 
+	/* A stretched or large operator is as tall as the glyph it is drawn with. */
+	math_operator_sign(tree, box, &above, &below);
+
 	/* The line moves so its baseline is below the ink's top, and the box is the ink's height. */
 	line->y = math_held((int64_t)above - line->baseline);
 	box->height = math_held((int64_t)above + below);
@@ -331,9 +320,29 @@ layout_math_token(
 	return 0;
 }
 
+/* Gives the element of a box that may be a formula's (a block of a MathML element, display: math or a cell), else NULL. */
+const struct dom_element *
+layout_math_element(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	/* The cheap tests first: every box of every page is asked.  A table cell may be a matrix's. */
+	if (!box->style->math && box->style->display != CSS_DISPLAY_TABLE_CELL)
+		return NULL;
+	if (box->node == NULL || !box->node_element || box->kind != LAYOUT_BLOCK || box->pseudo != 0)
+		return NULL;
+	element = (const struct dom_element *)box->node;
+	if (element->ns != DOM_NS_MATHML || element->local_name == NULL)
+		return NULL;
+
+	/* A MathML element. */
+	return element;
+}
+
 /* Tells what a box is laid out as: MATH_NONE unless it is a block box of display: math of a MathML element, or an mtd's cell. */
-static int
-math_kind(
+int
+layout_math_kind(
 	const struct layout_box *box)
 {
 	const struct dom_element *element;
@@ -342,13 +351,9 @@ math_kind(
 	int count;
 	int same;
 
-	/* The cheap tests first: every box of every page is asked.  A table cell may be a matrix's. */
-	if (!box->style->math && box->style->display != CSS_DISPLAY_TABLE_CELL)
-		return MATH_NONE;
-	if (box->node == NULL || !box->node_element || box->kind != LAYOUT_BLOCK || box->pseudo != 0)
-		return MATH_NONE;
-	element = (const struct dom_element *)box->node;
-	if (element->ns != DOM_NS_MATHML || element->local_name == NULL)
+	/* Only a box of a MathML element. */
+	element = layout_math_element(box);
+	if (element == NULL)
 		return MATH_NONE;
 
 	/* The only cell that is a formula's is mtd, a row. */
@@ -384,8 +389,8 @@ math_kind(
 }
 
 /* Takes the lengths of the font a style draws with: its MATH table's constants, or stand-ins made of its other measures. */
-static void
-math_measure_font(
+void
+layout_math_measure_font(
 	const struct layout_tree *tree,
 	const struct css_style *style,
 	struct math_measure *measure)
@@ -406,6 +411,9 @@ math_measure_font(
 		measure->x_height = math_held(layout_from_px(pixels));
 
 	/* A font without a MATH table gets stand-ins. */
+	measure->font = font;
+	measure->table = 0;
+	measure->large = 0;
 	error = text_font_math(tree->text, &font, &math);
 	if (error != 0) {
 		math_measure_without_table(tree, &font, measure);
@@ -416,6 +424,31 @@ math_measure_font(
 	for (index = 0; index < TEXT_MATH_VALUES; index++)
 		measure->constant[index] = math_held(layout_from_px(math.value[index]));
 	measure->raise = math.raise;
+	measure->table = 1;
+	measure->large = math_held(layout_from_px(math.large));
+}
+
+/*
+ * Reads an attribute of a box's element as a length (math_length_read, with
+ * % of the fallback).  With no such attribute, or one that is not a length,
+ * the fallback is given.
+ */
+layout_unit
+layout_math_length(
+	const struct layout_box *box,
+	const struct math_measure *measure,
+	const char *name,
+	layout_unit fallback)
+{
+	layout_unit length;
+	int read;
+
+	read = math_length_read(box, measure, name, fallback, &length);
+	if (!read)
+		return fallback;
+
+	/* The attribute's length. */
+	return length;
 }
 
 /* Gives the constants of a font without a MATH table, made of its x-height, underline thickness and size. */
@@ -475,6 +508,117 @@ math_measure_without_table(
 	constant[MATH_RADICAL_KERN_AFTER_DEGREE] = math_held(-((int64_t)em * 5 / 9));
 }
 
+/*
+ * Reads an attribute of a box's element as a length: a number with px, em,
+ * ex, pt, pc, in, cm, mm or % (of base), or a bare 0.  Returns 1 with it in
+ * result, or 0 when there is no such attribute or it is no length.
+ */
+static int
+math_length_read(
+	const struct layout_box *box,
+	const struct math_measure *measure,
+	const char *name,
+	layout_unit base,
+	layout_unit *result)
+{
+	static const struct {
+		const char *unit;
+		float pixels;
+	} absolute[] = {
+		{ "px", 1.0f },
+		{ "pt", 96.0f / 72.0f },
+		{ "pc", 16.0f },
+		{ "in", 96.0f },
+		{ "cm", 96.0f / 2.54f },
+		{ "mm", 96.0f / 25.4f }
+	};
+	const struct vm_string *value;
+	char text[MATH_LENGTH_TEXT];
+	const char *at;
+	const char *digits;
+	char *end;
+	double number;
+	float pixels;
+	size_t length;
+	size_t index;
+	uint16_t unit;
+	int known;
+	int same;
+
+	/* The attribute's characters, which are ASCII in a length. */
+	value = dom_attribute_ascii((const struct dom_element *)box->node, name);
+	if (value == NULL || value->length >= sizeof(text))
+		return 0;
+	length = value->length;
+	for (index = 0; index < length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit == 0 || unit > 127U)
+			return 0;
+		text[index] = (char)unit;
+	}
+	text[length] = '\0';
+
+	/* The white space around it goes. */
+	at = text;
+	while (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\r' || *at == '\f')
+		at++;
+	while (length > (size_t)(at - text) && strchr(" \t\n\r\f", text[length - 1U]) != NULL) {
+		length--;
+		text[length] = '\0';
+	}
+
+	/* A decimal number: no hexadecimal, infinity or NaN, which strtod would take. */
+	digits = at;
+	if (*digits == '+' || *digits == '-')
+		digits++;
+	if (*digits == '.')
+		digits++;
+	if (*digits < '0' || *digits > '9')
+		return 0;
+	if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X'))
+		return 0;
+	number = strtod(at, &end);
+	if (!isfinite(number))
+		return 0;
+
+	/* A bare zero needs no unit; any other bare number is no length. */
+	if (*end == '\0') {
+		if (number != 0.0)
+			return 0;
+		*result = 0;
+		return 1;
+	}
+
+	/* The units of the element's own font, and the share of the base. */
+	pixels = 0.0f;
+	known = 1;
+	if (strcmp(end, "em") == 0) {
+		pixels = (float)number * layout_to_px(measure->em);
+	} else if (strcmp(end, "ex") == 0) {
+		pixels = (float)number * layout_to_px(measure->x_height);
+	} else if (strcmp(end, "%") == 0) {
+		pixels = (float)number / 100.0f * layout_to_px(base);
+	} else {
+		known = 0;
+	}
+
+	/* The absolute units, in the element's zoom. */
+	for (index = 0; index < sizeof(absolute) / sizeof(absolute[0]) && !known; index++) {
+		same = strcmp(end, absolute[index].unit);
+		if (same != 0)
+			continue;
+		pixels = (float)number * absolute[index].pixels * box->style->zoom_eff;
+		known = 1;
+	}
+	if (known) {
+		*result = math_held(layout_from_px(pixels));
+		return 1;
+	}
+
+	/* Any other unit is no length. */
+	return 0;
+}
+
 /* Holds a length the layout computed within the range that sums of two of them still fit in. */
 static layout_unit
 math_held(
@@ -500,102 +644,6 @@ math_larger(
 }
 
 /*
- * Reads an attribute of a box's element as a length: a number with px, em,
- * ex, pt, pc, in, cm, mm or % (of the fallback), or a bare 0.  With no such
- * attribute, or one that is not a length, the fallback is given.
- */
-static layout_unit
-math_length(
-	const struct layout_box *box,
-	const struct math_measure *measure,
-	const char *name,
-	layout_unit fallback)
-{
-	static const struct {
-		const char *unit;
-		float pixels;
-	} absolute[] = {
-		{ "px", 1.0f },
-		{ "pt", 96.0f / 72.0f },
-		{ "pc", 16.0f },
-		{ "in", 96.0f },
-		{ "cm", 96.0f / 2.54f },
-		{ "mm", 96.0f / 25.4f }
-	};
-	const struct vm_string *value;
-	char text[MATH_LENGTH_TEXT];
-	const char *at;
-	const char *digits;
-	char *end;
-	double number;
-	size_t length;
-	size_t index;
-	uint16_t unit;
-	int same;
-
-	/* The attribute's characters, which are ASCII in a length. */
-	value = dom_attribute_ascii((const struct dom_element *)box->node, name);
-	if (value == NULL || value->length >= sizeof(text))
-		return fallback;
-	length = value->length;
-	for (index = 0; index < length; index++) {
-		unit = vm_string_at(value, index);
-		if (unit == 0 || unit > 127U)
-			return fallback;
-		text[index] = (char)unit;
-	}
-	text[length] = '\0';
-
-	/* The white space around it goes. */
-	at = text;
-	while (*at == ' ' || *at == '\t' || *at == '\n' || *at == '\r' || *at == '\f')
-		at++;
-	while (length > (size_t)(at - text) && strchr(" \t\n\r\f", text[length - 1U]) != NULL) {
-		length--;
-		text[length] = '\0';
-	}
-
-	/* A decimal number: no hexadecimal, infinity or NaN, which strtod would take. */
-	digits = at;
-	if (*digits == '+' || *digits == '-')
-		digits++;
-	if (*digits == '.')
-		digits++;
-	if (*digits < '0' || *digits > '9')
-		return fallback;
-	if (digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X'))
-		return fallback;
-	number = strtod(at, &end);
-	if (!isfinite(number))
-		return fallback;
-
-	/* A bare zero needs no unit; any other bare number is no length. */
-	if (*end == '\0') {
-		if (number == 0.0)
-			return 0;
-		return fallback;
-	}
-
-	/* The units of the element's own font, and the share of the fallback. */
-	if (strcmp(end, "em") == 0)
-		return math_held(layout_from_px((float)number * layout_to_px(measure->em)));
-	if (strcmp(end, "ex") == 0)
-		return math_held(layout_from_px((float)number * layout_to_px(measure->x_height)));
-	if (strcmp(end, "%") == 0)
-		return math_held(layout_from_px((float)number / 100.0f * layout_to_px(fallback)));
-
-	/* The absolute units, in the element's zoom. */
-	for (index = 0; index < sizeof(absolute) / sizeof(absolute[0]); index++) {
-		same = strcmp(end, absolute[index].unit);
-		if (same == 0)
-			return math_held(layout_from_px((float)number * absolute[index].pixels * box->style->zoom_eff));
-	}
-
-	/* Any other unit is no length. */
-	return fallback;
-}
-
-/*
  * Lays out a child at its content's width, and finds its margin box's width
  * and how far it reaches above and below its baseline: its first baseline, or
  * for one without a baseline the bottom of its margin box.  A table (a
@@ -608,17 +656,30 @@ math_take(
 	const struct math_measure *measure,
 	struct math_part *part)
 {
-	layout_unit first;
-	layout_unit last;
-	layout_unit top;
-	layout_unit height;
-	unsigned found;
 	int error;
 
 	/* The child at its content's width. */
 	error = layout_shrink_to_fit(tree, child, MATH_ROOM);
 	if (error != 0)
 		return error;
+	math_part_of(child, measure, part);
+
+	/* Succeeded: the child is laid out and measured. */
+	return 0;
+}
+
+/* Measures a child laid out already (math_take). */
+static void
+math_part_of(
+	struct layout_box *child,
+	const struct math_measure *measure,
+	struct math_part *part)
+{
+	layout_unit first;
+	layout_unit last;
+	layout_unit top;
+	layout_unit height;
+	unsigned found;
 
 	/* Its margin box. */
 	part->box = child;
@@ -637,9 +698,202 @@ math_take(
 		part->above = height;
 	}
 	part->below = math_held((int64_t)height - part->above);
+}
 
-	/* Succeeded: the child is measured. */
-	return 0;
+/* Tells whether an operator of one character stretches upwards to its row's height. */
+static int
+math_stretches(
+	const struct math_operator *operator)
+{
+	if (operator->code_point == 0)
+		return 0;
+	return (operator->flags & MATH_STRETCHY) != 0U && (operator->flags & MATH_HORIZONTAL) == 0U;
+}
+
+/*
+ * Makes the glyph a character is drawn with to be at least target tall (0:
+ * its smallest), kept in the tree's arena, and gives its height.  NULL when
+ * the font has no MATH table, no construction for it or no glyph.
+ */
+static struct layout_math_glyph *
+math_sign(
+	struct layout_tree *tree,
+	const struct math_measure *measure,
+	uint32_t code_point,
+	layout_unit target,
+	layout_unit *height)
+{
+	struct text_math_shape shape;
+	struct layout_math_glyph *sign;
+	struct text_glyph glyph;
+	float pixels;
+	int taller;
+	int index;
+	int error;
+
+	/* The smallest glyph. */
+	if (!measure->table)
+		return NULL;
+	error = text_math_stretch(tree->text, &measure->font, code_point, 0.0f, &shape);
+	if (error != 0)
+		return NULL;
+
+	/*
+	 * A taller one when its ink is shorter than the target, less 1/32 pixel
+	 * so that the rounding to layout units does not take the next size.
+	 */
+	taller = 0;
+	if (target > 0) {
+		error = text_glyph(tree->text, &measure->font, shape.part[0].glyph, 0, &glyph);
+		if (error != 0 || math_held((int64_t)glyph.height * LAYOUT_UNIT) < target)
+			taller = 1;
+	}
+	if (taller) {
+		pixels = layout_to_px(target) - 1.0f / 32.0f;
+		error = text_math_stretch(tree->text, &measure->font, code_point, pixels, &shape);
+		if (error != 0)
+			return NULL;
+	}
+
+	/* The sign, its width the widest part's advance and its height the glyph's ink or the assembly's. */
+	sign = wb_arena_alloc(&tree->arena, sizeof(*sign));
+	if (sign == NULL)
+		return NULL;
+	memset(sign, 0, sizeof(*sign));
+	sign->font = measure->font;
+	sign->shape = shape;
+	*height = math_held(layout_from_px(shape.size));
+	for (index = 0; index < shape.count; index++) {
+		error = text_glyph(tree->text, &measure->font, shape.part[index].glyph, 0, &glyph);
+		if (error != 0)
+			return NULL;
+		sign->width = math_larger(sign->width, math_held(glyph.advance_units));
+		if (shape.count == 1)
+			*height = math_held((int64_t)glyph.height * LAYOUT_UNIT);
+	}
+
+	/* Succeeded: the sign is made. */
+	return sign;
+}
+
+/*
+ * Makes an mo that a row stretches, or a large operator of display style,
+ * as tall as it is to be, with a glyph drawn in place of its text: above and
+ * below become the glyph's, around the axis.  Any other token is left as it
+ * is.
+ */
+static void
+math_operator_sign(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit *above,
+	layout_unit *below)
+{
+	const struct dom_element *element;
+	struct math_operator operator;
+	struct math_measure measure;
+	struct layout_math_glyph *sign;
+	struct layout_box *top;
+	struct layout_box *core;
+	layout_unit height;
+	layout_unit size;
+	layout_unit least;
+	layout_unit most;
+	layout_unit limit;
+	layout_unit up;
+	layout_unit down;
+	layout_unit axis;
+	int stretched;
+	int named;
+	int found;
+	int read;
+
+	/* Only an mo that a row stretches, or one of display style, can be. */
+	if (!box->math_stretched && box->style->math_style != CSS_MATH_STYLE_NORMAL)
+		return;
+	element = layout_math_element(box);
+	if (element == NULL)
+		return;
+	named = vm_string_equal_ascii(element->local_name, "mo");
+	if (!named)
+		return;
+
+	/* Its form is by the box in the row that carries it. */
+	top = box;
+	while (top->parent != NULL) {
+		core = layout_math_core(top->parent);
+		if (core != box)
+			break;
+		top = top->parent;
+	}
+	found = layout_math_operator(tree, top, top->math_leading, &operator);
+	if (!found || operator.core != box || operator.code_point == 0)
+		return;
+
+	layout_math_measure_font(tree, box->style, &measure);
+	axis = measure.constant[MATH_AXIS_HEIGHT];
+	stretched = 0;
+	if (box->math_stretched)
+		stretched = math_stretches(&operator);
+
+	/* A large operator of display style is at least the font's size for it, its middle on the axis. */
+	if (!stretched) {
+		if ((operator.flags & MATH_LARGEOP) == 0U || box->style->math_style != CSS_MATH_STYLE_NORMAL)
+			return;
+		sign = math_sign(tree, &measure, operator.code_point, measure.large, &height);
+		if (sign == NULL)
+			return;
+		up = math_held((int64_t)height / 2 + axis);
+	} else {
+		/* The smallest glyph's size, which minsize and maxsize are of. */
+		sign = math_sign(tree, &measure, operator.code_point, 0, &height);
+		if (sign == NULL)
+			return;
+		size = math_held(layout_from_px(sign->shape.size));
+		if (size == 0)
+			size = math_held((int64_t)*above + *below);
+		least = math_larger(0, layout_math_length(box, &measure, "minsize", size));
+		read = math_length_read(box, &measure, "maxsize", size, &most);
+		if (!read)
+			most = LAYOUT_PEN_MAX;
+		most = math_larger(least, most);
+
+		/* The reach from the axis of the row's other parts, both alike for a symmetric operator. */
+		up = math_held((int64_t)box->math_target[0] - axis);
+		down = math_held((int64_t)box->math_target[1] + axis);
+		if ((operator.flags & MATH_SYMMETRIC) != 0U) {
+			up = math_larger(up, down);
+			down = up;
+		}
+		if ((int64_t)box->math_target[0] + box->math_target[1] <= 0) {
+			up = least / 2;
+			down = up;
+		}
+
+		/* Held between minsize and maxsize, the two in the same share. */
+		if ((int64_t)up + down < least || (int64_t)up + down > most) {
+			limit = (int64_t)up + down < least ? least : most;
+			up = math_larger(0, up);
+			down = math_larger(0, down);
+			size = math_held((int64_t)up + down);
+			if (size > 0)
+				up = math_held((int64_t)up * limit / size);
+			down = math_held((int64_t)limit - up);
+		}
+
+		/* The glyph of that height, its middle where the two reaches' is. */
+		sign = math_sign(tree, &measure, operator.code_point, math_held((int64_t)up + down), &height);
+		if (sign == NULL)
+			return;
+		up = math_held(((int64_t)height + up - down) / 2 + axis);
+	}
+
+	/* The box is as wide as the glyph, drawn from its bottom. */
+	sign->bottom = height;
+	box->math_glyph = sign;
+	box->grid_content = sign->width;
+	*above = up;
+	*below = math_held((int64_t)height - up);
 }
 
 /* Puts a child's margin box at x, its baseline at a height of the content (down positive). */
@@ -655,8 +909,9 @@ math_place(
 }
 
 /*
- * Places a box's children side by side on one baseline.  A child out of the
- * flow takes no room, and its static position is where it stood.
+ * Places a box's children side by side on one baseline, an operator with its
+ * room before and after it and a stretchy one as tall as the others.  A child
+ * out of the flow takes no room, and its static position is where it stood.
  */
 static int
 math_row(
@@ -665,10 +920,50 @@ math_row(
 	const struct math_measure *measure,
 	struct math_extent *extent)
 {
+	const struct dom_element *element;
+	struct math_operator operator;
 	struct layout_box *child;
+	struct layout_box *core;
 	struct math_part part;
+	int leading;
+	int spaced;
+	int whole;
+	int found;
 	int error;
 
+	/*
+	 * A row that is itself an operator leaves the room to the row around
+	 * it; math, mtd and msqrt are never one and always give it.
+	 */
+	element = (const struct dom_element *)box->node;
+	whole = vm_string_equal_ascii(element->local_name, "math") || vm_string_equal_ascii(element->local_name, "mtd") ||
+	    vm_string_equal_ascii(element->local_name, "msqrt");
+	spaced = 1;
+	if (!whole) {
+		core = layout_math_core(box);
+		spaced = core == NULL;
+	}
+
+	/* Every part as it is. */
+	leading = 1;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+		child->math_leading = (unsigned char)leading;
+		leading = 0;
+		error = math_take(tree, child, measure, &part);
+		if (error != 0)
+			return error;
+	}
+
+	/* The operators that stretch, laid out again to the others' height. */
+	if (spaced) {
+		error = math_row_stretch(tree, box, measure);
+		if (error != 0)
+			return error;
+	}
+
+	/* The parts side by side. */
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow) {
 			child->x = extent->width;
@@ -676,11 +971,17 @@ math_row(
 			continue;
 		}
 
-		error = math_take(tree, child, measure, &part);
-		if (error != 0)
-			return error;
+		/* The child, and the room around it when it is an operator. */
+		math_part_of(child, measure, &part);
+		found = 0;
+		if (spaced)
+			found = layout_math_operator(tree, child, child->math_leading, &operator);
+		if (found)
+			extent->width = math_held((int64_t)extent->width + operator.before);
 		math_place(&part, extent->width, 0);
 		extent->width = math_held((int64_t)extent->width + part.width);
+		if (found)
+			extent->width = math_held((int64_t)extent->width + operator.after);
 		extent->above = math_larger(extent->above, part.above);
 		extent->below = math_larger(extent->below, part.below);
 	}
@@ -690,8 +991,81 @@ math_row(
 }
 
 /*
+ * Lays out again the children of a row whose operator stretches, its mo given
+ * how far the row's other parts reach above and below the baseline.
+ */
+static int
+math_row_stretch(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct math_measure *measure)
+{
+	struct math_operator operator;
+	struct layout_box *child;
+	struct layout_box *inner;
+	struct math_part part;
+	layout_unit above;
+	layout_unit below;
+	int stretchy;
+	int stretches;
+	int found;
+	int any;
+	int error;
+
+	/* How far the parts that do not stretch reach. */
+	above = 0;
+	below = 0;
+	any = 0;
+	stretchy = 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+		stretches = 0;
+		found = layout_math_operator(tree, child, child->math_leading, &operator);
+		if (found)
+			stretches = math_stretches(&operator);
+		if (stretches) {
+			stretchy = 1;
+			continue;
+		}
+		math_part_of(child, measure, &part);
+		above = any ? math_larger(above, part.above) : part.above;
+		below = any ? math_larger(below, part.below) : part.below;
+		any = 1;
+	}
+	if (!stretchy)
+		return 0;
+
+	/* Each that stretches, with the widths measured from its mo to the child forgotten: they were of the glyph as it was. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow)
+			continue;
+		found = layout_math_operator(tree, child, child->math_leading, &operator);
+		if (!found)
+			continue;
+		stretches = math_stretches(&operator);
+		if (!stretches)
+			continue;
+		operator.core->math_stretched = 1;
+		operator.core->math_target[0] = above;
+		operator.core->math_target[1] = below;
+		for (inner = operator.core; inner != NULL; inner = inner->parent) {
+			memset(inner->max_content, 0, sizeof(inner->max_content));
+			if (inner == child)
+				break;
+		}
+		error = math_take(tree, child, measure, &part);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the operators are stretched. */
+	return 0;
+}
+
+/*
  * Measures the two or three children of a fraction, a script or a root
- * (math_kind has counted them); a child out of the flow has its static
+ * (layout_math_kind has counted them); a child out of the flow has its static
  * position at the content's start.
  */
 static int
@@ -713,6 +1087,7 @@ math_parts(
 			continue;
 		}
 
+		child->math_leading = (unsigned char)(count == 0);
 		error = math_take(tree, child, measure, &parts[count]);
 		if (error != 0)
 			return error;
@@ -735,9 +1110,9 @@ math_space(
 	layout_unit depth;
 
 	/* Each is zero when it is absent, unreadable or negative. */
-	width = math_length(box, measure, "width", 0);
-	height = math_length(box, measure, "height", 0);
-	depth = math_length(box, measure, "depth", 0);
+	width = layout_math_length(box, measure, "width", 0);
+	height = layout_math_length(box, measure, "height", 0);
+	depth = layout_math_length(box, measure, "depth", 0);
 	extent->width = math_larger(0, width);
 	extent->above = math_larger(0, height);
 	extent->below = math_larger(0, depth);
@@ -771,7 +1146,7 @@ math_fraction(
 		return error;
 	constant = measure->constant;
 	axis = constant[MATH_AXIS_HEIGHT];
-	thickness = math_larger(0, math_length(box, measure, "linethickness", constant[MATH_FRACTION_RULE_THICKNESS]));
+	thickness = math_larger(0, layout_math_length(box, measure, "linethickness", constant[MATH_FRACTION_RULE_THICKNESS]));
 	display = box->style->math_style == CSS_MATH_STYLE_NORMAL;
 	extent->width = math_larger(parts[0].width, parts[1].width);
 
@@ -911,7 +1286,9 @@ math_scripts(
 
 /*
  * Places a root: the content (msqrt's children as a row, mroot's first child)
- * under a line, the sign in front of it, and mroot's index on the sign.
+ * under a line, the sign in front of it, and mroot's index on the sign.  With
+ * a MATH table the sign is a glyph of its font, and the box reaches as far
+ * down as the glyph does.
  */
 static int
 math_root(
@@ -923,7 +1300,10 @@ math_root(
 {
 	struct math_part parts[2];
 	const layout_unit *constant;
+	struct layout_math_glyph *sign;
 	struct layout_box *child;
+	layout_unit height;
+	layout_unit target;
 	layout_unit rule;
 	layout_unit gap;
 	layout_unit surd;
@@ -958,6 +1338,18 @@ math_root(
 	surd = math_held((int64_t)measure->em * 17 / 25);
 
 	/*
+	 * The font's glyph of the sign as tall as the content with the room and
+	 * the line; a taller glyph lowers the bottom, not the content.
+	 */
+	height = 0;
+	target = math_held((int64_t)extent->above + extent->below + gap + rule);
+	sign = math_sign(tree, measure, MATH_RADICAL_SIGN, target, &height);
+	if (sign != NULL) {
+		surd = sign->width;
+		extent->below = math_larger(extent->below, math_held((int64_t)height - extent->above - gap - rule));
+	}
+
+	/*
 	 * The index starts after the kern before it, the sign the kern after it
 	 * (a negative one) past the index's end (never left of the box's start),
 	 * and the index's bottom is at its share of the content's height, room
@@ -987,6 +1379,11 @@ math_root(
 	box->math_line[1] = math_held(-(int64_t)extent->above - gap - rule);
 	box->math_line[2] = extent->width;
 	box->math_line[3] = rule;
+	if (sign != NULL) {
+		sign->x = start;
+		sign->bottom = math_held((int64_t)box->math_line[1] + height);
+		box->math_glyph = sign;
+	}
 	extent->width = math_held((int64_t)extent->width + start + surd);
 	extent->above = math_held((int64_t)extent->above + gap + rule + constant[MATH_RADICAL_EXTRA_ASCENDER]);
 	if (kind == MATH_ROOT)
@@ -1022,6 +1419,10 @@ math_settle(
 	}
 	box->math_line[0] = math_held((int64_t)box->math_line[0] + spare);
 	box->math_line[1] = math_held((int64_t)box->math_line[1] + extent->above);
+	if (box->math_glyph != NULL) {
+		box->math_glyph->x = math_held((int64_t)box->math_glyph->x + spare);
+		box->math_glyph->bottom = math_held((int64_t)box->math_glyph->bottom + extent->above);
+	}
 
 	/* The baseline and the content box's height. */
 	box->math_baseline = extent->above;

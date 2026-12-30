@@ -8,7 +8,7 @@ msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/settings.keys:6
 msg	Join wireless networks and turn the radio on or off.	無線のネットワークに接続し、電波を入れたり切ったりします。
 # userland/desktop/locale/settings.keys:7
-msg	Ethernet	LAN
+msg	Ethernet	イーサネット
 # userland/desktop/locale/settings.keys:8
 msg	Wired connections and their addresses.	有線の接続とそのアドレス。
 # userland/desktop/locale/settings.keys:9, userland/desktop/settings/page-bluetooth.c:110, userland/desktop/settings/page-bluetooth.c:453
@@ -730,7 +730,7 @@ msg	Up for	稼働時間
 # userland/desktop/settings/page-about.c:127
 msg	Software	ソフトウェア
 # userland/desktop/settings/page-about.c:131
-msg	Show Welcome again	ようこそをもう一度見る
+msg	Show Welcome again	「ようこそ」をもう一度見る
 # userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:685
 msg	Licenses	ライセンス
 # userland/desktop/settings/page-bluetooth.c:111
@@ -1363,7 +1363,7 @@ msg	Wired network connection.	有線ネットワーク接続。
 # userland/desktop/settings/page-network.c:945
 msg	No wired interface.	有線インターフェイスがありません。
 # userland/desktop/settings/page-network.c:974, userland/desktop/settings/page-network.c:1157
-msg	Ethernet ({1})	Ethernet ({1})
+msg	Ethernet ({1})	イーサネット ({1})
 # userland/desktop/settings/page-network.c:1011
 msg	DNS	DNS
 # userland/desktop/settings/page-network.c:1011
@@ -1375,7 +1375,7 @@ msg	Server {1}	サーバー {1}
 # userland/desktop/settings/page-network.c:1049
 msg	Network Activity	ネットワーク通信量
 # userland/desktop/settings/page-network.c:1049
-msg	The graph shows every interface's traffic since this window opened.	このウインドウを開いてからの全インターフェイスの通信量です。
+msg	The graph shows every interface's traffic since this window opened.	グラフは、このウインドウを開いてからの全インターフェイスの通信量です。
 # userland/desktop/settings/page-network.c:1054, userland/desktop/settings/page-network.c:1054
 msg	Download	受信
 # userland/desktop/settings/page-network.c:1058, userland/desktop/settings/page-network.c:1058
@@ -1817,7 +1817,7 @@ msg	Not connected to a network. You can add accounts later in Settings.	ネッ�
 # userland/desktop/settings/welcome.c:878
 msg	Try the key again, or press Next and connect later in Settings.	キーをもう一度試すか、「次へ」を押してあとで設定から接続してください。
 # userland/desktop/settings/welcome.c:887
-msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Wi-Fi も有線接続も見つかりませんでした。「次へ」で先に進み、あとで「設定 > LAN」または「Wi-Fi」から接続できます。
+msg	No Wi-Fi and no wired connection were found. Press Next to go on; Settings > Ethernet or Wi-Fi connects later.	Wi-Fi も有線接続も見つかりませんでした。「次へ」で先に進み、あとで「設定 > イーサネット」または「Wi-Fi」から接続できます。
 # userland/desktop/settings/welcome.c:948
 msg	The Welcome could not be marked as done; it will show again at the next login. Press again to go on.	ようこそ画面の完了を記録できませんでした。次回ログイン時にも表示されます。もう一度押すと先に進みます。
 # userland/desktop/settings/wired.c:252
@@ -1852,3 +1852,25 @@ msg	The device refused the connection.	デバイスが接続を拒否しまし�
 msg	This computer cannot connect to this kind of device.	このコンピュータは、この種類のデバイスに接続できません。
 msg	The device did not answer. Check that it is on and nearby.	デバイスが応答しませんでした。電源が入っていて近くにあるか確認してください。
 msg	The device could not be connected.	デバイスに接続できませんでした。
+# The Default Apps page (page-apps.c, pages.c).
+msg	Default Apps	デフォルトのアプリ
+msg	Choose which app opens each kind of file.	ファイルの種類ごとに開くアプリを選びます。
+ctx	file kind	Documents (PDF)	書類（PDF）
+ctx	file kind	Pictures	写真
+ctx	file kind	Videos	動画
+ctx	file kind	Music	音楽
+ctx	file kind	Web Pages	Web ページ
+ctx	file kind	Text	テキスト
+msg	PDF Viewer	PDF ビューア
+msg	Image Viewer	画像ビューア
+msg	Video Player	ビデオプレーヤー
+msg	Music	ミュージック
+msg	Text Editor	テキストエディタ
+msg	Quick Look	クイックルック
+msg	Terminal (less)	ターミナル (less)
+msg	Terminal (ed)	ターミナル (ed)
+msg	Open files with	ファイルを開くアプリ
+msg	Use the System's Defaults	システムの設定に戻す
+msg	The change could not be saved.	変更を保存できませんでした。
+msg	No app on this computer opens these	このコンピュータには、これを開くアプリがありません
+msg	Some kinds open with another app	一部の種類は別のアプリで開きます

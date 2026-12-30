@@ -196,6 +196,8 @@ static void test_delete(void);
 static void test_others(void);
 static void test_removed_there(void);
 static void test_refused(void);
+static int wait_exdate(const char *home, const char *key, const char *line, int timeout_ms);
+static void test_removed_kept(void);
 
 int
 main(
@@ -225,6 +227,7 @@ main(
 	test_others();
 	test_removed_there();
 	test_refused();
+	test_removed_kept();
 
 	if (failures != 0) {
 		printf("calendarsync-change-test: FAIL (%d)\n", failures);
@@ -1800,4 +1803,71 @@ test_refused(void)
 	submit(home, watch, &op, &sent);
 	CHECK(wait_blocked(home, sent.uuid[0], "crossing", 20000));
 	teardown(watch, accountd, daemon);
+}
+
+/* Waits until the series' record holds a line of removed turns. */
+static int
+wait_exdate(
+	const char *home,
+	const char *key,
+	const char *line,
+	int timeout_ms)
+{
+	struct ce_item *item;
+	int64_t start;
+	int found;
+
+	start = clock_ms();
+	for (;;) {
+		item = item_read(home, key, NULL);
+		found = item != NULL && item->rule_count == 2U && strcmp(item->rules[1], line) == 0;
+		if (found == 0 && clock_ms() - start > timeout_ms) {
+			printf("  lines of the series: %zu, %s\n", item != NULL ? item->rule_count : 0U,
+			       item != NULL && item->rule_count > 1U ? item->rules[1] : "");
+			ce_item_free(item);
+			return 0;
+		}
+		ce_item_free(item);
+		if (found != 0)
+			return 1;
+		sleep_ms(100);
+	}
+}
+
+/*
+ * A change of a series keeps its removed turns, though the reply to it names
+ * none; when the series cannot be read again, the next round brings them back.
+ */
+static void
+test_removed_kept(void)
+{
+	static const char *const rules[] = {
+		"",
+		"{\"when\":{\"method\":\"GET\",\"path\":\"/me/events/w1$\"},\"from\":2,\"count\":1,"
+		"\"do\":{\"status\":503,\"retry_after\":1,\"reason\":\"serviceNotAvailable\"}}"
+	};
+	char home[256];
+	struct ol_watch *watch;
+	struct op op;
+	struct sent sent;
+	pid_t accountd;
+	pid_t daemon;
+	size_t at;
+
+	printf("== test_removed_kept\n");
+	for (at = 0; at < sizeof(rules) / sizeof(rules[0]); at++) {
+		setup(home, sizeof(home), SERIES_EVENT("", ""), "", NULL, &watch, &accountd, &daemon);
+		ctrl_post("/change", "{\"op\":\"turn_cancel\",\"id\":\"w1\",\"date\":\"2027-01-19\"}");
+		CHECK(ol_watch_send(watch, 0U, OL_OP_SYNC, "{}", NULL) == 0);
+		op_init(&op, "Weekly");
+		op.title = "Renamed";
+		sleep_ms(2000);
+		plan(rules[at]);
+		submit(home, watch, &op, &sent);
+		CHECK(wait_done(home, sent.uuid[0], 20000));
+		CHECK(data_count("patches") == 1U);
+		CHECK(wait_exdate(home, sent.key, "EXDATE:20270119T100000", 30000));
+		CHECK(requests_to("GET /v1.0/me/events/w1") >= 2U + (unsigned)at);
+		teardown(watch, accountd, daemon);
+	}
 }

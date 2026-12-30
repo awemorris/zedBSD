@@ -33,6 +33,9 @@
 
 #include "userland/desktop/calendar/core/change.h"
 #include "userland/desktop/calendar/core/compare.h"
+#include "userland/desktop/calendar/core/copy.h"
+#include "userland/desktop/calendar/core/ical.h"
+#include "userland/desktop/calendar/core/recur.h"
 #include "userland/desktop/calendar/core/overlay.h"
 #include "userland/desktop/libonline/control.h"
 #include "userland/desktop/libonline/json.h"
@@ -46,7 +49,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/random.h>
 #include <time.h>
+#include <unistd.h>
 
 /*
  * The milliseconds between two looks, in front and behind, before a table
@@ -137,6 +143,8 @@ struct cf_feed {
 	int done;
 	int done_error;
 	int done_half;
+	unsigned done_lacks;		/* a copy's: what it lacks, and the days a series kept by its turns holds */
+	struct cal_date done_span[2];
 
 	/* What the user chose for a refused change: handed over, waiting for the daemon, then its answer until taken. */
 	struct feed_choice choice;
@@ -193,6 +201,19 @@ static void feed_calendar(struct cal_calendar *calendar, const struct ol_card *c
 static void feed_publish(struct cf_feed *feed, struct cf_snapshot *snapshot);
 static void feed_wish(struct cf_feed *feed, struct cal_wish *wish, const struct cal_days *days, uint64_t now);
 static int feed_carry_out(struct cf_feed *feed, const struct cal_wish *wish, uint64_t now, int *half);
+static int feed_place(struct cf_feed *feed, struct feed_slot *slot, const struct ce_changes *changes, uint64_t now, int *half);
+static int feed_copy_make(struct cf_feed *feed, const struct cal_wish *wish, uint64_t now, unsigned *lacks, struct cal_date *span, int *half);
+static int feed_copy_source(struct cf_feed *feed, const struct cal_wish *wish, uint64_t now, const struct ce_group **group, char **raw);
+static int feed_copy_plain(const struct ce_group *group, struct ce_group **plain);
+static int feed_copy_read(const char *text, size_t length, struct ce_ics **ics, struct ce_group **group);
+static int feed_copy_events(struct ce_part *part, unsigned depth, const char *category, int *others);
+static int feed_copy_carried(struct ce_line *line);
+static int feed_copy_send(struct cf_feed *feed, const struct cal_wish *wish, uint64_t now, struct ce_group *copy, int *half);
+static int feed_copy_days(const struct ce_group *copy, struct mj_value *patch);
+static int feed_copy_names(struct mj_value *event, const char *key, char (*names)[CE_NAME_ROOM], size_t count);
+static int feed_name_compare(const void *a, const void *b);
+static void feed_copy_span(const struct ce_group *group, struct cal_date *span);
+static void feed_copy_widen(struct cal_date *span, const struct ce_time *day);
 static struct feed_slot *feed_slot_of(struct cf_feed *feed, const char *calendar);
 static int feed_changes(const struct feed_slot *slot, const struct cal_wish *wish, struct ce_changes *changes);
 static int feed_find(const struct feed_slot *slot, const char *key, const struct ca_event **found);
@@ -405,7 +426,9 @@ int
 cf_put_done(
 	struct cf_feed *feed,
 	int *error,
-	int *half)
+	int *half,
+	unsigned *lacks,
+	struct cal_date *span)
 {
 	int done;
 
@@ -416,6 +439,10 @@ cf_put_done(
 	if (done) {
 		*error = feed->done_error;
 		*half = feed->done_half;
+		if (lacks != NULL)
+			*lacks = feed->done_lacks;
+		if (span != NULL)
+			memcpy(span, feed->done_span, sizeof(feed->done_span));
 		feed->done = 0;
 	}
 	(void)pthread_mutex_unlock(&feed->lock);
@@ -599,6 +626,168 @@ cf_close(
 	(void)pthread_cond_destroy(&feed->wake);
 	(void)pthread_mutex_destroy(&feed->lock);
 	free(feed);
+}
+
+/*
+ * Holds the events of one of a snapshot's calendars, so that they stay after
+ * the snapshot is freed, until cf_view_release.  Returns NULL when the
+ * snapshot has no such calendar.
+ */
+void *
+cf_view_hold(
+	const struct cf_snapshot *snapshot,
+	size_t calendar)
+{
+	const struct ca_calendar *source;
+	const struct ca_view *view;
+	const struct feed_kept *kept;
+	size_t at;
+
+	if (snapshot == NULL || calendar >= snapshot->calendar_count || snapshot->kept == NULL)
+		return NULL;
+	source = snapshot->sources[calendar];
+	kept = snapshot->kept;
+	for (at = 0; at < kept->count; at++) {
+		view = kept->views[at]->view;
+		if (source >= view->calendars && source < view->calendars + view->count) {
+			feed_view_hold(kept->views[at]);
+			return kept->views[at];
+		}
+	}
+
+	return NULL;
+}
+
+/*
+ * Lets go of what cf_view_hold gave (NULL does nothing).
+ */
+void
+cf_view_release(
+	void *held)
+{
+	feed_view_release(held);
+}
+
+/*
+ * Makes a random uuid of version 4, for a copy's UID and file.  Returns 0 or
+ * an errno value.
+ */
+int
+cf_uuid(
+	char uuid[CF_UUID_ROOM])
+{
+	unsigned char bytes[16];
+	size_t done;
+	ssize_t got;
+	int error;
+
+	/* Fills the bytes, going on after a short read or a signal. */
+	done = 0U;
+	while (done < sizeof(bytes)) {
+		got = getrandom(bytes + done, sizeof(bytes) - done, 0U);
+		if (got < 0) {
+			error = errno;
+			if (error == EINTR)
+				continue;
+			return error;
+		}
+		done += (size_t)got;
+	}
+
+	/* Marks it as a random uuid of version 4. */
+	bytes[6] = (unsigned char)((bytes[6] & 0x0fU) | 0x40U);
+	bytes[8] = (unsigned char)((bytes[8] & 0x3fU) | 0x80U);
+	(void)snprintf(uuid, CF_UUID_ROOM, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		       bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+		       bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
+
+	/* Succeeded: the uuid is written. */
+	return 0;
+}
+
+/*
+ * Makes the copy of an event: its file and the event that file reads as,
+ * the caller's, and in lacks what it lacks.  raw is the service's own
+ * iCalendar, or NULL.  A copy takes the name of the calendar it goes to, so
+ * its categories are not something it lacks.  Returns 0 or an errno value.
+ */
+int
+cf_copy_text(
+	const struct ce_group *group,
+	const char *raw,
+	const char *uid,
+	struct ce_ics **ics,
+	struct ce_group **copy,
+	unsigned *lacks)
+{
+	struct ce_group *plain;
+	char *text;
+	size_t length;
+	int error;
+
+	*ics = NULL;
+	*copy = NULL;
+	*lacks = 0U;
+	plain = NULL;
+	text = NULL;
+	length = 0U;
+	error = feed_copy_plain(group, &plain);
+	if (error == 0)
+		error = ce_copy_ics(plain, raw, uid, (int64_t)time(NULL), &text, &length, lacks);
+	ce_group_free(plain);
+	if (error == 0)
+		error = feed_copy_read(text, length, ics, copy);
+	free(text);
+	if (error != 0) {
+		ce_ics_free(*ics);
+		*ics = NULL;
+		return error;
+	}
+
+	/* Succeeded: the file and the event are the caller's. */
+	return 0;
+}
+
+/*
+ * Keeps a copy as <uid>.ics in a folder of this computer, under category as
+ * the event's one category.  Returns 0 or an errno value.
+ */
+int
+cf_copy_keep(
+	const char *folder,
+	const char *uid,
+	const char *category,
+	struct ce_ics *ics)
+{
+	char file[CF_UUID_ROOM + 8U];
+	char *escaped;
+	char *text;
+	size_t length;
+	int others;
+	int error;
+
+	error = ce_text_write(category, &escaped);
+	if (error != 0)
+		return error;
+	others = 0;
+	error = feed_copy_events(ce_ics_root(ics), 0U, escaped, &others);
+	free(escaped);
+	if (error != 0)
+		return error;
+
+	text = NULL;
+	length = 0U;
+	error = ce_ics_write(ics, &text, &length);
+	if (error != 0)
+		return error;
+	(void)snprintf(file, sizeof(file), "%s.ics", uid);
+	error = ce_copy_write(folder, file, text, length);
+	free(text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file is there. */
+	return 0;
 }
 
 /* The thread: waits, reads what is to be read, and gives a snapshot when something changed. */
@@ -1124,6 +1313,9 @@ feed_calendar(
 	feed_copy(calendar->heading, sizeof(calendar->heading), card->address);
 	calendar->shown = source->info.selected;
 	calendar->can_write = source->info.can_write;
+	calendar->events = (unsigned)source->count;
+	feed_copy(calendar->from, sizeof(calendar->from), source->info.from);
+	feed_copy(calendar->to, sizeof(calendar->to), source->info.to);
 
 	/* Microsoft keeps reminders only before the start. */
 	calendar->alarm_before = card->service == KL_ONLINE_SERVICE_MICROSOFT_WORK || card->service == KL_ONLINE_SERVICE_MICROSOFT_PERSONAL;
@@ -1171,7 +1363,12 @@ feed_wish(
 	int half;
 
 	half = 0;
-	error = feed_carry_out(feed, wish, now, &half);
+	feed->done_lacks = 0U;
+	memset(feed->done_span, 0, sizeof(feed->done_span));
+	if (wish->kind == CAL_WISH_COPY)
+		error = feed_copy_make(feed, wish, now, &feed->done_lacks, feed->done_span, &half);
+	else
+		error = feed_carry_out(feed, wish, now, &half);
 	cal_wish_free(wish);
 
 	/* The snapshot, with the changes just put or with what was found changed. */
@@ -1195,9 +1392,7 @@ feed_carry_out(
 {
 	struct ce_changes changes;
 	struct feed_slot *slot;
-	char path[PATH_MAX];
 	size_t count;
-	int written;
 	int error;
 
 	/* The account, unless it was removed, with its newest view. */
@@ -1213,15 +1408,37 @@ feed_carry_out(
 	memset(&changes, 0, sizeof(changes));
 	error = feed_changes(slot, wish, &changes);
 	count = changes.count;
-	if (error == 0 && count != 0U) {
-		written = snprintf(path, sizeof(path), "%s/%s", feed->directory, slot->card.id);
-		if (written < 0 || (size_t)written >= sizeof(path))
-			error = ENAMETOOLONG;
-		else
-			error = feed_put(path, &changes, half);
-	}
+	if (error == 0 && count != 0U)
+		error = feed_place(feed, slot, &changes, now, half);
 	ce_changes_clear(&changes);
-	if (error != 0 || count == 0U)
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the changes wait to be sent. */
+	return 0;
+}
+
+/*
+ * Puts changes into an account's incoming directory, tells the daemon, and
+ * shows the account with them.
+ */
+static int
+feed_place(
+	struct cf_feed *feed,
+	struct feed_slot *slot,
+	const struct ce_changes *changes,
+	uint64_t now,
+	int *half)
+{
+	char path[PATH_MAX];
+	int written;
+	int error;
+
+	written = snprintf(path, sizeof(path), "%s/%s", feed->directory, slot->card.id);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return ENAMETOOLONG;
+	error = feed_put(path, changes, half);
+	if (error != 0)
 		return error;
 
 	/* The daemon is told to take them, and the account shown with them. */
@@ -1234,6 +1451,500 @@ feed_carry_out(
 	/* Succeeded: the changes wait to be sent. */
 	return 0;
 }
+
+/*
+ * Makes the copy of one event and keeps it where the user said: a file of
+ * this computer's folder, or a new event of an account's calendar that waits
+ * to be sent.  EAGAIN: lacks holds what the copy lacks, not all of it shown
+ * to the user yet, and nothing was written.  EDOM: the repeat can only be
+ * kept on this computer.
+ */
+static int
+feed_copy_make(
+	struct cf_feed *feed,
+	const struct cal_wish *wish,
+	uint64_t now,
+	unsigned *lacks,
+	struct cal_date *span,
+	int *half)
+{
+	const struct ce_group *group;
+	struct ce_group *copy;
+	struct ce_ics *ics;
+	char uuid[CF_UUID_ROOM];
+	char *raw;
+	const char *slash;
+	int account;
+	int others;
+	int error;
+
+	*lacks = 0U;
+	group = NULL;
+	raw = NULL;
+	error = feed_copy_source(feed, wish, now, &group, &raw);
+	if (error != 0) {
+		free(raw);
+		return error;
+	}
+
+	/* The copy as the text of a file, then as that text reads. */
+	ics = NULL;
+	copy = NULL;
+	error = cf_uuid(uuid);
+	if (error == 0)
+		error = cf_copy_text(group, raw, uuid, &ics, &copy, lacks);
+	free(raw);
+
+	/* What is lacking where it goes, beside what the copy itself lacks. */
+	account = wish->folder[0] == '\0';
+	others = 0;
+	if (error == 0 && account)
+		error = feed_copy_events(ce_ics_root(ics), 0U, NULL, &others);
+	if (error == 0) {
+		*lacks |= wish->lacks;
+		if (others != 0)
+			*lacks |= CAL_COPY_OTHER;
+		if (account && copy->change_count != 0U)
+			*lacks |= CAL_COPY_CHANGES;
+		if (account && ((*lacks & CE_COPY_SPAN) != 0U || copy->rule_count > 1U))
+			error = EDOM;
+	}
+	if (error == 0 && (*lacks & CE_COPY_SPAN) != 0U)
+		feed_copy_span(copy, span);
+
+	/* What the copy lacks is shown before anything is written. */
+	if (error == 0 && (*lacks & ~(unsigned)wish->agreed) != 0U)
+		error = EAGAIN;
+	if (error == 0 && account)
+		error = feed_copy_send(feed, wish, now, copy, half);
+	else if (error == 0) {
+		/* This computer's calendar is its folder's name. */
+		slash = strrchr(wish->folder, '/');
+		if (slash == NULL)
+			error = EINVAL;
+		else
+			error = cf_copy_keep(wish->folder, uuid, slash + 1, ics);
+	}
+	ce_group_free(copy);
+	ce_ics_free(ics);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the copy is kept. */
+	return 0;
+}
+
+/*
+ * Finds the event a copy is made of, as it is now, and the service's own
+ * iCalendar of it: this computer's comes with the wish; an account's is read,
+ * a refused change's as the user meant it.  The group is lent until the
+ * account is read again.
+ */
+static int
+feed_copy_source(
+	struct cf_feed *feed,
+	const struct cal_wish *wish,
+	uint64_t now,
+	const struct ce_group **group,
+	char **raw)
+{
+	const struct ca_refused *refused;
+	const struct ol_change *change;
+	const struct ca_event *event;
+	struct feed_slot *slot;
+	int error;
+
+	if (wish->source[0] == '\0') {
+		if (wish->group == NULL)
+			return EINVAL;
+		*group = wish->group;
+		if (wish->raw == NULL)
+			return 0;
+		*raw = strdup(wish->raw);
+		if (*raw == NULL)
+			return ENOMEM;
+		return 0;
+	}
+
+	/* The account, unless it was removed, with its newest view. */
+	feed_cards(feed);
+	slot = feed_slot_of(feed, wish->source);
+	if (slot == NULL)
+		return ENOENT;
+	slot->told = 1;
+	feed_read(feed, slot, now);
+	slot->told = 0;
+
+	error = 0;
+	if (wish->seq != 0U) {
+		refused = feed_refused(slot, wish->seq);
+		if (refused == NULL || refused->mine == NULL)
+			return ESTALE;
+		*group = refused->mine;
+		change = ca_reader_change(slot->reader, wish->seq);
+		if (change != NULL && slot->reader != NULL)
+			error = ca_reader_raw(slot->reader, change->object, raw);
+	} else {
+		error = feed_find(slot, wish->key, &event);
+		if (error != 0)
+			return error;
+		*group = event->group;
+		if (slot->reader != NULL)
+			error = ca_reader_raw(slot->reader, event->key, raw);
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the event and its own iCalendar. */
+	return 0;
+}
+
+/*
+ * Copies an event without the mark of its categories: a copy takes the name
+ * of the calendar it goes to, so they are not something it lacks.
+ */
+static int
+feed_copy_plain(
+	const struct ce_group *group,
+	struct ce_group **plain)
+{
+	struct ce_group *made;
+	size_t at;
+	int error;
+
+	error = ce_group_copy(group, &made);
+	if (error != 0)
+		return error;
+	made->master->more &= ~CE_MORE_CATEGORIES;
+	for (at = 0; at < made->change_count; at++)
+		made->changes[at]->more &= ~CE_MORE_CATEGORIES;
+	for (at = 0; at < made->turn_count; at++)
+		made->turns[at]->more &= ~CE_MORE_CATEGORIES;
+	*plain = made;
+
+	/* Succeeded: the copy is the caller's. */
+	return 0;
+}
+
+/* Reads a copy's text back: its file and its one event. */
+static int
+feed_copy_read(
+	const char *text,
+	size_t length,
+	struct ce_ics **ics,
+	struct ce_group **group)
+{
+	struct ce_group **groups;
+	size_t count;
+	int error;
+
+	error = ce_ics_read(text, length, ics);
+	if (error != 0)
+		return error;
+	groups = NULL;
+	count = 0U;
+	error = ce_ics_groups(*ics, &groups, &count);
+	if (error != 0)
+		return error;
+	if (count == 0U) {
+		ce_groups_free(groups, count);
+		return EINVAL;
+	}
+	*group = groups[0];
+	groups[0] = NULL;
+	ce_groups_free(groups, count);
+
+	/* Succeeded: the file and the event are the caller's. */
+	return 0;
+}
+
+/*
+ * Looks at each event of a copy's file: with a category, it is made the
+ * event's one category; else others is set when a line stands there that a
+ * new event of an account does not carry.
+ */
+static int
+feed_copy_events(
+	struct ce_part *part,
+	unsigned depth,
+	const char *category,
+	int *others)
+{
+	struct ce_part *child;
+	struct ce_line *line;
+	struct ce_line *next;
+	const char *name;
+	int carried;
+	int order;
+	int error;
+
+	name = ce_part_name(part);
+	order = -1;
+	if (name != NULL)
+		order = strcasecmp(name, "VEVENT");
+	if (order == 0 && category != NULL) {
+		line = ce_line_next(part, "CATEGORIES", NULL);
+		if (line != NULL) {
+			for (next = ce_line_next(part, "CATEGORIES", line); next != NULL; next = ce_line_next(part, "CATEGORIES", line))
+				ce_line_remove(next);
+		}
+		error = ce_part_set(part, "CATEGORIES", NULL, category);
+		return error;
+	}
+	if (order == 0) {
+		for (line = ce_line_next(part, NULL, NULL); line != NULL; line = ce_line_next(part, NULL, line)) {
+			carried = feed_copy_carried(line);
+			if (carried == 0)
+				*others = 1;
+		}
+		return 0;
+	}
+
+	/* The components inside, as deep as a file may go. */
+	if (depth >= CE_ICS_DEPTH)
+		return 0;
+	for (child = ce_part_next(part, NULL, NULL); child != NULL; child = ce_part_next(part, NULL, child)) {
+		error = feed_copy_events(child, depth + 1U, category, others);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every event was looked at. */
+	return 0;
+}
+
+/* Reports whether a new event of an account keeps what a line says, or the line says only what is so anyway. */
+static int
+feed_copy_carried(
+	struct ce_line *line)
+{
+	static const char *const carried[] = {
+		"UID", "DTSTAMP", "DTSTART", "DTEND", "DURATION", "SUMMARY", "LOCATION", "DESCRIPTION", "RRULE", "RDATE", "EXDATE",
+		"RECURRENCE-ID", "CREATED", "LAST-MODIFIED", "SEQUENCE", "CATEGORIES", "X-KEILAND-ALARM", "X-KEILAND-COPIED-FROM",
+	};
+	static const char *const usual[][2] = { { "STATUS", "CONFIRMED" }, { "TRANSP", "OPAQUE" }, { "CLASS", "PUBLIC" } };
+	const char *name;
+	const char *value;
+	size_t at;
+	int order;
+
+	name = ce_line_name(line);
+	for (at = 0; at < sizeof(carried) / sizeof(carried[0]); at++) {
+		order = strcasecmp(name, carried[at]);
+		if (order == 0)
+			return 1;
+	}
+	value = ce_line_value(line);
+	for (at = 0; at < sizeof(usual) / sizeof(usual[0]) && value != NULL; at++) {
+		order = strcasecmp(name, usual[at][0]);
+		if (order == 0)
+			order = strcasecmp(value, usual[at][1]);
+		if (order == 0)
+			return 1;
+	}
+
+	return 0;
+}
+
+/*
+ * Puts a new event of an account's calendar made from a copy: nobody is in
+ * it, and its added and removed days go with it.
+ */
+static int
+feed_copy_send(
+	struct cf_feed *feed,
+	const struct cal_wish *wish,
+	uint64_t now,
+	struct ce_group *copy,
+	int *half)
+{
+	const struct ce_zone *zone;
+	struct ce_changes changes;
+	struct ce_event *master;
+	struct feed_slot *slot;
+	const char *stream;
+	const char *name;
+	const char *rule;
+	int series;
+	int error;
+
+	feed_cards(feed);
+	slot = feed_slot_of(feed, wish->calendar);
+	if (slot == NULL)
+		return ENOENT;
+	stream = strchr(wish->calendar, '/');
+
+	/* A time of no zone is of this computer's, as a new event's is. */
+	master = copy->master;
+	series = copy->rule_count != 0U || copy->date_count != 0U;
+	if (master->start.all_day == 0 && master->start.zone == NULL && master->start.zone_name[0] == '\0') {
+		zone = ce_zone_system();
+		name = ce_zone_name(zone);
+		if (name[0] == '\0' && series)
+			return ENOTSUP;
+		master->start.zone = zone;
+		(void)snprintf(master->start.zone_name, sizeof(master->start.zone_name), "%s", name);
+		master->end.zone = zone;
+		(void)snprintf(master->end.zone_name, sizeof(master->end.zone_name), "%s", name);
+	}
+
+	rule = NULL;
+	if (copy->rule_count != 0U)
+		rule = copy->rule_text[0];
+	memset(&changes, 0, sizeof(changes));
+	error = ce_change_create(stream + 1, master, rule, "copy", &changes);
+	if (error == 0)
+		error = feed_copy_days(copy, changes.change[0].patch);
+	if (error == 0)
+		error = feed_place(feed, slot, &changes, now, half);
+	ce_changes_clear(&changes);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the new event waits to be sent. */
+	return 0;
+}
+
+/* Writes a series' added and removed days into the event of its create. */
+static int
+feed_copy_days(
+	const struct ce_group *copy,
+	struct mj_value *patch)
+{
+	char (*names)[CE_NAME_ROOM];
+	struct mj_value *event;
+	size_t most;
+	size_t at;
+	int error;
+
+	most = copy->date_count;
+	if (copy->gone_count > most)
+		most = copy->gone_count;
+	if (most == 0U)
+		return 0;
+	event = mj_get(patch, "event");
+	if (event == NULL)
+		return EINVAL;
+	names = calloc(most, sizeof(*names));
+	if (names == NULL)
+		return ENOMEM;
+
+	/* The added days are named by the clock of the series; the removed ones are names already. */
+	error = 0;
+	for (at = 0; at < copy->date_count && error == 0; at++)
+		error = ce_name_of(&copy->dates[at], copy->master->start.all_day, names[at]);
+	if (error == 0 && copy->date_count != 0U)
+		error = feed_copy_names(event, "dates", names, copy->date_count);
+	if (error == 0 && copy->gone_count != 0U) {
+		memcpy(names, copy->gone, copy->gone_count * sizeof(*names));
+		error = feed_copy_names(event, "gone", names, copy->gone_count);
+	}
+	free(names);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the days are in the event. */
+	return 0;
+}
+
+/* Puts names of days, in the order of their times, into an array of an event. */
+static int
+feed_copy_names(
+	struct mj_value *event,
+	const char *key,
+	char (*names)[CE_NAME_ROOM],
+	size_t count)
+{
+	struct mj_value *array;
+	struct mj_value *name;
+	size_t at;
+	int error;
+
+	/* Names of one kind sort by their letters as by their times. */
+	qsort(names, count, sizeof(*names), feed_name_compare);
+	array = mj_new(MJ_ARRAY);
+	if (array == NULL)
+		return ENOMEM;
+	for (at = 0; at < count; at++) {
+		name = mj_new(MJ_STRING);
+		if (name == NULL) {
+			mj_free(array);
+			return ENOMEM;
+		}
+		name->text = strdup(names[at]);
+		mj_append(array, name);
+		if (name->text == NULL) {
+			mj_free(array);
+			return ENOMEM;
+		}
+	}
+	error = mj_attach(event, key, array);
+	if (error != 0) {
+		mj_free(array);
+		return error;
+	}
+
+	/* Succeeded: the event owns the array. */
+	return 0;
+}
+
+/* Orders two names of days. */
+static int
+feed_name_compare(
+	const void *a,
+	const void *b)
+{
+	int order;
+
+	order = strcmp(a, b);
+	return order;
+}
+
+/* Finds the first and last day of a series kept by its turns. */
+static void
+feed_copy_span(
+	const struct ce_group *group,
+	struct cal_date *span)
+{
+	size_t at;
+
+	span[0].year = group->master->start.clock.year;
+	span[0].month = group->master->start.clock.month;
+	span[0].day = group->master->start.clock.day;
+	span[1] = span[0];
+	for (at = 0; at < group->date_count; at++)
+		feed_copy_widen(span, &group->dates[at]);
+	for (at = 0; at < group->change_count; at++)
+		feed_copy_widen(span, &group->changes[at]->start.clock);
+	for (at = 0; at < group->turn_count; at++)
+		feed_copy_widen(span, &group->turns[at]->start.clock);
+}
+
+/* Stretches a span of days to hold a day. */
+static void
+feed_copy_widen(
+	struct cal_date *span,
+	const struct ce_time *day)
+{
+	long first;
+	long last;
+	long at;
+
+	first = (long)span[0].year * 10000L + span[0].month * 100L + span[0].day;
+	last = (long)span[1].year * 10000L + span[1].month * 100L + span[1].day;
+	at = (long)day->year * 10000L + day->month * 100L + day->day;
+	if (at < first) {
+		span[0].year = day->year;
+		span[0].month = day->month;
+		span[0].day = day->day;
+	}
+	if (at > last) {
+		span[1].year = day->year;
+		span[1].month = day->month;
+		span[1].day = day->day;
+	}
+}
+
 
 /*
  * Starts what the user chose for a refused change: the new change put where

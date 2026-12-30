@@ -20,6 +20,7 @@
 #define KEILAND_BROWSER_BIND_INTERNAL_H
 
 #include "bind/bind.h"
+#include "bind/interaction.h"
 
 /* The parent of an interface that has none. */
 #define BIND_NO_PARENT (-1)
@@ -831,6 +832,8 @@ struct bind_window {
 	struct vm_cell *performance_timeline;
 	/* performance.eventCounts: how many trusted events of each listed type the window dispatched (bind/environment.c; NULL until the first). */
 	uint32_t *event_counts;
+	/* Which of the window's events come of one press of a pointer or a key (bind/interaction.c). */
+	struct bind_interactions interactions;
 	/* The window's own structuredClone (bind/environment.c), which copies the detail of marks and measures whatever the page puts in its place; NULL when not made; traced. */
 	struct vm_cell *structured_clone;
 	/* Built-in functions and accessors captured before page scripts run for structuredClone and message serialization; NULL when not made; traced. */
@@ -2331,7 +2334,18 @@ int bind_performance_timing_get(struct vm_realm *realm, vm_value this_value, con
 int bind_performance_timing_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* performance.eventCounts (environment.c): counts a trusted event of a listed type, and the members of EventCounts. */
-void bind_performance_count_event(struct bind_window *window, const struct vm_string *type);
+int bind_performance_count_event(struct bind_window *window, const struct vm_string *type);
+/*
+ * The listeners of a counted event (type: its number) have run: the event waits for the next rendering update to become
+ * an entry.  held is a pointerdown's serial while its interaction is not known (bind/interaction.c), 0 otherwise.
+ */
+void bind_performance_event_dispatched(struct bind_window *window, int type, const struct bind_event *event, double processing_start, uint64_t interaction, uint32_t held);
+/* The interaction of the pointerdown held under a serial is known (0 for none): its entry can be made. */
+void bind_performance_event_released(struct bind_window *window, uint32_t serial, uint64_t interaction);
+/* A rendering update of the window ended: the events that waited for it become entries, for those who want them. */
+void bind_performance_event_presented(struct bind_window *window);
+/* The getters of PerformanceEventTiming (the interface table's native). */
+int bind_performance_event_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_counts_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_counts_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_counts_has(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2385,11 +2399,13 @@ int bind_scroll_settle_due(const struct bind_window *window, double *due);
 void bind_scroll_watch(struct bind_window *window, vm_value target, const struct vm_string *type);
 void bind_scroll_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_list_reveal_later(struct dom_element *select);
+/* The op of an animation of an element's ::before or ::after has the pseudo-element shifted by 4 added. */
 int bind_animation_sync(struct bind_window *window, int op, struct dom_element *element, const struct vm_string *name, double delay, double duration, double iterations, uint32_t serial);
 /*
  * The transition events (prelude.c): a pass of the page's layouts begins (the pass number is counted natively), a property of an element
  * changed its value from the last pass (the prelude starts its events), and the pass ends (the prelude drops the transitions of the
- * properties the pass did not report).  Nothing is called while no transition runs and no value changed.
+ * properties the pass did not report).  Nothing is called while no transition runs and no value changed.  The property's number of a
+ * ::before's or ::after's transition has the pseudo-element above DOM_TRANSITION_PSEUDO_SHIFT (dom.h).
  */
 int bind_transition_enabled(const struct bind_window *window);
 uint32_t bind_transition_begin(struct bind_window *window);

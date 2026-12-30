@@ -18,6 +18,9 @@
  *
  * A combining character takes no cell: it is kept with the cell before the
  * cursor (marks.c).
+ *
+ * A program that draws the whole window (vi, less) takes the alternate
+ * screen and gives the main one back when it ends.
  */
 
 #include "terminal.h"
@@ -66,9 +69,11 @@ static void screen_reverse_index(struct terminal_screen *screen);
 static void screen_scroll_up(struct terminal_screen *screen, unsigned top, unsigned bottom, unsigned count, int keep);
 static void screen_keep_line(struct terminal_screen *screen, unsigned row);
 static void screen_range_moved(struct terminal_screen *screen, unsigned top, unsigned bottom);
+static void screen_resize_grid(struct terminal_screen *screen, unsigned columns, unsigned rows);
 static void screen_shrink(struct terminal_screen *screen, unsigned rows);
 static void screen_grow(struct terminal_screen *screen, unsigned old_rows);
-static void screen_clear_grid(struct terminal_screen *screen);
+static void screen_alternate(struct terminal_screen *screen, int set, int cursor);
+static void screen_exchange(struct terminal_screen *screen);
 static void screen_scroll_down(struct terminal_screen *screen, unsigned top, unsigned bottom, unsigned count);
 static void screen_utf8(struct terminal_screen *screen, unsigned char byte);
 static void screen_put(struct terminal_screen *screen, uint32_t codepoint);
@@ -141,7 +146,9 @@ terminal_screen_set_ambiguous_wide(
  * Gives the grid a new size.  The cursor's row stays on the grid: the rows a
  * lower grid has no room for go to the scrollback, and a higher one takes
  * them back when the text reached its last row.  A row's cells past a
- * narrower grid's edge are lost.
+ * narrower grid's edge are lost.  While a program has the alternate screen,
+ * the main screen set aside takes the same rules, and the alternate one is
+ * cut or filled.
  */
 void
 terminal_screen_resize(
@@ -149,12 +156,8 @@ terminal_screen_resize(
 	unsigned columns,
 	unsigned rows)
 {
-	static struct terminal_cell old[TERMINAL_MAX_COLUMNS * TERMINAL_MAX_ROWS];
 	unsigned old_columns;
 	unsigned old_rows;
-	unsigned copy_columns;
-	unsigned copy_rows;
-	unsigned row;
 
 	/* The new size, bounded like the first. */
 	if (columns == 0U)
@@ -170,51 +173,25 @@ terminal_screen_resize(
 	if (columns == screen->columns && rows == screen->rows)
 		return;
 
-	/* The top rows a lower grid pushes out, while the grid is still the old one. */
-	screen_shrink(screen, rows);
-
-	/* Keeps the old cells aside while the grid is laid out again. */
-	old_columns = screen->columns;
-	old_rows = screen->rows;
-	memcpy(old, screen->cells, (size_t)old_columns * old_rows * sizeof(old[0]));
-
-	/* Blanks the new grid. */
-	screen->columns = columns;
-	screen->rows = rows;
-	for (row = 0U; row < rows; row++)
-		screen_erase(screen, row, 0U, columns - 1U);
-
-	/* Copies back the part of the old grid that fits, row by row. */
-	copy_columns = columns;
-	if (old_columns < copy_columns)
-		copy_columns = old_columns;
-	copy_rows = rows;
-	if (old_rows < copy_rows)
-		copy_rows = old_rows;
-	for (row = 0U; row < copy_rows; row++)
-		memcpy(&screen->cells[row * columns], &old[row * old_columns], (size_t)copy_columns * sizeof(old[0]));
-
-	/* A higher grid takes rows back from the scrollback. */
-	screen_grow(screen, old_rows);
-
-	/* The cursor and the scrolling region stay inside the grid, and a wrap pending at the old margin is dropped. */
-	if (screen->cursor_column >= columns)
-		screen->cursor_column = columns - 1U;
-	if (screen->cursor_row >= rows)
-		screen->cursor_row = rows - 1U;
-	screen->wrap_pending = 0;
-	screen->scroll_top = 0U;
-	screen->scroll_bottom = rows - 1U;
-
 	/*
-	 * The rows were laid out again, so a range on them no longer names the
-	 * same text, and the view returns to the live screen.
+	 * The main screen set aside is laid out in its own place for a moment.
+	 * The grid's size goes back to the old one after it, as the alternate
+	 * screen's cells are still laid out in that.
 	 */
-	screen->range = 0;
-	screen->view = 0U;
+	if (screen->alternate) {
+		old_columns = screen->columns;
+		old_rows = screen->rows;
+		screen_exchange(screen);
+		screen->alternate = 0;
+		screen_resize_grid(screen, columns, rows);
+		screen_exchange(screen);
+		screen->alternate = 1;
+		screen->columns = old_columns;
+		screen->rows = old_rows;
+	}
 
-	/* The resized grid is drawn anew. */
-	screen->changed = 1;
+	/* Lays the screen shown out again in the new size. */
+	screen_resize_grid(screen, columns, rows);
 }
 
 /*
@@ -608,6 +585,7 @@ screen_escape(
 	unsigned char byte)
 {
 	int index;
+	int wide;
 
 	/* Most escapes are one byte long and return to text. */
 	screen->parser_state = SCREEN_TEXT;
@@ -648,8 +626,10 @@ screen_escape(
 		screen_reverse_index(screen);
 		break;
 	case 'c':
-		/* A full reset: default colours, an empty grid, the cursor home. */
+		/* A full reset: default colours, an empty grid, the cursor home.  The width of Ambiguous characters is the user's setting, not the program's, and stays. */
+		wide = screen->ambiguous_wide;
 		terminal_screen_init(screen, screen->columns, screen->rows);
+		screen->ambiguous_wide = wide;
 		break;
 	case '=':
 		/* DECKPAM: the keypad sends its application sequences. */
@@ -1013,7 +993,7 @@ screen_colour_256(
 /*
  * Sets or resets the modes a CSI ... h or l names: the cursor's
  * visibility, the cursor keys' application mode (DECCKM) and bracketed
- * paste are kept; the alternate screen clears the grid.
+ * paste are kept; the alternate screen is taken or left.
  */
 static void
 screen_mode(
@@ -1027,16 +1007,17 @@ screen_mode(
 	for (index = 0; index < screen->parameter_count; index++) {
 		value = screen->parameters[index];
 
-		/* DECTCEM (? 25) shows or hides the cursor, DECCKM (? 1) and bracketed paste (? 2004) are kept; the alternate screen (? 1049, ? 47) clears the grid, keeping the scrollback. */
+		/* DECTCEM (? 25) shows or hides the cursor, DECCKM (? 1) and bracketed paste (? 2004) are kept; ? 1049 takes or leaves the alternate screen with the cursor and the colours, ? 47 and ? 1047 without them. */
 		if (screen->private_mode == '?' && value == 25) {
 			screen->cursor_visible = set;
 		} else if (screen->private_mode == '?' && value == 1) {
 			screen->cursor_keys_application = set;
 		} else if (screen->private_mode == '?' && value == 2004) {
 			screen->bracketed_paste = set;
-		} else if (screen->private_mode == '?' && (value == 1049 || value == 47 || value == 1047)) {
-			screen_clear_grid(screen);
-			screen->alternate = set;
+		} else if (screen->private_mode == '?' && value == 1049) {
+			screen_alternate(screen, set, 1);
+		} else if (screen->private_mode == '?' && (value == 47 || value == 1047)) {
+			screen_alternate(screen, set, 0);
 		}
 	}
 }
@@ -1090,8 +1071,8 @@ screen_reverse_index(
 
 /*
  * Moves the rows from top to bottom up by count, blanking the rows that
- * open at the bottom.  With keep, the whole screen scrolling up keeps the
- * rows that leave its top in the scrollback.
+ * open at the bottom.  With keep, the whole main screen scrolling up keeps
+ * the rows that leave its top in the scrollback.
  */
 static void
 screen_scroll_up(
@@ -1114,11 +1095,15 @@ screen_scroll_up(
 
 	/*
 	 * The whole screen's lines keep their numbers as they go into the
-	 * scrollback, so a range on them follows its text; a region's scroll
-	 * moves text under a range, which is dropped.
+	 * scrollback, so a range on them follows its text; a region's scroll,
+	 * and any scroll of the alternate screen, moves text under a range,
+	 * which is dropped.
 	 */
 	whole = 0;
-	if (keep && top == 0U && bottom + 1U == screen->rows)
+	if (keep &&
+	    !screen->alternate &&
+	    top == 0U &&
+	    bottom + 1U == screen->rows)
 		whole = 1;
 	if (whole) {
 		for (row = 0U; row < count; row++)
@@ -1164,6 +1149,67 @@ screen_scroll_down(
 	/* The rows that opened are blank. */
 	for (row = top; row < top + count; row++)
 		screen_erase(screen, row, 0U, screen->columns - 1U);
+}
+
+/* Lays one screen's cells out in a new size, keeping the cursor's row on it (columns and rows are bounded already). */
+static void
+screen_resize_grid(
+	struct terminal_screen *screen,
+	unsigned columns,
+	unsigned rows)
+{
+	static struct terminal_cell old[TERMINAL_MAX_COLUMNS * TERMINAL_MAX_ROWS];
+	unsigned old_columns;
+	unsigned old_rows;
+	unsigned copy_columns;
+	unsigned copy_rows;
+	unsigned row;
+
+	/* The top rows a lower grid pushes out, while the grid is still the old one. */
+	screen_shrink(screen, rows);
+
+	/* Keeps the old cells aside while the grid is laid out again. */
+	old_columns = screen->columns;
+	old_rows = screen->rows;
+	memcpy(old, screen->cells, (size_t)old_columns * old_rows * sizeof(old[0]));
+
+	/* Blanks the new grid. */
+	screen->columns = columns;
+	screen->rows = rows;
+	for (row = 0U; row < rows; row++)
+		screen_erase(screen, row, 0U, columns - 1U);
+
+	/* Copies back the part of the old grid that fits, row by row. */
+	copy_columns = columns;
+	if (old_columns < copy_columns)
+		copy_columns = old_columns;
+	copy_rows = rows;
+	if (old_rows < copy_rows)
+		copy_rows = old_rows;
+	for (row = 0U; row < copy_rows; row++)
+		memcpy(&screen->cells[row * columns], &old[row * old_columns], (size_t)copy_columns * sizeof(old[0]));
+
+	/* A higher grid takes rows back from the scrollback. */
+	screen_grow(screen, old_rows);
+
+	/* The cursor and the scrolling region stay inside the grid, and a wrap pending at the old margin is dropped. */
+	if (screen->cursor_column >= columns)
+		screen->cursor_column = columns - 1U;
+	if (screen->cursor_row >= rows)
+		screen->cursor_row = rows - 1U;
+	screen->wrap_pending = 0;
+	screen->scroll_top = 0U;
+	screen->scroll_bottom = rows - 1U;
+
+	/*
+	 * The rows were laid out again, so a range on them no longer names the
+	 * same text, and the view returns to the live screen.
+	 */
+	screen->range = 0;
+	screen->view = 0U;
+
+	/* The resized grid is drawn anew. */
+	screen->changed = 1;
 }
 
 /*
@@ -1317,39 +1363,104 @@ screen_range_moved(
 }
 
 /*
- * Empties the grid for the alternate screen (? 1049, ? 47, ? 1047): the
- * default colours, the cursor home and the whole grid scrolling, with the
- * scrollback kept and the view on the live screen.
+ * Takes the alternate screen (set) or leaves it, as xterm does.  Entering,
+ * the main screen's cells, cursor, saved place, pending wrap and colours are
+ * set aside and the alternate one starts empty, with the cursor and the
+ * colours as they were.  Leaving, all of them come back when the cursor is
+ * to (? 1049); otherwise (? 47, ? 1047) only the cells and the saved place
+ * do, the cursor and the colours staying as the program left them.  The
+ * scrolling region, the selection and the view are reset either way.
  */
 static void
-screen_clear_grid(
-	struct terminal_screen *screen)
+screen_alternate(
+	struct terminal_screen *screen,
+	int set,
+	int cursor)
 {
+	struct terminal_aside *aside;
 	unsigned row;
+	int along;
 
-	/* The state a new grid has. */
-	screen->foreground = TERMINAL_FOREGROUND;
-	screen->background = TERMINAL_BACKGROUND;
-	screen->inverse = 0;
-	screen->bold = 0;
-	screen->cursor_column = 0U;
-	screen->cursor_row = 0U;
-	screen->wrap_pending = 0;
-	screen->saved_column = 0U;
-	screen->saved_row = 0U;
-	screen->cursor_visible = 1;
+	/* The screen asked for is shown already: a program that asks twice keeps what it drew, or the screen it came back to. */
+	if (screen->alternate == set)
+		return;
+
+	/* The cursor and the colours go along on entering, and on leaving a mode that keeps them. */
+	aside = &screen->aside;
+	along = 0;
+	if (set)
+		along = 1;
+	else if (!cursor)
+		along = 1;
+
+	/* They are put where the exchange takes them from, with no wrap pending. */
+	if (along) {
+		aside->cursor_column = screen->cursor_column;
+		aside->cursor_row = screen->cursor_row;
+		aside->wrap_pending = 0;
+		aside->foreground = screen->foreground;
+		aside->background = screen->background;
+		aside->inverse = screen->inverse;
+		aside->bold = screen->bold;
+	}
+
+	/* Trades the two screens. */
+	screen_exchange(screen);
+	screen->alternate = set;
+
+	/* A screen just entered starts empty, with the home as its saved place. */
+	if (set) {
+		screen->saved_column = 0U;
+		screen->saved_row = 0U;
+		for (row = 0U; row < screen->rows; row++)
+			screen_erase(screen, row, 0U, screen->columns - 1U);
+	}
+
+	/* The whole grid scrolls; nothing is selected, and the live screen is shown and drawn anew. */
 	screen->scroll_top = 0U;
 	screen->scroll_bottom = screen->rows - 1U;
-
-	/* Every cell blank. */
-	for (row = 0U; row < screen->rows; row++)
-		screen_erase(screen, row, 0U, screen->columns - 1U);
-
-	/* Nothing selected, the live screen shown and drawn anew. */
 	screen->selected = 0;
 	screen->range = 0;
 	screen->view = 0U;
+	screen->view_offset = 0;
 	screen->changed = 1;
+}
+
+/* Trades what the screen shown has to itself with what is set aside: the cells, the cursor, the saved place, the pending wrap and the colours. */
+static void
+screen_exchange(
+	struct terminal_screen *screen)
+{
+	static struct terminal_aside shown;
+	struct terminal_aside *aside;
+
+	/* Holds what is shown, every cell of the grid's room whatever its size is now. */
+	memcpy(shown.cells, screen->cells, sizeof(shown.cells));
+	shown.cursor_column = screen->cursor_column;
+	shown.cursor_row = screen->cursor_row;
+	shown.saved_column = screen->saved_column;
+	shown.saved_row = screen->saved_row;
+	shown.wrap_pending = screen->wrap_pending;
+	shown.foreground = screen->foreground;
+	shown.background = screen->background;
+	shown.inverse = screen->inverse;
+	shown.bold = screen->bold;
+
+	/* Shows what was set aside. */
+	aside = &screen->aside;
+	memcpy(screen->cells, aside->cells, sizeof(screen->cells));
+	screen->cursor_column = aside->cursor_column;
+	screen->cursor_row = aside->cursor_row;
+	screen->saved_column = aside->saved_column;
+	screen->saved_row = aside->saved_row;
+	screen->wrap_pending = aside->wrap_pending;
+	screen->foreground = aside->foreground;
+	screen->background = aside->background;
+	screen->inverse = aside->inverse;
+	screen->bold = aside->bold;
+
+	/* Sets aside what was shown. */
+	*aside = shown;
 }
 
 /* Collects one byte of UTF-8 text, placing each complete character. */

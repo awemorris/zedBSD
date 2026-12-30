@@ -10174,8 +10174,9 @@ bind_window_fullscreen_left(
  * 3 says that a transition runs (the prelude asks for frames, and notes the elements' changes at each of them, until none does), 5 that
  * only animations that turn run (the prelude asks for a frame at each of their steps, as animationTick says), and 4 names
  * an element as 1 does after it went out of the document and came back (an animation it ran is cancelled, and it starts anew).  8 added
- * to 1 or 4 says that the element's animation is paused (its time, and so its events, stand still until it runs again).  serial is the
- * one of the animation named (the one its Animation object has), 0 for the other ops and for none.
+ * to 1 or 4 says that the element's animation is paused (its time, and so its events, stand still until it runs again).  16 or 32 added
+ * to 1 or 4 (the pseudo-element shifted by 4) say the animation is of the element's ::before or ::after.  serial is the one of the
+ * animation named (the one its Animation object has), 0 for the other ops and for none.
  */
 int
 bind_animation_sync(
@@ -10245,7 +10246,8 @@ bind_transition_begin(
 
 /*
  * Tells the prelude a property of an element that has a transition changed its value since the pass before: its name and number, the
- * transition's delay and duration in milliseconds, and the serial of the transition the motions run for it (0 when they run none).
+ * transition's delay and duration in milliseconds, and the serial of the transition the motions run for it (0 when they run none).  The
+ * number of one of the element's ::before or ::after has the pseudo-element above DOM_TRANSITION_PSEUDO_SHIFT.
  */
 int
 bind_transition_start(

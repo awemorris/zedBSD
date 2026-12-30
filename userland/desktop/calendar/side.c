@@ -54,7 +54,12 @@
 #define SIDE_MENU_OWN		(SIDE_MENU_COLOR + (int)CAL_PALETTE)
 #define SIDE_MENU_QUIET		(SIDE_MENU_OWN + 1)
 #define SIDE_MENU_DELETE	(SIDE_MENU_OWN + 2)
-#define SIDE_MENU_ITEMS		(SIDE_MENU_OWN + 3)
+#define SIDE_MENU_ALL		(SIDE_MENU_OWN + 3)
+#define SIDE_MENU_ITEMS		(SIDE_MENU_OWN + 4)
+
+/* The card shown while a copy of a calendar runs. */
+#define SIDE_ALL_WIDTH		280
+#define SIDE_ALL_HEIGHT		104
 
 /* The check in a filled box. */
 #define CAL_COLOR_WHITE		KL_RGB(0xffffff)
@@ -67,14 +72,20 @@ static int side_name_field(struct cal_view *view, struct kl_ui *ui, const struct
 static void side_name_start(struct cal_view *view, int naming, unsigned list, const char *name);
 static void side_name_stop(struct cal_view *view, struct kl_ui *ui);
 static void side_name_submit(struct cal_view *view, uint64_t now_us);
-static void side_made(struct cal_view *view, unsigned list);
 static void side_renamed(struct cal_view *view, const char *was, unsigned old, unsigned now);
 static void side_menu_open(struct cal_view *view, const char *key, size_t index, const struct kl_rect *row);
 static size_t side_menu_items(const struct cal_view *view, int items[SIDE_MENU_ITEMS]);
 static void side_menu_draw(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height);
-static void side_menu_place(const struct cal_view *view, int width, int height, size_t count, struct kl_rect *card);
+static void side_menu_place(const struct cal_view *view, int width, int height, int wide, size_t count, struct kl_rect *card);
+static int side_menu_wide(const struct cal_view *view, const struct kl_style *style);
 static void side_menu_item(const struct cal_view *view, const struct kl_style *style, int item, const struct kl_rect *rect);
 static void side_menu_act(struct cal_view *view, int item);
+static int side_all_can(const struct cal_view *view, size_t index);
+static void side_all_ask(struct cal_view *view, size_t index);
+static void side_all_question(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *window);
+static void side_all_running(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel, int width, int height);
+static void side_all_end(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *window);
+static void side_all_month(char *text, size_t size, const char *day);
 static int side_quiet(const struct cal_view *view, size_t index);
 static void side_ask_draw(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height, uint64_t now_us);
 static void side_remove(struct cal_view *view, unsigned list, uint64_t now_us);
@@ -262,7 +273,7 @@ cal_side_key(
 	int last;
 
 	side = &view->side;
-	if (side->asking)
+	if (side->asking || view->all.state == CAL_ALL_ASK || view->all.state == CAL_ALL_END)
 		return 1;
 	if (!side->menu)
 		return 0;
@@ -318,6 +329,120 @@ cal_side_context(
 	view->side.context_x = x;
 	view->side.context_y = y;
 	view->again = 1;
+}
+
+/*
+ * Readies a calendar of this computer just made: shown, its alerts told and
+ * its own color, as nothing is chosen for it yet.
+ */
+void
+cal_side_made(
+	struct cal_view *view,
+	unsigned list)
+{
+	char key[CAL_KEY_ROOM];
+
+	view->hidden &= ~((uint64_t)1 << list);
+	view->quiet &= ~((uint64_t)1 << list);
+	(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(list));
+	cal_model_show(key, 1);
+	cal_model_color_own(key);
+	cal_view_keep(view, CAL_CHOICE_SHOWN, key, NULL, 1, 0);
+	cal_view_keep(view, CAL_CHOICE_QUIET, key, NULL, 0, 0);
+	cal_view_keep(view, CAL_CHOICE_COLOR, key, NULL, 0, -1);
+	cal_log("LIST made");
+}
+
+/*
+ * Clears what was chosen for a calendar of this computer whose folder is
+ * gone, so that a later one of its name starts anew.
+ */
+void
+cal_side_gone(
+	struct cal_view *view,
+	unsigned list)
+{
+	char key[CAL_KEY_ROOM];
+	int there;
+
+	there = cal_list_there(list);
+	if (there)
+		return;
+	view->hidden &= ~((uint64_t)1 << list);
+	view->quiet &= ~((uint64_t)1 << list);
+	(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(list));
+	cal_model_color_own(key);
+	cal_view_keep(view, CAL_CHOICE_GONE, key, NULL, 0, 0);
+}
+
+/*
+ * Draws the card of a copy of a whole calendar: its questions over the window,
+ * and while it runs a small card at the foot of the panel (width 0: of the
+ * window).
+ */
+void
+cal_side_all(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *panel,
+	int width,
+	int height)
+{
+	struct kl_rect window;
+
+	window.x = 0;
+	window.y = 0;
+	window.width = width;
+	window.height = height;
+	view->all.card.width = 0;
+	if (view->all.state == CAL_ALL_ASK)
+		side_all_question(view, ui, style, &window);
+	else if (view->all.state == CAL_ALL_RUNNING)
+		side_all_running(view, ui, style, panel, width, height);
+	else if (view->all.state == CAL_ALL_END)
+		side_all_end(view, ui, style, &window);
+}
+
+/*
+ * Takes what the user asked of the copy of a calendar: CAL_ALL_START with the
+ * calendar's key, CAL_ALL_STOP, or 0.
+ */
+int
+cal_view_take_all(
+	struct cal_view *view,
+	char *key,
+	size_t size)
+{
+	int asked;
+
+	asked = view->all.asked;
+	view->all.asked = 0;
+	if (asked == CAL_ALL_START)
+		(void)snprintf(key, size, "%s", view->all.key);
+
+	return asked;
+}
+
+/*
+ * Takes how far the copy of a calendar is.  Its end is shown on the card; a
+ * copy stopped shows nothing.
+ */
+void
+cal_view_all(
+	struct cal_view *view,
+	const struct ca_all_state *state)
+{
+	if (view->all.state != CAL_ALL_RUNNING)
+		return;
+	view->all.progress = *state;
+	view->again = 1;
+	if (!state->finished)
+		return;
+	view->all.asked = 0;
+	view->all.state = CAL_ALL_END;
+	if (state->error == ECANCELED)
+		view->all.state = CAL_ALL_NONE;
 }
 
 /*
@@ -765,7 +890,7 @@ side_name_submit(
 	if (side->naming == CAL_NAMING_NEW) {
 		error = cal_store_make(side->name.text, &list);
 		if (error == 0)
-			side_made(view, list);
+			cal_side_made(view, list);
 	} else {
 		(void)snprintf(was, sizeof(was), "local/%s", cal_list_name(side->naming_list));
 		error = cal_store_rename(side->naming_list, side->name.text, &now);
@@ -787,25 +912,6 @@ side_name_submit(
 	side->name_bad = 1;
 	if (error != EINVAL)
 		cal_view_notice(view, kl_tr("The choice could not be saved."), now_us);
-}
-
-/* Shows a new folder, its alerts on and in its own color, whatever an older folder of its name was told. */
-static void
-side_made(
-	struct cal_view *view,
-	unsigned list)
-{
-	char key[CAL_KEY_ROOM];
-
-	view->hidden &= ~((uint64_t)1 << list);
-	view->quiet &= ~((uint64_t)1 << list);
-	(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(list));
-	cal_model_show(key, 1);
-	cal_model_color_own(key);
-	cal_view_keep(view, CAL_CHOICE_SHOWN, key, NULL, 1, 0);
-	cal_view_keep(view, CAL_CHOICE_QUIET, key, NULL, 0, 0);
-	cal_view_keep(view, CAL_CHOICE_COLOR, key, NULL, 0, -1);
-	cal_log("LIST made");
 }
 
 /* Carries a renamed folder's showing and alerts to its new number, and leaves the new name for the window to keep. */
@@ -893,6 +999,8 @@ side_menu_items(
 	items[count++] = SIDE_MENU_QUIET;
 	if (folder)
 		items[count++] = SIDE_MENU_DELETE;
+	if (view->side.menu_index >= CAL_LOCAL_MAX)
+		items[count++] = SIDE_MENU_ALL;
 
 	return count;
 }
@@ -920,6 +1028,8 @@ side_menu_draw(
 	unsigned color;
 	int chosen;
 	int code;
+	int wide;
+	int can;
 	int y;
 
 	side = &view->side;
@@ -944,7 +1054,8 @@ side_menu_draw(
 
 	/* The card. */
 	count = side_menu_items(view, items);
-	side_menu_place(view, width, height, count, &card);
+	wide = side_menu_wide(view, style);
+	side_menu_place(view, width, height, wide, count, &card);
 	kl_canvas_shadow(style->canvas, (float)card.x, (float)card.y + 2.0f, (float)card.width, (float)card.height, 10.0f, 10.0f, KL_RGBA(0x1f3a66, 40));
 	kl_canvas_round(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 10.0f, style->theme->panel);
 	kl_canvas_round_border(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 10.0f, 1.0f, style->theme->panel_edge);
@@ -971,7 +1082,10 @@ side_menu_draw(
 		}
 
 		/* The ground under the pointer or the keys, then the item. */
-		hit = kl_ui_hit(ui, CAL_ID_MENU, 2U + (uint32_t)code, &item);
+		hit = 0U;
+		can = code != SIDE_MENU_ALL || side_all_can(view, side->menu_index);
+		if (can)
+			hit = kl_ui_hit(ui, CAL_ID_MENU, 2U + (uint32_t)code, &item);
 		if ((hit & KL_HIT_HOT) != 0U || side->menu_at == (int)at)
 			kl_canvas_round(style->canvas, (float)item.x, (float)item.y, (float)item.width, (float)item.height, 8.0f, style->theme->hover);
 		side_menu_item(view, style, code, &item);
@@ -993,13 +1107,14 @@ side_menu_place(
 	const struct cal_view *view,
 	int width,
 	int height,
+	int wide,
 	size_t count,
 	struct kl_rect *card)
 {
 	const struct kl_rect *row;
 
 	row = &view->side.menu_row;
-	card->width = CAL_MENU_WIDTH;
+	card->width = wide;
 	card->height = (int)(count - CAL_PALETTE) * CAL_MENU_ROW + (int)(CAL_PALETTE / CAL_MENU_ACROSS) * CAL_MENU_ROW + 2 * CAL_MENU_PAD;
 	card->x = row->x;
 	if (card->x + card->width > width - 4)
@@ -1011,6 +1126,30 @@ side_menu_place(
 		card->y = row->y - card->height - 2;
 	if (card->y < 4)
 		card->y = 4;
+}
+
+/* How wide the menu's card is: an account's copy item may need more than the usual. */
+static int
+side_menu_wide(
+	const struct cal_view *view,
+	const struct kl_style *style)
+{
+	const char *words;
+	int wide;
+	int needed;
+
+	/* A calendar of this computer has the usual width. */
+	if (view->side.menu_index < CAL_LOCAL_MAX)
+		return CAL_MENU_WIDTH;
+
+	/* The copy item's words with the card's and the item's margins. */
+	words = kl_tr("Copy All to This Computer...");
+	needed = kl_text_width(style->text, words, strlen(words), 14U, 0) + 2 * CAL_MENU_PAD + 20;
+	wide = CAL_MENU_WIDTH;
+	if (needed > wide)
+		wide = needed;
+
+	return wide;
 }
 
 /* Draws one item of the menu in its rectangle. */
@@ -1029,6 +1168,7 @@ side_menu_item(
 	float x;
 	float y;
 	int quiet;
+	int can;
 
 	/* A color: a dot, ringed when it is the calendar's. */
 	if (item >= SIDE_MENU_COLOR && item < SIDE_MENU_OWN) {
@@ -1056,6 +1196,12 @@ side_menu_item(
 		words = kl_tr("Mute Alerts");
 		if (quiet)
 			words = kl_tr("Allow Alerts");
+		break;
+	case SIDE_MENU_ALL:
+		words = kl_tr("Copy All to This Computer...");
+		can = side_all_can(view, view->side.menu_index);
+		if (!can)
+			ink = style->theme->text_faint;
 		break;
 	default:
 		words = kl_tr("Delete...");
@@ -1105,11 +1251,239 @@ side_menu_act(
 		cal_view_keep(view, CAL_CHOICE_QUIET, key, NULL, !quiet, 0);
 		cal_log("LIST quiet=%d", !quiet);
 		break;
+	case SIDE_MENU_ALL:
+		side_all_ask(view, index);
+		break;
 	default:
 		view->side.asking = 1;
 		view->side.asking_list = (unsigned)index;
 		break;
 	}
+}
+
+/*
+ * Reports whether all of an account's calendar can be copied now: it holds
+ * events, no copy runs, and another calendar can be made.
+ */
+static int
+side_all_can(
+	const struct cal_view *view,
+	size_t index)
+{
+	const struct cal_calendar *calendars;
+	size_t count;
+	int room;
+
+	if (index < CAL_LOCAL_MAX || view->all.state != CAL_ALL_NONE)
+		return 0;
+	calendars = cal_picture_calendars(cal_model_take(), &count);
+	if (calendars == NULL || index >= count || calendars[index].events == 0U)
+		return 0;
+	room = cal_store_room();
+
+	return room;
+}
+
+/* Opens the question whether all of an account's calendar is copied. */
+static void
+side_all_ask(
+	struct cal_view *view,
+	size_t index)
+{
+	const struct cal_calendar *calendars;
+	const struct cal_calendar *calendar;
+	size_t count;
+	int can;
+
+	can = side_all_can(view, index);
+	if (!can)
+		return;
+	calendars = cal_picture_calendars(cal_model_take(), &count);
+	calendar = &calendars[index];
+	(void)snprintf(view->all.key, sizeof(view->all.key), "%s", calendar->key);
+	(void)snprintf(view->all.name, sizeof(view->all.name), "%s", calendar->name);
+	view->all.events = calendar->events;
+	(void)snprintf(view->all.from, sizeof(view->all.from), "%s", calendar->from);
+	(void)snprintf(view->all.to, sizeof(view->all.to), "%s", calendar->to);
+	view->all.state = CAL_ALL_ASK;
+	view->again = 1;
+	cal_log("COPY all asked events=%u", view->all.events);
+}
+
+/* Asks whether the calendar is copied, saying how many events are kept here and of when. */
+static void
+side_all_question(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *window)
+{
+	const char *labels[2];
+	const char *words;
+	char title[256];
+	char body[256];
+	char number[32];
+	char from[64];
+	char to[64];
+	int answer;
+
+	(void)kl_tr_format(title, sizeof(title), kl_tr("Copy \"{1}\" to this computer?"), view->all.name, NULL);
+	(void)snprintf(number, sizeof(number), "%u", view->all.events);
+	if (view->all.from[0] != '\0' && view->all.to[0] != '\0') {
+		side_all_month(from, sizeof(from), view->all.from);
+		side_all_month(to, sizeof(to), view->all.to);
+		words = kl_trn("{1} event is kept here, from {2} to {3}.", "{1} events are kept here, from {2} to {3}.", view->all.events);
+		(void)kl_tr_format(body, sizeof(body), words, number, from, to, NULL);
+	} else {
+		words = kl_trn("{1} event is kept here.", "{1} events are kept here.", view->all.events);
+		(void)kl_tr_format(body, sizeof(body), words, number, NULL);
+	}
+	labels[0] = kl_tr("Copy");
+	labels[1] = kl_tr("Cancel");
+	answer = kl_dialog(ui, style, CAL_ID_ALL, window, title, body, labels, 2);
+	if (answer < 0)
+		return;
+
+	/* Answered: "Copy" asks the window to start. */
+	view->all.state = CAL_ALL_NONE;
+	view->again = 1;
+	kl_ui_clear_focus(ui);
+	if (answer != 0)
+		return;
+	memset(&view->all.progress, 0, sizeof(view->all.progress));
+	view->all.progress.count = view->all.events;
+	view->all.asked = CAL_ALL_START;
+	view->all.state = CAL_ALL_RUNNING;
+}
+
+/* Draws how far the copy is, with a bar and "Stop". */
+static void
+side_all_running(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *panel,
+	int width,
+	int height)
+{
+	const struct ca_all_state *progress;
+	struct kl_rect card;
+	struct kl_rect button;
+	char line[96];
+	char done[32];
+	char count[32];
+	float bar;
+	float filled;
+	int clicked;
+
+	/* At the foot of the panel, or of the window when there is none. */
+	card.width = SIDE_ALL_WIDTH;
+	card.height = SIDE_ALL_HEIGHT;
+	card.x = width - card.width - 16;
+	card.y = height - card.height - 16;
+	if (panel->width > 0) {
+		card.width = panel->width - 16;
+		card.x = panel->x + 8;
+		card.y = panel->y + panel->height - card.height - 8;
+	}
+	view->all.card = card;
+	kl_canvas_shadow(style->canvas, (float)card.x, (float)card.y + 2.0f, (float)card.width, (float)card.height, 12.0f, 10.0f, KL_RGBA(0x1f3a66, 40));
+	kl_canvas_round(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 12.0f, style->theme->panel);
+	kl_canvas_round_border(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 12.0f, 1.0f, style->theme->panel_edge);
+	(void)kl_ui_hit_still(ui, CAL_ID_ALL, 1U, &card);
+
+	/* "{done} of {n}", the bar under it. */
+	progress = &view->all.progress;
+	(void)snprintf(done, sizeof(done), "%zu", progress->done);
+	(void)snprintf(count, sizeof(count), "%zu", progress->count);
+	(void)kl_tr_format(line, sizeof(line), kl_tr("{1} of {2}"), done, count, NULL);
+	(void)kl_text_draw_fit(style->text, style->canvas, card.x + 14, card.y + 26, line, 13U, 0, card.width - 28, style->theme->text);
+	bar = (float)(card.width - 28);
+	filled = 0.0f;
+	if (progress->count != 0U)
+		filled = bar * (float)progress->done / (float)progress->count;
+	kl_canvas_round(style->canvas, (float)card.x + 14.0f, (float)card.y + 40.0f, bar, 6.0f, 3.0f, style->theme->hover);
+	if (filled > 0.0f)
+		kl_canvas_round(style->canvas, (float)card.x + 14.0f, (float)card.y + 40.0f, filled, 6.0f, 3.0f, style->theme->accent);
+
+	button.width = kl_button_width(style, kl_tr("Stop"));
+	button.height = 32;
+	button.x = card.x + card.width - 14 - button.width;
+	button.y = card.y + card.height - 12 - button.height;
+	clicked = kl_button(ui, style, CAL_ID_ALL + 1U, &button, kl_tr("Stop"), 0U);
+	if (!clicked)
+		return;
+	view->all.asked = CAL_ALL_STOP;
+}
+
+/* Says what was copied and what was not, or why the whole failed, until "OK". */
+static void
+side_all_end(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *window)
+{
+	const struct ca_all_state *progress;
+	const char *labels[1];
+	const char *words;
+	char body[640];
+	char line[320];
+	char number[32];
+	size_t copied;
+	size_t length;
+	int answer;
+
+	progress = &view->all.progress;
+	body[0] = '\0';
+	if (progress->error != 0) {
+		words = kl_tr("The calendar could not be copied.");
+		if (progress->error == ENOSPC || progress->error == EDQUOT)
+			words = kl_tr("There is no room left on this computer.");
+		(void)snprintf(body, sizeof(body), "%s", words);
+	} else {
+		copied = progress->done - progress->left_out;
+		(void)snprintf(number, sizeof(number), "%zu", copied);
+		words = kl_trn("{1} event was copied to \"{2}\".", "{1} events were copied to \"{2}\".", (unsigned long)copied);
+		(void)kl_tr_format(body, sizeof(body), words, number, progress->name, NULL);
+		if (progress->left_out != 0U) {
+			(void)snprintf(number, sizeof(number), "%zu", progress->left_out);
+			words = kl_trn("{1} could not be copied.", "{1} could not be copied.", (unsigned long)progress->left_out);
+			(void)kl_tr_format(line, sizeof(line), words, number, NULL);
+			length = strlen(body);
+			(void)snprintf(body + length, sizeof(body) - length, "\n%s", line);
+		}
+		if (progress->lacking != 0U) {
+			(void)snprintf(number, sizeof(number), "%zu", progress->lacking);
+			words = kl_trn("{1} lacks some of its contents.", "{1} lack some of their contents.", (unsigned long)progress->lacking);
+			(void)kl_tr_format(line, sizeof(line), words, number, NULL);
+			length = strlen(body);
+			(void)snprintf(body + length, sizeof(body) - length, "\n%s", line);
+		}
+	}
+	labels[0] = kl_tr("OK");
+	answer = kl_dialog(ui, style, CAL_ID_ALL, window, kl_tr("Copy All to This Computer"), body, labels, 1);
+	if (answer < 0)
+		return;
+	view->all.state = CAL_ALL_NONE;
+	view->again = 1;
+	kl_ui_clear_focus(ui);
+}
+
+/* Writes the month of a day YYYYMMDD in words. */
+static void
+side_all_month(
+	char *text,
+	size_t size,
+	const char *day)
+{
+	char year[5];
+	int month;
+
+	memcpy(year, day, 4U);
+	year[4] = '\0';
+	month = (day[4] - '0') * 10 + (day[5] - '0');
+	(void)kl_tr_format(text, size, kl_trc("month of a year", "{1} {2}"), cal_month_label(month), year, NULL);
 }
 
 /* Reports whether a calendar of the picture has its alerts kept quiet. */
@@ -1192,19 +1566,14 @@ side_remove(
 	uint64_t now_us)
 {
 	size_t left;
-	int there;
 	int error;
 
 	left = 0;
 	error = cal_store_remove(list, &left);
 	cal_log("LIST removed error=%d left=%zu", error, left);
 
-	/* A folder gone leaves no bits for a folder of its name later. */
-	there = cal_list_there(list);
-	if (!there) {
-		view->hidden &= ~((uint64_t)1 << list);
-		view->quiet &= ~((uint64_t)1 << list);
-	}
+	/* A folder gone leaves nothing chosen for a folder of its name later. */
+	cal_side_gone(view, list);
 
 	if (error != 0)
 		cal_view_notice(view, kl_tr("Some events could not be deleted."), now_us);

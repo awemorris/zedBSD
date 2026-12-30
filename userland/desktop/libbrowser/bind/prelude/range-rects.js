@@ -9,6 +9,9 @@
       function add(text, first, last) {
         var list = native.textRects ? native.textRects(text, first, last) : null, i, r;
         if (!list) {
+          // Preserved line feeds alone are in no line's text: their place is the caret's before them, zero wide.
+          r = native.caretRect && /^\n+$/.test(text.data.substring(first, last)) ? native.caretRect(text, first) : null;
+          if (r) { out.push(new g.DOMRect(r[0], r[1], 0, r[2])); return; }
           r = native.nodeRect(text);
           if (r) out.push(new g.DOMRect(r[0], r[1], r[2], r[3]));
           return;

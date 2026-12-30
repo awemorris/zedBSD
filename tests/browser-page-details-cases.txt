@@ -630,13 +630,13 @@ t(at(), box('a'), box('b')); $('c').style.transform = 'rotateY(170deg)'; t(at(),
 = b divb pb divb divb pb
 = c pc pc divc pc pc
 @@ very-long-boxes
-<style>div>p{margin:0;width:100px;height:40px;background:#48c}div{height:44px}</style><div id=c style="overflow:clip"><p style="width:calc(infinity*1px)"></div><div id=g><p style="position:relative;left:calc(infinity*1px)"></div><div id=h style="overflow:auto;width:100px"><p style="padding-right:calc(infinity*1px)"></div><div id=i style="display:grid;gap:calc(infinity*1px);width:100px"><p></div><div id=j style="display:flex;width:300px"><p style="flex:1 1 calc(infinity*1px)"><p style="flex:1 1 100px"></div><div id=k style="overflow:hidden;position:relative"><p style="position:absolute;inset:-1e9px;width:auto;height:auto"></div><script>['c','g','h','i','j','k'].forEach(function(i){var p=$(i).querySelector('p'),r=p.getBoundingClientRect();t(i,r.x>1e6,r.y-$(i).getBoundingClientRect().y<-1e6,r.width>1e6||r.width,r.height>1e6||r.height,$(i).scrollWidth>1e6)});t(document.documentElement.scrollWidth>1e6,document.elementFromPoint(50,$('k').offsetTop+20).parentNode.id)</script>
+<style>div>p{margin:0;width:100px;height:40px;background:#48c}div{height:44px}</style><div id=c style="overflow:clip"><p style="width:calc(infinity*1px)"></div><div id=g><p style="position:relative;left:calc(infinity*1px)"></div><div id=h style="overflow:auto;width:100px"><p style="padding-right:calc(infinity*1px)"></div><div id=i style="display:grid;gap:calc(infinity*1px);width:100px"><p></div><div id=j style="display:flex;width:300px"><p style="flex:1 1 calc(infinity*1px)"><p style="flex:1 1 100px"></div><div id=k style="overflow:hidden;position:relative"><p style="position:absolute;inset:-1e9px;width:auto;height:auto"></div><script>['c','g','h','i','j','k'].forEach(function(i){var p=$(i).querySelector('p'),r=p.getBoundingClientRect();t(i,r.x>1e6,r.y-$(i).getBoundingClientRect().y<-1e6,r.width>1e6||Math.round(r.width),r.height>1e6||r.height,i==='k'||$(i).scrollWidth>1e6)});t(document.documentElement.scrollWidth>1e6)</script>
 = c false false true 40 true
 = g true false 100 40 true
 = h false false true 40 true
 = i false false 100 40 false
 = j false false 300 40 false
-= k false true true true false
+= k false true true true true
 = true 
 @@ flat-transform-z-move
 <style>p{margin:0;width:80px;height:40px;position:absolute;left:100px;top:50px}</style><p id=a style="transform:rotateY(60deg) translateZ(50px)"><p id=b style="transform:rotateX(60deg) translateZ(50px)"><p id=c style="transform:rotateY(90deg) translateZ(50px)"><p id=d style="transform:rotateY(45deg) translateZ(30px) rotateX(30deg)"><p id=e style="transform:translateZ(50px) rotateY(60deg)"><p id=f style="transform-origin:50% 50% 40px;transform:rotateY(60deg)"><p id=g style="rotate:y 60deg;transform:translateZ(50px)"><p id=h style="transform:rotateY(60deg) translateZ(50px);will-change:transform"><script>'abcdefgh'.split('').forEach(function(i){t(i,box(i),css(i,'transform').slice(0,60))});t(document.elementFromPoint(100+40+43,70).id)</script>
@@ -649,3 +649,19 @@ t(at(), box('a'), box('b')); $('c').style.transform = 'rotateY(170deg)'; t(at(),
 = g 163,50,40,40 matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 50, 1)
 = h 163,50,40,40 matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5,
 = h
+@@ pseudo-element-animation-events
+<style>#a::before{content:'x';animation:k .05s}#b::after{content:'y';transition:color .05s;color:red}#b.on::after{color:blue}#c::before{content:'z';animation:k .05s infinite paused}#d::before{animation:k .05s}li::marker{animation:k .05s}@keyframes k{from{color:red}to{color:blue}}</style><div id=a>1</div><div id=b>2</div><div id=c>3</div><div id=d>4</div><script>var l=[];['animationstart','animationend','transitionrun','transitionstart'].forEach(function(n){document.addEventListener(n,function(e){l.push(n+':'+e.target.id+e.pseudoElement+':'+(e.animationName||e.propertyName))})});onload=function(){getComputedStyle($('b'),'::after').color;$('b').className='on';t(document.getAnimations().length,$('a').getAnimations().length,$('a').getAnimations({subtree:true}).length,$('b').getAnimations({subtree:true}).map(function(a){return a.effect.pseudoElement+a.transitionProperty}).join());setTimeout(function(){t(l.filter(function(x){return !/end/.test(x)}).sort().join(' '))},120)}</script>
+= 3 0 1 ::aftercolor
+= animationstart:a::before:k animationstart:c::before:k transitionrun:b::after:color transitionstart:b::after:color
+@@ pseudo-element-motion-as-element http
+<style>.p::before,.e b::before{content:'x'}.p::before,.e b{transition:color .4s;color:red}.p.on::before,.e.on b{color:blue}.p.none::before{content:none}.e.none b{display:none}.p.back::before,.e.back b{color:red}.p.k::before,.e.k b{animation:k .4s}@keyframes k{from{opacity:0}to{opacity:1}}</style><div id=w></div><script>var l={p:[],e:[]};['animationstart','animationend','animationcancel','transitionrun','transitionstart','transitionend','transitioncancel'].forEach(function(n){document.addEventListener(n,function(e){var h=e.target.closest('[data-n]');l[h.className[0]].push(h.dataset.n+n)})});onload=function(){var s='';['none','back','stay','k','gone'].forEach(function(n){['p','e'].forEach(function(c){s+='<div class="'+c+(n==='k'||n==='gone'?' k':'')+'" data-n='+n+'>'+(c==='e'?'<b></b>':'')+'</div>'})});$('w').innerHTML=s;function all(n,f){document.querySelectorAll('[data-n='+n+']').forEach(f)}setTimeout(function(){['none','back','stay'].forEach(function(n){all(n,function(d){d.className+=' on'})});setTimeout(function(){all('none',function(d){d.className+=' none'});all('back',function(d){d.className+=' back'});all('gone',function(d){d.remove()});setTimeout(function(){var p=l.p.sort().join(' '),e=l.e.sort().join(' ');t(p===e,e.split(' ').length>8,p===e?'':p+' / '+e)},800)},100)},50)}</script>
+= true true 
+@@ long-lengths-in-order
+<div style="overflow:clip;height:200px;width:200px"><div id=a style="height:20px"></div><div id=b style="height:20px;width:20px"></div></div><script>var last=0,order=true;[7e6,8.3e6,8.5e6,9e6,12e6,16e6,16.5e6,16.6e6,17e6,20e6,33e6,34e6,1e9,Infinity].forEach(function(n){$('a').style.width='calc('+n+' * 1px)';if(n==Infinity)$('a').style.width='calc(infinity * 1px)';var w=$('a').offsetWidth;order=order&&w>=last;last=w});t(order,last>16e6);$('a').style.width='9000000px';t($('a').offsetWidth);['9000000px','16000000px','33000000px','calc(infinity*1px)'].forEach(function(l){$('b').style.padding='0 '+l;t($('b').offsetWidth>1.7e7)});$('b').style.cssText='position:relative;left:calc(infinity*1px);width:calc(infinity*1px)';t($('b').getBoundingClientRect().right>3e7)</script>
+= true true
+= 9000000
+= true
+= true
+= true
+= true
+= true

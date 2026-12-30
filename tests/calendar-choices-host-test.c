@@ -573,4 +573,27 @@ test_rename(
 	CHECK(cal_choices_shown(choices, "local/New", 1) == 1);
 	CHECK(cal_choices_first(choices) != NULL && strcmp(cal_choices_first(choices), "local/Kept") == 0);
 	cal_choices_close(choices);
+
+	/* A removed calendar's entry goes, and "first" when it was that one. */
+	make_path(path, sizeof(path), base, "forget", "calendar.json");
+	write_text(path, "{\"v\":1,\"first\":\"local/Gone\",\"calendars\":{\"local/Gone\":{\"hidden\":1,\"color\":\"#102030\",\"quiet\":1},\"local/Other\":{\"quiet\":1}}}");
+	choices = open_choices(path);
+	CHECK(cal_choices_forget(choices, "local/Gone") == 0);
+	color = 0U;
+	CHECK(cal_choices_color(choices, "local/Gone", &color) == 0);
+	CHECK(cal_choices_shown(choices, "local/Gone", 1) == 1);
+	CHECK(cal_choices_quiet(choices, "local/Gone") == 0);
+	CHECK(cal_choices_first(choices) == NULL);
+	CHECK(cal_choices_quiet(choices, "local/Other") == 1);
+	cal_choices_close(choices);
+	(void)read_text(path, text, sizeof(text));
+	CHECK(strstr(text, "local/Gone") == NULL);
+	CHECK(strstr(text, "\"first\"") == NULL);
+
+	/* Another "first" stays. */
+	write_text(path, "{\"v\":1,\"first\":\"local/Kept\",\"calendars\":{}}");
+	choices = open_choices(path);
+	CHECK(cal_choices_forget(choices, "local/Gone") == 0);
+	CHECK(cal_choices_first(choices) != NULL && strcmp(cal_choices_first(choices), "local/Kept") == 0);
+	cal_choices_close(choices);
 }

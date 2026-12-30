@@ -25,6 +25,7 @@
 
 #include "userland/desktop/drop-path/drop-path.h"
 #include "userland/desktop/paths.h"
+#include "userland/desktop/picture/png-write.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -152,6 +153,8 @@ static int main_canvas_make(void);
 static void main_state(struct iv_state *state);
 static void main_opened(void);
 static void main_share(void);
+static void main_undo(void);
+static void main_copy(void);
 static void main_openers(void);
 static void main_fullscreen(void);
 static void main_appearance_changed(void);
@@ -508,6 +511,10 @@ main_loop(
 
 		/* The image to the trash, or to an application of Open With, when asked (ws128-p005). */
 		main_share();
+
+		/* The image put back, or the one shown onto the clipboard, when asked. */
+		main_undo();
+		main_copy();
 
 		/* An image opened: its title and the recent files; the full screen asked for or given. */
 		main_opened();
@@ -959,6 +966,7 @@ main_state(
 	state->playing = main_app.playing;
 	state->fullscreen = main_app.fullscreen;
 	state->slideshow = main_app.slideshow;
+	state->can_undo = iv_share_can_undo();
 
 	/* Only an image that was decoded can be zoomed and turned. */
 	if (main_app.has_image &&
@@ -1083,6 +1091,111 @@ main_share(void)
 				iv_app_message(&main_app, "The application could not be started.", 3000U);
 		}
 	}
+}
+
+/* Puts the last image moved to the trash back and shows it, when asked. */
+static void
+main_undo(void)
+{
+	char path[IV_PATH_MAX];
+	int can;
+	int error;
+
+	/* Only when it was asked. */
+	if (!main_app.want_undo)
+		return;
+	main_app.want_undo = 0;
+
+	/* With nothing moved, nothing happens. */
+	can = iv_share_can_undo();
+	if (!can)
+		return;
+
+	/* The image back to where it was. */
+	error = iv_share_undo(path, sizeof(path));
+	if (error != 0)
+		snprintf(path, sizeof(path), "-");
+	iv_log("UNDO path=%s errno=%d", path, error);
+
+	/* Why it could not be put back. */
+	if (error == EEXIST) {
+		iv_app_message(&main_app, "There is another file with that name.", 3000U);
+		return;
+	}
+
+	/* One that left the trash is forgotten. */
+	if (error == ENOENT) {
+		iv_app_message(&main_app, "The image is no longer in the Trash.", 3000U);
+		return;
+	}
+
+	/* Any other failure can be tried again. */
+	if (error != 0) {
+		iv_app_message(&main_app, "The image could not be put back.", 3000U);
+		return;
+	}
+
+	/* A slideshow stops, the image is shown, and then the message that says so. */
+	iv_app_slideshow(&main_app, 0);
+	(void)iv_app_open(&main_app, path);
+	iv_app_message(&main_app, "Put back", 1500U);
+}
+
+/* Puts the image shown (an animated one's frame shown) on the clipboard as a PNG picture, when asked. */
+static void
+main_copy(void)
+{
+	const struct iv_image *image;
+	const uint32_t *pixels;
+	struct kl_drag_data item;
+	unsigned char *png;
+	size_t size;
+	int width;
+	int height;
+	int error;
+
+	/* Only when it was asked. */
+	if (!main_app.want_copy)
+		return;
+	main_app.want_copy = 0;
+
+	/* Only an image that was decoded. */
+	image = main_app.current;
+	if (!main_app.has_image || image == NULL || image->error != 0)
+		return;
+
+	/* The pixels shown, as the file is turned: neither the view's turns nor its scale. */
+	width = image->levels[0].width;
+	height = image->levels[0].height;
+	pixels = image->levels[0].pixels;
+	if (image->frame_count > 1U)
+		pixels = image->frames[main_app.frame];
+
+	/* The picture, written as a PNG in memory. */
+	png = NULL;
+	size = 0;
+	error = kl_picture_png(pixels, width, height, (size_t)width, &png, &size);
+
+	/* The clipboard takes its own copy. */
+	if (error == 0) {
+		item.type = "image/png";
+		item.data = png;
+		item.length = size;
+		error = kl_window_copy_items(main_window.kui, &item, 1U, 0U);
+	}
+
+	/* The memory goes; the log line the tests read. */
+	free(png);
+	iv_log("COPY width=%d height=%d bytes=%lu errno=%d", width, height, (unsigned long)size, error);
+
+	/* How it went. */
+	if (error != 0) {
+		iv_app_message(&main_app, "The image could not be copied.", 3000U);
+		return;
+	}
+
+	/* Succeeded: the image is on the clipboard. */
+	iv_app_message(&main_app, "Copied", 1500U);
 }
 
 /* Gives File > Open With the applications for the image shown (none without one). */

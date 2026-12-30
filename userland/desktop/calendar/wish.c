@@ -41,6 +41,7 @@ cal_wish_free(
 
 	free(wish->key);
 	free(wish->etag);
+	free(wish->raw);
 	ce_group_free(wish->group);
 	ce_event_free(wish->event);
 	free(wish);

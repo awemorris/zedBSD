@@ -15,8 +15,10 @@
  * as the window hands them over, and what the editor asks of the feed is
  * checked, with the feed's answers given by the test.  What is asked before
  * others are told, and what does not carry over to a new repeat, is checked
- * from a table and on the question page.  libkeiland's ui.c is included so
- * that the test finds a widget's place.
+ * from a table and on the question page.  The page of an event's copy is
+ * opened, and what it asks of the feed, what it lists as lacking and the
+ * folder it makes are checked.  libkeiland's ui.c is included so that the
+ * test finds a widget's place.
  *
  *     calendar-editor-host-test FONT FALLBACK PREFIX FOLDER
  *
@@ -30,11 +32,13 @@
 
 #include "userland/desktop/calendar/ask.h"
 #include "userland/desktop/calendar/calendar.h"
+#include "userland/desktop/calendar/core/copy.h"
 #include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/calendar/core/ical.h"
 #include "userland/desktop/calendar/core/recur.h"
 #include "userland/desktop/calendar/core/zone.h"
 #include "userland/desktop/calendar/editor.h"
+#include "userland/desktop/calendar/labels.h"
 #include "userland/desktop/calendar/model.h"
 #include "userland/desktop/calendar/wish.h"
 
@@ -45,6 +49,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 /* The window's largest size. */
 #define TEST_WIDTH	1280
@@ -125,6 +130,12 @@ static void test_case_parted(void);
 static void test_case_account(void);
 static void test_case_tell(void);
 static void test_case_more(void);
+static void test_case_copy(void);
+static void test_copy_local(void);
+static void test_copy_account(void);
+static unsigned test_list(const char *name);
+static int test_is_folder(const char *folder);
+static struct cal_wish *test_copy_press(uint32_t id);
 static struct ce_group *test_meeting(int meeting);
 static void test_person(struct ce_event *event, const char *name, const char *mail, int self, int host);
 static void test_account_open_case(void);
@@ -204,6 +215,7 @@ main(
 	test_case_tell();
 	test_case_buttons();
 	test_case_more();
+	test_case_copy();
 
 	printf("calendar-editor-host-test: %s\n", test_failures == 0 ? "PASS" : "FAIL");
 	return test_failures == 0 ? 0 : 1;
@@ -2133,4 +2145,233 @@ test_case_more(
 	(void)cal_more_words(CE_MORE_ATTACHMENTS | CE_MORE_ONLINE | CE_MORE_CATEGORIES, text, 40U);
 	test_expect("more-ja-cut", strcmp(text, "添付ファイル\xe2\x80\xa6") == 0);
 	kl_tr_close();
+}
+
+/* An event is copied: what the page asks of the feed, and what it does with the feed's answers. */
+static void
+test_case_copy(
+	void)
+{
+	test_new_store("copy");
+	test_account_calendars();
+	test_view.copying.offered = 1;
+	test_copy_local();
+	test_copy_account();
+	test_view.copying.offered = 0;
+	test_view.editing = 0;
+	test_frame();
+}
+
+/* This computer's event: a folder, a new one that goes again when the copy is not kept. */
+static void
+test_copy_local(
+	void)
+{
+	struct kl_rect rect;
+	struct cal_wish *wish;
+	struct cal_date span[2];
+	char path[1400];
+	unsigned work;
+	size_t length;
+	FILE *file;
+	int found;
+	int good;
+	int error;
+
+	test_put("Work", "a", "SUMMARY:Alone\r\nDTSTART:20261008T100000\r\nDTEND:20261008T110000\r\n");
+	test_put("Personal", "b", "SUMMARY:Other\r\nDTSTART:20261012T100000\r\nDTEND:20261012T110000\r\n");
+	work = test_list("Personal");
+	memset(span, 0, sizeof(span));
+	test_open_turn(2026, 10, 8);
+	test_press(CAL_ID_COPY_OPEN);
+	test_picture("copy-places");
+	test_picture_in("ja", "copy-places-ja");
+	found = test_find(CAL_ID_COPY_ROW + CAL_LOCAL_MAX, &rect);
+	test_expect("copy-account-row", found);
+	found = test_find(CAL_ID_COPY_ROW + CAL_LOCAL_MAX + 1U, &rect);
+	test_expect("copy-read-only-row", !found);
+
+	/* A folder of this computer, with the event's file. */
+	wish = test_copy_press(CAL_ID_COPY_ROW + work);
+	length = wish != NULL ? strlen(wish->folder) : 0U;
+	good = wish != NULL && wish->kind == CAL_WISH_COPY && length > 9U && strcmp(wish->folder + length - 9U, "/Personal") == 0;
+	test_expect("copy-local-wish", good && wish->calendar[0] == '\0' && wish->agreed == 0 && wish->lacks == 0U);
+	test_expect("copy-local-file", wish != NULL && wish->raw != NULL && strstr(wish->raw, "SUMMARY:Alone") != NULL && wish->group != NULL);
+	cal_wish_free(wish);
+	cal_view_copied(&test_view, 0, 0U, NULL, test_now);
+	test_frame();
+	test_expect("copy-said", strcmp(test_view.notice, "Copied to Personal.") == 0 && test_view.editing && test_view.edit_page == CAL_PAGE_MAIN);
+
+	/* What it lacks is listed, and nothing more when cancelled; the new folder goes. */
+	test_press(CAL_ID_COPY_OPEN);
+	wish = test_copy_press(CAL_ID_COPY_NEW);
+	test_expect("copy-new-folder", wish != NULL && test_is_folder("New Calendar"));
+	cal_wish_free(wish);
+	span[0].year = 2026;
+	span[0].month = 9;
+	span[1].year = 2027;
+	span[1].month = 4;
+	cal_view_copied(&test_view, EAGAIN, CE_COPY_CUT | CE_COPY_PEOPLE | CE_COPY_SPAN | CAL_COPY_OTHER, span, test_now);
+	test_frame();
+	test_picture("copy-lacks");
+	test_picture_in("ja", "copy-lacks-ja");
+	found = test_find(CAL_ID_COPY_AGREE, &rect);
+	test_expect("copy-lacks-listed", found && test_is_folder("New Calendar"));
+	test_press(CAL_ID_COPY_CANCEL);
+	test_expect("copy-cancel", test_view.edit_page == CAL_PAGE_MAIN && !test_is_folder("New Calendar"));
+
+	/* The way back does the same. */
+	test_press(CAL_ID_COPY_OPEN);
+	wish = test_copy_press(CAL_ID_COPY_NEW);
+	cal_wish_free(wish);
+	cal_view_copied(&test_view, EAGAIN, CE_COPY_PEOPLE, NULL, test_now);
+	test_frame();
+	test_press(CAL_ID_EDIT_BACK);
+	test_expect("copy-back", test_view.edit_page == CAL_PAGE_MAIN && !test_is_folder("New Calendar"));
+
+	/* A copy that cannot be written says so and leaves no folder. */
+	test_press(CAL_ID_COPY_OPEN);
+	wish = test_copy_press(CAL_ID_COPY_NEW);
+	cal_wish_free(wish);
+	cal_view_copied(&test_view, ENOSPC, 0U, NULL, test_now);
+	test_frame();
+	test_expect("copy-no-room", strcmp(test_view.notice, "There is no room left to keep the event.") == 0 && !test_is_folder("New Calendar"));
+
+	/* Agreeing sends the same again with what was shown. */
+	test_press(CAL_ID_COPY_OPEN);
+	wish = test_copy_press(CAL_ID_COPY_NEW);
+	cal_wish_free(wish);
+	cal_view_copied(&test_view, EAGAIN, CE_COPY_MORE, NULL, test_now);
+	test_frame();
+	wish = test_copy_press(CAL_ID_COPY_AGREE);
+	test_expect("copy-agreed", wish != NULL && wish->agreed == (int)CE_COPY_MORE && test_is_folder("New Calendar"));
+	cal_wish_free(wish);
+	cal_view_copied(&test_view, 0, 0U, NULL, test_now);
+	test_frame();
+	test_expect("copy-kept", strcmp(test_view.notice, "Copied to New Calendar.") == 0 && test_is_folder("New Calendar"));
+
+	/* A folder something else came into meanwhile stays, with what came. */
+	test_press(CAL_ID_COPY_OPEN);
+	wish = test_copy_press(CAL_ID_COPY_NEW);
+	cal_wish_free(wish);
+	(void)snprintf(path, sizeof(path), "%s/New Calendar 2/came.ics", test_root);
+	file = fopen(path, "wb");
+	if (file == NULL)
+		exit(2);
+	fprintf(file, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:came\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:20261020T100000\r\nSUMMARY:Came\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+	(void)fclose(file);
+	cal_view_copied(&test_view, EAGAIN, CE_COPY_PEOPLE, NULL, test_now);
+	test_frame();
+	test_press(CAL_ID_COPY_CANCEL);
+	error = access(path, F_OK);
+	test_expect("copy-folder-filled-stays", test_is_folder("New Calendar 2") && error == 0);
+
+	/* A change not saved is not copied, so nothing may be chosen. */
+	test_press(CAL_ID_EDIT_TITLE);
+	test_key(TEST_KEY_A, 0U);
+	test_expect("copy-unsaved-changed", test_view.edit_changed);
+	test_press(CAL_ID_COPY_OPEN);
+	test_picture("copy-unsaved");
+	found = test_find(CAL_ID_COPY_ROW + work, &rect);
+	test_expect("copy-unsaved-row", !found);
+	found = test_find(CAL_ID_COPY_NEW, &rect);
+	test_expect("copy-unsaved-new", !found);
+	test_press(CAL_ID_EDIT_BACK);
+	test_view.editing = 0;
+	test_frame();
+}
+
+/* An account's event, one only read, goes to this computer or an account; a repeat no rule holds only here. */
+static void
+test_copy_account(
+	void)
+{
+	struct ce_group *group;
+	struct cal_wish *wish;
+	struct kl_rect rect;
+	unsigned home;
+	int found;
+	int spans;
+
+	home = test_list("Personal");
+	group = test_account_group(TEST_ACCOUNT_ONCE);
+	test_account_show(group, 8, 0U, 0, 0);
+	found = test_find(CAL_ID_COPY_OPEN, &rect);
+	test_expect("copy-read-only-event", found);
+	test_picture("copy-button");
+	test_picture_in("ja", "copy-button-ja");
+	test_press(CAL_ID_COPY_OPEN);
+	wish = test_copy_press(CAL_ID_COPY_ROW + CAL_LOCAL_MAX + 2U);
+	test_expect("copy-account-wish", wish != NULL && wish->kind == CAL_WISH_COPY && strcmp(wish->calendar, "two/team") == 0 && wish->folder[0] == '\0' && strcmp(wish->source, "acc/work") == 0 && wish->key != NULL && strcmp(wish->key, "key1") == 0);
+	cal_wish_free(wish);
+	cal_view_copied(&test_view, 0, 0U, NULL, test_now);
+	test_frame();
+	test_expect("copy-account-said", strcmp(test_view.notice, "Copied to Team.") == 0);
+	test_view.editing = 0;
+	test_frame();
+	ce_group_free(group);
+
+	group = test_account_group(TEST_ACCOUNT_SERIES "RRULE:FREQ=MONTHLY\r\n");
+	spans = cal_copy_spans(group);
+	test_expect("copy-span", spans == 1);
+	test_account_show(group, 8, CE_CAN_CHANGE, 1, 0);
+	test_press(CAL_ID_COPY_OPEN);
+	test_picture("copy-span");
+	test_picture_in("ja", "copy-span-ja");
+	found = test_find(CAL_ID_COPY_ROW + CAL_LOCAL_MAX, &rect);
+	test_expect("copy-span-account", !found);
+	found = test_find(CAL_ID_COPY_ROW + home, &rect);
+	test_expect("copy-span-local", found);
+	test_press(CAL_ID_EDIT_BACK);
+	test_view.editing = 0;
+	test_frame();
+	ce_group_free(group);
+}
+
+/* The number of this computer's calendar of a name. */
+static unsigned
+test_list(
+	const char *name)
+{
+	unsigned lists[CAL_LOCAL_MAX];
+	const char *label;
+	size_t count;
+	size_t at;
+	int different;
+
+	count = cal_lists_sorted(lists);
+	for (at = 0U; at < count; at++) {
+		label = cal_list_label(lists[at]);
+		different = strcmp(label, name);
+		if (different == 0)
+			return lists[at];
+	}
+	printf("FAIL no calendar %s\n", name);
+	test_failures++;
+	return 0U;
+}
+
+/* Tells whether the store has a folder of a name. */
+static int
+test_is_folder(
+	const char *folder)
+{
+	char path[1400];
+	struct stat status;
+	int error;
+
+	(void)snprintf(path, sizeof(path), "%s/%s", test_root, folder);
+	error = stat(path, &status);
+
+	return error == 0;
+}
+
+/* Presses a place of the copy page and takes the wish it makes. */
+static struct cal_wish *
+test_copy_press(
+	uint32_t id)
+{
+	test_press(id);
+
+	return test_account_wish();
 }

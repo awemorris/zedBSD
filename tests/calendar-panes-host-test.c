@@ -550,11 +550,15 @@ int
 cf_put_done(
 	struct cf_feed *feed,
 	int *error,
-	int *half)
+	int *half,
+	unsigned *lacks,
+	struct cal_date *span)
 {
 	UNUSED_PARAMETER(feed);
 	UNUSED_PARAMETER(error);
 	UNUSED_PARAMETER(half);
+	UNUSED_PARAMETER(lacks);
+	UNUSED_PARAMETER(span);
 	return 0;
 }
 
@@ -584,6 +588,74 @@ cf_settle_done(
 	UNUSED_PARAMETER(error);
 	UNUSED_PARAMETER(half);
 	return 0;
+}
+
+/*
+ * Stubs for the copy of a whole calendar: there is no feed, so none starts.
+ */
+void *
+cf_view_hold(
+	const struct cf_snapshot *snapshot,
+	size_t calendar)
+{
+	UNUSED_PARAMETER(snapshot);
+	UNUSED_PARAMETER(calendar);
+	return NULL;
+}
+
+void
+cf_view_release(
+	void *held)
+{
+	UNUSED_PARAMETER(held);
+}
+
+int
+ca_all_start(
+	const char *root,
+	const struct ca_calendar *calendar,
+	void (*notify)(void *context),
+	void *context,
+	struct ca_all **all)
+{
+	UNUSED_PARAMETER(root);
+	UNUSED_PARAMETER(calendar);
+	UNUSED_PARAMETER(notify);
+	UNUSED_PARAMETER(context);
+	*all = NULL;
+	return ENOENT;
+}
+
+void
+ca_all_get(
+	struct ca_all *all,
+	struct ca_all_state *state)
+{
+	UNUSED_PARAMETER(all);
+	memset(state, 0, sizeof(*state));
+}
+
+void
+ca_all_stop(
+	struct ca_all *all)
+{
+	UNUSED_PARAMETER(all);
+}
+
+void
+ca_all_close(
+	struct ca_all *all)
+{
+	UNUSED_PARAMETER(all);
+}
+
+void
+ca_all_sweep(
+	const char *root,
+	int64_t now)
+{
+	UNUSED_PARAMETER(root);
+	UNUSED_PARAMETER(now);
 }
 
 /*
@@ -731,6 +803,16 @@ cal_choices_rename(
 	UNUSED_PARAMETER(choices);
 	UNUSED_PARAMETER(from);
 	UNUSED_PARAMETER(to);
+	return 0;
+}
+
+int
+cal_choices_forget(
+	struct cal_choices *choices,
+	const char *key)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
 	return 0;
 }
 

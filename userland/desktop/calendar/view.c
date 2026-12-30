@@ -405,6 +405,7 @@ cal_view_release(
 
 	/* The event the editor opened. */
 	editor_release(view);
+	cal_copy_release(view);
 }
 
 /*
@@ -677,7 +678,8 @@ cal_view_draw(
 	if (sheet && layout.panel.width == 0)
 		cal_sheet_over(view, ui, style, &layout.main, now_us);
 
-	/* The sidebar's menu and question, over the cards. */
+	/* The copy of a whole calendar, then the sidebar's menu and question, over the cards. */
+	cal_side_all(view, ui, style, &layout.panel, width, height);
 	cal_side_menu(view, ui, style, width, height, now_us);
 
 	/* A kind of event being dragged, over everything. */
@@ -887,6 +889,8 @@ cal_view_popup(
 {
 	if (view->side.menu || view->side.asking || view->side.context)
 		return 1;
+	if (view->all.state == CAL_ALL_ASK || view->all.state == CAL_ALL_END)
+		return 1;
 
 	/* Nothing over the window. */
 	return 0;
@@ -948,6 +952,13 @@ cal_view_take_wish(
 	struct cal_view *view,
 	struct cal_wish **wish)
 {
+	int taken;
+
+	/* A copy's first: it was chosen on a page that stays open. */
+	taken = cal_copy_take(view, wish);
+	if (taken)
+		return 1;
+
 	return editor_take_wish(view, wish);
 }
 
@@ -1077,7 +1088,7 @@ cal_view_desk_only(
 
 	/* A cell sinking, a drag or a menu over the window needs the whole frame. */
 	popup = cal_view_popup(view);
-	if (view->sinking || view->dragging >= 0 || popup)
+	if (view->sinking || view->dragging >= 0 || popup || view->all.state != CAL_ALL_NONE)
 		return 0;
 
 	/* The last frame kept what is under the desk calendar. */
@@ -3740,6 +3751,11 @@ cal_view_drag_begin(
 	/* Nothing is taken up under a menu or a question. */
 	popup = cal_view_popup(view);
 	if (view->dragging >= 0 || popup)
+		return 0;
+
+	/* Nor from under the card of a copy. */
+	rect = &view->all.card;
+	if (x >= rect->x && x < rect->x + rect->width && y >= rect->y && y < rect->y + rect->height)
 		return 0;
 
 	for (i = 0; i < view->drag_source_count; i++) {

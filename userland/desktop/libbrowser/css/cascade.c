@@ -1586,6 +1586,9 @@ static int cascade_hint_hex_digit(uint16_t unit);
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_url(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_math(struct wb_units *units, const struct dom_element *element);
+static int cascade_hint_math_size(const struct vm_string *value);
+static int cascade_hint_math_level(struct wb_units *units, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_math(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_size(struct wb_units *units, const char *property, const struct vm_string *value);
@@ -8924,6 +8927,7 @@ cascade_compute(
 		style->text_emphasis_left = parent->text_emphasis_left;
 		style->white_space = parent->white_space;
 		style->text_wrap_style = parent->text_wrap_style;
+		style->text_spacing_trim = parent->text_spacing_trim;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
 		style->line_break = parent->line_break;
@@ -10384,6 +10388,7 @@ css_initial_style(
 	style->text_align_last = CSS_TEXT_ALIGN_AUTO;
 	style->white_space = CSS_WHITE_SPACE_NORMAL;
 	style->text_wrap_style = CSS_TEXT_WRAP_STYLE_AUTO;
+	style->text_spacing_trim = CSS_TEXT_SPACING_TRIM_NORMAL;
 	style->text_transform = CSS_TEXT_TRANSFORM_NONE;
 	style->text_overflow = CSS_TEXT_OVERFLOW_CLIP;
 	style->appearance = CSS_APPEARANCE_AUTO;
@@ -12340,11 +12345,13 @@ cascade_presentational(
 		}
 	}
 
-	/* A MathML element's dir attribute is a presentational hint that sets its direction. */
+	/* A MathML element's dir attribute is a presentational hint that sets its direction, and others set its looks. */
 	if (error == 0 && element->ns == DOM_NS_MATHML) {
 		value = dom_attribute_ascii(element, "dir");
 		if (value != NULL)
 			error = cascade_hint_keywords(&units, value, cascade_direction);
+		if (error == 0)
+			error = cascade_hint_math(&units, element);
 	}
 
 	/* A line break's clear attribute clears the floats beside it. */
@@ -13898,6 +13905,161 @@ cascade_hint_value(
 		error = wb_units_append_code_point(units, vm_string_at(value, index));
 	if (error == 0)
 		error = cascade_hint_ascii(units, ";");
+	return error;
+}
+
+/* Writes the hints of a MathML element's mathcolor, mathbackground, mathsize and scriptlevel attributes (MathML Core). */
+static int
+cascade_hint_math(
+	struct wb_units *units,
+	const struct dom_element *element)
+{
+	const struct vm_string *value;
+	int sized;
+	int error;
+
+	/* The colors are CSS colors. */
+	error = 0;
+	value = dom_attribute_ascii(element, "mathcolor");
+	if (value != NULL)
+		error = cascade_hint_value(units, "color", value);
+	value = dom_attribute_ascii(element, "mathbackground");
+	if (error == 0 && value != NULL)
+		error = cascade_hint_value(units, "background-color", value);
+
+	/* A size is a length or a percentage: not one of font-size's keywords. */
+	value = dom_attribute_ascii(element, "mathsize");
+	if (error == 0 && value != NULL) {
+		sized = cascade_hint_math_size(value);
+		if (sized)
+			error = cascade_hint_value(units, "font-size", value);
+	}
+
+	/* A level of scripts is a math-depth. */
+	value = dom_attribute_ascii(element, "scriptlevel");
+	if (error == 0 && value != NULL)
+		error = cascade_hint_math_level(units, value);
+
+	/* Reports whether the declarations were written. */
+	return error;
+}
+
+/*
+ * Tells whether a mathsize is a length, a percentage or a math function:
+ * not a keyword, and not a number without a unit other than zero.  The CSS
+ * of font-size refuses what else is wrong (a negative length).
+ */
+static int
+cascade_hint_math_size(
+	const struct vm_string *value)
+{
+	static const char *const functions[] = { "calc(", "min(", "max(", "clamp(" };
+	size_t first;
+	size_t last;
+	size_t at;
+	size_t index;
+	size_t length;
+	uint16_t unit;
+	int nonzero;
+	int white;
+
+	/* The value without the white space around it. */
+	first = 0;
+	white = 1;
+	while (first < value->length && white) {
+		white = cascade_hint_white(vm_string_at(value, first));
+		if (white)
+			first++;
+	}
+	last = value->length;
+	white = 1;
+	while (last > first && white) {
+		white = cascade_hint_white(vm_string_at(value, last - 1U));
+		if (white)
+			last--;
+	}
+	if (first == last)
+		return 0;
+
+	/* A math function's name, in any case. */
+	for (at = 0; at < sizeof(functions) / sizeof(functions[0]); at++) {
+		length = strlen(functions[at]);
+		if (last - first <= length)
+			continue;
+		for (index = 0; index < length; index++) {
+			unit = vm_string_at(value, first + index);
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit + ('a' - 'A'));
+			if (unit != (unsigned char)functions[at][index])
+				break;
+		}
+		if (index == length)
+			return 1;
+	}
+
+	/* Else a number, after its sign. */
+	unit = vm_string_at(value, first);
+	if ((unit == '+' || unit == '-') && first + 1U < last)
+		unit = vm_string_at(value, first + 1U);
+	if ((unit < '0' || unit > '9') && unit != '.')
+		return 0;
+
+	/* One that ends in a digit has no unit, and then only zero is a length. */
+	unit = vm_string_at(value, last - 1U);
+	if ((unit < '0' || unit > '9') && unit != '.')
+		return 1;
+	nonzero = 0;
+	for (index = first; index < last; index++) {
+		unit = vm_string_at(value, index);
+		if (unit >= '1' && unit <= '9')
+			nonzero = 1;
+	}
+	return !nonzero;
+}
+
+/*
+ * Writes the math-depth of a scriptlevel: an integer of a few digits, which
+ * with a sign is added to the parent's and without one is the level itself.
+ * Anything else (white space among it) is not a hint.
+ */
+static int
+cascade_hint_math_level(
+	struct wb_units *units,
+	const struct vm_string *value)
+{
+	size_t index;
+	size_t digits;
+	uint16_t unit;
+	int added;
+	int error;
+
+	/* A sign, then one to five digits and nothing else. */
+	added = 0;
+	index = 0;
+	if (value->length != 0) {
+		unit = vm_string_at(value, 0);
+		if (unit == '+' || unit == '-') {
+			added = 1;
+			index = 1;
+		}
+	}
+	digits = value->length - index;
+	if (digits == 0 || digits > 5U)
+		return 0;
+	for (; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit < '0' || unit > '9')
+			return 0;
+	}
+
+	/* The declaration: a level with a sign is add() of it. */
+	error = cascade_hint_ascii(units, added ? "math-depth:add(" : "math-depth:");
+	for (index = 0; index < value->length && error == 0; index++)
+		error = wb_units_append_code_point(units, vm_string_at(value, index));
+	if (error == 0)
+		error = cascade_hint_ascii(units, added ? ");" : ";");
+
+	/* Reports whether the declaration was written. */
 	return error;
 }
 
@@ -25577,7 +25739,7 @@ cascade_share_put_name(
 /*
  * Tells whether an attribute of an element may make one of its presentational hints (what cascade_presentational reads), by
  * its name: an HTML element's old attributes, an SVG element's presentation attributes (its geometry attributes among them), a
- * MathML element's dir.  Such an attribute is in the element's key, so the elements of one key make the same hints (one
+ * MathML element's dir, mathcolor, mathbackground, mathsize and scriptlevel.  Such an attribute is in the element's key, so the elements of one key make the same hints (one
  * whose value makes no declaration is in it too, which only parts keys).
  */
 static int
@@ -25592,6 +25754,7 @@ cascade_share_hint_named(
 		"topmargin", "leftmargin", "marginwidth", "marginheight"
 	};
 	static const char *const geometry[] = { "x", "y", "cx", "cy", "r", "rx", "ry", "width", "height" };
+	static const char *const math[] = { "dir", "mathcolor", "mathbackground", "mathsize", "scriptlevel" };
 	size_t at;
 
 	/* Only an attribute in no namespace makes a hint. */
@@ -25607,8 +25770,13 @@ cascade_share_hint_named(
 			return 1;
 		return cascade_svg_hint_of(attribute->name) >= 0;
 	}
-	if (element->ns == DOM_NS_MATHML)
-		return vm_string_equal_ascii(attribute->name, "dir");
+	if (element->ns == DOM_NS_MATHML) {
+		for (at = 0; at < sizeof(math) / sizeof(math[0]); at++) {
+			if (vm_string_equal_ascii(attribute->name, math[at]))
+				return 1;
+		}
+		return 0;
+	}
 	if (element->ns != DOM_NS_HTML)
 		return 0;
 	for (at = 0; at < sizeof(names) / sizeof(names[0]); at++) {
@@ -27087,6 +27255,7 @@ cascade_apply(
 		    property == CSS_PROP_WHITE_SPACE_COLLAPSE ||
 		    property == CSS_PROP_TEXT_WRAP_MODE ||
 		    property == CSS_PROP_TEXT_WRAP_STYLE ||
+		    property == CSS_PROP_TEXT_SPACING_TRIM ||
 		    property == CSS_PROP_TEXT_TRANSFORM ||
 		    property == CSS_PROP_WORD_BREAK ||
 		    property == CSS_PROP_LINE_BREAK ||
@@ -28004,6 +28173,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_TEXT_WRAP_STYLE:
 		style->text_wrap_style = value->keyword;
+		break;
+	case CSS_PROP_TEXT_SPACING_TRIM:
+		style->text_spacing_trim = (uint8_t)value->keyword;
 		break;
 	case CSS_PROP_TEXT_DECORATION_LINE:
 		style->text_decoration_line = value->keyword;
@@ -29465,6 +29637,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_WRAP_STYLE:
 		style->text_wrap_style = parent->text_wrap_style;
+		break;
+	case CSS_PROP_TEXT_SPACING_TRIM:
+		style->text_spacing_trim = parent->text_spacing_trim;
 		break;
 	case CSS_PROP_TEXT_DECORATION_LINE:
 		style->text_decoration_line = parent->text_decoration_line;

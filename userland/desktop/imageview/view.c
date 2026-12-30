@@ -1043,6 +1043,15 @@ iv_app_action(
 		if (app->has_image && app->current != NULL)
 			app->want_wallpaper = 1;
 		break;
+	case IV_ACTION_UNDO:
+		/* The window puts the last image moved to the trash back, on an empty window too. */
+		app->want_undo = 1;
+		break;
+	case IV_ACTION_COPY:
+		/* The window puts an image that was decoded on the clipboard. */
+		if (app->has_image && app->current != NULL && app->current->error == 0)
+			app->want_copy = 1;
+		break;
 	case IV_ACTION_NONE:
 		break;
 	}
@@ -1684,6 +1693,16 @@ view_key(
 		if (control)
 			iv_app_action(app, IV_ACTION_OPEN);
 		break;
+	case IV_KEY_Z:
+		/* Ctrl+Z takes back the last move to the trash. */
+		if (control && !shift)
+			iv_app_action(app, IV_ACTION_UNDO);
+		break;
+	case IV_KEY_C:
+		/* Ctrl+C copies the image shown. */
+		if (control && !shift)
+			iv_app_action(app, IV_ACTION_COPY);
+		break;
 	case IV_KEY_W:
 		/* Ctrl+W closes the image. */
 		if (control)
@@ -1798,6 +1817,8 @@ view_toggle_key(
 	case IV_KEY_0:
 	case IV_KEY_1:
 	case IV_KEY_O:
+	case IV_KEY_Z:
+	case IV_KEY_C:
 	case IV_KEY_W:
 	case IV_KEY_Q:
 	case IV_KEY_SPACE:

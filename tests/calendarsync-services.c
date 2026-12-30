@@ -8,23 +8,31 @@
 /*
  * The addresses of calendarsync in its host tests, linked in place of
  * calendarsync/services.c: the base, the host and the certificate authority
- * of a fake service come from the environment.
+ * of a fake service come from the environment.  A fake Google Calendar is
+ * served when CALENDARSYNC_GOOGLE_BASE names it.
  */
 
 #include "userland/desktop/calendarsync/calendarsync.h"
 
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-/* Gives the fake service for both kinds of Microsoft accounts. */
+/* Gives the fake services: Microsoft Graph for both kinds of its accounts, and Google Calendar. */
 const struct ol_service *
 cs_services(
 	size_t *count)
 {
-	static struct ol_service services[2];
+	static struct ol_service services[3];
 	static const char *hosts[1];
+	static const char *google_hosts[1];
+	static char google_host[64];
 	const char *base;
 	const char *host;
 	const char *ca;
+	const char *google;
+	const char *authority;
+	size_t length;
 	size_t at;
 
 	base = getenv("CALENDARSYNC_BASE");
@@ -46,6 +54,20 @@ cs_services(
 		services[at].name = OL_NAME_USER;
 	}
 	*count = 2U;
+
+	/* Google Calendar's fake, whose host is the one of its base. */
+	google = getenv("CALENDARSYNC_GOOGLE_BASE");
+	if (google != NULL && strncmp(google, "https://", 8U) == 0) {
+		authority = google + 8;
+		length = strcspn(authority, "/");
+		(void)snprintf(google_host, sizeof(google_host), "%.*s", (int)length, authority);
+		google_hosts[0] = google_host;
+		services[2] = services[0];
+		services[2].service = KL_ONLINE_SERVICE_GOOGLE;
+		services[2].base = google;
+		services[2].hosts = google_hosts;
+		*count = 3U;
+	}
 
 	/* Succeeded: the table of the fake. */
 	return services;

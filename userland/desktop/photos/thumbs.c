@@ -6,7 +6,7 @@
  */
 
 /*
- * The thread that makes the photos' pictures (ws157-p003; app.h): the
+ * The thread that makes the photos' pictures (app.h): the
  * window queues jobs -- a thumbnail, or the picture of the photo shown
  * whole, which goes before the thumbnails -- and takes the results.  The
  * thread has one file at a time made a picture (decode.c, by keiland-preview
@@ -16,7 +16,7 @@
  * away) are dropped before each frame's are queued.
  *
  * A thumbnail made is kept in the cache folder ($XDG_CACHE_HOME/keiland/
- * photos, ws157-p005, plan/ws157/phase001/phase.md D4) as <id>.ppm, a
+ * photos) as <id>.ppm, a
  * binary PPM of the square as decoded (not turned), and read from there
  * the next time instead of decoding the photo.  The cache is not the
  * library's: it can always be made again.

@@ -1813,10 +1813,6 @@ position_row_width(
 		position_edges_restore(item, &edges);
 		if (error != 0)
 			break;
-
-		/* An item laid out for its measurement is no longer as the container's layout left it. */
-		if (!item->reuse_recorded)
-			box->reuse_recorded = 0;
 		sum += least;
 		items++;
 	}
@@ -2200,6 +2196,7 @@ position_composed_width(
 	layout_unit *width)
 {
 	struct layout_box *child;
+	struct position_edges edges;
 	layout_unit height;
 	layout_unit widest;
 	layout_unit inner;
@@ -2218,6 +2215,7 @@ position_composed_width(
 			continue;
 
 		/* Its content, held within its limits, with its frame and its margins. */
+		position_edges_save(child, &edges);
 		error = layout_narrowest(tree, child, &inner);
 		if (error != 0)
 			break;
@@ -2226,6 +2224,9 @@ position_composed_width(
 		inner = position_sum(inner, position_fixed_frame(child));
 		inner = position_sum(inner, position_side_margin(box, child, CSS_LEFT));
 		inner = position_sum(inner, position_side_margin(box, child, CSS_RIGHT));
+
+		/* The box may keep the layout it has: the child's edges are those of that layout, not of a room of nothing. */
+		position_edges_restore(child, &edges);
 		if (inner > widest)
 			widest = inner;
 	}
@@ -2804,6 +2805,10 @@ position_measured_width(
 	/* A formula is as wide as the content math.c placed. */
 	wanted = layout_math_wanted(box);
 	if (wanted)
+		return box->grid_content;
+
+	/* An operator drawn with a glyph of its size is as wide as the glyph. */
+	if (box->style->math && box->math_glyph != NULL)
 		return box->grid_content;
 
 	/* A physical horizontal flex main axis is as wide as its items before they flexed. */
