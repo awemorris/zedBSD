@@ -695,6 +695,11 @@ CONFIG_USERLAND_STATIC            ?= n
 #    selected as well; a set-user-ID program stays a program of its own.
 CONFIG_USERLAND_SINGLEBINARY      ?=
 
+# [SSH Root Login]
+#  - Description: Let root log in over SSH (PermitRootLogin of
+#    /etc/ssh/sshd_config): y for yes, anything else for no.
+CONFIG_SSHD_ROOT_LOGIN            ?= n
+
 # [Image Packages]
 #  - Description: The packages the image is made with (for example chromium):
 #    taken from the package repository (IMAGE_PACKAGES_REPO), with the
