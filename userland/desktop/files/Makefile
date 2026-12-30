@@ -9,7 +9,7 @@ include $(REPO_ROOT)/userland/desktop/libonline/sources.mk
 # The file manager of the desktop: a Wayland window drawn on the CPU
 # and shown with Vulkan; text from libtruetype.  The overlay scroll
 # bar is libkeiland's scroll-bar.c, built into the program (it needs
-# no canvas; ws127-p002).
+# no canvas).
 
 KEILAND_FILES_SOURCES := \
 	userland/desktop/files/main.c \

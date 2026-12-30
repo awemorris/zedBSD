@@ -1,0 +1,20 @@
+<!DOCTYPE html><meta charset="utf-8"><title>The colors a color-mix() mixes keep what they are written with</title>
+<body><script>
+const colors = ['hwb(120 30% 50%)', 'color-mix(in srgb, hsl(120 30% 33%), hsl(77 41% 20%))', 'color-mix(in hsl, hsl(none 50% 50%), hsl(120 20% 30%))',
+	'color-mix(in hsl, hsl(120deg 10% 20%) 25%, hsl(30deg 30% 40%))', 'color-mix(in hsl, hsl(120deg 10% 20% / .4), 25% hsl(30deg 30% 40% / .8))',
+	'color-mix(in hsl, hsl(120deg none 20%), hsl(30deg 30% none))', 'color-mix(in hwb, hwb(120deg 10% 20%), hwb(30deg 30% 40%))',
+	'color-mix(in hwb, hwb(none none 20%), hwb(30deg none 40%))', 'color-mix(in srgb, rgb(12.5 20.4 30.6), rgb(0 0 0))',
+	'color-mix(in srgb, rgb(none 20 30), rgb(100 0 0))', 'color-mix(in srgb, rgb(10, 20, 30), rgb(1, 2, 3))',
+	'color-mix(in srgb, hsl(from red h s l), rgb(from blue r g b))', 'color-mix(in srgb, color-mix(in srgb, red, blue), hwb(90 20% 30%))'];
+const sheet = document.createElement('style');
+sheet.textContent = colors.map((color, index) => '#c' + index + ' { color: ' + color + '; }').join('\n');
+document.head.append(sheet);
+colors.forEach((color, index) => {
+	const element = document.body.appendChild(document.createElement('div'));
+	element.id = 'c' + index;
+	const sheeted = getComputedStyle(element).color;
+	element.id = '';
+	element.setAttribute('style', 'color: ' + color);
+	console.log('TT ' + color + ' | ' + sheeted + ' | ' + getComputedStyle(element).color);
+});
+</script>

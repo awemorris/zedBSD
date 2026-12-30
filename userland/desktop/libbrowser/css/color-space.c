@@ -235,7 +235,7 @@ color_space_convert(
 			f[index] = c[2] - lightness * fmax(-1.0, fmin(fmin(high - 3.0, 9.0 - high), 1.0));
 		}
 		for (index = 0; index < 3; index++)
-			c[index] = space == CSS_COLOR_SPACE_HWB ? f[index] * (1.0 - polar[1] - polar[2]) + polar[1] : f[index];
+			c[index] = space == CSS_COLOR_SPACE_HWB ? f[index] * (1.0 - polar[2]) + (1.0 - f[index]) * polar[1] : f[index];
 		return;
 	}
 

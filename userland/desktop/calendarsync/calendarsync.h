@@ -73,6 +73,8 @@ struct cs_service {
 	 * NULL: the service has no such list.
 	 */
 	void (*cancelled)(struct ol_worker *worker, const char *key, const char *from, struct mj_value *names, struct ol_outcome *outcome);
+
+	int days_inside;	/* 1: create sends the removed days of a new series itself */
 };
 
 extern const struct ol_queue_ops cs_queue_ops;	/* queue.c */

@@ -1125,6 +1125,82 @@ test_copy(
 	CHECK(fclose(file) == 0);
 }
 
+/* A removal is put back byte for byte while the file is as it was left, and not over a change made since. */
+static void
+test_undo(void)
+{
+	static const char one[] = EVENT("solo", "Ferry");
+	static const char two[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:a\r\nDTSTART:20270108T140000\r\nSUMMARY:Alpha\r\nEND:VEVENT\r\n"
+		"BEGIN:VEVENT\r\nUID:b\r\nDTSTART:20270109T140000\r\nX-OWN:kept\r\nSUMMARY:Beta\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	static const char other[] = EVENT("solo", "Changed elsewhere");
+	static const char weekly[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:w\r\nDTSTART:20270108T100000\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\nSUMMARY:Weekly\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	const struct ce_group *group;
+	struct ce_group *left;
+	struct stat found;
+	long index;
+
+	test_begin("undo");
+	CHECK(test_open() == 0U);
+	CHECK(!cal_store_can_undo());
+	CHECK(cal_store_undo() == ENOENT);
+
+	/* The only event of a file: the file comes back with its bytes and its mode. */
+	test_put("Work/one.ics", one);
+	CHECK(chmod(test_path("Work/one.ics"), 0640) == 0);
+	CHECK(test_open() == 1U);
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(!test_there("Work/one.ics"));
+	CHECK(cal_store_can_undo());
+	CHECK(cal_store_undo() == 0);
+	CHECK(test_holds("Work/one.ics", one));
+	CHECK(lstat(test_path("Work/one.ics"), &found) == 0 && (found.st_mode & 0777) == 0640);
+	CHECK(test_find("Ferry") >= 0);
+	CHECK(!cal_store_can_undo() && !cal_store_stale());
+
+	/* One of two in a file: the file written anew is as before. */
+	test_put("Work/two.ics", two);
+	CHECK(test_open() == 2U + 1U);
+	index = test_find("Alpha");
+	CHECK(index >= 0 && cal_store_delete(index) == 0);
+	CHECK(!test_holds("Work/two.ics", two));
+	CHECK(cal_store_undo() == 0);
+	CHECK(test_holds("Work/two.ics", two));
+	CHECK(test_find("Alpha") >= 0 && test_find("Beta") >= 0);
+
+	/* Changed by another program since: nothing is put back. */
+	index = test_find("Ferry");
+	CHECK(index >= 0 && cal_store_delete(index) == 0);
+	test_put("Work/one.ics", other);
+	CHECK(cal_store_undo() == ESTALE);
+	CHECK(test_holds("Work/one.ics", other));
+	CHECK(!cal_store_can_undo());
+
+	/* Only the last removal is put back, and a forgotten one is not. */
+	index = test_find("Alpha");
+	CHECK(index >= 0 && cal_store_delete(index) == 0);
+	index = test_find("Beta");
+	CHECK(index >= 0 && cal_store_delete(index) == 0);
+	cal_store_undo_forget();
+	CHECK(cal_store_undo() == ENOENT);
+	CHECK(!test_there("Work/two.ics"));
+
+	/* One turn of a series written out of the file. */
+	test_put("Work/w.ics", weekly);
+	(void)test_open();
+	index = test_find("Weekly");
+	CHECK(index >= 0);
+	group = cal_store_group(index);
+	left = NULL;
+	CHECK(group != NULL && ce_group_remove(group, CE_REACH_ONE, "20270115T100000", &left) == 0);
+	CHECK(left != NULL && cal_store_delete_turns(index, left) == 0);
+	ce_group_free(left);
+	CHECK(!test_holds("Work/w.ics", weekly));
+	CHECK(cal_store_can_undo() && cal_store_undo() == 0);
+	CHECK(test_holds("Work/w.ics", weekly));
+}
+
 /* The last content of what is deleted stays with the files as they were, and nothing kept there is written over. */
 static void
 test_removed(void)
@@ -1440,6 +1516,7 @@ main(
 	test_time_validation();
 	test_original();
 	test_removed();
+	test_undo();
 	test_folders();
 	test_folder_added();
 	test_folder_events();

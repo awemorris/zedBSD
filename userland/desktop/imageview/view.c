@@ -6,9 +6,9 @@
  */
 
 /*
- * The view of Image Viewer (ws091): which image of the folder is shown,
- * how (its scale, where it is scrolled to, its quarter turns), and what
- * the keys, the pointer and the actions do to it.
+ * The view of Image Viewer: which image of the folder is shown, how (its
+ * scale, where it is scrolled to, its quarter turns), and what the keys, the
+ * pointer and the actions do to it.
  *
  * The image is fitted to the window unless zoomed: the largest scale that
  * shows it whole, never enlarging it.  Zoomed, it is dragged about (a drag
@@ -793,10 +793,9 @@ iv_app_chosen(
 }
 
 /*
- * Goes on after the image shown left its folder (moved to the trash,
- * ws128-p005): the folder is read again and the image now in its place
- * is shown (the one before it at the end); a folder with no image left
- * shows nothing.
+ * Goes on after the image shown left its folder (moved to the trash): the
+ * folder is read again and the image now in its place is shown (the one
+ * before it at the end); a folder with no image left shows nothing.
  */
 void
 iv_app_removed(
@@ -833,10 +832,10 @@ iv_app_removed(
 }
 
 /*
- * Starts (on) or stops a slideshow (ws128-p005): the images of the folder
- * one after another, each for IV_SLIDESHOW_MS, around from the last to the
- * first, on the full screen.  A slideshow that made the window fill the
- * screen leaves it when it stops.
+ * Starts (on) or stops a slideshow: the images of the folder one after
+ * another, each for IV_SLIDESHOW_MS, around from the last to the first, on
+ * the full screen.  A slideshow that made the window fill the screen leaves
+ * it when it stops.
  */
 void
 iv_app_slideshow(
@@ -932,7 +931,7 @@ iv_app_action(
 	middle_y = (double)app->area_y + (double)app->area_height / 2.0;
 	iv_log("ACTION %d", (int)action);
 
-	/* An application of Open With is the window's to start on the image shown (ws128-p005). */
+	/* An application of Open With is the window's to start on the image shown. */
 	if ((unsigned)action >= IV_ACTION_OPEN_WITH_FIRST &&
 	    (unsigned)action < IV_ACTION_OPEN_WITH_FIRST + IV_OPENERS) {
 		if (app->has_image)
@@ -1025,12 +1024,12 @@ iv_app_action(
 		iv_app_message(app, "Image Viewer \xe2\x80\x94 " ZEDBSD_OS_NAME, VIEW_MESSAGE_MS);
 		break;
 	case IV_ACTION_TRASH:
-		/* The window moves the image shown to the trash, then tells the viewer (ws128-p005). */
+		/* The window moves the image shown to the trash, then tells the viewer. */
 		if (app->has_image && app->current != NULL)
 			app->want_trash = 1;
 		break;
 	case IV_ACTION_SLIDESHOW:
-		/* A slideshow starts, or stops (ws128-p005). */
+		/* A slideshow starts, or stops. */
 		if (app->slideshow) {
 			iv_app_slideshow(app, 0);
 		} else {
@@ -1136,7 +1135,7 @@ iv_app_tick(
 			due = wait;
 	}
 
-	/* A slideshow goes on to the next image when it is due (ws128-p005). */
+	/* A slideshow goes on to the next image when it is due. */
 	view_slideshow_tick(app, now, &due);
 
 	/* The chip fades and goes. */
@@ -1749,11 +1748,11 @@ view_key(
 
 		break;
 	case IV_KEY_DELETE:
-		/* Delete moves the image to the trash (ws128-p005). */
+		/* Delete moves the image to the trash. */
 		iv_app_action(app, IV_ACTION_TRASH);
 		break;
 	case IV_KEY_F5:
-		/* F5 starts or stops a slideshow (ws128-p005). */
+		/* F5 starts or stops a slideshow. */
 		iv_app_action(app, IV_ACTION_SLIDESHOW);
 		break;
 	case IV_KEY_ENTER:

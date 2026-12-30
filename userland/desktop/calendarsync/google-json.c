@@ -44,6 +44,9 @@
 /* The head of a repetition line that is a rule. */
 #define JSON_RULE_HEAD		"RRULE:"
 #define JSON_RULE_HEAD_LENGTH	6U
+/* The end of a rule, inside its line. */
+#define JSON_UNTIL_HEAD		"UNTIL="
+#define JSON_UNTIL_HEAD_LENGTH	6U
 
 /* The room of a line of days before its names, and of each of its names. */
 #define JSON_DAYS_HEAD_ROOM	(CE_ZONE_NAME_ROOM + 32U)
@@ -71,7 +74,8 @@ static int json_popup_rows(struct mj_value *rows, const long *popups, size_t cou
 static int json_email_rows(struct mj_value *rows, struct mj_value *raw);
 static int json_reminder_row(struct mj_value *rows, const char *method, const char *minutes);
 static int json_rule_count(struct mj_value *rules, size_t *count);
-static int json_rule_lines(struct mj_value *rules, struct mj_value *lines);
+static int json_rule_lines(struct mj_value *rules, const struct ce_when *start, struct mj_value *lines);
+static int json_rule_add(const char *line, const struct ce_when *start, struct mj_value *lines);
 static int json_names_read(struct mj_value *list, int all_day, char (**names)[CE_NAME_ROOM], size_t *count);
 static int json_day_lines(const char *property, const struct ce_when *start, char (*names)[CE_NAME_ROOM], size_t count, struct mj_value *lines, const char **word);
 static int json_day_name(const char *name, const struct ce_when *start, char text[JSON_TIME_ROOM]);
@@ -83,7 +87,7 @@ static int json_series(const struct gc_edit *edit, const struct ce_when *start, 
 static int json_lay(const struct ce_group *group, struct mj_value *rules, const struct ce_when *start, const struct ce_when *end, struct ce_group **kept);
 static int json_core_error(int error, const char **word);
 static int json_recurrence(const struct gc_edit *edit, const struct ce_group *kept, struct mj_value *body, const char **word);
-static int json_current_rules(const struct ce_item *item, struct mj_value *lines);
+static int json_current_rules(const struct ce_item *item, const struct ce_when *start, struct mj_value *lines);
 static int json_group_days(const struct ce_group *kept, struct mj_value *lines, const char **word);
 static int json_same_start(const struct ce_when *one, const struct ce_when *other);
 
@@ -230,7 +234,7 @@ gc_create_body(
 		if (lines == NULL)
 			error = ENOMEM;
 		if (error == 0)
-			error = json_rule_lines(rules, lines);
+			error = json_rule_lines(rules, &start, lines);
 		if (error == 0)
 			error = json_day_lines("EXDATE", &start, gone, gone_count, lines, word);
 		if (error == 0)
@@ -1110,10 +1114,11 @@ json_rule_count(
 	return 0;
 }
 
-/* Adds the lines of checked rules as they are. */
+/* Adds the lines of checked rules of a series with the start. */
 static int
 json_rule_lines(
 	struct mj_value *rules,
+	const struct ce_when *start,
 	struct mj_value *lines)
 {
 	struct mj_value *line;
@@ -1123,12 +1128,88 @@ json_rule_lines(
 	if (rules == NULL || rules->type != MJ_ARRAY)
 		return 0;
 	for (line = rules->child; line != NULL; line = line->next) {
-		error = json_text_add(lines, line->text);
+		error = json_rule_add(line->text, start, lines);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: the rules are lines. */
+	return 0;
+}
+
+/*
+ * Adds one rule line.  An UNTIL with a time and no mark of UTC is on the
+ * start's clock, the system's zone for a floating one; RFC 5545 has it told
+ * on UTC.
+ */
+static int
+json_rule_add(
+	const char *line,
+	const struct ce_when *start,
+	struct mj_value *lines)
+{
+	const struct ce_zone *zone;
+	struct ce_time clock;
+	struct ce_time moment;
+	const char *until;
+	char name[CE_NAME_ROOM];
+	char *made;
+	int64_t instant;
+	size_t length;
+	size_t room;
+	int all_day;
+	int order;
+	int east;
+	int error;
+
+	/* The value of UNTIL, which follows the head or a ';'. */
+	until = line + JSON_RULE_HEAD_LENGTH;
+	while (until != NULL) {
+		order = strncasecmp(until, JSON_UNTIL_HEAD, JSON_UNTIL_HEAD_LENGTH);
+		if (order == 0)
+			break;
+		until = strchr(until, ';');
+		if (until != NULL)
+			until++;
+	}
+
+	/* Only a date and a time without the mark of UTC is changed. */
+	length = 0U;
+	error = ENOENT;
+	all_day = 1;
+	if (until != NULL) {
+		until += JSON_UNTIL_HEAD_LENGTH;
+		length = strcspn(until, ";");
+		if (length > 0U && length < sizeof(name) && until[length - 1U] != 'Z') {
+			memcpy(name, until, length);
+			name[length] = '\0';
+			error = ce_name_read(name, &clock, &all_day);
+		}
+	}
+	if (error != 0 || all_day != 0) {
+		error = json_text_add(lines, line);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* The same moment on UTC's clock. */
+	zone = start->zone;
+	if (zone == NULL)
+		zone = ce_zone_system();
+	instant = ce_zone_instant(zone, &clock, NULL);
+	ce_zone_clock(ce_zone_utc(), instant, &moment, &east);
+	room = strlen(line) + 2U;
+	made = malloc(room);
+	if (made == NULL)
+		return ENOMEM;
+	snprintf(made, room, "%.*s%04d%02d%02dT%02d%02d%02dZ%s", (int)(until - line), line, moment.year, moment.month, moment.day, moment.hour, moment.minute, moment.second, until + length);
+	error = json_text_add(lines, made);
+	free(made);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rule is told on UTC. */
 	return 0;
 }
 
@@ -1562,9 +1643,9 @@ json_recurrence(
 	if (rules != NULL) {
 		error = json_rule_count(rules, &count);
 		if (error == 0)
-			error = json_rule_lines(rules, lines);
+			error = json_rule_lines(rules, &kept->master->start, lines);
 	} else {
-		error = json_current_rules(edit->items[0], lines);
+		error = json_current_rules(edit->items[0], &kept->master->start, lines);
 	}
 
 	/* The days of the series as it now is. */
@@ -1582,10 +1663,11 @@ json_recurrence(
 	return 0;
 }
 
-/* Adds the rule lines the item holds. */
+/* Adds the rule lines the item holds, of a series with the start. */
 static int
 json_current_rules(
 	const struct ce_item *item,
+	const struct ce_when *start,
 	struct mj_value *lines)
 {
 	size_t at;
@@ -1597,7 +1679,7 @@ json_current_rules(
 		order = strncasecmp(item->rules[at], JSON_RULE_HEAD, JSON_RULE_HEAD_LENGTH);
 		if (order != 0)
 			continue;
-		error = json_text_add(lines, item->rules[at]);
+		error = json_rule_add(item->rules[at], start, lines);
 		if (error != 0)
 			return error;
 	}

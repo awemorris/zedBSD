@@ -6,15 +6,15 @@
  */
 
 /*
- * Music's window: a libkeiland application with one window that shows
- * the view, its menu, and the view's input.  The songs are ~/Music's
- * and the file named on the command line (from Files), which plays at
- * once.  The view's requests are carried out here with the player; a
- * song chosen is queued with the songs shown (order.c), and one played
- * to its end goes on through the queue, as shuffle and repeat say (both
- * kept in music.conf).  Songs' files dropped on the window are added to
- * the collection and played, queued in the order dropped.  Ctrl+Q quits.  What happens is logged on
- * standard error as "MUSIC" lines for the tests.
+ * Music's window: a libkeiland application with one window that shows the
+ * view, its menu, and the view's input.  The songs are ~/Music's and the file
+ * named on the command line (from Files), which plays at once.  The view's
+ * requests are carried out here with the player; a song chosen is queued with
+ * the songs shown (order.c), and one played to its end goes on through the
+ * queue, as shuffle and repeat say (both kept in music.conf).  Songs' files
+ * dropped on the window are added to the collection and played, queued in the
+ * order dropped.  Ctrl+Q quits.  What happens is logged on standard error as
+ * "MUSIC" lines for the tests.
  *
  *   music [--width=N] [--height=N] [--timeout-s=N] [FILE]
  */
@@ -236,7 +236,7 @@ main(
 	pn_keep_load(&music.view.panes, "music");
 	mu_modes_load(&music);
 
-	/* Nothing waits to play; a file named that cannot be played says why (ws177-p021). */
+	/* Nothing waits to play; a file named that cannot be played says why. */
 	music.pending = -1;
 	if (file != NULL && file_error != 0)
 		mu_file_notice(&music, file_error, kl_clock_us());
@@ -286,9 +286,9 @@ main(
 
 	/*
 	 * The pointer's motions merged, and each frame drawn once the
-	 * compositor took the last one (ws210-p014 F2): the pointer crossing
-	 * the view while a frame is on its way draws its latest place once,
-	 * not a frame queued for every widget it crossed (2026-10-12, the Pi 4).
+	 * compositor took the last one: the pointer crossing the view while a
+	 * frame is on its way draws its latest place once, not a frame queued
+	 * for every widget it crossed (the Pi 4).
 	 */
 	error = kl_window_set_pacing(music.window, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
 	mu_log("PACING motion=1 frame=1 errno=%d", error);
@@ -663,8 +663,7 @@ mu_input(
 	/*
 	 * A motion of the pointer draws again only when it lights another
 	 * widget or moves a held one: a frame of the whole window for every
-	 * motion over Music slowed the cursor everywhere on the Pi 4
-	 * (2026-10-12 user).
+	 * motion over Music slowed the cursor everywhere on the Pi 4.
 	 */
 	if (event->kind == KL_WINDOW_MOTION) {
 		taken = kl_ui_pointer_motion(music->ui, mu_units(music->scale, event->x), mu_units(music->scale, event->y));
@@ -675,7 +674,7 @@ mu_input(
 		return;
 	}
 
-	/* The pointer leaving darkens the lit widget: its part alone is drawn again (BUG-226). */
+	/* The pointer leaving darkens the lit widget: its part alone is drawn again. */
 	if (event->kind == KL_WINDOW_LEAVE) {
 		taken = kl_ui_pointer_leave(music->ui);
 		if (taken)
@@ -942,7 +941,7 @@ mu_requests(
 	int step;
 	int taken;
 
-	/* Each one, in order; Next and Previous in a row are one step, their sum, so a song is opened once (ws177-p021). */
+	/* Each one, in order; Next and Previous in a row are one step, their sum, so a song is opened once. */
 	step = 0;
 	steps = 0U;
 	for (;;) {
@@ -1043,7 +1042,7 @@ mu_play_song(
 		return;
 	}
 
-	/* Not playing; a file that went makes the collection look again and goes on (ws177-p021). */
+	/* Not playing; a file that went makes the collection look again and goes on. */
 	music->view.state = MU_STOPPED;
 	if (error == ENOENT) {
 		mu_gone(music, song, now_us);
@@ -1173,9 +1172,9 @@ mu_advance(
 }
 
 /*
- * The sound's stream was lost (its service went, WS191): it is opened
- * again and the song goes on from where it was, paused when it was; with
- * no service the song stops and says so.
+ * The sound's stream was lost (its service went): it is opened again and the
+ * song goes on from where it was, paused when it was; with no service the
+ * song stops and says so.
  */
 static void
 mu_lost(
@@ -1533,10 +1532,10 @@ mu_follow(
 	int ended;
 	int lost;
 
-	/* A lost song's stream tried again while its service starts again (T1-452). */
+	/* A lost song's stream tried again while its service starts again. */
 	(void)mu_reopen(music, now_us);
 
-	/* A song waiting to play, after one that could not go on (ws177-p021). */
+	/* A song waiting to play, after one that could not go on. */
 	if (music->pending >= 0) {
 		pending = music->pending;
 		music->pending = -1;
@@ -1559,7 +1558,7 @@ mu_follow(
 		state = mu_player_state(&music->player, &ended);
 	}
 
-	/* The sound's service went while a song plays or is paused: the stream is opened again (WS191). */
+	/* The sound's service went while a song plays or is paused: the stream is opened again. */
 	if (music->view.playing >= 0 && state != MU_STOPPED) {
 		lost = vp_audio_lost(&music->player.audio);
 		if (lost) {
@@ -1842,9 +1841,9 @@ mu_draw(
 		return;
 
 	/*
-	 * A frame once the compositor took the last one (ws210-p014 F2.2):
-	 * until then nothing is consumed, so what changes meanwhile is drawn
-	 * as one frame in its latest state.
+	 * A frame once the compositor took the last one: until then nothing
+	 * is consumed, so what changes meanwhile is drawn as one frame in its
+	 * latest state.
 	 */
 	pace = kl_window_frame_wait(music->window, now_us);
 	if (pace != 0)
@@ -1852,9 +1851,9 @@ mu_draw(
 
 	/*
 	 * Only another widget lit: the frame is drawn and shown within the
-	 * parts the widgets tell alone (BUG-226, ws210-p014): the widget lit
-	 * when the last frame was drawn and the one lit now; none when the
-	 * pointer came back to the widget lit then.
+	 * parts the widgets tell alone: the widget lit when the last frame
+	 * was drawn and the one lit now; none when the pointer came back to
+	 * the widget lit then.
 	 */
 	part_count = 0;
 	if (!music->dirty && !music->moving && !music->view.seek_pending && music->lit_changed) {
@@ -1986,10 +1985,10 @@ mu_pane_finish(
 }
 
 /*
- * Reports how long the loop may wait for input (ms): no time while a frame
- * is due or a request waits, a frame's time while a widget moves, until
- * the compositor took the last frame (ws210-p014 F2.6: its answer wakes
- * the wait), the view's own time, or a second.
+ * Reports how long the loop may wait for input (ms): no time while a frame is
+ * due or a request waits, a frame's time while a widget moves, until the
+ * compositor took the last frame (its answer wakes the wait), the view's own
+ * time, or a second.
  */
 static int
 mu_wait(

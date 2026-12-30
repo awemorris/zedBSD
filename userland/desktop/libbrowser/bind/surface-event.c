@@ -466,6 +466,62 @@ bind_surface_rejection_event(
 }
 
 /*
+ * Fires contentvisibilityautostatechange, a ContentVisibilityAutoStateChangeEvent that bubbles, at an element's wrapper:
+ * skipped says whether the element's content is skipped now.  The caller keeps the wrapper alive.
+ */
+int
+bind_fire_visibility_event(
+	struct vm_cover cover,
+	struct bind_window *window,
+	vm_value target,
+	int skipped)
+{
+	struct bind_event *event;
+	struct vm_string *atom;
+	struct vm_heap *heap;
+	vm_value value;
+	uint32_t number;
+	size_t mark;
+	int canceled;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &target);
+	vm_pin_local(heap, &value);
+
+	/* The interface the event is of, and its type. */
+	status = bind_surface_number("ContentVisibilityAutoStateChangeEvent", &number);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	atom = vm_atom_from_ascii(heap, "contentvisibilityautostatechange");
+	if (atom == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+
+	/* The Event the binding makes, then of the table's interface. */
+	status = bind_event_create(window, BIND_EVENT, atom, &value, &event);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+	event->trusted = 1;
+	event->bubbles = 1;
+	event->cancelable = 1;
+	status = bind_surface_event_attach(window, number, value, event);
+	if (status == 0)
+		status = surface_event_put(window, event, "skipped", vm_value_boolean(skipped));
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* The dispatch (canceling does nothing). */
+	status = bind_dispatch_covered(cover, window, target, value, &canceled);
+	if (status != 0)
+		return vm_pin_return(heap, mark, status);
+
+	/* Succeeded: the page heard of the element. */
+	return vm_pin_return(heap, mark, 0);
+}
+
+/*
  * Fires beforeinput or input for an edit of the user's: an InputEvent that
  * bubbles and is composed, with the kind of the edit, the text put in (NULL:
  * none), the DataTransfer of a paste into rich text and whether an input

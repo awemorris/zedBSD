@@ -19,7 +19,9 @@
  * builds the tree.  So each box keeps whether its own part read or set a
  * counter or a quote (ordered), and such a box is built again; the others are
  * taken on a page with counters too.  The box's own counter properties are set
- * again when it is taken, so they alone do not mark it.
+ * again when it is taken, so they alone do not mark it.  A box whose text gave
+ * its first letter to the ::first-letter of an element above it is marked too:
+ * taken, it would have the text without the letter.
  *
  * Such a block is laid out again where its place or the sizes it is given
  * changed.  A block that starts a formatting context of its own is laid out
@@ -821,6 +823,10 @@ reuse_sealed_local(
 	if (box->vt_tree != 0 || box->vt_old != NULL || box->vt_new != NULL)
 		return 0;
 	if (box->anchored != 0 || box->anchor_box != NULL || box->cb_set != 0)
+		return 0;
+
+	/* One placed or sized by an anchor follows where the anchor is and how large it is, which its containing block does not tell. */
+	if (layout_anchor_wanted(box) || box->style->position_anchor != NULL || box->style->position_area >= 0 || box->style->position_try != NULL)
 		return 0;
 	if (box->subgrid_column_span != 0 || box->subgrid_row_span != 0 || box->grid_orthogonal != 0)
 		return 0;

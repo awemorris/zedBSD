@@ -7,18 +7,16 @@
 
 /*
  * The seat's devices: the display (/dev/gpu*), the panel's light
- * (/dev/backlight/backlight*), and the security keys' raw HID
- * nodes
- * (/dev/input/hidraw*) and the smart card slots (/dev/smartcard*,
- * ws161-p002, the user's approval U3) and the cameras (/dev/cam*) belong
- * to the seat's user, 0600, while sessiond runs a greeter or a session,
- * and go back to root when it stops (the display to root and the video
- * group, whose members start a desktop from the text console; the keys and
- * the cards to root alone:
+ * (/dev/backlight/backlight*), and the security keys' raw HID nodes
+ * (/dev/input/hidraw*) and the smart card slots (/dev/smartcard*, the user's
+ * approval U3) and the cameras (/dev/cam*) belong to the seat's user, 0600,
+ * while sessiond runs a greeter or a session, and go back to root when it
+ * stops (the display to root and the video group, whose members start a
+ * desktop from the text console; the keys and the cards to root alone:
  * whoever opens one can ask the key to sign; the cameras to root alone:
- * whoever opens one sees the room).  The login screen is not given the
- * keys, the cards and the cameras (ws172: its security key login is
- * passkey's, which opens them as root).
+ * whoever opens one sees the room).  The login screen is not given the keys,
+ * the cards and the cameras (its security key login is passkey's, which opens
+ * them as root).
  *
  * The input devices (/dev/input/event*) stay root's and wheel's, 0640:
  * sessiond opens them for the compositor that holds the seat (below), so
@@ -36,9 +34,9 @@
  * is still attaching before the first greeter).  A kernel without the
  * events has the devices given at the starts only.
  *
- * Giving a device away does not take it from a process that opened it
- * before: there is no revoke in the kernel yet, so the graphical login is
- * for a machine with one user (login-manager-design.md §7).
+ * Giving a device away does not take it from a process that opened it before:
+ * there is no revoke in the kernel yet, so the graphical login is for a
+ * machine with one user.
  *
  * The compositors sessiond starts (the greeter's and the session's)
  * have the input devices opened for them here, which their user could not
@@ -131,8 +129,8 @@ struct seat_socket {
  * The descriptor the seat's events are read on: /dev/system, subscribed to
  * SEAT_EVENT_CLASSES and read without waiting.  -1 when the kernel has no
  * events or the descriptor failed; the devices are then given at the
- * greeter's and the session's starts only.  Opened once at sessiond's start and kept until it ends;
- * sessiond's one thread uses it.
+ * greeter's and the session's starts only.  Opened once at sessiond's start
+ * and kept until it ends; sessiond's one thread uses it.
  */
 static int seat_events = -1;
 static int seat_rdp_listen = -1;

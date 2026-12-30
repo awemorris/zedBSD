@@ -6,11 +6,10 @@
  */
 
 /*
- * The parts of Text Editor that know neither Wayland nor Vulkan: the
- * document (a gap buffer with a table of line starts), its undo history,
- * reading and saving files, the rows the text is laid out in, editing,
- * finding, and drawing the frame on the CPU.  The host tests build these
- * alone (plan/ws092/design.md section 2).
+ * The parts of Text Editor that know neither Wayland nor Vulkan: the document
+ * (a gap buffer with a table of line starts), its undo history, reading and
+ * saving files, the rows the text is laid out in, editing, finding, and
+ * drawing the frame on the CPU.  The host tests build these alone.
  */
 
 #ifndef TEXTEDIT_TEXTEDIT_H
@@ -115,12 +114,12 @@ enum te_event_type {
 
 /*
  * One input: its kind, the pointer's place, the button and whether it was
- * pressed, the wheel's distance in pixels (down and right are positive;
- * for a touch pad's fingers also unrounded, with the source and the
- * compositor's time on the monotonic clock, ws090-p019),
- * the key, the modifiers, the time in milliseconds, the action, whether
- * the focus came (pressed), and an input method's text or the path the
- * file chooser chose (empty when it was cancelled).
+ * pressed, the wheel's distance in pixels (down and right are positive; for a
+ * touch pad's fingers also unrounded, with the source and the compositor's
+ * time on the monotonic clock), the key, the modifiers, the time in
+ * milliseconds, the action, whether the focus came (pressed), and an input
+ * method's text or the path the file chooser chose (empty when it was
+ * cancelled).
  */
 struct te_event {
 	enum te_event_type type;
@@ -171,8 +170,8 @@ enum te_action {
 };
 
 /*
- * File > Open Recent (ws128-p003): the actions of its items, the first
- * file's and the ones after it, and how many files it shows.
+ * File > Open Recent: the actions of its items, the first file's and the ones
+ * after it, and how many files it shows.
  */
 #define TE_ACTION_RECENT_FIRST	100U
 #define TE_RECENT_MAX		10U
@@ -195,9 +194,9 @@ struct te_canvas {
 
 /*
  * One glyph drawn at a size: its cache key (0 for an empty slot), its
- * coverage bitmap (width bytes a row; NULL for a blank glyph) or its
- * colours (premultiplied 0xAARRGGBB, a colour emoji, ws102-p019), where it
- * sits from the pen and the baseline, and how far it moves the pen.
+ * coverage bitmap (width bytes a row; NULL for a blank glyph) or its colours
+ * (premultiplied 0xAARRGGBB, a colour emoji), where it sits from the pen and
+ * the baseline, and how far it moves the pen.
  */
 struct te_glyph {
 	uint32_t key;
@@ -383,11 +382,12 @@ enum te_after {
 };
 
 /*
- * What the editor asks of the window: copy text to the clipboard, paste
- * the clipboard's text, make text the primary selection, paste the primary
- * selection, open the context menu at a place, and open the file chooser (to open a file, or to save as a
- * name in a folder; the path chosen comes back as a TE_EVENT_CHOSEN).  Any
- * member may be NULL (the host tests leave them so).
+ * What the editor asks of the window: copy text to the clipboard, paste the
+ * clipboard's text, make text the primary selection, paste the primary
+ * selection, open the context menu at a place, and open the file chooser (to
+ * open a file, or to save as a name in a folder; the path chosen comes back
+ * as a TE_EVENT_CHOSEN).  Any member may be NULL (the host tests leave them
+ * so).
  */
 struct te_host {
 	void *data;
@@ -397,7 +397,7 @@ struct te_host {
 	size_t (*paste_primary)(void *data, char *text, size_t size);
 	void (*context_menu)(void *data, int x, int y);
 	int (*choose)(void *data, int saving, const char *folder, const char *name);
-	/* Starts a drag of text out of the window (ws189-p003); 0 when it started. */
+	/* Starts a drag of text out of the window; 0 when it started. */
 	int (*drag_text)(void *data, const char *text, size_t length);
 };
 
@@ -469,7 +469,7 @@ struct te_app {
 	int handles_shown;
 
 	/*
-	 * ws190-p003: the bar of editing buttons over the fingers' selection
+	 * The bar of editing buttons over the fingers' selection
 	 * (libkeiland's kl_text_bar), laid out by the fingers' input's frame
 	 * and drawn by the next frame (count 0: none), the button the pointer
 	 * holds, and whether the log last said it shows.
@@ -498,11 +498,11 @@ struct te_app {
 	int click_y;
 
 	/*
-	 * Drag and drop with other windows (ws189-p003): a left press in the
-	 * selection waits to become a drag of its text (drag_armed, where it
-	 * pressed and the text position there); dragging_out while that drag
-	 * goes on; and a drag of text from elsewhere over the text, with the
-	 * position a drop would insert at (drop_over).
+	 * Drag and drop with other windows: a left press in the selection
+	 * waits to become a drag of its text (drag_armed, where it pressed
+	 * and the text position there); dragging_out while that drag goes on;
+	 * and a drag of text from elsewhere over the text, with the position
+	 * a drop would insert at (drop_over).
 	 */
 	int drag_armed;
 	int drag_press_x;
@@ -517,23 +517,22 @@ struct te_app {
 	size_t find_length;
 
 	/*
-	 * Edit > Find and Edit > Replace (BUG-248 and ws128-p003, the dialogs
-	 * TE_DIALOG_FIND and TE_DIALOG_REPLACE drawn by main.c): the
-	 * replacement last used, and whether the panel was just opened (main.c
-	 * then fills its fields and gives one the keyboard).
+	 * Edit > Find and Edit > Replace (the dialogs TE_DIALOG_FIND and
+	 * TE_DIALOG_REPLACE drawn by main.c): the replacement last used, and
+	 * whether the panel was just opened (main.c then fills its fields and
+	 * gives one the keyboard).
 	 */
 	char replace_with[TE_FIND_MAX];
 	int panel_fresh;
 
 	/*
-	 * File > Open Recent (ws128-p003): the files the editor used, newest
-	 * first (main.c reads them from libkeiland's recent list), whether each
-	 * is still there (one that is not is shown greyed), and the file chosen
-	 * there or dropped on the window that waits for unsaved changes to be
-	 * dealt with (TE_AFTER_OPEN_PATH).
-	 * recent_stamp is the list's stamp when it was read (kl_recent_stamp,
-	 * ws177-p008): the window's getting the keyboard reads it again when
-	 * another program changed it.
+	 * File > Open Recent: the files the editor used, newest first (main.c
+	 * reads them from libkeiland's recent list), whether each is still
+	 * there (one that is not is shown greyed), and the file chosen there
+	 * or dropped on the window that waits for unsaved changes to be dealt
+	 * with (TE_AFTER_OPEN_PATH).  recent_stamp is the list's stamp when
+	 * it was read (kl_recent_stamp): the window's getting the keyboard
+	 * reads it again when another program changed it.
 	 */
 	char recent[TE_RECENT_MAX][TE_PATH_MAX];
 	int recent_present[TE_RECENT_MAX];
@@ -572,11 +571,11 @@ struct te_app {
 	int counted_valid;
 
 	/*
-	 * Text being composed by an input method (WS095, the text input's
-	 * preedit), drawn in the body at the cursor in the body's own cells and
-	 * size, the text after the cursor moved on by it.  The begin and the
-	 * end are the preedit's cursor in bytes: the segment being converted
-	 * when they differ, the caret when they are equal, none when negative.
+	 * Text being composed by an input method (the text input's preedit),
+	 * drawn in the body at the cursor in the body's own cells and size,
+	 * the text after the cursor moved on by it.  The begin and the end
+	 * are the preedit's cursor in bytes: the segment being converted when
+	 * they differ, the caret when they are equal, none when negative.
 	 */
 	char preedit[KL_WINDOW_PREEDIT_MAX];
 	int32_t preedit_begin;
@@ -735,10 +734,10 @@ void te_log(const char *format, ...);
 uint64_t te_clock(void);
 
 /*
- * The layout of the frame, in units (pixels at 100 %, te_app_px makes
- * them the window's pixels): the card reaches the window's edges (no
- * inset), so that it lines up with the floating titlebar and the gap
- * above it is the compositor's alone (ws090-p021).
+ * The layout of the frame, in units (pixels at 100 %, te_app_px makes them
+ * the window's pixels): the card reaches the window's edges (no inset), so
+ * that it lines up with the floating titlebar and the gap above it is the
+ * compositor's alone.
  */
 #define TE_CARD_INSET		0
 #define TE_CARD_RADIUS		18

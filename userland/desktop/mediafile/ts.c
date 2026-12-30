@@ -6,13 +6,13 @@
  */
 
 /*
- * The MPEG-TS reader (ws177-p028): transport streams of 188-byte packets,
- * and of 192-byte ones with a time code before each (M2TS, Blu-ray and
- * AVCHD).  The first program of the PAT is read; its PMT names the tracks
- * (H.264, H.265, AAC in ADTS, MPEG audio).  Each track's PES packets are
- * put together from the transport packets of its PID: a video PES is one
- * packet (an Annex B access unit, which a decoder reads as it is), an
- * audio PES is cut into its ADTS or MPEG audio frames, one packet each.
+ * The MPEG-TS reader: transport streams of 188-byte packets, and of 192-byte
+ * ones with a time code before each (M2TS, Blu-ray and AVCHD).  The first
+ * program of the PAT is read; its PMT names the tracks (H.264, H.265, AAC in
+ * ADTS, MPEG audio).  Each track's PES packets are put together from the
+ * transport packets of its PID: a video PES is one packet (an Annex B access
+ * unit, which a decoder reads as it is), an audio PES is cut into its ADTS or
+ * MPEG audio frames, one packet each.
  *
  * Times are the PES's 90 kHz PTS and DTS, counted from the earliest PTS
  * at the start of the file (a stream may start anywhere on the 33-bit

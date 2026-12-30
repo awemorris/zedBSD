@@ -6,18 +6,17 @@
  */
 
 /*
- * IPP (RFC 8010, 8011; plan/ws145/design.md §5.4) over plain HTTP/1.1,
- * one request a connection: Get-Printer-Attributes (the printer's name,
- * whether it takes PDF, and the path that answers), Print-Job with the
- * document after the message, Get-Job-Attributes every five seconds until
- * the job ends, and Cancel-Job.  Version 2.0 first, 1.1 when the printer
- * says it does not take 2.0.
+ * IPP (RFC 8010, 8011) over plain HTTP/1.1, one request a connection:
+ * Get-Printer-Attributes (the printer's name, whether it takes PDF, and the
+ * path that answers), Print-Job with the document after the message,
+ * Get-Job-Attributes every five seconds until the job ends, and Cancel-Job.
+ * Version 2.0 first, 1.1 when the printer says it does not take 2.0.
  *
- * A response is read within bounds (ws177-p022, design §5.3): a line of
- * 1024 bytes, 16 KiB of header, and a body decoded as it comes, each value
- * kept to 1024 bytes (a longer one passed over) and 256 attributes' names
- * looked at (the rest passed over), so that a printer that answers with
- * every attribute it has is still understood.
+ * A response is read within bounds: a line of 1024 bytes, 16 KiB of header,
+ * and a body decoded as it comes, each value kept to 1024 bytes (a longer one
+ * passed over) and 256 attributes' names looked at (the rest passed over), so
+ * that a printer that answers with every attribute it has is still
+ * understood.
  */
 
 #include "printd.h"
@@ -100,11 +99,11 @@ struct ipp_message {
 };
 
 /*
- * What a response said: the HTTP status, the IPP status and request-id,
- * the job's id and state (-1 for none), whether the printer lists PDF,
+ * What a response said: the HTTP status, the IPP status and request-id, the
+ * job's id and state (-1 for none), whether the printer lists PDF,
  * application/octet-stream (it guesses the format: many printers that take
- * PDF list only that, BUG-271) and formats at all, its info and model,
- * and the job's state reasons (keywords joined by commas, for the log).
+ * PDF list only that) and formats at all, its info and model, and the job's
+ * state reasons (keywords joined by commas, for the log).
  */
 struct ipp_answer {
 	int http;
@@ -223,7 +222,7 @@ pd_ipp_job(
 
 	/*
 	 * A printer that lists its formats without PDF: one that takes
-	 * application/octet-stream finds the format itself (BUG-271: a Brother
+	 * application/octet-stream finds the format itself (a Brother
 	 * MFC-L3770CDW printed the PDF so); any other cannot take it.
 	 */
 	if (answer.has_formats && !answer.has_pdf && answer.has_octet) {
@@ -309,7 +308,7 @@ pd_ipp_job(
 		/* Its state; a printer that does not tell it is done, not confirmed. */
 		status = ipp_ask(job->host, job->port, job->path, IPP_GET_JOB, minor, job_id, NULL, NULL, &answer, &detail);
 
-		/* The printer's word on the job, logged when it changes (BUG-271: a job left "job-incoming"). */
+		/* The printer's word on the job, logged when it changes (a job left "job-incoming"). */
 		reasons_same = strcmp(answer.reasons, last_reasons);
 		if (status == 0 && (answer.job_state != last_state || reasons_same != 0)) {
 			pd_log("job %lu printer state %d reasons %s", (unsigned long)job->job, answer.job_state, answer.reasons);
@@ -679,10 +678,10 @@ ipp_exchange(
 
 	/*
 	 * The request's header and the message.  A message with a document is
-	 * sent in chunks (Transfer-Encoding: chunked, which IPP requires every
-	 * printer to take, as CUPS sends it): a Brother MFC-L3770CDW took a
-	 * Print-Job sent with a Content-Length and then waited for its document
-	 * with the job "incoming" (BUG-271, T1-466).
+	 * sent in chunks (Transfer-Encoding: chunked, which IPP requires
+	 * every printer to take, as CUPS sends it): a Brother MFC-L3770CDW
+	 * took a Print-Job sent with a Content-Length and then waited for its
+	 * document with the job "incoming".
 	 */
 	length = message->length;
 	if (document == NULL) {
@@ -1347,7 +1346,7 @@ ipp_take_text(
 	text[length] = '\0';
 }
 
-/* The word of a failed answer (plan/ws145/design.md §5.4). */
+/* The word of a failed answer. */
 static const char *
 ipp_detail(
 	const struct ipp_answer *answer)

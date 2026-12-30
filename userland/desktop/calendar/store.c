@@ -25,7 +25,9 @@
  * writes only the lines of the values changed, so that what this program
  * does not hold (other lines, other components) stays; a change that cannot
  * be written so is refused.  A file another program changed since it was
- * read is not written over (ESTALE).
+ * read is not written over (ESTALE).  The last removal keeps the bytes of
+ * its file before and after it, so that cal_store_undo puts it back while
+ * the file is as the removal left it.
  *
  * Each calendar has a number, given to its name once for as long as the
  * program runs: the four first, then other folders as they are first seen.
@@ -146,6 +148,23 @@ static char *store_memo;
 static unsigned long store_serial;
 static int64_t store_last_number;
 
+/*
+ * What the last removal did to one file: its name, the bytes before (and who
+ * might read it), and the bytes after it, NULL when the file went away.
+ */
+struct store_removal {
+	int ready;
+	int folder;
+	char file[256];
+	unsigned mode;
+	char *before;
+	size_t before_length;
+	char *after;
+	size_t after_length;
+};
+
+static struct store_removal store_removal;
+
 /* The revision of what is kept: it changes with every change. */
 static uint64_t store_revision = 1;
 
@@ -165,6 +184,7 @@ static void store_cut(char *to, size_t room, const char *from);
 static void store_remove_at(size_t index);
 static void store_path(const char *root, int folder, const char *file, char *path, size_t size);
 static int store_keep_original(int folder, const char *file);
+static void store_removal_record(int folder, const char *file, char *before, size_t length, unsigned mode);
 static int store_keep_removed(int folder, const char *file, int move);
 static int store_original_folder(int folder, char *path, size_t size);
 static int store_folder_of(const struct cal_item *item);
@@ -484,6 +504,7 @@ cal_store_close(void)
 	free(store_memo);
 	store_memo = NULL;
 	store_root[0] = '\0';
+	cal_store_undo_forget();
 }
 
 /*
@@ -1049,7 +1070,7 @@ cal_store_touched(void)
 /*
  * Removes an event or a memo kept on a day: its lines out of its file, or
  * the file when nothing else is in it (the items after it move up one).
- * Returns 0 or an errno value.
+ * cal_store_undo can put the file back.  Returns 0 or an errno value.
  */
 int
 cal_store_delete(
@@ -1058,47 +1079,209 @@ cal_store_delete(
 	const struct cal_item *item;
 	const struct ce_group *group;
 	struct ce_ics *ics;
+	struct stat found;
 	char path[CE_PATH_MAX];
+	char name[256];
+	char *before;
+	size_t length;
 	uint64_t old_hash;
+	unsigned mode;
 	int folder;
 	int empty;
+	int status;
 	int error;
 
 	if (index < 0 || (size_t)index >= store_data.count)
 		return EINVAL;
 	store_revision++;
+	cal_store_undo_forget();
 	item = &store_data.items[index];
 	group = store_data.entries[index].group;
 	folder = store_folder_of(item);
-	store_path(store_root, folder, item->file, path, sizeof(path));
-	old_hash = store_path_hash(store_root, folder, item->file);
+	(void)snprintf(name, sizeof(name), "%s", item->file);
+	store_path(store_root, folder, name, path, sizeof(path));
+	old_hash = store_path_hash(store_root, folder, name);
+	mode = 0600U;
+	status = lstat(path, &found);
+	if (status == 0)
+		mode = (unsigned)found.st_mode & 0777U;
 
 	/* A file already gone is no error. */
-	error = ce_file_read(path, &ics);
+	error = ce_file_bytes(path, &before, &length);
 	if (error == ENOENT) {
 		store_remove_at((size_t)index);
 		return 0;
 	}
 	if (error != 0)
 		return error;
+	error = ce_ics_read(before, length, &ics);
+	if (error != 0) {
+		free(before);
+		return error;
+	}
 	error = ce_ics_apply(ics, group, NULL, (int64_t)time(NULL));
 
 	/* The last content is kept: a file with nothing else in it goes there whole. */
 	empty = 0;
 	if (error == 0) {
 		empty = ce_ics_empty(ics);
-		error = store_keep_removed(folder, item->file, empty);
+		error = store_keep_removed(folder, name, empty);
 	}
 	if (error == 0 && empty == 0)
 		error = ce_file_write(path, ics);
 	ce_ics_free(ics);
-	if (error != 0)
+	if (error != 0) {
+		free(before);
 		return error;
-	store_data.stamp += store_path_hash(store_root, folder, item->file) - old_hash;
+	}
+	store_data.stamp += store_path_hash(store_root, folder, name) - old_hash;
+	store_removal_record(folder, name, before, length, mode);
 
 	/* Succeeded: the item is gone. */
 	store_remove_at((size_t)index);
 	return 0;
+}
+
+/*
+ * Removes some turns of a series: left is the series as it stays.  The file
+ * as it was is kept with the files as they were, and cal_store_undo can put
+ * it back.  Returns 0 or an errno value (ESTALE when the file was changed
+ * elsewhere).
+ */
+int
+cal_store_delete_turns(
+	long index,
+	const struct ce_group *left)
+{
+	const struct cal_item *item;
+	struct stat found;
+	char path[CE_PATH_MAX];
+	char name[256];
+	char *before;
+	size_t length;
+	unsigned mode;
+	long kept;
+	int folder;
+	int status;
+	int error;
+
+	if (index < 0 || (size_t)index >= store_data.count || left == NULL)
+		return EINVAL;
+	cal_store_undo_forget();
+	item = &store_data.items[index];
+	folder = store_folder_of(item);
+	(void)snprintf(name, sizeof(name), "%s", item->file);
+	store_path(store_root, folder, name, path, sizeof(path));
+	mode = 0600U;
+	status = lstat(path, &found);
+	if (status == 0)
+		mode = (unsigned)found.st_mode & 0777U;
+	error = ce_file_bytes(path, &before, &length);
+	if (error == ENOENT)
+		error = ESTALE;
+	if (error != 0)
+		return error;
+
+	/* The turns written out stay with the files as they were. */
+	error = cal_store_keep(index);
+	if (error == 0)
+		error = cal_store_put(index, item->list, left, &kept);
+	if (error != 0) {
+		free(before);
+		return error;
+	}
+	store_removal_record(folder, name, before, length, mode);
+
+	/* Succeeded: the turns are gone. */
+	return 0;
+}
+
+/*
+ * Reports whether the removal before can be put back.
+ */
+int
+cal_store_can_undo(void)
+{
+	return store_removal.ready;
+}
+
+/*
+ * Puts the file of the last removal back as it was before it, byte for byte,
+ * when the file is still as the removal left it (ESTALE otherwise), and reads
+ * the store again.  The removal is forgotten either way.  Returns 0, ENOENT
+ * when there is none, ESTALE or an errno value.
+ */
+int
+cal_store_undo(void)
+{
+	struct stat found;
+	char path[CE_PATH_MAX];
+	char *now;
+	size_t length;
+	int same;
+	int status;
+	int gone;
+	int error;
+
+	if (!store_removal.ready)
+		return ENOENT;
+	store_path(store_root, store_removal.folder, store_removal.file, path, sizeof(path));
+	gone = store_removal.after == NULL;
+
+	/* Nothing changed the file since: it is gone as it was left, or holds what was written. */
+	error = 0;
+	if (gone) {
+		status = lstat(path, &found);
+		if (status == 0)
+			error = ESTALE;
+		else if (errno != ENOENT)
+			error = errno;
+	} else {
+		now = NULL;
+		error = ce_file_bytes(path, &now, &length);
+		if (error == ENOENT)
+			error = ESTALE;
+		if (error == 0) {
+			same = length == store_removal.after_length && memcmp(now, store_removal.after, length) == 0;
+			if (!same)
+				error = ESTALE;
+		}
+		free(now);
+	}
+
+	/* Written beside and renamed over, so that a failure leaves what is there. */
+	if (error == 0) {
+		error = ce_file_save(path, store_removal.before, store_removal.before_length);
+		if (error == ENOENT)
+			error = ESTALE;
+	}
+	if (error == 0 && gone) {
+		status = chmod(path, (mode_t)store_removal.mode);
+		if (status != 0)
+			cal_log("UNDO mode errno=%d", errno);
+	}
+	cal_store_undo_forget();
+	if (error != 0)
+		return error;
+
+	/* The store follows the file as it is again; a reading that fails is done later. */
+	error = store_read_again();
+	if (error != 0)
+		cal_store_touched();
+
+	/* Succeeded: the file is as it was before. */
+	return 0;
+}
+
+/*
+ * Forgets the removal that could be put back.
+ */
+void
+cal_store_undo_forget(void)
+{
+	free(store_removal.before);
+	free(store_removal.after);
+	memset(&store_removal, 0, sizeof(store_removal));
 }
 
 /*
@@ -1980,6 +2163,37 @@ store_path(
 
 	name = store_folder_name(folder);
 	(void)snprintf(path, size, "%s/%s/%s", root, name, file);
+}
+
+/*
+ * Remembers what a removal did to a file, taking over its bytes from before;
+ * the bytes after it are read now.  When they cannot be read, there is no
+ * putting back.
+ */
+static void
+store_removal_record(
+	int folder,
+	const char *file,
+	char *before,
+	size_t length,
+	unsigned mode)
+{
+	char path[CE_PATH_MAX];
+	int error;
+
+	cal_store_undo_forget();
+	store_path(store_root, folder, file, path, sizeof(path));
+	error = ce_file_bytes(path, &store_removal.after, &store_removal.after_length);
+	if (error != 0 && error != ENOENT) {
+		free(before);
+		return;
+	}
+	store_removal.folder = folder;
+	store_removal.mode = mode;
+	(void)snprintf(store_removal.file, sizeof(store_removal.file), "%s", file);
+	store_removal.before = before;
+	store_removal.before_length = length;
+	store_removal.ready = 1;
 }
 
 /* Keeps a copy of a file as it is, once, before the first change to it. */

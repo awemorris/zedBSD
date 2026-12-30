@@ -6,18 +6,16 @@
  */
 
 /*
- * The System Monitor's 3D parts (design.md sections 3.1 to 3.3): the
- * state's core at the centre and the CPU cores' relief, and the motion
- * that drives them.
+ * The System Monitor's 3D parts: the state's core at the centre and the CPU
+ * cores' relief, and the motion that drives them.
  *
- * The geometry is small (three nested boxes, two rings, a few orbits, a
- * box a CPU) and is projected on the CPU into the scene's 2D triangles,
- * shaded per face: the shaders stay the plain shape shader, which every
- * driver takes (i915's native compiler takes no gl_VertexIndex, and the
- * frame needs no depth buffer).  The translucent shells are drawn in a
- * fixed order instead of sorting: the outer shell's back faces, the
- * middle's, the inner (nearly opaque), the middle's front faces, the
- * outer's (design.md section 4.2).
+ * The geometry is small (three nested boxes, two rings, a few orbits, a box a
+ * CPU) and is projected on the CPU into the scene's 2D triangles, shaded per
+ * face: the shaders stay the plain shape shader, which every driver takes
+ * (i915's native compiler takes no gl_VertexIndex, and the frame needs no
+ * depth buffer).  The translucent shells are drawn in a fixed order instead
+ * of sorting: the outer shell's back faces, the middle's, the inner (nearly
+ * opaque), the middle's front faces, the outer's.
  *
  * Nothing turns without a reason: the rings turn with the disks' work,
  * the orbits' points move with the network's, the middle shell breathes
@@ -204,9 +202,9 @@ sm_motion_update(
 }
 
 /*
- * Draws the state's core in a box: a soft glow, the rings below, the
- * orbits, the three shells with the memory's points between the inner and
- * the middle one (design.md section 3.2).
+ * Draws the state's core in a box: a soft glow, the rings below, the orbits,
+ * the three shells with the memory's points between the inner and the middle
+ * one.
  */
 void
 sm_space_core(
@@ -236,7 +234,7 @@ sm_space_core(
 	/*
 	 * The camera over the box's middle: a little from above and from the
 	 * left, following the pointer a few degrees, and turned by a drag on
-	 * the core (ws134-p004; it comes back when let go).
+	 * the core (it comes back when let go).
 	 */
 	motion = &app->motion;
 	scale = box->height * 0.145f;
@@ -310,8 +308,7 @@ sm_space_core(
 
 /*
  * Draws the CPU cores' relief in a box: a shallow box a core on a tilted
- * field, raised by its load, lit at the edge above 85% (design.md section
- * 3.3).
+ * field, raised by its load, lit at the edge above 85%.
  */
 void
 sm_space_relief(
@@ -769,9 +766,9 @@ spring(
 	/*
 	 * The pull towards the target and the damping, in steps of at most
 	 * SPACE_SPRING_STEP: one step of a whole slow frame (a tenth of a
-	 * second at 2 Hz) is unstable and grows without end (ws134-p010,
-	 * T1-072: the tilt ran off at 4 frames a second and the background's
-	 * grid filled the vertex memory).
+	 * second at 2 Hz) is unstable and grows without end (the tilt ran off
+	 * at 4 frames a second and the background's grid filled the vertex
+	 * memory).
 	 */
 	omega = 2.0f * SPACE_TAU;
 	while (seconds > 0.0f) {
