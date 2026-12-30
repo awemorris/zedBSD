@@ -956,6 +956,8 @@ main_state(
 	state->fit = (int)main_app.fit;
 	state->thumbnails = main_app.thumbnails;
 	state->has_selection = main_app.has_selection;
+	state->has_contents = main_app.has_document && main_app.document.outline != NULL;
+	state->contents = main_app.thumbnails && main_app.contents;
 }
 
 /* After a document opened: the window's title names it, and it joins the recent files. */
