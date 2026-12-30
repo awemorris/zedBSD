@@ -24,6 +24,8 @@ $CC $FLAGS "$ROOT/tests/uefi-kernel-load-host-test.c" \
     "$LOADER/boot-keys.c" "$LOADER/memory-map.c" "$LOADER/memory-map-v6.c" \
     "$LOADER/runtime-map.c" "$LOADER/runtime-pages.c" "$LOADER/volume-discovery.c" \
     "$LOADER/zedbsd-config.c" "$LOADER/root-config.c" \
+    "$LOADER/boot-settings.c" "$LOADER/menu-files.c" "$LOADER/menu-firmware.c" \
+    "$COMMON/boot-choice.c" "$COMMON/boot-config-edit.c" "$COMMON/boot-list.c" \
     "$COMMON/logo-path.c" "$COMMON/boot-override.c" "$COMMON/memory-map.c" "$COMMON/ufs-read.c" \
     -o "$WORK/test" || { echo "BUILD FAILED"; exit 1; }
 

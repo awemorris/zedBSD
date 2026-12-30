@@ -8,10 +8,11 @@
 /*
  * The x64 UEFI loader.
  *
- * It finds the one volume on the boot disk that holds zedbsd.cfg, reads the
- * configuration and the kernel it names from there, picks the display mode,
- * draws the boot logo, places the kernel, builds the bootstrap page tables
- * and the handoff, exits boot services and enters the kernel.
+ * It finds the volume on the boot disk that holds zedbsd.cfg, or else the
+ * settings that stand in for it, chooses which of those configurations to
+ * boot, reads the kernel it names from there, picks the display mode, draws
+ * the boot logo, places the kernel, builds the bootstrap page tables and the
+ * handoff, exits boot services and enters the kernel.
  */
 
 #include "include/uefi.h"
@@ -25,6 +26,8 @@
 #include "volume-discovery.h"
 #include "zedbsd-config.h"
 #include "root-config.h"
+#include "boot-settings.h"
+#include "menu-firmware.h"
 #include "bootloader/common/ufs-read.h"
 #include "boot-keys.h"
 #include "bootloader/common/boot-override.h"
@@ -131,10 +134,11 @@ struct loader_context {
 };
 
 /*
- * The volume that holds zedbsd.cfg, with the files open on it.
+ * The volume the boot is from, with the files open on it.
  *
- * Discovery fills it; the configuration and the kernel are read from it and
- * its files are closed before the memory map is taken.
+ * Discovery fills it; the configurations and the kernel are read from it and
+ * its files are closed before the memory map is taken.  config is the file
+ * that marked the volume and is closed before the configurations are read.
  */
 struct discovered_volume {
 	struct kern_boot_provenance provenance;
@@ -147,8 +151,14 @@ struct discovered_volume {
 	size_t order;
 	size_t match_count;
 
-	/* Which files zedbsd.cfg puts on the root partition (kernel=rootpart:...). */
+	/* Which files the booted configuration puts on the root partition (kernel=rootpart:...). */
 	struct zbl_uefi_root_config root_files;
+};
+
+/* What marks the volume to boot from, in the order the disk is searched for it. */
+enum volume_marker {
+	VOLUME_MARKER_CONFIGURATION = 0,
+	VOLUME_MARKER_BACKUP
 };
 
 /*
@@ -219,14 +229,17 @@ extern uint8_t zbl_transition_end[];
  */
 static uint8_t boot_sector[BOOT_SECTOR_BUFFER] __attribute__((aligned(BOOT_SECTOR_BUFFER)));
 
-/* The buffer zedbsd.cfg is read into, one byte larger than the parser takes so a longer file is seen. */
-static uint8_t config_buffer[CONFIG_READ_BUFFER];
-
-/* zedbsd.cfg with the rootpart: prefixes taken off, which the parser reads. */
-static uint8_t config_split_buffer[CONFIG_READ_BUFFER];
-
-/* The buffer the one-time configuration (zedonce.cfg) is read into. */
+/*
+ * The buffer the one-time configuration (zedonce.cfg) is read into, one byte
+ * larger than the parser takes so a longer file is seen.
+ */
 static uint8_t once_buffer[CONFIG_READ_BUFFER];
+
+/* The configurations of the chosen volume and the one to boot. */
+static struct zbl_uefi_settings boot_settings;
+
+/* The room the checks of a configuration take; the stack is too small for it. */
+static struct zbl_config_workspace config_workspace;
 
 /*
  * The UFS reader's block and indirect-block storage.
@@ -282,13 +295,21 @@ static EFI_STATUS read_bounded_file(EFI_FILE_PROTOCOL *file, void *buffer, UINTN
 static int kernel_path_utf16(const char *source, CHAR16 output[KERNEL_PATH_CHAR16_STORAGE]);
 static void console_candidate_result(struct loader_context *context, const char *label, UINTN order, const char *result);
 static int block_media_usable(const EFI_BLOCK_IO_MEDIA *media);
-static EFI_STATUS examine_candidate(struct loader_context *context, EFI_HANDLE handle, size_t order, const struct zbl_uefi_partition_path *loaded_path, struct zbl_uefi_volume_selection *selection, struct zbl_uefi_partition_path *selected_path);
+static EFI_STATUS open_marker_file(EFI_FILE_PROTOCOL *root, const CHAR16 *path, EFI_FILE_PROTOCOL **file);
+static EFI_FILE_PROTOCOL *open_confirmed_trial(EFI_FILE_PROTOCOL *root);
+static EFI_STATUS open_volume_marker(EFI_FILE_PROTOCOL *root, enum volume_marker marker, EFI_FILE_PROTOCOL **file);
+static EFI_STATUS examine_candidate(struct loader_context *context, EFI_HANDLE handle, size_t order, enum volume_marker marker, const struct zbl_uefi_partition_path *loaded_path, struct zbl_uefi_volume_selection *selection, struct zbl_uefi_partition_path *selected_path);
+static EFI_STATUS search_volumes(struct loader_context *context, void *const *handles, size_t count, enum volume_marker marker, const struct zbl_uefi_partition_path *loaded_path, struct zbl_uefi_volume_selection *selection, struct zbl_uefi_partition_path *selected_path);
 static EFI_STATUS discover_config_volume(struct loader_context *context, const EFI_LOADED_IMAGE_PROTOCOL *loaded, struct discovered_volume *discovered);
 static EFI_STATUS close_discovered_volume(struct discovered_volume *discovered);
 static void __attribute__((noreturn)) fail_discovered(struct loader_context *context, struct discovered_volume *discovered, const char *operation, EFI_STATUS status);
 static int take_once_configuration(struct loader_context *context, struct discovered_volume *discovered, UINTN *size);
 static EFI_STATUS parse_configuration(struct loader_context *context, struct discovered_volume *discovered, enum zbl_uefi_config_file file, const uint8_t *bytes, UINTN size, struct zbl_uefi_kern_config *configuration, unsigned *hold_seconds);
 static void hold_screen(struct loader_context *context, unsigned seconds);
+static void tell_usual_refused(struct loader_context *context);
+static EFI_STATUS stop_without_configuration(struct loader_context *context);
+static void tell_choice(struct loader_context *context);
+static EFI_STATUS use_chosen_configuration(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration);
 static EFI_STATUS load_selected_configuration(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration);
 static EFI_STATUS free_pages(EFI_BOOT_SERVICES *boot, EFI_PHYSICAL_ADDRESS address, UINTN pages);
 static EFI_STATUS free_pool(EFI_BOOT_SERVICES *boot, void *pool);
@@ -410,6 +431,12 @@ efi_main(
 	zbl_uefi_boot_keys_open(&context.keys, system);
 	(void)zbl_uefi_boot_keys_sample(&context.keys);
 
+	/*
+	 * A warm reset can leave the mark of a trial boot behind; this boot
+	 * sets none, so it is removed.  A firmware that refuses is ignored.
+	 */
+	(void)zbl_uefi_try_variable_clear(system);
+
 	/* No framebuffer is known until a GOP with a usable mode is found. */
 	byte_zero(&framebuffer, sizeof(framebuffer));
 	byte_zero(&framebuffer_mapping, sizeof(framebuffer_mapping));
@@ -454,12 +481,12 @@ efi_main(
 	if (loaded->LoadOptionsSize != 0U)
 		console_ascii(&context, "loader: LoadOptions are ignored\n");
 
-	/* Finds the volume on the boot disk that holds zedbsd.cfg. */
+	/* Finds the volume on the boot disk that holds the configuration. */
 	status = discover_config_volume(&context, loaded, &discovered);
 	if (EFI_ERROR(status))
 		fail_status(&context, "Discover zedbsd.cfg", status);
 
-	/* Reads and parses zedbsd.cfg. */
+	/* Reads the volume's configurations and parses the chosen one. */
 	status = load_selected_configuration(&context, &discovered, &configuration);
 	if (EFI_ERROR(status))
 		fail_discovered(&context, &discovered, "Load zedbsd.cfg", status);
@@ -1808,7 +1835,129 @@ block_media_usable(
 }
 
 /*
- * Examines one candidate volume and records it when it holds zedbsd.cfg.
+ * Opens one marker file of a volume and checks that it can be read.
+ *
+ * *file is the open file when the open succeeded, whether or not the check
+ * did, and 0 when it did not.
+ */
+static EFI_STATUS
+open_marker_file(
+	EFI_FILE_PROTOCOL *root,
+	const CHAR16 *path,
+	EFI_FILE_PROTOCOL **file)
+{
+	EFI_FILE_PROTOCOL *opened;
+	EFI_STATUS status;
+
+	/* Asks for the file. */
+	*file = 0;
+	opened = 0;
+	status = root->Open(root, &opened, path, EFI_FILE_MODE_READ, 0U);
+	if (EFI_ERROR(status) || opened == 0) {
+		/* A handle given with an error is closed here: nothing was opened for the caller. */
+		if (opened != 0)
+			(void)close_file(opened);
+
+		/* A success without a file is a failure of the firmware. */
+		if (!EFI_ERROR(status))
+			status = EFI_INVALID_PARAMETER;
+
+		return status;
+	}
+
+	/* The file is the caller's to close from here on. */
+	*file = opened;
+
+	/* A directory or a file that cannot be read marks nothing. */
+	status = probe_readable_file(opened);
+	if (EFI_ERROR(status))
+		return status;
+
+	/* Succeeded: the file is there and can be read. */
+	return EFI_SUCCESS;
+}
+
+/*
+ * Opens zedtry.cfg of a volume that also has zedtry.ok: settings that were
+ * confirmed, whose copy to zedbsd.cfg was cut short.  Returns 0 when either
+ * is missing.
+ */
+static EFI_FILE_PROTOCOL *
+open_confirmed_trial(
+	EFI_FILE_PROTOCOL *root)
+{
+	EFI_FILE_PROTOCOL *mark;
+	EFI_FILE_PROTOCOL *trial;
+	EFI_STATUS status;
+
+	/* The mark has to be there. */
+	mark = 0;
+	status = root->Open(root, &mark, zbl_uefi_mark_path, EFI_FILE_MODE_READ, 0U);
+	if (EFI_ERROR(status) || mark == 0) {
+		if (mark != 0)
+			(void)close_file(mark);
+		return 0;
+	}
+
+	/* And so does the trial; the mark is not needed open any longer. */
+	trial = 0;
+	status = root->Open(root, &trial, zbl_uefi_trial_path, EFI_FILE_MODE_READ, 0U);
+	(void)close_file(mark);
+	if (EFI_ERROR(status) || trial == 0) {
+		if (trial != 0)
+			(void)close_file(trial);
+		return 0;
+	}
+
+	/* Succeeded: the trial marks the volume. */
+	return trial;
+}
+
+/*
+ * Opens the file that marks a volume as the one to boot from.
+ *
+ * The first search takes zedbsd.cfg, or else zedtry.cfg beside zedtry.ok;
+ * the second takes zedbsd.bak.  On a failure the status is that of the
+ * configuration asked for first, and *file is its open file when it opened
+ * but cannot be read, 0 otherwise.
+ */
+static EFI_STATUS
+open_volume_marker(
+	EFI_FILE_PROTOCOL *root,
+	enum volume_marker marker,
+	EFI_FILE_PROTOCOL **file)
+{
+	EFI_FILE_PROTOCOL *trial;
+	EFI_STATUS status;
+
+	/* The second search looks for the backup alone. */
+	if (marker == VOLUME_MARKER_BACKUP) {
+		status = open_marker_file(root, zbl_uefi_backup_path, file);
+		return status;
+	}
+
+	/* The configuration marks the volume when it can be read. */
+	status = open_marker_file(root, kern_config_path, file);
+	if (!EFI_ERROR(status))
+		return status;
+
+	/* Confirmed settings mark it when it cannot. */
+	trial = open_confirmed_trial(root);
+	if (trial == 0)
+		return status;
+
+	/* The unreadable configuration is not kept open. */
+	if (*file != 0)
+		(void)close_file(*file);
+	*file = trial;
+
+	/* Succeeded: the confirmed trial marks the volume. */
+	return EFI_SUCCESS;
+}
+
+/*
+ * Examines one candidate volume and records it when it holds the marker of
+ * this search.
  *
  * A candidate that is not usable is reported and passed over with
  * EFI_SUCCESS.  Only a failure that ends the whole discovery is returned as
@@ -1819,6 +1968,7 @@ examine_candidate(
 	struct loader_context *context,
 	EFI_HANDLE handle,
 	size_t order,
+	enum volume_marker marker,
 	const struct zbl_uefi_partition_path *loaded_path,
 	struct zbl_uefi_volume_selection *selection,
 	struct zbl_uefi_partition_path *selected_path)
@@ -1841,6 +1991,7 @@ examine_candidate(
 	const char *operation;
 	int same_disk;
 	int usable;
+	int opened;
 
 	/* Nothing is open on the candidate yet. */
 	boot = context->boot;
@@ -1960,42 +2111,29 @@ examine_candidate(
 		return EFI_SUCCESS;
 	}
 
-	/* Opens zedbsd.cfg, the marker of the volume to boot from. */
-	status = root->Open(root, &config, kern_config_path, EFI_FILE_MODE_READ, 0U);
-	if (EFI_ERROR(status) || config == 0) {
-		/* Files that cannot be closed end the discovery. */
-		close_status = close_file_pair(config, root);
-		if (EFI_ERROR(close_status)) {
-			status = discovery_abort(selection, close_status);
-			return status;
-		}
-
-		/* A volume without the file is told apart from a failed open. */
-		if (status == EFI_NOT_FOUND) {
-			console_hex64(context, "loader: config is missing ", order);
-		} else {
-			/* Reports the firmware's error, or an open that gave no file. */
-			reported = EFI_INVALID_PARAMETER;
-			if (EFI_ERROR(status))
-				reported = status;
-
-			console_status(context, "loader: config open marker", reported);
-		}
-
-		return EFI_SUCCESS;
-	}
-
-	/* Passes over a marker that cannot be read. */
-	status = probe_readable_file(config);
+	/* Opens the file that marks the volume to boot from. */
+	status = open_volume_marker(root, marker, &config);
 	if (EFI_ERROR(status)) {
 		/* Files that cannot be closed end the discovery. */
+		opened = (config != 0);
 		close_status = close_file_pair(config, root);
 		if (EFI_ERROR(close_status)) {
 			status = discovery_abort(selection, close_status);
 			return status;
 		}
 
-		console_status(context, "loader: config is unreadable", status);
+		/* The second search, for a backup alone, is silent about what it misses. */
+		if (marker != VOLUME_MARKER_CONFIGURATION)
+			return EFI_SUCCESS;
+
+		/* An unreadable file is told apart from a missing one and a failed open. */
+		if (opened)
+			console_status(context, "loader: config is unreadable", status);
+		else if (status == EFI_NOT_FOUND)
+			console_hex64(context, "loader: config is missing ", order);
+		else
+			console_status(context, "loader: config open marker", status);
+
 		return EFI_SUCCESS;
 	}
 
@@ -2029,11 +2167,42 @@ examine_candidate(
 	return EFI_SUCCESS;
 }
 
+/* Examines every candidate, in order, for one kind of marker. */
+static EFI_STATUS
+search_volumes(
+	struct loader_context *context,
+	void *const *handles,
+	size_t count,
+	enum volume_marker marker,
+	const struct zbl_uefi_partition_path *loaded_path,
+	struct zbl_uefi_volume_selection *selection,
+	struct zbl_uefi_partition_path *selected_path)
+{
+	EFI_STATUS status;
+	size_t order;
+
+	/* Each search counts its own matches, in ascending order. */
+	zbl_uefi_volume_selection_init(selection);
+
+	/* Examines each candidate. */
+	for (order = 0U; order < count; order++) {
+		status = examine_candidate(context, handles[order], order, marker, loaded_path, selection, selected_path);
+		if (EFI_ERROR(status))
+			return status;
+	}
+
+	/* Succeeded: every candidate was examined. */
+	return EFI_SUCCESS;
+}
+
 /*
- * Finds the one volume on the boot disk that holds zedbsd.cfg.
+ * Finds the volume on the boot disk to boot from.
  *
  * The loader's own volume is examined first, then every other volume in the
- * firmware's order; when several hold the file, the first one is used.
+ * firmware's order.  A volume with zedbsd.cfg, or with confirmed settings in
+ * its place, is taken; only when the disk has none is one with zedbsd.bak,
+ * so that a volume holding an old backup never wins over one with the
+ * configuration.  When several hold the marker, the first one is used.
  */
 static EFI_STATUS
 discover_config_volume(
@@ -2051,7 +2220,6 @@ discover_config_volume(
 	EFI_HANDLE ordered_handles[ZBL_UEFI_VOLUME_MAX_HANDLES];
 	UINTN firmware_handle_count;
 	size_t ordered_count;
-	size_t order;
 	size_t index;
 	EFI_STATUS status;
 	EFI_STATUS close_status;
@@ -2080,7 +2248,6 @@ discover_config_volume(
 	/* Starts with an empty result and selection. */
 	byte_zero(discovered, sizeof(*discovered));
 	byte_zero(&selected_path, sizeof(selected_path));
-	zbl_uefi_volume_selection_init(&selection);
 
 	/* Reads the device path of the volume the loader was loaded from. */
 	status = boot->HandleProtocol(loaded->DeviceHandle, &EFI_DEVICE_PATH_PROTOCOL_GUID, (void **)&loaded_device_path);
@@ -2155,15 +2322,22 @@ discover_config_volume(
 		return EFI_BAD_BUFFER_SIZE;
 	}
 
-	/* Examines each candidate in order. */
-	for (order = 0U; order < ordered_count; order++) {
-		status = examine_candidate(context, ordered_handles[order], order, &loaded_path, &selection, &selected_path);
+	/* Looks for the configuration, or confirmed settings, on the disk. */
+	status = search_volumes(context, ordered_handles, ordered_count, VOLUME_MARKER_CONFIGURATION, &loaded_path, &selection, &selected_path);
+	if (EFI_ERROR(status))
+		return status;
+
+	/* Only when no volume has one, looks for a backup. */
+	selection_result = zbl_uefi_volume_selection_finish(&selection);
+	if (selection_result == ZBL_UEFI_VOLUME_SELECTION_NOT_FOUND) {
+		status = search_volumes(context, ordered_handles, ordered_count, VOLUME_MARKER_BACKUP, &loaded_path, &selection, &selected_path);
 		if (EFI_ERROR(status))
 			return status;
+
+		selection_result = zbl_uefi_volume_selection_finish(&selection);
 	}
 
 	/* Refuses a disk without zedbsd.cfg. */
-	selection_result = zbl_uefi_volume_selection_finish(&selection);
 	if (selection_result == ZBL_UEFI_VOLUME_SELECTION_NOT_FOUND) {
 		console_ascii(context, "zedbsd.cfg was not found on the boot disk\n");
 		return EFI_NOT_FOUND;
@@ -2270,7 +2444,8 @@ fail_discovered(
  *
  * The file is deleted whatever its read gave, so a broken one is met only
  * once.  It counts only when the firmware deleted it: a file that stays
- * would be booted at every start, so then the boot keeps zedbsd.cfg.
+ * would be booted at every start, so then the boot keeps the chosen
+ * configuration.
  * Returns 1 when once_buffer holds the file, 0 otherwise.
  */
 static int
@@ -2306,7 +2481,7 @@ take_once_configuration(
 		return 0;
 	}
 
-	/* Reads the file; a firmware without Delete keeps zedbsd.cfg. */
+	/* Reads the file; a firmware without Delete keeps the chosen configuration. */
 	read_status = read_bounded_file(once, once_buffer, sizeof(once_buffer), size);
 	if (once->Delete == 0) {
 		(void)close_file(once);
@@ -2317,7 +2492,7 @@ take_once_configuration(
 	/*
 	 * Deletes the file, which also closes it.  Anything but success,
 	 * the warning that the file could not be deleted included, keeps
-	 * zedbsd.cfg.
+	 * the chosen configuration.
 	 */
 	status = once->Delete(once);
 	if (status != EFI_SUCCESS) {
@@ -2332,7 +2507,7 @@ take_once_configuration(
 			console_status(context, "loader: one-time config flush", status);
 	}
 
-	/* A file that could not be read is gone and zedbsd.cfg is booted. */
+	/* A file that could not be read is gone and the chosen configuration is booted. */
 	if (EFI_ERROR(read_status)) {
 		console_status(context, "loader: one-time config read", read_status);
 		*size = 0U;
@@ -2344,7 +2519,8 @@ take_once_configuration(
 }
 
 /*
- * Parses one configuration file's bytes against the selected volume.
+ * Parses one configuration file's bytes against the selected volume, without
+ * the menu. lines the loader reads alone.
  *
  * A rejection is shown on the console with the file's name and the failing
  * line, and the seconds the screen should be held for are put in
@@ -2360,48 +2536,30 @@ parse_configuration(
 	struct zbl_uefi_kern_config *configuration,
 	unsigned *hold_seconds)
 {
-	size_t split_size;
-	enum zbl_uefi_kern_config_result config_result;
-	enum zbl_uefi_root_config_result root_result;
+	struct zbl_config_report report;
 	struct zbl_uefi_config_rejection rejection;
-	const char *root_reason;
-	unsigned error_line;
+	int usable;
 
 	/* Starts with nothing to hold the screen for. */
 	*hold_seconds = 0U;
 
-	/* Takes the rootpart: prefixes off, noting which files are on the root partition. */
-	root_result = zbl_uefi_root_config_split(bytes,
-						 size,
-						 config_split_buffer,
-						 sizeof(config_split_buffer),
-						 &split_size,
-						 &discovered->root_files);
-	if (root_result != ZBL_UEFI_ROOT_CONFIG_OK) {
-		root_reason = zbl_uefi_root_config_result_name(root_result);
-		zbl_uefi_config_rejection_describe(&rejection, file, root_reason, 0U);
+	/* Takes the rootpart: prefixes off and parses against the selected volume's UUID. */
+	usable = zbl_config_check(bytes,
+				  size,
+				  ZBL_CONFIG_FOR_BOOT,
+				  discovered->uuid,
+				  &config_workspace,
+				  &report);
+	if (!usable) {
+		zbl_uefi_config_rejection_describe(&rejection, file, report.reason, report.line);
 		console_ascii(context, rejection.text);
 		*hold_seconds = rejection.hold_seconds;
 		return EFI_LOAD_ERROR;
 	}
 
-	/* Parses the file against the selected volume's UUID. */
-	error_line = 0U;
-	config_result = zbl_uefi_kern_config_parse(configuration,
-						   config_split_buffer,
-						   split_size,
-						   discovered->uuid,
-						   sizeof(discovered->uuid),
-						   &error_line);
-	if (config_result != ZBL_UEFI_KERN_CONFIG_OK) {
-		zbl_uefi_config_rejection_describe(&rejection,
-						   file,
-						   zbl_uefi_kern_config_result_name(config_result),
-						   error_line);
-		console_ascii(context, rejection.text);
-		*hold_seconds = rejection.hold_seconds;
-		return EFI_LOAD_ERROR;
-	}
+	/* Takes the result, and which files it puts on the root partition. */
+	byte_copy(configuration, &config_workspace.configuration, sizeof(*configuration));
+	byte_copy(&discovered->root_files, &config_workspace.root, sizeof(discovered->root_files));
 
 	/* Succeeded: the configuration is parsed. */
 	return EFI_SUCCESS;
@@ -2424,12 +2582,122 @@ hold_screen(
 		(void)context->boot->Stall(1000000U);
 }
 
+/* Tells why zedbsd.cfg is not booted; nothing when it is merely doubtful. */
+static void
+tell_usual_refused(
+	struct loader_context *context)
+{
+	struct zbl_uefi_config_rejection rejection;
+
+	/* A file that was read tells its reason and line. */
+	if (boot_settings.files.zedbsd == ZBL_BOOT_FILE_REJECTED) {
+		zbl_uefi_config_rejection_describe(&rejection,
+						   ZBL_UEFI_CONFIG_FILE_ZEDBSD,
+						   boot_settings.zedbsd_report.reason,
+						   boot_settings.zedbsd_report.line);
+		console_ascii(context, rejection.text);
+		return;
+	}
+
+	/* A file that is not there, or cannot be read. */
+	if (boot_settings.files.zedbsd == ZBL_BOOT_FILE_ABSENT)
+		console_ascii(context, "loader: zedbsd.cfg is missing\n");
+	else if (boot_settings.files.zedbsd == ZBL_BOOT_FILE_UNREADABLE)
+		console_ascii(context, "loader: zedbsd.cfg cannot be read\n");
+}
+
 /*
- * Reads zedbsd.cfg from the selected volume, closes it and parses it.
+ * Stops a boot with no configuration to use, for the reason zedbsd.cfg is
+ * not used.  A read error is told by the status alone.
+ */
+static EFI_STATUS
+stop_without_configuration(
+	struct loader_context *context)
+{
+	/* The medium's error is the reason. */
+	if (boot_settings.files.zedbsd == ZBL_BOOT_FILE_UNREADABLE)
+		return EFI_DEVICE_ERROR;
+
+	tell_usual_refused(context);
+
+	/* A missing file is not a rejected one. */
+	if (boot_settings.files.zedbsd == ZBL_BOOT_FILE_ABSENT)
+		return EFI_NOT_FOUND;
+
+	return EFI_LOAD_ERROR;
+}
+
+/*
+ * Tells what stands in for zedbsd.cfg, or that newer settings are being
+ * passed over.  Nothing is told for a usual boot of zedbsd.cfg.
+ */
+static void
+tell_choice(
+	struct loader_context *context)
+{
+	enum zbl_boot_source source;
+
+	source = boot_settings.choice.source;
+
+	/* The backup: the reason, then a wait long enough to read it. */
+	if (source == ZBL_BOOT_SOURCE_BACKUP) {
+		tell_usual_refused(context);
+		console_ascii(context, "loader: zedbsd.bak is booted\n");
+		hold_screen(context, ZBL_UEFI_CONFIG_ONCE_HOLD_SECONDS);
+		return;
+	}
+
+	/* Confirmed settings whose copy to zedbsd.cfg was cut short. */
+	if (source == ZBL_BOOT_SOURCE_TRIAL) {
+		console_ascii(context, "loader: zedtry.cfg is booted; it is becoming zedbsd.cfg\n");
+		return;
+	}
+
+	/* Settings saved that never reached the login are left unused. */
+	if (boot_settings.choice.trial_unused)
+		console_ascii(context, "loader: the settings saved before did not reach the login; zedbsd.cfg is booted\n");
+}
+
+/* Parses the configuration chosen among the volume's files. */
+static EFI_STATUS
+use_chosen_configuration(
+	struct loader_context *context,
+	struct discovered_volume *discovered,
+	struct zbl_uefi_kern_config *configuration)
+{
+	const struct zbl_config *chosen;
+	EFI_STATUS status;
+	unsigned hold_seconds;
+
+	/* Without a valid file, the boot stops. */
+	chosen = zbl_uefi_settings_chosen(&boot_settings);
+	if (chosen == 0) {
+		status = stop_without_configuration(context);
+		return status;
+	}
+
+	/* Says which file it is, then parses it; it passed these parsers already. */
+	tell_choice(context);
+	status = parse_configuration(context,
+				     discovered,
+				     ZBL_UEFI_CONFIG_FILE_ZEDBSD,
+				     chosen->text,
+				     chosen->size,
+				     configuration,
+				     &hold_seconds);
+	if (EFI_ERROR(status))
+		return status;
+
+	/* Succeeded: the chosen configuration is parsed. */
+	return EFI_SUCCESS;
+}
+
+/*
+ * Reads the configurations of the selected volume, chooses one and parses it.
  *
- * A one-time configuration (zedonce.cfg) beside it, which the loader
- * deletes before it reads anything else, takes its place for this boot
- * when it parses; the next boot reads zedbsd.cfg again.
+ * A one-time configuration (zedonce.cfg) beside them, which the loader
+ * deletes before it parses anything else, takes the chosen one's place for
+ * this boot when it parses.  Nothing else on the volume is written.
  */
 static EFI_STATUS
 load_selected_configuration(
@@ -2437,33 +2705,24 @@ load_selected_configuration(
 	struct discovered_volume *discovered,
 	struct zbl_uefi_kern_config *configuration)
 {
-	EFI_STATUS read_status;
 	EFI_STATUS close_status;
 	EFI_STATUS status;
-	UINTN config_size;
 	UINTN once_size;
 	unsigned hold_seconds;
 	int once;
 
-	/* Refuses a volume without an open configuration file. */
+	/* Refuses a volume without the open file that marked it. */
 	if (discovered == 0 || discovered->config == 0 || configuration == 0)
 		return EFI_INVALID_PARAMETER;
 
-	/* Reads the file and closes it, whatever the read gave. */
-	read_status = read_bounded_file(discovered->config, config_buffer, sizeof(config_buffer), &config_size);
+	/* Closes the marker; the configurations are read by name. */
 	close_status = close_file_pair(discovered->config, 0);
 	discovered->config = 0;
-	if (EFI_ERROR(read_status)) {
-		/* A failed close is reported beside the failed read. */
-		if (EFI_ERROR(close_status))
-			console_status(context, "Close zedbsd.cfg", close_status);
-
-		return read_status;
-	}
-
-	/* Refuses a file that could not be closed. */
 	if (EFI_ERROR(close_status))
 		return close_status;
+
+	/* Reads the volume's configurations and chooses one; this writes nothing. */
+	zbl_uefi_settings_read(discovered->root, discovered->uuid, &config_workspace, &boot_settings);
 
 	/* The one-time configuration, read and deleted, comes first. */
 	status = EFI_LOAD_ERROR;
@@ -2478,22 +2737,20 @@ load_selected_configuration(
 					     &hold_seconds);
 		if (EFI_ERROR(status)) {
 			/* Holds the reason on the screen before the next screen replaces it. */
-			console_ascii(context, "loader: the one-time config is rejected; zedbsd.cfg is booted\n");
+			if (boot_settings.choice.source == ZBL_BOOT_SOURCE_BACKUP ||
+			    boot_settings.choice.source == ZBL_BOOT_SOURCE_TRIAL)
+				console_ascii(context, "loader: the one-time config is rejected\n");
+			else
+				console_ascii(context, "loader: the one-time config is rejected; zedbsd.cfg is booted\n");
 			hold_screen(context, hold_seconds);
 		} else {
 			console_ascii(context, "loader: zedonce.cfg is booted this time\n");
 		}
 	}
 
-	/* Without a usable one-time configuration, zedbsd.cfg is booted. */
+	/* Without a usable one-time configuration, the chosen one is booted. */
 	if (EFI_ERROR(status)) {
-		status = parse_configuration(context,
-					     discovered,
-					     ZBL_UEFI_CONFIG_FILE_ZEDBSD,
-					     config_buffer,
-					     config_size,
-					     configuration,
-					     &hold_seconds);
+		status = use_chosen_configuration(context, discovered, configuration);
 		if (EFI_ERROR(status))
 			return status;
 	}
