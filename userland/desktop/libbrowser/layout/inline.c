@@ -2571,6 +2571,7 @@ inline_cut_text(
 {
 	struct text_font font;
 	uint32_t code_point;
+	uint32_t marked;
 	size_t offset;
 	size_t used;
 	size_t source;
@@ -2678,10 +2679,11 @@ inline_cut_text(
 		before = cutter->cluster;
 		joins = text_cluster_add(&cutter->cluster, code_point);
 		continues = joins && !text_is_space(cutter->previous);
+		marked = text_break_next(code_point, box->text + offset + used, box->text_length - offset - used);
 		if (box->style->word_break == CSS_WORD_BREAK_KEEP_ALL)
-			opportunity = text_break_keep_all(cutter->previous, code_point, break_flags);
+			opportunity = text_break_keep_all(cutter->previous, marked, break_flags);
 		else
-			opportunity = text_break_between(cutter->previous, code_point, break_flags);
+			opportunity = text_break_between(cutter->previous, marked, break_flags);
 		inside = offset < ligature_end;
 		if (continues || inside)
 			opportunity = 0;
@@ -2714,7 +2716,7 @@ inline_cut_text(
 
 		/* The character joins the word; a preserved tab is as wide as several spaces until the line places it. */
 		if (cutter->word == NULL) {
-			cutter->word_wrap = inline_wrap_before(cutter, box, code_point, 0, continues);
+			cutter->word_wrap = inline_wrap_before(cutter, box, marked, 0, continues);
 			if (continues)
 				cutter->word_cluster = before;
 			else
