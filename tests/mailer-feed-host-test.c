@@ -1932,6 +1932,7 @@ window_offers_mail_off(
 	window_for(300);
 	window_look();
 	CHECK(window_has("taro@example.com is signed in. Turn on Mail in Settings."));
+	window_picture("add-mail-off");
 	window_click("Outlook.com", 5);
 	window_for(300);
 	window_look();
