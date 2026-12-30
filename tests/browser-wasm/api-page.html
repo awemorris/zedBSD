@@ -128,6 +128,51 @@ onload = async function () {
 		is(group + ' frame table', theirTable.get(0), ours);
 		is(group + ' frame table call', theirTable.get(0)(), 7);
 
+		// Every object of WebAssembly's is refused by the clone, told by what it holds and not by what a script says of it.
+		var objects = {
+			Module: new WebAssembly.Module(answering),
+			Instance: new WebAssembly.Instance(new WebAssembly.Module(answering)),
+			Memory: new WebAssembly.Memory({ initial: 1 }),
+			Table: new WebAssembly.Table({ element: 'anyfunc', initial: 1 }),
+			Global: new WebAssembly.Global({ value: 'i32', mutable: true }, 3)
+		};
+		var cloneRefused = "DataCloneError: Failed to execute 'structuredClone' on 'Window': #<";
+		var cloneRefusedEnd = '> could not be cloned.';
+		Object.keys(objects).forEach(function (name) {
+			var value = objects[name];
+			var spare = new ArrayBuffer(8);
+			var expected = cloneRefused + name + cloneRefusedEnd;
+			is(group + ' clone ' + name, thrownBy(function () { structuredClone(value); }), expected);
+			is(group + ' clone ' + name + ' in an object', thrownBy(function () {
+				structuredClone({ a: [new Map([[1, value]])] }, { transfer: [spare] });
+			}), expected);
+			is(group + ' clone ' + name + ' detaches nothing', spare.byteLength, 8);
+		});
+		var read = false;
+		var disguised = new WebAssembly.Memory({ initial: 1 });
+		Object.defineProperty(disguised, Symbol.toStringTag, { get: function () { read = true; return 'Table'; } });
+		Object.setPrototypeOf(disguised, Object.prototype);
+		is(group + ' clone disguised', thrownBy(function () { structuredClone(disguised); }), cloneRefused + 'Memory' + cloneRefusedEnd);
+		is(group + ' clone runs nothing of the page', read, false);
+		var cloned = structuredClone(new WebAssembly.CompileError('said'));
+		is(group + ' clone error', cloned instanceof Error && cloned.message, 'said');
+
+		// A message to a window of this origin, to a Worker and over a port is refused the same way and takes nothing.
+		var held = new WebAssembly.Memory({ initial: 1 });
+		var spare = new ArrayBuffer(8);
+		var postRefused = function (on) {
+			return "DataCloneError: Failed to execute 'postMessage' on '" + on + "': #<Memory> could not be cloned.";
+		};
+		is(group + ' post window', thrownBy(function () { window.postMessage(held, '*'); }), postRefused('Window'));
+		is(group + ' post window transfer', thrownBy(function () { window.postMessage({ x: held }, '*', [spare]); }), postRefused('Window'));
+		var poster = new Worker('api-worker.js');
+		is(group + ' post worker', thrownBy(function () { poster.postMessage(held); }), postRefused('Worker'));
+		is(group + ' post worker transfer', thrownBy(function () { poster.postMessage([held, spare], [spare]); }), postRefused('Worker'));
+		poster.terminate();
+		var pipe = new MessageChannel();
+		is(group + ' post port', thrownBy(function () { pipe.port1.postMessage(held, [spare]); }), postRefused('MessagePort'));
+		is(group + ' post kept', spare.byteLength, 8);
+
 		is(group + ' worker', await fromWorker(), 'object,true,0,CompileError,true');
 	}
 	console.log('WASMAPI DONE');

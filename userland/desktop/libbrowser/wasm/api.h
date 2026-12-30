@@ -33,6 +33,9 @@ int wasm_api_wanted(void);
 /* Makes the WebAssembly object of a realm, for the first read of its name: 0, or an errno value (api.c). */
 int wasm_api_make(struct vm_realm *realm, vm_value *value);
 
+/* The name of the interface of an object of WebAssembly's ("Memory"), by the body inside, or NULL; no script runs (api.c). */
+const char *wasm_api_kind(vm_value value);
+
 /* Puts an enumerable function of a name on an object, a slot the collector knows: 0, or an errno value (api.c). */
 int wasm_api_add_function(struct vm_realm *realm, const vm_value *holder, const char *name, unsigned length, vm_native native);
 

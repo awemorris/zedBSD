@@ -20,6 +20,7 @@
 #include "vm/core.h"
 #include "js/builtin.h"
 #include "wasm/api.h"
+#include "wasm/store.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -93,6 +94,56 @@ wasm_api_make(
 
 	/* Succeeded: the object is the name's value. */
 	return 0;
+}
+
+/*
+ * Gives the name of the interface of an object of WebAssembly's, told by the
+ * body inside it, or NULL for any other value.  No script runs, and nothing a
+ * page wrote on the object (its prototype or Symbol.toStringTag) is read.
+ */
+const char *
+wasm_api_kind(
+	vm_value value)
+{
+	struct wasm_shared_module *module;
+	struct wasm_memory *memory;
+	struct wasm_table *table;
+	struct wasm_variable *variable;
+	struct wasm_instance *instance;
+	int is_object;
+
+	/* Only an object shows a body. */
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return NULL;
+
+	/* A Module keeps the module it was made of. */
+	module = wasm_api_module_of(value);
+	if (module != NULL)
+		return "Module";
+
+	/* An Instance. */
+	instance = wasm_instance_of_object(value);
+	if (instance != NULL)
+		return "Instance";
+
+	/* A Memory. */
+	memory = wasm_memory_of_object(value);
+	if (memory != NULL)
+		return "Memory";
+
+	/* A Table. */
+	table = wasm_table_of_object(value);
+	if (table != NULL)
+		return "Table";
+
+	/* A Global. */
+	variable = wasm_variable_of_object(value);
+	if (variable != NULL)
+		return "Global";
+
+	/* Succeeded: the value is none of WebAssembly's. */
+	return NULL;
 }
 
 /*

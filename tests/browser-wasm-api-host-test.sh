@@ -134,7 +134,7 @@ page() {
 env -u BROWSER_WASM timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-hidden.log" 2>"$work/page-hidden.err"
 page hidden 3 $?
 BROWSER_WASM=1 timeout 700 "$python" -I "$work/run.py" "$browser" "$root/tests/browser-wasm" api-page.html >"$work/page-shown.log" 2>"$work/page-shown.err"
-page shown 25 $?
+page shown 49 $?
 
 # The web platform tests, each page made into one script of testharness.js, the
 # scripts its META lines name, the page and the lines that report.  wpt_run
