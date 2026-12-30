@@ -46,6 +46,9 @@ static int output_reserve(struct smb_client *client, size_t size);
 static void frame_drop(struct smb_client *client);
 static void frame_open(struct smb_client *client);
 static void message_take(struct smb_client *client);
+static void reply_fill(struct smb_client *client, struct smb_group *group, const struct smb_pending *answered,
+    const struct smb_header *header, const uint8_t *message, size_t size);
+static void group_end(struct smb_client *client, struct smb_group *group);
 static struct smb_pending *pending_find(struct smb_client *client, uint64_t message_id);
 static void credits_add(struct smb_client *client, uint16_t granted);
 
@@ -316,8 +319,10 @@ smb_client_next(
 
 		/* Takes one message, then does what it left to do. */
 		message_take(client);
-		if (client->state != SMB_STATE_FAILED)
+		if (client->state != SMB_STATE_FAILED) {
 			smb_session_poll(client);
+			smb_file_poll(client);
+		}
 	}
 }
 
@@ -359,7 +364,7 @@ smb_client_room(
 
 	/* A request can be queued only when the tables, the output and the credits allow. */
 	if (client->state != SMB_STATE_READY || client->pending_count >= SMB_CLIENT_REQUESTS ||
-	    client->group_count >= SMB_CLIENT_REQUESTS || client->credits == 0U ||
+	    client->group_count + client->closing_count >= SMB_CLIENT_REQUESTS || client->credits == 0U ||
 	    client->output_end - client->output_start > SMB_ENGINE_UNSENT_MAX)
 		return 0U;
 
@@ -467,6 +472,10 @@ smb_engine_send(
 	/* A place for the id the caller holds, and no more output while much is unsent. */
 	group = NULL;
 	if (id != NULL) {
+		/* The handles to close keep places free: each request can add one to them. */
+		if (client->group_count + client->closing_count >= SMB_CLIENT_REQUESTS)
+			return EAGAIN;
+
 		for (slot = 0U; slot < SMB_CLIENT_REQUESTS && group == NULL; slot++) {
 			/* Takes the first free one. */
 			if (!client->groups[slot].used)
@@ -1128,40 +1137,101 @@ message_take(
 	if (answered.group == SMB_ENGINE_OWN) {
 		smb_session_own(client, &answered, &header, message, size);
 	} else {
-		/* The status of the whole is that of the first part that failed. */
+		/* Takes this part into the reply. */
 		group = &client->groups[answered.group];
-		if (group->done == 0U || group->reply.status == 0U)
-			group->reply.status = header.status;
-
-		/* An answer framed well whose fields are not fails this request only. */
-		error = smb_session_answer(client, group, &header, message, size);
+		reply_fill(client, group, &answered, &header, message, size);
 		if (client->state == SMB_STATE_FAILED)
 			return;
-		if (error != 0)
-			group->reply.error = error;
 
 		/* The last part gives the reply and frees the group. */
 		group->done++;
-		if (group->done == group->parts) {
-			/* The first tree of a negotiation not yet checked waits for the check. */
-			if (group->reply.type == SMB_REPLY_TREE && client->validate == SMB_VALIDATE_NEEDED &&
-			    group->reply.status == 0U && group->reply.error == 0) {
-				client->held = group->reply;
-				client->validate = SMB_VALIDATE_WANTED;
-			} else {
-				client->report = group->reply;
-				client->reported = 1;
-			}
-
-			group->used = 0;
-			client->group_count--;
-		}
+		if (group->done == group->parts)
+			group_end(client, group);
 	}
 
 	/* With no credit and nothing on its way, no request could ever go again. */
 	if (client->state != SMB_STATE_FAILED && client->state != SMB_STATE_LEAVING &&
 	    client->credits == 0U && client->pending_count == 0U)
 		smb_engine_fail(client, EPROTO, SMB_FAILURE_PROTOCOL, 0U);
+}
+
+/*
+ * Takes one part of a request into its reply.  The status of the whole is
+ * that of the first part that failed; an answer framed well whose fields are
+ * not fails this request only.
+ */
+static void
+reply_fill(
+	struct smb_client *client,
+	struct smb_group *group,
+	const struct smb_pending *answered,
+	const struct smb_header *header,
+	const uint8_t *message,
+	size_t size)
+{
+	enum smb_reply_type type;
+	uint32_t status;
+	int error;
+
+	/* The requests of the session are judged by its rules. */
+	type = group->reply.type;
+	if (type == SMB_REPLY_TREE || type == SMB_REPLY_TREE_END || type == SMB_REPLY_ECHO || type == SMB_REPLY_LOGOFF) {
+		if (group->done == 0U || group->reply.status == 0U)
+			group->reply.status = header->status;
+
+		error = smb_session_answer(client, group, header, message, size);
+		if (client->state != SMB_STATE_FAILED && error != 0)
+			group->reply.error = error;
+		return;
+	}
+
+	/* Those on files say which statuses are successes. */
+	status = header->status;
+	error = smb_file_answer(client, group, answered, message, size, &status);
+	if (group->reply.status == 0U)
+		group->reply.status = status;
+	if (error != 0 && group->reply.error == 0)
+		group->reply.error = error;
+}
+
+/* Gives the reply of a request whose parts are all answered, and frees its group. */
+static void
+group_end(
+	struct smb_client *client,
+	struct smb_group *group)
+{
+	int given;
+
+	/* A handle left open goes to the caller with a CREATE or a listing; else the engine closes it. */
+	if (group->opened) {
+		given = 0;
+		if (!group->abandoned && (group->reply.type == SMB_REPLY_CREATE || group->reply.type == SMB_REPLY_LIST))
+			given = 1;
+
+		/* Told or closed. */
+		if (given) {
+			group->reply.has_handle = 1;
+			group->reply.handle = group->handle;
+		} else {
+			smb_file_drop(client, &group->handle);
+		}
+	}
+
+	/* A request given up is told to nobody. */
+	if (!group->abandoned) {
+		/* The first tree of a negotiation not yet checked waits for the check. */
+		if (group->reply.type == SMB_REPLY_TREE && client->validate == SMB_VALIDATE_NEEDED &&
+		    group->reply.status == 0U && group->reply.error == 0) {
+			client->held = group->reply;
+			client->validate = SMB_VALIDATE_WANTED;
+		} else {
+			client->report = group->reply;
+			client->reported = 1;
+		}
+	}
+
+	group->used = 0;
+	client->group_count--;
 }
 
 /* The message on its way with that id, or NULL. */
