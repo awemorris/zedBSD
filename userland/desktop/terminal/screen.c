@@ -1170,6 +1170,9 @@ screen_csi(
 		for (column = screen->columns - 1U; column >= screen->cursor_column + count; column--)
 			*terminal_screen_cell(screen, column, screen->cursor_row) = *terminal_screen_cell(screen, column - count, screen->cursor_row);
 		screen_erase(screen, screen->cursor_row, screen->cursor_column, screen->cursor_column + count - 1U);
+
+		/* The row's last cells were pushed off the grid, so it no longer goes on, as after a delete. */
+		screen->row_wraps[screen->cursor_row] = TERMINAL_WRAP_NONE;
 		break;
 	case 'm':
 		screen_sgr(screen);
