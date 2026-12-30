@@ -126,16 +126,18 @@ canvas_apart_begin(
 	surface->opaque = 0;
 	surface->apart = apart;
 
-	/* A shadow needs a larger window than the canvas. */
+	/* A shadow or a filter needs a larger window than the canvas. */
 	apart->width = surface->width;
 	apart->height = surface->height;
 	apart->matrix = state->matrix;
 	if (apart->composite != CANVAS_COMPOSITE_CLEAR)
 		canvas_apart_open(surface, apart);
 
-	/* What the drawing draws has no shadow of its own (a text draws its emoji as pictures). */
+	/* What the drawing draws has no shadow or filter of its own (a text draws its emoji as pictures). */
 	apart->shadow_color = state->shadow_color;
+	apart->filter = state->filter;
 	state->shadow_color = 0U;
+	state->filter = NULL;
 
 	/* Succeeded: the drawing goes apart. */
 	return 1;
@@ -256,6 +258,7 @@ canvas_apart_end(
 	int seen[4];
 	int first;
 	int error;
+	double scale;
 
 	/* Source-over drew on the canvas already. */
 	if (!apart->active)
@@ -266,6 +269,14 @@ canvas_apart_end(
 	apart->left += apart->origin_x;
 	apart->top += apart->origin_y;
 	vec_path_release(&apart->moved);
+
+	/* The filter, over the drawing with its paint's alpha but not the global one; one there is no memory for is left out. */
+	if (apart->filter != NULL && apart->filter->count != 0 && apart->composite != CANVAS_COMPOSITE_CLEAR && apart->picture.pixels != NULL) {
+		scale = apart->global_alpha > 0.0 ? apart->alpha / apart->global_alpha : 0.0;
+		error = canvas_filter_apply(apart->filter, scale, &apart->picture, &apart->left, &apart->top);
+		if (error == 0)
+			apart->alpha = apart->global_alpha;
+	}
 
 	/* The shadow, as a drawing of its own; one there is no memory for is left out. */
 	first = CANVAS_NOTE_NONE;
@@ -288,7 +299,7 @@ canvas_apart_end(
 	img_bitmap_release(&apart->picture);
 }
 
-/* Moves a drawing with a shadow into a window that also holds what casts its shadow on the canvas. */
+/* Moves a drawing with a shadow or a filter into a window that also holds what is brought onto the canvas from outside it. */
 static void
 canvas_apart_open(
 	struct canvas_surface *surface,
@@ -297,6 +308,9 @@ canvas_apart_open(
 	struct canvas_state *state;
 	int seen[4];
 	int window[4];
+	int filtering;
+	int width;
+	int height;
 
 	/* The window for the pixels the clip leaves, when there is a shadow. */
 	state = &surface->state;
@@ -305,13 +319,30 @@ canvas_apart_open(
 	state->clip = NULL;
 	apart->shadow = canvas_shadow_window(state, seen, window);
 	if (!apart->shadow)
+		memcpy(window, seen, sizeof(window));
+
+	/* A drawing with neither a shadow nor a filter with a function keeps the canvas as its window. */
+	filtering = 0;
+	if (state->filter != NULL && state->filter->count != 0)
+		filtering = 1;
+	if (!apart->shadow && !filtering)
 		return;
+
+	/* The pixels the filter brings into it; a window longer than a canvas may be is not opened, and casts no shadow. */
+	if (filtering)
+		canvas_filter_window(state->filter, window);
+	width = window[2] - window[0];
+	height = window[3] - window[1];
+	if (width > CANVAS_SIDE_MAX || height > CANVAS_SIDE_MAX) {
+		apart->shadow = 0;
+		return;
+	}
 
 	/* The drawing sees a canvas of the window's size, its transform moved by the window's corner. */
 	apart->origin_x = window[0];
 	apart->origin_y = window[1];
-	surface->width = window[2] - window[0];
-	surface->height = window[3] - window[1];
+	surface->width = width;
+	surface->height = height;
 	state->matrix.e -= (float)window[0];
 	state->matrix.f -= (float)window[1];
 }
@@ -461,6 +492,7 @@ canvas_apart_restore(
 	surface->state.global_alpha = apart->global_alpha;
 	surface->state.matrix = apart->matrix;
 	surface->state.shadow_color = apart->shadow_color;
+	surface->state.filter = apart->filter;
 	surface->width = apart->width;
 	surface->height = apart->height;
 	if (apart->paint != NULL)

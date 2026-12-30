@@ -216,6 +216,9 @@ enum canvas_effect_member {
 	CANVAS_EFFECT_SHADOW_Y
 };
 
+/* How many pixels a rem of a canvas's filter is. */
+#define CANVAS_FILTER_REM	16.0f
+
 /* Which color of the drawing state canvas_style_get and canvas_style_set are asked for. */
 enum canvas_style {
 	CANVAS_STYLE_FILL,
@@ -309,6 +312,8 @@ static int canvas_stroke_style_get(struct vm_realm *realm, vm_value this_value, 
 static int canvas_stroke_style_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_shadow_color_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_shadow_color_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_filter_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_filter_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_fill_rect_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_clear_rect_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_stroke_rect_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -467,6 +472,7 @@ static const struct bind_attribute canvas_context_attributes[] = {
 	{ "fillStyle", canvas_fill_style_get, canvas_fill_style_set },
 	{ "strokeStyle", canvas_stroke_style_get, canvas_stroke_style_set },
 	{ "shadowColor", canvas_shadow_color_get, canvas_shadow_color_set },
+	{ "filter", canvas_filter_get, canvas_filter_set },
 	{ "globalAlpha", canvas_global_alpha_get, canvas_global_alpha_set },
 	{ "font", canvas_font_get, canvas_font_set },
 	{ "textAlign", canvas_text_align_get, canvas_text_align_set },
@@ -1928,6 +1934,114 @@ canvas_style_set(
 		context->surface.state.fill.color = color;
 		context->surface.state.fill.source = NULL;
 	}
+	return 0;
+}
+
+/* Reports the filter as the page wrote it (filter). */
+static int
+canvas_filter_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	const struct canvas_filter *filter;
+	int note;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The filter, after the size is synced (a reset puts it back). */
+	status = canvas_context_of(realm, this_value, &context);
+	if (status != 0)
+		return status;
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+	filter = context->surface.state.filter;
+
+	/* Its text; a canvas starts with none. */
+	if (filter == NULL)
+		status = bind_string(realm, "none", result);
+	else
+		status = bind_units(realm, filter->text, filter->text_length, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the text. */
+	return 0;
+}
+
+/*
+ * Sets the filter from a value converted to a string and parsed as the CSS
+ * filter property is; a string that is not a filter changes nothing
+ * (filter).  An em is the font's size now, and currentcolor the canvas's own
+ * color now.
+ */
+static int
+canvas_filter_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_context *context;
+	struct canvas_filter *filter;
+	struct css_filter functions[CSS_FILTERS];
+	struct wb_units units;
+	uint32_t color;
+	int total;
+	int index;
+	int note;
+	int status;
+
+	/* The context, and the value as units. */
+	*result = VM_VALUE_UNDEFINED;
+	status = canvas_context_of(realm, this_value, &context);
+	if (status != 0)
+		return status;
+	wb_units_init(&units);
+	status = canvas_argument_units(realm, args, count, 0, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* A canvas whose attributes changed starts again first, so the em is the font's of now. */
+	canvas_sync_size(context, 0, &note);
+	canvas_notify(realm, context, note);
+
+	/* The functions; text that is not a filter changes nothing. */
+	status = css_canvas_filter(realm->heap, units.data, units.length, context->surface.state.font.size, CANVAS_FILTER_REM, functions, &total);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status == ENOMEM ? ENOMEM : 0;
+	}
+
+	/* A shadow in currentcolor takes the canvas's color at this moment. */
+	for (index = 0; index < total; index++) {
+		if (functions[index].kind != CSS_FILTER_DROP_SHADOW || functions[index].color != CSS_CURRENT_COLOR)
+			continue;
+		status = canvas_current_color(realm, context, &color);
+		if (status != 0) {
+			wb_units_release(&units);
+			return status;
+		}
+		functions[index].color = color;
+	}
+
+	/* The filter in place of the one there was. */
+	filter = canvas_filter_create(functions, total, units.data, units.length);
+	wb_units_release(&units);
+	if (filter == NULL)
+		return ENOMEM;
+	canvas_filter_release(context->surface.state.filter);
+	context->surface.state.filter = filter;
+
+	/* Succeeded: the drawings that follow go through it. */
 	return 0;
 }
 
