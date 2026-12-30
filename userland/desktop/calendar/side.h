@@ -22,6 +22,7 @@
 #define CAL_ID_NAME		62U
 #define CAL_ID_ASK_DELETE	63U
 #define CAL_ID_ROW_MORE		0x300U
+#define CAL_ID_ALL		64U	/* the copy of a calendar: 0 its dialogs, 1 the card while it runs, 2 its "Stop" */
 
 /*
  * Draws the calendars of the sidebar in the room under the places, and takes
@@ -34,6 +35,13 @@ void cal_side_calendars(struct cal_view *view, struct kl_ui *ui, const struct kl
  * rest of the frame, and takes their input.
  */
 void cal_side_menu(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height, uint64_t now_us);
+
+/*
+ * Draws the card of a copy of a whole calendar: its questions over the window,
+ * and while it runs a small card at the foot of the panel (width 0: of the
+ * window).
+ */
+void cal_side_all(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel, int width, int height);
 
 /*
  * Takes a key no widget took while the menu or the question is over the

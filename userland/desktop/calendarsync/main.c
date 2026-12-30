@@ -16,10 +16,16 @@
 
 #include "userland/desktop/calendarsync/calendarsync.h"
 
+/* How many requests a minute Google's calendars take from one account. */
+#define CS_GOOGLE_BUDGET	300U
+
+static unsigned calendar_budget(unsigned service);
+
 static struct ol_daemon_kind kind = {
 	.name = "calendar",
 	.use = KL_ONLINE_USE_CALENDAR,
 	.parallel = 1U,
+	.budget = calendar_budget,
 	.queue = &cs_queue_ops,
 	.begin = cs_begin,
 	.round = cs_round,
@@ -45,4 +51,17 @@ main(
 
 	/* Succeeded: the loop's own exit status. */
 	return status;
+}
+
+/* Gives the requests a minute of a service's account; 0: no limit of ours. */
+static unsigned
+calendar_budget(
+	unsigned service)
+{
+	/* Google counts requests by the minute. */
+	if (service == KL_ONLINE_SERVICE_GOOGLE)
+		return CS_GOOGLE_BUDGET;
+
+	/* Succeeded: the others say when to wait. */
+	return 0U;
 }

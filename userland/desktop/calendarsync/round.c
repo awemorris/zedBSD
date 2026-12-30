@@ -25,6 +25,7 @@
  */
 
 #include "userland/desktop/calendarsync/calendarsync.h"
+#include "userland/desktop/calendarsync/google.h"
 #include "userland/desktop/calendarsync/graph.h"
 
 #include "userland/desktop/calendar/choices.h"
@@ -117,6 +118,10 @@ cs_service_of(
 		row = cg_service();
 		return row;
 	}
+
+	/* Google Calendar. */
+	if (service == KL_ONLINE_SERVICE_GOOGLE)
+		return gc_service();
 
 	/* Succeeded: no other service has calendars here. */
 	return NULL;

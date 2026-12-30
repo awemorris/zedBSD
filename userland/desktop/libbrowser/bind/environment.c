@@ -171,7 +171,9 @@ struct environment_visibility {
 
 /*
  * A trusted event of a counted type that waits for the window's next rendering update to become an entry: its type (the
- * number among the counted ones), its times on the window's clock and the target the document saw.
+ * number among the counted ones), its times on the window's clock and the target the document saw.  A pointerdown also
+ * waits while held, its serial, is not 0 (its interaction is not known); presented is the time of the update it was
+ * shown in, 0 before.
  */
 struct environment_event_record {
 	int type;
@@ -181,6 +183,8 @@ struct environment_event_record {
 	double processing_end;
 	vm_value target;
 	uint64_t interaction;
+	uint32_t held;
+	double presented;
 };
 
 /* A performance wrapper owns this managed buffer; its entries retain no native Window pointer. */
@@ -558,6 +562,7 @@ static int environment_performance_now(struct vm_realm *realm, vm_value this_val
 static int environment_performance_time_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_timing(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_navigation(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int environment_performance_interaction_count(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_event_counts(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_json(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int environment_performance_measure(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -1150,6 +1155,7 @@ static const struct bind_attribute environment_performance_attributes[] = {
 	{ "timing", environment_performance_timing, NULL },
 	{ "navigation", environment_performance_navigation, NULL },
 	{ "eventCounts", environment_performance_event_counts, NULL },
+	{ "interactionCount", environment_performance_interaction_count, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -1214,6 +1220,7 @@ static int environment_event_hover(int type);
 static int environment_event_wanted(const struct environment_timeline *timeline, double duration);
 static int environment_event_entry(struct bind_window *window, struct environment_timeline *timeline, size_t index, double duration, int kind, vm_value *entry);
 static void environment_event_present(struct bind_window *window, struct environment_timeline *timeline, size_t index, double now);
+static void environment_event_drop(struct environment_timeline *timeline, size_t index);
 static int environment_timeline_insert(struct vm_heap *heap, struct environment_timeline *timeline, vm_value value);
 static int environment_resource_value(struct vm_realm *realm, const struct environment_mark *mark, int part, vm_value *value);
 static void environment_resource_times(const struct bind_resource_timing *resource, double end, int64_t end_us, double *times);
@@ -6736,6 +6743,35 @@ environment_performance_navigation(
 	return 0;
 }
 
+/* performance.interactionCount: how many interactions the window's events had. */
+static int
+environment_performance_interaction_count(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct environment_timeline *timeline;
+	struct vm_realm *owner;
+	const struct bind_window *window;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a genuine performance has the timeline of a window. */
+	status = environment_timeline_of(realm, receiver, &timeline);
+	if (status != 0)
+		return status;
+	owner = (struct vm_realm *)vm_value_as_cell(vm_object_now(timeline->owner_global)->internal);
+	window = bind_window_of(owner);
+	*result = vm_value_number(window == NULL ? 0.0 : (double)bind_interaction_count(window));
+
+	/* Succeeded: the count is reported. */
+	return 0;
+}
+
 /* performance.eventCounts: the one EventCounts of the window, made when it is first read. */
 static int
 environment_performance_event_counts(
@@ -7091,17 +7127,22 @@ bind_performance_count_event(
 
 /*
  * The listeners of a counted event (type: its number) have run: the event waits for the window's next rendering update,
- * which is asked for, to become an entry.  Without memory it makes none.
+ * which is asked for, to become an entry.  held is a pointerdown's serial while its interaction is not known.  Without
+ * memory it makes none.
  */
 void
 bind_performance_event_dispatched(
 	struct bind_window *window,
 	int type,
 	const struct bind_event *event,
-	double processing_start)
+	double processing_start,
+	uint64_t interaction,
+	uint32_t held)
 {
 	struct environment_timeline *timeline;
 	struct environment_event_record record;
+	const struct environment_event_record *held_record;
+	size_t index;
 	int hover;
 	int observed;
 	int error;
@@ -7118,7 +7159,9 @@ bind_performance_event_dispatched(
 	record.processing_start = processing_start;
 	record.processing_end = bind_window_current_time(window);
 	record.target = event->target;
-	record.interaction = 0U;
+	record.interaction = interaction;
+	record.held = held;
+	record.presented = 0.0;
 
 	/* A quick move over the elements that no observer of events waits for is left out. */
 	hover = environment_event_hover(type);
@@ -7127,8 +7170,20 @@ bind_performance_event_dispatched(
 		if (!observed)
 			return;
 	}
-	if (timeline->event_records.count >= ENVIRONMENT_EVENT_WAITING)
-		return;
+	/* A full list makes room: the oldest pointerdown still held goes without an interaction. */
+	if (timeline->event_records.count >= ENVIRONMENT_EVENT_WAITING) {
+		held_record = NULL;
+		for (index = 0; index < timeline->event_records.count; index++) {
+			held_record = wb_vector_at(&timeline->event_records, index);
+			if (held_record->held != 0U)
+				break;
+		}
+		if (index == timeline->event_records.count)
+			return;
+		bind_performance_event_released(window, held_record->held, 0U);
+		if (timeline->event_records.count >= ENVIRONMENT_EVENT_WAITING)
+			return;
+	}
 
 	/* It waits for the rendering update. */
 	error = wb_vector_push(&timeline->event_records, &record);
@@ -7138,14 +7193,55 @@ bind_performance_event_dispatched(
 	(void)bind_rendering_request(window);
 }
 
+/*
+ * The interaction of the pointerdown held under a serial is known (0 for none).  One already shown in an update becomes
+ * its entry now, with that update's time; otherwise at the next one.
+ */
+void
+bind_performance_event_released(
+	struct bind_window *window,
+	uint32_t serial,
+	uint64_t interaction)
+{
+	struct environment_timeline *timeline;
+	struct environment_event_record *record;
+	double presented;
+	size_t index;
+
+	/* A window that is gone or has no buffer keeps nothing. */
+	if (window == NULL || window->detached || window->performance_timeline == NULL)
+		return;
+	timeline = (struct environment_timeline *)window->performance_timeline;
+
+	/* The record held under the serial (one that was never kept has none). */
+	for (index = 0; index < timeline->event_records.count; index++) {
+		record = wb_vector_at(&timeline->event_records, index);
+		if (record->held != serial)
+			continue;
+		record->held = 0U;
+		record->interaction = interaction;
+		presented = record->presented;
+		if (presented != 0.0) {
+			environment_event_present(window, timeline, index, presented);
+			environment_event_drop(timeline, index);
+		} else {
+			(void)bind_rendering_request(window);
+		}
+		return;
+	}
+}
+
 /* A rendering update of the window ended: the events that waited for it become entries, for those who want them. */
 void
 bind_performance_event_presented(
 	struct bind_window *window)
 {
 	struct environment_timeline *timeline;
+	struct environment_event_record *record;
+	struct environment_event_record *records;
 	double now;
 	size_t index;
+	size_t kept;
 
 	/* Nothing waited. */
 	if (window == NULL || window->detached || window->performance_timeline == NULL)
@@ -7154,11 +7250,45 @@ bind_performance_event_presented(
 	if (timeline->event_records.count == 0U)
 		return;
 
-	/* Every waiting event lasted until now; the vector keeps them (and their targets) while their entries are made. */
+	/*
+	 * Every waiting event lasted until now; the vector keeps them (and their targets) while their entries are made.  A
+	 * held pointerdown stays, noting the update it was shown in.
+	 */
 	now = bind_window_current_time(window);
-	for (index = 0; index < timeline->event_records.count; index++)
+	for (index = 0; index < timeline->event_records.count; index++) {
+		record = wb_vector_at(&timeline->event_records, index);
+		if (record->held != 0U) {
+			if (record->presented == 0.0)
+				record->presented = now;
+			continue;
+		}
 		environment_event_present(window, timeline, index, now);
-	wb_vector_clear(&timeline->event_records);
+	}
+
+	/* The held ones move to the front of the same vector (their targets stay with the same cell). */
+	records = timeline->event_records.items;
+	kept = 0U;
+	for (index = 0; index < timeline->event_records.count; index++) {
+		if (records[index].held == 0U)
+			continue;
+		records[kept] = records[index];
+		kept++;
+	}
+	timeline->event_records.count = kept;
+}
+
+/* Takes a waiting event out of the list, the ones after it moving up (their targets stay with the same cell). */
+static void
+environment_event_drop(
+	struct environment_timeline *timeline,
+	size_t index)
+{
+	struct environment_event_record *records;
+
+	/* The rest moves up one place. */
+	records = timeline->event_records.items;
+	memmove(&records[index], &records[index + 1U], (timeline->event_records.count - index - 1U) * sizeof(*records));
+	timeline->event_records.count--;
 }
 
 /* Tells whether a counted type is of a pointer or mouse moving over elements. */
@@ -7268,7 +7398,7 @@ environment_event_entry(
 
 /*
  * Makes a waiting event's entries: the event's for the observers that want it and the buffer, and for the window's first
- * pointerdown or keydown a first-input entry of the same values.  Without memory an entry is left out.
+ * keydown or pointerdown with an interaction a first-input entry of the same values.  Without memory an entry is left out.
  */
 static void
 environment_event_present(
@@ -7296,7 +7426,8 @@ environment_event_present(
 	record = wb_vector_at(&timeline->event_records, index);
 	duration = floor((now - record->start) / ENVIRONMENT_EVENT_GRAIN + 0.5) * ENVIRONMENT_EVENT_GRAIN;
 	type = environment_counted_types[record->type];
-	first = !timeline->first_input_made && (strcmp(type, "pointerdown") == 0 || strcmp(type, "keydown") == 0);
+	first = !timeline->first_input_made &&
+	    (strcmp(type, "keydown") == 0 || (strcmp(type, "pointerdown") == 0 && record->interaction != 0U));
 
 	/* The event's entry, told to the observers and kept when it is long. */
 	wanted = environment_event_wanted(timeline, duration);

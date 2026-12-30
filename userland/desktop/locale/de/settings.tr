@@ -1866,6 +1866,9 @@ msg	Image Viewer	Bildbetrachter
 msg	Video Player	Videoplayer
 msg	Music	Musik
 msg	Text Editor	Texteditor
+msg	Quick Look	Schnellansicht
+msg	Terminal (less)	Terminal (less)
+msg	Terminal (ed)	Terminal (ed)
 msg	Open files with	Dateien öffnen mit
 msg	Use the System's Defaults	Systemstandards verwenden
 msg	The change could not be saved.	Die Änderung konnte nicht gespeichert werden.

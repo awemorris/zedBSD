@@ -1,0 +1,8 @@
+TT attribute function get interactionCount  true true
+TT brand TypeError
+TT start 0
+TT scripted 0
+TT in pointerdown 0
+TT after pointerup 1
+TT in keydown 2
+TT after keyup 2 pointerdown
