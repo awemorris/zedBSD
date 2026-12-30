@@ -15,8 +15,11 @@
  * A spy stands between the framework and the fake: it counts the calls, keeps
  * what each write carried, and makes the n-th call of one operation fail with
  * an errno or cut the connection before or after it.  The sweep tries every
- * such point and checks that the new bytes are on the server, or are whole in
- * the directory of the changes with the change waiting or blocked.
+ * such point, for a released change and for one that is synced while it is
+ * written, and checks that the new bytes are on the server, or are whole in
+ * the directory of the changes with the change waiting or blocked; that one
+ * failure with the connection kept never stops a change for good; and that
+ * what another client wrote is left as it is.
  *
  * fsync is wrapped (--wrap) for the failures of the disk, and pread to make
  * the comparing of a long file slow.
@@ -90,6 +93,7 @@ struct spy {
 	int look_lie;
 	size_t meddle_size;		/* somebody else writes this much after the next close */
 	int retry_after;		/* the connection is checked after this operation; SPY_OPS: none */
+	int replace_at_fault;		/* another client puts its file at the name when the fault first fires */
 	struct rf_server *server;
 	char host[64];
 };
@@ -151,6 +155,7 @@ static int fault_persist;
 static int fault_errno;
 static unsigned fault_skip;
 static unsigned fault_hits;
+static int fsync_quick;		/* the sweep, which checks nothing of a power failure, does not wait for the disk */
 
 /* The reads of one unit while slow_reads: each takes 2 ms and is counted. */
 static pthread_mutex_t read_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -193,7 +198,8 @@ static int spy_look(void *server, struct rf_call *call, const char *path, int fo
 static void slow_change(struct world *world, struct content *content, unsigned char **bytes, size_t *size);
 static void held_begin(struct world *world, struct rf_change **change, int *descriptor);
 static void *writer_main(void *argument);
-static int sweep_point(int op, unsigned nth, int mode, int error, int persist);
+static int sweep_point(int op, unsigned nth, int mode, int error, int persist, int synced, int other);
+static void sweep_ask(struct world *world);
 static void on_stored(void *context, uint64_t node, const struct rf_info *info, const struct timespec *modified, const struct timespec *changed);
 static void on_ended(void *context, uint64_t node);
 static int wait_ended(struct world *world, unsigned count, int ms);
@@ -320,6 +326,10 @@ __wrap_fsync(
 	error = 0;
 	(void)pthread_mutex_lock(&fault_lock);
 
+	if (fsync_quick != 0) {
+		(void)pthread_mutex_unlock(&fault_lock);
+		return 0;
+	}
 	if (fault_armed != 0 && fstat(descriptor, &status) == 0 &&
 	    (S_ISDIR(status.st_mode) ? 1 : 0) == fault_directories) {
 		if (fault_skip != 0) {
@@ -450,8 +460,10 @@ spy_step(
 	int *error)
 {
 	int mode;
+	int replace;
 
 	mode = SPY_PASS;
+	replace = 0;
 	(void)pthread_mutex_lock(&spy.lock);
 
 	spy.counts[op]++;
@@ -460,9 +472,15 @@ spy_step(
 		mode = spy.mode;
 		*error = spy.error;
 		spy.failures++;
+		replace = spy.replace_at_fault;
+		spy.replace_at_fault = 0;
 	}
 
 	(void)pthread_mutex_unlock(&spy.lock);
+	if (replace != 0) {
+		(void)rf_fake_take(spy.host, "a.txt");
+		theirs_put(spy.host, "a.txt", 3U * UNIT + 40000U);
+	}
 	return mode;
 }
 
@@ -790,6 +808,7 @@ spy_reset(
 	spy.look_lie = 0;
 	spy.meddle_size = 0;
 	spy.retry_after = SPY_OPS;
+	spy.replace_at_fault = 0;
 	spy.server = NULL;
 	snprintf(spy.host, sizeof(spy.host), "%s", host);
 	(void)pthread_mutex_unlock(&spy.lock);
@@ -1909,7 +1928,8 @@ test_no_flush(void)
 		spy.look_lie = 0;
 		(void)pthread_mutex_unlock(&spy.lock);
 		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
-		pause_ms(200);
+		CHECK(wait_ended(&world, 1, LONG_MS));
+		CHECK(server_is(&world, "a.txt", bytes, size));
 		free(bytes);
 		content_close(&content);
 		world_close(&world);
@@ -2484,10 +2504,33 @@ test_concurrent(void)
 	printf("written while sent: the server ends with the last bytes\n");
 }
 
+/* Asks once more for a change that is still there, as a program would. */
+static void
+sweep_ask(
+	struct world *world)
+{
+	struct fsync_result result;
+	struct rf_change *joined;
+	struct rf_info info;
+	int descriptor;
+	int error;
+
+	error = rf_changes_join(world->changes, NODE, &joined, &info, &descriptor);
+	if (error != 0)
+		return;
+	result_open(&result);
+	rf_changes_sync(world->changes, joined, result_done, &result);
+	CHECK(result_wait(&result, LONG_MS) != -1);
+	rf_changes_leave(world->changes, joined, RF_CHANGE_SAME, NULL, NULL);
+	(void)close(descriptor);
+}
+
 /*
  * One point of the sweep: a change of three units and a shrink, with the
- * fault at the nth call of op.  Returns 0 when the op was never called that
- * often.
+ * fault at the nth call of op.  synced: it is also synced while it is written,
+ * twice.  other 1: another client puts its file at the name when the fault
+ * fires; other 2: it writes into the file once the change is blocked.  Returns
+ * 0 when the op was never called that often.
  */
 static int
 sweep_point(
@@ -2495,28 +2538,50 @@ sweep_point(
 	unsigned nth,
 	int mode,
 	int error,
-	int persist)
+	int persist,
+	int synced,
+	int other)
 {
 	struct world world;
 	struct content content;
+	struct fsync_result first;
+	struct fsync_result second;
 	unsigned char *bytes;
 	size_t size;
 	unsigned waiting;
 	unsigned blocked;
 	int64_t until;
+	int before;
 	int reached;
-	int on_server;
+	int replaced;
+	int single;
 	int ended;
+	int theirs;
+	int good;
 
+	before = test_failures;
 	world_open(&world, 2, 5);
 	server_put(&world, "a.txt", 5U * UNIT, 1);
 	content_open(&world, "a.txt", &content);
 	content_begin(&world, &content);
 	content_write(&content, 10, 100, 2);
+	spy_plan(op, nth, mode, error, persist);
+	(void)pthread_mutex_lock(&spy.lock);
+	spy.replace_at_fault = other == 1;
+	(void)pthread_mutex_unlock(&spy.lock);
+	if (synced != 0) {
+		result_open(&first);
+		rf_changes_sync(world.changes, content.change, result_done, &first);
+		CHECK(result_wait(&first, LONG_MS) != -1);
+	}
 	content_write(&content, 2U * UNIT + 10U, 100, 2);
 	CHECK(ftruncate(content.descriptor, (off_t)(3U * UNIT + 40000U)) == 0);
+	if (synced != 0) {
+		result_open(&second);
+		rf_changes_sync(world.changes, content.change, result_done, &second);
+		CHECK(result_wait(&second, LONG_MS) != -1);
+	}
 	bytes = content_bytes(&content, &size);
-	spy_plan(op, nth, mode, error, persist);
 	content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
 
 	/* Waits until it ended, is blocked, or the fault has been met a few times. */
@@ -2533,20 +2598,15 @@ sweep_point(
 	}
 	reached = spy_calls(op) >= nth;
 	CHECK(reached == 0 || spy_failed() != 0U);
+	replaced = other == 1 && spy_failed() != 0U;
 
+	/* What is not ended is whole here. */
 	ended = ended_count(&world) != 0U;
-	on_server = server_is(&world, "a.txt", bytes, size);
-	if (ended != 0) {
-		CHECK(on_server);
-		if (on_server == 0)
-			fprintf(stderr, "sweep: op %d nth %u mode %d errno %d persist %d: ended with other bytes\n", op, nth, mode, error, persist);
-	} else if (on_server == 0) {
-		CHECK(local_holds(&world, bytes, size));
-		if (local_holds(&world, bytes, size) == 0)
-			fprintf(stderr, "sweep: op %d nth %u mode %d errno %d persist %d: lost\n", op, nth, mode, error, persist);
-	}
+	CHECK(ended != 0 || local_holds(&world, bytes, size));
+	if (ended != 0 && replaced == 0)
+		CHECK(server_is(&world, "a.txt", bytes, size));
 
-	/* The trouble goes: what is not blocked must reach the server. */
+	/* The trouble goes: what is not blocked must reach the server, or find the other's file. */
 	spy_plan(0, 0, SPY_PASS, 0, 0);
 	if (ended == 0 && blocked == 0) {
 		until = now_ms() + LONG_MS;
@@ -2558,12 +2618,35 @@ sweep_point(
 		}
 		CHECK(ended_count(&world) != 0U || blocked != 0);
 	}
-	if (ended_count(&world) != 0U) {
+	theirs = replaced;
+	if (other == 2 && ended_count(&world) == 0U && blocked != 0) {
+		theirs_put(world.host, "a.txt", 3U * UNIT + 40000U);
+		theirs = 1;
+	}
+
+	/* One failure with the connection kept never stops a change for good. */
+	single = persist == 0 && mode == SPY_ERRNO && error != ENOTCONN;
+	if (ended_count(&world) == 0U && blocked != 0 && (single != 0 || theirs != 0)) {
+		sweep_ask(&world);
+		if (theirs == 0)
+			CHECK(wait_ended(&world, 1, LONG_MS));
+	}
+	if (theirs != 0) {
+		/* What the other wrote is left as it is, unless the change had ended before. */
+		if (ended == 0) {
+			good = theirs_is(&world, "a.txt", 3U * UNIT + 40000U);
+			CHECK(good);
+			CHECK(ended_count(&world) == 0U && local_holds(&world, bytes, size));
+		}
+	} else if (ended_count(&world) != 0U) {
 		CHECK(server_is(&world, "a.txt", bytes, size));
 	} else {
-		CHECK(server_is(&world, "a.txt", bytes, size) || local_holds(&world, bytes, size));
+		CHECK(local_holds(&world, bytes, size));
+		if (single != 0)
+			CHECK(reached == 0);
 	}
-	CHECK(ended_count(&world) != 0U || local_holds(&world, bytes, size));
+	if (test_failures != before)
+		fprintf(stderr, "sweep: op %d nth %u mode %d errno %d persist %d synced %d other %d\n", op, nth, mode, error, persist, synced, other);
 
 	free(bytes);
 	content_close(&content);
@@ -3019,8 +3102,13 @@ test_sweep(void)
 	int mode;
 	int error;
 	int reached;
+	int synced;
+	int other;
 
 	points = 0;
+	(void)pthread_mutex_lock(&fault_lock);
+	fsync_quick = 1;
+	(void)pthread_mutex_unlock(&fault_lock);
 	for (op = 0; op < sizeof(ops) / sizeof(ops[0]); op++) {
 		for (which = 0; which < sizeof(errors) / sizeof(errors[0]) + 2U; which++) {
 			mode = SPY_ERRNO;
@@ -3032,14 +3120,22 @@ test_sweep(void)
 			else
 				mode = SPY_CUT_AFTER;
 			for (persist = 0; persist < 2; persist++) {
-				for (nth = 1; nth <= 8U; nth++) {
-					reached = sweep_point(ops[op], nth, mode, error, persist);
-					if (reached == 0)
-						break;
-					points++;
+				for (synced = 0; synced < 2; synced++) {
+					/* Another client's writing is tried with the single faults. */
+					for (other = 0; other < (persist ? 1 : 3); other++) {
+						for (nth = 1; nth <= 12U; nth++) {
+							reached = sweep_point(ops[op], nth, mode, error, persist, synced, other);
+							if (reached == 0)
+								break;
+							points++;
+						}
+					}
 				}
 			}
 		}
 	}
+	(void)pthread_mutex_lock(&fault_lock);
+	fsync_quick = 0;
+	(void)pthread_mutex_unlock(&fault_lock);
 	printf("sweep: %u points\n", points);
 }
