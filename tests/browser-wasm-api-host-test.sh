@@ -90,7 +90,8 @@ else
 	fail "api-async.js uncaught ($uncaught times)"
 fi
 
-# The page, served on 127.0.0.1 so that its Worker starts.
+# The page, served on 127.0.0.1 so that its Worker starts.  The settle limit is far above what the page takes, which
+# with the collector moving things at every chance is tens of seconds.
 cat >"$work/run.py" <<'PY'
 import functools, http.server, subprocess, sys, threading
 
@@ -108,7 +109,7 @@ class Server(http.server.ThreadingHTTPServer):
 server = Server(('127.0.0.1', 0), functools.partial(Handler, directory=pages))
 threading.Thread(target=server.serve_forever, daemon=True).start()
 url = 'http://127.0.0.1:%d/%s' % (server.server_address[1], page)
-run = subprocess.run([browser, '--run', '--settle-ms=6000', '--threads', url], capture_output=True, text=True, errors='replace', timeout=600)
+run = subprocess.run([browser, '--run', '--settle-ms=60000', '--threads', url], capture_output=True, text=True, errors='replace', timeout=600)
 sys.stdout.write(run.stdout)
 sys.stderr.write(run.stderr)
 sys.exit(run.returncode)
