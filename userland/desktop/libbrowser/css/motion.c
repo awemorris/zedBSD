@@ -467,7 +467,7 @@ motion_svg_opacity_at(
 typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= CSS_MOTION_MASK_WORDS * 64 ? 1 : -1];
 
 /* How many items of a list of a transition's longhands are read, and the longest an item may be. */
-#define MOTION_ITEMS 16
+#define MOTION_ITEMS 32
 #define MOTION_TEXT 96
 
 /* The slots of the names of the lists of transition-property (a power of two). */
