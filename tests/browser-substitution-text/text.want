@@ -1,0 +1,243 @@
+TT --x: [var(--q, b )] -> [[b]] style [[var(--q, b )]]
+TT --x: a var(--q, b)c -> [a b/**/c] style [a var(--q, b)c]
+TT --x: avar(--q, b) -> [avar(--q, b)] style [avar(--q, b)]
+TT --x: var(--q, b)c -> [b/**/c] style [var(--q, b)c]
+TT --x: var(--q, b)-c -> [b/**/-c] style [var(--q, b)-c]
+TT --x: 1var(--w) -> [1var(--w)] style [1var(--w)]
+TT --x: var(--w)1 -> [k/**/1] style [var(--w)1]
+TT --x: var(--w)var(--w) -> [k/**/k] style [var(--w)var(--w)]
+TT --x: var(--w)(1) -> [k/**/(1)] style [var(--w)(1)]
+TT --x: var(--w) var(--w) -> [k k] style [var(--w) var(--w)]
+TT --x: var(--w)/**/var(--w) -> [k/**/k] style [var(--w)/**/var(--w)]
+TT --x: var(--q,/**/ b) -> [b] style [var(--q,/**/ b)]
+TT --x: x var(--q, ) y -> [x y] style [x var(--q, ) y]
+TT --x: xvar(--e)y -> [xvar(--e)y] style [xvar(--e)y]
+TT --x: x var(--e)y -> [x y] style [x var(--e)y]
+TT --x: x var(--e) y -> [x y] style [x var(--e) y]
+TT --x: x(var(--k)) -> [x(1 2)] style [x(var(--k))]
+TT --x: x( var(--k) ) -> [x( 1 2 )] style [x( var(--k) )]
+TT --x: x(attr(zz, b )) -> [x(b)] style [x(attr(zz, b ))]
+TT --x: x(env(zz, b )) -> [x(b)] style [x(env(zz, b ))]
+TT --x: x(env(zz, b c )) -> [x(b c)] style [x(env(zz, b c ))]
+TT --x: x(attr(zz type(*), b c )) -> [x(b c)] style [x(attr(zz type(*), b c ))]
+TT --x: var(--q, var(--q, b ) ) -> [b] style [var(--q, var(--q, b ) )]
+TT --x: var(--k) -> [1 2] style [var(--k)]
+TT --x: var(--w) -> [k] style [var(--w)]
+TT --x: { var(--k) } -> [{ 1 2 }] style [{ var(--k) }]
+TT --x: #var(--w) -> [#var(--w)] style [#var(--w)]
+TT --x: var(--s)var(--s) -> ["x""x"] style [var(--s)var(--s)]
+TT --x: var(--w)"x" -> [k"x"] style [var(--w)"x"]
+TT --x: attr(u type(*)) -> [1 2] style [attr(u type(*))]
+TT --x: x(attr(u type(*))) -> [x(1 2)] style [x(attr(u type(*)))]
+TT --x: attr(f) -> ["a \"b\""] style [attr(f)]
+TT --x: x(attr(s)) -> [x("abc")] style [x(attr(s))]
+TT --x: a/**/b -> [a/**/b] style [a/**/b]
+TT --x: a /**/ b -> [a /**/ b] style [a /**/ b]
+TT --x: if(style(--w:k): a ;else: b) -> [a ] style [if(style(--w:k): a ;else: b)]
+TT --x: x(if(style(--w:j): a ;else: b ))y -> [x(b )y] style [x(if(style(--w:j): a ;else: b ))y]
+TT --x: attr(n number) -> [10] style [attr(n number)]
+TT --x: attr(n number, 1) -> [10] style [attr(n number, 1)]
+TT supports number true true
+TT --x: attr(n NUMBER) -> [] style [attr(n NUMBER)]
+TT --x: attr(n NUMBER, 1) -> [1] style [attr(n NUMBER, 1)]
+TT supports NUMBER true true
+TT --x: attr(n px) -> [10px] style [attr(n px)]
+TT --x: attr(n px, 1) -> [10px] style [attr(n px, 1)]
+TT supports px true true
+TT --x: attr(n PX) -> [10px] style [attr(n PX)]
+TT --x: attr(n PX, 1) -> [10px] style [attr(n PX, 1)]
+TT supports PX true true
+TT --x: attr(n %) -> [10%] style [attr(n %)]
+TT --x: attr(n %, 1) -> [10%] style [attr(n %, 1)]
+TT supports % true true
+TT --x: attr(n string) -> [] style [attr(n string)]
+TT --x: attr(n string, 1) -> [1] style [attr(n string, 1)]
+TT supports string true true
+TT --x: attr(n integer) -> [] style [attr(n integer)]
+TT --x: attr(n integer, 1) -> [1] style [attr(n integer, 1)]
+TT supports integer true true
+TT --x: attr(n ident) -> [] style [attr(n ident)]
+TT --x: attr(n ident, 1) -> [1] style [attr(n ident, 1)]
+TT supports ident true true
+TT --x: attr(n raw-string) -> ["10"] style [attr(n raw-string)]
+TT --x: attr(n raw-string, 1) -> ["10"] style [attr(n raw-string, 1)]
+TT supports raw-string true true
+TT --x: attr(n RAW-STRING) -> [] style [attr(n RAW-STRING)]
+TT --x: attr(n RAW-STRING, 1) -> [1] style [attr(n RAW-STRING, 1)]
+TT supports RAW-STRING true true
+TT --x: attr(n q) -> [10q] style [attr(n q)]
+TT --x: attr(n q, 1) -> [10q] style [attr(n q, 1)]
+TT supports q true true
+TT --x: attr(n foo) -> [] style [attr(n foo)]
+TT --x: attr(n foo, 1) -> [1] style [attr(n foo, 1)]
+TT supports foo true true
+TT --x: attr(n fr) -> [10fr] style [attr(n fr)]
+TT --x: attr(n fr, 1) -> [10fr] style [attr(n fr, 1)]
+TT supports fr true true
+TT --x: attr(n x) -> [] style [attr(n x)]
+TT --x: attr(n x, 1) -> [1] style [attr(n x, 1)]
+TT supports x true true
+TT --x: attr(n type(*)) -> [10] style [attr(n type(*))]
+TT --x: attr(n type(*), 1) -> [10] style [attr(n type(*), 1)]
+TT supports type(*) true true
+TT --x: attr(n TYPE(*)) -> [10] style [attr(n TYPE(*))]
+TT --x: attr(n TYPE(*), 1) -> [10] style [attr(n TYPE(*), 1)]
+TT supports TYPE(*) true true
+TT --x: attr(n type(<number>)) -> [10] style [attr(n type(<number>))]
+TT --x: attr(n type(<number>), 1) -> [10] style [attr(n type(<number>), 1)]
+TT supports type(<number>) true true
+TT --x: attr(n type(<NUMBER>)) -> [] style []
+TT --x: attr(n type(<NUMBER>), 1) -> [] style []
+TT supports type(<NUMBER>) false false
+TT --x: attr(n type( <number> )) -> [10] style [attr(n type( <number> ))]
+TT --x: attr(n type( <number> ), 1) -> [10] style [attr(n type( <number> ), 1)]
+TT supports type( <number> ) true true
+TT --x: attr(n type(<number>|<length>)) -> [10] style [attr(n type(<number>|<length>))]
+TT --x: attr(n type(<number>|<length>), 1) -> [10] style [attr(n type(<number>|<length>), 1)]
+TT supports type(<number>|<length>) true true
+TT --x: attr(n type(<number> | auto)) -> [10] style [attr(n type(<number> | auto))]
+TT --x: attr(n type(<number> | auto), 1) -> [10] style [attr(n type(<number> | auto), 1)]
+TT supports type(<number> | auto) true true
+TT --x: attr(n type(<number>+)) -> [10] style [attr(n type(<number>+))]
+TT --x: attr(n type(<number>+), 1) -> [10] style [attr(n type(<number>+), 1)]
+TT supports type(<number>+) true true
+TT --x: attr(n type(<number>#)) -> [10] style [attr(n type(<number>#))]
+TT --x: attr(n type(<number>#), 1) -> [10] style [attr(n type(<number>#), 1)]
+TT supports type(<number>#) true true
+TT --x: attr(n type(<number> +)) -> [] style []
+TT --x: attr(n type(<number> +), 1) -> [] style []
+TT supports type(<number> +) false false
+TT --x: attr(n type(<transform-list>)) -> [] style [attr(n type(<transform-list>))]
+TT --x: attr(n type(<transform-list>), 1) -> [1] style [attr(n type(<transform-list>), 1)]
+TT supports type(<transform-list>) true true
+TT --x: attr(n type(<transform-list>+)) -> [] style []
+TT --x: attr(n type(<transform-list>+), 1) -> [] style []
+TT supports type(<transform-list>+) false false
+TT --x: attr(n type(<url>)) -> [] style []
+TT --x: attr(n type(<url>), 1) -> [] style []
+TT supports type(<url>) false false
+TT --x: attr(n type(<image>)) -> [] style [attr(n type(<image>))]
+TT --x: attr(n type(<image>), 1) -> [1] style [attr(n type(<image>), 1)]
+TT supports type(<image>) true true
+TT --x: attr(n type(<string>)) -> [] style [attr(n type(<string>))]
+TT --x: attr(n type(<string>), 1) -> [1] style [attr(n type(<string>), 1)]
+TT supports type(<string>) true true
+TT --x: attr(n type(<custom-ident>)) -> [] style [attr(n type(<custom-ident>))]
+TT --x: attr(n type(<custom-ident>), 1) -> [1] style [attr(n type(<custom-ident>), 1)]
+TT supports type(<custom-ident>) true true
+TT --x: attr(n type(a)) -> [] style [attr(n type(a))]
+TT --x: attr(n type(a), 1) -> [1] style [attr(n type(a), 1)]
+TT supports type(a) true true
+TT --x: attr(n type(a b)) -> [] style []
+TT --x: attr(n type(a b), 1) -> [] style []
+TT supports type(a b) false false
+TT --x: attr(n type(a | )) -> [] style []
+TT --x: attr(n type(a | ), 1) -> [] style []
+TT supports type(a | ) false false
+TT --x: attr(n type(| a)) -> [] style []
+TT --x: attr(n type(| a), 1) -> [] style []
+TT supports type(| a) false false
+TT --x: attr(n type()) -> [] style []
+TT --x: attr(n type(), 1) -> [] style []
+TT supports type() false false
+TT --x: attr(n type(10)) -> [] style []
+TT --x: attr(n type(10), 1) -> [] style []
+TT supports type(10) false false
+TT --x: attr(n type("<number>")) -> [] style []
+TT --x: attr(n type("<number>"), 1) -> [] style []
+TT supports type("<number>") false false
+TT --x: attr(n type(<foo>)) -> [] style []
+TT --x: attr(n type(<foo>), 1) -> [] style []
+TT supports type(<foo>) false false
+TT --x: attr(n type(< number>)) -> [] style []
+TT --x: attr(n type(< number>), 1) -> [] style []
+TT supports type(< number>) false false
+TT --x: attr(n type(* | a)) -> [] style []
+TT --x: attr(n type(* | a), 1) -> [] style []
+TT supports type(* | a) false false
+TT --x: attr(n type(a | *)) -> [] style []
+TT --x: attr(n type(a | *), 1) -> [] style []
+TT supports type(a | *) false false
+TT --x: attr(n type(var(--w))) -> [] style []
+TT --x: attr(n type(var(--w)), 1) -> [] style []
+TT supports type(var(--w)) false false
+TT --x: attr(n type(attr(s))) -> [] style []
+TT --x: attr(n type(attr(s)), 1) -> [] style []
+TT supports type(attr(s)) false false
+TT --x: attr(n type(<number>) px) -> [] style []
+TT --x: attr(n type(<number>) px, 1) -> [] style []
+TT supports type(<number>) px false false
+TT --x: attr(n &) -> [] style []
+TT --x: attr(n &, 1) -> [] style []
+TT supports & false false
+TT --x: attr(n px px) -> [] style []
+TT --x: attr(n px px, 1) -> [] style []
+TT supports px px false false
+TT --x: attr(n px,) -> [10px] style [attr(n px,)]
+TT --x: attr(n px,, 1) -> [10px] style [attr(n px,, 1)]
+TT supports px, true true
+TT --x: attr(n %,) -> [10%] style [attr(n %,)]
+TT --x: attr(n %,, 1) -> [10%] style [attr(n %,, 1)]
+TT supports %, true true
+TT --x: attr(n type(*),) -> [10] style [attr(n type(*),)]
+TT --x: attr(n type(*),, 1) -> [10] style [attr(n type(*),, 1)]
+TT supports type(*), true true
+TT --x: attr() -> [] style []
+TT --x: attr(,) -> [] style []
+TT --x: attr(10) -> [] style []
+TT --x: attr("n") -> [] style []
+TT --x: attr(n,) -> ["10"] style [attr(n,)]
+TT --x: attr(zz,) -> [] style [attr(zz,)]
+TT --x: attr(zz type(*)) -> [] style [attr(zz type(*))]
+TT --x: attr(zz px) -> [] style [attr(zz px)]
+TT --x: attr(zz px, ) -> [] style [attr(zz px, )]
+TT --x: attr(e) -> [""] style [attr(e)]
+TT --x: attr(e type(*)) -> [] style [attr(e type(*))]
+TT --x: attr(e type(*),3) -> [] style [attr(e type(*),3)]
+TT --x: attr(e px,3) -> [3] style [attr(e px,3)]
+TT --x: attr(|n) -> [] style []
+TT --x: attr(*|n) -> [] style []
+TT --x: attr(x|n) -> [] style []
+TT --x: attr(| n) -> [] style []
+TT --x: attr(n|n) -> [] style []
+TT --x: attr(var(--w)) -> [] style []
+TT --x: attr(N px) -> [10px] style [attr(N px)]
+TT --x: attr(n px, }) -> [] style []
+TT font-weight: attr(n number) -> [10] style [attr(n number)]
+TT font-weight: attr(n type(<number>)) -> [10] style [attr(n type(<number>))]
+TT width: attr(n px) -> [10px] style [attr(n px)]
+TT width: calc(attr(n px) * 2) -> [20px] style [calc(attr(n px) * 2)]
+TT width: attr(zz px, 9px) -> [9px] style [attr(zz px, 9px)]
+TT width: attr(s px) -> [500px] style [attr(s px)]
+TT width: attr(s px, 9px) -> [9px] style [attr(s px, 9px)]
+TT width: attr(l type(<length>)) -> [16px] style [attr(l type(<length>))]
+TT z-index: attr(n type(<integer>)) -> [10] style [attr(n type(<integer>))]
+TT z-index: attr(s type(<integer>), 5) -> [5] style [attr(s type(<integer>), 5)]
+TT color: attr(s type(<color>), red) -> [rgb(255, 0, 0)] style [attr(s type(<color>), red)]
+TT margin: attr(n px) 1px -> [10px 1px] style [attr(n px) 1px]
+TT font-size: attr(l type(<length>)) -> [16px] style [attr(l type(<length>))]
+TT background-image: url(attr(s)) -> [none] style []
+TT background-image: attr(i type(<url>)) -> [none] style []
+TT background-image: attr(i type(*)) -> [none] style [attr(i type(*))]
+TT background-image: image-set(attr(s)) -> [none] style [image-set(attr(s))]
+TT background-image: image-set(var(--t2) 1x) -> [image-set(url("data:,a") 1dppx)] style [image-set(var(--t2) 1x)]
+TT background-image: image-set(var(--q, attr(s))) -> [none] style [image-set(var(--q, attr(s)))]
+TT background-image: image-set(attr(zz, "data:,b")) -> [none] style [image-set(attr(zz, "data:,b"))]
+TT background-image: image-set("data:,a" type(attr(s))) -> [image-set(url("data:,a") 1dppx type("abc"))] style [image-set("data:,a" type(attr(s)))]
+TT background-image: image-set("data:,a" attr(n type(*))) -> [none] style [image-set("data:,a" attr(n type(*)))]
+TT background-image: var(--t2) -> [url("data:,a")] style [var(--t2)]
+TT background: var(--t1) -> [none] style [var(--t1)]
+TT background: var(--t2) attr(zz px,1px) -> [url("data:,a")] style [var(--t2) attr(zz px,1px)]
+TT background: url(data:,a) attr(zz px,1px) -> [url("data:,a")] style [url(data:,a) attr(zz px,1px)]
+TT background: var(--t3) -> [none] style [var(--t3)]
+TT background: var(--t5) -> [none] style [var(--t5)]
+TT background: var(--t2) var(--t4) -> [url("data:,a")] style [var(--t2) var(--t4)]
+TT background-image: image-set(var(--t6)) -> [none] style [image-set(var(--t6))]
+TT background-image: image-set(var(--t7)) -> [image-set(url("data:,a") 1dppx)] style [image-set(var(--t7))]
+TT background-image: image-set(var(--t7) var(--t8)) -> [image-set(url("data:,a") 1dppx type("abc"))] style [image-set(var(--t7) var(--t8))]
+TT background-image: image-set("data:,a" var(--t8)) -> [image-set(url("data:,a") 1dppx type("abc"))] style [image-set("data:,a" var(--t8))]
+TT background: var(--q,url(data:,a) attr(zz px,1px)) -> [none] style [var(--q,url(data:,a) attr(zz px,1px))]
+TT list-style: var(--t1) -> [outside none disc] style [var(--t1)]
+TT content: attr(s) -> ["abc"] style [attr(s)]
+TT content: attr(s) "x" -> ["abcx"] style [attr(s) "x"]
+TT quotes: attr(s) "x" -> ["abc" "x"] style [attr(s) "x"]

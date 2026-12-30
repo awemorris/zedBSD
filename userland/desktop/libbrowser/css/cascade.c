@@ -1648,6 +1648,10 @@ static void cascade_subst_reset(struct cascade_subst_ctx *ctx);
 static void cascade_subst_push(struct cascade_subst_ctx *ctx, int kind, struct css_custom *node, const struct css_token *name);
 static int cascade_custom_reference(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *name, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, const struct css_custom **node);
 static int cascade_custom_settle(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, struct css_custom *node, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx);
+static void cascade_trim(const struct css_token **tokens, size_t *count);
+static void cascade_attr_taint(struct wb_vector *out, size_t first);
+static int cascade_attr_tainted(const struct wb_vector *out, size_t first);
+static int cascade_word_exact(const struct css_token *token, const char *ascii);
 static void cascade_font_ring(struct cascade_subst_ctx *ctx, const struct css_property_rule *rule, const struct wb_vector *tokens);
 static int cascade_font_rings(struct css_engine *engine, const struct css_style *style, const struct css_custom *list, const struct css_custom *shared, const struct cascade_match *matches, size_t count, struct wb_arena *texts, struct cascade_subst_ctx *ctx, struct wb_vector *tokens);
 static int cascade_substitute_env(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct cascade_subst_ctx *ctx, struct wb_vector *out);
@@ -15903,6 +15907,68 @@ cascade_subst_attr_place(
 	return CASCADE_RING_NONE;
 }
 
+/* Leaves out the whitespace at the ends of a range of tokens (a fallback's). */
+static void
+cascade_trim(
+	const struct css_token **tokens,
+	size_t *count)
+{
+	while (*count > 0U && (*tokens)[0].type == CSS_TOKEN_WHITESPACE) {
+		(*tokens)++;
+		(*count)--;
+	}
+	while (*count > 0U && (*tokens)[*count - 1U].type == CSS_TOKEN_WHITESPACE)
+		(*count)--;
+}
+
+/* Marks every token from first on as come from an attribute, which no image's name may be made of. */
+static void
+cascade_attr_taint(
+	struct wb_vector *out,
+	size_t first)
+{
+	struct css_token *items;
+	size_t index;
+
+	items = out->items;
+	for (index = first; index < out->count; index++)
+		items[index].from_attr = 1;
+}
+
+/* Tells whether a token from first on came from an attribute. */
+static int
+cascade_attr_tainted(
+	const struct wb_vector *out,
+	size_t first)
+{
+	const struct css_token *items;
+	size_t index;
+
+	items = out->items;
+	for (index = first; index < out->count; index++) {
+		if (items[index].from_attr)
+			return 1;
+	}
+
+	/* None did. */
+	return 0;
+}
+
+/* Tells whether a token's text is a word exactly (its case too). */
+static int
+cascade_word_exact(
+	const struct css_token *token,
+	const char *ascii)
+{
+	size_t index;
+
+	for (index = 0U; index < token->length; index++) {
+		if (ascii[index] == '\0' || token->text[index] != (uint16_t)(unsigned char)ascii[index])
+			return 0;
+	}
+	return ascii[index] == '\0';
+}
+
 /* Emits an attr()-sourced token, marking taint and lowercasing dimension units. */
 static int
 cascade_attr_emit_token(
@@ -15952,6 +16018,7 @@ cascade_substitute(
 {
 	size_t index;
 	size_t end;
+	size_t before;
 	int nesting;
 	int is_var;
 	int is_env;
@@ -16005,6 +16072,7 @@ cascade_substitute(
 		}
 
 		/* var() puts in a custom property's value; env(), attr() and if() what the window, the element or a condition gives. */
+		before = out->count;
 		if (is_var)
 			error = cascade_substitute_var(engine, list, shared, tokens + index + 1U, end - index - 1U, depth, texts, ctx, out);
 		else if (is_env)
@@ -16017,6 +16085,10 @@ cascade_substitute(
 			return error;
 		if (error != 0)
 			invalid = error;
+
+		/* One token of a var()'s value from an attribute taints all of it. */
+		if (is_var && cascade_attr_tainted(out, before))
+			cascade_attr_taint(out, before);
 		if (out->count > CASCADE_VAR_TOKENS)
 			return EINVAL;
 
@@ -16047,6 +16119,8 @@ cascade_substitute_var(
 	struct wb_vector *out)
 {
 	const struct css_custom *node;
+	const struct css_token *rest;
+	size_t rest_count;
 	size_t name;
 	size_t fallback;
 	size_t index;
@@ -16084,7 +16158,10 @@ cascade_substitute_var(
 	/* Else the fallback, which may have substitutions of its own. */
 	if (fallback >= count)
 		return EINVAL;
-	return cascade_substitute(engine, list, shared, tokens + fallback + 1U, count - fallback - 1U, depth + 1, texts, ctx, out);
+	rest = tokens + fallback + 1U;
+	rest_count = count - fallback - 1U;
+	cascade_trim(&rest, &rest_count);
+	return cascade_substitute(engine, list, shared, rest, rest_count, depth + 1, texts, ctx, out);
 }
 
 /*
@@ -16462,14 +16539,12 @@ cascade_substitute_if(
 		if (error != 0)
 			return error;
 
-		/* The value of the branch that holds, without the whitespace at its ends. */
+		/* The value of the branch that holds, without the whitespace before it. */
 		if (holds == 1) {
 			first = colon + 1U;
 			last = index;
 			while (first < last && tokens[first].type == CSS_TOKEN_WHITESPACE)
 				first++;
-			while (last > first && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
-				last--;
 			return cascade_substitute(engine, list, shared, tokens + first, last - first, depth + 1, texts, ctx, out);
 		}
 		start = index + 1U;
@@ -16795,7 +16870,9 @@ cascade_substitute_env(
 		"keyboard-inset-width", "keyboard-inset-height",
 	};
 	static const uint16_t px_text[] = { 'p', 'x' };
+	const struct css_token *rest;
 	struct css_token value;
+	size_t rest_count;
 	size_t name;
 	size_t at;
 	size_t which;
@@ -16851,7 +16928,10 @@ cascade_substitute_env(
 	/* Else the fallback, which may have substitutions of its own. */
 	if (at >= count)
 		return EINVAL;
-	return cascade_substitute(engine, list, shared, tokens + at + 1U, count - at - 1U, depth + 1, texts, ctx, out);
+	rest = tokens + at + 1U;
+	rest_count = count - at - 1U;
+	cascade_trim(&rest, &rest_count);
+	return cascade_substitute(engine, list, shared, rest, rest_count, depth + 1, texts, ctx, out);
 }
 
 /*
@@ -16880,6 +16960,7 @@ cascade_substitute_attr(
 	const struct css_token *unit_token;
 	const struct css_syntax_component *syntax_components;
 	const struct css_token *candidate;
+	const struct css_token *rest;
 	struct css_token *parsed;
 	struct wb_vector subst;
 	struct css_token value;
@@ -16903,6 +16984,8 @@ cascade_substitute_attr(
 	size_t place;
 	size_t outer;
 	size_t mine;
+	size_t rest_count;
+	size_t before;
 
 	/* The name. */
 	name = 0;
@@ -16931,7 +17014,10 @@ cascade_substitute_attr(
 			syntax_kind = -1;
 		kind = 2;
 		at = close < count ? close + 1U : count;
-	} else if (at < count && tokens[at].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[at], "raw-string")) {
+	} else if (at < count && tokens[at].type == CSS_TOKEN_IDENT && cascade_word_exact(&tokens[at], "raw-string")) {
+		at++;
+	} else if (at < count && tokens[at].type == CSS_TOKEN_IDENT && cascade_word_exact(&tokens[at], "number")) {
+		kind = 3;
 		at++;
 	} else if (at < count && (tokens[at].type == CSS_TOKEN_IDENT || (tokens[at].type == CSS_TOKEN_DELIM && tokens[at].delim == '%'))) {
 		kind = 1;
@@ -17004,9 +17090,13 @@ cascade_substitute_attr(
 		while (last > first && (parsed[last - 1U].type == CSS_TOKEN_WHITESPACE || parsed[last - 1U].type == CSS_TOKEN_EOF))
 			last--;
 
-		/* A number with the unit given. */
+		/* A number as it is. */
+		if (kind == 3 && last == first + 1U && parsed[first].type == CSS_TOKEN_NUMBER)
+			return cascade_attr_emit_token(texts, out, parsed[first]);
+
+		/* A number with the unit given (x is no unit here). */
 		if (kind == 1 && last == first + 1U && parsed[first].type == CSS_TOKEN_NUMBER &&
-		    (unit_token->type == CSS_TOKEN_DELIM || css_unit_known(unit_token))) {
+		    (unit_token->type == CSS_TOKEN_DELIM || (css_unit_known(unit_token) && !css_ident_equal(unit_token, "x")))) {
 			value.number = parsed[first].number;
 			value.integer = parsed[first].integer;
 			if (unit_token->type == CSS_TOKEN_DELIM) {
@@ -17020,7 +17110,7 @@ cascade_substitute_attr(
 		}
 
 		/* Evaluates nested var()/env()/attr()/if() inside the parsed tokens, then matches type(). */
-		if (kind == 2 && syntax_kind != -1 && last > first) {
+		if (kind == 2 && syntax_kind != -1 && (last > first || syntax_kind == CSS_SYNTAX_ANY)) {
 			has_subst = 0;
 			for (index = first; index < last; index++) {
 				if (parsed[index].type == CSS_TOKEN_FUNCTION &&
@@ -17074,7 +17164,7 @@ cascade_substitute_attr(
 				}
 			}
 			matched = 0;
-			if (error == 0 && candidate_count > 0U) {
+			if (error == 0 && (candidate_count > 0U || syntax_kind == CSS_SYNTAX_ANY)) {
 				if (syntax_kind == CSS_SYNTAX_ANY) {
 					matched = 1;
 				} else {
@@ -17105,11 +17195,15 @@ cascade_substitute_attr(
 	/* Else the fallback, which may have substitutions of its own; the attribute is a point in it too. */
 	if (at >= count || ctx->count >= CASCADE_VAR_DEPTH)
 		return EINVAL;
+	rest = tokens + at + 1U;
+	rest_count = count - at - 1U;
+	cascade_trim(&rest, &rest_count);
+	before = out->count;
 	place = ctx->count;
 	cascade_subst_push(ctx, CASCADE_POINT_ATTR, NULL, &tokens[name]);
 	outer = ctx->ring;
 	ctx->ring = CASCADE_RING_NONE;
-	error = cascade_substitute(engine, list, shared, tokens + at + 1U, count - at - 1U, depth + 1, texts, ctx, out);
+	error = cascade_substitute(engine, list, shared, rest, rest_count, depth + 1, texts, ctx, out);
 	ctx->count = place;
 	mine = ctx->ring;
 	ctx->ring = outer;
@@ -17119,6 +17213,9 @@ cascade_substitute_attr(
 		ctx->ring = mine;
 	if (mine <= place)
 		return EINVAL;
+
+	/* What attr() puts in is the attribute's even when it is the fallback. */
+	cascade_attr_taint(out, before);
 	return error;
 }
 
@@ -17521,9 +17618,9 @@ cascade_custom_keyword(
 
 /*
  * Writes the value of a custom property of a style as a script reads it:
- * its tokens serialized.  *found is 0 when the style has no valid property
- * of the name.  The list the style points at lives as long as the engine
- * that computed it.
+ * its tokens serialized, with the space they have at either end.  *found is
+ * 0 when the style has no valid property of the name.  The list the style
+ * points at lives as long as the engine that computed it.
  */
 int
 css_custom_value(
@@ -17533,6 +17630,8 @@ css_custom_value(
 	int *found)
 {
 	const struct css_custom *node;
+	size_t start;
+	size_t last;
 	int error;
 
 	/* The first node of the name decides; an invalid one is as good as none. */
@@ -17541,10 +17640,31 @@ css_custom_value(
 	if (node == NULL || node->invalid)
 		return 0;
 
+	/*
+	 * A substitution may leave a space at either end, which the value keeps
+	 * (a declared value and a fallback have lost theirs before).
+	 */
+	if (node->count != 0U && node->tokens[0].type == CSS_TOKEN_WHITESPACE) {
+		error = cascade_write_ascii(out, " ");
+		if (error != 0)
+			return error;
+	}
+
 	/* Its tokens. */
+	start = out->length;
 	error = cascade_write_tokens(node->tokens, node->count, out);
 	if (error != 0)
 		return error;
+
+	/* The space after them; a value of spaces alone has its one already. */
+	last = node->count;
+	while (last > 0U && node->tokens[last - 1U].type == CSS_TOKEN_EOF)
+		last--;
+	if (out->length != start && last > 0U && node->tokens[last - 1U].type == CSS_TOKEN_WHITESPACE) {
+		error = cascade_write_ascii(out, " ");
+		if (error != 0)
+			return error;
+	}
 
 	/* Succeeded: the value is written. */
 	*found = 1;
