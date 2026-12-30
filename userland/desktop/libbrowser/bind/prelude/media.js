@@ -204,8 +204,9 @@
       function () { var o = mediaSrcObjects.get(this); return o === undefined ? null : o; },
       function (value) {
         if (value === undefined) value = null;
-        if (value !== null && typeof value !== 'object' && typeof value !== 'function') {
-          throw new TypeError("Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type 'MediaStream or MediaSource or Blob'.");
+        // A Blob is not one: a page that tries it takes an object URL of the Blob when this throws.
+        if (value !== null && !(g.MediaSource && value instanceof g.MediaSource)) {
+          throw new TypeError("Failed to set the 'srcObject' property on 'HTMLMediaElement': The provided value is not of type '(MediaSourceHandle or MediaStream)'.");
         }
         if (value === null) mediaSrcObjects.delete(this); else mediaSrcObjects.set(this, value);
         native.mediaCall(this, MEDIA_LOAD, value === null ? 0 : 1);

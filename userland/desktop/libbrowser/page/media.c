@@ -2790,6 +2790,56 @@ media_start(
 	media_start_bytes(media);
 }
 
+/*
+ * Plays the Blob or File an object URL (blob:...) names, for the element's window.  Its bytes are copied out of the
+ * script's side once, here, and are the element's own from then on: the URL may be revoked while they are played.  A
+ * URL that names no Blob the window may read, and an empty one, fail the element.
+ */
+void
+media_blob_start(
+	struct page_media *media,
+	const char *location)
+{
+	struct wb_buffer bytes;
+	struct wb_buffer final;
+	struct wb_buffer type;
+	struct bind_window *window;
+	unsigned char *fitted;
+	int status;
+	int error;
+
+	/* The Blob, read as the window's scripts would read it (its type is not asked: the bytes tell what they are). */
+	wb_buffer_init(&bytes);
+	wb_buffer_init(&final);
+	wb_buffer_init(&type);
+	window = media_window(media);
+	error = ENOENT;
+	if (window != NULL)
+		error = page_script_fetch_blob(media->page, window, location, &bytes, &final, &type, &status);
+	wb_buffer_release(&type);
+	wb_buffer_release(&final);
+	if (error != 0 || bytes.length == 0U) {
+		wb_buffer_release(&bytes);
+		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		return;
+	}
+
+	/* The bytes move to the element, without the room the buffer grew beyond them. */
+	media->bytes = bytes.data;
+	media->length = bytes.length;
+	wb_buffer_init(&bytes);
+	fitted = realloc(media->bytes, media->length);
+	if (fitted != NULL)
+		media->bytes = fitted;
+
+	/* Only the window's own origin reads the Blob, so a canvas may read the pictures back. */
+	media->answered = 1;
+
+	/* The engine reads them; nothing is fetched. */
+	media_start_bytes(media);
+	media_element_network(media, MEDIA_NET_DONE);
+}
+
 /* Opens an element's engine over the bytes it holds.  A failure fails the element. */
 static void
 media_start_bytes(
