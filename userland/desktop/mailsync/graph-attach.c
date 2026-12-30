@@ -323,13 +323,16 @@ list_read(
 	struct attach_list *list,
 	struct ol_outcome *outcome)
 {
+	const struct mg_state *state;
 	char url[OL_HTTP_URL_MAX + 1U];
 	struct mj_value *root;
-	const char *next;
+	char *next;
+	char *delta;
 	size_t length;
 	unsigned pages;
 	int error;
 
+	state = line->state;
 	list_clear(list);
 	memset(outcome, 0, sizeof(*outcome));
 	error = mg_message_url(line, draft, "/attachments?$select=id,name,size,isInline&$top=50", url, sizeof(url));
@@ -355,19 +358,27 @@ list_read(
 				outcome->kind = OL_FAILED;
 			return;
 		}
-		next = ol_json_text(root, "@odata.nextLink");
-		if (next == NULL) {
-			mj_free(root);
+
+		/* The next page, only when it is at the service: the request carries the sign-in. */
+		error = mg_links(root, state->base, &next, &delta);
+		mj_free(root);
+		if (error != 0) {
+			outcome->kind = OL_BROKEN;
+			if (error == ENOMEM)
+				outcome->kind = OL_FAILED;
 			return;
 		}
+		free(delta);
+		if (next == NULL)
+			return;
 		length = strlen(next);
 		if (length >= sizeof(url)) {
-			mj_free(root);
+			free(next);
 			outcome->kind = OL_BROKEN;
 			return;
 		}
 		memcpy(url, next, length + 1U);
-		mj_free(root);
+		free(next);
 	}
 
 	/* A list without an end. */

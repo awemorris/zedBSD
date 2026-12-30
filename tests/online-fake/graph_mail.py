@@ -40,6 +40,7 @@ class GraphMailStore:
         self.order = []
         self.page_size = 100
         self.bad_next = None
+        self.bad_attach_next = None
         self._forget_mail()
 
     def _forget_mail(self):
@@ -79,6 +80,7 @@ class GraphMailStore:
             self.order = []
             self.page_size = int(data.get("page_size", 100))
             self.bad_next = data.get("bad_next")
+            self.bad_attach_next = data.get("bad_attach_next")
             for raw in data.get("folders", []):
                 self._put_folder(raw)
             self._forget_mail()
@@ -353,6 +355,8 @@ class GraphMailStore:
                 payload = {"value": value}
                 if start + top < len(listed):
                     payload["@odata.nextLink"] = self._link(req, f"$top={top}&$skip={start + top}")
+                if self.bad_attach_next is not None:
+                    payload["@odata.nextLink"] = self.bad_attach_next
                 return reply(200, payload)
             if method != "POST":
                 return None

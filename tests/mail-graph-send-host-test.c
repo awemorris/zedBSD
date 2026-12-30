@@ -418,16 +418,19 @@ env_open(
 	struct ol_session_options options;
 	struct ol_service service;
 	const struct mail_remote *remote;
-	const char *hosts[1];
+	const char *hosts[2];
 	char path[700];
 	char base[128];
 	char host[64];
+	char other[64];
 	unsigned damaged;
 	int error;
 
 	(void)snprintf(base, sizeof(base), "https://127.0.0.1:%u/v1.0", g_service_port);
 	(void)snprintf(host, sizeof(host), "127.0.0.1:%u", g_service_port);
+	(void)snprintf(other, sizeof(other), "localhost:%u", g_service_port);
 	hosts[0] = host;
+	hosts[1] = other;	/* the session takes both: only the adapter keeps to the base's host */
 
 	(void)snprintf(path, sizeof(path), "%s/data.db", env->directory);
 	damaged = 0U;
@@ -440,7 +443,7 @@ env_open(
 	service.service = KL_ONLINE_SERVICE_MICROSOFT_WORK;
 	service.base = base;
 	service.hosts = hosts;
-	service.host_count = 1U;
+	service.host_count = 2U;
 	service.ca_file = g_ca_file;
 	service.name = OL_NAME_USER;
 	memset(&options, 0, sizeof(options));
@@ -1363,6 +1366,31 @@ test_x5(void)
 	}
 }
 
+/* A list of attachments that goes on at another host is not asked for there. */
+static void
+test_x6(void)
+{
+	struct send_env env;
+	struct counts counts;
+	char extra[160];
+	char *message;
+	size_t length;
+
+	message = made_message(g_files, 3U, 0U, &length);
+	(void)snprintf(extra, sizeof(extra), "\"bad_attach_next\":\"https://localhost:%u/v1.0/elsewhere\"",
+		       g_service_port);
+	scenario(&env, extra);
+	fault_at("POST", ATTACH_PATH, "\"cut_after\":true", 1, 1);
+	queue_letter(&env, message, length);
+	drive(&env);
+	CHECK(!is_done(&env));
+	CHECK(method_count("GET /v1.0/elsewhere") == 0);
+	counts_take(&counts);
+	CHECK(counts.delivered == 0);
+	env_close(&env);
+	free(message);
+}
+
 /* Kills the sender at every step while the attachments go in. */
 static void
 test_k2(void)
@@ -1486,6 +1514,7 @@ main(
 	test_x3();
 	test_x4();
 	test_x5();
+	test_x6();
 	test_k2();
 
 	ol_accounts_close(g_accounts);
