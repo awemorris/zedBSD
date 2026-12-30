@@ -304,8 +304,11 @@ rdp_ntlm_upper_utf16(
 			   (ch & 1U) == 0U) {
 			/* Latin Extended-A even lowercase letters. */
 			up = (uint16_t)(ch - 1U);
-		} else if (ch >= 0x03B1U && ch <= 0x03C9U && ch != 0x03C2U) {
-			/* Greek lowercase letters excluding final sigma U+03C2. */
+		} else if (ch == 0x03C2U) {
+			/* Greek small letter final sigma -> U+03A3, as the other sigma. */
+			up = 0x03A3U;
+		} else if (ch >= 0x03B1U && ch <= 0x03C9U) {
+			/* Greek lowercase letters. */
 			up = (uint16_t)(ch - 0x0020U);
 		} else if (ch == 0x03ACU) {
 			/* Greek small letter alpha with tonos -> U+0386. */
