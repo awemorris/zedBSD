@@ -897,12 +897,13 @@ view_filtered(
 	/* Whether the words are a number. */
 	numeric = view_number_words(view, typed, sizeof(typed));
 
-	/* Each contact whose name or number holds the words, or their digits. */
+	/* Each contact whose name, shown or kept, or number holds the words, or their digits. */
 	contacts = ph_contacts(&count);
 	found = 0;
 	for (i = 0; i < count && found < size; i++) {
-		/* The name, then the number. */
-		name = view_contains(contacts[i].name, view->search.text);
+		/* The name, then the number; Phone's two conversations are found by the words shown too. */
+		name = view_contains(contacts[i].name, view->search.text) ||
+		       view_contains(ph_contact_name(&contacts[i]), view->search.text);
 		number = view_contains(contacts[i].number, view->search.text);
 		digits = 0;
 		if (numeric)
