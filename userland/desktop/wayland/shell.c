@@ -4376,6 +4376,17 @@ draw_body_part(
 
 	/* The sub-surfaces above the image. */
 	kwl_subsurface_draw(server, command, surface, (float)body->x, (float)body->y, scale_x, scale_y, 1U);
+
+	/* In the dark appearance, the line that parts it from a window as dark under it: round each panel, or round the body. */
+	if (panels > 0U && (!surface->fullscreen || server->anim == surface))
+		kwl_panels_rims(server, command, surface, place, server->window_opacity);
+	if (server->dark != 0 && panels == 0U && !whole) {
+		place[0] = (float)body->x;
+		place[1] = (float)body->y;
+		place[2] = (float)body->width;
+		place[3] = (float)body->height;
+		kwl_panels_rim(server, command, place, radius, raise, 1.0f);
+	}
 }
 
 /*
