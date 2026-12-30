@@ -127,6 +127,9 @@ struct ml_shown {
 /* The code of the event the feed of the resident's accounts posts when news waits (kl_app_post). */
 #define ML_POST_FEED		2U
 
+/* The code of the event posted when the online accounts have an answer (kl_app_post). */
+#define ML_POST_OFFERS		3U
+
 /* The actions of the menu, the keys and the buttons. */
 #define ML_ACTION_NEW		1U
 #define ML_ACTION_SEND		2U
@@ -154,7 +157,7 @@ struct ml_shown {
 #define ML_ACTION_ADD_SERVICE	27U	/* the request's message is the service (KL_ONLINE_SERVICE_*) to add in Settings */
 
 /* The services whose mail the resident keeps, bits (1 << KL_ONLINE_SERVICE_*): the page of a new account offers these. */
-#define ML_ONLINE_SERVICES	((1U << KL_ONLINE_SERVICE_MICROSOFT_WORK) | (1U << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL))
+#define ML_ONLINE_SERVICES	((1U << KL_ONLINE_SERVICE_MICROSOFT_WORK) | (1U << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL) | (1U << KL_ONLINE_SERVICE_GOOGLE))
 
 /* The questions the view asks over the window (ws177-p015). */
 #define ML_QUESTION_NONE	0U
@@ -189,6 +192,21 @@ struct ml_request {
 	char stream[17];
 	char key[481];		/* MB_KEY_ROOM */
 };
+
+/*
+ * What the page of a new account knows of the system's online accounts
+ * (offers.c): whether an answer came, the services the system can add, and
+ * for each service the address of an account signed in whose mail is off
+ * ("" for none).  Until the first answer known is 0.
+ */
+struct ml_offers {
+	int known;
+	unsigned services;			/* bits (1 << KL_ONLINE_SERVICE_*) */
+	char off[KL_ONLINE_SERVICE_APPLE + 1U][ML_TEXT_MAX];
+};
+
+/* The connection to the online accounts the page's rows come from (offers.c). */
+struct ml_offers_link;
 
 /*
  * The view's state.
@@ -274,6 +292,8 @@ struct ml_view {
 	int choice;		/* the row the keyboard is on; -1: none */
 	int unfocus;		/* the keyboard moved the choice: the widgets let go of the focus */
 	int asked;		/* Settings was opened from the page: its last line says so */
+	struct ml_offers offers;	/* what the page knows of the system's online accounts */
+	unsigned offered_rows;	/* the rows the page last offered, a bit each; a change drops the choice */
 	struct kl_field setup_name;
 	struct kl_field setup_address;
 	struct kl_field setup_password;
@@ -358,10 +378,22 @@ void ml_view_attach_remove(struct ml_view *view, size_t index);
 void ml_view_attach_clear(struct ml_view *view);
 void ml_view_place(struct ml_view *view, const char *id, const char *stream);	/* shows a folder of the resident */
 void ml_view_ask_service(struct ml_view *view, unsigned service);		/* queues ML_ACTION_ADD_SERVICE */
+int ml_view_services_shown(const struct ml_view *view);			/* 1: the page of a new account shows */
 
 /* The page of a new account (services.c); cancel: there is an account to go back to. */
 void ml_services_draw(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int cancel, uint64_t now_us);
 int ml_services_key(struct ml_view *view, uint32_t key, int cancel, uint64_t now_us);	/* 1: taken */
+int ml_services_has(const struct ml_view *view, unsigned service);		/* 1: the page has a row for it */
+
+/*
+ * The system's online accounts, as far as the page of a new account needs
+ * them (offers.c).  open: connects and asks for the list; ML_POST_OFFERS is
+ * posted when an answer waits (ENOTSUP: this system has no online accounts).
+ * take: 1 when offers changed.  close: before kl_app_close.
+ */
+int ml_offers_open(struct kl_app *app, struct ml_offers_link **link);
+int ml_offers_take(struct ml_offers_link *link, struct ml_offers *offers);
+void ml_offers_close(struct ml_offers_link *link);
 
 /* The log for the tests (main.c, and the host tests' own). */
 void ml_log(const char *format, ...);

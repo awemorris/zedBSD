@@ -7,13 +7,15 @@
 
 /*
  * The page of a new account (mailer.h): a row for each service whose mail
- * the resident keeps, and one for the form of an IMAP account.  Pressing a
- * service's row asks the window to add the account in Settings; the window
- * shows the account once it is there.
+ * the resident keeps and the system can add, and one for the form of an IMAP
+ * account.  Pressing a service's row asks the window to add the account in
+ * Settings, where an account already signed in with its mail off is turned
+ * on; the window shows the account once it is there.
  */
 
 #include "mailer.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /* The ids of the page's rows and of its Cancel, apart from the view's own (view.c). */
@@ -61,7 +63,9 @@ static const struct services_row services_table[SERVICES_ROWS] = {
 	{ 0U, "@", KL_RGB(0x8a7a60), "Other (IMAP)", "Enter the servers' names and a password" }
 };
 
-static unsigned services_rows(unsigned *indexes);
+static unsigned services_rows(struct ml_view *view, unsigned *indexes);
+static int services_row_offered(const struct ml_view *view, unsigned service);
+static const char *services_off_address(const struct ml_view *view, unsigned service);
 static void services_row_draw(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct services_row *row, unsigned number, const struct kl_rect *rect);
 static void services_press(struct ml_view *view, unsigned service);
 static int services_note(const struct kl_style *style, const char *text, int x, int baseline, int width, int step);
@@ -120,7 +124,7 @@ ml_services_draw(
 	}
 
 	/* The rows offered; a choice past them is none. */
-	count = services_rows(indexes);
+	count = services_rows(view, indexes);
 	if (view->choice >= (int)count)
 		view->choice = -1;
 	y = area->y + 126;
@@ -133,11 +137,15 @@ ml_services_draw(
 		y += height + gap;
 	}
 
-	/* Where the services' rows lead. */
-	words = "The others sign in on the Cloud page of Settings. The account then appears here.";
-	if (view->asked)
-		words = "Finish signing in in Settings. The account appears here by itself.";
-	y = services_note(style, words, x, y - gap + step, width, step);
+	/* Where the services' rows lead, when there is one beside IMAP's. */
+	if (count > 1U) {
+		words = "The others sign in on the Cloud page of Settings. The account then appears here.";
+		if (view->asked)
+			words = "Finish signing in in Settings. The account appears here by itself.";
+		y = services_note(style, words, x, y - gap + step, width, step);
+	} else {
+		y -= gap;
+	}
 
 	/* Cancel, when an account is there to go back to. */
 	if (!cancel)
@@ -167,7 +175,7 @@ ml_services_key(
 	unsigned count;
 
 	/* The rows offered now. */
-	count = services_rows(indexes);
+	count = services_rows(view, indexes);
 
 	/* Each key of the page. */
 	switch (key) {
@@ -204,27 +212,105 @@ ml_services_key(
 	return 0;
 }
 
-/* Lists the rows offered (their places in the table) and reports how many there are. */
+/* Tells whether the page of a new account has a row for a service. */
+int
+ml_services_has(
+	const struct ml_view *view,
+	unsigned service)
+{
+	int offered;
+
+	/* As the rows are chosen. */
+	offered = services_row_offered(view, service);
+	return offered;
+}
+
+/*
+ * Lists the rows offered (their places in the table) and reports how many
+ * there are.  A choice made on other rows than these is dropped.
+ */
 static unsigned
 services_rows(
+	struct ml_view *view,
 	unsigned *indexes)
 {
-	unsigned service;
+	unsigned rows;
 	unsigned count;
 	unsigned index;
+	int offered;
 
-	/* IMAP, and each service the resident keeps the mail of. */
+	/* IMAP, and each service offered. */
+	rows = 0;
 	count = 0;
 	for (index = 0; index < SERVICES_ROWS; index++) {
-		service = services_table[index].service;
-		if (service != 0U && (ML_ONLINE_SERVICES & (1U << service)) == 0U)
+		offered = services_row_offered(view, services_table[index].service);
+		if (!offered)
 			continue;
 		indexes[count] = index;
+		rows |= 1U << index;
 		count++;
 	}
 
+	/* Other rows than last time: the number chosen would name another. */
+	if (view->offered_rows != 0U && view->offered_rows != rows)
+		view->choice = -1;
+	view->offered_rows = rows;
+
 	/* The count. */
 	return count;
+}
+
+/*
+ * Tells whether the page offers the row of a service (0: IMAP, always): one
+ * the resident keeps the mail of and, once the system's answer is in, one it
+ * can add or one signed in with its mail off.
+ */
+static int
+services_row_offered(
+	const struct ml_view *view,
+	unsigned service)
+{
+	const char *address;
+
+	/* IMAP. */
+	if (service == 0U)
+		return 1;
+
+	/* A service whose mail Mail does not keep. */
+	if ((ML_ONLINE_SERVICES & (1U << service)) == 0U)
+		return 0;
+
+	/* Before an answer, every one. */
+	if (!view->offers.known)
+		return 1;
+
+	/* One the system can add. */
+	if ((view->offers.services & (1U << service)) != 0U)
+		return 1;
+
+	/* Or one already signed in, whose mail can be turned on. */
+	address = services_off_address(view, service);
+	if (address != NULL)
+		return 1;
+
+	/* Not offered. */
+	return 0;
+}
+
+/* Gives the address of the account of a service whose mail is off; NULL for none. */
+static const char *
+services_off_address(
+	const struct ml_view *view,
+	unsigned service)
+{
+	/* IMAP, and a service out of the answer's range, have none. */
+	if (service == 0U || service > KL_ONLINE_SERVICE_APPLE)
+		return NULL;
+	if (view->offers.off[service][0] == '\0')
+		return NULL;
+
+	/* The account's address. */
+	return view->offers.off[service];
 }
 
 /* Draws one row, and presses it when it was clicked. */
@@ -237,6 +323,9 @@ services_row_draw(
 	unsigned number,
 	const struct kl_rect *rect)
 {
+	char off_words[ML_TEXT_MAX + 64];
+	const char *address;
+	const char *about;
 	unsigned hit;
 	int badge_x;
 	int badge_y;
@@ -278,11 +367,19 @@ services_row_draw(
 	letter = kl_text_width(style->text, row->letter, strlen(row->letter), SERVICES_LETTER, 1);
 	(void)kl_text_draw(style->text, style->canvas, badge_x + (SERVICES_BADGE - letter) / 2, kl_text_center(SERVICES_LETTER, badge_y, SERVICES_BADGE), row->letter, strlen(row->letter), SERVICES_LETTER, 1, KL_RGB(0xffffff));
 
+	/* What it is, or the account signed in whose mail is off. */
+	about = row->about;
+	address = services_off_address(view, row->service);
+	if (address != NULL) {
+		(void)snprintf(off_words, sizeof(off_words), "%s is signed in. Turn on Mail in Settings.", address);
+		about = off_words;
+	}
+
 	/* The name and what it is, up to the icon. */
 	icon_x = rect->x + rect->width - 14 - SERVICES_ICON;
 	words = icon_x - (rect->x + 62) - 8;
 	(void)kl_text_draw_fit(style->text, style->canvas, rect->x + 62, rect->y + rect->height / 2 - 4, row->name, SERVICES_NAME, 1, words, style->theme->text);
-	(void)kl_text_draw_fit(style->text, style->canvas, rect->x + 62, rect->y + rect->height / 2 + 14, row->about, SERVICES_SMALL, 0, words, style->theme->text_secondary);
+	(void)kl_text_draw_fit(style->text, style->canvas, rect->x + 62, rect->y + rect->height / 2 + 14, about, SERVICES_SMALL, 0, words, style->theme->text_secondary);
 	kl_icon_draw(style->canvas, KL_ICON_DISCLOSURE, (float)icon_x, (float)(rect->y + (rect->height - SERVICES_ICON) / 2), (float)SERVICES_ICON, style->theme->text_faint);
 
 	/* A click presses it. */
