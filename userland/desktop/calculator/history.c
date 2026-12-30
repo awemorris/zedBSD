@@ -113,6 +113,8 @@ calc_history_open(
 
 	/* Keeps the folder. */
 	memcpy(history->folder, folder, length + 1U);
+
+	/* With no folder there is no file to read. */
 	if (length == 0U)
 		return 0;
 
@@ -164,6 +166,8 @@ calc_history_keep(
 	history->removed_count = 0;
 	history->cleared = 0;
 	history->changed = 0;
+
+	/* With no folder nothing is to be written. */
 	if (length == 0U)
 		return 0;
 
