@@ -131,6 +131,7 @@ build_daemon() {
 		-DOL_DAEMON_TIME_DIV=120LL -DCALENDARSYNC_TEST_CLOCK -DCG_POLL_MS=5000LL -DCS_ROUND_MS=1000LL \
 		$writes -DOL_QUEUE_TEST_HOOKS \
 		"$SYNC/main.c" "$SYNC/round.c" "$SYNC/calendars.c" "$SYNC/graph.c" "$SYNC/graph-read.c" \
+		"$SYNC/google.c" "$SYNC/google-read.c" "$SYNC/google-event.c" \
 		"$SYNC/graph-event.c" "$SYNC/graph-rule.c" "$SYNC/notes.c" \
 		"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/graph-turn.c" "$SYNC/queue.c" \
 		"$ROOT/tests/calendarsync-services.c" \
