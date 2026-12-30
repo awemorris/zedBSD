@@ -358,9 +358,11 @@ cases(
 	/* A frame of the same origin. */
 	click(view, 10, 210);
 	expect(view, "in a frame", "f", CTRL, 1, 0);
+	click(view, 10, 10);
 	set(view, "frameCancel=true;1");
 	click(view, 10, 210);
 	expect(view, "canceled in a frame", "f", CTRL, 0, 0);
+	click(view, 10, 10);
 	set(view, "frameCancel=false;1");
 }
 

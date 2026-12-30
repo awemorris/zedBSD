@@ -938,6 +938,12 @@ struct browser_find {
  *   far: once it is done, now and then while it goes on, and again when the
  *   page changed or another page came and that is not what was told last.
  *   (BROWSER_API_VERSION 25: the callbacks gained find_told.)
+ * - find_ask: the person asks to look for words in the page with Control
+ *   and F (step 0), or for the next place (step 1: F3, Control and G) or
+ *   the one before (step -1: those with Shift), and the page did not take
+ *   the key.  The program shows a field for the words and calls
+ *   browser_view_find and browser_view_find_next.  NULL: the keys do
+ *   nothing.  (BROWSER_API_VERSION 25: the callbacks gained find_ask.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -969,6 +975,7 @@ struct browser_callbacks {
 	int (*resubmit)(void *context, struct browser_view *view, uint64_t id);
 	void (*zoom)(void *context, struct browser_view *view, int step);
 	void (*find_told)(void *context, struct browser_view *view, const struct browser_find *found);
+	void (*find_ask)(void *context, struct browser_view *view, int step);
 };
 
 /*

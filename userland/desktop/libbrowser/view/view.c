@@ -974,6 +974,8 @@ static void view_authenticator_cancel(void *context, struct bind_window *window,
 static int view_menu_link(struct browser_view *view, const struct page_pointer *pointer, struct wb_buffer *link);
 static void view_menu_tell(struct browser_view *view, unsigned edits, const char *link);
 static void view_zoom_tell(struct browser_view *view, int step);
+static int view_find_of_key(const char *key, uint32_t modifiers);
+static void view_find_ask(struct browser_view *view, int step);
 static void view_zoom_wheel(struct browser_view *view, float delta_y);
 static int view_zoom_of_key(const char *key, uint32_t modifiers);
 static int view_file_ask(void *context, struct browser_file_request *request, uint64_t *id);
@@ -16349,18 +16351,24 @@ view_key_default(
 	return 0;
 }
 
-/* Finds which of the view's own actions a key asks for with the modifiers held: the history, reloading, stopping and the zoom (VIEW_HISTORY_NONE for every other). */
+/* Finds which of the view's own actions a key asks for with the modifiers held: the history, reloading, stopping, the zoom and the search (VIEW_HISTORY_NONE for every other). */
 int
 view_history_of_key(
 	const char *key,
 	uint32_t modifiers)
 {
 	int zoom;
+	int find;
 
 	/* Control with the plus, the minus or the zero asks for the page larger, smaller or at its own size. */
 	zoom = view_zoom_of_key(key, modifiers);
 	if (zoom != VIEW_HISTORY_NONE)
 		return zoom;
+
+	/* Control with F and G, and F3, ask for the search in the page. */
+	find = view_find_of_key(key, modifiers);
+	if (find != VIEW_HISTORY_NONE)
+		return find;
 
 	/* The keys of the history alone, the arrows with Alt and R with Control. */
 	switch (view_key_named(key)) {
@@ -16410,6 +16418,12 @@ view_history_do(
 		view_zoom_tell(view, -1);
 	else if (action == VIEW_ZOOM_NONE)
 		view_zoom_tell(view, 0);
+	else if (action == VIEW_FIND_OPEN)
+		view_find_ask(view, 0);
+	else if (action == VIEW_FIND_NEXT)
+		view_find_ask(view, 1);
+	else if (action == VIEW_FIND_PREVIOUS)
+		view_find_ask(view, -1);
 }
 
 /* The zoom a key asks for with Control alone of Control, Alt and Meta (VIEW_HISTORY_NONE for no zoom key). */
@@ -16454,6 +16468,74 @@ view_zoom_tell(
 	/* The program lays the view out at its new scale, which it may do from inside the call. */
 	if (view->callbacks.zoom != NULL)
 		view->callbacks.zoom(view->callbacks.context, view, step);
+}
+
+/*
+ * The search a key asks for with neither Alt nor Meta: Control+F opens it,
+ * Control+G and F3 go to the next place, those with Shift to the one before
+ * (VIEW_HISTORY_NONE for no such key).
+ */
+static int
+view_find_of_key(
+	const char *key,
+	uint32_t modifiers)
+{
+	int ctrl;
+	int shift;
+	int step;
+	int differs;
+
+	/* Alt and Meta make other keys of these. */
+	if ((modifiers & (BROWSER_MOD_ALT | BROWSER_MOD_META)) != 0U)
+		return VIEW_HISTORY_NONE;
+	ctrl = 0;
+	if ((modifiers & BROWSER_MOD_CTRL) != 0U)
+		ctrl = 1;
+	shift = 0;
+	if ((modifiers & BROWSER_MOD_SHIFT) != 0U)
+		shift = 1;
+
+	/* F3 alone, or Control with G, goes to another place. */
+	step = 0;
+	if (ctrl) {
+		differs = strcmp(key, "g");
+		if (differs != 0)
+			differs = strcmp(key, "G");
+		if (differs == 0)
+			step = 1;
+	} else {
+		differs = strcmp(key, "F3");
+		if (differs == 0)
+			step = 1;
+	}
+	if (step) {
+		if (shift)
+			return VIEW_FIND_PREVIOUS;
+		return VIEW_FIND_NEXT;
+	}
+
+	/* Control with F, without Shift. */
+	if (!ctrl || shift)
+		return VIEW_HISTORY_NONE;
+	differs = strcmp(key, "f");
+	if (differs != 0)
+		differs = strcmp(key, "F");
+	if (differs == 0)
+		return VIEW_FIND_OPEN;
+
+	/* Any other key. */
+	return VIEW_HISTORY_NONE;
+}
+
+/* Asks the program for the search field (step 0), or the next place (1) or the one before (-1); a program that does not search hears nothing. */
+static void
+view_find_ask(
+	struct browser_view *view,
+	int step)
+{
+	/* The program searches with browser_view_find and browser_view_find_next, which it may call from inside. */
+	if (view->callbacks.find_ask != NULL)
+		view->callbacks.find_ask(view->callbacks.context, view, step);
 }
 
 /*
