@@ -171,6 +171,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/forkjoin.c \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
+	$(LIBBROWSER_DIR)/webaudio/biquad.c \
 	$(LIBBROWSER_DIR)/webaudio/bus.c \
 	$(LIBBROWSER_DIR)/webaudio/channel.c \
 	$(LIBBROWSER_DIR)/webaudio/context.c \
