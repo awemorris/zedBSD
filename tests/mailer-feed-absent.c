@@ -164,6 +164,23 @@ ml_feed_send(
 }
 
 /*
+ * Asks nothing of a message of the Outbox.
+ */
+int
+ml_feed_send_ask(
+	struct ml_feed *feed,
+	unsigned what,
+	const char *id,
+	const char *uuid)
+{
+	(void)feed;
+	(void)what;
+	(void)id;
+	(void)uuid;
+	return ENOMEM;
+}
+
+/*
  * Has no draft to read back.
  */
 int

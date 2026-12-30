@@ -1378,6 +1378,10 @@ for every box with `content-visibility: auto` or an `auto` in `contain-intrinsic
 whose content is skipped has that size again. It is forgotten when a box is made without `auto` on the axis, and when the
 element has been out of the document for a rendering update.
 
+Under size containment a replaced element takes `contain-intrinsic-size`, or nothing, in place of its picture's size and
+ratio (a canvas with both size attributes keeps their ratio), and a form control takes it in place of the size its
+content gives it.
+
 ## libbrowser: a picture, a sound or a video opened by itself
 
 A response of an image, audio or video type (`page/resource.c`) is not read

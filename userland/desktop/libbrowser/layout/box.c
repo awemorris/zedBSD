@@ -4330,18 +4330,6 @@ box_build_element(
 		goto done;
 	}
 
-	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
-	if (replaced || is_iframe || is_loaded_object) {
-		/* Nor has it the boxes of a ::before and an ::after, which rules may name. */
-		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BEFORE);
-		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_AFTER);
-		error = 0;
-		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
-			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
-		}
-		goto done;
-	}
-
 	/* The content of a box with content-visibility hidden, or auto while it is far from the viewport, is skipped: the box has no children, as if it were size-contained. */
 	item = parent != NULL && !out_of_flow && (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID);
@@ -4365,6 +4353,23 @@ box_build_element(
 		tree->auto_last = listed;
 		box->auto_skipped = (unsigned char)layout_auto_skips(element, box->style);
 	}
+
+	/* A control's natural size is its text's until size containment takes it away. */
+	if (is_control)
+		layout_control_contain(box);
+
+	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
+	if (replaced || is_iframe || is_loaded_object) {
+		/* Nor has it the boxes of a ::before and an ::after, which rules may name. */
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BEFORE);
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_AFTER);
+		error = 0;
+		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
+			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
+		}
+		goto done;
+	}
+
 	skips = layout_skips_content(element, kind, box->style, item);
 	if (skips && parent != NULL) {
 		if (!tree->unskip) {

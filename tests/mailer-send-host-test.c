@@ -510,8 +510,9 @@ window_receivers(
 }
 
 /*
- * A disk full at the put, or a put that stood but was told as failed: the
- * writing stays with the reason, and Send again sends it once.
+ * A disk full at the put: the writing stays with the reason, and Send again
+ * sends it once.  A put that stood but was told as failed: the message is
+ * found to be there, so it is on its way, once.
  */
 static void
 window_failing(
@@ -530,11 +531,13 @@ window_failing(
 	window_action(ML_ACTION_SEND);
 	window_for(600);
 	window_look();
-	if (step == FAIL_PUT)
+	if (step == FAIL_PUT) {
 		CHECK(window_has("The message could not be sent: the disk is full."));
-	else
-		CHECK(window_has("The message could not be sent."));
-	CHECK(window_has("Attach..."));
+		CHECK(window_has("Attach..."));
+	} else {
+		CHECK(window_has("The message is being sent."));
+		CHECK(!window_has("Attach..."));
+	}
 	window_picture(home);
 
 	step_at = 0;
