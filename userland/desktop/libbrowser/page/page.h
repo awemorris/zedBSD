@@ -1450,12 +1450,12 @@ struct page {
 	struct wb_vector images_deferred;
 	/*
 	 * The document's <img>, <object> and <iframe> elements in tree order (struct dom_element *) as the last layout
-	 * found them, and what they were loaded against then: the document's shape_generation and base_generation.
-	 * While the two stay, no element went in or out and none resolves its source anew, and
+	 * found them, and what they were loaded against then: the document's loader_generation and base_generation.
+	 * While the two stay, no such element went in or out and none resolves its source anew, and
 	 * the layout goes through the list in place of the tree (images_list_valid: it may be used).
 	 */
 	struct wb_vector images_list;
-	uint32_t images_list_shape;
+	uint32_t images_list_loaders;
 	unsigned long images_list_base_generation;
 	int images_list_valid;
 	/*
@@ -1883,8 +1883,8 @@ struct page {
 	struct wb_vector media;
 	/* When a media of the page was last heard (microseconds, monotonic), 0 before any was. */
 	int64_t media_sounded_us;
-	/* The document's shape_generation at the last walk for new media, which met no iframe (media_walked: it still holds while the two agree). */
-	uint32_t media_walked_shape;
+	/* The document's loader_generation at the last walk for new media, which met no iframe (media_walked: it still holds while the two agree). */
+	uint32_t media_walked_loaders;
 	int media_walked;
 	/*
 	 * The layout_serial and paint_generation when the lost media records that still had their bitmap drawn were last
