@@ -464,6 +464,7 @@ h264enc_quantize_dc(
 	int32_t value;
 	unsigned index;
 
+	/* The shift, the factor of the DC and the rounding. */
 	shift = 16U + qp / 6U;
 	factor = quant_mf[qp % 6U][0];
 	round = (1U << shift) / 3U;
@@ -497,6 +498,7 @@ h264enc_dequantize_dc(
 	int32_t value;
 	unsigned index;
 
+	/* The factor of the DC and how far down the standard shifts it. */
 	shift = qp / 6U;
 	factor = dequant_v[qp % 6U][0];
 	base = 2U;

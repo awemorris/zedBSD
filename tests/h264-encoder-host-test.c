@@ -186,6 +186,7 @@ test_picture(
 	unsigned x;
 	unsigned y;
 
+	/* The luma, by the kind of the picture. */
 	state = 0x1234567U + frame * 97U + width;
 	for (y = 0; y < height; y++) {
 		for (x = 0; x < width; x++) {
@@ -199,6 +200,8 @@ test_picture(
 				luma[y * width + x] = (uint8_t)test_random(&state);
 		}
 	}
+
+	/* The chroma, grey but for the pattern and the noise. */
 	for (y = 0; y < (height + 1U) / 2U; y++) {
 		for (x = 0; x < width; x++) {
 			if (kind == TEST_PATTERN)
@@ -223,6 +226,7 @@ test_open(
 	struct media_encoder *encoder;
 	int error;
 
+	/* The software encoder at a constant quantizer. */
 	memset(&config, 0, sizeof(config));
 	config.codec = MEDIA_CODEC_H264;
 	config.width = width;
@@ -345,6 +349,7 @@ test_large(
 	uint8_t *chroma;
 	int error;
 
+	/* A picture of noise. */
 	luma = malloc((size_t)TEST_LARGE_WIDTH * TEST_LARGE_HEIGHT);
 	chroma = malloc((size_t)TEST_LARGE_WIDTH * TEST_LARGE_HEIGHT / 2U);
 	if (luma == NULL || chroma == NULL)
@@ -355,6 +360,8 @@ test_large(
 	picture.plane[1] = chroma;
 	picture.stride[0] = TEST_LARGE_WIDTH;
 	picture.stride[1] = TEST_LARGE_WIDTH;
+
+	/* Its access unit does not fit the encoder's buffer. */
 	encoder = test_open(TEST_LARGE_WIDTH, TEST_LARGE_HEIGHT, MEDIA_ENCODER_INPUT_NV12, 10U);
 	error = media_encoder_send(encoder, &picture, 0, 0U);
 	if (error != ENOBUFS) {
