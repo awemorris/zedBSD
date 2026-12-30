@@ -85,6 +85,7 @@ struct webaudio_graph {
 	uint32_t *component;		/* the records of parts not listed yet */
 	struct webaudio_node **settling;	/* nodes that may have to go */
 	int dirty;			/* the order must be made again */
+	int loose;			/* nodes may be left on a loop that nothing keeps */
 };
 
 /*
@@ -103,6 +104,10 @@ static int graph_node_buses(struct webaudio_node *node);
 static void graph_node_free(struct webaudio_node *node);
 static int graph_node_idle(const struct webaudio_node *node);
 static void graph_settle(struct webaudio_graph *graph, uint32_t pending);
+static void graph_loose(struct webaudio_graph *graph, const struct webaudio_node *node);
+static void graph_collect(struct webaudio_graph *graph);
+static void graph_node_drop_outputs(struct webaudio_node *node);
+static void graph_node_unlink(struct webaudio_graph *graph, struct webaudio_node *node);
 static void graph_connection_drop(struct webaudio_connection *connection);
 static int graph_connection_wanted(const struct webaudio_connection *connection, const struct webaudio_node *to, uint32_t input);
 static void graph_order(struct webaudio_graph *graph);
@@ -269,6 +274,9 @@ webaudio_graph_render(
 	/* The whole quantum is computed with the graph held still. */
 	wb_mutex_lock(&graph->lock);
 
+	/* Loops that nothing keeps go before the order is made. */
+	graph_collect(graph);
+
 	/* A change since the last quantum needs a new order. */
 	if (graph->dirty) {
 		graph_order(graph);
@@ -347,6 +355,26 @@ webaudio_graph_frame(
 }
 
 /*
+ * Reports the nodes a graph holds.
+ */
+uint32_t
+webaudio_graph_count(
+	struct webaudio_graph *graph)
+{
+	uint32_t count;
+
+	/* Reads the count the calls on nodes change. */
+	wb_mutex_lock(&graph->lock);
+
+	count = graph->count;
+
+	wb_mutex_unlock(&graph->lock);
+
+	/* Reports the nodes. */
+	return count;
+}
+
+/*
  * Makes a node of a kind, held by the caller until webaudio_node_release.
  */
 int
@@ -405,6 +433,8 @@ webaudio_node_release(
 	if (idle) {
 		graph->settling[0] = node;
 		graph_settle(graph, 1);
+	} else {
+		graph_loose(graph, node);
 	}
 
 	wb_mutex_unlock(&graph->lock);
@@ -576,9 +606,11 @@ webaudio_disconnect(
 		}
 	}
 
-	/* Nodes nothing keeps go only now, when no list is being walked. */
-	if (matched)
+	/* Nodes nothing keeps go only now, when no list is being walked; a loop may be cut off. */
+	if (matched) {
 		graph->dirty = 1;
+		graph->loose = 1;
+	}
 	graph_settle(graph, pending);
 
 	wb_mutex_unlock(&graph->lock);
@@ -635,6 +667,8 @@ webaudio_node_run(
 	if (idle) {
 		graph->settling[0] = node;
 		graph_settle(graph, 1);
+	} else {
+		graph_loose(graph, node);
 	}
 
 	wb_mutex_unlock(&graph->lock);
@@ -704,6 +738,10 @@ graph_node_new(
 	uint32_t inputs;
 	uint32_t outputs;
 	int error;
+
+	/* Loops that nothing keeps go before the arrays grow to hold them. */
+	if (graph->count >= graph->room)
+		graph_collect(graph);
 
 	/* Room in the arrays first, so that nothing after it can fail for them. */
 	error = graph_reserve(graph, graph->count + 1U);
@@ -866,24 +904,133 @@ graph_settle(
 				if (idle) {
 					graph->settling[pending] = target;
 					pending++;
+				} else {
+					graph_loose(graph, target);
 				}
 			}
 		}
 
 		/* The node leaves the list and is freed. */
-		if (node->previous != NULL) {
-			node->previous->next = node->next;
-		} else {
-			graph->first = node->next;
-		}
-		if (node->next != NULL)
-			node->next->previous = node->previous;
-		graph->count--;
-		if (node->kind->close != NULL)
-			node->kind->close(node);
-		graph_node_free(node);
-		graph->dirty = 1;
+		graph_node_unlink(graph, node);
 	}
+}
+
+/* Notes a node that stays without an owner or a source of its own: it may be on a loop. */
+static void
+graph_loose(
+	struct webaudio_graph *graph,
+	const struct webaudio_node *node)
+{
+	/* An owner or a running source keeps it for certain. */
+	if (node->held || node->running)
+		return;
+
+	/* Something feeds it; the next collection sees whether that is kept. */
+	graph->loose = 1;
+}
+
+/*
+ * Frees the nodes that only feed each other: those no held node and no
+ * running source reaches.  A node that must sound on after its sources
+ * stopped (a delay with echoes left) marks itself running while it does.
+ */
+static void
+graph_collect(
+	struct webaudio_graph *graph)
+{
+	struct webaudio_node *node;
+	struct webaudio_node *next;
+	struct webaudio_connection *connection;
+	uint32_t pending;
+	uint32_t output;
+
+	/* Nothing changed that could have cut a loop off. */
+	if (!graph->loose)
+		return;
+	graph->loose = 0;
+
+	/* The marks are the walk's, so the order is made again whatever is found. */
+	graph->dirty = 1;
+
+	/* Begins at every node an owner holds or a source runs. */
+	pending = 0;
+	for (node = graph->first; node != NULL; node = node->next) {
+		node->mark = 0;
+		if (node->held || node->running) {
+			node->mark = 1;
+			graph->settling[pending] = node;
+			pending++;
+		}
+	}
+
+	/* Marks everything they feed, each node noted once. */
+	while (pending > 0) {
+		pending--;
+		node = graph->settling[pending];
+		for (output = 0; output < node->kind->outputs; output++) {
+			for (connection = node->outputs[output].first; connection != NULL; connection = connection->next_out) {
+				if (connection->to->mark != 0)
+					continue;
+				connection->to->mark = 1;
+				graph->settling[pending] = connection->to;
+				pending++;
+			}
+		}
+	}
+
+	/* The connections of the unmarked nodes go first; no marked node feeds an unmarked one. */
+	for (node = graph->first; node != NULL; node = node->next) {
+		if (node->mark == 0)
+			graph_node_drop_outputs(node);
+	}
+
+	/* Then the nodes themselves. */
+	for (node = graph->first; node != NULL; node = next) {
+		next = node->next;
+		if (node->mark == 0)
+			graph_node_unlink(graph, node);
+	}
+}
+
+/* Takes every connection off a node's outputs. */
+static void
+graph_node_drop_outputs(
+	struct webaudio_node *node)
+{
+	struct webaudio_connection *connection;
+	uint32_t output;
+
+	/* Each output's list, one connection at a time. */
+	for (output = 0; output < node->kind->outputs; output++) {
+		while (node->outputs[output].first != NULL) {
+			connection = node->outputs[output].first;
+			node->outputs[output].first = connection->next_out;
+			graph_connection_drop(connection);
+		}
+	}
+}
+
+/* Takes a node with no connection left out of the graph and frees it. */
+static void
+graph_node_unlink(
+	struct webaudio_graph *graph,
+	struct webaudio_node *node)
+{
+	/* Out of the list. */
+	if (node->previous != NULL) {
+		node->previous->next = node->next;
+	} else {
+		graph->first = node->next;
+	}
+	if (node->next != NULL)
+		node->next->previous = node->previous;
+	graph->count--;
+
+	/* The kind lets its own things go, then the memory goes. */
+	if (node->kind->close != NULL)
+		node->kind->close(node);
+	graph_node_free(node);
+	graph->dirty = 1;
 }
 
 /* Takes a connection off the input it enters and frees it; the caller took it off the output. */

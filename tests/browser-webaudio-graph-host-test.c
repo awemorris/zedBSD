@@ -82,6 +82,7 @@ static void check_order(void);
 static void check_cycles(void);
 static void check_silence(void);
 static void check_lifetime(void);
+static void check_loops(void);
 static void check_disconnect(void);
 static void check_errors(void);
 static void check_constant(void);
@@ -136,6 +137,7 @@ main(
 		check_cycles();
 		check_silence();
 		check_lifetime();
+		check_loops();
 		check_disconnect();
 		check_errors();
 		check_constant();
@@ -844,6 +846,74 @@ check_lifetime(
 	webaudio_node_release(webaudio_graph_destination(graph));
 	render(graph, out);
 	check(all_are(out[0], 0.0f), "11: the destination stays");
+	webaudio_graph_destroy(graph);
+}
+
+/* Released nodes that only feed each other go; those a source or an owner feeds stay. */
+static void
+check_loops(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *gain;
+	struct webaudio_node *delay;
+	struct webaudio_node *other;
+	float out[2][WEBAUDIO_QUANTUM];
+	int index;
+
+	/* Two gains on each other, released. */
+	graph = graph_new(2);
+	gain = gain_new(graph, 1.0f);
+	other = gain_new(graph, 1.0f);
+	(void)webaudio_connect(gain, 0, other, 0);
+	(void)webaudio_connect(other, 0, gain, 0);
+	check(webaudio_graph_count(graph) == 3, "loop: two nodes and the destination");
+	webaudio_node_release(gain);
+	webaudio_node_release(other);
+	render(graph, out);
+	check(webaudio_graph_count(graph) == 1, "loop: a released loop goes");
+
+	/* A feedback loop through a delay, fed by a running source and heard. */
+	source = constant_new(graph, 1.0f);
+	gain = gain_new(graph, 0.5f);
+	delay = node_new(graph, &delay_kind);
+	(void)webaudio_connect(source, 0, gain, 0);
+	(void)webaudio_connect(gain, 0, delay, 0);
+	(void)webaudio_connect(delay, 0, gain, 0);
+	(void)webaudio_connect(delay, 0, webaudio_graph_destination(graph), 0);
+	webaudio_node_release(source);
+	webaudio_node_release(gain);
+	webaudio_node_release(delay);
+	render(graph, out);
+	render(graph, out);
+	check(webaudio_graph_count(graph) == 4, "loop: kept while its source runs");
+	check(out[0][0] > 0.0f, "loop: and heard");
+	webaudio_node_run(source, 0);
+	render(graph, out);
+	check(webaudio_graph_count(graph) == 1 && all_are(out[0], 0.0f), "loop: gone once the source stops");
+
+	/* A held node keeps the loop that feeds it only while it is fed from there. */
+	gain = gain_new(graph, 1.0f);
+	other = gain_new(graph, 1.0f);
+	delay = node_new(graph, &delay_kind);
+	(void)webaudio_connect(gain, 0, other, 0);
+	(void)webaudio_connect(other, 0, gain, 0);
+	(void)webaudio_connect(other, 0, delay, 0);
+	webaudio_node_release(gain);
+	webaudio_node_release(other);
+	render(graph, out);
+	check(webaudio_graph_count(graph) == 2, "loop: the loop goes, the held node it fed stays");
+	webaudio_node_release(delay);
+	check(webaudio_graph_count(graph) == 1, "loop: and goes when released");
+
+	/* Loops made without computing do not pile up. */
+	for (index = 0; index < MANY; index++) {
+		gain = gain_new(graph, 1.0f);
+		(void)webaudio_connect(gain, 0, gain, 0);
+		webaudio_node_release(gain);
+	}
+	check(webaudio_graph_count(graph) < 100, "loop: released loops go before the arrays grow");
 	webaudio_graph_destroy(graph);
 }
 
