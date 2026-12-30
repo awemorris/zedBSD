@@ -40,7 +40,7 @@
 struct svg_filter_program;
 
 /* The most filter functions a style keeps (the ones after are dropped). */
-#define CSS_FILTERS 8
+#define CSS_FILTERS 16
 
 /* The kinds of filter function. */
 enum css_filter_kind {
@@ -89,13 +89,10 @@ struct css_filter {
 #define CSS_BOTTOM_LEFT 3
 
 /* The most tracks a grid template keeps (the ones after are dropped). */
-#define CSS_TRACKS 24
+#define CSS_TRACKS 10000
 
 /* The most names one grid line keeps (the ones after are dropped). */
 #define CSS_LINE_NAMES 8
-
-/* The most rows and columns grid-template-areas takes (a larger one is invalid). */
-#define CSS_AREA_TRACKS 32
 
 /*
  * The pseudo-elements that make boxes, as numbers of the
@@ -1227,7 +1224,8 @@ enum css_calc_kept_operation {
 	CSS_CALC_KEPT_MIX,
 	CSS_CALC_KEPT_ROUND,
 	CSS_CALC_KEPT_MOD,
-	CSS_CALC_KEPT_REM
+	CSS_CALC_KEPT_REM,
+	CSS_CALC_KEPT_HYPOT
 };
 
 /*
@@ -1647,6 +1645,16 @@ struct css_line_names {
 };
 
 /*
+ * The names of the lines around a template's tracks: count lines from the
+ * first one.  A template's is in the engine's arena, a subgrid's in the
+ * layout's.
+ */
+struct css_name_lines {
+	int count;
+	struct css_line_names lines[];
+};
+
+/*
  * One component of a subgrid's list of line names: a bracketed group, or a
  * repeat() of groups (repeat is 0 for a plain group, the count, or -1 for
  * auto-fill).
@@ -1667,13 +1675,15 @@ struct css_subgrid_names {
 
 /*
  * A grid-template-areas value: its rows and columns, and the name of each
- * cell, row after row (atoms; NULL for a null cell token).  The named
- * areas are the rectangles the cells of one name make.
+ * cell, row after row with no gap between the rows (atoms; NULL for a null
+ * cell token).  The named areas are the rectangles the cells of one name
+ * make.  No more than CSS_TRACKS rows and columns are taken (a larger value
+ * is invalid).
  */
 struct css_grid_areas {
 	int rows;
 	int columns;
-	struct vm_string *cells[CSS_AREA_TRACKS * CSS_AREA_TRACKS];
+	struct vm_string **cells;
 };
 
 /*
@@ -1720,7 +1730,9 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_HIRAGANA,
 	CSS_COUNTER_STYLE_HIRAGANA_IROHA,
 	CSS_COUNTER_STYLE_KATAKANA,
-	CSS_COUNTER_STYLE_KATAKANA_IROHA
+	CSS_COUNTER_STYLE_KATAKANA_IROHA,
+	/* Decimal in a script's own digits: this and the script's zero, which its other digits follow. */
+	CSS_COUNTER_STYLE_DIGITS = 0x10000
 };
 
 /* The name of a counter style, as list-style-type and counter() write it. */
@@ -2450,6 +2462,10 @@ struct css_style {
 	/* perspective-origin: x and y (default 50% 50%). */
 	struct css_length perspective_origin[2];
 
+	/* backface-visibility: hidden, and transform-style: preserve-3d (0: the initial values). */
+	int backface_hidden;
+	int transform_3d;
+
 	/* transform-box (enum css_transform_box); selects the reference box for transform-origin and transform percentages. */
 	int transform_box;
 
@@ -2604,15 +2620,22 @@ struct css_style {
 	uint16_t font_non_shorthand;
 	/* font-kerning (css_font_kerning). */
 	uint8_t font_kerning;
-	/* Resolved computed values for font-feature-settings, font-variation-settings, and font-size-adjust (NULL for initial). */
+	/* Resolved computed values for font-feature-settings and font-variation-settings (NULL for initial). */
 	struct vm_string *font_feature_settings;
 	struct vm_string *font_variation_settings;
-	struct vm_string *font_size_adjust;
+	/* font-size-adjust: what of a face it measures (css_font_adjust; none: 0) and the ratio of the font size that measure takes. */
+	int font_adjust_metric;
+	float font_adjust;
+	/* font-palette (css_font_palette), and the name of an @font-palette-values rule when it names one (else NULL). */
+	int font_palette;
+	struct vm_string *font_palette_name;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
 	/* A bit for each family (the first the lowest) that is a generic family's keyword; a quoted name is not one. */
 	uint32_t family_generics;
+	/* The palette number (text/palette.h) of each family's colour glyphs, as font-palette and the rules decide (0: normal). */
+	uint16_t font_palettes[CSS_FAMILIES_MAX];
 	/* The language of the text (css_language): the nearest declaration of the element or its ancestors. */
 	int language;
 
@@ -2785,8 +2808,8 @@ struct css_style {
 	 * lines from the first, and the named areas; all in the declaring
 	 * sheet's arena, NULL for none.
 	 */
-	const struct css_line_names *column_names;
-	const struct css_line_names *row_names;
+	const struct css_name_lines *column_names;
+	const struct css_name_lines *row_names;
 	/* A subgrid axis's value as it serializes (in the engine's arena), or NULL. */
 	const char *column_subgrid;
 	const char *row_subgrid;
@@ -2864,11 +2887,58 @@ typedef int (*css_url_resolver)(void *context, const struct vm_string *url, stru
 typedef int (*css_element_url_resolver)(void *context, const struct dom_element *element, const struct vm_string *url, struct vm_string **resolved);
 
 /*
+ * The same against a base URL (an atom): the URLs a var() value ends with
+ * belong to where the declaration that used var() was written.
+ */
+typedef int (*css_base_url_resolver)(void *context, const struct vm_string *base, const struct vm_string *url, struct vm_string **resolved);
+
+/*
  * Finds a query container's content box size in pixels: the
  * page answers from its last layout; 0 when the container was not laid
  * out there, which the engine counts (css_engine_container_missed).
  */
 typedef int (*css_container_lookup)(void *context, const struct dom_element *container, float *width, float *height);
+
+/* What of a face font-size-adjust holds to a share of the font size (CSS_FONT_ADJUST_NONE: the property is none). */
+enum css_font_adjust {
+	CSS_FONT_ADJUST_NONE,
+	CSS_FONT_ADJUST_EX_HEIGHT,
+	CSS_FONT_ADJUST_CAP_HEIGHT,
+	CSS_FONT_ADJUST_CH_WIDTH,
+	CSS_FONT_ADJUST_IC_WIDTH,
+	CSS_FONT_ADJUST_IC_HEIGHT
+};
+
+/* font-palette: normal, a palette for a light or a dark background, or the name of an @font-palette-values rule. */
+enum css_font_palette {
+	CSS_FONT_PALETTE_NORMAL,
+	CSS_FONT_PALETTE_LIGHT,
+	CSS_FONT_PALETTE_DARK,
+	CSS_FONT_PALETTE_NAMED
+};
+
+/* One entry of override-colors: its number, its colour, and where the colour is written in the rule's body. */
+struct css_palette_color {
+	uint32_t entry;
+	/* Straight 0xAARRGGBB. */
+	uint32_t color;
+	size_t start;
+	size_t end;
+};
+
+/* An @font-palette-values rule. */
+struct css_palette_rule {
+	/* An atom, with the two hyphens. */
+	struct vm_string *name;
+	/* The families it names (atoms). */
+	struct vm_string **families;
+	size_t family_count;
+	/* CSS_FONT_PALETTE_NORMAL: base-palette not given; LIGHT, DARK, or NAMED, which means base_index. */
+	int base;
+	uint32_t base_index;
+	struct css_palette_color *colors;
+	size_t color_count;
+};
 
 /* What of a font a font-relative length is measured by. */
 enum css_font_measure {
@@ -2876,7 +2946,9 @@ enum css_font_measure {
 	CSS_FONT_MEASURE_ZERO,
 	CSS_FONT_MEASURE_X,
 	CSS_FONT_MEASURE_CAP,
-	CSS_FONT_MEASURE_IDEOGRAPH
+	CSS_FONT_MEASURE_IDEOGRAPH,
+	/* The ratio of the first face's measure (the key's font_adjust_metric) to its em, which font-size-adjust: from-font takes. */
+	CSS_FONT_MEASURE_ASPECT
 };
 
 /*
@@ -2894,6 +2966,9 @@ struct css_zero_font {
 	int italic;
 	int language;
 	float size;
+	/* font-size-adjust of the style (css_font_adjust and its ratio), which changes the size the glyphs are measured at. */
+	int font_adjust_metric;
+	float font_adjust;
 };
 
 /* Tells a measure (the key's) of a document's font in pixels; negative when no font tells it. */
@@ -2959,6 +3034,8 @@ int css_rule_model_rewrite_import(struct css_rule_model *model, const uint16_t *
 #define CSS_SHEET_WIDE_LINK		0x80U
 /* Told with those by css_engine_sheets_end: a sheet that differs has a style rule. */
 #define CSS_SHEET_HAS_RULES		0x100U
+/* Told too: a sheet of the document that differs has an @font-palette-values rule. */
+#define CSS_SHEET_HAS_PALETTES		0x200U
 
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
@@ -2981,7 +3058,8 @@ size_t css_sheet_rule_count(const struct css_sheet *sheet);
 const struct css_media *css_sheet_import_media(const struct css_sheet *sheet, size_t index);
 /* Where an @import's at-keyword is in the text the sheet was parsed from. */
 size_t css_sheet_import_start(const struct css_sheet *sheet, size_t index);
-int css_sheet_resolve_urls(struct css_sheet *sheet, css_url_resolver resolve, void *context);
+/* Resolves the URLs the sheet names; base (an atom, or NULL) is kept by the declarations whose values are known only per element. */
+int css_sheet_resolve_urls(struct css_sheet *sheet, struct vm_string *base, css_url_resolver resolve, void *context);
 
 /* A sheet whose first part (no heap) was parsed on another thread (parser.c); css_sheet_prepare asks stop now and then and ends with ECANCELED once it returns non-zero. */
 struct css_prepared;
@@ -3020,11 +3098,13 @@ int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
 int css_serialize_ident_units(const uint16_t *units, size_t length, struct wb_units *out);
 int css_line_names_serialize(const struct css_line_names *names, struct wb_units *out);
+const struct css_line_names *css_name_line(const struct css_name_lines *names, int line);
 void css_subgrid_lines(const struct css_subgrid_names *declared, int count, struct css_line_names *lines);
 int css_grid_line_serialize(const struct css_grid_place *place, int end, struct wb_units *out);
 int css_grid_lines_serialize(const struct css_grid_place *place, struct wb_units *out);
 int css_grid_area_serialize(const struct css_grid_place *row, const struct css_grid_place *column, struct wb_units *out);
 int css_grid_areas_serialize(const struct css_grid_areas *areas, struct wb_units *out);
+struct vm_string *css_grid_area_at(const struct css_grid_areas *areas, int row, int column);
 int css_grid_declaration_serialize(struct vm_heap *heap, const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 const char *const *css_grid_shorthand_longhands(const struct vm_string *name);
 const char *const *css_flex_shorthand_longhands(const struct vm_string *name);
@@ -3231,6 +3311,17 @@ int css_media_text_canonical(const uint16_t *units, size_t length, struct wb_uni
  * that drops its rule.  Returns 0, or ENOMEM.
  */
 int css_container_text_canonical(const uint16_t *units, size_t length, struct wb_units *out, struct wb_vector *ends, int *valid);
+/*
+ * Reads an @font-palette-values rule from its prelude and body text into *rule, whose names are atoms of heap and whose
+ * lists are in arena.  *valid is 0 when the name is not one <dashed-ident>; a bad descriptor is only dropped.
+ * Returns 0, or ENOMEM.
+ */
+int css_palette_rule_parse(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, struct css_palette_rule *rule, int *valid);
+/*
+ * Writes a family name of an @font-palette-values rule as CSSOM shows it: as it is when it reads back as one identifier
+ * that names a family, else as a string.  Returns 0, or ENOMEM.
+ */
+int css_palette_family_write(const struct vm_string *family, struct wb_units *out);
 /* Parses an @property rule's prelude and body into its CSSOM descriptors; *valid is 0 when the rule is invalid. Returns 0, or ENOMEM. */
 int css_property_rule_parse(struct vm_heap *heap, const uint16_t *prelude, size_t prelude_length, const uint16_t *body, size_t body_length, struct wb_units *name_out, struct wb_units *syntax_out, int *inherits_out, struct wb_units *initial_out, int *has_initial_out, int *valid_out);
 /* Reads a sizes attribute written as text and gives the width in pixels of the source size it names for the environment (0, or ENOMEM). */
@@ -3251,6 +3342,8 @@ void css_engine_set_screen(struct css_engine *engine, float width, float height)
 void css_engine_set_url_resolver(struct css_engine *engine, css_url_resolver resolve, void *context);
 /* Sets how the URLs of an element's style attribute are made absolute, by the element (it is used in place of the resolver above when set). */
 void css_engine_set_element_url_resolver(struct css_engine *engine, css_element_url_resolver resolve, void *context);
+/* Sets how the URLs a var() value ends with are made absolute by the base of the declaration that used var(). */
+void css_engine_set_base_url_resolver(struct css_engine *engine, css_base_url_resolver resolve, void *context);
 int css_engine_has_keyframes(const struct css_engine *engine, const void *tree, const struct vm_string *name);
 /* The node of a tree a style remembers (animation_tree), when it is among the trees whose rules reach the element; NULL otherwise. */
 struct dom_node *css_element_tree(struct dom_element *element, const void *tree);
@@ -3362,6 +3455,10 @@ uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 const struct css_style *css_engine_kept_style(struct css_engine *engine, const struct dom_element *element);
 /* Tells whether a style makes its box a stacking context without an integer z-index; contained: layout and paint containment apply to the box. */
 int css_style_makes_context(const struct css_style *style, int contained);
+/* Whether a style's transform-style keeps the depth of its children (what groups the element's painting makes it flat). */
+int css_style_preserves_3d(const struct css_style *style);
+/* Which way a style's own transform turns its front: 1 towards the viewer, -1 away, 0 when it has no area. */
+int css_transform_facing(const struct css_style *style);
 /*
  * Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is
  * made of); root: the element is the document's root; pseudo_takes: a pseudo-element of it took a value by an explicit inherit.
@@ -4006,6 +4103,9 @@ int css_engine_query_all(struct css_engine *engine, struct dom_node *root, const
 
 /* The keyword a font-family name is of a generic family (serif, sans-serif, monospace, cursive, fantasy, system-ui; in small letters), in any ASCII case, or NULL. */
 const char *css_family_generic(const struct vm_string *family);
+
+/* Tells whether two names name one font family, ignoring ASCII case. */
+int css_family_same(const struct vm_string *left, const struct vm_string *right);
 
 /* The generic family (css_generic_family) whose face the system draws a family name with, or -1 when it has none for the name. */
 int css_family_face(const uint16_t *units, size_t length);

@@ -53,6 +53,7 @@
 #include "glass.h"
 #include "extras.h"
 #include "keyboard.h"
+#include "toplevel.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -628,7 +629,7 @@ kwl_apps_bar_button(
 
 			/* The close button at the preview's top right. */
 			if (server->pointer_x >= panel.tiles[tile].x + panel.tiles[tile].width - 26 && server->pointer_y < panel.tiles[tile].y + 26) {
-				(void)kwl_emit(surface->client, surface->role->top->id, 1U, NULL, 0U);
+				kwl_toplevel_close_ask(surface);
 				printf("KWL APPS close-window surface=%u client=%llu\n", surface->id, (unsigned long long)surface->client->number);
 				return 1;
 			}

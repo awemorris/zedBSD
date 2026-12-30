@@ -620,6 +620,9 @@ layout_block_beside(
 		tree->origin_y += box->border[CSS_TOP] + box->padding[CSS_TOP];
 	}
 
+	/* The floats its content is laid out beside were there before the box's own. */
+	box->floats_before = layout_floats_count(tree);
+
 	/* A fieldset's rendered legend is laid out apart, and is not there for the content. */
 	error = 0;
 	legend_shift = 0;
@@ -1981,9 +1984,11 @@ layout_owns_context(
 	if ((layout_containment(box) & 6U) != 0)
 		return 1;
 
-	/* A box that clips its overflow. */
+	/* A box that clips its overflow and can be scrolled (overflow: clip makes no formatting context). */
 	clips = layout_clips(box);
-	if (clips)
+	if (clips &&
+	    ((box->style->overflow_x != CSS_OVERFLOW_VISIBLE && box->style->overflow_x != CSS_OVERFLOW_CLIP) ||
+	     (box->style->overflow_y != CSS_OVERFLOW_VISIBLE && box->style->overflow_y != CSS_OVERFLOW_CLIP)))
 		return 1;
 
 	/* The displays that make a formatting context (an inline block, a flow-root, and the table cells laid out as blocks in this pass). */

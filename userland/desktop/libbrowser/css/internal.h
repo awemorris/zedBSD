@@ -187,7 +187,9 @@ enum css_calc_operation {
 	CSS_CALC_CLAMP,
 	CSS_CALC_ROUND,
 	CSS_CALC_MOD,
-	CSS_CALC_REM
+	CSS_CALC_REM,
+	/* The square root of the sum of the squares of the arguments; one argument's is its size (abs() too). */
+	CSS_CALC_HYPOT
 };
 
 /* The kinds of declared value. */
@@ -602,6 +604,9 @@ enum css_property {
 	CSS_PROP_TAB_SIZE,
 	/* The distance from the viewer to the plane z = 0 of the children, or none. */
 	CSS_PROP_PERSPECTIVE,
+	/* backface-visibility: visible or hidden; transform-style: flat or preserve-3d. */
+	CSS_PROP_BACKFACE_VISIBILITY,
+	CSS_PROP_TRANSFORM_STYLE,
 	/* offset-rotate: auto or reverse and an angle, or an angle alone. */
 	CSS_PROP_OFFSET_ROTATE,
 	/* text-underline-offset: auto, or a length or percentage (of the font size), a negative one too. */
@@ -687,6 +692,8 @@ enum css_property {
 	CSS_PROP_FONT_FEATURE_SETTINGS,
 	CSS_PROP_FONT_SIZE_ADJUST,
 	CSS_PROP_FONT_LANGUAGE_OVERRIDE,
+	/* font-palette: not a part of the font shorthand, so it stands outside the range above. */
+	CSS_PROP_FONT_PALETTE,
 	CSS_PROP_COUNT
 };
 
@@ -928,9 +935,15 @@ struct css_declared_track {
 	int maximum_rule;
 };
 
-/* A declared grid template, kept in the parse's arena (none is an empty list). */
+/*
+ * A declared grid template, kept in the parse's arena (none is an empty
+ * list).  Its tracks and line names grow as they are read: room is 0 with
+ * both NULL, or else tracks holds room of them and names room + 1, the ones
+ * not used zero.
+ */
 struct css_track_list {
-	struct css_declared_track tracks[CSS_TRACKS];
+	struct css_declared_track *tracks;
+	size_t room;
 	size_t count;
 	/* The one auto-fill or auto-fit repeat(): where its tracks start, how many, and whether it is auto-fit. */
 	int repeat_at;
@@ -940,7 +953,7 @@ struct css_track_list {
 	int repeat_name_prefix;
 	int repeat_name_end;
 	/* The names of the count + 1 lines around the tracks, and whether any line has one. */
-	struct css_line_names names[CSS_TRACKS + 1];
+	struct css_line_names *names;
 	int named;
 	/* A subgrid's value as it serializes ("subgrid" and its line-name lists), NUL-terminated in the arena; NULL otherwise. */
 	const char *subgrid;
@@ -1087,6 +1100,11 @@ struct css_declaration {
 	int scheme_colors;
 	/* Nonzero for a pending declaration parsed in quirks mode, so var() substitution re-parses it in quirks mode. */
 	int quirks;
+	/*
+	 * The absolute URL of where a pending or custom declaration was written (an atom), which the URLs its value ends with are
+	 * resolved by; NULL: the element's own base.  Only those two kinds read it.
+	 */
+	struct vm_string *base;
 };
 
 /*
@@ -1102,6 +1120,10 @@ struct css_custom {
 	int invalid;
 	/* For a node the engine keeps, how many nodes its list has, itself and those after it (0 for another); not part of its content. */
 	size_t length;
+	/* For a draft, whether its references are replaced yet (cascade_custom_state); 0 (resolved) for a node the engine keeps. */
+	unsigned char state;
+	/* For a node being drafted, the base of the declaration that set it (NULL for a node the engine keeps); not part of its content. */
+	const struct vm_string *base;
 };
 
 /* The kinds of node a condition is made of (condition.c). */
@@ -1328,6 +1350,12 @@ struct css_layer_use {
  * nested in), the URLs its @import rules name (atoms, in order) and their
  * media lists, its rule index and the arena all of them live in.
  */
+/* An @font-palette-values rule of a sheet, and the @media it is nested in (NULL: none). */
+struct css_sheet_palette {
+	struct css_palette_rule rule;
+	const struct css_media *media;
+};
+
 /* A @position-try rule: its name (an atom) and its declarations (in the sheet's arena). */
 struct css_try_rule {
 	struct vm_string *name;
@@ -1570,6 +1598,9 @@ struct css_sheet {
 	size_t *import_layer_uses;
 	struct css_font_face *font_faces;
 	size_t font_face_count;
+	/* The sheet's @font-palette-values rules, in the order written. */
+	struct css_sheet_palette *palettes;
+	size_t palette_count;
 	struct css_try_rule *try_rules;
 	size_t try_rule_count;
 	struct css_keyframes_rule *keyframes;
@@ -1771,18 +1802,42 @@ int css_system_color(const struct css_token *token, int dark, uint32_t *color);
 
 /* Tells whether a value's functions and parentheses nest deeper than its recursive parsers allow. */
 int css_value_nests_too_deeply(const struct css_token *tokens, size_t count);
+/* Tells whether a property number (css_property_lookup's) is the font shorthand's. */
+int css_property_is_font_shorthand(int property);
 int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_component(const struct css_syntax_component *component, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_rule(const struct css_property_rule *rule, const struct css_token *tokens, size_t count, int *matched_out);
+/* Tells whether a registered property's syntax takes a URL (<url> or <image>). */
+int css_property_rule_takes_url(const struct css_property_rule *rule);
+/* Makes the URLs of a list of tokens absolute with resolve: *tokens becomes a copy in the arena when one changes. */
+int css_resolve_token_urls(struct vm_heap *heap, struct wb_arena *arena, const struct css_token **tokens, size_t count, css_url_resolver resolve, void *context);
 int css_syntax_parse_tokens(struct wb_arena *arena, const struct css_token *tokens, size_t count, int *kind_out, const struct css_syntax_component **components_out, size_t *count_out);
 int css_transform_fn_valid(const struct css_token *tokens, size_t count, int *valid_out);
 int css_is_math_function(const struct css_token *token);
 int css_math_fold_constants(struct wb_arena *arena, const struct css_token *in, size_t count, struct css_token **out, size_t *out_count);
+
+/* Gives the pixels of a number of a unit (CSS_DUNIT_*, CSS_DUNIT_PERCENT for %) as an element measures them. */
+typedef double (*css_math_measure_fn)(void *context, int unit, double number);
+
+/* Tells whether css_math_measure() would replace a token. */
+int css_math_measurable(const struct css_token *tokens, size_t count);
+
+/*
+ * Copies tokens into the arena with each relative length in a math function
+ * that needs its values worked out (and each percentage in a sign()) as
+ * pixels; without one, *measured is the tokens themselves and *found 0.
+ * ENOMEM.
+ */
+int css_math_measure(struct wb_arena *arena, const struct css_token *tokens, size_t count, css_math_measure_fn measure, void *context, const struct css_token **measured, int *found);
 double css_math_round(int strategy, double value, double step);
 double css_math_modulo(int is_mod, double first, double second);
 int css_is_image_function(const struct css_token *token);
 size_t css_skip_block(const struct css_token *tokens, size_t count, size_t index);
 int css_property_text_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid_out);
+/* Tells whether a whole "@font-palette-values <name> { ... }" rule text makes a rule (0, or ENOMEM). */
+int css_palette_text_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid_out);
+/* Tells whether an unquoted family name of an @font-palette-values rule is one it may not give. */
+int css_palette_name_reserved(const uint16_t *units, size_t length);
 int css_unit_known(const struct css_token *token);
 
 /*
@@ -1793,6 +1848,8 @@ struct css_custom_metrics {
 	float font_size;
 	float root_font_size;
 	float line_height;
+	/* The root element's line height (rlh). */
+	float root_line_height;
 	float viewport_width;
 	float viewport_height;
 	/* The writing mode is a vertical one (vi and vb). */

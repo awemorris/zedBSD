@@ -7,7 +7,7 @@
 
 /*
  * A scroll that moves by itself: one element of the page's document at a time (struct page_scroll_motion) goes from
- * where it is to a place, brought to each frame's time by the rendering update (bind_host.scroll_motion).  A scroll
+ * where it is to a place, brought to each frame's time by the rendering update (page_motion_step).  A scroll
  * snapping at the end of a person's run settles as a critically damped spring; a script's smooth scroll and a key take
  * an eased curve over a time that grows with the distance.  Every step has its scroll event, the last one brings the
  * scrollend.  A new input of the person or a script's scroll takes the element over.
@@ -36,16 +36,18 @@
 #define MOTION_CURVE	"cubic-bezier(0.4, 0, 0, 1)"
 #define MOTION_PACE	60.0
 
-static struct dom_element *motion_element(struct page *page);
-static int motion_keep_in_range(struct page *page, const struct dom_element *element, double *x, double *y);
+static struct page_scroll_motion *motion_slot(struct page *page);
+static int motion_step(struct page *page, struct page_scroll_motion *motion, double now);
+static struct dom_element *motion_element(struct page *page, const struct page_scroll_motion *motion);
+static int motion_keep_in_range(struct page *page, struct page_scroll_motion *motion, const struct dom_element *element, double *x, double *y);
 static int motion_at(const struct page_scroll_motion *motion, double elapsed, double *x, double *y);
 static double motion_spring(double from, double to, double velocity, double elapsed);
 static void motion_write(struct page *page, struct dom_element *element, double x, double y, int user);
-static void motion_finish(struct page *page);
+static void motion_finish(struct page *page, struct page_scroll_motion *motion);
 
 /*
  * Starts an element's scroll to a place (the element's pixels) by itself (PAGE_MOTION_*; input_at: when the person's
- * last input behind it came).  Another element's under way goes to its place at once.
+ * last input behind it came).  Other elements' under way go on.
  */
 void
 page_scroll_motion_to(
@@ -60,16 +62,16 @@ page_scroll_motion_to(
 	double start;
 	int under_way;
 
-	/* One at a time. */
-	motion = &page->motion;
-	if (motion->scroller != NULL && motion->scroller != &element->node)
-		motion_finish(page);
+	/* The element's own under way, or a free place for a new one. */
+	motion = page_scroll_motion_find(page, &element->node);
+	under_way = motion != NULL;
+	if (motion == NULL)
+		motion = motion_slot(page);
 
 	/*
 	 * The same element to the same place by the same kind of motion goes on as it is: a page or a held key that asks
 	 * again and again does not start it over.
 	 */
-	under_way = motion->scroller == &element->node;
 	if (under_way && motion->kind == kind && motion->to_x == x && motion->to_y == y) {
 		bind_scroll_motion_begin(&element->node);
 		return;
@@ -97,6 +99,24 @@ page_scroll_motion_to(
 	bind_scroll_motion_begin(&element->node);
 }
 
+/* Finds the scroll under way of an element (NULL: it has none). */
+struct page_scroll_motion *
+page_scroll_motion_find(
+	struct page *page,
+	const struct dom_node *node)
+{
+	size_t index;
+
+	/* The one of the element. */
+	for (index = 0; index < PAGE_SCROLL_MOTIONS; index++) {
+		if (page->scroll_motions[index].scroller == node && node != NULL)
+			return &page->scroll_motions[index];
+	}
+
+	/* The element does not move by itself. */
+	return NULL;
+}
+
 /*
  * Gives the spring just started the velocity of the fingers that lifted (the element's pixels a second), on each axis
  * where it goes toward the place.
@@ -104,12 +124,18 @@ page_scroll_motion_to(
 void
 page_scroll_motion_velocity(
 	struct page *page,
+	const struct dom_element *element,
 	double vx,
 	double vy)
 {
 	struct page_scroll_motion *motion;
 
-	motion = &page->motion;
+	/* The element's spring. */
+	motion = page_scroll_motion_find(page, &element->node);
+	if (motion == NULL)
+		return;
+
+	/* The axes the fingers went on toward the place. */
 	if (vx * (motion->to_x - motion->from_x) > 0.0)
 		motion->velocity_x = vx;
 	if (vy * (motion->to_y - motion->from_y) > 0.0)
@@ -129,16 +155,18 @@ page_scroll_motion_script(
 	int smooth)
 {
 	struct page *page;
+	struct page_scroll_motion *motion;
 	int connected;
 	int under_way;
 	int back;
 
 	/* A person's scroll that goes on past a place made at once: the run (page_snap_place), or its settling, put back behind its start. */
 	page = context;
-	under_way = page->motion.scroller == &scroller->node;
-	back = under_way && page->motion.kind == PAGE_MOTION_SETTLE &&
-	    (x - page->motion.from_x) * (page->motion.to_x - page->motion.from_x) <= 0.0 &&
-	    (y - page->motion.from_y) * (page->motion.to_y - page->motion.from_y) <= 0.0;
+	motion = page_scroll_motion_find(page, &scroller->node);
+	under_way = motion != NULL;
+	back = under_way && motion->kind == PAGE_MOTION_SETTLE &&
+	    (x - motion->from_x) * (motion->to_x - motion->from_x) <= 0.0 &&
+	    (y - motion->from_y) * (motion->to_y - motion->from_y) <= 0.0;
 	if (!smooth && (back || page->snap.scroller == &scroller->node)) {
 		if (x == scroller->scroll_x && y == scroller->scroll_y)
 			return 0;
@@ -152,7 +180,7 @@ page_scroll_motion_script(
 	connected = dom_is_connected(&scroller->node);
 	if (!smooth || !connected || scroller->node.document != page->document) {
 		if (under_way) {
-			page->motion.scroller = NULL;
+			motion->scroller = NULL;
 			(void)bind_note_scroll(&scroller->node, 0);
 		}
 		return 0;
@@ -161,7 +189,7 @@ page_scroll_motion_script(
 	/* Already there: nothing moves (one under way stops here). */
 	if (x == scroller->scroll_x && y == scroller->scroll_y) {
 		if (under_way) {
-			page->motion.scroller = NULL;
+			motion->scroller = NULL;
 			(void)bind_note_scroll(&scroller->node, 0);
 		}
 		return 0;
@@ -173,55 +201,29 @@ page_scroll_motion_script(
 }
 
 /*
- * Brings the scroll under way to where it is at the time now (bind_host.scroll_motion); returns whether it goes on.
+ * Brings the scrolls under way to where they are at the time now; returns whether any goes on.
  */
 int
 page_scroll_motion_step(
-	void *context,
+	struct page *page,
 	double now)
 {
-	struct page *page;
-	struct dom_element *element;
-	double elapsed;
-	double x;
-	double y;
-	double waited;
-	int done;
+	size_t index;
+	int more;
+	int moving;
 
-	/* The element under way, if it can still scroll. */
-	page = context;
-	element = motion_element(page);
-	if (element == NULL) {
-		page->motion.scroller = NULL;
-		return 0;
+	/* Every element that moves by itself. */
+	moving = 0;
+	for (index = 0; index < PAGE_SCROLL_MOTIONS; index++) {
+		if (page->scroll_motions[index].scroller == NULL)
+			continue;
+		more = motion_step(page, &page->scroll_motions[index], now);
+		if (more)
+			moving = 1;
 	}
 
-	/*
-	 * The first step starts the time, at most a frame's worth back: what held the page up before it does not eat the
-	 * way, and a finger's glide goes on at once.
-	 */
-	if (page->motion.start == MOTION_NOT_STARTED) {
-		waited = now - page->motion.began;
-		if (waited > MOTION_FIRST_STEP)
-			waited = MOTION_FIRST_STEP;
-		if (waited < 0.0)
-			waited = 0.0;
-		page->motion.start = now - waited;
-	}
-
-	/* Where it is at this time, within what the scroller scrolls over now. */
-	elapsed = (now - page->motion.start) / 1000.0;
-	if (elapsed < 0.0)
-		elapsed = 0.0;
-	done = motion_at(&page->motion, elapsed, &x, &y);
-	if (motion_keep_in_range(page, element, &x, &y))
-		done = 1;
-	if (done)
-		page->motion.scroller = NULL;
-	motion_write(page, element, x, y, done ? 0 : 3);
-
-	/* Succeeded: whether it goes on. */
-	return !done;
+	/* Succeeded: whether any goes on. */
+	return moving;
 }
 
 /*
@@ -240,8 +242,9 @@ page_scroll_motion_input(
 	struct page_scroll_motion *motion;
 	int same;
 
-	motion = &page->motion;
-	if (motion->scroller != node)
+	/* Only an element that moves by itself. */
+	motion = page_scroll_motion_find(page, node);
+	if (motion == NULL)
 		return 0;
 
 	/* A wheel that goes on the same way right after the run that settles now is its tail. */
@@ -264,25 +267,103 @@ page_scroll_motion_stop(
 	struct page *page,
 	struct dom_node *node)
 {
-	if (page->motion.scroller != node)
+	struct page_scroll_motion *motion;
+
+	/* The element's own. */
+	motion = page_scroll_motion_find(page, node);
+	if (motion == NULL)
 		return;
-	page->motion.scroller = NULL;
+	motion->scroller = NULL;
 
 	/* Its scrollend comes as a person's scroll's does, when nothing more moves it. */
 	(void)bind_note_scroll(node, 1);
 }
 
-/* Gives the element under way, or NULL when there is none or it left the document or scrolls no more. */
+/* Gives a free place for a scroll under way; with none left, the one asked for first goes to its place at once. */
+static struct page_scroll_motion *
+motion_slot(
+	struct page *page)
+{
+	struct page_scroll_motion *motion;
+	struct page_scroll_motion *oldest;
+	size_t index;
+
+	/* A free one, or the oldest. */
+	oldest = &page->scroll_motions[0];
+	for (index = 0; index < PAGE_SCROLL_MOTIONS; index++) {
+		motion = &page->scroll_motions[index];
+		if (motion->scroller == NULL)
+			return motion;
+		if (motion->began < oldest->began)
+			oldest = motion;
+	}
+
+	/* Succeeded: the oldest one's place, now free. */
+	motion_finish(page, oldest);
+	return oldest;
+}
+
+/* Brings one scroll under way to where it is at the time now; returns whether it goes on. */
+static int
+motion_step(
+	struct page *page,
+	struct page_scroll_motion *motion,
+	double now)
+{
+	struct dom_element *element;
+	double elapsed;
+	double x;
+	double y;
+	double waited;
+	int done;
+
+	/* The element under way, if it can still scroll. */
+	element = motion_element(page, motion);
+	if (element == NULL) {
+		motion->scroller = NULL;
+		return 0;
+	}
+
+	/*
+	 * The first step starts the time, at most a frame's worth back: what held the page up before it does not eat the
+	 * way, and a finger's glide goes on at once.
+	 */
+	if (motion->start == MOTION_NOT_STARTED) {
+		waited = now - motion->began;
+		if (waited > MOTION_FIRST_STEP)
+			waited = MOTION_FIRST_STEP;
+		if (waited < 0.0)
+			waited = 0.0;
+		motion->start = now - waited;
+	}
+
+	/* Where it is at this time, within what the scroller scrolls over now. */
+	elapsed = (now - motion->start) / 1000.0;
+	if (elapsed < 0.0)
+		elapsed = 0.0;
+	done = motion_at(motion, elapsed, &x, &y);
+	if (motion_keep_in_range(page, motion, element, &x, &y))
+		done = 1;
+	if (done)
+		motion->scroller = NULL;
+	motion_write(page, element, x, y, done ? 0 : 3);
+
+	/* Succeeded: whether it goes on. */
+	return !done;
+}
+
+/* Gives the element of a scroll under way, or NULL when it left the document or scrolls no more. */
 static struct dom_element *
 motion_element(
-	struct page *page)
+	struct page *page,
+	const struct page_scroll_motion *motion)
 {
 	struct dom_node *node;
 	const struct layout_box *box;
 	int connected;
 	int clips;
 
-	node = page->motion.scroller;
+	node = motion->scroller;
 	if (node == NULL || node->type != DOM_ELEMENT || node->document != page->document)
 		return NULL;
 	connected = dom_is_connected(node);
@@ -307,11 +388,11 @@ motion_element(
 static int
 motion_keep_in_range(
 	struct page *page,
+	struct page_scroll_motion *motion,
 	const struct dom_element *element,
 	double *x,
 	double *y)
 {
-	struct page_scroll_motion *motion;
 	struct page_scroll_state state;
 	double to_x;
 	double to_y;
@@ -324,7 +405,6 @@ motion_keep_in_range(
 		return 0;
 
 	/* The destination, in the element's pixels (a part of a pixel out is the snap's rounding). */
-	motion = &page->motion;
 	to_x = motion->to_x;
 	to_y = motion->to_y;
 	page_scroll_clamp(&to_x, state.low_x / state.zoom, state.high_x / state.zoom);
@@ -438,15 +518,16 @@ motion_write(
 	page_scroll_shown_note(page, &element->node);
 }
 
-/* Puts the element under way at its place at once. */
+/* Puts the element of a scroll under way at its place at once. */
 static void
 motion_finish(
-	struct page *page)
+	struct page *page,
+	struct page_scroll_motion *motion)
 {
 	struct dom_element *element;
 
-	element = motion_element(page);
-	page->motion.scroller = NULL;
+	element = motion_element(page, motion);
+	motion->scroller = NULL;
 	if (element != NULL)
-		motion_write(page, element, page->motion.to_x, page->motion.to_y, 0);
+		motion_write(page, element, motion->to_x, motion->to_y, 0);
 }

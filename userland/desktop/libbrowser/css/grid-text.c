@@ -211,6 +211,55 @@ css_line_names_serialize(
 }
 
 /*
+ * Gives the name of a cell of grid-template-areas, or NULL for a cell of no
+ * area and for one outside the areas.
+ */
+struct vm_string *
+css_grid_area_at(
+	const struct css_grid_areas *areas,
+	int row,
+	int column)
+{
+	/* A cell outside the areas has no name. */
+	if (areas == NULL)
+		return NULL;
+	if (row < 0 || row >= areas->rows)
+		return NULL;
+	if (column < 0 || column >= areas->columns)
+		return NULL;
+
+	/* Succeeded: the cell's name. */
+	return areas->cells[(size_t)row * (size_t)areas->columns + (size_t)column];
+}
+
+/*
+ * Gives the names of a template's line (index from 0), or NULL where the
+ * template names none there.
+ */
+const struct css_line_names *
+css_name_line(
+	const struct css_name_lines *names,
+	int line)
+{
+	/* A template that names no line. */
+	if (names == NULL)
+		return NULL;
+
+	/* A line outside the template. */
+	if (line < 0)
+		return NULL;
+	if (line >= names->count)
+		return NULL;
+
+	/* A line with no name. */
+	if (names->lines[line].count == 0)
+		return NULL;
+
+	/* Succeeded: the line's names. */
+	return &names->lines[line];
+}
+
+/*
  * Writes one grid line of a place (its end when end is nonzero).
  *
  * auto, a number, a name, a number and a name, or span with its count
@@ -436,7 +485,7 @@ css_grid_areas_serialize(
 				if (error != 0)
 					return error;
 			}
-			name = areas->cells[row * CSS_AREA_TRACKS + column];
+			name = css_grid_area_at(areas, row, column);
 			if (name == NULL) {
 				error = grid_text_ascii(".", out);
 			} else {

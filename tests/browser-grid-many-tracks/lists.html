@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<style>
+body { margin: 0; }
+.g { display: grid; width: 1000px; justify-content: start; align-content: start; }
+.g > * { min-width: 0; min-height: 4px; }
+</style>
+<body>
+<script>
+function row(count, make) {
+	let out = '';
+	for (let i = 0; i < count; i++)
+		out += make(i);
+	return out;
+}
+function t(name, css, kids, first) {
+	const grid = document.createElement('div');
+	grid.className = 'g';
+	grid.style.cssText = css;
+	grid.innerHTML = kids || '<i></i>';
+	document.body.append(grid);
+	const style = getComputedStyle(grid);
+	const item = (first ? grid.firstElementChild : grid.lastElementChild).getBoundingClientRect();
+	const box = grid.getBoundingClientRect();
+	console.log('TT ' + name + ' cols ' + style.gridTemplateColumns.split(' ').length + ' rows ' + style.gridTemplateRows.split(' ').length +
+	    ' at ' + (item.x - box.x).toFixed(1) + ',' + (item.y - box.y).toFixed(1) + ' ' + item.width.toFixed(1) + 'x' + item.height.toFixed(1) + ' height ' + box.height.toFixed(1));
+}
+
+/* A repeat() of many tracks: the last track, the last row, a line, a span and shares of the room. */
+for (const n of [10, 23, 24, 25, 31, 53, 100, 365, 1000]) {
+	t('repeat ' + n, 'grid-template-columns:repeat(' + n + ',2px)', '<i style="grid-column:-2/-1"></i>');
+	t('rows ' + n, 'grid-template-rows:repeat(' + n + ',2px)', '<i style="grid-row:-2/-1"></i>');
+	t('line ' + n, 'grid-template-columns:repeat(' + n + ',2px);grid-auto-columns:5px', '<i style="grid-column:' + (n + 1) + '"></i>');
+	t('span ' + n, 'grid-template-columns:repeat(' + n + ',2px)', '<i style="grid-column:span ' + n + '"></i>');
+	t('fr ' + n, 'width:' + n * 3 + 'px;grid-template-columns:repeat(' + n + ',1fr)', '<i></i>'.repeat(n));
+}
+
+/* Lists as written, the automatic repeats, a cycle of implicit tracks. */
+t('list', 'grid-template-columns:' + row(40, i => (i % 5 + 1) + 'px '), '<i style="grid-column:-2"></i>');
+t('fill', 'grid-template-columns:repeat(auto-fill,10px)', '<i style="grid-column:-2"></i>');
+t('fill tail', 'grid-template-columns:7px repeat(auto-fill,10px 5px) 9px 8px', '<i style="grid-column:-2"></i>');
+t('fit', 'grid-template-columns:repeat(auto-fit,10px)', '<i></i>'.repeat(60));
+t('fill rows', 'height:400px;grid-template-rows:repeat(auto-fill,8px)', '<i style="grid-row:-2"></i>');
+t('auto cycle', 'grid-auto-flow:column;grid-auto-columns:' + row(30, i => (i + 1) + 'px '), '<i></i>'.repeat(61));
+t('flow', 'grid-auto-flow:column;grid-template-rows:repeat(7,5px);grid-auto-columns:4px', '<i></i>'.repeat(365));
+
+/* Lines before the first, and the names of the lines. */
+t('before', 'grid-template-columns:repeat(30,2px);grid-auto-columns:3px', '<i style="grid-column:-35"></i>');
+t('before fill', 'grid-template-columns:repeat(auto-fill,10px);grid-auto-columns:3px', '<i style="grid-column:-104"></i>');
+t('pair', 'grid-template-columns:repeat(30,[a] 2px [b] 3px)', '<i style="grid-column:a 20"></i>');
+t('pair end', 'grid-template-columns:repeat(30,[a] 2px [b] 3px) [end]', '<i style="grid-column:b 30/end"></i>');
+t('named list', 'grid-template-columns:' + row(40, i => '[n' + i + '] 3px '), '<i style="grid-column:n37"></i>');
+t('named fill', 'grid-template-columns:[s] repeat(auto-fill,[a] 10px) [e] 6px', '<i style="grid-column:a 50/e"></i>');
+
+/* Longer than one block of the reader takes, and an automatic repeat of a wide room. */
+t('long', 'grid-template-columns:repeat(700,[a] 1px [b] 2px 3px)', '<i style="grid-column:b 690"></i>');
+t('wide fill', 'width:6000px;grid-template-columns:repeat(auto-fill,2px)', '<i style="grid-column:-2"></i>');
+t('all', 'grid-template-columns:repeat(9999,1px)', '<i style="grid-column:-2"></i>');
+</script>

@@ -1,0 +1,6 @@
+<!doctype html><script>'use strict';
+function t(n,f){try{console.log('TT '+n+' '+f())}catch(e){console.log('TT '+n+' '+e.name)}}
+t('d',()=>{var x=Object.getOwnPropertyDescriptor(Document.prototype,'domain');return typeof x.set+' '+typeof x.get+' '+document.domain});
+for(const v of [document.domain,'','com','example.com','localhost','0.0.1','127.0.0.1:80',null,'bad host'])t(JSON.stringify(v),()=>{document.domain=v;return document.domain});
+var d=new DOMParser().parseFromString('','text/html');t('parsed',()=>JSON.stringify(d.domain));t('parsed set',()=>{d.domain='x';return 1});
+</script>

@@ -238,19 +238,23 @@
       native.takeActivation(true);
       native.openPicker(this);
     });
-    // An input's showPicker() (the activation is left to the page): the date and time types open the calendar the engine draws.
+    // An input's showPicker() uses up the user's activation too; the date and time types open the calendar the engine draws.
+    // The types without a text to edit have no readonly state.
+    var UNEDITED = { __proto__: null, button: 1, checkbox: 1, color: 1, file: 1, hidden: 1, image: 1, radio: 1, range: 1, reset: 1, submit: 1 };
     var I = g.HTMLInputElement && g.HTMLInputElement.prototype;
     var TYPE = I && REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(I, 'type');
     if (I && !('showPicker' in I)) def(I, 'showPicker', function showPicker() {
       var fail = "Failed to execute 'showPicker' on 'HTMLInputElement': HTMLInputElement::showPicker() ";
       var type = REFLECT_APPLY(TYPE.get, this, []);
-      if (native.controlDisabled(this) || this.hasAttribute('readonly')) {
+      if (native.controlDisabled(this) || (UNEDITED[type] !== 1 && this.hasAttribute('readonly'))) {
         throw new SAFE_DOM_EXCEPTION(fail + 'cannot be used on immutable controls.', 'InvalidStateError');
       }
       if (type !== 'file' && type !== 'color' && native.crossOriginFrame()) {
         throw new SAFE_DOM_EXCEPTION(fail + 'cannot be used in a cross-origin iframe.', 'SecurityError');
       }
       if (native.takeActivation(false) !== true) throw new SAFE_DOM_EXCEPTION(fail + 'requires user activation.', 'NotAllowedError');
+      // A file input's picker uses it up itself.
+      if (type !== 'file') native.takeActivation(true);
       native.openPicker(this);
     });
   })();

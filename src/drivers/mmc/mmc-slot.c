@@ -52,6 +52,9 @@
 /* How long a disk that is still in use is left before it is retired again. */
 #define SLOT_RETIRE_MS		5000U
 
+/* How many times a partition table that cannot be read is tried. */
+#define SLOT_TABLE_TRIES	3U
+
 /*
  * One watched slot.  Only the watcher's thread touches it once it is
  * registered.
@@ -69,8 +72,8 @@ struct mmc_slot {
 	/* Whether the revoked disk's media has been retired. */
 	int retired;
 
-	/* Whether the new disk's partition table is still to be read. */
-	int partitions_pending;
+	/* How many more times the reading of the new disk's partition table may fail; 0 when it is done. */
+	unsigned partitions_pending;
 
 	/* Whether the card's going has been written to the log. */
 	int gone_reported;
@@ -254,7 +257,8 @@ watch_disk(
 
 /*
  * Reads the partition table of a new disk.  A table that could not be read
- * now, such as while another holds the disk, is read on a later look.
+ * now, such as while another holds the disk, is read on a later look; one
+ * the card gives an error for is given up after a few looks.
  */
 static void
 publish_partitions(
@@ -278,8 +282,18 @@ publish_partitions(
 	disk_close(slot->disk);
 
 	/* A card without a partition table is used whole. */
-	if (error == 0 || error == EINVAL || error == EOPNOTSUPP)
+	if (error == 0 || error == EINVAL || error == EOPNOTSUPP) {
 		slot->partitions_pending = 0;
+		return;
+	}
+
+	/* A disk in use or a lack of memory passes; another failure is the card's. */
+	if (error == EBUSY || error == ENOMEM)
+		return;
+	slot->partitions_pending--;
+	if (slot->partitions_pending == 0) {
+		kern_logf("mmc-slot: %s: the partition table could not be read (%d)\n", slot->disk->d_name, error);
+	}
 }
 
 /* Tells whether the disk has partitions published. */
@@ -385,7 +399,7 @@ attach_card(
 
 	/* The card is a new disk, whose partitions are still to be read. */
 	slot->disk = disk;
-	slot->partitions_pending = 1;
+	slot->partitions_pending = SLOT_TABLE_TRIES;
 	slot->gone_reported = 0;
 	slot->retired = 0;
 	slot->detect_trusted = line_trusted(slot);

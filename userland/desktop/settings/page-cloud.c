@@ -404,8 +404,8 @@ se_cloud_key(
 }
 
 /*
- * Reports the page's header: the table's page under its longer name, its
- * summary in the language.
+ * Reports the page's header: the table's page with its summary in the
+ * language, or the files view's own.
  */
 const struct se_page *
 se_cloud_header(
@@ -414,9 +414,8 @@ se_cloud_header(
 	/* One, made again for each frame in its language. */
 	static struct se_page header;
 
-	/* The table's page, with the header's name; the files view's own. */
+	/* The table's page; the files view's own name and summary. */
 	header = se_pages[SE_PAGE_CLOUD];
-	header.name = "Online Accounts";
 	header.summary = kl_tr(se_pages[SE_PAGE_CLOUD].summary);
 	if (app->cloud.files.view != 0U) {
 		header.name = "Files that could not be synced";

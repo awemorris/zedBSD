@@ -17,10 +17,9 @@
  * or ZSETTINGS FAILED naming what failed; ZSETTINGS READY says the first
  * frame is shown.
  *
- * Settings runs once per user (ws089-p016): a second start hands PAGE (or
- * nothing, without one) to the Settings that runs, which opens the page
- * and brings its window to the front, and ends with ZSETTINGS DONE
- * reason=handed-over.
+ * Settings runs once per user: a second start hands PAGE (or nothing, without
+ * one) to the Settings that runs, which opens the page and brings its window
+ * to the front, and ends with ZSETTINGS DONE reason=handed-over.
  */
 
 #include "window.h"
@@ -33,7 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Files, which the Welcome opens at its end (ws164-p002). */
+/* Files, which the Welcome opens at its end. */
 #define MAIN_FILES		KEILAND_BINDIR "/files"
 
 /* The word a later start hands over for the Cloud page's files view. */
@@ -49,7 +48,7 @@
 /* How many frames in a row may find the swapchain out of date before the program gives up. */
 #define MAIN_STALE_LIMIT	8U
 
-/* A frame that takes longer than this is logged, in milliseconds (a lit row's frame on the Pi 4 among them, ws210-p014). */
+/* A frame that takes longer than this is logged, in milliseconds (a lit row's frame on the Pi 4 among them). */
 #define MAIN_SLOW_FRAME_MS	100U
 
 /*
@@ -59,7 +58,7 @@
  */
 #define MAIN_LONGEST_WAIT_MS	60000U
 
-/* How often a flight of the touch pad's scrolling moves, at the least (milliseconds, BUG-211). */
+/* How often a flight of the touch pad's scrolling moves, at the least (milliseconds). */
 #define MAIN_KINETIC_MS	8
 
 /* The wait while a frame the compositor could not take yet is drawn again, in milliseconds. */
@@ -98,7 +97,7 @@ static struct se_app main_app;static struct kl_text main_text;
  */
 static struct kl_instance *main_instance;
 
-/* The desktop's appearance watched (ws089-p017): Settings draws in its colours (palette.c). */
+/* The desktop's appearance watched: Settings draws in its colours (palette.c). */
 static struct kl_appearance *main_appearance;
 
 /*
@@ -144,9 +143,9 @@ main_process_event(
 /*
  * When the window's last new size was taken (se_clock's milliseconds) and
  * when its swapchain and canvas were made, kept from the resize until the
- * first frame at that size is shown, which logs them (BUG-306: how long a
- * display's turn leaves the window at its old size); 0 while no new size
- * waits for its frame.
+ * first frame at that size is shown, which logs them (how long a display's
+ * turn leaves the window at its old size); 0 while no new size waits for its
+ * frame.
  */
 static uint64_t main_resize_began;
 static uint64_t main_resize_made;
@@ -247,9 +246,9 @@ main(
 
 	/*
 	 * The pointer's motions merged, and each frame drawn once the
-	 * compositor took the last one (ws210-p014 F2): the pointer crossing
-	 * the panes while a frame is on its way draws its latest place once,
-	 * not a frame queued for every row it crossed (2026-10-12, the Pi 4).
+	 * compositor took the last one: the pointer crossing the panes while
+	 * a frame is on its way draws its latest place once, not a frame
+	 * queued for every row it crossed (which a Pi 4 cannot keep up with).
 	 */
 	error = kl_window_set_pacing(main_window.kui, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
 	se_log("PACING motion=1 frame=1 errno=%d", error);
@@ -257,7 +256,7 @@ main(
 	/* The light colours, until the compositor tells the appearance (below). */
 	se_palette_set();
 
-	/* The interface, and what About shows of the window: the graphics device and the screen (the machine's names come from the desktop, ws188-p002). */
+	/* The interface, and what About shows of the window: the graphics device and the screen (the machine's names come from the desktop). */
 	main_app.now = se_clock();
 	main_app.scale = main_window.scale;
 	main_app.kl_app = main_window.app;
@@ -427,7 +426,7 @@ main_parse(
 			continue;
 		}
 
-		/* The Welcome (ws164-p002, the compositor's start at a first login). */
+		/* The Welcome (the compositor's start at a first login). */
 		status = strcmp(argv[index], "--welcome");
 		if (status == 0) {
 			options->welcome = 1;
@@ -671,18 +670,18 @@ main_loop(
 			continue;
 
 		/*
-		 * A frame once the compositor took the last one (ws210-p014 F2.2):
-		 * until then nothing is consumed, so what changes meanwhile is
-		 * drawn as one frame in its latest state.
+		 * A frame once the compositor took the last one: until then
+		 * nothing is consumed, so what changes meanwhile is drawn as
+		 * one frame in its latest state.
 		 */
 		pace = kl_window_frame_wait(main_window.kui, kl_clock_us());
 		if (pace != 0)
 			continue;
 
-		/* The region under the pointer: what changed since the last frame drawn (ws210-p014). */
+		/* The region under the pointer: what changed since the last frame drawn. */
 		se_ui_hover_settle(&main_app);
 
-		/* A frame when something changed, or the lit region alone (BUG-226). */
+		/* A frame when something changed, or the lit region alone. */
 		if (main_app.dirty != 0 || main_app.hover_pending != 0) {
 			status = main_frame();
 			if (status != 0)
@@ -716,7 +715,7 @@ main_frame(void)
 		/* The frame's glass panels, sent to take effect with it. */
 		se_glass_refresh(&main_glass, &main_app);
 
-		/* Shown in the window, by the parts it changed when it was drawn within the lit regions alone (BUG-226). */
+		/* Shown in the window, by the parts it changed when it was drawn within the lit regions alone. */
 		{
 			struct kl_rect pixel_parts[SE_DAMAGE_PARTS];
 			const struct kl_rect *parts;
@@ -799,10 +798,10 @@ main_slow_frame(
 }
 
 /*
- * Logs the first frame shown at the window's new size (BUG-306, a display's
- * turn): the size, how long the swapchain and the canvas took to make, how
- * long until the frame was shown, and when the new size was taken (at_ms,
- * the monotonic clock's milliseconds the compositor's lines use too).
+ * Logs the first frame shown at the window's new size (a display's turn): the
+ * size, how long the swapchain and the canvas took to make, how long until
+ * the frame was shown, and when the new size was taken (at_ms, the monotonic
+ * clock's milliseconds the compositor's lines use too).
  */
 static void
 main_resize_shown(void)
@@ -822,7 +821,7 @@ main_resize_shown(void)
 
 /*
  * Asks for the window's text input while a text field that takes an input
- * method has the keyboard, at its caret (widgets.c, ws090-p007).
+ * method has the keyboard, at its caret (widgets.c).
  */
 static void
 main_text_input(void)
@@ -896,8 +895,8 @@ main_timeout(
 	/*
 	 * A frame the last one asked for (a scroll it corrected), or the lit
 	 * region's, is drawn at once, or once the compositor took the last
-	 * one (ws210-p014 F2: its answer wakes the wait; a positive pace is
-	 * how long it is waited for at most).
+	 * one (its answer wakes the wait; a positive pace is how long it is
+	 * waited for at most).
 	 */
 	pace = -1;
 	if (main_app.dirty != 0 ||
@@ -912,7 +911,7 @@ main_timeout(
 		}
 	}
 
-	/* A touch pad's scrolling that flies on moves every frame (BUG-211). */
+	/* A touch pad's scrolling that flies on moves every frame. */
 	if (main_app.kinetic.flying != 0)
 		return MAIN_KINETIC_MS;
 
@@ -938,7 +937,7 @@ main_timeout(
 	look = se_look_wait(&main_app);
 	limit = main_shorter(limit, look);
 
-	/* While a folder or the Trash is counted or emptied (ws089-p023). */
+	/* While a folder or the Trash is counted or emptied. */
 	storage = se_storage_wait(&main_app);
 	limit = main_shorter(limit, storage);
 
@@ -946,15 +945,15 @@ main_timeout(
 	licenses = se_licenses_wait(&main_app);
 	limit = main_shorter(limit, licenses);
 
-	/* While a reading of the computer is due or waited for (ws188-p002). */
+	/* While a reading of the computer is due or waited for. */
 	machine = se_machine_wait(&main_app);
 	limit = main_shorter(limit, machine);
 
-	/* While the Bluetooth page's scan is to be asked again (ws143-p006). */
+	/* While the Bluetooth page's scan is to be asked again. */
 	bluetooth = se_bluetooth_wait(&main_app);
 	limit = main_shorter(limit, bluetooth);
 
-	/* While the popup's ring turns, or until it has been left alone too long (ws199-p001). */
+	/* While the popup's ring turns, or until it has been left alone too long. */
 	dialog = se_dialog_wait(&main_app);
 	limit = main_shorter(limit, dialog);
 
@@ -1007,7 +1006,7 @@ main_shorter(
 	return limit;
 }
 
-/* Starts Files, which opens at Today (the Welcome's end, ws164-p002); returns 0, or the error of a start that failed (logged). */
+/* Starts Files, which opens at Today (the Welcome's end); returns 0, or the error of a start that failed (logged). */
 static int
 main_open_files(void)
 {
@@ -1076,9 +1075,9 @@ main_request(void)
 		break;
 	case SE_REQUEST_CLOSE:
 		/*
-		 * The Welcome's last step opens Files (its Today) as the window goes
-		 * (ws164-p002); one that cannot be started keeps the window, which
-		 * says so (ws177-p007).
+		 * The Welcome's last step opens Files (its Today) as the
+		 * window goes; one that cannot be started keeps the window,
+		 * which says so.
 		 */
 		if (main_app.request_files) {
 			main_app.request_files = 0;
@@ -1178,7 +1177,7 @@ main_handed_over(void)
 			known = 1;
 		}
 
-		/* The Welcome asked of the one that runs (ws164-p002). */
+		/* The Welcome asked of the one that runs. */
 		welcome = strcmp(request, "welcome");
 		if (welcome == 0) {
 			se_welcome_start(&main_app);

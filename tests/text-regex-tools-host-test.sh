@@ -147,6 +147,35 @@ check rs-no-wait a "$( (printf 'a,b'; sleep 3) | timeout 2 "$BIN/awk" -v RS=',+'
 check rs-no-wait-multibyte a "$( (printf 'a,é'; sleep 3) | timeout 2 "$BIN/awk" -v RS=',+' 'NR==1{print; exit}')"
 check rs-no-wait-bad-byte a "$( (printf 'a,\377'; sleep 3) | timeout 2 "$BIN/awk" -v RS=',+' 'NR==1{print; exit}')"
 
+# The longest match of what is read so far ends a record, as gawk has it.
+check rs-longest-of-read "$(printf '[|b][|a;;b\nb][xx|]')" "$(printf 'ba;;b\nbxx' | run awk -v RS='a[^a]*b|b' "$records")"
+
+# Once standard input has been read by getline, the main input is not at its start.
+check rs-start-after-getline '{xx}[aa3|]' "$(printf 'xx;;aa3' | run awk -v RS='^a|;;' 'BEGIN{getline l < "-"; printf "{%s}",l} {printf "[%s|%s]",$0,RT}')"
+
+# A record is read in blocks, so a long one takes time in proportion to it.
+check rs-long-record 2:400001 "$({ head -c 400000 /dev/zero | tr '\0' a; printf ',b'; } | timeout 10 "$BIN/awk" -v RS='[,;]+' '{n+=length($0)} END{print NR ":" n}')"
+
+# What is read of a pipe is used at once, and a match that reaches its end waits.
+check rs-long-record-pipe 2:16000001 "$({ head -c 16000000 /dev/zero | tr '\0' a; printf ',b'; } | timeout 10 "$BIN/awk" -v RS='[,;]+' '{n+=length($0)} END{print NR ":" n}')"
+check rs-long-pipe-now 3000000 "$( (head -c 3000000 /dev/zero | tr '\0' a; printf ',b'; sleep 5) | timeout 4 "$BIN/awk" -v RS=',+' '{print length($0); fflush()}')"
+check rs-pipe-now a "$( (printf 'a,b'; sleep 2; printf ',c') | timeout 1 "$BIN/awk" -v RS=',+' '{print; fflush()}')"
+check rs-pipe-may-grow '' "$( (printf 'a,'; sleep 2) | timeout 1 "$BIN/awk" -v RS=',+' '{print; fflush()}')"
+check rs-split-character '[x|éé][y|]' "$( (printf 'x\303'; sleep 1; printf '\251\303\251y') | run awk -v RS='é+' "$records")"
+
+# RS changes between a regex, paragraphs and a regex, and nothing read is lost.
+check rs-paragraph-between "$(printf '[a|;;][b|\n\n][c|;;][d|]')" "$(printf 'a;;b\n\n\nc;;d' | run awk -v RS=';;' 'NR==1{RS=""} NR==2{RS=";+"} {printf "[%s|%s]",$0,RT}')"
+
+# A file that cannot be read is reported, and getline from it gives -1.
+for separator in ',+' ',' ''; do
+	check "rs-read-error [$separator]" "$(printf 'awk: error reading d: Is a directory\n2')" "$(run awk -v RS="$separator" '{print}' d 2>&1; echo $?)"
+	check "rs-read-error-stdin [$separator]" "$(printf 'awk: error reading standard input: Is a directory\n2')" "$(run awk -v RS="$separator" '{print}' <d 2>&1; echo $?)"
+	check "rs-read-error-getline [$separator]" -1 "$(run awk -v RS="$separator" 'BEGIN{print (getline line < "d")}')"
+done
+
+# A program read from standard input leaves nothing there to read.
+check rs-program-from-stdin 0 "$(printf 'END{print NR}' | run awk -v RS=',+' -f -)"
+
 # awk takes gawk's \y, the edge of a word, outside brackets only.
 check y-each-edge 'XabX XyyX XcdX' "$(echo 'ab yy cd' | run awk '{gsub(/\y/,"X");print}')"
 check y-before-word 'ab yy Xd' "$(echo 'ab yy cd' | run awk '{gsub(/\yc/,"X");print}')"

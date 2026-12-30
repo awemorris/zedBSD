@@ -1,0 +1,66 @@
+#!/bin/sh
+# Checks which palette of a colour font the text takes (font-palette and @font-palette-values): the fonts are those of
+# tests/browser-font-color-layers, the page is drawn to a picture, and the pixels named in the file "points" have their colours.
+# A line of points: page|name|x|y|colour.
+# Last line: browser-font-palette-pick-host-test: PASS or FAIL.
+#   BROWSER=path/to/browser sh tests/browser-font-palette-pick-host-test.sh
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+root=$(pwd)
+browser=${BROWSER:-$root/build/browser-linux/bin/browser}
+name=browser-font-palette-pick-host-test
+pages=$root/tests/browser-font-palette-pick
+[ -x "$browser" ] || { echo "$name: FAIL (build)"; exit 1; }
+mkdir -p "$root/build/tmp" || exit 1
+work=$(mktemp -d "$root/build/tmp/browser-font-palette-pick.XXXXXX") || exit 1
+cp "$pages"/*.html "$work/" || exit 1
+/usr/bin/python3 -I "$root/tests/browser-font-color-layers/mkfont.py" "$work" || { echo "$name: FAIL (fonts)"; exit 1; }
+
+cat > "$work/run.py" <<'PY'
+import functools
+import http.server
+import subprocess
+import sys
+import threading
+
+browser, work, points = sys.argv[1:4]
+WIDTH, HEIGHT = 800, 600
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Handler, directory=work))
+threading.Thread(target=server.serve_forever, daemon=True).start()
+home = 'http://127.0.0.1:%d/' % server.server_address[1]
+pictures = {}
+for page in ('pick',):
+    out = '%s/%s.ppm' % (work, page)
+    subprocess.run([browser, '--render', '--settle-ms=3000', '--width=%d' % WIDTH, '--height=%d' % HEIGHT, '--output=' + out, home + page + '.html'],
+                   capture_output=True, timeout=90)
+    with open(out, 'rb') as f:
+        pictures[page] = f.read()[-WIDTH * HEIGHT * 3:]
+wrong = 0
+count = 0
+with open(points, encoding='utf-8') as f:
+    for line in f:
+        page, name, x, y, color = line.rstrip('\n').split('|')[:5]
+        at = (int(y) * WIDTH + int(x)) * 3
+        got = pictures[page][at:at + 3]
+        count += 1
+        if max(abs(a - b) for a, b in zip(got, bytes.fromhex(color))) > 4:
+            wrong += 1
+            print('FAIL: %s: %s: got %s want %s' % (page, name, got.hex(), color))
+print('%d of %d points are wrong' % (wrong, count))
+sys.exit(1 if wrong else 0)
+PY
+
+if /usr/bin/python3 -I "$work/run.py" "$browser" "$work" "$pages/points"; then
+	echo "$name: PASS"
+	exit 0
+fi
+echo "$name: FAIL"
+exit 1

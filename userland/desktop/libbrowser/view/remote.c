@@ -1918,6 +1918,60 @@ remote_initiator(
 	bind_origin_opaque(origin);
 }
 
+/*
+ * Moves a top-level document to a fragment of itself when that is all a frame of another agent asked its window for
+ * (up's URL differs from the document's only from "#" on), as the document's own script would.  Returns 1 when the
+ * request is done with, moved or canceled by a listener (*error is 0, ENOMEM or a fatal status), else 0: the URL is
+ * to be loaded.
+ */
+static int
+remote_top_fragment(
+	struct bind_window *window,
+	const struct remote_up *up,
+	int *error)
+{
+	struct wb_buffer now;
+	const char *text;
+	size_t length;
+	size_t wanted;
+	int beside;
+	int moved;
+	int how;
+
+	/* A frame's window is moved by its element's load, and a reload loads. */
+	if (window->frame != NULL || window->detached || window->host.location == NULL || up->replace == BIND_NAVIGATION_REVALIDATE)
+		return 0;
+
+	/* A URL without a fragment is loaded, the document's own too. */
+	wanted = strcspn(up->url, "#");
+	if (up->url[wanted] == '\0')
+		return 0;
+
+	/* What is before "#" must be the text of the document's URL now, which its scripts may have changed. */
+	beside = 0;
+	wb_buffer_init(&now);
+	*error = window->host.location(window->host.context, BIND_LOCATION_HREF, &now);
+	if (*error == 0) {
+		text = wb_buffer_string(&now);
+		length = strcspn(text, "#");
+		beside = length == wanted && memcmp(text, up->url, length) == 0;
+	}
+	wb_buffer_release(&now);
+	if (*error != 0)
+		return 1;
+	if (!beside)
+		return 0;
+
+	/* Goes there: a new entry, unless the frame asked for the entry's place. */
+	how = BIND_FRAGMENT_FOREIGN;
+	if (up->replace)
+		how = BIND_FRAGMENT_REPLACE;
+	*error = bind_frame_fragment(window, up->url, how, &moved);
+
+	/* Succeeded: nothing is left to load. */
+	return 1;
+}
+
 void
 view_remotes_deliver(
 	struct view_remotes *remotes,
@@ -2052,7 +2106,7 @@ view_remotes_deliver(
 				bind_session_ask(element, up->replace && up->replace != BIND_NAVIGATION_REVALIDATE);
 				error = page_remote_navigate(remote->page, element, &initiator, up->referrer, up->referrer_policy, up->url, up->rules,
 				    post, up->replace == BIND_NAVIGATION_REVALIDATE);
-			} else if (window != NULL)
+			} else if (window != NULL && (post != NULL || !remote_top_fragment(window, up, &error)))
 				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace, up->rules, post);
 			free(post);
 			break;
@@ -6983,6 +7037,7 @@ remote_input(
 				(void)page_layout_current(page);
 				(void)page_focus_at(page, &pointer);
 				(void)page_list_box_press(page, &pointer);
+				page_list_bar_press(page, &pointer);
 				(void)page_picker_press_default(page, &pointer);
 			} else if (!canceled && pointer.button == BROWSER_BUTTON_SECONDARY) {
 				/* A menu's press places the focus and the selection, with no slider or list box. */
@@ -6999,6 +7054,7 @@ remote_input(
 		(void)page_pointer_compat(page, PAGE_POINTER_RELEASE, entry->contact, &pointer, &canceled);
 		if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 			(void)page_list_box_release(page, canceled);
+			page_list_bar_release(page);
 			(void)page_range_release(page);
 		}
 		remote_click(remote, &pointer);
@@ -7035,6 +7091,7 @@ remote_input(
 	if (order == 0) {
 		remote->press_button = -1;
 		(void)page_pointer_mouse(page, PAGE_POINTER_LEAVE, &pointer, &canceled);
+		page_list_bar_release(page);
 		(void)page_range_release(page);
 		page_selecting_forget(page);
 		return;
@@ -7047,6 +7104,7 @@ remote_input(
 		page->space_armed = 0;
 		(void)page_pointer_mouse(page, PAGE_POINTER_CANCEL, &pointer, &canceled);
 		(void)page_list_box_release(page, 1);
+		page_list_bar_release(page);
 		(void)page_range_release(page);
 		page_selecting_forget(page);
 		return;
@@ -7062,6 +7120,7 @@ remote_input(
 		(void)page_pointer_mouse(page, PAGE_POINTER_MOVE, &pointer, &canceled);
 		if (!canceled) {
 			(void)page_list_box_drag(page, &pointer);
+			page_list_bar_drag(page, &pointer);
 			(void)page_range_drag(page, &pointer);
 		}
 		(void)page_selecting_drag(page, &pointer);
@@ -7092,6 +7151,7 @@ remote_input(
 			(void)page_layout_current(page);
 			(void)page_focus_pressed(page, &pointer);
 			(void)page_list_box_press(page, &pointer);
+			page_list_bar_press(page, &pointer);
 			(void)page_picker_press_default(page, &pointer);
 		} else if (!canceled && pointer.button == BROWSER_BUTTON_SECONDARY) {
 			/* A menu's press places the focus and the selection, with no slider or list box. */
@@ -7127,6 +7187,7 @@ remote_input(
 	(void)page_pointer_mouse(page, PAGE_POINTER_RELEASE, &pointer, &canceled);
 	if (pointer.button == BROWSER_BUTTON_PRIMARY) {
 		(void)page_list_box_release(page, canceled);
+		page_list_bar_release(page);
 		(void)page_range_release(page);
 	}
 	/* A captured mouse's click comes wherever the button went up. */

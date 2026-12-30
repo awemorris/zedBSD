@@ -1,0 +1,33 @@
+TT keydown b rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keypress b rgb(9, 9, 9) | 0px | rgb(8, 8, 8) | rgb(6, 6, 6) | none | 0px | b
+TT keyup b rgb(9, 9, 9) | 0px | rgb(8, 8, 8) | rgb(6, 6, 6) | none | 0px | b
+TT click b rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keydown b rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keyup ic rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keydown ic rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keypress ic rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px | ic
+TT keyup ic rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px | ic
+TT click ic rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keydown ic rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keyup n rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keydown n rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keypress n rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keyup n rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keydown n rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keyup gone rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keydown gone rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keyup c rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keydown c rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keypress c rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px | c
+TT keyup c rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px | c
+TT click c rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keydown c rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keyup su rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keydown su rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keypress su rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px | su
+TT keyup su rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px | su
+TT click su rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keydown su rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keypress su rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT click su rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |
+TT keyup su rgb(1, 1, 1) | 0px | rgb(0, 0, 0) | rgb(0, 0, 0) | none | 0px |

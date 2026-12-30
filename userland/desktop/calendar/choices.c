@@ -371,6 +371,44 @@ cal_choices_set_first(
 }
 
 /*
+ * Tells whether the calendars' folders were seen once: also 1 when what the
+ * file says cannot be read, or is a later version's and never written.
+ */
+int
+cal_choices_looked(
+	const struct cal_choices *choices)
+{
+	int64_t looked;
+	int chosen;
+
+	if (choices == NULL || choices->broken != 0 || choices->newer != 0)
+		return 1;
+	chosen = choices_number(choices->tree, "looked", &looked);
+	if (chosen == 1 && looked != 0)
+		return 1;
+
+	/* Not seen yet. */
+	return 0;
+}
+
+/*
+ * Keeps that the calendars' folders were seen once.
+ */
+int
+cal_choices_set_looked(
+	struct cal_choices *choices)
+{
+	int error;
+
+	error = choices_store(choices, NULL, "looked", MJ_NUMBER, "1");
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file holds it. */
+	return 0;
+}
+
+/*
  * Reads the file again if another program wrote it.
  */
 int

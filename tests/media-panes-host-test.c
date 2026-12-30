@@ -201,6 +201,7 @@ static void test_photos_overlays_and_dnd(struct kl_text *text);
 static void test_photos_shrink_restore(struct kl_text *text);
 static void test_photos_guide_mode(struct kl_text *text);
 static void test_photos_keyboard_and_keep(struct kl_text *text);
+static void test_photos_empty(struct kl_text *text);
 #elif defined(MEDIA_TEST_PHONE)
 static void mock_phone_init(void);
 static size_t test_phone_first_visible(const struct ph_view *view, size_t item_count);
@@ -837,6 +838,7 @@ main(
 	test_photos_shrink_restore(&text);
 	test_photos_guide_mode(&text);
 	test_photos_keyboard_and_keep(&text);
+	test_photos_empty(&text);
 	test_expect("photos: decode/turn never called", mock_turn_calls == 0U);
 #elif defined(MEDIA_TEST_PHONE)
 	label = "phone";
@@ -1506,10 +1508,10 @@ test_music_baseline(
 		int glass;
 		const char *sha256;
 	} cases[] = {
-		{ "music baseline 1040 opaque", 1040, 680, 0, "de72ba814aa342a2eb0c38556fb968d93fe749e1c58b183294493ac9f582e64f" },
-		{ "music baseline 1040 glass", 1040, 680, 1, "5251f46b8efda3bdcbb97311afd96798e4a64ed4246805f12510519884a1cd09" },
-		{ "music baseline 1400 opaque", 1400, 680, 0, "212a2a21b19a48550a53574bf585d712c5079d2b1bf9817778841075a055b09c" },
-		{ "music baseline 1400 glass", 1400, 680, 1, "54ad99151e4dcca339c3ac4bd3ad80be56a28d945f0ebeafb25338503b312c5f" }
+		{ "music baseline 1040 opaque", 1040, 680, 0, "f09591dbf2197e8c9d71a65bbdeab8182c66e367fe380bd39c7ebc61365fa460" },
+		{ "music baseline 1040 glass", 1040, 680, 1, "e10e8b35a1a7a7d66c7815c52e00a9e6f967a3027a6809d1103c2db225128682" },
+		{ "music baseline 1400 opaque", 1400, 680, 0, "1b33e516d0f95d2437546fbd576745efc62f072607147342c114b9eb7416cc33" },
+		{ "music baseline 1400 glass", 1400, 680, 1, "d9bddeaf35914b5efe26df5e753b987f1634731db7b9fa53be9bec0353532675" }
 	};
 	struct test_driver drv;
 	char hash[65];
@@ -1762,6 +1764,34 @@ mock_time_make(
 
 	/* Reports seconds since the epoch. */
 	return days * 86400 + (int64_t)hour * 3600;
+}
+
+/* Checks that an empty library's button asks for the Pictures folder, and that a library with photos has no such button. */
+static void
+test_photos_empty(
+	struct kl_text *text)
+{
+	struct test_driver drv;
+	size_t count;
+
+	/* The empty library, and a press on the button under the hint. */
+	count = mock_photo_count;
+	mock_photo_count = 0U;
+	test_driver_init(&drv, text, 1040, 700, 1);
+	test_driver_draw_frame(&drv);
+	test_driver_click(&drv, 340.0, 157.0);
+	test_driver_draw_frame(&drv);
+	test_expect("photos empty: the button asks for the Pictures folder", drv.view.import == PH_ACTION_IMPORT_PICTURES);
+	test_driver_release(&drv);
+
+	/* The photos back: the same place asks for nothing. */
+	mock_photo_count = count;
+	test_driver_init(&drv, text, 1040, 700, 1);
+	test_driver_draw_frame(&drv);
+	test_driver_click(&drv, 340.0, 157.0);
+	test_driver_draw_frame(&drv);
+	test_expect("photos empty: no button over photos", drv.view.import == 0U);
+	test_driver_release(&drv);
 }
 
 /* Populates 500 deterministic mock photos across 12 months and 4 mock albums. */

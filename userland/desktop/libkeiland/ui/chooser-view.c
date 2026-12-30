@@ -39,7 +39,7 @@
 #define VIEW_FILTER_WIDTH	136
 
 /* The narrowest the name may be before the filter gives it its room (Save), and the room of its label. */
-#define VIEW_NAME_MIN		110
+#define VIEW_NAME_MIN		200
 #define VIEW_NAME_LABEL		48
 
 /* A place's height in the sidebar. */
@@ -69,10 +69,14 @@
 /* The most files the main button counts; more are written as this many and a plus. */
 #define VIEW_COUNT_MAX		999U
 
-/* The evdev codes of the letters of the chooser's commands (Ctrl+A, Ctrl+H, Ctrl+L). */
+/* The evdev codes of the letters of the chooser's commands (Ctrl+A, Ctrl+H, Ctrl+L, Ctrl+Shift+N). */
 #define VIEW_KEY_A		30U
 #define VIEW_KEY_H		35U
 #define VIEW_KEY_L		38U
+#define VIEW_KEY_N		49U
+
+/* The button that makes a folder, in Save and a folder's choice. */
+#define VIEW_NEW_FOLDER		"New Folder"
 
 /* The separator between the parts of the location, and the ellipsis put before a location cut at its start. */
 #define VIEW_CRUMB		" \xe2\x80\xba "
@@ -89,6 +93,7 @@ struct view_layout {
 	struct kl_rect content;
 	struct kl_rect up;
 	struct kl_rect location;
+	struct kl_rect new_folder;
 	struct kl_rect header;
 	struct kl_rect list;
 	struct kl_rect bar;
@@ -224,12 +229,12 @@ view_layout(
 {
 	struct kl_rect cards[2];
 	int accept_width;
+	int new_width;
 	int middle;
 	int right;
 	int left;
 
 	/* The two cards, side by side. */
-	(void)style;
 	(void)keiui_chooser_panels(width, height, cards, 2U);
 	layout->sidebar = cards[0];
 	layout->content = cards[1];
@@ -237,6 +242,14 @@ view_layout(
 	/* The row of the button to the folder above and the location. */
 	view_set(&layout->up, layout->content.x + VIEW_PAD, layout->content.y + 10, VIEW_LOCATION, VIEW_LOCATION);
 	view_set(&layout->location, layout->up.x + VIEW_LOCATION + 8, layout->up.y, layout->content.width - 2 * VIEW_PAD - VIEW_LOCATION - 8, VIEW_LOCATION);
+
+	/* Save and a folder's choice have the button that makes a folder at the location's right. */
+	view_set(&layout->new_folder, 0, 0, 0, 0);
+	if (chooser->mode == KL_FILE_CHOOSER_SAVE || chooser->mode == KL_FILE_CHOOSER_FOLDER) {
+		new_width = kl_button_width(style, VIEW_NEW_FOLDER);
+		view_set(&layout->new_folder, layout->content.x + layout->content.width - VIEW_PAD - new_width, layout->up.y, new_width, VIEW_LOCATION);
+		layout->location.width -= new_width + 8;
+	}
 
 	/* The list's header, the bottom bar, and the list between them. */
 	view_set(&layout->header, layout->content.x + VIEW_PAD, layout->up.y + VIEW_LOCATION + 8, layout->content.width - 2 * VIEW_PAD, VIEW_HEADER);
@@ -331,6 +344,9 @@ view_location(
 	float middle_y;
 	int enabled;
 	int changed;
+	int possible;
+	int pressed;
+	unsigned flags;
 
 	/* The button: a round ground under the pointer, and an arrow, pale when there is nothing above. */
 	theme = style->theme;
@@ -355,6 +371,19 @@ view_location(
 		changed = 1;
 	}
 
+	/* The button that makes a folder, faded where none can be made and while its name is typed. */
+	if (layout->new_folder.width > 0) {
+		flags = 0U;
+		possible = keiui_chooser_can_make_folder(chooser);
+		if (!possible || chooser->naming_folder)
+			flags |= KL_BUTTON_DISABLED;
+		pressed = kl_button(ui, style, KEIUI_CHOOSER_ID_NEW_FOLDER, &layout->new_folder, VIEW_NEW_FOLDER, flags);
+		if (pressed && !chooser->confirm) {
+			keiui_chooser_open_new(chooser);
+			changed = 1;
+		}
+	}
+
 	/* The path's field while a path is typed: Enter goes there, Esc closes it. */
 	if (chooser->typing_path) {
 		changes = kl_field(ui, style, KEIUI_CHOOSER_ID_PATH, &layout->location, &chooser->path, NULL);
@@ -368,6 +397,26 @@ view_location(
 		/* Esc closes it. */
 		if ((changes & KL_FIELD_CANCELLED) != 0U) {
 			keiui_chooser_close_path(chooser);
+			changed = 1;
+		}
+
+		/* Typing changed the field. */
+		return changed | (int)(changes != 0U);
+	}
+
+	/* The new folder's field while its name is typed: Enter makes it, Esc closes it. */
+	if (chooser->naming_folder) {
+		changes = kl_field(ui, style, KEIUI_CHOOSER_ID_NEW_NAME, &layout->location, &chooser->new_name, "Name of the new folder");
+		if ((changes & KL_FIELD_CHANGED) != 0U)
+			chooser->message[0] = '\0';
+		if ((changes & KL_FIELD_SUBMITTED) != 0U && !chooser->confirm) {
+			keiui_chooser_make_folder(chooser);
+			changed = 1;
+		}
+
+		/* Esc closes it. */
+		if ((changes & KL_FIELD_CANCELLED) != 0U && !chooser->confirm) {
+			keiui_chooser_close_new(chooser);
 			changed = 1;
 		}
 
@@ -979,9 +1028,15 @@ view_key(
 	/* The keys that mean the same wherever the keyboard is. */
 	switch (code) {
 	case KL_KEY_ESC:
-		/* Esc closes the path's field first, then cancels. */
+		/* Esc closes the path's field or the new folder's first, then cancels. */
 		if (chooser->typing_path) {
 			keiui_chooser_close_path(chooser);
+			return 1;
+		}
+
+		/* The new folder's field. */
+		if (chooser->naming_folder) {
+			keiui_chooser_close_new(chooser);
 			return 1;
 		}
 
@@ -1024,7 +1079,7 @@ view_key(
 		return 1;
 	}
 
-	/* Control's commands: every file, the hidden items and the path's field. */
+	/* Control's commands: every file, the hidden items, the path's field and a new folder. */
 	if (control != 0U) {
 		if (code == VIEW_KEY_A && chooser->multiple) {
 			keiui_chooser_mark_all(chooser);
@@ -1040,6 +1095,12 @@ view_key(
 		/* Ctrl+L types a path. */
 		if (code == VIEW_KEY_L) {
 			keiui_chooser_open_path(chooser);
+			return 1;
+		}
+
+		/* Ctrl+Shift+N makes a folder, as the button does. */
+		if (code == VIEW_KEY_N && (modifiers & KL_MOD_SHIFT) != 0U) {
+			keiui_chooser_open_new(chooser);
 			return 1;
 		}
 

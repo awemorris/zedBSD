@@ -19,10 +19,11 @@
  * choices (choices.c).  While the program runs, the alarms of the events
  * (core/alarm.c) are told as notifications, each once across programs; a
  * click on one opens its day.  One copy runs: a later start hands over the
- * day it was asked to show.  Ctrl+Q quits.  What happens is logged on
- * standard error as "CALENDAR" lines for the tests.
+ * day it was asked to show, or that the changes that could not be made were
+ * asked for.  Ctrl+Q quits.  What happens is logged on standard error as
+ * "CALENDAR" lines for the tests.
  *
- *   calendar [--width=N] [--height=N] [--timeout-s=N] [--reduce-motion] [--show=YYYY-MM-DD]
+ *   calendar [--width=N] [--height=N] [--timeout-s=N] [--reduce-motion] [--show=YYYY-MM-DD] [--unsent]
  */
 
 #include "calendar.h"
@@ -33,6 +34,7 @@
 #include "feed.h"
 #include "labels.h"
 #include "model.h"
+#include "trouble.h"
 #include "wish.h"
 #include "words.h"
 
@@ -221,10 +223,11 @@ static const struct kl_menu_entry cal_menu[] = {
 };
 
 int main(int argc, char **argv);
-static int cal_parse(int argc, char **argv, unsigned *width, unsigned *height, unsigned *timeout, int *reduce_motion, const char **show);
+static int cal_parse(int argc, char **argv, unsigned *width, unsigned *height, unsigned *timeout, int *reduce_motion, const char **show, int *unsent);
 static int cal_date_read(const char *text, struct cal_date *date);
 static void cal_handed_over(struct cal_window *calendar);
 static void cal_clicks(struct cal_window *calendar);
+static void cal_troubles(struct cal_window *calendar);
 static void cal_today(struct cal_date *today);
 static int cal_day_first(void);
 static void cal_drop_over(struct cal_window *calendar, const struct kl_window_event *event);
@@ -256,6 +259,7 @@ static void cal_accounts_show(struct cal_window *calendar);
 static unsigned cal_account_mark(const struct cal_window *calendar, const struct cf_account *account);
 static void cal_choices_start(struct cal_window *calendar);
 static void cal_choices_local(struct cal_window *calendar);
+static void cal_lists_follow(struct cal_window *calendar);
 static void cal_choices_accounts(struct cal_window *calendar);
 static void cal_choices_keep(struct cal_window *calendar);
 static void cal_view_asked(struct cal_window *calendar);
@@ -291,20 +295,23 @@ main(
 	unsigned width;
 	unsigned height;
 	int reduce_motion;
+	int unsent;
 	int status;
 	int error;
 
 	/* The command line. */
-	status = cal_parse(argc, argv, &width, &height, &timeout, &reduce_motion, &show);
+	status = cal_parse(argc, argv, &width, &height, &timeout, &reduce_motion, &show, &unsent);
 	if (status != 0) {
-		fprintf(stderr, "usage: calendar [--width=N] [--height=N] [--timeout-s=N] [--reduce-motion] [--show=YYYY-MM-DD]\n");
+		fprintf(stderr, "usage: calendar [--width=N] [--height=N] [--timeout-s=N] [--reduce-motion] [--show=YYYY-MM-DD] [--unsent]\n");
 		return 2;
 	}
 
-	/* One Calendar: a later start hands its day to the one that runs and ends; without the socket this one runs on its own. */
+	/* One Calendar: a later start hands its day or request to the one that runs and ends; without the socket this one runs on its own. */
 	request[0] = '\0';
 	if (show != NULL)
 		(void)snprintf(request, sizeof(request), "show=%s", show);
+	if (unsent)
+		(void)snprintf(request, sizeof(request), "unsent");
 	error = kl_instance_open("calendar", request, &calendar.instance);
 	if (error != 0) {
 		cal_log("INSTANCE alone errno=%d", error);
@@ -328,6 +335,8 @@ main(
 		cal_log("FAILED operation=view error=%d", error);
 		return 1;
 	}
+	if (unsent)
+		cal_view_troubles_show(&calendar.view, NULL, kl_clock_us());
 
 	/* The day asked for on the command line. */
 	if (show != NULL) {
@@ -483,7 +492,8 @@ cal_parse(
 	unsigned *height,
 	unsigned *timeout,
 	int *reduce_motion,
-	const char **show)
+	const char **show,
+	int *unsent)
 {
 	struct cal_date date;
 	int status;
@@ -496,6 +506,7 @@ cal_parse(
 	*timeout = 0U;
 	*reduce_motion = 0;
 	*show = NULL;
+	*unsent = 0;
 
 	/* Each argument. */
 	for (index = 1; index < argc; index++) {
@@ -524,6 +535,13 @@ cal_parse(
 		same = strcmp(argv[index], "--reduce-motion");
 		if (same == 0) {
 			*reduce_motion = 1;
+			continue;
+		}
+
+		/* The changes that could not be made. */
+		same = strcmp(argv[index], "--unsent");
+		if (same == 0) {
+			*unsent = 1;
 			continue;
 		}
 
@@ -633,6 +651,7 @@ cal_loop(
 			if (event.kind == KL_APP_POST && event.code == CAL_POST_MODEL) {
 				(void)cal_model_take();
 				calendar->loaded = cal_model_loaded();
+				cal_lists_follow(calendar);
 				cal_dirty(calendar, "model");
 				continue;
 			}
@@ -1724,6 +1743,7 @@ cal_language(
 	cal_menu_set(calendar);
 	cal_states(calendar);
 	cal_view_language(&calendar->view);
+	cal_troubles(calendar);
 	cal_dirty(calendar, "language");
 }
 
@@ -1827,6 +1847,15 @@ cal_feed_take(
 		cf_snapshot_free(calendar->feed_shown);
 		calendar->feed_shown = snapshot;
 		cal_choices_accounts(calendar);
+		cal_troubles(calendar);
+	}
+
+	/* The answer to what the user chose for a change that could not be made. */
+	done = cf_settle_done(calendar->feed, &error, &half);
+	if (done) {
+		cal_view_settled(&calendar->view, error, kl_clock_us());
+		cal_dirty(calendar, "settle");
+		cal_log("SETTLE answered error=%d half=%d", error, half);
 	}
 
 	/* The answer to what the editor did, once what it shows is joined. */
@@ -1842,6 +1871,54 @@ cal_feed_take(
 		return;
 	cal_accounts_show(calendar);
 	cal_dirty(calendar, "accounts");
+}
+
+/* Makes the view's items of the changes the snapshot says could not be made. */
+static void
+cal_troubles(
+	struct cal_window *calendar)
+{
+	const struct cf_snapshot *snapshot;
+	const struct cf_account *account;
+	const struct ca_refused *refused;
+	struct cal_trouble *troubles;
+	const char *name;
+	size_t count;
+	size_t at;
+	int error;
+
+	snapshot = calendar->feed_shown;
+	if (snapshot == NULL)
+		return;
+
+	/* One for each; a list that cannot be made leaves the view's as it was. */
+	troubles = NULL;
+	if (snapshot->refused_count != 0U) {
+		troubles = calloc(snapshot->refused_count, sizeof(troubles[0]));
+		if (troubles == NULL) {
+			cal_log("TROUBLE errno=%d", ENOMEM);
+			return;
+		}
+	}
+	count = 0U;
+	for (at = 0U; at < snapshot->refused_count; at++) {
+		refused = snapshot->refused[at];
+		account = &snapshot->accounts[snapshot->refused_accounts[at]];
+		name = "";
+		if (refused->calendar < account->count)
+			name = snapshot->sources[account->first + refused->calendar]->info.name;
+		if (name == NULL)
+			name = "";
+		error = cal_trouble_make(refused, account->id, name, &troubles[count]);
+		if (error != 0) {
+			cal_log("TROUBLE errno=%d", error);
+			continue;
+		}
+		count++;
+	}
+
+	/* The view takes the list. */
+	(void)cal_view_troubles(&calendar->view, troubles, count);
 }
 
 /* Gives the view the accounts of the snapshot, with their marks. */
@@ -1874,7 +1951,7 @@ cal_accounts_show(
 		(void)snprintf(accounts[at].address, sizeof(accounts[at].address), "%s", from->address);
 		accounts[at].mark = cal_account_mark(calendar, from);
 		accounts[at].refused = from->refused;
-		accounts[at].first = CAL_LISTS + from->first;
+		accounts[at].first = CAL_LOCAL_MAX + from->first;
 		accounts[at].count = from->count;
 	}
 
@@ -1955,25 +2032,78 @@ cal_choices_start(
 	cal_choices_local(calendar);
 }
 
-/* Hides this computer's calendars the user's choices hide, and shows the others. */
+/* Hides this computer's calendars the user's choices hide and shows the others, each in the color chosen. */
 static void
 cal_choices_local(
 	struct cal_window *calendar)
 {
-	char key[96];
+	unsigned lists[CAL_LOCAL_MAX];
+	char key[CAL_KEY_ROOM];
+	uint32_t rgb;
+	kl_color color;
+	size_t count;
+	size_t at;
+	int chosen;
 	int shown;
-	int list;
 
 	calendar->note_again = 1;
 	if (calendar->choices == NULL)
 		return;
 
-	/* Each, shown unless hidden. */
-	for (list = 0; list < CAL_LISTS; list++) {
-		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name((enum cal_list)list));
+	/* Each there, shown unless hidden. */
+	count = cal_lists_sorted(lists);
+	for (at = 0; at < count; at++) {
+		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(lists[at]));
 		shown = cal_choices_shown(calendar->choices, key, 1);
-		cal_view_hide(&calendar->view, (enum cal_list)list, !shown);
+		cal_view_hide(&calendar->view, lists[at], !shown);
+		color = cal_list_color(lists[at]);
+		chosen = cal_choices_color(calendar->choices, key, &rgb);
+		if (chosen == 1)
+			color = KL_RGB(rgb);
+		cal_model_color(key, color);
 	}
+}
+
+/*
+ * Applies the choices to the folders read.  The first time the program sees
+ * a user's folders of their own, they are hidden, so that a copy kept there
+ * does not suddenly show and remind; later ones are shown.
+ */
+static void
+cal_lists_follow(
+	struct cal_window *calendar)
+{
+	unsigned lists[CAL_LOCAL_MAX];
+	char key[CAL_KEY_ROOM];
+	size_t count;
+	size_t at;
+	int looked;
+	int loaded;
+	int error;
+
+	loaded = cal_model_loaded();
+	if (!loaded)
+		return;
+
+	/* Seen once: kept first, so that a file that cannot be written hides nothing. */
+	looked = 1;
+	if (calendar->choices != NULL)
+		looked = cal_choices_looked(calendar->choices);
+	if (!looked) {
+		error = cal_choices_set_looked(calendar->choices);
+		if (error != 0) {
+			cal_log("CHOICES write errno=%d", error);
+		} else {
+			count = cal_lists_sorted(lists);
+			for (at = CAL_LISTS; at < count; at++) {
+				(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(lists[at]));
+				error = cal_choices_show(calendar->choices, key, 0);
+				if (error != 0)
+					cal_log("CHOICES write errno=%d", error);
+			}
+		}
+	}
+	cal_choices_local(calendar);
 }
 
 /* Shows and colors the calendars of the accounts' snapshot shown, as the service selects them unless the user chose. */
@@ -2060,9 +2190,30 @@ cal_editor_asked(
 {
 	struct cal_wish *wish;
 	char link[CAL_LINK_ROOM];
+	char account[33];
+	char *text;
+	uint64_t seq;
+	unsigned how;
 	size_t item;
+	int tell;
 	int asked;
 	int error;
+
+	/* What the page of changes asks: a choice for the feed, or a text for the clipboard. */
+	asked = cal_view_take_settle(&calendar->view, account, &seq, &how, &tell);
+	if (asked) {
+		error = cf_settle(calendar->feed, account, seq, how, tell);
+		if (error != 0) {
+			cal_view_settled(&calendar->view, error, kl_clock_us());
+			cal_dirty(calendar, "settle");
+			cal_log("SETTLE refused errno=%d", error);
+		}
+	}
+	asked = cal_view_take_copy(&calendar->view, &text);
+	if (asked) {
+		kl_window_copy(calendar->window, text, strlen(text));
+		free(text);
+	}
 
 	asked = cal_view_take_open(&calendar->view, &item);
 	if (asked)
@@ -2217,7 +2368,7 @@ cal_range_note(
 	snapshot = calendar->feed_shown;
 	calendars = cal_picture_calendars(cal_model_take(), &calendar_count);
 	for (at = 0; viewed >= 0 && snapshot != NULL && calendars != NULL && at < snapshot->calendar_count; at++) {
-		if (CAL_LISTS + at >= calendar_count || !calendars[CAL_LISTS + at].shown)
+		if (CAL_LOCAL_MAX + at >= calendar_count || !calendars[CAL_LOCAL_MAX + at].shown)
 			continue;
 		info = &snapshot->sources[at]->info;
 
@@ -2229,7 +2380,7 @@ cal_range_note(
 		}
 		if (info->from[0] != '\0' && viewed < limit) {
 			before++;
-			name = calendars[CAL_LISTS + at].name;
+			name = calendars[CAL_LOCAL_MAX + at].name;
 			if (limit > limit_before)
 				limit_before = limit;
 			continue;
@@ -2244,7 +2395,7 @@ cal_range_note(
 			continue;
 		after++;
 		if (before == 0U)
-			name = calendars[CAL_LISTS + at].name;
+			name = calendars[CAL_LOCAL_MAX + at].name;
 		if (limit_after == 0 || limit < limit_after)
 			limit_after = limit;
 	}
@@ -2489,6 +2640,11 @@ cal_handed_over(
 		taken = kl_instance_take(calendar->instance, request, sizeof(request), token, sizeof(token));
 		if (taken == 0)
 			break;
+
+		/* The page of changes that could not be made, when it asked for them. */
+		same = strcmp(request, "unsent");
+		if (same == 0)
+			cal_view_troubles_show(&calendar->view, NULL, kl_clock_us());
 
 		/* Its day, when it named one (a start without a day only brings the window). */
 		same = strncmp(request, "show=", 5U);

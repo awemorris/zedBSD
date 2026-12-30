@@ -6,26 +6,24 @@
  */
 
 /*
- * The Users page (ws160-p002; the 2026-10-05 user request "パスワードは
- * SettingsのUsers画面でもGUI実装します。"): the account of the user Settings
- * runs as, and the change of its password.
+ * The Users page: the account of the user Settings runs as, and the change of
+ * its password.
  *
- * The account card shows the user's name, full name and home.  The list
- * card (ws089-p026) shows the people's accounts of the computer: those
- * with a user ID from 1000 and a shell to log in with, each with its full
- * name, whether it is an administrator and whether it is the user's own.
- * Both are read by the desktop (ws188-p002: libkeiland's
- * kl_system_machine_users through the compositor, machine.c); Settings
- * reads no account database itself.  The password card's Change Password
- * and the Sign-in Methods card open popups (WS200, page-users-password.c);
- * Settings holds no privilege and never runs the system's programs
- * itself: the compositor changes the password through libkeiland-backend
- * (on zedBSD, passwd).
+ * The account card shows the user's name, full name and home.  The list card
+ * shows the people's accounts of the computer: those with a user ID from 1000
+ * and a shell to log in with, each with its full name, whether it is an
+ * administrator and whether it is the user's own.  Both are read by the
+ * desktop (libkeiland's kl_system_machine_users through the compositor,
+ * machine.c); Settings reads no account database itself.  The password card's
+ * Change Password and the Sign-in Methods card open popups
+ * (page-users-password.c); Settings holds no privilege and never runs the
+ * system's programs itself: the compositor changes the password through
+ * libkeiland-backend (on zedBSD, passwd).
  *
- * For an administrator, the administration's card (ws089-p026,
- * page-users-admin.c) stands under the list, whose rows are then chosen
- * with a click.  Under the password card, a card leads to the Security
- * Keys page (ws199-p001), which has the PIN and the security keys.
+ * For an administrator, the administration's card (page-users-admin.c) stands
+ * under the list, whose rows are then chosen with a click.  Under the
+ * password card, a card leads to the Security Keys page, which has the PIN
+ * and the security keys.
  */
 
 #include "settings.h"
@@ -82,13 +80,13 @@ se_users_draw(
 	(void)se_row_value(app, canvas, x, y, width, kl_tr("Home"), users->home, 1);
 	top += height + USERS_GAP;
 
-	/* The list of the computer's users, and the administration's card for an administrator (ws089-p026). */
+	/* The list of the computer's users, and the administration's card for an administrator. */
 	top = users_list_draw(app, canvas, x, top, width) + USERS_GAP;
 	administer = se_users_admin_available(app);
 	if (administer)
 		top = se_users_admin_draw(app, canvas, x, top, width) + USERS_GAP;
 
-	/* The password and the sign-in methods (WS200), then the way to the PIN and the security keys (ws199-p001). */
+	/* The password and the sign-in methods, then the way to the PIN and the security keys. */
 	top = se_password_draw(app, canvas, x, top, width) + USERS_GAP;
 	bottom = users_keys_draw(app, canvas, x, top, width);
 
@@ -106,7 +104,7 @@ se_users_press(
 {
 	int taken;
 
-	/* The administration's controls, then the password's and the methods' (WS200). */
+	/* The administration's controls, then the password's and the methods'. */
 	taken = se_users_admin_press(app, index);
 	if (taken)
 		return;
@@ -153,7 +151,7 @@ se_users_result(
 {
 	int taken;
 
-	/* The administration's change, and the Security Keys page's (ws199-p001). */
+	/* The administration's change, and the Security Keys page's. */
 	taken = se_users_admin_result(app, request, error);
 	if (taken)
 		return 1;
@@ -161,7 +159,7 @@ se_users_result(
 	if (taken)
 		return 1;
 
-	/* The password's or the methods' (WS200). */
+	/* The password's or the methods'. */
 	taken = se_password_result(app, request, error);
 	if (taken)
 		return 1;
@@ -170,7 +168,7 @@ se_users_result(
 	return 0;
 }
 
-/* Draws the card that leads to the Security Keys page (ws199-p001); returns the edge below it. */
+/* Draws the card that leads to the Security Keys page; returns the edge below it. */
 static int
 users_keys_draw(
 	struct se_app *app,
@@ -206,10 +204,9 @@ se_users_close(
 }
 
 /*
- * Asks for the user's account and the list of users until they are known,
- * for a page that needs to know whether the user is an administrator
- * before the Users page was shown (the Languages page's system language,
- * ws158-p004).
+ * Asks for the user's account and the list of users until they are known, for
+ * a page that needs to know whether the user is an administrator before the
+ * Users page was shown (the Languages page's system language).
  */
 void
 se_users_load(
@@ -220,8 +217,8 @@ se_users_load(
 }
 
 /*
- * Asks for the list again at once, after a change of the accounts was
- * made (the administration's, ws089-p026).
+ * Asks for the list again at once, after a change of the accounts was made
+ * (the administration's).
  */
 void
 se_users_reload(

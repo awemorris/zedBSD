@@ -6,11 +6,11 @@
  */
 
 /*
- * The Home page: every page as a tile, by group, so that a page can be
- * found by its picture.  The titlebar's Home control and the breadcrumb's
- * first part open it.  A page that works shows its state now on its tile
- * ("Connected · ue0", ws089-p008), with a dot when the state is a
- * connection; the others show their summary.
+ * The Home page: every page as a tile, by group, so that a page can be found
+ * by its picture.  The titlebar's Home control and the breadcrumb's first
+ * part open it.  A page that works shows its state now on its tile
+ * ("Connected · ue0"), with a dot when the state is a connection; the others
+ * show their summary.
  */
 
 #include "settings.h"
@@ -22,11 +22,12 @@
 
 /* A tile's narrowest width (tiles widen to fill a row), its height and the space between two, and the texts' sizes. */
 #define HOME_TILE_WIDTH		200
-#define HOME_TILE_HEIGHT	92
+#define HOME_TILE_HEIGHT	106
 #define HOME_TILE_GAP		14
 #define HOME_TEXT_GROUP		13U
 #define HOME_TEXT_NAME		15U
 #define HOME_TEXT_SUMMARY	12U
+#define HOME_SUMMARY_LINE	15
 
 /* The space above a group's title, and between the title and its tiles. */
 #define HOME_GROUP_GAP		22
@@ -133,8 +134,8 @@ home_tile(
 	char summary_text[SE_SUMMARY_TEXT];
 	const char *line;
 	kl_color ground;
-	kl_color glyph;
-	kl_color summary;
+	size_t first;
+	int room;
 	int live;
 	int dot;
 	int left;
@@ -152,16 +153,8 @@ home_tile(
 	kl_canvas_round(canvas, (float)x, (float)y, (float)tile.width, (float)tile.height, 14.0f, ground);
 	kl_canvas_round_border(canvas, (float)x, (float)y, (float)tile.width, (float)tile.height, 14.0f, 1.0f, SE_COLOR_CARD_EDGE);
 
-	/* The picture in the accent for a page that works, faint for one that is coming. */
-	glyph = SE_COLOR_ACCENT;
-	summary = SE_COLOR_TEXT_SECONDARY;
-	if (page->ready == 0) {
-		glyph = SE_COLOR_ICON;
-		summary = SE_COLOR_TEXT_FAINT;
-	}
-
-	/* The picture at the tile's upper left. */
-	se_glyph_draw(canvas, page->glyph, (float)x + 16.0f, (float)y + 14.0f, 26.0f, glyph);
+	/* The picture in the accent, at the tile's upper left. */
+	se_glyph_draw(canvas, page->glyph, (float)x + 16.0f, (float)y + 14.0f, 26.0f, SE_COLOR_ACCENT);
 
 	/* The name. */
 	(void)kl_text_draw_fit(app->text, canvas, x + 16, y + 62, kl_tr(page->name), HOME_TEXT_NAME, 1, tile.width - 28, SE_COLOR_TEXT);
@@ -183,8 +176,18 @@ home_tile(
 		left += 14;
 	}
 
-	/* The line itself, after the dot. */
-	(void)kl_text_draw_fit(app->text, canvas, left, y + 80, line, HOME_TEXT_SUMMARY, 0, tile.width - 12 - (left - x), summary);
+	/* The line itself, after the dot; what does not fit goes on to a second line. */
+	room = tile.width - 12 - (left - x);
+	first = kl_text_break(app->text, line, HOME_TEXT_SUMMARY, 0, room);
+	if (first == 0U || line[first] == '\0') {
+		(void)kl_text_draw_fit(app->text, canvas, left, y + 80, line, HOME_TEXT_SUMMARY, 0, room, SE_COLOR_TEXT_SECONDARY);
+	} else {
+		(void)kl_text_draw(app->text, canvas, left, y + 80, line, first, HOME_TEXT_SUMMARY, 0, SE_COLOR_TEXT_SECONDARY);
+		line += first;
+		while (*line == ' ')
+			line++;
+		(void)kl_text_draw_fit(app->text, canvas, left, y + 80 + HOME_SUMMARY_LINE, line, HOME_TEXT_SUMMARY, 0, room, SE_COLOR_TEXT_SECONDARY);
+	}
 
 	/* A click opens the page. */
 	se_ui_hit(app, &tile, SE_HIT_TILE, (int)page->id);
@@ -281,8 +284,9 @@ home_state(
 		return 1;
 	case SE_PAGE_SOUND:
 		/*
-		 * Whether the sound service runs, and then what the Sound page shows of
-		 * it in the same words: no output, or the volume (ws089-p012 C4).
+		 * Whether the sound service runs, and then what the Sound
+		 * page shows of it in the same words: no output, or the
+		 * volume.
 		 */
 		running = se_sound_running(app);
 		available = se_sound_available(app);
@@ -313,7 +317,7 @@ home_state(
 		/* The state is in the text. */
 		return 1;
 	case SE_PAGE_TOUCHPAD:
-		/* The touch pads' speed, and natural scrolling when on (ws089-p024). */
+		/* The touch pads' speed, and natural scrolling when on. */
 		if (app->look.touchpad_natural != 0) {
 			(void)snprintf(text, size, "%s %d%% \xc2\xb7 %s", kl_tr("Speed"), app->look.touchpad_speed, kl_tr("Natural scrolling"));
 		} else {

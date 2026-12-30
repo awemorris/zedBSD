@@ -663,6 +663,9 @@ struct dom_element {
 	 * clears it.  :user-valid and :user-invalid read it.
 	 */
 	int user_validity;
+	/* The page shows the element's picker (a select's list, an input's calendar), which :open reads; picker_told while that alone changes. */
+	int picker_open;
+	int picker_told;
 	/* Native submission events suppress same-form reentrancy until dispatch completes. */
 	int firing_submission_events;
 	/* A form being reset fires no other reset event and resets nothing more until the reset ends. */
@@ -685,6 +688,9 @@ struct dom_element {
 	 * document, which a policy that comes later leaves it; 0 for none, and once the element goes to another document.
 	 */
 	uint32_t image_ungoverned;
+	/* The picture an <img> showed last (compared with the page's pictures before it is read) and its density: it stays while a new source is on its way. */
+	const void *image_shown;
+	float image_shown_density;
 	/*
 	 * A form's number once the parser gave it a control that is not its descendant, and that number in the control (0:
 	 * none).  The form is looked for in the control's tree by it, so that neither keeps the other alive.
@@ -805,6 +811,12 @@ struct dom_element {
 	/* How far a scroll container's content is scrolled, in CSS pixels (the document's is the page's). */
 	double scroll_x;
 	double scroll_y;
+	/*
+	 * A marquee's motion (DOM_MARQUEE_*), and its time in the page's milliseconds: when it began while it runs, how long
+	 * it had run while it is stopped.
+	 */
+	int marquee_state;
+	double marquee_time;
 	/* Whether a popover is showing (in the top layer). */
 	int popover_open;
 	/* The place the element took last in the top layer (a larger number is above), kept while a transition holds it there after it left. */
@@ -993,6 +1005,18 @@ enum dom_custom_parse {
 	DOM_CUSTOM_PARSE_CONNECT
 };
 
+/*
+ * What a scroller held in place at the end of a layout: the scroller (the container's element, or the document for a
+ * frame's viewport), the element held (only compared, never read: it may be gone), its top in the content in layout units,
+ * and what of the styles would make a move the page's own.
+ */
+struct dom_scroll_anchor {
+	const struct dom_node *scroller;
+	const struct dom_node *node;
+	int32_t top;
+	uint64_t path;
+};
+
 struct dom_document {
 	struct dom_node node;
 	/* A child browsing context stays alive while any node reaches its Document. */
@@ -1002,6 +1026,9 @@ struct dom_document {
 	/* How far a frame's document is scrolled, in its CSS pixels (the page's own document scrolls with the page). */
 	double scroll_x;
 	double scroll_y;
+	/* The anchors of the scrolled containers of the last layout, and of a frame's viewport (malloc; layout/scroll-anchor.c). */
+	struct dom_scroll_anchor *scroll_anchors;
+	size_t scroll_anchor_count;
 	void (*removed)(struct dom_document *document, struct dom_node *node);
 	/*
 	 * Whether a modal dialog or a fullscreen element took a place in the top layer of this document since a look
@@ -1123,6 +1150,8 @@ struct dom_document {
 	uint32_t images_generation;
 	/* Set, and never cleared, once an SVG foreignObject was made in the document, or nodes came from a document where one had (dom_adopt): without it no svg has the boxes of one. */
 	int svg_foreign_seen;
+	/* Set, and never cleared, once a marquee was made in the document or came into it: without it the page looks for none to move. */
+	int marquee_seen;
 	/*
 	 * What a document that shows a PDF file holds for it (pdf/pdf-view.c; the DOM knows nothing of that module):
 	 * its state and the function that lets it go (NULL: the document shows none).  pdf_release is called when the
@@ -1498,6 +1527,11 @@ struct dom_element *dom_fragment_host(const struct dom_node *node);
 
 /* A node's count of children with bits that went past what it holds: the children are all looked at. */
 #define DOM_CHANGED_UNCOUNTED		0xFFFFU
+
+/* A marquee's motion (struct dom_element marquee_state): it begins with the next frame, runs, or was stopped by a script. */
+#define DOM_MARQUEE_WAITING	0
+#define DOM_MARQUEE_RUNNING	1
+#define DOM_MARQUEE_STOPPED	2
 
 /* How many changes a document records before it stops telling them apart and asks for a full style and layout. */
 #define DOM_CHANGE_LIMIT		10000U

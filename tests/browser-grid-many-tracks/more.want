@@ -1,0 +1,21 @@
+TT keyframes 30 435.0,0.0 15.0x0.0
+TT keyframes of two lengths 40 780.0,0.0 20.0x0.0
+TT transition 30 435.0,0.0 15.0x0.0
+TT subgrid s1 165.0,0.0 5.0x0.0
+TT subgrid s2 155.0,0.0 5.0x0.0
+TT subgrid s3 170.0,0.0 5.0x0.0
+TT subgrid s4 180.0,0.0 5.0x0.0
+TT subgrid lines 38  [m] [m] [z]
+TT vertical 30 108.0,87.0 4.0x3.0
+TT width 300 30 290.0,0.0 10.0x0.0
+TT width 700 70 690.0,0.0 10.0x0.0
+TT width 95 9 80.0,0.0 10.0x0.0
+TT width 1000 100 990.0,0.0 10.0x0.0
+TT in flex 50 392.0,0.0 8.0x3.0
+TT set repeat(5, 4px) 5 16.0,0.0 4.0x0.0
+TT set repeat(80, 4px) 80 316.0,0.0 4.0x0.0
+TT set none 1 0.0,0.0 0.0x0.0
+TT set repeat(26, 4px) 9px 27 104.0,0.0 9.0x0.0
+TT set repeat(3, 4px) 3 8.0,0.0 4.0x0.0
+TT list text true true
+TT auto text 30 30

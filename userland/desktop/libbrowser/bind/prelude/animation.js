@@ -57,6 +57,12 @@
       };
     }
     var NO_TIMING = { delay: 0, endDelay: 0, fill: 'auto', iterationStart: 0, iterations: 1, duration: 'auto', direction: 'normal', easing: 'linear' };
+    // The number of the iteration an animation in force is in, one of no duration in its last from its start.
+    function timingIteration(delay, duration, iterations, local) {
+      var last = MATH_MAX(0, Math.ceil(iterations) - 1);
+      if (local < delay) return 0;
+      return duration > 0 ? Math.min(Math.floor((local - delay) / duration), last) : last;
+    }
     // The timing of an effect with the members of options (a number is the duration) put over base; a wrong duration or count throws.
     function timingFrom(options, base) {
       var o = typeof options === 'number' ? { duration: options } : (options || {}), t = copyTiming(base);
@@ -95,7 +101,7 @@
       getComputedTiming() {
         var t = this._timing, d = t.duration === 'auto' ? 0 : t.duration, active = d > 0 ? d * t.iterations : 0, a = this._anim, local = a ? a.currentTime : null, p = null, it = null, r;
         if (local !== null) p = timingProgress(t.delay, d, t.iterations, t.direction, t.fill, local);
-        if (p !== null) { it = d > 0 ? Math.min(Math.floor(MATH_MAX(0, local - t.delay) / d), MATH_MAX(0, Math.ceil(t.iterations) - 1)) : 0; p = ease(t.easing, p); }
+        if (p !== null) { it = timingIteration(t.delay, d, t.iterations, local); p = ease(t.easing, p); }
         r = copyTiming(t);
         r.duration = d;
         if (t.fill === 'auto') r.fill = 'none';
@@ -257,7 +263,7 @@
         this._timer = 0;
         this._finished.resolve(this);
         var ev = new SAFE_EVENT('finish');
-        EVENT_TARGET_DISPATCH(this, ev);
+        fireOwn(this, ev, 'finish');
         finishedRelevance(this);
         nativeSync(this);
       }
@@ -385,7 +391,7 @@
         SET_DELETE(all, this);
         nativeSync(this);
         var ev = new SAFE_EVENT('cancel');
-        EVENT_TARGET_DISPATCH(this, ev);
+        fireOwn(this, ev, 'cancel');
       }
       reverse() {}
       updatePlaybackRate(playbackRate) {}
@@ -448,7 +454,7 @@
         a = gone[i];
         tl = a._timeline;
         ev = new PlaybackEvent('remove', { __proto__: null, currentTime: a.currentTime, timelineTime: tl && typeof tl._origin === 'number' ? timelineNow() - tl._origin : null });
-        EVENT_TARGET_DISPATCH(a, ev);
+        fireOwn(a, ev, 'remove');
       }
     }
     function finishedRelevance(anim) {
@@ -650,7 +656,7 @@
         var t = this.getTiming(), d = t.duration === 'auto' ? 0 : t.duration, active = d > 0 ? d * t.iterations : 0, a = this._cssAnim, local = a ? a.currentTime : null, p = null, it = null, r;
         if (local !== null) p = timingProgress(t.delay, d, t.iterations === Infinity ? -1 : t.iterations, t.direction, t.fill, local);
         if (p !== null) {
-          it = d > 0 ? (t.iterations === Infinity ? Math.floor(MATH_MAX(0, local - t.delay) / d) : Math.min(Math.floor(MATH_MAX(0, local - t.delay) / d), MATH_MAX(0, Math.ceil(t.iterations) - 1))) : 0;
+          it = timingIteration(t.delay, d, t.iterations, local);
           p = ease(t.easing, p);
         }
         r = copyTiming(t);
@@ -750,8 +756,12 @@
       if (cssSyncing) return;
       if (self._cssState === 'idle') return;
       if (self._cssState === 'finished' && self._cssKind !== 0) return;
-      if (!self._cssTarget || !NODE_IS_CONNECTED(self._cssTarget)) return;
       if (self._serial === 0 || typeof native.cssAnimationSync !== 'function') return;
+      // One of an element that left the document is cancelled, before the next frame tells of it.
+      if (!self._cssTarget || !NODE_IS_CONNECTED(self._cssTarget)) {
+        if (self._cssState !== 'finished') { cssAnimSettleCancel(self); self._serial = 0; }
+        return;
+      }
       cssSyncing = true;
       try {
         res = native.cssAnimationSync(self._cssTarget, self._serial, self._cssSyncRev, self._cssSyncTime);
@@ -977,6 +987,7 @@
     function cssAnimCurrentTime(self) {
       var live;
       cssAnimToldRun();
+      if (self._cssTarget && !NODE_IS_CONNECTED(self._cssTarget)) cssAnimSyncIfNeeded(self);
       if (self._cssState === 'idle') return null;
       if (self._serial !== 0 && typeof native.cssAnimationControl === 'function') {
         live = native.cssAnimationControl(self._cssTarget, self._serial, 0, 0);
@@ -1110,7 +1121,7 @@
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
           var ev = new SAFE_EVENT('finish');
-          EVENT_TARGET_DISPATCH(self, ev);
+          fireOwn(self, ev, 'finish');
         }, 0);
       });
       cssAnimControlled(self, 'running', total);
@@ -1141,7 +1152,7 @@
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
           var ev = new SAFE_EVENT('cancel');
-          EVENT_TARGET_DISPATCH(self, ev);
+          fireOwn(self, ev, 'cancel');
         }, 0);
       });
       cssAnimControlled(self, 'idle', before);
@@ -1187,7 +1198,7 @@
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
           var ev = new SAFE_EVENT('finish');
-          EVENT_TARGET_DISPATCH(self, ev);
+          fireOwn(self, ev, 'finish');
         }, 0);
       });
     }
@@ -1212,7 +1223,7 @@
       PROMISE_THEN(PROMISE_RESOLVE(undefined), function () {
         SET_TIMEOUT(function () {
           var ev = new SAFE_EVENT('cancel');
-          EVENT_TARGET_DISPATCH(self, ev);
+          fireOwn(self, ev, 'cancel');
         }, 0);
       });
     }
@@ -2122,13 +2133,16 @@
     // The progress an animation's timing gives: the iteration's progress (before the easing) and whether the effect is in force.
     function timingProgress(delay, duration, iterations, direction, fill, elapsed) {
       var local = elapsed - delay, iteration, p, current, forwards;
-      if (!(duration > 0)) return null;
       if (local < 0) {
         if (fill !== 'backwards' && fill !== 'both') return null;
         local = 0;
       }
-      iteration = local / duration;
-      if (iterations >= 0 && iteration >= iterations) {
+      // One of no duration is past its end from its start; endless, it is at the end of an iteration that goes forwards.
+      if (!(duration > 0)) {
+        if (elapsed >= delay && !(iterations >= 0 && iterations < Infinity)) return fill !== 'forwards' && fill !== 'both' ? null : direction === 'reverse' || direction === 'alternate-reverse' ? 0 : 1;
+        iteration = elapsed >= delay ? iterations : 0;
+      } else iteration = local / duration;
+      if (iterations >= 0 && iteration >= iterations && elapsed >= delay) {
         if (fill !== 'forwards' && fill !== 'both') return null;
         iteration = iterations;
       }
@@ -2468,7 +2482,11 @@
       try { return cs.getPropertyValue(prop); } finally { native.numberExact(0); }
     }
     function animatedValue(el, prop, unused, cs) {
-      var st = stateOf(el), value, list = [], v, a, base, shown = null, moved = null, named = cs.getPropertyValue('animation-name') !== 'none', held, unshown = false, engine = false;
+      var display = TYPE_OF[prop] === 'tracks' ? cs.getPropertyValue('display') : '', st, value, list = [], v, a, base, shown = null, moved = null, named, held, unshown = false, engine = false;
+      // A grid container's tracks are the ones the layout gave them, which has the animations and the transitions in it.
+      if (display === 'grid' || display === 'inline-grid') return cs.getPropertyValue(prop);
+      st = stateOf(el);
+      named = cs.getPropertyValue('animation-name') !== 'none';
       // The page's styles show the script's animations too: the value under the animations is read without them.
       if (!named && SET_SIZE(all) !== 0) SET_FOR_EACH(all, function (x) { if (x._shownOn === el) named = true; });
       // The value without the animation that the style engine gives the filters and the grid tracks at the start of the page's time.

@@ -19,6 +19,8 @@ LIBPDF_SOURCES := \
 	userland/desktop/libpdf/display.c \
 	userland/desktop/libpdf/content.c \
 	userland/desktop/libpdf/editor.c \
+	userland/desktop/libpdf/links.c \
+	userland/desktop/libpdf/outline-tree.c \
 	userland/desktop/libpdf/tounicode.c \
 	userland/desktop/libpdf/intake.c \
 	userland/desktop/libpdf/replace.c \

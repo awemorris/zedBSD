@@ -557,12 +557,90 @@ cf_put_done(
 }
 
 int
+cf_settle(
+	struct cf_feed *feed,
+	const char *account,
+	uint64_t seq,
+	unsigned how,
+	int tell)
+{
+	UNUSED_PARAMETER(feed);
+	UNUSED_PARAMETER(account);
+	UNUSED_PARAMETER(seq);
+	UNUSED_PARAMETER(how);
+	UNUSED_PARAMETER(tell);
+	return ENOENT;
+}
+
+int
+cf_settle_done(
+	struct cf_feed *feed,
+	int *error,
+	int *half)
+{
+	UNUSED_PARAMETER(feed);
+	UNUSED_PARAMETER(error);
+	UNUSED_PARAMETER(half);
+	return 0;
+}
+
+/*
+ * Stub for cal_trouble_make: the test takes no snapshot, so none is made.
+ */
+int
+cal_trouble_make(
+	const struct ca_refused *refused,
+	const char *account,
+	const char *calendar,
+	struct cal_trouble *trouble)
+{
+	UNUSED_PARAMETER(refused);
+	UNUSED_PARAMETER(account);
+	UNUSED_PARAMETER(calendar);
+	UNUSED_PARAMETER(trouble);
+	return ENOMEM;
+}
+
+/*
+ * Stub for kl_window_copy: the test has no clipboard.
+ */
+void
+kl_window_copy(
+	struct kl_window *window,
+	const char *text,
+	size_t length)
+{
+	UNUSED_PARAMETER(window);
+	UNUSED_PARAMETER(text);
+	UNUSED_PARAMETER(length);
+}
+
+int
 cal_choices_open(
 	const char *path,
 	struct cal_choices **choices)
 {
 	UNUSED_PARAMETER(path);
 	*choices = NULL;
+	return ENOENT;
+}
+
+/*
+ * Stubs for the folders seen once: the test keeps no choices.
+ */
+int
+cal_choices_looked(
+	const struct cal_choices *choices)
+{
+	UNUSED_PARAMETER(choices);
+	return 1;
+}
+
+int
+cal_choices_set_looked(
+	struct cal_choices *choices)
+{
+	UNUSED_PARAMETER(choices);
 	return ENOENT;
 }
 

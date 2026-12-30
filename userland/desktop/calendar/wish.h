@@ -16,16 +16,18 @@
 #define CALENDAR_WISH_H
 
 #include "userland/desktop/calendar/core/event.h"
+#include "userland/desktop/calendar/model.h"
 
 /* What the user did with an account's event. */
 #define CAL_WISH_CREATE	1U
 #define CAL_WISH_EDIT	2U
 #define CAL_WISH_REMOVE	3U
+#define CAL_WISH_ANSWER	4U
 
 /* One operation of the editor, for the feed to turn into changes. */
 struct cal_wish {
 	unsigned kind;
-	char calendar[96];	/* "<account>/<stream>" */
+	char calendar[CAL_KEY_ROOM];	/* "<account>/<stream>" */
 	char *key;		/* of the event as it was opened; NULL: a new one */
 	char *etag;		/* as it was opened; NULL: none */
 	struct ce_group *group;	/* as it was opened; NULL: a new one */
@@ -35,6 +37,7 @@ struct cal_wish {
 	unsigned reach;
 	char name[20];		/* of the turn */
 	int tell;		/* the user agreed that others are told */
+	unsigned answer;	/* CE_ANSWER_YES, _MAYBE or _NO (an answer's) */
 };
 
 struct cal_wish *cal_wish_new(void);		/* empty; NULL without memory */

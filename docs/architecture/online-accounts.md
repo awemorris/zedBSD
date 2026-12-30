@@ -148,7 +148,8 @@ id is accepted as well.
 
 Only Settings signs in. A program that wants the user to add an account starts
 `settings cloud add SERVICE`, where `SERVICE` is `microsoft-work`,
-`microsoft-personal`, `google` or `apple`. Settings shows its Cloud page and,
+`microsoft-personal`, `google` or `apple`. Settings shows its
+Online Accounts page (`cloud` on the command line and in the code) and,
 once the list of the accounts is in, the popup that adds an account of that
 service; a Settings already running takes the request over and comes to the
 front. A popup already open is left as it is, and a service the system cannot

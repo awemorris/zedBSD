@@ -1251,6 +1251,7 @@ I	WritableStreamDefaultWriter	Object	1	new
 I	WritableStreamDefaultController	Object	0	illegal
 I	WritableStream	Object	0	new
 I	VisibilityStateEntry	PerformanceEntry	0	illegal
+I	URLPattern	Object	0	new
 I	TrustedTypePolicyFactory	Object	0	illegal
 I	TrustedTypePolicy	Object	0	illegal
 I	TrustedScriptURL	Object	0	illegal
@@ -1643,6 +1644,18 @@ P	TrustedTypePolicy	createHTML	op	1	-
 P	TrustedTypePolicy	createScript	op	1	-
 P	TrustedTypePolicy	createScriptURL	op	1	-
 P	TrustedTypePolicy	constructor	op	0	-
+P	URLPattern	protocol	attr	-	USVString
+P	URLPattern	username	attr	-	USVString
+P	URLPattern	password	attr	-	USVString
+P	URLPattern	hostname	attr	-	USVString
+P	URLPattern	port	attr	-	USVString
+P	URLPattern	pathname	attr	-	USVString
+P	URLPattern	search	attr	-	USVString
+P	URLPattern	hash	attr	-	USVString
+P	URLPattern	hasRegExpGroups	attr	-	boolean
+P	URLPattern	exec	op	0	-
+P	URLPattern	test	op	0	-
+P	URLPattern	constructor	op	0	-
 P	TrustedScriptURL	toJSON	op	0	-
 P	TrustedScriptURL	toString	op	0	-
 P	TrustedScriptURL	constructor	op	0	-

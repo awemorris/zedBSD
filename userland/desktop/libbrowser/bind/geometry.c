@@ -1544,6 +1544,38 @@ bind_scroll_into_view(
 }
 
 /*
+ * Scrolls as scrollIntoView does an element that is not wholly in view (scrollIntoViewIfNeeded): to the middle, or with
+ * false to the nearest edge.
+ */
+int
+bind_scroll_into_view_if_needed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int align;
+	int status;
+
+	/* The element. */
+	*result = VM_VALUE_UNDEFINED;
+	status = geometry_element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* The middle, unless the argument is given and false. */
+	align = ALIGN_CENTER_IF_NEEDED;
+	if (count != 0U && args[0] != VM_VALUE_UNDEFINED && !vm_to_boolean(args[0]))
+		align = ALIGN_NEAREST;
+
+	/* Succeeded: the element's scroll containers, document and frames moved. */
+	geometry_reveal(bind_window_of(realm), element, NULL, align, align, 0, 0);
+	return 0;
+}
+
+/*
  * Finds where a target is in its window's document, in CSS pixels: the anchor's border box, or the part of it that
  * starts part[0], part[1] from its top left and is part[2] by part[3] (part NULL for all of it).  With a caret, the
  * target is the caret's line, one pixel wide, and the anchor, which holds it, only tells how it scrolls; drawn is then
@@ -1759,6 +1791,10 @@ geometry_reveal(
 		box.y -= ahead[1];
 		if (!pinned)
 			geometry_reveal_document(window, &box, block_align, inline_align);
+
+		/* A target fixed to its iframe's viewport leaves the documents around the iframe where they are. */
+		if (pinned && caret == NULL && part == NULL)
+			return;
 
 		/* An iframe's document: the iframe that shows it, in its own document, takes the target on (unless it stays). */
 		if (stay)
@@ -2058,6 +2094,7 @@ geometry_measure(
 	double scroll_y;
 	double value;
 	unsigned axes;
+	int marquee;
 	int found;
 	int root;
 	int size;
@@ -2105,6 +2142,7 @@ geometry_measure(
 	geometry_scroll(window, &scroll_x, &scroll_y);
 
 	/* Chooses the measure. */
+	marquee = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_MARQUEE);
 	value = 0.0;
 	switch (part) {
 	case GEOMETRY_CLIENT_WIDTH:
@@ -2152,14 +2190,14 @@ geometry_measure(
 		if (root)
 			value = scroll_y;
 		else if (found && box.block && box.scrolls)
-			value = element->scroll_y;
+			value = marquee ? 0.0 : element->scroll_y;
 		break;
 	case GEOMETRY_SCROLL_LEFT:
-		/* The root scrolls with the document; another element by what it was scrolled to, while its box scrolls. */
+		/* The root scrolls with the document; another element by what it was scrolled to, while its box scrolls (not a marquee's motion). */
 		if (root)
 			value = scroll_x;
 		else if (found && box.block && box.scrolls)
-			value = element->scroll_x;
+			value = marquee ? 0.0 : element->scroll_x;
 		break;
 	case GEOMETRY_OFFSET_WIDTH:
 		/* The border box's width (an inline box's lines' together). */

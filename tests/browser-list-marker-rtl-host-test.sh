@@ -54,11 +54,18 @@ import re
 import sys
 
 texts = []
+discs = []
 with open(sys.argv[1], 'r', encoding='utf-8', errors='replace') as f:
 	for line in f:
 		m = re.match(r'^text ([-\d.]+) ([-\d.]+) (\d+)px face \d+ bold \d+ #[0-9a-fA-F]{8} "(.*)"$', line.strip())
 		if m:
 			texts.append({'x': float(m.group(1)), 'y': float(m.group(2)), 'text': m.group(4)})
+
+		# A disc is a small black round rectangle, which stands above the
+		# baseline of its line.
+		m = re.match(r'^rect ([-\d.]+) ([-\d.]+) ([\d.]+) ([\d.]+) #ff000000', line.strip())
+		if m:
+			discs.append({'x': float(m.group(1)), 'y': float(m.group(2)) + float(m.group(4)), 'text': '•'})
 
 failed = 0
 def check(label, ok, detail=''):
@@ -73,6 +80,8 @@ def by_text(s):
 	return [t for t in texts if t['text'] == s]
 
 def at_y(y, s):
+	if s == '•':
+		return [d for d in discs if -10.0 < d['y'] - y < 0.5]
 	return [t for t in texts if t['text'] == s and abs(t['y'] - y) < 0.5]
 
 # Content box of ul/ol is x in [49, 267], right outside marker sits at x > 267.

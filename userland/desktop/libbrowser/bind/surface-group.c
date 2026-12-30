@@ -136,7 +136,8 @@ static const struct surface_group_natives surface_group_lists[] = {
 	{ "locks", bind_lock_group_natives },
 	{ "scheduler", bind_scheduler_group_natives },
 	{ "streams-bytes", bind_streams_group_natives },
-	{ "trusted-types", bind_trusted_natives }
+	{ "trusted-types", bind_trusted_natives },
+	{ "url-pattern", bind_url_pattern_natives }
 };
 
 /*

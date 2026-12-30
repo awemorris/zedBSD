@@ -223,8 +223,10 @@ pv_app_close_document(
 	app->thumbnail_scroll = 0.0;
 	app->dirty = 1;
 
-	/* Nothing selected or found (the pages' words went with them). */
+	/* Nothing selected or found (the pages' words went with them), no page asked for and no print asked. */
 	pv_find_clear(app);
+	pv_page_bar_close(app);
+	app->ask_print = 0;
 
 	/* The pages take the whole window again: the sidebar needs a document. */
 	app->width = app->window_width;
@@ -355,6 +357,7 @@ pv_app_action(
 	enum pv_action action)
 {
 	size_t page;
+	unsigned quarters;
 
 	/* The page the view is on, which most actions keep. */
 	page = current_page(app);
@@ -449,6 +452,26 @@ pv_app_action(
 	case PV_ACTION_FIND:
 		/* The titlebar's find field takes the keyboard (main.c, ws128-p004). */
 		app->want_find_focus = 1;
+		break;
+	case PV_ACTION_ROTATE_RIGHT:
+	case PV_ACTION_ROTATE_LEFT:
+		/* Every page a quarter turn; the page in view stays at its top, and a fit is chosen anew. */
+		if (!app->has_document)
+			break;
+		quarters = 1U;
+		if (action == PV_ACTION_ROTATE_LEFT)
+			quarters = 3U;
+		pv_document_turn(&app->document, quarters);
+		app->scroll_x = 0.0;
+		app->swipe = 0.0;
+		app->turning = 0;
+		app->thumbnail_followed = (size_t)-1;
+		show_page(app, page);
+		pv_log("ROTATE turns=%u", app->document.turns);
+		break;
+	case PV_ACTION_GO_TO_PAGE:
+		/* The panel inside the window asks the page's number, with the titlebar too. */
+		pv_page_bar_open(app);
 		break;
 	case PV_ACTION_FIND_NEXT:
 		pv_find_next(app, 1);
@@ -1432,6 +1455,8 @@ toggle_key(
 		case PV_KEY_E:
 		case PV_KEY_0:
 		case PV_KEY_F:
+		case PV_KEY_G:
+		case PV_KEY_R:
 		case PV_KEY_C:
 			return 1;
 		default:
@@ -1519,6 +1544,16 @@ handle_key(
 			break;
 		case PV_KEY_F:
 			pv_app_action(app, PV_ACTION_FIND);
+			break;
+		case PV_KEY_G:
+			pv_app_action(app, PV_ACTION_GO_TO_PAGE);
+			break;
+		case PV_KEY_R:
+			/* Right, or left with Shift. */
+			if ((event->modifiers & PV_MOD_SHIFT) != 0)
+				pv_app_action(app, PV_ACTION_ROTATE_LEFT);
+			else
+				pv_app_action(app, PV_ACTION_ROTATE_RIGHT);
 			break;
 		case PV_KEY_C:
 			pv_app_action(app, PV_ACTION_COPY);
@@ -1613,6 +1648,11 @@ handle_key(
 		break;
 	case PV_KEY_ESCAPE:
 		/* The selection and the places found let go, and the find field inside the window closes (ws177-p043). */
+		if (app->bar_open && app->bar_page) {
+			/* A page's panel closes alone, the marks kept. */
+			pv_page_bar_close(app);
+			break;
+		}
 		pv_find_clear(app);
 		pv_find_bar_close(app);
 		break;
@@ -2371,6 +2411,9 @@ image_at(
 	pv_app_place_at(app, (double)x, (double)y, &place);
 	if (place.page >= app->document.count)
 		return 0;
+
+	/* The point as libpdf knows the page, before the turns. */
+	pv_document_unturn_point(&app->document, place.page, &place.x, &place.y);
 
 	/* The page's objects, and the one at the point. */
 	error = pdf_page_editor_open(app->document.document, place.page, &editor);

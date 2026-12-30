@@ -198,6 +198,13 @@ kl_settings_take_result(struct kl_settings *settings, uint32_t *request, int *er
 	return settings_cache_take_result(&settings->cache, request, error);
 }
 
+/* --- The file chooser, which the host renderer does not have --- */
+
+HOST_WEAK struct wl_display *kl_app_display(const struct kl_app *app) { (void)app; return NULL; }
+HOST_WEAK struct xdg_toplevel *kl_window_toplevel(const struct kl_window *window) { (void)window; return NULL; }
+HOST_WEAK struct kl_file_chooser *kl_file_chooser_open(struct wl_display *display, struct xdg_toplevel *parent, const struct kl_file_chooser_options *options, const struct kl_file_chooser_listener *listener, void *data) { (void)display; (void)parent; (void)options; (void)listener; (void)data; errno = ENOTSUP; return NULL; }
+HOST_WEAK void kl_file_chooser_destroy(struct kl_file_chooser *chooser) { (void)chooser; }
+
 /* --- In-process wallpaper preview --- */
 
 int

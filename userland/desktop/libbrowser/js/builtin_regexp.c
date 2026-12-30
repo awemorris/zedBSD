@@ -72,6 +72,22 @@ struct regexp_flag {
 	vm_native getter;
 };
 
+/* What a legacy static property of RegExp reads of the last match. */
+enum regexp_legacy_part {
+	REGEXP_LEGACY_INPUT,
+	REGEXP_LEGACY_GROUP,
+	REGEXP_LEGACY_PAREN,
+	REGEXP_LEGACY_LEFT,
+	REGEXP_LEGACY_RIGHT
+};
+
+/* One legacy static property: its name, the part it reads, and for REGEXP_LEGACY_GROUP the group (0 the whole match). */
+struct regexp_legacy {
+	const char *name;
+	enum regexp_legacy_part part;
+	unsigned group;
+};
+
 /*
  * The capture pairs of every match a fast path finds at once.
  *
@@ -168,6 +184,10 @@ static int regexp_search_fast(struct vm_realm *realm, vm_value regexp, vm_value 
 static int regexp_split_plain(struct vm_realm *realm, vm_value regexp, vm_value constructor, vm_value limit);
 static int regexp_split_fast(struct vm_realm *realm, vm_value regexp, vm_value string, vm_value limit, vm_value *result, int *generic);
 static int regexp_define_group(struct vm_realm *realm, struct vm_object *groups, vm_value key, vm_value value);
+static int regexp_legacy_install(struct vm_realm *realm);
+static int regexp_legacy_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int regexp_legacy_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static void regexp_note(struct vm_realm *realm, vm_value string, const struct js_regexp_program *program, const size_t *captures);
 
 #if VM_HEAP_NEW
 /* The shared native body class of the compiled regular expression states. */
@@ -198,6 +218,32 @@ static const struct regexp_flag regexp_flags[] = {
 	{ "unicodeSets", VM_COMMON_KEY_UNICODE_SETS, JS_REGEXP_UNICODE_SETS, 'v', regexp_get_unicode_sets },
 	{ "sticky", VM_COMMON_KEY_STICKY, JS_REGEXP_STICKY, 'y', regexp_get_sticky },
 	{ NULL, 0, 0, 0, NULL }
+};
+
+/*
+ * The legacy static properties of RegExp, in the order they are defined in.
+ * A function of an accessor keeps its index here in its data.
+ */
+static const struct regexp_legacy regexp_legacy[] = {
+	{ "input", REGEXP_LEGACY_INPUT, 0U },
+	{ "$_", REGEXP_LEGACY_INPUT, 0U },
+	{ "lastMatch", REGEXP_LEGACY_GROUP, 0U },
+	{ "$&", REGEXP_LEGACY_GROUP, 0U },
+	{ "lastParen", REGEXP_LEGACY_PAREN, 0U },
+	{ "$+", REGEXP_LEGACY_PAREN, 0U },
+	{ "leftContext", REGEXP_LEGACY_LEFT, 0U },
+	{ "$`", REGEXP_LEGACY_LEFT, 0U },
+	{ "rightContext", REGEXP_LEGACY_RIGHT, 0U },
+	{ "$'", REGEXP_LEGACY_RIGHT, 0U },
+	{ "$1", REGEXP_LEGACY_GROUP, 1U },
+	{ "$2", REGEXP_LEGACY_GROUP, 2U },
+	{ "$3", REGEXP_LEGACY_GROUP, 3U },
+	{ "$4", REGEXP_LEGACY_GROUP, 4U },
+	{ "$5", REGEXP_LEGACY_GROUP, 5U },
+	{ "$6", REGEXP_LEGACY_GROUP, 6U },
+	{ "$7", REGEXP_LEGACY_GROUP, 7U },
+	{ "$8", REGEXP_LEGACY_GROUP, 8U },
+	{ "$9", REGEXP_LEGACY_GROUP, 9U }
 };
 
 /* The index of each flag in the table. */
@@ -239,6 +285,11 @@ js_builtin_install_regexp(
 	realm->intrinsics[VM_INTRINSIC_REGEXP_PROTOTYPE] = vm_object_of(prototype);
 	realm->intrinsics[VM_INTRINSIC_REGEXP] = &constructor->object;
 	realm->regexp_literal = regexp_literal;
+
+	/* The constructor's legacy static properties, before the methods. */
+	error = regexp_legacy_install(realm);
+	if (error != 0)
+		return vm_pin_return(realm->heap, mark, error);
 
 	/* The methods. */
 	error = js_builtin_method(realm, vm_object_of(prototype), "exec", 1, regexp_exec);
@@ -355,6 +406,25 @@ js_regexp_create(
 		return error;
 
 	/* Succeeded: the regular expression. */
+	return 0;
+}
+
+/* Runs a regular expression's built-in exec on a string (RegExpBuiltinExec), for the browser's own use. */
+int
+js_regexp_exec(
+	struct vm_realm *realm,
+	vm_value regexp,
+	vm_value string,
+	vm_value *result)
+{
+	int error;
+
+	/* The algorithm the exec method runs. */
+	error = regexp_builtin_exec(realm, regexp, string, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the result array or null. */
 	return 0;
 }
 
@@ -1030,6 +1100,10 @@ regexp_replace_matches(
 		return error;
 	}
 
+	/* The last of them is the one RegExp.$1 and the others tell of. */
+	if (count != 0)
+		regexp_note(realm, string, program, list + (size_t)(count - 1U) * pairs);
+
 	/* Succeeded: the matches. */
 	spans->data = list;
 	spans->count = count;
@@ -1349,6 +1423,10 @@ regexp_match_once(
 			return error;
 	}
 
+	/* The match RegExp.$1 and the others tell of. */
+	if (*matched)
+		regexp_note(realm, string, program, captures);
+
 	/* lastIndex after the match with g or y, or back to 0. */
 	if (moves) {
 		final = vm_value_int32(0);
@@ -1454,8 +1532,10 @@ regexp_search_fast(
 		return error;
 	error = regexp_match_at(realm, program, vm_text_of(string), 0, captures, &matched);
 	*result = vm_value_int32(-1);
-	if (error == 0 && matched)
+	if (error == 0 && matched) {
 		*result = vm_value_number((double)captures[0]);
+		regexp_note(realm, string, program, captures);
+	}
 	if (captures != local)
 		free(captures);
 
@@ -1585,6 +1665,8 @@ regexp_split_fast(
 	size = vm_text_length(vm_text_of(string));
 	if (size == 0) {
 		error = regexp_match_at(realm, program, vm_text_of(string), 0, captures, &matched);
+		if (error == 0 && matched)
+			regexp_note(realm, string, program, captures);
 		if (error == 0 && !matched)
 			error = regexp_push_value(realm, list, string);
 		goto done;
@@ -1613,6 +1695,9 @@ regexp_split_fast(
 		q = captures[0];
 		if (q >= size)
 			break;
+
+		/* A match that splits (or is skipped as empty) is the latest one; one at the end is not kept. */
+		regexp_note(realm, string, program, captures);
 		e = captures[1];
 		if (e > size)
 			e = size;
@@ -3475,6 +3560,9 @@ regexp_builtin_exec(
 		return vm_pin_return(realm->heap, mark, 0);
 	}
 
+	/* The match RegExp.$1 and the others tell of, kept before lastIndex's write, which may run a script. */
+	regexp_note(realm, string, program, captures);
+
 	/* A match: lastIndex after it with g or y, and the result array. */
 	error = 0;
 	if (moves)
@@ -4671,4 +4759,226 @@ regexp_species(
 	/* Succeeded: the species. */
 	*constructor = species;
 	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * Defines the legacy static properties on the RegExp constructor: configurable
+ * accessors that do not enumerate.  input and $_ can be written; the setters
+ * of the others take the value and do nothing.
+ */
+static int
+regexp_legacy_install(
+	struct vm_realm *realm)
+{
+	const struct regexp_legacy *entry;
+	struct vm_function *function;
+	struct vm_accessor *accessor;
+	vm_value constructor;
+	vm_value getter;
+	vm_value setter;
+	char function_name[32];
+	unsigned index;
+	int printed;
+	size_t mark;
+	int error;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &getter);
+	vm_pin_local(realm->heap, &setter);
+	vm_pin_local(realm->heap, &constructor);
+	constructor = vm_value_cell(realm->intrinsics[VM_INTRINSIC_REGEXP]);
+
+	/* One accessor for each name. */
+	for (index = 0; index < sizeof(regexp_legacy) / sizeof(regexp_legacy[0]); index++) {
+		entry = &regexp_legacy[index];
+
+		/* The getter, named "get NAME". */
+		printed = snprintf(function_name, sizeof(function_name), "get %s", entry->name);
+		if (printed < 0)
+			return vm_pin_return(realm->heap, mark, EIO);
+		error = js_builtin_function(realm, function_name, 0, regexp_legacy_get, NULL, &function);
+		if (error != 0)
+			return vm_pin_return(realm->heap, mark, error);
+		function->data = vm_value_int32((int32_t)index);
+		getter = vm_value_cell(function);
+
+		/* The setter, named "set NAME". */
+		printed = snprintf(function_name, sizeof(function_name), "set %s", entry->name);
+		if (printed < 0)
+			return vm_pin_return(realm->heap, mark, EIO);
+		error = js_builtin_function(realm, function_name, 1, regexp_legacy_set, NULL, &function);
+		if (error != 0)
+			return vm_pin_return(realm->heap, mark, error);
+		function->data = vm_value_int32((int32_t)index);
+		setter = vm_value_cell(function);
+
+		/* The pair, as a property of the constructor. */
+		accessor = vm_accessor_create(realm->heap, getter, setter);
+		if (accessor == NULL)
+			return vm_pin_return(realm->heap, mark, ENOMEM);
+		error = js_builtin_value(realm, vm_object_of(constructor), entry->name, vm_value_cell(accessor),
+		    VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
+		if (error != 0)
+			return vm_pin_return(realm->heap, mark, error);
+	}
+
+	/* Succeeded: the legacy properties are defined. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
+/*
+ * A legacy static property's getter: the part of the last match of the
+ * accessor's realm, the empty string when there is none.  It does not look at
+ * its receiver.
+ */
+static int
+regexp_legacy_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct regexp_legacy *entry;
+	struct vm_function *callee;
+	vm_value string;
+	size_t start;
+	size_t end;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Which property this is, read before anything can call another function. */
+	callee = js_builtin_callee(realm);
+	entry = &regexp_legacy[vm_value_as_int32(callee->data)];
+
+	/* RegExp.input is its own string, which a script may have written. */
+	if (entry->part == REGEXP_LEGACY_INPUT) {
+		string = realm->regexp_last_input;
+		if (string != VM_VALUE_UNDEFINED) {
+			*result = string;
+			return 0;
+		}
+	}
+
+	/* Before the first match every other part is empty. */
+	string = realm->regexp_last_string;
+	start = 0;
+	end = 0;
+	if (entry->part == REGEXP_LEGACY_GROUP) {
+		start = realm->regexp_last_pairs[entry->group][0];
+		end = realm->regexp_last_pairs[entry->group][1];
+	} else if (entry->part == REGEXP_LEGACY_PAREN) {
+		start = realm->regexp_last_paren[0];
+		end = realm->regexp_last_paren[1];
+	} else if (entry->part == REGEXP_LEGACY_LEFT) {
+		end = realm->regexp_last_pairs[0][0];
+	} else if (entry->part == REGEXP_LEGACY_RIGHT && string != VM_VALUE_UNDEFINED) {
+		start = realm->regexp_last_pairs[0][1];
+		end = vm_text_length(vm_text_of(string));
+	}
+
+	/* The empty string, which needs no string to cut. */
+	if (string == VM_VALUE_UNDEFINED || start == end) {
+		error = vm_string_new_latin1(realm->heap, NULL, 0, result);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* The part, cut from the string. */
+	error = regexp_slice(realm, string, start, end, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the part. */
+	return 0;
+}
+
+/*
+ * A legacy static property's setter: input and $_ keep the value's string
+ * until the next match; the others do nothing.
+ */
+static int
+regexp_legacy_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	const struct regexp_legacy *entry;
+	struct vm_function *callee;
+	vm_value string;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Which property this is, read before the conversion, which may run a script. */
+	callee = js_builtin_callee(realm);
+	entry = &regexp_legacy[vm_value_as_int32(callee->data)];
+	*result = VM_VALUE_UNDEFINED;
+	if (entry->part != REGEXP_LEGACY_INPUT)
+		return 0;
+
+	/* The value's string is the input from now. */
+	error = vm_value_to_string(realm, js_argument(args, count, 0), &string);
+	if (error != 0)
+		return error;
+	realm->regexp_last_input = string;
+
+	/* Succeeded: it is written. */
+	return 0;
+}
+
+/*
+ * Keeps a match for the legacy static properties (RegExp.$1 and the others):
+ * the string and the offsets alone, which a reader cuts the parts from.  A
+ * match the browser's own script makes (a running function with no source)
+ * is not kept, so that what a page sees does not change when the page uses
+ * what the browser wrote in script.  Nothing is made here.
+ */
+static void
+regexp_note(
+	struct vm_realm *realm,
+	vm_value string,
+	const struct js_regexp_program *program,
+	const size_t *captures)
+{
+	vm_value source;
+	uint32_t count;
+	uint32_t index;
+
+	/* The browser's own script leaves the page's values as they were. */
+	if (realm->running != NULL) {
+		source = vm_running_source(realm);
+		if (source == VM_VALUE_UNDEFINED)
+			return;
+	}
+
+	/* The whole match and the first nine captures; a group that is not there or took no part is empty. */
+	count = js_regexp_capture_count(program);
+	for (index = 0; index < 10U; index++) {
+		realm->regexp_last_pairs[index][0] = 0;
+		realm->regexp_last_pairs[index][1] = 0;
+		if (index < count && captures[index * 2U] != JS_REGEXP_UNSET) {
+			realm->regexp_last_pairs[index][0] = (uint32_t)captures[index * 2U];
+			realm->regexp_last_pairs[index][1] = (uint32_t)captures[index * 2U + 1U];
+		}
+	}
+
+	/* The last capture, however many there are. */
+	realm->regexp_last_paren[0] = 0;
+	realm->regexp_last_paren[1] = 0;
+	if (count > 1U && captures[(count - 1U) * 2U] != JS_REGEXP_UNSET) {
+		realm->regexp_last_paren[0] = (uint32_t)captures[(count - 1U) * 2U];
+		realm->regexp_last_paren[1] = (uint32_t)captures[(count - 1U) * 2U + 1U];
+	}
+
+	/* The string, which is also the input until a script writes another. */
+	realm->regexp_last_string = string;
+	realm->regexp_last_input = string;
 }

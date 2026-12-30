@@ -2948,6 +2948,8 @@ browser_view_pointer_move(
 	if (error == 0 && !canceled)
 		error = page_list_box_drag(view->page, &pointer);
 	if (error == 0 && !canceled)
+		page_list_bar_drag(view->page, &pointer);
+	if (error == 0 && !canceled)
 		error = page_range_drag(view->page, &pointer);
 
 	/* A press on a draggable element is dragged, else a selection's drag goes on; a canceled mousemove stops neither. */
@@ -3320,6 +3322,8 @@ view_pointer_button_run(
 		if (error == 0)
 			error = page_list_box_press(view->page, &pointer);
 		if (error == 0)
+			page_list_bar_press(view->page, &pointer);
+		if (error == 0)
 			error = page_picker_press_default(view->page, &pointer);
 		if (error != 0)
 			return error;
@@ -3352,6 +3356,7 @@ view_pointer_button_run(
 
 	/* The release of a slider's press fires change when the value moved (even when mouseup was canceled). */
 	if (!pressed && button == BROWSER_BUTTON_PRIMARY && view->page != NULL) {
+		page_list_bar_release(view->page);
 		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
@@ -3526,6 +3531,7 @@ browser_view_pointer_leave(
 			return error;
 
 		/* No release of a slider that was held will come, nor of a selection's drag. */
+		page_list_bar_release(view->page);
 		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
@@ -3592,6 +3598,7 @@ browser_view_cancel_press(
 			return error;
 
 		/* And one on a slider. */
+		page_list_bar_release(view->page);
 		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
@@ -4799,6 +4806,7 @@ browser_view_focus(
 			error = page_list_box_release(view->page, 1);
 			if (error != 0)
 				return error;
+			page_list_bar_release(view->page);
 			error = page_range_release(view->page);
 			if (error != 0)
 				return error;
@@ -9138,6 +9146,7 @@ view_show_page(
 	size_t index;
 	uint8_t before_mark;
 	int replaced_touched;
+	int touched;
 	int leaves;
 	int split;
 	int error;
@@ -9242,7 +9251,7 @@ view_show_page(
 	memset(&after, 0, sizeof(after));
 	split = view_history_splits(view, page, step, history_index);
 	replaced_touched = 0;
-	if (split)
+	if (split || (page->history_reloaded && !leaves))
 		replaced_touched = view_history_touched(view);
 
 	/*
@@ -9315,11 +9324,15 @@ view_show_page(
 
 	/*
 	 * A step with a document of its own anew is not yet left.  A step gone to keeps the mark it was left with, and its
-	 * document loaded again is taken as touched when the one left was, so that Back and Forward still stop at its entries.
+	 * document loaded again is taken as touched when the one left was, so that Back and Forward still stop at its entries;
+	 * so is one reloaded in its place, which has the entries of the one before.
 	 */
+	touched = page->history_reloaded && !leaves && replaced_touched;
+	if (step == VIEW_STEP_KEEP && leaves)
+		touched = view->history_marks[view->history_index] == VIEW_MARK_TOUCHED;
 	if (step != VIEW_STEP_KEEP || !leaves)
 		view->history_marks[view->history_index] = 0;
-	else if (view->history_marks[view->history_index] == VIEW_MARK_TOUCHED)
+	if (touched)
 		bind_window_history_touch(view->page->window);
 
 	/* Whether the step's page is what a POST brought, and what that POST sent, which the step takes from the load. */

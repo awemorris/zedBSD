@@ -57,6 +57,7 @@
 
 #include "base/base.h"
 #include "base/thread.h"
+#include "text/palette.h"
 #include "userland/desktop/paths.h"
 
 #include <truetype/truetype.h>
@@ -224,6 +225,31 @@ struct text_adjust {
 	float weight;
 };
 
+/* How many metrics a face's ratios are kept for (those of text_font_adjust). */
+#define TEXT_FONT_ADJUSTS	5
+
+/* The colour layers of a face (COLR version 0 and CPAL): offsets in its file, all checked against the tables' lengths. */
+struct text_layers {
+	/* The base glyph records (6 bytes each, sorted by glyph). */
+	size_t bases;
+	/* The layer records (4 bytes each). */
+	size_t records;
+	/* The colour index of each palette's first entry (2 bytes each). */
+	size_t palettes;
+	/* The colour records (4 bytes each: blue, green, red, alpha). */
+	size_t colors;
+	/* The type flags of each palette (4 bytes each: bit 0 for a light background, bit 1 for a dark one); 0: none. */
+	size_t types;
+	/* How many base glyphs there are (0: the face has no layers). */
+	unsigned base_count;
+	unsigned record_count;
+	unsigned entry_count;
+	unsigned palette_count;
+	unsigned color_count;
+	/* Whether a layer takes the text's colour. */
+	int inks;
+};
+
 /*
  * One font file and its face.
  */
@@ -283,6 +309,11 @@ struct text_face {
 	const struct text_bytes *upright_bytes;
 	int upright_ascent;
 	int upright_height;
+	/* The font file its ratios of the metrics to the em were measured from (NULL before), and those ratios (text_face_aspect). */
+	const struct text_bytes *aspect_bytes;
+	float aspects[TEXT_FONT_ADJUSTS];
+	/* The colour layers of a web face; set before the face is open, which other threads read. */
+	struct text_layers layers;
 };
 
 /* A range of code points, first to last inclusive. */
@@ -370,6 +401,8 @@ struct text_chain {
 	unsigned bold;
 	int composites[TEXT_CHAIN_MAX];
 	int weights[TEXT_CHAIN_MAX];
+	/* The palette number (text/palette.h) of each family's colour glyphs (0 in a generic family's place and past the count). */
+	int palettes[TEXT_CHAIN_MAX];
 };
 
 /*
@@ -389,9 +422,29 @@ struct text_chain {
  * letter (the extra spacing after each grapheme cluster of a form control's
  * text, in 1/64 pixels; 0 for page text, ignored by shaping and the glyph
  * cache), and whether its glyphs lean (an italic or oblique style), which
- * those of a face declared as italic do not do again, and whether its pairs of
- * glyphs are not kerned (no_kern).
+ * those of a face declared as italic do not do again, and which of its pairs of
+ * glyphs are not kerned (no_kern): none of them (TEXT_KERN_ALL), all, or those
+ * whose second character stands upright in a vertical line, whose kerning
+ * across the line says nothing of the room along it.  And whether its
+ * full-width glyphs are set in the room their ink needs (palt, the font
+ * feature).  With a size adjustment (font_adjust_metric, text_font_adjust),
+ * each face draws at the size that makes its metric font_adjust times the
+ * font's size, in place of its size-adjust.
  */
+#define TEXT_KERN_ALL		0
+#define TEXT_KERN_NONE		1
+#define TEXT_KERN_TURNED	2
+
+/* What of a face a size adjustment holds to a share of the font's size (font-size-adjust; the order of css_font_adjust). */
+enum text_font_adjust {
+	TEXT_FONT_ADJUST_NONE,
+	TEXT_FONT_ADJUST_EX_HEIGHT,
+	TEXT_FONT_ADJUST_CAP_HEIGHT,
+	TEXT_FONT_ADJUST_CH_WIDTH,
+	TEXT_FONT_ADJUST_IC_WIDTH,
+	TEXT_FONT_ADJUST_IC_HEIGHT
+};
+
 struct text_font {
 	int face;
 	int composite;
@@ -404,6 +457,13 @@ struct text_font {
 	int letter;
 	int slant;
 	int no_kern;
+	int palt;
+	int font_adjust_metric;
+	float font_adjust;
+	/* The text's colour as the layers of a colour face take it (0xFF000000 | 0xRRGGBB; 0: not decided, drawn black). */
+	uint32_t ink;
+	/* The palette number (text/palette.h) of a font without a chain, whose colour glyphs take it. */
+	int palette;
 };
 
 /*
@@ -430,6 +490,8 @@ struct text_metrics {
  * glyph names that face (the number of the declared face plus one; 0 for
  * none).  bold tells whether the glyph is drawn bold (from its face's bold
  * companion, or emboldened), and slant whether it is drawn leaning.
+ * place_units is how far right of the pen it is drawn, in 1/64 pixels, which
+ * text_shaped_glyph sets (text_glyph: 0).
  */
 struct text_glyph {
 	int face;
@@ -439,6 +501,7 @@ struct text_glyph {
 	unsigned index;
 	int advance;
 	int32_t advance_units;
+	int32_t place_units;
 	int width;
 	int height;
 	int left;
@@ -446,19 +509,32 @@ struct text_glyph {
 	const uint8_t *bitmap;
 	/* Whether bitmap holds colour words rather than coverage bytes (nothing is drawn without a bitmap either way). */
 	int colored;
+	/* The palette number (text/palette.h) its face's colour layers are drawn with (0: a face without layers). */
+	int palette;
 };
 
 /* The glyphs a thread keeps of the shared text system it looks up in (text_glyph_l1), a power of two. */
 #define TEXT_GLYPH_L1_SLOTS	512U
 
 /*
- * One place of a thread's glyph cache: the key and outline width of the
+ * What a cached glyph looks like past its key: the outline's width, a bit
+ * when it leans and its size adjustment (font_look), and the text's colour it
+ * is drawn with.
+ */
+struct text_look {
+	uint64_t outline;
+	uint32_t ink;
+	unsigned palette;
+};
+
+/*
+ * One place of a thread's glyph cache: the key and look of the
  * glyph it holds, and the glyph as the text system gave it (its bitmap, when
  * it had been drawn; the bitmap's memory is the text system's).
  */
 struct text_glyph_l1_slot {
 	uint64_t key;
-	unsigned look;
+	struct text_look look;
 	int used;
 	struct text_glyph glyph;
 };
@@ -558,7 +634,24 @@ struct text_system {
 	struct wb_mutex lock;
 };
 
+/* Colour layers (layers.c). */
+/* Reads a font file's layer tables; a file without them, or with broken ones, has no layers. */
+void text_layers_read(const struct wb_buffer *data, struct text_layers *layers);
+/* Finds the layers of a glyph: how many (0: it is not made of layers) and the number of the first. */
+unsigned text_layers_of(const struct wb_buffer *data, const struct text_layers *layers, unsigned glyph, unsigned *first);
+/* The face's own palette index a chosen palette names (0 when it names none). */
+unsigned text_layers_palette(const struct wb_buffer *data, const struct text_layers *layers, const struct text_palette *palette);
+/*
+ * Reads one layer: its glyph and its colour as a straight 0xAARRGGBB, of the face's palette at index with the chosen
+ * palette's colours changed (ink when the layer takes the text's colour or the palette has no such entry).
+ */
+uint32_t text_layer_color(const struct wb_buffer *data, const struct text_layers *layers, unsigned record, uint32_t ink, unsigned index, const struct text_palette *palette, unsigned *glyph);
+
 /* Fonts (font.c). */
+/* Finds a table of a font file by its tag, at least min_length bytes long, and reports its length within the file; NULL when there is none. */
+const unsigned char *text_font_table(const struct wb_buffer *data, const char *tag, size_t min_length, size_t *table_length);
+/* Tells whether a layer of a face takes the text's colour. */
+int text_face_inks(const struct text_system *system, int face);
 int text_system_open(struct text_system *system, const struct text_font_paths *paths);
 int text_system_open_with(struct text_system *system, const struct text_font_paths *paths, const struct text_font_companions *companions);
 const char *text_default_path(int face);
@@ -586,11 +679,13 @@ int text_take_wanted(struct text_system *system, int entry);
 int text_hide_face(struct text_system *system, int entry, int hidden);
 int text_glyph_hidden(struct text_system *system, const struct text_glyph *glyph);
 int text_weight_distance(int weight_min, int weight_max, int weight);
-int text_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, int weight, int italic, struct text_font *font, uint64_t *serial);
+int text_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, const uint16_t *palettes, int weight, int italic, struct text_font *font, uint64_t *serial);
 struct text_bytes *text_face_bytes(const struct text_system *system, int face);
 void text_bytes_release(struct text_bytes *bytes);
 void text_face_adjust(const struct text_system *system, int face, struct text_adjust *adjust);
 float text_face_size(const struct text_system *system, int face, const struct text_font *font);
+/* Reports a face's ratio of a metric (text_font_adjust) to its em (always above 0). */
+float text_face_aspect(const struct text_system *system, int face, int metric);
 int text_system_use_face(struct text_system *system, int face, struct text_bytes *bytes, const struct text_adjust *adjust, int *changed);
 
 /* The most bytes a text system's cached glyphs hold before text_system_trim forgets them all. */
@@ -814,6 +909,7 @@ void text_tables_read(const struct text_system *system, struct text_face *face);
 /* The kerning of a font file (kern.c). */
 void text_kern_read(struct text_bytes *bytes);
 int32_t text_kern_units(const struct text_bytes *bytes, unsigned first, unsigned second, float size);
+void text_palt_units(const struct text_bytes *bytes, unsigned glyph, float size, int32_t *place, int32_t *advance);
 
 /* The glyphs of a text (shape.c). */
 void text_shape_begin(struct text_shape_walk *walk, struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t start, size_t end, unsigned joins);

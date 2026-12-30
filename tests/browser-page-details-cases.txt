@@ -1,0 +1,219 @@
+# The pages of browser-page-details-host-test.sh: "@@ name", the page's HTML, then the lines it logs, each after "= ".
+#
+@@ flex-wrap-minimum
+<style>.w{display:flex;flex-wrap:wrap}.w>*{height:10px}i{display:block;height:10px;width:60px}</style>
+<div class=w style="width:100px"><div id=a style="flex:0 1 10px"><i></i></div><div id=b style="flex:1 1 0"><i></i></div></div>
+<div class=w style="width:200px"><div style="flex:1"><i></i></div><div style="flex:1"><i></i></div><div id=e style="flex:1"><i></i></div><div id=f style="flex:1"><i></i></div></div>
+<div class=w style="width:100px"><div style="flex:1;min-width:0"><i></i></div><div id=h style="flex:1;overflow:hidden"><i></i></div></div>
+<script>t(box('a'), box('b')); t(box('e').split(',')[1], box('f')); t(box('h'))</script>
+= 0,0,60,10 0,10,100,10
+= 20 0,30,200,10
+= 50,40,50,10
+@@ overflow-clip-floats
+<div id=a style="overflow:clip"><div style="float:left;width:5px;height:50px"></div></div>
+<div id=b style="overflow:clip visible"><div style="float:left;width:5px;height:50px"></div></div>
+<div id=c style="overflow:clip hidden"><div style="float:left;width:5px;height:50px"></div></div>
+<script>t($('a').offsetHeight, $('b').offsetHeight, $('c').offsetHeight)</script>
+= 0 0 50
+@@ sticky-translate
+<div style="height:100px;overflow:auto" id=s><div style="height:50px"></div><div id=a style="position:sticky;top:0;height:10px;transform:translate(0,30px)"></div><div style="height:500px"></div></div>
+<div id=b style="position:sticky;top:5px;height:10px;transform:translate(10px,-50%)"></div><div style="height:5000px"></div>
+<script>t(box('a').split(',')[1]); $('s').scrollTop = 100; t(box('a').split(',')[1]); t(box('b').slice(0, 5)); scrollTo(0, 300); t(box('b').slice(0, 4))</script>
+= 80
+= 30
+= 10,95
+= 10,0
+@@ sizes-in-shadow
+<div id=h></div><script>var r = $('h').attachShadow({mode: 'open'}); r.innerHTML = '<img style="width:30px;height:20px"><svg><text>abc</text></svg>';
+t(r.querySelector('img').width, r.querySelector('img').height, r.querySelector('text').getComputedTextLength() > 5)</script>
+= 30 20 true
+@@ storage-arguments
+<script>function m(f) { try { f(); return 'ok'; } catch (e) { return e.name + ': ' + e.message; } }
+t(m(function () { localStorage.setItem('a'); })); t(m(function () { sessionStorage.getItem(); }));
+t(why(function () { localStorage.removeItem(); }), why(function () { localStorage.key(); }), why(function () { localStorage.setItem('b', 1); return localStorage.b; }))</script>
+= TypeError: Failed to execute 'setItem' on 'Storage': 2 arguments required, but only 1 present.
+= TypeError: Failed to execute 'getItem' on 'Storage': 1 argument required, but only 0 present.
+= TypeError TypeError 1
+@@ popover-focus-back
+<button id=b>x</button><button id=o>o</button><div popover id=p><button id=q autofocus>x</button><div popover id=n><button id=m autofocus>y</button></div></div>
+<script>function a() { t(document.activeElement.id); }
+$('b').focus(); $('p').showPopover(); a(); $('p').hidePopover(); a();
+$('p').showPopover(); $('n').showPopover(); a(); $('p').hidePopover(); a();
+$('p').showPopover(); $('o').focus(); $('p').hidePopover(); a()</script>
+= q
+= b
+= m
+= b
+= o
+@@ style-null
+<p id=a style="color:red">x<script>var s = $('a').style; s.setProperty('color', null); t('1', s.cssText); s.setProperty('color', 'red', null); t('2', s.cssText);
+s.setProperty('color', 'blue', 'IMPORTANT'); t('3', s.cssText); t(why(function () { s.setProperty('color'); }), s.cssText)</script>
+= 1
+= 2 color: red;
+= 3 color: blue !important;
+= TypeError color: blue !important;
+@@ title-records
+<title>a</title><script>var o = new MutationObserver(function (r) { t(r.map(function (x) { return x.target.nodeName + '+' + x.addedNodes.length + '-' + x.removedNodes.length; })); });
+o.observe(document, {subtree: true, childList: true}); document.title = 'b'; t(document.title); document.title = ''; t($('x') === null, document.querySelector('title').childNodes.length); document.title = 'c'; o.takeRecords().forEach(function (x) { t(x.target.nodeName, x.addedNodes.length, x.removedNodes.length); }); o.disconnect()</script>
+= b
+= true 0
+= TITLE 1 1
+= TITLE 0 1
+= TITLE 1 0
+@@ svg-pointer-none
+<svg width=300 height=100 style="display:block"><rect id=b width=300 height=50 /><rect width=50 height=50 pointer-events=none /><g style="pointer-events:none"><circle cx=80 cy=20 r=10 /><rect id=u x=100 width=20 height=20 pointer-events=auto /></g><text x=150 y=20 style="pointer-events:none">abc</text><text id=w x=200 y=20>abc</text><g clip-path="url(#c)"><rect id=z y=60 width=50 height=20 /></g><clipPath id=c pointer-events=none><rect y=60 width=50 height=20 /></clipPath></svg>
+<script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(80, 20), h(110, 10), h(160, 15), h(210, 15), h(10, 70))</script>
+= b b u b w z
+@@ steps-positions
+<script>t(['steps(1,jump-none)', 'steps(2,jump-none)', 'steps(2,foo)', 'steps(2,end)', 'steps(2, jump-end)', 'steps(1)', 'steps(3,start)'].map(function (x) { return +CSS.supports('transition-timing-function', x); }))</script>
+= 0,1,0,1,1,1,1
+@@ xhr-sync-type
+<script>var x = new XMLHttpRequest, y = new XMLHttpRequest; x.open('GET', 'a', false); t(why(function () { x.responseType = 'json'; }));
+y.responseType = 'json'; t(why(function () { y.open('GET', 'a', false); }), why(function () { y.open('GET', 'a'); y.responseType = 'text'; return y.responseType; }))</script>
+= InvalidAccessError
+= InvalidAccessError text
+@@ xhr-events-trusted
+<script>var x = new XMLHttpRequest; x.onload = function (e) { t(e.type, e.isTrusted); }; x.open('GET', 'data:text/plain,a'); x.send()</script>
+= load true
+@@ events-trusted
+<div popover id=p>x</div><p id=a>x<script>$('p').addEventListener('beforetoggle', function (e) { t(e.type, e.isTrusted); }); $('p').showPopover();
+var m = new MessageChannel; m.port1.onmessage = function (e) { t(e.type, e.isTrusted); var n = $('a').animate({width: ['1px', '2px']}, 10); n.onfinish = function (e) { t(e.type, e.isTrusted); }; }; m.port2.postMessage(1)</script>
+= beforetoggle true
+= message true
+= finish true
+@@ image-stays-while-loading http
+<div style="font-size:0"><img id=a src="a.svg"></div><div id=b>x</div>
+<script>function s() { t($('a').complete, $('a').width, box('b').split(',')[1]); }
+function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+onload = async function () { s(); $('a').src = 'b.svg?delay=300'; s(); await wait(100); s(); await wait(400); s();
+$('a').removeAttribute('src'); await wait(20); s(); $('a').src = 'a.svg?delay=100'; await wait(30); s() }</script>
+%% a.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>
+%% b.svg
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="60"/>
+= true 20 20
+= false 20 20
+= false 20 20
+= true 40 60
+= true 0 0
+= false 0 0
+@@ design-mode
+<iframe id=f></iframe><script>var d = $('f').contentDocument; d.designMode = 'on'; d.body.innerHTML = 'abc'; $('f').contentWindow.focus(); d.getSelection().collapse(d.body, 0);
+t(d.execCommand('insertText', false, 'z'), d.body.innerHTML, d.body.isContentEditable, d.body.contentEditable);
+d.getSelection().selectAllChildren(d.body); t(d.execCommand('bold'), d.body.innerHTML, d.queryCommandState('bold'));
+d.designMode = 'off'; t(d.execCommand('insertText', false, 'n'), d.body.innerHTML, d.body.isContentEditable)</script>
+= true zabc true inherit
+= true <b>zabc</b> true
+= false <b>zabc</b> false
+@@ computed-names
+<p id=a>x<script>var s = getComputedStyle($('a')), n = [].slice.call(s);
+t(['background', 'font', 'gap', 'mask', 'outline', 'place-items'].filter(function (p) { return n.indexOf(p) >= 0 }).join() || 'none', new Set(n).size === n.length, n.indexOf('background-color') >= 0, s.font !== '')</script>
+= none true true true
+@@ computed-background
+<p id=a style="background:red">x<p id=b style="background:linear-gradient(red,blue) 10px 20%/auto 5px no-repeat, none fixed content-box, #0f08">x<p id=c>x<script>
+t(css('a', 'background')); t(css('b', 'background')); t(css('c', 'background')); t(getComputedStyle($('a')).background === css('a', 'background'))</script>
+= rgb(255, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box
+= linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) no-repeat scroll 10px 20% / auto 5px padding-box border-box, none repeat fixed 0% 0% / auto content-box content-box, rgba(0, 255, 0, 0.533) none repeat scroll 0% 0% / auto padding-box border-box
+= rgba(0, 0, 0, 0) none repeat scroll 0% 0% / auto padding-box border-box
+= true
+@@ fixed-in-frame http
+<iframe id=f height=100 srcdoc="<div style='height:900px'></div><div id=x style='position:fixed;top:50px;height:10px'>x</div><p id=y>y"></iframe><div style=height:3000px></div><script>onload = function () { var d = $('f').contentDocument;
+$('f').style.marginTop = '1000px'; d.getElementById('x').scrollIntoView(); t(scrollY); d.getElementById('y').scrollIntoView(); t(scrollY > 900) }</script>
+= 0
+= true
+@@ transition-long-list http
+<p id=a style="transition:a1 1s,a2 1s,a3 1s,a4 1s,a5 1s,a6 1s,a7 1s,a8 1s,a9 1s,b1 1s,b2 1s,b3 1s,b4 1s,b5 1s,b6 1s,b7 1s,b8 1s,b9 1s,c1 1s,c2 1s,c3 1s,c4 1s,width 1s;width:10px">x<script>onload = function () { requestAnimationFrame(function () { $('a').offsetWidth; $('a').style.width = '500px';
+t($('a').offsetWidth < 100, document.getAnimations().length) }) }</script>
+= true 1
+@@ supports-font
+<script>['font-tech(color-COLRv1)', 'font-tech(variations)', 'font-tech(color-SVG)', 'font-tech(color-COLRv0, variations)', 'font-tech("variations")', 'font-tech()', 'font-format(woff2)', 'font-format("woff2")', 'font-format(svg)', 'font-format()', 'font-format(a b)', 'not font-format(svg)', 'font-format(woff2) and (color:red)'].forEach(function (s) { t(s, CSS.supports(s)) })</script>
+= font-tech(color-COLRv1) true
+= font-tech(variations) true
+= font-tech(color-SVG) false
+= font-tech(color-COLRv0, variations) false
+= font-tech("variations") false
+= font-tech() false
+= font-format(woff2) true
+= font-format("woff2") false
+= font-format(svg) false
+= font-format() false
+= font-format(a b) false
+= not font-format(svg) true
+= font-format(woff2) and (color:red) true
+@@ bidi-override
+<style>div { white-space: pre } .r { unicode-bidi: bidi-override; direction: rtl }</style><div>mail: <span class=r id=a>moc.elpmaxe@ofni</span> or</div><div class=r id=b style="float:left">olleh 12</div><br clear=all><div><p class=r id=c style="margin:0;width:max-content">a<i id=d>b</i>cd</p></div><div dir=rtl>אב <span id=e style="unicode-bidi:embed;direction:ltr">+1 (55) 2</span></div><div>ab <span id=f style="unicode-bidi:embed;direction:rtl">אב 12!</span> cd</div>
+<script>['a', 'b', 'c', 'd', 'e', 'f'].forEach(function (i) { var n = $(i).firstChild, r = document.createRange(), o = []; for (var k = 0; k < n.length; k++) { r.setStart(n, k); r.setEnd(n, k + 1); o.push(r.getBoundingClientRect().x) }
+t(i, o.map(function (x) { return o.filter(function (y) { return y < x }).length }).join(' ')) }); t($('d').getBoundingClientRect().x > 15)</script>
+= a 15 14 13 12 11 10 9 8 7 6 5 4 3 2 1 0
+= b 7 6 5 4 3 2 1 0
+= c 0
+= d 0
+= e 0 1 2 3 4 5 6 7 8
+= f 5 4 3 1 2 0
+= true
+@@ table-rowspan
+<style>table{border-spacing:0}td{padding:0;width:20px;height:10px}</style>
+<table id=a><thead><tr><td rowspan=2>a<td>b</thead><tbody><tr><td id=a1>c<td>d</tbody></table>
+<table id=b><tr><td rowspan=0 id=b0><td><tr><td id=b1><tr><td id=b2></table>
+<table id=c><tr><td><td rowspan=2 id=c0><tr><td colspan=2 id=c1><td id=c2></table>
+<table id=d style="border-collapse:collapse"><tr><td rowspan=70000 id=d0><td><tr><td id=d1></table>
+<script>function at(t,c){t=$(t).getBoundingClientRect();c=$(c).getBoundingClientRect();return [c.left-t.left,c.width,(c.top-t.top)/(c.height||1)].join()}
+t($('a').offsetWidth, at('a','a1').split(',')[0]); t(at('b','b0'), at('b','b1'), at('b','b2'), $('b').offsetHeight==$('b0').offsetHeight);
+t(at('c','c0'), at('c','c1'), at('c','c2'), $('c').offsetWidth); t($('d').offsetHeight==$('d0').offsetHeight, at('d','d1'))</script>
+= 40 0
+= 0,20,0 20,20,1 20,20,2 true
+= 20,20,0 0,40,1 40,20,1 60
+= true 20,20,1
+@@ caption-widens-table
+<table id=a style="width:20px"><caption><div style="width:90px;height:5px"></div></caption><tr><td>a</table>
+<table id=b style="width:20px;table-layout:fixed"><caption><div style="width:90px;height:5px"></div></caption><tr><td>a</table>
+<div style="width:50px"><table id=c><caption><div style="width:90px;height:5px"></div></caption><tr><td>a</table></div>
+<script>t($('a').offsetWidth, $('b').offsetWidth, $('c').offsetWidth)</script>
+= 90 90 90
+@@ smooth-scrolls-together
+<style>div.s{width:100px;height:100px;overflow:auto}div.s>div{height:3000px}</style><div class=s id=a><div></div></div><div class=s id=b><div></div></div>
+<script>onload = function () {
+  $('a').scrollTo({top: 900, behavior: 'smooth'}); $('b').scrollTo({top: 900, behavior: 'smooth'}); t($('a').scrollTop, $('b').scrollTop);
+  setTimeout(function () { t($('a').scrollTop < 900, $('b').scrollTop < 900); }, 60); }</script>
+= 0 0
+= true true
+@@ popover-attribute-changed
+<div id=a popover>a</div><div id=c popover=manual>c</div><script>
+['a', 'c'].forEach(function (x) { $(x).ontoggle = function (e) { t(x, e.oldState, e.newState); }; $(x).onbeforetoggle = function (e) { t(x, 'before', e.newState); }; });
+$('a').showPopover(); $('a').removeAttribute('popover'); t($('a').matches(':popover-open'));
+$('c').showPopover(); $('c').popover = 'manual'; t($('c').matches(':popover-open')); $('c').popover = 'auto'; t($('c').matches(':popover-open'));</script>
+= a before open
+= a before closed
+= false
+= c before open
+= true
+= c before closed
+= false
+= a closed closed
+= c closed closed
+@@ filter-many-functions
+<div id=a style="filter:brightness(1) contrast(1) saturate(1) invert(0) opacity(1) sepia(0) blur(1px) grayscale(0) brightness(2) contrast(3)">x</div>
+<script>t(css('a', 'filter'))</script>
+= brightness(1) contrast(1) saturate(1) invert(0) opacity(1) sepia(0) blur(1px) grayscale(0) brightness(2) contrast(3)
+@@ card-flip
+<style>.s{position:relative;width:100px;height:30px;perspective:600px}.c{width:100%;height:100%;position:relative;transform-style:preserve-3d}.f{position:absolute;inset:0;backface-visibility:hidden}.b{transform:rotateY(180deg)}</style><div class=s><div class=c id=c0 style=""><div class=f id=f0 style="">f</div><div class="f b" id=b0 style="">b</div></div></div><div class=s><div class=c id=c1 style="transform:rotateY(180deg)"><div class=f id=f1 style="">f</div><div class="f b" id=b1 style="">b</div></div></div><div class=s><div class=c id=c2 style="transform:rotateY(60deg)"><div class=f id=f2 style="">f</div><div class="f b" id=b2 style="">b</div></div></div><div class=s><div class=c id=c3 style="transform:rotateY(120deg)"><div class=f id=f3 style="">f</div><div class="f b" id=b3 style="">b</div></div></div><div class=s><div class=c id=c4 style="transform:rotateY(180deg);transform-style:flat"><div class=f id=f4 style="">f</div><div class="f b" id=b4 style="">b</div></div></div><div class=s><div class=c id=c5 style="transform:rotateX(180deg)"><div class=f id=f5 style="">f</div><div class="f b" id=b5 style="transform:rotateX(180deg)">b</div></div></div><div class=s><div class=c id=c6 style="transform:scaleX(-1)"><div class=f id=f6 style="">f</div><div class="f b" id=b6 style="">b</div></div></div><div class=s><div class=c id=c7 style="rotate:y 180deg"><div class=f id=f7 style="">f</div><div class="f b" id=b7 style="">b</div></div></div><div class=s><div class=c id=c8 style=""><div class=f id=f8 style="transform:scaleX(-1)">f</div><div class="f b" id=b8 style="transform:scaleX(-1) rotateY(180deg)">b</div></div></div><div class=s><div class=c id=c9 style="transform:rotateY(360deg)"><div class=f id=f9 style="">f</div><div class="f b" id=b9 style="">b</div></div></div><div class=s><div class=c id=c10 style="transform:rotateY(180deg)"><div class=f id=f10 style="">f</div><div class="f b" id=b10 style=""><i id=i style=position:relative>z</i></div></div></div><div class=s><div class=c id=c11 style=""><div class=f id=f11 style="">f</div><div class="f b" id=b11 style="transform:matrix3d(-1,0,0,0,0,1,0,0,0,0,-1,0,0,0,0,1)">b</div></div></div><div class=s><div class=c id=c12 style="transform:rotateY(180deg);opacity:.5"><div class=f id=f12 style="">f</div><div class="f b" id=b12 style="">b</div></div></div><div class=s><div class=c id=c13 style="transform:rotateY(180deg);overflow:hidden"><div class=f id=f13 style="">f</div><div class="f b" id=b13 style="">b</div></div></div><script>function at(i) { var r = $('c' + i).parentNode.getBoundingClientRect(), e = document.elementFromPoint(50, r.y + 15); return e ? e.id || e.className : 'none' }
+var o = []; for (var i = 0; i < 14; i++) o.push(at(i)); t(o.join(' '));
+t(document.elementFromPoint(3, $('i').parentNode.parentNode.parentNode.getBoundingClientRect().y + 8).id); t(css('f0', 'backface-visibility'), css('c0', 'transform-style'), css('c4', 'transform-style'), css('c0', 'backface-visibility'), css('i', 'backface-visibility'));
+$('c0').style.transform = 'rotateY(180deg)'; t(at(0)); $('c0').style.transform = 'rotateY(10deg)'; t(at(0)); $('f0').style.backfaceVisibility = 'visible'; $('c0').style.transform = 'rotateY(180deg)'; $('b0').style.display = 'none'; t(at(0));
+['hidden', 'visible', 'inherit', 'none'].forEach(function (v) { t(v, CSS.supports('backface-visibility', v), CSS.supports('-webkit-backface-visibility', v)) }); ['flat', 'preserve-3d', 'none'].forEach(function (v) { t(v, CSS.supports('transform-style', v), CSS.supports('-webkit-transform-style', v)) })</script>
+= f0 b1 f2 b3 f4 b5 f6 b7 f8 f9 b10 f11 f12 f13
+= i
+= hidden preserve-3d flat visible visible
+= b0
+= f0
+= f0
+= hidden true true
+= visible true true
+= inherit true true
+= none false false
+= flat true true
+= preserve-3d true true
+= none false false
+@@ preserve-3d-contains
+<div style="transform-style:preserve-3d;margin:20px;height:5px;width:50px"><div id=c style="position:fixed;top:0;left:0">x</div></div><div style="transform-style:flat;margin:20px;height:5px"><div id=d style="position:fixed;top:0;left:0">x</div></div><div style="backface-visibility:hidden;margin:20px;height:5px"><div id=e style="position:fixed;top:0;left:0">x</div></div><script>t(['c','d','e'].map(function(i){var r=$(i).getBoundingClientRect();return r.x+','+r.y}).join(' '))</script>
+= 20,20 0,0 0,0

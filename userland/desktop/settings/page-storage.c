@@ -6,14 +6,14 @@
  */
 
 /*
- * The Storage page's analysis and Trash cards (ws089-p023), under the
- * disks' cards (page-look.c):
+ * The Storage page's analysis and Trash cards, under the disks' cards
+ * (page-look.c):
  *
  *   Folder use  Analyze (Stop while it counts) and Up, the folder analysed,
  *               what is counted so far, and the folders in it the largest
  *               first, each with a bar; a click on a folder analyses it.
  *   Trash       its size, and Empty Trash, which asks to be confirmed.
- *   Recent items  Keep recent items (q824, WS148 p001, in the git history): the
+ *   Recent items  Keep recent items: the
  *               desktop's list of the files applications opened, which
  *               Files shows as Recents; off empties the list and stops it.
  */

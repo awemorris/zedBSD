@@ -957,6 +957,12 @@ and pixels, the pixels copied out of the shared file, and it does not use a
 page size outside the protocol's range. The reader checks every request and
 ends on one that is not as the protocol says.
 
+The browser also asks the reader for a page's links and text. It takes the
+boxes, the pages and the URIs (printable ASCII only, one after another) after
+checking each one against the protocol's ranges. A reader that fails at these
+is ended and the document is not asked for them again, and its pages go on
+being drawn; it writes neither a URI nor a character of the document to a log.
+
 The boundary keeps a PDF that takes over the reader away from the user's files,
 cookies and network. It does not judge how that PDF itself looks, and it does
 not keep it from using processor time and memory up to the limits.

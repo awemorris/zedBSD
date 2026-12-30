@@ -89,7 +89,7 @@ static int box_own_effects(struct layout_tree *tree, struct css_style *style);
 static int box_own_shape(struct layout_tree *tree, const struct css_shape **shape);
 static int box_find_layer_images(struct layout_tree *tree, struct layout_box *box);
 static int box_font_memo_holds(const struct layout_font_memo *memo, uint64_t serial, const struct css_style *style, int default_face);
-static int box_font_unkerned(const struct css_style *style);
+static int box_font_feature(const struct css_style *style, const char *name);
 static int box_own_rooms(struct layout_tree *tree, struct layout_box *box, struct css_style *style);
 static int box_intrinsic_unit(int unit);
 static int box_writable(const struct css_style *style, const struct dom_node *node, const struct layout_box *parent, int replaced, int out_of_flow, int floating, int atomic);
@@ -1373,6 +1373,47 @@ layout_is_positioned(
 	return 0;
 }
 
+/*
+ * Tells whether a box and what is in it are neither painted nor hit: hidden
+ * with its anchor, or turned away with its backface hidden.  A side is
+ * turned away by its own transform and by those of the boxes above it that
+ * keep the depth of their children (preserve-3d), up to the first one that
+ * does not.
+ * https://drafts.csswg.org/css-transforms-2/#backface-visibility-property
+ */
+int
+layout_box_unseen(
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+	int facing;
+
+	/* position-visibility hides it. */
+	if (box->anchor_hidden)
+		return 1;
+
+	/* Most boxes show whatever side faces the viewer. */
+	if (!box->style->backface_hidden)
+		return 0;
+
+	/* Only a box that takes a transform has a side. */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED)
+		return 0;
+
+	/* Its own turn, and the turns of the elements above that keep its depth (an anonymous box has no style of its own to say). */
+	facing = css_transform_facing(box->style);
+	for (up = box->parent; up != NULL; up = up->parent) {
+		if (!up->node_element)
+			continue;
+		if (!css_style_preserves_3d(up->style))
+			break;
+		facing *= css_transform_facing(up->style);
+	}
+
+	/* A side turned away shows nothing. */
+	return facing < 0;
+}
+
 /* Tells whether a box is the containing block of the boxes out of the flow inside it: a positioned box (an inline one too) or one with a transform. */
 int
 layout_contains_absolute(
@@ -1607,12 +1648,33 @@ layout_paint_map(
 	return 1;
 }
 
-/* Tells whether a map only scales along the axes, by factors that are not negative. */
+/*
+ * Tells whether a box's map is painted by scaling its items one by one: it
+ * scales along the axes, by factors that are not negative.  The glyphs of a
+ * text have one size for both axes, so a box with something inside takes that
+ * way only with about the same factor on both; the others are painted as a
+ * turned box is, as a picture that is mapped.
+ */
 int
 layout_paint_map_plain(
+	const struct layout_box *box,
 	const struct layout_paint_map *map)
 {
-	return fabsf(map->b) < 1e-5f && fabsf(map->c) < 1e-5f && map->a >= 0.0f && map->d >= 0.0f;
+	float larger;
+
+	/* A turn, a skew or a mirror. */
+	if (fabsf(map->b) >= 1e-5f || fabsf(map->c) >= 1e-5f)
+		return 0;
+	if (map->a < 0.0f || map->d < 0.0f)
+		return 0;
+
+	/* Two factors, over something that may be text. */
+	larger = fmaxf(map->a, map->d);
+	if (box->first_child != NULL && fabsf(map->a - map->d) > 0.01f * larger)
+		return 0;
+
+	/* Succeeded: a plain scale. */
+	return 1;
 }
 
 /*
@@ -1630,7 +1692,7 @@ layout_paint_scale(
 {
 	struct layout_paint_map map;
 
-	if (!layout_paint_map(box, &map) || !layout_paint_map_plain(&map))
+	if (!layout_paint_map(box, &map) || !layout_paint_map_plain(box, &map))
 		return 0;
 	*scale_x = map.a;
 	*scale_y = map.d;
@@ -2336,6 +2398,12 @@ layout_measure_font(
 	if (font->language != CSS_LANGUAGE_DEFAULT)
 		picked->japanese = font->language == CSS_LANGUAGE_JAPANESE;
 
+	/* The units are of the adjusted size; the ratio of a face is asked of it with none. */
+	if (font->measure != CSS_FONT_MEASURE_ASPECT) {
+		picked->font_adjust_metric = font->font_adjust_metric;
+		picked->font_adjust = font->font_adjust;
+	}
+
 	/* The families of the list the page's web fonts have draw before the default face, a generic family (NULL) being it. */
 	if (text_family_count(text) != 0) {
 		for (index = 0; index < font->family_count; index++) {
@@ -2343,7 +2411,7 @@ layout_measure_font(
 			if (((font->family_generics >> index) & 1U) != 0)
 				families[index] = NULL;
 		}
-		(void)text_select_families(text, scope, families, (size_t)font->family_count, font->weight, font->italic, picked, NULL);
+		(void)text_select_families(text, scope, families, (size_t)font->family_count, NULL, font->weight, font->italic, picked, NULL);
 	}
 }
 
@@ -2417,6 +2485,9 @@ layout_font_measure(
 		if (error == 0)
 			return (float)metrics.ascent;
 		break;
+	case CSS_FONT_MEASURE_ASPECT:
+		/* The ratio of the face that gives the font's measures. */
+		return text_face_aspect(text, picked.face, font->font_adjust_metric);
 	case CSS_FONT_MEASURE_IDEOGRAPH:
 		/* The advance of the ideograph, from the face that has it. */
 		error = text_glyph(text, &picked, 0x6c34U, 0, &glyph);
@@ -2460,43 +2531,78 @@ box_font_memo_holds(
 	    memo->italic != style->font_italic || memo->default_face != default_face)
 		return 0;
 	for (index = 0; index < style->family_count; index++) {
-		if (memo->families[index] != style->families[index])
+		if (memo->families[index] != style->families[index] || memo->palettes[index] != style->font_palettes[index])
 			return 0;
 	}
 	return 1;
 }
 
-/* Tells whether a style sets its text without kerning: font-feature-settings names 'kern' as off, or font-kerning is none and it does not name it. */
+/*
+ * Reads what font-feature-settings says of a feature, whose tag is given in
+ * its quotes: the first digit of its value, 1 when it has none, and -1 when
+ * the feature is not named.
+ */
 static int
-box_font_unkerned(
-	const struct css_style *style)
+box_font_feature(
+	const struct css_style *style,
+	const char *name)
 {
-	static const char name[] = "\"kern\"";
 	const struct vm_string *settings;
+	size_t length;
 	size_t at;
 	size_t index;
 
 	/* The last setting of the feature counts; its value is after a space (none: 1). */
 	settings = style->font_feature_settings;
-	at = 0;
-	if (settings != NULL)
-		at = settings->length;
-	while (at > 0) {
-		at--;
-		for (index = 0; index < sizeof(name) - 1U; index++) {
-			if (at + index >= settings->length || vm_string_at(settings, at + index) != (uint16_t)name[index])
+	if (settings == NULL)
+		return -1;
+	length = strlen(name);
+	for (at = settings->length; at > 0; at--) {
+		for (index = 0; index < length; index++) {
+			if (at - 1U + index >= settings->length || vm_string_at(settings, at - 1U + index) != (uint16_t)name[index])
 				break;
 		}
-		if (index < sizeof(name) - 1U)
+		if (index < length)
 			continue;
-		index += at;
+		index += at - 1U;
 		if (index + 1U >= settings->length || vm_string_at(settings, index) != ' ')
-			return 0;
-		return vm_string_at(settings, index + 1U) == '0';
+			return 1;
+		return (int)vm_string_at(settings, index + 1U) - '0';
 	}
 
-	/* The property's word. */
-	return style->font_kerning == CSS_FONT_KERNING_NONE;
+	/* The feature is not named. */
+	return -1;
+}
+
+/*
+ * Gives a font what its style asks of it beyond the choice of a face: whether its pairs are not kerned, whether its
+ * full-width glyphs take the room of their ink, and its size adjustment.
+ */
+void
+layout_font_features(
+	const struct css_style *style,
+	struct text_font *font)
+{
+	int kern;
+	int palt;
+
+	/* font-size-adjust, whose metrics the style and the text count alike (css_font_adjust, text_font_adjust). */
+	font->font_adjust_metric = style->font_adjust_metric;
+	font->font_adjust = style->font_adjust;
+
+	/* What the style names goes before font-kerning. */
+	kern = box_font_feature(style, "\"kern\"");
+	font->no_kern = TEXT_KERN_ALL;
+	if (kern == 0)
+		font->no_kern = TEXT_KERN_NONE;
+	else if (kern < 0 && style->font_kerning == CSS_FONT_KERNING_NONE)
+		font->no_kern = TEXT_KERN_NONE;
+
+	/* The proportional alternates are of horizontal text. */
+	palt = box_font_feature(style, "\"palt\"");
+	font->palt = 0;
+	if (palt > 0 && style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+		font->palt = 1;
 }
 
 /*
@@ -2523,7 +2629,11 @@ layout_font_of(
 	text_select_font(tree->text, monospace, style->font_size, style->font_weight, font);
 	layout_font_language(style, font);
 	font->slant = style->font_italic;
-	font->no_kern = box_font_unkerned(style);
+	layout_font_features(style, font);
+
+	/* A vertical box, laid out as a horizontal one, has no proportional alternates across the line. */
+	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
+		font->palt = 0;
 
 	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (text_family_count(tree->text) == 0)
@@ -2536,7 +2646,7 @@ layout_font_of(
 		hash = (uintptr_t)style->family_count * 31U + (uintptr_t)style->font_weight * 7U + (uintptr_t)style->font_italic +
 		    (uintptr_t)font->default_face * 3U;
 		for (index = 0; index < style->family_count; index++)
-			hash = hash * 31U + ((uintptr_t)style->families[index] >> 4);
+			hash = hash * 31U + ((uintptr_t)style->families[index] >> 4) + (uintptr_t)style->font_palettes[index] * 5U;
 		memo = &tree->font_memo[(hash ^ (hash >> 12)) & (LAYOUT_FONT_MEMO - 1)];
 		if (box_font_memo_holds(memo, serial, style, font->default_face)) {
 			font->face = memo->face;
@@ -2549,13 +2659,15 @@ layout_font_of(
 		if (((style->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
-	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font, &serial);
+	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_palettes, style->font_weight, style->font_italic, font, &serial);
 
 	/* Remembered under the faces the pick was made under (picking may have opened one; another thread may open one after); a pick that could not grow the chain is not. */
 	if (memo != NULL && !(failed != 0 && font->composite == 0)) {
 		memo->serial = serial;
-		for (index = 0; index < style->family_count; index++)
+		for (index = 0; index < style->family_count; index++) {
 			memo->families[index] = style->families[index];
+			memo->palettes[index] = style->font_palettes[index];
+		}
 		memo->family_count = style->family_count;
 		memo->family_generics = style->family_generics;
 		memo->weight = (int)style->font_weight;
@@ -2603,12 +2715,22 @@ box_own_rooms(
 	struct css_track *rows;
 	const struct css_track *auto_columns;
 	const struct css_track *auto_rows;
+	int column_room;
+	int row_room;
 
-	/* The templates' tracks, with room for the repeats the layout puts in. */
-	columns = box_copy_tracks(tree, style->columns, style->column_count, CSS_TRACKS);
+	/* Room for the tracks the style has, one at least; layout_box_tracks_room makes more where the layout puts more in. */
+	column_room = style->column_count;
+	if (column_room < 1)
+		column_room = 1;
+	row_room = style->row_count;
+	if (row_room < 1)
+		row_room = 1;
+
+	/* The templates' tracks. */
+	columns = box_copy_tracks(tree, style->columns, style->column_count, column_room);
 	if (columns == NULL)
 		return ENOMEM;
-	rows = box_copy_tracks(tree, style->rows, style->row_count, CSS_TRACKS);
+	rows = box_copy_tracks(tree, style->rows, style->row_count, row_room);
 	if (rows == NULL)
 		return ENOMEM;
 
@@ -2629,12 +2751,88 @@ box_own_rooms(
 	/* The box and its style point at the copies. */
 	box->own_columns = columns;
 	box->own_rows = rows;
+	box->own_column_room = column_room;
+	box->own_row_room = row_room;
 	style->columns = columns;
 	style->rows = rows;
 	style->auto_columns = auto_columns;
 	style->auto_rows = auto_rows;
 
 	/* Succeeded: no tree box's style points at a shared value any more. */
+	return 0;
+}
+
+/*
+ * Makes room for count tracks in a box's own copy of its template's columns
+ * or rows.
+ *
+ * The tracks the style has stay.  A longer run comes from the tree's arena,
+ * and the box and its style point at it, so a pointer taken into the old run
+ * is taken again after this.  The box has copies of its own.  Returns 0 or
+ * ENOMEM.
+ */
+int
+layout_box_tracks_room(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	int columns,
+	int count)
+{
+	struct css_style *style;
+	struct css_track *tracks;
+	const struct css_track *old;
+	int held;
+	int room;
+	int used;
+
+	/* No template keeps more tracks than this. */
+	if (count > CSS_TRACKS)
+		count = CSS_TRACKS;
+
+	/* A run that holds them already stays. */
+	held = box->own_row_room;
+	if (columns)
+		held = box->own_column_room;
+	if (count <= held)
+		return 0;
+
+	/* Twice the room, or what is asked, so that a template that grows a little at a time is not copied at each step. */
+	room = held * 2;
+	if (room < count)
+		room = count;
+	if (room > CSS_TRACKS)
+		room = CSS_TRACKS;
+
+	/* The box's style and the tracks it has in the run. */
+	style = layout_style_w(tree, box);
+	if (style == NULL)
+		return ENOMEM;
+	old = box->own_rows;
+	used = style->row_count;
+	if (columns) {
+		old = box->own_columns;
+		used = style->column_count;
+	}
+	if (used > held)
+		used = held;
+
+	/* The longer run, holding them. */
+	tracks = box_copy_tracks(tree, old, used, room);
+	if (tracks == NULL)
+		return ENOMEM;
+
+	/* The box and its style point at it. */
+	if (columns) {
+		box->own_columns = tracks;
+		box->own_column_room = room;
+		style->columns = tracks;
+	} else {
+		box->own_rows = tracks;
+		box->own_row_room = room;
+		style->rows = tracks;
+	}
+
+	/* Succeeded: the run holds count tracks. */
 	return 0;
 }
 
@@ -2653,16 +2851,26 @@ layout_style_keep_tracks(
 {
 	struct css_track *columns;
 	struct css_track *rows;
+	int column_room;
+	int row_room;
 
 	/* A box with no copies of its own has tracks nobody writes: the copy may share them. */
 	if (box->own_columns == NULL)
 		return 0;
 
-	/* The copy's templates' tracks are copies of the box's, whole. */
-	columns = box_copy_tracks(tree, box->own_columns, CSS_TRACKS, CSS_TRACKS);
+	/* The copy holds the tracks its style has, one at least. */
+	column_room = copy->column_count;
+	if (column_room < 1)
+		column_room = 1;
+	row_room = copy->row_count;
+	if (row_room < 1)
+		row_room = 1;
+
+	/* The copy's templates' tracks are copies of the box's. */
+	columns = box_copy_tracks(tree, box->own_columns, copy->column_count, column_room);
 	if (columns == NULL)
 		return ENOMEM;
-	rows = box_copy_tracks(tree, box->own_rows, CSS_TRACKS, CSS_TRACKS);
+	rows = box_copy_tracks(tree, box->own_rows, copy->row_count, row_room);
 	if (rows == NULL)
 		return ENOMEM;
 	copy->columns = columns;
@@ -2693,11 +2901,11 @@ layout_box_put_tracks(
 	if (style == NULL)
 		return ENOMEM;
 
-	/* The kept tracks go into the box's copies (a kept copy that is the box's own is already there). */
+	/* The kept tracks go into the box's copies, whose room never shrinks (a kept copy that is the box's own is already there). */
 	if (kept->columns != box->own_columns && kept->columns != NULL)
-		memcpy(box->own_columns, kept->columns, (size_t)CSS_TRACKS * sizeof(*box->own_columns));
+		memcpy(box->own_columns, kept->columns, (size_t)kept->column_count * sizeof(*box->own_columns));
 	if (kept->rows != box->own_rows && kept->rows != NULL)
-		memcpy(box->own_rows, kept->rows, (size_t)CSS_TRACKS * sizeof(*box->own_rows));
+		memcpy(box->own_rows, kept->rows, (size_t)kept->row_count * sizeof(*box->own_rows));
 
 	/* The style points at the box's copies. */
 	style->columns = box->own_columns;
@@ -5065,9 +5273,21 @@ box_counter_format(
 	int error;
 	int remaining;
 
+	/* The decimal digits as those of another script, after the minus sign. */
+	if (counter_style >= CSS_COUNTER_STYLE_DIGITS) {
+		at = text->length;
+		error = box_append_decimal(text, value, 0);
+		for (; error == 0 && at < text->length; at++) {
+			if (text->data[at] >= '0' && text->data[at] <= '9')
+				text->data[at] = (uint16_t)(counter_style - CSS_COUNTER_STYLE_DIGITS + text->data[at] - '0');
+		}
+		return error;
+	}
+
 	switch (counter_style) {
 	case CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO:
-		return box_append_decimal(text, value, 2);
+		/* The sign counts among the two. */
+		return box_append_decimal(text, value, value < 0 ? 1 : 2);
 	case CSS_COUNTER_STYLE_LOWER_ROMAN:
 	case CSS_COUNTER_STYLE_UPPER_ROMAN:
 		if (value < 1 || value > 3999)
@@ -7821,6 +8041,8 @@ box_split_inline(
 	style->transform_set = 0;
 	style->transform_own = 0;
 	style->perspective.unit = CSS_UNIT_NONE;
+	style->transform_3d = 0;
+	style->backface_hidden = 0;
 	style->offset_rotate = 0.0f;
 	style->offset_rotate_fixed = 0;
 	style->offset_path = NULL;
@@ -8273,7 +8495,7 @@ box_table_column(
 
 	/* A column, or a group of no columns of its own. */
 	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP))
-		return box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span"));
+		return box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 	own = malloc(sizeof(*own));
 	if (own == NULL)
 		return ENOMEM;
@@ -8285,12 +8507,12 @@ box_table_column(
 		error = css_engine_compute(css, (struct dom_element *)child, style, own);
 		if (error != 0 || own->display != CSS_DISPLAY_TABLE_COLUMN)
 			continue;
-		error = box_table_column_add(tree, parent, &own->width, &style->width, layout_table_span((struct dom_element *)child, "span"));
+		error = box_table_column_add(tree, parent, &own->width, &style->width, layout_table_span((struct dom_element *)child, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 		count++;
 	}
 	free(own);
 	if (error == 0 && count == 0)
-		error = box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span"));
+		error = box_table_column_add(tree, parent, &style->width, NULL, layout_table_span(element, "span", 1, LAYOUT_TABLE_SPAN_MAX));
 	return error;
 }
 
@@ -8396,10 +8618,15 @@ box_anonymous_style(
 	style->font_italic = parent->font_italic;
 	style->font_style = parent->font_style;
 	style->font_oblique = parent->font_oblique;
+	style->font_adjust_metric = parent->font_adjust_metric;
+	style->font_adjust = parent->font_adjust;
+	style->font_palette = parent->font_palette;
+	style->font_palette_name = parent->font_palette_name;
 	style->generic_family = parent->generic_family;
 	memcpy(style->families, parent->families, sizeof(style->families));
 	style->family_count = parent->family_count;
 	style->family_generics = parent->family_generics;
+	memcpy(style->font_palettes, parent->font_palettes, sizeof(style->font_palettes));
 	style->language = parent->language;
 	style->line_height = parent->line_height;
 	style->text_align = parent->text_align;
@@ -8730,18 +8957,21 @@ box_marker_text(
 	counter_style = CSS_COUNTER_STYLE_DECIMAL;
 	if (style->list_style >= CSS_LIST_NUMBERED)
 		counter_style = css_counter_style_names[style->list_style - CSS_LIST_NUMBERED].style;
-	ideographic = counter_style >= CSS_COUNTER_STYLE_CJK_DECIMAL;
+	ideographic = counter_style >= CSS_COUNTER_STYLE_CJK_DECIMAL && counter_style < CSS_COUNTER_STYLE_DIGITS;
 	*tight = ideographic;
 
 	/* In a horizontal right-to-left list the marker is in its visual order: the period, the number, and a minus sign at the end. */
 	if (rtl && !ideographic) {
 		error = wb_units_append_code_point(text, '.');
-		if (error == 0 && number < 0 && number != INT_MIN && counter_style == CSS_COUNTER_STYLE_DECIMAL) {
-			error = box_append_decimal(text, -number, 0);
-			if (error == 0)
-				error = wb_units_append_code_point(text, '-');
-		} else if (error == 0) {
-			error = box_counter_format(text, number, counter_style);
+		if (error != 0)
+			return error;
+		length = text->length;
+		error = box_counter_format(text, number, counter_style);
+
+		/* The minus sign goes behind the digits, whatever the style they are of. */
+		if (error == 0 && text->length > length && text->data[length] == '-') {
+			memmove(&text->data[length], &text->data[length + 1U], (text->length - length - 1U) * sizeof(text->data[0]));
+			text->data[text->length - 1U] = '-';
 		}
 		return error;
 	}

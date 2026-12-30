@@ -61,8 +61,10 @@ int drv_i915_display_which(struct i915_display *display, uint32_t display_id, ui
 
 void drv_i915_display_output_back(struct i915_device *device);
 void drv_i915_display_output_fail_back(struct i915_device *device);
+void drv_i915_display_output_retime_back(struct i915_device *device);
 void drv_i915_display_output_lost(struct i915_device *device);
 int drv_i915_display_output_moved(const struct i915_display *display);
+int drv_i915_display_output_mode_moved(const struct i915_display *display);
 
 /* Detects the PCH and binds the display interrupt half in place of the interim hooks (before install). */
 void drv_i915_display_irq_prepare(struct i915_device *device);

@@ -59,6 +59,9 @@
 #define PH_APPLICATION		"photos"
 #define PH_CACHE		"keiland/photos"
 
+/* The program that shows a photo's file in its folder. */
+#define PH_FILES		KEILAND_BINDIR "/files"
+
 /*
  * The window's state: the application, the window and its input, the
  * frame (its pixels, size and canvas), the text and the style, the view,
@@ -138,6 +141,7 @@ static const struct kl_menu_entry ph_menu[] = {
 	{ 9U, 6U, KL_MENU_ITEM_NORMAL, "Rotate Right", PH_ACTION_TURN_RIGHT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 10U, 6U, KL_MENU_ITEM_NORMAL, "Add to Album...", PH_ACTION_ALBUM, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 11U, 6U, KL_MENU_ITEM_NORMAL, "Slideshow", PH_ACTION_SLIDESHOW, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 14U, 6U, KL_MENU_ITEM_NORMAL, "Show in Files", PH_ACTION_SHOW, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 12U, 6U, KL_MENU_ITEM_NORMAL, "Back to Photos", PH_ACTION_BACK, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 13U, 6U, KL_MENU_ITEM_NORMAL, "Delete...", PH_ACTION_DELETE, KL_MENU_ROLE_NONE, 0U, 0U }
 };
@@ -147,8 +151,10 @@ static int ph_parse(int argc, char **argv, unsigned *width, unsigned *height, un
 static void ph_library_start(struct ph_window *photos);
 static void ph_media_results(struct ph_window *photos);
 static void ph_import_path(struct ph_window *photos, const char *source, int notice);
+static void ph_import_pictures(struct ph_window *photos);
 static void ph_delete_dialog(struct ph_window *photos, uint64_t now_us);
 static void ph_refresh(struct ph_window *photos);
+static void ph_show_file(struct ph_window *photos);
 static void ph_choose(struct ph_window *photos, unsigned purpose);
 static void ph_chooser_done(void *data, struct kl_file_chooser *chooser, unsigned result, const char *path, size_t filter);
 static void ph_chosen(struct ph_window *photos);
@@ -461,6 +467,27 @@ ph_import_path(
 	photos->dirty = 1;
 }
 
+/* Imports the home's Pictures folder, which needs no chooser. */
+static void
+ph_import_pictures(
+	struct ph_window *photos)
+{
+	char folder[PH_PATH_MAX];
+	const char *home;
+	int written;
+
+	/* The folder; without a home there is none. */
+	home = getenv("HOME");
+	if (home == NULL)
+		return;
+	written = snprintf(folder, sizeof(folder), "%s/Pictures", home);
+	if (written < 0 || (size_t)written >= sizeof(folder))
+		return;
+
+	/* The same import as a folder chosen. */
+	ph_import_path(photos, folder, 1);
+}
+
 /* Requests a fresh snapshot after preserving local metadata changes. */
 static void
 ph_refresh(
@@ -576,6 +603,40 @@ ph_media_results(
 		photos->media_again = 0;
 		ph_library_start(photos);
 	}
+}
+
+/* Shows the file of the photo shown whole, or chosen, in Files: its folder with the file selected. */
+static void
+ph_show_file(
+	struct ph_window *photos)
+{
+	struct kl_launch_options options;
+	struct ph_photo *list;
+	const char *arguments[3];
+	size_t count;
+	long photo;
+	int error;
+
+	/* The photo shown whole, else the one chosen. */
+	list = ph_photos(&count);
+	photo = photos->view.open;
+	if (photo < 0)
+		photo = photos->view.chosen;
+	if (photo < 0 || (size_t)photo >= count) {
+		ph_view_notice(&photos->view, "Select a photo to show in Files.", kl_clock_us());
+		return;
+	}
+
+	/* Files, on its own (its window is the compositor's to place). */
+	arguments[0] = PH_FILES;
+	arguments[1] = list[photo].path;
+	arguments[2] = NULL;
+	memset(&options, 0, sizeof(options));
+	options.argv = arguments;
+	error = kl_launch(photos->app, &options);
+	ph_log("SHOW photo=%ld error=%d", photo, error);
+	if (error != 0)
+		ph_view_notice(&photos->view, "Files could not be opened.", kl_clock_us());
 }
 
 /*
@@ -781,7 +842,9 @@ ph_loop(
 			/* An action of the menu, or input. */
 			if (event.input.kind == KL_WINDOW_ACTION) {
 				/* A pending confirmation cannot be retargeted by menu actions. */
-				if (photos->removing[0] == '\0' || event.input.code == PH_ACTION_QUIT)
+				if (event.input.code == PH_ACTION_SHOW)
+					ph_show_file(photos);
+				else if (photos->removing[0] == '\0' || event.input.code == PH_ACTION_QUIT)
 					ph_view_action(&photos->view, event.input.code, kl_clock_us());
 				photos->dirty = 1;
 			} else {
@@ -796,10 +859,11 @@ ph_loop(
 		if (moved)
 			photos->dirty = 1;
 		ph_marks(photos);
-		if (photos->view.import != 0U) {
+		if (photos->view.import == PH_ACTION_IMPORT_PICTURES)
+			ph_import_pictures(photos);
+		else if (photos->view.import != 0U)
 			ph_choose(photos, photos->view.import);
-			photos->view.import = 0;
-		}
+		photos->view.import = 0;
 
 		/* The import the chooser answered. */
 		ph_chosen(photos);
@@ -888,7 +952,7 @@ ph_input(
 
 	/* A press on a photo held and moved far enough drags the photo out of the window (ws189-p003); a release spends it. */
 	if (event->kind == KL_WINDOW_MOTION) {
-		photo = ph_view_drag_check(&photos->view, event->x, event->y);
+		photo = ph_view_drag_check(&photos->view, ph_units(photos->scale, event->x), ph_units(photos->scale, event->y));
 		if (photo >= 0) {
 			(void)pn_let_go(&photos->view.panes, photos->ui);
 			ph_drag_start(photos, photo);
@@ -1773,8 +1837,8 @@ ph_delete_dialog(
 	/* The confirmation covers both the managed file and its library entry. */
 	area.x = 0;
 	area.y = 0;
-	area.width = (int)photos->width;
-	area.height = (int)photos->height;
+	area.width = (int)photos->logical_width;
+	area.height = (int)photos->logical_height;
 	answer = kl_dialog(photos->ui, &photos->style, 100U, &area, "Delete media?", "Permanently delete this item from the library? The original import source is kept.", labels, 2);
 	if (answer < 0)
 		return;

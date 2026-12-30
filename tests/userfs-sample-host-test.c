@@ -46,6 +46,8 @@ struct ask {
 	uint64_t node2;
 	char name[64];
 	char name2[64];
+	uint32_t mode;
+	int64_t mtime;
 };
 
 /* Its answer. */
@@ -76,6 +78,8 @@ struct known {
 };
 
 int sample_main(int argc, char **argv);
+int __real_journal_copy(int source, const char *cache_path, const char *like, const struct timespec *mtime, char *temporary, size_t room);
+int __wrap_journal_copy(int source, const char *cache_path, const char *like, const struct timespec *mtime, char *temporary, size_t room);
 
 static unsigned test_checks;
 static unsigned test_failures;
@@ -88,6 +92,16 @@ static int test_socket = -1;		/* in the test: the other end */
 static pid_t daemon_pid;
 static rlim_t daemon_file_limit;	/* the most bytes a file of the next daemon may grow to; 0 is no limit */
 static char work[PATH_MAX];
+
+/* Where the daemon's copy back stops: nowhere, before the copy is made, or before it takes its place. */
+enum hold {
+	HOLD_NOWHERE,
+	HOLD_BEFORE_COPY,
+	HOLD_BEFORE_REPLACE
+};
+static enum hold hold_at;		/* of the next daemon */
+static int hold_reached[2];		/* the daemon says here that it stopped */
+static int hold_over[2];		/* and goes on after a byte from here */
 
 static struct known known[64];
 static unsigned known_count;
@@ -145,6 +159,37 @@ userfs_session_close(
 {
 	(void)session;
 	(void)close(daemon_socket);
+}
+
+/* Says that the copy back stopped, and waits until it may go on. */
+static void
+hold_here(void)
+{
+	char byte;
+
+	byte = 0;
+	if (write(hold_reached[1], &byte, 1U) != 1 || read(hold_over[0], &byte, 1U) != 1)
+		_exit(126);
+}
+
+/* The daemon's journal_copy(), which stops where the test wants it to. */
+int
+__wrap_journal_copy(
+	int source,
+	const char *cache_path,
+	const char *like,
+	const struct timespec *mtime,
+	char *temporary,
+	size_t room)
+{
+	int error;
+
+	if (hold_at == HOLD_BEFORE_COPY)
+		hold_here();
+	error = __real_journal_copy(source, cache_path, like, mtime, temporary, room);
+	if (hold_at == HOLD_BEFORE_REPLACE)
+		hold_here();
+	return error;
 }
 
 static int
@@ -220,6 +265,13 @@ userfs_session_serve(
 		break;
 	case USERFS_RENAME:
 		error = operations->rename(context, &call, ask.node, ask.name, ask.node2, ask.name2, 0U);
+		break;
+	case USERFS_SETATTR:
+		memset(&attr, 0, sizeof(attr));
+		attr.node = ask.node;
+		attr.mode = ask.mode;
+		attr.mtime = ask.mtime;
+		error = operations->setattr(context, &call, ask.node, ask.flags, &attr);
 		break;
 	case USERFS_OPEN:
 		error = operations->open(context, &call, ask.node, 7U, ask.flags);
@@ -665,6 +717,111 @@ test_times_after_release(void)
 	daemon_kill();
 }
 
+/* Sends a SETATTR of a mode, or of a modification time. */
+static void
+ask_setattr(
+	uint64_t node,
+	uint32_t flags,
+	uint32_t mode,
+	int64_t mtime,
+	struct userfs_attr *attr)
+{
+	struct ask ask;
+
+	memset(&ask, 0, sizeof(ask));
+	ask.kind = USERFS_SETATTR;
+	ask.flags = flags;
+	ask.node = node;
+	ask.mode = mode;
+	ask.mtime = mtime;
+	CHECK_EQ(ask_send(&ask, attr), 0);
+}
+
+/*
+ * What tar does after its last close: it may give the file its name, then its
+ * mode and its time.  The copy back of the RELEASE is still under way, and
+ * must not put the older ones back.
+ */
+static void
+test_attributes_during_release(
+	enum hold hold,
+	int renames,
+	const char *name)
+{
+	struct userfs_attr attr;
+	struct userfs_attr last;
+	struct stat status;
+	struct told told;
+	struct ask ask;
+	char path[PATH_MAX + 64];
+	char first[64];
+	char byte;
+	uint64_t node;
+
+	if (pipe(hold_reached) != 0 || pipe(hold_over) != 0)
+		give_up("pipe");
+	hold_at = hold;
+	daemon_start();
+
+	/* A file under its first name, written and closed. */
+	(void)snprintf(first, sizeof(first), "%s%s", name, renames != 0 ? ".part" : "");
+	CHECK_EQ(ask_daemon(USERFS_CREATE, USERFS_ROOT_NODE, first, 0U, &attr), 0);
+	node = attr.node;
+	ask_setattr(node, USERFS_SET_MODE, 0600U, 0, NULL);
+	CHECK_EQ(ask_daemon(USERFS_OPEN, node, "", 0U, &attr), 0);
+	CHECK_EQ(ask_daemon(USERFS_MODIFY, node, "", 0U, NULL), 0);
+	CHECK_EQ(ask_daemon(WRITE_LOCAL, node, "bytes", 0U, NULL), 0);
+	memset(&ask, 0, sizeof(ask));
+	ask.kind = USERFS_RELEASE;
+	ask.flags = USERFS_RELEASE_MODIFIED;
+	ask.node = node;
+	if (send(test_socket, &ask, sizeof(ask), 0) != (ssize_t)sizeof(ask))
+		give_up("send");
+	if (read(hold_reached[0], &byte, 1U) != 1)
+		give_up("the copy back");
+
+	/* The changes made in the meantime. */
+	if (renames != 0)
+		CHECK_EQ(ask_rename(USERFS_ROOT_NODE, first, USERFS_ROOT_NODE, name), 0);
+	ask_setattr(node, USERFS_SET_MODE, 0640U, 0, NULL);
+	ask_setattr(node, USERFS_SET_MTIME, 0U, 1577934240, &last);
+	CHECK_EQ(last.mode & 0777U, 0640U);
+	CHECK_EQ(last.mtime, 1577934240);
+	CHECK_EQ(last.size, 5U);
+
+	/* The copy back ends. */
+	sleep_ms(30L);
+	if (write(hold_over[1], &byte, 1U) != 1)
+		give_up("write");
+	if (recv(test_socket, &told, sizeof(told), 0) != (ssize_t)sizeof(told))
+		give_up("recv");
+
+	/* The daemon goes on answering what it answered last. */
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, node, "", 0U, &attr), 0);
+	CHECK_EQ(attr.size, 5U);
+	CHECK_EQ(attr.mode & 0777U, 0640U);
+	CHECK_EQ(attr.mtime, 1577934240);
+	CHECK_EQ(attr.mtime_nsec, 0U);
+	CHECK_EQ(attr.ctime, last.ctime);
+	CHECK_EQ(attr.ctime_nsec, last.ctime_nsec);
+	CHECK_EQ(number_of(USERFS_ROOT_NODE, name), node);
+
+	/* The source has it all, and nothing else is left there. */
+	(void)snprintf(path, sizeof(path), "%s/source/%s", work, name);
+	CHECK_EQ(stat(path, &status), 0);
+	CHECK_EQ(status.st_size, 5);
+	CHECK_EQ(status.st_mode & 0777U, 0640U);
+	CHECK_EQ(status.st_mtim.tv_sec, 1577934240);
+	CHECK_EQ(status.st_mtim.tv_nsec, 0);
+
+	hold_at = HOLD_NOWHERE;
+	daemon_kill();
+	(void)close(hold_reached[0]);
+	(void)close(hold_reached[1]);
+	(void)close(hold_over[0]);
+	(void)close(hold_over[1]);
+}
+
 /* A daemon does not keep the directory it was started in, which may be in its own mount. */
 static void
 test_leaves_directory(void)
@@ -929,6 +1086,10 @@ main(void)
 
 	test_numbers_after_takeover();
 	test_times_after_release();
+	test_attributes_during_release(HOLD_BEFORE_COPY, 0, "early");
+	test_attributes_during_release(HOLD_BEFORE_REPLACE, 0, "late");
+	test_attributes_during_release(HOLD_BEFORE_COPY, 1, "early-renamed");
+	test_attributes_during_release(HOLD_BEFORE_REPLACE, 1, "late-renamed");
 	test_leaves_directory();
 	test_numbers_kept();
 	test_numbers_of_odd_names();

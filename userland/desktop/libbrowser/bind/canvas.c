@@ -452,6 +452,13 @@ static const struct vec_matrix canvas_path_identity = { 1.0f, 0.0f, 0.0f, 1.0f, 
 static const struct canvas_native canvas_natives[] = {
 	{ "canvasReset", 1, canvas_native_reset },
 	{ "canvasHeld", 1, canvas_native_held },
+	{ "canvasPlaced", 1, bind_canvas_placed },
+	{ "canvasElement", 1, bind_canvas_element },
+	{ "canvasAway", 1, bind_canvas_away },
+	{ "canvasPicture", 1, bind_canvas_away_picture },
+	{ "canvasPut", 5, bind_canvas_put },
+	{ "canvasNote", 1, bind_canvas_note },
+	{ "setCanvasHook", 1, bind_canvas_set_hook },
 	{ "canvasRead", 6, canvas_native_read },
 	{ "canvasWrite", 10, canvas_native_write },
 	{ "canvasAttributes", 1, canvas_native_attributes },
@@ -4562,7 +4569,7 @@ canvas_text_font(
 			families[count] = NULL;
 		count++;
 	}
-	(void)text_select_families(system, scope, families, count, state->font.weight, state->font.italic, font, NULL);
+	(void)text_select_families(system, scope, families, count, NULL, state->font.weight, state->font.italic, font, NULL);
 	return 0;
 }
 

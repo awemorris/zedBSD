@@ -1067,3 +1067,18 @@ X	TrustedHTML	lazy	illegal	wrap
 R	TrustedHTML	object
 M	TrustedHTML	toJSON	script:trusted-types
 M	TrustedHTML	toString	script:trusted-types
+
+# URLPattern: the script group "url-pattern" (bind/surface-js/url-pattern.js).
+X	URLPattern	lazy	script:url-pattern	wrap
+R	URLPattern	object
+M	URLPattern	protocol	script:url-pattern
+M	URLPattern	username	script:url-pattern
+M	URLPattern	password	script:url-pattern
+M	URLPattern	hostname	script:url-pattern
+M	URLPattern	port	script:url-pattern
+M	URLPattern	pathname	script:url-pattern
+M	URLPattern	search	script:url-pattern
+M	URLPattern	hash	script:url-pattern
+M	URLPattern	hasRegExpGroups	script:url-pattern
+M	URLPattern	exec	script:url-pattern
+M	URLPattern	test	script:url-pattern

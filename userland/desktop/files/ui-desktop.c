@@ -1594,7 +1594,7 @@ desktop_open(
 
 	/* A file opens with its default way. */
 	if (entry->folder == 0) {
-		fm_open_entry(app, index, 0);
+		fm_open_entry(app, index, -1);
 		return;
 	}
 

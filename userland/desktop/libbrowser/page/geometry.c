@@ -196,9 +196,6 @@ static int geometry_skipped(struct page *page, const struct dom_node *node, cons
 static const struct layout_tree *geometry_unskipped_tree(struct page *page, const struct layout_box *holder);
 static const struct layout_box *geometry_unskipped_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *geometry_unskipped_box(struct page *page, const struct dom_node *node);
-static int geometry_anchor_find(const struct layout_box *box, const double view[4], int depth, const struct dom_node **found);
-static uint64_t geometry_anchor_path(const struct layout_box *box);
-static uint64_t geometry_anchor_mix(uint64_t hash, const void *bytes, size_t count);
 static void geometry_scroll_place(struct page *page, double x, double y, int laid_out);
 static void geometry_scroll_keep(struct page *page);
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
@@ -2228,7 +2225,7 @@ page_auto_anchor(
 	struct page_anchor *anchor)
 {
 	const struct layout_box *box;
-	double view[4];
+	layout_unit view[4];
 
 	/* None for a page at its top, or one not laid out yet. */
 	anchor->node = NULL;
@@ -2242,13 +2239,15 @@ page_auto_anchor(
 		return;
 
 	/* What the viewport shows. */
-	view[0] = page->scroll_x;
-	view[1] = page->scroll_y;
-	view[2] = page->scroll_x + page->viewport_width;
-	view[3] = page->scroll_y + page->viewport_height;
-	(void)geometry_anchor_find(page->layout.root, view, 0, &anchor->node);
-	if (anchor->node == NULL)
+	view[0] = layout_from_px((float)page->scroll_x);
+	view[1] = layout_from_px((float)page->scroll_y);
+	view[2] = view[0] + (layout_unit)page->viewport_width * LAYOUT_UNIT;
+	view[3] = view[1] + (layout_unit)page->viewport_height * LAYOUT_UNIT;
+	box = NULL;
+	(void)layout_anchor_find(page->layout.root, view, 0, &box);
+	if (box == NULL)
 		return;
+	anchor->node = box->node;
 
 	/* Its top, of the box the next layout is asked for, and what of the styles would make a move the page's own. */
 	box = geometry_first_box(page, anchor->node);
@@ -2256,126 +2255,8 @@ page_auto_anchor(
 		anchor->node = NULL;
 	} else {
 		anchor->top = box->y;
-		anchor->path = geometry_anchor_path(box);
+		anchor->path = layout_anchor_path(box, NULL);
 	}
-}
-
-/*
- * Finds the first element in tree order whose box is wholly below the top of the viewport and meets it, or the innermost one
- * that crosses the top before it, among the boxes below a box.  Reports 1 once one below the top is found.
- */
-static int
-geometry_anchor_find(
-	const struct layout_box *box,
-	const double view[4],
-	int depth,
-	const struct dom_node **found)
-{
-	const struct layout_box *child;
-	double edges[4];
-	int own;
-	int ended;
-
-	/* A tree deeper than the layout builds to has no more. */
-	if (box == NULL || depth > LAYOUT_DEPTH_MAX)
-		return 0;
-
-	/* Each child, but for what stays with the viewport and what opts out of anchoring (overflow-anchor: none, and all inside). */
-	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->style == NULL || child->style->position == CSS_POSITION_FIXED || child->style->position == CSS_POSITION_STICKY)
-			continue;
-		if (child->node_element && child->style->overflow_anchor == CSS_OVERFLOW_ANCHOR_NONE)
-			continue;
-
-		/* An element's own box that meets the viewport is the one unless one inside it is nearer (not one whose content is skipped: its size is a guess). */
-		own = child->node != NULL && !child->auto_skipped && geometry_own_place(child);
-		if (own) {
-			geometry_edges_of(child, 0, edges);
-			if (edges[2] > edges[0] && edges[3] > edges[1] && edges[0] < view[2] && edges[2] > view[0] && edges[1] < view[3] && edges[3] > view[1]) {
-				*found = child->node;
-				if (edges[1] >= view[1])
-					return 1;
-			}
-		}
-
-		/* What a box of clipped overflow holds moves with its own scroll, not the page's alone (one only contained in its painting does not scroll). */
-		if (layout_clips(child))
-			continue;
-		ended = geometry_anchor_find(child, view, depth + 1, found);
-		if (ended)
-			return 1;
-	}
-
-	/* None below the top here. */
-	return 0;
-}
-
-/*
- * Mixes what places or sizes an element and each one around it into one value, which is another one when the page changed
- * any of that (css-scroll-anchoring, the suppression triggers).
- */
-static uint64_t
-geometry_anchor_path(
-	const struct layout_box *box)
-{
-	const struct css_style *style;
-	const struct layout_box *up;
-	uint64_t hash;
-
-	/* The FNV-1a offset basis. */
-	hash = UINT64_C(14695981039346656037);
-
-	/* Each element's box from the anchor's to the root's (an anonymous box has no element of its own). */
-	for (up = box; up != NULL; up = up->parent) {
-		if (!up->node_element || up->style == NULL)
-			continue;
-		style = up->style;
-
-		/* Which element it is, and how it is positioned. */
-		hash = geometry_anchor_mix(hash, &up->node, sizeof(up->node));
-		hash = geometry_anchor_mix(hash, &style->position, sizeof(style->position));
-		hash = geometry_anchor_mix(hash, style->offset, sizeof(style->offset));
-
-		/* Its sizes and their bounds. */
-		hash = geometry_anchor_mix(hash, &style->width, sizeof(style->width));
-		hash = geometry_anchor_mix(hash, &style->height, sizeof(style->height));
-		hash = geometry_anchor_mix(hash, &style->min_width, sizeof(style->min_width));
-		hash = geometry_anchor_mix(hash, &style->max_width, sizeof(style->max_width));
-		hash = geometry_anchor_mix(hash, &style->min_height, sizeof(style->min_height));
-		hash = geometry_anchor_mix(hash, &style->max_height, sizeof(style->max_height));
-
-		/* The space around it and inside it, and whether it has a transform. */
-		hash = geometry_anchor_mix(hash, style->margin, sizeof(style->margin));
-		hash = geometry_anchor_mix(hash, style->padding, sizeof(style->padding));
-		hash = geometry_anchor_mix(hash, &style->transform_set, sizeof(style->transform_set));
-
-		/* Whether it opts out: an anchor found before it did holds no more. */
-		hash = geometry_anchor_mix(hash, &style->overflow_anchor, sizeof(style->overflow_anchor));
-	}
-
-	/* The hash of the whole path. */
-	return hash;
-}
-
-/* Mixes bytes into a 64-bit FNV-1a hash. */
-static uint64_t
-geometry_anchor_mix(
-	uint64_t hash,
-	const void *bytes,
-	size_t count)
-{
-	const unsigned char *byte;
-	size_t index;
-
-	/* Each byte, taken in and multiplied by the FNV prime. */
-	byte = bytes;
-	for (index = 0; index < count; index++) {
-		hash ^= byte[index];
-		hash *= UINT64_C(1099511628211);
-	}
-
-	/* The hash with the bytes. */
-	return hash;
 }
 
 /*
@@ -2404,7 +2285,7 @@ page_auto_hold(
 		return;
 
 	/* The page moved it itself when it changed how the element or one around it is placed or sized. */
-	path = geometry_anchor_path(box);
+	path = layout_anchor_path(box, NULL);
 	if (path != anchor->path)
 		return;
 
@@ -2519,6 +2400,7 @@ page_scroll_settle(
 	const struct layout_tree *tree)
 {
 	const struct layout_scroll_clamp *clamp;
+	const struct page_scroll_motion *motion;
 	struct dom_element *element;
 	size_t index;
 
@@ -2534,7 +2416,8 @@ page_scroll_settle(
 		element->scroll_y = clamp->y;
 
 		/* One moving by itself is held on its way: its last step brings the one scrollend. */
-		if (page->motion.scroller == &element->node)
+		motion = page_scroll_motion_find(page, &element->node);
+		if (motion != NULL)
 			(void)bind_note_scroll(&element->node, 3);
 		else
 			(void)bind_note_scroll_kept(&element->node);
@@ -4320,7 +4203,8 @@ geometry_scroll_range(
 	first = layout_box_of(tree, &element->node);
 	if (first == NULL)
 		return 0;
-	list = first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_SELECT;
+	/* A list box is replaced, or a block when it is positioned or floats. */
+	list = first->control == DOM_CONTROL_SELECT && (first->kind == LAYOUT_REPLACED || (first->kind == LAYOUT_BLOCK && first->list_rows != NULL));
 	textarea = (first->kind == LAYOUT_REPLACED || first->kind == LAYOUT_BLOCK) && first->control == DOM_CONTROL_TEXTAREA;
 	if (!list && !textarea && (first->kind != LAYOUT_BLOCK || !layout_clips(first)))
 		return 0;
@@ -4808,7 +4692,7 @@ geometry_tree_box_layout(
 	}
 
 	/* A list box scrolls over its rows. */
-	if (first != NULL && first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_SELECT && node->type == DOM_ELEMENT)
+	if (first != NULL && (first->kind == LAYOUT_REPLACED || first->kind == LAYOUT_BLOCK) && first->control == DOM_CONTROL_SELECT && node->type == DOM_ELEMENT)
 		geometry_list_box_size(first, (struct dom_element *)node, box);
 
 	/* A textarea, atomic inline or a block, scrolls over the lines of its value whatever its overflow (visible is auto for it). */
@@ -4851,15 +4735,15 @@ geometry_list_inner(
 {
 	layout_unit left;
 	layout_unit top;
-	layout_unit bar;
+	struct layout_list_bar bar;
 
 	if (first == NULL || first->control != DOM_CONTROL_SELECT || dom_select_list_rows((struct dom_element *)select) == 0 ||
 	    !page_box_content_origin(tree, first, select, &left, &top))
 		return 0;
-	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * first->style->zoom_eff);
-	edges[0] = layout_to_px(left);
+	layout_list_bar(first, 0, &bar);
+	edges[0] = layout_to_px(left + bar.rows_x);
 	edges[1] = layout_to_px(top);
-	edges[2] = edges[0] + layout_to_px(first->width > bar ? first->width - bar : 0);
+	edges[2] = edges[0] + layout_to_px(first->width > bar.width ? first->width - bar.width : 0);
 	edges[3] = edges[1] + layout_to_px(first->height);
 	return 1;
 }
@@ -4882,7 +4766,7 @@ geometry_list_row(
 	struct bind_box held;
 	layout_unit left;
 	layout_unit top;
-	layout_unit bar;
+	struct layout_list_bar bar;
 	double zoom;
 
 	/* The select's box, and the row its layout gave the node (a row display: none has none). */
@@ -4905,10 +4789,10 @@ geometry_list_row(
 
 	/* The row's rectangle, where the layout places it and where it is painted. */
 	zoom = geometry_box_zoom(first);
-	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * first->style->zoom_eff);
-	rect.x = left + entry->x;
+	layout_list_bar(first, 0, &bar);
+	rect.x = left + bar.rows_x + entry->x;
 	rect.y = top + entry->y - layout_from_px((float)(((struct dom_element *)select)->scroll_y * first->style->zoom_eff));
-	rect.width = first->width - bar - entry->x - entry->inset;
+	rect.width = first->width - bar.width - entry->x - entry->inset;
 	if (rect.width < 0)
 		rect.width = 0;
 	rect.height = entry->height;
@@ -5302,6 +5186,7 @@ geometry_child_settle(
 	uint32_t before;
 	layout_unit scroll_x;
 	layout_unit scroll_y;
+	layout_unit moved_by;
 	int moved;
 	int reuse;
 	int snapped;
@@ -5319,12 +5204,23 @@ geometry_child_settle(
 	page_scroll_limits(&record->tree, (double)width, (double)height, &low_x, &high_x, &low_y, &high_y);
 	x = document->scroll_x;
 	y = document->scroll_y;
+
+	/* What moved the content above the viewport's anchor moves the scroll by as much (css-scroll-anchoring). */
+	if (y > 0.0) {
+		moved_by = layout_anchor_moved(document, &document->node, record->tree.root, 0);
+		y += (double)layout_to_px(moved_by) / zoom;
+	}
+
+	/* The scroll kept within what the document scrolls over. */
 	page_scroll_clamp(&x, low_x / zoom, high_x / zoom);
 	page_scroll_clamp(&y, low_y / zoom, high_y / zoom);
 	moved = x != document->scroll_x || y != document->scroll_y;
 
 	/* A document that moved is laid out again at its new place, taking what it can from the tree just made. */
 	if (moved) {
+
+		/* The containers this tree held elsewhere are written back before the tree goes: its notes are already the new ones. */
+		page_scroll_settle(page, &record->tree);
 		document->scroll_x = x;
 		document->scroll_y = y;
 		scroll_x = layout_from_px((float)(x * zoom));
@@ -5364,6 +5260,9 @@ geometry_child_settle(
 		record->laid.scroll_y = scroll_y;
 		page_scroll_settle(page, &record->tree);
 	}
+
+	/* What the viewport now holds in place is noted for the next layout. */
+	layout_anchor_frame_note(document, &record->tree, zoom);
 
 	/* A box an anchor placed before a scroll was held is laid out again next time: this tree is not kept as current. */
 	if (record->tree.anchor_followed && record->tree.scroll_clamp_count != 0)
@@ -6147,6 +6046,7 @@ geometry_layout_as(
 	int frames_too)
 {
 	int changed;
+	int animation_off;
 	int error;
 
 	/* A gated layout being verified, display lists being built, or a layout under way: the tree that stands answers (a layout started now would free or move the boxes being read). */
@@ -6171,7 +6071,12 @@ geometry_layout_as(
 
 	/* The layout, which a script forced: the position options that last fit stay as the last rendering left them. One that fails leaves the page without boxes. */
 	layout_try_remember(page->rendering);
+
+	/* The page is laid out as it is shown, with its animations, also for a script that reads a style without them. */
+	animation_off = css_animation_is_off();
+	css_animation_off(0);
 	error = page_layout(page, page->viewport_width, page->viewport_height);
+	css_animation_off(animation_off);
 	layout_try_remember(1);
 	if (error != 0)
 		return 0;

@@ -218,6 +218,9 @@ iv_app_close_image(
 	app->has_image = 0;
 	app->image_serial++;
 	view_reset(app);
+
+	/* The window's title and Open With follow, as for an image opened. */
+	app->opened = 1;
 	app->dirty = 1;
 	app->ui_dirty = 1;
 }
@@ -1728,6 +1731,12 @@ view_key(
 	case IV_KEY_F5:
 		/* F5 starts or stops a slideshow (ws128-p005). */
 		iv_app_action(app, IV_ACTION_SLIDESHOW);
+		break;
+	case IV_KEY_ENTER:
+	case IV_KEY_KP_ENTER:
+		/* Enter presses the empty window's Open button. */
+		if (!app->has_image)
+			iv_app_action(app, IV_ACTION_OPEN);
 		break;
 	case IV_KEY_SPACE:
 		/* Space plays an animated image, and goes on otherwise. */

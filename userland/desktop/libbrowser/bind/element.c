@@ -196,7 +196,7 @@ static const struct bind_operation element_operations[] = {
 	{ "querySelector", 1, bind_query_selector },
 	{ "querySelectorAll", 1, bind_query_selector_all },
 	{ "matches", 1, bind_matches },
-	{ "webkitMatchesSelector", 1, bind_matches },
+	{ "webkitMatchesSelector", 1, bind_webkit_matches_selector },
 	{ "closest", 1, bind_closest },
 	{ "getBoundingClientRect", 0, bind_get_bounding_client_rect },
 	{ "getClientRects", 0, bind_get_client_rects },
@@ -206,6 +206,7 @@ static const struct bind_operation element_operations[] = {
 	{ "insertAdjacentElement", 2, bind_insert_adjacent_element },
 	{ "insertAdjacentText", 2, bind_insert_adjacent_text },
 	{ "scrollIntoView", 0, bind_scroll_into_view },
+	{ "scrollIntoViewIfNeeded", 0, bind_scroll_into_view_if_needed },
 	{ "scrollTo", 0, bind_element_scroll_to },
 	{ "scroll", 0, bind_element_scroll_to },
 	{ "scrollBy", 0, bind_element_scroll_by },
@@ -474,7 +475,7 @@ bind_image_rendered_dimension(
 	    window->detached ||
 	    window->host.node_box == NULL)
 		return 0;
-	connected = dom_is_inclusive_ancestor(&document->node, &element->node);
+	connected = dom_is_connected(&element->node);
 	if (!connected)
 		return 0;
 
@@ -504,7 +505,7 @@ bind_image_rendered_dimension(
 	    element->node.document == document &&
 	    document->view == window) {
 		/* Revalidate connection after callbacks that may remove the queried image. */
-		connected = dom_is_inclusive_ancestor(&document->node, &element->node);
+		connected = dom_is_connected(&element->node);
 		if (connected) {
 			/* Image IDL dimensions exclude actual used borders and padding on each axis. */
 			same = strcmp(name, "width");
