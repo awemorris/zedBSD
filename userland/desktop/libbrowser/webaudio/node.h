@@ -47,6 +47,7 @@ struct webaudio_kind {
 	void (*process)(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 	const struct webaudio_param_info *params;	/* the parameters of each node of the kind */
 	uint32_t param_count;
+	int listens;			/* computed whenever something enters it, heard or not */
 };
 
 struct webaudio_connection;		/* graph.c's */

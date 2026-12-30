@@ -101,27 +101,27 @@ static int near(float got, double wanted);
 
 /* A node that sounds on after its input; through it a cycle may not go. */
 static const struct webaudio_kind tail_kind = {
-	"test-tail", 1, 1, sizeof(struct tail_node), 0, NULL, NULL, tail_process, NULL, 0
+	"test-tail", 1, 1, sizeof(struct tail_node), 0, NULL, NULL, tail_process, NULL, 0, 0
 };
 
 /* The same, breaking a cycle. */
 static const struct webaudio_kind echo_kind = {
-	"test-echo", 1, 1, sizeof(struct tail_node), 1, NULL, NULL, tail_process, NULL, 0
+	"test-echo", 1, 1, sizeof(struct tail_node), 1, NULL, NULL, tail_process, NULL, 0, 0
 };
 
 /* A node that passes its input on and breaks a cycle. */
 static const struct webaudio_kind pass_kind = {
-	"test-pass", 1, 1, sizeof(struct webaudio_node), 1, NULL, NULL, pass_process, NULL, 0
+	"test-pass", 1, 1, sizeof(struct webaudio_node), 1, NULL, NULL, pass_process, NULL, 0, 0
 };
 
 /* A source of channels carrying 1, 2 ... (as many as channel_count). */
 static const struct webaudio_kind emit_kind = {
-	"test-emit", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process, NULL, 0
+	"test-emit", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process, NULL, 0, 0
 };
 
 /* A node that records what reaches it. */
 static const struct webaudio_kind probe_kind = {
-	"test-probe", 1, 1, sizeof(struct webaudio_node), 0, NULL, NULL, probe_process, NULL, 0
+	"test-probe", 1, 1, sizeof(struct webaudio_node), 0, NULL, NULL, probe_process, NULL, 0, 0
 };
 
 /*

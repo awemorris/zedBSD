@@ -256,10 +256,10 @@ glsl_link_pipeline(
 	case 0:
 		break;
 	default:
-		/* The link failed: what it made goes, and the log (if any) tells why. */
+		/* The link failed: what it made goes, and the log tells why. */
 		glsl_program_free(program);
+		*log = glsl_failure_log(&state->arena, state->log.data);
 		link_release(state);
-		*log = state->log.data;
 		free(state);
 		return -1;
 	}
@@ -1937,10 +1937,10 @@ glsl_link_compute(
 	case 0:
 		break;
 	default:
-		/* The link failed: what it made goes, and the log (if any) tells why. */
+		/* The link failed: what it made goes, and the log tells why. */
 		glsl_program_free(program);
+		*log = glsl_failure_log(&state->arena, state->log.data);
 		glsl_arena_free(&state->arena);
-		*log = state->log.data;
 		free(state);
 		return -1;
 	}

@@ -173,10 +173,13 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/forkjoin.c \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
+	$(LIBBROWSER_DIR)/webaudio/analyser.c \
+	$(LIBBROWSER_DIR)/webaudio/biquad.c \
 	$(LIBBROWSER_DIR)/webaudio/bus.c \
 	$(LIBBROWSER_DIR)/webaudio/channel.c \
 	$(LIBBROWSER_DIR)/webaudio/context.c \
 	$(LIBBROWSER_DIR)/webaudio/delay.c \
+	$(LIBBROWSER_DIR)/webaudio/fourier.c \
 	$(LIBBROWSER_DIR)/webaudio/graph.c \
 	$(LIBBROWSER_DIR)/webaudio/live.c \
 	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
@@ -558,6 +561,8 @@ LIBBROWSER_SOURCES := $(LIBBROWSER_SCRIPT_SOURCES) $(LIBBROWSER_ENGINE_SOURCES)
 # WebGL's layer, apart from the list above: it needs EGL and OpenGL ES, which the Windows build does not have.
 LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/context.c \
+	$(LIBBROWSER_DIR)/webgl/buffer.c \
+	$(LIBBROWSER_DIR)/webgl/attribute.c \
 	$(LIBBROWSER_DIR)/webgl/drawbuffer.c \
 	$(LIBBROWSER_DIR)/webgl/state.c \
 	$(LIBBROWSER_DIR)/webgl/error.c \

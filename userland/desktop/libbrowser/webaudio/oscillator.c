@@ -18,6 +18,7 @@
  */
 
 #include "webaudio/source.h"
+#include "webaudio/fourier.h"
 #include "webaudio/param.h"
 #include "base/thread.h"
 #include "userland/desktop/portable.h"
@@ -84,7 +85,6 @@ static void wave_levels(struct webaudio_wave *wave);
 static void wave_shape_coefficients(struct webaudio_wave *wave);
 static int wave_normalize(struct webaudio_wave *wave);
 static int wave_build(const struct webaudio_wave *wave, uint32_t level, float **table);
-static void wave_inverse_fft(double *real, double *imaginary);
 static const float *wave_table(struct webaudio_wave *wave, uint32_t level);
 static int wave_level(const struct webaudio_wave *wave, double frequency, double rate);
 static int oscillator_open(struct webaudio_node *node);
@@ -100,7 +100,7 @@ static const struct webaudio_param_info oscillator_params[] = {
 };
 
 const struct webaudio_kind webaudio_kind_oscillator = {
-	"oscillator", 0, 1, sizeof(struct oscillator_node), 0, oscillator_open, oscillator_close, oscillator_process, oscillator_params, 2
+	"oscillator", 0, 1, sizeof(struct oscillator_node), 0, oscillator_open, oscillator_close, oscillator_process, oscillator_params, 2, 0
 };
 
 /*
@@ -462,7 +462,8 @@ wave_build(
 		imaginary[WAVE_SIZE - n] = 0.5 * (double)wave->imaginary[n];
 	}
 
-	wave_inverse_fft(real, imaginary);
+	/* Sums the harmonics into one period. */
+	webaudio_fourier(real, imaginary, WAVE_SIZE, 1);
 
 	for (index = 0; index < WAVE_SIZE; index++)
 		points[index] = (float)(real[index] * wave->scale);
@@ -472,68 +473,6 @@ wave_build(
 	/* Succeeded: the table is made. */
 	*table = points;
 	return 0;
-}
-
-/* The inverse discrete Fourier transform, unscaled, of WAVE_SIZE points in place (radix 2). */
-static void
-wave_inverse_fft(
-	double *real,
-	double *imaginary)
-{
-	uint32_t index;
-	uint32_t reversed;
-	uint32_t bit;
-	uint32_t length;
-	uint32_t half;
-	uint32_t step;
-	uint32_t start;
-	uint32_t low;
-	uint32_t high;
-	double angle;
-	double cosine;
-	double sine;
-	double even;
-	double odd;
-	double value;
-
-	/* Puts the points in the order of their bits reversed. */
-	reversed = 0;
-	for (index = 1; index < WAVE_SIZE; index++) {
-		bit = WAVE_SIZE >> 1;
-		while ((reversed & bit) != 0) {
-			reversed ^= bit;
-			bit >>= 1;
-		}
-		reversed |= bit;
-		if (index < reversed) {
-			value = real[index];
-			real[index] = real[reversed];
-			real[reversed] = value;
-			value = imaginary[index];
-			imaginary[index] = imaginary[reversed];
-			imaginary[reversed] = value;
-		}
-	}
-
-	/* Joins the transforms of twice the length, level by level. */
-	for (length = 2; length <= WAVE_SIZE; length <<= 1) {
-		half = length >> 1;
-		angle = 2.0 * WAVE_PI / (double)length;
-		for (step = 0; step < half; step++) {
-			cosine = cos(angle * (double)step);
-			sine = sin(angle * (double)step);
-			for (start = 0; start < WAVE_SIZE; start += length) {
-				low = start + step;
-				high = low + half;
-				even = real[high] * cosine - imaginary[high] * sine;
-				odd = real[high] * sine + imaginary[high] * cosine;
-				real[high] = real[low] - even;
-				imaginary[high] = imaginary[low] - odd;
-				real[low] += even;
-				imaginary[low] += odd;
-			}
-		}
-	}
 }
 
 /* Gives a level's table, making it the first time; NULL for want of memory. */
