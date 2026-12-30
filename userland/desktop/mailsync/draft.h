@@ -49,6 +49,9 @@ struct mb_draft {
 	int64_t saved;
 	int unsure;		/* it may have been sent already */
 	char from_change[37];	/* the send it is being taken back from, or "" */
+	char send_uuid[37];	/* a send of it that may be there already, or "" */
+	uint64_t send_mark;	/* what was written in that one, as the window marks it */
+	char send_draft[37];	/* the draft that one names */
 };
 
 /* What a draft is, next to the changes that wait. */

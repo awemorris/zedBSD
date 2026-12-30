@@ -65,6 +65,7 @@ static void test_text(char **field, const char *text);
 static int test_is(const struct mb_draft *draft, const char *body, unsigned number, const char *bytes);
 static void test_draft_one(struct mb_draft *draft, const char *body, const char *bytes, unsigned *number);
 static void test_round_trip(void);
+static void test_send_note(void);
 static void test_numbers(void);
 static void test_stopped(void);
 static int test_change(struct mb_draft *draft);
@@ -87,6 +88,7 @@ main(
 	out_directory = argv[1];
 
 	test_round_trip();
+	test_send_note();
 	test_numbers();
 	test_stopped();
 	test_limits();
@@ -377,6 +379,62 @@ test_round_trip(
 	CHECK(error == ENOENT);
 	mb_draft_clear(&draft);
 	free(big);
+}
+
+/* The send that may be there already is written with the draft and read back; a broken one is no mark, and the draft opens. */
+static void
+test_send_note(
+	void)
+{
+	static const char *const broken[] = {
+		"{\"v\":1,\"body\":\"words\",\"saved\":1,\"send_uuid\":\"" UUID_A "\",\"send_mark\":\"fedcba987654321\",\"send_draft\":\"" UUID_B "\"}",
+		"{\"v\":1,\"body\":\"words\",\"saved\":1,\"send_uuid\":\"" UUID_A "\",\"send_mark\":\"fedcba987654321g\",\"send_draft\":\"" UUID_B "\"}",
+		"{\"v\":1,\"body\":\"words\",\"saved\":1,\"send_uuid\":\"" UUID_A "\",\"send_mark\":\"fedcba98765432100\",\"send_draft\":\"" UUID_B "\"}",
+		"{\"v\":1,\"body\":\"words\",\"saved\":1,\"send_uuid\":\"1111\",\"send_mark\":\"fedcba9876543210\",\"send_draft\":\"" UUID_B "\"}",
+		"{\"v\":1,\"body\":\"words\",\"saved\":1,\"send_uuid\":1,\"send_mark\":\"fedcba9876543210\",\"send_draft\":\"" UUID_B "\"}",
+		"{\"v\":1,\"body\":\"words\",\"saved\":1,\"send_uuid\":\"" UUID_A "\",\"send_mark\":\"fedcba9876543210\"}",
+		"{\"v\":1,\"body\":\"words\",\"saved\":1,\"send_mark\":\"fedcba9876543210\",\"send_draft\":\"" UUID_B "\"}",
+	};
+	struct mb_draft draft;
+	struct mb_draft got;
+	size_t at;
+	int error;
+
+	test_account("s1");
+
+	/* The three fields come back as written. */
+	mb_draft_init(&draft);
+	test_text(&draft.body, "words");
+	(void)snprintf(draft.send_uuid, sizeof(draft.send_uuid), "%s", UUID_A);
+	draft.send_mark = UINT64_C(0xfedcba9876543210);
+	(void)snprintf(draft.send_draft, sizeof(draft.send_draft), "%s", UUID_B);
+	error = mb_draft_store(account, &draft);
+	CHECK(error == 0);
+	error = mb_draft_read(account, draft.uuid, &got);
+	CHECK(error == 0);
+	CHECK(strcmp(got.send_uuid, UUID_A) == 0 && strcmp(got.send_draft, UUID_B) == 0);
+	CHECK(got.send_mark == UINT64_C(0xfedcba9876543210));
+	mb_draft_clear(&got);
+	mb_draft_clear(&draft);
+
+	/* A draft written without them has none. */
+	test_write(UUID_C ".json", "{\"v\":1,\"body\":\"words\",\"saved\":1,\"cc\":\"c@example.com\"}");
+	error = mb_draft_read(account, UUID_C, &got);
+	CHECK(error == 0);
+	CHECK(got.send_uuid[0] == '\0' && got.send_mark == 0U && got.send_draft[0] == '\0');
+	mb_draft_clear(&got);
+
+	/* A broken one, or a part of one, is none: the draft is read all the same. */
+	for (at = 0U; at < sizeof(broken) / sizeof(broken[0]); at++) {
+		test_write(UUID_D ".json", broken[at]);
+		error = mb_draft_read(account, UUID_D, &got);
+		CHECK(error == 0);
+		if (error != 0)
+			continue;
+		CHECK(strcmp(got.body, "words") == 0);
+		CHECK(got.send_uuid[0] == '\0' && got.send_mark == 0U && got.send_draft[0] == '\0');
+		mb_draft_clear(&got);
+	}
 }
 
 /* A removed attachment's file goes, and its number is not used again. */
