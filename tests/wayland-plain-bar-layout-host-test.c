@@ -44,6 +44,7 @@ static void case_layout_no_status(void);
 static void case_layout_bridge(void);
 static void case_layout_online(void);
 static void case_layout_recording(void);
+static void case_layout_record(void);
 static void case_hit(void);
 static void case_route(void);
 static void case_pick(void);
@@ -64,6 +65,7 @@ main(void)
 	case_layout_bridge();
 	case_layout_online();
 	case_layout_recording();
+	case_layout_record();
 	case_hit();
 	case_route();
 	case_pick();
@@ -586,6 +588,51 @@ case_layout_recording(void)
 }
 
 /*
+ * L11: the screen recording's mark takes its own width at the left of the
+ * status pill; 0 (or less) leaves every place of L10's as it was.
+ */
+static void
+case_layout_record(void)
+{
+	struct kwl_plain_bar_inputs in;
+	struct kwl_plain_bar_layout layout;
+
+	/* None: the places of L1's, the mark's where the first icon's slot starts. */
+	make_inputs(&in, 1280, 100, 1U, 1U, 1U, 1U, 1U, 1U, 1U, 3U);
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.status_width, 230, "L11 none status width");
+	check_int(layout.status_x, 900, "L11 none status x");
+	check_int(layout.record_x, 908, "L11 none record x");
+	check_int(layout.recording_x, 915, "L11 none recording x");
+	check_int(layout.apps_right, 884, "L11 none apps right");
+
+	/* 70 wide: the pill 70 wider, the icons after it where they were. */
+	in.record = 70;
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.status_width, 300, "L11 record status width");
+	check_int(layout.status_x, 830, "L11 record status x");
+	check_int(layout.record_x, 838, "L11 record x");
+	check_int(layout.recording_x, 915, "L11 record recording x");
+	check_int(layout.ime_x, 912, "L11 record ime x");
+	check_int(layout.battery_x, 1082, "L11 record battery x");
+	check_int(layout.apps_right, 814, "L11 record apps right");
+
+	/* With a sound mark too: the mark, then the sound's slot. */
+	in.recording = 1U;
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.status_x, 796, "L11 both status x");
+	check_int(layout.record_x, 804, "L11 both record x");
+	check_int(layout.recording_x, 881, "L11 both recording x");
+
+	/* A negative width is none. */
+	in.recording = 0U;
+	in.record = -5;
+	kwl_plain_bar_layout(&in, &layout);
+	check_int(layout.status_width, 230, "L11 negative status width");
+	check_int(layout.status_x, 900, "L11 negative status x");
+}
+
+/*
  * H1: hits.  Each point is checked against the layouts worked out above.
  *
  * L1: the launcher is [0, 46), the clock's pill [1140, 1272), the status
@@ -905,6 +952,7 @@ case_random(void)
 		    (unsigned)(next_random() % 65U));
 		in.online = (unsigned)((next_random() >> 10) & 1U);
 		in.recording = (unsigned)((next_random() >> 20) & 3U);
+		in.record = (int32_t)((next_random() >> 30) % 121U);
 		kwl_plain_bar_layout(&in, &layout);
 
 		/* A part shown stays on the output. */
