@@ -125,7 +125,9 @@ a file of another form is never written.
 Several windows share the file.  A save reads it again, takes out the lines
 this window removed, adds the calculations it made and replaces the file in one
 step (a new file, flushed, renamed over the old one), so that another window's
-calculations stay.
+calculations stay.  From the reading to the replacing it holds the `flock` lock
+of `history.lock` in the same folder, so that windows saving at the same time
+wait for each other.
 
 ## Privacy
 
