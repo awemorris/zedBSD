@@ -39,6 +39,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -103,9 +104,25 @@ struct spool {
 		char after[37];
 		char object[128];
 		unsigned op;
+		char base[64];
 		char *patch;		/* its JSON text */
 	} change[8];
 };
+
+/* What the test's daemon answers when it sends a change. */
+struct sent {
+	const char *key;
+	const char *value;
+};
+
+/*
+ * What the wrapped ol_incoming_put does to the next changes the feed puts:
+ * the call that ends the process (before it, 1 or 2; after the second, 3)
+ * or that fails (2); 0: nothing.
+ */
+static unsigned put_end;
+static unsigned put_fail;
+static unsigned put_calls;
 
 /* How many checks failed so far; only the main thread counts. */
 static int failures;
@@ -146,6 +163,18 @@ static int64_t daemon_now(void);
 static unsigned daemon_count(struct daemon *daemon, unsigned *count);
 static void test_watch(const char *base);
 static void test_create(const char *base);
+static void test_reach(const char *base);
+static void test_changed(const char *base);
+static void test_stopped(const char *base);
+static void test_gone(const char *base);
+static struct cf_snapshot *feed_open_on(const char *kind, struct cf_feed **feed);
+static struct cal_wish *wish_on(const struct cf_snapshot *snapshot, const char *account, const char *stream, const char *id, unsigned kind, unsigned reach, const char *name, const char *title);
+static unsigned count_turns(struct cf_snapshot *snapshot, const char *first, const char *second);
+static void daemon_send(struct account *account, const char *key, const char *value);
+static void send_answer(void *context, struct ol_change *change, const void *item, size_t length, struct ol_settle *settle, struct ol_outcome *outcome);
+static unsigned send_probe(void *context, struct ol_change *change, struct ol_settle *settle, struct ol_outcome *outcome);
+int __real_ol_incoming_put(const char *directory, const struct ol_change *change, int payload, char uuid[37]);
+int __wrap_ol_incoming_put(const char *directory, const struct ol_change *change, int payload, char uuid[37]);
 static struct cal_wish *wish_new_event(const char *account, const char *stream, const char *title, int day, int all_day, const char *rule);
 static int wish_put(struct cf_feed *feed, struct cal_wish *wish, struct cf_snapshot **held, int *error, int *half);
 static void spool_read(const struct account *account, struct spool *spool);
@@ -184,6 +213,10 @@ main(
 	} else {
 		test_accounts(argv[1]);
 		test_create(argv[1]);
+		test_reach(argv[1]);
+		test_changed(argv[1]);
+		test_stopped(argv[1]);
+		test_gone(argv[1]);
 		test_many(argv[1]);
 	}
 
@@ -1384,6 +1417,7 @@ spool_each(
 	(void)snprintf(spool->change[at].after, sizeof(spool->change[at].after), "%s", change->after[0]);
 	(void)snprintf(spool->change[at].object, sizeof(spool->change[at].object), "%s", change->object);
 	spool->change[at].op = change->op;
+	(void)snprintf(spool->change[at].base, sizeof(spool->change[at].base), "%s", change->base == NULL ? "" : change->base);
 	error = ol_json_write(change->patch, &spool->change[at].patch, &length);
 	CHECK(error == 0);
 	spool->count++;
@@ -1445,4 +1479,518 @@ patch_text(
 		return NULL;
 
 	return text;
+}
+
+/* Ends the process or fails at the call asked for; else puts the change. */
+int
+__wrap_ol_incoming_put(
+	const char *directory,
+	const struct ol_change *change,
+	int payload,
+	char uuid[37])
+{
+	int error;
+
+	put_calls++;
+	if ((put_end == 1U && put_calls == 1U) || (put_end == 2U && put_calls == 2U))
+		_exit(42);
+	if (put_fail == put_calls)
+		return ENOSPC;
+	error = __real_ol_incoming_put(directory, change, payload, uuid);
+	if (put_end == 3U && put_calls == 2U)
+		_exit(42);
+
+	return error;
+}
+
+/* P2: each reach of an edit and of a removal of the weekly series, put and shown. */
+static void
+test_reach(
+	const char *base)
+{
+	static const struct {
+		unsigned kind;
+		unsigned reach;
+		const char *name;
+		size_t changes;
+		unsigned op;
+		unsigned turns;		/* of Standup and Moved on the four Tuesdays */
+		unsigned moved;		/* of those named Moved */
+	} cases[] = {
+		{ CAL_WISH_EDIT, CE_REACH_ONE, "20270112T100000", 1U, CE_OP_CHANGE_ONE, 4U, 1U },
+		{ CAL_WISH_EDIT, CE_REACH_LATER, "20270119T100000", 2U, CE_OP_CREATE, 4U, 2U },
+		{ CAL_WISH_EDIT, CE_REACH_ALL, "20270112T100000", 1U, CE_OP_CHANGE, 4U, 4U },
+		{ CAL_WISH_REMOVE, CE_REACH_ONE, "20270112T100000", 1U, CE_OP_DELETE_ONE, 3U, 0U },
+		{ CAL_WISH_REMOVE, CE_REACH_LATER, "20270119T100000", 1U, CE_OP_CHANGE, 2U, 0U },
+		{ CAL_WISH_REMOVE, CE_REACH_ALL, "20270112T100000", 1U, CE_OP_DELETE, 0U, 0U }
+	};
+	struct account a;
+	struct account b;
+	struct streams streams;
+	struct cf_feed *feed;
+	struct cf_snapshot *held;
+	struct cal_wish *wish;
+	struct spool spool;
+	char kind[700];
+	char name[16];
+	size_t at;
+	int result;
+	int error;
+	int half;
+
+	for (at = 0; at < sizeof(cases) / sizeof(cases[0]); at++) {
+		(void)snprintf(name, sizeof(name), "r%u", (unsigned)at);
+		home_make(base, name, kind, sizeof(kind));
+		examples_make(kind, &a, &b, &streams);
+		held = feed_open_on(kind, &feed);
+		if (held == NULL)
+			return;
+		wish = wish_on(held, "acct-a", streams.work, "s", cases[at].kind, cases[at].reach, cases[at].name, "Moved");
+		result = wish_put(feed, wish, &held, &error, &half);
+		CHECK(result == 1 && error == 0 && half == 0);
+		spool_read(&a, &spool);
+		CHECK(spool.count == cases[at].changes);
+		CHECK(spool.change[0].op == cases[at].op);
+		if (cases[at].changes == 2U) {
+			CHECK(spool.change[1].op == CE_OP_CHANGE);
+			CHECK(strcmp(spool.change[1].after, spool.change[0].uuid) == 0);
+		}
+		spool_clear(&spool);
+		CHECK(count_turns(held, "Standup", "Moved") == cases[at].turns);
+		CHECK(count_turns(held, "Moved", NULL) == cases[at].moved);
+		cf_close(feed);
+		cal_model_join(NULL);
+		cf_snapshot_free(held);
+		account_close(&a);
+		account_close(&b);
+	}
+}
+
+/* P3: what changed after the event was opened, and a new event the service named meanwhile. */
+static void
+test_changed(
+	const char *base)
+{
+	struct account a;
+	struct account b;
+	struct streams streams;
+	struct cf_feed *feed;
+	struct cf_snapshot *held;
+	struct cal_wish *wish;
+	struct cal_wish *opened;
+	struct ol_item item;
+	struct spool spool;
+	const struct ca_event *event;
+	char kind[700];
+	char text[1024];
+	char patch[128];
+	char real[64];
+	char temporary[128];
+	const char *value;
+	size_t at;
+	int result;
+	int error;
+	int half;
+	int found;
+
+	/* Another field changed: the edit is made on the event as it is now. */
+	home_make(base, "c0", kind, sizeof(kind));
+	examples_make(kind, &a, &b, &streams);
+	held = feed_open_on(kind, &feed);
+	if (held == NULL)
+		return;
+	wish = wish_on(held, "acct-a", streams.work, "l", CAL_WISH_EDIT, CE_REACH_ALL, "", "Mine");
+	(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"one\",\"id\":\"l\",\"etag\":\"etag-new\",\"title\":\"Lunch\",\"place\":\"Room\",\"can\":" CAN_ALL ","
+		       "\"start\":" TOKYO("20270107T120000") ",\"end\":" TOKYO("20270107T130000") "}");
+	item_set(&item, "l", text);
+	account_sync(&a, streams.work, &item, 1U);
+	items_clear(&item, 1U);
+	result = wish_put(feed, wish, &held, &error, &half);
+	CHECK(result == 1 && error == 0);
+	spool_read(&a, &spool);
+	CHECK(spool.count == 1U);
+	CHECK(strcmp(spool.change[0].base, "etag-new") == 0);
+	value = patch_text(spool.change[0].patch, "was", "title", NULL, NULL, patch, sizeof(patch));
+	CHECK(value != NULL && strcmp(value, "Lunch") == 0);
+	spool_clear(&spool);
+	event = event_of(held, streams.work, "l");
+	CHECK(event != NULL && event->group->master->place != NULL && strcmp(event->group->master->place, "Room") == 0);
+	cf_close(feed);
+	cal_model_join(NULL);
+	cf_snapshot_free(held);
+	account_close(&a);
+	account_close(&b);
+
+	/* The same field changed, or someone came: nothing is put. */
+	for (at = 0; at < 2U; at++) {
+		(void)snprintf(real, sizeof(real), "c%u", (unsigned)at + 1U);
+		home_make(base, real, kind, sizeof(kind));
+		examples_make(kind, &a, &b, &streams);
+		held = feed_open_on(kind, &feed);
+		if (held == NULL)
+			return;
+		wish = wish_on(held, "acct-a", streams.work, "l", CAL_WISH_EDIT, CE_REACH_ALL, "", "Mine");
+		if (at == 0U) {
+			lunch_put(&a, streams.work, "Renamed");
+		} else {
+			(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"one\",\"id\":\"l\",\"etag\":\"etag-people\",\"title\":\"Lunch\",\"can\":" CAN_ALL ","
+				       "\"start\":" TOKYO("20270107T120000") ",\"end\":" TOKYO("20270107T130000") ",\"people\":[{\"name\":\"X\",\"mail\":\"x@example.com\"}]}");
+			item_set(&item, "l", text);
+			account_sync(&a, streams.work, &item, 1U);
+			items_clear(&item, 1U);
+		}
+		result = wish_put(feed, wish, &held, &error, &half);
+		CHECK(result == 1 && error == ESTALE);
+		spool_read(&a, &spool);
+		CHECK(spool.count == 0U);
+		spool_clear(&spool);
+		cf_close(feed);
+		cal_model_join(NULL);
+		cf_snapshot_free(held);
+		account_close(&a);
+		account_close(&b);
+	}
+
+	/* A new event opened under its temporary name, made by the service before it is saved. */
+	home_make(base, "c3", kind, sizeof(kind));
+	examples_make(kind, &a, &b, &streams);
+	held = feed_open_on(kind, &feed);
+	if (held == NULL)
+		return;
+	wish = wish_new_event("acct-a", streams.work, "Made", 8, 0, "");
+	result = wish_put(feed, wish, &held, &error, &half);
+	CHECK(result == 1 && error == 0);
+	spool_read(&a, &spool);
+	CHECK(spool.count == 1U);
+	(void)snprintf(temporary, sizeof(temporary), "%s", spool.change[0].object);
+	spool_clear(&spool);
+	found = 0;
+	opened = NULL;
+	for (at = 0; held != NULL && at < held->event_count; at++) {
+		if (strcmp(held->events[at]->key, temporary) != 0)
+			continue;
+		found = 1;
+		opened = cal_wish_new();
+		opened->kind = CAL_WISH_EDIT;
+		(void)snprintf(opened->calendar, sizeof(opened->calendar), "acct-a/%s", streams.work);
+		opened->key = strdup(temporary);
+		error = ce_group_copy(held->events[at]->group, &opened->group);
+		CHECK(error == 0);
+		error = ce_event_copy(held->events[at]->group->master, &opened->event);
+		CHECK(error == 0);
+		error = ce_event_text(&opened->event->title, "Kept");
+		CHECK(error == 0);
+		opened->fields = CE_F_TITLE;
+		opened->reach = CE_REACH_ALL;
+	}
+	CHECK(found);
+	error = ol_key(real, sizeof(real), streams.work, "real1");
+	CHECK(error == 0);
+	(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"one\",\"id\":\"real1\",\"etag\":\"etag-real\",\"title\":\"Made\",\"can\":" CAN_ALL ","
+		       "\"start\":" TOKYO("20270108T100000") ",\"end\":" TOKYO("20270108T110000") "}");
+	daemon_send(&a, real, text);
+	result = wish_put(feed, opened, &held, &error, &half);
+	CHECK(result == 1 && error == 0);
+	spool_read(&a, &spool);
+	CHECK(spool.count == 1U);
+	CHECK(spool.change[0].op == CE_OP_CHANGE);
+	CHECK(strcmp(spool.change[0].object, real) == 0);
+	CHECK(strcmp(spool.change[0].base, "etag-real") == 0);
+	spool_clear(&spool);
+	cf_close(feed);
+	cal_model_join(NULL);
+	cf_snapshot_free(held);
+	account_close(&a);
+	account_close(&b);
+}
+
+/* P4: a process ended around the two puts of a parted series, and a second put that fails. */
+static void
+test_stopped(
+	const char *base)
+{
+	struct account a;
+	struct account b;
+	struct streams streams;
+	struct cf_feed *feed;
+	struct cf_snapshot *held;
+	struct cal_wish *wish;
+	char kind[700];
+	char name[16];
+	unsigned at;
+	unsigned turns;
+	pid_t child;
+	pid_t waited;
+	int status;
+	int result;
+	int error;
+	int half;
+
+	for (at = 1U; at <= 4U; at++) {
+		(void)snprintf(name, sizeof(name), "s%u", at);
+		home_make(base, name, kind, sizeof(kind));
+		examples_make(kind, &a, &b, &streams);
+		if (at == 4U) {
+			held = feed_open_on(kind, &feed);
+			if (held == NULL)
+				return;
+			wish = wish_on(held, "acct-a", streams.work, "s", CAL_WISH_EDIT, CE_REACH_LATER, "20270119T100000", "Moved");
+			put_calls = 0U;
+			put_fail = 2U;
+			result = wish_put(feed, wish, &held, &error, &half);
+			put_fail = 0U;
+			CHECK(result == 1 && error == 0 && half == 1);
+		} else {
+			(void)fflush(stdout);
+			child = fork();
+			CHECK(child >= 0);
+			if (child == 0) {
+				held = feed_open_on(kind, &feed);
+				if (held == NULL)
+					_exit(1);
+				wish = wish_on(held, "acct-a", streams.work, "s", CAL_WISH_EDIT, CE_REACH_LATER, "20270119T100000", "Moved");
+				put_calls = 0U;
+				put_end = at;
+				(void)cf_put(feed, wish);
+				test_sleep(TEST_WAIT_MS);
+				_exit(1);
+			}
+			status = 0;
+			waited = waitpid(child, &status, 0);
+			CHECK(waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 42);
+			held = feed_open_on(kind, &feed);
+			if (held == NULL)
+				return;
+		}
+
+		/* Never fewer turns than before; between the two, the new series beside the old. */
+		turns = count_turns(held, "Standup", "Moved");
+		CHECK(turns >= 4U);
+		CHECK(turns == (at == 2U || at == 4U ? 6U : 4U));
+		cf_close(feed);
+		cal_model_join(NULL);
+		cf_snapshot_free(held);
+		account_close(&a);
+		account_close(&b);
+	}
+}
+
+/* P5: an account removed, an incoming/ that cannot be written; none has a daemon. */
+static void
+test_gone(
+	const char *base)
+{
+	struct account a;
+	struct account b;
+	struct streams streams;
+	struct cf_feed *feed;
+	struct cf_snapshot *held;
+	struct cal_wish *wish;
+	char kind[700];
+	char from[800];
+	char to[800];
+	int result;
+	int error;
+	int half;
+
+	home_make(base, "g", kind, sizeof(kind));
+	examples_make(kind, &a, &b, &streams);
+	held = feed_open_on(kind, &feed);
+	if (held == NULL)
+		return;
+
+	(void)snprintf(from, sizeof(from), "%s/incoming", b.path);
+	error = chmod(from, 0500);
+	CHECK(error == 0);
+	wish = wish_new_event("acct-b", streams.home, "Late", 9, 0, "");
+	result = wish_put(feed, wish, &held, &error, &half);
+	CHECK(result == 1 && error == EACCES);
+	error = chmod(from, 0700);
+	CHECK(error == 0);
+
+	account_close(&a);
+	(void)snprintf(from, sizeof(from), "%s/acct-a", kind);
+	(void)snprintf(to, sizeof(to), "%s/gone-acct-a", kind);
+	error = rename(from, to);
+	CHECK(error == 0);
+	wish = wish_new_event("acct-a", streams.work, "Lost", 9, 0, "");
+	result = wish_put(feed, wish, &held, &error, &half);
+	CHECK(result == 1 && error == ENOENT);
+
+	cf_close(feed);
+	cal_model_join(NULL);
+	cf_snapshot_free(held);
+	account_close(&b);
+}
+
+/* Starts a feed on a kind directory and gives its first snapshot of 2027, or NULL. */
+static struct cf_snapshot *
+feed_open_on(
+	const char *kind,
+	struct cf_feed **feed)
+{
+	struct cal_days days;
+	int error;
+
+	*feed = NULL;
+	error = cf_open(kind, test_ready, NULL, feed);
+	CHECK(error == 0);
+	if (error != 0)
+		return NULL;
+	days = days_of(2027);
+	cf_days(*feed, &days);
+
+	return snapshot_join(*feed, NULL);
+}
+
+/* A wish of an event of a snapshot as the editor makes it: a removal, or an edit of the title. */
+static struct cal_wish *
+wish_on(
+	const struct cf_snapshot *snapshot,
+	const char *account,
+	const char *stream,
+	const char *id,
+	unsigned kind,
+	unsigned reach,
+	const char *name,
+	const char *title)
+{
+	const struct ca_event *event;
+	struct cal_wish *wish;
+	int error;
+
+	event = event_of(snapshot, stream, id);
+	CHECK(event != NULL);
+	wish = cal_wish_new();
+	CHECK(wish != NULL);
+	if (event == NULL || wish == NULL) {
+		cal_wish_free(wish);
+		return NULL;
+	}
+	wish->kind = kind;
+	(void)snprintf(wish->calendar, sizeof(wish->calendar), "%s/%s", account, stream);
+	wish->key = strdup(event->key);
+	error = ce_group_copy(event->group, &wish->group);
+	CHECK(error == 0);
+	wish->reach = reach;
+	(void)snprintf(wish->name, sizeof(wish->name), "%s", name);
+	if (kind == CAL_WISH_REMOVE)
+		return wish;
+	error = ce_event_copy(event->group->master, &wish->event);
+	CHECK(error == 0);
+	error = ce_event_text(&wish->event->title, title);
+	CHECK(error == 0);
+	wish->fields = CE_F_TITLE;
+
+	return wish;
+}
+
+/* How many turns of the four Tuesdays of January 2027 have either title. */
+static unsigned
+count_turns(
+	struct cf_snapshot *snapshot,
+	const char *first,
+	const char *second)
+{
+	const struct cal_picture *picture;
+	struct cal_turn turns[32];
+	struct cal_date date;
+	size_t count;
+	size_t at;
+	unsigned found;
+	int day;
+
+	if (snapshot == NULL)
+		return 0U;
+	found = 0U;
+	date.year = 2027;
+	date.month = 1;
+	picture = cal_model_take();
+	for (day = 5; day <= 26; day += 7) {
+		date.day = day;
+		count = cal_picture_day(picture, &date, turns, 32, NULL);
+		for (at = 0; at < count; at++) {
+			if (strcmp(turns[at].title, first) == 0)
+				found++;
+			else if (second != NULL && strcmp(turns[at].title, second) == 0)
+				found++;
+		}
+	}
+
+	return found;
+}
+
+/* The daemon takes what waits and sends it, the service answering with an item. */
+static void
+daemon_send(
+	struct account *account,
+	const char *key,
+	const char *value)
+{
+	struct ol_queue_ops operations;
+	struct ol_queue *queue;
+	struct sent sent;
+	int64_t next;
+	unsigned taken;
+	int again;
+	int error;
+
+	ol_queue_close(account->queue);
+	account->queue = NULL;
+	sent.key = key;
+	sent.value = value;
+	memset(&operations, 0, sizeof(operations));
+	operations.how = account_how;
+	operations.send = send_answer;
+	operations.probe = send_probe;
+	queue = NULL;
+	error = ol_queue_open(account->db, account->path, 0U, &operations, &sent, &queue);
+	CHECK(error == 0);
+	if (error != 0)
+		return;
+	error = ol_queue_take(queue, &taken);
+	CHECK(error == 0);
+	again = 0;
+	next = 0;
+	error = ol_queue_run(queue, NULL, &next, &again);
+	CHECK(error == 0);
+	ol_queue_close(queue);
+}
+
+/* Answers a send with the item the case gives. */
+static void
+send_answer(
+	void *context,
+	struct ol_change *change,
+	const void *item,
+	size_t length,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	const struct sent *sent;
+
+	(void)change;
+	(void)item;
+	(void)length;
+	sent = context;
+	settle->key = strdup(sent->key);
+	settle->value = strdup(sent->value);
+	settle->length = strlen(sent->value);
+	outcome->kind = OL_DONE;
+}
+
+/* A probe the queue asks for is never done. */
+static unsigned
+send_probe(
+	void *context,
+	struct ol_change *change,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	(void)context;
+	(void)change;
+	(void)settle;
+	outcome->kind = OL_DONE;
+
+	return OL_PROBE_NOT_DONE;
 }

@@ -87,6 +87,7 @@ build() {
 		"$KEILAND/online-account/answer.c" "$KEILAND/online-account/secret.c" \
 		"$ROOT/userland/desktop/accountd/protocol.c" "$OUT/platform-posix.o" \
 		"$ROOT/src/libc/openbsd-sha2.c" \
+		-Wl,--wrap=ol_incoming_put \
 		-pthread -o "$OUT/$program" -lssl -lcrypto
 }
 
