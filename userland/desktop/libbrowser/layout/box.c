@@ -1197,7 +1197,7 @@ layout_from_px(
 	units = px * (float)LAYOUT_UNIT;
 	if (units != units)
 		return 0;
-	limit = (float)LAYOUT_LENGTH_MAX;
+	limit = LAYOUT_ENDLESS_PX * (float)LAYOUT_UNIT;
 	if (units >= limit)
 		return LAYOUT_LENGTH_MAX;
 	if (units <= -limit)
@@ -1212,7 +1212,8 @@ layout_from_px(
 }
 
 /*
- * Takes a number of layout units a calculation in floats gave, truncated: no number is 0, and one past the longest length is that.
+ * Takes a number of layout units a calculation in floats gave, truncated: no number is 0, and one past what a length
+ * can be is an endless one.
  */
 layout_unit
 layout_from_units(
@@ -1221,9 +1222,9 @@ layout_from_units(
 	/* Neither a NaN nor what does not fit is cast. */
 	if (units != units)
 		return 0;
-	if (units >= (float)LAYOUT_LENGTH_MAX)
+	if (units >= LAYOUT_ENDLESS_PX * (float)LAYOUT_UNIT)
 		return LAYOUT_LENGTH_MAX;
-	if (units <= -(float)LAYOUT_LENGTH_MAX)
+	if (units <= -LAYOUT_ENDLESS_PX * (float)LAYOUT_UNIT)
 		return -LAYOUT_LENGTH_MAX;
 
 	/* The whole units. */
@@ -1237,6 +1238,12 @@ float
 layout_to_px(
 	layout_unit value)
 {
+	/* An endless length is told as the pixels it begins at. */
+	if (value == LAYOUT_LENGTH_MAX)
+		return LAYOUT_ENDLESS_PX;
+	if (value == -LAYOUT_LENGTH_MAX)
+		return -LAYOUT_ENDLESS_PX;
+
 	/* Divides by the units in a pixel. */
 	return (float)value / (float)LAYOUT_UNIT;
 }
