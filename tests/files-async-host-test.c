@@ -26,6 +26,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -94,6 +95,8 @@ int __real_stat(const char *path, struct stat *status);
 int __wrap_stat(const char *path, struct stat *status);
 int __real_lstat(const char *path, struct stat *status);
 int __wrap_lstat(const char *path, struct stat *status);
+int __real_open(const char *path, int flags, ...);
+int __wrap_open(const char *path, int flags, ...);
 
 static void check(const char *name, int condition);
 static void gate_pass(const char *path, int call);
@@ -138,6 +141,7 @@ static void test_cut_marks(struct fm_app *app);
 static void test_desktop_places(struct fm_app *app);
 static void test_counts(struct fm_app *app);
 static void settle_counts(struct fm_app *app);
+static void test_thumbs(struct fm_app *app);
 
 /* Runs the checks: the fonts, a home of the test's own, then each scene. */
 int
@@ -211,6 +215,7 @@ main(
 	test_open_folder_unknown(&app);
 	test_unanswered(&app);
 	test_counts(&app);
+	test_thumbs(&app);
 
 	/* The window closes while a folder is being read; then the folder answers. */
 	go_folder(&app, test_fast);
@@ -1138,6 +1143,39 @@ settle_counts(
 	}
 }
 
+/* A picture's thumbnail is looked up and opened away from the window: drawing it makes no call on the file. */
+static void
+test_thumbs(
+	struct fm_app *app)
+{
+	char folder[FM_PATH_MAX];
+	char path[FM_PATH_MAX];
+
+	/* A folder of two pictures in the slow folder. */
+	snprintf(folder, sizeof(folder), "%s/pics", gate_slow);
+	make_folder(folder);
+	snprintf(path, sizeof(path), "%s/a.png", folder);
+	make_file(path);
+	snprintf(path, sizeof(path), "%s/b.png", folder);
+	make_file(path);
+
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	go_folder(app, folder);
+	settle(app);
+
+	/* Drawn while every call is held: the window asks nothing of the files itself. */
+	gate_close();
+	gate_reset_calls();
+	draw_window(app);
+	tick(app, 1U);
+	draw_window(app);
+	check("thumbs: drawing and ticking make no call on the files", gate_window_calls == 0U && !gate_window_waits);
+	gate_open();
+	settle_counts(app);
+}
+
 /* Records a drawn run of text and draws it. */
 int
 __wrap_kl_text_draw(
@@ -1207,6 +1245,25 @@ __wrap_stat(
 		return -1;
 	}
 	return __real_stat(path, status);
+}
+
+int
+__wrap_open(
+	const char *path,
+	int flags,
+	...)
+{
+	va_list arguments;
+	mode_t mode;
+
+	gate_pass(path, 3);
+	mode = 0;
+	if ((flags & O_CREAT) != 0) {
+		va_start(arguments, flags);
+		mode = (mode_t)va_arg(arguments, int);
+		va_end(arguments);
+	}
+	return __real_open(path, flags, mode);
 }
 
 int

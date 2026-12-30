@@ -80,7 +80,7 @@ compile kl "$UI_FLAGS" \
 compile tt "$TT_FLAGS" "$U"/libtruetype/*.c
 
 timeout 120 "$CC" $SAN -pthread \
-	-Wl,--wrap=opendir,--wrap=stat,--wrap=lstat,--wrap=kl_text_draw,--wrap=kl_text_draw_fit \
+	-Wl,--wrap=opendir,--wrap=stat,--wrap=lstat,--wrap=open,--wrap=kl_text_draw,--wrap=kl_text_draw_fit \
 	-o "$OUT/files-async-host-test" $OBJECTS -lm || exit 2
 
 work_dir=$(mktemp -d "$OUT/run.XXXXXX") || exit 2
