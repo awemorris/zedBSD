@@ -335,6 +335,7 @@ static int prelude_fullscreen_call(struct bind_window *window, int op, int state
 static int prelude_set_close_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_close_needs(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_activation_stamp(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_is_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_close_call(struct bind_window *window, int op, struct dom_node *target, double client_x, double client_y, vm_value *answer);
 static int prelude_top_layer_next(void);
 static void prelude_top_layer_reveal(struct dom_node *node);
@@ -9360,6 +9361,32 @@ prelude_set_close_needs(
 	return 0;
 }
 
+/* isConstructor(value): whether new applies to the value (Array.fromAsync picks its result by it). */
+static int
+prelude_is_constructor(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value value;
+	int constructs;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* The answer is the engine's own test. */
+	value = js_argument(args, count, 0);
+	constructs = vm_value_is_constructor(value);
+	*result = VM_VALUE_FALSE;
+	if (constructs)
+		*result = VM_VALUE_TRUE;
+
+	/* Succeeded: the answer is a boolean. */
+	return 0;
+}
+
 /* activationStamp(): a number that changes at each of the user's activations of the window (0 before the first). */
 static int
 prelude_activation_stamp(
@@ -16484,6 +16511,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "activationStamp", 0, prelude_activation_stamp, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "activationStamp", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "isConstructor", 1, prelude_is_constructor, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "isConstructor", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "ariaElements", 2, bind_aria_elements, NULL, &function);
 	if (status == 0)

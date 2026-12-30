@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -127,6 +128,8 @@ static int engine_tree_has_name_locked(const struct cl_account *account, const c
 static int engine_choose_conflict_name(struct cl_account *account, struct cl_line *line, const char *logical_parent, const char *eff_parent, int parent_is_real, const char *orig_name, int folder, char out[256], struct ol_outcome *outcome);
 static int engine_update_change_patch(struct ol_change *change, const struct cl_edit *ed);
 static int engine_link_payload(struct cl_account *account, const char *src_name, const char *dst_name, uint64_t expected_size, int *linked_out);
+static int engine_new_uuid(char uuid[37]);
+static void engine_forget_binned(struct cl_account *account, const char *id);
 static int engine_next_follower(struct cl_account *account, const char *object, uint64_t *after, struct ol_change *follower);
 static void engine_follower_uuid(const struct ol_change *follower, const char *copy, char out[37]);
 static int engine_fork_spoiled(struct cl_account *account, const struct ol_change *change, const char *object, const char *version, const char *copy, int *spoiled, int *left);
@@ -254,6 +257,47 @@ cl_engine_add(
 		*seq = added_seq;
 
 	/* Succeeded: change is durable and reflected in order and tree. */
+	return 0;
+}
+
+/*
+ * A further name for a payload the store gave: payload/<uuid>, of a new uuid,
+ * is the same file as payload/<payload>, and the directory is on the disk.
+ * A change that sends the same bytes again takes it, and removing either name
+ * leaves the other.
+ */
+int
+cl_engine_link(
+	struct cl_account *account,
+	const char *payload,
+	uint64_t size,
+	char uuid[37])
+{
+	char path[4096];
+	int linked;
+	int error;
+
+	/* Refuses missing arguments. */
+	if (account == NULL || payload == NULL || uuid == NULL)
+		return EINVAL;
+	uuid[0] = '\0';
+
+	/* A name nobody else has. */
+	error = engine_new_uuid(uuid);
+	if (error != 0)
+		return error;
+
+	/* The second name; one that did not reach the disk goes again. */
+	linked = 0;
+	error = engine_link_payload(account, payload, uuid, size, &linked);
+	if (error != 0 && linked != 0) {
+		(void)snprintf(path, sizeof(path), "%s/payload/%s", account->directory, uuid);
+		(void)unlink(path);
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both names are the file's. */
 	return 0;
 }
 
@@ -1713,6 +1757,7 @@ engine_do_move_step(
 					return;
 				}
 				*binned_x = 1;
+				engine_forget_binned(account, x_id);
 			} else if (x_out.kind != OL_MISSING) {
 				engine_copy_outcome(outcome, &x_out);
 				return;
@@ -2981,6 +3026,80 @@ engine_link_payload(
 		error = errno;
 	(void)close(dfd);
 	return error;
+}
+
+/* A random uuid, as the ones the store names payloads with. */
+static int
+engine_new_uuid(
+	char uuid[37])
+{
+	unsigned char rnd[16];
+	size_t done;
+	ssize_t got;
+
+	/* Sixteen bytes from the system. */
+	done = 0U;
+	while (done < sizeof(rnd)) {
+		got = getrandom(rnd + done, sizeof(rnd) - done, 0U);
+		if (got < 0) {
+			if (errno == EINTR)
+				continue;
+			return errno;
+		}
+		done += (size_t)got;
+	}
+
+	/* The version and variant of a random uuid. */
+	rnd[6] = (unsigned char)((rnd[6] & 0x0fU) | 0x40U);
+	rnd[8] = (unsigned char)((rnd[8] & 0x3fU) | 0x80U);
+	(void)snprintf(uuid, 37U,
+		       "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		       rnd[0], rnd[1], rnd[2], rnd[3], rnd[4], rnd[5], rnd[6], rnd[7],
+		       rnd[8], rnd[9], rnd[10], rnd[11], rnd[12], rnd[13], rnd[14], rnd[15]);
+
+	/* Succeeded: uuid holds the name. */
+	return 0;
+}
+
+/*
+ * A thing this device put in the service's bin because it was replaced leaves
+ * the list of the service's things at once, so it does not show again if the
+ * next round of changes does not come.  One whose own changes still wait is
+ * left for that round.
+ */
+static void
+engine_forget_binned(
+	struct cl_account *account,
+	const char *id)
+{
+	const struct cl_change *waiting;
+	char key[OL_DB_KEY_MAX + 1U];
+	struct ol_batch *batch;
+	size_t at;
+	int error;
+
+	/* Its row in the list. */
+	error = ol_key(key, sizeof(key), "drive", id);
+	if (error != 0)
+		return;
+
+	cl_account_lock(account);
+
+	/* Removed while no change of it waits; a failure leaves it to the round. */
+	at = 0U;
+	error = cl_order_of(account->order, id, &at, &waiting);
+	if (error == ENOENT) {
+		batch = NULL;
+		error = ol_batch_new(&batch);
+		if (error == 0) {
+			error = ol_batch_delete(batch, key);
+			if (error == 0)
+				(void)ol_db_commit(account->db, batch);
+			ol_batch_free(batch);
+		}
+	}
+
+	cl_account_unlock(account);
 }
 
 /* Gives the next waiting change after *after that is on object, as object is known now. */

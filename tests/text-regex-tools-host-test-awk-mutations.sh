@@ -74,7 +74,7 @@ mutate A14 builtin.c 's/if \(!bytes\) \{\n\t\tmemset\(&changed/if (0) {\n\t\tmem
 # A15: a partner of another length keeps the old length.
 mutate A15 text.c 's/buffer_append\(out, encoded, written\);/buffer_append(out, encoded, end - position);/'
 # A16: the end of standard input is remembered after close.
-mutate A16 io.c 's/clearerr\(stdin\);/;/'
+mutate A16 io.c 's/input->ended = 0;/;/'
 # A17: every text is taken for one byte to a character.
 mutate A17 text.c 's/if \(seen >= 0x80U\)/if (seen > 0xffU)/'
 # A18: the locale is taken to have one byte to a character.
