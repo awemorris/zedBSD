@@ -242,6 +242,7 @@ static unsigned view_drag_source(struct cal_view *view, struct kl_ui *ui, uint32
 static int view_memo(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int top, int height, uint64_t now_us);
 static void view_chosen_day(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *card, uint64_t now_us);
 static void view_blank(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
+static void view_open(struct cal_view *view, const struct view_entry *entry, const struct cal_date *date, uint64_t now_us);
 static void view_list(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static int view_kind_cards(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_memo_drop(struct cal_view *view, const struct cal_date *date, uint64_t now_us);
@@ -774,6 +775,60 @@ cal_view_take_choice(
 	memmove(&view->choices[0], &view->choices[1], view->choice_count * sizeof(view->choices[0]));
 
 	return 1;
+}
+
+/*
+ * Gives the number, in the accounts' snapshot, of the account's turn pressed
+ * since the last time: 1 with it, or 0.
+ */
+int
+cal_view_take_open(
+	struct cal_view *view,
+	size_t *item)
+{
+	if (!view->open_asked)
+		return 0;
+	view->open_asked = 0;
+	*item = view->open_item;
+
+	return 1;
+}
+
+/*
+ * Opens the editor on the account's turn pressed, with its event.
+ */
+void
+cal_view_open(
+	struct cal_view *view,
+	const struct cal_opened *opened,
+	uint64_t now_us)
+{
+	editor_open_account(view, opened, now_us);
+	view->again = 1;
+}
+
+/*
+ * Gives the wish of the editor not handed to the feed yet: 1 with it.
+ */
+int
+cal_view_take_wish(
+	struct cal_view *view,
+	struct cal_wish **wish)
+{
+	return editor_take_wish(view, wish);
+}
+
+/*
+ * Takes the feed's answer to the editor's wish.
+ */
+void
+cal_view_wish_done(
+	struct cal_view *view,
+	int error,
+	int half,
+	uint64_t now_us)
+{
+	editor_wish_done(view, error, half, now_us);
 }
 
 /*
@@ -1988,10 +2043,7 @@ view_cell(
 	 */
 	if ((hit & KL_HIT_DOUBLE) != 0U) {
 		if (under == VIEW_PILL_ITEM) {
-			if (clicked.account)
-				cal_view_select(view, date, now_us);
-			else
-				editor_open(view, clicked.index, &clicked, now_us);
+			view_open(view, &clicked, date, now_us);
 		}
 	} else if (under == VIEW_PILL_NONE && (hit & KL_HIT_CLICKED) != 0U) {
 		view_blank(view, date, now_us);
@@ -2900,7 +2952,7 @@ view_chosen_day(
 		row.height = y - top;
 		hit = kl_ui_hit(ui, CAL_ID_DAY_ITEM, (uint32_t)i, &row);
 		if ((hit & KL_HIT_CLICKED) != 0U)
-			editor_open(view, entries[i].index, &entries[i], now_us);
+			view_open(view, &entries[i], &view->selected, now_us);
 	}
 
 	/* The clip goes; a day with nothing says so. */
@@ -3420,6 +3472,28 @@ cal_view_reveal(
 }
 
 /*
+ * Opens a pressed item in the editor; an account's event is asked of the
+ * window, which has it, and its day is chosen meanwhile.
+ */
+static void
+view_open(
+	struct cal_view *view,
+	const struct view_entry *entry,
+	const struct cal_date *date,
+	uint64_t now_us)
+{
+	if (!entry->account) {
+		editor_open(view, entry->index, entry, now_us);
+		return;
+	}
+	cal_view_select(view, date, now_us);
+	view->open_asked = 1;
+	view->open_item = (size_t)entry->index;
+	view->open_marks = entry->marks;
+	(void)snprintf(view->open_name, sizeof(view->open_name), "%s", entry->name);
+}
+
+/*
  * Starts a new event on a day clicked or tapped where it has no item (the
  * months, the week or the day): the day is chosen, and the editor opens on
  * the new event, not kept yet, of the first calendar shown (Work when all
@@ -3595,12 +3669,8 @@ view_list(
 			row.width = column.width - 12;
 			row.height = 30;
 			hit = kl_ui_hit(ui, CAL_ID_LIST_ITEM, (uint32_t)(d * CAL_DAY_EVENTS + i), &row);
-			if ((hit & KL_HIT_CLICKED) != 0U) {
-				if (entries[i].account)
-					cal_view_select(view, &day, now_us);
-				else
-					editor_open(view, entries[i].index, &entries[i], now_us);
-			}
+			if ((hit & KL_HIT_CLICKED) != 0U)
+				view_open(view, &entries[i], &day, now_us);
 			if (entries[i].memo != NULL) {
 				kl_canvas_round(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 8.0f, CAL_COLOR_SURFACE);
 				view_note_icon(style->canvas, (float)row.x + 4.0f, (float)row.y + 7.0f, 16.0f);

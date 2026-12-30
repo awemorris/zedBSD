@@ -14,18 +14,30 @@
  * It looks every few seconds while the window is in front and every minute
  * behind it; the daemon's word that a store changed (libonline/control.h)
  * makes it read that account at once, and while in front it tells the daemon
- * so.  A table that cannot be read keeps what was read before.  Nothing is
- * written.  The lock is held only to pass requests and snapshots; reading
- * and expanding are done without it.
+ * so.  A table that cannot be read keeps what was read before.  The lock is
+ * held only to pass requests and snapshots; reading and expanding are done
+ * without it.
+ *
+ * The one thing it writes is what the user did (wish.h): the thread reads
+ * the account again, checks that what the wish changes was not changed since
+ * the event was opened, makes the changes against the event as it is now
+ * (core/change.h) and puts them into the account's incoming/ for the daemon,
+ * the first of two before the second.  The answer is given with a snapshot
+ * that already holds the changes.
  */
 
 #include "feed.h"
 #include "account-read.h"
 #include "model.h"
+#include "wish.h"
 
+#include "userland/desktop/calendar/core/change.h"
+#include "userland/desktop/calendar/core/compare.h"
 #include "userland/desktop/calendar/core/overlay.h"
 #include "userland/desktop/libonline/control.h"
+#include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/pending.h"
+#include "userland/desktop/libonline/queue.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -57,6 +69,10 @@
 /* The most accounts (as many as ol_cards_read gives), and the colors of calendars the service gives none. */
 #define FEED_SLOTS		64U
 #define FEED_COLORS		8U
+
+/* The room of an event's key, and the most rules of a series. */
+#define FEED_KEY_ROOM		(OL_DB_KEY_MAX + 1U)
+#define FEED_RULE_MAX		4U
 
 /* An account's view, held by the thread and by the snapshots that show it. */
 struct feed_view {
@@ -102,6 +118,13 @@ struct cf_feed {
 	struct cal_days days;
 	struct cf_snapshot *snapshot;
 
+	/* What the user did: handed over, being carried out, then its answer until taken. */
+	struct cal_wish *wish;
+	int busy;
+	int done;
+	int done_error;
+	int done_half;
+
 	/* The thread's: the accounts by id, whether a snapshot is due, how many accounts the last one had, and the last look and word to the daemon. */
 	struct feed_slot slots[FEED_SLOTS];
 	struct feed_slot spare[FEED_SLOTS];
@@ -132,6 +155,18 @@ static void feed_view_release(struct feed_view *held);
 static struct cf_snapshot *feed_snapshot(const struct cf_feed *feed, const struct cal_days *days);
 static void feed_calendar(struct cal_calendar *calendar, const struct ol_card *card, const struct ca_calendar *source);
 static void feed_publish(struct cf_feed *feed, struct cf_snapshot *snapshot);
+static void feed_wish(struct cf_feed *feed, struct cal_wish *wish, const struct cal_days *days, uint64_t now);
+static int feed_carry_out(struct cf_feed *feed, const struct cal_wish *wish, uint64_t now, int *half);
+static struct feed_slot *feed_slot_of(struct cf_feed *feed, const char *calendar);
+static int feed_changes(const struct feed_slot *slot, const struct cal_wish *wish, struct ce_changes *changes);
+static int feed_find(const struct feed_slot *slot, const char *key, const struct ca_event **found);
+static const struct ca_event *feed_event(const struct ca_view *view, const char *key);
+static int feed_fits(const struct cal_wish *wish, const struct ce_group *group);
+static int feed_turn(const struct ce_group *group, const char *name, struct ce_group **holder, const struct ce_event **turn);
+static int feed_field_same(const char *field, const struct ce_group *a, const struct ce_event *a_event, const struct ce_group *b, const struct ce_event *b_event);
+static int feed_value(const struct ce_group *group, const struct ce_event *event, const char *field, struct mj_value **value);
+static int feed_put(const char *directory, const struct ce_changes *changes, int *half);
+static void feed_answer(struct cf_feed *feed, struct cf_snapshot *snapshot, int error, int half);
 static void feed_front(struct cf_feed *feed, int came, uint64_t now);
 static void feed_copy(char *out, size_t room, const char *text);
 static int feed_days_same(const struct cal_days *a, const struct cal_days *b);
@@ -289,6 +324,70 @@ cf_sync(
 }
 
 /*
+ * Hands the thread what the user did with an account's event; the wish is
+ * taken in every case.  Returns 0, EINVAL, or EBUSY while the one before is
+ * not answered.
+ */
+int
+cf_put(
+	struct cf_feed *feed,
+	struct cal_wish *wish)
+{
+	int error;
+
+	if (feed == NULL || wish == NULL) {
+		cal_wish_free(wish);
+		return EINVAL;
+	}
+
+	/* One at a time, so that each answer is of the operation waited for. */
+	error = 0;
+	(void)pthread_mutex_lock(&feed->lock);
+	if (feed->wish != NULL || feed->busy || feed->done) {
+		error = EBUSY;
+	} else {
+		feed->wish = wish;
+		(void)pthread_cond_signal(&feed->wake);
+	}
+	(void)pthread_mutex_unlock(&feed->lock);
+	if (error != 0) {
+		cal_wish_free(wish);
+		return error;
+	}
+
+	/* Succeeded: ready is called when it is carried out. */
+	return 0;
+}
+
+/*
+ * Gives the answer of the last wish, once: 1 with error 0 and half when the
+ * changes were put, else the errno.  It waits until the snapshot made with it
+ * was taken, so that the window shows the changes when it hears of them.
+ */
+int
+cf_put_done(
+	struct cf_feed *feed,
+	int *error,
+	int *half)
+{
+	int done;
+
+	if (feed == NULL || error == NULL || half == NULL)
+		return 0;
+	(void)pthread_mutex_lock(&feed->lock);
+	done = feed->done && feed->snapshot == NULL;
+	if (done) {
+		*error = feed->done_error;
+		*half = feed->done_half;
+		feed->done = 0;
+	}
+	(void)pthread_mutex_unlock(&feed->lock);
+
+	/* Reports whether there was one. */
+	return done;
+}
+
+/*
  * Takes the newest snapshot not taken yet: 1 with it (the caller's to free),
  * or 0.
  */
@@ -375,6 +474,7 @@ cf_close(
 	for (at = 0; at < feed->slot_count; at++)
 		feed_slot_close(&feed->slots[at]);
 	cf_snapshot_free(feed->snapshot);
+	cal_wish_free(feed->wish);
 	(void)pthread_cond_destroy(&feed->wake);
 	(void)pthread_mutex_destroy(&feed->lock);
 	free(feed);
@@ -387,6 +487,7 @@ feed_run(
 {
 	struct cf_snapshot *snapshot;
 	struct cf_feed *feed;
+	struct cal_wish *wish;
 	struct cal_days days;
 	uint64_t now;
 	uint64_t interval;
@@ -413,12 +514,18 @@ feed_run(
 		has_days = feed->has_days;
 		days_new = feed->days_new;
 		days = feed->days;
+		wish = feed->wish;
+		feed->wish = NULL;
+		if (wish != NULL)
+			feed->busy = 1;
 		feed->look = 0;
 		feed->notified = 0;
 		feed->came = 0;
 		feed->days_new = 0;
 		(void)pthread_mutex_unlock(&feed->lock);
-		if (stop)
+
+		/* A wish handed over is carried out even as the feed closes: the user already pressed. */
+		if (stop && wish == NULL)
 			break;
 
 		/* A look once its time came reads every account; the daemon's word reads those it names. */
@@ -442,13 +549,23 @@ feed_run(
 			feed->looked_ms = now;
 		if (front)
 			feed_front(feed, came, now);
+		if (days_new)
+			feed->changed = 1;
+
+		/* What the user did, answered with a snapshot of its own. */
+		if (wish != NULL) {
+			if (has_days)
+				feed_wish(feed, wish, &days, now);
+			else
+				feed_wish(feed, wish, NULL, now);
+		}
+		if (stop)
+			break;
 
 		/* The window hears of the daemon's state too, with a snapshot or without. */
 		word = notified;
 
 		/* A snapshot when something changed; none while there is and was no account. */
-		if (days_new)
-			feed->changed = 1;
 		if (feed->slot_count == 0U && feed->given == 0U)
 			feed->changed = 0;
 		snapshot = NULL;
@@ -479,7 +596,7 @@ feed_wait(
 	uint64_t now;
 
 	for (;;) {
-		if (feed->stop || feed->look || feed->notified || feed->came || feed->days_new)
+		if (feed->stop || feed->look || feed->notified || feed->came || feed->days_new || feed->wish != NULL)
 			return;
 		due = feed->looked_ms + CF_BEHIND_MS;
 		if (feed->front)
@@ -827,6 +944,9 @@ feed_calendar(
 	calendar->shown = source->info.selected;
 	calendar->can_write = source->info.can_write;
 
+	/* Microsoft keeps reminders only before the start. */
+	calendar->alarm_before = card->service == KL_ONLINE_SERVICE_MICROSOFT_WORK || card->service == KL_ONLINE_SERVICE_MICROSOFT_PERSONAL;
+
 	/* The service's color, or one the stream chooses so that it stays. */
 	if (source->info.has_color) {
 		calendar->color = KL_RGB(source->info.color);
@@ -854,6 +974,478 @@ feed_publish(
 		cf_snapshot_free(old);
 		return;
 	}
+	feed->ready(feed->context);
+}
+
+/* Carries out a wish, reads the account again, and answers with a snapshot that holds what was put. */
+static void
+feed_wish(
+	struct cf_feed *feed,
+	struct cal_wish *wish,
+	const struct cal_days *days,
+	uint64_t now)
+{
+	struct cf_snapshot *snapshot;
+	int error;
+	int half;
+
+	half = 0;
+	error = feed_carry_out(feed, wish, now, &half);
+	cal_wish_free(wish);
+
+	/* The snapshot, with the changes just put or with what was found changed. */
+	snapshot = NULL;
+	if (feed->changed && days != NULL)
+		snapshot = feed_snapshot(feed, days);
+	if (snapshot != NULL) {
+		feed->changed = 0;
+		feed->given = feed->slot_count;
+	}
+	feed_answer(feed, snapshot, error, half);
+}
+
+/* Reads the wish's account, makes its changes against the events as they are now, and puts them. */
+static int
+feed_carry_out(
+	struct cf_feed *feed,
+	const struct cal_wish *wish,
+	uint64_t now,
+	int *half)
+{
+	struct ce_changes changes;
+	struct feed_slot *slot;
+	char path[PATH_MAX];
+	size_t count;
+	int written;
+	int error;
+
+	/* The account, unless it was removed, with its newest view. */
+	feed_cards(feed);
+	slot = feed_slot_of(feed, wish->calendar);
+	if (slot == NULL)
+		return ENOENT;
+	slot->told = 1;
+	feed_read(feed, slot, now);
+	slot->told = 0;
+
+	/* The changes, put in order. */
+	memset(&changes, 0, sizeof(changes));
+	error = feed_changes(slot, wish, &changes);
+	count = changes.count;
+	if (error == 0 && count != 0U) {
+		written = snprintf(path, sizeof(path), "%s/%s", feed->directory, slot->card.id);
+		if (written < 0 || (size_t)written >= sizeof(path))
+			error = ENAMETOOLONG;
+		else
+			error = feed_put(path, &changes, half);
+	}
+	ce_changes_clear(&changes);
+	if (error != 0 || count == 0U)
+		return error;
+
+	/* The daemon is told to take them, and the account shown with them. */
+	if (feed->watch != NULL)
+		(void)ol_watch_send(feed->watch, 0U, OL_OP_TAKE, "{}", NULL);
+	slot->told = 1;
+	feed_read(feed, slot, now);
+	slot->told = 0;
+
+	/* Succeeded: the changes wait to be sent. */
+	return 0;
+}
+
+/* The slot of a calendar "<account>/<stream>", or NULL. */
+static struct feed_slot *
+feed_slot_of(
+	struct cf_feed *feed,
+	const char *calendar)
+{
+	const char *slash;
+	size_t length;
+	size_t id_length;
+	size_t at;
+	int different;
+
+	slash = strchr(calendar, '/');
+	if (slash == NULL)
+		return NULL;
+	length = (size_t)(slash - calendar);
+	for (at = 0; at < feed->slot_count; at++) {
+		id_length = strlen(feed->slots[at].card.id);
+		if (id_length != length)
+			continue;
+		different = memcmp(feed->slots[at].card.id, calendar, length);
+		if (different == 0)
+			return &feed->slots[at];
+	}
+
+	return NULL;
+}
+
+/* Makes the changes of a wish: a new event, or an edit or removal of the event as it is now. */
+static int
+feed_changes(
+	const struct feed_slot *slot,
+	const struct cal_wish *wish,
+	struct ce_changes *changes)
+{
+	const struct ca_event *event;
+	const char *rule;
+	const char *name;
+	struct ce_target target;
+	struct ce_edit edit;
+	const char *stream;
+	int fits;
+	int error;
+
+	/* A new event into the calendar's stream. */
+	if (wish->kind == CAL_WISH_CREATE) {
+		stream = strchr(wish->calendar, '/');
+		rule = NULL;
+		if (wish->rule[0] != '\0')
+			rule = wish->rule;
+		error = ce_change_create(stream + 1, wish->event, rule, NULL, changes);
+		return error;
+	}
+
+	/* The event, unless it is gone or what the wish changes was changed. */
+	error = feed_find(slot, wish->key, &event);
+	if (error != 0)
+		return error;
+	fits = feed_fits(wish, event->group);
+	if (fits != 0)
+		return fits;
+
+	/* The changes are of the event as it is now: its etag and the last change that waits. */
+	memset(&target, 0, sizeof(target));
+	target.group = event->group;
+	target.key = event->key;
+	target.etag = event->etag;
+	if (event->last[0] != '\0')
+		target.last = event->last;
+	name = NULL;
+	if (wish->name[0] != '\0')
+		name = wish->name;
+	if (wish->kind == CAL_WISH_REMOVE) {
+		error = ce_change_remove(&target, wish->reach, name, wish->tell, changes);
+		return error;
+	}
+	edit.event = wish->event;
+	edit.fields = wish->fields;
+	edit.rule = wish->rule;
+	error = ce_change_edit(&target, wish->reach, name, &edit, wish->tell, changes);
+
+	return error;
+}
+
+/* Finds the event of a key in the account's view, following a new one to the key the service gave it; ESTALE: gone. */
+static int
+feed_find(
+	const struct feed_slot *slot,
+	const char *key,
+	const struct ca_event **found)
+{
+	const struct ca_event *event;
+	char now[FEED_KEY_ROOM];
+	int error;
+
+	*found = NULL;
+	if (slot->view == NULL || key == NULL)
+		return ESTALE;
+
+	/* The key as it is now; without a reader the view still has the old one. */
+	event = NULL;
+	if (slot->reader != NULL) {
+		error = ca_reader_key(slot->reader, key, now, sizeof(now));
+		if (error != 0)
+			return error;
+		event = feed_event(slot->view->view, now);
+	}
+	if (event == NULL)
+		event = feed_event(slot->view->view, key);
+	if (event == NULL)
+		return ESTALE;
+	*found = event;
+
+	/* Succeeded: the event is the view's. */
+	return 0;
+}
+
+/* The event of a key in a view, or NULL. */
+static const struct ca_event *
+feed_event(
+	const struct ca_view *view,
+	const char *key)
+{
+	const struct ca_calendar *calendar;
+	const struct ca_event *event;
+	int different;
+
+	for (calendar = view->calendars; calendar < view->calendars + view->count; calendar++) {
+		for (event = calendar->events; event < calendar->events + calendar->count; event++) {
+			different = strcmp(event->key, key);
+			if (different == 0)
+				return event;
+		}
+	}
+
+	return NULL;
+}
+
+/*
+ * Whether the event as it is now still fits what the wish was made on: ESTALE
+ * when a field the wish changes (a removal: the title, the times or the rules)
+ * was changed since, or someone was added or would now be told.
+ */
+static int
+feed_fits(
+	const struct cal_wish *wish,
+	const struct ce_group *group)
+{
+	static const char *const names[] = { "title", "place", "notes", "when", "alarms" };
+	static const unsigned bits[] = { CE_F_TITLE, CE_F_PLACE, CE_F_NOTES, CE_F_WHEN, CE_F_ALARMS };
+	struct ce_group *was_holder;
+	struct ce_group *now_holder;
+	const struct ce_event *was;
+	const struct ce_event *now;
+	const struct ce_group *opened;
+	unsigned fields;
+	unsigned tells_was;
+	unsigned tells_now;
+	size_t people_was;
+	size_t people_now;
+	size_t at;
+	int series;
+	int error;
+
+	opened = wish->group;
+	if (opened == NULL || opened->master == NULL || group == NULL || group->master == NULL)
+		return ESTALE;
+
+	/* Nobody new, and nothing more told to others. */
+	people_was = ce_group_people(opened);
+	people_now = ce_group_people(group);
+	tells_was = ce_group_tells(opened);
+	tells_now = ce_group_tells(group);
+	if (people_now > people_was || (tells_now & ~tells_was) != 0U)
+		return ESTALE;
+
+	/* The turn as it was opened and as it is now. */
+	was_holder = NULL;
+	now_holder = NULL;
+	error = feed_turn(opened, wish->name, &was_holder, &was);
+	if (error == 0)
+		error = feed_turn(group, wish->name, &now_holder, &now);
+
+	/* A removal takes away what was seen: its title and times, and the series's. */
+	fields = wish->fields;
+	if (wish->kind == CAL_WISH_REMOVE)
+		fields = CE_F_TITLE | CE_F_WHEN | CE_F_RULE;
+	for (at = 0; at < sizeof(names) / sizeof(names[0]) && error == 0; at++) {
+		if ((fields & bits[at]) != 0U)
+			error = feed_field_same(names[at], opened, was, group, now);
+	}
+
+	/* The times and the rules go together: the rules, and of a series its start too. */
+	series = opened->rule_count != 0U || opened->date_count != 0U || opened->spread != 0;
+	if (error == 0 && (fields & (CE_F_WHEN | CE_F_RULE)) != 0U) {
+		error = feed_field_same("rules", opened, opened->master, group, group->master);
+		if (error == 0 && series)
+			error = feed_field_same("when", opened, opened->master, group, group->master);
+	}
+	ce_group_free(was_holder);
+	ce_group_free(now_holder);
+	if (error == ENOMEM)
+		return ENOMEM;
+	if (error != 0)
+		return ESTALE;
+
+	/* Succeeded: the wish can be carried out. */
+	return 0;
+}
+
+/*
+ * The turn of a name as a series shows it: its changed turn, or its master
+ * standing at the turn (held by *holder, made for it); the master when the
+ * event happens once or no name is given.
+ */
+static int
+feed_turn(
+	const struct ce_group *group,
+	const char *name,
+	struct ce_group **holder,
+	const struct ce_event **turn)
+{
+	struct ce_group *made;
+	struct ce_edit probe;
+	size_t at;
+	int series;
+	int different;
+	int error;
+
+	*holder = NULL;
+	*turn = group->master;
+	series = group->rule_count != 0U || group->date_count != 0U || group->spread != 0;
+	if (!series || name[0] == '\0')
+		return 0;
+	for (at = 0; at < group->change_count; at++) {
+		different = strcmp(group->changes[at]->original, name);
+		if (different == 0) {
+			*turn = group->changes[at];
+			return 0;
+		}
+	}
+	for (at = 0; at < group->turn_count; at++) {
+		different = strcmp(group->turns[at]->original, name);
+		if (different == 0) {
+			*turn = group->turns[at];
+			return 0;
+		}
+	}
+
+	/* An edit of no field makes the turn as the series shows it. */
+	probe.event = group->master;
+	probe.fields = 0U;
+	probe.rule = NULL;
+	made = NULL;
+	error = ce_group_change(group, CE_REACH_ONE, name, &probe, NULL, holder, &made);
+	if (error != 0)
+		return error;
+	ce_group_free(made);
+	for (at = 0; *holder != NULL && at < (*holder)->change_count; at++) {
+		different = strcmp((*holder)->changes[at]->original, name);
+		if (different == 0) {
+			*turn = (*holder)->changes[at];
+			return 0;
+		}
+	}
+
+	/* The series no longer has the turn. */
+	return ENOENT;
+}
+
+/* 0 when a field means the same in two events, ESTALE when not, ENOMEM or EINVAL. */
+static int
+feed_field_same(
+	const char *field,
+	const struct ce_group *a,
+	const struct ce_event *a_event,
+	const struct ce_group *b,
+	const struct ce_event *b_event)
+{
+	struct mj_value *a_value;
+	struct mj_value *b_value;
+	int same;
+	int error;
+
+	a_value = NULL;
+	b_value = NULL;
+	same = 0;
+	error = feed_value(a, a_event, field, &a_value);
+	if (error == 0)
+		error = feed_value(b, b_event, field, &b_value);
+	if (error == 0)
+		error = ce_field_same(field, a_value, &a_event->start.clock, b_value, &b_event->start.clock, &same);
+	mj_free(a_value);
+	mj_free(b_value);
+	if (error != 0)
+		return error;
+	if (!same)
+		return ESTALE;
+
+	/* Succeeded: nobody changed it. */
+	return 0;
+}
+
+/* The value of a field as a change carries it, the rules as their iCalendar lines. */
+static int
+feed_value(
+	const struct ce_group *group,
+	const struct ce_event *event,
+	const char *field,
+	struct mj_value **value)
+{
+	const char *lines[FEED_RULE_MAX];
+	char *owned[FEED_RULE_MAX];
+	size_t length;
+	size_t count;
+	size_t at;
+	int error;
+
+	error = 0;
+	count = 0;
+	memset(lines, 0, sizeof(lines));
+	for (at = 0; at < group->rule_count && at < FEED_RULE_MAX; at++) {
+		length = strlen(group->rule_text[at]) + sizeof("RRULE:");
+		owned[at] = malloc(length);
+		if (owned[at] == NULL) {
+			error = ENOMEM;
+			break;
+		}
+		(void)snprintf(owned[at], length, "RRULE:%s", group->rule_text[at]);
+		lines[at] = owned[at];
+		count = at + 1U;
+	}
+	if (error == 0)
+		error = ce_field_value(event, lines, count, field, value);
+	for (at = 0; at < count; at++)
+		free(owned[at]);
+
+	return error;
+}
+
+/*
+ * Puts the changes into incoming/ in their order.  A failure of the first is
+ * returned; of the second, *half is 1: the new series is there and the old
+ * one is not cut, so turns show twice and none is lost.
+ */
+static int
+feed_put(
+	const char *directory,
+	const struct ce_changes *changes,
+	int *half)
+{
+	char uuid[37];
+	size_t at;
+	int error;
+
+	for (at = 0; at < changes->count; at++) {
+		error = ol_incoming_put(directory, &changes->change[at], -1, uuid);
+		if (error != 0 && at == 0U)
+			return error;
+		if (error != 0) {
+			*half = 1;
+			return 0;
+		}
+	}
+
+	/* Succeeded: all wait to be sent. */
+	return 0;
+}
+
+/* Gives the answer of a wish, with the snapshot made after it, and tells the window. */
+static void
+feed_answer(
+	struct cf_feed *feed,
+	struct cf_snapshot *snapshot,
+	int error,
+	int half)
+{
+	struct cf_snapshot *old;
+
+	old = NULL;
+	(void)pthread_mutex_lock(&feed->lock);
+	if (snapshot != NULL) {
+		old = feed->snapshot;
+		feed->snapshot = snapshot;
+	}
+	feed->busy = 0;
+	feed->done = 1;
+	feed->done_error = error;
+	feed->done_half = half;
+	(void)pthread_mutex_unlock(&feed->lock);
+
+	cf_snapshot_free(old);
 	feed->ready(feed->context);
 }
 
