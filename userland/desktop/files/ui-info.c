@@ -27,7 +27,7 @@
 #include <sys/stat.h>
 #include <time.h>
 
-/* The command of the way of last resort (apps.c): the pager in a terminal. */
+/* The command of the way of last resort (open-with.c): the pager in a terminal. */
 #define INFO_PAGER		"@terminal less %f"
 
 /* The card's width, its padding, the width of its labels' column and the height of a row. */
@@ -76,7 +76,7 @@ static void info_person(struct fm_app *app, char *owner, size_t owner_size, char
 static void info_header(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *card);
 static int info_checksum_row(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *card, int y);
 static int info_openers(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *card, int y, int draw);
-static int info_unread(const struct fm_opener *opener, const struct fm_mime *mime);
+static int info_unread(const struct ow_way *opener, const struct fm_mime *mime);
 static int info_pill(struct fm_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int index, int primary, int draw);
 
 /*
@@ -271,7 +271,7 @@ fm_info_button(
 	int index)
 {
 	char path[FM_PATH_MAX];
-	struct fm_opener opener;
+	struct ow_way opener;
 	int error;
 
 	/* The close button. */
@@ -311,7 +311,7 @@ fm_open_entry(
 	int index,
 	int opener)
 {
-	struct fm_opener openers[FM_OPENERS];
+	struct ow_way openers[FM_OPENERS];
 	const struct fm_mime *mime;
 	struct fm_entry *entry;
 	struct fm_tab *tab;
@@ -372,7 +372,7 @@ fm_open_entry(
  */
 static int
 info_unread(
-	const struct fm_opener *opener,
+	const struct ow_way *opener,
 	const struct fm_mime *mime)
 {
 	int chosen;
@@ -403,7 +403,7 @@ info_unread(
 void
 fm_open_with(
 	struct fm_app *app,
-	const struct fm_opener *opener,
+	const struct ow_way *opener,
 	const char *path)
 {
 	const char *name;
