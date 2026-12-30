@@ -11,6 +11,10 @@
  * (08/2021) 7.4.3) from its own rows alone, so that the bands can be coded at
  * the same time.  The bytes of a picture depend on the number of its bands,
  * not on which thread codes which band or when.
+ *
+ * The bands are coded by the caller's thread and, when there are more bands
+ * than one, by threads made at the open that live until the close, at most one
+ * fewer than the bands.
  */
 
 #ifndef LIBMEDIA_H264ENC_BAND_H
@@ -21,9 +25,11 @@
 
 /*
  * Divides the encoder's picture into bands as config asks (thread_count, and
- * for 0 its purpose), and allocates the bands' buffers and the access unit's.
- * enc's size in macroblocks is set.  Returns 0 or ENOMEM; what a failed open
- * left is freed by h264enc_bands_close.
+ * for 0 its purpose), allocates the bands' buffers and the access unit's, and
+ * starts the threads, with config->threads when given.  enc's size in
+ * macroblocks is set.  A thread that cannot start leaves its bands to the
+ * others and to the caller, so it does not fail the open.  Returns 0 or
+ * ENOMEM; what a failed open left is freed by h264enc_bands_close.
  */
 int h264enc_bands_open(struct h264sw_enc *enc, const struct media_encoder_config *config);
 
@@ -35,7 +41,7 @@ int h264enc_bands_open(struct h264sw_enc *enc, const struct media_encoder_config
  */
 int h264enc_bands_encode(struct h264sw_enc *enc, const struct media_encoder_picture *picture, int is_idr);
 
-/* Frees the buffers of the bands and of the access unit. */
+/* Ends the threads, and frees the buffers of the bands and of the access unit. */
 void h264enc_bands_close(struct h264sw_enc *enc);
 
 #endif

@@ -182,8 +182,12 @@ struct media_encoder_info {
  * device_uuid and driver_uuid name the device wanted (a row of
  * media_encoder_query; all zero for any, a non-zero pair leaves the
  * software back ends out).  threads is how a software back end makes its
- * threads (NULL: the system's threads, named media-encode) and
- * thread_count how many (0: its own choice).
+ * threads (NULL: the system's threads; a caller's start is given
+ * threads->name, or "media-encode" when it is NULL) and thread_count how
+ * many at most (0: its own choice).  The software H.264 encoder cuts a
+ * picture into one slice for each thread, at most 8 and no slice under 4
+ * rows of macroblocks; its own choice is up to 4, by the processors, for
+ * RECORDING and 1 for LOW_LATENCY.
  */
 struct media_encoder_config {
 	unsigned codec;

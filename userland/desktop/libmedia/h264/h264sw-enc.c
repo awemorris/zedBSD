@@ -341,6 +341,10 @@ enc_close(
 	if (state == NULL)
 		return;
 	enc = (struct h264sw_enc *)state;
+
+	/* The bands go first: their threads end before the planes they code into. */
+	h264enc_bands_close(enc);
+
 	free(enc->cur_y);
 	free(enc->cur_u);
 	free(enc->cur_v);
@@ -353,7 +357,6 @@ enc_close(
 	free(enc->nz_v);
 	free(enc->coded_qp);
 	free(enc->ps_buf);
-	h264enc_bands_close(enc);
 	free(enc);
 }
 

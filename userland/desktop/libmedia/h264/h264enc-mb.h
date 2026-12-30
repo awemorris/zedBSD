@@ -36,6 +36,9 @@
 /* The most bands a picture is divided into. */
 #define H264ENC_BANDS_MAX	8U
 
+/* The threads that code an encoder's bands (h264enc-band.c). */
+struct h264enc_pool;
+
 /*
  * One band of macroblock rows, coded as one slice by one thread at a time.
  * first_row and rows never change after the open; rbsp and nal are the band's
@@ -100,6 +103,7 @@ struct h264sw_enc {
 	uint8_t code_of_cbp[2][48];	/* the codeNum of each coded_block_pattern, intra and inter, made at the open */
 	struct h264enc_band bands[H264ENC_BANDS_MAX];	/* the first band_count of them */
 	uint32_t band_count;
+	struct h264enc_pool *pool;	/* NULL: the caller codes every band itself */
 	struct media_encoder_stats stats;
 };
 
