@@ -1233,7 +1233,9 @@ bind_window_request_navigation(
 	if (initiator != NULL)
 		window->top_navigation_policy = referrer_policy != 0 ? referrer_policy : NET_REFERRER_STRICT_ORIGIN_WHEN_CROSS_ORIGIN;
 	window->top_navigation_foreign = initiator != NULL;
-	window->top_navigation_scripted = 0;
+
+	/* Another window's script stands behind it, not a user: one that had a user's activation touched this window too, or says so after. */
+	window->top_navigation_scripted = initiator != NULL;
 	if (initiator != NULL)
 		window->top_navigation_initiator = *initiator;
 	return 0;
