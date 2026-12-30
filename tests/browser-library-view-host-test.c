@@ -39,6 +39,8 @@
 #define KEY_M		50U
 #define KEY_N		49U
 #define KEY_O		24U
+#define KEY_BACKSPACE_CODE	14U
+#define KEY_F2_CODE	60U
 
 /* A point in the right panel of a window 900 wide, past the left panel. */
 #define MAIN_X		420
@@ -89,6 +91,8 @@ static uint64_t now_us = 1000000U;
 static struct library_act chosen;
 static char chosen_url[256];
 static char chosen_host[256];
+static char chosen_title[512];
+static unsigned changes_asked;
 
 static void record(const char *string, size_t length, int x, int baseline, int width);
 static void check(int ok, const char *what);
@@ -121,6 +125,10 @@ static const struct drawn *find_main(const char *words);
 static uint32_t mark(uint32_t parent, const char *url, const char *title);
 static void marks_start(void);
 static void test_bookmarks(void);
+static void sheet_key(uint32_t id, uint32_t key, unsigned modifiers);
+static void select_row(int row);
+static void test_edit(void);
+static void test_new_folder(void);
 static void write_picture(const char *name, int pixel_width, int pixel_height);
 
 /* The appearance the test says the desktop has. */
@@ -266,6 +274,14 @@ keep(
 	chosen_host[0] = '\0';
 	if (host != NULL)
 		(void)snprintf(chosen_host, sizeof(chosen_host), "%s", host);
+	chosen_title[0] = '\0';
+	if (act->kind == LIBRARY_ACT_CHANGE) {
+		changes_asked++;
+		if (act->change.url != NULL)
+			(void)snprintf(chosen_url, sizeof(chosen_url), "%s", act->change.url);
+		if (act->change.title != NULL)
+			(void)snprintf(chosen_title, sizeof(chosen_title), "%s", act->change.title);
+	}
 }
 
 /* Draws as the window would: the keys nothing took go to the view, until nothing is left to show. */
@@ -1149,6 +1165,253 @@ test_bookmarks(void)
 	style.theme = kl_theme_default();
 }
 
+/* Gives the keyboard to a sheet's widget and presses a key. */
+static void
+sheet_key(
+	uint32_t id,
+	uint32_t key,
+	unsigned modifiers)
+{
+	view.focus_wanted = id;
+	frames();
+	press(key, modifiers);
+}
+
+/* Clicks a row of the list, which gives it the keyboard. */
+static void
+select_row(
+	int row)
+{
+	click(MAIN_X, row_y(row));
+}
+
+/* The sheet that edits a bookmark or a folder, and its answers. */
+static void
+test_edit(void)
+{
+	struct kl_menu_entry rows[LIBRARY_MENU_ROWS];
+	struct library_act act;
+	struct bookmark_change change;
+	const struct bookmark *item;
+	size_t count;
+	uint32_t page_id;
+	uint32_t work_id;
+
+	/* F2 on a bookmark: its name and address; Enter in the name saves them. */
+	marks_start();
+	work_id = marks.items[0].id;
+	page_id = bookmark_of_url(&marks, "https://cats.example/")->id;
+	select_row(2);
+	press(KEY_F2_CODE, 0U);
+	check(view.sheet == LIBRARY_SHEET_EDIT && find("Edit Bookmark") != NULL && find("Name") != NULL && find("Address") != NULL, "e1 F2 opens the sheet of a bookmark");
+	check(strcmp(view.name.text, "Cats site") == 0 && strcmp(view.address.text, "https://cats.example/") == 0, "e1 with its name and address");
+	check(rows_drawn == 0U && find_main("Work") == NULL, "e0 the sheet stands in place of the list");
+	write_picture("edit-sheet", width, height);
+	press(KEY_M, 0U);
+	changes_asked = 0U;
+	press(KEY_ENTER_CODE, 0U);
+	check(changes_asked == 1U && chosen.change.kind == BOOKMARK_EDIT && chosen.change.id == page_id && strcmp(chosen_title, "Cats sitem") == 0,
+	    "e3 Enter saves the name");
+	check(chosen.change.url == NULL, "e3 an address left as it was is kept");
+
+	/* While it waits nothing more is asked, and Esc does not leave. */
+	press(KEY_ENTER_CODE, 0U);
+	press(KEY_ESC_CODE, 0U);
+	check(changes_asked == 1U && view.sheet == LIBRARY_SHEET_EDIT, "e3 nothing more while the change waits");
+
+	/* A failure keeps the sheet and says why. */
+	library_view_answer(&view, EACCES, 0U);
+	frames();
+	check(view.sheet == LIBRARY_SHEET_EDIT && find("The bookmark could not be saved.") != NULL, "e11 a failed change keeps the sheet");
+
+	/* A success closes it, the same item chosen. */
+	press(KEY_ENTER_CODE, 0U);
+	check(changes_asked == 2U, "e11 it can be asked again");
+	memset(&change, 0, sizeof(change));
+	change.kind = BOOKMARK_EDIT;
+	change.id = page_id;
+	change.title = "Cats sitem";
+	assert(bookmark_apply(&marks, &change) == 0);
+	library_view_bookmarks(&view, &marks);
+	library_view_answer(&view, 0, 0U);
+	frames();
+	check(view.sheet == LIBRARY_SHEET_NONE && view.list.selected == 2 && view.chosen_id == page_id && find_main("Cats sitem") != NULL,
+	    "e12 after saving the item stays chosen");
+
+	/* An empty name takes the address; an empty address cannot be saved. */
+	press(KEY_F2_CODE, 0U);
+	kl_field_set(&view.name, "  ");
+	changes_asked = 0U;
+	sheet_key(LIBRARY_ID_NAME, KEY_ENTER_CODE, 0U);
+	check(changes_asked == 1U && strcmp(chosen_title, "https://cats.example/") == 0, "e3 an empty name takes the address");
+	library_view_answer(&view, 0, 0U);
+	frames();
+	press(KEY_F2_CODE, 0U);
+	kl_text_area_set(&view.address, "");
+	changes_asked = 0U;
+	sheet_key(LIBRARY_ID_NAME, KEY_ENTER_CODE, 0U);
+	click_words("Save");
+	check(changes_asked == 0U && view.sheet == LIBRARY_SHEET_EDIT, "e4 an empty address is not saved");
+
+	/* Words for a search and schemes a bookmark does not keep are no address. */
+	kl_text_area_set(&view.address, "cats and dogs");
+	sheet_key(LIBRARY_ID_ADDRESS, KEY_ENTER_CODE, 0U);
+	kl_text_area_set(&view.address, "javascript:alert(1)");
+	sheet_key(LIBRARY_ID_ADDRESS, KEY_ENTER_CODE, 0U);
+	kl_text_area_set(&view.address, "about:blank");
+	sheet_key(LIBRARY_ID_ADDRESS, KEY_ENTER_CODE, 0U);
+	click_words("Save");
+	check(changes_asked == 0U, "e4 words, javascript: and about: are not saved");
+	check(strchr(view.address.text, '\n') == NULL, "e4 Enter leaves the address one line");
+
+	/* A host name takes the scheme the URL's field gives it, and a user's name is not kept. */
+	kl_text_area_set(&view.address, "example.com");
+	sheet_key(LIBRARY_ID_ADDRESS, KEY_ENTER_CODE, 0U);
+	check(changes_asked == 1U && strcmp(chosen_url, "https://example.com/") == 0, "e4 a host name is read as the URL's field reads it");
+	library_view_answer(&view, EIO, 0U);
+	frames();
+	kl_text_area_set(&view.address, "https://me:secret@example.com/a");
+	sheet_key(LIBRARY_ID_ADDRESS, KEY_ENTER_CODE, 0U);
+	check(changes_asked == 2U && strcmp(chosen_url, "https://example.com/a") == 0, "e4 a user's name is taken out");
+	library_view_answer(&view, EIO, 0U);
+	frames();
+
+	/* A pasted line break goes, and Cancel leaves with nothing asked. */
+	kl_text_area_set(&view.address, "https://a.example/\n");
+	view.focus_wanted = LIBRARY_ID_ADDRESS;
+	frames();
+	press(KEY_M, 0U);
+	check(strcmp(view.address.text, "https://a.example/m") == 0, "e4 line breaks are taken out");
+	changes_asked = 0U;
+	click_words("Cancel");
+	check(view.sheet == LIBRARY_SHEET_NONE && changes_asked == 0U && view.list.selected == 2, "e0 Cancel returns to the list");
+	press(KEY_F2_CODE, 0U);
+	press(KEY_ESC_CODE, 0U);
+	check(view.sheet == LIBRARY_SHEET_NONE, "e0 Esc returns to the list");
+	press(KEY_F2_CODE, 0U);
+	click_words("History");
+	check(view.sheet == LIBRARY_SHEET_NONE && view.place == LIBRARY_PLACE_HISTORY, "e0 another place returns to its list");
+
+	/* F2 is the list's alone. */
+	marks_start();
+	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	view.list.selected = 2;
+	press(KEY_F2_CODE, 0U);
+	check(view.sheet == LIBRARY_SHEET_NONE, "e1 F2 in the search edits nothing");
+
+	/* A folder has a name alone. */
+	marks_start();
+	select_row(0);
+	press(KEY_F2_CODE, 0U);
+	check(view.sheet == LIBRARY_SHEET_EDIT && find("Rename Folder") != NULL && find("Address") == NULL, "e1 a folder has a name alone");
+	kl_field_set(&view.name, "");
+	changes_asked = 0U;
+	sheet_key(LIBRARY_ID_NAME, KEY_ENTER_CODE, 0U);
+	click_words("Save");
+	check(changes_asked == 0U, "e3 a folder's empty name is not saved");
+	kl_field_set(&view.name, "Office");
+	sheet_key(LIBRARY_ID_NAME, KEY_ENTER_CODE, 0U);
+	check(changes_asked == 1U && chosen.change.kind == BOOKMARK_EDIT && chosen.change.id == work_id && chosen.change.url == NULL && strcmp(chosen_title, "Office") == 0,
+	    "e3 a folder is renamed");
+
+	/* The row's menu: "Edit..." opens the sheet. */
+	marks_start();
+	library_view_context(&view, MAIN_X, row_y(2));
+	frames();
+	count = library_view_menu_rows(&view, rows, LIBRARY_MENU_ROWS);
+	check(chosen.kind == LIBRARY_ACT_MENU && count == 5U && strcmp(rows[0].label, "Open") == 0 && strcmp(rows[2].label, "Copy Link") == 0 &&
+	    rows[3].type == KL_MENU_ITEM_SEPARATOR && strcmp(rows[4].label, "Edit...") == 0 && rows[4].action == LIBRARY_MENU_EDIT, "e13 a bookmark's menu");
+	library_view_menu(&view, LIBRARY_MENU_EDIT, &act);
+	frames();
+	check(view.sheet == LIBRARY_SHEET_EDIT && strcmp(view.name.text, "Cats site") == 0, "e1 Edit... opens the sheet");
+
+	/* In the search's results too. */
+	marks_start();
+	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	press(KEY_M, 0U);
+	press(KEY_A, 0U);
+	press(KEY_N, 0U);
+	select_row(0);
+	press(KEY_F2_CODE, 0U);
+	check(view.sheet == LIBRARY_SHEET_EDIT && strcmp(view.name.text, "Manual") == 0, "e9 F2 among the results edits");
+
+	/* Removed by another browser before the save, or while the sheet shows. */
+	marks_start();
+	page_id = bookmark_of_url(&marks, "https://cats.example/")->id;
+	select_row(2);
+	press(KEY_F2_CODE, 0U);
+	sheet_key(LIBRARY_ID_NAME, KEY_ENTER_CODE, 0U);
+	library_view_answer(&view, ENOENT, 0U);
+	frames();
+	check(view.sheet == LIBRARY_SHEET_NONE && find("The bookmark is no longer there.") != NULL, "e10 a bookmark gone at the save is said");
+	library_view_quiet(&view);
+	frames();
+	select_row(2);
+	press(KEY_F2_CODE, 0U);
+	check(view.sheet == LIBRARY_SHEET_EDIT && view.target == page_id, "e10 a sheet shows for it");
+	memset(&change, 0, sizeof(change));
+	change.kind = BOOKMARK_REMOVE;
+	change.id = page_id;
+	assert(bookmark_apply(&marks, &change) == 0);
+	library_view_bookmarks(&view, &marks);
+	frames();
+	check(view.sheet == LIBRARY_SHEET_NONE && find("The bookmark is no longer there.") != NULL, "e10 one gone while its sheet shows is said");
+	item = bookmark_find(&marks, change.id);
+	check(item == NULL, "e10 and it is gone");
+}
+
+/* "New Folder": the sheet, the change and its answer. */
+static void
+test_new_folder(void)
+{
+	struct bookmark_change change;
+	uint32_t work_id;
+	uint32_t made;
+
+	/* The button beside the search, in a folder. */
+	marks_start();
+	work_id = marks.items[0].id;
+	click(MAIN_X, row_y(0));
+	click_again(MAIN_X, row_y(0));
+	click_words("New Folder");
+	check(view.sheet == LIBRARY_SHEET_FOLDER && find("Name") != NULL && find("Address") == NULL, "e2 New Folder opens its sheet");
+	check(strcmp(view.name.text, "New Folder") == 0 && view.name.anchor == 0U && view.name.caret == view.name.length, "e2 the name selected");
+	press(KEY_C, 0U);
+	changes_asked = 0U;
+	press(KEY_ENTER_CODE, 0U);
+	check(changes_asked == 1U && chosen.change.kind == BOOKMARK_ADD && chosen.change.parent == work_id && chosen.change.url == NULL &&
+	    chosen.change.before == 0U && strcmp(chosen_title, "c") == 0, "e2 a folder is added at the end of the folder shown");
+
+	/* The new folder comes, is chosen, and the sheet goes. */
+	change = chosen.change;
+	change.title = "c";
+	assert(bookmark_apply(&marks, &change) == 0);
+	made = change.id;
+	library_view_bookmarks(&view, &marks);
+	library_view_answer(&view, 0, made);
+	frames();
+	check(view.sheet == LIBRARY_SHEET_NONE && view.list.selected == 2 && view.chosen_id == made && find_main("c") != NULL, "e2 and chosen in the list");
+
+	/* A blank name is not saved. */
+	click_words("New Folder");
+	press(KEY_BACKSPACE_CODE, 0U);
+	changes_asked = 0U;
+	press(KEY_ENTER_CODE, 0U);
+	click_words("Save");
+	check(changes_asked == 0U && view.sheet == LIBRARY_SHEET_FOLDER, "e3 a new folder without a name is not made");
+	press(KEY_ESC_CODE, 0U);
+
+	/* The folder shown removed while the sheet names one in it. */
+	click_words("New Folder");
+	memset(&change, 0, sizeof(change));
+	change.kind = BOOKMARK_REMOVE;
+	change.id = work_id;
+	assert(bookmark_apply(&marks, &change) == 0);
+	library_view_bookmarks(&view, &marks);
+	frames();
+	check(view.sheet == LIBRARY_SHEET_NONE && find("The bookmark is no longer there.") != NULL, "e10 a folder gone takes its sheet away");
+}
+
 /* Writes the canvas's pixels as a PPM picture. */
 static void
 write_picture(
@@ -1202,6 +1465,8 @@ main(
 		test_clear();
 		test_pictures();
 		test_bookmarks();
+		test_edit();
+		test_new_folder();
 		test_japanese();
 	}
 

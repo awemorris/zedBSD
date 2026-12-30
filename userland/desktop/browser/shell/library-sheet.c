@@ -8,12 +8,22 @@
 /*
  * The sheets of the library's window (see library-view.h), which stand in the
  * right panel in place of the search and the list: the card that asks how far
- * back to clear the history.  What is not drawn takes no input, so that the
- * rows wait behind a sheet unused.
+ * back to clear the history, the sheet that edits a bookmark's name and address
+ * or a folder's name, and the one that names a new folder.  What is not drawn
+ * takes no input, so that the rows wait behind a sheet unused.
+ *
+ * The address is read as the URL's field is (location.c), except that words for
+ * a search are no address; one left as it was is kept as it is.  "Save" is
+ * faded while the sheet has nothing to save, and while a change waits for its
+ * answer (library_view_answer).
  */
 
 #include "shell/library-view.h"
 
+#include "shell/location.h"
+
+#include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The card: the sizes of its title and words, their lines' height, the items' width and the room between its parts. */
@@ -25,6 +35,19 @@
 #define SHEET_BODY_LINES	6
 #define SHEET_BODY_MAX		512U
 
+/* The sheets that edit: the fields' widest, the address's height (three lines) and a label's. */
+#define SHEET_FIELD_MAX		480
+#define SHEET_AREA_HEIGHT	76
+#define SHEET_LABEL_HEIGHT	20
+
+static void sheet_open(struct library_view *view, int sheet);
+static void sheet_edit_draw(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel, struct library_act *act);
+static int sheet_label(const struct kl_style *style, const char *words, int x, int y, int width);
+static unsigned sheet_address(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect);
+static void sheet_one_line(struct kl_text_area *area);
+static int sheet_ready(struct library_view *view, struct bookmark_change *change);
+static int sheet_url(struct library_view *view, const struct bookmark *item, const char **url);
+static int sheet_blank(const char *words);
 static void sheet_clear_draw(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel, struct library_act *act);
 static int sheet_body(const struct kl_style *style, const char *body, int x, int y, int width);
 static void sheet_clear(struct library_view *view, struct library_act *act);
@@ -43,6 +66,10 @@ library_sheet_draw(
 	/* The card that clears the history. */
 	if (view->sheet == LIBRARY_SHEET_CLEAR)
 		sheet_clear_draw(view, ui, style, panel, act);
+
+	/* The sheets of the bookmarks. */
+	if (view->sheet == LIBRARY_SHEET_EDIT || view->sheet == LIBRARY_SHEET_FOLDER)
+		sheet_edit_draw(view, ui, style, panel, act);
 }
 
 /*
@@ -53,14 +80,62 @@ void
 library_sheet_clear(
 	struct library_view *view)
 {
-	/* The card, and nothing of the rows left waiting. */
-	view->sheet = LIBRARY_SHEET_CLEAR;
+	/* The card, its keyboard on Cancel. */
+	sheet_open(view, LIBRARY_SHEET_CLEAR);
 	view->span = LIBRARY_SPAN_HOUR;
-	view->message[0] = '\0';
-	view->opening = LIBRARY_ACT_NONE;
-	view->menu_wanted = 0;
 	view->focus_wanted = LIBRARY_ID_CANCEL;
-	view->redraw = 1;
+}
+
+/*
+ * Shows the sheet that edits the bookmark or folder of an id, its name as it
+ * is and the keyboard in it.
+ */
+void
+library_sheet_edit(
+	struct library_view *view,
+	uint32_t id)
+{
+	const struct bookmark *item;
+
+	/* One that is there. */
+	if (view->bookmarks == NULL)
+		return;
+	item = bookmark_find(view->bookmarks, id);
+	if (item == NULL)
+		return;
+
+	/* The sheet with its words. */
+	sheet_open(view, LIBRARY_SHEET_EDIT);
+	view->target = id;
+	view->target_folder = 0;
+	if (item->url == NULL)
+		view->target_folder = 1;
+	kl_field_set(&view->name, item->title);
+	if (item->url != NULL)
+		kl_text_area_set(&view->address, item->url);
+	view->focus_wanted = LIBRARY_ID_NAME;
+}
+
+/*
+ * Shows the sheet that names a new folder in the folder shown, the name it
+ * starts with selected to be typed over.
+ */
+void
+library_sheet_folder(
+	struct library_view *view)
+{
+	/* Only among the bookmarks. */
+	if (view->place == LIBRARY_PLACE_HISTORY)
+		return;
+
+	/* The sheet with its name selected. */
+	sheet_open(view, LIBRARY_SHEET_FOLDER);
+	view->target = (uint32_t)view->place;
+	view->target_folder = 1;
+	kl_field_set(&view->name, kl_tr("New Folder"));
+	view->name.anchor = 0U;
+	view->name.caret = view->name.length;
+	view->focus_wanted = LIBRARY_ID_NAME;
 }
 
 /*
@@ -71,10 +146,349 @@ void
 library_sheet_close(
 	struct library_view *view)
 {
-	/* The keyboard returns to the button of the card that clears. */
+	/* The keyboard returns to the button of the card that clears, else to the list. */
+	view->focus_wanted = LIBRARY_ID_LIST;
+	if (view->sheet == LIBRARY_SHEET_CLEAR)
+		view->focus_wanted = LIBRARY_ID_CLEAR_OPEN;
 	view->sheet = LIBRARY_SHEET_NONE;
-	view->focus_wanted = LIBRARY_ID_CLEAR_OPEN;
+	view->sheet_sent = 0;
+	view->message[0] = '\0';
 	view->redraw = 1;
+}
+
+/* Puts a sheet in place of the list, nothing of the rows left waiting. */
+static void
+sheet_open(
+	struct library_view *view,
+	int sheet)
+{
+	view->sheet = sheet;
+	view->sheet_sent = 0;
+	view->message[0] = '\0';
+	view->opening = LIBRARY_ACT_NONE;
+	view->menu_wanted = 0;
+	view->redraw = 1;
+}
+
+/* Draws the sheet that edits an item or names a new folder, and asks for the change on "Save" or Enter. */
+static void
+sheet_edit_draw(
+	struct library_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *panel,
+	struct library_act *act)
+{
+	struct bookmark_change change;
+	struct kl_rect rect;
+	const char *title;
+	unsigned changes;
+	unsigned flags;
+	int inner;
+	int ready;
+	int save;
+	int cancel;
+	int pressed;
+	int x;
+	int y;
+
+	/* The title of what the sheet does. */
+	x = panel->x + LIBRARY_PADDING;
+	y = panel->y + LIBRARY_PADDING;
+	inner = panel->width - 2 * LIBRARY_PADDING;
+	title = kl_tr("Edit Bookmark");
+	if (view->target_folder)
+		title = kl_tr("Rename Folder");
+	if (view->sheet == LIBRARY_SHEET_FOLDER)
+		title = kl_tr("New Folder");
+	(void)kl_text_draw_fit(style->text, style->canvas, x, kl_text_center(SHEET_TEXT_CARD, y, style->theme->control_height),
+	    title, SHEET_TEXT_CARD, 1, inner, style->theme->text);
+	y += style->theme->control_height;
+	rect.x = x;
+	rect.width = inner;
+	if (rect.width > SHEET_FIELD_MAX)
+		rect.width = SHEET_FIELD_MAX;
+
+	/* The name. */
+	y = sheet_label(style, kl_tr("Name"), x, y, rect.width);
+	rect.y = y;
+	rect.height = style->theme->control_height;
+	changes = kl_field(ui, style, LIBRARY_ID_NAME, &rect, &view->name, "");
+	y += rect.height + LIBRARY_GAP;
+
+	/* A bookmark's address below it. */
+	if (!view->target_folder) {
+		y = sheet_label(style, kl_tr("Address"), x, y, rect.width);
+		rect.y = y;
+		rect.height = SHEET_AREA_HEIGHT;
+		changes |= sheet_address(view, ui, style, &rect);
+		y += rect.height + LIBRARY_GAP;
+	}
+	save = 0;
+	if ((changes & KL_FIELD_SUBMITTED) != 0U)
+		save = 1;
+	cancel = 0;
+	if ((changes & KL_FIELD_CANCELLED) != 0U)
+		cancel = 1;
+
+	/* Why the last change failed. */
+	if (view->message[0] != '\0') {
+		(void)kl_text_draw_fit(style->text, style->canvas, x, kl_text_center(SHEET_TEXT_BODY, y, SHEET_LINE),
+		    view->message, SHEET_TEXT_BODY, 0, inner, style->theme->danger);
+		y += SHEET_LINE;
+	}
+
+	/* What would be saved; while a change waits, the words the act points to are left as they are. */
+	ready = 0;
+	if (!view->changing)
+		ready = sheet_ready(view, &change);
+
+	/* "Save", faded with nothing to save or while a change waits, and "Cancel" beside it. */
+	flags = KL_BUTTON_PRIMARY;
+	if (!ready)
+		flags |= KL_BUTTON_DISABLED;
+	rect.y = y + SHEET_CARD_GAP - LIBRARY_GAP;
+	rect.width = kl_button_width(style, kl_tr("Save"));
+	rect.height = style->theme->control_height;
+	pressed = kl_button(ui, style, LIBRARY_ID_SAVE, &rect, kl_tr("Save"), flags);
+	if (pressed)
+		save = 1;
+	rect.x += rect.width + LIBRARY_GAP;
+	rect.width = kl_button_width(style, kl_tr("Cancel"));
+	flags = 0U;
+	if (view->sheet_sent)
+		flags = KL_BUTTON_DISABLED;
+	pressed = kl_button(ui, style, LIBRARY_ID_CANCEL, &rect, kl_tr("Cancel"), flags);
+	if (pressed)
+		cancel = 1;
+
+	/* Cancel or Esc leaves the sheet with nothing asked. */
+	if (cancel && !view->sheet_sent) {
+		library_sheet_close(view);
+		return;
+	}
+
+	/* The change, one at a time. */
+	if (!save || !ready)
+		return;
+	act->kind = LIBRARY_ACT_CHANGE;
+	act->change = change;
+	view->changing = 1;
+	view->sheet_sent = 1;
+	view->message[0] = '\0';
+	view->redraw = 1;
+}
+
+/* Writes a field's label and gives where the field goes. */
+static int
+sheet_label(
+	const struct kl_style *style,
+	const char *words,
+	int x,
+	int y,
+	int width)
+{
+	(void)kl_text_draw_fit(style->text, style->canvas, x, kl_text_center(SHEET_TEXT_BODY, y, SHEET_LABEL_HEIGHT), words, SHEET_TEXT_BODY, 0, width, style->theme->text_secondary);
+
+	return y + SHEET_LABEL_HEIGHT;
+}
+
+/*
+ * Draws the address, an area of a few lines as a URL can be long; it holds one
+ * line, so that Enter asks to save (KL_FIELD_SUBMITTED) and the line breaks of
+ * a pasted text are taken out.
+ */
+static unsigned
+sheet_address(
+	struct library_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *rect)
+{
+	static char before[KL_TEXT_AREA_MAX];
+	const char *text;
+	unsigned changes;
+	size_t from;
+	size_t to;
+	int entered;
+	int same;
+
+	/* The text before the frame, and what was selected. */
+	memcpy(before, view->address.text, view->address.length + 1U);
+	from = view->address.anchor;
+	to = view->address.caret;
+	if (from > to) {
+		from = view->address.caret;
+		to = view->address.anchor;
+	}
+	changes = kl_text_area(ui, style, LIBRARY_ID_ADDRESS, rect, &view->address, NULL);
+	if ((changes & KL_FIELD_CHANGED) == 0U)
+		return changes;
+
+	/* Enter put a line break in place of the selection. */
+	text = view->address.text;
+	entered = 0;
+	if (view->address.length > from && text[from] == '\n') {
+		same = strncmp(text, before, from);
+		if (same == 0) {
+			same = strcmp(text + from + 1U, before + to);
+			if (same == 0)
+				entered = 1;
+		}
+	}
+
+	/* The address stays one line. */
+	sheet_one_line(&view->address);
+	view->redraw = 1;
+	if (entered)
+		changes |= KL_FIELD_SUBMITTED;
+
+	return changes;
+}
+
+/* Takes the line breaks out of an area's text, the caret and the selection moving back with what goes. */
+static void
+sheet_one_line(
+	struct kl_text_area *area)
+{
+	size_t read;
+	size_t write;
+	size_t caret;
+	size_t anchor;
+
+	/* Each byte but a line break moves down over the ones gone. */
+	write = 0U;
+	caret = area->caret;
+	anchor = area->anchor;
+	for (read = 0U; read < area->length; read++) {
+		if (area->text[read] == '\n' || area->text[read] == '\r') {
+			if (read < area->caret)
+				caret--;
+			if (read < area->anchor)
+				anchor--;
+			continue;
+		}
+		area->text[write] = area->text[read];
+		write++;
+	}
+	area->text[write] = '\0';
+	area->length = write;
+	area->caret = caret;
+	area->anchor = anchor;
+}
+
+/* Tells whether the sheet's words can be saved, and gives the change that would save them. */
+static int
+sheet_ready(
+	struct library_view *view,
+	struct bookmark_change *change)
+{
+	const struct bookmark *item;
+	const char *url;
+	int blank;
+	int ready;
+
+	memset(change, 0, sizeof(*change));
+	blank = sheet_blank(view->name.text);
+	(void)strncpy(view->change_title, view->name.text, sizeof(view->change_title) - 1U);
+	view->change_title[sizeof(view->change_title) - 1U] = '\0';
+	change->title = view->change_title;
+
+	/* A new folder at the end of the folder, with the name it was given. */
+	if (view->sheet == LIBRARY_SHEET_FOLDER) {
+		change->kind = BOOKMARK_ADD;
+		change->parent = view->target;
+		change->when_ms = view->now_ms;
+		if (blank)
+			return 0;
+		return 1;
+	}
+
+	/* A folder's new name. */
+	change->kind = BOOKMARK_EDIT;
+	change->id = view->target;
+	if (view->target_folder) {
+		if (blank)
+			return 0;
+		return 1;
+	}
+
+	/* A bookmark's address, and its name (the address without one). */
+	if (view->bookmarks == NULL)
+		return 0;
+	item = bookmark_find(view->bookmarks, view->target);
+	if (item == NULL || item->url == NULL)
+		return 0;
+	ready = sheet_url(view, item, &url);
+	if (!ready)
+		return 0;
+	change->url = url;
+	if (blank && url != NULL)
+		change->title = url;
+	if (blank && url == NULL)
+		change->title = item->url;
+
+	/* Succeeded: it can be saved. */
+	return 1;
+}
+
+/*
+ * Reads the address: left as it was, *url is NULL to keep it; else *url is the
+ * URL the URL's field would open, without a user's name, when it is one a
+ * bookmark keeps.  Returns 1 when there is an address to save.
+ */
+static int
+sheet_url(
+	struct library_view *view,
+	const struct bookmark *item,
+	const char **url)
+{
+	static char typed[SHELL_LOCATION_OUT_MAX];
+	enum shell_typed_kind kind;
+	char *kept;
+	int same;
+	int blank;
+	int error;
+
+	/* The address as it was. */
+	*url = NULL;
+	same = strcmp(view->address.text, item->url);
+	if (same == 0)
+		return 1;
+	blank = sheet_blank(view->address.text);
+	if (blank)
+		return 0;
+
+	/* What the URL's field would open; words for a search are no address. */
+	error = shell_location_typed(view->address.text, "", typed, sizeof(typed), &kind);
+	if (error != 0 || kind == SHELL_TYPED_SEARCH)
+		return 0;
+	error = history_url_keep(typed, &kept);
+	if (error != 0)
+		return 0;
+
+	/* The view keeps it until the next reading. */
+	free(view->change_url);
+	view->change_url = kept;
+	*url = view->change_url;
+
+	/* Succeeded: an address to save. */
+	return 1;
+}
+
+/* Tells whether words are nothing but spaces. */
+static int
+sheet_blank(
+	const char *words)
+{
+	size_t index;
+
+	for (index = 0U; words[index] != '\0'; index++) {
+		if (words[index] != ' ' && words[index] != '\t')
+			return 0;
+	}
+
+	return 1;
 }
 
 /* Draws the card that asks how far back to clear, in the panel. */

@@ -11,7 +11,8 @@
  * folders, and on the right a search field with what is chosen below it: the
  * pages visited under a heading for each day (with "Clear History..." beside
  * the search, and the card that asks which time to clear), or what a folder
- * of bookmarks holds.  It draws one frame into a canvas and says what the
+ * of bookmarks holds (with "New Folder" beside the search, and the sheets that
+ * edit and add).  It draws one frame into a canvas and says what the
  * person chose.  It knows no window, no thread and no file, so that a host test
  * draws it into pictures.
  */
@@ -35,6 +36,7 @@
 #define LIBRARY_MENU_COPY		3U
 #define LIBRARY_MENU_REMOVE		4U
 #define LIBRARY_MENU_REMOVE_SITE	5U
+#define LIBRARY_MENU_EDIT		6U
 
 /* The room inside a panel, and the space between its parts. */
 #define LIBRARY_PADDING			12
@@ -48,6 +50,10 @@
 #define LIBRARY_ID_CLEAR		5U
 #define LIBRARY_ID_CANCEL		6U
 #define LIBRARY_ID_PLACE		7U
+#define LIBRARY_ID_NAME			8U
+#define LIBRARY_ID_ADDRESS		9U
+#define LIBRARY_ID_SAVE			10U
+#define LIBRARY_ID_NEW_FOLDER		11U
 
 /* The most glass panels the window lists. */
 #define LIBRARY_PANELS			2U
@@ -95,13 +101,15 @@ enum library_act_kind {
 	LIBRARY_ACT_OPEN_BEHIND,	/* the page in a new tab behind */
 	LIBRARY_ACT_COPY,		/* the page's URL to the clipboard */
 	LIBRARY_ACT_ERASE,		/* visits taken out of the history */
-	LIBRARY_ACT_MENU		/* the rows' menu, at a point of the window */
+	LIBRARY_ACT_MENU,		/* the rows' menu, at a point of the window */
+	LIBRARY_ACT_CHANGE		/* a change of the bookmarks, answered by library_view_answer */
 };
 
 struct library_act {
 	enum library_act_kind kind;
 	const char *url;		/* the view's, until its next change */
 	struct history_erase erase;	/* what to take out; its words are the view's */
+	struct bookmark_change change;	/* what to change; its words are the view's */
 	int x;				/* where the menu goes, in the window's units */
 	int y;
 };
@@ -129,6 +137,15 @@ struct library_view {
 	char erase_host[LIBRARY_HOST_MAX];
 	char menu_label[LIBRARY_LABEL_MAX];
 	int sheet;			/* what shows in place of the list (enum library_sheet) */
+	uint32_t target;		/* the item the sheet edits, or the folder a new one goes in */
+	int target_folder;		/* the item edited is a folder */
+	struct kl_field name;		/* the sheet's name, and the address of a bookmark */
+	struct kl_text_area address;
+	char change_title[KL_FIELD_MAX];	/* the words of the change asked */
+	char *change_url;
+	int changing;			/* a change of the bookmarks waits for its answer */
+	int sheet_sent;			/* the sheet shown asked for it */
+	int on_list;			/* the list has the keyboard */
 	int span;			/* what it clears (enum library_span) */
 	int on_clear;			/* "Clear History..." has the keyboard */
 	int menu_wanted;		/* a menu was asked at a point, for the next frame */
@@ -204,6 +221,13 @@ void library_view_erased(struct library_view *view, int error);
 /* The person does something new: the last failure's word goes. */
 void library_view_quiet(struct library_view *view);
 
+/*
+ * The change asked (LIBRARY_ACT_CHANGE) is over, with an errno value when it
+ * failed, and the id of what it added, or 0.  The new bookmarks have been taken
+ * before this.  After a success the sheet goes; a failure keeps it with why.
+ */
+void library_view_answer(struct library_view *view, int error, uint32_t id);
+
 /* Asks for the rows' menu at a point of the window (the right button); the next frame chooses the row under it. */
 void library_view_context(struct library_view *view, int x, int y);
 
@@ -236,10 +260,13 @@ void library_side_draw(struct library_view *view, struct kl_ui *ui, const struct
 
 /*
  * The sheets (library-sheet.c), for library-view.c: draws the one shown, shows
- * the card that clears the history, and takes the sheet away.
+ * the card that clears the history, the one that edits an item or the one that
+ * adds a folder to the folder shown, and takes the sheet away.
  */
 void library_sheet_draw(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel, struct library_act *act);
 void library_sheet_clear(struct library_view *view);
+void library_sheet_edit(struct library_view *view, uint32_t id);
+void library_sheet_folder(struct library_view *view);
 void library_sheet_close(struct library_view *view);
 
 /* A removal of the history starts from a row (library-view.c). */

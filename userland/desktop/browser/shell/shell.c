@@ -2982,10 +2982,14 @@ shell_library_round(
 		if (answer.kind == SHELL_LIBRARY_BOOKMARKS) {
 			shell_library_bookmarks_take(program, &answer);
 
-			/* The window that asked for the change says it, while it is still there. */
+			/* The window that asked for the change says it, while it is still there: the library's, or a browser window. */
 			asker = NULL;
-			if (answer.ticket != 0U)
+			if ((answer.ticket & SHELL_LIBRARY_TICKET) != 0U) {
+				if (program->library_window != NULL)
+					shell_library_window_answer(program->library_window, &answer);
+			} else if (answer.ticket != 0U) {
 				asker = shell_find_number(program, answer.ticket - 1U);
+			}
 			if (asker != NULL) {
 				now_ms = shell_clock();
 				shell_bookmark_added(&asker->bookmarking, answer.error, answer.made, now_ms);

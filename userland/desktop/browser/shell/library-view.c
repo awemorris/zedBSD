@@ -26,7 +26,9 @@
  * list changes only when the history is read again after a removal.
  *
  * A bookmark opens as a page of the history does; a folder opens into the
- * list.
+ * list.  F2 or "Edit..." in a row's menu edits the chosen one, and "New
+ * Folder" beside the search adds one to the folder shown.  A change is asked of
+ * the program (LIBRARY_ACT_CHANGE), which answers when it is made or has failed.
  *
  * "Clear History..." beside the search puts a card in place of the search and
  * the list, which asks how far back to clear (the last hour at first); what
@@ -72,15 +74,19 @@
 #define LIBRARY_COMPACT		480
 #define LIBRARY_GLASS_GAP	8
 
-/* The key F, which goes to the search with Control. */
+/* The key F, which goes to the search with Control, and F2, which edits. */
 #define LIBRARY_KEY_F		33U
+#define LIBRARY_KEY_F2		60U
+
+/* The index kl_list_begin gives its own widget, which the keyboard reaches. */
+#define LIBRARY_LIST_SELF	0xffffffffU
 
 /* Where the parts of the right panel stand, in units. */
 struct library_layout {
 	struct kl_rect panel;
 	struct kl_rect toggle;		/* History or Bookmarks, without the left panel */
 	struct kl_rect search;
-	struct kl_rect button;		/* Clear History..., in the history */
+	struct kl_rect button;		/* Clear History... in the history, New Folder in the bookmarks */
 	struct kl_rect list;
 };
 
@@ -96,6 +102,11 @@ static void view_top(struct library_view *view);
 static void view_row_bookmark(const struct kl_style *style, const struct bookmark *item, const struct kl_rect *row, int inner, kl_color ink, int selected);
 static int view_row_host(const struct kl_style *style, const char *url, int inner, int end, int baseline, kl_color color);
 static void view_clear_button(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect);
+static void view_folder_button(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect);
+static void view_message_line(const struct library_view *view, const struct kl_style *style, const struct library_layout *layout);
+static void view_target_check(struct library_view *view);
+static int view_list_focused(const struct kl_ui *ui);
+static size_t view_menu_bookmark(struct library_view *view, struct kl_menu_entry *rows);
 static void view_search(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect, uint64_t now_us);
 static void view_rebuild(struct library_view *view, uint64_t now_us);
 static long view_first_page(const struct library_view *view);
@@ -179,6 +190,7 @@ library_view_release(
 	free(view->shown);
 	free(view->folders);
 	free(view->folder_depths);
+	free(view->change_url);
 }
 
 /*
@@ -298,10 +310,11 @@ library_view_bookmarks(
 		}
 	}
 
-	/* The left panel's folders. */
+	/* The left panel's folders, and a sheet whose item is gone. */
 	failed = library_side_build(view);
 	if (failed != 0)
 		view->bookmarks_error = failed;
+	view_target_check(view);
 
 	/* The history keeps its rows; the bookmarks are listed again. */
 	if (view->place == LIBRARY_PLACE_HISTORY)
@@ -467,19 +480,15 @@ library_view_draw(
 			view_layout(view, style, width, height, &layout);
 		}
 
-		/* The search at its top, and in the history the button that asks what to clear. */
+		/* The search at its top, and beside it the button of the place. */
 		view_search(view, ui, style, &layout.search, now_us);
 		if (view->place == LIBRARY_PLACE_HISTORY)
 			view_clear_button(view, ui, style, &layout.button);
+		else
+			view_folder_button(view, ui, style, &layout.button);
 
-		/* Why the last removal failed, in a line under the search. */
-		if (view->message[0] != '\0' && view->place == LIBRARY_PLACE_HISTORY) {
-			area = layout.search;
-			area.y += layout.search.height + LIBRARY_GAP;
-			area.height = style->theme->row_height;
-			(void)kl_text_draw_fit(style->text, style->canvas, area.x + LIBRARY_ROW_PAD, kl_text_center(LIBRARY_TEXT_TITLE, area.y, area.height),
-			    view->message, LIBRARY_TEXT_TITLE, 0, layout.list.width - LIBRARY_ROW_BAR - 2 * LIBRARY_ROW_PAD, style->theme->danger);
-		}
+		/* Why the last removal or change failed. */
+		view_message_line(view, style, &layout);
 
 		/* A word in place of the list, or the rows. */
 		status = view_status(view);
@@ -505,6 +514,7 @@ library_view_draw(
 	/* The frame's end, whether something still moves, and where the keyboard is now. */
 	view->typing = kl_ui_has_focus(ui, LIBRARY_ID_SEARCH, 0U);
 	view->on_clear = kl_ui_has_focus(ui, LIBRARY_ID_CLEAR_OPEN, 0U);
+	view->on_list = view_list_focused(ui);
 	view->moving = kl_ui_end(ui, now_us);
 }
 
@@ -519,13 +529,15 @@ library_view_key(
 	struct library_view *view,
 	const struct kl_event *event)
 {
+	const struct bookmark *item;
 	long first;
 
-	/* A sheet takes Esc to do nothing, and nothing else goes to the rows behind it. */
+	/* A sheet takes Esc to do nothing (not while its change waits), and nothing else goes to the rows behind it. */
 	if (view->sheet != LIBRARY_SHEET_NONE) {
 		if (event->kind != KL_EVENT_KEY || event->code != KL_KEY_ESC || event->modifiers != 0U)
 			return 0;
-		library_sheet_close(view);
+		if (!view->sheet_sent)
+			library_sheet_close(view);
 		return 1;
 	}
 
@@ -547,6 +559,17 @@ library_view_key(
 			return 0;
 		view->opening = LIBRARY_ACT_ERASE;
 		view->redraw = 1;
+		return 1;
+	}
+
+	/* F2 edits the bookmark or folder chosen in the list. */
+	if (event->code == LIBRARY_KEY_F2 && event->modifiers == 0U) {
+		if (view->place == LIBRARY_PLACE_HISTORY || !view->on_list)
+			return 0;
+		if (view->list.selected < 0 || (size_t)view->list.selected >= view->shown_count)
+			return 0;
+		item = view_item(view, view->list.selected);
+		library_sheet_edit(view, item->id);
 		return 1;
 	}
 
@@ -660,6 +683,50 @@ library_view_erased(
 }
 
 /*
+ * Takes the answer of the change asked: a success takes the sheet away and
+ * chooses what was added; a bookmark another browser removed first leaves the
+ * sheet with that said; any other failure is said in the sheet.
+ */
+void
+library_view_answer(
+	struct library_view *view,
+	int error,
+	uint32_t id)
+{
+	const struct bookmark *item;
+	size_t index;
+	int sent;
+
+	/* The sheet that asked, while it still shows. */
+	sent = view->sheet_sent;
+	view->changing = 0;
+	view->sheet_sent = 0;
+	view->redraw = 1;
+	if (error == ENOENT) {
+		if (sent)
+			library_sheet_close(view);
+		(void)snprintf(view->message, sizeof(view->message), "%s", kl_tr("The bookmark is no longer there."));
+		return;
+	}
+	if (error != 0) {
+		(void)snprintf(view->message, sizeof(view->message), "%s", kl_tr("The bookmark could not be saved."));
+		return;
+	}
+
+	/* Made: the sheet goes, and what was added is chosen. */
+	if (sent)
+		library_sheet_close(view);
+	for (index = 0U; index < view->shown_count && id != 0U; index++) {
+		item = view_item(view, (long)index);
+		if (item->id == id) {
+			view->list.selected = (long)index;
+			view->chosen_id = id;
+			break;
+		}
+	}
+}
+
+/*
  * The person does something new: the last failure's word goes.
  */
 void
@@ -705,9 +772,13 @@ library_view_menu_rows(
 	size_t count;
 	int failed;
 
-	/* A menu needs a row of the history and the room for its rows. */
-	if (capacity < LIBRARY_MENU_ROWS || view->place != LIBRARY_PLACE_HISTORY)
+	/* A menu needs a row and the room for its rows. */
+	if (capacity < LIBRARY_MENU_ROWS)
 		return 0U;
+	if (view->place != LIBRARY_PLACE_HISTORY) {
+		count = view_menu_bookmark(view, rows);
+		return count;
+	}
 	if (view->list.selected < 0 || (size_t)view->list.selected >= view->rows.count)
 		return 0U;
 	entry = &view->rows.rows[view->list.selected];
@@ -748,10 +819,12 @@ library_view_menu(
 	unsigned item,
 	struct library_act *act)
 {
-	/* Nothing until the item says so, and nothing behind the card. */
+	const struct bookmark *marked;
+
+	/* Nothing until the item says so, and nothing behind a sheet. */
 	memset(act, 0, sizeof(*act));
 	view->redraw = 1;
-	if (view->sheet != LIBRARY_SHEET_NONE || view->place != LIBRARY_PLACE_HISTORY)
+	if (view->sheet != LIBRARY_SHEET_NONE)
 		return;
 
 	switch (item) {
@@ -769,6 +842,12 @@ library_view_menu(
 		break;
 	case LIBRARY_MENU_REMOVE_SITE:
 		view_erase_site(view, act);
+		break;
+	case LIBRARY_MENU_EDIT:
+		if (view->place == LIBRARY_PLACE_HISTORY || view->list.selected < 0 || (size_t)view->list.selected >= view->shown_count)
+			break;
+		marked = view_item(view, view->list.selected);
+		library_sheet_edit(view, marked->id);
 		break;
 	default:
 		break;
@@ -911,16 +990,15 @@ view_layout(
 		left += layout->toggle.width + LIBRARY_GAP;
 	}
 
-	/* In the history, the button that asks what to clear at the right. */
-	layout->button.width = 0;
-	layout->button.x = right;
+	/* At the right, the button that asks what to clear, or that makes a folder. */
 	layout->button.y = layout->toggle.y;
 	layout->button.height = style->theme->control_height;
-	if (view->place == LIBRARY_PLACE_HISTORY) {
+	if (view->place == LIBRARY_PLACE_HISTORY)
 		layout->button.width = kl_button_width(style, kl_tr("Clear History..."));
-		layout->button.x = right - layout->button.width;
-		right = layout->button.x - LIBRARY_GAP;
-	}
+	else
+		layout->button.width = kl_button_width(style, kl_tr("New Folder"));
+	layout->button.x = right - layout->button.width;
+	right = layout->button.x - LIBRARY_GAP;
 
 	/* The search in what is left of the top. */
 	layout->search.x = left;
@@ -931,7 +1009,7 @@ view_layout(
 	/* The list takes the rest; its scroll bar stands in the padding. */
 	layout->list.x = layout->panel.x + LIBRARY_PADDING;
 	layout->list.y = layout->search.y + layout->search.height + LIBRARY_GAP;
-	if (view->message[0] != '\0' && view->place == LIBRARY_PLACE_HISTORY)
+	if (view->message[0] != '\0')
 		layout->list.y += style->theme->row_height;
 	layout->list.width = inner + LIBRARY_ROW_BAR;
 	layout->list.height = layout->panel.y + layout->panel.height - LIBRARY_PADDING - layout->list.y;
@@ -1117,6 +1195,115 @@ view_clear_button(
 
 	/* The sheet that asks how far back. */
 	library_sheet_clear(view);
+}
+
+/* Draws "New Folder", faded while the bookmarks are not read or a change waits. */
+static void
+view_folder_button(
+	struct library_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *rect)
+{
+	unsigned flags;
+	int pressed;
+
+	flags = 0U;
+	if (view->bookmarks == NULL || view->changing)
+		flags = KL_BUTTON_DISABLED;
+	pressed = kl_button(ui, style, LIBRARY_ID_NEW_FOLDER, rect, kl_tr("New Folder"), flags);
+	if (!pressed)
+		return;
+
+	/* The sheet that names it. */
+	library_sheet_folder(view);
+}
+
+/* Writes why the last removal or change failed, in a line under the search. */
+static void
+view_message_line(
+	const struct library_view *view,
+	const struct kl_style *style,
+	const struct library_layout *layout)
+{
+	struct kl_rect area;
+
+	/* Nothing to say. */
+	if (view->message[0] == '\0')
+		return;
+
+	area = layout->search;
+	area.y += layout->search.height + LIBRARY_GAP;
+	area.height = style->theme->row_height;
+	(void)kl_text_draw_fit(style->text, style->canvas, area.x + LIBRARY_ROW_PAD, kl_text_center(LIBRARY_TEXT_TITLE, area.y, area.height),
+	    view->message, LIBRARY_TEXT_TITLE, 0, layout->list.width - LIBRARY_ROW_BAR - 2 * LIBRARY_ROW_PAD, style->theme->danger);
+}
+
+/* Takes away a sheet whose item (or folder to add to) the new bookmarks no longer have. */
+static void
+view_target_check(
+	struct library_view *view)
+{
+	const struct bookmark *target;
+
+	/* Only a sheet of the bookmarks, not one whose own change is awaited. */
+	if (view->sheet == LIBRARY_SHEET_NONE || view->sheet == LIBRARY_SHEET_CLEAR || view->sheet_sent)
+		return;
+	if (view->target == BOOKMARK_ROOT && view->bookmarks != NULL)
+		return;
+
+	target = NULL;
+	if (view->bookmarks != NULL)
+		target = bookmark_find(view->bookmarks, view->target);
+	if (target != NULL)
+		return;
+
+	/* Another browser removed it. */
+	library_sheet_close(view);
+	(void)snprintf(view->message, sizeof(view->message), "%s", kl_tr("The bookmark is no longer there."));
+}
+
+/* Tells whether the list has the keyboard: as itself, or as a row it was given to. */
+static int
+view_list_focused(
+	const struct kl_ui *ui)
+{
+	int focused;
+
+	focused = kl_ui_has_focus(ui, LIBRARY_ID_LIST, LIBRARY_LIST_SELF);
+	if (focused)
+		return 1;
+	focused = kl_ui_has_focus(ui, LIBRARY_ID_LIST, 0U);
+
+	return focused;
+}
+
+/* The rows of the menu of the bookmark or folder chosen; how many, or 0. */
+static size_t
+view_menu_bookmark(
+	struct library_view *view,
+	struct kl_menu_entry *rows)
+{
+	const struct bookmark *item;
+	size_t count;
+
+	/* A row chosen. */
+	if (view->list.selected < 0 || (size_t)view->list.selected >= view->shown_count)
+		return 0U;
+	item = view_item(view, view->list.selected);
+
+	/* A bookmark is opened and copied; both are edited. */
+	count = 0U;
+	if (item->url != NULL) {
+		view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Open"), LIBRARY_MENU_OPEN);
+		view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Open in New Tab"), LIBRARY_MENU_OPEN_BEHIND);
+		view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Copy Link"), LIBRARY_MENU_COPY);
+		view_menu_row(rows, count++, KL_MENU_ITEM_SEPARATOR, "", 0U);
+	}
+	view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Edit..."), LIBRARY_MENU_EDIT);
+
+	/* Succeeded: how many rows. */
+	return count;
 }
 
 /* Draws the search field and does what typing in it asks. */
@@ -1739,7 +1926,7 @@ view_context_take(
 	if (!view->menu_wanted)
 		return;
 	view->menu_wanted = 0;
-	if (view->sheet != LIBRARY_SHEET_NONE || view->place != LIBRARY_PLACE_HISTORY)
+	if (view->sheet != LIBRARY_SHEET_NONE)
 		return;
 
 	/* A menu only on a row, which is chosen with the keyboard. */
