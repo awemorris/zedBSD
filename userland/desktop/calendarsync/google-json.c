@@ -1140,7 +1140,8 @@ json_rule_lines(
 /*
  * Adds one rule line.  An UNTIL with a time and no mark of UTC is on the
  * start's clock, the system's zone for a floating one; RFC 5545 has it told
- * on UTC.
+ * on UTC.  A date on a series of times is the whole of that day, as RFC 5545
+ * has UNTIL of the start's kind.
  */
 static int
 json_rule_add(
@@ -1173,7 +1174,7 @@ json_rule_add(
 			until++;
 	}
 
-	/* Only a date and a time without the mark of UTC is changed. */
+	/* Only a value without the mark of UTC is changed. */
 	length = 0U;
 	error = ENOENT;
 	all_day = 1;
@@ -1185,6 +1186,12 @@ json_rule_add(
 			name[length] = '\0';
 			error = ce_name_read(name, &clock, &all_day);
 		}
+	}
+	if (error == 0 && all_day != 0 && start->all_day == 0) {
+		clock.hour = 23;
+		clock.minute = 59;
+		clock.second = 59;
+		all_day = 0;
 	}
 	if (error != 0 || all_day != 0) {
 		error = json_text_add(lines, line);
@@ -1199,7 +1206,7 @@ json_rule_add(
 		zone = ce_zone_system();
 	instant = ce_zone_instant(zone, &clock, NULL);
 	ce_zone_clock(ce_zone_utc(), instant, &moment, &east);
-	room = strlen(line) + 2U;
+	room = strlen(line) + sizeof(name);
 	made = malloc(room);
 	if (made == NULL)
 		return ENOMEM;

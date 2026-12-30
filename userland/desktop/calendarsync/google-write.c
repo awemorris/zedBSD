@@ -17,7 +17,9 @@
  * whether the other people are told (sendUpdates); left out, the service
  * would mail them.  The body of a request is made in google-json.c.
  *
- * A change of one turn and an answer to an invitation are not sent here yet.
+ * One turn of a series is found by its original start (google-turn.c) and is
+ * then changed, removed or answered by its own id.  An answer to an
+ * invitation names only one's own row of the people, which leaves the others.
  */
 
 #include "userland/desktop/calendarsync/google-internal.h"
@@ -43,24 +45,14 @@
 /* The room of an id the service gave a new event: "kl" and the hex digits of a uuid. */
 #define WRITE_NEW_ID_ROOM	35U
 
-/* A calendar as the writing needs it.  The texts are owned. */
-struct write_calendar {
-	char *id;
-	char *zone;		/* NULL: none told */
-	int can_write;
-};
-
-static void write_end(struct ol_outcome *outcome, unsigned kind, const char *word);
-static void write_word(struct ol_outcome *outcome);
-static const char *write_base(struct ol_worker *worker);
-static int write_calendar_read(struct ol_worker *worker, const char *stream, struct write_calendar *calendar);
-static void write_calendar_clear(struct write_calendar *calendar);
-static char *write_url(const char *base, const char *calendar, const char *event, struct ol_outcome *outcome);
+static void write_settle(struct ol_worker *worker, const char *stream, struct mj_value *event, const char *original, struct ol_settle *settle, struct ol_outcome *outcome);
+static void write_fetch_turn(struct ol_worker *worker, const struct ol_change *change, struct cs_there *there, struct ol_outcome *outcome);
+static const char *write_own_address(struct mj_value *raw);
+static int write_organizes(struct mj_value *raw);
 static void write_read(struct ol_worker *worker, const char *base, const char *calendar, const char *id, struct mj_value **root, struct ol_outcome *outcome);
 static int write_cancelled(struct mj_value *root);
 static void write_existing(struct ol_worker *worker, const char *stream, const char *base, const char *calendar, const char *id, struct ol_settle *settle, struct ol_outcome *outcome);
 static int write_of_shared(struct ol_worker *worker, struct mj_value *of, int *shared);
-static int write_key_parts(const char *key, char *stream, char *id, size_t room);
 static int write_decode(const char *from, size_t length, char *out, size_t room);
 static int write_record(struct ol_db *db, const char *key, const void *item, size_t length, struct ce_item **record);
 static int write_removed_turns(struct ol_worker *worker, const char *stream, const char *series, struct ce_item ***items, size_t *count);
@@ -109,7 +101,7 @@ gc_call(
 	room = strlen(url) + 32U;
 	address = malloc(room);
 	if (address == NULL) {
-		write_end(outcome, OL_FAILED, "");
+		gc_end(outcome, OL_FAILED, "");
 		return;
 	}
 	(void)snprintf(address, room, "%s?sendUpdates=%s", url, updates);
@@ -121,7 +113,7 @@ gc_call(
 		error = ol_json_write(body, &text, &length);
 		if (error != 0) {
 			free(address);
-			write_end(outcome, OL_FAILED, "");
+			gc_end(outcome, OL_FAILED, "");
 			return;
 		}
 	}
@@ -163,7 +155,7 @@ gc_call(
 	succeeded = outcome->status >= 200 && outcome->status <= 299;
 	if (root == NULL && succeeded != 0 && (outcome->kind == OL_BROKEN || outcome->kind == OL_UNKNOWN))
 		outcome->kind = OL_DONE;
-	write_word(outcome);
+	gc_word(outcome);
 	if (outcome->kind != OL_DONE || root == NULL) {
 		ol_reply_clear(&outcome->reply);
 		return;
@@ -177,7 +169,7 @@ gc_call(
 	ol_reply_clear(&outcome->reply);
 	if (error != 0 || parsed == NULL || parsed->type != MJ_OBJECT) {
 		mj_free(parsed);
-		write_end(outcome, OL_BROKEN, "");
+		gc_end(outcome, OL_BROKEN, "");
 		return;
 	}
 
@@ -199,62 +191,8 @@ gc_settle_event(
 	struct ol_settle *settle,
 	struct ol_outcome *outcome)
 {
-	struct write_calendar calendar;
-	struct gc_where where;
-	struct gc_head head;
-	struct ce_item *item;
-	char id[CE_ITEM_ID_ROOM];
-	char key[OL_DB_KEY_MAX + 1U];
-	char *text;
-	char *copy;
-	size_t length;
-	int error;
-
-	/* The calendar's zone stands for a time told without one. */
-	memset(&calendar, 0, sizeof(calendar));
-	error = write_calendar_read(worker, stream, &calendar);
-	if (error == ENOENT)
-		error = 0;
-	memset(&where, 0, sizeof(where));
-	where.stream = stream;
-	where.zone = calendar.zone;
-
-	/* The event as the reading side reads it. */
-	item = NULL;
-	text = NULL;
-	copy = NULL;
-	length = 0U;
-	if (error == 0)
-		error = gc_event_head(event, &head);
-	if (error == 0)
-		error = ce_item_id(head.id, id);
-	if (error == 0)
-		error = ol_key(key, sizeof(key), stream, id);
-	if (error == 0)
-		error = gc_event_read(event, &where, &item);
-	if (error == 0)
-		error = ce_item_write(item, &text, &length);
-	ce_item_free(item);
-	write_calendar_clear(&calendar);
-	if (error == 0) {
-		copy = strdup(key);
-		if (copy == NULL)
-			error = ENOMEM;
-	}
-	if (error != 0) {
-		free(text);
-		outcome->kind = OL_BROKEN;
-		return;
-	}
-
-	/* Succeeded: the queue owns the key and the record. */
-	free(settle->key);
-	free(settle->value);
-	settle->key = copy;
-	settle->value = text;
-	settle->length = length;
-	settle->gone = 0;
-	outcome->kind = OL_DONE;
+	/* A turn read back names itself by its original start as the service tells it. */
+	write_settle(worker, stream, event, NULL, settle, outcome);
 }
 
 /*
@@ -272,7 +210,7 @@ gc_create(
 	struct ol_settle *settle,
 	struct ol_outcome *outcome)
 {
-	struct write_calendar calendar;
+	struct gc_calendar calendar;
 	struct mj_value *event;
 	struct mj_value *of;
 	struct mj_value *body;
@@ -290,24 +228,24 @@ gc_create(
 	/* The calendar the event goes into. */
 	stream = ol_json_text(change->patch, "stream");
 	event = ol_json_object(change->patch, "event");
-	base = write_base(worker);
+	base = gc_base(worker);
 	if (stream == NULL || event == NULL || base == NULL) {
-		write_end(outcome, OL_REFUSED, "refused");
+		gc_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 	memset(&calendar, 0, sizeof(calendar));
-	error = write_calendar_read(worker, stream, &calendar);
+	error = gc_calendar_of(worker, stream, &calendar);
 	if (error == ENOENT) {
-		write_end(outcome, OL_REFUSED, "gone");
+		gc_end(outcome, OL_REFUSED, "gone");
 		return;
 	}
 	if (error != 0) {
-		write_end(outcome, OL_FAILED, "");
+		gc_end(outcome, OL_FAILED, "");
 		return;
 	}
 	if (calendar.can_write == 0) {
-		write_calendar_clear(&calendar);
-		write_end(outcome, OL_REFUSED, "read_only");
+		gc_calendar_drop(&calendar);
+		gc_end(outcome, OL_REFUSED, "read_only");
 		return;
 	}
 
@@ -318,13 +256,13 @@ gc_create(
 	if (of != NULL)
 		error = write_of_shared(worker, of, &shared);
 	if (error != 0) {
-		write_calendar_clear(&calendar);
-		write_end(outcome, OL_FAILED, "");
+		gc_calendar_drop(&calendar);
+		gc_end(outcome, OL_FAILED, "");
 		return;
 	}
 	if (shared != 0) {
-		write_calendar_clear(&calendar);
-		write_end(outcome, OL_REFUSED, "refused");
+		gc_calendar_drop(&calendar);
+		gc_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 
@@ -336,19 +274,19 @@ gc_create(
 		error = gc_event_id(change->uuid, id);
 	if (error != 0) {
 		mj_free(body);
-		write_calendar_clear(&calendar);
+		gc_calendar_drop(&calendar);
 		if (error == ENOTSUP)
-			write_end(outcome, OL_REFUSED, word);
+			gc_end(outcome, OL_REFUSED, word);
 		else if (error == ENOMEM)
-			write_end(outcome, OL_FAILED, "");
+			gc_end(outcome, OL_FAILED, "");
 		else
-			write_end(outcome, OL_REFUSED, "refused");
+			gc_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
-	url = write_url(base, calendar.id, NULL, outcome);
+	url = gc_url(base, calendar.id, NULL, outcome);
 	if (url == NULL) {
 		mj_free(body);
-		write_calendar_clear(&calendar);
+		gc_calendar_drop(&calendar);
 		return;
 	}
 
@@ -360,10 +298,10 @@ gc_create(
 
 	/* The calendar went away at the service, or the id is used already. */
 	if (outcome->kind == OL_MISSING)
-		write_end(outcome, OL_REFUSED, "gone");
+		gc_end(outcome, OL_REFUSED, "gone");
 	if (outcome->kind == OL_CONFLICT && outcome->status == 409)
 		write_existing(worker, stream, base, calendar.id, id, settle, outcome);
-	write_calendar_clear(&calendar);
+	gc_calendar_drop(&calendar);
 	if (root == NULL)
 		return;
 
@@ -388,7 +326,7 @@ gc_created(
 	struct ol_settle *settle,
 	struct ol_outcome *outcome)
 {
-	struct write_calendar calendar;
+	struct gc_calendar calendar;
 	struct mj_value *root;
 	const char *stream;
 	const char *base;
@@ -398,33 +336,33 @@ gc_created(
 
 	/* The calendar and the id the change's event has. */
 	stream = ol_json_text(change->patch, "stream");
-	base = write_base(worker);
+	base = gc_base(worker);
 	error = gc_event_id(change->uuid, id);
 	if (stream == NULL || base == NULL || error != 0) {
-		write_end(outcome, OL_REFUSED, "refused");
+		gc_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 	memset(&calendar, 0, sizeof(calendar));
-	error = write_calendar_read(worker, stream, &calendar);
+	error = gc_calendar_of(worker, stream, &calendar);
 	if (error == ENOENT) {
 		settle->gone = 1;
-		write_end(outcome, OL_DONE, "");
+		gc_end(outcome, OL_DONE, "");
 		return;
 	}
 	if (error != 0) {
-		write_end(outcome, OL_FAILED, "");
+		gc_end(outcome, OL_FAILED, "");
 		return;
 	}
 
 	/* The event itself. */
 	root = NULL;
 	write_read(worker, base, calendar.id, id, &root, outcome);
-	write_calendar_clear(&calendar);
+	gc_calendar_drop(&calendar);
 	cancelled = write_cancelled(root);
 	if (outcome->kind == OL_MISSING || cancelled != 0) {
 		mj_free(root);
 		settle->gone = 1;
-		write_end(outcome, OL_DONE, "");
+		gc_end(outcome, OL_DONE, "");
 		return;
 	}
 	if (outcome->kind != OL_DONE)
@@ -438,8 +376,8 @@ gc_created(
  * service's own words of it.
  *
  * The service is asked by the id of the record in the table, or of the key.
- * OL_DONE with no item says the service has it no more.  A change of one turn
- * is refused: it is not sent here yet.
+ * A change or a removal of one turn, and an answer to one, ask for the turn by
+ * its original start.  OL_DONE with no item says the service has it no more.
  */
 void
 gc_fetch(
@@ -450,21 +388,25 @@ gc_fetch(
 	struct cs_there *there,
 	struct ol_outcome *outcome)
 {
-	struct write_calendar calendar;
+	struct gc_calendar calendar;
 	struct gc_where where;
 	struct ce_item *record;
 	struct mj_value *root;
 	struct ol_db *db;
 	const char *base;
 	const char *wanted;
+	const char *original;
 	char stream[OL_DB_KEY_MAX + 1U];
 	char id[OL_DB_KEY_MAX + 1U];
 	int cancelled;
 	int error;
 
-	/* One turn of a series is not written here. */
-	if (change->op == CE_OP_CHANGE_ONE || change->op == CE_OP_DELETE_ONE) {
-		write_end(outcome, OL_REFUSED, "refused");
+	/* A change or an answer of one turn finds the turn of its series. */
+	original = NULL;
+	if (change->op == CE_OP_ANSWER)
+		original = ol_json_text(change->patch, "original");
+	if (change->op == CE_OP_CHANGE_ONE || change->op == CE_OP_DELETE_ONE || original != NULL) {
+		write_fetch_turn(worker, change, there, outcome);
 		return;
 	}
 
@@ -472,13 +414,13 @@ gc_fetch(
 	db = ol_worker_db(worker);
 	there->key = ol_queue_resolve_object(db, change->object);
 	if (there->key == NULL) {
-		write_end(outcome, OL_FAILED, "");
+		gc_end(outcome, OL_FAILED, "");
 		return;
 	}
-	base = write_base(worker);
-	error = write_key_parts(there->key, stream, id, sizeof(stream));
+	base = gc_base(worker);
+	error = gc_key_parts(there->key, stream, id, sizeof(stream));
 	if (base == NULL || error != 0) {
-		write_end(outcome, OL_REFUSED, "refused");
+		gc_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 
@@ -486,7 +428,7 @@ gc_fetch(
 	record = NULL;
 	error = write_record(db, there->key, item, length, &record);
 	if (error != 0) {
-		write_end(outcome, OL_FAILED, "");
+		gc_end(outcome, OL_FAILED, "");
 		return;
 	}
 	wanted = id;
@@ -494,17 +436,17 @@ gc_fetch(
 		wanted = record->event->id;
 	if (wanted[0] == '#') {
 		ce_item_free(record);
-		write_end(outcome, OL_REFUSED, "unreadable");
+		gc_end(outcome, OL_REFUSED, "unreadable");
 		return;
 	}
 	memset(&calendar, 0, sizeof(calendar));
-	error = write_calendar_read(worker, stream, &calendar);
+	error = gc_calendar_of(worker, stream, &calendar);
 	if (error != 0) {
 		ce_item_free(record);
 		if (error == ENOENT)
-			write_end(outcome, OL_REFUSED, "gone");
+			gc_end(outcome, OL_REFUSED, "gone");
 		else
-			write_end(outcome, OL_FAILED, "");
+			gc_end(outcome, OL_FAILED, "");
 		return;
 	}
 
@@ -515,29 +457,29 @@ gc_fetch(
 	cancelled = write_cancelled(root);
 	if (outcome->kind == OL_MISSING || cancelled != 0) {
 		mj_free(root);
-		write_calendar_clear(&calendar);
-		write_end(outcome, OL_DONE, "");
+		gc_calendar_drop(&calendar);
+		gc_end(outcome, OL_DONE, "");
 		return;
 	}
 	if (outcome->kind != OL_DONE) {
-		write_calendar_clear(&calendar);
+		gc_calendar_drop(&calendar);
 		return;
 	}
 	memset(&where, 0, sizeof(where));
 	where.stream = stream;
 	where.zone = calendar.zone;
 	error = gc_event_read(root, &where, &there->item);
-	write_calendar_clear(&calendar);
+	gc_calendar_drop(&calendar);
 	if (error != 0) {
 		mj_free(root);
 		if (error == ENOMEM)
-			write_end(outcome, OL_FAILED, "");
+			gc_end(outcome, OL_FAILED, "");
 		else
-			write_end(outcome, OL_BROKEN, "");
+			gc_end(outcome, OL_BROKEN, "");
 		return;
 	}
 	there->raw = root;
-	write_end(outcome, OL_DONE, "");
+	gc_end(outcome, OL_DONE, "");
 }
 
 /*
@@ -556,7 +498,7 @@ gc_change(
 	struct ol_settle *settle,
 	struct ol_outcome *outcome)
 {
-	struct write_calendar calendar;
+	struct gc_calendar calendar;
 	struct gc_edit edit;
 	struct ce_item **turns;
 	const struct ce_item **items;
@@ -569,6 +511,7 @@ gc_change(
 	const char *word;
 	const char *event_id;
 	const char *etag;
+	const char *original;
 	char stream[OL_DB_KEY_MAX + 1U];
 	char unused[OL_DB_KEY_MAX + 1U];
 	char *url;
@@ -583,21 +526,21 @@ gc_change(
 	int error;
 
 	/* What is to be sent, and where. */
-	base = write_base(worker);
+	base = gc_base(worker);
 	set = ol_json_object(left, "set");
 	event_id = ol_json_text(there->raw, "id");
-	error = write_key_parts(there->key, stream, unused, sizeof(stream));
+	error = gc_key_parts(there->key, stream, unused, sizeof(stream));
 	if (base == NULL || set == NULL || event_id == NULL || error != 0) {
-		write_end(outcome, OL_REFUSED, "refused");
+		gc_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 	memset(&calendar, 0, sizeof(calendar));
-	error = write_calendar_read(worker, stream, &calendar);
+	error = gc_calendar_of(worker, stream, &calendar);
 	if (error != 0) {
 		if (error == ENOENT)
-			write_end(outcome, OL_REFUSED, "gone");
+			gc_end(outcome, OL_REFUSED, "gone");
 		else
-			write_end(outcome, OL_FAILED, "");
+			gc_end(outcome, OL_FAILED, "");
 		return;
 	}
 
@@ -618,8 +561,8 @@ gc_change(
 	}
 	if (error != 0) {
 		write_items_free(turns, turn_count);
-		write_calendar_clear(&calendar);
-		write_end(outcome, OL_FAILED, "");
+		gc_calendar_drop(&calendar);
+		gc_end(outcome, OL_FAILED, "");
 		return;
 	}
 	items[0] = there->item;
@@ -640,25 +583,25 @@ gc_change(
 	free(items);
 	write_items_free(turns, turn_count);
 	if (error != 0) {
-		write_calendar_clear(&calendar);
+		gc_calendar_drop(&calendar);
 		if (error == ENOTSUP)
-			write_end(outcome, OL_REFUSED, word);
+			gc_end(outcome, OL_REFUSED, word);
 		else if (error == ENOMEM)
-			write_end(outcome, OL_FAILED, "");
+			gc_end(outcome, OL_FAILED, "");
 		else
-			write_end(outcome, OL_REFUSED, "refused");
+			gc_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 
 	/* Nothing the service holds changed: the table takes what it has. */
 	if (body->child == NULL) {
 		mj_free(body);
-		write_calendar_clear(&calendar);
+		gc_calendar_drop(&calendar);
 		write_settle_there(there, settle, outcome);
 		return;
 	}
-	url = write_url(base, calendar.id, event_id, outcome);
-	write_calendar_clear(&calendar);
+	url = gc_url(base, calendar.id, event_id, outcome);
+	gc_calendar_drop(&calendar);
 	if (url == NULL) {
 		mj_free(body);
 		return;
@@ -681,12 +624,15 @@ gc_change(
 
 	/* The record of the answer; a success that does not tell it is done all the same. */
 	answered = outcome->status >= 200 && outcome->status <= 299;
+	original = NULL;
+	if (there->item->kind == CE_ITEM_CHANGE)
+		original = there->item->event->original;
 	if (outcome->kind == OL_DONE) {
-		gc_settle_event(worker, stream, root, settle, outcome);
+		write_settle(worker, stream, root, original, settle, outcome);
 		mj_free(root);
 	}
 	if (answered != 0 && (outcome->kind == OL_BROKEN || outcome->kind == OL_UNKNOWN)) {
-		write_end(outcome, OL_DONE, "");
+		gc_end(outcome, OL_DONE, "");
 		ol_worker_wake(worker, stream);
 		return;
 	}
@@ -705,7 +651,7 @@ gc_remove(
 	struct ol_settle *settle,
 	struct ol_outcome *outcome)
 {
-	struct write_calendar calendar;
+	struct gc_calendar calendar;
 	const char *base;
 	const char *event_id;
 	const char *etag;
@@ -719,24 +665,24 @@ gc_remove(
 	(void)settle;
 
 	/* The event, in the calendar of its key. */
-	base = write_base(worker);
+	base = gc_base(worker);
 	event_id = ol_json_text(there->raw, "id");
-	error = write_key_parts(there->key, stream, unused, sizeof(stream));
+	error = gc_key_parts(there->key, stream, unused, sizeof(stream));
 	if (base == NULL || event_id == NULL || error != 0) {
-		write_end(outcome, OL_REFUSED, "refused");
+		gc_end(outcome, OL_REFUSED, "refused");
 		return;
 	}
 	memset(&calendar, 0, sizeof(calendar));
-	error = write_calendar_read(worker, stream, &calendar);
+	error = gc_calendar_of(worker, stream, &calendar);
 	if (error != 0) {
 		if (error == ENOENT)
-			write_end(outcome, OL_REFUSED, "gone");
+			gc_end(outcome, OL_REFUSED, "gone");
 		else
-			write_end(outcome, OL_FAILED, "");
+			gc_end(outcome, OL_FAILED, "");
 		return;
 	}
-	url = write_url(base, calendar.id, event_id, outcome);
-	write_calendar_clear(&calendar);
+	url = gc_url(base, calendar.id, event_id, outcome);
+	gc_calendar_drop(&calendar);
 	if (url == NULL)
 		return;
 
@@ -749,6 +695,111 @@ gc_remove(
 	etag = ol_json_text(there->raw, "etag");
 	gc_call(worker, "DELETE", url, tell, etag, NULL, NULL, outcome);
 	free(url);
+}
+
+/*
+ * Sends the account's answer to an invitation, of the whole event or of one
+ * turn: only one's own row of the people.
+ *
+ * The organizer's own event, and an invitation of a group the account has no
+ * row in, are refused as not invited.  The others are told when the user
+ * agreed.
+ */
+void
+gc_answer(
+	struct ol_worker *worker,
+	const struct ol_change *change,
+	const struct cs_there *there,
+	unsigned answer,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	struct gc_calendar calendar;
+	struct mj_value *body;
+	struct mj_value *root;
+	const char *base;
+	const char *event_id;
+	const char *etag;
+	const char *mail;
+	const char *original;
+	char stream[OL_DB_KEY_MAX + 1U];
+	char unused[OL_DB_KEY_MAX + 1U];
+	char *url;
+	int64_t wanted;
+	unsigned tell;
+	int organizes;
+	int answered;
+	int error;
+
+	/* The event, in the calendar of its key. */
+	base = gc_base(worker);
+	event_id = ol_json_text(there->raw, "id");
+	error = gc_key_parts(there->key, stream, unused, sizeof(stream));
+	if (base == NULL || event_id == NULL || error != 0) {
+		gc_end(outcome, OL_REFUSED, "refused");
+		return;
+	}
+
+	/* One's own event, or one without a row of one's own, has nothing to answer. */
+	organizes = write_organizes(there->raw);
+	mail = write_own_address(there->raw);
+	if (organizes != 0 || mail == NULL) {
+		gc_end(outcome, OL_REFUSED, "not_invited");
+		return;
+	}
+	body = NULL;
+	error = gc_answer_body(mail, answer, &body);
+	if (error != 0) {
+		if (error == ENOMEM)
+			gc_end(outcome, OL_FAILED, "");
+		else
+			gc_end(outcome, OL_REFUSED, "refused");
+		return;
+	}
+	memset(&calendar, 0, sizeof(calendar));
+	error = gc_calendar_of(worker, stream, &calendar);
+	if (error != 0) {
+		mj_free(body);
+		if (error == ENOENT)
+			gc_end(outcome, OL_REFUSED, "gone");
+		else
+			gc_end(outcome, OL_FAILED, "");
+		return;
+	}
+	url = gc_url(base, calendar.id, event_id, outcome);
+	gc_calendar_drop(&calendar);
+	if (url == NULL) {
+		mj_free(body);
+		return;
+	}
+
+	/* The organizer is told, unless the user said not to. */
+	wanted = 0;
+	error = ol_json_integer(change->patch, "tell", &wanted);
+	tell = GC_TELL_NONE;
+	if (error == 0 && wanted != 0)
+		tell = GC_TELL_ALL;
+
+	/* The answer, on the version that was looked at. */
+	etag = ol_json_text(there->raw, "etag");
+	root = NULL;
+	gc_call(worker, "PATCH", url, tell, etag, body, &root, outcome);
+	free(url);
+	mj_free(body);
+
+	/* The record of the answer; a success that does not tell it is done all the same. */
+	answered = outcome->status >= 200 && outcome->status <= 299;
+	original = NULL;
+	if (there->item->kind == CE_ITEM_CHANGE)
+		original = there->item->event->original;
+	if (outcome->kind == OL_DONE) {
+		write_settle(worker, stream, root, original, settle, outcome);
+		mj_free(root);
+	}
+	if (answered != 0 && (outcome->kind == OL_BROKEN || outcome->kind == OL_UNKNOWN)) {
+		gc_end(outcome, OL_DONE, "");
+		ol_worker_wake(worker, stream);
+	}
 }
 
 /*
@@ -767,12 +818,14 @@ gc_others(
 
 	/* Nobody is told unless the change asks for it. */
 	*others = 0;
-	write_end(outcome, OL_DONE, "");
+	gc_end(outcome, OL_DONE, "");
 }
 
-/* Gives an outcome that is not a request's own. */
-static void
-write_end(
+/*
+ * Gives an outcome that is not a request's own, releasing a reply still held.
+ */
+void
+gc_end(
 	struct ol_outcome *outcome,
 	unsigned kind,
 	const char *word)
@@ -783,9 +836,12 @@ write_end(
 	(void)snprintf(outcome->word, sizeof(outcome->word), "%s", word);
 }
 
-/* A refusal is told by Calendar's word, not the service's reason. */
-static void
-write_word(
+/*
+ * Tells a refusal of the service by Calendar's word instead of the service's
+ * reason; an outcome that is no refusal is left as it is.
+ */
+void
+gc_word(
 	struct ol_outcome *outcome)
 {
 	const char *word;
@@ -806,9 +862,11 @@ write_word(
 	(void)snprintf(outcome->word, sizeof(outcome->word), "%s", word);
 }
 
-/* The address of the account's service; NULL: none. */
-static const char *
-write_base(
+/*
+ * The address of the account's service; NULL: none is known.
+ */
+const char *
+gc_base(
 	struct ol_worker *worker)
 {
 	const struct ol_account *account;
@@ -829,14 +887,17 @@ write_base(
 }
 
 /*
- * The service's id, zone and write permission of the calendar of a stream;
- * ENOENT: the table has no such calendar.  The caller clears it.
+ * The service's id, zone and write permission of the calendar of a stream, from
+ * the table.
+ *
+ * ENOENT: the table has no such calendar.  The caller releases it with
+ * gc_calendar_drop.
  */
-static int
-write_calendar_read(
+int
+gc_calendar_of(
 	struct ol_worker *worker,
 	const char *stream,
-	struct write_calendar *calendar)
+	struct gc_calendar *calendar)
 {
 	struct ce_calendar *calendars;
 	struct ol_db *db;
@@ -874,7 +935,7 @@ write_calendar_read(
 	}
 	cs_calendars_free(calendars, count);
 	if (error != 0) {
-		write_calendar_clear(calendar);
+		gc_calendar_drop(calendar);
 		return error;
 	}
 
@@ -882,10 +943,12 @@ write_calendar_read(
 	return 0;
 }
 
-/* Releases what a calendar holds. */
-static void
-write_calendar_clear(
-	struct write_calendar *calendar)
+/*
+ * Releases what a calendar holds.
+ */
+void
+gc_calendar_drop(
+	struct gc_calendar *calendar)
 {
 	/* Its texts. */
 	free(calendar->id);
@@ -895,10 +958,12 @@ write_calendar_clear(
 
 /*
  * The address of the events of a calendar, or of one of them when event is not
- * NULL; the caller's.  NULL sets the outcome.
+ * NULL.
+ *
+ * The caller frees it.  NULL sets the outcome.
  */
-static char *
-write_url(
+char *
+gc_url(
 	const char *base,
 	const char *calendar,
 	const char *event,
@@ -922,7 +987,7 @@ write_url(
 	if (calendar_text == NULL || event_text == NULL) {
 		free(calendar_text);
 		free(event_text);
-		write_end(outcome, OL_FAILED, "");
+		gc_end(outcome, OL_FAILED, "");
 		return NULL;
 	}
 	event_text[0] = '\0';
@@ -932,7 +997,7 @@ write_url(
 	if (error != 0) {
 		free(calendar_text);
 		free(event_text);
-		write_end(outcome, OL_REFUSED, "refused");
+		gc_end(outcome, OL_REFUSED, "refused");
 		return NULL;
 	}
 
@@ -942,7 +1007,7 @@ write_url(
 	if (url == NULL) {
 		free(calendar_text);
 		free(event_text);
-		write_end(outcome, OL_FAILED, "");
+		gc_end(outcome, OL_FAILED, "");
 		return NULL;
 	}
 	if (event == NULL)
@@ -954,6 +1019,211 @@ write_url(
 
 	/* Succeeded: the caller owns the address. */
 	return url;
+}
+
+/*
+ * The stream and the id of an item key "i/<stream>/<id>", each with room bytes.
+ *
+ * EINVAL: not such a key.
+ */
+int
+gc_key_parts(
+	const char *key,
+	char *stream,
+	char *id,
+	size_t room)
+{
+	const char *slash;
+	size_t length;
+	int order;
+	int error;
+
+	/* A key of an item. */
+	order = strncmp(key, "i/", 2U);
+	slash = strrchr(key, '/');
+	if (order != 0 || slash == NULL || slash <= key + 1)
+		return EINVAL;
+
+	/* Its two parts. */
+	length = (size_t)(slash - (key + 2));
+	error = write_decode(key + 2, length, stream, room);
+	if (error != 0)
+		return error;
+	length = strlen(slash + 1);
+	error = write_decode(slash + 1, length, id, room);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: both are told. */
+	return 0;
+}
+
+/* Puts the record of an event the service answered into the settling; a turn keeps the name it was found by. */
+static void
+write_settle(
+	struct ol_worker *worker,
+	const char *stream,
+	struct mj_value *event,
+	const char *original,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	struct gc_calendar calendar;
+	struct gc_where where;
+	struct gc_head head;
+	struct ce_item *item;
+	char id[CE_ITEM_ID_ROOM];
+	char key[OL_DB_KEY_MAX + 1U];
+	char *text;
+	char *copy;
+	size_t length;
+	int error;
+
+	/* The calendar's zone stands for a time told without one. */
+	memset(&calendar, 0, sizeof(calendar));
+	error = gc_calendar_of(worker, stream, &calendar);
+	if (error == ENOENT)
+		error = 0;
+	memset(&where, 0, sizeof(where));
+	where.stream = stream;
+	where.zone = calendar.zone;
+
+	/* The event as the reading side reads it. */
+	item = NULL;
+	text = NULL;
+	copy = NULL;
+	length = 0U;
+	if (error == 0)
+		error = gc_event_head(event, &head);
+	if (error == 0)
+		error = ce_item_id(head.id, id);
+	if (error == 0)
+		error = ol_key(key, sizeof(key), stream, id);
+	if (error == 0)
+		error = gc_event_read(event, &where, &item);
+	if (error == 0 && original != NULL)
+		(void)snprintf(item->event->original, sizeof(item->event->original), "%s", original);
+	if (error == 0)
+		error = ce_item_write(item, &text, &length);
+	ce_item_free(item);
+	gc_calendar_drop(&calendar);
+	if (error == 0) {
+		copy = strdup(key);
+		if (copy == NULL)
+			error = ENOMEM;
+	}
+	if (error != 0) {
+		free(text);
+		outcome->kind = OL_BROKEN;
+		return;
+	}
+
+	/* Succeeded: the queue owns the key and the record. */
+	free(settle->key);
+	free(settle->value);
+	settle->key = copy;
+	settle->value = text;
+	settle->length = length;
+	settle->gone = 0;
+	outcome->kind = OL_DONE;
+}
+
+/* Finds the turn a change or an answer of one turn is for, through the record of its series. */
+static void
+write_fetch_turn(
+	struct ol_worker *worker,
+	const struct ol_change *change,
+	struct cs_there *there,
+	struct ol_outcome *outcome)
+{
+	struct ce_item *series;
+	struct ol_db *db;
+	const char *original;
+	char *key;
+	unsigned found;
+
+	/* The series of the turn, under its key as it is now. */
+	original = ol_json_text(change->patch, "original");
+	db = ol_worker_db(worker);
+	key = ol_queue_resolve_object(db, change->object);
+	if (key == NULL) {
+		gc_end(outcome, OL_FAILED, "");
+		return;
+	}
+	if (original == NULL) {
+		free(key);
+		gc_end(outcome, OL_REFUSED, "refused");
+		return;
+	}
+	series = NULL;
+	gc_series_read(worker, key, &series, outcome);
+	if (outcome->kind != OL_DONE || series == NULL) {
+		free(key);
+		return;
+	}
+
+	/* An event that no longer repeats has no turns. */
+	if (series->kind != CE_ITEM_SERIES) {
+		free(key);
+		ce_item_free(series);
+		gc_end(outcome, OL_REFUSED, "refused");
+		return;
+	}
+
+	/* The record takes the key; a turn the series does not have cannot be done. */
+	free(series->key);
+	series->key = key;
+	found = gc_turn_find(worker, series, original, there, outcome);
+	ce_item_free(series);
+	if (outcome->kind == OL_DONE && found == GC_TURN_UNKNOWN)
+		gc_end(outcome, OL_REFUSED, "refused");
+}
+
+/* The address of the account's own row of the people; NULL: none. */
+static const char *
+write_own_address(
+	struct mj_value *raw)
+{
+	struct mj_value *rows;
+	struct mj_value *row;
+	const char *address;
+	int own;
+	int error;
+
+	/* The row marked as the account's. */
+	rows = ol_json_array(raw, "attendees");
+	address = NULL;
+	for (row = rows != NULL ? rows->child : NULL; row != NULL; row = row->next) {
+		own = 0;
+		error = ol_json_boolean(row, "self", &own);
+		if (error != 0 || own == 0)
+			continue;
+		address = ol_json_text(row, "email");
+		break;
+	}
+
+	/* Succeeded: the address, or none. */
+	return address;
+}
+
+/* Whether the account runs the event. */
+static int
+write_organizes(
+	struct mj_value *raw)
+{
+	struct mj_value *organizer;
+	int own;
+	int error;
+
+	/* The organizer marked as the account. */
+	organizer = ol_json_object(raw, "organizer");
+	own = 0;
+	error = ol_json_boolean(organizer, "self", &own);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: whether it is. */
+	return own != 0;
 }
 
 /* Reads one event of the service, a refusal of it told by Calendar's word. */
@@ -970,14 +1240,14 @@ write_read(
 
 	/* The event's address. */
 	*root = NULL;
-	url = write_url(base, calendar, id, outcome);
+	url = gc_url(base, calendar, id, outcome);
 	if (url == NULL)
 		return;
 
 	/* The request. */
 	gc_get(worker, url, 0U, root, outcome);
 	free(url);
-	write_word(outcome);
+	gc_word(outcome);
 }
 
 /* Tells whether the service says an event was removed. */
@@ -1020,7 +1290,7 @@ write_existing(
 	root = NULL;
 	write_read(worker, base, calendar, id, &root, outcome);
 	if (outcome->kind == OL_MISSING) {
-		write_end(outcome, OL_CONFLICT, "");
+		gc_end(outcome, OL_CONFLICT, "");
 		return;
 	}
 	if (outcome->kind != OL_DONE)
@@ -1031,7 +1301,7 @@ write_existing(
 	if (cancelled != 0) {
 		mj_free(root);
 		settle->gone = 1;
-		write_end(outcome, OL_DONE, "");
+		gc_end(outcome, OL_DONE, "");
 		return;
 	}
 	gc_settle_event(worker, stream, root, settle, outcome);
@@ -1101,39 +1371,6 @@ write_of_shared(
 	ce_item_free(item);
 
 	/* Succeeded: shared says whether others are in it. */
-	return 0;
-}
-
-/* The stream and the id of a key "i/<stream>/<id>". */
-static int
-write_key_parts(
-	const char *key,
-	char *stream,
-	char *id,
-	size_t room)
-{
-	const char *slash;
-	size_t length;
-	int order;
-	int error;
-
-	/* A key of an item. */
-	order = strncmp(key, "i/", 2U);
-	slash = strrchr(key, '/');
-	if (order != 0 || slash == NULL || slash <= key + 1)
-		return EINVAL;
-
-	/* Its two parts. */
-	length = (size_t)(slash - (key + 2));
-	error = write_decode(key + 2, length, stream, room);
-	if (error != 0)
-		return error;
-	length = strlen(slash + 1);
-	error = write_decode(slash + 1, length, id, room);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: both are told. */
 	return 0;
 }
 
@@ -1349,7 +1586,7 @@ write_settle_there(
 	}
 	if (error != 0) {
 		free(text);
-		write_end(outcome, OL_FAILED, "");
+		gc_end(outcome, OL_FAILED, "");
 		return;
 	}
 	free(settle->key);
@@ -1358,5 +1595,5 @@ write_settle_there(
 	settle->value = text;
 	settle->length = length;
 	settle->gone = 0;
-	write_end(outcome, OL_DONE, "");
+	gc_end(outcome, OL_DONE, "");
 }
