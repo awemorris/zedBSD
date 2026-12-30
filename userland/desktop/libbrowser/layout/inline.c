@@ -495,6 +495,8 @@ static void inline_align_mark(struct inline_reach *into, int *held, const struct
 static int inline_at_edge(const struct css_style *style);
 static size_t inline_align_gone_by(const struct inline_align_node *list, size_t index);
 static void inline_align_fit(struct inline_reach *reach, int *held, layout_unit tallest, int align);
+static int inline_mirrored(const struct layout_box *box);
+static layout_unit inline_line_baseline(const struct layout_box *box, const struct layout_line *line);
 static void inline_place_atomics(const struct layout_box *box, const struct layout_line *line);
 static void inline_replaced_extent(const struct layout_box *box, layout_unit *above, layout_unit *below);
 static layout_unit inline_margin_height(const struct layout_box *box);
@@ -3033,13 +3035,13 @@ inline_last_baseline(
 		line = &box->lines[box->line_count - 1U];
 		if (box->clamp_line != 0)
 			line = &box->lines[box->clamp_line - 1];
-		*baseline = line->y + line->baseline;
+		*baseline = line->y + inline_line_baseline(box, line);
 		if (layout_multicol_wanted(box)) {
 			size_t at;
 
 			for (at = 0; at < box->line_count; at++) {
-				if (box->lines[at].y + box->lines[at].baseline > *baseline)
-					*baseline = box->lines[at].y + box->lines[at].baseline;
+				if (box->lines[at].y + inline_line_baseline(box, &box->lines[at]) > *baseline)
+					*baseline = box->lines[at].y + inline_line_baseline(box, &box->lines[at]);
 			}
 		}
 		return 1;
@@ -3120,6 +3122,12 @@ inline_replaced_extent(
 	/* A control's text baseline is its margin, border and padding above its content, and its text's baseline in it. */
 	*above = box->margin[CSS_TOP] + box->border[CSS_TOP] + box->padding[CSS_TOP] + inline_control_baseline(box);
 	*below = height - *above;
+
+	/* In a vertical-lr line that distance is from the left edge, which is under the glyphs. */
+	if (box->control == DOM_CONTROL_NONE && inline_mirrored(box)) {
+		*below = *above;
+		*above = height - *below;
+	}
 }
 
 /*
@@ -8077,6 +8085,34 @@ inline_half_x_height(
 }
 
 /*
+ * Tells whether a box's lines, laid out in the logical frame, are painted
+ * mirrored: a vertical-lr block's lines run from its left, but its glyphs' tops
+ * are on the right (sideways-lr turns them the other way).
+ */
+static int
+inline_mirrored(
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+
+	style = box->physical_style;
+	if (style == NULL || style->writing_mode != CSS_WRITING_VERTICAL_LR)
+		return 0;
+	return style->writing_sideways != 1;
+}
+
+/* The distance from a line's start to its baseline, in the frame its box is laid out in. */
+static layout_unit
+inline_line_baseline(
+	const struct layout_box *box,
+	const struct layout_line *line)
+{
+	if (inline_mirrored(box))
+		return line->height - line->baseline;
+	return line->baseline;
+}
+
+/*
  * Places the inline blocks and the replaced pieces of a stacked line: each border box relative to
  * the block's content box, from the line's left and its piece's baseline.
  */
@@ -8086,16 +8122,12 @@ inline_place_atomics(
 	const struct layout_line *line)
 {
 	const struct layout_fragment *fragment;
-	const struct css_style *style;
 	struct layout_box *atomic;
 	size_t index;
 	int mirrored;
 
-	/* The lines of a vertical-lr block run from its left, but its glyphs' tops are on the right (sideways-lr turns them the other way). */
-	mirrored = 0;
-	style = box->physical_style;
-	if (style != NULL && style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways != 1)
-		mirrored = 1;
+	/* Whether the pieces' tops are at the lines' ends. */
+	mirrored = inline_mirrored(box);
 
 	/* Each one's margin box starts at its piece, its top its reach above the piece's baseline. */
 	for (index = 0; index < line->fragment_count; index++) {
@@ -9255,9 +9287,12 @@ inline_items_baseline(
 
 	/* Its baseline, or its border box's bottom (an orthogonal item's always), below the container's content box's top. */
 	if (best->style->writing_mode != box->style->writing_mode ||
-	    !inline_border_baseline(best, &inner, best_last, placed))
+	    !inline_border_baseline(best, &inner, best_last, placed)) {
 		inner = best->border[CSS_TOP] + best->padding[CSS_TOP] + best->height + best->padding[CSS_BOTTOM] +
 		    best->border[CSS_BOTTOM];
+		if (box->physical_style != NULL && box->physical_style->writing_sideways != 1)
+			inner = inline_item_made_baseline(box->physical_style, 0, inner);
+	}
 	*baseline = inline_child_top(best, placed) + inner;
 	return 1;
 }
@@ -9445,7 +9480,7 @@ inline_first_baseline(
 	if (box->children_inline) {
 		if (box->line_count == 0)
 			return 0;
-		*baseline = box->lines[0].y + box->lines[0].baseline;
+		*baseline = box->lines[0].y + inline_line_baseline(box, &box->lines[0]);
 		return 1;
 	}
 
