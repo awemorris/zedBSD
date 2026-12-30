@@ -823,6 +823,8 @@ passkey_set_pin(
 	passkey_wipe(text, sizeof(text));
 	passkey_wipe(first, sizeof(first));
 	passkey_wipe(second, sizeof(second));
+
+	/* A lock another holds, or a file that could not be written. */
 	if (error == EBUSY)
 		return passkey_fail("busy");
 	if (error != 0)

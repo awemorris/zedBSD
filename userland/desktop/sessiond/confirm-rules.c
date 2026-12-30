@@ -181,6 +181,7 @@ sessiond_confirm_styles(
 	styles = 0U;
 	place = 0U;
 	while (listed[place] != '\0') {
+		/* A space between words. */
 		if (listed[place] == ' ') {
 			place++;
 			continue;
@@ -276,11 +277,15 @@ confirm_split(
 		start = place;
 		while (text[place] != '\0' && text[place] != ' ')
 			place++;
+
+		/* Only the first words are kept; all are counted. */
 		if (words->count < CONFIRM_WORDS_KEPT) {
 			words->word[words->count].text = text + start;
 			words->word[words->count].length = place - start;
 		}
 		words->count++;
+
+		/* The line ends with this word. */
 		if (text[place] == '\0')
 			break;
 
@@ -290,6 +295,8 @@ confirm_split(
 			words->single_spaced = 0;
 		while (text[place] == ' ')
 			place++;
+
+		/* Only spaces were left. */
 		if (text[place] == '\0')
 			break;
 	}
