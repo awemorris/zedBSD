@@ -831,9 +831,9 @@ bar_state_text(
 	case KL_BACKEND_BT_STARTING:
 		return kl_tr("Starting...");
 	case KL_BACKEND_BT_FIRMWARE:
-		return kl_tr("The adapter's firmware is missing");
+		return kl_tr("Adapter firmware is missing");
 	case KL_BACKEND_BT_UNSUPPORTED:
-		return kl_tr("This adapter is not supported");
+		return kl_tr("Adapter not supported");
 	default:
 		return kl_tr("Bluetooth is not available");
 	}

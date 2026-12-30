@@ -31,9 +31,6 @@ const struct img_bitmap *bind_canvas_renderer_picture(const struct canvas_render
 /* The picture as the page shows it, of the natural size width by height; NULL for none. */
 const struct img_bitmap *bind_canvas_renderer_shown(struct canvas_renderer *renderer, int width, int height);
 
-/* The picture on a transparent one of a size, its top left corner kept (*made holds no pixels when there is no picture); 0, or ENOMEM. */
-int bind_canvas_renderer_composed(const struct canvas_renderer *renderer, int width, int height, struct img_bitmap *made);
-
 /* Takes the picture off the renderer, which is empty then: 0, or ENOENT when it has none. */
 int bind_canvas_renderer_take(struct vm_heap *heap, struct canvas_renderer *renderer, struct img_bitmap *taken, int *origin_clean);
 

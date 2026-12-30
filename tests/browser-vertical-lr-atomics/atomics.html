@@ -1,0 +1,17 @@
+<!DOCTYPE html><meta charset=utf-8><style>body{margin:0;font:0/0 monospace;position:relative}</style><div id=r></div><script>
+function say(x){console.log("TT "+x)}
+function W(name,html,sel){r.innerHTML=html;var o=r.firstChild.getBoundingClientRect();say(name+' = '+o.width+'x'+o.height+' '+[].map.call(r.querySelectorAll(sel||'b'),function(e){var q=e.getBoundingClientRect();return (q.x-o.x)+','+(q.y-o.y)+' '+q.width+'x'+q.height}).join(' | '))}
+function b(w,h,st){return '<b style="display:inline-block;width:'+w+'px;height:'+h+'px;'+(st||'')+'"></b>'}
+
+for(var o of ['mixed','upright','sideways'])for(var m of ['vertical-rl','vertical-lr','sideways-rl','sideways-lr'])for(var v of ['baseline','top','bottom','middle','7px'])
+W([o,m,v].join(' '),'<div style="display:inline-block;writing-mode:'+m+';text-orientation:'+o+'">'+b(10,10,'vertical-align:'+v+';margin:1px 2px 3px 4px')+b(30,10,'vertical-align:'+v)+'<span>'+b(20,10)+'</span><br>'+b(14,10)+b(6,10)+'</div>');
+// with lines of their own
+function t(w,h,st){return '<b style="display:inline-block;'+(st||'')+'">'+b(w,10)+'<br>'+b(h,10)+'</b>'}
+for(var o of ['mixed','sideways'])for(var m of ['vertical-rl','vertical-lr','sideways-lr'])for(var d of ['','display:inline-flex;','overflow:hidden;','contain:layout;','margin:0 7px 0 2px;padding:0 3px 0 5px;'])
+W(['lines',o,m,d].join(' '),'<div style="display:inline-block;writing-mode:'+m+';text-orientation:'+o+'">'+b(10,10)+t(30,8,d)+t(12,4)+'</div>','div>b');
+// a baseline taken across the line, by a flex row and a vertical-align
+for(var o of ['mixed','sideways'])for(var m of ['vertical-lr','vertical-rl','sideways-lr']){
+for(var v of ['top','bottom'])for(var f of ['0/0','10px/20px'])W(['flex',o,m,v,f].join(' '),'<div style="display:inline-flex;flex-direction:column;align-items:baseline;text-orientation:'+o+';font:'+f+' monospace"><b style="writing-mode:'+m+'">'+b(30,10,'vertical-align:'+v)+'</b><b style="writing-mode:'+m+';padding-left:5px">'+b(60,10,'vertical-align:'+v)+'</b></div>','div>b');
+W('flex '+o+' '+m,'<div style="display:inline-flex;flex-direction:column;align-items:baseline;text-orientation:'+o+'"><b style="writing-mode:'+m+'">'+b(10,10)+b(30,10)+'</b><b style="writing-mode:'+m+';padding-left:5px">'+b(16,10)+'</b></div>');
+W('frame '+o+' '+m,'<div style="display:inline-flex;align-items:baseline;writing-mode:'+m+';text-orientation:'+o+'"><b>'+b(10,10)+b(30,10)+'</b><b style="padding-left:5px">'+b(16,10)+'</b></div>')}
+</script>

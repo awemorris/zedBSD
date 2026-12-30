@@ -861,6 +861,8 @@ struct bind_window {
 	uint32_t history_own;
 	/* The current one of them, counted from 1 (0: none told, the first). */
 	uint32_t history_at;
+	/* Whether the user touched the document or a frame in it (bind_window_history_touch). */
+	int history_touched;
 	int history_pushed;
 	int history_go;
 	/* What that navigation posts (NULL: it is not a POST), owned until the program takes the navigation. */
@@ -970,6 +972,8 @@ struct bind_window {
 	/* The prelude's function of the video frame callbacks (NULL until the prelude sets it), and whether a new picture waits for it. */
 	struct vm_cell *video_frame_hook;
 	int video_frames;
+	/* The head of the OffscreenCanvases whose pictures wait for the next rendering update (canvas-placeholder.c). */
+	struct vm_cell *canvas_noted;
 	/* The prelude's function that gives the bytes of the Blob an object URL names, or null (NULL until the prelude sets it). */
 	struct vm_cell *object_url_reader;
 	/*
@@ -1592,6 +1596,8 @@ int bind_window_is_global(const struct vm_object *object);
 int bind_window_global_value(struct vm_realm *realm, const char *name, vm_value value, uint32_t attributes, int replaceable);
 /* Records a user's activation of the window, and of its ancestors of this agent. */
 void bind_window_activate(struct bind_window *window);
+/* The same without the history's touch: a press that is the user's activation but no touch of the document. */
+void bind_window_activate_untouched(struct bind_window *window);
 /* Whether the window has transient activation (a user's activation of the last few seconds that is not consumed); consume uses it up. */
 int bind_window_activation_take(struct bind_window *window, int consume);
 /* A window's parent (or, with top set, its outermost ancestor) as the viewer sees it. */

@@ -12244,7 +12244,7 @@ list_file_text(
 	layout_units_line_end(&ordered);
 }
 
-/* Draws a calendar in a square: a frame with a band at its top, and two rows of days. */
+/* Draws a calendar in a square: a frame two twenty-fourths thick with a band at its top, and two rings above it. */
 static void
 list_calendar_icon(
 	struct list_walk *walk,
@@ -12254,26 +12254,35 @@ list_calendar_icon(
 	layout_unit pixel,
 	uint32_t color)
 {
-	layout_unit head;
+	layout_unit left;
+	layout_unit top;
+	layout_unit width;
+	layout_unit height;
 	layout_unit band;
-	layout_unit dot;
-	int column;
-	int row;
+	layout_unit line;
+	layout_unit ring;
 
-	/* The frame below the rings' height, and the band. */
-	head = y + side / 8;
-	band = side / 4;
-	list_rect(walk, x, head, side, band, color);
-	list_rect(walk, x, head + band, pixel, y + side - head - band, color);
-	list_rect(walk, x + side - pixel, head + band, pixel, y + side - head - band, color);
-	list_rect(walk, x + pixel, y + side - pixel, side - 2 * pixel, pixel, color);
+	/* The sides of the frame, on whole pixels so that they are sharp, and no thinner than one. */
+	left = (side + 6 * pixel) / (12 * pixel) * pixel;
+	top = (side + 4 * pixel) / (8 * pixel) * pixel;
+	line = (side + 6 * pixel) / (12 * pixel) * pixel;
+	if (line < pixel)
+		line = pixel;
+	width = side - 2 * left;
+	height = (5 * side + 3 * pixel) / (6 * pixel) * pixel;
+	height -= line;
+	band = (5 * side + 12 * pixel) / (24 * pixel) * pixel;
 
-	/* The days: two rows of three dots. */
-	dot = side / 7;
-	for (row = 0; row < 2; row++) {
-		for (column = 0; column < 3; column++)
-			list_rect(walk, x + side * (column * 3 + 2) / 11, y + side * (row * 2 + 5) / 10, dot, dot, color);
-	}
+	/* The band, and the three sides below it. */
+	list_rect(walk, x + left, y + top, width, band, color);
+	list_rect(walk, x + left, y + top + band, line, height - band, color);
+	list_rect(walk, x + left + width - line, y + top + band, line, height - band, color);
+	list_rect(walk, x + left + line, y + top + height - line, width - 2 * line, line, color);
+
+	/* The rings stand on the band, an eighth of the square from its sides. */
+	ring = side / 8;
+	list_rect(walk, x + left + ring, y + top - line, line, line, color);
+	list_rect(walk, x + left + width - ring - line, y + top - line, line, line, color);
 }
 
 /* Draws a clock in a square: a frame with cut corners and its two hands. */

@@ -1558,6 +1558,14 @@ give. drawImage and createPattern take the picture at its own size, while the
 canvas read whole (createImageBitmap, toDataURL, toBlob, convertToBlob) is the
 attributes' size.
 
+A canvas whose drawing went to an OffscreenCanvas
+(`transferControlToOffscreen`, `bind/canvas-placeholder.c`) holds no pixels of
+its own: drawing on the OffscreenCanvas only notes it in its window. The next
+rendering update, after the animation frame callbacks, holds the picture's
+pixels once more, gives them to the canvas element and writes its width and
+height attributes to the picture's size, and the canvas keeps that picture
+until another comes.
+
 ## libbrowser: drawing the page on the GPU
 
 The renderer (`userland/desktop/libbrowser/paint/vulkan.c`) draws the page's
@@ -1670,6 +1678,16 @@ no compiler. The second compiles them with the Raspberry Pi's shader compiler
 only the refusals above. The third draws the items by the short ways, the
 pieces and the composition on the host's Vulkan (lavapipe) and compares the
 pixels with those of the reference shaders it keeps.
+
+## libbrowser: Back and Forward
+
+The program's Back and Forward (`browser_view_go` by one step, the buttons,
+Alt with an arrow and a mouse's two side buttons) stop at each history entry of
+a document only once the user has pressed a mouse button or a key in it or in a
+frame of it, or lifted a finger; an untouched document is left as a whole, and a
+page that a script sent on to a new step without such a touch is passed over, so
+that a redirect or entries a page added by itself do not catch the user.
+`history.back()` and `history.go()` pass over nothing.
 
 ## The Browser App's tabs and the views behind
 

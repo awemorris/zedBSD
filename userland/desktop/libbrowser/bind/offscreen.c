@@ -91,7 +91,8 @@ bind_canvas_offscreen_of(
 
 /*
  * Makes a new OffscreenCanvas of the size of another (a transfer of one that
- * has no context).  Returns 0, or ENOMEM.
+ * has no context), which draws to the other's placeholder.  Returns 0, or
+ * ENOMEM.
  */
 int
 bind_canvas_offscreen_clone(
@@ -99,12 +100,20 @@ bind_canvas_offscreen_clone(
 	const struct canvas_offscreen *offscreen,
 	vm_value *result)
 {
+	struct canvas_offscreen *made;
 	int status;
 
 	/* One of the same size. */
 	status = bind_canvas_offscreen_make(realm, offscreen->width, offscreen->height, result);
 	if (status != 0)
 		return status;
+
+	/* The placeholder goes with it. */
+	if (offscreen->placeholder != NULL) {
+		made = bind_canvas_offscreen_of(*result);
+		made->placeholder = offscreen->placeholder;
+		vm_heap_barrier(realm->heap, &made->cell, offscreen->placeholder);
+	}
 
 	/* Succeeded: the new canvas. */
 	return 0;
@@ -140,6 +149,7 @@ bind_canvas_offscreen_detach(
 	offscreen->detached = 1;
 	offscreen->width = 0;
 	offscreen->height = 0;
+	offscreen->placeholder = NULL;
 }
 
 /* Marks the object of an OffscreenCanvas and the context it has. */
@@ -154,6 +164,10 @@ offscreen_trace(
 	offscreen = (struct canvas_offscreen *)cell;
 	VM_HEAP_TRACE_FIELD(visitor->heap, offscreen->object);
 	VM_HEAP_TRACE_FIELD(visitor->heap, offscreen->context);
+
+	/* The placeholder it draws to, and the next of its window's list to deliver. */
+	VM_HEAP_TRACE_FIELD(visitor->heap, offscreen->placeholder);
+	VM_HEAP_TRACE_FIELD(visitor->heap, offscreen->noted_next);
 }
 
 /* Finds the OffscreenCanvas a method's this value stands for, throwing a TypeError otherwise. */
@@ -294,6 +308,10 @@ offscreen_make(
 	offscreen->width = width;
 	offscreen->height = height;
 	offscreen->detached = 0;
+	offscreen->placeholder = NULL;
+	offscreen->noted = 0;
+	offscreen->fresh = 0;
+	offscreen->noted_next = NULL;
 	vm_heap_barrier(realm->heap, &offscreen->cell, object);
 
 	/* The listeners keep it. */
@@ -568,6 +586,9 @@ offscreen_transfer(
 		status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': The canvas is too large.");
 		return status;
 	}
+
+	/* A placeholder keeps the picture it shows until the canvas is drawn on again. */
+	offscreen->fresh = 0;
 
 	/* Succeeded: the ImageBitmap of it. */
 	status = bind_image_bitmap_make(realm, &taken, origin_clean, result);
