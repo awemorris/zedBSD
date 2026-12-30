@@ -18,8 +18,16 @@ msg	Allow	Autoriser
 # userland/desktop/locale/browser.keys:13
 msg	Block	Bloquer
 # userland/desktop/locale/browser.keys:15
-msg	Press Esc to leave full screen	Appuyez sur Échap pour quitter le plein écran
+msg	Send the form again?	Renvoyer le formulaire ?
 # userland/desktop/locale/browser.keys:16
+msg	This page is the answer to a form you sent. Loading it again sends the form again, which may repeat what it did.	Cette page est la réponse à un formulaire que vous avez envoyé. La recharger renvoie le formulaire, ce qui peut répéter son effet.
+# userland/desktop/locale/browser.keys:17
+msg	Send again	Renvoyer
+# userland/desktop/locale/browser.keys:18
+msg	Cancel	Annuler
+# userland/desktop/locale/browser.keys:20
+msg	Press Esc to leave full screen	Appuyez sur Échap pour quitter le plein écran
+# userland/desktop/locale/browser.keys:21
 msg	Swipe up from the bottom edge to leave full screen	Balayez vers le haut depuis le bord inférieur pour quitter le plein écran
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	Choisir un dossier

@@ -18,8 +18,16 @@ msg	Allow	許可
 # userland/desktop/locale/browser.keys:13
 msg	Block	ブロック
 # userland/desktop/locale/browser.keys:15
-msg	Press Esc to leave full screen	Esc キーで全画面を終了
+msg	Send the form again?	フォームを再送信しますか?
 # userland/desktop/locale/browser.keys:16
+msg	This page is the answer to a form you sent. Loading it again sends the form again, which may repeat what it did.	このページは、送信したフォームの結果です。もう一度読み込むとフォームが再送信され、同じ操作が繰り返されることがあります。
+# userland/desktop/locale/browser.keys:17
+msg	Send again	再送信
+# userland/desktop/locale/browser.keys:18
+msg	Cancel	キャンセル
+# userland/desktop/locale/browser.keys:20
+msg	Press Esc to leave full screen	Esc キーで全画面を終了
+# userland/desktop/locale/browser.keys:21
 msg	Swipe up from the bottom edge to leave full screen	下の端から上へ払うと全画面を終了
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	フォルダを選択
