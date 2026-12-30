@@ -97,6 +97,10 @@
 #define LIST_SURD_POINTS	9
 #define LIST_SURD_LINES		4
 
+/* The left of the least ink of a root's sign and its width, in em. */
+#define LIST_SURD_LEAST		0.051f
+#define LIST_SURD_WIDTH		0.71f
+
 /* The most bands of pixel rows a root's sign is painted in (a taller one has bands of several rows), and the widest em it is drawn at. */
 #define LIST_SURD_BANDS		4096
 #define LIST_SURD_EM		2048.0f
@@ -423,6 +427,16 @@ struct list_caption_place {
  */
 struct list_text_fill;
 
+/* How many of the gradients drawn last a walk keeps for the boxes after them. */
+#define LIST_GRADIENTS_KEPT	8
+
+/* A gradient drawn, the list its bitmap lasts as long as (NULL: an empty place), and the bitmap. */
+struct list_gradient_kept {
+	const struct paint_list *list;
+	const struct css_gradient *gradient;
+	const struct img_bitmap *bitmap;
+};
+
 struct list_walk {
 	struct paint_list *list;
 	struct text_system *text;
@@ -449,6 +463,9 @@ struct list_walk {
 	int loop_groups;
 	/* The layers whose filter groups are open in that loop. */
 	const struct layout_box *groups[16];
+	/* The gradients drawn last, and the place the next one takes. */
+	struct list_gradient_kept gradients[LIST_GRADIENTS_KEPT];
+	unsigned gradient_next;
 	/* The index of each open group's PAINT_GROUP item, which is fitted to what it holds when it ends. */
 	size_t group_items[16];
 	/* How many clips were added around each open group (those of the boxes around its box, which cut it after it is filtered or turned). */
@@ -873,6 +890,7 @@ static void list_replaced_vertical(struct list_walk *walk, const struct layout_f
 static void list_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_pdf(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static int list_clip_content(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
+static int list_image_overflows(const struct layout_box *box);
 static void list_image_fit(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, int clipped);
 static void list_image_shown(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static void list_captions(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, layout_unit image_top, layout_unit image_height);
@@ -5531,6 +5549,7 @@ list_math(
 	layout_unit top;
 	layout_unit line_top;
 	layout_unit line_bottom;
+	layout_unit sign_left;
 
 	/* The line, where math.c placed it in the content box. */
 	left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
@@ -5550,15 +5569,23 @@ list_math(
 		return;
 	}
 
-	/* A root's sign ends where its line starts, and reaches from the line to the content's bottom. */
-	if (box->math_surd != 0)
-		list_surd(walk, box, left + box->math_line[0] - box->math_surd, line_top, top + box->height);
+	/*
+	 * A root's sign ends where its line starts (read from the right, starts
+	 * where its line ends), and reaches from the line to the content's bottom.
+	 */
+	if (box->math_surd == 0)
+		return;
+	sign_left = left + box->math_line[0] - box->math_surd;
+	if (box->style->direction == CSS_DIRECTION_RTL)
+		sign_left = left + box->math_line[0] + box->math_line[2];
+	list_surd(walk, box, sign_left, line_top, top + box->height);
 }
 
 /*
  * Paints a root's sign: a polygon given in em, its two top corners at the
  * line's top and the others above the content's bottom (drawn shorter when
- * the sign is less than 1em tall), rasterized by pixel runs of rows.
+ * the sign is less than 1em tall), rasterized by pixel runs of rows.  Read
+ * from the right, it is turned round.
  */
 static void
 list_surd(
@@ -5603,6 +5630,7 @@ list_surd(
 	int columns_first;
 	int columns_last;
 	int start;
+	int rtl;
 
 	/* The size of the sign, and how far it reaches. */
 	em = box->style->font_size;
@@ -5617,8 +5645,11 @@ list_surd(
 		reach = em;
 
 	/* The corners in pixels, x from the sign's left and y down the page. */
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
 	for (corner = 0; corner < LIST_SURD_POINTS; corner++) {
 		points[corner][0] = shape[corner][0] * em;
+		if (rtl)
+			points[corner][0] = (LIST_SURD_WIDTH - shape[corner][0]) * em;
 		points[corner][1] = low - shape[corner][1] * reach;
 		if (shape[corner][1] == 1.0f)
 			points[corner][1] = high;
@@ -5630,8 +5661,12 @@ list_surd(
 	step = (last - first + LIST_SURD_BANDS - 1) / LIST_SURD_BANDS;
 	if (step < 1)
 		step = 1;
-	columns_first = (int)floorf(0.051f * em);
-	columns_last = (int)ceilf(0.71f * em);
+	columns_first = (int)floorf(LIST_SURD_LEAST * em);
+	columns_last = (int)ceilf(LIST_SURD_WIDTH * em);
+	if (rtl) {
+		columns_first = 0;
+		columns_last = (int)ceilf((LIST_SURD_WIDTH - LIST_SURD_LEAST) * em);
+	}
 	color = box->style->color;
 
 	/* The runs of each band's pixels. */
@@ -8125,9 +8160,6 @@ list_vertical_glyph(
 	return code_point;
 }
 
-/* The brackets a right-to-left run shows the other way round, in pairs. */
-static const uint32_t list_mirrored[] = { '(', ')', '[', ']', '{', '}', '<', '>', 0xabU, 0xbbU };
-
 /*
  * Turns the glyphs of a piece at a right-to-left level (their starts and ends run from the left, up to width) so that
  * they show from the right; a mark with no advance stays with the character before it (an Arabic or Thaana vowel
@@ -8147,7 +8179,6 @@ list_glyphs_turn(
 	layout_unit base_end;
 	uint32_t mark;
 	size_t index;
-	size_t pair;
 	int rightward;
 
 	base_start = 0;
@@ -8172,12 +8203,7 @@ list_glyphs_turn(
 		base_start = start;
 		base_end = ends[index];
 		glyphs[index].x = list_pen_sub(width, ends[index]);
-		for (pair = 0; pair < sizeof(list_mirrored) / sizeof(list_mirrored[0]); pair++) {
-			if (glyphs[index].code_point == list_mirrored[pair]) {
-				glyphs[index].code_point = list_mirrored[pair ^ 1U];
-				break;
-			}
-		}
+		glyphs[index].code_point = text_mirrored(glyphs[index].code_point);
 	}
 }
 
@@ -14514,6 +14540,33 @@ list_broken_image(
 }
 
 /*
+ * Tells whether the picture of an HTML element may be seen outside its content box: its overflow is visible, or it is
+ * clip with a margin or a box of its own.  An <svg>'s drawing is cut as it is drawn.
+ */
+static int
+list_image_overflows(
+	const struct layout_box *box)
+{
+	const struct css_style *style;
+	const struct dom_element *element;
+
+	/* Only an HTML element's own picture. */
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+
+	/* Both axes are visible, or both clip. */
+	style = box->style;
+	if (style->overflow_x != style->overflow_y)
+		return 0;
+	if (style->overflow_x == CSS_OVERFLOW_VISIBLE)
+		return layout_clip_axes(box) == 0U;
+	return style->overflow_x == CSS_OVERFLOW_CLIP && (style->clip_margin != 0.0f || style->clip_margin_box != CSS_CLIP_CONTENT_BOX);
+}
+
+/*
  * Adds a replaced box's image over its content box, whose top left is at a
  * point, cut to the content box's rounded corners when it has any.
  */
@@ -14524,12 +14577,27 @@ list_image(
 	layout_unit x,
 	layout_unit y)
 {
+	struct layout_box placed;
 	int clipped;
 
 	/* A broken replaced box paints its fallback frame and icon inside its content box. */
 	if (box->image == NULL && box->broken != 0) {
 		clipped = list_clip_content(walk, box, x, y);
 		list_broken_image(walk, box, x, y);
+		if (clipped)
+			list_unclip(walk);
+		return;
+	}
+
+	/* An element's image is cut as its overflow says when that is not to the content box. */
+	if (box->image != NULL && list_image_overflows(box)) {
+		placed = *box;
+		placed.x = x - box->padding[CSS_LEFT] - box->border[CSS_LEFT];
+		placed.y = y - box->padding[CSS_TOP] - box->border[CSS_TOP];
+		clipped = box->style->overflow_x == CSS_OVERFLOW_CLIP;
+		if (clipped)
+			list_clip(walk, &placed);
+		list_image_fit(walk, box, x, y, 1);
 		if (clipped)
 			list_unclip(walk);
 		return;
@@ -16259,11 +16327,14 @@ list_gradient(
 	layout_unit height,
 	int axis)
 {
+	struct list_gradient_kept *kept;
 	struct css_gradient scaled;
+	struct css_gradient *copy;
 	struct img_bitmap *bitmap;
 	float fit;
 	int pixel_width;
 	int pixel_height;
+	int index;
 	int error;
 
 	/* The tile's size in pixels. */
@@ -16283,6 +16354,14 @@ list_gradient(
 		pixel_height = list_fit_side((float)pixel_height * fit);
 	}
 
+	/* The same gradient drawn a while ago in the same size is the same picture (a page has many boxes of one style; equal gradients have equal bytes). */
+	for (index = 0; index < LIST_GRADIENTS_KEPT; index++) {
+		kept = &walk->gradients[index];
+		if (kept->list == walk->list && kept->bitmap->width == pixel_width && kept->bitmap->height == pixel_height &&
+		    memcmp(kept->gradient, gradient, sizeof(*gradient)) == 0)
+			return kept->bitmap;
+	}
+
 	/* The bitmap record and its pixels last as long as the list. */
 	bitmap = wb_arena_alloc(&walk->list->arena, sizeof(*bitmap));
 	if (bitmap == NULL) {
@@ -16295,6 +16374,17 @@ list_gradient(
 		if (error == ENOMEM)
 			walk->error = error;
 		return NULL;
+	}
+
+	/* Kept for the boxes after this one, in the place of the oldest (without memory it is only not kept). */
+	copy = wb_arena_alloc(&walk->list->arena, sizeof(*copy));
+	if (copy != NULL) {
+		memcpy(copy, gradient, sizeof(*copy));
+		kept = &walk->gradients[walk->gradient_next];
+		kept->list = walk->list;
+		kept->gradient = copy;
+		kept->bitmap = bitmap;
+		walk->gradient_next = (walk->gradient_next + 1U) % LIST_GRADIENTS_KEPT;
 	}
 
 	/* Succeeded: the gradient's bitmap. */

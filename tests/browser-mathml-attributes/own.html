@@ -1,0 +1,27 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+@font-face { font-family: M; src: url(../../userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf); }
+body { margin: 0; font: 100px M; width: 700px; }
+math { font-family: M; }
+</style>
+<body><div id="d"></div><script>
+// Roots and stretched brackets from the right to the left, against the same ones from the left to the right; this browser's own lines.
+const r = (e) => e.getBoundingClientRect();
+const set = (h, a) => { d.innerHTML = '<math ' + (a || '') + '>' + h + '</math>'; return d.firstChild; };
+const S = '<mspace width="50px" height="60px" depth="30px"></mspace>';
+document.fonts.load('100px M').then(() => {
+  let m = set('<msqrt>' + S + '</msqrt>', 'dir="rtl"'), c = r(m.querySelector('mspace')), b = r(m);
+  console.log('TT root on the right ' + (Math.abs(c.x - b.x) < 1) + ' ' + (b.right - c.right > 40));
+  m = set('<mroot>' + S + '<mn>3</mn></mroot>', 'dir="rtl"');
+  console.log('TT index on the right ' + (r(m.querySelector('mn')).x > r(m.querySelector('mspace')).right));
+  m = set('<mo>(</mo>' + S + S + '<mo>]</mo>', 'dir="rtl"');
+  const o = m.querySelectorAll('mo');
+  console.log('TT first bracket on the right ' + (r(o[0]).x > r(o[1]).x) + ' ' + (r(o[0]).height > 90));
+  m = set(S, 'dir="rtl" display="block"');
+  console.log('TT centred ' + Math.round(r(m.querySelector('mspace')).x) + ' ' + Math.round(r(m).width));
+  d.innerHTML = '<div dir="rtl"><math><mfrac>' + S + S + '</mfrac>' + S + '</math></div>';
+  m = d.querySelector('math');
+  console.log('TT left to right in a text from the right ' + (r(m.lastChild).x > r(m.firstChild).x) + ' ' + Math.round(r(m).right) + ' ' + Math.round(r(m).width));
+});
+</script>

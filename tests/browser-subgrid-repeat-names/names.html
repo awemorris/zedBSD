@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!-- The names of a parent's automatic repeat and of a parent with implicit tracks in front: the rows f, last and n are the lines of the specification (every repetition has its names, implicit tracks have none). -->
+<style>
+body { margin: 0 }
+.g { display: grid; width: 330px; position: relative }
+.s { display: grid; grid-template-columns: subgrid; grid-column: 2 / span 4; grid-auto-rows: 10px; position: relative }
+.f { grid-template-columns: [x] 10px [x] repeat(auto-fill, [y] 40px [m] 40px [e]) [z] 20px [z] }
+.t { grid-template-columns: repeat(auto-fit, [y] 60px) }
+.n { grid-template-columns: [a] 20px [b] 30px [c] 40px [d] 50px [e]; grid-auto-columns: 25px }
+</style>
+<div class="g f" id="f"><div class="s"><div style="grid-column: y 1 / e 1"></div><div style="grid-column: y 2"></div><div style="grid-column: m 2"></div><div style="grid-column: e 1"></div><div style="grid-column: y -1"></div></div></div>
+<div class="g f" id="last"><div class="s" style="grid-column: -5 / -1"><div style="grid-column: z 1"></div><div style="grid-column: y 1"></div><div style="grid-column: m"></div></div></div>
+<div class="g t" id="t"><div class="s"><div style="grid-column: y 3"></div><div style="grid-column: y 1 / y 3"></div><div style="grid-column: y -1"></div></div></div>
+<div class="g n" id="n"><div class="s" style="grid-column: 1 / span 3"><div style="grid-column: b"></div><div style="grid-column: c"></div></div><div style="grid-column: 1 / span 1; margin-left: 0"></div><div style="grid-column: span 2 / 1"></div></div>
+<div class="g n" id="rtl"><div class="s" style="direction: rtl; grid-column: 1 / span 3"><div style="grid-column: b"></div><div style="grid-column: c"></div></div></div>
+<script>
+for (const g of document.querySelectorAll('.g'))
+	console.log('TT ' + g.id + ' ' + [...g.querySelectorAll('.s > *')].map(e => {
+		const r = e.getBoundingClientRect();
+		return r.x + ',' + (r.y - g.getBoundingClientRect().y) + ' ' + r.width;
+	}).join(' | '));
+</script>

@@ -36,7 +36,8 @@ enum math_kind {
 	MATH_OVER,
 	MATH_UNDEROVER,
 	/* mmultiscripts. */
-	MATH_SCRIPTS
+	MATH_SCRIPTS,
+	MATH_PADDED
 };
 
 /* The lengths of an element's own font that the layout places by. */

@@ -346,8 +346,9 @@ struct te_layout {
  * What a file was when it was read, so that it is saved the same way:
  * whether its lines ended in CR LF, whether it began with a byte order
  * mark, whether some bytes were not UTF-8, whether it existed, its mode,
- * modification time and size, and the encoding it was read in (0 for UTF-8;
- * else an enum wb_encoding of libbrowser/base/encoding.h).
+ * modification time and size, the encoding it was read in (0 for UTF-8;
+ * else an enum wb_encoding of libbrowser/base/encoding.h), and whether a
+ * save in it writes some of its characters with other bytes.
  */
 struct te_file_info {
 	int crlf;
@@ -358,6 +359,7 @@ struct te_file_info {
 	time_t mtime;
 	off_t size;
 	int encoding;
+	int reshaped;
 };
 
 /* The dialogs a frame may show over the text. */
@@ -636,7 +638,7 @@ void te_undo_mark_saved(struct te_undo *undo);
 int te_undo_modified(const struct te_undo *undo);
 
 /* The encodings besides UTF-8 (encoding.c). */
-int te_encoding_read(char **text, size_t *length, int *encoding);
+int te_encoding_read(char **text, size_t *length, int *encoding, int *reshaped);
 int te_encoding_write(int encoding, const char *text, size_t length, unsigned char **bytes, size_t *size);
 const char *te_encoding_name(int encoding);
 

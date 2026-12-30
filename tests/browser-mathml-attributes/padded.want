@@ -1,0 +1,33 @@
+TT plain ok
+TT width="50px" ok
+TT width="10px" ok
+TT height="60px" ok
+TT height="10px" ok
+TT depth="40px" ok
+TT depth="0" ok
+TT lspace="15px" ok
+TT lspace="-15px" ok
+TT voffset="12px" ok
+TT voffset="-12px" ok
+TT width="60px" height="50px" depth="20px" lspace="7px" voffset="3px" ok
+TT width="2em" ok
+TT width="200%" ok
+TT width="50%" ok
+TT height="200%" ok
+TT lspace="50%" ok
+TT voffset="50%" ok
+TT width="-5px" ok
+TT height="-5px" ok
+TT width="+10px" ok
+TT width="+5" ok
+TT width="1width" ok
+TT width="2 width" ok
+TT width="50" ok
+TT lspace="1ex" ok
+TT width="0" ok
+TT empty ok
+TT op ok
+TT css width ok
+TT row css ok
+TT row pad ok
+TT in frac ok

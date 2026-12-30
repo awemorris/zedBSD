@@ -8,7 +8,8 @@
 /*
  * The layout of MathML (MathML Core, https://w3c.github.io/mathml-core/):
  * rows, fractions, subscripts and superscripts, limits (math-scripts.c),
- * roots and spaces.  A box of
+ * roots, spaces and mpadded, each read from the right by turning it round
+ * once placed.  A box of
  * display: math is laid out here when its children are boxes of their own;
  * one whose content is text is laid out as lines, and a token element (mi,
  * mn, mo, ms, mtext) of one line is then as tall as its text's ink.  Every
@@ -73,7 +74,8 @@ static const struct math_name math_names[] = {
 	{ "mmultiscripts", MATH_SCRIPTS, -1 },
 	{ "msqrt", MATH_SQRT, -1 },
 	{ "mroot", MATH_ROOT, 2 },
-	{ "mspace", MATH_SPACE, 0 }
+	{ "mspace", MATH_SPACE, 0 },
+	{ "mpadded", MATH_PADDED, -1 }
 };
 
 static void math_measure_without_table(const struct layout_tree *tree, const struct text_font *font, struct math_measure *measure);
@@ -91,11 +93,15 @@ static int math_row_stretch(struct layout_tree *tree, struct layout_box *box, co
 static int math_row(struct layout_tree *tree, struct layout_box *box, const struct math_measure *measure, struct math_extent *extent);
 static int math_parts(struct layout_tree *tree, struct layout_box *box, const struct math_measure *measure, struct math_part *parts);
 static void math_space(const struct layout_box *box, const struct math_measure *measure, struct math_extent *extent);
+static void math_padded(struct layout_box *box, const struct math_measure *measure, struct math_extent *extent);
+static int math_padded_length(const struct layout_box *box, const struct math_measure *measure, const char *name, layout_unit *result);
 static int math_fraction(struct layout_tree *tree, struct layout_box *box, const struct math_measure *measure, struct math_extent *extent);
 static int math_scripts(struct layout_tree *tree, struct layout_box *box, int kind, const struct math_measure *measure, struct math_extent *extent);
 static int math_root(struct layout_tree *tree, struct layout_box *box, int kind, const struct math_measure *measure, struct math_extent *extent);
-static layout_unit math_share(const struct layout_box *box, layout_unit spare);
-static void math_settle(struct layout_box *box, const struct math_extent *extent);
+static layout_unit math_share(const struct layout_box *box, int kind, layout_unit spare);
+static int math_starts(const struct layout_box *box, int kind);
+static void math_mirror(struct layout_box *box, const struct math_extent *extent);
+static void math_settle(struct layout_box *box, int kind, const struct math_extent *extent);
 
 /*
  * Tells whether this file places a box's content: a box of display: math of
@@ -184,6 +190,11 @@ layout_math(
 	case MATH_ROOT:
 		error = math_root(tree, box, kind, &measure, &extent);
 		break;
+	case MATH_PADDED:
+		error = math_row(tree, box, &measure, &extent);
+		if (error == 0)
+			math_padded(box, &measure, &extent);
+		break;
 	default:
 		error = math_row(tree, box, &measure, &extent);
 		break;
@@ -193,8 +204,12 @@ layout_math(
 	if (error != 0)
 		return error;
 
-	/* Moves the content down to the content box's top and into the middle of a wider box. */
-	math_settle(box, &extent);
+	/* Read from the right, everything goes to the other side; a space's children are not placed. */
+	if (box->style->direction == CSS_DIRECTION_RTL && kind != MATH_SPACE)
+		math_mirror(box, &extent);
+
+	/* Moves the content down to the content box's top and into its place in a wider box. */
+	math_settle(box, kind, &extent);
 
 	/* Succeeded: the formula is placed. */
 	return 0;
@@ -972,6 +987,10 @@ math_operator_sign(
 	if (!found || operator.core != box || operator.code_point == 0)
 		return;
 
+	/* Read from the right, a bracket is shown by its mirror image; an arrow is not. */
+	if (box->style->direction == CSS_DIRECTION_RTL)
+		operator.code_point = text_mirrored(operator.code_point);
+
 	layout_math_measure_font(tree, box->style, &measure);
 	axis = measure.constant[MATH_AXIS_HEIGHT];
 
@@ -1260,6 +1279,75 @@ math_space(
 }
 
 /*
+ * Gives an mpadded's row the width, the height above the baseline and the
+ * depth below it that its attributes ask for, and moves the content by lspace
+ * from its start and by voffset up, the box's size unchanged.  A value that is
+ * no length, a percentage, or negative (voffset may be) changes nothing.
+ */
+static void
+math_padded(
+	struct layout_box *box,
+	const struct math_measure *measure,
+	struct math_extent *extent)
+{
+	struct layout_box *child;
+	layout_unit length;
+	layout_unit start;
+	layout_unit up;
+	int read;
+
+	/* The size. */
+	read = math_padded_length(box, measure, "width", &length);
+	if (read && length >= 0)
+		extent->width = length;
+	read = math_padded_length(box, measure, "height", &length);
+	if (read && length >= 0)
+		extent->above = length;
+	read = math_padded_length(box, measure, "depth", &length);
+	if (read && length >= 0)
+		extent->below = length;
+
+	/* Where the content is put. */
+	start = 0;
+	read = math_padded_length(box, measure, "lspace", &length);
+	if (read && length > 0)
+		start = length;
+	up = 0;
+	read = math_padded_length(box, measure, "voffset", &length);
+	if (read)
+		up = length;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		child->x = layout_math_held((int64_t)child->x + start);
+		child->y = layout_math_held((int64_t)child->y - up);
+	}
+}
+
+/* Reads an mpadded's attribute as a length that is no percentage (math_length_read). */
+static int
+math_padded_length(
+	const struct layout_box *box,
+	const struct math_measure *measure,
+	const char *name,
+	layout_unit *result)
+{
+	const struct vm_string *value;
+	size_t index;
+	uint16_t unit;
+	int read;
+
+	value = dom_attribute_ascii((const struct dom_element *)box->node, name);
+	if (value == NULL)
+		return 0;
+	for (index = 0; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit == '%')
+			return 0;
+	}
+	read = math_length_read(box, measure, name, 0, result);
+	return read;
+}
+
+/*
  * Places a fraction: the numerator over the denominator, both in the middle,
  * and between them the bar on the axis (none when linethickness is zero).
  */
@@ -1448,11 +1536,14 @@ math_root(
 
 	/*
 	 * The font's glyph of the sign as tall as the content with the room and
-	 * the line; a taller glyph lowers the bottom, not the content.
+	 * the line; a taller glyph lowers the bottom, not the content.  Read from
+	 * the right, the sign is a polygon turned round, not a glyph.
 	 */
 	height = 0;
 	target = layout_math_held((int64_t)extent->above + extent->below + gap + rule);
-	sign = math_sign(tree, measure, MATH_RADICAL_SIGN, 0, target, &height);
+	sign = NULL;
+	if (box->style->direction != CSS_DIRECTION_RTL)
+		sign = math_sign(tree, measure, MATH_RADICAL_SIGN, 0, target, &height);
 	if (sign != NULL) {
 		surd = sign->width;
 		extent->below = layout_math_larger(extent->below, layout_math_held((int64_t)height - extent->above - gap - rule));
@@ -1505,11 +1596,13 @@ math_root(
 /*
  * Turns places from the baseline and the content's start into places in the
  * content box, with the content in the middle of a wider box (a block
- * <math>'s), or in a wider cell where its text-align says.
+ * <math>'s; a row's content stays at its start), or in a wider cell where its
+ * text-align says.
  */
 static void
 math_settle(
 	struct layout_box *box,
+	int kind,
 	const struct math_extent *extent)
 {
 	struct layout_box *child;
@@ -1519,7 +1612,7 @@ math_settle(
 	box->grid_content = extent->width;
 	spare = 0;
 	if (box->width > extent->width)
-		spare = math_share(box, box->width - extent->width);
+		spare = math_share(box, kind, box->width - extent->width);
 
 	/* The children and the line. */
 	for (child = box->first_child; child != NULL; child = child->next) {
@@ -1538,25 +1631,90 @@ math_settle(
 	box->height = layout_math_held((int64_t)extent->above + extent->below);
 }
 
-/* Tells how much of a box's spare width is left of its content: half, but in a cell what its text-align puts there. */
+/*
+ * Tells how much of a box's spare width is left of its content: of a formula's
+ * own box half, or all of it or none for a row at its start; of a cell what its
+ * text-align puts there.
+ */
 static layout_unit
 math_share(
 	const struct layout_box *box,
+	int kind,
 	layout_unit spare)
 {
-	/* A formula's own box has its content in the middle. */
-	if (box->style->math)
-		return spare / 2;
+	int rtl;
+	int starts;
 
-	/* A cell's content is at its left, unless the text is aligned to the right or the middle. */
+	/* A formula's own box has its content in the middle, but a row's is at its start. */
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
+	if (box->style->math) {
+		starts = math_starts(box, kind);
+		if (!starts)
+			return spare / 2;
+		return rtl ? spare : 0;
+	}
+
+	/* A cell's content is at its start, unless the text is aligned elsewhere. */
 	switch (box->style->text_align) {
 	case CSS_TEXT_ALIGN_RIGHT:
-	case CSS_TEXT_ALIGN_END:
 		return spare;
+	case CSS_TEXT_ALIGN_END:
+		return rtl ? 0 : spare;
 	case CSS_TEXT_ALIGN_CENTER:
 	case CSS_TEXT_ALIGN_INTERNAL_CENTER:
 		return spare / 2;
-	default:
+	case CSS_TEXT_ALIGN_LEFT:
 		return 0;
+	default:
+		return rtl ? spare : 0;
 	}
+}
+
+/*
+ * Tells whether a box's content stays at its start in a wider box: a row's,
+ * an mpadded's and an msqrt's, but not the math element's.
+ */
+static int
+math_starts(
+	const struct layout_box *box,
+	int kind)
+{
+	const struct dom_element *element;
+	int top;
+
+	if (kind != MATH_ROW && kind != MATH_TOKEN && kind != MATH_PADDED && kind != MATH_SQRT)
+		return 0;
+	element = layout_math_element(box);
+	if (element == NULL)
+		return 1;
+	top = vm_string_equal_ascii(element->local_name, "math");
+	return !top;
+}
+
+/*
+ * Turns a box's content read from the right: each child and the fraction's bar
+ * or root's line go to the other side of the content.  What is inside a child
+ * follows the child's own direction.
+ */
+static void
+math_mirror(
+	struct layout_box *box,
+	const struct math_extent *extent)
+{
+	struct layout_box *child;
+	layout_unit outer;
+
+	/* Each child's margin box as far from the right end as it was from the left; a static position likewise. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow) {
+			child->x = layout_math_held((int64_t)extent->width - child->x);
+			continue;
+		}
+		outer = layout_math_held((int64_t)child->margin[CSS_LEFT] + child->border[CSS_LEFT] + child->padding[CSS_LEFT] +
+		    child->width + child->padding[CSS_RIGHT] + child->border[CSS_RIGHT] + child->margin[CSS_RIGHT]);
+		child->x = layout_math_held((int64_t)extent->width - ((int64_t)child->x - child->margin[CSS_LEFT]) - outer +
+		    child->margin[CSS_LEFT]);
+	}
+	if (box->math_line[2] != 0)
+		box->math_line[0] = layout_math_held((int64_t)extent->width - box->math_line[0] - box->math_line[2]);
 }

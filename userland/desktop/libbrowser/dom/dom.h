@@ -439,7 +439,7 @@ struct dom_attr {
 struct dom_control {
 	struct wb_units value;
 	int dirty;
-	/* Range constraint changes can establish the current value without setting the dirty flag. */
+	/* A change of the type or of a range's limits can establish the current value without setting the dirty flag. */
 	int value_initialized;
 	/* The user edited the value since change was last told of (or not needed), and the value it had before the first such edit. */
 	int edited;

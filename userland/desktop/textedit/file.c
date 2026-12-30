@@ -70,6 +70,7 @@ te_file_read(
 	int error;
 	int folder;
 	int encoding;
+	int reshaped;
 
 	/* Nothing known yet. */
 	memset(info, 0, sizeof(*info));
@@ -119,7 +120,7 @@ te_file_read(
 	}
 
 	/* A text in another encoding becomes UTF-8; one that is not plain text is refused. */
-	error = te_encoding_read(&bytes, &size, &encoding);
+	error = te_encoding_read(&bytes, &size, &encoding, &reshaped);
 	if (error != 0) {
 		free(bytes);
 		return error;
@@ -128,6 +129,7 @@ te_file_read(
 	/* The byte order mark and CR LF come off; what was found is noted. */
 	file_scan(bytes, &size, info);
 	info->encoding = encoding;
+	info->reshaped = reshaped;
 	info->exists = 1;
 	info->mode = status.st_mode & 07777;
 	info->mtime = status.st_mtime;
