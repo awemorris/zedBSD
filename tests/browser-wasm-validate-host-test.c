@@ -441,7 +441,7 @@ check_blocks(void)
 	VALID("row 3: a block of type 2", "", "", 0x00, 0x41, 0x07, 0x02, 0x02, 0x41, 0x01, 0x0b, 0x1a, 0x1a, 0x0b);
 	VALID("row 3: a loop of type 2", "", "", 0x00, 0x41, 0x07, 0x03, 0x02, 0x41, 0x01, 0x0b, 0x1a, 0x1a, 0x0b);
 	INVALID("row 3: a block of an unknown type", "", "", "unknown type", 0x00, 0x02, 0x05, 0x0b, 0x0b);
-	INVALID("row 3: a v128 block", "", "", NULL, 0x00, 0x02, 0x7b, 0x0b, 0x0b);
+	INVALID("row 3: a v128 block", "", "", "", 0x00, 0x02, 0x7b, 0x0b, 0x0b);
 	INVALID("row 3: a block without its parameter", "", "", "found nothing",
 		0x00, 0x02, 0x02, 0x41, 0x01, 0x0b, 0x1a, 0x1a, 0x0b);
 }
@@ -625,7 +625,7 @@ check_references(void)
 	INVALID("row 13: ref.func of an unknown function", "", "", "unknown function", 0x00, 0xd2, 0x05, 0x1a, 0x0b);
 	VALID("row 13: ref.is_null", "", "", 0x00, 0xd0, 0x70, 0xd1, 0x1a, 0x0b);
 	INVALID("row 13: ref.is_null of a number", "", "", "reference", 0x00, 0x41, 0x00, 0xd1, 0x1a, 0x0b);
-	INVALID("row 13: ref.null of a number", "", "", NULL, 0x00, 0xd0, 0x7f, 0x1a, 0x0b);
+	INVALID("row 13: ref.null of a number", "", "", "", 0x00, 0xd0, 0x7f, 0x1a, 0x0b);
 
 	/* Declared by an element segment only, and by a global's first value only. */
 	image_begin(&image);
@@ -667,7 +667,7 @@ check_ends(void)
 	INVALID("row 15: bytes after the end", "", "", "after", 0x00, 0x0b, 0x0b);
 	INVALID("row 15: no end", "", "", "end", 0x00, 0x41, 0x00, 0x1a);
 	INVALID("row 15: one end missing", "", "", "end", 0x00, 0x02, 0x40, 0x0b);
-	INVALID("row 15: an empty body", "", "", NULL, 0x00);
+	INVALID("row 15: an empty body", "", "", "", 0x00);
 }
 
 /* The constant expressions of globals and segments. */
@@ -932,9 +932,32 @@ digit(
 }
 
 /*
- * Reads each line "expectation name hex" of WASM_SPEC_CASES, where the
- * expectation is valid, invalid or malformed, and prints what differs.
+ * The proposals past what is validated here that the specification's valid
+ * modules use, by the message that refuses them.
  */
+static const struct {
+	const char *text;
+	const char *reason;
+} newer[] = {
+	{"unknown value type 0x6e", "garbage collection (anyref)"},
+	{"unknown value type 0x63", "typed function references"},
+	{"unknown value type 0x64", "typed function references"},
+	{"expected a reference type, found 0x63", "typed function references"},
+	{"a table with an initializer", "typed function references"},
+	{"expected a function type (0x60), found 0x4e", "garbage collection (rec)"},
+	{"expected a function type (0x60), found 0x5e", "garbage collection (array)"},
+	{"expected a function type (0x60), found 0x5f", "garbage collection (struct)"},
+	{"unknown import kind 0x04", "exception handling"},
+	{"unknown section code 13", "exception handling"},
+	{"unknown instruction 0x12", "tail calls"},
+	{"unknown instruction 0x13", "tail calls"},
+	{"unknown instruction 0x14", "typed function references (call_ref)"},
+	{"unknown instruction 0x15", "typed function references (return_call_ref)"},
+	{"at most one memory", "multiple memories"},
+	{"is too large", "the implementation's limit on a table's size"}
+};
+
+/* Prints the line "expectation name hex" of each module of WASM_SPEC_CASES that is judged otherwise. */
 static void
 check_specification(void)
 {
@@ -953,6 +976,9 @@ check_specification(void)
 	unsigned long refused_valid;
 	unsigned long bad;
 	unsigned long taken_bad;
+	unsigned long by_reason[sizeof(newer) / sizeof(newer[0])];
+	unsigned long unexplained;
+	size_t reason;
 	int status;
 
 	path = getenv("WASM_SPEC_CASES");
@@ -971,6 +997,8 @@ check_specification(void)
 	refused_valid = 0UL;
 	bad = 0UL;
 	taken_bad = 0UL;
+	unexplained = 0UL;
+	memset(by_reason, 0, sizeof(by_reason));
 	while (fgets(line, sizeof(line), file) != NULL) {
 		expectation = strtok(line, " \n");
 		name = strtok(NULL, " \n");
@@ -997,7 +1025,17 @@ check_specification(void)
 			valid++;
 			if (status != 0) {
 				refused_valid++;
-				printf("SPEC refused-valid %s %s @%u\n", name, error.text, (unsigned)error.offset);
+				for (reason = 0U; reason < sizeof(newer) / sizeof(newer[0]); reason++) {
+					if (strstr(error.text, newer[reason].text) != NULL)
+						break;
+				}
+
+				if (reason < sizeof(newer) / sizeof(newer[0])) {
+					by_reason[reason]++;
+				} else {
+					unexplained++;
+					printf("SPEC refused-valid %s %s @%u\n", name, error.text, (unsigned)error.offset);
+				}
 			}
 		} else {
 			bad++;
@@ -1009,6 +1047,13 @@ check_specification(void)
 	}
 
 	fclose(file);
+	for (reason = 0U; reason < sizeof(newer) / sizeof(newer[0]); reason++) {
+		if (by_reason[reason] != 0UL)
+			printf("spec refused %lu: \"%s\": %s\n", by_reason[reason], newer[reason].text, newer[reason].reason);
+	}
+
 	printf("spec: %lu modules expected valid, %lu of them refused; %lu expected bad, %lu of them accepted\n",
 	       valid, refused_valid, bad, taken_bad);
+	check("every refused valid module has a reason", unexplained == 0UL && valid > 0UL);
+	check("no bad module is accepted", taken_bad == 0UL && bad > 0UL);
 }

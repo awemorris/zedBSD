@@ -53,7 +53,8 @@ import os, re, sys
 
 directory, output = sys.argv[1], sys.argv[2]
 # A call with a literal of \xNN escapes only; the expectation is the function's name.
-call = re.compile(r'(?<![A-Za-z0-9_])(module|assert_invalid|assert_malformed)\("((?:\\x[0-9a-fA-F]{2})*)"')
+# A module() that the harness itself makes to compare results is marked "wrapper".
+call = re.compile(r'(?<![A-Za-z0-9_])(module|assert_invalid|assert_malformed)\("((?:\\x[0-9a-fA-F]{2})*)"(, "wrapper")?')
 expectation = {"module": "valid", "assert_invalid": "invalid", "assert_malformed": "malformed"}
 files = [os.path.join(directory, n) for n in sorted(os.listdir(directory))]
 bulk = os.path.join(directory, "bulk-memory")
@@ -69,7 +70,8 @@ with open(output, "w") as out:
             for number, line in enumerate(source, 1):
                 for found in call.finditer(line):
                     data = found.group(2).replace("\\x", "")
-                    out.write("%s %s:%d %s\n" % (expectation[found.group(1)], base, number, data))
+                    mark = "+wrapper" if found.group(3) else ""
+                    out.write("%s %s:%d%s %s\n" % (expectation[found.group(1)], base, number, mark, data))
                     count += 1
 print("spec cases: %d" % count)
 PY
