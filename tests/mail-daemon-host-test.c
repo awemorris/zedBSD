@@ -2437,11 +2437,11 @@ changes_data(void)
 	first = 1;
 	for (at = 0U; at < 3U; at++) {
 		(void)snprintf(id, sizeof(id), "IN%04u", at);
-		add_message(&text, &first, "F-INBOX", id, (int)at + 60);
+		add_message(&text, &first, "F-INBOX", id, (int)at + 60, 0);
 	}
 	for (at = 0U; at < 2U; at++) {
 		(void)snprintf(id, sizeof(id), "TR%04u", at);
-		add_message(&text, &first, "F-TRASH", id, (int)at + 60);
+		add_message(&text, &first, "F-TRASH", id, (int)at + 60, 0);
 	}
 	text_add(&text, "]}");
 	return text.bytes;
