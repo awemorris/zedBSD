@@ -9,8 +9,12 @@
  * The partitions of an installation into a free range of a disk, planned
  * and checked against the disk's table: where the ESP, the swap partition
  * and the root go, which slots they take, which entries are deleted and
- * which have to stay exactly as they are.  Only the plan and the table are
- * looked at (no device), so the planning is checked on the host.
+ * which have to stay exactly as they are.  With it are the judgments the
+ * session and the probe make before and after a write: whether a disk that
+ * does not load has a GPT, what a failed diskpart run is taken for and
+ * whether a device opened is the partition looked at.  Nothing here opens a
+ * device (the sectors are read through diskpart's dp_io), so all of it is
+ * checked on the host.
  */
 
 #ifndef USERLAND_DESKTOP_INSTALLER_ADMIN_LAYOUT_H
@@ -19,6 +23,8 @@
 #include "plan.h"
 
 #include "userland/base/diskpart/table.h"
+
+#include <uapi/block.h>
 
 /* The names the partitions an installation makes take. */
 #define SESSION_ESP_NAME	"EFI System"
@@ -55,5 +61,33 @@ int layout_free_make(struct dp_table *table, const struct plan_disk *disk, const
 
 /* Checks that a table is the planned one: the kept entries unchanged, the three new ones exact, nothing else. */
 int layout_free_check(const struct dp_table *table, const struct layout_free *layout);
+
+/*
+ * Reports whether a disk bears the marks of a GPT: a protective record in
+ * its first sector, or a GPT header's signature in its second or its last
+ * sector.
+ */
+int layout_gpt_marked(const struct dp_io *io);
+
+/*
+ * Judges a failed diskpart run by the disk looked at again: load_error is
+ * what looking at it said, changed whether its table is not the one diskpart
+ * was run on, tries_left how many more runs are allowed.  Returns 0 to run it
+ * again, or the errno value to stop with; partly is set when the table may
+ * have been partly written.
+ */
+int layout_diskpart_failed(int load_error, int strict, int changed, unsigned tries_left, int *partly);
+
+/*
+ * Reports whether a device opened now is the partition looked at before:
+ * the same registration on the same disk, at the same range.
+ */
+int layout_same_partition(const struct kern_block_info *seen, const struct kern_block_info *opened);
+
+/*
+ * The word for a disk's table: "gpt" or "mbr" for a table that loaded,
+ * "damaged" for one that did not on a disk with a GPT's marks, else "none".
+ */
+const char *layout_table_format(const struct dp_table *table, int load_error, int marked);
 
 #endif

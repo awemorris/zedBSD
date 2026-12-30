@@ -18,6 +18,7 @@
 #include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Machine records contain numeric fields and kernel device/GUID tokens only. */
@@ -29,6 +30,13 @@ static void show_machine(const struct dp_table *, const struct kern_block_info *
 
 /* The most active entries a written GPT may have, as add enforces. */
 #define BATCH_ACTIVE_MAX 16U
+
+/*
+ * The tries of the reload after a batch's write while the disk is busy, and
+ * the pause between them: under 3 seconds in all.
+ */
+#define BATCH_RELOAD_TRIES 6U
+#define BATCH_RELOAD_PAUSE_NS 500000000L
 
 /* What one operation of a batch does to its slot. */
 enum batch_kind {
@@ -87,6 +95,9 @@ static int batch_parse(int argc, char **argv, struct batch_operation *operations
 static int batch_apply(struct dp_table *table, const struct batch_operation *operations, unsigned operation_count);
 static int batch_delete_exact(struct dp_table *table, const struct batch_operation *operation);
 static int batch_confirm(const struct kern_block_info *info);
+static int batch_reserve_result(int error);
+static int batch_reread(void *context);
+static int batch_reload_written(int (*reload)(void *context), void *context);
 static int batch_disk(int argc, char **argv);
 
 static void
@@ -856,12 +867,73 @@ batch_confirm(
 }
 
 /*
+ * Judges what BLKRESERVE said.  Returns 0 to go on with the write, or the
+ * errno value that refuses it.
+ */
+static int
+batch_reserve_result(
+	int error)
+{
+	/* A file-backed disk cannot be reserved; the compare before the write and the reload still guard it. */
+	if (error == EOPNOTSUPP)
+		return 0;
+
+	/* Reserved, or refused. */
+	return error;
+}
+
+/* Asks the kernel to reread the table of the disk whose descriptor context points to. */
+static int
+batch_reread(
+	void *context)
+{
+	int requested;
+
+	/* The reload. */
+	requested = ioctl(*(int *)context, BLKREREADPART, 0);
+	if (requested < 0)
+		return errno;
+
+	/* Succeeded: the kernel uses the table. */
+	return 0;
+}
+
+/*
+ * Reloads the table a batch wrote, again a few times while the disk is busy
+ * for a moment; nothing is written again.  Returns what the last try said.
+ */
+static int
+batch_reload_written(
+	int (*reload)(void *context),
+	void *context)
+{
+	struct timespec pause;
+	unsigned tries;
+	int error;
+
+	/* The reload, tried again only for a busy disk. */
+	pause.tv_sec = 0;
+	pause.tv_nsec = BATCH_RELOAD_PAUSE_NS;
+	for (tries = 0;; tries++) {
+		error = reload(context);
+		if (error != EBUSY || tries + 1U >= BATCH_RELOAD_TRIES)
+			break;
+		(void)nanosleep(&pause, NULL);
+	}
+
+	/* Reports the reload's answer. */
+	return error;
+}
+
+/*
  * Applies several GPT edits with one confirmation and one write.
  *
  * The disk's partitions must all be idle: the kernel must accept a reload
  * before the batch is shown and again right before it is written, so that
  * no mounted partition is changed and the new table is the one the kernel
- * uses afterwards.  The exit status is 0 when the table is written and
+ * uses afterwards.  The disk is then reserved until it is closed, so that no
+ * partition is opened or mounted between the write and its reload.  The
+ * exit status is 0 when the table is written and
  * reloaded, 3 when it is written but the reload failed, 2 for a bad
  * command line and 1 for anything else.
  */
@@ -880,6 +952,7 @@ batch_disk(
 	const char *advice;
 	unsigned operation_count;
 	int reloaded;
+	int reserved;
 	int loaded;
 	int started;
 	int closed;
@@ -979,6 +1052,20 @@ batch_disk(
 	if (error != 0)
 		goto out;
 
+	/*
+	 * Reserves the disk until it is closed: the kernel refuses it while a
+	 * partition is open or mounted, and refuses any new open afterwards.
+	 * This comes after the comparison above, which opens the partitions.  A
+	 * table written meanwhile is caught by the write's own compare.
+	 */
+	error = 0;
+	reserved = ioctl(fd, BLKRESERVE, &info);
+	if (reserved < 0)
+		error = errno;
+	error = batch_reserve_result(error);
+	if (error != 0)
+		goto out;
+
 	/* Writes both GPT copies and verifies them. */
 	error = dp_write(&table, &started);
 	if (error != 0) {
@@ -990,9 +1077,8 @@ batch_disk(
 	}
 
 	/* Makes the kernel use the new table; a failure leaves it written. */
-	reloaded = ioctl(fd, BLKREREADPART, 0);
-	if (reloaded < 0) {
-		error = errno;
+	error = batch_reload_written(batch_reread, &fd);
+	if (error != 0) {
 		advice = " No rollback attempted";
 		if (error == EBUSY)
 			advice = " Reboot required; live devices unchanged";

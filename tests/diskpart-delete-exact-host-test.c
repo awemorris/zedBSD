@@ -44,6 +44,8 @@ static void test_refused(const char *const *words, int count, const char *what);
 static void test_accepted(void);
 static void test_refusals(void);
 static void test_arguments(void);
+static int test_reload(void *context);
+static void test_reservation(void);
 static uint64_t test_file_sum(void);
 
 int
@@ -68,6 +70,7 @@ main(
 		test_accepted();
 		test_refusals();
 		test_arguments();
+		test_reservation();
 		close(test_fd);
 	}
 
@@ -397,4 +400,65 @@ test_arguments(void)
 	/* delete, which has no PARTUUID, is still read. */
 	error = test_parse(plain, 2, operations, &operation_count);
 	test_check(error == 0, "delete is still read");
+}
+
+/* What a test's reload says: busy a number of times, then its last answer. */
+struct test_reload_answers {
+	unsigned busy;
+	int last;
+	unsigned calls;
+};
+
+/* A reload that answers as the test says. */
+static int
+test_reload(
+	void *context)
+{
+	struct test_reload_answers *answers;
+
+	/* Counts the try. */
+	answers = context;
+	answers->calls++;
+	if (answers->calls <= answers->busy)
+		return EBUSY;
+
+	/* The answer after the busy ones. */
+	return answers->last;
+}
+
+/*
+ * Checks what a batch does with the reservation's answer and with a reload
+ * refused as busy.  The reservation and the reload themselves need the
+ * kernel and are not made here.
+ */
+static void
+test_reservation(void)
+{
+	struct test_reload_answers answers;
+	int error;
+
+	/* Only a disk that cannot be reserved is written without the reservation. */
+	test_check(batch_reserve_result(0) == 0, "a reserved disk is written");
+	test_check(batch_reserve_result(EOPNOTSUPP) == 0, "so is one that cannot be reserved");
+	test_check(batch_reserve_result(EBUSY) == EBUSY, "a busy disk is not written");
+	test_check(batch_reserve_result(ESTALE) == ESTALE, "nor another disk");
+	test_check(batch_reserve_result(EPERM) == EPERM, "nor without the right");
+
+	/* Busy twice, then taken. */
+	memset(&answers, 0, sizeof(answers));
+	answers.busy = 2U;
+	error = batch_reload_written(test_reload, &answers);
+	test_check(error == 0 && answers.calls == 3U, "a busy reload is tried again");
+
+	/* Busy for good. */
+	memset(&answers, 0, sizeof(answers));
+	answers.busy = 100U;
+	error = batch_reload_written(test_reload, &answers);
+	test_check(error == EBUSY && answers.calls == BATCH_RELOAD_TRIES, "and given up after the last try");
+
+	/* Another failure is not tried again. */
+	memset(&answers, 0, sizeof(answers));
+	answers.last = EIO;
+	error = batch_reload_written(test_reload, &answers);
+	test_check(error == EIO && answers.calls == 1U, "another failure is not tried again");
 }

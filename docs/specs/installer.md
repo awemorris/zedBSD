@@ -252,8 +252,13 @@ end
 `firmware` is `uefi` when `kern.boot.firmware_partition` names a partition
 ([kernel boot parameters](kernel-boot-parameters.md#10-retained-boot-source-identity)).
 KIND is `nvme`, `removable` or `fixed`; LIVE is 1 for a disk the running
-system uses; TABLE is `gpt`, `mbr` or `none`; DIGEST is the SHA-256 of the
-table as read, which later write requests quote back. For each FAT, CFG and
+system uses; TABLE is `gpt`, `mbr`, `damaged` or `none`; DIGEST is the SHA-256
+of the table as read, which later write requests quote back. `damaged` is a
+disk that has a protective MBR record or a GPT header's signature (in the
+second or the last sector) but whose table cannot be read, as when the two
+copies disagree after a write cut short; its DIGEST is zero, as for `none`, and
+an installation into its free space is refused (`the partition table is
+damaged`). For each FAT, CFG and
 the loader fields are `yes`, `no` or `unknown`; the FAT is mounted read-only
 under `/run/installer-helper/probe` to look, and one that cannot be mounted
 is `unknown`.
@@ -310,6 +315,15 @@ child program, and one that cannot be removed fails the step. The
 confirmation phrases of the child programs (`WRITE NAME:REGISTRATION`,
 `FORMAT NAME:REGISTRATION`; see [block-and-storage](block-and-storage.md))
 are built from the identity just read, not from a child's output.
+
+The device zeroed is the one opened: its `BLKGETINFO` record is compared with
+the partition looked at, and it is reserved (`BLKRESERVE`) before the first
+byte is written, a few tries while another program has it open.
+
+When `diskpart` fails and the disk's table is not the one it was run on, the
+helper does not run it again and does not report the disk as stale: the answer
+is `EIO` with `the partition table may have been partly written` (after `STATE
+table partly written` for an edit).
 
 ### 4.4 Install steps
 

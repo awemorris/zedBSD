@@ -47,6 +47,11 @@
 /* The size of the test's disk, 72 GiB of sparse file. */
 #define TEST_DISK_MIB	73728ULL
 
+/* The writes of a cut run so far, the one that fails and whether half of it lands. */
+static unsigned test_writes;
+static unsigned test_cut_step;
+static int test_cut_half;
+
 /* The disk file of a test, its geometry and the file descriptor on it. */
 struct test_disk {
 	int fd;
@@ -116,6 +121,16 @@ static void test_image_refusals(uint32_t sector_bytes);
 static void test_slots(uint32_t sector_bytes);
 static void test_example(uint32_t sector_bytes);
 static void test_check_refusals(uint32_t sector_bytes);
+static void test_protective_maximum(uint32_t sector_bytes);
+static const char *test_word(struct test_disk *disk);
+static void test_words(uint32_t sector_bytes);
+static int test_write_cut(void *context, uint64_t offset, const void *data, size_t size);
+static void test_cut(uint32_t sector_bytes, unsigned step, int half, const char *word, unsigned restrictions);
+static void test_cuts(uint32_t sector_bytes);
+static void test_leftover_slot(uint32_t sector_bytes, int high);
+static void test_changed_after_look(uint32_t sector_bytes);
+static void test_same_partition(void);
+static void test_diskpart_failed(void);
 
 int
 main(
@@ -151,6 +166,28 @@ main(
 	test_example(4096U);
 	test_check_refusals(512U);
 	test_check_refusals(4096U);
+	test_protective_maximum(512U);
+	test_protective_maximum(4096U);
+
+	/* What the probe calls each kind of table, and what a cut write leaves. */
+	test_words(512U);
+	test_words(4096U);
+	test_cuts(512U);
+	test_cuts(4096U);
+
+	/* A slot with bytes left in it, and a table changed after it was looked at. */
+	test_leftover_slot(512U, 0);
+	test_leftover_slot(4096U, 0);
+	test_leftover_slot(512U, 1);
+	test_leftover_slot(4096U, 1);
+	test_changed_after_look(512U);
+	test_changed_after_look(4096U);
+
+	/* A device opened now against the partition looked at. */
+	test_same_partition();
+
+	/* What a failed diskpart run is taken for. */
+	test_diskpart_failed();
 
 	/* Reports the run's result. */
 	printf("installer-layout-host-test: %s (%d failures)\n", test_failures == 0 ? "PASS" : "FAIL", test_failures);
@@ -1290,4 +1327,508 @@ test_check_refusals(
 	test_check(error == 0 && layout_free_check(&table, &layout) == EIO, "a kept entry gone fails");
 	dp_free(&table);
 	test_disk_close(&disk);
+}
+
+/*
+ * A protective record of the largest size, which some tools write whatever
+ * the disk's size is, is edited like any other table, and the edit leaves
+ * every byte of the record's sector as it was.  Another wrong size is still
+ * not edited.
+ */
+static void
+test_protective_maximum(
+	uint32_t sector_bytes)
+{
+	static uint8_t before[4096];
+	static uint8_t after[4096];
+	static const uint8_t maximum[4] = { 0xffU, 0xffU, 0xffU, 0xffU };
+	static const uint8_t wrong[4] = { 0x00U, 0x10U, 0x00U, 0x00U };
+	struct test_disk disk;
+	struct plan_disk request_disk;
+	struct install_plan plan;
+	struct layout_free layout;
+	struct dp_table table;
+	int same;
+	int started;
+	int error;
+
+	/* A Windows disk whose protective record has the largest size. */
+	error = test_disk_windows(&disk, sector_bytes);
+	test_check(error == 0, "the disk is made");
+	if (error != 0)
+		return;
+	error = test_write_at(&disk.fd, 446U + 12U, maximum, sizeof(maximum));
+	test_check(error == 0, "the size is made the largest");
+	error = test_read_at(&disk.fd, 0U, before, disk.sector_bytes);
+	test_check(error == 0, "the record's sector reads");
+
+	/* The table is loaded without a restriction, and the layout is written. */
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	error = test_load(&disk, &table);
+	test_check(error == 0 && table.restrictions == 0U, "the largest size is no restriction");
+	if (error != 0) {
+		test_disk_close(&disk);
+		return;
+	}
+	test_layout_uuids(&layout);
+	error = layout_free_make(&table, &request_disk, &plan, &layout);
+	if (error == 0)
+		error = dp_write(&table, &started);
+	test_check(error == 0, "the table with it is written");
+	dp_free(&table);
+
+	/* The record's sector as it was. */
+	error = test_read_at(&disk.fd, 0U, after, disk.sector_bytes);
+	test_check(error == 0, "the record's sector reads again");
+	same = memcmp(before, after, disk.sector_bytes);
+	test_check(same == 0, "the protective record keeps every byte");
+
+	/* A size that is neither the disk's nor the largest. */
+	error = test_write_at(&disk.fd, 446U + 12U, wrong, sizeof(wrong));
+	test_check(error == 0, "the size is made wrong");
+	error = test_load(&disk, &table);
+	test_check(error == 0 && table.restrictions == DP_UNSUPPORTED, "another size is not edited");
+	if (error == 0)
+		dp_free(&table);
+	test_disk_close(&disk);
+}
+
+/* The word the probe gives the disk file's table. */
+static const char *
+test_word(
+	struct test_disk *disk)
+{
+	struct dp_table table;
+	struct dp_io io;
+	const char *word;
+	int marked;
+	int error;
+
+	/* The table, and the marks of one that did not load. */
+	test_io(disk, &io);
+	error = dp_load(&table, &io);
+	marked = 0;
+	if (error != 0)
+		marked = layout_gpt_marked(&io);
+	word = layout_table_format(&table, error, marked);
+	if (error == 0)
+		dp_free(&table);
+
+	/* Reports the word. */
+	return word;
+}
+
+/*
+ * The words for a blank disk, a good GPT, the GPTs that cannot be read (a
+ * boot flag on the protective record, two protective records, no record at
+ * all), an MBR, and the ones that are read but not edited (a hybrid record,
+ * a broken primary copy).
+ */
+static void
+test_words(
+	uint32_t sector_bytes)
+{
+	static uint8_t zero_sector[4096];
+	static uint8_t record[16];
+	static uint8_t signature[2] = { 0x55U, 0xaaU };
+	struct test_disk disk;
+	struct plan_disk request_disk;
+	struct install_plan plan;
+	struct dp_table table;
+	uint64_t last;
+	int error;
+
+	/* A disk of zeros. */
+	error = test_disk_open(&disk, sector_bytes);
+	test_check(error == 0, "a blank disk is made");
+	if (error != 0)
+		return;
+	test_check(strcmp(test_word(&disk), "none") == 0, "a blank disk has no table");
+	test_disk_close(&disk);
+
+	/* The Windows disk. */
+	error = test_disk_windows(&disk, sector_bytes);
+	test_check(error == 0, "the disk is made");
+	if (error != 0)
+		return;
+	test_check(strcmp(test_word(&disk), "gpt") == 0, "a good GPT");
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+
+	/* A boot flag on the protective record. */
+	record[0] = 0x80U;
+	error = test_write_at(&disk.fd, 446U, record, 1U);
+	test_check(error == 0 && strcmp(test_word(&disk), "damaged") == 0, "a flagged protective record is damaged");
+	record[0] = 0U;
+	error = test_write_at(&disk.fd, 446U, record, 1U);
+	test_check(error == 0 && strcmp(test_word(&disk), "gpt") == 0, "the flag taken back");
+
+	/* A second protective record. */
+	error = test_read_at(&disk.fd, 446U, record, sizeof(record));
+	if (error == 0)
+		error = test_write_at(&disk.fd, 446U + 16U, record, sizeof(record));
+	test_check(error == 0 && strcmp(test_word(&disk), "damaged") == 0, "two protective records are damaged");
+
+	/* A hybrid record: the second one a partition of another type. */
+	record[4] = 0x07U;
+	error = test_write_at(&disk.fd, 446U + 16U, record, sizeof(record));
+	test_check(error == 0 && strcmp(test_word(&disk), "gpt") == 0, "a hybrid record still reads");
+	test_refused(&disk, &request_disk, &plan, EOPNOTSUPP, "a hybrid record is not edited");
+	memset(record, 0, sizeof(record));
+	error = test_write_at(&disk.fd, 446U + 16U, record, sizeof(record));
+	test_check(error == 0, "the second record taken back");
+
+	/* The primary header broken: the backup one is read, and not edited. */
+	error = test_write_at(&disk.fd, (uint64_t)sector_bytes + 16U, signature, sizeof(signature));
+	test_check(error == 0 && strcmp(test_word(&disk), "gpt") == 0, "a broken primary header still reads");
+	error = test_load(&disk, &table);
+	test_check(error == 0 && table.restrictions == DP_DEGRADED, "and is degraded");
+	if (error == 0)
+		dp_free(&table);
+	test_refused(&disk, &request_disk, &plan, EOPNOTSUPP, "a degraded table is not edited");
+
+	/* No record: the headers alone show it, then the backup one alone, then neither. */
+	error = test_write_at(&disk.fd, 0U, zero_sector, sector_bytes);
+	test_check(error == 0 && strcmp(test_word(&disk), "damaged") == 0, "headers without a record are damaged");
+	error = test_write_at(&disk.fd, sector_bytes, zero_sector, sector_bytes);
+	test_check(error == 0 && strcmp(test_word(&disk), "damaged") == 0, "the backup header alone is damaged");
+	last = (disk.sectors - 1U) * sector_bytes;
+	error = test_write_at(&disk.fd, last, zero_sector, sector_bytes);
+	test_check(error == 0 && strcmp(test_word(&disk), "none") == 0, "no mark is no table");
+
+	/* A primary MBR with one partition. */
+	memset(record, 0, sizeof(record));
+	record[4] = 0x83U;
+	record[9] = 0x08U;
+	record[13] = 0x08U;
+	error = test_write_at(&disk.fd, 446U, record, sizeof(record));
+	if (error == 0)
+		error = test_write_at(&disk.fd, 510U, signature, sizeof(signature));
+	test_check(error == 0 && strcmp(test_word(&disk), "mbr") == 0, "a primary MBR");
+	test_disk_close(&disk);
+}
+
+/* Writes to the disk file until the write that is cut, which fails with or without half of it written. */
+static int
+test_write_cut(
+	void *context,
+	uint64_t offset,
+	const void *data,
+	size_t size)
+{
+	int error;
+
+	/* The write that is cut. */
+	test_writes++;
+	if (test_writes == test_cut_step) {
+		if (test_cut_half) {
+			error = test_write_at(context, offset, data, size / 2U);
+			test_check(error == 0, "half of the cut write lands");
+		}
+
+		/* Reports the failure the device would. */
+		return EIO;
+	}
+
+	/* Any other one. */
+	error = test_write_at(context, offset, data, size);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: written. */
+	return 0;
+}
+
+/*
+ * Cuts the write of a layout that deletes one partition at one of its four
+ * writes (the backup entries, the backup header, the primary entries, the
+ * primary header) and checks what the disk then reads as: the word the probe
+ * gives, the restrictions of a table that loads, every kept entry's 128
+ * bytes in both copies and nothing outside the table changed.
+ */
+static void
+test_cut(
+	uint32_t sector_bytes,
+	unsigned step,
+	int half,
+	const char *word,
+	unsigned restrictions)
+{
+	static uint8_t before_primary[16384];
+	static uint8_t before_backup[16384];
+	static uint8_t after_primary[16384];
+	static uint8_t after_backup[16384];
+	struct test_disk disk;
+	struct plan_disk request_disk;
+	struct install_plan plan;
+	struct layout_free layout;
+	struct dp_table table;
+	uint64_t outside_before;
+	unsigned i;
+	size_t at;
+	int same;
+	int differs;
+	int started;
+	int error;
+
+	/* The Windows disk, with the second data partition to delete. */
+	printf("case write %u cut%s (%u byte sectors)\n", step, half ? " in half" : "", sector_bytes);
+	error = test_disk_windows(&disk, sector_bytes);
+	test_check(error == 0, "the disk is made");
+	if (error != 0)
+		return;
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	test_delete(&disk, &plan, &test_windows[3]);
+	test_entries(&disk, before_primary, before_backup);
+	outside_before = test_digest(&disk, 1);
+
+	/* The write, cut. */
+	error = test_load(&disk, &table);
+	test_check(error == 0, "the table loads");
+	if (error != 0) {
+		test_disk_close(&disk);
+		return;
+	}
+	test_layout_uuids(&layout);
+	error = layout_free_make(&table, &request_disk, &plan, &layout);
+	test_check(error == 0, "the layout is planned");
+	table.io.write = test_write_cut;
+	test_writes = 0U;
+	test_cut_step = step;
+	test_cut_half = half;
+	error = dp_write(&table, &started);
+	test_check(error == EIO && started == 1, "the write fails partway");
+	dp_free(&table);
+
+	/* What the disk reads as now. */
+	test_check(strcmp(test_word(&disk), word) == 0, word);
+	error = test_load(&disk, &table);
+	if (strcmp(word, "gpt") == 0) {
+		test_check(error == 0 && table.restrictions == restrictions, "the restrictions of the table left");
+		if (error == 0)
+			dp_free(&table);
+	} else {
+		test_check(error != 0, "the table does not load");
+		if (error == 0)
+			dp_free(&table);
+	}
+
+	/* Every kept entry's record in both copies, and the data. */
+	test_entries(&disk, after_primary, after_backup);
+	same = 1;
+	for (i = 0; i < layout.kept_count; i++) {
+		at = (size_t)(layout.kept[i].slot - 1U) * 128U;
+		differs = memcmp(before_primary + at, after_primary + at, 128U);
+		if (differs != 0)
+			same = 0;
+		differs = memcmp(before_backup + at, after_backup + at, 128U);
+		if (differs != 0)
+			same = 0;
+	}
+	test_check(same == 1, "the kept entries stay in both copies");
+	test_check(test_digest(&disk, 1) == outside_before, "nothing outside the table changed");
+	test_disk_close(&disk);
+}
+
+/* Cuts the write at each of its places. */
+static void
+test_cuts(
+	uint32_t sector_bytes)
+{
+	/* Nothing landed: the table as it was. */
+	test_cut(sector_bytes, 1U, 0, "gpt", 0U);
+
+	/* Half the backup entries: the primary copy alone reads. */
+	test_cut(sector_bytes, 1U, 1, "gpt", DP_DEGRADED);
+
+	/* The backup entries without their header. */
+	test_cut(sector_bytes, 2U, 0, "gpt", DP_DEGRADED);
+
+	/* The backup copy new, the primary old: two good copies that disagree. */
+	test_cut(sector_bytes, 3U, 0, "damaged", 0U);
+
+	/* Half the primary entries, or all of them without the header: the new backup copy alone reads. */
+	test_cut(sector_bytes, 3U, 1, "gpt", DP_DEGRADED);
+	test_cut(sector_bytes, 4U, 0, "gpt", DP_DEGRADED);
+}
+
+/*
+ * A record with no type and other bytes is not written over: the new
+ * partitions take other slots, after the entries that stay or, when the
+ * table does not go that far, the lowest ones, and the bytes stay.
+ */
+static void
+test_leftover_slot(
+	uint32_t sector_bytes,
+	int high)
+{
+	static uint8_t before_primary[16384];
+	static uint8_t before_backup[16384];
+	struct test_part parts[6];
+	struct test_disk disk;
+	struct plan_disk request_disk;
+	struct install_plan plan;
+	struct dp_table table;
+	unsigned slots[3];
+	unsigned count;
+	int started;
+	int error;
+
+	/* The Windows table, with another partition in slot 127 when the case asks. */
+	error = test_disk_open(&disk, sector_bytes);
+	test_check(error == 0, "the disk is made");
+	if (error != 0)
+		return;
+	memcpy(parts, test_windows, sizeof(test_windows));
+	count = sizeof(test_windows) / sizeof(test_windows[0]);
+	if (high) {
+		parts[count] = test_windows[4];
+		parts[count].slot = 127U;
+		parts[count].start_mib = 71000U;
+		count++;
+	}
+	error = test_disk_table(&disk, parts, count);
+	test_check(error == 0, "the table is made");
+
+	/* A start sector left in slot 6, which has no type. */
+	error = test_load(&disk, &table);
+	test_check(error == 0, "the table loads");
+	if (error != 0) {
+		test_disk_close(&disk);
+		return;
+	}
+	table.edited[5U * 128U + 32U] = 1U;
+	table.changed = 1;
+	error = dp_write(&table, &started);
+	test_check(error == 0, "the bytes are left in slot 6");
+	dp_free(&table);
+	test_entries(&disk, before_primary, before_backup);
+
+	/* The new partitions go after it. */
+	slots[0] = 7U;
+	slots[1] = 8U;
+	slots[2] = 9U;
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	test_written(&disk, &request_disk, &plan, slots, "bytes left in a slot");
+	test_entries(&disk, before_backup, before_primary);
+	test_check(before_backup[5U * 128U + 32U] == 1U && before_primary[5U * 128U + 32U] == 1U, "the bytes stay in slot 6");
+	test_disk_close(&disk);
+}
+
+/*
+ * A table that changed after it was looked at and before it is written is
+ * not written: the codec compares what it read with what is there.
+ */
+static void
+test_changed_after_look(
+	uint32_t sector_bytes)
+{
+	struct test_disk disk;
+	struct plan_disk request_disk;
+	struct install_plan plan;
+	struct layout_free layout;
+	struct dp_table table;
+	struct dp_table other;
+	uint64_t before;
+	int started;
+	int error;
+
+	/* The disk as it was looked at. */
+	error = test_disk_windows(&disk, sector_bytes);
+	test_check(error == 0, "the disk is made");
+	if (error != 0)
+		return;
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	error = test_load(&disk, &table);
+	test_check(error == 0, "the table loads");
+	if (error != 0) {
+		test_disk_close(&disk);
+		return;
+	}
+	test_layout_uuids(&layout);
+	error = layout_free_make(&table, &request_disk, &plan, &layout);
+	test_check(error == 0, "the layout is planned");
+
+	/* Another writer renames a partition. */
+	error = test_load(&disk, &other);
+	test_check(error == 0, "the other writer loads it");
+	if (error == 0) {
+		error = dp_modify(&other, 3U, KERN_GPT_TYPE_BASIC_DATA, "cccccccc-2222-4333-8444-000000000003", "Renamed", 0U);
+		if (error == 0)
+			error = dp_write(&other, &started);
+		test_check(error == 0, "the other writer writes");
+		dp_free(&other);
+	}
+
+	/* The first write is refused and writes nothing. */
+	before = test_digest(&disk, 0);
+	error = dp_write(&table, &started);
+	test_check(error == EBUSY && started == 0, "the write is refused before it begins");
+	test_check(test_digest(&disk, 0) == before, "no byte is written");
+	dp_free(&table);
+	test_disk_close(&disk);
+}
+
+/* Only the same registration, disk, range and sector size is the partition looked at. */
+static void
+test_same_partition(void)
+{
+	struct kern_block_info seen;
+	struct kern_block_info opened;
+
+	/* A partition as it was looked at. */
+	memset(&seen, 0, sizeof(seen));
+	seen.device = 12U;
+	seen.parent_device = 7U;
+	seen.sector_size = 512U;
+	seen.sector_count = 2048U;
+	seen.parent_offset = 4096U;
+
+	/* The same, then each field changed. */
+	opened = seen;
+	test_check(layout_same_partition(&seen, &opened) == 1, "the same partition");
+	opened.device = 13U;
+	test_check(layout_same_partition(&seen, &opened) == 0, "another registration");
+	opened = seen;
+	opened.parent_device = 8U;
+	test_check(layout_same_partition(&seen, &opened) == 0, "another disk");
+	opened = seen;
+	opened.parent_offset = 6144U;
+	test_check(layout_same_partition(&seen, &opened) == 0, "another first sector");
+	opened = seen;
+	opened.sector_count = 4096U;
+	test_check(layout_same_partition(&seen, &opened) == 0, "another size");
+	opened = seen;
+	opened.sector_size = 4096U;
+	test_check(layout_same_partition(&seen, &opened) == 0, "another sector size");
+	opened = seen;
+	opened.parent_device = 0U;
+	seen.parent_device = 0U;
+	test_check(layout_same_partition(&seen, &opened) == 0, "a whole disk");
+}
+
+/*
+ * A table that changed under a failed run is EIO and partly written, not a
+ * disk that was stale before; only an unchanged one is tried again.
+ */
+static void
+test_diskpart_failed(void)
+{
+	int partly;
+
+	/* Unchanged, with runs left and with none. */
+	test_check(layout_diskpart_failed(0, 1, 0, 2U, &partly) == 0 && partly == 0, "an unchanged table is tried again");
+	test_check(layout_diskpart_failed(0, 1, 0, 0U, &partly) == EIO && partly == 0, "until no run is left");
+
+	/* Changed: strict or not, whether the disk reads as stale or not. */
+	test_check(layout_diskpart_failed(ESTALE, 1, 1, 2U, &partly) == EIO && partly == 1, "a changed table under strict is partly written");
+	test_check(layout_diskpart_failed(ESTALE, 0, 1, 2U, &partly) == EIO && partly == 1, "and without strict");
+	test_check(layout_diskpart_failed(0, 0, 1, 2U, &partly) == EIO && partly == 1, "and on a disk that reads as before");
+
+	/* Stale by another field, the table unchanged. */
+	test_check(layout_diskpart_failed(ESTALE, 1, 0, 2U, &partly) == ESTALE && partly == 0, "an unchanged table on another disk is stale");
+	test_check(layout_diskpart_failed(ESTALE, 0, 0, 2U, &partly) == 0 && partly == 0, "which is accepted without strict");
+
+	/* A disk that could not be looked at. */
+	test_check(layout_diskpart_failed(ENODEV, 1, 1, 2U, &partly) == ENODEV && partly == 0, "a disk that is gone");
+	test_check(layout_diskpart_failed(EBUSY, 0, 0, 2U, &partly) == EBUSY && partly == 0, "a disk in use");
 }

@@ -116,6 +116,9 @@
 /* The longest text of a failure the step describes itself. */
 #define SESSION_FAIL_TEXT	192U
 
+/* The failure said when diskpart changed the table and then failed. */
+#define SESSION_PARTLY_TEXT	"the partition table may have been partly written"
+
 /* The environment sysinst runs with: only a search path. */
 #define SESSION_SYSINST_PATH	"PATH=/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -209,8 +212,9 @@ static int session_has_esp(const struct dp_table *table);
 static int session_partition_ready(const struct plan_tuple *tuple, struct kern_block_info *info);
 static int session_kernel_matches(const struct probe_scan *scan, const struct probe_device *disk, const struct dp_table *table);
 static int session_clear_ends(const struct kern_block_info *info);
+static int session_clear_partition(const struct plan_tuple *tuple, struct kern_block_info *info);
 static int session_format(const struct plan_tuple *tuple, const char *program, const char *kind);
-static int session_diskpart(const struct plan_disk *disk, char *const operation[], unsigned count, int strict, int *reload_failed);
+static int session_diskpart(const struct plan_disk *disk, char *const operation[], unsigned count, int strict, int *reload_failed, int *partly);
 static int session_edit_delete(struct admin_session *session, const struct plan_request *request, struct session_disk *found);
 static int session_edit_create(struct admin_session *session, const struct plan_request *request, struct session_disk *found);
 static int session_memory_bytes(uint64_t *bytes);
@@ -1199,18 +1203,24 @@ session_kernel_matches(
 
 /*
  * Clears the first and the last MiB of a partition, so that nothing of an
- * earlier filesystem (a FAT with a zedbsd.cfg) is found on it.
+ * earlier filesystem (a FAT with a zedbsd.cfg) is found on it.  The device
+ * opened has to be the partition looked at, and it is reserved before a byte
+ * is written; a partition that is not (ESTALE) or cannot be reserved (EBUSY
+ * while another program has it) is not written.
  */
 static int
 session_clear_ends(
 	const struct kern_block_info *info)
 {
+	struct kern_block_info opened;
 	char path[SESSION_PATH_MAX];
 	uint64_t bytes;
 	uint64_t piece;
 	uint8_t *zero;
 	ssize_t count;
+	int requested;
 	int synced;
+	int same;
 	int fd;
 	int error;
 
@@ -1232,13 +1242,37 @@ session_clear_ends(
 		return error;
 	}
 
-	/* Its first MiB, its last, then to the device. */
+	/* What the descriptor is on, which the name may no longer say. */
 	error = 0;
-	count = pwrite(fd, zero, (size_t)piece, 0);
-	if (count < 0)
+	memset(&opened, 0, sizeof(opened));
+	opened.version = KERN_BLOCK_VERSION;
+	opened.struct_size = sizeof(opened);
+	requested = ioctl(fd, BLKGETINFO, &opened);
+	if (requested != 0) {
 		error = errno;
-	else if (count != (ssize_t)piece)
-		error = EIO;
+	} else {
+		same = layout_same_partition(info, &opened);
+		if (!same)
+			error = ESTALE;
+	}
+
+	/* Reserved: until the close no one else opens or mounts it, or reads the disk's table again. */
+	if (error == 0) {
+		requested = ioctl(fd, BLKRESERVE, &opened);
+		if (requested != 0)
+			error = errno;
+	}
+
+	/* Its first MiB. */
+	if (error == 0) {
+		count = pwrite(fd, zero, (size_t)piece, 0);
+		if (count < 0)
+			error = errno;
+		else if (count != (ssize_t)piece)
+			error = EIO;
+	}
+
+	/* Its last MiB. */
 	if (error == 0) {
 		count = pwrite(fd, zero, (size_t)piece, (off_t)(bytes - piece));
 		if (count < 0)
@@ -1265,6 +1299,39 @@ session_clear_ends(
 }
 
 /*
+ * Clears the ends of a planned partition, checked first.  It is tried again
+ * while another program has it for a moment (volumed looks at a disk again
+ * after each reload).  Returns 0 with the kernel's description of it.
+ */
+static int
+session_clear_partition(
+	const struct plan_tuple *tuple,
+	struct kern_block_info *info)
+{
+	struct timespec pause;
+	unsigned tries;
+	int error;
+
+	/* The partition checked, then cleared, a few times when it is busy. */
+	pause.tv_sec = 1;
+	pause.tv_nsec = 0;
+	for (tries = 0;; tries++) {
+		error = session_partition_ready(tuple, info);
+		if (error != 0)
+			return error;
+		error = session_clear_ends(info);
+		if (error == 0)
+			break;
+		if (error != EBUSY || tries + 1U >= SESSION_TRIES)
+			return error;
+		(void)nanosleep(&pause, NULL);
+	}
+
+	/* Succeeded: both ends of the planned partition are zero. */
+	return 0;
+}
+
+/*
  * Clears a partition's ends and formats it: mkfs (kind "fat32" or "ufs")
  * or mkswap (kind NULL), given the phrase that names the partition the
  * kernel describes now.  Returns 0, ESTALE for another partition than the
@@ -1287,13 +1354,8 @@ session_format(
 	int status;
 	int error;
 
-	/* The partition, the planned one. */
-	error = session_partition_ready(tuple, &info);
-	if (error != 0)
-		return error;
-
-	/* Its ends cleared. */
-	error = session_clear_ends(&info);
+	/* The partition, the planned one, its ends cleared. */
+	error = session_clear_partition(tuple, &info);
 	if (error != 0)
 		return error;
 
@@ -1347,9 +1409,10 @@ session_format(
  * init, WRITE for a batch).  Returns 0 with reload_failed set when the
  * table was written but the kernel could not use it (exit 3), EIO when
  * diskpart failed, or another errno value.  With strict, the disk's table
- * has to be the one the request quotes at every try (ESTALE otherwise,
- * without running diskpart again); without it a table the request no longer
- * quotes is accepted, as after an edit.
+ * has to be the one the request quotes at every try (ESTALE before diskpart
+ * has run); without it a table the request no longer quotes is accepted, as
+ * after an edit.  partly is set, with EIO, when the table changed after
+ * diskpart had been run and it did not succeed.
  */
 static int
 session_diskpart(
@@ -1357,7 +1420,8 @@ session_diskpart(
 	char *const operation[],
 	unsigned count,
 	int strict,
-	int *reload_failed)
+	int *reload_failed,
+	int *partly)
 {
 	struct session_disk found;
 	char *argument[SESSION_ARGUMENTS_MAX];
@@ -1369,12 +1433,14 @@ session_diskpart(
 	unsigned tries;
 	unsigned i;
 	int initialize;
+	int changed;
 	int differs;
 	int status;
 	int error;
 
 	/* The command line: diskpart, the verb, the disk, the operations. */
 	*reload_failed = 0;
+	*partly = 0;
 	pause.tv_sec = 1;
 	pause.tv_nsec = 0;
 	if (count < 1U || count + 3U > SESSION_ARGUMENTS_MAX)
@@ -1407,9 +1473,26 @@ session_diskpart(
 			error = 0;
 		}
 
-		/* Reports a disk that could not be looked at again. */
+		/*
+		 * A table that changed after a run which failed may hold a part of
+		 * that run's write.
+		 */
+		changed = 0;
+		if (error == ESTALE && tries > 0U) {
+			differs = memcmp(before, found.digest, sizeof(before));
+			if (differs != 0)
+				changed = 1;
+		}
+
+		/* Reports it, or a disk that could not be looked at again. */
 		if (error != 0) {
 			session_disk_free(&found);
+			if (changed) {
+				*partly = 1;
+				return EIO;
+			}
+
+			/* Nothing was written. */
 			return error;
 		}
 
@@ -1440,18 +1523,18 @@ session_diskpart(
 			break;
 		syslog(LOG_NOTICE, "diskpart %s %s ended %d", operation[0], path, status);
 
-		/* A failure that wrote nothing, tried again a second later. */
+		/* The disk again: did the failed run leave the table as it was? */
 		error = session_disk_load(disk, &found);
-		if (error != 0 && (error != ESTALE || strict)) {
-			session_disk_free(&found);
-			return error;
-		}
-
-		/* Refuses to try again when the table changed or the tries are used up. */
+		changed = 0;
 		differs = memcmp(before, found.digest, sizeof(before));
+		if (differs != 0)
+			changed = 1;
 		session_disk_free(&found);
-		if (differs != 0 || tries + 1U >= SESSION_TRIES)
-			return EIO;
+
+		/* A run that wrote nothing is tried again a second later. */
+		error = layout_diskpart_failed(error, strict, changed, SESSION_TRIES - tries - 1U, partly);
+		if (error != 0)
+			return error;
 		(void)nanosleep(&pause, NULL);
 	}
 
@@ -1470,6 +1553,7 @@ session_edit_delete(
 	char slot[16];
 	char *operation[3];
 	int reload_failed;
+	int partly;
 	int error;
 
 	/* The entry, in the table the screen showed. */
@@ -1490,7 +1574,14 @@ session_edit_delete(
 	operation[0] = "batch";
 	operation[1] = "delete";
 	operation[2] = slot;
-	error = session_diskpart(&request->disk, operation, 3, 0, &reload_failed);
+	error = session_diskpart(&request->disk, operation, 3, 0, &reload_failed, &partly);
+	if (partly) {
+		session_say(session, "STATE table partly written\n");
+		session_fail(session, "edit", error, SESSION_PARTLY_TEXT);
+		return error;
+	}
+
+	/* A failure that wrote nothing. */
 	if (error != 0) {
 		session_fail(session, "edit", error, "the table was not changed");
 		return error;
@@ -1538,6 +1629,7 @@ session_edit_create(
 	int undone;
 	int has_esp;
 	int reload_failed;
+	int partly;
 	int overlapping;
 	int error;
 
@@ -1636,7 +1728,14 @@ session_edit_create(
 	operation[count++] = KERN_GPT_TYPE_ZEDBSD_UNASSIGNED;
 	operation[count++] = part.partuuid;
 	operation[count++] = "";
-	error = session_diskpart(&request->disk, operation, count, 0, &reload_failed);
+	error = session_diskpart(&request->disk, operation, count, 0, &reload_failed, &partly);
+	if (partly) {
+		session_say(session, "STATE table partly written\n");
+		session_fail(session, "edit", error, SESSION_PARTLY_TEXT);
+		return error;
+	}
+
+	/* A failure that wrote nothing. */
 	if (error != 0) {
 		session_fail(session, "edit", error, "the table was not changed");
 		return error;
@@ -1654,9 +1753,7 @@ session_edit_create(
 	if (with_esp)
 		error = session_format(&esp, SESSION_MKFS, "fat32");
 	if (error == 0)
-		error = session_partition_ready(&part, &info);
-	if (error == 0)
-		error = session_clear_ends(&info);
+		error = session_clear_partition(&part, &info);
 	if (error != 0) {
 		/* Undone: both entries deleted in one write, as no use was made of them. */
 		count = 0;
@@ -1669,7 +1766,7 @@ session_edit_create(
 		/* Deletes the partition itself, after the ESP's entry. */
 		operation[count++] = "delete";
 		operation[count++] = part_slot;
-		undone = session_diskpart(&request->disk, operation, count, 0, &reload_failed);
+		undone = session_diskpart(&request->disk, operation, count, 0, &reload_failed, &partly);
 		if (undone != 0 || reload_failed)
 			session_say(session, "STATE created-not-deleted\n");
 		session_fail(session, "edit", error, "the new partitions could not be prepared");
@@ -2282,11 +2379,19 @@ session_install_free_layout(
 	struct session_disk *found)
 {
 	struct layout_free *layout;
+	int marked;
 	int error;
 
-	/* A disk without a table that can be read has no free range to use. */
-	if (!found->loaded)
+	/*
+	 * A disk without a table that can be read has no free range to use; one
+	 * that has a table which cannot be read is said to be so.
+	 */
+	if (!found->loaded) {
+		marked = probe_table_marked(found->device);
+		if (marked)
+			(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "the partition table is damaged");
 		return EOPNOTSUPP;
+	}
 
 	/* The new GUIDs of the three partitions. */
 	layout = &installation->free_layout;
@@ -2425,6 +2530,7 @@ session_install_table(
 	unsigned words;
 	unsigned i;
 	int reload_failed;
+	int partly;
 	int canceled;
 	int error;
 
@@ -2491,7 +2597,9 @@ session_install_table(
 	}
 
 	/* The write. */
-	error = session_diskpart(&installation->request->disk, operation, words, 0, &reload_failed);
+	error = session_diskpart(&installation->request->disk, operation, words, 0, &reload_failed, &partly);
+	if (partly)
+		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_PARTLY_TEXT);
 	if (error != 0)
 		return error;
 	if (reload_failed) {
@@ -2535,6 +2643,7 @@ session_install_free_table(
 	unsigned words;
 	unsigned i;
 	int reload_failed;
+	int partly;
 	int planned;
 	int canceled;
 	int error;
@@ -2586,7 +2695,9 @@ session_install_free_table(
 	}
 
 	/* The write, only on the table the request quotes. */
-	error = session_diskpart(&installation->request->disk, operation, words, 1, &reload_failed);
+	error = session_diskpart(&installation->request->disk, operation, words, 1, &reload_failed, &partly);
+	if (partly)
+		(void)snprintf(installation->fail_text, sizeof(installation->fail_text), "%s", SESSION_PARTLY_TEXT);
 	if (error != 0)
 		return error;
 
