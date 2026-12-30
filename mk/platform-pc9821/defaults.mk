@@ -215,6 +215,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	unget \
 	uniq \
 	unlink \
+	unzip \
 	useradd \
 	userdel \
 	usermod \

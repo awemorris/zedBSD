@@ -2,13 +2,14 @@
  "comment": "Rules checked by mk/tools/release/license-inventory.py alongside the +LICENSE indexes (licenses(5)). directories: license directories every image must carry and why. paths: source path prefixes covered by a license directory (or {\"directory\": null, \"reason\": \"...\"} when the license text stays in source headers). versions: index item name to make *_VERSION variable name. decisions: GPL-family or recorded licensing decisions by license directory name.",
  "directories": {
   "zedbsd": "zedBSD's own programs and libraries, installed by mk/rootfs.mk",
-  "unicode": "Unicode data in the kernel's FAT file system, libc, the terminal and Calendar, installed by mk/rootfs.mk"
+  "unicode": "Unicode data in the kernel's FAT file system, libc, the terminal, Calendar and unzip, installed by mk/rootfs.mk"
  },
  "paths": {
   "src/kern/fs/fat.c": "unicode",
   "src/libc/columns.h": "unicode",
   "userland/desktop/terminal/ambiguous.h": "unicode",
   "userland/desktop/calendar/core/windows-zones.c": "unicode",
+  "userland/base/unzip/cp932-table.h": "unicode",
   "include/libc/EGL/": {
    "directory": null,
    "reason": "Each header carries its own license text, which travels with it into the development root filesystem."
