@@ -228,7 +228,9 @@ i915 on the external outputs of display 11 to 13):
 3. If the change fails (a clock does not lock, an underflow), the driver tries to
    return to the previous mode and fails the present with `EIO`; `current_width`,
    `current_height` and `refresh_millihz` of a query then say which mode the
-   output is in.
+   output is in. The i915 node fails it with `ENXIO`; on its first output the
+   rest of the lease fails the same way, and the next lease lights the previous
+   mode.
 4. A mode change is not a topology change: `generation` stays the same.
 5. Cursor positions and overlay positions are in pixels of the present mode; the
    GPU does not scale the primary plane. A commit whose primary differs in size

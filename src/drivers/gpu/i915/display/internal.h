@@ -1298,6 +1298,16 @@ struct i915_display {
 	/* The serving thread's side of the display window. */
 	struct i915_present_window window;
 
+	/*
+	 * A present's change of the mode of an external resident output
+	 * (present.c): retimed is nonzero from the change until a frame shows
+	 * in the new mode, and retime_from is the output before it, which comes
+	 * back when the new mode does not come up.  Written under the device
+	 * IRQ lock.
+	 */
+	int retimed;
+	struct i915_display_output retime_from;
+
 	/* The zero-copy flips of the resident output (present.c). */
 	struct i915_present_direct direct;
 

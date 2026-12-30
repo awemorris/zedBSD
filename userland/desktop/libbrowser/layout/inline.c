@@ -4886,6 +4886,8 @@ inline_finish_pieces(
 	layout_unit ruby_share;
 	layout_unit push;
 	layout_unit marker_gap;
+	layout_unit marker_left;
+	layout_unit marker_right;
 	int align;
 	int has_marker;
 	int marker_rtl;
@@ -5080,6 +5082,7 @@ inline_finish_pieces(
 	/* The pieces' fragments come before the marker's. */
 	piece_count = line.fragment_count;
 	has_marker = 0;
+	marker_owner = NULL;
 	marker_rtl = 0;
 	marker_gap = 0;
 
@@ -5338,12 +5341,14 @@ inline_finish_pieces(
 	if (align == CSS_TEXT_ALIGN_RIGHT)
 		line.left = inline_pen_add(line_left, room);
 
-	/* An outside marker hangs from the start edge of the line's room, whatever the content's alignment and indent. */
+	/* An outside marker hangs from the edge of the box, or of a float beside the whole item, whatever the item's own floats and the content's alignment and indent. */
+	marker_left = 0;
+	marker_right = box->width;
+	if (has_marker && !box->style->list_style_inside)
+		layout_marker_room(tree, marker_owner->floats_before, *cursor, box->width, &marker_left, &marker_right);
 	if (has_marker && !marker_rtl && !box->style->list_style_inside) {
 		fragment = &line.fragments[piece_count];
-		fragment->x = inline_pen_add(fragment->x, inline_pen_sub(line_left, line.left));
-		if (box->style->direction != CSS_DIRECTION_RTL)
-			fragment->x = inline_pen_sub(fragment->x, layout_text_indent(box, 1));
+		fragment->x = inline_pen_add(fragment->x, inline_pen_sub(marker_left, line.left));
 	}
 
 	/* Places a horizontal right-to-left marker on the right side: at the line's right end when inside, or outside the box's right edge when outside. */
@@ -5351,7 +5356,7 @@ inline_finish_pieces(
 		if (box->style->list_style_inside)
 			line.fragments[piece_count].x = inline_pen_sub(x, line.fragments[piece_count].width);
 		else
-			line.fragments[piece_count].x = inline_pen_sub(inline_pen_add(inline_pen_add(line_left, line_width), marker_gap), line.left);
+			line.fragments[piece_count].x = inline_pen_sub(inline_pen_add(marker_right, marker_gap), line.left);
 	}
 
 	/* A line that runs past its end edge in a block with text-overflow: ellipsis is marked for painting. */

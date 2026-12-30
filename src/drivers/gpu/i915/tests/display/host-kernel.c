@@ -311,6 +311,22 @@ mutex_lock(
 }
 
 /*
+ * Takes a mutex only when it is free.  Returns 1 when it was taken.
+ */
+int
+mutex_trylock(
+	struct mutex *mutex)
+{
+	/* A held mutex is in use. */
+	if (mutex->locked != 0U)
+		return 0;
+
+	/* Succeeded: the mutex is the caller's. */
+	mutex_lock(mutex);
+	return 1;
+}
+
+/*
  * Releases a mutex.
  */
 void

@@ -57,6 +57,12 @@
       };
     }
     var NO_TIMING = { delay: 0, endDelay: 0, fill: 'auto', iterationStart: 0, iterations: 1, duration: 'auto', direction: 'normal', easing: 'linear' };
+    // The number of the iteration an animation in force is in, one of no duration in its last from its start.
+    function timingIteration(delay, duration, iterations, local) {
+      var last = MATH_MAX(0, Math.ceil(iterations) - 1);
+      if (local < delay) return 0;
+      return duration > 0 ? Math.min(Math.floor((local - delay) / duration), last) : last;
+    }
     // The timing of an effect with the members of options (a number is the duration) put over base; a wrong duration or count throws.
     function timingFrom(options, base) {
       var o = typeof options === 'number' ? { duration: options } : (options || {}), t = copyTiming(base);
@@ -95,7 +101,7 @@
       getComputedTiming() {
         var t = this._timing, d = t.duration === 'auto' ? 0 : t.duration, active = d > 0 ? d * t.iterations : 0, a = this._anim, local = a ? a.currentTime : null, p = null, it = null, r;
         if (local !== null) p = timingProgress(t.delay, d, t.iterations, t.direction, t.fill, local);
-        if (p !== null) { it = d > 0 ? Math.min(Math.floor(MATH_MAX(0, local - t.delay) / d), MATH_MAX(0, Math.ceil(t.iterations) - 1)) : 0; p = ease(t.easing, p); }
+        if (p !== null) { it = timingIteration(t.delay, d, t.iterations, local); p = ease(t.easing, p); }
         r = copyTiming(t);
         r.duration = d;
         if (t.fill === 'auto') r.fill = 'none';
@@ -650,7 +656,7 @@
         var t = this.getTiming(), d = t.duration === 'auto' ? 0 : t.duration, active = d > 0 ? d * t.iterations : 0, a = this._cssAnim, local = a ? a.currentTime : null, p = null, it = null, r;
         if (local !== null) p = timingProgress(t.delay, d, t.iterations === Infinity ? -1 : t.iterations, t.direction, t.fill, local);
         if (p !== null) {
-          it = d > 0 ? (t.iterations === Infinity ? Math.floor(MATH_MAX(0, local - t.delay) / d) : Math.min(Math.floor(MATH_MAX(0, local - t.delay) / d), MATH_MAX(0, Math.ceil(t.iterations) - 1))) : 0;
+          it = timingIteration(t.delay, d, t.iterations, local);
           p = ease(t.easing, p);
         }
         r = copyTiming(t);
@@ -2122,13 +2128,16 @@
     // The progress an animation's timing gives: the iteration's progress (before the easing) and whether the effect is in force.
     function timingProgress(delay, duration, iterations, direction, fill, elapsed) {
       var local = elapsed - delay, iteration, p, current, forwards;
-      if (!(duration > 0)) return null;
       if (local < 0) {
         if (fill !== 'backwards' && fill !== 'both') return null;
         local = 0;
       }
-      iteration = local / duration;
-      if (iterations >= 0 && iteration >= iterations) {
+      // One of no duration is past its end from its start; endless, it is at the end of an iteration that goes forwards.
+      if (!(duration > 0)) {
+        if (elapsed >= delay && !(iterations >= 0 && iterations < Infinity)) return fill !== 'forwards' && fill !== 'both' ? null : direction === 'reverse' || direction === 'alternate-reverse' ? 0 : 1;
+        iteration = elapsed >= delay ? iterations : 0;
+      } else iteration = local / duration;
+      if (iterations >= 0 && iteration >= iterations && elapsed >= delay) {
         if (fill !== 'forwards' && fill !== 'both') return null;
         iteration = iterations;
       }

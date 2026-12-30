@@ -408,13 +408,17 @@ struct kwl_layers {
  * wallpaper image it shows.  `in_frame` and `image` say that it acquired
  * an image for the frame being recorded.  `lost` marks a head whose
  * display went (an acquire or a present said so): the next look closes
- * it.  `global` is its wl_output global's name (0: none).
+ * it.  `retiming` marks one being opened again at another mode (a
+ * resolution's trial): it is `lost` while it has no picture, and the look
+ * keeps it while the trial goes on.  `global` is its wl_output global's
+ * name (0: none).
  */
 struct kwl_rdp_ext;
 
 struct kwl_head {
 	unsigned open;
 	unsigned lost;
+	unsigned retiming;
 	unsigned virtual_rdp;
 	struct kwl_rdp_ext *rdp_ext;
 	VkDisplayKHR display;
@@ -525,15 +529,19 @@ struct kwl_display_list {
 /*
  * A head to be made on a display (heads.c): the head chosen for it
  * (slot), the display's place in the last enumeration (index), the
- * display and its name; and what the display thread made: the display's
- * size and refresh, the swapchain's record, and 0 or the errno of making
- * it (kwl_heads_make).
+ * display and its name; the mode asked for (want_width 0: the display's
+ * own choice); and what the display thread made: the display's size and
+ * refresh, the swapchain's record, and 0 or the errno of making it
+ * (kwl_heads_make).
  */
 struct kwl_head_opening {
 	unsigned slot;
 	unsigned index;
 	VkDisplayKHR display;
 	char name[KWL_COMPOSE_NAME];
+	uint32_t want_width;
+	uint32_t want_height;
+	uint32_t want_refresh;
 	uint32_t width;
 	uint32_t height;
 	uint32_t refresh;
@@ -1260,6 +1268,9 @@ struct kwl_compose {
 	int32_t output_x;
 	int32_t output_y;
 	struct kwl_head heads[KWL_HEADS];
+	/* The head whose new mode's first frames are awaited (its number plus one, 0 for none), and how many more must show. */
+	unsigned head_proving;
+	unsigned head_proving_frames;
 	struct kwl_display_config config;
 	unsigned config_loaded;
 	VkDisplayKHR kept_off;
@@ -1529,6 +1540,8 @@ void kwl_heads_close_display(struct kwl_server *server, VkDisplayKHR display);
 void kwl_heads_close_all(struct kwl_server *server, struct kwl_head_rest *rests, unsigned *count);
 void kwl_heads_rest_destroy(struct kwl_server *server, struct kwl_head_rest *rests, unsigned count);
 void kwl_heads_make(struct kwl_server *server, struct kwl_head_opening *opening);
+int kwl_heads_reopen_mode(struct kwl_server *server, VkDisplayKHR display, const struct kwl_resolution_mode *mode, kwl_display_fn *then, void *context);
+int kwl_heads_mode(struct kwl_server *server, VkDisplayKHR display, struct kwl_resolution_mode *mode);
 int kwl_heads_sync_later(struct kwl_server *server);
 int kwl_displays_anchor_follow_later(struct kwl_server *server);
 int kwl_heads_lost(struct kwl_server *server);

@@ -913,6 +913,10 @@ struct layout_box {
 	int anchored;
 	/* The box its anchor function found (set when anchored): where a sticky anchor's move is followed. */
 	const struct layout_box *anchor_box;
+	/* How many floats the box's context had as the layout of its content started. */
+	size_t floats_before;
+	/* How many columns a multicol container's flow was cut into, those past its end edge too. */
+	int multicol_used;
 	/* A multicol container's flow cut the box between columns (it has more than one fragment). */
 	int fragmented;
 	/* The box of a ::before or ::after pseudo-element (CSS_PSEUDO_ELEMENT_BEFORE or _AFTER), in the element's box; LAYOUT_PSEUDO_CONTENTS for one of an element that has no box. */
@@ -2302,6 +2306,7 @@ int layout_shape_path(const struct css_shape *spec, float left, float top, float
 int layout_inline_border_union(const struct layout_box *block, const struct layout_box *box, struct layout_box *placed);
 /* The clip-path rectangle of an inline box over those spans, in the page's pixels. */
 int layout_inline_clip_shape(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, struct layout_clip_shape *out);
+void layout_marker_room(const struct layout_tree *tree, size_t count, layout_unit top, layout_unit width, layout_unit *left, layout_unit *right);
 void layout_line_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, layout_unit *left, layout_unit *right);
 /* The bottom of a band below which no float starts. */
 #define LAYOUT_BAND_ENDLESS	((layout_unit)1 << 30)

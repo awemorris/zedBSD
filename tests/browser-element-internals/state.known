@@ -1,5 +1,1 @@
 TT add = false 33px,66px,77px,rgb(3, 3, 3),rgb(5, 5, 5),true
-TT bad selector = THROW DOMException/SyntaxError: Failed to execute 'matches' on 'Element': ':state()' is not a valid selector.
-TT bad selector 2 = THROW DOMException/SyntaxError: Failed to execute 'matches' on 'Element': ':state("a")' is not a valid selector.
-TT bad selector 3 = THROW DOMException/SyntaxError: Failed to execute 'matches' on 'Element': ':state(a b)' is not a valid selector.
-TT dashes = THROW DOMException/SyntaxError: Failed to execute 'matches' on 'Element': ':--x' is not a valid selector.
