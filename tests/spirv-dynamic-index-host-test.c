@@ -344,10 +344,13 @@ dynamic_run_io(
 				values[inst->dst] = 0xFFFFFFFFU;
 			break;
 		case DRV_GPU_IR_FADD:
+		case DRV_GPU_IR_FSUB:
 		case DRV_GPU_IR_FMUL:
 			memcpy(&x, &a, sizeof(x));
 			memcpy(&y, &b, sizeof(y));
 			sum = x + y;
+			if (inst->op == DRV_GPU_IR_FSUB)
+				sum = x - y;
 			if (inst->op == DRV_GPU_IR_FMUL)
 				sum = x * y;
 			memcpy(&values[inst->dst], &sum, sizeof(sum));
@@ -555,6 +558,12 @@ static void source_members(struct text *head, struct text *body);
 static void model_members(int n, int k, int j, unsigned int *words);
 static void source_wide(struct text *head, struct text *body);
 static void model_wide(int n, int k, int j, unsigned int *words);
+static void source_swizzled(struct text *head, struct text *body);
+static void model_swizzled(int n, int k, int j, unsigned int *words);
+static void source_swizzled_parts(struct text *head, struct text *body);
+static void model_swizzled_parts(int n, int k, int j, unsigned int *words);
+static void source_swizzled_once(struct text *head, struct text *body);
+static void model_swizzled_once(int n, int k, int j, unsigned int *words);
 
 /* What a backend says of a shader it cannot lower. */
 #define TOO_LONG	"dynamic index into an array longer than supported"
@@ -593,7 +602,10 @@ static const struct locals_form locals_forms[] = {
 	{ "local mat3 m[n][k]", { 3, 3, 1 }, source_matrix, model_matrix },
 	{ "local mat4 m[n][k][j]", { 4, 4, 4 }, source_matrices, model_matrices },
 	{ "local struct array members", { 3, 3, 1 }, source_members, model_members },
-	{ "local struct of 20 scalars", { 3, 3, 1 }, source_wide, model_wide }
+	{ "local struct of 20 scalars", { 3, 3, 1 }, source_wide, model_wide },
+	{ "swizzle component of a vector", { 3, 2, 1 }, source_swizzled, model_swizzled },
+	{ "swizzle component of a column and an element", { 2, 3, 3 }, source_swizzled_parts, model_swizzled_parts },
+	{ "swizzle component, subscripts once", { 3, 3, 1 }, source_swizzled_once, model_swizzled_once }
 };
 
 /* The head of the fragment shaders of inputs and outputs, and of the vertex shaders. */
@@ -1399,6 +1411,177 @@ model_vectors(
 	if (in_range(n, 32) && in_range(k, 4))
 		a[n][k] = read + 5.0f;
 	for (i = 0; i < 128; i++)
+		put_result(words, (unsigned)(i + 2), a[i / 4][i % 4]);
+}
+
+/* A component of a swizzle at a computed subscript, read and written in each way. */
+static void
+source_swizzled(
+	struct text *head,
+	struct text *body)
+{
+	/* The functions given the component. */
+	text_add(head, "void add(inout float x) { x += 100.0; }\nvoid set(out float x) { x = 9.0; }\n");
+
+	/* Read, written, added to, stepped, and given to the functions. */
+	text_add(body, "vec4 v = vec4(1.0, 2.0, 3.0, 4.0);\n");
+	text_add(body, "r[0] = v.zyx[n];\nv.zyx[n] = 50.0;\nv.zyx[n] += 7.0;\nr[1] = v.zyx[n]++;\nr[2] = --v.zyx[n];\n");
+	text_add(body, "add(v.zyx[n]);\nset(v.zyx[n]);\n");
+	text_add(body, "r[3] = v.x; r[4] = v.y; r[5] = v.z; r[6] = v.w;\n");
+
+	/* A constant subscript, and a swizzle of a swizzle. */
+	text_add(body, "v.zyx[1] = 60.0;\nr[7] = v.x; r[8] = v.y; r[9] = v.z; r[10] = v.w;\n");
+	text_add(body, "v.wzyx.yx[k] = 70.0;\nr[11] = v.x; r[12] = v.y; r[13] = v.z; r[14] = v.w;\n");
+}
+
+/* What source_swizzled() leaves: zyx[n] is z, y or x. */
+static void
+model_swizzled(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	static const int zyx[3] = { 2, 1, 0 };
+	static const int yx_of_wzyx[2] = { 2, 3 };
+	float v[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
+	float old;
+	int i;
+
+	/* The same statements on the host: a read out of range gives the first component. */
+	(void)j;
+	put_result(words, 0U, v[zyx[picked(n, 3)]]);
+	if (in_range(n, 3))
+		v[zyx[n]] = 50.0f;
+	old = v[zyx[picked(n, 3)]];
+	if (in_range(n, 3))
+		v[zyx[n]] = old + 7.0f;
+	old = v[zyx[picked(n, 3)]];
+	if (in_range(n, 3))
+		v[zyx[n]] = old + 1.0f;
+	put_result(words, 1U, old);
+	old = v[zyx[picked(n, 3)]] - 1.0f;
+	if (in_range(n, 3))
+		v[zyx[n]] = old;
+	put_result(words, 2U, old);
+	old = v[zyx[picked(n, 3)]];
+	if (in_range(n, 3))
+		v[zyx[n]] = old + 100.0f;
+	if (in_range(n, 3))
+		v[zyx[n]] = 9.0f;
+	for (i = 0; i < 4; i++)
+		put_result(words, (unsigned)(3 + i), v[i]);
+	v[zyx[1]] = 60.0f;
+	for (i = 0; i < 4; i++)
+		put_result(words, (unsigned)(7 + i), v[i]);
+	if (in_range(k, 2))
+		v[yx_of_wzyx[k]] = 70.0f;
+	for (i = 0; i < 4; i++)
+		put_result(words, (unsigned)(11 + i), v[i]);
+}
+
+/* The same through a column of a matrix, an element of an array, and a swizzle of a swizzle of it. */
+static void
+source_swizzled_parts(
+	struct text *head,
+	struct text *body)
+{
+	int i;
+
+	/* A matrix and an array of vectors. */
+	(void)head;
+	text_add(body, "mat3 m = mat3(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);\nvec4 a[3];\n");
+	for (i = 0; i < 3; i++)
+		text_add(body, "a[%d] = vec4(%d.0, %d.0, %d.0, %d.0);\n", i, 10 * i + 11, 10 * i + 12, 10 * i + 13, 10 * i + 14);
+
+	/* Written, added to and read back, then every scalar. */
+	text_add(body, "m[j].yx[n] = 30.0;\na[k].xy.yx[n] = 40.0;\na[k].xy.yx[n] += 1.0;\n");
+	text_add(body, "r[0] = m[j].yx[n];\nr[1] = a[k].xy.yx[n];\n");
+	for (i = 0; i < 9; i++)
+		text_add(body, "r[%d] = m[%d][%d];\n", i + 2, i / 3, i % 3);
+	for (i = 0; i < 12; i++)
+		text_add(body, "r[%d] = a[%d][%d];\n", i + 11, i / 4, i % 4);
+}
+
+/* What source_swizzled_parts() leaves: both swizzles give y, then x. */
+static void
+model_swizzled_parts(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	static const int yx[2] = { 1, 0 };
+	float m[3][3];
+	float a[3][4];
+	int written;
+	int i;
+
+	/* The same statements on the host. */
+	for (i = 0; i < 9; i++)
+		m[i / 3][i % 3] = (float)(i + 1);
+	for (i = 0; i < 12; i++)
+		a[i / 4][i % 4] = (float)(10 * (i / 4) + 11 + i % 4);
+	if (in_range(j, 3) && in_range(n, 2))
+		m[j][yx[n]] = 30.0f;
+	written = in_range(k, 3) && in_range(n, 2);
+	if (written)
+		a[k][yx[n]] = 40.0f;
+	if (written)
+		a[k][yx[n]] += 1.0f;
+	put_result(words, 0U, m[picked(j, 3)][yx[picked(n, 2)]]);
+	put_result(words, 1U, a[picked(k, 3)][yx[picked(n, 2)]]);
+	for (i = 0; i < 9; i++)
+		put_result(words, (unsigned)(i + 2), m[i / 3][i % 3]);
+	for (i = 0; i < 12; i++)
+		put_result(words, (unsigned)(i + 11), a[i / 4][i % 4]);
+}
+
+/* A subscript with a side effect under a swizzle runs once. */
+static void
+source_swizzled_once(
+	struct text *head,
+	struct text *body)
+{
+	int i;
+
+	/* An array of vectors. */
+	(void)head;
+	text_add(body, "vec4 a[3];\n");
+	for (i = 0; i < 3; i++)
+		text_add(body, "a[%d] = vec4(%d.0, %d.0, %d.0, %d.0);\n", i, 10 * i + 11, 10 * i + 12, 10 * i + 13, 10 * i + 14);
+
+	/* Each index stepped once, then the array. */
+	text_add(body, "int c = k;\na[c++].zyx[n] += 1.0;\nr[0] = c == k + 1 ? 1.0 : 0.0;\nint d = k;\na[d++].xy.x = 9.0;\nr[1] = d == k + 1 ? 1.0 : 0.0;\n");
+	for (i = 0; i < 12; i++)
+		text_add(body, "r[%d] = a[%d][%d];\n", i + 2, i / 4, i % 4);
+}
+
+/* What source_swizzled_once() leaves. */
+static void
+model_swizzled_once(
+	int n,
+	int k,
+	int j,
+	unsigned int *words)
+{
+	static const int zyx[3] = { 2, 1, 0 };
+	float a[3][4];
+	float old;
+	int i;
+
+	/* The same statements on the host: the index steps once each time, whatever it names. */
+	(void)j;
+	for (i = 0; i < 12; i++)
+		a[i / 4][i % 4] = (float)(10 * (i / 4) + 11 + i % 4);
+	old = a[picked(k, 3)][zyx[picked(n, 3)]];
+	if (in_range(k, 3) && in_range(n, 3))
+		a[k][zyx[n]] = old + 1.0f;
+	put_result(words, 0U, 1.0f);
+	if (in_range(k, 3))
+		a[k][0] = 9.0f;
+	put_result(words, 1U, 1.0f);
+	for (i = 0; i < 12; i++)
 		put_result(words, (unsigned)(i + 2), a[i / 4][i % 4]);
 }
 

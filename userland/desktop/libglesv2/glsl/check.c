@@ -4708,6 +4708,7 @@ check_index(
 	int32_t value;
 	int has_sampler;
 	int of_blocks;
+	const struct glsl_symbol *output;
 
 	/* The object and the index. */
 	type = check_expression(shader, node->child[0]);
@@ -4784,6 +4785,23 @@ check_index(
 			glsl_error(shader, node->line, "an array of uniform blocks takes a constant index (GLSL 4.00 or GL_ARB_gpu_shader5 takes others)");
 			return glsl_type_error();
 		}
+	}
+
+	/*
+	 * An array of a fragment shader's outputs takes a constant index in
+	 * OpenGL ES 3.00 and later (a component of one output is a vector's).
+	 */
+	output = NULL;
+	if (type->kind == GLSL_KIND_ARRAY && node->child[1]->constant == NULL && node->child[0]->kind == GLSL_N_IDENTIFIER)
+		output = node->child[0]->symbol;
+	if (output != NULL &&
+	    output->where == GLSL_VAR_OUTPUT &&
+	    output->builtin == GLSL_BUILTIN_NONE &&
+	    shader->stage == GLSL_STAGE_FRAGMENT &&
+	    shader->es &&
+	    shader->version >= GLSL_VERSION_ES300) {
+		glsl_error(shader, node->line, "an array of fragment outputs takes a constant index in OpenGL ES 3.00 and 3.10");
+		return glsl_type_error();
 	}
 
 	/* Succeeded: the element's type. */
