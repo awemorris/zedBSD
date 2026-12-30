@@ -1326,6 +1326,13 @@ math-auto`). The display list paints the bar or line in the text color after the
 background and border (`list_math` in `paint/list.c`), at least one pixel
 thick, and the root's sign as a polygon filled by runs of pixels.
 
+In a row an operator has room before and after it
+(`layout/math-operator.c`): the `lspace` and `rspace` of the operator
+dictionary of MathML Core for its text and form (`layout/math-operators.inc`),
+which the form and the attributes of its `mo` change. A box that carries an
+operator (a script of one, a row whose only child that is not space-like is
+one) is an operator too, and the room goes around it in the row outside.
+
 ## libbrowser: a picture, a sound or a video opened by itself
 
 A response of an image, audio or video type (`page/resource.c`) is not read
