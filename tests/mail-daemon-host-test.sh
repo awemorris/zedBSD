@@ -127,7 +127,7 @@ build_one stubs "$OUT/daemon-stubs.c"
 
 # The three programs differ in the intervals of a round.
 build_one round "$MAIL/round.c"
-build_one round-short "$MAIL/round.c" -DMAIL_ROUND_ROLES_MS=1500
+build_one round-short "$MAIL/round.c" -DMAIL_ROUND_ROLES_MS=1500 -DMAIL_ROUND_TOUCHED_FOLDERS_MS=500
 build_one round-cut "$MAIL/round.c" -DMAIL_ROUND_LONG_MS=200
 
 SHARED=""

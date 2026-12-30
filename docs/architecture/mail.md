@@ -208,6 +208,26 @@ files are linked to the new names, the mark and the body's state are committed
 together, and only then are the old names removed.  Stopping anywhere loses
 neither the message nor its body.
 
+### Microsoft Graph
+
+Every request, reads and writes alike, asks for the ids that stay when a
+message changes folder (`Prefer: IdType="ImmutableId"`), so a move keeps the
+id and a move whose answer is cut is found again by it.  Such an id still
+changes when a message goes to an online archive mailbox or is exported and
+imported again; it then reads as gone.
+
+| Change | Request (`mailsync/graph-write.c`) |
+| --- | --- |
+| read, unread | `PATCH /me/messages/{id}` with `isRead` |
+| move | `POST /me/messages/{id}/move` with the folder's id |
+| remove | `POST /me/messages/{id}/permanentDelete`; an account without it takes `DELETE /me/messages/{id}` |
+| where it is | `GET /me/messages/{id}?$select=id,parentFolderId` |
+
+Graph documents no condition (`If-Match` or the like) on either way of
+deleting.  So one gap stays: a message another client takes out of the trash
+after the resident asked where it is, and before the request to remove it
+arrives, is removed all the same.
+
 ## Sending
 
 A request to send cannot be made again without the chance of a second copy,

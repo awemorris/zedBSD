@@ -50,6 +50,7 @@ class GraphMailStore:
         self.extra_elements = []
         self.bodies = 0
         self.searches = 0
+        self.count_unread = False
         self.no_permanent = False
         self.fat_body = 0
         self.new_ids = False
@@ -71,7 +72,7 @@ class GraphMailStore:
 
     def _set(self, data):
         for key in ("mail_page", "partial", "bad_delta", "no_link", "extra_elements",
-                    "no_permanent", "fat_body", "new_ids"):
+                    "no_permanent", "fat_body", "new_ids", "count_unread"):
             if key in data:
                 setattr(self, key, data[key])
 
@@ -284,12 +285,15 @@ class GraphMailStore:
 
     def _folder_object(self, folder, select):
         parent = folder["parent"] if folder["parent"] is not None else ROOT_FOLDER
+        unread = folder["unread"]
+        if self.count_unread:
+            unread = sum(1 for m in self.messages.values() if m["folder"] == folder["id"] and not m["read"])
         whole = {
             "id": folder["id"],
             "displayName": folder["name"],
             "parentFolderId": parent,
             "childFolderCount": len(self._children(folder["id"])),
-            "unreadItemCount": folder["unread"],
+            "unreadItemCount": unread,
         }
         if select is None:
             return whole
