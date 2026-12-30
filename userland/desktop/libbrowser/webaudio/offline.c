@@ -14,10 +14,11 @@
  * stopped ones never hold up the rest, and webaudio_offline_resume puts it
  * back in the queue.  One whose next quantum needs a script processor's
  * answer leaves its thread the same way, and webaudio_offline_answered puts it
- * back; the script's suspend and state do not show it.  Every field of a rendering that another thread changes,
- * the queue and the threads are under one lock, which is taken before the
- * context's and held while the news of a stop or of the end are told, so that
- * whoever asks whether something is pending sees one of the two.
+ * back; the page's suspend and state do not show it.  Every field of a
+ * rendering that another thread changes, the queue and the threads are under
+ * one lock, which is taken before the context's and the graph's and held while
+ * the news of a stop or of the end are told, so that whoever asks whether
+ * something is pending sees one of the two.
  *
  * A rendering is made at the first suspend or start of its context, lives as
  * long as the context and is freed by the context's last release.
@@ -531,8 +532,8 @@ offline_thread_run(
 /*
  * Computes a rendering quantum by quantum up to its end, a stop, a script
  * processor's answer not come or its context's closing, and lets go of the
- * context.  Neither the rendering nor
- * the context is touched after that: the context's last release frees both.
+ * context.  Neither the rendering nor the context is touched after that: the
+ * context's last release frees both.
  */
 static void
 offline_render(
