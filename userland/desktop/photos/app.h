@@ -255,6 +255,7 @@ void ph_view_remember(struct ph_view *view, struct ph_view_keep *keep);
 void ph_view_restore(struct ph_view *view, struct ph_view_keep *keep);
 void ph_view_action(struct ph_view *view, unsigned action, uint64_t now_us);
 void ph_view_modifiers(struct ph_view *view, unsigned modifiers);
+size_t ph_view_picked(const struct ph_view *view, size_t *indices, size_t capacity);
 void ph_view_key(struct ph_view *view, uint32_t key, unsigned modifiers, uint64_t now_us);
 void ph_view_result(struct ph_view *view, struct ph_result *result);
 void ph_view_open(struct ph_view *view, long photo, uint64_t now_us);

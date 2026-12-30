@@ -145,6 +145,9 @@ static const char *const view_months[12] = {
 /* The photos of the list shown (the room is large; one view, one frame at a time). */
 static size_t view_shown_indices[VIEW_LIST_MAX];
 
+/* The photos an action is on. */
+static size_t view_target_indices[VIEW_LIST_MAX];
+
 /*
  * The gap between cards and the cards' corner radius for the opaque (0) and
  * glass (1) looks, read by both layout and glass panel reporting.
@@ -166,6 +169,7 @@ static int view_sidebar_default(int width);
 static void view_layout(const struct ph_view *view, int width, int height, struct view_layout *layout);
 static size_t view_shown(const struct ph_view *view, size_t **indices);
 static long view_target(const struct ph_view *view);
+static size_t view_targets(const struct ph_view *view, size_t *indices, size_t capacity);
 static void view_favorite(struct ph_view *view, uint64_t now_us);
 static void view_turn(struct ph_view *view, int step, uint64_t now_us);
 static void view_turn_image(struct kl_image *image, int step);
@@ -524,11 +528,17 @@ ph_view_action(
 		ph_log("REQUEST import=%u", action);
 		break;
 	case PH_ACTION_ALBUM:
+		/* The card keeps the photo shown whole; in the grid it adds the photos selected. */
+		count = view_targets(view, view_target_indices, VIEW_LIST_MAX);
+		view->adding = count != 0U;
 		view->card_photo = view_target(view);
-		view->adding = view->card_photo >= 0;
+		if (view->adding &&
+		    view->open < 0 &&
+		    (view->card_photo < 0 || view->picked[view->card_photo] == 0))
+			view->card_photo = (long)view_target_indices[0];
 		kl_field_set(&view->album_name, "");
 		if (view->adding)
-			ph_log("CARD album photo=%ld", view->card_photo);
+			ph_log("CARD album photo=%ld count=%lu", view->card_photo, (unsigned long)count);
 		break;
 	default:
 		break;
@@ -734,6 +744,35 @@ ph_view_result(
 	thumb->state = PH_THUMB_READY;
 	thumb->drawn = view->frame;
 	view->kept++;
+}
+
+/*
+ * Lists the photos selected that the list shown holds, in its order: writes
+ * up to capacity of them into indices and returns how many there are.
+ */
+size_t
+ph_view_picked(
+	const struct ph_view *view,
+	size_t *indices,
+	size_t capacity)
+{
+	size_t *shown;
+	size_t count;
+	size_t found;
+	size_t index;
+
+	count = view_shown(view, &shown);
+	found = 0U;
+	for (index = 0; index < count; index++) {
+		if (shown[index] >= view->thumb_count || view->picked[shown[index]] == 0)
+			continue;
+
+		if (found < capacity)
+			indices[found] = shown[index];
+		found++;
+	}
+
+	return found;
 }
 
 /*
@@ -1056,34 +1095,83 @@ view_target(
 	return view->chosen;
 }
 
-/* Marks the photo a favourite, or not any more. */
+/*
+ * The photos an action is on: the one shown whole, else the ones selected
+ * in the grid, in the list's order.  Writes up to capacity of them and
+ * returns how many there are.
+ */
+static size_t
+view_targets(
+	const struct ph_view *view,
+	size_t *indices,
+	size_t capacity)
+{
+	if (view->open >= 0) {
+		if (capacity != 0U)
+			indices[0] = (size_t)view->open;
+		return 1U;
+	}
+
+	return ph_view_picked(view, indices, capacity);
+}
+
+/* Marks the photos favourites; when all of them are already, takes the mark from them. */
 static void
 view_favorite(
 	struct ph_view *view,
 	uint64_t now_us)
 {
 	struct ph_photo *photos;
+	char words[64];
 	size_t count;
-	long photo;
+	size_t targets;
+	size_t index;
+	size_t photo;
+	int value;
 
-	/* The photo. */
-	photo = view_target(view);
+	/* The photos. */
+	targets = view_targets(view, view_target_indices, VIEW_LIST_MAX);
 	photos = ph_photos(&count);
-	if (photo < 0 || (size_t)photo >= count)
+	if (targets == 0U || view_target_indices[0] >= count)
 		return;
 
-	/* The other way, saved by the window (changed names the month the save writes). */
-	photos[photo].favorite = !photos[photo].favorite;
-	photos[photo].changed = 1;
-	view->save = 1;
-	ph_log("FAVORITE photo=%ld on=%d", photo, photos[photo].favorite);
-	if (photos[photo].favorite)
-		ph_view_notice(view, "Added to Favorites", now_us);
+	/* One not marked yet means all are to be. */
+	value = 0;
+	for (index = 0; index < targets; index++) {
+		if (!photos[view_target_indices[index]].favorite)
+			value = 1;
+	}
+
+	/* Saved by the window (changed names the month the save writes). */
+	for (index = 0; index < targets; index++) {
+		photo = view_target_indices[index];
+		if (photos[photo].favorite == value)
+			continue;
+
+		photos[photo].favorite = value;
+		photos[photo].changed = 1;
+		view->save = 1;
+	}
+
+	/* One photo is said by its number, several by how many. */
+	if (targets == 1U) {
+		ph_log("FAVORITE photo=%lu on=%d", (unsigned long)view_target_indices[0], value);
+		if (value)
+			ph_view_notice(view, "Added to Favorites", now_us);
+		else
+			ph_view_notice(view, "Removed from Favorites", now_us);
+		return;
+	}
+
+	ph_log("FAVORITE count=%lu on=%d", (unsigned long)targets, value);
+	if (value)
+		(void)snprintf(words, sizeof(words), "Added %lu photos to Favorites", (unsigned long)targets);
 	else
-		ph_view_notice(view, "Removed from Favorites", now_us);
+		(void)snprintf(words, sizeof(words), "Removed %lu photos from Favorites", (unsigned long)targets);
+	ph_view_notice(view, words, now_us);
 }
 
-/* Turns the photo by quarter turns clockwise (3 is a quarter to the left); its pictures are turned too. */
+/* Turns the photos by quarter turns clockwise (3 is a quarter to the left); their pictures are turned too. */
 static void
 view_turn(
 	struct ph_view *view,
@@ -1093,34 +1181,39 @@ view_turn(
 	struct ph_photo *photos;
 	struct ph_thumb *thumb;
 	size_t count;
-	long photo;
+	size_t targets;
+	size_t index;
+	size_t photo;
 
-	/* The photo. */
+	/* The photos. */
 	(void)now_us;
-	photo = view_target(view);
+	targets = view_targets(view, view_target_indices, VIEW_LIST_MAX);
 	photos = ph_photos(&count);
-	if (photo < 0 || (size_t)photo >= count)
-		return;
+	for (index = 0; index < targets; index++) {
+		photo = view_target_indices[index];
+		if (photo >= count)
+			continue;
 
-	/* Its turns, saved by the window in its month's line (the picture's file is not written). */
-	photos[photo].turns = (photos[photo].turns + step) & 3;
-	photos[photo].changed = 1;
-	view->save = 1;
-	ph_log("TURN photo=%ld turns=%d", photo, photos[photo].turns);
+		/* Its turns, saved by the window in its month's line (the picture's file is not written). */
+		photos[photo].turns = (photos[photo].turns + step) & 3;
+		photos[photo].changed = 1;
+		view->save = 1;
+		ph_log("TURN photo=%lu turns=%d", (unsigned long)photo, photos[photo].turns);
 
-	/* Its thumbnail. */
-	if ((size_t)photo < view->thumb_count) {
-		thumb = &view->thumbs[photo];
-		if (thumb->state == PH_THUMB_READY) {
-			view_turn_image(&thumb->image, step);
-			thumb->turns = photos[photo].turns;
+		/* Its thumbnail. */
+		if (photo < view->thumb_count) {
+			thumb = &view->thumbs[photo];
+			if (thumb->state == PH_THUMB_READY) {
+				view_turn_image(&thumb->image, step);
+				thumb->turns = photos[photo].turns;
+			}
 		}
-	}
 
-	/* Its picture when it is shown whole. */
-	if (photo == view->open && view->picture.pixels != NULL) {
-		view_turn_image(&view->picture, step);
-		view->picture_turns = photos[photo].turns;
+		/* Its picture when it is shown whole. */
+		if ((long)photo == view->open && view->picture.pixels != NULL) {
+			view_turn_image(&view->picture, step);
+			view->picture_turns = photos[photo].turns;
+		}
 	}
 }
 
@@ -2385,7 +2478,9 @@ view_card(
 	struct kl_rect card;
 	struct kl_rect row;
 	char label[PH_NAME_MAX + 32];
+	char heading[64];
 	char shown_id[PH_ID_SIZE];
+	size_t targets;
 	size_t count;
 	size_t shown;
 	size_t index;
@@ -2413,7 +2508,13 @@ view_card(
 	card.y = (height - card.height) / 2;
 	kl_canvas_shadow(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, 18.0f, KL_RGBA(0x000000, 0x50));
 	kl_canvas_round(style->canvas, (float)card.x, (float)card.y, (float)card.width, (float)card.height, 14.0f, VIEW_COLOR_SURFACE);
-	(void)kl_text_draw(style->text, style->canvas, card.x + 20, card.y + 34, "Add to Album", strlen("Add to Album"), VIEW_TEXT_HEADING, 1, style->theme->text);
+	targets = 1U;
+	if (view->open < 0)
+		targets = view_targets(view, view_target_indices, VIEW_LIST_MAX);
+	(void)snprintf(heading, sizeof(heading), "Add to Album");
+	if (targets > 1U)
+		(void)snprintf(heading, sizeof(heading), "Add %lu Photos to Album", (unsigned long)targets);
+	(void)kl_text_draw(style->text, style->canvas, card.x + 20, card.y + 34, heading, strlen(heading), VIEW_TEXT_HEADING, 1, style->theme->text);
 
 	/* Each album (the first ones), a click adds the photo to it. */
 	for (index = 0; index < shown; index++) {
@@ -2471,7 +2572,7 @@ view_card(
 		view->adding = 0;
 }
 
-/* Adds the photo shown whole or chosen to an album, the card closed and the database to be written. */
+/* Adds the photos to an album (the one shown whole, else the ones selected), the card closed and the database to be written. */
 static void
 view_add_to(
 	struct ph_view *view,
@@ -2480,32 +2581,62 @@ view_add_to(
 {
 	struct ph_photo *photos;
 	struct ph_album *albums;
-	char words[PH_NAME_MAX + 32];
+	char words[PH_NAME_MAX + 64];
 	size_t count;
 	size_t album_count;
-	long photo;
+	size_t targets;
+	size_t added;
+	size_t index;
+	size_t photo;
 	int error;
+	int failed;
 	char room[TYPED_LOG_ROOM];
 	const char *said;
 
-	/* The photo the card was shown for, into the album. */
+	/* The photo the card was shown for (the slideshow may have moved on), else the ones selected. */
 	view->adding = 0;
-	photo = view->card_photo;
+	if (view->open >= 0) {
+		view_target_indices[0] = (size_t)view->card_photo;
+		targets = view->card_photo >= 0 ? 1U : 0U;
+	} else {
+		targets = view_targets(view, view_target_indices, VIEW_LIST_MAX);
+	}
+
+	/* Into the album. */
 	photos = ph_photos(&count);
 	albums = ph_albums(&album_count);
-	if (photo < 0 || (size_t)photo >= count || album >= album_count)
+	if (targets == 0U || album >= album_count)
 		return;
-	error = ph_album_add(album, photos[photo].id);
+
+	added = 0U;
+	failed = 0;
+	for (index = 0; index < targets; index++) {
+		photo = view_target_indices[index];
+		if (photo >= count)
+			continue;
+
+		error = ph_album_add(album, photos[photo].id);
+		if (error == 0)
+			added++;
+		else
+			failed = error;
+	}
 
 	/* The album's name was typed: the line says it only when asked for. */
 	said = typed_log_text(room, albums[album].name);
-	ph_log("ALBUM add album=%s photo=%ld error=%d", said, photo, error);
-	if (error != 0)
+	if (targets == 1U)
+		ph_log("ALBUM add album=%s photo=%lu error=%d", said, (unsigned long)view_target_indices[0], failed);
+	else
+		ph_log("ALBUM add album=%s count=%lu error=%d", said, (unsigned long)added, failed);
+	if (added == 0U)
 		return;
 
 	/* Written, and said. */
 	view->save = 1;
-	(void)snprintf(words, sizeof(words), "Added to %s", albums[album].name);
+	if (targets == 1U)
+		(void)snprintf(words, sizeof(words), "Added to %s", albums[album].name);
+	else
+		(void)snprintf(words, sizeof(words), "Added %lu photos to %s", (unsigned long)added, albums[album].name);
 	ph_view_notice(view, words, now_us);
 }
 
