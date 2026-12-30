@@ -1661,6 +1661,8 @@ struct layout_tree {
 	int in_columns;
 	/* Which build made the tree (boxes carry it), and whether it records what its blocks were laid out with for a later tree. */
 	uint64_t serial;
+	/* The build of the previous tree whose boxes this one took and whose memory it has (0: it took none). */
+	uint64_t adopted_serial;
 	int cached;
 	/* Whether the content of the boxes with content-visibility hidden is made (a tree built to answer what a script asks of a skipped content). */
 	unsigned char unskip;

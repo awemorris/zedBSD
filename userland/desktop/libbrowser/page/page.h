@@ -385,8 +385,14 @@ struct page_cache_counts {
  * layout_serial counts the layouts; box_index (box_index_capacity slots,
  * open addressing by the node) finds each node's first box of the layout
  * whose serial box_index_serial is, made when a script first asks after a
- * layout (geometry.c).  box_index_lined is nonzero once the index also holds,
- * for each text node, the range of its block's lines that hold pieces of it.
+ * layout (geometry.c).  A layout that took boxes of the tree the index is of
+ * (box_index_tree, the tree's build) brings it up to date with the boxes it
+ * made (page_box_index_update), so it is not made again; the entries of boxes
+ * that are gone may stand in it then (box_index_updated), and a lookup checks
+ * that the box is in the tree.  box_index_used counts its entries, and a tree
+ * with split inline boxes (box_index_split) is indexed again whole instead.
+ * box_index_lined is nonzero once the index also holds, for each text node,
+ * the range of its block's lines that hold pieces of it.
  */
 /*
  * How an embedder gives a page's iframes threads of their own: attach
@@ -2003,6 +2009,10 @@ struct page {
 	struct page_box_slot *box_index;
 	size_t box_index_capacity;
 	uint32_t box_index_serial;
+	uint64_t box_index_tree;
+	size_t box_index_used;
+	unsigned char box_index_updated;
+	unsigned char box_index_split;
 	unsigned char box_index_lined;
 	/* The view transition (transition.c): its state, whether there is one, and the counts that tell the layout it changed. */
 	struct layout_transition transition;
@@ -3111,6 +3121,8 @@ int page_computed_style(void *context, struct dom_element *element, struct css_s
 int page_cascaded_style(void *context, struct dom_element *element, struct css_style *style);
 int page_custom_style(void *context, struct dom_element *element, struct css_style *style);
 void page_box_index_release(struct page *page);
+/* Brings the index of the boxes up to the layout just made, when that layout took boxes of the tree the index is of (else it is made again when asked). */
+void page_box_index_update(struct page *page);
 void page_unskipped_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
 int page_scroll_restore(struct page *page, int last);

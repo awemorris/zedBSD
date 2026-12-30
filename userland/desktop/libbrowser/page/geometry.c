@@ -70,6 +70,14 @@ struct page_box_slot {
 	const struct layout_box *box;
 	uint32_t first_line;
 	uint32_t end_line;
+	/* The tree (the low bits of its serial) whose update of the index last set the box. */
+	uint32_t stamp;
+};
+
+/* What the making of an index found: how many entries it holds, and whether the tree has split inline boxes. */
+struct geometry_index_fill {
+	size_t used;
+	int split;
 };
 
 /*
@@ -226,9 +234,11 @@ static void geometry_box_unzoom(const struct layout_box *first, struct bind_box 
 static void geometry_offset_lines(const struct layout_tree *tree, const struct layout_box *first, const struct dom_node *node, struct bind_rect *offset);
 static const struct layout_box *geometry_box_lookup(void *context, const struct dom_node *node);
 static int geometry_index(struct page *page);
-static int geometry_index_make(const struct layout_tree *tree, struct page_box_slot **slots, size_t *capacity);
+static int geometry_index_make(const struct layout_tree *tree, struct page_box_slot **slots, size_t *capacity, struct geometry_index_fill *fill);
 static size_t geometry_count_boxes(const struct layout_box *box, int depth);
-static void geometry_index_boxes(struct page_box_slot *slots, size_t capacity, const struct layout_box *box, int depth);
+static void geometry_index_boxes(struct page_box_slot *slots, size_t capacity, const struct layout_box *box, int depth, struct geometry_index_fill *fill);
+static int geometry_index_new(struct page *page, const struct layout_box *box, int depth);
+static int geometry_box_stands(const struct layout_tree *tree, const struct layout_box *box);
 static void geometry_index_lines(struct page_box_slot *slots, size_t capacity, const struct layout_box *box, int depth);
 static size_t geometry_slot_of(const struct page_box_slot *slots, size_t capacity, const struct dom_node *node);
 static int geometry_cascade(struct page *page, struct dom_element *element, struct css_style *style, int *bound);
@@ -2946,6 +2956,14 @@ page_text_lines(
 
 	/* The lines of every text, found once for this index: one walk over all the lines of the layout. */
 	if (!page->box_index_lined && page->layout.root != NULL) {
+		/* An index brought up to date may hold the lines of the layout before. */
+		if (page->box_index_updated) {
+			for (slot = 0; slot < page->box_index_capacity; slot++) {
+				page->box_index[slot].first_line = 0;
+				page->box_index[slot].end_line = 0;
+			}
+		}
+
 		geometry_index_lines(page->box_index, page->box_index_capacity, page->layout.root, 0);
 		page->box_index_lined = 1;
 	}
@@ -4559,9 +4577,52 @@ page_box_index_release(
 	free(page->box_index);
 	page->box_index = NULL;
 	page->box_index_capacity = 0;
+	page->box_index_used = 0;
+	page->box_index_updated = 0;
+	page->box_index_split = 0;
 	page->box_index_lined = 0;
 
 	/* Succeeded: no native box pointer remains cached. */
+	return;
+}
+
+/*
+ * Brings the index of the boxes up to the layout just made (page.layout, whose
+ * serial page.layout_serial has not counted yet).  When that layout took boxes
+ * of the tree the index is of, the boxes it made are put into it and the ones
+ * it took keep their entries, so only what was built again is walked.  The
+ * entry of a box that went stays: its box is in the memory the new tree has,
+ * and a lookup finds that it is not in the tree.  An index that cannot be
+ * brought up to date (a tree made whole or made twice for its query
+ * containers, split inline boxes, too many entries) is released, to be made
+ * again when next asked for.
+ */
+void
+page_box_index_update(
+	struct page *page)
+{
+	int error;
+
+	if (page->box_index == NULL)
+		return;
+
+	/* Only the index of the tree whose memory this one took. */
+	if (page->box_index_split || page->layout.root == NULL || page->layout.adopted_serial == 0 ||
+	    page->layout.adopted_serial != page->box_index_tree) {
+		page_box_index_release(page);
+		return;
+	}
+	error = geometry_index_new(page, page->layout.root, 0);
+	if (error != 0) {
+		page_box_index_release(page);
+		return;
+	}
+	page->box_index_serial = page->layout_serial;
+	page->box_index_tree = page->layout.serial;
+	page->box_index_updated = 1;
+	page->box_index_lined = 0;
+
+	/* Succeeded: the index describes the new layout. */
 	return;
 }
 
@@ -6246,11 +6307,12 @@ geometry_lease_box(
 	const struct dom_node *node)
 {
 	struct page_child_tree *record;
+	struct geometry_index_fill fill;
 	size_t slot;
 
 	UNUSED_PARAMETER(page);
 	record = lease->record;
-	if (record->index == NULL && geometry_index_make(&record->tree, &record->index, &record->index_capacity) != 0)
+	if (record->index == NULL && geometry_index_make(&record->tree, &record->index, &record->index_capacity, &fill) != 0)
 		return layout_box_of(&record->tree, node);
 	slot = geometry_slot_of(record->index, record->index_capacity, node);
 	return record->index[slot].box;
@@ -6382,6 +6444,10 @@ geometry_first_box(
 	if (box == NULL)
 		return NULL;
 
+	/* An index brought up to date may keep the entry of a box that is gone. */
+	if (page->box_index_updated && !geometry_box_stands(&page->layout, box))
+		return NULL;
+
 	/* Succeeded: the index supplies the node's first box. */
 	return box;
 }
@@ -6413,10 +6479,11 @@ geometry_unskipped_box(
 	struct page *page,
 	const struct dom_node *node)
 {
+	struct geometry_index_fill fill;
 	size_t slot;
 
 	if (page->unskipped_index == NULL &&
-	    geometry_index_make(&page->unskipped_tree, &page->unskipped_index, &page->unskipped_index_capacity) != 0)
+	    geometry_index_make(&page->unskipped_tree, &page->unskipped_index, &page->unskipped_index_capacity, &fill) != 0)
 		return layout_box_of(&page->unskipped_tree, node);
 	slot = geometry_slot_of(page->unskipped_index, page->unskipped_index_capacity, node);
 	return page->unskipped_index[slot].box;
@@ -7144,6 +7211,7 @@ static int
 geometry_index(
 	struct page *page)
 {
+	struct geometry_index_fill fill;
 	int error;
 
 	/* An index of this layout stays. */
@@ -7152,10 +7220,13 @@ geometry_index(
 
 	/* The index of the boxes there are, in place of the last one. */
 	page_box_index_release(page);
-	error = geometry_index_make(&page->layout, &page->box_index, &page->box_index_capacity);
+	error = geometry_index_make(&page->layout, &page->box_index, &page->box_index_capacity, &fill);
 	if (error != 0)
 		return error;
 	page->box_index_serial = page->layout_serial;
+	page->box_index_tree = page->layout.serial;
+	page->box_index_used = fill.used;
+	page->box_index_split = (unsigned char)fill.split;
 
 	/* Succeeded: the index describes the current layout serial. */
 	return 0;
@@ -7169,7 +7240,8 @@ static int
 geometry_index_make(
 	const struct layout_tree *tree,
 	struct page_box_slot **slots,
-	size_t *capacity)
+	size_t *capacity,
+	struct geometry_index_fill *fill)
 {
 	struct page_box_slot *made;
 	size_t count;
@@ -7187,8 +7259,10 @@ geometry_index_make(
 	made = calloc(size, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
+	fill->used = 0;
+	fill->split = 0;
 	if (tree->root != NULL)
-		geometry_index_boxes(made, size, tree->root, 0);
+		geometry_index_boxes(made, size, tree->root, 0, fill);
 	*slots = made;
 	*capacity = size;
 
@@ -7224,7 +7298,8 @@ geometry_index_boxes(
 	struct page_box_slot *slots,
 	size_t capacity,
 	const struct layout_box *box,
-	int depth)
+	int depth,
+	struct geometry_index_fill *fill)
 {
 	const struct layout_box *child;
 	size_t slot;
@@ -7237,20 +7312,90 @@ geometry_index_boxes(
 	wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
 
 	/* The node's first box. */
+	if (box->split_of != NULL)
+		fill->split = 1;
 	if (box->node != NULL) {
 		slot = geometry_slot_of(slots, capacity, box->node);
 		if (slots[slot].node == NULL) {
 			slots[slot].node = box->node;
 			slots[slot].box = box->split_of != NULL ? box->split_of : box;
+			fill->used++;
 		}
 	}
 
 	/* Each child. */
 	for (child = box->first_child; child != NULL; child = child->next)
-		geometry_index_boxes(slots, capacity, child, depth + 1);
+		geometry_index_boxes(slots, capacity, child, depth + 1, fill);
 
 	/* Succeeded: every eligible descendant has its first-box index entry. */
 	return;
+}
+
+/*
+ * Puts into the page's index the boxes the layout just made (this box and the
+ * ones below it that the layout made or laid out): each node's first in tree
+ * order, in place of the entry the node had.  Returns 0, or ENOSPC when the
+ * index would be too full or the boxes have split inline boxes.
+ */
+static int
+geometry_index_new(
+	struct page *page,
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+	struct page_box_slot *slot;
+	size_t at;
+	int error;
+
+	/* Past the depth the layout stops at. */
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+
+	/* Counts the box the index looks at. */
+	wb_stats_add(WB_STAT_LAYOUT_WALK_BOXES_COUNT, 1);
+	if (box->split_of != NULL)
+		return ENOSPC;
+
+	/* The node's first box, unless this update set one before. */
+	if (box->node != NULL) {
+		at = geometry_slot_of(page->box_index, page->box_index_capacity, box->node);
+		slot = &page->box_index[at];
+		if (slot->node == NULL) {
+			/* At most three slots in four are taken, so that a search stays short. */
+			if ((page->box_index_used + 1U) * 4U > page->box_index_capacity * 3U)
+				return ENOSPC;
+			slot->node = box->node;
+			page->box_index_used++;
+		}
+		if (slot->stamp != (uint32_t)page->layout.serial) {
+			slot->box = box;
+			slot->stamp = (uint32_t)page->layout.serial;
+		}
+	}
+
+	/* Below it, only what this layout made: a box taken keeps the entries below it. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->born != page->layout.serial)
+			continue;
+		error = geometry_index_new(page, child, depth + 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the index holds the boxes made below this one. */
+	return 0;
+}
+
+/* Tells whether a box is in a tree: its parents lead to the tree's root (those of a box that is gone lead to an older one). */
+static int
+geometry_box_stands(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	while (box->parent != NULL)
+		box = box->parent;
+	return box == tree->root;
 }
 
 /*

@@ -4265,6 +4265,8 @@ page_layout_run(
 
 	/* A new layout from here on: the indexes made of the old one's boxes are not to be read by what follows. */
 	page->layout_serial++;
+	if (page->box_index != NULL && page->box_index_tree == page->layout.serial)
+		page->box_index_serial = page->layout_serial;
 	page->motions_told = 0;
 	page_animations_tell(page);
 	page->laid_out_transition = page->transition_generation;
@@ -5037,10 +5039,10 @@ page_layout_work(
 	}
 
 	/*
-	 * The page's index of boxes is of the tree before this one, whose boxes may have moved here or gone, and the serial
-	 * that tells so moves only once the layout is complete: what asks for a box from here on has it made of this tree.
+	 * The page's index of boxes is of the tree before this one, whose boxes may have moved here or gone: it is brought up
+	 * to this tree, or released to be made of it, as what asks for a box from here on is to find this one's.
 	 */
-	page_box_index_release(page);
+	page_box_index_update(page);
 
 	/* With the parallel layout being verified, the document is laid out whole twice (as the mode says, and on one thread) and the two are compared. */
 	if (page_parallel_mode() >= PAGE_PARALLEL_VERIFY) {
