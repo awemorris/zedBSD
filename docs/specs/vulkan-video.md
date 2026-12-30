@@ -369,6 +369,21 @@ Limits:
 - The MP4 reader applies edit-list start and end trimming. `iTunSMPB` metadata
   is not read.
 
+### Writing MP4 files
+
+`mediafile/mp4-write.h` (`media_writer_*`, part of `libmedia`) writes H.264
+pictures and AAC-LC sound to an MP4 file as they are made, through a sink the
+caller gives (writes at an offset and syncs; the writer opens no file). The file
+starts with `ftyp`, a 16-byte `free` box and a movie box without samples
+(`mvex`), then a movie fragment and its `mdat` about every two seconds (or once
+8 MiB is kept), so a file cut anywhere plays up to its last complete fragment.
+The finish appends the movie box of the whole file (always `co64`), syncs, then
+turns the `free` box into the head of an `mdat` over everything before that movie
+box with one 16-byte write, and syncs again; the result is an ordinary MP4. The
+pictures come from an encoder opened with 4-byte lengths, and their `avcC` from
+`media_encoder_codec_data` (`MEDIA_CODEC_DATA_AVCC`: the profile, compatibility
+and level of the first SPS, then the SPS and PPS units).
+
 ### Optional software codecs in the applications
 
 Video Player and Music can load an installed, compatible FFmpeg `libavcodec`
