@@ -1818,7 +1818,6 @@ msg	This desktop cannot change the wired settings.	Este escritorio no puede camb
 msg	Another network change is under way. Try again in a moment.	Hay otro cambio de red en curso. Inténtelo de nuevo en un momento.
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	No se pudieron aplicar los ajustes.
-msg	This page is coming in a later version of {1}.	Esta página llegará en una versión posterior de {1}.
 msg	{1} d {2} h {3} min	{1} d {2} h {3} min
 msg	{1} h {2} min	{1} h {2} min
 msg	{1} min	{1} min

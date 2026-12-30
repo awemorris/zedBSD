@@ -625,6 +625,25 @@ cal_choices_open(
 	return ENOENT;
 }
 
+/*
+ * Stubs for the folders seen once: the test keeps no choices.
+ */
+int
+cal_choices_looked(
+	const struct cal_choices *choices)
+{
+	UNUSED_PARAMETER(choices);
+	return 1;
+}
+
+int
+cal_choices_set_looked(
+	struct cal_choices *choices)
+{
+	UNUSED_PARAMETER(choices);
+	return ENOENT;
+}
+
 void
 cal_choices_close(
 	struct cal_choices *choices)

@@ -39,6 +39,10 @@ int cal_choices_set_color(struct cal_choices *choices, const char *key, const ui
 int cal_choices_set_quiet(struct cal_choices *choices, const char *key, int quiet);
 int cal_choices_set_first(struct cal_choices *choices, const char *key);
 
+/* The folders there were seen once (also 1 when the file cannot be read or is a later version's), and keeping that. */
+int cal_choices_looked(const struct cal_choices *choices);
+int cal_choices_set_looked(struct cal_choices *choices);
+
 /* Reads the file again if another program wrote it; 1: something changed. */
 int cal_choices_refresh(struct cal_choices *choices);
 

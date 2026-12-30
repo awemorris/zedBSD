@@ -537,14 +537,13 @@ struct se_wired {
 };
 
 /*
- * The Storage page's analysis and Trash (storage.c, page-storage.c):
- * the folder analysed (the home unless the user went into a
- * folder) and its scan with the view last copied, the home; the trash's
- * folder, the scan of its files (its size) and its emptying, whether the
- * Empty button waits for its confirmation, the last message about it, and
- * when the page was last drawn again for a new count; whether the
- * desktop's recent list is kept (read once, q824) and the last message
- * about it (red for a failure).
+ * The Storage page's analysis and Trash (storage.c, page-storage.c): the
+ * folder analysed (the home unless the user went into a folder) and its scan
+ * with the view last copied, the home; the trash's folder, the scan of its
+ * files (its size) and its emptying, whether the Empty button waits for its
+ * confirmation, the last message about it, and when the page was last drawn
+ * again for a new count; whether the desktop's recent list is kept (read
+ * once) and the last message about it (red for a failure).
  */
 struct se_storage {
 	char home[SE_SCAN_PATH];
@@ -1062,15 +1061,14 @@ struct se_printers {
 };
 
 /*
- * The Bluetooth page: whether its state was logged once
- * (T1-438: the log says it even when no change comes), whether the desktop was told to watch,
- * when the scan was last asked (0: not scanning), the devices as last
- * drawn (the clicks name them by their place), the request asked (0 for
- * none) and its kind, and the last answer (red for a failure).  The
- * phone's switch ("Use as phone"): whether its link is
- * watched, the link as last told (phone_known 0 before), and the switch
- * under way: the step (SE_PHONE_STEP_*), on or off, the phone's address,
- * and the link_set asked (0 for none).
+ * The Bluetooth page: whether its state was logged once (the log says it even
+ * when no change comes), whether the desktop was told to watch, when the scan
+ * was last asked (0: not scanning), the devices as last drawn (the clicks
+ * name them by their place), the request asked (0 for none) and its kind, and
+ * the last answer (red for a failure).  The phone's switch ("Use as phone"):
+ * whether its link is watched, the link as last told (phone_known 0 before),
+ * and the switch under way: the step (SE_PHONE_STEP_*), on or off, the
+ * phone's address, and the link_set asked (0 for none).
  */
 struct se_bluetooth {
 	int state_logged;

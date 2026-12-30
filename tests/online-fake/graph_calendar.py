@@ -6,8 +6,9 @@
 # removed turns, and a new event of a calendar, with the header a real request
 # needs.  Series are expanded on the clock of their zone.  PATCH and DELETE of a
 # turn change or remove that turn alone; a turn moved over the one before or
-# after it is refused.  A rule of the server's plan may give "next_link" to send
-# another next link.
+# after it is refused.  An invitation is answered with accept, tentativelyAccept
+# or decline, which mails its organizer when asked to.  A rule of the server's
+# plan may give "next_link" to send another next link.
 #
 # Data: {"calendars":[...], "page_size": N, "events":[{"id", "calendar",
 # "type": "single"|"series", "subject", "location", "start", "end", "zone",
@@ -15,7 +16,8 @@
 # "cancelled": ["YYYY-MM-DD"], "fields": {...}, "body_size": N}],
 # "master_in_delta": true, "no_delta": ["calendar id"], "page": N,
 # "repeat": "same"|"conflict"|"forget", "account": "address",
-# "ignore_match": true, "patch_error": "code",
+# "ignore_match": true, "patch_error": "code", "answer_delay": N,
+# "decline_removes": true,
 # "meddle": {"id", "set": {...}, "times": N}}.  "meddle" of a turn's id sets
 # members of that turn's change.
 #
@@ -26,8 +28,12 @@
 # A new event with the transactionId of one made before is answered with that
 # one ("same"), refused with 409 ("conflict") or made a second time
 # ("forget").  get_stats gives the events made and the requests that repeated
-# a mark, get_data the bodies received, the changes and removals made, the
-# events left and the mails sent to other people.
+# a mark, get_data the bodies received, the changes, removals and answers made,
+# the events left, the mails sent to other people and the lines of the events
+# ("title|MM-DDTHH:MM" in UTC, from 2027-01-01 to 2027-04-01).
+#
+# With "answer_delay" N an answer is told by the event's reads only after N of
+# them; with "decline_removes" a declined invitation is taken away.
 #
 # Delta links carry "<generation>.<number>.<start>.<end>", next links
 # "<generation>.<snapshot>.<position>"; "expire_marks" starts a new
@@ -134,6 +140,9 @@ class CalendarStore:
         self.meddle = None
         self.patches = []
         self.removals = []
+        self.answers = []
+        self.answer_delay = 0
+        self.decline_removes = False
 
     def load(self, data):
         with self.lock:
@@ -150,6 +159,9 @@ class CalendarStore:
             self.meddle = json.loads(json.dumps(data.get("meddle")))
             self.patches = []
             self.removals = []
+            self.answers = []
+            self.answer_delay = int(data.get("answer_delay", 0))
+            self.decline_removes = bool(data.get("decline_removes", False))
             self.marks = {}
             self.bodies = []
             self.mails = {}
@@ -426,6 +438,7 @@ class CalendarStore:
         return event, day
 
     def one_event(self, req, wanted):
+        self.answer_shows(wanted)
         turn = self.turn_of(wanted)
         if turn:
             event, day = turn
@@ -484,6 +497,80 @@ class CalendarStore:
             kept = [(k, v[0]) for k, v in query.items() if k != "$skip"]
             out["@odata.nextLink"] = self.link(req, urllib.parse.urlencode(kept + [("$skip", str(skip + size))], safe="$:"))
         return reply(200, out)
+
+    def answer_shows(self, wanted):
+        """Counts one read of an answer waiting to be told."""
+        event = self.events.get(wanted.split(".o.")[0])
+        if event is None:
+            return
+        waiting = event.get("waiting", {}).get(wanted)
+        if waiting is None:
+            return
+        if waiting["left"] > 0:
+            waiting["left"] -= 1
+            return
+        del event["waiting"][wanted]
+        self.set_response(event, waiting["day"], waiting["response"])
+        self.note(event["calendar"], [wanted])
+
+    def set_response(self, event, day, response):
+        value = {"response": response, "time": "2027-01-01T00:00:00Z"}
+        if day is None:
+            event.setdefault("fields", {})["responseStatus"] = value
+        else:
+            change = event.setdefault("changes", {}).setdefault(day, {})
+            change.setdefault("fields", {})["responseStatus"] = value
+        event["version"] = event.get("version", 1) + 1
+
+    def answer(self, req, wanted, how):
+        """An invitation answered; the organizer is told when asked to."""
+        if not req["headers"].get("content-type", "").startswith("application/json"):
+            return error_reply(415, "unsupportedMediaType")
+        turn = self.turn_of(wanted)
+        event, day = turn if turn else (self.events.get(wanted), None)
+        if event is None:
+            return error_reply(404, "ErrorItemNotFound")
+        if event.get("fields", {}).get("isOrganizer", True):
+            return error_reply(400, "ErrorInvalidRequest")
+        body = json.loads(req["body"].decode("utf-8"))
+        send = body.get("sendResponse")
+        if not isinstance(send, bool):
+            return error_reply(400, "ErrorInvalidRequest")
+        response = {"accept": "accepted", "tentativelyAccept": "tentativelyAccepted", "decline": "declined"}[how]
+        self.answers.append({"id": wanted, "how": how, "send": send})
+        if send:
+            self.mails["answer"] = self.mails.get("answer", 0) + 1
+        if how == "decline" and self.decline_removes:
+            if day is None:
+                del self.events[wanted]
+                self.note(event["calendar"], self.element_ids(event))
+            else:
+                event.setdefault("cancelled", []).append(day)
+                event["version"] = event.get("version", 1) + 1
+                self.note(event["calendar"], [wanted])
+        elif self.answer_delay > 0:
+            event.setdefault("waiting", {})[wanted] = {"left": self.answer_delay, "day": day, "response": response}
+        else:
+            self.set_response(event, day, response)
+            self.note(event["calendar"], [wanted])
+        return (202, {}, b"")
+
+    def lines(self):
+        """The events the service holds, one "title|start in UTC" a turn."""
+        first = datetime.datetime(2027, 1, 1)
+        until = datetime.datetime(2027, 4, 1)
+        out = []
+        for event in self.events.values():
+            if event.get("type") != "series":
+                elements = [self.single_element(event)]
+            else:
+                elements = [self.turn_element(event, d, True) for d in self.days_of(event)
+                            if d not in event.get("cancelled", [])]
+            for element in elements:
+                start = local(element["start"]["dateTime"][:19])
+                if first <= start < until:
+                    out.append(f"{element.get('subject', '')}|{start:%m-%dT%H:%M}")
+        return sorted(out, key=lambda line: (line.split("|")[1], line))
 
     def match_fails(self, req, event):
         given = req["headers"].get("if-match")
@@ -692,6 +779,10 @@ class CalendarStore:
         if listed and req["method"] == "GET":
             with self.lock:
                 return self.instances(req, urllib.parse.unquote(listed.group(1)))
+        answered = re.match(r"^/v1\.0/me/events/([^/]+)/(accept|tentativelyAccept|decline)$", path)
+        if answered and req["method"] == "POST":
+            with self.lock:
+                return self.answer(req, urllib.parse.unquote(answered.group(1)), answered.group(2))
         single = re.match(r"^/v1\.0/me/events/([^/]+)$", path)
         if single and req["method"] in ("PATCH", "DELETE"):
             with self.lock:
@@ -740,4 +831,5 @@ def get_stats():
 def get_data():
     with STORE.lock:
         return {"bodies": STORE.bodies, "mails": STORE.mails, "patches": STORE.patches,
-                "removals": STORE.removals, "events": STORE.events}
+                "removals": STORE.removals, "answers": STORE.answers, "events": STORE.events,
+                "lines": STORE.lines()}

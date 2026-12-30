@@ -65,6 +65,8 @@
 #define MENU_GO_LINE		32U
 #define MENU_FIRST		33U
 #define MENU_LAST		34U
+#define MENU_GO_PAGE		35U
+#define MENU_GO_PAGE_LINE	36U
 
 /* The keysyms of the shortcuts' keys that are not letters. */
 #define MENU_KEY_PLUS		0x2bU
@@ -105,7 +107,9 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_NEXT, MENU_GO, KL_MENU_ITEM_NORMAL, "Next Page", PV_ACTION_NEXT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_GO_LINE, MENU_GO, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_FIRST, MENU_GO, KL_MENU_ITEM_NORMAL, "First Page", PV_ACTION_FIRST, KL_MENU_ROLE_NONE, 0U, 0U },
-	{ MENU_LAST, MENU_GO, KL_MENU_ITEM_NORMAL, "Last Page", PV_ACTION_LAST, KL_MENU_ROLE_NONE, 0U, 0U }
+	{ MENU_LAST, MENU_GO, KL_MENU_ITEM_NORMAL, "Last Page", PV_ACTION_LAST, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_GO_PAGE_LINE, MENU_GO, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_GO_PAGE, MENU_GO, KL_MENU_ITEM_NORMAL, "Go to Page...", PV_ACTION_GO_TO_PAGE, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'g' }
 };
 
 
@@ -206,7 +210,7 @@ pv_menu_refresh(
 	menu_action_state(menu, PV_ACTION_LAST, state->has_document, 0);
 	menu_action_state(menu, PV_ACTION_ZOOM_IN, state->has_document, 0);
 	menu_action_state(menu, PV_ACTION_ZOOM_OUT, state->has_document, 0);
-	menu_action_state(menu, PV_ACTION_PAGE_INFO, state->has_document, 0);
+	menu_action_state(menu, PV_ACTION_GO_TO_PAGE, state->has_document, 0);
 
 	/* The ones in force checked. */
 	menu_action_state(menu, PV_ACTION_THUMBNAILS, state->has_document, state->thumbnails);

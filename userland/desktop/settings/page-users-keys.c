@@ -6,10 +6,10 @@
  */
 
 /*
- * The Security Keys page (ws199-p001 section 3; before it the Users
- * page's security keys card, ws172-p003; docs/architecture/security.md,
- * "The security key"): the Software Security Key (page-users-pin.c), and
- * the FIDO2 keys that log in and unlock on this machine's screen.
+ * The Security Keys page (before it the Users page's security keys card;
+ * docs/architecture/security.md, "The security key"): the Software Security
+ * Key (page-users-pin.c), and the FIDO2 keys that log in and unlock on this
+ * machine's screen.
  *
  * The keys card lists the user's keys as the desktop tells them
  * (kl_system_account_keys: the session manager keeps them in /etc/passkey
@@ -52,7 +52,7 @@
 #define KEYS_REMOVE_FIRST	320
 #define KEYS_OPTION_FIRST	330
 
-/* The ways to sign in with a key (ws199-p002): the PIN and the touch, the touch alone, neither to unlock. */
+/* The ways to sign in with a key: the PIN and the touch, the touch alone, neither to unlock. */
 #define KEYS_OPTIONS		3
 
 /* The wizards' steps (0 is the end). */
@@ -130,7 +130,7 @@ se_keys_draw(
 {
 	int bottom;
 
-	/* The Software Security Key, the keys, and how a key signs in (ws199-p002). */
+	/* The Software Security Key, the keys, and how a key signs in. */
 	bottom = se_keys_soft_draw(app, canvas, x, top, width);
 	bottom = keys_card_draw(app, canvas, x, bottom + KEYS_GAP, width);
 	bottom = keys_options_draw(app, canvas, x, bottom + KEYS_GAP, width);
@@ -183,7 +183,7 @@ se_keys_press(
 		return;
 	}
 
-	/* A way to sign in with a key other than the one now, with a key registered (ws199-p002). */
+	/* A way to sign in with a key other than the one now, with a key registered. */
 	if (index >= KEYS_OPTION_FIRST && index < KEYS_OPTION_FIRST + KEYS_OPTIONS) {
 		now = keys_option_now(app);
 		if (ops && count != 0U && (unsigned)(index - KEYS_OPTION_FIRST) != now) {
@@ -270,8 +270,8 @@ se_keys_touched(
 }
 
 /*
- * Takes the desktop's word that a reset waits for the key to be plugged
- * in again (ws199-p001).
+ * Takes the desktop's word that a reset waits for the key to be plugged in
+ * again.
  */
 void
 se_keys_replugged(
@@ -301,8 +301,8 @@ se_keys_replugged(
 }
 
 /*
- * A key came or went, or the screen was unlocked (ws199-p001): a wizard
- * that waits for the key asks again what is there.
+ * A key came or went, or the screen was unlocked: a wizard that waits for the
+ * key asks again what is there.
  */
 void
 se_keys_changed(
@@ -426,7 +426,7 @@ keys_available(
 	return 1;
 }
 
-/* Tells whether the desktop offers the keys' own operations (KL_SYSTEM_HAS_KEY_OPS, ws199-p001). */
+/* Tells whether the desktop offers the keys' own operations (KL_SYSTEM_HAS_KEY_OPS). */
 static int
 keys_ops(
 	const struct se_app *app)
@@ -1448,9 +1448,9 @@ keys_option_now(
 }
 
 /*
- * Draws the card of how a security key signs in (ws199-p002): three
- * choices, the one now marked, pressable with a key registered and the
- * keys' own operations; returns the edge below it (the top when not shown).
+ * Draws the card of how a security key signs in: three choices, the one now
+ * marked, pressable with a key registered and the keys' own operations;
+ * returns the edge below it (the top when not shown).
  */
 static int
 keys_options_draw(

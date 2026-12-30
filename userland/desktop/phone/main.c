@@ -1972,6 +1972,13 @@ ph_call(
 		return;
 	}
 
+	/* No phone set up: nothing kept or called, and where to set one up. */
+	if (phone->system != NULL && phone->phone_sync && phone->link_known && phone->link.backend == PH_BACKEND_NONE) {
+		ph_view_notice(&phone->view, PH_NOTICE_SET_UP, kl_clock_us());
+		ph_log("REFUSED action=call contact=%ld why=no-backend", contact);
+		return;
+	}
+
 	/* Kept as a call going out, not answered until the phone says otherwise. */
 	error = ph_store_add_item(contact, PH_CALL, PH_LINE, 1, time(NULL), PH_STATE_NONE, NULL, NULL, &item);
 	if (error != 0)

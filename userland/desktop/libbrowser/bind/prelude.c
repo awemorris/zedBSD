@@ -11943,7 +11943,7 @@ prelude_register_property(
 			return ENOMEM;
 		}
 		if (status == 0) {
-			status = css_sheet_resolve_urls(sheet, prelude_resolve_property_url, &url_context);
+			status = css_sheet_resolve_urls(sheet, NULL, prelude_resolve_property_url, &url_context);
 			net_url_release(&url_context.base);
 			if (status != 0) {
 				css_sheet_destroy(sheet);

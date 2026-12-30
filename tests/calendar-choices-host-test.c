@@ -56,6 +56,7 @@ static void test_two(const char *base);
 static void test_links(const char *base);
 static void test_types(const char *base);
 static void test_home(const char *base);
+static void test_looked(const char *base);
 
 /*
  * Runs every case in its own directory and reports the failures.
@@ -78,6 +79,7 @@ main(
 	test_two(argv[1]);
 	test_links(argv[1]);
 	test_types(argv[1]);
+	test_looked(argv[1]);
 	test_home(argv[1]);
 
 	if (failures != 0) {
@@ -291,6 +293,52 @@ test_unknown(
 
 	choices = open_choices(path);
 	CHECK(cal_choices_shown(choices, KEY_ONE, 0) == 1);
+	cal_choices_close(choices);
+}
+
+/* Whether the folders were seen once is kept beside what else the file says. */
+static void
+test_looked(
+	const char *base)
+{
+	struct cal_choices *choices;
+	char path[1024];
+	char text[TEXT_ROOM];
+
+	/* Nothing yet: not seen; kept once, seen, also when read again. */
+	make_path(path, sizeof(path), base, "looked", "calendar.json");
+	choices = open_choices(path);
+	CHECK(cal_choices_looked(choices) == 0);
+	CHECK(cal_choices_set_looked(choices) == 0);
+	CHECK(cal_choices_looked(choices) == 1);
+	cal_choices_close(choices);
+	choices = open_choices(path);
+	CHECK(cal_choices_looked(choices) == 1);
+	cal_choices_close(choices);
+
+	/* What this version does not know stays. */
+	make_path(path, sizeof(path), base, "looked-unknown", "calendar.json");
+	write_text(path, "{\"v\":1,\"calendars\":{},\"other\":7,\"looked\":0}");
+	choices = open_choices(path);
+	CHECK(cal_choices_looked(choices) == 0);
+	CHECK(cal_choices_set_looked(choices) == 0);
+	cal_choices_close(choices);
+	(void)read_text(path, text, sizeof(text));
+	CHECK(strstr(text, "\"other\"") != NULL && strstr(text, "\"looked\"") != NULL);
+	choices = open_choices(path);
+	CHECK(cal_choices_looked(choices) == 1);
+	cal_choices_close(choices);
+
+	/* A file that cannot be read, or of a later version, counts as seen. */
+	make_path(path, sizeof(path), base, "looked-broken", "calendar.json");
+	write_text(path, "{\"v\":1,");
+	choices = open_choices(path);
+	CHECK(cal_choices_looked(choices) == 1);
+	cal_choices_close(choices);
+	make_path(path, sizeof(path), base, "looked-newer", "calendar.json");
+	write_text(path, "{\"v\":2}");
+	choices = open_choices(path);
+	CHECK(cal_choices_looked(choices) == 1);
 	cal_choices_close(choices);
 }
 

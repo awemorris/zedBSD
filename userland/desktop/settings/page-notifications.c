@@ -6,15 +6,15 @@
  */
 
 /*
- * The Notifications page (ws177-p026): which applications may notify the
- * user, and whether Browser may read the sign-in codes of new mail.
+ * The Notifications page: which applications may notify the user, and whether
+ * Browser may read the sign-in codes of new mail.
  *
  *   Applications   Mail, Calendar, Phone and Browser, a switch each
  *                  (notify.allow.<application>, on unless turned off): the
  *                  compositor refuses the notifications of one turned off.
  *   Sign-in Codes  Browser may hear new mail's sign-in codes
  *                  (mail.codes.browser, off unless allowed; the same switch
- *                  as Mail's own, ws169-p002).
+ *                  as Mail's own).
  *
  * The switches are the user's preferences (look.c's settings), read as
  * the page is drawn and written at a click; the compositor follows them

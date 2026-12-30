@@ -98,6 +98,19 @@ struct mu_album {
 #define MU_ACTION_QUIT		4U
 #define MU_ACTION_SONG		5U	/* a song chosen (the request's song) */
 #define MU_ACTION_SEEK		6U	/* the position moved (the request's seconds) */
+#define MU_ACTION_SHUFFLE	7U	/* shuffle on or off */
+#define MU_ACTION_REPEAT	8U	/* the repeating's next mode: off, all, one */
+#define MU_ACTION_REPEAT_OFF	9U
+#define MU_ACTION_REPEAT_ALL	10U
+#define MU_ACTION_REPEAT_ONE	11U
+
+/* What repeats: nothing, the whole queue, or the song. */
+#define MU_REPEAT_OFF		0U
+#define MU_REPEAT_ALL		1U
+#define MU_REPEAT_ONE		2U
+
+/* A song that left the collection, in mu_order_renumber's map. */
+#define MU_ORDER_GONE		((size_t)-1)
 
 /* The most requests the view queues for the window between two frames. */
 #define MU_REQUESTS_MAX		8U
@@ -118,6 +131,24 @@ struct mu_request {
 #define MU_COVER_SIDE		160
 
 /*
+ * The queue (order.c): the songs to play in the playing order, the same
+ * songs in the order of the list they were taken from, how many and the
+ * room for them, the place of the song playing, whether the order is
+ * mixed, what repeats (MU_REPEAT_*) and the mixing's generator.  The
+ * songs are indexes of the collection.
+ */
+struct mu_order {
+	size_t *songs;
+	size_t *base;
+	size_t count;
+	size_t room;
+	size_t at;
+	int shuffle;
+	unsigned repeat;
+	uint32_t seed;
+};
+
+/*
  * The view's state.
  *
  * What is shown: the album chosen (-1 for every song), the search,
@@ -131,6 +162,9 @@ struct mu_request {
  * The position's slider: its value, which follows the position except
  * for a while after the user moved it (until then), and a seek it
  * asked that is not yet sent with when the last one was.
+ *
+ * Whether shuffle is on and what repeats, as the window last told (its
+ * buttons show them).
  *
  * The requests for the window, the notice at the bottom until a time,
  * whether the window stands on glass, and whether the program is to
@@ -148,6 +182,8 @@ struct mu_view {
 	double position;
 	double length;
 	char problem[MU_TEXT_MAX];
+	int shuffle;
+	unsigned repeat;
 
 	double slider;
 	uint64_t slider_until;
@@ -195,8 +231,14 @@ int mu_library_cover_load(size_t album);
 const struct mu_song *mu_songs(size_t *count);
 struct mu_album *mu_albums(size_t *count);
 size_t mu_library_list(long album, const char *search, size_t *indices, size_t capacity);
-long mu_library_next(long song, int step);
 void mu_library_release(void);
+
+/* The queue (order.c). */
+int mu_order_set(struct mu_order *order, const size_t *indices, size_t count, size_t song);
+int mu_order_step(struct mu_order *order, int step, int by_user, size_t *song);
+void mu_order_shuffle(struct mu_order *order, int on);
+void mu_order_renumber(struct mu_order *order, const size_t *map, size_t count);
+void mu_order_release(struct mu_order *order);
 
 /* The picture of a cover (cover.c). */
 int mu_cover_picture(const unsigned char *data, size_t size, int side, struct kl_image *image);
@@ -208,6 +250,7 @@ void mu_view_forget_pictures(struct mu_view *view);
 void mu_view_action(struct mu_view *view, unsigned action, uint64_t now_us);
 void mu_view_key(struct mu_view *view, uint32_t key, unsigned modifiers, uint64_t now_us);
 int mu_view_wait(const struct mu_view *view, uint64_t now_us);
+size_t mu_view_shown(struct mu_view *view, size_t **indices);
 void mu_view_draw(struct mu_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height, uint64_t now_us);
 size_t mu_view_panels(const struct mu_view *view, int width, int height, struct kl_glass_panel *panels, size_t capacity);
 int mu_view_take_request(struct mu_view *view, struct mu_request *request);
