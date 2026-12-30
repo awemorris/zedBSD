@@ -13,6 +13,7 @@ include $(REPO_ROOT)/userland/desktop/libonline/sources.mk
 CLOUDSYNC_SOURCES := \
 	userland/desktop/cloudsync/main.c \
 	userland/desktop/cloudsync/run.c \
+	userland/desktop/cloudsync/control.c \
 	userland/desktop/cloudsync/services.c \
 	userland/desktop/cloudsync/account.c \
 	userland/desktop/cloudsync/engine.c \
