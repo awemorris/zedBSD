@@ -29,11 +29,21 @@
 #include <stdint.h>
 #include <stdio.h>
 
-/* What a recording is asked to take: the system's sound, the microphone, and the display's own size. */
+/* What a recording's pictures are of: the whole display, or a rectangle of it (the setting recording.range). */
+#define KWL_RECORD_SCREEN	0U
+#define KWL_RECORD_AREA		1U
+
+/*
+ * What a recording is asked to take: the system's sound, the microphone, the
+ * display's own size, and the whole display or a rectangle of it.  area is
+ * that rectangle in the display's pixels, only read when range says so.
+ */
 struct kwl_record_choice {
 	unsigned sound;
 	unsigned microphone;
 	unsigned full;
+	unsigned range;
+	VkRect2D area;
 };
 
 /*
@@ -83,6 +93,7 @@ int kwl_record_begin(struct kwl_server *server, const struct kwl_record_choice *
 void kwl_record_cancel(struct kwl_server *server, const char *why);
 unsigned kwl_record_count(void);
 unsigned kwl_record_phase(void);
+int kwl_record_area(VkRect2D *area);
 void kwl_record_stop(struct kwl_server *server, enum kwl_record_end end);
 int kwl_record_holds(struct kwl_server *server);
 void kwl_record_woke(struct kwl_server *server);
