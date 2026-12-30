@@ -789,6 +789,56 @@ read.  A page too large to take is asked for again with 50 events.
 
 Host test: `tests/calendarsync-google-host-test.sh`.
 
+### What is sent to Google
+
+`calendarsync/google-json.c` makes the body of a request from a waiting
+change.  It uses no network and no table.
+
+A new event is sent with the id `kl` and the 32 hex digits of the change's
+uuid, so that a creation sent twice makes one event.
+
+| Calendar's field | What is sent |
+| --- | --- |
+| `title`, `place` | `summary`, `location` |
+| `notes` | `description`, as it is, lines ending in LF.  Only a text with a `<` and a `>` after it is wrapped in `<span>` … `</span>`, with `&`, `<`, `>` written as `&amp;`, `&lt;`, `&gt;` and each LF as `<br>`, so that its signs are not read as decoration |
+| `when` with times | `start` and `end`, both.  `dateTime` is the clock and the offset of its zone at that moment (`+00:00` on UTC), `timeZone` the IANA name; a time of no zone is read on the system's zone and told on `UTC`.  A change also sends `"date":null` |
+| `when` of days | `{"date"}`, the end the day after the last.  A change also sends `"dateTime":null,"timeZone":null` |
+| `alarms` `[]` | `{"useDefault":false,"overrides":[]}` and the event's `email` rows as they are |
+| `alarms` of minutes | `useDefault` false, a `popup` row for each minute once, the closest first, then the `email` rows |
+| `alarms` `"default"` | `{"useDefault":true,"overrides":[]}` |
+| `rules` of a new event | `recurrence`: the `RRULE` lines as they are, then one `EXDATE` line of `gone` and one `RDATE` line of `dates`; with no rule it is left out |
+| `rules` taken away | `"recurrence":null` |
+
+A series whose `when`, `rules` or cut changes, and that is still a series
+afterwards, has all of `recurrence` sent again: the change's `RRULE` lines, or
+the ones it has when the change carries none, then every removed and added turn
+of the series as the change leaves it, on the clock of its new zone.  They are
+worked out with the arithmetic that shows the change (`core/event.h`), with the
+removed turns the table holds as `gone` items among them.  A line holds all of
+its days once, in time order:
+
+| Days | Line |
+| --- | --- |
+| Times in a zone | `EXDATE;TZID=Asia/Tokyo:20270119T100000,20270202T100000` |
+| Whole days | `EXDATE;VALUE=DATE:20270119,20270202` |
+| Times of no zone | `EXDATE:20270119T010000Z` |
+
+A cut series sends `recurrence` only.  A changed turn sends its new values and
+has no `recurrence`.  A change of the reminders alone is marked quiet: nobody
+else needs to hear of it.
+
+| Refused before anything is sent | Word |
+| --- | --- |
+| A reminder after the start or more than 40,320 minutes before it, more than five `popup` and `email` rows together, a time in a zone nobody knows | `refused` |
+| A change of the times or rules of a series told in part (`partly`), or one the arithmetic cannot make | `rule` |
+
+An answer to an invitation is `{"attendeesOmitted":true,"attendees":[…]}` with
+one's own row alone (`accepted`, `tentative` or `declined`).  A turn is asked
+about by its original start: the moment of UTC of its name on the series'
+clock, or the day.
+
+Host test: `tests/calendarsync-google-json-host-test.sh`.
+
 ### Sending to Microsoft Graph
 
 #### New events
