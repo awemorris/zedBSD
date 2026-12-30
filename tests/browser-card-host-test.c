@@ -110,6 +110,19 @@ browser_view_stop_script(
 	return 0;
 }
 
+/* The resubmit card's answer (its checks are browser-shell-resubmit-host-test's). */
+int
+browser_view_resubmit_answer(
+	struct browser_view *view,
+	uint64_t id,
+	int again)
+{
+	(void)view;
+	(void)id;
+	(void)again;
+	return 0;
+}
+
 /* The page's title. */
 const char *
 browser_view_title(
