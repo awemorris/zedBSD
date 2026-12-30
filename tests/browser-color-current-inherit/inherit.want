@@ -33,4 +33,6 @@ TT the sheet goes: color(srgb 0.5 0.75098 0.5)
 TT unset: rgba(0, 0, 0, 0)
 TT the parent's own color: color(srgb 0.5 1 1)
 TT not shown: color(srgb 0.5 0.5 1)
+TT inherit before color: color(srgb 0.5 0.75098 0.5)
+TT a child with its color alone: color(srgb 0.5 0.75098 0.5) > color(srgb 0.5 0.75098 0.5)
 TT done: 1

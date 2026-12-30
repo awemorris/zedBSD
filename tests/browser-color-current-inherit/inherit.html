@@ -66,5 +66,15 @@ c.style.backgroundColor = "inherit";
 say("the parent's own color", get(c, "background-color"));
 c.style.display = "none";
 say("not shown", get(g, "background-color"));
+
+/* The color declared after the inherit, and a child that declares its color alone and inherits the rest. */
+const later = document.createElement("div");
+const half = "color-mix(in srgb, currentcolor 50%, white)";
+later.innerHTML = `<div style="color: red; background-color: ${half}; caret-color: ${half}; fill: ${half}">` +
+	`<p style="background-color: inherit; color: green"></p><p style="color: green"></p></div>`;
+document.body.append(later);
+const [declared, alone] = later.querySelectorAll("p");
+say("inherit before color", get(declared, "background-color"));
+say("a child with its color alone", get(alone, "caret-color") + " > " + get(alone, "fill"));
 say("done", 1);
 </script>
