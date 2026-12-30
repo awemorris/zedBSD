@@ -2280,6 +2280,7 @@ void layout_scroll_flows(const struct css_style *style, int *flip_x, int *flip_y
 /* CSS Scroll Snap (snap.c): how to choose among the positions of an axis. */
 #define LAYOUT_SNAP_END		0	/* the nearest one */
 #define LAYOUT_SNAP_AHEAD	1	/* the nearest past where the scroll began, not past one that may not be passed */
+#define LAYOUT_SNAP_PAGE	2	/* as LAYOUT_SNAP_AHEAD, but the farthest one the scroll reaches, when it reaches any */
 /* Where a scroll wants to be and where it began, in the layout's pixels from the scroll origin; axes: 1 across, 2 down. */
 struct layout_snap_query {
 	double x;
