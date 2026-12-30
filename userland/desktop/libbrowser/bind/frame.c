@@ -89,6 +89,7 @@ static void frame_forget(struct dom_element *element);
 static void frame_drop_context(struct dom_element *element);
 static int frame_is_shown(const struct dom_node *node);
 static void frame_select_chosen(struct dom_document *document, struct dom_element *select);
+static int frame_history_forget(struct dom_element *element);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
 static void frame_mark_background(struct bind_window *window, int background, unsigned depth);
 static int frame_windows_apply(struct bind_window *window, int what, int persisted);
@@ -1972,6 +1973,53 @@ frame_window_this(
 }
 
 /*
+ * Has the top-level window of a frame's element that is about to leave its
+ * document forget the steps the frame made in the session history, through its
+ * joint hook as (11, element).  An exception the prelude throws is its own.
+ */
+static int
+frame_history_forget(
+	struct dom_element *element)
+{
+	struct bind_window *owner;
+	struct bind_window *top;
+	vm_value arguments[2];
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* Only a history longer than the document's one entry holds steps of frames. */
+	owner = element->node.document->view;
+	if (owner == NULL || owner->detached)
+		return 0;
+	top = owner;
+	if (owner->frame != NULL) {
+		status = bind_prelude_joint_top(owner->realm, owner, &top);
+		if (status != 0)
+			return status;
+	}
+	if (top == NULL || top->detached || top->remote_framed || top->joint_hook == NULL || bind_window_history_own(top) < 2U)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(top->realm->heap);
+	arguments[0] = vm_value_int32(11);
+	arguments[1] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(top->realm->heap, arguments, 2U);
+	vm_pin_local(top->realm->heap, &returned);
+
+	/* The hook drops them. */
+	status = bind_wrap(owner, &element->node, &arguments[1]);
+	if (status == 0)
+		status = vm_call(top->realm, vm_value_cell(top->joint_hook), VM_VALUE_UNDEFINED, arguments, 2, &returned);
+	if (status == VM_THROWN) {
+		top->realm->exception = VM_VALUE_UNDEFINED;
+		status = 0;
+	}
+	return vm_pin_return(top->realm->heap, mark, status);
+}
+
+/*
  * Fires pagehide, visibilitychange (hidden) and unload at the windows of the
  * frames in a subtree that is about to leave its document (the root itself
  * counts when with_root is set), each window before its own frames', then
@@ -1985,6 +2033,7 @@ bind_frames_unload(
 	struct bind_window **list;
 	struct vm_cell **slots;
 	struct vm_heap *heap;
+	struct dom_node *walk;
 	struct dom_node *child;
 	struct dom_node *next;
 	size_t count;
@@ -1993,6 +2042,15 @@ bind_frames_unload(
 	size_t registered;
 	int canceled;
 	int status;
+
+	/* The steps of the frames of other agents leave the page's history (a whole document that is left keeps its own). */
+	for (walk = with_root ? root : root->first_child; walk != NULL && root->type != DOM_DOCUMENT; walk = dom_shadow_following(walk, root)) {
+		if (walk->type != DOM_ELEMENT || ((struct dom_element *)walk)->frame_remote == NULL)
+			continue;
+		status = frame_history_forget((struct dom_element *)walk);
+		if (status != 0)
+			return status;
+	}
 
 	/* The windows of the frames, parents before children. */
 	list = NULL;
@@ -2024,6 +2082,13 @@ bind_frames_unload(
 		/* A listener has already retired it, or is unloading it. */
 		if (list[index]->detached || list[index]->unloading)
 			continue;
+
+		/* What its frame did is no step to go back over any more. */
+		if (root->type != DOM_DOCUMENT && list[index]->frame != NULL) {
+			status = frame_history_forget(list[index]->frame);
+			if (status != 0)
+				break;
+		}
 
 		/* The mark keeps the same window from hearing it twice.  Its frame goes, which is no step of the page's history. */
 		bind_window_set_unloading(list[index]);
