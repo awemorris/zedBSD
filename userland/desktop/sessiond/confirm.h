@@ -68,9 +68,10 @@ enum sessiond_confirm_state {
  * socket and owner are the session's for as long as it runs.  id numbers
  * the change under way and is never given again; styles are the ways the
  * last ASK or AGAIN offered, style the one passkey checks (or checked, for
- * the record), account whether the new password is asked for too, and
- * deadline_ms when the change is given up.  pending is the line whose
- * secrets are still to come, kept in lines until the last of them.
+ * the record; 0 when nothing was asked), account whether the new password is
+ * asked for too, canceled whether the change was given up while passkey made
+ * it, and deadline_ms when the change is given up.  pending is the line
+ * whose secrets are still to come, kept in lines until the last of them.
  */
 struct sessiond_confirm {
 	int socket;
@@ -82,6 +83,7 @@ struct sessiond_confirm {
 	unsigned styles;
 	unsigned style;
 	int account;
+	int canceled;
 	long long deadline_ms;
 	struct sessiond_confirm_line pending;
 	unsigned lines_have;

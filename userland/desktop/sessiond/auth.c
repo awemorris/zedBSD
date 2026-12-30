@@ -48,6 +48,12 @@
  * A request that comes while another is answered is ERROR busy.  The lines
  * after a request are always its secrets, never requests.  Every secret is
  * written to passkey's standard input and erased.
+ *
+ * A change of the PIN that sessiond keeps (confirm.c) has an exchange of its
+ * own, which answers confirm.c and no socket: it asks STYLES as above, and
+ * two requests no line of a socket can name, PROVE (check who is there, as
+ * an unlock does, without unlocking anything or counting as a sign-in) and
+ * SETPIN (passkey's set-pin, after sessiond confirmed the person).
  */
 
 #include "auth.h"
@@ -89,6 +95,8 @@ static const char *const auth_commands[SESSIOND_COMMAND_COUNT] = {
 	"SETOPTIONS",
 	"KEYOWNER",
 	"SETMETHODS",
+	"PROVE",
+	"SETPIN",
 };
 
 /* The words of the styles, by SESSIOND_STYLE_*. */
@@ -96,6 +104,7 @@ static const char *const auth_styles[] = {
 	"password",
 	"pin",
 	"fido2",
+	"recovery",
 };
 
 /*
@@ -224,8 +233,7 @@ sessiond_exchange_line(
 	/* CANCEL stops passkey (its answer is FAIL timeout); without one it does nothing. */
 	match = strcmp(line, "CANCEL");
 	if (match == 0) {
-		if (exchange->pid > 0 && exchange->term_ms == 0)
-			auth_kill(exchange, SIGTERM);
+		sessiond_exchange_cancel(exchange);
 		return 1;
 	}
 
@@ -331,9 +339,114 @@ sessiond_exchange_stop(
 	/* No secret, request or answer is left. */
 	auth_wipe(exchange->lines, sizeof(exchange->lines));
 	auth_wipe(exchange->answer, sizeof(exchange->answer));
+	auth_wipe(exchange->told, sizeof(exchange->told));
 	exchange->held[0] = '\0';
 	exchange->lines_wanted = 0U;
 	exchange->lines_have = 0U;
+}
+
+/*
+ * Starts a request of sessiond's own: command in style, with its secrets
+ * first and second (NULL for none), for the owner of the exchange's
+ * account, passkey given timeout_ms (0 for the request's own time).  Both
+ * secrets are taken and erased.  Returns 0 once it started or its answer is
+ * there (sessiond_exchange_told), or EBUSY while another is under way.
+ */
+int
+sessiond_exchange_ask(
+	struct sessiond_exchange *exchange,
+	enum sessiond_command command,
+	int style,
+	char *first,
+	char *second,
+	long long timeout_ms)
+{
+	const char *lines[2];
+	char *given[2];
+	unsigned index;
+	int busy;
+
+	/* One at a time, and the answer before it taken. */
+	given[0] = first;
+	given[1] = second;
+	busy = sessiond_exchange_busy(exchange);
+	if (busy || exchange->lines_wanted > exchange->lines_have || exchange->told[0] != '\0') {
+		for (index = 0U; index < 2U; index++) {
+			if (given[index] != NULL)
+				auth_wipe(given[index], strlen(given[index]));
+		}
+		return EBUSY;
+	}
+
+	/* The request, with its secrets moved from the caller's buffers. */
+	for (index = 0U; index < 2U; index++) {
+		lines[index] = given[index];
+		if (lines[index] == NULL)
+			lines[index] = "";
+		snprintf(exchange->lines[index], sizeof(exchange->lines[0]), "%s", lines[index]);
+		if (given[index] != NULL)
+			auth_wipe(given[index], strlen(given[index]));
+	}
+
+	/* The account is the exchange's owner. */
+	memset(exchange->name, 0, sizeof(exchange->name));
+	memset(exchange->argument, 0, sizeof(exchange->argument));
+	if (exchange->owner != NULL)
+		snprintf(exchange->name, sizeof(exchange->name), "%s", exchange->owner->passwd.pw_name);
+	exchange->command = command;
+	exchange->style = style;
+	exchange->timeout_ms = timeout_ms;
+	exchange->verified = 0;
+	exchange->lines_wanted = 0U;
+	exchange->lines_have = 0U;
+
+	/* Succeeded: passkey runs, or the answer says why not. */
+	auth_begin(exchange);
+	return 0;
+}
+
+/* Takes the answer of an exchange of sessiond's own, once.  Returns 1 when there was one. */
+int
+sessiond_exchange_told(
+	struct sessiond_exchange *exchange,
+	char *answer,
+	size_t size)
+{
+	/* None waits. */
+	if (exchange->told[0] == '\0')
+		return 0;
+
+	/* It is taken. */
+	snprintf(answer, size, "%s", exchange->told);
+	auth_wipe(exchange->told, sizeof(exchange->told));
+	return 1;
+}
+
+/* Tells whether the PIN of the exchange's owner may be tried now. */
+int
+sessiond_exchange_pin_allowed(
+	struct sessiond_exchange *exchange)
+{
+	struct sessiond_count *count;
+
+	/* Only an account's own. */
+	if (exchange->owner == NULL)
+		return 0;
+
+	/* Its counts, with the tries kept across restarts. */
+	auth_tries_load();
+	count = sessiond_policy_count(&auth_policy, 1, exchange->owner->passwd.pw_uid);
+	return sessiond_policy_pin_allowed(count);
+}
+
+/* Stops the passkey under way with TERM, once; its answer comes through the tick as ever. */
+void
+sessiond_exchange_cancel(
+	struct sessiond_exchange *exchange)
+{
+	/* Only a running passkey not told to stop yet. */
+	if (exchange->pid > 0 && exchange->term_ms == 0)
+		auth_kill(exchange, SIGTERM);
 }
 
 /*
@@ -380,8 +493,8 @@ auth_command_find(
 	/* The first word's length. */
 	length = strcspn(line, " ");
 
-	/* The request whose word it is. */
-	for (command = 0; command < SESSIOND_COMMAND_COUNT; command++) {
+	/* The request whose word it is, among those a line names. */
+	for (command = 0; command < SESSIOND_COMMAND_LINES; command++) {
 		match = strncmp(line, auth_commands[command], length);
 		if (match == 0 && auth_commands[command][length] == '\0')
 			return command;
@@ -647,7 +760,8 @@ auth_begin(
 
 	/* The PIN is tried only while it is offered; that is no attempt. */
 	allowed = 1;
-	if (exchange->command == SESSIOND_COMMAND_AUTH || exchange->command == SESSIOND_COMMAND_UNLOCK) {
+	if (exchange->command == SESSIOND_COMMAND_AUTH || exchange->command == SESSIOND_COMMAND_UNLOCK ||
+	    exchange->command == SESSIOND_COMMAND_PROVE) {
 		if (exchange->style == SESSIOND_STYLE_PIN)
 			allowed = sessiond_policy_pin_allowed(exchange->count);
 	}
@@ -662,10 +776,12 @@ auth_begin(
 	}
 
 	/*
-	 * An attempt counts before passkey runs: a login or an unlock in its
-	 * style, a change by its password.
+	 * An attempt counts before passkey runs: a login, an unlock or a
+	 * confirmation in its style, a change by its password.  A change
+	 * sessiond already confirmed (SETPIN) is not one.
 	 */
-	if ((exchange->command == SESSIOND_COMMAND_AUTH || exchange->command == SESSIOND_COMMAND_UNLOCK) &&
+	if ((exchange->command == SESSIOND_COMMAND_AUTH || exchange->command == SESSIOND_COMMAND_UNLOCK ||
+	     exchange->command == SESSIOND_COMMAND_PROVE) &&
 	    exchange->style != SESSIOND_STYLE_FIDO2) {
 		sessiond_policy_attempt(exchange->count, exchange->style);
 	} else if (exchange->command == SESSIOND_COMMAND_ENROLL || exchange->command == SESSIOND_COMMAND_REMOVE ||
@@ -703,6 +819,8 @@ auth_begin(
 		timeout = SESSIOND_PASSKEY_MS;
 	if (exchange->command == SESSIOND_COMMAND_KEYRESET)
 		timeout = SESSIOND_PASSKEY_RESET_MS;
+	if (exchange->timeout_ms != 0)
+		timeout = exchange->timeout_ms;
 	error = auth_start(exchange, request, (size_t)length, timeout);
 	auth_wipe(request, sizeof(request));
 	if (error != 0) {
@@ -798,6 +916,13 @@ auth_request(
 		break;
 	case SESSIOND_COMMAND_SETMETHODS:
 		length = snprintf(request, size, "set-methods\n%s\n%s\n%s\n", exchange->name, exchange->lines[0], exchange->argument);
+		break;
+	case SESSIOND_COMMAND_PROVE:
+		length = snprintf(request, size, "auth\n%s\n%s\n%s\n", exchange->name, style, exchange->lines[0]);
+		break;
+	case SESSIOND_COMMAND_SET_PIN:
+		/* The new PIN, then the new password, which is empty when it does not change. */
+		length = snprintf(request, size, "set-pin\n%s\n%s\n%s\n", exchange->name, exchange->lines[0], exchange->lines[1]);
 		break;
 	case SESSIOND_COMMAND_COUNT:
 		break;
@@ -1079,6 +1204,12 @@ auth_listing(
 		return;
 	}
 
+	/* A change of sessiond's own says what it could not learn, rather than offer the password alone. */
+	if (exchange->asked && !ok) {
+		auth_reply(exchange, "FAIL internal");
+		return;
+	}
+
 	/* STYLES: the password at least, whatever the account (an unknown name looks like any other). */
 	listed = NULL;
 	if (ok)
@@ -1111,7 +1242,8 @@ auth_granted(
 	 */
 	style = auth_styles[exchange->style];
 	tries = exchange->count->pin_wrong;
-	if (exchange->command == SESSIOND_COMMAND_AUTH || exchange->command == SESSIOND_COMMAND_UNLOCK) {
+	if (exchange->command == SESSIOND_COMMAND_AUTH || exchange->command == SESSIOND_COMMAND_UNLOCK ||
+	    exchange->command == SESSIOND_COMMAND_PROVE) {
 		sessiond_policy_success(exchange->count, exchange->style);
 	} else {
 		sessiond_policy_success(exchange->count, SESSIOND_STYLE_PASSWORD);
@@ -1187,15 +1319,21 @@ auth_refused(
 	int timeout;
 	int counts;
 
-	/* What failed, for syslog; the word told (the greeter's words for a login or an unlock, passkey's own for a change). */
+	/*
+	 * What failed, for syslog; the word told (the greeter's words for a
+	 * login, an unlock or a confirmation, passkey's own for a change).
+	 */
 	told = reason;
-	if (exchange->command == SESSIOND_COMMAND_AUTH || exchange->command == SESSIOND_COMMAND_UNLOCK)
+	if (exchange->command == SESSIOND_COMMAND_AUTH || exchange->command == SESSIOND_COMMAND_UNLOCK ||
+	    exchange->command == SESSIOND_COMMAND_PROVE)
 		told = sessiond_policy_reason(reason);
 	what = "change";
 	if (exchange->command == SESSIOND_COMMAND_AUTH)
 		what = "login";
 	if (exchange->command == SESSIOND_COMMAND_UNLOCK)
 		what = "unlock";
+	if (exchange->command == SESSIOND_COMMAND_PROVE)
+		what = "confirm";
 
 	/*
 	 * A key's login or unlock counts by its answer: a wrong key PIN,
@@ -1221,7 +1359,12 @@ auth_refused(
 	timeout = strcmp(reason, "timeout") == 0 || strcmp(reason, "canceled") == 0;
 	if (exchange->term_ms != 0 && timeout)
 		delay = 0U;
-	syslog(LOG_WARNING, "failed %s %s on the graphical seat (%u in a row)", what, exchange->name, exchange->count->wrong);
+	if (exchange->command == SESSIOND_COMMAND_SET_PIN)
+		delay = 0U;
+
+	/* A change sessiond confirmed is no guess: confirm.c records it, and it is told at once. */
+	if (exchange->command != SESSIOND_COMMAND_SET_PIN)
+		syslog(LOG_WARNING, "failed %s %s on the graphical seat (%u in a row)", what, exchange->name, exchange->count->wrong);
 	sessiond_log(
 		"SESSIOND %s fail user=%s wrong=%u delay=%u style=%s reason=%s",
 		auth_commands[exchange->command],
@@ -1395,6 +1538,12 @@ auth_reply(
 {
 	char text[SESSIOND_LINE_MAX + 2U];
 	int length;
+
+	/* An exchange of sessiond's own keeps the answer for its owner. */
+	if (exchange->asked) {
+		snprintf(exchange->told, sizeof(exchange->told), "%s", line);
+		return;
+	}
 
 	/* The line and its end, in one write. */
 	length = snprintf(text, sizeof(text), "%s\n", line);

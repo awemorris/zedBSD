@@ -2701,7 +2701,7 @@ signing in, and two others:
 | `REMOVE pin` / `REMOVE fido2 id`, then the current password on the next line | Remove the PIN or a security key of the session user. |
 | `SETOPTIONS key-pin key-touch` (each 0 or 1), then the current password on the next line | Choose whether a sign-in with a key asks the key's PIN, and an unlock its touch. |
 | `SETMETHODS methods` (`password,pin,fido2` or part of it), then the current password on the next line | Choose the sign-in methods of the login and lock screens. |
-| `CHANGE origin what`, `CONFIRM id style`, `GIVE id pin`, `CHANGE CANCEL` | A change of the PIN that sessiond keeps and has confirmed. **Not implemented yet** ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop-not-implemented-yet)). |
+| `CHANGE origin what`, `CONFIRM id style`, `GIVE id pin\|account`, `CHANGE CANCEL` | A change of the PIN that sessiond keeps and has confirmed. `sessiond` answers these; the compositor does not send them yet, so the change is **not implemented yet** ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop-not-implemented-yet)). |
 | `KEYINFO` | What key is there: `KEYINFO count=N`, and for one key its name, whether it has a PIN, the tries left and the PIN's fewest characters. |
 | `KEYPIN set`, then the new PIN on the next line / `KEYPIN change`, then the key's PIN and the new one | Set or change the key's own PIN. |
 | `KEYRESET`, then the current password on the next line | Reset the key: `REPLUG` while it is to be plugged in again, `TOUCH`, then `OK removed=N`. |
