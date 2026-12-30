@@ -293,7 +293,7 @@ static int sheets_policy_url(const char *location, struct wb_buffer *buf, const 
 static int sheets_policy_check_snapshot(struct bind_window *window, struct dom_element *element, const char *location, const char *reached, int quiet, size_t policies, int has_nonce, const char *nonce, int *refused, int *violated, int *by_nonce);
 static int sheets_policy_check(struct bind_window *window, struct dom_element *element, const char *location, const char *reached, int quiet, int *refused, int *violated, int *by_nonce);
 static int sheets_queue_import_violation(struct page *page, struct bind_window *window, const char *location, const char *reached);
-static int sheets_fire_import_violations(struct page *page);
+static int sheets_fire_import_violations(struct vm_cover cover, struct page *page);
 static int sheets_tell_base_policies(struct page *page);
 static int sheets_queue_link_event(struct page *page, struct dom_element *element, const struct page_sheet *entry, int failed);
 static int sheets_rules_refuse(const char *rules, const char *reached, int *refused);
@@ -4712,18 +4712,22 @@ page_style_parsed(
  * Fires the load (or error) event of the links whose sheets arrived since
  * the last styling; a handler may change the document, which styles it again.
  * A layout or a script of the page that styled them in (a geometry or style
- * query) runs no handler: the events wait for page_set_time.
+ * query) runs no handler: the events wait for page_set_time.  A caller that keeps
+ * a cell in no root and no pin gives no cover.
  */
 int
 page_sheets_fire_links(
+	struct vm_cover cover,
 	struct page *page)
 {
 	struct page_link_event *events;
 	struct page_link_event event;
 	struct bind_window *target_window;
 	struct vm_cell *root;
+	vm_value kept_realm;
 	size_t count;
 	size_t skip;
+	size_t mark;
 	int loading;
 	int canceled;
 	int dummy_refused;
@@ -4746,7 +4750,7 @@ page_sheets_fire_links(
 		return error;
 
 	/* Emits queued @import Content-Security-Policy violations before any link events. */
-	error = sheets_fire_import_violations(page);
+	error = sheets_fire_import_violations(cover, page);
 	if (error != 0)
 		return error;
 
@@ -4778,7 +4782,11 @@ page_sheets_fire_links(
 		target_window = event.element->node.document != NULL && event.element->node.document->view != NULL
 		    ? event.element->node.document->view : page->window;
 		if (target_window != NULL && !target_window->detached) {
-			/* Roots the element across violation reporting and event dispatch once popped from link_events. */
+			/* Roots the element across violation reporting and event dispatch once popped from link_events, and its window, which a handler may detach. */
+			mark = vm_pin_enter(page->heap);
+			vm_pin_local(page->heap, &kept_realm);
+			if (target_window->realm->managed)
+				vm_keep(&kept_realm, target_window->realm);
 			root = &event.element->node.cell;
 			error = vm_heap_add_root(page->heap, &root);
 			if (error == 0) {
@@ -4798,18 +4806,19 @@ page_sheets_fire_links(
 					type = event.failed ? "error" : "load";
 					unheard = bind_event_skip(target_window, &event.element->node, type);
 					if (!unheard)
-						error = bind_fire_event(target_window, &event.element->node, type, 0, &canceled);
+						error = bind_fire_event_covered(cover, target_window, &event.element->node, type, 0, &canceled);
 				}
 
 				/* An event nobody hears left no work: its checkpoint is the next event's of the same document, if one follows. */
 				if (!unheard || !sheets_link_event_follows(page, event.element->node.document, count, skip, loading)) {
 					if (error == 0 && !target_window->detached)
-						error = bind_checkpoint(target_window);
+						error = bind_checkpoint_covered(cover, target_window);
 					if (error == 0 && target_window != page->window && page->window != NULL && !page->window->detached)
-						error = bind_checkpoint(page->window);
+						error = bind_checkpoint_covered(cover, page->window);
 				}
 				vm_heap_remove_root(page->heap, &root);
 			}
+			vm_pin_leave(page->heap, mark);
 		}
 		free(event.url);
 		free(event.asked);
@@ -5277,7 +5286,7 @@ sheets_frame_walk(
 	/* Emits queued @import violations before firing frame link events. */
 	*pending = 0;
 	if (mode == SHEETS_FRAME_FIRE) {
-		error = sheets_fire_import_violations(page);
+		error = sheets_fire_import_violations(VM_COVER_NONE, page);
 		if (error != 0)
 			return error;
 	}
@@ -5501,7 +5510,7 @@ page_sheets_frame_fire(
 	int error;
 
 	/* The events queued as the sheets arrived come before the document's own load. */
-	error = page_sheets_fire_links(page);
+	error = page_sheets_fire_links(VM_COVER_NONE, page);
 	if (error != 0 || window->detached)
 		return error;
 
@@ -5833,6 +5842,7 @@ sheets_tell_base_policies(
  */
 static int
 sheets_fire_import_violations(
+	struct vm_cover cover,
 	struct page *page)
 {
 	struct page_sheet_violation *items;
@@ -5862,9 +5872,9 @@ sheets_fire_import_violations(
 			if (error == 0 && !window->detached)
 				error = bind_run_style_violations(window);
 			if (error == 0 && !window->detached)
-				error = bind_checkpoint(window);
+				error = bind_checkpoint_covered(cover, window);
 			if (error == 0 && window != page->window && page->window != NULL && !page->window->detached)
-				error = bind_checkpoint(page->window);
+				error = bind_checkpoint_covered(cover, page->window);
 		}
 		free(violation.location);
 		free(violation.reached);
