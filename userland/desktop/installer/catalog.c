@@ -451,6 +451,14 @@ catalog_records(
 			catalog->license_count++;
 			continue;
 		}
+
+		/* A set-user-ID program: the unit of sudo is kept. */
+		same = strcmp(field[0], "setid");
+		if (same != 0 || count < 3U)
+			continue;
+		same = strcmp(field[2], INST_SUDO);
+		if (same == 0)
+			catalog_copy(catalog->sudo_unit, sizeof(catalog->sudo_unit), field[1]);
 	}
 
 	/* An index without items is not the installer's. */

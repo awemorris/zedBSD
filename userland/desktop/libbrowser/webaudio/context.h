@@ -24,6 +24,7 @@
 #define WEBAUDIO_NEWS_ENDED	1U	/* a source ended */
 #define WEBAUDIO_NEWS_SUSPENDED	2U	/* an offline rendering stopped at a time asked for */
 #define WEBAUDIO_NEWS_COMPLETE	4U	/* an offline rendering is done */
+#define WEBAUDIO_NEWS_SCRIPT	8U	/* a script processor has a block waiting */
 
 struct webaudio_offline;		/* the computing of an offline context (offline.c) */
 

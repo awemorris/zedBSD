@@ -9,7 +9,8 @@
  * Host test of the installer's window as drawn (installer/screens.c, with
  * libkeiland's drawing, text and widgets): pictures of S3, S4 and S8 for a
  * disk whose table cannot be read, a disk of another system and a free
- * space on it, in English and Japanese, at the window's usual size.  The
+ * space on it, and of the user's, the PIN's and the password's pages, in
+ * English and Japanese, at the window's usual size.  The
  * probe is given to the installer as the helper's lines, and the choices are
  * made through the same functions the screens call.  Watched: the texts
  * drawn (that each warning is drawn whole, and that no row's title or detail
@@ -25,6 +26,7 @@
 #include <keiland/keiland_text.h>
 #include <keiland/keiland_theme.h>
 #include <keiland/keiland_tr.h>
+#include <keiland/keiland_ui.h>
 
 #include <errno.h>
 #include <stdarg.h>
@@ -94,8 +96,15 @@ static void test_windows_disk(void);
 static void test_free(void);
 static void test_free_then_damaged(int empty_disk);
 static void test_busy(void);
-static void test_user(void);
-static void test_refusal(const char *pin, const char *pin_again, const char *english, const char *what);
+static void test_pin(void);
+static void test_pin_typing(void);
+static void test_pin_keys(void);
+static void test_pin_back(void);
+static void test_password(void);
+static void test_bad_pin(const char *pin);
+static void test_type_pin(const char *pin);
+static void test_press(const char *name);
+static void test_key(uint32_t code);
 
 /*
  * Runs the pictures in each language and size.
@@ -146,7 +155,7 @@ main(
 			test_free_then_damaged(0);
 			test_free_then_damaged(1);
 			test_busy();
-			test_user();
+			test_pin();
 		}
 		kl_tr_close();
 	}
@@ -311,9 +320,12 @@ test_busy(void)
 	}
 }
 
-/* S7a: the user's fields, the PIN's two entries among them, and the PIN's refusals. */
+/*
+ * S7a without secrets, S7b the PIN on its own page with its keys, S7c the
+ * password on its own, and what S8 says of them.
+ */
 static void
-test_user(void)
+test_pin(void)
 {
 	const struct inst_logged *control;
 	unsigned roots;
@@ -323,16 +335,19 @@ test_user(void)
 	test_start();
 	test_probe_disk("gpt", 5, 1);
 	test_choose_disk();
-	test_to_confirm(0);
+	test_to_confirm(1);
 	inst_show(&test_app, INST_S7A);
 	test_frame();
 	test_report("s7a-user");
-	test_expect_label("s7a-user", "PIN");
-	test_expect_label("s7a-user", "PIN again");
+	control = test_control("user");
+	test_expect(control != NULL, "s7a: the user name's field is drawn");
+	control = test_control("hostname");
+	test_expect(control != NULL, "s7a: the computer's name's field is drawn");
 	control = test_control("pin");
-	test_expect(control != NULL, "s7a: the PIN's field is drawn");
-	control = test_control("pin-again");
-	test_expect(control != NULL, "s7a: the PIN's second field is drawn");
+	test_expect(control == NULL, "s7a: no PIN's field");
+	control = test_control("password");
+	test_expect(control == NULL, "s7a: no password's field");
+
 	/* Root is given no password, so no field of it is drawn. */
 	roots = 0;
 	for (i = 0; i < test_app.drawn_count; i++) {
@@ -342,43 +357,280 @@ test_user(void)
 	}
 	test_expect(roots == 0U, "s7a: no field for root");
 
-	/* Four to six digits, typed twice alike. */
-	test_refusal("4829", "4829", NULL, "s7a: a PIN of four digits is taken");
-	test_refusal("123456", "123456", NULL, "s7a: a PIN of six digits is taken");
-	test_refusal("", "", "The PIN is four to six digits.", "s7a: an empty PIN is refused");
-	test_refusal("123", "123", "The PIN is four to six digits.", "s7a: a PIN of three digits is refused");
-	test_refusal("12a4", "12a4", "The PIN is four to six digits.", "s7a: a PIN with a letter is refused");
-	test_refusal("4829", "4828", "The two PINs differ.", "s7a: two PINs that differ are refused");
-
-	/* The field takes no seventh digit. */
-	kl_field_set(&test_app.pin, "1234567");
-	test_expect(test_app.pin.length == 6U, "s7a: the PIN's field holds six digits at most");
+	/* Next goes to the PIN, which opens empty. */
+	inst_next(&test_app);
+	test_expect(test_app.screen == INST_S7B, "s7a: Next goes to the PIN");
+	test_pin_typing();
+	test_pin_keys();
+	test_pin_back();
+	test_password();
 }
 
-/* Checks what S7a says of the two PINs: english is the reason, or NULL when the answers are taken. */
+/* S7b's two typings: a shape refused, a difference that starts over, a match that goes on. */
 static void
-test_refusal(
-	const char *pin,
-	const char *pin_again,
-	const char *english,
-	const char *what)
+test_pin_typing(void)
 {
+	static const char *const keys[] = {
+		"pin-1", "pin-2", "pin-3", "pin-4", "pin-5", "pin-6", "pin-7", "pin-8", "pin-9", "pin-0", "pin-ok", "pin-erase", "pin-go"
+	};
+	const struct inst_logged *control;
 	const char *reason;
-	int refused;
+	struct kl_rect caret;
+	unsigned i;
+	int wanted;
+
+	test_frame();
+	test_report("s7b-pin");
+	test_expect(test_app.pin.length == 0U && test_app.pin_second == 0, "s7b: opens empty at the first typing");
+	test_expect(test_app.content_height <= test_app.content.height, "s7b: the whole page is seen without scrolling");
+	test_expect(test_app.pin.plain == 1 && test_app.pin.secret == 1, "s7b: the PIN's field is plain and secret");
+	test_expect(test_app.pin_again.plain == 1 && test_app.pin_again.secret == 1, "s7b: the second field too");
+	wanted = kl_ui_text_wanted(test_app.ui, &caret);
+	test_expect(wanted == 0, "s7b: no input method for the PIN");
+	wanted = kl_ui_text_secret(test_app.ui, &caret);
+	test_expect(wanted == 0, "s7b: no keyboard on the screen for the PIN");
+	control = test_control("pin");
+	test_expect(control != NULL, "s7b: the field is drawn");
+	for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+		control = test_control(keys[i]);
+		test_expect(control != NULL, "s7b: each key is drawn");
+	}
+
+	/* Next is always faded, with no reason. */
+	control = test_control("next");
+	test_expect(control != NULL && !control->enabled, "s7b: Next is faded");
+	reason = inst_next_refusal(&test_app);
+	test_expect(reason != NULL && reason[0] == '\0', "s7b: Next has no reason");
+
+	/* Shapes that are refused: the field is empty again and the page says why. */
+	test_bad_pin("");
+	test_bad_pin("123");
+	test_bad_pin("12a4");
+
+	/* A first typing that holds: the second one, empty. */
+	test_type_pin("4829");
+	test_expect(test_app.screen == INST_S7B && test_app.pin_second == 1, "s7b: the second typing follows");
+	test_expect(test_app.pin_again.length == 0U, "s7b: the second typing starts empty");
+	test_frame();
+	test_report("s7b-pin-again");
+	test_expect_label("s7b-pin-again", "Type it once more.");
+	test_expect_words("s7b-pin-again", "The same digits again");
+
+	/* A second typing that differs: back to the first, both empty. */
+	test_type_pin("4828");
+	test_expect(test_app.screen == INST_S7B && test_app.pin_second == 0, "s7b: a difference goes back to the first typing");
+	test_expect(test_app.pin.length == 0U && test_app.pin_again.length == 0U, "s7b: both are empty after a difference");
+	test_frame();
+	test_report("s7b-pin-differ");
+	test_expect_label("s7b-pin-differ", "The two do not match. Choose again.");
+}
+
+/* S7b typed with the keys on the screen, with real presses, and with the computer's keyboard. */
+static void
+test_pin_keys(void)
+{
 	int same;
 
-	kl_field_set(&test_app.pin, pin);
-	kl_field_set(&test_app.pin_again, pin_again);
-	reason = NULL;
-	refused = inst_user_refusal(&test_app, &reason);
-	if (english == NULL) {
-		test_expect(refused == 0, what);
-		return;
-	}
+	/* Digits press into the field; a seventh is not taken. */
+	inst_show(&test_app, INST_S7A);
+	inst_next(&test_app);
+	test_frame();
+	test_press("pin-4");
+	test_press("pin-8");
+	test_press("pin-2");
+	test_press("pin-9");
+	same = strcmp(test_app.pin.text, "4829");
+	test_expect(same == 0, "s7b: the keys type the digits");
+
+	/* The field keeps the keyboard after a key on the screen. */
+	test_key(2U);
+	same = strcmp(test_app.pin.text, "48291");
+	test_expect(same == 0, "s7b: the computer's keyboard types after a key on the screen");
+	test_press("pin-2");
+	test_press("pin-3");
+	test_press("pin-4");
+	test_expect(test_app.pin.length == 6U, "s7b: no seventh digit");
+	test_press("pin-erase");
+	test_press("pin-erase");
+	same = strcmp(test_app.pin.text, "4829");
+	test_expect(same == 0, "s7b: erase takes the last digit");
+
+	/* OK ends the first typing; the arrow ends the second. */
+	test_press("pin-ok");
+	test_expect(test_app.pin_second == 1, "s7b: OK ends a typing");
+	test_press("pin-4");
+	test_press("pin-8");
+	test_press("pin-2");
+	test_press("pin-9");
+	test_press("pin-go");
+	test_expect(test_app.screen == INST_S7C, "s7b: the arrow ends the second typing");
+
+	/* Enter in the field ends a typing too. */
+	inst_show(&test_app, INST_S7A);
+	inst_next(&test_app);
+	test_frame();
+	test_key(5U);
+	test_key(9U);
+	test_key(3U);
+	test_key(10U);
+	same = strcmp(test_app.pin.text, "4829");
+	test_expect(same == 0, "s7b: the computer's keyboard types from the start");
+	test_key(KL_KEY_ENTER);
+	test_expect(test_app.pin_second == 1, "s7b: Enter ends a typing");
+}
+
+/* Back from each step of S7b and S7c, and the PIN typed again. */
+static void
+test_pin_back(void)
+{
+	/* From the second typing to the first, then to S7a. */
+	inst_show(&test_app, INST_S7A);
+	inst_next(&test_app);
+	test_type_pin("4829");
+	inst_back(&test_app);
+	test_expect(test_app.screen == INST_S7B && test_app.pin_second == 0, "s7b: Back from the second typing");
+	test_expect(test_app.pin.length == 0U, "s7b: the first typing is empty again");
+	inst_back(&test_app);
+	test_expect(test_app.screen == INST_S7A, "s7b: Back from the first typing");
+
+	/* From S7c to the first typing, which starts empty. */
+	inst_next(&test_app);
+	test_type_pin("4829");
+	test_type_pin("4829");
+	test_expect(test_app.screen == INST_S7C, "s7b: a match goes to the password");
+	inst_back(&test_app);
+	test_expect(test_app.screen == INST_S7B && test_app.pin_second == 0, "s7c: Back goes to the PIN");
+	test_expect(test_app.pin.length == 0U && test_app.pin_again.length == 0U, "s7c: the PIN is typed again");
+	test_type_pin("4829");
+	test_type_pin("4829");
+}
+
+/* S7c, S8's words of the sign-in and root, and the secrets forgotten once sent. */
+static void
+test_password(void)
+{
+	const struct inst_logged *control;
+	const char *reason;
+	int same;
+
+	kl_field_set(&test_app.password, "");
+	kl_field_set(&test_app.password_again, "");
+	test_frame();
+	test_report("s7c-password");
+	control = test_control("password");
+	test_expect(control != NULL, "s7c: the password's field is drawn");
+	control = test_control("password-again");
+	test_expect(control != NULL, "s7c: the second field is drawn");
+	control = test_control("next");
+	test_expect(control != NULL && !control->enabled, "s7c: Next waits for the password");
+	reason = inst_next_refusal(&test_app);
 	same = 1;
 	if (reason != NULL)
-		same = strcmp(reason, kl_tr(english));
-	test_expect(refused != 0 && same == 0, what);
+		same = strcmp(reason, kl_tr("Type a password for the user."));
+	test_expect(same == 0, "s7c: an empty password is refused");
+	kl_field_set(&test_app.password, "alice123");
+	kl_field_set(&test_app.password_again, "alice124");
+	reason = inst_next_refusal(&test_app);
+	same = 1;
+	if (reason != NULL)
+		same = strcmp(reason, kl_tr("The user's two passwords differ."));
+	test_expect(same == 0, "s7c: two passwords that differ are refused");
+	kl_field_set(&test_app.password_again, "alice123");
+	inst_next(&test_app);
+	test_expect(test_app.screen == INST_S8, "s7c: Next goes to Confirm");
+	test_frame();
+	test_report("s8-signin");
+	test_expect_label("s8-signin", "Sign-in");
+	test_expect_words("s8-signin", "PIN and a password");
+	test_expect_label("s8-signin", "Root");
+	test_expect_words("s8-signin", "Locked. Use sudo.");
+
+	/* A system without sudo gives root the user's password. */
+	test_app.catalog.sudo_unit[0] = '\0';
+	test_frame();
+	test_expect_words("s8-signin", "The user's password");
+	(void)snprintf(test_app.catalog.sudo_unit, sizeof(test_app.catalog.sudo_unit), "%s", test_app.catalog.unit[0].name);
+
+	/* Back keeps what was typed. */
+	inst_back(&test_app);
+	test_expect(test_app.screen == INST_S7C, "s8: Back goes to the password");
+	same = strcmp(test_app.password.text, "alice123");
+	test_expect(same == 0, "s8: the password stays typed");
+
+	/* The request sent forgets the PIN and the password; a new attempt types the PIN again. */
+	inst_next(&test_app);
+	test_app.erase_agreed = 1;
+	inst_next(&test_app);
+	inst_dialog_answer(&test_app, 0);
+	test_expect(test_app.screen == INST_S9, "s8: the installation starts");
+	test_expect(test_app.pin.length == 0U && test_app.password.length == 0U, "s9: the secrets are gone");
+	test_expect(test_app.pin.plain == 1 && test_app.pin.secret == 1, "s9: the PIN's field stays plain and secret");
+	inst_start_over(&test_app);
+	inst_show(&test_app, INST_S7A);
+	inst_next(&test_app);
+	test_expect(test_app.screen == INST_S7B && test_app.pin_second == 0, "start over: the PIN from the first typing");
+	test_expect(test_app.pin.length == 0U && test_app.pin.plain == 1, "start over: the PIN's field is empty and plain");
+}
+
+/* A first typing of a shape S7b refuses. */
+static void
+test_bad_pin(
+	const char *pin)
+{
+	kl_field_set(&test_app.pin, pin);
+	inst_pin_submit(&test_app);
+	test_expect(test_app.screen == INST_S7B && test_app.pin_second == 0, "s7b: a bad shape stays on the first typing");
+	test_expect(test_app.pin.length == 0U, "s7b: a bad shape empties the field");
+	test_frame();
+	test_report("s7b-pin-shape");
+	test_expect_label("s7b-pin-shape", "Use four to six digits.");
+}
+
+/* Puts digits in the field of the typing S7b is on, and ends it. */
+static void
+test_type_pin(
+	const char *pin)
+{
+	struct kl_field *field;
+
+	field = &test_app.pin;
+	if (test_app.pin_second)
+		field = &test_app.pin_again;
+	kl_field_set(field, pin);
+	inst_pin_submit(&test_app);
+}
+
+/* Presses the middle of a control of the last frame with the pointer, and draws the frames that carry it out. */
+static void
+test_press(
+	const char *name)
+{
+	const struct inst_logged *control;
+	double x;
+	double y;
+
+	control = test_control(name);
+	if (control == NULL) {
+		test_expect(0, name);
+		return;
+	}
+	x = (double)(control->rect.x + control->rect.width / 2);
+	y = (double)(control->rect.y + control->rect.height / 2);
+	(void)kl_ui_pointer_motion(test_app.ui, x, y);
+	test_frame();
+	(void)kl_ui_pointer_button(test_app.ui, 1, test_now);
+	test_frame();
+	(void)kl_ui_pointer_button(test_app.ui, 0, test_now);
+	test_frame();
+}
+
+/* A key of the computer's keyboard, and the frames that carry it out. */
+static void
+test_key(
+	uint32_t code)
+{
+	(void)kl_ui_key(test_app.ui, code, 1, 0U);
+	test_frame();
 }
 
 /* The window and the installer as the program sets them up, then the first screens' data. */
@@ -448,6 +700,7 @@ test_start(void)
 	}
 	test_app.catalog.unit_count = i;
 	test_app.catalog.item_count = i;
+	(void)snprintf(test_app.catalog.sudo_unit, sizeof(test_app.catalog.sudo_unit), "%s", items[0].unit);
 	test_app.catalog.read = 1;
 	inst_catalog_choose(&test_app.catalog);
 	test_app.license_agreed = 1;

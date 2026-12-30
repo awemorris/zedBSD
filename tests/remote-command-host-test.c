@@ -73,12 +73,14 @@ static char command_path[PATH_MAX];
 static char daemon_path[PATH_MAX];
 static char everything[1U << 20];	/* all that the command ever said */
 static size_t everything_length;
+static const char *terminal_password;	/* given to a command on a terminal on descriptor 5 */
 
 static void expect(const char *what, int good);
 static void expect_status(const char *what, const struct outcome *outcome, int status);
 static void expect_has(const char *what, const char *text, const char *part);
 static void expect_lacks(const char *what, const char *text, const char *part);
 static void expect_text(const char *what, const char *got, const char *want);
+static void expect_number(const char *what, long got, long want);
 static int64_t now_ms(void);
 static void pause_ms(int milliseconds);
 static void home_path(const struct home *home, const char *below, char *path);
@@ -106,6 +108,7 @@ static void test_refusals(struct home *home);
 static void test_remove(struct home *home);
 static void test_broken(const char *base);
 static void test_start_delays(const char *base);
+static void test_shares(struct home *home);
 
 int
 main(
@@ -131,6 +134,7 @@ main(
 	test_terminal(&home);
 	test_refusals(&home);
 	test_remove(&home);
+	test_shares(&home);
 	stop(&home);
 	scan_tree(&home, "");
 	test_broken(argv[1]);
@@ -190,6 +194,18 @@ expect_lacks(
 	if (strstr(text, part) == NULL)
 		return;
 	fprintf(stderr, "FAIL: %s: \"%s\" has \"%s\"\n", what, text, part);
+	failures++;
+}
+
+static void
+expect_number(
+	const char *what,
+	long got,
+	long want)
+{
+	if (got == want)
+		return;
+	fprintf(stderr, "FAIL: %s: %ld, not %ld\n", what, got, want);
 	failures++;
 }
 
@@ -527,6 +543,7 @@ run_terminal(
 	int argument;
 	int index;
 	int echo;
+	int pipes[2] = { -1, -1 };
 	pid_t pid;
 	pid_t ended;
 
@@ -547,6 +564,13 @@ run_terminal(
 		expect("a terminal is made", 0);
 		return;
 	}
+	if (terminal_password != NULL) {
+		expect("a pipe is made", pipe(pipes) == 0);
+		written = write(pipes[1], terminal_password, strlen(terminal_password));
+		written = write(pipes[1], "\n", 1);
+		(void)written;
+		close(pipes[1]);
+	}
 	pid = fork();
 	if (pid == 0) {
 		child_environment(home);
@@ -557,10 +581,14 @@ run_terminal(
 		dup2(slave, 2);
 		close(master);
 		close(slave);
+		if (pipes[0] >= 0)
+			dup2(pipes[0], 5);
 		execv(command_path, arguments);
 		_exit(127);
 	}
 
+	if (pipes[0] >= 0)
+		close(pipes[0]);
 	used = 0;
 	seen = 0;
 	index = 0;
@@ -1071,4 +1099,333 @@ test_start_delays(
 		}
 		stop(&homes[index]);
 	}
+}
+
+/* How often a part is in a text. */
+static int
+count_of(
+	const char *text,
+	const char *part)
+{
+	const char *at;
+	int count;
+
+	count = 0;
+	for (at = strstr(text, part); at != NULL; at = strstr(at + 1, part))
+		count++;
+	return count;
+}
+
+/* A command on a terminal of its own that is left at a prompt. */
+struct held {
+	pid_t pid;
+	int master;
+};
+
+static void
+held_start(
+	struct home *home,
+	struct held *held,
+	const char *prompt,
+	const char *name)
+{
+	char *arguments[4];
+	char text[1024];
+	struct pollfd descriptor;
+	int64_t end;
+	size_t used;
+	ssize_t length;
+	int slave;
+
+	arguments[0] = command_path;
+	arguments[1] = "connect";
+	arguments[2] = (char *)name;
+	arguments[3] = NULL;
+	held->pid = 0;
+	if (openpty(&held->master, &slave, NULL, NULL, NULL) != 0) {
+		expect("a terminal is made", 0);
+		return;
+	}
+	held->pid = fork();
+	if (held->pid == 0) {
+		child_environment(home);
+		setsid();
+		ioctl(slave, TIOCSCTTY, 0);
+		dup2(slave, 0);
+		dup2(slave, 1);
+		dup2(slave, 2);
+		close(held->master);
+		close(slave);
+		execv(command_path, arguments);
+		_exit(127);
+	}
+	close(slave);
+
+	used = 0;
+	text[0] = '\0';
+	end = now_ms() + 30000;
+	while (strstr(text, prompt) == NULL && now_ms() < end) {
+		tend(home);
+		descriptor.fd = held->master;
+		descriptor.events = POLLIN;
+		descriptor.revents = 0;
+		if (poll(&descriptor, 1, 10) > 0 && used + 1U < sizeof(text)) {
+			length = read(held->master, text + used, sizeof(text) - 1U - used);
+			if (length > 0) {
+				used += (size_t)length;
+				text[used] = '\0';
+			}
+		}
+	}
+	expect("the other command asks", strstr(text, prompt) != NULL);
+	heard(text, used);
+}
+
+static void
+held_end(
+	struct home *home,
+	struct held *held,
+	const char *send,
+	int status)
+{
+	char text[1024];
+	struct pollfd descriptor;
+	int64_t end;
+	ssize_t length;
+	ssize_t written;
+	pid_t ended;
+	int wait_status;
+
+	written = write(held->master, send, strlen(send));
+	(void)written;
+	end = now_ms() + 30000;
+	wait_status = 0;
+	for (;;) {
+		tend(home);
+		descriptor.fd = held->master;
+		descriptor.events = POLLIN;
+		descriptor.revents = 0;
+		if (poll(&descriptor, 1, 10) > 0) {
+			length = read(held->master, text, sizeof(text));
+			if (length > 0)
+				heard(text, (size_t)length);
+		}
+		ended = waitpid(held->pid, &wait_status, WNOHANG);
+		if (ended == held->pid)
+			break;
+		if (now_ms() > end) {
+			kill(held->pid, SIGKILL);
+			waitpid(held->pid, &wait_status, 0);
+			break;
+		}
+	}
+	expect("the other command ends", WIFEXITED(wait_status) && WEXITSTATUS(wait_status) == status);
+	close(held->master);
+}
+
+/* Nothing of the name is in the list of servers. */
+static void
+expect_unsaved(
+	const struct home *home,
+	const char *part)
+{
+	static char text[TEXT_SIZE];
+
+	read_list(home, text, sizeof(text));
+	expect_lacks("nothing is saved", text, part);
+}
+
+/* add of an SMB server without a share: the list, the pick and the connection. */
+static void
+test_shares(
+	struct home *home)
+{
+	static struct outcome out;
+	static char want[TEXT_SIZE];
+	static char text[TEXT_SIZE];
+	static const struct step picked[] = {
+		{ "Password for tester@secretsmb: ", PASSWORD "\n", 0 },
+		{ "Folder to open (1-2): ", "2\n", 1 }
+	};
+	static const struct step again[] = {
+		{ "Password for tester@secretsmbagain: ", "wrong\n", 0 },
+		{ "That was not right.\r\nPassword for tester@secretsmbagain: ", PASSWORD "\n", 0 },
+		{ "Folder to open (1-2): ", "1\n", 1 }
+	};
+	static const struct step asked[] = {
+		{ "Folder to open (1-2): ", "3\n", 1 },
+		{ "Type a number from 1 to 2: ", "x\n", 1 },
+		{ "Type a number from 1 to 2: ", "0\n", 1 },
+		{ "Type a number from 1 to 2: ", "\n", 1 },
+		{ "Type a number from 1 to 2: ", "-1\n", 1 },
+		{ "Type a number from 1 to 2: ", "1\n", 1 }
+	};
+	static const struct step ended[] = {
+		{ "Folder to open (1-2): ", "\x04", 1 }
+	};
+	static const struct step interrupted[] = {
+		{ "Folder to open (1-2): ", "1\x03", 1 }
+	};
+	static const struct step unsigned_in[] = {
+		{ "Password for tester@secretsmbend: ", "\x04", 0 }
+	};
+	static const struct step one[] = {
+		{ "Folder to open (1-1): ", "1\n", 1 }
+	};
+	static const struct step two[] = {
+		{ "Folder to open (1-2): ", "1\n", 1 }
+	};
+	static const struct step many[] = {
+		{ "Folder to open (1-12): ", "12\n", 1 }
+	};
+	struct held held;
+
+	/* A typed password is typed once, for the list and for the connection. */
+	run_terminal(home, &out, picked, 2, "add", "smb://tester@secretsmb", "--no-remember", NULL);
+	expect_status("a picked share", &out, 0);
+	snprintf(want, sizeof(want),
+		 "Password for tester@secretsmb: \r\nShared folders on secretsmb:\r\n  1  Documents   Family papers\r\n  2  Photos\r\n"
+		 "Folder to open (1-2): 2\r\nConnecting to Photos...\r\nConnected: %s/Servers/Photos\r\n", home->path);
+	expect_text("what is said", out.out, want);
+	read_list(home, text, sizeof(text));
+	expect_has("the share is saved", text, "\"place\": \"Photos\"");
+	run(home, &out, NULL, "remove", "Photos", NULL);
+	expect_status("remove it", &out, 0);
+
+	/* A wrong password is asked again, and only then. */
+	run_terminal(home, &out, again, 3, "add", "smb://tester@secretsmbagain", "--no-remember", NULL);
+	expect_status("wrong then right", &out, 0);
+	expect_number("two password questions", count_of(out.out, "Password for"), 2);
+	expect_has("connected", out.out, "Connected: ");
+	run(home, &out, NULL, "remove", "Documents", NULL);
+	expect_status("remove it", &out, 0);
+
+	/* A password by a descriptor serves the list and the connection. */
+	terminal_password = PASSWORD;
+	run_terminal(home, &out, two, 1, "add", "smb://tester@secretsmbfd", "--no-remember", "--password-fd", "5", NULL);
+	terminal_password = NULL;
+	expect_status("a descriptor's password", &out, 0);
+	expect_lacks("nothing is asked", out.out, "Password for");
+	expect_has("connected", out.out, "Connected: ");
+	run(home, &out, NULL, "remove", "Documents", NULL);
+	expect_status("remove it", &out, 0);
+
+	/* What is not a number of the list is asked again. */
+	run_terminal(home, &out, asked, 6, "add", "smb://tester@opensmbasked", NULL);
+	expect_status("a number at last", &out, 0);
+	expect_has("the first folder", out.out, "Connecting to Documents...");
+	run(home, &out, NULL, "remove", "Documents", NULL);
+	expect_status("remove it", &out, 0);
+
+	run_terminal(home, &out, ended, 1, "add", "smb://tester@opensmbd", NULL);
+	expect_status("the end of input", &out, 1);
+	expect_has("canceled", out.out, "remotefiles: The connection was canceled.");
+	expect_unsaved(home, "opensmbd");
+	run_terminal(home, &out, interrupted, 1, "add", "smb://tester@opensmbc", NULL);
+	expect_status("SIGINT at the prompt", &out, 128 + SIGINT);
+	expect_unsaved(home, "opensmbc");
+
+	run_terminal(home, &out, unsigned_in, 1, "add", "smb://tester@secretsmbend", NULL);
+	expect_status("the end of input at the password", &out, 1);
+	expect_has("canceled", out.out, "remotefiles: The connection was canceled.");
+	expect_lacks("no list", out.out, "Shared folders");
+	expect_unsaved(home, "secretsmbend");
+
+	run_terminal(home, &out, one, 1, "add", "smb://tester@openlockx", NULL);
+	expect_status("a share that may not be opened", &out, 1);
+	expect_has("saved", out.out, "Saved \"Locked\", but it is not connected.");
+	expect_has("why", out.out, "remotefiles: The server does not let you open this folder.");
+	run(home, &out, NULL, "remove", "Locked", NULL);
+	expect_status("remove it", &out, 0);
+
+	/* The names' column is as wide as the widest, in columns, and the server's controls do not reach the terminal. */
+	run_terminal(home, &out, NULL, 0, "add", "smb://tester@openwide", "--no-connect", NULL);
+	expect_status("--no-connect needs a share", &out, 2);
+
+	run_terminal(home, &out, two, 1, "add", "smb://tester@openwide", NULL);
+	expect_status("a Japanese share", &out, 0);
+	expect_has("aligned", out.out, "Shared folders on openwide:\r\n  1  \xe5\x86\x99\xe7\x9c\x9f    family\r\n  2  Music   x ]0;y ?\r\nFolder to open (1-2): ");
+	expect_lacks("no escape", out.out, "\x1b");
+	expect_lacks("no bell", out.out, "\x07");
+	expect_has("connected", out.out, "/Servers/\xe5\x86\x99\xe7\x9c\x9f\r\n");
+	run(home, &out, NULL, "remove", "\xe5\x86\x99\xe7\x9c\x9f", NULL);
+	expect_status("remove it", &out, 0);
+
+	run_terminal(home, &out, ended, 1, "add", "smb://tester@openlong", NULL);
+	expect_has("a long name is not padded past 32", out.out,
+		   "  1  abcdefghijabcdefghijabcdefghijabcdefghij   one\r\n  2  ab                                 two\r\n");
+
+	run_terminal(home, &out, many, 1, "add", "smb://tester@openmany", NULL);
+	expect_status("the twelfth", &out, 0);
+	expect_has("numbers aligned", out.out, "\r\n   1  s01\r\n");
+	expect_has("the last", out.out, "\r\n  12  s12\r\n");
+	run(home, &out, NULL, "remove", "s12", NULL);
+	expect_status("remove it", &out, 0);
+
+	/* A share in the URL is connected without a list, as before. */
+	run(home, &out, NULL, "add", "smb://tester@openshares/Photos", "--name", "direct", NULL);
+	expect_status("a share in the URL", &out, 0);
+	expect_has("connected", out.out, "Connected: ");
+	home_read(home, "opens", text, sizeof(text));
+	expect_has("opened for the share", text, "open openshares [Photos]\n");
+	expect_lacks("no test", text, "open openshares []\n");
+	run(home, &out, NULL, "remove", "direct", NULL);
+	expect_status("remove it", &out, 0);
+
+	/* Only the questions of the test are answered. */
+	run(home, &out, NULL, "add", "sftp://tester@secretother", "--name", "other", "--no-connect", NULL);
+	expect_status("another server", &out, 0);
+	held_start(home, &held, "Password for tester@secretother: ", "other");
+	run_terminal(home, &out, two, 1, "add", "smb://tester@openbusy", NULL);
+	expect_status("add beside another question", &out, 0);
+	expect_lacks("the other's question is not shown", out.out, "secretother");
+	expect_lacks("nor any password", out.out, "Password for");
+	held_end(home, &held, "\x04", 1);
+	run(home, &out, NULL, "remove", "Documents", NULL);
+	expect_status("remove it", &out, 0);
+	run(home, &out, NULL, "remove", "other", NULL);
+	expect_status("remove it", &out, 0);
+
+	/* Without a terminal the list is printed and nothing is saved. */
+	run(home, &out, NULL, "add", "smb://tester@openlist", NULL);
+	expect_status("without a terminal", &out, 1);
+	expect_text("the list", out.out, "Documents\tFamily papers\nPhotos\t\n");
+	expect_text("how to add one", out.err, "remotefiles: Give its name: smb://tester@openlist/NAME\n");
+	expect_unsaved(home, "openlist");
+	run(home, &out, PASSWORD, "add", "smb://tester@secretlist", "--password-fd", "5", NULL);
+	expect_status("with a descriptor", &out, 1);
+	expect_text("the list", out.out, "Documents\tFamily papers\nPhotos\t\n");
+	run(home, &out, "wrong", "add", "smb://tester@secretlistbad", "--password-fd", "5", NULL);
+	expect_status("a wrong password", &out, 1);
+	expect_has("not right", out.err, "remotefiles: The user name or the password is not right.");
+	expect_text("no list", out.out, "");
+	run(home, &out, NULL, "add", "smb://tester@secretnolist", NULL);
+	expect_status("nobody to ask", &out, 1);
+	expect_text("needs an answer", out.err, "remotefiles: signing in to \"secretnolist\" needs your answer. Run this command in a terminal.\n");
+	expect_unsaved(home, "secretnolist");
+
+	run(home, &out, NULL, "add", "smb://tester@openmore", NULL);
+	expect_status("more than are told", &out, 1);
+	expect_number("256 lines", count_of(out.out, "\n"), 256);
+	expect_has("there are more", out.err, "remotefiles: Not all shared folders are shown.\n");
+
+	/* Nothing to list, or not told. */
+	run(home, &out, NULL, "add", "smb://tester@openempty", NULL);
+	expect_status("no shares", &out, 1);
+	expect_text("none", out.err, "remotefiles: \"openempty\" has no shared folders to show. Give its name: smb://tester@openempty/NAME\n");
+	run(home, &out, NULL, "add", "smb://opendeny", NULL);
+	expect_status("refused", &out, 1);
+	expect_text("refused", out.err, "remotefiles: The server does not let you open this folder.\nremotefiles: Give its name: smb://opendeny/NAME\n");
+	run(home, &out, NULL, "add", "smb://tester@opencannot", NULL);
+	expect_status("cannot list", &out, 1);
+	expect_text("cannot list", out.err, "remotefiles: The connection did not work.\nremotefiles: Give its name: smb://tester@opencannot/NAME\n");
+	run(home, &out, NULL, "add", "smb://tester@err-guest", NULL);
+	expect_status("a guest only", &out, 1);
+	expect_text("a guest only", out.err,
+		    "remotefiles: err-guest does not know the name \"tester\", but it lets guests in.\nremotefiles: (guest: x)\n");
+	run(home, &out, NULL, "add", "smb://openshares", "--no-connect", NULL);
+	expect_status("--no-connect", &out, 2);
+	expect_has("needs the name", out.err, "--no-connect needs the name of the shared folder (smb://openshares/NAME).");
+	expect_unsaved(home, "openempty");
+	expect_unsaved(home, "opendeny");
 }
