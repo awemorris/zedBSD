@@ -91,6 +91,7 @@ static int scope_reference(struct js_compiler *compiler, struct js_scope *scope,
 static int scope_has_own_arguments(const struct js_function_info *info);
 static void scope_arrow_this(struct js_compiler *compiler, struct js_scope *scope);
 static void scope_arrow_home(struct js_compiler *compiler, struct js_scope *scope);
+static void scope_arrow_super(struct js_compiler *compiler, struct js_scope *scope);
 static void scope_meta_property(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 static void scope_visit_class(struct js_compiler *compiler, struct js_scope *scope, struct js_node *node);
 static struct js_node *scope_default_constructor(struct js_compiler *compiler, struct js_node *node);
@@ -126,6 +127,18 @@ static uint32_t scope_record_units(const struct js_function_compiler *fc, const 
  */
 const uint16_t js_this_name[JS_THIS_NAME_LENGTH] = {
 	'#', 't', 'h', 'i', 's', '.', 'v', 'a', 'l', 'u', 'e'
+};
+
+/*
+ * The hidden bindings of a derived class's constructor that the super(...)
+ * calls of its arrow functions read: "#super.callee" and "#super.fields".
+ * Constants for the life of the program.
+ */
+const uint16_t js_super_callee_name[JS_SUPER_CALLEE_NAME_LENGTH] = {
+	'#', 's', 'u', 'p', 'e', 'r', '.', 'c', 'a', 'l', 'l', 'e', 'e'
+};
+const uint16_t js_super_fields_name[JS_SUPER_FIELDS_NAME_LENGTH] = {
+	'#', 's', 'u', 'p', 'e', 'r', '.', 'f', 'i', 'e', 'l', 'd', 's'
 };
 
 /*
@@ -1263,6 +1276,10 @@ scope_visit(
 		/* A direct eval sees every name around it; then the callee and arguments as any call's. */
 		if (js_is_direct_eval(node))
 			scope_direct_eval(compiler, scope, node);
+
+		/* An arrow function's super(...) needs what the constructor around it keeps. */
+		if (node->first != NULL && node->first->kind == JS_NODE_SUPER)
+			scope_arrow_super(compiler, scope);
 		break;
 	case JS_NODE_BINARY:
 	case JS_NODE_LOGICAL:
@@ -2388,6 +2405,39 @@ scope_arrow_home(
 	scope_declare(compiler, owner->scope, js_home_name, JS_HOME_NAME_LENGTH, JS_BINDING_HOME);
 	scope_reference(compiler, scope, js_home_name, JS_HOME_NAME_LENGTH);
 	scope_arrow_this(compiler, scope);
+}
+
+/*
+ * Gives an arrow function what super(...) needs of the constructor around it:
+ * that constructor keeps its function, its instance fields' function, its
+ * new.target and its this in hidden bindings, which the arrow's call
+ * captures.
+ */
+static void
+scope_arrow_super(
+	struct js_compiler *compiler,
+	struct js_scope *scope)
+{
+	struct js_function_info *owner;
+
+	/* A constructor's own super(...) needs nothing. */
+	owner = scope->function;
+	if (owner->program || (owner->node->flags & JS_FLAG_ARROW) == 0U)
+		return;
+
+	/* The constructor: the nearest function around it that is not an arrow function. */
+	while (!owner->program && (owner->node->flags & JS_FLAG_ARROW) != 0U)
+		owner = owner->parent;
+
+	/* Its hidden bindings, which the arrow's call captures. */
+	scope_declare(compiler, owner->scope, js_super_callee_name, JS_SUPER_CALLEE_NAME_LENGTH, JS_BINDING_SUPER_CALLEE);
+	scope_reference(compiler, scope, js_super_callee_name, JS_SUPER_CALLEE_NAME_LENGTH);
+	scope_declare(compiler, owner->scope, js_super_fields_name, JS_SUPER_FIELDS_NAME_LENGTH, JS_BINDING_SUPER_FIELDS);
+	scope_reference(compiler, scope, js_super_fields_name, JS_SUPER_FIELDS_NAME_LENGTH);
+	scope_declare(compiler, owner->scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, JS_BINDING_NEW_TARGET);
+	scope_reference(compiler, scope, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH);
+	scope_declare(compiler, owner->scope, js_this_name, JS_THIS_NAME_LENGTH, JS_BINDING_THIS);
+	scope_reference(compiler, scope, js_this_name, JS_THIS_NAME_LENGTH);
 }
 
 /*

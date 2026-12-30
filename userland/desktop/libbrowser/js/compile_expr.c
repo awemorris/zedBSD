@@ -84,8 +84,11 @@ static uint32_t expr_arguments(struct js_function_compiler *fc, struct js_node *
 static struct js_node *expr_unwrap(struct js_node *node);
 static void expr_template(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_this(struct js_function_compiler *fc, uint32_t target);
+static void expr_raw_this(struct js_function_compiler *fc, uint32_t target);
+static int expr_binds_super(const struct js_function_compiler *fc);
 static void expr_home(struct js_function_compiler *fc, const struct js_node *node, uint32_t target);
 static void expr_super_call(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static void expr_super_call_shared(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_new_target(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_class_method(struct js_function_compiler *fc, struct js_node *member, uint32_t constructor, uint32_t prototype);
 static void expr_private_names(struct js_function_compiler *fc, struct js_node *class_node);
@@ -1051,6 +1054,33 @@ js_store_target(
 	fc->temp_top = mark;
 }
 
+/*
+ * Puts the this of a constructor whose arrow functions call super(...) in
+ * its frame: those calls bind the hidden binding, which the frame does not
+ * see until this copies it there, before an instruction that reads this
+ * from the frame.
+ */
+void
+js_sync_this(
+	struct js_function_compiler *fc)
+{
+	uint32_t mark;
+	uint32_t value;
+	int binds;
+
+	/* Only such a constructor. */
+	binds = expr_binds_super(fc);
+	if (!binds)
+		return;
+
+	/* The hidden this, the empty value while none is bound. */
+	mark = fc->temp_top;
+	value = js_temp(fc);
+	expr_raw_this(fc, value);
+	js_emit1(fc, VM_OP_BIND_THIS, value);
+	fc->temp_top = mark;
+}
+
 /* Reads this: an arrow function's is the one of the function around it (its hidden binding). */
 static void
 expr_this(
@@ -1063,8 +1093,45 @@ expr_this(
 		return;
 	}
 
-	/* Any other function its own. */
+	/* Any other function its own (which its arrow functions' super(...) may have bound). */
+	js_sync_this(fc);
 	js_emit1(fc, VM_OP_LOAD_THIS, target);
+}
+
+/* Reads the hidden this, the empty value included (this not bound yet), with no check. */
+static void
+expr_raw_this(
+	struct js_function_compiler *fc,
+	uint32_t target)
+{
+	struct js_binding *binding;
+	uint32_t hops;
+
+	/* The binding, which the scope pass declared where super(...) is called. */
+	binding = js_scope_resolve(fc, js_this_name, JS_THIS_NAME_LENGTH, &hops);
+	if (binding->in_env)
+		js_emit4(fc, VM_OP_GET_ENV, target, fc->env_register, hops, binding->location);
+	else
+		js_emit2(fc, VM_OP_MOV, target, binding->location);
+}
+
+/* Tells whether a function is a constructor whose arrow functions call super(...), which bind its this for it. */
+static int
+expr_binds_super(
+	const struct js_function_compiler *fc)
+{
+	const struct js_binding *binding;
+
+	/* An arrow function and a program have no constructor's this of their own. */
+	if (fc->info->program || (fc->info->node->flags & JS_FLAG_ARROW) != 0U)
+		return 0;
+
+	/* The function's own hidden binding of itself, which the scope pass declares for such a super(...). */
+	for (binding = fc->info->scope->bindings; binding != NULL; binding = binding->next) {
+		if (binding->kind == JS_BINDING_SUPER_CALLEE)
+			return 1;
+	}
+	return 0;
 }
 
 /* Reads the home object for super: a method's own, or for an arrow function the method's around it. */
@@ -1111,7 +1178,13 @@ expr_super_call(
 	uint32_t hops;
 	int spread;
 
-	/* Only a derived class's constructor itself (an arrow function's super call comes later). */
+	/* An arrow function's call, and that of a constructor whose arrow functions call too, goes through the hidden bindings. */
+	if (!fc->info->program && ((fc->info->node->flags & JS_FLAG_ARROW) != 0U || expr_binds_super(fc))) {
+		expr_super_call_shared(fc, node, target);
+		return;
+	}
+
+	/* Else only a derived class's constructor itself. */
 	if (fc->info->class_node == NULL || fc->info->class_node->first == NULL)
 		js_compile_unsupported(fc->compiler, node, "super outside a derived class's constructor");
 
@@ -1138,6 +1211,60 @@ expr_super_call(
 	/* The instance fields, on the object just made. */
 	if (fc->info->field_init != NULL)
 		js_compile_field_init_call(fc, target);
+}
+
+/*
+ * Compiles super(...) where the constructor's this is kept in the hidden
+ * binding: in an arrow function inside a derived class's constructor, and in
+ * that constructor itself.  The parent constructs with the constructor's
+ * function and new.target; then, unless this is bound already, the object
+ * becomes this and the instance fields are defined on it.
+ */
+static void
+expr_super_call_shared(
+	struct js_function_compiler *fc,
+	struct js_node *node,
+	uint32_t target)
+{
+	uint32_t mark;
+	uint32_t arguments;
+	uint32_t callee;
+	uint32_t new_target;
+	uint32_t so_far;
+	uint32_t fields;
+	uint32_t test;
+	uint32_t first;
+	uint32_t done;
+
+	/* The arguments in an array, then what the constructor keeps of itself. */
+	mark = fc->temp_top;
+	arguments = js_temp(fc);
+	expr_spread_list(fc, node->second, arguments);
+	callee = js_temp(fc);
+	new_target = js_temp(fc);
+	js_load_binding(fc, js_super_callee_name, JS_SUPER_CALLEE_NAME_LENGTH, callee);
+	js_load_binding(fc, js_new_target_name, JS_NEW_TARGET_NAME_LENGTH, new_target);
+	js_emit4(fc, VM_OP_SUPER_CALL, target, callee, new_target, arguments);
+
+	/* this is bound once: what it holds is read after the construction, which may have bound it. */
+	so_far = js_temp(fc);
+	expr_raw_this(fc, so_far);
+	js_emit1(fc, VM_OP_CHECK_UNBOUND, so_far);
+	js_store_binding(fc, node, js_this_name, JS_THIS_NAME_LENGTH, target);
+
+	/* The instance fields, when the class has some, on the object just made. */
+	fields = js_temp(fc);
+	test = js_temp(fc);
+	first = js_temp(fc);
+	done = js_label_new(fc);
+	js_load_binding(fc, js_super_fields_name, JS_SUPER_FIELDS_NAME_LENGTH, fields);
+	js_emit2(fc, VM_OP_IS_NULLISH, test, fields);
+	js_emit_jump(fc, VM_OP_JUMP_IF_TRUE, test, done);
+	js_emit5(fc, VM_OP_CALL, fields, fields, target, first, 0);
+	js_label_place(fc, done);
+
+	/* The temporaries are free again. */
+	fc->temp_top = mark;
 }
 
 /* Reads new.target, or import.meta. */
@@ -3609,7 +3736,8 @@ expr_direct_eval(
 		js_load_binding(fc, js_this_name, JS_THIS_NAME_LENGTH, eval_this);
 	}
 
-	/* The direct eval. */
+	/* The direct eval, which reads the frame's this: a constructor's arrow functions may have bound it. */
+	js_sync_this(fc);
 	record = js_eval_record(fc, node);
 	js_emit5(fc, VM_OP_DIRECT_EVAL, target, source, eval_this, fc->env_register, record);
 	js_emit_jump(fc, VM_OP_JUMP, 0, end);

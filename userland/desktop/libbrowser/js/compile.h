@@ -77,7 +77,9 @@ enum js_binding_kind {
 	JS_BINDING_WITH,
 	JS_BINDING_EVAL,
 	JS_BINDING_NEW_TARGET,
-	JS_BINDING_IMPORT_META
+	JS_BINDING_IMPORT_META,
+	JS_BINDING_SUPER_CALLEE,
+	JS_BINDING_SUPER_FIELDS
 };
 
 /*
@@ -144,6 +146,18 @@ extern const uint16_t js_home_name[JS_HOME_NAME_LENGTH];
  */
 #define JS_THIS_NAME_LENGTH	11U
 extern const uint16_t js_this_name[JS_THIS_NAME_LENGTH];
+
+/*
+ * The names of the hidden bindings that a derived class's constructor keeps
+ * for the super(...) calls of the arrow functions inside it: its own
+ * function, whose prototype is the parent ("#super.callee"), and its
+ * instance fields' function, undefined without one ("#super.fields").  No
+ * identifier or private name can be either.
+ */
+#define JS_SUPER_CALLEE_NAME_LENGTH	13U
+extern const uint16_t js_super_callee_name[JS_SUPER_CALLEE_NAME_LENGTH];
+#define JS_SUPER_FIELDS_NAME_LENGTH	13U
+extern const uint16_t js_super_fields_name[JS_SUPER_FIELDS_NAME_LENGTH];
 
 /* The kinds of scope. */
 enum js_scope_kind {
@@ -536,6 +550,8 @@ void js_bind_pattern(struct js_function_compiler *fc, struct js_node *target, ui
 void js_compile_class(struct js_function_compiler *fc, struct js_node *node, uint32_t target, const uint16_t *name, size_t length);
 void js_compile_fields(struct js_function_compiler *fc, struct js_node *class_node, int statics);
 void js_compile_field_init_call(struct js_function_compiler *fc, uint32_t object);
+/* Puts the this of a constructor whose arrow functions call super(...) in its frame, before an instruction that reads it there. */
+void js_sync_this(struct js_function_compiler *fc);
 void js_scope_enter(struct js_function_compiler *fc, struct js_scope *scope, struct js_scope **saved_scope, uint32_t *saved_env);
 void js_scope_leave(struct js_function_compiler *fc, struct js_scope *saved_scope, uint32_t saved_env);
 const uint16_t *js_private_name(struct js_compiler *compiler, struct js_node *node, size_t *length);
