@@ -256,6 +256,17 @@ struct page_media {
 	uint64_t quality_decoded;	/* the pictures decoded by the engines closed since the load */
 	uint64_t quality_dropped;	/* the pictures those engines dropped unseen */
 
+	/*
+	 * requestVideoFrameCallback: whether a script waits for new pictures, the number (since the load) of the latest one
+	 * told or passed over, its time in the media, when the page saw it (ms, the window's clock), and the pictures the
+	 * engines closed since the load took.
+	 */
+	int frames_wanted;
+	uint64_t frame_told;
+	double frame_time;
+	double frame_seen;
+	uint64_t frames_before;
+
 	/* While the page is not seen: when to look again for the next picture let go, in milliseconds; 0 when not known. */
 	int let_go_wait;
 

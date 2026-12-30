@@ -405,6 +405,8 @@ struct media_engine {
 	uint64_t skipped;
 	uint64_t placed;
 	uint64_t taken;
+	/* The time in the media of the latest picture taken (seconds). */
+	double taken_time;
 
 	/* When the wait now counted began (ns of the monotonic clock), 0 when none is. */
 	uint64_t wait_began_ns;
@@ -778,6 +780,7 @@ media_engine_status(
 	status->duration = engine->duration;
 	status->position = engine_clock(engine);
 	status->picture = engine->taken;
+	status->picture_time = engine->taken_time;
 	status->waiting = engine->waiting;
 	status->decoded = engine->decoded;
 	status->dropped = engine->dropped;
@@ -1133,6 +1136,7 @@ engine_pick(
 		if ((clock - taken_time) * 1000.0 > (double)ENGINE_LATE_COUNT_MS)
 			(void)portable_atomic_fetch_add(&engine_count_late, 1U, PORTABLE_RELAXED);
 		engine->taken++;
+		engine->taken_time = taken_time;
 		if (engine->seek_waits) {
 			engine->seek_waits = 0;
 			engine->seek_shown = engine->seek_done;
