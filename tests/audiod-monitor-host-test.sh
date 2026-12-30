@@ -2,7 +2,7 @@
 # audiod's monitor streams and recording counts, on the host.  Builds audiod
 # for the host (-DAUDIOD_HOST_TEST: its socket and the seat's and Bluetooth
 # daemon's uids from the environment) and the test program, in a new folder
-# of build/tmp.  Then: one period mixed in the test's own process; the
+# of build/tmp.  Then: the mix in the test's own process with a fake device; the
 # scenarios against an audiod whose seat is this user; the refusals against
 # one whose seat is another.  Ends with PASS or FAIL.
 # usage: sh tests/audiod-monitor-host-test.sh
@@ -16,14 +16,14 @@ flags="-std=gnu11 -D_GNU_SOURCE -DAUDIOD_HOST_TEST -Wall -Wextra -Werror -Wno-cl
 parts="userland/base/audiod/mix.c userland/base/audiod/device.c userland/base/audiod/route.c userland/base/audiod/asrc.c"
 cc $flags userland/base/audiod/main.c $parts -lm -o "$work/audiod"
 cc $flags -Dmain=audiod_main -c userland/base/audiod/main.c -o "$work/main.o"
-cc $flags tests/audiod-monitor-host-test.c "$work/main.o" $parts -lm -o "$work/test"
+cc $flags -Wl,--wrap=open,--wrap=ioctl,--wrap=mmap,--wrap=munmap tests/audiod-monitor-host-test.c "$work/main.o" $parts -lm -o "$work/test"
 
 status=0
 me=$(id -u)
 other=$((me + 12345))
 
 # The mix in the test's own process.
-ASAN_OPTIONS=detect_leaks=0 timeout 60 "$work/test" mix 2>"$work/mix.log" || status=1
+ASAN_OPTIONS=detect_leaks=0 AUDIOD_TEST_BLUETOOTH_UID=$me AUDIOD_TEST_SEAT_UID=$me timeout 60 "$work/test" mix 2>"$work/mix.log" || status=1
 
 # The scenarios.
 AUDIOD_TEST_SOCKET="$work/a.sock" AUDIOD_TEST_BLUETOOTH_UID=$me AUDIOD_TEST_SEAT_UID=$me "$work/audiod" 2>"$work/a.log" &

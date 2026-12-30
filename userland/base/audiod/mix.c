@@ -76,6 +76,8 @@ static int32_t sample_from_float(float value);
 static void audiod_played_store(struct audiod_stream *stream, uint64_t position, int64_t time_ns);
 static void played_pair_store(struct audiod_shm_header *shm, uint64_t position, int64_t time_ns);
 static void record_stream(struct audiod_stream *stream, const int32_t *frames, uint32_t count, int64_t end_ns);
+static void monitor_take(struct audiod_device *device, const int64_t *mix, uint32_t frames);
+static int64_t monitor_end_ns(const struct audiod_device *device);
 static void device_to_stereo(const struct audiod_device *device, const uint8_t *in, uint32_t frames, int32_t *out);
 static void feedback_mix(struct audiod_device *device, int64_t *mix, uint32_t frames);
 static void soft_volume(const struct audiod_device *device, int64_t *mix, uint32_t frames);
@@ -119,17 +121,26 @@ audiod_stream_rates(
 	uint64_t from;
 	uint64_t to;
 
-	/* Playback reads the stream at its rate for the device; capture the reverse, from the capture's rate. */
+	/*
+	 * Playback reads the stream at its rate for the device; capture the
+	 * reverse, from the capture's rate, and a monitor from the mix's.
+	 */
 	from = stream->rate;
 	to = device->rate;
 	if (stream->direction == AUDIOD_CAPTURE) {
 		from = device->capture_rate;
 		to = stream->rate;
 	}
+	if (stream->direction == AUDIOD_MONITOR) {
+		from = device->rate;
+		to = stream->rate;
+	}
 	stream->step = (from << 32) / to;
 
-	/* Capture starts at the first real device frame; index 0 is the carry. */
-	stream->phase = stream->direction == AUDIOD_CAPTURE ? (uint64_t)1 << 32 : 0;
+	/* A recording starts at the first real frame; index 0 is the carry. */
+	stream->phase = 0;
+	if (stream->direction != AUDIOD_PLAYBACK)
+		stream->phase = (uint64_t)1 << 32;
 	stream->carry[0] = 0;
 	stream->carry[1] = 0;
 
@@ -409,6 +420,9 @@ audiod_mix_period(
 		}
 	}
 
+	/* What the streams play, before the feedback sound, the routes and the device volume, to the monitor streams. */
+	monitor_take(device, mix, frames);
+
 	/*
 	 * The feedback sound over the streams, the period taken where the
 	 * routes say (a daemon's sink, a call's legs), then the
@@ -601,6 +615,87 @@ record_stream(
 		stream->last_request = write_position;
 		audiod_send_event(stream, AUDIOD_REQUEST, 0);
 	}
+}
+
+/*
+ * Records the period's mix of the streams into every running monitor
+ * stream.  Without one, nothing is done.
+ */
+static void
+monitor_take(
+	struct audiod_device *device,
+	const int64_t *mix,
+	uint32_t frames)
+{
+	struct audiod_client *client;
+	struct audiod_stream *stream;
+	int64_t end_ns;
+	uint32_t index;
+	unsigned wanted;
+
+	/* Whether any monitor stream runs. */
+	wanted = 0U;
+	for (client = audiod_clients; client != NULL; client = client->next) {
+		for (stream = client->streams; stream != NULL; stream = stream->next) {
+			if (stream->direction == AUDIOD_MONITOR && stream->running && !stream->broken)
+				wanted = 1U;
+		}
+	}
+	if (wanted == 0U)
+		return;
+
+	/* The mix, saturated to 32 bits. */
+	for (index = 0U; index < frames * 2U; index++)
+		device->monitor[index] = clamp32(mix[index]);
+
+	/* To each of them, with the time its last sample is heard. */
+	end_ns = monitor_end_ns(device);
+	for (client = audiod_clients; client != NULL; client = client->next) {
+		for (stream = client->streams; stream != NULL; stream = stream->next) {
+			if (stream->direction != AUDIOD_MONITOR || !stream->running || stream->broken)
+				continue;
+			record_stream(stream, device->monitor, frames, end_ns);
+		}
+	}
+}
+
+/*
+ * Gives the time the last sample of the period being mixed is heard: on
+ * audiod's clock without a device, after what waits in the device's ring,
+ * or after a daemon's sink's delay.
+ */
+static int64_t
+monitor_end_ns(
+	const struct audiod_device *device)
+{
+	uint64_t ahead;
+	double period;
+	double seconds;
+	int64_t now_ns;
+	int direct;
+
+	/* One period of time. */
+	period = (double)device->period_frames / (double)device->rate;
+
+	/* Without a device the period due at timer_next_ns is heard one period later. */
+	if (device->dsp < 0)
+		return device->timer_next_ns + (int64_t)(period * 1000000000.0);
+
+	/*
+	 * Into the device, after what it has not taken yet, this period and
+	 * its lead; into a daemon's sink, after the sink's delay.
+	 */
+	direct = audiod_route_media_to_device();
+	if (direct) {
+		ahead = device->written + device->fragment_bytes - device->consumed + device->lead_bytes;
+		seconds = (double)(ahead / device->frame_bytes) / (double)device->rate;
+	} else {
+		seconds = audiod_route_output_delay() + period;
+	}
+
+	/* Succeeded: from now. */
+	now_ns = audiod_now_ns();
+	return now_ns + (int64_t)(seconds * 1000000000.0);
 }
 
 /*

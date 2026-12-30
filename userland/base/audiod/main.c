@@ -528,6 +528,20 @@ handle_message(
 			break;
 		}
 
+		/* A monitor records what everyone plays: version 3's 48-byte request without a role, from the seat's user or root. */
+		if (request.create.direction == AUDIOD_MONITOR) {
+			if (client->version < AUDIOD_PROTOCOL_VERSION_3 ||
+			    length != sizeof(request.create2) || role != AUDIOD_ROLE_MEDIA) {
+				error = EINVAL;
+				break;
+			}
+			allowed = audiod_route_monitor_allowed(client);
+			if (!allowed) {
+				error = EACCES;
+				break;
+			}
+		}
+
 		/* While a call is set, recording is the seat's. */
 		if (request.create.direction == AUDIOD_CAPTURE) {
 			allowed = audiod_route_capture_allowed(client);
@@ -793,11 +807,16 @@ create_stream(
 		return ENOMEM;
 
 	/* Refuses what audiod cannot convert. */
-	if (request->direction > AUDIOD_CAPTURE ||
+	if (request->direction > AUDIOD_MONITOR ||
 	    request->format < AUDIOD_FORMAT_S16_LE ||
 	    request->format > AUDIOD_FORMAT_F32_LE ||
 	    request->channels < 1U || request->channels > 2U ||
 	    request->rate < 8000U || request->rate > 192000U)
+		return EINVAL;
+
+	/* A monitor records S16 stereo only. */
+	if (request->direction == AUDIOD_MONITOR &&
+	    (request->format != AUDIOD_FORMAT_S16_LE || request->channels != 2U))
 		return EINVAL;
 	capacity = request->buffer_frames != 0U ? request->buffer_frames :
 	    4U * audiod_device.period_frames;

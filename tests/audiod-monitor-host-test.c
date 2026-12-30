@@ -9,17 +9,20 @@
 
 /*
  * audiod's monitor streams and recording counts, on the host.  The host has
- * no /dev/dsp0, so audiod mixes on its own clock at 48 kHz stereo.
+ * no /dev/dsp0, so audiod mixes on its own clock at 48 kHz stereo, and the
+ * test registers a Bluetooth-like sink for the media so that streams play.
  *
  *   audiod-monitor-host-test mix             one period mixed in this process
  *   audiod-monitor-host-test SOCKET          against a running audiod
  *   audiod-monitor-host-test SOCKET denied   an audiod whose seat is another user
  *
- * "mix" links audiod's own parts: the feedback sound, which only a real
- * device plays, is asked of the mix itself.  The other modes speak the
- * protocol: the versions, what older clients see, the monitor's samples,
- * rate, times and rest, the permission, the counts, and a reader that does
- * not read.
+ * "mix" links audiod's own parts with a fake /dev/dsp0 (the linker wraps
+ * open, ioctl, mmap and munmap), so that what only a real device has is
+ * reached: the volume audiod applies to it, the feedback sound, and the
+ * time of a monitor's sound into the device and into a sink.  The other
+ * modes speak the protocol: the versions, what older clients see, the
+ * monitor's samples, rate, times and rest, the permission, the counts, and
+ * a reader that does not read.
  *
  * The expected values follow from the rules: a monitor holds the streams'
  * mix (a stream at half volume is half its samples) whatever the device's
@@ -32,9 +35,13 @@
 
 #include "userland/base/audiod/audiod.h"
 
+#include <uapi/audio.h>
+
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <poll.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,6 +57,20 @@
 #define TEST_AMPLITUDE		10000.0
 #define TEST_HALF_VOLUME	32768U
 #define TEST_PI			3.14159265358979323846
+
+/* The fake device: 8 fragments of 4096 bytes. */
+#define FAKE_FRAGMENT		4096U
+#define FAKE_FRAGMENTS		8U
+#define FAKE_RING		(FAKE_FRAGMENT * FAKE_FRAGMENTS)
+
+int __real_open(const char *path, int flags, ...);
+void *__real_mmap(void *address, size_t length, int protection, int flags, int fd, off_t offset);
+int __real_munmap(void *address, size_t length);
+int __real_ioctl(int fd, unsigned long request, ...);
+int __wrap_open(const char *path, int flags, ...);
+void *__wrap_mmap(void *address, size_t length, int protection, int flags, int fd, off_t offset);
+int __wrap_munmap(void *address, size_t length);
+int __wrap_ioctl(int fd, unsigned long request, ...);
 
 /* A connection: its socket, its bytes not yet taken, and the last descriptor received. */
 struct link {
@@ -71,9 +92,20 @@ struct ring {
 static unsigned failures;
 static const char *socket_path;
 
+/* The fake /dev/dsp0: its descriptor, its far end and its ring. */
+static int fake_fd = -1;
+static int fake_peer = -1;
+static unsigned char fake_ring[FAKE_RING];
+
+/* The media sink the daemon scenarios play to, and its connection. */
+static struct link sink_link;
+static struct ring sink_ring;
+
 static void check(int good, const char *what);
 static double now_seconds(void);
 static void sleep_seconds(double seconds);
+static void sleep_pumping(double seconds);
+static void sink_open(void);
 static uint32_t link_open(struct link *link, uint32_t version, uint32_t hello_length);
 static void link_send(struct link *link, void *message, uint32_t length);
 static int link_find(struct link *link, uint32_t type, uint32_t serial, void *message, size_t size, int timeout_ms);
@@ -93,6 +125,10 @@ static void ring_fill_tone(struct ring *ring, uint32_t count);
 static int16_t tone_sample(uint32_t index);
 static int recording_is(struct link *link, uint32_t captures, uint32_t monitors);
 static void test_mix(void);
+static struct audiod_stream *mix_stream(struct audiod_client *client, uint32_t id, uint32_t direction);
+static void mix_expect(const struct audiod_stream *monitor, uint32_t first, const char *what);
+static void mix_time(const struct audiod_stream *monitor, double wanted, const char *what);
+static void mix_sink(struct audiod_client *client, int far);
 static void test_versions(void);
 static void test_old_client(uint32_t version);
 static void test_create(void);
@@ -131,6 +167,7 @@ main(
 		test_old_client(1U);
 		test_old_client(2U);
 		test_create();
+		sink_open();
 		test_samples(100U, 0U);
 		test_samples(0U, 0U);
 		test_samples(100U, 1U);
@@ -189,6 +226,76 @@ sleep_seconds(
 	wait.tv_sec = (time_t)seconds;
 	wait.tv_nsec = (long)((seconds - (double)wait.tv_sec) * 1000000000.0);
 	nanosleep(&wait, NULL);
+}
+
+/* Waits, meanwhile taking all the sink was given, so that its delay stays small. */
+static void
+sleep_pumping(
+	double seconds)
+{
+	double end;
+	uint64_t written;
+
+	/* Every 5 ms until the time is up. */
+	end = now_seconds() + seconds;
+	while (now_seconds() < end) {
+		written = ring_written(&sink_ring);
+		audiod_position_store(&sink_ring.shm->read_position, &sink_ring.shm->read_sequence, written);
+		link_drain(&sink_link);
+		sleep_seconds(0.005);
+	}
+}
+
+/* Registers the media sink of the daemon scenarios and routes the media to it. */
+static void
+sink_open(
+	void)
+{
+	struct audiod_endpoint_add add;
+	struct audiod_endpoint_added added;
+	struct audiod_route_set route;
+	void *memory;
+	int error;
+	int got;
+
+	/* The sink. */
+	(void)link_open(&sink_link, 3U, sizeof(struct audiod_hello));
+	memset(&add, 0, sizeof(add));
+	add.header.type = AUDIOD_ENDPOINT_ADD;
+	add.header.length = sizeof(add);
+	add.kind = AUDIOD_KIND_SINK;
+	add.endpoint_class = AUDIOD_CLASS_HEADSET_MEDIA;
+	add.group = 1U;
+	add.format = AUDIOD_FORMAT_S16_LE;
+	add.channels = 2U;
+	add.rate = TEST_RATE;
+	add.buffer_frames = 8192U;
+	add.target_frames = 2048U;
+	add.state = AUDIOD_ENDPOINT_ACTIVE;
+	snprintf(add.key, sizeof(add.key), "test:sink");
+	snprintf(add.name, sizeof(add.name), "sink");
+	link_send(&sink_link, &add, sizeof(add));
+	got = link_find(&sink_link, AUDIOD_ENDPOINT_ADDED, sink_link.serial, &added, sizeof(added), 2000);
+	check(got && sink_link.received_fd >= 0, "sink: added");
+	if (!got || sink_link.received_fd < 0)
+		exit(1);
+	memory = mmap(NULL, added.shm_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, sink_link.received_fd, 0);
+	close(sink_link.received_fd);
+	sink_link.received_fd = -1;
+	if (memory == MAP_FAILED)
+		exit(1);
+	sink_ring.shm = memory;
+	sink_ring.bytes = added.shm_bytes;
+
+	/* The media to it. */
+	memset(&route, 0, sizeof(route));
+	route.header.type = AUDIOD_ROUTE_SET;
+	route.header.length = sizeof(route);
+	route.route = AUDIOD_ROUTE_MEDIA;
+	route.output = added.id;
+	link_send(&sink_link, &route, sizeof(route));
+	error = link_reply(&sink_link, sink_link.serial);
+	check(error == 0, "sink: routed");
 }
 
 /* Connects and says HELLO of a length with a version; returns WELCOME's version (0 without one). */
@@ -639,80 +746,385 @@ recording_is(
 	return info.captures == captures && info.monitors == monitors;
 }
 
-/* Mixes one period with the feedback sound asked for: the device plays it, a monitor stream does not record it. */
+/*
+ * Opens the fake /dev/dsp0 (one end of a socket pair, neither blocking);
+ * the rest of /dev is not there.
+ */
+int
+__wrap_open(
+	const char *path,
+	int flags,
+	...)
+{
+	int pair[2];
+	int error;
+	int mode;
+	int compare;
+	va_list arguments;
+
+	/* The fake device. */
+	compare = strcmp(path, "/dev/dsp0");
+	if (compare == 0) {
+		error = socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
+		if (error != 0)
+			return -1;
+		(void)fcntl(pair[0], F_SETFL, O_NONBLOCK);
+		fake_fd = pair[0];
+		fake_peer = pair[1];
+		return fake_fd;
+	}
+
+	/* Nothing else of /dev. */
+	compare = strncmp(path, "/dev/", 5);
+	if (compare == 0) {
+		errno = ENOENT;
+		return -1;
+	}
+
+	/* Any other file as it is. */
+	mode = 0;
+	if ((flags & O_CREAT) != 0) {
+		va_start(arguments, flags);
+		mode = va_arg(arguments, int);
+		va_end(arguments);
+	}
+
+	/* Succeeded or not. */
+	return __real_open(path, flags, mode);
+}
+
+/* Gives the fake's ring for its mapping. */
+void *
+__wrap_mmap(
+	void *address,
+	size_t length,
+	int protection,
+	int flags,
+	int fd,
+	off_t offset)
+{
+	/* The fake's ring, or the real mapping. */
+	if (fd >= 0 && fd == fake_fd)
+		return fake_ring;
+	return __real_mmap(address, length, protection, flags, fd, offset);
+}
+
+/* Leaves the fake's ring where it is. */
+int
+__wrap_munmap(
+	void *address,
+	size_t length)
+{
+	/* The fake's ring is the program's own. */
+	if (address == (void *)fake_ring)
+		return 0;
+	return __real_munmap(address, length);
+}
+
+/* Answers the fake device's requests: 48 kHz S16 stereo with an mmap ring. */
+int
+__wrap_ioctl(
+	int fd,
+	unsigned long request,
+	...)
+{
+	struct audio_format *format;
+	struct audio_format_entry *entry;
+	struct audio_buffer_info *info;
+	struct audio_caps *caps;
+	struct audio_space *space;
+	struct audio_mmap_position *position;
+	void *argument;
+	va_list arguments;
+
+	/* The one argument, if the request has one. */
+	va_start(arguments, request);
+	argument = va_arg(arguments, void *);
+	va_end(arguments);
+	if (fd != fake_fd || fd < 0)
+		return __real_ioctl(fd, request, argument);
+
+	/* Each request audiod makes of a device that records nothing. */
+	switch (request) {
+	case KERN_AUDIO_GET_OSPACE:
+		space = argument;
+		memset(space, 0, sizeof(*space));
+		space->fragment_bytes = FAKE_FRAGMENT;
+		return 0;
+	case KERN_AUDIO_GET_FORMAT:
+		format = argument;
+		memset(format, 0, sizeof(*format));
+		format->format = KERN_AUDIO_FORMAT_S16_LE;
+		format->channels = 2U;
+		format->rate = TEST_RATE;
+		return 0;
+	case KERN_AUDIO_SET_FORMAT:
+		return 0;
+	case KERN_AUDIO_GET_FORMAT_ENTRY:
+		entry = argument;
+		if (entry->index >= 1U)
+			break;
+		entry->format.format = KERN_AUDIO_FORMAT_S16_LE;
+		entry->format.channels = 2U;
+		entry->format.rate = TEST_RATE;
+		return 0;
+	case KERN_AUDIO_GET_BUFFER:
+		info = argument;
+		memset(info, 0, sizeof(*info));
+		info->fragment_bytes = FAKE_FRAGMENT;
+		info->fragment_count = FAKE_FRAGMENTS;
+		info->bytes_per_frame = 4U;
+		return 0;
+	case KERN_AUDIO_GET_CAPS:
+		caps = argument;
+		memset(caps, 0, sizeof(*caps));
+		caps->caps = KERN_AUDIO_CAP_MMAP | KERN_AUDIO_CAP_TRIGGER;
+		caps->mmap_bytes = FAKE_RING;
+		return 0;
+	case KERN_AUDIO_SET_TRIGGER:
+	case KERN_AUDIO_FLUSH:
+		return 0;
+	case KERN_AUDIO_GET_OPTR:
+		position = argument;
+		memset(position, 0, sizeof(*position));
+		return 0;
+	default:
+		break;
+	}
+
+	/* Anything else is refused. */
+	errno = ENOTTY;
+	return -1;
+}
+
+/*
+ * One period at a time through the mix with a device: muted, then with the
+ * feedback sound, then to a sink.  The monitor holds the stream's half
+ * every time, with the time its last frame is heard.
+ */
 static void
 test_mix(
 	void)
 {
 	struct audiod_client client;
-	struct audiod_stream stream;
-	struct audiod_shm_header *shm;
-	size_t shm_bytes;
-	uint8_t *ring;
+	struct audiod_stream *monitor;
+	struct audiod_stream *player;
+	int16_t *samples;
 	uint32_t index;
-	uint32_t loud;
-	uint32_t heard;
-	uint64_t written;
+	uint32_t differs;
+	double ahead;
+	double period;
+	int pair[2];
 	int error;
-	int fd;
 
-	/* The device without /dev/dsp0, with its buffers and the feedback sound. */
+	/* The fake device and its endpoints. */
 	error = audiod_device_open(&audiod_device);
-	check(error == 0, "mix: the device opens");
-	if (error != 0)
+	check(error == 0 && audiod_device.map != NULL, "mix: the device opens");
+	if (error != 0 || audiod_device.map == NULL)
 		return;
+	audiod_route_init();
 	check(audiod_device.feedback != NULL, "mix: there is a feedback sound");
 
-	/* One monitor stream of one client. */
-	error = audiod_shm_make(AUDIOD_FORMAT_S16_LE, 2U, audiod_device.rate, 4U * audiod_device.period_frames, audiod_device.period_frames, &fd, &shm, &shm_bytes);
-	check(error == 0, "mix: a ring");
+	/* One client of version 3 with a monitor and a player at half volume, whose frame i is 1000 + 2i. */
+	error = socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
 	if (error != 0)
 		return;
 	memset(&client, 0, sizeof(client));
-	memset(&stream, 0, sizeof(stream));
-	client.fd = -1;
-	client.streams = &stream;
-	stream.client = &client;
-	stream.direction = AUDIOD_MONITOR;
-	stream.shm = shm;
-	stream.ring = (uint8_t *)shm + AUDIOD_SHM_HEADER;
-	stream.shm_bytes = shm_bytes;
-	stream.format = AUDIOD_FORMAT_S16_LE;
-	stream.channels = 2U;
-	stream.rate = audiod_device.rate;
-	stream.frame_bytes = 4U;
-	stream.capacity_frames = 4U * audiod_device.period_frames;
-	stream.period_frames = audiod_device.period_frames;
-	stream.running = 1U;
-	audiod_stream_rates(&stream, &audiod_device);
-	ring = stream.ring;
-	memset(ring, 0x55, (size_t)stream.capacity_frames * 4U);
+	client.fd = pair[0];
+	client.version = AUDIOD_PROTOCOL_VERSION_3;
+	client.uid = getuid();
+	client.uid_known = 1;
 	audiod_clients = &client;
+	monitor = mix_stream(&client, 1U, AUDIOD_MONITOR);
+	player = mix_stream(&client, 2U, AUDIOD_PLAYBACK);
+	if (monitor == NULL || player == NULL)
+		return;
+	samples = (int16_t *)(void *)player->ring;
+	for (index = 0U; index < player->capacity_frames; index++) {
+		samples[index * 2U] = (int16_t)(1000 + 2 * (int)index);
+		samples[index * 2U + 1U] = samples[index * 2U];
+	}
+	player->shm->write_position = player->capacity_frames;
+	player->volume_left = TEST_HALF_VOLUME;
+	player->volume_right = TEST_HALF_VOLUME;
+	period = (double)audiod_device.period_frames / (double)TEST_RATE;
 
-	/* The feedback sound, a quarter into it, mixed with the period. */
-	audiod_device.feedback_next = audiod_device.feedback_length / 4U;
+	/* Muted by audiod's own volume: the device gets silence, the monitor the sound. */
+	audiod_device_set_volume(&audiod_device, 0U, 0U, 1U);
+	audiod_device.written = 4U * FAKE_FRAGMENT;
+	audiod_device.consumed = FAKE_FRAGMENT;
+	ahead = (double)((audiod_device.written + FAKE_FRAGMENT - audiod_device.consumed + audiod_device.lead_bytes) / 4U) / (double)TEST_RATE;
 	audiod_mix_period(&audiod_device, audiod_device.scratch);
-	audiod_clients = NULL;
-
-	/* The device got it. */
-	loud = 0U;
+	differs = 0U;
 	for (index = 0U; index < audiod_device.fragment_bytes; index++) {
 		if (audiod_device.scratch[index] != 0U)
-			loud++;
+			differs++;
 	}
-	check(loud != 0U, "mix: the feedback sound reaches the device");
+	check(differs == 0U, "mix: a muted device gets silence");
+	mix_expect(monitor, 0U, "mix: the monitor under a mute");
+	mix_time(monitor, ahead, "mix: the time into the device");
 
-	/* The monitor got one period of silence. */
-	written = audiod_position_load(&shm->write_position, &shm->write_sequence);
-	check(written == audiod_device.period_frames, "mix: the monitor records one period");
-	heard = 0U;
-	for (index = 0U; index < audiod_device.period_frames * 4U; index++) {
-		if (ring[index] != 0U)
-			heard++;
+	/* Unmuted, with the feedback sound a quarter into it: the device gets it, the monitor does not. */
+	audiod_device_set_volume(&audiod_device, 100U, 100U, 0U);
+	audiod_device.feedback_next = audiod_device.feedback_length / 4U;
+	audiod_mix_period(&audiod_device, audiod_device.scratch);
+	samples = (int16_t *)(void *)audiod_device.scratch;
+	differs = 0U;
+	for (index = 0U; index < audiod_device.period_frames; index++) {
+		if (samples[index * 2U] != (int16_t)(500 + (int)(index + audiod_device.period_frames)))
+			differs++;
 	}
-	check(written != 0U && heard == 0U, "mix: the feedback sound is not recorded");
-	munmap(shm, shm_bytes);
+	check(differs != 0U, "mix: the device plays the feedback sound");
+	mix_expect(monitor, audiod_device.period_frames, "mix: the monitor without the feedback sound");
+
+	/* To a sink with 200 ms of latency: the time is the sink's delay and a period on. */
+	mix_sink(&client, pair[1]);
+	audiod_mix_period(&audiod_device, audiod_device.scratch);
+	mix_expect(monitor, 2U * audiod_device.period_frames, "mix: the monitor of a sink");
+	mix_time(monitor, 0.2 + period, "mix: the time into a sink");
+	audiod_clients = NULL;
+}
+
+/* Makes a running S16 stereo stream of the mix test at 48 kHz, its ring 4 periods. */
+static struct audiod_stream *
+mix_stream(
+	struct audiod_client *client,
+	uint32_t id,
+	uint32_t direction)
+{
+	struct audiod_stream *stream;
+	struct audiod_shm_header *shm;
+	size_t bytes;
+	uint32_t capacity;
+	int error;
+	int fd;
+
+	/* The ring and the stream on it. */
+	capacity = 4U * audiod_device.period_frames;
+	error = audiod_shm_make(AUDIOD_FORMAT_S16_LE, 2U, TEST_RATE, capacity, audiod_device.period_frames, &fd, &shm, &bytes);
+	check(error == 0, "mix: a ring");
+	if (error != 0)
+		return NULL;
 	close(fd);
+	stream = calloc(1, sizeof(*stream));
+	if (stream == NULL)
+		return NULL;
+	stream->client = client;
+	stream->id = id;
+	stream->direction = direction;
+	stream->shm = shm;
+	stream->ring = (uint8_t *)shm + AUDIOD_SHM_HEADER;
+	stream->shm_bytes = bytes;
+	stream->format = AUDIOD_FORMAT_S16_LE;
+	stream->channels = 2U;
+	stream->rate = TEST_RATE;
+	stream->frame_bytes = 4U;
+	stream->capacity_frames = capacity;
+	stream->period_frames = audiod_device.period_frames;
+	stream->volume_left = AUDIOD_VOLUME_UNITY;
+	stream->volume_right = AUDIOD_VOLUME_UNITY;
+	stream->running = 1U;
+	audiod_stream_rates(stream, &audiod_device);
+	stream->next = client->streams;
+	client->streams = stream;
+
+	/* Succeeded. */
+	return stream;
+}
+
+/* Checks a period of the monitor's ring from a frame: half of the player's samples, 500 + i. */
+static void
+mix_expect(
+	const struct audiod_stream *monitor,
+	uint32_t first,
+	const char *what)
+{
+	const int16_t *samples;
+	uint64_t written;
+	uint64_t position;
+	uint32_t index;
+	unsigned wrong;
+
+	/* One period more than before. */
+	written = audiod_position_load(&monitor->shm->write_position, &monitor->shm->write_sequence);
+	check(written == (uint64_t)first + audiod_device.period_frames, what);
+	position = monitor->shm->played_position;
+	check(position == written, what);
+
+	/* Each frame on both channels. */
+	samples = (const int16_t *)(const void *)monitor->ring;
+	wrong = 0U;
+	for (index = first; index < first + audiod_device.period_frames && written >= (uint64_t)first + audiod_device.period_frames; index++) {
+		if (samples[index * 2U] != (int16_t)(500 + (int)index) || samples[index * 2U + 1U] != samples[index * 2U])
+			wrong++;
+	}
+	check(wrong == 0U, what);
+}
+
+/* Checks that the monitor's time is this much later than now, within 10 ms. */
+static void
+mix_time(
+	const struct audiod_stream *monitor,
+	double wanted,
+	const char *what)
+{
+	double ahead;
+
+	/* The pair's time from now. */
+	ahead = (double)monitor->shm->played_time_ns / 1000000000.0 - now_seconds();
+	check(fabs(ahead - wanted) <= 0.01, what);
+}
+
+/* Registers a sink with 200 ms of latency as the daemon's and routes the media to it. */
+static void
+mix_sink(
+	struct audiod_client *client,
+	int far)
+{
+	struct audiod_endpoint_add add;
+	struct audiod_route_set route;
+	struct audiod_endpoint_added added;
+	uint8_t input[4096];
+	ssize_t got;
+	int handled;
+
+	/* The events of the periods before are taken first, so that the sink's answer comes next. */
+	do {
+		got = recv(far, input, sizeof(input), MSG_DONTWAIT);
+	} while (got > 0);
+
+	/* The sink. */
+	memset(&add, 0, sizeof(add));
+	add.header.type = AUDIOD_ENDPOINT_ADD;
+	add.header.length = sizeof(add);
+	add.header.serial = 1U;
+	add.kind = AUDIOD_KIND_SINK;
+	add.endpoint_class = AUDIOD_CLASS_HEADSET_MEDIA;
+	add.group = 1U;
+	add.format = AUDIOD_FORMAT_S16_LE;
+	add.channels = 2U;
+	add.rate = TEST_RATE;
+	add.buffer_frames = 8192U;
+	add.target_frames = 2048U;
+	add.state = AUDIOD_ENDPOINT_ACTIVE;
+	add.latency_us = 200000U;
+	snprintf(add.key, sizeof(add.key), "test:mix");
+	snprintf(add.name, sizeof(add.name), "mix");
+	handled = audiod_route_request(client, (const uint8_t *)&add, sizeof(add));
+	got = recv(far, input, sizeof(input), MSG_DONTWAIT);
+	check(handled && got >= (ssize_t)sizeof(added), "mix: a sink");
+	memcpy(&added, input, sizeof(added));
+	check(added.header.type == AUDIOD_ENDPOINT_ADDED, "mix: a sink added");
+
+	/* The media to it. */
+	memset(&route, 0, sizeof(route));
+	route.header.type = AUDIOD_ROUTE_SET;
+	route.header.length = sizeof(route);
+	route.header.serial = 2U;
+	route.route = AUDIOD_ROUTE_MEDIA;
+	route.output = added.id;
+	handled = audiod_route_request(client, (const uint8_t *)&route, sizeof(route));
+	check(handled, "mix: routed");
 }
 
 /* Each HELLO is answered with the lower of its version and audiod's. */
@@ -866,7 +1278,7 @@ test_samples(
 	check(error == 0, "samples: the monitor starts");
 	error = stream_request(&player, AUDIOD_STREAM_START, 1U);
 	check(error == 0, "samples: the player starts");
-	sleep_seconds(1.0);
+	sleep_pumping(1.0);
 
 	/* From the first sound on, every frame in order. */
 	written = ring_written(&monitor);
@@ -932,7 +1344,7 @@ test_rate(
 	ring_fill_tone(&playback, 3U * TEST_RATE);
 	(void)stream_request(&recorder, AUDIOD_STREAM_START, 1U);
 	(void)stream_request(&player, AUDIOD_STREAM_START, 1U);
-	sleep_seconds(0.3);
+	sleep_pumping(0.3);
 
 	/* Two seconds, measured from one period's arrival to another's. */
 	before = ring_written(&monitor);
@@ -940,7 +1352,7 @@ test_rate(
 		sleep_seconds(0.0002);
 	start = ring_written(&monitor);
 	start_time = now_seconds();
-	sleep_seconds(2.0);
+	sleep_pumping(2.0);
 	before = ring_written(&monitor);
 	while (ring_written(&monitor) == before)
 		sleep_seconds(0.0002);
@@ -1012,7 +1424,7 @@ test_times(
 	ring_fill_tone(&playback, 3U * TEST_RATE);
 	(void)stream_request(&recorder, AUDIOD_STREAM_START, 1U);
 	(void)stream_request(&player, AUDIOD_STREAM_START, 1U);
-	sleep_seconds(0.3);
+	sleep_pumping(0.3);
 
 	/* Following pairs: the time moves as the position does. */
 	ring_pair(&monitor, &last_position, &last_time_ns);
@@ -1036,9 +1448,9 @@ test_times(
 	/* Playback stopped: after 5 s the device rests, whatever the monitor wants. */
 	error = stream_request(&player, AUDIOD_STREAM_STOP, 1U);
 	check(error == 0, "times: the player stops");
-	sleep_seconds(7.0);
+	sleep_pumping(7.0);
 	rest_position = ring_written(&monitor);
-	sleep_seconds(0.5);
+	sleep_pumping(0.5);
 	still_position = ring_written(&monitor);
 	check(rest_position == still_position, "times: a resting device records nothing");
 
@@ -1046,7 +1458,7 @@ test_times(
 	start = now_seconds();
 	error = stream_request(&player, AUDIOD_STREAM_START, 1U);
 	check(error == 0, "times: the player starts again");
-	sleep_seconds(0.5);
+	sleep_pumping(0.5);
 	ring_pair(&monitor, &position, &time_ns);
 	check(position > still_position, "times: recording again");
 	heard = (double)time_ns / 1000000000.0 - (double)(position - still_position) / (double)TEST_RATE;
@@ -1105,7 +1517,7 @@ test_counts(
 	check(good, "counts: (2,1)");
 
 	/* The microphone's pair: its position and the time it came. */
-	sleep_seconds(0.3);
+	sleep_pumping(0.3);
 	if (first.shm != NULL) {
 		ring_pair(&first, &position, &time_ns);
 		written = ring_written(&first);
@@ -1168,13 +1580,13 @@ test_slow_reader(
 	ring_fill_tone(&playback, 12U * TEST_RATE);
 	(void)stream_request(&recorder, AUDIOD_STREAM_START, 1U);
 	(void)stream_request(&player, AUDIOD_STREAM_START, 1U);
-	sleep_seconds(1.0);
+	sleep_pumping(1.0);
 
 	/* Ten seconds without reading the ring (the sockets' events are taken). */
 	before = ring_read(&playback);
 	middle_overruns = 0U;
 	for (tick = 0U; tick < 100U; tick++) {
-		sleep_seconds(0.1);
+		sleep_pumping(0.1);
 		link_drain(&recorder);
 		link_drain(&player);
 		if (tick == 49U)
@@ -1190,11 +1602,11 @@ test_slow_reader(
 	/* A read position past the write ends the monitor alone. */
 	written = ring_written(&monitor);
 	audiod_position_store(&monitor.shm->read_position, &monitor.shm->read_sequence, written + 100U);
-	sleep_seconds(0.2);
+	sleep_pumping(0.2);
 	written = ring_written(&monitor);
 	audiod_position_store(&monitor.shm->read_position, &monitor.shm->read_sequence, written);
 	before = ring_read(&playback);
-	sleep_seconds(0.3);
+	sleep_pumping(0.3);
 	still = ring_written(&monitor);
 	after = ring_read(&playback);
 	check(still == written, "slow: a broken monitor stops");

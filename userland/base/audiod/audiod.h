@@ -153,6 +153,7 @@ struct audiod_device {
 	uint32_t capture_fill;		/* bytes of it gathered so far */
 	int64_t *mix;			/* one period, two channels */
 	int32_t *capture_frames;	/* one captured period as stereo int32 */
+	int32_t *monitor;		/* one period of the mix as stereo int32, for the monitor streams */
 
 	/*
 	 * The device volume audiod applies itself when the device has no
@@ -209,6 +210,7 @@ int audiod_route_media_to_device(void);
 int audiod_route_output_exists(void);
 int audiod_route_call_flows(void);
 int audiod_route_capture_allowed(const struct audiod_client *client);
+int audiod_route_monitor_allowed(const struct audiod_client *client);
 int audiod_route_stream_plays(const struct audiod_stream *stream);
 uint32_t audiod_route_stream_gain(const struct audiod_stream *stream);
 unsigned audiod_route_fill_fragments(void);
