@@ -2,7 +2,7 @@
 .SH NAME
 calendar \- calendar of the desktop
 .SH SYNOPSIS
-\fBcalendar\fR [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-reduce\-motion\fR] [\fB\-\-show=\fR\fIYYYY\fB\-\fIMM\fB\-\fIDD\fR]
+\fBcalendar\fR [\fB\-\-width=\fR\fIn\fR] [\fB\-\-height=\fR\fIn\fR] [\fB\-\-timeout\-s=\fR\fIn\fR] [\fB\-\-reduce\-motion\fR] [\fB\-\-show=\fR\fIYYYY\fB\-\fIMM\fB\-\fIDD\fR] [\fB\-\-unsent\fR]
 .SH DESCRIPTION
 \fBcalendar\fR shows a calendar in a window of the desktop, with views by month, week and day. A repeating event shows on every day it falls on, and an event over more days on each of them, with its time on the first. Events and memos are created and edited in the window; a kind of event dragged from the panel onto a day keeps an event of the whole day there at once and opens it to edit, where Cancel leaves it kept and Delete removes it; today is the day of the system. The alerts of the events are told as notifications while the program runs (see \fBALERTS\fR). One copy of the program runs: a second start brings its window to the front and ends. The File menu has Add Online Account, which opens the page of the online accounts in Settings, Sync Now, and Quit Calendar (\fBCtrl+Q\fR) and the View menu has Today, Previous Month, Next Month and Reduce Motion.
 .PP
@@ -31,6 +31,8 @@ Before a change or a removal that a service tells other people about, the editor
 An event with attachments or an online meeting shows \fBOpen on the Web\fR, which opens the service's page of the event in the browser, where they can be opened.
 .PP
 An event of an account with other people shows them under its details: who invites, the organizer, how many of the others are going, may be, are not or have not answered, and the first of them by name, with a check for going, \fB?\fR for maybe, a cross for not going and a dot for no answer; \fBand \fIn\fB more\fR opens the list of all of them. Rooms are listed but not counted. An invitation in a calendar that can be written has \fBGoing\fR, \fBMaybe\fR and \fBNot Going\fR; the current answer is filled in. Pressing one keeps the answer to be sent to the organizer, without saving what else was typed; on a repeating event it first asks whether it is \fBThis Event Only\fR or \fBAll Events\fR. Declined meetings are not shown in the month.
+.SS Changes that could not be synchronized
+While changes could not be made at a service, a band at the top of the panel says how many, and pressing it, the \fB!\fR beside an account's address (at that account's first change) or starting \fBcalendar \-\-unsent\fR opens them in the panel, one at a time, with \fBBack\fR and, for several, arrows between them. A page names the event and its calendar, says why and what may be done, and offers it as buttons, the first of them the safest. An event changed both here and elsewhere shows the changed fields that differ side by side, \fBOn This Computer\fR and \fBIn the Cloud\fR, with \fBUse the Cloud's\fR and \fBUse This Computer's\fR; one removed elsewhere can be made again (without its people) or left deleted; a removal of an event changed elsewhere can be made anyway. A change that may or may not have been sent can be tried again, and a second time only as \fBSend Again Even If It Arrives Twice\fR. Others can be sent, started over or discarded; \fBDiscard Change...\fR asks first. A choice that tells other people asks as a save does. \fBDetails\fR shows what the service said, with \fBCopy\fR. While a choice is being carried out nothing else can be pressed; then the next change shows, or the page closes. \fBEsc\fR goes back.
 .SH ALERTS
 Each alert of an event is told as a notification, also of each day of a repeating event: ten minutes before, an hour before, or the other choice of the editor; a timed event without an alert is told when it starts. A whole day's alert is read on the clock of the system's time zone. The notification has the title of the event and its times and place; the lock screen shows only that there is an event. A click on it opens its day. Alerts that passed while the computer was asleep or off are told when it wakes, up to 24 hours after; one more than 15 minutes late is told only while the event is not over, and says when it started. More than five at once are told as one. Each alert is told once, also when more than one program watches; what was told is kept, without the events' words, in \fB~/.local/share/keiland/calendar/told\fR. The alerts of a hidden calendar and of a declined meeting are not told. Alerts are told while Calendar runs.
 .SH OPTIONS
@@ -43,6 +45,9 @@ Turn the animations off.
 .TP
 \fB\-\-show=\fR\fIYYYY\fB\-\fIMM\fB\-\fIDD\fR
 Choose this day and bring its month into view; a copy that runs is asked to show it.
+.TP
+\fB\-\-unsent\fR
+Open the changes that could not be synchronized; a copy that runs is asked to. With none, the window is only brought to the front.
 .TP
 \fB\-\-timeout\-s=\fR\fIn\fR
 Close the window after this many seconds, at most 86400. It is for tests.
