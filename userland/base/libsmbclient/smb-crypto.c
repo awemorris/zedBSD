@@ -39,7 +39,7 @@
 #define TRANSFORM_SESSION	44U
 #define TRANSFORM_AAD_SIZE	(SMB_TRANSFORM_SIZE - TRANSFORM_NONCE)
 
-/* The flags of an encrypted frame, and the nonce sizes of AES-CCM. */
+/* The flags of an encrypted frame and the nonce size of AES-CCM. */
 #define TRANSFORM_ENCRYPTED	1U
 #define CCM_NONCE_SIZE		11U
 

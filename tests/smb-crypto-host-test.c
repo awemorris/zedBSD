@@ -470,7 +470,10 @@ test_unseal_vectors(
 
 	/* Decrypts each: a request with the key the client sends with, a response with the other. */
 	for (index = 0U; index < 4U; index++) {
-		load(&key, group, (index % 2U == 0U) ? "encryption_key" : "decryption_key");
+		if (index % 2U == 0U)
+			load(&key, group, "encryption_key");
+		else
+			load(&key, group, "decryption_key");
 		error = smb_sealer_init(&sealer, cipher, key.bytes);
 		check(error == 0, "sealer", (unsigned long)cipher);
 		snprintf(name, sizeof(name), "%s_plain", names[index]);
@@ -642,6 +645,7 @@ test_unseal_form(
 	static const size_t short_sizes[4] = { 0U, 4U, SMB_TRANSFORM_SIZE, SMB_TRANSFORM_SIZE + SMB_HEADER_SIZE - 1U };
 	struct value key;
 	struct value plain;
+	static const uint8_t inner_marks[2] = { 0xfdU, 0xfcU };
 	struct value frame;
 	uint8_t copy[VALUE_ROOM];
 	struct smb_sealer sealer;
@@ -696,7 +700,7 @@ test_unseal_form(
 	check(error == 0, "sender for forms", (unsigned long)cipher);
 	for (index = 0U; index < 2U; index++) {
 		memcpy(copy + SMB_TRANSFORM_SIZE, plain.bytes, plain.size);
-		copy[SMB_TRANSFORM_SIZE] = (index == 0U) ? 0xfdU : 0xfcU;
+		copy[SMB_TRANSFORM_SIZE] = inner_marks[index];
 		error = smb_seal(&sender, session, copy, plain.size);
 		check(error == 0, "seals the inside", (unsigned long)index);
 		error = smb_unseal(&sealer, session, copy, SMB_TRANSFORM_SIZE + plain.size);

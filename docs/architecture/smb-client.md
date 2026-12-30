@@ -85,7 +85,10 @@ mode with HMAC-SHA256:
 | server to client | `SMB2AESCCM`, `ServerOut` | `SMBS2CCipherKey` |
 
 The derivation is 256 bits long with the ciphers of 256 bits and 128 otherwise;
-the signing key is always its first 16 bytes.  With 2.1 the session key signs
+the signing key is always its first 16 bytes.  The session key of NTLM is 16
+bytes, so it is also the full session key that 3.1.1 takes for the ciphers of
+256 bits (MS-SMB2 3.2.5.3.1); a sign-in with a longer key would have to pass
+all of it.  With 2.1 the session key signs
 and there is no encryption.  A signature is HMAC-SHA256, AES-CMAC or AES-GMAC
 of the whole message with the signature field zero.  Every request of a
 session with keys is signed unless it is encrypted, and every answer of such a
