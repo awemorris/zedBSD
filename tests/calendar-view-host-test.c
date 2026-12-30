@@ -34,6 +34,7 @@
 #include "userland/desktop/calendar/calendar.h"
 #include "userland/desktop/calendar/model.h"
 #include "userland/desktop/calendar/editor.h"
+#include "userland/desktop/calendar/side.h"
 #include "userland/desktop/calendar/core/ical.h"
 
 #include <stdarg.h>
@@ -52,6 +53,14 @@ void keiui_theme_set(unsigned appearance, unsigned accent);
 #define TEST_WIDTH		1280
 #define TEST_HEIGHT		800
 #define TEST_SHORT_HEIGHT	680
+
+/* A window so short that the menu of a low row opens over it. */
+#define TEST_SHORT_MENU		440
+#define TEST_SCROLL_MENU	400
+
+/* A point of the sidebar where nothing is, under its rows. */
+#define TEST_MENU_AWAY_X	60
+#define TEST_MENU_AWAY_Y	600
 
 /* The scale the parts of a frame are drawn at (125 %, in 96ths), and the window's size in pixels there. */
 #define TEST_SCALE		120U
@@ -109,6 +118,7 @@ static int test_long_cut;
 
 /* The frame's time. */
 static uint64_t test_now = 1000000000U;
+static int test_menu_height = TEST_HEIGHT;
 
 /* The window's width the frames are drawn at. */
 static int test_width = TEST_WIDTH;
@@ -128,6 +138,21 @@ static void test_accounts(const struct kl_style *style, const struct cal_date *t
 static struct cal_part *test_account_part(struct ce_ics **ics);
 static void test_sidebar(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *folder);
 static void test_folder_calendars(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *folder);
+static void test_menu(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *folder);
+static void test_menu_names(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const char *prefix, const char *root);
+static void test_menu_rows(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const char *prefix, const char *root);
+static void test_menu_presses(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const char *prefix);
+static void test_menu_delete(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const char *prefix, const char *root);
+static void test_menu_language(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *language, const char *root);
+static void test_menu_frame(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int height);
+static void test_menu_key(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, uint32_t key, unsigned modifiers);
+static struct kl_rect test_menu_open(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int y);
+static void test_menu_plus(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style);
+static int test_menu_choice(struct cal_view *view, unsigned kind, const char *key, int shown, long value);
+static unsigned test_menu_count(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int y);
+static unsigned test_menu_list(const char *name);
+static int test_menu_there(const char *root, const char *path);
+static void test_menu_clear(struct cal_view *view);
 static struct cal_part *test_sidebar_part(size_t count, struct ce_ics **ics);
 static void test_sidebar_accounts(struct cal_view *view, struct cal_account *accounts, unsigned mark);
 static void test_sidebar_frame(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height);
@@ -466,6 +491,7 @@ main(
 	/* The accounts' calendars in the sidebar. */
 	test_sidebar(&style, &today, argv[3], argv[4]);
 	test_folder_calendars(&style, &today, argv[3], argv[4]);
+	test_menu(&style, &today, argv[3], argv[4]);
 
 	/* Everything goes. */
 	cal_view_release(&view);
@@ -1600,6 +1626,570 @@ test_folder_calendars(
 
 	cal_view_release(&view);
 	kl_ui_destroy(ui);
+}
+
+/*
+ * The sidebar's menu and name field, on a store of its own: "+" makes a
+ * folder, a name taken or empty says so; a row's menu has the rows its
+ * calendar takes and works by keys, the pointer and a long press; a folder
+ * is renamed with its choices and deleted after asking.
+ */
+static void
+test_menu(
+	const struct kl_style *style,
+	const struct cal_date *today,
+	const char *prefix,
+	const char *folder)
+{
+	static const char *const languages[] = { "ja", "de", "es", "fr", "zh" };
+	struct cal_view view;
+	struct kl_ui *ui;
+	char root[1024];
+	size_t at;
+	int error;
+
+	(void)snprintf(root, sizeof(root), "%s-menu", folder);
+	test_expect("menu-store", cal_store_open(root) == 0);
+	(void)cal_model_changed();
+	ui = kl_ui_create();
+	error = cal_view_init(&view, today, test_now);
+	if (ui == NULL || error != 0) {
+		test_expect("menu-view", 0);
+		return;
+	}
+	test_log_length = 0;
+	test_log[0] = '\0';
+	test_now += 1000000U;
+	test_watch_cuts = 0;
+	test_menu_frame(&view, ui, style, TEST_HEIGHT);
+
+	test_menu_names(&view, ui, style, prefix, root);
+	test_menu_rows(&view, ui, style, prefix, root);
+	test_menu_presses(&view, ui, style, prefix);
+	test_menu_delete(&view, ui, style, prefix, root);
+	test_absent("menu-no-name", "Gym");
+	test_absent("menu-no-run", "Run");
+
+	cal_view_release(&view);
+	kl_ui_destroy(ui);
+
+	/* The menu, the field and the question in each language, nothing of the program's cut. */
+	for (at = 0; at < sizeof(languages) / sizeof(languages[0]); at++)
+		test_menu_language(style, today, prefix, languages[at], root);
+}
+
+/* "+" makes a folder; a name taken, an empty one, Esc and a press elsewhere. */
+static void
+test_menu_names(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const char *prefix,
+	const char *root)
+{
+	/* "+" opens the field on "New Calendar", all of it selected; "Gym" and Enter make it. */
+	test_menu_plus(view, ui, style);
+	test_expect("menu-new-field", view->side.naming == CAL_NAMING_NEW && strcmp(view->side.name.text, "New Calendar") == 0 &&
+		    view->side.name.anchor == 0U && view->side.name.caret == view->side.name.length &&
+		    kl_ui_has_focus(ui, CAL_ID_NAME, 0U));
+	(void)test_save(view, style->canvas, prefix, "menu-new", 0);
+	test_menu_key(view, ui, style, 34U, KL_MOD_SHIFT);
+	test_menu_key(view, ui, style, 21U, 0U);
+	test_menu_key(view, ui, style, 50U, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_expect("menu-made", view->side.naming == CAL_NAMING_NONE && test_menu_there(root, "Gym"));
+	test_expect("menu-made-shown", test_menu_choice(view, CAL_CHOICE_SHOWN, "local/Gym", 1, 0));
+	test_expect("menu-made-quiet", test_menu_choice(view, CAL_CHOICE_QUIET, "local/Gym", 0, 0));
+	test_expect("menu-made-color", test_menu_choice(view, CAL_CHOICE_COLOR, "local/Gym", 0, -1));
+
+	/* The first name, kept by Enter. */
+	test_menu_plus(view, ui, style);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_expect("menu-made-default", test_menu_there(root, "New Calendar"));
+	test_menu_clear(view);
+
+	/* The name of another, whatever its letters' case: the field stays and says so; Esc gives it up. */
+	test_menu_plus(view, ui, style);
+	test_menu_key(view, ui, style, 34U, 0U);
+	test_menu_key(view, ui, style, 21U, 0U);
+	test_menu_key(view, ui, style, 50U, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_expect("menu-taken", view->side.naming == CAL_NAMING_NEW && view->side.name_taken && kl_ui_has_focus(ui, CAL_ID_NAME, 0U));
+	(void)test_save(view, style->canvas, prefix, "menu-taken", 0);
+	test_menu_key(view, ui, style, KL_KEY_ESC, 0U);
+	test_expect("menu-taken-esc", view->side.naming == CAL_NAMING_NONE);
+
+	/* An empty name: the field stays, red; a press elsewhere gives it up. */
+	test_menu_plus(view, ui, style);
+	test_menu_key(view, ui, style, KL_KEY_BACKSPACE, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_expect("menu-empty", view->side.naming == CAL_NAMING_NEW && view->side.name_bad);
+	(void)test_save(view, style->canvas, prefix, "menu-empty", 0);
+	test_sidebar_click(view, ui, style, TEST_MENU_AWAY_X, TEST_MENU_AWAY_Y);
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+	test_expect("menu-empty-away", view->side.naming == CAL_NAMING_NONE && !view->editing);
+	test_menu_clear(view);
+}
+
+/* The rows of each kind of calendar's menu, and what they do by the keys. */
+static void
+test_menu_rows(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const char *prefix,
+	const char *root)
+{
+	const struct cal_calendar *calendars;
+	struct cal_account account;
+	struct cal_part *part;
+	struct ce_ics *ics;
+	size_t count;
+	unsigned gym;
+	unsigned run;
+
+	/* The four's rows: eight colors, the own color and the alerts; a folder's also a new name and deleting. */
+	test_expect("menu-count-four", test_menu_count(view, ui, style, 196) == 10U);
+	test_expect("menu-count-added", test_menu_count(view, ui, style, 332) == 12U);
+
+	/* Work's alerts muted by the keys; its row then shows the mark, and its menu allows them again. */
+	(void)test_menu_open(view, ui, style, 196);
+	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_expect("menu-mute", view->side.menu == 0 && (view->quiet & ((uint64_t)1 << CAL_WORK)) != 0U &&
+		    test_menu_choice(view, CAL_CHOICE_QUIET, "local/Work", 1, 0));
+	(void)test_menu_open(view, ui, style, 196);
+	(void)test_save(view, style->canvas, prefix, "menu-muted", 0);
+	test_menu_key(view, ui, style, KL_KEY_ESC, 0U);
+	test_expect("menu-esc", view->side.menu == 0);
+
+	/* Gym's color: the second; then its own again. */
+	gym = test_menu_list("Gym");
+	(void)test_menu_open(view, ui, style, 332);
+	(void)test_save(view, style->canvas, prefix, "menu-folder", 0);
+	test_menu_key(view, ui, style, KL_KEY_DOWN, 0U);
+	test_menu_key(view, ui, style, KL_KEY_DOWN, 0U);
+	test_menu_key(view, ui, style, KL_KEY_DOWN, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	calendars = cal_picture_calendars(cal_model_take(), &count);
+	test_expect("menu-color", calendars[gym].color == KL_RGB(0xef4444) && test_menu_choice(view, CAL_CHOICE_COLOR, "local/Gym", 0, 0xef4444));
+	(void)test_menu_open(view, ui, style, 332);
+	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	calendars = cal_picture_calendars(cal_model_take(), &count);
+	test_expect("menu-own", calendars[gym].color == cal_list_color(gym) && test_menu_choice(view, CAL_CHOICE_COLOR, "local/Gym", 0, -1));
+
+	/* Gym muted, then renamed to Run: the alerts' choice and the new name go with it. */
+	(void)test_menu_open(view, ui, style, 332);
+	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_menu_clear(view);
+	(void)test_menu_open(view, ui, style, 332);
+	test_menu_key(view, ui, style, KL_KEY_DOWN, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+	test_expect("menu-rename-field", view->side.naming == CAL_NAMING_RENAME && strcmp(view->side.name.text, "Gym") == 0 &&
+		    kl_ui_has_focus(ui, CAL_ID_NAME, 0U));
+	(void)test_save(view, style->canvas, prefix, "menu-rename", 0);
+	test_menu_key(view, ui, style, 19U, KL_MOD_SHIFT);
+	test_menu_key(view, ui, style, 22U, 0U);
+	test_menu_key(view, ui, style, 49U, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	run = test_menu_list("Run");
+	test_expect("menu-renamed", test_menu_there(root, "Run") && !test_menu_there(root, "Gym") && run != CAL_LOCAL_MAX &&
+		    (view->quiet & ((uint64_t)1 << run)) != 0U && (view->quiet & ((uint64_t)1 << gym)) == 0U);
+	test_expect("menu-renamed-choice", view->choice_count == 1U && view->choices[0].kind == CAL_CHOICE_NAME &&
+		    strcmp(view->choices[0].key, "local/Run") == 0 && strcmp(view->choices[0].was, "local/Gym") == 0);
+	test_menu_clear(view);
+
+	/* An account's calendar: no new name and no deleting; muted in the model. */
+	ics = NULL;
+	part = test_sidebar_part(2U, &ics);
+	cal_model_join(part);
+	memset(&account, 0, sizeof(account));
+	(void)snprintf(account.id, sizeof(account.id), "A1");
+	(void)snprintf(account.address, sizeof(account.address), "aki@example.com");
+	account.first = CAL_LOCAL_MAX;
+	account.count = 2U;
+	(void)cal_view_accounts(view, &account, 1U);
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+	test_expect("menu-count-account", test_menu_count(view, ui, style, 430) == 10U);
+	(void)test_menu_open(view, ui, style, 430);
+	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	calendars = cal_picture_calendars(cal_model_take(), &count);
+	test_expect("menu-account-mute", count > CAL_LOCAL_MAX && calendars[CAL_LOCAL_MAX].quiet &&
+		    test_menu_choice(view, CAL_CHOICE_QUIET, "A1/c0", 1, 0));
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+	(void)test_save(view, style->canvas, prefix, "menu-account-muted", 0);
+	(void)cal_view_accounts(view, NULL, 0U);
+	cal_model_join(NULL);
+	ce_ics_free(ics);
+	test_menu_clear(view);
+}
+
+/* The "…", presses outside, a long press, a menu at the window's bottom and a scroll. */
+static void
+test_menu_presses(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const char *prefix)
+{
+	struct kl_event event;
+	struct kl_rect row;
+	struct cal_date selected;
+	int tabs;
+	int x;
+	int y;
+
+	/* The keys alone: Tab to a row's "…", Enter opens, arrows move and Enter does it. */
+	for (tabs = 0; tabs < 40; tabs++) {
+		test_menu_key(view, ui, style, KL_KEY_TAB, 0U);
+		if (kl_ui_has_focus(ui, CAL_ID_ROW_MORE + CAL_WORK, 0U))
+			break;
+	}
+	test_expect("menu-tab", tabs < 40);
+	(void)test_save(view, style->canvas, prefix, "menu-tab", 0);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_expect("menu-keyboard", view->side.menu && strcmp(view->side.menu_key, "local/Work") == 0);
+	test_menu_key(view, ui, style, KL_KEY_DOWN, 0U);
+	test_menu_key(view, ui, style, KL_KEY_DOWN, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_expect("menu-keyboard-color", view->side.menu == 0 && test_menu_choice(view, CAL_CHOICE_COLOR, "local/Work", 0, 0xef4444));
+
+	/* A right click opens a row's menu; a press on the month closes it and chooses no day. */
+	row = test_menu_open(view, ui, style, 196);
+	selected = view->selected;
+	test_sidebar_click(view, ui, style, TEST_BLANK_X, TEST_BLANK_Y);
+	test_expect("menu-outside", view->side.menu == 0 && cal_same_day(&selected, &view->selected) && !view->editing);
+
+	/* The "…" under the pointer opens it; another row's right click moves it there. */
+	x = row.x + row.width - 14;
+	y = row.y + row.height / 2;
+	(void)kl_ui_pointer_motion(ui, (double)x, (double)y);
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+	(void)test_save(view, style->canvas, prefix, "menu-hover", 0);
+	test_sidebar_click(view, ui, style, x, y);
+	test_expect("menu-more", view->side.menu && strcmp(view->side.menu_key, "local/Work") == 0 && view->choice_count == 0U);
+	(void)test_menu_open(view, ui, style, 230);
+	test_expect("menu-moved", view->side.menu && strcmp(view->side.menu_key, "local/Personal") == 0);
+	test_menu_key(view, ui, style, KL_KEY_ESC, 0U);
+
+	/* A dot pressed by the pointer colors the calendar. */
+	row = test_menu_open(view, ui, style, 196);
+	test_sidebar_click(view, ui, style, row.x + 6 + 52 + 26, row.y + 34 + 6 + 32 + 16);
+	test_expect("menu-dot", view->side.menu == 0 && test_menu_choice(view, CAL_CHOICE_COLOR, "local/Work", 0, 0x14b8a6));
+
+	/* A finger held on a row opens its menu. */
+	test_now += 1000000U;
+	(void)kl_ui_touch_down(ui, 1, (uint32_t)(test_now / 1000U), test_now, 60.0, 196.0);
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+	test_now += 600000U;
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+	while (kl_ui_take(ui, &event)) {
+		if (event.kind == KL_EVENT_LONG_PRESS)
+			cal_view_context(view, event.x, event.y);
+	}
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+	(void)kl_ui_touch_up(ui, 1, (uint32_t)(test_now / 1000U), test_now);
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+	test_expect("menu-long-press", view->side.menu && strcmp(view->side.menu_key, "local/Work") == 0 && view->choice_count == 0U);
+	test_menu_key(view, ui, style, KL_KEY_ESC, 0U);
+
+	/* In a short window the menu of a row low in the sidebar opens over it, inside the window: its alerts' item is there. */
+	test_menu_frame(view, ui, style, TEST_SHORT_MENU);
+	row = test_menu_open(view, ui, style, 366);
+	test_menu_frame(view, ui, style, TEST_SHORT_MENU);
+	(void)test_save(view, style->canvas, prefix, "menu-bottom", 0);
+	test_now += 1000000U;
+	(void)kl_ui_pointer_motion(ui, (double)(row.x + 40), (double)(row.y - 204 - 2 + 150));
+	(void)kl_ui_pointer_button(ui, 1, test_now);
+	(void)kl_ui_pointer_button(ui, 0, test_now + 50000U);
+	test_menu_frame(view, ui, style, TEST_SHORT_MENU);
+	test_expect("menu-bottom-inside", view->side.menu == 0 && test_menu_choice(view, CAL_CHOICE_QUIET, "local/Run", 0, 0));
+
+	/* A scrolled sidebar closes the menu. */
+	test_menu_frame(view, ui, style, TEST_SCROLL_MENU);
+	(void)test_menu_open(view, ui, style, 196);
+	view->side_scroll.y = 20.0;
+	test_menu_frame(view, ui, style, TEST_SCROLL_MENU);
+	test_menu_frame(view, ui, style, TEST_SCROLL_MENU);
+	test_expect("menu-scroll", view->side_scroll.y > 0.0 && view->side.menu == 0);
+	view->side_scroll.y = 0.0;
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+	test_menu_clear(view);
+}
+
+/* Deleting asks first; other files keep the folder; a folder of events alone goes. */
+static void
+test_menu_delete(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const char *prefix,
+	const char *root)
+{
+	struct cal_data *data;
+	char path[1100];
+	FILE *file;
+	unsigned run;
+
+	/* An event and a file of the user's in Run. */
+	(void)snprintf(path, sizeof(path), "%s/Run/e1.ics", root);
+	file = fopen(path, "w");
+	test_expect("menu-event", file != NULL);
+	if (file == NULL)
+		return;
+	fprintf(file, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20260101T000000Z\r\nSUMMARY:Lap\r\nDTSTART:20261007T090000\r\nDTEND:20261007T100000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+	fclose(file);
+	(void)snprintf(path, sizeof(path), "%s/Run/note.txt", root);
+	file = fopen(path, "w");
+	if (file != NULL)
+		fclose(file);
+	data = cal_store_read(root);
+	test_expect("menu-read", data != NULL && cal_store_adopt(data) == 0);
+	(void)cal_model_changed();
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+
+	/* "Delete..." asks; Esc keeps. */
+	run = test_menu_list("Run");
+	(void)test_menu_open(view, ui, style, 366);
+	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+	test_expect("menu-ask", view->side.asking && view->side.asking_list == run && cal_view_popup(view));
+	(void)test_save(view, style->canvas, prefix, "menu-delete", 0);
+	test_menu_key(view, ui, style, KL_KEY_ESC, 0U);
+	test_expect("menu-ask-esc", view->side.asking == 0 && test_menu_there(root, "Run/e1.ics"));
+
+	/* Enter deletes the event; the other file keeps the folder, and that is told. */
+	(void)test_menu_open(view, ui, style, 366);
+	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_expect("menu-deleted", !test_menu_there(root, "Run/e1.ics") && test_menu_there(root, "Run/note.txt"));
+	test_expect("menu-kept", strcmp(view->notice, "Other files are in it, so the folder was kept.") == 0);
+	(void)test_save(view, style->canvas, prefix, "menu-kept", 0);
+
+	/* A folder of nothing else goes whole. */
+	view->notice[0] = '\0';
+	(void)test_menu_open(view, ui, style, 332);
+	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_menu_frame(view, ui, style, TEST_HEIGHT);
+	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
+	test_expect("menu-gone", !test_menu_there(root, "New Calendar") && view->notice[0] == '\0' && !view->side.asking);
+	test_menu_clear(view);
+}
+
+/* The menu of a folder, the name taken and the question, in a language. */
+static void
+test_menu_language(
+	const struct kl_style *style,
+	const struct cal_date *today,
+	const char *prefix,
+	const char *language,
+	const char *root)
+{
+	struct cal_view view;
+	struct kl_ui *ui;
+	char name[64];
+	int error;
+
+	(void)root;
+	ui = kl_ui_create();
+	error = kl_tr_open_directory("userland/desktop/locale", "calendar", language);
+	if (error == 0)
+		error = cal_view_init(&view, today, test_now);
+	if (ui == NULL || error != 0) {
+		test_expect("menu-language", 0);
+		return;
+	}
+	test_cuts = 0;
+	test_watch_cuts = 1;
+	test_now += 1000000U;
+	test_menu_frame(&view, ui, style, TEST_HEIGHT);
+	(void)test_menu_open(&view, ui, style, 332);
+	test_menu_frame(&view, ui, style, TEST_HEIGHT);
+	(void)snprintf(name, sizeof(name), "menu-%s", language);
+	(void)test_save(&view, style->canvas, prefix, name, 0);
+	test_expect(name, test_cuts == 0 && view.side.menu);
+
+	/* The name taken, under the field. */
+	test_menu_key(&view, ui, style, KL_KEY_ESC, 0U);
+	test_menu_plus(&view, ui, style);
+	test_menu_key(&view, ui, style, 19U, KL_MOD_SHIFT);
+	test_menu_key(&view, ui, style, 22U, 0U);
+	test_menu_key(&view, ui, style, 49U, 0U);
+	test_menu_key(&view, ui, style, KL_KEY_ENTER, 0U);
+	(void)snprintf(name, sizeof(name), "menu-taken-%s", language);
+	(void)test_save(&view, style->canvas, prefix, name, 0);
+	test_expect(name, view.side.name_taken);
+	test_menu_key(&view, ui, style, KL_KEY_ESC, 0U);
+
+	/* The question. */
+	(void)test_menu_open(&view, ui, style, 332);
+	test_menu_key(&view, ui, style, KL_KEY_UP, 0U);
+	test_menu_key(&view, ui, style, KL_KEY_ENTER, 0U);
+	test_menu_frame(&view, ui, style, TEST_HEIGHT);
+	(void)snprintf(name, sizeof(name), "menu-delete-%s", language);
+	(void)test_save(&view, style->canvas, prefix, name, 0);
+	test_expect(name, view.side.asking);
+	test_menu_key(&view, ui, style, KL_KEY_ESC, 0U);
+	test_watch_cuts = 0;
+	cal_view_release(&view);
+	kl_ui_destroy(ui);
+	kl_tr_close();
+}
+
+/* A frame of the whole view at a height, and the one it asks for after. */
+static void
+test_menu_frame(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	int height)
+{
+	test_menu_height = height;
+	test_sidebar_frame(view, ui, style, TEST_WIDTH, height);
+	test_sidebar_frame(view, ui, style, TEST_WIDTH, height);
+}
+
+/* A key pressed: a widget's, else the view's, as the window does. */
+static void
+test_menu_key(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	uint32_t key,
+	unsigned modifiers)
+{
+	struct kl_event event;
+
+	test_now += 100000U;
+	(void)kl_ui_key(ui, key, 1, modifiers);
+	(void)kl_ui_key(ui, key, 0, modifiers);
+	test_menu_frame(view, ui, style, test_menu_height);
+	while (kl_ui_take(ui, &event)) {
+		if (event.kind == KL_EVENT_KEY)
+			cal_view_key(view, event.code, event.modifiers, test_now);
+	}
+	test_menu_frame(view, ui, style, test_menu_height);
+}
+
+/* Opens the menu of the row at a height by a right click; returns its row. */
+static struct kl_rect
+test_menu_open(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	int y)
+{
+	test_now += 1000000U;
+	cal_view_context(view, 60.0, (double)y);
+	test_menu_frame(view, ui, style, test_menu_height);
+	test_expect("menu-open", view->side.menu);
+	return view->side.menu_row;
+}
+
+/* Presses the "+" of this computer's heading, at the right of Work's row a heading up. */
+static void
+test_menu_plus(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style)
+{
+	struct kl_rect row;
+
+	row = test_menu_open(view, ui, style, 196);
+	test_menu_key(view, ui, style, KL_KEY_ESC, 0U);
+	test_sidebar_click(view, ui, style, row.x + row.width - 22, row.y - 15);
+	test_menu_frame(view, ui, style, test_menu_height);
+}
+
+/* Takes the view's first choice of a kind for a calendar, and reports whether it says what was wanted. */
+static int
+test_menu_choice(
+	struct cal_view *view,
+	unsigned kind,
+	const char *key,
+	int shown,
+	long value)
+{
+	size_t at;
+
+	for (at = 0; at < view->choice_count; at++) {
+		if (view->choices[at].kind != kind || strcmp(view->choices[at].key, key) != 0)
+			continue;
+		if (view->choices[at].shown != shown || view->choices[at].value != value)
+			return 0;
+		view->choice_count--;
+		memmove(&view->choices[at], &view->choices[at + 1U], (view->choice_count - at) * sizeof(view->choices[0]));
+		return 1;
+	}
+
+	return 0;
+}
+
+/* The number of items of the menu of the row at a height: Up from none is the last one. */
+static unsigned
+test_menu_count(
+	struct cal_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	int y)
+{
+	unsigned count;
+
+	(void)test_menu_open(view, ui, style, y);
+	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
+	count = (unsigned)(view->side.menu_at + 1);
+	test_menu_key(view, ui, style, KL_KEY_ESC, 0U);
+	return count;
+}
+
+/* The number of the folder of a name, CAL_LOCAL_MAX when none. */
+static unsigned
+test_menu_list(
+	const char *name)
+{
+	unsigned lists[CAL_LOCAL_MAX];
+	size_t count;
+	size_t at;
+
+	count = cal_lists_sorted(lists);
+	for (at = 0; at < count; at++) {
+		if (strcmp(cal_list_name(lists[at]), name) == 0)
+			return lists[at];
+	}
+
+	return CAL_LOCAL_MAX;
+}
+
+/* Whether a path under the root is there. */
+static int
+test_menu_there(
+	const char *root,
+	const char *path)
+{
+	struct stat found;
+	char whole[1100];
+
+	(void)snprintf(whole, sizeof(whole), "%s/%s", root, path);
+	return stat(whole, &found) == 0;
+}
+
+/* Forgets the choices the view asked to keep. */
+static void
+test_menu_clear(
+	struct cal_view *view)
+{
+	view->choice_count = 0U;
 }
 
 /* Passes or fails a check by name. */

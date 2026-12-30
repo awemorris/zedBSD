@@ -99,6 +99,9 @@ struct cal_item {
 #define CAL_ACCOUNT_REFUSED	4U	/* changes that could not be made */
 #define CAL_ACCOUNT_TROUBLE	5U	/* the user has to do something in Settings */
 
+/* The colors a calendar may take. */
+#define CAL_PALETTE		8U
+
 /* The most choices of the view the window has not taken yet. */
 #define CAL_CHOICES_MAX		8U
 
@@ -156,10 +159,65 @@ struct cal_account {
 	size_t count;
 };
 
-/* Something chosen in the view for the window to keep: a calendar shown or hidden. */
+/* The kinds of a choice. */
+#define CAL_CHOICE_SHOWN	0U
+#define CAL_CHOICE_COLOR	1U	/* value: 0xRRGGBB, -1: the calendar's own again */
+#define CAL_CHOICE_QUIET	2U
+#define CAL_CHOICE_NAME		3U	/* key is now "local/<name>" for the one in was */
+
+/*
+ * Something chosen in the view for the window to keep: a calendar shown or
+ * hidden, colored, kept quiet or renamed.
+ */
 struct cal_choice {
 	char key[CAL_KEY_ROOM];
-	int shown;
+	char was[CAL_KEY_ROOM];
+	unsigned kind;
+	int shown;		/* also quiet */
+	long value;
+};
+
+/* What the sidebar's name field names. */
+#define CAL_NAMING_NONE		0
+#define CAL_NAMING_NEW		1
+#define CAL_NAMING_RENAME	2
+
+/*
+ * The sidebar's menu of a calendar, its name field and its question (side.c).
+ *
+ * The menu: whether it is open, the calendar's key and its number in the
+ * picture, where its row stood when it opened, whether the frame drew that
+ * row, whether it opened since the last frame and the item the keys are on
+ * (-1: none).  A right click or a long press not looked up yet, and its
+ * point.  The name field: what it names (CAL_NAMING_*), the folder renamed,
+ * the field, whether the name is another's or cannot be a folder's, whether
+ * the field takes the keyboard when next drawn and whether the frame drew
+ * it.  The question whether a folder of this computer's is deleted, and the
+ * folder.
+ */
+struct cal_side {
+	int menu;
+	char menu_key[CAL_KEY_ROOM];
+	size_t menu_index;
+	struct kl_rect menu_row;
+	int menu_seen;
+	int menu_fresh;
+	int menu_at;
+
+	int context;
+	double context_x;
+	double context_y;
+
+	int naming;
+	unsigned naming_list;
+	struct kl_field name;
+	int name_taken;
+	int name_bad;
+	int name_focus;
+	int name_seen;
+
+	int asking;
+	unsigned asking_list;
 };
 
 /*
@@ -452,7 +510,10 @@ struct cal_view {
 	/* The changes that could not be made (sheet.c). */
 	struct cal_sheet sheet;
 
+	/* The sidebar's scroll, menu and name field, and this computer's calendars kept quiet (a bit for each number). */
 	struct kl_scroll side_scroll;
+	struct cal_side side;
+	uint64_t quiet;
 	char range_note[256];
 
 	struct r3_target target;
@@ -511,6 +572,7 @@ int cal_store_remove(unsigned list, size_t *left);				/* left: files that stayed
 const char *cal_list_name(unsigned list);
 const char *cal_list_log(unsigned list);	/* the name of one of the four; a folder's name is the user's, so "other" */
 kl_color cal_list_color(unsigned list);
+kl_color cal_palette_color(unsigned at);	/* the colors a calendar may take, CAL_PALETTE of them */
 int cal_list_count(void);			/* one past the highest number given */
 int cal_list_there(unsigned list);		/* 1: its folder was there at the last reading (the four always) */
 size_t cal_lists_sorted(unsigned lists[CAL_LOCAL_MAX]);	/* those there, in the order shown */
@@ -544,6 +606,10 @@ int cal_view_accounts(struct cal_view *view, const struct cal_account *accounts,
 void cal_view_hide(struct cal_view *view, unsigned list, int hidden);			/* a local calendar, as kept */
 int cal_view_take_choice(struct cal_view *view, struct cal_choice *choice);			/* 1: one taken */
 void cal_view_choose(struct cal_view *view, const char *key, int shown);		/* leaves a choice for the window */
+void cal_view_keep(struct cal_view *view, unsigned kind, const char *key, const char *was, int shown, long value);
+void cal_view_quiet(struct cal_view *view, const char *key, int quiet);		/* as kept */
+void cal_view_context(struct cal_view *view, double x, double y);			/* a right click or a long press */
+int cal_view_popup(const struct cal_view *view);					/* 1: a menu or a question is over the window */
 void cal_view_range_note(struct cal_view *view, const char *note);				/* the line under the heading; "": none */
 int cal_view_take_open(struct cal_view *view, size_t *item);				/* 1: an account's turn was pressed, its number in the snapshot */
 void cal_view_open(struct cal_view *view, const struct cal_opened *opened, uint64_t now_us);	/* opens the editor on the turn pressed */

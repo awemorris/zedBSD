@@ -501,6 +501,12 @@ cal_view_key(
 	struct cal_date date;
 	int days;
 	int index;
+	int taken;
+
+	/* The sidebar's menu and question take the keys first. */
+	taken = cal_side_key(view, key);
+	if (taken)
+		return;
 
 	/* Esc on one of the editor's pages goes back to the event; on the page of changes, back or out. */
 	if (key == KL_KEY_ESC && view->editing && editor_escape(view))
@@ -671,6 +677,9 @@ cal_view_draw(
 	if (sheet && layout.panel.width == 0)
 		cal_sheet_over(view, ui, style, &layout.main, now_us);
 
+	/* The sidebar's menu and question, over the cards. */
+	cal_side_menu(view, ui, style, width, height, now_us);
+
 	/* A kind of event being dragged, over everything. */
 	view_ghost(view, ui, style);
 
@@ -763,8 +772,7 @@ cal_view_hide(
 }
 
 /*
- * Leaves a choice for the window: the same calendar's replaced; the oldest
- * dropped when there is no room.
+ * Leaves a calendar's showing or hiding for the window to keep.
  */
 void
 cal_view_choose(
@@ -772,14 +780,31 @@ cal_view_choose(
 	const char *key,
 	int shown)
 {
+	cal_view_keep(view, CAL_CHOICE_SHOWN, key, NULL, shown, 0);
+}
+
+/*
+ * Leaves a choice of a kind (CAL_CHOICE_*) for the window: the same
+ * calendar's of the same kind replaced, but for a new name; the oldest
+ * dropped when there is no room.
+ */
+void
+cal_view_keep(
+	struct cal_view *view,
+	unsigned kind,
+	const char *key,
+	const char *was,
+	int shown,
+	long value)
+{
 	struct cal_choice *choice;
 	size_t at;
 	int order;
 
-	/* The calendar's choice not taken yet. */
+	/* The calendar's choice of this kind not taken yet; a new name is kept in its order. */
 	for (at = 0; at < view->choice_count; at++) {
 		order = strcmp(view->choices[at].key, key);
-		if (order == 0)
+		if (order == 0 && view->choices[at].kind == kind && kind != CAL_CHOICE_NAME)
 			break;
 	}
 
@@ -794,8 +819,77 @@ cal_view_choose(
 	}
 
 	choice = &view->choices[at];
+	memset(choice, 0, sizeof(*choice));
+	choice->kind = kind;
 	(void)snprintf(choice->key, sizeof(choice->key), "%s", key);
+	if (was != NULL)
+		(void)snprintf(choice->was, sizeof(choice->was), "%s", was);
 	choice->shown = shown;
+	choice->value = value;
+}
+
+/*
+ * Keeps a calendar's alerts quiet or not, as it was kept: one of this
+ * computer's by its bit, an account's in the model.
+ */
+void
+cal_view_quiet(
+	struct cal_view *view,
+	const char *key,
+	int quiet)
+{
+	unsigned lists[CAL_LOCAL_MAX];
+	char local[CAL_KEY_ROOM];
+	size_t count;
+	size_t at;
+	int order;
+
+	view->again = 1;
+	order = strncmp(key, "local/", 6U);
+	if (order != 0) {
+		cal_model_quiet(key, quiet);
+		return;
+	}
+
+	/* The folder of this computer's by its name. */
+	count = cal_lists_sorted(lists);
+	for (at = 0; at < count; at++) {
+		(void)snprintf(local, sizeof(local), "local/%s", cal_list_name(lists[at]));
+		order = strcmp(local, key);
+		if (order != 0)
+			continue;
+		view->quiet &= ~((uint64_t)1 << lists[at]);
+		if (quiet)
+			view->quiet |= (uint64_t)1 << lists[at];
+	}
+}
+
+/*
+ * Takes a right click or a long press at a point: on a calendar's row of
+ * the sidebar it opens that calendar's menu at the next frame.
+ */
+void
+cal_view_context(
+	struct cal_view *view,
+	double x,
+	double y)
+{
+	cal_side_context(view, x, y);
+}
+
+/*
+ * Reports whether a menu or a question of the sidebar is over the window, or
+ * is about to be looked for: a press then goes to it alone.
+ */
+int
+cal_view_popup(
+	const struct cal_view *view)
+{
+	if (view->side.menu || view->side.asking || view->side.context)
+		return 1;
+
+	/* Nothing over the window. */
+	return 0;
 }
 
 /*
@@ -979,8 +1073,11 @@ int
 cal_view_desk_only(
 	const struct cal_view *view)
 {
-	/* A cell sinking or a drag needs the whole frame. */
-	if (view->sinking || view->dragging >= 0)
+	int popup;
+
+	/* A cell sinking, a drag or a menu over the window needs the whole frame. */
+	popup = cal_view_popup(view);
+	if (view->sinking || view->dragging >= 0 || popup)
 		return 0;
 
 	/* The last frame kept what is under the desk calendar. */
@@ -3638,8 +3735,11 @@ cal_view_drag_begin(
 {
 	const struct kl_rect *rect;
 	size_t i;
+	int popup;
 
-	if (view->dragging >= 0)
+	/* Nothing is taken up under a menu or a question. */
+	popup = cal_view_popup(view);
+	if (view->dragging >= 0 || popup)
 		return 0;
 
 	for (i = 0; i < view->drag_source_count; i++) {

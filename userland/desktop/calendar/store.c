@@ -1323,6 +1323,17 @@ cal_data_there(
 }
 
 /*
+ * Reports one of the colors a calendar may take, the four's first; a number
+ * past them wraps round.
+ */
+kl_color
+cal_palette_color(
+	unsigned at)
+{
+	return store_colors[at % STORE_COLORS];
+}
+
+/*
  * Reports a calendar's color.
  */
 kl_color
