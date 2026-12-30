@@ -23,7 +23,7 @@ msg	Send the form again?	フォームを再送信しますか?
 msg	This page is the answer to a form you sent. Loading it again sends the form again, which may repeat what it did.	このページは、送信したフォームの結果です。もう一度読み込むとフォームが再送信され、同じ操作が繰り返されることがあります。
 # userland/desktop/locale/browser.keys:17
 msg	Send again	再送信
-# userland/desktop/locale/browser.keys:18
+# userland/desktop/locale/browser.keys:18, userland/desktop/browser/shell/library-view.c:744, userland/desktop/browser/shell/library-view.c:745
 msg	Cancel	キャンセル
 # userland/desktop/locale/browser.keys:20
 msg	Downloads are still going	ダウンロードが続いています
@@ -49,6 +49,30 @@ msg	The connection was lost.	接続が切れました。
 msg	The file could not be saved.	ファイルを保存できませんでした。
 # userland/desktop/locale/browser.keys:34
 msg	Show in Files	「ファイル」で表示
+# userland/desktop/locale/browser.keys:36
+ctx	month	Jan	1月
+# userland/desktop/locale/browser.keys:37
+ctx	month	Feb	2月
+# userland/desktop/locale/browser.keys:38
+ctx	month	Mar	3月
+# userland/desktop/locale/browser.keys:39
+ctx	month	Apr	4月
+# userland/desktop/locale/browser.keys:40
+ctx	month	May	5月
+# userland/desktop/locale/browser.keys:41
+ctx	month	Jun	6月
+# userland/desktop/locale/browser.keys:42
+ctx	month	Jul	7月
+# userland/desktop/locale/browser.keys:43
+ctx	month	Aug	8月
+# userland/desktop/locale/browser.keys:44
+ctx	month	Sep	9月
+# userland/desktop/locale/browser.keys:45
+ctx	month	Oct	10月
+# userland/desktop/locale/browser.keys:46
+ctx	month	Nov	11月
+# userland/desktop/locale/browser.keys:47
+ctx	month	Dec	12月
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	フォルダを選択
 # userland/desktop/browser/shell/files.c:76
@@ -57,5 +81,51 @@ msg	Choose File	ファイルを選択
 msg	Files for this page	このページで使えるファイル
 # userland/desktop/browser/shell/files.c:89
 msg	All files	すべてのファイル
+# userland/desktop/browser/shell/library-view.c:435
+msg	The history could not be changed.	履歴を変更できませんでした。
+# userland/desktop/browser/shell/library-view.c:499
+msg	Open	開く
+# userland/desktop/browser/shell/library-view.c:500
+msg	Open in New Tab	新しいタブで開く
+# userland/desktop/browser/shell/library-view.c:501
+msg	Copy Link	リンクをコピー
+# userland/desktop/browser/shell/library-view.c:504
+msg	Remove	削除
+# userland/desktop/browser/shell/library-view.c:514
+msg	Remove All from {1}	{1} の履歴をすべて削除
+# userland/desktop/browser/shell/library-view.c:631, userland/desktop/browser/shell/library-view.c:666
+msg	Clear History...	履歴を消去...
+# userland/desktop/browser/shell/library-view.c:705
+msg	Clear history?	履歴を消去しますか?
+# userland/desktop/browser/shell/library-view.c:709
+msg	The pages you visited are removed from this computer. Bookmarks, cookies and signed-in sites stay.	このコンピュータから、表示したページの履歴を削除します。ブックマーク、Cookie、ログイン中のサイトはそのまま残ります。
+# userland/desktop/browser/shell/library-view.c:713
+msg	Last hour	過去 1 時間
+# userland/desktop/browser/shell/library-view.c:714, userland/desktop/browser/shell/library-view.c:1144
+msg	Today	今日
+# userland/desktop/browser/shell/library-view.c:715
+msg	Last 7 days	過去 7 日間
+# userland/desktop/browser/shell/library-view.c:716
+msg	All time	すべての期間
+# userland/desktop/browser/shell/library-view.c:738, userland/desktop/browser/shell/library-view.c:740
+msg	Clear	消去
+# userland/desktop/browser/shell/library-view.c:840
+msg	Search history	履歴を検索
+# userland/desktop/browser/shell/library-view.c:1087
+msg	Loading...	読み込み中...
+# userland/desktop/browser/shell/library-view.c:1095
+msg	History cannot be read.	履歴を読み込めません。
+# userland/desktop/browser/shell/library-view.c:1097
+msg	No pages yet	まだページがありません
+# userland/desktop/browser/shell/library-view.c:1098
+msg	Nothing found	見つかりませんでした
+# userland/desktop/browser/shell/library-view.c:1149
+msg	Yesterday	昨日
+# userland/desktop/browser/shell/library-view.c:1171
+ctx	date	{1} {2}	{1}{2}日
+# userland/desktop/browser/shell/library-view.c:1176
+ctx	date	{1} {2}, {3}	{3}年{1}{2}日
+# userland/desktop/browser/shell/library-window.c:134, userland/desktop/browser/shell/library-window.c:428
+msg	Library	ライブラリ
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	新しいタブ

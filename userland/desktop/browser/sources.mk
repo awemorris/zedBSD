@@ -30,6 +30,13 @@ KEILAND_BROWSER_SOURCES := $(KEILAND_BROWSER_DIR)/main.c \
 	$(KEILAND_BROWSER_DIR)/shell/tabs.c \
 	$(KEILAND_BROWSER_DIR)/shell/location.c \
 	$(KEILAND_BROWSER_DIR)/shell/log.c \
+	$(KEILAND_BROWSER_DIR)/shell/history.c \
+	$(KEILAND_BROWSER_DIR)/shell/library-file.c \
+	$(KEILAND_BROWSER_DIR)/shell/history-store.c \
+	$(KEILAND_BROWSER_DIR)/shell/library.c \
+	$(KEILAND_BROWSER_DIR)/shell/library-rows.c \
+	$(KEILAND_BROWSER_DIR)/shell/library-view.c \
+	$(KEILAND_BROWSER_DIR)/shell/library-window.c \
 	$(KEILAND_BROWSER_DIR)/shell/unresponsive.c \
 	$(KEILAND_BROWSER_DIR)/shell/downloads-rule.c \
 	$(KEILAND_BROWSER_DIR)/shell/downloads-card.c \

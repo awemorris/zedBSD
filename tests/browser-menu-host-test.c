@@ -428,7 +428,7 @@ test_dispatch(
 
 	memset(&news, 0, sizeof(news));
 	test_event_next = 0U;
-	status = shell_app_dispatch(NULL, 0, test_find, window, NULL, &news);
+	status = shell_app_dispatch(NULL, 0, test_find, NULL, window, NULL, &news);
 	test_check(status == 0, "dispatch");
 	test_event_count = 0U;
 }
