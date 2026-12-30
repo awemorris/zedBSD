@@ -198,7 +198,7 @@ number_decimal(
 	int digit;
 	int point;
 	int has_exponent;
-	int e;
+	int exponent_read;
 	int status;
 
 	/* The digits before a point. */
@@ -224,8 +224,8 @@ number_decimal(
 	/* An exponent, which needs its digits. */
 	has_exponent = number_is(source, length, at, 'e', 'E');
 	if (has_exponent != 0) {
-		e = number_exponent(source, length, &at, &exponent);
-		if (e == 0) {
+		exponent_read = number_exponent(source, length, &at, &exponent);
+		if (exponent_read == 0) {
 			status = number_fail(error, offset, at, "the exponent has no digits");
 			return status;
 		}
@@ -295,7 +295,7 @@ number_hex(
 	int point;
 	int has_exponent;
 	int overflowed;
-	int e;
+	int exponent_read;
 	int status;
 
 	/* The digits before a point. */
@@ -332,8 +332,8 @@ number_hex(
 	/* A binary exponent, which needs its digits. */
 	has_exponent = number_is(source, length, at, 'p', 'P');
 	if (has_exponent != 0) {
-		e = number_exponent(source, length, &at, &exponent);
-		if (e == 0) {
+		exponent_read = number_exponent(source, length, &at, &exponent);
+		if (exponent_read == 0) {
 			status = number_fail(error, offset, at, "the exponent has no digits");
 			return status;
 		}
