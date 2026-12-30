@@ -533,6 +533,82 @@ Four digits give ten thousand combinations and six a million: the
 protection is the file's permissions, the limit of five attempts and the
 file of wrong attempts that a restart does not clear, not the hash.
 
+### The Secure PIN (not implemented yet)
+
+**Not implemented yet.** The interfaces and the build's options are in the
+tree, every function answers that it does not exist, and nothing calls them.
+This section is the design; it becomes the description as the parts are
+written.
+
+A Secure PIN is the same four to six digits, checked by a key in the machine's
+security chip (a TPM 2.0) instead of a hash in a file. `/etc/passkey` then
+holds nothing the digits could be found from: the key's stored form opens only
+in the chip that made it, and that chip counts the wrong tries.
+
+| Part | Where | What it does |
+| --- | --- | --- |
+| `/usr/libexec/passkey-tpm` | [`userland/base/passkey-tpm`](../../userland/base/passkey-tpm) | Started by `passkey` with the same request, like `passkey-fido2`. Its root side makes a challenge and checks the signature with the account's public key; its helper runs as `_passkey` in an empty root, holds the open node, and speaks to the chip. |
+| `libsecurity` | [`userland/base/libsecurity`](../../userland/base/libsecurity) | Source files that `passkey-tpm` compiles in: the chip's messages, the two keys, the protected session. |
+| `/dev/securityN` | [The security chip's node](#the-security-chips-node-not-implemented-yet) | Carries the messages between the helper and the chip. |
+
+**The keys.** Nothing is stored in the chip. For each use it makes the same
+parent key again from its owner's seed, loads the account's signing key under
+it, signs the challenge, and forgets both. The signing key opens with a value
+made from the account's user ID and the PIN. The chip's owner is not taken and
+none of its settings is changed, so another system installed beside zedBSD
+keeps its own use of the chip.
+
+**The proof.** An attempt succeeds only when the signature of a challenge made
+for that attempt verifies under the public key of the account's line. No
+answer "right" of the chip or of the helper counts. The value made from the
+PIN never travels in the clear: it is encrypted once, when the key is made, and
+afterwards only goes into the computation that authorizes the signature.
+
+**The record.** The line replaces the account's `pin` line in one rewrite, and
+the other way round:
+
+```text
+<name>:<uid>:tpm:1:o:<parent key's digest>:<public part>:<private part>:<date>
+```
+
+`1` is the version of the key's form and `o` the way the parent key is made.
+The three parts are base64url. When an account has both lines, which only
+going back to an older zedBSD and forward again can cause, the `pin` line
+counts, since it is the later one.
+
+**Another chip.** The digest of the parent key is compared before anything made
+from the PIN is sent. A chip that was cleared or replaced gives another digest
+and ends the attempt with `chip-changed`; an enrolment then goes on only after
+the user was told and chose to. The comparison is always made the way the
+line's letter names.
+
+**The chip's count.** The chip counts wrong tries for all systems of the
+machine together, and refuses everybody at its limit until time passes with
+the power on. zedBSD stops earlier: it keeps a reserve of a third of the limit,
+eight at most, and answers `chip-locked` without trying. It never resets the
+count and never changes the limit. A chip whose settings would allow all
+numbers of four digits to be tried within a week, that never forgets a try, or
+that would stop before the account's own five wrong tries, is refused at the
+enrolment (`chip-unfit`).
+
+**Which failures count.** A wrong PIN, and any attempt whose answer was lost
+after the signature was asked for (`internal`), because dropping answers must
+not give free tries. Not counted, and answered without a delay, are the ones
+where the chip did not judge: `chip-gone`, `chip-changed`, `chip-locked`,
+`chip-owned`, `device` and `busy`. The password always remains a way in; it
+never opens the chip.
+
+| Against | What the Secure PIN does |
+| --- | --- |
+| A stolen disk | The PIN cannot be searched for without the chip. The disk itself is not encrypted, so its contents are not protected. An earlier hash of the same digits may remain in free blocks: choosing new digits avoids it. |
+| A stolen machine | The screen allows five wrong tries, and the chip's count slows down another system started on it. Where the chip's lockout authorization is empty, that other system can reset the count. |
+| Somebody on the chip's wires | Can make an attempt fail, and cannot make one succeed or read the PIN. One who was there at the first enrolment is not noticed. |
+| A user's program | Cannot open the node, read the lines, or use up the chip's count. |
+| root | Nothing. |
+
+The key is not bound to the measurements of the start (PCRs): the loader makes
+none, and an update of the firmware would turn every Secure PIN off.
+
 ### The security key
 
 The relying party is `zedbsd.login`, a name that cannot collide with a web
@@ -966,6 +1042,43 @@ being drawn; it writes neither a URI nor a character of the document to a log.
 The boundary keeps a PDF that takes over the reader away from the user's files,
 cookies and network. It does not judge how that PDF itself looks, and it does
 not keep it from using processor time and memory up to the limits.
+
+## The security chip's node (not implemented yet)
+
+**Not implemented yet.** `CONFIG_DRIVER_TPM` compiles the interfaces in; no
+driver looks for a chip and no node appears.
+
+A TPM 2.0 is one character device, `/dev/securityN`, owned by root with mode
+0600 ([`<uapi/security.h>`](../../include/uapi/security.h)). The node carries
+whole commands and responses as bytes. What they mean is the user program's
+affair; the kernel holds only what a program cannot be trusted to do for
+itself:
+
+- **One user at a time.** A program claims the chip and gives it back, at the
+  latest with its last close. The claim is asked of the effective user ID too,
+  so that a changed mode of the node opens nothing. A claim begins and ends
+  with every key and session unloaded, and no program finds another's.
+- **A short list of commands.** Seven commands pass, and only with the handles
+  a client of the chip needs: the owner to make a key under, no entity to bind a
+  session to, loaded keys and sessions for the rest. The chip's ownership, its
+  counts, its stored values and its measurements cannot be changed through the
+  node. This keeps a program to its purpose. It is not a wall against root.
+- **A limit in time.** Each command has one. A command that passes it, or whose
+  process is killed, is cancelled at the chip and its response dropped. A chip
+  that does not stop either is marked stuck, and the next claim tries to free
+  it.
+- **The generation.** When the chip loses its keys and sessions (after some
+  sleeps, or when it was freed), a number grows, and a command with the old
+  number answers `ESTALE` instead of reaching a chip that forgot its context.
+- **Sleep and shutdown.** See
+  [Power management](power-management.md#the-security-chip-not-implemented-yet).
+
+| Part | Where |
+| --- | --- |
+| The class: node, claim, copies, times, state, the order at sleep and shutdown | [`include/drivers/generic/security.h`](../../include/drivers/generic/security.h), `src/drivers/generic/security.c` |
+| The TPM 2.0: the list of commands, the wait, the kernel's own commands | `src/drivers/tpm/tpm2.h`, `tpm2.c` |
+| Its two register interfaces, FIFO and command and response buffer | `src/drivers/tpm/tpm-tis.c`, `tpm-crb.c` |
+| Finding it in the ACPI tables | `src/drivers/tpm/tpm-acpi.c` |
 
 ## Shared account core
 
