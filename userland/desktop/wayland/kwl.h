@@ -3275,6 +3275,8 @@ int kwl_system_key_replug(struct kwl_server *server);
 void kwl_system_keys_changed(struct kwl_server *server);
 void kwl_system_keys_cancel(struct kwl_server *server, const char *why);
 void kwl_backend_keys_changed(void *data);
+/* The session manager's word about the change of the PIN under way (system.c). */
+void kwl_backend_session_change(void *data, const struct kl_backend_change_answer *answer);
 int kwl_system_key_touch(struct kwl_server *server);
 void kwl_system_enrolled_answer(struct kwl_server *server, int error);
 void kwl_system_network_changed(struct kwl_server *server, unsigned changed);

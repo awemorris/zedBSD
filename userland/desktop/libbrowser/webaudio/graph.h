@@ -65,6 +65,9 @@ void webaudio_graph_render(struct webaudio_graph *graph, float *const *output);
 /* The frames computed so far. */
 uint64_t webaudio_graph_frame(struct webaudio_graph *graph);
 
+/* Tells how long after now (ns) the next quanta computed are heard, which the nodes that read live sound take up. */
+void webaudio_graph_set_lead(struct webaudio_graph *graph, uint64_t lead_ns);
+
 /* The nodes the graph holds, its destination among them but not its listener. */
 uint32_t webaudio_graph_count(struct webaudio_graph *graph);
 

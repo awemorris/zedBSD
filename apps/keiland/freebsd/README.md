@@ -56,7 +56,7 @@ Private compatibility headers remain in the build directory. Public Keiland,
 Wayland-client, UI, PDF and seat client headers are installed under the prefix.
 The model/textures, fonts/licenses, dictionary, App Home and bundled wallpapers
 are installed with the applications. The default wallpaper is the tree's
-`userland/desktop/wallpapers/Dawn.png`; `KEILAND_FREEBSD_WALLPAPER` selects a
+`userland/desktop/wallpapers/Tokyo-Morning.jpg`; `KEILAND_FREEBSD_WALLPAPER` selects a
 different existing picture at build time.
 
 ## Seat and graphics

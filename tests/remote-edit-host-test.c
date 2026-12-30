@@ -167,6 +167,7 @@ static void act_open(struct world *world, int pipe_end);
 static void state_make(struct world *world);
 static void state_check(struct world *world);
 static void record_try(struct world *world, const char *text, size_t length, int must_break);
+static void record_sum(char *text);
 static uint32_t random_next(uint32_t *state);
 static void *thread_run(void *argument);
 static void test_take_death(void);
@@ -1484,6 +1485,28 @@ record_try(
 	}
 }
 
+/* Puts the checksum of the lines above it into the "sum" line of a record, when it has one. */
+static void
+record_sum(
+	char *text)
+{
+	char digits[17];
+	char *line;
+	uint64_t sum;
+	const char *at;
+
+	line = strstr(text, "\nsum ");
+	if (line == NULL || strlen(line) < 22U)
+		return;
+	sum = UINT64_C(0xcbf29ce484222325);
+	for (at = text; at <= line; at++) {
+		sum ^= (unsigned char)*at;
+		sum *= UINT64_C(0x100000001b3);
+	}
+	snprintf(digits, sizeof(digits), "%016llx", (unsigned long long)sum);
+	memcpy(line + 5, digits, 16U);
+}
+
 /* A step of the random numbers, the same in every run. */
 static uint32_t
 random_next(
@@ -1548,10 +1571,11 @@ test_broken(void)
 		before = (size_t)(line - good);
 		memcpy(bad, good, before);
 		strcpy(bad + before, newline + 1);
+		record_sum(bad);
 		record_try(&world, bad, strlen(bad), 1);
 		lines++;
 	}
-	CHECK(lines == 16);
+	CHECK(lines == 17);
 
 	/* Cut at every length. */
 	for (at = 0; at < length; at++)
@@ -1566,7 +1590,20 @@ test_broken(void)
 		before = (size_t)(place - good);
 		memcpy(bad, good, before);
 		snprintf(bad + before, sizeof(bad) - before, "%s%s", replacements[index][1], place + strlen(replacements[index][0]));
+		record_sum(bad);
 		record_try(&world, bad, strlen(bad), 1);
+	}
+
+	/* One letter of the path changed on the disk: every line still reads, and the checksum does not. */
+	place = strstr(good, "path a/b\n");
+	CHECK(place != NULL);
+	if (place != NULL) {
+		memcpy(bad, good, length + 1U);
+		bad[(size_t)(place - good) + 7U] = 'c';
+		record_try(&world, bad, length, 1);
+		record_sum(bad);
+		record_try(&world, bad, length, 0);
+		CHECK(left_count(world.edits) == 1U);
 	}
 
 	/* A record longer than any, and an empty one. */

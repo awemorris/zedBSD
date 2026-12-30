@@ -46,6 +46,7 @@
 #include "screen.h"
 #include "partitions.h"
 #include "menu-run.h"
+#include "boot-entries.h"
 #include "bootloader/common/boot-menu-draw.h"
 #include "bootloader/common/boot-override.h"
 #include "bootloader/include/amd64-handoff.h"
@@ -360,6 +361,7 @@ static struct zbl_menu boot_menu;
 static struct zbl_boot_list boot_menu_list;
 static struct zbl_uefi_partitions boot_partitions;
 static struct zbl_menu_machine boot_machine;
+static struct zbl_uefi_entries boot_entries;
 static char boot_partuuid[ZBL_UEFI_PARTUUID_SIZE];
 
 /* What the menu's reading of the disk works on. */
@@ -1869,6 +1871,12 @@ machine_fill(
 	boot_machine.year = 0U;
 	boot_machine.may_save = 0;
 	boot_machine.may_open_firmware = zbl_uefi_settings_supported(context->system);
+
+	/* The firmware's other systems, which the menu only reads. */
+	zbl_uefi_entries_find(context->system, context->image, &boot_entries);
+	boot_machine.others = boot_entries.table;
+	boot_machine.other_count = boot_entries.count;
+	boot_machine.others_cut = boot_entries.cut;
 }
 
 /*

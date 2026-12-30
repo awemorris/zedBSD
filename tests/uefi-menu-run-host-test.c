@@ -163,6 +163,21 @@ static int file_writes;
 static int variable_writes;
 static int indication_writes;
 static EFI_STATUS indication_status;
+
+/* The firmware's boot variables and what was written to BootNext. */
+struct boot_variable {
+	char name[16];
+	uint8_t data[256];
+	UINTN size;
+};
+
+static struct boot_variable boot_variables[8];
+static unsigned boot_variable_count;
+static int next_writes;
+static UINT32 next_attributes;
+static uint8_t next_bytes[2];
+static UINTN next_size;
+static EFI_STATUS next_status;
 static int resets;
 static int reset_type;
 static int reset_words_shown;
@@ -989,10 +1004,81 @@ fake_set_watchdog(UINTN timeout, UINT64 code, UINTN size, CHAR16 *data)
 	return EFI_SUCCESS;
 }
 
+static void
+boot_variable_set(const char *name, const void *data, UINTN size)
+{
+	struct boot_variable *variable;
+
+	variable = &boot_variables[boot_variable_count];
+	boot_variable_count++;
+	(void)snprintf(variable->name, sizeof(variable->name), "%s", name);
+	memcpy(variable->data, data, size);
+	variable->size = size;
+}
+
+/* A Boot#### entry of a partition of another disk, in the short form. */
+static void
+boot_entry_set(unsigned number, const char *description, const uint8_t *signature)
+{
+	uint8_t option[256];
+	uint8_t path[DEVICE_PATH_BYTES];
+	char name[16];
+	size_t used;
+	size_t length;
+	size_t index;
+
+	/* HD(1, signature) and its end node. */
+	memset(path, 0, sizeof(path));
+	path[0] = 4;
+	path[1] = 1;
+	path[2] = 42;
+	put_le(path + 4, 1, 4);
+	memcpy(path + 24, signature, 16);
+	path[40] = 2;
+	path[41] = 2;
+	path[42] = 0x7f;
+	path[43] = 0xff;
+	path[44] = 4;
+	length = 46;
+
+	memset(option, 0, sizeof(option));
+	put_le(option, 1, 4);
+	put_le(option + 4, length, 2);
+	used = 6;
+	for (index = 0; index <= strlen(description); index++) {
+		put_le(option + used, (uint8_t)description[index], 2);
+		used += 2;
+	}
+	memcpy(option + used, path, length);
+	used += length;
+	(void)snprintf(name, sizeof(name), "Boot%04X", number);
+	boot_variable_set(name, option, used);
+}
+
 static EFI_STATUS EFIAPI
 fake_get_variable(CHAR16 *name, const EFI_GUID *vendor, UINT32 *attributes, UINTN *size, void *data)
 {
+	char plain[24];
+	unsigned index;
+	size_t at;
+
 	(void)vendor;
+	for (at = 0; name[at] != 0 && at + 1U < sizeof(plain); at++)
+		plain[at] = (char)name[at];
+	plain[at] = '\0';
+	for (index = 0; index < boot_variable_count; index++) {
+		if (strcmp(boot_variables[index].name, plain) != 0)
+			continue;
+		if (*size < boot_variables[index].size) {
+			*size = boot_variables[index].size;
+			return EFI_BUFFER_TOO_SMALL;
+		}
+		memcpy(data, boot_variables[index].data, boot_variables[index].size);
+		*size = boot_variables[index].size;
+		if (attributes != 0)
+			*attributes = 7U;
+		return EFI_SUCCESS;
+	}
 	if (name[0] == 'O' && name[13] == 'S' && *size >= 8U) {
 		/* OsIndicationsSupported: the firmware setup can be asked for. */
 		memset(data, 0, 8U);
@@ -1009,8 +1095,14 @@ static EFI_STATUS EFIAPI
 fake_set_variable(CHAR16 *name, const EFI_GUID *vendor, UINT32 attributes, UINTN size, const void *data)
 {
 	(void)vendor;
-	(void)attributes;
-	(void)data;
+	if (name[0] == 'B' && name[4] == 'N') {
+		next_writes++;
+		next_attributes = attributes;
+		next_size = size;
+		if (size == sizeof(next_bytes))
+			memcpy(next_bytes, data, size);
+		return next_status;
+	}
 	if (name[0] == 'O') {
 		indication_writes++;
 		return indication_status;
@@ -1113,6 +1205,12 @@ world_reset(void)
 	variable_writes = 0;
 	indication_writes = 0;
 	indication_status = EFI_SUCCESS;
+	boot_variable_count = 0;
+	next_writes = 0;
+	next_attributes = 0;
+	next_size = 0;
+	memset(next_bytes, 0, sizeof(next_bytes));
+	next_status = EFI_SUCCESS;
 	resets = 0;
 	reset_type = -1;
 	reset_words_shown = 0;
@@ -1169,6 +1267,7 @@ check_clean(void)
 {
 	check(file_writes == 0, "no file was written");
 	check(variable_writes == 0, "no variable was written");
+	check(next_writes == 0, "BootNext was not written");
 	check(bad_frees == 0, "nothing was freed twice");
 	check(screen_mismatches == 0, "the screen is the menu's picture");
 	check(!root_left_open, "the root partition was closed while the menu was up");
@@ -1624,6 +1723,77 @@ test_refusals(void)
 	check(reset_type == EfiResetShutdown, "it is a power off");
 	check(strcmp(reset_words, "Turning off...") == 0 && reset_words_shown, "the words came first");
 	check_clean();
+}
+
+/* Three entries: the loader's own, which is the current one, and two others. */
+static void
+other_systems(void)
+{
+	static const uint8_t order_bytes[6] = { 0, 0, 1, 0, 2, 0 };
+	static const uint8_t current_bytes[2] = { 0, 0 };
+
+	boot_variable_set("BootOrder", order_bytes, sizeof(order_bytes));
+	boot_variable_set("BootCurrent", current_bytes, sizeof(current_bytes));
+	boot_entry_set(0, "zedBSD", uuid_esp);
+	boot_entry_set(1, "Windows Boot Manager", uuid_a);
+	boot_entry_set(2, "UEFI: USB", uuid_b);
+}
+
+static void
+test_other_systems(void)
+{
+	/* Main: Start zedBSD, Choose, Recovery, Command line, Start another system. */
+	case_name = "another system";
+	world_reset();
+	other_systems();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	run(5000);
+	check(ran == RUN_RESET, "the machine restarts");
+	check(reset_type == EfiResetCold, "it is a restart");
+	check(next_writes == 1 && next_size == 2U && next_attributes == 7U, "BootNext was written once");
+	check(next_bytes[0] == 2 && next_bytes[1] == 0, "it names the second entry");
+	check(strcmp(reset_words, "Restarting into UEFI: USB...") == 0 && reset_words_shown, "the words came first");
+	check(variable_writes == 0 && indication_writes == 0 && file_writes == 0, "nothing else was written");
+
+	case_name = "BootNext refused";
+	world_reset();
+	other_systems();
+	next_status = EFI_DEVICE_ERROR;
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	KEY_ENTER(70);
+	run(500);
+	check(resets == 0, "the machine goes on");
+	check(next_writes == 1, "one try");
+	check(boot_menu.refused &&
+	      strcmp(boot_menu.refusal, "The firmware did not take the choice. Use the firmware's own boot menu.") == 0,
+	      "the refusal is told");
+	check(variable_writes == 0 && indication_writes == 0 && file_writes == 0, "nothing else was written");
+
+	case_name = "the list opened and left";
+	world_reset();
+	other_systems();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	KEY_ESC(70);
+	KEY_ESC(80);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
 }
 
 /* A configuration file of exactly the largest size, padded with offered options. */
@@ -2362,6 +2532,7 @@ main(int argc, char **argv)
 	test_firmware_logo();
 	test_pictures();
 	test_refusals();
+	test_other_systems();
 	test_sizes();
 	test_partitions();
 	test_list();
