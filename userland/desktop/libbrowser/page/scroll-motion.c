@@ -7,7 +7,7 @@
 
 /*
  * A scroll that moves by itself: one element of the page's document at a time (struct page_scroll_motion) goes from
- * where it is to a place, brought to each frame's time by the rendering update (bind_host.scroll_motion).  A scroll
+ * where it is to a place, brought to each frame's time by the rendering update (page_motion_step).  A scroll
  * snapping at the end of a person's run settles as a critically damped spring; a script's smooth scroll and a key take
  * an eased curve over a time that grows with the distance.  Every step has its scroll event, the last one brings the
  * scrollend.  A new input of the person or a script's scroll takes the element over.
@@ -173,14 +173,13 @@ page_scroll_motion_script(
 }
 
 /*
- * Brings the scroll under way to where it is at the time now (bind_host.scroll_motion); returns whether it goes on.
+ * Brings the scroll under way to where it is at the time now; returns whether it goes on.
  */
 int
 page_scroll_motion_step(
-	void *context,
+	struct page *page,
 	double now)
 {
-	struct page *page;
 	struct dom_element *element;
 	double elapsed;
 	double x;
@@ -189,7 +188,6 @@ page_scroll_motion_step(
 	int done;
 
 	/* The element under way, if it can still scroll. */
-	page = context;
 	element = motion_element(page);
 	if (element == NULL) {
 		page->motion.scroller = NULL;
