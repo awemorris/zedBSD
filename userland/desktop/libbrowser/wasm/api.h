@@ -7,12 +7,13 @@
 
 /*
  * The WebAssembly object of scripts: its names, the Module and Instance
- * classes, WebAssembly.validate, compile and instantiate.  api.c makes the object at the first read
- * of its name and throws its errors; api-module.c is the Module class and the
- * reading of a module a script gives; api-instance.c is the Instance class,
- * the reading of its imports and its exports; api-async.c is compile and
- * instantiate, which answer with promises; api-function.c converts values and
- * makes the functions that cross between scripts and WebAssembly.
+ * classes, WebAssembly.validate, compile and instantiate.  api.c makes the
+ * object at the first read of its name and throws its errors; api-module.c is
+ * the Module class and the reading of a module a script gives; api-instance.c
+ * is the Instance class, the reading of its imports and its exports;
+ * api-async.c is compile and instantiate, which answer with promises;
+ * api-function.c converts values and makes the functions that cross between
+ * scripts and WebAssembly.
  *
  * The object is hidden unless the environment variable BROWSER_WASM is 1.
  */
