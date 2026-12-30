@@ -11,14 +11,16 @@
  * The driver keeps the mode the firmware set: nothing here enables a
  * pipe, a port, a clock or a PLL.  At the binding of the boot framebuffer
  * display the firmware's display registers are read before any is
- * written.  When exactly one pipe is lit, its transcoder runs, and its
- * first plane scans the loader's framebuffer out in linear 32-bit XRGB
- * with no rotation, offset, asynchronous flip or panel self refresh in
- * the way, the display engine's power is taken over (power-well.c), the
- * DMC is loaded (dmc.c), the pipe's refresh is measured from its frame
- * counter, and two buffers of the plane's extent are made in system
- * memory and bound into the GGTT with the uncached page attribute the
- * display reads through.
+ * written.  The panel's pipe is the lit one on port A, or the only lit one
+ * when no port can be read.  When its transcoder runs, and its first
+ * plane scans the loader's framebuffer out in linear 32-bit XRGB with no
+ * rotation, offset, asynchronous flip or panel self refresh in the way,
+ * the display engine's power is taken over (power-well.c), the DMC is
+ * loaded (dmc.c), the other pipes the firmware lit are stopped
+ * (firmware-pipes.c) so their ports are free for the external outputs, the
+ * pipe's refresh is measured from its frame counter, and two buffers of
+ * the plane's extent are made in system memory and bound into the GGTT
+ * with the uncached page attribute the display reads through.
  *
  * A presentation then waits until the flip before it has latched (the
  * plane's live surface is that flip's surface), and shows the frame one of
@@ -99,6 +101,7 @@
 #include "de-regs.h"
 #include "dmc.h"
 #include "dp.h"
+#include "firmware-pipes.h"
 #include "outputs.h"
 #include "overlay.h"
 #include "pipe.h"
@@ -707,6 +710,8 @@ static void xe_native_read_rest(struct xe_native *native);
 static int xe_native_read_dpcd(struct xe_native *native);
 static uint32_t xe_native_dbuf_slice_register(unsigned slice);
 static uint32_t xe_native_cursor_wm_register(unsigned word);
+static int xe_native_choose(struct xe_device *device, struct xe_de *probe, const struct xe_bootfb_layout *layout, struct xe_firmware_pipe *pipes);
+static void xe_native_stop_others(struct xe_native *native, const struct xe_firmware_pipe *pipes);
 static int xe_native_core_start(struct xe_native *native);
 static int xe_native_measure(struct xe_native *native);
 static int xe_native_buffers(struct xe_native *native);
@@ -871,10 +876,9 @@ drv_xe_native_wanted(
  * over, the DMC loaded, the refresh measured and the buffers made; the DC
  * states the version allows are let in at the end.  Returns 0 with the
  * native display ready, ENOTSUP for a display version driven by copies or
- * under xe.native=off,
- * ENOENT without exactly one lit plane, EBUSY for a firmware's display
- * that cannot be taken over, EIO when the power, the refresh or the
- * buffers fail, or ENOMEM.
+ * under xe.native=off, ENOENT when no lit pipe is known to be the panel's,
+ * EBUSY for a firmware's display that cannot be taken over, EIO when the
+ * power, the refresh or the buffers fail, or ENOMEM.
  */
 int
 drv_xe_native_init(
@@ -882,6 +886,7 @@ drv_xe_native_init(
 	const struct xe_bootfb_layout *layout)
 {
 	struct xe_native_firmware firmware;
+	struct xe_firmware_pipe pipes[XE_FIRMWARE_PLANES_MAX];
 	struct xe_native *native;
 	struct xe_memory *memory;
 	struct xe_de probe;
@@ -904,18 +909,18 @@ drv_xe_native_init(
 		return ENOTSUP;
 	}
 
-	/* Exactly one lit plane is the panel the firmware lit. */
-	if (memory->plane_count != 1U) {
-		kern_logf("xe: display: %u lit planes; the copies stay\n", memory->plane_count);
-		return ENOENT;
-	}
-
 	/*
 	 * Reads the firmware's pipe and plane, writing nothing.  The probe
 	 * reads registers only; it still needs the version's layout.
 	 */
 	drv_xe_de_init(&probe, &device->gts[XE_GT_PRIMARY].mmio, NULL);
 	drv_xe_de_traits_set(&probe, device->de_power.traits);
+
+	/* Finds the panel's pipe among those the firmware lit, and puts its plane first. */
+	error = xe_native_choose(device, &probe, layout, pipes);
+	if (error != 0)
+		return error;
+
 	xe_native_read(&probe, memory->planes[0].pipe, &firmware);
 
 	/* Decides whether they can be taken over. */
@@ -988,6 +993,9 @@ drv_xe_native_init(
 	native->cdclk_floor_khz = native->cdclk.cdclk_khz;
 	if (native->cdclk.legal != 0U)
 		native->cdclk_floor_khz = native->cdclk.base_khz;
+
+	/* Stops the other pipes the firmware lit, before the panel's state is recorded. */
+	xe_native_stop_others(native, pipes);
 
 	/* What a cold light writes back, read while the DC states are held off: the wells' and the PHY's, the panel's power sequencers' and the sink's. */
 	xe_native_read_more(native);
@@ -4170,6 +4178,113 @@ xe_native_cursor_wm_register(
 	if (word == XE_NATIVE_WM_SAGV_TRANS)
 		return XE_DE_CURSOR_WM_SAGV_TRANS;
 	return XE_DE_CURSOR_WM + word * 4U;
+}
+
+/*
+ * Chooses the panel's pipe among those the firmware left lit and puts its
+ * plane first in the device's list, which the rest of the display takes as
+ * the panel's.  Writes no register.  Returns 0, or ENOENT when no lit pipe
+ * is known to be the panel's, or when the panel's plane reads another
+ * stolen memory than the loader's framebuffer.
+ */
+static int
+xe_native_choose(
+	struct xe_device *device,
+	struct xe_de *probe,
+	const struct xe_bootfb_layout *layout,
+	struct xe_firmware_pipe *pipes)
+{
+	struct xe_memory *memory;
+	struct xe_firmware_plane swapped;
+	uint64_t offset;
+	uint64_t named;
+	unsigned panel;
+	unsigned found;
+	unsigned index;
+
+	memory = &device->memory;
+
+	/* The pipes are read into an array sized for the planes the start keeps. */
+	if (device->display->pipe_count > XE_FIRMWARE_PLANES_MAX) {
+		kern_logf("xe: display: %u pipes are more than the driver reads; the copies stay\n", device->display->pipe_count);
+		return ENOENT;
+	}
+
+	/* Reads every pipe and chooses the panel's. */
+	drv_xe_firmware_pipes_read(probe, pipes, device->display->pipe_count);
+	panel = drv_xe_firmware_pipes_panel(pipes, device->display->pipe_count);
+
+	/* The panel's plane among those the start kept; no pipe has the number of no pipe. */
+	found = memory->plane_count;
+	for (index = 0U; index < memory->plane_count; index++) {
+		if (memory->planes[index].pipe == panel)
+			found = index;
+	}
+	if (found == memory->plane_count) {
+		kern_logf("xe: display: %u lit planes, none known to be the panel's; the copies stay\n", memory->plane_count);
+		return ENOENT;
+	}
+
+	/* The panel's plane already first needs no change. */
+	if (found == 0U)
+		return 0;
+
+	/* A plane moved first must read the stolen pages of the loader's framebuffer. */
+	if (memory->planes[found].stolen_known != 0U) {
+		offset = (layout->fb_physical - memory->stolen_bus_base) & ~((uint64_t)XE_PAGE_BYTES - 1U);
+		named = memory->planes[found].stolen_offset & ~((uint64_t)XE_PAGE_BYTES - 1U);
+		if (offset != named) {
+			kern_logf("xe: display: the panel's plane reads stolen offset 0x%llx, the framebuffer is at 0x%llx; the copies stay\n",
+			    (unsigned long long)named,
+			    (unsigned long long)offset);
+			return ENOENT;
+		}
+	}
+
+	/* Puts the panel's plane first. */
+	swapped = memory->planes[0];
+	memory->planes[0] = memory->planes[found];
+	memory->planes[found] = swapped;
+
+	/* Succeeded: the first plane is the panel's. */
+	return 0;
+}
+
+/*
+ * Stops the pipes the firmware lit besides the panel's, when there are
+ * any, so their ports are free for the external outputs.  The DC states
+ * are held off and the power wells are the driver's.
+ */
+static void
+xe_native_stop_others(
+	struct xe_native *native,
+	const struct xe_firmware_pipe *pipes)
+{
+	struct xe_device *device;
+	struct xe_ports ports;
+	unsigned panel;
+	unsigned count;
+	unsigned pipe;
+	unsigned others;
+
+	device = native->device;
+	panel = native->firmware.pipe;
+	count = device->display->pipe_count;
+
+	/* Looks for a pipe besides the panel's that is on. */
+	others = 0U;
+	for (pipe = 0U; pipe < count; pipe++) {
+		if (pipe == panel)
+			continue;
+		if (pipes[pipe].plane_on != 0U || pipes[pipe].transcoder_on != 0U)
+			others = 1U;
+	}
+	if (others == 0U)
+		return;
+
+	/* Stops them, the VBT's ports saying what each is wired to; without a VBT the list is empty and the DDI alone says. */
+	(void)drv_xe_ports_read(device, &ports);
+	drv_xe_firmware_pipes_stop(&native->de, pipes, count, panel, &ports);
 }
 
 /*

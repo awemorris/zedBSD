@@ -303,9 +303,6 @@ drv_xe_tc_connect(
  * The firmware's ownership and TCSS power are taken as the driver's own,
  * with a hold of the PICA's well, and all four lanes are taken as the
  * display's since the port is only being stopped.
- *
- * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/i915/display/intel_tc.c
- * (xelpdp_tc_phy_is_owned(), tc_phy_readout_hw_state()).
  */
 int
 drv_xe_tc_adopt(
