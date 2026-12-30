@@ -299,6 +299,9 @@ struct ja_candidate_words {
 	/* The class of the first attached word after that part; 0 when nothing follows it. */
 	uint16_t attached_class;
 
+	/* The cost of the table's way that wrote a candidate; only the candidates the lattice listed have one. */
+	int32_t cost;
+
 	/* Whether that part has a word of the table or of the user's own, not only words the table does not know. */
 	bool content_known;
 
