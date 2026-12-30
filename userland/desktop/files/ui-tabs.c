@@ -141,7 +141,7 @@ fm_tabs_close(
 
 	/* The tab and its listing go, and the tabs after it move down. */
 	tab = app->tabs[index];
-	fm_dir_free(&tab->listing);
+	fm_ui_unread(tab);
 	free(tab);
 	memmove(&app->tabs[index], &app->tabs[index + 1], sizeof(app->tabs[0]) * (size_t)(app->tab_count - index - 1));
 	app->tab_count--;
@@ -272,12 +272,24 @@ static void
 tabs_shown(
 	struct fm_app *app)
 {
+	struct fm_tab *tab;
+
 	/* What was open closes, and Today's keyboard ring of the tab left goes. */
 	tabs_leave(app);
 	fm_home_key_clear(app);
 
+	/* Paths waiting to be selected belonged to the tab left. */
+	fm_ui_select_drop(app);
+
+	/* A reading under way goes on; the search of a tab left stops. */
+	tab = fm_ui_tab(app);
+	if (tab->reading != NULL) {
+		fm_search_stop(&app->search);
+		return;
+	}
+
 	/* The tab's place read again (a search tab's search starts again, another's stops). */
-	fm_ui_reload(app, fm_ui_tab(app));
+	fm_ui_reload(app, tab);
 }
 
 /*

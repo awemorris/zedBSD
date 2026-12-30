@@ -20,6 +20,7 @@
  */
 
 #include "files.h"
+#include "work.h"
 
 #include "userland/desktop/typed-log.h"
 
@@ -67,6 +68,9 @@
 /* A second click this soon after the first on the same region is a double click, in milliseconds. */
 #define UI_DOUBLE_CLICK_MS	400U
 
+/* How long opening a folder waits for its listing before it goes on without it, in milliseconds. */
+#define UI_READ_WAIT_MS		100U
+
 /* The most items of the folder shown whose status one check reads, so that a check of a long folder stays short. */
 #define UI_CHECK_ITEMS		128U
 
@@ -108,8 +112,10 @@ static void ui_rect_union(struct kl_rect *into, const struct kl_rect *rect);
 static void ui_draw_sidebar(struct fm_app *app, struct kl_canvas *canvas);
 static int ui_place_current(struct fm_app *app, const struct fm_place *place);
 static const char *ui_location_kind_name(unsigned kind);
+static void ui_read(struct fm_app *app, struct fm_tab *tab, unsigned wait);
+static int ui_read_take(struct fm_app *app, struct fm_tab *tab);
 static void ui_keep(struct fm_tab *tab, struct ui_kept *kept);
-static void ui_put_up(struct fm_app *app, struct fm_tab *tab, struct ui_kept *kept);
+static void ui_put_up(struct fm_app *app, struct fm_tab *tab, struct ui_kept *kept, int last);
 static void ui_leave(struct fm_tab *tab);
 static void ui_mark_cut(struct fm_tab *tab);
 static void ui_start_file(struct fm_app *app, struct fm_location *location);
@@ -193,6 +199,11 @@ fm_app_init(
 	if (home == NULL || home[0] == '\0' || fm_path_copy(app->home, sizeof(app->home), home) != 0)
 		(void)fm_path_copy(app->home, sizeof(app->home), "/");
 
+	/* The threads that read folders, so that a folder slow to answer does not stop the window. */
+	app->work = fm_work_open();
+	if (app->work == NULL)
+		return ENOMEM;
+
 	/* The cloud sync daemon watcher (non-blocking if absent). */
 	(void)fm_cloud_begin(app);
 
@@ -252,15 +263,19 @@ fm_app_release(
 	fm_peek_release(&app->peek);
 	fm_info_release(&app->info);
 
-	/* Each tab's listing, then the tab. */
+	/* Each tab's readings and listing, then the tab. */
 	for (index = 0; index < app->tab_count; index++) {
-		fm_dir_free(&app->tabs[index]->listing);
+		fm_ui_unread(app->tabs[index]);
 		free(app->tabs[index]);
 		app->tabs[index] = NULL;
 	}
 
 	/* No tab is left. */
 	app->tab_count = 0;
+
+	/* The threads end on their own; no job is left to wait for. */
+	fm_work_close(app->work);
+	app->work = NULL;
 }
 
 /*
@@ -347,6 +362,7 @@ fm_ui_tick(
 	int made;
 	int stale;
 	int error;
+	int index;
 
 	/* The time now, which the lists' dates and the messages are measured by. */
 	app->now = now;
@@ -386,6 +402,16 @@ fm_ui_tick(
 		app->dirty = 1;
 	}
 
+	/* The readings that finished, of every tab. */
+	for (index = 0; index < app->tab_count; index++)
+		(void)ui_read_take(app, app->tabs[index]);
+
+	/* A reading begun before the first tick is timed from now. */
+	for (index = 0; index < app->tab_count; index++) {
+		if (app->tabs[index]->reading != NULL && app->tabs[index]->reading_since == 0U)
+			app->tabs[index]->reading_since = now;
+	}
+
 	/* The tab shown, checked no more often than every two seconds. */
 	tab = fm_ui_tab(app);
 	if (now < tab->checked_at + 2000U)
@@ -405,8 +431,8 @@ fm_ui_tick(
 		return;
 	}
 
-	/* Otherwise only a folder is watched. */
-	if (visit->location.kind != FM_LOCATION_FOLDER)
+	/* Otherwise only a folder is watched, and not while it is being read. */
+	if (visit->location.kind != FM_LOCATION_FOLDER || tab->reading != NULL)
 		return;
 
 	/* A folder whose modification time moved is read again. */
@@ -728,9 +754,15 @@ fm_ui_go(
 	int home_folder;
 	int root_folder;
 	int index;
+	int leaving;
+
+	/* Paths waiting to be selected belong to a place being left; a start file's stay for the first place. */
+	tab = fm_ui_tab(app);
+	leaving = 0;
+	if (tab->history_count > 0 || app->tab_count > 1)
+		leaving = 1;
 
 	/* The place being left keeps its scroll and its cursor. */
-	tab = fm_ui_tab(app);
 	if (tab->history_count > 0)
 		ui_leave(tab);
 
@@ -758,7 +790,9 @@ fm_ui_go(
 
 	/* The place's items, from the top, with nothing selected. */
 	tab->scroll = 0;
-	fm_dir_free(&tab->listing);
+	fm_ui_unread(tab);
+	if (leaving != 0)
+		fm_ui_select_drop(app);
 	fm_ui_reload(app, tab);
 	fm_home_key_clear(app);
 	app->focus = FM_FOCUS_CONTENT;
@@ -1087,25 +1121,35 @@ fm_ui_reload(
 	struct fm_tab *tab)
 {
 	const struct fm_location *location;
-	const char *path;
 	struct ui_kept kept;
+	unsigned wait;
 
-	/* The place, and the folder its items come from. */
+	/* The place shown; a search under way ends when another place is read. */
 	location = &tab->history[tab->history_index].location;
-	path = NULL;
-	if (location->kind == FM_LOCATION_FOLDER)
-		path = location->path;
+	if (location->kind != FM_LOCATION_SEARCH)
+		fm_search_stop(&app->search);
+	tab->checked_at = app->now;
+
+	/*
+	 * A folder is read away from the window's thread: its old items stay
+	 * until the new ones are there, the cut ones marked already.  One found
+	 * slow before is not waited for again.
+	 */
+	if (location->kind == FM_LOCATION_FOLDER) {
+		ui_mark_cut(tab);
+		wait = UI_READ_WAIT_MS;
+		if (tab->slow != 0)
+			wait = 0U;
+		ui_read(app, tab, wait);
+		return;
+	}
 
 	/* The names of the selected items and of the cursor's, taken from the old listing. */
 	ui_keep(tab, &kept);
 
-	/* A folder's items, the trash's, or the items of a place that is not one folder. */
+	/* The trash's items, or the items of a place that is not one folder. */
 	fm_dir_free(&tab->listing);
-	if (location->kind != FM_LOCATION_SEARCH)
-		fm_search_stop(&app->search);
-	if (path != NULL) {
-		(void)fm_dir_read(&tab->listing, path, app->show_hidden);
-	} else if (location->kind == FM_LOCATION_TRASH) {
+	if (location->kind == FM_LOCATION_TRASH) {
 		(void)fm_dir_read_trash(&tab->listing);
 	} else if (location->kind == FM_LOCATION_TODAY) {
 		fm_home_gather(app);
@@ -1114,7 +1158,47 @@ fm_ui_reload(
 	}
 
 	/* The new listing shown. */
-	ui_put_up(app, tab, &kept);
+	ui_put_up(app, tab, &kept, 1);
+}
+
+/*
+ * Gives up what a tab reads and empties its listing, before the tab goes
+ * elsewhere or closes.
+ */
+void
+fm_ui_unread(
+	struct fm_tab *tab)
+{
+	/* The jobs are let go without waiting; a result that comes later has nowhere to go. */
+	fm_work_drop(tab->reading);
+	tab->reading = NULL;
+	fm_work_drop(tab->check);
+	tab->check = NULL;
+
+	/* Nothing is read, listed or waiting to open, and no item has the cursor. */
+	tab->reading_again = 0;
+	tab->slow = 0;
+	tab->listed = 0;
+	tab->open_listed = 0;
+	tab->reading_since = 0U;
+	tab->cursor = -1;
+	tab->anchor = -1;
+
+	/* The items go. */
+	fm_dir_free(&tab->listing);
+}
+
+/*
+ * Drops the paths to select once a folder is read.
+ */
+void
+fm_ui_select_drop(
+	struct fm_app *app)
+{
+	/* The paths and the table of them. */
+	fm_paths_free(app->select_paths, app->select_count);
+	app->select_paths = NULL;
+	app->select_count = 0;
 }
 
 /*
@@ -1135,9 +1219,9 @@ fm_ui_back(
 	fm_home_key_clear(app);
 	ui_leave(tab);
 	tab->history_index--;
-	fm_dir_free(&tab->listing);
+	fm_ui_unread(tab);
+	fm_ui_select_drop(app);
 	fm_ui_reload(app, tab);
-	tab->scroll = tab->history[tab->history_index].scroll;
 	app->dirty = 1;
 }
 
@@ -1159,9 +1243,9 @@ fm_ui_forward(
 	fm_home_key_clear(app);
 	ui_leave(tab);
 	tab->history_index++;
-	fm_dir_free(&tab->listing);
+	fm_ui_unread(tab);
+	fm_ui_select_drop(app);
 	fm_ui_reload(app, tab);
-	tab->scroll = tab->history[tab->history_index].scroll;
 	app->dirty = 1;
 }
 
@@ -1474,6 +1558,137 @@ ui_location_kind_name(
 	return "unknown";
 }
 
+/*
+ * Starts reading the folder a tab shows, or has it read once more after the
+ * reading under way, and waits at most wait milliseconds for it: a folder
+ * that answers soon is shown at once, as though it were read here.
+ */
+static void
+ui_read(
+	struct fm_app *app,
+	struct fm_tab *tab,
+	unsigned wait)
+{
+	const struct fm_location *location;
+	struct ui_kept kept;
+	int opened;
+	int done;
+
+	/* The folder of the tab's place. */
+	location = &tab->history[tab->history_index].location;
+
+	/* A reading under way is followed by one more; otherwise one begins, and a check under way is of no use any more. */
+	if (tab->reading != NULL) {
+		tab->reading_again = 1;
+	} else {
+		fm_work_drop(tab->check);
+		tab->check = NULL;
+		tab->reading_since = app->now;
+		tab->reading = fm_read_start(app->work, location->path, app->show_hidden);
+	}
+
+	/* A reading that could not be started says so, where there is no listing to keep. */
+	if (tab->reading == NULL) {
+		if (tab->listed == 0) {
+			ui_keep(tab, &kept);
+			fm_dir_free(&tab->listing);
+			tab->listing.error = ENOMEM;
+			ui_put_up(app, tab, &kept, 1);
+		}
+		return;
+	}
+
+	/* Waits for it a little; one that takes longer is a slow folder. */
+	while (wait != 0U && tab->reading != NULL) {
+		done = fm_work_wait(tab->reading, wait);
+		if (done == 0) {
+			tab->slow = 1;
+			fm_log("READING path=%s", location->path);
+			break;
+		}
+
+		/* The tab may have gone elsewhere with the listing, and then nothing more is waited for. */
+		opened = ui_read_take(app, tab);
+		if (opened != 0)
+			break;
+	}
+}
+
+/*
+ * Takes a tab's reading if it finished, and shows its listing.  Returns 1
+ * when the item with the cursor was then opened, which may have taken the
+ * tab elsewhere; 0 otherwise.
+ */
+static int
+ui_read_take(
+	struct fm_app *app,
+	struct fm_tab *tab)
+{
+	struct ui_kept kept;
+	uint64_t before;
+	uint64_t after;
+	int again;
+	int first;
+	int last;
+	int done;
+
+	/* Only a reading that finished. */
+	if (tab->reading == NULL)
+		return 0;
+	done = fm_work_wait(tab->reading, 0U);
+	if (done == 0)
+		return 0;
+
+	/* Whether it is to be read once more, and whether this is the first listing of the place. */
+	again = tab->reading_again;
+	tab->reading_again = 0;
+	first = 0;
+	if (tab->listed == 0)
+		first = 1;
+	before = ui_listing_digest(tab);
+
+	/* A folder that answered soon is waited for again next time. */
+	if (app->now - tab->reading_since <= UI_READ_WAIT_MS)
+		tab->slow = 0;
+
+	/* The selection of the listing shown now is kept over to the new one. */
+	ui_keep(tab, &kept);
+	fm_dir_free(&tab->listing);
+	fm_read_take(tab->reading, &tab->listing);
+	fm_work_drop(tab->reading);
+	tab->reading = NULL;
+	fm_work_drop(tab->check);
+	tab->check = NULL;
+
+	/* The paths to select wait for the last reading of the tab shown. */
+	last = 0;
+	if (again == 0 && tab == fm_ui_tab(app))
+		last = 1;
+	ui_put_up(app, tab, &kept, last);
+
+	/* A new frame only when what the list shows differs, or the place shows its items for the first time. */
+	after = ui_listing_digest(tab);
+	if (first != 0 || after != before)
+		app->dirty = 1;
+
+	/* Another reading was asked for meanwhile. */
+	if (again != 0) {
+		ui_read(app, tab, 0U);
+		return 0;
+	}
+
+	/* The item with the cursor opens now that it is listed, in the tab shown. */
+	if (tab->open_listed == 0)
+		return 0;
+	tab->open_listed = 0;
+	if (tab != fm_ui_tab(app) || tab->cursor < 0)
+		return 0;
+	fm_ui_open(app, tab->cursor);
+
+	/* Succeeded: the item was opened. */
+	return 1;
+}
+
 /* Takes the names of the selected items and of the cursor's out of a tab's listing, which is about to be replaced. */
 static void
 ui_keep(
@@ -1513,7 +1728,8 @@ static void
 ui_put_up(
 	struct fm_app *app,
 	struct fm_tab *tab,
-	struct ui_kept *kept)
+	struct ui_kept *kept,
+	int last)
 {
 	const struct fm_location *location;
 	struct fm_visit *visit;
@@ -1562,7 +1778,14 @@ ui_put_up(
 	}
 
 	/* What a finished operation made is selected instead, the first one with the cursor. */
-	ui_select_paths(app, tab);
+	if (last != 0)
+		ui_select_paths(app, tab);
+
+	/* A place shown for the first time gets the scroll it was left with. */
+	if (tab->listed == 0) {
+		tab->scroll = visit->scroll;
+		tab->listed = 1;
+	}
 
 	/* A search's path is the typed query: said only when asked for. */
 	said = location->path;
@@ -1579,6 +1802,10 @@ ui_leave(
 	struct fm_tab *tab)
 {
 	struct fm_visit *visit;
+
+	/* A place never listed has nothing to keep, and what it was left with before stays. */
+	if (tab->listed == 0)
+		return;
 
 	/* The scroll. */
 	visit = &tab->history[tab->history_index];

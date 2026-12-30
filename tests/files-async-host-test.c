@@ -17,6 +17,8 @@
 #include "files.h"
 #include "userland/desktop/preview/client.h"
 
+#include "work.h"
+
 #include <keiland/keiland.h>
 
 #include <dirent.h>
@@ -64,6 +66,10 @@ static char test_launched[FM_PATH_MAX];
 /* The recent file the Today page lists, when set. */
 static char test_recent[FM_PATH_MAX];
 
+/* The time the app is told at each tick, in milliseconds, and the folder that answers at once. */
+static uint64_t test_now = 1000000U;
+static char test_fast[FM_PATH_MAX];
+
 /* The checks made and failed. */
 static unsigned test_checks;
 static unsigned test_failures;
@@ -87,7 +93,20 @@ static void *gate_open_later(void *argument);
 static void setup_home(const char *home);
 static void make_folder(const char *path);
 static void make_file(const char *path);
+static void gate_reset_calls(void);
+static unsigned gate_count_opens(void);
+static void gate_wait_blocked(void);
+static void go_folder(struct fm_app *app, const char *path);
+static void tick(struct fm_app *app, uint64_t step);
+static void settle(struct fm_app *app);
+static int find_item(struct fm_app *app, const char *name);
+static int name_selected(struct fm_app *app, const char *name);
 static void test_go_returns(struct fm_app *app);
+static void test_read_folder(struct fm_app *app);
+static void test_back_drops(struct fm_app *app);
+static void test_tabs(struct fm_app *app);
+static void test_reload(struct fm_app *app);
+static void test_select_paths(struct fm_app *app);
 
 /* Runs the checks: the fonts, a home of the test's own, then each scene. */
 int
@@ -109,7 +128,7 @@ main(
 	}
 	gate_window_thread = pthread_self();
 
-	/* The home, and the folder whose calls are held. */
+	/* The home, a folder that answers at once, and the folder whose calls are held. */
 	snprintf(home, sizeof(home), "%s/home", argv[3]);
 	setup_home(home);
 	snprintf(gate_slow, sizeof(gate_slow), "%s/slow", argv[3]);
@@ -118,6 +137,13 @@ main(
 		snprintf(path, sizeof(path), "%s/item-%02d.txt", gate_slow, index);
 		make_file(path);
 	}
+
+	snprintf(test_fast, sizeof(test_fast), "%s/fast", argv[3]);
+	make_folder(test_fast);
+	snprintf(path, sizeof(path), "%s/a.txt", test_fast);
+	make_file(path);
+	snprintf(path, sizeof(path), "%s/b.txt", test_fast);
+	make_file(path);
 
 	/* The fonts and the palette the drawing uses. */
 	error = kl_text_open(&text, argv[1], argv[2]);
@@ -134,10 +160,21 @@ main(
 
 	/* The scenes. */
 	test_go_returns(&app);
+	test_read_folder(&app);
+	test_back_drops(&app);
+	test_tabs(&app);
+	test_reload(&app);
+	test_select_paths(&app);
 
-	/* The app and the fonts go; the threads of any reading finish. */
-	gate_open();
+	/* The window closes while a folder is being read; then the folder answers. */
+	go_folder(&app, test_fast);
+	gate_close();
+	go_folder(&app, gate_slow);
+	gate_wait_blocked();
 	fm_app_release(&app);
+	gate_open();
+
+	/* The threads of any reading finish, and the fonts go. */
 	usleep(300000U);
 	kl_text_close(&text);
 
@@ -441,3 +478,292 @@ int preview_picture_begin(const char *i, const struct preview_request *r, struct
 int preview_picture_follow(struct preview_pending *p, struct preview_picture *pic, int *e) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(pic); if (e != NULL) *e = 0; return 0; }
 void preview_picture_cancel(struct preview_pending *p) { UNUSED_PARAMETER(p); }
 int preview_status_error(int s) { UNUSED_PARAMETER(s); return EIO; }
+
+/* Forgets the calls the window made so far. */
+static void
+gate_reset_calls(void)
+{
+	pthread_mutex_lock(&gate_lock);
+	gate_window_calls = 0U;
+	gate_window_waits = 0;
+	pthread_mutex_unlock(&gate_lock);
+}
+
+/* Reports how many times the slow folder itself was opened. */
+static unsigned
+gate_count_opens(void)
+{
+	unsigned opens;
+
+	pthread_mutex_lock(&gate_lock);
+	opens = gate_opens;
+	pthread_mutex_unlock(&gate_lock);
+	return opens;
+}
+
+/* Waits until a reading stands at the gate, at most a few seconds. */
+static void
+gate_wait_blocked(void)
+{
+	struct timespec until;
+	int error;
+
+	clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_sec += 5;
+	pthread_mutex_lock(&gate_lock);
+	error = 0;
+	while (gate_blocked == 0U && error == 0)
+		error = pthread_cond_timedwait(&gate_change, &gate_lock, &until);
+	pthread_mutex_unlock(&gate_lock);
+	check("a reading reached the folder", error == 0);
+}
+
+/* Goes to a folder in the tab shown. */
+static void
+go_folder(
+	struct fm_app *app,
+	const char *path)
+{
+	struct fm_location location;
+
+	memset(&location, 0, sizeof(location));
+	location.kind = FM_LOCATION_FOLDER;
+	snprintf(location.path, sizeof(location.path), "%s", path);
+	fm_ui_go(app, &location);
+}
+
+/* Lets time pass for the app. */
+static void
+tick(
+	struct fm_app *app,
+	uint64_t step)
+{
+	test_now += step;
+	fm_ui_tick(app, test_now);
+}
+
+/* Ticks until the shown tab's readings are done and taken. */
+static void
+settle(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	int round;
+
+	tick(app, 1U);
+	for (round = 0; round < 40; round++) {
+		tab = fm_ui_tab(app);
+		if (tab->reading == NULL)
+			return;
+		(void)fm_work_wait(tab->reading, 200U);
+		tick(app, 1U);
+	}
+	check("the reading finished", 0);
+}
+
+/* Finds an item of the shown listing by its name: its index, or -1. */
+static int
+find_item(
+	struct fm_app *app,
+	const char *name)
+{
+	struct fm_tab *tab;
+
+	tab = fm_ui_tab(app);
+	return fm_select_find(tab, name);
+}
+
+/* Tells whether an item of the shown listing is selected. */
+static int
+name_selected(
+	struct fm_app *app,
+	const char *name)
+{
+	int index;
+
+	index = find_item(app, name);
+	if (index < 0)
+		return 0;
+	return fm_ui_tab(app)->listing.entries[index].selected;
+}
+
+/* A folder that answers soon is listed at once; a slow one stays empty until it answers. */
+static void
+test_read_folder(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+
+	gate_open();
+	go_folder(app, test_fast);
+	tab = fm_ui_tab(app);
+	check("fast: listed at once", tab->reading == NULL && tab->listed && tab->listing.count == 2U);
+
+	gate_close();
+	gate_reset_calls();
+	go_folder(app, gate_slow);
+	tab = fm_ui_tab(app);
+	check("slow: nothing listed yet", tab->reading != NULL && !tab->listed && tab->listing.count == 0U && tab->slow);
+	tick(app, 1U);
+	check("slow: still reading after a tick", tab->reading != NULL && !tab->listed);
+	check("slow: the window made no call on the folder", gate_window_calls == 0U);
+	gate_open();
+	settle(app);
+	check("slow: listed once it answers", tab->listed && tab->listing.count == 12U && tab->listing.error == 0);
+}
+
+/* Going back while a folder is read drops the reading, and what a place was left with stays. */
+static void
+test_back_drops(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+
+	gate_open();
+	go_folder(app, test_fast);
+	go_folder(app, gate_slow);
+	settle(app);
+	tab = fm_ui_tab(app);
+	fm_select_only(tab, find_item(app, "item-03.txt"));
+	tab->scroll = 7;
+	go_folder(app, test_fast);
+
+	/* Back to the slow folder, silent: nothing listed; back again before it answers. */
+	gate_close();
+	gate_reset_calls();
+	fm_ui_back(app);
+	check("back: returns without the folder", tab->reading != NULL && !tab->listed);
+	fm_ui_back(app);
+	check("back again: the place before is shown at once", tab->listed && tab->reading == NULL);
+	check("back: the window made no call on the folder", gate_window_calls == 0U);
+	gate_open();
+	usleep(100000U);
+	tick(app, 1U);
+	check("back: the late result is not put in", tab->listing.count != 12U);
+
+	/* Forward again: the scroll and the cursor it was left with are back. */
+	gate_close();
+	fm_ui_forward(app);
+	check("forward: nothing listed yet", tab->reading != NULL && !tab->listed);
+	gate_open();
+	settle(app);
+	check("forward: the scroll is back", tab->scroll == 7);
+	check("forward: the cursor is back", tab->cursor >= 0 && tab->cursor == find_item(app, "item-03.txt"));
+}
+
+/* A reading goes on while another tab is shown, and a tab closes while it reads. */
+static void
+test_tabs(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	struct fm_location location;
+	unsigned opens;
+
+	gate_open();
+	go_folder(app, test_fast);
+	gate_close();
+	go_folder(app, gate_slow);
+	gate_wait_blocked();
+	opens = gate_count_opens();
+
+	/* A second tab, and back: the reading is not begun again. */
+	memset(&location, 0, sizeof(location));
+	location.kind = FM_LOCATION_FOLDER;
+	snprintf(location.path, sizeof(location.path), "%s", test_fast);
+	fm_tabs_new(app, &location);
+	fm_tabs_select(app, 0);
+	tab = fm_ui_tab(app);
+	check("tabs: the reading goes on", tab->reading != NULL);
+	check("tabs: it is not begun again", gate_count_opens() == opens);
+	gate_open();
+	settle(app);
+	check("tabs: listed once it answers", tab->listed && tab->listing.count == 12U);
+
+	/* The second tab reads the slow folder and is closed. */
+	fm_tabs_select(app, 1);
+	gate_close();
+	go_folder(app, gate_slow);
+	gate_wait_blocked();
+	fm_tabs_close(app, 1);
+	check("tabs: closed while reading", app->tab_count == 1);
+	gate_open();
+	usleep(100000U);
+	tick(app, 1U);
+}
+
+/* A listed folder read again keeps its items and the selection made meanwhile; asked twice, it is read once more. */
+static void
+test_reload(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	char path[FM_PATH_MAX];
+	unsigned opens;
+
+	gate_open();
+	go_folder(app, gate_slow);
+	settle(app);
+	tab = fm_ui_tab(app);
+
+	gate_close();
+	fm_ui_reload(app, tab);
+	check("reload: the old items stay", tab->reading != NULL && tab->listed && tab->listing.count == 12U);
+	fm_select_only(tab, find_item(app, "item-05.txt"));
+	snprintf(path, sizeof(path), "%s/item-12.txt", gate_slow);
+	make_file(path);
+	gate_open();
+	settle(app);
+	check("reload: the new item is listed", tab->listing.count == 13U);
+	check("reload: the selection made meanwhile is kept", name_selected(app, "item-05.txt"));
+	(void)unlink(path);
+
+	/* Asked for again while it reads: one more reading, and no more. */
+	gate_close();
+	opens = gate_count_opens();
+	fm_ui_reload(app, tab);
+	gate_wait_blocked();
+	fm_ui_reload(app, tab);
+	fm_ui_reload(app, tab);
+	gate_open();
+	settle(app);
+	check("reload twice: read once more", gate_count_opens() == opens + 2U);
+	check("reload twice: the last reading is shown", tab->listing.count == 12U);
+}
+
+/* Paths to select wait for the last reading, and are dropped when the tab goes elsewhere. */
+static void
+test_select_paths(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	char path[FM_PATH_MAX];
+
+	gate_open();
+	go_folder(app, gate_slow);
+	settle(app);
+	tab = fm_ui_tab(app);
+
+	/* An operation's outcome, asked for while a reading is under way. */
+	gate_close();
+	fm_ui_reload(app, tab);
+	gate_wait_blocked();
+	fm_select_none(tab);
+	snprintf(path, sizeof(path), "%s/item-07.txt", gate_slow);
+	app->select_paths = calloc(1U, sizeof(app->select_paths[0]));
+	app->select_paths[0] = strdup(path);
+	app->select_count = 1U;
+	fm_ui_reload(app, tab);
+	gate_open();
+	settle(app);
+	check("select: the made item is selected after the last reading", name_selected(app, "item-07.txt"));
+	check("select: the cursor is on it", tab->cursor == find_item(app, "item-07.txt"));
+	check("select: the paths are used", app->select_count == 0U);
+
+	/* Waiting paths go when the tab goes elsewhere. */
+	app->select_paths = calloc(1U, sizeof(app->select_paths[0]));
+	app->select_paths[0] = strdup(path);
+	app->select_count = 1U;
+	go_folder(app, test_fast);
+	check("select: dropped on leaving", app->select_count == 0U);
+}

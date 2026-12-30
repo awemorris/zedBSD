@@ -19,6 +19,7 @@
 
 #include "window.h"
 #include "mounts.h"
+#include "work.h"
 
 #include "userland/desktop/paths.h"
 
@@ -365,6 +366,7 @@ main(
 		return 1;
 	}
 	fm_cloud_set_wake(&main_app, main_cloud_wake, NULL);
+	fm_work_set_wake(main_app.work, main_cloud_wake, NULL);
 
 	/* The dashboard's picture, when another was asked for. */
 	main_startup.app = fm_clock();
