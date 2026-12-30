@@ -1054,6 +1054,7 @@ static void view_route_leave(struct browser_view *view, float x, float y);
 static void view_route_over(struct browser_view *view, float x, float y, uint32_t modifiers);
 static void view_route_cancel(struct browser_view *view);
 static void view_gpu_close(struct browser_view *view);
+static void view_gpu_tell(const struct browser_gpu *gpu);
 static int view_framebuffer(struct browser_view *view, const struct browser_target *target, VkFramebuffer *framebuffer);
 static int view_gpu_failed(struct browser_view *view, const char *operation, VkResult result);
 static unsigned view_button_bit(int button);
@@ -1219,6 +1220,7 @@ browser_view_create(
 	if (options->gpu != NULL) {
 		made->device = *options->gpu;
 		made->has_device = 1;
+		view_gpu_tell(options->gpu);
 	}
 
 	/* A view opened for a page's request takes its window's name, its sandbox and its sessionStorage from it. */
@@ -6307,6 +6309,10 @@ browser_view_set_gpu(
 	unsigned edge;
 	int forced;
 
+	/* What a script draws with is found on the device a view was given; none leaves what was found. */
+	if (gpu != NULL)
+		view_gpu_tell(gpu);
+
 	/* The drawing's calls take turns (in a view of its own threads, the drawing thread's). */
 	wb_mutex_lock(&view->render_lock);
 
@@ -6330,6 +6336,18 @@ browser_view_set_gpu(
 	portable_atomic_store(&view->canvas_edge, edge, PORTABLE_RELAXED);
 
 	wb_mutex_unlock(&view->render_lock);
+}
+
+/*
+ * Says that the program is about to give a view of the process a device
+ * (nonzero), or that none comes after all (0), so that a script that asks for
+ * a GPU context before the window is open waits a moment for it.
+ */
+void
+browser_expect_gpu(
+	int expected)
+{
+	gpu_share_expect(expected);
 }
 
 /*
@@ -14480,6 +14498,21 @@ view_gpu_target(
 	view->gpu.target_image = target->image;
 	view->gpu.target_copy = (target->usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0U;
 	view->gpu.origin_y = target->offset_y;
+}
+
+/* Tells the maker of shared images of a device a view was given: one that can share is noted, one that cannot ends the wait for one. */
+static void
+view_gpu_tell(
+	const struct browser_gpu *gpu)
+{
+	/* A device that cannot import the pictures will never have them. */
+	if ((gpu->flags & BROWSER_GPU_SHARED_IMAGES) == 0U) {
+		gpu_share_expect(0);
+		return;
+	}
+
+	/* Succeeded: noted, the first one staying. */
+	gpu_share_note(gpu->instance, gpu->physical);
 }
 
 /* Releases the renderer and the framebuffers on the caller's device, once the device has finished with them. */
