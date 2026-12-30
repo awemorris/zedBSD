@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <syslog.h>
@@ -68,6 +69,10 @@
 #define BASE_LOADER_NEW			"BOOTX64.NEW"
 #define BASE_LOADER_MARK		"\\ZEDBSD.CFG"
 #define BASE_LOADER_BYTES_MAX		(1024U * 1024U)
+
+/* The copy of the loader that an upgrade replaced, and the name it is written under first. */
+#define BASE_LOADER_OLD			"BOOTX64.OLD"
+#define BASE_LOADER_OLD_NEW		"BOOTX64.TMP"
 
 /* The longest path of a file in the helper's directory. */
 #define BASE_PATH_MAX		512U
@@ -170,6 +175,8 @@ static int base_place_kernel(int root_fd, const struct base_job *job);
 static int base_replace_file(int directory_fd, const char *name, const char *temporary, int root_fd, const char *stage_rel, const uint8_t digest[32]);
 static int base_has_loader_mark(int directory_fd, const char *name);
 static void base_loader_note(const char *reason);
+static int base_file_clusters(int directory_fd, const char *name, uint64_t cluster, uint64_t *clusters);
+static int base_keep_loader(int directory_fd, int root_fd, const uint8_t digest[32], const char **reason);
 static int base_place_efi_loader(int root_fd);
 static int base_place_logo(int root_fd);
 static int base_place_loader(int root_fd);
@@ -2334,10 +2341,11 @@ base_place_kernel(
 }
 
 /*
- * Copies a staged file into a directory under the name it is to have: written
- * beside it as a temporary name, flushed, read back and checked against the
- * digest, and then renamed over the old file, so that a failure leaves the old
- * file as it was.  Returns 0 or an errno value; the temporary name is not left.
+ * Copies a file (from root_fd at stage_rel: a staged one, or the loader for
+ * its copy) into a directory under the name it is to have: written beside it
+ * as a temporary name, flushed, read back and checked against the digest, and
+ * then renamed over the old file, so that a failure leaves the old file as it
+ * was.  Returns 0 or an errno value; the temporary name is not left.
  */
 static int
 base_replace_file(
@@ -2503,13 +2511,226 @@ base_loader_note(
 }
 
 /*
+ * The clusters a file of a directory takes, not following a link.  Returns 0;
+ * ENOENT when there is no such file, with no clusters; or another errno value.
+ */
+static int
+base_file_clusters(
+	int directory_fd,
+	const char *name,
+	uint64_t cluster,
+	uint64_t *clusters)
+{
+	struct stat status;
+
+	/* A file that is not there takes none. */
+	*clusters = 0;
+	if (fstatat(directory_fd, name, &status, AT_SYMLINK_NOFOLLOW) != 0)
+		return errno;
+
+	/* Its size, rounded up to whole clusters. */
+	*clusters = ((uint64_t)status.st_size + cluster - 1U) / cluster;
+
+	/* Succeeded: the clusters are counted. */
+	return 0;
+}
+
+/*
+ * Keeps the loader in the ESP as BOOTX64.OLD before it is replaced, so that a
+ * machine the new one does not start can be given the old one back.
+ *
+ * The copy is written under another name, flushed, checked and renamed, so
+ * that a cut leaves no part of a copy as BOOTX64.OLD.  A BOOTX64.OLD that is
+ * not empty and does not hold zedBSD's mark is not zedBSD's and is never
+ * touched.  When the ESP has room neither for both nor for the new loader
+ * alone, the copy from before is removed if that makes room, and only when
+ * both it and the loader hold the mark, so that the last good loader is never
+ * removed.  digest is the loader's SHA-256.  Returns 1 when BOOTX64.OLD is
+ * the loader, else 0 and in *reason why; the loader is replaced either way.
+ */
+static int
+base_keep_loader(
+	int directory_fd,
+	int root_fd,
+	const uint8_t digest[32],
+	const char **reason)
+{
+	static const char no_room[] = "not enough room in the ESP";
+	static const char foreign_full[] = "not enough room in the ESP, and BOOTX64.OLD is not zedBSD's";
+	struct statvfs volume;
+	uint8_t older_digest[32];
+	uint64_t cluster;
+	uint64_t current;
+	uint64_t wanted;
+	uint64_t older;
+	uint64_t left;
+	uint64_t free_clusters;
+	uint64_t room;
+	int older_present;
+	int older_marked;
+	int foreign;
+	int marked;
+	int new_fits;
+	int copy_fits;
+	int difference;
+	int made;
+	int fd;
+	int error;
+
+	/* Clears away a copy that a cut left unfinished. */
+	(void)unlinkat(directory_fd, BASE_LOADER_OLD_NEW, 0);
+
+	/* Asks for the free room of the ESP, which is counted in its clusters. */
+	error = fstatvfs(directory_fd, &volume);
+	if (error != 0) {
+		*reason = strerror(errno);
+		return 0;
+	}
+	cluster = 1U;
+	if (volume.f_frsize != 0)
+		cluster = (uint64_t)volume.f_frsize;
+
+	/* Counts the loader and the new one. */
+	error = base_file_clusters(directory_fd, BASE_LOADER_NAME, cluster, &current);
+	if (error == 0)
+		error = base_file_clusters(root_fd, BASE_STAGE_LOADER_REL, cluster, &wanted);
+	if (error != 0) {
+		*reason = strerror(error);
+		return 0;
+	}
+
+	/* Counts the copy from before, which may not be there. */
+	older_present = 1;
+	error = base_file_clusters(directory_fd, BASE_LOADER_OLD, cluster, &older);
+	if (error == ENOENT) {
+		older_present = 0;
+	} else if (error != 0) {
+		*reason = strerror(error);
+		return 0;
+	}
+
+	/* Counts a new file left over, which may not be there. */
+	error = base_file_clusters(directory_fd, BASE_LOADER_NEW, cluster, &left);
+	if (error != 0 && error != ENOENT) {
+		*reason = strerror(error);
+		return 0;
+	}
+
+	/* Asks whose the loader and the copy are; one that cannot be read is not zedBSD's. */
+	marked = base_has_loader_mark(directory_fd, BASE_LOADER_NAME);
+	older_marked = 0;
+	if (older_present)
+		older_marked = base_has_loader_mark(directory_fd, BASE_LOADER_OLD);
+
+	/* A copy with something in it and no mark is another's. */
+	foreign = 0;
+	if (older != 0 && !older_marked)
+		foreign = 1;
+
+	/*
+	 * The write of the new loader empties a new file left over, so its
+	 * clusters are free for that write, but not yet for the copy.
+	 */
+	free_clusters = (uint64_t)volume.f_bfree;
+	room = free_clusters + left;
+	new_fits = 0;
+	if (room >= wanted)
+		new_fits = 1;
+	copy_fits = 0;
+	if (free_clusters >= current && room + older >= current + wanted)
+		copy_fits = 1;
+
+	/* With no room for the new loader, only zedBSD's copy of a whole loader is given up, and only when that is enough. */
+	if (!copy_fits && !new_fits) {
+		*reason = no_room;
+		if (foreign)
+			*reason = foreign_full;
+		if (!marked || !older_marked || room + older < wanted)
+			return 0;
+
+		/* Removes the copy and writes the directory out, so that its clusters are free. */
+		error = unlinkat(directory_fd, BASE_LOADER_OLD, 0);
+		if (error != 0) {
+			*reason = strerror(errno);
+			return 0;
+		}
+		(void)fsync(directory_fd);
+
+		/* Reports that the loader is not kept, for lack of room. */
+		return 0;
+	}
+
+	/* The copy from before may be the loader already. */
+	if (older_present) {
+		error = su_records_sha256_file(directory_fd, BASE_LOADER_OLD, older_digest);
+		if (error == 0) {
+			difference = memcmp(older_digest, digest, sizeof(older_digest));
+			if (difference == 0)
+				return 1;
+		}
+	}
+
+	/* A loader that is not whole is not copied over a good copy. */
+	if (!marked) {
+		*reason = "the loader is not a whole one";
+		return 0;
+	}
+
+	/* Another's file is not written over. */
+	if (foreign) {
+		*reason = "BOOTX64.OLD is not zedBSD's";
+		if (!new_fits)
+			*reason = foreign_full;
+		return 0;
+	}
+
+	/* The copy has to fit beside the one from before. */
+	if (!copy_fits) {
+		*reason = no_room;
+		return 0;
+	}
+
+	/* Makes an empty file first when there is no copy, so that the rename of the new one replaces a file. */
+	made = 0;
+	if (!older_present) {
+		fd = openat(directory_fd, BASE_LOADER_OLD, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
+		if (fd < 0) {
+			*reason = strerror(errno);
+			return 0;
+		}
+		close(fd);
+		made = 1;
+	}
+
+	/* Writes the copy beside, checks it and renames it over. */
+	error = base_replace_file(directory_fd, BASE_LOADER_OLD, BASE_LOADER_OLD_NEW, directory_fd, BASE_LOADER_NAME, digest);
+	if (error != 0) {
+		*reason = strerror(error);
+
+		/* The empty file made for the copy does not stay. */
+		if (made) {
+			error = base_file_clusters(directory_fd, BASE_LOADER_OLD, cluster, &older);
+			if (error == 0 && older == 0)
+				(void)unlinkat(directory_fd, BASE_LOADER_OLD, 0);
+		}
+
+		/* Reports that there is no copy of this loader. */
+		return 0;
+	}
+
+	/* Succeeded: BOOTX64.OLD is the loader that was there. */
+	return 1;
+}
+
+/*
  * Puts the staged loader in the ESP (/boot/efi, which the kernel publishes).
  *
  * The installer puts the loader at EFI/BOOT/BOOTX64.EFI, or at
  * EFI/ZEDBSD/BOOTX64.EFI when another system's loader is at the first.  The
  * second is replaced if it is there; the first only when it holds the mark of
  * zedBSD's loader, so that another system's is never touched.  A loader is
- * never made new, and one that already is the staged one is left alone.
+ * never made new, and one that already is the staged one is left alone.  The
+ * one replaced is kept as BOOTX64.OLD when it can be (base_keep_loader()).
  * Returns 0 (also when nothing was to be done, with a note) or an errno value.
  */
 static int
@@ -2520,6 +2741,8 @@ base_place_efi_loader(
 	uint8_t current[32];
 	char path[BASE_PATH_MAX];
 	const char *directory;
+	const char *reason;
+	int kept;
 	int esp_fd;
 	int directory_fd;
 	int difference;
@@ -2587,7 +2810,7 @@ base_place_efi_loader(
 		close(directory_fd);
 	}
 
-	/* Writes the new loader beside the old one and renames it over. */
+	/* Opens the directory of the loader. */
 	directory_fd = openat(esp_fd, directory, O_RDONLY | O_DIRECTORY);
 	close(esp_fd);
 	if (directory_fd < 0) {
@@ -2596,11 +2819,24 @@ base_place_efi_loader(
 		syslog(LOG_ERR, "sysinst: /boot/efi/%s: %s", directory, strerror(error));
 		return error;
 	}
+
+	/* Keeps the loader being replaced; the upgrade goes on without the copy. */
+	kept = base_keep_loader(directory_fd, root_fd, current, &reason);
+	if (!kept) {
+		report_loader_not_kept(reason);
+		syslog(LOG_NOTICE, "sysinst: the previous boot loader was not kept: %s", reason);
+	}
+
+	/* Puts the new loader in place. */
 	error = base_replace_file(directory_fd, BASE_LOADER_NAME, BASE_LOADER_NEW, root_fd, BASE_STAGE_LOADER_REL, wanted);
 	close(directory_fd);
 	if (error != 0) {
 		fprintf(stderr, "sysinst: the loader cannot be put in /boot/efi/%s: %s\n", path, strerror(error));
 		syslog(LOG_ERR, "sysinst: the loader cannot be put in /boot/efi/%s: %s", path, strerror(error));
+
+		/* A full ESP is one the user can do something about. */
+		if (error == ENOSPC)
+			fprintf(stderr, "Free some space in /boot/efi and run the upgrade again.\n");
 		return error;
 	}
 
