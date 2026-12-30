@@ -43,6 +43,6 @@ timeout 300 "$CC" -std=gnu17 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-for
 	-fsanitize=address,undefined -fno-sanitize-recover=all -ffunction-sections -fdata-sections -Wl,--gc-sections \
 	-I"$OUT/inc" -I. -I$U/music -I$U/libmedia \
 	tests/$name.c $U/music/library.c $U/music/tags.c $U/music/tags-id3.c \
-	$U/mediafile/*.c $U/libmedia/mp3/mp3-header.c $U/libmedia/media-os-posix.c -lpthread -lm -o "$OUT/$name" || { echo "$name: FAIL (build)"; exit 2; }
+	$U/mediafile/*.c $U/libmedia/mp3/mp3-header.c $U/libmedia/flac/flac-header.c $U/libmedia/media-os-posix.c -lpthread -lm -o "$OUT/$name" || { echo "$name: FAIL (build)"; exit 2; }
 
 timeout 600 "$OUT/$name" "$work"

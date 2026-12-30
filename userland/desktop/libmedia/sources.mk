@@ -4,6 +4,7 @@
 # includes a file of another directory by its path from the top of the tree.
 #   aac/    the AAC decoder and encoder
 #   audio/  the converter the sound codecs share
+#   flac/   FLAC
 #   h264/   H.264, on the CPU and through Vulkan Video
 #   h265/   H.265, on the CPU and through Vulkan Video
 #   mp3/    MPEG audio Layer III
@@ -56,6 +57,7 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/mediafile/mp4-box.c userland/desktop/mediafile/fragments.c \
 	userland/desktop/mediafile/ts.c userland/desktop/mediafile/ogg.c userland/desktop/mediafile/avi.c \
 	userland/desktop/mediafile/wav.c userland/desktop/mediafile/mp3.c \
+	userland/desktop/mediafile/flac.c userland/desktop/libmedia/flac/flac-header.c \
 	userland/desktop/libmedia/mp3/mp3-header.c userland/desktop/libmedia/mp3/mp3-tables.c \
 	userland/desktop/libmedia/mp3/mp3-frame.c userland/desktop/libmedia/mp3/mp3-lines.c \
 	userland/desktop/libmedia/mp3/mp3-synth.c userland/desktop/libmedia/mp3/mp3-decoder.c
