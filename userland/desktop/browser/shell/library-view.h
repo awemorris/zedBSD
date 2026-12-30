@@ -23,16 +23,36 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The items of the rows' menu, which are its actions' numbers. */
+#define LIBRARY_MENU_OPEN		1U
+#define LIBRARY_MENU_OPEN_BEHIND	2U
+#define LIBRARY_MENU_COPY		3U
+#define LIBRARY_MENU_REMOVE		4U
+#define LIBRARY_MENU_REMOVE_SITE	5U
+
+/* The most rows the rows' menu has. */
+#define LIBRARY_MENU_ROWS		6U
+
+/* The room of a host, and of the menu's words that name one. */
+#define LIBRARY_HOST_MAX	512U
+#define LIBRARY_LABEL_MAX	640U
+
 /* What the person chose in a frame. */
 enum library_act_kind {
 	LIBRARY_ACT_NONE,
 	LIBRARY_ACT_OPEN,		/* the page in the tab in front */
-	LIBRARY_ACT_OPEN_BEHIND		/* the page in a new tab behind */
+	LIBRARY_ACT_OPEN_BEHIND,	/* the page in a new tab behind */
+	LIBRARY_ACT_COPY,		/* the page's URL to the clipboard */
+	LIBRARY_ACT_ERASE,		/* visits taken out of the history */
+	LIBRARY_ACT_MENU		/* the rows' menu, at a point of the window */
 };
 
 struct library_act {
 	enum library_act_kind kind;
 	const char *url;		/* the view's, until its next change */
+	struct history_erase erase;	/* what to take out; its words are the view's */
+	int x;				/* where the menu goes, in the window's units */
+	int y;
 };
 
 /* What the window shows, kept from one frame to the next. */
@@ -51,6 +71,15 @@ struct library_view {
 	int to_list;			/* the next frame moves the keyboard to the first page */
 	int typing;			/* the search field has the keyboard */
 	enum library_act_kind opening;	/* what a key asked, for the next frame */
+	int busy;			/* a removal runs, or the reading after it: no other starts */
+	int reading_after;		/* the removal is done; the visits taken next are read after it */
+	long erased_row;		/* the row the removal was asked on */
+	char message[256];		/* why the last removal failed, under the search ("" for none) */
+	char erase_host[LIBRARY_HOST_MAX];
+	char menu_label[LIBRARY_LABEL_MAX];
+	int menu_wanted;		/* a menu was asked at a point, for the next frame */
+	int menu_x;
+	int menu_y;
 };
 
 /* Sets up a view with no visits, the keyboard going to the search.  Returns 0 or an errno value. */
@@ -72,11 +101,38 @@ void library_view_take(struct library_view *view, struct history_list *visits, i
  */
 void library_view_draw(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height, uint64_t now_us, struct library_act *act);
 
-/* A key no widget took (kl_ui_take): returns 1 when the view used it. */
+/* A key or a long press no widget took (kl_ui_take): returns 1 when the view used it. */
 int library_view_key(struct library_view *view, const struct kl_event *event);
 
 /* The row under a point of a window of width by height units, or -1. */
 long library_view_row_at(const struct library_view *view, const struct kl_style *style, int width, int height, int x, int y);
+
+/*
+ * The removal asked (LIBRARY_ACT_ERASE) is over, with an errno value when it
+ * failed.  After a success the owner reads the history again; the visits
+ * taken then select the row at the removed one's place.
+ */
+void library_view_erased(struct library_view *view, int error);
+
+/* The person does something new: the last failure's word goes. */
+void library_view_quiet(struct library_view *view);
+
+/* Asks for the rows' menu at a point of the window (the right button); the next frame chooses the row under it. */
+void library_view_context(struct library_view *view, int x, int y);
+
+/*
+ * Writes the rows of the menu of the row chosen into rows (capacity at least
+ * LIBRARY_MENU_ROWS): their labels in the desktop's language, their actions
+ * the LIBRARY_MENU_* items.  Returns how many, or 0 with no row chosen.  The
+ * labels are good until the next call for the view.
+ */
+size_t library_view_menu_rows(struct library_view *view, struct kl_menu_entry *rows, size_t capacity);
+
+/* What the rows' menu chose (LIBRARY_MENU_*), done as a frame's act is. */
+void library_view_menu(struct library_view *view, unsigned item, struct library_act *act);
+
+/* The host of the row chosen, for the menu's words; its length, or 0 for none. */
+size_t library_view_site(const struct library_view *view, const char **host);
 
 /*
  * Lists the window's glass panels for a window of width by height units, in

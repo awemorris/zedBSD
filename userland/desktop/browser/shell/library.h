@@ -99,16 +99,16 @@ struct kl_window *shell_library_window_kui(const struct shell_library_window *wi
 /* Reads the history again. */
 void shell_library_window_reload(struct shell_library_window *window);
 
-/* Takes the history a load read; the answer's list becomes the window's. */
+/* Takes the history a load read (the answer's list becomes the window's), or the end of a removal. */
 void shell_library_window_answer(struct shell_library_window *window, struct shell_library_answer *answer);
 
 /* Takes one input of the window. */
 void shell_library_window_event(struct shell_library_window *window, const struct kl_window_event *event);
 
 /*
- * Draws the window when it changed.  *act says a page the person chose (the
- * URL is good until the next call for the window).  Returns 1 when the person
- * closed the window, else 0.
+ * Draws the window when it changed.  *act says a page the person chose, or
+ * the visits being removed (its words are good until the next call for the
+ * window).  Returns 1 when the person closed the window, else 0.
  */
 int shell_library_window_round(struct shell_library_window *window, struct library_act *act);
 

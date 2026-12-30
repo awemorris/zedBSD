@@ -81,25 +81,37 @@ msg	Choose File	Datei auswählen
 msg	Files for this page	Dateien für diese Seite
 # userland/desktop/browser/shell/files.c:89
 msg	All files	Alle Dateien
-# userland/desktop/browser/shell/library-view.c:411
+# userland/desktop/browser/shell/library-view.c:396
+msg	The history could not be changed.	Der Verlauf konnte nicht geändert werden.
+# userland/desktop/browser/shell/library-view.c:460
+msg	Open	Öffnen
+# userland/desktop/browser/shell/library-view.c:461
+msg	Open in New Tab	In neuem Tab öffnen
+# userland/desktop/browser/shell/library-view.c:462
+msg	Copy Link	Link kopieren
+# userland/desktop/browser/shell/library-view.c:465
+msg	Remove	Entfernen
+# userland/desktop/browser/shell/library-view.c:475
+msg	Remove All from {1}	Alles von {1} entfernen
+# userland/desktop/browser/shell/library-view.c:615
 msg	Search history	Verlauf durchsuchen
-# userland/desktop/browser/shell/library-view.c:658
+# userland/desktop/browser/shell/library-view.c:862
 msg	Loading...	Wird geladen...
-# userland/desktop/browser/shell/library-view.c:666
+# userland/desktop/browser/shell/library-view.c:870
 msg	History cannot be read.	Der Verlauf kann nicht gelesen werden.
-# userland/desktop/browser/shell/library-view.c:668
+# userland/desktop/browser/shell/library-view.c:872
 msg	No pages yet	Noch keine Seiten
-# userland/desktop/browser/shell/library-view.c:669
+# userland/desktop/browser/shell/library-view.c:873
 msg	Nothing found	Nichts gefunden
-# userland/desktop/browser/shell/library-view.c:715
+# userland/desktop/browser/shell/library-view.c:919
 msg	Today	Heute
-# userland/desktop/browser/shell/library-view.c:720
+# userland/desktop/browser/shell/library-view.c:924
 msg	Yesterday	Gestern
-# userland/desktop/browser/shell/library-view.c:742
+# userland/desktop/browser/shell/library-view.c:946
 ctx	date	{1} {2}	{2}. {1}
-# userland/desktop/browser/shell/library-view.c:747
+# userland/desktop/browser/shell/library-view.c:951
 ctx	date	{1} {2}, {3}	{2}. {1} {3}
-# userland/desktop/browser/shell/library-window.c:129, userland/desktop/browser/shell/library-window.c:400
+# userland/desktop/browser/shell/library-window.c:134, userland/desktop/browser/shell/library-window.c:428
 msg	Library	Bibliothek
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	Neuer Tab

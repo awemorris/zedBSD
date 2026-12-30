@@ -2899,12 +2899,12 @@ shell_library_round(
 	int quit;
 	int closed;
 
-	/* The loads go to the window; without one they are done with. */
+	/* The answers go to the window; without one they are done with. */
 	for (;;) {
 		taken = shell_library_take(program->library, &answer);
 		if (!taken)
 			break;
-		if (answer.kind == SHELL_LIBRARY_HISTORY && program->library_window != NULL)
+		if (program->library_window != NULL)
 			shell_library_window_answer(program->library_window, &answer);
 		history_release(&answer.list);
 	}
@@ -2920,6 +2920,10 @@ shell_library_round(
 	closed = shell_library_window_round(program->library_window, &act);
 	if (closed) {
 		shell_library_hide(program);
+		return;
+	}
+	if (act.kind == LIBRARY_ACT_ERASE) {
+		shell_closed_forget(program, &act.erase);
 		return;
 	}
 	if (act.kind != LIBRARY_ACT_NONE)
@@ -3435,6 +3439,62 @@ shell_closed_keep(
 	/* The newest is the last. */
 	program->closed[program->closed_count] = copy;
 	program->closed_count++;
+}
+
+/*
+ * Forgets the closed tabs whose location a removal from the history takes, so
+ * that Reopen Closed Tab does not bring back what was removed.  A removal of
+ * days forgets them all when it reaches past now, and none otherwise, since
+ * when a tab was closed is not kept.
+ */
+void
+shell_closed_forget(
+	struct shell_program *program,
+	const struct history_erase *erase)
+{
+	struct history_erase matching;
+	struct history_visit visit;
+	int64_t now;
+	char *kept;
+	unsigned index;
+	unsigned left;
+	int matches;
+	int error;
+
+	/* A range of days with no page or host. */
+	if (erase->url == NULL && erase->host == NULL) {
+		now = shell_library_now();
+		if (erase->to_ms <= now)
+			return;
+		while (program->closed_count != 0U) {
+			program->closed_count--;
+			free(program->closed[program->closed_count]);
+		}
+		return;
+	}
+
+	/* Else by the page or host alone, on the form a visit is kept in. */
+	matching = *erase;
+	matching.from_ms = INT64_MIN;
+	matching.to_ms = INT64_MAX;
+	left = 0U;
+	for (index = 0U; index < program->closed_count; index++) {
+		matches = 0;
+		error = history_url_keep(program->closed[index], &kept);
+		if (error == 0) {
+			memset(&visit, 0, sizeof(visit));
+			visit.url = kept;
+			matches = history_matches(&matching, &visit);
+			free(kept);
+		}
+		if (matches) {
+			free(program->closed[index]);
+			continue;
+		}
+		program->closed[left] = program->closed[index];
+		left++;
+	}
+	program->closed_count = left;
 }
 
 /* Opens the tab closed last again, on the location it showed, to the right of the one in front (nothing without one, or with a full window). */

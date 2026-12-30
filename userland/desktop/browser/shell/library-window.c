@@ -9,9 +9,11 @@
  * The library's window: its kl_window and frames (on glass where the
  * compositor has it), its input and its view (library-view.c), which shows
  * the history read by the library's thread.  The history is read when the
- * window opens, when the program asks, and when the window gets the keyboard
- * a while after the last read.  What the person chose is given to the
- * program, which opens it in a browser window.
+ * window opens, when the program asks, when the window gets the keyboard a
+ * while after the last read, and after a removal.  A menu of the rows and
+ * the clipboard are the window's; a removal is asked of the library's thread
+ * here, and what the person chose is given to the program, which opens pages
+ * in a browser window and forgets the closed tabs removed.
  */
 
 #include "shell/internal.h"
@@ -62,6 +64,7 @@ struct shell_library_window {
 	unsigned buttons_held;
 	char *middle_url;		/* A page a middle button asked behind. */
 	char *given_url;		/* The one given out at the last round. */
+	unsigned menu_item;		/* What the rows' menu chose (LIBRARY_MENU_*), for the next round, or 0. */
 	int closing;
 	int quitting;
 	int dirty;
@@ -78,6 +81,8 @@ static void window_button(struct shell_library_window *w, const struct kl_window
 static void window_focus(struct shell_library_window *w, const struct kl_window_event *event);
 static void window_resize(struct shell_library_window *w);
 static void window_frame(struct shell_library_window *w, uint64_t now_us, struct library_act *act);
+static void window_act(struct shell_library_window *w, struct library_act *act);
+static void window_menu(struct shell_library_window *w, int x, int y);
 static void window_keys(struct shell_library_window *w);
 static void window_glass(struct shell_library_window *w);
 static void window_present(struct shell_library_window *w, const struct kl_rect *parts, unsigned count);
@@ -230,13 +235,22 @@ shell_library_window_reload(
 }
 
 /*
- * Takes the history a load read.
+ * Takes the history a load read, or the end of a removal.
  */
 void
 shell_library_window_answer(
 	struct shell_library_window *w,
 	struct shell_library_answer *answer)
 {
+	/* A removal that changed the file is followed by reading it again. */
+	if (answer->kind == SHELL_LIBRARY_ERASED) {
+		library_view_erased(&w->view, answer->error);
+		w->dirty = 1;
+		if (answer->error == 0)
+			shell_library_window_reload(w);
+		return;
+	}
+
 	/* The view keeps the list; the day is told from now. */
 	w->answered = 1;
 	library_view_take(&w->view, &answer->list, answer->error, shell_library_now());
@@ -277,8 +291,13 @@ shell_library_window_event(
 		window_focus(w, event);
 		break;
 	case KL_WINDOW_TOUCH_DOWN:
+		library_view_quiet(&w->view);
 		w->view.control = (event->modifiers & KL_MOD_CTRL) != 0U;
 		(void)kl_ui_window_input(w->ui, event);
+		break;
+	case KL_WINDOW_ACTION:
+		/* The rows' menu chose: carried out at the next round. */
+		w->menu_item = event->code;
 		break;
 	case KL_WINDOW_RESIZE:
 		w->resized = 1;
@@ -313,8 +332,7 @@ shell_library_window_round(
 	int pace;
 
 	/* Nothing chosen yet, and the URL given out before is done with. */
-	act->kind = LIBRARY_ACT_NONE;
-	act->url = NULL;
+	memset(act, 0, sizeof(*act));
 	free(w->given_url);
 	w->given_url = NULL;
 
@@ -328,6 +346,15 @@ shell_library_window_round(
 		w->middle_url = NULL;
 		act->kind = LIBRARY_ACT_OPEN_BEHIND;
 		act->url = w->given_url;
+		return 0;
+	}
+
+	/* What the rows' menu chose. */
+	if (w->menu_item != 0U) {
+		library_view_menu(&w->view, w->menu_item, act);
+		w->menu_item = 0U;
+		window_act(w, act);
+		w->dirty = 1;
 		return 0;
 	}
 
@@ -351,6 +378,7 @@ shell_library_window_round(
 
 	/* The frame, and what was chosen in it. */
 	window_frame(w, now, act);
+	window_act(w, act);
 
 	/* Succeeded: drawn, and still open. */
 	return 0;
@@ -367,7 +395,7 @@ shell_library_window_wait(
 	int pace;
 
 	/* What waits for the next round at once. */
-	if (w->resized || w->closing || w->quitting || w->middle_url != NULL)
+	if (w->resized || w->closing || w->quitting || w->middle_url != NULL || w->menu_item != 0U)
 		return 0;
 
 	/* Nothing to draw. */
@@ -468,6 +496,8 @@ window_key(
 
 	/* Whether Control is held, which a double click reads. */
 	w->view.control = (event->modifiers & KL_MOD_CTRL) != 0U;
+	if (event->pressed)
+		library_view_quiet(&w->view);
 
 	/* The window's own keys, once for one press. */
 	others = event->modifiers & (KL_MOD_ALT | KL_MOD_SUPER);
@@ -490,7 +520,7 @@ window_key(
 	(void)kl_ui_window_input(w->ui, event);
 }
 
-/* A button: a middle press on a page opens it behind, the others are the widgets'. */
+/* A button: a middle press on a page opens it behind, the right one asks for a row's menu, the others are the widgets'. */
 static void
 window_button(
 	struct shell_library_window *w,
@@ -505,10 +535,22 @@ window_button(
 	w->view.control = (event->modifiers & KL_MOD_CTRL) != 0U;
 
 	/* The buttons held, for the motions of a drag. */
-	if (event->pressed)
+	if (event->pressed) {
+		library_view_quiet(&w->view);
 		w->buttons_held++;
-	else if (w->buttons_held != 0U)
+	} else if (w->buttons_held != 0U) {
 		w->buttons_held--;
+	}
+
+	/* The right button's press asks for the menu of the row under it. */
+	if (event->code == KL_BUTTON_RIGHT) {
+		if (!event->pressed)
+			return;
+		x = (int)window_units(w->scale, event->x);
+		y = (int)window_units(w->scale, event->y);
+		library_view_context(&w->view, x, y);
+		return;
+	}
 
 	/* A middle button's press asks for the page under it, behind. */
 	if (event->code != KL_BUTTON_MIDDLE) {
@@ -651,6 +693,63 @@ window_frame(
 
 	/* The keys no widget took are the view's. */
 	window_keys(w);
+}
+
+/* Carries out what is the window's of what was chosen, leaving the rest in *act for the program. */
+static void
+window_act(
+	struct shell_library_window *w,
+	struct library_act *act)
+{
+	size_t length;
+	int error;
+
+	/* The clipboard and the menu are the window's alone. */
+	if (act->kind == LIBRARY_ACT_COPY) {
+		length = strlen(act->url);
+		kl_window_copy(w->window, act->url, length);
+		act->kind = LIBRARY_ACT_NONE;
+		return;
+	}
+	if (act->kind == LIBRARY_ACT_MENU) {
+		window_menu(w, act->x, act->y);
+		act->kind = LIBRARY_ACT_NONE;
+		return;
+	}
+	if (act->kind != LIBRARY_ACT_ERASE)
+		return;
+
+	/* A removal the library's thread does; one it cannot take is said at once. */
+	error = shell_library_erase(w->library, &act->erase);
+	if (error == 0)
+		return;
+	library_view_erased(&w->view, error);
+	act->kind = LIBRARY_ACT_NONE;
+	w->dirty = 1;
+}
+
+/* Shows the menu of the row chosen at a point in units, where the compositor has menus. */
+static void
+window_menu(
+	struct shell_library_window *w,
+	int x,
+	int y)
+{
+	struct kl_menu_entry rows[LIBRARY_MENU_ROWS];
+	size_t count;
+	int error;
+
+	/* The rows of the row chosen. */
+	count = library_view_menu_rows(&w->view, rows, LIBRARY_MENU_ROWS);
+	if (count == 0U)
+		return;
+
+	/* At the point, in the window's pixels. */
+	error = kl_window_popup_menu(w->window, rows, count, window_pixel(x, w->scale), window_pixel(y, w->scale));
+	if (error != 0 && error != ENOTSUP) {
+		printf("ZBROWSER ERROR library-menu error=%d\n", error);
+		fflush(stdout);
+	}
 }
 
 /* Gives the view the keys no widget took. */

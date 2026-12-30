@@ -81,25 +81,37 @@ msg	Choose File	选择文件
 msg	Files for this page	此页面可用的文件
 # userland/desktop/browser/shell/files.c:89
 msg	All files	所有文件
-# userland/desktop/browser/shell/library-view.c:411
+# userland/desktop/browser/shell/library-view.c:396
+msg	The history could not be changed.	无法更改历史记录。
+# userland/desktop/browser/shell/library-view.c:460
+msg	Open	打开
+# userland/desktop/browser/shell/library-view.c:461
+msg	Open in New Tab	在新标签页中打开
+# userland/desktop/browser/shell/library-view.c:462
+msg	Copy Link	复制链接
+# userland/desktop/browser/shell/library-view.c:465
+msg	Remove	移除
+# userland/desktop/browser/shell/library-view.c:475
+msg	Remove All from {1}	移除 {1} 的全部记录
+# userland/desktop/browser/shell/library-view.c:615
 msg	Search history	搜索历史记录
-# userland/desktop/browser/shell/library-view.c:658
+# userland/desktop/browser/shell/library-view.c:862
 msg	Loading...	正在加载...
-# userland/desktop/browser/shell/library-view.c:666
+# userland/desktop/browser/shell/library-view.c:870
 msg	History cannot be read.	无法读取历史记录。
-# userland/desktop/browser/shell/library-view.c:668
+# userland/desktop/browser/shell/library-view.c:872
 msg	No pages yet	还没有页面
-# userland/desktop/browser/shell/library-view.c:669
+# userland/desktop/browser/shell/library-view.c:873
 msg	Nothing found	未找到任何内容
-# userland/desktop/browser/shell/library-view.c:715
+# userland/desktop/browser/shell/library-view.c:919
 msg	Today	今天
-# userland/desktop/browser/shell/library-view.c:720
+# userland/desktop/browser/shell/library-view.c:924
 msg	Yesterday	昨天
-# userland/desktop/browser/shell/library-view.c:742
+# userland/desktop/browser/shell/library-view.c:946
 ctx	date	{1} {2}	{1}{2}日
-# userland/desktop/browser/shell/library-view.c:747
+# userland/desktop/browser/shell/library-view.c:951
 ctx	date	{1} {2}, {3}	{3}年{1}{2}日
-# userland/desktop/browser/shell/library-window.c:129, userland/desktop/browser/shell/library-window.c:400
+# userland/desktop/browser/shell/library-window.c:134, userland/desktop/browser/shell/library-window.c:428
 msg	Library	资料库
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	新建标签页

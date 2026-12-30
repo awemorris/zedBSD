@@ -13,7 +13,10 @@
  * The rows are built again when the words searched change or new visits are
  * taken; a frame draws only the rows that show.  Enter or the down arrow in
  * the search move the keyboard to the first page; Enter, a double click or a
- * finger's tap on a page open it.
+ * finger's tap on a page open it.  Delete removes the chosen row's visits (a
+ * page's on its day, or a heading's whole day), and the right button or a
+ * long press on a row opens its menu, which also removes a whole site.  The
+ * list changes only when the history is read again after a removal.
  */
 
 #include "shell/library-view.h"
@@ -44,8 +47,7 @@
 #define LIBRARY_HOST_ROOM	420
 #define LIBRARY_HOST_SHARE	30
 
-/* The room of a host and of the words of a day. */
-#define LIBRARY_HOST_MAX	512U
+/* The room of the words of a day. */
 #define LIBRARY_WORDS_MAX	128U
 
 /* The key F, which goes to the search with Control. */
@@ -55,7 +57,7 @@
 #define LIBRARY_ID_SEARCH	1U
 #define LIBRARY_ID_LIST		2U
 
-static void view_rects(const struct kl_style *style, int width, int height, struct kl_rect *panel, struct kl_rect *search, struct kl_rect *list);
+static void view_rects(const struct library_view *view, const struct kl_style *style, int width, int height, struct kl_rect *panel, struct kl_rect *search, struct kl_rect *list);
 static void view_search(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect, uint64_t now_us);
 static void view_rebuild(struct library_view *view, uint64_t now_us);
 static long view_first_page(const struct library_view *view);
@@ -67,7 +69,13 @@ static const char *view_status(const struct library_view *view);
 static void view_message(const struct kl_style *style, const struct kl_rect *area, const char *message);
 static void view_day_words(char *out, size_t size, int64_t day_ms, int64_t now_ms);
 static void view_clock_words(char *out, size_t size, int64_t when_ms);
-static void view_open(const struct library_view *view, long index, enum library_act_kind kind, struct library_act *act);
+static void view_act(struct library_view *view, long index, enum library_act_kind kind, struct library_act *act);
+static void view_erase(struct library_view *view, long index, struct library_act *act);
+static void view_erase_site(struct library_view *view, struct library_act *act);
+static void view_erasing(struct library_view *view, long index);
+static void view_select_after(struct library_view *view);
+static void view_context_take(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height, struct library_act *act);
+static void view_menu_row(struct kl_menu_entry *rows, size_t index, unsigned type, const char *label, unsigned action);
 
 /* The English names of the months, translated with the context "month". */
 static const char *const view_months[12] = {
@@ -94,6 +102,7 @@ library_view_init(
 
 	/* The person starts by typing what to look for. */
 	view->focus_wanted = LIBRARY_ID_SEARCH;
+	view->erased_row = -1;
 
 	/* Succeeded: the view can be drawn. */
 	return 0;
@@ -150,6 +159,8 @@ library_view_take(
 
 	/* The rows of the new visits; without the memory for them, the old ones stay. */
 	view->loading = 0;
+	if (view->reading_after)
+		view->busy = 0;
 	view->redraw = 1;
 	view->now_ms = now_ms;
 	failed = library_rows_build(&view->rows, visits, view->search.text);
@@ -180,6 +191,10 @@ library_view_take(
 	memset(visits, 0, sizeof(*visits));
 	view->error = error;
 	view->list.selected = selected;
+
+	/* After a removal the row at the same place is chosen instead. */
+	if (view->reading_after)
+		view_select_after(view);
 }
 
 /*
@@ -203,8 +218,7 @@ library_view_draw(
 	const char *status;
 
 	/* Nothing is chosen until a row says so. */
-	act->kind = LIBRARY_ACT_NONE;
-	act->url = NULL;
+	memset(act, 0, sizeof(*act));
 	view->redraw = 0;
 
 	/* The keyboard goes where the last change asked. */
@@ -213,10 +227,13 @@ library_view_draw(
 	view->focus_wanted = 0U;
 	view_to_list(view, ui, now_us);
 
-	/* What a key asked for is the selected page's, when there is one still. */
+	/* What a key asked for is the selected row's, when there is one still. */
 	if (view->opening != LIBRARY_ACT_NONE)
-		view_open(view, view->list.selected, view->opening, act);
+		view_act(view, view->list.selected, view->opening, act);
 	view->opening = LIBRARY_ACT_NONE;
+
+	/* A menu asked for is the row's under its point. */
+	view_context_take(view, ui, style, width, height, act);
 
 	kl_ui_begin(ui, now_us);
 
@@ -231,9 +248,18 @@ library_view_draw(
 		kl_canvas_gradient(style->canvas, &all, style->theme->ground_top, style->theme->ground_bottom);
 
 	/* The panel and the search at its top. */
-	view_rects(style, width, height, &panel, &search, &list);
+	view_rects(view, style, width, height, &panel, &search, &list);
 	kl_panel(style, &panel, 0);
 	view_search(view, ui, style, &search, now_us);
+
+	/* Why the last removal failed, in a line under the search. */
+	if (view->message[0] != '\0') {
+		area = search;
+		area.y += search.height + LIBRARY_GAP;
+		area.height = style->theme->row_height;
+		(void)kl_text_draw_fit(style->text, style->canvas, area.x + LIBRARY_ROW_PAD, kl_text_center(LIBRARY_TEXT_TITLE, area.y, area.height),
+		    view->message, LIBRARY_TEXT_TITLE, 0, area.width - 2 * LIBRARY_ROW_PAD, style->theme->danger);
+	}
 
 	/* A word in place of the list, or the rows. */
 	status = view_status(view);
@@ -251,9 +277,10 @@ library_view_draw(
 }
 
 /*
- * Takes a key no widget took: the down arrow moves to the list, Control with
- * F goes to the search with its words selected, and Control with Enter opens
- * the selected page behind.
+ * Takes a key or a long press no widget took: the down arrow moves to the
+ * list, Control with F goes to the search with its words selected, Control
+ * with Enter opens the selected page behind, Delete removes the selected row,
+ * and a long press asks for its menu.
  */
 int
 library_view_key(
@@ -262,9 +289,24 @@ library_view_key(
 {
 	long first;
 
-	/* Only a key is the view's. */
+	/* A finger held on a row asks for its menu. */
+	if (event->kind == KL_EVENT_LONG_PRESS) {
+		library_view_context(view, (int)event->x, (int)event->y);
+		return 1;
+	}
+
+	/* Only a key is the view's else. */
 	if (event->kind != KL_EVENT_KEY)
 		return 0;
+
+	/* Delete removes the row chosen in the list; the search's own Delete the field takes. */
+	if (event->code == KL_KEY_DELETE && event->modifiers == 0U) {
+		if (view->typing || view->list.selected < 0)
+			return 0;
+		view->opening = LIBRARY_ACT_ERASE;
+		view->redraw = 1;
+		return 1;
+	}
 
 	/* The down arrow reaches the pages from the search. */
 	if (event->code == KL_KEY_DOWN && event->modifiers == 0U) {
@@ -322,7 +364,7 @@ library_view_row_at(
 		return -1;
 
 	/* The point has to be inside the list, beside its scroll bar's room. */
-	view_rects(style, width, height, &panel, &search, &list);
+	view_rects(view, style, width, height, &panel, &search, &list);
 	if (x < list.x || x >= list.x + list.width - LIBRARY_ROW_BAR)
 		return -1;
 	if (y < list.y || y >= list.y + list.height)
@@ -335,6 +377,165 @@ library_view_row_at(
 
 	/* Succeeded: the row under the point. */
 	return index;
+}
+
+/*
+ * Takes the end of a removal: a failure is said under the search; a success
+ * waits for the history read after it.
+ */
+void
+library_view_erased(
+	struct library_view *view,
+	int error)
+{
+	/* A failure changed nothing. */
+	view->redraw = 1;
+	if (error != 0) {
+		view->busy = 0;
+		view->erased_row = -1;
+		(void)snprintf(view->message, sizeof(view->message), "%s", kl_tr("The history could not be changed."));
+		return;
+	}
+
+	/* The visits read next choose the row at the same place. */
+	view->reading_after = 1;
+}
+
+/*
+ * The person does something new: the last failure's word goes.
+ */
+void
+library_view_quiet(
+	struct library_view *view)
+{
+	/* Nothing said. */
+	if (view->message[0] == '\0')
+		return;
+	view->message[0] = '\0';
+	view->redraw = 1;
+}
+
+/*
+ * Asks for the rows' menu at a point of the window; the next frame chooses the
+ * row under it.
+ */
+void
+library_view_context(
+	struct library_view *view,
+	int x,
+	int y)
+{
+	view->menu_wanted = 1;
+	view->menu_x = x;
+	view->menu_y = y;
+	view->redraw = 1;
+}
+
+/*
+ * Writes the rows of the menu of the row chosen.
+ */
+size_t
+library_view_menu_rows(
+	struct library_view *view,
+	struct kl_menu_entry *rows,
+	size_t capacity)
+{
+	const struct library_row *entry;
+	const char *host;
+	char name[LIBRARY_HOST_MAX];
+	size_t length;
+	size_t count;
+	int failed;
+
+	/* A menu needs a row and the room for its rows. */
+	if (capacity < LIBRARY_MENU_ROWS)
+		return 0U;
+	if (view->list.selected < 0 || (size_t)view->list.selected >= view->rows.count)
+		return 0U;
+	entry = &view->rows.rows[view->list.selected];
+
+	/* A day is removed; a page is opened, copied and removed. */
+	count = 0U;
+	if (!entry->heading) {
+		view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Open"), LIBRARY_MENU_OPEN);
+		view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Open in New Tab"), LIBRARY_MENU_OPEN_BEHIND);
+		view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Copy Link"), LIBRARY_MENU_COPY);
+		view_menu_row(rows, count++, KL_MENU_ITEM_SEPARATOR, "", 0U);
+	}
+	view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, kl_tr("Remove"), LIBRARY_MENU_REMOVE);
+
+	/* A page of a host also offers to remove all of the host. */
+	length = library_view_site(view, &host);
+	if (length == 0U)
+		return count;
+	if (length >= sizeof(name))
+		length = sizeof(name) - 1U;
+	memcpy(name, host, length);
+	name[length] = '\0';
+	failed = kl_tr_format(view->menu_label, sizeof(view->menu_label), kl_tr("Remove All from {1}"), name, (const char *)NULL);
+	if (failed != 0)
+		(void)snprintf(view->menu_label, sizeof(view->menu_label), "Remove All from %s", name);
+	view_menu_row(rows, count++, KL_MENU_ITEM_NORMAL, view->menu_label, LIBRARY_MENU_REMOVE_SITE);
+
+	/* Succeeded: how many rows. */
+	return count;
+}
+
+/*
+ * Carries out what the rows' menu chose, on the row chosen.
+ */
+void
+library_view_menu(
+	struct library_view *view,
+	unsigned item,
+	struct library_act *act)
+{
+	/* Nothing until the item says so. */
+	memset(act, 0, sizeof(*act));
+	view->redraw = 1;
+
+	switch (item) {
+	case LIBRARY_MENU_OPEN:
+		view_act(view, view->list.selected, LIBRARY_ACT_OPEN, act);
+		break;
+	case LIBRARY_MENU_OPEN_BEHIND:
+		view_act(view, view->list.selected, LIBRARY_ACT_OPEN_BEHIND, act);
+		break;
+	case LIBRARY_MENU_COPY:
+		view_act(view, view->list.selected, LIBRARY_ACT_COPY, act);
+		break;
+	case LIBRARY_MENU_REMOVE:
+		view_act(view, view->list.selected, LIBRARY_ACT_ERASE, act);
+		break;
+	case LIBRARY_MENU_REMOVE_SITE:
+		view_erase_site(view, act);
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Gives the host of the row chosen, when it is a page of one.
+ */
+size_t
+library_view_site(
+	const struct library_view *view,
+	const char **host)
+{
+	const struct library_row *entry;
+	size_t length;
+
+	/* Only a page has one. */
+	if (view->list.selected < 0 || (size_t)view->list.selected >= view->rows.count)
+		return 0U;
+	entry = &view->rows.rows[view->list.selected];
+	if (entry->heading)
+		return 0U;
+
+	/* Succeeded: the host of its URL (0 for a file). */
+	length = history_host(view->visits.visits[entry->visit].url, host);
+	return length;
 }
 
 /*
@@ -364,9 +565,10 @@ library_view_panels(
 	return 1U;
 }
 
-/* Places the panel, the search at its top and the list below it. */
+/* Places the panel, the search at its top and the list below it, under the line of a failure. */
 static void
 view_rects(
+	const struct library_view *view,
 	const struct kl_style *style,
 	int width,
 	int height,
@@ -389,6 +591,8 @@ view_rects(
 	/* The list takes the rest; its scroll bar stands in the padding. */
 	list->x = search->x;
 	list->y = search->y + search->height + LIBRARY_GAP;
+	if (view->message[0] != '\0')
+		list->y += style->theme->row_height;
 	list->width = search->width + LIBRARY_ROW_BAR;
 	list->height = panel->y + panel->height - LIBRARY_PADDING - list->y;
 	if (list->height < 0)
@@ -543,7 +747,7 @@ view_list(
 	kind = LIBRARY_ACT_OPEN;
 	if (view->control)
 		kind = LIBRARY_ACT_OPEN_BEHIND;
-	view_open(view, activated, kind, act);
+	view_act(view, activated, kind, act);
 }
 
 /* Draws a day's heading: its name in bold, and how many pages at the right. */
@@ -768,22 +972,163 @@ view_clock_words(
 	(void)snprintf(out, size, "%02d:%02d", local->tm_hour, local->tm_min);
 }
 
-/* Says a row's page is to be opened, when the row is a page. */
+/* Says what is to be done with a row: a removal takes a heading too, the rest only a page. */
 static void
-view_open(
-	const struct library_view *view,
+view_act(
+	struct library_view *view,
 	long index,
 	enum library_act_kind kind,
 	struct library_act *act)
 {
 	const struct library_row *entry;
 
-	/* Only a page opens. */
+	/* A row there is. */
 	if (index < 0 || (size_t)index >= view->rows.count)
 		return;
+	if (kind == LIBRARY_ACT_ERASE) {
+		view_erase(view, index, act);
+		return;
+	}
+
+	/* Only a page opens or gives its URL. */
 	entry = &view->rows.rows[index];
 	if (entry->heading)
 		return;
 	act->kind = kind;
 	act->url = view->visits.visits[entry->visit].url;
+}
+
+/* Asks to remove a row's visits: a page's on its day, or all of a heading's day. */
+static void
+view_erase(
+	struct library_view *view,
+	long index,
+	struct library_act *act)
+{
+	const struct library_row *entry;
+
+	/* One removal at a time. */
+	if (view->busy)
+		return;
+	entry = &view->rows.rows[index];
+	act->kind = LIBRARY_ACT_ERASE;
+	act->erase.from_ms = entry->from_ms;
+	act->erase.to_ms = entry->to_ms;
+	act->erase.url = NULL;
+	act->erase.host = NULL;
+	if (!entry->heading)
+		act->erase.url = view->visits.visits[entry->visit].url;
+	view_erasing(view, index);
+}
+
+/* Asks to remove every visit of the chosen page's host. */
+static void
+view_erase_site(
+	struct library_view *view,
+	struct library_act *act)
+{
+	const char *host;
+	size_t length;
+
+	/* One removal at a time, of a host there is. */
+	if (view->busy)
+		return;
+	length = library_view_site(view, &host);
+	if (length == 0U || length >= sizeof(view->erase_host))
+		return;
+	memcpy(view->erase_host, host, length);
+	view->erase_host[length] = '\0';
+
+	act->kind = LIBRARY_ACT_ERASE;
+	act->erase.from_ms = INT64_MIN;
+	act->erase.to_ms = INT64_MAX;
+	act->erase.url = NULL;
+	act->erase.host = view->erase_host;
+	view_erasing(view, view->list.selected);
+}
+
+/* A removal starts: its row is kept for after, and no other starts until it is read. */
+static void
+view_erasing(
+	struct library_view *view,
+	long index)
+{
+	view->busy = 1;
+	view->erased_row = index;
+	view->reading_after = 0;
+	view->message[0] = '\0';
+}
+
+/* Chooses, after a removal, the row at the removed one's place: the page under a heading there, else the one above. */
+static void
+view_select_after(
+	struct library_view *view)
+{
+	long selected;
+	long count;
+
+	view->reading_after = 0;
+	view->busy = 0;
+
+	/* The place, within what is left. */
+	count = (long)view->rows.count;
+	selected = view->erased_row;
+	view->erased_row = -1;
+	if (selected >= count)
+		selected = count - 1L;
+
+	/* A heading there gives way to the row below it, or above at the end. */
+	if (selected >= 0 && view->rows.rows[selected].heading) {
+		if (selected + 1L < count)
+			selected++;
+		else
+			selected--;
+	}
+	view->list.selected = selected;
+}
+
+/* Chooses the row under the point a menu was asked at, and asks for the menu there. */
+static void
+view_context_take(
+	struct library_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	int width,
+	int height,
+	struct library_act *act)
+{
+	long row;
+
+	/* Nothing asked. */
+	if (!view->menu_wanted)
+		return;
+	view->menu_wanted = 0;
+
+	/* A menu only on a row, which is chosen with the keyboard. */
+	row = library_view_row_at(view, style, width, height, view->menu_x, view->menu_y);
+	if (row < 0)
+		return;
+	view->list.selected = row;
+	kl_ui_set_focus(ui, LIBRARY_ID_LIST, 0U);
+	act->kind = LIBRARY_ACT_MENU;
+	act->x = view->menu_x;
+	act->y = view->menu_y;
+}
+
+/* Fills one row of the menu, numbered by its place. */
+static void
+view_menu_row(
+	struct kl_menu_entry *rows,
+	size_t index,
+	unsigned type,
+	const char *label,
+	unsigned action)
+{
+	memset(&rows[index], 0, sizeof(rows[index]));
+	rows[index].id = (uint32_t)index + 1U;
+	rows[index].parent = KL_MENU_ROOT;
+	rows[index].type = type;
+	rows[index].label = label;
+	rows[index].action = action;
+	rows[index].role = KL_MENU_ROLE_NONE;
 }

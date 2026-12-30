@@ -81,25 +81,37 @@ msg	Choose File	ファイルを選択
 msg	Files for this page	このページで使えるファイル
 # userland/desktop/browser/shell/files.c:89
 msg	All files	すべてのファイル
-# userland/desktop/browser/shell/library-view.c:411
+# userland/desktop/browser/shell/library-view.c:396
+msg	The history could not be changed.	履歴を変更できませんでした。
+# userland/desktop/browser/shell/library-view.c:460
+msg	Open	開く
+# userland/desktop/browser/shell/library-view.c:461
+msg	Open in New Tab	新しいタブで開く
+# userland/desktop/browser/shell/library-view.c:462
+msg	Copy Link	リンクをコピー
+# userland/desktop/browser/shell/library-view.c:465
+msg	Remove	削除
+# userland/desktop/browser/shell/library-view.c:475
+msg	Remove All from {1}	{1} の履歴をすべて削除
+# userland/desktop/browser/shell/library-view.c:615
 msg	Search history	履歴を検索
-# userland/desktop/browser/shell/library-view.c:658
+# userland/desktop/browser/shell/library-view.c:862
 msg	Loading...	読み込み中...
-# userland/desktop/browser/shell/library-view.c:666
+# userland/desktop/browser/shell/library-view.c:870
 msg	History cannot be read.	履歴を読み込めません。
-# userland/desktop/browser/shell/library-view.c:668
+# userland/desktop/browser/shell/library-view.c:872
 msg	No pages yet	まだページがありません
-# userland/desktop/browser/shell/library-view.c:669
+# userland/desktop/browser/shell/library-view.c:873
 msg	Nothing found	見つかりませんでした
-# userland/desktop/browser/shell/library-view.c:715
+# userland/desktop/browser/shell/library-view.c:919
 msg	Today	今日
-# userland/desktop/browser/shell/library-view.c:720
+# userland/desktop/browser/shell/library-view.c:924
 msg	Yesterday	昨日
-# userland/desktop/browser/shell/library-view.c:742
+# userland/desktop/browser/shell/library-view.c:946
 ctx	date	{1} {2}	{1}{2}日
-# userland/desktop/browser/shell/library-view.c:747
+# userland/desktop/browser/shell/library-view.c:951
 ctx	date	{1} {2}, {3}	{3}年{1}{2}日
-# userland/desktop/browser/shell/library-window.c:129, userland/desktop/browser/shell/library-window.c:400
+# userland/desktop/browser/shell/library-window.c:134, userland/desktop/browser/shell/library-window.c:428
 msg	Library	ライブラリ
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	新しいタブ

@@ -1200,6 +1200,11 @@ int shell_app_open(struct kl_app **app, const char *display);
 int shell_app_dispatch(struct kl_app *app, int timeout, shell_window_find find, shell_window_other other, void *context, struct shell_latency *latency,
     struct shell_app_news *news);
 void shell_app_close(struct kl_app *app);
+
+/* Forgets the closed tabs a removal from the history takes (shell.c). */
+struct shell_program;
+struct history_erase;
+void shell_closed_forget(struct shell_program *program, const struct history_erase *erase);
 int shell_window_open(struct shell_window *window, struct kl_app *app, uint32_t width, uint32_t height, const char *title, unsigned present);
 int shell_window_pending(const struct shell_window *window);
 void shell_window_drop(struct shell_window *window);
