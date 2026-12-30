@@ -7,8 +7,10 @@
 
 /*
  * The errors of WebAssembly: a module that does not compile, one that does not
- * link and code that traps.  Each is an Error object whose own name property
- * says which it is.
+ * link and code that traps.  In a realm whose WebAssembly object was made each
+ * is of that object's class of the kind; in another (a program that runs the
+ * engine without the built-ins of the script's object) it is an Error object
+ * whose own name property says which it is.
  */
 
 #include "vm/internal.h"
@@ -37,6 +39,12 @@ wasm_throw(
 	vm_key key;
 	size_t mark;
 	int status;
+
+	/* The realm's class of the kind, when it has one. */
+	if (realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + VM_ERROR_WASM_COMPILE + (int)kind] != NULL) {
+		status = vm_throw_error(realm, VM_ERROR_WASM_COMPILE + (int)kind, message);
+		return status;
+	}
 
 	/* The object and the string of its name. */
 	heap = realm->heap;

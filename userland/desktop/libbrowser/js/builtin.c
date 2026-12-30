@@ -781,15 +781,45 @@ js_builtin_constructor(
 	struct vm_object *prototype,
 	struct vm_function **function)
 {
+	int error;
+
+	/* The same, on the global object. */
+	error = js_builtin_constructor_on(realm, realm->global, name, length, native, construct, prototype, function);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller receives the installed constructor. */
+	return 0;
+}
+
+/*
+ * Installs a built-in constructor as js_builtin_constructor does, but on
+ * holder, which may be an object of the built-ins other than the global one
+ * (a namespace).
+ */
+int
+js_builtin_constructor_on(
+	struct vm_realm *realm,
+	struct vm_object *holder,
+	const char *name,
+	unsigned length,
+	vm_native native,
+	vm_native construct,
+	struct vm_object *prototype,
+	struct vm_function **function)
+{
 	vm_value made;
 	struct vm_function *made_function;
 	vm_value prototype_value;
+	vm_value holder_value;
 	size_t mark;
 	int error;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(realm->heap);
 	vm_pin_local(realm->heap, &made);
+	holder_value = vm_value_cell(holder);
+	vm_pin_argument(realm->heap, &holder_value);
 	prototype_value = vm_value_cell(prototype);
 	vm_pin_argument(realm->heap, &prototype_value);
 
@@ -809,8 +839,8 @@ js_builtin_constructor(
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
-	/* The global. */
-	error = js_builtin_value(realm, realm->global, name, made, JS_BUILTIN_METHOD);
+	/* The holder's. */
+	error = js_builtin_value(realm, vm_object_of(holder_value), name, made, JS_BUILTIN_METHOD);
 	if (error != 0)
 		return vm_pin_return(realm->heap, mark, error);
 
