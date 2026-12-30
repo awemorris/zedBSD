@@ -41,7 +41,6 @@
 /* The digits of a change's number in the name of its files. */
 #define EDITS_DIGITS		16U
 
-
 /* Which of the files of one number a directory holds. */
 #define EDITS_BYTES		0x1U
 #define EDITS_RECORD		0x2U

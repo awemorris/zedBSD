@@ -80,6 +80,9 @@
 #define CHANGE_YIELD		(-1)
 #define CHANGE_LATER		(-2)
 
+/* A record could not be saved for want of room on this disk; the server's being full is ENOSPC. */
+#define CHANGE_DISK_FULL	(-3)
+
 /* What the server is known to have of one unit: length bytes of this hash; a length of 0 is not known. */
 struct change_unit {
 	uint32_t length;
@@ -136,6 +139,7 @@ struct rf_change {
 	struct timespec changed;
 	int64_t since_ms;		/* when it began to wait to be sent */
 	int64_t due_ms;			/* not tried before */
+	int64_t disk_due_ms;		/* nothing of it, the disk's part either, before this; 0: at once */
 	int64_t interval_ms;		/* the wait after the last failure; 0: none failed */
 	unsigned eio_tries;
 	int offline;			/* a sender saw it without a connection */
@@ -201,6 +205,8 @@ static void change_answer(struct change_waiter *waiter, int error, struct change
 static void change_answer_all(struct rf_change *change, int error, struct change_waiter **answers);
 static void change_deliver(struct change_waiter *answers);
 static void change_release(struct rf_change *change);
+static void change_back_off(struct rf_change *change, int64_t first_ms, int64_t most_ms);
+static int change_wants_send(const struct rf_change *change);
 static void change_discard(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
 static void change_drop_over(struct rf_change *change);
 static void change_move_waiters(struct rf_change *from, struct rf_change *to);
@@ -897,6 +903,7 @@ rf_changes_sync(
 		change->interval_ms = 0;
 		change->eio_tries = 0;
 		change->due_ms = change_now_ms();
+		change->disk_due_ms = 0;
 		if (change->since_ms == 0)
 			change->since_ms = change->due_ms;
 		(void)pthread_cond_broadcast(&changes->wake);
@@ -1282,8 +1289,36 @@ change_release(
 	change->interval_ms = 0;
 	change->eio_tries = 0;
 	change->due_ms = now_ms;
+	change->disk_due_ms = 0;
 	if (change->since_ms == 0)
 		change->since_ms = now_ms;
+}
+
+/* Sets when a change that failed is tried again: the wait doubles, up to its longest.  The lock is held. */
+static void
+change_back_off(
+	struct rf_change *change,
+	int64_t first_ms,
+	int64_t most_ms)
+{
+	change->interval_ms *= 2;
+	if (change->interval_ms < first_ms)
+		change->interval_ms = first_ms;
+	if (change->interval_ms > most_ms)
+		change->interval_ms = most_ms;
+	change->due_ms = change_now_ms() + change->interval_ms;
+}
+
+/* Tells whether a change has something the server is to get now; the lock is held. */
+static int
+change_wants_send(
+	const struct rf_change *change)
+{
+	if (change->held_by != NULL || change->unwanted != 0 || change->sent != 0 || change->blocked != 0)
+		return 0;
+
+	/* An fsync's bytes, or a release's. */
+	return change->waiters != NULL || (change->modifiers == 0 && change->epoch != 0);
 }
 
 /*
@@ -1583,7 +1618,10 @@ change_sender_main(
 		change = change_pick(changes, connected, now_ms, &wake_ms, &put_away);
 		if (change == NULL) {
 			changes->idle++;
-			change_wait(changes, wake_ms);
+			if (changes->list == NULL)
+				(void)pthread_cond_wait(&changes->wake, &changes->lock);
+			else
+				change_wait(changes, wake_ms);
 			changes->idle--;
 			(void)pthread_mutex_unlock(&changes->lock);
 			continue;
@@ -1648,6 +1686,13 @@ change_pick(
 
 		/* What nobody uses and the server has, or nobody wants, is put away. */
 		end = (change->unwanted != 0 || change->sent != 0) && change->users == 0;
+
+		/* One whose record found no room waits its time whole. */
+		if (end == 0 && change->disk_due_ms > now_ms) {
+			if (change->disk_due_ms < *wake_ms)
+				*wake_ms = change->disk_due_ms;
+			continue;
+		}
 		disk = 0;
 		net = 0;
 		waiting = 0;
@@ -1662,8 +1707,7 @@ change_pick(
 				if (waiter->durable == 0)
 					disk = 1;
 			}
-			net = change->held_by == NULL && change->blocked == 0 &&
-			      (waiting != 0 || (change->modifiers == 0 && change->epoch != 0));
+			net = change_wants_send(change);
 			if (disk == 0 && net == 0)
 				continue;
 			if (disk == 0 && connected == 0) {
@@ -1700,6 +1744,7 @@ change_more_urgent(
 {
 	struct rf_change *other;
 	int64_t now_ms;
+	int wants;
 
 	if (change->waiters != NULL || changes->idle != 0)
 		return 0;
@@ -1708,8 +1753,8 @@ change_more_urgent(
 	for (other = changes->list; other != NULL; other = other->next) {
 		if (other == change || other->waiters == NULL || other->due_ms > now_ms)
 			continue;
-		if (other->busy == 0 && other->wanted == 0 && other->held_by == NULL &&
-		    other->blocked == 0 && other->unwanted == 0 && other->sent == 0)
+		wants = change_wants_send(other);
+		if (other->busy == 0 && other->wanted == 0 && wants != 0)
 			return 1;
 	}
 
@@ -1729,8 +1774,6 @@ change_run(
 	int connected)
 {
 	struct rf_changes *changes;
-	struct change_waiter *waiter;
-	int waiting;
 	int go;
 	int error;
 	int freed;
@@ -1748,11 +1791,7 @@ change_run(
 	/* The sending waits for a connection, its time and nobody that wants the change. */
 	(void)pthread_mutex_lock(&changes->lock);
 
-	waiting = 0;
-	for (waiter = change->waiters; waiter != NULL; waiter = waiter->next)
-		waiting = 1;
-	go = change->held_by == NULL && change->unwanted == 0 && change->blocked == 0 && change->sent == 0 &&
-	     (waiting != 0 || (change->modifiers == 0 && change->epoch != 0));
+	go = change_wants_send(change);
 	if (go != 0 && connected == 0) {
 		change->offline = 1;
 		go = 0;
@@ -1852,8 +1891,15 @@ change_disk(
 
 		/* The record on the disk may say CLOSED: it is made to say OPEN before any write. */
 		change->record_unsure = 1;
-		change->blocked = error;
-		change->unflushed = 1;
+
+		/* Without room it is tried again in a while; anything else waits to be asked. */
+		if (error == ENOSPC) {
+			change_back_off(change, changes->options.retry_ms, changes->options.retry_ms * CHANGE_BACKOFF_MOST);
+			change->disk_due_ms = change->due_ms;
+		} else {
+			change->blocked = error;
+			change->unflushed = 1;
+		}
 		change_answer_all(change, error, answers);
 
 		(void)pthread_mutex_unlock(&changes->lock);
@@ -2569,6 +2615,8 @@ change_save(
 	int error;
 
 	error = rf_edits_save(changes->options.edits, change->edit);
+	if (error == ENOSPC || error == EDQUOT)
+		return CHANGE_DISK_FULL;
 	if (error != 0)
 		return change_modify_error(error);
 
@@ -2701,12 +2749,15 @@ change_failed(
 	} else if (error == CHANGE_LATER) {
 		change->due_ms = now_ms + CHANGE_STANDING_MS;
 	} else {
-		passing = error == ENOTCONN || error == ENETUNREACH || error == ETIMEDOUT || error == EBUSY;
+		passing = error == ENOTCONN || error == ENETUNREACH || error == ETIMEDOUT || error == EBUSY ||
+			  error == CHANGE_DISK_FULL;
 		if (error == EIO && change->eio_tries < CHANGE_EIO_MOST) {
 			change->eio_tries++;
 			passing = 1;
 		}
 		told = error;
+		if (error == CHANGE_DISK_FULL)
+			told = ENOSPC;
 		if (passing != 0) {
 			/* The wait doubles, up to its longest; a held file waits longer. */
 			first_ms = changes->options.retry_ms;
@@ -2715,12 +2766,7 @@ change_failed(
 				first_ms = changes->options.retry_ms * CHANGE_HELD_FIRST;
 				most_ms = changes->options.retry_ms * CHANGE_HELD_MOST;
 			}
-			change->interval_ms *= 2;
-			if (change->interval_ms < first_ms)
-				change->interval_ms = first_ms;
-			if (change->interval_ms > most_ms)
-				change->interval_ms = most_ms;
-			change->due_ms = now_ms + change->interval_ms;
+			change_back_off(change, first_ms, most_ms);
 		} else {
 			if (change->epoch != epoch) {
 				change->due_ms = now_ms;
@@ -2752,7 +2798,7 @@ change_failed(
 	 * A round that stopped holds nothing open: the next one opens the file and
 	 * compares it again.  After a mere stop the hashes are still good.
 	 */
-	change_drop_file(changes, change, error == CHANGE_YIELD || error == CHANGE_LATER);
+	change_drop_file(changes, change, error == CHANGE_YIELD || error == CHANGE_LATER || error == CHANGE_DISK_FULL);
 
 	return 0;
 }
@@ -2839,12 +2885,7 @@ change_put_away(
 
 		change->record_unsure = 1;
 		change->ending = 0;
-		change->interval_ms *= 2;
-		if (change->interval_ms < changes->options.retry_ms)
-			change->interval_ms = changes->options.retry_ms;
-		if (change->interval_ms > changes->options.retry_ms * CHANGE_BACKOFF_MOST)
-			change->interval_ms = changes->options.retry_ms * CHANGE_BACKOFF_MOST;
-		change->due_ms = change_now_ms() + change->interval_ms;
+		change_back_off(change, changes->options.retry_ms, changes->options.retry_ms * CHANGE_BACKOFF_MOST);
 		(void)pthread_cond_broadcast(&changes->wake);
 
 		(void)pthread_mutex_unlock(&changes->lock);
@@ -2930,7 +2971,10 @@ change_watch_main(
 			}
 		}
 
-		if (answers == NULL)
+		/* With no change there is nothing to time out: sleeps until one is made. */
+		if (answers == NULL && changes->list == NULL)
+			(void)pthread_cond_wait(&changes->wake, &changes->lock);
+		else if (answers == NULL)
 			change_wait(changes, wake_ms);
 
 		(void)pthread_mutex_unlock(&changes->lock);

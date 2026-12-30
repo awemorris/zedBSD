@@ -251,6 +251,7 @@ static void test_fsync_at_the_end(void);
 static void slow_compare(struct world *world, struct content *content);
 static unsigned reads_so_far(void);
 static void test_long_compare(void);
+static void test_disk_full(void);
 
 int
 main(
@@ -299,6 +300,7 @@ main(
 	test_closed_unsure();
 	test_fsync_at_the_end();
 	test_long_compare();
+	test_disk_full();
 	test_sweep();
 
 	printf("remote-change-host-test: %d failures\n", test_failures);
@@ -2911,6 +2913,51 @@ test_long_compare(void)
 		world_close(&world);
 	}
 	printf("long comparing: a halt and a truncating open within a second, not from the head again\n");
+}
+
+/*
+ * The local disk has no room for a record, once: the change is not blocked as
+ * by a full server, and goes by itself when there is room.
+ */
+static void
+test_disk_full(void)
+{
+	struct world world;
+	struct content content;
+	unsigned char *bytes;
+	size_t size;
+	unsigned waiting;
+	unsigned blocked;
+	unsigned skip;
+	int64_t until;
+
+	/* The flushes of files after a release: the bytes, then the records CLOSED, sending and seen. */
+	for (skip = 1; skip <= 3U; skip++) {
+		world_open(&world, 2, 200);
+		server_put(&world, "a.txt", 100000, 1);
+		content_open(&world, "a.txt", &content);
+		content_begin(&world, &content);
+		content_write(&content, 10, 100, 2);
+		bytes = content_bytes(&content, &size);
+		fault_arm(0, skip, 0, ENOSPC);
+		content_release(&world, &content, RF_CHANGE_CHANGED, 2000);
+		until = now_ms() + LONG_MS;
+		while (fault_count() == 0U && now_ms() < until)
+			pause_ms(2);
+		pause_ms(20);
+		counts(&world, &waiting, &blocked);
+		CHECK(blocked == 0);
+		CHECK(wait_ended(&world, 1, 3000));
+		CHECK(server_is(&world, "a.txt", bytes, size));
+		fault_disarm();
+		free(bytes);
+		content_close(&content);
+		world_close(&world);
+		(void)pthread_mutex_lock(&fault_lock);
+		fault_hits = 0;
+		(void)pthread_mutex_unlock(&fault_lock);
+	}
+	printf("no room for a record: tried again by itself\n");
 }
 
 /* A release while a refused write is under way: the bytes are still made CLOSED, and tried once more. */
