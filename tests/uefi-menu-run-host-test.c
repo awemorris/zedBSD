@@ -166,6 +166,8 @@ static UINT32 next_attributes;
 static uint8_t next_bytes[2];
 static UINTN next_size;
 static EFI_STATUS next_status;
+static EFI_STATUS next_clear_status;
+static int reset_returns;
 static int resets;
 static int reset_type;
 static int reset_words_shown;
@@ -1072,6 +1074,8 @@ fake_set_variable(CHAR16 *name, const EFI_GUID *vendor, UINT32 attributes, UINTN
 		next_size = size;
 		if (size == sizeof(next_bytes))
 			memcpy(next_bytes, data, size);
+		if (size == 0)
+			return next_clear_status;
 		return next_status;
 	}
 	if (name[0] == 'O') {
@@ -1100,6 +1104,8 @@ fake_reset_system(int type, EFI_STATUS status, UINTN size, void *data)
 	zbl_canvas_init(&canvas, expected_screen, SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH);
 	zbl_menu_draw(&boot_menu, &canvas);
 	reset_words_shown = memcmp(expected_screen, screen, SCREEN_WIDTH * SCREEN_HEIGHT * 4U) == 0;
+	if (reset_returns)
+		return;
 	siglongjmp(stopped, RUN_RESET);
 }
 
@@ -1182,6 +1188,8 @@ world_reset(void)
 	next_size = 0;
 	memset(next_bytes, 0, sizeof(next_bytes));
 	next_status = EFI_SUCCESS;
+	next_clear_status = EFI_SUCCESS;
+	reset_returns = 0;
 	resets = 0;
 	reset_type = -1;
 	reset_words_shown = 0;
@@ -1739,6 +1747,47 @@ test_other_systems(void)
 	check(next_writes == 1, "one try");
 	check(boot_menu.refused &&
 	      strcmp(boot_menu.refusal, "The firmware did not take the choice. Use the firmware's own boot menu.") == 0,
+	      "the refusal is told");
+	check(variable_writes == 0 && indication_writes == 0 && file_writes == 0, "nothing else was written");
+
+	case_name = "the restart does not happen";
+	world_reset();
+	other_systems();
+	reset_returns = 1;
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	run(500);
+	check(resets == 1, "one restart was asked");
+	check(next_writes == 2 && next_size == 0U && next_attributes == 7U, "BootNext was written and then taken back");
+	check(boot_menu.refused &&
+	      strcmp(boot_menu.refusal, "The firmware did not do it. Use the power button.") == 0,
+	      "the refusal is told");
+	check(variable_writes == 0 && indication_writes == 0 && file_writes == 0, "nothing else was written");
+
+	case_name = "the restart does not happen and BootNext stays";
+	world_reset();
+	other_systems();
+	reset_returns = 1;
+	next_clear_status = EFI_DEVICE_ERROR;
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	run(500);
+	check(resets == 1, "one restart was asked");
+	check(next_writes == 2 && next_size == 0U, "one try to take BootNext back");
+	check(boot_menu.refused &&
+	      strcmp(boot_menu.refusal, "The firmware did not do it. Use the power button.") == 0,
 	      "the refusal is told");
 	check(variable_writes == 0 && indication_writes == 0 && file_writes == 0, "nothing else was written");
 

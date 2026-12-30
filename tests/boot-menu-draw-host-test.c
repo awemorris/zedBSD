@@ -32,9 +32,14 @@
 #define GUARD_VALUE	0x5a5a5a5aU
 
 /* The colours the screens are described in. */
+#define COLOR_GROUND		0xffffffU
+#define COLOR_INK		0x1f2835U
+#define COLOR_SOFT		0x5d6a80U
 #define COLOR_SELECTED		0x2f6fb7U
-#define COLOR_SELECTED_OFF	0x153252U
-#define COLOR_CURSOR		0x7fb2eaU
+#define COLOR_SELECTED_OFF	0xd3e1f1U
+#define COLOR_SELECTED_NAME	0xffffffU
+#define COLOR_SELECTED_OFF_NAME	0x5b6778U
+#define COLOR_CURSOR		0x2f6fb7U
 
 /* One text the drawing drew: what, how, and the box it takes within the clip. */
 struct recorded {
@@ -208,6 +213,7 @@ static int font_px(const struct size_spec *size, int hundredths, int em);
 static void panel_of(const struct size_spec *size, struct rect *panel);
 static void draw_scene(const struct scene *scene, const struct size_spec *size, uint32_t **buffer);
 static void check_scene(const struct scene *scene, const struct size_spec *size);
+static void check_colors(const struct size_spec *size);
 static void check_boxes(const struct scene *scene, const struct size_spec *size, const struct rect *panel);
 static void check_words(const struct scene *scene, const struct size_spec *size);
 static void check_selected(const struct scene *scene, const struct size_spec *size, const uint32_t *pixels, const struct rect *panel);
@@ -549,7 +555,7 @@ check_scene(
 	pixels = memory + GUARD * stride + GUARD;
 	panel_of(size, &panel);
 
-	/* The guard pixels stay, and the picture outside the panel is black. */
+	/* The guard pixels stay, and the picture outside the panel is white. */
 	guard = 0;
 	outside = 0;
 	drawn = 0;
@@ -560,10 +566,10 @@ check_scene(
 					guard = 1;
 				continue;
 			}
-			if (memory[y * stride + x] != 0U)
+			if (memory[y * stride + x] != COLOR_GROUND)
 				drawn = 1;
 			if ((int)(x - GUARD) < panel.left || (int)(x - GUARD) >= panel.right || (int)(y - GUARD) < panel.top || (int)(y - GUARD) >= panel.bottom) {
-				if (memory[y * stride + x] != 0U)
+				if (memory[y * stride + x] != COLOR_GROUND)
 					outside = 1;
 			}
 		}
@@ -571,7 +577,7 @@ check_scene(
 	if (guard)
 		fail(scene, size, "wrote past the picture");
 	if (outside)
-		fail(scene, size, "a pixel outside the panel is not black");
+		fail(scene, size, "a pixel outside the panel is not white");
 	if (!drawn)
 		fail(scene, size, "nothing was drawn");
 
@@ -591,6 +597,48 @@ check_scene(
 		}
 	}
 	free(again);
+	free(memory);
+}
+
+/*
+ * The ground of the screen is white, the selected row's ground is blue and the
+ * text on the ground is dark.
+ */
+static void
+check_colors(
+	const struct size_spec *size)
+{
+	const struct scene *scene;
+	uint32_t *memory;
+	uint32_t *pixels;
+	struct rect highlight;
+	unsigned i;
+	int title;
+	int sub;
+
+	/* The first screen is the main one, its first row selected. */
+	scene = &scenes[0];
+	draw_scene(scene, size, &memory);
+	pixels = memory + GUARD * (size->width + 2U * GUARD) + GUARD;
+	if (pixels[0] != COLOR_GROUND)
+		fail(scene, size, "the top left pixel is not white");
+
+	bounds_of(pixels, size, COLOR_SELECTED, &highlight);
+	if (!highlight.found)
+		fail(scene, size, "the selected row's ground is not blue");
+
+	title = 0;
+	sub = 0;
+	for (i = 0U; i < record_count; i++) {
+		if (strcmp(records[i].text, scene->title) == 0 && records[i].color == COLOR_INK)
+			title = 1;
+		if (strncmp(records[i].text, scene->sub, 6U) == 0 && records[i].color == COLOR_SOFT)
+			sub = 1;
+	}
+	if (!title)
+		fail(scene, size, "the title is not dark");
+	if (!sub)
+		fail(scene, size, "the line under the title is not dark grey");
 	free(memory);
 }
 
@@ -805,7 +853,7 @@ check_selected(
 	/* The frame of the rows is the clip the selected row's name is drawn in. */
 	name = NULL;
 	for (i = 0U; i < record_count; i++) {
-		if (records[i].color == 0xffffffU || records[i].color == 0x737373U)
+		if (records[i].color == COLOR_SELECTED_NAME || records[i].color == COLOR_SELECTED_OFF_NAME)
 			name = &records[i];
 	}
 	if (name == NULL) {
@@ -1069,7 +1117,7 @@ pictures(
 	const char *directory)
 {
 	static const struct size_spec shots[] = {
-		{ 640U, 400U }, { 640U, 480U }, { 1366U, 768U }, { 1920U, 1080U }, { 3840U, 2160U }
+		{ 640U, 400U }, { 640U, 480U }, { 1366U, 768U }, { 1920U, 1080U }, { 3840U, 2160U }, { 1200U, 1920U }
 	};
 	static const char *const names[] = { "main", "choose", "options", "system", "save", "failed", "typed", "list-middle", "long", "all-long", "console-600" };
 	struct zbl_menu_box box;
@@ -1153,6 +1201,8 @@ main(
 
 	checks = 0U;
 	for (s = 0U; s < SIZE_COUNT; s++) {
+		check_colors(&sizes[s]);
+		checks++;
 		for (n = 0U; n < SCENE_COUNT; n++) {
 			check_scene(&scenes[n], &sizes[s]);
 			checks++;
