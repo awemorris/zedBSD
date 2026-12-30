@@ -287,6 +287,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	zcat \
 	accountd \
 	browser \
+	calculator \
 	calendar \
 	calendarsync \
 	cloudsync \
@@ -328,6 +329,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	preview \
 	printd \
 	rdp \
+	recorder \
 	sessiond \
 	settings \
 	terminal \

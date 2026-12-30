@@ -18,7 +18,8 @@ LIBGL_GLSL_SOURCES := \
 	userland/desktop/libglesv2/glsl/module.c \
 	userland/desktop/libglesv2/glsl/emit.c \
 	userland/desktop/libglesv2/glsl/emit-builtin.c \
-	userland/desktop/libglesv2/glsl/link.c
+	userland/desktop/libglesv2/glsl/link.c \
+	userland/desktop/libglesv2/glsl/webgl.c
 
 LIBGL_SOURCES := \
 	userland/desktop/libGL/context.c \
@@ -42,6 +43,7 @@ LIBGL_SOURCES := \
 	userland/desktop/libglesv2/pixels.c \
 	userland/desktop/libglesv2/query.c \
 	userland/desktop/libglesv2/feedback.c \
+	userland/desktop/libglesv2/memory.c \
 	userland/desktop/libglesv2/compute.c \
 	$(LIBGL_GLSL_SOURCES)
 

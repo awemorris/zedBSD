@@ -285,6 +285,9 @@ def test_faults(checks, directory, covered):
         ("expire", "expired", {}, {}),
         ("cut-before", "cut", {}, {}),
         ("cut-after", "cut", {}, {}),
+        ("encrypt-flag", "encryption", {"user": "somebody", "guest_ok": True}, {"guest": True}),
+        ("bad-mic", "mechlist", {}, {}),
+        ("plain-pending", "unsigned", {}, {}),
     ]
     for fault, expected, client, server in cases:
         server = dict(server, faults=[fault])

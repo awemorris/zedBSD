@@ -194,6 +194,7 @@ layout_reuse_adopt(
 	reuse_mask_take(tree, previous);
 	tree->reuse_base = previous->reuse_age == 0 ? wb_arena_bytes(&previous->arena) : previous->reuse_base;
 	wb_arena_adopt(&tree->arena, &previous->arena);
+	tree->adopted_serial = previous->serial;
 	tree->reuse_age = previous->reuse_age + 1U;
 	previous->root = NULL;
 	return 1;

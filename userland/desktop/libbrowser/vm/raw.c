@@ -6,8 +6,9 @@
  */
 
 /*
- * WebAssembly's code units (vm/raw.h): the check of a unit when it is made,
- * and the loop that runs one.
+ * WebAssembly's code units (vm/raw.h): the functions of an instance and their
+ * code, the check of a unit, the frames of its calls and the loop that runs
+ * one.
  */
 
 #define VM_SLOT_API 1
@@ -15,6 +16,7 @@
 #include "vm/internal.h"
 #include "vm/interpreter-run.h"
 #include "vm/raw.h"
+#include "vm/raw-float.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -26,6 +28,18 @@ const struct vm_raw_op_info vm_raw_ops[VM_RAW_OP_COUNT] = {
 #include "vm/raw-ops.inc"
 };
 #undef VM_RAW_OPERATION
+
+/*
+ * The memory of an instance that has none: no address is in it.  Nothing
+ * writes it, and it lives as long as the program.
+ */
+struct vm_raw_memory vm_raw_no_memory = { NULL, 0U };
+
+/* Where the four counts of a shape (VM_RAW_SHAPE) are, each 16 bits. */
+#define RAW_PARAMETERS		0U
+#define RAW_RESULTS		16U
+#define RAW_REFERENCES		32U
+#define RAW_REFERENCE_RESULTS	48U
 
 /*
  * The shapes of the loop's cases, which use the loop's own locals: an
@@ -113,6 +127,10 @@ static __inline uint32_t raw_count_leading(uint64_t value, uint32_t width);
 static __inline uint32_t raw_count_trailing(uint64_t value, uint32_t width);
 static int raw_divide32(uint32_t operation, uint32_t left, uint32_t right, uint64_t *result);
 static int raw_divide64(uint32_t operation, uint64_t left, uint64_t right, uint64_t *result);
+static int raw_convert(uint32_t operation, uint64_t value, uint64_t *result);
+static int raw_make(struct interpreter *run, struct vm_raw_instance *instance, uint32_t index);
+static int raw_find_indirect(struct interpreter *run, struct vm_raw_instance *instance, uint32_t pc, const struct vm_raw_table *table,
+    uint32_t index, uint32_t type, uint64_t shape, vm_value *callee);
 static __inline int raw_little_endian(void);
 static __inline uint16_t raw_load_16(const unsigned char *place);
 static __inline uint32_t raw_load_32(const unsigned char *place);
@@ -120,29 +138,142 @@ static __inline uint64_t raw_load_64(const unsigned char *place);
 static __inline void raw_store_16(unsigned char *place, uint16_t value);
 static __inline void raw_store_32(unsigned char *place, uint32_t value);
 static __inline void raw_store_64(unsigned char *place, uint64_t value);
-static int raw_instance_of(vm_value function, const struct vm_code *code, struct vm_raw_instance **instance);
+static __inline uint32_t raw_shape_count(uint64_t shape, uint32_t field);
 static __inline int raw_look(struct interpreter *run, struct vm_agent *agent, uint32_t pc);
 static int raw_trap(struct interpreter *run, const struct vm_raw_instance *instance, uint32_t pc, enum vm_raw_trap reason);
-static int raw_callee(struct interpreter *run, struct vm_raw_instance *instance, uint32_t index, vm_value *callee);
-static const struct vm_code *raw_code_of(vm_value function);
-static int raw_push(struct interpreter *run, vm_value callee, const uint64_t *args, uint32_t count, uint32_t return_pc, uint32_t result_register);
-static int raw_return(struct interpreter *run, const uint64_t *results, uint32_t count);
+static PORTABLE_NOINLINE int raw_ready(struct interpreter *run, struct vm_raw_instance *instance, uint32_t index, uint64_t shape, vm_value *callee);
+static int raw_return(struct interpreter *run, const uint64_t *numbers, const uint64_t *references);
 static int raw_length(const struct vm_code *code, uint32_t offset, uint32_t *length);
-static int raw_in_references(const struct vm_code *code, uint32_t first, uint32_t count);
-static int raw_check_operands(const struct vm_code *code, uint32_t offset, const uint8_t *starts);
+static int raw_check_shape(const struct vm_code *code);
+static int raw_check_operands(const struct vm_code *code, const struct vm_raw_instance *instance, uint32_t offset, const uint8_t *starts);
 static int raw_check_register(const struct vm_code *code, char kind, uint32_t number);
 static int raw_check_target(const struct vm_code *code, uint32_t offset, const uint8_t *starts, uint32_t difference);
-static int raw_check_special(const struct vm_code *code, uint32_t offset, const uint8_t *starts);
+static int raw_check_range(uint32_t first, uint32_t count, uint32_t low, uint32_t high);
+static int raw_check_special(const struct vm_code *code, const struct vm_raw_instance *instance, uint32_t offset, const uint8_t *starts);
+static int raw_check_call(const struct vm_code *code, uint32_t first, uint32_t numbers, uint32_t references, uint32_t reference_first);
+static int raw_check_table_call(const struct vm_code *code, const struct vm_raw_instance *instance, uint32_t index_register, uint32_t table);
 
 /*
- * Checks a unit of WebAssembly's before it is made: every operation is known
- * and whole, every register, branch, function and global number is in range,
- * and the code cannot run off its end.  Returns 0, or EINVAL with the word
- * offset of the fault (the number of words for running off), or ENOMEM.
+ * Makes a function of an instance whose code is a stub of a function type.
+ *
+ * instance is a slot the collector knows that holds the instance's body, which
+ * the function's data refers to from now on; index is kept in the stub's
+ * lazy_state for the host.  The function is stored in result.  It may collect.
+ */
+int
+vm_raw_function_new(
+	struct vm_realm *realm,
+	const vm_value *instance,
+	uint32_t type,
+	uint32_t index,
+	vm_value *result)
+{
+	struct vm_heap *heap;
+	struct vm_function *function;
+	struct vm_code model;
+	struct vm_code *stub;
+	int is_cell;
+	int status;
+
+	/* The instance is a native body, a cell. */
+	is_cell = vm_value_is_cell(*instance);
+	if (!is_cell)
+		return EINVAL;
+
+	/* The stub: no source, the type, and the index the host reads back. */
+	heap = realm->heap;
+	memset(&model, 0, sizeof(model));
+	model.flags = VM_CODE_WASM | VM_CODE_RAW;
+	model.raw_type = type;
+	model.lazy_state = index;
+	status = vm_code_create_stub(heap, &model, &stub);
+	if (status != 0)
+		return status;
+
+	/* The function of the stub, which keeps the code while it is made. */
+	status = vm_function_new(realm, stub, result);
+	if (status != 0)
+		return status;
+
+	/* The instance is the function's data. */
+	function = vm_function_of(*result);
+	vm_write(heap, function, &function->data, *instance);
+
+	/* Succeeded: the function, whose code is still a stub. */
+	return 0;
+}
+
+/*
+ * Gives a stub of vm_raw_function_new its code.
+ *
+ * The model is checked against the instance the function is of, so what runs
+ * it is what it was checked against.  EINVAL, with the word offset of a fault
+ * in *bad_offset, for a model that fails, for one of another function type, or
+ * for a function that has code; ENOMEM without memory.  It never collects.
+ */
+int
+vm_raw_function_fill(
+	struct vm_heap *heap,
+	vm_value function,
+	const struct vm_code *model,
+	uint32_t *bad_offset)
+{
+	const struct vm_cell *cell;
+	const struct vm_raw_instance *instance;
+	struct vm_code *stub;
+	vm_value data;
+	int is_cell;
+	int status;
+
+	/* Only a function of WebAssembly's. */
+	*bad_offset = 0;
+	is_cell = vm_value_is_cell(function);
+	if (!is_cell)
+		return EINVAL;
+	cell = vm_value_as_cell(function);
+	if (cell->type != &vm_function_type)
+		return EINVAL;
+	stub = vm_function_fixed_part(function)->code;
+	if (stub == NULL || (stub->flags & VM_CODE_WASM) == 0U)
+		return EINVAL;
+
+	/* The model is WebAssembly's and of the stub's type. */
+	if ((model->flags & VM_CODE_WASM) == 0U || model->raw_type != stub->raw_type)
+		return EINVAL;
+
+	/* The instance the function is of. */
+	data = vm_function_of(function)->data;
+	is_cell = vm_value_is_cell(data);
+	if (!is_cell)
+		return EINVAL;
+	instance = (const struct vm_raw_instance *)(const void *)vm_value_as_cell(data);
+
+	/* The check against that instance, before anything is copied. */
+	status = vm_raw_check(model, instance, bad_offset);
+	if (status != 0)
+		return status;
+
+	/* The stub takes the model's copies. */
+	status = vm_code_fill_checked(heap, stub, model);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the function has its code. */
+	return 0;
+}
+
+/*
+ * Checks a unit of WebAssembly's against the instance that will run it: the
+ * frame's two kinds of registers and the shape agree, every operation is known
+ * and whole, every register read or written is of the kind the operation says,
+ * every branch, function, global, table and segment number is in range, and
+ * the code cannot run off its end.  Returns 0, or EINVAL with the word offset
+ * of the fault (the number of words for running off), or ENOMEM.
  */
 int
 vm_raw_check(
 	const struct vm_code *code,
+	const struct vm_raw_instance *instance,
 	uint32_t *bad_offset)
 {
 	uint8_t *starts;
@@ -152,20 +283,22 @@ vm_raw_check(
 	uint32_t operation;
 	int error;
 
-	/* A unit with no instruction, with fewer registers than parameters, or with more than a number names, is refused. */
+	/* A unit with no instruction or with more registers than a number names is refused. */
 	*bad_offset = 0;
-	if (code->word_count == 0 || code->register_count < code->parameter_count)
-		return EINVAL;
-	if (code->register_count > VM_RAW_REGISTERS_MAX || code->parameter_count > VM_RAW_VALUES_MAX)
+	if (code->word_count == 0 || code->register_count > VM_RAW_REGISTERS_MAX)
 		return EINVAL;
 
-	/* The reference registers are the frame's (compared so that no sum can wrap). */
-	if (code->raw_reference_count > code->register_count ||
-	    code->raw_reference_first > code->register_count - code->raw_reference_count)
-		return EINVAL;
+	/* The frame's kinds of registers and the call's shape. */
+	error = raw_check_shape(code);
+	if (error != 0)
+		return error;
 
 	/* The kinds of a JavaScript function do not apply, and the loop has no handlers yet. */
 	if ((code->flags & ~(VM_CODE_WASM | VM_CODE_RAW)) != 0U || code->handler_count != 0U)
+		return EINVAL;
+
+	/* A function of WebAssembly's takes its arguments by its shape alone. */
+	if (code->parameter_count != 0U)
 		return EINVAL;
 
 	/* One mark a word: whether an instruction starts there. */
@@ -190,7 +323,7 @@ vm_raw_check(
 	if (error == 0) {
 		offset = 0;
 		while (offset < code->word_count) {
-			error = raw_check_operands(code, offset, starts);
+			error = raw_check_operands(code, instance, offset, starts);
 			if (error != 0)
 				break;
 			(void)raw_length(code, offset, &length);
@@ -223,9 +356,9 @@ vm_raw_check(
  * Runs the instructions of the frame and of the frames of WebAssembly it
  * calls, until the run's entry frame returned (INTERPRETER_DONE), something
  * was thrown (VM_THROWN, with run->pc at the instruction that threw) or the
- * run cannot go on (VM_TERMINATED or an errno value).  A frame is only
- * pushed for a function whose instance has what its code names, so the
- * numbers of the instructions are not looked at again.
+ * run cannot go on (VM_TERMINATED or an errno value).  A unit was checked
+ * against the instance its function is of, so the numbers of the instructions
+ * are not looked at again.
  */
 int
 vm_raw_run(
@@ -235,14 +368,16 @@ vm_raw_run(
 	struct vm_agent *agent;
 	struct vm_raw_instance *instance;
 	struct vm_function *function;
-	const struct vm_code *callee_code;
 	const uint32_t *words;
 	uint64_t *registers;
 	unsigned char *memory;
 	unsigned char *place;
 	uint64_t memory_bytes;
 	uint64_t address;
+	uint64_t shape;
+	uint64_t callee_shape;
 	vm_value callee;
+	uint32_t operation;
 	uint32_t pc;
 	uint32_t word;
 	uint32_t a;
@@ -256,15 +391,16 @@ vm_raw_run(
 	uint64_t right64;
 	uint64_t value;
 	uint64_t quotient;
+	uint64_t source;
+	uint64_t length;
+	const struct vm_raw_table *table;
+	uint32_t type;
 	int reason;
 	int status;
 
-	/* The frame C entered with must be of an instance that has what the code names (those a CALL pushes are checked there). */
+	/* The heap whose frames these are, and the agent whose requests the branches look at. */
 	realm = run->realm;
 	agent = realm->heap->agent;
-	status = raw_instance_of(realm->stack[run->base + FRAME_FUNCTION], run->code, &instance);
-	if (status != 0)
-		return status;
 
 	/* Frame after frame: the running frame read into the locals, then its instructions. */
 	for (;;) {
@@ -272,8 +408,8 @@ vm_raw_run(
 		registers = &realm->stack[run->base + FRAME_HEADER];
 		function = vm_function_of(realm->stack[run->base + FRAME_FUNCTION]);
 		instance = (struct vm_raw_instance *)(void *)vm_value_as_cell(function->data);
-		memory = instance->memory;
-		memory_bytes = instance->memory_bytes;
+		memory = instance->memory->bytes;
+		memory_bytes = instance->memory->size;
 		pc = run->pc;
 
 		/* Instruction after instruction until the frame changes; a case that goes on in the frame continues. */
@@ -328,7 +464,8 @@ vm_raw_run(
 			case VM_RAW_RETURN:
 				/* The frame goes, and the caller's goes on after its call, or the run ends. */
 				run->pc = pc;
-				status = raw_return(run, &registers[a], words[pc + 1U]);
+				second = words[pc + 1U] & 0xFFFFU;
+				status = raw_return(run, &registers[a], &registers[second]);
 				if (status != 0)
 					return status;
 				break;
@@ -337,42 +474,77 @@ vm_raw_run(
 				status = raw_trap(run, instance, pc, VM_RAW_TRAP_UNREACHABLE);
 				return status;
 			case VM_RAW_CALL:
-				/* The function, made ready by the host when it was not. */
+				/* The function and the shape the call asks for, numbers only. */
 				run->pc = pc;
 				index = words[pc + 2U];
-				status = raw_callee(run, instance, index, &callee);
-				if (status != 0)
-					return status;
+				shape = words[pc + 1U];
+				callee = instance->functions[index];
+				callee_shape = VM_RAW_SHAPE_NONE;
+				if (callee != VM_VALUE_EMPTY)
+					callee_shape = vm_function_fixed_part(callee)->code->raw_shape;
 
-				/* A function of WebAssembly's gets its frame here; any other is the host's to call. */
-				callee_code = raw_code_of(callee);
-				if (callee_code != NULL) {
-					second = words[pc + 1U];
-					status = raw_push(run, callee, &registers[a], second & 0xFFFFU, pc + VM_RAW_CALL_WORDS, a);
+				/* One not there, not compiled or of another shape takes the long way. */
+				if (callee_shape != shape) {
+					status = raw_ready(run, instance, index, shape, &callee);
 					if (status != 0)
 						return status;
-					break;
 				}
-				status = instance->host->cold(realm, instance, &words[pc], registers);
+				status = vm_raw_push(run, callee, run->base + 1U, pc, &registers[a], NULL);
 				if (status != 0)
 					return status;
-
-				/* The host may have moved or grown the memory. */
-				memory = instance->memory;
-				memory_bytes = instance->memory_bytes;
-				pc += VM_RAW_CALL_WORDS;
-				continue;
-			case VM_RAW_COLD:
-				/* An instruction of the host's own, after which the memory is read again. */
+				break;
+			case VM_RAW_CALL_WIDE:
+				/* The same, with a run of references too. */
 				run->pc = pc;
-				status = instance->host->cold(realm, instance, &words[pc], registers);
+				index = words[pc + 4U];
+				shape = (uint64_t)words[pc + 1U] | ((uint64_t)words[pc + 2U] << 32);
+				callee = instance->functions[index];
+				callee_shape = VM_RAW_SHAPE_NONE;
+				if (callee != VM_VALUE_EMPTY)
+					callee_shape = vm_function_fixed_part(callee)->code->raw_shape;
+
+				/* One not there, not compiled or of another shape takes the long way. */
+				if (callee_shape != shape) {
+					status = raw_ready(run, instance, index, shape, &callee);
+					if (status != 0)
+						return status;
+				}
+				second = words[pc + 3U] & 0xFFFFU;
+				status = vm_raw_push(run, callee, run->base + 1U, pc, &registers[a], &registers[second]);
 				if (status != 0)
 					return status;
-				memory = instance->memory;
-				memory_bytes = instance->memory_bytes;
-				pc += words[pc + 1U];
-				continue;
+				break;
+			case VM_RAW_CALL_INDIRECT:
+				/* Through a table: the index from a number register, the type and the table; numbers only. */
+				run->pc = pc;
+				index = (uint32_t)registers[words[pc + 2U] & 0xFFFFU];
+				type = words[pc + 3U];
+				table = instance->tables[words[pc + 4U]];
+				shape = words[pc + 1U];
+				status = raw_find_indirect(run, instance, pc, table, index, type, shape, &callee);
+				if (status != 0)
+					return status;
+				status = vm_raw_push(run, callee, run->base + 1U, pc, &registers[a], NULL);
+				if (status != 0)
+					return status;
+				break;
+			case VM_RAW_CALL_INDIRECT_WIDE:
+				/* The same, with a run of references too, whose first register shares the index's word. */
+				run->pc = pc;
+				second = words[pc + 3U];
+				index = (uint32_t)registers[second >> 16];
+				type = words[pc + 4U];
+				table = instance->tables[words[pc + 5U]];
+				shape = (uint64_t)words[pc + 1U] | ((uint64_t)words[pc + 2U] << 32);
+				status = raw_find_indirect(run, instance, pc, table, index, type, shape, &callee);
+				if (status != 0)
+					return status;
+				status = vm_raw_push(run, callee, run->base + 1U, pc, &registers[a], &registers[second & 0xFFFFU]);
+				if (status != 0)
+					return status;
+				break;
 			case VM_RAW_MOVE:
+			case VM_RAW_REF_MOVE:
 				registers[a] = registers[words[pc + 1U] & 0xFFFFU];
 				pc += 2U;
 				continue;
@@ -386,6 +558,7 @@ vm_raw_run(
 				pc += 3U;
 				continue;
 			case VM_RAW_SELECT:
+			case VM_RAW_REF_SELECT:
 				/* The first when the condition's i32 is not zero. */
 				second = words[pc + 1U];
 				left32 = (uint32_t)registers[words[pc + 2U] & 0xFFFFU];
@@ -511,16 +684,260 @@ vm_raw_run(
 				registers[a] = (uint32_t)(memory_bytes / VM_RAW_PAGE_BYTES);
 				pc += 1U;
 				continue;
-			default:
-				/* The check lets no other operation in. */
+			case VM_RAW_MEMORY_COPY:
+				/* Both runs wholly in the memory, or nothing is written; they may overlap. */
+				second = words[pc + 1U];
+				address = (uint32_t)registers[a];
+				source = (uint32_t)registers[second & 0xFFFFU];
+				length = (uint32_t)registers[second >> 16];
+				if (address + length > memory_bytes || source + length > memory_bytes) {
+					status = raw_trap(run, instance, pc, VM_RAW_TRAP_MEMORY);
+					return status;
+				}
+				if (length != 0U)
+					memmove(memory + address, memory + source, (size_t)length);
+				pc += 2U;
+				continue;
+			case VM_RAW_MEMORY_FILL:
+				/* The byte is the low one of the second register's. */
+				second = words[pc + 1U];
+				address = (uint32_t)registers[a];
+				value = registers[second & 0xFFFFU];
+				length = (uint32_t)registers[second >> 16];
+				if (address + length > memory_bytes) {
+					status = raw_trap(run, instance, pc, VM_RAW_TRAP_MEMORY);
+					return status;
+				}
+				if (length != 0U)
+					memset(memory + address, (int)(value & 0xFFU), (size_t)length);
+				pc += 2U;
+				continue;
+			case VM_RAW_REF_NULL:
+				registers[a] = VM_VALUE_NULL;
+				pc += 1U;
+				continue;
+			case VM_RAW_REF_IS_NULL:
+				/* Only null: undefined is a value of JavaScript's, not the null reference. */
+				value = registers[words[pc + 1U] & 0xFFFFU];
+				registers[a] = 0;
+				if (value == VM_VALUE_NULL)
+					registers[a] = 1;
+				pc += 2U;
+				continue;
+			case VM_RAW_REF_FUNC:
+				/* The function of the number, which the host makes if it is not there; making it may grow the memory. */
+				index = words[pc + 1U];
 				run->pc = pc;
-				return EINVAL;
+				status = raw_make(run, instance, index);
+				if (status != 0)
+					return status;
+				registers[a] = instance->functions[index];
+				memory = instance->memory->bytes;
+				memory_bytes = instance->memory->size;
+				pc += 2U;
+				continue;
+			case VM_RAW_TABLE_GET:
+				/* The item at the index, which is in the table. */
+				second = words[pc + 1U];
+				table = instance->tables[words[pc + 2U]];
+				index = (uint32_t)registers[second & 0xFFFFU];
+				if (index >= table->count) {
+					status = raw_trap(run, instance, pc, VM_RAW_TRAP_TABLE);
+					return status;
+				}
+				registers[second >> 16] = table->items[index];
+				pc += 3U;
+				continue;
+			case VM_RAW_TABLE_SIZE:
+				table = instance->tables[words[pc + 1U]];
+				registers[a] = table->count;
+				pc += 2U;
+				continue;
+			RAW_UNARY(VM_RAW_F32_ABS, raw_f32_abs((uint32_t)value));
+			RAW_UNARY(VM_RAW_F32_NEG, raw_f32_neg((uint32_t)value));
+			RAW_UNARY(VM_RAW_F32_CEIL, raw_f32_ceil((uint32_t)value));
+			RAW_UNARY(VM_RAW_F32_FLOOR, raw_f32_floor((uint32_t)value));
+			RAW_UNARY(VM_RAW_F32_TRUNC, raw_f32_trunc((uint32_t)value));
+			RAW_UNARY(VM_RAW_F32_NEAREST, raw_f32_nearest((uint32_t)value));
+			RAW_UNARY(VM_RAW_F32_SQRT, raw_f32_sqrt((uint32_t)value));
+			RAW_I32_BINARY(VM_RAW_F32_ADD, raw_f32_add(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_SUB, raw_f32_sub(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_MUL, raw_f32_mul(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_DIV, raw_f32_div(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_MIN, raw_f32_min(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_MAX, raw_f32_max(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_COPYSIGN, raw_f32_copysign(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_EQ, raw_f32_eq(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_NE, raw_f32_ne(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_LT, raw_f32_lt(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_GT, raw_f32_gt(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_LE, raw_f32_le(left32, right32));
+			RAW_I32_BINARY(VM_RAW_F32_GE, raw_f32_ge(left32, right32));
+			RAW_UNARY(VM_RAW_F64_ABS, raw_f64_abs(value));
+			RAW_UNARY(VM_RAW_F64_NEG, raw_f64_neg(value));
+			RAW_UNARY(VM_RAW_F64_CEIL, raw_f64_ceil(value));
+			RAW_UNARY(VM_RAW_F64_FLOOR, raw_f64_floor(value));
+			RAW_UNARY(VM_RAW_F64_TRUNC, raw_f64_trunc(value));
+			RAW_UNARY(VM_RAW_F64_NEAREST, raw_f64_nearest(value));
+			RAW_UNARY(VM_RAW_F64_SQRT, raw_f64_sqrt(value));
+			RAW_I64_BINARY(VM_RAW_F64_ADD, raw_f64_add(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_SUB, raw_f64_sub(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_MUL, raw_f64_mul(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_DIV, raw_f64_div(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_MIN, raw_f64_min(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_MAX, raw_f64_max(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_COPYSIGN, raw_f64_copysign(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_EQ, raw_f64_eq(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_NE, raw_f64_ne(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_LT, raw_f64_lt(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_GT, raw_f64_gt(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_LE, raw_f64_le(left64, right64));
+			RAW_I64_BINARY(VM_RAW_F64_GE, raw_f64_ge(left64, right64));
+			case VM_RAW_I32_TRUNC_F32_S:
+			case VM_RAW_I32_TRUNC_F32_U:
+			case VM_RAW_I32_TRUNC_F64_S:
+			case VM_RAW_I32_TRUNC_F64_U:
+			case VM_RAW_I64_TRUNC_F32_S:
+			case VM_RAW_I64_TRUNC_F32_U:
+			case VM_RAW_I64_TRUNC_F64_S:
+			case VM_RAW_I64_TRUNC_F64_U:
+			case VM_RAW_I32_TRUNC_SAT_F32_S:
+			case VM_RAW_I32_TRUNC_SAT_F32_U:
+			case VM_RAW_I32_TRUNC_SAT_F64_S:
+			case VM_RAW_I32_TRUNC_SAT_F64_U:
+			case VM_RAW_I64_TRUNC_SAT_F32_S:
+			case VM_RAW_I64_TRUNC_SAT_F32_U:
+			case VM_RAW_I64_TRUNC_SAT_F64_S:
+			case VM_RAW_I64_TRUNC_SAT_F64_U:
+			case VM_RAW_F32_CONVERT_I32_S:
+			case VM_RAW_F32_CONVERT_I32_U:
+			case VM_RAW_F32_CONVERT_I64_S:
+			case VM_RAW_F32_CONVERT_I64_U:
+			case VM_RAW_F32_DEMOTE_F64:
+			case VM_RAW_F64_CONVERT_I32_S:
+			case VM_RAW_F64_CONVERT_I32_U:
+			case VM_RAW_F64_CONVERT_I64_S:
+			case VM_RAW_F64_CONVERT_I64_U:
+			case VM_RAW_F64_PROMOTE_F32:
+				/* A conversion, of which a truncation that does not saturate may trap. */
+				value = registers[words[pc + 1U] & 0xFFFFU];
+				status = raw_convert(word & 0xFFFFU, value, &quotient);
+				if (status != 0) {
+					status = raw_trap(run, instance, pc, VM_RAW_TRAP_CONVERSION);
+					return status;
+				}
+				registers[a] = quotient;
+				pc += 2U;
+				continue;
+			default:
+				/* An instruction of the host's (the check lets no other in), after which the memory is read again. */
+				run->pc = pc;
+				operation = word & 0xFFFFU;
+				if (operation < VM_RAW_HOST_FIRST || operation >= VM_RAW_OP_COUNT)
+					return EINVAL;
+				status = instance->host->operation(realm, instance, run->code, &words[pc], registers);
+				if (status != 0)
+					return status;
+
+				/* The host may have moved or grown the memory. */
+				memory = instance->memory->bytes;
+				memory_bytes = instance->memory->size;
+				pc += vm_raw_ops[operation].words;
+				continue;
 			}
 
 			/* A call pushed a frame or a return popped one. */
 			break;
 		}
 	}
+}
+
+/*
+ * Pushes the frame of a function of WebAssembly's whose code is compiled and
+ * whose shape the caller compared: the header, the number arguments in the
+ * first registers, the reference arguments from raw_numbers on and
+ * VM_VALUE_NULL in the other reference registers (the other number registers
+ * are what the code writes before it reads them).
+ *
+ * caller is the caller's base plus one (0 for the run's entry frame),
+ * return_pc the start of the calling instruction.  The arguments are in a
+ * frame's registers or in slots the collector knows.  A stack that does not
+ * fit, or commits no more, is a RangeError.  It may collect once the frame is
+ * whole.
+ */
+int
+vm_raw_push(
+	struct interpreter *run,
+	vm_value callee,
+	uint32_t caller,
+	uint32_t return_pc,
+	const uint64_t *numbers,
+	const vm_value *references)
+{
+	struct vm_realm *realm;
+	const struct vm_code *code;
+	const vm_value undefined = VM_VALUE_UNDEFINED;
+	const uint32_t result_register = 0;
+	vm_value *frame;
+	vm_value *registers;
+	uint32_t base;
+	uint32_t size;
+	uint32_t index;
+	uint32_t count;
+	uint32_t parameters;
+	uint32_t reference_parameters;
+	int status;
+
+	/* A frame that does not fit is a stack overflow for the script. */
+	realm = run->realm;
+	code = vm_function_fixed_part(callee)->code;
+	size = FRAME_HEADER + code->register_count;
+	if (size > realm->stack_capacity - realm->stack_top) {
+		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
+		return status;
+	}
+
+	/* Its slots are committed before they are written; a system that commits no more is an overflow too. */
+	if (size > realm->stack_committed - realm->stack_top &&
+	    vm_realm_stack_commit(realm, realm->stack_top + size) != 0) {
+		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
+		return status;
+	}
+
+	/* The frame goes on top of the stack: the header, with the count of all parameters. */
+	base = realm->stack_top;
+	frame = &realm->stack[base];
+	realm->stack_top += size;
+	parameters = raw_shape_count(code->raw_shape, RAW_PARAMETERS);
+	reference_parameters = raw_shape_count(code->raw_shape, RAW_REFERENCES);
+	count = parameters + reference_parameters;
+	interpreter_frame_header(frame, caller, return_pc, callee, &result_register, 0, &undefined, &count, VM_VALUE_UNDEFINED);
+
+	/* The number arguments. */
+	registers = &frame[FRAME_HEADER];
+	for (index = 0; index < parameters; index++)
+		registers[index] = numbers[index];
+
+	/* The reference registers, which the collector reads: the arguments, then null. */
+	if (code->register_count != code->raw_numbers) {
+		for (index = 0; index < reference_parameters; index++)
+			registers[code->raw_numbers + index] = references[index];
+		for (index = code->raw_numbers + reference_parameters; index < code->register_count; index++)
+			registers[index] = VM_VALUE_NULL;
+	}
+
+	/* The run goes on at the callee's first instruction. */
+	run->base = base;
+	run->code = (struct vm_code *)code;
+	run->pc = 0;
+
+	/* A function's entry looks for a task asked to end, with the frame whole. */
+	status = raw_look(run, realm->heap->agent, 0);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the frame is pushed. */
+	return 0;
 }
 
 /* How many bits of a value are one. */
@@ -581,9 +998,12 @@ raw_divide32(
 	uint32_t right,
 	uint64_t *result)
 {
-	/* Nothing divides by zero. */
-	if (right == 0U)
+	/* Nothing divides by zero, and a remainder by zero has a reason of its own. */
+	if (right == 0U) {
+		if (operation == VM_RAW_I32_REM_S || operation == VM_RAW_I32_REM_U)
+			return VM_RAW_TRAP_REMAINDER;
 		return VM_RAW_TRAP_DIVIDE;
+	}
 
 	/* The division of the operation; the most negative number by -1 does not fit, and its remainder is zero. */
 	switch (operation) {
@@ -617,9 +1037,12 @@ raw_divide64(
 	uint64_t right,
 	uint64_t *result)
 {
-	/* Nothing divides by zero. */
-	if (right == 0U)
+	/* Nothing divides by zero, and a remainder by zero has a reason of its own. */
+	if (right == 0U) {
+		if (operation == VM_RAW_I64_REM_S || operation == VM_RAW_I64_REM_U)
+			return VM_RAW_TRAP_REMAINDER;
 		return VM_RAW_TRAP_DIVIDE;
+	}
 
 	/* The division of the operation; the most negative number by -1 does not fit, and its remainder is zero. */
 	switch (operation) {
@@ -643,6 +1066,118 @@ raw_divide64(
 
 	/* Succeeded: the result is set. */
 	return -1;
+}
+
+/* A conversion of the operation: 0 with the result, or -1 for a truncation whose number does not fit. */
+static int
+raw_convert(
+	uint32_t operation,
+	uint64_t value,
+	uint64_t *result)
+{
+	uint32_t narrow;
+	uint32_t word;
+	int status;
+
+	/* The i32 and f32 operands are the low 32 bits; an i32 result stays zero-extended. */
+	narrow = (uint32_t)value;
+	word = 0;
+	status = 0;
+	switch (operation) {
+	case VM_RAW_I32_TRUNC_F32_S:
+		status = raw_f32_to_i32(narrow, 1, 0, &word);
+		*result = word;
+		break;
+	case VM_RAW_I32_TRUNC_F32_U:
+		status = raw_f32_to_i32(narrow, 0, 0, &word);
+		*result = word;
+		break;
+	case VM_RAW_I32_TRUNC_F64_S:
+		status = raw_f64_to_i32(value, 1, 0, &word);
+		*result = word;
+		break;
+	case VM_RAW_I32_TRUNC_F64_U:
+		status = raw_f64_to_i32(value, 0, 0, &word);
+		*result = word;
+		break;
+	case VM_RAW_I64_TRUNC_F32_S:
+		status = raw_f32_to_i64(narrow, 1, 0, result);
+		break;
+	case VM_RAW_I64_TRUNC_F32_U:
+		status = raw_f32_to_i64(narrow, 0, 0, result);
+		break;
+	case VM_RAW_I64_TRUNC_F64_S:
+		status = raw_f64_to_i64(value, 1, 0, result);
+		break;
+	case VM_RAW_I64_TRUNC_F64_U:
+		status = raw_f64_to_i64(value, 0, 0, result);
+		break;
+	case VM_RAW_I32_TRUNC_SAT_F32_S:
+		status = raw_f32_to_i32(narrow, 1, 1, &word);
+		*result = word;
+		break;
+	case VM_RAW_I32_TRUNC_SAT_F32_U:
+		status = raw_f32_to_i32(narrow, 0, 1, &word);
+		*result = word;
+		break;
+	case VM_RAW_I32_TRUNC_SAT_F64_S:
+		status = raw_f64_to_i32(value, 1, 1, &word);
+		*result = word;
+		break;
+	case VM_RAW_I32_TRUNC_SAT_F64_U:
+		status = raw_f64_to_i32(value, 0, 1, &word);
+		*result = word;
+		break;
+	case VM_RAW_I64_TRUNC_SAT_F32_S:
+		status = raw_f32_to_i64(narrow, 1, 1, result);
+		break;
+	case VM_RAW_I64_TRUNC_SAT_F32_U:
+		status = raw_f32_to_i64(narrow, 0, 1, result);
+		break;
+	case VM_RAW_I64_TRUNC_SAT_F64_S:
+		status = raw_f64_to_i64(value, 1, 1, result);
+		break;
+	case VM_RAW_I64_TRUNC_SAT_F64_U:
+		status = raw_f64_to_i64(value, 0, 1, result);
+		break;
+	case VM_RAW_F32_CONVERT_I32_S:
+		*result = raw_i32_to_f32(narrow, 1);
+		break;
+	case VM_RAW_F32_CONVERT_I32_U:
+		*result = raw_i32_to_f32(narrow, 0);
+		break;
+	case VM_RAW_F32_CONVERT_I64_S:
+		*result = raw_i64_to_f32(value, 1);
+		break;
+	case VM_RAW_F32_CONVERT_I64_U:
+		*result = raw_i64_to_f32(value, 0);
+		break;
+	case VM_RAW_F32_DEMOTE_F64:
+		*result = raw_f64_demote(value);
+		break;
+	case VM_RAW_F64_CONVERT_I32_S:
+		*result = raw_i32_to_f64(narrow, 1);
+		break;
+	case VM_RAW_F64_CONVERT_I32_U:
+		*result = raw_i32_to_f64(narrow, 0);
+		break;
+	case VM_RAW_F64_CONVERT_I64_S:
+		*result = raw_i64_to_f64(value, 1);
+		break;
+	case VM_RAW_F64_CONVERT_I64_U:
+		*result = raw_i64_to_f64(value, 0);
+		break;
+	default:
+		*result = raw_f32_promote(narrow);
+		break;
+	}
+
+	/* A truncation that does not fit trapped. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the result is set. */
+	return 0;
 }
 
 /* Whether this machine keeps the low byte first (the compiler folds it). */
@@ -743,31 +1278,14 @@ raw_store_64(
 	raw_store_32(place + 4, (uint32_t)(value >> 32));
 }
 
-/* Gives the instance of a function whose code is checked, when it has the functions and globals the code names. */
-static int
-raw_instance_of(
-	vm_value function,
-	const struct vm_code *code,
-	struct vm_raw_instance **instance)
+/* One of the four counts of a shape, at the bits field. */
+static __inline uint32_t
+raw_shape_count(
+	uint64_t shape,
+	uint32_t field)
 {
-	vm_value data;
-	struct vm_raw_instance *found;
-	int is_cell;
-
-	/* The data of the function is the body of its instance. */
-	data = vm_function_of(function)->data;
-	is_cell = vm_value_is_cell(data);
-	if (!is_cell)
-		return EINVAL;
-	found = (struct vm_raw_instance *)(void *)vm_value_as_cell(data);
-
-	/* The code's counts are the most its numbers name. */
-	if (found->function_count < code->source_start || found->global_count < code->source_end)
-		return EINVAL;
-
-	/* Succeeded: the instance. */
-	*instance = found;
-	return 0;
+	/* The 16 bits from field on. */
+	return (uint32_t)(shape >> field) & 0xFFFFU;
 }
 
 /* At a branch backwards or a function's entry: a task asked to end, or a collection that waits, is looked at with run->pc there. */
@@ -815,182 +1333,169 @@ raw_trap(
 	return status;
 }
 
-/* Gives the function of number index, which the host fills when it was not ready. */
-static int
-raw_callee(
+/*
+ * The long way of a call: the host fills the function when it is not there
+ * and compiles its stub, then the function is read again from the table
+ * (a collection moves it).  EINVAL when it is still of another shape than the
+ * call's: the translator's fault, which breaks no memory.
+ */
+static PORTABLE_NOINLINE int
+raw_ready(
 	struct interpreter *run,
 	struct vm_raw_instance *instance,
 	uint32_t index,
+	uint64_t shape,
 	vm_value *callee)
 {
+	const struct vm_code *code;
 	int status;
 
 	/* The host makes a function that is not there yet. */
-	if (instance->functions[index] == VM_VALUE_EMPTY) {
-		status = instance->host->function(run->realm, instance, index);
+	status = raw_make(run, instance, index);
+	if (status != 0)
+		return status;
+
+	/* A stub is compiled by its first call, through the slot of the table, which the collector knows. */
+	code = vm_function_fixed_part(instance->functions[index])->code;
+	if ((code->flags & VM_CODE_LAZY) != 0U) {
+		status = instance->host->ready(run->realm, &instance->functions[index]);
 		if (status != 0)
 			return status;
-		if (instance->functions[index] == VM_VALUE_EMPTY)
-			return EINVAL;
 	}
 
-	/* Succeeded: the function, as the table has it now. */
+	/* The shape must be the call's now. */
 	*callee = instance->functions[index];
+	code = vm_function_fixed_part(*callee)->code;
+	if (code->raw_shape != shape)
+		return EINVAL;
+
+	/* Succeeded: the function to run. */
 	return 0;
 }
 
-/* The code of a function of WebAssembly's, or NULL for anything else. */
-static const struct vm_code *
-raw_code_of(
-	vm_value function)
-{
-	const struct vm_cell *cell;
-	const struct vm_code *code;
-	int is_cell;
-
-	/* Only a function of the engine's own has a code unit. */
-	is_cell = vm_value_is_cell(function);
-	if (!is_cell)
-		return NULL;
-	cell = vm_value_as_cell(function);
-	if (cell->type != &vm_function_type)
-		return NULL;
-
-	/* A native has none; a script's is not of raw numbers. */
-	code = vm_function_fixed_part(function)->code;
-	if (code == NULL || (code->flags & VM_CODE_WASM) == 0U)
-		return NULL;
-
-	/* A function of WebAssembly's. */
-	return code;
-}
-
-/*
- * Pushes the frame of a function of WebAssembly's called from such a frame:
- * the header, the arguments in the first registers (this and new.target are
- * undefined, the reference registers past the arguments begin undefined, and
- * the other registers are what the code writes before it reads them).  A
- * parameter in a reference register takes its argument from a reference
- * register of the caller's, so the callee's holds a value.  A stack that does
- * not fit, or commits no more, is a RangeError.  It may collect once the
- * frame is whole.
- */
+/* Has the host fill functions[index] when it is empty. */
 static int
-raw_push(
+raw_make(
 	struct interpreter *run,
-	vm_value callee,
-	const uint64_t *args,
-	uint32_t count,
-	uint32_t return_pc,
-	uint32_t result_register)
+	struct vm_raw_instance *instance,
+	uint32_t index)
 {
-	struct vm_realm *realm;
-	struct vm_raw_instance *instance;
-	const struct vm_code *code;
-	const vm_value undefined = VM_VALUE_UNDEFINED;
-	vm_value *frame;
-	uint32_t base;
-	uint32_t size;
-	uint32_t index;
-	uint32_t first;
-	uint32_t end;
-	int inside;
 	int status;
 
-	/* The call gives the callee as many arguments as it takes, and its instance has what it names. */
-	realm = run->realm;
-	code = vm_function_fixed_part(callee)->code;
-	if (code->parameter_count != count)
+	/* Most functions are there already. */
+	if (instance->functions[index] != VM_VALUE_EMPTY)
+		return 0;
+
+	/* The host makes it, and must leave one there. */
+	status = instance->host->function(run->realm, instance, index);
+	if (status != 0)
+		return status;
+	if (instance->functions[index] == VM_VALUE_EMPTY)
 		return EINVAL;
-	status = raw_instance_of(callee, code, &instance);
-	if (status != 0)
-		return status;
 
-	/* A reference parameter gets a value: its argument is a reference register of the caller's (which start where its results go). */
-	first = code->raw_reference_first;
-	end = first + code->raw_reference_count;
-	for (index = first; index < end && index < count; index++) {
-		inside = raw_in_references(run->code, result_register + index, 1U);
-		if (!inside)
-			return EINVAL;
-	}
-
-	/* A frame that does not fit is a stack overflow for the script. */
-	size = FRAME_HEADER + code->register_count;
-	if (size > realm->stack_capacity - realm->stack_top) {
-		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
-		return status;
-	}
-
-	/* Its slots are committed before they are written; a system that commits no more is an overflow too. */
-	if (size > realm->stack_committed - realm->stack_top &&
-	    vm_realm_stack_commit(realm, realm->stack_top + size) != 0) {
-		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
-		return status;
-	}
-
-	/* The frame goes on top of the stack: the header, then the arguments. */
-	base = realm->stack_top;
-	frame = &realm->stack[base];
-	realm->stack_top += size;
-	interpreter_frame_header(frame, run->base + 1U, return_pc, callee, &result_register, 0, &undefined, &count, VM_VALUE_UNDEFINED);
-	for (index = 0; index < count; index++)
-		frame[FRAME_HEADER + index] = args[index];
-
-	/* The collector reads the reference registers that are not parameters. */
-	for (index = first; index < end; index++) {
-		if (index >= count)
-			frame[FRAME_HEADER + index] = VM_VALUE_UNDEFINED;
-	}
-
-	/* The run goes on at the callee's first instruction. */
-	run->base = base;
-	run->code = (struct vm_code *)code;
-	run->pc = 0;
-
-	/* A function's entry looks for a task asked to end, with the frame whole. */
-	status = raw_look(run, realm->heap->agent, 0);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the frame is pushed. */
+	/* Succeeded: the function is there. */
 	return 0;
 }
 
 /*
- * Returns count results from the running frame: to C from the run's entry
- * frame (INTERPRETER_DONE), else to the caller's registers, the run going on
- * after its CALL (0).  The counts must be those C or the CALL asked for.
+ * The function a call through a table runs: the index must be in the table,
+ * the item a function of the type the call names, and a stub is compiled
+ * first and read again from the table (a collection moves it).  The trap's
+ * status, the host's, or EINVAL for a function of the type and of another
+ * shape (the translator's fault).
+ */
+static int
+raw_find_indirect(
+	struct interpreter *run,
+	struct vm_raw_instance *instance,
+	uint32_t pc,
+	const struct vm_raw_table *table,
+	uint32_t index,
+	uint32_t type,
+	uint64_t shape,
+	vm_value *callee)
+{
+	const struct vm_code *code;
+	vm_value item;
+	int status;
+
+	/* The three faults the call traps on, in this order. */
+	if (index >= table->count) {
+		status = raw_trap(run, instance, pc, VM_RAW_TRAP_TABLE);
+		return status;
+	}
+	item = table->items[index];
+	if (item == VM_VALUE_NULL) {
+		status = raw_trap(run, instance, pc, VM_RAW_TRAP_NULL);
+		return status;
+	}
+	code = vm_function_fixed_part(item)->code;
+	if (code->raw_type != type) {
+		status = raw_trap(run, instance, pc, VM_RAW_TRAP_SIGNATURE);
+		return status;
+	}
+
+	/* A stub of the type is compiled through the table's slot, which the collector knows. */
+	if (code->raw_shape != shape && (code->flags & VM_CODE_LAZY) != 0U) {
+		status = instance->host->ready(run->realm, &table->items[index]);
+		if (status != 0)
+			return status;
+		item = table->items[index];
+		if (item == VM_VALUE_NULL)
+			return EINVAL;
+		code = vm_function_fixed_part(item)->code;
+		if (code->raw_type != type)
+			return EINVAL;
+	}
+	if (code->raw_shape != shape)
+		return EINVAL;
+
+	/* Succeeded: the function to run. */
+	*callee = item;
+	return 0;
+}
+
+/*
+ * Returns the running frame's results, as many as its unit's shape gives: to
+ * C from the run's entry frame (INTERPRETER_DONE), else to the caller's
+ * registers that its calling instruction names, the run going on after it (0).
  */
 static int
 raw_return(
 	struct interpreter *run,
-	const uint64_t *results,
-	uint32_t count)
+	const uint64_t *numbers,
+	const uint64_t *references)
 {
 	struct vm_realm *realm;
 	struct vm_code *code;
 	const vm_value *frame;
+	const uint32_t *words;
 	uint64_t *target;
 	uint32_t caller;
 	uint32_t return_pc;
-	uint32_t result_register;
-	uint32_t asked;
+	uint32_t number_results;
+	uint32_t reference_results;
+	uint32_t first;
 	uint32_t index;
 
-	/* The frame's header, read before the frame is popped. */
+	/* The frame's header and the unit's counts, read before the frame is popped. */
 	realm = run->realm;
 	frame = &realm->stack[run->base];
 	caller = (uint32_t)frame[FRAME_CALLER];
 	return_pc = (uint32_t)frame[FRAME_RETURN];
-	result_register = (uint32_t)frame[FRAME_RESULT];
+	number_results = raw_shape_count(run->code->raw_shape, RAW_RESULTS);
+	reference_results = raw_shape_count(run->code->raw_shape, RAW_REFERENCE_RESULTS);
 
-	/* The entry frame's results go to C. */
+	/* The entry frame's results go to C, whose arrays the shape says. */
 	if (caller == 0U) {
-		if (run->raw_results == NULL || count != run->raw_result_count)
+		if (number_results != 0U && run->raw_results.numbers == NULL)
 			return EINVAL;
-		for (index = 0; index < count; index++)
-			run->raw_results[index] = results[index];
+		if (reference_results != 0U && run->raw_results.references == NULL)
+			return EINVAL;
+		for (index = 0; index < number_results; index++)
+			run->raw_results.numbers[index] = numbers[index];
+		for (index = 0; index < reference_results; index++)
+			run->raw_results.references[index] = references[index];
 		realm->stack_top = run->base;
 		return INTERPRETER_DONE;
 	}
@@ -1002,17 +1507,23 @@ raw_return(
 	if ((code->flags & VM_CODE_WASM) == 0U)
 		return EINVAL;
 
-	/* The CALL before the return pc says how many results it takes. */
-	asked = code->words[return_pc - VM_RAW_CALL_WORDS + 1U] >> 16;
-	if (count != asked)
-		return EINVAL;
+	/* The calling instruction names the caller's registers, whose counts its shape and the callee's are one. */
+	words = &code->words[return_pc];
+	target = &realm->stack[run->base + FRAME_HEADER + (words[0] >> 16)];
+	for (index = 0; index < number_results; index++)
+		target[index] = numbers[index];
 
-	/* The results, from the popped frame's registers above into the caller's. */
-	target = &realm->stack[run->base + FRAME_HEADER + result_register];
-	for (index = 0; index < count; index++)
-		target[index] = results[index];
+	/* Only a wide call has references, from the register in the low half of its fourth word. */
+	if (reference_results != 0U) {
+		first = words[3] & 0xFFFFU;
+		target = &realm->stack[run->base + FRAME_HEADER + first];
+		for (index = 0; index < reference_results; index++)
+			target[index] = references[index];
+	}
+
+	/* The caller goes on after its calling instruction. */
 	run->code = code;
-	run->pc = return_pc;
+	run->pc = return_pc + vm_raw_ops[words[0] & 0xFFFFU].words;
 
 	/* Succeeded: the caller runs next. */
 	return 0;
@@ -1038,17 +1549,11 @@ raw_length(
 	left = code->word_count - offset;
 	whole = vm_raw_ops[operation].words;
 
-	/* BR_TABLE and COLD say their length in their second word. */
+	/* BR_TABLE says its length in its second word. */
 	if (operation == VM_RAW_BR_TABLE) {
 		if (left < 2U)
 			return EINVAL;
 		whole = (uint64_t)code->words[offset + 1U] + 3U;
-	} else if (operation == VM_RAW_COLD) {
-		if (left < 2U)
-			return EINVAL;
-		whole = code->words[offset + 1U];
-		if (whole < 2U)
-			return EINVAL;
 	}
 
 	/* The whole instruction is inside the code. */
@@ -1060,27 +1565,43 @@ raw_length(
 	return 0;
 }
 
-/* Whether any of the count registers from first, which are the frame's, is a reference register. */
+/* Checks that the shape's counts are few enough and fit the frame's two kinds of registers. */
 static int
-raw_in_references(
-	const struct vm_code *code,
-	uint32_t first,
-	uint32_t count)
+raw_check_shape(
+	const struct vm_code *code)
 {
-	/* Two ranges inside the frame overlap when each starts before the other ends. */
-	if (count == 0U || code->raw_reference_count == 0U)
-		return 0;
-	if (first >= code->raw_reference_first + code->raw_reference_count)
-		return 0;
-	if (code->raw_reference_first >= first + count)
-		return 0;
-	return 1;
+	uint32_t parameters;
+	uint32_t results;
+	uint32_t references;
+	uint32_t reference_results;
+
+	/* The number registers are the first of the frame's. */
+	if (code->raw_numbers > code->register_count)
+		return EINVAL;
+
+	/* No count is past the most a function has (so no shape is a stub's). */
+	parameters = raw_shape_count(code->raw_shape, RAW_PARAMETERS);
+	results = raw_shape_count(code->raw_shape, RAW_RESULTS);
+	references = raw_shape_count(code->raw_shape, RAW_REFERENCES);
+	reference_results = raw_shape_count(code->raw_shape, RAW_REFERENCE_RESULTS);
+	if (parameters > VM_RAW_VALUES_MAX || results > VM_RAW_VALUES_MAX)
+		return EINVAL;
+	if (references > VM_RAW_VALUES_MAX || reference_results > VM_RAW_VALUES_MAX)
+		return EINVAL;
+
+	/* The parameters are registers of their kind. */
+	if (parameters > code->raw_numbers || references > code->register_count - code->raw_numbers)
+		return EINVAL;
+
+	/* Succeeded: the shape fits. */
+	return 0;
 }
 
 /* Checks the operands of the instruction at offset. */
 static int
 raw_check_operands(
 	const struct vm_code *code,
+	const struct vm_raw_instance *instance,
 	uint32_t offset,
 	const uint8_t *starts)
 {
@@ -1095,7 +1616,7 @@ raw_check_operands(
 	operation = code->words[offset] & 0xFFFFU;
 	info = &vm_raw_ops[operation];
 	if (info->operands[0] == 'C') {
-		error = raw_check_special(code, offset, starts);
+		error = raw_check_special(code, instance, offset, starts);
 		if (error != 0)
 			return error;
 		return 0;
@@ -1121,12 +1642,34 @@ raw_check_operands(
 			token++;
 			break;
 		case 'G':
-			if (word >= code->source_end)
+			/* A global of numbers has a place for its bits. */
+			if (word >= instance->global_count || instance->globals[word] == NULL)
+				error = EINVAL;
+			token++;
+			break;
+		case 'H':
+			/* A global of references has none. */
+			if (word >= instance->global_count || instance->globals[word] != NULL)
 				error = EINVAL;
 			token++;
 			break;
 		case 'F':
-			if (word >= code->source_start)
+			if (word >= instance->function_count)
+				error = EINVAL;
+			token++;
+			break;
+		case 'T':
+			if (word >= instance->table_count)
+				error = EINVAL;
+			token++;
+			break;
+		case 'L':
+			if (word >= instance->element_count)
+				error = EINVAL;
+			token++;
+			break;
+		case 'D':
+			if (word >= instance->data_count)
 				error = EINVAL;
 			token++;
 			break;
@@ -1146,34 +1689,37 @@ raw_check_operands(
 	return 0;
 }
 
-/* Checks one register half: a register written or read must be in the frame, an unused half zero. */
+/* Checks one register half: a register of numbers or of references as the operation says, an unused half zero. */
 static int
 raw_check_register(
 	const struct vm_code *code,
 	char kind,
 	uint32_t number)
 {
-	int inside;
-
-	/* The unused half is zero. */
-	if (kind == '-') {
+	/* The kind the operand's letter says. */
+	switch (kind) {
+	case '-':
+		/* The unused half is zero. */
 		if (number != 0U)
 			return EINVAL;
-		return 0;
-	}
-
-	/* A register of the frame. */
-	if (number >= code->register_count)
-		return EINVAL;
-
-	/* No number goes into a reference register. */
-	if (kind == 'd') {
-		inside = raw_in_references(code, number, 1U);
-		if (inside)
+		break;
+	case 'd':
+	case 'r':
+		/* A number register, which the collector does not read. */
+		if (number >= code->raw_numbers)
 			return EINVAL;
+		break;
+	case 'e':
+	case 's':
+		/* A reference register, which it does. */
+		if (number < code->raw_numbers || number >= code->register_count)
+			return EINVAL;
+		break;
+	default:
+		return EINVAL;
 	}
 
-	/* Succeeded: the register is the frame's. */
+	/* Succeeded: the register is of its kind. */
 	return 0;
 }
 
@@ -1196,43 +1742,68 @@ raw_check_target(
 	return 0;
 }
 
+/* Checks that the count registers from first are all from low up to below high; for none, first is not past high. */
+static int
+raw_check_range(
+	uint32_t first,
+	uint32_t count,
+	uint32_t low,
+	uint32_t high)
+{
+	/* The end of the run is inside (compared wide, so that no sum wraps). */
+	if ((uint64_t)first + count > high)
+		return EINVAL;
+
+	/* A run of some registers starts at low at the earliest. */
+	if (count != 0U && first < low)
+		return EINVAL;
+
+	/* Succeeded: the run is in the range. */
+	return 0;
+}
+
 /* Checks the operations whose operands the table cannot say. */
 static int
 raw_check_special(
 	const struct vm_code *code,
+	const struct vm_raw_instance *instance,
 	uint32_t offset,
 	const uint8_t *starts)
 {
 	uint32_t operation;
 	uint32_t first;
 	uint32_t count;
-	uint32_t arguments;
+	uint32_t second;
+	uint32_t parameters;
 	uint32_t results;
 	uint32_t index;
-	int inside;
 	int error;
 
 	/* The operation and the register of the first word. */
 	operation = code->words[offset] & 0xFFFFU;
 	first = code->words[offset] >> 16;
+	error = 0;
 	switch (operation) {
 	case VM_RAW_ENTER:
-	case VM_RAW_RETURN:
-		/* The count registers from the first are the frame's; a function has at most so many results. */
+		/* It zeroes numbers only. */
 		count = code->words[offset + 1U];
-		if ((uint64_t)first + count > code->register_count)
+		error = raw_check_range(first, count, 0, code->raw_numbers);
+		break;
+	case VM_RAW_RETURN:
+		/* The results of each kind, as many as the unit's shape gives. */
+		second = code->words[offset + 1U];
+		if ((second >> 16) != 0U)
 			return EINVAL;
-		if (operation == VM_RAW_RETURN && count > VM_RAW_VALUES_MAX)
-			return EINVAL;
-
-		/* ENTER writes numbers, so none of them may be a reference register. */
-		inside = raw_in_references(code, first, count);
-		if (operation == VM_RAW_ENTER && inside)
-			return EINVAL;
+		results = raw_shape_count(code->raw_shape, RAW_RESULTS);
+		error = raw_check_range(first, results, 0, code->raw_numbers);
+		if (error != 0)
+			return error;
+		results = raw_shape_count(code->raw_shape, RAW_REFERENCE_RESULTS);
+		error = raw_check_range(second & 0xFFFFU, results, code->raw_numbers, code->register_count);
 		break;
 	case VM_RAW_BR_TABLE:
 		/* The index's register, then each target. */
-		if (first >= code->register_count)
+		if (first >= code->raw_numbers)
 			return EINVAL;
 		count = code->words[offset + 1U];
 		for (index = 0; index <= count; index++) {
@@ -1242,31 +1813,119 @@ raw_check_special(
 		}
 		break;
 	case VM_RAW_CALL:
-		/* The arguments and the results are in the frame, the function is one of the instance's, and the last word is zero. */
-		arguments = code->words[offset + 1U] & 0xFFFFU;
-		results = code->words[offset + 1U] >> 16;
-		if (arguments > VM_RAW_VALUES_MAX || results > VM_RAW_VALUES_MAX)
+		/* Numbers only, then the function's number. */
+		error = raw_check_call(code, first, code->words[offset + 1U], 0U, 0U);
+		if (error == 0 && code->words[offset + 2U] >= instance->function_count)
+			error = EINVAL;
+		break;
+	case VM_RAW_CALL_WIDE:
+		/* The references' first register is the fourth word's low half. */
+		second = code->words[offset + 3U];
+		if ((second >> 16) != 0U)
 			return EINVAL;
-		count = arguments;
-		if (results > count)
-			count = results;
-		if ((uint64_t)first + count > code->register_count)
+		error = raw_check_call(code, first, code->words[offset + 1U], code->words[offset + 2U], second & 0xFFFFU);
+		if (error == 0 && code->words[offset + 4U] >= instance->function_count)
+			error = EINVAL;
+		break;
+	case VM_RAW_CALL_INDIRECT:
+		/* The index's register is the third word's low half; the type is any number, which the call compares. */
+		second = code->words[offset + 2U];
+		if ((second >> 16) != 0U)
 			return EINVAL;
-		if (code->words[offset + 2U] >= code->source_start || code->words[offset + 3U] != 0U)
+		error = raw_check_call(code, first, code->words[offset + 1U], 0U, 0U);
+		if (error == 0)
+			error = raw_check_table_call(code, instance, second & 0xFFFFU, code->words[offset + 4U]);
+		break;
+	case VM_RAW_CALL_INDIRECT_WIDE:
+		/* The fourth word has the references' first register and the index's. */
+		second = code->words[offset + 3U];
+		error = raw_check_call(code, first, code->words[offset + 1U], code->words[offset + 2U], second & 0xFFFFU);
+		if (error == 0)
+			error = raw_check_table_call(code, instance, second >> 16, code->words[offset + 5U]);
+		break;
+	case VM_RAW_CALL_HOST:
+		/* The unit's own arguments and results, in registers of both kinds that hold the larger. */
+		if (first != 0U)
 			return EINVAL;
-
-		/* The results are numbers. */
-		inside = raw_in_references(code, first, results);
-		if (inside)
+		parameters = raw_shape_count(code->raw_shape, RAW_PARAMETERS);
+		results = raw_shape_count(code->raw_shape, RAW_RESULTS);
+		if (parameters > code->raw_numbers || results > code->raw_numbers)
+			return EINVAL;
+		parameters = raw_shape_count(code->raw_shape, RAW_REFERENCES);
+		results = raw_shape_count(code->raw_shape, RAW_REFERENCE_RESULTS);
+		if (parameters > code->register_count - code->raw_numbers || results > code->register_count - code->raw_numbers)
 			return EINVAL;
 		break;
 	default:
-		/* COLD: the host's own words, which write only values into reference registers; only the first register can be checked here. */
-		if (first > code->register_count)
-			return EINVAL;
-		break;
+		return EINVAL;
 	}
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the operands are in range. */
+	return 0;
+}
+
+/*
+ * Checks a call's two runs: the arguments and results of each kind are
+ * registers of that kind, as many as the larger of the two.  numbers and
+ * references are the words of the two counts (arguments, then results).
+ */
+static int
+raw_check_call(
+	const struct vm_code *code,
+	uint32_t first,
+	uint32_t numbers,
+	uint32_t references,
+	uint32_t reference_first)
+{
+	uint32_t arguments;
+	uint32_t results;
+	uint32_t count;
+	int error;
+
+	/* The numbers. */
+	arguments = numbers & 0xFFFFU;
+	results = numbers >> 16;
+	if (arguments > VM_RAW_VALUES_MAX || results > VM_RAW_VALUES_MAX)
+		return EINVAL;
+	count = arguments;
+	if (results > count)
+		count = results;
+	error = raw_check_range(first, count, 0, code->raw_numbers);
+	if (error != 0)
+		return error;
+
+	/* The references. */
+	arguments = references & 0xFFFFU;
+	results = references >> 16;
+	if (arguments > VM_RAW_VALUES_MAX || results > VM_RAW_VALUES_MAX)
+		return EINVAL;
+	count = arguments;
+	if (results > count)
+		count = results;
+	error = raw_check_range(reference_first, count, code->raw_numbers, code->register_count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the runs are whole. */
+	return 0;
+}
+
+/* Checks a call through a table: the index is in a number register and the table is the instance's. */
+static int
+raw_check_table_call(
+	const struct vm_code *code,
+	const struct vm_raw_instance *instance,
+	uint32_t index_register,
+	uint32_t table)
+{
+	/* The index is a number the collector does not read. */
+	if (index_register >= code->raw_numbers)
+		return EINVAL;
+	if (table >= instance->table_count)
+		return EINVAL;
+
+	/* Succeeded: the call's table and index are good. */
 	return 0;
 }

@@ -2082,7 +2082,6 @@ xe_compile_describe_graphics(
 	const struct xe_compile_state *state,
 	struct xe_shader_binary *binary)
 {
-	const struct drv_gpu_shader_ir_uniform *uniform;
 	uint32_t index;
 	uint32_t rank;
 
@@ -2093,19 +2092,6 @@ xe_compile_describe_graphics(
 	for (rank = 0U; rank < state->input_count; rank++) {
 		if (xe_compile_input_flat(state, state->inputs[rank]))
 			binary->input_flat_mask |= 1U << rank;
-	}
-
-	/* The sampled images in the order the kernel numbers them. */
-	for (index = 0U; index < state->ir->uniform_count; index++) {
-		uniform = &state->ir->uniforms[index];
-		if (uniform->kind != DRV_GPU_IR_UNIFORM_SAMPLED_IMAGE)
-			continue;
-		if (binary->sampler_count >= XE_SHADER_MAX_SAMPLERS)
-			break;
-		binary->sampler_set[binary->sampler_count] = uniform->set;
-		binary->sampler_binding[binary->sampler_count] = uniform->binding;
-		binary->sampler_element[binary->sampler_count] = uniform->element;
-		binary->sampler_count++;
 	}
 
 	/* A vertex shader passes its varyings on, and its point size when it writes one. */

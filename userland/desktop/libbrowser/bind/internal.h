@@ -328,6 +328,10 @@ struct bind_motions {
 	void *context;
 	/* Set while the events of a layout are told (no restyle is recorded then). */
 	int syncing;
+	/* Set when a restyle made an element's first transition record, which its box may not tell of: the next walk combines the boxes' bits again. */
+	int walk_whole;
+	/* The engine that last computed the frame's styles with these records, which the restyle hook asks (NULL before). */
+	struct css_engine *engine;
 	/* Uses that keep the record while the window lets it go (bind_window_motions_hold), and set once it did. */
 	unsigned holds;
 	int released;

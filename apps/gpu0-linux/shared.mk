@@ -48,7 +48,8 @@ GPU0_LINUX_LIBGLESV2_GLSL_SOURCES := \
 	userland/desktop/libglesv2/glsl/module.c \
 	userland/desktop/libglesv2/glsl/emit.c \
 	userland/desktop/libglesv2/glsl/emit-builtin.c \
-	userland/desktop/libglesv2/glsl/link.c
+	userland/desktop/libglesv2/glsl/link.c \
+	userland/desktop/libglesv2/glsl/webgl.c
 
 GPU0_LINUX_LIBGLESV2_SOURCES := \
 	userland/desktop/libglesv2/gles.c \
@@ -65,6 +66,7 @@ GPU0_LINUX_LIBGLESV2_SOURCES := \
 	userland/desktop/libglesv2/feedback.c \
 	userland/desktop/libglesv2/compute.c \
 	userland/desktop/libglesv2/es31.c \
+	userland/desktop/libglesv2/memory.c \
 	$(GPU0_LINUX_LIBGLESV2_GLSL_SOURCES)
 
 # libGL reuses the shared libglesv2 translation sources except es31.c.
@@ -90,6 +92,7 @@ GPU0_LINUX_LIBGL_SOURCES := \
 	userland/desktop/libglesv2/pixels.c \
 	userland/desktop/libglesv2/query.c \
 	userland/desktop/libglesv2/feedback.c \
+	userland/desktop/libglesv2/memory.c \
 	userland/desktop/libglesv2/compute.c \
 	$(GPU0_LINUX_LIBGLESV2_GLSL_SOURCES)
 

@@ -1,0 +1,11 @@
+#version 450
+// texelFetch of an R32_UINT image, whose values use the top bits too.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(std430, set = 0, binding = 0) writeonly buffer Out { uint o[]; };
+layout(set = 0, binding = 1) uniform usampler2D tex;
+void main()
+{
+	uint i = gl_GlobalInvocationID.x;
+	o[i] = texelFetch(tex, ivec2(int(i % 16u), int(i / 16u)), 0).r;
+}

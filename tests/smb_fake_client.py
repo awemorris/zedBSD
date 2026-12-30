@@ -314,7 +314,7 @@ class Client:
         if self.anonymous or flags & (SESSION_GUEST | SESSION_NULL):
             self.kind = "guest" if flags & SESSION_GUEST else "anonymous"
             self.keys = None
-            if self.encrypt:
+            if self.encrypt or flags & SESSION_ENCRYPT:
                 raise ClientError("encryption")
             return
         self.kind = "account"

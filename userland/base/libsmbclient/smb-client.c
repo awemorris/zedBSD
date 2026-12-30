@@ -290,6 +290,10 @@ smb_client_next(
 			return 0;
 		}
 
+		/* The answer of LOGOFF was given: the session is over. */
+		if (client->state == SMB_STATE_LEAVING && client->report.type == SMB_REPLY_LOGOFF)
+			smb_engine_fail(client, ENOTCONN, SMB_FAILURE_ENDED, 0U);
+
 		/* The connection ended; every answer that arrived before is given. */
 		if (client->state == SMB_STATE_FAILED)
 			return client->error;
@@ -1131,14 +1135,24 @@ message_take(
 
 		/* An answer framed well whose fields are not fails this request only. */
 		error = smb_session_answer(client, group, &header, message, size);
+		if (client->state == SMB_STATE_FAILED)
+			return;
 		if (error != 0)
 			group->reply.error = error;
 
 		/* The last part gives the reply and frees the group. */
 		group->done++;
 		if (group->done == group->parts) {
-			client->report = group->reply;
-			client->reported = 1;
+			/* The first tree of a negotiation not yet checked waits for the check. */
+			if (group->reply.type == SMB_REPLY_TREE && client->validate == SMB_VALIDATE_NEEDED &&
+			    group->reply.status == 0U && group->reply.error == 0) {
+				client->held = group->reply;
+				client->validate = SMB_VALIDATE_WANTED;
+			} else {
+				client->report = group->reply;
+				client->reported = 1;
+			}
+
 			group->used = 0;
 			client->group_count--;
 		}
