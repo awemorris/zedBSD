@@ -415,6 +415,7 @@ struct shell_bar {
 	int32_t online_x;
 	int32_t bluetooth_x;
 	int32_t ime_x;
+	int32_t recording_x;
 	int32_t desktops_x;
 	int32_t desktops_width;
 	int32_t desktops_line;
@@ -3694,8 +3695,9 @@ kwl_glass_tick(
 	kwl_cloud_bar_tick(server);
 	kwl_power_menu_tick(server);
 
-	/* What audiod reported (volume.c). */
+	/* What audiod reported (volume.c), and the recording marks it tells of (recording-bar.c). */
 	kwl_volume_tick(server);
+	kwl_recording_bar_tick(server, kwl_milliseconds());
 
 	/* The bar's daemons' connections, each with its thread, are open from the first tick on: the register is told once more. */
 	if (!server->threads_told) {
@@ -3822,6 +3824,7 @@ bar_layout_on(
 	int32_t battery_slot;
 	int32_t slots;
 	int32_t shift;
+	int recording_width;
 	int ime_width;
 	int media_width;
 	int online_width;
@@ -3869,16 +3872,19 @@ bar_layout_on(
 	bar->clock_x -= shift;
 
 	/*
-	 * The status pill's slots: the network and the volume always, the input
+	 * The status pill's slots: the network and the volume always, the
+	 * recording marks while something records (one slot or two), the input
 	 * method's language and the removable media while they show, and the
 	 * battery on a machine that has one (the 2026-10-05 user decision), a
 	 * little wider while plugged in or charging for the "+".
 	 */
+	recording_width = kwl_recording_bar_width();
 	ime_width = kwl_ime_indicator_width(server);
 	media_width = kwl_media_width();
 	online_width = kwl_online_bar_width(server);
 	bluetooth_width = kwl_bluetooth_bar_width();
 	slots = 2 * BAR_SLOT;
+	slots += recording_width * BAR_SLOT;
 	if (ime_width > 0)
 		slots += BAR_SLOT;
 	if (media_width > 0)
@@ -3899,8 +3905,10 @@ bar_layout_on(
 	bar->status_width = slots + 2 * BAR_STATUS_PAD;
 	bar->status_x = bar->clock_pill_x - BAR_PILL_GAP - bar->status_width;
 
-	/* Each icon centred in its slot, from the left: the language, the media, Bluetooth (ws143-p006), the network, the volume, the battery. */
+	/* Each icon centred in its slot, from the left: the recording marks, the language, the media, Bluetooth, the network, the volume, the battery. */
 	place = bar->status_x + BAR_STATUS_PAD;
+	bar->recording_x = place + (BAR_SLOT - 20) / 2;
+	place += recording_width * BAR_SLOT;
 	bar->ime_x = place + (BAR_SLOT - 26) / 2;
 	if (ime_width > 0)
 		place += BAR_SLOT;
@@ -5545,7 +5553,7 @@ draw_status(
 	glass_draw_text(server, command, SIZE_BAR, bar->clock_x, bar->top + BAR_BASELINE, bar->clock, 400, ink);
 
 	/* Every status icon. */
-	kwl_shell_status_icons(server, command, bar->top, bar->ime_x, bar->media_x, bar->online_x, bar->bluetooth_x, bar->signal_x, bar->volume_x, bar->battery_x, KWL_STATUS_ICON_ALL, ink);
+	kwl_shell_status_icons(server, command, bar->top, bar->recording_x, bar->ime_x, bar->media_x, bar->online_x, bar->bluetooth_x, bar->signal_x, bar->volume_x, bar->battery_x, KWL_STATUS_ICON_ALL, ink);
 }
 
 /*
@@ -5558,6 +5566,7 @@ kwl_shell_status_icons(
 	struct kwl_server *server,
 	struct kwl_list *command,
 	int32_t top,
+	int32_t recording_x,
 	int32_t ime_x,
 	int32_t media_x,
 	int32_t online_x,
@@ -5595,6 +5604,10 @@ kwl_shell_status_icons(
 	/* The input method's language (A, あ), which a click changes (input-method.c). */
 	if ((flags & KWL_STATUS_ICON_IME) != 0U)
 		kwl_ime_indicator_draw(server, command, ime_x, top, ink);
+
+	/* The recording marks, their colours their own in any ink (recording-bar.c). */
+	if ((flags & KWL_STATUS_ICON_RECORDING) != 0U)
+		kwl_recording_bar_draw(server, command, recording_x, top);
 }
 
 /*

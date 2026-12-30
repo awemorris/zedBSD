@@ -25,6 +25,7 @@
 #include <keiland/keiland_system.h>
 #include <wayland-client.h>
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -107,6 +108,9 @@ static void daemon_random_mark(char mark[33]);
 static void daemon_connect_display(struct daemon_state *state);
 static void daemon_drop_display(struct daemon_state *state);
 static void daemon_start_automatic(struct daemon_state *state);
+static void daemon_forget_left(struct daemon_state *state);
+static int daemon_left_busy(struct daemon_state *state, const char *id);
+static int daemon_left_unsent(struct daemon_state *state, const char *id);
 static void daemon_hold(struct daemon_state *state);
 static void daemon_release(struct daemon_state *state);
 static int daemon_loop(struct daemon_state *state, int signal_read);
@@ -117,6 +121,7 @@ static int daemon_idle(struct daemon_state *state, int64_t now_ms, int64_t *wake
 static void daemon_read_signals(struct daemon_state *state, int signal_read, int64_t now_ms);
 static void daemon_requests(struct daemon_state *state);
 static void daemon_child_changed(void *context, const char *id);
+static void daemon_child_result(void *context, const char *id, uint64_t token, struct mj_value *body);
 static int64_t daemon_clock_ms(clockid_t clock);
 
 /*
@@ -237,6 +242,7 @@ daemon_start(
 	/* The keeper of the children. */
 	memset(&calls, 0, sizeof(calls));
 	calls.changed = daemon_child_changed;
+	calls.result = daemon_child_result;
 	calls.context = state;
 	error = rf_children_open(program, state->directory, boot, &calls, &state->children);
 	if (error != 0)
@@ -255,6 +261,7 @@ daemon_start(
 	state->wall_ms = daemon_clock_ms(CLOCK_REALTIME);
 	state->mono_ms = daemon_clock_ms(CLOCK_MONOTONIC);
 	daemon_start_automatic(state);
+	daemon_forget_left(state);
 	if (state->servers.count != 0U)
 		daemon_hold(state);
 
@@ -468,6 +475,129 @@ daemon_start_automatic(
 		if (state->servers.entries[index].automatic != 0)
 			(void)rf_children_start(state->children, &state->servers.entries[index], 0);
 	}
+}
+
+/*
+ * Clears away the folders of registrations that are no longer in the list: a
+ * removal that could not be finished left them.  One that may hold changes not
+ * yet sent is kept and told of; one a child still holds waits for a later
+ * start.  A list that cannot be read tells nothing, so nothing is cleared then.
+ */
+static void
+daemon_forget_left(
+	struct daemon_state *state)
+{
+	struct rf_registration entry;
+	struct rf_registration *known;
+	struct dirent *found;
+	DIR *folder;
+	int fine;
+	int held;
+	int unsent;
+
+	/* Without the list every folder would look left over. */
+	if (state->servers.broken != 0)
+		return;
+	folder = opendir(state->directory);
+	if (folder == NULL)
+		return;
+
+	/* Each folder named as an id that no registration has. */
+	for (;;) {
+		found = readdir(folder);
+		if (found == NULL)
+			break;
+		fine = rf_servers_id_fine(found->d_name);
+		if (fine == 0)
+			continue;
+		known = rf_servers_find(&state->servers, found->d_name);
+		if (known != NULL)
+			continue;
+		held = daemon_left_busy(state, found->d_name);
+		if (held != 0)
+			continue;
+		unsent = daemon_left_unsent(state, found->d_name);
+		if (unsent != 0) {
+			(void)fprintf(stderr, "remotefilesd: kept the unsent changes of a removed server in %s/%s\n", state->directory, found->d_name);
+			continue;
+		}
+
+		/* A child clears the folder; its secret's label is no longer known. */
+		memset(&entry, 0, sizeof(entry));
+		memcpy(entry.id, found->d_name, sizeof(entry.id));
+		(void)snprintf(entry.place.scheme, sizeof(entry.place.scheme), "sftp");
+		entry.automatic = 0;
+		(void)rf_children_forget(state->children, &entry, 1, 0);
+	}
+
+	(void)closedir(folder);
+}
+
+/* Tells whether a child holds the lock of a folder. */
+static int
+daemon_left_busy(
+	struct daemon_state *state,
+	const char *id)
+{
+	char path[PATH_MAX];
+	int written;
+	int descriptor;
+	int status;
+
+	/* No lock file, no child. */
+	written = snprintf(path, sizeof(path), "%s/%s/pid.lock", state->directory, id);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return 1;
+	descriptor = open(path, O_RDONLY | O_CLOEXEC);
+	if (descriptor < 0)
+		return 0;
+
+	/* A lock that can be taken is nobody's. */
+	status = flock(descriptor, LOCK_EX | LOCK_NB);
+	(void)close(descriptor);
+
+	/* Held, or not. */
+	return status != 0;
+}
+
+/* Tells whether a folder may hold changes that were not sent: its edit/ has anything, or cannot be read. */
+static int
+daemon_left_unsent(
+	struct daemon_state *state,
+	const char *id)
+{
+	char path[PATH_MAX];
+	struct dirent *found;
+	DIR *folder;
+	int written;
+	int unsent;
+	int dot;
+	int dots;
+
+	/* The place of what was written and not sent. */
+	written = snprintf(path, sizeof(path), "%s/%s/edit", state->directory, id);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return 1;
+	folder = opendir(path);
+	if (folder == NULL)
+		return errno != ENOENT && errno != ENOTDIR;
+
+	/* Any file in it counts. */
+	unsent = 0;
+	for (;;) {
+		found = readdir(folder);
+		if (found == NULL)
+			break;
+		dot = strcmp(found->d_name, ".");
+		dots = strcmp(found->d_name, "..");
+		if (dot != 0 && dots != 0)
+			unsent = 1;
+	}
+
+	(void)closedir(folder);
+
+	/* 1 when something is there. */
+	return unsent;
 }
 
 /* Makes the marker that has the compositor keep the parent. */
@@ -821,6 +951,24 @@ daemon_child_changed(
 	(void)id;
 	state = context;
 	ol_control_server_notify_status(state->control);
+}
+
+/* A request's result came; only what a removal left behind is told yet. */
+static void
+daemon_child_result(
+	void *context,
+	const char *id,
+	uint64_t token,
+	struct mj_value *body)
+{
+	const char *detail;
+
+	/* What could not be cleared is cleared at a later start. */
+	(void)context;
+	if (token != RF_CHILDREN_FORGET_TOKEN)
+		return;
+	detail = ol_json_text(body, "detail");
+	(void)fprintf(stderr, "remotefilesd: a removed server's folder is left (%s: %s)\n", id, detail != NULL ? detail : "");
 }
 
 /* Reads a clock in milliseconds. */

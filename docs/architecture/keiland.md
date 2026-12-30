@@ -2228,6 +2228,16 @@ loses the connection and does not end within 10 seconds is stopped. The
 compositor also surfaces Cloud Storage sync progress, pauses, and error alerts in the
 system bar and status panel when a storage account and `cloudsync` exist.
 
+While any program records, the bar's status says so: an orange microphone while a
+microphone's stream runs, a red dot while the sound being played is recorded,
+each kept one second after the last such stream stopped, and a row of the status
+panel says the same in words. The counts come from audiod, which tells no
+identity, so the mark does not say who records. The mark is a notice only: it
+stops nothing and grants nothing. Where the sound service does not count its
+recordings (the Linux and FreeBSD ports, an older audiod) there is no mark, and
+there is none where there is no bar (the lock and login screens, a full-screen
+window).
+
 **Cloud Storage popup.** The cloud icon, and the Cloud Storage row of the
 status panel, open the popup (`cloud-bar.c`), the second level of the cloud
 controls, in the glass look and the plain one. It shows the accounts (and a
@@ -2475,6 +2485,20 @@ never sees a password hash, a PIN hash or a key's stored public key. Settings'
 Security Keys page sets the PIN and registers security keys through the
 compositor's system extension, which passes the request to sessiond on the same
 control socket.
+
+## Files reading folders
+
+Files never reads a folder on the thread that draws its window: a slow disk or
+a mount that stops answering would freeze every tab. Each reading, and the check
+made every two seconds for changes from outside, is a job on a small pool of
+threads (`userland/desktop/files/work.c`, `read.c`); jobs waiting on one mount
+are limited so that it cannot take every thread. A job works only on its own
+copy of the path and builds its own listing, which the window thread takes once
+the job ends; a job that is no longer wanted, because the tab went elsewhere or
+closed, is dropped and its result freed. Opening a folder waits up to 100 ms, so
+a folder that answers appears at once. A slower one shows "Loading..." after
+300 ms and, after ten seconds, that it is still waiting; the window stays usable,
+and a folder found to be slow is not waited for again when it is read once more.
 
 ## Files and cloud storage badges
 

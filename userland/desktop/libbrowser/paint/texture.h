@@ -61,7 +61,10 @@ struct paint_canvas_target;
  * wrote it since the last barrier, and live that its objects were all made.
  * canvas is the target of a canvas's picture drawn on the GPU (canvas-gpu.h;
  * NULL for an image): such an entry is counted and given up by the canvases'
- * pool, not by the textures' budget.
+ * pool, not by the textures' budget.  shared is the number of a shared image
+ * imported into the place (shared-image.h; 0 for any other), which is not
+ * counted in the budget either, and acquire marks a picture of it still to be
+ * taken from its drawer.
  */
 struct paint_gpu_texture {
 	uint64_t serial;
@@ -86,6 +89,8 @@ struct paint_gpu_texture {
 	int written;
 	int live;
 	struct paint_canvas_target *canvas;
+	uint64_t shared;
+	int acquire;
 };
 
 /*

@@ -471,6 +471,10 @@ msg	Clear Recents	Effacer les récents
 msg	This Folder	Ce dossier
 msg	Projects	Projets
 msg	{1}, searching…	{1}, recherche…
+# userland/desktop/files/ui-grid.c:111
+msg	Loading…	Chargement…
+# userland/desktop/files/ui-grid.c:111
+msg	Still waiting for an answer.	En attente d’une réponse.
 msg	{1} ({2} bytes)	{1} ({2} octets)
 msg	No such file or directory	Aucun fichier ou dossier de ce type
 msg	Permission denied	Permission refusée

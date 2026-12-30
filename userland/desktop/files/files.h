@@ -54,6 +54,10 @@ struct fm_work_pool;
 /* How many places the sidebar lists. */
 #define FM_PLACES		40
 
+/* How long a folder may take to be listed before the window says it is loading, and that it still waits, in milliseconds. */
+#define FM_LOADING_MS		300U
+#define FM_WAITING_MS		10000U
+
 /* The list view's header and row heights (ui-list.c; the keyboard and the rubber band use them too). */
 #define FM_LIST_HEADER		30
 #define FM_LIST_ROW		28
@@ -456,6 +460,21 @@ struct fm_tab {
 	uint64_t checked_at;
 	/* The item from which the next check looks for files written since. */
 	size_t check_next;
+
+	/*
+	 * The reading of the place shown and the check of it, away from the
+	 * window's thread (NULL for none); whether to read once more after the
+	 * reading, whether the place was slow to answer, whether its items were
+	 * listed since the tab came here, whether the item with the cursor opens
+	 * once they are, and when the reading began (0 until a tick tells).
+	 */
+	struct fm_work *reading;
+	struct fm_work *check;
+	int reading_again;
+	int slow;
+	int listed;
+	int open_listed;
+	uint64_t reading_since;
 };
 
 /*
@@ -1563,6 +1582,12 @@ struct fm_app {
 	 */
 	int collision_cut;
 
+	/* The threads that read folders for the window. */
+	struct fm_work_pool *work;
+
+	/* Which words about the shown folder's wait the last frame was asked for: 0 none, 1 loading, 2 still waiting. */
+	int waited_stage;
+
 	/* The paths to select once the folder is read again (a finished task's outcome). */
 	char **select_paths;
 	size_t select_count;
@@ -1773,6 +1798,15 @@ void fm_ui_go(struct fm_app *app, const struct fm_location *location);
 void fm_log(const char *format, ...);
 int fm_ui_crumbs(struct fm_app *app, struct fm_crumb *crumbs, int capacity);
 void fm_ui_reload(struct fm_app *app, struct fm_tab *tab);
+
+/* Gives up what a tab reads and empties its listing, before the tab goes elsewhere or closes. */
+void fm_ui_unread(struct fm_tab *tab);
+
+/* Tells how long the shown place has kept the user waiting for its first listing, in milliseconds; 0 when it does not. */
+uint64_t fm_ui_waited(struct fm_app *app);
+
+/* Drops the paths to select once a folder is read. */
+void fm_ui_select_drop(struct fm_app *app);
 void fm_ui_back(struct fm_app *app);
 void fm_ui_forward(struct fm_app *app);
 void fm_ui_open(struct fm_app *app, int index);

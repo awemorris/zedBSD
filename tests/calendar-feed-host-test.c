@@ -24,6 +24,7 @@
 #include "userland/desktop/calendar/calendar.h"
 #include "userland/desktop/calendar/core/copy.h"
 #include "userland/desktop/calendar/core/change.h"
+#include "userland/desktop/calendar/core/overlay.h"
 #include "userland/desktop/calendar/feed.h"
 #include "userland/desktop/calendar/model.h"
 #include "userland/desktop/calendar/wish.h"
@@ -183,9 +184,12 @@ static void daemon_note(struct daemon *daemon, const struct ol_control_request *
 static void running_wait(struct cf_feed *feed);
 static int asked_is(const char *json, uint64_t seq, int twice);
 static uint64_t refuse(struct cf_feed *feed, struct account *account, struct cf_snapshot **held, const char *stream, const char *title);
+static uint64_t refuse_item(struct cf_feed *feed, struct account *account, struct cf_snapshot **held, const char *stream, const char *id, const char *title);
 static int settle(struct cf_feed *feed, uint64_t seq, unsigned how, struct cf_snapshot **held, int *error, int *half);
 static int settle_wait(struct cf_feed *feed, struct cf_snapshot **held, int *error, int *half);
 static void test_settle(const char *base);
+static void test_remake_days(const char *base);
+static int turn_starts(void *context, const struct ce_event *event, const struct ce_turn *turn, int64_t end);
 static void test_create(const char *base);
 static void test_reach(const char *base);
 static void test_changed(const char *base);
@@ -245,6 +249,7 @@ main(
 	if (watch) {
 		test_watch(argv[1]);
 		test_settle(argv[1]);
+		test_remake_days(argv[1]);
 	} else {
 		test_accounts(argv[1]);
 		test_create(argv[1]);
@@ -2697,6 +2702,20 @@ refuse(
 	const char *stream,
 	const char *title)
 {
+	/* The single event of the calendar. */
+	return refuse_item(feed, account, held, stream, "l", title);
+}
+
+/* Has one item's new title refused, and gives the number of the refused change. */
+static uint64_t
+refuse_item(
+	struct cf_feed *feed,
+	struct account *account,
+	struct cf_snapshot **held,
+	const char *stream,
+	const char *id,
+	const char *title)
+{
 	struct cal_wish *wish;
 	struct cf_snapshot *snapshot;
 	struct timespec start;
@@ -2706,7 +2725,7 @@ refuse(
 	int error;
 	int half;
 
-	wish = wish_on(*held, "acct-a", stream, "l", CAL_WISH_EDIT, CE_REACH_ALL, "", title);
+	wish = wish_on(*held, "acct-a", stream, id, CAL_WISH_EDIT, CE_REACH_ALL, "", title);
 	result = wish_put(feed, wish, held, &error, &half);
 	CHECK(result == 1 && error == 0);
 	error = ol_queue_take(account->queue, &taken);
@@ -2793,6 +2812,125 @@ settle_wait(
 			return 0;
 		test_sleep(5U);
 	}
+}
+
+/* A series removed by the service is made anew with its removed day kept out. */
+static void
+test_remake_days(
+	const char *base)
+{
+	static struct daemon daemon;
+	struct account a;
+	struct account b;
+	struct streams streams;
+	struct cf_feed *feed;
+	struct cf_snapshot *held;
+	struct spool spool;
+	struct ol_change change;
+	const struct ol_change *list[1];
+	struct ce_group *shown;
+	struct mj_value *patch;
+	struct mj_value *gone;
+	struct mj_value *event;
+	struct ol_item item;
+	const struct ce_zone *zone;
+	char kind[700];
+	char text[1024];
+	int days[32];
+	uint64_t seq;
+	unsigned marks;
+	unsigned partly;
+	int result;
+	int error;
+	int half;
+
+	/* A weekly series of 5, 12, 19 and 26 January with the 19th removed. */
+	home_make(base, "s3", kind, sizeof(kind));
+	examples_make(kind, &a, &b, &streams);
+	(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"series\",\"id\":\"s\",\"etag\":\"etag-s2\",\"title\":\"Standup\",\"can\":" CAN_ALL ","
+		       "\"start\":" TOKYO("20270105T100000") ",\"end\":" TOKYO("20270105T110000") ","
+		       "\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=4\",\"EXDATE;TZID=Asia/Tokyo:20270119T100000\"]}");
+	item_set(&item, "s", text);
+	account_sync(&a, streams.work, &item, 1U);
+	items_clear(&item, 1U);
+	daemon_start(&daemon, kind);
+	held = feed_open_on(kind, &feed);
+	if (held == NULL)
+		return;
+	running_wait(feed);
+	seq = refuse_item(feed, &a, &held, streams.work, "s", "Mine");
+
+	/* The service removes the series, and the user makes it anew. */
+	memset(&item, 0, sizeof(item));
+	item.id = strdup("s");
+	item.gone = 1;
+	account_sync(&a, streams.work, &item, 1U);
+	items_clear(&item, 1U);
+	result = settle(feed, seq, CF_SETTLE_REMAKE, &held, &error, &half);
+	CHECK(result == 1 && error == 0 && half == 0);
+	spool_read(&a, &spool);
+	CHECK(spool.count == 1U && spool.change[0].op == CE_OP_CREATE);
+	patch = NULL;
+	if (spool.count == 1U) {
+		error = ol_json_parse(spool.change[0].patch, strlen(spool.change[0].patch), &patch);
+		CHECK(error == 0);
+	}
+	event = NULL;
+	gone = NULL;
+	if (patch != NULL)
+		event = mj_get(patch, "event");
+	if (event != NULL)
+		gone = mj_get(event, "gone");
+	CHECK(gone != NULL && gone->type == MJ_ARRAY && gone->child != NULL && gone->child->next == NULL);
+	if (gone != NULL && gone->child != NULL)
+		CHECK(strcmp(gone->child->text, "20270119T100000") == 0);
+
+	/* The series the new change makes has no turn on the 19th. */
+	shown = NULL;
+	marks = 0U;
+	memset(days, 0, sizeof(days));
+	if (patch != NULL) {
+		memset(&change, 0, sizeof(change));
+		change.op = CE_OP_CREATE;
+		change.patch = patch;
+		list[0] = &change;
+		error = ce_overlay(NULL, list, 1U, &shown, &marks);
+		CHECK(error == 0 && shown != NULL);
+	}
+	if (shown != NULL) {
+		zone = ce_zone_named("Asia/Tokyo");
+		partly = 0U;
+		error = ce_group_each(shown, 1798729200, 1801407600, zone, turn_starts, days, &partly);
+		CHECK(error == 0 && partly == 0U);
+	}
+	CHECK(days[5] == 1 && days[12] == 1 && days[19] == 0 && days[26] == 1);
+	ce_group_free(shown);
+	mj_free(patch);
+	spool_clear(&spool);
+	cf_close(feed);
+	cal_model_join(NULL);
+	cf_snapshot_free(held);
+	daemon_stop(&daemon);
+	account_close(&a);
+	account_close(&b);
+}
+
+/* Counts the turns of each day of the month. */
+static int
+turn_starts(
+	void *context,
+	const struct ce_event *event,
+	const struct ce_turn *turn,
+	int64_t end)
+{
+	int *days;
+
+	(void)event;
+	(void)end;
+	days = context;
+	days[turn->clock.day]++;
+
+	return 0;
 }
 
 /* What the user chooses for a refused change: the daemon asked, and its answer. */

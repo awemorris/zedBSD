@@ -62,6 +62,9 @@ void webaudio_graph_render(struct webaudio_graph *graph, float *const *output);
 /* The frames computed so far. */
 uint64_t webaudio_graph_frame(struct webaudio_graph *graph);
 
+/* The nodes the graph holds, its destination among them. */
+uint32_t webaudio_graph_count(struct webaudio_graph *graph);
+
 /* Makes a node, held by the caller until webaudio_node_release. */
 int webaudio_node_create(struct webaudio_graph *graph, const struct webaudio_kind *kind, struct webaudio_node **node);
 void webaudio_node_release(struct webaudio_node *node);
@@ -70,8 +73,5 @@ int webaudio_node_set_channels(struct webaudio_node *node, uint32_t count, enum 
 int webaudio_connect(struct webaudio_node *from, uint32_t output, struct webaudio_node *to, uint32_t input);
 int webaudio_disconnect(struct webaudio_node *from, uint32_t output, struct webaudio_node *to, uint32_t input);
 
-/* Until parameters have schedules: a gain's or a constant source's value, and a constant source's switch. */
-void webaudio_node_set_value(struct webaudio_node *node, float value);
-void webaudio_node_run(struct webaudio_node *node, int running);
 
 #endif

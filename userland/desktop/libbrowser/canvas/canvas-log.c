@@ -29,6 +29,7 @@
 
 #include "canvas/canvas.h"
 #include "base/stats.h"
+#include "paint/shared-image.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -777,6 +778,7 @@ canvas_shown(
 	struct img_bitmap *shown)
 {
 	const struct img_bitmap *pixels;
+	uint32_t *blank;
 	int error;
 
 	/* The frame up to date. */
@@ -784,6 +786,16 @@ canvas_shown(
 	if (error != 0)
 		return error;
 	*shown = *bitmap;
+
+	/* A shared image is read by the GPU renderer only: pixels of its size that show nothing stand for it here. */
+	if (bitmap->shared != NULL) {
+		blank = paint_shared_image_blank(bitmap->shared);
+		if (blank == NULL)
+			return ENOMEM;
+		shown->pixels = blank;
+		shown->shared = NULL;
+		return 0;
+	}
 	if (bitmap->drawn == NULL)
 		return 0;
 

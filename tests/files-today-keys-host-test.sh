@@ -53,7 +53,7 @@ compile stubs "$FILES_FLAGS -Dmain=files_panes_unused_main -Dkl_recent_list=file
 compile test "$FILES_FLAGS -Wdeclaration-after-statement" \
 	tests/files-today-keys-host-test.c
 compile fm "$FILES_FLAGS" \
-	"$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" \
+	"$F/work.c" "$F/read.c" "$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" \
 	"$F/mime.c" "$F/places.c" "$F/cloud-none.c" "$F/devices.c" "$F/mounts.c" \
 	"$F/ui-input.c" "$F/ui-list.c" "$F/ui-scrollbar.c" "$F/ui-field.c" \
 	"$F/rename.c" "$F/ui-widgets.c" "$F/select.c" "$F/ui-overlay.c" \
@@ -73,7 +73,7 @@ compile kl "$UI_FLAGS" \
 	userland/base/libz/checksum.c "$U/libpng/read.c"
 compile tt "$TT_FLAGS" "$U"/libtruetype/*.c
 
-timeout 120 "$CC" $SAN -o "$OUT/files-today-keys-host-test" $OBJECTS -lm || exit 2
+timeout 120 "$CC" $SAN -o "$OUT/files-today-keys-host-test" $OBJECTS -lm -pthread || exit 2
 
 work_dir=$(mktemp -d "$OUT/run.XXXXXX") || exit 2
 FONTS=$U/fonts

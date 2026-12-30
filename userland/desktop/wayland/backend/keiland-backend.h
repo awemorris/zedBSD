@@ -549,6 +549,8 @@ struct kl_backend_audio_state {
 	uint32_t output_id;	/* active media output endpoint id, 0 if none */
 	uint32_t input_id;	/* active media input endpoint id, 0 if none */
 	uint32_t format;	/* active hardware sample encoding (AUDIOD_FORMAT_*) */
+	unsigned captures;	/* the microphone's streams running, whoever made them; 0 where the service does not tell */
+	unsigned monitors;	/* the streams recording what is played; 0 where the service does not tell */
 };
 
 /* What kl_backend_audio_update found changed. */
@@ -558,6 +560,7 @@ struct kl_backend_audio_state {
 #define KL_BACKEND_AUDIO_CHANGED_ROUTE		8U	/* the active media route changed */
 #define KL_BACKEND_AUDIO_CHANGED_FORMATS	16U	/* the supported format list changed */
 #define KL_BACKEND_AUDIO_CHANGED_FORMAT		32U	/* the active hardware format changed */
+#define KL_BACKEND_AUDIO_CHANGED_RECORDING	64U	/* one of the two counts of the running recordings changed */
 
 /*
  * Starts following the volume.  Returns NULL only without memory.

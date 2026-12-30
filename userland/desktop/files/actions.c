@@ -507,7 +507,10 @@ fm_action_new_folder(
 	fm_log("NEWFOLDER path=%s", path);
 	actions_select_after(app, paths, 1);
 	fm_ui_reload(app, fm_ui_tab(app));
-	fm_action_rename_begin(app);
+
+	/* The name is changed at once only where the new folder is listed already: a slow folder's old items are not it. */
+	if (fm_ui_tab(app)->reading == NULL)
+		fm_action_rename_begin(app);
 }
 
 /*

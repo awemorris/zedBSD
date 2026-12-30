@@ -743,6 +743,10 @@ msg	Battery	Batterie
 msg	Charging	En charge
 # userland/desktop/wayland/status-panel.c:1101
 msg	Plugged in	Branché
+# userland/desktop/wayland/status-panel.c:1151
+msg	The microphone is in use	Le microphone est utilisé
+# userland/desktop/wayland/status-panel.c:1155
+msg	The sound of this device is being recorded	Le son de cet appareil est enregistré
 # userland/desktop/wayland/status-panel.c:1184, userland/desktop/wayland/volume.c:717
 msg	Sound	Son
 # userland/desktop/wayland/status-panel.c:1187, userland/desktop/wayland/volume.c:722
