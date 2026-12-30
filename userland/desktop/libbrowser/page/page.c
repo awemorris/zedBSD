@@ -264,6 +264,7 @@ static int page_sheets_anew(void);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
 static void page_viewport_engine(struct page *page);
+static void page_environment_changed(struct page *page);
 static int page_blank_response(const char *location, struct net_response *response);
 static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
@@ -3464,6 +3465,10 @@ page_viewport_publish(
 	page->images_view_width = (double)width / scale;
 	page->images_view_height = (double)height / scale;
 	page->images_view_scale = scale;
+
+	/* Another size makes the layout stale (another scale is noted as a change of the document). */
+	if (width != page->viewport_width || height != page->viewport_height)
+		page_environment_changed(page);
 	page->viewport_width = width;
 	page->viewport_height = height;
 	bind_window_set_viewport_exact(page->window, (int)lround((double)width / scale), (int)lround((double)height / scale),
@@ -3486,6 +3491,18 @@ page_viewport_engine(
 		return;
 	zoom = css_engine_base_zoom(page->css);
 	css_engine_set_viewport(page->css, (float)page->viewport_width / zoom, (float)page->viewport_height / zoom);
+}
+
+/*
+ * Counts a change of what the view shows the page in: the page is laid out again before its boxes answer a script or
+ * are drawn, and the change is a style change event of its own for the transitions.
+ */
+static void
+page_environment_changed(
+	struct page *page)
+{
+	page->environment_generation++;
+	css_motions_generation_advance(page->motions);
 }
 
 /*
@@ -3535,10 +3552,15 @@ page_set_window_fullscreen(
 	struct page *page,
 	int fullscreen)
 {
-	/* As 0 or 1, the window objects' too. */
-	page->window_fullscreen = 0;
+	int mode;
+
+	/* As 0 or 1, the window objects' too; another mode makes the layout stale. */
+	mode = 0;
 	if (fullscreen)
-		page->window_fullscreen = 1;
+		mode = 1;
+	if (mode != page->window_fullscreen)
+		page_environment_changed(page);
+	page->window_fullscreen = mode;
 	bind_window_set_window_fullscreen_tree(page->window, page->window_fullscreen);
 
 	/* The engines made already test the new mode. */
@@ -3558,10 +3580,15 @@ page_set_color_scheme(
 	struct page *page,
 	int dark)
 {
-	/* The scheme as 0 or 1, the window object's too. */
-	page->dark = 0;
+	int scheme;
+
+	/* The scheme as 0 or 1, the window object's too; another scheme makes the layout stale. */
+	scheme = 0;
 	if (dark)
-		page->dark = 1;
+		scheme = 1;
+	if (scheme != page->dark)
+		page_environment_changed(page);
+	page->dark = scheme;
 	bind_window_set_color_scheme(page->window, page->dark);
 
 	/* The engines made already test the new scheme. */
@@ -3586,6 +3613,10 @@ page_set_screen(
 		width = 0;
 		height = 0;
 	}
+
+	/* Another size makes the layout stale. */
+	if (width != page->screen_width || height != page->screen_height)
+		page_environment_changed(page);
 	page->screen_width = width;
 	page->screen_height = height;
 	bind_window_set_screen_tree(page->window, width, height);
@@ -4013,6 +4044,7 @@ page_layout_run(
 	uint32_t old_laid_out_fonts_whole;
 	uint32_t old_gathered;
 	uint32_t old_generation;
+	uint32_t old_environment;
 	uint64_t old_frames;
 	size_t old_iframes;
 	size_t marked_fonts;
@@ -4152,6 +4184,7 @@ page_layout_run(
 
 		/* What the page was laid out with, kept for a verify that fails. */
 		old_generation = page->laid_out_generation;
+		old_environment = page->laid_out_environment;
 		old_frames = page->laid_out_frames;
 		old_iframes = page->laid_out_iframes;
 		old_transition = page->laid_out_transition;
@@ -4168,6 +4201,7 @@ page_layout_run(
 		page->laid_out_auto = page->auto_generation;
 		page->laid_out_gathered = page->gathered;
 		page->laid_out_generation = page_generation(page);
+		page->laid_out_environment = page->environment_generation;
 		page->laid_out_frames = frames;
 		page->laid_out_iframes = iframes;
 		page->laid_out_transition = page->transition_generation;
@@ -4216,6 +4250,7 @@ page_layout_run(
 				page->laid_out_auto = old_laid_out_auto;
 				page->laid_out_gathered = old_gathered;
 				page->laid_out_generation = old_generation;
+				page->laid_out_environment = old_environment;
 				page->laid_out_frames = old_frames;
 				page->laid_out_iframes = old_iframes;
 				page->laid_out_transition = old_transition;
@@ -4304,6 +4339,7 @@ page_layout_run(
 	page->laid_out_shape = shape;
 	page->laid_out_scale = page->device_scale;
 	page->laid_out_generation = page_generation(page);
+	page->laid_out_environment = page->environment_generation;
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
 	page_frames_fonts_unpainted(page, page->document, &page->layout);
 	page_styles_settle(page);
@@ -13902,7 +13938,7 @@ page_load_xml(
 		return 0;
 
 	/* The document is parsed: the deferred and async scripts, the load events and the style sheets follow, as after an HTML parse. */
-	error = bind_window_update_ready_state(page->window, "interactive");
+	error = page_tell_interactive(page);
 	if (error != 0)
 		return error;
 
