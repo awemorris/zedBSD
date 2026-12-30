@@ -218,7 +218,10 @@ enum se_event_type {
  * One input: where the pointer is, which button or key, the modifiers
  * held, and a menu's action; a scroll's source and the compositor's time
  * of it (axis_ms, milliseconds: the touch pad's moves keep their own
- * spacing however late they are read).  serial is the compositor's serial of a
+ * spacing however late they are read).  A wheel's scroll is in scroll
+ * (whole units); a touch pad's fingers moved by distance (units, with its
+ * fraction, 0 for fingers that have come to the pad and not moved), and
+ * scroll is its whole part.  serial is the compositor's serial of a
  * button press.  touch is 1 for the pointer's moves and presses a finger
  * on the touch screen made (a drag of the finger scrolls a pane).
  */
@@ -232,6 +235,7 @@ struct se_event {
 	/* A key press that is a held key's repeat. */
 	int repeat;
 	int scroll;
+	double distance;
 	uint32_t key;
 	uint32_t modifiers;
 	uint32_t serial;

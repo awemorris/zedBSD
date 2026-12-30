@@ -3568,6 +3568,7 @@ run_touch_round(void)
 	int cancelled;
 
 	/* The screen's view, and the fingers' events (whether one is a cancel: what it ends opens no menu). */
+	run_touch.scale = run_window.scale;
 	terminal_touch_layout(&run_touch, run_screen, run_font.cell_height, run_screen->history_count,
 			      run_screen->rows * run_font.cell_height, run_screen->view, run_screen->view_offset);
 	cancelled = 0;
