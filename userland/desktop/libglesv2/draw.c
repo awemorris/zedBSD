@@ -39,6 +39,9 @@
 #define DRAW_ARRAYS_WORDS	4U
 #define DRAW_ELEMENTS_WORDS	5U
 
+/* The dynamic states of a pipeline that rasterizes nothing: those before the fragments, which come first in the list. */
+#define DRAW_STATES_BEFORE_FRAGMENTS	4U
+
 /*
  * The largest stride of a vertex buffer binding point and the largest
  * offset of an attribute in its elements (GL_MAX_VERTEX_ATTRIB_STRIDE and
@@ -3645,6 +3648,13 @@ draw_pipeline(
 		stages[last_stage].module = zero_module;
 	}
 
+	/* Nothing rasterized runs no fragment shader (Vulkan takes none in such a pipeline). */
+	if (raster->discard) {
+		stage_count--;
+		for (index = 1U; index < stage_count; index++)
+			stages[index] = stages[index + 1U];
+	}
+
 	/* One binding per attribute at its rate (per vertex or per instance), the attribute at offset 0 of it. */
 	memset(bindings, 0, sizeof(bindings));
 	memset(attributes, 0, sizeof(attributes));
@@ -3765,6 +3775,8 @@ draw_pipeline(
 	memset(&dynamic, 0, sizeof(dynamic));
 	dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
 	dynamic.dynamicStateCount = sizeof(dynamic_states) / sizeof(dynamic_states[0]);
+	if (raster->discard)
+		dynamic.dynamicStateCount = DRAW_STATES_BEFORE_FRAGMENTS;
 	dynamic.pDynamicStates = dynamic_states;
 
 	/* The pipeline. */
@@ -4439,8 +4451,14 @@ draw_dynamic(
 	/* Lines are one pixel wide (the device is made without wide lines). */
 	vkCmdSetLineWidth(target->command, 1.0f);
 
-	/* The polygon offset, the blend colour, and the stencil values of both faces. */
+	/* The polygon offset. */
 	vkCmdSetDepthBias(target->command, state->polygon_units, 0.0f, state->polygon_factor);
+
+	/* A discarding pipeline has no fragment state, so none of it is set (the next draw that rasterizes sets it). */
+	if (state->rasterizer_discard)
+		return;
+
+	/* The blend colour, and the stencil values of both faces. */
 	vkCmdSetBlendConstants(target->command, state->blend_color);
 	vkCmdSetStencilCompareMask(target->command, VK_STENCIL_FACE_FRONT_BIT, state->stencil_value_mask[0]);
 	vkCmdSetStencilCompareMask(target->command, VK_STENCIL_FACE_BACK_BIT, state->stencil_value_mask[1]);

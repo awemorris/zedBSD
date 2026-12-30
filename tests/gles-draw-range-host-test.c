@@ -102,6 +102,7 @@ static void test_divisors(void);
 static void test_indices(void);
 static void test_mapped(void);
 static void test_capture(void);
+static void test_discard(void);
 
 /*
  * Runs every case and reports whether all passed.
@@ -126,6 +127,7 @@ main(void)
 	test_indices();
 	test_mapped();
 	test_capture();
+	test_discard();
 	session_close(&session);
 
 	/* A case that failed fails the run. */
@@ -637,6 +639,74 @@ test_capture(void)
 
 	/* The end. */
 	glDeleteBuffers(1, &captured);
+	glDeleteBuffers(1, &vertices);
+	glDeleteProgram(program);
+}
+
+/* A draw that discards draws nothing, and the next one that rasterizes uses the blend colour and stencil values set meanwhile. */
+static void
+test_discard(void)
+{
+	GLuint program;
+	GLuint vertices;
+	GLuint stencil;
+	GLenum error;
+	int held;
+
+	/* The plain program with a white tint, so that the picture is the blend colour. */
+	plain_setup(&program, &vertices);
+	glVertexAttrib4f(TINT, 1.0f, 1.0f, 1.0f, 1.0f);
+
+	/* A stencil of 5, which the test wants. */
+	glGenRenderbuffers(1, &stencil);
+	glBindRenderbuffer(GL_RENDERBUFFER, stencil);
+	glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, SIDE, SIDE);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, stencil);
+	glClearStencil(5);
+	glClear(GL_STENCIL_BUFFER_BIT);
+	glEnable(GL_STENCIL_TEST);
+	glStencilFunc(GL_EQUAL, 5, 0xffU);
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_CONSTANT_COLOR, GL_ZERO);
+	glBlendColor(0.0f, 1.0f, 0.0f, 1.0f);
+	clear_red();
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	check("a draw with a blend colour and a stencil test draws", drew_green());
+
+	/* Discarding, the same draw leaves the picture. */
+	clear_red();
+	glEnable(GL_RASTERIZER_DISCARD);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	error = glGetError();
+	held = pixel_is(255, 0);
+	check("a discarding draw leaves the picture without an error", error == GL_NO_ERROR && held);
+
+	/* New values given while discarding, then a draw with each discarding setting again. */
+	glBlendColor(1.0f, 1.0f, 0.0f, 1.0f);
+	glStencilFunc(GL_EQUAL, 7, 0xffU);
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	glDisable(GL_RASTERIZER_DISCARD);
+	glClearStencil(7);
+	glClear(GL_STENCIL_BUFFER_BIT);
+	clear_red();
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	error = glGetError();
+	held = pixel_is(255, 255);
+	check("the draw after discarding uses the new blend colour and stencil values", error == GL_NO_ERROR && held);
+
+	/* The stencil test is still the one deciding. */
+	glStencilFunc(GL_EQUAL, 3, 0xffU);
+	clear_red();
+	glDrawArrays(GL_TRIANGLES, 0, 3);
+	error = glGetError();
+	held = pixel_is(255, 0);
+	check("a stencil value that differs draws nothing", error == GL_NO_ERROR && held);
+
+	/* The end. */
+	glDisable(GL_STENCIL_TEST);
+	glDisable(GL_BLEND);
+	glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0U);
+	glDeleteRenderbuffers(1, &stencil);
 	glDeleteBuffers(1, &vertices);
 	glDeleteProgram(program);
 }
