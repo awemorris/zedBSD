@@ -421,6 +421,8 @@ live_thread_run(
 	uint32_t wait;
 
 	(void)argument;
+
+	/* The lock is held but while a quantum is computed, a live taken apart, or the thread sleeps. */
 	(void)wb_static_mutex_lock(&live_lock);
 
 	/* One walk after another, as long as the process. */
@@ -431,6 +433,7 @@ live_thread_run(
 		if (live_stirred)
 			continue;
 
+		/* Sleeps until the soonest live needs a turn, or for good when none does. */
 		if (wait == LIVE_WAIT_NONE) {
 			wb_cond_wait(&live_wake, &live_lock.mutex);
 		} else {
@@ -467,6 +470,7 @@ live_turns(
 			continue;
 		}
 
+		/* Gives it its turn and keeps the soonest wait asked. */
 		now = wb_os_monotonic_ns();
 		one = live_turn(live, now);
 		if (one < wait)
@@ -485,6 +489,7 @@ live_unlink(
 {
 	struct webaudio_live **link;
 
+	/* Finds the link that names it and passes over it. */
 	link = &live_list;
 	while (*link != NULL && *link != live)
 		link = &(*link)->next;
@@ -762,6 +767,7 @@ live_compute(
 	float *planes[2];
 	int ended;
 
+	/* The graph writes its two channels into the live's arrays. */
 	planes[0] = live->left;
 	planes[1] = live->right;
 
