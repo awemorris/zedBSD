@@ -7,8 +7,9 @@
 
 /*
  * The mount of one account: the kernel's requests answered from the visible
- * tree and the local store (mount-read.c), and the callbacks the store needs
- * from the change queue.
+ * tree and the local store (mount-read.c), the writing requests and the
+ * settling of writes (mount-write.c), and the callbacks the store needs from
+ * the change queue.
  */
 
 #ifndef CLOUDSYNC_MOUNT_H
@@ -45,6 +46,7 @@ struct cl_open {
 	uint64_t size;
 	struct cl_ranges ranges;
 	int written;			/* k/w may say this file: it is to be settled at RELEASE */
+	int unused;			/* emptied by an OPEN that truncated; stays 1 only when no program had it */
 	int unsound;			/* the bytes did not have the version's hash */
 	int gone;			/* a request to this mount took its name away; the writing part sets it */
 	unsigned users;			/* threads of fetch that work with it; freed when 0 and released */
@@ -54,9 +56,11 @@ struct cl_open {
 };
 
 int cl_mount_new(struct cl_account *account, struct cl_mount **mount);	/* after cl_account_open, before cl_account_attach: sets the account's hooks */
-void cl_mount_free(struct cl_mount *mount);
+void cl_mount_free(struct cl_mount *mount);					/* before cl_store_close: it ends the thread that settles writes */
 const struct userfs_operations *cl_mount_operations(void);		/* their context is the cl_mount */
 void cl_mount_serving(struct cl_mount *mount, struct userfs_session *session, struct cl_fetch *fetch);	/* before the first userfs_session_serve */
 void cl_mount_store_options(struct cl_account *account, struct cl_store_options *options);	/* hash, lock, unlock, last, add, context; the rest is the caller's */
+int cl_mount_settle(struct cl_mount *mount, uint64_t file);		/* the one way to finish a write: 0 done or nothing to do, EBUSY open, else why it failed */
+void cl_mount_settle_all(struct cl_mount *mount);			/* what recover found and what failed before, on the mount's own thread */
 
 #endif
