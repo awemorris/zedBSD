@@ -2682,10 +2682,12 @@ prelude_scroll_fragment(
 
 /*
  * Dispatches an event the browser fires (it is trusted) at a target: the type the event must have is the string a caller passed, or
- * (when ascii is not NULL) that text.  Whether no listener canceled it is the result.
+ * (when ascii is not NULL) that text.  Whether no listener canceled it is the result.  The caller, which gives its
+ * cover, uses no cell of its own after it that is in no root or pin.
  */
 static int
 prelude_fire_event(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	vm_value target,
 	vm_value event_value,
@@ -2731,7 +2733,7 @@ prelude_fire_event(
 
 	/* The browser's event is trusted. */
 	event->trusted = 1;
-	status = bind_dispatch(window, target, event_value, &canceled);
+	status = bind_dispatch_covered(cover, window, target, event_value, &canceled);
 	if (status != 0)
 		return status;
 
@@ -2759,7 +2761,7 @@ bind_prelude_fire(
 
 	/* The event, checked as one of the prelude's. */
 	kept = VM_VALUE_TRUE;
-	status = prelude_fire_event(realm, target, event, VM_VALUE_UNDEFINED, type, &kept);
+	status = prelude_fire_event(VM_COVER_NONE, realm, target, event, VM_VALUE_UNDEFINED, type, &kept);
 	*canceled = kept == VM_VALUE_FALSE;
 
 	/* Gives the slots back. */
@@ -2777,9 +2779,19 @@ prelude_fire(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
+	int status;
+
 	UNUSED_PARAMETER(this_value);
 
-	return prelude_fire_event(realm, js_argument(args, count, 0), js_argument(args, count, 1), js_argument(args, count, 2), NULL, result);
+	/* The dispatch, after which nothing here uses a cell. */
+	cover = vm_cover_native(realm, prelude_fire);
+	status = prelude_fire_event(cover, realm, js_argument(args, count, 0), js_argument(args, count, 1), js_argument(args, count, 2), NULL, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: whether no listener canceled it. */
+	return 0;
 }
 
 /* pressExtends(node): whether a press with shift is moving the focus to this node. */
@@ -4081,7 +4093,7 @@ prelude_fire_form_data(
 	/* The mark as it was, set for the dispatch and put back after it. */
 	marked = form->constructing_entry_list;
 	form->constructing_entry_list = 1;
-	status = prelude_fire_event(realm, js_argument(args, count, 0), js_argument(args, count, 1), VM_VALUE_UNDEFINED, "formdata", result);
+	status = prelude_fire_event(VM_COVER_NONE, realm, js_argument(args, count, 0), js_argument(args, count, 1), VM_VALUE_UNDEFINED, "formdata", result);
 	form->constructing_entry_list = marked;
 	return status;
 }

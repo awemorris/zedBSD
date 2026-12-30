@@ -16,6 +16,8 @@
   // An offline context computes on a thread of the engine's: from startRendering until its end was told, the group
   // that started it holds its record in busy under the context's number, and the engine's news (__news) become tasks
   // that end its sources, stop it, settle the promises and fire the events.
+  // decodeAudioData takes the ArrayBuffer's bytes and has them decoded on a parse thread (webaudio/decode.h); the
+  // engine's news (__decoded) becomes a task that makes the AudioBuffer and settles the promise and the callbacks.
   // An AudioContext plays in real time (webaudio/live.h).  It is 'suspended' until it may run: not closed, asked to
   // play (suspend() and resume() say so) and touched by the user, which only the constructor, resume() and a
   // source's start() look at.  Its state, the promises of the call and statechange come together in one task, the event
@@ -34,6 +36,9 @@
 
   // The offline contexts this group computes, by the engine's number of each.
   var busy = create(null);
+
+  // What each decodeAudioData of this group waits for, by the engine's number of the decoding.
+  var decodings = create(null);
 
   // The most AudioContexts a page has open at once, and the latency hints there are (AudioContextLatencyCategory).
   var MOST_PLAYING = 32;
@@ -354,7 +359,7 @@
     var destination, node;
     keep(object, offline ? 'OfflineAudioContext' : 'AudioContext', context);
     destination = create(host.prototype('AudioDestinationNode'));
-    node = keepNode(destination, 'AudioDestinationNode', context, host.contextDestination(handle), 'destination', 1, 0);
+    node = keepNode(destination, 'AudioDestinationNode', context, host.contextDestination(handle), 'destination', 1, 1);
     node.count = asked.channels;
     node.mode = 'explicit';
     context.destination = destination;
@@ -812,6 +817,69 @@
     host.bufferCopy(buffer.handle, channel, array, from, toBuffer);
   }
 
+  // ---- decodeAudioData.
+
+  // A callback of decodeAudioData: a function, or nothing.
+  function callbackOf(value, number, told) {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value !== 'function') throw new TypeError(`${told}parameter ${number} is not of type 'Function'.`);
+    return value;
+  }
+
+  // context.decodeAudioData(audioData, success, failure): the bytes are taken at once, which detaches the buffer, and
+  // decoded on a thread of the engine's; the promise and the callbacks hear of the end in a task.
+  function decodeAudioData(receiver, given, data, success, failure) {
+    return new support.Promise(function (resolve, reject) {
+      var told = "Failed to execute 'decodeAudioData' on 'BaseAudioContext': ";
+      var context = need(receiver, 'context');
+      var waiting, number, error;
+      needArguments(given, 1, told);
+      waiting = {
+        __proto__: null,
+        resolve: resolve,
+        reject: reject,
+        success: callbackOf(success, 2, told),
+        failure: callbackOf(failure, 3, told),
+        by: support.incumbent()
+      };
+      if (!context.attached()) throw host.domException('InvalidStateError', `${told}The document is not fully active.`);
+      number = host.decodeStart(context.rate, data);
+      if (number < 0) throw new TypeError(`${told}parameter 1 is not of type 'ArrayBuffer'.`);
+      if (number === 0) {
+        error = host.domException('DataCloneError', `${told}Cannot decode detached ArrayBuffer`);
+        reject(error);
+        if (waiting.failure !== undefined) support.post(function () { support.callAs(waiting.by, waiting.failure, undefined, error); });
+        return;
+      }
+      decodings[number] = waiting;
+    });
+  }
+
+  // The task of a decoding that ended: the buffer it came to, or an EncodingError; the promise, then the callback.
+  function decoded(number) {
+    var waiting = decodings[number];
+    var handle, object, error;
+    if (waiting === undefined) return;
+    handle = host.decodeTake(number);
+    if (handle === undefined) return;
+    delete decodings[number];
+    if (handle === null) {
+      error = host.domException('EncodingError', "Failed to execute 'decodeAudioData' on 'BaseAudioContext': Unable to decode audio data");
+      waiting.reject(error);
+      if (waiting.failure !== undefined) support.callAs(waiting.by, waiting.failure, undefined, error);
+      return;
+    }
+    object = create(host.prototype('AudioBuffer'));
+    keepBuffer(object, handle, {
+      __proto__: null,
+      rate: host.bufferInfo(handle, 0),
+      channels: host.bufferInfo(handle, 1),
+      length: host.bufferInfo(handle, 2)
+    });
+    waiting.resolve(object);
+    if (waiting.success !== undefined) support.callAs(waiting.by, waiting.success, undefined, object);
+  }
+
   // ---- Offline rendering.
 
   // Tells a context's object of an event of a type.
@@ -1170,6 +1238,10 @@
       var context = busy[number];
       if (context !== undefined) support.post(function () { deliver(context, bits); });
     },
+    // The engine's news that the decoding of a number is done, told on the page's thread; a task takes what it came to.
+    __decoded: function (number) {
+      if (decodings[number] !== undefined) support.post(function () { decoded(number); });
+    },
     AudioParam: {
       get_value: function (receiver) {
         var param = need(receiver, 'param');
@@ -1267,6 +1339,9 @@
       get_renderQuantumSize: function (receiver) {
         need(receiver, 'context');
         return 128;
+      },
+      decodeAudioData: function (receiver, data, success, failure) {
+        return decodeAudioData(receiver, arguments.length - 1, data, success, failure);
       }
     },
     AudioContext: {

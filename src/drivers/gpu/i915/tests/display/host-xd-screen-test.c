@@ -16,7 +16,9 @@
  * highest, another voltage level, the QGV point, the sinks the plan does
  * not drive, a link too slow), an HDMI sink's link
  * and WRPLL on DDI B, an external DisplayPort sink's link on a Type-C
- * port with a branch's limits, and Tiger Lake's pixel rate rule; the
+ * port with a branch's limits, and Tiger Lake's pixel rate rule; the CD
+ * clock one pipe needs at each step, the CD clock and level another pipe
+ * needs and a running one that is enough; the
  * light's and the dark's order of steps, what a failed step skips, the
  * undo of a failed light, and a dark retained when its stop is not
  * confirmed; an update that must land in one frame (the evasion window,
@@ -41,6 +43,7 @@
 #include <uapi/errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 /* The devices the checks describe: the 5330's Alder Lake-P and a Tiger Lake. */
@@ -143,6 +146,10 @@ static void i915_xd_screen_test_sinks(void);
 static void i915_xd_screen_test_hdmi(void);
 static void i915_xd_screen_test_dp(void);
 static void i915_xd_screen_test_tgl(void);
+static void i915_xd_screen_test_clock(void);
+static void i915_xd_screen_test_clock_need(void);
+static void i915_xd_screen_test_clock_input(struct i915_xd_plan_input *input, const struct i915_xd_platform *platform, const struct i915_display_mode *mode);
+static void i915_xd_screen_test_clock_same(const struct i915_xd_plan_input *base);
 
 /*
  * Runs every check of the plan and reports.
@@ -160,6 +167,7 @@ main(void)
 	i915_xd_screen_test_hdmi();
 	i915_xd_screen_test_dp();
 	i915_xd_screen_test_tgl();
+	i915_xd_screen_test_clock();
 	i915_xd_screen_test_sequencer();
 	i915_xd_screen_test_update();
 	i915_xd_screen_test_flips();
@@ -561,6 +569,164 @@ i915_xd_screen_test_tgl(void)
 	(void)drv_i915_xd_screen_plan(&input, &plan);
 	i915_host_check(plan.min_cdclk_khz == 140800U && plan.cdclk_khz >= 140800U, "tgl: needs the pixel rate itself");
 	i915_host_check(plan.refused == I915_XD_PLAN_CDCLK, "tgl: the running 179.2 MHz is not a Tiger Lake step: another CD clock");
+}
+
+/* The CD clock another pipe needs, and a running CD clock that is enough. */
+static void
+i915_xd_screen_test_clock(void)
+{
+	const struct i915_xd_platform *tgl;
+	const struct i915_xd_platform *adlp;
+	struct i915_xd_plan_input input;
+	struct i915_display_mode mode;
+	struct i915_xd_plan plan;
+	unsigned refused;
+
+	/* The two descriptions. */
+	tgl = i915_xd_screen_test_platform(I915_XD_SCREEN_TEST_TGL, I915_XD_SCREEN_TEST_TGL_REVID);
+	adlp = i915_xd_screen_test_platform(I915_XD_SCREEN_TEST_ADLP, I915_XD_SCREEN_TEST_ADLP_REVID);
+	i915_host_check(tgl != NULL && adlp != NULL, "clock: the two descriptions");
+	if (tgl == NULL || adlp == NULL)
+		return;
+
+	/* The step, the VCO and the level of each pixel clock alone. */
+	i915_xd_screen_test_clock_need();
+
+	/* A floor above the running step is another CD clock. */
+	i915_xd_screen_test_mode(&mode, 148500);
+	i915_xd_screen_test_clock_input(&input, tgl, &mode);
+	input.clock_floor_khz = 307200U;
+	refused = drv_i915_xd_screen_plan(&input, &plan);
+	i915_host_check(refused == I915_XD_PLAN_CDCLK && plan.cdclk_khz == 307200U && plan.vco_khz == 614400U, "clock: a floor of 307.2 MHz over a running 172.8 MHz asks for 307.2 MHz");
+
+	/* The floor's step running: taken. */
+	input.cdclk.cdclk_khz = 307200U;
+	input.cdclk.vco_khz = 614400U;
+	refused = drv_i915_xd_screen_plan(&input, &plan);
+	i915_host_check(refused == I915_XD_PLAN_OK, "clock: the floor's step running is accepted");
+
+	/* A step higher than the need: refused unless it may be taken as it is. */
+	input.clock_floor_khz = 0U;
+	refused = drv_i915_xd_screen_plan(&input, &plan);
+	i915_host_check(refused == I915_XD_PLAN_CDCLK, "clock: a higher running step is another CD clock");
+	input.clock_at_least = 1;
+	refused = drv_i915_xd_screen_plan(&input, &plan);
+	i915_host_check(refused == I915_XD_PLAN_OK && plan.cdclk_khz == 307200U && plan.vco_khz == 614400U, "clock: a higher running step that is enough is taken");
+
+	/* A running step that is not enough. */
+	i915_xd_screen_test_mode(&mode, 241500);
+	i915_xd_screen_test_clock_input(&input, tgl, &mode);
+	input.clock_at_least = 1;
+	refused = drv_i915_xd_screen_plan(&input, &plan);
+	i915_host_check(refused == I915_XD_PLAN_CDCLK && plan.cdclk_khz == 307200U, "clock: a running step below the need is refused");
+
+	/* A floor of the voltage level alone. */
+	i915_xd_screen_test_mode(&mode, 148500);
+	i915_xd_screen_test_clock_input(&input, adlp, &mode);
+	input.clock_floor_level = 2U;
+	refused = drv_i915_xd_screen_plan(&input, &plan);
+	i915_host_check(refused == I915_XD_PLAN_VOLTAGE && plan.voltage == 2U, "clock: a floor level 2 over a running level 0 asks for level 2");
+	input.cdclk.voltage = 2U;
+	refused = drv_i915_xd_screen_plan(&input, &plan);
+	i915_host_check(refused == I915_XD_PLAN_OK, "clock: the floor's level running is accepted");
+
+	/* A PLL that is off is never enough. */
+	i915_xd_screen_test_clock_input(&input, adlp, &mode);
+	input.clock_at_least = 1;
+	input.cdclk.vco_khz = 0U;
+	input.cdclk.cdclk_khz = 19200U;
+	refused = drv_i915_xd_screen_plan(&input, &plan);
+	i915_host_check(refused == I915_XD_PLAN_CDCLK, "clock: a PLL that is off is not taken");
+
+	/* A floor the plan reaches by itself changes nothing. */
+	i915_xd_screen_test_clock_input(&input, adlp, &mode);
+	i915_xd_screen_test_clock_same(&input);
+	i915_xd_screen_test_clock_input(&input, tgl, &mode);
+	i915_xd_screen_test_clock_same(&input);
+}
+
+/* The CD clock one pipe needs, against the numbers of the plan before the floor. */
+static void
+i915_xd_screen_test_clock_need(void)
+{
+	static const uint32_t pixels[5] = { 148500U, 241500U, 297000U, 533250U, 594000U };
+	static const uint32_t tgl_step[5] = { 172800U, 307200U, 307200U, 556800U, 652800U };
+	static const uint32_t tgl_vco[5] = { 345600U, 614400U, 614400U, 1113600U, 1305600U };
+	static const uint8_t tgl_level[5] = { 0U, 0U, 0U, 2U, 3U };
+	static const uint32_t adlp_step[5] = { 179200U, 179200U, 179200U, 307200U, 307200U };
+	static const uint32_t adlp_vco[5] = { 537600U, 537600U, 537600U, 614400U, 614400U };
+	static const uint8_t adlp_level[5] = { 0U, 0U, 0U, 0U, 0U };
+	const struct i915_xd_platform *tgl;
+	const struct i915_xd_platform *adlp;
+	struct i915_xd_clock_need need;
+	struct i915_xd_plan_input input;
+	struct i915_display_mode mode;
+	unsigned index;
+	unsigned refused;
+	char what[128];
+
+	/* The two descriptions. */
+	tgl = i915_xd_screen_test_platform(I915_XD_SCREEN_TEST_TGL, I915_XD_SCREEN_TEST_TGL_REVID);
+	adlp = i915_xd_screen_test_platform(I915_XD_SCREEN_TEST_ADLP, I915_XD_SCREEN_TEST_ADLP_REVID);
+	if (tgl == NULL || adlp == NULL)
+		return;
+
+	/* Each pixel clock on Tiger Lake and Alder Lake-P, on an HBR2 link. */
+	for (index = 0U; index < 5U; index++) {
+		i915_xd_screen_test_mode(&mode, (int)pixels[index]);
+
+		i915_xd_screen_test_clock_input(&input, tgl, &mode);
+		memset(&need, 0, sizeof(need));
+		refused = drv_i915_xd_screen_clock_need(tgl, &input.cdclk, 652800U, pixels[index], 4U, 540000U, &need);
+		(void)snprintf(what, sizeof(what), "clock: tgl %u kHz: step %u, VCO %u, level %u", pixels[index], need.step_khz, need.vco_khz, (unsigned)need.level);
+		i915_host_check(refused == I915_XD_PLAN_OK && need.step_khz == tgl_step[index] && need.vco_khz == tgl_vco[index] && need.level == tgl_level[index], what);
+
+		i915_xd_screen_test_clock_input(&input, adlp, &mode);
+		memset(&need, 0, sizeof(need));
+		refused = drv_i915_xd_screen_clock_need(adlp, &input.cdclk, 652800U, pixels[index], 4U, 540000U, &need);
+		(void)snprintf(what, sizeof(what), "clock: adl-p %u kHz: step %u, VCO %u, level %u", pixels[index], need.step_khz, need.vco_khz, (unsigned)need.level);
+		i915_host_check(refused == I915_XD_PLAN_OK && need.step_khz == adlp_step[index] && need.vco_khz == adlp_vco[index] && need.level == adlp_level[index], what);
+	}
+}
+
+/* The 5330's panel input on an HBR2 sink, with the CD clock the platform's start leaves. */
+static void
+i915_xd_screen_test_clock_input(
+	struct i915_xd_plan_input *input,
+	const struct i915_xd_platform *platform,
+	const struct i915_display_mode *mode)
+{
+	/* The panel's input on an HBR2 sink. */
+	i915_xd_screen_test_panel_input(input, platform, mode);
+	input->sink.rate_code = 0x14U;
+
+	/* Tiger Lake's lowest step; the panel input already has Alder Lake-P's. */
+	if (platform->display_ver == 12U) {
+		input->cdclk.vco_khz = 345600U;
+		input->cdclk.cdclk_khz = 172800U;
+	}
+}
+
+/* A floor at the plan's own step and level leaves the plan as it is, byte for byte. */
+static void
+i915_xd_screen_test_clock_same(
+	const struct i915_xd_plan_input *base)
+{
+	struct i915_xd_plan_input input;
+	struct i915_xd_plan without;
+	struct i915_xd_plan with;
+
+	/* The plan without a floor. */
+	input = *base;
+	memset(&without, 0, sizeof(without));
+	(void)drv_i915_xd_screen_plan(&input, &without);
+
+	/* The plan with a floor at its own step and level. */
+	input.clock_floor_khz = without.cdclk_khz;
+	input.clock_floor_level = without.voltage;
+	memset(&with, 0, sizeof(with));
+	(void)drv_i915_xd_screen_plan(&input, &with);
+	i915_host_check(without.cdclk_khz != 0U && memcmp(&without, &with, sizeof(with)) == 0, "clock: a floor at the plan's own step and level changes nothing");
 }
 
 /* An update that must land in one frame, against the backend above. */
