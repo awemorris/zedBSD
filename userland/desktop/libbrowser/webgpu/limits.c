@@ -120,6 +120,7 @@ webgpu_limit_get(
 	if (info == NULL)
 		return 0;
 
+	/* The member at the place the row names. */
 	place = (const unsigned char *)limits + info->place;
 
 	/* A wide limit is read whole, a narrow one is 32 bits. */
@@ -153,6 +154,7 @@ webgpu_limit_set(
 	if (info == NULL)
 		return;
 
+	/* The member at the place the row names. */
 	place = (unsigned char *)limits + info->place;
 
 	/* A wide limit is written whole. */
@@ -202,6 +204,7 @@ webgpu_limit_request(
 		return EINVAL;
 	}
 
+	/* What the adapter gives and what the device has so far. */
 	info = &webgpu_limit_table[index];
 	offered = webgpu_limit_get(adapter, index);
 	current = webgpu_limit_get(limits, index);

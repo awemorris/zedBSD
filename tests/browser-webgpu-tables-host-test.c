@@ -1675,7 +1675,7 @@ check_extreme_layout(void)
 	int fits;
 	int error;
 
-	/* 6 offsets, 6 buffers, and 4 values of each of the 6 other numbers. */
+	/* 6 offsets, 6 buffers, 4 values of each of 6 other numbers, both kinds of alignment and of block. */
 	count = 6U * 6U * 4096U * 2U * 2U;
 	for (index = 0; index < count; index++) {
 		value = index;

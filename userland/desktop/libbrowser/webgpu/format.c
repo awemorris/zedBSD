@@ -316,6 +316,7 @@ webgpu_format_float32(
 	    format == WEBGPU_FORMAT_RGBA32FLOAT)
 		return 1;
 
+	/* Not one of them. */
 	return 0;
 }
 
@@ -346,5 +347,6 @@ webgpu_format_core_multisample(
 		break;
 	}
 
+	/* Both kinds of device multisample it, or neither does. */
 	return 0;
 }

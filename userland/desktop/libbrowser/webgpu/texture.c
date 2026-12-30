@@ -183,6 +183,7 @@ webgpu_level_size(
 	if (shape->dimension == WEBGPU_DIMENSION_3D)
 		size->layers = webgpu_level_length(shape->size.layers, level);
 
+	/* The logical size is asked for. */
 	if (physical == 0)
 		return;
 
@@ -344,6 +345,7 @@ webgpu_copy_layout_check(
 		return EINVAL;
 	}
 
+	/* The copy counted in blocks. */
 	blocks_wide = size->width / block_width;
 	blocks_high = size->height / block_height;
 
@@ -654,6 +656,7 @@ webgpu_texture_usage_check(
 	const struct webgpu_format_info *info;
 	uint32_t abilities;
 
+	/* Finds what the format can do on the device. */
 	info = webgpu_format_info(shape->format);
 	abilities = webgpu_format_abilities(shape->format, features);
 
@@ -688,6 +691,7 @@ webgpu_texture_view_formats_check(
 	int allowed;
 	int views;
 
+	/* The texture's own format is named in the refusals. */
 	info = webgpu_format_info(shape->format);
 
 	/* Each must be usable and differ from the texture's by -srgb at most. */
@@ -801,6 +805,7 @@ webgpu_view_format_check(
 	enum webgpu_format expected;
 	uint32_t index;
 
+	/* The aspects the texture's format holds. */
 	info = webgpu_format_info(texture->format);
 
 	/* The aspect must be one the format holds. */
@@ -814,6 +819,7 @@ webgpu_view_format_check(
 		return EINVAL;
 	}
 
+	/* A format there is not cannot be viewed in. */
 	view_info = webgpu_format_info(view->format);
 	if (view_info == NULL) {
 		snprintf(text, room, "the view format is unknown");
@@ -986,6 +992,7 @@ webgpu_view_usage_check(
 		return EINVAL;
 	}
 
+	/* Finds what the view's format can do on the device. */
 	info = webgpu_format_info(view->format);
 	abilities = webgpu_format_abilities(view->format, features);
 
