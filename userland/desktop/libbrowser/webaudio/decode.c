@@ -198,6 +198,8 @@ decode_rate(
 	double rate,
 	double *kept)
 {
+	double nearest;
+
 	/* A context outside what libmedia converts to gets the nearest it does, and the buffer says so. */
 	if (!(rate >= (double)DECODE_RATE_LEAST)) {
 		*kept = (double)DECODE_RATE_LEAST;
@@ -210,7 +212,8 @@ decode_rate(
 
 	/* Succeeded: the context's own rate, converted to as a whole number. */
 	*kept = rate;
-	return (uint32_t)floor(rate + 0.5);
+	nearest = floor(rate + 0.5);
+	return (uint32_t)nearest;
 }
 
 /* Finds the first sound track of a file: 1 with its index, or 0. */
