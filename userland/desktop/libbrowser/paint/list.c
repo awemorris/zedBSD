@@ -14359,7 +14359,10 @@ list_text_run(
 		}
 	}
 
-	/* Sets each glyph at the pen, which moves by its advance (the characters a glyph covers draw none of their own). */
+	/*
+	 * Sets each glyph at the pen, which moves by its advance (the characters a glyph covers draw none of their own).  An
+	 * opening mark that heads the line stays whole, whatever ends the line before it.
+	 */
 	letter = (layout_unit)font->letter;
 	count = 0;
 	pen = 0;
@@ -14368,6 +14371,7 @@ list_text_run(
 	inks = 0;
 	hidden = 0;
 	text_shape_begin(&shape, walk->text, font, units, length, start, end, layout_shape_joins(letter, 0));
+	shape.beside.head = TEXT_HEAD_WHOLE;
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
 	     more = text_shape_next(&shape, &shaped)) {
