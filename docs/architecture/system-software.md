@@ -87,7 +87,9 @@ command).
   person begins with `STEP`, `BYTES`, `PLAN`, `WARN`, `NOTE`, `DONE` or `FAIL`,
   so that a program that forgets `-m` does not take one for the other; the list
   of the lines is in `sysinst(8)` (OUTPUT FOR PROGRAMS). The lines about the
-  progress and the end of an upgrade are written in one place, `report.c`.
+  progress and the end of an upgrade are written in one place, `report.c`. On a
+  terminal the line of a download (of the base system or of a package) is written
+  over again as the bytes come; elsewhere a download is told by one line.
 - `kernel` and `rootfs` are reserved names: no package has one, a repository
   INDEX line that has one is warned of and ignored, and `info` and `verify`
   answer for them from the base records (`verify rootfs` fails: it has no

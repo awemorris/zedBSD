@@ -655,7 +655,7 @@ update_run(
 	/* Downloads and checks every package file before anything is installed. */
 	for (i = 0; i < plan->count; i++) {
 		entry = plan->step[i].entry;
-		printf("fetching %s-%s\n", entry->name, entry->version);
+		report_package_fetch(entry->name, entry->version);
 		error = repo_fetch_package(plan->conf, entry, plan->step[i].path, sizeof(plan->step[i].path));
 		if (error != 0)
 			return error;
