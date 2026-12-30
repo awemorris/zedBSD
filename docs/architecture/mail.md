@@ -290,6 +290,24 @@ deleting.  So one gap stays: a message another client takes out of the trash
 after the resident asked where it is, and before the request to remove it
 arrives, is removed all the same.
 
+### Gmail
+
+A label is a folder, so a message with two labels is in both; the messages in
+none of the service's own places are in the archive (`mailsync/gmail*.c`).
+
+| What | How |
+| --- | --- |
+| a folder's first reading | the mailbox's history number, then the newest 25 whatever their age, then the last 90 days (at most 10,000) |
+| the changes after it | the history of the whole mailbox from that number; each message it names is looked at as it is now: in the folder, or gone from it |
+| history too old | read again from the start, the old records shown meanwhile |
+| one message | asked by itself (`format=metadata`); the last 1,000 taken are kept in memory, so a message in several folders is asked once |
+| a body | `format=raw`, base64url inside JSON, received into an unnamed file and decoded a piece at a time |
+| a search | the words as written (the service reads `from:` and the like), 25 results, each told in one folder |
+
+The service counts a weight per request, with a limit per person per minute.
+`mailsync` spends at most 3,000 a minute for Google, half of the limit, as
+another machine of the same person may be reading too.
+
 ## Sending
 
 A request to send cannot be made again without the chance of a second copy,

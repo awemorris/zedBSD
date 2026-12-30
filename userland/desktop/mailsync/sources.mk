@@ -12,6 +12,7 @@ MAILSYNC_SHARED_SOURCES := \
 MAILSYNC_REMOTE_SOURCES := \
 	userland/desktop/mailsync/gmail-json.c \
 	userland/desktop/mailsync/gmail.c \
+	userland/desktop/mailsync/gmail-fetch.c \
 	userland/desktop/mailsync/gmail-known.c \
 	userland/desktop/mailsync/gmail-read.c \
 	userland/desktop/mailsync/graph-json.c \

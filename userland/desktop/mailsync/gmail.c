@@ -105,8 +105,8 @@ static const struct mail_remote gm_table = {
 	gm_folders,
 	"90d25;v1",
 	gm_page,
-	NULL,		/* body */
-	NULL,		/* search */
+	gm_body,
+	gm_search,
 	NULL,		/* read */
 	NULL,		/* move */
 	NULL,		/* remove */

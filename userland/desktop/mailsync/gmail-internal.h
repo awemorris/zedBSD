@@ -59,6 +59,13 @@ void gm_known_put(struct gm_known *known, const struct gm_message *message, int6
 /* One message as of the history number at_least or later, from what is known or from the service.  OL_MISSING: it is gone. */
 void gm_message_get(struct mail_line *line, const char *id, int64_t at_least, struct gm_message *message, struct ol_outcome *outcome);
 
+/* The message inside a reply of format=raw, from the file json of length bytes into the file output; EBADMSG: not such a reply, or the error of a file. */
+int gm_raw_decode(int json, uint64_t length, int output, uint64_t *written);
+
+/* struct mail_remote's body and search (gmail-fetch.c). */
+void gm_body(struct mail_line *line, const char *id, int output, struct ol_outcome *outcome);
+void gm_search(struct mail_line *line, const char *text, int64_t serial, struct ol_batch *batch, int *more, struct ol_outcome *outcome);
+
 /* struct mail_remote's page (gmail-read.c). */
 void gm_page(struct mail_line *line, const struct mb_folder *folder, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);
 
