@@ -3371,6 +3371,8 @@ int css_engine_media_holds(const struct css_engine *engine, const struct css_med
 /* The pixels an em is worth where no element has one (the initial font size), as in a media query. */
 #define CSS_MEDIA_EM_PIXELS 16.0f
 
+struct css_token;
+
 /* What a media query is tested against: the viewport (CSS pixels), the color scheme, the resolution (dppx) and the screen (CSS pixels; 0 or less: the viewport stands for it). */
 struct css_media_env {
 	float width;
@@ -3400,6 +3402,8 @@ struct css_media_env {
 	 */
 	float (*measure)(void *context, int measure, int root);
 	void *measure_context;
+	/* Answers what is inside a container condition's style() (1, 0, or -1 for unknown), with measure_context too; NULL: unknown. */
+	int (*style)(void *context, const struct css_token *tokens, size_t count);
 };
 int css_media_text_matches(const uint16_t *units, size_t length, const struct css_media_env *env, int *matches);
 /*
