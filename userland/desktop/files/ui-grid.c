@@ -539,8 +539,8 @@ grid_cell(
 	if (entry->known == 0) {
 		detail[0] = '\0';
 	} else if (entry->folder != 0) {
-		if (entry->child_count < 0)
-			entry->child_count = fm_dir_count(entry->path, app->show_hidden);
+		if (entry->child_count == FM_COUNT_UNKNOWN)
+			fm_count_want(app, entry);
 		fm_dir_items_text(entry->child_count, detail, sizeof(detail));
 	} else if (entry->mime != NULL && entry->mime->category == FM_CATEGORY_LINK &&
 		   fm_cloud_inside(app, entry->path) != 0) {

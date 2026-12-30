@@ -188,7 +188,7 @@ static uint64_t refuse_item(struct cf_feed *feed, struct account *account, struc
 static int settle(struct cf_feed *feed, uint64_t seq, unsigned how, struct cf_snapshot **held, int *error, int *half);
 static int settle_wait(struct cf_feed *feed, struct cf_snapshot **held, int *error, int *half);
 static void test_settle(const char *base);
-static void test_remake_days(const char *base);
+static void test_remake_days(const char *base, const char *name, int apart);
 static int turn_starts(void *context, const struct ce_event *event, const struct ce_turn *turn, int64_t end);
 static void test_create(const char *base);
 static void test_reach(const char *base);
@@ -249,7 +249,8 @@ main(
 	if (watch) {
 		test_watch(argv[1]);
 		test_settle(argv[1]);
-		test_remake_days(argv[1]);
+		test_remake_days(argv[1], "s3", 0);
+		test_remake_days(argv[1], "s4", 1);
 	} else {
 		test_accounts(argv[1]);
 		test_create(argv[1]);
@@ -2814,10 +2815,16 @@ settle_wait(
 	}
 }
 
-/* A series removed by the service is made anew with its removed day kept out. */
+/*
+ * A series removed by the service is made anew with its removed day kept out:
+ * a day its own lines name, or with apart one kept as an item of its own.  A
+ * turn changed on its own comes back as the series has it.
+ */
 static void
 test_remake_days(
-	const char *base)
+	const char *base,
+	const char *name,
+	int apart)
 {
 	static struct daemon daemon;
 	struct account a;
@@ -2833,7 +2840,9 @@ test_remake_days(
 	struct mj_value *gone;
 	struct mj_value *event;
 	struct ol_item item;
+	struct ol_item turns[2];
 	const struct ce_zone *zone;
+	const char *lines;
 	char kind[700];
 	char text[1024];
 	int days[32];
@@ -2845,14 +2854,28 @@ test_remake_days(
 	int half;
 
 	/* A weekly series of 5, 12, 19 and 26 January with the 19th removed. */
-	home_make(base, "s3", kind, sizeof(kind));
+	lines = ",\"EXDATE;TZID=Asia/Tokyo:20270119T100000\"";
+	if (apart)
+		lines = "";
+	home_make(base, name, kind, sizeof(kind));
 	examples_make(kind, &a, &b, &streams);
 	(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"series\",\"id\":\"s\",\"etag\":\"etag-s2\",\"title\":\"Standup\",\"can\":" CAN_ALL ","
 		       "\"start\":" TOKYO("20270105T100000") ",\"end\":" TOKYO("20270105T110000") ","
-		       "\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=4\",\"EXDATE;TZID=Asia/Tokyo:20270119T100000\"]}");
+		       "\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=4\"%s]}", lines);
 	item_set(&item, "s", text);
 	account_sync(&a, streams.work, &item, 1U);
 	items_clear(&item, 1U);
+	if (apart) {
+		(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"gone\",\"id\":\"s_19\",\"etag\":\"etag-g\",\"series\":\"i/%s/s\","
+			       "\"original\":\"20270119T100000\"}", streams.work);
+		item_set(&turns[0], "s_19", text);
+		(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"change\",\"id\":\"s_12\",\"etag\":\"etag-c\",\"series\":\"i/%s/s\","
+			       "\"original\":\"20270112T100000\",\"title\":\"Moved\",\"can\":" CAN_ALL ","
+			       "\"start\":" TOKYO("20270113T100000") ",\"end\":" TOKYO("20270113T110000") "}", streams.work);
+		item_set(&turns[1], "s_12", text);
+		account_sync(&a, streams.work, turns, 2U);
+		items_clear(turns, 2U);
+	}
 	daemon_start(&daemon, kind);
 	held = feed_open_on(kind, &feed);
 	if (held == NULL)
