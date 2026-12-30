@@ -28,9 +28,11 @@
  * table's, unless the word before a particle decided the table's candidate,
  * or the table writes its own much more cheaply than the dictionary's: by
  * less when the words around it are known, except for a conjugated word
- * (行こう) against a word that is not one.  A writing that keeps the honorific
- * お or ご in kana holds against one that reads it into another word.  A
- * helping verb after て is written in kana (食べてみる, 置いておく).
+ * (行こう) against a word that is not one.  A word no dictionary has, written
+ * over as many kana of the reading, gives way as it would alone.  A writing
+ * that keeps the honorific お or ご in kana holds against one that reads it
+ * into another word.  A helping verb after て is written in kana (食べてみる,
+ * 置いておく).
  *
  * The table's lattice and the working buffers are allocated once when the
  * engine opens so that converting allocates nothing.
@@ -154,6 +156,7 @@ static bool convert_is_helper(const struct ja_text *text, size_t start, size_t e
 static void convert_reading_first(const struct ja_text *text, struct ja_segment *listed);
 static void convert_weigh_splits(struct ja_convert *convert, const struct ja_text *text, const struct ja_left *left, const struct ja_user *chosen, size_t dict_count, size_t table_count);
 static bool convert_split_cost(struct ja_convert *convert, const struct ja_text *text, const struct ja_left *left, uint32_t right, const struct ja_user *chosen, const struct ja_span *spans, size_t count, int32_t *cost);
+static size_t convert_own_kana(const struct ja_text *text, const struct ja_segment *segment, const char *writing);
 static size_t convert_ending(const struct ja_text *text, const struct ja_segment *segment, const char *writing);
 static bool convert_is_conjugated(const struct ja_text *text, size_t start, size_t end);
 static bool convert_is_honorific(const char *writing);
@@ -645,6 +648,9 @@ ja_convert_candidates(
 	bool honorific;
 	bool table_honorific;
 	bool cheaper;
+	size_t own_kana;
+	size_t table_kana;
+	size_t table_in_dictionary;
 	bool promote_dict;
 	bool across_wins;
 	bool dictionary_listed;
@@ -803,13 +809,23 @@ ja_convert_candidates(
 				ending = convert_ending(text, segment, candidate);
 				table_ending = convert_ending(text, segment, segment->candidates[0]);
 
-				/* A writing missing from the table's list can be priced only when one side ends with none. */
-				if (ending == 0U || table_ending == 0U)
+				/*
+				 * A writing missing from the table's list is priced only when it ends with
+				 * okurigana and the table's does not.
+				 */
+				if (ending != 0U && table_ending == 0U)
 					absent = true;
 
 				/* A conjugated word gives way to a word that is not one no sooner than it does alone. */
 				conjugated = convert_is_conjugated(text, segment->end - ending, segment->end);
 				if (conjugated && table_ending == 0U)
+					margin = CONVERT_EVERYDAY_MARGIN;
+
+				/* A word no dictionary has, over as many kana, is no likelier than it is alone. */
+				own_kana = convert_own_kana(text, segment, candidate);
+				table_kana = convert_own_kana(text, segment, segment->candidates[0]);
+				table_in_dictionary = convert_find_candidate(work, segment->candidates[0], strlen(segment->candidates[0]));
+				if (!conjugated && own_kana == table_kana && table_in_dictionary >= work->candidate_count)
 					margin = CONVERT_EVERYDAY_MARGIN;
 
 				/* An honorific the dictionary keeps in kana, which the table reads into another word. */
@@ -2926,12 +2942,12 @@ convert_split_cost(
 }
 
 /*
- * Counts the characters of the reading that a writing ends with as typed: the
- * kana after its last kanji (2 of 行こう).  A particle alone after the kanji
- * is not counted (版は has 0), and a writing all in hiragana counts whole.
+ * Counts the characters of the reading that a writing ends with as typed, a
+ * particle among them: the kana after its last kanji (2 of 行こう, 1 of 版は),
+ * or the whole of a writing all in hiragana.
  */
 static size_t
-convert_ending(
+convert_own_kana(
 	const struct ja_text *text,
 	const struct ja_segment *segment,
 	const char *writing)
@@ -2941,7 +2957,6 @@ convert_ending(
 	size_t used;
 	uint32_t code;
 	uint32_t reading_code;
-	bool particle;
 
 	/* Walks back while the writing has the reading's own kana, each of three bytes. */
 	position = strlen(writing);
@@ -2960,15 +2975,35 @@ convert_ending(
 		unit--;
 	}
 
-	/* A particle after the kanji is no part of the word. */
-	if (position != 0U && unit < segment->end) {
+	/* Succeeded: the characters walked over. */
+	return segment->end - unit;
+}
+
+/*
+ * Counts the okurigana a writing ends with: its kana after its last kanji
+ * as typed (2 of 行こう), where a particle alone after the kanji is not
+ * counted (版は has 0) and a writing all in hiragana counts whole.
+ */
+static size_t
+convert_ending(
+	const struct ja_text *text,
+	const struct ja_segment *segment,
+	const char *writing)
+{
+	size_t kana;
+	size_t unit;
+	bool particle;
+
+	/* A particle after the kanji is no part of the word; each kana is three bytes. */
+	kana = convert_own_kana(text, segment, writing);
+	unit = segment->end - kana;
+	if (kana != 0U && strlen(writing) != kana * 3U) {
 		particle = ja_is_particle(text, unit, segment->end);
 		if (particle)
 			return 0;
 	}
 
-	/* Succeeded: the characters walked over. */
-	return segment->end - unit;
+	return kana;
 }
 
 /*

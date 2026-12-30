@@ -12,8 +12,8 @@
  * partial commit carry it, the clauses a reading is split into and the order
  * of its candidates when a particle's costs depend on the word before it,
  * and that order against an everyday word of the supplement dictionary,
- * conjugated or not, a helping verb after a て form, and the honorific words
- * made of お or ご.
+ * conjugated or not, a helping verb after a て form, the honorific words
+ * made of お or ご, and the dictionary's nouns after other words.
  * The words and their
  * numbers are those of tests/ime-across-model.txt; the runner builds it as
  * written (v2.model) and without its particle and across lines (v1.model)
@@ -79,6 +79,11 @@
 #define WORD_INCENSE		"\xe5\xbe\xa1\xe9\xa6\x99"
 #define WORD_ROLE		"\xe5\xbd\xb9"
 #define WORD_GREET		"\xe8\xbf\x8e\xe3\x81\x88"
+#define WORD_WINDOW_WO		"窓を"
+#define WORD_DESK_WO		"机を"
+#define WORD_ISU_WO		"以素を"
+#define WORD_RIVERSIDE_WO	"河辺を"
+#define WORD_YAMATO		"大和"
 #define WORD_PROCESS		"\xe5\x8a\xa0\xe5\xb7\xa5"
 #define WORD_HEAR		"\xe8\x81\x9e\xe3\x81\x93\xe3\x81\x86"
 #define WORD_EATING		"\xe9\xa3\x9f\xe3\x81\xb9\xe3\x81\xa6"
@@ -214,7 +219,12 @@ struct everyday_case {
 	const char *across[2];
 };
 
-/* The cases of the everyday words. */
+/*
+ * The cases of the everyday words.  In D7 no dictionary has 猫, so the
+ * table's word keeps its place only by costing more than 2048 less than
+ * 根子 with 猫を in front of 切る (根子's cost and the bigram 猫 を); alone
+ * (neko) the two are within 2048 and the dictionary's 根子 holds.
+ */
 static const struct everyday_case everyday_cases[] = {
 	{ "D1 wear shoes", "kutuwokiru", { WORD_SHOE_WO, WORD_SHOE_WO }, { WORD_CUT, WORD_WEAR }, { WORD_WEAR, WORD_CUT } },
 	{ "D2 a shorter dictionary word", "kutuwosiru", { WORD_SHOE_WO, WORD_SHOE_WO }, { WORD_SOUP, WORD_KNOW }, { WORD_KNOW, WORD_SOUP } },
@@ -258,6 +268,21 @@ static const struct two_clause_case helper_cases[] = {
 	{ "T2 after a voiced te form", "yondemiyou", WORD_READING, KANA_MIYOU },
 	{ "T3 after the particle de", "iedemiyou", WORD_AT_HOME, WORD_SEE },
 	{ "T4 after a word that only ends so", "hajimetemiyou", WORD_FIRST, WORD_SEE }
+};
+
+/*
+ * The cases of the dictionary's nouns after other words: the table writes
+ * another word of the reading more cheaply.  A writing missing from a full
+ * list is kept when the dictionary's writing ends with no kana and the
+ * table's does; against a word no dictionary has, over as many kana of the
+ * reading, the dictionary's noun holds as a word alone does.
+ */
+static const struct two_clause_case noun_cases[] = {
+	{ "N1 missing from a full list", "kutuwomadowo", WORD_SHOE_WO, WORD_WINDOW_WO },
+	{ "N2 a word no dictionary has, a little cheaper", "kutuwotukuewo", WORD_SHOE_WO, WORD_DESK_WO },
+	{ "N3 a word no dictionary has, much cheaper", "kutuwoisuwo", WORD_SHOE_WO, WORD_ISU_WO },
+	{ "N4 a word the system dictionary has", "kutuwokabewo", WORD_SHOE_WO, WORD_RIVERSIDE_WO },
+	{ "N5 another count of kana", "kutuwoyamato", WORD_SHOE_WO, WORD_YAMATO }
 };
 
 /*
@@ -447,6 +472,12 @@ main(
 	test_table = "v2.model";
 	case_everyday(true);
 	case_two_clauses(conjugated_cases, sizeof(conjugated_cases) / sizeof(conjugated_cases[0]), "conjugated-v2");
+
+	/* The dictionary's nouns after other words, against both tables. */
+	test_table = "v1.model";
+	case_two_clauses(noun_cases, sizeof(noun_cases) / sizeof(noun_cases[0]), "nouns-v1");
+	test_table = "v2.model";
+	case_two_clauses(noun_cases, sizeof(noun_cases) / sizeof(noun_cases[0]), "nouns-v2");
 
 	/* A helping verb, with the table that lists the particle で. */
 	case_two_clauses(helper_cases, sizeof(helper_cases) / sizeof(helper_cases[0]), "helper");
