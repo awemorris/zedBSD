@@ -10,7 +10,7 @@
  * and sound.  A decoder is opened by the first of libmedia's decoding back
  * ends that takes the track's codec (the table in decoder.c: Vulkan Video,
  * which takes H.264 and H.265, then the software H.264 decoder, then
- * AAC-LC).  A picture is the back end's own, scaled into the caller's
+ * AAC-LC, MP3 and PCM).  A picture is the back end's own, scaled into the caller's
  * pixels through a scaler kept between calls.
  *
  * The library's internal API, for the desktop's programs; not a part of
