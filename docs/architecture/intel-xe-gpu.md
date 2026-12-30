@@ -452,7 +452,9 @@ nonzero, finds `/dev/gpu0`.
   panel's own brightness over the eDP AUX channel (the VESA DPCD
   registers, with the panel put in that mode). The light is a backlight
   device (`/dev/backlight`), and `GPU_DISPLAY_POWER` turns it off and on
-  for the lease holder; the end of the lease turns it on.
+  for the lease holder; the end of the lease turns it on. While no lease
+  holds the panel and an external output is lit, the light is off: the
+  panel's next lease or the end of the external output's lease turns it on.
 - **Copies (other versions, or after a failed flip).** The mode is reported
   at 60 Hz (the firmware's refresh is not read) with refresh boundaries
   from a virtual clock, and there is no cursor and no power control.
