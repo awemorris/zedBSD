@@ -8,6 +8,7 @@
 #   base/encoding-table.c        the WHATWG Encoding Standard's labels and indexes (CC BY 4.0)
 #   base/unicode-case-table.c    the Unicode Character Database 16.0.0's case mappings (Unicode License V3)
 #   base/unicode-normalize-table.c  the Unicode Character Database 17.0.0's decompositions, compositions and combining classes (Unicode License V3)
+#   base/collate-table.c         the Unicode Collation Algorithm's DUCET (Unicode License V3; read from /usr/share/unicode, not fetched)
 #   js/unicode-props-table.c     the Unicode Character Database 17.0.0's properties of \p{...} (Unicode License V3)
 #   text/grapheme-table.c        the Unicode Character Database 17.0.0's grapheme cluster breaks (Unicode License V3)
 #   text/arabic-table.c          the Unicode Character Database 16.0.0's forms of Arabic letters (Unicode License V3)
@@ -27,11 +28,12 @@ lists=build/browser-lists
 python=${PYTHON:-/usr/bin/python3}
 mkdir -p "$lists"
 
-# The Vertical_Orientation and Line_Break lists are the host's (not fetched yet): without them nothing is regenerated.
+# The Vertical_Orientation, Line_Break and collation lists are the host's (not fetched yet): without them nothing is regenerated.
 orientation=/usr/share/unicode/VerticalOrientation.txt
 linebreak=/usr/share/unicode/LineBreak.txt
 eaw=/usr/share/unicode/EastAsianWidth.txt
-for local_list in "$orientation" "$linebreak" "$eaw"; do
+allkeys=/usr/share/unicode/allkeys.txt
+for local_list in "$orientation" "$linebreak" "$eaw" "$allkeys"; do
 	if [ ! -f "$local_list" ]; then
 		echo "regenerate: $local_list is missing (install the Unicode Character Database, e.g. Debian's unicode-data)" >&2
 		exit 1
@@ -101,6 +103,7 @@ fetch $psl/LICENSE \
 	"$src/base/unicode-case-table.c"
 "$python" "$src/tools/gen-unicode-normalize.py" "$lists/UnicodeData-17.0.0.txt" "$lists/DerivedNormalizationProps-17.0.0.txt" \
 	"$src/base/unicode-normalize-table.c"
+"$python" "$src/tools/gen-unicode-collation.py" "$allkeys" "$src/base/collate-table.c"
 "$python" "$src/tools/gen-unicode-props.py" "$lists/UnicodeData-17.0.0.txt" "$lists/PropList-17.0.0.txt" \
 	"$lists/DerivedCoreProperties-17.0.0.txt" "$lists/DerivedNormalizationProps-17.0.0.txt" \
 	"$lists/DerivedBinaryProperties-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" "$lists/Scripts-17.0.0.txt" \
@@ -113,4 +116,4 @@ fetch $psl/LICENSE \
 "$python" "$src/tools/gen-unicode-orientation.py" "$orientation" "$src/text/orientation-table.c"
 "$python" "$src/tools/gen-unicode-linebreak.py" "$linebreak" "$eaw" "$src/text/linebreak-table.c"
 "$python" "$src/../website/gen-psl.py" "$lists/public_suffix_list.dat" "$src/../website/psl-table.c"
-echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/base/unicode-normalize-table.c, $src/js/unicode-props-table.c, $src/text/arabic-table.c, $src/text/grapheme-table.c, $src/text/orientation-table.c, $src/text/linebreak-table.c and $src/../website/psl-table.c"
+echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/base/unicode-normalize-table.c, $src/base/collate-table.c, $src/js/unicode-props-table.c, $src/text/arabic-table.c, $src/text/grapheme-table.c, $src/text/orientation-table.c, $src/text/linebreak-table.c and $src/../website/psl-table.c"
