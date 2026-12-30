@@ -74,6 +74,9 @@
  */
 #define FONT_PROBE_ADJUSTED_PIXELS	128U
 
+/* The widest and tallest picture a glyph's colour layers are drawn into. */
+#define FONT_LAYERS_MAX		4096
+
 /* The weight from which a font is drawn bold. */
 #define FONT_BOLD_WEIGHT	600
 
@@ -245,6 +248,10 @@ static int font_measure(struct text_system *system, const struct text_font *font
 static int font_draw(struct text_system *system, const struct text_font *font, struct text_glyph_entry *entry);
 static int font_measure_color(struct text_system *system, const struct text_font *font, unsigned index, int face_index, int waiting, int bold, struct text_glyph_entry *entry);
 static int font_draw_color(struct text_system *system, const struct text_font *font, struct text_glyph_entry *entry);
+static int font_measure_layers(struct text_system *system, const struct text_font *font, uint32_t code_point, unsigned index, int face_index, int waiting, unsigned first, unsigned count, struct text_glyph_entry *entry);
+static int font_draw_layers(struct text_system *system, const struct text_font *font, struct text_glyph_entry *entry);
+static void font_layer_blend(uint32_t *words, size_t stride, const uint8_t *cover, unsigned width, unsigned height, uint32_t color);
+static int font_design_advance(const struct text_face *face, unsigned index, float size, int32_t *units);
 static void font_emoji_open(struct text_system *system);
 static unsigned font_emoji_index(struct text_system *system, uint32_t code_point);
 static int font_embolden(unsigned pixels, const struct text_glyph_entry *entry);
@@ -4205,15 +4212,15 @@ font_measure(
 	uint32_t code_point,
 	struct text_glyph_entry *entry)
 {
-	struct truetype_design_metrics design;
 	struct truetype_glyph measured;
 	const struct font_space *space;
 	struct text_face *face;
 	unsigned index;
 	unsigned pixels;
+	unsigned layer_count;
+	unsigned first_layer;
 	float units;
 	float size;
-	int design_advance;
 	int face_index;
 	int waiting;
 	int advance;
@@ -4245,6 +4252,22 @@ font_measure(
 	entry->bold_face = 0;
 	if (bold)
 		entry->bold_face = truetype_glyph_bold_face(face->face, index);
+
+	/* A glyph made of colour layers is a picture drawn from them, unless a bold face draws it. */
+	layer_count = 0U;
+	first_layer = 0U;
+	if (face->layers.base_count != 0U && !entry->bold_face)
+		layer_count = text_layers_of(&face->bytes->data, &face->layers, index, &first_layer);
+	if (layer_count != 0U) {
+		error = font_measure_layers(system, font, code_point, index, face_index, waiting, first_layer, layer_count, entry);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the entry is measured. */
+		return 0;
+	}
+
+	/* The outline of the face the glyph is drawn from. */
 	error = truetype_set_bold(face->face, entry->bold_face);
 	if (error == 0)
 		error = font_set_slant(face, entry->glyph.slant);
@@ -4272,16 +4295,10 @@ font_measure(
 		broken = 1;
 	}
 
-	/* The advance at the fractional size, from the design units (none when the face does not give the glyph one). */
-	error = truetype_design_metrics(face->face, &design);
+	/* The advance at the fractional size, from the design units. */
+	error = font_design_advance(face, index, size, &entry->glyph.advance_units);
 	if (error != 0)
 		return error;
-	error = truetype_glyph_design_advance(face->face, index, &design_advance);
-	if (error == ENOMEM)
-		return error;
-	if (error != 0)
-		design_advance = 0;
-	entry->glyph.advance_units = (int32_t)((float)design_advance * size * 64.0f / (float)design.units_per_em + 0.5f);
 	advance = measured.advance;
 	if (broken)
 		advance = (entry->glyph.advance_units + 32) / 64;
@@ -4447,6 +4464,287 @@ font_draw_color(
 	return 0;
 }
 
+/*
+ * Measures a glyph drawn from colour layers: its box is the one round all the
+ * layers' boxes (none when it would be larger than a picture is drawn), its
+ * advance the glyph's own.  A layer the face cannot outline is passed over,
+ * and an outlined run paints no picture.
+ */
+static int
+font_measure_layers(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	unsigned index,
+	int face_index,
+	int waiting,
+	unsigned first,
+	unsigned count,
+	struct text_glyph_entry *entry)
+{
+	struct truetype_glyph measured;
+	struct text_face *face;
+	unsigned layer;
+	unsigned record;
+	unsigned pixels;
+	float size;
+	int left;
+	int top;
+	int right;
+	int bottom;
+	int found;
+	int width;
+	int height;
+	int error;
+
+	/* The layers are outlines at the face's whole size, never emboldened. */
+	face = &system->faces[face_index];
+	size = text_face_size(system, face_index, font);
+	pixels = font_face_pixels(system, face_index, font);
+	error = truetype_set_bold(face->face, 0);
+	if (error == 0)
+		error = font_set_slant(face, entry->glyph.slant);
+	if (error == 0)
+		error = truetype_set_pixel_size(face->face, pixels);
+	if (error != 0)
+		return error;
+
+	/* The box round the layers that have ink. */
+	found = 0;
+	left = 0;
+	top = 0;
+	right = 0;
+	bottom = 0;
+	for (layer = 0U; layer < count; layer++) {
+		(void)text_layer_color(&face->bytes->data, &face->layers, first + layer, 0U, &record);
+		error = truetype_glyph_metrics(face->face, record, &measured);
+		if (error == ENOMEM)
+			return error;
+		if (error != 0 || measured.width <= 0 || measured.height <= 0)
+			continue;
+		if (!found || measured.left < left)
+			left = measured.left;
+		if (!found || measured.top > top)
+			top = measured.top;
+		if (!found || measured.left + (int)measured.width > right)
+			right = measured.left + (int)measured.width;
+		if (!found || measured.top - (int)measured.height < bottom)
+			bottom = measured.top - (int)measured.height;
+		found = 1;
+	}
+	width = right - left;
+	height = top - bottom;
+	if (width > FONT_LAYERS_MAX || height > FONT_LAYERS_MAX) {
+		width = 0;
+		height = 0;
+	}
+
+	/* The advance is the glyph's own, not the layers'. */
+	error = font_design_advance(face, index, size, &entry->glyph.advance_units);
+	if (error != 0)
+		return error;
+
+	/* A default ignorable code point, and a face scaled to nothing, take no width and have no ink. */
+	if (text_ignorable(code_point) || size == 0.0f) {
+		entry->glyph.advance_units = 0;
+		width = 0;
+		height = 0;
+	}
+
+	/* Records it; an outlined run paints no picture, so it has no box. */
+	entry->bold_face = 0;
+	entry->glyph.face = face_index;
+	entry->glyph.waiting = waiting;
+	entry->glyph.index = index;
+	entry->glyph.advance = (entry->glyph.advance_units + 32) / 64;
+	entry->glyph.bold = 0;
+	entry->glyph.width = width;
+	entry->glyph.height = height;
+	if (entry->stroke != 0U) {
+		entry->glyph.width = 0;
+		entry->glyph.height = 0;
+	}
+	entry->glyph.left = left;
+	entry->glyph.top = top;
+	entry->glyph.bitmap = NULL;
+	entry->glyph.colored = 1;
+
+	/* Succeeded: the entry is measured. */
+	return 0;
+}
+
+/* Draws a measured glyph's colour layers one over another into its box, as premultiplied words. */
+static int
+font_draw_layers(
+	struct text_system *system,
+	const struct text_font *font,
+	struct text_glyph_entry *entry)
+{
+	struct truetype_glyph measured;
+	struct text_face *face;
+	uint32_t *words;
+	uint8_t *cover;
+	uint32_t color;
+	uint32_t ink;
+	size_t pixel_count;
+	size_t size;
+	unsigned layer;
+	unsigned record;
+	unsigned count;
+	unsigned first;
+	unsigned pixels;
+	int width;
+	int height;
+	int x;
+	int y;
+	int error;
+
+	/* The picture and the coverage one layer is drawn into first. */
+	width = entry->glyph.width;
+	height = entry->glyph.height;
+	pixel_count = (size_t)width * (size_t)height;
+	size = pixel_count * sizeof(*words);
+	words = calloc(pixel_count, sizeof(*words));
+	if (words == NULL)
+		return ENOMEM;
+	cover = malloc(pixel_count);
+	if (cover == NULL) {
+		free(words);
+		return ENOMEM;
+	}
+
+	/* The face as its measure used it, and the glyph's layers. */
+	face = &system->faces[entry->glyph.face];
+	pixels = font_face_pixels(system, entry->glyph.face, font);
+	first = 0U;
+	count = text_layers_of(&face->bytes->data, &face->layers, entry->glyph.index, &first);
+	error = truetype_set_bold(face->face, 0);
+	if (error == 0)
+		error = font_set_slant(face, entry->glyph.slant);
+	if (error == 0)
+		error = truetype_set_pixel_size(face->face, pixels);
+	if (error != 0)
+		count = 0U;
+
+	/* The text's colour, black when none was decided. */
+	ink = font->ink;
+	if (ink == 0U)
+		ink = 0xff000000U;
+
+	/* Each layer over the ones before it. */
+	for (layer = 0U; layer < count && error != ENOMEM; layer++) {
+		color = text_layer_color(&face->bytes->data, &face->layers, first + layer, ink, &record);
+		if ((color >> 24) == 0U)
+			continue;
+
+		/* The layer's box, which lies inside the picture's (a layer that does not is passed over). */
+		error = truetype_glyph_metrics(face->face, record, &measured);
+		if (error != 0 || measured.width <= 0 || measured.height <= 0)
+			continue;
+		x = measured.left - entry->glyph.left;
+		y = entry->glyph.top - measured.top;
+		if (x < 0 || y < 0 || x + (int)measured.width > width || y + (int)measured.height > height)
+			continue;
+
+		/* Its coverage, then its colour through that onto the picture. */
+		memset(cover, 0, pixel_count);
+		error = truetype_render_glyph(face->face, record, &measured, cover, measured.width, pixel_count);
+		if (error != 0)
+			continue;
+		font_layer_blend(words + (size_t)y * (size_t)width + (size_t)x, (size_t)width, cover, measured.width, measured.height, color);
+	}
+	free(cover);
+
+	/* Only running out of memory fails; a layer that cannot be drawn is left out. */
+	if (error == ENOMEM) {
+		free(words);
+		return ENOMEM;
+	}
+
+	/* Publishes the words as the glyph's bitmap. */
+	entry->pixels = (uint8_t *)(void *)words;
+	entry->pixel_bytes = size;
+	system->cache_bytes += size;
+	wb_stats_memory_add(WB_MEMORY_FONT, (int64_t)size);
+	entry->glyph.bitmap = entry->pixels;
+
+	/* Succeeded: the glyph has its picture. */
+	return 0;
+}
+
+/* Puts a straight colour through a layer's coverage over premultiplied words (each channel rounded). */
+static void
+font_layer_blend(
+	uint32_t *words,
+	size_t stride,
+	const uint8_t *cover,
+	unsigned width,
+	unsigned height,
+	uint32_t color)
+{
+	uint32_t *word;
+	uint32_t under;
+	uint32_t over;
+	unsigned x;
+	unsigned y;
+	unsigned alpha;
+	unsigned shift;
+	unsigned channel;
+
+	/* Every covered pixel of the layer. */
+	for (y = 0U; y < height; y++) {
+		for (x = 0U; x < width; x++) {
+			alpha = ((unsigned)cover[(size_t)y * width + x] * (unsigned)(color >> 24) + 127U) / 255U;
+			if (alpha == 0U)
+				continue;
+			word = words + (size_t)y * stride + x;
+			under = *word;
+			over = (uint32_t)alpha << 24;
+
+			/* Red, green and blue, premultiplied by the alpha, over what is under them. */
+			for (shift = 0U; shift < 24U; shift += 8U) {
+				channel = (((color >> shift) & 0xffU) * alpha + 127U) / 255U;
+				channel += (((under >> shift) & 0xffU) * (255U - alpha) + 127U) / 255U;
+				if (channel > 255U)
+					channel = 255U;
+				over |= (uint32_t)channel << shift;
+			}
+
+			/* And the alpha itself. */
+			channel = ((under >> 24) * (255U - alpha) + 127U) / 255U;
+			over += (uint32_t)channel << 24;
+			*word = over;
+		}
+	}
+}
+
+/* The advance of a glyph at a size in 1/64 pixels, from the face's design units (none when the face gives the glyph none). */
+static int
+font_design_advance(
+	const struct text_face *face,
+	unsigned index,
+	float size,
+	int32_t *units)
+{
+	struct truetype_design_metrics design;
+	int design_advance;
+	int error;
+
+	/* The design units of the face. */
+	error = truetype_design_metrics(face->face, &design);
+	if (error != 0)
+		return error;
+	error = truetype_glyph_design_advance(face->face, index, &design_advance);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		design_advance = 0;
+
+	/* Succeeded: the advance at the fractional size. */
+	*units = (int32_t)((float)design_advance * size * 64.0f / (float)design.units_per_em + 0.5f);
+	return 0;
+}
+
 /* Draws a measured glyph's coverage bitmap into the box its measure gave, emboldened when bold without a bold face. */
 static int
 font_draw(
@@ -4479,9 +4777,12 @@ font_draw(
 	if (width <= 0 || height <= 0)
 		return 0;
 
-	/* A colour glyph is a picture. */
+	/* A colour glyph is a picture: the emoji face's own, or one drawn from a face's colour layers. */
 	if (entry->glyph.colored) {
-		error = font_draw_color(system, font, entry);
+		if (entry->glyph.face == TEXT_FACE_EMOJI)
+			error = font_draw_color(system, font, entry);
+		else
+			error = font_draw_layers(system, font, entry);
 		if (error != 0)
 			return error;
 
@@ -4837,6 +5138,25 @@ font_table(
 	size_t length)
 {
 	return text_font_table(data, tag, length, NULL);
+}
+
+/* Tells whether a layer of a face takes the text's colour. */
+int
+text_face_inks(
+	const struct text_system *system,
+	int face)
+{
+	int open;
+
+	/* A face that is not open has no layers. */
+	if (face < 0 || face >= TEXT_FACES)
+		return 0;
+	open = portable_atomic_load(&system->faces[face].open, PORTABLE_ACQUIRE);
+	if (!open)
+		return 0;
+
+	/* Succeeded: what its layer records say. */
+	return system->faces[face].layers.inks;
 }
 
 /*
