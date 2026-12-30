@@ -30,7 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* The window's size once it is no longer maximized, as it is at first without a size asked for. */
+/* The window's size without one asked for: it fits every screen, and a double click fills the screen. */
 #define DISPSINK_DEFAULT_W	960U
 #define DISPSINK_DEFAULT_H	540U
 #define DISPSINK_POST_OFFER	0x6473706fU
@@ -701,7 +701,6 @@ main(
 	uint32_t win_w;
 	uint32_t win_h;
 	int fullscreen;
-	int maximized;
 	struct dispsink_adv_state adv;
 	struct kl_app_options aopts;
 	struct kl_app *app;
@@ -759,11 +758,6 @@ main(
 	}
 	adv.app = app;
 
-	/* As large as the screen allows, unless a size was asked for. */
-	maximized = 0;
-	if (win_w == DISPSINK_DEFAULT_W && win_h == DISPSINK_DEFAULT_H && !fullscreen)
-		maximized = 1;
-
 	memset(&wopts, 0, sizeof(wopts));
 	wopts.application = "dispsink";
 	wopts.title = "DisplaySync TV";
@@ -778,8 +772,6 @@ main(
 		kl_mutex_destroy(&adv.lock);
 		return 1;
 	}
-	if (maximized)
-		kl_window_set_maximized(win, 1);
 
 	memset(&text, 0, sizeof(text));
 	have_text = (kl_text_open(&text, DISPSINK_FONT_PRIMARY, DISPSINK_FONT_FALLBACK) == 0);
