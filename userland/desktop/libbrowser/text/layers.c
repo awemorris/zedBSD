@@ -9,9 +9,9 @@
  * The colour layers of a face: a glyph drawn as a stack of other glyphs, each
  * filled with a colour, which an icon font and an outline emoji font use.
  * The COLR table (version 0) lists a glyph's layers, and the CPAL table the
- * colours of its palettes; the first palette is the one read.  A layer of the
- * palette entry 0xFFFF, or of an entry the palette does not have, takes the
- * text's colour.
+ * colours of its palettes (and, in version 1, which of them are for a light or
+ * a dark background).  A layer of the palette entry 0xFFFF, or of an entry the
+ * palette does not have, takes the text's colour.
  *
  * The tables come from a file that cannot be trusted, so every offset and
  * count is checked against the lengths of the tables before anything is read
@@ -30,6 +30,11 @@
 #define LAYERS_LAYER_RECORD	4U
 #define LAYERS_PALETTE_RECORD	2U
 #define LAYERS_COLOR_RECORD	4U
+#define LAYERS_TYPE_RECORD	4U
+
+/* The type flags of a palette meant for a light background and for a dark one. */
+#define LAYERS_TYPE_LIGHT	1U
+#define LAYERS_TYPE_DARK	2U
 
 /* The most layers a glyph is drawn from (a glyph with more is drawn as its outline). */
 #define LAYERS_MAX		256U
@@ -54,6 +59,7 @@ text_layers_read(
 	size_t base_offset;
 	size_t layer_offset;
 	size_t color_offset;
+	size_t types_offset;
 	size_t base_count;
 	size_t record_count;
 	size_t entry_count;
@@ -71,7 +77,7 @@ text_layers_read(
 	if (colr == NULL || cpal == NULL)
 		return;
 
-	/* The counts and offsets of the two headers (the versions are not looked at: a later one holds this part). */
+	/* The counts and offsets of the two headers, which a later version of either table holds too. */
 	base_count = layers_u16(colr + 2);
 	base_offset = layers_u32(colr + 4);
 	layer_offset = layers_u32(colr + 8);
@@ -102,6 +108,17 @@ text_layers_read(
 		first = layers_u16(cpal + LAYERS_CPAL_HEADER + index * LAYERS_PALETTE_RECORD);
 		if (first + entry_count > color_count)
 			return;
+	}
+
+	/* The palettes' type flags, which a version 1 table has after the colour indices (none when their list does not fit). */
+	types_offset = 0U;
+	fits = layers_fit(LAYERS_CPAL_HEADER + palette_count * LAYERS_PALETTE_RECORD, 1U, LAYERS_TYPE_RECORD, cpal_length);
+	if (fits && layers_u16(cpal) >= 1U)
+		types_offset = layers_u32(cpal + LAYERS_CPAL_HEADER + palette_count * LAYERS_PALETTE_RECORD);
+	if (types_offset != 0U) {
+		fits = layers_fit(types_offset, palette_count, LAYERS_TYPE_RECORD, cpal_length);
+		if (fits)
+			layers->types = (size_t)(cpal - data->data) + types_offset;
 	}
 
 	/* Records where the lists are in the file. */
@@ -171,8 +188,41 @@ text_layers_of(
 }
 
 /*
- * Reads one layer: its glyph and its colour as a straight 0xAARRGGBB, which is
- * ink when the layer takes the text's colour or the palette has no such entry.
+ * The face's own palette index a chosen palette names: its index when the face
+ * has it, or the first palette meant for the chosen background; else 0.
+ */
+unsigned
+text_layers_palette(
+	const struct wb_buffer *data,
+	const struct text_layers *layers,
+	const struct text_palette *palette)
+{
+	unsigned wanted;
+	unsigned index;
+	size_t flags;
+
+	/* A palette by its index, when the face has that many. */
+	if (palette->kind == TEXT_PALETTE_INDEX)
+		return palette->index < layers->palette_count ? (unsigned)palette->index : 0U;
+	if (palette->kind != TEXT_PALETTE_LIGHT && palette->kind != TEXT_PALETTE_DARK)
+		return 0U;
+
+	/* The first palette whose type says it is for that background. */
+	wanted = palette->kind == TEXT_PALETTE_LIGHT ? LAYERS_TYPE_LIGHT : LAYERS_TYPE_DARK;
+	for (index = 0U; index < layers->palette_count && layers->types != 0U; index++) {
+		flags = layers_u32(data->data + layers->types + (size_t)index * LAYERS_TYPE_RECORD);
+		if ((flags & wanted) != 0U)
+			return index;
+	}
+
+	/* None says so. */
+	return 0U;
+}
+
+/*
+ * Reads one layer: its glyph and its colour as a straight 0xAARRGGBB, of the
+ * face's palette at index with the chosen palette's colours changed; ink when
+ * the layer takes the text's colour or the palette has no such entry.
  */
 uint32_t
 text_layer_color(
@@ -180,12 +230,15 @@ text_layer_color(
 	const struct text_layers *layers,
 	unsigned record,
 	uint32_t ink,
+	unsigned index,
+	const struct text_palette *palette,
 	unsigned *glyph)
 {
 	const unsigned char *layer;
 	const unsigned char *color;
 	size_t first;
 	unsigned entry;
+	size_t changed;
 	uint32_t word;
 
 	/* The layer's glyph and the palette entry it is filled with. */
@@ -195,8 +248,14 @@ text_layer_color(
 	if (entry >= layers->entry_count)
 		return ink;
 
-	/* The entry of the first palette, whose colour records hold blue, green, red and alpha. */
-	first = layers_u16(data->data + layers->palettes);
+	/* A colour the chosen palette changes. */
+	for (changed = 0; changed < palette->count; changed++) {
+		if (palette->colors[changed].entry == entry)
+			return palette->colors[changed].color;
+	}
+
+	/* The entry of the palette, whose colour records hold blue, green, red and alpha. */
+	first = layers_u16(data->data + layers->palettes + (size_t)index * LAYERS_PALETTE_RECORD);
 	color = data->data + layers->colors + (first + entry) * LAYERS_COLOR_RECORD;
 	word = (uint32_t)color[3] << 24;
 	word |= (uint32_t)color[2] << 16;

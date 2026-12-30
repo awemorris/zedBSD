@@ -3859,7 +3859,7 @@ svg_text_font(
 		if (((computed->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
-	(void)text_select_families(run->text, run->font_scope, families, (size_t)computed->family_count, style->font_weight, computed->font_italic, font, &serial);
+	(void)text_select_families(run->text, run->font_scope, families, (size_t)computed->family_count, NULL, style->font_weight, computed->font_italic, font, &serial);
 }
 
 /*

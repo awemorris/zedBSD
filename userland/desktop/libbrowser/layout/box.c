@@ -2349,7 +2349,7 @@ layout_measure_font(
 			if (((font->family_generics >> index) & 1U) != 0)
 				families[index] = NULL;
 		}
-		(void)text_select_families(text, scope, families, (size_t)font->family_count, font->weight, font->italic, picked, NULL);
+		(void)text_select_families(text, scope, families, (size_t)font->family_count, NULL, font->weight, font->italic, picked, NULL);
 	}
 }
 
@@ -2597,7 +2597,7 @@ layout_font_of(
 		if (((style->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
-	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font, &serial);
+	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, NULL, style->font_weight, style->font_italic, font, &serial);
 
 	/* Remembered under the faces the pick was made under (picking may have opened one; another thread may open one after); a pick that could not grow the chain is not. */
 	if (memo != NULL && !(failed != 0 && font->composite == 0)) {
