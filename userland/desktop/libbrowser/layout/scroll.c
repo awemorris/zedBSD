@@ -340,8 +340,6 @@ layout_map_bounds(
 {
 	float x;
 	float y;
-	float dx;
-	float dy;
 	float low_x;
 	float low_y;
 	float high_x;
@@ -354,10 +352,8 @@ layout_map_bounds(
 	high_x = 0.0f;
 	high_y = 0.0f;
 	for (index = 0; index < 4; index++) {
-		dx = (float)bounds[(index & 1) != 0 ? 2 : 0] - (float)map->origin_x;
-		dy = (float)bounds[(index & 2) != 0 ? 3 : 1] - (float)map->origin_y;
-		x = (float)map->origin_x + map->a * dx + map->c * dy;
-		y = (float)map->origin_y + map->b * dx + map->d * dy;
+		/* A corner behind the viewer is held at the nearest depth drawn. */
+		(void)layout_map_point(map, (float)bounds[(index & 1) != 0 ? 2 : 0], (float)bounds[(index & 2) != 0 ? 3 : 1], &x, &y);
 		if (index == 0) {
 			low_x = x;
 			low_y = y;

@@ -1813,11 +1813,24 @@ struct vec_path;
 int layout_motion_point(const struct vec_path *path, float distance, int percent, int *closed, float *x, float *y, float *angle);
 void layout_motion_place(struct layout_box *box, layout_unit x, layout_unit y);
 
-/* The map the painting applies to a box and what is inside it: p' = origin + L (p - origin), L being x' = a x + c y and y' = b x + d y; the origin is in the document's layout units. */
+/*
+ * The map the painting applies to a box and what is inside it, about the origin (in the document's layout units): for
+ * d = p - origin, w = 1 + g d.x + h d.y and p' = origin + (a d.x + c d.y + e, b d.x + d d.y + f) / w.  e, f, g and h are
+ * zero but under a perspective (e and f in layout units, g and h for each layout unit).
+ */
 struct layout_paint_map {
 	float a, b, c, d;
+	float e, f, g, h;
 	layout_unit origin_x, origin_y;
 };
+
+/* The least w a point is divided by: what is nearer is behind the viewer. */
+#define LAYOUT_MAP_NEAR	0.05f
+
+/* Puts a point (layout units) where a map puts it; 0 when it is behind the viewer, its place then being that of the nearest depth drawn. */
+int layout_map_point(const struct layout_paint_map *map, float x, float y, float *out_x, float *out_y);
+/* Finds the point a map puts at a place; 0 when there is none. */
+int layout_map_back(const struct layout_paint_map *map, float x, float y, float *out_x, float *out_y);
 int layout_paint_map(const struct layout_box *box, struct layout_paint_map *out);
 int layout_paint_map_plain(const struct layout_box *box, const struct layout_paint_map *map);
 void layout_map_bounds(const struct layout_paint_map *map, layout_unit *bounds);

@@ -1324,6 +1324,7 @@ geometry_box_plain(
 	const struct css_style *style;
 	struct layout_paint_map map;
 	int masked;
+	int mapped;
 
 	if (box->style->visibility != 0)
 		return 0;
@@ -1334,9 +1335,11 @@ geometry_box_plain(
 		    style->clip_url != NULL || style->clip_shape != NULL || around->anchor_hidden)
 			return 0;
 
-		/* A translation or an even scale that does not shrink leaves it as it is seen. */
-		if (layout_paint_map(around, &map) &&
-		    (fabsf(map.b) > 1e-5f || fabsf(map.c) > 1e-5f || fabsf(map.a - map.d) > 1e-5f || map.a < 1.0f - 1e-5f))
+		/* A translation or an even scale that does not shrink leaves it as it is seen; a perspective does not. */
+		mapped = layout_paint_map(around, &map);
+		if (mapped && (map.e != 0.0f || map.f != 0.0f || map.g != 0.0f || map.h != 0.0f))
+			return 0;
+		if (mapped && (fabsf(map.b) > 1e-5f || fabsf(map.c) > 1e-5f || fabsf(map.a - map.d) > 1e-5f || map.a < 1.0f - 1e-5f))
 			return 0;
 	}
 	return 1;
@@ -6844,8 +6847,6 @@ geometry_map_points(
 {
 	const struct layout_box *up;
 	struct layout_paint_map map;
-	float dx;
-	float dy;
 	int index;
 	int mapped;
 
@@ -6855,12 +6856,10 @@ geometry_map_points(
 		if (!layout_paint_map(up, &map))
 			continue;
 		mapped = 1;
-		for (index = 0; index < count; index++) {
-			dx = xs[index] - (float)map.origin_x;
-			dy = ys[index] - (float)map.origin_y;
-			xs[index] = (float)map.origin_x + map.a * dx + map.c * dy;
-			ys[index] = (float)map.origin_y + map.b * dx + map.d * dy;
-		}
+
+		/* A point behind the viewer is held at the nearest depth drawn. */
+		for (index = 0; index < count; index++)
+			(void)layout_map_point(&map, xs[index], ys[index], &xs[index], &ys[index]);
 	}
 
 	/* Succeeded: whether a transform was applied. */
