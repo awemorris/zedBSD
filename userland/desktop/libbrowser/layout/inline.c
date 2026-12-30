@@ -445,7 +445,7 @@ static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box
 static uint8_t inline_mark_join(struct inline_cutter *cutter, const struct layout_box *box);
 static void inline_mark_leave(struct inline_cutter *cutter, const struct layout_box *box);
 static int inline_mark_advance(struct layout_tree *tree, const struct inline_piece *piece, int last, layout_unit *advance);
-static int inline_line_head(struct layout_tree *tree, struct inline_piece *pieces, size_t start, size_t count, struct inline_undo *undo);
+static int inline_line_head(struct layout_tree *tree, struct inline_piece *pieces, size_t start, size_t count, int wrapped, struct inline_undo *undo);
 static int inline_arabic_letter(uint32_t code_point);
 static void inline_add_replaced(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *box);
@@ -2955,8 +2955,9 @@ inline_mark_advance(
 }
 
 /*
- * Gives the first character of a line, when it is an opening mark, its full width: nothing is before it on the line.
- * The piece is noted before it is changed, for the words to be kept.
+ * Gives the first character of a line, when it is an opening mark, the width the head of a line gives it, by its
+ * text-spacing-trim: full (nothing is before it on the line), or half with trim-start and, on a line the one before
+ * wrapped into, with space-first.  The piece is noted before it is changed, for the words to be kept.
  */
 static int
 inline_line_head(
@@ -2964,6 +2965,7 @@ inline_line_head(
 	struct inline_piece *pieces,
 	size_t start,
 	size_t count,
+	int wrapped,
 	struct inline_undo *undo)
 {
 	struct inline_piece *piece;
@@ -2972,6 +2974,8 @@ inline_line_head(
 	size_t at;
 	layout_unit before;
 	layout_unit after;
+	uint8_t head;
+	int trim;
 	int face;
 	int error;
 
@@ -2990,19 +2994,27 @@ inline_line_head(
 	if (kind != TEXT_MARK_OPEN)
 		return 0;
 
+	/* Whole, or half where the property trims the start of this line. */
+	trim = piece->box->style->text_spacing_trim;
+	head = TEXT_HEAD_WHOLE;
+	if (trim == CSS_TEXT_SPACING_TRIM_TRIM_START)
+		head = TEXT_HEAD_HALF;
+	if (trim == CSS_TEXT_SPACING_TRIM_SPACE_FIRST && wrapped)
+		head = TEXT_HEAD_HALF;
+
 	/* As wide as at the head of the line. */
 	error = inline_mark_advance(tree, piece, 0, &before);
 	if (error != 0)
 		return error;
 	if (undo != NULL)
 		inline_undo_note(undo, at, piece);
-	piece->beside.head = 1U;
+	piece->beside.head = head;
 	error = inline_mark_advance(tree, piece, 0, &after);
 	if (error != 0)
 		return error;
 	piece->width = inline_pen_add(piece->width, inline_pen_sub(after, before));
 
-	/* Succeeded: the line starts with it whole. */
+	/* Succeeded: the line starts with it at that width. */
 	return 0;
 }
 
@@ -4414,6 +4426,7 @@ inline_build_lines(
 	int retries;
 	int wrap_lines;
 	int wraps;
+	int after_wrap;
 	int moved;
 	int error;
 
@@ -4464,6 +4477,7 @@ inline_build_lines(
 	index = 0;
 	band = 0;
 	retries = 0;
+	after_wrap = 0;
 
 	/* The floats of vertical lines all go to their sides at the top; the others as the lines meet them. */
 	memset(&walk, 0, sizeof(walk));
@@ -4520,9 +4534,9 @@ inline_build_lines(
 			continue;
 		}
 
-		/* The first character of a line has none before it: an opening mark there keeps its width. */
+		/* The first character of a line has none before it: an opening mark there takes the width the line's head gives it. */
 		if (index == start) {
-			error = inline_line_head(tree, pieces, start, count, undo);
+			error = inline_line_head(tree, pieces, start, count, after_wrap, undo);
 			if (error != 0) {
 				wb_vector_release(&lines);
 				return error;
@@ -4632,6 +4646,7 @@ inline_build_lines(
 				begin = index;
 				start = index;
 				rest = units != 0 ? INLINE_LINE_REST : 0U;
+				after_wrap = 1;
 				x = 0;
 				opened = 0;
 				line_content = 0;
@@ -4700,6 +4715,7 @@ inline_build_lines(
 			begin = index;
 			start = index;
 			rest = 0;
+			after_wrap = 0;
 			x = 0;
 			opened = 0;
 			line_content = 0;
@@ -4756,6 +4772,7 @@ inline_build_lines(
 				begin = index;
 				start = index;
 				rest = 0;
+				after_wrap = 1;
 				x = 0;
 				opened = 0;
 				line_content = 0;

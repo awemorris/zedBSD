@@ -465,17 +465,24 @@ enum text_mark {
 	TEXT_MARK_QUOTE_CLOSE
 };
 
+/* How the first character of a line stands (struct text_beside head). */
+#define TEXT_HEAD_WHOLE		1U
+#define TEXT_HEAD_HALF		2U
+
 /*
- * What stands beside a walk's range in the text of other boxes, and whether
- * the range starts a line: the kind of mark (enum text_mark) before the first
+ * What stands beside a walk's range in the text of other boxes, and how the
+ * range stands in its line: the kind of mark (enum text_mark) before the first
  * character, used when the range starts the text, and after the last one,
- * used when it ends the text, and whether the first character heads its line,
- * with nothing before it.
+ * used when it ends the text; head, when the first character heads its line,
+ * keeps it whole (TEXT_HEAD_WHOLE) or makes it half wide (TEXT_HEAD_HALF)
+ * whatever is before it; tail makes the last character half wide whatever
+ * follows it, at the end of a line.
  */
 struct text_beside {
 	uint8_t before;
 	uint8_t after;
 	uint8_t head;
+	uint8_t tail;
 };
 
 /* What of a face a size adjustment holds to a share of the font's size (font-size-adjust; the order of css_font_adjust). */
