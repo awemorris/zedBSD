@@ -34,46 +34,56 @@ msg	Keep Browsing	Continuer à naviguer
 # userland/desktop/locale/browser.keys:23
 msg	Quit	Quitter
 # userland/desktop/locale/browser.keys:25
-msg	Press Esc to leave full screen	Appuyez sur Échap pour quitter le plein écran
+msg	Bookmark added	Favori ajouté
 # userland/desktop/locale/browser.keys:26
-msg	Swipe up from the bottom edge to leave full screen	Balayez vers le haut depuis le bord inférieur pour quitter le plein écran
-# userland/desktop/locale/browser.keys:29
-msg	{1} of {2}	{1} sur {2}
-# userland/desktop/locale/browser.keys:30
-msg	Canceled	Annulé
+msg	Already a bookmark	Déjà dans les favoris
+# userland/desktop/locale/browser.keys:27
+msg	The bookmark could not be saved.	Impossible d’enregistrer le favori.
+# userland/desktop/locale/browser.keys:28
+msg	Done	Terminé
+# userland/desktop/locale/browser.keys:29, userland/desktop/browser/shell/library-view.c:732
+msg	Remove	Supprimer
 # userland/desktop/locale/browser.keys:31
-msg	The disk is full.	Le disque est plein.
+msg	Press Esc to leave full screen	Appuyez sur Échap pour quitter le plein écran
 # userland/desktop/locale/browser.keys:32
-msg	The connection was lost.	La connexion a été perdue.
-# userland/desktop/locale/browser.keys:33
-msg	The file could not be saved.	Impossible d’enregistrer le fichier.
-# userland/desktop/locale/browser.keys:34
-msg	Show in Files	Afficher dans Fichiers
+msg	Swipe up from the bottom edge to leave full screen	Balayez vers le haut depuis le bord inférieur pour quitter le plein écran
+# userland/desktop/locale/browser.keys:35
+msg	{1} of {2}	{1} sur {2}
 # userland/desktop/locale/browser.keys:36
-ctx	month	Jan	janv.
+msg	Canceled	Annulé
 # userland/desktop/locale/browser.keys:37
-ctx	month	Feb	févr.
+msg	The disk is full.	Le disque est plein.
 # userland/desktop/locale/browser.keys:38
-ctx	month	Mar	mars
+msg	The connection was lost.	La connexion a été perdue.
 # userland/desktop/locale/browser.keys:39
-ctx	month	Apr	avr.
+msg	The file could not be saved.	Impossible d’enregistrer le fichier.
 # userland/desktop/locale/browser.keys:40
-ctx	month	May	mai
-# userland/desktop/locale/browser.keys:41
-ctx	month	Jun	juin
+msg	Show in Files	Afficher dans Fichiers
 # userland/desktop/locale/browser.keys:42
-ctx	month	Jul	juil.
+ctx	month	Jan	janv.
 # userland/desktop/locale/browser.keys:43
-ctx	month	Aug	août
+ctx	month	Feb	févr.
 # userland/desktop/locale/browser.keys:44
-ctx	month	Sep	sept.
+ctx	month	Mar	mars
 # userland/desktop/locale/browser.keys:45
-ctx	month	Oct	oct.
+ctx	month	Apr	avr.
 # userland/desktop/locale/browser.keys:46
-ctx	month	Nov	nov.
+ctx	month	May	mai
 # userland/desktop/locale/browser.keys:47
-ctx	month	Dec	déc.
+ctx	month	Jun	juin
+# userland/desktop/locale/browser.keys:48
+ctx	month	Jul	juil.
+# userland/desktop/locale/browser.keys:49
+ctx	month	Aug	août
 # userland/desktop/locale/browser.keys:50
+ctx	month	Sep	sept.
+# userland/desktop/locale/browser.keys:51
+ctx	month	Oct	oct.
+# userland/desktop/locale/browser.keys:52
+ctx	month	Nov	nov.
+# userland/desktop/locale/browser.keys:53
+ctx	month	Dec	déc.
+# userland/desktop/locale/browser.keys:56
 msg	Find in page	Rechercher dans la page
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	Choisir un dossier
@@ -95,8 +105,6 @@ msg	Open	Ouvrir
 msg	Open in New Tab	Ouvrir dans un nouvel onglet
 # userland/desktop/browser/shell/library-view.c:729
 msg	Copy Link	Copier le lien
-# userland/desktop/browser/shell/library-view.c:732
-msg	Remove	Supprimer
 # userland/desktop/browser/shell/library-view.c:742
 msg	Remove All from {1}	Tout supprimer de {1}
 # userland/desktop/browser/shell/library-view.c:929, userland/desktop/browser/shell/library-view.c:1123

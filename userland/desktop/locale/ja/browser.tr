@@ -34,46 +34,56 @@ msg	Keep Browsing	続ける
 # userland/desktop/locale/browser.keys:23
 msg	Quit	終了
 # userland/desktop/locale/browser.keys:25
-msg	Press Esc to leave full screen	Esc キーで全画面を終了
+msg	Bookmark added	ブックマークに追加しました
 # userland/desktop/locale/browser.keys:26
-msg	Swipe up from the bottom edge to leave full screen	下の端から上へ払うと全画面を終了
-# userland/desktop/locale/browser.keys:29
-msg	{1} of {2}	{2} 中 {1}
-# userland/desktop/locale/browser.keys:30
-msg	Canceled	中止しました
+msg	Already a bookmark	すでにブックマークにあります
+# userland/desktop/locale/browser.keys:27
+msg	The bookmark could not be saved.	ブックマークを保存できませんでした。
+# userland/desktop/locale/browser.keys:28
+msg	Done	完了
+# userland/desktop/locale/browser.keys:29, userland/desktop/browser/shell/library-view.c:732
+msg	Remove	削除
 # userland/desktop/locale/browser.keys:31
-msg	The disk is full.	ディスクがいっぱいです。
+msg	Press Esc to leave full screen	Esc キーで全画面を終了
 # userland/desktop/locale/browser.keys:32
-msg	The connection was lost.	接続が切れました。
-# userland/desktop/locale/browser.keys:33
-msg	The file could not be saved.	ファイルを保存できませんでした。
-# userland/desktop/locale/browser.keys:34
-msg	Show in Files	「ファイル」で表示
+msg	Swipe up from the bottom edge to leave full screen	下の端から上へ払うと全画面を終了
+# userland/desktop/locale/browser.keys:35
+msg	{1} of {2}	{2} 中 {1}
 # userland/desktop/locale/browser.keys:36
-ctx	month	Jan	1月
+msg	Canceled	中止しました
 # userland/desktop/locale/browser.keys:37
-ctx	month	Feb	2月
+msg	The disk is full.	ディスクがいっぱいです。
 # userland/desktop/locale/browser.keys:38
-ctx	month	Mar	3月
+msg	The connection was lost.	接続が切れました。
 # userland/desktop/locale/browser.keys:39
-ctx	month	Apr	4月
+msg	The file could not be saved.	ファイルを保存できませんでした。
 # userland/desktop/locale/browser.keys:40
-ctx	month	May	5月
-# userland/desktop/locale/browser.keys:41
-ctx	month	Jun	6月
+msg	Show in Files	「ファイル」で表示
 # userland/desktop/locale/browser.keys:42
-ctx	month	Jul	7月
+ctx	month	Jan	1月
 # userland/desktop/locale/browser.keys:43
-ctx	month	Aug	8月
+ctx	month	Feb	2月
 # userland/desktop/locale/browser.keys:44
-ctx	month	Sep	9月
+ctx	month	Mar	3月
 # userland/desktop/locale/browser.keys:45
-ctx	month	Oct	10月
+ctx	month	Apr	4月
 # userland/desktop/locale/browser.keys:46
-ctx	month	Nov	11月
+ctx	month	May	5月
 # userland/desktop/locale/browser.keys:47
-ctx	month	Dec	12月
+ctx	month	Jun	6月
+# userland/desktop/locale/browser.keys:48
+ctx	month	Jul	7月
+# userland/desktop/locale/browser.keys:49
+ctx	month	Aug	8月
 # userland/desktop/locale/browser.keys:50
+ctx	month	Sep	9月
+# userland/desktop/locale/browser.keys:51
+ctx	month	Oct	10月
+# userland/desktop/locale/browser.keys:52
+ctx	month	Nov	11月
+# userland/desktop/locale/browser.keys:53
+ctx	month	Dec	12月
+# userland/desktop/locale/browser.keys:56
 msg	Find in page	ページ内を検索
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	フォルダを選択
@@ -95,8 +105,6 @@ msg	Open	開く
 msg	Open in New Tab	新しいタブで開く
 # userland/desktop/browser/shell/library-view.c:729
 msg	Copy Link	リンクをコピー
-# userland/desktop/browser/shell/library-view.c:732
-msg	Remove	削除
 # userland/desktop/browser/shell/library-view.c:742
 msg	Remove All from {1}	{1} の履歴をすべて削除
 # userland/desktop/browser/shell/library-view.c:929, userland/desktop/browser/shell/library-view.c:1123
