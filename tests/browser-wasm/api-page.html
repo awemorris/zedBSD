@@ -115,6 +115,15 @@ onload = async function () {
 		    "TypeError: Failed to execute 'postMessage' on 'MessagePort': ArrayBuffer at index 0" + refused);
 		is(group + ' memory kept', memory.buffer.byteLength, 65536);
 
+		// A table of the frame's takes a function of ours, which is called through it.
+		var answering = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 0x60, 0, 1, 0x7f, 3, 2, 1, 0,
+		    7, 5, 1, 1, 0x66, 0, 0, 10, 6, 1, 4, 0, 0x41, 7, 0x0b]);
+		var ours = new WebAssembly.Instance(new WebAssembly.Module(answering)).exports.f;
+		var theirTable = new other.WebAssembly.Table({ element: 'anyfunc', initial: 1 });
+		theirTable.set(0, ours);
+		is(group + ' frame table', theirTable.get(0), ours);
+		is(group + ' frame table call', theirTable.get(0)(), 7);
+
 		is(group + ' worker', await fromWorker(), 'object,true,0,CompileError,true');
 	}
 	console.log('WASMAPI DONE');

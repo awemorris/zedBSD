@@ -6,14 +6,15 @@
  */
 
 /*
- * The WebAssembly object of scripts: its names, the Module, Instance and
- * Memory classes, WebAssembly.validate, compile and instantiate.  api.c makes
- * the object at the first read of its name and throws its errors; api-module.c
- * is the Module class and the reading of a module a script gives;
+ * The WebAssembly object of scripts: its names, the Module, Instance, Table,
+ * Memory and Global classes, WebAssembly.validate, compile and instantiate.
+ * api.c makes the object at the first read of its name and throws its errors;
+ * api-module.c is the Module class and the reading of a module a script gives;
  * api-instance.c is the Instance class, the reading of its imports and its
- * exports; api-memory.c is the Memory class; api-async.c is compile and
- * instantiate, which answer with promises; api-function.c converts values and
- * makes the functions that cross between scripts and WebAssembly.
+ * exports; api-table.c, api-memory.c and api-global.c are the Table, Memory
+ * and Global classes; api-async.c is compile and instantiate, which answer with
+ * promises; api-function.c converts values and makes the functions that cross
+ * between scripts and WebAssembly.
  *
  * The object is hidden unless the environment variable BROWSER_WASM is 1.
  */
@@ -43,6 +44,19 @@ int wasm_api_count(struct vm_realm *realm, const char *who, const char *name, vm
 
 /* Reads initial and maximum of a descriptor, a slot, each at most its bound; may run a script (api-memory.c). */
 int wasm_api_limits(struct vm_realm *realm, const char *who, const vm_value *descriptor, uint32_t most_initial, uint32_t most_maximum, struct wasm_limits *limits);
+
+/* Puts Table on the namespace object, a slot the collector knows: 0, or an errno value (api-table.c). */
+int wasm_api_install_table(struct vm_realm *realm, const vm_value *space);
+
+/*
+ * A value of a script's as a reference of a type (funcref or externref): *reference is the function of WebAssembly's inside,
+ * a null, or the value.  A value a funcref does not take throws a TypeError of who, before and after around the reason
+ * (api-table.c).  It runs no script.
+ */
+int wasm_api_reference(struct vm_realm *realm, const char *who, const char *before, const char *after, uint8_t type, vm_value value, vm_value *reference);
+
+/* Puts Global on the namespace object, a slot the collector knows: 0, or an errno value (api-global.c). */
+int wasm_api_install_global(struct vm_realm *realm, const vm_value *space);
 
 /* Puts Module on the namespace object, a slot the collector knows: 0, or an errno value (api-module.c). */
 int wasm_api_install_module(struct vm_realm *realm, const vm_value *space);
