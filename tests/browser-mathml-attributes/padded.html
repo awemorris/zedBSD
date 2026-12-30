@@ -1,0 +1,47 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+@font-face { font-family: M; src: url(../../userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf); }
+body { margin: 0; font: 100px M; }
+math { font-family: M; }
+div { white-space: nowrap; }
+i { display: inline-block; width: 0; height: 0; }
+</style>
+<body><div id="d"></div><script>
+// The width, height, depth, lspace and voffset of mpadded, and a row wider than its content.
+const s = (w, h, e) => `<mspace width="${w}px" height="${h}px" depth="${e}px"></mspace>`;
+// What Chromium has, x y width height of every element from the start of the baseline and the width of the whole; a glyph's edge rounded another way is a pixel.
+const want = [
+  [0, -30, 25, 40, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28], [0, -30, 50, 40, 0, -30, 20, 40, 20, -3, 5, 4, 50, -2, 3, 3, 53],
+  [0, -30, 10, 40, 0, -30, 20, 40, 20, -3, 5, 4, 10, -2, 3, 3, 13], [0, -60, 25, 70, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28],
+  [0, -10, 25, 20, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28], [0, -30, 25, 70, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28],
+  [0, -30, 25, 30, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28], [0, -30, 25, 40, 15, -30, 20, 40, 35, -3, 5, 4, 25, -2, 3, 3, 28],
+  [0, -30, 25, 40, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28], [0, -30, 25, 40, 0, -42, 20, 40, 20, -15, 5, 4, 25, -2, 3, 3, 28],
+  [0, -30, 25, 40, 0, -18, 20, 40, 20, 9, 5, 4, 25, -2, 3, 3, 28], [0, -50, 60, 70, 7, -33, 20, 40, 27, -6, 5, 4, 60, -2, 3, 3, 63],
+  [0, -30, 200, 40, 0, -30, 20, 40, 20, -3, 5, 4, 200, -2, 3, 3, 203], [0, -30, 25, 40, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28],
+  [0, -30, 25, 40, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28], [0, -30, 25, 40, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28],
+  [0, -30, 25, 40, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28], [0, -30, 25, 40, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28],
+  [0, -30, 25, 40, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28], [0, -30, 25, 40, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28],
+  [0, -30, 10, 40, 0, -30, 20, 40, 20, -3, 5, 4, 10, -2, 3, 3, 13], [0, -30, 25, 40, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28],
+  [0, -30, 25, 40, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28], [0, -30, 25, 40, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28],
+  [0, -30, 25, 40, 0, -30, 20, 40, 20, -3, 5, 4, 25, -2, 3, 3, 28], [0, -30, 25, 40, 54, -30, 20, 40, 74, -3, 5, 4, 25, -2, 3, 3, 28],
+  [0, -30, 0, 40, 0, -30, 20, 40, 20, -3, 5, 4, 0, -2, 3, 3, 3], [0, -10, 20, 15, 20], [22, -53, 80, 53, 32, -53, 57, 49, 124],
+  [0, -30, 30, 40, 0, -30, 20, 40, 20, -3, 5, 4, 30], [0, -30, 60, 80, 0, -30, 20, 40, 20, -3, 5, 4, 60, -2, 3, 3, 63],
+  [9, -36, 41, 54, 18, -30, 20, 40, 38, -3, 5, 4, 57, -2, 3, 3, 60],
+  [0, -30, 52, 40, 1, 0, 25, 10, 1, -30, 20, 40, 21, -3, 5, 4, 26, -30, 20, 40, 46, -3, 5, 4, 52]
+];
+let at = 0;
+function t(name, html, a) {
+  d.innerHTML = '<i></i><math ' + (a || '') + '>' + html + '</math>';
+  const m = d.lastChild.getBoundingClientRect(), y = d.firstChild.getBoundingClientRect().bottom;
+  const got = [...d.querySelectorAll('math *')].flatMap((e) => { const r = e.getBoundingClientRect(); return [r.x - m.x, r.y - y, r.width, r.height].map((v) => Math.round(v)); }).concat(Math.round(m.width));
+  const right = want[at++] || [];
+  console.log('TT ' + (name || 'plain') + ' ' + (got.length === right.length && got.every((v, i) => Math.abs(v - right[i]) <= 2) ? 'ok' : got + ' for ' + right));
+}
+document.fonts.load('100px M').then(() => {
+  const K=s(20,30,10)+s(5,3,1);
+  for(const a of ['','width="50px"','width="10px"','height="60px"','height="10px"','depth="40px"','depth="0"','lspace="15px"','lspace="-15px"','voffset="12px"','voffset="-12px"','width="60px" height="50px" depth="20px" lspace="7px" voffset="3px"','width="2em"','width="200%"','width="50%"','height="200%"','lspace="50%"','voffset="50%"','width="-5px"','height="-5px"','width="+10px"','width="+5"','width="1width"','width="2 width"','width="50"','lspace="1ex"','width="0"'])t(a,`<mpadded ${a}>${K}</mpadded>${s(3,2,1)}`);
+  t('empty','<mpadded width=20px height=10px depth=5px></mpadded>');t('op','<mpadded lspace="10px" width="80px"><mo>+</mo></mpadded>');t('css width',`<mpadded width="50px" style="width:30px">${K}</mpadded>`);t('row css',`<mrow style="width:60px;height:80px">${K}</mrow>${s(3,2,1)}`);t('row pad',`<mrow style="padding:1px 2px 3px 4px;border:5px solid;margin:6px 7px 8px 9px">${K}</mrow>${s(3,2,1)}`);
+  t('in frac',`<mfrac><mpadded height="0">${K}</mpadded>${K}</mfrac>`);
+});
+</script>
