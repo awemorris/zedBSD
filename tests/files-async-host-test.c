@@ -136,6 +136,8 @@ static void test_new_folder(struct fm_app *app);
 static void test_recent_file(struct fm_app *app);
 static void test_cut_marks(struct fm_app *app);
 static void test_desktop_places(struct fm_app *app);
+static void test_counts(struct fm_app *app);
+static void settle_counts(struct fm_app *app);
 
 /* Runs the checks: the fonts, a home of the test's own, then each scene. */
 int
@@ -208,6 +210,7 @@ main(
 	test_leave_named(&app);
 	test_open_folder_unknown(&app);
 	test_unanswered(&app);
+	test_counts(&app);
 
 	/* The window closes while a folder is being read; then the folder answers. */
 	go_folder(&app, test_fast);
@@ -1009,6 +1012,59 @@ test_desktop_places(
 	draw_window(app);
 	check("desktop: a place of a missing file goes once listed", app->desk.saved_count == 1U);
 	app->desktop = 0;
+}
+
+/* A folder's item count is asked away from the window: drawing a listing of folders makes no call on them. */
+static void
+test_counts(
+	struct fm_app *app)
+{
+	char path[FM_PATH_MAX];
+	char item[FM_PATH_MAX];
+	int box;
+	int index;
+
+	/* Three folders of one, two and three files in the slow folder. */
+	for (box = 1; box <= 3; box++) {
+		snprintf(path, sizeof(path), "%s/box-%d", gate_slow, box);
+		make_folder(path);
+		for (index = 0; index < box; index++) {
+			snprintf(item, sizeof(item), "%s/%d.txt", path, index);
+			make_file(item);
+		}
+	}
+
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	go_folder(app, gate_slow);
+	settle(app);
+
+	/* Drawn while every call is held: the window asks nothing itself and shows no count. */
+	gate_close();
+	gate_reset_calls();
+	draw_window(app);
+	check("counts: drawing makes no call on the folders", gate_window_calls == 0U && !gate_window_waits);
+	check("counts: nothing shown yet", !drawn_has("1 item") && !drawn_has("2 items") && !drawn_has("3 items"));
+
+	/* Once the folders answer, their counts are shown. */
+	gate_open();
+	settle_counts(app);
+	draw_window(app);
+	check("counts: shown once counted", drawn_has("1 item") && drawn_has("2 items") && drawn_has("3 items"));
+}
+
+/* Ticks until nothing is counted or waits to be counted. */
+static void
+settle_counts(
+	struct fm_app *app)
+{
+	int turn;
+
+	for (turn = 0; turn < 20; turn++) {
+		tick(app, 1U);
+		usleep(5000U);
+	}
 }
 
 /* Records a drawn run of text and draws it. */
