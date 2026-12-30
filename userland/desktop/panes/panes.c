@@ -330,7 +330,20 @@ unsigned
 pn_cursor(
 	const struct pn_panes *panes)
 {
-	UNUSED_PARAMETER(panes);
+	/* The arrow stands for missing state. */
+	if (panes == NULL)
+		return KL_CURSOR_ARROW;
+
+	/* A drag keeps its shape wherever the pointer goes; a finger's drag has no pointer to shape. */
+	if (panes->dragging) {
+		if (panes->drag_touch)
+			return KL_CURSOR_ARROW;
+		return KL_CURSOR_RESIZE_WIDTH;
+	}
+
+	/* The band under a resting pointer shows the shape too. */
+	if (panes->hover_pane >= 0)
+		return KL_CURSOR_RESIZE_WIDTH;
 
 	/* Succeeded: the arrow is the shape of a pointer that is over no gap. */
 	return KL_CURSOR_ARROW;
