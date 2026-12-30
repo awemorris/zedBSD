@@ -4396,6 +4396,7 @@ list_box_own(
 	int framed;
 	int before;
 	int clips;
+	int blank;
 	size_t clip_at;
 
 	/* A hidden box paints nothing of its own, but its children may be visible. */
@@ -4405,6 +4406,16 @@ list_box_own(
 
 	/* The box's own painting is in its whole turn, its decoration turn and the first phase of its flow. */
 	own = visible && (part == LIST_BOX_FULL || part == LIST_BOX_DECORATION || part == LIST_FLOW_BLOCKS) && !layout_inline_split(box);
+
+	/* empty-cells: hide leaves an empty cell of a table with separate borders without its background and borders. */
+	if (own &&
+	    box->style->display == CSS_DISPLAY_TABLE_CELL &&
+	    box->style->hints[CSS_HINT_EMPTY_CELLS] == CSS_EMPTY_CELLS_HIDE &&
+	    !box->style->border_collapse) {
+		blank = layout_cell_blank(box);
+		if (blank)
+			own = 0;
+	}
 
 	/* A progress bar with the theme's look is drawn by the theme, with no background and no border of its own. */
 	themed = 0;
