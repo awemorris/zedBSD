@@ -6,11 +6,11 @@
  */
 
 /*
- * The Home page: every page as a tile, by group, so that a page can be
- * found by its picture.  The titlebar's Home control and the breadcrumb's
- * first part open it.  A page that works shows its state now on its tile
- * ("Connected · ue0", ws089-p008), with a dot when the state is a
- * connection; the others show their summary.
+ * The Home page: every page as a tile, by group, so that a page can be found
+ * by its picture.  The titlebar's Home control and the breadcrumb's first
+ * part open it.  A page that works shows its state now on its tile
+ * ("Connected · ue0"), with a dot when the state is a connection; the others
+ * show their summary.
  */
 
 #include "settings.h"
@@ -284,8 +284,9 @@ home_state(
 		return 1;
 	case SE_PAGE_SOUND:
 		/*
-		 * Whether the sound service runs, and then what the Sound page shows of
-		 * it in the same words: no output, or the volume (ws089-p012 C4).
+		 * Whether the sound service runs, and then what the Sound
+		 * page shows of it in the same words: no output, or the
+		 * volume.
 		 */
 		running = se_sound_running(app);
 		available = se_sound_available(app);
@@ -316,7 +317,7 @@ home_state(
 		/* The state is in the text. */
 		return 1;
 	case SE_PAGE_TOUCHPAD:
-		/* The touch pads' speed, and natural scrolling when on (ws089-p024). */
+		/* The touch pads' speed, and natural scrolling when on. */
 		if (app->look.touchpad_natural != 0) {
 			(void)snprintf(text, size, "%s %d%% \xc2\xb7 %s", kl_tr("Speed"), app->look.touchpad_speed, kl_tr("Natural scrolling"));
 		} else {

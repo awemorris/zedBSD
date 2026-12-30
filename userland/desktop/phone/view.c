@@ -69,9 +69,9 @@
 #define PH_VIEW_TEXT_BODY	14U
 #define PH_VIEW_TEXT_SMALL	12U
 
-/* The most lines of a bubble, and the most contacts shown. */
+/* The most lines of a bubble, and the most contacts shown (as many as the store keeps). */
 #define PH_VIEW_LINES_MAX	32U
-#define PH_VIEW_CONTACTS_MAX	64U
+#define PH_VIEW_CONTACTS_MAX	1024U
 
 /* How long a notice shows. */
 #define PH_VIEW_NOTICE_US	4000000U
@@ -187,6 +187,8 @@ static size_t view_filtered(const struct ph_view *view, size_t *indices, size_t 
 static int view_contains(const char *text, const char *part);
 static int view_lower(int c);
 static void view_request(struct ph_view *view, unsigned action, long contact);
+static void view_written_keep(struct ph_view *view, const char *contact);
+static void view_written_take(struct ph_view *view, const char *contact);
 static void view_new_contact(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_sidebar(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_row(const struct kl_style *style, const struct ph_contact *contact, const struct kl_rect *row, int selected, int unread);
@@ -265,6 +267,10 @@ ph_view_release(
 
 	/* Unsent temporary pictures and retained paths belong to the view. */
 	ph_draft_release(view);
+	for (index = 0U; index < PH_WRITTEN_MAX; index++) {
+		free(view->written[index].contact);
+		free(view->written[index].text);
+	}
 
 	/* The scrolls. */
 	kl_scroll_release(&view->timeline_scroll);
@@ -278,7 +284,7 @@ ph_view_release(
 
 /*
  * Shows a contact's timeline: at its end, its messages read, the field
- * emptied.
+ * holding the words written to it before, if any.
  */
 void
 ph_view_select(
@@ -293,13 +299,17 @@ ph_view_select(
 	if (index < 0 || (size_t)index >= count)
 		return;
 
-	/* Shown from its end, with the field emptied. */
+	/* The words written so far wait with the contact shown until now. */
+	if (view->selected >= 0 && (size_t)view->selected < count)
+		view_written_keep(view, contacts[view->selected].id);
+
+	/* Shown from its end, with its own words in the field. */
 	view->selected = index;
 	view->attachment_page = 0U;
 	view->to_end = 1;
 	view->timeline_valid = 0;
 	view->adding = 0;
-	kl_field_set(&view->message, "");
+	view_written_take(view, contacts[index].id);
 	ph_log("SELECT contact=%ld", index);
 
 	/* Its messages read: the window marks them so. */
@@ -369,6 +379,7 @@ ph_view_action(
 	case PH_ACTION_ADD:
 		/* The form of a new contact, in place of the timeline. */
 		view->adding = 1;
+		view->adding_focus = 1;
 		view->opened = 1;
 		kl_field_set(&view->new_name, "");
 		kl_field_set(&view->new_number, "");
@@ -418,13 +429,18 @@ ph_view_key(
 	size_t i;
 
 	/* The keys with a modifier are the menu's. */
-	(void)now_us;
 	if ((modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
 		return;
 
 	/* Esc hides the plus's choices first. */
 	if (key == KL_KEY_ESC && view->attach_choices) {
 		view->attach_choices = 0;
+		return;
+	}
+
+	/* Esc leaves the form of a new contact. */
+	if (key == KL_KEY_ESC && view->adding) {
+		ph_view_action(view, PH_ACTION_CANCEL, now_us);
 		return;
 	}
 
@@ -839,10 +855,17 @@ view_new_contact(
 {
 	struct kl_rect field;
 	struct kl_rect button;
+	unsigned changes;
 	int clicked;
 	int width;
 	int x;
 	int y;
+
+	/* The name takes the keyboard when the form opens. */
+	if (view->adding_focus) {
+		kl_ui_set_focus(ui, PH_ID_NEW_NAME, 0U);
+		view->adding_focus = 0;
+	}
 
 	/* The title. */
 	width = area->width - 64;
@@ -859,13 +882,13 @@ view_new_contact(
 	field.y = y;
 	field.width = width - 90;
 	field.height = 32;
-	(void)kl_field(ui, style, PH_ID_NEW_NAME, &field, &view->new_name, "Their name");
+	changes = kl_field(ui, style, PH_ID_NEW_NAME, &field, &view->new_name, "Their name");
 
 	/* The number. */
 	y += 42;
 	(void)kl_text_draw(style->text, style->canvas, x, y + 21, "Number", strlen("Number"), PH_VIEW_TEXT_BODY, 0, style->theme->text_secondary);
 	field.y = y;
-	(void)kl_field(ui, style, PH_ID_NEW_NUMBER, &field, &view->new_number, "+81 90 1234 5678");
+	changes |= kl_field(ui, style, PH_ID_NEW_NUMBER, &field, &view->new_number, "+81 90 1234 5678");
 
 	/* Save, and Cancel before it. */
 	y += 52;
@@ -874,12 +897,74 @@ view_new_contact(
 	button.x = x + width - button.width;
 	button.y = y;
 	clicked = kl_button(ui, style, PH_ID_SAVE, &button, "Save", KL_BUTTON_PRIMARY);
-	if (clicked)
+	if (clicked || (changes & KL_FIELD_SUBMITTED) != 0U)
 		ph_view_action(view, PH_ACTION_SAVE, now_us);
 	button.x -= button.width + 8;
 	clicked = kl_button(ui, style, PH_ID_CANCEL, &button, "Cancel", 0U);
-	if (clicked)
+	if (clicked || (changes & KL_FIELD_CANCELLED) != 0U)
 		ph_view_action(view, PH_ACTION_CANCEL, now_us);
+}
+
+/* Keeps the words in the message field for a contact, in place of what it had (nothing kept when the field is empty or no room is left). */
+static void
+view_written_keep(
+	struct ph_view *view,
+	const char *contact)
+{
+	struct ph_written *room;
+	size_t index;
+
+	/* Nothing written: the contact has nothing kept (what it had went into the field). */
+	if (view->message.length == 0U)
+		return;
+
+	/* A free place. */
+	room = NULL;
+	for (index = 0U; index < PH_WRITTEN_MAX; index++) {
+		if (view->written[index].contact == NULL)
+			room = &view->written[index];
+	}
+	if (room == NULL)
+		return;
+
+	/* The contact and the words; both or neither. */
+	room->contact = strdup(contact);
+	room->text = strdup(view->message.text);
+	if (room->contact == NULL || room->text == NULL) {
+		free(room->contact);
+		free(room->text);
+		room->contact = NULL;
+		room->text = NULL;
+	}
+}
+
+/* Puts the words kept for a contact into the message field, which is emptied when there are none. */
+static void
+view_written_take(
+	struct ph_view *view,
+	const char *contact)
+{
+	struct ph_written *kept;
+	size_t index;
+	int differs;
+
+	/* Empty, unless something is kept. */
+	kl_field_set(&view->message, "");
+	for (index = 0U; index < PH_WRITTEN_MAX; index++) {
+		kept = &view->written[index];
+		if (kept->contact == NULL)
+			continue;
+		differs = strcmp(kept->contact, contact);
+		if (differs != 0)
+			continue;
+
+		/* The field holds them now. */
+		kl_field_set(&view->message, kept->text);
+		free(kept->contact);
+		free(kept->text);
+		kept->contact = NULL;
+		kept->text = NULL;
+	}
 }
 
 /*

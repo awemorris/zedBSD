@@ -413,6 +413,12 @@ struct cascade_custom_slot {
 	uint32_t hash;
 };
 
+/* What resolving the URLs of a registered custom property's value needs: the engine's resolver and the declaration's base. */
+struct cascade_custom_base {
+	struct css_engine *engine;
+	const struct vm_string *base;
+};
+
 /*
  * The style sheets of a document, the atoms the matching looks up, and
  * the buffers the matching of one element reuses: the atoms of its
@@ -895,6 +901,9 @@ struct css_engine {
 	/* The same by the element whose style attribute it is (used in place of url_resolve when set). */
 	css_element_url_resolver element_url_resolve;
 	void *element_url_context;
+	/* The same against the base of the declaration a var() value was used in (used in place of the two above when it has one). */
+	css_base_url_resolver base_url_resolve;
+	void *base_url_context;
 	struct wb_vector sheets;
 	/* The sheets the engine holds, a table of open addressing by their addresses (held_capacity places, a power of two; held_count taken). */
 	struct cascade_held *held;
@@ -1513,8 +1522,8 @@ static const struct cascade_svg_geometry cascade_svg_geometries[] = {
 
 static int cascade_collect(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_collect_entry(struct css_engine *engine, struct dom_element *element, size_t number, struct vm_string *id, struct vm_string *type, struct wb_vector *matches);
-static int cascade_resolve_url(struct css_engine *engine, struct dom_element *element, struct vm_string **url);
-static int cascade_resolve_urls(struct css_engine *engine, struct dom_element *element, struct css_declaration *declarations, size_t count);
+static int cascade_resolve_url(struct css_engine *engine, struct dom_element *element, const struct vm_string *base, struct vm_string **url);
+static int cascade_resolve_urls(struct css_engine *engine, struct dom_element *element, const struct vm_string *base, struct css_declaration *declarations, size_t count);
 static int cascade_svg_default(struct css_engine *engine, const struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static const struct css_style *cascade_quirks_color(struct css_engine *engine, const struct dom_element *element);
 static const struct dom_element *cascade_document_body(struct css_engine *engine, const struct dom_element *element);
@@ -1587,7 +1596,8 @@ static int cascade_scope_root_compute(struct css_engine *engine, struct dom_elem
 static int cascade_in_scope(struct css_engine *engine, struct dom_element *element, struct dom_element *root, const struct css_scope *scope);
 static int cascade_compare(const void *left, const void *right);
 static int cascade_customs(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count);
-static int cascade_custom_declare(struct css_engine *engine, struct css_style *style, const struct css_custom *inherited, struct wb_arena *drafts, struct wb_vector *owned, struct wb_vector *made, struct vm_string *name, const struct css_token *tokens, size_t count);
+static int cascade_custom_declare(struct css_engine *engine, struct css_style *style, const struct css_custom *inherited, struct wb_arena *drafts, struct wb_vector *owned, struct wb_vector *made, struct vm_string *name, const struct css_token *tokens, size_t count, const struct vm_string *base);
+static int cascade_custom_resolve_url(void *context, const struct vm_string *url, struct vm_string **resolved);
 static int cascade_customs_equal(const struct css_custom *left, const struct css_custom *right);
 static int cascade_customs_make(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count, const struct css_custom *inherited, struct wb_arena *drafts, struct wb_vector *owned, struct wb_vector *made, struct wb_vector *tokens);
 static int cascade_tokens_same(const struct css_token *left, const struct css_token *right, size_t count);
@@ -1725,6 +1735,7 @@ static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_pseudo_moves(const struct css_engine *engine, int pseudo);
 static void cascade_highlight_filter(struct css_engine *engine, struct wb_vector *list);
+static void cascade_letter_filter(struct wb_vector *list);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
 static int cascade_svg_foreign_moved(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
@@ -1966,7 +1977,7 @@ static const struct css_image_set *cascade_image_set(struct css_engine *engine, 
 static int cascade_image_set_type_supported(const struct vm_string *type);
 static void cascade_image_set_select(const struct css_engine *engine, const struct css_image_set *set, struct vm_string **url_out, const struct css_gradient **gradient_out, float *density_out);
 static const struct css_image_set *cascade_image_set_color(struct css_engine *engine, const struct css_image_set *set, uint32_t color);
-static int cascade_resolve_image_set(struct css_engine *engine, struct dom_element *element, struct css_image_set *set);
+static int cascade_resolve_image_set(struct css_engine *engine, struct dom_element *element, const struct vm_string *base, struct css_image_set *set);
 static int cascade_image_set_has_url(const struct css_image_set *set);
 static void cascade_gradients_color(struct css_engine *engine, struct css_style *style);
 static void cascade_border_image_initial(struct css_border_image *image);
@@ -4491,6 +4502,22 @@ css_engine_set_element_url_resolver(
 }
 
 /*
+ * Sets how the URLs a var() value ends with are made absolute, by the base of the declaration that used var(): where that
+ * declaration was written, not where the value's text was.
+ */
+void
+css_engine_set_base_url_resolver(
+	struct css_engine *engine,
+	css_base_url_resolver resolve,
+	void *context)
+{
+	/* Remembers the resolver. */
+	engine->base_url_resolve = resolve;
+	engine->base_url_context = context;
+	engine->share_epoch++;
+}
+
+/*
  * Gives the environment the engine's media queries are tested in: the
  * viewport, the color scheme, the zoom the document is under as its
  * resolution, and the screen.
@@ -6474,10 +6501,10 @@ cascade_style_same_but_custom(
 /*
  * Tells whether a style makes its box a stacking context without an integer
  * z-index: an opacity under one, a filter or a backdrop filter, a clip-path,
- * a transform, isolation, a blend mode, a will-change that names a property
- * that makes one, layout or paint containment (which content-visibility
- * brings) when contained tells it applies to the box, or a fixed or sticky
- * position.
+ * a transform, preserve-3d, isolation, a blend mode, a will-change that
+ * names a property that makes one, layout or paint containment (which
+ * content-visibility brings) when contained tells it applies to the box, or
+ * a fixed or sticky position.
  * https://drafts.csswg.org/css-color-3/#transparency
  * https://drafts.fxtf.org/filter-effects-2/#BackdropFilterProperty
  * https://drafts.fxtf.org/css-masking-1/#the-clip-path
@@ -6500,8 +6527,8 @@ css_style_makes_context(
 	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 ||
 	    style->offset_path != NULL ||
 	    style->isolation != 0 || style->mix_blend_mode != 0 ||
-	    style->perspective.unit != CSS_UNIT_NONE || (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 ||
-	    masked)
+	    style->perspective.unit != CSS_UNIT_NONE || style->transform_3d ||
+	    (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 || masked)
 		return 1;
 
 	/* Layout or paint containment, where it applies. */
@@ -6510,6 +6537,35 @@ css_style_makes_context(
 
 	/* A fixed or sticky box, z-index auto or not. */
 	return style->position == CSS_POSITION_FIXED || style->position == CSS_POSITION_STICKY;
+}
+
+/*
+ * Tells whether a style's transform-style keeps the depth of its children:
+ * preserve-3d, and nothing that paints the element and its content as one
+ * (opacity under one, an overflow other than visible, a filter, a clip-path,
+ * a mask, isolation, a blend mode, or paint containment), which makes the
+ * used value flat.
+ * https://drafts.csswg.org/css-transforms-2/#grouping-property-values
+ */
+int
+css_style_preserves_3d(
+	const struct css_style *style)
+{
+	/* The declared value. */
+	if (!style->transform_3d)
+		return 0;
+
+	/* The effects that group the painting of the element with its content. */
+	if (style->opacity < 1.0f || style->filter_count != 0 || style->clip_url != NULL || style->clip_shape != NULL ||
+	    style->isolation != 0 || style->mix_blend_mode != 0 || css_style_masked(style))
+		return 0;
+
+	/* Clipped or scrolled content. */
+	if (style->overflow_x != CSS_OVERFLOW_VISIBLE || style->overflow_y != CSS_OVERFLOW_VISIBLE)
+		return 0;
+
+	/* Paint containment, which content-visibility brings. */
+	return (style->contain & 4) == 0 && style->content_visibility == 0;
 }
 
 /*
@@ -7606,6 +7662,50 @@ cascade_highlight_filter(
 		}
 		engine->work.highlight_declared |= taken;
 		matches[kept++] = matches[index];
+	}
+	list->count = kept;
+}
+
+/*
+ * Drops from the declarations of a ::first-letter the properties it does not take: those of a box of its own size, place and
+ * contents, of a flex or grid item, and of whole lines (the font, the color, the background, the margins and the like stay).
+ */
+static void
+cascade_letter_filter(
+	struct wb_vector *list)
+{
+	struct cascade_match *matches;
+	size_t index;
+	size_t kept;
+	int property;
+
+	matches = list->items;
+	kept = 0;
+	for (index = 0; index < list->count; index++) {
+		/* A value waiting for var() is weighed by its property, a shorthand by the longhand it starts with. */
+		property = matches[index].declaration->property;
+		if (property == CSS_PROP_PENDING)
+			property = css_property_first_longhand(matches[index].declaration->pending_property);
+
+		switch (property) {
+		case CSS_PROP_DISPLAY: case CSS_PROP_POSITION: case CSS_PROP_CLEAR: case CSS_PROP_CONTENT:
+		case CSS_PROP_TOP: case CSS_PROP_RIGHT: case CSS_PROP_BOTTOM: case CSS_PROP_LEFT: case CSS_PROP_Z_INDEX:
+		case CSS_PROP_INSET_BLOCK_START: case CSS_PROP_INSET_BLOCK_END:
+		case CSS_PROP_INSET_INLINE_START: case CSS_PROP_INSET_INLINE_END:
+		case CSS_PROP_WIDTH: case CSS_PROP_MIN_WIDTH: case CSS_PROP_MAX_WIDTH:
+		case CSS_PROP_HEIGHT: case CSS_PROP_MIN_HEIGHT: case CSS_PROP_MAX_HEIGHT:
+		case CSS_PROP_INLINE_SIZE: case CSS_PROP_MIN_INLINE_SIZE: case CSS_PROP_MAX_INLINE_SIZE:
+		case CSS_PROP_BLOCK_SIZE: case CSS_PROP_MIN_BLOCK_SIZE: case CSS_PROP_MAX_BLOCK_SIZE:
+		case CSS_PROP_OVERFLOW_X: case CSS_PROP_OVERFLOW_Y: case CSS_PROP_OVERFLOW_INLINE: case CSS_PROP_OVERFLOW_BLOCK:
+		case CSS_PROP_ORDER: case CSS_PROP_FLEX_GROW: case CSS_PROP_FLEX_SHRINK: case CSS_PROP_FLEX_BASIS:
+		case CSS_PROP_TEXT_ALIGN: case CSS_PROP_TEXT_INDENT: case CSS_PROP_TEXT_WRAP_MODE: case CSS_PROP_WHITE_SPACE_COLLAPSE:
+		case CSS_PROP_DIRECTION: case CSS_PROP_CURSOR:
+		case CSS_PROP_OUTLINE_WIDTH: case CSS_PROP_OUTLINE_STYLE: case CSS_PROP_OUTLINE_COLOR: case CSS_PROP_OUTLINE_OFFSET:
+			continue;
+		default:
+			matches[kept++] = matches[index];
+			break;
+		}
 	}
 	list->count = kept;
 }
@@ -8764,9 +8864,11 @@ cascade_compute(
 		return error;
 	}
 
-	/* A highlight takes only the properties that paint over the text. */
+	/* A highlight takes only the properties that paint over the text, and a first letter those of a letter. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
 		cascade_highlight_filter(engine, &list);
+	if (pseudo == CSS_PSEUDO_ELEMENT_FIRST_LETTER)
+		cascade_letter_filter(&list);
 
 	/* Sorts them into cascade order (an empty list has no storage to sort). */
 	matches = list.items;
@@ -8828,6 +8930,8 @@ cascade_compute(
 	/* A highlight's shorthand that waited for var() has made longhands it does not take: they are dropped now. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
 		cascade_highlight_filter(engine, &list);
+	if (pseudo == CSS_PSEUDO_ELEMENT_FIRST_LETTER)
+		cascade_letter_filter(&list);
 
 	/* The list may have been rebuilt. */
 	matches = list.items;
@@ -10076,6 +10180,8 @@ css_initial_style(
 	style->aspect_auto = 1;
 	style->object_fit = CSS_OBJECT_FIT_FILL;
 	style->overflow_anchor = CSS_OVERFLOW_ANCHOR_AUTO;
+	style->backface_hidden = 0;
+	style->transform_3d = 0;
 	style->object_position[0].unit = CSS_UNIT_PERCENT;
 	style->object_position[0].value = 50.0f;
 	style->object_position[0].offset = 0;
@@ -10155,10 +10261,11 @@ css_initial_style(
 
 /*
  * Tells whether a box of a style is the containing block of the fixed boxes
- * inside it: a transform, a filter or a backdrop filter (not the root's), a
- * will-change that names one of those, paint or layout containment, or a
- * content-visibility that is not visible (which contains the paint), the
- * last two when contained tells containment applies to the box.
+ * inside it: a transform, preserve-3d, a filter or a backdrop filter (not
+ * the root's), a will-change that names one of those, paint or layout
+ * containment, or a content-visibility that is not visible (which contains
+ * the paint), the last two when contained tells containment applies to the
+ * box.
  * https://drafts.csswg.org/css-transforms-1/#containing-block-for-all-descendants
  * https://drafts.fxtf.org/filter-effects-1/#FilterProperty
  * https://drafts.csswg.org/css-contain-2/#containment-paint
@@ -10169,10 +10276,10 @@ css_style_contains_fixed(
 	int root,
 	int contained)
 {
-	/* A transform, active offset-path, perspective, or will-change naming a property that makes one. */
+	/* A transform, active offset-path, perspective, preserve-3d, or will-change naming a property that makes one. */
 	if (style->transform_set || style->transform_own != 0 ||
 	    style->offset_path != NULL ||
-	    style->perspective.unit != CSS_UNIT_NONE ||
+	    style->perspective.unit != CSS_UNIT_NONE || style->transform_3d ||
 	    (style->will_change_contains & CSS_WILL_CHANGE_FIXED) != 0)
 		return 1;
 
@@ -10185,26 +10292,39 @@ css_style_contains_fixed(
 	    (style->will_change_contains & CSS_WILL_CHANGE_CONTAIN) != 0);
 }
 
-/* Makes one URL of a style attribute's declaration absolute with the engine's resolver; one it cannot resolve stays. */
+/*
+ * Makes one URL of a declaration absolute with the engine's resolver, against base when the declaration has one and against
+ * the element's own base otherwise; one it cannot resolve stays.
+ */
 static int
 cascade_resolve_url(
 	struct css_engine *engine,
 	struct dom_element *element,
+	const struct vm_string *base,
 	struct vm_string **url)
 {
 	struct vm_string *resolved;
 	int locked;
 	int error;
 
-	/* By the element's own base URL when the engine knows it, else the engine's; the resolver may make atoms and strings in the heap, which lanes on several threads take turns at. */
-	if (engine->element_url_resolve != NULL) {
+	/*
+	 * By the declaration's base, else the element's own base URL when the engine knows it, else the engine's; the resolver
+	 * may make atoms and strings in the heap, which lanes on several threads take turns at.
+	 */
+	if (base != NULL && engine->base_url_resolve != NULL) {
+		locked = css_atom_enter();
+		error = engine->base_url_resolve(engine->base_url_context, base, *url, &resolved);
+		css_atom_leave(locked);
+	} else if (engine->element_url_resolve != NULL && element != NULL) {
 		locked = css_atom_enter();
 		error = engine->element_url_resolve(engine->element_url_context, element, *url, &resolved);
 		css_atom_leave(locked);
-	} else {
+	} else if (engine->url_resolve != NULL) {
 		locked = css_atom_enter();
 		error = engine->url_resolve(engine->url_context, *url, &resolved);
 		css_atom_leave(locked);
+	} else {
+		return 0;
 	}
 	if (error == ENOMEM)
 		return error;
@@ -10220,6 +10340,7 @@ static int
 cascade_resolve_image_set(
 	struct css_engine *engine,
 	struct dom_element *element,
+	const struct vm_string *base,
 	struct css_image_set *set)
 {
 	size_t option;
@@ -10231,7 +10352,7 @@ cascade_resolve_image_set(
 	for (option = 0; option < set->count; option++) {
 		if (set->options[option].url == NULL)
 			continue;
-		error = cascade_resolve_url(engine, element, &set->options[option].url);
+		error = cascade_resolve_url(engine, element, base, &set->options[option].url);
 		if (error != 0)
 			return error;
 	}
@@ -10259,22 +10380,27 @@ cascade_image_set_has_url(
 	return 0;
 }
 
-/* Makes the URL values of an element's parsed style attribute absolute with the engine's resolver; one it cannot resolve stays. */
+/*
+ * Makes the URL values of an element's parsed declarations absolute, against base (of a var() declaration) or, when it is
+ * NULL, the element's own; one the engine's resolver cannot resolve stays.
+ */
 static int
 cascade_resolve_urls(
 	struct css_engine *engine,
 	struct dom_element *element,
+	const struct vm_string *base,
 	struct css_declaration *declarations,
 	size_t count)
 {
 	struct css_value *item;
 	struct css_declared_filter *filter;
+	struct css_cursor_images *cursors;
 	size_t index;
 	size_t entry;
 	int error;
 
 	/* Nothing to do when the engine resolves no URL. */
-	if (engine->url_resolve == NULL && engine->element_url_resolve == NULL)
+	if (engine->url_resolve == NULL && engine->element_url_resolve == NULL && (base == NULL || engine->base_url_resolve == NULL))
 		return 0;
 
 	/* Only a URL value, or one in a list of backgrounds, the items of a content or a filter list, is resolved. */
@@ -10284,7 +10410,7 @@ cascade_resolve_urls(
 				filter = &declarations[index].value.filters->filters[entry];
 				if (filter->kind != CSS_FILTER_URL || filter->url == NULL)
 					continue;
-				error = cascade_resolve_url(engine, element, &filter->url);
+				error = cascade_resolve_url(engine, element, base, &filter->url);
 				if (error != 0)
 					return error;
 			}
@@ -10294,14 +10420,14 @@ cascade_resolve_urls(
 			for (entry = 0; entry < declarations[index].value.layers->count; entry++) {
 				item = &declarations[index].value.layers->items[entry];
 				if (item->kind == CSS_VALUE_IMAGE_SET) {
-					error = cascade_resolve_image_set(engine, element, item->image_set);
+					error = cascade_resolve_image_set(engine, element, base, item->image_set);
 					if (error != 0)
 						return error;
 					continue;
 				}
 				if (item->kind != CSS_VALUE_URL || item->url == NULL)
 					continue;
-				error = cascade_resolve_url(engine, element, &item->url);
+				error = cascade_resolve_url(engine, element, base, &item->url);
 				if (error != 0)
 					return error;
 			}
@@ -10314,6 +10440,7 @@ cascade_resolve_urls(
 				if (declarations[index].value.content->items[entry].image_set != NULL) {
 					error = cascade_resolve_image_set(engine,
 									  element,
+									  base,
 									  (struct css_image_set *)(uintptr_t)declarations[index].value.content->items[entry].image_set);
 					if (error != 0)
 						return error;
@@ -10321,7 +10448,7 @@ cascade_resolve_urls(
 				}
 				if (declarations[index].value.content->items[entry].text == NULL)
 					continue;
-				error = cascade_resolve_url(engine, element, &declarations[index].value.content->items[entry].text);
+				error = cascade_resolve_url(engine, element, base, &declarations[index].value.content->items[entry].text);
 				if (error != 0)
 					return error;
 			}
@@ -10330,20 +10457,31 @@ cascade_resolve_urls(
 		if (declarations[index].value.kind == CSS_VALUE_OFFSET_PATH && declarations[index].value.offset_path != NULL) {
 			if (declarations[index].value.offset_path->kind != CSS_OFFSET_URL || declarations[index].value.offset_path->url == NULL)
 				continue;
-			error = cascade_resolve_url(engine, element, &declarations[index].value.offset_path->url);
+			error = cascade_resolve_url(engine, element, base, &declarations[index].value.offset_path->url);
 			if (error != 0)
 				return error;
 			continue;
 		}
+		if (declarations[index].value.kind == CSS_VALUE_CURSOR && declarations[index].value.cursor_images != NULL) {
+			cursors = (struct css_cursor_images *)(uintptr_t)declarations[index].value.cursor_images;
+			for (entry = 0; entry < cursors->count && entry < CSS_CURSOR_IMAGES; entry++) {
+				if (cursors->urls[entry] == NULL)
+					continue;
+				error = cascade_resolve_url(engine, element, base, &cursors->urls[entry]);
+				if (error != 0)
+					return error;
+			}
+			continue;
+		}
 		if (declarations[index].value.kind == CSS_VALUE_IMAGE_SET) {
-			error = cascade_resolve_image_set(engine, element, declarations[index].value.image_set);
+			error = cascade_resolve_image_set(engine, element, base, declarations[index].value.image_set);
 			if (error != 0)
 				return error;
 			continue;
 		}
 		if (declarations[index].value.kind != CSS_VALUE_URL || declarations[index].value.url == NULL)
 			continue;
-		error = cascade_resolve_url(engine, element, &declarations[index].value.url);
+		error = cascade_resolve_url(engine, element, base, &declarations[index].value.url);
 		if (error != 0)
 			return error;
 	}
@@ -10362,6 +10500,13 @@ cascade_names_urls(
 	size_t entry;
 
 	for (index = 0; index < count; index++) {
+		if (declarations[index].value.kind == CSS_VALUE_CURSOR && declarations[index].value.cursor_images != NULL) {
+			for (entry = 0; entry < declarations[index].value.cursor_images->count && entry < CSS_CURSOR_IMAGES; entry++) {
+				if (declarations[index].value.cursor_images->urls[entry] != NULL)
+					return 1;
+			}
+			continue;
+		}
 		if (declarations[index].value.kind == CSS_VALUE_FILTERS && declarations[index].value.filters != NULL) {
 			for (entry = 0; entry < declarations[index].value.filters->count; entry++) {
 				if (declarations[index].value.filters->filters[entry].kind == CSS_FILTER_URL && declarations[index].value.filters->filters[entry].url != NULL)
@@ -10891,7 +11036,7 @@ cascade_collect(
 	if (error == 0 && (engine->url_resolve != NULL || engine->element_url_resolve != NULL) && cascade_names_urls(parsed, declaration_count)) {
 		error = css_parse_declarations_quirks(engine->heap, scratch, units.data, units.length, cascade_inline_quirks(element), &declarations, &declaration_count);
 		if (error == 0)
-			error = cascade_resolve_urls(engine, element, declarations, declaration_count);
+			error = cascade_resolve_urls(engine, element, NULL, declarations, declaration_count);
 		if (error == 0)
 			parsed = declarations;
 	}
@@ -12098,7 +12243,7 @@ cascade_hint_add(
 				return error;
 			if (error != 0)
 				continue;
-			error = cascade_resolve_urls(engine, element, resolved, count);
+			error = cascade_resolve_urls(engine, element, NULL, resolved, count);
 			if (error == ENOMEM)
 				return error;
 			declarations = resolved;
@@ -15179,7 +15324,8 @@ cascade_custom_declare(
 	struct wb_vector *made,
 	struct vm_string *name,
 	const struct css_token *tokens,
-	size_t count)
+	size_t count,
+	const struct vm_string *base)
 {
 	const struct css_property_rule *rule;
 	const struct css_custom *parent;
@@ -15196,6 +15342,7 @@ cascade_custom_declare(
 	node->name = name;
 	node->tokens = tokens;
 	node->count = count;
+	node->base = base;
 	node->next = style->custom;
 	style->custom = node;
 	error = wb_vector_push(made, &node);
@@ -15236,6 +15383,19 @@ cascade_custom_declare(
 	return 0;
 }
 
+/* Makes a URL of a registered custom property's value absolute against the base of its declaration. */
+static int
+cascade_custom_resolve_url(
+	void *context,
+	const struct vm_string *url,
+	struct vm_string **resolved)
+{
+	const struct cascade_custom_base *against;
+
+	against = context;
+	return against->engine->base_url_resolve(against->engine->base_url_context, against->base, url, resolved);
+}
+
 /* Makes the element's custom properties (the work of cascade_customs, with its buffers). */
 static int
 cascade_customs_make(
@@ -15269,7 +15429,7 @@ cascade_customs_make(
 		if (matches[index].declaration->property != CSS_PROP_CUSTOM)
 			continue;
 		error = cascade_custom_declare(engine, style, inherited, drafts, owned, made, matches[index].declaration->custom_name,
-		    matches[index].declaration->raw, matches[index].declaration->raw_count);
+		    matches[index].declaration->raw, matches[index].declaration->raw_count, matches[index].declaration->base);
 		if (error != 0)
 			return error;
 	}
@@ -15285,7 +15445,7 @@ cascade_customs_make(
 		}
 		if (held)
 			continue;
-		error = cascade_custom_declare(engine, style, inherited, drafts, owned, made, shown->custom_name, shown->raw, shown->raw_count);
+		error = cascade_custom_declare(engine, style, inherited, drafts, owned, made, shown->custom_name, shown->raw, shown->raw_count, shown->base);
 		if (error != 0)
 			return error;
 	}
@@ -15330,6 +15490,7 @@ cascade_customs_make(
 	drafted = made->items;
 	kept = start;
 	for (index = 0; index < made->count; index++) {
+		drafted[index]->base = NULL;
 		drafted[index]->next = kept;
 		error = cascade_custom_intern(engine, drafted[index], &kept);
 		if (error != 0)
@@ -15998,8 +16159,10 @@ cascade_custom_settle(
 	struct cascade_subst_ctx *ctx)
 {
 	const struct css_property_rule *rule;
+	struct cascade_custom_base against;
 	struct css_custom_metrics metrics;
 	struct css_token *copy;
+	const struct css_token *replaced;
 	struct css_token *computed;
 	struct wb_vector tokens;
 	size_t at;
@@ -16008,6 +16171,8 @@ cascade_custom_settle(
 	size_t made;
 	int converted;
 	int syntax_ok;
+	int locked;
+	int takes_url;
 	int error;
 
 	/* The value's references, with this property the innermost point; the ring found below is kept apart from the outer one. */
@@ -16072,8 +16237,23 @@ cascade_custom_settle(
 		memcpy(copy, tokens.items, tokens.count * sizeof(*copy));
 	}
 
+	/* A URL of a registered property is made absolute by where the declaration that set it was written. */
+	replaced = copy;
+	takes_url = rule != NULL && node->base != NULL && engine->base_url_resolve != NULL && css_property_rule_takes_url(rule);
+	if (takes_url && tokens.count != 0) {
+		against.engine = engine;
+		against.base = node->base;
+		locked = css_atom_enter();
+		error = css_resolve_token_urls(engine->heap, texts, &replaced, tokens.count, cascade_custom_resolve_url, &against);
+		css_atom_leave(locked);
+		if (error != 0) {
+			wb_vector_release(&tokens);
+			return error;
+		}
+	}
+
 	/* The node holds the replaced tokens. */
-	node->tokens = copy;
+	node->tokens = replaced;
 	node->count = tokens.count;
 	node->state = CASCADE_CUSTOM_SETTLED;
 	wb_vector_release(&tokens);
@@ -18403,6 +18583,13 @@ cascade_resolve_pending(
 			made = 0;
 			parse.quirks = 0;
 			error = css_parse_property(&parse, matches[index].declaration->pending_property, &unset, 1, expanded, &made);
+			if (error != 0)
+				break;
+		}
+
+		/* The URLs the value ends with belong to where the declaration that used var() was written, not to the element. */
+		if (cascade_names_urls(expanded, made)) {
+			error = cascade_resolve_urls(engine, engine->work.current, matches[index].declaration->base, expanded, made);
 			if (error != 0)
 				break;
 		}
@@ -27073,6 +27260,12 @@ cascade_apply(
 	case CSS_PROP_OVERFLOW_ANCHOR:
 		style->overflow_anchor = value->keyword;
 		break;
+	case CSS_PROP_BACKFACE_VISIBILITY:
+		style->backface_hidden = value->keyword;
+		break;
+	case CSS_PROP_TRANSFORM_STYLE:
+		style->transform_3d = value->keyword;
+		break;
 	case CSS_PROP_OBJECT_POSITION_X:
 	case CSS_PROP_OBJECT_POSITION_Y:
 		style->object_position[property - CSS_PROP_OBJECT_POSITION_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
@@ -28555,6 +28748,12 @@ cascade_inherit(
 		break;
 	case CSS_PROP_OVERFLOW_ANCHOR:
 		style->overflow_anchor = parent->overflow_anchor;
+		break;
+	case CSS_PROP_BACKFACE_VISIBILITY:
+		style->backface_hidden = parent->backface_hidden;
+		break;
+	case CSS_PROP_TRANSFORM_STYLE:
+		style->transform_3d = parent->transform_3d;
 		break;
 	case CSS_PROP_OBJECT_POSITION_X:
 	case CSS_PROP_OBJECT_POSITION_Y:

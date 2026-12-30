@@ -1818,7 +1818,6 @@ msg	This desktop cannot change the wired settings.	此桌面无法更改有线�
 msg	Another network change is under way. Try again in a moment.	另一项网络更改正在进行中。请稍后重试。
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	无法应用设置。
-msg	This page is coming in a later version of {1}.	此页面将在 {1} 的后续版本中提供。
 msg	{1} d {2} h {3} min	{1} 天 {2} 小时 {3} 分钟
 msg	{1} h {2} min	{1} 小时 {2} 分钟
 msg	{1} min	{1} 分钟

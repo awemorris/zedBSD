@@ -29,6 +29,7 @@
 #include "glass.h"
 #include "ime.h"
 #include "menu.h"
+#include "notify-view.h"
 #include "userland/desktop/paths.h"
 #include <keiland/keiland.h>
 
@@ -65,8 +66,8 @@
 #define STATUS_SLIDER_KNOB	28
 #define STATUS_TITLE_LINE	36
 
-/* The most rows: Wi-Fi, Bluetooth, Cloud Storage, sound, input method, battery and Settings. */
-#define STATUS_ROWS_MAX		7U
+/* The most rows: Wi-Fi, Bluetooth, Cloud Storage, sound, input method, battery, notifications and Settings. */
+#define STATUS_ROWS_MAX		8U
 
 /* What a row is. */
 enum status_row_kind {
@@ -76,6 +77,7 @@ enum status_row_kind {
 	STATUS_ROW_SOUND,
 	STATUS_ROW_INPUT,
 	STATUS_ROW_BATTERY,
+	STATUS_ROW_NOTIFICATIONS,
 	STATUS_ROW_SETTINGS
 };
 
@@ -633,6 +635,7 @@ status_layout(
 		status_add_row(STATUS_ROW_INPUT, &top, STATUS_ROW_HEIGHT);
 	if ((shows & 4U) != 0U)
 		status_add_row(STATUS_ROW_BATTERY, &top, STATUS_BATTERY_HEIGHT);
+	status_add_row(STATUS_ROW_NOTIFICATIONS, &top, STATUS_ROW_HEIGHT);
 	status_add_row(STATUS_ROW_SETTINGS, &top, STATUS_ROW_HEIGHT);
 	status_view.height = top - STATUS_GAP + STATUS_PADDING - status_view.y;
 
@@ -778,8 +781,8 @@ status_row_at(
  * Acts on a press on a row: a switch turns its radio on or off, the rest of
  * Wi-Fi's or Bluetooth's row opens its menu (the panel closes), the mute
  * button switches mute, the slider sets the volume and starts a drag, the
- * input method's row asks for the next language.  The battery's row only
- * shows.
+ * input method's row asks for the next language, and the notifications' row
+ * opens their log.
  */
 static void
 status_act(
@@ -874,6 +877,12 @@ status_act(
 		status_close(server, "item");
 		printf("KWL STATUS act name=battery-more\n");
 		kwl_power_menu_open(server, status_view.output);
+		break;
+	case STATUS_ROW_NOTIFICATIONS:
+		/* The log of the notifications, which the keyboard opens with Super+N. */
+		status_close(server, "item");
+		printf("KWL STATUS act name=notifications\n");
+		kwl_notify_log_show(server);
 		break;
 	case STATUS_ROW_SETTINGS: {
 		struct kwl_client *client;
@@ -1008,7 +1017,7 @@ static void
 status_log_layout(
 	void)
 {
-	static const char *const names[] = { "wifi", "bluetooth", "cloud", "sound", "input", "battery", "settings" };
+	static const char *const names[] = { "wifi", "bluetooth", "cloud", "sound", "input", "battery", "notifications", "settings" };
 	const struct status_row *row;
 	unsigned index;
 	int32_t x;
@@ -1101,6 +1110,15 @@ status_draw_row(
 			(void)snprintf(percent, sizeof(percent), "%d%% %s", server->power.percent, kl_tr("Plugged in"));
 		width = glass_text_width(server, SIZE_BAR, percent);
 		glass_draw_text(server, command, SIZE_BAR, row->x + row->width - STATUS_MORE_WIDTH - 4 - width, row->y + 28, percent, row->width / 2, soft);
+		glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - STATUS_MORE_WIDTH + 12, row->y + row->height / 2 + 8, "\xe2\x80\xba", STATUS_MORE_WIDTH, dark);
+		break;
+	case STATUS_ROW_NOTIFICATIONS:
+		/* The notifications: how many the log keeps, or that there is none. */
+		(void)snprintf(state, sizeof(state), "%s", kl_tr("No notifications"));
+		if (kwl_notify_log_length() > 0U)
+			(void)snprintf(state, sizeof(state), "%lu", (unsigned long)kwl_notify_log_length());
+		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + 24, kl_tr("Notifications"), row->width - 48, dark);
+		glass_draw_text(server, command, SIZE_BAR, row->x + 14, row->y + 44, state, row->width - 48, soft);
 		glass_draw_text(server, command, SIZE_TITLE, row->x + row->width - STATUS_MORE_WIDTH + 12, row->y + row->height / 2 + 8, "\xe2\x80\xba", STATUS_MORE_WIDTH, dark);
 		break;
 	case STATUS_ROW_SETTINGS:

@@ -6,11 +6,11 @@
  */
 
 /*
- * The Ethernet page's editor of a wired interface's IPv4 configuration
- * (ws089-p022), without its drawing (page-wired.c): opened on an
- * interface with what it has now, checked before it is sent, sent through
- * the desktop's network (network.c, kl_system_network_configure_wired),
- * and closed by a good answer.
+ * The Ethernet page's editor of a wired interface's IPv4 configuration,
+ * without its drawing (page-wired.c): opened on an interface with what it has
+ * now, checked before it is sent, sent through the desktop's network
+ * (network.c, kl_system_network_configure_wired), and closed by a good
+ * answer.
  *
  * The checks here say early what is wrong with a field; the network daemon
  * checks every value again and is the one that decides.

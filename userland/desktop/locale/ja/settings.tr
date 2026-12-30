@@ -1818,7 +1818,6 @@ msg	This desktop cannot change the wired settings.	このデスクトップで�
 msg	Another network change is under way. Try again in a moment.	別のネットワーク変更が進行中です。しばらくしてからやり直してください。
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	設定を適用できませんでした。
-msg	This page is coming in a later version of {1}.	このページは {1} の今後のバージョンで使えるようになります。
 msg	{1} d {2} h {3} min	{1} 日 {2} 時間 {3} 分
 msg	{1} h {2} min	{1} 時間 {2} 分
 msg	{1} min	{1} 分

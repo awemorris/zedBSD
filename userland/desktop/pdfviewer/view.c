@@ -223,8 +223,10 @@ pv_app_close_document(
 	app->thumbnail_scroll = 0.0;
 	app->dirty = 1;
 
-	/* Nothing selected or found (the pages' words went with them). */
+	/* Nothing selected or found (the pages' words went with them), no page asked for and no print asked. */
 	pv_find_clear(app);
+	pv_page_bar_close(app);
+	app->ask_print = 0;
 
 	/* The pages take the whole window again: the sidebar needs a document. */
 	app->width = app->window_width;
@@ -449,6 +451,10 @@ pv_app_action(
 	case PV_ACTION_FIND:
 		/* The titlebar's find field takes the keyboard (main.c, ws128-p004). */
 		app->want_find_focus = 1;
+		break;
+	case PV_ACTION_GO_TO_PAGE:
+		/* The panel inside the window asks the page's number, with the titlebar too. */
+		pv_page_bar_open(app);
 		break;
 	case PV_ACTION_FIND_NEXT:
 		pv_find_next(app, 1);
@@ -1432,6 +1438,7 @@ toggle_key(
 		case PV_KEY_E:
 		case PV_KEY_0:
 		case PV_KEY_F:
+		case PV_KEY_G:
 		case PV_KEY_C:
 			return 1;
 		default:
@@ -1519,6 +1526,9 @@ handle_key(
 			break;
 		case PV_KEY_F:
 			pv_app_action(app, PV_ACTION_FIND);
+			break;
+		case PV_KEY_G:
+			pv_app_action(app, PV_ACTION_GO_TO_PAGE);
 			break;
 		case PV_KEY_C:
 			pv_app_action(app, PV_ACTION_COPY);
@@ -1613,6 +1623,11 @@ handle_key(
 		break;
 	case PV_KEY_ESCAPE:
 		/* The selection and the places found let go, and the find field inside the window closes (ws177-p043). */
+		if (app->bar_open && app->bar_page) {
+			/* A page's panel closes alone, the marks kept. */
+			pv_page_bar_close(app);
+			break;
+		}
 		pv_find_clear(app);
 		pv_find_bar_close(app);
 		break;

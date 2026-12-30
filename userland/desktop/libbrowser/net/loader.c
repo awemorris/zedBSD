@@ -3043,6 +3043,12 @@ loader_connect(
 		if (status == 0 || status == EINPROGRESS) {
 			request->wants = WB_OS_POLL_WRITABLE;
 
+			/*
+			 * What this round's wait found is not of this socket: its
+			 * number may be that of a connection closed in the round.
+			 */
+			request->step_round = request->loader->round;
+
 			/* An address that has a successor may stay silent for a step; the last one, and all together, for the connect's own deadline. */
 			request->deadline = request->connect_deadline;
 			if (request->address_index + 1U < request->address_count) {

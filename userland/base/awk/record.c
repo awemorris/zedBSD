@@ -19,6 +19,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
@@ -27,6 +28,12 @@
 
 /* How many bytes a read of a stream asks for at least. */
 #define RECORD_READ_SIZE	8192U
+
+/* How many bytes of a record not ended yet are worth waiting a millisecond for more, about what a search of them takes. */
+#define RECORD_GATHER_BYTES	1048576U
+
+/* The longest such wait, in milliseconds. */
+#define RECORD_GATHER_WAIT	100U
 
 /* One field found in a string: where it starts and how long it is. */
 struct piece {
@@ -55,6 +62,7 @@ static struct record_reader standard_input;
 
 static int record_read_regex(FILE *stream, struct record_reader *input, struct buffer *buffer, const char *separator, size_t separator_length, int first);
 static int record_fill(FILE *stream, struct record_reader *input, size_t wanted);
+static void record_gather(FILE *stream, struct record_reader *input, size_t wanted);
 static int record_byte(FILE *stream, struct record_reader *input);
 static void record_unread(struct record_reader *input);
 static size_t whole_characters(const char *bytes, size_t start, size_t end);
@@ -404,7 +412,7 @@ record_read_regex(
 		wanted = rest;
 		if (wanted < RECORD_READ_SIZE)
 			wanted = RECORD_READ_SIZE;
-		record_fill(stream, input, wanted);
+		record_gather(stream, input, wanted);
 	}
 
 	/* Succeeded: the last record, with no terminator. */
@@ -486,6 +494,52 @@ record_fill(
 	/* Succeeded: the bytes are kept. */
 	input->bytes.length += (size_t)got;
 	return (int)got;
+}
+
+/*
+ * Reads more of a stream after a record that has not ended yet: waits for
+ * the first bytes, then takes what else comes at once until there are
+ * wanted bytes.  A pipe gives few bytes to a read however many are asked
+ * for, and a search of the whole record for each of them would take time in
+ * the square of its length.  A long record waits a little for each read, no
+ * longer than about a search of it takes, so that one that ended is not
+ * held back.
+ */
+static void
+record_gather(
+	FILE *stream,
+	struct record_reader *input,
+	size_t wanted)
+{
+	struct pollfd descriptor;
+	size_t pause;
+	size_t total;
+	int added;
+	int ready;
+
+	/* How long each read after the first may wait: a short record's not at all. */
+	pause = (input->bytes.length - input->position) / RECORD_GATHER_BYTES;
+	if (pause > RECORD_GATHER_WAIT)
+		pause = RECORD_GATHER_WAIT;
+
+	/* The first bytes, however long they take, then those that are there. */
+	total = 0;
+	for (;;) {
+		added = record_fill(stream, input, wanted - total);
+		if (added == 0)
+			return;
+		total += (size_t)added;
+		if (total >= wanted)
+			return;
+
+		/* Nothing more in time: what came is searched. */
+		descriptor.fd = fileno(stream);
+		descriptor.events = POLLIN;
+		descriptor.revents = 0;
+		ready = poll(&descriptor, 1, (int)pause);
+		if (ready <= 0)
+			return;
+	}
 }
 
 /* Reads a byte of a stream, or EOF at its end and after a failed read. */

@@ -6,7 +6,7 @@
  */
 
 /*
- * The Storage page's Trash (ws089-p023).
+ * The Storage page's Trash.
  *
  * The trash is the freedesktop.org home trash Files keeps (files/trash.c):
  * $XDG_DATA_HOME/Trash, or ~/.local/share/Trash.  Emptying removes what is

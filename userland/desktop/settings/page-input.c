@@ -6,12 +6,12 @@
  */
 
 /*
- * The pages of the input and of the sound (ws089-p005):
+ * The pages of the input and of the sound:
  *
  *   Mouse     a mouse's speed, acceleration and natural scrolling;
- *   Touchpad  the same for the touch pads (ws089-p024);
+ *   Touchpad  the same for the touch pads;
  *   Keyboard  how fast a held key repeats and how long before it starts;
- *   Sound     the volume and mute (the system bar's, sound.c, ws100-p005) and
+ *   Sound     the volume and mute (the system bar's, sound.c) and
  *             whether the sound service runs.
  *
  * The sliders are saved when let go, the switch when clicked, into the
@@ -105,8 +105,8 @@ static int input_note(struct se_app *app, struct kl_canvas *canvas, int x, int t
 static int input_saving(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 
 /*
- * Draws the Mouse page: a mouse's speed, acceleration and natural
- * scrolling (ws089-p024).  Returns the edge below it.
+ * Draws the Mouse page: a mouse's speed, acceleration and natural scrolling.
+ * Returns the edge below it.
  */
 int
 se_mouse_draw(
@@ -132,7 +132,7 @@ se_mouse_draw(
 
 /*
  * Draws the Touchpad page: the touch pads' speed, acceleration and natural
- * scrolling (ws089-p024).  Returns the edge below it.
+ * scrolling.  Returns the edge below it.
  */
 int
 se_touchpad_draw(
@@ -148,7 +148,7 @@ se_touchpad_draw(
 	/* A line about saving first, when nothing can be saved. */
 	card = input_saving(app, canvas, x, top, width);
 
-	/* The card, then the gestures the touch pad knows (WS159 taps, WS142 gestures). */
+	/* The card, then the gestures the touch pad knows (taps, and gestures of several fingers). */
 	y = input_pointer_card(app, canvas, x, card, width, kl_tr("Pointer"), INPUT_PAD_SPEED, INPUT_PAD_ACCEL, INPUT_PAD_NATURAL, app->look.touchpad_natural, kl_tr("The content moves with two fingers, as on a phone."));
 	top = y + INPUT_GAP;
 	y = se_card_begin(app, canvas, x, top, width, se_card_height(4, 1), kl_tr("Gestures"), NULL);
@@ -261,9 +261,9 @@ se_keyboard_layout_draw(
 }
 
 /*
- * Draws the Sound page: the volume's slider and the mute switch (the
- * system bar's volume, ws100-p005), and whether the sound service runs.
- * Returns the edge below it.
+ * Draws the Sound page: the volume's slider and the mute switch (the system
+ * bar's volume), and whether the sound service runs.  Returns the edge below
+ * it.
  */
 int
 se_sound_draw(
@@ -295,7 +295,7 @@ se_sound_draw(
 	kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
 	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + line.ascent, kl_tr("Output volume"), INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 	if (available == 0) {
-		/* Without a sound output there is no volume to show (ws089-p012 C4). */
+		/* Without a sound output there is no volume to show. */
 		(void)snprintf(value, sizeof(value), "%s", "\xe2\x80\x94");
 	} else if (app->sound.muted) {
 		(void)snprintf(value, sizeof(value), "%s", kl_tr("Muted"));

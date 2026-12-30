@@ -6,11 +6,10 @@
  */
 
 /*
- * The pages of Settings (plan/ws089/design.md section 2): the list's
- * groups, each page's name, summary and picture, the word that names it
- * on the command line, the words a search finds it by, and how it is
- * drawn.  Only pages that do something are listed.  A summary's {1} is the
- * system's name (se_named).
+ * The pages of Settings: the list's groups, each page's name, summary and
+ * picture, the word that names it on the command line, the words a search
+ * finds it by, and how it is drawn.  Only pages that do something are listed.
+ * A summary's {1} is the system's name (se_named).
  */
 
 #include "settings.h"

@@ -33,7 +33,7 @@
 #include <stdint.h>
 
 /* The most calendars, and the most turns a picture holds. */
-#define CAL_CALENDARS		128U
+#define CAL_CALENDARS		192U
 #define CAL_TURNS_MAX		50000U
 
 /* Marks of a turn: of a repeating event; of one whose repeats are only partly shown. */
@@ -45,9 +45,12 @@
 #define CAL_TURN_REFUSED	0x8U
 #define CAL_TURN_ASKED		0x10U
 
+/* The room of a calendar's key: "local/" and the longest name of a folder, or "<account>/<stream>". */
+#define CAL_KEY_ROOM		264U
+
 /* A calendar as the sidebar shows it: its key ("local/Work"), name, heading, color and state. */
 struct cal_calendar {
-	char key[96];
+	char key[CAL_KEY_ROOM];
 	char name[128];
 	char heading[321];
 	kl_color color;
@@ -64,7 +67,7 @@ struct cal_calendar {
  * the first and last days it lies on as shown, whether all day, the minute
  * it starts on the first day and ends on the last (1440 for the midnight
  * after), and the moment it starts.  Of an account's turn (calendar
- * CAL_LISTS or more), item is the index of its event among those given to
+ * CAL_LOCAL_MAX or more), item is the index of its event among those given to
  * cal_part_make, and event is -1.
  */
 struct cal_turn {
@@ -168,7 +171,7 @@ int cal_model_loaded(void);
  * store each is of; cal_model_ring_next gives the moment of the first one
  * after until, or INT64_MAX.
  */
-int cal_model_rings(int64_t after, int64_t until, unsigned hidden, int (*each)(void *context, long item, const struct ce_ring *ring), void *context);
-int64_t cal_model_ring_next(int64_t until, unsigned hidden);
+int cal_model_rings(int64_t after, int64_t until, uint64_t hidden, int (*each)(void *context, long item, const struct ce_ring *ring), void *context);
+int64_t cal_model_ring_next(int64_t until, uint64_t hidden);
 
 #endif

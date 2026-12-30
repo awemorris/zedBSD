@@ -723,6 +723,8 @@ msg	Cloud Storage	Almacenamiento en la nube
 msg	Input	Entrada
 # userland/desktop/wayland/status-panel.c:1088
 msg	Tap to switch the language	Toque para cambiar de idioma
+# userland/desktop/wayland/status-panel.c
+msg	Notifications	Notificaciones
 # userland/desktop/wayland/status-panel.c:1097
 msg	Battery	Batería
 # userland/desktop/wayland/status-panel.c:1099

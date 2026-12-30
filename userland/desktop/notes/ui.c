@@ -128,6 +128,8 @@
 #define UI_ACCENT_TINT_ALPHA	52U
 #define UI_SEPARATOR_ALPHA	40U
 
+static int32_t ui_fit(struct notes_ui *ui, const struct notes_ui_state *state);
+static int32_t ui_measure(struct notes_ui *ui, const struct notes_ui_state *state, int least);
 static int32_t ui_layout(struct notes_ui *ui, int32_t x, const struct notes_ui_state *state);
 static int32_t ui_layout_rest(struct notes_ui *ui, int32_t x, int32_t left, const struct notes_ui_state *state);
 static void ui_clear(struct notes_ui *ui);
@@ -262,19 +264,8 @@ notes_ui_draw(
 	if (pixels == NULL)
 		return;
 
-	/*
-	 * Measures the card's content by laying it out without drawing: with
-	 * its full room, or as close as the window's width needs.
-	 */
-	ui->drawing = 0;
-	for (ui->tight = UI_TIGHT_NONE; ; ui->tight++) {
-		ui->button_count = 0;
-		content_width = ui_layout(ui, 0, state);
-		if (content_width + 2 * UI_CARD_PADDING + 16 <= (int32_t)width)
-			break;
-		if (ui->tight == UI_TIGHT_NO_PAGE)
-			break;
-	}
+	/* Measures the card's content, as close together as the window's width needs. */
+	content_width = ui_fit(ui, state);
 
 	/* The card, centred, or from the left edge when the window is narrower. */
 	card_width = content_width + 2 * UI_CARD_PADDING;
@@ -528,6 +519,87 @@ notes_ui_tools_press(
 }
 
 /*
+ * Chooses how close together the card's buttons are (ui->tight) and the
+ * room kept before Undo (ui->spare), and returns the width of the card's
+ * content.
+ *
+ * The card is as wide as its widest tool needs, so that no button moves
+ * under the pointer when the tool changes.
+ */
+static int32_t
+ui_fit(
+	struct notes_ui *ui,
+	const struct notes_ui_state *state)
+{
+	static const unsigned tools[] = { NOTES_ACTION_PEN, NOTES_ACTION_SELECT, NOTES_ACTION_SELECT, NOTES_ACTION_TEXT };
+	struct notes_ui_state other;
+	int32_t width;
+	int32_t widest;
+	int32_t wide;
+	unsigned index;
+	int least;
+	int tight;
+
+	/* The buttons go closer together with every tool when one of them needs it (the second Select has a line of text chosen). */
+	other = *state;
+	least = UI_TIGHT_NONE;
+	for (index = 0; index < sizeof(tools) / sizeof(tools[0]); index++) {
+		other.tool = tools[index];
+		other.text_selected = index == 2U;
+		(void)ui_measure(ui, &other, UI_TIGHT_NONE);
+		if (ui->tight != UI_TIGHT_NONE)
+			least = UI_TIGHT_CLOSE;
+	}
+
+	/* The room the tool shown takes, and that of the widest tool the window has the room for. */
+	width = ui_measure(ui, state, least);
+	tight = ui->tight;
+	widest = width;
+	for (index = 0; index < sizeof(tools) / sizeof(tools[0]); index++) {
+		other.tool = tools[index];
+		other.text_selected = index == 2U;
+		wide = ui_measure(ui, &other, least);
+		if (wide > widest && wide + 2 * UI_CARD_PADDING + 16 <= (int32_t)ui->width)
+			widest = wide;
+	}
+
+	/* The closeness chosen, and what the tool shown leaves of the widest one's room. */
+	ui->tight = tight;
+	ui->spare = widest - width;
+
+	/* Reports the card's content. */
+	return widest;
+}
+
+/*
+ * Measures the card's content by laying it out without drawing, as close
+ * together as the window's width needs (ui->tight, no less than least).
+ */
+static int32_t
+ui_measure(
+	struct notes_ui *ui,
+	const struct notes_ui_state *state,
+	int least)
+{
+	int32_t width;
+
+	/* Closer and closer, until the window has the room or nothing more can go. */
+	ui->drawing = 0;
+	ui->spare = 0;
+	for (ui->tight = least; ; ui->tight++) {
+		ui->button_count = 0;
+		width = ui_layout(ui, 0, state);
+		if (width + 2 * UI_CARD_PADDING + 16 <= (int32_t)ui->width)
+			break;
+		if (ui->tight == UI_TIGHT_NO_PAGE)
+			break;
+	}
+
+	/* Reports the width the buttons took. */
+	return width;
+}
+
+/*
  * Lays out (and, while ui->drawing is set, draws) the card's buttons from a
  * left edge, adds them, and returns the width they take.
  */
@@ -697,6 +769,9 @@ ui_layout_rest(
 	int32_t text_width;
 	int earlier;
 	int later;
+
+	/* The room the tool shown leaves, so that these buttons stay put from one tool to another. */
+	x += ui->spare;
 
 	/* Undo and Redo, pale when there is nothing to take back or make again. */
 	x = ui_label_button(ui, x, "Undo", NOTES_ACTION_UNDO, NOTES_ACTION_NONE, state->can_undo);

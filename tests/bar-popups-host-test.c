@@ -110,6 +110,19 @@ kwl_arrange_menu_open_output(void)
 }
 
 void
+kwl_notify_log_show(struct kwl_server *server)
+{
+	(void)server;
+	stub_notify_log_open = 1;
+}
+
+size_t
+kwl_notify_log_length(void)
+{
+	return 0U;
+}
+
+void
 kwl_notify_log_dismiss(struct kwl_server *server, const char *via)
 {
 	(void)server;

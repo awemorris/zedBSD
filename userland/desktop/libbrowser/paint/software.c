@@ -4283,6 +4283,7 @@ software_rect(
 	float edge;
 	float coverage_y;
 	struct vec_rrect shape;
+	struct vec_rrect inner;
 	float band_top;
 	float band_bottom;
 	float corner_left;
@@ -4298,6 +4299,13 @@ software_rect(
 	int fast_end;
 	int inner_x;
 	int inner_end;
+	int hole_left;
+	int hole_right;
+	int hole_row;
+	int ring_row;
+	float ring;
+	float straight_top;
+	float straight_bottom;
 	int first_x;
 	int last_x;
 	int first_y;
@@ -4324,6 +4332,22 @@ software_rect(
 		shape.radii[corner][0] = item->rounded ? layout_to_px(item->radius[corner][0]) : 0.0f;
 		shape.radii[corner][1] = item->rounded ? layout_to_px(item->radius[corner][1]) : 0.0f;
 	}
+
+	/* A ring's hole: the shape inset by the ring, its radii less it, and the rows between its corners, which the ring only crosses at the sides. */
+	ring = paint_ring_pixels(item, shape.rect.right - shape.rect.left, shape.rect.bottom - shape.rect.top);
+	inner = shape;
+	inner.rect.left += ring;
+	inner.rect.top += ring;
+	inner.rect.right -= ring;
+	inner.rect.bottom -= ring;
+	for (corner = 0; corner < 4; corner++) {
+		inner.radii[corner][0] = fmaxf(shape.radii[corner][0] - ring, 0.0f);
+		inner.radii[corner][1] = fmaxf(shape.radii[corner][1] - ring, 0.0f);
+	}
+	straight_top = inner.rect.top + fmaxf(inner.radii[0][1], inner.radii[1][1]);
+	straight_bottom = inner.rect.bottom - fmaxf(inner.radii[2][1], inner.radii[3][1]);
+	hole_left = (int)inner.rect.left;
+	hole_right = (int)inner.rect.right;
 	if (left < clip->left)
 		left = clip->left;
 	if (top < clip->top)
@@ -4393,8 +4417,15 @@ software_rect(
 			if (fast_end > (int)floorf(corner_right))
 				fast_end = (int)floorf(corner_right);
 		}
-		fast = opaque && coverage_y >= 1.0f && fast_x < fast_end;
+		/* A ring's rows between its hole's corners skip the hole; its other rows take each pixel's share of the ring. */
+		hole_row = ring > 0.0f && (float)y >= straight_top && (float)(y + 1) <= straight_bottom;
+		ring_row = ring > 0.0f && !hole_row;
+		fast = opaque && ring == 0.0f && coverage_y >= 1.0f && fast_x < fast_end;
 		for (x = first_x; x < last_x; x++) {
+			if (hole_row && x >= hole_left && x < hole_right) {
+				x = hole_right - 1;
+				continue;
+			}
 			if (fast && x == fast_x) {
 				row = &bitmap->pixels[(size_t)y * (size_t)bitmap->width];
 				for (; x < fast_end; x++)
@@ -4404,7 +4435,11 @@ software_rect(
 			}
 			edge = software_overlap(left, right, x) * coverage_y;
 			coverage_x = edge;
-			if (corner_row && ((float)x < corner_left || (float)(x + 1) > corner_right)) {
+			if (ring_row) {
+				float own = vec_rrect_ring_coverage(&shape, &inner, (float)x, (float)y);
+				if (own < coverage_x)
+					coverage_x = own;
+			} else if (corner_row && ((float)x < corner_left || (float)(x + 1) > corner_right)) {
 				float own = vec_rrect_coverage(&shape, (float)x, (float)y);
 				if (own < coverage_x)
 					coverage_x = own;

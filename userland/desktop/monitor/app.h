@@ -21,6 +21,7 @@
 #include <keiland/keiland.h>
 
 #include "monitor.h"
+#include "processes.h"
 
 /* Marks a parameter a function does not use. */
 #define UNUSED_PARAMETER(name)	((void)(name))
@@ -387,6 +388,11 @@ struct sm_app {
 	struct sm_touch touch;
 	struct sm_slide slides[SM_PLATES];
 	char shown[SM_PLATES][48];
+
+	/* The CPU card's list of processes, whether it is being read (the card out), and when its next sample is due. */
+	struct sm_processes processes;
+	int processes_reading;
+	uint64_t processes_due_us;
 
 	/* The clock and the reports. */
 	uint64_t start_us;
