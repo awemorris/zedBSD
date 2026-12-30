@@ -372,6 +372,7 @@ struct bind_caption {
 #define BIND_MEDIA_NOTIFY_SELECT	3	/* text: the URL chosen (NULL: the srcObject); *answer 0 no MediaSource, 1 attached, 2 not taken */
 #define BIND_MEDIA_NOTIFY_DETACH	4	/* text: NULL; the MediaSource attached to the element is closed */
 #define BIND_MEDIA_NOTIFY_CUES		5	/* text: NULL; the media reached the time of BIND_MEDIA_CUE_AT */
+#define BIND_MEDIA_NOTIFY_ADDED		6	/* text: NULL; an element with a <track> child has media now */
 
 /*
  * What an append is given and reports (bind_mse_calls.append).
@@ -519,6 +520,8 @@ struct bind_request {
 	const char *blob_type;
 	/* Whether it is for a dedicated worker's script: no connect-src is asked, and Sec-Fetch-Dest says so. */
 	int worker;
+	/* Whether it is for a <track>'s file: no connect-src is asked (the media-src was), and Sec-Fetch-Dest says so. */
+	int track;
 };
 
 /*

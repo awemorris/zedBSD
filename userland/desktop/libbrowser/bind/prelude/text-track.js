@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Zlib
 
   // ---- Text tracks: TextTrack, TextTrackList, TextTrackCue, TextTrackCueList, VTTCue, the cues shown as the media goes (time marches on),
-  // and a VTTCue's text read into nodes (getCueAsHTML).  A cue, a track and a list are the script's objects; what they hold is kept here.
+  // a VTTCue's text read into nodes (getCueAsHTML), and HTMLTrackElement with the file its cues are read from (web-vtt.js reads it).  A cue, a track and a list are the script's objects; what they hold is kept here.
   // The host is asked only for the next time at which a cue starts or ends (MEDIA_CUE_AT), and it says when the media reaches it.
   var trackToken = {}, trackCueToken = {};
   // A TextTrack: kind, label, language, id, mode, its cues in order, the ones active now, their two list objects, the list it is in
@@ -18,6 +18,20 @@
   // The captions of a video: whether a task to pass them on waits, and the list the host was last given.
   var captionQueued = new SAFE_WEAK_MAP(), captionGiven = new SAFE_WEAK_MAP();
   var cueSequence = 0, cueLook = 0;
+  // HTMLTrackElement's text track, the media elements whose <track> children are watched or wait to be looked at, and those a script
+  // has shown a track of (their later subtitles are shown without a default).
+  var elementTracks = new SAFE_WEAK_MAP(), trackObserved = new SAFE_WEAK_MAP(), trackSyncQueued = new SAFE_WEAK_MAP(),
+      captionsForced = new SAFE_WEAK_MAP();
+  var TRACK_LOADING = 1, TRACK_LOADED = 2, TRACK_ERROR = 3;
+  var TRACK_LOCAL_NAME = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'localName').get),
+      TRACK_NAMESPACE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'namespaceURI').get),
+      TRACK_GET = UNCURRY(g.Element.prototype.getAttribute), TRACK_HAS = UNCURRY(g.Element.prototype.hasAttribute),
+      TRACK_SET = UNCURRY(g.Element.prototype.setAttribute), TRACK_UNSET = UNCURRY(g.Element.prototype.removeAttribute),
+      TRACK_FIRST = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'firstElementChild').get),
+      TRACK_NEXT = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Element.prototype, 'nextElementSibling').get),
+      TRACK_BASE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'baseURI').get),
+      TRACK_WELL_FORMED = typeof String.prototype.toWellFormed === 'function' ? UNCURRY(String.prototype.toWellFormed)
+        : function (value) { return value; };
   var SAFE_WEAK_REF = WeakRef, WEAK_REF_DEREF = UNCURRY(WeakRef.prototype.deref);
   var ARRAY_INDEX_OF = UNCURRY(Array.prototype.indexOf), ARRAY_SPLICE = UNCURRY(Array.prototype.splice), ARRAY_SORT = UNCURRY(Array.prototype.sort),
       ARRAY_JOIN = UNCURRY(Array.prototype.join);
@@ -75,7 +89,7 @@
       if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to execute 'getTrackById' on 'TextTrackList': 1 argument required, but only 0 present.");
       wanted = `${id}`;
       for (i = 0; i < items.length; i++) {
-        if (WEAK_MAP_GET(trackStates, items[i]).id === wanted) return items[i];
+        if (trackId(WEAK_MAP_GET(trackStates, items[i])) === wanted) return items[i];
       }
       return null;
     }
@@ -86,17 +100,26 @@
       super();
       WEAK_MAP_SET(trackStates, this, { kind: kind, label: label, language: language, id: '', mode: 'disabled', cues: nodeArray(), active: nodeArray(),
         cueList: new TextTrackCueList(trackToken), activeList: new TextTrackCueList(trackToken), list: null,
-        element: element === null ? null : new SAFE_WEAK_REF(element) });
+        element: element === null ? null : new SAFE_WEAK_REF(element),
+        // A <track>'s track: its element, its readyState, the URL last read, the number of that read and whether one waits to begin.
+        source: null, ready: 0, url: null, serial: 0, queued: false });
     }
-    get kind() { return trackStateOf(this, trackStates).kind; }
-    get label() { return trackStateOf(this, trackStates).label; }
-    get language() { return trackStateOf(this, trackStates).language; }
-    get id() { return trackStateOf(this, trackStates).id; }
+    get kind() { return trackKind(trackStateOf(this, trackStates)); }
+    get label() {
+      var t = trackStateOf(this, trackStates);
+      return t.source === null ? t.label : TRACK_GET(t.source, 'label') || '';
+    }
+    get language() {
+      var t = trackStateOf(this, trackStates);
+      return t.source === null ? t.language : TRACK_GET(t.source, 'srclang') || '';
+    }
+    get id() { return trackId(trackStateOf(this, trackStates)); }
     get mode() { return trackStateOf(this, trackStates).mode; }
     set mode(value) {
       var t = trackStateOf(this, trackStates), mode = `${value}`;
-      if ((mode !== 'disabled' && mode !== 'hidden' && mode !== 'showing') || mode === t.mode) return;
-      trackSetMode(this, mode);
+      if (mode !== 'disabled' && mode !== 'hidden' && mode !== 'showing') return;
+      if (mode === 'showing' && t.element !== null) trackShown(t);
+      if (mode !== t.mode) trackSetMode(this, mode);
     }
     get cues() {
       var t = trackStateOf(this, trackStates);
@@ -177,6 +200,7 @@
     }
     trackChanged(t);
     if (list !== null) trackTask(function () { EVENT_TARGET_DISPATCH(list, new mediaEvent('change')); });
+    trackLoadSoon(track);
   }
   // A change of a track's cues or mode: the cues of a loaded element are looked at again at once.
   function trackChanged(t) {
@@ -458,7 +482,7 @@
     var items = elementTrackItems(element), list = nodeArray(), given, t, c, align, i, k;
     for (i = 0; items !== null && i < items.length; i++) {
       t = WEAK_MAP_GET(trackStates, items[i]);
-      if (t.mode !== 'showing' || (t.kind !== 'subtitles' && t.kind !== 'captions')) continue;
+      if (t.mode !== 'showing' || !trackIsCaption(t)) continue;
       for (k = 0; k < t.active.length; k++) {
         c = WEAK_MAP_GET(cueStates, t.active[k]);
         align = c.align === 'center' ? 0 : c.align === 'start' || c.align === 'left' ? 1 : 2;
@@ -515,6 +539,7 @@
     var P = g.HTMLMediaElement.prototype;
     mediaAccessor(P, 'textTracks', function () {
       mediaState(this);
+      syncTracks(this);
       return elementTrackList(this);
     });
     mediaMethod(P, 'addTextTrack', function addTextTrack(kind, label = '', language = '') {
@@ -525,12 +550,281 @@
       if (ARRAY_INDEX_OF(TRACK_KINDS, text) < 0) {
         throw new SAFE_TYPE_ERROR("Failed to execute 'addTextTrack' on 'HTMLMediaElement': The provided value '" + text + "' is not a valid enum value of type TextTrackKind.");
       }
+      syncTracks(this);
       track = new TextTrack(trackToken, this, text, `${label}`, `${language}`);
       list = elementTrackList(this);
       trackListInsert(list, WEAK_MAP_GET(numberedStates, list).items.length, track);
       trackSetMode(track, 'hidden');
       return track;
     });
+  })();
+  // ---- <track>: its track's attributes, the list of a media element's tracks, and the file its cues are read from.
+  function trackElementKind(element) {
+    var value = TRACK_GET(element, 'kind');
+    if (value === null) return 'subtitles';
+    value = STRING_TO_LOWER_CASE(value);
+    return ARRAY_INDEX_OF(TRACK_KINDS, value) < 0 ? 'metadata' : value;
+  }
+  function trackKind(t) { return t.source === null ? t.kind : trackElementKind(t.source); }
+  function trackId(t) { return t.source === null ? t.id : TRACK_GET(t.source, 'id') || ''; }
+  function trackIsCaption(t) {
+    var kind = trackKind(t);
+    return kind === 'subtitles' || kind === 'captions';
+  }
+  function isTrackElement(element) {
+    return TRACK_LOCAL_NAME(element) === 'track' && TRACK_NAMESPACE(element) === 'http://www.w3.org/1999/xhtml';
+  }
+  // The text track of a <track>, made when first asked.
+  function elementTrack(element) {
+    var track = WEAK_MAP_GET(elementTracks, element);
+    if (track === undefined) {
+      track = new TextTrack(trackToken, null, 'subtitles', '', '');
+      WEAK_MAP_GET(trackStates, track).source = element;
+      WEAK_MAP_SET(elementTracks, element, track);
+    }
+    return track;
+  }
+  // The tracks of a media element's <track> children, in their order.
+  function trackChildren(media) {
+    var tracks = nodeArray(), child = TRACK_FIRST(media);
+    while (child !== null) {
+      if (isTrackElement(child)) tracks[tracks.length] = elementTrack(child);
+      child = TRACK_NEXT(child);
+    }
+    return tracks;
+  }
+  // Makes a media element's list hold its <track> children's tracks first, in their order, then the added ones: those that left go
+  // with removetrack, those that came with addtrack, and the came ones are shown or hidden as their default says.
+  function syncTracks(media) {
+    var wanted = trackChildren(media), list = elementTrackList(media), items = WEAK_MAP_GET(numberedStates, list).items,
+        added = nodeArray(), i, at;
+    observeTracks(media);
+    for (i = items.length - 1; i >= 0; i--) {
+      if (WEAK_MAP_GET(trackStates, items[i]).source !== null && ARRAY_INDEX_OF(wanted, items[i]) < 0) trackListRemove(list, i);
+    }
+    for (i = 0; i < wanted.length; i++) {
+      if (items[i] === wanted[i]) continue;
+      at = ARRAY_INDEX_OF(items, wanted[i]);
+      if (at >= 0) {
+        ARRAY_SPLICE(items, at, 1);
+        ARRAY_SPLICE(items, i, 0, wanted[i]);
+        numberedSync(list, items, i);
+      } else {
+        WEAK_MAP_GET(trackStates, wanted[i]).element = new SAFE_WEAK_REF(media);
+        trackListInsert(list, i, wanted[i]);
+        added[added.length] = wanted[i];
+      }
+    }
+    if (added.length !== 0) selectTracks(media, added);
+  }
+  // syncTracks in a task of its own, for the host's news of a media element with a <track> or a list.
+  function syncTracksSoon(media) {
+    if (WEAK_MAP_GET(trackSyncQueued, media) === true) return;
+    if (WEAK_MAP_GET(mediaTextTracks, media) === undefined && trackChildren(media).length === 0) return;
+    WEAK_MAP_SET(trackSyncQueued, media, true);
+    trackTask(function () {
+      WEAK_MAP_SET(trackSyncQueued, media, false);
+      syncTracks(media);
+    });
+  }
+  function trackListRemove(list, at) {
+    var items = WEAK_MAP_GET(numberedStates, list).items, track = items[at], t = WEAK_MAP_GET(trackStates, track), media, i;
+    ARRAY_SPLICE(items, at, 1);
+    numberedSync(list, items, at);
+    media = t.element === null ? undefined : WEAK_REF_DEREF(t.element);
+    if (t.list === list) {
+      t.list = null;
+      t.element = null;
+    }
+    for (i = 0; i < t.active.length; i++) WEAK_MAP_GET(cueStates, t.active[i]).active = false;
+    t.active = nodeArray();
+    numberedSync(t.activeList, t.active, 0);
+    if (media !== undefined) captionsQueue(media);
+    trackTask(function () { EVENT_TARGET_DISPATCH(list, new EVENT_INTERFACES.TrackEvent('removetrack', { __proto__: null, track: track })); });
+  }
+  // Whether a media element's list holds a showing subtitles or captions track.
+  function captionShowing(media) {
+    var items = elementTrackItems(media), i, t;
+    for (i = 0; items !== null && i < items.length; i++) {
+      t = WEAK_MAP_GET(trackStates, items[i]);
+      if (t.mode === 'showing' && trackIsCaption(t)) return true;
+    }
+    return false;
+  }
+  // Whether it holds a track of a kind that is not disabled.
+  function kindEnabled(media, kind) {
+    var items = elementTrackItems(media), i, t;
+    for (i = 0; items !== null && i < items.length; i++) {
+      t = WEAK_MAP_GET(trackStates, items[i]);
+      if (t.mode !== 'disabled' && trackKind(t) === kind) return true;
+    }
+    return false;
+  }
+  // The tracks that came into a list: a default one is shown (subtitles and captions, when none shows yet) or hidden (the first of
+  // the chapters, every metadata one).  After a script has shown a track of the element, a later task shows its first subtitles or
+  // captions track when none shows.
+  function selectTracks(media, added) {
+    var i, track, t, kind;
+    for (i = 0; i < added.length; i++) {
+      track = added[i];
+      t = WEAK_MAP_GET(trackStates, track);
+      kind = trackKind(t);
+      if (t.mode === 'disabled' && TRACK_HAS(t.source, 'default')) {
+        if (trackIsCaption(t)) {
+          if (!captionShowing(media)) trackSetMode(track, 'showing');
+        } else if (kind === 'chapters') {
+          if (!kindEnabled(media, 'chapters')) trackSetMode(track, 'hidden');
+        } else if (kind === 'metadata') {
+          trackSetMode(track, 'hidden');
+        }
+      }
+      trackLoadSoon(track);
+    }
+    if (WEAK_MAP_GET(captionsForced, media) === true) trackTask(function () { selectForced(media); });
+  }
+  function selectForced(media) {
+    var items = elementTrackItems(media), i, t;
+    if (items === null || captionShowing(media)) return;
+    for (i = 0; i < items.length; i++) {
+      t = WEAK_MAP_GET(trackStates, items[i]);
+      if (t.source === null || !trackIsCaption(t)) continue;
+      if (t.mode === 'disabled') trackSetMode(items[i], 'showing');
+      return;
+    }
+  }
+  // A script showed a track of a media element's list.
+  function trackShown(t) {
+    var media = WEAK_REF_DEREF(t.element);
+    if (media !== undefined) WEAK_MAP_SET(captionsForced, media, true);
+  }
+  // Watches a media element's children and its tracks' src.
+  function observeTracks(media) {
+    var observer;
+    if (WEAK_MAP_GET(trackObserved, media) === true || SAFE_MUTATION_OBSERVER === undefined) return;
+    WEAK_MAP_SET(trackObserved, media, true);
+    observer = new SAFE_MUTATION_OBSERVER(function (records) {
+      var i, track;
+      for (i = 0; i < records.length; i++) {
+        track = WEAK_MAP_GET(elementTracks, MUTATION_RECORD_TARGET(records[i]));
+        if (track !== undefined) trackLoadSoon(track);
+      }
+      syncTracks(media);
+    });
+    MUTATION_OBSERVER_OBSERVE(observer, media, { __proto__: null, childList: true, attributes: true, attributeFilter: ['src'], subtree: true });
+  }
+  // The URL a <track>'s src names ('' without one).
+  function trackURL(element) {
+    var value = TRACK_GET(element, 'src');
+    if (value === null || value === '') return '';
+    try { return new mediaURL(value, TRACK_BASE(element)).href; } catch (e) { return value; }
+  }
+  // Reads a track's file in a task, when the track is in a list and not disabled and its URL changed since it was last read.
+  function trackLoadSoon(track) {
+    var t = WEAK_MAP_GET(trackStates, track);
+    if (t.source === null || t.queued || t.element === null || t.mode === 'disabled') return;
+    t.queued = true;
+    trackTask(function () {
+      t.queued = false;
+      trackLoad(track);
+    });
+  }
+  function trackLoad(track) {
+    var t = WEAK_MAP_GET(trackStates, track), media = t.element === null ? undefined : WEAK_REF_DEREF(t.element), url, serial, cors;
+    if (media === undefined || t.mode === 'disabled') return;
+    url = trackURL(t.source);
+    if (url === t.url) return;
+    t.url = url;
+    serial = ++t.serial;
+    t.ready = TRACK_LOADING;
+    trackClearCues(t);
+    if (url === '' || !native.mediaPolicy(media, url)) {
+      trackLoaded(track, serial, null);
+      return;
+    }
+    cors = TRACK_GET(media, 'crossorigin');
+    native.shared.trackFetch(url, cors === null ? 'same-origin' : 'cors',
+      cors !== null && STRING_TO_LOWER_CASE(cors) === 'use-credentials' ? 'include' : 'same-origin',
+      function (text, reached) {
+        if (text !== null && reached !== url && !native.mediaPolicy(media, reached)) text = null;
+        trackLoaded(track, serial, text);
+      });
+  }
+  function trackClearCues(t) {
+    var i, c;
+    for (i = 0; i < t.cues.length; i++) {
+      c = WEAK_MAP_GET(cueStates, t.cues[i]);
+      c.track = null;
+      c.active = false;
+    }
+    t.cues = nodeArray();
+    t.active = nodeArray();
+    numberedSync(t.cueList, t.cues, 0);
+    numberedSync(t.activeList, t.active, 0);
+    trackChanged(t);
+  }
+  // The end of a read (null text: it failed): the cues are all there when the element hears load.
+  function trackLoaded(track, serial, text) {
+    var t = WEAK_MAP_GET(trackStates, track), read, i, cue, c, from;
+    if (serial !== t.serial) return;
+    read = text === null ? null : vttParse(text);
+    if (read === null) {
+      t.ready = TRACK_ERROR;
+      EVENT_TARGET_DISPATCH(t.source, new mediaEvent('error'));
+      return;
+    }
+    for (i = 0; i < read.length; i++) {
+      from = read[i];
+      cue = new VTTCue(from.start, from.end, from.text);
+      c = WEAK_MAP_GET(cueStates, cue);
+      c.id = from.id;
+      c.vertical = from.vertical;
+      c.snap = from.snap;
+      c.line = from.line;
+      c.position = from.position;
+      c.size = from.size;
+      c.align = from.align;
+      c.track = track;
+      c.seq = ++cueSequence;
+      trackInsertCue(t, cue, c);
+    }
+    t.ready = TRACK_LOADED;
+    trackChanged(t);
+    EVENT_TARGET_DISPATCH(t.source, new mediaEvent('load'));
+  }
+  (function () {
+    var C = g.HTMLTrackElement, P = C.prototype, names = ['NONE', 'LOADING', 'LOADED', 'ERROR'], i;
+    // The element of a member's receiver (a TypeError for anything else).
+    function receiver(value) {
+      var track = false;
+      try { track = isTrackElement(value); } catch (e) { }
+      if (!track) throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return value;
+    }
+    function reflect(name) {
+      mediaAccessor(P, name,
+        function () { return TRACK_GET(receiver(this), name) || ''; },
+        function (value) { TRACK_SET(receiver(this), name, `${value}`); });
+    }
+    for (i = 0; i < names.length; i++) {
+      OBJECT_DEFINE_PROPERTY(C, names[i], { __proto__: null, value: i, writable: false, enumerable: true, configurable: false });
+      OBJECT_DEFINE_PROPERTY(P, names[i], { __proto__: null, value: i, writable: false, enumerable: true, configurable: false });
+    }
+    mediaAccessor(P, 'kind',
+      function () { return trackElementKind(receiver(this)); },
+      function (value) { TRACK_SET(receiver(this), 'kind', `${value}`); });
+    mediaAccessor(P, 'src',
+      function () {
+        var element = receiver(this);
+        return TRACK_GET(element, 'src') === '' ? TRACK_BASE(element) : trackURL(element);
+      },
+      function (value) { TRACK_SET(receiver(this), 'src', TRACK_WELL_FORMED(`${value}`)); });
+    reflect('srclang');
+    reflect('label');
+    mediaAccessor(P, 'default',
+      function () { return TRACK_HAS(receiver(this), 'default'); },
+      function (value) { if (value) TRACK_SET(receiver(this), 'default', ''); else TRACK_UNSET(receiver(this), 'default'); });
+    mediaAccessor(P, 'readyState', function () { return WEAK_MAP_GET(trackStates, elementTrack(receiver(this))).ready; });
+    mediaAccessor(P, 'track', function () { return elementTrack(receiver(this)); });
   })();
   // ---- A VTTCue's text (WebVTT's cue text): read into marks, then into the nodes of the page's document.
   var CUE_DOCUMENT = g.document;

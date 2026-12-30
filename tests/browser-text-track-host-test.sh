@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks text tracks on the Linux host: TextTrack, TextTrackList, VTTCue and the
-# cues entered and left as a sound plays (tests/browser-text-track/).  Each page
+# cues entered and left as a sound plays, <track> and the WebVTT files it reads
+# (tests/browser-text-track/).  Each page
 # prints TT lines on the console, served from a server on 127.0.0.1; they are
 # compared with the page's .want file, run plainly and with --threads.  The play
 # page runs with --threads alone: the plain run's clock leaps from timer to
@@ -48,7 +49,8 @@ def lines(text):
 failed = 0
 plain = ('plain', [])
 threads = ('threads', ['--threads'])
-for page, modes in [('cue', [plain, threads]), ('mark', [plain, threads]), ('play', [threads])]:
+for page, modes in [('cue', [plain, threads]), ('mark', [plain, threads]), ('play', [threads]),
+                    ('track', [plain, threads]), ('vtt', [plain, threads])]:
     with open('%s/%s.want' % (pages, page), encoding='utf-8') as stream:
         want = stream.read().splitlines()
     for mode, extra in modes:

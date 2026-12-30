@@ -1228,18 +1228,27 @@ static const char prelude_net_source_4[] =
 	"  // upload (optional, with progress) hears of the request's body as it goes out: upload(sent, total), before the head.\n"
 	"  // preflight (optional) has a request to another origin ask the server's leave first even when its method and headers need none.\n"
 	"  // keepalive (optional) lets the request go on when the page goes.  eventSource (optional) marks an EventSource's request.\n"
-	"  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob, eventSource) {\n"
+	"  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob, eventSource, track) {\n"
 	"    // A completion inside the call that started the request (a data: URL, a refused request) comes later.\n"
 	"    var sync = true, queued = null, id;\n"
 	"    id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {\n"
 	"      if (sync) { queued = [error, status, finalUrl, lines, buffer, type]; return; }\n"
 	"      callback(error, status, finalUrl, lines, buffer, type);\n"
-	"    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive, blob, !!eventSource);\n"
+	"    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive, blob, !!eventSource, false, !!track);\n"
 	"    sync = false;\n"
 	"    if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });\n"
 	"    return id;\n"
 	"  }\n"
 	"  function networkError() { return new TypeError('Failed to fetch'); }\n"
+	"  // A <track>'s file for the text tracks of the main prelude: a GET no connect-src is asked about (the media-src is asked first), whose\n"
+	"  // text and final URL are given; the text is null for anything but a response that may be read and succeeded.\n"
+	"  native.shared.trackFetch = function (url, mode, credentials, done) {\n"
+	"    var blob = REGEXP_TEST(/^blob:/i, url) ? native.objectUrlRecord(url) : null;\n"
+	"    startRequest('GET', url, '', null, function (error, status, finalUrl, lines, buffer, type) {\n"
+	"      if (error !== 0 || type === 2 || type === 3 || (status !== 0 && (status < 200 || status > 299))) done(null, finalUrl);\n"
+	"      else done(native.decode(buffer), finalUrl);\n"
+	"    }, credentials, mode, 'about:client', '', 'follow', 'default', undefined, undefined, false, false, blob, false, true);\n"
+	"  };\n"
 	"  // The bytes of the bodies of the requests kept alive (fetch's and sendBeacon's) that are still on their way, and the most\n"
 	"  // they may hold together.\n"
 	"  var KEEPALIVE_LIMIT = 65536, keptGoing = 0;\n"
@@ -1329,7 +1338,8 @@ static const char prelude_net_source_4[] =
 	"          if (headed || d === 2 || d === 3) return;\n"
 	"          headed = true;\n"
 	"          response = makeResponse(a, b, c, d);\n"
-	"          if (hasBody(a)) {\n"
+	"          if (hasBody(a)) {\n";
+static const char prelude_net_source_5[] =
 	"            live = newLive(function () {\n"
 	"              if (finished) return;\n"
 	"              finished = true;\n"
@@ -1349,8 +1359,7 @@ static const char prelude_net_source_4[] =
 	"        onabort = function () {\n"
 	"          var reason;\n"
 	"          if (finished) {\n"
-	"            // The response is out; its body, if it was not read, fails with the reason.\n";
-static const char prelude_net_source_5[] =
+	"            // The response is out; its body, if it was not read, fails with the reason.\n"
 	"            if (response && response._body !== null && !response._abort.aborted) {\n"
 	"              response._abort.aborted = true;\n"
 	"              response._abort.reason = abortReason();\n"
@@ -1672,7 +1681,8 @@ static const char prelude_net_source_5[] =
 	"    tag(EventSource, 'EventSource');\n"
 	"    def(g, 'EventSource', EventSource);\n"
 	"  })();\n"
-	"\n"
+	"\n";
+static const char prelude_net_source_6[] =
 	"  // ---- WebSocket (the WebSockets standard): a connection the host carries (bind/websocket.c); native.socketOpen starts\n"
 	"  // it and calls back its news.  Each news is a task of the network's own, so microtasks run between two of them.  An open\n"
 	"  // socket keeps its page from being kept for the history (counted with the EventSource objects).\n"
@@ -1680,8 +1690,7 @@ static const char prelude_net_source_5[] =
 	"    var WHERE = \"Failed to construct 'WebSocket': \", ON_CLOSE = \"Failed to execute 'close' on 'WebSocket': \";\n"
 	"    var CONNECTING = 0, OPEN = 1, CLOSING = 2, CLOSED = 3;\n"
 	"    // The news of native.socketOpen's callback.\n"
-	"    var NEWS_OPEN = 0, NEWS_TEXT = 1, NEWS_BINARY = 2, NEWS_SENT = 3, NEWS_CLOSING = 4, NEWS_FAILED = 5, NEWS_CLOSED = 6;\n";
-static const char prelude_net_source_6[] =
+	"    var NEWS_OPEN = 0, NEWS_TEXT = 1, NEWS_BINARY = 2, NEWS_SENT = 3, NEWS_CLOSING = 4, NEWS_FAILED = 5, NEWS_CLOSED = 6;\n"
 	"    var STATES = new WeakMap(), SAFE_EVENT_TARGET = EventTarget, SAFE_MESSAGE_EVENT = g.MessageEvent,\n"
 	"        URL_ORIGIN = UNCURRY(Object.getOwnPropertyDescriptor(SAFE_URL.prototype, 'origin').get), REFLECT_CONSTRUCT = Reflect.construct, SAFE_NUMBER = Number,\n"
 	"        MATH_FLOOR = Math.floor, SAFE_CONSOLE = g.console,\n"
@@ -1973,7 +1982,8 @@ static const char prelude_net_source_6[] =
 	"    get error() { return this._error; }\n"
 	"    _read(blob, kind, label) {\n"
 	"      var self = this, run;\n"
-	"      if (!(blob instanceof Blob)) throw new TypeError(\"Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.\");\n"
+	"      if (!(blob instanceof Blob)) throw new TypeError(\"Failed to execute 'read' on 'FileReader': parameter 1 is not of type 'Blob'.\");\n";
+static const char prelude_net_source_7[] =
 	"      if (this._state === 1) throw new DOMException(\"Failed to execute 'read' on 'FileReader': The object is already busy reading Blobs.\", 'InvalidStateError');\n"
 	"      this._state = 1; this._result = null; this._error = null;\n"
 	"      run = ++this._run;\n"
@@ -1985,8 +1995,7 @@ static const char prelude_net_source_6[] =
 	"        switch (kind) {\n"
 	"          case 'buffer': result = copyBytes(bytes).buffer; break;\n"
 	"          case 'binary': result = latin1(bytes); break;\n"
-	"          case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;\n";
-static const char prelude_net_source_7[] =
+	"          case 'url': result = 'data:' + (blob.type || 'application/octet-stream') + ';base64,' + g.btoa(latin1(bytes)); break;\n"
 	"          default: result = native.decodeText(bytes, label === undefined ? null : String(label), 0)[0]; break;\n"
 	"        }\n"
 	"        fire(self, 'progress', n);\n"
@@ -2283,7 +2292,8 @@ static const char prelude_net_source_7[] =
 	"      this._lastBeat = -Infinity;\n"
 	"      setState(this, 2);\n"
 	"    }\n"
-	"    // The next part of the body of a response that is still coming: the first makes the state LOADING, and a progress event\n"
+	"    // The next part of the body of a response that is still coming: the first makes the state LOADING, and a progress event\n";
+static const char prelude_net_source_8[] =
 	"    // follows each, at most every 50 milliseconds.  A readystatechange comes before each of those progress events, the state\n"
 	"    // staying LOADING after the first (sites read responseText in it as the body comes).\n"
 	"    _onChunk(id, bytes) {\n"
@@ -2303,8 +2313,7 @@ static const char prelude_net_source_7[] =
 	"      if (!loading) {\n"
 	"        fire(this, 'readystatechange');\n"
 	"        if (this._id !== id) return;\n"
-	"      }\n";
-static const char prelude_net_source_8[] =
+	"      }\n"
 	"      this._told = this._received;\n"
 	"      fire(this, 'progress', this._received, this._contentLength);\n"
 	"    }\n"
