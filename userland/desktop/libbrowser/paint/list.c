@@ -2237,8 +2237,9 @@ paint_clips_push(
 	const struct paint_clip *outer;
 	struct paint_clip_round *round;
 	struct paint_clip *inner;
-	float value;
+	float edges[4];
 	int corner;
+	int edge;
 
 	/* A clip past the stack's depth is only counted. */
 	if (clips->depth >= PAINT_CLIP_DEPTH) {
@@ -2252,31 +2253,38 @@ paint_clips_push(
 	inner = &clips->stack[clips->depth];
 	*inner = *outer;
 
+	/*
+	 * A box's clip has its edges on whole pixels, rounded as a rectangle's are, so that it covers just what the box's
+	 * background does; that of a clip-path keeps its own.
+	 */
+	edges[0] = layout_to_px(item->x);
+	edges[1] = layout_to_px(item->y - scroll_y);
+	edges[2] = layout_to_px(item->x + item->width);
+	edges[3] = layout_to_px(item->y - scroll_y + item->height);
+	for (edge = 0; edge < 4 && (item->open & PAINT_CLIP_EXACT) == 0U; edge++)
+		edges[edge] = floorf(edges[edge] + 0.5f);
+
 	/* Each edge on an axis the clip cuts moves in to the item's edge when that is further in. */
 	if ((item->open & PAINT_CLIP_OPEN_X) == 0U) {
-		value = layout_to_px(item->x);
-		if (value > inner->left)
-			inner->left = value;
-		value = layout_to_px(item->x + item->width);
-		if (value < inner->right)
-			inner->right = value;
+		if (edges[0] > inner->left)
+			inner->left = edges[0];
+		if (edges[2] < inner->right)
+			inner->right = edges[2];
 	}
 	if ((item->open & PAINT_CLIP_OPEN_Y) == 0U) {
-		value = layout_to_px(item->y - scroll_y);
-		if (value > inner->top)
-			inner->top = value;
-		value = layout_to_px(item->y - scroll_y + item->height);
-		if (value < inner->bottom)
-			inner->bottom = value;
+		if (edges[1] > inner->top)
+			inner->top = edges[1];
+		if (edges[3] < inner->bottom)
+			inner->bottom = edges[3];
 	}
 
 	/* A clip with rounded corners also cuts by its shape (one past the most kept does not). */
 	if (item->rounded && inner->round_count < PAINT_CLIP_ROUNDS) {
 		round = &inner->round[inner->round_count];
-		round->left = layout_to_px(item->x);
-		round->top = layout_to_px(item->y - scroll_y);
-		round->right = layout_to_px(item->x + item->width);
-		round->bottom = layout_to_px(item->y - scroll_y + item->height);
+		round->left = edges[0];
+		round->top = edges[1];
+		round->right = edges[2];
+		round->bottom = edges[3];
 		for (corner = 0; corner < 4; corner++) {
 			round->radius[corner][0] = layout_to_px(item->radius[corner][0]);
 			round->radius[corner][1] = layout_to_px(item->radius[corner][1]);
@@ -3968,6 +3976,7 @@ list_clip_push(
 
 	memset(&item, 0, sizeof(item));
 	item.kind = PAINT_CLIP;
+	item.open = PAINT_CLIP_EXACT;
 	item.x = origin_x + layout_from_px(shape->x);
 	item.y = origin_y + layout_from_px(shape->y);
 	item.width = layout_from_px(shape->width);

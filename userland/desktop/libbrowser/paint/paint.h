@@ -81,6 +81,9 @@ enum paint_kind {
 #define PAINT_CLIP_OPEN_X	0x1U
 #define PAINT_CLIP_OPEN_Y	0x2U
 
+/* Another bit of paint_item.open: the clip is a shape of its own (a clip-path), whose edges are not put on whole pixels. */
+#define PAINT_CLIP_EXACT	0x4U
+
 /* How many standard deviations past its shape a blurred box shadow is drawn (the Gaussian holds 0.13% beyond). */
 #define PAINT_SHADOW_REACH	3
 
