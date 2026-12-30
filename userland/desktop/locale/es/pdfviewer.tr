@@ -41,7 +41,7 @@ msg	Not a page	No es una página
 msg	of {1}	de {1}
 # The empty window, the notice and the password card (draw.c).
 msg	No document is open	No hay ningún documento abierto
-msg	Open a PDF with Ctrl+O, or from Files	Abre un PDF con Ctrl+O o desde Archivos
+msg	Open a PDF with Ctrl+O, or from Files	Abra un PDF con Ctrl+O o desde Archivos
 msg	Open…	Abrir…
 msg	Some content could not be shown	Parte del contenido no se pudo mostrar
 msg	This document is protected	Este documento está protegido

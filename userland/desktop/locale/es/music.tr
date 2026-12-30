@@ -21,7 +21,7 @@ msg	This file is not a song Music can play.	Este archivo no es una canción que 
 msg	The file is gone.	El archivo ya no está.
 msg	The file could not be read.	No se pudo leer el archivo.
 msg	Files could not be opened.	No se pudo abrir Archivos.
-msg	Drop songs, not a folder.	Suelta canciones, no una carpeta.
+msg	Drop songs, not a folder.	Suelte canciones, no una carpeta.
 msg	Only the first 256 files were added.	Solo se añadieron los primeros 256 archivos.
 msg	1 file could not be added.	No se pudo añadir 1 archivo.
 msg	{1} files could not be added.	No se pudieron añadir {1} archivos.
@@ -35,7 +35,7 @@ msg	A cover could not be shown.	No se pudo mostrar una carátula.
 msg	Music	Música
 msg	Search	Buscar
 msg	All Songs	Todas las canciones
-msg	Put m4a files in the Music folder to see them here.	Pon archivos m4a en la carpeta Music para verlos aquí.
+msg	Put m4a files in the Music folder to see them here.	Ponga archivos m4a en la carpeta Music para verlos aquí.
 msg	No songs match.	Ninguna canción coincide.
 msg	Not Playing	Sin reproducción
 plural	{1} song	{1} songs	{1} canción	{1} canciones

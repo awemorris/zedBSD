@@ -66,8 +66,8 @@ ctx	toolbar	Mono	Mono
 ctx	toolbar	Japanese	Japonés
 ctx	toolbar	Original	Original
 # The text box's hints (box.c).
-msg	Type here	Escribe aquí
-msg	Type the line	Escribe la línea
+msg	Type here	Escriba aquí
+msg	Type the line	Escriba la línea
 # The window's title and the application's name.
 msg	Notes	Notas
 msg	{1} — Notes	{1} — Notas
@@ -79,7 +79,7 @@ msg	Already filled	Ya está relleno
 msg	Could not fill the area	No se pudo rellenar la zona
 # How the notebook started (main.c).
 plural	Recovered {1} strokes	Recovered {1} strokes	{1} trazo recuperado	{1} trazos recuperados
-msg	Writing on the PDF; it stays as it was under your ink	Escribes sobre el PDF; queda como estaba bajo tu tinta
+msg	Writing on the PDF; it stays as it was under your ink	Se escribe sobre el PDF; queda como estaba bajo su tinta
 msg	Pages changed by another program are now background	Las páginas cambiadas por otro programa ahora son el fondo
 msg	The edits no longer match this PDF; it opened as it looks	Los cambios ya no encajan con este PDF; se abrió tal como se ve
 msg	The PDF is encrypted; Notes cannot write on it. Started a new note	El PDF está cifrado; Notas no puede escribir en él. Se empezó una nota nueva
@@ -91,7 +91,7 @@ msg	Could not add a page	No se pudo añadir una página
 msg	One finger writes, two fingers scroll	Un dedo escribe, dos dedos desplazan
 msg	Fingers scroll and zoom	Los dedos desplazan y amplían
 msg	Could not keep the stroke	No se pudo conservar el trazo
-msg	Tap to fill	Toca para rellenar
+msg	Tap to fill	Toque para rellenar
 msg	Filling...	Rellenando...
 msg	Could not save: {1}	No se pudo guardar: {1}
 msg	Saved	Guardado
@@ -101,7 +101,7 @@ msg	Opened	Abierto
 msg	Could not start a new note	No se pudo empezar una nota nueva
 msg	Could not delete the page	No se pudo eliminar la página
 msg	Page deleted. Undo brings it back	Página eliminada. Deshacer la recupera
-msg	Choose another file for the clean copy	Elige otro archivo para la copia limpia
+msg	Choose another file for the clean copy	Elija otro archivo para la copia limpia
 msg	Could not save the clean copy	No se pudo guardar la copia limpia
 msg	Clean copy saved. This notebook keeps removed items in its history	Copia limpia guardada. Esta nota conserva en su historial lo eliminado
 msg	Saved a clean copy. File > Open Clean Copy opens it	Copia limpia guardada. Archivo > Abrir copia limpia la abre
