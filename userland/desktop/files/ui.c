@@ -88,6 +88,17 @@ static const struct pn_spec ui_pane_specs[1] = {
 	{ "files.pane.places", PN_LEFT, UI_SIDEBAR_MIN, UI_SIDEBAR_MAX }
 };
 
+/*
+ * What a listing that is being replaced keeps for the one after it: the
+ * names of the selected items and of the cursor's (owned until the new
+ * listing is put up).
+ */
+struct ui_kept {
+	char **names;
+	size_t count;
+	char *cursor;
+};
+
 
 
 static void ui_layout(struct fm_app *app);
@@ -97,6 +108,8 @@ static void ui_rect_union(struct kl_rect *into, const struct kl_rect *rect);
 static void ui_draw_sidebar(struct fm_app *app, struct kl_canvas *canvas);
 static int ui_place_current(struct fm_app *app, const struct fm_place *place);
 static const char *ui_location_kind_name(unsigned kind);
+static void ui_keep(struct fm_tab *tab, struct ui_kept *kept);
+static void ui_put_up(struct fm_app *app, struct fm_tab *tab, struct ui_kept *kept);
 static void ui_leave(struct fm_tab *tab);
 static void ui_mark_cut(struct fm_tab *tab);
 static void ui_start_file(struct fm_app *app, struct fm_location *location);
@@ -1074,44 +1087,17 @@ fm_ui_reload(
 	struct fm_tab *tab)
 {
 	const struct fm_location *location;
-	struct fm_visit *visit;
 	const char *path;
-	char **kept;
-	char *cursor_name;
-	size_t kept_count;
-	size_t index;
-	int found;
-	char room[TYPED_LOG_ROOM];
-	const char *said;
+	struct ui_kept kept;
 
 	/* The place, and the folder its items come from. */
-	visit = &tab->history[tab->history_index];
-	location = &visit->location;
+	location = &tab->history[tab->history_index].location;
 	path = NULL;
 	if (location->kind == FM_LOCATION_FOLDER)
 		path = location->path;
 
 	/* The names of the selected items and of the cursor's, taken from the old listing. */
-	kept_count = 0;
-	kept = NULL;
-	cursor_name = NULL;
-	if (tab->listing.count != 0U)
-		kept = calloc(tab->listing.count, sizeof(kept[0]));
-	for (index = 0; kept != NULL && index < tab->listing.count; index++) {
-		if (tab->listing.entries[index].selected == 0)
-			continue;
-		kept[kept_count] = tab->listing.entries[index].name;
-		tab->listing.entries[index].name = NULL;
-		kept_count++;
-	}
-
-	/* The cursor's name, taken the same way. */
-	if (tab->cursor >= 0 &&
-	    (size_t)tab->cursor < tab->listing.count &&
-	    tab->listing.entries[tab->cursor].name != NULL) {
-		cursor_name = tab->listing.entries[tab->cursor].name;
-		tab->listing.entries[tab->cursor].name = NULL;
-	}
+	ui_keep(tab, &kept);
 
 	/* A folder's items, the trash's, or the items of a place that is not one folder. */
 	fm_dir_free(&tab->listing);
@@ -1127,51 +1113,8 @@ fm_ui_reload(
 		fm_search_load(app, tab);
 	}
 
-	/* The items in the window's order (the recent files stay newest first), the cut ones marked. */
-	if (location->kind != FM_LOCATION_RECENTS)
-		fm_dir_sort(&tab->listing, app->sort, app->sort_reverse);
-	ui_mark_cut(tab);
-
-	/* Nothing has the cursor yet, and the folder was just checked. */
-	tab->cursor = -1;
-	tab->anchor = -1;
-	tab->checked_at = app->now;
-
-	/* The kept names selected again where they are still there. */
-	for (index = 0; index < kept_count; index++) {
-		found = fm_select_find(tab, kept[index]);
-		if (found >= 0)
-			tab->listing.entries[found].selected = 1;
-		free(kept[index]);
-	}
-
-	/* The names are not needed any more. */
-	free(kept);
-
-	/* The cursor on its item again. */
-	if (cursor_name != NULL) {
-		found = fm_select_find(tab, cursor_name);
-		tab->cursor = found;
-		tab->anchor = found;
-		free(cursor_name);
-	}
-
-	/* A place come back to gets the cursor it was left with. */
-	if (kept_count == 0U && tab->cursor < 0 && visit->cursor[0] != '\0') {
-		found = fm_select_find(tab, visit->cursor);
-		fm_select_only(tab, found);
-	}
-
-	/* What a finished operation made is selected instead, the first one with the cursor. */
-	ui_select_paths(app, tab);
-
-	/* A search's path is the typed query: said only when asked for. */
-	said = location->path;
-	if (location->kind == FM_LOCATION_SEARCH)
-		said = typed_log_text(room, location->path);
-
-	/* The log line the tests wait for. */
-	fm_log("LOCATION kind=%s path=%s items=%lu error=%d", ui_location_kind_name(location->kind), said, (unsigned long)tab->listing.count, tab->listing.error);
+	/* The new listing shown. */
+	ui_put_up(app, tab, &kept);
 }
 
 /*
@@ -1529,6 +1472,105 @@ ui_location_kind_name(
 
 	/* A kind this program does not know. */
 	return "unknown";
+}
+
+/* Takes the names of the selected items and of the cursor's out of a tab's listing, which is about to be replaced. */
+static void
+ui_keep(
+	struct fm_tab *tab,
+	struct ui_kept *kept)
+{
+	size_t index;
+
+	/* Nothing kept yet, and room for as many names as there are items. */
+	memset(kept, 0, sizeof(*kept));
+	if (tab->listing.count != 0U)
+		kept->names = calloc(tab->listing.count, sizeof(kept->names[0]));
+
+	/* The selected items' names, which the listing no longer owns. */
+	for (index = 0; kept->names != NULL && index < tab->listing.count; index++) {
+		if (tab->listing.entries[index].selected == 0)
+			continue;
+		kept->names[kept->count] = tab->listing.entries[index].name;
+		tab->listing.entries[index].name = NULL;
+		kept->count++;
+	}
+
+	/* The cursor's name, taken the same way. */
+	if (tab->cursor >= 0 &&
+	    (size_t)tab->cursor < tab->listing.count &&
+	    tab->listing.entries[tab->cursor].name != NULL) {
+		kept->cursor = tab->listing.entries[tab->cursor].name;
+		tab->listing.entries[tab->cursor].name = NULL;
+	}
+}
+
+/*
+ * Shows a tab's listing just read: sorted, with the selection and cursor the
+ * names kept give, and said in the log.
+ */
+static void
+ui_put_up(
+	struct fm_app *app,
+	struct fm_tab *tab,
+	struct ui_kept *kept)
+{
+	const struct fm_location *location;
+	struct fm_visit *visit;
+	size_t index;
+	int found;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
+
+	/* The place the items are of. */
+	visit = &tab->history[tab->history_index];
+	location = &visit->location;
+
+	/* The items in the window's order (the recent files stay newest first), the cut ones marked. */
+	if (location->kind != FM_LOCATION_RECENTS)
+		fm_dir_sort(&tab->listing, app->sort, app->sort_reverse);
+	ui_mark_cut(tab);
+
+	/* Nothing has the cursor yet, and the folder was just checked. */
+	tab->cursor = -1;
+	tab->anchor = -1;
+	tab->checked_at = app->now;
+
+	/* The kept names selected again where they are still there. */
+	for (index = 0; index < kept->count; index++) {
+		found = fm_select_find(tab, kept->names[index]);
+		if (found >= 0)
+			tab->listing.entries[found].selected = 1;
+		free(kept->names[index]);
+	}
+
+	/* The names are not needed any more. */
+	free(kept->names);
+
+	/* The cursor on its item again. */
+	if (kept->cursor != NULL) {
+		found = fm_select_find(tab, kept->cursor);
+		tab->cursor = found;
+		tab->anchor = found;
+		free(kept->cursor);
+	}
+
+	/* A place come back to gets the cursor it was left with. */
+	if (kept->count == 0U && tab->cursor < 0 && visit->cursor[0] != '\0') {
+		found = fm_select_find(tab, visit->cursor);
+		fm_select_only(tab, found);
+	}
+
+	/* What a finished operation made is selected instead, the first one with the cursor. */
+	ui_select_paths(app, tab);
+
+	/* A search's path is the typed query: said only when asked for. */
+	said = location->path;
+	if (location->kind == FM_LOCATION_SEARCH)
+		said = typed_log_text(room, location->path);
+
+	/* The log line the tests wait for. */
+	fm_log("LOCATION kind=%s path=%s items=%lu error=%d", ui_location_kind_name(location->kind), said, (unsigned long)tab->listing.count, tab->listing.error);
 }
 
 /* Keeps, in the tab's current step, its scroll and the name of the item with the cursor. */
