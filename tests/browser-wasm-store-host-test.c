@@ -101,8 +101,6 @@ main(
 	void)
 {
 	int status;
-	unsigned long baseline;
-	long allocated;
 	uint32_t slot;
 
 	/* A line at a time, so that what was said stays when a case dies. */
@@ -144,13 +142,12 @@ main(
 	test_numbering_full();
 
 	/* Everything the heap still has goes with it: no reservation and none of the tables' memory stays. */
-	baseline = test_live();
-	allocated = test_allocations;
 	memset(test_slots, 0, sizeof(test_slots));
 	vm_heap_destroy(test_heap);
 	check(test_live() == 0UL, "destroy", "every reservation was given back");
-	check(baseline >= test_live(), "destroy", "nothing was reserved by the destruction");
-	printf("allocations held by the types' table: %ld (were %ld before the heap went)\n", test_allocations, allocated);
+
+	/* What stays is the types' table, which lasts as long as the process: its 1000000 entries and one array of chains. */
+	check(test_allocations == 1000001L, "destroy", "only the types' table stays");
 
 	/* The result. */
 	if (test_failures != 0U) {
