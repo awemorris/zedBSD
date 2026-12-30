@@ -1028,7 +1028,7 @@ test_rename(void)
 	error = rename_ask(&link, tree, in_folder("nothing"), in_folder("other"), 0, &reply);
 	check(error == 0 && reply.status == STATUS_NOT_FOUND && !exists("other"), "no source");
 
-	/* A target of more than 64 KiB of UTF-16 goes out whole, and the server refuses it. */
+	/* A target of almost 64 KiB of UTF-16 goes out whole, and the server refuses it. */
 	at = 0U;
 	for (part = 0U; part < 131U; part++) {
 		if (part != 0U)

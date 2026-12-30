@@ -1314,9 +1314,15 @@ reply_fill(
 		return;
 	}
 
-	/* Those on files say which statuses are successes. */
+	/* Those on paths and on files say which statuses are successes. */
 	status = header->status;
-	error = smb_file_answer(client, group, answered, message, size, &status);
+	if (type == SMB_REPLY_LOOK || type == SMB_REPLY_SET || type == SMB_REPLY_REMOVE ||
+	    type == SMB_REPLY_RENAME || type == SMB_REPLY_SPACE || type == SMB_REPLY_LIST)
+		error = smb_path_answer(client, group, answered, message, size, &status);
+	else
+		error = smb_file_answer(client, group, answered, message, size, &status);
+
+	/* The first failure is the one the request ends with. */
 	if (group->reply.status == 0U)
 		group->reply.status = status;
 
