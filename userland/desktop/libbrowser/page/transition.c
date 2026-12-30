@@ -454,7 +454,7 @@ page_vt_pseudo_style(
 		free(chain);
 		return error;
 	}
-	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT)
+	if (pseudo == CSS_PSEUDO_ELEMENT_HIGHLIGHT || pseudo == CSS_PSEUDO_ELEMENT_SELECTION)
 		return transition_highlight_style(page, element, name, style);
 	if (element != (struct dom_element *)page->document->node.first_child && element->node.parent != &page->document->node)
 		return ENOENT;

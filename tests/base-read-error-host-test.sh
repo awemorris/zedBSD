@@ -26,8 +26,8 @@ FLAGS="-O1 -Wall -Wextra -Werror -D_GNU_SOURCE -I$ROOT -I$ROOT/userland/base/com
 COMMON="$ROOT/userland/base/common/command.c"
 MB="$ROOT/userland/base/common/multibyte.c"
 
-for tool in sort head uniq join paste od fmt iconv tr xargs; do
-	$CC $FLAGS "$ROOT/userland/base/$tool/main.c" "$COMMON" -o "$BIN/$tool" || exit 2
+for tool in sort head uniq join paste od fmt iconv tr xargs cmp; do
+	$CC $FLAGS "$ROOT/userland/base/$tool/main.c" "$COMMON" "$MB" -o "$BIN/$tool" || exit 2
 done
 $CC $FLAGS "$ROOT"/userland/base/awk/*.c "$COMMON" "$MB" -lm -o "$BIN/awk" || exit 2
 $CC $FLAGS "$ROOT"/userland/base/sed/*.c "$COMMON" "$MB" -o "$BIN/sed" || exit 2
@@ -226,6 +226,15 @@ check_eq "tr-ok-out" "$(printf 'AlphA\nbetA')" "$(cat "$WORK/out")"
 "$BIN/xargs" echo < "$WORK/ok.txt" >"$WORK/out" 2>"$WORK/err"
 check_eq "xargs-ok-rc" "0" "$?"
 check_eq "xargs-ok-out" "alpha beta" "$(cat "$WORK/out")"
+
+# cmp names a file it cannot open, unless -s asks for the exit status alone.
+"$BIN/cmp" "$WORK/ok.txt" "$WORK/none" > /dev/null 2> "$WORK/err"
+check_fail "cmp missing" $? "$WORK/err" "none"
+"$BIN/cmp" -s "$WORK/ok.txt" "$WORK/none" > "$WORK/out" 2>&1
+check_eq "cmp -s missing status" "2" "$?"
+check_eq "cmp -s missing output" "" "$(cat "$WORK/out")"
+"$BIN/cmp" -s "$WORK/none" "$WORK/ok.txt" > "$WORK/out" 2>&1
+check_eq "cmp -s missing first" "2:" "$?:$(cat "$WORK/out")"
 
 if [ "$bad" -ne 0 ]; then
 	echo "base-read-error-host-test: FAIL ($bad/$all)"

@@ -1,5 +1,6 @@
 # The files domain's texts in es (mk/tools/tr.py update).
 # userland/desktop/locale/files.keys:3
+msg	Files	Archivos
 msg	Today	Hoy
 # userland/desktop/locale/files.keys:4, userland/desktop/files/ui.c:975
 msg	Home	Inicio

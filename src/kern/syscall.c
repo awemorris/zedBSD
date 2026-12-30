@@ -287,6 +287,7 @@ static intptr_t sys_timer_delete_call(const uintptr_t args[6]);
 static intptr_t sys_timer_settime_call(const uintptr_t args[6]);
 static intptr_t sys_timer_gettime_call(const uintptr_t args[6]);
 static intptr_t sys_timer_getoverrun_call(const uintptr_t args[6]);
+static int mount_type_internal(const char *type);
 static intptr_t sys_mount_call(const uintptr_t args[6]);
 static intptr_t sys_unmount_call(const uintptr_t args[6]);
 static intptr_t sys_statvfs_call(const uintptr_t args[6], int by_fd);
@@ -5410,6 +5411,30 @@ sys_timer_getoverrun_call(
 	return overrun;
 }
 
+/*
+ * Tells whether a type of file system is mounted by the kernel alone: its
+ * arguments are the kernel's own objects, which no program can name.
+ */
+static int
+mount_type_internal(
+	const char *type)
+{
+	int difference;
+
+	/* The layers of an overlay are held paths. */
+	difference = kern_strcmp(type, "overlay");
+	if (difference == 0)
+		return 1;
+
+	/* The service of a user file system is the connection it opened. */
+	difference = kern_strcmp(type, "userfs");
+	if (difference == 0)
+		return 1;
+
+	/* Every other type takes a disk, or nothing. */
+	return 0;
+}
+
 /* Handles mount(2). */
 static intptr_t
 sys_mount_call(
@@ -5422,6 +5447,7 @@ sys_mount_call(
 	char type[NAME_MAX + 1U];
 	char *directory;
 	uint32_t header[2];
+	int internal_type;
 	int flags;
 	int mount_flags;
 	int error;
@@ -5449,6 +5475,14 @@ sys_mount_call(
 	error = copyinstr(args[0], type, sizeof(type), NULL);
 	if (error == 0)
 		error = copyinstr(args[1], directory, KERN_PATH_BUFFER_BYTES, NULL);
+
+	/* A type whose arguments are not a program's to give is not one for it. */
+	if (error == 0) {
+		internal_type = mount_type_internal(type);
+		if (internal_type)
+			error = EOPNOTSUPP;
+	}
+
 	kern_memset(&requested, 0, sizeof(requested));
 	kern_memset(&internal, 0, sizeof(internal));
 
@@ -10217,6 +10251,8 @@ sys_thread_kill_call(
 {
 	struct thread *target;
 	struct process *process;
+	struct ucred *sender_cred;
+	struct signal_info info;
 	int error;
 
 	target = thread_find_ref((tid_t)args[0]);
@@ -10229,11 +10265,19 @@ sys_thread_kill_call(
 		return -ESRCH;
 	}
 
+	/* Describes the signal as sent by this process, as kill(2) does. */
+	kern_memset(&info, 0, sizeof(info));
+	info.code = SI_USER;
+	info.pid = process->pid;
+	sender_cred = cred_process_ref(process);
+	if (sender_cred != NULL)
+		info.uid = sender_cred->ruid;
+	cred_release(sender_cred);
+
 	/* Sends the signal, or only tests that the thread exists. */
-	if (args[1] == 0)
-		error = 0;
-	else
-		error = signal_send_thread(target, (int)args[1]);
+	error = 0;
+	if (args[1] != 0)
+		error = signal_send_thread_info(target, (int)args[1], &info);
 	thread_release(target);
 
 	/* Reports the outcome of the call. */

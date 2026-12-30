@@ -162,6 +162,26 @@ sent:
 | move from A to B | move from B to C | one move from A to C, also when C is A |
 | anything else, or an earlier one that may have been sent | | not joined |
 
+## What the window changes
+
+The window stores a change of a message of an account the resident keeps as a
+file in the account's `incoming/` (`ol_incoming_put`, written to the disk),
+and asks the resident to take it.  A table that says `MB_CAN_MOVE` offers the
+changes below; without it the window changes nothing of the account.
+
+| What the user does | Change | Also needs |
+| --- | --- | --- |
+| opens an unread message | read | |
+| Archive | move to the folder with the archive role | such a folder, and the message not in it |
+| Delete, outside the trash | move to the trash | a trash folder |
+| Delete, in the trash, after a question | remove | `MB_CAN_REMOVE` |
+
+The window shows the change at once; the next form of the account, read from
+the table with the waiting changes laid over it, confirms it.  A change that
+cannot be stored is told, and the account is read and shown again as it is.
+The changes the service refused are counted on the status line; pressing it
+asks the resident to discard them (a refused message to send is left).
+
 ## A round
 
 `mailsync` keeps each account in rounds.  A round takes what changed since
@@ -290,6 +310,37 @@ deleting.  So one gap stays: a message another client takes out of the trash
 after the resident asked where it is, and before the request to remove it
 arrives, is removed all the same.
 
+### Gmail
+
+A label is a folder, so a message with two labels is in both; the messages in
+none of the service's own places are in the archive (`mailsync/gmail*.c`).
+
+| What | How |
+| --- | --- |
+| a folder's first reading | the mailbox's history number, then the newest 25 whatever their age, then the last 90 days (at most 10,000) |
+| the changes after it | the history of the whole mailbox from that number; each message it names is looked at as it is now: in the folder, or gone from it |
+| history too old | read again from the start, the old records shown meanwhile |
+| one message | asked by itself (`format=metadata`); the last 1,000 taken are kept in memory, so a message in several folders is asked once |
+| a body | `format=raw`, base64url inside JSON, received into an unnamed file and decoded a piece at a time |
+| a search | the words as written (the service reads `from:` and the like), 25 results, each told in one folder |
+
+The service counts a weight per request, with a limit per person per minute.
+`mailsync` spends at most 3,000 a minute for Google, half of the limit, as
+another machine of the same person may be reading too.
+
+The changes are changes of labels (`mailsync/gmail-write.c`), so a message
+keeps its id when it moves.  Nothing is removed for good.
+
+| Change | Request |
+| --- | --- |
+| read, unread | `POST .../messages/{id}/modify`, the label `UNREAD` off or on |
+| move | one `modify`: the label of the folder gone to on (the archive has none), that of the folder left off; into the archive, the junk or the trash also off the inbox |
+| a sent message or a draft | only into the trash; a move into Sent or Drafts is refused, with no request |
+| where it is | `GET .../messages/{id}?format=minimal`: the folder the table has it in while it is there, else trash, junk, inbox, drafts, sent, a label of the user's, the archive |
+
+`modify` is used rather than `trash` and `untrash`, as one request cannot
+leave a message in no folder between two.
+
 ## Sending
 
 A request to send cannot be made again without the chance of a second copy,
@@ -331,3 +382,60 @@ The queue removes `k/send/<uuid>` in the same commit that finishes the change
 or discards it; the sending code never removes it.  A trouble of a sending
 server of its own (SMTP), or a wait the last request got, holds back only the
 sends, not the account's other changes.
+
+### Sending with Microsoft Graph
+
+Graph sends in two requests (`mailsync/graph-send.c`): the first makes a
+draft of the whole message and delivers nothing, the second sends the draft.
+`sendMail` is not used: a cut answer to it would leave nothing that tells
+whether it was taken.
+
+| Step | Requests |
+| --- | --- |
+| prepare | the draft of the record, if it is still there (`GET ?$select=id,isDraft`; no draft any more: it had been sent); else one of the same `Message-ID` in Drafts; else `POST /me/messages` with the message as base64 `text/plain` |
+| send | `POST /me/messages/{id}/send` |
+| proof of arrival | the draft has become a sent message, or the `Message-ID` is found in Sent |
+| remove the draft | `DELETE`, only after the service answers that it still is one |
+
+The codes that surely refuse are `ErrorInvalidRecipients`,
+`ErrorSendAsDenied`, `ErrorAccessDenied` and `ErrorMessageSizeExceeded`.  A
+service keeps the copy in Sent itself.
+
+A message larger than 2,900,000 bytes does not fit one request
+(`mailsync/graph-attach.c`).  Its draft is made of the message without its
+attachments, which are then added one by one, and the record counts them
+(`attached`).  One under 3,000,000 bytes goes in one `POST .../attachments`;
+a larger one goes in pieces of 3,932,160 bytes to the address
+`createUploadSession` gives, which must be an Outlook host and is kept
+nowhere.  It is refused with the word `large`, before any request, when it has
+no attachment, when its attachments are more than 25 MiB together, or when the
+rest does not fit one request.
+
+A cut answer may have added its attachment.  So for a draft that was there
+before, and before an upload that failed is started over (twice in one try),
+the service is asked what the draft has: the counted ones, or those and the
+next one, go on from there; anything else has the draft removed (only while
+`maybe` is not set) and made again, once.
+
+## Mail on this computer
+
+Mail that belongs to no account any more is kept below `~/Documents/Mail`
+(`mailsync/local.[ch]`): a folder is a directory, a message is one file of the
+whole message (raw MIME, attachments included), and the user may add, rename
+and delete both with other programs.  The name of a message's file is
+`<YYYYMMDD-HHMMSS>-<16 hex digits>[-u][-d].eml`, its date in UTC, `-u` an
+unread message and `-d` a draft, so that no index is needed and a mark never
+rewrites a message.  Another `.eml` file is a read message like any other.
+
+| Case | What happens |
+| --- | --- |
+| the root | made when missing, mode 0700; its `Trash` only then |
+| a folder's path | below the root, `a/b`; no empty, hidden, `.` or `..` segment, no control character, at most 8 deep |
+| a symbolic link below the root | never followed, and not listed |
+| a message put | written under `.tmp-<16 hex>`, flushed, read back by another descriptor and compared, renamed without replacing, the directory flushed |
+| a message moved where its name is taken | new hex digits, 8 times, then `EEXIST` |
+| a message deleted | to `Trash`; in `Trash`, for good |
+| a folder removed | only when it holds nothing but temporary files; the root and `Trash` stay |
+| temporary files older than a day | removed by the next put into that folder |
+
+A message is at most 256 MiB, and at most 1,000 folders are listed.

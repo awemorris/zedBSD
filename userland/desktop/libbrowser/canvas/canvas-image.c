@@ -238,12 +238,20 @@ canvas_image_put(
 		dh = -dh;
 	}
 
-	/* A move of the drawing is made first; a turn or a stretch, or a clip of another shape than a box of pixels, is another way of drawing. */
+	/*
+	 * A move and a stretch of the drawing are made first, and leave a picture
+	 * placed on the canvas's axes; a turn or a mirroring, or a clip of another
+	 * shape than a box of pixels, is another way of drawing.
+	 */
 	clearing = surface->apart != NULL && surface->apart->composite == CANVAS_COMPOSITE_CLEAR;
-	general = !canvas_is_axis_aligned(&surface->state) || surface->state.matrix.a != 1.0f || surface->state.matrix.d != 1.0f || clearing;
+	general = !canvas_is_axis_aligned(&surface->state) || !(surface->state.matrix.a > 0.0f) || !(surface->state.matrix.d > 0.0f) || clearing;
 	if (!general) {
-		dx += (double)surface->state.matrix.e;
-		dy += (double)surface->state.matrix.f;
+		dx = dx * (double)surface->state.matrix.a + (double)surface->state.matrix.e;
+		dy = dy * (double)surface->state.matrix.d + (double)surface->state.matrix.f;
+		dw *= (double)surface->state.matrix.a;
+		dh *= (double)surface->state.matrix.d;
+		if (!isfinite(dx) || !isfinite(dy) || !isfinite(dw) || !isfinite(dh) || dw == 0.0 || dh == 0.0)
+			return;
 	}
 
 	/* How a point of the source maps to the destination: d = origin + (s - source origin) * scale. */
@@ -475,9 +483,8 @@ canvas_image_put(
 
 /*
  * Tells whether a record may point at a picture drawImage placed rather than
- * keep a copy of the pixels: a drawing not apart, a picture whose hold keeps
- * its pixels as they are (every drawer of pixels another holds draws into
- * others), not the canvas's own, and a part of it that fits.
+ * keep a copy of the pixels: a drawing not apart, and a part of the picture
+ * it may point at (canvas_picture_fits).
  */
 static int
 canvas_image_places(
@@ -485,26 +492,47 @@ canvas_image_places(
 	const struct img_bitmap *source,
 	const struct canvas_placement *place)
 {
-	size_t bytes;
-	int width;
-	int height;
+	int fits;
 
 	/* A record, with what the GPU draws from it allowed. */
 	if (surface->log == NULL || surface->apart != NULL || surface->spares == NULL || !surface->spares->fills)
 		return 0;
 
+	/* A part of the picture that the record may point at. */
+	fits = canvas_picture_fits(surface, source, place->source);
+	return fits;
+}
+
+/*
+ * Tells whether a record may point at a part (left, top, right, bottom) of a
+ * picture: pixels a hold keeps as they are (every drawer of pixels another
+ * holds draws into others), another picture than the canvas's, and a part no
+ * larger than the GPU's store takes, nor than the canvas.
+ */
+int
+canvas_picture_fits(
+	const struct canvas_surface *surface,
+	const struct img_bitmap *picture,
+	const int part[4])
+{
+	size_t bytes;
+	int width;
+	int height;
+
 	/* Pixels a hold keeps, which are another picture than the canvas's. */
-	if (source->hold == NULL || source->serial == 0U || source->pixels == surface->bitmap.pixels)
+	if (picture->hold == NULL || picture->serial == 0U || picture->pixels == surface->bitmap.pixels)
 		return 0;
 
 	/* A part no larger than the store takes, nor than the canvas. */
-	width = place->source[2] - place->source[0];
-	height = place->source[3] - place->source[1];
+	width = part[2] - part[0];
+	height = part[3] - part[1];
 	if (width > CANVAS_PLACED_SIDE_MAX || height > CANVAS_PLACED_SIDE_MAX)
 		return 0;
 	bytes = (size_t)width * (size_t)height * sizeof(uint32_t);
 	if (bytes > CANVAS_PLACED_BYTES_MAX || bytes > (size_t)surface->width * (size_t)surface->height * sizeof(uint32_t))
 		return 0;
+
+	/* Succeeded: the record may point at it. */
 	return 1;
 }
 

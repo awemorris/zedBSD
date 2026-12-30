@@ -18,6 +18,9 @@
  *
  * Usage: videoplayer-pace-host-test [DECODE_US PRESENT_US CHUNK_US], one
  * run that prints its counts; without arguments the runs it judges.
+ *
+ * Seeks are made in the player paused: the picture shown is the one the time
+ * sought is in, also when that is the file's last picture.
  */
 
 #include "userland/desktop/videoplayer/videoplayer.h"
@@ -70,11 +73,13 @@ struct pace {
 	/* The window: its next turn, the pictures shown, and whether it woke the reader. */
 	uint64_t window_us;
 	uint64_t shown;
+	double shown_time;
 	int woken;
 
 	/* The file's next packet of each track, and the pictures alive. */
 	uint64_t next_video;
 	uint64_t next_sound;
+	uint64_t pictures;
 	int alive;
 	int most_alive;
 };
@@ -100,6 +105,7 @@ static struct app_decoder pace_decoders[2];
 static const unsigned char pace_bytes[16];
 
 static int pace_play(uint64_t decode_us, uint64_t present_us, uint64_t chunk_us, const char *name, int judged);
+static int pace_seek(double target, uint64_t pictures, uint64_t wanted, const char *name);
 static void pace_advance(uint64_t us, int until_woken);
 static void pace_device(void);
 static void pace_window(void);
@@ -127,6 +133,13 @@ main(
 
 	/* A file whose tracks take turns in long chunks: the sound waits for room for many pictures' time. */
 	failed |= pace_play(3000U, 2000U, 250000U, "chunks", 1);
+
+	/* Seeks into a picture, to a picture's own time, into the last one and past the end. */
+	failed |= pace_seek(2.0100, 0U, 120U, "seek-within");
+	failed |= pace_seek(2.0020, 0U, 120U, "seek-exact");
+	failed |= pace_seek(0.0, 0U, 0U, "seek-start");
+	failed |= pace_seek(4.9950, 300U, 299U, "seek-last");
+	failed |= pace_seek(5.5000, 300U, 299U, "seek-end");
 
 	/* The verdict. */
 	if (failed) {
@@ -215,6 +228,51 @@ pace_play(
 	return 0;
 }
 
+/* Seeks in the player paused; returns 1 unless the picture wanted (its number from the start) is the one that stays. */
+static int
+pace_seek(
+	double target,
+	uint64_t pictures,
+	uint64_t wanted,
+	const char *name)
+{
+	double time;
+	int error;
+
+	/* A new run of a file of so many pictures (0 is without an end). */
+	memset(&pace, 0, sizeof(pace));
+	pace.now_us = 1000000U;
+	pace.decode_us = 3000U;
+	pace.present_us = 2000U;
+	pace.chunk_us = 1U;
+	pace.device_us = pace.now_us;
+	pace.window_us = pace.now_us;
+	pace.pictures = pictures;
+	pace.shown_time = -1.0;
+
+	/* The player paused, with the seek asked for. */
+	error = vp_audio_open(&pace.audio);
+	if (error != 0)
+		return 1;
+	vp_media_init(&pace.media, &pace.audio);
+	error = vp_media_open(&pace.media, "file");
+	if (error != 0)
+		return 1;
+	vp_media_seek(&pace.media, target);
+
+	/* The media thread runs here until the window ends it. */
+	pace.run(pace.argument);
+
+	/* The last picture shown. */
+	time = (double)(wanted * 1001000U / 60U) / 1000000.0;
+	printf("%s: target=%.4f shown=%.4f wanted=%.4f\n", name, target, pace.shown_time, time);
+	if (pace.shown_time < time - 0.0001 || pace.shown_time > time + 0.0001)
+		return 1;
+
+	/* Succeeded: the picture the time is in. */
+	return 0;
+}
+
 /* Moves the time on, giving the sound service and the window their turns; stops early when the window woke the reader. */
 static void
 pace_advance(
@@ -280,6 +338,7 @@ pace_window(void)
 	pace.window_us = pace.now_us;
 	if (picture != NULL) {
 		pace.shown++;
+		pace.shown_time = time;
 		app_frame_free(&picture);
 		pace.window_us += pace.present_us;
 	}
@@ -473,7 +532,7 @@ kl_audio_stream_stop(
 }
 
 /*
- * No run seeks.
+ * What a seek throws away is not counted.
  */
 int
 kl_audio_stream_flush(
@@ -656,6 +715,10 @@ media_file_read(
 	packet->data = pace_bytes;
 	packet->size = sizeof(pace_bytes);
 
+	/* The end of a file that has one. */
+	if (pace.pictures != 0U && pace.next_video >= pace.pictures)
+		return ENODATA;
+
 	/* The one of the earlier chunk, the pictures first in a chunk. */
 	if (video_us / (int64_t)pace.chunk_us <= sound_us / (int64_t)pace.chunk_us) {
 		packet->track = 0U;
@@ -672,15 +735,25 @@ media_file_read(
 }
 
 /*
- * No run seeks.
+ * The key frame at or before a time: each sixtieth picture.
  */
 int
 media_file_seek(
 	struct media_file *file,
 	int64_t time_us)
 {
+	uint64_t picture;
+
 	(void)file;
-	(void)time_us;
+
+	/* The picture the time is in, no later than the last. */
+	picture = (uint64_t)time_us * 60U / 1001000U;
+	if (pace.pictures != 0U && picture >= pace.pictures)
+		picture = pace.pictures - 1U;
+
+	/* Both tracks from the key frame before it. */
+	pace.next_video = picture - picture % 60U;
+	pace.next_sound = pace.next_video * 1001000U / 60U * PACE_RATE / 1000000U / PACE_FRAGMENT;
 	return 0;
 }
 
@@ -741,6 +814,10 @@ app_decoder_send(
 	/* The output before it is taken first. */
 	if (decoder->full)
 		return EAGAIN;
+
+	/* The end holds nothing back. */
+	if (packet == NULL)
+		return 0;
 
 	/* Decoded. */
 	if (decoder->video)
@@ -807,7 +884,7 @@ app_decoder_sound(
 }
 
 /*
- * No run seeks.
+ * The decoder does not trim, so the player passes over the sound itself.
  */
 int
 app_decoder_trim(
@@ -816,11 +893,11 @@ app_decoder_trim(
 {
 	(void)decoder;
 	(void)before_us;
-	return 0;
+	return ENOTSUP;
 }
 
 /*
- * No run seeks.
+ * What the last packet gave goes.
  */
 void
 app_decoder_flush(

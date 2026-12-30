@@ -57,7 +57,7 @@ static uint64_t canvas_log_next_mark = 1;
 #define CANVAS_KEYS_MIN		64U
 
 static uint64_t canvas_log_mark(void);
-static int canvas_log_count_key(struct canvas_log *log, const struct img_bitmap *source, const struct img_bitmap *picture, const struct canvas_placement *placement);
+static int canvas_log_count_key(struct canvas_log *log, uint64_t serial, int source_width, int source_height, int width, int height, const int part[4]);
 static size_t canvas_key_hash(const struct canvas_key *key);
 static int canvas_key_same(const struct canvas_key *first, const struct canvas_key *second);
 static void canvas_keys_insert(struct canvas_key_slot *slots, size_t capacity, const struct canvas_key_slot *slot);
@@ -230,10 +230,10 @@ canvas_log_quads(
 }
 
 /*
- * Records quads painted by a gradient's fill, in a run of their own, their
- * masks as canvas_log_quads takes them.  A ramp of the same content as one the
- * record holds is that one again; one past what the record takes makes it
- * full.  The record holds the fill and the masks once more.  Returns 0, or
+ * Records quads painted by a gradient's or a pattern's fill, in a run of their
+ * own, their masks as canvas_log_quads takes them.  A ramp of the same content
+ * as one the record holds is that one again; one past what the record takes
+ * makes it full, as too much of the pictures sampled does.  The record holds the fill and the masks once more.  Returns 0, or
  * ENOMEM (the record is as it was).
  */
 int
@@ -253,6 +253,15 @@ canvas_log_fill(
 	/* No quads make no run. */
 	if (count == 0U)
 		return 0;
+
+	/* A sampled picture's quads are a run of the fill's own too, its part counted as a placed one's. */
+	if (fill->ramp == NULL) {
+		error = canvas_log_count_key(log, fill->picture.serial, fill->source_width, fill->source_height, fill->picture.width, fill->picture.height, fill->sampling.part);
+		if (error != 0)
+			return error;
+		error = canvas_log_add(log, CANVAS_RUN_OVER, fill, quads, count, masks, mask_count);
+		return error;
+	}
 
 	/* The fill with the record's ramp of that content, when it has one. */
 	held = canvas_log_find_ramp(log, fill->ramp);
@@ -527,7 +536,7 @@ canvas_log_placed(
 	assert(picture->pixels != NULL && picture->hold != NULL);
 
 	/* The part of the picture, and the picture, counted once each. */
-	error = canvas_log_count_key(log, source, picture, placement);
+	error = canvas_log_count_key(log, source->serial, source->width, source->height, picture->width, picture->height, placement->source);
 	if (error != 0)
 		return error;
 
@@ -972,15 +981,20 @@ canvas_log_mark(void)
 }
 
 /*
- * Counts the part of a picture a placement samples, and the picture it is
- * of, when the record has not placed them yet.  Returns 0, or ENOMEM.
+ * Counts a part (left, top, right, bottom) of a picture of a serial that the
+ * record points at, width by height (its own size, or a smaller copy's), and
+ * the whole picture it is of, when the record does not hold them yet.
+ * Returns 0, or ENOMEM.
  */
 static int
 canvas_log_count_key(
 	struct canvas_log *log,
-	const struct img_bitmap *source,
-	const struct img_bitmap *picture,
-	const struct canvas_placement *placement)
+	uint64_t serial,
+	int source_width,
+	int source_height,
+	int width,
+	int height,
+	const int part[4])
 {
 	struct canvas_key key;
 	struct canvas_key whole;
@@ -989,23 +1003,23 @@ canvas_log_count_key(
 
 	/* The whole picture, by its serial and size. */
 	memset(&whole, 0, sizeof(whole));
-	whole.serial = source->serial;
-	whole.width = source->width;
-	whole.height = source->height;
+	whole.serial = serial;
+	whole.width = source_width;
+	whole.height = source_height;
 	slot = canvas_keys_find(&log->keys, &whole);
 	if (slot == NULL) {
 		error = canvas_keys_add(&log->keys, &whole, 0U, 0U);
 		if (error != 0)
 			return error;
-		log->source_bytes += (size_t)source->width * (size_t)source->height * sizeof(uint32_t);
+		log->source_bytes += (size_t)source_width * (size_t)source_height * sizeof(uint32_t);
 	}
 
 	/* The part sampled. */
 	memset(&key, 0, sizeof(key));
-	key.serial = source->serial;
-	key.width = picture->width;
-	key.height = picture->height;
-	memcpy(key.part, placement->source, sizeof(key.part));
+	key.serial = serial;
+	key.width = width;
+	key.height = height;
+	memcpy(key.part, part, sizeof(key.part));
 	slot = canvas_keys_find(&log->keys, &key);
 	if (slot == NULL) {
 		error = canvas_keys_add(&log->keys, &key, 0U, 0U);

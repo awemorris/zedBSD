@@ -224,7 +224,7 @@ static void frame_collect_hidden_frame(struct page *page, const struct paint_fra
 static void frame_check_slot_pixels(struct page *page, const struct paint_list *list, const struct paint_frame_slot *slots, size_t slot_count, size_t base_offset, int64_t origin_x, int64_t origin_y, int depth, int *still_unrecorded);
 static void frame_scroll_note(struct page *page, struct dom_node *node);
 static void frame_scroll_settle(struct page *page, const struct layout_tree *tree);
-static struct bind_style_context *frame_highlight_styles(struct bind_window *window, float zoom, struct css_engine **engine);
+static struct bind_style_context *frame_highlight_styles(struct page *page, struct bind_window *window, float zoom, struct css_engine **engine);
 static uint64_t frame_document_sum(struct dom_document *document, int depth, size_t *iframes);
 static void frame_load_release(struct frame_load *load);
 static void frame_load_done(void *context, struct net_request *request);
@@ -7383,27 +7383,31 @@ frame_scroll_settle(
 
 /*
  * Holds the cascade of a frame's window, under the frame's zoom, for the
- * styles of its custom highlights; NULL, and no engine, for a window without
- * highlights.  The holder goes with bind_window_child_styles_discard.
+ * styles of its custom highlights and of its selection; NULL, and no engine,
+ * for a window without either.  The holder goes with bind_window_child_styles_discard.
  */
 static struct bind_style_context *
 frame_highlight_styles(
+	struct page *page,
 	struct bind_window *window,
 	float zoom,
 	struct css_engine **engine)
 {
 	struct bind_highlight given;
+	struct bind_highlight_range range;
 	struct bind_style_context *styles;
 	int viewport_width;
 	int viewport_height;
 	int found;
 	int status;
 
-	/* A frame without highlights takes no engine. */
+	/* A frame without highlights and selection takes no engine. */
 	*engine = NULL;
 	if (window == NULL)
 		return NULL;
 	found = bind_highlights_at(window, 0, &given);
+	if (found == 0)
+		found = page_highlights_selection(page, window, &range);
 	if (found == 0)
 		return NULL;
 
@@ -7488,7 +7492,7 @@ frame_make_held(
 		page->touch_actions_used = 1;
 
 	/* The frame's own highlights are painted over it, with the styles of its document. */
-	styles = frame_highlight_styles(window0, zoom, &engine);
+	styles = frame_highlight_styles(page, window0, zoom, &engine);
 	status = page_lend_paint(page, &frame->list, tree, engine, window0);
 	if (styles != NULL)
 		bind_window_child_styles_discard(styles);
@@ -9037,11 +9041,91 @@ frame_scroller_move(
 }
 
 /*
+ * Tells whether a box that could not move keeps a scroll of a distance to itself (overscroll-behavior), so that nothing
+ * around it moves: a scroll container, or the root box of a frame's document (document nonzero), whose behavior on an
+ * axis the distance goes along is contain or none and which does not clip that axis.
+ */
+static int
+frame_scroll_kept(
+	const struct layout_box *box,
+	int document,
+	double delta_x,
+	double delta_y)
+{
+	int list;
+	int textarea;
+	int clips;
+	int own_x;
+	int own_y;
+	int stops_x;
+	int stops_y;
+
+	if (box == NULL || box->style == NULL)
+		return 0;
+	own_x = box->style->overflow_x;
+	own_y = box->style->overflow_y;
+
+	/* The viewport of a frame takes its root's behavior, whether or not the document overflows it. */
+	if (!document) {
+		/* Only a scroll container has a behavior: a list, a textarea, or a box that clips and may be scrolled. */
+		list = box->kind == LAYOUT_REPLACED && box->control == DOM_CONTROL_SELECT;
+		textarea = (box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_BLOCK) && box->control == DOM_CONTROL_TEXTAREA;
+		if (!list && !textarea) {
+			if (box->kind != LAYOUT_BLOCK)
+				return 0;
+			clips = layout_clips(box);
+			if (!clips)
+				return 0;
+			if (own_x != CSS_OVERFLOW_AUTO && own_x != CSS_OVERFLOW_SCROLL && own_x != CSS_OVERFLOW_HIDDEN &&
+			    own_y != CSS_OVERFLOW_AUTO && own_y != CSS_OVERFLOW_SCROLL && own_y != CSS_OVERFLOW_HIDDEN)
+				return 0;
+		}
+	} else {
+		own_x = CSS_OVERFLOW_AUTO;
+		own_y = CSS_OVERFLOW_AUTO;
+	}
+
+	/* An axis stops the chain when the distance goes along it, its behavior keeps it and it is not clipped. */
+	stops_x = delta_x != 0.0 && own_x != CSS_OVERFLOW_CLIP &&
+	    (box->style->overscroll_x == CSS_OVERSCROLL_CONTAIN || box->style->overscroll_x == CSS_OVERSCROLL_NONE);
+	stops_y = delta_y != 0.0 && own_y != CSS_OVERFLOW_CLIP &&
+	    (box->style->overscroll_y == CSS_OVERSCROLL_CONTAIN || box->style->overscroll_y == CSS_OVERSCROLL_NONE);
+
+	/* Reports whether one stops it. */
+	return stops_x || stops_y;
+}
+
+/*
+ * Tells whether the page's own document, shown in a frame, keeps a scroll of a distance it did not take from what is
+ * around the frame (its root element's overscroll-behavior), as page_scroll_find does for a frame of the same agent.
+ */
+int
+page_scroll_root_kept(
+	struct page *page,
+	double delta_x,
+	double delta_y)
+{
+	int laid_out;
+	int kept;
+
+	/* The root element's behavior, as the document is laid out now. */
+	laid_out = page_layout_current(page);
+	if (!laid_out)
+		return 0;
+	kept = frame_scroll_kept(page->layout.root, 1, delta_x, delta_y);
+
+	/* Reports whether it keeps it. */
+	return kept;
+}
+
+/*
  * Finds the innermost scroller around a node that can move by a distance (pixels of the page, down and right
  * positive): the elements around the node that the person may scroll, then the node's document when an iframe of the
  * same agent shows it, then the same in the document around that, out to the page's own document (whose elements
  * count, but not the document itself: the view scrolls it).  Returns the element or the frame's document, or NULL
- * when none can (the page's scroll is the view's), with where it is and its range in *state.
+ * when none can (the page's scroll is the view's), with where it is and its range in *state.  A scroller or a frame's
+ * document that cannot move and keeps the scroll to itself (overscroll-behavior) ends the search with NULL,
+ * state->kept set and state->keeper naming it; with state NULL (a selection being dragged) the behavior is not looked at.
  */
 struct dom_node *
 page_scroll_find(
@@ -9055,25 +9139,57 @@ page_scroll_find(
 	struct dom_document *document;
 	struct dom_element *owner;
 	struct dom_node *walk;
+	const struct layout_box *box;
 	layout_unit left;
 	layout_unit top;
+	int laid_out;
+	int moves;
+	int kept;
 	int depth;
 
+	if (state != NULL)
+		state->kept = 0;
 	for (depth = 0; node != NULL && node->document != NULL && depth <= PAGE_FRAME_DEPTH; depth++) {
 		/* The elements around the node in its document, nearest first. */
 		document = node->document;
-		if (page_frame_tree(page, document, &tree, &left, &top)) {
+		laid_out = page_frame_tree(page, document, &tree, &left, &top);
+		if (laid_out) {
 			for (walk = node; walk != NULL && walk != &document->node; walk = dom_flat_parent(walk)) {
-				if (walk->type == DOM_ELEMENT && frame_scroller_move(page, walk, 0, delta_x, delta_y, state, NULL))
+				if (walk->type != DOM_ELEMENT)
+					continue;
+				moves = frame_scroller_move(page, walk, 0, delta_x, delta_y, state, NULL);
+				if (moves)
 					return walk;
+
+				/* One that cannot move and keeps the scroll ends the search. */
+				if (state == NULL)
+					continue;
+				box = layout_box_of(tree, walk);
+				kept = frame_scroll_kept(box, 0, delta_x, delta_y);
+				if (kept) {
+					state->kept = 1;
+					state->keeper = walk;
+					return NULL;
+				}
 			}
 		}
 
 		/* The page's own document is the view's; a frame's can move, or the one around it is next. */
 		if (document == page->document)
 			return NULL;
-		if (frame_scroller_move(page, &document->node, 0, delta_x, delta_y, state, &owner))
+		moves = frame_scroller_move(page, &document->node, 0, delta_x, delta_y, state, &owner);
+		if (moves)
 			return &document->node;
+
+		/* A frame's document that keeps the scroll, at its root element, keeps it from what is around the frame. */
+		if (state != NULL && laid_out) {
+			kept = frame_scroll_kept(tree->root, 1, delta_x, delta_y);
+			if (kept) {
+				state->kept = 1;
+				state->keeper = &document->node;
+				return NULL;
+			}
+		}
 		if (owner == NULL)
 			return NULL;
 		node = &owner->node;
@@ -9101,7 +9217,7 @@ page_scroll_move(
 
 /*
  * Scrolls by a distance the innermost scroller around a node that can move that way (page_scroll_find), and only it.
- * Returns whether one moved (0: none can, the view scrolls the page).
+ * Returns whether one moved, or one keeps the scroll to itself (0: none can, the view scrolls the page).
  */
 int
 page_scroll_chain_by(
@@ -9115,7 +9231,7 @@ page_scroll_chain_by(
 
 	scroller = page_scroll_find(page, node, delta_x, delta_y, &state);
 	if (scroller == NULL)
-		return 0;
+		return state.kept;
 	return page_scroll_move(page, scroller, delta_x, delta_y, NULL);
 }
 

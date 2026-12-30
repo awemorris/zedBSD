@@ -88,6 +88,7 @@ static int timer_run(struct vm_cover cover, struct bind_window *window, const st
 static int timer_run_due(struct vm_cover cover, struct bind_window *window);
 static struct bind_window *timer_frame_root(struct bind_window *window);
 static void timer_frame_set(struct bind_window *window, struct bind_timer *timer);
+static int timer_video_frames(struct vm_cover cover, struct bind_window *window);
 static int timer_run_frame(struct vm_cover cover, struct bind_window *window, uint64_t limit, const struct bind_timer *first);
 static int timer_frame_keep(struct bind_window *window, const struct bind_timer *timer);
 static int timer_compare_sequence(const void *left, const void *right);
@@ -2080,9 +2081,30 @@ timer_run_frame(
 			window->now = frame_now;
 	}
 
+	/* The videos' new pictures, before the animation frame callbacks; a unit of work of its own. */
+	status = 0;
+	if (window->video_frames && window->video_frame_hook != NULL && !window->detached) {
+		window->video_frames = 0;
+		unit = bind_unit_begin(window, 0);
+		status = timer_video_frames(cover, window);
+		bind_unit_end(unit);
+	}
+
+	/* Out of memory or a task asked to end leaves the animation frame callbacks to the next update. */
+	if (status != 0) {
+		kept_any = 0;
+		for (index = 0; index < window->frame_callbacks.count; index++)
+			kept_any |= timer_frame_keep(window, wb_vector_at(&window->frame_callbacks, index));
+		window->rendering_active = 0;
+		if (!kept_any)
+			(void)bind_rendering_request(window);
+		wb_vector_clear(&window->frame_callbacks);
+		return vm_pin_return(window->realm->heap, mark, status);
+	}
+
 	/* Each callback runs as a task of its own; a cancelled one is empty. */
 	stopped = 0;
-	for (index = 0; index < window->frame_callbacks.count; index++) {
+	for (index = 0; index < window->frame_callbacks.count && !window->detached; index++) {
 		queued = wb_vector_at(&window->frame_callbacks, index);
 		if (queued->callback == VM_VALUE_EMPTY)
 			continue;
@@ -2135,6 +2157,41 @@ timer_run_frame(
 		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* Succeeded: the rendering update is done. */
+	return vm_pin_return(window->realm->heap, mark, 0);
+}
+
+/*
+ * Calls the prelude's video frame hook with the frame's time, so that the
+ * videos with a new picture call their requestVideoFrameCallback callbacks,
+ * then runs the microtasks they queued.  Returns 0, ENOMEM or VM_TERMINATED.
+ */
+static int
+timer_video_frames(
+	struct vm_cover cover,
+	struct bind_window *window)
+{
+	vm_value now;
+	vm_value returned;
+	size_t mark;
+	int status;
+
+	/* Keeps in a slot what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The call; an exception of the hook is reported like a callback's. */
+	now = vm_value_number(window->now);
+	status = vm_call(window->realm, vm_value_cell(window->video_frame_hook), VM_VALUE_UNDEFINED, &now, 1, &returned);
+	status = bind_callback_status(window, status, "a video frame callback");
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* The microtasks the callbacks queued. */
+	status = bind_checkpoint_covered(cover, window);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+
+	/* Succeeded: the videos' callbacks have run. */
 	return vm_pin_return(window->realm->heap, mark, 0);
 }
 

@@ -98,6 +98,9 @@ enum form_edit {
 	FORM_EDIT_FINISH,
 	FORM_EDIT_UP,
 	FORM_EDIT_DOWN,
+	/* The moves of a textarea's caret by the lines it shows. */
+	FORM_EDIT_PAGE_UP,
+	FORM_EDIT_PAGE_DOWN,
 	FORM_EDIT_NEWLINE
 };
 
@@ -176,6 +179,8 @@ static const struct form_key form_keys[] = {
 	{ "ArrowRight", FORM_EDIT_RIGHT },
 	{ "ArrowUp", FORM_EDIT_UP },
 	{ "ArrowDown", FORM_EDIT_DOWN },
+	{ "PageUp", FORM_EDIT_PAGE_UP },
+	{ "PageDown", FORM_EDIT_PAGE_DOWN },
 	{ "Home", FORM_EDIT_HOME },
 	{ "End", FORM_EDIT_END },
 	{ "Enter", FORM_EDIT_NEWLINE },
@@ -193,7 +198,9 @@ static const char *const form_widget_types[] = {
 
 static struct dom_element *form_editable(struct page *page);
 static int form_row_hidden(struct page *page, const struct dom_element *element);
-static int form_list_box_key(struct page *page, struct dom_element *select, const char *key, long rows, unsigned modifiers, int *handled);
+static int form_move_page(struct page *page, struct dom_element *element, int edit, int extend);
+static int form_typing(const char *text);
+static int form_list_box_key(struct page *page, struct dom_element *select, const char *key, const char *text, long rows, unsigned modifiers, int *handled);
 static int form_is_text(int kind);
 static int form_widget(const struct dom_element *element);
 static int form_number(const struct dom_element *element);
@@ -366,6 +373,53 @@ page_control_select_all(
 
 	/* Succeeded: all is selected. */
 	return 0;
+}
+
+/*
+ * Selects all the options of the list box with the focus: from the first to the last that a person can choose, as a
+ * move with Shift does, telling input and change.  One that is not multiple keeps its selection.  *handled says that a
+ * list box has the focus, so nothing else is to be selected.
+ */
+int
+page_list_select_all(
+	struct page *page,
+	int *handled)
+{
+	struct dom_element *select;
+	struct dom_element *first;
+	struct dom_element *last;
+	int changed;
+
+	/* Only a select shown as rows (a closed one has no selection of its own to extend). */
+	*handled = 0;
+	select = page_focused_element(page);
+	if (select == NULL || !dom_element_is(&select->node, DOM_NS_HTML, DOM_TAG_SELECT) || dom_select_list_rows(select) == 0)
+		return 0;
+	*handled = 1;
+
+	/* A single one holds one option, and a disabled one cannot be changed. */
+	if (dom_attribute_ascii(select, "multiple") == NULL || bind_element_disabled(select))
+		return 0;
+
+	/* The ends of the range. */
+	first = page_select_step(page, select, NULL, PAGE_SELECT_FIRST);
+	last = page_select_step(page, select, NULL, PAGE_SELECT_LAST);
+	if (first == NULL || last == NULL)
+		return 0;
+
+	/* All between them, which the next keys start from. */
+	dom_select_remember(select);
+	changed = dom_select_choose(select, last, first, DOM_SELECT_RANGE);
+	page->list_anchor = first;
+	page->list_end = last;
+	if (!changed)
+		return 0;
+
+	/* The change is told here: a release of the button tells only what comes after it. */
+	dom_select_remember(select);
+
+	/* Reports how telling the change ended. */
+	return page_select_changed(page, select);
 }
 
 /*
@@ -1223,6 +1277,7 @@ page_edit_key(
 	int letter;
 	int redo;
 	int edit;
+	int kind;
 	int error;
 
 	/* Undo and redo are the window's, whatever has the focus. */
@@ -1287,6 +1342,11 @@ page_edit_key(
 		else if (strcmp(key, "ArrowDown") == 0)
 			edit = FORM_EDIT_DOWN;
 	}
+
+	/* Page Up and Down are a textarea's own; in a field they scroll the page. */
+	kind = dom_control_kind(element);
+	if (kind != DOM_CONTROL_TEXTAREA && (edit == FORM_EDIT_PAGE_UP || edit == FORM_EDIT_PAGE_DOWN))
+		edit = FORM_EDIT_NONE;
 	if (!typing && edit == FORM_EDIT_NONE)
 		return 0;
 
@@ -2643,6 +2703,15 @@ form_edit_key(
 		if ((modifiers & BIND_MOD_SHIFT) != 0U)
 			extend = 1;
 		error = form_move(page, element, edit, extend);
+		return error;
+	}
+
+	/* Page Up and Down, which move the caret and the text by the same lines. */
+	if (edit == FORM_EDIT_PAGE_UP || edit == FORM_EDIT_PAGE_DOWN) {
+		extend = 0;
+		if ((modifiers & BIND_MOD_SHIFT) != 0U)
+			extend = 1;
+		error = form_move_page(page, element, edit == FORM_EDIT_PAGE_DOWN ? FORM_EDIT_DOWN : FORM_EDIT_UP, extend);
 		return error;
 	}
 
@@ -4964,6 +5033,67 @@ form_move(
 	return 0;
 }
 
+/*
+ * Moves a textarea's caret up or down by the lines that fill seven eighths of what it shows (at least one), and its text
+ * by as much, so that the caret stays where it is on the screen.
+ */
+static int
+form_move_page(
+	struct page *page,
+	struct dom_element *element,
+	int edit,
+	int extend)
+{
+	struct page_scroll_state state;
+	const struct layout_box *box;
+	struct layout_tree *tree;
+	layout_unit left;
+	layout_unit top;
+	layout_unit line;
+	layout_unit ascent;
+	double goal;
+	int moves;
+	int rows;
+	int placed;
+	int error;
+
+	/* The textarea's box; one that is not shown keeps its caret. */
+	placed = page_layout_current(page);
+	if (placed)
+		placed = page_frame_tree(page, element->node.document, &tree, &left, &top);
+	if (!placed)
+		return 0;
+	box = layout_box_of(tree, &element->node);
+	if (box == NULL || box->style == NULL)
+		return 0;
+
+	/* The lines a page is, and where its text goes with them. */
+	error = layout_control_line(tree, box->style, &line, &ascent);
+	if (error != 0)
+		return error;
+	rows = 1;
+	if (line > 0)
+		rows = (int)((box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM]) / 8 * 7 / line);
+	if (rows < 1)
+		rows = 1;
+	goal = (double)layout_to_px(line) * rows;
+	if (edit == FORM_EDIT_UP)
+		goal = -goal;
+	(void)page_user_scroll_range(tree, element, &state);
+	goal += state.y;
+
+	/* The caret goes a line at a time, and keeps its column. */
+	for (moves = 0; moves < rows; moves++) {
+		error = form_move(page, element, edit, extend);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the text follows, from where the caret's moves have scrolled it. */
+	(void)page_scroll_move(page, &element->node, 0.0, goal - element->scroll_y * state.zoom, NULL);
+	return 0;
+}
+
 /* Gives the arrow along a line that does in a control what a key asks: the other one in a line set from the right. */
 static int
 form_turned(
@@ -6739,6 +6869,10 @@ form_paint_selection(
 	int found;
 	int error;
 
+	/* A ::selection rule's colors are drawn with the field's text. */
+	if (tree->selection_control == element)
+		return 0;
+
 	/* The control's box, without which nothing is drawn. */
 	control = element->control;
 	box = layout_box_of(tree, &element->node);
@@ -8073,6 +8207,24 @@ page_select_typeahead(
 	return NULL;
 }
 
+/* Tells whether the text of a key begins with a character that shows (not a control). */
+static int
+form_typing(
+	const char *text)
+{
+	uint32_t code_point;
+	size_t used;
+
+	if (text == NULL || text[0] == '\0')
+		return 0;
+	used = wb_utf8_decode((const unsigned char *)text, strlen(text), &code_point);
+	if (used == 0U || code_point < 0x20U || code_point == 0x7fU)
+		return 0;
+
+	/* It shows. */
+	return 1;
+}
+
 /*
  * The default action of a key at a closed select (a drop-down menu): the arrows, Page Up and Down, Home and End move
  * the selection, and a typed character takes it to the option whose label begins with the text typed; each change the
@@ -8091,7 +8243,6 @@ page_select_key(
 	struct dom_element *select;
 	struct dom_element *chosen;
 	struct dom_element *target;
-	uint32_t code_point;
 	long rows;
 	int how;
 	int typing;
@@ -8105,7 +8256,7 @@ page_select_key(
 	/* A list box has keys of its own. */
 	rows = dom_select_list_rows(select);
 	if (rows != 0) {
-		error = form_list_box_key(page, select, key, rows, modifiers, handled);
+		error = form_list_box_key(page, select, key, text, rows, modifiers, handled);
 		return error;
 	}
 
@@ -8145,11 +8296,10 @@ page_select_key(
 			return page_picker_open(page, select);
 		}
 		typing = 1;
-	} else if (text != NULL && text[0] != '\0' &&
-	    wb_utf8_decode((const unsigned char *)text, strlen(text), &code_point) != 0U && code_point >= 0x20U && code_point != 0x7fU) {
-		typing = 1;
 	} else {
-		return 0;
+		typing = form_typing(text);
+		if (!typing)
+			return 0;
 	}
 
 	/* A key with a name moves the selection without Shift (a typed character may have it); with Shift it is consumed so it does not scroll the page. */
@@ -8209,14 +8359,16 @@ form_row_hidden(
 /*
  * The default action of a key at a list box (a select shown as rows): the arrows move the selection by an option, Page
  * Up and Down by the rows shown less one, Home and End take it to the first and last; in a multiple one, Shift selects
- * from the anchor to there.  An arrow past an end, and a key with Ctrl, Alt or Meta, is left to the page.  A selection
- * that changed fires input and change.
+ * from the anchor to there.  A typed character takes the selection to the option whose label begins with the text
+ * typed.  An arrow past an end, and a key with Ctrl, Alt or Meta, is left to the page.  A selection that changed fires
+ * input and change.
  */
 static int
 form_list_box_key(
 	struct page *page,
 	struct dom_element *select,
 	const char *key,
+	const char *text,
 	long rows,
 	unsigned modifiers,
 	int *handled)
@@ -8227,6 +8379,8 @@ form_list_box_key(
 	struct dom_node *owner;
 	int multiple;
 	int changed;
+	int typing;
+	int going;
 	int held;
 	int how;
 
@@ -8265,7 +8419,19 @@ form_list_box_key(
 			target = page_select_skip(page, select, current, PAGE_SELECT_PREVIOUS, rows - 1);
 		if (target == NULL)
 			target = current;
+	} else {
+		/* A character is typed; Space is one of the text while some is being typed, and does nothing otherwise. */
+		typing = form_typing(text);
+		if (typing) {
+			*handled = 1;
+			going = page->select_typed_length != 0U && page->now - page->select_typed_at <= 1000.0;
+			if (strcmp(key, " ") != 0 || going)
+				target = page_select_typeahead(page, select, current, text);
+			if (target == NULL || target == current)
+				return 0;
+		}
 	}
+
 	/* A key that goes nowhere, and any other key, is not the list box's. */
 	if (target == NULL)
 		return 0;

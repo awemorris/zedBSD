@@ -152,6 +152,9 @@ struct usb_storage {
 	uint8_t dpofua;
 	int flush_error;
 	int transport_error;
+	/* The error of the last command that could not be sent, or 0, and how often it came again. */
+	int unsent_error;
+	unsigned unsent_repeats;
 	enum storage_media_state media_state;
 	struct drv_usb_scsi_sense last_sense;
 	unsigned media_retired;
@@ -208,6 +211,8 @@ static int storage_transfer_reserve(struct usb_storage *storage);
 static void storage_urbs_free(struct usb_storage *storage);
 static int bot_reset(struct usb_storage *storage);
 static unsigned bot_stage_timeout(const void *cdb, size_t cdb_length);
+static void storage_unsent(struct usb_storage *storage, int error, size_t actual);
+static void storage_sent(struct usb_storage *storage);
 static int bot_command_locked(struct usb_storage *storage, const void *cdb, size_t cdb_length, void *buffer, size_t length, int input, size_t *transferred, int *command_failed, int report_command_failed);
 static int request_sense_locked(struct usb_storage *storage, struct drv_usb_scsi_sense *decoded);
 static int storage_reconfigure_locked(struct usb_storage *storage);
@@ -757,6 +762,47 @@ bot_stage_timeout(
 	return BOT_TIMEOUT_MS;
 }
 
+/*
+ * Says that a command could not be sent.  A device that is gone refuses every
+ * command the same way, so what comes again is only counted.
+ */
+static void
+storage_unsent(
+	struct usb_storage *storage,
+	int error,
+	size_t actual)
+{
+	/* The same error as the last time is said already. */
+	if (error != 0 && error == storage->unsent_error) {
+		storage->unsent_repeats++;
+		return;
+	}
+
+	/* Says how often the last one came, then what is new. */
+	storage_sent(storage);
+	storage->unsent_error = error;
+	kern_logf("usb-storage: BOT CBW error=%d actual=%u expected=%u\n",
+		  error,
+		  (unsigned)actual,
+		  (unsigned)sizeof(struct bot_cbw));
+}
+
+/* Ends a run of commands that could not be sent, and says how long it was. */
+static void
+storage_sent(
+	struct usb_storage *storage)
+{
+	/* One that did not come again was said whole. */
+	if (storage->unsent_repeats != 0) {
+		kern_logf("usb-storage: BOT CBW error=%d came %u more times\n",
+			  storage->unsent_error,
+			  storage->unsent_repeats);
+	}
+
+	storage->unsent_error = 0;
+	storage->unsent_repeats = 0;
+}
+
 static int
 bot_command_locked(
 	struct usb_storage *storage,
@@ -839,11 +885,12 @@ bot_command_locked(
 	error = storage_bulk(storage, storage->bulk_out, &cbw, sizeof(cbw),
 			     stage_timeout, &actual, NULL);
 	if (error != 0 || actual != sizeof(cbw)) {
-		kern_logf(
-			"usb-storage: BOT CBW error=%d actual=%u expected=%u\n",
-			error, (unsigned)actual, (unsigned)sizeof(cbw));
+		storage_unsent(storage, error, actual);
 		goto transport_error;
 	}
+
+	/* The device takes commands again. */
+	storage_sent(storage);
 
 	/* Checks the current data length. */
 	if (length != 0) {
@@ -2690,6 +2737,10 @@ storage_detach(
 	error = storage_control_stop(storage);
 	if (error != 0)
 		return error;
+
+	/* Says how many commands were refused; none is sent after this. */
+	storage_sent(storage);
+
 	storage_urbs_free(storage);
 	kern_free(storage);
 

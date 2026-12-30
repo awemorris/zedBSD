@@ -111,15 +111,35 @@ struct canvas_ramp {
 };
 
 /*
- * What a run paints from a gradient: its geometry as the drawing found it
- * (no stops: the ramp holds them), the global alpha, and the ramp.  It never
- * changes after it is made; refs is changed atomically.
+ * How a pixel of the canvas finds its color in a picture: the pixel's centre
+ * mapped into the picture's pixels, read inside the part (left, top, right,
+ * bottom), wrapped in a direction that repeats and transparent outside it in
+ * one that does not, blended when smooth.
+ */
+struct canvas_sampling {
+	struct vec_matrix inverse;
+	int part[4];
+	int repeat_x;
+	int repeat_y;
+	int smooth;
+};
+
+/*
+ * What a run paints from a gradient or a pattern: the gradient's geometry as
+ * the drawing found it (no stops: the ramp holds them) and the ramp, or,
+ * when the ramp is NULL, the picture sampled (its hold kept by the fill), the
+ * size of the whole picture it is of and how it is sampled; and the global
+ * alpha.  It never changes after it is made; refs is changed atomically.
  */
 struct canvas_fill {
 	unsigned refs;
 	struct vec_gradient gradient;
 	double alpha;
 	struct canvas_ramp *ramp;
+	struct img_bitmap picture;
+	int source_width;
+	int source_height;
+	struct canvas_sampling sampling;
 };
 
 /*
@@ -330,9 +350,12 @@ struct canvas_ramp *canvas_ramp_create(const struct vec_gradient *gradient);
 void canvas_ramp_retain(struct canvas_ramp *ramp);
 void canvas_ramp_release(struct canvas_ramp *ramp);
 struct canvas_fill *canvas_fill_create(const struct vec_gradient *gradient, double alpha, struct canvas_ramp *ramp);
+struct canvas_fill *canvas_fill_create_picture(const struct img_bitmap *picture, int source_width, int source_height, const struct canvas_sampling *sampling, double alpha);
 void canvas_fill_retain(struct canvas_fill *fill);
 void canvas_fill_release(struct canvas_fill *fill);
 uint32_t canvas_gradient_color(const struct vec_gradient *gradient, const struct canvas_ramp *ramp, int x, int y);
+/* pixels points at the part's first pixel, its rows stride apart. */
+uint32_t canvas_sampling_color(const struct canvas_sampling *sampling, const uint32_t *pixels, size_t stride, int x, int y);
 void canvas_fill_paint(struct canvas_output *out, const struct canvas_fill *fill, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks);
 
 #endif

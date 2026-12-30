@@ -3,7 +3,8 @@
 # tests/browser-text-track/shot.html, served from a server on 127.0.0.1, is
 # drawn into a picture once for each case of shot.want, and each line's ground
 # must stand where Chromium drew it (rows within 3 pixels, the columns as the
-# case's alignment says).  A hidden track must draw nothing.
+# case's alignment says).  A <track default>'s cues are drawn as added ones
+# are; a hidden track must draw nothing.
 # Last line: browser-text-track-draw-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-text-track-draw-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -23,7 +24,7 @@ browser, pages, work = sys.argv[1], sys.argv[2], sys.argv[3]
 
 class Handler(http.server.SimpleHTTPRequestHandler):
     extensions_map = {'': 'application/octet-stream', '.html': 'text/html; charset=utf-8',
-                      '.js': 'text/javascript; charset=utf-8'}
+                      '.js': 'text/javascript; charset=utf-8', '.vtt': 'text/vtt'}
     def log_message(self, *args):
         pass
 

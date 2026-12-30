@@ -157,6 +157,9 @@ peer_command(
 		peer_version(peer_handles[number]);
 	} else if (command[0] == 'a') {
 		peer_ask(peer_handles[number]);
+	} else if (command[0] == 'q') {
+		/* Whether another dlopen() gave the same handle. */
+		printf("%s", peer_handles[number] == peer_handles[(unsigned)(command[2] - '0')] ? "same" : "other");
 	} else if (command[0] == 'c') {
 		closed = dlclose(peer_handles[number]);
 		printf("%s", closed == 0 ? "closed" : "not-closed");

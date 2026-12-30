@@ -2830,6 +2830,7 @@ lattice_search(
 			first = false;
 			if (segment->candidate_count == 0U)
 				first = true;
+			words.cost = item.cost;
 			lattice_list(segment, text, &words);
 
 			/* The first text's other form is kept for the second place. */

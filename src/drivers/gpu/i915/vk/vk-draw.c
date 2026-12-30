@@ -75,7 +75,6 @@ static void i915_gfx_frame_stat(struct i915_render_session *session, struct i915
  *
  * Returns NULL when an object cannot be made; the callers report it as the
  * GPU's memory run out (ENOSPC), which the three objects are made of.
- * XXX: the objects made before the one that failed are not released.
  */
 struct i915_gfx_session *
 drv_i915_gfx_session_get(
@@ -103,6 +102,7 @@ drv_i915_gfx_session_get(
 	/* Makes the batch object. */
 	error = i915_draw_object_create(session, I915_GFX_BATCH_BYTES, &work->batch);
 	if (error != 0) {
+		i915_draw_object_destroy(session, work->state);
 		kern_free(work);
 		return NULL;
 	}
@@ -110,6 +110,8 @@ drv_i915_gfx_session_get(
 	/* Makes the kernel object of the instruction windows. */
 	error = i915_draw_object_create(session, I915_GFX_KERNEL_BYTES, &work->kernels);
 	if (error != 0) {
+		i915_draw_object_destroy(session, work->batch);
+		i915_draw_object_destroy(session, work->state);
 		kern_free(work);
 		return NULL;
 	}

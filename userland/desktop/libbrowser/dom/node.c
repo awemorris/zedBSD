@@ -459,6 +459,7 @@ dom_document_hooks_follow(
 	owner->binding_prototypes = document->binding_prototypes;
 	owner->attribute_changed = document->attribute_changed;
 	owner->style_admitted = document->style_admitted;
+	owner->color_sanitize = document->color_sanitize;
 	owner->style_elem_governed = document->style_elem_governed;
 	owner->script_texts_kept = document->script_texts_kept;
 	owner->slot_changed = document->slot_changed;
@@ -781,6 +782,10 @@ dom_remove(
 	child->previous = NULL;
 	child->next = NULL;
 
+	/* A control the parser gave to a form that did not go out with it has none from now on (a moving node keeps it). */
+	if (parent->document->parser_forms != 0U && !parent->document->moving)
+		dom_form_parser_leaves(child);
+
 	/* Removed styles and their old parent's child-list changes retire current source identities (a moving node is not read again). */
 	node_style_reset(parent);
 	node_style_reset_tree(child, !parent->document->moving);
@@ -989,6 +994,7 @@ dom_element_add_attribute(
 	size_t capacity;
 	int is_style;
 	int is_form;
+	int listed;
 
 	/* Grows the array when it is full. */
 	if (element->attribute_count == element->attribute_capacity) {
@@ -1024,10 +1030,14 @@ dom_element_add_attribute(
 	element->attribute_count++;
 	dom_attribute_barrier(&element->node, attribute);
 
-	/* A control may name its form by an id from now on. */
+	/* A control may name its form by an id from now on, and is no longer the form's the parser gave it to. */
 	is_form = ns == DOM_NS_NONE && vm_string_equal_ascii(name, "form");
-	if (is_form)
+	if (is_form) {
 		element->node.document->form_named_seen = 1;
+		listed = dom_form_listed(element);
+		if (listed)
+			element->parser_form = 0U;
+	}
 
 	/* No-namespace additions outside a CSSOM update replace any prior precise inline model. */
 	if (ns == DOM_NS_NONE &&
@@ -1751,6 +1761,11 @@ dom_element_set_attribute_uri(
 	}
 
 	/* Otherwise the attribute is added, and the addition reported. */
+	if (uri == NULL) {
+		error = dom_input_range_before_attribute(element, name);
+		if (error != 0)
+			return error;
+	}
 	error = dom_element_add_attribute_uri(element, uri, prefix, name, value);
 	if (error != 0)
 		return error;
@@ -3108,6 +3123,9 @@ node_attribute_notify(
 	int same;
 	int matches;
 	int judge;
+	int retype;
+	int old_type;
+	int rooted;
 
 	/* External style changes reparse even when the exact serialized string object is assigned again. */
 	is_style = 0;
@@ -3146,9 +3164,16 @@ node_attribute_notify(
 	if (ns == DOM_NS_NONE)
 		node_note_url(element, name);
 
+	/* An input's new type is followed up once the observers heard of it; the type before is taken now, as the hook may change one again. */
+	retype = 0;
+	if (ns == DOM_NS_NONE && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT)
+		retype = vm_string_equal_ascii(name, "type");
+	old_type = document->input_type_before;
+
 	/* The element is used after the hook and after the policy is asked, whoever holds it. */
 	element_root = &element->node.cell;
-	if (judge) {
+	rooted = judge || retype;
+	if (rooted) {
 		error = vm_heap_add_root(document->heap, &element_root);
 		if (error != 0)
 			return error;
@@ -3160,11 +3185,12 @@ node_attribute_notify(
 		error = document->attribute_changed(document, element, name, ns, namespace_uri, old_value);
 
 	/* The policy is asked last: it makes VM cells, and the borrowed snapshots are no longer needed. */
-	if (judge) {
-		if (error == 0)
-			error = node_style_judge(element);
+	if (judge && error == 0)
+		error = node_style_judge(element);
+	if (retype && error == 0)
+		error = dom_input_type_changed(element, old_type);
+	if (rooted)
 		vm_heap_remove_root(document->heap, &element_root);
-	}
 	if (error != 0)
 		return error;
 

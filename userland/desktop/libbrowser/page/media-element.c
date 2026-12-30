@@ -195,6 +195,8 @@ media_element_load(
 	/* The count of the pictures starts again (the engines it came from are closed above). */
 	media->quality_decoded = 0U;
 	media->quality_dropped = 0U;
+	media->frames_before = 0U;
+	media->frame_told = 0U;
 
 	/* The resource is chosen at the stable state. */
 	media_element_select_begin(media);
@@ -1061,7 +1063,7 @@ media_element_select_resource(
 		return;
 	}
 
-	/* A blob: URL is a MediaSource's, if the script's side has one for it and the window's media-src takes it. */
+	/* A blob: URL, when the window's media-src takes it, is a MediaSource's if the script's side has one for it, else a Blob's. */
 	if (strncmp(wb_buffer_string(&location), "blob:", 5U) == 0) {
 		refused = media_policy_refused(media, wb_buffer_string(&location), NULL);
 		if (refused) {
@@ -1072,18 +1074,19 @@ media_element_select_resource(
 		answer = 0;
 		if (media_window(media) != NULL)
 			(void)bind_media_notify(media_window(media), media->element, BIND_MEDIA_NOTIFY_SELECT, wb_buffer_string(&location), &answer);
-		if (answer != 1) {
-			wb_buffer_release(&location);
+
+		/* The blob URL is the current source. */
+		free(media->current_src);
+		media->current_src = strdup(wb_buffer_string(&location));
+		wb_buffer_release(&location);
+		if (media->current_src == NULL) {
 			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
 			return;
 		}
 
-		/* The MediaSource was attached: the blob URL is the current source, and the element stays loading until the stream ends. */
-		free(media->current_src);
-		media->current_src = strdup(wb_buffer_string(&location));
-		wb_buffer_release(&location);
-		if (media->current_src == NULL)
-			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
+		/* A MediaSource was attached: the element stays loading until the stream ends.  A Blob is played from its bytes. */
+		if (answer != 1)
+			media_blob_start(media, media->current_src);
 		return;
 	}
 

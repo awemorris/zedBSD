@@ -240,6 +240,7 @@ enum computed_property {
 	COMPUTED_STROKE,
 	COMPUTED_BACKGROUND_REPEAT,
 	COMPUTED_BACKGROUND_ATTACHMENT,
+	COMPUTED_BACKGROUND_ORIGIN,
 	COMPUTED_BACKGROUND_CLIP,
 	COMPUTED_BACKGROUND_POSITION_X,
 	COMPUTED_BACKGROUND_POSITION_Y,
@@ -311,6 +312,7 @@ enum computed_property {
 	COMPUTED_WILL_CHANGE,
 	COMPUTED_FONT_STRETCH,
 	COMPUTED_FONT_FEATURE_SETTINGS,
+	COMPUTED_FONT_KERNING,
 	COMPUTED_FONT_VARIATION_SETTINGS,
 	COMPUTED_FONT_SIZE_ADJUST,
 	COMPUTED_ORPHANS,
@@ -352,6 +354,14 @@ enum computed_property {
 	COMPUTED_SCROLL_SNAP_TYPE,
 	COMPUTED_SCROLL_SNAP_ALIGN,
 	COMPUTED_SCROLL_SNAP_STOP,
+
+	/* overscroll-behavior's physical and flow-relative axes, and scrollbar-width and -gutter. */
+	COMPUTED_OVERSCROLL_X,
+	COMPUTED_OVERSCROLL_Y,
+	COMPUTED_OVERSCROLL_INLINE,
+	COMPUTED_OVERSCROLL_BLOCK,
+	COMPUTED_SCROLLBAR_WIDTH,
+	COMPUTED_SCROLLBAR_GUTTER,
 
 	/* The flow-relative properties, eight families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color, scroll-margin and scroll-padding. */
 	COMPUTED_LOGICAL_FIRST,
@@ -491,6 +501,7 @@ static int computed_calc_terms(const struct css_calc_kept *calc, int first_index
 static void computed_calc_gather(const struct css_calc_kept *calc, int index, double *percent, double *px, int *functions);
 static int computed_calc_nested(const struct css_calc_kept *calc, int index, int *first, int alone, struct wb_units *out);
 static int computed_calc_term(int first, double coefficient, struct wb_units *out);
+static int computed_list_type(const struct css_style *style, struct wb_units *out);
 static int computed_write_url_quoted(const struct vm_string *text, struct wb_units *out);
 static int computed_write_quoted_unit(uint16_t unit, struct wb_units *out);
 static int computed_write_cross_fade(const struct vm_string *url, struct wb_units *out);
@@ -560,20 +571,15 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "font-variant-ligatures", "normal" },
 	{ "font-variant-numeric", "normal" },
 	{ "font-variant-east-asian", "normal" },
-	{ "font-kerning", "auto" },
 	{ "font-optical-sizing", "auto" },
 	{ "text-rendering", "auto" },
 	{ "-webkit-font-smoothing", "auto" },
 	{ "scroll-behavior", "auto" },
-	{ "scrollbar-width", "auto" },
-	{ "scrollbar-gutter", "auto" },
 	{ "resize", "none" },
 	{ "forced-color-adjust", "auto" },
 	{ "print-color-adjust", "economy" },
 	{ "backface-visibility", "visible" },
 	{ "transform-style", "flat" },
-	/* The engine places every background image in the padding box. */
-	{ "background-origin", "padding-box" },
 	{ "mask-type", "luminance" },
 	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
@@ -583,7 +589,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 
 /* Names read like those above that item() does not list, as other browsers: shorthands and legacy aliases. */
 static const struct computed_fallback computed_unlisted_fallbacks[] = {
-	{ "overscroll-behavior", "auto" },
 	{ "-webkit-text-size-adjust", "auto" },
 	{ NULL, NULL }
 };
@@ -691,6 +696,12 @@ static const struct computed_entry computed_entries[] = {
 	{ "scroll-snap-type", COMPUTED_SCROLL_SNAP_TYPE },
 	{ "scroll-snap-align", COMPUTED_SCROLL_SNAP_ALIGN },
 	{ "scroll-snap-stop", COMPUTED_SCROLL_SNAP_STOP },
+	{ "overscroll-behavior-x", COMPUTED_OVERSCROLL_X },
+	{ "overscroll-behavior-y", COMPUTED_OVERSCROLL_Y },
+	{ "overscroll-behavior-inline", COMPUTED_OVERSCROLL_INLINE },
+	{ "overscroll-behavior-block", COMPUTED_OVERSCROLL_BLOCK },
+	{ "scrollbar-width", COMPUTED_SCROLLBAR_WIDTH },
+	{ "scrollbar-gutter", COMPUTED_SCROLLBAR_GUTTER },
 	{ "display", COMPUTED_DISPLAY },
 	{ "position", COMPUTED_POSITION },
 	{ "float", COMPUTED_FLOAT },
@@ -745,6 +756,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "background-repeat", COMPUTED_BACKGROUND_REPEAT },
 	{ "background-attachment", COMPUTED_BACKGROUND_ATTACHMENT },
 	{ "background-clip", COMPUTED_BACKGROUND_CLIP },
+	{ "background-origin", COMPUTED_BACKGROUND_ORIGIN },
 	{ "background-position", COMPUTED_BACKGROUND_POSITION },
 	{ "background-size", COMPUTED_BACKGROUND_SIZE },
 	{ "mask", COMPUTED_MASK },
@@ -916,6 +928,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "will-change", COMPUTED_WILL_CHANGE },
 	{ "font-stretch", COMPUTED_FONT_STRETCH },
 	{ "font-feature-settings", COMPUTED_FONT_FEATURE_SETTINGS },
+	{ "font-kerning", COMPUTED_FONT_KERNING },
 	{ "font-variation-settings", COMPUTED_FONT_VARIATION_SETTINGS },
 	{ "font-size-adjust", COMPUTED_FONT_SIZE_ADJUST },
 	{ NULL, 0 }
@@ -923,6 +936,9 @@ static const struct computed_entry computed_entries[] = {
 
 /* The names of background-attachment, by enum css_background_attachment. */
 static const char *const computed_attachments[] = { "scroll", "fixed", "local" };
+
+/* The names of background-origin, by the style's number for it. */
+static const char *const computed_origins[] = { "padding-box", "border-box", "content-box" };
 
 /* The names of background-clip, by the style's number for it. */
 static const char *const computed_clips[] = { "border-box", "padding-box", "content-box", "text" };
@@ -984,6 +1000,11 @@ static const char *const computed_image_renderings[] = { "auto", "pixelated", "c
 /* The names of overflow, by enum css_overflow. */
 static const char *const computed_overflows[] = { "visible", "hidden", "clip", "scroll", "auto" };
 
+/* The names of overscroll-behavior (CSS_OVERSCROLL_*), scrollbar-width (CSS_SCROLLBAR_*) and scrollbar-gutter (CSS_GUTTER_*). */
+static const char *const computed_overscrolls[] = { "auto", "contain", "none", "chain" };
+static const char *const computed_scrollbar_widths[] = { "auto", "thin", "none" };
+static const char *const computed_scrollbar_gutters[] = { "auto", "stable", "stable both-edges" };
+
 /* The names of a radial gradient's size keywords, by enum css_gradient_extent (the first stands for an explicit size and is never written). */
 static const char *const computed_extents[] = { "", "closest-side", "closest-corner", "farthest-side", "farthest-corner" };
 
@@ -1013,6 +1034,9 @@ static const char *const computed_unicode_bidis[] = { "normal", "embed", "isolat
 
 /* The writing mode names, by enum css_writing_mode. */
 static const char *const computed_writing_modes[] = { "horizontal-tb", "vertical-lr", "vertical-rl" };
+
+/* The kerning names, by enum css_font_kerning. */
+static const char *const computed_font_kernings[] = { "auto", "normal", "none" };
 
 /* The text orientation names, by enum css_text_orientation. */
 static const char *const computed_text_orientations[] = { "mixed", "upright", "sideways" };
@@ -1153,7 +1177,7 @@ computed_pseudo_of(
 	struct vm_string **name)
 {
 	static const char *const other_pseudos[] = {
-		"placeholder", "selection", "file-selector-button", "details-content",
+		"placeholder", "file-selector-button", "details-content",
 		"grammar-error", "spelling-error", "target-text", "cue",
 		"picker-icon", "checkmark", "scroll-marker", "scroll-marker-group",
 		"column", "search-text", "interest-button", "permission-icon",
@@ -1233,6 +1257,8 @@ computed_pseudo_of(
 			return CSS_PSEUDO_ELEMENT_FIRST_LETTER;
 		if (strcmp(word, "marker") == 0)
 			return CSS_PSEUDO_ELEMENT_MARKER;
+		if (strcmp(word, "selection") == 0)
+			return CSS_PSEUDO_ELEMENT_SELECTION;
 		if (strcmp(word, "backdrop") == 0)
 			return CSS_PSEUDO_ELEMENT_BACKDROP;
 		if (strcmp(word, "view-transition") == 0)
@@ -2325,6 +2351,7 @@ struct computed_box_shorthand {
 
 static const struct computed_box_shorthand computed_box_shorthands[] = {
 	{ "margin", 4, { "margin-top", "margin-right", "margin-bottom", "margin-left" } },
+	{ "overscroll-behavior", 2, { "overscroll-behavior-x", "overscroll-behavior-y" } },
 	{ "padding", 4, { "padding-top", "padding-right", "padding-bottom", "padding-left" } },
 	{ "inset", 4, { "top", "right", "bottom", "left" } },
 	{ "border-width", 4, { "border-top-width", "border-right-width", "border-bottom-width", "border-left-width" } },
@@ -3362,7 +3389,7 @@ computed_write(
 		if (window->host.pseudo_box != NULL)
 			found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
 	} else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
-	    computed_pseudo != CSS_PSEUDO_ELEMENT_HIGHLIGHT &&
+	    computed_pseudo != CSS_PSEUDO_ELEMENT_HIGHLIGHT && computed_pseudo != CSS_PSEUDO_ELEMENT_SELECTION &&
 	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER && window->host.node_box != NULL) {
 		found = window->host.node_box(window->host.context, &element->node, &box);
 	}
@@ -4762,6 +4789,7 @@ bind_computed_smooth(
 	struct css_background_layer layer;
 	const struct css_length *length;
 	const struct css_filter *filters;
+	const struct css_shape *shape;
 	size_t index;
 	uint32_t kind;
 	int layers;
@@ -4825,6 +4853,49 @@ bind_computed_smooth(
 		return style->line_height.unit == CSS_UNIT_NUMBER ? 2 : 1;
 	case COMPUTED_VERTICAL_ALIGN:
 		return style->vertical_align == CSS_VALIGN_LENGTH;
+	case COMPUTED_TEXT_UNDERLINE_OFFSET:
+		/* auto is moved to nothing. */
+		return style->text_underline_offset.unit != CSS_UNIT_AUTO;
+	case COMPUTED_TEXT_DECORATION_THICKNESS:
+		/* auto and from-font are moved to nothing (the kind 2 is a length). */
+		return style->text_decoration_thickness_kind == 2;
+	case COMPUTED_TAB_SIZE:
+		/* A number is moved only to a number. */
+		return style->tab_size.unit == CSS_UNIT_NUMBER ? 2 : 1;
+	case COMPUTED_ASPECT_RATIO:
+		/* No ratio (auto alone, or a side of 0) is moved to nothing, and a ratio with auto only to one with auto. */
+		if (!(style->aspect_ratio > 0.0f) || isinf(style->aspect_ratio))
+			return 0;
+		return style->aspect_auto ? 2 : 1;
+	case COMPUTED_CARET_COLOR:
+		/* auto is moved to nothing. */
+		return style->caret_set != 0;
+	case COMPUTED_ACCENT_COLOR:
+		/* auto is moved to nothing. */
+		return style->accent_set != 0;
+	case COMPUTED_OFFSET_PATH:
+		/* Only two path() or two ray() of the same reference box are moved between. */
+		if (style->offset_path == NULL ||
+		    (style->offset_path->kind != CSS_OFFSET_PATH_DATA && style->offset_path->kind != CSS_OFFSET_RAY))
+			return 0;
+		return (uint32_t)(style->offset_path->box * 8 + style->offset_path->kind);
+	case COMPUTED_CLIP_PATH:
+	case COMPUTED_SHAPE_OUTSIDE:
+		/* Only a basic shape is moved, to one of its sort, box and number of vertices and commands. */
+		shape = property == COMPUTED_CLIP_PATH ? style->clip_shape : style->shape_outside;
+		if ((property == COMPUTED_CLIP_PATH && style->clip_url != NULL) || shape == NULL ||
+		    shape->kind == CSS_SHAPE_BOX || shape->kind == CSS_SHAPE_GRADIENT)
+			return 0;
+		return (uint32_t)shape->kind + (uint32_t)shape->box * 32U + shape->point_count * 256U + shape->command_count * 65536U;
+	case COMPUTED_OFFSET_ROTATE:
+		/* auto with an angle is moved only to auto with an angle. */
+		return style->offset_rotate_fixed ? 2 : 1;
+	case COMPUTED_OFFSET_ANCHOR:
+		/* auto is moved to nothing. */
+		return style->offset_anchor_set != 0;
+	case COMPUTED_OFFSET_POSITION:
+		/* normal and auto are moved to nothing (the kind 2 is a position). */
+		return style->offset_position_kind == 2;
 	case COMPUTED_CLIP:
 		/* auto is moved to nothing, and a rect only to one whose auto edges are the same. */
 		if (!style->clip_rect)
@@ -5135,6 +5206,31 @@ computed_write_keyword(
 	case COMPUTED_SCROLL_SNAP_STOP:
 		error = computed_ascii(style->scroll_snap_stop == CSS_SNAP_STOP_ALWAYS ? "always" : "normal", out);
 		break;
+	case COMPUTED_OVERSCROLL_X:
+		error = computed_name(computed_overscrolls, 4, style->overscroll_x, out);
+		break;
+	case COMPUTED_OVERSCROLL_Y:
+		error = computed_name(computed_overscrolls, 4, style->overscroll_y, out);
+		break;
+	case COMPUTED_OVERSCROLL_INLINE:
+		/* The inline axis is the horizontal one in a horizontal writing mode. */
+		if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+			error = computed_name(computed_overscrolls, 4, style->overscroll_x, out);
+		else
+			error = computed_name(computed_overscrolls, 4, style->overscroll_y, out);
+		break;
+	case COMPUTED_OVERSCROLL_BLOCK:
+		if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+			error = computed_name(computed_overscrolls, 4, style->overscroll_y, out);
+		else
+			error = computed_name(computed_overscrolls, 4, style->overscroll_x, out);
+		break;
+	case COMPUTED_SCROLLBAR_WIDTH:
+		error = computed_name(computed_scrollbar_widths, 3, style->scrollbar_width, out);
+		break;
+	case COMPUTED_SCROLLBAR_GUTTER:
+		error = computed_name(computed_scrollbar_gutters, 3, style->scrollbar_gutter, out);
+		break;
 	case COMPUTED_FILL:
 		error = computed_paint(style, CSS_COLOR_SLOT_FILL, style->fill_url, style->fill_url_fallback, style->fill_kind, style->fill_color, out);
 		break;
@@ -5347,6 +5443,7 @@ computed_write_keyword(
 		break;
 	case COMPUTED_BACKGROUND_REPEAT:
 	case COMPUTED_BACKGROUND_ATTACHMENT:
+	case COMPUTED_BACKGROUND_ORIGIN:
 	case COMPUTED_BACKGROUND_CLIP:
 	case COMPUTED_BACKGROUND_POSITION_X:
 	case COMPUTED_BACKGROUND_POSITION_Y:
@@ -5555,6 +5652,9 @@ computed_write_keyword(
 		error = computed_number(style->font_stretch, out);
 		if (error == 0)
 			error = computed_ascii("%", out);
+		break;
+	case COMPUTED_FONT_KERNING:
+		error = computed_name(computed_font_kernings, 3, style->font_kerning, out);
 		break;
 	case COMPUTED_FONT_FEATURE_SETTINGS:
 		if (style->font_feature_settings != NULL) {
@@ -5774,7 +5874,7 @@ computed_write_keyword(
 
 		break;
 	case COMPUTED_LIST_STYLE_TYPE:
-		error = computed_name(computed_list_styles, 7, style->list_style, out);
+		error = computed_list_type(style, out);
 		break;
 	case COMPUTED_LIST_STYLE_IMAGE:
 		/* An image-set(), a gradient, the URL in quotes, or none. */
@@ -6908,6 +7008,8 @@ computed_background_entry(
 	}
 	if (property == COMPUTED_BACKGROUND_ATTACHMENT)
 		return computed_name(computed_attachments, 3, layer->attachment, out);
+	if (property == COMPUTED_BACKGROUND_ORIGIN)
+		return computed_name(computed_origins, 3, layer->origin, out);
 	if (property == COMPUTED_BACKGROUND_CLIP)
 		return computed_name(computed_clips, 4, layer->clip, out);
 
@@ -8374,6 +8476,24 @@ computed_gradient_stop(
 	}
 	error = computed_pixels(stop->position, out);
 	return error;
+}
+
+/* Writes a list-style-type: a string in quotes, the name of a counter style that numbers the items, or a keyword. */
+static int
+computed_list_type(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	/* The string. */
+	if (style->list_style == CSS_LIST_STRING)
+		return computed_write_url_quoted(style->list_style_text, out);
+
+	/* A keyword of its own. */
+	if (style->list_style < CSS_LIST_NUMBERED)
+		return computed_name(computed_list_styles, 7, style->list_style, out);
+
+	/* The name of the counter style. */
+	return computed_ascii(css_counter_style_names[style->list_style - CSS_LIST_NUMBERED].name, out);
 }
 
 /* Writes a string in double quotes with CSSOM escaping for quotes, backslashes, and control characters. */

@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <truetype/truetype.h>
 
 /* What ligature.c asks of the rest of the text system: the face is open, nothing is cached and only a space is white. */
@@ -89,6 +90,7 @@ main(
 	system = calloc(1, sizeof(*system));
 	if (system == NULL)
 		return 2;
+	memset(&bytes, 0, sizeof(bytes));
 	bytes.refs = 1;
 	bytes.data.data = data;
 	bytes.data.length = (size_t)size;

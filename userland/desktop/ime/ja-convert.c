@@ -24,7 +24,8 @@
  * candidate list goes through the dictionaries alone.
  *
  * For an everyday word the dictionary's first candidate goes before the
- * table's, unless the word before a particle decided the table's candidate.
+ * table's, unless the word before a particle decided the table's candidate,
+ * or the table writes its own much more cheaply than the dictionary's.
  *
  * The table's lattice and the working buffers are allocated once when the
  * engine opens so that converting allocates nothing.
@@ -40,6 +41,11 @@
 
 /* The three tail fallback forms kept at the end of a candidate list: hiragana, katakana, half-width. */
 #define CONVERT_TAILS_MAX	3U
+
+/* How much cheaper the table's best writing of everyday words may be before it is taken (256 is one nat). */
+#ifndef CONVERT_EVERYDAY_MARGIN
+#define CONVERT_EVERYDAY_MARGIN	2048
+#endif
 
 /*
  * The lattice of an open table and the scratch arrays reused across
@@ -78,6 +84,7 @@ static size_t convert_find_candidate(const struct ja_segment *segment, const cha
 static void convert_move_candidate(struct ja_segment *segment, size_t from, size_t to);
 static void convert_place_candidate(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length, size_t target_pos);
 static void convert_append_body(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length, char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX], const size_t tail_lengths[CONVERT_TAILS_MAX], size_t tail_count);
+static bool convert_table_cheaper(const struct ja_segment *listed, const char *writing);
 
 /*
  * Allocates the conversion state and builds the lattice for an open table.
@@ -540,10 +547,12 @@ ja_convert_candidates(
 	size_t found;
 	size_t before;
 	size_t kept;
+	size_t listed_limit;
 	size_t i;
 	uint32_t alone_attached_class;
 	bool promote_dict;
 	bool across_wins;
+	bool dictionary_listed;
 	bool alone_fits;
 	bool kana_copy;
 	bool is_tail;
@@ -635,7 +644,13 @@ ja_convert_candidates(
 		}
 	}
 
-	/* Lists the lattice's candidates up to limit (which may be zero). */
+	/*
+	 * Lists the lattice's candidates up to limit (which may be zero).  An
+	 * everyday span lists them all, to price the dictionary's writing.
+	 */
+	listed_limit = limit;
+	if (source == JA_SPAN_EVERYDAY)
+		listed_limit = IME_CANDIDATES_MAX;
 	ja_lattice_candidates(convert->lattice,
 			      text,
 			      segment->start,
@@ -643,8 +658,35 @@ ja_convert_candidates(
 			      left,
 			      right,
 			      chosen,
-			      limit,
+			      listed_limit,
 			      segment);
+
+	/* The dictionary's candidates are listed without the user dictionary into scratch, once. */
+	dict_lexicon = core->lexicon;
+	dict_lexicon.user = NULL;
+	work = &convert->work;
+	work->start = segment->start;
+	work->end = segment->end;
+	dictionary_listed = false;
+
+	/* An everyday span the table writes much more cheaply is read as the table's. */
+	if (source == JA_SPAN_EVERYDAY &&
+	    segment->candidate_count != 0U &&
+	    !segment->words[0].user_choice) {
+		ja_segment_candidates(&dict_lexicon, text, work);
+		dictionary_listed = true;
+		if (work->candidate_count != 0U && convert_table_cheaper(segment, work->candidates[0]))
+			source = JA_SPAN_TABLE;
+	}
+
+	/* Drops what was listed only for the price; a limit of zero lists one. */
+	if (listed_limit != limit) {
+		kept = limit;
+		if (kept == 0U)
+			kept = 1U;
+		if (segment->candidate_count > kept)
+			segment->candidate_count = kept;
+	}
 
 	/*
 	 * At the start of a sentence, a standalone choice for the content part
@@ -699,13 +741,9 @@ ja_convert_candidates(
 		}
 	}
 
-	/* Lists the dictionary's candidates without the user dictionary into scratch. */
-	dict_lexicon = core->lexicon;
-	dict_lexicon.user = NULL;
-	work = &convert->work;
-	work->start = segment->start;
-	work->end = segment->end;
-	ja_segment_candidates(&dict_lexicon, text, work);
+	/* Lists the dictionary's candidates unless the price already listed them. */
+	if (!dictionary_listed)
+		ja_segment_candidates(&dict_lexicon, text, work);
 
 	/*
 	 * Decides whether the dictionary's first candidate belongs at the front.
@@ -2565,4 +2603,33 @@ convert_append_body(
 	added = ja_segment_add_candidate(segment, candidate, length);
 	if (added && segment->candidate_count > before)
 		ja_lattice_describe(lattice, text, segment, before);
+}
+
+/*
+ * Whether the table writes a range so much more cheaply than the dictionary's
+ * writing of it that the table's writing is taken.  listed holds the table's
+ * candidates of the range.  A writing the table has no word for is kept.
+ */
+static bool
+convert_table_cheaper(
+	const struct ja_segment *listed,
+	const char *writing)
+{
+	size_t i;
+	int differs;
+
+	/* The dictionary's writing among the table's, with a word the table knows. */
+	for (i = 0; i < listed->candidate_count; i++) {
+		differs = strcmp(listed->candidates[i], writing);
+		if (differs != 0)
+			continue;
+		if (!listed->words[i].content_known)
+			return false;
+		if (listed->words[i].cost - listed->words[0].cost > CONVERT_EVERYDAY_MARGIN)
+			return true;
+		return false;
+	}
+
+	/* The table gives no price for it. */
+	return false;
 }

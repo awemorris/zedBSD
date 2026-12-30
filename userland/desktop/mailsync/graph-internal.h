@@ -14,12 +14,19 @@
 #define MAILSYNC_GRAPH_INTERNAL_H
 
 #include "userland/desktop/mailsync/remote.h"
+#include "userland/desktop/mailsync/send.h"
 #include "userland/desktop/mediastorage/json.h"
 
 #include <stddef.h>
 
 /* The fields of a message that are asked for. */
 #define MG_SELECT	"$select=id,subject,from,sender,toRecipients,ccRecipients,receivedDateTime,isRead,isDraft,hasAttachments,internetMessageId,bodyPreview,parentFolderId"
+
+/* The largest message one request takes: its base64 and the rest stay under Graph's 4 MB. */
+#define MG_SEND_MIME_MAX	2900000U
+
+/* The most bytes of an answer that is read and thrown away. */
+#define MG_DISCARD_MAX	(64ULL * 1024ULL * 1024ULL)
 
 /* What the adapter keeps for one account. */
 struct mg_state {
@@ -44,6 +51,18 @@ void mg_read(struct mail_line *line, const char *stream, const char *id, int rea
 void mg_move(struct mail_line *line, const char *stream, const char *id, const struct mb_folder *to, char **new_id, struct ol_outcome *outcome);
 void mg_remove(struct mail_line *line, const char *stream, const char *id, struct ol_outcome *outcome);
 void mg_where(struct mail_line *line, const char *stream, const char *id, char now[MB_STREAM_ROOM], struct ol_outcome *outcome);
+
+/* struct mail_remote's sender (graph-send.c). */
+extern const struct mail_sender mg_sender;
+
+/* The address of a request about one message: tail follows its id. */
+int mg_message_url(const struct mail_line *line, const char *id, const char *tail, char *url, size_t room);
+
+/* The message without its attachments; not 0: refused with no request (graph-attach.c). */
+int mg_attach_rest(const char *raw, size_t length, char **rest, size_t *rest_length, struct ol_outcome *outcome);
+
+/* Adds the attachments to the stage's draft; 1: the draft must be made again (graph-attach.c). */
+int mg_attach(struct mail_line *line, struct mail_sending *sending, const struct ol_change *change, const char *raw, size_t length, int fresh, struct mail_stage *stage, struct ol_outcome *outcome);
 
 /* One GET.  *root is the caller's JSON object on OL_DONE, else NULL; the reply's body is released here. */
 void mg_get(struct mail_line *line, const char *url, unsigned flags, struct mj_value **root, struct ol_outcome *outcome);

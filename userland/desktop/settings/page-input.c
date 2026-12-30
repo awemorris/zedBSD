@@ -61,7 +61,9 @@
 /* The space between two cards, a card's inner margin, a slider's block, and the text sizes. */
 #define INPUT_GAP		16
 #define INPUT_PAD		18
-#define INPUT_BLOCK		84
+#define INPUT_BLOCK		96
+#define INPUT_SWITCH		24
+#define INPUT_LINE_GAP		8
 #define INPUT_TEXT_TITLE	15U
 #define INPUT_TEXT_SMALL	13U
 
@@ -182,6 +184,7 @@ se_keyboard_draw(
 	/* The card of the repeat: its rate, then its delay. */
 	height = se_card_height(0, 1) + 2 * INPUT_BLOCK;
 	y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Key Repeat"), NULL);
+	y += INPUT_LINE_GAP;
 	y = input_slider_block(app, canvas, input_slider_of(INPUT_RATE), x, y, width);
 	y = input_slider_block(app, canvas, input_slider_of(INPUT_DELAY), x, y, width);
 
@@ -190,7 +193,7 @@ se_keyboard_draw(
 		struct kl_text_line line;
 		int enabled;
 
-		card = y + INPUT_GAP;
+		card = card + height + INPUT_GAP;
 		height = se_card_height(0, 1) + 2 * 56;
 		y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Modifier Keys"), NULL);
 		kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
@@ -249,7 +252,7 @@ se_keyboard_layout_draw(
 	for (i = 0; i < INPUT_LAYOUT_COUNT; i++) {
 		if (i > 0)
 			kl_canvas_line(canvas, (float)(x + INPUT_PAD), (float)y - 0.5f, (float)(x + width - INPUT_PAD), (float)y - 0.5f, 1.0f, SE_COLOR_SEPARATOR);
-		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + line.ascent, kl_tr(layout_names[i]), INPUT_TEXT_TITLE, 1, width - 120, SE_COLOR_TEXT);
+		(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + 10 + (INPUT_SWITCH - line.height) / 2 + line.ascent, kl_tr(layout_names[i]), INPUT_TEXT_TITLE, 1, width - 120, SE_COLOR_TEXT);
 		se_toggle_draw(app, canvas, x + width - INPUT_PAD - 44, y + 10, app->look.keyboard_layout == i, enabled, base_index + i);
 		y += 48;
 	}
@@ -288,6 +291,7 @@ se_sound_draw(
 	available = se_sound_available(app);
 	height = se_card_height(0, 1) + INPUT_BLOCK + 56;
 	y = se_card_begin(app, canvas, x, card, width, height, kl_tr("Volume"), NULL);
+	y += INPUT_LINE_GAP;
 	kl_text_metrics(app->text, INPUT_TEXT_TITLE, &line);
 	(void)kl_text_draw_fit(app->text, canvas, x + INPUT_PAD + 2, y + line.ascent, kl_tr("Output volume"), INPUT_TEXT_TITLE, 1, width / 2, SE_COLOR_TEXT);
 	if (available == 0) {
@@ -702,6 +706,7 @@ input_pointer_card(
 	/* The card: the two sliders, then the switch. */
 	height = se_card_height(0, 1) + 2 * INPUT_BLOCK + 56;
 	y = se_card_begin(app, canvas, x, top, width, height, title, NULL);
+	y += INPUT_LINE_GAP;
 	y = input_slider_block(app, canvas, input_slider_of(speed), x, y, width);
 	y = input_slider_block(app, canvas, input_slider_of(acceleration), x, y, width);
 

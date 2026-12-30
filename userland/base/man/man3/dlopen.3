@@ -32,6 +32,9 @@ returns.
 loads the shared object named by
 .I path
 and returns a handle for it.
+An object that has a handle already gives the same handle again, which is
+closed once for each
+.BR dlopen .
 If
 .I path
 is

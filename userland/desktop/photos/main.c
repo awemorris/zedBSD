@@ -716,6 +716,7 @@ ph_loop(
 	uint64_t started;
 	uint64_t now;
 	unsigned pane_flags;
+	unsigned cursor;
 	int status;
 	unsigned changed;
 	int taken;
@@ -839,6 +840,10 @@ ph_loop(
 			photos->dirty = 1;
 		if ((pane_flags & PN_PART) != 0U)
 			photos->lit_changed = 1;
+
+		/* The pointer's shape follows the gap under it; the same shape again sends nothing. */
+		cursor = pn_cursor(&photos->view.panes);
+		(void)kl_window_set_cursor(photos->window, cursor);
 
 		/* A frame, the pictures it wants, and any due pane save or drag report. */
 		ph_draw(photos, now);

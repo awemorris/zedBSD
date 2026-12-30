@@ -1517,7 +1517,8 @@ window_online(
 	receiver_notify("acct-a");
 	window_for(800);
 	window_look();
-	CHECK(window_has("1 change could not be made"));
+	/* The read of the message opened above was kept too: two changes are held. */
+	CHECK(window_has("2 changes could not be made"));
 
 	/* The resident gone for a while. */
 	receiver_stop();
@@ -2123,6 +2124,16 @@ kl_window_present_parts(
 	(void)stride;
 	(void)parts;
 	(void)count;
+	return 0;
+}
+
+int
+kl_window_set_cursor(
+	struct kl_window *window,
+	unsigned cursor)
+{
+	(void)window;
+	(void)cursor;
 	return 0;
 }
 
