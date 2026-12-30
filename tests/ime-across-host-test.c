@@ -11,7 +11,8 @@
  * the candidates written from outside it and the context kept after a
  * partial commit carry it, the clauses a reading is split into and the order
  * of its candidates when a particle's costs depend on the word before it,
- * and that order against an everyday word of the supplement dictionary.
+ * and that order against an everyday word of the supplement dictionary,
+ * conjugated or not.
  * The words and their
  * numbers are those of tests/ime-across-model.txt; the runner builds it as
  * written (v2.model) and without its particle and across lines (v1.model)
@@ -72,6 +73,13 @@
 #define WORD_CAT_WO		"\xe7\x8c\xab\xe3\x82\x92"
 #define WORD_ROOT		"\xe6\xa0\xb9\xe5\xad\x90"
 #define KANA_INU_WO		"\xe3\x81\x84\xe3\x81\xac\xe3\x82\x92"
+#define WORD_GO		"\xe8\xa1\x8c\xe3\x81\x93\xe3\x81\x86"
+#define WORD_MOVE		"\xe7\xa7\xbb\xe8\xa1\x8c"
+#define WORD_INCENSE		"\xe5\xbe\xa1\xe9\xa6\x99"
+#define WORD_ROLE		"\xe5\xbd\xb9"
+#define WORD_GREET		"\xe8\xbf\x8e\xe3\x81\x88"
+#define WORD_PROCESS		"\xe5\x8a\xa0\xe5\xb7\xa5"
+#define WORD_HEAR		"\xe8\x81\x9e\xe3\x81\x93\xe3\x81\x86"
 
 /* The most candidates a case of their order looks at. */
 #define ORDER_MAX		4U
@@ -207,6 +215,31 @@ static const struct everyday_case everyday_cases[] = {
 	{ "D8 written in kana", "inuwokiru", { KANA_INU_WO, KANA_INU_WO }, { WORD_CUT, WORD_WEAR }, { WORD_CUT, WORD_WEAR } }
 };
 
+/*
+ * Letters converted with the supplement dictionary: the writing the second
+ * clause takes, when the table writes another word of the reading more
+ * cheaply than the dictionary's conjugated word.
+ */
+struct conjugated_case {
+	const char *what;
+	const char *letters;
+	const char *expected;
+};
+
+/*
+ * The cases of the conjugated words; the table's costs of the writings are in
+ * the model.  The table lists twelve candidates, the reading itself among
+ * them: twelve nouns fill its list for E5, and ten leave it room for E6.
+ */
+static const struct conjugated_case conjugated_cases[] = {
+	{ "E1 conjugated against a noun", "kutuwoikou", WORD_GO },
+	{ "E2 conjugated against a much cheaper noun", "kutuwookou", WORD_INCENSE },
+	{ "E3 one kana may end a noun", "kutuwoyaku", WORD_ROLE },
+	{ "E4 a verb against a verb", "kutuwomukae", WORD_GREET },
+	{ "E5 missing from a full list", "kutuwokakou", WORD_PROCESS },
+	{ "E6 missing from a list with room", "kutuwokikou", WORD_HEAR }
+};
+
 /* Whether the engine's cases open the supplement dictionary of the working directory. */
 static bool test_supplemented;
 
@@ -239,6 +272,7 @@ static void case_everyday(bool across);
 static void case_everyday_alone(const char *user_name, const char *letters, const char *expected);
 static void case_everyday_chosen(void);
 static void case_everyday_kept(void);
+static void case_conjugated(bool across);
 static bool open_core(struct ja_core *core, const char *user_name, bool learning);
 static bool convert_typed(struct ja_core *core, const char *letters);
 static bool choose(struct ja_core *core, const char *written);
@@ -340,8 +374,10 @@ main(
 	test_supplemented = true;
 	test_table = "v1.model";
 	case_everyday(false);
+	case_conjugated(false);
 	test_table = "v2.model";
 	case_everyday(true);
+	case_conjugated(true);
 	case_everyday_alone("user-kiru", "kiru", WORD_CUT);
 	case_everyday_alone("user-siru", "siru", WORD_SOUP);
 	case_everyday_alone("user-neko", "neko", WORD_ROOT);
@@ -827,6 +863,49 @@ case_everyday(
 				fprintf(stderr, "  %s | %s %s\n", core.segments[0].candidates[core.segments[0].selected],
 					segment->candidates[0], segment->candidates[1]);
 		}
+		if (!same)
+			fprintf(stderr, "%s with across costs: %d\n", one->what, (int)across);
+		check(same, one->what);
+		ja_core_close(&core);
+	}
+}
+
+/* The writing of the second clause, for every case of a conjugated word. */
+static void
+case_conjugated(
+	bool across)
+{
+	static struct ja_core core;
+	const struct conjugated_case *one;
+	const struct ja_segment *segment;
+	char user_name[64];
+	size_t index;
+	bool ready;
+	bool same;
+	int differs;
+
+	/* Each case with a user dictionary of its own. */
+	for (index = 0; index < sizeof(conjugated_cases) / sizeof(conjugated_cases[0]); index++) {
+		one = &conjugated_cases[index];
+
+		(void)snprintf(user_name, sizeof(user_name), "user-conjugated-%d-%zu", (int)across, index);
+		ready = open_core(&core, user_name, true);
+		check(ready, one->what);
+		if (!ready)
+			continue;
+		ready = convert_typed(&core, one->letters);
+		same = ready && core.segment_count == 2U;
+
+		/* The writing of the second clause as expected. */
+		if (same) {
+			segment = &core.segments[1];
+			differs = strcmp(segment->candidates[segment->selected], one->expected);
+			if (differs != 0) {
+				same = false;
+				fprintf(stderr, "  %s\n", segment->candidates[segment->selected]);
+			}
+		}
+
 		if (!same)
 			fprintf(stderr, "%s with across costs: %d\n", one->what, (int)across);
 		check(same, one->what);

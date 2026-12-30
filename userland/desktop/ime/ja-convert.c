@@ -26,7 +26,8 @@
  * For an everyday word the dictionary's first candidate goes before the
  * table's, unless the word before a particle decided the table's candidate,
  * or the table writes its own much more cheaply than the dictionary's: by
- * less when the words around it are known.
+ * less when the words around it are known, except for a conjugated word
+ * (行こう) against a word that is not one.
  *
  * The table's lattice and the working buffers are allocated once when the
  * engine opens so that converting allocates nothing.
@@ -54,6 +55,12 @@
 #ifndef CONVERT_CONTEXT_MARGIN
 #define CONVERT_CONTEXT_MARGIN	896
 #endif
+
+/*
+ * How many candidates the table lists at most (ja_lattice_candidates());
+ * LATTICE_CANDIDATES of ja-lattice.c must keep the same value.
+ */
+#define CONVERT_LISTED_MAX	12U
 
 /*
  * The lattice of an open table and the scratch arrays reused across
@@ -92,7 +99,9 @@ static size_t convert_find_candidate(const struct ja_segment *segment, const cha
 static void convert_move_candidate(struct ja_segment *segment, size_t from, size_t to);
 static void convert_place_candidate(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length, size_t target_pos);
 static void convert_append_body(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length, char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX], const size_t tail_lengths[CONVERT_TAILS_MAX], size_t tail_count);
-static bool convert_table_cheaper(const struct ja_segment *listed, const char *writing, int32_t margin);
+static size_t convert_ending(const struct ja_text *text, const struct ja_segment *segment, const char *writing);
+static bool convert_is_conjugated(const struct ja_text *text, size_t start, size_t end);
+static bool convert_table_cheaper(const struct ja_segment *listed, const char *writing, int32_t margin, bool absent);
 
 /*
  * Allocates the conversion state and builds the lattice for an open table.
@@ -566,9 +575,14 @@ ja_convert_candidates(
 	size_t before;
 	size_t kept;
 	size_t listed_limit;
+	size_t ending;
+	size_t table_ending;
 	size_t i;
 	uint32_t alone_attached_class;
 	int32_t margin;
+	bool absent;
+	bool conjugated;
+	bool cheaper;
 	bool promote_dict;
 	bool across_wins;
 	bool dictionary_listed;
@@ -697,13 +711,34 @@ ja_convert_candidates(
 		if (work->candidate_count != 0U) {
 			/* The words around it decide sooner than its own cost, but not against a word written in kana. */
 			margin = CONVERT_CONTEXT_MARGIN;
+			absent = false;
 			candidate = work->candidates[0];
 			candidate_length = strlen(candidate);
 			kana_copy = convert_is_kana_copy(text, segment->start, segment->end, candidate, candidate_length);
-			if (kana_copy || (right == 0U && (left == NULL || left->surface == NULL)))
-				margin = CONVERT_EVERYDAY_MARGIN;
 
-			if (convert_table_cheaper(segment, candidate, margin))
+			/* A word alone, or one the dictionary writes in kana, keeps the whole margin. */
+			if (kana_copy ||
+			    (right == 0U &&
+			     (left == NULL || left->surface == NULL))) {
+				margin = CONVERT_EVERYDAY_MARGIN;
+			} else {
+				/* Counts the kana the dictionary's and the table's first writings end with. */
+				ending = convert_ending(text, segment, candidate);
+				table_ending = convert_ending(text, segment, segment->candidates[0]);
+
+				/* A writing missing from the table's list can be priced only when one side ends with none. */
+				if (ending == 0U || table_ending == 0U)
+					absent = true;
+
+				/* A conjugated word gives way to a word that is not one no sooner than it does alone. */
+				conjugated = convert_is_conjugated(text, segment->end - ending, segment->end);
+				if (conjugated && table_ending == 0U)
+					margin = CONVERT_EVERYDAY_MARGIN;
+			}
+
+			/* Takes the table's writing when the dictionary's is that much dearer. */
+			cheaper = convert_table_cheaper(segment, candidate, margin, absent);
+			if (cheaper)
 				source = JA_SPAN_TABLE;
 		}
 	}
@@ -2633,17 +2668,103 @@ convert_append_body(
 }
 
 /*
+ * Counts the characters of the reading that a writing ends with as typed: the
+ * kana after its last kanji (2 of 行こう).  A particle alone after the kanji
+ * is not counted (版は has 0), and a writing all in hiragana counts whole.
+ */
+static size_t
+convert_ending(
+	const struct ja_text *text,
+	const struct ja_segment *segment,
+	const char *writing)
+{
+	size_t position;
+	size_t unit;
+	size_t used;
+	uint32_t code;
+	uint32_t reading_code;
+	bool particle;
+
+	/* Walks back while the writing has the reading's own kana, each of three bytes. */
+	position = strlen(writing);
+	unit = segment->end;
+	while (unit > segment->start && position >= 3U) {
+		/* Reads the writing's last character and the reading's unit beside it. */
+		code = 0;
+		used = ja_utf8_decode(writing + position - 3U, 3U, &code);
+		reading_code = convert_unit_code(text, unit - 1U);
+
+		/* A kanji or another character ends the kana. */
+		if (used != 3U || code != reading_code)
+			break;
+
+		position -= 3U;
+		unit--;
+	}
+
+	/* A particle after the kanji is no part of the word. */
+	if (position != 0U && unit < segment->end) {
+		particle = ja_is_particle(text, unit, segment->end);
+		if (particle)
+			return 0;
+	}
+
+	/* Succeeded: the characters walked over. */
+	return segment->end - unit;
+}
+
+/*
+ * Tells whether the kana after a word's last kanji show that it is
+ * conjugated: た (来た), or more than one kana before any particle (行こう).
+ * One other kana may as well end a noun (話し) or a plain form that shares
+ * its reading with a noun (焼く, 役).
+ */
+static bool
+convert_is_conjugated(
+	const struct ja_text *text,
+	size_t start,
+	size_t end)
+{
+	uint32_t code;
+	bool particle;
+
+	/* No kana follow the kanji. */
+	if (start >= end)
+		return false;
+
+	/* Reads the first of those kana: た writes the past. */
+	code = convert_unit_code(text, start);
+	if (code == 0x305fU)
+		return true;
+
+	/* One kana alone. */
+	if (start + 1U == end)
+		return false;
+
+	/* One kana and a particle after it. */
+	particle = ja_is_particle(text, start + 1U, end);
+	if (particle)
+		return false;
+
+	/* Succeeded: two kana or more before any particle. */
+	return true;
+}
+
+/*
  * Whether the table writes a range so much more cheaply than the dictionary's
  * writing of it that the table's writing is taken: by more than margin.
  * listed holds the table's candidates of the range.  A writing the table has
- * no word for is kept.
+ * no word for is kept; one missing from a full list is judged by the last on
+ * the list when absent is set, else kept.
  */
 static bool
 convert_table_cheaper(
 	const struct ja_segment *listed,
 	const char *writing,
-	int32_t margin)
+	int32_t margin,
+	bool absent)
 {
+	const struct ja_candidate_words *last;
 	size_t i;
 	int differs;
 
@@ -2657,6 +2778,13 @@ convert_table_cheaper(
 		if (listed->words[i].cost - listed->words[0].cost > margin)
 			return true;
 		return false;
+	}
+
+	/* The writing costs more than the last of a full list, so it is dearer still. */
+	if (absent && listed->candidate_count >= CONVERT_LISTED_MAX) {
+		last = &listed->words[listed->candidate_count - 1U];
+		if (last->cost - listed->words[0].cost > margin)
+			return true;
 	}
 
 	/* The table gives no price for it. */
