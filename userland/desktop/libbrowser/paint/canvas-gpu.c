@@ -2270,6 +2270,8 @@ canvas_texture_words(
 {
 	const struct canvas_sampling *sampling;
 	const struct vec_matrix *matrix;
+	double left;
+	double top;
 
 	/* The matrix into the part's pixels. */
 	sampling = &fill->sampling;
@@ -2289,15 +2291,33 @@ canvas_texture_words(
 	words[10] = (float)(sampling->part[2] - sampling->part[0]);
 	words[11] = (float)(sampling->part[3] - sampling->part[1]);
 
-	/* The directions that repeat, and the place's texels. */
+	/* The directions that repeat, and the place's texels; a pattern's points are not kept on a rectangle. */
 	words[12] = sampling->repeat_x ? 1.0f : 0.0f;
 	words[13] = sampling->repeat_y ? 1.0f : 0.0f;
 	words[14] = 1.0f / (float)PAINT_GPU_CANVAS_RESIDENT_SIDE;
 	words[15] = 1.0f / (float)PAINT_GPU_CANVAS_RESIDENT_SIDE;
-	words[16] = 0.0f;
-	words[17] = 0.0f;
-	words[18] = 0.0f;
-	words[19] = 0.0f;
+	words[16] = -1.0e9f;
+	words[17] = -1.0e9f;
+	words[18] = 1.0e9f;
+	words[19] = 1.0e9f;
+	if (!sampling->held)
+		return;
+
+	/* A picture drawn in a rectangle: the matrix goes on into the picture, its edge pixels held, the points kept on the rectangle. */
+	left = sampling->sx - (double)sampling->part[0];
+	top = sampling->sy - (double)sampling->part[1];
+	words[0] = (float)((double)matrix->a / sampling->scale_x);
+	words[1] = (float)((double)matrix->c / sampling->scale_x);
+	words[2] = (float)(((double)matrix->e - sampling->dx) / sampling->scale_x + left);
+	words[4] = (float)((double)matrix->b / sampling->scale_y);
+	words[5] = (float)((double)matrix->d / sampling->scale_y);
+	words[6] = (float)(((double)matrix->f - sampling->dy) / sampling->scale_y + top);
+	words[12] = -1.0f;
+	words[13] = -1.0f;
+	words[16] = (float)((sampling->limits[0] - sampling->dx) / sampling->scale_x + left);
+	words[17] = (float)((sampling->limits[1] - sampling->dy) / sampling->scale_y + top);
+	words[18] = (float)((sampling->limits[2] - sampling->dx) / sampling->scale_x + left);
+	words[19] = (float)((sampling->limits[3] - sampling->dy) / sampling->scale_y + top);
 }
 
 /* Adds an instance to a job, in its last draw when that draws the same way; 0 without memory. */

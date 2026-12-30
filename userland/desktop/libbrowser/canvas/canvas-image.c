@@ -80,6 +80,7 @@ static int canvas_samples_prepare(const struct canvas_surface *surface, const st
 static uint32_t canvas_image_shade_pixel(void *context, int x, int y);
 static int canvas_image_places(const struct canvas_surface *surface, const struct img_bitmap *source, const struct canvas_placement *place);
 static void canvas_image_put_area(struct canvas_surface *surface, const struct canvas_samples *samples, const struct canvas_placement *place, double low_x, double high_x, double low_y, double high_y);
+static struct canvas_fill *canvas_image_fill(const struct canvas_surface *surface, const struct img_bitmap *source, const struct img_bitmap *active_source, const struct canvas_sampling *sampling);
 
 /*
  * Draws the rectangle (sx, sy, sw, sh) of a picture into the rectangle
@@ -193,6 +194,7 @@ canvas_image_put(
 	double top;
 	double bottom;
 	struct canvas_image_shade shade;
+	struct canvas_fill *fill;
 	double outer[4];
 	int first_row;
 	int last_row;
@@ -372,10 +374,15 @@ canvas_image_put(
 		outer[3] = bottom;
 		/* Under clear the picture's place is what is taken, whatever its pixels. */
 		if (canvas_rects_coverage(surface, outer, NULL)) {
-			if (clearing)
-				canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, 0xff000000U, NULL, NULL, &surface->cover, note);
-			else
-				canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, 0, canvas_image_shade_pixel, &shade, &surface->cover, note);
+			if (clearing) {
+				canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, 0xff000000U, NULL, NULL, &surface->cover, NULL, note);
+			} else {
+				fill = NULL;
+				if (use_area == 0)
+					fill = canvas_image_fill(surface, source, active_source, &shade.sampling);
+				canvas_composite_coverage(surface, CANVAS_OPERATION_PAINT, 0, canvas_image_shade_pixel, &shade, &surface->cover, fill, note);
+				canvas_fill_release(fill);
+			}
 		}
 		free(copy);
 		return;
@@ -484,6 +491,45 @@ canvas_image_put(
 
 	canvas_image_put_area(surface, &samples, &place, source_low_x, source_high_x, source_low_y, source_high_y);
 	free(copy);
+}
+
+/*
+ * Makes the fill a record keeps for a picture drawn turned, mirrored or in a
+ * clip of another shape: its pixels (of its smaller copy, by the same hold)
+ * and how the canvas's pixels find their colors in them.  NULL where the
+ * record may not point at the picture, or memory runs out.
+ */
+static struct canvas_fill *
+canvas_image_fill(
+	const struct canvas_surface *surface,
+	const struct img_bitmap *source,
+	const struct img_bitmap *active_source,
+	const struct canvas_sampling *sampling)
+{
+	struct canvas_fill *fill;
+	struct img_bitmap picture;
+	int fits;
+	int near;
+
+	/* Only where the page keeps fills, and not in a layer drawn apart. */
+	if (surface->apart != NULL || surface->spares == NULL || !surface->spares->fills)
+		return NULL;
+
+	/* A part of the picture that the record may point at, read at points a GPU reaches. */
+	fits = canvas_picture_fits(surface, source, sampling->part);
+	if (!fits)
+		return NULL;
+	near = canvas_sampling_near(surface, sampling);
+	if (!near)
+		return NULL;
+
+	/* Succeeded: the fill of the picture's pixels, or NULL (drawn then). */
+	picture = *source;
+	picture.pixels = active_source->pixels;
+	picture.width = active_source->width;
+	picture.height = active_source->height;
+	fill = canvas_fill_create_picture(&picture, source->width, source->height, sampling, surface->state.global_alpha);
+	return fill;
 }
 
 /*
