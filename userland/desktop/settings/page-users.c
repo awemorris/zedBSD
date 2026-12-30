@@ -22,8 +22,8 @@
  *
  * For an administrator, the administration's card (page-users-admin.c) stands
  * under the list, whose rows are then chosen with a click.  Under the
- * password card, a card leads to the Security Keys page, which has the PIN
- * and the security keys.
+ * password card, a card leads to the Sign-in page, which has the PIN and the
+ * security keys.
  */
 
 #include "settings.h"
@@ -34,7 +34,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The control of the page that leads to the Security Keys page (the password's are page-users-password.c's). */
+/* The control of the page that leads to the Sign-in page (the password's are page-users-password.c's). */
 #define USERS_KEYS		12
 
 /* The list's rows as controls (the administration chooses them, page-users-admin.c). */
@@ -112,7 +112,7 @@ se_users_press(
 	if (taken)
 		return;
 
-	/* The Security Keys page. */
+	/* The Sign-in page. */
 	if (index == USERS_KEYS)
 		se_ui_go(app, SE_PAGE_SECURITY_KEYS);
 }
@@ -140,7 +140,7 @@ se_users_key(
 
 /*
  * Takes the answer of a change the Users page asked (the administration's,
- * the Security Keys page's, the password's or the methods').  Returns 1
+ * the Sign-in page's, the password's or the methods').  Returns 1
  * when the request was the page's.
  */
 int
@@ -151,7 +151,7 @@ se_users_result(
 {
 	int taken;
 
-	/* The administration's change, and the Security Keys page's. */
+	/* The administration's change, and the Sign-in page's. */
 	taken = se_users_admin_result(app, request, error);
 	if (taken)
 		return 1;
@@ -168,7 +168,7 @@ se_users_result(
 	return 0;
 }
 
-/* Draws the card that leads to the Security Keys page; returns the edge below it. */
+/* Draws the card that leads to the Sign-in page; returns the edge below it. */
 static int
 users_keys_draw(
 	struct se_app *app,
@@ -184,9 +184,9 @@ users_keys_draw(
 	/* The card: what the page has, and its button at the right. */
 	height = 64 + 56;
 	y = se_card_begin(app, canvas, x, top, width, height, kl_tr("PIN and security keys"), kl_tr("Sign in and unlock with a PIN or a FIDO2 security key."));
-	(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 26, kl_tr("They are set on the Security Keys page."), USERS_TEXT_SUB, 0, width - 200, SE_COLOR_TEXT_SECONDARY);
-	button = se_button_width(app, kl_tr("Security Keys"));
-	(void)se_button_draw(app, canvas, x + width - 20 - button, y + 8, kl_tr("Security Keys"), 0, 1, USERS_KEYS);
+	(void)kl_text_draw_fit(app->text, canvas, x + 20, y + 26, kl_tr("They are set on the Sign-in page."), USERS_TEXT_SUB, 0, width - 200, SE_COLOR_TEXT_SECONDARY);
+	button = se_button_width(app, kl_tr("Sign-in"));
+	(void)se_button_draw(app, canvas, x + width - 20 - button, y + 8, kl_tr("Sign-in"), 0, 1, USERS_KEYS);
 
 	/* The edge below the card. */
 	return top + height;
@@ -197,7 +197,7 @@ void
 se_users_close(
 	struct se_app *app)
 {
-	/* The password kept, the administration's fields, and the Security Keys page's. */
+	/* The password kept, the administration's fields, and the Sign-in page's. */
 	se_password_end(app);
 	se_users_admin_wipe(&app->users);
 	se_keys_close(app);

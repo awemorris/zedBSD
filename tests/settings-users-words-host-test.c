@@ -224,7 +224,7 @@ kl_system_capabilities(
 	return test_capabilities;
 }
 
-/* The fake desktop: it tells of the PIN what the case chose. */
+/* The fake desktop: it tells of the PIN what the case chose; nothing without the change, as the library. */
 int
 kl_system_account_pin_state(
 	const struct kl_system *system,
@@ -233,6 +233,8 @@ kl_system_account_pin_state(
 	int *password)
 {
 	(void)system;
+	if ((test_capabilities & KL_SYSTEM_HAS_SIGN_IN) == 0U)
+		return ENOTSUP;
 	*state = test_pin_state;
 	*secure = 0;
 	*password = 1;

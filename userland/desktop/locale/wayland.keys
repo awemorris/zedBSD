@@ -58,7 +58,7 @@ msg	This key is not registered with this site.
 msg	Choose an account. The names come from the key.
 msg	This key is already registered with this site.
 msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Sign-in.
 msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".
 msg	This key wants a new PIN before it can be used.
 msg	This key cannot be used for this request.
