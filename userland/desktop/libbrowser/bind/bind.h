@@ -1234,6 +1234,8 @@ struct bind_host {
 	int (*link_changed)(void *context, struct dom_element *element);
 	int (*links_before_meta)(void *context, struct dom_document *document, struct dom_element *meta);
 	int (*checkpoint)(void *context);
+	/* Wakes the page's thread from any thread; called with locks held, it only wakes (NULL: the page is only looked at in its rounds). */
+	void (*thread_wake)(void *context);
 	/* Starts a request; done is called once, from here or later, and *handle names it for request_cancel. */
 	int (*request)(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
 	void (*request_cancel)(void *context, void *handle);
@@ -2569,5 +2571,16 @@ int bind_performance_loaded(struct bind_window *window);
 int bind_performance_visibility(struct bind_window *window, int hidden);
 /* Records first-paint and first-contentful-paint for the window's document and tells observers of paint entries.  Returns 0 or an errno value. */
 int bind_performance_paint(struct bind_window *window, double time);
+
+/*
+ * Web Audio (web-audio.c).  bind_web_audio_process tells the scripts of a page what its audio contexts came to since
+ * the last call; bind_web_audio_busy tells whether a context of the page computes something a script waits for,
+ * bind_web_audio_sounding whether one is heard, and bind_web_audio_leave ends every context of a page that goes,
+ * without a wait.  host is the page's (bind_host.context).
+ */
+void bind_web_audio_process(void *host);
+int bind_web_audio_busy(void *host);
+int bind_web_audio_sounding(void *host);
+void bind_web_audio_leave(void *host);
 
 #endif

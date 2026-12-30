@@ -201,6 +201,8 @@ msg	Chinese (Pinyin)	Chinois (Pinyin)
 msg	Simple Pinyin input method: type pinyin and choose a character.	Méthode de saisie Pinyin simple : tapez en pinyin et choisissez un caractère.
 # userland/desktop/locale/settings.keys:113
 msg	Pointer speed	Vitesse du pointeur
+# userland/desktop/locale/settings.keys:115
+msg	Scroll speed	Vitesse de défilement
 # userland/desktop/locale/settings.keys:114
 msg	Slow	Lent
 # userland/desktop/locale/settings.keys:115

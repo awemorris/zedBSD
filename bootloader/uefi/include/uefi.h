@@ -40,6 +40,7 @@
 #define EFI_LEFT_ALT_PRESSED 0x00000020U
 
 /* Variable attributes (UEFI Specification, SetVariable). */
+#define EFI_VARIABLE_NON_VOLATILE 0x00000001U
 #define EFI_VARIABLE_BOOTSERVICE_ACCESS 0x00000002U
 #define EFI_VARIABLE_RUNTIME_ACCESS 0x00000004U
 
@@ -61,12 +62,36 @@
 #define EFI_MEDIA_CHANGED (0x800000000000000dULL)
 #define EFI_NOT_FOUND (0x800000000000000eULL)
 #define EFI_ACCESS_DENIED (0x800000000000000fULL)
+#define EFI_WRITE_PROTECTED (0x8000000000000008ULL)
+#define EFI_VOLUME_FULL (0x800000000000000bULL)
 #define EFI_ERROR(status) (((status) & 0x8000000000000000ULL) != 0)
 
 /* The file open mode and attribute the loader uses. */
 #define EFI_FILE_MODE_READ 0x0000000000000001ULL
 #define EFI_FILE_MODE_WRITE 0x0000000000000002ULL
+#define EFI_FILE_MODE_CREATE 0x8000000000000000ULL
 #define EFI_FILE_DIRECTORY 0x0000000000000010ULL
+
+/*
+ * The bit of OsIndications that asks the firmware to stop in its settings
+ * at the next start, and of OsIndicationsSupported that says it can.
+ *
+ * Value referenced: UEFI Specification 2.10, Boot Manager, Exchanging
+ * Information Between the OS and Firmware.
+ */
+#define EFI_OS_INDICATIONS_BOOT_TO_FW_UI 0x0000000000000001ULL
+
+/*
+ * How ResetSystem resets the machine.
+ *
+ * Values referenced: UEFI Specification 2.10, Services - Runtime Services,
+ * Reset System (EFI_RESET_TYPE).
+ */
+enum efi_reset_type {
+	EfiResetCold,
+	EfiResetWarm,
+	EfiResetShutdown
+};
 
 /* How AllocatePages chooses the pages. */
 enum efi_allocate_type {
@@ -180,6 +205,21 @@ typedef struct {
 	CHAR16 FileName[1];
 } EFI_FILE_INFO;
 
+/*
+ * The information GetInfo reports for a file system, asked of its root.
+ *
+ * Value referenced: UEFI Specification 2.10, Protocols - Media Access,
+ * EFI_FILE_SYSTEM_INFO.
+ */
+typedef struct {
+	UINT64 Size;
+	BOOLEAN ReadOnly;
+	UINT64 VolumeSize;
+	UINT64 FreeSpace;
+	UINT32 BlockSize;
+	CHAR16 VolumeLabel[1];
+} EFI_FILE_SYSTEM_INFO;
+
 /* The protocol structures the function types below refer to. */
 struct efi_simple_text_output_protocol;
 struct efi_boot_services;
@@ -218,6 +258,23 @@ typedef struct {
 	uint16_t ScanCode;
 	CHAR16 UnicodeChar;
 } EFI_INPUT_KEY;
+
+/* The console input, which its own function pointers refer to. */
+struct efi_simple_text_input_protocol;
+
+/*
+ * The console input: key events without the modifier keys' state.
+ *
+ * Value referenced: UEFI Specification 2.10, Protocols - Console Support,
+ * EFI_SIMPLE_TEXT_INPUT_PROTOCOL.
+ */
+typedef struct efi_simple_text_input_protocol {
+	EFI_STATUS (EFIAPI *Reset)(struct efi_simple_text_input_protocol *,
+	    BOOLEAN);
+	EFI_STATUS (EFIAPI *ReadKeyStroke)(
+	    struct efi_simple_text_input_protocol *, EFI_INPUT_KEY *);
+	EFI_EVENT WaitForKey;
+} EFI_SIMPLE_TEXT_INPUT_PROTOCOL;
 
 /* The modifier and toggle keys' state that came with one key event. */
 typedef struct {
@@ -265,6 +322,8 @@ typedef EFI_STATUS(EFIAPI *EFI_LOCATE_HANDLE_BUFFER)(
 	int, const EFI_GUID *, void *, UINTN *, EFI_HANDLE **);
 typedef EFI_STATUS(EFIAPI *EFI_CONNECT_CONTROLLER)(EFI_HANDLE, EFI_HANDLE *,
 						   void *, BOOLEAN);
+typedef EFI_STATUS(EFIAPI *EFI_SET_WATCHDOG_TIMER)(UINTN, UINT64, UINTN,
+						   CHAR16 *);
 
 /*
  * The runtime service that moves the firmware's runtime services to the
@@ -283,6 +342,9 @@ typedef EFI_STATUS(EFIAPI *EFI_GET_NEXT_VARIABLE_NAME)(
 typedef EFI_STATUS(EFIAPI *EFI_SET_VARIABLE)(
 	CHAR16 *, const EFI_GUID *, UINT32, UINTN, const void *);
 
+/* Resets or turns off the machine; it does not return when it works. */
+typedef void(EFIAPI *EFI_RESET_SYSTEM)(int, EFI_STATUS, UINTN, void *);
+
 /*
  * The runtime services table, up to the services the loader calls.
  *
@@ -300,6 +362,8 @@ typedef struct efi_runtime_services {
 	EFI_GET_VARIABLE GetVariable;
 	EFI_GET_NEXT_VARIABLE_NAME GetNextVariableName;
 	EFI_SET_VARIABLE SetVariable;
+	void *GetNextHighMonotonicCount;
+	EFI_RESET_SYSTEM ResetSystem;
 } EFI_RUNTIME_SERVICES;
 
 /* The boot services table, valid until ExitBootServices. */
@@ -334,7 +398,7 @@ typedef struct efi_boot_services {
 	EFI_EXIT_BOOT_SERVICES ExitBootServices;
 	void *GetNextMonotonicCount;
 	EFI_STALL Stall;
-	void *SetWatchdogTimer;
+	EFI_SET_WATCHDOG_TIMER SetWatchdogTimer;
 	EFI_CONNECT_CONTROLLER ConnectController;
 	void *DisconnectController;
 	void *OpenProtocol;
@@ -357,7 +421,7 @@ typedef struct efi_system_table {
 	CHAR16 *FirmwareVendor;
 	UINT32 FirmwareRevision;
 	EFI_HANDLE ConsoleInHandle;
-	void *ConIn;
+	EFI_SIMPLE_TEXT_INPUT_PROTOCOL *ConIn;
 	EFI_HANDLE ConsoleOutHandle;
 	EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *ConOut;
 	EFI_HANDLE StandardErrorHandle;
@@ -398,6 +462,8 @@ typedef EFI_STATUS(EFIAPI *EFI_FILE_GET_INFO)(struct efi_file_protocol *,
 					      const EFI_GUID *, UINTN *, void *);
 typedef EFI_STATUS(EFIAPI *EFI_FILE_DELETE)(struct efi_file_protocol *);
 typedef EFI_STATUS(EFIAPI *EFI_FILE_FLUSH)(struct efi_file_protocol *);
+typedef EFI_STATUS(EFIAPI *EFI_FILE_WRITE)(struct efi_file_protocol *, UINTN *,
+					   void *);
 
 /* An open file or directory of a volume. */
 typedef struct efi_file_protocol {
@@ -406,7 +472,7 @@ typedef struct efi_file_protocol {
 	EFI_FILE_CLOSE Close;
 	EFI_FILE_DELETE Delete;
 	EFI_FILE_READ Read;
-	void *Write;
+	EFI_FILE_WRITE Write;
 	void *GetPosition;
 	EFI_FILE_SET_POSITION SetPosition;
 	EFI_FILE_GET_INFO GetInfo;
@@ -545,6 +611,19 @@ static const EFI_GUID EFI_FILE_INFO_ID = {
     0x6d3f,
     0x11d2,
     {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
+
+static const EFI_GUID EFI_FILE_SYSTEM_INFO_ID = {
+    0x09576e93,
+    0x6d3f,
+    0x11d2,
+    {0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b}};
+
+/* The vendor of the variables the UEFI specification itself names. */
+static const EFI_GUID EFI_GLOBAL_VARIABLE_GUID = {
+    0x8be4df61,
+    0x93ca,
+    0x11d2,
+    {0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c}};
 
 static const EFI_GUID EFI_ACPI_TABLE_GUID = {
     0xeb9d2d30,

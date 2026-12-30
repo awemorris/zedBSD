@@ -58,12 +58,12 @@ static struct wb_once surface_audio_once = WB_ONCE_INIT;
 static int surface_audio_shown;
 
 /*
- * The names of Web Audio that the group "web-audio" gives no member yet, and
- * so are not told by their group; hidden with the group's.
+ * The names of Web Audio that the group "web-audio" does not give, and so are
+ * not told by their group (the event is an event interface's); hidden with
+ * the group's.
  */
 static const char *const surface_audio_names[] = {
-	"OfflineAudioCompletionEvent",
-	"AudioScheduledSourceNode"
+	"OfflineAudioCompletionEvent"
 };
 
 static int surface_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);

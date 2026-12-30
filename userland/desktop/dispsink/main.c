@@ -40,6 +40,8 @@
 #define DISPSINK_DBLCLICK_MS	400ULL
 #define DISPSINK_DBLCLICK_PX	8.0
 #define DISPSINK_DBLTAP_PX	24.0
+/* How far a touch pad's fingers scroll for one notch of the other side's wheel (logical pixels; the window does not follow the compositor's scale). */
+#define DISPSINK_NOTCH_PIXELS	60.0
 
 #define DISPSINK_BG		KL_RGB(0x181c20U)
 #define DISPSINK_CARD_BG	KL_RGB(0x222830U)
@@ -84,6 +86,7 @@ static void send_adv_packet(struct dispsink_adv_state *st);
 static void adv_thread_main(void *arg);
 static int adv_start(struct dispsink_adv_state *st);
 static void adv_stop(struct dispsink_adv_state *st);
+static void send_wheel(struct rdp_app_session *session, int down, uint16_t px, uint16_t py);
 
 /* Writes a diagnostic line to stderr when DISPSINK_LOG is set. */
 static void
@@ -582,7 +585,8 @@ handle_rdp_window_event(
 	struct rdp_app_session *session,
 	const struct kl_window_event *ev,
 	uint32_t win_w,
-	uint32_t win_h)
+	uint32_t win_h,
+	double *scroll_way)
 {
 	uint16_t scan;
 	uint16_t flags;
@@ -639,17 +643,47 @@ handle_rdp_window_event(
 				btn_flag |= RDP_PTR_FLAG_DOWN;
 			rdp_app_session_send_mouse(session, btn_flag, px, py);
 		}
-	} else if (ev->kind == KL_WINDOW_AXIS && (ev->dx != 0.0 || ev->dy != 0.0)) {
-		/* An axis of no distance (a touch pad's fingers resting on it) is no wheel notch. */
-		flags = RDP_PTR_FLAG_WHEEL;
-		if (ev->dy > 0.0) {
-			flags |= (uint16_t)(120U & 0x01FFU);
-		} else {
-			flags |= (uint16_t)(RDP_PTR_FLAG_WHEEL_NEGATIVE |
-					    ((-120) & 0x00FFU));
+	} else if (ev->kind == KL_WINDOW_AXIS_STOP) {
+		/* Fingers lifted from the touch pad leave no way behind. */
+		*scroll_way = 0.0;
+	} else if (ev->kind == KL_WINDOW_AXIS && ev->dy != 0.0) {
+		/* A wheel's turn is one notch. */
+		if (ev->axis_source != KL_AXIS_SOURCE_FINGER) {
+			send_wheel(session, ev->dy > 0.0, px, py);
+			return;
 		}
-		rdp_app_session_send_mouse(session, flags, px, py);
+
+		/* A touch pad's fingers turn a notch for each length they go; a turn the other way starts again. */
+		if ((*scroll_way > 0.0 && ev->dy < 0.0) || (*scroll_way < 0.0 && ev->dy > 0.0))
+			*scroll_way = 0.0;
+		*scroll_way += ev->dy;
+		while (*scroll_way >= DISPSINK_NOTCH_PIXELS) {
+			*scroll_way -= DISPSINK_NOTCH_PIXELS;
+			send_wheel(session, 1, px, py);
+		}
+		while (*scroll_way <= -DISPSINK_NOTCH_PIXELS) {
+			*scroll_way += DISPSINK_NOTCH_PIXELS;
+			send_wheel(session, 0, px, py);
+		}
 	}
+}
+
+/* One notch of the other side's wheel at a place, down or up. */
+static void
+send_wheel(
+	struct rdp_app_session *session,
+	int down,
+	uint16_t px,
+	uint16_t py)
+{
+	uint16_t flags;
+
+	flags = RDP_PTR_FLAG_WHEEL;
+	if (down)
+		flags |= (uint16_t)(120U & 0x01FFU);
+	else
+		flags |= (uint16_t)(RDP_PTR_FLAG_WHEEL_NEGATIVE | ((-120) & 0x00FFU));
+	rdp_app_session_send_mouse(session, flags, px, py);
 }
 
 static int
@@ -724,6 +758,7 @@ main(
 	uint64_t last_tap_ms = 0ULL;
 	double last_tap_x = 0.0;
 	double last_tap_y = 0.0;
+	double scroll_way = 0.0;
 	int rc;
 
 	memset(&adv, 0, sizeof(adv));
@@ -899,7 +934,7 @@ main(
 						}
 						last_motion_ms = dispsink_now_ms();
 					}
-					handle_rdp_window_event(session, &ev.input, win_w, win_h);
+					handle_rdp_window_event(session, &ev.input, win_w, win_h, &scroll_way);
 				}
 			} else if (ev.kind == KL_APP_POST &&
 				   ev.code == DISPSINK_POST_OFFER) {

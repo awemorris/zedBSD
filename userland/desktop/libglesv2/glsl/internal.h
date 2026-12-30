@@ -738,6 +738,10 @@ struct glsl_symbol {
 	/* While emitting: the SPIR-V id of the variable, and its storage class. */
 	uint32_t id;
 	unsigned id_storage;
+
+	/* A sampler parameter given an element of an array at a computed subscript: the subscript's id, and the array's length (0: none). */
+	uint32_t sampler_index;
+	unsigned sampler_count;
 };
 
 /*
@@ -967,6 +971,15 @@ struct glsl_builtin {
 #define GLSL_SPECIAL_IMAGE_ATOMIC_EXCHANGE 67U
 #define GLSL_SPECIAL_IMAGE_ATOMIC_COMP_SWAP 68U
 #define GLSL_SPECIAL_MEMORY_BARRIER_IMAGE 69U
+
+/* OpenGL ES 3.00's projective, gradient and offset lookups together, and texelFetch at an offset. */
+#define GLSL_SPECIAL_TEXTURE_PROJ_OFFSET 70U
+#define GLSL_SPECIAL_TEXTURE_PROJ_OFFSET_BIAS 71U
+#define GLSL_SPECIAL_TEXTURE_PROJ_LOD_OFFSET 72U
+#define GLSL_SPECIAL_TEXTURE_GRAD_OFFSET 73U
+#define GLSL_SPECIAL_TEXTURE_PROJ_GRAD 74U
+#define GLSL_SPECIAL_TEXTURE_PROJ_GRAD_OFFSET 75U
+#define GLSL_SPECIAL_TEXEL_FETCH_OFFSET 76U
 
 /* The layout qualifiers of a declaration (glsl_node.layout). */
 #define GLSL_LAYOUT_STD140	0x01U

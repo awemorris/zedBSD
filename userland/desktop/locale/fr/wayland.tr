@@ -447,7 +447,7 @@ msg	This security key cannot be used.	Cette clé de sécurité ne peut pas être
 msg	Enter your security key's PIN.	Saisissez le code PIN de votre clé de sécurité.
 # userland/desktop/wayland/greeter.c:3419
 msg	This security key is not registered here.	Cette clé de sécurité n'est pas enregistrée ici.
-# userland/desktop/wayland/home.c:3074
+# userland/desktop/wayland/home.c:3031
 msg	This app is not installed.	Cette application n'est pas installée.
 # userland/desktop/wayland/key-ask-draw.c:351
 msg	Sign in with a security key	Se connecter avec une clé de sécurité
@@ -653,7 +653,7 @@ msg	No notifications	Aucune notification
 msg	Clear all notifications	Effacer toutes les notifications
 # userland/desktop/wayland/notify-shell.c:211
 msg	System	Système
-# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4884
+# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/record-panel.c:991, userland/desktop/wayland/shell.c:4916
 msg	Window	Fenêtre
 # userland/desktop/wayland/notify-system.c:199
 msg	{1} is not responding	{1} ne répond pas
@@ -697,67 +697,79 @@ msg	Power Saving	Économie d'énergie
 msg	Balanced	Équilibré
 # userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
 msg	Performance	Performances
-# userland/desktop/wayland/record-panel.c:480, userland/desktop/wayland/record.c:1138, userland/desktop/wayland/record.c:1286
+# userland/desktop/wayland/record-panel.c:782, userland/desktop/wayland/record.c:1167, userland/desktop/wayland/record.c:1234
 msg	This display cannot be captured.	Cet écran ne peut pas être capturé.
-# userland/desktop/wayland/record-panel.c:482, userland/desktop/wayland/record.c:1145, userland/desktop/wayland/record.c:1421
+# userland/desktop/wayland/record-panel.c:784, userland/desktop/wayland/record.c:1174, userland/desktop/wayland/record.c:1520
 msg	Screen recording is not available on this device yet.	L'enregistrement de l'écran n'est pas encore disponible sur cet appareil.
-# userland/desktop/wayland/record-panel.c:490, userland/desktop/wayland/record-panel.c:677
+# userland/desktop/wayland/record-panel.c:786, userland/desktop/wayland/record.c:1253
+msg	This window is too small to record.	Cette fenêtre est trop petite pour être enregistrée.
+# userland/desktop/wayland/record-panel.c:798, userland/desktop/wayland/record-panel.c:1026
 ctx	record	Start	Démarrer
-# userland/desktop/wayland/record-panel.c:543
+# userland/desktop/wayland/record-panel.c:880
 msg	Full resolution ({1} × {2})	Résolution complète ({1} × {2})
-# userland/desktop/wayland/record-panel.c:644
-msg	Record the Screen	Enregistrer l’écran
-# userland/desktop/wayland/record-panel.c:651
+# userland/desktop/wayland/record-panel.c:982, userland/desktop/wayland/status-panel.c:1178
+msg	Screen Recording	Enregistrement de l’écran
+# userland/desktop/wayland/record-panel.c:1000
 msg	System sound	Son du système
-# userland/desktop/wayland/record-panel.c:653
+# userland/desktop/wayland/record-panel.c:1002
 msg	Microphone	Microphone
-# userland/desktop/wayland/record.c:1138, userland/desktop/wayland/record.c:1145, userland/desktop/wayland/record.c:1182
+# userland/desktop/wayland/record-panel.c:1129
+ctx	record	Screen	Écran
+# userland/desktop/wayland/record-panel.c:1130
+ctx	record	Window	Fenêtre
+# userland/desktop/wayland/record-panel.c:1131
+ctx	record	Area	Zone
+# userland/desktop/wayland/record.c:1167, userland/desktop/wayland/record.c:1174, userland/desktop/wayland/record.c:1234
 msg	Recording not started	Enregistrement non démarré
-# userland/desktop/wayland/record.c:1723, userland/desktop/wayland/record.c:1816, userland/desktop/wayland/record.c:2003
+# userland/desktop/wayland/record.c:1244, userland/desktop/wayland/record.c:2362
+msg	The window was closed.	La fenêtre a été fermée.
+# userland/desktop/wayland/record.c:1904, userland/desktop/wayland/record.c:1997, userland/desktop/wayland/record.c:2188
 msg	The recording stopped.	L'enregistrement s'est arrêté.
-# userland/desktop/wayland/record.c:2004, userland/desktop/wayland/record.c:2092, userland/desktop/wayland/record.c:2120
+# userland/desktop/wayland/record.c:2189, userland/desktop/wayland/record.c:2277, userland/desktop/wayland/record.c:2305
 msg	Recording not saved	Enregistrement non sauvegardé
-# userland/desktop/wayland/record.c:2091
+# userland/desktop/wayland/record.c:2276
 msg	The file was deleted while it was recorded.	Le fichier a été supprimé pendant l'enregistrement.
-# userland/desktop/wayland/record.c:2098, userland/desktop/wayland/record.c:2101
+# userland/desktop/wayland/record.c:2283, userland/desktop/wayland/record.c:2286
 msg	The file was moved or renamed while it was recorded.	Le fichier a été déplacé ou renommé pendant l'enregistrement.
-# userland/desktop/wayland/record.c:2099, userland/desktop/wayland/record.c:2155
+# userland/desktop/wayland/record.c:2284, userland/desktop/wayland/record.c:2340
 msg	Recording saved	Enregistrement sauvegardé
-# userland/desktop/wayland/record.c:2102, userland/desktop/wayland/record.c:2137
+# userland/desktop/wayland/record.c:2287, userland/desktop/wayland/record.c:2322
 msg	The recording stopped	L'enregistrement s'est arrêté
-# userland/desktop/wayland/record.c:2111, userland/desktop/wayland/record.c:2173
+# userland/desktop/wayland/record.c:2296, userland/desktop/wayland/record.c:2358
 msg	The disk is almost full.	Le disque est presque plein.
-# userland/desktop/wayland/record.c:2132
+# userland/desktop/wayland/record.c:2317
 msg	The first {1} was saved.	Le début ({1}) a été enregistré.
-# userland/desktop/wayland/record.c:2148
+# userland/desktop/wayland/record.c:2333
 msg	The sound of this device is missing or incomplete.	Le son de cet appareil manque ou est incomplet.
-# userland/desktop/wayland/record.c:2152
+# userland/desktop/wayland/record.c:2337
 msg	The microphone is missing or incomplete.	Le son du microphone manque ou est incomplet.
-# userland/desktop/wayland/record.c:2165
+# userland/desktop/wayland/record.c:2350
 msg	The screen was locked.	L'écran a été verrouillé.
-# userland/desktop/wayland/record.c:2167
+# userland/desktop/wayland/record.c:2352
 msg	The computer went to sleep.	L'ordinateur s'est mis en veille.
-# userland/desktop/wayland/record.c:2169
+# userland/desktop/wayland/record.c:2354
 msg	The display changed.	L'affichage a changé.
-# userland/desktop/wayland/record.c:2171
+# userland/desktop/wayland/record.c:2356
 msg	The graphics device was reset.	Le périphérique graphique a été réinitialisé.
-# userland/desktop/wayland/record.c:2221
+# userland/desktop/wayland/record.c:2360
+msg	The window changed its size.	La taille de la fenêtre a changé.
+# userland/desktop/wayland/record.c:2414
 msg	The disk is almost full	Le disque est presque plein
-# userland/desktop/wayland/record.c:2221
+# userland/desktop/wayland/record.c:2414
 msg	The recording stops when 300 MB are left.	L'enregistrement s'arrêtera quand il restera 300 Mo.
-# userland/desktop/wayland/record.c:2310
+# userland/desktop/wayland/record.c:2503
 msg	The recording is not smooth	L'enregistrement n'est pas fluide
-# userland/desktop/wayland/record.c:2310
+# userland/desktop/wayland/record.c:2503
 msg	This device cannot keep up with the screen.	Cet appareil n'arrive pas à suivre l'écran.
-# userland/desktop/wayland/record.c:2322
+# userland/desktop/wayland/record.c:2515
 msg	Nothing was recorded.	Rien n'a été enregistré.
-# userland/desktop/wayland/record.c:2325, userland/desktop/wayland/screenshot.c:622
+# userland/desktop/wayland/record.c:2518, userland/desktop/wayland/screenshot.c:622
 msg	The disk is full.	Le disque est plein.
-# userland/desktop/wayland/record.c:2327, userland/desktop/wayland/screenshot.c:625
+# userland/desktop/wayland/record.c:2520, userland/desktop/wayland/screenshot.c:625
 msg	The disk is read-only.	Le disque est en lecture seule.
-# userland/desktop/wayland/record.c:2329, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
+# userland/desktop/wayland/record.c:2522, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
 msg	There is not enough memory.	Mémoire insuffisante.
-# userland/desktop/wayland/record.c:2331
+# userland/desktop/wayland/record.c:2524
 msg	The file reached the largest size this disk allows.	Le fichier a atteint la taille maximale permise par ce disque.
 # userland/desktop/wayland/screenshot.c:495
 msg	{1} A copy is in {2}.	{1} Une copie est dans {2}.
@@ -771,13 +783,13 @@ msg	The Pictures folder cannot be written to.	Impossible d'écrire dans Images.
 msg	Could not write the file ({1}).	Impossible d'écrire le fichier ({1}).
 # userland/desktop/wayland/screenshot.c:816, userland/desktop/wayland/screenshot.c:837, userland/desktop/wayland/screenshot.c:932
 msg	The screen could not be read.	L'écran n'a pas pu être lu.
-# userland/desktop/wayland/shell.c:4888
+# userland/desktop/wayland/shell.c:4920
 msg	Administrator: {1}	Administrateur : {1}
-# userland/desktop/wayland/shell.c:4894
+# userland/desktop/wayland/shell.c:4926
 msg	{1} (not responding)	{1} (ne répond pas)
-# userland/desktop/wayland/shell.c:9377
+# userland/desktop/wayland/shell.c:9564
 msg	No other windows	Aucune autre fenêtre
-# userland/desktop/wayland/shell.c:9384
+# userland/desktop/wayland/shell.c:9571
 msg	Swipe left or right to choose · Swipe down to open	Balayez à gauche ou à droite pour choisir · Balayez vers le bas pour ouvrir
 # userland/desktop/wayland/sleep.c:732
 msg	This computer cannot sleep.	Cet ordinateur ne peut pas se mettre en veille.
@@ -827,8 +839,6 @@ msg	Notifications	Notifications
 msg	The microphone is in use	Le microphone est utilisé
 # userland/desktop/wayland/status-panel.c:1172
 msg	The sound of this device is being recorded	Le son de cet appareil est enregistré
-# userland/desktop/wayland/status-panel.c:1178
-msg	Screen Recording	Enregistrement de l’écran
 # userland/desktop/wayland/status-panel.c:1182
 msg	Saving the recording…	Sauvegarde de l’enregistrement…
 # userland/desktop/wayland/status-panel.c:1185
@@ -849,3 +859,6 @@ msg	No sound output	Aucune sortie audio
 msg	Sound Settings...	Paramètres audio...
 # userland/desktop/wayland/volume.c:1700
 msg	Output	Sortie
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	Record the Screen	Enregistrer l’écran

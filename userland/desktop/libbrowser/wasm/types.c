@@ -16,11 +16,14 @@
  *
  * The types are in a hash table of chains, which only this file reaches, under
  * one mutex.  Nothing is ever taken out, and at most WASM_MAX_TYPES are kept.
+ * A second table, of chunks by number, gives the type of a number to any
+ * thread without the mutex.
  */
 
 #include "wasm/store.h"
 #include "base/base.h"
 #include "base/thread.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -28,6 +31,10 @@
 
 /* The chains the table begins with. */
 #define TYPES_BUCKETS_FIRST	256U
+
+/* The types of one chunk of the table by number, and the chunks the most numbers take. */
+#define TYPES_CHUNK		1024U
+#define TYPES_CHUNKS		(WASM_MAX_TYPES / TYPES_CHUNK + 1U)
 
 /* One type: its parameters' and results' bytes, and its number. */
 struct type_entry {
@@ -49,6 +56,14 @@ static struct wb_static_mutex types_lock = WB_STATIC_MUTEX_INIT;
 static struct type_entry **types_buckets;
 static size_t types_bucket_count;
 static uint32_t types_count;
+
+/*
+ * The type of each number, in chunks made as the numbers reach them.  A chunk
+ * and its entry are written under the mutex before the number is given, and a
+ * chunk never moves, so whoever has a number reads it without a lock: the
+ * chunk's address is stored with release and loaded with acquire.
+ */
+static struct wasm_function_type *types_chunks[TYPES_CHUNKS];
 
 /*
  * Reports the number of a function type: its parameters, then its results, in
@@ -94,6 +109,37 @@ wasm_type_number(
 
 	/* Succeeded, or what stopped the addition. */
 	return error;
+}
+
+/*
+ * Reports the type of a number that wasm_type_number gave.  Any thread may
+ * ask, without a lock.
+ *
+ * Returns 0 with the type, or EINVAL for a number no type has.
+ */
+int
+wasm_type_of(
+	uint32_t number,
+	struct wasm_function_type *type)
+{
+	const struct wasm_function_type *chunk;
+
+	/* The numbers begin at 1 and end with the most types there can be. */
+	if (number == 0U || number > WASM_MAX_TYPES)
+		return EINVAL;
+
+	/* The chunk of the number, which is there once the number was given. */
+	chunk = portable_atomic_load(&types_chunks[number / TYPES_CHUNK], PORTABLE_ACQUIRE);
+	if (chunk == NULL)
+		return EINVAL;
+
+	/* An entry without bytes is of no number given. */
+	if (chunk[number % TYPES_CHUNK].types == NULL)
+		return EINVAL;
+
+	/* Succeeded: the type of the number. */
+	*type = chunk[number % TYPES_CHUNK];
+	return 0;
 }
 
 /* Mixes the bytes of a type and the two counts into a hash. */
@@ -155,14 +201,26 @@ type_add(
 	uint32_t hash,
 	struct type_entry **added)
 {
+	struct wasm_function_type *chunk;
 	struct type_entry *entry;
 	size_t length;
 	size_t bucket;
+	size_t place;
 	int error;
 
 	/* The table holds no more. */
 	if (types_count >= WASM_MAX_TYPES)
 		return ENOMEM;
+
+	/* The chunk of the next number, made before the number is given. */
+	place = (size_t)(types_count + 1U) / TYPES_CHUNK;
+	chunk = types_chunks[place];
+	if (chunk == NULL) {
+		chunk = calloc(TYPES_CHUNK, sizeof(*chunk));
+		if (chunk == NULL)
+			return ENOMEM;
+		portable_atomic_store(&types_chunks[place], chunk, PORTABLE_RELEASE);
+	}
 
 	/* A chain for every type, more or less. */
 	if (types_count >= types_bucket_count) {
@@ -188,6 +246,11 @@ type_add(
 	bucket = hash % types_bucket_count;
 	entry->next = types_buckets[bucket];
 	types_buckets[bucket] = entry;
+
+	/* What the number means to readers that take no lock. */
+	chunk[entry->number % TYPES_CHUNK].types = entry->types;
+	chunk[entry->number % TYPES_CHUNK].parameters = parameters;
+	chunk[entry->number % TYPES_CHUNK].results = results;
 
 	/* Succeeded: the type has its number. */
 	*added = entry;

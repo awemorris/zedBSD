@@ -727,6 +727,7 @@ ph_input(
 	struct ph_window *phone,
 	const struct kl_window_event *event)
 {
+	struct kl_window_event axis;
 	unsigned pane_flags;
 	int redraw;
 	int taken;
@@ -814,7 +815,13 @@ ph_input(
 	case KL_WINDOW_AXIS:
 	case KL_WINDOW_AXIS_STOP:
 		/* The wheel glides; a touch pad's fingers hold the content, and it flies on when they lift. */
-		taken = kl_ui_axis(phone->ui, event);
+		/* A touch pad's distances are the window's pixels, which kl_ui takes in logical ones; a wheel's are as they were. */
+		axis = *event;
+		if (axis.axis_source == KL_AXIS_SOURCE_FINGER) {
+			axis.dx = ph_units(phone->scale, axis.dx);
+			axis.dy = ph_units(phone->scale, axis.dy);
+		}
+		taken = kl_ui_axis(phone->ui, &axis);
 		if (taken == KL_UI_AXIS_FLUNG)
 			ph_log("KINETIC fling source=finger");
 		break;

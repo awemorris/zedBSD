@@ -53,6 +53,11 @@
  * /usr/sbin/passkey checks both, and sessiond turns the PIN off after five
  * wrong ones until the password.
  *
+ * The password has a keypad too, on its letters, where it cannot be typed
+ * otherwise: under a touch screen without a keyboard, and after a finger
+ * (or any press without a keyboard) on the field, until a key is typed on a
+ * keyboard.
+ *
  * The screen is the blurred wallpaper with the time, large, and the date
  * above the middle (ws187-p001, lock-clock.c: sized by the output's
  * shorter side, clear of the card, on a portrait output too), a frosted
@@ -143,6 +148,10 @@
  */
 #define GREETER_STYLE_HEIGHT	40
 #define GREETER_STYLE_MARGIN	20
+
+/* The seat's capabilities (wl_seat's bits) the password's keypad looks at. */
+#define GREETER_SEAT_KEYBOARD	2U
+#define GREETER_SEAT_TOUCH	4U
 
 /* A PIN's fewest and most digits. */
 #define GREETER_PIN_MIN		4U
@@ -393,12 +402,14 @@ static unsigned greeter_submit_pending;
 static unsigned greeter_touch;
 
 /*
- * The security key's mode (lock-key.c, ws199-p001) and the PIN's keypad
- * under the field (lock-keypad.c): one of each, for the login screen or
- * the lock screen that shows.
+ * The security key's mode (lock-key.c) and the keypad under the field
+ * (lock-keypad.c): one of each, for the login screen or the lock screen
+ * that shows.  greeter_keypad_asked is set by a finger on the field, for the
+ * password's keypad where there is a keyboard, and cleared by a key.
  */
 static struct kwl_key_mode greeter_key;
 static struct kwl_keypad greeter_keypad;
+static unsigned greeter_keypad_asked;
 
 /*
  * The timers of the screen's waits: the lock screen's card left alone
@@ -493,7 +504,8 @@ static void greeter_styles_ask(struct kwl_server *server);
 static void greeter_styles_take(struct kwl_server *server);
 static void greeter_style_switch(struct kwl_server *server);
 static void greeter_erase(void);
-static int greeter_keypad_wanted(void);
+static int greeter_keypad_wanted(struct kwl_server *server);
+static void greeter_style_take(unsigned style);
 static void greeter_lock_tell(struct kwl_server *server);
 static int greeter_field_wanted(void);
 static void greeter_keypad_press(struct kwl_server *server, const struct greeter_layout *layout, unsigned index);
@@ -535,7 +547,7 @@ kwl_greeter_open(
 	/* A key already there is asked about once the screen runs (ws199-p001). */
 	kwl_key_reset(&greeter_key, 0U);
 	kwl_key_listen(&greeter_key);
-	kwl_keypad_reset(&greeter_keypad, 0U);
+	greeter_keypad_asked = 0U;
 
 	/* sessiond's answers are read without waiting for them. */
 	flags = fcntl(server->auth_fd, F_GETFL);
@@ -594,7 +606,7 @@ kwl_lock(
 	/* Whether the user's PIN can unlock it: sessiond is asked; no key is listened to before the card (ws199-p001). */
 	greeter_styles_reset();
 	kwl_key_reset(&greeter_key, 1U);
-	kwl_keypad_reset(&greeter_keypad, 0U);
+	greeter_keypad_asked = 0U;
 
 	/* The screen shows: its layout is logged once (greeter_keypad_log, greeter_places_log). */
 	greeter_keypad_logged = GREETER_KEYPAD_UNSAID;
@@ -853,6 +865,11 @@ kwl_greeter_button(
 	case GREETER_HIT_USER:
 		greeter_select(server, user);
 		break;
+	case GREETER_HIT_FIELD:
+		/* A finger (which hides the pointer), or any press without a keyboard, asks for the password's keypad. */
+		if (server->pointer_unmoved || (server->capabilities & GREETER_SEAT_KEYBOARD) == 0U)
+			greeter_keypad_asked = 1U;
+		break;
 	case GREETER_HIT_LOGIN:
 		greeter_submit(server);
 		break;
@@ -906,6 +923,9 @@ kwl_greeter_key(
 	held = kwl_sleep_keys_held_now(server);
 	if (held)
 		return 1;
+
+	/* The keyboard is used: the password's keypad a finger asked for goes. */
+	greeter_keypad_asked = 0U;
 
 	/*
 	 * A lock screen before its card: a key that does more than modify
@@ -1356,9 +1376,9 @@ greeter_layout(
 		link_margin = GREETER_STYLE_MARGIN;
 	}
 
-	/* The PIN's keypad just under the field, while the field takes a PIN (ws199-p001): the card grows downwards for it too. */
+	/* The keypad just under the field, while the field is typed on it: the card grows downwards for it too. */
 	keypad_height = 0;
-	wanted = greeter_keypad_wanted();
+	wanted = greeter_keypad_wanted(server);
 	if (wanted)
 		keypad_height = kwl_keypad_height() + 8;
 
@@ -2800,7 +2820,7 @@ greeter_refused(
 		greeter_styles &= ~KL_BACKEND_STYLE_PIN;
 		if (greeter_styles == 0U)
 			greeter_styles = KL_BACKEND_STYLE_PASSWORD;
-		greeter_style = greeter_first_style();
+		greeter_style_take(greeter_first_style());
 
 		/* The password turned off (WS200): another way. */
 		if (greeter_style != KL_BACKEND_STYLE_PASSWORD)
@@ -2889,10 +2909,21 @@ greeter_styles_reset(
 	void)
 {
 	greeter_styles = KL_BACKEND_STYLE_PASSWORD;
-	greeter_style = KL_BACKEND_STYLE_PASSWORD;
+	greeter_style_take(KL_BACKEND_STYLE_PASSWORD);
 	greeter_style_chosen = 0U;
 	greeter_styles_wanted = 1U;
 	greeter_submit_pending = 0U;
+}
+
+/* Makes the field take a style, its keypad starting on the letters for the password and on the digits otherwise. */
+static void
+greeter_style_take(
+	unsigned style)
+{
+	greeter_style = style;
+	kwl_keypad_reset(&greeter_keypad, 0U);
+	if (style == KL_BACKEND_STYLE_PASSWORD)
+		greeter_keypad.face = KWL_KEYPAD_FACE_LETTERS;
 }
 
 /* Asks sessiond the selected user's styles (the session's own on the lock screen). */
@@ -2948,7 +2979,7 @@ greeter_styles_take(
 	/* A style no longer offered gives way to the first one offered, and what was typed for it goes. */
 	if ((greeter_styles & greeter_style) == 0U) {
 		greeter_erase();
-		greeter_style = greeter_first_style();
+		greeter_style_take(greeter_first_style());
 	}
 
 	/* No PIN: the password (or the key the user chose). */
@@ -3085,12 +3116,11 @@ greeter_style_choose(
 	if (style == greeter_style)
 		return;
 
-	/* The style, chosen by the user, with nothing typed; the PIN's keypad on its digits. */
-	greeter_style = style;
+	/* The style, chosen by the user, with nothing typed; its keypad on its first face. */
+	greeter_style_take(style);
 	greeter_style_chosen = 1U;
 	greeter_erase();
 	greeter_message[0] = '\0';
-	kwl_keypad_reset(&greeter_keypad, 0U);
 	server->dirty = 1;
 
 	/* Another style than the key's leaves the key's mode (ws199-p001). */
@@ -3209,12 +3239,13 @@ greeter_key_refused(
 }
 
 /*
- * Tells whether the PIN's keypad shows under the field (ws199-p001
- * section 3.8): while the field takes the PIN or a security key's PIN,
- * and nothing is awaited or starting.
+ * Tells whether the keypad shows under the field: while the field takes the
+ * PIN or a security key's PIN, and while it takes the password where a
+ * keyboard is not what types it, and nothing is starting or ending.
  */
 static int
-greeter_keypad_wanted(void)
+greeter_keypad_wanted(
+	struct kwl_server *server)
 {
 	int field;
 
@@ -3231,7 +3262,15 @@ greeter_keypad_wanted(void)
 	if (greeter_style == KL_BACKEND_STYLE_PIN || greeter_style == KL_BACKEND_STYLE_KEY)
 		return 1;
 
-	/* The password: the keyboard. */
+	/* The password: a finger on the field asked for it. */
+	if (greeter_keypad_asked)
+		return 1;
+
+	/* Or there is a touch screen and no keyboard. */
+	if ((server->capabilities & (GREETER_SEAT_KEYBOARD | GREETER_SEAT_TOUCH)) == GREETER_SEAT_TOUCH)
+		return 1;
+
+	/* The keyboard types it. */
 	return 0;
 }
 
@@ -3420,7 +3459,7 @@ greeter_key_owner_taken(
 		break;
 	case KWL_KEY_LEAVE:
 		/* The key went: the password again, with nothing typed. */
-		greeter_style = KL_BACKEND_STYLE_PASSWORD;
+		greeter_style_take(KL_BACKEND_STYLE_PASSWORD);
 		greeter_erase();
 		greeter_message[0] = '\0';
 		break;
@@ -3448,11 +3487,10 @@ greeter_key_enter(
 
 	/* The key's style, with nothing typed. */
 	greeter_styles |= KL_BACKEND_STYLE_KEY;
-	greeter_style = KL_BACKEND_STYLE_KEY;
+	greeter_style_take(KL_BACKEND_STYLE_KEY);
 	greeter_style_chosen = 1U;
 	greeter_erase();
 	greeter_message[0] = '\0';
-	kwl_keypad_reset(&greeter_keypad, 0U);
 	server->dirty = 1;
 
 	/* The touch alone, or the lock's check: sent at once (after the styles, when they are asked). */

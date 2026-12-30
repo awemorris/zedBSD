@@ -16,8 +16,9 @@
  * recording's own and urgent ones; one on the screen when the recording
  * begins goes to the log too; none is shown again after the recording.  A
  * body's line end that fits breaks the card's lines there; a later line end
- * is a space on the second line.  A text is 8 wide a character, so on a
- * card 640 wide the body has 544.
+ * is a space on the second line.  A window's recording keeps none off the
+ * screen.  A text is 8 wide a character, so on a card 640 wide the body has
+ * 544.
  *
  * Built and run by tests/wayland-notify-record-host-test.sh.
  */
@@ -41,6 +42,8 @@ static unsigned logged_arrivals;
 static uint64_t clock_ms;
 static int recording;
 static uint32_t own_id;
+static struct kwl_object *recorded_window;
+static struct kwl_object window_stand_in;
 
 /* The last two lines of a card's body drawn. */
 static char drawn[4][600];
@@ -117,6 +120,12 @@ kwl_record_notice(
 	uint32_t id)
 {
 	return id != 0U && id == own_id;
+}
+
+struct kwl_object *
+kwl_record_window_shown(void)
+{
+	return recorded_window;
 }
 
 struct kwl_object *
@@ -406,6 +415,15 @@ check_recording(void)
 	expect(shown_id() == first && popup.flow.current.id == first, "own shown");
 	tick();
 	expect(shown_id() == first && !logged(first) && !logged(second), "own stays, the other waits");
+
+	/* A window's recording shows them all: they are not in its pictures. */
+	reset();
+	recording = 1;
+	recorded_window = &window_stand_in;
+	first = post("Mail", "New message", 0U);
+	tick();
+	expect(shown_id() == first && popup.flow.current.id == first && !logged(first), "shown while a window is recorded");
+	recorded_window = NULL;
 }
 
 /* The card's two lines of a body with line ends. */

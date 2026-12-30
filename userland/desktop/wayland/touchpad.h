@@ -208,6 +208,8 @@ struct kwl_touchpad {
 	uint64_t last_frame_ms;
 	int32_t natural_scroll;
 	int32_t acceleration;
+	/* The user's speed of the two fingers' scrolling, a percentage of the distance (25 to 300). */
+	int32_t scroll_speed;
 	/*
 	 * The gestures: the pad's least and largest places in
 	 * units (the largest 0 while they are not known: no edge then), the edges a finger of a two-finger touch
@@ -240,7 +242,7 @@ struct kwl_touchpad {
 void kwl_touchpad_init(struct kwl_touchpad *pad, int32_t resolution_x, int32_t resolution_y);
 void kwl_touchpad_set_size(struct kwl_touchpad *pad, int32_t x_max, int32_t y_max);
 void kwl_touchpad_set_range(struct kwl_touchpad *pad, int32_t x_min, int32_t x_max, int32_t y_min, int32_t y_max);
-void kwl_touchpad_set_feel(struct kwl_touchpad *pad, int32_t acceleration, int32_t natural);
+void kwl_touchpad_set_feel(struct kwl_touchpad *pad, int32_t acceleration, int32_t natural, int32_t scroll_speed);
 void kwl_touchpad_set_down(struct kwl_touchpad *pad, int32_t on);
 void kwl_touchpad_event(struct kwl_touchpad *pad, uint16_t type, uint16_t code, int32_t value);
 void kwl_touchpad_frame(struct kwl_touchpad *pad, uint64_t now_ms, struct kwl_touchpad_actions *actions);

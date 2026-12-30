@@ -71,7 +71,8 @@
  * from the top-right corner Notes (corner.c, also over Home), from the
  * bottom edge App Home, from the top edge Wiseview.  App Home and Wiseview
  * do not lead to each other: on either, the swipe to the other does nothing
- * (edge_swipe_dead).  Each counts only when it starts in its corner or edge,
+ * (edge_swipe_dead), but the touch pad's closes the screen it starts on
+ * (edge_swipe_close).  Each counts only when it starts in its corner or edge,
  * so a stroke that starts inside a window never becomes one.  They work over a
  * fullscreen window too (kwl_glass_edge_button), except that there the
  * bottom edge's swipe takes the window back to a window instead of opening
@@ -561,7 +562,7 @@ static int display_move_key(struct kwl_server *server, uint32_t key, uint32_t st
 static int desktop_alt_shift_key(struct kwl_server *server, uint32_t key, uint32_t state);
 static void wiseview_open_key(struct kwl_server *server);
 static void wiseview_key(struct kwl_server *server, uint32_t key, uint32_t state);
-static void wiseview_close_key(struct kwl_server *server);
+static void wiseview_close(struct kwl_server *server, const char *via);
 static unsigned wiseview_windows(struct kwl_server *server, struct kwl_object **windows, unsigned capacity);
 static void wiseview_layout(struct kwl_server *server, struct kwl_object **windows, unsigned count, struct shell_rect *tiles);
 static void draw_wiseview(struct kwl_server *server, struct kwl_list *command, struct kwl_object **stacked, unsigned stacked_count, float progress, VkDescriptorSet ground, int crossfaded);
@@ -577,6 +578,7 @@ static void wiseview_log(struct kwl_server *server);
 static void wiseview_pill(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, int32_t width, int32_t height, float opacity);
 static int home_edge_press(struct kwl_server *server, uint32_t button, uint32_t state);
 static int edge_swipe_dead(struct kwl_server *server, unsigned edge);
+static void edge_swipe_close(struct kwl_server *server, uint32_t gesture);
 static int edge_dead_button(struct kwl_server *server, uint32_t button, uint32_t state);
 static int edge_dead_motion(struct kwl_server *server);
 static int band_button(struct kwl_server *server, uint32_t button, uint32_t state, int replays);
@@ -1937,6 +1939,20 @@ kwl_glass_raise(
 {
 	/* The same as a press on the window. */
 	window_raise(server, surface);
+}
+
+/* Closes Wiseview when it shows or is opening, with its usual fade. */
+void
+kwl_glass_close_wiseview(
+	struct kwl_server *server)
+{
+	int showing;
+
+	/* Closed, or already closing. */
+	showing = wiseview_showing(server);
+	if (!showing)
+		return;
+	wiseview_close(server, "record");
 }
 
 /*
@@ -8542,7 +8558,7 @@ kwl_glass_covers(
 	return covers;
 }
 
-/* Tells whether the swipe in from an edge (KWL_EDGE_TOP_BAND or KWL_EDGE_BOTTOM_STRIP) does nothing now (the rule is edge.c's). */
+/* Tells whether the swipe in from an edge (KWL_EDGE_TOP_BAND or KWL_EDGE_BOTTOM_STRIP) does not open its screen now (the rule is edge.c's). */
 static int
 edge_swipe_dead(
 	struct kwl_server *server,
@@ -8555,6 +8571,36 @@ edge_swipe_dead(
 	covers = kwl_glass_covers(server);
 	dead = kwl_edge_swipe_dead(edge, covers);
 	return dead;
+}
+
+/*
+ * Closes the screen a touch pad's dead swipe begins on, with the screen's
+ * usual fade: App Home for two fingers down from the top edge (TOP2),
+ * Wiseview for two fingers up from the bottom edge (BOTTOM2).  A screen
+ * already closing goes on as it is, and one that a finger or a button holds
+ * stays with it.
+ */
+static void
+edge_swipe_close(
+	struct kwl_server *server,
+	uint32_t gesture)
+{
+	int showing;
+
+	/* A press or a drag under way keeps the screen. */
+	if (server->buttons_down != 0U)
+		return;
+
+	/* App Home, unless it is closing already (home.c). */
+	if (gesture == KWL_TOUCHPAD_GESTURE_TOP2) {
+		kwl_home_dismiss(server, "pad-top");
+		return;
+	}
+
+	/* Wiseview, likewise. */
+	showing = wiseview_showing(server);
+	if (showing)
+		wiseview_close(server, "pad-bottom");
 }
 
 /*
@@ -9049,13 +9095,13 @@ wiseview_key(
 
 	/* Esc closes Wiseview where it is. */
 	if (key == KEY_ESC) {
-		wiseview_close_key(server);
+		wiseview_close(server, "key");
 		return;
 	}
 
 	/* So does Super+Tab again. */
 	if (key == KEY_TAB && (server->modifiers & MODIFIER_SUPER) != 0U) {
-		wiseview_close_key(server);
+		wiseview_close(server, "key");
 		return;
 	}
 
@@ -9101,7 +9147,7 @@ wiseview_choose(
 	/* Without a current window there is nothing to come back to: Wiseview only closes. */
 	surface = server->wiseview_current;
 	if (surface == NULL || surface->dead || !surface->mapped) {
-		wiseview_close_key(server);
+		wiseview_close(server, "key");
 		return;
 	}
 
@@ -9150,10 +9196,11 @@ wiseview_move(
 	printf("KWL WISEVIEW current surface=%u\n", windows[position]->id);
 }
 
-/* Closes Wiseview from the keyboard, from wherever it is on its way. */
+/* Closes Wiseview for a key or the touch pad, from wherever it is on its way. */
 static void
-wiseview_close_key(
-	struct kwl_server *server)
+wiseview_close(
+	struct kwl_server *server,
+	const char *via)
 {
 	float progress;
 
@@ -9162,7 +9209,7 @@ wiseview_close_key(
 	server->wiseview_gesture = 0;
 
 	/* Wiseview settles closed. */
-	printf("KWL WISEVIEW close key at_ms=%llu\n", (unsigned long long)kwl_milliseconds());
+	printf("KWL WISEVIEW close %s at_ms=%llu\n", via, (unsigned long long)kwl_milliseconds());
 	kwl_transition_request(server, "wiseview-close");
 	wiseview_settle(server, progress, 0.0f);
 }
@@ -10488,7 +10535,8 @@ kwl_glass_pad_scroll(
  * up from the bottom edge: those do nothing on Home now, as the touch
  * screen's swipe up there).  App Home and Wiseview do not lead to each
  * other: on App Home two fingers down from the top edge, and on Wiseview two
- * fingers up from the bottom edge, do nothing (edge_swipe_dead).  A tap of
+ * fingers up from the bottom edge, close the screen they are on with its
+ * usual fade as they begin, and nothing more (edge_swipe_close).  A tap of
  * three fingers shows the switcher.  Nothing else starts over the login and
  * lock screens, a fullscreen window, App Home, an open Wiseview or another
  * swipe.
@@ -10585,7 +10633,8 @@ kwl_glass_gesture(
 	 */
 	home = kwl_home_progress(server);
 	if (gesture == KWL_TOUCHPAD_GESTURE_DOWN2) {
-		if (home > 0.0f || server->home_to > 0.0f)
+		/* One that begins while Home closes leaves it closing. */
+		if (server->home_to > 0.0f)
 			kwl_home_pad(server, phase, travel_um, speed);
 		return;
 	}
@@ -10593,14 +10642,16 @@ kwl_glass_gesture(
 	    (home > 0.0f || server->home_to > 0.0f))
 		return;
 
-	/* App Home and Wiseview do not lead to each other: the swipe from the one to the other does nothing, to its end. */
+	/* App Home and Wiseview do not lead to each other: the swipe from the one to the other closes the one, and does nothing more to its end. */
 	dead = 0;
 	if (gesture == KWL_TOUCHPAD_GESTURE_TOP2)
 		dead = edge_swipe_dead(server, KWL_EDGE_TOP_BAND);
 	if (gesture == KWL_TOUCHPAD_GESTURE_BOTTOM2)
 		dead = edge_swipe_dead(server, KWL_EDGE_BOTTOM_STRIP);
-	if (dead)
+	if (dead) {
+		edge_swipe_close(server, gesture);
 		return;
+	}
 
 	/* While Wiseview shows, an edge's swipe of two fingers is a swipe of its tiles (from the top edge down chooses). */
 	if (phase == KWL_TOUCHPAD_PHASE_BEGIN) {

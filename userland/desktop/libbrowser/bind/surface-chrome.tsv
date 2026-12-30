@@ -1607,6 +1607,7 @@ I	SpeechSynthesisUtterance	EventTarget	0	new
 I	SpeechSynthesisVoice	Object	0	illegal
 I	AudioBuffer	Object	1	new
 I	AudioBufferSourceNode	AudioScheduledSourceNode	1	new
+I	AudioContext	BaseAudioContext	0	new
 I	AudioDestinationNode	AudioNode	0	illegal
 I	AudioNode	EventTarget	0	illegal
 I	AudioParam	Object	0	illegal
@@ -1614,6 +1615,7 @@ I	AudioScheduledSourceNode	AudioNode	0	illegal
 I	BaseAudioContext	EventTarget	0	illegal
 I	ConstantSourceNode	AudioScheduledSourceNode	1	new
 I	GainNode	AudioNode	1	new
+I	OfflineAudioCompletionEvent	Event	2	new
 I	OfflineAudioContext	BaseAudioContext	1	new
 I	OscillatorNode	AudioScheduledSourceNode	1	new
 I	PeriodicWave	Object	1	new
@@ -3888,6 +3890,21 @@ P	AudioBufferSourceNode	loopStart	attr-rw	-	double
 P	AudioBufferSourceNode	loopEnd	attr-rw	-	double
 P	AudioBufferSourceNode	start	op	0	-
 P	AudioBufferSourceNode	constructor	op	1	-
+P	AudioContext	baseLatency	attr	-	double
+P	AudioContext	outputLatency	attr	-	double
+P	AudioContext	onerror	attr-rw	-	EventHandler
+P	AudioContext	close	op	0	-
+P	AudioContext	createMediaElementSource	op	1	-
+P	AudioContext	createMediaStreamDestination	op	0	-
+P	AudioContext	createMediaStreamSource	op	1	-
+P	AudioContext	getOutputTimestamp	op	0	-
+P	AudioContext	resume	op	0	-
+P	AudioContext	suspend	op	0	-
+P	AudioContext	playbackStats	attr	-	AudioPlaybackStats
+P	AudioContext	constructor	op	0	-
+P	AudioContext	sinkId	attr	-	(DOMString or AudioSinkInfo)
+P	AudioContext	onsinkchange	attr-rw	-	EventHandler
+P	AudioContext	setSinkId	op	1	-
 P	AudioDestinationNode	maxChannelCount	attr	-	unsigned long
 P	AudioDestinationNode	constructor	op	0	-
 P	AudioNode	context	attr	-	BaseAudioContext
@@ -3948,6 +3965,8 @@ P	ConstantSourceNode	offset	attr	-	AudioParam
 P	ConstantSourceNode	constructor	op	1	-
 P	GainNode	gain	attr	-	AudioParam
 P	GainNode	constructor	op	1	-
+P	OfflineAudioCompletionEvent	renderedBuffer	attr	-	AudioBuffer
+P	OfflineAudioCompletionEvent	constructor	op	2	-
 P	OfflineAudioContext	oncomplete	attr-rw	-	EventHandler
 P	OfflineAudioContext	length	attr	-	unsigned long
 P	OfflineAudioContext	resume	op	0	-

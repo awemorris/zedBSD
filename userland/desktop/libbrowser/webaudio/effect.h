@@ -9,8 +9,9 @@
  * The nodes of Web Audio that shape what goes through them: the delay, which
  * sounds on after its input stops (delay.c), the nodes that move channels,
  * the channel splitter, the channel merger and the stereo panner
- * (channel.c), the biquad filter (biquad.c) and the analyser, which keeps
- * the latest sound to measure (analyser.c).
+ * (channel.c), the biquad filter (biquad.c), the wave shaper, which puts
+ * each sample through a curve (shaper.c), and the analyser, which keeps the
+ * latest sound to measure (analyser.c).
  */
 
 #ifndef KEILAND_BROWSER_WEBAUDIO_EFFECT_H
@@ -42,6 +43,17 @@ void webaudio_biquad_set_type(struct webaudio_node *node, enum webaudio_filter t
 
 /* A biquad's magnitude and phase at each frequency in hertz, by its parameters' values now; NaN outside 0 to half the rate. */
 void webaudio_biquad_response(struct webaudio_node *node, const float *frequency, float *magnitude, float *phase, uint32_t count);
+
+extern const struct webaudio_kind webaudio_kind_shaper;
+
+/*
+ * A wave shaper's curve is copied: at least 2 points, or NULL for none, when
+ * the input goes on as it is.  times is how many times the rate the curve is
+ * applied at: 1, 2 or 4.  Both give 0, ERANGE, ENOMEM, or EINVAL for another
+ * kind of node.
+ */
+int webaudio_shaper_set_curve(struct webaudio_node *node, const float *curve, uint32_t count);
+int webaudio_shaper_set_oversample(struct webaudio_node *node, unsigned times);
 
 extern const struct webaudio_kind webaudio_kind_analyser;
 

@@ -389,9 +389,9 @@ window_event(
 }
 
 /*
- * Turns the wheel's or a touch pad's scrolling into whole pixels of the
- * window's (the fraction kept for the next), and the fingers' lift into
- * SE_EVENT_AXIS_STOP.
+ * Turns the wheel's scrolling into whole units (the fraction kept for the
+ * next), a touch pad's fingers' scrolling into the distance they moved (in
+ * units, with its fraction), and the fingers' lift into SE_EVENT_AXIS_STOP.
  */
 static void
 window_axis(
@@ -419,7 +419,25 @@ window_axis(
 	if (event->axis_source == KL_AXIS_SOURCE_FINGER)
 		source = SE_SOURCE_FINGER;
 
-	/* Only the vertical axis scrolls the window; its distance in the window's units, its fraction kept. */
+	/*
+	 * A touch pad's fingers scroll as far as they moved, in the window's
+	 * units.  A move across is nothing for the window; fingers that have not
+	 * moved (nothing on either axis) are kept, for they stop a flight.
+	 */
+	if (source == SE_SOURCE_FINGER) {
+		if (event->dy == 0.0 && event->dx != 0.0)
+			return;
+		input = se_window_push(window, SE_EVENT_AXIS);
+		if (input == NULL)
+			return;
+		input->distance = event->dy * (double)KL_SCALE_BASE / (double)window->scale;
+		input->scroll = (int)input->distance;
+		input->source = source;
+		input->axis_ms = (uint32_t)(event->time_us / 1000U);
+		return;
+	}
+
+	/* Only the vertical axis scrolls the window; the wheel's distance in the window's units, its fraction kept. */
 	if (event->dy == 0.0)
 		return;
 	distance = event->dy * WINDOW_SCROLL_SCALE / WINDOW_KL_SCROLL_SCALE * (double)KL_SCALE_BASE / (double)window->scale + window->axis_remainder;

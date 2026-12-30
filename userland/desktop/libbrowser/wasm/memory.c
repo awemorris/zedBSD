@@ -170,6 +170,22 @@ wasm_memory_block_release(
 	free(block);
 }
 
+/* Reports the body of the memory an object a script sees shows, or NULL. */
+struct wasm_memory *
+wasm_memory_of_object(
+	vm_value value)
+{
+	struct vm_native *native;
+
+	/* The body of the object, when it is of the class. */
+	native = vm_native_of(value, &memory_class);
+	if (native == NULL)
+		return NULL;
+
+	/* It is the body. */
+	return (struct wasm_memory *)(void *)native;
+}
+
 /* Reports the memory body a value is, or NULL. */
 struct wasm_memory *
 wasm_memory_of(

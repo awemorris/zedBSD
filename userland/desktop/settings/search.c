@@ -91,6 +91,7 @@ static const struct search_setting search_settings[] = {
 	{ SE_PAGE_TOUCHPAD, "Touchpad speed", "speed pointer cursor touchpad trackpad fast slow" },
 	{ SE_PAGE_TOUCHPAD, "Touchpad acceleration", "acceleration accel touchpad trackpad" },
 	{ SE_PAGE_TOUCHPAD, "Touchpad scrolling", "natural scroll two fingers direction touchpad" },
+	{ SE_PAGE_TOUCHPAD, "Scroll speed", "scroll speed fast slow two fingers touchpad trackpad" },
 	{ SE_PAGE_KEYBOARD, "Key repeat rate", "repeat rate keys held" },
 	{ SE_PAGE_KEYBOARD, "Delay before repeat", "delay repeat keys held" },
 	{ SE_PAGE_SOUND, "Sound service", "audio sound service audiod output" },

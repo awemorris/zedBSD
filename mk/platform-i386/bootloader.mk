@@ -193,7 +193,8 @@ $(BUILD)/bootloader/bootzbsd.o: $(BIOS_LOADER)/bootzbsd.S \
 				bootloader/include/boot-parameter-handoff.h \
 				bootloader/include/boot-parameter-record.inc \
 				bootloader/uefi/zedbsd-config.h \
-				include/kern/boot.h
+				include/kern/boot.h \
+				include/kern/boot-parameters.def
 	@mkdir -p $(dir $@)
 	$(CC) -m32 -I. -x assembler-with-cpp -c $< -o $@
 

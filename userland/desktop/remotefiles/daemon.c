@@ -19,6 +19,7 @@
 #include "userland/desktop/libonline/control.h"
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/remotefiles/children.h"
+#include "userland/desktop/remotefiles/requests.h"
 #include "userland/desktop/remotefiles/servers.h"
 #include "userland/desktop/remotefiles/wire.h"
 
@@ -79,13 +80,13 @@
 struct daemon_state {
 	struct ol_control_server *control;
 	struct rf_children *children;
+	struct rf_requests *requests;
 	struct rf_servers servers;
 	struct wl_display *display;	/* NULL: no notifications and no news of the network */
 	struct kl_system *system;
 	char directory[PATH_MAX];	/* ~/.local/share/keiland/remote */
 	char held[PATH_MAX];		/* the marker that has the compositor keep the parent */
-	char *status;			/* the status as the watchers get it */
-	size_t status_length;
+	char config[PATH_MAX];		/* the file of the list */
 	int lock;			/* held while the parent runs */
 	int connected;			/* the network, as last told */
 	int ending;			/* DAEMON_* */
@@ -110,7 +111,6 @@ static void daemon_drop_display(struct daemon_state *state);
 static void daemon_start_automatic(struct daemon_state *state);
 static void daemon_forget_left(struct daemon_state *state);
 static int daemon_left_busy(struct daemon_state *state, const char *id);
-static int daemon_left_unsent(struct daemon_state *state, const char *id);
 static void daemon_hold(struct daemon_state *state);
 static void daemon_release(struct daemon_state *state);
 static int daemon_loop(struct daemon_state *state, int signal_read);
@@ -119,9 +119,12 @@ static void daemon_watch_network(struct daemon_state *state);
 static void daemon_tell_network(struct daemon_state *state);
 static int daemon_idle(struct daemon_state *state, int64_t now_ms, int64_t *wake_ms);
 static void daemon_read_signals(struct daemon_state *state, int signal_read, int64_t now_ms);
-static void daemon_requests(struct daemon_state *state);
 static void daemon_child_changed(void *context, const char *id);
+static void daemon_child_question(void *context, const char *id, struct mj_value *body);
+static void daemon_child_question_gone(void *context, const char *id, uint32_t number);
 static void daemon_child_result(void *context, const char *id, uint64_t token, struct mj_value *body);
+static void daemon_notify(void *context, const char *title, const char *body);
+static void daemon_requests_hold(void *context);
 static int64_t daemon_clock_ms(clockid_t clock);
 
 /*
@@ -159,6 +162,7 @@ rf_daemon_main(
 	/* What is left of the children is killed, then everything is let go of. */
 	daemon_signal_fd = -1;
 	rf_children_close(state->children);
+	rf_requests_close(state->requests);
 	ol_control_server_close(state->control);
 	daemon_drop_display(state);
 	if (signal_pipe[0] >= 0)
@@ -167,7 +171,6 @@ rf_daemon_main(
 		(void)close(signal_pipe[1]);
 	if (state->lock >= 0)
 		(void)close(state->lock);
-	free(state->status);
 	free(state);
 
 	/* The exit status. */
@@ -182,10 +185,10 @@ daemon_start(
 	int signal_pipe[2])
 {
 	struct rf_children_calls calls;
-	struct ol_status_account none;
+	struct rf_requests_calls request_calls;
+	struct rf_requests_sources sources;
 	struct sockaddr_un address;
 	struct sigaction action;
-	char config[PATH_MAX];
 	char socket_path[PATH_MAX];
 	char boot[33];
 	const char *home;
@@ -234,23 +237,34 @@ daemon_start(
 		return 78;
 
 	/* The list of servers; a broken one connects nothing. */
-	written = snprintf(config, sizeof(config), "%s/.config/keiland/remote-servers.json", home);
-	if (written < 0 || (size_t)written >= sizeof(config))
+	written = snprintf(state->config, sizeof(state->config), "%s/.config/keiland/remote-servers.json", home);
+	if (written < 0 || (size_t)written >= sizeof(state->config))
 		return 78;
-	(void)rf_servers_load(config, &state->servers);
+	(void)rf_servers_load(state->config, &state->servers);
 
 	/* The keeper of the children. */
 	memset(&calls, 0, sizeof(calls));
 	calls.changed = daemon_child_changed;
+	calls.question = daemon_child_question;
+	calls.question_gone = daemon_child_question_gone;
 	calls.result = daemon_child_result;
 	calls.context = state;
 	error = rf_children_open(program, state->directory, boot, &calls, &state->children);
 	if (error != 0)
 		return 78;
 
-	/* The status the watchers get before anything else is told. */
-	memset(&none, 0, sizeof(none));
-	error = ol_status_to_json("remote", &none, 0U, &state->status, &state->status_length);
+	/* The requests of the control socket, which build the status the watchers get first. */
+	memset(&sources, 0, sizeof(sources));
+	sources.control = state->control;
+	sources.children = state->children;
+	sources.servers = &state->servers;
+	sources.config = state->config;
+	sources.directory = state->directory;
+	memset(&request_calls, 0, sizeof(request_calls));
+	request_calls.notify = daemon_notify;
+	request_calls.hold = daemon_requests_hold;
+	request_calls.context = state;
+	error = rf_requests_open(&sources, &request_calls, &state->requests);
 	if (error != 0)
 		return 78;
 
@@ -493,7 +507,7 @@ daemon_forget_left(
 	DIR *folder;
 	int fine;
 	int held;
-	int unsent;
+	unsigned unsent;
 
 	/* Without the list every folder would look left over. */
 	if (state->servers.broken != 0)
@@ -516,9 +530,9 @@ daemon_forget_left(
 		held = daemon_left_busy(state, found->d_name);
 		if (held != 0)
 			continue;
-		unsent = daemon_left_unsent(state, found->d_name);
-		if (unsent != 0) {
-			(void)fprintf(stderr, "remotefilesd: kept the unsent changes of a removed server in %s/%s\n", state->directory, found->d_name);
+		unsent = rf_requests_unsent(state->directory, found->d_name);
+		if (unsent != 0U) {
+			rf_requests_left(state->requests, found->d_name);
 			continue;
 		}
 
@@ -558,46 +572,6 @@ daemon_left_busy(
 
 	/* Held, or not. */
 	return status != 0;
-}
-
-/* Tells whether a folder may hold changes that were not sent: its edit/ has anything, or cannot be read. */
-static int
-daemon_left_unsent(
-	struct daemon_state *state,
-	const char *id)
-{
-	char path[PATH_MAX];
-	struct dirent *found;
-	DIR *folder;
-	int written;
-	int unsent;
-	int dot;
-	int dots;
-
-	/* The place of what was written and not sent. */
-	written = snprintf(path, sizeof(path), "%s/%s/edit", state->directory, id);
-	if (written < 0 || (size_t)written >= sizeof(path))
-		return 1;
-	folder = opendir(path);
-	if (folder == NULL)
-		return errno != ENOENT && errno != ENOTDIR;
-
-	/* Any file in it counts. */
-	unsent = 0;
-	for (;;) {
-		found = readdir(folder);
-		if (found == NULL)
-			break;
-		dot = strcmp(found->d_name, ".");
-		dots = strcmp(found->d_name, "..");
-		if (dot != 0 && dots != 0)
-			unsent = 1;
-	}
-
-	(void)closedir(folder);
-
-	/* 1 when something is there. */
-	return unsent;
 }
 
 /* Makes the marker that has the compositor keep the parent. */
@@ -642,6 +616,8 @@ daemon_loop(
 	int ready;
 	int ended;
 	int error;
+	const char *status;
+	size_t status_length;
 
 	/* Nothing has been polled yet. */
 	child_first = 0U;
@@ -675,7 +651,8 @@ daemon_loop(
 		}
 
 		/* The watchers learn of changes. */
-		(void)ol_control_server_flush_watches(state->control, now_ms, state->status, state->status_length);
+		status = rf_requests_status(state->requests, &status_length);
+		(void)ol_control_server_flush_watches(state->control, now_ms, status, status_length);
 
 		/* The signals, the compositor, the control socket and the children. */
 		fds[0].fd = signal_read;
@@ -738,13 +715,15 @@ daemon_loop(
 
 		/* The control socket and its requests. */
 		if (control_count != 0U) {
+			status = rf_requests_status(state->requests, &status_length);
 			(void)ol_control_server_step(state->control,
 						     &fds[control_first],
 						     control_count,
 						     now_ms,
-						     state->status,
-						     state->status_length);
-			daemon_requests(state);
+						     status,
+						     status_length);
+			rf_requests_take(state->requests, state->ending != DAEMON_RUNNING);
+			rf_requests_step(state->requests);
 		}
 	}
 }
@@ -911,34 +890,6 @@ daemon_read_signals(
 	}
 }
 
-/* Answers every request that waits; none is served yet. */
-static void
-daemon_requests(
-	struct daemon_state *state)
-{
-	struct ol_control_request request;
-	int taken;
-	int error;
-
-	/* One after another. */
-	for (;;) {
-		taken = ol_control_server_take(state->control, &request);
-		if (taken == 0)
-			break;
-
-		/* While ending, nothing is begun. */
-		error = EOPNOTSUPP;
-		if (state->ending != DAEMON_RUNNING)
-			error = ECANCELED;
-		(void)ol_control_server_reply_error(state->control, request.client_id, request.request, error);
-
-		/* The body may hold a secret. */
-		if (request.json != NULL)
-			explicit_bzero(request.json, request.length);
-		free(request.json);
-	}
-}
-
 /* The status of a registration may have changed. */
 static void
 daemon_child_changed(
@@ -947,13 +898,39 @@ daemon_child_changed(
 {
 	struct daemon_state *state;
 
-	/* The watchers are told. */
-	(void)id;
+	/* The requests keep the status; before they are there nothing watches. */
 	state = context;
-	ol_control_server_notify_status(state->control);
+	if (state->requests != NULL)
+		rf_requests_changed(state->requests, id);
 }
 
-/* A request's result came; only what a removal left behind is told yet. */
+/* A child asked something. */
+static void
+daemon_child_question(
+	void *context,
+	const char *id,
+	struct mj_value *body)
+{
+	struct daemon_state *state;
+
+	state = context;
+	rf_requests_question(state->requests, id, body);
+}
+
+/* A child gave up a question, or all of them. */
+static void
+daemon_child_question_gone(
+	void *context,
+	const char *id,
+	uint32_t number)
+{
+	struct daemon_state *state;
+
+	state = context;
+	rf_requests_question_gone(state->requests, id, number);
+}
+
+/* A request's result came, or what a removal left behind is told. */
 static void
 daemon_child_result(
 	void *context,
@@ -961,14 +938,39 @@ daemon_child_result(
 	uint64_t token,
 	struct mj_value *body)
 {
-	const char *detail;
+	struct daemon_state *state;
 
-	/* What could not be cleared is cleared at a later start. */
-	(void)context;
-	if (token != RF_CHILDREN_FORGET_TOKEN)
+	state = context;
+	rf_requests_result(state->requests, id, token, body);
+}
+
+/* Shows a notification, when a compositor is there to show it. */
+static void
+daemon_notify(
+	void *context,
+	const char *title,
+	const char *body)
+{
+	struct daemon_state *state;
+	struct kl_notification notification;
+
+	/* Without a compositor the status and the list still tell. */
+	state = context;
+	if (state->system == NULL)
 		return;
-	detail = ol_json_text(body, "detail");
-	(void)fprintf(stderr, "remotefilesd: a removed server's folder is left (%s: %s)\n", id, detail != NULL ? detail : "");
+	memset(&notification, 0, sizeof(notification));
+	notification.app = "Remote Files";
+	notification.title = title;
+	notification.body = body;
+	(void)kl_system_notify(state->system, &notification, NULL);
+}
+
+/* A registration was saved: the parent is to be kept. */
+static void
+daemon_requests_hold(
+	void *context)
+{
+	daemon_hold(context);
 }
 
 /* Reads a clock in milliseconds. */

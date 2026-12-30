@@ -127,8 +127,8 @@ atomic.
 **GPT types.** `diskpart show` names the partition types it knows, including
 `zedBSD-unassigned` (`7EF6A3E2-F243-445D-B77A-C37CA9605418`,
 [`<uapi/gpt-type.h>`](../../include/uapi/gpt-type.h)): a partition made for
-zedBSD that is not yet a root or swap. The installer creates partitions with
-this type and changes it when it uses one.
+zedBSD that is not yet a root or swap. The installer makes none of these: it
+creates its ESP, swap partition and root with their own types.
 The UFS and swap types are listed in
 [UFS and swap partitions](ufs-and-swap-partitions.md).
 

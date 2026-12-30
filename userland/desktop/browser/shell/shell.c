@@ -7174,6 +7174,7 @@ shell_touch_round(
 	struct shell_touch_page made;
 	struct shell_touch_question question;
 	struct browser_scroll_target target;
+	struct shell_event sideways;
 	uint32_t contacts[SHELL_TOUCH_FINGERS];
 	uint32_t gesture;
 	double dx;
@@ -7194,6 +7195,7 @@ shell_touch_round(
 	unsigned actions;
 	unsigned count;
 	unsigned index;
+	int pixels;
 	int moved;
 	int taken;
 	int choosing;
@@ -7213,6 +7215,7 @@ shell_touch_round(
 	if (held != state->touch_held)
 		shell_touch_held(&state->touch, state->tab->page_number, (held - state->touch_held) * shell_view_scale(state->window.scale, state->tab->zoom));
 	state->touch_held = held;
+	shell_touch_scale(&state->touch, state->window.scale);
 	shell_touch_layout(&state->touch, state->tab->page_number, browser_view_scroll_y(state->tab->view), largest_y,
 	    (double)(state->height - state->top), browser_view_scroll_pending(state->tab->view));
 
@@ -7276,8 +7279,8 @@ shell_touch_round(
 		if (taken)
 			continue;
 
-		/* A touch pad's scrolling over a page that does not scroll is the wheel's. */
-		if (input->type == SHELL_TOUCH_PAD && largest_y <= 0.0) {
+		/* A touch pad's scrolling over a page that does not scroll is the wheel's (its rest still goes to the scroller, to stop a glide). */
+		if (input->type == SHELL_TOUCH_PAD && largest_y <= 0.0 && (input->x != 0.0f || input->y != 0.0f)) {
 			error = browser_view_wheel(state->tab->view, (float)state->window.pointer_x, (float)(state->window.pointer_y - (int)state->top),
 			    input->x, input->y, modifiers);
 			if (error != 0) {
@@ -7318,6 +7321,17 @@ shell_touch_round(
 
 	/* The page is told of the wheel it was scrolled for, and the view takes the turns it is to scroll itself. */
 	shell_wheel_hand(state);
+
+	/* What the touch pad's fingers moved sideways over the page goes as a wheel's turn sideways does. */
+	pixels = shell_touch_across(&state->touch);
+	if (pixels != 0) {
+		memset(&sideways, 0, sizeof(sideways));
+		sideways.type = SHELL_EVENT_SCROLL;
+		sideways.x = state->window.pointer_x;
+		sideways.y = state->window.pointer_y;
+		sideways.scroll_x = pixels;
+		shell_input(state, &sideways);
+	}
 
 	/* The view is given the distance an inner scroller moved (a gesture's last move before its end), told of a gesture that ended, and asked which scroller a new one moves (a touch pad's from the pointer). */
 	if (shell_touch_inner(&state->touch, &gesture, &dx, &dy))

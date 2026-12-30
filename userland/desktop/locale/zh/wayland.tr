@@ -447,7 +447,7 @@ msg	This security key cannot be used.	无法使用此安全密钥。
 msg	Enter your security key's PIN.	请输入您的安全密钥 PIN。
 # userland/desktop/wayland/greeter.c:3419
 msg	This security key is not registered here.	此安全密钥未在此处注册。
-# userland/desktop/wayland/home.c:3074
+# userland/desktop/wayland/home.c:3031
 msg	This app is not installed.	未安装此应用。
 # userland/desktop/wayland/key-ask-draw.c:351
 msg	Sign in with a security key	使用安全密钥登录
@@ -653,7 +653,7 @@ msg	No notifications	无通知
 msg	Clear all notifications	清除所有通知
 # userland/desktop/wayland/notify-shell.c:211
 msg	System	系统
-# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4884
+# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/record-panel.c:991, userland/desktop/wayland/shell.c:4916
 msg	Window	窗口
 # userland/desktop/wayland/notify-system.c:199
 msg	{1} is not responding	{1} 没有响应
@@ -697,67 +697,79 @@ msg	Power Saving	省电
 msg	Balanced	平衡
 # userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
 msg	Performance	性能
-# userland/desktop/wayland/record-panel.c:480, userland/desktop/wayland/record.c:1138, userland/desktop/wayland/record.c:1286
+# userland/desktop/wayland/record-panel.c:782, userland/desktop/wayland/record.c:1167, userland/desktop/wayland/record.c:1234
 msg	This display cannot be captured.	无法截取此显示器的画面。
-# userland/desktop/wayland/record-panel.c:482, userland/desktop/wayland/record.c:1145, userland/desktop/wayland/record.c:1421
+# userland/desktop/wayland/record-panel.c:784, userland/desktop/wayland/record.c:1174, userland/desktop/wayland/record.c:1520
 msg	Screen recording is not available on this device yet.	此设备暂不支持屏幕录制。
-# userland/desktop/wayland/record-panel.c:490, userland/desktop/wayland/record-panel.c:677
+# userland/desktop/wayland/record-panel.c:786, userland/desktop/wayland/record.c:1253
+msg	This window is too small to record.	此窗口太小，无法录制。
+# userland/desktop/wayland/record-panel.c:798, userland/desktop/wayland/record-panel.c:1026
 ctx	record	Start	开始
-# userland/desktop/wayland/record-panel.c:543
+# userland/desktop/wayland/record-panel.c:880
 msg	Full resolution ({1} × {2})	原始分辨率（{1} × {2}）
-# userland/desktop/wayland/record-panel.c:644
-msg	Record the Screen	录制屏幕
-# userland/desktop/wayland/record-panel.c:651
+# userland/desktop/wayland/record-panel.c:982, userland/desktop/wayland/status-panel.c:1178
+msg	Screen Recording	屏幕录制
+# userland/desktop/wayland/record-panel.c:1000
 msg	System sound	系统声音
-# userland/desktop/wayland/record-panel.c:653
+# userland/desktop/wayland/record-panel.c:1002
 msg	Microphone	麦克风
-# userland/desktop/wayland/record.c:1138, userland/desktop/wayland/record.c:1145, userland/desktop/wayland/record.c:1182
+# userland/desktop/wayland/record-panel.c:1129
+ctx	record	Screen	屏幕
+# userland/desktop/wayland/record-panel.c:1130
+ctx	record	Window	窗口
+# userland/desktop/wayland/record-panel.c:1131
+ctx	record	Area	区域
+# userland/desktop/wayland/record.c:1167, userland/desktop/wayland/record.c:1174, userland/desktop/wayland/record.c:1234
 msg	Recording not started	录制未开始
-# userland/desktop/wayland/record.c:1723, userland/desktop/wayland/record.c:1816, userland/desktop/wayland/record.c:2003
+# userland/desktop/wayland/record.c:1244, userland/desktop/wayland/record.c:2362
+msg	The window was closed.	窗口已关闭。
+# userland/desktop/wayland/record.c:1904, userland/desktop/wayland/record.c:1997, userland/desktop/wayland/record.c:2188
 msg	The recording stopped.	录制已停止。
-# userland/desktop/wayland/record.c:2004, userland/desktop/wayland/record.c:2092, userland/desktop/wayland/record.c:2120
+# userland/desktop/wayland/record.c:2189, userland/desktop/wayland/record.c:2277, userland/desktop/wayland/record.c:2305
 msg	Recording not saved	录制未保存
-# userland/desktop/wayland/record.c:2091
+# userland/desktop/wayland/record.c:2276
 msg	The file was deleted while it was recorded.	录制期间文件已被删除。
-# userland/desktop/wayland/record.c:2098, userland/desktop/wayland/record.c:2101
+# userland/desktop/wayland/record.c:2283, userland/desktop/wayland/record.c:2286
 msg	The file was moved or renamed while it was recorded.	录制期间文件已被移动或重命名。
-# userland/desktop/wayland/record.c:2099, userland/desktop/wayland/record.c:2155
+# userland/desktop/wayland/record.c:2284, userland/desktop/wayland/record.c:2340
 msg	Recording saved	录制已保存
-# userland/desktop/wayland/record.c:2102, userland/desktop/wayland/record.c:2137
+# userland/desktop/wayland/record.c:2287, userland/desktop/wayland/record.c:2322
 msg	The recording stopped	录制已中断
-# userland/desktop/wayland/record.c:2111, userland/desktop/wayland/record.c:2173
+# userland/desktop/wayland/record.c:2296, userland/desktop/wayland/record.c:2358
 msg	The disk is almost full.	磁盘空间即将用尽。
-# userland/desktop/wayland/record.c:2132
+# userland/desktop/wayland/record.c:2317
 msg	The first {1} was saved.	已保存前 {1}。
-# userland/desktop/wayland/record.c:2148
+# userland/desktop/wayland/record.c:2333
 msg	The sound of this device is missing or incomplete.	本机声音缺失或不完整。
-# userland/desktop/wayland/record.c:2152
+# userland/desktop/wayland/record.c:2337
 msg	The microphone is missing or incomplete.	麦克风声音缺失或不完整。
-# userland/desktop/wayland/record.c:2165
+# userland/desktop/wayland/record.c:2350
 msg	The screen was locked.	屏幕已锁定。
-# userland/desktop/wayland/record.c:2167
+# userland/desktop/wayland/record.c:2352
 msg	The computer went to sleep.	计算机已进入睡眠。
-# userland/desktop/wayland/record.c:2169
+# userland/desktop/wayland/record.c:2354
 msg	The display changed.	显示器已更改。
-# userland/desktop/wayland/record.c:2171
+# userland/desktop/wayland/record.c:2356
 msg	The graphics device was reset.	图形设备已重置。
-# userland/desktop/wayland/record.c:2221
+# userland/desktop/wayland/record.c:2360
+msg	The window changed its size.	窗口大小已改变。
+# userland/desktop/wayland/record.c:2414
 msg	The disk is almost full	磁盘空间即将用尽
-# userland/desktop/wayland/record.c:2221
+# userland/desktop/wayland/record.c:2414
 msg	The recording stops when 300 MB are left.	剩余 300 MB 时将停止录制。
-# userland/desktop/wayland/record.c:2310
+# userland/desktop/wayland/record.c:2503
 msg	The recording is not smooth	录制不流畅
-# userland/desktop/wayland/record.c:2310
+# userland/desktop/wayland/record.c:2503
 msg	This device cannot keep up with the screen.	此设备跟不上屏幕画面。
-# userland/desktop/wayland/record.c:2322
+# userland/desktop/wayland/record.c:2515
 msg	Nothing was recorded.	未录制到任何内容。
-# userland/desktop/wayland/record.c:2325, userland/desktop/wayland/screenshot.c:622
+# userland/desktop/wayland/record.c:2518, userland/desktop/wayland/screenshot.c:622
 msg	The disk is full.	磁盘已满。
-# userland/desktop/wayland/record.c:2327, userland/desktop/wayland/screenshot.c:625
+# userland/desktop/wayland/record.c:2520, userland/desktop/wayland/screenshot.c:625
 msg	The disk is read-only.	磁盘为只读。
-# userland/desktop/wayland/record.c:2329, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
+# userland/desktop/wayland/record.c:2522, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
 msg	There is not enough memory.	内存不足。
-# userland/desktop/wayland/record.c:2331
+# userland/desktop/wayland/record.c:2524
 msg	The file reached the largest size this disk allows.	文件已达到此磁盘允许的最大大小。
 # userland/desktop/wayland/screenshot.c:495
 msg	{1} A copy is in {2}.	{1}副本位于 {2}。
@@ -771,13 +783,13 @@ msg	The Pictures folder cannot be written to.	无法写入图片文件夹。
 msg	Could not write the file ({1}).	无法写入文件（{1}）。
 # userland/desktop/wayland/screenshot.c:816, userland/desktop/wayland/screenshot.c:837, userland/desktop/wayland/screenshot.c:932
 msg	The screen could not be read.	无法读取屏幕内容。
-# userland/desktop/wayland/shell.c:4888
+# userland/desktop/wayland/shell.c:4920
 msg	Administrator: {1}	管理员：{1}
-# userland/desktop/wayland/shell.c:4894
+# userland/desktop/wayland/shell.c:4926
 msg	{1} (not responding)	{1}（无响应）
-# userland/desktop/wayland/shell.c:9377
+# userland/desktop/wayland/shell.c:9564
 msg	No other windows	无其他窗口
-# userland/desktop/wayland/shell.c:9384
+# userland/desktop/wayland/shell.c:9571
 msg	Swipe left or right to choose · Swipe down to open	左右滑动选择 · 向下滑动打开
 # userland/desktop/wayland/sleep.c:732
 msg	This computer cannot sleep.	此计算机无法睡眠。
@@ -827,8 +839,6 @@ msg	Notifications	通知
 msg	The microphone is in use	麦克风正在使用中
 # userland/desktop/wayland/status-panel.c:1172
 msg	The sound of this device is being recorded	正在录制本设备的声音
-# userland/desktop/wayland/status-panel.c:1178
-msg	Screen Recording	屏幕录制
 # userland/desktop/wayland/status-panel.c:1182
 msg	Saving the recording…	正在保存录制内容…
 # userland/desktop/wayland/status-panel.c:1185
@@ -849,3 +859,6 @@ msg	No sound output	无音频输出
 msg	Sound Settings...	声音设置...
 # userland/desktop/wayland/volume.c:1700
 msg	Output	输出
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	Record the Screen	录制屏幕

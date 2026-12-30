@@ -954,7 +954,7 @@ static const struct {
 	{"unknown instruction 0x14", "typed function references (call_ref)"},
 	{"unknown instruction 0x15", "typed function references (return_call_ref)"},
 	{"at most one memory", "multiple memories"},
-	{"is too large", "the implementation's limit on a table's size"}
+	{"is larger than implementation limit", "the implementation's limit on a table's size"}
 };
 
 /* Prints the line "expectation name hex" of each module of WASM_SPEC_CASES that is judged otherwise. */

@@ -220,6 +220,21 @@ report_loader_updated(
 }
 
 /*
+ * Writes why the boot loader being replaced was not kept as BOOTX64.OLD.
+ */
+void
+report_loader_not_kept(
+	const char *reason)
+{
+	/* The upgrade goes on either way. */
+	if (report_machine)
+		printf("NOTE loader-not-kept: %s\n", reason);
+	else
+		printf("The previous boot loader was not kept: %s.\n", reason);
+	fflush(stdout);
+}
+
+/*
  * Writes that a part of the base system is at the release and stays.
  */
 void
