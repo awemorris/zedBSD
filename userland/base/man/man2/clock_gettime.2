@@ -27,7 +27,7 @@ is NULL it only checks that the clock exists.
 sets the clock to
 .IR tp .
 .PP
-Two clocks exist:
+These clocks exist:
 .TP
 .B CLOCK_REALTIME
 The wall clock time since the Epoch.
@@ -37,6 +37,18 @@ changes.
 .TP
 .B CLOCK_MONOTONIC
 Time that does not jump when the wall clock is set.
+.TP
+.B CLOCK_PROCESS_CPUTIME_ID
+The processor time that the threads of the calling process have used, the
+ones that have ended included.
+It counts the time on a processor, not the time spent asleep or waiting.
+.TP
+.B CLOCK_THREAD_CPUTIME_ID
+The processor time that the calling thread has used.
+.PP
+.BR pthread_getcpuclockid (3)
+gives the processor-time clock of another thread of the process.
+The CPU-time clocks exist only on a machine with a monotonic counter.
 .PP
 Any other value of
 .I clock_id
@@ -44,7 +56,7 @@ is rejected.
 .B CLOCK_REALTIME
 is the only clock that can be set, and only by the superuser.
 .PP
-Both clocks have the same resolution: one step of the hardware counter
+All the clocks have the same resolution: one step of the hardware counter
 when there is one, otherwise one clock tick.
 .PP
 A successful
@@ -63,7 +75,8 @@ The buffer cannot be accessed.
 .TP
 .B EINVAL
 .I clock_id
-is not valid for the call, or for
+is not valid for the call (a CPU-time clock of a thread that has ended, or on
+a machine without a monotonic counter), or for
 .B clock_settime
 .I tp
 is not a valid time (negative
@@ -81,12 +94,13 @@ The caller is not the superuser.
 .SH STANDARDS
 POSIX.1-2008.
 .SH NOTES
-The CPU-time clocks
-.B CLOCK_PROCESS_CPUTIME_ID
-and
-.B CLOCK_THREAD_CPUTIME_ID
-are not defined.
+The CPU-time clocks cannot be set, and they cannot be used with
+.BR timer_create (2)
+or
+.BR clock_nanosleep (3).
 .SH SEE ALSO
 .BR gettimeofday (2),
 .BR nanosleep (2),
+.BR clock_getcpuclockid (3),
+.BR pthread_getcpuclockid (3),
 .BR time (3)

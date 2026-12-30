@@ -52,7 +52,7 @@ Items that are not Base are judged by the same check (depth `P`): the XSI items 
 | `<netinet/tcp.h>` | Base | supported | P | 1/1 | all found | - | - |
 | `<nl_types.h>` | Base | supported | P | 7/7 | all found | - | - |
 | `<poll.h>` | Base | supported | P | 19/19 | all found | - | - |
-| `<pthread.h>` | Base | supported | P | 101/101 | all found | - | 12 found, 21 n/a (option reported unsupported): `PTHREAD_EXPLICIT_SCHED(TPS)`, `PTHREAD_INHERIT_SCHED(TPS)`, `PTHREAD_PRIO_INHERIT(RPI)`, `PTHREAD_PRIO_NONE(MC1)`, `PTHREAD_PRIO_PROTECT(RPP)`, `PTHREAD_SCOPE_PROCESS(TPS)`, ... |
+| `<pthread.h>` | Base | supported | P | 101/101 | all found | - | 13 found, 20 n/a (option reported unsupported): `PTHREAD_EXPLICIT_SCHED(TPS)`, `PTHREAD_INHERIT_SCHED(TPS)`, `PTHREAD_PRIO_INHERIT(RPI)`, `PTHREAD_PRIO_NONE(MC1)`, `PTHREAD_PRIO_PROTECT(RPP)`, `PTHREAD_SCOPE_PROCESS(TPS)`, ... |
 | `<pwd.h>` | Base | supported | P | 6/6 | all found | 3 found | - |
 | `<regex.h>` | Base | supported | P | 31/31 | all found | - | - |
 | `<sched.h>` | Base | supported | P | 7/7 | all found | - | 3 found, 8 n/a (option reported unsupported): `SCHED_SPORADIC(SS)`, `sched_get_priority_max(PS)`, `sched_get_priority_min(PS)`, `sched_getparam(PS)`, `sched_getscheduler(PS)`, `sched_rr_get_interval(PS)`, ... |
@@ -94,7 +94,7 @@ Items that are not Base are judged by the same check (depth `P`): the XSI items 
 | `<termios.h>` | Base | supported | P | 109/109 | all found | 16 found | - |
 | `<tgmath.h>` | Base | supported | P | all found | every type-generic macro of the page is defined (each name was tested with `#ifdef`); the complex forms of the macros need the complex functions that are declared but not defined (see `<complex.h>`) | - | - |
 | `<threads.h>` | Base | supported | P | 34/34 | all found | - | - |
-| `<time.h>` | Base | supported | P | 54/54 | all found | 7 found | 1 found, 3 n/a (option reported unsupported): `CLOCK_PROCESS_CPUTIME_ID(CPT)`, `CLOCK_THREAD_CPUTIME_ID(TCT)`, `clock_getcpuclockid(CPT)` |
+| `<time.h>` | Base | supported | P | 54/54 | all found | 7 found | 4 found |
 | `<uchar.h>` | Base | supported | P | 7/7 | all found | - | - |
 | `<unistd.h>` | Base | partial | P | 332/337 | 5 not defined: `_POSIX_ASYNC_IO`, `_POSIX_FALLOC`, `_POSIX_SYNC_IO`, `_POSIX_TIMESTAMP_RESOLUTION` and `_POSIX2_SYMLINKS`, which the standard lets a system leave undefined (the value then comes from `pathconf()`, which reports 1 for `_PC_ASYNC_IO`); every `_SC_*`, `_PC_*` and `_CS_*` name of the standard is defined. The partial status is the option macros below, whose values are not those the standard requires | 21 found | 2 found |
 | `<utmpx.h>` | XSI | supported | P | 0/0 | all items found | 24 found | - |
@@ -135,11 +135,10 @@ These items belong to an option group that `<unistd.h>` reports as unsupported (
 
 | Header | Items (code in parentheses) |
 | --- | --- |
-| `<pthread.h>` | `PTHREAD_EXPLICIT_SCHED(TPS)`, `PTHREAD_INHERIT_SCHED(TPS)`, `PTHREAD_PRIO_INHERIT(RPI)`, `PTHREAD_PRIO_NONE(MC1)`, `PTHREAD_PRIO_PROTECT(RPP)`, `PTHREAD_SCOPE_PROCESS(TPS)`, `PTHREAD_SCOPE_SYSTEM(TPS)`, `pthread_attr_getinheritsched(TPS)`, `pthread_attr_getschedpolicy(TPS)`, `pthread_attr_getscope(TPS)`, `pthread_attr_setinheritsched(TPS)`, `pthread_attr_setschedpolicy(TPS)`, `pthread_attr_setscope(TPS)`, `pthread_getcpuclockid(TCT)`, `pthread_mutex_getprioceiling(RPP)`, `pthread_mutex_setprioceiling(RPP)`, `pthread_mutexattr_getprioceiling(RPP)`, `pthread_mutexattr_getprotocol(MC1)`, `pthread_mutexattr_setprioceiling(RPP)`, `pthread_mutexattr_setprotocol(MC1)`, `pthread_setschedprio(TPS)` |
+| `<pthread.h>` | `PTHREAD_EXPLICIT_SCHED(TPS)`, `PTHREAD_INHERIT_SCHED(TPS)`, `PTHREAD_PRIO_INHERIT(RPI)`, `PTHREAD_PRIO_NONE(MC1)`, `PTHREAD_PRIO_PROTECT(RPP)`, `PTHREAD_SCOPE_PROCESS(TPS)`, `PTHREAD_SCOPE_SYSTEM(TPS)`, `pthread_attr_getinheritsched(TPS)`, `pthread_attr_getschedpolicy(TPS)`, `pthread_attr_getscope(TPS)`, `pthread_attr_setinheritsched(TPS)`, `pthread_attr_setschedpolicy(TPS)`, `pthread_attr_setscope(TPS)`, `pthread_mutex_getprioceiling(RPP)`, `pthread_mutex_setprioceiling(RPP)`, `pthread_mutexattr_getprioceiling(RPP)`, `pthread_mutexattr_getprotocol(MC1)`, `pthread_mutexattr_setprioceiling(RPP)`, `pthread_mutexattr_setprotocol(MC1)`, `pthread_setschedprio(TPS)` |
 | `<sched.h>` | `SCHED_SPORADIC(SS)`, `sched_get_priority_max(PS)`, `sched_get_priority_min(PS)`, `sched_getparam(PS)`, `sched_getscheduler(PS)`, `sched_rr_get_interval(PS)`, `sched_setparam(PS)`, `sched_setscheduler(PS)` |
 | `<spawn.h>` | `POSIX_SPAWN_SETSCHEDPARAM(PS)`, `POSIX_SPAWN_SETSCHEDULER(PS)`, `posix_spawnattr_getschedparam(PS)`, `posix_spawnattr_getschedpolicy(PS)`, `posix_spawnattr_setschedparam(PS)`, `posix_spawnattr_setschedpolicy(PS)` |
 | `<sys/mman.h>` | `MCL_CURRENT(ML)`, `MCL_FUTURE(ML)`, `POSIX_TYPED_MEM_ALLOCATE(TYM)`, `POSIX_TYPED_MEM_ALLOCATE_CONTIG(TYM)`, `POSIX_TYPED_MEM_MAP_ALLOCATABLE(TYM)`, `posix_typed_mem_info(TYM)`, `O_WRONLY(TYM)`, `O_CLOEXEC(TYM)`, `O_CLOFORK(TYM)`, `mlockall(ML)`, `munlockall(ML)`, `posix_mem_offset(TYM)`, `posix_typed_mem_get_info(TYM)`, `posix_typed_mem_open(TYM)` |
-| `<time.h>` | `CLOCK_PROCESS_CPUTIME_ID(CPT)`, `CLOCK_THREAD_CPUTIME_ID(TCT)`, `clock_getcpuclockid(CPT)` |
 
 ## Feature test and option macros of `<unistd.h>`
 
