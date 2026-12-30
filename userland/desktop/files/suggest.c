@@ -205,6 +205,8 @@ suggest_take(
 
 	/* The log line the tests read. */
 	fm_log("LOCATION suggest text=%s count=%d", job->said, job->count);
+
+	/* The job goes, its record with it. */
 	fm_location_unsuggest(app);
 }
 
@@ -269,6 +271,8 @@ suggest_run(
 			continue;
 		suggest_add(job, item->d_name);
 	}
+
+	/* The folder is read. */
 	(void)closedir(directory);
 }
 

@@ -1207,8 +1207,10 @@ fm_input_location_go(
 
 	/* It must be a folder; a server is not asked, since it may keep the window waiting. */
 	served = fm_mounts_served(location.path);
-	folder = served;
-	if (served == 0) {
+	folder = 0;
+	if (served != 0) {
+		folder = 1;
+	} else {
 		error = stat(location.path, &status);
 		if (error == 0)
 			folder = S_ISDIR(status.st_mode);
