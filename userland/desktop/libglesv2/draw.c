@@ -4794,10 +4794,14 @@ draw_clear_depth(
 	if (aspects == 0U)
 		return;
 
-	/* The rest whole. */
+	/* The rest whole, the depth clamped to [0, 1], outside which Vulkan takes none (0 for one that is not a number). */
 	memset(&attachment, 0, sizeof(attachment));
 	attachment.aspectMask = aspects;
 	attachment.clearValue = *value;
+	if (!(value->depthStencil.depth > 0.0f))
+		attachment.clearValue.depthStencil.depth = 0.0f;
+	if (value->depthStencil.depth > 1.0f)
+		attachment.clearValue.depthStencil.depth = 1.0f;
 	draw_clear_attachment(state, target, &attachment);
 }
 
