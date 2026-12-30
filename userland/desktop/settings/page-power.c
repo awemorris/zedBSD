@@ -203,6 +203,8 @@ power_block(
 	if (app->look.writable)
 		enabled = 1;
 	se_slider_draw(app, canvas, x + POWER_PAD + 14, y + 24, width - 2 * POWER_PAD - 28, fraction, enabled, index, &app->look.sliders[index - POWER_AC]);
+	if (enabled != 0)
+		se_slider_steps(app, steps->count - 1);
 
 	/* The ends' words: the lock's longest time is an hour, the sleep's two. */
 	left = kl_tr("Never");

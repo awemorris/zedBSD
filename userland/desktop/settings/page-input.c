@@ -664,6 +664,8 @@ input_slider_block(
 	if (app->look.writable)
 		enabled = 1;
 	se_slider_draw(app, canvas, x + INPUT_PAD + 14, y + 24, width - 2 * INPUT_PAD - 28, fraction, enabled, slider->index, &app->look.sliders[slider->index - INPUT_SPEED]);
+	if (enabled != 0)
+		se_slider_steps(app, (slider->maximum - slider->minimum) / slider->step);
 
 	/* The ends' words. */
 	kl_text_metrics(app->text, INPUT_TEXT_SMALL, &line);
