@@ -9,7 +9,8 @@
  * Host test of the example daemon userfs-sample: its own main() runs in a
  * child, on a small stand-in for libuserfs that takes requests from a socket.
  * The test plays the kernel, which goes on using the node numbers of a daemon
- * that died with the daemon that takes the mount over.
+ * that died with the daemon that takes the mount over, and the programs whose
+ * current directory is such a node.
  */
 
 #include <errno.h>
@@ -20,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -84,6 +86,7 @@ static int daemon_local = -1;		/* in the daemon: the local file it gave */
 
 static int test_socket = -1;		/* in the test: the other end */
 static pid_t daemon_pid;
+static rlim_t daemon_file_limit;	/* the most bytes a file of the next daemon may grow to; 0 is no limit */
 static char work[PATH_MAX];
 
 static struct known known[64];
@@ -375,6 +378,15 @@ daemon_start(void)
 		daemon_socket = pair[1];
 		if (chdir(work) != 0)
 			_exit(127);
+		if (daemon_file_limit != 0U) {
+			struct rlimit limit;
+
+			limit.rlim_cur = daemon_file_limit;
+			limit.rlim_max = daemon_file_limit;
+			(void)signal(SIGXFSZ, SIG_IGN);
+			if (setrlimit(RLIMIT_FSIZE, &limit) != 0)
+				_exit(127);
+		}
 		_exit(sample_main(7, arguments));
 	}
 	(void)close(pair[1]);
@@ -390,7 +402,24 @@ daemon_kill(void)
 	(void)close(test_socket);
 }
 
-/* Sends one request and waits for its answer. */
+/* Sends a request and waits for its answer. */
+static int
+ask_send(
+	const struct ask *ask,
+	struct userfs_attr *attr)
+{
+	struct told told;
+
+	if (send(test_socket, ask, sizeof(*ask), 0) != (ssize_t)sizeof(*ask))
+		give_up("send");
+	if (recv(test_socket, &told, sizeof(told), 0) != (ssize_t)sizeof(told))
+		give_up("recv");
+	if (attr != NULL)
+		*attr = told.attr;
+	return told.error;
+}
+
+/* Sends a request about one node. */
 static int
 ask_daemon(
 	uint32_t kind,
@@ -400,20 +429,114 @@ ask_daemon(
 	struct userfs_attr *attr)
 {
 	struct ask ask;
-	struct told told;
 
 	memset(&ask, 0, sizeof(ask));
 	ask.kind = kind;
 	ask.flags = flags;
 	ask.node = node;
 	(void)snprintf(ask.name, sizeof(ask.name), "%s", name);
-	if (send(test_socket, &ask, sizeof(ask), 0) != (ssize_t)sizeof(ask))
-		give_up("send");
-	if (recv(test_socket, &told, sizeof(told), 0) != (ssize_t)sizeof(told))
-		give_up("recv");
-	if (attr != NULL)
-		*attr = told.attr;
-	return told.error;
+	return ask_send(&ask, attr);
+}
+
+/* Sends a RENAME. */
+static int
+ask_rename(
+	uint64_t from,
+	const char *name,
+	uint64_t to,
+	const char *new_name)
+{
+	struct ask ask;
+
+	memset(&ask, 0, sizeof(ask));
+	ask.kind = USERFS_RENAME;
+	ask.node = from;
+	ask.node2 = to;
+	(void)snprintf(ask.name, sizeof(ask.name), "%s", name);
+	(void)snprintf(ask.name2, sizeof(ask.name2), "%s", new_name);
+	return ask_send(&ask, NULL);
+}
+
+/* The number the daemon answers for a name; 0 when it answers an error. */
+static uint64_t
+number_of(
+	uint64_t directory,
+	const char *name)
+{
+	struct userfs_attr attr;
+
+	if (ask_daemon(USERFS_LOOKUP, directory, name, 0U, &attr) != 0)
+		return 0U;
+	return attr.node;
+}
+
+/* Gives a path under the work directory. */
+static void
+work_path(
+	const char *relative,
+	char *path,
+	size_t room)
+{
+	(void)snprintf(path, room, "%s/%s", work, relative);
+}
+
+static void
+make_directory(
+	const char *relative)
+{
+	char path[PATH_MAX + 64];
+
+	work_path(relative, path, sizeof(path));
+	CHECK_EQ(mkdir(path, 0755), 0);
+}
+
+static void
+make_file(
+	const char *relative)
+{
+	char path[PATH_MAX + 64];
+	int descriptor;
+
+	work_path(relative, path, sizeof(path));
+	descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+	CHECK_EQ(descriptor >= 0, 1);
+	if (descriptor >= 0)
+		(void)close(descriptor);
+}
+
+/* Changes one byte of the table of node numbers, the first of its second line. */
+static void
+spoil_table(void)
+{
+	char path[PATH_MAX + 64];
+	char bytes[4096];
+	const char *end;
+	ssize_t got;
+	int descriptor;
+
+	work_path("cache/numbers", path, sizeof(path));
+	descriptor = open(path, O_RDWR);
+	CHECK_EQ(descriptor >= 0, 1);
+	got = read(descriptor, bytes, sizeof(bytes) - 1U);
+	CHECK_EQ(got > 0, 1);
+	bytes[got > 0 ? got : 0] = '\0';
+	end = strchr(bytes, '\n');
+	CHECK_EQ(end != NULL && end[1] != '\0', 1);
+	CHECK_EQ(pwrite(descriptor, "x", 1U, end == NULL ? 0 : (off_t)(end + 1 - bytes)), 1);
+	(void)close(descriptor);
+}
+
+/* The size of the table of node numbers; 0 when it is not there. */
+static off_t
+table_size(void)
+{
+	char path[PATH_MAX + 64];
+	struct stat status;
+
+	work_path("cache/numbers", path, sizeof(path));
+	if (stat(path, &status) != 0)
+		return 0;
+	return status.st_size;
 }
 
 /*
@@ -571,6 +694,219 @@ test_leaves_directory(void)
 	CHECK_EQ(WIFEXITED(status) != 0 && WEXITSTATUS(status) == 0, 1);
 }
 
+/*
+ * The next daemon of the same boot knows the numbers of the one that died, so
+ * that a node of a program's current directory is good before any name is
+ * looked up, and a number of a file that is gone stays gone.
+ */
+static void
+test_numbers_kept(void)
+{
+	struct userfs_attr attr;
+	uint64_t tree;
+	uint64_t sub;
+	uint64_t b;
+	uint64_t moved;
+	uint64_t inside;
+	uint64_t gone;
+	uint64_t g;
+	uint64_t h;
+	uint64_t again;
+
+	make_directory("source/tree");
+	make_directory("source/tree/sub");
+	make_file("source/tree/sub/b");
+	make_directory("source/tree/old");
+	make_file("source/tree/old/inside");
+	make_file("source/tree/gone");
+	make_file("source/tree/g");
+	make_file("source/tree/h");
+
+	daemon_start();
+	tree = number_of(USERFS_ROOT_NODE, "tree");
+	sub = number_of(tree, "sub");
+	b = number_of(sub, "b");
+	moved = number_of(tree, "old");
+	inside = number_of(moved, "inside");
+	gone = number_of(tree, "gone");
+	g = number_of(tree, "g");
+	h = number_of(tree, "h");
+	CHECK_EQ(tree != 0U && sub != 0U && b != 0U && moved != 0U && inside != 0U, 1);
+	CHECK_EQ(gone != 0U && g != 0U && h != 0U, 1);
+	CHECK_EQ(ask_daemon(USERFS_UNLINK, tree, "gone", 0U, NULL), 0);
+	CHECK_EQ(ask_rename(tree, "old", tree, "new"), 0);
+	CHECK_EQ(ask_rename(tree, "g", tree, "h"), 0);
+	daemon_kill();
+
+	/* The numbers are good before any name is looked up. */
+	daemon_start();
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, sub, "", 0U, &attr), 0);
+	CHECK_EQ(attr.node, sub);
+	CHECK_EQ(attr.mode & S_IFMT, S_IFDIR);
+	CHECK_EQ(ask_daemon(USERFS_OPENDIR, sub, "", 0U, NULL), 0);
+	CHECK_EQ(number_of(sub, "b"), b);
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, b, "", 0U, &attr), 0);
+	CHECK_EQ(attr.mode & S_IFMT, S_IFREG);
+	CHECK_EQ(number_of(USERFS_ROOT_NODE, "tree"), tree);
+	CHECK_EQ(number_of(tree, "sub"), sub);
+
+	/* A directory given another name, and what is below it, are at the new path. */
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, moved, "", 0U, &attr), 0);
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, inside, "", 0U, &attr), 0);
+	CHECK_EQ(number_of(moved, "inside"), inside);
+	CHECK_EQ(number_of(tree, "new"), moved);
+
+	/* A removed or replaced file keeps its number, which is gone. */
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, gone, "", 0U, &attr), ESTALE);
+	CHECK_EQ(ask_daemon(USERFS_OPEN, gone, "", 0U, &attr), ESTALE);
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, h, "", 0U, &attr), ESTALE);
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, g, "", 0U, &attr), 0);
+	CHECK_EQ(number_of(tree, "h"), g);
+	CHECK_EQ(ask_daemon(USERFS_CREATE, tree, "gone", 0U, &attr), 0);
+	again = attr.node;
+	CHECK_EQ(again != gone && again != 0U, 1);
+	daemon_kill();
+
+	/* What the second daemon learnt is kept too. */
+	daemon_start();
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, again, "", 0U, &attr), 0);
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, gone, "", 0U, &attr), ESTALE);
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, sub, "", 0U, &attr), 0);
+	daemon_kill();
+}
+
+/* Names with the bytes that split a line are carried over. */
+static void
+test_numbers_of_odd_names(void)
+{
+	static const char *const names[] = { "sp ace", "new\nline", "per%cent", "%41", "tab\there" };
+	struct userfs_attr attr;
+	uint64_t numbers[sizeof(names) / sizeof(names[0])];
+	uint64_t directory;
+	uint64_t below;
+	char path[64];
+	unsigned i;
+
+	make_directory("source/odd dir");
+	make_file("source/odd dir/x y");
+	for (i = 0U; i < sizeof(names) / sizeof(names[0]); i++) {
+		(void)snprintf(path, sizeof(path), "source/%s", names[i]);
+		make_file(path);
+	}
+
+	daemon_start();
+	for (i = 0U; i < sizeof(names) / sizeof(names[0]); i++) {
+		numbers[i] = number_of(USERFS_ROOT_NODE, names[i]);
+		CHECK_EQ(numbers[i] != 0U, 1);
+	}
+	directory = number_of(USERFS_ROOT_NODE, "odd dir");
+	below = number_of(directory, "x y");
+	CHECK_EQ(directory != 0U && below != 0U, 1);
+	daemon_kill();
+
+	daemon_start();
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, below, "", 0U, &attr), 0);
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, directory, "", 0U, &attr), 0);
+	for (i = 0U; i < sizeof(names) / sizeof(names[0]); i++) {
+		CHECK_EQ(ask_daemon(USERFS_GETATTR, numbers[i], "", 0U, &attr), 0);
+		CHECK_EQ(number_of(USERFS_ROOT_NODE, names[i]), numbers[i]);
+	}
+	daemon_kill();
+}
+
+/*
+ * A table of another boot, or one that is not whole, is not used: none of its
+ * numbers is given again.  A last line without its end is the only one lost.
+ */
+static void
+test_numbers_discarded(void)
+{
+	static const char boot[] = "0123456789abcdef0123456789abcdef";
+	struct userfs_attr attr;
+	uint64_t tree;
+	uint64_t sub;
+	uint64_t tail;
+	uint64_t next;
+	char path[PATH_MAX + 64];
+	int descriptor;
+
+	/* The machine stopped: the value of the boot is another one. */
+	daemon_start();
+	tree = number_of(USERFS_ROOT_NODE, "tree");
+	CHECK_EQ(tree != 0U, 1);
+	daemon_kill();
+	work_path("boot", path, sizeof(path));
+	descriptor = open(path, O_WRONLY | O_TRUNC);
+	CHECK_EQ(descriptor >= 0, 1);
+	CHECK_EQ(write(descriptor, boot, sizeof(boot) - 1U), (ssize_t)(sizeof(boot) - 1U));
+	(void)close(descriptor);
+	daemon_start();
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, tree, "", 0U, &attr), ESTALE);
+	next = number_of(USERFS_ROOT_NODE, "tree");
+	CHECK_EQ(next != 0U && next != tree, 1);
+	tree = next;
+	sub = number_of(tree, "sub");
+	CHECK_EQ(sub != 0U, 1);
+	daemon_kill();
+
+	/* A byte in the middle of the table is wrong. */
+	spoil_table();
+	daemon_start();
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, tree, "", 0U, &attr), ESTALE);
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, sub, "", 0U, &attr), ESTALE);
+	next = number_of(USERFS_ROOT_NODE, "tree");
+	CHECK_EQ(next != 0U && next != tree && next != sub, 1);
+	tree = next;
+	daemon_kill();
+
+	/* The last line was not finished. */
+	make_file("source/tail");
+	daemon_start();
+	tail = number_of(USERFS_ROOT_NODE, "tail");
+	CHECK_EQ(tail != 0U, 1);
+	daemon_kill();
+	work_path("cache/numbers", path, sizeof(path));
+	CHECK_EQ(truncate(path, table_size() - 1), 0);
+	daemon_start();
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, tail, "", 0U, &attr), ESTALE);
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, tree, "", 0U, &attr), 0);
+	CHECK_EQ(number_of(USERFS_ROOT_NODE, "tree"), tree);
+	daemon_kill();
+}
+
+/*
+ * A table that cannot be written is emptied: the mount goes on, and the next
+ * daemon gives none of the numbers again.
+ */
+static void
+test_numbers_not_kept(void)
+{
+	struct userfs_attr attr;
+	uint64_t tree;
+	uint64_t full;
+
+	daemon_start();
+	tree = number_of(USERFS_ROOT_NODE, "tree");
+	CHECK_EQ(tree != 0U, 1);
+	daemon_kill();
+
+	make_file("source/full");
+	daemon_file_limit = (rlim_t)table_size() + 4U;
+	daemon_start();
+	full = number_of(USERFS_ROOT_NODE, "full");
+	CHECK_EQ(full != 0U, 1);
+	CHECK_EQ(table_size(), 0);
+	CHECK_EQ(number_of(USERFS_ROOT_NODE, "tree"), tree);
+	daemon_kill();
+	daemon_file_limit = 0U;
+
+	daemon_start();
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, tree, "", 0U, &attr), ESTALE);
+	CHECK_EQ(ask_daemon(USERFS_GETATTR, full, "", 0U, &attr), ESTALE);
+	CHECK_EQ(number_of(USERFS_ROOT_NODE, "tree") != tree, 1);
+	daemon_kill();
+}
+
 int
 main(void)
 {
@@ -594,6 +930,10 @@ main(void)
 	test_numbers_after_takeover();
 	test_times_after_release();
 	test_leaves_directory();
+	test_numbers_kept();
+	test_numbers_of_odd_names();
+	test_numbers_discarded();
+	test_numbers_not_kept();
 
 	printf("checks: %u\n", test_checks);
 	if (test_failures != 0U) {

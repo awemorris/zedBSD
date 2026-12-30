@@ -19,9 +19,17 @@
  * The source is only walked with openat() and O_NOFOLLOW, one component at a
  * time, so that nothing outside it is shown.  Node numbers are given to paths
  * once and never used again: a removed or replaced file keeps its number, and
- * a new file of the same name gets another one.  They begin at another number
- * in each daemon, since the kernel still knows those of a daemon that died
- * when the next one takes its mount over.
+ * a new file of the same name gets another one.
+ *
+ * The kernel still knows the numbers of a daemon that died when the next one
+ * takes its mount over, and knows a directory by its number alone.  So each
+ * number is written into a table of the cache directory before it is answered
+ * (journal.h), and the next daemon of the same boot gives the same ones.  A
+ * daemon without that table begins at a number no earlier one has given.
+ * The source is changed before the table is, so a daemon that dies between the
+ * two leaves the number of a path that is gone, which a new file of that name
+ * then takes; no content is open across a takeover, so none is shown as
+ * another.
  *
  * Locks: receive orders the taking of requests, so that the OPEN after a
  * RELEASE of the same node waits for it; names is held over a check and
@@ -59,7 +67,10 @@
 /* The file the value of this boot is kept in, unless -b says otherwise. */
 #define SAMPLE_BOOT_FORMAT		"/run/user/%lu/userfs-sample.boot"
 
-/* A path of the source, which owns the node number of its index (sample_node). */
+/*
+ * A path of the source, which owns the node number of its index (sample_node).
+ * A dead one whose last.node is 0 is known only as gone, from the table.
+ */
 struct sample_node {
 	char *path;				/* relative to the source; "" is its top */
 	uint32_t type;				/* S_IFREG or S_IFDIR */
@@ -103,6 +114,7 @@ struct sample {
 	size_t node_count;
 	size_t node_room;
 	uint64_t first;				/* the number of index 0, but for the root's */
+	int numbers;				/* the table of node numbers; -1 when none is kept */
 	struct sample_content *contents;
 	unsigned long units;			/* the units fetched so far */
 };
@@ -127,6 +139,10 @@ static void sample_release(void *context, uint64_t node, uint64_t content, uint3
 static void sample_received(struct sample *sample);
 static int sample_hidden(const char *name);
 static uint64_t sample_number(struct sample *sample, const char *path, uint32_t type);
+static int sample_reserve(struct sample *sample);
+static void sample_note(struct sample *sample, size_t index);
+static void sample_numbers_load(struct sample *sample);
+static void sample_numbers_drop(struct sample *sample, int error);
 static struct sample_node *sample_node(const struct sample *sample, uint64_t node);
 static int sample_path(struct sample *sample, uint64_t node, char *path, size_t room, uint32_t *type, int *dead);
 static char *sample_child(const char *parent, const char *name);
@@ -199,6 +215,7 @@ main(
 	int error;
 
 	threads_wanted = SAMPLE_THREADS;
+	sample.numbers = -1;
 	cache = NULL;
 	boot_path = NULL;
 	while ((option = getopt(argc, argv, "rc:b:d:f:t:")) != -1) {
@@ -296,7 +313,10 @@ main(
 		}
 	}
 
-	/* The microseconds since the boot are past every number an earlier daemon of this boot gave. */
+	/*
+	 * The microseconds since the boot are past every number an earlier daemon of this boot gave;
+	 * a table of its numbers takes the place of this below.
+	 */
 	if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
 		fprintf(stderr, "userfs-sample: %s\n", strerror(errno));
 		return 1;
@@ -340,6 +360,10 @@ main(
 	if (chdir("/") != 0)
 		fprintf(stderr, "userfs-sample: /: %s\n", strerror(errno));
 
+	/* Once mounted, no earlier daemon adds to its table, and no request is answered before it is read. */
+	if (sample.journal != NULL)
+		sample_numbers_load(&sample);
+
 	/* Once mounted, nothing writes what an earlier daemon left, and nothing is served before it is back. */
 	if (sample.journal != NULL) {
 		error = journal_recover(sample.journal, sample.source, sample.cache, sample.boot);
@@ -382,6 +406,8 @@ main(
 
 	userfs_session_close(sample.session);
 	journal_close(sample.journal);
+	if (sample.numbers >= 0)
+		(void)close(sample.numbers);
 
 	/* Succeeded: the mount is given up. */
 	return 0;
@@ -1372,6 +1398,7 @@ sample_forget(
 	(void)pthread_mutex_lock(&sample->lock);
 	sample_node(sample, node)->dead = 1;
 	sample_node(sample, node)->last = *attr;
+	sample_note(sample, (size_t)(sample_node(sample, node) - sample->nodes));
 	for (held = sample->contents; held != NULL; held = held->next) {
 		if (held->node == node && held->modifying != 0)
 			(void)sample_record(sample, held, ".", 0);
@@ -1406,11 +1433,13 @@ sample_move(
 		if (path == NULL) {
 			/* Without memory the node is given up, and its path is looked up anew. */
 			sample->nodes[i].dead = 1;
+			sample_note(sample, i);
 			continue;
 		}
 		(void)snprintf(path, size, "%s%s", to, sample->nodes[i].path + length);
 		free(sample->nodes[i].path);
 		sample->nodes[i].path = path;
+		sample_note(sample, i);
 
 		/* A file being changed is recorded under its new path. */
 		for (held = sample->contents; held != NULL; held = held->next) {
@@ -1428,9 +1457,7 @@ sample_number(
 	const char *path,
 	uint32_t type)
 {
-	struct sample_node *nodes;
 	char *copy;
-	size_t room;
 	size_t i;
 	uint64_t number;
 
@@ -1444,16 +1471,7 @@ sample_number(
 		}
 	}
 
-	if (number == 0U && sample->node_count == sample->node_room) {
-		room = sample->node_room == 0U ? 64U : sample->node_room * 2U;
-		nodes = realloc(sample->nodes, room * sizeof(*nodes));
-		if (nodes != NULL) {
-			sample->nodes = nodes;
-			sample->node_room = room;
-		}
-	}
-
-	if (number == 0U && sample->node_count < sample->node_room) {
+	if (number == 0U && sample_reserve(sample) == 0) {
 		copy = strdup(path);
 		if (copy != NULL) {
 			memset(&sample->nodes[sample->node_count], 0, sizeof(sample->nodes[0]));
@@ -1461,6 +1479,7 @@ sample_number(
 			sample->nodes[sample->node_count].type = type;
 			number = i == 0U ? USERFS_ROOT_NODE : sample->first + i;
 			sample->node_count++;
+			sample_note(sample, i);
 		}
 	}
 
@@ -1468,6 +1487,121 @@ sample_number(
 
 	/* Reports the number, which is never given to another path. */
 	return number;
+}
+
+/* Makes room for one more node; 0 or ENOMEM.  The caller holds lock. */
+static int
+sample_reserve(
+	struct sample *sample)
+{
+	struct sample_node *nodes;
+	size_t room;
+
+	if (sample->node_count < sample->node_room)
+		return 0;
+
+	room = sample->node_room == 0U ? 64U : sample->node_room * 2U;
+	nodes = realloc(sample->nodes, room * sizeof(*nodes));
+	if (nodes == NULL)
+		return ENOMEM;
+	sample->nodes = nodes;
+	sample->node_room = room;
+
+	/* Succeeded: one more node has room. */
+	return 0;
+}
+
+/*
+ * Writes what a node is now into the table of node numbers, before its number
+ * is answered; the root's is the same in every daemon.  The caller holds lock.
+ */
+static void
+sample_note(
+	struct sample *sample,
+	size_t index)
+{
+	struct journal_number line;
+	const struct sample_node *known;
+	int error;
+
+	if (sample->numbers < 0 || index == 0U)
+		return;
+
+	known = &sample->nodes[index];
+	line.index = (uint64_t)index;
+	line.type = known->dead != 0 ? 0U : known->type;
+	line.path = known->dead != 0 ? (char *)"" : known->path;
+	error = journal_number_append(sample->numbers, &line);
+	if (error != 0)
+		sample_numbers_drop(sample, error);
+}
+
+/*
+ * Takes over the node numbers an earlier daemon of this boot gave, so that what
+ * the kernel knows by number is the same to this one.  Only the root is known
+ * and no thread serves yet.
+ */
+static void
+sample_numbers_load(
+	struct sample *sample)
+{
+	struct journal_number *lines;
+	struct sample_node *known;
+	uint64_t first;
+	size_t count;
+	size_t i;
+	int error;
+
+	first = sample->first;
+	error = journal_numbers_open(sample->cache, sample->boot, &sample->first, &lines, &count, &sample->numbers);
+	if (error != 0) {
+		sample_numbers_drop(sample, error);
+		return;
+	}
+
+	/* The lines come in their order, so an index is a known one or the next. */
+	for (i = 0U; i < count; i++) {
+		if (lines[i].index == (uint64_t)sample->node_count) {
+			error = sample_reserve(sample);
+			if (error != 0)
+				break;
+			memset(&sample->nodes[sample->node_count], 0, sizeof(sample->nodes[0]));
+			sample->node_count++;
+		}
+		known = &sample->nodes[(size_t)lines[i].index];
+		free(known->path);
+		known->path = lines[i].path;
+		lines[i].path = NULL;
+		known->type = lines[i].type;
+		known->dead = lines[i].type == 0U;
+	}
+	journal_numbers_free(lines, count);
+
+	/* Half a table would give numbers again: none of it is used. */
+	if (error != 0) {
+		while (sample->node_count > 1U)
+			free(sample->nodes[--sample->node_count].path);
+		sample->first = first;
+		sample_numbers_drop(sample, error);
+	}
+}
+
+/*
+ * Empties the table of node numbers and keeps none from now on: an old table
+ * would have the next daemon give numbers again, an empty one does not.
+ */
+static void
+sample_numbers_drop(
+	struct sample *sample,
+	int error)
+{
+	fprintf(stderr, "userfs-sample: node numbers are not kept: %s\n", strerror(error));
+	if (sample->numbers < 0)
+		return;
+
+	(void)ftruncate(sample->numbers, 0);
+	(void)close(sample->numbers);
+	sample->numbers = -1;
 }
 
 /* Finds what is known of a node number; NULL for one this daemon never gave.  The caller holds lock. */
@@ -1502,7 +1636,9 @@ sample_path(
 	error = ESTALE;
 	(void)pthread_mutex_lock(&sample->lock);
 	known = sample_node(sample, node);
-	if (known != NULL) {
+
+	/* A node the table only knows as gone has nothing left to answer. */
+	if (known != NULL && (known->dead == 0 || known->last.node != 0U)) {
 		length = strlen(known->path);
 		error = ENAMETOOLONG;
 		if (length < room) {
