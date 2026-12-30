@@ -19,6 +19,7 @@
 #include "base/os-time.h"
 #include "base/unicode.h"
 #include "svg/svg-values.h"
+#include "text/palette.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -1792,6 +1793,9 @@ static struct cascade_cached *cascade_style_slot(struct css_engine *engine, cons
 static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained, uint32_t contained_reach, uint64_t contained_key, int takes);
 static int cascade_style_grow(struct css_engine *engine);
 static void cascade_style_forget(struct css_engine *engine);
+static void cascade_font_palettes(const struct css_engine *engine, struct css_style *style);
+static unsigned cascade_named_palette(const struct css_engine *engine, const struct vm_string *name, const struct vm_string *family);
+static unsigned cascade_rule_palette(const struct css_palette_rule *rule);
 static int cascade_change_visit(void *context, struct dom_node *node, unsigned bits);
 static int cascade_change_covered(const struct cascade_change_pass *pass, const struct dom_node *node);
 static void cascade_table_free(struct cascade_cached *table, size_t capacity);
@@ -3139,6 +3143,12 @@ css_engine_sheets_end(
 	if ((asks & (CSS_SHEET_HAS_RULES | CSS_SHEET_WIDE_KEYFRAMES)) != 0U)
 		cascade_sheets_retire(engine, had + first, had_end - first, has + first, has_end - first, asks, retired);
 
+	/* An @font-palette-values rule reaches any element whose font-palette names it, which no key finds. */
+	if ((asks & CSS_SHEET_HAS_PALETTES) != 0U) {
+		css_engine_invalidate(engine, NULL, CSS_RESTYLE_RETIRE_ALL);
+		*retired = *styles;
+	}
+
 	/* The list noted at the beginning has served. */
 	wb_vector_clear(&engine->sheets_before);
 
@@ -3161,6 +3171,10 @@ cascade_sheet_asks(
 	/* Its style rules. */
 	if (entry->sheet->rule_count != 0)
 		asks |= CSS_SHEET_HAS_RULES;
+
+	/* Its palette rules, which only a sheet of the document gives. */
+	if (entry->sheet->palette_count != 0 && entry->scope == NULL)
+		asks |= CSS_SHEET_HAS_PALETTES;
 
 	/* Succeeded: what it asks. */
 	return asks;
@@ -3838,6 +3852,139 @@ css_engine_sheet(
 
 	entry = wb_vector_at(&engine->sheets, index);
 	return entry->sheet;
+}
+
+/*
+ * Gives each of a style's families the palette number (text/palette.h) its
+ * colour glyphs are drawn with: font-palette's light or dark, or what the
+ * last @font-palette-values rule of the document's that has its name and the
+ * family says.  A generic family, and every family of a normal palette, has
+ * none.
+ */
+static void
+cascade_font_palettes(
+	const struct css_engine *engine,
+	struct css_style *style)
+{
+	struct text_palette chosen;
+	unsigned number;
+	int index;
+
+	/* A normal palette, which most styles have, gives every family none. */
+	memset(style->font_palettes, 0, sizeof(style->font_palettes));
+	if (style->font_palette == CSS_FONT_PALETTE_NORMAL)
+		return;
+
+	/* The one number of a light or a dark palette. */
+	number = 0U;
+	if (style->font_palette != CSS_FONT_PALETTE_NAMED) {
+		memset(&chosen, 0, sizeof(chosen));
+		chosen.kind = TEXT_PALETTE_DARK;
+		if (style->font_palette == CSS_FONT_PALETTE_LIGHT)
+			chosen.kind = TEXT_PALETTE_LIGHT;
+		number = text_palette_number(&chosen);
+	}
+
+	/* Each family a name can name; a named palette is each family's own. */
+	for (index = 0; index < style->family_count; index++) {
+		if (((style->family_generics >> index) & 1U) != 0 || style->families[index] == NULL)
+			continue;
+		if (style->font_palette == CSS_FONT_PALETTE_NAMED)
+			number = cascade_named_palette(engine, style->font_palette_name, style->families[index]);
+		style->font_palettes[index] = (uint16_t)number;
+	}
+}
+
+/* The palette number of the last rule of the document's sheets that has a name and a family (0: none has). */
+static unsigned
+cascade_named_palette(
+	const struct css_engine *engine,
+	const struct vm_string *name,
+	const struct vm_string *family)
+{
+	const struct cascade_sheet *entry;
+	const struct css_sheet_palette *palette;
+	size_t sheet;
+	size_t number;
+	size_t listed;
+	unsigned made;
+	int counts;
+	int same;
+
+	/* The sheets from the last, and each one's rules from its last. */
+	for (sheet = engine->sheets.count; sheet > 0U; sheet--) {
+		entry = wb_vector_at(&engine->sheets, sheet - 1U);
+		if (entry->sheet->palette_count == 0)
+			continue;
+		counts = css_engine_sheet_fonts(engine, sheet - 1U);
+		if (!counts)
+			continue;
+		for (number = entry->sheet->palette_count; number > 0U; number--) {
+			palette = &entry->sheet->palettes[number - 1U];
+			same = vm_string_equal(palette->rule.name, name);
+			if (!same)
+				continue;
+			counts = css_engine_media_holds(engine, palette->media);
+			if (!counts)
+				continue;
+
+			/* The rule counts only for a family it lists. */
+			for (listed = 0; listed < palette->rule.family_count; listed++) {
+				same = css_family_same(palette->rule.families[listed], family);
+				if (!same)
+					continue;
+
+				/* Succeeded: the number of the palette the rule makes. */
+				made = cascade_rule_palette(&palette->rule);
+				return made;
+			}
+		}
+	}
+
+	/* No rule names the family. */
+	return 0U;
+}
+
+/* The number of the palette a rule makes: its base palette and the colours it changes (0 for no memory). */
+static unsigned
+cascade_rule_palette(
+	const struct css_palette_rule *rule)
+{
+	struct text_palette_color *colors;
+	struct text_palette chosen;
+	unsigned number;
+	size_t color;
+
+	/* The base: a light or a dark one, or one by its index (the first without base-palette). */
+	memset(&chosen, 0, sizeof(chosen));
+	chosen.kind = TEXT_PALETTE_INDEX;
+	if (rule->base == CSS_FONT_PALETTE_LIGHT)
+		chosen.kind = TEXT_PALETTE_LIGHT;
+	if (rule->base == CSS_FONT_PALETTE_DARK)
+		chosen.kind = TEXT_PALETTE_DARK;
+	if (rule->base == CSS_FONT_PALETTE_NAMED)
+		chosen.index = rule->base_index;
+
+	/* The colours it changes, as the palette takes them. */
+	colors = NULL;
+	if (rule->color_count != 0) {
+		colors = malloc(rule->color_count * sizeof(*colors));
+		if (colors == NULL)
+			return 0U;
+		for (color = 0; color < rule->color_count; color++) {
+			colors[color].entry = rule->colors[color].entry;
+			colors[color].color = rule->colors[color].color;
+		}
+		chosen.colors = colors;
+		chosen.count = rule->color_count;
+	}
+
+	/* The number, which keeps its own copy of the colours. */
+	number = text_palette_number(&chosen);
+	free(colors);
+
+	/* Succeeded: the palette's number. */
+	return number;
 }
 
 /*
@@ -9204,6 +9351,8 @@ cascade_compute(
 		engine->root_vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
 		style->font_size = font_base;
 	}
+	/* The palettes of the families' colour glyphs, now that the families and font-palette are the element's. */
+	cascade_font_palettes(engine, style);
 	if (engine->work.times != NULL) {
 		now = cascade_clock(engine);
 		engine->work.times->tail_ns += now - mark;

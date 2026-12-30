@@ -240,6 +240,8 @@ compare_font(
 		return "font.slant";
 	else if (first->font.ink != second->font.ink)
 		return "font.ink";
+	else if (first->font.palette != second->font.palette)
+		return "font.palette";
 	else if (first->font.font_adjust_metric != second->font.font_adjust_metric || first->font.font_adjust != second->font.font_adjust)
 		return "font.adjust";
 	else if (first->font.japanese != second->font.japanese)
