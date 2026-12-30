@@ -93,6 +93,9 @@
 #define CAL_TOLD_FOLDER		".local/share/keiland/calendar"
 #define CAL_REMIND_MAX		256U
 #define CAL_REMIND_S		60
+
+/* The setting that keeps calendarsync running without an account, for the alarms while the window is closed. */
+#define CAL_BACKGROUND_KEY	"calendar.background"
 #define CAL_POSTED_MAX		8U
 
 /* The room of an event's web page; a longer one is not opened. */
@@ -191,6 +194,9 @@ struct cal_window {
 
 	/* Whether the store holds what the files say (the alarms are not looked at before). */
 	int loaded;
+
+	/* The desktop's settings, for the one that keeps calendarsync running; NULL without them. */
+	struct kl_settings *settings;
 
 	/* The one copy of the program (NULL when there is none), and the system of the desktop the notifications go through. */
 	struct kl_instance *instance;
@@ -331,6 +337,7 @@ static void cal_web_open(struct cal_window *calendar, const char *link);
 static void cal_range_note(struct cal_window *calendar);
 static void cal_month_words(int year, int month, char *out, size_t size);
 static void cal_remind(struct cal_window *calendar);
+static void cal_background(struct cal_window *calendar, int to_come);
 static struct cal_alarmed *cal_remind_accounts(const struct cal_window *calendar, size_t *count);
 static int cal_ring_take(void *context, long item, const struct ce_ring *ring);
 static void cal_ring_notify(struct cal_window *calendar, const struct ce_say *say, const char *locked);
@@ -424,6 +431,9 @@ main(
 		return 1;
 	}
 
+	/* The desktop's settings, where the alarms to come are told. */
+	calendar.settings = kl_settings_open(kl_app_display(calendar.app), NULL);
+
 	/* The words in the desktop's language, before the window's title. */
 	error = kl_tr_open("calendar", kl_app_language(calendar.app));
 	if (error != 0)
@@ -438,6 +448,7 @@ main(
 	calendar.window = kl_app_window_create(calendar.app, &window_options);
 	if (calendar.window == NULL) {
 		cal_log("FAILED operation=window error=%d", errno);
+		kl_settings_close(calendar.settings);
 		kl_app_close(calendar.app);
 		cal_view_release(&calendar.view);
 		return 1;
@@ -474,6 +485,7 @@ main(
 	calendar.ui = kl_ui_create();
 	if (calendar.ui == NULL) {
 		cal_log("FAILED operation=ui error=%d", errno);
+		kl_settings_close(calendar.settings);
 		kl_app_close(calendar.app);
 		cal_view_release(&calendar.view);
 		return 1;
@@ -519,6 +531,7 @@ main(
 	cal_choices_close(calendar.choices);
 	cal_model_close();
 	kl_instance_close(calendar.instance);
+	kl_settings_close(calendar.settings);
 	kl_app_close(calendar.app);
 	cal_view_release(&calendar.view);
 	kl_text_close(&calendar.text);
@@ -2490,6 +2503,9 @@ cal_choices_keep(
 		if (!taken)
 			return;
 		calendar->note_again = 1;
+
+		/* A calendar hidden or kept quiet changes what is to ring: looked at again. */
+		calendar->ring_at = 0;
 		local = strncmp(choice.key, "local/", 6U);
 		if (local != 0 && choice.kind == CAL_CHOICE_SHOWN && choice.shown)
 			cf_sync(calendar->feed);
@@ -2982,11 +2998,39 @@ cal_remind(
 	if (other < next)
 		next = other;
 	free(accounts);
+	cal_background(calendar, next != INT64_MAX);
 	if (next > now + CAL_REMIND_S)
 		next = now + CAL_REMIND_S;
 	calendar->ring_at = next;
 	calendar->reminded_at = now;
 	calendar->reminded_revision = revision;
+}
+
+/*
+ * Tells the desktop whether an alarm is to come, so that calendarsync runs
+ * while the window is closed; written only when it changes.
+ */
+static void
+cal_background(
+	struct cal_window *calendar,
+	int to_come)
+{
+	int held;
+	int error;
+
+	if (calendar->settings == NULL)
+		return;
+
+	/* The value the desktop has now. */
+	(void)kl_settings_dispatch(calendar->settings);
+	held = kl_settings_get_int(calendar->settings, CAL_BACKGROUND_KEY, !to_come);
+	if (held == to_come)
+		return;
+
+	/* A desktop without the setting refuses it, which changes nothing. */
+	error = kl_settings_set_int(calendar->settings, CAL_BACKGROUND_KEY, to_come, NULL);
+	if (error == 0)
+		cal_log("BACKGROUND set=%d", to_come);
 }
 
 /*

@@ -31,7 +31,11 @@
  * sign-in codes, off until the user allows it in Mail.
  * notify.allow.<application> lets an application's notifications show, on
  * unless the user turns it off on Settings' Notifications page (Mail,
- * Calendar, Phone, Browser).  phone.backend chooses the phone's backend:
+ * Calendar, Phone, Browser).  calendar.background is 1 while the compositor
+ * keeps calendarsync running without an account, for the alarms of this
+ * computer's events: on at first, set by Calendar as it has alarms to come,
+ * and turned off by calendarsync when there is none.
+ * phone.backend chooses the phone's backend:
  * 0 none, 1 loopback (the tests' and a demo's), 2 the paired phone by
  * Bluetooth (set by Settings' "Use as phone").  The one pointer setting of
  * before (pointer.*) is only read, to be moved to the mouse's
@@ -89,6 +93,7 @@ static const struct kl_settings_key settings_keys[] = {
 	{ "notify.allow.calendar", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
 	{ "notify.allow.phone", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
 	{ "notify.allow.browser", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
+	{ "calendar.background", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
 	{ "phone.backend", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 2, 0, KL_SETTINGS_KEY_KEPT },
 	{ "power.sleep.ac", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 240, 0, KL_SETTINGS_KEY_KEPT },
 	{ "power.sleep.battery", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 240, 0, KL_SETTINGS_KEY_KEPT },
