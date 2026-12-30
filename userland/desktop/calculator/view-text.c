@@ -66,6 +66,7 @@ calc_view_text_width(
 {
 	int width;
 
+	/* Measured by the walk that draws, without a colour. */
 	width = text_walk(style, 0, 0, text, length, pixels, bold, NULL);
 
 	/* Succeeded: reports the width. */
@@ -88,6 +89,7 @@ calc_view_text_draw(
 {
 	int width;
 
+	/* The walk that measures, with a colour to draw in. */
 	width = text_walk(style, x, baseline, text, length, pixels, bold, &color);
 
 	/* Succeeded: reports the width. */
@@ -118,6 +120,7 @@ text_walk(
 	int width;
 	int part_width;
 
+	/* One run at a time, ordinary or raised. */
 	width = 0;
 	at = 0U;
 	while (at < length) {
@@ -135,10 +138,14 @@ text_walk(
 				taken = text_raised_at(text + at, length - at, &plain);
 				if (taken == 0U)
 					break;
+
+				/* Its plain form is gathered. */
 				memcpy(run + used, plain, strlen(plain));
 				used += strlen(plain);
 				at += taken;
 			}
+
+			/* The gathered run is drawn smaller and higher. */
 			part = run;
 			part_length = used;
 			part_pixels = (pixels * TEXT_RAISED_TENTHS + 5U) / 10U;
@@ -146,11 +153,14 @@ text_walk(
 		}
 
 		/* A scaled canvas draws a run a little narrower or wider than measured; the next follows what was drawn. */
-		if (color != NULL)
+		if (color != NULL) {
 			part_width = kl_text_draw(style->text, style->canvas, x + width, part_baseline, part, part_length,
 			    part_pixels, bold, *color);
-		else
+		} else {
 			part_width = kl_text_width(style->text, part, part_length, part_pixels, bold);
+		}
+
+		/* The next run starts after this one. */
 		width += part_width;
 	}
 
@@ -169,10 +179,13 @@ text_raised_at(
 	size_t i;
 	int order;
 
+	/* Each superscript character is looked for at the start. */
 	for (i = 0U; i < sizeof(text_raised) / sizeof(text_raised[0]); i++) {
 		size = strlen(text_raised[i].raised);
 		if (size > length)
 			continue;
+
+		/* A match gives its length and its plain form. */
 		order = memcmp(text, text_raised[i].raised, size);
 		if (order == 0) {
 			*plain = text_raised[i].plain;
