@@ -13938,7 +13938,7 @@ page_load_xml(
 		return 0;
 
 	/* The document is parsed: the deferred and async scripts, the load events and the style sheets follow, as after an HTML parse. */
-	error = bind_window_update_ready_state(page->window, "interactive");
+	error = page_tell_interactive(page);
 	if (error != 0)
 		return error;
 

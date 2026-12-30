@@ -5310,6 +5310,7 @@ window_deliver_message(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
 	struct bind_window *window;
 	vm_value event_value;
 	int canceled;
@@ -5319,11 +5320,12 @@ window_deliver_message(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The timer callback's private value is the event made by postMessage. */
+	/* The timer callback's private value is the event made by postMessage; nothing here uses a cell after its dispatch. */
 	*result = VM_VALUE_UNDEFINED;
+	cover = vm_cover_native(realm, window_deliver_message);
 	window = bind_window_of(realm);
 	event_value = js_builtin_callee(realm)->data;
-	status = bind_dispatch(window, vm_value_cell(realm->global), event_value, &canceled);
+	status = bind_dispatch_covered(cover, window, vm_value_cell(realm->global), event_value, &canceled);
 	if (status != 0)
 		return status;
 
