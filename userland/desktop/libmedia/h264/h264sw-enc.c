@@ -22,6 +22,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The level_idc a stream has unless it needs a higher one, level 4.1. */
+#define H264ENC_LEVEL_MIN	41U
+
 /* Under a rate control, unchanged macroblocks are written again while fewer than this part of all changed. */
 #define H264ENC_STILL_PART	10U
 
@@ -43,6 +46,7 @@ static int code_fixed(struct h264sw_enc *enc, const struct media_encoder_picture
 static int code_rated(struct h264sw_enc *enc, const struct media_encoder_picture *picture, int is_idr, int64_t time_us);
 static void share_again(struct h264sw_enc *enc, uint32_t changed, uint64_t budget);
 static int build_parameter_sets(struct h264sw_enc *enc, const struct media_encoder_config *config);
+static uint32_t choose_level(const struct h264sw_enc *enc, const struct media_encoder_config *config);
 static void write_video_signal_type(struct h264enc_bits *bits, const struct media_encoder_config *config);
 
 /* Software H.264 encoder operations table. */
@@ -538,7 +542,7 @@ build_parameter_sets(
 	h264enc_bits_init(&bw, tmp, sizeof(tmp));
 	h264enc_bits_put(&bw, 66U, 8U);
 	h264enc_bits_put(&bw, 0x40U, 8U);
-	h264enc_bits_put(&bw, 41U, 8U);
+	h264enc_bits_put(&bw, choose_level(enc, config), 8U);
 	h264enc_bits_ue(&bw, 0U);
 	h264enc_bits_ue(&bw, 0U);
 	h264enc_bits_ue(&bw, 2U);
@@ -610,6 +614,49 @@ build_parameter_sets(
 		return EINVAL;
 	enc->ps_len = sps_sz + pps_sz;
 	return 0;
+}
+
+/*
+ * Chooses the level_idc of the SPS: the configured one, else the lowest from
+ * 4.1 on whose frame size and macroblock rate hold the stream, else 5.2.
+ */
+static uint32_t
+choose_level(
+	const struct h264sw_enc *enc,
+	const struct media_encoder_config *config)
+{
+	/* level_idc, MaxFS and MaxMBPS of the levels from 4.1 (ITU-T H.264 (08/2021) Table A-1). */
+	static const struct {
+		uint32_t level;
+		uint32_t frame;
+		uint32_t second;
+	} levels[] = {
+		{ H264ENC_LEVEL_MIN, 8192U, 245760U },
+		{ 42U, 8704U, 522240U },
+		{ 50U, 22080U, 589824U },
+		{ 51U, 36864U, 983040U },
+		{ 52U, 36864U, 2073600U }
+	};
+	uint64_t needed;
+	uint64_t allowed;
+	uint32_t macroblocks;
+	size_t at;
+
+	/* A level the caller names is written as it is. */
+	if (config->level != 0U && config->level <= 255U)
+		return config->level;
+
+	/* The first level whose picture and rate, in macroblocks a second, take the stream's. */
+	macroblocks = enc->mb_w * enc->mb_h;
+	needed = (uint64_t)macroblocks * config->rate_num;
+	for (at = 0U; at < sizeof(levels) / sizeof(levels[0]) - 1U; at++) {
+		allowed = (uint64_t)levels[at].second * config->rate_den;
+		if (macroblocks <= levels[at].frame && needed <= allowed)
+			break;
+	}
+
+	/* Succeeded: the level found, or 5.2. */
+	return levels[at].level;
 }
 
 /*

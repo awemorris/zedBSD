@@ -86,6 +86,36 @@ if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
 		echo "bands, $threads threads: $(wc -c < "$kept.h264") bytes, sha256 $(sha256sum "$kept.h264" | cut -d' ' -f1)"
 	done
 
+	# The pictures under VBR, twice with one thread and with four: the same bytes, the rates kept, and clear once stopped.
+	for threads in 1 4; do
+		for run in 1 2; do
+			mkdir -p "$out/rated-$threads-$run"
+			timeout 900 "$out/test" --rated "$out/rated-$threads-$run" $threads >"$out/rated-$threads-$run/log" ||
+				{ cat "$out/rated-$threads-$run/log"; echo "$name: FAIL (rated, $threads threads)"; exit 1; }
+		done
+		cmp "$out/rated-$threads-1/rated.h264" "$out/rated-$threads-2/rated.h264" ||
+			{ echo "$name: FAIL (rated, $threads threads: two runs differ)"; exit 1; }
+		cat "$out/rated-$threads-1/log"
+		kept="$out/rated-$threads-1/rated"
+		errors=$(timeout 600 ffmpeg -nostdin -hide_banner -loglevel error -f h264 -i "$kept.h264" -f null - 2>&1) ||
+			{ echo "$errors"; echo "$name: FAIL (ffmpeg $kept)"; exit 1; }
+		[ -z "$errors" ] || { echo "$errors"; echo "$name: FAIL (ffmpeg found errors in $kept)"; exit 1; }
+		# The picture the page stopped at, number 209 from 0: 150 of the scroll and the last of the 60 stopped.
+		errors=$(timeout 600 ffmpeg -nostdin -hide_banner -loglevel error -y -f h264 -i "$kept.h264" \
+			-vf 'select=eq(n\,209)' -frames:v 1 -f rawvideo -pix_fmt yuv420p "$out/rated-$threads-1/still.dec.yuv" 2>&1) ||
+			{ echo "$errors"; echo "$name: FAIL (ffmpeg $kept)"; exit 1; }
+		timeout 600 "$out/test" --rated-check "$out/rated-$threads-1" ||
+			{ echo "$name: FAIL (rated, $threads threads: the stopped page is not clear)"; exit 1; }
+		read_as=
+		for entry in level color_range color_space color_transfer color_primaries; do
+			value=$(timeout 60 ffprobe -v error -f h264 -select_streams v:0 -show_entries stream=$entry \
+				-of default=noprint_wrappers=1:nokey=1 "$kept.h264")
+			read_as=${read_as:+$read_as,}$value
+		done
+		echo "rated, $threads threads: $(wc -c < "$kept.h264") bytes, sha256 $(sha256sum "$kept.h264" | cut -d' ' -f1), $read_as"
+		[ "$read_as" = 41,tv,bt709,bt709,bt709 ] || { echo "$name: FAIL (rated: level and colour $read_as)"; exit 1; }
+	done
+
 	# The colour description of the streams, as ffprobe reads it: range, matrix, transfer and primaries.
 	mkdir -p "$out/colour"
 	timeout 600 "$out/test" --colour "$out/colour" || { echo "$name: FAIL (colour)"; exit 1; }
