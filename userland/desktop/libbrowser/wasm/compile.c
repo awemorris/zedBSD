@@ -190,6 +190,7 @@ static void compile_branch_if(struct compile_state *state);
 static void compile_branch_table(struct compile_state *state);
 static int compile_skip(struct compile_state *state, uint32_t code);
 static void compile_end(struct compile_state *state);
+static void compile_call(struct compile_state *state);
 static void compile_step(struct compile_state *state);
 static void compile_step_plain(struct compile_state *state);
 static int compile_classify(uint32_t code, uint32_t *operation);
@@ -1535,6 +1536,67 @@ compile_branch_table(
 }
 
 /*
+ * call: the arguments go into their own registers, which follow one another
+ * by kind, and the results come back from the same first registers.
+ */
+static void
+compile_call(
+	struct compile_state *state)
+{
+	const struct wasm_signature *signature;
+	struct compile_types takes;
+	struct compile_types gives;
+	uint32_t function;
+	uint32_t type;
+	uint32_t index;
+	uint32_t first;
+	uint32_t reference_first;
+	int reference;
+	int status;
+
+	function = state->instruction.index;
+	if (function >= state->module->function_count) {
+		state->error = EINVAL;
+		return;
+	}
+
+	type = state->module->functions[function].type;
+	signature = &state->module->types[type];
+	takes = compile_types_of(state->module->value_types + signature->first, signature->parameters);
+	gives = compile_types_of(state->module->value_types + signature->first + signature->parameters, signature->results);
+	status = compile_require(state, takes.count);
+	if (status != 0)
+		return;
+
+	/* The arguments into their own registers, then off the stack. */
+	for (index = state->value_count - takes.count; index < state->value_count; index++)
+		compile_place(state, index, compile_register(state, index));
+	for (index = 0U; index < takes.count; index++)
+		compile_pop(state);
+	first = state->number_base + state->number_height;
+	reference_first = state->reference_base + state->reference_height;
+
+	/* The results take the places the arguments had. */
+	for (index = 0U; index < gives.count; index++) {
+		reference = compile_is_reference(gives.types[index]);
+		status = compile_push_own(state, reference);
+		if (status != 0)
+			return;
+	}
+
+	/* A call of numbers only is shorter. */
+	if (takes.references == 0U && gives.references == 0U) {
+		compile_three(state, VM_RAW_CALL, first, VM_RAW_WORD(takes.count, gives.count), function);
+		return;
+	}
+
+	compile_three(state, VM_RAW_CALL_WIDE, first, VM_RAW_WORD(takes.count - takes.references, gives.count - gives.references),
+		      VM_RAW_WORD(takes.references, gives.references));
+	compile_emit(state, reference_first);
+	compile_emit(state, function);
+}
+
+/*
  * Skips an instruction of code that is never run: the blocks opened in it are
  * counted, so that only the else or end of its own block ends it.  Returns 0
  * for that one, which is translated.
@@ -1622,6 +1684,9 @@ compile_step(
 	case WASM_OP_RETURN:
 		compile_return(state);
 		state->dead = 1;
+		break;
+	case WASM_OP_CALL:
+		compile_call(state);
 		break;
 	case WASM_OP_DROP:
 		status = compile_require(state, 1U);

@@ -151,6 +151,9 @@ static void test_add(void);
 static void test_globals(void);
 static void test_values(void);
 static void test_control(void);
+static void test_calls(void);
+static void test_memory_case(void);
+static void test_references(void);
 
 /* The host of this test's instances. */
 static const struct vm_raw_host test_host = { test_trap, test_function, test_ready, test_operation };
@@ -222,6 +225,9 @@ main(
 	test_globals();
 	test_values();
 	test_control();
+	test_calls();
+	test_memory_case();
+	test_references();
 
 	/* Everything the programs, the realm and the heap hold. */
 	for (index = 0U; index < test_program_count; index++)
@@ -1304,4 +1310,253 @@ test_control(
 	check("control: an unreachable where results are due", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_UNREACHABLE);
 	expect_one("control: the first arm returns", program, 17U, 1U, 0U, 1U);
 	expect_one("control: the other arm returns", program, 17U, 0U, 0U, 2U);
+}
+
+/* Calls: recursion, several results, values below a call, and a stack that runs out. */
+static void
+test_calls(
+	void)
+{
+	static struct text text;
+	struct program *program;
+	uint64_t arguments[2];
+	uint64_t wanted[3];
+	int status;
+
+	text_begin(&text);
+	(void)text_type(&text, "i", "i");
+
+	/* 0: factorial by recursion: n == 0 ? 1 : n * f(n - 1). */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_EQZ,
+		 WASM_OP_IF, 0x7f, WASM_OP_I32_CONST, 1,
+		 WASM_OP_ELSE, WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 1, WASM_OP_I32_SUB,
+		 WASM_OP_CALL, 0, WASM_OP_I32_MUL, WASM_OP_END, WASM_OP_END);
+
+	/* 1: the sum 0 + ... + n by recursion, which a deep n runs out of stack. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_EQZ,
+		 WASM_OP_IF, 0x7f, WASM_OP_I32_CONST, 0,
+		 WASM_OP_ELSE, WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 1, WASM_OP_I32_SUB,
+		 WASM_OP_CALL, 1, WASM_OP_I32_ADD, WASM_OP_END, WASM_OP_END);
+
+	/* 2: swaps its two parameters. */
+	FUNCTION(&text, "ii", "ii", "", WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 3: calls the swap, then subtracts: b - a. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_CALL, 2, WASM_OP_I32_SUB, WASM_OP_END);
+
+	/* 4: three results and no arguments. */
+	FUNCTION(&text, "", "iii", "", WASM_OP_I32_CONST, 1, WASM_OP_I32_CONST, 2, WASM_OP_I32_CONST, 3, WASM_OP_END);
+
+	/* 5: a local below a call keeps its value: a + (1 - (2 + 3)), which is a - 4. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_CALL, 4, WASM_OP_I32_ADD, WASM_OP_I32_SUB, WASM_OP_I32_ADD,
+		 WASM_OP_END);
+
+	/* 6: two numbers to give as 64 bits, one of them a constant. */
+	FUNCTION(&text, "II", "I", "", WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I64_SUB, WASM_OP_END);
+
+	/* 7: calls it with a constant first. */
+	FUNCTION(&text, "I", "I", "",
+		 WASM_OP_I64_CONST, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, WASM_OP_LOCAL_GET, 0, WASM_OP_CALL, 6,
+		 WASM_OP_END);
+
+	program = program_new(&text, "calls");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("calls: every unit passes the check", program);
+	expect_one("calls: factorial of 10", program, 0U, 10U, 0U, 3628800U);
+	expect_one("calls: sum to 10000, deep", program, 1U, 10000U, 0U, 50005000U);
+	arguments[0] = 1000000U;
+	status = program_run(program, 1U, arguments, wanted);
+	check("calls: a stack that runs out is thrown", status == VM_THROWN);
+	expect_one("calls: several results of a call", program, 3U, 10U, 3U, (uint64_t)(uint32_t)-7);
+	arguments[0] = 5U;
+	wanted[0] = 1U;
+	wanted[1] = 2U;
+	wanted[2] = 3U;
+	expect("calls: no arguments, three results", program, 4U, arguments, wanted, 3U);
+	expect_one("calls: values below a call stay", program, 5U, 100U, 0U, 96U);
+	expect_one("calls: a constant argument of 64 bits", program, 7U, 1U, 0U, 1099511627775ULL);
+}
+
+/* The memory: loads and stores of every width, their offsets, traps and growth. */
+static void
+test_memory_case(
+	void)
+{
+	static struct text text;
+	struct program *program;
+	uint64_t arguments[2];
+	uint64_t result;
+	int status;
+
+	test_memory_object.size = VM_RAW_PAGE_BYTES;
+	memset(test_memory, 0, sizeof(test_memory));
+	text_begin(&text);
+	text.memory_pages = 1U;
+
+	/* 0: stores an i32 and reads one of its bytes. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_STORE, 2, 0,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_LOAD8_U, 0, 1, WASM_OP_END);
+
+	/* 1: 16 bits, read back with their sign. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_STORE16, 1, 0,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_LOAD16_S, 1, 0, WASM_OP_END);
+
+	/* 2: 64 bits through a constant address and an offset. */
+	FUNCTION(&text, "I", "I", "",
+		 WASM_OP_I32_CONST, 16, WASM_OP_LOCAL_GET, 0, WASM_OP_I64_STORE, 3, 8,
+		 WASM_OP_I32_CONST, 24, WASM_OP_I64_LOAD, 3, 0, WASM_OP_END);
+
+	/* 3: an f64 constant stored, its high word read. */
+	FUNCTION(&text, "", "i", "",
+		 WASM_OP_I32_CONST, 32, WASM_OP_F64_CONST, 0, 0, 0, 0, 0, 0, 0xf8, 0x3f, WASM_OP_F64_STORE, 3, 0,
+		 WASM_OP_I32_CONST, 36, WASM_OP_I32_LOAD, 2, 0, WASM_OP_END);
+
+	/* 4: a load at the address given. */
+	FUNCTION(&text, "i", "i", "", WASM_OP_LOCAL_GET, 0, WASM_OP_I32_LOAD, 2, 0, WASM_OP_END);
+
+	/* 5: the size in pages. */
+	FUNCTION(&text, "", "i", "", WASM_OP_MEMORY_SIZE, 0, WASM_OP_END);
+
+	/* 6: grows by the pages given. */
+	FUNCTION(&text, "i", "i", "", WASM_OP_LOCAL_GET, 0, WASM_OP_MEMORY_GROW, 0, WASM_OP_END);
+
+	/* 7: a store past a local that was written after it was read. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 40, WASM_OP_LOCAL_GET, 0, WASM_OP_I32_STORE, 2, 0,
+		 WASM_OP_I32_CONST, 40, WASM_OP_I32_LOAD, 2, 0, WASM_OP_I32_ADD, WASM_OP_END);
+
+	program = program_new(&text, "memory");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("memory: every unit passes the check", program);
+	expect_one("memory: a byte of a stored i32", program, 0U, 100U, 0x11223344U, 0x33U);
+	expect_one("memory: 16 bits with their sign", program, 1U, 200U, 0xffffU, 0xffffffffU);
+	expect_one("memory: 64 bits", program, 2U, 0x0123456789abcdefULL, 0U, 0x0123456789abcdefULL);
+	expect_one("memory: an f64 constant", program, 3U, 0U, 0U, 0x3ff80000U);
+	expect_one("memory: size", program, 5U, 0U, 0U, 1U);
+	arguments[0] = VM_RAW_PAGE_BYTES;
+	status = program_run(program, 4U, arguments, &result);
+	check("memory: out of bounds traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_MEMORY);
+	expect_one("memory: grow gives the old size", program, 6U, 1U, 0U, 1U);
+	expect_one("memory: size after growing", program, 5U, 0U, 0U, 2U);
+	expect_one("memory: the address past the first page is inside now", program, 4U, VM_RAW_PAGE_BYTES, 0U, 0U);
+	expect_one("memory: growing too far gives -1", program, 6U, 100U, 0U, 0xffffffffU);
+	expect_one("memory: a value kept across a store", program, 7U, 6U, 0U, 12U);
+	test_memory_object.size = VM_RAW_PAGE_BYTES;
+}
+
+/* References as parameters, locals and results, among numbers. */
+static void
+test_references(
+	void)
+{
+	static struct text text;
+	struct program *program;
+	uint64_t arguments[2];
+	uint64_t results[2];
+	uint32_t count;
+	int status;
+
+	text_begin(&text);
+	(void)text_type(&text, "x", "x");
+
+	/* 0: (externref, i32, externref) -> (externref, i32, externref): the references swapped. */
+	FUNCTION(&text, "xix", "xix", "", WASM_OP_LOCAL_GET, 2, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 1: calls it, passing through locals. */
+	FUNCTION(&text, "xix", "xix", "xx",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_SET, 3, WASM_OP_LOCAL_GET, 2, WASM_OP_LOCAL_TEE, 4,
+		 WASM_OP_DROP, WASM_OP_LOCAL_GET, 3, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 4, WASM_OP_CALL, 0,
+		 WASM_OP_END);
+
+	/* 2: a local of references that was never written is null. */
+	FUNCTION(&text, "", "x", "x", WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 3: a block's result is a reference carried by br_if past a number below it. */
+	FUNCTION(&text, "xxi", "x", "",
+		 WASM_OP_BLOCK, 0x6f, WASM_OP_I32_CONST, 1, WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 2,
+		 WASM_OP_BR_IF, 0, WASM_OP_DROP, WASM_OP_DROP, WASM_OP_LOCAL_GET, 1, WASM_OP_END, WASM_OP_END);
+
+	/* 4: a loop and an if carry a reference and a number: the reference of x after n turns. */
+	FUNCTION(&text, "xi", "x", "",
+		 WASM_OP_LOCAL_GET, 0,
+		 WASM_OP_LOOP, 0,
+		 WASM_OP_LOCAL_GET, 1,
+		 WASM_OP_IF, 0,
+		 WASM_OP_LOCAL_GET, 1, WASM_OP_I32_CONST, 1, WASM_OP_I32_SUB, WASM_OP_LOCAL_SET, 1,
+		 WASM_OP_BR, 1,
+		 WASM_OP_END,
+		 WASM_OP_END, WASM_OP_END);
+
+	/* 5: the reference local is read before it is set. */
+	FUNCTION(&text, "xx", "xx", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 6: a number result beside references of locals. */
+	FUNCTION(&text, "xi", "i", "x",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_SET, 2, WASM_OP_LOCAL_GET, 1, WASM_OP_END);
+
+	/* 7: a select of references is not translated yet. */
+	FUNCTION(&text, "xxi", "x", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 2, WASM_OP_SELECT_TYPED, 1, 0x6f,
+		 WASM_OP_END);
+
+	program = program_new(&text, "references");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	{
+		uint32_t function;
+		int translated;
+		int passed;
+
+		passed = 1;
+		for (function = 0U; function < 7U; function++) {
+			status = unit_check(program->module, function, &translated);
+			if (status != 0 || translated == 0)
+				passed = 0;
+		}
+
+		check("references: every unit passes the check", passed);
+		status = unit_check(program->module, 7U, &translated);
+		check("references: a select of references is not translated", status == 0 && translated == 0);
+	}
+
+	test_arguments[0] = VM_VALUE_TRUE;
+	test_arguments[1] = VM_VALUE_FALSE;
+	arguments[0] = 5U;
+	status = program_run(program, 0U, arguments, results);
+	check("references: swapped", status == 0 && results[0] == 5U && test_results[0] == VM_VALUE_FALSE && test_results[1] == VM_VALUE_TRUE);
+	status = program_run(program, 1U, arguments, results);
+	check("references: swapped by a call", status == 0 && results[0] == 5U && test_results[0] == VM_VALUE_FALSE && test_results[1] == VM_VALUE_TRUE);
+	status = program_run(program, 2U, arguments, results);
+	check("references: a local begins null", status == 0 && test_results[0] == VM_VALUE_NULL);
+	arguments[0] = 1U;
+	status = program_run(program, 3U, arguments, results);
+	check("references: br_if taken", status == 0 && test_results[0] == VM_VALUE_TRUE);
+	arguments[0] = 0U;
+	status = program_run(program, 3U, arguments, results);
+	check("references: br_if not taken", status == 0 && test_results[0] == VM_VALUE_FALSE);
+	arguments[0] = 5U;
+	status = program_run(program, 4U, arguments, results);
+	check("references: a loop carries it", status == 0 && test_results[0] == VM_VALUE_TRUE);
+	status = program_run(program, 5U, arguments, results);
+	check("references: read before a set", status == 0 && test_results[0] == VM_VALUE_TRUE && test_results[1] == VM_VALUE_FALSE);
+	arguments[0] = 9U;
+	status = program_run(program, 6U, arguments, results);
+	check("references: a number result", status == 0 && results[0] == 9U);
+	count = unit_length(program->module, 2U, &status);
+	check("references: a single local result is returned from it", status == 0 && count == 1U);
 }
