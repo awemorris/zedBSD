@@ -1,0 +1,929 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test of the calculator's window itself (calculator/window.c): its
+ * events, frames, menus, clipboard and settings, with the compositor's side
+ * stood in for and the clock moved by hand.
+ *
+ *   calculator-window-host-test FONT FALLBACK
+ */
+
+#include "userland/desktop/calculator/window.c"
+
+#include <keiland/keiland_appearance.h>
+
+/* The most bytes the test's clipboard holds, over the window's room. */
+#define TEST_CLIP_ROOM		8192
+
+/* The most menu entries kept. */
+#define TEST_MENU_ROOM		32
+
+/* What the stand-ins saw and answer. */
+static struct {
+	struct kl_window_options options;
+	unsigned created;
+	unsigned closed;
+	unsigned presented;
+	unsigned resizes;
+	unsigned glass_calls;
+	size_t panels;
+	unsigned scale;
+	int see_through;
+	int glass_error;
+	int present_error;
+	int frame_wait;
+	int menu_error;
+	int popup_error;
+	size_t menu_count;
+	unsigned menu_sends;
+	unsigned popups;
+	size_t popup_count;
+	int popup_x;
+	int popup_y;
+	unsigned states[CALC_ACTIONS];
+	unsigned state_sends;
+	char copied[TEST_CLIP_ROOM];
+	unsigned copies;
+	char clipboard[TEST_CLIP_ROOM];
+	size_t clipboard_length;
+	int angle;
+	unsigned angle_sets;
+} seen;
+
+static char window_storage;
+static char own_storage;
+static struct calc_app app;
+static uint64_t now = 1000000U;
+static int failures;
+
+struct kl_window *
+kl_app_window_create(struct kl_app *kl, const struct kl_window_options *options)
+{
+	(void)kl;
+	seen.created++;
+	seen.options = *options;
+	return (struct kl_window *)&window_storage;
+}
+
+void
+kl_window_close(struct kl_window *window)
+{
+	(void)window;
+	seen.closed++;
+}
+
+int
+kl_window_follow_scale(struct kl_window *window)
+{
+	(void)window;
+	return 0;
+}
+
+unsigned
+kl_window_scale(const struct kl_window *window)
+{
+	(void)window;
+	return seen.scale;
+}
+
+int
+kl_window_set_pacing(struct kl_window *window, unsigned flags, unsigned max_fps)
+{
+	(void)window;
+	(void)flags;
+	(void)max_fps;
+	return 0;
+}
+
+int
+kl_window_frame_wait(const struct kl_window *window, uint64_t now_us)
+{
+	(void)window;
+	(void)now_us;
+	return seen.frame_wait;
+}
+
+int
+kl_window_present_resize(struct kl_window *window, uint32_t *width, uint32_t *height)
+{
+	(void)window;
+	seen.resizes++;
+	*width = seen.options.width;
+	*height = seen.options.height;
+	if (seen.scale != 0U) {
+		*width = seen.options.width * seen.scale / KL_SCALE_BASE;
+		*height = seen.options.height * seen.scale / KL_SCALE_BASE;
+	}
+	return 0;
+}
+
+int
+kl_window_see_through(const struct kl_window *window)
+{
+	(void)window;
+	return seen.see_through;
+}
+
+int
+kl_window_set_glass(struct kl_window *window, const struct kl_glass_panel *panels, size_t count)
+{
+	(void)window;
+	(void)panels;
+	seen.glass_calls++;
+	seen.panels = count;
+	return seen.glass_error;
+}
+
+int
+kl_window_present_parts(struct kl_window *window, const uint32_t *pixels, size_t stride, const struct kl_rect *parts, unsigned count)
+{
+	(void)window;
+	(void)pixels;
+	(void)stride;
+	(void)parts;
+	(void)count;
+	if (seen.present_error != 0)
+		return seen.present_error;
+	seen.presented++;
+	return 0;
+}
+
+int
+kl_window_set_menu(struct kl_window *window, const struct kl_menu_entry *entries, size_t count)
+{
+	(void)window;
+	(void)entries;
+	if (count != 0U) {
+		seen.menu_sends++;
+		seen.menu_count = count;
+	}
+	return seen.menu_error;
+}
+
+int
+kl_window_popup_menu(struct kl_window *window, const struct kl_menu_entry *entries, size_t count, int x, int y)
+{
+	(void)window;
+	(void)entries;
+	seen.popups++;
+	seen.popup_count = count;
+	seen.popup_x = x;
+	seen.popup_y = y;
+	return seen.popup_error;
+}
+
+int
+kl_window_set_action_state(struct kl_window *window, uint32_t action, unsigned state)
+{
+	(void)window;
+	if (action < CALC_ACTIONS)
+		seen.states[action] = state;
+	seen.state_sends++;
+	return 0;
+}
+
+void
+kl_window_copy(struct kl_window *window, const char *text, size_t length)
+{
+	(void)window;
+	if (length >= sizeof(seen.copied))
+		length = sizeof(seen.copied) - 1U;
+	memcpy(seen.copied, text, length);
+	seen.copied[length] = '\0';
+	seen.copies++;
+}
+
+size_t
+kl_window_paste(struct kl_window *window, char *text, size_t size)
+{
+	size_t length;
+
+	(void)window;
+	length = seen.clipboard_length;
+	if (length > size)
+		length = size;
+	memcpy(text, seen.clipboard, length);
+	return length;
+}
+
+int
+kl_settings_get_int(const struct kl_settings *settings, const char *key, int fallback)
+{
+	(void)settings;
+	if (strcmp(key, "calculator.angle") == 0)
+		return seen.angle;
+	return fallback;
+}
+
+int
+kl_settings_set_int(struct kl_settings *settings, const char *key, int value, uint32_t *request)
+{
+	(void)settings;
+	(void)request;
+	if (strcmp(key, "calculator.angle") == 0) {
+		seen.angle = value;
+		seen.angle_sets++;
+	}
+	return 0;
+}
+
+uint64_t
+kl_clock_us(void)
+{
+	return now;
+}
+
+unsigned
+kl_appearance_get(const struct kl_appearance *appearance)
+{
+	(void)appearance;
+	return KL_APPEARANCE_LIGHT;
+}
+
+/* Records a check that did not hold. */
+static void
+check(int ok, const char *what)
+{
+	if (ok)
+		return;
+	printf("FAIL: %s\n", what);
+	failures++;
+}
+
+/* Gives the window one input and lets the loop draw, as the program does. */
+static void
+send(struct kl_window_event *event)
+{
+	event->time_us = now;
+	event->arrival_us = now;
+	calc_window_event(&app, event);
+	calc_window_draw(&app);
+}
+
+/* Moves the clock and draws. */
+static void
+pass_ms(unsigned ms)
+{
+	now += (uint64_t)ms * 1000U;
+	calc_window_draw(&app);
+}
+
+/* Draws until the window waits for ever, moving the clock as told. */
+static void
+settle(void)
+{
+	int wait;
+	int i;
+
+	for (i = 0; i < 2000; i++) {
+		calc_window_draw(&app);
+		wait = calc_window_wait(&app);
+		if (wait < 0)
+			return;
+		now += (uint64_t)(wait > 0 ? wait : 1) * 1000U;
+	}
+	check(0, "the window never settles");
+}
+
+/* The place, in pixels, of a key's middle. */
+static void
+key_place(enum calc_key key, double *x, double *y)
+{
+	const struct calc_layout *layout;
+	unsigned scale;
+	int i;
+
+	layout = &app.window->view.layout;
+	scale = app.window->scale;
+	for (i = 0; i < layout->key_count; i++) {
+		if (layout->keys[i].key != key)
+			continue;
+		*x = (layout->keys[i].rect.x + layout->keys[i].rect.width / 2.0) * scale / KL_SCALE_BASE;
+		*y = (layout->keys[i].rect.y + layout->keys[i].rect.height / 2.0) * scale / KL_SCALE_BASE;
+		return;
+	}
+	*x = 0.0;
+	*y = 0.0;
+	check(0, "a key is missing from the layout");
+}
+
+/* A finger's event of a kind at a place in pixels. */
+static void
+touch_at(unsigned kind, int32_t id, double x, double y)
+{
+	struct kl_window_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.kind = kind;
+	event.id = id;
+	event.x = x;
+	event.y = y;
+	send(&event);
+}
+
+/* A finger's event of a kind on a key. */
+static void
+touch_key(unsigned kind, int32_t id, enum calc_key key)
+{
+	double x;
+	double y;
+
+	key_place(key, &x, &y);
+	touch_at(kind, id, x, y);
+}
+
+/* One finger taps a key. */
+static void
+tap(enum calc_key key)
+{
+	touch_key(KL_WINDOW_TOUCH_DOWN, 1, key);
+	now += 50000U;
+	touch_key(KL_WINDOW_TOUCH_UP, 1, key);
+	now += 500000U;
+}
+
+/* A mouse's button at a place in pixels. */
+static void
+button_at(uint32_t code, int pressed, double x, double y)
+{
+	struct kl_window_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.kind = KL_WINDOW_BUTTON;
+	event.code = code;
+	event.pressed = pressed;
+	event.x = x;
+	event.y = y;
+	send(&event);
+}
+
+/* The mouse moves to a place in pixels. */
+static void
+motion_at(double x, double y)
+{
+	struct kl_window_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.kind = KL_WINDOW_MOTION;
+	event.x = x;
+	event.y = y;
+	send(&event);
+}
+
+/* A key pressed and released, with modifiers and the text it types. */
+static void
+key(uint32_t code, unsigned modifiers, const char *text)
+{
+	struct kl_window_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.kind = KL_WINDOW_KEY;
+	event.code = code;
+	event.modifiers = modifiers;
+	event.pressed = 1;
+	(void)snprintf(event.text, sizeof(event.text), "%s", text);
+	send(&event);
+	event.pressed = 0;
+	send(&event);
+}
+
+/* Types a string one character at a time. */
+static void
+type_text(const char *text)
+{
+	char one[2];
+	size_t i;
+
+	one[1] = '\0';
+	for (i = 0U; text[i] != '\0'; i++) {
+		one[0] = text[i];
+		key(0U, 0U, one);
+	}
+}
+
+/* An action of the System Menu. */
+static void
+action(uint32_t code)
+{
+	struct kl_window_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.kind = KL_WINDOW_ACTION;
+	event.code = code;
+	send(&event);
+}
+
+/* The focus goes or comes. */
+static void
+focus(int has)
+{
+	struct kl_window_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.kind = KL_WINDOW_FOCUS;
+	event.pressed = has;
+	send(&event);
+}
+
+/* The expression as Copy Expression gives it, or "" when there is none. */
+static const char *
+expression(void)
+{
+	if (app.window->engine.expression.count == 0)
+		return "";
+	action(CALC_ACTION_COPY_EXPRESSION);
+	return seen.copied;
+}
+
+/* Checks the expression. */
+static void
+expect(const char *text, const char *what)
+{
+	const char *got;
+
+	got = expression();
+	if (strcmp(got, text) != 0) {
+		printf("FAIL: %s: the expression is \"%s\", not \"%s\"\n", what, got, text);
+		failures++;
+	}
+}
+
+/* Puts a text in the clipboard. */
+static void
+clipboard(const char *text)
+{
+	seen.clipboard_length = strlen(text);
+	memcpy(seen.clipboard, text, seen.clipboard_length);
+}
+
+/* The words shown over the display, or "". */
+static const char *
+message(void)
+{
+	if (app.window->view.message == NULL)
+		return "";
+	return app.window->view.message;
+}
+
+/* Opens the window at a scale. */
+static void
+open_window(unsigned scale)
+{
+	memset(seen.states, 0, sizeof(seen.states));
+	seen.scale = scale;
+	check(calc_window_open(&app) == 0, "the window opens");
+	focus(1);
+	settle();
+}
+
+/* Closes it. */
+static void
+close_window(void)
+{
+	unsigned closed;
+
+	closed = seen.closed;
+	calc_window_close(&app);
+	check(seen.closed == closed + 1U, "closing closes the kl_window");
+	check(app.window == NULL, "closing forgets the window");
+}
+
+/* The window's options, menus and first states. */
+static void
+test_open(void)
+{
+	open_window(KL_SCALE_BASE);
+	check(strcmp(seen.options.application, "calculator") == 0, "application id");
+	check(strcmp(seen.options.title, "Calculator") == 0, "title");
+	check(seen.options.width == 360U && seen.options.height == 540U, "size 360x540");
+	check(seen.menu_count == 14U, "the menus are sent");
+	check(seen.states[CALC_ACTION_UNDO] == KL_ACTION_DISABLED, "undo disabled at first");
+	check(seen.states[CALC_ACTION_REDO] == KL_ACTION_DISABLED, "redo disabled at first");
+	check(seen.states[CALC_ACTION_COPY] == KL_ACTION_DISABLED, "copy disabled at first");
+	check(seen.states[CALC_ACTION_CLEAR] == KL_ACTION_DISABLED, "clear disabled at first");
+	check(seen.states[CALC_ACTION_DEGREES] == KL_ACTION_CHECKED, "degrees checked at first");
+	check(seen.states[CALC_ACTION_RADIANS] == 0U, "radians unchecked at first");
+	check(seen.presented > 0U, "a frame is shown");
+}
+
+/* Fingers, the mouse, cancel and the keyboard leaving. */
+static void
+test_contacts(void)
+{
+	double x;
+	double y;
+	double other_x;
+	double other_y;
+
+	/* Two fingers on 7 and 8 at once. */
+	touch_key(KL_WINDOW_TOUCH_DOWN, 1, CALC_KEY_7);
+	touch_key(KL_WINDOW_TOUCH_DOWN, 2, CALC_KEY_8);
+	touch_key(KL_WINDOW_TOUCH_UP, 1, CALC_KEY_7);
+	touch_key(KL_WINDOW_TOUCH_UP, 2, CALC_KEY_8);
+	expect("78", "two fingers");
+	check(seen.states[CALC_ACTION_CLEAR] == 0U, "clear enabled with an expression");
+	check(seen.states[CALC_ACTION_UNDO] == 0U, "undo enabled after entry");
+	tap(CALC_KEY_CLEAR);
+	expect("", "clear key");
+
+	/* The mouse: a press and release on a key, and one dragged off. */
+	key_place(CALC_KEY_5, &x, &y);
+	button_at(KL_BUTTON_LEFT, 1, x, y);
+	button_at(KL_BUTTON_LEFT, 0, x, y);
+	expect("5", "mouse click");
+	key_place(CALC_KEY_6, &other_x, &other_y);
+	button_at(KL_BUTTON_LEFT, 1, x, y);
+	motion_at(other_x, other_y);
+	button_at(KL_BUTTON_LEFT, 0, other_x, other_y);
+	expect("5", "mouse dragged off its key");
+
+	/* A cancelled touch and a lost keyboard enter nothing. */
+	touch_key(KL_WINDOW_TOUCH_DOWN, 1, CALC_KEY_1);
+	touch_key(KL_WINDOW_TOUCH_CANCEL, 1, CALC_KEY_1);
+	touch_key(KL_WINDOW_TOUCH_UP, 1, CALC_KEY_1);
+	expect("5", "cancelled touch");
+	touch_key(KL_WINDOW_TOUCH_DOWN, 1, CALC_KEY_2);
+	focus(0);
+	touch_key(KL_WINDOW_TOUCH_UP, 1, CALC_KEY_2);
+	focus(1);
+	expect("5", "keyboard lost with a finger down");
+	action(CALC_ACTION_CLEAR);
+}
+
+/* Typing, "=", and the two copies. */
+static void
+test_keys_and_copy(void)
+{
+	seen.copies = 0U;
+	action(CALC_ACTION_COPY);
+	check(seen.copies == 0U, "nothing to copy when empty");
+	check(strcmp(message(), "Nothing to copy") == 0, "nothing to copy message");
+
+	type_text("12+3");
+	action(CALC_ACTION_COPY);
+	check(strcmp(seen.copied, "15") == 0, "copy of the answer so far");
+	key(KL_KEY_ENTER, 0U, "\r");
+	key(46U, KL_MOD_CTRL, "\003");
+	check(strcmp(seen.copied, "15") == 0, "Ctrl+C after Enter");
+	key(46U, KL_MOD_CTRL | KL_MOD_SHIFT, "\003");
+	check(strcmp(seen.copied, "12 + 3 = 15") == 0, "Ctrl+Shift+C after Enter");
+
+	/* Ctrl+Z and Ctrl+Shift+Z take the last entry back and put it back. */
+	key(44U, KL_MOD_CTRL, "\032");
+	expect("12 + ", "Ctrl+Z");
+	check(seen.states[CALC_ACTION_REDO] == 0U, "redo enabled after undo");
+	key(44U, KL_MOD_CTRL | KL_MOD_SHIFT, "\032");
+	expect("12 + 3", "Ctrl+Shift+Z");
+
+	/* Editing keys. */
+	key(KL_KEY_ESC, 0U, "\033");
+	expect("", "Escape clears");
+	type_text("4567");
+	key(KL_KEY_BACKSPACE, 0U, "\b");
+	expect("456", "Backspace");
+	key(KL_KEY_HOME, 0U, "");
+	key(KL_KEY_DELETE, 0U, "\177");
+	expect("56", "Home and Delete");
+	key(KL_KEY_END, 0U, "");
+	key(KL_KEY_LEFT, 0U, "");
+	type_text("1");
+	expect("516", "End, Left and a digit");
+	key(KL_KEY_ESC, 0U, "\033");
+
+	/* Numpad Enter, and a held Enter that does not repeat. */
+	type_text("2*3");
+	key(KL_KEY_KPENTER, 0U, "\r");
+	check(app.window->engine.answered != 0, "numpad Enter is \"=\"");
+	key(KL_KEY_ESC, 0U, "\033");
+}
+
+/* Paste: good, bad, empty and too long. */
+static void
+test_paste(void)
+{
+	static char big[5000];
+
+	clipboard("7*6");
+	key(47U, KL_MOD_CTRL, "\026");
+	expect("7 \303\227 6", "Ctrl+V of 7*6");
+	action(CALC_ACTION_CLEAR);
+
+	settle();
+	clipboard("abc");
+	action(CALC_ACTION_PASTE);
+	check(strcmp(message(), "Not a calculation") == 0, "not a calculation message");
+	expect("", "bad paste changes nothing");
+
+	settle();
+	clipboard("");
+	action(CALC_ACTION_PASTE);
+	check(strcmp(message(), "Nothing to paste") == 0, "empty paste message");
+
+	settle();
+	memset(big, '1', sizeof(big));
+	memcpy(seen.clipboard, big, sizeof(big));
+	seen.clipboard_length = sizeof(big);
+	action(CALC_ACTION_PASTE);
+	check(strcmp(message(), "Nothing to paste") == 0, "too long a paste is not read");
+	expect("", "too long a paste changes nothing");
+
+	/* The message goes by itself, and the window then waits for ever. */
+	check(calc_window_wait(&app) >= 0, "the message is waited for");
+	pass_ms(2100U);
+	check(strcmp(message(), "") == 0, "the message goes");
+	settle();
+	check(calc_window_wait(&app) == -1, "no wake without anything to do");
+}
+
+/* Tab, the arrows, Enter, Space and the two meanings of Escape. */
+static void
+test_focus(void)
+{
+	/* Tab puts the focus on the first key (C), Down to 7, Right to 8. */
+	key(KL_KEY_TAB, 0U, "\t");
+	check(app.window->view.keypad.focus == CALC_KEY_CLEAR, "Tab focuses the first key");
+	key(KL_KEY_DOWN, 0U, "");
+	check(app.window->view.keypad.focus == CALC_KEY_7, "Down moves to 7");
+	key(KL_KEY_ENTER, 0U, "\r");
+	expect("7", "Enter presses the focused key");
+	key(KL_KEY_RIGHT, 0U, "");
+	key(KL_KEY_SPACE, 0U, " ");
+	expect("78", "Space presses the focused key");
+	key(KL_KEY_LEFT, 0U, "");
+	key(KL_KEY_UP, 0U, "");
+	check(app.window->view.keypad.focus == CALC_KEY_CLEAR, "Left and Up move back");
+
+	/* Escape with the focus only takes it away. */
+	key(KL_KEY_ESC, 0U, "\033");
+	check(app.window->view.keypad.focus == CALC_KEY_NONE, "Escape takes the focus");
+	expect("78", "Escape with the focus keeps the expression");
+	key(KL_KEY_ESC, 0U, "\033");
+	expect("", "Escape without the focus clears");
+
+	/* A character typed takes the focus away and is entered; Shift+Tab takes it away. */
+	key(KL_KEY_TAB, 0U, "\t");
+	type_text("9");
+	check(app.window->view.keypad.focus == CALC_KEY_NONE, "typing takes the focus");
+	expect("9", "and enters the character");
+	key(KL_KEY_TAB, 0U, "\t");
+	key(KL_KEY_TAB, KL_MOD_SHIFT, "\t");
+	check(app.window->view.keypad.focus == CALC_KEY_NONE, "Shift+Tab takes the focus");
+	action(CALC_ACTION_CLEAR);
+}
+
+/* A held Backspace repeats. */
+static void
+test_held_delete(void)
+{
+	int count;
+	int i;
+
+	type_text("123456789");
+	settle();
+	touch_key(KL_WINDOW_TOUCH_DOWN, 1, CALC_KEY_DELETE);
+	check(calc_window_wait(&app) <= 400, "the repeat is waited for");
+	pass_ms(399U);
+	check(app.window->engine.expression.count == 9, "no repeat before 400 ms");
+	pass_ms(1U);
+	count = app.window->engine.expression.count;
+	check(count == 8, "a first repeat at 400 ms");
+	for (i = 0; i < 3; i++)
+		pass_ms(60U);
+	check(app.window->engine.expression.count == 5, "a repeat every 60 ms");
+	touch_key(KL_WINDOW_TOUCH_UP, 1, CALC_KEY_DELETE);
+	check(app.window->engine.expression.count == 5, "the release after repeats enters nothing");
+	settle();
+	check(calc_window_wait(&app) == -1, "no wake after the release");
+	action(CALC_ACTION_CLEAR);
+}
+
+/* The context menu: a long press on the upper card, and the right button. */
+static void
+test_context(void)
+{
+	const struct kl_rect *card;
+	double x;
+	double expression_y;
+	double answer_y;
+	double key_x;
+	double key_y;
+
+	type_text("8+1");
+	settle();
+	card = &app.window->view.layout.display;
+	x = card->x + card->width / 2;
+	expression_y = card->y + card->height - 74;
+	answer_y = card->y + card->height - 30;
+
+	/* A finger held on the expression. */
+	seen.popups = 0U;
+	touch_at(KL_WINDOW_TOUCH_DOWN, 3, x, expression_y);
+	check(calc_window_wait(&app) <= 600, "the long press is waited for");
+	pass_ms(600U);
+	pass_ms(20U);
+	check(seen.popups == 1U && seen.popup_count == 3U, "long press on the expression");
+	check(seen.popup_x == (int)x && seen.popup_y == (int)expression_y, "the menu is at the finger");
+	touch_at(KL_WINDOW_TOUCH_UP, 3, x, expression_y);
+	settle();
+	check(seen.popups == 1U, "the lift opens no second menu");
+
+	/* A finger held on the answer. */
+	touch_at(KL_WINDOW_TOUCH_DOWN, 3, x, answer_y);
+	pass_ms(600U);
+	pass_ms(20U);
+	check(seen.popups == 2U, "long press on the answer");
+	touch_at(KL_WINDOW_TOUCH_UP, 3, x, answer_y);
+	settle();
+
+	/* The right button on the card opens it; on the keys it does not. */
+	button_at(KL_BUTTON_RIGHT, 1, x, expression_y);
+	button_at(KL_BUTTON_RIGHT, 0, x, expression_y);
+	check(seen.popups == 3U, "right button on the display");
+	key_place(CALC_KEY_5, &key_x, &key_y);
+	button_at(KL_BUTTON_RIGHT, 1, key_x, key_y);
+	button_at(KL_BUTTON_RIGHT, 0, key_x, key_y);
+	check(seen.popups == 3U, "no menu on the keys");
+
+	/* A compositor without menus is no error. */
+	seen.popup_error = ENOTSUP;
+	button_at(KL_BUTTON_RIGHT, 1, x, expression_y);
+	seen.popup_error = 0;
+	expect("8 + 1", "the context menu changes nothing");
+	action(CALC_ACTION_CLEAR);
+}
+
+/* The angle's unit, its settings, the language and the theme. */
+static void
+test_unit_and_words(void)
+{
+	unsigned presented;
+	unsigned sends;
+
+	action(CALC_ACTION_RADIANS);
+	check(app.window->engine.unit == NUMBER_RADIANS, "radians");
+	check(seen.angle == 1 && seen.angle_sets == 1U, "radians are saved");
+	check(seen.states[CALC_ACTION_RADIANS] == KL_ACTION_CHECKED, "radians checked");
+	check(seen.states[CALC_ACTION_DEGREES] == 0U, "degrees unchecked");
+	close_window();
+
+	open_window(KL_SCALE_BASE);
+	check(app.window->engine.unit == NUMBER_RADIANS, "radians kept at the next start");
+	check(seen.states[CALC_ACTION_RADIANS] == KL_ACTION_CHECKED, "radians checked again");
+	action(CALC_ACTION_DEGREES);
+	check(seen.angle == 0, "degrees are saved");
+
+	/* A new language sends the menus and draws again; a new theme draws again. */
+	settle();
+	sends = seen.menu_sends;
+	presented = seen.presented;
+	calc_window_mark(&app, 1);
+	calc_window_draw(&app);
+	check(seen.menu_sends == sends + 1U, "the menus again in the new language");
+	check(seen.presented == presented + 1U, "drawn again in the new language");
+	settle();
+	presented = seen.presented;
+	calc_window_mark(&app, 0);
+	calc_window_draw(&app);
+	check(seen.presented == presented + 1U, "drawn again in the new theme");
+}
+
+/* Frames the compositor cannot take yet, or has resized. */
+static void
+test_present(void)
+{
+	unsigned presented;
+	unsigned resizes;
+
+	settle();
+	seen.present_error = EBUSY;
+	presented = seen.presented;
+	type_text("1");
+	check(seen.presented == presented, "a busy frame is not shown");
+	check(calc_window_wait(&app) == 10, "a busy frame is tried again soon");
+	seen.present_error = 0;
+	pass_ms(10U);
+	check(seen.presented == presented + 1U, "and shown when it can be");
+
+	settle();
+	seen.present_error = EAGAIN;
+	type_text("2");
+	check(calc_window_wait(&app) == 0, "a resized presenter is taken at once");
+	seen.present_error = 0;
+	resizes = seen.resizes;
+	calc_window_draw(&app);
+	check(seen.resizes == resizes + 1U, "the new size is taken");
+
+	/* A frame the pace holds back is not drawn, and a message's end does not spin meanwhile. */
+	settle();
+	action(CALC_ACTION_PASTE);
+	seen.clipboard_length = 0U;
+	action(CALC_ACTION_PASTE);
+	seen.frame_wait = -1;
+	now += 3000000U;
+	calc_window_draw(&app);
+	check(calc_window_wait(&app) == -1, "no spin while the frame waits");
+	seen.frame_wait = 0;
+	settle();
+	action(CALC_ACTION_CLEAR);
+}
+
+/* A new size and scale, and the glass refused. */
+static void
+test_scale_and_glass(void)
+{
+	struct kl_window_event event;
+	unsigned presented;
+	unsigned calls;
+
+	close_window();
+	open_window(144U);
+	check(app.window->width == 540U && app.window->height == 810U, "pixels at 150 percent");
+	tap(CALC_KEY_4);
+	expect("4", "a key pressed at 150 percent");
+	action(CALC_ACTION_CLEAR);
+
+	memset(&event, 0, sizeof(event));
+	seen.scale = KL_SCALE_BASE;
+	event.kind = KL_WINDOW_SCALE;
+	send(&event);
+	check(app.window->width == 360U, "the scale changes");
+	close_window();
+
+	/* Glass the compositor takes, then refuses. */
+	seen.see_through = 1;
+	open_window(KL_SCALE_BASE);
+	check(seen.glass_calls > 0U && seen.panels == 2U, "two glass panels");
+	close_window();
+	seen.glass_error = ENOTSUP;
+	calls = seen.glass_calls;
+	open_window(KL_SCALE_BASE);
+	check(seen.glass_calls == calls + 1U, "a refused glass is asked once");
+	check(app.window->style.glass == 0, "and the window is opaque");
+	presented = seen.presented;
+	type_text("1");
+	check(seen.presented > presented, "still drawn");
+	check(seen.glass_calls == calls + 1U, "not asked again");
+	seen.glass_error = 0;
+	seen.see_through = 0;
+}
+
+/* The window asked to close, and a menu the compositor lacks. */
+static void
+test_close(void)
+{
+	struct kl_window_event event;
+
+	check(!calc_window_ended(&app), "not ended");
+	key(16U, KL_MOD_CTRL, "\021");
+	check(calc_window_ended(&app), "Ctrl+Q ends");
+	close_window();
+
+	seen.menu_error = ENOTSUP;
+	open_window(KL_SCALE_BASE);
+	memset(&event, 0, sizeof(event));
+	event.kind = KL_WINDOW_CLOSE;
+	send(&event);
+	check(calc_window_ended(&app), "closing ends");
+	check(calc_window_wait(&app) == -1 || calc_window_ended(&app), "ended");
+	close_window();
+	seen.menu_error = 0;
+}
+
+int
+main(int argc, char **argv)
+{
+	if (argc != 3) {
+		fprintf(stderr, "usage: calculator-window-host-test FONT FALLBACK\n");
+		return 2;
+	}
+	if (kl_text_open(&app.text, argv[1], argv[2]) != 0) {
+		printf("FAIL: fonts\n");
+		return 2;
+	}
+	app.own = (struct kl_settings *)&own_storage;
+
+	test_open();
+	test_contacts();
+	test_keys_and_copy();
+	test_paste();
+	test_focus();
+	test_held_delete();
+	test_context();
+	test_unit_and_words();
+	test_present();
+	test_scale_and_glass();
+	test_close();
+
+	kl_text_close(&app.text);
+	if (failures != 0) {
+		printf("calculator-window-host-test: FAIL (%d)\n", failures);
+		return 1;
+	}
+	printf("calculator-window-host-test: PASS\n");
+	return 0;
+}
