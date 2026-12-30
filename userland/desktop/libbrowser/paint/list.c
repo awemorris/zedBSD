@@ -284,12 +284,19 @@ struct list_part {
 /*
  * A video's captions: the most cues placed and lines of one cue, the most code
  * units one line holds, the letters' size as a share of the video's height,
- * and the colors of a line's ground and words.
+ * a line's box, and the colors of a line's ground and words.
  */
 #define LIST_CAPTIONS		32U
 #define LIST_CAPTION_LINES	16U
 #define LIST_CAPTION_UNITS	512U
 #define LIST_CAPTION_FONT	0.05f
+/*
+ * A caption line's box, as a share of the letters' size: the line height of the
+ * sans-serif other browsers on Linux draw captions with, so that a cue's line
+ * number stands for the same place as in them (the system's font has a lower
+ * line height).
+ */
+#define LIST_CAPTION_BOX	(10.0f / 9.0f)
 #define LIST_CAPTION_GROUND	0xcc000000U
 #define LIST_CAPTION_COLOR	0xffffffffU
 
@@ -13378,6 +13385,7 @@ list_captions(
 	layout_unit room;
 	layout_unit ground;
 	layout_unit step;
+	layout_unit above;
 	layout_unit cue_width;
 	layout_unit cue_height;
 	layout_unit cue_left;
@@ -13424,7 +13432,7 @@ list_captions(
 	}
 	room = bottom - content->y;
 
-	/* The font, a share of the video's height; a line's ground is as tall as it, and a line stands a pixel below the one above. */
+	/* The font, a share of the video's height; a line's ground is as tall as its box, and a line stands a pixel below the one above. */
 	font_px = layout_to_px(content->height) * LIST_CAPTION_FONT;
 	text_select_font(walk->text, 0, font_px, 400, &font);
 	error = text_font_metrics(walk->text, &font, &metrics);
@@ -13432,10 +13440,14 @@ list_captions(
 		walk->error = error;
 		return;
 	}
-	ground = (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT;
+	ground = (layout_unit)floorf(font_px * LIST_CAPTION_BOX + 0.5f) * LAYOUT_UNIT;
 	if (ground <= 0)
 		return;
 	step = ground + LAYOUT_UNIT;
+
+	/* The font's letters stand in the middle of the box. */
+	above = (ground - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) / 2 + (layout_unit)metrics.ascent * LAYOUT_UNIT;
+	above = list_snap_pixel(above + LAYOUT_UNIT / 2, 0);
 
 	/* The captions keep inside the video. */
 	list_clip_rect(walk, content);
@@ -13512,7 +13524,7 @@ list_captions(
 			line_y = list_snap_pixel(line_y + LAYOUT_UNIT / 2, 0);
 			list_rect(walk, line_x, line_y, line_width, ground, LIST_CAPTION_GROUND);
 			list_text_run(walk, &font, LIST_CAPTION_COLOR, caption->units, caption->length, lines[line].start, lines[line].end,
-			    line_x, line_y + (layout_unit)metrics.ascent * LAYOUT_UNIT, 0);
+			    line_x, line_y + above, 0);
 		}
 	}
 	list_unclip(walk);
