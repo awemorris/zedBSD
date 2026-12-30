@@ -63,6 +63,7 @@ int mb_draft_new_file(struct mb_draft *draft, const char *name, const char *type
 int mb_draft_put_file(const char *directory, const char *uuid, unsigned number, const void *bytes, size_t length);	/* its bytes, before the draft that tells of it is stored */
 int mb_draft_store(const char *directory, struct mb_draft *draft);	/* gives a uuid when there is none; ENOENT: the account is gone */
 int mb_draft_read(const char *directory, const char *uuid, struct mb_draft *draft);	/* EIO: damaged, ENOTSUP: a newer version's */
+int mb_draft_parse(const void *bytes, size_t length, const char *uuid, struct mb_draft *draft);	/* a draft file's text already read; its files are not looked at */
 int mb_draft_file_bytes(const char *directory, const struct mb_draft *draft, size_t index, unsigned char **bytes, size_t *length);
 int mb_draft_remove(const char *directory, const char *uuid);
 int mb_drafts_read(const char *directory, struct mb_draft **drafts, size_t *count, size_t *damaged);	/* the newest first */

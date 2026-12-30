@@ -1304,6 +1304,15 @@ struct vm_realm {
 	vm_value regexp_cache[VM_REGEXP_CACHE];
 	uint32_t regexp_cache_hash[VM_REGEXP_CACHE];
 	uint32_t regexp_cache_next;
+	/*
+	 * The last match, which RegExp's legacy static properties read (RegExp.$1, leftContext and the others): the string
+	 * matched in and RegExp.input's value (both undefined before the first match), and the offsets of the whole match
+	 * and of the first nine captures and of the last capture, each a start and an end (both 0 when there is none).
+	 */
+	vm_value regexp_last_string;
+	vm_value regexp_last_input;
+	uint32_t regexp_last_pairs[10][2];
+	uint32_t regexp_last_paren[2];
 	/* The function an import() call calls (undefined until the host sets it), which only the host's code can reach. */
 	vm_value import_loader;
 	struct vm_symbol *symbols[VM_SYMBOLS];

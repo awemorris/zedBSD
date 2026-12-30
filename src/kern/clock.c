@@ -35,8 +35,10 @@
 #include "kern/cpuperf.h"
 #include "kern/atomic.h"
 #include "kern/cred.h"
+#include "kern/process.h"
 #include "kern/process-timer.h"
 #include "kern/sched.h"
+#include "kern/thread.h"
 #include "kern/usync.h"
 #include "kern/waitq.h"
 #include "kern/lock.h"
@@ -1082,6 +1084,79 @@ kern_clock_getres(
 
 	/* Reports a supported clock. */
 	return 0;
+}
+
+/*
+ * Reads the CPU time of the calling process (tid 0) or of one of its threads,
+ * to the step of the counter.
+ */
+int
+kern_clock_cpu_time(
+	int32_t tid,
+	struct timespec *result)
+{
+	struct process *process;
+	uint64_t counts;
+	uint64_t nanoseconds;
+	unsigned long irq;
+	unsigned mode;
+	int error;
+
+	/* Rejects a missing result. */
+	if (result == NULL)
+		return EINVAL;
+
+	/* Without a counter no CPU time is counted. */
+	mode = atomic_raw_load_acquire(&counter_mode);
+	if (mode == 0U)
+		return EINVAL;
+
+	/* The counts of the whole process, or of the one thread asked for. */
+	process = curthread->proc;
+	if (tid == 0) {
+		irq = spin_lock_irqsave(&process->lock);
+
+		counts = process_cpu_counts_locked(process);
+
+		spin_unlock_irqrestore(&process->lock, irq);
+	} else {
+		error = process_thread_cpu_counts(process, tid, &counts);
+		if (error != 0)
+			return error;
+	}
+
+	/* Publishes the counts as time. */
+	nanoseconds = scale_floor(counts, KERN_NSEC_PER_SEC, base_frequency);
+	result->tv_sec = (time_t)(nanoseconds / KERN_NSEC_PER_SEC);
+	result->tv_nsec = (long)(nanoseconds % KERN_NSEC_PER_SEC);
+
+	/* Succeeded: the CPU time. */
+	return 0;
+}
+
+/*
+ * Converts counts of the monotonic counter to units of 1/rate second.
+ *
+ * The result is false, and nothing is written, without a counter.
+ */
+bool
+kern_clock_counts_to_rate(
+	uint64_t counts,
+	uint64_t rate,
+	uint64_t *result)
+{
+	unsigned mode;
+
+	/* Without a counter the counts mean nothing. */
+	mode = atomic_raw_load_acquire(&counter_mode);
+	if (mode == 0U)
+		return false;
+
+	/* Publishes the scaled counts, rounded down. */
+	*result = scale_floor(counts, rate, base_frequency);
+
+	/* Succeeded: the counts in the units asked for. */
+	return true;
 }
 
 /*

@@ -506,7 +506,6 @@ ml_view_action(
 		view->choosing = 1;
 		view->choice = -1;
 		view->asked = 0;
-		view->composing = 0;
 		view->opened = 1;
 		ml_log("SETUP open");
 		break;
@@ -2724,7 +2723,6 @@ view_edit(
 	view->editing = view->account;
 	view->adding = 1;
 	view->choosing = 0;
-	view->composing = 0;
 	view->opened = 1;
 	view->status[0] = '\0';
 	ml_log("SETUP open edit=%d", view->editing);
