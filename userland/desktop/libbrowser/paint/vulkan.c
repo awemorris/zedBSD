@@ -5438,8 +5438,12 @@ gpu_stage_text(
 		return 0;
 	for (index = 0; index < item->glyph_count; index++) {
 		error = text_glyph(text, &item->font, item->glyphs[index].code_point, 0, &glyph);
-		if (error != 0)
-			return error;
+		if (error != 0) {
+			error = paint_glyph_failed(item, item->glyphs[index].code_point, error);
+			if (error != 0)
+				return error;
+			continue;
+		}
 
 		/* A glyph without ink (a space) draws nothing. */
 		if (glyph.width <= 0 || glyph.height <= 0)
@@ -5494,8 +5498,12 @@ gpu_stage_text(
 			started = wb_stats_now_us();
 			error = text_glyph(text, &item->font, code_point, 1, &glyph);
 			wb_stats_add(WB_STAT_GPU_GLYPH_US, wb_stats_now_us() - started);
-			if (error != 0)
-				return error;
+			if (error != 0) {
+				error = paint_glyph_failed(item, code_point, error);
+				if (error != 0)
+					return error;
+				continue;
+			}
 			if (glyph.bitmap == NULL)
 				continue;
 		}

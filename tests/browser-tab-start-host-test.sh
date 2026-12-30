@@ -77,6 +77,13 @@ both("shadow-last", SHADOW, ATTACH % (button("a") + button("x", "tabindex=-1")),
 FRAME = button("B1") + "<iframe id=k srcdoc='%s<script>parent.hook(document)</script>'></iframe>" + button("B2")
 both("iframe", FRAME % (button("a") + button("x", "tabindex=-1") + button("b")), 'onload=function(){E("k").contentDocument.getElementById("x").focus()}', "b B2", "a B1")
 
+# A fragment navigation: Tab goes on from the element it went to, which takes the focus when it can.
+SKIP = button("B1") + "<a href=#m id=l>x</a>" + button("B2") + "<main id=m %s>text" + button("B3") + "</main>" + button("B4")
+NOW = ';console.log("at "+at(document.activeElement))'
+check("fragment", SKIP % "", 'E("l").focus();E("l").click()' + NOW, ["Tab"], "at BODY | = B3")
+check("fragment-focusable", SKIP % "tabindex=-1", 'E("l").focus();E("l").click()' + NOW, ["Tab"], "at m | = B3")
+check("fragment-none", SKIP % "", 'E("l").focus();location.hash="#nowhere"' + NOW, ["Tab"], "at l | = B2")
+
 print("%d failed" % failures)
 sys.exit(1 if failures else 0)
 PY

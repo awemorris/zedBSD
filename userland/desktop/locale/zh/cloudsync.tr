@@ -1,3 +1,6 @@
 # The cloud storage daemon's texts in Chinese (domain cloudsync).
 # userland/desktop/cloudsync/run.c
 msg	{1} Recovered Files	从 {1} 恢复的文件
+# userland/desktop/cloudsync/run.c: the names of copies
+msg	Conflict	冲突
+msg	Restored	恢复

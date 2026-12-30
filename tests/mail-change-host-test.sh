@@ -33,6 +33,7 @@ $CC $FLAGS -idirafter "$ROOT/include/libc" -pthread \
 	"$ROOT/tests/mail-change-host-test.c" \
 	"$ROOT/userland/desktop/mailsync/change.c" \
 	"$ROOT/userland/desktop/mailsync/send.c" \
+	"$ROOT/userland/desktop/mailsync/stage.c" \
 	"$ROOT/userland/desktop/mailsync/mailbox.c" \
 	"$ROOT/userland/desktop/mailsync/waiting.c" \
 	"$ONLINE/db.c" "$ONLINE/json.c" "$ONLINE/words.c" "$ONLINE/stall.c" \

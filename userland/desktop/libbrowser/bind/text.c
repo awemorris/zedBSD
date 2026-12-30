@@ -32,6 +32,7 @@ static int text_substring_data(struct vm_realm *realm, vm_value this_value, cons
 static int text_replace_checked(struct vm_realm *realm, const char *operation, struct dom_character_data *text, uint32_t offset, uint32_t length, struct vm_string *data);
 static int text_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int comment_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int text_subclass(struct vm_realm *realm, int index, vm_value *result);
 static int text_make(struct vm_realm *realm, int type, const vm_value *args, unsigned count, vm_value *result);
 static int doctype_this(struct vm_realm *realm, vm_value this_value, struct dom_doctype **doctype);
 static int doctype_name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -932,6 +933,9 @@ text_construct(
 	status = text_make(realm, DOM_TEXT, args, count, result);
 	if (status != 0)
 		return status;
+	status = text_subclass(realm, BIND_TEXT, result);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the node is reported. */
 	return 0;
@@ -954,9 +958,40 @@ comment_construct(
 	status = text_make(realm, DOM_COMMENT, args, count, result);
 	if (status != 0)
 		return status;
+	status = text_subclass(realm, BIND_COMMENT, result);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the node is reported. */
 	return 0;
+}
+
+/* Gives a node just constructed the prototype new.target asks for, or its interface's (class Label extends Text). */
+static int
+text_subclass(
+	struct vm_realm *realm,
+	int index,
+	vm_value *result)
+{
+	struct vm_object *prototype;
+	vm_value made;
+	size_t mark;
+	int status;
+
+	/* Keeps in a slot what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &made);
+	made = *result;
+
+	/* The prototype, which a script's getter may give. */
+	status = vm_construct_prototype(realm, realm->new_target, bind_window_of(realm)->prototypes[index], &prototype);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	vm_object_put_prototype(realm->heap, vm_object_now(vm_object_of(made)), prototype);
+
+	/* Succeeded: the node is of the subclass. */
+	*result = made;
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /* Makes a text node or a comment of the window's document from an optional data argument. */
@@ -1129,6 +1164,9 @@ fragment_construct(
 
 	/* Its object. */
 	status = bind_wrap(window, fragment, result);
+	if (status != 0)
+		return status;
+	status = text_subclass(realm, BIND_DOCUMENT_FRAGMENT, result);
 	if (status != 0)
 		return status;
 

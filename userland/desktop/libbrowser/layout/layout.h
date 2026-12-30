@@ -573,10 +573,10 @@ struct layout_marker_content {
 };
 
 /*
- * The glyph a stretched or large operator, or a root's sign, is drawn with
- * (math.c, in the tree's arena): the font and shape, its place from the left
- * of the content box and the height of its bottom below the content box's
- * top, and its width.
+ * The glyph a stretched or large operator (upwards or across), or a root's
+ * sign, is drawn with (math.c, in the tree's arena): the font and shape, its
+ * place from the left of the content box and the height of its bottom below
+ * the content box's top, and its width.
  */
 struct layout_math_glyph {
 	struct text_font font;
@@ -584,6 +584,8 @@ struct layout_math_glyph {
 	layout_unit x;
 	layout_unit bottom;
 	layout_unit width;
+	/* Whether its parts go from left to right, bottom then being the baseline and x the left of the ink. */
+	int across;
 };
 
 struct layout_box {
@@ -892,6 +894,11 @@ struct layout_box {
 	layout_unit math_target[2];
 	unsigned char math_stretched;
 	unsigned char math_leading;
+
+	/* The mo the box is about and whether it is space-like, once found (math-operator.c). */
+	struct layout_box *math_core;
+	unsigned char math_core_kept;
+	unsigned char math_space_like;
 
 	/* Final horizontal Grid tracks in CSS pixels, owned by this layout tree's arena. */
 	double *grid_used_columns;
@@ -1629,7 +1636,7 @@ struct layout_tree {
 	int cached;
 	/* Whether the content of the boxes with content-visibility hidden is made (a tree built to answer what a script asks of a skipped content). */
 	unsigned char unskip;
-	/* The elements with a box of content-visibility auto that can skip its content (in the arena; for the page to judge): the ones the build made in tree order, then the ones of the boxes taken from the previous tree. */
+	/* The elements with a box that can skip its content, other than by content-visibility hidden (in the arena; for the page to judge the ones of content-visibility auto and to remember the sizes): the ones the build made in tree order, then the ones of the boxes taken from the previous tree. */
 	struct layout_auto *auto_first;
 	struct layout_auto *auto_last;
 	/* The boxes whose masks may come, go or change with the document's elements (in the arena; the page marks them), listed as those of auto_first are. */
@@ -1998,9 +2005,10 @@ layout_propagation_stopped(
 }
 
 /*
- * Whether content-visibility of a style (hidden, or auto) can skip the content of a box of a kind (enum layout_box_kind);
- * hidden always does, auto while the content is not near the viewport (layout_auto_skips).  item is 1 for an in-flow item
- * of a flex or grid container, which is made a block whatever its display (a table stays a table).
+ * Whether content-visibility of a style (hidden, or auto) can skip the content of a box of a kind (enum layout_box_kind), or
+ * a contain-intrinsic-size with auto has the box remember its size; hidden always skips, auto while the content is not near
+ * the viewport (layout_auto_skips).  item is 1 for an in-flow item of a flex or grid container, which is made a block
+ * whatever its display (a table stays a table).
  * It applies where size containment can: not to an inline box that is not atomic, nor to a table's rows and row groups
  * (css-contain-2), nor to a table; a cell's content is skipped all the same.
  */
@@ -2010,8 +2018,10 @@ layout_skippable(
 	const struct css_style *style,
 	int item)
 {
-	if (style->content_visibility == 0)
+	/* Neither content-visibility nor an auto size asks anything of the box. */
+	if (style->content_visibility == 0 && style->contain_intrinsic_auto[0] == 0U && style->contain_intrinsic_auto[1] == 0U)
 		return 0;
+
 	if (style->display == CSS_DISPLAY_TABLE || style->display == CSS_DISPLAY_INLINE_TABLE)
 		return 0;
 	if (item)
@@ -2041,6 +2051,10 @@ layout_skips_content(
 	int skippable;
 	int skips;
 
+	/* A style without content-visibility skips nothing. */
+	if (style->content_visibility == 0)
+		return 0;
+
 	/* A box whose content can be skipped, by hidden always, */
 	skippable = layout_skippable(kind, style, item);
 	if (!skippable)
@@ -2061,11 +2075,20 @@ layout_image_density(
 	return box->image_density > 0 ? box->image_density : 1.0f;
 }
 
-/* The picture a replaced box is sized by: its image, or what the SVG document it shows tells of its size, or NULL. */
+/*
+ * The picture a replaced box is sized by: its image, or what the SVG document it shows tells of its size, or NULL (also
+ * under size containment, where the size and the ratio are not the picture's).
+ */
 static inline const struct img_bitmap *
 layout_replaced_picture(
 	const struct layout_box *box)
 {
+	unsigned contained;
+
+	/* One under size containment, of either axis, is sized by no picture. */
+	contained = layout_containment(box) & 17U;
+	if (contained != 0U)
+		return NULL;
 	return box->image != NULL ? box->image : box->shape;
 }
 
@@ -2309,6 +2332,7 @@ void layout_scroll_flows(const struct css_style *style, int *flip_x, int *flip_y
 /* CSS Scroll Snap (snap.c): how to choose among the positions of an axis. */
 #define LAYOUT_SNAP_END		0	/* the nearest one */
 #define LAYOUT_SNAP_AHEAD	1	/* the nearest past where the scroll began, not past one that may not be passed */
+#define LAYOUT_SNAP_PAGE	2	/* as LAYOUT_SNAP_AHEAD, but the farthest one the scroll reaches, when it reaches any */
 /* Where a scroll wants to be and where it began, in the layout's pixels from the scroll origin; axes: 1 across, 2 down. */
 struct layout_snap_query {
 	double x;
@@ -2549,6 +2573,9 @@ int layout_grid_names_restore(struct layout_tree *tree, struct layout_box *box);
 
 /* Resolves the lines of a grid container's children.  Returns 0 or ENOMEM. */
 int layout_grid_names(struct layout_tree *tree, struct layout_box *box);
+
+/* Gives the names of a grid's line on an axis (counted from 0 with its implicit leading tracks and its repeats put in). */
+void layout_grid_names_line(const struct layout_box *box, int columns, int line, struct css_line_names *out);
 int layout_physical_mode(const struct layout_box *box);
 int layout_logical_across(const struct layout_box *box);
 /* Reorders four sides (top, right, bottom, left) of a box laid out in a writing mode's coordinates into physical ones. */
@@ -2619,26 +2646,59 @@ layout_unit layout_percent(layout_unit whole, float percent, float offset);
 layout_unit layout_length_percent(layout_unit whole, const struct css_length *length);
 
 /*
- * The size of the content box that size containment gives a box in place of its content's: contain-intrinsic-width or
- * -height (axis 0 or 1) when it is a length, else 0.
+ * Finds the size of the content box that contain-intrinsic-width or -height (axis 0 or 1) gives a box under size
+ * containment in place of its content's: a box whose content is skipped has its last remembered size where auto asks for
+ * it, else the property's length.  Returns 1 with the size, or 0 where they give none.
  * https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override
+ */
+static inline int
+layout_contained_given(
+	const struct layout_box *box,
+	int axis,
+	layout_unit *size)
+{
+	const struct dom_element *element;
+	int logical;
+
+	/* A box whose content is skipped has the size its element was last remembered with, when that is asked for (content-visibility auto always asks). */
+	if (box->node_element && (box->auto_skipped || (box->style->content_visibility == 2 && box->style->contain_intrinsic_auto[axis] != 0U))) {
+		/* The sizes are kept as inline and block ones: a box laid out in logical coordinates (physical_style) asks for those. */
+		logical = box->physical_style == NULL && box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? 1 - axis : axis;
+		element = (const struct dom_element *)box->node;
+		if ((element->auto_sized & (1U << logical)) != 0U) {
+			*size = layout_from_px(element->auto_size[logical] * box->style->zoom_eff);
+			return 1;
+		}
+	}
+
+	/* The property's length, if it has one. */
+	if (box->style->contain_intrinsic[axis].unit != CSS_UNIT_PX)
+		return 0;
+
+	/* Succeeded: that length. */
+	*size = layout_from_px(box->style->contain_intrinsic[axis].value);
+	return 1;
+}
+
+/*
+ * The size of the content box that size containment gives a box along an axis (0 the width, 1 the height): what
+ * layout_contained_given finds, else 0.
  */
 static inline layout_unit
 layout_contained_size(
 	const struct layout_box *box,
 	int axis)
 {
-	const struct dom_element *element;
+	layout_unit size;
+	int given;
 
-	/* A box whose content is skipped has the size its element was last remembered with, when that is asked for (content-visibility auto always asks). */
-	if (box->node_element && (box->auto_skipped || (box->style->content_visibility == 2 && box->style->contain_intrinsic_auto[axis] != 0U))) {
-		element = (const struct dom_element *)box->node;
-		if ((element->auto_sized & (1U << axis)) != 0U)
-			return layout_from_px(element->auto_size[axis] * box->style->zoom_eff);
-	}
-	if (box->style->contain_intrinsic[axis].unit != CSS_UNIT_PX)
+	/* Nothing in place of the content is no size. */
+	given = layout_contained_given(box, axis, &size);
+	if (!given)
 		return 0;
-	return layout_from_px(box->style->contain_intrinsic[axis].value);
+
+	/* Succeeded: what was given. */
+	return size;
 }
 
 /* The text text-transform changes (text-transform.c). */
@@ -2781,6 +2841,8 @@ struct layout_list_bar {
 /* Finds the scroll bar of a list box scrolled to a place (in the layout's units). */
 void layout_list_bar(const struct layout_box *box, layout_unit scrolled, struct layout_list_bar *bar);
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
+void layout_control_contain(struct layout_box *box);
+layout_unit layout_control_bar(const struct layout_box *box);
 int layout_control_field_text(const struct layout_box *box, struct dom_element *element, struct layout_shown *shown, int *hinted);
 int layout_control_textarea_placeholder(struct dom_element *element, struct wb_units *shown);
 int layout_control_fit(const struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room);

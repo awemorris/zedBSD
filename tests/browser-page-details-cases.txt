@@ -665,3 +665,90 @@ t(at(), box('a'), box('b')); $('c').style.transform = 'rotateY(170deg)'; t(at(),
 = true
 = true
 = true
+@@ document-constructor
+<script>
+const made = new Document(), root = made.createElement('Root');
+t(made, made.contentType, made.URL, made.childNodes.length, made.defaultView === null, Object.getPrototypeOf(made) === Document.prototype);
+made.appendChild(root);
+t(new XMLSerializer().serializeToString(made), root.namespaceURI === null, root.ownerDocument === made);
+class Own extends Document { answer() { return 5; } }
+const own = new Own();
+t(own instanceof Own, own.answer(), own.nodeType);
+try { Document(); } catch (error) { t(error.name); }
+</script>
+= [object Document] application/xml about:blank 0 true true
+= <Root/> true true
+= true 5 9
+= TypeError
+@@ node-subclasses
+<script>
+class Label extends Text { shout() { return this.data.toUpperCase(); } }
+class Note extends Comment { shout() { return this.data.toUpperCase(); } }
+class Part extends DocumentFragment { fill() { this.append('x', 'y'); return this.childNodes.length; } }
+t(new Label('ab').shout(), new Note('cd').shout(), new Part().fill());
+const kept = new Label('ef');
+document.body.append(kept);
+t(document.body.lastChild.shout(), Object.getPrototypeOf(new Text('')) === Text.prototype, new Label('q').splitText(0) instanceof Label);
+</script>
+= AB CD 2
+= EF true false
+@@ input-type-keeps-value
+<form id=f></form><script>
+const make = (type, value) => { const made = document.createElement('input'); made.type = type; if (value !== undefined) made.setAttribute('value', value); return made; };
+let field = make('color'); field.type = 'text'; t(field.value, field.defaultValue === '', field.cloneNode().value);
+field.setAttribute('value', 'later'); t(field.value);
+field = make('range', 'abc'); field.type = 'number'; field.stepUp(); t(field.value);
+field = make('range', '500'); field.type = 'text'; t(field.value); field.type = 'color'; field.type = 'text'; t(field.value); field.type = 'hidden'; t(field.value);
+field = make('date', '7'); field.type = 'text'; t(field.value === '', field.getAttribute('value'));
+field = make('color'); $('f').append(field); field.type = 'text'; $('f').reset(); t(field.value === '');
+</script>
+= #000000 true #000000
+= later
+= 51
+= 100
+= #000000
+= 500
+= true 7
+= true
+@@ value-closed-by-its-end
+<style>#a{color:red;width:calc(1px*(3 + 2</style><div id=a></div><div id=b></div><svg id=c width="20" height="calc(1px*3"></svg><script>
+t(getComputedStyle($('a')).width);
+t($('c').getBoundingClientRect().height);
+for (const text of ['width:calc(1px*3', 'width:min(1px,max(3px,2px', 'grid-template-columns:repeat(2,[a] 1fr', 'color:rgb(1,2,3 !important', 'width:calc(1px*3]', 'width:calc(1px;color:red']) {
+$('b').style.cssText = text; t($('b').style.cssText, CSS.supports(text)); }
+</script>
+= 5px
+= 3
+= width: calc(3px); true
+= width: calc(1px); true
+= grid-template-columns: repeat(2, [a] 1fr); true
+=  false
+=  false
+=  false
+@@ srcdoc-reload-navigation-type
+<iframe id=f srcdoc="<script>parent.tell(performance.getEntriesByType('navigation')[0].type, performance.navigation.type, performance.getEntriesByType('navigation')[0].name)</script>"></iframe><script>
+let told = 0;
+window.tell = (...given) => { t(...given); if (told++ === 0) setTimeout(() => $('f').contentWindow.location.reload(), 0); };
+</script>
+= navigate 0 about:srcdoc
+= reload 1 about:srcdoc
+@@ container-style-text
+<style>@container style( --z : 1 ){a{b:c}}@container  n  style(--z:1)  and (width>10px){a{b:c}}@container style(--z){a{b:c}}@container style(--n: ){a{b:c}}@container style((--z:1) and (--y:A  B)){a{b:c}}@container style(color:red){a{b:c}}@container style(--a) or style(--b){a{b:c}}@container style(--A:"x" 1.0px /*c*/ red){a{b:c}}</style>
+<script>var r=document.styleSheets[document.styleSheets.length-1].cssRules;for(var i=0;i<r.length;i++)t(JSON.stringify(r[i].conditionText));</script>
+= "style(--z: 1)"
+= "n style(--z: 1) and (width > 10px)"
+= "style(--z)"
+= "style(--n: )"
+= "style((--z: 1) and (--y: A  B))"
+= "style(color:red)"
+= "style(--a) or style(--b)"
+= "style(--A: \"x\" 1.0px /*c*/ red)"
+@@ container-style-pick
+<style>#g{--z:1;--w:5;container-name:g}#p{--z:2;container-type:inline-size;width:200px}#q{--z:3}.x{color:red}
+@container g style(--z:1){#a{color:rgb(1,2,3)}}@container style(--z:3){#b{color:rgb(1,2,3)}}@container style(--z:2) and (width>100px){#c{color:rgb(1,2,3)}}@container (width>100px) and (not style(--z:3)){#d{color:rgb(1,2,3)}}@container style(--z:var(--k)){#e{color:rgb(1,2,3)}}@container style(--z:9) or (width>100px){#f{color:rgb(1,2,3)}}@container style(--w: 5 ){#h::before{content:'x';color:rgb(1,2,3)}}@container style(--Z:3){#h{color:rgb(9,9,9)}}@container (style(--z:3)) and (style(--w:5)){#i{color:rgb(1,2,3)}}@container style(--z:3) and (foo){#j{color:red}}@container style(--z:3) or foo(1){#j{color:rgb(1,2,3)}}#q{--k:3}</style>
+<div id=g><div id=p><div id=q><p id=a><p id=b><p id=c><p id=d><p id=e><p id=f><p id=h><p id=i><p id=j></div></div></div>
+<script>t(['a','b','c','d','e','f','h','i','j'].map(function(x){return css(x,'color').replace(/[rgb() ]/g,'')}).join(' '));t(css('h','color','::before'));$('g').style.setProperty('--z','4');$('g').style.setProperty('--w','6');$('q').style.setProperty('--z','5');t(css('a','color'),css('b','color'),css('h','color','::before'),css('i','color'));t(CSS.supports('at-rule(@container)'))</script>
+= 1,2,3 1,2,3 1,2,3 1,2,3 1,2,3 1,2,3 0,0,0 1,2,3 0,0,0
+= rgb(1, 2, 3)
+= rgb(0, 0, 0) rgb(0, 0, 0) rgb(0, 0, 0) rgb(0, 0, 0)
+= true

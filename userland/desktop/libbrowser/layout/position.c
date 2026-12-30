@@ -2745,6 +2745,7 @@ position_measured_width(
 	int floats_only;
 	int own_context;
 	int columns;
+	int given;
 	int wanted;
 	int verifying;
 	const struct img_bitmap *picture;
@@ -2765,8 +2766,9 @@ position_measured_width(
 	/* Size containment (or inline-size containment) gives the box the intrinsic width contain-intrinsic-width says, not its content's. */
 	columns = layout_multicol_wanted(box);
 	if (!box->replaced && (layout_containment(box) & 17U) != 0) {
-		width = layout_contained_size(box, 0);
-		if (columns)
+		width = 0;
+		given = layout_contained_given(box, 0, &width);
+		if (columns && !given)
 			width = position_multicol_width(box, narrow, width, 0);
 		return width;
 	}
@@ -4303,6 +4305,8 @@ position_fits(
 	const struct layout_box *box,
 	const struct position_block *containing)
 {
+	layout_unit x;
+	layout_unit y;
 	layout_unit left;
 	layout_unit top;
 	layout_unit right;
@@ -4315,11 +4319,13 @@ position_fits(
 	if (box->area_overflow)
 		return 0;
 
-	/* The margin box against the block. */
-	left = box->x - box->margin[CSS_LEFT];
-	top = box->y - box->margin[CSS_TOP];
-	right = box->x + position_frame(box) + box->width + box->margin[CSS_RIGHT];
-	bottom = box->y + position_outer_height(box) + box->margin[CSS_BOTTOM];
+	/* The margin box against the block, where the layout placed it: a transform (of an entry animation, say) does not count. */
+	x = box->x - box->transform_dx;
+	y = box->y - box->transform_dy;
+	left = x - box->margin[CSS_LEFT];
+	top = y - box->margin[CSS_TOP];
+	right = x + position_frame(box) + box->width + box->margin[CSS_RIGHT];
+	bottom = y + position_outer_height(box) + box->margin[CSS_BOTTOM];
 	return left >= box->imcb[0] && top >= box->imcb[2] && right <= box->imcb[1] && bottom <= box->imcb[3];
 }
 

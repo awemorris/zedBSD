@@ -24,7 +24,7 @@ Import the photo or video at \fIpath\fR (or every one under a directory).
 Import the paths read from standard input, one on each line, at most 256.
 .TP
 \fBapply\fR
-Read a snapshot from standard input and apply its changes (favorites, albums and so on) to the library.
+Read changes from standard input, one row each with the fields separated by tabs, and apply them to the library: \fBP\fR \fIphoto favorite turns\fR sets a photo's marks; \fBA\fR \fIalbum name\fR makes or renames an album; \fBM\fR \fIalbum photo\fR adds a photo to an album; \fBX\fR \fIalbum photo\fR takes a photo out of an album; \fBD\fR \fIalbum\fR deletes an album. The albums and photos are named by their IDs. \fBX\fR and \fBD\fR do nothing, successfully, when what they name is not there, and neither removes a photo from the library. A row of another kind refuses the whole run and nothing is written.
 .TP
 \fBremove\-list\fR
 Remove the photos whose paths are read from standard input, one on each line.

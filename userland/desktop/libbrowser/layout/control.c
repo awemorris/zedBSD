@@ -140,6 +140,7 @@ static int control_textarea_measure(struct layout_tree *tree, struct layout_box 
 static int control_textarea_shown(const struct layout_box *box, struct dom_element *element, struct layout_shown *shown, const struct css_style **style);
 static int control_textarea_lines(const struct layout_tree *tree, const struct css_style *style, const struct wb_units *text, layout_unit room, int words, layout_unit *widest, size_t *rows);
 static layout_unit control_rows_extent(size_t rows, layout_unit line);
+static int control_emptied(const struct layout_box *box, int axis);
 static int control_datetime_input(const struct dom_element *element);
 static int control_datetime_widest(struct text_system *text, const struct text_font *font, const struct dom_datetime *datetime, int field, layout_unit *width);
 static int control_datetime_width(struct text_system *text, const struct text_font *font, const char *utf8, layout_unit *width);
@@ -388,6 +389,10 @@ layout_control_measure(
 		box->natural_height = height;
 		box->control_baseline = baseline;
 		box->has_baseline = 1;
+
+		/* A broken image button given both its sizes is a box that clips its label: its bottom stands on the line. */
+		if (image_button != 0 && box->style->width.unit != CSS_UNIT_AUTO && box->style->height.unit != CSS_UNIT_AUTO)
+			box->has_baseline = 0;
 		return 0;
 	}
 
@@ -445,6 +450,69 @@ layout_control_measure(
 
 	/* Succeeded: the control's box is measured. */
 	return 0;
+}
+
+/*
+ * Puts what size containment gives a measured control in place of its natural size: contain-intrinsic-size, or what the
+ * control has with no content (a field, a check and a slider's length are the control's own, and stay).
+ */
+void
+layout_control_contain(
+	struct layout_box *box)
+{
+	layout_unit size;
+	layout_unit bar;
+	layout_unit start;
+	layout_unit end;
+	unsigned bits;
+	int vertical;
+	int listed;
+	int given;
+	int whole;
+
+	/* What is contained: both axes, or the inline one alone. */
+	bits = layout_containment(box);
+	if (box->control == DOM_CONTROL_NONE || (bits & 17U) == 0U)
+		return;
+
+	/* Which way the inline axis goes, and whether the box is a list. */
+	whole = (bits & 1U) != 0U;
+	vertical = box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	listed = box->control == DOM_CONTROL_SELECT && box->list_rows != NULL;
+
+	/* The width; a list's scroll bar is beside it. */
+	if (whole || !vertical) {
+		bar = layout_control_bar(box);
+		given = layout_contained_given(box, 0, &size);
+		if (given) {
+			box->natural_width = size + bar;
+		} else if (listed || control_emptied(box, 0)) {
+			box->natural_width = bar;
+		} else if (whole && box->control == DOM_CONTROL_SELECT) {
+			layout_control_select_inset(box->style, &start, &end);
+			box->natural_width = start + end;
+		}
+	}
+
+	/* The height. */
+	if (whole || vertical) {
+		given = layout_contained_given(box, 1, &size);
+		if (given)
+			box->natural_height = size;
+		else if (control_emptied(box, 1))
+			box->natural_height = 0;
+	}
+}
+
+/* The width of the scroll bar beside a list's rows, which is part of the box's width (0 for any other box). */
+layout_unit
+layout_control_bar(
+	const struct layout_box *box)
+{
+	/* Only a select shown as a list has one. */
+	if (box->control != DOM_CONTROL_SELECT || box->list_rows == NULL)
+		return 0;
+	return layout_from_px((float)control_list_bar_width(box->style) * box->style->zoom_eff);
 }
 
 /*
@@ -3885,6 +3953,33 @@ layout_text_lines_next(
 		lines->done = 1;
 	*found = 1;
 	return 0;
+}
+
+/* Tells whether a control has no size along an axis (0 the width, 1 the height) without its content: a button and a date input have none, a file input and a slider no height. */
+static int
+control_emptied(
+	const struct layout_box *box,
+	int axis)
+{
+	const struct dom_element *element;
+	enum dom_input_type type;
+	int dated;
+
+	/* A button shows its label alone. */
+	if (box->control == DOM_CONTROL_BUTTON || box->control == DOM_CONTROL_SUBMIT || box->control == DOM_CONTROL_RESET)
+		return 1;
+	if (box->control == DOM_CONTROL_RANGE)
+		return axis == 1;
+
+	/* Date and time inputs show their fields, and a file input its button. */
+	element = (const struct dom_element *)box->node;
+	dated = control_datetime_input(element);
+	if (dated)
+		return 1;
+	if (axis != 1 || element->tag != DOM_TAG_INPUT)
+		return 0;
+	type = dom_input_type(element);
+	return type == DOM_INPUT_FILE;
 }
 
 /* Tells whether an element is an input of a date or time type. */

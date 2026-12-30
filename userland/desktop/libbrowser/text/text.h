@@ -556,9 +556,10 @@ struct text_math_part {
 };
 
 /*
- * A glyph as tall as asked (text_math_stretch): its parts from the bottom up
- * (one when a single glyph does), how often each extender is repeated, how
- * far neighbours lie over each other, and the whole height in pixels.
+ * A glyph as tall or wide as asked (text_math_stretch): its parts from the
+ * bottom up, or across from left to right (one when a single glyph does), how
+ * often each extender is repeated, how far neighbours lie over each other,
+ * and the whole height or width in pixels.
  */
 struct text_math_shape {
 	int count;
@@ -826,7 +827,10 @@ int text_font_underline(struct text_system *system, const struct text_font *font
 void text_select_math(struct text_system *system, struct text_font *font);
 /* What the face's MATH table says; ENOENT when the face has none (font.c). */
 int text_font_math(struct text_system *system, const struct text_font *font, struct text_math *math);
-int text_math_stretch(struct text_system *system, const struct text_font *font, uint32_t code_point, float target, struct text_math_shape *shape);
+/* The mirror image of a character shown by text read from the right, or the character itself (font.c). */
+uint32_t text_mirrored(uint32_t code_point);
+int text_math_stretch(struct text_system *system, const struct text_font *font, uint32_t code_point, int across, float target,
+    struct text_math_shape *shape);
 int text_font_x_height(struct text_system *system, const struct text_font *font, float *x_height);
 int text_font_baselines(struct text_system *system, const struct text_font *font, float *hanging, float *ideographic, int *has_hanging, int *has_ideographic);
 /* The height of the capitals in pixels, from the OS/2 table; ENOENT when the face does not tell it (font.c). */

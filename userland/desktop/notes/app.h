@@ -412,7 +412,6 @@ struct notes_ui {
 	struct kl_text text;
 	int text_ready;
 	unsigned font_pixels;
-	int ascent;
 	uint32_t *text_pixels;
 	int text_width;
 	int text_height;

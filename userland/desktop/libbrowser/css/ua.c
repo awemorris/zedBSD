@@ -237,6 +237,8 @@ const char css_user_agent_math_sheet[] =
 	"mfrac > * { math-depth: auto-add; math-style: compact; }\n"
 	"msub > :not(:first-child), msup > :not(:first-child), msubsup > :not(:first-child), mmultiscripts > :not(:first-child),"
 	" munder > :not(:first-child), mover > :not(:first-child), munderover > :not(:first-child) { math-depth: add(1); math-style: compact; }\n"
+	"munder[accentunder=true i] > :nth-child(2), mover[accent=true i] > :nth-child(2), munderover[accentunder=true i] > :nth-child(2),"
+	" munderover[accent=true i] > :nth-child(3) { font-size: inherit; }\n"
 	"mroot > :not(:first-child) { math-depth: add(2); math-style: compact; }\n"
 	"mfrac > :nth-child(2), msub > :nth-child(2), msubsup > :nth-child(2), mmultiscripts > :nth-child(even), msqrt, mroot { math-shift: compact; }\n"
 	"mi { text-transform: math-auto; }\n"

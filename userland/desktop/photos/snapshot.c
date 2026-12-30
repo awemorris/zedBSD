@@ -18,6 +18,10 @@ static int snapshot_fields(char *line, char **fields, size_t count);
 static int snapshot_photo(char **fields, const char *root);
 static int snapshot_album(char **fields);
 static int snapshot_member(char **fields);
+static int snapshot_drop(char **fields);
+static int snapshot_delete(char **fields);
+static int snapshot_removals(FILE *output);
+static int snapshot_album_index(const char *id, size_t *album);
 static int snapshot_number(const char *text, int64_t *number);
 
 /*
@@ -184,6 +188,10 @@ ph_snapshot_apply(
 			error = snapshot_album(fields);
 		} else if (split == 3 && fields[0][0] == 'M') {
 			error = snapshot_member(fields);
+		} else if (split == 3 && fields[0][0] == 'X') {
+			error = snapshot_drop(fields);
+		} else if (split == 2 && fields[0][0] == 'D') {
+			error = snapshot_delete(fields);
 		}
 
 		/* Refuses malformed updates before writing the persistent database. */
@@ -201,7 +209,8 @@ ph_snapshot_apply(
 }
 
 /*
- * Writes dirty marks and album definitions as id-based CLI update commands.
+ * Writes the removals, then dirty marks and album definitions, as id-based
+ * CLI update commands.
  */
 int
 ph_snapshot_changes(
@@ -213,6 +222,12 @@ ph_snapshot_changes(
 	size_t index;
 	size_t member;
 	int written;
+	int error;
+
+	/* Removals go first, so that a photo put back after its removal is added again. */
+	error = snapshot_removals(output);
+	if (error != 0)
+		return error;
 
 	/* Emits only edited media marks so unrelated concurrent changes survive. */
 	photos = ph_photos(&count);
@@ -398,6 +413,148 @@ snapshot_member(
 
 	/* A membership cannot precede its album. */
 	return ENOENT;
+}
+
+/* Takes a photo out of an album; nothing to do when either is not there. */
+static int
+snapshot_drop(
+	char **fields)
+{
+	struct ph_album *albums;
+	size_t count;
+	size_t album;
+	int found;
+	int member;
+	int error;
+
+	/* The album of the row. */
+	found = snapshot_album_index(fields[1], &album);
+	if (!found)
+		return 0;
+
+	/* The photo in it. */
+	albums = ph_albums(&count);
+	member = ph_album_has(&albums[album], fields[2]);
+	if (!member)
+		return 0;
+
+	/* Out, and the album's list written. */
+	error = ph_album_drop(album, fields[2]);
+	if (error != 0)
+		return error;
+	albums = ph_albums(&count);
+	albums[album].changed = 1;
+
+	/* Succeeded: the photo stays in the library, not in the album. */
+	return 0;
+}
+
+/* Deletes an album; nothing to do when it is not there. */
+static int
+snapshot_delete(
+	char **fields)
+{
+	size_t album;
+	int found;
+	int error;
+
+	/* The album of the row. */
+	found = snapshot_album_index(fields[1], &album);
+	if (!found)
+		return 0;
+
+	/* Gone, and noted for the save to take its record out. */
+	error = ph_album_delete(album);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: only the album is gone. */
+	return 0;
+}
+
+/*
+ * Writes the removals not saved yet: the albums deleted, then the photos
+ * taken out of the albums that are left.
+ */
+static int
+snapshot_removals(
+	FILE *output)
+{
+	const char *album;
+	const char *photo;
+	const char *other;
+	const char *none;
+	size_t index;
+	size_t deleted;
+	int written;
+	int gone;
+	int more;
+	int same;
+
+	/* The albums deleted. */
+	for (index = 0U;; index++) {
+		more = ph_unlinked_row(index, &album, &photo);
+		if (!more)
+			break;
+		if (photo[0] != '\0')
+			continue;
+		written = fprintf(output, "D\t%s\n", album);
+		if (written < 0)
+			return EIO;
+	}
+
+	/* The photos taken out; an album deleted since needs none. */
+	for (index = 0U;; index++) {
+		more = ph_unlinked_row(index, &album, &photo);
+		if (!more)
+			break;
+		if (photo[0] == '\0')
+			continue;
+		gone = 0;
+		for (deleted = 0U;; deleted++) {
+			more = ph_unlinked_row(deleted, &other, &none);
+			if (!more)
+				break;
+			same = strcmp(other, album);
+			if (none[0] == '\0' && same == 0)
+				gone = 1;
+		}
+
+		/* Written for an album that stays. */
+		if (gone)
+			continue;
+		written = fprintf(output, "X\t%s\t%s\n", album, photo);
+		if (written < 0)
+			return EIO;
+	}
+
+	/* Succeeded: every removal is on the stream. */
+	return 0;
+}
+
+/* Finds an album by its id: whether it is there, and its index. */
+static int
+snapshot_album_index(
+	const char *id,
+	size_t *album)
+{
+	const struct ph_album *albums;
+	size_t count;
+	size_t index;
+	int same;
+
+	/* Each album. */
+	albums = ph_albums(&count);
+	for (index = 0U; index < count; index++) {
+		same = strcmp(albums[index].id, id);
+		if (same == 0) {
+			*album = index;
+			return 1;
+		}
+	}
+
+	/* Not there. */
+	return 0;
 }
 
 /* Reads one complete signed decimal transport field. */

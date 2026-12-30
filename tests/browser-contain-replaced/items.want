@@ -1,0 +1,337 @@
+TT img [] in [display: flex; width: 400px] 60x30 of 400x30
+TT img [] in [display: flex; width: 400px; align-items: start] 60x30 of 400x30
+TT img [] in [display: flex; width: 60px] 60x30 of 60x30
+TT img [] in [display: flex; flex-direction: column; width: 400px] 400x200 of 400x200
+TT img [] in [display: flex; flex-direction: column; width: 400px; align-items: start] 60x30 of 400x30
+TT img [] in [display: grid; width: 400px] 60x30 of 400x30
+TT img [] in [display: grid; width: 400px; height: 200px] 60x30 of 400x200
+TT img [] in [display: grid; width: 400px; justify-items: start; align-items: start] 60x30 of 400x30
+TT img [] in [display: inline-block] 60x30 of 60x30
+TT img [] in [display: inline-flex] 60x30 of 60x30
+TT img [] in [display: inline-grid] 60x30 of 60x30
+TT img [] in [writing-mode: vertical-rl; height: 300px] 60x30 of 60x300
+TT img [] in [display: flex; writing-mode: vertical-rl; height: 300px] 60x30 of 60x300
+TT img [] in [display: grid; writing-mode: vertical-rl; height: 300px] 60x30 of 60x300
+TT img [contain: size] in [display: flex; width: 400px] 0x0 of 400x0
+TT img [contain: size] in [display: flex; width: 400px; align-items: start] 0x0 of 400x0
+TT img [contain: size] in [display: flex; width: 60px] 0x0 of 60x0
+TT img [contain: size] in [display: flex; flex-direction: column; width: 400px] 400x0 of 400x0
+TT img [contain: size] in [display: flex; flex-direction: column; width: 400px; align-items: start] 0x0 of 400x0
+TT img [contain: size] in [display: grid; width: 400px] 0x0 of 400x0
+TT img [contain: size] in [display: grid; width: 400px; height: 200px] 0x0 of 400x200
+TT img [contain: size] in [display: grid; width: 400px; justify-items: start; align-items: start] 0x0 of 400x0
+TT img [contain: size] in [display: inline-block] 0x0 of 0x0
+TT img [contain: size] in [display: inline-flex] 0x0 of 0x0
+TT img [contain: size] in [display: inline-grid] 0x0 of 0x0
+TT img [contain: size] in [writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT img [contain: size] in [display: flex; writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT img [contain: size] in [display: grid; writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px] 100x30 of 400x30
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px; align-items: start] 100x30 of 400x30
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 60px] 100x30 of 60x30
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px] 400x30 of 400x30
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px; align-items: start] 100x30 of 400x30
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px] 100x30 of 400x30
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; height: 200px] 100x30 of 400x200
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; justify-items: start; align-items: start] 100x30 of 400x30
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-block] 100x30 of 100x30
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-flex] 100x30 of 100x30
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-grid] 100x30 of 100x30
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [writing-mode: vertical-rl; height: 300px] 60x70 of 60x300
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; writing-mode: vertical-rl; height: 300px] 60x70 of 60x300
+TT img [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; writing-mode: vertical-rl; height: 300px] 60x70 of 60x300
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px] 100x70 of 400x70
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px; align-items: start] 100x70 of 400x70
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 60px] 60x70 of 60x70
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px] 400x70 of 400x70
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px; align-items: start] 100x70 of 400x70
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px] 100x70 of 400x70
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; height: 200px] 100x70 of 400x200
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; justify-items: start; align-items: start] 100x70 of 400x70
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-block] 100x70 of 100x70
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-flex] 100x70 of 100x70
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-grid] 100x70 of 100x70
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [writing-mode: vertical-rl; height: 300px] 100x70 of 100x300
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; writing-mode: vertical-rl; height: 300px] 100x70 of 100x300
+TT img [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; writing-mode: vertical-rl; height: 300px] 100x70 of 100x300
+TT canvas [] in [display: flex; width: 400px] 40x20 of 400x20
+TT canvas [] in [display: flex; width: 400px; align-items: start] 40x20 of 400x20
+TT canvas [] in [display: flex; width: 60px] 40x20 of 60x20
+TT canvas [] in [display: flex; flex-direction: column; width: 400px] 400x200 of 400x200
+TT canvas [] in [display: flex; flex-direction: column; width: 400px; align-items: start] 40x20 of 400x20
+TT canvas [] in [display: grid; width: 400px] 40x20 of 400x20
+TT canvas [] in [display: grid; width: 400px; height: 200px] 40x20 of 400x200
+TT canvas [] in [display: grid; width: 400px; justify-items: start; align-items: start] 40x20 of 400x20
+TT canvas [] in [display: inline-block] 40x20 of 40x20
+TT canvas [] in [display: inline-flex] 40x20 of 40x20
+TT canvas [] in [display: inline-grid] 40x20 of 40x20
+TT canvas [] in [writing-mode: vertical-rl; height: 300px] 40x20 of 40x300
+TT canvas [] in [display: flex; writing-mode: vertical-rl; height: 300px] 40x20 of 40x300
+TT canvas [] in [display: grid; writing-mode: vertical-rl; height: 300px] 40x20 of 40x300
+TT canvas [contain: size] in [display: flex; width: 400px] 0x0 of 400x0
+TT canvas [contain: size] in [display: flex; width: 400px; align-items: start] 0x0 of 400x0
+TT canvas [contain: size] in [display: flex; width: 60px] 0x0 of 60x0
+TT canvas [contain: size] in [display: flex; flex-direction: column; width: 400px] 400x200 of 400x200
+TT canvas [contain: size] in [display: flex; flex-direction: column; width: 400px; align-items: start] 0x0 of 400x0
+TT canvas [contain: size] in [display: grid; width: 400px] 0x0 of 400x0
+TT canvas [contain: size] in [display: grid; width: 400px; height: 200px] 0x0 of 400x200
+TT canvas [contain: size] in [display: grid; width: 400px; justify-items: start; align-items: start] 0x0 of 400x0
+TT canvas [contain: size] in [display: inline-block] 0x0 of 0x0
+TT canvas [contain: size] in [display: inline-flex] 0x0 of 0x0
+TT canvas [contain: size] in [display: inline-grid] 0x0 of 0x0
+TT canvas [contain: size] in [writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT canvas [contain: size] in [display: flex; writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT canvas [contain: size] in [display: grid; writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px] 100x50 of 400x50
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px; align-items: start] 100x50 of 400x50
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 60px] 100x50 of 60x50
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px] 400x200 of 400x200
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px; align-items: start] 100x50 of 400x50
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px] 100x50 of 400x50
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; height: 200px] 100x50 of 400x200
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; justify-items: start; align-items: start] 100x50 of 400x50
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-block] 100x50 of 100x50
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-flex] 100x50 of 100x50
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-grid] 100x50 of 100x50
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [writing-mode: vertical-rl; height: 300px] 140x70 of 140x300
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; writing-mode: vertical-rl; height: 300px] 140x70 of 140x300
+TT canvas [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; writing-mode: vertical-rl; height: 300px] 140x70 of 140x300
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px] 100x50 of 400x50
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px; align-items: start] 100x50 of 400x50
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 60px] 60x30 of 60x30
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px] 400x200 of 400x200
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px; align-items: start] 100x50 of 400x50
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px] 100x50 of 400x50
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; height: 200px] 100x50 of 400x200
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; justify-items: start; align-items: start] 100x50 of 400x50
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-block] 100x50 of 100x50
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-flex] 100x50 of 100x50
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-grid] 100x50 of 100x50
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [writing-mode: vertical-rl; height: 300px] 140x70 of 140x300
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; writing-mode: vertical-rl; height: 300px] 140x70 of 140x300
+TT canvas [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; writing-mode: vertical-rl; height: 300px] 140x70 of 140x300
+TT svg [] in [display: flex; width: 400px] 400x100 of 400x100
+TT svg [] in [display: flex; width: 400px; align-items: start] 400x100 of 400x100
+TT svg [] in [display: flex; width: 60px] 60x15 of 60x15
+TT svg [] in [display: flex; flex-direction: column; width: 400px] 400x100 of 400x100
+TT svg [] in [display: flex; flex-direction: column; width: 400px; align-items: start] 400x100 of 400x100
+TT svg [] in [display: grid; width: 400px] 400x100 of 400x100
+TT svg [] in [display: grid; width: 400px; height: 200px] 400x100 of 400x200
+TT svg [] in [display: grid; width: 400px; justify-items: start; align-items: start] 400x100 of 400x100
+TT svg [] in [display: inline-block] 0x0 of 0x0
+TT svg [] in [display: inline-flex] 0x0 of 0x0
+TT svg [] in [display: inline-grid] 0x0 of 0x0
+TT svg [] in [writing-mode: vertical-rl; height: 300px] 1200x300 of 1200x300
+TT svg [] in [display: flex; writing-mode: vertical-rl; height: 300px] 1200x300 of 1200x300
+TT svg [] in [display: grid; writing-mode: vertical-rl; height: 300px] 1200x300 of 1200x300
+TT svg [contain: size] in [display: flex; width: 400px] 0x0 of 400x0
+TT svg [contain: size] in [display: flex; width: 400px; align-items: start] 0x0 of 400x0
+TT svg [contain: size] in [display: flex; width: 60px] 0x0 of 60x0
+TT svg [contain: size] in [display: flex; flex-direction: column; width: 400px] 400x0 of 400x0
+TT svg [contain: size] in [display: flex; flex-direction: column; width: 400px; align-items: start] 0x0 of 400x0
+TT svg [contain: size] in [display: grid; width: 400px] 0x0 of 400x0
+TT svg [contain: size] in [display: grid; width: 400px; height: 200px] 0x0 of 400x200
+TT svg [contain: size] in [display: grid; width: 400px; justify-items: start; align-items: start] 0x0 of 400x0
+TT svg [contain: size] in [display: inline-block] 0x0 of 0x0
+TT svg [contain: size] in [display: inline-flex] 0x0 of 0x0
+TT svg [contain: size] in [display: inline-grid] 0x0 of 0x0
+TT svg [contain: size] in [writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT svg [contain: size] in [display: flex; writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT svg [contain: size] in [display: grid; writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px] 100x150 of 400x150
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px; align-items: start] 100x150 of 400x150
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 60px] 60x150 of 60x150
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px] 400x150 of 400x150
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px; align-items: start] 100x150 of 400x150
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px] 100x150 of 400x150
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; height: 200px] 100x150 of 400x200
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; justify-items: start; align-items: start] 100x150 of 400x150
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-block] 100x150 of 100x150
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-flex] 100x150 of 100x150
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-grid] 100x150 of 100x150
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [writing-mode: vertical-rl; height: 300px] 300x70 of 300x300
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; writing-mode: vertical-rl; height: 300px] 300x70 of 300x300
+TT svg [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; writing-mode: vertical-rl; height: 300px] 300x70 of 300x300
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px] 100x70 of 400x70
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px; align-items: start] 100x70 of 400x70
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 60px] 60x70 of 60x70
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px] 400x70 of 400x70
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px; align-items: start] 100x70 of 400x70
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px] 100x70 of 400x70
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; height: 200px] 100x70 of 400x200
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; justify-items: start; align-items: start] 100x70 of 400x70
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-block] 100x70 of 100x70
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-flex] 100x70 of 100x70
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-grid] 100x70 of 100x70
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [writing-mode: vertical-rl; height: 300px] 100x70 of 100x300
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; writing-mode: vertical-rl; height: 300px] 100x70 of 100x300
+TT svg [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; writing-mode: vertical-rl; height: 300px] 100x70 of 100x300
+TT svg sized [] in [display: flex; width: 400px] 50x25 of 400x25
+TT svg sized [] in [display: flex; width: 400px; align-items: start] 50x25 of 400x25
+TT svg sized [] in [display: flex; width: 60px] 50x25 of 60x25
+TT svg sized [] in [display: flex; flex-direction: column; width: 400px] 50x25 of 400x25
+TT svg sized [] in [display: flex; flex-direction: column; width: 400px; align-items: start] 50x25 of 400x25
+TT svg sized [] in [display: grid; width: 400px] 50x25 of 400x25
+TT svg sized [] in [display: grid; width: 400px; height: 200px] 50x25 of 400x200
+TT svg sized [] in [display: grid; width: 400px; justify-items: start; align-items: start] 50x25 of 400x25
+TT svg sized [] in [display: inline-block] 50x25 of 50x25
+TT svg sized [] in [display: inline-flex] 50x25 of 50x25
+TT svg sized [] in [display: inline-grid] 50x25 of 50x25
+TT svg sized [] in [writing-mode: vertical-rl; height: 300px] 50x25 of 50x300
+TT svg sized [] in [display: flex; writing-mode: vertical-rl; height: 300px] 50x25 of 50x300
+TT svg sized [] in [display: grid; writing-mode: vertical-rl; height: 300px] 50x25 of 50x300
+TT svg sized [contain: size] in [display: flex; width: 400px] 50x25 of 400x25
+TT svg sized [contain: size] in [display: flex; width: 400px; align-items: start] 50x25 of 400x25
+TT svg sized [contain: size] in [display: flex; width: 60px] 50x25 of 60x25
+TT svg sized [contain: size] in [display: flex; flex-direction: column; width: 400px] 50x25 of 400x25
+TT svg sized [contain: size] in [display: flex; flex-direction: column; width: 400px; align-items: start] 50x25 of 400x25
+TT svg sized [contain: size] in [display: grid; width: 400px] 50x25 of 400x25
+TT svg sized [contain: size] in [display: grid; width: 400px; height: 200px] 50x25 of 400x200
+TT svg sized [contain: size] in [display: grid; width: 400px; justify-items: start; align-items: start] 50x25 of 400x25
+TT svg sized [contain: size] in [display: inline-block] 50x25 of 50x25
+TT svg sized [contain: size] in [display: inline-flex] 50x25 of 50x25
+TT svg sized [contain: size] in [display: inline-grid] 50x25 of 50x25
+TT svg sized [contain: size] in [writing-mode: vertical-rl; height: 300px] 50x25 of 50x300
+TT svg sized [contain: size] in [display: flex; writing-mode: vertical-rl; height: 300px] 50x25 of 50x300
+TT svg sized [contain: size] in [display: grid; writing-mode: vertical-rl; height: 300px] 50x25 of 50x300
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px] 50x25 of 400x25
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px; align-items: start] 50x25 of 400x25
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 60px] 50x25 of 60x25
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px] 50x25 of 400x25
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px; align-items: start] 50x25 of 400x25
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px] 50x25 of 400x25
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; height: 200px] 50x25 of 400x200
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; justify-items: start; align-items: start] 50x25 of 400x25
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-block] 50x25 of 50x25
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-flex] 50x25 of 50x25
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-grid] 50x25 of 50x25
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [writing-mode: vertical-rl; height: 300px] 50x25 of 50x300
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; writing-mode: vertical-rl; height: 300px] 50x25 of 50x300
+TT svg sized [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; writing-mode: vertical-rl; height: 300px] 50x25 of 50x300
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px] 50x25 of 400x25
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px; align-items: start] 50x25 of 400x25
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 60px] 50x25 of 60x25
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px] 50x25 of 400x25
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px; align-items: start] 50x25 of 400x25
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px] 50x25 of 400x25
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; height: 200px] 50x25 of 400x200
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; justify-items: start; align-items: start] 50x25 of 400x25
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-block] 50x25 of 50x25
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-flex] 50x25 of 50x25
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-grid] 50x25 of 50x25
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [writing-mode: vertical-rl; height: 300px] 50x25 of 50x300
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; writing-mode: vertical-rl; height: 300px] 50x25 of 50x300
+TT svg sized [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; writing-mode: vertical-rl; height: 300px] 50x25 of 50x300
+TT iframe [] in [display: flex; width: 400px] 300x150 of 400x150
+TT iframe [] in [display: flex; width: 400px; align-items: start] 300x150 of 400x150
+TT iframe [] in [display: flex; width: 60px] 300x150 of 60x150
+TT iframe [] in [display: flex; flex-direction: column; width: 400px] 400x150 of 400x150
+TT iframe [] in [display: flex; flex-direction: column; width: 400px; align-items: start] 300x150 of 400x150
+TT iframe [] in [display: grid; width: 400px] 300x150 of 400x150
+TT iframe [] in [display: grid; width: 400px; height: 200px] 300x150 of 400x200
+TT iframe [] in [display: grid; width: 400px; justify-items: start; align-items: start] 300x150 of 400x150
+TT iframe [] in [display: inline-block] 300x150 of 300x150
+TT iframe [] in [display: inline-flex] 300x150 of 300x150
+TT iframe [] in [display: inline-grid] 300x150 of 300x150
+TT iframe [] in [writing-mode: vertical-rl; height: 300px] 300x150 of 300x300
+TT iframe [] in [display: flex; writing-mode: vertical-rl; height: 300px] 300x150 of 300x300
+TT iframe [] in [display: grid; writing-mode: vertical-rl; height: 300px] 300x150 of 300x300
+TT iframe [contain: size] in [display: flex; width: 400px] 0x0 of 400x0
+TT iframe [contain: size] in [display: flex; width: 400px; align-items: start] 0x0 of 400x0
+TT iframe [contain: size] in [display: flex; width: 60px] 0x0 of 60x0
+TT iframe [contain: size] in [display: flex; flex-direction: column; width: 400px] 400x0 of 400x0
+TT iframe [contain: size] in [display: flex; flex-direction: column; width: 400px; align-items: start] 0x0 of 400x0
+TT iframe [contain: size] in [display: grid; width: 400px] 0x0 of 400x0
+TT iframe [contain: size] in [display: grid; width: 400px; height: 200px] 0x0 of 400x200
+TT iframe [contain: size] in [display: grid; width: 400px; justify-items: start; align-items: start] 0x0 of 400x0
+TT iframe [contain: size] in [display: inline-block] 0x0 of 0x0
+TT iframe [contain: size] in [display: inline-flex] 0x0 of 0x0
+TT iframe [contain: size] in [display: inline-grid] 0x0 of 0x0
+TT iframe [contain: size] in [writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT iframe [contain: size] in [display: flex; writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT iframe [contain: size] in [display: grid; writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px] 100x150 of 400x150
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px; align-items: start] 100x150 of 400x150
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 60px] 100x150 of 60x150
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px] 400x150 of 400x150
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px; align-items: start] 100x150 of 400x150
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px] 100x150 of 400x150
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; height: 200px] 100x150 of 400x200
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; justify-items: start; align-items: start] 100x150 of 400x150
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-block] 100x150 of 100x150
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-flex] 100x150 of 100x150
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-grid] 100x150 of 100x150
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [writing-mode: vertical-rl; height: 300px] 300x70 of 300x300
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; writing-mode: vertical-rl; height: 300px] 300x70 of 300x300
+TT iframe [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; writing-mode: vertical-rl; height: 300px] 300x70 of 300x300
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px] 100x70 of 400x70
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px; align-items: start] 100x70 of 400x70
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 60px] 60x70 of 60x70
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px] 400x70 of 400x70
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px; align-items: start] 100x70 of 400x70
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px] 100x70 of 400x70
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; height: 200px] 100x70 of 400x200
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; justify-items: start; align-items: start] 100x70 of 400x70
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-block] 100x70 of 100x70
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-flex] 100x70 of 100x70
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-grid] 100x70 of 100x70
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [writing-mode: vertical-rl; height: 300px] 100x70 of 100x300
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; writing-mode: vertical-rl; height: 300px] 100x70 of 100x300
+TT iframe [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; writing-mode: vertical-rl; height: 300px] 100x70 of 100x300
+TT video [] in [display: flex; width: 400px] 300x150 of 400x150
+TT video [] in [display: flex; width: 400px; align-items: start] 300x150 of 400x150
+TT video [] in [display: flex; width: 60px] 300x150 of 60x150
+TT video [] in [display: flex; flex-direction: column; width: 400px] 400x150 of 400x150
+TT video [] in [display: flex; flex-direction: column; width: 400px; align-items: start] 300x150 of 400x150
+TT video [] in [display: grid; width: 400px] 300x150 of 400x150
+TT video [] in [display: grid; width: 400px; height: 200px] 300x150 of 400x200
+TT video [] in [display: grid; width: 400px; justify-items: start; align-items: start] 300x150 of 400x150
+TT video [] in [display: inline-block] 300x150 of 300x150
+TT video [] in [display: inline-flex] 300x150 of 300x150
+TT video [] in [display: inline-grid] 300x150 of 300x150
+TT video [] in [writing-mode: vertical-rl; height: 300px] 300x150 of 300x300
+TT video [] in [display: flex; writing-mode: vertical-rl; height: 300px] 300x150 of 300x300
+TT video [] in [display: grid; writing-mode: vertical-rl; height: 300px] 300x150 of 300x300
+TT video [contain: size] in [display: flex; width: 400px] 0x0 of 400x0
+TT video [contain: size] in [display: flex; width: 400px; align-items: start] 0x0 of 400x0
+TT video [contain: size] in [display: flex; width: 60px] 0x0 of 60x0
+TT video [contain: size] in [display: flex; flex-direction: column; width: 400px] 400x0 of 400x0
+TT video [contain: size] in [display: flex; flex-direction: column; width: 400px; align-items: start] 0x0 of 400x0
+TT video [contain: size] in [display: grid; width: 400px] 0x0 of 400x0
+TT video [contain: size] in [display: grid; width: 400px; height: 200px] 0x0 of 400x200
+TT video [contain: size] in [display: grid; width: 400px; justify-items: start; align-items: start] 0x0 of 400x0
+TT video [contain: size] in [display: inline-block] 0x0 of 0x0
+TT video [contain: size] in [display: inline-flex] 0x0 of 0x0
+TT video [contain: size] in [display: inline-grid] 0x0 of 0x0
+TT video [contain: size] in [writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT video [contain: size] in [display: flex; writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT video [contain: size] in [display: grid; writing-mode: vertical-rl; height: 300px] 0x0 of 0x300
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px] 100x150 of 400x150
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px; align-items: start] 100x150 of 400x150
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 60px] 100x150 of 60x150
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px] 400x150 of 400x150
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px; align-items: start] 100x150 of 400x150
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px] 100x150 of 400x150
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; height: 200px] 100x150 of 400x200
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; justify-items: start; align-items: start] 100x150 of 400x150
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-block] 100x150 of 100x150
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-flex] 100x150 of 100x150
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: inline-grid] 100x150 of 100x150
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [writing-mode: vertical-rl; height: 300px] 300x70 of 300x300
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: flex; writing-mode: vertical-rl; height: 300px] 300x70 of 300x300
+TT video [contain: inline-size; contain-intrinsic-size: 100px 70px] in [display: grid; writing-mode: vertical-rl; height: 300px] 300x70 of 300x300
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px] 100x70 of 400x70
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 400px; align-items: start] 100x70 of 400x70
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; width: 60px] 60x70 of 60x70
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px] 400x70 of 400x70
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; flex-direction: column; width: 400px; align-items: start] 100x70 of 400x70
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px] 100x70 of 400x70
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; height: 200px] 100x70 of 400x200
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; width: 400px; justify-items: start; align-items: start] 100x70 of 400x70
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-block] 100x70 of 100x70
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-flex] 100x70 of 100x70
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [display: inline-grid] 100x70 of 100x70
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [writing-mode: vertical-rl; height: 300px] 100x70 of 100x300
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [display: flex; writing-mode: vertical-rl; height: 300px] 100x70 of 100x300
+TT video [contain: size; contain-intrinsic-size: 100px 70px] in [display: grid; writing-mode: vertical-rl; height: 300px] 100x70 of 100x300
+TT end

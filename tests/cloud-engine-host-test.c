@@ -833,7 +833,7 @@ model_conflict_copies(
 
 	count = 0U;
 	for (i = 0U; i < m->item_count; i++) {
-		if (m->items[i].used == 0 || strstr(m->items[i].name, "\xe7\xab\xb6\xe5\x90\x88") == NULL)
+		if (m->items[i].used == 0 || strstr(m->items[i].name, " (Conflict ") == NULL)
 			continue;
 		(void)snprintf(id, sizeof(id), "%s", m->items[i].id);
 		if (cl_model_get_item(m, id, &got) != 0)
@@ -4086,7 +4086,7 @@ two_check(
 		item = &w->model.items[i];
 		if (two_live(w, item) == 0)
 			continue;
-		if (strstr(item->name, "\xe7\xab\xb6\xe5\x90\x88") != NULL)
+		if (strstr(item->name, " (Conflict ") != NULL)
 			copies++;
 		if (item->kind != (unsigned)CL_FILE || item->len == 0U)
 			continue;
@@ -4685,7 +4685,7 @@ test_group15_copy_worked_on(const char *base)
 			make_seq = waiting_creation(&env, copy);
 		} else {
 			for (i = 0U; i < model.item_count; i++) {
-				if (strstr(model.items[i].name, "\xe7\xab\xb6\xe5\x90\x88") != NULL)
+				if (strstr(model.items[i].name, " (Conflict ") != NULL)
 					(void)snprintf(copy, sizeof(copy), "%s", model.items[i].id);
 			}
 		}

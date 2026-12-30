@@ -868,6 +868,47 @@ its result and the HTTP status only.
 
 Host test: `tests/calendarsync-google-write-host-test.sh`.
 
+### What a CalDAV object gives
+
+`calendarsync/caldav-item.c` reads one object of a CalDAV calendar, the whole
+text of an iCalendar file, into one record.  It uses no network and no table.
+The text is in `raw`, byte for byte, and the application reads the series out
+of it with the reader of files; `event` is a copy of the master, and `rules`
+are the master's `RRULE`, `RDATE`, `EXDATE` and `EXRULE` lines with their
+folding undone.  The `kind` is `series` when the master has an `RRULE` or an
+`RDATE`, else `one`.  A turn whose master is not in the object (an invitation
+to one turn) is a record of kind `one`.
+
+The user is every `ORGANIZER` or `ATTENDEE` whose address, without `mailto:`
+and in any case, is one of the account's.  A user named only in a changed turn
+is added to the master's people.  The `answer` is `host` when the user is the
+organizer, else the `PARTSTAT` of the user's attendee line, and `none` when
+nobody else is in the event.  Someone else in any turn is someone else in the
+event.  Whether the server sends invitations and answers itself (RFC 6638) is
+given by the account.
+
+| Event | `can` | `tells` |
+| --- | --- | --- |
+| Nobody else | `change`, `when`, `notes`, `delete`, `alarm`, `quiet`, `quiet_one` | none |
+| The user organizes, the server sends | `change`, `when`, `notes`, `delete`, `alarm` | `change`, `delete`, `alarm` |
+| The user organizes, the server does not | those five, `quiet`, `quiet_one` | none |
+| Invited, the server sends, and the organizer's `SCHEDULE-AGENT` is not `CLIENT` or `NONE` | `answer` (with a line of one's own), `alarm`, `delete`, `quiet` | `delete` |
+| Any other invitation | `alarm`, `delete`, `quiet`, `quiet_one` | none |
+
+An invited user may not remove one turn quietly (`quiet_one`): removing one
+turn always tells the organizer of a decline.  Attendees without an organizer
+are the user's own event and tell nobody.  `when` is left out for a time in a
+zone that neither the system nor the object knows.
+
+| Object | Result |
+| --- | --- |
+| No event, or a cancelled one (`VTODO`, `VJOURNAL`) | No record |
+| Not UTF-8, not readable, a part that never ends, over 4 MiB, an event without a start | Refused |
+| Two events of different `UID` | The first, without `raw` and with nothing to do; a series is `partly` |
+| Over 512 KiB | No `raw`, the title, the times and the rules only, nothing to do; a series is `partly` |
+
+Host test: `tests/calendarsync-caldav-item-host-test.sh`.
+
 ### Sending to Microsoft Graph
 
 #### New events

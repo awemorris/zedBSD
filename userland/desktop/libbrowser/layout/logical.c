@@ -759,6 +759,7 @@ logical_sizes_swap(
 	struct css_style *style)
 {
 	struct css_length length;
+	uint8_t remembered;
 	int keyword;
 
 	/* The sizes: the inline size is the height, the block size the width. */
@@ -776,6 +777,14 @@ logical_sizes_swap(
 	keyword = style->overflow_x;
 	style->overflow_x = style->overflow_y;
 	style->overflow_y = keyword;
+
+	/* The sizes that stand for the content's under size containment, each with its auto. */
+	length = style->contain_intrinsic[0];
+	style->contain_intrinsic[0] = style->contain_intrinsic[1];
+	style->contain_intrinsic[1] = length;
+	remembered = style->contain_intrinsic_auto[0];
+	style->contain_intrinsic_auto[0] = style->contain_intrinsic_auto[1];
+	style->contain_intrinsic_auto[1] = remembered;
 }
 
 /* Turns a physical style into the logical one of a vertical writing mode. */

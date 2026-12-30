@@ -16,3 +16,8 @@ CALENDARSYNC_GOOGLE_SOURCES := \
 	userland/desktop/calendarsync/google-read.c \
 	userland/desktop/calendarsync/google-write.c \
 	userland/desktop/calendarsync/google.c
+
+CALENDARSYNC_CALDAV_SOURCES := \
+	userland/desktop/calendarsync/caldav-item.c \
+	userland/desktop/calendarsync/caldav.c \
+	userland/desktop/calendarsync/xml.c

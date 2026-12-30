@@ -186,6 +186,7 @@ static int box_fonts_inline_level(const struct layout_box *box);
 static int box_positioned_inline(const struct layout_box *box);
 static int box_makes_context(const struct layout_box *box, const struct css_style *style);
 static void box_mark_below(struct layout_box *top);
+static void box_forget_size(struct dom_element *element, const struct css_style *style);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_contents(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *parent, int depth);
 static int box_build_backdrop(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *element_style, struct layout_box *parent);
@@ -3830,6 +3831,33 @@ layout_build_element(
 	return box_build_element(tree, css, element, parent_style, parent, depth);
 }
 
+/*
+ * Forgets the last remembered sizes of an element whose box is made: all of them when a rendering update found it out of
+ * the document, else that of each axis its style does not ask for with auto.
+ */
+static void
+box_forget_size(
+	struct dom_element *element,
+	const struct css_style *style)
+{
+	int vertical;
+	int axis;
+
+	/* It left the document, and an update came before it was put back. */
+	if (element->auto_left != 0U && element->auto_left != element->node.document->remember_count + 1U)
+		element->auto_sized = 0;
+	element->auto_left = 0;
+
+	/* The style does not ask for the size (content-visibility auto asks for both). */
+	if (style->content_visibility == 1)
+		return;
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	for (axis = 0; axis < 2; axis++) {
+		if (style->contain_intrinsic_auto[axis] == 0U)
+			element->auto_sized &= (uint8_t)~(1U << (vertical ? 1 - axis : axis));
+	}
+}
+
 /* Builds the box of an element (none for display: none) and of its children. */
 static int
 box_build_element(
@@ -4168,9 +4196,10 @@ box_build_element(
 					own->aspect_auto = 0;
 				}
 			}
-			if (own->overflow_x == CSS_OVERFLOW_VISIBLE)
+			/* The clip a picture has from the default style gives way too: a clipped box would stand on its text. */
+			if (own->overflow_x == CSS_OVERFLOW_VISIBLE || own->overflow_x == CSS_OVERFLOW_CLIP)
 				own->overflow_x = CSS_OVERFLOW_HIDDEN;
-			if (own->overflow_y == CSS_OVERFLOW_VISIBLE)
+			if (own->overflow_y == CSS_OVERFLOW_VISIBLE || own->overflow_y == CSS_OVERFLOW_CLIP)
 				own->overflow_y = CSS_OVERFLOW_HIDDEN;
 		} else if (!inline_broken) {
 			/* Non-inline broken images keep dimensions and clip overflow without altering inline-block baselines. */
@@ -4301,26 +4330,16 @@ box_build_element(
 		goto done;
 	}
 
-	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
-	if (replaced || is_iframe || is_loaded_object) {
-		/* Nor has it the boxes of a ::before and an ::after, which rules may name. */
-		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BEFORE);
-		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_AFTER);
-		error = 0;
-		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
-			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
-		}
-		goto done;
-	}
-
 	/* The content of a box with content-visibility hidden, or auto while it is far from the viewport, is skipped: the box has no children, as if it were size-contained. */
 	item = parent != NULL && !out_of_flow && (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID);
 	listable = 0;
-	if (parent != NULL && box->style->content_visibility == 1)
+	if (element->auto_sized != 0U)
+		box_forget_size(element, box->style);
+	if (parent != NULL && box->style->content_visibility != 2)
 		listable = layout_skippable(kind, box->style, item);
 	if (listable) {
-		/* Lists a box of content-visibility auto for the page to judge, and marks it where its content is skipped now. */
+		/* Lists a box for the page to remember its size and to judge one of content-visibility auto, and marks it where its content is skipped now. */
 		listed = wb_arena_zalloc(&tree->arena, sizeof(*listed));
 		if (listed == NULL) {
 			error = ENOMEM;
@@ -4334,6 +4353,23 @@ box_build_element(
 		tree->auto_last = listed;
 		box->auto_skipped = (unsigned char)layout_auto_skips(element, box->style);
 	}
+
+	/* A control's natural size is its text's until size containment takes it away. */
+	if (is_control)
+		layout_control_contain(box);
+
+	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
+	if (replaced || is_iframe || is_loaded_object) {
+		/* Nor has it the boxes of a ::before and an ::after, which rules may name. */
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_BEFORE);
+		css_engine_forget_pseudo(css, element, CSS_PSEUDO_ELEMENT_AFTER);
+		error = 0;
+		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
+			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
+		}
+		goto done;
+	}
+
 	skips = layout_skips_content(element, kind, box->style, item);
 	if (skips && parent != NULL) {
 		if (!tree->unskip) {
@@ -7941,6 +7977,9 @@ box_styles_paint_same(
 	if (memcmp(style->background_position, with->background_position, sizeof(style->background_position)) != 0 ||
 	    memcmp(style->background_size, with->background_size, sizeof(style->background_size)) != 0 ||
 	    style->background_size_keyword != with->background_size_keyword ||
+	    memcmp(style->mask_position, with->mask_position, sizeof(style->mask_position)) != 0 ||
+	    memcmp(style->mask_size, with->mask_size, sizeof(style->mask_size)) != 0 ||
+	    style->mask_size_keyword != with->mask_size_keyword ||
 	    memcmp(style->object_position, with->object_position, sizeof(style->object_position)) != 0)
 		return 0;
 	if ((style->background_more == NULL) != (with->background_more == NULL) ||
@@ -8007,10 +8046,13 @@ box_patch_colors(
 	style->opacity = from->opacity;
 	style->visibility = from->visibility;
 
-	/* The place and size of the background, and the place of the content. */
+	/* The place and size of the background and of the mask, and the place of the content. */
 	memcpy(style->background_position, from->background_position, sizeof(style->background_position));
 	memcpy(style->background_size, from->background_size, sizeof(style->background_size));
 	style->background_size_keyword = from->background_size_keyword;
+	memcpy(style->mask_position, from->mask_position, sizeof(style->mask_position));
+	memcpy(style->mask_size, from->mask_size, sizeof(style->mask_size));
+	style->mask_size_keyword = from->mask_size_keyword;
 	memcpy(style->object_position, from->object_position, sizeof(style->object_position));
 
 	/* The lists of the layers (only their places and sizes, and the gradients of the layers, differ): over the box's own copy, which box_own_effects made. */
