@@ -303,11 +303,16 @@ tabs_leave(
 {
 	int index;
 
-	/* A check is let go: only the shown tab's is ever taken. */
+	/* A check and a count are let go: only the shown tab's are ever taken. */
 	for (index = 0; index < app->tab_count; index++) {
 		fm_work_drop(app->tabs[index]->check);
 		app->tabs[index]->check = NULL;
+		fm_work_drop(app->tabs[index]->counting);
+		app->tabs[index]->counting = NULL;
 	}
+
+	/* Folders asked about belonged to the tab left. */
+	fm_count_forget(app);
 
 	/* A name being changed keeps what was typed. */
 	if (app->focus == FM_FOCUS_RENAME)

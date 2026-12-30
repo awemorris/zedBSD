@@ -386,15 +386,17 @@ overwritten). The ESP's root holds `zedbsd.cfg`:
 kernel=rootpart:/boot/vmunix
 rootpart=PARTUUID=ROOT
 swap0=PARTUUID=SWAP          (only with a swap partition)
-logo=rootpart:/boot/logo.ppm
 login=graphical              (only when the desktop is installed)
-kmsg=quiet
 ```
 
+There is no `logo=` and no `kmsg=quiet`: the kernel's messages stay on the
+screen until the graphical login takes it, so a boot that stops shows where.
+
 There is no `boot0=`: the loader adds `boot0=UUID=` from the ESP's random
-volume serial. The kernel and logo are in the root's `/boot`, which the loader
-reads from UFS
-([kernel boot parameters](kernel-boot-parameters.md#9-loader-configuration-and-handoff)).
+volume serial. The kernel and the logo's file are in the root's `/boot`, which the
+loader reads from UFS
+([kernel boot parameters](kernel-boot-parameters.md#9-loader-configuration-and-handoff));
+the logo is drawn only when a person adds `logo=rootpart:/boot/logo.ppm`.
 Replacing the kernel of an installed system is described in the
 [how-to](../howto/boot-and-storage.md#replacing-the-kernel-of-an-installed-system).
 

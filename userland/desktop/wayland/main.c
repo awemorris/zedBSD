@@ -1930,8 +1930,9 @@ event_loop(
 		/* A test image's screen capture takes its requests (shot.c). */
 		kwl_shot_tick(server);
 
-		/* The screen recording's recorder, pictures and time limits, and the frame it owes (record.c). */
+		/* The screen recording's recorder, pictures and time limits, and the frame it owes (record.c), and its panel (record-panel.c). */
 		kwl_record_tick(server, now);
+		kwl_record_panel_tick(server);
 
 		/* A failed listener or connection ends the loop; the snapshot holds no ownership beyond this iteration. */
 		if (error != 0)

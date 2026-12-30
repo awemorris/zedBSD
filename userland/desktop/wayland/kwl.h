@@ -3223,6 +3223,7 @@ void kwl_settings_logout(struct kwl_server *server);
 void kwl_settings_close(struct kwl_server *server);
 int kwl_settings_kept(struct kwl_server *server, const char *name, int *number);
 int kwl_settings_number(struct kwl_server *server, const char *name, int *number);
+int kwl_settings_put(struct kwl_server *server, const char *name, const char *value);
 int kwl_settings_global_visible(struct kwl_client *client, enum kwl_kind kind);
 int kwl_settings_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
 int kwl_settings_home(char *home, size_t size);
@@ -3664,7 +3665,8 @@ enum kwl_bar_popup {
 	KWL_BAR_POPUP_ARRANGE,
 	KWL_BAR_POPUP_NOTIFY_LOG,
 	KWL_BAR_POPUP_POWER,
-	KWL_BAR_POPUP_CLOUD
+	KWL_BAR_POPUP_CLOUD,
+	KWL_BAR_POPUP_RECORD
 };
 
 void kwl_status_panel_place(struct kwl_server *server, unsigned slot, int32_t x, int32_t top, int32_t width, int32_t right);
@@ -3795,7 +3797,8 @@ void kwl_seat_button(struct kwl_server *server, uint32_t time, uint32_t button, 
 int kwl_seat_button_shell(struct kwl_server *server, uint32_t time, uint32_t button, uint32_t state);
 void kwl_seat_button_deliver(struct kwl_server *server, uint32_t time, uint32_t button, uint32_t state);
 void kwl_seat_axis(struct kwl_server *server, uint32_t time, int32_t vertical, int32_t horizontal);
-void kwl_seat_axis_finger(struct kwl_server *server, uint32_t time, int32_t vertical, int32_t horizontal, int32_t vertical_units, int32_t horizontal_units);
+void kwl_seat_axis_finger(struct kwl_server *server, uint32_t time, int32_t vertical, int32_t horizontal, int32_t vertical_fixed, int32_t horizontal_fixed);
+void kwl_seat_axis_rest(struct kwl_server *server, uint32_t time);
 void kwl_seat_axis_stop(struct kwl_server *server, uint32_t time);
 void kwl_seat_frame(struct kwl_server *server);
 void kwl_seat_grabs_end(struct kwl_server *server);

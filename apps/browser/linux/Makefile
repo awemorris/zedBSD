@@ -181,8 +181,8 @@ MIKUSCAPE_LINUX_ENGINE_EXCLUDED :=
 MIKUSCAPE_LINUX_ENGINE_SOURCES := $(filter-out $(MIKUSCAPE_LINUX_ENGINE_EXCLUDED), \
 	$(LIBBROWSER_SOURCES) $(LIBMEDIA_SOURCES) $(LIBWEBP_SOURCES) $(LIBWOFF_SOURCES) $(LIBBROTLI_SOURCES) \
 	$(LIBCRYPTO_SOURCES) $(LIBCRYPTO_POSIX_SOURCES) $(LIBSSL_SOURCES))
-$(eval $(call KEILAND_LINUX_LIBRARY,browser,libbrowser.so,$(MIKUSCAPE_LINUX_ENGINE_SOURCES), \
-	libtruetype.so libjpeg.so libpng.so libz.so libgif.so libvulkan.so.1, \
+$(eval $(call KEILAND_LINUX_LIBRARY,browser,libbrowser.so,$(MIKUSCAPE_LINUX_ENGINE_SOURCES) $(LIBBROWSER_WEBGL_SOURCES), \
+	libtruetype.so libjpeg.so libpng.so libz.so libgif.so libvulkan.so.1 libzed-egl.so libzed-gles.so, \
 	-lm -ldl -lpthread,userland/desktop/libbrowser/exports.map))
 
 # The engine reads the kernel's uapi headers and zedBSD's Vulkan extension header, which reads
@@ -206,17 +206,20 @@ $(MIKUSCAPE_LINUX_BUILD)/include/vulkan/%.h: /usr/include/vulkan/%.h
 	cp $< $@
 
 MIKUSCAPE_LINUX_ENGINE_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_LINUX_BUILD)/obj/%.o,$(MIKUSCAPE_LINUX_ENGINE_SOURCES))
+# WebGL's layer is in the library but not in that list: the host tests that link the engine's objects link no EGL.
+MIKUSCAPE_LINUX_WEBGL_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_LINUX_BUILD)/obj/%.o,$(LIBBROWSER_WEBGL_SOURCES))
 # gcc cannot see through some of the engine's initialisation; clang rejects the option.
 MIKUSCAPE_LINUX_ENGINE_WARNINGS := $(if $(MIKUSCAPE_LINUX_CC_IS_CLANG),,-Wno-maybe-uninitialized)
-$(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CPPFLAGS += -Iuserland/desktop/libbrowser -Iuserland/desktop/browser -Iuserland/desktop/libmedia
-$(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CFLAGS += $(MIKUSCAPE_LINUX_ENGINE_WARNINGS)
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS) $(MIKUSCAPE_LINUX_WEBGL_OBJECTS): KEILAND_LINUX_CPPFLAGS += -Iuserland/desktop/libbrowser -Iuserland/desktop/browser -Iuserland/desktop/libmedia
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS) $(MIKUSCAPE_LINUX_WEBGL_OBJECTS): KEILAND_LINUX_CFLAGS += $(MIKUSCAPE_LINUX_ENGINE_WARNINGS)
 # Sums of a page's extreme lengths wrap, as in the engine's own Makefile (a sanitizer's build tells of them instead).
-$(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CFLAGS += $(if $(MIKUSCAPE_LINUX_SANITIZE),,-fwrapv)
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS) $(MIKUSCAPE_LINUX_WEBGL_OBJECTS): KEILAND_LINUX_CFLAGS += $(if $(MIKUSCAPE_LINUX_SANITIZE),,-fwrapv)
 # LIBBROWSER_HEAP=old builds the engine with the heap of vm/heap.c; new, which it is without it, with the one of vm/cell.h.
 ifneq ($(LIBBROWSER_HEAP),old)
-$(MIKUSCAPE_LINUX_ENGINE_OBJECTS): KEILAND_LINUX_CPPFLAGS += -DVM_HEAP_NEW=1
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS) $(MIKUSCAPE_LINUX_WEBGL_OBJECTS): KEILAND_LINUX_CPPFLAGS += -DVM_HEAP_NEW=1
 endif
 $(MIKUSCAPE_LINUX_ENGINE_OBJECTS): | $(MIKUSCAPE_LINUX_HEADER_COPIES)
+$(MIKUSCAPE_LINUX_WEBGL_OBJECTS): | $(MIKUSCAPE_LINUX_HEADER_COPIES) $(LIBEGL_LINUX_HEADER_COPIES)
 
 # The program; its entry sets the host's allocator up, then calls the one the POSIX systems share under another name.
 MIKUSCAPE_LINUX_PROGRAM_SOURCES := $(KEILAND_BROWSER_SOURCES) apps/browser/linux/start.c
@@ -246,7 +249,7 @@ $(MIKUSCAPE_LINUX_BUILD)/engine-heap: MIKUSCAPE_LINUX_FORCE
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 	@printf '#define VM_HEAP_BUILT_NEW %s\n' '$(if $(filter old,$(LIBBROWSER_HEAP)),0,1)' > $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h.tmp
 	@if cmp -s $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h.tmp $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h; then rm -f $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h.tmp; else mv -f $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h.tmp $(MIKUSCAPE_LINUX_BUILD)/include/browser-heap-stamp.h; fi
-$(MIKUSCAPE_LINUX_ENGINE_OBJECTS): $(MIKUSCAPE_LINUX_BUILD)/engine-heap
+$(MIKUSCAPE_LINUX_ENGINE_OBJECTS) $(MIKUSCAPE_LINUX_WEBGL_OBJECTS): $(MIKUSCAPE_LINUX_BUILD)/engine-heap
 
 $(eval $(call KEILAND_LINUX_DATA,share/browser/start.html,$(KEILAND_BROWSER_DIR)/data/start.html))
 $(eval $(call KEILAND_LINUX_DATA,share/browser/about.html,$(KEILAND_BROWSER_DIR)/data/about.html))

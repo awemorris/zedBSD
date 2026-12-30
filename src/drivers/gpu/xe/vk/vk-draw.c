@@ -479,15 +479,16 @@ xe_draw_log_first(
 	}
 
 	/* Logs the layout. */
-	kern_logf("xe: vk: first draw: %u dwords in the batch at 0x%llx, slot at 0x%llx, target %ux%u at 0x%llx, "
-		  "depth %s, %u %s\n",
-		  dwords,
-		  (unsigned long long)work->batch->gpu_address,
-		  (unsigned long long)space->slot_va,
-		  width,
-		  height,
-		  (unsigned long long)target_va,
-		  has_depth,
-		  args->count,
-		  counted);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: vk: first draw: %u dwords in the batch at 0x%llx, slot at 0x%llx, target %ux%u at 0x%llx, "
+			"depth %s, %u %s\n",
+			dwords,
+			(unsigned long long)work->batch->gpu_address,
+			(unsigned long long)space->slot_va,
+			width,
+			height,
+			(unsigned long long)target_va,
+			has_depth,
+			args->count,
+			counted);
 }

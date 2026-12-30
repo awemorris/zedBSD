@@ -9891,7 +9891,7 @@ style_item(
 {
 	struct dom_element *element;
 	struct style_list list;
-	const char *name;
+	struct vm_string *name;
 	uint32_t index;
 	int computed;
 	int status;
@@ -9902,13 +9902,13 @@ style_item(
 		status = vm_to_uint32(realm, js_argument(args, count, 0), &index);
 		if (status != 0)
 			return status;
-		name = NULL;
-		if (index < bind_computed_length(element))
-			name = bind_computed_name(index);
+		status = bind_computed_name(element, index, &name);
+		if (status != 0)
+			return status;
 		if (name == NULL)
-			name = "";
-		status = bind_string(realm, name, result);
-		return status;
+			return bind_string(realm, "", result);
+		*result = vm_value_cell(name);
+		return 0;
 	}
 
 	/* The element's declarations and the place. */

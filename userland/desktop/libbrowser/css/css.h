@@ -35,7 +35,7 @@
 #define CSS_MEDIA_CHAIN_MAX 10
 
 /* The most sources an @font-face rule keeps (the ones after are dropped). */
-#define CSS_FONT_SOURCES 4
+#define CSS_FONT_SOURCES 8
 
 struct svg_filter_program;
 
@@ -704,13 +704,17 @@ enum css_vertical_align {
 	CSS_VALIGN_LENGTH
 };
 
-/* The formats an @font-face source declares (format("...")), or unknown when it declares none. */
+/*
+ * The formats an @font-face source declares (format("...")), or unknown when it declares none; local tells a local() source,
+ * which names a face of the system's fonts and is no URL.
+ */
 enum css_font_format {
 	CSS_FONT_FORMAT_UNKNOWN,
 	CSS_FONT_FORMAT_WOFF,
 	CSS_FONT_FORMAT_WOFF2,
 	CSS_FONT_FORMAT_TRUETYPE,
-	CSS_FONT_FORMAT_OTHER
+	CSS_FONT_FORMAT_OTHER,
+	CSS_FONT_FORMAT_LOCAL
 };
 
 /* The kinds of grid track size: a length (or percentage), a share of the free space, or the content's. */
@@ -1652,10 +1656,9 @@ enum css_font_display {
  * for 100%, below zero for normal or none given) and the share its glyphs
  * are scaled by (size-adjust, 1.0 for none), and its
  * sources in order of preference (URLs as atoms, resolved against the
- * sheet once the page resolves the sheet's URLs, each with its format;
- * local() sources are not kept).  local_only tells a src of local() alone,
- * a face with nothing to fetch and no file to draw with.  media is the @media the rule is nested
- * in (NULL for none).
+ * sheet once the page resolves the sheet's URLs, each with its format; a
+ * local() source is its name, of the format CSS_FONT_FORMAT_LOCAL).  media
+ * is the @media the rule is nested in (NULL for none).
  */
 struct css_font_face {
 	struct vm_string *family;
@@ -1677,7 +1680,6 @@ struct css_font_face {
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;
-	int local_only;
 	/* Descriptors other than src as written, joined by ';', in the sheet's arena (NULL when units were not kept). */
 	const uint16_t *descriptors;
 	size_t descriptors_length;
@@ -2263,8 +2265,9 @@ struct css_text_target {
 };
 
 /*
- * The properties whose color a style keeps the written space of (struct css_spaced_color), the inherited ones first: those
- * before CSS_COLOR_SLOT_INHERITED_END pass to the children.
+ * The colors a style keeps the written space of (struct css_spaced_color), one for each property and one for each place in a
+ * list of shadows or of filter functions (its drop-shadow()), the inherited ones first: those before
+ * CSS_COLOR_SLOT_INHERITED_END pass to the children.
  */
 enum css_color_slot {
 	CSS_COLOR_SLOT_COLOR,
@@ -2275,7 +2278,8 @@ enum css_color_slot {
 	CSS_COLOR_SLOT_CARET,
 	CSS_COLOR_SLOT_FILL,
 	CSS_COLOR_SLOT_STROKE,
-	CSS_COLOR_SLOT_INHERITED_END,
+	CSS_COLOR_SLOT_TEXT_SHADOW,
+	CSS_COLOR_SLOT_INHERITED_END = CSS_COLOR_SLOT_TEXT_SHADOW + CSS_SHADOWS,
 	CSS_COLOR_SLOT_BACKGROUND = CSS_COLOR_SLOT_INHERITED_END,
 	CSS_COLOR_SLOT_BORDER_TOP,
 	CSS_COLOR_SLOT_BORDER_RIGHT,
@@ -2287,25 +2291,30 @@ enum css_color_slot {
 	CSS_COLOR_SLOT_STOP,
 	CSS_COLOR_SLOT_FLOOD,
 	CSS_COLOR_SLOT_LIGHTING,
-	CSS_COLOR_SLOTS
+	CSS_COLOR_SLOT_BOX_SHADOW,
+	CSS_COLOR_SLOT_FILTER_SHADOW = CSS_COLOR_SLOT_BOX_SHADOW + CSS_SHADOWS,
+	CSS_COLOR_SLOT_BACKDROP_SHADOW = CSS_COLOR_SLOT_FILTER_SHADOW + CSS_FILTERS,
+	CSS_COLOR_SLOTS = CSS_COLOR_SLOT_BACKDROP_SHADOW + CSS_FILTERS
 };
 
 /*
  * A color written with currentcolor inside a color function, before it is worked out: the declaration's text, with its var()
- * and light-dark() replaced, the property it is the value of (a shorthand's whole value) and the longhand of that value the
- * color is.  Kept by the engine.
+ * and light-dark() replaced, the property it is the value of (a shorthand's whole value), the longhand of that value the
+ * color is and, in a list of shadows or of filter functions, which item's it is (0 for a color of its own).  Kept by the
+ * engine.
  */
 struct css_color_formula {
 	const uint16_t *text;
 	size_t length;
 	int property;
 	int longhand;
+	int item;
 	int quirks;
 };
 
 /*
  * The color a property of a style was written in a space of its own (lab(), oklch(), color() and the like), kept for its
- * computed value; the style draws with its 8-bit color.  A style's nodes are a list, at most one for each property, shared
+ * computed value; the style draws with its 8-bit color.  A style's nodes are a list, at most one for each slot, shared
  * between the styles of the same list and never changed.
  */
 struct css_spaced_color {

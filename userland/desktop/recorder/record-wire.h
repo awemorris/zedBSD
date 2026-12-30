@@ -41,6 +41,13 @@
 /* The environment variable that names the recorder's socket. */
 #define RECORD_SOCKET_VARIABLE	"RECORD_SOCKET"
 
+/*
+ * With this variable set to 1 the recorder only tries the hardware encoder and
+ * ends: 0 when this machine can record, RECORD_PROBE_UNUSABLE when it cannot.
+ */
+#define RECORD_PROBE_VARIABLE	"RECORD_PROBE"
+#define RECORD_PROBE_UNUSABLE	3
+
 /* The messages from the compositor to the recorder. */
 #define RECORD_START		1U
 #define RECORD_PICTURE		2U

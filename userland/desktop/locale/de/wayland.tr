@@ -37,9 +37,9 @@ msg	PDF Viewer	PDF-Betrachter
 msg	Installer	Installation
 # userland/desktop/locale/wayland.keys:22
 msg	System Monitor	Systemmonitor
-# userland/desktop/locale/wayland.keys:25, userland/desktop/wayland/status-panel.c:1095
+# userland/desktop/locale/wayland.keys:25, userland/desktop/wayland/status-panel.c:1112
 msg	Network	Netzwerk
-# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:1148, userland/desktop/wayland/status-panel.c:1093
+# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:1148, userland/desktop/wayland/status-panel.c:1110
 msg	Wi-Fi	WLAN
 # userland/desktop/locale/wayland.keys:27
 msg	Ethernet	Ethernet
@@ -293,7 +293,7 @@ msg	Disconnect	Trennen
 msg	Connect	Verbinden
 # userland/desktop/wayland/cloud-bar.c:997, userland/desktop/wayland/cloud-bar.c:2023, userland/desktop/wayland/online-bar.c:309
 msg	Sync is not running	Synchronisation läuft nicht
-# userland/desktop/wayland/cloud-bar.c:998
+# userland/desktop/wayland/cloud-bar.c:998, userland/desktop/wayland/record-panel.c:490, userland/desktop/wayland/record-panel.c:677
 msg	Start	Starten
 # userland/desktop/wayland/cloud-bar.c:1011, userland/desktop/wayland/cloud-bar.c:1423
 msg	Moved to "{1}"	Nach „{1}“ verschoben
@@ -363,7 +363,7 @@ msg	Google Drive	Google Drive
 msg	Sign in again	Erneut anmelden
 # userland/desktop/wayland/cloud-bar.c:2103
 msg	Sign in	Anmelden
-# userland/desktop/wayland/cloud-bar.c:2118, userland/desktop/wayland/status-panel.c:1146
+# userland/desktop/wayland/cloud-bar.c:2118, userland/desktop/wayland/status-panel.c:1163
 msg	Settings	Einstellungen
 # userland/desktop/wayland/cloud-bar.c:2123, userland/desktop/wayland/online-bar.c:347
 msg	Offline	Offline
@@ -495,7 +495,7 @@ msg	OK	OK
 msg	The security key request was cancelled.	Die Anfrage an den Sicherheitsschlüssel wurde abgebrochen.
 # userland/desktop/wayland/key-ask.c:1277
 msg	The security key request timed out.	Die Anfrage an den Sicherheitsschlüssel ist abgelaufen.
-# userland/desktop/wayland/keyboard.c:2456
+# userland/desktop/wayland/keyboard.c:2460
 msg	Keyboard	Tastatur
 # userland/desktop/wayland/language.c:149
 ctx	long date	{1}, {2} {3}	{1}, {3}. {2}
@@ -647,13 +647,13 @@ msg	{1} did not accept the key	{1} hat den Schlüssel nicht akzeptiert
 msg	{1} did not accept the key. The saved key was removed.	{1} hat den Schlüssel nicht akzeptiert. Der gespeicherte Schlüssel wurde entfernt
 # userland/desktop/wayland/network.c:2354
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	WLAN-Gerät ist beim Verbinden mit {1} fehlgeschlagen; Schlüssel weder geprüft noch gespeichert
-# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-panel.c:1135
+# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-panel.c:1152
 msg	No notifications	Keine Benachrichtigungen
 # userland/desktop/wayland/notify-log.c:234
 msg	Clear all notifications	Alle Benachrichtigungen löschen
 # userland/desktop/wayland/notify-shell.c:211
 msg	System	System
-# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4865
+# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4877
 msg	Window	Fenster
 # userland/desktop/wayland/notify-system.c:199
 msg	{1} is not responding	{1} reagiert nicht
@@ -697,33 +697,53 @@ msg	Power Saving	Energiesparen
 msg	Balanced	Ausgeglichen
 # userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
 msg	Performance	Leistung
+# userland/desktop/wayland/record-panel.c:480, userland/desktop/wayland/record.c:902, userland/desktop/wayland/record.c:1032
+msg	This display cannot be captured.	Dieser Bildschirm kann nicht aufgenommen werden.
+# userland/desktop/wayland/record-panel.c:482, userland/desktop/wayland/record.c:909, userland/desktop/wayland/record.c:1167
+msg	Screen recording is not available on this device yet.	Die Bildschirmaufnahme ist auf diesem Gerät noch nicht verfügbar.
+# userland/desktop/wayland/record-panel.c:543
+msg	Full resolution ({1} × {2})	Volle Auflösung ({1} × {2})
+# userland/desktop/wayland/record-panel.c:644
+msg	Record the Screen	Bildschirm aufnehmen
+# userland/desktop/wayland/record-panel.c:651
+msg	System sound	Systemton
+# userland/desktop/wayland/record-panel.c:653
+msg	Microphone	Mikrofon
+# userland/desktop/wayland/record.c:717, userland/desktop/wayland/record.c:1488, userland/desktop/wayland/record.c:1578
+msg	The recording stopped.	Die Aufnahme wurde abgebrochen.
+# userland/desktop/wayland/record.c:902, userland/desktop/wayland/record.c:909, userland/desktop/wayland/record.c:946
+msg	Recording not started	Aufnahme nicht gestartet
+# userland/desktop/wayland/record.c:1759, userland/desktop/wayland/record.c:1777
+msg	Recording not saved	Aufnahme nicht gespeichert
+# userland/desktop/wayland/record.c:1817
+msg	Recording saved	Aufnahme gespeichert
+# userland/desktop/wayland/record.c:1839
+msg	Nothing was recorded.	Es wurde nichts aufgenommen.
+# userland/desktop/wayland/record.c:1842, userland/desktop/wayland/screenshot.c:622
+msg	The disk is full.	Der Datenträger ist voll.
+# userland/desktop/wayland/record.c:1844, userland/desktop/wayland/screenshot.c:625
+msg	The disk is read-only.	Der Datenträger ist schreibgeschützt.
+# userland/desktop/wayland/record.c:1846, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
+msg	There is not enough memory.	Zu wenig Speicher.
 # userland/desktop/wayland/screenshot.c:495
 msg	{1} A copy is in {2}.	{1} Kopie in {2}.
 # userland/desktop/wayland/screenshot.c:588
 msg	Screenshot saved	Screenshot gespeichert
 # userland/desktop/wayland/screenshot.c:598
 msg	Screenshot not saved	Screenshot misslungen
-# userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835, userland/desktop/wayland/screenshot.c:946
-msg	There is not enough memory.	Zu wenig Speicher.
-# userland/desktop/wayland/screenshot.c:622
-msg	The disk is full.	Der Datenträger ist voll.
-# userland/desktop/wayland/screenshot.c:625
-msg	The disk is read-only.	Der Datenträger ist schreibgeschützt.
 # userland/desktop/wayland/screenshot.c:631
 msg	The Pictures folder cannot be written to.	Der Ordner „Bilder“ ist nicht beschreibbar.
 # userland/desktop/wayland/screenshot.c:633, userland/desktop/wayland/screenshot.c:636
 msg	Could not write the file ({1}).	Datei konnte nicht geschrieben werden ({1}).
 # userland/desktop/wayland/screenshot.c:816, userland/desktop/wayland/screenshot.c:837, userland/desktop/wayland/screenshot.c:932
 msg	The screen could not be read.	Der Bildschirm konnte nicht gelesen werden.
-# userland/desktop/wayland/screenshot.c:823, userland/desktop/wayland/screenshot.c:924
-msg	This display cannot be captured.	Dieser Bildschirm kann nicht aufgenommen werden.
-# userland/desktop/wayland/shell.c:4869
+# userland/desktop/wayland/shell.c:4881
 msg	Administrator: {1}	Administrator: {1}
-# userland/desktop/wayland/shell.c:4875
+# userland/desktop/wayland/shell.c:4887
 msg	{1} (not responding)	{1} (reagiert nicht)
-# userland/desktop/wayland/shell.c:9357
+# userland/desktop/wayland/shell.c:9369
 msg	No other windows	Keine weiteren Fenster
-# userland/desktop/wayland/shell.c:9364
+# userland/desktop/wayland/shell.c:9376
 msg	Swipe left or right to choose · Swipe down to open	Nach links oder rechts wischen zum Auswählen · Nach unten zum Öffnen
 # userland/desktop/wayland/sleep.c:725
 msg	This computer cannot sleep.	Dieser Computer kann nicht in den Ruhezustand wechseln.
@@ -751,33 +771,39 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	Ruhezustan
 msg	Sleep was cancelled: Wi-Fi was busy.	Ruhezustand abgebrochen: WLAN war beschäftigt.
 # userland/desktop/wayland/sleep.c:787
 msg	Sleep	Ruhezustand
-# userland/desktop/wayland/status-panel.c:1101
+# userland/desktop/wayland/status-panel.c:1118
 msg	Bluetooth	Bluetooth
-# userland/desktop/wayland/status-panel.c:1106
+# userland/desktop/wayland/status-panel.c:1123
 msg	Cloud Storage	Cloud-Speicher
-# userland/desktop/wayland/status-panel.c:1114, userland/desktop/wayland/volume.c:1701
+# userland/desktop/wayland/status-panel.c:1131, userland/desktop/wayland/volume.c:1701
 msg	Input	Eingabe
-# userland/desktop/wayland/status-panel.c:1115
+# userland/desktop/wayland/status-panel.c:1132
 msg	Tap to switch the language	Tippen zum Sprachwechsel
-# userland/desktop/wayland/status-panel.c:1124
-msg	Battery	Akku
-# userland/desktop/wayland/status-panel.c:1126
-msg	Charging	Wird geladen
-# userland/desktop/wayland/status-panel.c:1128
-msg	Plugged in	Angeschlossen
-# userland/desktop/wayland/status-panel.c:1139
-plural	{1} notification	{1} notifications	{1} Benachrichtigung	{1} Benachrichtigungen
 # userland/desktop/wayland/status-panel.c:1141
+msg	Battery	Akku
+# userland/desktop/wayland/status-panel.c:1143
+msg	Charging	Wird geladen
+# userland/desktop/wayland/status-panel.c:1145
+msg	Plugged in	Angeschlossen
+# userland/desktop/wayland/status-panel.c:1156
+plural	{1} notification	{1} notifications	{1} Benachrichtigung	{1} Benachrichtigungen
+# userland/desktop/wayland/status-panel.c:1158
 msg	Notifications	Benachrichtigungen
-# userland/desktop/wayland/status-panel.c:1151
+# userland/desktop/wayland/status-panel.c:1168
 msg	The microphone is in use	Das Mikrofon wird verwendet
-# userland/desktop/wayland/status-panel.c:1155
+# userland/desktop/wayland/status-panel.c:1172
 msg	The sound of this device is being recorded	Der Ton dieses Geräts wird aufgenommen
-# userland/desktop/wayland/status-panel.c:1231, userland/desktop/wayland/volume.c:721, userland/desktop/wayland/volume.c:1557
+# userland/desktop/wayland/status-panel.c:1178
+msg	Screen Recording	Bildschirmaufnahme
+# userland/desktop/wayland/status-panel.c:1182
+msg	Saving the recording…	Aufnahme wird gespeichert…
+# userland/desktop/wayland/status-panel.c:1185
+msg	Stop Recording	Aufnahme beenden
+# userland/desktop/wayland/status-panel.c:1263, userland/desktop/wayland/volume.c:721, userland/desktop/wayland/volume.c:1557
 msg	Sound	Ton
-# userland/desktop/wayland/status-panel.c:1234, userland/desktop/wayland/volume.c:726
+# userland/desktop/wayland/status-panel.c:1266, userland/desktop/wayland/volume.c:726
 msg	Muted	Stumm
-# userland/desktop/wayland/status-panel.c:1236
+# userland/desktop/wayland/status-panel.c:1268
 msg	No sound	Kein Ton
 # userland/desktop/wayland/volume.c:748
 msg	Mute	Stummschalten
@@ -789,10 +815,3 @@ msg	No sound output	Keine Audioausgabe
 msg	Sound Settings...	Toneinstellungen...
 # userland/desktop/wayland/volume.c:1700
 msg	Output	Ausgabe
-# userland/desktop/wayland/record.c
-msg	Recording not started	Aufnahme nicht gestartet
-msg	Screen recording is not available on this device yet.	Die Bildschirmaufnahme ist auf diesem Gerät noch nicht verfügbar.
-msg	The recording stopped.	Die Aufnahme wurde abgebrochen.
-msg	Recording not saved	Aufnahme nicht gespeichert
-msg	Recording saved	Aufnahme gespeichert
-msg	Nothing was recorded.	Es wurde nichts aufgenommen.

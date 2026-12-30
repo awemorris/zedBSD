@@ -65,6 +65,9 @@ uint64_t webaudio_graph_frame(struct webaudio_graph *graph);
 /* The nodes the graph holds, its destination among them. */
 uint32_t webaudio_graph_count(struct webaudio_graph *graph);
 
+/* Whether a source ended that webaudio_graph_ended would give. */
+int webaudio_graph_has_ended(struct webaudio_graph *graph);
+
 /* Makes a node, held by the caller until webaudio_node_release. */
 int webaudio_node_create(struct webaudio_graph *graph, const struct webaudio_kind *kind, struct webaudio_node **node);
 void webaudio_node_release(struct webaudio_node *node);

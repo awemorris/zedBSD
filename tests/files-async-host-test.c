@@ -26,6 +26,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,6 +63,10 @@ static int gate_items_left = -1;
 static char gate_slow[FM_PATH_MAX];
 static pthread_t gate_window_thread;
 
+/* The thumbnails' children started: how many, and whether each was given a time to take. */
+static unsigned test_made;
+static unsigned test_made_untimed;
+
 /* The words the last frame drew. */
 static char test_drawn[TEST_DRAWN][TEST_TEXT];
 static unsigned test_drawn_count;
@@ -94,6 +99,8 @@ int __real_stat(const char *path, struct stat *status);
 int __wrap_stat(const char *path, struct stat *status);
 int __real_lstat(const char *path, struct stat *status);
 int __wrap_lstat(const char *path, struct stat *status);
+int __real_open(const char *path, int flags, ...);
+int __wrap_open(const char *path, int flags, ...);
 
 static void check(const char *name, int condition);
 static void gate_pass(const char *path, int call);
@@ -134,8 +141,18 @@ static void draw_window(struct fm_app *app);
 static void test_words(struct fm_app *app);
 static void test_new_folder(struct fm_app *app);
 static void test_recent_file(struct fm_app *app);
+static void test_served_places(struct kl_text *text, const char *work_dir);
+static struct fm_place *find_place(struct fm_app *app, const char *path);
+static void served_setup(const char *work_dir);
+static void served_start(struct fm_app *app, struct kl_text *text);
+static void served_visit(struct fm_app *app, unsigned kind);
 static void test_cut_marks(struct fm_app *app);
 static void test_desktop_places(struct fm_app *app);
+static void test_counts(struct fm_app *app);
+static void settle_counts(struct fm_app *app);
+static void test_thumbs(struct fm_app *app);
+static void settle_thumbs(struct fm_app *app);
+static int shows_thumb(struct fm_app *app, const char *name);
 
 /* Runs the checks: the fonts, a home of the test's own, then each scene. */
 int
@@ -185,6 +202,13 @@ main(
 	}
 	fm_palette_set();
 
+	/* The sidebar, Today and Recents over a slow mount, before and after the mounts are told. */
+	test_served_places(&text, argv[3]);
+
+	/* The other scenes run with the mounts told: none of them a server's. */
+	setup_home(home);
+	fm_mounts_set(NULL, 0U);
+
 	/* The app at the home. */
 	error = fm_app_init(&app, &text, home);
 	if (error != 0)
@@ -208,6 +232,8 @@ main(
 	test_leave_named(&app);
 	test_open_folder_unknown(&app);
 	test_unanswered(&app);
+	test_counts(&app);
+	test_thumbs(&app);
 
 	/* The window closes while a folder is being read; then the folder answers. */
 	go_folder(&app, test_fast);
@@ -921,6 +947,201 @@ test_new_folder(
 	(void)rmdir(path);
 }
 
+/* Finds the sidebar's place of a path, or NULL. */
+static struct fm_place *
+find_place(
+	struct fm_app *app,
+	const char *path)
+{
+	int index;
+	int match;
+
+	for (index = 0; index < app->places.count; index++) {
+		match = strcmp(app->places.items[index].location.path, path);
+		if (match == 0)
+			return &app->places.items[index];
+	}
+	return NULL;
+}
+
+/*
+ * A home on a slow mount with a favorite, a recent file and a recent folder
+ * there, one favorite that is gone on that mount and one gone here; the
+ * configuration and the lists are on the computer's own disk.
+ */
+static void
+served_setup(
+	const char *work_dir)
+{
+	char path[FM_PATH_MAX];
+	char served[FM_PATH_MAX];
+	FILE *file;
+
+	snprintf(served, sizeof(served), "%s/served", work_dir);
+	make_folder(served);
+	snprintf(path, sizeof(path), "%s/home", served);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/home/Documents", served);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/home/Downloads", served);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/folder", served);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/recent.txt", served);
+	make_file(path);
+	snprintf(test_recent, sizeof(test_recent), "%s", path);
+
+	/* The environment: the home on the mount, its lists on this computer. */
+	snprintf(path, sizeof(path), "%s/home", served);
+	setenv("HOME", path, 1);
+	snprintf(path, sizeof(path), "%s/served-config", work_dir);
+	make_folder(path);
+	setenv("XDG_CONFIG_HOME", path, 1);
+	snprintf(path, sizeof(path), "%s/served-config/files", work_dir);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/served-data", work_dir);
+	make_folder(path);
+	setenv("XDG_DATA_HOME", path, 1);
+	snprintf(path, sizeof(path), "%s/served-cache", work_dir);
+	make_folder(path);
+	setenv("XDG_CACHE_HOME", path, 1);
+
+	/* The favorites of the sidebar. */
+	snprintf(path, sizeof(path), "%s/served-config/files/sidebar", work_dir);
+	file = fopen(path, "w");
+	if (file == NULL)
+		exit(2);
+	fprintf(file, "%s/folder\n%s/gone-there\n%s/gone-here\n", served, served, work_dir);
+	fclose(file);
+
+	/* The folders opened lately. */
+	snprintf(path, sizeof(path), "%s/folder", served);
+	fm_home_folder_opened(path);
+}
+
+/* Starts an app on the served home with the calls held, and counts what its thread asks of the mount. */
+static void
+served_start(
+	struct fm_app *app,
+	struct kl_text *text)
+{
+	int error;
+
+	gate_close();
+	gate_reset_calls();
+	error = fm_app_init(app, text, NULL);
+	if (error != 0)
+		exit(2);
+	tick(app, 1U);
+	tick(app, 2001U);
+	draw_window(app);
+}
+
+/* Goes to Today or Recents. */
+static void
+served_visit(
+	struct fm_app *app,
+	unsigned kind)
+{
+	struct fm_location location;
+
+	memset(&location, 0, sizeof(location));
+	location.kind = kind;
+	snprintf(location.path, sizeof(location.path), "%s", app->home);
+	fm_ui_go(app, &location);
+}
+
+/* A slow mount is not asked about to show the sidebar, Today or Recents; before the mounts are told nothing is asked either. */
+static void
+test_served_places(
+	struct kl_text *text,
+	const char *work_dir)
+{
+	static struct fm_app app;
+	struct kl_machine_mount mount;
+	struct fm_place *place;
+	struct fm_tab *tab;
+	char slow[FM_PATH_MAX];
+	char served[FM_PATH_MAX];
+	char path[FM_PATH_MAX];
+	int index;
+
+	/* The gate stands before the served folder in this scene; the window's own calls are counted and go on. */
+	snprintf(slow, sizeof(slow), "%s", gate_slow);
+	snprintf(served, sizeof(served), "%s/served", work_dir);
+	served_setup(work_dir);
+	pthread_mutex_lock(&gate_lock);
+	snprintf(gate_slow, sizeof(gate_slow), "%s", served);
+	gate_window_passes = 1;
+	pthread_mutex_unlock(&gate_lock);
+
+	/* Before the mounts are told: nothing is asked, and everything is shown. */
+	served_start(&app, text);
+	check("untold: start and Today ask nothing", gate_window_calls == 0U);
+	snprintf(path, sizeof(path), "%s/gone-there", served);
+	place = find_place(&app, path);
+	check("untold: a favorite there is not pale", place != NULL && !place->missing);
+	gate_reset_calls();
+	served_visit(&app, FM_LOCATION_RECENTS);
+	draw_window(&app);
+	check("untold: Recents asks nothing", gate_window_calls == 0U);
+	check("untold: Recents lists the file", fm_ui_tab(&app)->listing.count == 1U);
+	gate_open();
+	fm_app_release(&app);
+
+	/* The mounts told, the home's one served by another machine. */
+	memset(&mount, 0, sizeof(mount));
+	snprintf(mount.path, sizeof(mount.path), "%s", served);
+	snprintf(mount.type, sizeof(mount.type), "userfs");
+	fm_mounts_set(&mount, 1U);
+	served_start(&app, text);
+	check("served: start and Today ask nothing", gate_window_calls == 0U);
+	snprintf(path, sizeof(path), "%s/folder", served);
+	place = find_place(&app, path);
+	check("served: a favorite there is shown", place != NULL && !place->missing);
+	snprintf(path, sizeof(path), "%s/gone-there", served);
+	place = find_place(&app, path);
+	check("served: a favorite gone there is not pale", place != NULL && !place->missing);
+	snprintf(path, sizeof(path), "%s/gone-here", work_dir);
+	place = find_place(&app, path);
+	check("served: a favorite gone here is pale", place != NULL && place->missing);
+	check("served: the cards are shown without counts", app.dashboard.card_count > 0);
+	for (index = 0; index < app.dashboard.card_count; index++)
+		check("served: a card there has no count", app.dashboard.cards[index].count < 0 && app.dashboard.cards[index].modified == 0);
+	check("served: the recent file is listed", app.dashboard.recent_count == 1);
+	check("served: the recent folder is listed", app.dashboard.folder_count == 1);
+	check("served: the cards are not stale", fm_home_stale(&app) == 0 && gate_window_calls == 0U);
+
+	/* Recents: the file is listed with its name, its size and time left blank, and opens at once. */
+	gate_reset_calls();
+	served_visit(&app, FM_LOCATION_RECENTS);
+	app.view = FM_VIEW_LIST;
+	draw_window(&app);
+	tick(&app, 2001U);
+	check("served: Recents asks nothing", gate_window_calls == 0U);
+	tab = fm_ui_tab(&app);
+	check("served: Recents lists the file without figures",
+	    tab->listing.count == 1U && tab->listing.entries[0].known == 0 &&
+	    tab->listing.entries[0].detail != NULL && tab->listing.entries[0].extra_time == (time_t)1000000000);
+	check("served: no size or date is drawn", drawn_has("recent.txt") && !drawn_has("Zero bytes") && !drawn_contains("1970"));
+	test_opened[0] = '\0';
+	gate_open();
+	fm_ui_open(&app, 0);
+	check("served: a recent file opens at once", !tab->open_listed && strcmp(test_opened, test_recent) == 0);
+	app.quicklook = -1;
+	fm_look_close(&app);
+	fm_app_release(&app);
+
+	/* The slow folder of the other scenes again. */
+	test_recent[0] = '\0';
+	pthread_mutex_lock(&gate_lock);
+	snprintf(gate_slow, sizeof(gate_slow), "%s", slow);
+	gate_window_calls = 0U;
+	gate_window_waits = 0;
+	gate_window_passes = 0;
+	pthread_mutex_unlock(&gate_lock);
+}
+
 /* A recent file of a slow folder is selected and opened once the folder is listed. */
 static void
 test_recent_file(
@@ -1011,6 +1232,235 @@ test_desktop_places(
 	app->desktop = 0;
 }
 
+/* A folder's item count is asked away from the window: drawing a listing of folders makes no call on them. */
+static void
+test_counts(
+	struct fm_app *app)
+{
+	char path[FM_PATH_MAX];
+	char item[FM_PATH_MAX];
+	struct fm_tab *tab;
+	int box;
+	int index;
+	int sub;
+
+	/* Three folders of one, two and three files in the slow folder. */
+	for (box = 1; box <= 3; box++) {
+		snprintf(path, sizeof(path), "%s/box-%d", gate_slow, box);
+		make_folder(path);
+		for (index = 0; index < box; index++) {
+			snprintf(item, sizeof(item), "%s/%d.txt", path, index);
+			make_file(item);
+		}
+	}
+
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	go_folder(app, gate_slow);
+	settle(app);
+
+	/* Drawn while every call is held: the window asks nothing itself and shows no count. */
+	gate_close();
+	gate_reset_calls();
+	draw_window(app);
+	check("counts: drawing makes no call on the folders", gate_window_calls == 0U && !gate_window_waits);
+	check("counts: nothing shown yet", !drawn_has("1 item") && !drawn_has("2 items") && !drawn_has("3 items"));
+
+	/* The loop does not sleep while folders wait to be counted, and sleeps while they are. */
+	tab = fm_ui_tab(app);
+	check("counts: asked by the drawing", app->count_wanted_count != 0U && fm_ui_wait(app) == 0);
+	tick(app, 1U);
+	gate_wait_blocked();
+	check("counts: one job for the folders", tab->counting != NULL && app->count_wanted_count == 0U);
+	draw_window(app);
+	tick(app, 1U);
+	check("counts: the loop does not spin while they are counted", fm_ui_wait(app) != 0);
+	check("counts: still no call by the window", gate_window_calls == 0U && !gate_window_waits);
+
+	/* Once the folders answer, their counts are shown. */
+	gate_open();
+	(void)fm_work_wait(tab->counting, 5000U);
+	check("counts: a finished count is not slept over", fm_ui_wait(app) == 0);
+	app->dirty = 0;
+	settle_counts(app);
+	check("counts: the counts draw a new frame", app->dirty && tab->counting == NULL && app->count_wanted_count == 0U);
+	draw_window(app);
+	check("counts: shown once counted", drawn_has("1 item") && drawn_has("2 items") && drawn_has("3 items"));
+
+	/* A folder left while its folders are counted gives the count up. */
+	fm_ui_reload(app, tab);
+	settle(app);
+	gate_close();
+	draw_window(app);
+	tick(app, 1U);
+	gate_wait_blocked();
+	check("counts: counting again after a reading", tab->counting != NULL);
+	go_folder(app, test_fast);
+	check("counts: given up when the folder is left", tab->counting == NULL);
+	gate_open();
+	settle(app);
+	settle_counts(app);
+
+	/* A count made before hidden files were shown is not used; the folder is counted again. */
+	snprintf(item, sizeof(item), "%s/box-1/.hidden", gate_slow);
+	make_file(item);
+	go_folder(app, gate_slow);
+	settle(app);
+	gate_close();
+	draw_window(app);
+	tick(app, 1U);
+	gate_wait_blocked();
+	app->show_hidden = 1;
+	gate_open();
+	(void)fm_work_wait(tab->counting, 5000U);
+	tick(app, 1U);
+	sub = find_item(app, "box-1");
+	check("counts: a count under the other setting is not put in", sub >= 0 && tab->listing.entries[sub].child_count == FM_COUNT_UNKNOWN);
+	draw_window(app);
+	settle_counts(app);
+	check("counts: counted again with hidden files", sub >= 0 && tab->listing.entries[sub].child_count == 2);
+	app->show_hidden = 0;
+	(void)unlink(item);
+
+	/* A folder that cannot be counted shows nothing and is not asked again. */
+	if (getuid() != 0) {
+		snprintf(path, sizeof(path), "%s/box-1", gate_slow);
+		(void)chmod(path, 0);
+		go_folder(app, test_fast);
+		settle(app);
+		go_folder(app, gate_slow);
+		settle(app);
+		draw_window(app);
+		settle_counts(app);
+		sub = find_item(app, "box-1");
+		check("counts: a folder that cannot be counted", sub >= 0 && tab->listing.entries[sub].child_count == FM_COUNT_NONE);
+		draw_window(app);
+		check("counts: not asked again", app->count_wanted_count == 0U && !drawn_has("1 item"));
+		(void)chmod(path, 0755);
+	}
+	go_folder(app, test_fast);
+	settle(app);
+}
+
+/* Ticks until nothing is counted or waits to be counted. */
+static void
+settle_counts(
+	struct fm_app *app)
+{
+	int turn;
+
+	for (turn = 0; turn < 20; turn++) {
+		tick(app, 1U);
+		usleep(5000U);
+	}
+}
+
+/* A picture's thumbnail is looked up and opened away from the window: drawing it makes no call on the file. */
+static void
+test_thumbs(
+	struct fm_app *app)
+{
+	char folder[FM_PATH_MAX];
+	char path[FM_PATH_MAX];
+
+	/* A folder of two pictures in the slow folder. */
+	snprintf(folder, sizeof(folder), "%s/pics", gate_slow);
+	make_folder(folder);
+	snprintf(path, sizeof(path), "%s/a.png", folder);
+	make_file(path);
+	snprintf(path, sizeof(path), "%s/b.png", folder);
+	make_file(path);
+
+	gate_open();
+	go_folder(app, test_fast);
+	settle(app);
+	go_folder(app, folder);
+	settle(app);
+
+	/* Drawn while every call is held: the window asks nothing of the files itself. */
+	gate_close();
+	gate_reset_calls();
+	draw_window(app);
+	tick(app, 1U);
+	gate_wait_blocked();
+	draw_window(app);
+	check("thumbs: drawing and ticking make no call on the files", gate_window_calls == 0U && !gate_window_waits);
+	check("thumbs: both makers look, and the loop does not spin", !fm_thumb_maker_free() && fm_ui_wait(app) != 0);
+	check("thumbs: no child before the files answer", test_made == 0U);
+
+	/* Once they answer, the files are opened by the jobs and each child's thumbnail is shown. */
+	gate_open();
+	settle_thumbs(app);
+	check("thumbs: a child for each picture, told its time", test_made == 2U && test_made_untimed == 0U);
+	check("thumbs: the thumbnails are shown", shows_thumb(app, "a.png") && shows_thumb(app, "b.png"));
+	check("thumbs: the window opened and asked nothing", gate_window_calls == 0U);
+
+	/* Kept in the cache, they are read back by the jobs with no child. */
+	fm_thumb_release(app);
+	gate_reset_calls();
+	settle_thumbs(app);
+	check("thumbs: read from the cache", test_made == 2U && shows_thumb(app, "a.png") && shows_thumb(app, "b.png"));
+	check("thumbs: the window asked nothing of the cached files", gate_window_calls == 0U);
+
+	/* A file that fails leaves a failure's record, and no child is started again for it. */
+	snprintf(path, sizeof(path), "%s/bad.png", folder);
+	make_file(path);
+	go_folder(app, test_fast);
+	settle(app);
+	go_folder(app, folder);
+	settle(app);
+	settle_thumbs(app);
+	check("thumbs: a failing picture is tried once", test_made == 3U && !shows_thumb(app, "bad.png"));
+	fm_thumb_release(app);
+	settle_thumbs(app);
+	check("thumbs: its failure is kept", test_made == 3U && !shows_thumb(app, "bad.png") && shows_thumb(app, "a.png"));
+
+	/* The thumbnails given up while their files are looked at leave nothing behind. */
+	fm_thumb_release(app);
+	gate_close();
+	draw_window(app);
+	tick(app, 1U);
+	gate_wait_blocked();
+	fm_thumb_release(app);
+	check("thumbs: the makers are free after the release", fm_thumb_maker_free());
+	gate_open();
+	settle_thumbs(app);
+	check("thumbs: looked at again", shows_thumb(app, "a.png") && shows_thumb(app, "b.png"));
+	go_folder(app, test_fast);
+	settle(app);
+}
+
+/* Draws and ticks until the thumbnails asked for are made. */
+static void
+settle_thumbs(
+	struct fm_app *app)
+{
+	int turn;
+
+	for (turn = 0; turn < 30; turn++) {
+		draw_window(app);
+		tick(app, 1U);
+		usleep(5000U);
+	}
+}
+
+/* Tells whether an item of the listing shown has its thumbnail. */
+static int
+shows_thumb(
+	struct fm_app *app,
+	const char *name)
+{
+	struct fm_tab *tab;
+	int index;
+
+	tab = fm_ui_tab(app);
+	index = find_item(app, name);
+	if (index < 0)
+		return 0;
+	return fm_thumb_get(app, tab->listing.entries[index].path, tab->listing.entries[index].modified) != NULL;
+}
+
 /* Records a drawn run of text and draws it. */
 int
 __wrap_kl_text_draw(
@@ -1083,6 +1533,25 @@ __wrap_stat(
 }
 
 int
+__wrap_open(
+	const char *path,
+	int flags,
+	...)
+{
+	va_list arguments;
+	mode_t mode;
+
+	gate_pass(path, 3);
+	mode = 0;
+	if ((flags & O_CREAT) != 0) {
+		va_start(arguments, flags);
+		mode = (mode_t)va_arg(arguments, int);
+		va_end(arguments);
+	}
+	return __real_open(path, flags, mode);
+}
+
+int
 __wrap_lstat(
 	const char *path,
 	struct stat *status)
@@ -1110,6 +1579,7 @@ int kl_recent_list(struct kl_recent_item *items, size_t capacity, size_t *count)
 		return 0;
 	memset(&items[0], 0, sizeof(items[0]));
 	snprintf(items[0].path, sizeof(items[0].path), "%s", test_recent);
+	items[0].time = 1000000000;
 	*count = 1U;
 	return 0;
 }
@@ -1124,13 +1594,45 @@ void kl_process_close(struct kl_process *p) { UNUSED_PARAMETER(p); }
 unsigned kl_process_exit(const struct kl_process *p, int *c) { UNUSED_PARAMETER(p); if (c != NULL) *c = 0; return 0U; }
 int kl_process_kill(struct kl_process *p, unsigned h) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(h); return 0; }
 int kl_process_read_line(struct kl_process *p, unsigned s, char *l, size_t n) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(s); UNUSED_PARAMETER(l); UNUSED_PARAMETER(n); return 0; }
-int preview_start(const char *i, const char *o, const struct preview_request *r, struct preview_job *j) { UNUSED_PARAMETER(i); UNUSED_PARAMETER(o); UNUSED_PARAMETER(r); UNUSED_PARAMETER(j); return ENOENT; }
-int preview_poll(struct preview_job *j) { UNUSED_PARAMETER(j); return 0; }
+/* A child of an opened file: it leaves a thumbnail at once, or (a file named bad) says it is damaged. */
+int preview_start_open(int input, const char *output, const struct preview_request *r, uint64_t limit_ms, struct preview_job *j)
+{
+	static const unsigned char pixels[4 * 4 * 3];
+	char link[64];
+	char path[FM_PATH_MAX];
+	ssize_t length;
+	FILE *file;
+
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", input);
+	length = readlink(link, path, sizeof(path) - 1U);
+	(void)close(input);
+	if (length < 0)
+		return errno;
+	path[length] = '\0';
+	test_made++;
+	if (limit_ms == 0U)
+		test_made_untimed++;
+	memset(j, 0, sizeof(*j));
+	j->finished = 1;
+	if (strstr(path, "bad") != NULL) {
+		j->status = PREVIEW_DAMAGED;
+		return 0;
+	}
+	file = fopen(output, "wb");
+	if (file == NULL)
+		return errno;
+	fprintf(file, "P6\n# %s\n4 4\n255\n", r->stamp);
+	(void)fwrite(pixels, 1U, sizeof(pixels), file);
+	fclose(file);
+	return 0;
+}
+uint64_t preview_limit_ms(int input) { UNUSED_PARAMETER(input); return PREVIEW_LIMIT_MS; }
+int preview_poll(struct preview_job *j) { return j->finished; }
 int preview_picture(const char *i, const struct preview_request *r, struct preview_picture *p) { UNUSED_PARAMETER(i); UNUSED_PARAMETER(r); UNUSED_PARAMETER(p); return ENOENT; }
 int preview_picture_begin(const char *i, const struct preview_request *r, struct preview_pending *p) { UNUSED_PARAMETER(i); UNUSED_PARAMETER(r); UNUSED_PARAMETER(p); return ENOENT; }
 int preview_picture_follow(struct preview_pending *p, struct preview_picture *pic, int *e) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(pic); if (e != NULL) *e = 0; return 0; }
 void preview_picture_cancel(struct preview_pending *p) { UNUSED_PARAMETER(p); }
-int preview_status_error(int s) { UNUSED_PARAMETER(s); return EIO; }
+int preview_status_error(int s) { return s == PREVIEW_OK ? 0 : EINVAL; }
 
 /* Forgets the calls the window made so far. */
 static void

@@ -73,6 +73,7 @@ static void check_same_time(void);
 static void check_cancel(void);
 static void check_hold(void);
 static void check_read_write(void);
+static void check_unheard(void);
 static void check_k_rate(void);
 static void check_inputs(void);
 static void check_range(void);
@@ -143,6 +144,7 @@ main(
 	check_cancel();
 	check_hold();
 	check_read_write();
+	check_unheard();
 	check_k_rate();
 	check_inputs();
 	check_range();
@@ -964,6 +966,71 @@ check_read_write(
 	render(graph, out, 2);
 	read = webaudio_param_read(param);
 	check(fabs(read - (double)out[128]) < EXACT, "12: read is the start of the last quantum");
+	webaudio_graph_destroy(graph);
+}
+
+/* Row 17: a parameter of a node that is not computed reads its schedule all the same. */
+static void
+check_unheard(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *gain;
+	struct webaudio_node *source;
+	struct webaudio_param *param;
+	float out[FRAMES_MAX];
+	float read;
+	float after;
+	int ok;
+
+	/* A gain that nothing hears, with a line from 0 to 8 over eight quanta. */
+	graph = graph_new(48000.0);
+	gain = node_new(graph, &webaudio_kind_gain);
+	param = webaudio_node_param(gain, 0);
+	(void)webaudio_param_set(param, 0.0f, 0.0);
+	(void)webaudio_param_linear(param, 8.0f, 8.0 * block);
+	read = webaudio_param_read(param);
+	check(read == 1.0f, "17: before any quantum, the value written");
+	render(graph, out, 3);
+	read = webaudio_param_read(param);
+	render(graph, out, 1);
+	after = webaudio_param_read(param);
+	check(fabs(read - 2.0) < EXACT && fabs(after - 3.0) < EXACT, "17: then the schedule's at the last quantum's start");
+	webaudio_graph_destroy(graph);
+
+	/* A written value is read at once and stays while nothing else is scheduled. */
+	graph = graph_new(48000.0);
+	gain = node_new(graph, &webaudio_kind_gain);
+	param = webaudio_node_param(gain, 0);
+	render(graph, out, 2);
+	(void)webaudio_param_write(param, 5.0f);
+	read = webaudio_param_read(param);
+	render(graph, out, 1);
+	after = webaudio_param_read(param);
+	check(read == 5.0f && after == 5.0f, "17: a written value is read back, then and a quantum later");
+	webaudio_graph_destroy(graph);
+
+	/* A gain that is taken off the output in the middle of a line, and put back. */
+	graph = graph_new(48000.0);
+	source = node_new(graph, &webaudio_kind_constant);
+	gain = node_new(graph, &webaudio_kind_gain);
+	param = webaudio_node_param(gain, 0);
+	(void)webaudio_param_set(param, 0.0f, 0.0);
+	(void)webaudio_param_linear(param, 8.0f, 8.0 * block);
+	(void)webaudio_connect(source, 0, gain, 0);
+	(void)webaudio_connect(gain, 0, webaudio_graph_destination(graph), 0);
+	(void)webaudio_source_start(source, 0.0);
+	render(graph, out, 2);
+	(void)webaudio_disconnect(gain, 0, webaudio_graph_destination(graph), 0);
+	render(graph, out, 2);
+	read = webaudio_param_read(param);
+	check(fabs(read - 3.0) < EXACT, "17: off the output, the line goes on");
+	(void)webaudio_connect(gain, 0, webaudio_graph_destination(graph), 0);
+	render(graph, out, 1);
+	ok = 0;
+	if (fabs((double)out[0] - 4.0) < EXACT && fabs((double)out[127] - (4.0 + 127.0 / 128.0)) < EXACT)
+		ok = 1;
+	check(ok, "17: put back, it sounds at the time's value");
 	webaudio_graph_destroy(graph);
 }
 

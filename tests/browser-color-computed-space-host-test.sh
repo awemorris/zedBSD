@@ -1,9 +1,10 @@
 #!/bin/sh
 # Checks that getComputedStyle keeps the space and the six digits of a color
 # written in a space of its own (lab(), lch(), oklab(), oklch(), color(), the
-# relative colors and color-mix()), for every property that takes a color,
-# through inheritance and the shorthands (CSS Color 4 serialization), and that
-# a transition of such colors still blends them.
+# relative colors and color-mix()), for every property that takes a color and
+# for the colors of box-shadow, text-shadow and drop-shadow(), through
+# inheritance and the shorthands (CSS Color 4 serialization), and that a
+# transition of such colors still blends them.
 # Last line: browser-color-computed-space-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-color-computed-space-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -198,6 +199,103 @@ t.style.color = 'color(srgb 1 1 1)';
 var moving = getComputedStyle(t).color;
 check('transition starts near its start', /^rgb\((\d), \1, \1\)$/.test(moving), true);
 
+/* The colors of shadows keep their space too. */
+var shadows = [
+	['box-shadow', 'color-mix(in srgb, red 20%, transparent) 0px 0px 1px', 'color(srgb 1 0 0 / 0.2) 0px 0px 1px 0px'],
+	['box-shadow', 'oklch(0.7 0.1 100) 0 0 1px inset', 'oklch(0.7 0.1 100) 0px 0px 1px 0px inset'],
+	['box-shadow', 'lab(40 10 20) 1px 1px', 'lab(40 10 20) 1px 1px 0px 0px'],
+	['box-shadow', 'color(srgb 1 0 0) 1px 1px', 'color(srgb 1 0 0) 1px 1px 0px 0px'],
+	['box-shadow', 'rgb(from red r g b / 50%) 1px 1px', 'color(srgb 1 0 0 / 0.5) 1px 1px 0px 0px'],
+	['box-shadow', 'red 1px 1px, oklab(0.5 0.1 -0.1) 2px 2px, blue 3px 3px, lch(50 20 120) 4px 4px',
+		'rgb(255, 0, 0) 1px 1px 0px 0px, oklab(0.5 0.1 -0.1) 2px 2px 0px 0px, rgb(0, 0, 255) 3px 3px 0px 0px, lch(50 20 120) 4px 4px 0px 0px'],
+	['text-shadow', 'lab(40 10 20) 1px 1px', 'lab(40 10 20) 1px 1px 0px'],
+	['text-shadow', 'red 1px 1px, color(display-p3 1 0 0) 2px 2px', 'rgb(255, 0, 0) 1px 1px 0px, color(display-p3 1 0 0) 2px 2px 0px'],
+	['filter', 'drop-shadow(1px 1px color(srgb 1 0 0))', 'drop-shadow(color(srgb 1 0 0) 1px 1px 0px)'],
+	['filter', 'blur(1px) drop-shadow(1px 1px oklch(0.7 0.1 100))', 'blur(1px) drop-shadow(oklch(0.7 0.1 100) 1px 1px 0px)'],
+	['backdrop-filter', 'drop-shadow(1px 1px color-mix(in srgb, red, blue))', 'drop-shadow(color(srgb 0.5 0 0.5) 1px 1px 0px)']
+];
+shadows.forEach(function(row) {
+	d.style.cssText = row[0] + ': ' + row[1];
+	check(row[0] + ' ' + row[1], getComputedStyle(d).getPropertyValue(row[0]), row[2]);
+	d.style.cssText = '';
+});
+
+/* A shadow with no color, or of currentcolor, has color's own. */
+d.style.cssText = 'color: color(srgb 0 0.5 1); box-shadow: 1px 1px; text-shadow: currentcolor 1px 1px; ' +
+	'filter: drop-shadow(1px 1px); backdrop-filter: drop-shadow(1px 1px currentcolor)';
+var current = getComputedStyle(d);
+check('box-shadow of currentcolor', current.boxShadow, 'color(srgb 0 0.5 1) 1px 1px 0px 0px');
+check('text-shadow of currentcolor', current.textShadow, 'color(srgb 0 0.5 1) 1px 1px 0px');
+check('filter of currentcolor', current.filter, 'drop-shadow(color(srgb 0 0.5 1) 1px 1px 0px)');
+check('backdrop-filter of currentcolor', current.backdropFilter, 'drop-shadow(color(srgb 0 0.5 1) 1px 1px 0px)');
+d.style.cssText = '';
+
+/* Inheritance: inherit, and the inheritance text-shadow has by itself. */
+var outer = document.createElement('div');
+outer.style.cssText = 'box-shadow: oklch(0.7 0.1 100) 1px 1px; text-shadow: oklch(0.7 0.1 100) 1px 1px; ' +
+	'filter: drop-shadow(1px 1px lab(40 10 20)); backdrop-filter: drop-shadow(1px 1px lab(40 10 20))';
+var taken = document.createElement('div');
+taken.style.cssText = 'box-shadow: inherit; filter: inherit; backdrop-filter: inherit';
+var deeper = document.createElement('div');
+deeper.style.cssText = 'text-shadow: inherit';
+taken.appendChild(deeper);
+outer.appendChild(taken);
+var plain = document.createElement('div');
+plain.style.cssText = 'text-shadow: rgb(173, 160, 82) 1px 1px';
+outer.appendChild(plain);
+document.body.appendChild(outer);
+check('box-shadow: inherit', getComputedStyle(taken).boxShadow, 'oklch(0.7 0.1 100) 1px 1px 0px 0px');
+check('filter: inherit', getComputedStyle(taken).filter, 'drop-shadow(lab(40 10 20) 1px 1px 0px)');
+check('backdrop-filter: inherit', getComputedStyle(taken).backdropFilter, 'drop-shadow(lab(40 10 20) 1px 1px 0px)');
+check('text-shadow inherited', getComputedStyle(taken).textShadow, 'oklch(0.7 0.1 100) 1px 1px 0px');
+check('text-shadow: inherit', getComputedStyle(deeper).textShadow, 'oklch(0.7 0.1 100) 1px 1px 0px');
+check('the same 8-bit shadow color written as rgb()', getComputedStyle(plain).textShadow, 'rgb(173, 160, 82) 1px 1px 0px');
+outer.style.textShadow = 'rgb(173, 160, 82) 1px 1px';
+check('text-shadow inherited after the change to rgb()', getComputedStyle(taken).textShadow, 'rgb(173, 160, 82) 1px 1px 0px');
+
+/* A shadow's color moving is rgb(), and the declared one is written again when it stops. */
+t.style.boxShadow = 'color(srgb 0 0 0) 0 0';
+getComputedStyle(t).boxShadow;
+var moved = t.animate([{ boxShadow: 'color(srgb 0 0 0) 0 0' }, { boxShadow: 'color(srgb 1 1 1) 0 0' }], 1000);
+moved.pause();
+moved.currentTime = 500;
+check('shadow animation half way', getComputedStyle(t).boxShadow, 'rgb(128, 128, 128) 0px 0px 0px 0px');
+moved.cancel();
+t.style.transition = 'box-shadow 100s linear';
+getComputedStyle(t).boxShadow;
+t.style.boxShadow = 'color(srgb 1 1 1) 0 0';
+check('shadow transition starts as rgb()', /^rgb\((\d), \1, \1\) /.test(getComputedStyle(t).boxShadow), true);
+t.style.transition = 'none';
+check('shadow transition at its end', getComputedStyle(t).boxShadow, 'color(srgb 1 1 1) 0px 0px 0px 0px');
+
+/* A shadow taken from the parent with currentcolor in a color function is worked out again with the child's color. */
+var above = document.createElement('div');
+above.style.cssText = 'color: lime; box-shadow: 1px 1px color-mix(in srgb, currentcolor, red); ' +
+	'text-shadow: 1px 1px color-mix(in srgb, currentcolor, red), 2px 2px blue, 3px 3px color-mix(in srgb, currentcolor, blue); ' +
+	'filter: blur(1px) drop-shadow(1px 1px color-mix(in srgb, currentcolor, red)); ' +
+	'backdrop-filter: drop-shadow(1px 1px color-mix(in srgb, currentcolor, blue))';
+var below = document.createElement('div');
+below.style.cssText = 'color: blue; box-shadow: inherit; filter: inherit; backdrop-filter: inherit';
+var bare = document.createElement('div');
+above.appendChild(below);
+above.appendChild(bare);
+document.body.appendChild(above);
+check('box-shadow of the parent\'s color', getComputedStyle(above).boxShadow, 'color(srgb 0.5 0.5 0) 1px 1px 0px 0px');
+check('box-shadow: inherit worked out again', getComputedStyle(below).boxShadow, 'color(srgb 0.5 0 0.5) 1px 1px 0px 0px');
+check('filter: inherit worked out again', getComputedStyle(below).filter,
+	'blur(1px) drop-shadow(color(srgb 0.5 0 0.5) 1px 1px 0px)');
+check('backdrop-filter: inherit worked out again', getComputedStyle(below).backdropFilter,
+	'drop-shadow(color(srgb 0 0 1) 1px 1px 0px)');
+check('text-shadow inherited worked out again', getComputedStyle(below).textShadow,
+	'color(srgb 0.5 0 0.5) 1px 1px 0px, rgb(0, 0, 255) 2px 2px 0px, color(srgb 0 0 1) 3px 3px 0px');
+check('text-shadow inherited with the same color', getComputedStyle(bare).textShadow,
+	'color(srgb 0.5 0.5 0) 1px 1px 0px, rgb(0, 0, 255) 2px 2px 0px, color(srgb 0 0.5 0.5) 3px 3px 0px');
+above.style.color = 'red';
+check('text-shadow after the parent\'s color changes', getComputedStyle(bare).textShadow,
+	'color(srgb 1 0 0) 1px 1px 0px, rgb(0, 0, 255) 2px 2px 0px, color(srgb 0.5 0 0.5) 3px 3px 0px');
+check('box-shadow: inherit after the parent\'s color changes', getComputedStyle(below).boxShadow,
+	'color(srgb 0.5 0 0.5) 1px 1px 0px 0px');
+
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>
 </body>
@@ -205,7 +303,36 @@ HTML
 
 timeout 60 "$browser" --run --settle-ms=300 --width=800 --height=400 "$work/test.html" > "$work/test.out" 2>&1
 grep -E '^(FAIL|DONE) ' "$work/test.out"
-if grep -q '^DONE PASS$' "$work/test.out"; then
+
+# A child's text shadow and inherited box shadow are painted with the color worked out of the child's color.
+cat > "$work/paint.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><title>shadow paint</title>
+<body style="margin: 0; background: white">
+<div style="color: lime; text-shadow: 200px 0 color-mix(in srgb, currentcolor, red); font: bold 60px/80px sans-serif">
+<div style="color: blue">MMM</div></div>
+<div style="color: lime; box-shadow: 200px 0 color-mix(in srgb, currentcolor, red); width: 60px">
+<div style="color: blue; box-shadow: inherit; height: 60px"></div></div>
+HTML
+timeout 60 "$browser" --render --output="$work/paint.ppm" --width=400 --height=140 "$work/paint.html" > "$work/paint.out" 2>&1
+painted=$(/usr/bin/python3 -I - "$work/paint.ppm" <<'PY'
+import sys
+data = open(sys.argv[1], 'rb').read()
+parts = data.split(None, 4)
+width, height, pixels = int(parts[1]), int(parts[2]), parts[4]
+def count(top, bottom):
+    found = 0
+    for y in range(top, bottom):
+        for x in range(200, width):
+            red, green, blue = pixels[(y * width + x) * 3:(y * width + x) * 3 + 3]
+            if abs(red - 128) <= 1 and green <= 1 and abs(blue - 128) <= 1:
+                found += 1
+    return found
+print('PASS' if count(0, 80) > 50 and count(80, 140) > 3000 else 'FAIL %d %d' % (count(0, 80), count(80, 140)))
+PY
+)
+echo "painted shadows: $painted"
+
+if grep -q '^DONE PASS$' "$work/test.out" && [ "$painted" = PASS ]; then
 	echo "$name: PASS"
 	exit 0
 fi

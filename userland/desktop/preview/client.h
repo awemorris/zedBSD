@@ -15,7 +15,10 @@
  * (freebsd/spawn.c), as it was before.
  *
  * preview_start starts one and preview_poll follows it without waiting
- * (one too slow is ended); preview_picture makes one, waits for it and
+ * (one too slow is ended); preview_start_open starts one of an input the
+ * caller opened already, with the time preview_limit_ms gives it, so that
+ * a window can open and look at a slow file on another thread;
+ * preview_picture makes one, waits for it and
  * reads the picture back; preview_picture_begin and preview_picture_follow
  * do the same without waiting, for a window that must keep answering.
  * What a child writes is not trusted: the reader takes only a binary PPM of
@@ -94,6 +97,10 @@ struct preview_info {
 
 /* The callers' side (client.c). */
 int preview_start(const char *input, const char *output, const struct preview_request *request, struct preview_job *job);
+/* As preview_start, of an input already open for reading; the descriptor is taken over whatever happens.  Reads the input's first bytes: limit_ms 0 asks for that, another value is used as it is. */
+int preview_start_open(int input, const char *output, const struct preview_request *request, uint64_t limit_ms, struct preview_job *job);
+/* How long a preview of an input may take, in milliseconds (read from its first bytes). */
+uint64_t preview_limit_ms(int input);
 int preview_poll(struct preview_job *job);
 int preview_wait(struct preview_job *job);
 int preview_picture(const char *input, const struct preview_request *request, struct preview_picture *picture);

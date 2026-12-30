@@ -91,6 +91,7 @@
 #include "edit.h"
 #include "ime.h"
 #include "media.h"
+#include "record.h"
 #include "layout.h"
 #include "edge.h"
 #include "arrange.h"
@@ -808,6 +809,7 @@ kwl_glass_draw(
 		server->draw_section = KWL_SECTION_OTHER;
 		kwl_backdrop_reset(server);
 		kwl_popup_draw(server, command);
+		kwl_record_panel_draw(server, command);
 		kwl_power_dialog_draw(server, command);
 		kwl_bluetooth_ask_draw(server, command);
 		return;
@@ -885,6 +887,7 @@ kwl_glass_draw(
 		server->draw_section = KWL_SECTION_BAR;
 		draw_system_bar(server, command, &bar);
 		server->draw_section = KWL_SECTION_OTHER;
+		kwl_record_panel_draw(server, command);
 		return;
 	}
 
@@ -956,6 +959,9 @@ kwl_glass_draw(
 	/* The volume's popup, when open (volume.c), and the status pill's control panel (status-panel.c). */
 	kwl_volume_draw_popup(server, command);
 	kwl_status_panel_draw(server, command);
+
+	/* The screen recording's panel or count (record-panel.c). */
+	kwl_record_panel_draw(server, command);
 
 	/* The top-right corner's hint, while its swipe is followed or settles (corner.c). */
 	kwl_corner_draw(server, command);
@@ -2115,6 +2121,9 @@ kwl_glass_title_at(
 	open = kwl_status_panel_is_open();
 	if (open)
 		return NULL;
+	open = kwl_record_panel_is_open();
+	if (open)
+		return NULL;
 	open = kwl_menu_is_open();
 	if (open)
 		return NULL;
@@ -2405,6 +2414,9 @@ glass_still(
 	if (open && !hover)
 		return 0;
 	open = (unsigned)kwl_status_panel_is_open();
+	if (open && !hover)
+		return 0;
+	open = (unsigned)kwl_record_panel_showing();
 	if (open && !hover)
 		return 0;
 	if ((server->switcher.on || server->apps_bar.state == KWL_APPS_SHOWN) && !hover)
