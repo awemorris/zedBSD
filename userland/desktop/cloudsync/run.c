@@ -88,6 +88,8 @@
 
 /* The table's key of the folder the store's strays are copied into, once made. */
 #define RUN_RESCUE_KEY		"k/rescue"
+/* The table's key of the folder files not synced are moved into. */
+#define RUN_MOVED_KEY		"k/moved"
 
 /* The table's key that says it was found damaged and the store has not yet recovered. */
 #define RUN_DAMAGED_KEY		"k/damaged"
@@ -562,6 +564,78 @@ cl_run_rescue(
 {
 	if (view != NULL && view->run != NULL)
 		run_rescue_strays(view->run);
+}
+
+/*
+ * The folder files not synced are moved into, made as needed by the move: the
+ * one named before, kept in the table, else
+ * ~/Documents/<"Files Moved from <service>" in the screen's language>.
+ * unnamed gets the name of a file whose own name was lost.
+ */
+int
+cl_run_local_names(
+	struct cl_run_view *view,
+	uint64_t number,
+	char *folder,
+	size_t folder_room,
+	char *unnamed,
+	size_t unnamed_room)
+{
+	struct cl_run *run;
+	const char *service;
+	const char *home;
+	char name[NAME_MAX + 1U];
+	char digits[24];
+	void *value;
+	size_t length;
+	int kept;
+	int written;
+	int error;
+
+	if (view == NULL || view->run == NULL || folder == NULL || unnamed == NULL)
+		return EINVAL;
+	run = view->run;
+
+	/* The folder named before. */
+	value = NULL;
+	length = 0U;
+	error = ol_db_get(ol_worker_db(run->worker), RUN_MOVED_KEY, &value, &length);
+	if (error != 0 && error != ENOENT)
+		return error;
+	kept = error == 0 && length > 1U && length < folder_room && ((const char *)value)[0] == '/';
+	if (kept != 0) {
+		memcpy(folder, value, length);
+		folder[length] = '\0';
+	}
+	free(value);
+
+	/* The words, in the screen's language. */
+	service = "OneDrive";
+	if (run->service == KL_ONLINE_SERVICE_GOOGLE)
+		service = "Google Drive";
+	(void)snprintf(digits, sizeof(digits), "%llu", (unsigned long long)number);
+	(void)pthread_mutex_lock(&words_lock);
+	(void)kl_tr_open("cloudsync", run_language_locked());
+	(void)kl_tr_format(name, sizeof(name), kl_tr("Files Moved from {1}"), service, (const char *)NULL);
+	(void)kl_tr_format(unnamed, unnamed_room, kl_tr("Unnamed File {1}"), digits, (const char *)NULL);
+	kl_tr_close();
+	(void)pthread_mutex_unlock(&words_lock);
+	if (kept != 0)
+		return 0;
+
+	/* A new name, kept before anything goes there. */
+	home = getenv("HOME");
+	if (home == NULL || home[0] != '/')
+		return EINVAL;
+	written = snprintf(folder, folder_room, "%s/Documents/%s", home, name);
+	if (written < 0 || (size_t)written >= folder_room)
+		return ENAMETOOLONG;
+	error = run_commit_text(ol_worker_db(run->worker), RUN_MOVED_KEY, folder);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: named. */
+	return 0;
 }
 
 /*
