@@ -22,6 +22,10 @@
  *             a secret's place, input-secret.c)
  *   drag      the window's own client's drag with its icon; another client's
  *             drag only as the arrow
+ *   mark      the picture's mark (kwl_record_window_mark): the same while a
+ *             dialog is typed into or another window changes, another for a
+ *             commit of the window's parts and the pointer's moves over it,
+ *             minimized or on another desktop too
  *   hidden    half off the desktop and minimized, drawn whole
  *   scale     at 125 % an even picture of the window's size
  *   size      a window of another size ends the recording; one too small
@@ -138,6 +142,8 @@ static void case_picture(void);
 static void case_cursor(void);
 static void case_secret(void);
 static void case_drag(void);
+static void case_mark(void);
+static void expect_mark(const char *what, int changed);
 static void expect_cursor(const char *what, int drawn);
 static void case_hidden(void);
 static void case_scale(void);
@@ -156,6 +162,7 @@ main(
 	case_cursor();
 	case_secret();
 	case_drag();
+	case_mark();
 	case_hidden();
 	case_scale();
 	case_screen();
@@ -309,6 +316,125 @@ case_drag(
 	server.dnd_icon = NULL;
 	server.dnd_origin = NULL;
 	server.arrow = NULL;
+}
+
+/*
+ * The picture's mark changes only when the picture would: a frame drawn for a
+ * dialog's typing or another window must not make the recording take one.
+ */
+static void
+case_mark(
+	void)
+{
+	server.arrow = &arrow;
+	server.pointer_x = 23;
+	server.pointer_y = 150;
+	expect_mark("the first look", 1);
+	expect_mark("nothing happened", 0);
+
+	/* A commit of each of the window's parts, not of another's. */
+	lower.surface.adoptions++;
+	expect_mark("the window's commit", 1);
+	child.surface.adoptions++;
+	expect_mark("its sub-surface's commit", 1);
+	menu.surface.adoptions++;
+	expect_mark("its popup's commit", 1);
+	sheet.surface.adoptions++;
+	expect_mark("its sheet's commit", 1);
+	upper.surface.adoptions++;
+	other_menu.surface.adoptions++;
+	expect_mark("another window's commits", 0);
+
+	/* Places: a sub-surface's counts, the window's own on the desktop does not. */
+	child.surface.sub_x = 11;
+	expect_mark("its sub-surface moved", 1);
+	child.surface.sub_x = 10;
+	expect_mark("and back", 1);
+	server.pointer_x = 300;
+	server.pointer_y = 10;
+	expect_mark("the pointer left", 1);
+	server.pointer_x = 301;
+	expect_mark("its moves elsewhere", 0);
+	lower.surface.x += 1;
+	sheet.surface.x += 1;
+	expect_mark("the window moved as a whole", 0);
+	lower.surface.x -= 1;
+	sheet.surface.x -= 1;
+
+	/* The pointer over the window. */
+	server.pointer_x = 23;
+	server.pointer_y = 150;
+	expect_mark("the pointer back", 1);
+	server.pointer_x = 24;
+	expect_mark("its move over the window", 1);
+
+	/* While a dialog is typed into, the on-screen keyboard is pressed or a menu chosen from: the cursor goes, and nothing after. */
+	dialog_shows = 1;
+	expect_mark("a dialog opens over it", 1);
+	server.pointer_x = 30;
+	server.pointer_y = 151;
+	expect_mark("the pointer on the dialog", 0);
+	upper.surface.adoptions++;
+	expect_mark("a frame of the dialog's typing", 0);
+	dialog_shows = 0;
+	keyboard_shows = 1;
+	expect_mark("still no cursor, on the keyboard", 0);
+	server.pointer_x = 26;
+	expect_mark("its keys pressed with the pointer", 0);
+	keyboard_shows = 0;
+	menu_shows = 1;
+	expect_mark("a menu open", 0);
+	server.pointer_x = 31;
+	expect_mark("the pointer on the menu", 0);
+	menu_shows = 0;
+	expect_mark("the cursor again", 1);
+
+	/* Another client's drag shows the arrow alone: its icon changes nothing. */
+	other_origin.client = &other_client;
+	drag_icon.surface.client = &other_client;
+	server.dnd_active = 1U;
+	server.dnd_origin = &other_origin;
+	server.dnd_icon = &drag_icon.surface;
+	expect_mark("another's drag begins", 1);
+	drag_icon.surface.adoptions++;
+	expect_mark("another's icon changes", 0);
+	other_origin.client = &client;
+	drag_icon.surface.client = &client;
+	expect_mark("its own drag", 1);
+	drag_icon.surface.adoptions++;
+	expect_mark("its own icon changes", 1);
+	server.dnd_active = 0U;
+	server.dnd_origin = NULL;
+	server.dnd_icon = NULL;
+	expect_mark("the drag ends", 1);
+
+	/* Minimized and on another desktop, its commits still count. */
+	server.pointer_x = 300;
+	server.pointer_y = 10;
+	lower.surface.minimized = 1U;
+	expect_mark("minimized", 1);
+	lower.surface.adoptions++;
+	expect_mark("a commit while minimized", 1);
+	lower.surface.minimized = 0U;
+	lower.surface.desktop = 1U;
+	lower.surface.adoptions++;
+	expect_mark("a commit on another desktop", 1);
+	lower.surface.desktop = 0U;
+	server.arrow = NULL;
+}
+
+/* Looks at the mark and says whether it changed since the look before. */
+static void
+expect_mark(
+	const char *what,
+	int changed)
+{
+	static uint64_t before;
+	uint64_t mark;
+
+	mark = kwl_record_window_mark(&server);
+	check(mark != 0U && (mark != before) == (changed != 0), what);
+	before = mark;
 }
 
 /* The arrow at the pointer's place in the picture, or the window there. */

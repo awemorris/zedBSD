@@ -49,6 +49,13 @@ int kwl_record_window_ready(struct kwl_server *server, struct kwl_object *window
 int kwl_record_window_open(struct kwl_server *server, struct kwl_object *window);
 
 /*
+ * A mark of what the window's picture would hold now (never 0): the same
+ * while the picture would be the same, so that a frame drawn for something
+ * else takes no new picture.
+ */
+uint64_t kwl_record_window_mark(struct kwl_server *server);
+
+/*
  * Records the drawing of the window's picture, before the frame's own pass,
  * and gives the image, left in TRANSFER_SRC_OPTIMAL; VK_NULL_HANDLE when
  * nothing is to be taken.  A window of another size than at the start stops

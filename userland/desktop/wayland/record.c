@@ -42,6 +42,10 @@
  * nothing changes the last picture is sent again once a second.  While the
  * picture stands still (kwl_record_holds) no new picture is taken and the one
  * before stays.
+ *
+ * A window's picture is taken only when it changed (kwl_record_window_mark):
+ * the frames are drawn for the whole desktop, and a picture for each of them
+ * would keep in the file's times what was typed into a dialog or elsewhere.
  */
 
 #include "record.h"
@@ -174,7 +178,8 @@ struct record_ending {
  * owed_ns when it may be; owed_ms and resend_ms are when the loop is to come
  * back for them (0: no time).  flush_ms is until when the last pictures are
  * waited for (0: no stop asked).  stuck says the queue had no room for a
- * picture, which is answered outside the lane's results.  first_ms is when
+ * picture, which is answered outside the lane's results.  window_mark is the
+ * mark of the last picture taken of a window (0: none).  first_ms is when
  * the first picture was taken (0: none) and stopped_ms when the stop came,
  * both of the loop's clock, for the bar's time.  sounding says the START
  * asked for the sound and the recording has not ended; sound_until_ms is
@@ -229,6 +234,7 @@ static struct record_view {
 	uint64_t owed_ms;
 	uint64_t flush_ms;
 	int stuck;
+	uint64_t window_mark;
 	uint64_t first_ms;
 	uint64_t stopped_ms;
 	int sounding;
@@ -306,7 +312,7 @@ static void record_end(struct kwl_server *server);
 static void record_close_tick(struct kwl_server *server);
 static void record_pictures_drop(struct kwl_server *server);
 static int record_due(struct kwl_server *server, int64_t *now);
-static void record_take(struct kwl_server *server, struct kwl_list *command, VkImage source, VkImageLayout layout, int64_t now);
+static int record_take(struct kwl_server *server, struct kwl_list *command, VkImage source, VkImageLayout layout, int64_t now);
 static void record_slots_drop(void);
 static void record_tell_end(struct kwl_server *server);
 static void record_tell_ended(struct kwl_server *server);
@@ -736,7 +742,8 @@ kwl_record_draw(
 
 /*
  * Draws the recorded window into its own picture and copies that into a
- * grab, before the frame's pass: nothing for a recording of the display.
+ * grab, before the frame's pass: nothing for a recording of the display, and
+ * nothing while the window's picture is what the last one taken was.
  */
 void
 kwl_record_draw_window(
@@ -745,12 +752,28 @@ kwl_record_draw_window(
 {
 	VkImage image;
 	unsigned drawable;
+	uint64_t mark;
 	int64_t now;
 	int due;
+	int taken;
 
-	/* Only a window's recording with a picture due. */
+	/* Only a window's recording. */
 	if (record_view.choice.range != KWL_RECORD_WINDOW)
 		return;
+
+	/* A frame that changed nothing of the window owes no picture, and a stop asked waits for none. */
+	mark = 0U;
+	if (record_view.state == RECORD_STATE_ON) {
+		mark = kwl_record_window_mark(server);
+		if (mark == record_view.window_mark) {
+			record_view.owed = 0;
+			if (record_view.flush_ms != 0U)
+				record_stop_now(server, "key");
+			return;
+		}
+	}
+
+	/* Only with a picture due. */
 	due = record_due(server, &now);
 	if (!due)
 		return;
@@ -773,7 +796,9 @@ kwl_record_draw_window(
 		}
 		return;
 	}
-	record_take(server, command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, now);
+	taken = record_take(server, command, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, now);
+	if (taken)
+		record_view.window_mark = mark;
 }
 
 /*
@@ -797,6 +822,14 @@ kwl_record_frame_done(
 	if (server->refresh != 0U)
 		period = 1000000000000LL / (int64_t)server->refresh;
 	kwl_record_pictures_drawn(record_view.pictures, grab, failed, record_now_ns() + period);
+
+	/* A window's picture whose frame failed is owed again, as if never taken. */
+	if (failed && record_view.choice.range == KWL_RECORD_WINDOW && record_view.state == RECORD_STATE_ON) {
+		record_view.window_mark = 0U;
+		record_view.owed = 1;
+		record_view.owed_ns = record_now_ns();
+		kwl_soon(server);
+	}
 
 	/* The STOP or the close waits for the frames' grabs: the loop looks again. */
 	if (record_view.state == RECORD_STATE_STOPPING || record_view.state == RECORD_STATE_CLOSING)
@@ -1460,6 +1493,7 @@ record_go_on(
 {
 	printf("KWL RECORD on\n");
 	record_view.state = RECORD_STATE_ON;
+	record_view.window_mark = 0U;
 	record_view.owed = 1;
 	record_view.owed_ns = record_now_ns();
 	server->dirty = 1;
@@ -1590,8 +1624,8 @@ record_due(
 	return 1;
 }
 
-/* Records the copy of a picture into a free grab, or owes it until one is free. */
-static void
+/* Records the copy of a picture into a free grab and returns 1, or owes it until one is free and returns 0. */
+static int
 record_take(
 	struct kwl_server *server,
 	struct kwl_list *command,
@@ -1609,7 +1643,7 @@ record_take(
 		record_view.owed = 1;
 		record_view.owed_ns = now;
 		record_missed();
-		return;
+		return 0;
 	}
 
 	/* The file's time starts at its first picture. */
@@ -1626,6 +1660,9 @@ record_take(
 	/* A stop asked waited for this change: it goes now. */
 	if (record_view.flush_ms != 0U)
 		record_stop_now(server, "key");
+
+	/* Succeeded: taken. */
+	return 1;
 }
 
 /* Tells whether the desktop is still the one the recording started on: open, of the same size and angle. */
