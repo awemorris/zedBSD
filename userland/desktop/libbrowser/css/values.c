@@ -316,6 +316,15 @@ static const struct values_name values_names[] = {
 	{ "text-wrap-mode", CSS_PROP_TEXT_WRAP_MODE },
 	{ "text-wrap-style", CSS_PROP_TEXT_WRAP_STYLE },
 	{ "text-spacing-trim", CSS_PROP_TEXT_SPACING_TRIM },
+	{ "resize", CSS_PROP_RESIZE },
+	{ "text-rendering", CSS_PROP_TEXT_RENDERING },
+	{ "print-color-adjust", CSS_PROP_PRINT_COLOR_ADJUST },
+	{ "-webkit-print-color-adjust", CSS_PROP_PRINT_COLOR_ADJUST },
+	{ "-webkit-font-smoothing", CSS_PROP_FONT_SMOOTHING },
+	{ "forced-color-adjust", CSS_PROP_FORCED_COLOR_ADJUST },
+	{ "empty-cells", CSS_PROP_EMPTY_CELLS },
+	{ "text-size-adjust", CSS_PROP_TEXT_SIZE_ADJUST },
+	{ "-webkit-text-size-adjust", CSS_PROP_TEXT_SIZE_ADJUST },
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
 	{ "pointer-events", CSS_PROP_POINTER_EVENTS },
@@ -821,6 +830,8 @@ static const struct values_alias values_aliases[] = {
 	{ "grid-column-gap", "column-gap" },
 	{ "-webkit-box-shadow", "box-shadow" },
 	{ "-webkit-user-select", "user-select" },
+	{ "-webkit-print-color-adjust", "print-color-adjust" },
+	{ "-webkit-text-size-adjust", "text-size-adjust" },
 	{ "-webkit-text-emphasis", "text-emphasis" },
 	{ "-webkit-text-emphasis-style", "text-emphasis-style" },
 	{ "-webkit-text-emphasis-color", "text-emphasis-color" },
@@ -1729,6 +1740,58 @@ static const struct values_keyword values_text_spacing_trim[] = {
 	{ "space-all", CSS_TEXT_SPACING_TRIM_SPACE_ALL },
 	{ "space-first", CSS_TEXT_SPACING_TRIM_SPACE_FIRST },
 	{ "trim-start", CSS_TEXT_SPACING_TRIM_TRIM_START },
+	{ NULL, 0 }
+};
+
+/* The keywords of resize. */
+static const struct values_keyword values_resize[] = {
+	{ "none", CSS_RESIZE_NONE },
+	{ "both", CSS_RESIZE_BOTH },
+	{ "horizontal", CSS_RESIZE_HORIZONTAL },
+	{ "vertical", CSS_RESIZE_VERTICAL },
+	{ "block", CSS_RESIZE_BLOCK },
+	{ "inline", CSS_RESIZE_INLINE },
+	{ "auto", CSS_RESIZE_AUTO },
+	{ NULL, 0 }
+};
+
+/* The keywords of text-rendering. */
+static const struct values_keyword values_text_rendering[] = {
+	{ "auto", 0 },
+	{ "optimizespeed", 1 },
+	{ "optimizelegibility", 2 },
+	{ "geometricprecision", 3 },
+	{ NULL, 0 }
+};
+
+/* The keywords of print-color-adjust. */
+static const struct values_keyword values_print_color_adjust[] = {
+	{ "economy", 0 },
+	{ "exact", 1 },
+	{ NULL, 0 }
+};
+
+/* The keywords of -webkit-font-smoothing. */
+static const struct values_keyword values_font_smoothing[] = {
+	{ "auto", 0 },
+	{ "none", 1 },
+	{ "antialiased", 2 },
+	{ "subpixel-antialiased", 3 },
+	{ NULL, 0 }
+};
+
+/* The keywords of forced-color-adjust. */
+static const struct values_keyword values_forced_color_adjust[] = {
+	{ "auto", 0 },
+	{ "none", 1 },
+	{ "preserve-parent-color", 2 },
+	{ NULL, 0 }
+};
+
+/* The keywords of empty-cells. */
+static const struct values_keyword values_empty_cells[] = {
+	{ "show", CSS_EMPTY_CELLS_SHOW },
+	{ "hide", CSS_EMPTY_CELLS_HIDE },
 	{ NULL, 0 }
 };
 
@@ -11826,6 +11889,36 @@ values_single(
 		return 0;
 	}
 
+	/* text-size-adjust: auto, none (100%), or a percentage that is not negative (a calculation is held at zero). */
+	if (property == CSS_PROP_TEXT_SIZE_ADJUST) {
+		struct values_fixed fixed;
+
+		value->kind = CSS_VALUE_NUMBER;
+		if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT) {
+			if (css_ident_equal(&tokens[0], "auto")) {
+				value->number = -1.0f;
+				return 0;
+			}
+			if (css_ident_equal(&tokens[0], "none")) {
+				value->number = 100.0f;
+				return 0;
+			}
+			return EINVAL;
+		}
+		if (count == 1U && tokens[0].type == CSS_TOKEN_PERCENTAGE && tokens[0].number >= 0.0) {
+			value->number = (float)tokens[0].number;
+			return 0;
+		}
+		if (count > 1U && tokens[0].type == CSS_TOKEN_FUNCTION) {
+			error = values_fixed_calc(tokens, count, &fixed);
+			if (error == 0 && fixed.type == VALUES_FIXED_PERCENT) {
+				value->number = (float)(fixed.value < 0.0 ? 0.0 : fixed.value);
+				return 0;
+			}
+		}
+		return EINVAL;
+	}
+
 	/* tab-size: a number or a length, neither negative (a calculation is held at zero when it is used), and no percentage. */
 	if (property == CSS_PROP_TAB_SIZE) {
 		if (tokens[0].type == CSS_TOKEN_FUNCTION && values_function_length(tokens, count) == count) {
@@ -12266,6 +12359,24 @@ values_single(
 		break;
 	case CSS_PROP_TEXT_SPACING_TRIM:
 		table = values_text_spacing_trim;
+		break;
+	case CSS_PROP_RESIZE:
+		table = values_resize;
+		break;
+	case CSS_PROP_TEXT_RENDERING:
+		table = values_text_rendering;
+		break;
+	case CSS_PROP_PRINT_COLOR_ADJUST:
+		table = values_print_color_adjust;
+		break;
+	case CSS_PROP_FONT_SMOOTHING:
+		table = values_font_smoothing;
+		break;
+	case CSS_PROP_FORCED_COLOR_ADJUST:
+		table = values_forced_color_adjust;
+		break;
+	case CSS_PROP_EMPTY_CELLS:
+		table = values_empty_cells;
 		break;
 	case CSS_PROP_TEXT_OVERFLOW:
 		table = values_text_overflow;
