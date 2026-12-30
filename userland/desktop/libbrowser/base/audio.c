@@ -620,6 +620,34 @@ wb_audio_source_write(
 }
 
 /*
+ * Reports how many of the frames written to a source the mixer has not taken.
+ */
+size_t
+wb_audio_source_waiting(
+	struct wb_audio_source *source)
+{
+	uint64_t written;
+	uint64_t mixed;
+
+	/* The writer's own count, which no other thread changes. */
+	written = portable_atomic_load(&source->written, PORTABLE_RELAXED);
+
+	/* Where the mixer reads next. */
+	wb_mutex_lock(&source->lock);
+
+	mixed = source->mixed;
+
+	wb_mutex_unlock(&source->lock);
+
+	/* A mixer that reached the writer's count has nothing left to take. */
+	if (mixed >= written)
+		return 0;
+
+	/* Succeeded: the frames that wait. */
+	return (size_t)(written - mixed);
+}
+
+/*
  * Reports how many of a source's frames were heard.
  */
 uint64_t

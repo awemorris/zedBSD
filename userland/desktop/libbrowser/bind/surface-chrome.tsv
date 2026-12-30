@@ -1605,6 +1605,8 @@ I	SpeechSynthesisErrorEvent	SpeechSynthesisEvent	2	new
 I	SpeechSynthesisEvent	Event	2	new
 I	SpeechSynthesisUtterance	EventTarget	0	new
 I	SpeechSynthesisVoice	Object	0	illegal
+I	AudioBuffer	Object	1	new
+I	AudioBufferSourceNode	AudioScheduledSourceNode	1	new
 I	AudioDestinationNode	AudioNode	0	illegal
 I	AudioNode	EventTarget	0	illegal
 I	AudioParam	Object	0	illegal
@@ -1613,6 +1615,8 @@ I	BaseAudioContext	EventTarget	0	illegal
 I	ConstantSourceNode	AudioScheduledSourceNode	1	new
 I	GainNode	AudioNode	1	new
 I	OfflineAudioContext	BaseAudioContext	1	new
+I	OscillatorNode	AudioScheduledSourceNode	1	new
+I	PeriodicWave	Object	1	new
 
 # Values referenced: the global names, their order and the members of
 # their prototypes as Chromium 156 (Linux, headless) reports them through
@@ -3868,6 +3872,22 @@ P	SpeechSynthesisVoice	lang	attr	-	DOMString
 P	SpeechSynthesisVoice	localService	attr	-	boolean
 P	SpeechSynthesisVoice	default	attr	-	boolean
 P	SpeechSynthesisVoice	constructor	op	0	-
+P	AudioBuffer	length	attr	-	unsigned long
+P	AudioBuffer	duration	attr	-	double
+P	AudioBuffer	sampleRate	attr	-	float
+P	AudioBuffer	numberOfChannels	attr	-	unsigned long
+P	AudioBuffer	copyFromChannel	op	2	-
+P	AudioBuffer	copyToChannel	op	2	-
+P	AudioBuffer	getChannelData	op	1	-
+P	AudioBuffer	constructor	op	1	-
+P	AudioBufferSourceNode	buffer	attr-rw	-	AudioBuffer?
+P	AudioBufferSourceNode	playbackRate	attr	-	AudioParam
+P	AudioBufferSourceNode	detune	attr	-	AudioParam
+P	AudioBufferSourceNode	loop	attr-rw	-	boolean
+P	AudioBufferSourceNode	loopStart	attr-rw	-	double
+P	AudioBufferSourceNode	loopEnd	attr-rw	-	double
+P	AudioBufferSourceNode	start	op	0	-
+P	AudioBufferSourceNode	constructor	op	1	-
 P	AudioDestinationNode	maxChannelCount	attr	-	unsigned long
 P	AudioDestinationNode	constructor	op	0	-
 P	AudioNode	context	attr	-	BaseAudioContext
@@ -3934,6 +3954,12 @@ P	OfflineAudioContext	resume	op	0	-
 P	OfflineAudioContext	startRendering	op	0	-
 P	OfflineAudioContext	suspend	op	1	-
 P	OfflineAudioContext	constructor	op	1	-
+P	OscillatorNode	type	attr-rw	-	OscillatorType
+P	OscillatorNode	frequency	attr	-	AudioParam
+P	OscillatorNode	detune	attr	-	AudioParam
+P	OscillatorNode	setPeriodicWave	op	1	-
+P	OscillatorNode	constructor	op	1	-
+P	PeriodicWave	constructor	op	1	-
 
 # Values referenced: the global names, their order and the members of
 # their prototypes as Chromium 156 (Linux, headless) reports them through

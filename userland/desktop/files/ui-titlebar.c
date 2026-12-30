@@ -239,8 +239,9 @@ titlebar_changed(
 		return;
 	}
 
-	/* The path's field: kept for its Enter, and its suggestions made a second after the typing rests. */
+	/* The path's field: kept for its Enter, and its suggestions made a second after the typing rests (the ones being looked for are of the text before). */
 	if (event->id == FM_CONTROL_PATH) {
+		fm_location_unsuggest(app);
 		fm_field_set(&app->location, event->text);
 		app->focus = FM_FOCUS_LOCATION;
 		app->location_typed_at = app->now;
@@ -271,6 +272,7 @@ titlebar_done(
 	if (event->id == FM_CONTROL_PATH) {
 		app->focus = FM_FOCUS_CONTENT;
 		app->location_typed_at = 0;
+		fm_location_unsuggest(app);
 		if (event->detail != KL_TEXT_SUBMITTED)
 			return;
 		fm_field_set(&app->location, event->text);

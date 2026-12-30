@@ -1122,8 +1122,8 @@ M	BaseAudioContext	state	script:web-audio
 M	BaseAudioContext	onstatechange	script:web-audio
 M	BaseAudioContext	createAnalyser	absent
 M	BaseAudioContext	createBiquadFilter	absent
-M	BaseAudioContext	createBuffer	absent
-M	BaseAudioContext	createBufferSource	absent
+M	BaseAudioContext	createBuffer	script:web-audio
+M	BaseAudioContext	createBufferSource	script:web-audio
 M	BaseAudioContext	createChannelMerger	absent
 M	BaseAudioContext	createChannelSplitter	absent
 M	BaseAudioContext	createConstantSource	script:web-audio
@@ -1132,9 +1132,9 @@ M	BaseAudioContext	createDelay	absent
 M	BaseAudioContext	createDynamicsCompressor	absent
 M	BaseAudioContext	createGain	script:web-audio
 M	BaseAudioContext	createIIRFilter	absent
-M	BaseAudioContext	createOscillator	absent
+M	BaseAudioContext	createOscillator	script:web-audio
 M	BaseAudioContext	createPanner	absent
-M	BaseAudioContext	createPeriodicWave	absent
+M	BaseAudioContext	createPeriodicWave	script:web-audio
 M	BaseAudioContext	createScriptProcessor	absent
 M	BaseAudioContext	createStereoPanner	absent
 M	BaseAudioContext	createWaveShaper	absent
@@ -1177,12 +1177,38 @@ R	AudioDestinationNode	surface:AudioNode
 M	AudioDestinationNode	maxChannelCount	script:web-audio
 X	AudioScheduledSourceNode	lazy	illegal	wrap
 R	AudioScheduledSourceNode	surface:AudioNode
-M	AudioScheduledSourceNode	onended	absent
-M	AudioScheduledSourceNode	start	absent
-M	AudioScheduledSourceNode	stop	absent
+M	AudioScheduledSourceNode	onended	script:web-audio
+M	AudioScheduledSourceNode	start	script:web-audio
+M	AudioScheduledSourceNode	stop	script:web-audio
 X	GainNode	lazy	script:web-audio	wrap
 R	GainNode	surface:AudioNode
 M	GainNode	gain	script:web-audio
+X	AudioBuffer	lazy	script:web-audio	wrap
+R	AudioBuffer	object
+M	AudioBuffer	length	script:web-audio
+M	AudioBuffer	duration	script:web-audio
+M	AudioBuffer	sampleRate	script:web-audio
+M	AudioBuffer	numberOfChannels	script:web-audio
+M	AudioBuffer	copyFromChannel	script:web-audio
+M	AudioBuffer	copyToChannel	script:web-audio
+M	AudioBuffer	getChannelData	script:web-audio
+X	AudioBufferSourceNode	lazy	script:web-audio	wrap
+R	AudioBufferSourceNode	surface:AudioScheduledSourceNode
+M	AudioBufferSourceNode	buffer	script:web-audio
+M	AudioBufferSourceNode	playbackRate	script:web-audio
+M	AudioBufferSourceNode	detune	script:web-audio
+M	AudioBufferSourceNode	loop	script:web-audio
+M	AudioBufferSourceNode	loopStart	script:web-audio
+M	AudioBufferSourceNode	loopEnd	script:web-audio
+M	AudioBufferSourceNode	start	script:web-audio
+X	OscillatorNode	lazy	script:web-audio	wrap
+R	OscillatorNode	surface:AudioScheduledSourceNode
+M	OscillatorNode	type	script:web-audio
+M	OscillatorNode	frequency	script:web-audio
+M	OscillatorNode	detune	script:web-audio
+M	OscillatorNode	setPeriodicWave	script:web-audio
+X	PeriodicWave	lazy	script:web-audio	wrap
+R	PeriodicWave	object
 X	ConstantSourceNode	lazy	script:web-audio	wrap
 R	ConstantSourceNode	surface:AudioScheduledSourceNode
 M	ConstantSourceNode	offset	script:web-audio

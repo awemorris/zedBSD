@@ -19,6 +19,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -365,6 +366,7 @@ menu_go_folder(
 	struct stat status;
 	char path[FM_PATH_MAX];
 	char message[512];
+	int served;
 	int written;
 	int error;
 
@@ -373,8 +375,11 @@ menu_go_folder(
 	if (written < 0 || (size_t)written >= sizeof(path))
 		return;
 
-	/* A folder that is not there is not made; the pill says so. */
-	error = stat(path, &status);
+	/* A folder that is not there is not made; the pill says so.  A server is not asked: its page says when it cannot be opened. */
+	served = fm_mounts_served(path);
+	error = 0;
+	if (served == 0)
+		error = stat(path, &status);
 	if (error != 0) {
 		(void)kl_tr_format(message, sizeof(message), kl_tr("{1} does not exist"), kl_tr(name), (const char *)NULL);
 		fm_ui_message(app, message);

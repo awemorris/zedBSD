@@ -56,7 +56,7 @@ compile fm "$FILES_FLAGS" \
 	"$F/ui.c" "$F/palette.c" "$F/ui-tabs.c" "$F/ui-grid.c" "$F/dir.c" "$F/counts.c" \
 	"$F/work.c" "$F/read.c" "$F/mime.c" "$F/places.c" "$F/cloud-none.c" \
 	"$F/devices.c" "$F/mounts.c" "$F/actions.c" "$F/undo.c" "$F/task.c" \
-	"$F/trash.c" "$F/clip.c" "$F/ui-input.c" "$F/ui-list.c" \
+	"$F/trash.c" "$F/clip.c" "$F/ui-input.c" "$F/suggest.c" "$F/ui-list.c" \
 	"$F/ui-scrollbar.c" "$F/ui-field.c" "$F/rename.c" "$F/ui-widgets.c" \
 	"$F/select.c" "$F/ui-overlay.c" "$F/ui-preview.c" "$F/ui-info.c" \
 	"$F/ui-help.c" "$F/ui-home.c" "$F/ui-search.c" "$F/ui-drag.c" \
@@ -64,7 +64,7 @@ compile fm "$FILES_FLAGS" \
 	"$F/ui-desktop-drag.c" "$F/ui-desktop-actions.c" "$F/desktop-layout.c" \
 	"$F/search.c" "$F/thumb.c" "$F/thumb-cache.c" "$F/peek.c" "$F/info.c" \
 	"$F/apps.c" "$U/open-with/open-with.c" "$F/touch.c" "$U/artwork/mark.c" \
-	"$F/extract.c" src/libc/openbsd-sha2.c
+	"$F/extract.c" "$F/ui-titlebar.c" src/libc/openbsd-sha2.c
 compile ui "$UI_FLAGS" \
 	"$K/canvas.c" "$K/text.c" "$K/icons.c" "$K/icons-line.c" "$K/theme.c" \
 	"$K/input.c" "$K/scroll.c" "$K/scroll-bar.c" "$K/text-touch.c" \

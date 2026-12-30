@@ -797,6 +797,13 @@ struct gles_attach_view {
 #define GLES_COLOR_ATTACHMENTS	4U
 #define GLES_DRAW_BUFFERS	4U
 
+/* The kinds of program a masked clear draws with: float, signed and unsigned integer colours, and the stencil. */
+#define GLES_CLEAR_FLOAT	0U
+#define GLES_CLEAR_INT		1U
+#define GLES_CLEAR_UINT		2U
+#define GLES_CLEAR_STENCIL	3U
+#define GLES_CLEAR_KINDS	4U
+
 /*
  * A renderbuffer: an image a framebuffer object draws into and nothing
  * samples, of the format its storage was given (format.c's table: a
@@ -1707,6 +1714,9 @@ struct gles_raster {
 	/* The samples a fragment may cover (desktop GL's GL_SAMPLE_MASK: its value; every sample otherwise). */
 	uint32_t sample_mask;
 
+	/* GL_SAMPLE_ALPHA_TO_COVERAGE: the fragment's alpha thins the samples it covers. */
+	uint32_t alpha_to_coverage;
+
 	/* A patch list's vertices a patch (desktop GL 4.0's tessellation; 0 for another topology). */
 	uint32_t patch_vertices;
 
@@ -2161,6 +2171,14 @@ struct gles_state {
 
 	/* What a blit resolves a multisampled depth and stencil buffer with (framebuffer.c), made at the first such blit. */
 	struct gles_depth_resolve *depth_resolve;
+
+	/*
+	 * The library's own programs a clear draws with when a mask keeps
+	 * some channels or stencil bits (draw.c), by GLES_CLEAR_* and colour
+	 * attachment (GLES_CLEAR_STENCIL uses the first), each made at its
+	 * first use and freed with the context.
+	 */
+	struct gles_program *clear_programs[GLES_CLEAR_KINDS][GLES_COLOR_ATTACHMENTS];
 };
 
 /*
@@ -2348,6 +2366,7 @@ int gles_query_timestamp(struct zegl_context *context, struct gles_state *state,
 
 /* program.c: shaders and programs. */
 void gles_program_release(struct gles_state *state, struct gles_program *program);
+struct gles_program *gles_program_internal(struct gles_state *state, const char *vertex_source, const char *fragment_source);
 struct gles_program *gles_program_named(struct zegl_context *context, GLuint name);
 struct gles_program *gles_program_current(struct zegl_context *context, struct gles_state *state);
 struct gles_program *gles_pipeline_program(struct zegl_context *context, struct gles_state *state, struct gles_pipeline_object *pipeline);

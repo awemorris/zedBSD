@@ -212,6 +212,56 @@ fm_mounts_served(
 }
 
 /*
+ * Tells whether a move between two paths stays on one file system, as far as
+ * the mounts can tell without asking any file system: when another machine or
+ * a program serves either path, the two lie on one file system only when one
+ * mount holds both.
+ *
+ * Returns 1 or 0, or -1 when only the file system can tell: both paths are
+ * on this computer, or the desktop has not told the mounts yet.
+ */
+int
+fm_mounts_same(
+	const char *first,
+	const char *second)
+{
+	const char *first_held;
+	const char *second_held;
+	const char *type;
+	size_t first_length;
+	size_t second_length;
+	int first_served;
+	int second_served;
+	int differs;
+
+	/* Before the desktop's first answer the names tell nothing. */
+	if (mounts_known_ms == 0U)
+		return -1;
+
+	/* Both on this computer: its disks decide, which only the file system knows. */
+	first_served = fm_mounts_served(first);
+	second_served = fm_mounts_served(second);
+	if (first_served == 0 && second_served == 0)
+		return -1;
+
+	/* The mounts that hold them; one on the computer's own disk differs from a mount. */
+	first_held = mounts_holding(first, &first_length, &type);
+	second_held = mounts_holding(second, &second_length, &type);
+	if (first_held == NULL || second_held == NULL)
+		return 0;
+
+	/* Two mounts of different names are two file systems. */
+	if (first_length != second_length)
+		return 0;
+	differs = strncmp(first_held, second_held, first_length);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: one mount holds both. */
+	return 1;
+}
+
+/*
  * Puts the desktop's last answer in place of the mounts known.
  */
 void
