@@ -201,10 +201,12 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/compressor.c \
 	$(LIBBROWSER_DIR)/webaudio/context.c \
 	$(LIBBROWSER_DIR)/webaudio/convolve.c \
+	$(LIBBROWSER_DIR)/webaudio/convolver.c \
 	$(LIBBROWSER_DIR)/webaudio/decode.c \
 	$(LIBBROWSER_DIR)/webaudio/delay.c \
 	$(LIBBROWSER_DIR)/webaudio/fourier.c \
 	$(LIBBROWSER_DIR)/webaudio/graph.c \
+	$(LIBBROWSER_DIR)/webaudio/iir.c \
 	$(LIBBROWSER_DIR)/webaudio/live.c \
 	$(LIBBROWSER_DIR)/webaudio/offline.c \
 	$(LIBBROWSER_DIR)/webaudio/oscillator.c \

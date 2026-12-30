@@ -22,7 +22,18 @@ no progress text (a failure is still shown).
 through the transition's quiet entry, which draws none either, so the logo
 stays until the kernel takes the screen.  Both stay in the parameter record;
 the kernel reads `kmsg=`, and `logo=` only to know that a quiet boot has a
-logo to turn its ring of dots over.  The images name no logo; a person adds
+logo to turn its ring of dots over.
+
+`logo=firmware` is a reserved word, not a file name.  The loader reads no
+file: the picture the firmware left on the screen (the maker's logo) is the
+logo.  It asks for no splash size, so the picture stays unless `video=` or the
+monitor's own size changes the GOP mode, which clears the screen.  Once text
+was written to the screen (a warning held on it) or the boot menu was opened,
+the screen under the boot is black instead.  The BIOS loader takes the word as
+a file name; with no such file it draws nothing.
+
+An image built with `CONFIG_BOOT_SPLASH=y` that starts by UEFI has
+`kmsg=quiet` and `logo=firmware`; other images name no logo, and a person adds
 `logo=` with a picture of their own.
 
 A one-time configuration changes the next boot only.  When the volume that
@@ -89,7 +100,7 @@ timing (the first detailed timing descriptor of an EDID 1.x base block with a
 valid checksum; an interlaced one is refused).  The mode of that size is set
 when the firmware has it; otherwise the largest mode by area that fits inside
 it, one of the monitor's aspect ratio winning a tie, so nothing is cut off.
-When there is no EDID or no mode fits, a boot with a logo wishes for
+When there is no EDID or no mode fits, a boot with a logo file wishes for
 1920x1080 (1080x1920 on a portrait screen), and otherwise the firmware's mode
 stays.  Only modes in a 32-bit RGB or BGR linear layout are taken.
 
