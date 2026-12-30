@@ -140,6 +140,7 @@ static void check_time_limits(void);
 static void check_outside(void);
 static void check_faults(void);
 static void check_last_pictures(void);
+static void check_waiting(void);
 static void send_free(uint32_t index);
 static int picture_before_stop(void);
 
@@ -173,6 +174,7 @@ main(void)
 	check_outside();
 	check_faults();
 	check_last_pictures();
+	check_waiting();
 
 	printf("wayland-record-host-test: %s (%u checks, %u failed)\n", failed == 0U ? "PASS" : "FAIL", checks, failed);
 	free(compose);
@@ -209,6 +211,9 @@ reset(void)
 	compose->target_height = TEST_HEIGHT;
 	compose->rotation = 0U;
 	compose->recorded = 0U;
+	compose->display_busy = 0U;
+	server->scanout = NULL;
+	server->scanout_entering = NULL;
 	secret_field = 0;
 	secret_admin = 0;
 	secret_key = 0;
@@ -1144,6 +1149,90 @@ check_last_pictures(void)
 	recorder_close();
 	tick();
 	expect(!kwl_record_busy(), "off");
+}
+
+/*
+ * A start in the game mode, or while the display changes: it waits for the
+ * output, for three seconds at most, and the frames are wanted meanwhile.
+ */
+static void
+check_waiting(void)
+{
+	static char game;
+	const union record_message *message;
+
+	/* The output opens: the start goes on, at the size the output has then. */
+	reset();
+	server->scanout = (struct kwl_game_chain *)&game;
+	compose->output_open = 0U;
+	kwl_record_toggle(server, "test");
+	expect(kwl_record_busy() && !kwl_record_active() && spawns == 0U && told == 0U, "a start in the game mode waits");
+	expect(kwl_record_wants_frames(), "and wants the frames composed");
+	expect(timer_at == clock_ms + 3000U, "for three seconds");
+	kwl_record_output_changed(server);
+	tick();
+	expect(kwl_record_busy() && spawns == 0U, "a change of the output does not end the wait");
+	server->scanout = NULL;
+	compose->display_busy = 1U;
+	tick();
+	expect(spawns == 0U, "still waited for while the display changes");
+	compose->display_busy = 0U;
+	compose->output_open = 1U;
+	compose->target_width = 1600U;
+	tick();
+	expect(spawns == 1U && kwl_record_wants_frames() && !kwl_record_active(), "the start goes when the output opens");
+	spawn_deliver(0);
+	tick();
+	message = recorder_last(RECORD_START);
+	expect(message != NULL && message->start.width == 1600U, "START has the output's size then");
+	recorder_slots_ready(TEST_WIDTH);
+	tick();
+	expect(kwl_record_active() && kwl_record_wants_frames(), "recording wants the frames composed");
+	kwl_record_stop(server, "test");
+	expect(!kwl_record_wants_frames(), "not after the stop");
+	tick();
+	recorder_done(ENODATA, "");
+	recorder_close();
+	tick();
+	expect(!kwl_record_busy() && !kwl_record_wants_frames(), "off");
+
+	/* The output never opens (a window on its way into the game mode). */
+	reset();
+	server->scanout_entering = (struct kwl_object *)&game;
+	kwl_record_toggle(server, "test");
+	expect(kwl_record_busy() && spawns == 0U, "a start as the game mode is entered waits");
+	clock_ms += 2999U;
+	tick();
+	expect(kwl_record_busy() && told == 0U, "waited for");
+	clock_ms += 1U;
+	tick();
+	expect(!kwl_record_busy() && spawns == 0U && told == 1U && strcmp(told_body, "This display cannot be captured.") == 0,
+	    "given up after three seconds");
+	expect(timer_at == UINT64_MAX && !kwl_record_wants_frames(), "nothing left");
+
+	/* The key again gives the wait up without a word. */
+	reset();
+	server->scanout = (struct kwl_game_chain *)&game;
+	compose->output_open = 0U;
+	kwl_record_toggle(server, "test");
+	kwl_record_toggle(server, "test");
+	expect(!kwl_record_busy() && told == 0U && spawns == 0U && timer_at == UINT64_MAX, "the key again cancels the wait");
+
+	/* So does a stop; the session's end too, and a lost GPU leaves it waiting. */
+	kwl_record_toggle(server, "test");
+	kwl_record_stop(server, "test");
+	expect(!kwl_record_busy() && told == 0U, "a stop cancels the wait");
+	kwl_record_toggle(server, "test");
+	kwl_record_gpu_gone(server);
+	expect(kwl_record_busy() && kills == 0U, "a lost GPU does not end the wait");
+	kwl_record_finish(server);
+	expect(!kwl_record_busy() && told == 0U, "the session's end ends it");
+
+	/* No output and nothing on its way: refused at once. */
+	reset();
+	compose->output_open = 0U;
+	kwl_record_toggle(server, "test");
+	expect(!kwl_record_busy() && told == 1U && strcmp(told_body, "This display cannot be captured.") == 0, "no output is refused");
 }
 
 /* Sends FREE of a slot. */

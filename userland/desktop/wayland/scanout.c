@@ -612,7 +612,7 @@ scanout_facts(
 
 	/* What may be drawn over it, a screenshot waiting or a screen recording, a refusal of it. */
 	facts->overlay = (unsigned)scanout_overlay(server, top);
-	facts->shot = (unsigned)(kwl_shot_waiting() || kwl_screenshot_waiting() || kwl_record_active());
+	facts->shot = (unsigned)(kwl_shot_waiting() || kwl_screenshot_waiting() || kwl_record_wants_frames());
 	if (server->scanout_refused == top)
 		facts->refused = 1U;
 }

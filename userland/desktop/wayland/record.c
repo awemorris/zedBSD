@@ -12,10 +12,13 @@
  *
  * OFF, then STARTING from the key until READY, ON while pictures are taken,
  * and STOPPING from the stop until the recorder's DONE and its end (the
- * socket's end or its collection).  A notification always says how it ended,
- * once.  A stop by the key first takes the change still owed, and the STOP
- * waits for the picture that waits for a slot, both for half a second at
- * most.
+ * socket's end or its collection).  While a game shown straight on the
+ * display, or a change of the display, is in the way of a start, it is
+ * WAITING first: the frames are composed again and the start goes on once the
+ * output is open, for three seconds at most.  A notification always says how
+ * a recording ended, once.  A stop by the key first takes the change still
+ * owed, and the STOP waits for the picture that waits for a slot, both for
+ * half a second at most.
  * The pictures (record-pictures.c) are closed once no frame and no lane
  * holds a grab; a recording whose recorder ended before that stays CLOSING,
  * without a socket, until then.
@@ -72,12 +75,16 @@
 /* The longest the last pictures are waited for at a stop, in milliseconds. */
 #define RECORD_FLUSH_MS		500ULL
 
+/* The longest a start waits for the output, in milliseconds. */
+#define RECORD_WAIT_MS		3000ULL
+
 /* The messages that may wait for the socket; more means the recorder is stuck. */
 #define RECORD_QUEUE		16U
 
 /* The recording's states. */
 enum record_state {
 	RECORD_STATE_OFF = 0,
+	RECORD_STATE_WAITING,
 	RECORD_STATE_STARTING,
 	RECORD_STATE_ON,
 	RECORD_STATE_STOPPING,
@@ -145,6 +152,11 @@ static struct record_view {
 } record_view;
 
 static void record_start(struct kwl_server *server, const char *why);
+static void record_begin(struct kwl_server *server, const char *why);
+static void record_wait_tick(struct kwl_server *server, uint64_t now);
+static void record_wait_end(struct kwl_server *server);
+static int record_output_ready(const struct kwl_server *server);
+static int record_output_coming(const struct kwl_server *server);
 static void record_started(struct kwl_server *server, pid_t pid, int error, void *context);
 static void record_uuids(struct kwl_compose *compose, struct record_start *start);
 static int record_secret(struct kwl_server *server);
@@ -187,9 +199,13 @@ kwl_record_toggle(
 	if (server->greeter || server->locked)
 		return;
 
-	/* The key starts a recording, or stops a running one. */
+	/* The key starts a recording, gives a waiting start up, or stops a running one. */
 	if (record_view.state == RECORD_STATE_OFF) {
 		record_start(server, why);
+		return;
+	}
+	if (record_view.state == RECORD_STATE_WAITING) {
+		record_wait_end(server);
 		return;
 	}
 	if (record_view.state == RECORD_STATE_ON)
@@ -202,6 +218,12 @@ kwl_record_stop(
 	struct kwl_server *server,
 	const char *why)
 {
+	/* A start still waiting is given up. */
+	if (record_view.state == RECORD_STATE_WAITING) {
+		record_wait_end(server);
+		return;
+	}
+
 	/* Only one that is not ending already. */
 	if (record_view.state == RECORD_STATE_STARTING || record_view.state == RECORD_STATE_ON)
 		record_stop_now(server, why);
@@ -219,6 +241,18 @@ int
 kwl_record_busy(void)
 {
 	return record_view.state != RECORD_STATE_OFF;
+}
+
+/*
+ * Tells whether the screen is to be composed into frames: a recording is
+ * waiting for the output, starting or taking pictures (a game is not shown
+ * straight on the display, nor a video on its plane).
+ */
+int
+kwl_record_wants_frames(void)
+{
+	return record_view.state == RECORD_STATE_WAITING || record_view.state == RECORD_STATE_STARTING ||
+	    record_view.state == RECORD_STATE_ON;
 }
 
 /*
@@ -333,6 +367,13 @@ kwl_record_tick(
 	if (record_view.state == RECORD_STATE_OFF)
 		return;
 
+	/* A start waiting for the output goes on once it is open. */
+	if (record_view.state == RECORD_STATE_WAITING) {
+		record_wait_tick(server, now);
+		if (record_view.state != RECORD_STATE_STARTING)
+			return;
+	}
+
 	/* A recording that is over only lets its pictures go. */
 	if (record_view.state == RECORD_STATE_CLOSING) {
 		record_close_tick(server);
@@ -445,8 +486,8 @@ void
 kwl_record_gpu_gone(
 	struct kwl_server *server)
 {
-	/* Without a recording there is nothing to let go. */
-	if (record_view.state == RECORD_STATE_OFF)
+	/* Without a recording there is nothing to let go; a waiting start holds nothing either. */
+	if (record_view.state == RECORD_STATE_OFF || record_view.state == RECORD_STATE_WAITING)
 		return;
 
 	/* The pictures wait for the lane, then go. */
@@ -470,6 +511,9 @@ void
 kwl_record_output_changed(
 	struct kwl_server *server)
 {
+	/* A waiting start takes the output as it is once it is open. */
+	if (record_view.state == RECORD_STATE_WAITING)
+		return;
 	kwl_record_stop(server, "output");
 }
 
@@ -481,9 +525,13 @@ void
 kwl_record_finish(
 	struct kwl_server *server)
 {
-	/* Without a recording there is nothing to end. */
+	/* Without a recording there is nothing to end; a waiting start is only given up. */
 	if (record_view.state == RECORD_STATE_OFF)
 		return;
+	if (record_view.state == RECORD_STATE_WAITING) {
+		record_wait_end(server);
+		return;
+	}
 
 	/* The pictures wait for the lane, then go; the STOP is the last word. */
 	record_pictures_drop();
@@ -501,21 +549,30 @@ kwl_record_finish(
 		record_end(server);
 }
 
-/* Starts the recorder, unless the display or the device cannot be recorded, and sends it the START. */
+/*
+ * Starts a recording unless the display or the device cannot be recorded; with
+ * a game shown straight on the display, or a change of the display on the way,
+ * the start waits for the output.
+ */
 static void
 record_start(
 	struct kwl_server *server,
 	const char *why)
 {
 	struct kwl_compose *compose;
-	union record_sent start;
-	int pair[2];
+	int ready;
+	int coming;
 	int error;
-	int flags;
 
-	/* A desktop that is drawn and whose frames can be copied. */
+	/* A desktop that is drawn and whose frames can be copied, its output open or on its way. */
 	compose = server->compose;
-	if (compose == NULL || !compose->output_open || !compose->readback) {
+	ready = 0;
+	coming = 0;
+	if (compose != NULL && compose->readback) {
+		ready = record_output_ready(server);
+		coming = record_output_coming(server);
+	}
+	if (!ready && !coming) {
 		record_tell(server, kl_tr("Recording not started"), kl_tr("This display cannot be captured."));
 		return;
 	}
@@ -527,7 +584,35 @@ record_start(
 		return;
 	}
 
+	/* The output as it is. */
+	if (ready) {
+		record_begin(server, why);
+		return;
+	}
+
+	/* Waits: the frames are composed again, and the output opens. */
+	record_view.state = RECORD_STATE_WAITING;
+	record_view.deadline_ms = kwl_milliseconds() + RECORD_WAIT_MS;
+	printf("KWL RECORD waiting why=%s\n", why);
+	kwl_timer_wake_at(server, &record_view.timer, "record", record_view.deadline_ms);
+	server->dirty = 1;
+	kwl_soon(server);
+}
+
+/* Starts the recorder for the output as it is now, and sends it the START. */
+static void
+record_begin(
+	struct kwl_server *server,
+	const char *why)
+{
+	struct kwl_compose *compose;
+	union record_sent start;
+	int pair[2];
+	int error;
+	int flags;
+
 	/* The compositor keeps one end of a pair, without waiting; the recorder gets the other. */
+	compose = server->compose;
 	error = socketpair(AF_UNIX, SOCK_STREAM, 0, pair);
 	if (error != 0) {
 		printf("KWL RECORD socketpair errno=%d\n", errno);
@@ -590,6 +675,69 @@ record_start(
 	printf("KWL RECORD start why=%s width=%u height=%u\n", why, record_view.width, record_view.height);
 }
 
+/* Looks whether the output a waiting start needs is open; gives up after a while. */
+static void
+record_wait_tick(
+	struct kwl_server *server,
+	uint64_t now)
+{
+	int ready;
+
+	/* Open: the start goes on, as long as its frames can be copied. */
+	ready = record_output_ready(server);
+	if (ready) {
+		record_wait_end(server);
+		if (!server->compose->readback) {
+			record_tell(server, kl_tr("Recording not started"), kl_tr("This display cannot be captured."));
+			return;
+		}
+		record_begin(server, "output");
+		return;
+	}
+
+	/* Not open in time. */
+	if (now >= record_view.deadline_ms) {
+		record_wait_end(server);
+		record_tell(server, kl_tr("Recording not started"), kl_tr("This display cannot be captured."));
+		return;
+	}
+	kwl_timer_wake_at(server, &record_view.timer, "record", record_view.deadline_ms);
+}
+
+/* Ends a waiting start: OFF, its timer gone. */
+static void
+record_wait_end(
+	struct kwl_server *server)
+{
+	record_view.state = RECORD_STATE_OFF;
+	kwl_timer_wake_at(server, &record_view.timer, "record", UINT64_MAX);
+}
+
+/* Tells whether the desktop's output can be recorded now: open, and neither a game shown straight nor a change on the way. */
+static int
+record_output_ready(
+	const struct kwl_server *server)
+{
+	const struct kwl_compose *compose;
+
+	compose = server->compose;
+	if (compose == NULL || !compose->output_open || compose->display_busy)
+		return 0;
+	if (server->scanout != NULL || server->scanout_entering != NULL)
+		return 0;
+	return 1;
+}
+
+/* Tells whether an output that is not ready is coming: a game shown straight (or being), or a change of the display. */
+static int
+record_output_coming(
+	const struct kwl_server *server)
+{
+	if (server->scanout != NULL || server->scanout_entering != NULL)
+		return 1;
+	return server->compose != NULL && server->compose->display_busy;
+}
+
 /* Hears the recorder's start: its ID, an end asked meanwhile, or that it did not start. */
 static void
 record_started(
@@ -608,7 +756,7 @@ record_started(
 		(void)kill(pid, SIGKILL);
 		return;
 	}
-	if (record_view.state == RECORD_STATE_OFF || generation != record_view.generation)
+	if (record_view.state == RECORD_STATE_OFF || record_view.state == RECORD_STATE_WAITING || generation != record_view.generation)
 		return;
 
 	/* Succeeded: its ID. */
