@@ -15,6 +15,7 @@
 #define CALENDAR_ACCOUNT_READ_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "userland/desktop/calendar/core/event.h"
 #include "userland/desktop/calendar/core/record.h"
@@ -36,6 +37,22 @@ struct ca_calendar {
 	size_t count;
 };
 
+/* A change that could not be made, for the user to choose what becomes of it. */
+struct ca_refused {
+	uint64_t seq;
+	unsigned op;			/* CE_OP_* */
+	unsigned fields;		/* CE_F_* it changes */
+	char error[17];			/* a word of libonline/words.h */
+	char *detail;			/* NULL: none */
+	char *title;			/* "" when nobody knows it */
+	char name[20];			/* the turn; "": the event or the series */
+	int part;			/* it cuts a series short for a new one */
+	int gone;			/* the service has the event, or that turn, no more */
+	size_t calendar;		/* into the view's calendars; SIZE_MAX: none */
+	struct ce_group *theirs;	/* as the service has it; NULL: gone or never there */
+	struct ce_group *mine;		/* with the changes laid over; NULL: nothing to be seen */
+};
+
 /* An account as it is to be shown; never changed once made. */
 struct ca_view {
 	char id[33];
@@ -44,6 +61,8 @@ struct ca_view {
 	struct ca_calendar *calendars;
 	size_t count;
 	size_t unreadable;	/* items and calendars left out */
+	struct ca_refused *refused;	/* by seq */
+	size_t refused_count;
 };
 
 struct ca_reader;		/* one thread's */
