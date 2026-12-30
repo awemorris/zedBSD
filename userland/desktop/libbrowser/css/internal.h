@@ -930,9 +930,15 @@ struct css_declared_track {
 	int maximum_rule;
 };
 
-/* A declared grid template, kept in the parse's arena (none is an empty list). */
+/*
+ * A declared grid template, kept in the parse's arena (none is an empty
+ * list).  Its tracks and line names grow as they are read: room is 0 with
+ * both NULL, or else tracks holds room of them and names room + 1, the ones
+ * not used zero.
+ */
 struct css_track_list {
-	struct css_declared_track tracks[CSS_TRACKS];
+	struct css_declared_track *tracks;
+	size_t room;
 	size_t count;
 	/* The one auto-fill or auto-fit repeat(): where its tracks start, how many, and whether it is auto-fit. */
 	int repeat_at;
@@ -942,7 +948,7 @@ struct css_track_list {
 	int repeat_name_prefix;
 	int repeat_name_end;
 	/* The names of the count + 1 lines around the tracks, and whether any line has one. */
-	struct css_line_names names[CSS_TRACKS + 1];
+	struct css_line_names *names;
 	int named;
 	/* A subgrid's value as it serializes ("subgrid" and its line-name lists), NUL-terminated in the arena; NULL otherwise. */
 	const char *subgrid;

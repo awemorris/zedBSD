@@ -89,7 +89,7 @@ struct css_filter {
 #define CSS_BOTTOM_LEFT 3
 
 /* The most tracks a grid template keeps (the ones after are dropped). */
-#define CSS_TRACKS 24
+#define CSS_TRACKS 10000
 
 /* The most names one grid line keeps (the ones after are dropped). */
 #define CSS_LINE_NAMES 8

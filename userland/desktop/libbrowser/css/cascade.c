@@ -1908,7 +1908,6 @@ static const char *cascade_declared(struct css_engine *engine, const struct css_
 static void cascade_text_shadow(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_align(struct css_style *style, unsigned bit, int *field, int keyword);
 static void cascade_stroke_dasharray(struct css_engine *engine, struct css_style *style, const struct css_value *value);
-static void cascade_tracks_copy(struct css_track *copy, const struct css_track *tracks, int count);
 static void cascade_tracks(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_track **tracks, int *count, struct css_track_repeat *repeat);
 static const struct css_name_lines *cascade_line_names(struct css_engine *engine, const struct css_value *value);
 static void *cascade_arena_take(struct css_engine *engine, size_t size);
@@ -28743,9 +28742,10 @@ cascade_tracks(
 {
 	const struct css_declared_track *declared;
 	const struct css_track *items;
-	struct css_track built[CSS_TRACKS];
+	struct css_track *built;
 	struct css_track_repeat old_repeat;
 	const struct css_track *old_tracks;
+	size_t declared_count;
 	size_t index;
 	int old_count;
 	int error;
@@ -28758,7 +28758,17 @@ cascade_tracks(
 		old_repeat = *repeat;
 
 	/* Anything but a list is no template. */
-	memset(built, 0, sizeof(built));
+	declared_count = 0;
+	if (value->kind == CSS_VALUE_TRACKS && value->tracks != NULL)
+		declared_count = value->tracks->count;
+
+	/* The tracks to compute, zeroed; with no memory for them the style keeps what it had. */
+	built = NULL;
+	if (declared_count > 0) {
+		built = calloc(declared_count, sizeof(*built));
+		if (built == NULL)
+			return;
+	}
 	index = 0;
 	if (repeat != NULL)
 		memset(repeat, 0, sizeof(*repeat));
@@ -28776,7 +28786,7 @@ cascade_tracks(
 		}
 
 		/* Each track. */
-		for (index = 0; index < value->tracks->count && index < CSS_TRACKS; index++) {
+		for (index = 0; index < declared_count; index++) {
 			/* Initializes one complete computed scalar track before resolving its breadths. */
 			declared = &value->tracks->tracks[index];
 			memset(&built[index], 0, sizeof(built[index]));
@@ -28829,6 +28839,7 @@ cascade_tracks(
 
 	/* The tracks as the engine's shared value; with no memory for it the style keeps what it had. */
 	error = cascade_intern_tracks(engine, built, (int)index, &items);
+	free(built);
 	if (error != 0) {
 		*tracks = old_tracks;
 		*count = old_count;
@@ -32496,9 +32507,7 @@ cascade_animation_one(
 	const struct css_track *to_tracks;
 	const struct css_track *own_tracks;
 	const struct css_track *items;
-	struct css_track from_copy[CSS_TRACKS];
-	struct css_track to_copy[CSS_TRACKS];
-	struct css_track blended[CSS_TRACKS];
+	struct css_track *blended;
 	int own_count;
 	int from_tracks_count;
 	int to_tracks_count;
@@ -32605,10 +32614,12 @@ cascade_animation_one(
 		found_from = 0;
 		found_to = 0;
 		from_frame = NULL;
+		from_tracks = own_tracks;
+		to_tracks = own_tracks;
 		from_tracks_count = own_count;
 		to_tracks_count = own_count;
-		cascade_tracks_copy(from_copy, own_tracks, own_count);
-		cascade_tracks_copy(to_copy, own_tracks, own_count);
+
+		/* The nearest keyframes before and after the progress that set the property; their tracks are shared values, which stay. */
 		for (index = 0; index < rule->frame_count; index++) {
 			frame = &rule->frames[index];
 			for (declaration = 0; declaration < frame->declaration_count; declaration++) {
@@ -32616,20 +32627,18 @@ cascade_animation_one(
 					continue;
 				*scratch = *style;
 				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
-				from_tracks = pass == 0 ? scratch->columns : scratch->rows;
-				to_tracks = from_tracks;
 				if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
 					from_offset = frame->offset;
 					found_from = 1;
 					from_frame = frame;
+					from_tracks = pass == 0 ? scratch->columns : scratch->rows;
 					from_tracks_count = pass == 0 ? scratch->column_count : scratch->row_count;
-					cascade_tracks_copy(from_copy, from_tracks, from_tracks_count);
 				}
 				if (frame->offset >= progress && (!found_to || frame->offset < to_offset)) {
 					to_offset = frame->offset;
 					found_to = 1;
+					to_tracks = pass == 0 ? scratch->columns : scratch->rows;
 					to_tracks_count = pass == 0 ? scratch->column_count : scratch->row_count;
-					cascade_tracks_copy(to_copy, to_tracks, to_tracks_count);
 				}
 			}
 		}
@@ -32643,18 +32652,17 @@ cascade_animation_one(
 		if (share > 1.0f)
 			share = 1.0f;
 
-		/* Lists of different lengths do not blend: the value changes at the halfway point. */
-		if (from_tracks_count != to_tracks_count) {
-			if (share < 0.5f) {
-				memcpy(blended, from_copy, sizeof(blended));
-				blended_count = from_tracks_count;
-			} else {
-				memcpy(blended, to_copy, sizeof(blended));
+		/*
+		 * Lists of different lengths do not blend: the value changes at the halfway point, and is one of the two shared values
+		 * as it is.  Neither does an empty list.
+		 */
+		if (from_tracks_count != to_tracks_count || from_tracks_count <= 0) {
+			items = from_tracks;
+			blended_count = from_tracks_count;
+			if (share >= 0.5f) {
+				items = to_tracks;
 				blended_count = to_tracks_count;
 			}
-			error = cascade_intern_tracks(engine, blended, blended_count, &items);
-			if (error != 0)
-				continue;
 			if (pass == 0) {
 				style->columns = items;
 				style->column_count = blended_count;
@@ -32664,27 +32672,35 @@ cascade_animation_one(
 			}
 			continue;
 		}
-		memcpy(blended, from_copy, sizeof(blended));
+
+		/* The blend starts from the earlier list; with no memory for it the style keeps its own. */
 		blended_count = from_tracks_count;
-		for (track = 0; track < from_tracks_count && track < CSS_TRACKS; track++) {
-			if (from_copy[track].kind == to_copy[track].kind && from_copy[track].kind == CSS_TRACK_LENGTH &&
-			    from_copy[track].size.unit == CSS_UNIT_PX && to_copy[track].size.unit == CSS_UNIT_PX &&
-			    from_copy[track].minimum_rule == to_copy[track].minimum_rule &&
-			    from_copy[track].maximum_rule == to_copy[track].maximum_rule) {
-				blended[track].size.value = from_copy[track].size.value +
-				    (to_copy[track].size.value - from_copy[track].size.value) * share;
-				if (from_copy[track].minimum.unit == CSS_UNIT_PX && to_copy[track].minimum.unit == CSS_UNIT_PX)
-					blended[track].minimum.value = from_copy[track].minimum.value +
-					    (to_copy[track].minimum.value - from_copy[track].minimum.value) * share;
-			} else if (from_copy[track].kind == to_copy[track].kind && from_copy[track].kind == CSS_TRACK_FR) {
-				blended[track].fr = from_copy[track].fr + (to_copy[track].fr - from_copy[track].fr) * share;
+		blended = malloc((size_t)blended_count * sizeof(*blended));
+		if (blended == NULL)
+			continue;
+		memcpy(blended, from_tracks, (size_t)blended_count * sizeof(*blended));
+
+		/* Each track: lengths and shares move, the others change at the halfway point. */
+		for (track = 0; track < blended_count; track++) {
+			if (from_tracks[track].kind == to_tracks[track].kind && from_tracks[track].kind == CSS_TRACK_LENGTH &&
+			    from_tracks[track].size.unit == CSS_UNIT_PX && to_tracks[track].size.unit == CSS_UNIT_PX &&
+			    from_tracks[track].minimum_rule == to_tracks[track].minimum_rule &&
+			    from_tracks[track].maximum_rule == to_tracks[track].maximum_rule) {
+				blended[track].size.value = from_tracks[track].size.value +
+				    (to_tracks[track].size.value - from_tracks[track].size.value) * share;
+				if (from_tracks[track].minimum.unit == CSS_UNIT_PX && to_tracks[track].minimum.unit == CSS_UNIT_PX)
+					blended[track].minimum.value = from_tracks[track].minimum.value +
+					    (to_tracks[track].minimum.value - from_tracks[track].minimum.value) * share;
+			} else if (from_tracks[track].kind == to_tracks[track].kind && from_tracks[track].kind == CSS_TRACK_FR) {
+				blended[track].fr = from_tracks[track].fr + (to_tracks[track].fr - from_tracks[track].fr) * share;
 			} else if (share >= 0.5f) {
-				blended[track] = to_copy[track];
+				blended[track] = to_tracks[track];
 			}
 		}
 
 		/* The blended tracks as the engine's shared value; with no memory for it the style keeps its own. */
 		error = cascade_intern_tracks(engine, blended, blended_count, &items);
+		free(blended);
 		if (error != 0)
 			continue;
 		if (pass == 0) {
@@ -33724,24 +33740,6 @@ cascade_animation(
 
 	/* The kept calculations the animations left in the style. */
 	cascade_style_hold(engine, style);
-}
-
-/* Fills a full array of tracks with zeros and then the first count tracks of a run (a NULL run or a count that is too large is no tracks or CSS_TRACKS). */
-static void
-cascade_tracks_copy(
-	struct css_track *copy,
-	const struct css_track *tracks,
-	int count)
-{
-	/* The array starts as zeros so that the tracks past the count are as they were when the style held them inline. */
-	memset(copy, 0, (size_t)CSS_TRACKS * sizeof(*copy));
-
-	/* Only a run that exists, and no more than the array holds. */
-	if (tracks == NULL || count <= 0)
-		return;
-	if (count > CSS_TRACKS)
-		count = CSS_TRACKS;
-	memcpy(copy, tracks, (size_t)count * sizeof(*copy));
 }
 
 /* Fills a full array of filter functions with zeros and then the first count functions of a list (a NULL list or a count that is too large is none or CSS_FILTERS). */

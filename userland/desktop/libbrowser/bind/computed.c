@@ -3832,7 +3832,7 @@ computed_write_subgrid(
 	int columns,
 	struct wb_units *out)
 {
-	struct css_line_names lines[CSS_TRACKS + 1];
+	struct css_line_names *lines;
 	struct wb_vector sizes;
 	const struct css_subgrid_names *declared;
 	int span;
@@ -3864,7 +3864,9 @@ computed_write_subgrid(
 	/* The declared lists laid over the lines. */
 	if (span > CSS_TRACKS)
 		span = CSS_TRACKS;
-	memset(lines, 0, sizeof(lines));
+	lines = calloc((size_t)span + 1U, sizeof(*lines));
+	if (lines == NULL)
+		return ENOMEM;
 	declared = columns ? style->column_subgrid_names : style->row_subgrid_names;
 	css_subgrid_lines(declared, span + 1, lines);
 
@@ -3875,6 +3877,7 @@ computed_write_subgrid(
 		if (error == 0)
 			error = css_line_names_serialize(&lines[line], out);
 	}
+	free(lines);
 	return error;
 }
 
