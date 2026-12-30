@@ -31,8 +31,8 @@
  * (行こう) against a word that is not one.  A word no dictionary has, written
  * over as many kana of the reading, gives way as it would alone.  A writing
  * that keeps the honorific お or ご in kana holds against one that reads it
- * into another word.  A helping verb after て is written in kana (食べてみる,
- * 置いておく).
+ * into another word, and so does a whole phrase of the dictionary (道が混む).
+ * A helping verb after て is written in kana (食べてみる, 置いておく).
  *
  * The table's lattice and the working buffers are allocated once when the
  * engine opens so that converting allocates nothing.
@@ -73,6 +73,9 @@
  * never gives way.
  */
 #define CONVERT_HONORIFIC_MARGIN	4096
+
+/* The same margin for a whole phrase of the dictionary (道が混む), whose words settle each other. */
+#define CONVERT_PHRASE_MARGIN	4096
 
 /*
  * How many candidates the table lists at most (ja_lattice_candidates());
@@ -160,6 +163,7 @@ static size_t convert_own_kana(const struct ja_text *text, const struct ja_segme
 static size_t convert_ending(const struct ja_text *text, const struct ja_segment *segment, const char *writing);
 static bool convert_is_conjugated(const struct ja_text *text, size_t start, size_t end);
 static bool convert_is_honorific(const char *writing);
+static bool convert_is_phrase(const char *writing);
 static bool convert_table_cheaper(const struct ja_segment *listed, const char *writing, int32_t margin, bool absent);
 
 /*
@@ -647,6 +651,7 @@ ja_convert_candidates(
 	bool conjugated;
 	bool honorific;
 	bool table_honorific;
+	bool phrase;
 	bool cheaper;
 	size_t own_kana;
 	size_t table_kana;
@@ -835,6 +840,13 @@ ja_convert_candidates(
 					margin = CONVERT_HONORIFIC_MARGIN;
 					absent = false;
 				}
+			}
+
+			/* A phrase of the dictionary, alone or not, whose words settle each other. */
+			phrase = convert_is_phrase(candidate);
+			if (phrase) {
+				margin = CONVERT_PHRASE_MARGIN;
+				absent = false;
 			}
 
 			/* Takes the table's writing when the dictionary's is that much dearer. */
@@ -3060,6 +3072,49 @@ convert_is_honorific(
 
 	/* Succeeded: it begins with one. */
 	return true;
+}
+
+/*
+ * Tells whether a writing is a phrase: を, が or に with a character other
+ * than hiragana on both sides of it (道が混む, 肩が凝る).
+ */
+static bool
+convert_is_phrase(
+	const char *writing)
+{
+	size_t length;
+	size_t position;
+	size_t used;
+	uint32_t code;
+	bool hiragana;
+	bool word_before;
+	bool particle_before;
+
+	/* Walks the characters, each beside the one before it. */
+	length = strlen(writing);
+	word_before = false;
+	particle_before = false;
+	for (position = 0; position < length; position += used) {
+		code = 0;
+		used = ja_utf8_decode(writing + position, length - position, &code);
+		if (used == 0U)
+			return false;
+
+		/* A word follows a particle that follows a word. */
+		hiragana = ja_is_hiragana(code);
+		if (particle_before && !hiragana)
+			return true;
+
+		/* を, が and に join the words of a phrase. */
+		particle_before = false;
+		if (word_before && (code == 0x3092U || code == 0x304cU || code == 0x306bU))
+			particle_before = true;
+
+		word_before = !hiragana;
+	}
+
+	/* No particle has a word on both sides. */
+	return false;
 }
 
 /*
