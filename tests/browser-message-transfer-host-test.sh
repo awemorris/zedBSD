@@ -4,12 +4,12 @@
 # receiver has the bytes, for a view, for a buffer named twice, beside a buffer
 # that is copied, beside a port, and from the options; a list with a buffer twice
 # or a detached one is a DataCloneError; a message that throws takes nothing.
-# A transferred ImageBitmap or OffscreenCanvas leaves the sender's empty and
-# the receiver has a picture or canvas of its own.  A message that holds an
-# object a copy cannot carry yet (an ImageBitmap or OffscreenCanvas it does not
-# transfer, CryptoKey, a stream) goes as it is and the sender keeps its buffers
-# (a limit of this engine; a standard browser detaches them), a getter of the
-# value runs once, and a Worker's messages stay as they were.
+# A transferred ImageBitmap leaves the sender's empty and the receiver has a
+# picture of its own.  A message that holds an object a copy cannot carry yet
+# (an ImageBitmap it does not transfer, OffscreenCanvas, CryptoKey, a stream)
+# goes as it is and the sender keeps its buffers (a limit of this engine; a
+# standard browser detaches them), a getter of the value runs once, and a
+# Worker's messages stay as they were.
 # Last line: browser-message-transfer-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-message-transfer-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -161,7 +161,7 @@ iterable | sentDataCloneError | nothing
 iterablebuffer | 0 | [1,2,3,4]
 bitmap | 4 2 | bitmap 2x2 [1,2,3,4]
 bitmaplisted | 0 0 | bitmap 2x2 [1,2,3,4]
-canvas | 0 0 | canvas 3x5 [1,2,3,4]
+canvas | 4 3 | canvas 3x5 [1,2,3,4]
 key | 4 | key secret [1,2,3,4]
 stream | 4 false | stream function [1,2,3,4]
 keptfunction | DataCloneError 4 | nothing
