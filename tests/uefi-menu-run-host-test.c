@@ -1134,7 +1134,7 @@ run(unsigned limit)
 	console_text[0] = '\0';
 	boot_parameters[0] = '\0';
 	boot_seed = 0;
-	checked_next = 0;
+	checked_next = ~0U;
 	code = sigsetjmp(stopped, 1);
 	if (code == 0) {
 		(void)loader_efi_main(&image_token, &system_table);
