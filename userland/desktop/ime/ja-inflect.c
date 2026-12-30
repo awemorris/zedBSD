@@ -417,7 +417,8 @@ ja_inflect_ends(
  * The reading holds every kana of the stem that does not change: a godan
  * verb conjugates through the row of the headword's letter straight after
  * it (かえr 帰: 帰ります), an ichidan verb's and an adjective's endings
- * follow it straight (かえr 変え: 変えます, たかi 高: 高かった).  A
+ * follow it straight (かえr 変え: 変えます, たかi 高: 高かった), and a サ変
+ * noun takes the forms of する alone (きしゃs 帰社: 帰社します).  A
  * candidate whose conjugation is not named takes every okurigana
  * ja_inflect_ends() knows.  The ends are marked as ja_inflect_ends()
  * marks them.
@@ -430,6 +431,9 @@ ja_inflect_conjugated_ends(
 	enum ja_conjugation conjugation,
 	bool *ends)
 {
+	bool suru[JA_UNITS_MAX + 1U];
+	size_t unit;
+
 	/* No okurigana fits after the last unit. */
 	if (stem_end >= text->unit_count)
 		return;
@@ -449,6 +453,18 @@ ja_inflect_conjugated_ends(
 		/* An adjective's dictionary form ends in い, its headword in i or k. */
 		if (consonant == 'i' || consonant == 'k')
 			inflect_walk(text, stem_end, TAIL_ADJECTIVE, ends);
+		break;
+	case JA_CONJUGATION_SURU:
+		/* する's forms, which the headword's s begins, added to the ends marked already. */
+		if (consonant != 's')
+			break;
+
+		memset(suru, 0, sizeof(suru));
+		ja_inflect_suru_ends(text, stem_end, suru);
+		for (unit = stem_end; unit <= text->unit_count; unit++) {
+			if (suru[unit])
+				ends[unit] = true;
+		}
 		break;
 	case JA_CONJUGATION_ANY:
 	default:
