@@ -301,6 +301,7 @@ run_quantum(
 	float right[WEBAUDIO_QUANTUM];
 	uint32_t frame;
 	uint32_t at;
+	uint32_t channels;
 	int loud;
 
 	loud = 0;
@@ -316,11 +317,17 @@ run_quantum(
 		if (left[frame] != 0.0f || right[frame] != 0.0f)
 			loud = 1;
 	}
-	if (!loud)
-		return webaudio_convolve_run(convolve, NULL, NULL, sound->apart, output);
-	if (sound->right == NULL)
-		return webaudio_convolve_run(convolve, left, NULL, sound->apart, output);
-	return webaudio_convolve_run(convolve, left, right, sound->apart, output);
+	/* Gives the quantum as silence, as mono or as stereo. */
+	if (!loud) {
+		channels = webaudio_convolve_run(convolve, NULL, NULL, sound->apart, output);
+	} else if (sound->right == NULL) {
+		channels = webaudio_convolve_run(convolve, left, NULL, sound->apart, output);
+	} else {
+		channels = webaudio_convolve_run(convolve, left, right, sound->apart, output);
+	}
+
+	/* Succeeded: reports the channels given. */
+	return channels;
 }
 
 /* Runs a sound and its silence to total frames, one channel given copied to both. */
@@ -522,7 +529,12 @@ compare(
 
 	largest_left = largest_difference(left, wanted_left, total, &ratio_left);
 	largest_right = largest_difference(right, wanted_right, total, &ratio_right);
-	ok = largest_left < 1.0e-5 && largest_right < 1.0e-5 && ratio_left <= limit && ratio_right <= limit;
+	/* Both sides must be close in their largest difference and in energy. */
+	ok = 1;
+	if (!(largest_left < 1.0e-5) || !(largest_right < 1.0e-5))
+		ok = 0;
+	if (ratio_left > limit || ratio_right > limit)
+		ok = 0;
 	snprintf(line, sizeof(line), "%s: length %u, response %u channels, input %s (largest %.2g %.2g, %.1f %.1f dB)",
 	    what, (unsigned)length, (unsigned)channels, stereo ? "stereo" : "mono", largest_left, largest_right, ratio_left, ratio_right);
 	check(ok, line);
