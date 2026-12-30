@@ -7972,6 +7972,9 @@ box_styles_paint_same(
 	if (memcmp(style->background_position, with->background_position, sizeof(style->background_position)) != 0 ||
 	    memcmp(style->background_size, with->background_size, sizeof(style->background_size)) != 0 ||
 	    style->background_size_keyword != with->background_size_keyword ||
+	    memcmp(style->mask_position, with->mask_position, sizeof(style->mask_position)) != 0 ||
+	    memcmp(style->mask_size, with->mask_size, sizeof(style->mask_size)) != 0 ||
+	    style->mask_size_keyword != with->mask_size_keyword ||
 	    memcmp(style->object_position, with->object_position, sizeof(style->object_position)) != 0)
 		return 0;
 	if ((style->background_more == NULL) != (with->background_more == NULL) ||
@@ -8038,10 +8041,13 @@ box_patch_colors(
 	style->opacity = from->opacity;
 	style->visibility = from->visibility;
 
-	/* The place and size of the background, and the place of the content. */
+	/* The place and size of the background and of the mask, and the place of the content. */
 	memcpy(style->background_position, from->background_position, sizeof(style->background_position));
 	memcpy(style->background_size, from->background_size, sizeof(style->background_size));
 	style->background_size_keyword = from->background_size_keyword;
+	memcpy(style->mask_position, from->mask_position, sizeof(style->mask_position));
+	memcpy(style->mask_size, from->mask_size, sizeof(style->mask_size));
+	style->mask_size_keyword = from->mask_size_keyword;
 	memcpy(style->object_position, from->object_position, sizeof(style->object_position));
 
 	/* The lists of the layers (only their places and sizes, and the gradients of the layers, differ): over the box's own copy, which box_own_effects made. */
