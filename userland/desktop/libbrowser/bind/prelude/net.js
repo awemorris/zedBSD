@@ -31,6 +31,7 @@
   // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
   var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;
   var BRAND_PLATFORM = native.shared.brandPlatform;
+  var pairIterators = native.shared.pairIterators, pairsForEach = native.shared.pairsForEach;
   var REGISTRY = native.shared.registry;
   var CLONE_HELPERS = native.shared.clone;
   var NET_UINT8_ARRAY = Uint8Array, NET_DATE_NOW = Date.now, NET_DATE = Date;
@@ -331,6 +332,8 @@
     if (p !== undefined && n !== 'set-cookie') { p[1] += ', ' + v; return; }
     headersPush(self, n, v);
   }
+  function headerPairs(headers) { return headers._sorted(); }
+  var headerIterator = pairIterators('Headers', headerPairs);
   class Headers {
     constructor(init = undefined) {
       BRAND_PLATFORM(this, 'Headers');
@@ -367,10 +370,10 @@
       this._index.set(n, p);
     }
     _sorted() { return this._list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }
-    forEach(fn, thisArg = undefined) { var self = this; this._sorted().forEach(function (p) { REFLECT_APPLY(fn, thisArg, [p[1], p[0], self]); }); }
-    entries() { return this._sorted()[Symbol.iterator](); }
-    keys() { return this._sorted().map(function (p) { return p[0]; })[Symbol.iterator](); }
-    values() { return this._sorted().map(function (p) { return p[1]; })[Symbol.iterator](); }
+    forEach(fn, thisArg = undefined) { pairsForEach('Headers', this, headerPairs, fn, thisArg); }
+    entries() { return headerIterator(this, -1); }
+    keys() { return headerIterator(this, 0); }
+    values() { return headerIterator(this, 1); }
   }
   def(Headers.prototype, Symbol.iterator, Headers.prototype.entries);
   tag(Headers, 'Headers');
@@ -701,6 +704,8 @@
     var boundary = '----zedBSDFormBoundary' + Math.random().toString(36).slice(2, 12);
     return { body: multipart(formDataOf(list), boundary, encode), type: 'multipart/form-data; boundary=' + boundary };
   };
+  function formPairs(form) { return form._entries; }
+  var formIterator = pairIterators('FormData', formPairs);
   class FormData {
     constructor() {
       var form = arguments[0], submitter = arguments.length > 1 ? arguments[1] : null, list;
@@ -743,10 +748,10 @@
       if (!done) out.push(made);
       this._entries = out;
     }
-    forEach(fn, thisArg = undefined) { var self = this; this._entries.slice().forEach(function (e) { REFLECT_APPLY(fn, thisArg, [e[1], e[0], self]); }); }
-    entries() { return this._entries.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }
-    keys() { return this._entries.map(function (e) { return e[0]; })[Symbol.iterator](); }
-    values() { return this._entries.map(function (e) { return e[1]; })[Symbol.iterator](); }
+    forEach(fn, thisArg = undefined) { pairsForEach('FormData', this, formPairs, fn, thisArg); }
+    entries() { return formIterator(this, -1); }
+    keys() { return formIterator(this, 0); }
+    values() { return formIterator(this, 1); }
   }
   def(FormData.prototype, Symbol.iterator, FormData.prototype.entries);
   tag(FormData, 'FormData');
