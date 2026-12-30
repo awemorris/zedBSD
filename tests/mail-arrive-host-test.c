@@ -1,0 +1,731 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test of what Mail's resident tells of: mailsync runs against
+ * accountd-fake and the fake Microsoft Graph, and a stand-in compositor
+ * writes one line for every notification and every arrival of mail it is
+ * told, which the test reads.  A line is "N" with the app, the title and the
+ * words of a notification, or "A" with the account, the sender, the subject
+ * and the sign-in code of an arrival, parted by tabs.
+ */
+
+#include "userland/desktop/libonline/control.h"
+#include "userland/desktop/libonline/db.h"
+#include "userland/desktop/libonline/json.h"
+#include "userland/desktop/libonline/queue.h"
+#include "userland/desktop/mailsync/mailbox.h"
+#include "userland/desktop/mailsync/waiting.h"
+
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#define ID_A		"11111111111111111111111111111111"
+#define ADDRESS		"secret93@example.com"
+#define SENDER		"SECRET_SENDER_94"
+#define SUBJECT		"SECRET_SUBJECT_91"
+
+#define CHECK(cond)	do_check((cond) != 0, __LINE__, #cond)
+
+/* The most lines of notes the test reads, and the room of one. */
+#define NOTES_MOST	256U
+#define NOTE_ROOM	1400U
+
+/* A running daemon with its account daemon, its socket and its notes. */
+struct world {
+	char home[256];
+	char acct_sock[300];
+	char acct_file[300];
+	char notes[300];
+	pid_t acct;
+	pid_t daemon;
+	struct ol_watch *watch;
+};
+
+/* A buffer that grows while a request's JSON is written. */
+struct text {
+	char *bytes;
+	size_t length;
+	size_t room;
+};
+
+/* The notes read at one time. */
+struct notes {
+	char lines[NOTES_MOST][NOTE_ROOM];
+	size_t count;
+};
+
+static const char *const account_a =
+	ID_A "\t1\t1\t0\t" ADDRESS "\tMailUser\tMB_TOK_SECRET_A\t3600\n";
+
+static int test_failures;
+static const char *daemon_binary;
+static const char *acct_binary;
+static const char *homes_dir;
+static unsigned service_port;
+static unsigned control_port;
+static const char *ca_file;
+static const char *daemon_log;
+static const char *run_dir;
+static unsigned world_count;
+static struct notes notes;
+
+/* Where the next daemon started stops itself at a send's record; NULL: nowhere. */
+static const char *daemon_stop;
+
+static void do_check(int cond, int line, const char *expr);
+static int64_t mono_ms(void);
+static void sleep_ms(int ms);
+static void mkdir_p(const char *path);
+static void text_add(struct text *text, const char *format, ...);
+static int ctrl_http(const char *method, const char *path, const char *body, char **out_body);
+static void server_change(const char *json);
+static void server_plan(const char *json);
+static void server_reset(void);
+static void server_message(const char *folder, const char *id, int age, const char *more);
+static void server_new(const char *folder, const char *id);
+static char *mailbox_data(unsigned inbox);
+static void world_start(struct world *world, const char *data);
+static void world_daemon(struct world *world);
+static int world_stop_daemon(struct world *world, int signal_number);
+static void world_end(struct world *world);
+static void on_watch_notify(void *context);
+static int status_of(struct world *world, const char *id, struct ol_status_account *account);
+static int wait_phase(struct world *world, const char *phase, int timeout_ms);
+static size_t db_count(const struct world *world, const char *prefix);
+static int wait_count(const struct world *world, const char *folder_id, size_t count, int timeout_ms);
+static void send_sync(struct world *world);
+static void notes_read(const struct world *world);
+static size_t notes_of(const struct world *world, const char *kind);
+static int wait_notes(const struct world *world, const char *kind, size_t count, int timeout_ms);
+static int note_is(const struct world *world, const char *kind, const char *one, const char *two, const char *three, const char *four);
+static void test_first_and_new(void);
+
+int
+main(
+	int argc,
+	char **argv)
+{
+	if (argc != 9) {
+		fprintf(stderr, "usage: %s BIN ACCT HOMES PORT CTRL CA LOG RUN\n", argv[0]);
+		return 2;
+	}
+	daemon_binary = argv[1];
+	acct_binary = argv[2];
+	homes_dir = argv[3];
+	service_port = (unsigned)atoi(argv[4]);
+	control_port = (unsigned)atoi(argv[5]);
+	ca_file = argv[6];
+	daemon_log = argv[7];
+	run_dir = argv[8];
+
+	(void)signal(SIGPIPE, SIG_IGN);
+	(void)setvbuf(stdout, NULL, _IOLBF, 0);
+
+	test_first_and_new();
+
+	if (test_failures != 0) {
+		printf("mail-arrive: FAIL (%d)\n", test_failures);
+		return 1;
+	}
+	printf("mail-arrive: all tests passed\n");
+	return 0;
+}
+
+/* The first reading tells nothing; a message that comes afterwards is told once. */
+static void
+test_first_and_new(void)
+{
+	struct world world;
+	char *data;
+
+	data = mailbox_data(5U);
+	world_start(&world, data);
+	free(data);
+	CHECK(wait_count(&world, "F-INBOX", 5U, 20000));
+	CHECK(wait_phase(&world, "idle", 20000));
+	sleep_ms(700);
+	CHECK(notes_of(&world, "N") == 0U);
+	CHECK(notes_of(&world, "A") == 0U);
+
+	server_new("F-INBOX", "IN-NEW");
+	send_sync(&world);
+	CHECK(wait_count(&world, "F-INBOX", 6U, 10000));
+	CHECK(wait_notes(&world, "N", 1U, 5000));
+	CHECK(wait_notes(&world, "A", 1U, 5000));
+	CHECK(note_is(&world, "N", "mailer", "New mail from " SENDER, SUBJECT " IN-NEW", ""));
+	CHECK(note_is(&world, "A", ADDRESS, SENDER, SUBJECT " IN-NEW", ""));
+	send_sync(&world);
+	sleep_ms(700);
+	CHECK(notes_of(&world, "N") == 1U);
+
+	world_end(&world);
+	printf("A1 done\n");
+}
+
+static void
+do_check(
+	int cond,
+	int line,
+	const char *expr)
+{
+	if (cond != 0)
+		return;
+	test_failures++;
+	printf("FAIL line %d: %s\n", line, expr);
+}
+
+static int64_t
+mono_ms(void)
+{
+	struct timespec ts;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static void
+sleep_ms(
+	int ms)
+{
+	(void)poll(NULL, 0, ms);
+}
+
+/* Makes a directory and what leads to it. */
+static void
+mkdir_p(
+	const char *path)
+{
+	char copy[512];
+	char *slash;
+
+	(void)snprintf(copy, sizeof(copy), "%s", path);
+	for (slash = copy + 1; *slash != '\0'; slash++) {
+		if (*slash != '/')
+			continue;
+		*slash = '\0';
+		(void)mkdir(copy, 0700);
+		*slash = '/';
+	}
+	(void)mkdir(copy, 0700);
+}
+
+/* Appends formatted text to a growing buffer. */
+static void
+text_add(
+	struct text *text,
+	const char *format,
+	...)
+{
+	va_list arguments;
+	char piece[1024];
+	char *grown;
+	int length;
+
+	va_start(arguments, format);
+	length = vsnprintf(piece, sizeof(piece), format, arguments);
+	va_end(arguments);
+	if (length < 0 || (size_t)length >= sizeof(piece))
+		abort();
+	while (text->length + (size_t)length + 1U > text->room) {
+		text->room = text->room * 2U + 4096U;
+		grown = realloc(text->bytes, text->room);
+		if (grown == NULL)
+			abort();
+		text->bytes = grown;
+	}
+	memcpy(text->bytes + text->length, piece, (size_t)length + 1U);
+	text->length += (size_t)length;
+}
+
+/* Asks the fake service's control port; the answer's body is the caller's. */
+static int
+ctrl_http(
+	const char *method,
+	const char *path,
+	const char *body,
+	char **out_body)
+{
+	struct sockaddr_in address;
+	char head[512];
+	struct text reply;
+	char piece[4096];
+	const char *start;
+	size_t length;
+	size_t done;
+	ssize_t got;
+	int fd;
+
+	if (out_body != NULL)
+		*out_body = NULL;
+	fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0)
+		return -1;
+	memset(&address, 0, sizeof(address));
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	address.sin_port = htons((uint16_t)control_port);
+	if (connect(fd, (const struct sockaddr *)&address, sizeof(address)) != 0) {
+		(void)close(fd);
+		return -1;
+	}
+	length = body != NULL ? strlen(body) : 0U;
+	(void)snprintf(head, sizeof(head),
+		"%s %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n",
+		method, path, length);
+	if (write(fd, head, strlen(head)) != (ssize_t)strlen(head))
+		abort();
+	done = 0U;
+	while (done < length) {
+		got = write(fd, body + done, length - done);
+		if (got <= 0)
+			abort();
+		done += (size_t)got;
+	}
+	memset(&reply, 0, sizeof(reply));
+	for (;;) {
+		got = read(fd, piece, sizeof(piece) - 1U);
+		if (got <= 0)
+			break;
+		piece[got] = '\0';
+		while (reply.length + (size_t)got + 1U > reply.room) {
+			reply.room = reply.room * 2U + 8192U;
+			reply.bytes = realloc(reply.bytes, reply.room);
+			if (reply.bytes == NULL)
+				abort();
+		}
+		memcpy(reply.bytes + reply.length, piece, (size_t)got + 1U);
+		reply.length += (size_t)got;
+	}
+	(void)close(fd);
+	if (out_body != NULL && reply.bytes != NULL) {
+		start = strstr(reply.bytes, "\r\n\r\n");
+		if (start != NULL)
+			*out_body = strdup(start + 4);
+	}
+	free(reply.bytes);
+	return 0;
+}
+
+static void
+server_change(
+	const char *json)
+{
+	CHECK(ctrl_http("POST", "/change", json, NULL) == 0);
+}
+
+static void
+server_plan(
+	const char *json)
+{
+	CHECK(ctrl_http("POST", "/plan", json, NULL) == 0);
+}
+
+static void
+server_reset(void)
+{
+	CHECK(ctrl_http("POST", "/reset", "{}", NULL) == 0);
+}
+
+/* A new unread message of the fake, age seconds old; more: further members, each after a comma. */
+static void
+server_message(
+	const char *folder,
+	const char *id,
+	int age,
+	const char *more)
+{
+	struct text text;
+
+	memset(&text, 0, sizeof(text));
+	text_add(&text, "{\"op\":\"msg_put\",\"id\":\"%s\",\"folder\":\"%s\",\"subject\":\"" SUBJECT " %s\","
+		"\"from\":[\"" SENDER "\",\"" ADDRESS "\"],\"date\":%lld,\"mid\":\"<%s@example.com>\"%s}",
+		id, folder, id, (long long)time(NULL) - age, id, more);
+	server_change(text.bytes);
+	free(text.bytes);
+}
+
+/* A new unread message, received now. */
+static void
+server_new(
+	const char *folder,
+	const char *id)
+{
+	server_message(folder, id, 0, "");
+}
+
+/* The mailbox: the folders, and inbox unread messages received now; the caller's. */
+static char *
+mailbox_data(
+	unsigned inbox)
+{
+	struct text text;
+	long long now;
+	unsigned at;
+
+	memset(&text, 0, sizeof(text));
+	now = (long long)time(NULL);
+	text_add(&text, "{\"folders\":["
+		"{\"id\":\"F-INBOX\",\"name\":\"Inbox\",\"well_known\":\"inbox\"},"
+		"{\"id\":\"F-SENT\",\"name\":\"Sent Items\",\"well_known\":\"sentitems\"},"
+		"{\"id\":\"F-DRAFT\",\"name\":\"Drafts\",\"well_known\":\"drafts\"},"
+		"{\"id\":\"F-TRASH\",\"name\":\"Deleted Items\",\"well_known\":\"deleteditems\"},"
+		"{\"id\":\"F-PROJ\",\"name\":\"Projects\"}],"
+		"\"messages\":[");
+	for (at = 0U; at < inbox; at++) {
+		if (at != 0U)
+			text_add(&text, ",");
+		text_add(&text, "{\"id\":\"IN%04u\",\"folder\":\"F-INBOX\",\"subject\":\"" SUBJECT " IN%04u\","
+			"\"from\":[\"" SENDER "\",\"" ADDRESS "\"],\"date\":%lld,\"mid\":\"<IN%04u@example.com>\"}",
+			at, at, now, at);
+	}
+	text_add(&text, "]}");
+	return text.bytes;
+}
+
+/* Loads the service's data, starts the account daemon and mailsync, and watches it. */
+static void
+world_start(
+	struct world *world,
+	const char *data)
+{
+	static const char *const kinds[1] = { "mail" };
+	struct stat status;
+	struct text load;
+	FILE *file;
+	pid_t pid;
+	int at;
+
+	memset(world, 0, sizeof(*world));
+	world_count++;
+	(void)snprintf(world->home, sizeof(world->home), "%s/%u", homes_dir, world_count);
+	(void)snprintf(world->acct_sock, sizeof(world->acct_sock), "%s/a%u.sock", homes_dir, world_count);
+	(void)snprintf(world->acct_file, sizeof(world->acct_file), "%s/a%u.txt", homes_dir, world_count);
+	(void)snprintf(world->notes, sizeof(world->notes), "%s/notes%u.txt", run_dir, world_count);
+	mkdir_p(world->home);
+	file = fopen(world->acct_file, "w");
+	if (file == NULL)
+		abort();
+	fputs(account_a, file);
+	fclose(file);
+
+	/* The service's data, with no plan. */
+	memset(&load, 0, sizeof(load));
+	load.room = strlen(data) + 64U;
+	load.bytes = malloc(load.room);
+	if (load.bytes == NULL)
+		abort();
+	load.length = (size_t)snprintf(load.bytes, load.room, "{\"op\":\"load\",\"data\":%s}", data);
+	server_change(load.bytes);
+	free(load.bytes);
+	server_plan("{\"rules\":[]}");
+	server_reset();
+
+	pid = fork();
+	if (pid == 0) {
+		execl(acct_binary, acct_binary, "-s", world->acct_sock, "-f", world->acct_file, (char *)NULL);
+		_exit(127);
+	}
+	world->acct = pid;
+	for (at = 0; at < 100; at++) {
+		if (stat(world->acct_sock, &status) == 0)
+			break;
+		sleep_ms(20);
+	}
+	world_daemon(world);
+	(void)setenv("HOME", world->home, 1);
+	CHECK(ol_watch_open(kinds, 1U, "test", on_watch_notify, NULL, &world->watch) == 0);
+}
+
+/* Starts mailsync with a stand-in compositor, its log going to the daemon's log file. */
+static void
+world_daemon(
+	struct world *world)
+{
+	char base[64];
+	char host[64];
+	char press[300];
+	pid_t pid;
+	int fd;
+
+	(void)snprintf(press, sizeof(press), "%s/press", run_dir);
+	pid = fork();
+	if (pid == 0) {
+		(void)snprintf(base, sizeof(base), "https://127.0.0.1:%u/v1.0", service_port);
+		(void)snprintf(host, sizeof(host), "127.0.0.1:%u", service_port);
+		(void)setenv("HOME", world->home, 1);
+		(void)setenv("KL_ACCOUNTD_SOCKET", world->acct_sock, 1);
+		(void)setenv("MAIL_TEST_BASE", base, 1);
+		(void)setenv("MAIL_TEST_HOST", host, 1);
+		(void)setenv("MAIL_TEST_CA", ca_file, 1);
+		(void)setenv("MAIL_TEST_NOTES", world->notes, 1);
+		(void)setenv("MAIL_TEST_PRESS", press, 1);
+		if (daemon_stop != NULL)
+			(void)setenv("MAIL_TEST_STOP", daemon_stop, 1);
+		(void)setenv("WAYLAND_DISPLAY", "test", 1);
+		(void)unsetenv("WAYLAND_SOCKET");
+		fd = open(daemon_log, O_WRONLY | O_CREAT | O_APPEND, 0600);
+		if (fd >= 0) {
+			(void)dup2(fd, 1);
+			(void)dup2(fd, 2);
+		}
+		execl(daemon_binary, daemon_binary, (char *)NULL);
+		_exit(127);
+	}
+	world->daemon = pid;
+}
+
+/* Stops mailsync (signal 0: waits for it to stop itself); the milliseconds it took, or -1 after 10 s. */
+static int
+world_stop_daemon(
+	struct world *world,
+	int signal_number)
+{
+	int64_t start;
+	int status;
+	pid_t done;
+
+	if (world->daemon <= 0)
+		return 0;
+	start = mono_ms();
+	if (signal_number != 0)
+		(void)kill(world->daemon, signal_number);
+	for (;;) {
+		done = waitpid(world->daemon, &status, WNOHANG);
+		if (done == world->daemon)
+			break;
+		if (mono_ms() - start >= 10000) {
+			(void)kill(world->daemon, SIGKILL);
+			(void)waitpid(world->daemon, &status, 0);
+			world->daemon = 0;
+			return -1;
+		}
+		sleep_ms(10);
+	}
+	world->daemon = 0;
+	return (int)(mono_ms() - start);
+}
+
+static void
+world_end(
+	struct world *world)
+{
+	if (world->watch != NULL)
+		ol_watch_close(world->watch);
+	CHECK(world_stop_daemon(world, SIGTERM) >= 0);
+	if (world->acct > 0) {
+		(void)kill(world->acct, SIGTERM);
+		(void)waitpid(world->acct, NULL, 0);
+	}
+}
+
+static void
+on_watch_notify(
+	void *context)
+{
+	(void)context;
+}
+
+/* 1 and the account's status when the daemon tells it. */
+static int
+status_of(
+	struct world *world,
+	const char *id,
+	struct ol_status_account *account)
+{
+	struct ol_status status;
+	size_t at;
+
+	(void)ol_watch_get(world->watch, 0U, &status);
+	if (status.running == 0)
+		return 0;
+	for (at = 0U; at < status.count; at++) {
+		if (strcmp(status.accounts[at].id, id) != 0)
+			continue;
+		*account = status.accounts[at];
+		return 1;
+	}
+	return 0;
+}
+
+/* Waits until the account is in the phase, with a time of its last sync. */
+static int
+wait_phase(
+	struct world *world,
+	const char *phase,
+	int timeout_ms)
+{
+	struct ol_status_account account;
+	int64_t end;
+	int found;
+
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		found = status_of(world, ID_A, &account);
+		if (found != 0 && strcmp(account.phase, phase) == 0 && account.last > 0)
+			return 1;
+		if (mono_ms() >= end)
+			return 0;
+		sleep_ms(20);
+	}
+}
+
+/* The records of the account's table under prefix. */
+static size_t
+db_count(
+	const struct world *world,
+	const char *prefix)
+{
+	char path[600];
+	struct ol_db *db;
+	size_t count;
+
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/mail/" ID_A "/data.db", world->home);
+	db = NULL;
+	if (ol_db_open(path, 0U, &db, NULL) != 0)
+		return 0U;
+	count = ol_db_count(db, prefix);
+	ol_db_close(db);
+	return count;
+}
+
+/* Waits until the folder has count messages in the table. */
+static int
+wait_count(
+	const struct world *world,
+	const char *folder_id,
+	size_t count,
+	int timeout_ms)
+{
+	char stream[MB_STREAM_ROOM];
+	char prefix[MB_KEY_ROOM];
+	int64_t end;
+	size_t have;
+
+	CHECK(mb_stream(folder_id, stream) == 0);
+	(void)snprintf(prefix, sizeof(prefix), "i/%s/", stream);
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		have = db_count(world, prefix);
+		if (have == count)
+			return 1;
+		if (mono_ms() >= end) {
+			printf("%zu records, wanted %zu\n", have, count);
+			return 0;
+		}
+		sleep_ms(50);
+	}
+}
+
+static void
+send_sync(
+	struct world *world)
+{
+	uint32_t request;
+
+	(void)ol_watch_send(world->watch, 0U, OL_OP_SYNC, "{\"account\":\"" ID_A "\"}", &request);
+}
+
+/* Reads the notes of the world as they are now. */
+static void
+notes_read(
+	const struct world *world)
+{
+	FILE *file;
+
+	notes.count = 0U;
+	file = fopen(world->notes, "r");
+	if (file == NULL)
+		return;
+	while (notes.count < NOTES_MOST && fgets(notes.lines[notes.count], NOTE_ROOM, file) != NULL) {
+		notes.lines[notes.count][strcspn(notes.lines[notes.count], "\n")] = '\0';
+		notes.count++;
+	}
+	fclose(file);
+}
+
+/* The lines of a kind, "N" or "A". */
+static size_t
+notes_of(
+	const struct world *world,
+	const char *kind)
+{
+	size_t count;
+	size_t at;
+
+	notes_read(world);
+	count = 0U;
+	for (at = 0U; at < notes.count; at++) {
+		if (notes.lines[at][0] == kind[0] && notes.lines[at][1] == '\t')
+			count++;
+	}
+	return count;
+}
+
+/* Waits until there are count lines of a kind. */
+static int
+wait_notes(
+	const struct world *world,
+	const char *kind,
+	size_t count,
+	int timeout_ms)
+{
+	int64_t end;
+	size_t have;
+
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		have = notes_of(world, kind);
+		if (have >= count)
+			break;
+		if (mono_ms() >= end)
+			break;
+		sleep_ms(20);
+	}
+	if (have == count)
+		return 1;
+	printf("%zu lines of %s, wanted %zu\n", have, kind, count);
+	return 0;
+}
+
+/* 1: a line of the notes is exactly these words. */
+static int
+note_is(
+	const struct world *world,
+	const char *kind,
+	const char *one,
+	const char *two,
+	const char *three,
+	const char *four)
+{
+	char line[NOTE_ROOM];
+	size_t at;
+
+	(void)snprintf(line, sizeof(line), "%s\t%s\t%s\t%s\t%s", kind, one, two, three, four);
+	notes_read(world);
+	for (at = 0U; at < notes.count; at++) {
+		if (strcmp(notes.lines[at], line) == 0)
+			return 1;
+	}
+	return 0;
+}
