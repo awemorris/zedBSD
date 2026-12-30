@@ -226,6 +226,7 @@ pv_app_close_document(
 	app->thumbnail_pressed = 0;
 	app->thumbnail_dragging = 0;
 	app->thumbnail_scroll = 0.0;
+	pv_contents_end(app);
 	app->contents = 0;
 	app->contents_scroll = 0.0;
 	app->dirty = 1;
@@ -452,6 +453,7 @@ pv_app_action(
 	case PV_ACTION_THUMBNAILS:
 		/* The sidebar comes or goes; the pages are laid out again around the same page, which it then shows. */
 		app->thumbnails = !app->thumbnails;
+		app->sidebar_asked = 0;
 		app->thumbnail_followed = (size_t)-1;
 		relayout(app);
 		pv_log("THUMBNAILS shown=%d sidebar=%d", app->thumbnails, pv_app_sidebar_width(app));
@@ -2034,6 +2036,7 @@ open_document(
 	app->thumbnail_followed = 0;
 	app->contents = 0;
 	app->contents_scroll = 0.0;
+	pv_contents_start(app);
 	app->width = app->window_width - pv_app_sidebar_width(app);
 	clamp_view(app);
 	app->dirty = 1;
@@ -2074,6 +2077,7 @@ show_contents(
 	switch_height = pv_contents_switch_height(app);
 	if (switch_height == 0)
 		return;
+	app->sidebar_asked = 0;
 
 	/* The other column when the contents are shown, else the contents, the sidebar open. */
 	sidebar = pv_app_sidebar_width(app);

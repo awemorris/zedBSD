@@ -61,6 +61,55 @@ pv_contents_shown(
 }
 
 /*
+ * Opens the sidebar as the document just opened asks to be shown (its
+ * PageMode): its table of contents or its pages' thumbnails.  A sidebar the
+ * user already had open stays theirs.  Called before the pages' width is
+ * worked out.
+ */
+void
+pv_contents_start(
+	struct pv_app *app)
+{
+	unsigned mode;
+	int outline;
+
+	/* What the document asks; a table of contents with no rows asks nothing. */
+	mode = pdf_document_page_mode(app->document.document);
+	if (mode == PDF_PAGE_MODE_OUTLINE) {
+		outline = contents_has_outline(app);
+		if (!outline)
+			mode = PDF_PAGE_MODE_NONE;
+	}
+
+	if (mode == PDF_PAGE_MODE_NONE)
+		return;
+
+	/* A closed sidebar is opened, and remembered as the document's. */
+	if (!app->thumbnails) {
+		app->thumbnails = 1;
+		app->sidebar_asked = 1;
+	}
+
+	if (mode == PDF_PAGE_MODE_OUTLINE)
+		app->contents = 1;
+	pv_log("CONTENTS asked mode=%u sidebar=%d", mode, app->sidebar_asked);
+}
+
+/*
+ * Closes again the sidebar a document opened, before the document goes.
+ */
+void
+pv_contents_end(
+	struct pv_app *app)
+{
+	/* Only a sidebar the user has not touched since. */
+	if (app->sidebar_asked) {
+		app->thumbnails = 0;
+		app->sidebar_asked = 0;
+	}
+}
+
+/*
  * Reports the height of the switch at the sidebar's top, 0 for a document
  * without a table of contents.
  */
