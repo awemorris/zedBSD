@@ -1184,11 +1184,11 @@ layout_from_px(
 	units = px * (float)LAYOUT_UNIT;
 	if (units != units)
 		return 0;
-	limit = (float)INT32_MAX;
+	limit = (float)LAYOUT_LENGTH_MAX;
 	if (units >= limit)
-		return INT32_MAX;
+		return LAYOUT_LENGTH_MAX;
 	if (units <= -limit)
-		return -INT32_MAX;
+		return -LAYOUT_LENGTH_MAX;
 
 	/* Rounds ordinary values away from zero at the half. */
 	if (units < 0)

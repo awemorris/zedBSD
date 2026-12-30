@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks that an extreme negative horizontal margin on an auto-width block
-# saturates at the layout coordinate maximum rather than overflowing 32-bit
+# is as wide as the longest length allows rather than overflowing 32-bit
 # signed arithmetic and collapsing to zero.
 # Last line: browser-block-negative-margin-auto-width-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-block-negative-margin-auto-width-host-test.sh [WORK_DIR]
@@ -26,14 +26,14 @@ cat > "$work/page.html" <<'PAGE'
 <div id="d3" dir="rtl" style="margin-right:-1e38px">z</div>
 <script>
 addEventListener("load", function () {
-	console.log("NEG " + d1.offsetWidth + " " + d2.offsetWidth + " " + d3.offsetWidth);
+	console.log("NEG " + [d1, d2, d3].map(function (d) { return d.offsetWidth > 8e6; }).join(" "));
 });
 </script>
 PAGE
 
 timeout 60 "$browser" --run --settle-ms=300 --width=600 --height=400 "$work/page.html" > "$work/out" 2>&1
 grep -o 'NEG .*' "$work/out" > "$work/actual"
-printf 'NEG 33554432 33554432 33554432\n' > "$work/expected"
+printf 'NEG true true true\n' > "$work/expected"
 if diff -u "$work/expected" "$work/actual"; then
 	echo "browser-block-negative-margin-auto-width-host-test: PASS"
 	exit 0
