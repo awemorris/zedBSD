@@ -44,6 +44,7 @@ static void test_choices(const char *directory);
 static void test_late(const char *directory);
 static void test_quiet(const char *directory);
 static void test_new_account(const char *directory);
+static void test_restart(const char *directory);
 static void test_two(const char *directory);
 static void test_file(const char *directory);
 
@@ -62,6 +63,7 @@ main(
 	test_late(argv[1]);
 	test_quiet(argv[1]);
 	test_new_account(argv[1]);
+	test_restart(argv[1]);
 	test_two(argv[1]);
 	test_file(argv[1]);
 
@@ -345,6 +347,46 @@ test_new_account(
 	say = look(&seen, 1U, NOW + DAY, &what, &which, &changes);
 	CHECK(say == 1);
 	CHECK(what == CS_TROUBLE_LATE);
+}
+
+/* After a restart the daemon knows no success yet; the last one kept counts. */
+static void
+test_restart(
+	const char *directory)
+{
+	struct cs_trouble_seen seen;
+	unsigned what;
+	size_t which;
+	size_t changes;
+	int64_t since;
+	int say;
+
+	file_name(directory, "restart");
+	account_fill(&seen, "a1", "someone@example.org", NOW);
+
+	say = look(&seen, 1U, NOW, &what, &which, &changes);
+	CHECK(say == 0);
+
+	/* Restarted: no success of this run, the last one an hour old. */
+	seen.last = 0;
+	say = look(&seen, 1U, NOW + HOUR, &what, &which, &changes);
+	CHECK(say == 0);
+	since = cs_trouble_since(notified, &seen, NOW + HOUR);
+	CHECK(since == NOW);
+
+	/* A day after that success it is late. */
+	say = look(&seen, 1U, NOW + DAY, &what, &which, &changes);
+	CHECK(say == 1);
+	CHECK(what == CS_TROUBLE_LATE);
+	since = cs_trouble_since(notified, &seen, NOW + DAY);
+	CHECK(since == NOW);
+
+	/* An account never succeeding says the time it is counted from. */
+	file_name(directory, "never");
+	say = look(&seen, 1U, NOW, &what, &which, &changes);
+	CHECK(say == 0);
+	since = cs_trouble_since(notified, &seen, NOW + DAY);
+	CHECK(since == NOW);
 }
 
 /* Changes come before lateness, and one is said at a time. */

@@ -10,9 +10,11 @@
  * (trouble.h).  The file holds one JSON object; each account is a member
  * named by a part of the digest of its id, with the number of waiting
  * changes last told ("choices"), the days the two kinds were last told
- * ("choicesDay", "lateDay"), when the account last came back from being
- * quiet ("awake") and whether it was quiet at the last look ("quiet").
- * Accounts that are no longer seen are left out when the file is written.
+ * ("choicesDay", "lateDay"), the last success ever seen ("last", as the
+ * daemon knows only those since it started), when the account last came back
+ * from being quiet ("awake") and whether it was quiet at the last look
+ * ("quiet").  Accounts that are no longer seen are left out when the file is
+ * written.
  */
 
 #include "userland/desktop/calendarsync/trouble.h"
@@ -43,6 +45,7 @@ struct trouble_record {
 	int64_t choices;	/* the number last told */
 	int64_t choices_day;	/* the day it was told; 0: none */
 	int64_t late_day;	/* the day lateness was told; 0: none */
+	int64_t last;		/* the last success seen; 0: never */
 	int64_t awake;		/* when it last came back from being quiet; 0: never */
 	int quiet;		/* quiet at the last look */
 };
@@ -200,6 +203,50 @@ cs_trouble_said(
 
 	/* Succeeded: recorded. */
 	return 0;
+}
+
+/*
+ * Gives the time an account is behind since: its last success, or the time
+ * it has been counted from when it never succeeded.  now is used for an
+ * account the file does not know.
+ */
+int64_t
+cs_trouble_since(
+	const char *file,
+	const struct cs_trouble_seen *seen,
+	int64_t now)
+{
+	struct trouble_record record;
+	struct mj_value *root;
+	struct mj_value *member;
+	char key[TROUBLE_KEY_SIZE];
+	char *bytes;
+	size_t length;
+	int64_t since;
+
+	/* The account's record. */
+	root = trouble_read(file, &bytes, &length);
+	if (root == NULL) {
+		free(bytes);
+		return now;
+	}
+	trouble_key(seen->id, key);
+	member = ol_json_object(root, key);
+	trouble_record_read(member, &record);
+	mj_free(root);
+	free(bytes);
+
+	/* The later of the two successes, else the time counted from. */
+	since = record.last;
+	if (seen->last > since)
+		since = seen->last;
+	if (since == 0)
+		since = record.awake;
+	if (since == 0)
+		since = now;
+
+	/* Succeeded: the time. */
+	return since;
 }
 
 /*
@@ -404,6 +451,9 @@ trouble_record_read(
 	error = ol_json_integer(record, "lateDay", &out->late_day);
 	if (error != 0)
 		out->late_day = 0;
+	error = ol_json_integer(record, "last", &out->last);
+	if (error != 0)
+		out->last = 0;
 	error = ol_json_integer(record, "awake", &out->awake);
 	if (error != 0)
 		out->awake = 0;
@@ -442,6 +492,8 @@ trouble_record_put(
 	if (error == 0)
 		error = ol_json_set_integer(member, "lateDay", record->late_day);
 	if (error == 0)
+		error = ol_json_set_integer(member, "last", record->last);
+	if (error == 0)
 		error = ol_json_set_integer(member, "awake", record->awake);
 	if (error == 0)
 		error = ol_json_set_boolean(member, "quiet", record->quiet);
@@ -468,6 +520,8 @@ trouble_record_look(
 	if (known != 0 && record->quiet != 0 && seen->quiet == 0)
 		record->awake = now;
 	record->quiet = seen->quiet;
+	if (seen->last > record->last)
+		record->last = seen->last;
 
 	/* A number that went down is remembered, so that a rise is news; none waiting is forgotten. */
 	if ((int64_t)seen->choices < record->choices)
@@ -476,7 +530,7 @@ trouble_record_look(
 		record->choices_day = 0;
 
 	/* A success within the day ends the lateness. */
-	if (seen->last > 0 && now - seen->last < TROUBLE_LATE_SECONDS)
+	if (record->last > 0 && now - record->last < TROUBLE_LATE_SECONDS)
 		record->late_day = 0;
 }
 
@@ -494,6 +548,8 @@ trouble_late(
 
 	/* The later of the last success and the time it came back. */
 	since = seen->last;
+	if (record->last > since)
+		since = record->last;
 	if (record->awake > since)
 		since = record->awake;
 

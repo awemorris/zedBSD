@@ -33,5 +33,6 @@ struct cs_trouble_seen {		/* one account at one look */
 /* What is to be said now, and the record of what was said (kept in the file "notified", one JSON object). */
 int cs_trouble_look(const char *file, const struct cs_trouble_seen *seen, size_t count, int64_t now, unsigned *what, size_t *which, size_t *changes);	/* 1: say it; CS_TROUBLE_CHOICES or CS_TROUBLE_LATE */
 int cs_trouble_said(const char *file, const struct cs_trouble_seen *seen, unsigned what, int64_t now);
+int64_t cs_trouble_since(const char *file, const struct cs_trouble_seen *seen, int64_t now);	/* the day to say an account is behind from */
 
 #endif
