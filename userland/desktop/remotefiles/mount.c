@@ -121,6 +121,7 @@ rf_mount_place_make(
 	if (error != 0)
 		return error;
 
+	/* Builds the path of the folder of the servers. */
 	written = snprintf(above, sizeof(above), "%s/%s", home, RF_MOUNT_FOLDER);
 	if (written < 0 || (size_t)written >= sizeof(above))
 		return ENAMETOOLONG;
@@ -130,20 +131,28 @@ rf_mount_place_make(
 	if (result != 0) {
 		if (errno != ENOENT)
 			return errno;
+
+		/* Makes it when it is not there. */
 		result = mkdir(above, 0700);
 		if (result != 0 && errno != EEXIST)
 			return errno;
+
+		/* Reads it again, made by us or by another. */
 		result = lstat(above, &status);
 		if (result != 0)
 			return errno;
 	}
+
+	/* Anything but a directory is in the way. */
 	if (!S_ISDIR(status.st_mode))
 		return EEXIST;
 
+	/* Builds the mount's path. */
 	written = snprintf(path, size, "%s/%s", above, name);
 	if (written < 0 || (size_t)written >= size)
 		return ENAMETOOLONG;
 
+	/* Makes it usable. */
 	error = mount_place_try(path, above, kept);
 	if (error != 0)
 		return error;
@@ -161,6 +170,7 @@ rf_mount_place_remove(
 {
 	int result;
 
+	/* Removes only an empty directory. */
 	result = rmdir(path);
 	if (result != 0)
 		return errno;
@@ -189,10 +199,12 @@ rf_mount_open(
 	if (error != 0)
 		return error;
 
+	/* Makes the mount. */
 	made = calloc(1, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
 
+	/* Keeps what the caller gave. */
 	made->server = options->server;
 	made->gone = options->gone;
 	made->context = options->context;
@@ -202,6 +214,8 @@ rf_mount_open(
 		free(made);
 		return ENAMETOOLONG;
 	}
+
+	/* Keeps the directory of the list files. */
 	written = snprintf(made->lists, sizeof(made->lists), "%s", options->lists);
 	if (written < 0 || (size_t)written >= sizeof(made->lists)) {
 		free(made);
@@ -216,6 +230,7 @@ rf_mount_open(
 		return error;
 	}
 
+	/* Starts the workers. */
 	error = rf_work_open(MOUNT_WORKERS, MOUNT_NAME_WORKERS, &made->work);
 	if (error != 0) {
 		(void)close(made->stop_pipe[0]);
@@ -238,6 +253,7 @@ rf_mount_open(
 		return error;
 	}
 
+	/* Mounts and starts receiving. */
 	error = mount_start(made, options->wait_seconds);
 	if (error != 0) {
 		/* Nothing was asked of the folders, so they close with the server left alone. */
@@ -289,6 +305,7 @@ mount_lookup(
 	struct mount_request *request;
 	uint64_t number;
 
+	/* Keeps the call for the answer. */
 	mount = context;
 	request = mount_request(mount, call);
 	if (request == NULL)
@@ -312,6 +329,7 @@ mount_getattr(
 	struct mount_request *request;
 	uint64_t number;
 
+	/* Keeps the call for the answer. */
 	mount = context;
 	request = mount_request(mount, call);
 	if (request == NULL)
@@ -335,6 +353,7 @@ mount_opendir(
 	struct mount_request *request;
 	uint64_t number;
 
+	/* Keeps the call for the answer. */
 	mount = context;
 	request = mount_request(mount, call);
 	if (request == NULL)
@@ -355,6 +374,7 @@ mount_request(
 {
 	struct mount_request *request;
 
+	/* Makes the request. */
 	request = malloc(sizeof(*request));
 	if (request == NULL)
 		return NULL;
@@ -376,6 +396,7 @@ mount_looked(
 	struct mount_request *request;
 	struct userfs_attr attr;
 
+	/* An error is answered at once. */
 	request = context;
 	if (error != 0) {
 		(void)userfs_answer_error(request->call, error);
@@ -402,6 +423,7 @@ mount_listed(
 	uint32_t type;
 	size_t index;
 
+	/* Makes the list file. */
 	request = context;
 	list = NULL;
 	if (error == 0) {
@@ -410,19 +432,25 @@ mount_listed(
 			error = EIO;
 	}
 
+	/* Writes every name into it. */
 	for (index = 0; error == 0 && index < count; index++) {
 		type = S_IFREG;
 		if (names[index].kind == RF_KIND_FOLDER)
 			type = S_IFDIR;
+
+		/* Adds the name with the kernel's number. */
 		number = mount_kernel_number(request->mount, names[index].number);
 		error = userfs_list_add(list, number, type, names[index].name);
 		if (error != 0)
 			error = EIO;
 	}
 
+	/* A list that could not be made is answered with why. */
 	if (error != 0) {
 		if (list != NULL)
 			userfs_list_end(list);
+
+		/* Answers why. */
 		(void)userfs_answer_error(request->call, error);
 		free(request);
 		return;
@@ -440,6 +468,7 @@ mount_folder_number(
 {
 	uint64_t top;
 
+	/* Only the top's number differs. */
 	if (node != USERFS_ROOT_NODE)
 		return node;
 
@@ -457,6 +486,7 @@ mount_kernel_number(
 {
 	uint64_t top;
 
+	/* Only the top's number differs. */
 	top = rf_folders_top(mount->folders);
 	if (number == top)
 		return USERFS_ROOT_NODE;
@@ -489,6 +519,8 @@ mount_attributes(
 	size = info->size;
 	if (size > (uint64_t)INT64_MAX)
 		size = (uint64_t)INT64_MAX;
+
+	/* Counts the blocks the size takes. */
 	attr->size = size;
 	attr->blocks = size / 512 + (size % 512 != 0);
 
@@ -502,6 +534,7 @@ mount_attributes(
 		mode = 0644;
 	}
 
+	/* Says what kind it is. */
 	attr->nlink = 1;
 	attr->mode = S_IFREG | mode;
 	if (info->kind == RF_KIND_FOLDER) {
@@ -513,12 +546,18 @@ mount_attributes(
 	modified = &never;
 	if ((info->known & RF_INFO_MODIFIED) != 0)
 		modified = &info->modified;
+
+	/* The change time, else the modification's. */
 	changed = modified;
 	if ((info->known & RF_INFO_CHANGED) != 0)
 		changed = &info->changed;
+
+	/* The access time, else the modification's. */
 	accessed = modified;
 	if ((info->known & RF_INFO_ACCESSED) != 0)
 		accessed = &info->accessed;
+
+	/* Writes the three times. */
 	mount_time(modified, &attr->mtime, &attr->mtime_nsec);
 	mount_time(changed, &attr->ctime, &attr->ctime_nsec);
 	mount_time(accessed, &attr->atime, &attr->atime_nsec);
@@ -533,11 +572,16 @@ mount_time(
 {
 	long nsec;
 
+	/* Keeps the nanoseconds in range. */
 	nsec = from->tv_nsec;
 	if (nsec < 0)
 		nsec = 0;
+
+	/* The kernel refuses a second or more. */
 	if (nsec > 999999999L)
 		nsec = 999999999L;
+
+	/* Writes them. */
 	*seconds = (int64_t)from->tv_sec;
 	*nanoseconds = (uint32_t)nsec;
 }
@@ -552,11 +596,14 @@ mount_name(
 {
 	size_t index;
 
+	/* Makes the name, then replaces the bytes the kernel refuses. */
 	(void)snprintf(name, size, "%s:%s", scheme, host);
 	for (index = 0; name[index] != '\0'; index++) {
 		if (name[index] < 0x21 || name[index] > 0x7e)
 			name[index] = '_';
 	}
+
+	/* A name may not begin with '/'. */
 	if (name[0] == '/')
 		name[0] = '_';
 }
@@ -573,6 +620,7 @@ mount_start(
 	unsigned index;
 	int error;
 
+	/* Mounts on the directory. */
 	memset(&options, 0, sizeof(options));
 	options.directory = mount->directory;
 	options.name = mount->name;
@@ -587,12 +635,15 @@ mount_start(
 	flags = fcntl(descriptor, F_GETFL);
 	if (flags >= 0)
 		flags = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK);
+
+	/* Without that flag a thread could block for ever. */
 	if (flags < 0) {
 		error = errno;
 		userfs_session_close(mount->session);
 		return error;
 	}
 
+	/* Starts the threads. */
 	for (index = 0; index < MOUNT_RECEIVERS; index++) {
 		error = pthread_create(&mount->receivers[index], NULL, mount_receive, mount);
 		if (error != 0) {
@@ -623,8 +674,11 @@ mount_stop_receivers(
 		written = write(mount->stop_pipe[1], &byte, 1);
 	} while (written < 0 && errno == EINTR);
 
+	/* Waits for them. */
 	for (index = 0; index < mount->receiving; index++)
 		(void)pthread_join(mount->receivers[index], NULL);
+
+	/* No thread receives now. */
 	mount->receiving = 0;
 }
 
@@ -645,14 +699,19 @@ mount_receive(
 	polled[1].fd = mount->stop_pipe[0];
 	polled[1].events = POLLIN;
 
+	/* Takes requests until told to end. */
 	for (;;) {
 		polled[0].revents = 0;
 		polled[1].revents = 0;
 		ready = poll(polled, 2U, -1);
 		if (ready < 0 && errno == EINTR)
 			continue;
+
+		/* Told to end, or the poll failed. */
 		if (ready < 0 || polled[1].revents != 0)
 			break;
+
+		/* Nothing from the kernel. */
 		if (polled[0].revents == 0)
 			continue;
 
@@ -666,6 +725,8 @@ mount_receive(
 			told = atomic_exchange(&mount->gone_told, 1);
 			if (told == 0 && mount->gone != NULL)
 				mount->gone(mount->context);
+
+			/* Nothing more will come. */
 			break;
 		}
 
@@ -673,6 +734,7 @@ mount_receive(
 		(void)poll(&polled[1], 1U, MOUNT_RETRY_MS);
 	}
 
+	/* Succeeded: the thread ends. */
 	return NULL;
 }
 
@@ -695,6 +757,8 @@ mount_place_try(
 		result = mkdir(path, 0500);
 		if (result != 0)
 			return errno;
+
+		/* Succeeded: made. */
 		return 0;
 	}
 
@@ -702,8 +766,12 @@ mount_place_try(
 	if (result != 0) {
 		if (kept != 0)
 			return 0;
+
+		/* Not the daemon's to take over. */
 		return EEXIST;
 	}
+
+	/* Anything but a directory is in the way. */
 	if (!S_ISDIR(status.st_mode))
 		return EEXIST;
 
@@ -711,9 +779,13 @@ mount_place_try(
 	result = stat(above, &parent);
 	if (result != 0)
 		return errno;
+
+	/* A mount is on it: the daemon's own is taken over. */
 	if (status.st_dev != parent.st_dev) {
 		if (kept != 0)
 			return 0;
+
+		/* Somebody else's mount. */
 		return EEXIST;
 	}
 
@@ -721,6 +793,8 @@ mount_place_try(
 	error = mount_directory_empty(path, &empty);
 	if (error != 0)
 		return error;
+
+	/* A directory with anything in it is left alone. */
 	if (empty == 0)
 		return EEXIST;
 
@@ -740,26 +814,37 @@ mount_directory_empty(
 	int dot_dot;
 	int error;
 
+	/* Reads the directory's entries. */
 	*empty = 0;
 	directory = opendir(path);
 	if (directory == NULL)
 		return errno;
+
+	/* Stops at the first entry other than the two every directory has. */
 	for (;;) {
 		errno = 0;
 		entry = readdir(directory);
 		if (entry == NULL)
 			break;
+
+		/* Passes over the directory itself and its parent. */
 		dot = strcmp(entry->d_name, ".");
 		dot_dot = strcmp(entry->d_name, "..");
 		if (dot != 0 && dot_dot != 0)
 			break;
 	}
+
+	/* Tells an end from a failure. */
 	error = errno;
 	(void)closedir(directory);
 	if (entry != NULL)
 		return 0;
+
+	/* A failure to read is not emptiness. */
 	if (error != 0)
 		return error;
+
+	/* Says so. */
 	*empty = 1;
 
 	/* Succeeded: nothing is in it. */

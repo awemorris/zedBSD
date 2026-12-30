@@ -280,6 +280,7 @@ rf_folders_open(
 	if (made == NULL)
 		return ENOMEM;
 
+	/* Keeps the options and makes the tree the facts hang on. */
 	made->options = *options;
 	error = rf_tree_open(options->boot_seconds, options->most, folders_release, &made->tree);
 	if (error != 0) {
@@ -416,6 +417,7 @@ rf_folders_look(
 		return;
 	}
 
+	/* Makes who waits for the answer. */
 	waiter = folders_waiter(folders, FOLDERS_WAITER_LOOK, folder, folders->options.look_ms, context);
 	if (waiter == NULL) {
 		done(context, EIO, NULL);
@@ -439,6 +441,7 @@ rf_folders_attr(
 {
 	struct rf_waiter *waiter;
 
+	/* Makes who waits for the answer. */
 	waiter = folders_waiter(folders, FOLDERS_WAITER_ATTR, number, folders->options.look_ms, context);
 	if (waiter == NULL) {
 		done(context, EIO, NULL);
@@ -461,6 +464,7 @@ rf_folders_list(
 {
 	struct rf_waiter *waiter;
 
+	/* Makes who waits for the answer. */
 	waiter = folders_waiter(folders, FOLDERS_WAITER_LIST, number, folders->options.list_ms, context);
 	if (waiter == NULL) {
 		done(context, EIO, NULL, 0);
@@ -597,6 +601,7 @@ folders_facts(
 	if (node->data != NULL)
 		return node->data;
 
+	/* Makes them empty. */
 	facts = calloc(1, sizeof(*facts));
 	if (facts == NULL)
 		return NULL;
@@ -623,8 +628,12 @@ folders_set_names(
 			facts->list_previous->list_next = facts->list_next;
 		else
 			folders->lists = facts->list_next;
+
+		/* The facts after it point back past it. */
 		if (facts->list_next != NULL)
 			facts->list_next->list_previous = facts->list_previous;
+
+		/* It is on no list now. */
 		facts->list_next = NULL;
 		facts->list_previous = NULL;
 	}
@@ -633,10 +642,13 @@ folders_set_names(
 	if (names == NULL)
 		return;
 
+	/* Puts the facts at the head of the list of lists. */
 	facts->names = names;
 	facts->list_next = folders->lists;
 	if (folders->lists != NULL)
 		folders->lists->list_previous = facts;
+
+	/* The new head is these. */
 	folders->lists = facts;
 }
 
@@ -650,6 +662,7 @@ folders_node(
 	struct rf_node *top;
 	int error;
 
+	/* Finds the node the number was given to. */
 	error = rf_tree_find(folders->tree, number, &node);
 	if (error != 0)
 		return NULL;
@@ -670,6 +683,7 @@ folders_expire_folder(
 {
 	struct rf_facts *facts;
 
+	/* Only a folder with a list has something to expire. */
 	facts = folder->data;
 	if (facts == NULL || facts->names == NULL)
 		return;
@@ -692,6 +706,8 @@ folders_note_link(
 		facts = node->data;
 		if (facts != NULL)
 			facts->link = 0;
+
+		/* The link is noted, or goes unnoted. */
 		return;
 	}
 
@@ -734,6 +750,8 @@ folders_cache(
 	own = NULL;
 	if (child != NULL)
 		own = child->data;
+
+	/* The node's own word counts when it is newer than the list, or there is no list. */
 	newer = 0;
 	if (own != NULL && own->told != 0) {
 		if (names == NULL || own->began_ms >= names->began_ms)
@@ -744,6 +762,8 @@ folders_cache(
 	if (newer != 0) {
 		if (any == 0 && now_ms >= own->until_ms)
 			return FOLDERS_MISS;
+
+		/* Hands over what was told of the node itself. */
 		memset(found, 0, sizeof(*found));
 		found->info = own->info;
 		found->link = own->link;
@@ -778,6 +798,7 @@ folders_show(
 	struct rf_node *node;
 	int error;
 
+	/* Gives the name its node. */
 	error = rf_tree_add(folders->tree, folder, name, found->info.kind, &node);
 	if (error != 0)
 		return EIO;
@@ -813,6 +834,7 @@ folders_request(
 	int differ;
 	int error;
 
+	/* A halted mount answers only ECANCELED. */
 	if (folders->halted != 0) {
 		waiter->error = ECANCELED;
 		return 1;
@@ -828,9 +850,12 @@ folders_request(
 				return 1;
 			}
 
+			/* Turns the question into one about the node above. */
 			node = folder;
 			if (folder->parent != NULL)
 				node = folder->parent;
+
+			/* From here it is a question about a node. */
 			waiter->kind = FOLDERS_WAITER_ATTR;
 			waiter->number = node->number;
 		}
@@ -855,6 +880,8 @@ folders_request(
 		name_max = RF_NAME_MOST;
 		if (error == 0)
 			name_max = abilities.name_max;
+
+		/* Refuses what the server could not have. */
 		error = rf_name_check(waiter->name, name_max);
 		if (error != 0) {
 			waiter->error = error;
@@ -869,6 +896,7 @@ folders_request(
 		return 1;
 	}
 
+	/* A list is answered its own way. */
 	if (waiter->kind == FOLDERS_WAITER_LIST) {
 		error = folders_request_list(folders, waiter, node, connected);
 		return error;
@@ -885,12 +913,14 @@ folders_request(
 			return 1;
 		}
 
+		/* Asks the server for the top's attributes. */
 		error = folders_ask(folders, FOLDERS_ASK_LOOK, 0, "", waiter);
 		if (error != 0) {
 			waiter->error = error;
 			return 1;
 		}
 
+		/* The question will answer. */
 		return 0;
 	}
 
@@ -905,26 +935,35 @@ folders_request(
 	known = FOLDERS_MISS;
 	if (connected != 0)
 		known = folders_cache(folders, folder, waiter->name, now_ms, 0, &found);
+
+	/* A link its list did not follow must be looked at. */
 	if (known == FOLDERS_HIT && found.known == 0)
 		known = FOLDERS_MISS;
 
+	/* A fresh list without the name answers that it is not there. */
 	if (known == FOLDERS_ABSENT) {
 		waiter->error = ENOENT;
 		if (waiter->kind == FOLDERS_WAITER_ATTR)
 			waiter->error = ESTALE;
+
+		/* Answered without asking. */
 		return 1;
 	}
 
+	/* The cache answers what it has. */
 	if (known == FOLDERS_HIT) {
 		if (waiter->kind == FOLDERS_WAITER_ATTR) {
 			waiter->error = 0;
 			if (found.info.kind != node->kind)
 				waiter->error = ESTALE;
+
+			/* Answers with what was known. */
 			waiter->shown.number = node->number;
 			waiter->shown.info = found.info;
 			return 1;
 		}
 
+		/* Gives the name its number and answers. */
 		waiter->error = folders_show(folders, folder, waiter->name, &found, &waiter->shown);
 		rf_tree_settle(folders->tree);
 		return 1;
@@ -936,6 +975,7 @@ folders_request(
 	if (error == 0 && (abilities.can & RF_CAN_FOLD) != 0)
 		asking = FOLDERS_ASK_LIST;
 
+	/* Asks the server. */
 	error = folders_ask(folders, asking, folder->number, waiter->name, waiter);
 	if (error != 0) {
 		waiter->error = error;
@@ -969,6 +1009,7 @@ folders_request_list(
 			return 1;
 		}
 
+		/* Hands the held list to a worker. */
 		answering->job.run = folders_answering_run;
 		answering->job.lane = RF_LANE_BULK;
 		answering->folders = folders;
@@ -984,9 +1025,11 @@ folders_request_list(
 			return 1;
 		}
 
+		/* The worker answers. */
 		return 0;
 	}
 
+	/* Asks for a new list. */
 	error = folders_ask(folders, FOLDERS_ASK_LIST, folder->number, "", waiter);
 	if (error != 0) {
 		waiter->error = error;
@@ -1014,8 +1057,12 @@ folders_ask(
 	for (asking = folders->askings; asking != NULL; asking = asking->next) {
 		if (asking->kind != kind || asking->folder != folder)
 			continue;
+
+		/* Any list of the folder is this question. */
 		if (kind == FOLDERS_ASK_LIST)
 			break;
+
+		/* A look is the same when it is about the same name. */
 		differ = strcmp(asking->name, name);
 		if (differ == 0)
 			break;
@@ -1027,15 +1074,20 @@ folders_ask(
 		if (asking == NULL)
 			return EIO;
 
+		/* Fills the new question. */
 		asking->job.run = folders_ask_run;
 		asking->job.lane = RF_LANE_NAME;
 		if (kind == FOLDERS_ASK_LIST)
 			asking->job.lane = RF_LANE_BULK;
+
+		/* Says whom it is about. */
 		asking->folders = folders;
 		asking->kind = kind;
 		asking->folder = folder;
 		if (kind == FOLDERS_ASK_LOOK)
 			(void)snprintf(asking->name, sizeof(asking->name), "%s", name);
+
+		/* Hands it to a worker. */
 		error = rf_work_add(folders->options.work, &asking->job);
 		if (error != 0) {
 			free(asking);
@@ -1079,6 +1131,7 @@ folders_again(
 	if (waiter->kind == FOLDERS_WAITER_ATTR)
 		gone = ESTALE;
 
+	/* Finds what the waiter is about. */
 	node = folders_node(folders, waiter->number);
 	if (node == NULL) {
 		waiter->error = ESTALE;
@@ -1093,15 +1146,19 @@ folders_again(
 			return 1;
 		}
 
+		/* Answers with the top's attributes. */
 		waiter->shown.number = node->number;
 		waiter->shown.info = facts->info;
 		waiter->error = 0;
 		return 1;
 	}
 
+	/* Finds what the cache says of the name, now that the answer is in it. */
 	folder = node;
 	if (waiter->kind == FOLDERS_WAITER_ATTR)
 		folder = node->parent;
+
+	/* Any age is good: the answer just came in. */
 	now_ms = folders_now_ms();
 	known = folders_cache(folders, folder, waiter->name, now_ms, 1, &found);
 	if (known != FOLDERS_HIT) {
@@ -1117,13 +1174,17 @@ folders_again(
 			return 1;
 		}
 
+		/* The new question answers. */
 		return 0;
 	}
 
+	/* Answers a node's attributes. */
 	if (waiter->kind == FOLDERS_WAITER_ATTR) {
 		waiter->error = 0;
 		if (found.info.kind != node->kind)
 			waiter->error = ESTALE;
+
+		/* Answers with what was known. */
 		waiter->shown.number = node->number;
 		waiter->shown.info = found.info;
 		return 1;
@@ -1143,6 +1204,7 @@ folders_answer(
 	struct rf_waiter *waiter;
 	struct rf_waiter *next;
 
+	/* Answers each in turn and lets go of it. */
 	for (waiter = waiters; waiter != NULL; waiter = next) {
 		next = waiter->next;
 		if (waiter->kind == FOLDERS_WAITER_LIST)
@@ -1151,6 +1213,8 @@ folders_answer(
 			waiter->looked(waiter->context, waiter->error, NULL);
 		else
 			waiter->looked(waiter->context, 0, &waiter->shown);
+
+		/* The waiter is done with. */
 		free(waiter);
 	}
 }
@@ -1190,6 +1254,7 @@ folders_waiter(
 
 	(void)folders;
 
+	/* Makes an empty waiter. */
 	waiter = calloc(1, sizeof(*waiter));
 	if (waiter == NULL)
 		return NULL;
@@ -1239,6 +1304,7 @@ folders_ask_run(
 
 	(void)pthread_mutex_lock(&folders->lock);
 
+	/* Finds out whether there is anything to ask. */
 	halted = folders->halted;
 	if (halted != 0) {
 		result.error = ECANCELED;
@@ -1272,6 +1338,7 @@ folders_ask_run(
 
 		(void)pthread_mutex_lock(&folders->lock);
 
+		/* Lets go of the list reused by the last round. */
 		if (old != NULL) {
 			folders_names_release(old);
 			old = NULL;
@@ -1281,20 +1348,25 @@ folders_ask_run(
 		if (result.error != 0 || asking->folder == 0)
 			break;
 
+		/* Stops when the folder is still where the question was. */
 		moved = folders_moved(folders, asking, path);
 		if (moved == 0)
 			break;
 
+		/* Throws away a list of the folder that moved. */
 		if (result.names != NULL) {
 			folders_names_release(result.names);
 			result.names = NULL;
 		}
+
+		/* Gives up on a folder that keeps moving. */
 		if (attempt == FOLDERS_TRIES - 1) {
 			result.error = EIO;
 			result.ours = 1;
 		}
 	}
 
+	/* Lets go of the list held for reuse. */
 	if (old != NULL)
 		folders_names_release(old);
 
@@ -1315,6 +1387,8 @@ folders_ask_run(
 		facts = NULL;
 		if (folder != NULL)
 			facts = folder->data;
+
+		/* Holds the new list while its waiters are answered. */
 		if (facts != NULL && facts->names != NULL) {
 			names = facts->names;
 			names->holders++;
@@ -1333,6 +1407,8 @@ folders_ask_run(
 			/* A node whose name is gone is stale, and so is a folder that could not be listed. */
 			if (waiter->kind == FOLDERS_WAITER_ATTR && result.error == ENOENT)
 				waiter->error = ESTALE;
+
+			/* A folder that could not be listed is gone. */
 			if (waiter->kind == FOLDERS_WAITER_LIST && (result.error == ENOENT || result.error == ENOTDIR))
 				waiter->error = ESTALE;
 		} else if (waiter->kind == FOLDERS_WAITER_LIST) {
@@ -1347,16 +1423,20 @@ folders_ask_run(
 			settled = folders_again(folders, waiter);
 		}
 
+		/* Keeps the settled one for answering. */
 		if (settled != 0) {
 			waiter->next = answers;
 			answers = waiter;
 		}
 	}
+
+	/* The question has no waiters left. */
 	asking->waiters = NULL;
 	rf_tree_settle(folders->tree);
 
 	(void)pthread_mutex_unlock(&folders->lock);
 
+	/* Answers without the lock. */
 	folders_answer(answers);
 	if (names != NULL)
 		folders_answer_list(folders, asking->folder, names, lists);
@@ -1398,6 +1478,7 @@ folders_answer_list(
 	int error;
 	int added;
 
+	/* Makes room for the names with their numbers. */
 	shown = NULL;
 	error = 0;
 	if (names->count != 0 && waiters != NULL) {
@@ -1412,10 +1493,16 @@ folders_answer_list(
 	folder = folders_node(folders, number);
 	if (folder == NULL && error == 0)
 		error = ESTALE;
+
+	/* A halted mount answers only ECANCELED. */
 	if (folders->halted != 0)
 		error = ECANCELED;
+
+	/* Keeps the folder from being let go of between chunks. */
 	if (folder != NULL)
 		folder->uses++;
+
+	/* Gives each name its node. */
 	for (index = 0; error == 0 && waiters != NULL && index < names->count; index++) {
 		entry = &names->entries[index];
 
@@ -1423,12 +1510,16 @@ folders_answer_list(
 		node = NULL;
 		if (entry->known == 0)
 			node = rf_tree_child(folders->tree, folder, entry->name);
+
+		/* A new name, or a known one, gets its node. */
 		if (node == NULL) {
 			added = rf_tree_add(folders->tree, folder, entry->name, entry->info.kind, &node);
 			if (added != 0) {
 				error = EIO;
 				if (added == ENOENT)
 					error = ESTALE;
+
+				/* The list cannot be answered. */
 				break;
 			}
 		}
@@ -1438,6 +1529,7 @@ folders_answer_list(
 		shown[index].kind = node->kind;
 		shown[index].name = entry->name;
 
+		/* Lets others in between chunks. */
 		if ((index + 1) % FOLDERS_ADD_CHUNK == 0) {
 			(void)pthread_mutex_unlock(&folders->lock);
 			(void)pthread_mutex_lock(&folders->lock);
@@ -1445,8 +1537,12 @@ folders_answer_list(
 				error = ECANCELED;
 		}
 	}
+
+	/* Lets the folder be let go of again. */
 	if (folder != NULL)
 		folder->uses--;
+
+	/* Lets go of what is beyond the limit. */
 	rf_tree_settle(folders->tree);
 
 	(void)pthread_mutex_unlock(&folders->lock);
@@ -1458,8 +1554,12 @@ folders_answer_list(
 			waiter->listed(waiter->context, error, NULL, 0);
 		else
 			waiter->listed(waiter->context, 0, shown, names->count);
+
+		/* The waiter is done with. */
 		free(waiter);
 	}
+
+	/* The numbers are with the kernel now. */
 	free(shown);
 
 	(void)pthread_mutex_lock(&folders->lock);
@@ -1483,10 +1583,12 @@ folders_moved(
 	int differ;
 	int error;
 
+	/* A folder let go of has moved. */
 	folder = folders_node(folders, asking->folder);
 	if (folder == NULL)
 		return 1;
 
+	/* Makes the folder's path again. */
 	error = rf_tree_path(folders->tree, folder, above, sizeof(above));
 	if (error != 0)
 		return 1;
@@ -1497,9 +1599,12 @@ folders_moved(
 		error = rf_path_join(above, asking->name, again, sizeof(again));
 		if (error != 0)
 			return 1;
+
+		/* The question is about the name in the folder. */
 		now = again;
 	}
 
+	/* Compares with the path asked about. */
 	differ = strcmp(now, path);
 	if (differ != 0)
 		return 1;
@@ -1533,10 +1638,12 @@ folders_prepare(
 	if (asking->folder == 0)
 		return 0;
 
+	/* Finds the folder asked about. */
 	folder = folders_node(folders, asking->folder);
 	if (folder == NULL)
 		return ESTALE;
 
+	/* Builds its path. */
 	error = rf_tree_path(folders->tree, folder, above, sizeof(above));
 	if (error != 0)
 		return ENAMETOOLONG;
@@ -1577,6 +1684,7 @@ folders_make_chain(
 	const struct rf_entry *entry;
 	const struct rf_info *info;
 
+	/* Walks from the folder to the top. */
 	top = rf_tree_top(folders->tree);
 	for (node = folder; node != NULL; node = node->parent) {
 		/* What was told of the folder itself, else what its folder's list said. */
@@ -1584,6 +1692,8 @@ folders_make_chain(
 		facts = node->data;
 		if (facts != NULL && facts->link != 0)
 			chain->links++;
+
+		/* The node's own word, when it has one. */
 		if (facts != NULL && facts->told != 0) {
 			info = &facts->info;
 		} else if (node != top && node->parent != NULL) {
@@ -1591,12 +1701,17 @@ folders_make_chain(
 			entry = NULL;
 			if (above != NULL && above->names != NULL)
 				entry = folders_names_find(above->names, node->name);
+
+			/* Only a followed name tells its identity. */
 			if (entry != NULL && entry->known != 0)
 				info = &entry->info;
 		}
 
+		/* Only identities the server told are compared. */
 		if (info == NULL || (info->known & RF_INFO_ID) == 0)
 			continue;
+
+		/* Keeps the identity while there is room. */
 		if (chain->count < FOLDERS_IDS_MOST) {
 			chain->ids[chain->count] = info->id;
 			chain->count++;
@@ -1651,11 +1766,14 @@ folders_call(
 
 		(void)pthread_mutex_unlock(&folders->lock);
 
+		/* Makes the call. */
 		began_ms = folders_now_ms();
 		if (asking->kind == FOLDERS_ASK_LOOK)
 			error = folders_look_backend(&turn, backend, path, chain, result);
 		else
 			error = folders_list_backend(asking, &turn, path, chain, old, began_ms, result);
+
+		/* Tells the keeper how the call went. */
 		rf_server_leave(server, &turn, error);
 		result->error = error;
 		if (error != ENOTCONN)
@@ -1682,18 +1800,24 @@ folders_look_backend(
 	follow = 0;
 	if (path[0] == '\0')
 		follow = 1;
+
+	/* The name is no link until it turns out to be one. */
 	result->link = 0;
 	error = backend->look(turn->object, &turn->call, path, follow, &own);
 	if (error != 0)
 		return error;
 
+	/* The top is what it leads to and must be a folder. */
 	if (path[0] == '\0') {
 		if (own.kind != RF_KIND_FOLDER)
 			return EIO;
+
+		/* Succeeded: the top is a folder. */
 		result->info = own;
 		return 0;
 	}
 
+	/* Shows a link as what it leads to. */
 	if (own.kind == RF_KIND_LINK) {
 		deadline_ms = folders_now_ms() + FOLDERS_LINK_MS;
 		error = folders_follow(turn, backend, path, &own, chain, deadline_ms, &result->info, &known);
@@ -1703,6 +1827,8 @@ folders_look_backend(
 		/* A look needs the attributes, so a link too slow to follow is too slow. */
 		if (known == 0)
 			return ETIMEDOUT;
+
+		/* Succeeded: what the link leads to. */
 		result->link = 1;
 		return 0;
 	}
@@ -1741,6 +1867,7 @@ folders_list_backend(
 	int differ;
 	int error;
 
+	/* Asks the server for the longest name it allows. */
 	server = asking->folders->options.server;
 	backend = rf_server_backend(server);
 	memset(&collect, 0, sizeof(collect));
@@ -1755,6 +1882,8 @@ folders_list_backend(
 	error = backend->list(turn->object, &turn->call, path, folders_each, &collect);
 	if (collect.skipped != 0)
 		(void)fprintf(stderr, "remotefiles: %lu names cannot be shown\n", (unsigned long)collect.skipped);
+
+	/* A failed list keeps nothing. */
 	if (error != 0) {
 		free(collect.entries);
 		free(collect.text);
@@ -1774,14 +1903,19 @@ folders_list_backend(
 		error = folders_resolve_entry(turn, backend, path, entry, chain, old, began_ms, deadline_ms);
 		if (error == ENOENT)
 			continue;
+
+		/* A connection or a server that failed fails the list. */
 		if (error != 0) {
 			free(collect.entries);
 			free(collect.text);
 			return error;
 		}
 
+		/* Notes a link. */
 		if (entry->link != 0)
 			links = 1;
+
+		/* Moves it down over those left out. */
 		collect.entries[kept] = *entry;
 		kept++;
 	}
@@ -1789,17 +1923,24 @@ folders_list_backend(
 	/* Sorts, and keeps the first of two equal names. */
 	if (kept != 0)
 		qsort(collect.entries, kept, sizeof(*collect.entries), folders_entry_compare);
+
+	/* Drops the second of two equal names. */
 	collect.count = 0;
 	for (index = 0; index < kept; index++) {
 		differ = 1;
 		if (collect.count != 0)
 			differ = strcmp(collect.entries[collect.count - 1].name, collect.entries[index].name);
+
+		/* An equal name is left out. */
 		if (differ == 0)
 			continue;
+
+		/* Keeps this one. */
 		collect.entries[collect.count] = collect.entries[index];
 		collect.count++;
 	}
 
+	/* Makes the list of what was collected. */
 	names = calloc(1, sizeof(*names));
 	if (names == NULL) {
 		free(collect.entries);
@@ -1833,6 +1974,7 @@ folders_each(
 	size_t room;
 	int error;
 
+	/* A list may not be endless. */
 	collect = context;
 	if (collect->count >= FOLDERS_ENTRIES_MOST)
 		return EFBIG;
@@ -1854,9 +1996,13 @@ folders_each(
 		room = collect->text_room * 2;
 		if (room < collect->text_used + length)
 			room = collect->text_used + length + 4096;
+
+		/* Moves the names to the larger room. */
 		text = realloc(collect->text, room);
 		if (text == NULL)
 			return EIO;
+
+		/* Keeps the larger room. */
 		collect->text = text;
 		collect->text_room = room;
 	}
@@ -1866,9 +2012,13 @@ folders_each(
 		room = collect->room * 2;
 		if (room == 0)
 			room = 64;
+
+		/* Moves the entries to the larger room. */
 		entries = realloc(collect->entries, room * sizeof(*entries));
 		if (entries == NULL)
 			return EIO;
+
+		/* Keeps the larger room. */
 		collect->entries = entries;
 		collect->room = room;
 	}
@@ -1907,6 +2057,7 @@ folders_resolve_entry(
 	int known;
 	int error;
 
+	/* Only a link and a name of unknown kind need anything. */
 	if (entry->info.kind != RF_KIND_NONE && entry->info.kind != RF_KIND_LINK)
 		return 0;
 
@@ -1927,26 +2078,37 @@ folders_resolve_entry(
 	if (entry->info.kind == RF_KIND_NONE) {
 		if (left_ms > FOLDERS_LINK_MS)
 			left_ms = FOLDERS_LINK_MS;
+
+		/* Looks at the name within the budget. */
 		rf_call_begin(&call, &turn->given_up, left_ms, 0);
 		error = backend->look(turn->object, &call, path, 0, &own);
 		if (error == ENOENT)
 			return ENOENT;
+
+		/* A look too slow or refused leaves a file of unknown attributes. */
 		if (error == ETIMEDOUT || error == EACCES) {
 			entry->info.kind = RF_KIND_FILE;
 			entry->info.known = 0;
 			entry->known = 0;
 			return 0;
 		}
+
+		/* Any other failure is the list's. */
 		if (error != 0)
 			return error;
+
+		/* A name that is no link is shown as it is. */
 		if (own.kind != RF_KIND_LINK) {
 			if (own.kind != RF_KIND_FILE && own.kind != RF_KIND_FOLDER)
 				return ENOENT;
+
+			/* Succeeded: the kind is known now. */
 			entry->info = own;
 			return 0;
 		}
 	}
 
+	/* A link keeps its own time, to be compared later. */
 	entry->link = 1;
 	if ((own.known & RF_INFO_MODIFIED) != 0)
 		entry->link_modified = own.modified;
@@ -1955,6 +2117,8 @@ folders_resolve_entry(
 	before = NULL;
 	if (old != NULL && began_ms - old->began_ms < FOLDERS_REUSE_MS)
 		before = folders_names_find(old, entry->name);
+
+	/* Reuses the kind of a link that did not change. */
 	if (before != NULL &&
 	    before->link != 0 &&
 	    (own.known & RF_INFO_MODIFIED) != 0 &&
@@ -1967,9 +2131,12 @@ folders_resolve_entry(
 		return 0;
 	}
 
+	/* Follows the link. */
 	error = folders_follow(turn, backend, path, &own, chain, deadline_ms, &entry->info, &known);
 	if (error != 0)
 		return error;
+
+	/* The attributes may not be known. */
 	entry->known = known;
 
 	/* Succeeded: the entry shows what the link leads to. */
@@ -1998,11 +2165,14 @@ folders_follow(
 	int back;
 	int error;
 
+	/* Looks at what the link leads to. */
 	*known = 1;
 	now_ms = folders_now_ms();
 	left_ms = deadline_ms - now_ms;
 	if (left_ms > FOLDERS_LINK_MS)
 		left_ms = FOLDERS_LINK_MS;
+
+	/* Within what is left of the budget. */
 	rf_call_begin(&call, &turn->given_up, left_ms, 0);
 	error = backend->look(turn->object, &call, path, 1, &target);
 	if (error == ETIMEDOUT) {
@@ -2017,8 +2187,12 @@ folders_follow(
 		folders_broken(own, shown);
 		return 0;
 	}
+
+	/* Any other failure is the caller's. */
 	if (error != 0)
 		return error;
+
+	/* Only a file or a folder is shown as such. */
 	if (target.kind != RF_KIND_FILE && target.kind != RF_KIND_FOLDER) {
 		folders_broken(own, shown);
 		return 0;
@@ -2033,8 +2207,12 @@ folders_follow(
 			*known = 0;
 			return 0;
 		}
+
+		/* Any other failure is the caller's. */
 		if (error != 0)
 			return error;
+
+		/* One leading back is shown as broken. */
 		if (back != 0) {
 			folders_broken(own, shown);
 			return 0;
@@ -2067,6 +2245,7 @@ folders_leads_back(
 	int leads;
 	int error;
 
+	/* Refused until found to lead somewhere new. */
 	*back = 1;
 	if (chain->links >= FOLDERS_LINK_DEPTH)
 		return 0;
@@ -2076,13 +2255,18 @@ folders_leads_back(
 	left_ms = deadline_ms - now_ms;
 	if (left_ms > FOLDERS_LINK_MS)
 		left_ms = FOLDERS_LINK_MS;
+
+	/* Reads the link's words within the budget. */
 	rf_call_begin(&call, &turn->given_up, left_ms, 0);
 	error = backend->read_link(turn->object, &call, path, text, sizeof(text));
 	if (error == ENOENT || error == EACCES || error == EINVAL || error == ENAMETOOLONG)
 		return 0;
+
+	/* Any other failure is the caller's. */
 	if (error != 0)
 		return error;
 
+	/* Tells from the words whether it leads back. */
 	leads = folders_text_leads_back(path, text);
 	if (leads != 0)
 		return 0;
@@ -2093,6 +2277,7 @@ folders_leads_back(
 		return 0;
 	}
 
+	/* Asks the top's identity once, as no list tells it. */
 	if (chain->top_known == 0 && chain->count < FOLDERS_IDS_MOST) {
 		rf_call_begin(&call, &turn->given_up, FOLDERS_LINK_MS, 0);
 		error = backend->look(turn->object, &call, "", 1, &top);
@@ -2100,9 +2285,12 @@ folders_leads_back(
 			chain->ids[chain->count] = top.id;
 			chain->count++;
 		}
+
+		/* Asked once, whatever it answered. */
 		chain->top_known = 1;
 	}
 
+	/* Compares with every folder above. */
 	for (index = 0; index < chain->count; index++) {
 		if (chain->ids[index] == target->id)
 			return 0;
@@ -2132,6 +2320,7 @@ folders_text_leads_back(
 	size_t part_length;
 	int differ;
 
+	/* A target from the server's root says nothing here. */
 	if (target[0] == '/')
 		return 0;
 
@@ -2142,6 +2331,8 @@ folders_text_leads_back(
 		used = (size_t)(slash - path);
 		memcpy(folded, path, used);
 	}
+
+	/* Ends the folder's path. */
 	folded[used] = '\0';
 
 	/* Walks the parts of the target. */
@@ -2152,21 +2343,32 @@ folders_text_leads_back(
 			/* Above the top the words say no more. */
 			if (used == 0)
 				return 0;
+
+			/* Takes the last name off. */
 			while (used != 0 && folded[used - 1] != '/')
 				used--;
+
+			/* And the '/' before it. */
 			if (used != 0)
 				used--;
+
+			/* Ends the shorter path. */
 			folded[used] = '\0';
 		} else if (part_length != 0 && !(part_length == 1 && part[0] == '.')) {
 			if (used + 1 + part_length > RF_PATH_MOST)
 				return 0;
+
+			/* Adds a '/' after what is there. */
 			if (used != 0)
 				folded[used++] = '/';
+
+			/* Appends the name. */
 			memcpy(folded + used, part, part_length);
 			used += part_length;
 			folded[used] = '\0';
 		}
 
+		/* Steps past the part and its '/'. */
 		part += part_length;
 		if (*part == '/')
 			part++;
@@ -2182,6 +2384,7 @@ folders_text_leads_back(
 	if (differ == 0 && (length == used || path[used] == '/'))
 		return 1;
 
+	/* Succeeded: the words lead elsewhere. */
 	return 0;
 }
 
@@ -2231,6 +2434,7 @@ folders_store(
 			}
 		}
 
+		/* A newer list stays. */
 		if (facts == NULL || (facts->names != NULL && facts->names->began_ms > began_ms)) {
 			folders_names_release(names);
 			result->names = NULL;
@@ -2254,14 +2458,19 @@ folders_store(
 		folder = folders_node(folders, asking->folder);
 		if (folder == NULL)
 			return 0;
+
+		/* Gives the name looked at its node. */
 		error = rf_tree_add(folders->tree, folder, asking->name, result->info.kind, &node);
 		if (error != 0)
 			return EIO;
 	}
 
+	/* Keeps what was told on the node. */
 	facts = folders_facts(folders, node);
 	if (facts == NULL)
 		return EIO;
+
+	/* A newer word stays. */
 	if (facts->told != 0 && facts->began_ms > began_ms)
 		return 0;
 
@@ -2288,14 +2497,19 @@ folders_store_error(
 	/* A name that is not there is forgotten, and its folder's list is old. */
 	if (asking->folder == 0)
 		return;
+
+	/* Finds the folder asked about. */
 	folder = folders_node(folders, asking->folder);
 	if (folder == NULL)
 		return;
 
+	/* A name not there is forgotten. */
 	if (asking->kind == FOLDERS_ASK_LOOK && error == ENOENT) {
 		node = rf_tree_child(folders->tree, folder, asking->name);
 		if (node != NULL)
 			rf_tree_drop(folders->tree, node);
+
+		/* The folder's list still had it. */
 		folders_expire_folder(folder);
 		return;
 	}
@@ -2317,6 +2531,7 @@ folders_unlink_asking(
 {
 	struct rf_asking **at;
 
+	/* Unlinks the question from those under way. */
 	for (at = &folders->askings; *at != NULL; at = &(*at)->next) {
 		if (*at == asking) {
 			*at = asking->next;
@@ -2344,6 +2559,7 @@ folders_clock(
 
 	(void)pthread_mutex_lock(&folders->lock);
 
+	/* Watches until the folders are halted. */
 	while (folders->halted == 0) {
 		now_ms = folders_now_ms();
 		silent = rf_server_silent(folders->options.server, now_ms, &silent_ms);
@@ -2363,8 +2579,12 @@ folders_clock(
 		next_ms = lists_ms;
 		if (waiters_ms < next_ms)
 			next_ms = waiters_ms;
+
+		/* A silence ends the waits sooner. */
 		if (waiters_ms != INT64_MAX && silent_ms < next_ms)
 			next_ms = silent_ms;
+
+		/* Waits for a wake-up, or for the time. */
 		if (next_ms == INT64_MAX) {
 			(void)pthread_cond_wait(&folders->clock_wake, &folders->lock);
 		} else {
@@ -2376,6 +2596,7 @@ folders_clock(
 
 	(void)pthread_mutex_unlock(&folders->lock);
 
+	/* Succeeded: the folders are halted. */
 	return NULL;
 }
 
@@ -2390,6 +2611,7 @@ folders_clock_lists(
 	int64_t due_ms;
 	int64_t next_ms;
 
+	/* Looks at every list. */
 	next_ms = INT64_MAX;
 	for (facts = folders->lists; facts != NULL; facts = next) {
 		next = facts->list_next;
@@ -2399,6 +2621,7 @@ folders_clock_lists(
 		if (facts->names->links != 0)
 			due_ms += FOLDERS_REUSE_MS;
 
+		/* Drops the list or remembers when. */
 		if (due_ms <= now_ms)
 			folders_set_names(folders, facts, NULL);
 		else if (due_ms < next_ms)
@@ -2422,6 +2645,7 @@ folders_clock_waiters(
 	struct rf_waiter **at;
 	int64_t next_ms;
 
+	/* Walks the waiters of every question. */
 	next_ms = INT64_MAX;
 	for (asking = folders->askings; asking != NULL; asking = asking->next) {
 		at = &asking->waiters;
@@ -2435,8 +2659,11 @@ folders_clock_waiters(
 				continue;
 			}
 
+			/* Keeps the first deadline. */
 			if (waiter->deadline_ms < next_ms)
 				next_ms = waiter->deadline_ms;
+
+			/* Goes on to the next. */
 			at = &waiter->next;
 		}
 	}
