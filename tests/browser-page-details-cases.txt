@@ -67,3 +67,11 @@ o.observe(document, {subtree: true, childList: true}); document.title = 'b'; t(d
 @@ steps-positions
 <script>t(['steps(1,jump-none)', 'steps(2,jump-none)', 'steps(2,foo)', 'steps(2,end)', 'steps(2, jump-end)', 'steps(1)', 'steps(3,start)'].map(function (x) { return +CSS.supports('transition-timing-function', x); }))</script>
 = 0,1,0,1,1,1,1
+@@ xhr-sync-type
+<script>var x = new XMLHttpRequest, y = new XMLHttpRequest; x.open('GET', 'a', false); t(why(function () { x.responseType = 'json'; }));
+y.responseType = 'json'; t(why(function () { y.open('GET', 'a', false); }), why(function () { y.open('GET', 'a'); y.responseType = 'text'; return y.responseType; }))</script>
+= InvalidAccessError
+= InvalidAccessError text
+@@ xhr-events-trusted
+<script>var x = new XMLHttpRequest; x.onload = function (e) { t(e.type, e.isTrusted); }; x.open('GET', 'data:text/plain,a'); x.send()</script>
+= load true
