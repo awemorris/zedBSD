@@ -864,6 +864,18 @@ struct fm_thumb {
 	int pending;
 };
 
+/*
+ * A thumbnail's file as it was when it was looked at (thumb-cache.c): the
+ * record's place in the cache, the stamp the record must say, and the
+ * file's time and size.
+ */
+struct fm_thumb_file {
+	char record[FM_PATH_MAX];
+	char stamp[160];
+	time_t modified;
+	uint64_t size;
+};
+
 /* How much of a file is read to preview it, and how many of its lines are kept. */
 #define FM_PEEK_BYTES		16384U
 #define FM_PEEK_LINES		60
@@ -2118,10 +2130,10 @@ int fm_drag_tick(struct fm_app *app, uint64_t now);
 
 /* The thumbnails kept on disk (thumb-cache.c; written by keiland-preview). */
 int fm_thumb_kind(const struct fm_entry *entry);
-int fm_thumb_cache_read(const char *path, struct kl_image *image);
-int fm_thumb_cache_target(const char *path, char *record, size_t record_size, char *stamp, size_t stamp_size);
+int fm_thumb_cache_file(const char *path, struct fm_thumb_file *file);
+int fm_thumb_cache_load(const struct fm_thumb_file *file, struct kl_image *image);
+int fm_thumb_cache_failed(const struct fm_thumb_file *file);
 int fm_thumb_cache_trim(unsigned maximum, unsigned keep);
-int fm_thumb_cache_fail(const char *path);
 int fm_drop_accepts(const struct fm_app *app);
 void fm_drop_perform(struct fm_app *app, char *const *paths, size_t count);
 

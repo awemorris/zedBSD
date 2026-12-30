@@ -882,8 +882,9 @@ fm_ui_wait(
 
 	/*
 	 * A thumbnail asked for that a free maker can take: no sleep.  With
-	 * every maker at work the children are looked at below, every little
-	 * while, until one ends and takes the next.
+	 * every maker at work, a job looking at a file wakes the loop when it
+	 * ends, and the children are looked at below, every little while, until
+	 * one ends and takes the next.
 	 */
 	free_maker = fm_thumb_maker_free();
 	if (app->thumb_wanted[0][0] != '\0' && free_maker != 0)

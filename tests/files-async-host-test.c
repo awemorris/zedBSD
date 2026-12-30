@@ -63,6 +63,10 @@ static int gate_items_left = -1;
 static char gate_slow[FM_PATH_MAX];
 static pthread_t gate_window_thread;
 
+/* The thumbnails' children started: how many, and whether each was given a time to take. */
+static unsigned test_made;
+static unsigned test_made_untimed;
+
 /* The words the last frame drew. */
 static char test_drawn[TEST_DRAWN][TEST_TEXT];
 static unsigned test_drawn_count;
@@ -142,6 +146,8 @@ static void test_desktop_places(struct fm_app *app);
 static void test_counts(struct fm_app *app);
 static void settle_counts(struct fm_app *app);
 static void test_thumbs(struct fm_app *app);
+static void settle_thumbs(struct fm_app *app);
+static int shows_thumb(struct fm_app *app, const char *name);
 
 /* Runs the checks: the fonts, a home of the test's own, then each scene. */
 int
@@ -1170,10 +1176,82 @@ test_thumbs(
 	gate_reset_calls();
 	draw_window(app);
 	tick(app, 1U);
+	gate_wait_blocked();
 	draw_window(app);
 	check("thumbs: drawing and ticking make no call on the files", gate_window_calls == 0U && !gate_window_waits);
+	check("thumbs: both makers look, and the loop does not spin", !fm_thumb_maker_free() && fm_ui_wait(app) != 0);
+	check("thumbs: no child before the files answer", test_made == 0U);
+
+	/* Once they answer, the files are opened by the jobs and each child's thumbnail is shown. */
 	gate_open();
-	settle_counts(app);
+	settle_thumbs(app);
+	check("thumbs: a child for each picture, told its time", test_made == 2U && test_made_untimed == 0U);
+	check("thumbs: the thumbnails are shown", shows_thumb(app, "a.png") && shows_thumb(app, "b.png"));
+	check("thumbs: the window opened and asked nothing", gate_window_calls == 0U);
+
+	/* Kept in the cache, they are read back by the jobs with no child. */
+	fm_thumb_release(app);
+	gate_reset_calls();
+	settle_thumbs(app);
+	check("thumbs: read from the cache", test_made == 2U && shows_thumb(app, "a.png") && shows_thumb(app, "b.png"));
+	check("thumbs: the window asked nothing of the cached files", gate_window_calls == 0U);
+
+	/* A file that fails leaves a failure's record, and no child is started again for it. */
+	snprintf(path, sizeof(path), "%s/bad.png", folder);
+	make_file(path);
+	go_folder(app, test_fast);
+	settle(app);
+	go_folder(app, folder);
+	settle(app);
+	settle_thumbs(app);
+	check("thumbs: a failing picture is tried once", test_made == 3U && !shows_thumb(app, "bad.png"));
+	fm_thumb_release(app);
+	settle_thumbs(app);
+	check("thumbs: its failure is kept", test_made == 3U && !shows_thumb(app, "bad.png") && shows_thumb(app, "a.png"));
+
+	/* The thumbnails given up while their files are looked at leave nothing behind. */
+	fm_thumb_release(app);
+	gate_close();
+	draw_window(app);
+	tick(app, 1U);
+	gate_wait_blocked();
+	fm_thumb_release(app);
+	check("thumbs: the makers are free after the release", fm_thumb_maker_free());
+	gate_open();
+	settle_thumbs(app);
+	check("thumbs: looked at again", shows_thumb(app, "a.png") && shows_thumb(app, "b.png"));
+	go_folder(app, test_fast);
+	settle(app);
+}
+
+/* Draws and ticks until the thumbnails asked for are made. */
+static void
+settle_thumbs(
+	struct fm_app *app)
+{
+	int turn;
+
+	for (turn = 0; turn < 30; turn++) {
+		draw_window(app);
+		tick(app, 1U);
+		usleep(5000U);
+	}
+}
+
+/* Tells whether an item of the listing shown has its thumbnail. */
+static int
+shows_thumb(
+	struct fm_app *app,
+	const char *name)
+{
+	struct fm_tab *tab;
+	int index;
+
+	tab = fm_ui_tab(app);
+	index = find_item(app, name);
+	if (index < 0)
+		return 0;
+	return fm_thumb_get(app, tab->listing.entries[index].path, tab->listing.entries[index].modified) != NULL;
 }
 
 /* Records a drawn run of text and draws it. */
@@ -1308,13 +1386,45 @@ void kl_process_close(struct kl_process *p) { UNUSED_PARAMETER(p); }
 unsigned kl_process_exit(const struct kl_process *p, int *c) { UNUSED_PARAMETER(p); if (c != NULL) *c = 0; return 0U; }
 int kl_process_kill(struct kl_process *p, unsigned h) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(h); return 0; }
 int kl_process_read_line(struct kl_process *p, unsigned s, char *l, size_t n) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(s); UNUSED_PARAMETER(l); UNUSED_PARAMETER(n); return 0; }
-int preview_start(const char *i, const char *o, const struct preview_request *r, struct preview_job *j) { UNUSED_PARAMETER(i); UNUSED_PARAMETER(o); UNUSED_PARAMETER(r); UNUSED_PARAMETER(j); return ENOENT; }
-int preview_poll(struct preview_job *j) { UNUSED_PARAMETER(j); return 0; }
+/* A child of an opened file: it leaves a thumbnail at once, or (a file named bad) says it is damaged. */
+int preview_start_open(int input, const char *output, const struct preview_request *r, uint64_t limit_ms, struct preview_job *j)
+{
+	static const unsigned char pixels[4 * 4 * 3];
+	char link[64];
+	char path[FM_PATH_MAX];
+	ssize_t length;
+	FILE *file;
+
+	snprintf(link, sizeof(link), "/proc/self/fd/%d", input);
+	length = readlink(link, path, sizeof(path) - 1U);
+	(void)close(input);
+	if (length < 0)
+		return errno;
+	path[length] = '\0';
+	test_made++;
+	if (limit_ms == 0U)
+		test_made_untimed++;
+	memset(j, 0, sizeof(*j));
+	j->finished = 1;
+	if (strstr(path, "bad") != NULL) {
+		j->status = PREVIEW_DAMAGED;
+		return 0;
+	}
+	file = fopen(output, "wb");
+	if (file == NULL)
+		return errno;
+	fprintf(file, "P6\n# %s\n4 4\n255\n", r->stamp);
+	(void)fwrite(pixels, 1U, sizeof(pixels), file);
+	fclose(file);
+	return 0;
+}
+uint64_t preview_limit_ms(int input) { UNUSED_PARAMETER(input); return PREVIEW_LIMIT_MS; }
+int preview_poll(struct preview_job *j) { return j->finished; }
 int preview_picture(const char *i, const struct preview_request *r, struct preview_picture *p) { UNUSED_PARAMETER(i); UNUSED_PARAMETER(r); UNUSED_PARAMETER(p); return ENOENT; }
 int preview_picture_begin(const char *i, const struct preview_request *r, struct preview_pending *p) { UNUSED_PARAMETER(i); UNUSED_PARAMETER(r); UNUSED_PARAMETER(p); return ENOENT; }
 int preview_picture_follow(struct preview_pending *p, struct preview_picture *pic, int *e) { UNUSED_PARAMETER(p); UNUSED_PARAMETER(pic); if (e != NULL) *e = 0; return 0; }
 void preview_picture_cancel(struct preview_pending *p) { UNUSED_PARAMETER(p); }
-int preview_status_error(int s) { UNUSED_PARAMETER(s); return EIO; }
+int preview_status_error(int s) { return s == PREVIEW_OK ? 0 : EINVAL; }
 
 /* Forgets the calls the window made so far. */
 static void
