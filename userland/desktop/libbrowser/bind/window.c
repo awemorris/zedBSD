@@ -727,6 +727,9 @@ bind_window_detach(
 	if (window->document != NULL && window->document->pdf_release != NULL)
 		window->document->pdf_release(window->document);
 
+	/* The sound it computes ends, telling nothing. */
+	bind_web_audio_forget(window);
+
 	/* Its locks are let go while its ports still reach, then its ends and the workers it owns are ended. */
 	bind_locks_leave(window);
 	bind_port_forget(window);
