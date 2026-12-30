@@ -3758,11 +3758,14 @@ inline_space_advance(
 	struct text_glyph glyph;
 	struct text_glyph other;
 	uint32_t code_point;
+	uint32_t space;
+	uint32_t next;
 	size_t used;
 	int error;
 
-	/* The space's glyph. */
-	error = text_glyph(cutter->tree->text, &cutter->font, 0x20U, 0, &glyph);
+	/* The space's glyph, a small capital's when the font draws them for every character. */
+	space = text_glyph_small(&cutter->font, 0x20U);
+	error = text_glyph(cutter->tree->text, &cutter->font, space, 0, &glyph);
 	if (error != 0) {
 		cutter->error = error;
 		return 0;
@@ -3774,11 +3777,13 @@ inline_space_advance(
 		used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
 		offset += used;
 	}
-	if (!text_is_space(code_point))
-		glyph.advance_units += text_kern_before(cutter->tree->text, &cutter->font, &glyph, code_point, &other);
+	if (!text_is_space(code_point)) {
+		next = text_glyph_small(&cutter->font, code_point);
+		glyph.advance_units += text_kern_pair(cutter->tree->text, &cutter->font, space, &glyph, next, &other);
+	}
 
 	/* Reports its advance. */
-	return inline_glyph_advance(cutter, 0x20U, &glyph);
+	return inline_glyph_advance(cutter, space, &glyph);
 }
 
 /* Reports the advance of a glyph found for the current box, in layout units, and notes the face it came from. */
@@ -4436,7 +4441,7 @@ inline_split_point(
 			tail = 0;
 			if (more > 0 && shaped.offset == base + end) {
 				covered = 0;
-				code_point = shaped.code_point;
+				code_point = text_glyph_unsmall(shaped.code_point);
 				ligature_end = end + shaped.units;
 				tail = shaped.tail;
 				error = text_shaped_glyph(&shape, &shaped, &glyph);
@@ -9227,12 +9232,14 @@ layout_letter_after(
 	layout_unit letter,
 	uint32_t code_point)
 {
+	uint32_t character;
 	int ignorable;
 
 	/* Without letter-spacing there is nothing to ask the table about. */
 	if (letter == 0)
 		return 0;
-	ignorable = text_ignorable(code_point);
+	character = text_glyph_unsmall(code_point);
+	ignorable = text_ignorable(character);
 	if (ignorable)
 		return 0;
 
@@ -9358,6 +9365,8 @@ int
 layout_word_separator(
 	uint32_t code_point)
 {
+	/* A small capital's code point stands for its character. */
+	code_point = text_glyph_unsmall(code_point);
 	return code_point == 0x20U || code_point == 0xa0U || code_point == 0x1361U || code_point == 0x10100U ||
 	    code_point == 0x10101U || code_point == 0x1039fU || code_point == 0x1091fU;
 }

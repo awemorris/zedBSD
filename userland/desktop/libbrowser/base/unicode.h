@@ -64,6 +64,7 @@ unsigned wb_case_map(uint32_t code_point, int upper, uint32_t mapped[WB_CASE_MAX
 int wb_case_is_cased(uint32_t code_point);
 int wb_case_is_ignorable(uint32_t code_point);
 uint32_t wb_case_title(uint32_t code_point);
+uint32_t wb_case_upper_simple(uint32_t code_point);
 
 /* Bidirectional classes (unicode.c): the ones a line's order and the direction of dir=auto tell apart. */
 #define WB_BIDI_NEUTRAL		0	/* whitespace, punctuation, symbols, marks */

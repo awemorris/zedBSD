@@ -10231,6 +10231,7 @@ page_paint_glyph_space(
 		code_point -= TEXT_GLYPH_UPRIGHT;
 	if (TEXT_GLYPH_IS_PLAIN(code_point))
 		code_point -= TEXT_GLYPH_PLAIN;
+	code_point = text_glyph_unsmall(code_point);
 
 	/* Matches ASCII whitespace quickly. */
 	if (code_point <= 0x20U) {
