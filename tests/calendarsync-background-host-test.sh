@@ -1,9 +1,10 @@
 #!/bin/sh
 # Builds calendarsync with the desktop of tests/calendarsync-background-stubs.c
 # and runs it with no account, against accountd-fake: it stays while the
-# setting calendar.background is 1 and an alarm is to come, tells that alarm,
-# turns the setting off and ends; it ends at once when the setting is 0 or
-# nothing is to come.
+# setting calendar.background is 1 and an alarm is to come, tells that alarm
+# within 2 seconds of its time (one 5 seconds after the start, and one of an
+# event added while it runs), turns the setting off and ends; it ends at once
+# when the setting is 0 or nothing is to come.
 #
 #   sh tests/calendarsync-background-host-test.sh OUTDIR
 #
@@ -124,7 +125,7 @@ ended_within() {
 	return 0
 }
 
-# Waits up to $1 tenths of a second for the line $2 in the desktop's file.
+# Waits up to $1 tenths of a second for a line matching $2 in the desktop's file.
 told_within() {
 	left=$1
 	until grep -qx "$2" "$home/desktop.log" 2>/dev/null; do
@@ -135,6 +136,14 @@ told_within() {
 	return 0
 }
 
+# Tells whether the first notification came within 2 seconds of the time $1.
+on_time() {
+	at=$(awk '$1 == "notify" { print $2; exit }' "$home/desktop.log")
+	[ -n "$at" ] || return 1
+	echo "  told $((at - $1)) s after its time"
+	[ $((at - $1)) -ge 0 ] && [ $((at - $1)) -le 2 ]
+}
+
 # Makes the home of case $1 with no account and no event.
 home_make() {
 	home=$HOMES/$1
@@ -143,10 +152,15 @@ home_make() {
 	: > "$home/desktop.log"
 }
 
-# Writes an event starting at $1 (a UTC stamp) with its alarm $2 before the start.
+# Gives the UTC stamp of the time $1 (seconds).
+stamp() {
+	date -u -d "@$1" +%Y%m%dT%H%M%SZ
+}
+
+# Writes the event $3 starting at $1 (a UTC stamp) with its alarm $2 before the start.
 event_make() {
-	printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:one\r\nDTSTAMP:20260101T000000Z\r\nSUMMARY:One\r\nDTSTART:%s\r\nDTEND:%s\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:One\r\nTRIGGER:%s\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n' \
-		"$1" "$1" "$2" > "$home/Documents/Calendar/Work/one.ics"
+	printf 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:%s\r\nDTSTAMP:20260101T000000Z\r\nSUMMARY:One\r\nDTSTART:%s\r\nDTEND:%s\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nDESCRIPTION:One\r\nTRIGGER:%s\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n' \
+		"$3" "$1" "$1" "$2" > "$home/Documents/Calendar/Work/$3.ics"
 }
 
 # Starts accountd-fake and the daemon of this home with calendar.background $1.
@@ -193,22 +207,30 @@ daemon_stop
 check "empty: it ends with 0" test "$status" -eq 0
 check "empty: only the one write" test "$(cat "$home/desktop.log")" = "set 0"
 
-# An alarm far ahead: it stays well past the time an idle daemon ends at.
+# An alarm a month ahead: it stays well past the time an idle daemon ends at.
 home_make far
-event_make 20990601T120000Z -PT10M
+event_make "$(stamp "$(($(date +%s) + 30 * 86400))")" -PT10M far
 daemon_start 1
 sleep 4
 check "far: the daemon stays with no account" running
 check "far: nothing is written or told" test ! -s "$home/desktop.log"
+
+# An event added while it runs: its folders' times are looked at every minute, so it starts past that.
+start=$(($(date +%s) + 75))
+event_make "$(stamp "$start")" PT0S added
+check "added: the alarm is told" told_within 1100 'notify [0-9]*'
+check "added: on time" on_time "$start"
 daemon_stop
 
 # An alarm a few seconds ahead: it is told with no account, then the daemon goes.
 home_make soon
-event_make "$(date -u -d "@$(($(date +%s) + 12))" +%Y%m%dT%H%M%SZ)" PT0S
+start=$(($(date +%s) + 5))
+event_make "$(stamp "$start")" PT0S soon
 daemon_start 1
-sleep 4
+sleep 2
 check "soon: the daemon waits for the alarm" running
-check "soon: the alarm is told" told_within 600 notify
+check "soon: the alarm is told" told_within 600 'notify [0-9]*'
+check "soon: on time" on_time "$start"
 check "soon: then the setting is turned off" told_within 600 "set 0"
 check "soon: the daemon ends" ended_within 200
 daemon_stop

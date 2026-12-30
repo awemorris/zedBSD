@@ -247,6 +247,14 @@ struct ol_daemon {
  */
 static volatile sig_atomic_t daemon_sig_write_fd = -1;
 
+/*
+ * What ol_daemon_tick_soon leaves for the main loop: the loop's wake pipe (-1
+ * while no loop runs) and whether a tick is asked for, under their lock.
+ */
+static pthread_mutex_t daemon_tick_lock = PTHREAD_MUTEX_INITIALIZER;
+static int daemon_tick_fd = -1;
+static int daemon_tick_asked;
+
 static int64_t daemon_scale_ms(int64_t ms, int64_t floor_ms);
 static int daemon_set_nonblock_cloexec(int fd);
 static void daemon_pipe_wake(int fd);
@@ -453,6 +461,9 @@ ol_daemon_main(
 	(void)pthread_sigmask(SIG_BLOCK, &block_set, &orig_set);
 
 	daemon_sig_write_fd = d.sig_pipe[1];
+	(void)pthread_mutex_lock(&daemon_tick_lock);
+	daemon_tick_fd = d.worker_pipe[1];
+	(void)pthread_mutex_unlock(&daemon_tick_lock);
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = daemon_sig_handler;
 	sigemptyset(&sa.sa_mask);
@@ -571,6 +582,14 @@ ol_daemon_main(
 			d.exit_code = 0;
 			break;
 		}
+
+		/* A tick another thread asked for is due now. */
+		(void)pthread_mutex_lock(&daemon_tick_lock);
+		if (daemon_tick_asked != 0) {
+			daemon_tick_asked = 0;
+			d.next_tick_ms = 0;
+		}
+		(void)pthread_mutex_unlock(&daemon_tick_lock);
 
 		/* Calls kind->tick when scheduled on the main thread. */
 		if (kind->tick != NULL && d.system != NULL &&
@@ -769,6 +788,9 @@ ol_daemon_main(
 	if (d.display != NULL)
 		wl_display_disconnect(d.display);
 	ol_control_server_close(d.control);
+	(void)pthread_mutex_lock(&daemon_tick_lock);
+	daemon_tick_fd = -1;
+	(void)pthread_mutex_unlock(&daemon_tick_lock);
 	if (d.sig_pipe[0] >= 0)
 		(void)close(d.sig_pipe[0]);
 	if (d.sig_pipe[1] >= 0)
@@ -1056,6 +1078,20 @@ ol_daemon_accounts_changed(
 
 	(void)pthread_mutex_unlock(&daemon->state_lock);
 	daemon_pipe_wake(daemon->worker_pipe[1]);
+}
+
+/*
+ * Has the running daemon call its tick at once, from any thread; without a
+ * running daemon the next one calls it in its first turn.
+ */
+void
+ol_daemon_tick_soon(
+	void)
+{
+	(void)pthread_mutex_lock(&daemon_tick_lock);
+	daemon_tick_asked = 1;
+	daemon_pipe_wake(daemon_tick_fd);
+	(void)pthread_mutex_unlock(&daemon_tick_lock);
 }
 
 /*

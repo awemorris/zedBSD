@@ -10,8 +10,9 @@
  * tests/calendarsync-background-host-test.sh: the connection, the settings
  * and the notifications answer as a running session would.  The setting
  * calendar.background starts as CS_TEST_BACKGROUND says, and each write of
- * it and each notification is a line appended to the file CS_TEST_DESKTOP
- * names (no words of a notification are written).
+ * it and each notification (with the time it came, in seconds) is a line
+ * appended to the file CS_TEST_DESKTOP names (no words of a notification are
+ * written).
  */
 
 #include <keiland/keiland_settings.h>
@@ -24,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* The handles given out; only their addresses are used. */
@@ -157,11 +159,14 @@ kl_system_notify(
 	const struct kl_notification *notification,
 	uint32_t *request)
 {
+	char line[64];
+
 	(void)system;
 	(void)notification;
 	if (request != NULL)
 		*request = ++stub_request;
-	stub_record("notify");
+	(void)snprintf(line, sizeof(line), "notify %lld", (long long)time(NULL));
+	stub_record(line);
 	return 0;
 }
 

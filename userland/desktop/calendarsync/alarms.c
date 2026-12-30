@@ -149,6 +149,7 @@ struct cs_alarms {
 	unsigned changed;		/* how many times a table was written */
 	int words_given;
 	struct alarms_words words;
+	void (*wake_main)(void);	/* wakes the main thread for an offer; NULL: it looks on its own */
 
 	int hand;			/* ALARMS_IDLE and on */
 	int refused;
@@ -387,6 +388,22 @@ cs_alarms_words(
 		(void)snprintf(alarms->words.text[at], sizeof(alarms->words.text[at]), "%s", from[at]);
 	alarms->words_given = 1;
 	(void)pthread_cond_signal(&alarms->wake);
+	(void)pthread_mutex_unlock(&alarms->lock);
+}
+
+/*
+ * Names what wakes the main thread when notifications wait to be taken, so
+ * that it need not wake on its own to find them.
+ */
+void
+cs_alarms_wake_by(
+	struct cs_alarms *alarms,
+	void (*wake)(void))
+{
+	if (alarms == NULL)
+		return;
+	(void)pthread_mutex_lock(&alarms->lock);
+	alarms->wake_main = wake;
 	(void)pthread_mutex_unlock(&alarms->lock);
 }
 
@@ -635,6 +652,10 @@ alarms_offer(
 	alarms->refused = 0;
 	alarms->hand = ALARMS_OFFERED;
 	alarms->next = alarms_now();
+
+	/* The main thread may sleep long; it is woken to take them now. */
+	if (alarms->wake_main != NULL)
+		alarms->wake_main();
 
 	/* The main thread's take and answer. */
 	error = 0;

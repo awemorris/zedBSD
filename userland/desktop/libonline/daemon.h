@@ -107,5 +107,6 @@ void ol_worker_wake(struct ol_worker *worker, const char *stream);	/* from any t
 void ol_worker_on_main(struct ol_worker *worker, void (*run)(struct kl_system *system, void *context), void *context);
 void ol_daemon_accounts_changed(struct ol_daemon *daemon);		/* extra has changed; it is read every 60 s too */
 int ol_daemon_notify(struct ol_daemon *daemon, const struct kl_notification *notification, uint32_t *request);	/* tick's; main thread */
+void ol_daemon_tick_soon(void);		/* from any thread: the running daemon's tick is called at once */
 
 #endif

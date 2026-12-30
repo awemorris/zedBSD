@@ -256,6 +256,9 @@ calendar_alarms_start(
 	error = cs_alarms_open(kind_directory, root, &alarms);
 	if (error != 0)
 		return error;
+
+	/* A due alarm wakes the tick at once. */
+	cs_alarms_wake_by(alarms, ol_daemon_tick_soon);
 	(void)pthread_mutex_lock(&telling_lock);
 	telling.alarms = alarms;
 	(void)pthread_mutex_unlock(&telling_lock);
