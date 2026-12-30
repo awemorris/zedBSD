@@ -720,7 +720,7 @@ welcome_accounts(
 
 	/* The header. */
 	y = welcome_header(app, canvas, x, top, width - skip_width - 16, "Add your accounts",
-			   "Use your mail, calendars and files here. You can also add accounts later, under Cloud in Settings.");
+			   "Use your mail, calendars and files here. You can also add accounts later, under Online Accounts in Settings.");
 
 	/* Why Add is greyed. */
 	offline = se_welcome_offline(app);

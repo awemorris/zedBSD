@@ -620,6 +620,9 @@ layout_block_beside(
 		tree->origin_y += box->border[CSS_TOP] + box->padding[CSS_TOP];
 	}
 
+	/* The floats its content is laid out beside were there before the box's own. */
+	box->floats_before = layout_floats_count(tree);
+
 	/* A fieldset's rendered legend is laid out apart, and is not there for the content. */
 	error = 0;
 	legend_shift = 0;

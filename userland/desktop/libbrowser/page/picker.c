@@ -82,6 +82,7 @@ static int picker_measure(struct page *page, struct layout_tree *tree, const str
 static int picker_view_rows(struct page *page, const struct css_style *style);
 static int picker_label(const struct page_picker_row *row, struct wb_units *label);
 static void picker_drop(struct page *page);
+static void picker_tell(struct page *page, int open);
 static int picker_suggest_outside(struct page *page, const struct page_pointer *pointer);
 
 /*
@@ -118,6 +119,7 @@ page_picker_open(
 		error = page_calendar_open(page, select);
 		if (error != 0)
 			return error;
+		picker_tell(page, 1);
 		return page_suggest_click(page, select);
 	}
 
@@ -158,6 +160,7 @@ page_picker_open(
 	/* The next page_paint places it (the layout may be old in a script). */
 	page->select_typed_length = 0;
 	page->focus_generation++;
+	picker_tell(page, 1);
 
 	/* Succeeded: the picker is open. */
 	return 0;
@@ -682,6 +685,7 @@ page_picker_place(
 	}
 	if (!open)
 		return;
+	picker_tell(page, 1);
 	select = picker->owner;
 	found = page_frame_tree(page, select->node.document, &tree, &left, &top);
 	box = found ? layout_box_of(tree, &select->node) : NULL;
@@ -870,6 +874,7 @@ void
 page_picker_release(
 	struct page *page)
 {
+	page->picker.owner = NULL;
 	page_picker_clear(page);
 	page_suggest_release(page);
 }
@@ -1435,6 +1440,29 @@ picker_label(
 	return dom_option_text(row->element, label);
 }
 
+/*
+ * Tells the styles that the element of the picker shows it or not any more (:open).  A list of suggestions is no picker of its
+ * field's to them.
+ */
+static void
+picker_tell(
+	struct page *page,
+	int open)
+{
+	struct dom_element *element;
+
+	/* Nothing is open, a list of suggestions is, or it was told before. */
+	element = page->picker.owner;
+	if (element == NULL || page->picker.kind == PAGE_PICKER_SUGGEST || element->picker_open == open)
+		return;
+
+	/* Only styles read it, so no box is made again for it. */
+	element->picker_open = open;
+	element->picker_told = 1;
+	dom_note_change(&element->node, DOM_CHANGE_VALIDITY, NULL, NULL);
+	element->picker_told = 0;
+}
+
 /* Closes the picker's state and frees what it keeps, without telling the page anything. */
 void
 page_picker_clear(
@@ -1443,6 +1471,7 @@ page_picker_clear(
 	struct page_picker *picker;
 	size_t index;
 
+	picker_tell(page, 0);
 	picker = &page->picker;
 	free(picker->rows);
 	for (index = 0; index < PAGE_PICKER_SHOWN_MAX; index++)

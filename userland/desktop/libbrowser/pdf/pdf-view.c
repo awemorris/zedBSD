@@ -43,6 +43,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /*
  * The room above the box of the pages (the bar and a gap; the gap alone without the bar) and below it, in CSS
@@ -118,6 +119,12 @@
 
 /* The most tiles of a scale before drawn under one place of a new one. */
 #define VIEW_PREVIOUS_MAX	16U
+
+/* The pages whose links are kept, and how far a page's record has come. */
+#define VIEW_LINKS_PAGES	32U
+#define VIEW_LINKS_NONE		0
+#define VIEW_LINKS_ASKED	1
+#define VIEW_LINKS_READ		2
 
 /* The last wait for readers let go: how long each pause is, and how long the whole wait may be. */
 #define VIEW_WAIT_MS		10
@@ -200,6 +207,16 @@ struct view_finger {
 	int on_pages;			/* it went down on the box of the pages */
 };
 
+/* The links of a page: asked of the reader once, and kept while there is room. */
+struct view_links {
+	int state;			/* VIEW_LINKS_* */
+	uint32_t page;
+	uint32_t count;
+	struct wb_pdf_link *links;
+	char *uris;			/* what the links' uri point into */
+	uint64_t used;			/* links_clock when the page was last on the screen */
+};
+
 /*
  * The viewer of one document.  It holds no cell of the heap: the document
  * is read from the window, a record that outlasts the viewer (the window's
@@ -271,6 +288,10 @@ struct page_pdf {
 
 	/* 1: a password is wanted and its field has not been given the focus yet. */
 	int focus_wanted;
+
+	/* The links of the pages on the screen and some before them, and a count of the times they were asked for. */
+	struct view_links links[VIEW_LINKS_PAGES];
+	uint64_t links_clock;
 };
 
 /* What the list's painting of the tiles works on. */
@@ -300,6 +321,15 @@ static void view_pinch_cancel(struct page_pdf *pdf);
 static double view_pinch_apart(const struct page_pdf *pdf);
 static void view_tap(struct page_pdf *pdf, double x, double y);
 static void view_tiles_ask(struct page_pdf *pdf);
+static void view_links_ask(struct page_pdf *pdf, const struct wb_pdf_tile_area *visible);
+static struct view_links *view_links_find(struct page_pdf *pdf, uint32_t page);
+static struct view_links *view_links_room(struct page_pdf *pdf);
+static void view_links_release(struct view_links *record);
+static void view_links_answer(struct page_pdf *pdf, struct wb_pdf_answer *answer);
+static int view_point_page(const struct page_pdf *pdf, double x, double y, uint32_t *page, double *across, double *down);
+static const struct wb_pdf_link *view_link_at(const struct view_links *record, double across, double down);
+static void view_link_page(struct page_pdf *pdf, const struct wb_pdf_link *link);
+static void view_link_uri(const char *uri, struct wb_buffer *url);
 static void view_password_send(struct page_pdf *pdf, struct dom_document *document);
 static void view_password_clear(struct dom_document *document);
 static size_t view_password_utf8(const uint16_t *units, size_t count, char *out, size_t room);
@@ -663,6 +693,59 @@ pdf_view_key(
 	if (content <= box)
 		return 0;
 	view_pan_set(pdf, pdf->pan + step);
+	return 1;
+}
+
+/*
+ * Carries out a click or a tap at a place of the viewer's viewport, in device
+ * pixels, on the box of the pages: a link into the document moves to its
+ * place, and one to an http or https URL puts it in url for the caller to
+ * open.  Returns 1 when a link was there, 0 when none was.
+ */
+int
+pdf_view_click(
+	struct page_pdf *pdf,
+	double x,
+	double y,
+	struct wb_buffer *url)
+{
+	struct dom_document *document;
+	struct view_links *record;
+	const struct wb_pdf_link *link;
+	double device;
+	double across;
+	double down;
+	uint32_t page;
+	int found;
+
+	/* The viewer of the window's document. */
+	document = pdf->window->document;
+	if (document == NULL || document->pdf != pdf)
+		return 0;
+
+	/* The page under the point, in CSS pixels. */
+	device = pdf->window->device_scale;
+	if (!(device > 0.0))
+		device = 1.0;
+	found = view_point_page(pdf, x / device, y / device, &page, &across, &down);
+	if (!found)
+		return 0;
+
+	/* Links not read yet are not followed. */
+	record = view_links_find(pdf, page);
+	if (record == NULL || record->state != VIEW_LINKS_READ)
+		return 0;
+	link = view_link_at(record, across, down);
+	if (link == NULL)
+		return 0;
+
+	/* A place of the document, or a URL for the caller. */
+	if (link->uri == NULL)
+		view_link_page(pdf, link);
+	else
+		view_link_uri(link->uri, url);
+
+	/* Succeeded: a link was there. */
 	return 1;
 }
 
@@ -1035,6 +1118,8 @@ static void
 view_free(
 	struct page_pdf *pdf)
 {
+	unsigned index;
+
 	/* Off the list. */
 	*pdf->link = pdf->next;
 	if (pdf->next != NULL)
@@ -1048,6 +1133,8 @@ view_free(
 	}
 	wb_pdf_tiles_destroy(&pdf->tiles);
 	wb_pdf_pages_release(&pdf->pages);
+	for (index = 0U; index < VIEW_LINKS_PAGES; index++)
+		view_links_release(&pdf->links[index]);
 	free(pdf);
 }
 
@@ -1828,6 +1915,118 @@ view_tiles_ask(
 	done = wb_pdf_tiles_ask(pdf->tiles, &pdf->shown, &visible);
 	if (done)
 		wb_pdf_tiles_forget_previous(pdf->tiles);
+
+	/* The links of the pages on the screen, for a click. */
+	view_links_ask(pdf, &visible);
+}
+
+/*
+ * Asks the links of the pages on the screen that are not kept yet.  Those kept
+ * are marked first, so that a new question takes the record of a page off the
+ * screen.
+ */
+static void
+view_links_ask(
+	struct page_pdf *pdf,
+	const struct wb_pdf_tile_area *visible)
+{
+	struct view_links *record;
+	double styled;
+	uint32_t first;
+	uint32_t end;
+	uint32_t page;
+	int error;
+
+	/* The pages on the screen, whose places in the box are in its CSS pixels. */
+	styled = pdf->shown.styled;
+	if (!(styled > 0.0))
+		return;
+	wb_pdf_pages_visible(&pdf->pages, visible->top / styled, visible->bottom / styled, &first, &end);
+
+	/* Those kept are wanted still. */
+	pdf->links_clock++;
+	for (page = first; page < end; page++) {
+		record = view_links_find(pdf, page);
+		if (record != NULL)
+			record->used = pdf->links_clock;
+	}
+
+	/* The rest are asked while there is a record for them. */
+	for (page = first; page < end; page++) {
+		record = view_links_find(pdf, page);
+		if (record != NULL)
+			continue;
+		record = view_links_room(pdf);
+		if (record == NULL)
+			return;
+		error = wb_pdf_client_ask_links(pdf->client, page);
+		if (error != 0)
+			return;
+		record->state = VIEW_LINKS_ASKED;
+		record->page = page;
+		record->used = pdf->links_clock;
+	}
+}
+
+/* Finds the record of a page's links, or NULL. */
+static struct view_links *
+view_links_find(
+	struct page_pdf *pdf,
+	uint32_t page)
+{
+	unsigned index;
+
+	/* A record in use for the page. */
+	for (index = 0U; index < VIEW_LINKS_PAGES; index++) {
+		if (pdf->links[index].state != VIEW_LINKS_NONE && pdf->links[index].page == page)
+			return &pdf->links[index];
+	}
+
+	/* The page has none. */
+	return NULL;
+}
+
+/*
+ * Gives a record for a new question: a free one, else the one read whose page
+ * was on the screen longest ago (never one on it now), emptied; NULL when there
+ * is none.
+ */
+static struct view_links *
+view_links_room(
+	struct page_pdf *pdf)
+{
+	struct view_links *record;
+	struct view_links *oldest;
+	unsigned index;
+
+	/* A free one, or the oldest read. */
+	oldest = NULL;
+	for (index = 0U; index < VIEW_LINKS_PAGES; index++) {
+		record = &pdf->links[index];
+		if (record->state == VIEW_LINKS_NONE)
+			return record;
+		if (record->state != VIEW_LINKS_READ || record->used == pdf->links_clock)
+			continue;
+		if (oldest == NULL || record->used < oldest->used)
+			oldest = record;
+	}
+	if (oldest == NULL)
+		return NULL;
+
+	/* Succeeded: its links are given up. */
+	view_links_release(oldest);
+	return oldest;
+}
+
+/* Frees the links of a record and empties it. */
+static void
+view_links_release(
+	struct view_links *record)
+{
+	/* The arrays taken from the answer. */
+	free(record->links);
+	free(record->uris);
+	memset(record, 0, sizeof(*record));
 }
 
 /*
@@ -1996,6 +2195,9 @@ view_take(
 			break;
 		if (answer.kind == WB_PDF_ANSWER_TILE) {
 			view_tile_answer(pdf, &answer);
+		} else if (answer.kind == WB_PDF_ANSWER_LINKS) {
+			/* Links change nothing that is shown. */
+			view_links_answer(pdf, &answer);
 		} else {
 			view_answer(pdf, &answer);
 			changed = 1;
@@ -2026,6 +2228,153 @@ view_answer(
 	default:
 		break;
 	}
+}
+
+/* Keeps the links an answer brings, taking its arrays, for the record that waits for them. */
+static void
+view_links_answer(
+	struct page_pdf *pdf,
+	struct wb_pdf_answer *answer)
+{
+	struct view_links *record;
+
+	/* An answer nothing waits for is left. */
+	record = view_links_find(pdf, answer->page);
+	if (record == NULL || record->state != VIEW_LINKS_ASKED)
+		return;
+
+	/* A page whose links could not be read has none. */
+	record->links = answer->links;
+	record->uris = answer->uris;
+	record->count = answer->links != NULL ? answer->count : 0U;
+	record->state = VIEW_LINKS_READ;
+	answer->links = NULL;
+	answer->uris = NULL;
+}
+
+/*
+ * Takes a point of the viewport, in CSS pixels, as a page shown and a place on
+ * it in points; returns 0 when there is no page.
+ */
+static int
+view_point_page(
+	const struct page_pdf *pdf,
+	double x,
+	double y,
+	uint32_t *page,
+	double *across,
+	double *down)
+{
+	double scroll_x;
+	double scroll_y;
+	double in_box;
+	double pixels;
+	double width;
+	double whole;
+	double box;
+	uint32_t index;
+
+	/* Nothing before the pages stand. */
+	if (!pdf->opened || pdf->pages.shown == 0U)
+		return 0;
+
+	/* The page at that height of the box. */
+	bind_window_scroll(pdf->window, &scroll_x, &scroll_y);
+	in_box = scroll_y + y - pdf->top;
+	index = wb_pdf_pages_at(&pdf->pages, in_box);
+
+	/* Across, the page is centred on the pages' width, which the box shows moved. */
+	pixels = VIEW_PIXELS_POINT * pdf->pages.zoom;
+	width = (double)pdf->pages.sizes[index * 2U] * pixels;
+	whole = view_content_width(pdf);
+	box = view_box_width(pdf);
+	if (box > whole)
+		whole = box;
+
+	/* Succeeded: the page and the place on it. */
+	*page = index;
+	*across = (x - view_box_left(pdf) + pdf->pan - (whole - width) / 2.0) / pixels;
+	*down = (in_box - pdf->pages.tops[index]) / pixels;
+	return 1;
+}
+
+/* Finds the link of a page that holds a place on it, the last first (a later annotation lies above), or NULL. */
+static const struct wb_pdf_link *
+view_link_at(
+	const struct view_links *record,
+	double across,
+	double down)
+{
+	const struct wb_pdf_link *link;
+	uint32_t index;
+
+	/* From the last. */
+	for (index = record->count; index > 0U; index--) {
+		link = &record->links[index - 1U];
+		if (across >= link->left && across <= link->right && down >= link->top && down <= link->bottom)
+			return link;
+	}
+
+	/* No link there. */
+	return NULL;
+}
+
+/* Moves the view to the page a link goes to, and as far down it as the link says. */
+static void
+view_link_page(
+	struct page_pdf *pdf,
+	const struct wb_pdf_link *link)
+{
+	double scroll_x;
+	double scroll_y;
+	double height;
+	double fraction;
+	double place;
+	uint32_t page;
+
+	/* A page of the document. */
+	page = link->page;
+	if (page >= pdf->pages.count)
+		page = pdf->pages.count - 1U;
+
+	/* A link that says no height goes to the page's top, held there while the sizes come, as the number's field does. */
+	if (link->page_top < 0.0f) {
+		pdf->wanted = page + 1U;
+		pdf->wanted_at = -1.0;
+		view_jump(pdf);
+		return;
+	}
+
+	/* The height it says, within the page, below the bar. */
+	fraction = 0.0;
+	height = (double)pdf->pages.sizes[page * 2U + 1U];
+	if (height > 0.0)
+		fraction = (double)link->page_top / height;
+	if (fraction > 1.0)
+		fraction = 1.0;
+	pdf->wanted = 0U;
+	bind_window_scroll(pdf->window, &scroll_x, &scroll_y);
+	place = wb_pdf_pages_place(&pdf->pages, page, fraction);
+	bind_window_scroll_move(pdf->window, scroll_x, place);
+}
+
+/* Puts an http or https URI a link names in url; one of any other scheme, or of none, is not followed. */
+static void
+view_link_uri(
+	const char *uri,
+	struct wb_buffer *url)
+{
+	int differs;
+
+	/* The scheme, in any case of letters. */
+	differs = strncasecmp(uri, "http://", 7U);
+	if (differs != 0)
+		differs = strncasecmp(uri, "https://", 8U);
+	if (differs != 0)
+		return;
+
+	/* Without room for it, the link is not followed. */
+	(void)wb_buffer_append_string(url, uri);
 }
 
 /* Takes a state: the first open makes the pages and asks their sizes. */

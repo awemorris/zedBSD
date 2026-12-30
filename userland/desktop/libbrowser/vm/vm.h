@@ -209,6 +209,8 @@ struct vm_agent {
  * caches) checks for them by this flag.
  */
 #define VM_OBJECT_LAZY_SLOTS 0x80U
+/* The object is an error though its kind is another (a DOMException, whose kind is a platform object's): Error.isError says so. */
+#define VM_OBJECT_ERROR_DATA 0x100U
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
 #define VM_HINT_DEFAULT 0
 #define VM_HINT_NUMBER 1
@@ -406,7 +408,8 @@ enum vm_object_kind {
 	VM_KIND_WEAK_MAP,
 	VM_KIND_WEAK_SET,
 	VM_KIND_PROXY,
-	VM_KIND_ASYNC_GENERATOR
+	VM_KIND_ASYNC_GENERATOR,
+	VM_KIND_RAW_JSON
 };
 
 /*
@@ -1304,6 +1307,15 @@ struct vm_realm {
 	vm_value regexp_cache[VM_REGEXP_CACHE];
 	uint32_t regexp_cache_hash[VM_REGEXP_CACHE];
 	uint32_t regexp_cache_next;
+	/*
+	 * The last match, which RegExp's legacy static properties read (RegExp.$1, leftContext and the others): the string
+	 * matched in and RegExp.input's value (both undefined before the first match), and the offsets of the whole match
+	 * and of the first nine captures and of the last capture, each a start and an end (both 0 when there is none).
+	 */
+	vm_value regexp_last_string;
+	vm_value regexp_last_input;
+	uint32_t regexp_last_pairs[10][2];
+	uint32_t regexp_last_paren[2];
 	/* The function an import() call calls (undefined until the host sets it), which only the host's code can reach. */
 	vm_value import_loader;
 	struct vm_symbol *symbols[VM_SYMBOLS];

@@ -1622,20 +1622,6 @@
     var FONT_AT = { __proto__: null, 'font-palette-values': 'CSSFontPaletteValuesRule', 'font-feature-values': 'CSSFontFeatureValuesRule' };
     // The blocks of @font-feature-values, in the order its text is written in.
     var FEATURE_BLOCKS = ['annotation', 'ornaments', 'stylistic', 'swash', 'character-variant', 'styleset'];
-    // override-colors with each colour written as the engine writes one (#0f0 is rgb(0, 255, 0), a name stays).
-    function paletteColors(text) {
-      var out = '', i = 0, j, part, m;
-      while (i < text.length) {
-        j = scanTo(text, i, ',');
-        if (j < 0) j = text.length;
-        part = trim(STR_SLICE(text, i, j));
-        i = j + 1;
-        m = RE_EXEC(/^(\S+)\s+([\s\S]+)$/, part);
-        if (m) part = m[1] + ' ' + (validValue('color', m[2]) || m[2]);
-        if (part !== '') out += (out === '' ? '' : ', ') + part;
-      }
-      return out;
-    }
     // The families of a @font-feature-values prelude, a family of several words written as a string.
     function familyList(prelude) {
       var out = '', i = 0, j, f;
@@ -1693,7 +1679,7 @@
       }
     }
     function makeFontRule(r, sheet, parent, src) {
-      var rule = OBJECT_CREATE(native.surfacePrototype(FONT_AT[r.at])), list, palette, features, items, block, i, k;
+      var rule = OBJECT_CREATE(native.surfacePrototype(FONT_AT[r.at])), list, palette, features, items, block, read, colors, i, k;
       hidden(rule, '_kind', r.at);
       hidden(rule, '_sheet', sheet);
       hidden(rule, '_parent', parent || null);
@@ -1701,12 +1687,18 @@
       hidden(rule, '_commit', commit);
       hidden(rule, '_text', serialize);
       if (r.at === 'font-palette-values') {
-        hidden(rule, '_prelude', r.prelude);
-        list = r.body === null ? [] : rawDecls(r.body);
+        // The engine reads the rule: its name, its families, its base palette and its colours (as the body writes them).
+        read = native.paletteRule(r.prelude, r.body === null ? '' : r.body);
         palette = { __proto__: null, 'font-family': '', 'base-palette': '', 'override-colors': '' };
-        // The last declaration of a descriptor is the one the rule shows.
-        for (i = 0; i < list.length; i++) if (list[i][0] in palette) palette[list[i][0]] = list[i][1];
-        palette['override-colors'] = paletteColors(palette['override-colors']);
+        hidden(rule, '_prelude', read === null ? '' : read[0]);
+        if (read !== null) {
+          palette['font-family'] = read[1];
+          palette['base-palette'] = read[2];
+          list = read[3];
+          colors = '';
+          for (i = 0; i < list.length; i += 2) colors += (colors === '' ? '' : ', ') + list[i] + ' ' + (validValue('color', list[i + 1]) || list[i + 1]);
+          palette['override-colors'] = colors;
+        }
         hidden(rule, '_palette', palette);
       } else {
         hidden(rule, '_prelude', familyList(r.prelude));
@@ -1742,7 +1734,7 @@
           body += '} ';
         }
       }
-      return '@' + rule._kind + ' ' + rule._prelude + ' { ' + body + '}';
+      return '@' + rule._kind + ' ' + (rule._kind === 'font-palette-values' ? serializeCssIdent(rule._prelude) : rule._prelude) + ' { ' + body + '}';
     }
     function scopePair(prelude) {
       var start = null, end = null, m, rest = prelude, close;

@@ -943,6 +943,7 @@ fm_ui_crumbs(
 	const char *path;
 	const char *part;
 	const char *end;
+	const char *usual;
 	size_t home_length;
 	size_t length;
 	size_t done;
@@ -1007,6 +1008,11 @@ fm_ui_crumbs(
 			length = sizeof(crumbs[count].location.path) - 1U;
 		memcpy(crumbs[count].location.path, path, length);
 		crumbs[count].location.path[length] = '\0';
+
+		/* A usual folder of the home folder has the name the sidebar gives it. */
+		usual = fm_places_usual(crumbs[count].location.path, app->home);
+		if (usual != NULL)
+			snprintf(crumbs[count].label, sizeof(crumbs[count].label), "%s", kl_tr(usual));
 		count++;
 		part = end;
 	}
@@ -1206,7 +1212,7 @@ fm_ui_open(
 	}
 
 	/* A file opens with its default way. */
-	fm_open_entry(app, index, 0);
+	fm_open_entry(app, index, -1);
 }
 
 /* Places the sidebar, the content and the preview for the window's size. */

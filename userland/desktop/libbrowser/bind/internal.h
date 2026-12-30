@@ -657,6 +657,14 @@ struct bind_window {
 	const char *ready_state;
 	/* Set once the window's load event has finished dispatching. */
 	int load_ended;
+	/* Set while the window hears its first pageshow: a navigation still replaces the entry. */
+	int in_pageshow;
+	/* How many navigations of the window were asked for (a fragment's move is none): a submission planned before one is dropped by it. */
+	uint32_t navigation_serial;
+	/* The submission planned for the window: its number (0: none). */
+	uint32_t planned_form;
+	/* The window whose form planned it; only compared with the host's windows, as it may be gone. */
+	const struct bind_window *planned_from;
 	/* Set once a frame's element is told of the load of this window's document. */
 	int element_loaded;
 	/* Set when the window's document is being left for another (its page is hidden): its navigation methods are refused. */
@@ -2126,6 +2134,8 @@ int bind_trusted_property(struct vm_realm *realm, struct dom_element *element, i
 int bind_trusted_install(struct bind_window *window);
 /* The natives of the group "trusted-types" (trusted-types.c). */
 extern const struct bind_group_native bind_trusted_natives[];
+/* The natives of the group "url-pattern" (url-pattern.c). */
+extern const struct bind_group_native bind_url_pattern_natives[];
 /* The rendering update's observer steps: the ResizeObservers report, then the IntersectionObservers' entries are made (environment.c). */
 int bind_environment_rendering(struct bind_window *window);
 int bind_environment_rendering_covered(struct vm_cover cover, struct bind_window *window);
@@ -2344,6 +2354,8 @@ int bind_define_operation(struct vm_realm *realm, struct vm_object *object, cons
 int bind_install_prelude(struct bind_window *window);
 /* The node a StaticRange of an editing host's edit (bind_editing_target and the like) starts at, into *start (NULL: none). */
 int bind_editing_range_start(struct bind_window *window, struct dom_node *host, struct vm_cell *range, struct dom_node **start);
+/* parseURL(input, base) (prelude.c): the parts of the URL as an array of strings, or null when it does not parse; the order is that of bind/prelude/url.js. */
+int bind_prelude_parse_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 /* Gives the function a script group's source evaluates to (bind/surface-js/<name>.js), compiled once for the heap (0, ENOENT for no such group, or an error number). */
 int bind_prelude_group(struct vm_realm *realm, const char *name, vm_value *function);
 /* Gives the top-level window of a frame's window (NULL: none; see bind/prelude.c). */

@@ -2960,6 +2960,12 @@ compile_hoisted(
 		return;
 	}
 
+	/* A global that cannot be declared (a let of a name already taken) is thrown from the program's start. */
+	if (js_vars_are_global(info)) {
+		fc->line = info->node->line;
+		fc->column = info->node->column;
+	}
+
 	/* Each declaration (not one its block makes): its closure, bound to its name. */
 	mark = fc->temp_top;
 	for (hoisted = info->hoisted; hoisted != NULL; hoisted = hoisted->next) {
@@ -3697,11 +3703,16 @@ compile_for_await(
 	js_emit3(fc, VM_OP_GET_PROP, method, result, compile_ascii_key(fc, "done"));
 	js_emit_jump(fc, VM_OP_JUMP_IF_TRUE, method, ended);
 	js_emit3(fc, VM_OP_GET_PROP, value, result, compile_ascii_key(fc, "value"));
+
+	/*
+	 * The step is over once the value is read: a synchronous iterator is closed when the value it gave is awaited
+	 * and rejects (AsyncFromSyncIteratorContinuation), as for an exception from the body.
+	 */
+	js_load_value(fc, stepping, VM_VALUE_FALSE);
 	skip = js_label_new(fc);
 	js_emit_jump(fc, VM_OP_JUMP_IF_FALSE, sync, skip);
 	compile_await_value(fc, value);
 	js_label_place(fc, skip);
-	js_load_value(fc, stepping, VM_VALUE_FALSE);
 
 	/* Each run of the body has its own let or const binding: a new environment for it. */
 	if (node->scope != NULL && node->scope->has_env)

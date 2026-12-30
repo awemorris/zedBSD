@@ -755,7 +755,9 @@ bounds_inside_marker_shift(
 	const struct layout_line *line)
 {
 	const struct layout_fragment *marker;
+	struct layout_marker_symbol symbol;
 	struct text_glyph glyph;
+	int symbolic;
 	layout_unit gap;
 	size_t index;
 
@@ -782,6 +784,13 @@ bounds_inside_marker_shift(
 	gap = 0;
 	if (tree != NULL && tree->text != NULL && text_glyph(tree->text, &marker->font, 0x20U, 0, &glyph) == 0)
 		gap = layout_glyph_advance(tree->text, holder, &marker->font, 0x20U, &glyph);
+
+	/* A bullet or a triangle has a room of its own. */
+	if (tree != NULL && tree->text != NULL) {
+		symbolic = layout_marker_symbol(tree, holder, &marker->font, &symbol);
+		if (symbolic)
+			gap = symbol.gap;
+	}
 
 	/* Reports the marker advance plus its trailing space. */
 	return marker->width + gap;
@@ -1373,7 +1382,7 @@ bounds_inline_boxed(
 	return 0;
 }
 
-/* Tells whether two styles choose the same font: the same size, family, weight, slant and language. */
+/* Tells whether two styles choose the same font: the same size and size adjustment, family, weight, slant and language. */
 static int
 bounds_same_font(
 	const struct css_style *a,
@@ -1386,6 +1395,8 @@ bounds_same_font(
 	if (a->font_size != b->font_size || a->generic_family != b->generic_family || a->font_weight != b->font_weight ||
 	    a->font_italic != b->font_italic || a->language != b->language || a->family_count != b->family_count ||
 	    a->family_generics != b->family_generics)
+		return 0;
+	if (a->font_adjust_metric != b->font_adjust_metric || a->font_adjust != b->font_adjust)
 		return 0;
 	for (index = 0; index < a->family_count; index++) {
 		if (a->families[index] != b->families[index])

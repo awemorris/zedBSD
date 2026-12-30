@@ -227,6 +227,7 @@ int signal_cred_may_send(const struct ucred *sender_cred,
 { (void)sender_cred; (void)target; return 1; }
 uint64_t kern_ms_to_ticks(uint64_t ms) { return ms; }
 uint64_t sched_ticks(void) { return 0; }
+uint64_t sched_perf_counter(void) { return 0; }
 
 /*
  * The thread a case leaves running after it committed its exit.  The exit of

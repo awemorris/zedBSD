@@ -4,9 +4,46 @@ bc \- arbitrary\-precision calculator
 .SH SYNOPSIS
 \fBbc\fR [\fB\-l\fR] [\fIfile\fR...]
 .SH DESCRIPTION
-Read each \fIfile\fR, or standard input if none is given or the name is \fB\-\fR, and evaluate the statements. A statement is an expression, which is evaluated and its value written, or an assignment, separated by newlines or semicolons. Expressions are made of numbers, variables, parentheses and the operators \fB+\fR, \fB\-\fR, \fB*\fR, \fB/\fR, \fB%\fR and \fB^\fR, and assignments with \fB=\fR.
+Read each \fIfile\fR in turn, then standard input, and run it one line at a time. The name \fB\-\fR stands for standard input, which is then not read again. A line holds statements separated by semicolons. An error drops the rest of the line, and \fBbc\fR goes on with the next one. The statement \fBquit\fR ends \fBbc\fR when it is read.
 .PP
-The special variables \fBscale\fR (the number of digits after the decimal point), \fBibase\fR (the input base) and \fBobase\fR (the output base) are available. The numbers have arbitrary precision.
+A statement is an expression, whose value is written unless the expression is an assignment. An assignment in parentheses is written. A backslash before a newline joins two lines, a comment runs from \fB/*\fR to \fB*/\fR or from \fB#\fR to the end of the line.
+.SS Numbers
+Numbers have arbitrary precision and are written with the digits \fB0\fR\-\fB9\fR and \fBA\fR\-\fBF\fR and at most one point. A number of one digit has that digit's value in any base; in a longer number a digit of \fBibase\fR or more counts as \fBibase\fR\-1. Output lines longer than 68 characters are broken with a backslash and a newline.
+.SS Operators
+From the loosest to the tightest:
+.TP
+\fB<  <=  >  >=  ==  !=\fR
+The value is 1 when the relation holds, and else 0.
+.TP
+\fB=  +=  \-=  *=  /=  %=  ^=\fR
+Assignment, to the right, to a variable.
+.TP
+\fB+  \-\fR
+The result has the larger scale of the operands.
+.TP
+\fB*  /  %\fR
+A product keeps min(sa+sb, max(\fBscale\fR, sa, sb)) digits after the point. A quotient keeps \fBscale\fR digits, cut toward zero. The remainder is a\-(a/b)*b.
+.TP
+\fB^\fR
+Power, to the right. The exponent is cut to an integer. A negative power is the reciprocal to \fBscale\fR digits.
+.TP
+\fB\-\fR (unary), \fB++\fR, \fB\-\-\fR
+\fB\-2^2\fR is 4.
+.PP
+\fBlength(\fIe\fB)\fR is the number of significant digits, \fBscale(\fIe\fB)\fR the number of digits after the point, and \fBsqrt(\fIe\fB)\fR the square root, to the larger of \fBscale\fR and the scale of \fIe\fR.
+.SS Variables
+Names start with a lower case letter and go on with lower case letters, digits and underscores. A variable never assigned is 0. Three have a meaning of their own:
+.TP
+\fBscale\fR
+The number of digits after the point, 0 at first.
+.TP
+\fBibase\fR
+The base numbers are read in, 2 to 16.
+.TP
+\fBobase\fR
+The base values are written in, 2 to 100. Above 16 each digit is written as two decimal digits after a space.
+.PP
+A value out of the range of one of these is reported, and the nearest end of the range is taken.
 .SH OPTIONS
 .TP
 \fB\-l\fR
@@ -17,7 +54,7 @@ The standard math library is not implemented; using \fB\-l\fR is an error.
 Success.
 .TP
 1
-A file could not be read.
+A file could not be read, or a line had an error.
 .TP
 2
 The usage was invalid.

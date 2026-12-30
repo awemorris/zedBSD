@@ -90,18 +90,24 @@ static int images_limit_known;
 #define IMAGES_TRIM_BUDGET	((size_t)64 * 1024U * 1024U)
 #define IMAGES_WORKERS_MOST	64U
 
-/* The least time between two looks at where the pictures that wait in the background stand, while the page does not scroll (images_urge). */
-#define IMAGES_URGE_INTERVAL_US	100000
+/* The least time between two looks at where the pictures being fetched stand, while the page does not scroll (images_rank). */
+#define IMAGES_PLACES_INTERVAL_US	100000
 
 /* How far from the viewport a picture is: on it, a screen ahead of it (and a quarter of a screen behind), or further. */
 enum images_tier {
 	IMAGES_TIER_UNKNOWN = 0,
 	IMAGES_TIER_VISIBLE,
 	IMAGES_TIER_NEAR,
-	IMAGES_TIER_FAR,
-	/* No <img> was found for the picture (images_urge_places). */
-	IMAGES_TIER_NO_ELEMENT
+	IMAGES_TIER_FAR
 };
+
+/* What a look at the boxes of a picture's <img> elements found (images_places): no such look or element, elements without a box, or where the boxes are. */
+enum images_boxed {
+	IMAGES_BOXED_UNKNOWN = 0,
+	IMAGES_BOXED_NONE,
+	IMAGES_BOXED_AT
+};
+
 static unsigned images_idle;
 
 /* The deepest element nesting the walk descends (the parser caps nesting too). */
@@ -293,11 +299,15 @@ struct page_image {
 	/* Whether a list made while it waited for its pixels has it in a mask, whose other layers the list left out. */
 	int mask_waits;
 	/*
-	 * Whether its fetch was sent in the background (before the page knew where it is) and has not been urged since (images_urge),
-	 * and, while it is, where its <img> elements stand (images_urge_places: the nearest of their tiers).
+	 * How far behind the other images its fetch waits (net_send's background, images_rank), where its <img> elements stood when
+	 * last looked at while it was fetched (images_places: the extent of their boxes, in the document's device pixels), and
+	 * what their fetchpriority says (images_fetch_priority).
 	 */
 	int background;
-	enum images_tier box_tier;
+	enum images_boxed boxed;
+	layout_unit box_top;
+	layout_unit box_bottom;
+	int asked_priority;
 	/* The body of a response whose decoding waits until the picture is near the viewport (its size is known from the header; NULL: none is held). */
 	unsigned char *held;
 	size_t held_length;
@@ -477,8 +487,9 @@ static int images_item_tier(const struct page *page, layout_unit top, layout_uni
 static int images_svg_wait_draw(struct page *page, struct page_image *image, struct page_image_variant *variant);
 static int images_visible_busy(const struct page *page);
 static void images_classify(struct page *page);
-static void images_urge(struct page *page, int every);
-static int images_urge_places(struct page *page);
+static void images_rank(struct page *page, int every);
+static int images_places(struct page *page);
+static int images_fetch_priority(const struct dom_element *element);
 static int images_hold(struct page_image *image, const unsigned char *bytes, size_t length, int *near, size_t *near_bytes);
 static const struct img_bitmap *images_cross_fade(struct page *page, const struct dom_document *document, const struct vm_string *url);
 static int images_cross_fade_parts(struct page *page, const struct vm_string *url, const struct vm_string **from, const struct vm_string **to, float *share);
@@ -548,9 +559,9 @@ page_images_init(
 	page->images_held = 0;
 	page->images_near_running = 0;
 	page->images_near_bytes = 0;
-	page->images_background = 0;
-	page->images_urge_us = 0;
-	page->images_urge_scroll = 0.0;
+	page->images_fetching = 0;
+	page->images_places_us = 0;
+	page->images_places_scroll = 0.0;
 	page->images_epoch = 0;
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->cross_fades, sizeof(struct images_cross_fade *));
@@ -3525,7 +3536,7 @@ images_fetch_as(
 		if (policy != 0)
 			send.referrer_policy = policy;
 
-		/* A picture fetched before the page has a display list waits behind the others until it is found near the viewport (images_classify). */
+		/* A picture fetched before the page has a display list waits behind the others until its place is known (images_rank). */
 		send.background = page->images_defer && page->settling == 0 && page->images_note == 0U;
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), image->location, NET_FETCH_IMAGE, &send, images_arrived, image, &image->request);
@@ -3534,11 +3545,12 @@ images_fetch_as(
 			image->failed = 1;
 		else {
 			image->arriving = 1;
-			if (send.background) {
-				image->background = 1;
-				page->images_background++;
-				page->images_urge_us = 0;
-			}
+			image->background = send.background;
+			page->images_fetching++;
+
+			/* The next look at the tiers finds where it is. */
+			page->images_places_us = 0;
+			page->images_tiers_dirty = 1;
 		}
 	} else if (remote) {
 		/* An http or https image of a page without a loader is read at once; its response says whether the page's origin may read it. */
@@ -3591,6 +3603,8 @@ images_fetch_as(
 	/* The entry goes into the table. */
 	error = wb_vector_push(&page->images, &image);
 	if (error != 0) {
+		if (image->request != NULL)
+			page->images_fetching--;
 		net_request_cancel(image->request);
 		images_free(image);
 		return error;
@@ -4577,6 +4591,7 @@ images_arrived(
 	image = context;
 	image->request = NULL;
 	image->background = 0;
+	image->page->images_fetching--;
 
 	/* A request of the viewport that ends (whatever came) lets the held near ones be looked at again. */
 	if (image->page->images_held != 0)
@@ -7267,12 +7282,15 @@ page_images_lazy_check(
 	struct page *page)
 {
 	struct bind_intersection *items;
+	struct bind_intersection *item;
 	struct dom_element *element;
 	struct bind_margins margins;
 	double root_rect[4];
+	double zoom;
 	size_t count;
 	size_t index;
 	int given;
+	int seen;
 
 	/* Nothing waits, or nothing is laid out to tell by. */
 	if (page->images_lazy_pending == 0 || !page->laid_out || !images_list_current(page))
@@ -7293,15 +7311,20 @@ page_images_lazy_check(
 	memset(&margins, 0, sizeof(margins));
 	for (index = 0; index < 4U; index++)
 		margins.value[index] = 1250.0;
+	zoom = page->device_scale > 0.0 ? page->device_scale : 1.0;
 	given = 0;
 	if (count != 0 && page_intersections(page, page->document, NULL, &margins, &margins, root_rect, &given, items, count) != 0)
 		count = 0;
 
-	/* Each one near enough loads (the document is shown again when it arrives). */
-	for (index = 0; index < count; index++) {
-		if (!items[index].found || !items[index].intersects)
+	/* Each one near enough loads (the document is shown again when it arrives), those on the viewport asked for first. */
+	for (index = 0; index < count * 2U; index++) {
+		item = &items[index % count];
+		if (!item->found || !item->intersects)
 			continue;
-		element = (struct dom_element *)items[index].target;
+		seen = item->target_rect[1] + item->target_rect[3] > 0.0 && item->target_rect[1] * zoom < (double)page->viewport_height;
+		if (seen != (index < count))
+			continue;
+		element = (struct dom_element *)item->target;
 		element->image_lazy_released = 1;
 		if (page->images_lazy_pending != 0)
 			page->images_lazy_pending--;
@@ -8209,23 +8232,33 @@ images_item_tier(
 	return IMAGES_TIER_FAR;
 }
 
-/* Tells the tier of an image of the table: where its items were found in the last display list that had it (not found since: far; never found: not known, as when no list was made). */
+/* Tells the tier of an image of the table: where its items were found in the last display list that had it (not found since: far), or its boxes before any had it (not looked at: not known). */
 static int
 images_tier_of(
 	const struct page *page,
 	const struct page_image *image)
 {
-	/* A picture an svg draws has no item of its own to tell where it is. */
-	if (image->noted == 0U || image->svg_drawn)
+	/* A picture an svg draws, or a frame's document shows, has no item of its own to tell where it is. */
+	if (image->svg_drawn || image->framed)
 		return IMAGES_TIER_UNKNOWN;
+
+	/* One no list had yet: where its boxes stand (far when its elements have none), if they were looked at and no style shows it too. */
+	if (image->noted == 0U) {
+		if (image->unwatched_use)
+			return IMAGES_TIER_UNKNOWN;
+		if (image->boxed == IMAGES_BOXED_AT)
+			return images_item_tier(page, image->box_top, image->box_bottom, 0);
+		return image->boxed == IMAGES_BOXED_NONE ? IMAGES_TIER_FAR : IMAGES_TIER_UNKNOWN;
+	}
 	if (image->noted != page->images_note)
 		return IMAGES_TIER_FAR;
 	return images_item_tier(page, image->note_top, image->note_bottom, image->note_pinned);
 }
 
 /*
- * Tells whether a picture on the viewport still waits: it is fetched, its body waits to be decoded, or its job is not
- * done.  (One not known to be anywhere is decoded as it comes, and is not waited for.)
+ * Tells whether a picture on the viewport still waits for the decoding: its body waits to be decoded, or its job is not
+ * done.  (One being fetched keeps no decode thread, and a server may never answer; one not known to be anywhere is decoded
+ * as it comes, and is not waited for.)
  */
 static int
 images_visible_busy(
@@ -8242,7 +8275,7 @@ images_visible_busy(
 		image = *(struct page_image **)wb_vector_at(&page->images, index);
 		if (images_tier_of(page, image) != IMAGES_TIER_VISIBLE)
 			continue;
-		if (image->request != NULL || image->arrived != NULL || (image->job != NULL && image->job->stage != IMAGES_JOB_DONE))
+		if (image->arrived != NULL || (image->job != NULL && image->job->stage != IMAGES_JOB_DONE))
 			busy = 1;
 	}
 	wb_static_mutex_unlock(&images_jobs_lock);
@@ -8258,7 +8291,7 @@ page_publish_waiting(
 	struct page *page)
 {
 	if (page->window != NULL)
-		bind_window_set_lazy_pending(page->window, page->images_lazy_pending + page->images_held + (page->images_svg_waiting ? 1U : 0U) + page->auto_count);
+		bind_window_set_lazy_pending(page->window, page->images_lazy_pending + page->images_fetching + page->images_held + (page->images_svg_waiting ? 1U : 0U) + page->auto_count);
 }
 
 /*
@@ -8577,13 +8610,13 @@ images_ahead_compare(
 }
 
 /*
- * Finds where the <img> elements of the pictures whose fetches wait in the background stand, by their boxes in the page's layout
- * (a picture on its way has no item in a display list): each such picture's box_tier is the nearest tier of its elements
- * (unknown for an element without a box), and stays IMAGES_TIER_NO_ELEMENT when no <img> of the page's document shows it.
- * The layout has to be current.  Reports 0, or ENOMEM.
+ * Finds where the <img> elements of the pictures being fetched stand, by their boxes in the page's layout (a picture on its
+ * way has no item in a display list): the extent of a picture's boxes, or that its elements have none.  A picture no <img> of
+ * the page's document shows stays as it was.  What the elements' fetchpriority says is kept too.  The layout has to be
+ * current.  Reports 0, or ENOMEM.
  */
 static int
-images_urge_places(
+images_places(
 	struct page *page)
 {
 	struct bind_intersection *items;
@@ -8593,21 +8626,19 @@ images_urge_places(
 	struct bind_margins margins;
 	double root_rect[4];
 	double zoom;
-	double top;
+	double place;
+	layout_unit top;
+	layout_unit bottom;
 	size_t count;
 	size_t index;
-	enum images_tier tier;
 	int given;
 	int error;
 
-	for (index = 0; index < page->images.count; index++) {
-		image = *(struct page_image **)wb_vector_at(&page->images, index);
-		image->box_tier = IMAGES_TIER_NO_ELEMENT;
-	}
+	/* No <img>, no place. */
 	if (page->images_list.count == 0)
 		return 0;
 
-	/* The <img> elements that show a picture that waits. */
+	/* The <img> elements that show a picture being fetched. */
 	items = calloc(page->images_list.count, sizeof(*items));
 	owners = calloc(page->images_list.count, sizeof(*owners));
 	if (items == NULL || owners == NULL) {
@@ -8621,8 +8652,10 @@ images_urge_places(
 		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
 			continue;
 		image = images_of_element(page, element);
-		if (image == NULL || !image->background)
+		if (image == NULL || image->request == NULL)
 			continue;
+		image->boxed = IMAGES_BOXED_NONE;
+		image->asked_priority = images_fetch_priority(element);
 		items[count].target = &element->node;
 		owners[count++] = image;
 	}
@@ -8635,76 +8668,103 @@ images_urge_places(
 		error = page_intersections(page, page->document, NULL, &margins, &margins, root_rect, &given, items, count);
 	zoom = page->device_scale > 0.0 ? page->device_scale : 1.0;
 	for (index = 0; index < count && error == 0; index++) {
-		tier = IMAGES_TIER_UNKNOWN;
-		if (items[index].found) {
-			top = page->scroll_y + items[index].target_rect[1] * zoom;
-			tier = (enum images_tier)images_item_tier(page, layout_from_px((float)top), layout_from_px((float)(top + items[index].target_rect[3] * zoom)), 0);
-		}
-		if (tier < owners[index]->box_tier)
-			owners[index]->box_tier = tier;
+		if (!items[index].found)
+			continue;
+		image = owners[index];
+		place = page->scroll_y + items[index].target_rect[1] * zoom;
+		top = layout_from_px((float)place);
+		bottom = layout_from_px((float)(place + items[index].target_rect[3] * zoom));
+
+		/* The first box of the picture, or one more of it. */
+		if (image->boxed == IMAGES_BOXED_NONE || top < image->box_top)
+			image->box_top = top;
+		if (image->boxed == IMAGES_BOXED_NONE || bottom > image->box_bottom)
+			image->box_bottom = bottom;
+		image->boxed = IMAGES_BOXED_AT;
 	}
 	free(items);
 	free(owners);
 	return error;
 }
 
+/* Reads an <img>'s fetchpriority: 1 for high, -1 for low, 0 for auto or none. */
+static int
+images_fetch_priority(
+	const struct dom_element *element)
+{
+	const struct vm_string *value;
+
+	value = dom_attribute_ascii(element, "fetchpriority");
+	if (value == NULL)
+		return 0;
+	if (images_equal_folded(value, "high"))
+		return 1;
+	if (images_equal_folded(value, "low"))
+		return -1;
+	return 0;
+}
+
 /*
- * Lets the fetch of each picture that waits in the background go with the others: of every one (every, or before the page has a
- * layout), or of those not far from the viewport, the ones on it (or whose place is not known) asked for before the near ones.
- * A picture's place is that of its <img> elements' boxes, or, without one, that of its items in the last display list.  While
- * the layout is out of date, or is being made or painted, what waits is left for the next look.  The places are not looked at
- * again (every new display list asks) until the page scrolled by an eighth of the viewport or IMAGES_URGE_INTERVAL_US passed,
- * unless a fetch was sent since.  What stays is counted again.
+ * Has each picture being fetched wait for its place in the order of its tier: the ones on the viewport (or whose place is
+ * not known) with the others, the near ones behind them and the far ones last; an <img>'s fetchpriority of high keeps it
+ * first, low at least behind the ones on the viewport.  A picture's place is that of its items in the last display list, or
+ * that of its boxes while no list has it.  With every, all wait with the others.  While the layout is out of date, or is
+ * being made or painted, the places stay as they were last found; they are not looked at again until the page scrolled by an
+ * eighth of the viewport or IMAGES_PLACES_INTERVAL_US passed, unless a fetch was sent since.
  */
 static void
-images_urge(
+images_rank(
 	struct page *page,
 	int every)
 {
 	struct page_image *image;
 	size_t index;
-	size_t waiting;
 	int64_t now;
+	int due;
 	int tier;
-	int pass;
+	int behind;
 
-	if (page->images_background == 0)
+	/* Nothing is on its way, or nothing tells where it is. */
+	if (page->images_fetching == 0)
 		return;
 	if (!page->laid_out)
 		every = 1;
+
+	/* The places, when it is time to look at them. */
 	if (!every) {
 		now = wb_stats_now_us();
-		if (page->images_urge_us != 0 && now - page->images_urge_us < IMAGES_URGE_INTERVAL_US && fabs(page->scroll_y - page->images_urge_scroll) * 8.0 < (double)page->viewport_height)
-			return;
-		if (page->laying_out || page->painting != 0 || !images_list_current(page) || page_needs_layout_boxes(page))
-			return;
-		page->images_urge_us = now;
-		page->images_urge_scroll = page->scroll_y;
-		if (images_urge_places(page) != 0)
-			every = 1;
-	}
-	waiting = 0;
-	for (pass = 0; pass < 2; pass++) {
-		for (index = 0; index < page->images.count; index++) {
-			image = *(struct page_image **)wb_vector_at(&page->images, index);
-			if (!image->background)
-				continue;
-			if (image->request == NULL) {
-				image->background = 0;
-				continue;
-			}
-			if (!every && !image->svg_drawn) {
-				tier = image->box_tier != IMAGES_TIER_NO_ELEMENT ? (int)image->box_tier : images_tier_of(page, image);
-				if (tier == IMAGES_TIER_FAR || (tier == IMAGES_TIER_NEAR && pass == 0)) {
-					waiting += pass == 1 ? 1U : 0U;
-					continue;
-				}
-			}
-			net_request_urge(image->request);
-			image->background = 0;
+		due = page->images_places_us == 0 || now - page->images_places_us >= IMAGES_PLACES_INTERVAL_US ||
+		    fabs(page->scroll_y - page->images_places_scroll) * 8.0 >= (double)page->viewport_height;
+		if (page->laying_out || page->painting != 0)
+			due = 0;
+		if (due && images_list_current(page) && !page_needs_layout_boxes(page)) {
+			page->images_places_us = now;
+			page->images_places_scroll = page->scroll_y;
+			if (images_places(page) != 0)
+				every = 1;
 		}
 	}
-	page->images_background = waiting;
+
+	/* Each one's place among the ones that wait, told when it is another. */
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->request == NULL)
+			continue;
+		tier = every ? IMAGES_TIER_VISIBLE : images_tier_of(page, image);
+		behind = 0;
+		if (tier == IMAGES_TIER_NEAR)
+			behind = 1;
+		else if (tier == IMAGES_TIER_FAR)
+			behind = 2;
+		if (image->asked_priority > 0)
+			behind = 0;
+		if (image->asked_priority < 0 && behind == 0 && !every)
+			behind = 1;
+		if (behind == image->background)
+			continue;
+		net_request_background(image->request, behind);
+		image->background = behind;
+	}
 }
 
 /*
@@ -8731,7 +8791,7 @@ images_classify(
 
 	/* A page that settles (or that is not the window's) has every picture decoded for its layout. */
 	if (page->settling != 0 || !page->images_defer) {
-		images_urge(page, 1);
+		images_rank(page, 1);
 		images_release_all(page);
 		return;
 	}
@@ -8742,8 +8802,8 @@ images_classify(
 		page->images_scroll_down = moved > 0.0;
 	limit = images_limit_get();
 
-	/* The fetches of the pictures that are not far wait in the background no longer. */
-	images_urge(page, 0);
+	/* The fetches wait in the order of the tiers. */
+	images_rank(page, 0);
 
 	/* The pictures on the viewport are decoded at once, those of the near ones that wait in the queue before them. */
 	for (index = 0; index < page->images.count; index++) {
@@ -9157,7 +9217,7 @@ page_images_tiers_check(
 			page->images_pixels_generation++;
 	}
 
-	if (page->images_held == 0 && page->images_near_running == 0 && page->images_background == 0)
+	if (page->images_held == 0 && page->images_near_running == 0 && page->images_fetching == 0)
 		return;
 	moved = page->scroll_y - page->images_tier_scroll;
 	if (moved < 0.0)

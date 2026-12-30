@@ -474,6 +474,9 @@ struct page_frame_calls {
 /* How long the position of a scroller the person moved stays shown over it after the last move, in milliseconds. */
 #define PAGE_SCROLL_SHOWN_MS 1000.0
 
+/* How long what a tap pressed stays pressed to :active after it, in milliseconds. */
+#define PAGE_TAP_ACTIVE_MS 150.0
+
 /* The most ancestors a pointer's boundary events walk, and the most of the element it is over that it keeps. */
 #define PAGE_POINTER_CHAIN_MAX 256U
 
@@ -1398,11 +1401,11 @@ struct page {
 	size_t images_held;
 	size_t images_near_running;
 	size_t images_near_bytes;
-	/* How many pictures' fetches were sent in the background and may still wait there (images.c; counted again by each look at the tiers). */
-	size_t images_background;
-	/* When (wb_stats_now_us; 0: not since a fetch was sent in the background) and at which scroll their places were last looked at. */
-	int64_t images_urge_us;
-	double images_urge_scroll;
+	/* How many pictures are being fetched (images.c). */
+	size_t images_fetching;
+	/* When (wb_stats_now_us; 0: not since a fetch was sent) and at which scroll the places of the pictures no display list has yet were last looked at. */
+	int64_t images_places_us;
+	double images_places_scroll;
 	/* How many pictures got their pixels in a bitmap the layout had the size of (images.c), and the count when the display list was last made. */
 	uint32_t images_pixels_generation;
 	uint32_t painted_images_pixels;
@@ -1736,6 +1739,9 @@ struct page {
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
 	/* The elements around the mouse's place, which :hover matches. */
 	struct page_user_chain hover;
+	/* The elements around what the mouse, a tap or Space presses, which :active matches, and when a tap's end it (page->now; 0: not by itself). */
+	struct page_user_chain active;
+	double active_due;
 	/* The elements around the focused one, itself first, which :focus-within matches (the states of the focus are given to them). */
 	struct page_user_chain focus_within;
 	/* The element the focus is on its way to while the one before hears that it lost it (a root of the heap; NULL: none). */
@@ -2091,6 +2097,8 @@ int page_pdf_key(struct page *page, const char *key, unsigned modifiers);
 int page_pdf_finger(struct page *page, const struct dom_node *node, int what, uint32_t contact, const struct page_pointer *pointer);
 /* Gives a turn of the wheel under Control at node to the viewer of its document, to zoom; returns 1 when it has one. */
 int page_pdf_wheel(struct page *page, const struct dom_node *node, const struct page_pointer *pointer);
+/* Carries out a click on the box of a PDF viewer's pages: *taken says a link was there; a URL the view is to follow is left in href with *follow 1. */
+int page_pdf_click(struct page *page, const struct dom_node *node, const struct page_pointer *pointer, struct wb_buffer *href, int *follow, int *taken);
 /* How long in milliseconds until a viewer's zoom has rested and its tiles are asked, or -1. */
 int page_pdf_timeout(const struct page *page);
 /* Takes what the readers of the page's PDF documents answered, and puts at most one tile into the list's records. */
@@ -2488,6 +2496,8 @@ int page_pointer_slid(const struct page *page, uint32_t contact);
 void page_pointer_put_away(struct page *page);
 /* Takes the state of the mouse's place (:hover) to the elements around a node (NULL: none). */
 void page_hover_set(struct page *page, struct dom_node *target);
+/* Takes :active to the elements around a pressed node, or to it alone (only, as Space presses it); NULL: nothing is pressed. */
+void page_active_set(struct page *page, struct dom_node *target, int only);
 /* Drops the elements the page no longer shows from its chains, and their states. */
 void page_user_sweep(struct page *page);
 /*
@@ -3114,9 +3124,10 @@ void page_scroll_snapped(struct page *page, double x, double y);
 void page_scroll_motion_to(struct page *page, struct dom_element *element, double x, double y, int kind, double input_at);
 void page_scroll_motion_velocity(struct page *page, double vx, double vy);
 int page_scroll_motion_script(void *context, struct dom_element *scroller, double x, double y, int smooth);
-int page_scroll_motion_step(void *context, double now);
+int page_scroll_motion_step(struct page *page, double now);
 int page_scroll_motion_input(struct page *page, struct dom_node *node, double delta_x, double delta_y, int gesture);
 void page_scroll_motion_stop(struct page *page, struct dom_node *node);
+int page_motion_step(void *context, double now);
 struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);

@@ -61,6 +61,58 @@ Edits move the backing file from `cache/` to `edit/` after recording `k/w/`,
 compute QuickXorHash and SHA-256 in a single read pass on close, and keep the
 write record until the upload queue entry and updated copy record are committed.
 
+The writing side of the mount is `mount-write.c`.
+
+**The life of a write.**  An OPEN that empties a file records `k/w` and hands a
+new empty file; CREATE records `k/w` for a `new-` thing before it answers;
+MODIFY records `k/w` (with the version and SHA-256 the bytes started from)
+before it answers, once every byte is in the file.  The kernel then writes into
+the `edit/` file by itself, also while no daemon runs.  At RELEASE the time is
+put into the record and one thread settles the file (`cl_mount_settle`): bytes
+equal to the ones started from are dropped, else they are linked into
+`payload/` and queued.  A settle that fails (no room, an I/O error) keeps the
+record and runs again every five minutes and when room is made.  While a record
+is not settled, the file shows the size and time of its `edit/` file, open or
+not.
+
+**Names.**  A name that a removal or a replacement took away leaves its open
+content *gone*: later writes go nowhere and the name never comes back from
+them.  A program that begins to write after the service's content changed (its
+node number is older than the name's), or while another content writes the same
+thing, writes a new thing under a conflict name, so both keep their bytes.
+A settle that gives the bytes to another object keeps the number the program
+saw on the name.  A new thing made with no answer may be listed under a number
+of its own before it is known to be ours; once it is known, the name goes back to
+the number a program's content is on, so one file is never given to two
+contents.
+
+**Removals** queue a REMOVE with the version that was seen, so a file another
+machine changed since stays.  A thing that was only being made is discarded from
+the queue, or, when an earlier try may have arrived, removed after it
+(`mount_unmake`).  A removal of a file that stands for another one (`replaces`)
+removes that one too, or it would show again.
+
+**Renames** change the queue's MOVE and the record together.  A file renamed
+onto another takes over its name, and every step leaves the name with the old
+bytes or the new: a write that was only a record says it replaces the target; a
+thing being made gives the target its last bytes as content, becomes the target
+in the store and the tree, and its making stops; a thing at the service is one
+MOVE that replaces the target (a target that only waits to be made is discarded
+after a plain MOVE, when it can be).  A write that only replaces a thing moves
+that thing too when it is renamed, so a new file under the old name is not sent
+while the name is still taken.  A folder renamed onto an empty folder removes
+the empty one and then moves.
+
+**After the daemon stops.**  The next one mounts first; the mount succeeds only
+when the writes of the old one are over.  Then `cl_store_recover` looks at
+every record: on the same boot it is settled as it is.  On another boot (the
+machine went down) a half-written change of an existing file cannot be trusted
+as its new content, so it goes on as a new file, `name (復元 date time).ext`,
+beside the unchanged one (`cl_mount_restored`); a new file goes as itself, and
+an emptied file with nothing written is dropped.  Node numbers are not kept
+across daemons: a number from before answers `ESTALE` and is never given to
+another thing.
+
 ## The tree a user sees
 
 The visible hierarchy overlays pending `q/` edits and active `k/w/` writes on
@@ -220,7 +272,7 @@ payload is never handed over: the program gets a new file, and the payload's
 descriptor stays open as the `source` of its bytes.  A document or shortcut
 opens as a small `[InternetShortcut]` file whose URL must be `https://`.  The
 file of the content the kernel has is changed only through `userfs_fill`.
-Writing requests answer `EROFS`.
+While the account is held, writing requests answer `EROFS`.
 
 **Transfers.**  Three threads take one chunk of one content at a time (at most 8
 MiB on 64 KiB units); a content has at most one transfer at once.  The first
@@ -316,6 +368,15 @@ services do not have this gap.  Local comparisons therefore rely on SHA-256
 whenever full contents are present, and prior remote contents remain in the
 service's version history.
 
+Writing through the mount keeps every byte a program was told was written,
+with the limits of a local file system.  Bytes not yet on the disk at a power
+cut are lost, as anywhere; a program that moves a file in without `fsync` and
+loses power has what an ordinary move would leave.  Two programs writing one
+file at once see one file, and the last write wins.  A content changed at the
+service while this machine wrote it is kept beside the local one as a conflict
+copy.  A write the machine went down on arrives as a restored copy, which can
+be a mix of the old and new bytes.
+
 ## The daemon's commands
 
 Control commands expose sync status, marks, mounts, trash, rename, local move,
@@ -397,3 +458,10 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   store asks, reading in several orders, faults, changes and wrong bytes while
   fetching, reading a file not sent yet, reading ahead, whole files asked for,
   and reading 1 GiB in bounded memory.
+- `tests/cloud-write-host-test.{c,sh}`: the writing side with the same
+  stand-in kernel and service: a daemon killed at every step of the store and of
+  a rename over a file, on the same boot and another; saving by rename in every
+  state of both files; writers crossing a change at the service; moving files
+  in and out; the order of an unpacking program while
+  the bytes are still being stored; and two hundred seeds of two programs working
+  at random while the daemon dies and the machine goes down.

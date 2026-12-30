@@ -30,11 +30,15 @@
 #include "userland/desktop/paths.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The name the desktop knows the application by. */
+#define VP_APPLICATION		"videoplayer"
 
 /* The fonts, the window's size until the compositor gives one, and the longest wait while nothing moves (ms). */
 #define VP_FONT			KEILAND_DATADIR "/fonts/keiland.ttf"
@@ -228,6 +232,7 @@ static int vp_loop(struct vp_player *player, unsigned timeout);
 static void vp_input(struct vp_player *player, const struct kl_window_event *event);
 static void vp_action(struct vp_player *player, uint32_t action);
 static void vp_open(struct vp_player *player, const char *path);
+static void vp_opened(struct vp_player *player, const char *path);
 static void vp_toggle(struct vp_player *player);
 static void vp_states(struct vp_player *player);
 static void vp_choose(struct vp_player *player);
@@ -295,7 +300,7 @@ main(
 
 	/* The application and its window. */
 	memset(&app_options, 0, sizeof(app_options));
-	app_options.application = "videoplayer";
+	app_options.application = VP_APPLICATION;
 	player.app = kl_app_open(&app_options);
 	if (player.app == NULL) {
 		vp_log("FAILED operation=app error=%d", errno);
@@ -748,9 +753,13 @@ vp_open(
 	error = vp_media_open(&player->media, path);
 	vp_log("OPENED path=%s error=%d codec=%d", path, error, player->media.codec_problem);
 	if (error != 0) {
+		kl_window_set_title(player->window, "Video Player");
 		vp_notice(player, error, player->media.codec_problem);
 		return;
 	}
+
+	/* The window names the file, and the file is among the recent ones. */
+	vp_opened(player, path);
 
 	/* The first picture as soon as it is decoded, and playing. */
 	player->need_picture = 1;
@@ -759,6 +768,39 @@ vp_open(
 	vp_media_play(&player->media);
 	vp_log("PLAY shown=0 time_ms=0");
 	vp_states(player);
+}
+
+/* After a file opened: the window's title names it, and it joins the recent files. */
+static void
+vp_opened(
+	struct vp_player *player,
+	const char *path)
+{
+	char resolved[PATH_MAX];
+	char title[NAME_MAX + 32];
+	const char *name;
+	char *absolute;
+	int error;
+
+	/* The file's name without its folders. */
+	name = strrchr(path, '/');
+	if (name == NULL) {
+		name = path;
+	} else {
+		name++;
+	}
+
+	/* The title: the file's name and the application's. */
+	snprintf(title, sizeof(title), "%.*s \xe2\x80\x94 Video Player", NAME_MAX, name);
+	kl_window_set_title(player->window, title);
+
+	/* The recent files, by the absolute path. */
+	absolute = realpath(path, resolved);
+	if (absolute == NULL)
+		return;
+	error = kl_recent_add(resolved, VP_APPLICATION);
+	if (error != 0)
+		vp_log("RECENT failed error=%d", error);
 }
 
 /* Plays or pauses. */

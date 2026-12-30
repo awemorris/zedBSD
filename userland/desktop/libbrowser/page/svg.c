@@ -3329,6 +3329,7 @@ svg_text_color_glyph(
 	struct img_bitmap picture;
 	struct img_bitmap reduced;
 	struct text_glyph glyph;
+	struct text_font inked;
 	struct text_system *system;
 	const uint32_t *words;
 	uint32_t word;
@@ -3336,6 +3337,7 @@ svg_text_color_glyph(
 	uint32_t alpha_byte;
 	uint32_t channel;
 	uint32_t paint_color;
+	uint32_t ink;
 	unsigned shift;
 	size_t count;
 	size_t index;
@@ -3355,13 +3357,15 @@ svg_text_color_glyph(
 	if (style->invisible)
 		return 0;
 
-	/* Resolves the effective alpha from fill, or from stroke when fill is none. */
+	/* Resolves the effective alpha from fill, or from stroke when fill is none (a reference leaves the layers black). */
+	ink = 0xff000000U;
 	if (!style->fill_none) {
 		if (style->fill_ref[0] != '\0') {
 			color_alpha = 1.0f;
 		} else {
 			paint_color = style->fill_current ? style->color : style->fill;
 			color_alpha = (float)((paint_color >> 24) & 0xffU) / 255.0f;
+			ink |= paint_color & 0xffffffU;
 		}
 		alpha = style->opacity * style->fill_opacity * color_alpha;
 	} else if (!style->stroke_none) {
@@ -3370,6 +3374,7 @@ svg_text_color_glyph(
 		} else {
 			paint_color = style->stroke_current ? style->color : style->stroke;
 			color_alpha = (float)((paint_color >> 24) & 0xffU) / 255.0f;
+			ink |= paint_color & 0xffffffU;
 		}
 		alpha = style->opacity * style->stroke_opacity * color_alpha;
 	} else {
@@ -3393,7 +3398,9 @@ svg_text_color_glyph(
 
 	/* Fetches the color bitmap from the text cache (stays live until font_cache_clear). */
 	system = text->run->text;
-	error = text_glyph(system, font, code_point, 1, &glyph);
+	inked = *font;
+	inked.ink = ink;
+	error = text_glyph(system, &inked, code_point, 1, &glyph);
 	if (error != 0)
 		return error == ENOMEM ? ENOMEM : 0;
 	if (!glyph.colored || glyph.bitmap == NULL || glyph.width <= 0 || glyph.height <= 0)
@@ -9308,6 +9315,8 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->font_weight, sizeof(computed->font_weight));
 	hash = svg_hash_bytes(hash, &computed->generic_family, sizeof(computed->generic_family));
 	hash = svg_hash_bytes(hash, &computed->font_italic, sizeof(computed->font_italic));
+	hash = svg_hash_bytes(hash, &computed->font_adjust_metric, sizeof(computed->font_adjust_metric));
+	hash = svg_hash_bytes(hash, &computed->font_adjust, sizeof(computed->font_adjust));
 	hash = svg_hash_bytes(hash, &computed->family_count, sizeof(computed->family_count));
 	hash = svg_hash_bytes(hash, &computed->family_generics, sizeof(computed->family_generics));
 	for (index = 0; index < computed->family_count; index++)

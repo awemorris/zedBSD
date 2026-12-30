@@ -136,3 +136,4 @@ msg	Keep Both	両方残す
 msg	Skip	スキップ
 # userland/desktop/files/ui-overlay.c:424
 msg	Fetching from the cloud...	クラウドから取っています
+msg	There is no app to open "{1}".	「{1}」を開くアプリがありません。

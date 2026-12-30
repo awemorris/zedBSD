@@ -1,0 +1,14 @@
+<!DOCTYPE html><meta charset="utf-8"><title>bad</title><script src="lib.js"></script>
+<script>
+['/(', '/(a', '/)', '/()', '/(?a)', '/(?:a)', '/(?<n>a)', '/((a))', '/(a(?:b))', '/(é)', '/(\\é)', '/(a\\', '/{', '/{a', '/}', '/{a{b}}', '/{a}b}', '/?', '/a?', '/a+', '/+', '/:', '/:?', '/:(a)', '/:a:a', '/:a/:a', '/:a(', '/{:a', '/:a()', '/a\\', '/*?*', '/*(a)', '/([)', '/(*)', '/(+)', '/(a)(b)', '/{a}??', '/{a}?+', '/:a?*', '/\\', '/::a', '/: a', '/:-', '/:1', '/:a-', '/([a-)', '/(a\\/b)', '/(\\p{L})', '/(\\u{61})', '/([(])', '/(a{2})', '/(\\bx)', '/{:a}*:a', '/:a(\\', '/(a)?', '/:a\u200c', '/x\uD800', '/[a]', '/a]', '/$', '/^', '/a.b'].forEach(function (s) { row('P ' + s, [{ pathname: s }]); });
+['https://x.example/(', 'https://x.example/{a', 'https://a b/', 'https://x.example:port/', 'https://x.example:99999/', '{', '(', 'https://{x.example/', 'https://[x]/', 'https://[::1/', 'https://x.example/:a/:a', 'https://:a.example/:a', 'https://exa%mple.com/', 'https://x.example:80a/', 'https://#', 'https://', '://x', 'h ttp://x/'].forEach(function (s) { row('S ' + s, [s]); });
+t('two names', function () { return shape(new URLPattern({ pathname: '/:a', search: ':a' })); });
+t('symbol', function () { return new URLPattern(Symbol()); });
+t('throwing getter', function () { return new URLPattern({ get pathname() { throw new RangeError('mine'); } }); });
+t('exec symbol', function () { return new URLPattern().exec(Symbol()); });
+t('options null', function () { return shape(new URLPattern('/a', 'https://x.example', null)); });
+t('options number', function () { return shape(new URLPattern('/a', 'https://x.example', 5)); });
+t('options second null', function () { return shape(new URLPattern({ pathname: '/a' }, null)); });
+t('base undefined', function () { return shape(new URLPattern('https://x.example/a', undefined)); });
+t('regexp poisoned', function () { var keep = RegExp.prototype.exec; RegExp.prototype.exec = function () { throw 1; }; try { return new URLPattern({ pathname: '/:a' }).test('https://x/b'); } finally { RegExp.prototype.exec = keep; } });
+</script>

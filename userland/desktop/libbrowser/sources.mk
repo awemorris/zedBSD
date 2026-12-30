@@ -133,6 +133,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/builtin_symbol.c \
 	$(LIBBROWSER_DIR)/js/builtin_bigint.c \
 	$(LIBBROWSER_DIR)/js/builtin_typed.c \
+	$(LIBBROWSER_DIR)/js/builtin_base64.c \
 	$(LIBBROWSER_DIR)/js/builtin_iterator_helpers.c \
 	$(LIBBROWSER_DIR)/js/builtin_resource.c \
 	$(LIBBROWSER_DIR)/js/builtin_iterator.c \
@@ -256,6 +257,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/subtle-core.c \
 	$(LIBBROWSER_DIR)/bind/subtle.c \
 	$(LIBBROWSER_DIR)/bind/trusted-types.c \
+	$(LIBBROWSER_DIR)/bind/url-pattern.c \
 	$(LIBBROWSER_DIR)/bind/html-elements.c \
 	$(LIBBROWSER_DIR)/bind/computed.c \
 	$(LIBBROWSER_DIR)/bind/exception.c \
@@ -351,6 +353,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/pointer.c \
 	$(LIBBROWSER_DIR)/page/snap.c \
 	$(LIBBROWSER_DIR)/page/scroll-motion.c \
+	$(LIBBROWSER_DIR)/page/marquee.c \
 	$(LIBBROWSER_DIR)/page/form.c \
 	$(LIBBROWSER_DIR)/page/calendar.c \
 	$(LIBBROWSER_DIR)/page/datetime.c \
@@ -406,6 +409,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/linebreak-table.c \
 	$(LIBBROWSER_DIR)/text/kern.c \
 	$(LIBBROWSER_DIR)/text/ligature.c \
+	$(LIBBROWSER_DIR)/text/layers.c \
 	$(LIBBROWSER_DIR)/text/emoji.c \
 	$(LIBBROWSER_DIR)/text/shape.c \
 	$(LIBBROWSER_DIR)/text/arabic.c \

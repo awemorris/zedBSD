@@ -1065,6 +1065,8 @@ realm_create(
 	made->import_loader = VM_VALUE_UNDEFINED;
 	made->callee = VM_VALUE_UNDEFINED;
 	made->new_target = VM_VALUE_UNDEFINED;
+	made->regexp_last_string = VM_VALUE_UNDEFINED;
+	made->regexp_last_input = VM_VALUE_UNDEFINED;
 
 	/* No realm-aware property operation is active before the realm is published. */
 	made->property_depth = 0;
@@ -1389,6 +1391,10 @@ realm_trace(
 	/* The compiled regular expressions the realm keeps. */
 	for (index = 0; index < VM_REGEXP_CACHE; index++)
 		vm_heap_visit_value(heap, &realm->regexp_cache[index]);
+
+	/* The strings of the last match, which RegExp.$1 and the others read. */
+	vm_heap_visit_value(heap, &realm->regexp_last_string);
+	vm_heap_visit_value(heap, &realm->regexp_last_input);
 
 	/* The realm that takes the retired realm's microtasks stays alive with it (a realm is never moved). */
 	if (realm->job_target != NULL && realm->job_target->managed)

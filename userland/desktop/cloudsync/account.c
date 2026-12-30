@@ -1508,7 +1508,7 @@ account_refresh_object_locked(
 	/* Renumbers open files changed remotely when no active k/w exists. */
 	if (error == 0 && check_renumber != 0 && had_old_seen != 0 &&
 	    old_seen_kind == (unsigned)CL_FILE && has_item != 0 &&
-	    ci.kind == (unsigned)CL_FILE && has_write == 0 && is_open != 0 &&
+	    ci.kind == (unsigned)CL_FILE && has_write == 0 && ch_count == 0U && is_open != 0 &&
 	    old_seen_ver != NULL && ci.version != NULL &&
 	    cl_item_same(&ci, old_seen_ver) == 0) {
 		(void)cl_tree_renumber(account->tree, object);

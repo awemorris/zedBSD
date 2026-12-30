@@ -27,6 +27,9 @@
 #include <time.h>
 
 /* The card's width, its padding, the width of its labels' column and the height of a row. */
+/* The command of the way of last resort (apps.c): the pager in a terminal. */
+#define INFO_PAGER		"@terminal less %f"
+
 #define INFO_WIDTH		580
 #define INFO_PADDING		24
 #define INFO_LABEL_WIDTH	132
@@ -55,6 +58,8 @@ struct info_row {
 	char value[FM_PATH_MAX];
 };
 
+static int info_gather_several(struct fm_app *app);
+static int info_several_rows(struct fm_app *app, struct info_row *rows);
 static int info_rows(struct fm_app *app, struct info_row *rows);
 static void info_add(struct info_row *rows, int *count, const char *label, const char *value);
 static void info_date(time_t when, char *text, size_t size);
@@ -63,12 +68,14 @@ static void info_person(struct fm_app *app, char *owner, size_t owner_size, char
 static void info_header(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *card);
 static int info_checksum_row(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *card, int y);
 static int info_openers(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *card, int y, int draw);
+static int info_unread(const struct fm_opener *opener, const struct fm_mime *mime);
 static int info_pill(struct fm_app *app, struct kl_canvas *canvas, int x, int y, const char *label, int index, int primary, int draw);
 
 /*
  * Opens the information card on the item shown by the preview (the
  * cursor's, or the first selected), or on the folder shown when nothing is
- * selected; closes it when it is open.
+ * selected; more than one selected are told of together.  Closes the card
+ * when it is open.
  */
 void
 fm_info_open(
@@ -78,10 +85,20 @@ fm_info_open(
 	const char *path;
 	int away;
 	int item;
+	int several;
 
 	/* Open: it closes. */
 	if (app->info_open != 0) {
 		fm_info_close(app);
+		return;
+	}
+
+	/* More than one item selected: the card tells of them together. */
+	several = info_gather_several(app);
+	if (several != 0) {
+		app->info_open = 1;
+		app->quicklook = 0;
+		app->dirty = 1;
 		return;
 	}
 
@@ -160,7 +177,7 @@ fm_info_draw(
 		card.width = app->width - 40;
 	card.x = (app->width - card.width) / 2;
 	height = INFO_HEADER + count * INFO_ROW + 16;
-	if (app->info.error == 0 && app->info.folder == 0) {
+	if (app->info.error == 0 && app->info.folder == 0 && app->info.several == 0) {
 		height += 2 * INFO_ROW + 8;
 		height += info_openers(app, canvas, &card, 0, 0) + 8;
 	}
@@ -194,7 +211,7 @@ fm_info_draw(
 	}
 
 	/* A file's checksum and the ways it opens. */
-	if (app->info.error != 0 || app->info.folder != 0)
+	if (app->info.error != 0 || app->info.folder != 0 || app->info.several != 0)
 		return;
 	y = info_checksum_row(app, canvas, &card, y + 8);
 	(void)info_openers(app, canvas, &card, y + 8, 1);
@@ -257,8 +274,11 @@ fm_info_button(
 }
 
 /*
- * Opens an item of the listing with one of its ways (0 is the default):
- * Quick Look shows it in the window, any other way starts its program.
+ * Opens an item of the listing with one of its ways, by its index, or with
+ * its default way (-1): Quick Look shows it in the window, any other way
+ * starts its program.  An item opened with its default way, when that is
+ * only the pager for a file that is not text, says instead that no
+ * application opens it.
  */
 void
 fm_open_entry(
@@ -270,8 +290,10 @@ fm_open_entry(
 	const struct fm_mime *mime;
 	struct fm_entry *entry;
 	struct fm_tab *tab;
+	char message[FM_NAME_MAX + 80];
 	int away;
 	int count;
+	int unread;
 	int quicklook;
 
 	/* The item, and the type its contents tell (extension only if away). */
@@ -287,8 +309,20 @@ fm_open_entry(
 
 	/* The ways it opens, and the one asked for. */
 	count = fm_apps_for(entry->path, mime, entry->mode, openers, FM_OPENERS);
-	if (opener < 0 || opener >= count)
+	if (opener >= count || count == 0)
 		return;
+
+	/* The default way, unless nothing here reads the file: Open With still offers the terminal. */
+	if (opener < 0) {
+		opener = 0;
+		unread = info_unread(&openers[0], mime);
+		if (unread != 0) {
+			fm_log("OPEN path=%s app=none", entry->path);
+			(void)kl_tr_format(message, sizeof(message), kl_tr("There is no app to open \"{1}\"."), entry->name, (const char *)NULL);
+			fm_ui_message(app, message);
+			return;
+		}
+	}
 
 	/* Quick Look shows the item, which becomes the selection. */
 	quicklook = fm_apps_is_quicklook(&openers[opener]);
@@ -303,6 +337,38 @@ fm_open_entry(
 
 	/* Any other way starts its program. */
 	fm_open_with(app, &openers[opener], entry->path);
+}
+
+/*
+ * Tells whether an item's default way is only the pager in a terminal for
+ * a file that is not text: no application here reads its kind, and the
+ * pager shows bytes nobody can read.  A pager the user chose for the type
+ * is the user's way.
+ */
+static int
+info_unread(
+	const struct fm_opener *opener,
+	const struct fm_mime *mime)
+{
+	int chosen;
+	int match;
+
+	/* Text and code are what the pager is for. */
+	if (mime->category == FM_CATEGORY_TEXT || mime->category == FM_CATEGORY_CODE)
+		return 0;
+
+	/* Another way than the pager. */
+	match = strcmp(opener->command, INFO_PAGER);
+	if (match != 0)
+		return 0;
+
+	/* The user's own choice stands. */
+	chosen = fm_apps_has_default(mime->type);
+	if (chosen != 0)
+		return 0;
+
+	/* Nothing here reads the file. */
+	return 1;
 }
 
 /*
@@ -351,6 +417,116 @@ fm_open_with(
 	fm_ui_message(app, message);
 }
 
+/*
+ * Gathers what the card says of the selected items together, from the
+ * listing.  Reports whether there is more than one; nothing changes when
+ * there is not.
+ */
+static int
+info_gather_several(
+	struct fm_app *app)
+{
+	const struct fm_entry *entry;
+	const struct fm_entry *first;
+	struct fm_listing *listing;
+	struct fm_info *info;
+	size_t index;
+	int count;
+
+	/* How many are selected, and the first of them. */
+	listing = &fm_ui_tab(app)->listing;
+	first = NULL;
+	count = 0;
+	for (index = 0; index < listing->count; index++) {
+		if (listing->entries[index].selected == 0)
+			continue;
+
+		/* The first of them is kept. */
+		if (first == NULL)
+			first = &listing->entries[index];
+		count++;
+	}
+
+	/* One item, or none, has the usual card. */
+	if (count < 2)
+		return 0;
+
+	/* The first one gives the card its icon. */
+	info = &app->info;
+	fm_info_release(info);
+	(void)fm_path_copy(info->path, sizeof(info->path), first->path);
+	info->several = count;
+	info->mode = first->mode;
+	info->folder = first->folder;
+	info->mime = first->mime;
+
+	/* The folders and the files' bytes are summed; one other kind among them leaves no kind to name. */
+	for (index = 0; index < listing->count; index++) {
+		entry = &listing->entries[index];
+		if (entry->selected == 0)
+			continue;
+		if (entry->folder != 0) {
+			info->folders++;
+		} else {
+			info->size += entry->size;
+		}
+
+		/* A kind of its own. */
+		if (entry->mime != info->mime)
+			info->mime = NULL;
+	}
+
+	/* The log line the tests wait for. */
+	fm_log("INFO several=%d folders=%d size=%llu", info->several, info->folders, (unsigned long long)info->size);
+
+	/* Reports that the card has several items to tell of. */
+	return 1;
+}
+
+/*
+ * Writes the rows of a card that tells of more than one item: the folder
+ * shown, their kind when they share one, how many are files and folders,
+ * and the files' size together.  Reports how many rows there are.
+ */
+static int
+info_several_rows(
+	struct fm_app *app,
+	struct info_row *rows)
+{
+	const struct fm_info *info;
+	const char *folder;
+	char value[FM_PATH_MAX];
+	int count;
+
+	/* Where they are; a search's results have no one folder. */
+	info = &app->info;
+	count = 0;
+	folder = fm_current_folder(app);
+	if (folder != NULL)
+		info_add(rows, &count, "Where", folder);
+
+	/* Their kind, when it is one. */
+	if (info->mime != NULL)
+		info_add(rows, &count, "Kind", info->mime->kind);
+
+	/* How many of each. */
+	snprintf(value, sizeof(value), "%d", info->several - info->folders);
+	info_add(rows, &count, "Files", value);
+	snprintf(value, sizeof(value), "%d", info->folders);
+	info_add(rows, &count, "Folders", value);
+
+	/* The files' bytes; what the folders hold is not counted. */
+	info_bytes(info->size, value, sizeof(value));
+	if (info->folders == 0) {
+		info_add(rows, &count, "Size", value);
+	} else if (info->folders < info->several) {
+		info_add(rows, &count, "Size of files", value);
+	}
+
+	/* Reports how many rows there are. */
+	return count;
+}
+
 /* Fills the card's rows from what was gathered; returns how many there are. */
 static int
 info_rows(
@@ -366,8 +542,12 @@ info_rows(
 	int index;
 	int is_link;
 
-	/* A path that could not be read says why, and nothing more. */
+	/* More than one item has rows of its own. */
 	info = &app->info;
+	if (info->several != 0)
+		return info_several_rows(app, rows);
+
+	/* A path that could not be read says why, and nothing more. */
 	count = 0;
 	if (info->error != 0) {
 		snprintf(value, sizeof(value), "%s", strerror(info->error));
@@ -552,6 +732,7 @@ info_header(
 {
 	struct fm_entry entry;
 	struct kl_rect close;
+	char items[64];
 	const char *name;
 
 	/* The item's icon, as the listing draws it. */
@@ -564,9 +745,17 @@ info_header(
 	entry.name = (char *)name;
 	entry.path = app->info.path;
 	entry.mime = app->info.mime;
+	if (entry.mime == NULL)
+		entry.mime = fm_mime_guess(name, app->info.mode);
 	entry.modified = app->info.modified;
 	entry.folder = app->info.folder;
 	fm_grid_entry_icon(app, canvas, &entry, (float)(card->x + INFO_PADDING), (float)card->y + 16.0f, 44.0f);
+
+	/* More than one item is named by how many there are. */
+	if (app->info.several != 0) {
+		fm_dir_items_text(app->info.several, items, sizeof(items));
+		name = items;
+	}
 
 	/* Its name and kind beside it. */
 	(void)kl_text_draw_fit(app->text, canvas, card->x + INFO_PADDING + 56, card->y + 36, name, INFO_TEXT_NAME, 1, card->width - 2 * INFO_PADDING - 100, FM_COLOR_TEXT);

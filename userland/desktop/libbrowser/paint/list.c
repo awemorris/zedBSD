@@ -224,12 +224,12 @@ struct list_control_colors {
 
 /* The strokes of a checked checkbox's tick, and of a select's arrow, in shares of the square they are drawn in (list_strokes). */
 static const float list_tick[2][4][2] = {
-	{ { 0.2566f, 0.4434f }, { 0.3934f, 0.5802f }, { 0.4066f, 0.8198f }, { 0.1434f, 0.5566f } },
+	{ { 0.2566f, 0.4434f }, { 0.4300f, 0.6168f }, { 0.4066f, 0.8198f }, { 0.1434f, 0.5566f } },
 	{ { 0.3934f, 0.5802f }, { 0.7375f, 0.1500f }, { 0.8625f, 0.2500f }, { 0.4066f, 0.8198f } }
 };
 static const float list_select_mark[2][4][2] = {
-	{ { 0.12f, 0.27f }, { 0.50f, 0.65f }, { 0.50f, 0.87f }, { 0.01f, 0.38f } },
-	{ { 0.88f, 0.27f }, { 0.50f, 0.65f }, { 0.50f, 0.87f }, { 0.99f, 0.38f } }
+	{ { 0.19f, 0.22f }, { 0.55f, 0.60f }, { 0.50f, 0.82f }, { 0.04f, 0.34f } },
+	{ { 0.81f, 0.22f }, { 0.50f, 0.55f }, { 0.50f, 0.82f }, { 0.96f, 0.34f } }
 };
 
 /* How round the corners of the theme's buttons and fields are, in its pixels. */
@@ -336,9 +336,9 @@ struct list_caption_place {
 /* The character a password field shows for each of its characters. */
 #define LIST_PASSWORD_BULLET	0x2022U
 
-/* A select's arrow: how far its left is from the content box's right, and the side of the square it is drawn in, in pixels. */
-#define LIST_ARROW_RIGHT	14
-#define LIST_ARROW_WIDTH	9
+/* A select's arrow: how far the square it is drawn in is from the padding box's side, and the side of that square, in pixels. */
+#define LIST_ARROW_GAP		3
+#define LIST_ARROW_WIDTH	10
 
 /* An open select picker's frame, ground and scroll thumb. */
 #define LIST_PICKER_FRAME	0xff767676U
@@ -729,6 +729,9 @@ static void list_lines(struct list_walk *walk, const struct layout_box *box, con
 static int list_marker_baseline(const struct layout_box *box, int vertical, int depth, layout_unit *baseline);
 static layout_unit list_marker_relative_shift(const struct layout_box *box, int vertical);
 static void list_block_marker(struct list_walk *walk, const struct layout_box *box);
+static int list_marker_symbol(struct list_walk *walk, const struct layout_box *box, const struct layout_fragment *fragment, layout_unit x, layout_unit y, int vertical);
+static void list_triangle(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit size, int side, uint32_t color);
+static float list_triangle_cover(float whole, int side, int column, float top);
 static layout_unit list_marker_edge(const struct layout_box *box, int vertical);
 static int list_line_holds(const struct list_walk *walk, const struct layout_box *piece, const struct layout_box *block);
 static const struct layout_box *list_block_turn(const struct list_walk *walk, const struct layout_box *block);
@@ -746,6 +749,7 @@ static void list_inline_paint(struct list_walk *walk, const struct layout_box *p
 static void list_inline_decoration_vertical(struct list_walk *walk, const struct layout_decoration *decoration, const struct layout_line *line,
     layout_unit left, layout_unit top, layout_unit height, int mode, int outline, int breaks);
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
+static void list_text_ink(struct list_walk *walk, struct paint_item *item, int face);
 static float list_larger_size(struct list_walk *walk, const struct text_font *font, int face);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
 static void list_fragment_marks(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, float opacity, int hidden);
@@ -5270,8 +5274,8 @@ list_column_rules(
 		used = 0;
 		if (run.height > 0)
 			used = list_columns_used(box, &run, column + gap, mirror, 0);
-		if (used > columns)
-			used = columns;
+		if (used > box->multicol_used)
+			used = box->multicol_used;
 		for (index = 1; index < used; index++) {
 			edges.x = index * (column + gap) - gap / 2;
 			edges.x = (mirror ? run.x + run.width - edges.x : run.x + edges.x) - edges.width / 2;
@@ -6089,6 +6093,7 @@ list_line_fragment(
 	size_t first;
 	float opacity;
 	int vertical;
+	int drawn;
 
 	/* An inline block paints itself where the line put it, faded by the inline boxes around it. */
 	if (fragment->box->atomic) {
@@ -6130,6 +6135,13 @@ list_line_fragment(
 	if (box->marker_picture_width != 0 && fragment->text == box->marker) {
 		list_marker_picture(walk, box, x, y, vertical);
 		return;
+	}
+
+	/* So does the shape of a bullet or a triangle. */
+	if (box->marker_length != 0 && fragment->text == box->marker) {
+		drawn = list_marker_symbol(walk, box, fragment, x, y, vertical);
+		if (drawn)
+			return;
 	}
 	list_fragment(walk, fragment, x, y, vertical);
 }
@@ -6664,6 +6676,7 @@ list_block_marker(
 	const struct layout_box *owner;
 	const struct css_style *marker_style;
 	struct layout_fragment fragment;
+	struct layout_marker_symbol symbol;
 	struct text_font font;
 	struct text_glyph glyph;
 	struct text_metrics metrics;
@@ -6679,6 +6692,8 @@ list_block_marker(
 	layout_unit gap;
 	size_t index;
 	int vertical;
+	int symbolic;
+	int drawn;
 	int found;
 	int error;
 
@@ -6711,6 +6726,13 @@ list_block_marker(
 	gap = 0;
 	if (!box->marker_tight)
 		gap = layout_glyph_advance(walk->text, box, &font, 0x20U, &glyph);
+
+	/* A bullet or a triangle has a shape and a room of its own. */
+	symbolic = layout_marker_symbol(walk->source != NULL ? walk->source : walk->tree, box, &font, &symbol);
+	if (symbolic) {
+		width = symbol.width;
+		gap = symbol.gap;
+	}
 
 	/* Reads the font metrics for the marker fragment and empty-item fallback. */
 	error = text_font_metrics(walk->text, &font, &metrics);
@@ -6769,11 +6791,206 @@ list_block_marker(
 	else
 		marker_x += list_marker_edge(box, vertical);
 
-	/* Its picture, or its characters. */
-	if (box->marker_picture_width != 0)
+	/* Its picture, its shape, or its characters. */
+	if (box->marker_picture_width != 0) {
 		list_marker_picture(walk, box, marker_x, marker_y, vertical);
-	else
+		return;
+	}
+	drawn = list_marker_symbol(walk, box, &fragment, marker_x, marker_y, vertical);
+	if (!drawn)
 		list_fragment(walk, &fragment, marker_x, marker_y, vertical);
+}
+
+/*
+ * Adds the shape of a list marker that is a bullet or a triangle where its characters would start: (x, y) on the
+ * baseline, in the direction the line runs (vertical as in list_fragment); 0 for a marker drawn by its characters.
+ */
+static int
+list_marker_symbol(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct layout_fragment *fragment,
+	layout_unit x,
+	layout_unit y,
+	int vertical)
+{
+	struct layout_marker_symbol symbol;
+	struct list_shape shape;
+	layout_unit widths[4];
+	uint32_t colors[4];
+	int side;
+	int symbolic;
+
+	/* Its shape. */
+	symbolic = layout_marker_symbol(walk->source != NULL ? walk->source : walk->tree, box, &fragment->font, &symbol);
+	if (!symbolic)
+		return 0;
+
+	/* Its square: over the baseline of a horizontal line, or in the middle of a vertical one. */
+	if (vertical == 0) {
+		y = list_pen_sub(y, symbol.top);
+	} else {
+		x = list_pen_add(x, (fragment->ascent - fragment->descent - symbol.width) / 2);
+		if (vertical == 2)
+			y = list_pen_sub(y, symbol.width);
+	}
+
+	/* A triangle, which points to the next line when open and along the line when closed. */
+	if (symbol.kind == CSS_LIST_DISCLOSURE_CLOSED || symbol.kind == CSS_LIST_DISCLOSURE_OPEN) {
+		side = CSS_BOTTOM;
+		if (vertical != 0)
+			side = CSS_LEFT;
+		if (vertical != 0 && box->physical_style != NULL && box->physical_style->writing_mode == CSS_WRITING_VERTICAL_LR)
+			side = CSS_RIGHT;
+		if (symbol.kind == CSS_LIST_DISCLOSURE_CLOSED) {
+			side = CSS_RIGHT;
+			if (box->style->direction == CSS_DIRECTION_RTL)
+				side = CSS_LEFT;
+			if (vertical != 0)
+				side = vertical == 2 ? CSS_TOP : CSS_BOTTOM;
+		}
+		list_triangle(walk, x, y, symbol.width, side, fragment->color);
+		return 1;
+	}
+
+	/* A square bullet is on whole pixels, as are the others' squares. */
+	if (symbol.kind == CSS_LIST_SQUARE) {
+		list_rect(walk, x, y, symbol.width, symbol.width, fragment->color);
+		return 1;
+	}
+
+	/* A disc, or a circle whose line is a pixel wide and half of it outside. */
+	memset(&shape, 0, sizeof(shape));
+	shape.x = x;
+	shape.y = y;
+	shape.width = symbol.width;
+	if (symbol.kind == CSS_LIST_CIRCLE) {
+		shape.x -= LAYOUT_UNIT / 2;
+		shape.y -= LAYOUT_UNIT / 2;
+		shape.width += LAYOUT_UNIT;
+	}
+	shape.height = shape.width;
+	for (side = 0; side < 4; side++) {
+		shape.radius[side][0] = shape.width / 2;
+		shape.radius[side][1] = shape.width / 2;
+		widths[side] = LAYOUT_UNIT;
+		colors[side] = fragment->color;
+	}
+	if (symbol.kind == CSS_LIST_CIRCLE)
+		list_round_ring(walk, &shape, widths, colors);
+	else
+		list_round_fill(walk, &shape, fragment->color);
+
+	/* Succeeded: the marker is drawn. */
+	return 1;
+}
+
+/*
+ * Fills a triangle with equal sides in a square of a size at (x, y), pointing to a side: from the square's other edge
+ * along the line, in its middle across it.  Each run of pixels of a row that are as much covered is a rectangle.
+ */
+static void
+list_triangle(
+	struct list_walk *walk,
+	layout_unit x,
+	layout_unit y,
+	layout_unit size,
+	int side,
+	uint32_t color)
+{
+	float whole;
+	float cover;
+	float next;
+	uint32_t alpha;
+	int row;
+	int rows;
+	int column;
+	int columns;
+	int start;
+	int first;
+
+	/* The rows of pixels it is on, and the columns from its left. */
+	whole = layout_to_px(size);
+	first = (int)floorf(layout_to_px(y));
+	rows = (int)ceilf(layout_to_px(y) + whole) - first;
+	columns = (int)ceilf(whole);
+
+	/* The runs of each row's pixels. */
+	for (row = 0; row < rows; row++) {
+		start = 0;
+		cover = list_triangle_cover(whole, side, 0, (float)(first + row) - layout_to_px(y));
+		for (column = 1; column <= columns; column++) {
+			next = 0.0f;
+			if (column < columns)
+				next = list_triangle_cover(whole, side, column, (float)(first + row) - layout_to_px(y));
+			if (next == cover && column < columns)
+				continue;
+
+			/* A pixel its edges cut is as faint as it is little covered. */
+			alpha = (uint32_t)((float)(color >> 24) * cover + 0.5f);
+			list_rect(walk, x + start * LAYOUT_UNIT, (first + row) * LAYOUT_UNIT, (column - start) * LAYOUT_UNIT, LAYOUT_UNIT,
+			    (alpha << 24) | (color & 0x00ffffffU));
+			start = column;
+			cover = next;
+		}
+	}
+}
+
+/*
+ * Tells how much of a pixel (from 0 to 1) the triangle of list_triangle covers, in the square of a size in pixels: the
+ * pixel at a column whose top is so far below the square's, by four lines through it.
+ */
+static float
+list_triangle_cover(
+	float whole,
+	int side,
+	int column,
+	float top)
+{
+	float depth;
+	float along;
+	float left;
+	float right;
+	float cover;
+	int line;
+
+	/* The depth from the edge to the point is less than the edge. */
+	depth = whole * 0.866f;
+	cover = 0.0f;
+	for (line = 0; line < 4; line++) {
+		along = top + ((float)line + 0.5f) / 4.0f;
+		if (along < 0.0f || along > whole)
+			continue;
+
+		/* Where the line enters the triangle and leaves it. */
+		if (side == CSS_TOP || side == CSS_BOTTOM) {
+			along = (along - (whole - depth) / 2.0f) / depth;
+			if (along < 0.0f || along > 1.0f)
+				continue;
+			if (side == CSS_TOP)
+				along = 1.0f - along;
+			left = whole * along / 2.0f;
+			right = whole - left;
+		} else {
+			right = depth * (1.0f - fabsf(along / whole * 2.0f - 1.0f));
+			left = 0.0f;
+			if (side == CSS_LEFT) {
+				left = whole - right;
+				right = whole;
+			}
+		}
+
+		/* The part of the pixel between them. */
+		if (left < (float)column)
+			left = (float)column;
+		if (right > (float)(column + 1))
+			right = (float)(column + 1);
+		if (right > left)
+			cover += (right - left) / 4.0f;
+	}
+
+	/* Reports the part covered. */
+	return cover;
 }
 
 /* Adds the text of a block's lines from one to another (past the last), and the inline blocks on them. */
@@ -7296,6 +7513,7 @@ list_push_text(
 	if (item->font.composite == 0 || item->glyph_count == 0) {
 		run = *item;
 		run.font.composite = 0;
+		list_text_ink(walk, &run, run.font.face);
 		run.reach = list_larger_size(walk, &run.font, run.font.face);
 		error = wb_vector_push(&walk->list->items, &run);
 		return error;
@@ -7323,6 +7541,7 @@ list_push_text(
 			run.font.bold = run_bold;
 			run.font.slant = run_slant;
 			run.font.composite = 0;
+			list_text_ink(walk, &run, run_face);
 			run.reach = list_larger_size(walk, &run.font, run_face);
 			run.glyphs = item->glyphs + start;
 			run.glyph_count = index - start;
@@ -7336,6 +7555,21 @@ list_push_text(
 		run_slant = glyph.slant;
 	}
 	return 0;
+}
+
+/* Gives an item's font the text's colour when a layer of the face it draws from takes it (others keep none, and one picture). */
+static void
+list_text_ink(
+	struct list_walk *walk,
+	struct paint_item *item,
+	int face)
+{
+	int inks;
+
+	/* The colour, opaque: the painting applies its alpha to the whole picture. */
+	inks = text_face_inks(walk->text, face);
+	if (inks)
+		item->font.ink = 0xff000000U | (item->color & 0xffffffU);
 }
 
 /* The size a face draws a font's glyphs at when its size-adjust makes that larger than the font's size (0: it does not). */
@@ -10651,7 +10885,12 @@ list_strokes(
 	float cross;
 	float left;
 	float right;
+	float cover;
 	layout_unit row;
+	uint32_t alpha;
+	int column;
+	int last;
+	int run;
 	int stroke;
 	int corner;
 
@@ -10671,9 +10910,23 @@ list_strokes(
 				right = fmaxf(right, cross);
 			}
 
-			/* A stroke the row misses has no width, and draws nothing. */
-			list_rect(walk, x + (layout_unit)lroundf(left * (float)side), y + row,
-			    (layout_unit)lroundf((right - left) * (float)side), LAYOUT_UNIT, color);
+			/* A stroke the row misses draws nothing; of the others, a pixel an end is in is as faint as it is little covered. */
+			if (left >= right)
+				continue;
+			left = layout_to_px(x) + left * layout_to_px(side);
+			right = layout_to_px(x) + right * layout_to_px(side);
+			last = (int)ceilf(right);
+			for (column = (int)floorf(left); column < last; column += run) {
+				/* The pixels wholly between the ends are one rectangle. */
+				run = 1;
+				if ((float)column >= left && (float)(column + 1) <= right)
+					run = (int)floorf(right) - column;
+				cover = 1.0f;
+				if (run == 1)
+					cover = fminf(right, (float)(column + 1)) - fmaxf(left, (float)column);
+				alpha = (uint32_t)((float)(color >> 24) * cover + 0.5f);
+				list_rect(walk, column * LAYOUT_UNIT, y + row, run * LAYOUT_UNIT, LAYOUT_UNIT, (alpha << 24) | (color & 0x00ffffffU));
+			}
 		}
 	}
 }
@@ -12636,10 +12889,11 @@ list_textarea_placeholder(
 }
 
 /*
- * Draws a select: its chosen option's label after the room the theme keeps
- * at the content box's left, on a line centered in its height, and (when
- * drawn by the theme) a small arrow pointing down in the room kept at its
- * right.
+ * Draws a select: its chosen option's label by its text-align, between the
+ * room the theme keeps at the content box's start and the arrow's at its
+ * end, on a line centered in its height, and (when drawn by the theme) a
+ * small arrow pointing down at its end side (the left, right to left),
+ * whatever the padding.
  */
 static void
 list_select(
@@ -12660,6 +12914,9 @@ list_select(
 	layout_unit top;
 	layout_unit start;
 	layout_unit end;
+	layout_unit indent;
+	layout_unit lead;
+	layout_unit side;
 	layout_unit arrow_x;
 	layout_unit arrow_y;
 	int rtl;
@@ -12698,19 +12955,23 @@ list_select(
 	top = content->y + room / 2 + (box->natural_height - line) / 2;
 	layout_control_select_inset(box->style, &start, &end);
 	inner = *content;
-	inner.x = content->x + start;
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
+	inner.x = content->x + (rtl ? end : start);
 	inner.y = content->y - box->padding[CSS_TOP];
 	inner.width = content->width - start - end;
 	inner.height = content->height + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
 	if (inner.width < 0)
 		inner.width = 0;
 	list_clip_rect(walk, &inner);
-	rtl = box->style->direction == CSS_DIRECTION_RTL;
 	error = layout_units_line_begin(&ordered, walk->text, font, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
 	if (error != 0) {
 		walk->error = error;
 	} else {
-		list_units_line(walk, &ordered, list_control_color(box->style), inner.x, top + ascent);
+		indent = layout_from_px(box->style->text_indent.value);
+		if (css_length_relative(&box->style->text_indent))
+			indent = layout_length_percent(content->width, &box->style->text_indent);
+		lead = layout_control_lead(box->style, rtl, inner.width, indent, ordered.width, 0);
+		list_units_line(walk, &ordered, list_control_color(box->style), inner.x + lead, top + ascent);
 		layout_units_line_end(&ordered);
 	}
 	list_unclip(walk);
@@ -12720,10 +12981,13 @@ list_select(
 	if (box->style->appearance == CSS_APPEARANCE_NONE)
 		return;
 
-	/* The arrow: two strokes that point down, in the middle of the height. */
-	arrow_x = content->x + content->width - LIST_ARROW_RIGHT * LAYOUT_UNIT;
-	arrow_y = content->y + (content->height - LIST_ARROW_WIDTH * LAYOUT_UNIT) / 2;
-	list_strokes(walk, list_select_mark, 2, arrow_x, arrow_y, LIST_ARROW_WIDTH * LAYOUT_UNIT, box->style->color);
+	/* The arrow: two strokes that point down, by the padding box's side and in the middle of its height. */
+	side = layout_from_px((float)LIST_ARROW_WIDTH * box->style->zoom_eff);
+	arrow_x = content->x - box->padding[CSS_LEFT] + layout_from_px((float)LIST_ARROW_GAP * box->style->zoom_eff);
+	if (!rtl)
+		arrow_x = content->x + content->width + box->padding[CSS_RIGHT] - layout_from_px((float)LIST_ARROW_GAP * box->style->zoom_eff) - side;
+	arrow_y = content->y - box->padding[CSS_TOP] + (box->padding[CSS_TOP] + content->height + box->padding[CSS_BOTTOM] - side) / 2;
+	list_strokes(walk, list_select_mark, 2, arrow_x, arrow_y, side, box->style->color);
 }
 
 /*
@@ -13461,6 +13725,7 @@ list_text_run(
 	float reach;
 	size_t count;
 	int colored;
+	int inks;
 	int hidden;
 	int more;
 	int error;
@@ -13492,6 +13757,7 @@ list_text_run(
 	pen = 0;
 	reach = 0.0f;
 	colored = 0;
+	inks = 0;
 	hidden = 0;
 	text_shape_begin(&shape, walk->text, font, units, length, start, end, layout_shape_joins(letter, 0));
 	for (more = text_shape_next(&shape, &shaped);
@@ -13522,6 +13788,8 @@ list_text_run(
 			ends[count - 1U] = pen;
 		if (glyph.colored)
 			colored = 1;
+		if (!inks)
+			inks = text_face_inks(walk->text, glyph.face);
 		if (!hidden && glyph.waiting != 0)
 			hidden = text_glyph_hidden(walk->text, &glyph);
 	}
@@ -13550,6 +13818,8 @@ list_text_run(
 	item.glyph_count = count;
 	item.reach = reach;
 	item.colored = (uint8_t)colored;
+	if (inks)
+		item.font.ink = 0xff000000U | (color & 0xffffffU);
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;

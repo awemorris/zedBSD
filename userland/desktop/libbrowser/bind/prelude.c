@@ -148,6 +148,9 @@ static int prelude_has_listeners(struct vm_realm *realm, vm_value this_value, co
 static int prelude_event_sources(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_navigate_top(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct bind_window *prelude_view_target(struct vm_realm *realm, const vm_value *args, unsigned count, int *error);
+static int prelude_plan_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_plan_take(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_load_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_drop_refresh(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_refresh_dropped(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -332,6 +335,7 @@ static int prelude_fullscreen_call(struct bind_window *window, int op, int state
 static int prelude_set_close_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_close_needs(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_activation_stamp(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_is_constructor(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_close_call(struct bind_window *window, int op, struct dom_node *target, double client_x, double client_y, vm_value *answer);
 static int prelude_top_layer_next(void);
 static void prelude_top_layer_reveal(struct dom_node *node);
@@ -344,6 +348,8 @@ static int prelude_view_transition_names(struct vm_realm *realm, vm_value this_v
 static int prelude_view_transition_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_property_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_palette_rule(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_palette_put(struct vm_realm *realm, vm_value *array, vm_value *item, uint32_t index, const uint16_t *units, size_t length);
 static int prelude_resolve_property_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -383,8 +389,8 @@ static int prelude_integrity_matches(struct vm_realm *realm, vm_value this_value
 static int prelude_choice_argument(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, const char *const *names, int name_count, int *choice);
 
 /* parseURL(input, base): the parts of the URL as an array of strings, or null when it does not parse; a TypeError when either is not a string. */
-static int
-prelude_parse_url(
+int
+bind_prelude_parse_url(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -883,6 +889,9 @@ prelude_navigate_top(
 	/* The request, which the program takes (bind_take_navigation). */
 	if (getenv("BROWSER_NET_DUMP") != NULL)
 		fprintf(stderr, "navigate: %.200s\n", copy);
+	/* A submission planned before this one is dropped by it. */
+	window->navigation_serial++;
+	window->planned_form = 0;
 	free(window->top_navigation_rules);
 	window->top_navigation_rules = rules;
 	free(window->top_navigation);
@@ -1026,7 +1035,36 @@ int
 bind_navigation_pending(
 	const struct bind_window *window)
 {
-	return window != NULL && (window->top_navigation != NULL || window->open_request != NULL || window->history_go != 0);
+	int planned;
+
+	/* A form's submission waits for its task as a navigation does. */
+	if (window == NULL)
+		return 0;
+	planned = bind_submission_planned(window);
+	return window->top_navigation != NULL || window->open_request != NULL || window->history_go != 0 || planned;
+}
+
+/* Tells whether a form's submission is planned for a window: one whose task will still run. */
+int
+bind_submission_planned(
+	const struct bind_window *window)
+{
+	const struct bind_window *walk;
+
+	/* Nothing was planned, or a navigation since dropped it. */
+	if (window->planned_form == 0)
+		return 0;
+	if (window->host.windows == NULL)
+		return 1;
+
+	/* The task is the form's window's: it runs while that window is among the live ones. */
+	for (walk = *window->host.windows; walk != NULL; walk = walk->list_next) {
+		if (walk == window->planned_from)
+			return !walk->detached;
+	}
+
+	/* The form's window went, and its task with it. */
+	return 0;
 }
 
 /* Gives a window the number of entries of the session history before and after its document. */
@@ -1826,7 +1864,76 @@ prelude_stop_loading(
 	return status;
 }
 
-/* loadEnded(): whether the window's load event has finished (a navigation before that replaces the current entry). */
+/*
+ * planForm(w): a form's submission is planned for the window w, in place of one planned before; its task carries it
+ * out only while it is still the planned one (planTake).  Gives its number (0: w is no live window).
+ */
+static int
+prelude_plan_form(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *target;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a live window is planned for. */
+	*result = vm_value_number(0.0);
+	target = prelude_view_target(realm, args, count, &error);
+	if (error != 0)
+		return error;
+	if (target == NULL || target->detached)
+		return 0;
+
+	/* A number no earlier plan of the window had (0 stands for none). */
+	target->navigation_serial++;
+	if (target->navigation_serial == 0)
+		target->navigation_serial = 1;
+	target->planned_form = target->navigation_serial;
+	target->planned_from = bind_window_of(realm);
+
+	/* Succeeded: the submission is the window's next navigation. */
+	*result = vm_value_number((double)target->planned_form);
+	return 0;
+}
+
+/* planTake(w, n): whether the submission numbered n is still the one planned for the window w; it is taken if so. */
+static int
+prelude_plan_take(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *target;
+	double number;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The window and the number. */
+	*result = vm_value_boolean(0);
+	target = prelude_view_target(realm, args, count, &error);
+	if (error != 0)
+		return error;
+	error = vm_to_number(realm, js_argument(args, count, 1), &number);
+	if (error != 0)
+		return error;
+	if (target == NULL || target->planned_form == 0 || (double)target->planned_form != number)
+		return 0;
+
+	/* Succeeded: its task carries it out now. */
+	target->planned_form = 0;
+	*result = vm_value_boolean(1);
+	return 0;
+}
+
+/* loadEnded(): whether the window's load and its first pageshow have finished (a navigation before that replaces the current entry). */
 static int
 prelude_load_ended(
 	struct vm_realm *realm,
@@ -1843,7 +1950,7 @@ prelude_load_ended(
 
 	/* The window's flag. */
 	window = bind_window_of(realm);
-	*result = vm_value_boolean(window->load_ended);
+	*result = vm_value_boolean(window->load_ended && !window->in_pageshow);
 	return 0;
 }
 
@@ -6029,6 +6136,10 @@ prelude_window_navigate(
 		    source->navigation_referrer_policy != 0 ? source->navigation_referrer_policy : bind_window_referrer_policy(source),
 		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)), rules, post);
 
+	/* A user's activation of the window that asked stands behind it. */
+	if (status == 0 && (source->navigation_activation || bind_window_activation_take(source, 0)))
+		target->top_navigation_scripted = 0;
+
 done:
 	free(rules);
 	free(post);
@@ -9250,6 +9361,32 @@ prelude_set_close_needs(
 	return 0;
 }
 
+/* isConstructor(value): whether new applies to the value (Array.fromAsync picks its result by it). */
+static int
+prelude_is_constructor(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value value;
+	int constructs;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* The answer is the engine's own test. */
+	value = js_argument(args, count, 0);
+	constructs = vm_value_is_constructor(value);
+	*result = VM_VALUE_FALSE;
+	if (constructs)
+		*result = VM_VALUE_TRUE;
+
+	/* Succeeded: the answer is a boolean. */
+	return 0;
+}
+
 /* activationStamp(): a number that changes at each of the user's activations of the window (0 before the first). */
 static int
 prelude_activation_stamp(
@@ -11584,6 +11721,159 @@ cleanup:
 	wb_units_release(&syntax);
 	wb_units_release(&initial);
 	return vm_pin_return(realm->heap, mark, status);
+}
+
+/*
+ * paletteRule(prelude, body): parses an @font-palette-values rule into [name, families' text, base-palette's text,
+ * [entry, color's text, ...]], or returns null when the rule is invalid.
+ */
+static int
+prelude_palette_rule(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct css_palette_rule rule;
+	struct wb_arena arena;
+	struct wb_units prelude;
+	struct wb_units body;
+	struct wb_units text;
+	struct vm_string *string;
+	vm_value array;
+	vm_value colors;
+	vm_value item;
+	uint16_t unit;
+	char number[16];
+	size_t mark;
+	size_t index;
+	size_t at;
+	size_t end;
+	int valid;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	wb_units_init(&prelude);
+	wb_units_init(&body);
+	wb_units_init(&text);
+	wb_arena_init(&arena, 1024U);
+
+	/* The two texts, read by the engine's grammar. */
+	status = vm_to_string(realm, js_argument(args, count, 0), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &prelude);
+	if (status == 0)
+		status = vm_to_string(realm, js_argument(args, count, 1), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &body);
+	valid = 0;
+	if (status == 0)
+		status = css_palette_rule_parse(realm->heap, &arena, prelude.data, prelude.length, body.data, body.length, &rule, &valid);
+	if (status != 0 || !valid)
+		goto released;
+
+	/* Builds the answer with what it is made of rooted. */
+	mark = vm_pin_enter(realm->heap);
+	array = VM_VALUE_UNDEFINED;
+	colors = VM_VALUE_UNDEFINED;
+	item = VM_VALUE_UNDEFINED;
+	vm_pin_local(realm->heap, &array);
+	vm_pin_local(realm->heap, &colors);
+	vm_pin_local(realm->heap, &item);
+	array = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (array == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto unpinned;
+	}
+	colors = vm_value_cell(vm_array_create(realm->heap, realm->array_prototype));
+	if (colors == VM_VALUE_EMPTY) {
+		status = ENOMEM;
+		goto unpinned;
+	}
+	status = vm_object_define(realm->heap, vm_object_of(array), vm_value_int32(3), colors, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		goto unpinned;
+
+	/* The name, the families and the base palette. */
+	for (at = 0; at < rule.name->length && status == 0; at++) {
+		unit = vm_string_at(rule.name, at);
+		status = wb_units_append(&text, &unit, 1U);
+	}
+	if (status == 0)
+		status = prelude_palette_put(realm, &array, &item, 0U, text.data, text.length);
+	text.length = 0;
+	for (index = 0; index < rule.family_count && status == 0; index++) {
+		if (index != 0)
+			status = wb_utf8_to_units((const unsigned char *)", ", 2U, &text);
+		if (status == 0)
+			status = css_palette_family_write(rule.families[index], &text);
+	}
+	if (status == 0)
+		status = prelude_palette_put(realm, &array, &item, 1U, text.data, text.length);
+	text.length = 0;
+	number[0] = '\0';
+	if (rule.base == CSS_FONT_PALETTE_LIGHT)
+		snprintf(number, sizeof(number), "light");
+	else if (rule.base == CSS_FONT_PALETTE_DARK)
+		snprintf(number, sizeof(number), "dark");
+	else if (rule.base == CSS_FONT_PALETTE_NAMED)
+		snprintf(number, sizeof(number), "%u", (unsigned)rule.base_index);
+	if (status == 0)
+		status = wb_utf8_to_units((const unsigned char *)number, strlen(number), &text);
+	if (status == 0)
+		status = prelude_palette_put(realm, &array, &item, 2U, text.data, text.length);
+
+	/* The colours: each entry's number, then its colour as the body writes it. */
+	for (index = 0; index < rule.color_count && status == 0; index++) {
+		status = vm_object_define(realm->heap, vm_object_of(colors), vm_value_int32((int32_t)(index * 2U)),
+		    vm_value_int32((int32_t)rule.colors[index].entry), VM_PROPERTY_DEFAULT);
+		end = rule.colors[index].end;
+		if (end > body.length)
+			end = body.length;
+		if (status == 0)
+			status = prelude_palette_put(realm, &colors, &item, (uint32_t)(index * 2U + 1U), body.data + rule.colors[index].start, end - rule.colors[index].start);
+	}
+	if (status == 0)
+		*result = vm_value_cell(&vm_object_now(vm_object_of(array))->cell);
+
+unpinned:
+	status = vm_pin_return(realm->heap, mark, status);
+
+released:
+	wb_arena_release(&arena);
+	wb_units_release(&prelude);
+	wb_units_release(&body);
+	wb_units_release(&text);
+
+	/* Succeeded, or the error of the reading. */
+	return status;
+}
+
+/* Puts a string of units at an index of an array the caller has pinned, through item, which it has pinned too. */
+static int
+prelude_palette_put(
+	struct vm_realm *realm,
+	vm_value *array,
+	vm_value *item,
+	uint32_t index,
+	const uint16_t *units,
+	size_t length)
+{
+	struct vm_string *string;
+	int status;
+
+	string = vm_string_from_units(realm->heap, units, length);
+	if (string == NULL)
+		return ENOMEM;
+	*item = vm_value_cell(&string->cell);
+	status = vm_object_define(realm->heap, vm_object_of(*array), vm_value_int32((int32_t)index), *item, VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the string is in the array. */
+	return 0;
 }
 
 /*
@@ -15425,7 +15715,7 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "shared", shared, JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "parseURL", 2, prelude_parse_url, NULL, &function);
+		status = js_builtin_function(realm, "parseURL", 2, bind_prelude_parse_url, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "parseURL", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
@@ -15474,6 +15764,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "canOpenWindow", 0, prelude_can_open_window, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "canOpenWindow", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "planForm", 1, prelude_plan_form, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "planForm", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "planTake", 2, prelude_plan_take, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "planTake", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "loadEnded", 0, prelude_load_ended, NULL, &function);
 	if (status == 0)
@@ -15826,6 +16124,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "propertyRule", 2, prelude_property_rule, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "propertyRule", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "paletteRule", 2, prelude_palette_rule, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "paletteRule", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sheetMark", 1, prelude_sheet_mark, NULL, &function);
 	if (status == 0)
@@ -16209,6 +16511,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "activationStamp", 0, prelude_activation_stamp, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "activationStamp", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "isConstructor", 1, prelude_is_constructor, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "isConstructor", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "ariaElements", 2, bind_aria_elements, NULL, &function);
 	if (status == 0)

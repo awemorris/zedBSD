@@ -415,6 +415,7 @@ static unsigned shell_layout(struct kwl_server *server, struct kwl_object *surfa
 static int32_t shell_controls_need(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_model *model, int32_t *giving, unsigned *crumb);
 static unsigned shell_has_menu(struct kwl_object *surface);
 static unsigned shell_crumb_field(struct kwl_object *surface, const struct kwl_titlebar_control *control);
+static unsigned shell_field_held(struct kwl_object *surface, const struct kwl_titlebar_control *control);
 static unsigned shell_crumb_boxed(struct kwl_object *surface, uint32_t id);
 static void shell_draw_crumb_box(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface, unsigned docked, const struct kwl_titlebar_control *control, int32_t x, int32_t y, int32_t width, int32_t size, const float *ink, float fade, unsigned recording);
 static int32_t shell_crumb_least(struct kwl_server *server, struct kwl_object *surface, const struct kwl_titlebar_control *control);
@@ -1818,6 +1819,7 @@ shell_layout(
 	unsigned pass;
 	unsigned crumb;
 	unsigned as_field;
+	unsigned held;
 	int32_t size;
 	int32_t needed;
 	int32_t available;
@@ -1901,12 +1903,13 @@ shell_layout(
 			}
 		}
 
-		/* Else the last normal one. */
+		/* Else the last normal one, but not the field being typed in. */
 		for (index = count; victim == SHELL_ITEMS && index > 0U; index--) {
 			control = items[index - 1U].control;
 			if (items[index - 1U].shown == 0U || items[index - 1U].side != SIDE_RIGHT)
 				continue;
-			if (control->priority == KWL_PRIORITY_NORMAL)
+			held = shell_field_held(surface, control);
+			if (control->priority == KWL_PRIORITY_NORMAL && held == 0U)
 				victim = index - 1U;
 		}
 
@@ -2111,6 +2114,20 @@ shell_crumb_field(
 		return 0;
 
 	/* Succeeded: the path is being edited. */
+	return 1;
+}
+
+/* Tells whether a window's control is the field that has the keyboard. */
+static unsigned
+shell_field_held(
+	struct kwl_object *surface,
+	const struct kwl_titlebar_control *control)
+{
+	/* Another window's field, or another control's. */
+	if (shell_titlebar.field.surface != surface || shell_titlebar.field.id != control->id)
+		return 0;
+
+	/* Succeeded: the control is being typed in. */
 	return 1;
 }
 
