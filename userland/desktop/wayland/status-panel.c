@@ -1148,11 +1148,11 @@ status_draw_row(
 		break;
 	case STATUS_ROW_MICROPHONE:
 		/* A microphone's stream runs; the row only says so (a press does nothing). */
-		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("The microphone is in use"), row->width - 28, dark);
+		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("The microphone is in use"), row->width - 20, dark);
 		break;
 	case STATUS_ROW_RECORDED:
-		/* The sound being played is recorded; the row only says so. */
-		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("The sound of this device is being recorded"), row->width - 28, dark);
+		/* The sound being played is recorded; the row only says so, with the room the long line needs. */
+		glass_draw_text(server, command, SIZE_TITLE, row->x + 14, row->y + row->height / 2 + 6, kl_tr("The sound of this device is being recorded"), row->width - 20, dark);
 		break;
 	default:
 		break;
