@@ -311,6 +311,7 @@ struct cal_view {
 	char edit_calendar[96];
 	char edit_calendar_name[128];
 	char *edit_key;
+	char *edit_etag;
 	unsigned edit_may;
 	int edit_can_write;
 	int edit_alarm_before;

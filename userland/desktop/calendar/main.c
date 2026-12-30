@@ -2107,6 +2107,7 @@ cal_event_open(
 	memset(&opened, 0, sizeof(opened));
 	opened.group = event->group;
 	opened.key = event->key;
+	opened.etag = event->etag;
 	opened.calendar = snapshot->calendars[at].key;
 	opened.calendar_name = snapshot->calendars[at].name;
 	opened.can_write = snapshot->calendars[at].can_write;

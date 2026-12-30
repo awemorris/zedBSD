@@ -319,14 +319,16 @@ editor_open_account(
 	unsigned tells;
 	unsigned may;
 	char *key;
+	char *etag;
 	int error;
 
-	/* Copies of the turn, its series and its key, to outlive the snapshot. */
+	/* Copies of the turn, its series, its key and its version, to outlive the snapshot. */
 	if (opened == NULL || opened->group == NULL || opened->group->master == NULL || opened->key == NULL)
 		return;
 	values = NULL;
 	group = NULL;
 	key = NULL;
+	etag = NULL;
 	error = editor_turn_values(opened->group, view->open_name, &values);
 	if (error == 0)
 		error = ce_group_copy(opened->group, &group);
@@ -335,9 +337,15 @@ editor_open_account(
 		if (key == NULL)
 			error = ENOMEM;
 	}
+	if (error == 0 && opened->etag != NULL) {
+		etag = strdup(opened->etag);
+		if (etag == NULL)
+			error = ENOMEM;
+	}
 	if (error != 0) {
 		ce_event_free(values);
 		ce_group_free(group);
+		free(key);
 		cal_view_notice(view, kl_tr("The event could not be opened."), now_us);
 		return;
 	}
@@ -354,6 +362,7 @@ editor_open_account(
 	view->edit_values = values;
 	view->edit_group = group;
 	view->edit_key = key;
+	view->edit_etag = etag;
 	(void)snprintf(view->edit_name, sizeof(view->edit_name), "%s", view->open_name);
 	(void)snprintf(view->edit_calendar, sizeof(view->edit_calendar), "%s", opened->calendar);
 	(void)snprintf(view->edit_calendar_name, sizeof(view->edit_calendar_name), "%s", opened->calendar_name);
@@ -481,6 +490,8 @@ editor_release(
 	view->edit_values = NULL;
 	free(view->edit_key);
 	view->edit_key = NULL;
+	free(view->edit_etag);
+	view->edit_etag = NULL;
 	cal_wish_free(view->edit_wish);
 	view->edit_wish = NULL;
 }
@@ -3051,7 +3062,9 @@ editor_wish_of(
 
 	wish->key = strdup(view->edit_key);
 	error = ce_group_copy(view->edit_group, &wish->group);
-	if (wish->key == NULL || error != 0) {
+	if (view->edit_etag != NULL)
+		wish->etag = strdup(view->edit_etag);
+	if (wish->key == NULL || error != 0 || (view->edit_etag != NULL && wish->etag == NULL)) {
 		cal_wish_free(wish);
 		return NULL;
 	}

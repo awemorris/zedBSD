@@ -949,7 +949,7 @@ test_account_open_case(
 	test_press(CAL_ID_EDIT_ONE);
 	wish = test_account_wish();
 	test_expect("account-wish-kind", wish != NULL && wish->kind == CAL_WISH_EDIT && wish->reach == CE_REACH_ONE);
-	test_expect("account-wish-where", wish != NULL && strcmp(wish->calendar, "acc/work") == 0 && wish->key != NULL && strcmp(wish->key, "key1") == 0 && strcmp(wish->name, "20261008T100000") == 0);
+	test_expect("account-wish-where", wish != NULL && strcmp(wish->calendar, "acc/work") == 0 && wish->key != NULL && strcmp(wish->key, "key1") == 0 && wish->etag != NULL && strcmp(wish->etag, "etag1") == 0 && strcmp(wish->name, "20261008T100000") == 0);
 	test_expect("account-wish-values", wish != NULL && wish->fields == CE_F_TITLE && wish->event != NULL && strcmp(wish->event->title, "Sync") == 0 && strcmp(wish->event->place, "Room") == 0);
 	test_expect("account-wish-rest", wish != NULL && wish->tell == 0 && wish->rule[0] == '\0');
 	same = wish != NULL && wish->group != NULL && ce_group_same(wish->group, group);
@@ -1348,6 +1348,7 @@ test_account_show(
 	memset(&opened, 0, sizeof(opened));
 	opened.group = group;
 	opened.key = "key1";
+	opened.etag = "etag1";
 	opened.calendar = "acc/work";
 	opened.calendar_name = "Work";
 	opened.can_write = can_write;
