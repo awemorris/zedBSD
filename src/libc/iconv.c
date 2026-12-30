@@ -9,8 +9,7 @@
  * Character set conversion between UTF-8 and ASCII.
  *
  * These are the only character sets the system uses, so they are the only
- * ones converted (WS034 decision, 2026-09-23).  Names are matched without
- * regard to case:
+ * ones converted.  Names are matched without regard to case:
  *
  *	UTF-8		"UTF-8", "UTF8"
  *	ASCII		"ASCII", "US-ASCII", "ANSI_X3.4-1968", "646"
