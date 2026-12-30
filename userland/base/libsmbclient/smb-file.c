@@ -48,8 +48,12 @@
 				SMB_ATTRIBUTE_ARCHIVE | SMB_ATTRIBUTE_NORMAL)
 #define ATTRIBUTES_SET		(ATTRIBUTES_NEW | SMB_ATTRIBUTE_DIRECTORY)
 
-/* FileBasicInformation (MS-FSCC 2.4.7). */
+/* The information a change writes (MS-FSCC 2.4.7 and 2.4.13) and its sizes. */
+#define INFO_FILE		1U
+#define CLASS_BASIC		4U
+#define CLASS_END_OF_FILE	20U
 #define BASIC_SIZE		40U
+#define END_OF_FILE_SIZE	8U
 
 /* CLOSE asks for the facts of the file. */
 #define CLOSE_FACTS		0x0001U
@@ -374,6 +378,10 @@ smb_client_flush(
 	return 0;
 }
 
+/*
+ * Changes the size, the times and the attributes of an open file.  The size
+ * goes first, so that the times given are those the file is left with.
+ */
 int
 smb_client_set(
 	struct smb_client *client,
@@ -381,11 +389,58 @@ smb_client_set(
 	const struct smb_change *change,
 	uint32_t *id)
 {
-	(void)client;
-	(void)handle;
-	(void)change;
-	(void)id;
-	return ENOSYS;
+	uint8_t size_body[SMB_SET_HEAD + END_OF_FILE_SIZE];
+	uint8_t basic_body[SMB_SET_HEAD + BASIC_SIZE];
+	struct smb_message messages[2];
+	const uint8_t *file_id;
+	size_t count;
+	int error;
+
+	/* The caller gives a handle and a change, and takes the id. */
+	if (handle == NULL || change == NULL || id == NULL)
+		return EINVAL;
+
+	/* Only a handle of a connected tree. */
+	error = handle_ready(client, handle);
+	if (error != 0)
+		return error;
+
+	/* Something that can be said. */
+	error = smb_file_change_check(change);
+	if (error != 0)
+		return error;
+
+	/* The new size (MS-FSCC 2.4.13), which names the handle. */
+	memset(messages, 0, sizeof(messages));
+	count = 0U;
+	file_id = handle->id;
+	if ((change->set & SMB_SET_SIZE) != 0U) {
+		smb_file_set_head(size_body, INFO_FILE, CLASS_END_OF_FILE, END_OF_FILE_SIZE, file_id);
+		smb_put64(size_body + SMB_SET_HEAD, change->size);
+		messages[count].command = SMB_COMMAND_SET_INFO;
+		messages[count].head = size_body;
+		messages[count].head_size = sizeof(size_body);
+		count++;
+		file_id = NULL;
+	}
+
+	/* The times and the attributes, on the handle of the message before when there is one. */
+	if ((change->set & (SMB_SET_ACCESSED | SMB_SET_MODIFIED | SMB_SET_ATTRIBUTES)) != 0U) {
+		smb_file_set_head(basic_body, INFO_FILE, CLASS_BASIC, BASIC_SIZE, file_id);
+		smb_file_basic(basic_body + SMB_SET_HEAD, change);
+		messages[count].command = SMB_COMMAND_SET_INFO;
+		messages[count].head = basic_body;
+		messages[count].head_size = sizeof(basic_body);
+		count++;
+	}
+
+	/* One request or a compound of the two. */
+	error = smb_engine_send(client, messages, count, SMB_REPLY_SET, handle->tree, id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 int
