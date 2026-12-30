@@ -8643,7 +8643,7 @@ css_computed_spaced_color(
 	node = style->spaced_colors;
 	while (node != NULL && node->slot != slot)
 		node = node->next;
-	if (node == NULL || node->packed != color)
+	if (node == NULL || node->packed != color || node->space < 0)
 		return 0;
 
 	/* The function: the space's own, or color() naming it. */

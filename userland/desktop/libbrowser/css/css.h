@@ -2126,6 +2126,19 @@ enum css_color_slot {
 };
 
 /*
+ * A color written with currentcolor inside a color function, before it is worked out: the declaration's text, with its var()
+ * and light-dark() replaced, the property it is the value of (a shorthand's whole value) and the longhand of that value the
+ * color is.  Kept by the engine.
+ */
+struct css_color_formula {
+	const uint16_t *text;
+	size_t length;
+	int property;
+	int longhand;
+	int quirks;
+};
+
+/*
  * The color a property of a style was written in a space of its own (lab(), oklch(), color() and the like), kept for its
  * computed value; the style draws with its 8-bit color.  A style's nodes are a list, at most one for each property, shared
  * between the styles of the same list and never changed.
@@ -2140,6 +2153,12 @@ struct css_spaced_color {
 	unsigned none;
 	double c[3];
 	double alpha;
+	/*
+	 * What the color is worked out of again with an inheriting element's color (NULL: nothing), and the color it was worked
+	 * out with.  A color with a formula and no space of its own has a space of -1.
+	 */
+	const struct css_color_formula *formula;
+	uint32_t with;
 };
 
 /*
