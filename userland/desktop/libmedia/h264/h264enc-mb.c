@@ -35,18 +35,18 @@
 static int mb_load_block(uint8_t *kept, size_t kept_stride, const uint8_t *plane, size_t plane_stride, uint32_t width, uint32_t height, uint32_t x, uint32_t y, unsigned side, unsigned bytes);
 static void mb_pad(uint8_t *padded, const uint8_t *plane, size_t plane_stride, uint32_t width, uint32_t height, uint32_t x, uint32_t y, unsigned side, unsigned bytes);
 static void mb_split_chroma(struct h264sw_enc *enc, uint32_t mbx, uint32_t mby);
-static unsigned mb_transform_intra_luma(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, struct h264enc_mb *mb);
+static unsigned mb_transform_intra_luma(const struct h264sw_enc *enc, const struct h264enc_band *band, uint32_t mbx, uint32_t mby, struct h264enc_mb *mb);
 static unsigned mb_transform_inter_luma(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, struct h264enc_mb *mb);
-static unsigned mb_transform_chroma(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, int is_idr, struct h264enc_mb *mb);
-static void mb_write_luma(struct h264sw_enc *enc, struct h264enc_bits *bits, uint32_t mbx, uint32_t mby, int is_idr, const struct h264enc_mb *mb);
-static void mb_write_chroma(struct h264sw_enc *enc, struct h264enc_bits *bits, uint32_t mbx, uint32_t mby, const struct h264enc_mb *mb);
+static unsigned mb_transform_chroma(const struct h264sw_enc *enc, const struct h264enc_band *band, uint32_t mbx, uint32_t mby, int is_idr, struct h264enc_mb *mb);
+static void mb_write_luma(struct h264sw_enc *enc, struct h264enc_band *band, uint32_t mbx, uint32_t mby, int is_idr, const struct h264enc_mb *mb);
+static void mb_write_chroma(struct h264sw_enc *enc, struct h264enc_band *band, uint32_t mbx, uint32_t mby, const struct h264enc_mb *mb);
 static void mb_rebuild_luma(struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, int is_idr, struct h264enc_mb *mb);
 static void mb_rebuild_chroma(struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, int is_idr, struct h264enc_mb *mb);
 static uint32_t mb_sad(const uint8_t *cur, const uint8_t *ref, size_t stride, unsigned side, uint32_t sum);
-static uint8_t mb_dc_luma(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby);
-static uint8_t mb_dc_chroma(const struct h264sw_enc *enc, const uint8_t *plane, uint32_t mbx, uint32_t mby, unsigned block);
-static int mb_luma_context(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, uint32_t bx, uint32_t by);
-static int mb_chroma_context(const struct h264sw_enc *enc, const uint8_t *counts, uint32_t mbx, uint32_t mby, uint32_t bx, uint32_t by);
+static uint8_t mb_dc_luma(const struct h264sw_enc *enc, const struct h264enc_band *band, uint32_t mbx, uint32_t mby);
+static uint8_t mb_dc_chroma(const struct h264sw_enc *enc, const struct h264enc_band *band, const uint8_t *plane, uint32_t mbx, uint32_t mby, unsigned block);
+static int mb_luma_context(const struct h264sw_enc *enc, const struct h264enc_band *band, uint32_t mbx, uint32_t mby, uint32_t bx, uint32_t by);
+static int mb_chroma_context(const struct h264sw_enc *enc, const struct h264enc_band *band, const uint8_t *counts, uint32_t mbx, uint32_t mby, uint32_t bx, uint32_t by);
 static int mb_context(int left, int above);
 static uint32_t mb_luma_block(uint32_t bx, uint32_t by);
 static size_t mb_luma_offset(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, unsigned block, unsigned *raster);
@@ -191,6 +191,7 @@ h264enc_mb_skip(
 void
 h264enc_mb_transform(
 	const struct h264sw_enc *enc,
+	const struct h264enc_band *band,
 	uint32_t mbx,
 	uint32_t mby,
 	int is_idr,
@@ -201,12 +202,12 @@ h264enc_mb_transform(
 
 	/* The luma, by the prediction of the picture's kind. */
 	if (is_idr != 0)
-		luma = mb_transform_intra_luma(enc, mbx, mby, mb);
+		luma = mb_transform_intra_luma(enc, band, mbx, mby, mb);
 	else
 		luma = mb_transform_inter_luma(enc, mbx, mby, mb);
 
 	/* The chroma. */
-	chroma = mb_transform_chroma(enc, mbx, mby, is_idr, mb);
+	chroma = mb_transform_chroma(enc, band, mbx, mby, is_idr, mb);
 
 	/* The coded_block_pattern of the parts that have something. */
 	mb->cbp = luma | (chroma << 4);
@@ -220,14 +221,18 @@ h264enc_mb_transform(
 void
 h264enc_mb_write(
 	struct h264sw_enc *enc,
-	struct h264enc_bits *bits,
+	struct h264enc_band *band,
 	uint32_t mbx,
 	uint32_t mby,
 	int is_idr,
 	const struct h264enc_mb *mb,
 	uint32_t skip_run)
 {
+	struct h264enc_bits *bits;
 	uint32_t type;
+
+	/* The syntax goes into the band's slice. */
+	bits = &band->bits;
 
 	/* The counts of the blocks that are not written stay 0; the macroblock is written at this quantizer. */
 	h264enc_mb_skip(enc, mbx, mby);
@@ -258,8 +263,8 @@ h264enc_mb_write(
 	}
 
 	/* The residual blocks, luma first. */
-	mb_write_luma(enc, bits, mbx, mby, is_idr, mb);
-	mb_write_chroma(enc, bits, mbx, mby, mb);
+	mb_write_luma(enc, band, mbx, mby, is_idr, mb);
+	mb_write_chroma(enc, band, mbx, mby, mb);
 }
 
 /*
@@ -392,6 +397,7 @@ mb_split_chroma(
 static unsigned
 mb_transform_intra_luma(
 	const struct h264sw_enc *enc,
+	const struct h264enc_band *band,
 	uint32_t mbx,
 	uint32_t mby,
 	struct h264enc_mb *mb)
@@ -404,7 +410,7 @@ mb_transform_intra_luma(
 	unsigned coded;
 
 	/* One DC value predicts the whole macroblock. */
-	mb->pred_luma = mb_dc_luma(enc, mbx, mby);
+	mb->pred_luma = mb_dc_luma(enc, band, mbx, mby);
 
 	/* Each block: its AC values are quantized, its DC value is gathered by its place in the macroblock. */
 	coded = 0U;
@@ -463,6 +469,7 @@ mb_transform_inter_luma(
 static unsigned
 mb_transform_chroma(
 	const struct h264sw_enc *enc,
+	const struct h264enc_band *band,
 	uint32_t mbx,
 	uint32_t mby,
 	int is_idr,
@@ -498,7 +505,7 @@ mb_transform_chroma(
 		for (block = 0U; block < 4U; block++) {
 			offset = mb_chroma_offset(enc, mbx, mby, block);
 			if (is_idr != 0) {
-				mb->pred_chroma[plane][block] = mb_dc_chroma(enc, ref, mbx, mby, block);
+				mb->pred_chroma[plane][block] = mb_dc_chroma(enc, band, ref, mbx, mby, block);
 				mb_residual_flat(cur + offset, enc->stride_c, mb->pred_chroma[plane][block], samples);
 			} else {
 				mb_residual(cur + offset, ref + offset, enc->stride_c, samples);
@@ -529,7 +536,7 @@ mb_transform_chroma(
 static void
 mb_write_luma(
 	struct h264sw_enc *enc,
-	struct h264enc_bits *bits,
+	struct h264enc_band *band,
 	uint32_t mbx,
 	uint32_t mby,
 	int is_idr,
@@ -547,8 +554,8 @@ mb_write_luma(
 	index = mby * enc->mb_w + mbx;
 	count = 16U;
 	if (is_idr != 0) {
-		context = mb_luma_context(enc, mbx, mby, 0U, 0U);
-		h264enc_block(bits, mb->luma_dc, 16U, context, &nonzero);
+		context = mb_luma_context(enc, band, mbx, mby, 0U, 0U);
+		h264enc_block(&band->bits, mb->luma_dc, 16U, context, &nonzero);
 		count = 15U;
 	}
 
@@ -558,8 +565,8 @@ mb_write_luma(
 			continue;
 		bx = ((block >> 2) & 1U) * 2U + (block & 1U);
 		by = (block >> 3) * 2U + ((block >> 1) & 1U);
-		context = mb_luma_context(enc, mbx, mby, bx, by);
-		h264enc_block(bits, mb->luma[block], count, context, &nonzero);
+		context = mb_luma_context(enc, band, mbx, mby, bx, by);
+		h264enc_block(&band->bits, mb->luma[block], count, context, &nonzero);
 		enc->nz_y[index * 16U + block] = nonzero;
 	}
 }
@@ -568,7 +575,7 @@ mb_write_luma(
 static void
 mb_write_chroma(
 	struct h264sw_enc *enc,
-	struct h264enc_bits *bits,
+	struct h264enc_band *band,
 	uint32_t mbx,
 	uint32_t mby,
 	const struct h264enc_mb *mb)
@@ -586,7 +593,7 @@ mb_write_chroma(
 
 	/* The DC blocks. */
 	for (plane = 0U; plane < 2U; plane++)
-		h264enc_block(bits, mb->chroma_dc[plane], 4U, H264SW_NC_CHROMA_DC, &nonzero);
+		h264enc_block(&band->bits, mb->chroma_dc[plane], 4U, H264SW_NC_CHROMA_DC, &nonzero);
 
 	/* The AC blocks. */
 	if ((mb->cbp >> 4) != H264ENC_CHROMA_AC)
@@ -597,8 +604,8 @@ mb_write_chroma(
 		if (plane == 1U)
 			counts = enc->nz_v;
 		for (block = 0U; block < 4U; block++) {
-			context = mb_chroma_context(enc, counts, mbx, mby, block & 1U, block >> 1);
-			h264enc_block(bits, mb->chroma[plane][block], 15U, context, &nonzero);
+			context = mb_chroma_context(enc, band, counts, mbx, mby, block & 1U, block >> 1);
+			h264enc_block(&band->bits, mb->chroma[plane][block], 15U, context, &nonzero);
 			counts[index * 4U + block] = nonzero;
 		}
 	}
@@ -740,29 +747,40 @@ mb_sad(
 static uint8_t
 mb_dc_luma(
 	const struct h264sw_enc *enc,
+	const struct h264enc_band *band,
 	uint32_t mbx,
 	uint32_t mby)
 {
 	size_t base;
 	uint32_t sum;
 	unsigned at;
+	int have_left;
+	int have_above;
 
-	/* The samples of the neighbours there are. */
+	/* The neighbours there are: in the picture, and above in the slice too. */
+	have_left = 0;
+	if (mbx > 0U)
+		have_left = 1;
+	have_above = 0;
+	if (mby > band->first_row)
+		have_above = 1;
+
+	/* Their samples. */
 	base = (size_t)mby * 16U * enc->stride_y + (size_t)mbx * 16U;
 	sum = 0U;
-	if (mbx > 0U) {
+	if (have_left != 0) {
 		for (at = 0U; at < 16U; at++)
 			sum += enc->ref_y[base + at * enc->stride_y - 1U];
 	}
-	if (mby > 0U) {
+	if (have_above != 0) {
 		for (at = 0U; at < 16U; at++)
 			sum += enc->ref_y[base - enc->stride_y + at];
 	}
 
 	/* The mean of the two edges, or of the one there is. */
-	if (mbx > 0U && mby > 0U)
+	if (have_left != 0 && have_above != 0)
 		return (uint8_t)((sum + 16U) >> 5);
-	if (mbx > 0U || mby > 0U)
+	if (have_left != 0 || have_above != 0)
 		return (uint8_t)((sum + 8U) >> 4);
 
 	/* Succeeded: the middle value with no neighbour. */
@@ -777,6 +795,7 @@ mb_dc_luma(
 static uint8_t
 mb_dc_chroma(
 	const struct h264sw_enc *enc,
+	const struct h264enc_band *band,
 	const uint8_t *plane,
 	uint32_t mbx,
 	uint32_t mby,
@@ -795,7 +814,7 @@ mb_dc_chroma(
 	if (mbx > 0U)
 		have_left = 1;
 	have_above = 0;
-	if (mby > 0U)
+	if (mby > band->first_row)
 		have_above = 1;
 	left = 0U;
 	if (have_left != 0) {
@@ -826,6 +845,7 @@ mb_dc_chroma(
 static int
 mb_luma_context(
 	const struct h264sw_enc *enc,
+	const struct h264enc_band *band,
 	uint32_t mbx,
 	uint32_t mby,
 	uint32_t bx,
@@ -847,7 +867,7 @@ mb_luma_context(
 	above = -1;
 	if (by > 0U)
 		above = enc->nz_y[index * 16U + mb_luma_block(bx, by - 1U)];
-	else if (mby > 0U)
+	else if (mby > band->first_row)
 		above = enc->nz_y[(index - enc->mb_w) * 16U + mb_luma_block(bx, 3U)];
 
 	/* Succeeded: the nC of the two. */
@@ -858,6 +878,7 @@ mb_luma_context(
 static int
 mb_chroma_context(
 	const struct h264sw_enc *enc,
+	const struct h264enc_band *band,
 	const uint8_t *counts,
 	uint32_t mbx,
 	uint32_t mby,
@@ -880,7 +901,7 @@ mb_chroma_context(
 	above = -1;
 	if (by > 0U)
 		above = counts[index * 4U + bx];
-	else if (mby > 0U)
+	else if (mby > band->first_row)
 		above = counts[(index - enc->mb_w) * 4U + 2U + bx];
 
 	/* Succeeded: the nC of the two. */
