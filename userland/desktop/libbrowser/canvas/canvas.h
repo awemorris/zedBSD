@@ -500,7 +500,7 @@ uint32_t canvas_composite_pixel(uint32_t destination, uint32_t color, unsigned c
 uint32_t canvas_clear_pixel(uint32_t destination, unsigned coverage);
 uint32_t canvas_fade(uint32_t color, double alpha);
 int canvas_is_axis_aligned(const struct canvas_state *state);
-void canvas_composite_coverage(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *coverage, int *note);
+void canvas_composite_coverage(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *coverage, struct canvas_fill *fill, int *note);
 void canvas_composite_tiles(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *shape);
 void canvas_output_clip(struct canvas_surface *surface);
 

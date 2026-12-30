@@ -429,6 +429,11 @@ loaded = corners(0, 0, 'LT') + corners(50, 0, 'LT LB') + corners(0, 50, 'LT RT L
 for name in ('pending', 'own-pending'):
     view(name, waiting, [(1000, loading), (4000, failed), (9000, loaded)])
 
+# A picture whose size is known and whose pixels are not made yet, a large one that takes seconds to decode: drawn again and again from the load on, the box shows nothing until the layers are joined.
+huge = (quad + '<div class=q id=h style="left:0;top:0;mask:linear-gradient(#0000,#0000)"></div>'
+    + timers(('document.getElementById("h").style.mask = "url(http://127.0.0.1:PORT/huge.png) 0 0/40px 40px,%s";' % T, 500)))
+view('huge', huge, [(at, corners(0, 0, '')) for at in range(100, 12100, 100)])
+
 # The paint dump marks each layer with the operator joining it (0 add at the bottom) and a luminance layer.
 page('paint', '<style>div{width:40px;height:40px;background:#06c;mask:%s,linear-gradient(#f00,#f00) luminance;mask-composite:exclude}</style><div></div>' % L)
 PY
@@ -548,10 +553,23 @@ for page in change sweep restyle own-restyle scroll own-beside; do
 	done < "$work/view-$page.times"
 done
 
+# The large picture: its left half is opaque.
+/usr/bin/python3 -I - "$work/huge.png" <<'PY'
+import struct, sys, zlib
+def chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+side = 8000
+row = b'\x00' + b'\x00\x00\x00\xff' * (side // 2) + b'\x00\x00\x00\x00' * (side // 2)
+open(sys.argv[1], 'wb').write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', side, side, 8, 6, 0, 0, 0)) +
+    chunk(b'IDAT', zlib.compress(row * side, 1)) + chunk(b'IEND', b''))
+PY
+
 # The late pictures' server: the left half of slow.png is opaque; it comes after 6 seconds, fail.png's 404 after 2.5.
 : > "$work/port"
-/usr/bin/python3 -I - > "$work/port" 2> "$work/server.log" <<'PY' &
-import http.server, os, struct, threading, time, zlib
+/usr/bin/python3 -I - "$work/huge.png" > "$work/port" 2> "$work/server.log" <<'PY' &
+import http.server, os, struct, sys, threading, time, zlib
+
+huge = open(sys.argv[1], 'rb').read()
 
 def chunk(kind, data):
     return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
@@ -561,6 +579,13 @@ picture = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 40, 40, 
 
 class Late(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == '/huge.png':
+            self.send_response(200)
+            self.send_header('Content-Type', 'image/png')
+            self.send_header('Content-Length', str(len(huge)))
+            self.end_headers()
+            self.wfile.write(huge)
+            return
         found = self.path == '/slow.png'
         time.sleep(6 if found else 2.5)
         self.send_response(200 if found else 404)
@@ -599,6 +624,21 @@ else
 		while read -r time picture; do
 			points "$work/$picture.ppm" "$work/$picture.txt" 1 100 100 "$picture"
 		done < "$work/view-$page.times"
+	done
+	for threads in loader own-loader; do
+		sed "s/PORT/$port/g" "$work/view-huge.html" > "$work/view-huge-served.html"
+		XDG_DATA_HOME="$work/data-huge" timeout 60 "$work/view" "$work/view-huge-served.html" "$work/view-huge.times" "$work" $threads > "$work/view-huge.log" 2>&1
+		if [ $? -eq 0 ] && /usr/bin/python3 -I - "$work" <<'PY'
+import sys
+seen = []
+for index in range(120):
+    data = open('%s/view-huge-%d.ppm' % (sys.argv[1], index), 'rb').read()[-30000:]
+    seen.append(''.join('.' if min(data[(y * 100 + x) * 3:(y * 100 + x) * 3 + 3]) > 245 else '#' for x, y in ((10, 10), (30, 10), (10, 30), (30, 30))))
+states = [state for index, state in enumerate(seen) if index == 0 or state != seen[index - 1]]
+print(states, seen.count('....'))
+sys.exit(0 if states == ['....', '###.'] else 1)
+PY
+		then echo "PASS view huge $threads"; else echo "FAIL view huge $threads"; status=1; fi
 	done
 fi
 kill "$server" 2> /dev/null

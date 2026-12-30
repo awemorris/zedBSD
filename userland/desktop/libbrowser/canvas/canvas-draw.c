@@ -1298,6 +1298,7 @@ canvas_composite_coverage(
 	canvas_shader shader,
 	void *shader_context,
 	const struct vec_coverage *coverage,
+	struct canvas_fill *fill,
 	int *note)
 {
 	const struct vec_coverage *shape;
@@ -1370,6 +1371,14 @@ canvas_composite_coverage(
 		return;
 	}
 
+	/* A picture the caller made a fill of: a record keeps the fill in place of its colors, or becomes pixels drawn into. */
+	if (fill != NULL && surface->log != NULL) {
+		error = canvas_emit_fill(surface, fill, shape);
+		if (error == 0)
+			return;
+		(void)canvas_settle(surface);
+	}
+
 	/* A gradient or a pattern, for a record that keeps them: what it paints from, not its colors. */
 	if (surface->log != NULL && shader == canvas_shading_color) {
 		drawn = canvas_record_shading(surface, shader_context, shape);
@@ -1398,6 +1407,8 @@ canvas_sampling_near(
 	const struct canvas_sampling *sampling)
 {
 	struct vec_point point;
+	double u;
+	double v;
 	int corner;
 
 	/* Each corner pixel's centre in the picture's pixels. */
@@ -1409,7 +1420,16 @@ canvas_sampling_near(
 		if ((corner >> 1) != 0)
 			point.y = (float)surface->height - 0.5f;
 		point = vec_matrix_apply(&sampling->inverse, point);
-		if (!(fabsf(point.x) <= CANVAS_SAMPLING_NEAR) || !(fabsf(point.y) <= CANVAS_SAMPLING_NEAR))
+		u = (double)point.x;
+		v = (double)point.y;
+
+		/* A picture drawn in a rectangle: the point of the user's space taken into the picture. */
+		if (sampling->held) {
+			u = sampling->sx + (u - sampling->dx) / sampling->scale_x;
+			v = sampling->sy + (v - sampling->dy) / sampling->scale_y;
+		}
+
+		if (!(fabs(u) <= (double)CANVAS_SAMPLING_NEAR) || !(fabs(v) <= (double)CANVAS_SAMPLING_NEAR))
 			return 0;
 	}
 

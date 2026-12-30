@@ -1038,7 +1038,6 @@ test_create(void)
 	char prefix[96];
 	char stream[CE_STREAM_ROOM];
 	struct ol_watch *watch;
-	struct queued queued;
 	struct spec spec;
 	struct sent single;
 	struct sent series;
@@ -1067,13 +1066,13 @@ test_create(void)
 	resolve(home, single.object, key, sizeof(key));
 	CHECK(strncmp(key, prefix, strlen(prefix)) == 0);
 	item = item_read(home, key);
-	CHECK(item != NULL && item->event->title != NULL && strcmp(item->event->title, "Zebra") == 0);
+	CHECK(item != NULL && item->event->title != NULL && strncmp(item->event->title, "Zebra", 5U) == 0);
 	CHECK(item != NULL && item->kind == CE_ITEM_ONE && item->event->alarm_count == 1U && item->event->alarms[0] == 15);
 	ce_item_free(item);
-	CHECK(wait_blocked(home, titled.uuid, "refused", 20000));
-	queued_read(home, titled.uuid, &queued);
-	resolve(home, queued.object, key, sizeof(key));
-	CHECK(strncmp(key, prefix, strlen(prefix)) == 0);
+	CHECK(wait_done(home, titled.uuid, 20000));
+	item = item_read(home, key);
+	CHECK(item != NULL && item->event->title != NULL && strcmp(item->event->title, "Zebra two") == 0);
+	ce_item_free(item);
 
 	/* A series shows its turns before the next reading brings them. */
 	plan("{\"path\":\"/calendarView\",\"from\":1,\"count\":null,\"do\":{\"delay_ms\":3000}}");

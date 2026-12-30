@@ -609,7 +609,8 @@ compositor starts it.  It is built on libonline's common daemon, with one row
 per service: Microsoft Graph for accounts of a company or a school and for
 personal ones.  An account of another service shows as broken.  Every calendar
 is only looked at so far, so Calendar puts no change for it; of the changes the
-daemon takes, only a new event is sent (below), and the others are refused and
+daemon takes, new events, and changes and removals of an event or a whole
+series, are sent (below); a change of one turn and an answer are refused and
 stay blocked.
 
 Rounds come every 60 seconds while the account is in front, every 15 minutes
@@ -700,6 +701,8 @@ Host test: `tests/calendarsync-graph-host-test.sh`.
 
 ### Sending to Microsoft Graph
 
+#### New events
+
 A new event (`CREATE`) goes to `POST /me/calendars/{id}/events` with the
 change's uuid as its `transactionId`.  The service keeps one event of two
 requests with the same mark, for a time it does not say.
@@ -739,8 +742,54 @@ as a conflict.
 | 401, 429, 503 | The account waits and the same change is sent after. |
 | Unsure for more than an hour | Looked for first; never sent blindly. |
 
+#### Changes and removals
+
+A changed (`CHANGE`) or removed (`DELETE`) event is read with
+`GET /me/events/{id}` just before anything is sent, and compared field by field
+(`core/compare.h`).  The new values are first read the way the service tells
+them back: a rule's end as the last day it allows, one reminder only, and no
+`"default"` reminders.  Without this, a change that did arrive would look like
+somebody else's after its answer was lost.
+
+| What the service holds | What happens |
+| --- | --- |
+| Every field has its new value | Nothing is sent; the change is done. |
+| Every field to send still has the old value | `PATCH` of those fields only, with `If-Match` of the version read. |
+| A field has another value | The change waits as `conflict`; nothing is sent. |
+| The event is gone | A change waits as `conflict` and the record is marked gone at the next round; a removal is done. |
+| `412` | Read and compared again; sent again at most five times, then `conflict`. |
+
+`If-Match` is not documented for events, so the event is always read first: a
+service that ignores the header only loses a change of the same field made
+between the reading and the sending.
+
+A change of the times or the rule of a series sends `start`, `end`, `isAllDay`
+and `recurrence` together, `range.startDate` the new first day, and the series
+is written with its turns counted from the rule until the service's turns come.
+Cutting a series short ("this and later") sends `recurrence` only: the
+`pattern` is the one read, byte for byte, and only the `range` is new.  The
+notes of an online meeting are refused.
+
+A removal is sent only when the event still has the title and the start it had
+when it was asked for; another title or start is a `conflict`.
+
+A change the user was not asked about (`tell` 0) is not sent when anybody else
+is in any part of the event: the event, its attendees and organizer, and for a
+series the turns changed on their own (`$expand=exceptionOccurrences`).  What
+cannot be told counts as somebody else.
+
+| Where a change stops | What happens next |
+| --- | --- |
+| Before the request | The change waits and is sent at the next start. |
+| After the request, before its answer is written, or a cut answer | Read again: with the new values there, done without sending; else sent. |
+| A `5xx`, `401`, `429`, `503` | Sent again after a wait, after reading again. |
+| A series cut short: after the new series, before the cut | The later turns show twice, none is lost; the cut follows at the next start. |
+| The new series is refused | The cut is never sent. |
+| A removal: after the request | Read again: gone, done. |
+
 Host tests: `tests/calendarsync-write-json-host-test.sh`,
-`tests/calendarsync-write-host-test.sh`.
+`tests/calendarsync-write-host-test.sh`,
+`tests/calendarsync-change-host-test.sh`.
 
 ## Languages
 
