@@ -1327,6 +1327,7 @@ void kwl_admin_ask_draw_head(struct kwl_server *server, struct kwl_list *command
 void kwl_key_ask_draw(struct kwl_server *server, struct kwl_list *command);
 void kwl_key_ask_draw_head(struct kwl_server *server, struct kwl_list *command);
 void kwl_compose_cursor(struct kwl_server *server, struct kwl_list *command);
+void kwl_compose_arrow(struct kwl_server *server, struct kwl_list *command);
 void kwl_compose_count_draw(struct kwl_server *server, VkPipeline pipeline, VkDescriptorSet set, unsigned shape);
 
 /* Counts the pixels a draw covers inside the pass's area, blended or not, for the frame's log; returns them. */

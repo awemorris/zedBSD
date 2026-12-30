@@ -42,11 +42,18 @@ int kwl_record_window_owns(struct kwl_object *surface);
 /* Gives where a window's body is on the desktop and its size in units: 0, or ENOENT while it has no image. */
 int kwl_record_window_rect(struct kwl_server *server, struct kwl_object *window, VkRect2D *rect);
 
-/* Gives the size of a window's picture in pixels: 0, ERANGE when too small, or ENOENT while it has no image. */
+/* Gives the size of a window's picture in pixels: 0, ERANGE when too small, E2BIG when too large, or ENOENT while it has no image. */
 int kwl_record_window_ready(struct kwl_server *server, struct kwl_object *window, VkExtent2D *extent);
 
 /* Makes the picture's image and pass for the kept window at its size now: 0 or an error. */
 int kwl_record_window_open(struct kwl_server *server, struct kwl_object *window);
+
+/*
+ * A mark of what the window's picture would hold now (never 0): the same
+ * while the picture would be the same, so that a frame drawn for something
+ * else takes no new picture.
+ */
+uint64_t kwl_record_window_mark(struct kwl_server *server);
 
 /*
  * Records the drawing of the window's picture, before the frame's own pass,
