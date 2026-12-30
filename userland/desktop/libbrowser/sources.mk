@@ -150,6 +150,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/forkjoin.c \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
+	$(LIBBROWSER_DIR)/webaudio/bus.c \
+	$(LIBBROWSER_DIR)/webaudio/graph.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-text.c \

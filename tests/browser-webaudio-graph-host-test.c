@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* The square root of one half, the weight of the centre channel. */
 #define HALF_ROOT	0.70710678118654752f
@@ -1094,11 +1095,16 @@ thread_render(
 {
 	struct thread_work *work;
 	float out[2][WEBAUDIO_QUANTUM];
+	struct timespec pause;
 	int stop;
 
+	/* The pause between quanta leaves the lock free for the other thread. */
 	work = argument;
+	pause.tv_sec = 0;
+	pause.tv_nsec = 20000;
 	for (;;) {
 		render(work->graph, out);
+		(void)nanosleep(&pause, NULL);
 		stop = portable_atomic_load(&work->stop, PORTABLE_ACQUIRE);
 		if (stop)
 			break;
