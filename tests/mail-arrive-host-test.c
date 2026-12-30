@@ -18,6 +18,7 @@
 #include "userland/desktop/libonline/db.h"
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/queue.h"
+#include "userland/desktop/mailsync/stage.h"
 #include "userland/desktop/mailsync/mailbox.h"
 #include "userland/desktop/mailsync/waiting.h"
 
@@ -44,6 +45,17 @@
 #define ADDRESS		"secret93@example.com"
 #define SENDER		"SECRET_SENDER_94"
 #define SUBJECT		"SECRET_SUBJECT_91"
+
+/* The codes of the bodies: one looked for, one in a body too large, one in an old message. */
+#define CODE_NEW	"Q7ZK9X"
+#define CODE_LARGE	"BIG7Q2"
+#define CODE_OLD	"OLD4X9"
+
+/* A body larger than one a code is looked for in. */
+#define LARGE_BYTES	(1100U * 1024U)
+
+/* The receiver the service refuses. */
+#define NOBODY		"nobody@example.com"
 
 #define CHECK(cond)	do_check((cond) != 0, __LINE__, #cond)
 
@@ -90,6 +102,12 @@ static const char *run_dir;
 static unsigned world_count;
 static struct notes notes;
 
+/* The plan that refuses every send for its receiver. */
+static const char *const refuse_send =
+	"{\"rules\":[{\"when\":{\"method\":\"POST\",\"path\":\".*/send$\",\"count\":null},"
+	"\"do\":{\"status\":400,\"reason\":\"ErrorInvalidRecipients\"}}]}";
+
+
 /* Where the next daemon started stops itself at a send's record; NULL: nowhere. */
 static const char *daemon_stop;
 
@@ -129,6 +147,38 @@ static void test_first_and_new(void);
 static void test_numbers(void);
 static void test_quiet_ones(void);
 static void test_waiting_and_stopped(void);
+static void test_codes(void);
+static void test_unsent(void);
+static void test_unsent_quiet(void);
+static void test_unsent_stopped(void);
+static void test_press(void);
+static void server_raw(const char *id, int age, const char *code, size_t padding);
+static size_t base64_text(const unsigned char *bytes, size_t length, char *text);
+static void send_take(struct world *world);
+static void put_letter(const struct world *world, unsigned number, char uuid[37]);
+static void hold_blocked(const struct world *world, const char *word);
+static void stage_sent(const struct world *world, const char *uuid);
+static unsigned blocked_count(struct world *world);
+static int wait_blocked(struct world *world, unsigned count, int timeout_ms);
+static unsigned queue_how(void *context, const struct ol_change *change);
+static void queue_send(void *context, struct ol_change *change, const void *item, size_t length, struct ol_settle *settle, struct ol_outcome *outcome);
+static unsigned queue_probe(void *context, struct ol_change *change, struct ol_settle *settle, struct ol_outcome *outcome);
+static void queue_now(void *context, const struct ol_change *change, struct ol_settle *settle, struct ol_outcome *outcome);
+static int queue_same(void *context, const struct ol_change *change, const struct ol_settle *settle);
+static unsigned queue_conflict(void *context, struct ol_change *change, struct ol_settle *settle, struct ol_outcome *outcome);
+static int queue_join(void *context, struct ol_change *earlier, const struct ol_change *later);
+
+/* What the test's own handle of the queue is opened with: nothing is sent through it. */
+static const struct ol_queue_ops test_ops = {
+	queue_how,
+	queue_send,
+	queue_probe,
+	queue_now,
+	queue_same,
+	queue_conflict,
+	queue_join,
+	NULL
+};
 
 int
 main(
@@ -155,6 +205,11 @@ main(
 	test_numbers();
 	test_quiet_ones();
 	test_waiting_and_stopped();
+	test_codes();
+	test_unsent();
+	test_unsent_quiet();
+	test_unsent_stopped();
+	test_press();
 
 	if (test_failures != 0) {
 		printf("mail-arrive: FAIL (%d)\n", test_failures);
@@ -350,6 +405,225 @@ test_waiting_and_stopped(void)
 
 	world_end(&world);
 	printf("A4 done\n");
+}
+
+/*
+ * A sign-in code of a new message is told to the compositor; a body too
+ * large, one that cannot be had, and an old message are told without one.
+ */
+static void
+test_codes(void)
+{
+	struct world world;
+	char *data;
+
+	data = mailbox_data(1U);
+	world_start(&world, data);
+	free(data);
+	CHECK(wait_count(&world, "F-INBOX", 1U, 20000));
+	CHECK(wait_phase(&world, "idle", 20000));
+
+	server_reset();
+	server_raw("IN-CODE", 0, CODE_NEW, 0U);
+	send_sync(&world);
+	CHECK(wait_notes(&world, "A", 1U, 10000));
+	CHECK(note_is(&world, "A", ADDRESS, SENDER, SUBJECT " IN-CODE", CODE_NEW));
+	CHECK(server_requests("/IN-CODE/$value") == 1);
+
+	/* One too large, one the service has no body of, and one of twenty minutes ago. */
+	world_stop(&world);
+	server_raw("IN-LARGE", 0, CODE_LARGE, LARGE_BYTES);
+	server_new("F-INBOX", "IN-GONE");
+	server_raw("IN-OLD", 1200, CODE_OLD, 0U);
+	server_reset();
+	server_plan("{\"rules\":[{\"when\":{\"path\":\".*/IN-GONE/\\\\$value\",\"count\":null},"
+		"\"do\":{\"status\":404,\"reason\":\"ErrorItemNotFound\"}}]}");
+	run_and_count(&world, 5U, 4U, 4U);
+	CHECK(note_is(&world, "A", ADDRESS, SENDER, SUBJECT " IN-LARGE", ""));
+	CHECK(note_is(&world, "A", ADDRESS, SENDER, SUBJECT " IN-GONE", ""));
+	CHECK(note_is(&world, "A", ADDRESS, SENDER, SUBJECT " IN-OLD", ""));
+	CHECK(server_requests("/IN-LARGE/$value") == 1);
+	CHECK(server_requests("/IN-OLD/$value") == 0);
+	server_plan("{\"rules\":[]}");
+
+	world_end(&world);
+	printf("A5 done\n");
+}
+
+/*
+ * A send the service refuses is told once: not again by a later round, a new
+ * start or a second refusal; five at once are one line.
+ */
+static void
+test_unsent(void)
+{
+	struct world world;
+	char uuid[37];
+	char *data;
+	uint32_t request;
+	unsigned at;
+	int64_t end;
+
+	data = mailbox_data(1U);
+	world_start(&world, data);
+	free(data);
+	CHECK(wait_count(&world, "F-INBOX", 1U, 20000));
+	CHECK(wait_phase(&world, "idle", 20000));
+	server_reset();
+	server_plan(refuse_send);
+
+	put_letter(&world, 0U, uuid);
+	send_take(&world);
+	CHECK(wait_blocked(&world, 1U, 20000));
+	send_sync(&world);
+	CHECK(wait_notes(&world, "N", 1U, 10000));
+	CHECK(note_is(&world, "N", "mailer", "A message could not be sent", SUBJECT " refused 0", ""));
+
+	/* A later round, and a new start. */
+	send_sync(&world);
+	sleep_ms(700);
+	CHECK(notes_of(&world, "N") == 1U);
+	world_stop(&world);
+	world_daemon(&world);
+	send_sync(&world);
+	sleep_ms(1500);
+	CHECK(notes_of(&world, "N") == 1U);
+
+	/* The user sends it again, and it is refused again. */
+	(void)ol_watch_send(world.watch, 0U, OL_OP_RETRY, "{\"account\":\"" ID_A "\"}", &request);
+	end = mono_ms() + 20000;
+	while (server_requests("/send") < 2 && mono_ms() < end)
+		sleep_ms(50);
+	CHECK(server_requests("/send") >= 2);
+	CHECK(wait_blocked(&world, 1U, 20000));
+	send_sync(&world);
+	sleep_ms(1500);
+	CHECK(notes_of(&world, "N") == 1U);
+
+	/* Five more, refused before the next round: one line. */
+	world_stop(&world);
+	for (at = 1U; at <= 5U; at++)
+		put_letter(&world, at, uuid);
+	world_daemon(&world);
+	CHECK(wait_blocked(&world, 6U, 20000));
+	send_sync(&world);
+	CHECK(wait_notes(&world, "N", 2U, 10000));
+	sleep_ms(700);
+	CHECK(notes_of(&world, "N") == 2U);
+	CHECK(note_is(&world, "N", "mailer", "5 messages could not be sent", ADDRESS, ""));
+	server_plan("{\"rules\":[]}");
+
+	world_end(&world);
+	printf("A6 done\n");
+}
+
+/* A send held for the account having come back, and one the service accepted, are not told. */
+static void
+test_unsent_quiet(void)
+{
+	struct world world;
+	char returned[37];
+	char sent[37];
+	char *data;
+
+	data = mailbox_data(1U);
+	world_start(&world, data);
+	free(data);
+	CHECK(wait_count(&world, "F-INBOX", 1U, 20000));
+	CHECK(wait_phase(&world, "idle", 20000));
+	world_stop(&world);
+
+	put_letter(&world, 1U, returned);
+	hold_blocked(&world, "returned");
+	put_letter(&world, 2U, sent);
+	hold_blocked(&world, "refused");
+	stage_sent(&world, sent);
+
+	world_daemon(&world);
+	CHECK(wait_blocked(&world, 2U, 20000));
+	send_sync(&world);
+	sleep_ms(1500);
+	CHECK(notes_of(&world, "N") == 0U);
+
+	world_end(&world);
+	printf("A6 quiet done\n");
+}
+
+/* Stopped just before or after the mark of having been told: told once at most. */
+static void
+test_unsent_stopped(void)
+{
+	struct world world;
+	char uuid[37];
+	char *data;
+
+	data = mailbox_data(1U);
+	world_start(&world, data);
+	free(data);
+	CHECK(wait_count(&world, "F-INBOX", 1U, 20000));
+	CHECK(wait_phase(&world, "idle", 20000));
+	world_stop(&world);
+
+	/* Before the mark: nothing is told, and the next start tells it. */
+	put_letter(&world, 1U, uuid);
+	hold_blocked(&world, "refused");
+	daemon_stop = "send_before_commit";
+	world_daemon(&world);
+	CHECK(world_stop_daemon(&world, 0) >= 0);
+	CHECK(notes_of(&world, "N") == 0U);
+	daemon_stop = NULL;
+	world_daemon(&world);
+	CHECK(wait_notes(&world, "N", 1U, 10000));
+	world_stop(&world);
+
+	/* After the mark: the notification is lost, never repeated. */
+	put_letter(&world, 2U, uuid);
+	hold_blocked(&world, "refused");
+	daemon_stop = "send_after_commit";
+	world_daemon(&world);
+	CHECK(world_stop_daemon(&world, 0) >= 0);
+	daemon_stop = NULL;
+	world_daemon(&world);
+	CHECK(wait_blocked(&world, 2U, 20000));
+	send_sync(&world);
+	sleep_ms(1500);
+	CHECK(notes_of(&world, "N") == 1U);
+
+	world_end(&world);
+	printf("A6 stopped done\n");
+}
+
+/* A pressed notification starts Mail. */
+static void
+test_press(void)
+{
+	struct world world;
+	struct stat status;
+	char press[300];
+	char started[300];
+	char *data;
+	FILE *file;
+	int64_t end;
+
+	data = mailbox_data(1U);
+	world_start(&world, data);
+	free(data);
+	CHECK(wait_count(&world, "F-INBOX", 1U, 20000));
+
+	(void)snprintf(press, sizeof(press), "%s/press", run_dir);
+	(void)snprintf(started, sizeof(started), "%s/mailer.started", run_dir);
+	CHECK(stat(started, &status) != 0);
+	file = fopen(press, "w");
+	if (file == NULL)
+		abort();
+	fclose(file);
+	end = mono_ms() + 10000;
+	while (stat(started, &status) != 0 && mono_ms() < end)
+		sleep_ms(20);
+	CHECK(stat(started, &status) == 0);
+
+	world_end(&world);
+	printf("A7 done\n");
 }
 
 static void
@@ -999,4 +1273,318 @@ put_change(
 	uuid[0] = '\0';
 	CHECK(ol_incoming_put(directory, change, -1, uuid) == 0);
 	ol_change_clear(change);
+}
+
+/*
+ * A new message with a body of its own: it speaks of a sign-in code, and is
+ * padded to padding bytes more.
+ */
+static void
+server_raw(
+	const char *id,
+	int age,
+	const char *code,
+	size_t padding)
+{
+	struct text text;
+	char *raw;
+	char *encoded;
+	char *load;
+	size_t length;
+	size_t head;
+	size_t at;
+	size_t room;
+
+	/* The message as it would be sent. */
+	room = padding + 512U;
+	raw = malloc(room);
+	encoded = malloc((room + 2U) / 3U * 4U + 1U);
+	if (raw == NULL || encoded == NULL)
+		abort();
+	head = (size_t)snprintf(raw, room, "From: " SENDER " <" ADDRESS ">\r\nTo: " ADDRESS "\r\n"
+		"Subject: " SUBJECT " sign in\r\n\r\nYour verification code is %s\r\n", code);
+	for (at = 0U; at < padding; at++) {
+		raw[head + at] = 'x';
+		if (at % 64U == 63U)
+			raw[head + at] = '\n';
+	}
+	length = head + padding;
+	(void)base64_text((const unsigned char *)raw, length, encoded);
+
+	/* The message of the fake, its raw bytes given. */
+	memset(&text, 0, sizeof(text));
+	text_add(&text, "{\"op\":\"msg_put\",\"id\":\"%s\",\"folder\":\"F-INBOX\",\"subject\":\"" SUBJECT " %s\","
+		"\"from\":[\"" SENDER "\",\"" ADDRESS "\"],\"date\":%lld,\"mid\":\"<%s@example.com>\",\"raw_b64\":\"",
+		id, id, (long long)time(NULL) - age, id);
+	room = text.length + strlen(encoded) + 8U;
+	load = malloc(room);
+	if (load == NULL)
+		abort();
+	(void)snprintf(load, room, "%s%s\"}", text.bytes, encoded);
+	server_change(load);
+	free(load);
+	free(text.bytes);
+	free(encoded);
+	free(raw);
+}
+
+/* The base64 of the bytes, with its NUL; its length. */
+static size_t
+base64_text(
+	const unsigned char *bytes,
+	size_t length,
+	char *text)
+{
+	static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	unsigned long group;
+	size_t at;
+	size_t out;
+	size_t left;
+
+	out = 0U;
+	for (at = 0U; at < length; at += 3U) {
+		left = length - at;
+		group = (unsigned long)bytes[at] << 16;
+		if (left > 1U)
+			group |= (unsigned long)bytes[at + 1U] << 8;
+		if (left > 2U)
+			group |= (unsigned long)bytes[at + 2U];
+		text[out++] = letters[(group >> 18) & 63U];
+		text[out++] = letters[(group >> 12) & 63U];
+		text[out++] = left > 1U ? letters[(group >> 6) & 63U] : '=';
+		text[out++] = left > 2U ? letters[group & 63U] : '=';
+	}
+	text[out] = '\0';
+	return out;
+}
+
+/* Asks the resident to take the changes from incoming/. */
+static void
+send_take(
+	struct world *world)
+{
+	uint32_t request;
+
+	(void)ol_watch_send(world->watch, 0U, OL_OP_TAKE, "{\"account\":\"" ID_A "\"}", &request);
+}
+
+/* Puts a message to send, numbered in its subject, into incoming/ as the window does. */
+static void
+put_letter(
+	const struct world *world,
+	unsigned number,
+	char uuid[37])
+{
+	static const char *const receivers[] = { NOBODY };
+	struct mb_letter letter;
+	struct ol_change change;
+	char directory[600];
+	char path[300];
+	char raw[512];
+	char subject[64];
+	char mid[64];
+	size_t length;
+	int descriptor;
+	ssize_t written;
+
+	(void)snprintf(subject, sizeof(subject), SUBJECT " refused %u", number);
+	(void)snprintf(mid, sizeof(mid), "<s%u-%u@example.com>", number, world_count);
+	length = (size_t)snprintf(raw, sizeof(raw), "From: " ADDRESS "\r\nTo: " NOBODY "\r\nSubject: %s\r\n"
+		"Message-ID: %s\r\n\r\nbody\r\n", subject, mid);
+	(void)snprintf(path, sizeof(path), "%s/letter", run_dir);
+	descriptor = open(path, O_RDWR | O_CREAT | O_TRUNC, 0600);
+	if (descriptor < 0)
+		abort();
+	written = write(descriptor, raw, length);
+	if (written != (ssize_t)length || lseek(descriptor, 0, SEEK_SET) != 0)
+		abort();
+
+	memset(&letter, 0, sizeof(letter));
+	letter.message_id = mid;
+	letter.from = ADDRESS;
+	letter.to = receivers;
+	letter.to_count = 1U;
+	letter.subject = subject;
+	memset(&change, 0, sizeof(change));
+	CHECK(mb_change_send(&letter, &change) == 0);
+	change.payload_size = length;
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/mail/" ID_A, world->home);
+	uuid[0] = '\0';
+	CHECK(ol_incoming_put(directory, &change, descriptor, uuid) == 0);
+	ol_change_clear(&change);
+	(void)close(descriptor);
+}
+
+/* With the resident stopped: takes incoming/ and holds what waits with the word. */
+static void
+hold_blocked(
+	const struct world *world,
+	const char *word)
+{
+	struct ol_queue *queue;
+	struct ol_db *db;
+	char directory[600];
+	char path[700];
+
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/mail/" ID_A, world->home);
+	(void)snprintf(path, sizeof(path), "%s/data.db", directory);
+	db = NULL;
+	CHECK(ol_db_open(path, OL_DB_WRITE, &db, NULL) == 0);
+	queue = NULL;
+	CHECK(ol_queue_open(db, directory, 0U, &test_ops, NULL, &queue) == 0);
+	CHECK(ol_queue_hold(queue, word) == 0);
+	ol_queue_close(queue);
+	ol_db_close(db);
+}
+
+/* With the resident stopped: records that the service accepted the send. */
+static void
+stage_sent(
+	const struct world *world,
+	const char *uuid)
+{
+	static const char record[] = "{\"v\":1,\"stage\":\"sent\"}";
+	struct ol_batch *batch;
+	struct ol_db *db;
+	char path[700];
+	char key[MAIL_STAGE_KEY_ROOM];
+
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/mail/" ID_A "/data.db", world->home);
+	(void)snprintf(key, sizeof(key), "k/send/%s", uuid);
+	db = NULL;
+	CHECK(ol_db_open(path, OL_DB_WRITE, &db, NULL) == 0);
+	batch = NULL;
+	CHECK(ol_batch_new(&batch) == 0);
+	CHECK(ol_batch_put(batch, key, record, sizeof(record) - 1U) == 0);
+	CHECK(ol_db_commit(db, batch) == 0);
+	ol_batch_free(batch);
+	ol_db_close(db);
+}
+
+/* The account's blocked changes, as the daemon tells them. */
+static unsigned
+blocked_count(
+	struct world *world)
+{
+	struct ol_status_account account;
+	int found;
+
+	found = status_of(world, ID_A, &account);
+	if (found == 0)
+		return 0U;
+	return (unsigned)account.blocked;
+}
+
+static int
+wait_blocked(
+	struct world *world,
+	unsigned count,
+	int timeout_ms)
+{
+	int64_t end;
+	unsigned have;
+
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		have = blocked_count(world);
+		if (have == count)
+			return 1;
+		if (mono_ms() >= end) {
+			printf("%u blocked, wanted %u\n", have, count);
+			return 0;
+		}
+		sleep_ms(50);
+	}
+}
+
+static unsigned
+queue_how(
+	void *context,
+	const struct ol_change *change)
+{
+	(void)context;
+	(void)change;
+	return OL_HOW_PROBE;
+}
+
+static void
+queue_send(
+	void *context,
+	struct ol_change *change,
+	const void *item,
+	size_t length,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	(void)context;
+	(void)change;
+	(void)item;
+	(void)length;
+	(void)settle;
+	outcome->kind = OL_REFUSED;
+}
+
+static unsigned
+queue_probe(
+	void *context,
+	struct ol_change *change,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	(void)context;
+	(void)change;
+	(void)settle;
+	outcome->kind = OL_REFUSED;
+	return OL_PROBE_LATER;
+}
+
+static void
+queue_now(
+	void *context,
+	const struct ol_change *change,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	(void)context;
+	(void)change;
+	(void)settle;
+	outcome->kind = OL_REFUSED;
+}
+
+static int
+queue_same(
+	void *context,
+	const struct ol_change *change,
+	const struct ol_settle *settle)
+{
+	(void)context;
+	(void)change;
+	(void)settle;
+	return 0;
+}
+
+static unsigned
+queue_conflict(
+	void *context,
+	struct ol_change *change,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	(void)context;
+	(void)change;
+	(void)settle;
+	(void)outcome;
+	return OL_CONFLICT_BLOCK;
+}
+
+static int
+queue_join(
+	void *context,
+	struct ol_change *earlier,
+	const struct ol_change *later)
+{
+	(void)context;
+	(void)earlier;
+	(void)later;
+	return 0;
 }
