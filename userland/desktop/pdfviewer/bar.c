@@ -19,6 +19,10 @@
  *
  * The panel's state and place are the viewer's (find.c); this file is
  * the part that speaks to libkeiland.
+ *
+ * The same panel asks a page's number (Go to Page, Ctrl+G): the field
+ * starts with the page shown, all of it selected, "of N" at its right, and
+ * Enter shows the page.
  */
 
 #include "window.h"
@@ -39,6 +43,8 @@
 #define BAR_KEY_KP_ENTER	96U
 
 static int bar_inside(const struct pv_app *app, double x, double y);
+static void bar_status(struct pv_app *app, char *out, size_t size);
+static void bar_go(struct pv_app *app, const char *text);
 static int bar_canvas(struct pv_bar *bar, uint32_t *pixels, size_t stride, int width, int height);
 
 /*
@@ -91,20 +97,32 @@ pv_bar_close(
 }
 
 /*
- * Gives the field the keyboard, with the words looked for last (the panel
- * just opened, or asked for again).
+ * Gives the field the keyboard, with the words looked for last or the number
+ * of the page shown (the panel just opened, or asked for again).
  */
 void
 pv_bar_focus(
 	struct pv_bar *bar,
 	struct pv_app *app)
 {
+	char number[24];
+	size_t page;
+
 	/* The widgets. */
 	if (bar->ui == NULL)
 		return;
 
-	/* The words, all of them, and the keyboard. */
-	kl_field_set(&bar->field, app->find_query);
+	/* The page's number, all selected so that typing replaces it; else the words. */
+	if (app->bar_page) {
+		page = pv_app_current_page(app);
+		(void)snprintf(number, sizeof(number), "%lu", (unsigned long)(page + 1U));
+		kl_field_set(&bar->field, number);
+		bar->field.anchor = 0;
+	} else {
+		kl_field_set(&bar->field, app->find_query);
+	}
+
+	/* The keyboard. */
 	kl_ui_set_focus(bar->ui, BAR_FIELD, 0U);
 	bar->focused = 1;
 	app->dirty = 1;
@@ -136,9 +154,14 @@ pv_bar_input(
 		if (!bar->focused)
 			return 0;
 
-		/* Shift+Enter: the place before. */
+		/* Control with F or G goes on to the viewer, which turns the panel to what it asks. */
+		if ((event->modifiers & KL_MOD_CTRL) != 0U &&
+		    (event->code == PV_KEY_F || event->code == PV_KEY_G))
+			return 0;
+
+		/* Shift+Enter: the place before (a page's field takes it as Enter). */
 		shift = 0;
-		if ((event->modifiers & KL_MOD_SHIFT) != 0U)
+		if ((event->modifiers & KL_MOD_SHIFT) != 0U && !app->bar_page)
 			shift = 1;
 		if (event->pressed &&
 		    shift &&
@@ -240,6 +263,7 @@ pv_bar_draw(
 	struct kl_event event;
 	struct kl_rect rect;
 	const struct kl_theme *theme;
+	const char *placeholder;
 	char status[96];
 	unsigned reported;
 	int baseline;
@@ -284,11 +308,14 @@ pv_bar_draw(
 	rect.y = place.field_y;
 	rect.width = place.field_width;
 	rect.height = place.field_height;
-	reported = kl_field(bar->ui, &style, BAR_FIELD, &rect, &bar->field, "Find");
+	placeholder = "Find";
+	if (app->bar_page)
+		placeholder = "Page";
+	reported = kl_field(bar->ui, &style, BAR_FIELD, &rect, &bar->field, placeholder);
 	again = kl_ui_end(bar->ui, now_us);
 
-	/* The place's number at its right. */
-	pv_find_status(app, status, sizeof(status));
+	/* The place's number at its right, or the pages there are for a page's number. */
+	bar_status(app, status, sizeof(status));
 	if (status[0] != '\0') {
 		baseline = kl_text_center(theme->text_small, place.y, place.height);
 		(void)kl_text_draw_fit(&bar->text, &bar->canvas, place.status_x, baseline, status, theme->text_small, 0, PV_BAR_STATUS,
@@ -302,15 +329,26 @@ pv_bar_draw(
 			break;
 	}
 
-	/* The words changed: looked for. */
-	if ((reported & KL_FIELD_CHANGED) != 0U)
-		pv_find_text(app, bar->field.text);
+	/* The words changed: looked for.  A page's number changed: asked anew. */
+	if ((reported & KL_FIELD_CHANGED) != 0U) {
+		if (app->bar_page) {
+			app->bar_wrong = 0;
+			app->dirty = 1;
+		} else {
+			pv_find_text(app, bar->field.text);
+		}
+	}
 
-	/* Enter: the next place, the field keeping the keyboard. */
+	/* Enter: the page, or the next place, the field keeping the keyboard where the panel stays. */
 	if ((reported & KL_FIELD_SUBMITTED) != 0U) {
-		pv_find_next(app, 1);
-		kl_ui_set_focus(bar->ui, BAR_FIELD, 0U);
-		bar->focused = 1;
+		if (app->bar_page)
+			bar_go(app, bar->field.text);
+		else
+			pv_find_next(app, 1);
+		if (app->bar_open) {
+			kl_ui_set_focus(bar->ui, BAR_FIELD, 0U);
+			bar->focused = 1;
+		}
 	}
 
 	/* Esc: the panel closes. */
@@ -342,6 +380,48 @@ bar_inside(
 
 	/* On it. */
 	return 1;
+}
+
+/* Writes what stands at the field's right: the pages there are (or what was typed is none), or the place found. */
+static void
+bar_status(
+	struct pv_app *app,
+	char *out,
+	size_t size)
+{
+	/* The words looked for: the place's number. */
+	if (!app->bar_page) {
+		pv_find_status(app, out, size);
+		return;
+	}
+
+	/* A page's number. */
+	if (app->bar_wrong)
+		(void)snprintf(out, size, "Not a page");
+	else
+		(void)snprintf(out, size, "of %lu", (unsigned long)app->document.count);
+}
+
+/* Shows the page whose number the field holds, and closes the panel; a text that is no number keeps it open. */
+static void
+bar_go(
+	struct pv_app *app,
+	const char *text)
+{
+	size_t index;
+	int number;
+
+	/* The page asked for. */
+	number = pv_page_number(text, app->document.count, &index);
+	if (!number) {
+		app->bar_wrong = 1;
+		app->dirty = 1;
+		return;
+	}
+
+	/* Shown, the panel closed. */
+	pv_app_go_to(app, index);
+	pv_page_bar_close(app);
 }
 
 /* Keeps a canvas over the frame's pixels (made again when they change); returns 0 or the failure. */

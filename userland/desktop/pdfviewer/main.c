@@ -539,6 +539,7 @@ main_loop(
 		if (main_app.want_find_focus) {
 			main_app.want_find_focus = 0;
 			if (main_titlebar.shown) {
+				pv_page_bar_close(&main_app);
 				pv_titlebar_focus_find(&main_titlebar);
 			} else {
 				pv_find_bar_open(&main_app);
