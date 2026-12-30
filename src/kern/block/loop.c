@@ -263,10 +263,15 @@ loop_attach_file(
 	 * Writes the file's dirty cached pages home, then retires optional
 	 * caches, before reserving independent backing ownership: a cache
 	 * with dirty pages of the file would still alias its blocks, and the
-	 * claim refuses it.
+	 * claim refuses it.  A file whose bytes or blocks are not on the disk
+	 * is refused: the volume could not write them once they are claimed.
 	 */
-	if (vm_object_sync_inode_buffer != NULL)
-		(void)vm_object_sync_inode_buffer(file_vm_inode(backing), NULL, 0);
+	if (vm_object_sync_inode_buffer != NULL) {
+		error = vm_object_sync_inode_buffer(file_vm_inode(backing), NULL, 0);
+		if (error != 0)
+			return error;
+	}
+
 	if (vm_object_cache_drain != NULL)
 		(void)vm_object_cache_drain(NULL);
 	backing_inode = backing->f_inode;
