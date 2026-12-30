@@ -30,6 +30,9 @@
 #include "menu-firmware.h"
 #include "bootloader/common/ufs-read.h"
 #include "boot-keys.h"
+#include "menu-keys.h"
+#include "menu-wait.h"
+#include "screen.h"
 #include "bootloader/common/boot-override.h"
 #include "bootloader/include/amd64-handoff.h"
 #include "bootloader/include/amd64-kernel-image.h"
@@ -123,6 +126,10 @@ struct loader_context {
 
 	/* The boot keys (Ctrl, Shift) read from the firmware while the loader runs. */
 	struct zbl_uefi_boot_keys keys;
+
+	/* The keys as typed, and the seconds the start hint waits. */
+	struct zbl_uefi_menu_keys menu_keys;
+	unsigned wait_seconds;
 
 	/*
 	 * The pages the temporary runtime page table is built in, allocated
@@ -1089,6 +1096,14 @@ find_acpi_rsdp(
 	/* Reports the ACPI 1.0 RSDP, or zero when there is none. */
 	return (uint64_t)(uintptr_t)acpi10;
 }
+
+static UINTN held_start;
+static UINTN held_length;
+
+static void console_flush(struct loader_context *context) { (void)context; }
+static int read_typed_keys(struct loader_context *context) { (void)context; return 0; }
+static void prepare_screen(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held) { (void)context; (void)discovered; (void)configuration; (void)gop; (void)framebuffer; (void)mapping; (void)held; }
+static unsigned start_notice(struct loader_context *context, struct discovered_volume *discovered, struct zbl_uefi_kern_config *configuration, const struct zbl_uefi_kern_config *unchanged, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping, unsigned held, int typed, int logo_shown) { (void)context; (void)discovered; (void)configuration; (void)unchanged; (void)gop; (void)framebuffer; (void)mapping; (void)typed; (void)logo_shown; return held; }
 
 /* Writes an ASCII string to the firmware console, unless the console is quiet. */
 static void
