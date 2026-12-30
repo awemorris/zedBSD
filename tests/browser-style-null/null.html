@@ -1,0 +1,47 @@
+<!doctype html>
+<style id=sheet>p { color: red }</style>
+<div id=box></div><p id=para></p>
+<script>
+const say = (...words) => console.log('TT', ...words);
+const rule = sheet.sheet.cssRules[0];
+const kinds = { inline: box.style, rule: rule.style };
+console.log('TT begin');
+for (const kind in kinds) {
+	const style = kinds[kind];
+	const from = () => { style.cssText = 'color: red; --x: 1; font-family: serif'; };
+	for (const value of [null, undefined, '', 'null', 0]) {
+		for (const name of ['color', '--x', 'font-family', 'margin']) {
+			from();
+			style.setProperty(name, value);
+			say(kind, 'setProperty', name, String(value) + '/' + typeof value, '|', style.cssText);
+		}
+	}
+	for (const priority of [null, undefined, '', 'IMPORTANT', 'null', '!important']) {
+		from();
+		style.setProperty('color', 'blue', priority);
+		say(kind, 'priority', String(priority) + '/' + typeof priority, '|', style.cssText);
+	}
+	for (const name of ['color', 'fontFamily', 'font-family', 'margin', 'cssFloat', 'webkitFilter', 'cssText']) {
+		from();
+		style[name] = null;
+		say(kind, 'set', name, '|', style.cssText);
+	}
+	from();
+	style.cssText = undefined;
+	say(kind, 'undefined', '|', style.cssText);
+}
+sheet.sheet.insertRule('@media all { a { color: red } }', 0);
+const media = sheet.sheet.cssRules[0].media;
+media.mediaText = null;
+say('mediaText', '[' + media.mediaText + ']');
+for (const [name, element, member] of [['innerHTML', box, 'innerHTML'], ['textContent', box, 'textContent'], ['innerText', box, 'innerText'], ['text input value', document.createElement('input'), 'value'],
+    ['textarea value', document.createElement('textarea'), 'value'], ['nodeValue', document.createTextNode('a'), 'nodeValue'], ['data', document.createTextNode('a'), 'data'],
+    ['td bgColor', document.createElement('td'), 'bgColor'], ['body text', document.createElement('body'), 'text'], ['img border', document.createElement('img'), 'border'],
+    ['iframe marginWidth', document.createElement('iframe'), 'marginWidth'], ['table cellPadding', document.createElement('table'), 'cellPadding'], ['td height', document.createElement('td'), 'height'], ['font color', document.createElement('font'), 'color'], ['title', box, 'title']]) {
+	try { element[member] = null; say(name, '[' + element[member] + ']'); } catch (error) { say(name, error.name); }
+}
+box.textContent = 'abc';
+box.firstChild.replaceData(0, 1, null);
+say('replaceData', box.textContent);
+say('end');
+</script>
