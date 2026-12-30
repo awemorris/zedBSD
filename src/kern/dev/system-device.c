@@ -1368,7 +1368,10 @@ system_get_process(
 	struct ucred *target_credential;
 	struct thread *thread;
 	struct wait_summary waiting;
+	uint64_t cpu_counts;
+	uint64_t cpu_units;
 	unsigned long irq;
+	bool counted;
 	int error;
 
 	/* Reads the cursor. */
@@ -1406,9 +1409,19 @@ system_get_process(
 			output.has_controlling_terminal = 1U;
 	}
 
-	/* CPU time leaves in the fixed unit of the ABI, not in kernel ticks. */
-	output.cpu_ticks = kern_ticks_to_rate(process->cpu_ticks,
-	    KERN_PROCESS_TIMES_HZ);
+	/*
+	 * CPU time leaves in the fixed unit of the ABI, not in kernel ticks.  The
+	 * total comes from the counts of the switches, and from the ticks on a
+	 * machine with no counter.
+	 */
+	cpu_counts = process_cpu_counts_locked(process);
+	counted = kern_clock_counts_to_rate(cpu_counts, KERN_PROCESS_TIMES_HZ, &cpu_units);
+	if (counted) {
+		output.cpu_ticks = cpu_units;
+	} else {
+		output.cpu_ticks = kern_ticks_to_rate(process->cpu_ticks,
+		    KERN_PROCESS_TIMES_HZ);
+	}
 	output.user_ticks = kern_ticks_to_rate(process->user_ticks,
 	    KERN_PROCESS_TIMES_HZ);
 	output.system_ticks = kern_ticks_to_rate(process->system_ticks,
