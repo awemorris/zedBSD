@@ -129,6 +129,7 @@ static void test_cut(uint32_t sector_bytes, unsigned step, int half, const char 
 static void test_cuts(uint32_t sector_bytes);
 static void test_leftover_slot(uint32_t sector_bytes, int high);
 static void test_changed_after_look(uint32_t sector_bytes);
+static void test_same_partition(void);
 
 int
 main(
@@ -180,6 +181,9 @@ main(
 	test_leftover_slot(4096U, 1);
 	test_changed_after_look(512U);
 	test_changed_after_look(4096U);
+
+	/* A device opened now against the partition looked at. */
+	test_same_partition();
 
 	/* Reports the run's result. */
 	printf("installer-layout-host-test: %s (%d failures)\n", test_failures == 0 ? "PASS" : "FAIL", test_failures);
@@ -1758,4 +1762,42 @@ test_changed_after_look(
 	test_check(test_digest(&disk, 0) == before, "no byte is written");
 	dp_free(&table);
 	test_disk_close(&disk);
+}
+
+/* Only the same registration, disk, range and sector size is the partition looked at. */
+static void
+test_same_partition(void)
+{
+	struct kern_block_info seen;
+	struct kern_block_info opened;
+
+	/* A partition as it was looked at. */
+	memset(&seen, 0, sizeof(seen));
+	seen.device = 12U;
+	seen.parent_device = 7U;
+	seen.sector_size = 512U;
+	seen.sector_count = 2048U;
+	seen.parent_offset = 4096U;
+
+	/* The same, then each field changed. */
+	opened = seen;
+	test_check(layout_same_partition(&seen, &opened) == 1, "the same partition");
+	opened.device = 13U;
+	test_check(layout_same_partition(&seen, &opened) == 0, "another registration");
+	opened = seen;
+	opened.parent_device = 8U;
+	test_check(layout_same_partition(&seen, &opened) == 0, "another disk");
+	opened = seen;
+	opened.parent_offset = 6144U;
+	test_check(layout_same_partition(&seen, &opened) == 0, "another first sector");
+	opened = seen;
+	opened.sector_count = 4096U;
+	test_check(layout_same_partition(&seen, &opened) == 0, "another size");
+	opened = seen;
+	opened.sector_size = 4096U;
+	test_check(layout_same_partition(&seen, &opened) == 0, "another sector size");
+	opened = seen;
+	opened.parent_device = 0U;
+	seen.parent_device = 0U;
+	test_check(layout_same_partition(&seen, &opened) == 0, "a whole disk");
 }

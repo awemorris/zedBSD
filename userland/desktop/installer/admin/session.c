@@ -209,6 +209,7 @@ static int session_has_esp(const struct dp_table *table);
 static int session_partition_ready(const struct plan_tuple *tuple, struct kern_block_info *info);
 static int session_kernel_matches(const struct probe_scan *scan, const struct probe_device *disk, const struct dp_table *table);
 static int session_clear_ends(const struct kern_block_info *info);
+static int session_clear_partition(const struct plan_tuple *tuple, struct kern_block_info *info);
 static int session_format(const struct plan_tuple *tuple, const char *program, const char *kind);
 static int session_diskpart(const struct plan_disk *disk, char *const operation[], unsigned count, int strict, int *reload_failed);
 static int session_edit_delete(struct admin_session *session, const struct plan_request *request, struct session_disk *found);
@@ -1199,18 +1200,24 @@ session_kernel_matches(
 
 /*
  * Clears the first and the last MiB of a partition, so that nothing of an
- * earlier filesystem (a FAT with a zedbsd.cfg) is found on it.
+ * earlier filesystem (a FAT with a zedbsd.cfg) is found on it.  The device
+ * opened has to be the partition looked at, and it is reserved before a byte
+ * is written; a partition that is not (ESTALE) or cannot be reserved (EBUSY
+ * while another program has it) is not written.
  */
 static int
 session_clear_ends(
 	const struct kern_block_info *info)
 {
+	struct kern_block_info opened;
 	char path[SESSION_PATH_MAX];
 	uint64_t bytes;
 	uint64_t piece;
 	uint8_t *zero;
 	ssize_t count;
+	int requested;
 	int synced;
+	int same;
 	int fd;
 	int error;
 
@@ -1232,13 +1239,37 @@ session_clear_ends(
 		return error;
 	}
 
-	/* Its first MiB, its last, then to the device. */
+	/* What the descriptor is on, which the name may no longer say. */
 	error = 0;
-	count = pwrite(fd, zero, (size_t)piece, 0);
-	if (count < 0)
+	memset(&opened, 0, sizeof(opened));
+	opened.version = KERN_BLOCK_VERSION;
+	opened.struct_size = sizeof(opened);
+	requested = ioctl(fd, BLKGETINFO, &opened);
+	if (requested != 0) {
 		error = errno;
-	else if (count != (ssize_t)piece)
-		error = EIO;
+	} else {
+		same = layout_same_partition(info, &opened);
+		if (!same)
+			error = ESTALE;
+	}
+
+	/* Reserved: until the close no one else opens or mounts it, or reads the disk's table again. */
+	if (error == 0) {
+		requested = ioctl(fd, BLKRESERVE, &opened);
+		if (requested != 0)
+			error = errno;
+	}
+
+	/* Its first MiB. */
+	if (error == 0) {
+		count = pwrite(fd, zero, (size_t)piece, 0);
+		if (count < 0)
+			error = errno;
+		else if (count != (ssize_t)piece)
+			error = EIO;
+	}
+
+	/* Its last MiB. */
 	if (error == 0) {
 		count = pwrite(fd, zero, (size_t)piece, (off_t)(bytes - piece));
 		if (count < 0)
@@ -1265,6 +1296,39 @@ session_clear_ends(
 }
 
 /*
+ * Clears the ends of a planned partition, checked first.  It is tried again
+ * while another program has it for a moment (volumed looks at a disk again
+ * after each reload).  Returns 0 with the kernel's description of it.
+ */
+static int
+session_clear_partition(
+	const struct plan_tuple *tuple,
+	struct kern_block_info *info)
+{
+	struct timespec pause;
+	unsigned tries;
+	int error;
+
+	/* The partition checked, then cleared, a few times when it is busy. */
+	pause.tv_sec = 1;
+	pause.tv_nsec = 0;
+	for (tries = 0;; tries++) {
+		error = session_partition_ready(tuple, info);
+		if (error != 0)
+			return error;
+		error = session_clear_ends(info);
+		if (error == 0)
+			break;
+		if (error != EBUSY || tries + 1U >= SESSION_TRIES)
+			return error;
+		(void)nanosleep(&pause, NULL);
+	}
+
+	/* Succeeded: both ends of the planned partition are zero. */
+	return 0;
+}
+
+/*
  * Clears a partition's ends and formats it: mkfs (kind "fat32" or "ufs")
  * or mkswap (kind NULL), given the phrase that names the partition the
  * kernel describes now.  Returns 0, ESTALE for another partition than the
@@ -1287,13 +1351,8 @@ session_format(
 	int status;
 	int error;
 
-	/* The partition, the planned one. */
-	error = session_partition_ready(tuple, &info);
-	if (error != 0)
-		return error;
-
-	/* Its ends cleared. */
-	error = session_clear_ends(&info);
+	/* The partition, the planned one, its ends cleared. */
+	error = session_clear_partition(tuple, &info);
 	if (error != 0)
 		return error;
 
@@ -1654,9 +1713,7 @@ session_edit_create(
 	if (with_esp)
 		error = session_format(&esp, SESSION_MKFS, "fat32");
 	if (error == 0)
-		error = session_partition_ready(&part, &info);
-	if (error == 0)
-		error = session_clear_ends(&info);
+		error = session_clear_partition(&part, &info);
 	if (error != 0) {
 		/* Undone: both entries deleted in one write, as no use was made of them. */
 		count = 0;

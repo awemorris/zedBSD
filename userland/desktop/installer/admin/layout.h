@@ -20,6 +20,8 @@
 
 #include "userland/base/diskpart/table.h"
 
+#include <uapi/block.h>
+
 /* The names the partitions an installation makes take. */
 #define SESSION_ESP_NAME	"EFI System"
 #define SESSION_ROOT_NAME	"zedBSD installed root"
@@ -62,6 +64,12 @@ int layout_free_check(const struct dp_table *table, const struct layout_free *la
  * sector.
  */
 int layout_gpt_marked(const struct dp_io *io);
+
+/*
+ * Reports whether a device opened now is the partition looked at before:
+ * the same registration on the same disk, at the same range.
+ */
+int layout_same_partition(const struct kern_block_info *seen, const struct kern_block_info *opened);
 
 /*
  * The word for a disk's table: "gpt" or "mbr" for a table that loaded,

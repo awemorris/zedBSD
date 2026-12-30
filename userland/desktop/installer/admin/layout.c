@@ -194,6 +194,38 @@ layout_gpt_marked(
 }
 
 /*
+ * Reports whether a device opened now is the partition looked at before: a
+ * device's name may come to mean another partition when a table is read
+ * again, so what is written to is compared before a byte is written.
+ */
+int
+layout_same_partition(
+	const struct kern_block_info *seen,
+	const struct kern_block_info *opened)
+{
+	/* Nothing to compare. */
+	if (seen == NULL || opened == NULL)
+		return 0;
+
+	/* A partition, not a whole disk. */
+	if (opened->parent_device == 0U)
+		return 0;
+
+	/* The same registration on the same disk. */
+	if (opened->device != seen->device || opened->parent_device != seen->parent_device)
+		return 0;
+
+	/* The same range in the same sectors. */
+	if (opened->parent_offset != seen->parent_offset || opened->sector_count != seen->sector_count)
+		return 0;
+	if (opened->sector_size != seen->sector_size)
+		return 0;
+
+	/* The same partition. */
+	return 1;
+}
+
+/*
  * The word for a disk's table: "gpt" or "mbr" for a table that loaded,
  * "damaged" for one that did not on a disk with a GPT's marks (its two
  * copies may disagree after a write cut short), else "none".
