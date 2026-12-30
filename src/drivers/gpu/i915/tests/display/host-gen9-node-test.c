@@ -49,6 +49,21 @@ clock_ticks(void)
 	return 1000U;
 }
 
+/* A tick is a nanosecond. */
+uint64_t
+kern_ns_to_ticks(
+	uint64_t nanoseconds)
+{
+	return nanoseconds;
+}
+
+uint64_t
+kern_ticks_to_ns(
+	uint64_t ticks)
+{
+	return ticks;
+}
+
 /* The pipe's frame counter, the one register read. */
 uint32_t
 drv_i915_xd_io_read(
