@@ -2,9 +2,9 @@
 .SH NAME
 paste \- merge corresponding or subsequent lines of files
 .SH SYNOPSIS
-\fBpaste\fR [\fB\-s\fR] [\fB\-d\fR \fIlist\fR] \fIfile\fR...
+\fBpaste\fR [\fB\-s\fR] [\fB\-d\fR \fIlist\fR] [\fIfile\fR...]
 .SH DESCRIPTION
-Without \fB\-s\fR, read the files side by side and join the lines with the same number into one line, separated by the delimiters of the list in turn (a tab by default), until every file ends; a file that has ended gives empty lines. With \fB\-s\fR, join all the lines of each file into one line. A \fB\-\fR operand is standard input and may be given more than once; each takes the next line of it.
+Without \fB\-s\fR, read the files side by side and join the lines with the same number into one line, separated by the delimiters of the list in turn (a tab by default), until every file ends; a file that has ended gives empty lines. With \fB\-s\fR, join all the lines of each file into one line. A \fB\-\fR operand is standard input, which is also read when there is no file, and may be given more than once; each takes the next line of it.
 .SH OPTIONS
 .TP
 \fB\-d\fR \fIlist\fR
