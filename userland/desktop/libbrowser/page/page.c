@@ -889,9 +889,10 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->picker.pending);
 	page_trace_slot(heap, (struct vm_cell **)&page->suggest_for);
 
-	/* The elements the mouse's :hover was given to, and the ones the states of the focus were. */
+	/* The elements the mouse's :hover and a press's :active were given to, and the ones the states of the focus were. */
 	for (chain = 0; chain < PAGE_POINTER_CHAIN_MAX; chain++) {
 		page_trace_slot(heap, (struct vm_cell **)&page->hover.items[chain]);
+		page_trace_slot(heap, (struct vm_cell **)&page->active.items[chain]);
 		page_trace_slot(heap, (struct vm_cell **)&page->focus_within.items[chain]);
 	}
 

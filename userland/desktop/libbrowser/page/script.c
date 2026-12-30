@@ -8915,6 +8915,8 @@ page_set_time(
 		error = page_selecting_scroll(page);
 	if (error == 0 && page->scroll_shown_due != 0.0 && page->scroll_shown_due <= page->now)
 		page_scroll_shown_expire(page);
+	if (error == 0 && page->active_due != 0.0 && page->active_due <= page->now)
+		page_active_set(page, NULL, 0);
 	if (error == 0 && page->bubble.due != 0.0 && page->bubble.due <= page->now)
 		page_bubble_close(page);
 	if (error != 0)
@@ -9030,6 +9032,12 @@ page_next_timer(
 	/* The end of the time a scroller's place stays shown. */
 	if (page->scroll_shown_due != 0.0 && (!found || page->scroll_shown_due < *due)) {
 		*due = page->scroll_shown_due;
+		found = 1;
+	}
+
+	/* The end of the time what a tap pressed stays pressed to :active. */
+	if (page->active_due != 0.0 && (!found || page->active_due < *due)) {
+		*due = page->active_due;
 		found = 1;
 	}
 

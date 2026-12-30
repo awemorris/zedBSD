@@ -474,6 +474,9 @@ struct page_frame_calls {
 /* How long the position of a scroller the person moved stays shown over it after the last move, in milliseconds. */
 #define PAGE_SCROLL_SHOWN_MS 1000.0
 
+/* How long what a tap pressed stays pressed to :active after it, in milliseconds. */
+#define PAGE_TAP_ACTIVE_MS 150.0
+
 /* The most ancestors a pointer's boundary events walk, and the most of the element it is over that it keeps. */
 #define PAGE_POINTER_CHAIN_MAX 256U
 
@@ -1736,6 +1739,9 @@ struct page {
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
 	/* The elements around the mouse's place, which :hover matches. */
 	struct page_user_chain hover;
+	/* The elements around what the mouse, a tap or Space presses, which :active matches, and when a tap's end it (page->now; 0: not by itself). */
+	struct page_user_chain active;
+	double active_due;
 	/* The elements around the focused one, itself first, which :focus-within matches (the states of the focus are given to them). */
 	struct page_user_chain focus_within;
 	/* The element the focus is on its way to while the one before hears that it lost it (a root of the heap; NULL: none). */
@@ -2488,6 +2494,8 @@ int page_pointer_slid(const struct page *page, uint32_t contact);
 void page_pointer_put_away(struct page *page);
 /* Takes the state of the mouse's place (:hover) to the elements around a node (NULL: none). */
 void page_hover_set(struct page *page, struct dom_node *target);
+/* Takes :active to the elements around a pressed node, or to it alone (only, as Space presses it); NULL: nothing is pressed. */
+void page_active_set(struct page *page, struct dom_node *target, int only);
 /* Drops the elements the page no longer shows from its chains, and their states. */
 void page_user_sweep(struct page *page);
 /*
