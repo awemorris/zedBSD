@@ -61,6 +61,9 @@ static void piece_values(const struct notes_stroke *stroke, struct notes_stroke 
 static int piece_close(struct notes_stroke **piece, struct notes_stroke ***pieces, size_t *piece_count, size_t *piece_capacity);
 static void pieces_free(struct notes_stroke **pieces, size_t first, size_t count);
 static float segment_distance(float px, float py, float ax, float ay, float bx, float by);
+static int stroke_place(const struct notes_page *page, uint32_t id, size_t *place);
+static int strokes_entry(struct notes_document *document, size_t page, struct notes_undo **entry);
+static void strokes_entry_done(struct notes_document *document);
 static int edit_change(struct notes_document *document, size_t page, const struct notes_edit *which, const struct notes_edit *state);
 static int edit_swap(struct notes_document *document, const struct notes_undo *entry, const struct notes_edit *from, const struct notes_edit *to);
 
@@ -177,6 +180,95 @@ notes_stroke_free(
 	free(stroke->contours);
 	free(stroke->points);
 	free(stroke);
+}
+
+/*
+ * Makes a copy of a stroke with another number, its samples moved by (dx,
+ * dy) and kept on the edit data's 1/64 point grid.
+ *
+ * Every other value is the stroke's own, the baked ones included, so the
+ * copy has the same shape; its outline and shapes are made again when asked
+ * for.  Returns NULL when memory runs out.
+ */
+struct notes_stroke *
+notes_stroke_copy(
+	const struct notes_stroke *stroke,
+	uint32_t id,
+	float dx,
+	float dy)
+{
+	struct notes_stroke *copy;
+	size_t index;
+	size_t values;
+
+	/* The values, then every array of its own. */
+	copy = calloc(1U, sizeof(*copy));
+	if (copy == NULL)
+		return NULL;
+	*copy = *stroke;
+	copy->id = id;
+	copy->factors = NULL;
+	copy->steps = NULL;
+	copy->contours = NULL;
+	copy->points = NULL;
+	copy->outline = NULL;
+	copy->outline_count = 0;
+	copy->shapes = NULL;
+	copy->shape_count = 0;
+	copy->point_capacity = stroke->point_count;
+	memset(copy->bounds, 0, sizeof(copy->bounds));
+
+	/* The samples, moved. */
+	if (stroke->point_count != 0U) {
+		copy->points = malloc(stroke->point_count * sizeof(copy->points[0]));
+		if (copy->points == NULL) {
+			notes_stroke_free(copy);
+			return NULL;
+		}
+
+		memcpy(copy->points, stroke->points, stroke->point_count * sizeof(copy->points[0]));
+		for (index = 0; index < copy->point_count; index++) {
+			copy->points[index].x = notes_quantize(copy->points[index].x + dx);
+			copy->points[index].y = notes_quantize(copy->points[index].y + dy);
+		}
+	}
+
+	/* The baked factors, one set a sample. */
+	if (stroke->factors != NULL) {
+		values = stroke->point_count * stroke->factor_columns;
+		copy->factors = malloc(values * sizeof(copy->factors[0]));
+		if (copy->factors == NULL) {
+			notes_stroke_free(copy);
+			return NULL;
+		}
+
+		memcpy(copy->factors, stroke->factors, values * sizeof(copy->factors[0]));
+	}
+
+	/* The pencil's darkness, one step a sample. */
+	if (stroke->steps != NULL) {
+		copy->steps = malloc(stroke->point_count);
+		if (copy->steps == NULL) {
+			notes_stroke_free(copy);
+			return NULL;
+		}
+
+		memcpy(copy->steps, stroke->steps, stroke->point_count);
+	}
+
+	/* A fill's contours. */
+	if (stroke->contours != NULL) {
+		copy->contours = malloc(stroke->contour_count * sizeof(copy->contours[0]));
+		if (copy->contours == NULL) {
+			notes_stroke_free(copy);
+			return NULL;
+		}
+
+		memcpy(copy->contours, stroke->contours, stroke->contour_count * sizeof(copy->contours[0]));
+	}
+
+	/* Succeeded: the copy is the caller's. */
+	return copy;
 }
 
 /*
@@ -735,6 +827,218 @@ notes_document_delete_page(
 }
 
 /*
+ * Moves several strokes of a page by (dx, dy), as one change the user can
+ * undo.
+ *
+ * Each stroke is taken off and a moved copy put at its place (the journal
+ * knows only strokes added and removed), and the entry of ids is changed to
+ * the copy's number.  A number the page does not have is passed over.
+ * Returns 0, EINVAL, ENOMEM, or EIO when the journal could not log it; what
+ * was done before a failure stays and is one Undo.
+ */
+int
+notes_document_move_strokes(
+	struct notes_document *document,
+	size_t page,
+	uint32_t *ids,
+	size_t count,
+	float dx,
+	float dy)
+{
+	struct notes_undo *entry;
+	struct notes_stroke *stroke;
+	struct notes_stroke *copy;
+	struct notes_stroke *removed;
+	size_t index;
+	size_t place;
+	int found;
+	int error;
+
+	/* A page that is there, outside an eraser drag. */
+	if (page >= document->page_count || document->erasing != 0)
+		return EINVAL;
+
+	/* The history's entry, made only when a stroke is there to move. */
+	entry = NULL;
+	error = 0;
+	for (index = 0; index < count; index++) {
+		found = stroke_place(document->pages[page], ids[index], &place);
+		if (!found)
+			continue;
+		if (entry == NULL) {
+			error = strokes_entry(document, page, &entry);
+			if (error != 0)
+				return error;
+		}
+
+		/* The moved copy and room for both changes, before the stroke comes off. */
+		stroke = document->pages[page]->strokes[place];
+		copy = notes_stroke_copy(stroke, document->next_id, dx, dy);
+		if (copy == NULL) {
+			error = ENOMEM;
+			break;
+		}
+
+		error = undo_hold_more(entry, 2U);
+		if (error != 0) {
+			notes_stroke_free(copy);
+			break;
+		}
+
+		/* The stroke comes off; the entry holds it. */
+		removed = notes_document_remove_stroke(document, page, ids[index], &place);
+		if (removed == NULL) {
+			notes_stroke_free(copy);
+			error = EIO;
+			break;
+		}
+
+		entry->strokes[entry->count] = removed;
+		entry->places[entry->count] = place;
+		entry->inserted[entry->count] = 0;
+		entry->count++;
+
+		/* The copy goes where it was. */
+		error = notes_document_insert_stroke(document, page, place, copy);
+		if (error != 0) {
+			notes_stroke_free(copy);
+			break;
+		}
+
+		entry->strokes[entry->count] = copy;
+		entry->places[entry->count] = place;
+		entry->inserted[entry->count] = 1;
+		entry->count++;
+		document->next_id++;
+		ids[index] = copy->id;
+	}
+
+	/* An entry with nothing in it is not kept. */
+	if (entry != NULL)
+		strokes_entry_done(document);
+
+	/* A failure leaves what was done to be undone. */
+	return error;
+}
+
+/*
+ * Deletes several strokes of a page, as one change the user can undo.  A
+ * number the page does not have is passed over.  Returns 0, EINVAL, ENOMEM
+ * or EIO (the journal), with what was done before a failure as one Undo.
+ */
+int
+notes_document_remove_strokes(
+	struct notes_document *document,
+	size_t page,
+	const uint32_t *ids,
+	size_t count)
+{
+	struct notes_undo *entry;
+	struct notes_stroke *removed;
+	size_t index;
+	size_t place;
+	int found;
+	int error;
+
+	/* A page that is there, outside an eraser drag. */
+	if (page >= document->page_count || document->erasing != 0)
+		return EINVAL;
+
+	/* The history's entry, made only when a stroke is there to delete. */
+	entry = NULL;
+	error = 0;
+	for (index = 0; index < count; index++) {
+		found = stroke_place(document->pages[page], ids[index], &place);
+		if (!found)
+			continue;
+		if (entry == NULL) {
+			error = strokes_entry(document, page, &entry);
+			if (error != 0)
+				return error;
+		}
+
+		error = undo_hold_more(entry, 1U);
+		if (error != 0)
+			break;
+
+		/* The stroke comes off; the entry holds it. */
+		removed = notes_document_remove_stroke(document, page, ids[index], &place);
+		if (removed == NULL) {
+			error = EIO;
+			break;
+		}
+
+		entry->strokes[entry->count] = removed;
+		entry->places[entry->count] = place;
+		entry->inserted[entry->count] = 0;
+		entry->count++;
+	}
+
+	/* An entry with nothing in it is not kept. */
+	if (entry != NULL)
+		strokes_entry_done(document);
+
+	/* A failure leaves what was done to be undone. */
+	return error;
+}
+
+/*
+ * Puts several strokes on top of a page in their order, as one change the
+ * user can undo.  Each gets the next number.  *added tells how many went
+ * in: those are the page's, the rest stay the caller's.  Returns 0, EINVAL,
+ * ENOMEM or EIO (the journal).
+ */
+int
+notes_document_add_strokes(
+	struct notes_document *document,
+	size_t page,
+	struct notes_stroke **strokes,
+	size_t count,
+	size_t *added)
+{
+	struct notes_undo *entry;
+	size_t index;
+	size_t place;
+	int error;
+
+	/* Nothing in yet. */
+	*added = 0;
+	if (page >= document->page_count || document->erasing != 0)
+		return EINVAL;
+	if (count == 0U)
+		return 0;
+
+	/* The history's entry. */
+	error = strokes_entry(document, page, &entry);
+	if (error != 0)
+		return error;
+
+	/* Each stroke on top of the last. */
+	for (index = 0; index < count; index++) {
+		error = undo_hold_more(entry, 1U);
+		if (error != 0)
+			break;
+		place = document->pages[page]->stroke_count;
+		strokes[index]->id = document->next_id;
+		error = notes_document_insert_stroke(document, page, place, strokes[index]);
+		if (error != 0)
+			break;
+		document->next_id++;
+		entry->strokes[entry->count] = strokes[index];
+		entry->places[entry->count] = place;
+		entry->inserted[entry->count] = 1;
+		entry->count++;
+		(*added)++;
+	}
+
+	/* An entry with nothing in it is not kept. */
+	strokes_entry_done(document);
+
+	/* A failure leaves what was put in to be undone. */
+	return error;
+}
+
+/*
  * Finds the stroke seen at a point of a page (ws216-p005, D6 (a)): the
  * topmost whose shapes hold the point by the nonzero rule, a shape too
  * faint for the fill to see as a border (shape_seen()) not counted.
@@ -1164,6 +1468,65 @@ grow(
 	*array = larger;
 	*capacity = count;
 	return 0;
+}
+
+/* Finds the place of the stroke of a number on a page: 1 found, 0 not. */
+static int
+stroke_place(
+	const struct notes_page *page,
+	uint32_t id,
+	size_t *place)
+{
+	size_t index;
+
+	/* The page's strokes. */
+	for (index = 0; index < page->stroke_count; index++) {
+		if (page->strokes[index]->id == id) {
+			*place = index;
+			return 1;
+		}
+	}
+
+	/* No stroke of the number. */
+	return 0;
+}
+
+/* Starts the entry of a change of several strokes, which holds the strokes it takes off. */
+static int
+strokes_entry(
+	struct notes_document *document,
+	size_t page,
+	struct notes_undo **entry)
+{
+	int error;
+
+	/* A new entry, never an eraser drag's. */
+	error = undo_push(document, NOTES_UNDO_ERASE_PARTS, page);
+	if (error != 0)
+		return error;
+	*entry = &document->undo[document->undo_done - 1U];
+	(*entry)->owned = 1;
+
+	/* Succeeded: the entry gathers the changes. */
+	return 0;
+}
+
+/* Takes the last entry back out of the history when nothing went into it. */
+static void
+strokes_entry_done(
+	struct notes_document *document)
+{
+	struct notes_undo *entry;
+
+	/* An entry that changed something stays. */
+	entry = &document->undo[document->undo_done - 1U];
+	if (entry->count != 0U)
+		return;
+
+	/* The empty one goes, with what it allocated. */
+	undo_release(entry);
+	document->undo_done--;
+	document->undo_count--;
 }
 
 /* Frees what an entry holds and its arrays. */
