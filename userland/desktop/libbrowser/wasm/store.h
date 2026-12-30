@@ -83,6 +83,11 @@ struct wasm_memory *wasm_memory_of(vm_value value);
 struct wasm_table *wasm_table_of(vm_value value);
 struct wasm_variable *wasm_variable_of(vm_value value);
 
+/* Each reports the body of the object a script sees, or NULL. */
+struct wasm_memory *wasm_memory_of_object(vm_value value);
+struct wasm_table *wasm_table_of_object(vm_value value);
+struct wasm_variable *wasm_variable_of_object(vm_value value);
+
 #endif
 
 /* One function type of the process's: its bytes (the parameters, then the results), which last as long as the process. */

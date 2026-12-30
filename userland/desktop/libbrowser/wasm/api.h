@@ -6,10 +6,12 @@
  */
 
 /*
- * The WebAssembly object of scripts: its names, the Module class and
- * WebAssembly.validate.  api.c makes the object at the first read of its name
- * and throws its errors; api-module.c is the Module class and the reading of
- * a module a script gives.
+ * The WebAssembly object of scripts: its names, the Module and Instance
+ * classes and WebAssembly.validate.  api.c makes the object at the first read
+ * of its name and throws its errors; api-module.c is the Module class and the
+ * reading of a module a script gives; api-instance.c is the Instance class,
+ * the reading of its imports and its exports; api-function.c converts values
+ * and makes the functions that cross between scripts and WebAssembly.
  *
  * The object is hidden unless the environment variable BROWSER_WASM is 1.
  */
@@ -49,5 +51,43 @@ struct wasm_shared_module *wasm_api_module_of(vm_value value);
 
 /* Throws an error of a kind of the engine's (enum vm_error_kind) with "<who>: <text>": VM_THROWN or ENOMEM (api.c). */
 int wasm_api_throw(struct vm_realm *realm, int kind, const char *who, const char *text);
+
+/* A value of a script's as one of WebAssembly's type: *number or *reference is written; may run a script (api-function.c). */
+int wasm_api_from_js(struct vm_realm *realm, uint8_t type, vm_value value, uint64_t *number, vm_value *reference);
+
+/* The value scripts see of one of WebAssembly's type; may collect, runs no script (api-function.c). */
+int wasm_api_to_js(struct vm_realm *realm, uint8_t type, uint64_t number, vm_value reference, vm_value *result);
+
+/* The function scripts see of a function of WebAssembly's, made the first time; function is a slot (api-function.c). */
+int wasm_api_function(struct vm_realm *realm, const vm_value *function, vm_value *result);
+
+/* The function of WebAssembly's inside one scripts see, or VM_VALUE_EMPTY for any other value (api-function.c). */
+vm_value wasm_api_function_inside(vm_value value);
+
+/* A function of WebAssembly's that calls a function of a script's, for an import; index is its number in the module (api-function.c). */
+int wasm_api_import_function(struct vm_realm *realm, uint32_t type_number, uint32_t index, const vm_value *callee, vm_value *result);
+
+/* The object scripts see of a memory's, a table's or a global's body, made the first time; body is a slot (api-instance.c). */
+int wasm_api_store_object(struct vm_realm *realm, const vm_value *body, vm_value *result);
+
+/* Puts Instance on the namespace object, a slot the collector knows: 0, or an errno value (api-instance.c). */
+int wasm_api_install_instance(struct vm_realm *realm, const vm_value *space);
+
+#if VM_HEAP_NEW
+
+/* The imports of a module as read from an object, one value each, kept by a body the collector visits. */
+struct wasm_api_imports {
+	struct vm_native native;
+	vm_value *values;
+	uint32_t count;
+};
+
+#endif
+
+/* Reads the imports of a module from object, a slot, into a new body whose value goes to result, a pinned slot (api-instance.c). */
+int wasm_api_read_imports(struct vm_realm *realm, const char *who, const struct wasm_shared_module *shared, const vm_value *object, vm_value *result);
+
+/* Makes an instance of imports already read, runs its start function, and makes its object of the prototype with its exports (api-instance.c). */
+int wasm_api_instance_new(struct vm_realm *realm, const char *who, struct wasm_shared_module *shared, const vm_value *imports, struct vm_object *prototype, vm_value *result);
 
 #endif
