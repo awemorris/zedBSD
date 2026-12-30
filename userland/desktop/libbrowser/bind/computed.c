@@ -1173,7 +1173,7 @@ computed_pseudo_of(
 	struct vm_string **name)
 {
 	static const char *const other_pseudos[] = {
-		"placeholder", "selection", "file-selector-button", "details-content",
+		"placeholder", "file-selector-button", "details-content",
 		"grammar-error", "spelling-error", "target-text", "cue",
 		"picker-icon", "checkmark", "scroll-marker", "scroll-marker-group",
 		"column", "search-text", "interest-button", "permission-icon",
@@ -1253,6 +1253,8 @@ computed_pseudo_of(
 			return CSS_PSEUDO_ELEMENT_FIRST_LETTER;
 		if (strcmp(word, "marker") == 0)
 			return CSS_PSEUDO_ELEMENT_MARKER;
+		if (strcmp(word, "selection") == 0)
+			return CSS_PSEUDO_ELEMENT_SELECTION;
 		if (strcmp(word, "backdrop") == 0)
 			return CSS_PSEUDO_ELEMENT_BACKDROP;
 		if (strcmp(word, "view-transition") == 0)
@@ -3383,7 +3385,7 @@ computed_write(
 		if (window->host.pseudo_box != NULL)
 			found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
 	} else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LETTER && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE &&
-	    computed_pseudo != CSS_PSEUDO_ELEMENT_HIGHLIGHT &&
+	    computed_pseudo != CSS_PSEUDO_ELEMENT_HIGHLIGHT && computed_pseudo != CSS_PSEUDO_ELEMENT_SELECTION &&
 	    computed_pseudo != CSS_PSEUDO_ELEMENT_MARKER && window->host.node_box != NULL) {
 		found = window->host.node_box(window->host.context, &element->node, &box);
 	}
