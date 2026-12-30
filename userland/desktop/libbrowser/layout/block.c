@@ -406,6 +406,9 @@ layout_block_beside(
 
 	/* A replaced box (an <img> as a block) is sized by its image, and has no content to lay out. */
 	if (box->replaced) {
+		error = layout_control_fit(tree, box, containing_width, room);
+		if (error != 0)
+			return error;
 		layout_replaced_size(box, containing_width, room, tree->containing_height, tree->containing_height_definite);
 		layout_auto_margins(box, room);
 		box->collapsed_top = layout_margin_from(box->margin[CSS_TOP]);

@@ -768,6 +768,17 @@ struct layout_box {
 	int has_baseline;
 	layout_unit control_baseline;
 
+	/*
+	 * A textarea sized by its content (field-sizing: content): the width of its longest line and of its longest word, and
+	 * one line's height, 0 for any other box; and the inline size its lines were last counted at, with their number
+	 * (0 before they are counted).
+	 */
+	layout_unit field_widest;
+	layout_unit field_word;
+	layout_unit field_line;
+	layout_unit field_room;
+	size_t field_rows;
+
 	/* The background image the style names, decoded (NULL when there is none, or it could not be had). */
 	const struct img_bitmap *background;
 
@@ -2647,6 +2658,7 @@ void layout_file_release(struct layout_file *file);
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 int layout_control_field_text(const struct layout_box *box, struct dom_element *element, struct layout_shown *shown, int *hinted);
 int layout_control_textarea_placeholder(struct dom_element *element, struct wb_units *shown);
+int layout_control_fit(const struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room);
 void layout_control_font(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 int layout_control_line(const struct layout_tree *tree, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(const struct layout_tree *tree, const struct layout_box *box, layout_unit *line, layout_unit *ascent);

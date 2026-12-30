@@ -119,6 +119,10 @@ static int control_widest_option(struct layout_tree *tree, struct dom_element *s
 static int control_field_measure(struct layout_tree *tree, struct layout_box *box, struct dom_element *element, const struct text_font *font, layout_unit line, layout_unit ascent);
 static int control_text_field_measure(struct layout_tree *tree, struct layout_box *box, struct dom_element *element, const struct text_font *font, layout_unit line, layout_unit ascent);
 static int control_select_measure(struct layout_tree *tree, struct layout_box *box, struct dom_element *element, const struct text_font *font, layout_unit line, layout_unit ascent);
+static int control_textarea_measure(struct layout_tree *tree, struct layout_box *box, struct dom_element *element, layout_unit line, layout_unit ascent);
+static int control_textarea_shown(const struct layout_box *box, struct dom_element *element, struct layout_shown *shown, const struct css_style **style);
+static int control_textarea_lines(const struct layout_tree *tree, const struct css_style *style, const struct wb_units *text, layout_unit room, int words, layout_unit *widest, size_t *rows);
+static layout_unit control_rows_extent(size_t rows, layout_unit line);
 static int control_datetime_input(const struct dom_element *element);
 static int control_datetime_widest(struct text_system *text, const struct text_font *font, const struct dom_datetime *datetime, int field, layout_unit *width);
 static int control_datetime_width(struct text_system *text, const struct text_font *font, const char *utf8, layout_unit *width);
@@ -512,7 +516,8 @@ layout_control_textarea_placeholder(
 
 /*
  * Measures a control whose size is its content's (field-sizing: content): a
- * text field or a select.  ENOENT for a control that keeps its own size.
+ * text field, a textarea or a select.  ENOENT for a control that keeps its
+ * own size.
  */
 static int
 control_field_measure(
@@ -528,6 +533,10 @@ control_field_measure(
 	/* A select is as large as its chosen option, or as all its rows. */
 	if (box->control == DOM_CONTROL_SELECT)
 		return control_select_measure(tree, box, element, font, line, ascent);
+
+	/* A textarea is as large as its lines. */
+	if (box->control == DOM_CONTROL_TEXTAREA)
+		return control_textarea_measure(tree, box, element, line, ascent);
 
 	/* Only the inputs that hold typed text: a date or time input that lost its fields keeps its size. */
 	if (box->control != DOM_CONTROL_TEXT && box->control != DOM_CONTROL_PASSWORD)
@@ -673,6 +682,275 @@ control_select_measure(
 	box->has_baseline = 1;
 
 	/* Succeeded: the select is measured. */
+	return 0;
+}
+
+/*
+ * Measures a textarea by the text it shows: its longest line and longest
+ * word, and one line's height; its natural size is that of its lines
+ * unwrapped, which layout_control_fit settles once its width is known.
+ */
+static int
+control_textarea_measure(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct dom_element *element,
+	layout_unit line,
+	layout_unit ascent)
+{
+	const struct css_style *style;
+	struct layout_shown shown;
+	layout_unit widest;
+	layout_unit word;
+	layout_unit least;
+	layout_unit across;
+	size_t rows;
+	size_t words;
+	int wraps;
+	int error;
+
+	/* The text shown, and the style it is drawn in: a placeholder's in its own. */
+	layout_shown_init(&shown);
+	error = control_textarea_shown(box, element, &shown, &style);
+	if (error == 0 && style != box->style)
+		error = layout_control_text_line(tree, box->placeholder, &line, &ascent);
+
+	/* The longest line, and the lines the line feeds make. */
+	widest = 0;
+	rows = 0;
+	if (error == 0)
+		error = control_textarea_lines(tree, style, &shown.text, LAYOUT_MEASURE_ROOM, 0, &widest, &rows);
+
+	/* The longest word, below which the box is not narrowed: a textarea that does not wrap keeps its longest line. */
+	word = widest;
+	wraps = css_white_space_wraps(style->white_space);
+	if (error == 0 && wraps)
+		error = control_textarea_lines(tree, style, &shown.text, 0, 1, &word, &words);
+	layout_shown_release(&shown);
+	if (error != 0)
+		return error;
+
+	/* A textarea that shows nothing is a pixel wide. */
+	least = layout_from_px(box->style->zoom_eff);
+	if (widest < least)
+		widest = least;
+	if (word < least)
+		word = least;
+
+	/* What layout_control_fit works from. */
+	box->field_widest = widest;
+	box->field_word = word;
+	box->field_line = line;
+	box->field_rows = 0;
+
+	/* The size unwrapped, turned in vertical writing modes. */
+	across = control_rows_extent(rows, line);
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB) {
+		box->natural_width = across;
+		box->natural_height = widest;
+	} else {
+		box->natural_width = widest;
+		box->natural_height = across;
+	}
+	box->control_baseline = ascent;
+	box->has_baseline = 1;
+
+	/* Succeeded: the textarea is measured. */
+	return 0;
+}
+
+/*
+ * Writes the text a textarea shows (its value, or its placeholder when that
+ * is empty) as text-transform makes it, and the style it is drawn in.
+ */
+static int
+control_textarea_shown(
+	const struct layout_box *box,
+	struct dom_element *element,
+	struct layout_shown *shown,
+	const struct css_style **style)
+{
+	struct wb_units value;
+	int error;
+
+	/* The value, or the placeholder in its style. */
+	*style = box->style;
+	wb_units_init(&value);
+	error = dom_control_value(element, &value);
+	if (error == 0 && value.length == 0) {
+		if (box->placeholder != NULL)
+			*style = box->placeholder->style;
+		error = layout_control_textarea_placeholder(element, &value);
+	}
+
+	/* The text as its text-transform makes it. */
+	if (error == 0)
+		error = layout_shown_transform((*style)->text_transform, value.data, value.length, shown);
+	wb_units_release(&value);
+
+	/* Reports whether the text is written. */
+	return error;
+}
+
+/*
+ * Walks a textarea's lines in a room: the width of the widest, with the
+ * first line's text-indent, and their number.  words: each line is taken to
+ * its last character that is not a space, and no word is broken to fit.
+ */
+static int
+control_textarea_lines(
+	const struct layout_tree *tree,
+	const struct css_style *style,
+	const struct wb_units *text,
+	layout_unit room,
+	int words,
+	layout_unit *widest,
+	size_t *rows)
+{
+	struct layout_text_lines lines;
+	struct layout_text_line line;
+	layout_unit width;
+	layout_unit indent;
+	size_t end;
+	uint16_t unit;
+	int relative;
+	int found;
+	int error;
+
+	/* The indent of the first line; a percentage has no basis while the content is measured. */
+	indent = 0;
+	relative = css_length_relative(&style->text_indent);
+	if (!relative)
+		indent = layout_from_px(style->text_indent.value);
+
+	/* Each line of the walk. */
+	layout_text_lines_begin(&lines, tree, style, room, text->data, text->length);
+	if (words)
+		lines.anywhere = 0;
+	*widest = 0;
+	*rows = 0;
+	for (;;) {
+		error = layout_text_lines_next(&lines, &line, &found);
+		if (error != 0)
+			return error;
+		if (!found)
+			break;
+		(*rows)++;
+
+		/* A word's width leaves out the spaces after it. */
+		end = line.end;
+		while (words && end > line.start) {
+			unit = text->data[end - 1U];
+			if (unit != 0x20U && unit != 0x09U)
+				break;
+			end--;
+		}
+		error = layout_units_width(tree->text, &lines.font, text->data + line.start, end - line.start, &width);
+		if (error != 0)
+			return error;
+		if (*rows == 1U)
+			width = layout_pen_advance(width, indent);
+		if (width > *widest)
+			*widest = width;
+	}
+
+	/* Succeeded: the lines are walked. */
+	return 0;
+}
+
+/* The extent of a number of lines, held within what a length can tell. */
+static layout_unit
+control_rows_extent(
+	size_t rows,
+	layout_unit line)
+{
+	int64_t extent;
+
+	/* Lines past the furthest pen position are all out of sight. */
+	extent = (int64_t)rows * (int64_t)line;
+	if (extent > (int64_t)LAYOUT_PEN_MAX || rows > (size_t)LAYOUT_PEN_MAX)
+		extent = LAYOUT_PEN_MAX;
+
+	/* Succeeded: the extent. */
+	return (layout_unit)extent;
+}
+
+/*
+ * Settles the natural size of a textarea sized by its content, once its box
+ * model is resolved: as wide as its longest line but no wider than the room,
+ * though never narrower than its longest word, and as tall as the lines it
+ * wraps into at the width it then takes.  Any other box is left as it is.
+ * The caller sizes the box next (layout_replaced_size).
+ */
+int
+layout_control_fit(
+	const struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit containing_width,
+	layout_unit room)
+{
+	const struct css_style *style;
+	struct dom_element *element;
+	struct layout_shown shown;
+	layout_unit available;
+	layout_unit longest;
+	layout_unit inline_size;
+	layout_unit across;
+	layout_unit widest;
+	size_t rows;
+	int vertical;
+	int error;
+
+	/* Only a textarea sized by its content. */
+	if (box->field_line == 0)
+		return 0;
+
+	/* The longest line, narrowed to the room but not below the longest word; in a vertical mode it is the height. */
+	vertical = 0;
+	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		vertical = 1;
+	if (vertical) {
+		box->natural_height = box->field_widest;
+	} else {
+		available = room - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - box->border[CSS_LEFT] - box->border[CSS_RIGHT] -
+		    box->padding[CSS_LEFT] - box->padding[CSS_RIGHT];
+		longest = box->field_widest;
+		if (containing_width < LAYOUT_MEASURE_ROOM && available < longest)
+			longest = available;
+		if (longest < box->field_word)
+			longest = box->field_word;
+		box->natural_width = longest;
+	}
+
+	/* The inline size the box takes of its styles, which the lines wrap at. */
+	layout_replaced_size(box, containing_width, room, tree->containing_height, tree->containing_height_definite);
+	inline_size = box->width;
+	if (vertical)
+		inline_size = box->height;
+
+	/* The lines at that size, counted again only when it changed. */
+	if (box->field_rows == 0 || box->field_room != inline_size) {
+		element = (struct dom_element *)box->node;
+		layout_shown_init(&shown);
+		error = control_textarea_shown(box, element, &shown, &style);
+		rows = 0;
+		if (error == 0)
+			error = control_textarea_lines(tree, style, &shown.text, inline_size, 0, &widest, &rows);
+		layout_shown_release(&shown);
+		if (error != 0)
+			return error;
+		box->field_room = inline_size;
+		box->field_rows = rows;
+	}
+
+	/* The block size is the lines'. */
+	across = control_rows_extent(box->field_rows, box->field_line);
+	if (vertical)
+		box->natural_width = across;
+	else
+		box->natural_height = across;
+
+	/* Succeeded: the box's natural size is settled. */
 	return 0;
 }
 
