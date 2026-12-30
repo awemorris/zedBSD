@@ -1789,7 +1789,7 @@ content_file(
 
 	(void)pthread_mutex_unlock(&contents->lock);
 
-	/* A file of an older connection is gone with it, and is not closed. */
+	/* A file of an older connection is let go by that connection's close, and is not closed here. */
 	opened = NULL;
 	memset(&info, 0, sizeof(info));
 	error = backend->open_file(turn->object, &turn->call, content->path, RF_OPEN_READ, 0, &info, &opened);

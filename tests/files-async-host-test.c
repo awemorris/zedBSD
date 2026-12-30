@@ -141,6 +141,11 @@ static void draw_window(struct fm_app *app);
 static void test_words(struct fm_app *app);
 static void test_new_folder(struct fm_app *app);
 static void test_recent_file(struct fm_app *app);
+static void test_served_places(struct kl_text *text, const char *work_dir);
+static struct fm_place *find_place(struct fm_app *app, const char *path);
+static void served_setup(const char *work_dir);
+static void served_start(struct fm_app *app, struct kl_text *text);
+static void served_visit(struct fm_app *app, unsigned kind);
 static void test_cut_marks(struct fm_app *app);
 static void test_desktop_places(struct fm_app *app);
 static void test_counts(struct fm_app *app);
@@ -196,6 +201,13 @@ main(
 		return 2;
 	}
 	fm_palette_set();
+
+	/* The sidebar, Today and Recents over a slow mount, before and after the mounts are told. */
+	test_served_places(&text, argv[3]);
+
+	/* The other scenes run with the mounts told: none of them a server's. */
+	setup_home(home);
+	fm_mounts_set(NULL, 0U);
 
 	/* The app at the home. */
 	error = fm_app_init(&app, &text, home);
@@ -935,6 +947,201 @@ test_new_folder(
 	(void)rmdir(path);
 }
 
+/* Finds the sidebar's place of a path, or NULL. */
+static struct fm_place *
+find_place(
+	struct fm_app *app,
+	const char *path)
+{
+	int index;
+	int match;
+
+	for (index = 0; index < app->places.count; index++) {
+		match = strcmp(app->places.items[index].location.path, path);
+		if (match == 0)
+			return &app->places.items[index];
+	}
+	return NULL;
+}
+
+/*
+ * A home on a slow mount with a favorite, a recent file and a recent folder
+ * there, one favorite that is gone on that mount and one gone here; the
+ * configuration and the lists are on the computer's own disk.
+ */
+static void
+served_setup(
+	const char *work_dir)
+{
+	char path[FM_PATH_MAX];
+	char served[FM_PATH_MAX];
+	FILE *file;
+
+	snprintf(served, sizeof(served), "%s/served", work_dir);
+	make_folder(served);
+	snprintf(path, sizeof(path), "%s/home", served);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/home/Documents", served);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/home/Downloads", served);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/folder", served);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/recent.txt", served);
+	make_file(path);
+	snprintf(test_recent, sizeof(test_recent), "%s", path);
+
+	/* The environment: the home on the mount, its lists on this computer. */
+	snprintf(path, sizeof(path), "%s/home", served);
+	setenv("HOME", path, 1);
+	snprintf(path, sizeof(path), "%s/served-config", work_dir);
+	make_folder(path);
+	setenv("XDG_CONFIG_HOME", path, 1);
+	snprintf(path, sizeof(path), "%s/served-config/files", work_dir);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/served-data", work_dir);
+	make_folder(path);
+	setenv("XDG_DATA_HOME", path, 1);
+	snprintf(path, sizeof(path), "%s/served-cache", work_dir);
+	make_folder(path);
+	setenv("XDG_CACHE_HOME", path, 1);
+
+	/* The favorites of the sidebar. */
+	snprintf(path, sizeof(path), "%s/served-config/files/sidebar", work_dir);
+	file = fopen(path, "w");
+	if (file == NULL)
+		exit(2);
+	fprintf(file, "%s/folder\n%s/gone-there\n%s/gone-here\n", served, served, work_dir);
+	fclose(file);
+
+	/* The folders opened lately. */
+	snprintf(path, sizeof(path), "%s/folder", served);
+	fm_home_folder_opened(path);
+}
+
+/* Starts an app on the served home with the calls held, and counts what its thread asks of the mount. */
+static void
+served_start(
+	struct fm_app *app,
+	struct kl_text *text)
+{
+	int error;
+
+	gate_close();
+	gate_reset_calls();
+	error = fm_app_init(app, text, NULL);
+	if (error != 0)
+		exit(2);
+	tick(app, 1U);
+	tick(app, 2001U);
+	draw_window(app);
+}
+
+/* Goes to Today or Recents. */
+static void
+served_visit(
+	struct fm_app *app,
+	unsigned kind)
+{
+	struct fm_location location;
+
+	memset(&location, 0, sizeof(location));
+	location.kind = kind;
+	snprintf(location.path, sizeof(location.path), "%s", app->home);
+	fm_ui_go(app, &location);
+}
+
+/* A slow mount is not asked about to show the sidebar, Today or Recents; before the mounts are told nothing is asked either. */
+static void
+test_served_places(
+	struct kl_text *text,
+	const char *work_dir)
+{
+	static struct fm_app app;
+	struct kl_machine_mount mount;
+	struct fm_place *place;
+	struct fm_tab *tab;
+	char slow[FM_PATH_MAX];
+	char served[FM_PATH_MAX];
+	char path[FM_PATH_MAX];
+	int index;
+
+	/* The gate stands before the served folder in this scene; the window's own calls are counted and go on. */
+	snprintf(slow, sizeof(slow), "%s", gate_slow);
+	snprintf(served, sizeof(served), "%s/served", work_dir);
+	served_setup(work_dir);
+	pthread_mutex_lock(&gate_lock);
+	snprintf(gate_slow, sizeof(gate_slow), "%s", served);
+	gate_window_passes = 1;
+	pthread_mutex_unlock(&gate_lock);
+
+	/* Before the mounts are told: nothing is asked, and everything is shown. */
+	served_start(&app, text);
+	check("untold: start and Today ask nothing", gate_window_calls == 0U);
+	snprintf(path, sizeof(path), "%s/gone-there", served);
+	place = find_place(&app, path);
+	check("untold: a favorite there is not pale", place != NULL && !place->missing);
+	gate_reset_calls();
+	served_visit(&app, FM_LOCATION_RECENTS);
+	draw_window(&app);
+	check("untold: Recents asks nothing", gate_window_calls == 0U);
+	check("untold: Recents lists the file", fm_ui_tab(&app)->listing.count == 1U);
+	gate_open();
+	fm_app_release(&app);
+
+	/* The mounts told, the home's one served by another machine. */
+	memset(&mount, 0, sizeof(mount));
+	snprintf(mount.path, sizeof(mount.path), "%s", served);
+	snprintf(mount.type, sizeof(mount.type), "userfs");
+	fm_mounts_set(&mount, 1U);
+	served_start(&app, text);
+	check("served: start and Today ask nothing", gate_window_calls == 0U);
+	snprintf(path, sizeof(path), "%s/folder", served);
+	place = find_place(&app, path);
+	check("served: a favorite there is shown", place != NULL && !place->missing);
+	snprintf(path, sizeof(path), "%s/gone-there", served);
+	place = find_place(&app, path);
+	check("served: a favorite gone there is not pale", place != NULL && !place->missing);
+	snprintf(path, sizeof(path), "%s/gone-here", work_dir);
+	place = find_place(&app, path);
+	check("served: a favorite gone here is pale", place != NULL && place->missing);
+	check("served: the cards are shown without counts", app.dashboard.card_count > 0);
+	for (index = 0; index < app.dashboard.card_count; index++)
+		check("served: a card there has no count", app.dashboard.cards[index].count < 0 && app.dashboard.cards[index].modified == 0);
+	check("served: the recent file is listed", app.dashboard.recent_count == 1);
+	check("served: the recent folder is listed", app.dashboard.folder_count == 1);
+	check("served: the cards are not stale", fm_home_stale(&app) == 0 && gate_window_calls == 0U);
+
+	/* Recents: the file is listed with its name, its size and time left blank, and opens at once. */
+	gate_reset_calls();
+	served_visit(&app, FM_LOCATION_RECENTS);
+	app.view = FM_VIEW_LIST;
+	draw_window(&app);
+	tick(&app, 2001U);
+	check("served: Recents asks nothing", gate_window_calls == 0U);
+	tab = fm_ui_tab(&app);
+	check("served: Recents lists the file without figures",
+	    tab->listing.count == 1U && tab->listing.entries[0].known == 0 &&
+	    tab->listing.entries[0].detail != NULL && tab->listing.entries[0].extra_time == (time_t)1000000000);
+	check("served: no size or date is drawn", drawn_has("recent.txt") && !drawn_has("Zero bytes") && !drawn_contains("1970"));
+	test_opened[0] = '\0';
+	gate_open();
+	fm_ui_open(&app, 0);
+	check("served: a recent file opens at once", !tab->open_listed && strcmp(test_opened, test_recent) == 0);
+	app.quicklook = -1;
+	fm_look_close(&app);
+	fm_app_release(&app);
+
+	/* The slow folder of the other scenes again. */
+	test_recent[0] = '\0';
+	pthread_mutex_lock(&gate_lock);
+	snprintf(gate_slow, sizeof(gate_slow), "%s", slow);
+	gate_window_calls = 0U;
+	gate_window_waits = 0;
+	gate_window_passes = 0;
+	pthread_mutex_unlock(&gate_lock);
+}
+
 /* A recent file of a slow folder is selected and opened once the folder is listed. */
 static void
 test_recent_file(
@@ -1372,6 +1579,7 @@ int kl_recent_list(struct kl_recent_item *items, size_t capacity, size_t *count)
 		return 0;
 	memset(&items[0], 0, sizeof(items[0]));
 	snprintf(items[0].path, sizeof(items[0].path), "%s", test_recent);
+	items[0].time = 1000000000;
 	*count = 1U;
 	return 0;
 }

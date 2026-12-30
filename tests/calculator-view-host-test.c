@@ -22,6 +22,7 @@
 #include <keiland/keiland_appearance.h>
 #include <keiland/keiland_text.h>
 #include <keiland/keiland_theme.h>
+#include <keiland/keiland_tr.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,12 +92,15 @@ static const char *test_out;
 
 static void test_pictures(void);
 static void test_picture_marks(const char *look);
+static void test_picture_scientific(const char *look, int width, int height, int functions, int inverse, const char *what);
 static void test_picture_states(const char *look, int width, int height, unsigned scale);
 static void test_answer_sizes(void);
 static void test_raised(void);
 static void test_marks(void);
 static int test_right_of(int index);
 static void test_languages(void);
+static void test_translations(void);
+static void test_words_inside(const char *words, const char *language);
 static void test_breaks(void);
 static void test_break_check(const char *what);
 static void test_caret_in_sight(void);
@@ -144,6 +148,7 @@ main(
 	test_raised();
 	test_marks();
 	test_languages();
+	test_translations();
 	test_breaks();
 	test_caret_in_sight();
 	test_press();
@@ -259,6 +264,46 @@ test_pictures(void)
 	keiui_theme_set(KL_APPEARANCE_LIGHT, 0U);
 	test_style.theme = kl_theme_default();
 	test_picture_marks("light");
+
+	/* Scientific: both groups side by side, and each group of a narrow window. */
+	test_picture_scientific("light", 720, 540, 0, 0, "wide");
+	test_picture_scientific("light", 720, 540, 0, 1, "wide-inverse");
+	test_picture_scientific("light", 320, 480, 0, 0, "digits");
+	test_picture_scientific("light", 320, 480, 1, 0, "functions");
+	test_picture_scientific("light", 320, 480, 1, 1, "functions-inverse");
+	test_appearance = KL_APPEARANCE_DARK;
+	keiui_theme_set(KL_APPEARANCE_DARK, 0U);
+	test_style.theme = kl_theme_default();
+	test_picture_scientific("dark", 720, 540, 0, 0, "wide");
+	test_picture_scientific("dark", 360, 540, 1, 1, "functions-inverse");
+	test_appearance = KL_APPEARANCE_LIGHT;
+	keiui_theme_set(KL_APPEARANCE_LIGHT, 0U);
+	test_style.theme = kl_theme_default();
+}
+
+/* The Scientific keys, with the root of two roots typed. */
+static void
+test_picture_scientific(
+	const char *look,
+	int width,
+	int height,
+	int functions,
+	int inverse,
+	const char *what)
+{
+	char name[128];
+
+	test_start(width, height, 96U);
+	test_view.wish.scientific = 1;
+	test_view.wish.functions = functions;
+	test_view.inverse = inverse;
+	test_view.active = 1;
+	test_type("8");
+	(void)calc_engine_press(&test_engine, CALC_ROOT, 0U);
+	test_type("2+S30");
+	test_settle();
+	sprintf(name, "%s-scientific-%s", look, what);
+	test_write(name);
 }
 
 /* A held key, the focused key, the mouse over a key, and a message. */
@@ -419,6 +464,81 @@ test_languages(void)
 		if (drawn != NULL)
 			test_expect(drawn->x >= display->x && drawn->x + drawn->width <= display->x + display->width - 16,
 			    "language inside");
+	}
+}
+
+/* In each language, why there is no answer and what the window says fit a narrow window. */
+static void
+test_translations(void)
+{
+	static const char *const languages[] = {"ja", "de", "es", "fr", "zh"};
+	static const struct {
+		const char *keys;
+		const char *words;
+		const char *name;
+	} failures[] = {
+		{"1/0=", "Cannot divide by zero", "divide"},
+		{"1+=", "Unfinished", "unfinished"}
+	};
+	static const char *const messages[] = {"Nothing to paste", "Not a calculation", "The history could not be saved"};
+	char name[128];
+	size_t language;
+	size_t i;
+	int error;
+
+	for (language = 0; language < sizeof(languages) / sizeof(languages[0]); language++) {
+		error = kl_tr_open_directory("userland/desktop/locale", "calculator", languages[language]);
+		test_expect(error == 0, "the catalog opens");
+		for (i = 0; i < sizeof(failures) / sizeof(failures[0]); i++) {
+			test_start(320, 480, 96U);
+			test_view.locale = calc_locale_of(languages[language]);
+			test_type(failures[i].keys);
+			test_settle();
+			test_words_inside(kl_tr(failures[i].words), languages[language]);
+			sprintf(name, "tr-%s-%s", languages[language], failures[i].name);
+			test_write(name);
+		}
+
+		for (i = 0; i < sizeof(messages) / sizeof(messages[0]); i++) {
+			test_start(320, 480, 96U);
+			test_view.locale = calc_locale_of(languages[language]);
+			test_type("12+3");
+			calc_view_message(&test_view, messages[i], test_now);
+			test_frame();
+			test_words_inside(kl_tr(messages[i]), languages[language]);
+			sprintf(name, "tr-%s-message-%u", languages[language], (unsigned)i);
+			test_write(name);
+		}
+	}
+
+	kl_tr_close();
+}
+
+/* The words are drawn, whole, inside the window. */
+static void
+test_words_inside(
+	const char *words,
+	const char *language)
+{
+	int found;
+	int order;
+	int i;
+
+	found = 0;
+	for (i = 0; i < test_drawn_count; i++) {
+		order = strcmp(test_drawn[i].text, words);
+		if (order != 0)
+			continue;
+		found = 1;
+		if (test_drawn[i].x < 0 || test_drawn[i].x + test_drawn[i].width > test_width) {
+			printf("%s: \"%s\" from %d, %d wide\n", language, words, test_drawn[i].x, test_drawn[i].width);
+			test_expect(0, "words inside the window");
+		}
+	}
+
+	if (found == 0) {
+		printf("%s: \"%s\" not drawn\n", language, words);
+		test_expect(0, "words drawn");
 	}
 }
 
@@ -754,7 +874,7 @@ test_type(
 			continue;
 		}
 		one[0] = keys[i];
-		calc_input_text(&test_engine, one);
+		calc_input_text(&test_engine, one, 0);
 	}
 }
 

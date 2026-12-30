@@ -46,7 +46,6 @@ static int dir_compare(const void *first, const void *second);
 static int dir_compare_names(const char *first, const char *second);
 static char *dir_join(const char *folder, const char *name);
 static int dir_is_dot(const char *name);
-static struct fm_entry *dir_add_name(struct fm_listing *listing, const char *folder, const char *name);
 static void dir_trash_details(struct fm_listing *listing, size_t first, const char *trash);
 
 /*
@@ -134,7 +133,7 @@ fm_dir_read_names(
 			continue;
 
 		/* The item, by its name. */
-		entry = dir_add_name(listing, path, item->d_name);
+		entry = fm_dir_add_name(listing, path, item->d_name);
 		if (entry == NULL) {
 			listing->error = ENOMEM;
 			break;
@@ -266,7 +265,7 @@ fm_dir_add(
 	struct fm_entry *entry;
 
 	/* The item by its name. */
-	entry = dir_add_name(listing, folder, name);
+	entry = fm_dir_add_name(listing, folder, name);
 	if (entry == NULL)
 		return NULL;
 
@@ -274,6 +273,54 @@ fm_dir_add(
 	(void)fm_dir_status(entry);
 
 	/* Succeeded: the entry is part of the listing. */
+	return entry;
+}
+
+/*
+ * Adds an item to a listing with its name, its path, the type its name alone
+ * tells and nothing else learned of it, and returns it; NULL when memory
+ * runs out.  Asks no file system.
+ */
+struct fm_entry *
+fm_dir_add_name(
+	struct fm_listing *listing,
+	const char *folder,
+	const char *name)
+{
+	struct fm_entry *grown;
+	struct fm_entry *entry;
+	size_t capacity;
+
+	/* Room for one more entry. */
+	if (listing->count == listing->capacity) {
+		capacity = listing->capacity + DIR_GROWTH;
+		grown = realloc(listing->entries, capacity * sizeof(listing->entries[0]));
+		if (grown == NULL)
+			return NULL;
+		listing->entries = grown;
+		listing->capacity = capacity;
+	}
+
+	/* The new entry, empty, with its name. */
+	entry = &listing->entries[listing->count];
+	memset(entry, 0, sizeof(*entry));
+	entry->child_count = FM_COUNT_UNKNOWN;
+	entry->name = strdup(name);
+	if (entry->name == NULL)
+		return NULL;
+
+	/* Its full path. */
+	entry->path = dir_join(folder, name);
+	if (entry->path == NULL) {
+		free(entry->name);
+		return NULL;
+	}
+
+	/* The type its name alone tells. */
+	entry->mime = fm_mime_guess(entry->name, entry->mode);
+
+	/* Succeeded: the entry is part of the listing. */
+	listing->count++;
 	return entry;
 }
 
@@ -740,50 +787,6 @@ dir_is_dot(
 
 	/* Any other name. */
 	return 0;
-}
-
-/*
- * Adds an item to a listing with its name and path and nothing else
- * learned of it, and returns it; NULL when memory runs out.
- */
-static struct fm_entry *
-dir_add_name(
-	struct fm_listing *listing,
-	const char *folder,
-	const char *name)
-{
-	struct fm_entry *grown;
-	struct fm_entry *entry;
-	size_t capacity;
-
-	/* Room for one more entry. */
-	if (listing->count == listing->capacity) {
-		capacity = listing->capacity + DIR_GROWTH;
-		grown = realloc(listing->entries, capacity * sizeof(listing->entries[0]));
-		if (grown == NULL)
-			return NULL;
-		listing->entries = grown;
-		listing->capacity = capacity;
-	}
-
-	/* The new entry, empty, with its name. */
-	entry = &listing->entries[listing->count];
-	memset(entry, 0, sizeof(*entry));
-	entry->child_count = FM_COUNT_UNKNOWN;
-	entry->name = strdup(name);
-	if (entry->name == NULL)
-		return NULL;
-
-	/* Its full path. */
-	entry->path = dir_join(folder, name);
-	if (entry->path == NULL) {
-		free(entry->name);
-		return NULL;
-	}
-
-	/* Succeeded: the entry is part of the listing. */
-	listing->count++;
-	return entry;
 }
 
 /*

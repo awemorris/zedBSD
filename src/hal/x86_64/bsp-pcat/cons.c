@@ -168,7 +168,7 @@ static void newline_locked(void);
 static void put_graphic_locked(int character);
 static void putc_locked(int character);
 static void write_n_locked(const char *string, unsigned length);
-static int quiet_boot(void);
+static int boot_token(const char *word, unsigned word_length, int valued);
 static int debug_hal_boot(void);
 static int text_has(const char *text, const char *word, unsigned length);
 static void quiet_panel_locked(void);
@@ -675,6 +675,7 @@ prekern_pcat_cons_init(
 	uint64_t offset;
 	uint64_t pixel;
 	uint64_t pixel_count;
+	int logo;
 	int quiet;
 	int rgbx;
 
@@ -696,15 +697,15 @@ prekern_pcat_cons_init(
 		early_screen_describe_locked();
 
 		/*
-		 * A quiet boot (kmsg=quiet, ws035-p097) keeps the loader's logo:
-		 * the early console draws nothing (the copy of the early console
-		 * still has every line), and the progress block the kernel's entry drew over the
-		 * logo is painted over.  The boot splash's spinner starts, and each
-		 * line the early console does not show turns it (ws035-p107).  The
-		 * kernel's own console takes over from here, quiet as well.
+		 * A quiet boot (kmsg=quiet) that names a logo (logo=PATH, which
+		 * the loader has drawn and leaves among the parameters) keeps the
+		 * logo: the progress block the kernel's entry drew over it is
+		 * painted over, and the boot splash's spinner starts.  Each line
+		 * the early console does not show turns it.
 		 */
-		quiet = quiet_boot();
-		if (quiet) {
+		quiet = boot_token("kmsg=quiet", 10U, 0);
+		logo = boot_token("logo=", 5U, 1);
+		if (quiet && logo) {
 			quiet_panel_locked();
 			rgbx = 0;
 			if (framebuffer->format == ZBL6_FRAMEBUFFER_RGBX8888)
@@ -720,6 +721,17 @@ prekern_pcat_cons_init(
 		    framebuffer->height;
 		for (pixel = 0; pixel < pixel_count; pixel++)
 			framebuffer_pixels[pixel] = 0;
+
+		/*
+		 * A quiet boot draws nothing here (the copy of the early console
+		 * still has every line), so without a logo the screen stays black.
+		 * The kernel's own console takes over from here, quiet as well.
+		 */
+		if (quiet) {
+			console_suspended = 1;
+			console_output_unlock(token);
+			return;
+		}
 	}
 
 	/* Resets rendering before releasing output ownership. */
@@ -923,23 +935,27 @@ reveal_fatal_locked(
 		putc_locked((unsigned char)early_log.text[start++]);
 }
 
-/* Reports whether the boot parameters have the whole token kmsg=quiet. */
+/*
+ * Reports whether the boot parameters have a token: the whole word, or,
+ * when valued is set, the word (a name and its '=') with a value after it.
+ */
 static int
-quiet_boot(
-	void)
+boot_token(
+	const char *word,
+	unsigned word_length,
+	int valued)
 {
-	static const char token[] = "kmsg=quiet";
 	const char *text;
 	unsigned position;
-	unsigned index;
-	int same;
+	unsigned start;
+	unsigned length;
 
 	/* The parameters the loader handed over. */
 	text = hal_get_arch_handoff("boot.command-line");
 	if (text == NULL)
 		return 0;
 
-	/* Each space-separated token, compared whole. */
+	/* Each space-separated token. */
 	position = 0;
 	while (position < KERN_BOOT_PARAMETERS_STORAGE_SIZE && text[position] != '\0') {
 		/* A separator. */
@@ -948,26 +964,22 @@ quiet_boot(
 			continue;
 		}
 
-		/* The token against kmsg=quiet. */
-		same = 1;
-		for (index = 0; index + 1U < sizeof(token); index++) {
-			if (position + index >= KERN_BOOT_PARAMETERS_STORAGE_SIZE || text[position + index] != token[index]) {
-				same = 0;
-				break;
-			}
-		}
-		if (same) {
-			position += index;
-			if (position >= KERN_BOOT_PARAMETERS_STORAGE_SIZE || text[position] == '\0' || text[position] == ' ' || text[position] == '\t' || text[position] == '\n' || text[position] == '\r')
-				return 1;
-		}
-
-		/* The rest of the token. */
+		/* The token's extent. */
+		start = position;
 		while (position < KERN_BOOT_PARAMETERS_STORAGE_SIZE && text[position] != '\0' && text[position] != ' ' && text[position] != '\t' && text[position] != '\n' && text[position] != '\r')
 			position++;
+		length = position - start;
+
+		/* The word alone, or the word and a value. */
+		if (valued && length <= word_length)
+			continue;
+		if (!valued && length != word_length)
+			continue;
+		if (text_has(text + start, word, word_length))
+			return 1;
 	}
 
-	/* Not a quiet boot. */
+	/* No such token. */
 	return 0;
 }
 

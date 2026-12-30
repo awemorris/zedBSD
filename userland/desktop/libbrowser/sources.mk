@@ -269,6 +269,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/port.c \
 	$(LIBBROWSER_DIR)/bind/locks.c \
 	$(LIBBROWSER_DIR)/bind/scheduler.c \
+	$(LIBBROWSER_DIR)/bind/web-audio.c \
 	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
 	$(LIBBROWSER_DIR)/bind/geometry.c \
@@ -447,6 +448,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/image/gif.c \
 	$(LIBBROWSER_DIR)/image/webp.c \
 	$(LIBBROWSER_DIR)/text/font.c \
+	$(LIBBROWSER_DIR)/text/local.c \
 	$(LIBBROWSER_DIR)/text/linebreak.c \
 	$(LIBBROWSER_DIR)/text/linebreak-table.c \
 	$(LIBBROWSER_DIR)/text/kern.c \
@@ -543,3 +545,10 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/paint/vulkan.c
 
 LIBBROWSER_SOURCES := $(LIBBROWSER_SCRIPT_SOURCES) $(LIBBROWSER_ENGINE_SOURCES)
+
+# WebGL's layer, apart from the list above: it needs EGL and OpenGL ES, which the Windows build does not have.
+LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
+	$(LIBBROWSER_DIR)/webgl/context.c \
+	$(LIBBROWSER_DIR)/webgl/drawbuffer.c \
+	$(LIBBROWSER_DIR)/webgl/state.c \
+	$(LIBBROWSER_DIR)/webgl/present.c

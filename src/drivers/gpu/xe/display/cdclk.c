@@ -294,17 +294,18 @@ drv_xe_cdclk_init(
 	}
 
 	/* A state the table describes: changes on. */
-	kern_logf("xe: cdclk: CD clock %u kHz (PLL 0x%08x, squash 0x%08x, control 0x%08x, ref %u, demand 0x%08x 0x%08x, MBUS 0x%08x, DBUF 0x%08x): changes on, up to %u kHz\n",
-	    (unsigned)cdclk->cdclk_khz,
-	    (unsigned)pll,
-	    (unsigned)squash,
-	    (unsigned)control,
-	    (unsigned)xe_cdclk_reference(straps),
-	    (unsigned)word0,
-	    (unsigned)word1,
-	    (unsigned)mbus,
-	    (unsigned)dbuf[0],
-	    (unsigned)XE_CDCLK_MAX_KHZ);
+	kern_logf_debug(KERN_LOG_CLASS_XE,
+			"xe: cdclk: CD clock %u kHz (PLL 0x%08x, squash 0x%08x, control 0x%08x, ref %u, demand 0x%08x 0x%08x, MBUS 0x%08x, DBUF 0x%08x): changes on, up to %u kHz\n",
+			(unsigned)cdclk->cdclk_khz,
+			(unsigned)pll,
+			(unsigned)squash,
+			(unsigned)control,
+			(unsigned)xe_cdclk_reference(straps),
+			(unsigned)word0,
+			(unsigned)word1,
+			(unsigned)mbus,
+			(unsigned)dbuf[0],
+			(unsigned)XE_CDCLK_MAX_KHZ);
 	return 0;
 }
 
@@ -1420,12 +1421,24 @@ drv_xe_cdclk_off(
 			kern_logf("xe: cdclk: the power demand stays 0x%08x 0x%08x (the PLL's lock did not clear)\n", (unsigned)before0, (unsigned)before1);
 		} else {
 			error = xe_cdclk_demand(de, drv_xe_cdclk_voltage(cdclk->traits, lowest_khz), drv_xe_cdclk_demand_mhz(cdclk->traits, lowest_khz), 1);
-			kern_logf("xe: cdclk: the power demand 0x%08x 0x%08x lowered to 0x%08x 0x%08x for the stopped CD clock%s\n",
-			    (unsigned)before0,
-			    (unsigned)before1,
-			    (unsigned)drv_xe_de_read(de, XE_CD_PMDEMAND_WORD0),
-			    (unsigned)drv_xe_de_read(de, XE_CD_PMDEMAND_WORD1),
-			    error != 0 ? " (not answered: left)" : "");
+
+			/* A demand that was not answered is for everyone; the lowering only for a reader of the diagnostics. */
+			if (error != 0) {
+				kern_logf("xe: cdclk: the power demand 0x%08x 0x%08x lowered to 0x%08x 0x%08x for the stopped CD clock%s\n",
+				    (unsigned)before0,
+				    (unsigned)before1,
+				    (unsigned)drv_xe_de_read(de, XE_CD_PMDEMAND_WORD0),
+				    (unsigned)drv_xe_de_read(de, XE_CD_PMDEMAND_WORD1),
+				    error != 0 ? " (not answered: left)" : "");
+			} else {
+				kern_logf_debug(KERN_LOG_CLASS_XE,
+						"xe: cdclk: the power demand 0x%08x 0x%08x lowered to 0x%08x 0x%08x for the stopped CD clock%s\n",
+						(unsigned)before0,
+						(unsigned)before1,
+						(unsigned)drv_xe_de_read(de, XE_CD_PMDEMAND_WORD0),
+						(unsigned)drv_xe_de_read(de, XE_CD_PMDEMAND_WORD1),
+						error != 0 ? " (not answered: left)" : "");
+			}
 		}
 	}
 

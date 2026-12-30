@@ -605,7 +605,7 @@ i915_info_media_fuses(
 		}
 		if ((vcs & (1U << i)) == 0U) {
 			engine_mask &= ~bit;
-			kern_logf("i915: vcs%u fused off\n", i);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: vcs%u fused off\n", i);
 			continue;
 		}
 		if ((i % 2U) == 0U || (vcs & (1U << (i - 1U))) == 0U)
@@ -620,7 +620,7 @@ i915_info_media_fuses(
 		}
 		if ((vecs & (1U << i)) == 0U) {
 			engine_mask &= ~bit;
-			kern_logf("i915: vecs%u fused off\n", i);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: vecs%u fused off\n", i);
 		}
 	}
 	return engine_mask;

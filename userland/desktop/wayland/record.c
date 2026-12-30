@@ -10,15 +10,17 @@
  * with it, its states and time limits, when a frame's picture is taken, and
  * the notification at the end.
  *
- * OFF, then STARTING from the key until READY, ON while pictures are taken,
+ * OFF, then COUNTING from the begin until READY came and three seconds
+ * passed (a count of three shows meanwhile), ON while pictures are taken,
  * and STOPPING from the stop until the recorder's DONE and its end (the
  * socket's end or its collection).  While a game shown straight on the
  * display, or a change of the display, is in the way of a start, it is
  * WAITING first: the frames are composed again and the start goes on once the
- * output is open, for three seconds at most.  A notification always says how
- * a recording ended, once.  A stop by the key first takes the change still
- * owed, and the STOP waits for the picture that waits for a slot, both for
- * half a second at most.
+ * output is open, for three seconds at most, and the count begins then.  A
+ * notification always says how a recording ended, once, but that a count the
+ * person gave up ends without a word.  A stop by the key first takes the
+ * change still owed, and the STOP waits for the picture that waits for a
+ * slot, both for half a second at most.
  * The pictures (record-pictures.c) are closed once no frame and no lane
  * holds a grab; a recording whose recorder ended before that stays CLOSING,
  * without a socket, until then.
@@ -35,6 +37,7 @@
 #include "compose.h"
 
 #include "userland/desktop/paths.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 
 #include <keiland/keiland.h>
 
@@ -47,6 +50,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -75,8 +79,21 @@
 /* The longest the last pictures are waited for at a stop, in milliseconds. */
 #define RECORD_FLUSH_MS		500ULL
 
+/* The count before the first picture, in milliseconds, and its numbers. */
+#define RECORD_COUNT_MS		3000ULL
+#define RECORD_COUNT_FROM	3U
+
 /* The longest a start waits for the output, in milliseconds. */
 #define RECORD_WAIT_MS		3000ULL
+
+/* The longest the probe is waited for, in milliseconds. */
+#define RECORD_PROBE_MS		3000ULL
+
+/* The probe: the recorder, asked whether this machine can record. */
+#define RECORD_PROBE_COMMAND	RECORD_PROBE_VARIABLE "=1; export " RECORD_PROBE_VARIABLE "; exec " RECORD_PROGRAM
+
+/* The collected children kept while the probe's ID is not known yet. */
+#define RECORD_PROBE_STRAYS	4U
 
 /* The messages that may wait for the socket; more means the recorder is stuck. */
 #define RECORD_QUEUE		16U
@@ -85,7 +102,7 @@
 enum record_state {
 	RECORD_STATE_OFF = 0,
 	RECORD_STATE_WAITING,
-	RECORD_STATE_STARTING,
+	RECORD_STATE_COUNTING,
 	RECORD_STATE_ON,
 	RECORD_STATE_STOPPING,
 	RECORD_STATE_CLOSING
@@ -100,7 +117,10 @@ union record_sent {
 };
 
 /*
- * The one recording at a time.  socket is -1 and child 0 when there is none;
+ * The one recording at a time.  choice is what it was begun with; count_ms
+ * is when the count began, ready says READY came, quiet that the person gave
+ * the count up, and shown is the number last drawn.  socket is -1 and child 0
+ * when there is none;
  * child may be unknown (0) while the file I/O thread still starts it, and
  * kill_wanted then ends it once its ID comes.  queue holds what waits for
  * the socket, the first sent up to offset.  slots keeps the SLOT messages
@@ -132,6 +152,11 @@ static struct record_view {
 	uint32_t width;
 	uint32_t height;
 	unsigned rotation;
+	struct kwl_record_choice choice;
+	uint64_t count_ms;
+	int ready;
+	int quiet;
+	unsigned shown;
 	uint64_t deadline_ms;
 	int stop_pending;
 	int gone;
@@ -151,8 +176,37 @@ static struct record_view {
 	struct kwl_timer timer;
 } record_view;
 
+/*
+ * The session's question whether this machine can record.  answer is -1 while
+ * not known; expired is 1 when the last probe did not answer in time, which
+ * reads as 0 until the next one.  running is 1 from the start of a probe to
+ * its collection or its time limit; child is 0 until the start told its ID.
+ * The strays are children collected while the ID is not known yet, which may
+ * be the probe's.
+ */
+static struct record_probe {
+	int answer;
+	int expired;
+	int running;
+	unsigned generation;
+	pid_t child;
+	pid_t killed;
+	uint64_t deadline_ms;
+	pid_t strays[RECORD_PROBE_STRAYS];
+	int stray_status[RECORD_PROBE_STRAYS];
+	unsigned stray_next;
+	struct kwl_timer timer;
+} record_probe = { -1, 0, 0, 0U, 0, 0, 0U, { 0 }, { 0 }, 0U, { 0 } };
+
+static void record_probe_started(struct kwl_server *server, pid_t pid, int error, void *context);
+static void record_probe_answered(struct kwl_server *server, int status);
+static void record_probe_tick(struct kwl_server *server, uint64_t now);
+static int record_probe_collect(struct kwl_server *server, pid_t child, int status);
 static void record_start(struct kwl_server *server, const char *why);
 static void record_begin(struct kwl_server *server, const char *why);
+static void record_go_on(struct kwl_server *server);
+static void record_count_tick(struct kwl_server *server, uint64_t now);
+static uint64_t record_count_wake(uint64_t now);
 static void record_wait_tick(struct kwl_server *server, uint64_t now);
 static void record_wait_end(struct kwl_server *server);
 static int record_output_ready(const struct kwl_server *server);
@@ -187,8 +241,10 @@ static const char *record_reason(int error);
 static int64_t record_now_ns(void);
 
 /*
- * Starts a recording, or stops the one that runs.  Nothing happens while one
- * starts or ends, nor on the login and lock screens.
+ * The person's Shift+Super+R or the status panel's row: opens or closes the
+ * recording's panel, gives a waiting or counting recording up, or stops the
+ * running one.  Nothing happens while one ends, nor on the login and lock
+ * screens.
  */
 void
 kwl_record_toggle(
@@ -199,13 +255,19 @@ kwl_record_toggle(
 	if (server->greeter || server->locked)
 		return;
 
-	/* The key starts a recording, gives a waiting start up, or stops a running one. */
-	if (record_view.state == RECORD_STATE_OFF) {
-		record_start(server, why);
+	/* An open panel closes. */
+	if (kwl_record_panel_is_open()) {
+		kwl_record_panel_dismiss(server, why);
 		return;
 	}
-	if (record_view.state == RECORD_STATE_WAITING) {
-		record_wait_end(server);
+
+	/* It opens the panel, gives a waiting or counting one up, or stops a running one. */
+	if (record_view.state == RECORD_STATE_OFF) {
+		kwl_record_panel_open(server, why);
+		return;
+	}
+	if (record_view.state == RECORD_STATE_WAITING || record_view.state == RECORD_STATE_COUNTING) {
+		kwl_record_cancel(server, why);
 		return;
 	}
 	if (record_view.state == RECORD_STATE_ON)
@@ -225,8 +287,89 @@ kwl_record_stop(
 	}
 
 	/* Only one that is not ending already. */
-	if (record_view.state == RECORD_STATE_STARTING || record_view.state == RECORD_STATE_ON)
+	if (record_view.state == RECORD_STATE_COUNTING || record_view.state == RECORD_STATE_ON)
 		record_stop_now(server, why);
+}
+
+/*
+ * Begins a recording of what was chosen.  Returns 0 when it starts (or waits
+ * for the output), EPERM on the login and lock screens, EBUSY while one is
+ * there, or ENODEV when this display or system cannot record (told).
+ */
+int
+kwl_record_begin(
+	struct kwl_server *server,
+	const struct kwl_record_choice *choice)
+{
+	/* The login and lock screens record nothing, and one recording is made at a time. */
+	if (server->greeter || server->locked)
+		return EPERM;
+	if (record_view.state != RECORD_STATE_OFF)
+		return EBUSY;
+
+	/* The choice is kept, a waiting start takes it too. */
+	record_view.choice = *choice;
+	record_start(server, "panel");
+	if (record_view.state == RECORD_STATE_OFF)
+		return ENODEV;
+
+	/* Succeeded: it starts or waits. */
+	return 0;
+}
+
+/* Gives a count up: nothing is recorded and nothing is said. */
+void
+kwl_record_cancel(
+	struct kwl_server *server,
+	const char *why)
+{
+	/* A start that waits has nothing started. */
+	if (record_view.state == RECORD_STATE_WAITING) {
+		record_wait_end(server);
+		return;
+	}
+
+	/* A counting one is stopped; its empty file is removed by the recorder. */
+	if (record_view.state != RECORD_STATE_COUNTING)
+		return;
+	record_view.quiet = 1;
+	record_stop_now(server, why);
+}
+
+/* Gives the number the count shows: 3, 2, 1 (it stays at 1 while the recorder is awaited), or 0 when nothing counts. */
+unsigned
+kwl_record_count(void)
+{
+	uint64_t passed;
+
+	/* Only while counting. */
+	if (record_view.state != RECORD_STATE_COUNTING)
+		return 0U;
+
+	/* One less for each second gone. */
+	passed = (kwl_milliseconds() - record_view.count_ms) / 1000ULL;
+	if (passed >= RECORD_COUNT_FROM)
+		return 1U;
+
+	/* Succeeded: the number. */
+	return RECORD_COUNT_FROM - (unsigned)passed;
+}
+
+/* Tells where the recording is, as the person sees it. */
+unsigned
+kwl_record_phase(void)
+{
+	switch (record_view.state) {
+	case RECORD_STATE_OFF:
+		return KWL_RECORD_IDLE;
+	case RECORD_STATE_WAITING:
+	case RECORD_STATE_COUNTING:
+		return KWL_RECORD_COUNTING;
+	case RECORD_STATE_ON:
+		return KWL_RECORD_RUNNING;
+	default:
+		return KWL_RECORD_SAVING;
+	}
 }
 
 /* Tells whether pictures are taken now (from READY to the stop). */
@@ -245,14 +388,65 @@ kwl_record_busy(void)
 
 /*
  * Tells whether the screen is to be composed into frames: a recording is
- * waiting for the output, starting or taking pictures (a game is not shown
+ * waiting for the output, counting or taking pictures (a game is not shown
  * straight on the display, nor a video on its plane).
  */
 int
 kwl_record_wants_frames(void)
 {
-	return record_view.state == RECORD_STATE_WAITING || record_view.state == RECORD_STATE_STARTING ||
+	return record_view.state == RECORD_STATE_WAITING || record_view.state == RECORD_STATE_COUNTING ||
 	    record_view.state == RECORD_STATE_ON;
+}
+
+/* Tells what the probe said: 1, 0, or -1 while it has not answered. */
+int
+kwl_record_available(
+	struct kwl_server *server)
+{
+	(void)server;
+
+	/* One that did not answer in time reads as no. */
+	if (record_probe.answer < 0 && record_probe.expired)
+		return 0;
+	return record_probe.answer;
+}
+
+/* Starts the probe unless the answer is known or one runs. */
+void
+kwl_record_probe(
+	struct kwl_server *server)
+{
+	int error;
+
+	/* A probe that expired is tried again. */
+	record_probe.expired = 0;
+	if (record_probe.answer >= 0 || record_probe.running)
+		return;
+
+	/* A system without the recorder. */
+	error = access(RECORD_PROGRAM, X_OK);
+	if (error != 0) {
+		record_probe.answer = 0;
+		return;
+	}
+
+	/* The recorder, asked and answering with its exit status. */
+	record_probe.generation++;
+	record_probe.running = 1;
+	record_probe.child = 0;
+	record_probe.stray_next = 0U;
+	memset(record_probe.strays, 0, sizeof(record_probe.strays));
+	record_probe.deadline_ms = kwl_milliseconds() + RECORD_PROBE_MS;
+	printf("KWL RECORD probe\n");
+	error = kwl_spawn(server, RECORD_PROBE_COMMAND, record_probe_started, (void *)(uintptr_t)record_probe.generation);
+	if (error != 0) {
+		printf("KWL RECORD probe spawn errno=%d\n", error);
+		record_probe.running = 0;
+		record_probe.expired = 1;
+		return;
+	}
+	if (record_probe.running)
+		kwl_timer_wake_at(server, &record_probe.timer, "record-probe", record_probe.deadline_ms);
 }
 
 /*
@@ -363,6 +557,9 @@ kwl_record_tick(
 	unsigned waiting;
 	int same;
 
+	/* The probe's time limit. */
+	record_probe_tick(server, now);
+
 	/* Without a recording there is nothing to do. */
 	if (record_view.state == RECORD_STATE_OFF)
 		return;
@@ -370,7 +567,7 @@ kwl_record_tick(
 	/* A start waiting for the output goes on once it is open. */
 	if (record_view.state == RECORD_STATE_WAITING) {
 		record_wait_tick(server, now);
-		if (record_view.state != RECORD_STATE_STARTING)
+		if (record_view.state != RECORD_STATE_COUNTING)
 			return;
 	}
 
@@ -386,11 +583,14 @@ kwl_record_tick(
 		return;
 
 	/* A desktop that changed under the recording ends it. */
-	if (record_view.state == RECORD_STATE_ON) {
+	if (record_view.state == RECORD_STATE_ON || record_view.state == RECORD_STATE_COUNTING) {
 		same = record_output_same(server);
 		if (!same)
 			record_stop_now(server, "output");
 	}
+
+	/* The count's numbers, and its end. */
+	record_count_tick(server, now);
 
 	/* A stop asked waits for the change owed only so long. */
 	if (record_view.state == RECORD_STATE_ON && record_view.flush_ms != 0U && now >= record_view.flush_ms)
@@ -420,7 +620,7 @@ kwl_record_tick(
 	}
 
 	/* A recorder that keeps silent is killed. */
-	if (record_view.state == RECORD_STATE_STARTING || record_view.state == RECORD_STATE_STOPPING) {
+	if ((record_view.state == RECORD_STATE_COUNTING && !record_view.ready) || record_view.state == RECORD_STATE_STOPPING) {
 		if (now >= record_view.deadline_ms) {
 			record_broken(server, "timeout");
 			return;
@@ -438,7 +638,9 @@ kwl_record_tick(
 		events |= POLLOUT;
 	kwl_watch(server, record_view.socket, events);
 	wake = UINT64_MAX;
-	if (record_view.state != RECORD_STATE_ON) {
+	if (record_view.state == RECORD_STATE_COUNTING) {
+		wake = record_count_wake(now);
+	} else if (record_view.state != RECORD_STATE_ON) {
 		wake = record_view.deadline_ms;
 		if (waiting != 0U && record_view.flush_ms < wake)
 			wake = record_view.flush_ms;
@@ -464,6 +666,13 @@ kwl_record_child_ended(
 	long child,
 	int status)
 {
+	int probed;
+
+	/* The probe's answer. */
+	probed = record_probe_collect(server, (pid_t)child, status);
+	if (probed)
+		return 1;
+
 	/* A recorder ended after its recording did. */
 	if (record_view.last_child != 0 && (pid_t)child == record_view.last_child) {
 		record_view.last_child = 0;
@@ -486,6 +695,12 @@ void
 kwl_record_gpu_gone(
 	struct kwl_server *server)
 {
+	/* The answer of the lost device is asked again. */
+	if (!record_probe.running) {
+		record_probe.answer = -1;
+		record_probe.expired = 0;
+	}
+
 	/* Without a recording there is nothing to let go; a waiting start holds nothing either. */
 	if (record_view.state == RECORD_STATE_OFF || record_view.state == RECORD_STATE_WAITING)
 		return;
@@ -511,6 +726,9 @@ void
 kwl_record_output_changed(
 	struct kwl_server *server)
 {
+	/* The panel's place is gone with the display's arrangement. */
+	kwl_record_panel_dismiss(server, "output");
+
 	/* A waiting start takes the output as it is once it is open. */
 	if (record_view.state == RECORD_STATE_WAITING)
 		return;
@@ -547,6 +765,114 @@ kwl_record_finish(
 	record_flush(server);
 	if (record_view.state != RECORD_STATE_OFF)
 		record_end(server);
+}
+
+/* Hears the probe's start: its ID, or that it did not start. */
+static void
+record_probe_started(
+	struct kwl_server *server,
+	pid_t pid,
+	int error,
+	void *context)
+{
+	unsigned generation;
+	unsigned index;
+
+	/* One given up meanwhile is ended now and collected. */
+	generation = (unsigned)(uintptr_t)context;
+	if (generation != record_probe.generation || !record_probe.running) {
+		if (error == 0) {
+			record_probe.killed = pid;
+			(void)kill(pid, SIGKILL);
+		}
+		return;
+	}
+	if (error != 0) {
+		printf("KWL RECORD probe spawn errno=%d\n", error);
+		record_probe.running = 0;
+		record_probe.expired = 1;
+		kwl_timer_wake_at(server, &record_probe.timer, "record-probe", UINT64_MAX);
+		server->dirty = 1;
+		return;
+	}
+
+	/* Succeeded: its ID, which may have been collected already. */
+	record_probe.child = pid;
+	for (index = 0U; index < RECORD_PROBE_STRAYS; index++) {
+		if (record_probe.strays[index] == pid) {
+			record_probe_answered(server, record_probe.stray_status[index]);
+			return;
+		}
+	}
+}
+
+/* Keeps the answer of a probe that ended: 0 for a machine that can record. */
+static void
+record_probe_answered(
+	struct kwl_server *server,
+	int status)
+{
+	record_probe.answer = 0;
+	if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+		record_probe.answer = 1;
+	record_probe.running = 0;
+	record_probe.child = 0;
+	kwl_timer_wake_at(server, &record_probe.timer, "record-probe", UINT64_MAX);
+	printf("KWL RECORD probe answer=%d status=%d\n", record_probe.answer, status);
+	server->dirty = 1;
+}
+
+/* Kills a probe that did not answer in time; the next panel asks again. */
+static void
+record_probe_tick(
+	struct kwl_server *server,
+	uint64_t now)
+{
+	if (!record_probe.running)
+		return;
+	if (now < record_probe.deadline_ms) {
+		kwl_timer_wake_at(server, &record_probe.timer, "record-probe", record_probe.deadline_ms);
+		return;
+	}
+	printf("KWL RECORD probe timeout\n");
+	if (record_probe.child != 0) {
+		record_probe.killed = record_probe.child;
+		(void)kill(record_probe.child, SIGKILL);
+		record_probe.child = 0;
+	}
+	record_probe.generation++;
+	record_probe.running = 0;
+	record_probe.expired = 1;
+	kwl_timer_wake_at(server, &record_probe.timer, "record-probe", UINT64_MAX);
+	server->dirty = 1;
+}
+
+/* Takes a collected child when it is the probe's: 1 then, else 0. */
+static int
+record_probe_collect(
+	struct kwl_server *server,
+	pid_t child,
+	int status)
+{
+	/* A probe killed for its time. */
+	if (record_probe.killed != 0 && child == record_probe.killed) {
+		record_probe.killed = 0;
+		return 1;
+	}
+
+	/* The running one, once its ID is known. */
+	if (record_probe.running && record_probe.child != 0 && child == record_probe.child) {
+		record_probe_answered(server, status);
+		return 1;
+	}
+
+	/* One collected before the ID is known may be it: kept, and left for the others to claim. */
+	if (record_probe.running && record_probe.child == 0) {
+		record_probe.strays[record_probe.stray_next] = child;
+		record_probe.stray_status[record_probe.stray_next] = status;
+		record_probe.stray_next = (record_probe.stray_next + 1U) % RECORD_PROBE_STRAYS;
+	}
+	return 0;
 }
 
 /*
@@ -606,6 +932,7 @@ record_begin(
 	const char *why)
 {
 	struct kwl_compose *compose;
+	struct kl_backend_audio_state audio;
 	union record_sent start;
 	int pair[2];
 	int error;
@@ -626,7 +953,12 @@ record_begin(
 
 	/* A new recording's state. */
 	record_view.generation++;
-	record_view.state = RECORD_STATE_STARTING;
+	record_view.state = RECORD_STATE_COUNTING;
+	record_view.count_ms = kwl_milliseconds();
+	record_view.ready = 0;
+	record_view.quiet = 0;
+	record_view.shown = RECORD_COUNT_FROM;
+	server->dirty = 1;
 	record_view.socket = pair[0];
 	record_view.child = 0;
 	record_view.queued = 0U;
@@ -659,7 +991,16 @@ record_begin(
 	start.start.width = compose->target_width;
 	start.start.height = compose->target_height;
 	start.start.longest = RECORD_LONGEST;
+	if (record_view.choice.full)
+		start.start.longest = 0U;
 	start.start.rate = RECORD_RATE;
+
+	/* The sound chosen, as long as there is a sound service to give it. */
+	kwl_volume_audio_state(&audio);
+	if (audio.reachable && record_view.choice.sound)
+		start.start.flags |= RECORD_SYSTEM_SOUND;
+	if (audio.reachable && record_view.choice.microphone)
+		start.start.flags |= RECORD_MICROPHONE;
 	record_uuids(compose, &start.start);
 	(void)record_queue_message(&start, sizeof(start.start));
 
@@ -711,6 +1052,64 @@ record_wait_end(
 {
 	record_view.state = RECORD_STATE_OFF;
 	kwl_timer_wake_at(server, &record_view.timer, "record", UINT64_MAX);
+}
+
+/* Draws the next number when its second came, and starts taking pictures once READY came and the count is over. */
+static void
+record_count_tick(
+	struct kwl_server *server,
+	uint64_t now)
+{
+	unsigned count;
+
+	/* Only while counting. */
+	if (record_view.state != RECORD_STATE_COUNTING)
+		return;
+
+	/* A new number is drawn. */
+	count = kwl_record_count();
+	if (count != record_view.shown) {
+		record_view.shown = count;
+		server->dirty = 1;
+	}
+
+	/* The count over and the recorder ready. */
+	if (record_view.ready && now >= record_view.count_ms + RECORD_COUNT_MS)
+		record_go_on(server);
+}
+
+/* Gives when the loop is to come back while counting: the next second, or the end of the wait for READY. */
+static uint64_t
+record_count_wake(
+	uint64_t now)
+{
+	uint64_t step;
+	uint64_t wake;
+
+	/* The next second of the count. */
+	wake = UINT64_MAX;
+	step = (now - record_view.count_ms) / 1000ULL + 1ULL;
+	if (step <= RECORD_COUNT_FROM)
+		wake = record_view.count_ms + step * 1000ULL;
+
+	/* READY is not waited for for ever. */
+	if (!record_view.ready && record_view.deadline_ms < wake)
+		wake = record_view.deadline_ms;
+
+	/* Succeeded: when to come back. */
+	return wake;
+}
+
+/* Takes pictures from now on: the next frame, drawn whole and without the count, is the first. */
+static void
+record_go_on(
+	struct kwl_server *server)
+{
+	printf("KWL RECORD on\n");
+	record_view.state = RECORD_STATE_ON;
+	record_view.owed = 1;
+	record_view.owed_ns = record_now_ns();
+	server->dirty = 1;
 }
 
 /* Tells whether the desktop's output can be recorded now: open, and neither a game shown straight nor a change on the way. */
@@ -870,6 +1269,7 @@ record_stop_now(
 	const char *why)
 {
 	printf("KWL RECORD stop why=%s\n", why);
+	server->dirty = 1;
 	record_view.state = RECORD_STATE_STOPPING;
 	record_view.stop_pending = 1;
 	record_view.owed = 0;
@@ -1005,7 +1405,7 @@ record_message_take(
 	switch (message->header.type) {
 	case RECORD_SLOT:
 		/* A slot waits for READY, which gives the pictures' size. */
-		if (record_view.state == RECORD_STATE_STARTING && record_view.slot_count < RECORD_SLOTS_MAX && descriptor >= 0) {
+		if (record_view.state == RECORD_STATE_COUNTING && !record_view.ready && record_view.slot_count < RECORD_SLOTS_MAX && descriptor >= 0) {
 			record_view.slots[record_view.slot_count] = message->slot;
 			record_view.descriptors[record_view.slot_count] = descriptor;
 			record_view.slot_count++;
@@ -1019,7 +1419,7 @@ record_message_take(
 			record_protocol_broken(server, "slot");
 		return;
 	case RECORD_READY:
-		if (record_view.state == RECORD_STATE_STARTING)
+		if (record_view.state == RECORD_STATE_COUNTING && !record_view.ready)
 			record_ready_take(server, &message->ready);
 		return;
 	case RECORD_FREE:
@@ -1040,7 +1440,7 @@ record_message_take(
 	}
 }
 
-/* Opens the pictures at READY's size with the slots received, and begins taking pictures. */
+/* Opens the pictures at READY's size with the slots received; pictures are taken once the count is over too. */
 static void
 record_ready_take(
 	struct kwl_server *server,
@@ -1091,12 +1491,10 @@ record_ready_take(
 		return;
 	}
 
-	/* Succeeded: the first picture is of a whole frame. */
+	/* Succeeded: the recorder is ready; a count already over starts the pictures now. */
 	printf("KWL RECORD ready width=%u height=%u hardware=%u slots=%u\n", ready->width, ready->height, ready->hardware, ready->slots);
-	record_view.state = RECORD_STATE_ON;
-	record_view.owed = 1;
-	record_view.owed_ns = record_now_ns();
-	server->dirty = 1;
+	record_view.ready = 1;
+	record_count_tick(server, kwl_milliseconds());
 }
 
 /* Keeps what DONE said; the recorder's end then finishes the recording. */
@@ -1276,6 +1674,7 @@ record_end(
 {
 	unsigned flying;
 
+	server->dirty = 1;
 	record_slots_drop();
 	record_reader_close(&record_view.reader);
 	record_reader_start(&record_view.reader);
@@ -1360,6 +1759,10 @@ record_tell_end(
 		record_tell(server, kl_tr("Recording not saved"), reason);
 		return;
 	}
+
+	/* A count the person gave up left no file, and needs no word. */
+	if (record_view.quiet && record_view.done_error == ENODATA && record_view.done_path[0] == '\0')
+		return;
 
 	/* A file kept. */
 	if (record_view.done_path[0] != '\0') {

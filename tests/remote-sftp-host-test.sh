@@ -159,7 +159,13 @@ while True:
         names(number, [(text, 0o40755)])
     elif kind in (7, 17):  # LSTAT, STAT
         link = kind == 7
-        if name == "race-dir":
+        if name == "lstat-cut":
+            sys.exit(0)
+        if name == "stall-lstat":
+            time.sleep(STALL)
+        if name == "rename-hidden":
+            status(number, 3, b"not for you to see")
+        elif name == "race-dir":
             send(105, struct.pack(">I", number) + attributes(0, 0o40755 if link else 0o100644))
         elif name in ("fake", "") or name.startswith("dir-") or name in ("names", "stall-opendir", "stall-readdir"):
             send(105, struct.pack(">I", number) + attributes(0, 0o40755))
@@ -192,6 +198,11 @@ while True:
         handles[handle] = name
         note("open " + handle.decode())
         send(102, struct.pack(">I", number) + string(handle))
+    elif kind == 18:  # RENAME: takes a name that is there over, and says it went well.
+        length = struct.unpack(">I", rest[:4])[0]
+        target = rest[4:4 + length].decode("latin-1").rsplit("/", 1)[-1]
+        note("rename " + name + " " + target)
+        status(number, 0)
     elif kind == 6:  # WRITE
         name = handles.get(text, "")
         if name == "w-cut":
