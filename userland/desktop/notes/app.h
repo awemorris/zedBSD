@@ -46,6 +46,9 @@
 /* How many touch inputs wait for the main loop at most. */
 #define NOTES_TOUCH_EVENTS	256U
 
+/* How many wheel's and touch pad's inputs wait for the main loop at most. */
+#define NOTES_AXES		32U
+
 /*
  * What a press changed of the tools (notes_ui_tools_press()): a tool was
  * chosen (logged), the strip of drawing tools opened, closed.
@@ -296,6 +299,10 @@ struct notes_window {
 	/* The touch inputs not yet taken by the main loop, oldest first (a full queue drops the newest). */
 	struct notes_touch_event touches[NOTES_TOUCH_EVENTS];
 	unsigned touch_count;
+
+	/* The wheel's and the touch pad's inputs not yet taken by the main loop, oldest first. */
+	struct kl_window_event axes[NOTES_AXES];
+	unsigned axis_count;
 
 	/* Whether the window shows the menus (menu.c; not without the System Menu). */
 	int menu_shown;

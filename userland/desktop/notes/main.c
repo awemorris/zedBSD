@@ -285,6 +285,9 @@ struct notes_app {
 	struct notes_view logged_view;
 	int drawn_zooming;
 
+	/* Whether the page was zoomed past the whole when last looked at (the menu's Zoom Out and Whole Page follow it). */
+	int zoomed;
+
 	/*
 	 * Writing with a finger: whether it is on (the toolbar's Finger), and
 	 * whether the contact under way is a writing finger's (its later
@@ -571,6 +574,7 @@ static void app_input(struct notes_app *app, const struct notes_input *input);
 static void app_context(struct notes_app *app);
 static int app_context_choose(struct notes_app *app, float page_x, float page_y);
 static void app_touch(struct notes_app *app);
+static void app_axes(struct notes_app *app);
 static void app_finger(struct notes_app *app);
 static void app_abort_contact(struct notes_app *app);
 static void app_hover(struct notes_app *app, const struct notes_input *input);
@@ -929,6 +933,9 @@ main(
 		for (index = 0; index < app.window.touch_count; index++)
 			notes_touch_event(&app.touch, &app.window.touches[index]);
 		app.window.touch_count = 0;
+
+		/* The wheel and the touch pad on the page. */
+		app_axes(&app);
 		app_touch(&app);
 
 		/* The keyboard came back: Open Recent follows another program's change of the list. */
@@ -2467,6 +2474,7 @@ app_touch(
 	float scale;
 	int toolbar;
 	int taken;
+	int zoomed;
 
 	/* A writing finger's line. */
 	app_finger(app);
@@ -2500,6 +2508,16 @@ app_touch(
 	/* The fingers' time moves on. */
 	app->touch_due = notes_touch_tick(&app->touch, notes_touch_clock());
 
+	/* A page newly zoomed or whole again changes what the menu offers. */
+	zoomed = 0;
+	if (app->touch.zoom > 1.001f)
+		zoomed = 1;
+	if (zoomed != app->zoomed) {
+		app->zoomed = zoomed;
+		app->toolbar_dirty = 1;
+		app->redraw = 1;
+	}
+
 	/*
 	 * A place other than the one last drawn (by the tick, or by a gesture
 	 * of the events before it, such as a double tap), or the start or end
@@ -2511,6 +2529,42 @@ app_touch(
 	    scale != app->view.scale ||
 	    app->touch.zooming != app->drawn_zooming)
 		app->redraw = 1;
+}
+
+/*
+ * Gives the wheel's and the touch pad's inputs to the page (with Control they
+ * zoom); while something is drawn or dragged, or the strip of drawing tools is
+ * open, they are dropped.
+ */
+static void
+app_axes(
+	struct notes_app *app)
+{
+	const struct kl_window_event *event;
+	unsigned index;
+	int zoom;
+
+	/* Each in turn, while the page is free. */
+	for (index = 0; index < app->window.axis_count; index++) {
+		if (app->contact != MAIN_CONTACT_NONE || app->draws_open)
+			break;
+		event = &app->window.axes[index];
+
+		/* The touch pad's fingers lifted. */
+		if (event->kind == KL_WINDOW_AXIS_STOP) {
+			notes_touch_axis_stop(&app->touch, event);
+			continue;
+		}
+
+		/* A scroll, or a zoom with Control. */
+		zoom = 0;
+		if ((event->modifiers & KL_MOD_CTRL) != 0U)
+			zoom = 1;
+		(void)notes_touch_axis(&app->touch, event, zoom);
+	}
+
+	/* All taken. */
+	app->window.axis_count = 0U;
 }
 
 /* Adds a sample to the stroke being drawn, or erases at it. */
