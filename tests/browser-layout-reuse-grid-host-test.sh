@@ -29,6 +29,16 @@ console.log('FZ done');
 </script>
 HTML
 
+# The items, each a flex container, are not laid out again as one changes: they are laid out a few times each, not ten times more.
+sed 's/<style>/<style>li{display:flex}/' "$work/list.html" > "$work/rows.html"
+laid=$(BROWSER_LAYOUT_MEMO_VERIFY=0 BROWSER_LAYOUT_PAR_PROFILE=1 timeout 60 "$browser" --run --settle-ms=50 "$work/rows.html" 2>&1 | grep -c '^layout-profile: flex')
+if [ "$laid" -ge 100 ] && [ "$laid" -le 1000 ]; then
+	echo "ok: rows (laid out $laid times)"
+else
+	echo "FAIL: rows (laid out $laid times)"
+	failures=$((failures + 1))
+fi
+
 # The random page, with SEED for the number its script draws its boxes and changes from.
 cat > "$work/page.in" <<'HTML'
 <!DOCTYPE html><meta charset=utf-8><style>
