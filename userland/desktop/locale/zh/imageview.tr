@@ -41,6 +41,7 @@ msg	{1} — Image Viewer	{1} — 图像查看器
 msg	The file chooser could not be shown.	无法显示文件选择器。
 msg	Moved to the Trash	已移到废纸篓
 msg	The image could not be moved to the Trash.	无法将图像移到废纸篓。
+msg	Already in the Trash	已在废纸篓中
 msg	The application could not be started.	无法启动应用程序。
 msg	There is another file with that name.	已有同名的其他文件。
 msg	The image is no longer in the Trash.	该图像已不在废纸篓中。
