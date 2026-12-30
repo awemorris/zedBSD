@@ -2925,6 +2925,8 @@ void css_prepared_destroy(struct css_prepared *prepared);
 
 /* The selector lists of scripts (parser.c, cascade.c). */
 int css_query_parse(struct vm_heap *heap, const uint16_t *units, size_t length, struct css_query **query);
+/* The same, of a document in quirks mode when quirks is nonzero: its class and id names are folded. */
+int css_query_parse_quirks(struct vm_heap *heap, const uint16_t *units, size_t length, int quirks, struct css_query **query);
 void css_query_destroy(struct css_query *query);
 /* The states of the user's doings (DOM_USER_*) a list asks (index.c). */
 unsigned css_query_user_states(const struct css_query *query);
@@ -3926,7 +3928,7 @@ unsigned css_touch_action_allowed(unsigned specified);
 void css_engine_query_begin(struct css_engine *engine);
 void css_engine_query_reuse(struct css_engine *engine);
 void css_engine_query_scope(struct css_engine *engine, struct dom_element *element);
-int css_engine_query_parse(struct css_engine *engine, const struct vm_string *text, uint32_t context_flags, const struct css_query **query, int *cached);
+int css_engine_query_parse(struct css_engine *engine, const struct vm_string *text, uint32_t context_flags, int quirks, const struct css_query **query, int *cached);
 unsigned css_engine_query_user_states(const struct css_query *query);
 int css_engine_query_matches(struct css_engine *engine, struct dom_element *element, const struct css_query *query);
 struct dom_node *css_engine_query_first(struct css_engine *engine, struct dom_node *root, const struct css_query *query);

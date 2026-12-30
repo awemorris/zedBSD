@@ -1773,6 +1773,7 @@ static int cascade_names_exact(const struct dom_element *element);
 static int cascade_name_folded(const struct vm_string *local_name, const struct vm_string *name);
 static int cascade_attribute_folded(const struct dom_element *element, const struct css_simple *simple);
 static int cascade_attribute_any(const struct dom_element *element, const struct css_simple *simple);
+static struct vm_string *cascade_name_value(struct css_engine *engine, const struct dom_element *element, const struct vm_string *value);
 static int cascade_class_atoms(struct css_engine *engine, struct vm_string *classes, struct vm_string *const **atoms, size_t *count);
 static int cascade_class_grow(struct css_engine *engine);
 static struct cascade_classes *cascade_class_slot(struct css_engine *engine, struct vm_string *classes);
@@ -6041,11 +6042,17 @@ css_engine_prepare_element(
 {
 	struct vm_string *const *atoms;
 	const struct dom_attribute *attribute;
+	struct vm_string *value;
 	size_t count;
 	int error;
 
 	/* Only the thread that uses the engine makes entries, and never while the engine is shared. */
 	assert(engine->lanes_lock == NULL);
+
+	/* A quirks-mode id's folded atom, which the threads only look up. */
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
+	if (attribute != NULL)
+		(void)cascade_name_value(engine, element, attribute->value);
 
 	/* An element without a class attribute has no entry to make. */
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
@@ -6055,7 +6062,8 @@ css_engine_prepare_element(
 	/* The table's entry of the attribute's value. */
 	atoms = NULL;
 	count = 0;
-	error = cascade_class_atoms(engine, attribute->value, &atoms, &count);
+	value = cascade_name_value(engine, element, attribute->value);
+	error = cascade_class_atoms(engine, value, &atoms, &count);
 	if (error != 0)
 		return error;
 
@@ -9276,7 +9284,8 @@ css_engine_query_scope(
  * Looks up or parses a script's selector list in the engine's 64-entry cache.
  *
  * The cache key includes the selector characters and context_flags so queries
- * inside shadow trees and across quirks modes never share entries.  On success,
+ * inside shadow trees and across quirks modes never share entries; quirks says
+ * the list is of a document in quirks mode (its names are folded).  On success,
  * *query borrows the cached list (owned by the engine until eviction or engine
  * destruction) and *cached is 1 on a hit or 0 on a fresh parse.  Invalid
  * selectors return EINVAL without entering the cache.
@@ -9286,6 +9295,7 @@ css_engine_query_parse(
 	struct css_engine *engine,
 	const struct vm_string *text,
 	uint32_t context_flags,
+	int quirks,
 	const struct css_query **query,
 	int *cached)
 {
@@ -9391,7 +9401,7 @@ css_engine_query_parse(
 
 	/* Parses the selector list using the engine's heap for atoms. */
 	parsed = NULL;
-	error = css_query_parse(engine->heap, parse_units, length, &parsed);
+	error = css_query_parse_quirks(engine->heap, parse_units, length, quirks, &parsed);
 	if (use_heap_units)
 		wb_units_release(&units);
 
@@ -13653,6 +13663,7 @@ cascade_element_keys(
 {
 	struct dom_attribute *attribute;
 	struct vm_string *const *atoms;
+	struct vm_string *value;
 	size_t count;
 	size_t position;
 	int error;
@@ -13669,7 +13680,8 @@ cascade_element_keys(
 		return 0;
 
 	/* The class attribute's words that some sheet named (their atoms, kept by the engine). */
-	error = cascade_class_atoms(engine, attribute->value, &atoms, &count);
+	value = cascade_name_value(engine, element, attribute->value);
+	error = cascade_class_atoms(engine, value, &atoms, &count);
 	if (error != 0)
 		return error;
 
@@ -13698,6 +13710,7 @@ cascade_name_atoms(
 	struct vm_string **type)
 {
 	struct dom_attribute *attribute;
+	struct vm_string *value;
 	size_t position;
 	uint16_t unit;
 	int error;
@@ -13706,9 +13719,10 @@ cascade_name_atoms(
 	*id = NULL;
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
 	if (attribute != NULL) {
+		value = cascade_name_value(engine, element, attribute->value);
 		wb_units_clear(&engine->work.word);
-		for (position = 0; position < attribute->value->length; position++) {
-			unit = vm_string_at(attribute->value, position);
+		for (position = 0; position < value->length; position++) {
+			unit = vm_string_at(value, position);
 			error = wb_units_append(&engine->work.word, &unit, 1);
 			if (error != 0)
 				return ENOMEM;
@@ -13840,6 +13854,7 @@ cascade_filter_push(
 	struct cascade_ancestor ancestor;
 	struct dom_attribute *attribute;
 	struct vm_string *const *atoms;
+	struct vm_string *value;
 	struct vm_string *id;
 	struct vm_string *type;
 	size_t count;
@@ -13863,7 +13878,8 @@ cascade_filter_push(
 	/* The classes some sheet names. */
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
 	if (error == 0 && attribute != NULL) {
-		error = cascade_class_atoms(engine, attribute->value, &atoms, &count);
+		value = cascade_name_value(engine, element, attribute->value);
+		error = cascade_class_atoms(engine, value, &atoms, &count);
 		for (position = 0; error == 0 && position < count; position++)
 			error = cascade_filter_add(engine, atoms[position]);
 	}
@@ -19293,6 +19309,7 @@ cascade_query_fast_matches(
 	const struct dom_attribute *attribute;
 	struct vm_string *const *atoms;
 	struct vm_string *target;
+	struct vm_string *value;
 	size_t count;
 	size_t position;
 	int error;
@@ -19308,7 +19325,8 @@ cascade_query_fast_matches(
 			return 0;
 
 		/* Compares the element's id value against the selector atom. */
-		matched = vm_string_equal(attribute->value, fast->name);
+		value = cascade_name_value(engine, element, attribute->value);
+		matched = vm_string_equal(value, fast->name);
 		return matched;
 	case CSS_QUERY_FAST_CLASS:
 		attribute = cascade_query_find_attr(element, engine->atom_class);
@@ -19316,9 +19334,10 @@ cascade_query_fast_matches(
 			return 0;
 
 		/* Splits class words into atoms, falling back to character scanning on allocation failure. */
-		error = cascade_class_atoms(engine, attribute->value, &atoms, &count);
+		value = cascade_name_value(engine, element, attribute->value);
+		error = cascade_class_atoms(engine, value, &atoms, &count);
 		if (error != 0) {
-			matched = cascade_has_class(attribute->value, fast->name);
+			matched = cascade_has_class(value, fast->name);
 			return matched;
 		}
 
@@ -19388,6 +19407,7 @@ cascade_simple_matches(
 {
 	struct dom_attribute *attribute;
 	struct vm_string *const *atoms;
+	struct vm_string *value;
 	size_t count;
 	size_t position;
 	int matches;
@@ -19423,16 +19443,18 @@ cascade_simple_matches(
 		attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
 		if (attribute == NULL)
 			return 0;
-		return vm_string_equal(attribute->value, simple->name);
+		value = cascade_name_value(engine, element, attribute->value);
+		return vm_string_equal(value, simple->name);
 	case CSS_SIMPLE_CLASS:
 		attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
 		if (attribute == NULL)
 			return 0;
 
 		/* The attribute's words as atoms (a failure to keep them falls back to comparing characters). */
-		error = cascade_class_atoms(engine, attribute->value, &atoms, &count);
+		value = cascade_name_value(engine, element, attribute->value);
+		error = cascade_class_atoms(engine, value, &atoms, &count);
 		if (error != 0)
-			return cascade_has_class(attribute->value, simple->name);
+			return cascade_has_class(value, simple->name);
 
 		/* The selector's name is an atom: one of the words' atoms is it, or none is. */
 		for (position = 0; position < count; position++) {
@@ -20595,6 +20617,70 @@ cascade_attribute_matches(
 
 	/* No place matched. */
 	return 0;
+}
+
+/*
+ * Gives the value an element's class or id is compared by: the attribute's, or in a quirks-mode document that with ASCII upper
+ * case folded, as an atom of the engine's heap.  A value with no upper case is given back as it is.  Threads that share the
+ * engine only look the atom up (css_engine_prepare_element made it beforehand), and give the style up without it.
+ */
+static struct vm_string *
+cascade_name_value(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	const struct vm_string *value)
+{
+	struct vm_string *atom;
+	uint16_t narrow[128];
+	uint16_t *units;
+	uint16_t *held;
+	size_t index;
+	size_t length;
+	uint16_t unit;
+	int upper;
+
+	/* Names are compared with case outside quirks mode, and a value with no upper case folds to itself. */
+	if (element->node.document == NULL || element->node.document->quirks != DOM_QUIRKS)
+		return (struct vm_string *)value;
+	length = value->length;
+	upper = 0;
+	for (index = 0; index < length && !upper; index++) {
+		unit = vm_string_at(value, index);
+		upper = unit >= 'A' && unit <= 'Z';
+	}
+	if (!upper)
+		return (struct vm_string *)value;
+
+	/* The folded characters (the value as it is when there is no memory for them). */
+	held = NULL;
+	units = narrow;
+	if (length > sizeof(narrow) / sizeof(narrow[0])) {
+		held = malloc(length * sizeof(*held));
+		if (held == NULL)
+			return (struct vm_string *)value;
+		units = held;
+	}
+	for (index = 0; index < length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + 0x20U);
+		units[index] = unit;
+	}
+
+	/* Their atom, made on the thread that uses the engine alone and only looked up while threads share it. */
+	if (engine->lanes_lock != NULL) {
+		atom = css_atom_find_units(engine->heap, units, length);
+		if (atom == NULL)
+			cascade_stop(engine, CSS_STOP_READONLY);
+	} else {
+		atom = css_atom_from_units(engine->heap, units, length);
+	}
+	free(held);
+
+	/* Reports the folded atom, or the value as it is when there is none. */
+	if (atom == NULL)
+		return (struct vm_string *)value;
+	return atom;
 }
 
 /*
@@ -22870,6 +22956,7 @@ cascade_has_element(
 	size_t *unresolved)
 {
 	const struct dom_attribute *attribute;
+	struct vm_string *value;
 	size_t index;
 	size_t start;
 	size_t end;
@@ -22882,11 +22969,12 @@ cascade_has_element(
 	/* The classes, word by word. */
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
 	if (attribute != NULL && (engine->has_kinds & (1U << CSS_HAS_CLASS)) != 0U) {
+		value = cascade_name_value(engine, element, attribute->value);
 		start = 0;
 
 		/* Walks the words of the class attribute. */
-		while (start < attribute->value->length) {
-			unit = vm_string_at(attribute->value, start);
+		while (start < value->length) {
+			unit = vm_string_at(value, start);
 			if (cascade_has_space(unit)) {
 				start++;
 				continue;
@@ -22894,17 +22982,19 @@ cascade_has_element(
 			end = start;
 
 			/* Finds where the word ends. */
-			while (end < attribute->value->length && !cascade_has_space(vm_string_at(attribute->value, end)))
+			while (end < value->length && !cascade_has_space(vm_string_at(value, end)))
 				end++;
-			cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_CLASS, attribute->value, start, end - start), hit, unresolved);
+			cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_CLASS, value, start, end - start), hit, unresolved);
 			start = end;
 		}
 	}
 
 	/* The id. */
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
-	if (attribute != NULL)
-		cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ID, attribute->value, 0, attribute->value->length), hit, unresolved);
+	if (attribute != NULL) {
+		value = cascade_name_value(engine, element, attribute->value);
+		cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ID, value, 0, value->length), hit, unresolved);
+	}
 
 	/* The attributes by their local names (in any namespace, as a selector with *| looks for them). */
 	if ((engine->has_kinds & (1U << CSS_HAS_ATTRIBUTE)) != 0U) {
@@ -23069,6 +23159,7 @@ cascade_has_anchor_may_match(
 {
 	const struct css_simple *simple;
 	const struct dom_attribute *attribute;
+	struct vm_string *value;
 	size_t index;
 	int same;
 
@@ -23087,12 +23178,18 @@ cascade_has_anchor_may_match(
 			break;
 		case CSS_SIMPLE_ID:
 			attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
-			if (attribute == NULL || !vm_string_equal(attribute->value, simple->name))
+			if (attribute == NULL)
+				return 0;
+			value = cascade_name_value(engine, element, attribute->value);
+			if (!vm_string_equal(value, simple->name))
 				return 0;
 			break;
 		case CSS_SIMPLE_CLASS:
 			attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
-			if (attribute == NULL || !cascade_has_class(attribute->value, simple->name))
+			if (attribute == NULL)
+				return 0;
+			value = cascade_name_value(engine, element, attribute->value);
+			if (!cascade_has_class(value, simple->name))
 				return 0;
 			break;
 		case CSS_SIMPLE_ATTRIBUTE:
@@ -23377,6 +23474,8 @@ cascade_has_invalidate(
 	struct cascade_has_change change;
 	const struct css_has_entry *entry;
 	const struct dom_attribute *record;
+	const struct vm_string *before;
+	const struct vm_string *after;
 	unsigned changing;
 	unsigned bits;
 	size_t budget;
@@ -23407,9 +23506,15 @@ cascade_has_invalidate(
 		new_count = 0;
 		old_count = 0;
 		change.words_unknown = old_value == NULL;
-		if (!change.words_unknown && cascade_has_split(old_value, old_words, &old_count) != 0)
+		before = NULL;
+		after = NULL;
+		if (old_value != NULL)
+			before = cascade_name_value(engine, element, old_value);
+		if (record != NULL)
+			after = cascade_name_value(engine, element, record->value);
+		if (!change.words_unknown && cascade_has_split(before, old_words, &old_count) != 0)
 			change.words_unknown = 1;
-		if (!change.words_unknown && record != NULL && cascade_has_split(record->value, new_words, &new_count) != 0)
+		if (!change.words_unknown && after != NULL && cascade_has_split(after, new_words, &new_count) != 0)
 			change.words_unknown = 1;
 
 		/* Finds the words only the old class has, and those only the new one has. */
@@ -23423,9 +23528,13 @@ cascade_has_invalidate(
 	if (kind == DOM_CHANGE_ATTRIBUTE && attribute != NULL && vm_string_equal_ascii(attribute, "id")) {
 		change.is_id = 1;
 		change.id_unknown = old_value == NULL;
-		change.old_id = old_value == dom_attribute_absent ? NULL : old_value;
+		change.old_id = NULL;
+		if (old_value != NULL && old_value != dom_attribute_absent)
+			change.old_id = cascade_name_value(engine, element, old_value);
 		record = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
-		change.new_id = record != NULL ? record->value : NULL;
+		change.new_id = NULL;
+		if (record != NULL)
+			change.new_id = cascade_name_value(engine, element, record->value);
 	}
 
 	/* The child that came in or went out of the element: known when it is the element's own now, or has no parent. */
@@ -24136,6 +24245,7 @@ cascade_share_begin(
 	struct vm_string *const *atoms;
 	struct vm_string *id;
 	struct vm_string *type;
+	struct vm_string *value;
 	uint64_t hash;
 	size_t room;
 	size_t declaration_count;
@@ -24249,7 +24359,8 @@ cascade_share_begin(
 	atoms = NULL;
 	classes = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
 	if (ok && classes != NULL) {
-		error = cascade_class_atoms(engine, classes->value, &atoms, &count);
+		value = cascade_name_value(engine, element, classes->value);
+		error = cascade_class_atoms(engine, value, &atoms, &count);
 		if (error != 0 || count > CASCADE_SHARE_CLASSES)
 			ok = 0;
 	}
@@ -37619,6 +37730,7 @@ cascade_name_may_match(
 	const struct css_simple *simple;
 	const struct css_selector *argument;
 	const struct dom_attribute *attribute;
+	struct vm_string *value;
 	size_t index;
 	size_t at;
 	size_t k;
@@ -37653,7 +37765,8 @@ cascade_name_may_match(
 			attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
 			if (attribute == NULL)
 				return 0;
-			if (!vm_string_equal(attribute->value, simple->name))
+			value = cascade_name_value(engine, element, attribute->value);
+			if (!vm_string_equal(value, simple->name))
 				return 0;
 			break;
 		case CSS_SIMPLE_CLASS:
@@ -37662,7 +37775,8 @@ cascade_name_may_match(
 				attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
 				if (attribute == NULL)
 					return 0;
-				if (!cascade_has_class(attribute->value, simple->name))
+				value = cascade_name_value(engine, element, attribute->value);
+				if (!cascade_has_class(value, simple->name))
 					return 0;
 				break;
 			}
@@ -37686,7 +37800,8 @@ cascade_name_may_match(
 			attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
 			if (attribute == NULL)
 				return 0;
-			if (!cascade_has_class(attribute->value, simple->name))
+			value = cascade_name_value(engine, element, attribute->value);
+			if (!cascade_has_class(value, simple->name))
 				return 0;
 			break;
 		case CSS_SIMPLE_ATTRIBUTE:
@@ -37767,6 +37882,8 @@ cascade_name_scope(
 	struct cascade_has_word new_words[CASCADE_HAS_WORDS];
 	struct cascade_has_word changed[2U * CASCADE_HAS_WORDS];
 	const struct dom_attribute *record;
+	const struct vm_string *before_value;
+	const struct vm_string *after_value;
 	const struct cascade_sheet *entry;
 	const struct css_name_test *test;
 	const struct css_index_bucket *bucket;
@@ -37804,28 +37921,34 @@ cascade_name_scope(
 	old_count = 0;
 	new_count = 0;
 
+	/* The values are compared as selectors compare them (folded in quirks mode). */
+	before_value = NULL;
+	after_value = NULL;
+	if (old_value != dom_attribute_absent)
+		before_value = cascade_name_value(engine, element, old_value);
+	if (record != NULL)
+		after_value = cascade_name_value(engine, element, record->value);
+
 	/* The words of the class before and after (too many to tell apart: not told so). */
 	if (is_class) {
-		if (cascade_has_split(old_value, old_words, &old_count) != 0)
+		if (before_value != NULL && cascade_has_split(before_value, old_words, &old_count) != 0)
 			return 1;
-		if (record != NULL) {
-			if (cascade_has_split(record->value, new_words, &new_count) != 0)
-				return 1;
-		}
+		if (after_value != NULL && cascade_has_split(after_value, new_words, &new_count) != 0)
+			return 1;
 	} else {
 		/* The id before, as one word (none: it had none). */
-		if (old_value != dom_attribute_absent) {
-			old_words[0].string = old_value;
+		if (before_value != NULL) {
+			old_words[0].string = before_value;
 			old_words[0].start = 0;
-			old_words[0].length = (uint32_t)old_value->length;
+			old_words[0].length = (uint32_t)before_value->length;
 			old_count = 1;
 		}
 
 		/* The id after, as one word (none: it has none). */
-		if (record != NULL) {
-			new_words[0].string = record->value;
+		if (after_value != NULL) {
+			new_words[0].string = after_value;
 			new_words[0].start = 0;
-			new_words[0].length = (uint32_t)record->value->length;
+			new_words[0].length = (uint32_t)after_value->length;
 			new_count = 1;
 		}
 	}
