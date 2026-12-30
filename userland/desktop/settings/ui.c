@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /*
@@ -292,6 +293,7 @@ se_ui_tick(
 	uint64_t now)
 {
 	uint64_t minute;
+	time_t wall;
 
 	/* A touch pad's scrolling that flies on moves. */
 	ui_kinetic_step(app, now);
@@ -301,6 +303,14 @@ se_ui_tick(
 
 	/* The Cloud page's words that a request failed, gone after their time. */
 	se_cloud_tick(app, now);
+
+	/* A new minute of the day, or a clock that was set: Date & Time shows it. */
+	wall = time(NULL) / 60;
+	if (wall != app->wall_minute) {
+		app->wall_minute = wall;
+		if (app->page == SE_PAGE_DATE_TIME)
+			app->dirty = 1;
+	}
 
 	/* The minute now, and the time for whatever is drawn. */
 	minute = now / 60000U;
@@ -317,7 +327,7 @@ se_ui_tick(
 /*
  * Reports how long the main loop may sleep for the interface's time, in
  * milliseconds: until the next minute while About shows the time since
- * the machine started, until the Cloud page's words that a request failed
+ * the machine started or Date & Time the time of day, until the Cloud page's words that a request failed
  * go, else -1 (nothing of the interface is due).
  */
 int
@@ -326,7 +336,14 @@ se_ui_wait(
 	uint64_t now)
 {
 	uint64_t into_minute;
+	time_t second;
 	int cloud;
+
+	/* The rest of the day's minute, when Date & Time is drawn again. */
+	if (app->page == SE_PAGE_DATE_TIME) {
+		second = time(NULL) % 60;
+		return (int)(60 - second) * 1000;
+	}
 
 	/* Only About shows the time; the Cloud page has words that go. */
 	if (app->page != SE_PAGE_ABOUT) {

@@ -37,6 +37,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <time.h>
 
 struct kl_online_answer;
 
@@ -1942,6 +1943,9 @@ struct se_app {
 
 	/* The minute of the clock last drawn (About shows how long the machine has run). */
 	uint64_t minute;
+
+	/* The minute of the time of day the Date & Time page last showed, in minutes since the epoch. */
+	time_t wall_minute;
 
 	/* What the window is asked to do (SE_REQUEST_*), taken by the main loop. */
 	unsigned request;
