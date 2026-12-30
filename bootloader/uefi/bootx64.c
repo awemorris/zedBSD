@@ -39,6 +39,9 @@
 #include "menu-keys.h"
 #include "menu-wait.h"
 #include "screen.h"
+#include "partitions.h"
+#include "menu-run.h"
+#include "bootloader/common/boot-menu-draw.h"
 #include "bootloader/common/boot-override.h"
 #include "bootloader/include/amd64-handoff.h"
 #include "bootloader/include/amd64-kernel-image.h"
@@ -284,6 +287,15 @@ static struct zbl_ufs_work root_work __attribute__((aligned(4096)));
 
 /* The root partition, opened when zedbsd.cfg first needs a file on it. */
 static struct root_volume root_partition;
+
+/*
+ * The boot menu, what it lists and what it runs on; they are too large for
+ * the stack, and the menu's result points into the menu.
+ */
+static struct zbl_menu boot_menu;
+static struct zbl_boot_list boot_menu_list;
+static struct zbl_uefi_partitions boot_partitions;
+static struct zbl_menu_machine boot_machine;
 
 /* The buffer GetInfo fills with a file's information. */
 static uint8_t file_info_buffer[FILE_INFO_BUFFER] __attribute__((aligned(8)));
