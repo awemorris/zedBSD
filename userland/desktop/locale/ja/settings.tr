@@ -1606,7 +1606,7 @@ msg	Analyze counts how much each folder takes.	「解析」で各フォルダの
 # userland/desktop/settings/page-storage.c:293
 msg	Trash	ゴミ箱
 # userland/desktop/settings/page-storage.c:293
-msg	What Files moved to the Trash.	Files でゴミ箱へ移動した項目。
+msg	What Files moved to the Trash.	「ファイル」でゴミ箱へ移動した項目。
 # userland/desktop/settings/page-storage.c:307
 msg	Counting...	集計中...
 # userland/desktop/settings/page-storage.c:309, userland/desktop/settings/storage.c:165
@@ -1792,7 +1792,7 @@ msg	Skip	スキップ
 # userland/desktop/settings/welcome.c:277
 msg	Start using {1}	{1} を使い始める
 # userland/desktop/settings/welcome.c:446
-msg	Files could not be opened. Open it from App Home.	Files を開けませんでした。App Home から開いてください。
+msg	Files could not be opened. Open it from App Home.	「ファイル」を開けませんでした。App Home から開いてください。
 # userland/desktop/settings/welcome.c:460
 msg	The installer could not be started. Open it from App Home.	インストーラを起動できませんでした。App Home から開いてください。
 # userland/desktop/settings/welcome.c:621
@@ -1823,3 +1823,26 @@ msg	This desktop cannot change the wired settings.	このデスクトップで�
 msg	Another network change is under way. Try again in a moment.	別のネットワーク変更が進行中です。しばらくしてからやり直してください。
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	設定を適用できませんでした。
+msg	This page is coming in a later version of {1}.	このページは {1} の今後のバージョンで使えるようになります。
+msg	{1} d {2} h {3} min	{1} 日 {2} 時間 {3} 分
+msg	{1} h {2} min	{1} 時間 {2} 分
+msg	{1} min	{1} 分
+msg	{1} GB ({2} GB free)	{1} GB（空き {2} GB）
+msg	The PIN and the security keys you sign in with.	サインインに使う PIN とセキュリティキーです。
+msg	The device is paired.	デバイスをペアリングしました。
+msg	The phone is paired.	電話をペアリングしました。
+msg	The device is removed.	デバイスを削除しました。
+msg	The device is connected.	デバイスに接続しました。
+msg	The device is disconnected.	デバイスを切断しました。
+msg	Bluetooth is busy. Try again in a moment.	Bluetooth は処理中です。しばらくしてからやり直してください。
+msg	The device did not answer.	デバイスが応答しませんでした。
+msg	The pairing was refused.	ペアリングが拒否されました。
+msg	Bluetooth is off or not available.	Bluetooth がオフか、使えません。
+msg	This account may not change Bluetooth.	このアカウントでは Bluetooth を変更できません。
+msg	The device did not take the pairing. Try again, and confirm on both.	デバイスがペアリングを受け付けませんでした。やり直して、両方で確認してください。
+msg	The device did not answer in time.	デバイスが時間内に応答しませんでした。
+msg	That device is not known.	そのデバイスは登録されていません。
+msg	The device refused the connection.	デバイスが接続を拒否しました。
+msg	This computer cannot connect to this kind of device.	このコンピュータは、この種類のデバイスに接続できません。
+msg	The device did not answer. Check that it is on and nearby.	デバイスが応答しませんでした。電源が入っていて近くにあるか確認してください。
+msg	The device could not be connected.	デバイスに接続できませんでした。

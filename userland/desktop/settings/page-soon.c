@@ -12,8 +12,6 @@
 
 #include "settings.h"
 
-#include "include/kern/os-name.h"
-
 #include <string.h>
 
 /* The card's height, the picture's size, and the texts' sizes. */
@@ -21,9 +19,6 @@
 #define SOON_GLYPH		56.0f
 #define SOON_TEXT_NAME		20U
 #define SOON_TEXT_LINE		14U
-
-/* The line every such page shows. */
-#define SOON_MESSAGE		"This page is coming in a later version of " ZEDBSD_OS_NAME "."
 
 /*
  * Draws the card of a page that is not ready from a top edge; returns the
@@ -37,7 +32,9 @@ se_soon_draw(
 	int top,
 	int width)
 {
+	char message[SE_SUMMARY_TEXT];
 	const struct se_page *page;
+	const char *text;
 	struct kl_text_line name;
 	struct kl_text_line line;
 	int centre;
@@ -57,14 +54,16 @@ se_soon_draw(
 	/* The name under it, centred. */
 	kl_text_metrics(app->text, SOON_TEXT_NAME, &name);
 	baseline = glyph_top + (int)SOON_GLYPH + 18 + name.ascent;
-	text_width = kl_text_width(app->text, page->name, strlen(page->name), SOON_TEXT_NAME, 1);
-	(void)kl_text_draw(app->text, canvas, centre - text_width / 2, baseline, page->name, strlen(page->name), SOON_TEXT_NAME, 1, SE_COLOR_TEXT);
+	text = kl_tr(page->name);
+	text_width = kl_text_width(app->text, text, strlen(text), SOON_TEXT_NAME, 1);
+	(void)kl_text_draw(app->text, canvas, centre - text_width / 2, baseline, text, strlen(text), SOON_TEXT_NAME, 1, SE_COLOR_TEXT);
 
 	/* The line under that, centred. */
 	kl_text_metrics(app->text, SOON_TEXT_LINE, &line);
 	baseline += name.descent + 8 + line.ascent;
-	text_width = kl_text_width(app->text, SOON_MESSAGE, strlen(SOON_MESSAGE), SOON_TEXT_LINE, 0);
-	(void)kl_text_draw(app->text, canvas, centre - text_width / 2, baseline, SOON_MESSAGE, strlen(SOON_MESSAGE), SOON_TEXT_LINE, 0, SE_COLOR_TEXT_SECONDARY);
+	text = se_named(message, sizeof(message), kl_tr("This page is coming in a later version of {1}."));
+	text_width = kl_text_width(app->text, text, strlen(text), SOON_TEXT_LINE, 0);
+	(void)kl_text_draw(app->text, canvas, centre - text_width / 2, baseline, text, strlen(text), SOON_TEXT_LINE, 0, SE_COLOR_TEXT_SECONDARY);
 
 	/* The edge below the card. */
 	return top + SOON_HEIGHT;

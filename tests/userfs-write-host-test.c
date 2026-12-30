@@ -101,6 +101,8 @@ struct tree_node {
 	uint32_t mode;
 	uint64_t size;
 	int64_t mtime;
+	int64_t ctime;
+	uint32_t ctime_nsec;
 	unsigned backing;
 };
 
@@ -693,6 +695,8 @@ fill_attr(
 	attr->blocks = (node->size + 511U) / 512U;
 	attr->nlink = 1U;
 	attr->mtime = node->mtime;
+	attr->ctime = node->ctime;
+	attr->ctime_nsec = node->ctime_nsec;
 }
 
 static void
@@ -845,11 +849,13 @@ daemon_auto(
 	unsigned i;
 
 	if (taken->request.kind == USERFS_RELEASE) {
-		/* A modified file's size and time are the daemon's new ones. */
+		/* A modified file's size and times are the daemon's new ones. */
 		node = tree_by_id(taken->request.node);
 		if (node != NULL && (taken->request.flags & USERFS_RELEASE_MODIFIED) != 0U) {
 			node->size = taken->request.attr.size;
 			node->mtime = taken->request.attr.mtime;
+			node->ctime = taken->request.attr.ctime;
+			node->ctime_nsec = taken->request.attr.ctime_nsec;
 		}
 		CHECK(daemon->release_count < RELEASE_MAX);
 		if (daemon->release_count < RELEASE_MAX) {
@@ -1829,7 +1835,7 @@ test_first_write(void)
 	check_backing();
 
 	/* The next write asks for nothing. */
-	userfs_stub_realtime_set(6000, 0);
+	userfs_stub_realtime_set(6000, 777);
 	write_start(&job, file, (off_t)(2U * UNIT), data, sizeof(data));
 	CHECK_EQ(job_end(&job), 0);
 	model_write(2U * UNIT, data, sizeof(data));
@@ -1852,6 +1858,10 @@ test_first_write(void)
 	stat_path("/work/mp/a", &status);
 	CHECK_EQ(status.st_size, WFILE_SIZE);
 	CHECK_EQ(status.st_mtime, 6000);
+
+	/* The daemon answers the times its RELEASE gave, which are those of the last write. */
+	CHECK_EQ(status.st_ctime, 6000);
+	CHECK_EQ(status.st_ctim.tv_nsec, 777);
 	CHECK_EQ(g_daemon.getattrs, getattrs);
 
 	/* A new content fetches again, and a write past the end grows the file. */

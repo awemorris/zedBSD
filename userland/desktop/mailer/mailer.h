@@ -151,6 +151,10 @@ struct ml_shown {
 #define ML_ACTION_ONLINE_STATUS	21U	/* the status line of an account of the resident was pressed */
 #define ML_ACTION_REMOVE_MESSAGE	22U	/* a message of the trash of the resident deleted for good, confirmed */
 #define ML_ACTION_DROP_REFUSED	23U	/* the refused changes of the account shown discarded, confirmed */
+#define ML_ACTION_ADD_SERVICE	27U	/* the request's message is the service (KL_ONLINE_SERVICE_*) to add in Settings */
+
+/* The services whose mail the resident keeps, bits (1 << KL_ONLINE_SERVICE_*): the page of a new account offers these. */
+#define ML_ONLINE_SERVICES	((1U << KL_ONLINE_SERVICE_MICROSOFT_WORK) | (1U << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL))
 
 /* The questions the view asks over the window (ws177-p015). */
 #define ML_QUESTION_NONE	0U
@@ -168,9 +172,10 @@ struct ml_shown {
 /*
  * Something the view asks of the servers (ML_ACTION_SEND, _GET, _ARCHIVE,
  * _DELETE, _SIGN_IN, _SEEN, _CODES, _REMOVE_ACCOUNT, _TRUST, _PLACE,
- * _BODY, _REMOVE_MESSAGE, _DROP_REFUSED), for the window to carry out: the
- * action and the message it is about (-1 for none; an account's index or an
- * answer for _REMOVE_ACCOUNT and _TRUST).
+ * _BODY, _REMOVE_MESSAGE, _DROP_REFUSED, _ADD_SERVICE), for the window to
+ * carry out: the action and the message it is about (-1 for none; an
+ * account's index or an answer for _REMOVE_ACCOUNT and _TRUST, the service
+ * for _ADD_SERVICE).
  *
  * One about an account of the resident also names it (online, empty by
  * hand), the folder shown when it was asked, and the message by its key
@@ -206,7 +211,10 @@ struct ml_request {
  * An account being added or edited: whether its form shows, the account
  * edited (-1 for a new one), its fields, and whether the browser may fill
  * in sign-in codes from Mail (the desktop's setting, as the window last
- * read it).
+ * read it).  While a new one is added, choosing shows the page of the
+ * services instead of the form; choice is the row the keyboard is on (-1:
+ * none), unfocus asks the next frame to take the focus from the widgets,
+ * and asked says that Settings was opened from the page.
  *
  * The question asked over the window (ML_QUESTION_*), its title and its
  * words, and for one about an account of the resident the account, the
@@ -262,6 +270,10 @@ struct ml_view {
 	int adding;
 	int looking;		/* the resident's accounts are not yet known: no form for there being none */
 	int editing;
+	int choosing;		/* while adding: the services are shown, not the form */
+	int choice;		/* the row the keyboard is on; -1: none */
+	int unfocus;		/* the keyboard moved the choice: the widgets let go of the focus */
+	int asked;		/* Settings was opened from the page: its last line says so */
 	struct kl_field setup_name;
 	struct kl_field setup_address;
 	struct kl_field setup_password;
@@ -345,6 +357,11 @@ int ml_view_attach(struct ml_view *view, const char *name, const char *type, con
 void ml_view_attach_remove(struct ml_view *view, size_t index);
 void ml_view_attach_clear(struct ml_view *view);
 void ml_view_place(struct ml_view *view, const char *id, const char *stream);	/* shows a folder of the resident */
+void ml_view_ask_service(struct ml_view *view, unsigned service);		/* queues ML_ACTION_ADD_SERVICE */
+
+/* The page of a new account (services.c); cancel: there is an account to go back to. */
+void ml_services_draw(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int cancel, uint64_t now_us);
+int ml_services_key(struct ml_view *view, uint32_t key, int cancel, uint64_t now_us);	/* 1: taken */
 
 /* The log for the tests (main.c, and the host tests' own). */
 void ml_log(const char *format, ...);

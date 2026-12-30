@@ -144,6 +144,17 @@ on a new connection, the library checks the listening peer's effective user id
 and on a socket named by `KL_ACCOUNTD_SOCKET` the caller's own effective user
 id is accepted as well.
 
+## Opening the sign-in from another program
+
+Only Settings signs in. A program that wants the user to add an account starts
+`settings cloud add SERVICE`, where `SERVICE` is `microsoft-work`,
+`microsoft-personal`, `google` or `apple`. Settings shows its Cloud page and,
+once the list of the accounts is in, the popup that adds an account of that
+service; a Settings already running takes the request over and comes to the
+front. A popup already open is left as it is, and a service the system cannot
+add gets only the page. The program learns of the new account from the list of
+the accounts.
+
 ## Signing in
 
 Microsoft and Google accounts are signed in on the service's own page, in the

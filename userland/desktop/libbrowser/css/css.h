@@ -790,7 +790,9 @@ enum css_text_align {
 	CSS_TEXT_ALIGN_END,
 	CSS_TEXT_ALIGN_WEBKIT_LEFT,
 	CSS_TEXT_ALIGN_WEBKIT_RIGHT,
-	CSS_TEXT_ALIGN_WEBKIT_CENTER
+	CSS_TEXT_ALIGN_WEBKIT_CENTER,
+	/* The heading cell of a table (the user agent's): the centre, unless an alignment is inherited. */
+	CSS_TEXT_ALIGN_INTERNAL_CENTER
 };
 
 /* The predefined cursor selected by computed style; images are not stored here. */

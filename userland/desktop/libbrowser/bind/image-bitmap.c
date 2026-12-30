@@ -771,6 +771,7 @@ image_bitmap_render(
 	double width;
 	double height;
 	int whole;
+	int filled;
 	int status;
 
 	/* The rectangle: the whole picture, or the one given with its sides made positive. */
@@ -819,9 +820,10 @@ image_bitmap_render(
 	/* Where the pixels below are collected for when they cannot be had. */
 	window = bind_window_of(realm);
 
-	/* The whole picture as it is, at its size: its pixels held once more. */
+	/* The whole picture as it is, at its size: its pixels held once more (a bitmaprenderer's may not fill its canvas, and is drawn). */
 	whole = asked.sx == 0.0 && asked.sy == 0.0 && asked.sw == (double)source->width && asked.sh == (double)source->height;
-	if (source->pixels != NULL && whole && width == asked.sw && height == asked.sh && !asked.flip) {
+	filled = source->pixels != NULL && source->pixels->width == source->width && source->pixels->height == source->height;
+	if (filled && whole && width == asked.sw && height == asked.sh && !asked.flip) {
 		status = image_bitmap_share(window->host.canvas_reclaim, source->pixels, made);
 		if (status != 0)
 			return status;

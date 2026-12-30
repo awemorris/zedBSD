@@ -1823,3 +1823,26 @@ msg	This desktop cannot change the wired settings.	Ce bureau ne peut pas modifie
 msg	Another network change is under way. Try again in a moment.	Une autre modification réseau est en cours. Réessayez dans un instant.
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	Les paramètres n'ont pas pu être appliqués.
+msg	This page is coming in a later version of {1}.	Cette page arrivera dans une prochaine version de {1}.
+msg	{1} d {2} h {3} min	{1} j {2} h {3} min
+msg	{1} h {2} min	{1} h {2} min
+msg	{1} min	{1} min
+msg	{1} GB ({2} GB free)	{1} Go ({2} Go libres)
+msg	The PIN and the security keys you sign in with.	Le code PIN et les clés de sécurité avec lesquels vous vous connectez.
+msg	The device is paired.	L'appareil est jumelé.
+msg	The phone is paired.	Le téléphone est jumelé.
+msg	The device is removed.	L'appareil a été supprimé.
+msg	The device is connected.	L'appareil est connecté.
+msg	The device is disconnected.	L'appareil est déconnecté.
+msg	Bluetooth is busy. Try again in a moment.	Le Bluetooth est occupé. Réessayez dans un instant.
+msg	The device did not answer.	L'appareil n'a pas répondu.
+msg	The pairing was refused.	Le jumelage a été refusé.
+msg	Bluetooth is off or not available.	Le Bluetooth est désactivé ou indisponible.
+msg	This account may not change Bluetooth.	Ce compte ne peut pas modifier le Bluetooth.
+msg	The device did not take the pairing. Try again, and confirm on both.	L'appareil n'a pas accepté le jumelage. Réessayez et confirmez sur les deux.
+msg	The device did not answer in time.	L'appareil n'a pas répondu à temps.
+msg	That device is not known.	Cet appareil n'est pas connu.
+msg	The device refused the connection.	L'appareil a refusé la connexion.
+msg	This computer cannot connect to this kind of device.	Cet ordinateur ne peut pas se connecter à ce type d'appareil.
+msg	The device did not answer. Check that it is on and nearby.	L'appareil n'a pas répondu. Vérifiez qu'il est allumé et à proximité.
+msg	The device could not be connected.	Impossible de connecter l'appareil.

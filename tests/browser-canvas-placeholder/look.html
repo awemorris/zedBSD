@@ -1,0 +1,4 @@
+<!DOCTYPE html><style>body{margin:0;background:#fff}canvas{display:block}</style><canvas id=a width=60 height=40></canvas><canvas id=b width=60 height=40 style="width:120px"></canvas><canvas id=c width=30 height=30></canvas><canvas id=d width=30 height=30 style="background:#ccc"></canvas><script>
+// Each canvas is drawn through its OffscreenCanvas: a at its size, b stretched by its style, c grown by the OffscreenCanvas, d never drawn.
+const pic=(c,w,h)=>{const o=c.transferControlToOffscreen();if(w){o.width=w;o.height=h}const x=o.getContext('2d');x.fillStyle='red';x.fillRect(0,0,o.width/2,o.height);x.fillStyle='blue';x.fillRect(o.width/2,0,o.width/2,o.height/2)};
+pic(a);pic(b);pic(c,80,50);d.transferControlToOffscreen()</script>

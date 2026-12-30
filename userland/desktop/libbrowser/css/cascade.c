@@ -26353,6 +26353,13 @@ cascade_apply(
 		} else if (value->keyword == CSS_TEXT_ALIGN_WEBKIT_CENTER) {
 			style->text_align = CSS_TEXT_ALIGN_CENTER;
 			style->text_align_webkit = 1;
+		} else if (value->keyword == CSS_TEXT_ALIGN_INTERNAL_CENTER) {
+			/* An alignment the parent has is inherited; with the initial one the text is centred. */
+			style->text_align = CSS_TEXT_ALIGN_CENTER;
+			if (parent != NULL && parent->text_align != CSS_TEXT_ALIGN_START) {
+				style->text_align = parent->text_align;
+				style->text_align_webkit = parent->text_align_webkit;
+			}
 		} else {
 			style->text_align = value->keyword;
 		}

@@ -443,7 +443,7 @@ test_enotsup_sync(
 
 	/* Fallback pages still render with expected defaults. */
 	(void)se_updates_draw(&app, canvas, 20, 20, 600);
-	check(strcmp(app.updates.current, "unknown") == 0, "Updates shows unknown under ENOTSUP");
+	check(strcmp(app.updates.current, "Unknown") == 0, "Updates shows Unknown under ENOTSUP");
 	(void)se_date_time_draw(&app, canvas, 20, 20, 600);
 	check(app.zone.chosen == se_timezone_find(se_timezone_guess(app.look.ui_language)),
 	      "Date & Time shows language suggestion under ENOTSUP");
@@ -597,7 +597,7 @@ test_enodev_fallback_and_retry(
 	check(se_machine_wait(&app) == 2000, "ENODEV schedules 2000ms retry");
 
 	(void)se_updates_draw(&app, canvas, 20, 20, 600);
-	check(strcmp(app.updates.current, "unknown") == 0, "Updates shows unknown on ENODEV");
+	check(strcmp(app.updates.current, "Unknown") == 0, "Updates shows Unknown on ENODEV");
 	check(app.install_offered == 0, "install_offered stays 0 on ENODEV");
 
 	queries_before = stub_query_count;
