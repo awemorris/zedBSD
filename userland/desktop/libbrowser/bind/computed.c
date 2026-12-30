@@ -292,6 +292,7 @@ enum computed_property {
 	COMPUTED_LIGHTING_COLOR,
 	COMPUTED_STROKE_MITERLIMIT,
 	COMPUTED_APPEARANCE,
+	COMPUTED_FIELD_SIZING,
 	COMPUTED_ASPECT_RATIO,
 	COMPUTED_CLIP,
 	COMPUTED_CLIP_PATH,
@@ -912,6 +913,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "shape-outside", COMPUTED_SHAPE_OUTSIDE },
 	{ "object-position", COMPUTED_OBJECT_POSITION },
 	{ "appearance", COMPUTED_APPEARANCE },
+	{ "field-sizing", COMPUTED_FIELD_SIZING },
 	{ "aspect-ratio", COMPUTED_ASPECT_RATIO },
 	{ "clip", COMPUTED_CLIP },
 	{ "clip-path", COMPUTED_CLIP_PATH },
@@ -1042,6 +1044,9 @@ static const char *const computed_writing_modes[] = { "horizontal-tb", "vertical
 
 /* What a computed font-size-adjust writes before its ratio, by enum css_font_adjust (none, and the default ex-height: nothing). */
 static const char *const computed_font_adjusts[] = { "", "", "cap-height ", "ch-width ", "ic-width ", "ic-height " };
+
+/* The keywords of field-sizing, by enum css_field_sizing. */
+static const char *const computed_field_sizings[] = { "fixed", "content" };
 
 /* The keywords of font-palette, by enum css_font_palette (a named one is written as its name). */
 static const char *const computed_font_palettes[] = { "normal", "light", "dark" };
@@ -6345,6 +6350,9 @@ computed_write_keyword(
 		/* auto (and the theme's other keywords, which draw as it) only matters for a control itself, not its pseudo-elements. */
 		error = computed_ascii(computed_pseudo == 0 && style->appearance != CSS_APPEARANCE_NONE && computed_owner != NULL &&
 		    computed_control(computed_owner) ? "auto" : "none", out);
+		break;
+	case COMPUTED_FIELD_SIZING:
+		error = computed_name(computed_field_sizings, 2, style->field_sizing, out);
 		break;
 	case COMPUTED_ASPECT_RATIO:
 		/* The ratio is kept as width over height, so it is written over 1. */
