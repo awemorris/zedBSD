@@ -35,7 +35,7 @@
 #define CSS_MEDIA_CHAIN_MAX 10
 
 /* The most sources an @font-face rule keeps (the ones after are dropped). */
-#define CSS_FONT_SOURCES 4
+#define CSS_FONT_SOURCES 8
 
 struct svg_filter_program;
 
@@ -704,13 +704,17 @@ enum css_vertical_align {
 	CSS_VALIGN_LENGTH
 };
 
-/* The formats an @font-face source declares (format("...")), or unknown when it declares none. */
+/*
+ * The formats an @font-face source declares (format("...")), or unknown when it declares none; local tells a local() source,
+ * which names a face of the system's fonts and is no URL.
+ */
 enum css_font_format {
 	CSS_FONT_FORMAT_UNKNOWN,
 	CSS_FONT_FORMAT_WOFF,
 	CSS_FONT_FORMAT_WOFF2,
 	CSS_FONT_FORMAT_TRUETYPE,
-	CSS_FONT_FORMAT_OTHER
+	CSS_FONT_FORMAT_OTHER,
+	CSS_FONT_FORMAT_LOCAL
 };
 
 /* The kinds of grid track size: a length (or percentage), a share of the free space, or the content's. */
@@ -1652,10 +1656,9 @@ enum css_font_display {
  * for 100%, below zero for normal or none given) and the share its glyphs
  * are scaled by (size-adjust, 1.0 for none), and its
  * sources in order of preference (URLs as atoms, resolved against the
- * sheet once the page resolves the sheet's URLs, each with its format;
- * local() sources are not kept).  local_only tells a src of local() alone,
- * a face with nothing to fetch and no file to draw with.  media is the @media the rule is nested
- * in (NULL for none).
+ * sheet once the page resolves the sheet's URLs, each with its format; a
+ * local() source is its name, of the format CSS_FONT_FORMAT_LOCAL).  media
+ * is the @media the rule is nested in (NULL for none).
  */
 struct css_font_face {
 	struct vm_string *family;
@@ -1677,7 +1680,6 @@ struct css_font_face {
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;
-	int local_only;
 	/* Descriptors other than src as written, joined by ';', in the sheet's arena (NULL when units were not kept). */
 	const uint16_t *descriptors;
 	size_t descriptors_length;

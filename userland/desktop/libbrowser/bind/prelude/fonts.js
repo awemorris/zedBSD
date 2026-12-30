@@ -180,9 +180,9 @@
       return out;
     }
     // A source list (url() and local(), each with format() and tech()) as the src of an @font-face rule with its URLs resolved
-    // against base; local() is left out (no local font is read).  null when the text is not a source list.
+    // against base; local() is kept as written.  null when the text is not a source list.
     var STRING = '"(?:[^"\\\\\\n\\r\\f]|\\\\[^\\n\\r\\f])*"|\'(?:[^\'\\\\\\n\\r\\f]|\\\\[^\\n\\r\\f])*\'';
-    var ITEM = '\\s*(?:url\\(\\s*(' + STRING + '|(?:[^\\s"\'()\\\\]|\\\\[^\\n\\r\\f])*)\\s*\\)|local\\(\\s*(?:' + STRING + '|[^()"\'\\\\;{}]+)\\))' +
+    var ITEM = '\\s*(?:url\\(\\s*(' + STRING + '|(?:[^\\s"\'()\\\\]|\\\\[^\\n\\r\\f])*)\\s*\\)|(local\\(\\s*(?:' + STRING + '|[^()"\'\\\\;{}]+)\\)))' +
       '((?:\\s*(?:format|tech)\\(\\s*(?:' + STRING + '|[\\w-]+(?:\\s*,\\s*[\\w-]+)*)\\s*\\))*)\\s*(,|$)';
     var SOURCE = new RegExp(ITEM, 'iy');
     function sourceList(text, base) {
@@ -197,10 +197,12 @@
             parsed = parseURL(url, base);
             if (parsed) url = parsed[0];
           }
-          out += (out === '' ? '' : ',') + 'url(' + cssString(url) + ')' + m[2];
+          out += (out === '' ? '' : ',') + 'url(' + cssString(url) + ')' + m[3];
+        } else {
+          out += (out === '' ? '' : ',') + m[2] + m[3];
         }
         at = item.lastIndex;
-        if (m[3] !== ',') return out;
+        if (m[4] !== ',') return out;
       }
     }
     // The bytes of an ArrayBuffer or a view of one (of any window), or null for another value.
@@ -339,7 +341,7 @@
         return true;
       }
       try {
-        // A text with no face to fetch (only local() sources, or formats this browser does not read) declares none.
+        // A text with no face to fetch (local() names no bundled font has, or formats this browser does not read) declares none.
         id = declare(s, targetDoc, cssText(s, family, 'swap'), true);
         state = id === 0 ? 3 : fontsLoad(targetDoc, font, text, 1);
       } catch (e) { fail(s, e); return; }
