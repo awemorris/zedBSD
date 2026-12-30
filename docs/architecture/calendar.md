@@ -250,6 +250,25 @@ its group; a file that no longer holds what was read gives `ESTALE`.
   caller writes it (`ce_ics_split`) before changing the old file
   (`ce_ics_apply`).
 
+## Taking back a deletion
+
+For eight seconds after a deletion the window offers Undo (`undo.c`).
+
+A deletion from a local file is written at once.  The store
+(`cal_store_delete`, `cal_store_delete_turns`) keeps the file's bytes before
+and after it, and `cal_store_undo` writes the earlier bytes back only while
+the file is still as the deletion left it, or still absent (`ESTALE`
+otherwise).  The copy under `.original` is left in place.  Only the last
+deletion is kept, and the next change of an event forgets it.
+
+A deletion of a whole event or series of an account is not handed to the
+daemon during those seconds: the view holds the wish and the model leaves the
+event out (`cal_model_conceal`), so that Undo sends nothing.  The wish is let
+go when the time ends, before the next change, and when the window closes.
+The window hands the feed one wish at a time, and the event stays hidden until
+the feed answers.  A program that is killed first sends nothing, so the event
+stays.  A deletion of one turn or of the later turns is sent at once.
+
 ## Alarms
 
 The alarms of an event are minutes before its start (negative after it).  An
