@@ -158,6 +158,8 @@ struct vkvideo_enc {
 	uint32_t coded_h;
 	uint32_t qp_i;
 	uint32_t qp_p;
+	uint32_t qp_min;
+	uint32_t qp_max;
 	uint32_t key_interval;
 	unsigned input;
 	unsigned profile_kind;
@@ -293,6 +295,7 @@ static int vkenc_slots(void *state, struct media_encoder_slot *slots, unsigned c
 static int vkenc_acquire(void *state, unsigned *index);
 static int vkenc_send_slot(void *state, unsigned index, int64_t time_us, unsigned flags);
 static int vkenc_receive(void *state, unsigned flags, struct media_encoded *packet);
+static int vkenc_set_quantizer(void *state, unsigned qp);
 static int vkenc_parameter_sets(const void *state, const uint8_t **data, size_t *size);
 static void vkenc_stats(const void *state, struct media_encoder_stats *stats);
 static void vkenc_close(void *state);
@@ -308,6 +311,7 @@ const struct media_encoder_ops media_vkvideo_encoder_ops = {
 	vkenc_send_slot,
 	vkenc_receive,
 	NULL,
+	vkenc_set_quantizer,
 	vkenc_parameter_sets,
 	vkenc_stats,
 	vkenc_close
@@ -1104,6 +1108,15 @@ vkenc_open(
 	enc->input = config->input;
 	enc->qp_p = (config->rate_control == MEDIA_ENCODER_RATE_CQP) ? config->qp : VKENC_DEFAULT_QP;
 	enc->qp_i = (enc->qp_p >= VKENC_KEY_QP_DELTA) ? (enc->qp_p - VKENC_KEY_QP_DELTA) : 0U;
+
+	/* The range set_quantizer takes is the one the query's row states. */
+	enc->qp_min = 0U;
+	if (probe.h264_caps.minQp >= 0)
+		enc->qp_min = (uint32_t)probe.h264_caps.minQp;
+	enc->qp_max = 51U;
+	if (probe.h264_caps.maxQp > 0)
+		enc->qp_max = (uint32_t)probe.h264_caps.maxQp;
+
 	enc->key_interval = config->key_interval;
 
 	enc->h264_profile.sType = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR;
@@ -1726,6 +1739,37 @@ vkenc_submit_frame(
 	enc->has_ref = 1;
 	enc->frame_num = (enc->frame_num + 1U) & 15U;
 	enc->frames_since_idr = is_idr ? 1U : (enc->frames_since_idr + 1U);
+	return 0;
+}
+
+/*
+ * Sets the quantizer of the pictures sent from now on; the pictures already
+ * submitted keep the one recorded into their commands.
+ */
+static int
+vkenc_set_quantizer(
+	void *state,
+	unsigned qp)
+{
+	struct vkvideo_enc *enc;
+
+	enc = state;
+
+	/* A lost encoder takes nothing more. */
+	if (enc->lost)
+		return MEDIA_PROBLEM_LOST;
+
+	/* Refuses a quantizer outside the range the query states. */
+	if (qp < enc->qp_min || qp > enc->qp_max)
+		return EINVAL;
+
+	/* Key pictures are finer by the same step as at the open, down to 0. */
+	enc->qp_p = qp;
+	enc->qp_i = 0U;
+	if (qp >= VKENC_KEY_QP_DELTA)
+		enc->qp_i = qp - VKENC_KEY_QP_DELTA;
+
+	/* Succeeded: the next picture has the new quantizer. */
 	return 0;
 }
 

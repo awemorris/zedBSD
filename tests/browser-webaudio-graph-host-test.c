@@ -11,6 +11,8 @@
 
 #include "webaudio/graph.h"
 #include "webaudio/node.h"
+#include "webaudio/param.h"
+#include "webaudio/source.h"
 #include "base/thread.h"
 #include "userland/desktop/portable.h"
 #include "userland/tests/browser-threads/threads-posix.h"
@@ -65,6 +67,8 @@ static void delay_process(struct webaudio_node *node, const struct webaudio_quan
 static void emit_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static struct webaudio_graph *graph_new(uint32_t channels);
 static struct webaudio_node *node_new(struct webaudio_graph *graph, const struct webaudio_kind *kind);
+static void set_value(struct webaudio_node *node, float value);
+static double seconds_ahead(struct webaudio_graph *graph, uint32_t quanta);
 static struct webaudio_node *constant_new(struct webaudio_graph *graph, float value);
 static struct webaudio_node *gain_new(struct webaudio_graph *graph, float value);
 static struct webaudio_node *emit_new(struct webaudio_graph *graph, uint32_t channels);
@@ -82,6 +86,7 @@ static void check_order(void);
 static void check_cycles(void);
 static void check_silence(void);
 static void check_lifetime(void);
+static void check_loops(void);
 static void check_disconnect(void);
 static void check_errors(void);
 static void check_constant(void);
@@ -92,17 +97,17 @@ static void thread_render(void *argument);
 
 /* A node that passes its input on and records what it saw. */
 static const struct webaudio_kind probe_kind = {
-	"probe", 1, 1, sizeof(struct webaudio_node), 0, NULL, probe_close, probe_process
+	"probe", 1, 1, sizeof(struct webaudio_node), 0, NULL, probe_close, probe_process, NULL, 0
 };
 
 /* A node that passes its input on and lets a cycle go through it. */
 static const struct webaudio_kind delay_kind = {
-	"test-delay", 1, 1, sizeof(struct webaudio_node), 1, NULL, NULL, delay_process
+	"test-delay", 1, 1, sizeof(struct webaudio_node), 1, NULL, NULL, delay_process, NULL, 0
 };
 
 /* A source of channels carrying 1, 2, 3 ... (as many as channel_count). */
 static const struct webaudio_kind emit_kind = {
-	"test-emit", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process
+	"test-emit", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process, NULL, 0
 };
 
 /*
@@ -136,6 +141,7 @@ main(
 		check_cycles();
 		check_silence();
 		check_lifetime();
+		check_loops();
 		check_disconnect();
 		check_errors();
 		check_constant();
@@ -341,6 +347,33 @@ node_new(
 	return node;
 }
 
+/* Sets the one parameter of a gain or a constant source from now on. */
+static void
+set_value(
+	struct webaudio_node *node,
+	float value)
+{
+	int error;
+
+	error = webaudio_param_write(webaudio_node_param(node, 0), value);
+	if (error != 0) {
+		printf("FAIL param write %d\n", error);
+		exit(1);
+	}
+}
+
+/* The time so many quanta from now. */
+static double
+seconds_ahead(
+	struct webaudio_graph *graph,
+	uint32_t quanta)
+{
+	uint64_t frame;
+
+	frame = webaudio_graph_frame(graph) + (uint64_t)quanta * WEBAUDIO_QUANTUM;
+	return (double)frame / RATE;
+}
+
 /* A running constant source of one value. */
 static struct webaudio_node *
 constant_new(
@@ -350,8 +383,8 @@ constant_new(
 	struct webaudio_node *node;
 
 	node = node_new(graph, &webaudio_kind_constant);
-	webaudio_node_set_value(node, value);
-	webaudio_node_run(node, 1);
+	set_value(node, value);
+	(void)webaudio_source_start(node, 0.0);
 	return node;
 }
 
@@ -364,7 +397,7 @@ gain_new(
 	struct webaudio_node *node;
 
 	node = node_new(graph, &webaudio_kind_gain);
-	webaudio_node_set_value(node, value);
+	set_value(node, value);
 	return node;
 }
 
@@ -788,8 +821,8 @@ check_silence(
 	render(graph, out);
 	check(gain->outputs[0].bus.silent && all_are(out[0], 0.0f), "10: silent inputs give a silent output");
 
-	webaudio_node_set_value(source, 1.0f);
-	webaudio_node_set_value(gain, 0.0f);
+	set_value(source, 1.0f);
+	set_value(gain, 0.0f);
 	render(graph, out);
 	check(gain->outputs[0].bus.silent && probe_silent, "10: a gain of 0 is silent");
 	webaudio_graph_destroy(graph);
@@ -831,19 +864,89 @@ check_lifetime(
 	first = node_new(graph, &probe_kind);
 	source = constant_new(graph, 1.0f);
 	(void)webaudio_connect(source, 0, first, 0);
+	(void)webaudio_source_stop(source, seconds_ahead(graph, 2));
 	webaudio_node_release(first);
 	webaudio_node_release(source);
 	probe_closed = 0;
 	probe_processed = 0;
 	render(graph, out);
 	check(probe_closed == 0 && probe_processed == 0, "11: a running source is kept (nothing hears its node)");
-	webaudio_node_run(source, 0);
+	render(graph, out);
 	check(probe_closed == 1, "11: and goes with its node when it stops");
 
 	/* Releasing the destination does nothing. */
 	webaudio_node_release(webaudio_graph_destination(graph));
 	render(graph, out);
 	check(all_are(out[0], 0.0f), "11: the destination stays");
+	webaudio_graph_destroy(graph);
+}
+
+/* Released nodes that only feed each other go; those a source or an owner feeds stay. */
+static void
+check_loops(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *gain;
+	struct webaudio_node *delay;
+	struct webaudio_node *other;
+	float out[2][WEBAUDIO_QUANTUM];
+	int index;
+
+	/* Two gains on each other, released. */
+	graph = graph_new(2);
+	gain = gain_new(graph, 1.0f);
+	other = gain_new(graph, 1.0f);
+	(void)webaudio_connect(gain, 0, other, 0);
+	(void)webaudio_connect(other, 0, gain, 0);
+	check(webaudio_graph_count(graph) == 3, "loop: two nodes and the destination");
+	webaudio_node_release(gain);
+	webaudio_node_release(other);
+	render(graph, out);
+	check(webaudio_graph_count(graph) == 1, "loop: a released loop goes");
+
+	/* A feedback loop through a delay, fed by a running source and heard. */
+	source = constant_new(graph, 1.0f);
+	gain = gain_new(graph, 0.5f);
+	delay = node_new(graph, &delay_kind);
+	(void)webaudio_connect(source, 0, gain, 0);
+	(void)webaudio_connect(gain, 0, delay, 0);
+	(void)webaudio_connect(delay, 0, gain, 0);
+	(void)webaudio_connect(delay, 0, webaudio_graph_destination(graph), 0);
+	(void)webaudio_source_stop(source, seconds_ahead(graph, 3));
+	webaudio_node_release(source);
+	webaudio_node_release(gain);
+	webaudio_node_release(delay);
+	render(graph, out);
+	render(graph, out);
+	check(webaudio_graph_count(graph) == 4, "loop: kept while its source runs");
+	check(out[0][0] > 0.0f, "loop: and heard");
+	render(graph, out);
+	render(graph, out);
+	check(webaudio_graph_count(graph) == 1 && all_are(out[0], 0.0f), "loop: gone once the source stops");
+
+	/* A held node keeps the loop that feeds it only while it is fed from there. */
+	gain = gain_new(graph, 1.0f);
+	other = gain_new(graph, 1.0f);
+	delay = node_new(graph, &delay_kind);
+	(void)webaudio_connect(gain, 0, other, 0);
+	(void)webaudio_connect(other, 0, gain, 0);
+	(void)webaudio_connect(other, 0, delay, 0);
+	webaudio_node_release(gain);
+	webaudio_node_release(other);
+	render(graph, out);
+	check(webaudio_graph_count(graph) == 2, "loop: the loop goes, the held node it fed stays");
+	webaudio_node_release(delay);
+	check(webaudio_graph_count(graph) == 1, "loop: and goes when released");
+
+	/* Loops made without computing do not pile up. */
+	for (index = 0; index < MANY; index++) {
+		gain = gain_new(graph, 1.0f);
+		(void)webaudio_connect(gain, 0, gain, 0);
+		webaudio_node_release(gain);
+	}
+	check(webaudio_graph_count(graph) < 100, "loop: released loops go before the arrays grow");
 	webaudio_graph_destroy(graph);
 }
 
@@ -956,10 +1059,10 @@ check_constant(
 	(void)webaudio_connect(source, 0, webaudio_graph_destination(graph), 0);
 	render(graph, out);
 	check(all_are(out[0], 0.0f), "14: not started, silent");
-	webaudio_node_run(source, 1);
+	(void)webaudio_source_start(source, 0.0);
 	render(graph, out);
 	check(all_are(out[0], 1.0f), "14: started, its default value 1");
-	webaudio_node_run(source, 0);
+	(void)webaudio_source_stop(source, 0.0);
 	render(graph, out);
 	check(all_are(out[0], 0.0f), "14: stopped, silent");
 	webaudio_graph_destroy(graph);
@@ -1065,8 +1168,8 @@ check_many(
 	/* Releasing the whole chain takes it down from the source, without recursion. */
 	for (index = 0; index < MANY; index++)
 		webaudio_node_release(nodes[index]);
+	(void)webaudio_source_stop(source, 0.0);
 	webaudio_node_release(source);
-	webaudio_node_run(source, 0);
 	render(graph, out);
 	check(all_are(out[0], 0.0f), "many: the released chain goes with its source");
 
@@ -1139,14 +1242,14 @@ check_threads(
 		error = webaudio_connect(gain, 0, webaudio_graph_destination(work.graph), 0);
 		if (error != 0)
 			failed++;
-		webaudio_node_set_value(gain, 0.25f);
+		set_value(gain, 0.25f);
 		(void)webaudio_node_set_channels(gain, 2, WEBAUDIO_COUNT_MAX, WEBAUDIO_SPEAKERS);
 		if ((round % 3) == 0)
 			(void)webaudio_disconnect(gain, WEBAUDIO_ALL, NULL, WEBAUDIO_ALL);
 		(void)webaudio_graph_frame(work.graph);
 		webaudio_node_release(gain);
+		(void)webaudio_source_stop(source, 0.0);
 		webaudio_node_release(source);
-		webaudio_node_run(source, 0);
 	}
 	check(failed == 0, "16: 10000 rounds of changes while computing");
 

@@ -73,6 +73,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/generator.c \
 	$(LIBBROWSER_DIR)/vm/async_iter.c \
 	$(LIBBROWSER_DIR)/vm/interpreter.c \
+	$(LIBBROWSER_DIR)/vm/raw.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-region.c \
 	$(LIBBROWSER_DIR)/vm/jit/jit-observe.c \
@@ -156,6 +157,9 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/ranges.c \
 	$(LIBBROWSER_DIR)/webaudio/bus.c \
 	$(LIBBROWSER_DIR)/webaudio/graph.c \
+	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
+	$(LIBBROWSER_DIR)/webaudio/param.c \
+	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-text.c \

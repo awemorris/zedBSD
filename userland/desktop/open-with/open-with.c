@@ -103,6 +103,7 @@ static const struct ow_builtin ow_builtins[] = {
 	{ "video/" "*", "Video Player", KEILAND_BINDIR "/videoplayer %f", "videoplayer" },
 	{ "audio/mp4", "Music", KEILAND_BINDIR "/music %f", "music" },
 	{ "audio/mpeg", "Music", KEILAND_BINDIR "/music %f", "music" },
+	{ "audio/flac", "Music", KEILAND_BINDIR "/music %f", "music" },
 	{ "audio/wav", "Music", KEILAND_BINDIR "/music %f", "music" },
 	{ "text/html", "Browser", KEILAND_BINDIR "/browser %f", "browser" },
 	{ "application/x-mswinurl", "Browser", "@weblink", NULL },

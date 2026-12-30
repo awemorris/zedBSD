@@ -6,9 +6,10 @@
  */
 
 /*
- * What Music's readers of each kind of file's tags share (tags.c, and
- * tags-id3.c for MP3): a text value copied into a field, a sound file's
- * length read with mediafile, and the MP3 reader.
+ * What Music's readers of each kind of file's tags share (tags.c, tags-id3.c
+ * for MP3 and tags-flac.c for FLAC): a text value copied into a field, the
+ * choice of a cover, a sound file's length read with mediafile, and the
+ * readers.
  */
 
 #ifndef MUSIC_TAGS_PRIVATE_H
@@ -41,5 +42,24 @@ int mu_tags_sound(const char *path, struct mu_tags *tags);
  * they go.  Returns 0 or ENOMEM.
  */
 int mu_tags_id3(int fd, uint64_t size, struct mu_tags *tags);
+
+/*
+ * Copies a UTF-8 value into a text field not yet filled, a damaged character
+ * replaced by U+FFFD (tags-id3.c).
+ */
+void mu_tags_utf8(const unsigned char *value, size_t size, char *field);
+
+/*
+ * Keeps a picture as the album's cover (tags-id3.c): the first JPEG or PNG of
+ * a kept size, which a front cover replaces when it is not one.  front tells
+ * whether this is a front cover, front_taken whether the one kept is.
+ */
+void mu_tags_picture(const unsigned char *data, size_t size, int front, int *front_taken, struct mu_tags *tags);
+
+/*
+ * Reads a FLAC file's comments and picture into tags, as far as they go; begin
+ * is where its "fLaC" is.  Returns 0 or ENOMEM.
+ */
+int mu_tags_flac(int fd, uint64_t begin, uint64_t size, struct mu_tags *tags);
 
 #endif
