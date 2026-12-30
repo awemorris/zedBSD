@@ -41,6 +41,9 @@ unsigned char zbl_transition_end[4];
 #define KERNEL_SEGMENT_ZERO	0x3000U
 #define KERNEL_FILE_BYTES	(KERNEL_SEGMENT_OFFSET + KERNEL_SEGMENT_BYTES)
 
+/* The bytes of one made device path: four nodes and the end. */
+#define DEVICE_PATH_BYTES	128U
+
 /* The disks the fake firmware shows. */
 #define FAKE_DISKS		4U
 
@@ -67,7 +70,7 @@ struct fake_record {
 struct fake_disk {
 	EFI_BLOCK_IO_PROTOCOL block;
 	EFI_BLOCK_IO_MEDIA media;
-	uint8_t device_path[64];
+	uint8_t device_path[DEVICE_PATH_BYTES];
 	uint8_t *image;
 	uint64_t image_bytes;
 	int present;
@@ -167,7 +170,7 @@ static UINTN kernel_home_pages;
 static struct loader_failure failure;
 
 /* The boot disk's own partition path, which the root partitions are compared with. */
-static uint8_t esp_path[64];
+static uint8_t esp_path[DEVICE_PATH_BYTES];
 
 /* How many failures and checks were made. */
 static unsigned failures_checked;
@@ -789,7 +792,7 @@ make_device_path(
 {
 	uint8_t *node;
 
-	memset(path, 0, 64);
+	memset(path, 0, DEVICE_PATH_BYTES);
 	node = path;
 
 	/* The ACPI node. */
@@ -852,6 +855,10 @@ set_disk(
 	slot->media.BlockSize = 512U;
 	slot->media.IoAlign = 0U;
 	slot->media.LastBlock = image_bytes / 512U - 1U;
+
+	/* The protocol a loader keeps stays usable, as a firmware's does. */
+	slot->block.Media = &slot->media;
+	slot->block.ReadBlocks = fake_read_blocks;
 	make_device_path(slot->device_path, disk, partition, signature);
 }
 
