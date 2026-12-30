@@ -999,9 +999,9 @@ struct drv_gpu_spirv_id {
 	uint8_t row_major;
 
 	/*
-	 * A pointer into push constants, a uniform block or a local: the number
-	 * of its last index known only at run time plus one (struct
-	 * drv_gpu_spirv_step), 0 for none.
+	 * A pointer into push constants, a uniform block, a local, an input or
+	 * an output: the number of its last index known only at run time plus
+	 * one (struct drv_gpu_spirv_step), 0 for none.
 	 */
 	uint32_t steps;
 
@@ -1127,8 +1127,9 @@ struct drv_gpu_spirv_range {
 
 /*
  * One index known only at run time a pointer was stepped by: the IR
- * integer of the index, the bytes (in a block) or the scalars between two
- * parts, how many parts there are, and the step before it.
+ * integer of the index, the bytes (in a block), the scalars (a local) or the
+ * interface slots (an input or an output) between two parts, how many parts
+ * there are, and the step before it.
  */
 struct drv_gpu_spirv_step {
 	uint32_t index;
@@ -1383,6 +1384,7 @@ static uint32_t drv_gpu_spirv_storage_offset(struct drv_gpu_spirv_parser *parser
 static int drv_gpu_spirv_is_buffer_block(struct drv_gpu_spirv_parser *parser, uint32_t type_id);
 static int drv_gpu_spirv_lower_store_local(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *pointer, const struct drv_gpu_spirv_id *variable, const uint32_t *scalars, uint32_t components, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_store_output(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *pointer, const struct drv_gpu_spirv_id *variable, const uint32_t *scalars, uint32_t count, uint32_t opcode, uint32_t offset);
+static int drv_gpu_spirv_output_slot(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *variable, uint32_t slot_index, uint32_t value, int is_builtin, uint32_t builtin_location);
 static int drv_gpu_spirv_lower_arithmetic(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_integer(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static uint32_t drv_gpu_spirv_lower_integer_component(struct drv_gpu_spirv_parser *parser, uint32_t opcode, uint32_t left, uint32_t right);
@@ -6523,7 +6525,7 @@ drv_gpu_spirv_choice_place(
 			return UINT32_MAX;
 	}
 
-	/* Succeeded: the distance in bytes or scalars. */
+	/* Succeeded: the distance in bytes, scalars or slots. */
 	return (uint32_t)sum;
 }
 
@@ -6632,8 +6634,8 @@ drv_gpu_spirv_choice_close(
  * its interface slots, four to a location (drv_gpu_spirv_io_map()), so
  * `component` is the first scalar or slot the pointer addresses.  A
  * structure member, an array element, a matrix column or a vector component
- * is selected by a constant index; a local's array element, matrix column
- * or vector component may also be selected at run time
+ * is selected by a constant index; an array element, a matrix column or a
+ * vector component may also be selected at run time
  * (drv_gpu_spirv_chain_dynamic()), which the load or the store then resolves.
  */
 static int
@@ -6706,11 +6708,12 @@ drv_gpu_spirv_chain_scalars(
 }
 
 /*
- * Steps a pointer into a local one index known only at run time down: an
- * array's element, a matrix's column or a vector's component.  The pointer
- * keeps the index as a step (struct drv_gpu_spirv_step) with the scalars
- * between two parts, which the load or the store resolves.  Indices that
- * may pick more than MAX_DYNAMIC_ELEMENTS parts together are refused.
+ * Steps a pointer into a local, an input or an output one index known only
+ * at run time down: an array's element, a matrix's column or a vector's
+ * component.  The pointer keeps the index as a step (struct
+ * drv_gpu_spirv_step) with the scalars (a local) or the interface slots
+ * between two parts, which the load or the store resolves.  Indices that may
+ * pick more than MAX_DYNAMIC_ELEMENTS parts together are refused.
  */
 static int
 drv_gpu_spirv_chain_dynamic(
@@ -6727,13 +6730,17 @@ drv_gpu_spirv_chain_dynamic(
 	uint32_t scalar_offset;
 	uint32_t io_offset;
 	uint32_t second;
+	uint32_t stride;
 	uint32_t count;
 	uint32_t step;
 	uint64_t parts;
 	int error;
 
-	/* Only a local's parts are chosen at run time. */
-	if (record->ptr_kind != PTR_LOCAL) {
+	/* Only the parts of what the parser keeps in scalars or slots are chosen at run time. */
+	if (record->ptr_kind != PTR_LOCAL &&
+	    record->ptr_kind != PTR_INPUT &&
+	    record->ptr_kind != PTR_OUTPUT &&
+	    record->ptr_kind != PTR_OUTPUT_BLOCK) {
 		/*
 		 * Records the unsupported instruction in the caller's
 		 * diagnostic.
@@ -6743,7 +6750,8 @@ drv_gpu_spirv_chain_dynamic(
 					 opcode,
 					 offset,
 					 "access chain with a dynamic index "
-					 "into something that is not a local");
+					 "into something that is not a local, "
+					 "an input or an output");
 		return error;
 	}
 
@@ -6773,8 +6781,8 @@ drv_gpu_spirv_chain_dynamic(
 		return EINVAL;
 
 	/*
-	 * The scalars between two parts are those from the first part to the
-	 * second; one part alone needs no distance.
+	 * The distance between two parts is that from the first part to the
+	 * second; one part alone needs none.
 	 */
 	second = 0U;
 	if (length > 1U)
@@ -6790,8 +6798,15 @@ drv_gpu_spirv_chain_dynamic(
 	if (error != 0)
 		return error;
 
+	/* A local counts scalars; an input or an output interface slots. */
+	if (record->ptr_kind == PTR_LOCAL) {
+		stride = scalar_offset;
+	} else {
+		stride = io_offset;
+	}
+
 	/* Keeps the index for the load or the store. */
-	error = drv_gpu_spirv_step_add(parser, record, index_id, scalar_offset, length, opcode, offset);
+	error = drv_gpu_spirv_step_add(parser, record, index_id, stride, length, opcode, offset);
 	if (error != 0)
 		return error;
 
@@ -7060,6 +7075,7 @@ drv_gpu_spirv_lower_load_local(
 	/* Reads each scalar of each part the indices may pick and keeps the one they name. */
 	for (index = 0U; index < components; index++) {
 		do {
+			/* The scalar's place in the part the walk is at. */
 			place = drv_gpu_spirv_choice_place(&choice);
 			at = first;
 			error = drv_gpu_spirv_offset_add(&at, (uint64_t)place + index);
@@ -7067,6 +7083,8 @@ drv_gpu_spirv_lower_load_local(
 				drv_gpu_spirv_choice_close(&choice);
 				return error;
 			}
+
+			/* What the local holds there; past the local is refused. */
 			value = drv_gpu_spirv_local_scalar(parser, variable, at);
 			if (value == NO_VALUE) {
 				drv_gpu_spirv_choice_close(&choice);
@@ -7082,6 +7100,8 @@ drv_gpu_spirv_lower_load_local(
 				    "load past the end of a local");
 				return error;
 			}
+
+			/* Picks it where the indices name the part, and moves on. */
 			more = drv_gpu_spirv_choice_take(parser, &choice, value);
 		} while (more != 0);
 
@@ -7144,11 +7164,16 @@ drv_gpu_spirv_lower_load_output(
 {
 	int error;
 	struct drv_gpu_spirv_id *record;
+	struct drv_gpu_spirv_choice choice;
 	uint32_t map[MAX_COMPONENTS];
 	uint32_t map_count;
 	uint32_t *slot;
 	uint32_t first;
 	uint32_t index;
+	uint32_t place;
+	uint32_t at;
+	uint32_t value;
+	int more;
 
 	/* The first interface slot the pointer addresses. */
 	first = 0U;
@@ -7177,41 +7202,70 @@ drv_gpu_spirv_lower_load_output(
 		return error;
 	}
 
+	/*
+	 * Under run-time indices, compares each index with the numbers it may
+	 * be once for every scalar.
+	 */
+	error = drv_gpu_spirv_choice_open(parser, pointer, &choice, 0, opcode, offset);
+	if (error != 0)
+		return error;
+
 	/* The loaded value names scalars already made. */
 	record = drv_gpu_spirv_result(parser, word[2], word[1], components, 0);
-	if (record == NULL)
+	if (record == NULL) {
+		drv_gpu_spirv_choice_close(&choice);
 		return EINVAL;
-
-	/* Each slot reads what was written, or zero bits if never stored. */
-	for (index = 0U; index < components; index++) {
-		slot =
-		    drv_gpu_spirv_variable_slot(parser, variable, map[index]);
-		if (slot == NULL) {
-			/*
-			 * Records the unsupported instruction in the caller's
-			 * diagnostic.
-			 */
-			error = drv_gpu_spirv_refuse(
-			    parser,
-			    opcode,
-			    offset,
-			    "load past the end of an output");
-			return error;
-		}
-
-		/* A slot never stored reads as zero bits. */
-		if (*slot == NO_VALUE) {
-			record->comp[index] = drv_gpu_spirv_shared_constant(
-			    parser,
-			    &parser->zero_value,
-			    DRV_GPU_IR_CONST,
-			    FLOAT_ZERO_BITS);
-			continue;
-		}
-
-		/* Forwards the scalar written to the slot. */
-		record->comp[index] = *slot;
 	}
+
+	/* Each slot of each part the indices may pick reads what was written, or zero bits if never stored. */
+	for (index = 0U; index < components; index++) {
+		do {
+			/* The slot of the scalar in the part the walk is at. */
+			place = drv_gpu_spirv_choice_place(&choice);
+			at = map[index];
+			error = drv_gpu_spirv_offset_add(&at, place);
+			if (error != 0) {
+				drv_gpu_spirv_choice_close(&choice);
+				return error;
+			}
+
+			/* A slot past the output is refused. */
+			slot = drv_gpu_spirv_variable_slot(parser, variable, at);
+			if (slot == NULL) {
+				drv_gpu_spirv_choice_close(&choice);
+
+				/*
+				 * Records the unsupported instruction in the
+				 * caller's diagnostic.
+				 */
+				error = drv_gpu_spirv_refuse(
+				    parser,
+				    opcode,
+				    offset,
+				    "load past the end of an output");
+				return error;
+			}
+
+			/* What was written there, or zero bits. */
+			value = *slot;
+			if (value == NO_VALUE) {
+				value = drv_gpu_spirv_shared_constant(
+				    parser,
+				    &parser->zero_value,
+				    DRV_GPU_IR_CONST,
+				    FLOAT_ZERO_BITS);
+			}
+
+			/* Picks it where the indices name the part, and moves on. */
+			more = drv_gpu_spirv_choice_take(parser, &choice, value);
+		} while (more != 0);
+
+		/* The load names the chosen scalar. */
+		record->comp[index] = choice.value[0];
+	}
+
+	/* The comparisons are named by the selections now. */
+	drv_gpu_spirv_choice_close(&choice);
 
 	/* Succeeded: the load names the written scalars. */
 	return 0;
@@ -7224,6 +7278,8 @@ drv_gpu_spirv_lower_load_output(
  * bit for bit: a vertex attribute, a Flat fragment input (the setup's
  * constant, not interpolated) or gl_FrontFacing.  An aggregate is not
  * checked member by member: Vulkan has every integer fragment input Flat.
+ * Under run-time indices every part they may pick is loaded and the named
+ * one is selected.
  */
 static int
 drv_gpu_spirv_lower_load_input(
@@ -7244,6 +7300,11 @@ drv_gpu_spirv_lower_load_input(
 	uint32_t floats;
 	uint32_t first;
 	uint32_t index;
+	struct drv_gpu_spirv_choice choice;
+	uint32_t place;
+	uint32_t at;
+	uint32_t value;
+	int more;
 	int raw;
 	int flat;
 
@@ -7306,23 +7367,75 @@ drv_gpu_spirv_lower_load_input(
 		return error;
 	}
 
-	/* Each scalar is a fresh value read from its location. */
-	record = drv_gpu_spirv_result(parser, word[2], word[1], components, 1);
-	if (record == NULL)
-		return EINVAL;
+	/* Without a run-time index, each scalar is a fresh value read from its location. */
+	if (pointer->steps == 0U) {
+		record = drv_gpu_spirv_result(parser, word[2], word[1], components, 1);
+		if (record == NULL)
+			return EINVAL;
 
-	/* Emits one input load to each scalar. */
-	for (index = 0U; index < components; index++) {
-		inst = drv_gpu_spirv_emit(parser,
-					  DRV_GPU_IR_LOAD_INPUT,
-					  record->comp[index],
-					  0U,
-					  0U);
-		if (inst != NULL) {
-			inst->location = variable->location + map[index] / 4U;
-			inst->component = map[index] % 4U;
+		/* Emits one input load to each scalar. */
+		for (index = 0U; index < components; index++) {
+			inst = drv_gpu_spirv_emit(parser,
+						  DRV_GPU_IR_LOAD_INPUT,
+						  record->comp[index],
+						  0U,
+						  0U);
+			if (inst != NULL) {
+				inst->location = variable->location + map[index] / 4U;
+				inst->component = map[index] % 4U;
+			}
 		}
+
+		/* Succeeded: the load names the input's scalars. */
+		return 0;
 	}
+
+	/* Compares each index with the numbers it may be once for every scalar. */
+	error = drv_gpu_spirv_choice_open(parser, pointer, &choice, 0, opcode, offset);
+	if (error != 0)
+		return error;
+
+	/* The loaded value names the scalars picked below. */
+	record = drv_gpu_spirv_result(parser, word[2], word[1], components, 0);
+	if (record == NULL) {
+		drv_gpu_spirv_choice_close(&choice);
+		return EINVAL;
+	}
+
+	/* Loads each scalar of each part the indices may pick and keeps the one they name. */
+	for (index = 0U; index < components; index++) {
+		do {
+			/* The slot of the scalar in the part the walk is at. */
+			place = drv_gpu_spirv_choice_place(&choice);
+			at = map[index];
+			error = drv_gpu_spirv_offset_add(&at, place);
+			if (error != 0) {
+				drv_gpu_spirv_choice_close(&choice);
+				return error;
+			}
+
+			/* Reads that slot's location and component. */
+			value = drv_gpu_spirv_new_value(parser);
+			inst = drv_gpu_spirv_emit(parser,
+						  DRV_GPU_IR_LOAD_INPUT,
+						  value,
+						  0U,
+						  0U);
+			if (inst != NULL) {
+				inst->location = variable->location + at / 4U;
+				inst->component = at % 4U;
+			}
+
+			/* Picks it where the indices name the part, and moves on. */
+			more = drv_gpu_spirv_choice_take(parser, &choice, value);
+		} while (more != 0);
+
+		/* The load names the chosen scalar. */
+		record->comp[index] = choice.value[0];
+	}
+
+	/* The comparisons are named by the selections now. */
+	drv_gpu_spirv_choice_close(&choice);
 
 	/* Succeeded: the load names the input's scalars. */
 	return 0;
@@ -8329,15 +8442,21 @@ drv_gpu_spirv_lower_store_local(
 
 	/* Each part takes the new scalars on the channels whose indices name it. */
 	do {
+		/* The channels whose indices name this part, and where it starts. */
 		hit = drv_gpu_spirv_choice_hit(parser, &choice);
 		place = drv_gpu_spirv_choice_place(&choice);
+
+		/* Each stored scalar of the part. */
 		for (index = 0U; index < components; index++) {
+			/* The scalar's place in the local. */
 			at = first;
 			error = drv_gpu_spirv_offset_add(&at, (uint64_t)place + index);
 			if (error != 0) {
 				drv_gpu_spirv_choice_close(&choice);
 				return error;
 			}
+
+			/* What the local holds there, zero bits if never stored. */
 			slot = drv_gpu_spirv_variable_slot(parser, variable, at);
 			if (slot == NULL) {
 				drv_gpu_spirv_choice_close(&choice);
@@ -8358,6 +8477,8 @@ drv_gpu_spirv_lower_store_local(
 							   scalars[index],
 							   old);
 		}
+
+		/* The next part. */
 		more = drv_gpu_spirv_choice_next(&choice);
 	} while (more != 0);
 
@@ -8375,7 +8496,9 @@ drv_gpu_spirv_lower_store_local(
  * builtin variable (a geometry shader's Position, Layer or PrimitiveId:
  * drv_gpu_spirv_geometry_output()).  Under the block's predicate a slot keeps
  * what it held where the predicate is false: the last value stored, or the
- * zero every output starts as.
+ * zero every output starts as.  Under run-time indices every slot they may
+ * pick is written: the new value on the channels whose indices name it, what
+ * it held on the others.
  */
 static int
 drv_gpu_spirv_lower_store_output(
@@ -8390,7 +8513,7 @@ drv_gpu_spirv_lower_store_output(
 	int error;
 	struct drv_gpu_spirv_id *type;
 	const struct drv_gpu_spirv_member *member;
-	struct drv_gpu_shader_ir_inst *inst;
+	struct drv_gpu_spirv_choice choice;
 	uint32_t map[MAX_COMPONENTS];
 	uint32_t map_count;
 	uint32_t *slot;
@@ -8400,7 +8523,11 @@ drv_gpu_spirv_lower_store_output(
 	uint32_t builtin;
 	uint32_t builtin_location;
 	uint32_t index;
+	uint32_t hit;
+	uint32_t place;
+	uint32_t at;
 	int is_builtin;
+	int more;
 
 	/* The first interface slot the pointer addresses. */
 	first = 0U;
@@ -8551,19 +8678,91 @@ drv_gpu_spirv_lower_store_output(
 		}
 	}
 
-	/* Emits one output write to each scalar. */
-	for (index = 0U; index < count; index++) {
-		slot =
-		    drv_gpu_spirv_variable_slot(parser, variable, map[index]);
-		if (slot == NULL)
-			return EINVAL;
+	/* Without a run-time index, emits one output write to each scalar. */
+	if (pointer->steps == 0U) {
+		for (index = 0U; index < count; index++) {
+			slot =
+			    drv_gpu_spirv_variable_slot(parser, variable, map[index]);
+			if (slot == NULL)
+				return EINVAL;
 
-		/*
-		 * Under a predicate the slot keeps what it held where the
-		 * predicate is false.
-		 */
-		value = scalars[index];
-		if (parser->predicate != PREDICATE_ALWAYS) {
+			/*
+			 * Under a predicate the slot keeps what it held where the
+			 * predicate is false.
+			 */
+			value = scalars[index];
+			if (parser->predicate != PREDICATE_ALWAYS) {
+				previous = *slot;
+				if (previous == NO_VALUE) {
+					previous = drv_gpu_spirv_shared_constant(
+					    parser,
+					    &parser->zero_value,
+					    DRV_GPU_IR_CONST,
+					    FLOAT_ZERO_BITS);
+				}
+
+				/* Attaches the active-channel guard to this storage write. */
+				value = drv_gpu_spirv_predicated_value(parser,
+								       value,
+								       previous);
+			}
+
+			/* Writes the scalar to its slot. */
+			error = drv_gpu_spirv_output_slot(parser, variable, map[index], value, is_builtin, builtin_location);
+			if (error != 0)
+				return error;
+		}
+
+		/* Succeeded: the output is written. */
+		return 0;
+	}
+
+	/* Compares each index with every number it may be, 0 included. */
+	error = drv_gpu_spirv_choice_open(parser, pointer, &choice, 1, opcode, offset);
+	if (error != 0)
+		return error;
+
+	/*
+	 * Each part takes the new scalars on the channels whose indices name it
+	 * (the block's predicate is in them) and keeps its own elsewhere.
+	 */
+	do {
+		/* The channels whose indices name this part, and where it starts. */
+		hit = drv_gpu_spirv_choice_hit(parser, &choice);
+		place = drv_gpu_spirv_choice_place(&choice);
+
+		/* Each stored scalar of the part. */
+		for (index = 0U; index < count; index++) {
+			/* The scalar's slot. */
+			at = map[index];
+			error = drv_gpu_spirv_offset_add(&at, place);
+			if (error != 0) {
+				drv_gpu_spirv_choice_close(&choice);
+				return error;
+			}
+
+			/* A second colour (Index 1) stays within its one location. */
+			if (variable->index != 0U && at >= 4U) {
+				drv_gpu_spirv_choice_close(&choice);
+
+				/*
+				 * Records the unsupported instruction in the
+				 * caller's diagnostic.
+				 */
+				error = drv_gpu_spirv_refuse(
+				    parser,
+				    opcode,
+				    offset,
+				    "Index 1 output of more than one location");
+				return error;
+			}
+
+			/* What the slot holds, zero bits if never stored. */
+			slot = drv_gpu_spirv_variable_slot(parser, variable, at);
+			if (slot == NULL) {
+				drv_gpu_spirv_choice_close(&choice);
+				return EINVAL;
+			}
 			previous = *slot;
 			if (previous == NO_VALUE) {
 				previous = drv_gpu_spirv_shared_constant(
@@ -8573,49 +8772,86 @@ drv_gpu_spirv_lower_store_output(
 				    FLOAT_ZERO_BITS);
 			}
 
-			/* Attaches the active-channel guard to this storage write. */
-			value = drv_gpu_spirv_predicated_value(parser,
-							       value,
-							       previous);
+			/* Writes the slot: the new scalar on the channels that name the part. */
+			value = drv_gpu_spirv_select_value(parser,
+							   hit,
+							   scalars[index],
+							   previous);
+			error = drv_gpu_spirv_output_slot(parser, variable, at, value, is_builtin, builtin_location);
+			if (error != 0) {
+				drv_gpu_spirv_choice_close(&choice);
+				return error;
+			}
 		}
 
-		/* The slot holds what the output now has. */
-		*slot = value;
+		/* The next part. */
+		more = drv_gpu_spirv_choice_next(&choice);
+	} while (more != 0);
 
-		/* Writes the scalar. */
-		inst = drv_gpu_spirv_emit(parser,
-					  DRV_GPU_IR_STORE_OUTPUT,
-					  0U,
-					  value,
-					  0U);
-		if (inst == NULL)
-			continue;
-
-		/*
-		 * The builtins are written to their own locations, a scalar one
-		 * at component 0; a located output to its slot's.
-		 */
-		if (is_builtin != 0 &&
-		    builtin_location == DRV_GPU_IR_LOCATION_POSITION) {
-			inst->location = DRV_GPU_IR_LOCATION_POSITION;
-			inst->component = map[index] % 4U;
-		} else if (is_builtin != 0) {
-			inst->location = builtin_location;
-			inst->component = 0U;
-		} else if (variable->index != 0U) {
-			/*
-			 * The second colour (Index 1) of Location 0: a fragment
-			 * shader's dual-source write.
-			 */
-			inst->location = DRV_GPU_IR_LOCATION_SECOND_COLOR;
-			inst->component = map[index] % 4U;
-		} else {
-			inst->location = variable->location + map[index] / 4U;
-			inst->component = map[index] % 4U;
-		}
-	}
+	/* The comparisons are named by the selections now. */
+	drv_gpu_spirv_choice_close(&choice);
 
 	/* Succeeded: the output is written. */
+	return 0;
+}
+
+/*
+ * Makes `value` what one interface slot of an output holds and emits its
+ * write: to the builtin's own location (is_builtin), a second colour's, or
+ * the slot's location and component.  Returns EINVAL for a slot past the
+ * variable.
+ */
+static int
+drv_gpu_spirv_output_slot(
+	struct drv_gpu_spirv_parser *parser,
+	const struct drv_gpu_spirv_id *variable,
+	uint32_t slot_index,
+	uint32_t value,
+	int is_builtin,
+	uint32_t builtin_location)
+{
+	struct drv_gpu_shader_ir_inst *inst;
+	uint32_t *slot;
+
+	/* The slot holds what the output now has. */
+	slot = drv_gpu_spirv_variable_slot(parser, variable, slot_index);
+	if (slot == NULL)
+		return EINVAL;
+	*slot = value;
+
+	/* Writes the scalar. */
+	inst = drv_gpu_spirv_emit(parser,
+				  DRV_GPU_IR_STORE_OUTPUT,
+				  0U,
+				  value,
+				  0U);
+	if (inst == NULL)
+		return 0;
+
+	/*
+	 * The builtins are written to their own locations, a scalar one at
+	 * component 0; a located output to its slot's.
+	 */
+	if (is_builtin != 0 &&
+	    builtin_location == DRV_GPU_IR_LOCATION_POSITION) {
+		inst->location = DRV_GPU_IR_LOCATION_POSITION;
+		inst->component = slot_index % 4U;
+	} else if (is_builtin != 0) {
+		inst->location = builtin_location;
+		inst->component = 0U;
+	} else if (variable->index != 0U) {
+		/*
+		 * The second colour (Index 1) of Location 0: a fragment
+		 * shader's dual-source write.
+		 */
+		inst->location = DRV_GPU_IR_LOCATION_SECOND_COLOR;
+		inst->component = slot_index % 4U;
+	} else {
+		inst->location = variable->location + slot_index / 4U;
+		inst->component = slot_index % 4U;
+	}
+
+	/* Succeeded: the scalar is written. */
 	return 0;
 }
 

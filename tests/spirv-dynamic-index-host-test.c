@@ -14,8 +14,9 @@
  * std140 says the indices select, for every index in range, with and without
  * a backend that reads blocks from memory
  * (DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS).  Indices out of range must only
- * not read outside the block.  A local is read and written through indices
- * in and out of range, and every scalar of it is compared after.
+ * not read outside the block.  A local, an input and an output are read and
+ * written through indices in and out of range, and every scalar of the local
+ * or of the outputs is compared after.
  *
  * Built with DYNAMIC_TEST_FRONT_END defined, this file is the parser and the
  * interpreter of its IR; without it, the shaders and what they must store.
@@ -253,6 +254,9 @@ dynamic_run_io(
 		/* What the operation computes. */
 		switch (inst->op) {
 		case DRV_GPU_IR_NOP:
+		case DRV_GPU_IR_SKIP_BEGIN:
+		case DRV_GPU_IR_SKIP_END:
+			/* A backend may run a skippable block; the test does. */
 			break;
 		case DRV_GPU_IR_CONST:
 		case DRV_GPU_IR_ICONST:
@@ -327,6 +331,12 @@ dynamic_run_io(
 		case DRV_GPU_IR_AND:
 		case DRV_GPU_IR_IAND:
 			values[inst->dst] = a & b;
+			break;
+		case DRV_GPU_IR_OR:
+			values[inst->dst] = a | b;
+			break;
+		case DRV_GPU_IR_NOT:
+			values[inst->dst] = ~a;
 			break;
 		case DRV_GPU_IR_ILT:
 			values[inst->dst] = 0U;
@@ -455,6 +465,26 @@ struct locals_form {
 	void (*model)(int n, int k, int j, unsigned int *words);
 };
 
+/* gl_FragCoord's location. */
+#define COORD_LOCATION	67U
+
+/*
+ * One shader of inputs and outputs read and written through run-time indices:
+ * its name, the stage under test, the two stages' sources, the location the
+ * flat integers n (x) and k (y) are read at, the range of n and k that is in
+ * range, and the outputs it leaves, from the inputs.  A varying takes the
+ * location the linker gives it: in the order the vertex shader declares them.
+ */
+struct io_form {
+	const char *name;
+	int stage;
+	const char *vertex;
+	const char *fragment;
+	unsigned index_location;
+	int lengths[2];
+	void (*model)(int n, int k, const struct dynamic_io *in, struct dynamic_io *out);
+};
+
 /* A SPIR-V module being assembled. */
 struct module {
 	uint32_t words[MODULE_WORDS];
@@ -498,6 +528,21 @@ static int index_values(int length, int *values);
 static int in_range(int index, int length);
 static int picked(int index, int length);
 static void put_result(unsigned int *words, unsigned at, float value);
+static int check_io(const struct io_form *form);
+static void fill_inputs(struct dynamic_io *io, unsigned index_location, int n, int k);
+static int compare_outputs(const char *name, int n, int k, const struct dynamic_io *found, const struct dynamic_io *expected);
+static unsigned int float_bits(float value);
+static void store_output(struct dynamic_io *out, unsigned location, unsigned component, unsigned int bits);
+static void store_floats(struct dynamic_io *out, unsigned location, float x, float y, float z, float w);
+static void model_inputs(int n, int k, const struct dynamic_io *in, struct dynamic_io *out);
+static void model_coordinate(int n, int k, const struct dynamic_io *in, struct dynamic_io *out);
+static void model_colors(int n, int k, const struct dynamic_io *in, struct dynamic_io *out);
+static void model_attributes(int n, int k, const struct dynamic_io *in, struct dynamic_io *out);
+static void model_position(int n, int k, const struct dynamic_io *in, struct dynamic_io *out);
+static void model_list(int n, int k, const struct dynamic_io *in, struct dynamic_io *out);
+static void model_list_only(int n, int k, const struct dynamic_io *in, struct dynamic_io *out);
+static int check_nested_input(void);
+static int assemble_input(uint32_t **words, size_t *count);
 static void source_array(struct text *head, struct text *body);
 static void model_array(int n, int k, int j, unsigned int *words);
 static void source_vectors(struct text *head, struct text *body);
@@ -550,6 +595,646 @@ static const struct locals_form locals_forms[] = {
 	{ "local struct array members", { 3, 3, 1 }, source_members, model_members },
 	{ "local struct of 20 scalars", { 3, 3, 1 }, source_wide, model_wide }
 };
+
+/* The head of the fragment shaders of inputs and outputs, and of the vertex shaders. */
+#define FRAGMENT_310	"#version 310 es\nprecision highp float;\nprecision highp int;\nflat in ivec4 idx;\n"
+#define VERTEX_310	"#version 310 es\nlayout(location = 15) in ivec4 idx;\n"
+
+/* The stage a shader of inputs and outputs is not testing. */
+#define PLAIN_VERTEX	"#version 310 es\nflat out ivec4 idx;\nvoid main() { gl_Position = vec4(0.0); }\n"
+#define PLAIN_FRAGMENT	"#version 310 es\nprecision highp float;\nout vec4 color;\nvoid main() { color = vec4(0.0); }\n"
+
+/*
+ * The varyings the fragment shader of inputs reads, as the vertex shader
+ * writes them: v at location 0, w at 1 to 4, list at 5 to 7, f at 8, g at 9,
+ * and idx after them at 10.
+ */
+#define VARYINGS(direction) \
+	direction " vec4 v;\n" \
+	direction " mat4 w;\n" \
+	direction " vec4 list[3];\n" \
+	"flat " direction " ivec4 f;\n" \
+	"flat " direction " uvec4 g;\n"
+
+/* The shaders of inputs and outputs. */
+static const struct io_form io_forms[] = {
+	{ "fragment inputs", STAGE_FRAGMENT,
+	  "#version 310 es\n" VARYINGS("out") "flat out ivec4 idx;\nvoid main() { gl_Position = vec4(0.0); }\n",
+	  "#version 310 es\nprecision highp float;\nprecision highp int;\n" VARYINGS("in") "flat in ivec4 idx;\n"
+	  "layout(location = 0) out vec4 c0;\nlayout(location = 1) out vec4 c1;\n"
+	  "layout(location = 2) out vec4 c2;\nlayout(location = 3) out highp ivec4 c3;\n"
+	  "void main() { int n = idx.x; int k = idx.y;\n"
+	  "c0 = vec4(v[n], w[n][k], list[n][k], 1.0);\n"
+	  "c1 = w[n];\nc2 = list[n];\nc3 = ivec4(f[n], int(g[k]), f[k], 7);\n}\n",
+	  10U, { 4, 4 }, model_inputs },
+	{ "gl_FragCoord[n]", STAGE_FRAGMENT, PLAIN_VERTEX,
+	  FRAGMENT_310 "layout(location = 0) out vec4 color;\n"
+	  "void main() { color = vec4(gl_FragCoord[idx.x]); }\n",
+	  0U, { 4, 1 }, model_coordinate },
+	{ "output vectors", STAGE_FRAGMENT, PLAIN_VERTEX,
+	  FRAGMENT_310 "layout(location = 0) out vec4 c0;\nlayout(location = 1) out vec4 c1;\n"
+	  "layout(location = 2) out vec4 c2;\nlayout(location = 3) out vec4 c3;\n"
+	  "void main() { int n = idx.x; int k = idx.y;\n"
+	  "c0[n] = 5.0;\n"
+	  "c1 = vec4(1.0, 2.0, 3.0, 4.0); c1[n] += 10.0; c1[k] = 20.0;\n"
+	  "c2 = vec4(1.0, 2.0, 3.0, 4.0); if (n < 2) c2[k] = 30.0;\n"
+	  "c3 = vec4(1.0, 2.0, 3.0, 4.0); c3 = vec4(c3[n]);\n}\n",
+	  0U, { 4, 4 }, model_colors },
+	{ "vertex attributes", STAGE_VERTEX,
+	  VERTEX_310 "layout(location = 0) in vec4 a;\nlayout(location = 1) in mat3 m;\nlayout(location = 4) in ivec4 iv;\n"
+	  "flat out ivec4 p0;\nout vec4 p1;\nout vec4 p2;\n"
+	  "void main() { int n = idx.x; int k = idx.y;\n"
+	  "gl_Position = vec4(a[n], m[n][k], 0.0, 1.0);\n"
+	  "p0 = ivec4(iv[n]);\np1 = vec4(m[n], a[k]);\np2 = vec4(m[k][2]);\n}\n",
+	  PLAIN_FRAGMENT, 15U, { 4, 4 }, model_attributes },
+	{ "gl_Position[n]", STAGE_VERTEX,
+	  VERTEX_310 "void main() { int n = idx.x; int k = idx.y;\n"
+	  "gl_Position = vec4(1.0, 2.0, 3.0, 4.0); gl_Position[n] = 7.0; gl_Position[k] += 1.0;\n}\n",
+	  PLAIN_FRAGMENT, 15U, { 4, 4 }, model_position },
+	{ "varying array", STAGE_VERTEX,
+	  VERTEX_310 "out vec4 list[3];\nout vec4 back;\n"
+	  "void main() { int n = idx.x; int k = idx.y;\n"
+	  "gl_Position = vec4(0.0);\n"
+	  "list[0] = vec4(1.0, 2.0, 3.0, 4.0); list[1] = vec4(5.0, 6.0, 7.0, 8.0); list[2] = vec4(9.0, 10.0, 11.0, 12.0);\n"
+	  "list[n][k] = 90.0;\nif (k < 2) list[n][k] += 1.0;\n"
+	  "back = vec4(list[n][k]);\nlist[k] = vec4(91.0, 92.0, 93.0, 94.0);\n}\n",
+	  PLAIN_FRAGMENT, 15U, { 3, 4 }, model_list },
+	{ "varying array written only at an index", STAGE_VERTEX,
+	  VERTEX_310 "out vec4 list[3];\n"
+	  "void main() { gl_Position = vec4(0.0); list[idx.x][idx.y] = 60.0; }\n",
+	  PLAIN_FRAGMENT, 15U, { 3, 4 }, model_list_only }
+};
+
+/* The bits of a float. */
+static unsigned int
+float_bits(
+	float value)
+{
+	unsigned int bits;
+
+	/* The same four bytes. */
+	memcpy(&bits, &value, sizeof(bits));
+	return bits;
+}
+
+/* Fills the inputs: each scalar the float 4 * location + component + 1, and n and k at the index location. */
+static void
+fill_inputs(
+	struct dynamic_io *io,
+	unsigned index_location,
+	int n,
+	int k)
+{
+	unsigned location;
+	unsigned component;
+
+	/* Every input its own number. */
+	memset(io, 0, sizeof(*io));
+	for (location = 0U; location < RUN_LOCATIONS; location++) {
+		for (component = 0U; component < 4U; component++)
+			io->input[location][component] = float_bits((float)(4U * location + component + 1U));
+	}
+
+	/* The indices. */
+	io->input[index_location][0] = (unsigned int)n;
+	io->input[index_location][1] = (unsigned int)k;
+}
+
+/* Expects one output scalar. */
+static void
+store_output(
+	struct dynamic_io *out,
+	unsigned location,
+	unsigned component,
+	unsigned int bits)
+{
+	/* The scalar and that it is written. */
+	out->output[location][component] = bits;
+	out->written[location][component] = 1U;
+}
+
+/* Expects a vector of floats at a location. */
+static void
+store_floats(
+	struct dynamic_io *out,
+	unsigned location,
+	float x,
+	float y,
+	float z,
+	float w)
+{
+	/* Component after component. */
+	store_output(out, location, 0U, float_bits(x));
+	store_output(out, location, 1U, float_bits(y));
+	store_output(out, location, 2U, float_bits(z));
+	store_output(out, location, 3U, float_bits(w));
+}
+
+/* What the fragment shader of inputs writes. */
+static void
+model_inputs(
+	int n,
+	int k,
+	const struct dynamic_io *in,
+	struct dynamic_io *out)
+{
+	unsigned c;
+
+	/* The scalars of the matrix, the array and the vector at locations 0, 1 to 4 and 5 to 7. */
+	store_output(out, 0U, 0U, in->input[0][picked(n, 4)]);
+	store_output(out, 0U, 1U, in->input[1 + picked(n, 4)][picked(k, 4)]);
+	store_output(out, 0U, 2U, in->input[5 + picked(n, 3)][picked(k, 4)]);
+	store_output(out, 0U, 3U, float_bits(1.0f));
+
+	/* A column and an element whole, and the flat integers. */
+	for (c = 0U; c < 4U; c++) {
+		store_output(out, 1U, c, in->input[1 + picked(n, 4)][c]);
+		store_output(out, 2U, c, in->input[5 + picked(n, 3)][c]);
+	}
+	store_output(out, 3U, 0U, in->input[8][picked(n, 4)]);
+	store_output(out, 3U, 1U, in->input[9][picked(k, 4)]);
+	store_output(out, 3U, 2U, in->input[8][picked(k, 4)]);
+	store_output(out, 3U, 3U, 7U);
+}
+
+/* What the shader of gl_FragCoord[n] writes: the coordinate of the pixel as it came. */
+static void
+model_coordinate(
+	int n,
+	int k,
+	const struct dynamic_io *in,
+	struct dynamic_io *out)
+{
+	unsigned c;
+
+	/* The same component in each. */
+	(void)k;
+	for (c = 0U; c < 4U; c++)
+		store_output(out, 0U, c, in->input[COORD_LOCATION][picked(n, 4)]);
+}
+
+/* What the fragment shader of output vectors writes. */
+static void
+model_colors(
+	int n,
+	int k,
+	const struct dynamic_io *in,
+	struct dynamic_io *out)
+{
+	float c0[4];
+	float c1[4];
+	float c2[4];
+	float c3[4];
+	float read;
+	int i;
+
+	/* The same statements on the host. */
+	(void)in;
+	for (i = 0; i < 4; i++) {
+		c0[i] = 0.0f;
+		c1[i] = (float)(i + 1);
+		c2[i] = (float)(i + 1);
+		c3[i] = (float)(i + 1);
+	}
+	if (in_range(n, 4))
+		c0[n] = 5.0f;
+	read = c1[picked(n, 4)];
+	if (in_range(n, 4))
+		c1[n] = read + 10.0f;
+	if (in_range(k, 4))
+		c1[k] = 20.0f;
+	if (n < 2 && in_range(k, 4))
+		c2[k] = 30.0f;
+	read = c3[picked(n, 4)];
+	store_floats(out, 0U, c0[0], c0[1], c0[2], c0[3]);
+	store_floats(out, 1U, c1[0], c1[1], c1[2], c1[3]);
+	store_floats(out, 2U, c2[0], c2[1], c2[2], c2[3]);
+	store_floats(out, 3U, read, read, read, read);
+}
+
+/* What the vertex shader of attributes writes: a at location 0, m at 1 to 3, iv at 4. */
+static void
+model_attributes(
+	int n,
+	int k,
+	const struct dynamic_io *in,
+	struct dynamic_io *out)
+{
+	unsigned c;
+
+	/* The position. */
+	out->position[0] = in->input[0][picked(n, 4)];
+	out->position[1] = in->input[1 + picked(n, 3)][picked(k, 3)];
+	out->position[2] = float_bits(0.0f);
+	out->position[3] = float_bits(1.0f);
+	for (c = 0U; c < 4U; c++)
+		out->position_written[c] = 1U;
+
+	/* The integer spread, a column with a component, and a scalar of a column. */
+	for (c = 0U; c < 4U; c++) {
+		store_output(out, 0U, c, in->input[4][picked(n, 4)]);
+		store_output(out, 2U, c, in->input[1 + picked(k, 3)][2]);
+	}
+	for (c = 0U; c < 3U; c++)
+		store_output(out, 1U, c, in->input[1 + picked(n, 3)][c]);
+	store_output(out, 1U, 3U, in->input[0][picked(k, 4)]);
+}
+
+/* What the shader of gl_Position[n] writes. */
+static void
+model_position(
+	int n,
+	int k,
+	const struct dynamic_io *in,
+	struct dynamic_io *out)
+{
+	float position[4];
+	float read;
+	int i;
+
+	/* The same statements on the host. */
+	(void)in;
+	for (i = 0; i < 4; i++)
+		position[i] = (float)(i + 1);
+	if (in_range(n, 4))
+		position[n] = 7.0f;
+	read = position[picked(k, 4)];
+	if (in_range(k, 4))
+		position[k] = read + 1.0f;
+	for (i = 0; i < 4; i++) {
+		out->position[i] = float_bits(position[i]);
+		out->position_written[i] = 1U;
+	}
+}
+
+/* What the shader of the varying array writes. */
+static void
+model_list(
+	int n,
+	int k,
+	const struct dynamic_io *in,
+	struct dynamic_io *out)
+{
+	float list[3][4];
+	float read;
+	int i;
+
+	/* The same statements on the host. */
+	(void)in;
+	for (i = 0; i < 12; i++)
+		list[i / 4][i % 4] = (float)(i + 1);
+	if (in_range(n, 3) && in_range(k, 4))
+		list[n][k] = 90.0f;
+	if (k < 2) {
+		read = list[picked(n, 3)][picked(k, 4)];
+		if (in_range(n, 3) && in_range(k, 4))
+			list[n][k] = read + 1.0f;
+	}
+	read = list[picked(n, 3)][picked(k, 4)];
+	for (i = 0; i < 4 && in_range(k, 3); i++)
+		list[k][i] = (float)(91 + i);
+	for (i = 0; i < 3; i++)
+		store_floats(out, (unsigned)i, list[i][0], list[i][1], list[i][2], list[i][3]);
+	store_floats(out, 3U, read, read, read, read);
+	for (i = 0; i < 4; i++) {
+		out->position[i] = float_bits(0.0f);
+		out->position_written[i] = 1U;
+	}
+}
+
+/* What the shader that writes the varying array only at an index leaves: every other scalar is 0. */
+static void
+model_list_only(
+	int n,
+	int k,
+	const struct dynamic_io *in,
+	struct dynamic_io *out)
+{
+	float value;
+	int i;
+
+	/* The one scalar the indices name. */
+	(void)in;
+	for (i = 0; i < 12; i++) {
+		value = 0.0f;
+		if (in_range(n, 3) && in_range(k, 4) && i == 4 * n + k)
+			value = 60.0f;
+		store_output(out, (unsigned)(i / 4), (unsigned)(i % 4), float_bits(value));
+	}
+	for (i = 0; i < 4; i++) {
+		out->position[i] = float_bits(0.0f);
+		out->position_written[i] = 1U;
+	}
+}
+
+/* Compares every output of a run with what is expected; returns whether they are the same. */
+static int
+compare_outputs(
+	const char *name,
+	int n,
+	int k,
+	const struct dynamic_io *found,
+	const struct dynamic_io *expected)
+{
+	unsigned location;
+	unsigned component;
+
+	/* The located outputs, written or not. */
+	for (location = 0U; location < RUN_LOCATIONS; location++) {
+		for (component = 0U; component < 4U; component++) {
+			if (found->written[location][component] == expected->written[location][component] &&
+			    found->output[location][component] == expected->output[location][component])
+				continue;
+			printf("FAIL %s at n=%d k=%d: location %u component %u is %08x (%u), not %08x (%u)\n", name, n, k, location, component,
+			       found->output[location][component], found->written[location][component],
+			       expected->output[location][component], expected->written[location][component]);
+			return 0;
+		}
+	}
+
+	/* The position. */
+	for (component = 0U; component < 4U; component++) {
+		if (found->position_written[component] == expected->position_written[component] &&
+		    found->position[component] == expected->position[component])
+			continue;
+		printf("FAIL %s at n=%d k=%d: position %u is %08x (%u), not %08x (%u)\n", name, n, k, component,
+		       found->position[component], found->position_written[component],
+		       expected->position[component], expected->position_written[component]);
+		return 0;
+	}
+	return 1;
+}
+
+/* A shader of inputs and outputs at every value of its indices; returns whether it passed. */
+static int
+check_io(
+	const struct io_form *form)
+{
+	static struct dynamic_io found;
+	static struct dynamic_io expected;
+	static const float directions[4] = { 0.0f, 1.0f, 0.0f, 1.0f };
+	unsigned int block[16];
+	struct glsl_program program;
+	struct glsl_shader *vertex_shader;
+	struct glsl_shader *fragment_shader;
+	const char *refused;
+	const char *failure;
+	int values[2][40];
+	int counts[2];
+	void *ir;
+	char *log;
+	int status;
+	int passed;
+	int stage;
+	int n;
+	int k;
+
+	/* Compiled and linked. */
+	log = NULL;
+	vertex_shader = glsl_compile(GLSL_STAGE_VERTEX, form->vertex, 310U, &log);
+	if (vertex_shader == NULL) {
+		printf("FAIL %s: vertex: %s\n", form->name, log != NULL ? log : "");
+		free(log);
+		return 0;
+	}
+	free(log);
+	log = NULL;
+	fragment_shader = glsl_compile(GLSL_STAGE_FRAGMENT, form->fragment, 310U, &log);
+	if (fragment_shader == NULL) {
+		printf("FAIL %s: fragment: %s\n", form->name, log != NULL ? log : "");
+		free(log);
+		glsl_shader_free(vertex_shader);
+		return 0;
+	}
+	free(log);
+	log = NULL;
+	status = glsl_link(vertex_shader, fragment_shader, NULL, 0U, &program, &log);
+	glsl_shader_free(vertex_shader);
+	glsl_shader_free(fragment_shader);
+	if (status != 0) {
+		printf("FAIL %s: link: %s\n", form->name, log != NULL ? log : "");
+		free(log);
+		return 0;
+	}
+	free(log);
+
+	/* The stage under test, lowered. */
+	stage = GLSL_STAGE_FRAGMENT;
+	if (form->stage == STAGE_VERTEX)
+		stage = GLSL_STAGE_VERTEX;
+	ir = NULL;
+	refused = dynamic_parse(program.code[stage], program.words[stage], form->stage, 0, &ir);
+	glsl_program_free(&program);
+	if (refused != NULL) {
+		printf("FAIL %s: refused: %s\n", form->name, refused);
+		return 0;
+	}
+
+	/* The one uniform block holds gl_FragCoord's directions as they came. */
+	memset(block, 0, sizeof(block));
+	memcpy(block, directions, sizeof(directions));
+
+	/* Every value of the indices: every output is as the host computes it. */
+	counts[0] = index_values(form->lengths[0], values[0]);
+	counts[1] = index_values(form->lengths[1], values[1]);
+	passed = 1;
+	for (n = 0; n < counts[0] && passed; n++) {
+		for (k = 0; k < counts[1] && passed; k++) {
+			fill_inputs(&found, form->index_location, values[0][n], values[1][k]);
+			memset(&expected, 0, sizeof(expected));
+			memcpy(expected.input, found.input, sizeof(expected.input));
+			form->model(values[0][n], values[1][k], &found, &expected);
+			failure = dynamic_run_io(ir, block, sizeof(block), &found);
+			if (failure != NULL) {
+				printf("FAIL %s at n=%d k=%d: %s\n", form->name, values[0][n], values[1][k], failure);
+				passed = 0;
+				break;
+			}
+			passed = compare_outputs(form->name, values[0][n], values[1][k], &found, &expected);
+		}
+	}
+
+	/* The line of the form. */
+	if (passed)
+		printf("PASS %s\n", form->name);
+	dynamic_free(ir);
+	return passed;
+}
+
+/*
+ * Assembles the fragment module of the nested input: the uniform block of the
+ * integers n, k and j, and an input at location 0 of a mat2 array of five
+ * dimensions of two; the output is the float a[n][k][j][n][k] names at column
+ * j and row n.
+ */
+static int
+assemble_input(
+	uint32_t **words,
+	size_t *count)
+{
+	static struct module module;
+	uint32_t chain[24];
+	uint32_t type;
+	unsigned length;
+	unsigned level;
+	unsigned index;
+
+	/* The header: magic, version, generator, bound, schema. */
+	module.count = 0U;
+	module.words[module.count++] = 0x07230203U;
+	module.words[module.count++] = 0x00010000U;
+	module.words[module.count++] = 0U;
+	module.words[module.count++] = 128U;
+	module.words[module.count++] = 0U;
+
+	/* Capability Shader, the memory model, a fragment entry "main" with its output and input. */
+	instruction(&module, 17U, 1U, 1U);
+	instruction(&module, 14U, 2U, 0U, 1U);
+	instruction(&module, 15U, 6U, 4U, 1U, 0x6E69616DU, 0U, 2U, 48U);
+	instruction(&module, 16U, 2U, 1U, 7U);
+
+	/* The locations of the output and the input, and the block's layout. */
+	instruction(&module, 71U, 3U, 2U, 30U, 0U);
+	instruction(&module, 71U, 3U, 48U, 30U, 0U);
+	instruction(&module, 71U, 2U, 40U, 2U);
+	for (index = 0U; index < 3U; index++)
+		instruction(&module, 72U, 4U, 40U, index, 35U, 4U * index);
+	instruction(&module, 71U, 3U, 42U, 34U, 0U);
+	instruction(&module, 71U, 3U, 42U, 33U, 32U);
+
+	/* The types: void, the function, float, int, vec2, mat2, vec4; the constants 0 to 3. */
+	instruction(&module, 19U, 1U, 3U);
+	instruction(&module, 33U, 2U, 4U, 3U);
+	instruction(&module, 22U, 2U, 5U, 32U);
+	instruction(&module, 21U, 3U, 6U, 32U, 1U);
+	instruction(&module, 23U, 3U, 8U, 5U, 2U);
+	instruction(&module, 24U, 3U, 9U, 8U, 2U);
+	instruction(&module, 23U, 3U, 7U, 5U, 4U);
+	for (index = 0U; index < 4U; index++)
+		instruction(&module, 43U, 3U, 6U, 11U + index, index);
+
+	/* The arrays, the innermost of mat2; the block, the pointers and the variables. */
+	type = 9U;
+	for (level = 0U; level < 5U; level++) {
+		instruction(&module, 28U, 3U, 20U + level, type, 13U);
+		type = 20U + level;
+	}
+	instruction(&module, 30U, 4U, 40U, 6U, 6U, 6U);
+	instruction(&module, 32U, 3U, 41U, 2U, 40U);
+	instruction(&module, 32U, 3U, 43U, 2U, 6U);
+	instruction(&module, 32U, 3U, 44U, 1U, 5U);
+	instruction(&module, 32U, 3U, 45U, 3U, 7U);
+	instruction(&module, 32U, 3U, 47U, 1U, type);
+	instruction(&module, 59U, 3U, 41U, 42U, 2U);
+	instruction(&module, 59U, 3U, 45U, 2U, 3U);
+	instruction(&module, 59U, 3U, 47U, 48U, 1U);
+
+	/* main: n, k and j loaded from the block. */
+	instruction(&module, 54U, 4U, 3U, 1U, 0U, 4U);
+	instruction(&module, 248U, 1U, 46U);
+	for (index = 0U; index < 3U; index++) {
+		instruction(&module, 65U, 4U, 43U, 50U + index, 42U, 11U + index);
+		instruction(&module, 61U, 3U, 6U, 60U + index, 50U + index);
+	}
+
+	/* The chain to the float: an index for each dimension, the column and the row. */
+	length = 0U;
+	chain[length++] = 44U;
+	chain[length++] = 70U;
+	chain[length++] = 48U;
+	for (index = 0U; index < 7U; index++)
+		chain[length++] = 60U + index % 3U;
+	module.words[module.count++] = (length + 1U) << 16 | 65U;
+	for (index = 0U; index < length; index++)
+		module.words[module.count++] = chain[index];
+
+	/* The float spread over the output. */
+	instruction(&module, 61U, 3U, 5U, 71U, 70U);
+	instruction(&module, 80U, 6U, 7U, 72U, 71U, 71U, 71U, 71U);
+	instruction(&module, 62U, 2U, 2U, 72U);
+	instruction(&module, 253U, 0U);
+	instruction(&module, 56U, 0U);
+
+	/* The words, copied out. */
+	*count = module.count;
+	*words = malloc(module.count * sizeof(**words));
+	if (*words != NULL)
+		memcpy(*words, module.words, module.count * sizeof(**words));
+	return *words != NULL;
+}
+
+/*
+ * Seven indices into an input, the most its types nest deeply enough for: a
+ * mat2 takes a location to a column, so the dimensions step 32 locations
+ * outermost, halved inward.  Returns whether it passed.
+ */
+static int
+check_nested_input(
+	void)
+{
+	static struct dynamic_io found;
+	static struct dynamic_io expected;
+	unsigned int block[4];
+	uint32_t *words;
+	size_t length;
+	const char *refused;
+	const char *failure;
+	int values[8];
+	int count;
+	void *ir;
+	unsigned location;
+	unsigned c;
+	int compiled;
+	int passed;
+	int n;
+	int k;
+	int j;
+
+	/* The module, lowered. */
+	compiled = assemble_input(&words, &length);
+	if (!compiled)
+		return 0;
+	ir = NULL;
+	refused = dynamic_parse(words, length, STAGE_FRAGMENT, 0, &ir);
+	free(words);
+	if (refused != NULL) {
+		printf("FAIL 7 indices into an input: refused: %s\n", refused);
+		return 0;
+	}
+
+	/* Every value of the indices. */
+	count = index_values(2, values);
+	passed = 1;
+	for (n = 0; n < count && passed; n++) {
+		for (k = 0; k < count && passed; k++) {
+			for (j = 0; j < count && passed; j++) {
+				block[0] = (unsigned int)values[n];
+				block[1] = (unsigned int)values[k];
+				block[2] = (unsigned int)values[j];
+				block[3] = 0U;
+				fill_inputs(&found, RUN_LOCATIONS - 1U, 0, 0);
+				memset(&expected, 0, sizeof(expected));
+				location = 2U * (unsigned)(16 * picked(values[n], 2) + 8 * picked(values[k], 2) + 4 * picked(values[j], 2) +
+							   2 * picked(values[n], 2) + picked(values[k], 2)) + (unsigned)picked(values[j], 2);
+				for (c = 0U; c < 4U; c++)
+					store_output(&expected, 0U, c, found.input[location][picked(values[n], 2)]);
+				failure = dynamic_run_io(ir, block, sizeof(block), &found);
+				if (failure != NULL) {
+					printf("FAIL 7 indices into an input: %s\n", failure);
+					passed = 0;
+					break;
+				}
+				passed = compare_outputs("7 indices into an input", values[n], values[k], &found, &expected);
+			}
+		}
+	}
+
+	/* The line of the form. */
+	if (passed)
+		printf("PASS 7 indices into an input\n");
+	dynamic_free(ir);
+	return passed;
+}
 
 /* Adds a formatted line to a shader's text; a full text stays as it is, and the shader then fails to compile. */
 static void
@@ -1399,6 +2084,18 @@ main(void)
 		if (!passed)
 			failures++;
 	}
+
+	/* Every shader of inputs and outputs. */
+	for (index = 0U; index < sizeof(io_forms) / sizeof(io_forms[0]); index++) {
+		passed = check_io(&io_forms[index]);
+		if (!passed)
+			failures++;
+	}
+
+	/* The deepest nest of indices into an input. */
+	passed = check_nested_input();
+	if (!passed)
+		failures++;
 
 	/* The instructions of a matrix of an array. */
 	passed = check_counts(1, &indirect);
