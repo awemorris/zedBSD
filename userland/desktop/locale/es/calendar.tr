@@ -326,7 +326,7 @@ msg	The copy could not be made.	No se pudo hacer la copia.
 # userland/desktop/calendar/copy-page.c:252
 msg	This event cannot be copied: its time zone is not known.	Este evento no se puede copiar: su zona horaria no se conoce.
 # userland/desktop/calendar/copy-page.c:254, userland/desktop/calendar/copy-page.c:453
-msg	This repeat can only be copied to this computer.	Esta repetición solo se puede copiar en este ordenador.
+msg	This repeat can only be copied to this computer.	Esta repetición solo se puede copiar en este equipo.
 # userland/desktop/calendar/copy-page.c:256, userland/desktop/calendar/editor.c:3720
 msg	There is no room left to keep the event.	No queda espacio para guardar el evento.
 # userland/desktop/calendar/copy-page.c:292
@@ -338,7 +338,7 @@ msg	Copy	Copiar
 # userland/desktop/calendar/copy-page.c:365
 msg	The whole repeating event is copied.	Se copia todo el evento repetido.
 # userland/desktop/calendar/copy-page.c:371, userland/desktop/calendar/sheet.c:859, userland/desktop/calendar/side.c:152
-msg	On This Computer	En este ordenador
+msg	On This Computer	En este equipo
 # userland/desktop/calendar/copy-page.c:396
 msg	New Calendar...	Calendario nuevo...
 # userland/desktop/calendar/copy-page.c:473, userland/desktop/calendar/editor.c:3059
@@ -626,11 +626,11 @@ msg	Mute Alerts	Silenciar avisos
 # userland/desktop/calendar/side.c:1170
 msg	Allow Alerts	Permitir avisos
 # userland/desktop/calendar/side.c:1173
-msg	Copy All to This Computer...	Copiar todo a este ordenador...
+msg	Copy All to This Computer...	Copiar todo a este equipo...
 # userland/desktop/calendar/side.c:1179
 msg	Delete...	Eliminar...
 # userland/desktop/calendar/side.c:1302
-msg	Copy "{1}" to this computer?	¿Copiar «{1}» a este ordenador?
+msg	Copy "{1}" to this computer?	¿Copiar «{1}» a este equipo?
 # userland/desktop/calendar/side.c:1307
 plural	{1} event is kept here, from {2} to {3}.	{1} events are kept here, from {2} to {3}.	Aquí se guarda {1} evento, de {2} a {3}.	Aquí se guardan {1} eventos, de {2} a {3}.
 # userland/desktop/calendar/side.c:1310
@@ -640,7 +640,7 @@ msg	Stop	Detener
 # userland/desktop/calendar/side.c:1412
 msg	The calendar could not be copied.	No se pudo copiar el calendario.
 # userland/desktop/calendar/side.c:1414
-msg	There is no room left on this computer.	No queda espacio en este ordenador.
+msg	There is no room left on this computer.	No queda espacio en este equipo.
 # userland/desktop/calendar/side.c:1419
 plural	{1} event was copied to "{2}".	{1} events were copied to "{2}".	Se copió {1} evento a «{2}».	Se copiaron {1} eventos a «{2}».
 # userland/desktop/calendar/side.c:1423
@@ -650,7 +650,7 @@ plural	{1} lacks some of its contents.	{1} lack some of their contents.	A {1} ev
 # userland/desktop/calendar/side.c:1436
 msg	OK	Aceptar
 # userland/desktop/calendar/side.c:1437
-msg	Copy All to This Computer	Copiar todo a este ordenador
+msg	Copy All to This Computer	Copiar todo a este equipo
 # userland/desktop/calendar/side.c:1458, userland/desktop/calendar/view.c:2531
 ctx	month of a year	{1} {2}	{1} {2}
 # userland/desktop/calendar/side.c:1509

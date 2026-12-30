@@ -262,7 +262,7 @@ msg	Update the system to continue. Nothing was erased.	システムを更新す�
 # userland/desktop/locale/calendar.keys:144
 msg	A folder cannot be created in this location.	この場所にフォルダを作れません。
 # userland/desktop/locale/calendar.keys:145
-msg	Check Settings.	Settings で確かめてください。
+msg	Check Settings.	「設定」で確かめてください。
 # userland/desktop/locale/calendar.keys:146
 msg	There are too many files, so only some are shown.	ファイルが多すぎて、一部だけを見せています。
 # userland/desktop/locale/calendar.keys:147
@@ -270,15 +270,15 @@ msg	The service is having trouble.	サービスで問題が起きています。
 # userland/desktop/locale/calendar.keys:148
 msg	Sync will try again automatically.	同期は自動でもう一度試します。
 # userland/desktop/calendar/ask.c:137
-msg	The people invited may be told about this change.	出席者に知らせが届く事があります。
+msg	The people invited may be told about this change.	出席者に通知が届く事があります。
 # userland/desktop/calendar/ask.c:139
 msg	The organizer may be told that you will not attend.	主催者に、欠席と伝わる事があります。
 # userland/desktop/calendar/ask.c:141
-msg	Other people will be told.	ほかの人に知らせが届きます。
+msg	Other people will be told.	ほかの人に通知が届きます。
 # userland/desktop/calendar/ask.c:143
-plural	{1} person will be told that this event is canceled.	{1} people will be told that this event is canceled.	{1} 人に取りやめの知らせが届きます。
+plural	{1} person will be told that this event is canceled.	{1} people will be told that this event is canceled.	{1} 人に取りやめの通知が届きます。
 # userland/desktop/calendar/ask.c:145
-plural	{1} person will be told about this change.	{1} people will be told about this change.	{1} 人に変更の知らせが届きます。
+plural	{1} person will be told about this change.	{1} people will be told about this change.	{1} 人に変更の通知が届きます。
 # userland/desktop/calendar/ask.c:219
 msg	Delete a repeating event	繰り返しの予定を削除
 # userland/desktop/calendar/ask.c:221
@@ -326,7 +326,7 @@ msg	The copy could not be made.	コピーできませんでした。
 # userland/desktop/calendar/copy-page.c:252
 msg	This event cannot be copied: its time zone is not known.	この予定はコピーできません。時間帯が分かりません。
 # userland/desktop/calendar/copy-page.c:254, userland/desktop/calendar/copy-page.c:453
-msg	This repeat can only be copied to this computer.	この繰り返しは、このコンピューターにだけコピーできます。
+msg	This repeat can only be copied to this computer.	この繰り返しは、このコンピュータにだけコピーできます。
 # userland/desktop/calendar/copy-page.c:256, userland/desktop/calendar/editor.c:3720
 msg	There is no room left to keep the event.	予定を保存する空きがありません。
 # userland/desktop/calendar/copy-page.c:292
@@ -338,7 +338,7 @@ msg	Copy	コピー
 # userland/desktop/calendar/copy-page.c:365
 msg	The whole repeating event is copied.	繰り返しの予定全体をコピーします。
 # userland/desktop/calendar/copy-page.c:371, userland/desktop/calendar/sheet.c:859, userland/desktop/calendar/side.c:152
-msg	On This Computer	このコンピューター
+msg	On This Computer	このコンピュータ
 # userland/desktop/calendar/copy-page.c:396
 msg	New Calendar...	新しいカレンダー...
 # userland/desktop/calendar/copy-page.c:473, userland/desktop/calendar/editor.c:3059
@@ -368,9 +368,9 @@ msg	None	なし
 # userland/desktop/calendar/editor.c:886
 msg	The calendar's default	カレンダーの既定
 # userland/desktop/calendar/editor.c:889
-plural	{1} alert	{1} alerts	{1} 件の知らせ
+plural	{1} alert	{1} alerts	{1} 件の通知
 # userland/desktop/calendar/editor.c:891
-msg	A special alert	特別な知らせ
+msg	A special alert	特別な通知
 # userland/desktop/calendar/editor.c:903
 msg	On the day at {1}	当日の {1}
 # userland/desktop/calendar/editor.c:905
@@ -424,7 +424,7 @@ msg	Calendar	カレンダー
 # userland/desktop/calendar/editor.c:1657, userland/desktop/calendar/editor.c:1659, userland/desktop/calendar/editor.c:2140
 msg	Repeat	繰り返し
 # userland/desktop/calendar/editor.c:1668, userland/desktop/calendar/editor.c:1670, userland/desktop/calendar/editor.c:2077
-msg	Alert	知らせ
+msg	Alert	通知
 # userland/desktop/calendar/editor.c:1680
 msg	Location	場所
 # userland/desktop/calendar/editor.c:1692
@@ -564,7 +564,7 @@ msg	Discard Change...	変更を破棄...
 # userland/desktop/calendar/sheet.c:575
 msg	Use the Cloud's	クラウドの内容を使う
 # userland/desktop/calendar/sheet.c:578, userland/desktop/calendar/sheet.c:584
-msg	Use This Computer's	このコンピューターの変更を使う
+msg	Use This Computer's	このコンピュータの変更を使う
 # userland/desktop/calendar/sheet.c:580
 msg	Delete Anyway	このまま削除
 # userland/desktop/calendar/sheet.c:590
@@ -622,11 +622,11 @@ msg	Rename...	名前を変える...
 # userland/desktop/calendar/side.c:1164
 msg	Default Color	既定の色
 # userland/desktop/calendar/side.c:1168
-msg	Mute Alerts	知らせを止める
+msg	Mute Alerts	通知を止める
 # userland/desktop/calendar/side.c:1170
-msg	Allow Alerts	知らせを出す
+msg	Allow Alerts	通知を出す
 # userland/desktop/calendar/side.c:1173
-msg	Copy All to This Computer...	すべてこのコンピューターにコピー...
+msg	Copy All to This Computer...	すべてこのコンピュータにコピー...
 # userland/desktop/calendar/side.c:1179
 msg	Delete...	削除...
 # userland/desktop/calendar/side.c:1302
@@ -640,7 +640,7 @@ msg	Stop	中止
 # userland/desktop/calendar/side.c:1412
 msg	The calendar could not be copied.	カレンダーをコピーできませんでした。
 # userland/desktop/calendar/side.c:1414
-msg	There is no room left on this computer.	このコンピューターに空き容量がありません。
+msg	There is no room left on this computer.	このコンピュータに空き容量がありません。
 # userland/desktop/calendar/side.c:1419
 plural	{1} event was copied to "{2}".	{1} events were copied to "{2}".	{1} 件の予定を「{2}」にコピーしました。
 # userland/desktop/calendar/side.c:1423
@@ -650,7 +650,7 @@ plural	{1} lacks some of its contents.	{1} lack some of their contents.	{1} 件�
 # userland/desktop/calendar/side.c:1436
 msg	OK	OK
 # userland/desktop/calendar/side.c:1437
-msg	Copy All to This Computer	すべてこのコンピューターにコピー
+msg	Copy All to This Computer	すべてこのコンピュータにコピー
 # userland/desktop/calendar/side.c:1458, userland/desktop/calendar/view.c:2531
 ctx	month of a year	{1} {2}	{2}年{1}
 # userland/desktop/calendar/side.c:1509

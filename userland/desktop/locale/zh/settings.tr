@@ -250,7 +250,7 @@ msg	Name	名称
 # userland/desktop/locale/settings.keys:142
 msg	Audio	音频
 # userland/desktop/locale/settings.keys:143
-msg	Computer	电脑
+msg	Computer	计算机
 # userland/desktop/locale/settings.keys:145, userland/desktop/settings/page-network.c:1187
 msg	IPv4 address	IPv4 地址
 # userland/desktop/locale/settings.keys:146, userland/desktop/settings/page-network.c:1188
@@ -660,7 +660,7 @@ plural	{1} change could not be saved. Open {2} to check it.	{1} changes could no
 # userland/desktop/settings/cloud-sync.c:296
 msg	The record on this computer was damaged, so it is being fetched again.	本地记录已损坏，正在重新获取
 # userland/desktop/settings/cloud-sync.c:308
-msg	It cannot be saved on this computer. Check the free space.	无法保存到此电脑。请检查可用空间。
+msg	It cannot be saved on this computer. Check the free space.	无法保存到此计算机。请检查可用空间。
 # userland/desktop/settings/cloud-sync.c:329
 msg	Offline	离线
 # userland/desktop/settings/cloud-sync.c:334
@@ -708,7 +708,7 @@ msg	Network settings are not available on this desktop.	此桌面环境中无法
 # userland/desktop/settings/network.c:864
 msg	Wait for the network to answer, then try again.	请等待网络响应后重试。
 # userland/desktop/settings/page-about.c:97
-msg	Computer name	电脑名称
+msg	Computer name	计算机名称
 # userland/desktop/settings/page-about.c:98
 msg	Processor	处理器
 # userland/desktop/settings/page-about.c:102
@@ -718,7 +718,7 @@ msg	Graphics	图形
 # userland/desktop/settings/page-about.c:108
 msg	Memory	内存
 # userland/desktop/settings/page-about.c:109
-msg	This computer	这台电脑
+msg	This computer	这台计算机
 # userland/desktop/settings/page-about.c:122
 msg	Operating system	操作系统
 # userland/desktop/settings/page-about.c:123
@@ -738,7 +738,7 @@ msg	This desktop has no Bluetooth.	此桌面没有蓝牙。
 # userland/desktop/settings/page-bluetooth.c:386
 msg	It did not work.	操作失败。
 # userland/desktop/settings/page-bluetooth.c:405
-msg	The phone did not take the pairing. On the phone, remove this computer from its Bluetooth devices, then press Use as phone again.	手机未接受配对。请在手机的蓝牙设备中移除此电脑，然后再次点击“用作手机”。
+msg	The phone did not take the pairing. On the phone, remove this computer from its Bluetooth devices, then press Use as phone again.	手机未接受配对。请在手机的蓝牙设备中移除此计算机，然后再次点击“用作手机”。
 # userland/desktop/settings/page-bluetooth.c:459
 msg	Another program answers the pairing questions.	另一个程序正在响应配对请求。
 # userland/desktop/settings/page-bluetooth.c:461, userland/desktop/settings/page-bluetooth.c:528
@@ -750,7 +750,7 @@ msg	Devices nearby that can be paired.	附近可配对的设备。
 # userland/desktop/settings/page-bluetooth.c:530
 msg	My Devices	我的设备
 # userland/desktop/settings/page-bluetooth.c:531
-msg	The devices paired with this computer.	已与此电脑配对的设备。
+msg	The devices paired with this computer.	已与此计算机配对的设备。
 # userland/desktop/settings/page-bluetooth.c:532
 msg	No device is paired.	没有已配对的设备。
 # userland/desktop/settings/page-bluetooth.c:567
@@ -778,7 +778,7 @@ msg	Also use calls	同时使用通话
 # userland/desktop/settings/page-bluetooth.c:737
 msg	Bluetooth could not be asked.	无法请求蓝牙服务。
 # userland/desktop/settings/page-bluetooth.c:747, userland/desktop/settings/page-bluetooth.c:768
-msg	Bluetooth is not available on this computer.	此电脑不支持蓝牙。
+msg	Bluetooth is not available on this computer.	此计算机不支持蓝牙。
 # userland/desktop/settings/page-bluetooth.c:752
 msg	No Bluetooth adapter was found.	未找到蓝牙适配器。
 # userland/desktop/settings/page-bluetooth.c:754
@@ -1301,7 +1301,7 @@ msg	Keys are kept in your account and used again when a network is in reach.	密
 # userland/desktop/settings/page-network.c:230
 msg	No wired interface	无有线接口
 # userland/desktop/settings/page-network.c:230
-msg	This computer has no Ethernet port, or its driver is not there.	此电脑没有以太网端口或缺少驱动程序。
+msg	This computer has no Ethernet port, or its driver is not there.	此计算机没有以太网端口或缺少驱动程序。
 # userland/desktop/settings/page-network.c:406
 msg	Connection Status	连接状态
 # userland/desktop/settings/page-network.c:410, userland/desktop/settings/page-network.c:412, userland/desktop/settings/page-network.c:414
@@ -1335,7 +1335,7 @@ msg	Connect to available wireless networks.	连接到可用的无线网络。
 # userland/desktop/settings/page-network.c:587
 msg	Searching...	正在搜索...
 # userland/desktop/settings/page-network.c:596, userland/desktop/settings/page-network.c:1400
-msg	This computer has no Wi-Fi radio.	此电脑没有 Wi-Fi 无线网卡。
+msg	This computer has no Wi-Fi radio.	此计算机没有 Wi-Fi 无线网卡。
 # userland/desktop/settings/page-network.c:599, userland/desktop/settings/page-network.c:1402
 msg	Wi-Fi is off.	Wi-Fi 已关闭。
 # userland/desktop/settings/page-network.c:603
@@ -1562,13 +1562,13 @@ msg	Could not register user for Remote Desktop.	无法为远程桌面注册用�
 # userland/desktop/settings/page-sharing.c:72
 msg	Remote Login	远程登录
 # userland/desktop/settings/page-sharing.c:72
-msg	Other computers may log in here with SSH.	其他电脑可通过 SSH 登录到此电脑。
+msg	Other computers may log in here with SSH.	其他计算机可通过 SSH 登录到此计算机。
 # userland/desktop/settings/page-sharing.c:76
 msg	Remote Login (SSH)	远程登录 (SSH)
 # userland/desktop/settings/page-sharing.c:79
 msg	Remote Login is set by this desktop's own tools.	远程登录由此桌面的自有工具管理。
 # userland/desktop/settings/page-sharing.c:81
-msg	The SSH server is not installed on this computer.	此电脑未安装 SSH 服务器。
+msg	The SSH server is not installed on this computer.	此计算机未安装 SSH 服务器。
 # userland/desktop/settings/page-sharing.c:104, userland/desktop/settings/page-sharing.c:106
 msg	Host key	主机密钥
 # userland/desktop/settings/page-sharing.c:106
@@ -1807,9 +1807,9 @@ msg	Welcome to {1}, {2}	欢迎使用 {1}，{2}
 # userland/desktop/settings/welcome.c:628
 msg	Let's set up a few things. You can change each of them later in Settings.	让我们先进行一些基本设置。您稍后可在“设置”中更改它们。
 # userland/desktop/settings/welcome.c:664
-msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} 正在从安装镜像运行。您现在即可将其安装到此电脑的磁盘上，或稍后从应用主屏幕安装。
+msg	{1} is running from its install image. You can install it to this PC's disk now, or later from App Home.	{1} 正在从安装镜像运行。您现在即可将其安装到此计算机的磁盘上，或稍后从应用主屏幕安装。
 # userland/desktop/settings/welcome.c:669
-msg	Install to this PC	安装到此电脑
+msg	Install to this PC	安装到此计算机
 # userland/desktop/settings/welcome.c:698
 msg	There is no scale to choose now. Press Next to go on.	当前没有可选的缩放比例。请按“下一步”继续。
 # userland/desktop/settings/welcome.c:728
