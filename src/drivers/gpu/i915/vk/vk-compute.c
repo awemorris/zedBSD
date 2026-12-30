@@ -122,8 +122,8 @@ drv_i915_gfx_dispatch(
 	if (work == NULL)
 		return ENOSPC;
 
-	/* Every buffer and state of a dispatch is uncached, as a draw's. */
-	mocs = drv_i915_gfx_mocs_uncached(work->cursor.graphics_ver);
+	/* A dispatch's buffers and state take the draw's cached entry, so each sees the texels the other left in the L3. */
+	mocs = drv_i915_gfx_mocs_cached(work->cursor.graphics_ver);
 
 	/*
 	 * Uniform data is copied into the CURBE by the CPU now, so an operation
