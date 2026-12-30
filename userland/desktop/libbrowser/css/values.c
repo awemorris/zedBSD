@@ -301,6 +301,7 @@ static const struct values_name values_names[] = {
 	{ "font-family", CSS_PROP_FONT_FAMILY },
 	{ "line-height", CSS_PROP_LINE_HEIGHT },
 	{ "text-align", CSS_PROP_TEXT_ALIGN },
+	{ "text-align-last", CSS_PROP_TEXT_ALIGN_LAST },
 	{ "text-indent", CSS_PROP_TEXT_INDENT },
 	{ "letter-spacing", CSS_PROP_LETTER_SPACING },
 	{ "word-spacing", CSS_PROP_WORD_SPACING },
@@ -1408,6 +1409,18 @@ static const struct values_keyword values_text_align[] = {
 	{ NULL, 0 }
 };
 
+/* The keywords of text-align-last. */
+static const struct values_keyword values_text_align_last[] = {
+	{ "auto", CSS_TEXT_ALIGN_AUTO },
+	{ "start", CSS_TEXT_ALIGN_START },
+	{ "end", CSS_TEXT_ALIGN_END },
+	{ "left", CSS_TEXT_ALIGN_LEFT },
+	{ "right", CSS_TEXT_ALIGN_RIGHT },
+	{ "center", CSS_TEXT_ALIGN_CENTER },
+	{ "justify", CSS_TEXT_ALIGN_JUSTIFY },
+	{ NULL, 0 }
+};
+
 /* The supported predefined cursor keywords, shared by ordinary and inline declarations. */
 static const struct values_keyword values_cursor[] = {
 	{ "auto", CSS_CURSOR_AUTO },
@@ -2288,6 +2301,13 @@ struct values_fixed {
 	int type;
 	double value;
 };
+/* A point of linear() while it is read: its output, and its position in percent when it has one. */
+struct values_linear_point {
+	double output;
+	double position;
+	int positioned;
+};
+
 /* The rounding strategies of round(). */
 #define VALUES_ROUND_NEAREST 0
 #define VALUES_ROUND_UP 1
@@ -2298,6 +2318,10 @@ static int values_calc_operation(const struct css_token *token);
 static int values_argument_none(const struct css_token *tokens, size_t count, size_t *index);
 static int values_round_strategy(const struct css_token *token, int *strategy);
 static int values_fixed_calc(const struct css_token *tokens, size_t count, struct values_fixed *out);
+static size_t values_timing(const struct css_token *tokens, size_t count, struct wb_buffer *out, int *error);
+static size_t values_linear(const struct css_token *tokens, size_t count, struct wb_buffer *out, int *error);
+static int values_linear_point(const struct css_token *tokens, size_t count, size_t *index, struct wb_vector *points);
+static void values_linear_place(struct values_linear_point *points, size_t count);
 static int values_fixed_arguments(const struct css_token *tokens, size_t count, int operation, struct values_fixed *out);
 static int values_fixed_sum(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
 static int values_fixed_product(const struct css_token *tokens, size_t count, size_t *index, struct values_fixed *out);
@@ -6933,6 +6957,27 @@ css_value_canonical(
 			size_t b;
 			size_t c;
 
+			/* linear() is written as its computed value, every point with its position. */
+			if (tokens[index].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[index], "linear")) {
+				struct wb_buffer text;
+				int failed;
+
+				wb_buffer_init(&text);
+				used = values_linear(&tokens[index], count - index, &text, &failed);
+				if (used == 0)
+					error = failed;
+				if (used != 0)
+					error = wb_units_append(out, units.data + cursor, tokens[index].source_start - cursor);
+				if (used != 0 && error == 0)
+					error = values_ascii_append((const char *)text.data, out);
+				wb_buffer_release(&text);
+				if (used != 0) {
+					cursor = tokens[index + used - 1U].source_end;
+					changed = 1;
+					index += used - 1U;
+				}
+				continue;
+			}
 			if (tokens[index].type != CSS_TOKEN_FUNCTION || !css_ident_equal(&tokens[index], "steps"))
 				continue;
 			used = values_function_length(&tokens[index], count - index);
@@ -12147,6 +12192,9 @@ values_single(
 	case CSS_PROP_TEXT_ALIGN:
 		table = values_text_align;
 		break;
+	case CSS_PROP_TEXT_ALIGN_LAST:
+		table = values_text_align_last;
+		break;
 	case CSS_PROP_DIRECTION:
 		table = values_direction;
 		break;
@@ -15264,16 +15312,17 @@ values_function_length(
 }
 
 /*
- * Reads a timing function (a keyword, steps() or cubic-bezier()) into the text the style keeps, its computed form:
- * the keyword, "steps(N)" or "steps(N, position)" (step-start and step-end as steps) or "cubic-bezier(a, b, c, d)".
- * Returns the number of tokens it used (0: not one).
+ * Reads a timing function (a keyword, steps(), cubic-bezier() or linear()) into the text the style keeps, its computed
+ * form: the keyword, "steps(N)" or "steps(N, position)" (step-start and step-end as steps), "cubic-bezier(a, b, c, d)"
+ * or "linear(output position%, ...)" with every point's position.  out is emptied and written (NULL: only measured).
+ * Returns the number of tokens it used (0: not one, or without memory, which *error then says).
  */
 static size_t
 values_timing(
 	const struct css_token *tokens,
 	size_t count,
-	char *text,
-	size_t size)
+	struct wb_buffer *out,
+	int *error)
 {
 	double number[4];
 	size_t index;
@@ -15284,19 +15333,25 @@ values_timing(
 	static const char *const forms[] = { "ease", "linear", "ease-in", "ease-out", "ease-in-out", "steps(1, start)", "steps(1)" };
 	size_t word;
 
+	*error = 0;
+	if (out != NULL)
+		wb_buffer_clear(out);
 	if (count == 0)
 		return 0;
 	if (tokens[0].type == CSS_TOKEN_IDENT) {
 		for (word = 0; word < sizeof(keywords) / sizeof(keywords[0]); word++) {
-			if (css_ident_equal(&tokens[0], keywords[word])) {
-				snprintf(text, size, "%s", forms[word]);
-				return 1;
-			}
+			if (!css_ident_equal(&tokens[0], keywords[word]))
+				continue;
+			if (out != NULL)
+				*error = wb_buffer_append_string(out, forms[word]);
+			return *error == 0 ? 1U : 0U;
 		}
 		return 0;
 	}
 	if (tokens[0].type != CSS_TOKEN_FUNCTION)
 		return 0;
+	if (css_ident_equal(&tokens[0], "linear"))
+		return values_linear(tokens, count, out, error);
 	end = 1;
 	while (end < count && tokens[end].type != CSS_TOKEN_CLOSE_PAREN)
 		end++;
@@ -15323,14 +15378,224 @@ values_timing(
 		}
 	}
 	if (css_ident_equal(&tokens[0], "steps") && found == 1 && number[0] >= (strcmp(position, ", jump-none") == 0 ? 2 : 1)) {
-		snprintf(text, size, "steps(%d%s)", (int)number[0], position);
-		return end + 1U;
+		if (out != NULL)
+			*error = wb_buffer_printf(out, "steps(%d%s)", (int)number[0], position);
+		return *error == 0 ? end + 1U : 0U;
 	}
 	if (css_ident_equal(&tokens[0], "cubic-bezier") && found == 4 && number[0] >= 0 && number[0] <= 1 && number[2] >= 0 && number[2] <= 1) {
-		snprintf(text, size, "cubic-bezier(%g, %g, %g, %g)", number[0], number[1], number[2], number[3]);
-		return end + 1U;
+		if (out != NULL)
+			*error = wb_buffer_printf(out, "cubic-bezier(%g, %g, %g, %g)", number[0], number[1], number[2], number[3]);
+		return *error == 0 ? end + 1U : 0U;
 	}
 	return 0;
+}
+
+/*
+ * Reads linear(): points separated by commas, each an output number and up to two positions in percent before or after
+ * it (either may be a calculation), at least two points.  Two positions make two points of the same output.
+ */
+static size_t
+values_linear(
+	const struct css_token *tokens,
+	size_t count,
+	struct wb_buffer *out,
+	int *error)
+{
+	struct wb_vector points;
+	const struct values_linear_point *point;
+	size_t length;
+	size_t index;
+	size_t at;
+	size_t end;
+	int failed;
+
+	*error = 0;
+	length = values_function_length(tokens, count);
+	if (length < 2U || tokens[length - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return 0;
+
+	/* The points, one comma between each two. */
+	wb_vector_init(&points, sizeof(struct values_linear_point));
+	end = length - 1U;
+	index = 1;
+	for (;;) {
+		failed = values_linear_point(tokens, end, &index, &points);
+		if (failed != 0 || index >= end)
+			break;
+		index++;
+	}
+
+	/* Each point's place, then the text. */
+	if (failed == 0 && points.count < 2U)
+		failed = EINVAL;
+	if (failed == 0) {
+		values_linear_place(wb_vector_at(&points, 0), points.count);
+		if (out != NULL)
+			failed = wb_buffer_append_string(out, "linear(");
+		for (at = 0; out != NULL && failed == 0 && at < points.count; at++) {
+			point = wb_vector_at(&points, at);
+			failed = wb_buffer_printf(out, "%s%g %g%%", at == 0 ? "" : ", ", point->output, point->position);
+		}
+		if (out != NULL && failed == 0)
+			failed = wb_buffer_append_byte(out, ')');
+	}
+	wb_vector_release(&points);
+	if (failed == ENOMEM)
+		*error = ENOMEM;
+	return failed == 0 ? length : 0U;
+}
+
+/* Reads one point of linear() up to a comma or the end, moving index there; EINVAL when it is no point, or ENOMEM. */
+static int
+values_linear_point(
+	const struct css_token *tokens,
+	size_t count,
+	size_t *index,
+	struct wb_vector *points)
+{
+	struct values_linear_point point;
+	struct values_fixed fixed;
+	double position[2];
+	double output;
+	size_t used;
+	size_t at;
+	int numbers;
+	int before;
+	int after;
+	int error;
+
+	numbers = 0;
+	before = 0;
+	after = 0;
+	output = 0.0;
+	for (at = *index; at < count && tokens[at].type != CSS_TOKEN_COMMA; at += used) {
+		used = 1;
+		if (tokens[at].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (tokens[at].type == CSS_TOKEN_NUMBER) {
+			fixed.type = VALUES_FIXED_NUMBER;
+			fixed.value = tokens[at].number;
+		} else if (tokens[at].type == CSS_TOKEN_PERCENTAGE) {
+			fixed.type = VALUES_FIXED_PERCENT;
+			fixed.value = tokens[at].number;
+		} else {
+			if (tokens[at].type != CSS_TOKEN_FUNCTION)
+				return EINVAL;
+			used = values_function_length(tokens + at, count - at);
+			if (values_fixed_calc(tokens + at, used, &fixed) != 0)
+				return EINVAL;
+		}
+
+		/* The number once, and at most two positions, all on one side of it. */
+		if (fixed.type == VALUES_FIXED_NUMBER) {
+			if (numbers != 0)
+				return EINVAL;
+			numbers = 1;
+			output = fixed.value;
+		} else {
+			if (fixed.type != VALUES_FIXED_PERCENT || before + after == 2 || (numbers != 0 && before != 0))
+				return EINVAL;
+			position[before + after] = fixed.value;
+			if (numbers != 0)
+				after++;
+			else
+				before++;
+		}
+	}
+	*index = at;
+	if (numbers == 0)
+		return EINVAL;
+
+	/* One point, or two of the same output at two positions. */
+	point.output = output;
+	point.positioned = before + after != 0;
+	point.position = point.positioned ? position[0] : 0.0;
+	error = wb_vector_push(points, &point);
+	if (error == 0 && before + after == 2) {
+		point.position = position[1];
+		error = wb_vector_push(points, &point);
+	}
+	return error;
+}
+
+/*
+ * Gives every point of linear() a position, in this order: the first 0% and the last 100% when not written, each written
+ * one raised to the largest before it, and those still without spread evenly between their neighbours.
+ */
+static void
+values_linear_place(
+	struct values_linear_point *points,
+	size_t count)
+{
+	double largest;
+	double step;
+	size_t index;
+	size_t next;
+	size_t between;
+
+	if (!points[0].positioned) {
+		points[0].positioned = 1;
+		points[0].position = 0.0;
+	}
+	if (!points[count - 1U].positioned) {
+		points[count - 1U].positioned = 1;
+		points[count - 1U].position = 100.0;
+	}
+	largest = points[0].position;
+	for (index = 1; index < count; index++) {
+		if (!points[index].positioned)
+			continue;
+		if (points[index].position < largest)
+			points[index].position = largest;
+		largest = points[index].position;
+	}
+	for (index = 1; index < count; index = next + 1U) {
+		next = index;
+		while (!points[next].positioned)
+			next++;
+		step = (points[next].position - points[index - 1U].position) / (double)(next - index + 1U);
+		for (between = index; between < next; between++) {
+			points[between].position = points[index - 1U].position + step * (double)(between - index + 1U);
+			points[between].positioned = 1;
+		}
+	}
+}
+
+/* Reads an easing as a script writes it into its computed text; EINVAL when it is none, or ENOMEM. */
+int
+css_timing_canonical(
+	const uint16_t *units,
+	size_t length,
+	struct wb_buffer *out)
+{
+	struct wb_arena arena;
+	struct css_token *tokens;
+	size_t count;
+	size_t first;
+	size_t used;
+	int error;
+
+	/* The text's tokens, without the end-of-file token and the whitespace round them. */
+	wb_arena_init(&arena, 0);
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error != 0) {
+		wb_arena_release(&arena);
+		return error == ENOMEM ? ENOMEM : EINVAL;
+	}
+	if (count > 0)
+		count--;
+	first = 0;
+	while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	while (count > first && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+
+	/* The whole of them one timing function. */
+	used = values_timing(tokens + first, count - first, out, &error);
+	if (error == 0 && (used == 0 || used != count - first))
+		error = EINVAL;
+	wb_arena_release(&arena);
+	return error;
 }
 
 /* Reads one time token (seconds or milliseconds, or a bare zero) into seconds, and tells whether it is one. */
@@ -15436,16 +15701,23 @@ values_animation_single(
 	}
 
 	if (property == CSS_PROP_ANIMATION_TIMING_FUNCTION) {
-		char text[96];
+		struct wb_buffer text;
 		size_t used;
+		int error;
 
-		used = values_timing(tokens, count, text, sizeof(text));
-		if (used != count)
-			return EINVAL;
-		value->kind = CSS_VALUE_KEYWORD;
-		value->keyword = 2;
-		value->ident = css_atom_from_ascii(parse->heap, text);
-		return value->ident == NULL ? ENOMEM : 0;
+		wb_buffer_init(&text);
+		used = values_timing(tokens, count, &text, &error);
+		if (error == 0 && used != count)
+			error = EINVAL;
+		if (error == 0) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = 2;
+			value->ident = css_atom_from_ascii(parse->heap, (const char *)text.data);
+			if (value->ident == NULL)
+				error = ENOMEM;
+		}
+		wb_buffer_release(&text);
+		return error;
 	}
 
 	/* animation-iteration-count: a number of times (not negative), or infinite (kept as -1). */
@@ -15735,8 +16007,8 @@ values_animation_one(
 	float delay;
 	int state;
 	int error;
-	char timing[96];
-	char spare[96];
+	struct wb_buffer timing;
+	size_t timing_at;
 	size_t used;
 	int have_timing;
 	int have_iterations;
@@ -15750,6 +16022,7 @@ values_animation_one(
 	fill = NULL;
 	any = 0;
 	have_timing = 0;
+	timing_at = 0;
 	have_iterations = 0;
 	have_direction = 0;
 	have_fill = 0;
@@ -15787,9 +16060,12 @@ values_animation_one(
 			index += used - 1U;
 			continue;
 		}
-		used = values_timing(tokens + index, count - index, have_timing ? spare : timing, sizeof(timing));
+		used = values_timing(tokens + index, count - index, NULL, &error);
+		if (error != 0)
+			return error;
 		if (used != 0 && !have_timing) {
 			have_timing = 1;
+			timing_at = index;
 			index += used - 1U;
 			continue;
 		}
@@ -15866,10 +16142,18 @@ values_animation_one(
 	memset(&value, 0, sizeof(value));
 	value.kind = CSS_VALUE_KEYWORD;
 	if (have_timing) {
-		value.keyword = 2;
-		value.ident = css_atom_from_ascii(parse->heap, timing);
-		if (value.ident == NULL)
-			return ENOMEM;
+		/* The timing function read again, now for its text. */
+		wb_buffer_init(&timing);
+		(void)values_timing(tokens + timing_at, count - timing_at, &timing, &error);
+		if (error == 0) {
+			value.keyword = 2;
+			value.ident = css_atom_from_ascii(parse->heap, (const char *)timing.data);
+			if (value.ident == NULL)
+				error = ENOMEM;
+		}
+		wb_buffer_release(&timing);
+		if (error != 0)
+			return error;
 	}
 	values_add(out, made, CSS_PROP_ANIMATION_TIMING_FUNCTION, &value);
 	memset(&value, 0, sizeof(value));
@@ -15960,19 +16244,19 @@ values_effect_list(
 	static const char *const fills[] = { "none", "forwards", "backwards", "both", NULL };
 	static const char *const compositions[] = { "replace", "add", "accumulate", NULL };
 	struct wb_units joined;
+	struct wb_buffer timing;
 	char text[96];
-	uint16_t units[100];
 	size_t index;
 	size_t start;
 	size_t end;
-	size_t used;
 	size_t items;
-	size_t length;
 	size_t depth;
 	float seconds;
 	int error;
+	int failed;
 
 	wb_units_init(&joined);
+	wb_buffer_init(&timing);
 	error = 0;
 	items = 0;
 	index = 0;
@@ -16016,8 +16300,8 @@ values_effect_list(
 			else
 				snprintf(text, sizeof(text), "%gs", (double)seconds);
 		} else if (property == CSS_PROP_TRANSITION_TIMING_FUNCTION) {
-			if (values_timing(tokens + start, end - start, text, sizeof(text)) != end - start)
-				error = EINVAL;
+			if (values_timing(tokens + start, end - start, &timing, &failed) != end - start)
+				error = failed != 0 ? failed : EINVAL;
 		} else {
 			const char *const *words = property == CSS_PROP_TRANSITION_BEHAVIOR ? behaviors :
 			    property == CSS_PROP_ANIMATION_FILL_MODE ? fills : compositions;
@@ -16029,14 +16313,10 @@ values_effect_list(
 		}
 		if (error != 0)
 			break;
-		length = 0;
-		if (items != 0) {
-			units[length++] = ',';
-			units[length++] = ' ';
-		}
-		for (used = 0; text[used] != '\0'; used++)
-			units[length++] = (uint16_t)(unsigned char)text[used];
-		error = wb_units_append(&joined, units, length);
+		if (items != 0)
+			error = values_ascii_append(", ", &joined);
+		if (error == 0)
+			error = values_ascii_append(property == CSS_PROP_TRANSITION_TIMING_FUNCTION ? (const char *)timing.data : text, &joined);
 		items++;
 	}
 	if (error == 0) {
@@ -16047,6 +16327,7 @@ values_effect_list(
 			error = ENOMEM;
 	}
 	wb_units_release(&joined);
+	wb_buffer_release(&timing);
 	return error;
 }
 
@@ -16069,12 +16350,12 @@ values_transition(
 	};
 	struct wb_units joined[5];
 	struct css_value value;
+	struct wb_buffer timing;
 	char text[5][96];
-	uint16_t units[100];
 	size_t index;
 	size_t end;
 	size_t used;
-	size_t length;
+	size_t timing_at;
 	size_t items;
 	size_t part;
 	size_t depth;
@@ -16085,6 +16366,7 @@ values_transition(
 
 	for (part = 0; part < 5; part++)
 		wb_units_init(&joined[part]);
+	wb_buffer_init(&timing);
 	error = 0;
 	items = 0;
 	index = 0;
@@ -16104,7 +16386,7 @@ values_transition(
 		snprintf(text[0], sizeof(text[0]), "all");
 		snprintf(text[1], sizeof(text[1]), "0s");
 		snprintf(text[2], sizeof(text[2]), "0s");
-		snprintf(text[3], sizeof(text[3]), "ease");
+		timing_at = 0;
 		snprintf(text[4], sizeof(text[4]), "normal");
 		memset(have, 0, sizeof(have));
 		none = 0;
@@ -16124,11 +16406,14 @@ values_transition(
 				index += used - 1U;
 				continue;
 			}
-			used = values_timing(tokens + index, end - index, text[3], sizeof(text[3]));
+			used = values_timing(tokens + index, end - index, NULL, &error);
+			if (error != 0)
+				break;
 			if (used != 0) {
 				if (have[3])
 					error = EINVAL;
 				have[3] = 1;
+				timing_at = index;
 				index += used - 1U;
 				continue;
 			}
@@ -16160,16 +16445,20 @@ values_transition(
 			break;
 		}
 
+		/* The timing function's text: the one found, or ease. */
+		if (have[3]) {
+			(void)values_timing(tokens + timing_at, end - timing_at, &timing, &error);
+		} else {
+			wb_buffer_clear(&timing);
+			error = wb_buffer_append_string(&timing, "ease");
+		}
+
 		/* Each part onto its list. */
 		for (part = 0; part < 5 && error == 0; part++) {
-			length = 0;
-			if (items != 0) {
-				units[length++] = ',';
-				units[length++] = ' ';
-			}
-			for (used = 0; text[part][used] != '\0'; used++)
-				units[length++] = (uint16_t)(unsigned char)text[part][used];
-			error = wb_units_append(&joined[part], units, length);
+			if (items != 0)
+				error = values_ascii_append(", ", &joined[part]);
+			if (error == 0)
+				error = values_ascii_append(part == 3 ? (const char *)timing.data : text[part], &joined[part]);
 		}
 		items++;
 		index = end + 1U;
@@ -16188,6 +16477,7 @@ values_transition(
 	}
 	for (part = 0; part < 5; part++)
 		wb_units_release(&joined[part]);
+	wb_buffer_release(&timing);
 	return error;
 }
 

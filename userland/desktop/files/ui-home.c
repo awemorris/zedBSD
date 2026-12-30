@@ -84,6 +84,9 @@
 #define HOME_KEY_END		107U
 #define HOME_KEY_DOWN		108U
 
+/* The least width a recent file's name keeps beside the time it was opened; with less, the time is left out. */
+#define HOME_RECENT_NAME_LEAST	140
+
 /* How far apart centres or edges count as one row, the room left round a card scrolled to, and its ring's corners and width. */
 #define HOME_ROW_SLACK		8
 #define HOME_REVEAL_ROOM	12
@@ -1274,6 +1277,7 @@ home_recents(
 	const char *empty;
 	const char *name;
 	int when_width;
+	int room;
 	int index;
 
 	/* Nothing opened yet. */
@@ -1309,13 +1313,19 @@ home_recents(
 		entry.mime = fm_mime_guess(name, S_IFREG);
 		fm_grid_entry_icon(app, canvas, &entry, (float)rect.x + 8.0f, (float)rect.y + 6.0f, 32.0f);
 
-		/* Its name and where it is, and when it was opened at the right. */
+		/* When it was opened, at the right, where the row leaves the name room beside it. */
 		fm_time_text(recent->time, app->wall, when, sizeof(when));
 		when_width = kl_text_width(app->text, when, strlen(when), 12U, 0);
-		(void)kl_text_draw_fit(app->text, canvas, rect.x + 50, rect.y + 20, name, 14U, 0, rect.width - 80 - when_width, FM_COLOR_TEXT);
+		room = rect.width - 80 - when_width;
+		if (room >= HOME_RECENT_NAME_LEAST)
+			(void)kl_text_draw(app->text, canvas, rect.x + rect.width - 12 - when_width, rect.y + 27, when, strlen(when), 12U, 0, FM_COLOR_TEXT_SECONDARY);
+		else
+			room = rect.width - 62;
+
+		/* Its name and where it is, in the width left. */
+		(void)kl_text_draw_fit(app->text, canvas, rect.x + 50, rect.y + 20, name, 14U, 0, room, FM_COLOR_TEXT);
 		home_where(app, recent->path, where, sizeof(where));
-		(void)kl_text_draw_fit(app->text, canvas, rect.x + 50, rect.y + 36, where, 12U, 0, rect.width - 80 - when_width, FM_COLOR_TEXT_SECONDARY);
-		(void)kl_text_draw(app->text, canvas, rect.x + rect.width - 12 - when_width, rect.y + 27, when, strlen(when), 12U, 0, FM_COLOR_TEXT_SECONDARY);
+		(void)kl_text_draw_fit(app->text, canvas, rect.x + 50, rect.y + 36, where, 12U, 0, room, FM_COLOR_TEXT_SECONDARY);
 		fm_ui_hit(app, &rect, FM_HIT_RECENT, index);
 	}
 

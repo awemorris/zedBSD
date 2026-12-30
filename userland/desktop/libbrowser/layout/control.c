@@ -125,6 +125,7 @@ static void range_model(struct layout_box *part, layout_unit whole);
 static layout_unit range_tick_room(const struct layout_box *box);
 static layout_unit range_limit(layout_unit value);
 static layout_unit list_length(const struct css_length *length);
+static void list_row_side(struct layout_list_row *row, const struct css_style *style);
 static layout_unit list_collapse(layout_unit above, layout_unit below);
 static int list_label_width(struct layout_tree *tree, const struct css_style *select_style, const struct text_font *select_font, const struct layout_list_row *row, struct dom_node *node, int kind, layout_unit *width);
 static void list_group_close(struct list_state *state);
@@ -2889,8 +2890,8 @@ layout_control_rtl(
 
 /*
  * Tells how far from the left of a control's content box (room wide) its line (width wide, its last hang of it white
- * space) starts, by text-align and the direction rtl; indent is the text's indent, at the line's start.  A line too wide
- * for the box shows its start.
+ * space) starts, by text-align (text-align-last when the line is a last one, which no wrap ends: last) and the direction
+ * rtl; indent is the text's indent, at the line's start.  A line too wide for the box shows its start.
  */
 layout_unit
 layout_control_lead(
@@ -2899,7 +2900,8 @@ layout_control_lead(
 	layout_unit room,
 	layout_unit indent,
 	layout_unit width,
-	layout_unit hang)
+	layout_unit hang,
+	int last)
 {
 	layout_unit solid;
 	layout_unit lead;
@@ -2914,7 +2916,7 @@ layout_control_lead(
 		hang = 0;
 
 	/* Computes the solid line width after subtracting trailing hanging whitespace. */
-	align = style->text_align;
+	align = css_text_align_value(style, last);
 	solid = width - hang;
 	if (solid < 0)
 		solid = 0;
@@ -2972,7 +2974,7 @@ layout_control_row_lead(
 	hang = 0;
 	if (soft)
 		hang = line->hang;
-	return layout_control_lead(style, line->rtl, room, 0, line->width, hang);
+	return layout_control_lead(style, line->rtl, room, 0, line->width, hang, !soft);
 }
 
 /* The room of a pixel length; a percentage or an unset length is 0 (a row's frame does not follow its select's width). */
@@ -2983,6 +2985,20 @@ list_length(
 	if (length->unit == CSS_UNIT_PX)
 		return layout_from_px(length->value);
 	return 0;
+}
+
+/* Notes which side of its row a label is at, and what it is indented by (a percentage has nothing to be of), from its own style. */
+static void
+list_row_side(
+	struct layout_list_row *row,
+	const struct css_style *style)
+{
+	/* The label is the one line there is, so the last. */
+	row->align = css_text_align_line(style, 1);
+	row->rtl = style->direction == CSS_DIRECTION_RTL;
+	row->indent = 0;
+	if (style->text_indent.unit == CSS_UNIT_PX)
+		row->indent = layout_from_px(style->text_indent.value);
 }
 
 /* Joins two vertical margins that meet: both not negative the larger, both negative the smaller, else their sum. */
@@ -3231,6 +3247,7 @@ layout_list_rows_build(
 			row->group = 1;
 			row->font_size = group_style->font_size;
 			row->font_weight = (int)group_style->font_weight;
+			list_row_side(row, group_style);
 			row->x = group_margin[CSS_LEFT];
 			row->inset = group_margin[CSS_RIGHT];
 			row->y = state.cursor + list_collapse(state.margin, group_margin[CSS_TOP]);
@@ -3305,6 +3322,7 @@ layout_list_rows_build(
 		row->group = 0;
 		row->font_size = own->font_size;
 		row->font_weight = (int)own->font_weight;
+		list_row_side(row, own);
 		row->height = height + padding[CSS_TOP] + padding[CSS_BOTTOM];
 		for (side = 0; side < 4; side++)
 			row->padding[side] = padding[side];

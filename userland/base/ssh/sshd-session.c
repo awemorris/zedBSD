@@ -44,6 +44,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <syslog.h>
@@ -74,6 +75,9 @@
 
 /* The variables sshd sets itself, at most. */
 #define SESSION_ENV_FIXED	10U
+
+/* Where the desktop sessions' runtime directories are, each named by its user's ID. */
+#define SESSION_RUNTIME_ROOT	"/run/user"
 
 /* The room for one variable sshd sets itself. */
 #define SESSION_ENV_FIXED_ENTRY	(SSH_CONFIG_PATH_MAX + 32U)
@@ -247,6 +251,7 @@ static int session_pty(struct session_link *link, const struct ssh_channel_reque
 static int session_env(struct session_link *link, const struct ssh_channel_request *request);
 static int session_start(struct session *session, struct session_link *link, const char *command, size_t command_size);
 static void session_exec(struct session *session, struct session_link *link, const char *command, char *const environment[]);
+static int session_runtime_directory(uid_t uid, char *path, size_t size);
 static int session_build_environment(struct session *session, const struct session_link *link, char storage[][SESSION_ENV_FIXED_ENTRY], char **environment);
 static int session_signal_number(const char *name);
 static const char *session_signal_name(int number);
@@ -1553,6 +1558,33 @@ session_exec(
 }
 
 /*
+ * Gives the user's runtime directory, which a desktop session makes and only
+ * the user may enter.  Returns 1, or 0 when there is none.
+ */
+static int
+session_runtime_directory(
+	uid_t uid,
+	char *path,
+	size_t size)
+{
+	struct stat status;
+	int error;
+
+	/* What is there, not followed when it is a link. */
+	(void)snprintf(path, size, "%s/%lu", SESSION_RUNTIME_ROOT, (unsigned long)uid);
+	error = lstat(path, &status);
+	if (error != 0)
+		return 0;
+
+	/* A directory of the user's alone. */
+	if (!S_ISDIR(status.st_mode) || status.st_uid != uid || (status.st_mode & 077U) != 0U)
+		return 0;
+
+	/* Succeeded: the user's own. */
+	return 1;
+}
+
+/*
  * Builds the child's environment into environment (NULL-terminated):
  * sshd's own variables in storage, then the client's accepted ones (a
  * TERM of pty-req wins over the client's TERM).  Returns 0 or EIO.
@@ -1564,12 +1596,14 @@ session_build_environment(
 	char storage[][SESSION_ENV_FIXED_ENTRY],
 	char **environment)
 {
+	char runtime[64];
 	const char *shell;
 	size_t home_size;
 	size_t shell_size;
 	unsigned fixed;
 	unsigned count;
 	unsigned index;
+	int found;
 	int same;
 
 	/* The account's variables, each bounded by its room. */
@@ -1593,6 +1627,11 @@ session_build_environment(
 		if (link->term[0] != '\0')
 			sprintf(storage[fixed++], "TERM=%s", link->term);
 	}
+
+	/* The runtime directory of the user's desktop session, so that a command reaches the desktop. */
+	found = session_runtime_directory(session->account.pw_uid, runtime, sizeof(runtime));
+	if (found)
+		sprintf(storage[fixed++], "XDG_RUNTIME_DIR=%s", runtime);
 
 	/* sshd's variables first. */
 	count = 0;

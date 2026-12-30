@@ -2624,9 +2624,56 @@ parser_at_rule(
 	return 0;
 }
 
+/* Whether a token is a keyframe offset (from, to or a percentage from 0% to 100%), which is stored in *offset. */
+static int
+parser_keyframe_offset(
+	const struct css_token *token,
+	float *offset)
+{
+	if (token->type == CSS_TOKEN_IDENT && css_ident_equal(token, "from")) {
+		*offset = 0.0f;
+		return 1;
+	}
+	if (token->type == CSS_TOKEN_IDENT && css_ident_equal(token, "to")) {
+		*offset = 1.0f;
+		return 1;
+	}
+	if (token->type == CSS_TOKEN_PERCENTAGE && token->number >= 0 && token->number <= 100) {
+		*offset = (float)(token->number / 100.0);
+		return 1;
+	}
+
+	/* Anything else is no offset. */
+	return 0;
+}
+
+/* Whether tokens[start..end) is a list of keyframe offsets separated by commas. */
+static int
+parser_keyframe_list(
+	const struct css_token *tokens,
+	size_t start,
+	size_t end)
+{
+	float offset;
+	size_t at;
+	int wanted;
+
+	/* An offset and a comma take turns, an offset first and last. */
+	wanted = 1;
+	for (at = start; at < end; at++) {
+		if (tokens[at].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (wanted ? !parser_keyframe_offset(&tokens[at], &offset) : tokens[at].type != CSS_TOKEN_COMMA)
+			return 0;
+		wanted = !wanted;
+	}
+	return !wanted;
+}
+
 /*
  * Reads an @keyframes rule: its name (an identifier or a string) and its keyframes, each a list of offsets (from, to or
- * a percentage) with the declarations of its block (one keyframe a offset).
+ * a percentage) with the declarations of its block (one keyframe a offset).  A keyframe whose list holds anything else
+ * is dropped.
  */
 static int
 parser_keyframes(
@@ -2676,6 +2723,10 @@ parser_keyframes(
 		if (open >= body_count)
 			break;
 		end = parser_skip_block(body, body_count, open);
+		if (!parser_keyframe_list(body, index, open)) {
+			index = end;
+			continue;
+		}
 		block.tokens = body + open + 1U;
 		block.count = end - open - 1U;
 		if (block.count > 0 && block.tokens[block.count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
@@ -2687,13 +2738,7 @@ parser_keyframes(
 
 		/* One keyframe for each offset of the list. */
 		for (at = index; at < open; at++) {
-			if (body[at].type == CSS_TOKEN_IDENT && css_ident_equal(&body[at], "from"))
-				frame.offset = 0.0f;
-			else if (body[at].type == CSS_TOKEN_IDENT && css_ident_equal(&body[at], "to"))
-				frame.offset = 1.0f;
-			else if (body[at].type == CSS_TOKEN_PERCENTAGE && body[at].number >= 0 && body[at].number <= 100)
-				frame.offset = (float)(body[at].number / 100.0);
-			else
+			if (!parser_keyframe_offset(&body[at], &frame.offset))
 				continue;
 			error = wb_vector_push(&frames, &frame);
 			if (error != 0)

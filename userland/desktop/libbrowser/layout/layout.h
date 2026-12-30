@@ -40,6 +40,12 @@
 /* The writing mode of sideways-lr in a tree's logical_mode (the three of the style are 0 to 2). */
 #define LAYOUT_SIDEWAYS_LR	3
 
+/*
+ * The longest length a style's pixels or percentage give (8388608 px): the sum of a few of them (a box's place, its size and the frame
+ * around it) still fits a layout_unit.
+ */
+#define LAYOUT_LENGTH_MAX	((layout_unit)1 << 29)
+
 /* The deepest box nesting laid out (deeper boxes are dropped). */
 #define LAYOUT_DEPTH_MAX	256
 
@@ -450,6 +456,9 @@ struct layout_list_row {
 	layout_unit padding[4];
 	float font_size;
 	int font_weight;
+	int align;		/* the side its label is at (left, right or center) */
+	int rtl;
+	layout_unit indent;	/* the label's text-indent, at its start */
 	int group;
 };
 
@@ -747,6 +756,8 @@ struct layout_box {
 	int list_end;
 	/* Whether the element's boxes, or what makes them, read or set a counter or a quote the build carries on past them: such a box is not taken from the tree. */
 	int ordered;
+	/* Whether a slot of a shadow tree is among what makes the element's boxes: what it shows changes with no mark on the elements above it in its tree. */
+	int slotted;
 
 	/* A replaced box (an <img>), and the image it shows (NULL when it has none). */
 	int replaced;
@@ -1485,6 +1496,8 @@ struct layout_tree {
 	 * alone (each box keeps its own in ordered).
 	 */
 	int ordered_content;
+	/* The same of a slot of a shadow tree (each box keeps its own in slotted). */
+	int slotted_content;
 	/* The computing ahead of the styles while the boxes are built (NULL otherwise). */
 	struct layout_ahead *ahead;
 	/* Whether the parts of the build are timed (BROWSER_LAYOUT_PAR_PROFILE), read once when the build begins. */
@@ -2818,7 +2831,7 @@ int layout_units_run_span(const struct layout_units_line *line, size_t run, size
 size_t layout_units_line_run(const struct layout_units_line *line, layout_unit x);
 size_t layout_units_line_edge(const struct layout_units_line *line, size_t run, int right);
 int layout_control_rtl(const struct dom_element *element, const struct css_style *style, const uint16_t *units, size_t length, size_t start);
-layout_unit layout_control_lead(const struct css_style *style, int rtl, layout_unit room, layout_unit indent, layout_unit width, layout_unit hang);
+layout_unit layout_control_lead(const struct css_style *style, int rtl, layout_unit room, layout_unit indent, layout_unit width, layout_unit hang, int last);
 layout_unit layout_control_row_lead(const struct css_style *style, const struct layout_units_line *line, layout_unit room, int soft, int wraps);
 
 /*

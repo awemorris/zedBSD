@@ -123,13 +123,13 @@ CFLAGS="$CFLAGS -idirafter $ROOT/include/libc"
 CALENDAR_CORE="$CORE/record.c $CORE/item.c $CORE/item-group.c $CORE/event.c $CORE/event-ics.c $CORE/ical.c $CORE/recur.c $CORE/zone.c $CORE/zone-data.c $CORE/windows-zones.c $CORE/change.c $CORE/compare.c $CORE/join.c"
 ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE/detail.c $ONLINE/sync-core.c $ONLINE/queue.c $ONLINE/pending.c $ONLINE/link.c $ROOT/userland/desktop/mediastorage/json.c $ROOT/src/libc/openbsd-sha2.c"
 
-# The build that writes, and one that only looked at the calendars.
+# The build as it is, and one that only looks at the calendars.
 build_daemon() {
 	writes=$1
 	out=$2
 	"$CC" -I"$OUT/short" $CFLAGS -pthread \
 		-DOL_DAEMON_TIME_DIV=120LL -DCALENDARSYNC_TEST_CLOCK -DCG_POLL_MS=5000LL -DCS_ROUND_MS=1000LL \
-		-DCG_WRITES=$writes -DOL_QUEUE_TEST_HOOKS \
+		$writes -DOL_QUEUE_TEST_HOOKS \
 		"$SYNC/main.c" "$SYNC/round.c" "$SYNC/calendars.c" "$SYNC/graph.c" "$SYNC/graph-read.c" \
 		"$SYNC/graph-event.c" "$SYNC/graph-rule.c" "$SYNC/notes.c" \
 		"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/graph-turn.c" "$SYNC/queue.c" \
@@ -144,8 +144,8 @@ build_daemon() {
 		"$OUT/daemon-host-stubs.c" \
 		-o "$out" -lssl -lcrypto || exit 2
 }
-build_daemon 1 "$OUT/calendarsync"
-build_daemon 0 "$OUT/calendarsync-old"
+build_daemon "" "$OUT/calendarsync"
+build_daemon -DCG_WRITES=0 "$OUT/calendarsync-old"
 
 CALENDAR="$ROOT/userland/desktop/calendar"
 "$CC" $CFLAGS -pthread \

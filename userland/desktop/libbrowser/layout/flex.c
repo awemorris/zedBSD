@@ -1518,9 +1518,6 @@ layout_grid_item(
 	if (child->subgrid_column_span > 0 || child->subgrid_row_span > 0)
 		return layout_block(tree, child, width);
 
-	/* The record of an earlier tree does not say where the grid placed the item. */
-	if (child->memo != NULL && child->memo->epoch / 4 != tree->serial)
-		layout_memo_clear(child);
 	error = flex_item_layout(tree, child, 0, width, 0, NULL);
 
 	/* The width is kept while the item still has the sizes the grid wrote in its style, which no grid reads it for. */

@@ -910,6 +910,7 @@ static uint32_t list_control_color(const struct css_style *style);
 static int list_caret_offset(const struct layout_units_line *line, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
 static void list_textarea(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static void list_list_box(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font);
+static layout_unit list_row_lead(const struct layout_list_row *entry, layout_unit wide, layout_unit label);
 static void list_list_bar(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, const struct layout_list_bar *bar);
 static void list_select(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static void list_control_record(struct list_walk *walk, const struct layout_box *box, struct dom_control *control, const struct list_area *content, const struct text_font *font, layout_unit text_x, layout_unit caret_x, layout_unit line_top, layout_unit ascent);
@@ -12217,6 +12218,7 @@ list_control_text(
 	int hinted;
 	int drawn;
 	int empty;
+	int align;
 	int rtl;
 	int error;
 
@@ -12355,16 +12357,12 @@ list_control_text(
 			icon = layout_from_px(16.0f * zoom);
 		total = width + icon;
 
-		/* A label that runs from the right, or starts or ends a line, is placed as a line is; a centered one stays centered. */
-		if (rtl || box->style->text_align == CSS_TEXT_ALIGN_START || box->style->text_align == CSS_TEXT_ALIGN_END) {
-			left = content.x + layout_control_lead(box->style, rtl, content.width, indent, total, 0);
-		} else {
-			left = content.x + indent;
-			if (box->style->text_align == CSS_TEXT_ALIGN_CENTER)
-				left = content.x + indent + (content.width - indent - total) / 2;
-			if (box->style->text_align == CSS_TEXT_ALIGN_RIGHT)
-				left = content.x + content.width - total;
-		}
+		/* The label is a last line, placed as a field's line is; a centered one running from the left stays centered. */
+		align = css_text_align_line(box->style, 1);
+		if (align == CSS_TEXT_ALIGN_CENTER && !rtl)
+			left = content.x + indent + (content.width - indent - total) / 2;
+		else
+			left = content.x + layout_control_lead(box->style, rtl, content.width, indent, total, 0, 1);
 
 		/* Paints the broken-image icon on the inline-start side and shifts the label past it. */
 		text_left = left;
@@ -12429,10 +12427,10 @@ list_control_text(
 	}
 
 	/* The line's place in the box.  An empty field's caret stands where a line of no width would, not by its placeholder. */
-	lead = layout_control_lead(shown_style, rtl, content.width, indent, width, 0);
+	lead = layout_control_lead(shown_style, rtl, content.width, indent, width, 0, 1);
 	caret_lead = lead;
 	if (empty)
-		caret_lead = layout_control_lead(box->style, rtl, content.width, indent, 0, 0);
+		caret_lead = layout_control_lead(box->style, rtl, content.width, indent, 0, 0, 1);
 
 	/* A kana input's caret covers the next character, or a character's width at the line's end and in an empty field. */
 	blocked = list_caret_blocks(walk, box, element);
@@ -12464,7 +12462,7 @@ list_control_text(
 	/* A negative indent is never scrolled into view: a line that runs from the right takes its scroll's range without it. */
 	bound = lead;
 	if (rtl && indent < 0)
-		bound = layout_control_lead(box->style, rtl, content.width, 0, width, 0);
+		bound = layout_control_lead(box->style, rtl, content.width, 0, width, 0, 1);
 
 	/* The scroll keeps the caret inside the content box, and no more of the box empty than it must. */
 	if (caret_lead + caret - control->scroll_x > content.width - room)
@@ -13179,7 +13177,7 @@ list_textarea(
 
 			/* An empty field's caret stands where a line of no width would, not by its placeholder. */
 			if (hinted) {
-				lead = layout_control_lead(box->style, rtl, content->width, 0, 0, 0);
+				lead = layout_control_lead(box->style, rtl, content->width, 0, 0, 0, 1);
 				caret_x = content->x - shift_x + lead;
 			}
 
@@ -13310,7 +13308,7 @@ list_select(
 		indent = layout_from_px(box->style->text_indent.value);
 		if (css_length_relative(&box->style->text_indent))
 			indent = layout_length_percent(content->width, &box->style->text_indent);
-		lead = layout_control_lead(box->style, rtl, inner.width, indent, ordered.width, 0);
+		lead = layout_control_lead(box->style, rtl, inner.width, indent, ordered.width, 0, 1);
 		list_units_line(walk, &ordered, list_control_color(box->style), inner.x + lead, top + ascent);
 		layout_units_line_end(&ordered);
 	}
@@ -13331,8 +13329,52 @@ list_select(
 }
 
 /*
+ * Tells how far from the left of a list box's row (wide) its label starts: at the side its style gives it, inside its paddings, or
+ * at its start when it is wider than they leave (an optgroup's has the room before a row at both ends).
+ */
+static layout_unit
+list_row_lead(
+	const struct layout_list_row *entry,
+	layout_unit wide,
+	layout_unit label)
+{
+	layout_unit room;
+	layout_unit end;
+
+	/* What the label may take; the room at its end is its padding, and the rest of what stands before it. */
+	end = entry->padding[CSS_RIGHT] + entry->text_x - entry->padding[CSS_LEFT];
+	room = wide - entry->text_x - end;
+
+	/* One that does not fit shows its start. */
+	if (entry->indent + label > room) {
+		if (entry->rtl)
+			return entry->text_x + room - entry->indent - label;
+		return entry->text_x + entry->indent;
+	}
+
+	/* At the right, the indent before it when it runs from there. */
+	if (entry->align == CSS_TEXT_ALIGN_RIGHT) {
+		if (entry->rtl)
+			return entry->text_x + room - entry->indent - label;
+		return entry->text_x + room - label;
+	}
+
+	/* In the middle of what the indent leaves. */
+	if (entry->align == CSS_TEXT_ALIGN_CENTER) {
+		if (entry->rtl)
+			return entry->text_x + (room - entry->indent - label) / 2;
+		return entry->text_x + entry->indent + (room - entry->indent - label) / 2;
+	}
+
+	/* At the left. */
+	if (entry->rtl)
+		return entry->text_x;
+	return entry->text_x + entry->indent;
+}
+
+/*
  * Draws a list box: a row for each option and optgroup in the place the layout gave it (its margins, paddings
- * and height from its own style), its label after its padding, a chosen option's row shaded, clipped to the
+ * and height from its own style), its label at the side its text-align gives, a chosen option's row shaded, clipped to the
  * content box less the room of its scroll bar, which is drawn at the right
  * (at the left of a right-to-left box).
  */
@@ -13362,7 +13404,6 @@ list_list_box(
 	size_t cursor;
 	int disabled;
 	int nested;
-	int rtl;
 	int error;
 
 	/* The rows' colors are those of the box's color scheme. */
@@ -13382,7 +13423,6 @@ list_list_box(
 	wb_units_init(&label);
 	layout_shown_init(&shown);
 	disabled = dom_element_disabled(element);
-	rtl = box->style->direction == CSS_DIRECTION_RTL;
 	cursor = 0;
 	error = 0;
 	for (row = dom_select_row_next(&element->node, NULL, &nested); row != NULL && error == 0;
@@ -13420,9 +13460,9 @@ list_list_box(
 		if (error == 0)
 			error = layout_shown_transform(box->style->text_transform, label.data, label.length, &shown);
 		if (error == 0)
-			error = layout_units_line_begin(&ordered, walk->text, &used, shown.text.data, shown.text.length, 0, shown.text.length, rtl);
+			error = layout_units_line_begin(&ordered, walk->text, &used, shown.text.data, shown.text.length, 0, shown.text.length, entry->rtl);
 		if (error == 0) {
-			list_units_line(walk, &ordered, color, inner.x + entry->x + entry->text_x,
+			list_units_line(walk, &ordered, color, inner.x + entry->x + list_row_lead(entry, width, ordered.width),
 			    top + entry->text_y + layout_leading_above(entry->line - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) +
 			    (layout_unit)metrics.ascent * LAYOUT_UNIT);
 			layout_units_line_end(&ordered);

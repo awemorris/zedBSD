@@ -802,7 +802,9 @@ enum css_text_align {
 	CSS_TEXT_ALIGN_WEBKIT_RIGHT,
 	CSS_TEXT_ALIGN_WEBKIT_CENTER,
 	/* The heading cell of a table (the user agent's): the centre, unless an alignment is inherited. */
-	CSS_TEXT_ALIGN_INTERNAL_CENTER
+	CSS_TEXT_ALIGN_INTERNAL_CENTER,
+	/* text-align-last's alone: the last line takes text-align's. */
+	CSS_TEXT_ALIGN_AUTO
 };
 
 /* The predefined cursor selected by computed style; images are not stored here. */
@@ -2683,6 +2685,8 @@ struct css_style {
 	int text_align;
 	/* Whether text-align was a -webkit- alignment keyword (blocks align too, and tables do not inherit it). */
 	int text_align_webkit;
+	/* text-align-last (css_text_align: auto, start, end, left, right, center or justify), for a block's last line and each before a forced break. */
+	int text_align_last;
 	struct css_length text_indent;
 	/* The spacing added after each grapheme cluster (pixels, or a percentage of the font size; zero for normal). */
 	struct css_length letter_spacing;
@@ -2900,6 +2904,14 @@ struct css_style {
 	/* The properties an !important declaration sets, one bit per property (by the cascade's number, a group by its first): animations leave them. */
 	unsigned char animation_held[CSS_STYLE_HELD_BYTES];
 };
+
+/*
+ * What a line is aligned by (css_text_align), last when no wrap ends it: the
+ * value, which may be start or end, and the side it stands at by the style's
+ * direction: left, right, center or justify (cascade.c).
+ */
+int css_text_align_value(const struct css_style *style, int last);
+int css_text_align_line(const struct css_style *style, int last);
 
 /* Whether a style is a list item, block-level or inline-level (cascade.c). */
 int css_style_list_item(const struct css_style *style);
@@ -3752,6 +3764,18 @@ int css_motion_style_mix(int channel, const struct css_style *a, const struct cs
 /* Whether a channel has the same value in two styles. */
 int css_motion_style_equal(int channel, const struct css_style *a, const struct css_style *b);
 int css_motion_style_compose(int channel, int accumulate, const struct css_style *under, struct css_intern *intern, struct css_calc_holder *holder, struct css_style *value);
+/* A timing function read once from its computed text; kept for the life of the program and shared by every engine. */
+struct css_timing;
+/* The timing function of a computed text (one item); NULL when there is no memory for a new one or the text is none (it then runs linearly). */
+const struct css_timing *css_timing_of(const char *text, size_t length);
+/* The same of an item of a list a style keeps (string NULL: ease); index counts from 0 and repeats past the list's end. */
+const struct css_timing *css_timing_item(const struct vm_string *string, size_t index);
+/* The computed text of a timing function (NULL: "linear"). */
+const char *css_timing_text(const struct css_timing *timing);
+/* Its value at a progress (NULL: the progress itself). */
+float css_timing_apply(const struct css_timing *timing, float progress);
+/* Reads an easing as a script writes it into its computed text; EINVAL when it is none, or ENOMEM. */
+int css_timing_canonical(const uint16_t *units, size_t length, struct wb_buffer *out);
 /* The value of a timing function (a transition-timing-function item as text) at a progress from 0 to 1. */
 float css_timing_ease(float progress, const char *text);
 int css_engine_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);

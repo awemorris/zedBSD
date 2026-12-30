@@ -932,6 +932,18 @@ reuse_allowed(
 	return 1;
 }
 
+/* Tells whether a box makes items of its children: a flex container or a grid. */
+static int
+reuse_makes_items(
+	const struct layout_box *parent)
+{
+	int display;
+
+	/* By the display of its style. */
+	display = parent->style->display;
+	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
+}
+
 /*
  * Tells whether a box of the previous tree was made a block by the flex or grid container it was an item of (its
  * parent there), when it would be no block of the same kind under the parent it is to go under: an inline box, an
@@ -977,14 +989,13 @@ layout_reuse_take(
 	struct layout_box *box;
 	int split;
 
-	/* Only under a block or a flex container of the flow, outside any measuring. */
+	/* Only under a block, a flex container or a grid of the flow, outside any measuring. */
 	if (tree->reuse == NULL || parent == NULL || tree->measuring != 0)
 		return NULL;
 	if (parent->kind != LAYOUT_BLOCK || parent->replaced)
 		return NULL;
 	if (parent->style->display != CSS_DISPLAY_BLOCK && parent->style->display != CSS_DISPLAY_LIST_ITEM &&
-	    parent->style->display != CSS_DISPLAY_INLINE_BLOCK && parent->style->display != CSS_DISPLAY_FLEX &&
-	    parent->style->display != CSS_DISPLAY_INLINE_FLEX)
+	    parent->style->display != CSS_DISPLAY_INLINE_BLOCK && !reuse_makes_items(parent))
 		return NULL;
 
 	/* Nothing changed under the element, and nothing asks for everything; nor is an element under it painted differently (its box in the previous tree has the old values). */
@@ -996,10 +1007,6 @@ layout_reuse_take(
 
 	/* Nor a scrolled HTML body: the containment of its parent alone decides whether it scrolls itself. */
 	if ((element->scroll_x != 0.0 || element->scroll_y != 0.0) && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BODY))
-		return NULL;
-
-	/* Not one in a shadow tree: the marks there do not tell of what its slots show, which changes on the host. */
-	if (dom_tree_root(&element->node) != &document->node)
 		return NULL;
 
 	/*
@@ -1026,18 +1033,22 @@ layout_reuse_take(
 	if (box->ordered)
 		return NULL;
 
+	/* Nor one in a shadow tree with a slot under it: the marks there do not tell of what the slot shows, which changes on the host. */
+	if (box->slotted && dom_tree_root(&element->node) != &document->node)
+		return NULL;
+
 	/* A ruby's annotation is one only in its ruby's lines, and no box is taken there. */
 	if (box->ruby_text)
 		return NULL;
 
 	/*
 	 * An inline box cut around blocks with parts before or after them: taken, its parts would not be made again.
-	 * Nor is one that a flex container makes an item of: an item has a width and edges that such a box had not.
+	 * Nor is one that a flex container or a grid makes an item of: an item has a width and edges that such a box had not.
 	 */
 	split = layout_inline_split(box);
 	if (split && (box->split_lead != NULL || box->split_tail != NULL))
 		return NULL;
-	if (split && (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX))
+	if (split && reuse_makes_items(parent))
 		return NULL;
 	if (!box->reuse_recorded || !(box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok)) || box->kind != LAYOUT_BLOCK || box->out_of_flow)
 		return NULL;
@@ -1048,9 +1059,8 @@ layout_reuse_take(
 	if (reuse_item_blockified(box, parent))
 		return NULL;
 
-	/* A broken inline image cleared its dimensions in normal flow and must rebuild when placed in a flex container. */
-	if (box->broken != 0 && box->atomic &&
-	    (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX))
+	/* A broken inline image cleared its dimensions in normal flow and must rebuild when placed in a flex container or a grid. */
+	if (box->broken != 0 && box->atomic && reuse_makes_items(parent))
 		return NULL;
 
 	/* The style is as it was when the box was made. */

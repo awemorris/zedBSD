@@ -15,6 +15,7 @@ PHOTOS_SOURCES := \
 	userland/desktop/photos/exif.c \
 	userland/desktop/photos/snapshot.c \
 	userland/desktop/photos/cache-folders.c \
+	userland/desktop/drop-path/drop-path.c \
 	userland/desktop/panes/panes.c \
 	userland/desktop/panes/panes-keep.c \
 	userland/desktop/picture/png-write.c \
