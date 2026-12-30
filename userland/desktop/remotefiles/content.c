@@ -774,6 +774,8 @@ content_open_run(
 	int error;
 
 	request = (struct content_request *)job;
+	content = NULL;
+	descriptor = -1;
 
 	/* Makes the content, or says why there is none. */
 	error = content_open_begin(request, &content, &descriptor);
