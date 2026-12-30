@@ -1770,6 +1770,9 @@ struct page {
 	int list_x;
 	int list_y;
 	double list_scroll_due;
+	/* The list box whose scroll bar's thumb the main button holds (a root of the heap; NULL: none), and where on the thumb it was taken. */
+	struct dom_element *bar_pressed;
+	layout_unit bar_offset;
 	/* The slider the main button's press landed on (a root of the heap; NULL: none): a drag moves its value, the release fires change. */
 	struct dom_element *range_pressed;
 	/* The picker of a select shown as a menu list, or of a date input (page/picker.c). */
@@ -2635,6 +2638,9 @@ int page_calendar_touch(struct page *page, int kind, const struct page_pointer *
 int page_calendar_press_default(struct page *page, const struct page_pointer *pointer, struct dom_element *element);
 int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
 int page_list_box_scroll(struct page *page);
+void page_list_bar_press(struct page *page, const struct page_pointer *pointer);
+void page_list_bar_drag(struct page *page, const struct page_pointer *pointer);
+void page_list_bar_release(struct page *page);
 int page_range_press(struct page *page, const struct page_pointer *pointer);
 int page_range_drag(struct page *page, const struct page_pointer *pointer);
 int page_range_release(struct page *page);
