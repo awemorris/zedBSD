@@ -674,6 +674,7 @@ static void list_lines(struct list_walk *walk, const struct layout_box *box, con
 static int list_marker_baseline(const struct layout_box *box, int vertical, int depth, layout_unit *baseline);
 static layout_unit list_marker_relative_shift(const struct layout_box *box, int vertical);
 static void list_block_marker(struct list_walk *walk, const struct layout_box *box);
+static void list_marker_outside(struct list_walk *walk, const struct layout_box *box, const struct text_font *font, layout_unit width, int vertical, layout_unit *x, layout_unit *y);
 static int list_line_holds(const struct list_walk *walk, const struct layout_box *piece, const struct layout_box *block);
 static const struct layout_box *list_block_turn(const struct list_walk *walk, const struct layout_box *block);
 static void list_line_fragment(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit left, layout_unit top);
@@ -5801,6 +5802,10 @@ list_line_fragment(
 		vertical = 0;
 	}
 
+	/* An outside marker stands beside the list item, wherever the line is in it. */
+	if (box->marker_length != 0 && fragment->text == box->marker && !box->style->list_style_inside)
+		list_marker_outside(walk, box, &fragment->font, fragment->width, vertical, &x, &y);
+
 	/* A marker's picture stands for its characters. */
 	if (box->marker_picture_width != 0 && fragment->text == box->marker) {
 		list_marker_picture(walk, box, x, y, vertical);
@@ -6305,7 +6310,6 @@ list_block_marker(
 	layout_unit marker_x;
 	layout_unit marker_y;
 	layout_unit width;
-	layout_unit gap;
 	size_t index;
 	int vertical;
 	int found;
@@ -6330,14 +6334,6 @@ list_block_marker(
 		}
 		width += layout_glyph_advance(walk->text, box, &font, box->marker[index], &glyph);
 	}
-
-	/* Measures the space separating the outside marker from the content edge. */
-	error = text_glyph(walk->text, &font, 0x20U, 0, &glyph);
-	if (error != 0) {
-		walk->error = error;
-		return;
-	}
-	gap = layout_glyph_advance(walk->text, box, &font, 0x20U, &glyph);
 
 	/* Reads the font metrics for the marker fragment and empty-item fallback. */
 	error = text_font_metrics(walk->text, &font, &metrics);
@@ -6373,28 +6369,74 @@ list_block_marker(
 		baseline = content_top + strut_above;
 	}
 
-	/* Places the marker outside the start edge in the active writing mode. */
-	if (vertical == 2) {
-		marker_x = baseline;
-		marker_y = content_top + box->height + width + gap;
-	} else if (vertical != 0) {
-		marker_x = baseline;
-		marker_y = content_top - (width + gap);
-	} else if (owner->physical_style == NULL &&
-		   owner->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
-		   owner->style->direction == CSS_DIRECTION_RTL) {
-		marker_x = content_left + box->width + gap;
-		marker_y = baseline;
-	} else {
-		marker_x = content_left - (width + gap);
-		marker_y = baseline;
-	}
+	/* The marker stands on the baseline, beside the list item. */
+	marker_x = baseline;
+	marker_y = baseline;
+	list_marker_outside(walk, box, &font, width, vertical, &marker_x, &marker_y);
 
 	/* Its picture, or its characters. */
 	if (box->marker_picture_width != 0)
 		list_marker_picture(walk, box, marker_x, marker_y, vertical);
 	else
 		list_fragment(walk, &fragment, marker_x, marker_y, vertical);
+}
+
+/*
+ * Places an outside marker of a width along its line: it ends a space's width before the start edge of its list
+ * item's border box, whatever is between that edge and the text (the item's padding, a float, a block inside it).
+ * Only the coordinate along the line is changed: *y of a vertical line, *x of another.
+ * https://drafts.csswg.org/css-lists-3/#list-style-position-outside
+ */
+static void
+list_marker_outside(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct text_font *font,
+	layout_unit width,
+	int vertical,
+	layout_unit *x,
+	layout_unit *y)
+{
+	const struct layout_box *owner;
+	struct text_glyph glyph;
+	layout_unit reach;
+	int error;
+
+	/* The list item, which may hold the block whose line carries the marker. */
+	owner = box;
+	while (owner != NULL && owner->style->display != CSS_DISPLAY_LIST_ITEM)
+		owner = owner->parent;
+	if (owner == NULL)
+		owner = box;
+
+	/* The space between the marker and the item. */
+	error = text_glyph(walk->text, font, 0x20U, 0, &glyph);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	reach = layout_glyph_advance(walk->text, box, font, 0x20U, &glyph);
+
+	/* Before the item's top on a line that runs down, and after its bottom on one that runs up. */
+	if (vertical == 1) {
+		*y = list_pen_sub(owner->y, list_pen_add(reach, width));
+		return;
+	}
+	if (vertical == 2) {
+		reach = list_pen_add(list_pen_add(reach, width), owner->height);
+		*y = list_pen_add(owner->y, list_pen_add(reach, owner->border[CSS_TOP] + owner->padding[CSS_TOP] + owner->padding[CSS_BOTTOM] + owner->border[CSS_BOTTOM]));
+		return;
+	}
+
+	/* On the right of a right-to-left item, and on the left of others. */
+	if (owner->physical_style == NULL &&
+	    owner->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    owner->style->direction == CSS_DIRECTION_RTL) {
+		reach = list_pen_add(reach, owner->width);
+		*x = list_pen_add(owner->x, list_pen_add(reach, owner->border[CSS_LEFT] + owner->padding[CSS_LEFT] + owner->padding[CSS_RIGHT] + owner->border[CSS_RIGHT]));
+		return;
+	}
+	*x = list_pen_sub(owner->x, list_pen_add(reach, width));
 }
 
 /* Adds the text of a block's lines from one to another (past the last), and the inline blocks on them. */
