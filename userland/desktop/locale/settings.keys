@@ -281,3 +281,6 @@ msg	Video Player
 msg	Music
 msg	Browser
 msg	Text Editor
+msg	Quick Look
+msg	Terminal (less)
+msg	Terminal (ed)
