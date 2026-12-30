@@ -17,6 +17,16 @@
 # has no sync token), and "forget_requests".  get_data gives what each request
 # asked: its kind and whether it had a sync token, a page token, a start day,
 # and its page size.
+#
+# The writing side: GET of one event, POST (insert with the sender's id),
+# PATCH and DELETE, each with sendUpdates and, for PATCH and DELETE,
+# If-Match.  Data "etags": true gives every event a new entity tag at each
+# change; "move_keeps_gone": true keeps the removed turns of a series whose
+# start moves.  "after_get" is a list of {"calendar","id","patch"}: after
+# each reading of that event one is applied, as somebody else's change.  The
+# change ops "event_patch" {"calendar","id","patch"} and "event_erase"
+# {"calendar","id"} change and forget an event.  get_data also gives each
+# write (op, id, sendUpdates, body, status), the mails sent and the events.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
 import datetime
@@ -36,6 +46,17 @@ def reply(status, value):
 def google_error(status, reason):
     return reply(status, {"error": {"code": status, "message": reason,
                                     "errors": [{"reason": reason, "message": reason}]}})
+
+
+def merge(event, patch):
+    """Lays a PATCH body on an event: objects member by member, null removes."""
+    for key, value in patch.items():
+        if value is None:
+            event.pop(key, None)
+        elif isinstance(value, dict) and isinstance(event.get(key), dict):
+            merge(event[key], value)
+        else:
+            event[key] = json.loads(json.dumps(value))
 
 
 def instant(node):
@@ -81,6 +102,14 @@ class GoogleStore:
         self.drop_list_items = 0
         self.drop_token = False
         self.requests = []
+        self.etags = False
+        self.etag_count = 0
+        self.move_keeps_gone = False
+        self.after_get = []
+        self.writes = []
+        self.mails = []
+        self.created = 0
+        self.duplicate_creates = 0
 
     def load(self, data):
         self.calendars = [dict(c) for c in data.get("calendars", [])]
@@ -99,6 +128,23 @@ class GoogleStore:
         self.drop_list_items = 0
         self.drop_token = False
         self.requests = []
+        self.etags = bool(data.get("etags", False))
+        self.move_keeps_gone = bool(data.get("move_keeps_gone", False))
+        self.after_get = list(data.get("after_get", []))
+        self.writes = []
+        self.mails = []
+        self.created = 0
+        self.duplicate_creates = 0
+        for events in self.events.values():
+            for event in events.values():
+                self.tag(event)
+
+    def tag(self, event):
+        """Gives an event a new entity tag, when the data asks for tags."""
+        if not self.etags:
+            return
+        self.etag_count += 1
+        event["etag"] = f'"e{self.etag_count}"'
 
     def note(self, calendar_id, event_id):
         self.sequence += 1
@@ -111,10 +157,15 @@ class GoogleStore:
                 self.load(payload.get("data", {}))
             elif op == "event_put":
                 event = dict(payload["event"])
+                self.tag(event)
                 self.events.setdefault(payload["calendar"], {})[event["id"]] = event
                 self.note(payload["calendar"], event["id"])
             elif op == "event_remove":
                 self.remove(payload["calendar"], payload["id"])
+            elif op == "event_patch":
+                self.patch_stored(payload["calendar"], payload["id"], payload["patch"])
+            elif op == "event_erase":
+                self.events.get(payload["calendar"], {}).pop(payload["id"], None)
             elif op == "calendar_put":
                 entry = dict(payload["calendar"])
                 self.events.setdefault(entry["id"], {})
@@ -148,6 +199,140 @@ class GoogleStore:
                 del events[other_id]
         events[event_id] = gone
         self.note(calendar_id, event_id)
+
+    def patch_stored(self, calendar_id, event_id, patch):
+        event = self.events.get(calendar_id, {}).get(event_id)
+        if event is None:
+            return
+        merge(event, patch)
+        self.tag(event)
+        self.note(calendar_id, event_id)
+
+    def record(self, op, event_id, updates, match, body, status):
+        self.writes.append({"op": op, "id": event_id, "updates": updates, "match": match,
+                            "body": body, "status": status})
+
+    def mail(self, event, updates):
+        if updates != "all":
+            return
+        others = [a for a in event.get("attendees", []) if not a.get("self")]
+        if others:
+            self.mails.append(len(others))
+
+    def get_event(self, calendar_id, event_id):
+        event = self.events.get(calendar_id, {}).get(event_id)
+        if event is None:
+            return google_error(404, "notFound")
+        answer = reply(200, event)
+        for index, step in enumerate(self.after_get):
+            if step["calendar"] == calendar_id and step["id"] == event_id:
+                del self.after_get[index]
+                self.patch_stored(calendar_id, event_id, step["patch"])
+                break
+        return answer
+
+    def insert(self, calendar_id, updates, body):
+        if calendar_id not in self.events:
+            return google_error(404, "notFound")
+        if updates is None:
+            return google_error(400, "required")
+        event_id = body.get("id", "")
+        allowed = "0123456789abcdefghijklmnopqrstuv"
+        if not 5 <= len(event_id) <= 1024 or any(c not in allowed for c in event_id):
+            return google_error(400, "invalid")
+        if event_id in self.events[calendar_id]:
+            self.duplicate_creates += 1
+            return google_error(409, "duplicate")
+        if "start" not in body or "end" not in body:
+            return google_error(400, "required")
+        lines = body.get("recurrence", [])
+        if lines and "dateTime" in body["start"] and "timeZone" not in body["start"]:
+            return google_error(400, "required")
+        if any(line.startswith("DTSTART") for line in lines):
+            return google_error(400, "invalid")
+        event = json.loads(json.dumps(body))
+        event.setdefault("status", "confirmed")
+        event.setdefault("reminders", {"useDefault": True})
+        event["iCalUID"] = event_id + "@google.com"
+        event["organizer"] = {"email": calendar_id, "self": True}
+        self.tag(event)
+        self.events[calendar_id][event_id] = event
+        self.created += 1
+        self.note(calendar_id, event_id)
+        return reply(200, event)
+
+    def patch(self, calendar_id, event_id, updates, match, body):
+        event = self.events.get(calendar_id, {}).get(event_id)
+        if event is None:
+            return google_error(404, "notFound")
+        if updates is None:
+            return google_error(400, "required")
+        if match is not None and match != event.get("etag"):
+            return google_error(412, "conditionNotMet")
+        organizer = event.get("organizer", {})
+        if organizer and not organizer.get("self") and not event.get("guestsCanModify"):
+            if any(key not in ("attendees", "reminders") for key in body):
+                return google_error(403, "forbiddenForNonOrganizer")
+        made = json.loads(json.dumps(event))
+        merge(made, body)
+        for side in ("start", "end"):
+            node = made.get(side, {})
+            if ("date" in node) == ("dateTime" in node):
+                return google_error(400, "invalid")
+        reminders = made.get("reminders", {})
+        overrides = reminders.get("overrides", [])
+        if len(overrides) > 5 or (reminders.get("useDefault") and overrides):
+            return google_error(400, "invalid")
+        moved = "recurrence" in event and instant(event.get("start")) != instant(made.get("start"))
+        self.tag(made)
+        self.events[calendar_id][event_id] = made
+        self.note(calendar_id, event_id)
+        if moved and not self.move_keeps_gone:
+            events = self.events[calendar_id]
+            for other in [k for k, v in events.items()
+                          if v.get("recurringEventId") == event_id and v.get("status") == "cancelled"]:
+                del events[other]
+        self.mail(made, updates)
+        return reply(200, made)
+
+    def delete(self, calendar_id, event_id, updates, match):
+        event = self.events.get(calendar_id, {}).get(event_id)
+        if event is None:
+            return google_error(404, "notFound")
+        if updates is None:
+            return google_error(400, "required")
+        if event.get("status") == "cancelled":
+            return google_error(410, "deleted")
+        if match is not None and match != event.get("etag"):
+            return google_error(412, "conditionNotMet")
+        self.mail(event, updates)
+        self.remove(calendar_id, event_id)
+        return (204, {}, b"")
+
+    def write(self, request, parts, query):
+        calendar_id = urllib.parse.unquote(parts[1])
+        updates = query.get("sendUpdates")
+        match = request["headers"].get("if-match")
+        body = None
+        if request["method"] != "DELETE":
+            try:
+                body = json.loads(request["body"].decode("utf-8"))
+            except ValueError:
+                return google_error(400, "parseError")
+        if request["method"] == "POST" and len(parts) == 3:
+            answer = self.insert(calendar_id, updates, body)
+            self.record("insert", body.get("id"), updates, match, body, answer[0])
+            return answer
+        event_id = urllib.parse.unquote(parts[3]) if len(parts) == 4 else None
+        if request["method"] == "PATCH" and event_id is not None:
+            answer = self.patch(calendar_id, event_id, updates, match, body)
+            self.record("patch", event_id, updates, match, body, answer[0])
+            return answer
+        if request["method"] == "DELETE" and event_id is not None:
+            answer = self.delete(calendar_id, event_id, updates, match)
+            self.record("delete", event_id, updates, match, None, answer[0])
+            return answer
+        return None
 
     def calendar_list(self, query):
         token = query.get("pageToken")
@@ -235,11 +420,17 @@ class GoogleStore:
 
     def handle(self, request):
         path = request["path"]
-        if request["method"] != "GET" or not path.startswith(PREFIX):
+        if not path.startswith(PREFIX):
             return None
         parts = path[len(PREFIX):].split("/")
         query = {k: v[0] for k, v in request["query"].items()}
+        events = len(parts) in (3, 4) and parts[0] == "calendars" and parts[2] == "events"
         with self.lock:
+            if request["method"] != "GET":
+                return self.write(request, parts, query) if events else None
+            if events and len(parts) == 4:
+                self.requests.append({"kind": "event"})
+                return self.get_event(urllib.parse.unquote(parts[1]), urllib.parse.unquote(parts[3]))
             if parts == ["users", "me", "calendarList"]:
                 self.requests.append({"kind": "list", "max": int(query.get("maxResults", "0"))})
                 return self.calendar_list(query)
@@ -267,6 +458,12 @@ def handle(request):
     return store.handle(request)
 
 
+def get_stats():
+    with store.lock:
+        return {"created": store.created, "duplicate_creates": store.duplicate_creates}
+
+
 def get_data():
     with store.lock:
-        return {"requests": list(store.requests)}
+        return {"requests": list(store.requests), "writes": list(store.writes),
+                "mails": list(store.mails), "events": json.loads(json.dumps(store.events))}

@@ -6,21 +6,21 @@
  */
 
 /*
- * The menus of Notes: File, Edit, Page, Tool and View (ws175-p008: Edit's
- * images and text of the PDF, and Tool's Select and Text).
+ * The menus of Notes: File, Edit, Page, Tool and View (Edit's images and text
+ * of the PDF, and Tool's Select and Text).
  *
  * The compositor draws them from the table given to libkeiland's window
- * (kl_window_set_menu, WS131 p018; the System Menu, WS070) and runs their
- * shortcuts: a shortcut's key is the menu's and does not reach the window,
- * so the keys Notes handles itself (main.c) are the ones without a menu
- * item and every key when there is no System Menu.  A choice arrives among
- * the window's inputs as a KL_WINDOW_ACTION input and waits in the
- * window's queue for the main loop; the state shown is the actions'.
+ * (kl_window_set_menu; the System Menu) and runs their shortcuts: a
+ * shortcut's key is the menu's and does not reach the window, so the keys
+ * Notes handles itself (main.c) are the ones without a menu item and every
+ * key when there is no System Menu.  A choice arrives among the window's
+ * inputs as a KL_WINDOW_ACTION input and waits in the window's queue for the
+ * main loop; the state shown is the actions'.
  *
- * The shortcuts are the standard ones (design-input-notes.md D8): Ctrl+N a
- * new page, Ctrl+Shift+N a new note, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+W close, Ctrl+Z undo,
- * Ctrl+Shift+Z redo (Ctrl+Y too, as a key of Notes'), Page Up and Page Down
- * the previous and next page, F11 fullscreen.
+ * The shortcuts are the standard ones: Ctrl+N a new page, Ctrl+Shift+N a new
+ * note, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+W close, Ctrl+Z
+ * undo, Ctrl+Shift+Z redo (Ctrl+Y too, as a key of Notes'), Page Up and Page
+ * Down the previous and next page, F11 fullscreen.
  */
 
 #include "app.h"
@@ -48,7 +48,7 @@
 #define MENU_NEW_NOTE		18U
 #define MENU_RECENT		19U
 
-/* Edit (ws175-p008: the images of the PDF). */
+/* Edit (the images of the PDF). */
 #define MENU_UNDO		20U
 #define MENU_REDO		21U
 #define MENU_EDIT_LINE		22U
@@ -76,7 +76,7 @@
 #define MENU_SELECT		43U
 #define MENU_TEXT		44U
 
-/* ws216-p006: the brush, the pencil, the watercolour and the fill. */
+/* The brush, the pencil, the watercolour and the fill. */
 #define MENU_BRUSH		45U
 #define MENU_PENCIL		46U
 #define MENU_WATERCOLOR		47U

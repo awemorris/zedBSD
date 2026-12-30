@@ -29,6 +29,7 @@
 #include "editor.h"
 #include "event-text.h"
 #include "model.h"
+#include "undo.h"
 #include "wish.h"
 
 #include <errno.h>
@@ -3436,8 +3437,9 @@ editor_keep(
 	edit.fields = fields;
 	edit.rule = rule;
 
-	/* A new event, with its repeat. */
+	/* A new event, with its repeat.  Every write is the next change after a deletion. */
 	if (editor_is_new(view)) {
+		cal_view_undo_commit(view);
 		group = ce_group_new();
 		if (group == NULL)
 			return ENOMEM;
@@ -3466,6 +3468,7 @@ editor_keep(
 		return 0;
 
 	/* Changes to the series or event, as far as they reach. */
+	cal_view_undo_commit(view);
 	error = 0;
 	cal_store_uid(uid, sizeof(uid));
 	if (fields != 0U)
@@ -3566,6 +3569,8 @@ editor_wait(
 	struct cal_wish *wish,
 	const struct cal_date *date)
 {
+	/* A new change after a deletion held. */
+	cal_view_undo_commit(view);
 	cal_wish_free(view->edit_wish);
 	view->edit_wish = wish;
 	view->edit_wish_kind = wish->kind;
@@ -3781,12 +3786,9 @@ editor_delete(
 	unsigned reach,
 	uint64_t now_us)
 {
-	const struct cal_item *items;
 	struct ce_group *left;
-	size_t count;
 	long index;
 	struct cal_wish *wish;
-	long kept;
 	int error;
 
 	/* Nothing more while the wish before waits. */
@@ -3808,7 +3810,17 @@ editor_delete(
 			cal_view_notice(view, kl_tr("It could not be deleted."), now_us);
 			return;
 		}
-		editor_wait(view, wish, &view->edit.date);
+
+		/* A single event or a whole series is held for a while, so that it may be taken back; turns are sent at once. */
+		if (reach != CE_REACH_ALL) {
+			editor_wait(view, wish, &view->edit.date);
+			return;
+		}
+		cal_view_undo_hold(view, wish, now_us);
+		view->editing = 0;
+		view->edit_confirm = CAL_ASK_NONE;
+		view->edit_page = CAL_PAGE_MAIN;
+		cal_log("EVENT delete held reach=%u", reach);
 		return;
 	}
 
@@ -3818,20 +3830,16 @@ editor_delete(
 		return;
 	view->edit_index = index;
 
-	/* Removed: some turns written out of the series, or the whole. */
+	/* Removed: some turns written out of the series, or the whole.  It is the next change after a deletion. */
+	cal_view_undo_commit(view);
 	left = NULL;
 	error = 0;
 	if (reach != CE_REACH_ALL)
 		error = ce_group_remove(cal_store_group(view->edit_index), reach, view->edit_name, &left);
-	items = cal_items(&count);
-	if (error == 0 && left != NULL) {
-		/* The turns written out stay with the files as they were. */
-		error = cal_store_keep(view->edit_index);
-		if (error == 0)
-			error = cal_store_put(view->edit_index, items[view->edit_index].list, left, &kept);
-	} else if (error == 0) {
+	if (error == 0 && left != NULL)
+		error = cal_store_delete_turns(view->edit_index, left);
+	else if (error == 0)
 		error = cal_store_delete(view->edit_index);
-	}
 	ce_group_free(left);
 	cal_log("EVENT deleted index=%ld error=%d", view->edit_index, error);
 	if (error == ESTALE) {
@@ -3847,10 +3855,10 @@ editor_delete(
 		return;
 	}
 
-	/* The editor closes. */
+	/* The editor closes, and the deletion may be taken back for a while. */
 	view->editing = 0;
 	view->edit_index = -1;
-	cal_view_notice(view, kl_tr("Deleted."), now_us);
+	cal_view_undo_offer(view, now_us);
 }
 
 /* Reads a date "YYYY-MM-DD" of a day there is, in the years the editor takes; EINVAL for anything else. */

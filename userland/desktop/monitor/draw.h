@@ -6,9 +6,8 @@
  */
 
 /*
- * The System Monitor's drawing primitives (draw.c) and the colour tokens
- * (design.md section 2.4), shared by the 2D plates (scene.c) and the 3D
- * parts (space.c).
+ * The System Monitor's drawing primitives (draw.c) and the colour tokens,
+ * shared by the 2D plates (scene.c) and the 3D parts (space.c).
  */
 
 #ifndef MONITOR_DRAW_H
@@ -25,11 +24,11 @@ struct sm_color {
 };
 
 /*
- * The colour tokens (design.md section 2.4).  The monitor is dark in both
- * appearances.  In the light one it keeps the deep blue of its own; in the
- * dark one its grounds and their edges are the desktop's black, moving with
- * the desktop's ground, and its quieter text is the theme's, which reads on
- * them.  Each layer is lighter than the one behind it in both.
+ * The colour tokens.  The monitor is dark in both appearances.  In the light
+ * one it keeps the deep blue of its own; in the dark one its grounds and
+ * their edges are the desktop's black, moving with the desktop's ground, and
+ * its quieter text is the theme's, which reads on them.  Each layer is
+ * lighter than the one behind it in both.
  */
 #define TOKEN_BG_DEEP		kl_theme_choose(0x10151eU, kl_theme_default()->ground_bottom)
 #define TOKEN_BG_MID		kl_theme_choose(0x181f2bU, kl_theme_default()->ground_top)

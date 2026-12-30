@@ -575,6 +575,38 @@ ph_album_add(
 }
 
 /*
+ * Stubs renaming an album, taking a photo out of one and deleting one for
+ * Photos' view; the panes' checks do none of them.
+ */
+int
+ph_album_rename(
+	size_t album,
+	const char *name)
+{
+	(void)album;
+	(void)name;
+	return ENOENT;
+}
+
+int
+ph_album_drop(
+	size_t album,
+	const char *id)
+{
+	(void)album;
+	(void)id;
+	return ENOENT;
+}
+
+int
+ph_album_delete(
+	size_t album)
+{
+	(void)album;
+	return ENOENT;
+}
+
+/*
  * Stubs image rotation; counts calls to verify decode/turn stays uncalled.
  */
 int

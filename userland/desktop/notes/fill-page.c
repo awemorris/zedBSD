@@ -6,10 +6,9 @@
  */
 
 /*
- * The fill tool on a page (ws216-p005, plan/ws216/phase005/phase.md
- * sections 3 and 4): the page drawn off the screen a band at a time at the
- * fill's scale (render.c), the area found from the bands (fill.c), and the
- * fill's stroke put on the page just above what is seen where it was
+ * The fill tool on a page: the page drawn off the screen a band at a time at
+ * the fill's scale (render.c), the area found from the bands (fill.c), and
+ * the fill's stroke put on the page just above what is seen where it was
  * poured, as a change the user can undo.
  *
  * A band is drawn as the page's picture is: the white page, the page of
@@ -60,14 +59,13 @@ static uint64_t fill_page_now_us(void);
  * the bottom when the paper is seen), as a change the user can undo; the
  * journal logs it.
  *
- * background, when not NULL, draws the rows of the page's background
- * (the PDF's page under the strokes) for each band, at the band's scale
- * (ws216-p006); without it the page is white paper.  *place
- * tells where the fill went among the page's strokes.  Returns 0, EINVAL
- * for a point off the page, EEXIST when a fill of the colour is seen at
- * the point already, ENOENT for an area too small, E2BIG for an
- * area too complex to fill (the page is not changed then), ENOMEM, or EIO
- * when the device failed.
+ * background, when not NULL, draws the rows of the page's background (the
+ * PDF's page under the strokes) for each band, at the band's scale; without
+ * it the page is white paper.  *place tells where the fill went among the
+ * page's strokes.  Returns 0, EINVAL for a point off the page, EEXIST when a
+ * fill of the colour is seen at the point already, ENOENT for an area too
+ * small, E2BIG for an area too complex to fill (the page is not changed
+ * then), ENOMEM, or EIO when the device failed.
  */
 int
 notes_fill_page(
@@ -108,9 +106,9 @@ notes_fill_page(
 	fill.refused = VK_SUCCESS;
 
 	/*
-	 * A fill of the same colour seen at the point already fills it (a second
-	 * tap, or a finger's double tap that does not zoom while it writes): it
-	 * is told, not filled again (p006 review-1 C-5).
+	 * A fill of the same colour seen at the point already fills it (a
+	 * second tap, or a finger's double tap that does not zoom while it
+	 * writes): it is told, not filled again.
 	 */
 	found = notes_document_seen_at(document, page, x, y, &seen);
 	if (found) {
@@ -125,8 +123,8 @@ notes_fill_page(
 	/*
 	 * Where it goes: just above the stroke seen at the point, or under
 	 * every stroke when the paper is seen.  Only below the strokes that
-	 * bound it does it reach further under them (review-1 M-2: above a
-	 * stroke it would cover the edges of the lines round it).
+	 * bound it does it reach further under them (above a stroke it would
+	 * cover the edges of the lines round it).
 	 */
 	if (found)
 		*place = seen + 1U;
@@ -268,16 +266,16 @@ fill_page_band(
 	page_bottom = (float)(top + height) / view.scale + FILL_PAGE_MARGIN;
 
 	/*
-	 * The background's rows, drawn for the band at its scale (ws216-p006);
-	 * one that cannot be drawn fails the fill, which would flood past the
-	 * PDF's lines on white paper.
+	 * The background's rows, drawn for the band at its scale; one that
+	 * cannot be drawn fails the fill, which would flood past the PDF's
+	 * lines on white paper.
 	 */
 	if (fill->background != NULL) {
 		started = fill_page_now_us();
 		error = fill->background(fill->context, top, fill->width, height, fill->scale);
 		fill->background_us += fill_page_now_us() - started;
 		if (error == ENOMEM) {
-			/* Memory refused for the band's background: the fill draws a smaller band (review-1 L-5). */
+			/* Memory refused for the band's background: the fill draws a smaller band. */
 			return ENOMEM;
 		} else if (error != 0) {
 			printf("NOTES FILL background failed error=%d\n", error);
@@ -326,10 +324,10 @@ fill_page_band(
 }
 
 /*
- * Makes the fill's stroke from an area: its corners the samples, its
- * contours the area's, its colour opaque, the next number of the document
- * (taken when the stroke goes on the page: notes_document_insert_stroke()
- * moves the next number on, p005 code review 5).
+ * Makes the fill's stroke from an area: its corners the samples, its contours
+ * the area's, its colour opaque, the next number of the document (taken when
+ * the stroke goes on the page: notes_document_insert_stroke() moves the next
+ * number on).
  */
 static int
 fill_page_stroke(

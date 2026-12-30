@@ -6,11 +6,11 @@
  */
 
 /*
- * The frame of PDF Viewer: the sidebar of thumbnails on the left while it
- * is shown, and beside it the pages where the view lays them out, the page
- * indicator, the notice that a page drawn has content libpdf could not
- * show and the message over them; the password card over everything (the
- * file chooser is libkeiland's window of its own, ws090-p008).
+ * The frame of PDF Viewer: the sidebar of thumbnails on the left while it is
+ * shown, and beside it the pages where the view lays them out, the page
+ * indicator, the notice that a page drawn has content libpdf could not show
+ * and the message over them; the password card over everything (the file
+ * chooser is libkeiland's window of its own).
  *
  * The pages come from the document's cache of rasters (document.c), made
  * when a page is first drawn at the scale in force.  The pages' part of the
@@ -29,9 +29,9 @@
 #include <string.h>
 
 /*
- * The accent the user chose and the ink on it (ws179-p002), 0xAARRGGBB:
- * set by pv_draw_set_accent when the desktop tells it (main.c), blue and
- * white until then; the main thread alone uses them.
+ * The accent the user chose and the ink on it, 0xAARRGGBB: set by
+ * pv_draw_set_accent when the desktop tells it (main.c), blue and white until
+ * then; the main thread alone uses them.
  */
 static uint32_t draw_accent = 0xff2f7cf6U;
 static uint32_t draw_accent_ink = 0xffffffffU;
@@ -232,14 +232,14 @@ draw_page(
 		return;
 
 	/*
-	 * A soft shadow and a thin edge around it, blended only where the page
-	 * leaves them showing (BUG-259: blending them under the whole page,
-	 * which then covers them, cost most of a frame).
+	 * A soft shadow and a thin edge around it, blended only where the
+	 * page leaves them showing (blending them under the whole page, which
+	 * then covers them, cost most of a frame).
 	 */
 	draw_around(canvas, x - 1, y + 2, width + 2, height + 2, x, y, width, height, DRAW_SHADOW);
 	draw_around(canvas, x - 1, y - 1, width + 2, height + 2, x, y, width, height, DRAW_EDGE);
 
-	/* While two fingers zoom, a raster at another scale is stretched rather than drawn again (ws081-p012). */
+	/* While two fingers zoom, a raster at another scale is stretched rather than drawn again. */
 	page = &app->document.pages[index];
 	if (app->zooming && page->raster != NULL) {
 		if (page->list != NULL)
@@ -250,7 +250,7 @@ draw_page(
 
 	/*
 	 * While the window is resized, a raster at another scale is stretched
-	 * too (BUG-259): the page is drawn again once the size settles.
+	 * too: the page is drawn again once the size settles.
 	 */
 	difference = 0.0;
 	if (page->raster != NULL)
@@ -283,7 +283,7 @@ draw_page(
 		pv_canvas_blend(canvas, x, y, width, height, DRAW_EDGE);
 	}
 
-	/* The page's raster, and the places found and the selection over it (ws128-p004). */
+	/* The page's raster, and the places found and the selection over it. */
 	pv_canvas_copy(canvas, x, y, page->raster, page->raster_width, page->raster_height);
 	pv_find_draw(app, canvas, index, x, y, page->raster_scale);
 }

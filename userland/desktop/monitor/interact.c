@@ -6,8 +6,7 @@
  */
 
 /*
- * The System Monitor's input (design.md sections 3.9 and 3.10): the
- * fingers, the pointer and the keys.
+ * The System Monitor's input: the fingers, the pointer and the keys.
  *
  *   tap / click             a plate comes forward as a card; outside the
  *                           card, it goes back (unless pinned); on the CPU
@@ -49,7 +48,7 @@
 /* How long a card takes to come out or go back, in milliseconds. */
 #define CARD_MS			360.0f
 
-/* The card's size when it is out, as shares of the window's width and height (design.md section 3.9). */
+/* The card's size when it is out, as shares of the window's width and height. */
 #define CARD_WIDTH		0.72f
 #define CARD_HEIGHT		0.64f
 
@@ -281,9 +280,9 @@ sm_plate_name(
 }
 
 /*
- * Gives the card's box at a stage of its coming out (eased, 0 to 1): from
- * its plate's place to the middle of the window, 72% of its width and 64%
- * of its height (design.md section 3.9).  No card gives an empty box.
+ * Gives the card's box at a stage of its coming out (eased, 0 to 1): from its
+ * plate's place to the middle of the window, 72% of its width and 64% of its
+ * height.  No card gives an empty box.
  */
 void
 sm_card_box(
@@ -657,8 +656,8 @@ finger_down(
 		return;
 
 	/*
-	 * The first finger of a contact starts its records again: the places of
-	 * the last contact's fingers would otherwise count as movement.
+	 * The first finger of a contact starts its records again: the places
+	 * of the last contact's fingers would otherwise count as movement.
 	 */
 	if (touch->fingers == 0U) {
 		memset(touch->down_x, 0, sizeof(touch->down_x));
@@ -700,9 +699,9 @@ finger_down(
 }
 
 /*
- * A finger lifts: its slot free, a lone finger's movement kept for the
- * swipe, and the last of two still fingers that touched together and
- * lifted soon is a two-finger tap (design.md section 3.10).
+ * A finger lifts: its slot free, a lone finger's movement kept for the swipe,
+ * and the last of two still fingers that touched together and lifted soon is
+ * a two-finger tap.
  */
 static void
 finger_up(
@@ -860,7 +859,7 @@ button_event(
 {
 	struct sm_touch *touch;
 
-	/* The right button pins (design.md section 3.10: the pointer's long press). */
+	/* The right button pins (the pointer's long press). */
 	touch = &app->touch;
 	if (event->code == KL_BUTTON_RIGHT) {
 		if (event->pressed)
@@ -1043,9 +1042,9 @@ gesture_events(
 }
 
 /*
- * A drag ends: a turn of the core ends, or a lone finger's drag that began
- * on a plate is a swipe when it went fast or far and mostly sideways
- * (design.md section 3.10; a pinch's drag is never a swipe).
+ * A drag ends: a turn of the core ends, or a lone finger's drag that began on
+ * a plate is a swipe when it went fast or far and mostly sideways (a pinch's
+ * drag is never a swipe).
  */
 static void
 drag_end(

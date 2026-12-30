@@ -6,15 +6,15 @@
  */
 
 /*
- * The window's titlebar in the compositor (WS070's CONTROLS presentation): back,
+ * The window's titlebar in the compositor: back,
  * forward, reload, and the location of the page: a box with its URL, which
  * the compositor turns into a field when it is pressed (KL_BREADCRUMB_BOXED;
  * the parts of its path with an older compositor).
  *
- * The compositor draws the controls and edits the field; this file declares them
- * on the window (libkeiland's controls, WS131 p025; the compositor's titlebar
- * object in transactions before) with the browser's state, and queues what
- * the window hears from them (a control's KL_WINDOW_ACTION, the field's
+ * The compositor draws the controls and edits the field; this file declares
+ * them on the window (libkeiland's controls; the compositor's titlebar object
+ * in transactions before) with the browser's state, and queues what the
+ * window hears from them (a control's KL_WINDOW_ACTION, the field's
  * KL_WINDOW_CONTROL_DONE) for the main loop.  A compositor without the
  * titlebar leaves the window with the compositor's plain titlebar and the
  * keyboard's shortcuts.
@@ -24,8 +24,8 @@
  * place; Enter, Esc, a history button, a reload or another location shown
  * drops it.  It may be secret and goes into no line.
  *
- * WS169 p005: while a sign-in code that came by mail is offered, a fifth
- * control at the front, "Code 482913", types it into the page.
+ * While a sign-in code that came by mail is offered, a fifth control at the
+ * front, "Code 482913", types it into the page.
  */
 
 #include "shell/internal.h"
@@ -646,9 +646,9 @@ titlebar_state(
 		return error;
 
 	/*
-	 * The location is always a box with the URL, which a press edits, as a
-	 * browser's address field (ws074-p229, the user's decision of
-	 * 2026-10-14); an older compositor (ENOTSUP) shows the parts.
+	 * The location is always a box with the URL, which a press edits, as
+	 * a browser's address field; an older
+	 * compositor (ENOTSUP) shows the parts.
 	 */
 	error = kl_window_set_control_value(titlebar->kui, SHELL_CONTROL_LOCATION, titlebar_box_value(titlebar));
 	if (error != 0 && error != ENOTSUP)

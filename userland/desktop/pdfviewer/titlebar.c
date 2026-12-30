@@ -6,19 +6,18 @@
  */
 
 /*
- * The titlebar of PDF Viewer in the compositor (WS070's CONTROLS presentation):
- * the sidebar of page thumbnails (ws079-p015), the previous and the next
- * page, where the view is ("Page 3 of 10"), the two modes, the zoom, the
- * two fits, "Annotate in Notes", and (ws128-p004) the find field, whose
- * text comes as KL_WINDOW_CONTROL_TEXT and KL_WINDOW_CONTROL_DONE inputs.
+ * The titlebar of PDF Viewer in the compositor:
+ * the sidebar of page thumbnails, the previous and the next page, where the
+ * view is ("Page 3 of 10"), the two modes, the zoom, the two fits, "Annotate
+ * in Notes", and the find field, whose text comes as KL_WINDOW_CONTROL_TEXT
+ * and KL_WINDOW_CONTROL_DONE inputs.
  *
- * The controls are a table given to libkeiland (WS131 p017:
- * kl_window_set_controls), the page's text its label; their state is their
- * actions' (menu.c).  The compositor draws the controls and makes them give way
- * when the room runs short (into its "..." popup, which also holds the
- * menus); a control chosen comes back as a KL_WINDOW_ACTION input among
- * the window's.  A compositor without the titlebar leaves the viewer with
- * its menus and its keys.
+ * The controls are a table given to libkeiland (kl_window_set_controls), the
+ * page's text its label; their state is their actions' (menu.c).  The
+ * compositor draws the controls and makes them give way when the room runs
+ * short (into its "..." popup, which also holds the menus); a control chosen
+ * comes back as a KL_WINDOW_ACTION input among the window's.  A compositor
+ * without the titlebar leaves the viewer with its menus and its keys.
  */
 
 #include "window.h"
@@ -42,14 +41,14 @@
 #define CONTROL_FIND		12U
 
 /*
- * The controls, in their order.  The compositor draws a generic control outside a
- * segmented group as a pill with its label, so the zoom, the fits and
- * Annotate are ungrouped generic controls; the modes are the view pair.
+ * The controls, in their order.  The compositor draws a generic control
+ * outside a segmented group as a pill with its label, so the zoom, the fits
+ * and Annotate are ungrouped generic controls; the modes are the view pair.
  * The page's control is the one whose label changes (titlebar_send).  The
- * find field carries Find's action so that it is disabled without a
- * document, as under the password card: a field that takes the keyboard
- * then would show the password typed into it.  In a narrow window only the
- * sidebar's button and the page's two arrows stay; the menu has the others.
+ * find field carries Find's action so that it is disabled without a document,
+ * as under the password card: a field that takes the keyboard then would show
+ * the password typed into it.  In a narrow window only the sidebar's button
+ * and the page's two arrows stay; the menu has the others.
  */
 static const struct kl_control_entry titlebar_controls[] = {
 	{ CONTROL_THUMBNAILS, KL_CONTROL_SIDEBAR, KL_PRIORITY_PRIMARY, 0U, "Page Thumbnails", PV_ACTION_THUMBNAILS },
@@ -101,7 +100,7 @@ pv_titlebar_open(
 		return error;
 	titlebar->shown = 1;
 
-	/* The find field's placeholder (ws128-p004). */
+	/* The find field's placeholder. */
 	error = kl_window_set_control_text(window->kui, CONTROL_FIND, "", "Find");
 	if (error != 0)
 		return error;
@@ -145,7 +144,7 @@ pv_titlebar_refresh(
  * Takes the titlebar away from the compositor (before the window goes).
  */
 /*
- * Gives the find field the keyboard (Ctrl+F, Edit > Find, ws128-p004).
+ * Gives the find field the keyboard (Ctrl+F, Edit > Find).
  */
 void
 pv_titlebar_focus_find(
@@ -166,8 +165,8 @@ pv_titlebar_focus_find(
 /*
  * Takes the find field's text: as it is typed, Find looks for it from the
  * page in view; Enter in it shows the next place and leaves the field with
- * the keyboard and its text, so that Enter again goes on (ws128-p004,
- * q826), and what is typed next is added to its text (ws177-p043).
+ * the keyboard and its text, so that Enter again goes on, and what is typed
+ * next is added to its text.
  */
 void
 pv_titlebar_input(
@@ -209,7 +208,7 @@ pv_titlebar_input(
 	 * The field keeps the query (the compositor's field starts from the
 	 * control's text) and takes the keyboard again to go on editing it:
 	 * the caret at its end, nothing selected, so that what is typed next
-	 * is added to the words (ws177-p043).
+	 * is added to the words.
 	 */
 	if (!titlebar->shown)
 		return;

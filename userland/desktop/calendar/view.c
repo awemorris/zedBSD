@@ -46,6 +46,7 @@
 #include "event-text.h"
 #include "model.h"
 #include "side.h"
+#include "undo.h"
 
 #include "userland/desktop/typed-log.h"
 
@@ -114,6 +115,9 @@
 /* How far a press on a kind's card moves before it is a drag, and how long a notice shows. */
 #define CAL_DRAG_START		6.0
 #define CAL_NOTICE_US		4000000U
+
+/* The key code of Z. */
+#define VIEW_KEY_Z		44U
 
 /* A page's picture. */
 #define CAL_PAGE_WIDTH		240
@@ -407,6 +411,9 @@ cal_view_release(
 	/* The event the editor opened. */
 	editor_release(view);
 	cal_copy_release(view);
+
+	/* The deletions held, unsent. */
+	cal_view_undo_release(view);
 }
 
 /*
@@ -521,6 +528,7 @@ cal_view_key(
 	uint64_t now_us)
 {
 	struct cal_date date;
+	unsigned held;
 	int days;
 	int index;
 	int taken;
@@ -535,6 +543,13 @@ cal_view_key(
 		return;
 	if (key == KL_KEY_ESC && cal_sheet_escape(view))
 		return;
+
+	/* Ctrl+Z takes back the deletion offered. */
+	held = modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER);
+	if (key == VIEW_KEY_Z && held == KL_MOD_CTRL && view->undo.kind != CAL_UNDO_NONE) {
+		cal_view_undo(view, now_us);
+		return;
+	}
 
 	/* The keys with a modifier are the menu's. */
 	if ((modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
@@ -608,6 +623,7 @@ cal_view_draw(
 	uint64_t hidden;
 	long edit_index;
 	int editing;
+	int offer;
 	int sheet;
 	int mode;
 	int same;
@@ -707,11 +723,18 @@ cal_view_draw(
 	/* A kind of event being dragged, over everything. */
 	view_ghost(view, ui, style);
 
-	/* Over the bottom of the months: while a text is dragged off the days, what a drop there does; else the notice while it shows. */
-	if (view->text_over && view_text_target(view, view->text_x, view->text_y) == NULL)
+	/*
+	 * Over the bottom of the months: while a text is dragged off the days,
+	 * what a drop there does; else the deletion that may be taken back, and
+	 * the notice while it shows, above it.
+	 */
+	if (view->text_over && view_text_target(view, view->text_x, view->text_y) == NULL) {
 		kl_chip(style, layout.main.x + layout.main.width / 2, layout.main.y + layout.main.height - 16, kl_tr("Drop to use the date in the text"));
-	else if (view->notice[0] != '\0' && now_us < view->notice_until)
-		kl_chip(style, layout.main.x + layout.main.width / 2, layout.main.y + layout.main.height - 16, view->notice);
+	} else {
+		offer = cal_view_undo_draw(view, ui, style, &layout.main, now_us);
+		if (view->notice[0] != '\0' && now_us < view->notice_until)
+			kl_chip(style, layout.main.x + layout.main.width / 2, layout.main.y + layout.main.height - 16 - offer, view->notice);
+	}
 
 	/* Draws any active pane hover bar, focus ring, or drag line over the cards. */
 	pn_over(&view->panes, style);
@@ -967,7 +990,9 @@ cal_view_open(
 }
 
 /*
- * Gives the wish of the editor not handed to the feed yet: 1 with it.
+ * Gives the next wish not handed to the feed yet: 1 with it.  Deletions let
+ * go come first, and none while one of them is at the feed, as its answer
+ * comes first.
  */
 int
 cal_view_take_wish(
@@ -976,10 +1001,18 @@ cal_view_take_wish(
 {
 	int taken;
 
-	/* A copy's first: it was chosen on a page that stays open. */
-	taken = cal_copy_take(view, wish);
+	taken = cal_view_take_held(view, wish);
 	if (taken)
 		return 1;
+	if (view->held_out)
+		return 0;
+
+	/* A copy's first: it was chosen on a page that stays open.  It is the next change. */
+	taken = cal_copy_take(view, wish);
+	if (taken) {
+		cal_view_undo_commit(view);
+		return 1;
+	}
 
 	return editor_take_wish(view, wish);
 }
@@ -1066,19 +1099,25 @@ cal_view_wait(
 	uint64_t now_us)
 {
 	uint64_t left;
+	int offer;
+	int wait;
 
 	/* A page turning, a cell sinking or a drag: every frame. */
 	if (view->flipping || view->sinking || view->dragging >= 0)
 		return CAL_MOVING_MS;
 
-	/* A notice, until it goes. */
+	/* A notice and the offer to take back a deletion, until the first goes. */
+	offer = cal_view_undo_wait(view, now_us);
 	if (view->notice[0] != '\0' && now_us < view->notice_until) {
 		left = view->notice_until - now_us;
-		return (int)(left / 1000U) + 1;
+		wait = (int)(left / 1000U) + 1;
+		if (offer >= 0 && offer < wait)
+			wait = offer;
+		return wait;
 	}
 
-	/* Nothing moves. */
-	return -1;
+	/* Nothing moves but the offer's end. */
+	return offer;
 }
 
 /*
@@ -2902,7 +2941,8 @@ view_memo_drop(
 		return;
 	}
 
-	/* A copy of the memo kept on the day (its first line its title). */
+	/* A copy of the memo kept on the day (its first line its title); it is the next change. */
+	cal_view_undo_commit(view);
 	error = cal_store_add_memo(date, view->memo.text);
 	if (error != 0) {
 		cal_view_notice(view, kl_tr("The memo could not be kept."), now_us);
@@ -3335,7 +3375,8 @@ view_add(
 	int error;
 	char number[24];
 
-	/* Kept at once. */
+	/* Kept at once; it is the next change. */
+	cal_view_undo_commit(view);
 	error = cal_store_save_event(-1L, item, kept);
 	cal_log("EVENT added index=%ld list=%s date=%04d-%02d-%02d all_day=%d start=%d end=%d error=%d", *kept, cal_list_log(item->list), item->date.year, item->date.month, item->date.day, item->all_day, item->start, item->end, error);
 	if (error != 0) {

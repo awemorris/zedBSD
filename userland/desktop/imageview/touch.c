@@ -6,16 +6,16 @@
  */
 
 /*
- * The touch screen of Image Viewer (after PDF Viewer's ws081-p012): what
- * the fingers do to the view, with libkeiland's gestures and scroller (touch.h).
+ * The touch screen of Image Viewer (after PDF Viewer's): what the fingers do
+ * to the view, with libkeiland's gestures and scroller (touch.h).
  *
- * The scroller owns the view from a touch until the content rests: each
- * tick sets scroll_x and scroll_y from it (past an end, as the rubber band
- * shows it), and a move made elsewhere in the meantime (a key, the wheel,
- * an action, a resize) is taken over rather than undone.  The view is
- * placed at the frame's time, from the fingers' motion resampled for it.
- * The fingers come from libkeiland's window (ws090-p008), their times already
- * turned into microseconds of CLOCK_MONOTONIC.
+ * The scroller owns the view from a touch until the content rests: each tick
+ * sets scroll_x and scroll_y from it (past an end, as the rubber band shows
+ * it), and a move made elsewhere in the meantime (a key, the wheel, an
+ * action, a resize) is taken over rather than undone.  The view is placed at
+ * the frame's time, from the fingers' motion resampled for it.  The fingers
+ * come from libkeiland's window, their times already turned into microseconds
+ * of CLOCK_MONOTONIC.
  */
 
 #include "touch.h"

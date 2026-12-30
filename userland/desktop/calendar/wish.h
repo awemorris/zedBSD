@@ -57,6 +57,10 @@ struct cal_wish {
 	char folder[1024];	/* a folder of this computer; "": calendar is an account's */
 	int agreed;		/* what the copy lacks, as the user was shown it */
 	unsigned lacks;		/* what is known to be lacking before the copy is made */
+
+	/* A deletion held before it is sent (undo.c). */
+	struct cal_wish *next;	/* the one let go after it */
+	int held;		/* 1: it was held */
 };
 
 struct cal_wish *cal_wish_new(void);		/* empty; NULL without memory */

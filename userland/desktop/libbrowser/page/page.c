@@ -4994,7 +4994,7 @@ page_layout_work(
 
 	/* With the cache being verified, the tree is compared with one made whole, and the whole one is used. */
 	if (page_cache_mode() == PAGE_CACHE_VERIFY) {
-		error = page_layout_verify(page, args, &page->layout, 0, NULL);
+		error = page_layout_verify(page, args, &page->layout, 1, NULL);
 		if (error != 0)
 			return error;
 	}

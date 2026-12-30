@@ -20,21 +20,21 @@
  *   browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] FILE
  *   browser --version | --help
  *
- * Without a headless mode it opens a compositor window on URL, or on the
- * home page (MAIN_HOME_PAGE, https://www.google.com/); --no-gpu draws the
- * window with the CPU (as it does when Vulkan cannot show the window), and
+ * Without a headless mode it opens a compositor window on URL, or on the home
+ * page (MAIN_HOME_PAGE, https://www.google.com/); --no-gpu draws the window
+ * with the CPU (as it does when Vulkan cannot show the window), and
  * --no-video-layer keeps a video in the page's frame where it could be shown
- * under the window.  The headless
- * modes (added with the engine, one per phase) draw or dump a page, or run
- * a script, without a window; the tests use them on the host and in the
- * guest.  The modes that load a page do it through a view (<browser/browser.h>),
- * as the window does: the page's scripts run, its timers run on a virtual
- * clock up to --settle-ms past its load (5000 by default, browser_view_settle), and the page is
- * drawn with the CPU (browser_view_draw_pixels), with the GPU into an
- * offscreen image read back (browser_offscreen, --render-gpu), or dumped
- * (browser_view_dump).  --run writes the page's console to standard
- * output (the other modes write it to standard error).  Every mode reports
- * failure with a non-zero exit status and one line on standard error.
+ * under the window.  The headless modes (added with the engine, one per
+ * phase) draw or dump a page, or run a script, without a window; the tests
+ * use them on the host and in the guest.  The modes that load a page do it
+ * through a view (<browser/browser.h>), as the window does: the page's
+ * scripts run, its timers run on a virtual clock up to --settle-ms past its
+ * load (5000 by default, browser_view_settle), and the page is drawn with the
+ * CPU (browser_view_draw_pixels), with the GPU into an offscreen image read
+ * back (browser_offscreen, --render-gpu), or dumped (browser_view_dump).
+ * --run writes the page's console to standard output (the other modes write
+ * it to standard error).  Every mode reports failure with a non-zero exit
+ * status and one line on standard error.
  *
  * --async fetches the page and its images without blocking, through the
  * view's loader, and waits for them; without it they are read at once.
@@ -56,12 +56,12 @@
  * frame and tells of its present, when the page's animation frames run),
  * and the picture is drawn from the committed frame.
  *
- * Since ws074-p057 the engine is libbrowser.so and the program uses it
- * through <browser/browser.h> only: the headless modes through a view, the
- * script modes (--js, --dump=ast, --dump=code, --dump=code-full) through the library's
- * script tools, and the window through shell/.
- * --ca-file (in any mode that loads a page) trusts the CA certificates of
- * a PEM file besides the system's roots for https (the tests' own CA).
+ * The engine is libbrowser.so and the program uses it through
+ * <browser/browser.h> only: the headless modes through a view, the script
+ * modes (--js, --dump=ast, --dump=code, --dump=code-full) through the
+ * library's script tools, and the window through shell/.  --ca-file (in any
+ * mode that loads a page) trusts the CA certificates of a PEM file besides
+ * the system's roots for https (the tests' own CA).
  *
  * --rescale=S (--run) shows the page in S device pixels for a CSS pixel
  * once it settled, as a window moved to an output of another scale is:
@@ -82,21 +82,23 @@
  * the order given, after the --click, with the page settling after each.
  *
  * --key=K[,K...] (--run) presses and lets go of each key in turn at the
- * focused element (after the --click), the page settling after each: a
- * name of main_key_names (a modifier key named there comes without its bit, as the
- * seat tells the modifiers after the key), Space, or one printable character, after any of
- * shift+, ctrl+, alt+ and meta+, and hold+ for a key held down, which repeats
- * MAIN_KEY_REPEATS times, 50 ms apart, before it is let go.  A word press@X:Y
- * in the list presses and lets go of the mouse's button at that place of the
- * view instead, so that presses and keys can follow one another.
+ * focused element (after the --click), the page settling after each: a name
+ * of main_key_names (a modifier key named there comes without its bit, as the
+ * seat tells the modifiers after the key), Space, or one printable character,
+ * after any of shift+, ctrl+, alt+ and meta+, and hold+ for a key held down,
+ * which repeats MAIN_KEY_REPEATS times, 50 ms apart, before it is let go.  A
+ * word press@X:Y in the list presses and lets go of the mouse's button at
+ * that place of the view instead, so that presses and keys can follow one
+ * another.
  *
  * --steps=S[;S...] (--run) carries out each step in turn, after the --key,
  * the page settling after each: click:X,Y; down:X,Y[,B] and up:X,Y[,B] (B is
  * l, m, r, b or f, the left button unless named); move:X,Y; wheel:X,Y,DY[,DX]
- * (DX turns across); gesture:X,Y,DY (a scroll gesture that begins and ends there, its answer
- * written as "ZRUN scroll-target N kind=page|inner|held"); touch:C,X,Y,K (the
- * finger C, K is down, move, up or cancel; a down's answer is written as
- * "ZRUN touch-action C actions=0x.."); tap:C,X,Y; and key:K (a word of --key).
+ * (DX turns across); gesture:X,Y,DY (a scroll gesture that begins and ends
+ * there, its answer written as "ZRUN scroll-target N kind=page|inner|held");
+ * touch:C,X,Y,K (the finger C, K is down, move, up or cancel; a down's answer
+ * is written as "ZRUN touch-action C actions=0x.."); tap:C,X,Y; and key:K (a
+ * word of --key).
  *
  * --output=OUT.ppm (--run) draws the view as it is after the input, with the
  * CPU, and writes it as a PPM file.
@@ -127,7 +129,7 @@
 /* The largest window size accepted on the command line, in pixels. */
 #define MAIN_MAX_SIZE		16384UL
 
-/* The page the window opens on when none is named (ws074-p228, 2026-10-14 user). */
+/* The page the window opens on when none is named. */
 #define MAIN_HOME_PAGE		"https://www.google.com/"
 
 /* The search for words typed into the location: the URL the encoded words are appended to. */
@@ -580,9 +582,11 @@ main_write_view(
 }
 
 /*
- * Shows a settled page at the scale --rescale gave: the view's size in device pixels changes with the scale, so that its size
- * in CSS pixels stays, and the page settles again for as long once more (its timers run on to twice the budget past the time it
- * was first settled at).  Reports 0, or 1 after saying why it failed.
+ * Shows a settled page at the scale --rescale gave: the view's size in device
+ * pixels changes with the scale, so that its size in CSS pixels stays, and
+ * the page settles again for as long once more (its timers run on to twice
+ * the budget past the time it was first settled at).  Reports 0, or 1 after
+ * saying why it failed.
  */
 static int
 main_rescale(
@@ -1041,9 +1045,10 @@ main_step_numbers(
 }
 
 /*
- * Carries out a --wheel, --drag or --fling (MAIN_GESTURE_*; a gesture's number: number) of X,Y[,VY],DY[,DY...]
- * and lets the page settle, or with page NULL only checks it.  Reports 0, EINVAL for a list it cannot read (after saying so), or
- * 1 when a settle failed.
+ * Carries out a --wheel, --drag or --fling (MAIN_GESTURE_*; a gesture's
+ * number: number) of X,Y[,VY],DY[,DY...] and lets the page settle, or with
+ * page NULL only checks it.  Reports 0, EINVAL for a list it cannot read
+ * (after saying so), or 1 when a settle failed.
  */
 static int
 main_gesture(
@@ -1204,12 +1209,12 @@ main_open(
 		view_options.fetch = BROWSER_FETCH_BACKGROUND;
 
 	/*
-	 * With --threads, a view of its own threads, as the window's: it fetches
-	 * as the window does, every http and https page without blocking (as
-	 * with --async; its iframes' threads fetch through the loader, which a
-	 * view that reads every page at once has not), its scripts' navigations
-	 * are let through by the link callback and its frames are drawn by the
-	 * stand-in for the window's drawing.
+	 * With --threads, a view of its own threads, as the window's: it
+	 * fetches as the window does, every http and https page without
+	 * blocking (as with --async; its iframes' threads fetch through the
+	 * loader, which a view that reads every page at once has not), its
+	 * scripts' navigations are let through by the link callback and its
+	 * frames are drawn by the stand-in for the window's drawing.
 	 */
 	if (options->threads) {
 		view_options.fetch = BROWSER_FETCH_BACKGROUND;
@@ -1362,9 +1367,10 @@ main_settle(
 }
 
 /*
- * Settles the page shown once, answering the full screen it asked for meanwhile and settling it again after each
- * answer (a bounded number of times, as it may ask again from its events).  Reports 0 or the settle's or the
- * answer's error.
+ * Settles the page shown once, answering the full screen it asked for
+ * meanwhile and settling it again after each answer (a bounded number of
+ * times, as it may ask again from its events).  Reports 0 or the settle's or
+ * the answer's error.
  */
 static int
 main_settle_once(
@@ -1414,8 +1420,10 @@ main_fullscreen(
 }
 
 /*
- * Answers the page's request as a window that grants at once does: with --screen the view takes the screen's size for
- * the full screen and its own size back on leaving, then it is told the state.  Reports 0 or the resize's error.
+ * Answers the page's request as a window that grants at once does: with
+ * --screen the view takes the screen's size for the full screen and its own
+ * size back on leaving, then it is told the state.  Reports 0 or the resize's
+ * error.
  */
 static int
 main_fullscreen_answer(

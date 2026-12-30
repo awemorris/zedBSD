@@ -36,6 +36,7 @@
 #include "labels.h"
 #include "model.h"
 #include "trouble.h"
+#include "undo.h"
 #include "wish.h"
 #include "words.h"
 
@@ -58,6 +59,10 @@
 #define CAL_WIDTH		1280U
 #define CAL_HEIGHT		800U
 #define CAL_IDLE_MS		1000
+
+/* At the close, how long the deletions held are given to the feed: so many waits of so long. */
+#define CAL_FLUSH_ROUNDS	500
+#define CAL_FLUSH_NS		10000000L
 #define CAL_MOVING_MS		10
 
 /* The time after a finger's touch at which a frame is drawn, so that a long press is taken while the finger is held still. */
@@ -198,6 +203,10 @@ struct cal_window {
 	/* The reading of the online accounts (NULL without it), the snapshot of them the model shows, and what their daemon last said. */
 	struct cf_feed *feed;
 	unsigned put_kind;		/* the kind of the wish the feed has */
+	int put_out;			/* 1: the feed has one not answered yet */
+	int put_held;			/* 1: it is a deletion that was held */
+	unsigned held_seen;		/* the view's count of what is hidden, as the model has it */
+	int held_marked;		/* 1: something of the model's part is hidden */
 	struct ca_all *all;		/* the copy of a whole calendar that runs, and the events it copies */
 	void *all_view;
 	struct cf_snapshot *feed_shown;
@@ -299,6 +308,9 @@ static void cal_model_notify(void *context);
 static void cal_feed_start(struct cal_window *calendar);
 static void cal_feed_ready(void *context);
 static void cal_feed_take(struct cal_window *calendar);
+static void cal_put_answered(struct cal_window *calendar, int error, int half, unsigned lacks, const struct cal_date *span);
+static void cal_held_follow(struct cal_window *calendar);
+static void cal_held_flush(struct cal_window *calendar);
 static void cal_feed_days(struct cal_window *calendar);
 static void cal_accounts_show(struct cal_window *calendar);
 static unsigned cal_account_mark(const struct cal_window *calendar, const struct cf_account *account);
@@ -500,6 +512,7 @@ main(
 		kl_canvas_release(&calendar.canvas);
 	free(calendar.pixels);
 	cal_all_end(&calendar);
+	cal_held_flush(&calendar);
 	cf_close(calendar.feed);
 	cf_snapshot_free(calendar.feed_shown);
 	cal_choices_close(calendar.choices);
@@ -674,6 +687,7 @@ cal_loop(
 	unsigned pane_flags;
 	unsigned cursor;
 	int animating;
+	int ended;
 	int status;
 	int taken;
 	int wait;
@@ -786,6 +800,11 @@ cal_loop(
 			cal_dirty(calendar, "notice");
 		}
 
+		/* The time to take back a deletion ended: a held one is let go. */
+		ended = cal_view_undo_tick(&calendar->view, now);
+		if (ended)
+			cal_dirty(calendar, "undo");
+
 		/* The files another program may have changed. */
 		if (now - calendar->scanned_us >= CAL_RESCAN_US) {
 			calendar->scanned_us = now;
@@ -817,6 +836,7 @@ cal_loop(
 		cal_choices_keep(calendar);
 		cal_view_asked(calendar);
 		cal_editor_asked(calendar);
+		cal_held_follow(calendar);
 		cal_all_asked(calendar);
 		cal_range_note(calendar);
 
@@ -1988,6 +2008,9 @@ cal_feed_take(
 		snapshot->part = NULL;
 		cf_snapshot_free(calendar->feed_shown);
 		calendar->feed_shown = snapshot;
+		calendar->held_marked = 0;
+		calendar->held_seen = calendar->view.held_revision - 1U;
+		cal_held_follow(calendar);
 		cal_choices_accounts(calendar);
 		cal_troubles(calendar);
 	}
@@ -2003,10 +2026,8 @@ cal_feed_take(
 	/* The answer to what the editor did, once what it shows is joined. */
 	done = cf_put_done(calendar->feed, &error, &half, &lacks, span);
 	if (done) {
-		if (calendar->put_kind == CAL_WISH_COPY)
-			cal_view_copied(&calendar->view, error, lacks, span, kl_clock_us());
-		else
-			cal_view_wish_done(&calendar->view, error, half, kl_clock_us());
+		cal_put_answered(calendar, error, half, lacks, span);
+		cal_held_follow(calendar);
 		cal_dirty(calendar, "wish");
 		cal_log("EVENT answered error=%d half=%d", error, half);
 	}
@@ -2016,6 +2037,133 @@ cal_feed_take(
 		return;
 	cal_accounts_show(calendar);
 	cal_dirty(calendar, "accounts");
+}
+
+/* Hands the view the feed's answer to the wish it has. */
+static void
+cal_put_answered(
+	struct cal_window *calendar,
+	int error,
+	int half,
+	unsigned lacks,
+	const struct cal_date *span)
+{
+	calendar->put_out = 0;
+	if (calendar->put_held) {
+		calendar->put_held = 0;
+		cal_view_held_done(&calendar->view, error, kl_clock_us());
+		return;
+	}
+	if (calendar->put_kind == CAL_WISH_COPY) {
+		cal_view_copied(&calendar->view, error, lacks, span, kl_clock_us());
+		return;
+	}
+	cal_view_wish_done(&calendar->view, error, half, kl_clock_us());
+}
+
+/*
+ * Hides in the model the accounts' events the view says are deleted on the
+ * screen, when what it says changed or the model has a new part.
+ */
+static void
+cal_held_follow(
+	struct cal_window *calendar)
+{
+	const struct cf_snapshot *snapshot;
+	const struct ca_calendar *source;
+	const struct ca_event *event;
+	size_t item;
+	size_t at;
+	int concealed;
+	int marked;
+	int waiting;
+	int any;
+
+	if (calendar->held_seen == calendar->view.held_revision)
+		return;
+	calendar->held_seen = calendar->view.held_revision;
+	snapshot = calendar->feed_shown;
+	waiting = cal_view_held_waiting(&calendar->view);
+	any = calendar->view.undo.kind == CAL_UNDO_ACCOUNT || calendar->view.held_out || waiting;
+	if (snapshot == NULL || (!any && !calendar->held_marked))
+		return;
+
+	/* Each given event, by the calendar that holds it. */
+	marked = 0;
+	for (item = 0; item < snapshot->event_count; item++) {
+		event = snapshot->events[item];
+		concealed = 0;
+		for (at = 0; at < snapshot->calendar_count; at++) {
+			source = snapshot->sources[at];
+			if (event < source->events || event >= source->events + source->count)
+				continue;
+			concealed = cal_view_conceals(&calendar->view, snapshot->calendars[at].key, event->key);
+			break;
+		}
+		cal_model_conceal(item, concealed);
+		if (concealed)
+			marked = 1;
+	}
+	calendar->held_marked = marked;
+	cal_dirty(calendar, "held");
+}
+
+/*
+ * At the close, lets the deletion held go and hands every one to the feed,
+ * which carries out the last as it closes.  It waits for the answers of the
+ * ones before, but not for ever; what is left is not sent, and the events
+ * stay.
+ */
+static void
+cal_held_flush(
+	struct cal_window *calendar)
+{
+	struct cf_snapshot *snapshot;
+	struct cal_wish *wish;
+	struct cal_date span[2];
+	struct timespec step;
+	unsigned lacks;
+	int waiting;
+	int round;
+	int taken;
+	int done;
+	int error;
+	int half;
+
+	cal_view_undo_commit(&calendar->view);
+	step.tv_sec = 0;
+	step.tv_nsec = CAL_FLUSH_NS;
+	for (round = 0; round < CAL_FLUSH_ROUNDS; round++) {
+		waiting = cal_view_held_waiting(&calendar->view);
+		if (!waiting)
+			return;
+		taken = 0;
+		if (!calendar->put_out)
+			taken = cal_view_take_held(&calendar->view, &wish);
+		if (taken) {
+			error = cf_put(calendar->feed, wish);
+			cal_log("EVENT held sent errno=%d", error);
+			if (error != 0) {
+				cal_view_held_done(&calendar->view, error, kl_clock_us());
+				continue;
+			}
+			calendar->put_out = 1;
+			calendar->put_held = 1;
+			continue;
+		}
+
+		/* Another wish is at the feed: its answer comes once its snapshot was taken. */
+		taken = cf_take(calendar->feed, &snapshot);
+		if (taken)
+			cf_snapshot_free(snapshot);
+		done = cf_put_done(calendar->feed, &error, &half, &lacks, span);
+		if (done) {
+			cal_put_answered(calendar, error, half, lacks, span);
+			continue;
+		}
+		(void)nanosleep(&step, NULL);
+	}
+	cal_log("EVENT held unsent");
 }
 
 /* Makes the view's items of the changes the snapshot says could not be made. */
@@ -2395,11 +2543,13 @@ cal_editor_asked(
 	size_t item;
 	int tell;
 	int asked;
+	int held;
 	int error;
 
 	/* What the page of changes asks: a choice for the feed, or a text for the clipboard. */
 	asked = cal_view_take_settle(&calendar->view, account, &seq, &how, &tell);
 	if (asked) {
+		cal_view_undo_commit(&calendar->view);
 		error = cf_settle(calendar->feed, account, seq, how, tell);
 		if (error != 0) {
 			cal_view_settled(&calendar->view, error, kl_clock_us());
@@ -2420,21 +2570,30 @@ cal_editor_asked(
 	if (asked)
 		cal_web_open(calendar, link);
 
+	/* One at a time: the next is taken once the feed answered the one before. */
+	if (calendar->put_out)
+		return;
 	asked = cal_view_take_wish(&calendar->view, &wish);
 	if (!asked)
 		return;
 	kind = wish->kind;
+	held = wish->held;
 	error = cf_put(calendar->feed, wish);
 	if (error == 0) {
+		calendar->put_out = 1;
 		calendar->put_kind = kind;
+		calendar->put_held = held;
 		return;
 	}
 
-	/* The feed did not take it: the editor or the copy hears so at once. */
-	if (kind == CAL_WISH_COPY)
+	/* The feed did not take it: the editor, the copy or the deletion held hears so at once. */
+	if (held) {
+		cal_view_held_done(&calendar->view, error, kl_clock_us());
+	} else if (kind == CAL_WISH_COPY) {
 		cal_view_copied(&calendar->view, error, 0U, NULL, kl_clock_us());
-	else
+	} else {
 		cal_view_wish_done(&calendar->view, error, 0, kl_clock_us());
+	}
 	cal_dirty(calendar, "wish");
 	cal_log("EVENT wish errno=%d", error);
 }

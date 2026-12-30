@@ -1291,7 +1291,7 @@ struct cascade_container_use {
 	float height;
 };
 
-/* What the font units of one container condition are measured by: the container's style and zoom. */
+/* What the font units and style() of one container condition are asked of: the container's style and zoom. */
 struct cascade_container_font {
 	struct css_engine *engine;
 	const struct css_style *style;
@@ -1783,6 +1783,7 @@ static int cascade_container_size(struct css_engine *engine, const struct cascad
 static int cascade_container_holds(struct css_engine *engine, const struct css_container *conditions);
 static int cascade_container_layer_holds(struct css_engine *engine, const struct css_container *layer);
 static float cascade_container_measure(void *context, int measure, int root);
+static int cascade_container_style(void *context, const struct css_token *tokens, size_t count);
 static void cascade_pseudo_contain(struct css_engine *engine, struct cascade_cached *cached, struct dom_element *element);
 static void cascade_pseudo_retire(struct css_engine *engine, struct cascade_cached *cached);
 static uint64_t cascade_container_key(struct css_engine *engine, struct dom_node *node, uint32_t reach, css_container_lookup lookup, void *context);
@@ -20117,9 +20118,15 @@ cascade_container_layer_holds(
 			return 1;
 		if (query->axes != 0U && !cascade_container_sized(engine, &container->node, cached->style))
 			continue;
-		known = cascade_container_size(engine, cached, container, &width, &height);
-		if (!known)
-			return 0;
+
+		/* A condition on styles alone needs no size. */
+		width = -1.0f;
+		height = -1.0f;
+		if (query->axes != 0U) {
+			known = cascade_container_size(engine, cached, container, &width, &height);
+			if (!known)
+				return 0;
+		}
 
 		/* The condition is tested on the container's content box, in its own pixels and font. */
 		zoom = 1.0f;
@@ -20156,6 +20163,7 @@ cascade_container_layer_holds(
 		font.zoom = zoom;
 		env.measure = cascade_container_measure;
 		env.measure_context = &font;
+		env.style = cascade_container_style;
 		holds = css_container_condition_holds(query->condition, &env);
 		if (holds)
 			return 1;
@@ -20191,6 +20199,37 @@ cascade_container_measure(
 
 	/* Succeeded: the measure without the container's zoom. */
 	return measured / font->zoom;
+}
+
+/*
+ * What is inside a container condition's style(), asked of the container's own
+ * custom properties (css_media_env's style).
+ */
+static int
+cascade_container_style(
+	void *context,
+	const struct css_token *tokens,
+	size_t count)
+{
+	const struct cascade_container_font *font;
+	struct cascade_subst_ctx ctx;
+	struct wb_arena texts;
+	int holds;
+	int error;
+
+	/* The query as if() reads one, with room of its own for what it substitutes. */
+	font = context;
+	wb_arena_init(&texts, 1024);
+	holds = -1;
+	error = cascade_subst_start(&ctx, &texts);
+	if (error == 0)
+		holds = cascade_if_style(font->engine, font->style->custom, font->style->custom, tokens, count, 0, &texts, &ctx, &error);
+	wb_arena_release(&texts);
+
+	/* Reports the answer, unknown when there was no memory. */
+	if (error != 0)
+		return -1;
+	return holds;
 }
 
 /*

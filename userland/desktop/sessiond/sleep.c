@@ -6,9 +6,8 @@
  */
 
 /*
- * The machine's sleep through sessiond (ws052-p011,
- * plan/ws052/phase007/phase.md section 1): a compositor's
- * "POWER suspend", from a session or the login screen.
+ * The machine's sleep through sessiond: a compositor's "POWER suspend", from
+ * a session or the login screen.
  *
  * sessiond does not sleep in its own process: a helper (a child of
  * sessiond) asks networkd to turn the radios off (SLEEP_PREPARE), asks the
