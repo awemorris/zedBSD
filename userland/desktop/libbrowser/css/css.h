@@ -1089,6 +1089,7 @@ enum css_list_style {
 	CSS_LIST_DISCLOSURE_CLOSED,
 	CSS_LIST_DISCLOSURE_OPEN,
 	CSS_LIST_STRING,		/* The characters of list_style_text. */
+	CSS_LIST_NAMED,			/* A counter style this engine has not, named by list_style_text: numbered in decimals. */
 	/* The numbered ones but for decimal: CSS_LIST_NUMBERED and the place of the name in css_counter_style_names. */
 	CSS_LIST_NUMBERED
 };
@@ -1764,6 +1765,22 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_DISCLOSURE_OPEN,
 	CSS_COUNTER_STYLE_DISCLOSURE_CLOSED,
 	CSS_COUNTER_STYLE_NONE,
+	/* Those that end their marker with a period (the Korean and Ethiopic ones with a sign of their own) come first. */
+	CSS_COUNTER_STYLE_HEBREW,
+	CSS_COUNTER_STYLE_ARMENIAN,
+	CSS_COUNTER_STYLE_LOWER_ARMENIAN,
+	CSS_COUNTER_STYLE_GEORGIAN,
+	CSS_COUNTER_STYLE_HANGUL,
+	CSS_COUNTER_STYLE_HANGUL_CONSONANT,
+	CSS_COUNTER_STYLE_ETHIOPIC_NUMERIC,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_AM,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ER,
+	CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ET,
+	CSS_COUNTER_STYLE_KOREAN_HANGUL_FORMAL,
+	CSS_COUNTER_STYLE_KOREAN_HANJA_INFORMAL,
+	CSS_COUNTER_STYLE_KOREAN_HANJA_FORMAL,
+	/* From here to the digits, an ideographic comma ends the marker. */
 	CSS_COUNTER_STYLE_CJK_DECIMAL,
 	CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC,
 	CSS_COUNTER_STYLE_JAPANESE_INFORMAL,
@@ -1771,6 +1788,12 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_HIRAGANA_IROHA,
 	CSS_COUNTER_STYLE_KATAKANA,
 	CSS_COUNTER_STYLE_KATAKANA_IROHA,
+	CSS_COUNTER_STYLE_CJK_EARTHLY_BRANCH,
+	CSS_COUNTER_STYLE_CJK_HEAVENLY_STEM,
+	CSS_COUNTER_STYLE_SIMP_CHINESE_INFORMAL,
+	CSS_COUNTER_STYLE_SIMP_CHINESE_FORMAL,
+	CSS_COUNTER_STYLE_TRAD_CHINESE_FORMAL,
+	CSS_COUNTER_STYLE_JAPANESE_FORMAL,
 	/* Decimal in a script's own digits: this and the script's zero, which its other digits follow. */
 	CSS_COUNTER_STYLE_DIGITS = 0x10000
 };
@@ -2800,7 +2823,7 @@ struct css_style {
 	uint32_t text_decoration_color;
 	int text_decoration_current_color;
 	int list_style;
-	struct vm_string *list_style_text;	/* The string of CSS_LIST_STRING (an atom), else NULL. */
+	struct vm_string *list_style_text;	/* The string of CSS_LIST_STRING or the name of CSS_LIST_NAMED (an atom), else NULL. */
 	/*
 	 * list-style-image: the URL as written (an atom; NULL for none) with how
 	 * many image pixels make a CSS pixel (image-set()), or a gradient (in the
