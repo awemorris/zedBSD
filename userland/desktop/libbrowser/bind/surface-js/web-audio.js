@@ -3,12 +3,14 @@
 // SPDX-License-Identifier: Zlib
 
 (function (host) {
-  // Web Audio: BaseAudioContext, OfflineAudioContext, AudioNode and its nodes, and AudioParam over the engine's
-  // graph, which the natives of bind/web-audio.c reach.  What a page sees is this group's object; its values are in a record in a
-  // WeakMap, which the page never sees, and the record holds the handle of the engine's context or node.  A node's
-  // record holds its context's record and its parameters' objects, whose records hold the node's back, and a
-  // context's holds its destination only: a node the page lets go goes with its wrapper, as far as nothing in the
-  // graph keeps it.  The records are in one WeakMap for all the frames of a
+  // Web Audio: BaseAudioContext, OfflineAudioContext, AudioNode and its nodes, AudioParam, AudioBuffer and
+  // PeriodicWave over the engine's graph, which the natives of bind/web-audio.c reach.  What a page sees is this
+  // group's object; its values are in a record in a WeakMap, which the page never sees, and the record holds the handle
+  // of the engine's context, node, buffer or wave.  A node's record holds its context's record and its parameters'
+  // objects, whose records hold the node's back, and a context's holds its destination and the sources that were
+  // started: a node the page lets go goes with its wrapper, as far as nothing in the graph keeps it, but a started
+  // source stays with its context until it has ended.  A buffer's record holds the Float32Array of each channel a
+  // page asked for, so that every call gives the same one.  The records are in one WeakMap for all the frames of a
   // page, so a node of one frame's context connects in a call another's interface makes.  The source names no global
   // and calls no method of a built-in prototype: the handlers and the events come in with host.support().
   var call = host.call;
@@ -25,6 +27,16 @@
   // The kinds of nodes host.nodeOpen makes.
   var GAIN = 0;
   var CONSTANT = 1;
+  var BUFFER_SOURCE = 2;
+  var OSCILLATOR = 3;
+
+  // The waveforms of OscillatorType, with the numbers host.waveShape has for the four shapes, and every value of the
+  // enumeration.
+  var SHAPES = { __proto__: null, 'sine': 0, 'square': 1, 'sawtooth': 2, 'triangle': 3 };
+  var TYPES = { __proto__: null, 'sine': 0, 'square': 1, 'sawtooth': 2, 'triangle': 3, 'custom': 4 };
+
+  // The most cents either way a detune of an oscillator is of.
+  var DETUNE_MOST = 153600;
 
   // The changes of a parameter's schedule, as host.paramEvent numbers them.
   var SET = 0;
@@ -63,8 +75,20 @@
 
   // The record of a receiver that is a context's destination.
   function needDestination(receiver) {
+    return needType(receiver, 'destination');
+  }
+
+  // The record of a receiver that is a node of one kind.
+  function needType(receiver, type) {
     var node = need(receiver, 'node');
-    if (node.type !== 'destination') throw new TypeError('Illegal invocation');
+    if (node.type !== type) throw new TypeError('Illegal invocation');
+    return node;
+  }
+
+  // The record of a receiver that is one of the three sources.
+  function needSource(receiver) {
+    var node = need(receiver, 'node');
+    if (node.type !== 'constant' && node.type !== 'buffer' && node.type !== 'oscillator') throw new TypeError('Illegal invocation');
     return node;
   }
 
@@ -113,7 +137,8 @@
     return node;
   }
 
-  // Gives a node the object of its next parameter, which is the graph's parameter at that place.
+  // Gives a node the object of its next parameter, which is the graph's parameter at that place, and its record.  A
+  // least and a most here take the place of the graph's, for a range that depends on the context.
   function addParam(node) {
     var object = create(host.prototype('AudioParam'));
     var index = node.params.length;
@@ -124,11 +149,14 @@
       index: index,
       object: object,
       fixedRate: false,
-      rate: host.paramInfo(node.handle, index, 3) ? 'a-rate' : 'k-rate'
+      rate: host.paramInfo(node.handle, index, 3) ? 'a-rate' : 'k-rate',
+      least: undefined,
+      most: undefined
     };
     call(weakMapSet, records, object, param);
     host.brand(object, 'AudioParam');
     append(node.params, param);
+    return param;
   }
 
   // Gives a node its channelCount, channelCountMode and channelInterpretation, as a setter or its options ask.
@@ -220,22 +248,31 @@
     if (offset !== undefined) host.paramWrite(node.handle, 0, offset);
   }
 
-  // The members of OfflineAudioContextOptions, read in the order of their names.
-  function contextOptions(value, told) {
+  // The members of OfflineAudioContextOptions and of AudioBufferOptions, read in the order of their names.
+  function sizeOptions(value, dictionary, told) {
     var made = { __proto__: null, channels: 1, length: 0, rate: 0 };
     var about = `${told}Failed to read the `;
     var member;
     if (value !== undefined && value !== null) member = value.length;
     if (member === undefined)
-      throw new TypeError(`${about}'length' property from 'OfflineAudioContextOptions': Required member is undefined.`);
+      throw new TypeError(`${about}'length' property from '${dictionary}': Required member is undefined.`);
     made.length = member >>> 0;
     member = value.numberOfChannels;
     if (member !== undefined) made.channels = member >>> 0;
     member = value.sampleRate;
     if (member === undefined)
-      throw new TypeError(`${about}'sampleRate' property from 'OfflineAudioContextOptions': Required member is undefined.`);
-    made.rate = floatOf(member, `${about}'sampleRate' property from 'OfflineAudioContextOptions': `);
+      throw new TypeError(`${about}'sampleRate' property from '${dictionary}': Required member is undefined.`);
+    made.rate = floatOf(member, `${about}'sampleRate' property from '${dictionary}': `);
     return made;
+  }
+
+  // The channels, the frames and the rate a context or a buffer may have.
+  function checkSizes(asked, told) {
+    if (asked.channels < 1 || asked.channels > 32)
+      throw host.domException('NotSupportedError', `${told}The number of channels provided (${asked.channels}) is outside the range [1, 32].`);
+    if (asked.length < 1) throw host.domException('NotSupportedError', `${told}The number of frames provided (${asked.length}) is less than 1.`);
+    if (asked.rate < 3000 || asked.rate > 768000)
+      throw host.domException('NotSupportedError', `${told}The sample rate provided (${asked.rate}) is outside the range [3000, 768000].`);
   }
 
   // The arguments of new OfflineAudioContext: the options, or the channels, the length and the rate.
@@ -243,7 +280,7 @@
     if (given === 1) {
       if (first !== undefined && first !== null && !isObject(first))
         throw new TypeError(`${told}The provided value is not of type 'OfflineAudioContextOptions'.`);
-      return contextOptions(first, told);
+      return sizeOptions(first, 'OfflineAudioContextOptions', told);
     }
     if (given < 3) throw new TypeError(`${told}3 arguments required, but only ${given} present.`);
     return { __proto__: null, channels: first >>> 0, length: second >>> 0, rate: floatOf(third, told) };
@@ -262,7 +299,9 @@
       rate: asked.rate,
       channels: asked.channels,
       length: asked.length,
-      state: 'suspended'
+      state: 'suspended',
+      sounding: create(null),
+      shapes: create(null)
     };
     var destination, node;
     keep(object, 'OfflineAudioContext', context);
@@ -280,11 +319,7 @@
     if (given < 1) throw new TypeError(`${told}1 argument required, but only 0 present.`);
     asked = offlineArguments(given, first, second, third, told);
     if (!host.attached()) throw host.domException('InvalidStateError', `${told}The document is not fully active.`);
-    if (asked.channels < 1 || asked.channels > 32)
-      throw host.domException('NotSupportedError', `${told}The number of channels provided (${asked.channels}) is outside the range [1, 32].`);
-    if (asked.length < 1) throw host.domException('NotSupportedError', `${told}The number of frames provided (${asked.length}) is less than 1.`);
-    if (asked.rate < 3000 || asked.rate > 768000)
-      throw host.domException('NotSupportedError', `${told}The sample rate provided (${asked.rate}) is outside the range [3000, 768000].`);
+    checkSizes(asked, told);
     openContext(object, asked);
   }
 
@@ -455,7 +490,308 @@
   // The value a parameter's info gives: 0 the default, 1 the least, 2 the most.
   function info(receiver, what) {
     var param = need(receiver, 'param');
+    if (what === 1 && param.least !== undefined) return param.least;
+    if (what === 2 && param.most !== undefined) return param.most;
     return host.paramInfo(param.node.handle, param.index, what);
+  }
+
+  // ---- AudioBuffer.
+
+  // Gives a new object the record of a new buffer of silence.
+  function openBuffer(object, asked, told) {
+    var handle;
+    checkSizes(asked, told);
+    handle = host.bufferOpen(asked.rate, asked.channels, asked.length);
+    if (handle === null)
+      throw host.domException('NotSupportedError', `${told}A buffer of ${asked.length} frames cannot be allocated.`);
+    call(weakMapSet, records, object, {
+      __proto__: null,
+      kind: 'buffer',
+      handle: handle,
+      rate: asked.rate,
+      channels: asked.channels,
+      length: asked.length,
+      data: create(null)
+    });
+    host.brand(object, 'AudioBuffer');
+  }
+
+  // new AudioBuffer(options).
+  function newBuffer(object, given, options) {
+    var told = "Failed to construct 'AudioBuffer': ";
+    if (given < 1) throw new TypeError(`${told}1 argument required, but only 0 present.`);
+    if (options !== undefined && options !== null && !isObject(options))
+      throw new TypeError(`${told}The provided value is not of type 'AudioBufferOptions'.`);
+    openBuffer(object, sizeOptions(options, 'AudioBufferOptions', told), told);
+  }
+
+  // context.createBuffer(channels, length, rate).
+  function createBuffer(receiver, given, channels, length, rate) {
+    var told = "Failed to execute 'createBuffer' on 'BaseAudioContext': ";
+    var asked, object;
+    need(receiver, 'context');
+    needArguments(given, 3, told);
+    asked = { __proto__: null, channels: channels >>> 0, length: length >>> 0, rate: floatOf(rate, told) };
+    object = create(host.prototype('AudioBuffer'));
+    openBuffer(object, asked, told);
+    return object;
+  }
+
+  // buffer.getChannelData(channel): the same array of the channel each time.
+  function getChannelData(receiver, given, number) {
+    var told = "Failed to execute 'getChannelData' on 'AudioBuffer': ";
+    var buffer = need(receiver, 'buffer');
+    var channel;
+    needArguments(given, 1, told);
+    channel = number >>> 0;
+    if (channel >= buffer.channels)
+      throw host.domException('IndexSizeError', `${told}The channel index (${channel}) is not less than the number of channels (${buffer.channels}).`);
+    if (buffer.data[channel] === undefined) buffer.data[channel] = host.bufferChannel(buffer.handle, channel);
+    return buffer.data[channel];
+  }
+
+  // buffer.copyFromChannel(array, channel, start) and copyToChannel: the two ways of one copy.  A channel whose bytes
+  // the page transferred away copies nothing.
+  function copyChannel(receiver, given, method, array, number, start, toBuffer) {
+    var told = `Failed to execute '${method}' on 'AudioBuffer': `;
+    var buffer = need(receiver, 'buffer');
+    var channel, from, held;
+    needArguments(given, 2, told);
+    if (host.floatsLength(array) < 0) throw new TypeError(`${told}parameter 1 is not of type 'Float32Array'.`);
+    channel = number >>> 0;
+    from = start === undefined ? 0 : start >>> 0;
+    if (channel >= buffer.channels)
+      throw host.domException('IndexSizeError', `${told}The channel index (${channel}) is not less than the number of channels (${buffer.channels}).`);
+    held = buffer.data[channel];
+    if (held !== undefined && host.floatsLength(held) === 0) return;
+    host.bufferCopy(buffer.handle, channel, array, from, toBuffer);
+  }
+
+  // ---- The sources.
+
+  // start() of a source: the times as numbers, none of them negative, and only once.  A source that will sound stays
+  // with its context, so that it is still there when it ends.
+  function startSource(node, when, offset, duration, told) {
+    var start = when === undefined ? 0 : timeOf(when, told);
+    var from = offset === undefined ? 0 : timeOf(offset, told);
+    var span = duration === undefined ? -1 : timeOf(duration, told);
+    if (start < 0) throw new RangeError(`${told}The start time provided (${start}) is negative.`);
+    if (from < 0) throw new RangeError(`${told}The offset provided (${from}) is negative.`);
+    if (duration !== undefined && span < 0) throw new RangeError(`${told}The duration provided (${span}) is negative.`);
+    if (host.sourceStart(node.handle, start, from, span) !== 0)
+      throw host.domException('InvalidStateError', `${told}A source cannot be started more than once.`);
+    node.context.sounding[host.nodeTag(node.handle)] = node;
+  }
+
+  // stop() of any source.
+  function stopSource(receiver, when) {
+    var told = "Failed to execute 'stop' on 'AudioScheduledSourceNode': ";
+    var node = needSource(receiver);
+    var time = when === undefined ? 0 : timeOf(when, told);
+    if (time < 0) throw new RangeError(`${told}The stop time provided (${time}) is negative.`);
+    if (host.sourceStop(node.handle, time) !== 0)
+      throw host.domException('InvalidStateError', `${told}A source that was not started cannot be stopped.`);
+  }
+
+  // ---- AudioBufferSourceNode.
+
+  // Makes a buffer source's object out of one that has its prototype.
+  function openBufferSource(object, context) {
+    var node = keepNode(object, 'AudioBufferSourceNode', context, host.nodeOpen(context.handle, BUFFER_SOURCE), 'buffer', 0, 1);
+    node.buffer = null;
+    node.bufferSet = false;
+    node.loop = false;
+    node.loopStart = 0;
+    node.loopEnd = 0;
+    addParam(node).fixedRate = true;
+    addParam(node).fixedRate = true;
+    return node;
+  }
+
+  // The record of a value that is an AudioBuffer, or null for none; another value is a TypeError.
+  function bufferOf(value, told) {
+    var buffer;
+    if (value === null || value === undefined) return null;
+    buffer = call(weakMapGet, records, value);
+    if (buffer === undefined || buffer.kind !== 'buffer') throw new TypeError(`${told}Failed to convert value to 'AudioBuffer'.`);
+    return buffer;
+  }
+
+  // Gives a buffer source its buffer: a buffer that is not null may be set once.
+  function setBuffer(node, value, told) {
+    var buffer = bufferOf(value, told);
+    if (buffer !== null) {
+      if (node.bufferSet)
+        throw host.domException('InvalidStateError', `${told}Cannot set the buffer to non-null after it has been set to a non-null value.`);
+      node.bufferSet = true;
+    }
+    host.sourceBuffer(node.handle, buffer === null ? null : buffer.handle);
+    node.buffer = buffer === null ? null : value;
+  }
+
+  // Gives the graph a buffer source's loop as its record has it.
+  function setLoop(node) {
+    host.sourceLoop(node.handle, node.loop, node.loopStart, node.loopEnd);
+  }
+
+  // A double member of a node's options, or undefined when the options do not give it.
+  function doubleMember(value, name, told) {
+    var member;
+    if (value === undefined || value === null) return undefined;
+    member = value[name];
+    if (member === undefined) return undefined;
+    return timeOf(member, `${told}Failed to read the '${name}' property: `);
+  }
+
+  // new AudioBufferSourceNode(context, options), whose members are read in the order of their names.
+  function newBufferSource(object, given, context, options) {
+    var told = "Failed to construct 'AudioBufferSourceNode': ";
+    var record = constructorArguments(given, context, options, told);
+    var buffer, detune, loop, loopEnd, loopStart, rate, node;
+    if (options !== undefined && options !== null) buffer = options.buffer;
+    if (buffer !== undefined) bufferOf(buffer, `${told}Failed to read the 'buffer' property: `);
+    detune = floatMember(options, 'detune', told);
+    if (options !== undefined && options !== null) loop = options.loop;
+    loopEnd = doubleMember(options, 'loopEnd', told);
+    loopStart = doubleMember(options, 'loopStart', told);
+    rate = floatMember(options, 'playbackRate', told);
+    node = openBufferSource(object, record);
+    if (buffer !== undefined) setBuffer(node, buffer, told);
+    if (rate !== undefined) host.paramWrite(node.handle, 0, rate);
+    if (detune !== undefined) host.paramWrite(node.handle, 1, detune);
+    if (loop !== undefined) node.loop = !!loop;
+    if (loopStart !== undefined) node.loopStart = loopStart;
+    if (loopEnd !== undefined) node.loopEnd = loopEnd;
+    setLoop(node);
+  }
+
+  // ---- OscillatorNode and PeriodicWave.
+
+  // Makes an oscillator's object out of one that has its prototype; the graph starts it with a sine.
+  function openOscillator(object, context) {
+    var node = keepNode(object, 'OscillatorNode', context, host.nodeOpen(context.handle, OSCILLATOR), 'oscillator', 0, 1);
+    var frequency = addParam(node);
+    var detune = addParam(node);
+    frequency.least = -context.rate / 2;
+    frequency.most = context.rate / 2;
+    detune.least = -DETUNE_MOST;
+    detune.most = DETUNE_MOST;
+    node.shape = 'sine';
+    return node;
+  }
+
+  // Gives an oscillator one of the four shapes; a context keeps each wave it made.
+  function setShape(node, shape) {
+    var context = node.context;
+    if (context.shapes[shape] === undefined) context.shapes[shape] = host.waveShape(context.rate, SHAPES[shape]);
+    host.sourceWave(node.handle, context.shapes[shape]);
+    node.shape = shape;
+  }
+
+  // The record of a value that is a PeriodicWave, or a TypeError.
+  function waveOf(value, told) {
+    var wave = call(weakMapGet, records, value);
+    if (wave === undefined || wave.kind !== 'wave') throw new TypeError(`${told}The value provided is not of type 'PeriodicWave'.`);
+    return wave;
+  }
+
+  // Throws unless a wave is of the context.
+  function checkWaveContext(wave, context, told) {
+    if (wave.context !== context)
+      throw host.domException('InvalidAccessError', `${told}The PeriodicWave was made by another context.`);
+  }
+
+  // Gives an oscillator a PeriodicWave.
+  function setWave(node, wave) {
+    host.sourceWave(node.handle, wave.handle);
+    node.shape = 'custom';
+  }
+
+  // new OscillatorNode(context, options), whose own members are read after AudioNodeOptions' in the order of their
+  // names.  A periodicWave is used whatever the type says.
+  function newOscillator(object, given, context, options) {
+    var told = "Failed to construct 'OscillatorNode': ";
+    var record = constructorArguments(given, context, options, told);
+    var settings = nodeOptions(options, told);
+    var detune = floatMember(options, 'detune', told);
+    var frequency = floatMember(options, 'frequency', told);
+    var wave, type, member, node;
+    if (options !== undefined && options !== null) member = options.periodicWave;
+    if (member !== undefined) wave = waveOf(member, `${told}Failed to read the 'periodicWave' property: `);
+    member = undefined;
+    if (options !== undefined && options !== null) member = options.type;
+    type = member === undefined ? 'sine' : enumOf(member, TYPES, 'OscillatorType', told);
+    if (wave === undefined && type === 'custom')
+      throw host.domException('InvalidStateError', `${told}A PeriodicWave is required for the type 'custom'.`);
+    if (wave !== undefined) checkWaveContext(wave, record, told);
+    node = openOscillator(object, record);
+    applyOptions(node, settings, told);
+    if (frequency !== undefined) host.paramWrite(node.handle, 0, frequency);
+    if (detune !== undefined) host.paramWrite(node.handle, 1, detune);
+    if (wave !== undefined) setWave(node, wave);
+    else if (type !== 'sine') setShape(node, type);
+  }
+
+  // A list of the group's own of count zeros.
+  function zeros(count) {
+    var list = [];
+    var index;
+    for (index = 0; index < count; index++) append(list, 0);
+    return list;
+  }
+
+  // Gives a new object the record of a new wave of coefficients.  With neither list it is a sine; a list that is not
+  // given is of zeros.
+  function openWave(object, context, real, imaginary, disable, told) {
+    var handle;
+    if (real === undefined && imaginary === undefined) {
+      real = zeros(2);
+      imaginary = zeros(1);
+      append(imaginary, 1);
+    }
+    if (real === undefined) real = zeros(imaginary.length);
+    if (imaginary === undefined) imaginary = zeros(real.length);
+    if (real.length !== imaginary.length)
+      throw host.domException('IndexSizeError', `${told}The length of the real array (${real.length}) differs from that of the imaginary one (${imaginary.length}).`);
+    if (real.length < 2)
+      throw host.domException('IndexSizeError', `${told}The length of the arrays (${real.length}) is less than 2.`);
+    handle = host.waveCustom(context.rate, real, imaginary, !disable);
+    call(weakMapSet, records, object, { __proto__: null, kind: 'wave', handle: handle, context: context });
+    host.brand(object, 'PeriodicWave');
+  }
+
+  // new PeriodicWave(context, options): the constraints' member first, then the two lists in the order of their names.
+  function newWave(object, given, context, options) {
+    var told = "Failed to construct 'PeriodicWave': ";
+    var record = constructorArguments(given, context, options, told);
+    var disable = false;
+    var real, imaginary, member;
+    if (options !== undefined && options !== null) {
+      disable = !!options.disableNormalization;
+      member = options.imag;
+      if (member !== undefined) imaginary = floatList(member, told);
+      member = options.real;
+      if (member !== undefined) real = floatList(member, told);
+    }
+    openWave(object, record, real, imaginary, disable, told);
+  }
+
+  // context.createPeriodicWave(real, imag, constraints).
+  function createPeriodicWave(receiver, given, real, imaginary, constraints) {
+    var told = "Failed to execute 'createPeriodicWave' on 'BaseAudioContext': ";
+    var context = need(receiver, 'context');
+    var disable = false;
+    var first, second, object;
+    needArguments(given, 2, told);
+    first = floatList(real, told);
+    second = floatList(imaginary, told);
+    if (constraints !== undefined && constraints !== null) {
+      if (!isObject(constraints)) throw new TypeError(`${told}parameter 3 is not of type 'PeriodicWaveConstraints'.`);
+      disable = !!constraints.disableNormalization;
+    }
+    object = create(host.prototype('PeriodicWave'));
+    openWave(object, context, first, second, disable, told);
+    return object;
   }
 
   return {
@@ -475,7 +811,7 @@
         var param = need(receiver, 'param');
         var text = `${value}`;
         if (text !== 'a-rate' && text !== 'k-rate') return;
-        if (param.fixedRate)
+        if (param.fixedRate && text !== param.rate)
           throw host.domException('InvalidStateError',
             "Failed to set the 'automationRate' property on 'AudioParam': The rate of this AudioParam cannot be changed.");
         host.paramRate(param.node.handle, param.index, text === 'a-rate' ? 1 : 0);
@@ -521,6 +857,24 @@
       set_onstatechange: function (receiver, value) {
         need(receiver, 'context');
         call(support.handlers.statechange.set, receiver, value);
+      },
+      createBuffer: function (receiver, channels, length, rate) {
+        return createBuffer(receiver, arguments.length - 1, channels, length, rate);
+      },
+      createBufferSource: function (receiver) {
+        var context = need(receiver, 'context');
+        var object = create(host.prototype('AudioBufferSourceNode'));
+        openBufferSource(object, context);
+        return object;
+      },
+      createOscillator: function (receiver) {
+        var context = need(receiver, 'context');
+        var object = create(host.prototype('OscillatorNode'));
+        openOscillator(object, context);
+        return object;
+      },
+      createPeriodicWave: function (receiver, real, imaginary, constraints) {
+        return createPeriodicWave(receiver, arguments.length - 1, real, imaginary, constraints);
       },
       createConstantSource: function (receiver) {
         var context = need(receiver, 'context');
@@ -593,6 +947,96 @@
         if (node.type !== 'constant') throw new TypeError('Illegal invocation');
         return node.params[0].object;
       }
+    },
+    AudioScheduledSourceNode: {
+      get_onended: function (receiver) {
+        needSource(receiver);
+        return call(support.handlers.ended.get, receiver);
+      },
+      set_onended: function (receiver, value) {
+        needSource(receiver);
+        call(support.handlers.ended.set, receiver, value);
+      },
+      start: function (receiver, when) {
+        var told = "Failed to execute 'start' on 'AudioScheduledSourceNode': ";
+        startSource(needSource(receiver), when, undefined, undefined, told);
+      },
+      stop: function (receiver, when) { stopSource(receiver, when); }
+    },
+    AudioBufferSourceNode: {
+      construct: function (object, context, options) { newBufferSource(object, arguments.length - 1, context, options); },
+      get_buffer: function (receiver) { return needType(receiver, 'buffer').buffer; },
+      set_buffer: function (receiver, value) {
+        setBuffer(needType(receiver, 'buffer'), value, "Failed to set the 'buffer' property on 'AudioBufferSourceNode': ");
+      },
+      get_playbackRate: function (receiver) { return needType(receiver, 'buffer').params[0].object; },
+      get_detune: function (receiver) { return needType(receiver, 'buffer').params[1].object; },
+      get_loop: function (receiver) { return needType(receiver, 'buffer').loop; },
+      set_loop: function (receiver, value) {
+        var node = needType(receiver, 'buffer');
+        node.loop = !!value;
+        setLoop(node);
+      },
+      get_loopStart: function (receiver) { return needType(receiver, 'buffer').loopStart; },
+      set_loopStart: function (receiver, value) {
+        var node = needType(receiver, 'buffer');
+        node.loopStart = timeOf(value, "Failed to set the 'loopStart' property on 'AudioBufferSourceNode': ");
+        setLoop(node);
+      },
+      get_loopEnd: function (receiver) { return needType(receiver, 'buffer').loopEnd; },
+      set_loopEnd: function (receiver, value) {
+        var node = needType(receiver, 'buffer');
+        node.loopEnd = timeOf(value, "Failed to set the 'loopEnd' property on 'AudioBufferSourceNode': ");
+        setLoop(node);
+      },
+      start: function (receiver, when, offset, duration) {
+        var told = "Failed to execute 'start' on 'AudioBufferSourceNode': ";
+        startSource(needType(receiver, 'buffer'), when, offset, duration, told);
+      }
+    },
+    OscillatorNode: {
+      construct: function (object, context, options) { newOscillator(object, arguments.length - 1, context, options); },
+      get_type: function (receiver) { return needType(receiver, 'oscillator').shape; },
+      set_type: function (receiver, value) {
+        var node = needType(receiver, 'oscillator');
+        var text = `${value}`;
+        if (TYPES[text] === undefined) return;
+        if (text === 'custom')
+          throw host.domException('InvalidStateError',
+            "Failed to set the 'type' property on 'OscillatorNode': The type 'custom' is set with setPeriodicWave.");
+        setShape(node, text);
+      },
+      get_frequency: function (receiver) { return needType(receiver, 'oscillator').params[0].object; },
+      get_detune: function (receiver) { return needType(receiver, 'oscillator').params[1].object; },
+      setPeriodicWave: function (receiver, value) {
+        var told = "Failed to execute 'setPeriodicWave' on 'OscillatorNode': ";
+        var node = needType(receiver, 'oscillator');
+        var wave;
+        needArguments(arguments.length - 1, 1, told);
+        wave = waveOf(value, told);
+        checkWaveContext(wave, node.context, told);
+        setWave(node, wave);
+      }
+    },
+    AudioBuffer: {
+      construct: function (object, options) { newBuffer(object, arguments.length - 1, options); },
+      get_length: function (receiver) { return need(receiver, 'buffer').length; },
+      get_duration: function (receiver) {
+        var buffer = need(receiver, 'buffer');
+        return buffer.length / buffer.rate;
+      },
+      get_sampleRate: function (receiver) { return need(receiver, 'buffer').rate; },
+      get_numberOfChannels: function (receiver) { return need(receiver, 'buffer').channels; },
+      getChannelData: function (receiver, channel) { return getChannelData(receiver, arguments.length - 1, channel); },
+      copyFromChannel: function (receiver, destination, channel, start) {
+        copyChannel(receiver, arguments.length - 1, 'copyFromChannel', destination, channel, start, false);
+      },
+      copyToChannel: function (receiver, source, channel, start) {
+        copyChannel(receiver, arguments.length - 1, 'copyToChannel', source, channel, start, true);
+      }
+    },
+    PeriodicWave: {
+      construct: function (object, context, options) { newWave(object, arguments.length - 1, context, options); }
     }
   };
 })

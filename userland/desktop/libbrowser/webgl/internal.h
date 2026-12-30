@@ -287,6 +287,10 @@ struct webgl_context {
 	struct webgl_bindings bindings;
 	struct webgl_limits limits;
 
+	/* The extensions of shaders the page enabled (GL_WEB_SHADER_*_BIT_ZEDBSD), and the number of the last link of any of its programs. */
+	GLbitfield shader_extensions;
+	uint64_t link_serial;
+
 	/* The arrays the page has without a vertex array object, and those in use. */
 	struct webgl_vertex_array default_arrays;
 	struct webgl_vertex_array *arrays;
@@ -319,6 +323,60 @@ struct webgl_context {
 	GLuint vertex_buffer;
 	GLint mode_location;
 };
+
+/*
+ * One active uniform of a linked program, as the last link left it: its name
+ * without "[0]", whether it is an array, its type and length, and the place
+ * OpenGL ES gave its first element (-1: a built-in one, which none sets).
+ */
+struct webgl_uniform {
+	char *name;
+	int array;
+	GLenum type;
+	GLint size;
+	GLint location;
+};
+
+/* One active attribute of a linked program. */
+struct webgl_attribute {
+	char *name;
+	GLenum type;
+	GLint size;
+	GLint location;
+};
+
+/*
+ * What a program's last link gave.  serial is new at every link, also a
+ * failed one, so that the uniform places of the earlier links are known;
+ * the tables are empty unless linked.
+ */
+struct webgl_link {
+	uint64_t serial;
+	int linked;
+	struct webgl_uniform *uniforms;
+	unsigned uniform_count;
+	struct webgl_attribute *attributes;
+	unsigned attribute_count;
+};
+
+/*
+ * The programs (program.c).  webgl_program_link readies the context and gives
+ * the link of a program the page may still use, else NULL (the error is
+ * recorded); webgl_program_current_link that of the program in use, or NULL;
+ * webgl_program_name_in_use the GL name to draw with (0: none can);
+ * webgl_program_ready whether a draw can use the program in use.  The two ends
+ * are what a shader or a program does when its last hold goes.
+ */
+struct webgl_link *webgl_program_link(struct webgl_context *context, struct webgl_object *program, const char *function);
+struct webgl_link *webgl_program_current_link(const struct webgl_context *context);
+GLuint webgl_program_name_in_use(const struct webgl_context *context);
+int webgl_program_ready(const struct webgl_context *context);
+void webgl_shader_end(struct webgl_object *object);
+void webgl_program_end(struct webgl_object *object);
+
+/* The names of attributes and uniforms (uniform.c): whether WebGL lets one be given (else INVALID_VALUE), and whether it is one of the reserved. */
+int webgl_name_check(struct webgl_context *context, const char *name, const char *function);
+int webgl_name_reserved(const char *name);
 
 /* The session of a context (session.c): made current, released, its recording submitted, and the session freed when nothing holds it. */
 int webgl_session_current(struct webgl_context *context);

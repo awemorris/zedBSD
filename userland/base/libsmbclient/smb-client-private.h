@@ -159,6 +159,9 @@ struct smb_client {
 	unsigned closing_count;
 	struct smb_handle closing[SMB_CLIENT_REQUESTS];
 
+	/* An ECHO of the engine's own asks for the credits a compound needs. */
+	int hungry;
+
 	/* The one answer that waits for smb_client_next. */
 	int reported;
 	struct smb_client_reply report;
@@ -193,7 +196,9 @@ int smb_engine_ready(const struct smb_client *client);
  * to the output; nothing has changed unless it returns 0.  With id NULL the
  * request is the engine's own (count 1): it is not limited by the unsent
  * bytes, and its answer goes to smb_session_own.  Returns 0, EAGAIN, EINVAL
- * (too long for the server) or ENOMEM.
+ * (too long for the server) or ENOMEM.  A compound the free credits cannot
+ * pay while nothing is on its way makes the engine ask for more with an ECHO
+ * (still EAGAIN).
  */
 int smb_engine_send(struct smb_client *client, const struct smb_message *messages, size_t count, enum smb_reply_type type, uint32_t tree, uint32_t *id);
 
@@ -219,6 +224,11 @@ int smb_session_answer(struct smb_client *client, struct smb_group *group, const
 
 /* What is left to do after an answer was taken: sends the check of the negotiation when it is wanted and a credit is free. */
 void smb_session_poll(struct smb_client *client);
+
+/* smb-path.c */
+
+/* Takes one answer of a request that names a path, or of a listing, into its reply; as smb_file_answer. */
+int smb_path_answer(struct smb_client *client, struct smb_group *group, const struct smb_pending *pending, const uint8_t *message, size_t size, uint32_t *status);
 
 /* smb-file.c */
 

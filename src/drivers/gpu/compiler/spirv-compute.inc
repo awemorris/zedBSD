@@ -1913,12 +1913,6 @@ drv_gpu_spirv_chain_shared(
 		record->dynamic_stride = stride;
 	}
 
-	/*
-	 * Shared memory has no run-time array, so no length goes with the
-	 * index.
-	 */
-	record->dynamic_length = 0U;
-
 	/* A value the parser could not make fails the step. */
 	if (parser->error != 0)
 		return parser->error;

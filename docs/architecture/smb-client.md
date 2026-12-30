@@ -2,8 +2,8 @@
 
 Status: the wire, names, statuses, keys, signatures, the session with its
 trees, ECHO, LOGOFF, the requests on a handle (open, close, read, write,
-flush, change, transact) and giving a request up are in the tree; listings and
-the requests that name a path are declared and not yet written
+flush, change, transact), the requests that name a path, listings and giving a
+request up are in the tree
 
 ## Purpose
 
@@ -23,10 +23,11 @@ SMB implementation would also install.
 
 | Part | Files | What it does |
 | --- | --- | --- |
-| Interface | `smb-client.h` | the connection, its requests and its replies (listings and the requests on a path are declared, not yet written) |
+| Interface | `smb-client.h` | the connection, its requests and its replies |
 | Connection | `smb-client.c`, `smb-client-private.h` | frames, credits, message ids, the requests on their way |
 | Session | `smb-session.c` | NEGOTIATE, the sign-in, trees, the check of the negotiation, ECHO, LOGOFF |
 | Files | `smb-file.c` | the requests on a handle and their answers, the handles the engine closes itself |
+| Paths | `smb-path.c` | the requests that name a path, listings and their entries |
 | Wire | `smb-wire.[ch]` | little endian integers, the header of a message, the checks of places told by the server |
 | Names | `smb-name.[ch]` | paths and names between UTF-8 and UTF-16LE, and FILETIME |
 | Statuses | `smb-status.c` | NTSTATUS to errno and to a name |
@@ -153,6 +154,13 @@ costs (one, or one per started 64 KiB of data).  An interim answer
 free credit and nothing on its way no request could ever go again, so the
 connection ends.
 
+A compound needs a credit for each of its messages at once.  When the free
+credits cannot pay one while nothing is on its way, the request waits with
+`EAGAIN` and the engine sends an ECHO of its own, which asks the server for
+more.  If after its answer there are still fewer than four, the most of any
+compound, the connection ends (`SMB_FAILURE_PROTOCOL`) rather than let the
+request wait for good.
+
 Only two functions change the credits and the tables of requests: the one that
 queues a request and the one that takes a message.  Every message is matched
 to a request on its way, of the same command and, in a compound, in its order,
@@ -223,6 +231,54 @@ or says that a WRITE wrote nothing or more than was sent, fails only its
 request with `EPROTO`.  The bytes of a reply stay in the received frame until
 the next answer is taken.
 
+## Names in one round trip
+
+A request that names a path is one compound of related messages: a CREATE that
+opens the name, what is asked of it on the handle of the CREATE, and a CLOSE.
+A link is opened itself and never followed (`FILE_OPEN_REPARSE_POINT`).
+
+| Request | The CREATE asks for | Then |
+| --- | --- | --- |
+| look | reading of the attributes | QUERY_INFO of FileAllInformation and of FileAttributeTagInformation, CLOSE |
+| set_path | writing of the attributes; of the data too, and a file, when the size changes | SET_INFO of the size, then of the times and attributes, CLOSE |
+| remove | deleting; the kind the caller says, a folder or a file | SET_INFO of FileDispositionInformation, CLOSE |
+| rename | deleting | SET_INFO of FileRenameInformation, CLOSE |
+| space | the top of the share as a folder | QUERY_INFO of FileFsFullSizeInformation, CLOSE |
+
+The top of the share (`""`) can be looked at, changed and listed, not removed
+or renamed.  DELETE_ON_CLOSE is not used, so that a folder that is not empty is
+refused instead of staying behind a success; `replace` lets a rename take over
+a file, never a folder.
+
+The status of a request is that of the first message that failed; the server
+spreads the failure of a CREATE to every message after it.  A CLOSE that alone
+is refused after the rest succeeded leaves the request a success: its handle
+stays open and the engine closes it with a CLOSE of its own.  A removal is done
+when the server closes the handle, so in that case the name may stay until then,
+which a new listing shows.  A connection that ends before the answer gives no
+reply, and what happened is unknown.  When a change of both the size and the
+times fails, the size may already have been changed.
+
+A look takes the size, the times, the attributes, the links and the id of the
+file.  A reparse point whose tag cannot be read is shown as neither a file nor
+a folder (`SMB_KIND_OTHER`), so that nothing opens it as its contents; one
+with the tag of a link, a junction or an NFS special file is that too, others
+(deduplication, for one) are what their attributes say.
+
+## Listing
+
+`smb_client_list` opens a folder and asks for its first entries
+(FileIdBothDirectoryInformation, all names) in one compound of CREATE and
+QUERY_DIRECTORY; `smb_client_list_next` reads on with the handle until the
+reply sets `end`.  The handle is the caller's to close, also when the listing
+itself failed.  One request asks for up to 256 KiB when the server takes large
+requests and five credits are free, else for 64 KiB.
+
+`smb_list_entry` reads one entry at a time from the bytes of a reply.  It checks
+that the next entry and the name lie within them, gives `EPROTO` for what does
+not fit, and leaves out `.` and `..` (also when the private use characters spell
+them) and every name a file here cannot have, which it counts in `*skipped`.
+
 ## Giving a request up
 
 `smb_client_cancel` sends one CANCEL for a request on its way: for the message
@@ -253,4 +309,6 @@ An id that is unknown or already answered does nothing.
 | a dialect or cipher not offered, contexts twice or missing, a sign-in without end, no credit with nothing on its way, a length, place or chain that does not fit, an answer to no request or of another command or session, a tree id twice, an interim answer without the ASYNC flag | `SMB_FAILURE_PROTOCOL` |
 | ends or forgets the session | `SMB_FAILURE_ENDED` with its status |
 | a `TREE_CONNECT` answer too short, of an unknown kind of share, or sent after an interim one | only that request fails, with `EPROTO` |
-| an answer of a request on files whose body does not fit, with more bytes than asked or a count of a WRITE that is 0 or more than sent | only that request fails, with `EPROTO` |
+| an answer of a request on files, on a path or of a listing whose body does not fit, with more bytes than asked, a count of a WRITE that is 0 or more than sent, or facts too short or of an impossible allocation unit | only that request fails, with `EPROTO` |
+| an entry of a listing that does not fit its bytes | `smb_list_entry` gives `EPROTO` |
+| too few credits for a compound, also after being asked for more | `SMB_FAILURE_PROTOCOL` |

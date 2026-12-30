@@ -27,13 +27,14 @@ typedef void object_end(struct webgl_object *object);
 /*
  * What each kind does when it goes, indexed by kind (none, buffer, shader,
  * program, texture, framebuffer, renderbuffer): a kind that holds other
- * objects or memory of its own lets them go here.
+ * objects or memory of its own lets them go here, and a name OpenGL ES let
+ * go already is set to 0, so that it is not deleted again.
  */
 static object_end *const object_ends[WEBGL_RENDERBUFFER + 1] = {
 	NULL,
 	webgl_buffer_end,
-	NULL,
-	NULL,
+	webgl_shader_end,
+	webgl_program_end,
 	NULL,
 	NULL,
 	NULL

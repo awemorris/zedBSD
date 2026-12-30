@@ -294,9 +294,9 @@ static unsigned home_pages = 1U;
 /*
  * Whether the touch pad's gesture Home follows closes it (two fingers
  * swiped down on Home, DOWN2, ws181-p012) rather than opens it (two fingers
- * up from the pad's bottom edge on the desktop or Wiseview, the 2026-10-13
- * user's instruction): set at the gesture's beginning in kwl_home_pad, read
- * by its later phases; the event loop's thread only.
+ * up from the pad's bottom edge on the desktop): set at the gesture's
+ * beginning in kwl_home_pad, read by its later phases; the event loop's
+ * thread only.
  */
 static unsigned home_pad_closing;
 
@@ -495,49 +495,6 @@ kwl_home_edge_press(
 
 	/* Succeeded: the press is Home's. */
 	return 1;
-}
-
-/*
- * Closes Home at once, without its animation (WS181: the swipe down from
- * the top edge goes from Home straight to Wiseview); the search is
- * forgotten.
- */
-void
-kwl_home_close_now(
-	struct kwl_server *server,
-	const char *via)
-{
-	float progress;
-
-	/* Closed already: nothing to do. */
-	progress = kwl_home_progress(server);
-	if (progress <= 0.0f && server->home_to <= 0.0f)
-		return;
-
-	/* No press of Home's goes on. */
-	server->home_press = 0;
-	server->home_press_moved = 0;
-	server->home_dragging = 0;
-	server->home_page_press = 0;
-	server->home_page_dragging = 0;
-	server->home_page_closing = 0;
-	server->home_page_offset = 0;
-	server->home_rise_press = 0;
-	server->home_rise_dragging = 0;
-
-	/* Settled closed now, without the search. */
-	server->home_query_length = 0U;
-	server->home_query[0] = '\0';
-	server->home_preedit[0] = '\0';
-	server->home = 0.0f;
-	server->home_from = 0.0f;
-	server->home_to = 0.0f;
-	server->home_moving = 0;
-	server->dirty = 1;
-	printf("KWL HOME close via=%s at_ms=%llu\n", via, (unsigned long long)kwl_milliseconds());
-
-	/* The input method serves the applications' text input again (ws090-p022). */
-	kwl_ime_field_changed(server);
 }
 
 /*
