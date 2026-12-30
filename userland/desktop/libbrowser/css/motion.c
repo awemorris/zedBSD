@@ -475,9 +475,6 @@ typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= CSS_MOTION_MASK_WORD
 /* The slots of the names of the lists of transition-property (a power of two). */
 #define MOTION_NAMED 64U
 
-/* The longest timing function a running transition keeps. */
-#define MOTION_TIMING 64
-
 /* The slots of an empty table. */
 #define MOTION_SLOTS 64U
 
@@ -584,7 +581,7 @@ struct motion_run {
 	int pending;
 	int discrete;
 	int cancelled;
-	char timing[MOTION_TIMING];
+	const struct css_timing *timing;
 };
 
 /*
@@ -664,7 +661,7 @@ struct motion_scripted {
 	uint32_t id;
 	struct css_sheet *sheet;
 	struct css_animation timing;
-	char easing[MOTION_TIMING];
+	const struct css_timing *easing;
 	struct motion_clock clock;
 };
 
@@ -759,7 +756,7 @@ struct motion_item {
 	double duration;
 	double delay;
 	int discrete;
-	char timing[MOTION_TIMING];
+	const struct css_timing *timing;
 };
 
 /*
@@ -3808,7 +3805,6 @@ motion_items(
 	char properties[MOTION_ITEMS][MOTION_TEXT];
 	char durations[MOTION_ITEMS][MOTION_TEXT];
 	char delays[MOTION_ITEMS][MOTION_TEXT];
-	char timings[MOTION_ITEMS][MOTION_TEXT];
 	char behaviors[MOTION_ITEMS][MOTION_TEXT];
 	char physical[CSS_TRANSITION_PHYSICAL][CSS_TRANSITION_NAME];
 	struct css_motion_mask mask;
@@ -3817,7 +3813,6 @@ motion_items(
 	int property_count;
 	int duration_count;
 	int delay_count;
-	int timing_count;
 	int behavior_count;
 	int channel;
 	int index;
@@ -3831,7 +3826,6 @@ motion_items(
 		property_count = motion_split(style->transition_property, properties);
 	duration_count = motion_split(style->transition_duration, durations);
 	delay_count = motion_split(style->transition_delay, delays);
-	timing_count = motion_split(style->transition_timing, timings);
 	behavior_count = motion_split(style->transition_behavior, behaviors);
 
 	/* The item of each property of the list (one for every property, without a list); a later one takes the channels it names. */
@@ -3840,7 +3834,7 @@ motion_items(
 		made.duration = duration_count != 0 ? motion_time(durations[index % duration_count]) : 0.0;
 		made.delay = delay_count != 0 ? motion_time(delays[index % delay_count]) : 0.0;
 		made.discrete = behavior_count != 0 && strcmp(behaviors[index % behavior_count], "allow-discrete") == 0;
-		snprintf(made.timing, sizeof(made.timing), "%s", timing_count != 0 ? timings[index % timing_count] : "ease");
+		made.timing = css_timing_item(style->transition_timing, (size_t)index);
 		if (style->transition_property == NULL) {
 			mask = *motion_name_mask(motions, "all");
 		} else {
@@ -4216,7 +4210,7 @@ motion_fill_run_listed(
 	item->transition = 1;
 	item->index = kind;
 	item->property = motion_name(kind);
-	item->timing = run->timing;
+	item->timing = css_timing_text(run->timing);
 	item->serial = run->serial;
 	item->generation = run->generation;
 	item->start = run->start;
@@ -4280,7 +4274,7 @@ motion_run_eased(
 		progress = 0.0;
 	if (progress > 1.0)
 		progress = 1.0;
-	return css_timing_ease((float)progress, run->timing);
+	return css_timing_apply(run->timing, (float)progress);
 }
 
 /*
@@ -4545,7 +4539,7 @@ motion_channel_apply(
 			fresh->duration = item->duration * fresh->shorten;
 			fresh->delay = item->delay < 0.0 ? item->delay * fresh->shorten : item->delay;
 			fresh->discrete = !smooth;
-			snprintf(fresh->timing, sizeof(fresh->timing), "%s", item->timing);
+			fresh->timing = item->timing;
 			motion_run_free(run);
 			channel->run = fresh;
 			motion_bump_revision(motions);
@@ -6608,8 +6602,8 @@ css_motions_animation_progress(
 		at = 1.0 - at;
 
 	/* A script's animation eases its whole iteration (its keyframes ease between them). */
-	if (index >= CSS_ANIMATIONS && record->scripted[index - CSS_ANIMATIONS].easing[0] != '\0')
-		at = (double)css_timing_ease((float)at, record->scripted[index - CSS_ANIMATIONS].easing);
+	if (index >= CSS_ANIMATIONS && record->scripted[index - CSS_ANIMATIONS].easing != NULL)
+		at = (double)css_timing_apply(record->scripted[index - CSS_ANIMATIONS].easing, (float)at);
 	*progress = (float)at;
 	return 1;
 }
@@ -7998,9 +7992,9 @@ css_motions_scripted_set(
 	entry->timing.name = NULL;
 	entry->timing.timing = NULL;
 	entry->timing.paused = !running;
-	entry->easing[0] = '\0';
-	if (easing != NULL && strcmp(easing, "linear") != 0)
-		(void)snprintf(entry->easing, sizeof(entry->easing), "%s", easing);
+	entry->easing = NULL;
+	if (easing != NULL && easing[0] != '\0' && strcmp(easing, "linear") != 0)
+		entry->easing = css_timing_of(easing, strlen(easing));
 	now = motion_now(motions);
 	entry->clock.pending = 0;
 	entry->clock.still = 0;

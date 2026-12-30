@@ -29995,9 +29995,7 @@ cascade_animation_ease(
 {
 	const struct css_declaration *declaration;
 	const struct vm_string *timing;
-	char text[96];
 	size_t index;
-	size_t length;
 
 	timing = animation->timing;
 	for (index = 0; frame != NULL && index < frame->declaration_count; index++) {
@@ -30008,11 +30006,7 @@ cascade_animation_ease(
 	/* A script's animation (it has no name) eases linearly between keyframes that do not say otherwise; one of the style's eases. */
 	if (timing == NULL)
 		return animation->name == NULL ? share : css_timing_ease(share, NULL);
-	length = timing->length < sizeof(text) - 1U ? timing->length : sizeof(text) - 1U;
-	for (index = 0; index < length; index++)
-		text[index] = (char)vm_string_at(timing, index);
-	text[length] = '\0';
-	return css_timing_ease(share, text);
+	return css_timing_apply(css_timing_item(timing, 0), share);
 }
 
 /* How a keyframe's values composite onto the value under them: its animation-composition, else the animation's (0 replace, 1 add, 2 accumulate). */

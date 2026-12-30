@@ -352,6 +352,8 @@ static int prelude_palette_rule(struct vm_realm *realm, vm_value this_value, con
 static int prelude_palette_put(struct vm_realm *realm, vm_value *array, vm_value *item, uint32_t index, const uint16_t *units, size_t length);
 static int prelude_resolve_property_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_easing(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_ease(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animations(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_sync(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_css_animation_control(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -11544,6 +11546,70 @@ prelude_script_animation(
 	return status;
 }
 
+/* easing(text): the computed text of an easing a script wrote (linear() with every point's position), or null when it is none. */
+static int
+prelude_easing(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_units units;
+	struct wb_buffer text;
+	vm_value value;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	value = js_argument(args, count, 0);
+	if (!vm_value_is_string(value))
+		return 0;
+
+	/* The units are copied before anything is made on the heap. */
+	wb_units_init(&units);
+	wb_buffer_init(&text);
+	status = vm_string_append_units((const struct vm_string *)vm_value_as_cell(value), &units);
+	if (status == 0)
+		status = css_timing_canonical(units.data, units.length, &text);
+	if (status == 0)
+		status = bind_string(realm, wb_buffer_string(&text), result);
+	if (status == EINVAL)
+		status = 0;
+	wb_units_release(&units);
+	wb_buffer_release(&text);
+	return status;
+}
+
+/* ease(text, x): the value of an easing's computed text at a progress. */
+static int
+prelude_ease(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct wb_buffer text;
+	double progress;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	status = vm_to_number(realm, js_argument(args, count, 1), &progress);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&text);
+	status = prelude_utf8_argument(args, count, 0, &text, &present);
+	if (status == 0 && present)
+		progress = (double)css_timing_ease((float)progress, wb_buffer_string(&text));
+	if (status == 0)
+		*result = vm_value_number(progress);
+	wb_buffer_release(&text);
+	return status;
+}
+
 /* viewTransitionStyle(pseudo, name, declarations): what a script's animation gives a view transition pseudo-element now. */
 static int
 prelude_view_transition_style(
@@ -16112,6 +16178,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "scriptAnimation", 12, prelude_script_animation, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, vm_object_of(natives), "scriptAnimation", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "easing", 1, prelude_easing, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "easing", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "ease", 2, prelude_ease, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, vm_object_of(natives), "ease", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionStyle", 3, prelude_view_transition_style, NULL, &function);
 	if (status == 0)
