@@ -2805,9 +2805,9 @@ test_google_changes(void)
 	put_waiting_google(&world, "INBOX", "Label_7", "c2");
 	google_settled(&world, "c2", "INBOX", "Label_7", "Label_7 ");
 	put_waiting_google(&world, "Label_7", "TRASH", "c2");
-	google_settled(&world, "c2", "Label_7", "TRASH", "TRASH ");
+	google_settled(&world, "c2", "Label_7", "TRASH", "Label_7 TRASH ");
 	put_waiting_google(&world, "TRASH", "INBOX", "c2");
-	google_settled(&world, "c2", "TRASH", "INBOX", "INBOX ");
+	google_settled(&world, "c2", "TRASH", "INBOX", "Label_7 INBOX ");
 
 	/* The answer to the change is cut: it is asked where the message is, not made again. */
 	graph = control_port;

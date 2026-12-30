@@ -1643,7 +1643,7 @@ userfs_content_late_open(
 	userfs_content_mem_put(content);
 }
 
-/* Queues the RELEASE of a content, which carries the local file's size and time. */
+/* Queues the RELEASE of a content, which carries the local file's size and times. */
 static void
 userfs_content_post_release(
 	struct userfs_content *content,
@@ -1658,6 +1658,8 @@ userfs_content_post_release(
 		message->attr.size = (uint64_t)status->st_size;
 		message->attr.mtime = status->st_mtime;
 		message->attr.mtime_nsec = (uint32_t)status->st_mtim.tv_nsec;
+		message->attr.ctime = status->st_ctime;
+		message->attr.ctime_nsec = (uint32_t)status->st_ctim.tv_nsec;
 	}
 
 	userfs_post(content->connection, &content->release.event);

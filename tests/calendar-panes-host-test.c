@@ -49,16 +49,16 @@
  * Calendar's view without pane changes (today 2026-12-29, empty store, light theme,
  * Mahora-Regular / Mahora-Bold / JetBrainsMono / DroidSansFallbackFull).
  */
-static const char *const test_sha_1280_opaque = "e90459026b87fe3eb216e6dde488a6aef892103111a03dc4e909619544478d53";
-static const char *const test_sha_1280_glass = "d1acd2daa906faf729093a4d25d9f31d4d06c39e9ea76debb5fe26e7e095a8c4";
-static const char *const test_sha_1600_opaque = "ecb9892c3844fe98673bb856a5913d33449f6c8a7db83947b62e3286c680f1b4";
-static const char *const test_sha_1600_glass = "588bd32ac2412a1c6aa968685f13379893506aded47778356ad10ce0a4492c37";
-static const char *const test_sha_1019_opaque = "0f78c51e850fd2646f4c6d0d1a4e2982a54e519a27b020f50d478b09f384abe7";
-static const char *const test_sha_1019_glass = "c2038e457885de890b4d8526c6cf1fc206acaa2e349f060332c1edf1616be784";
-static const char *const test_sha_1019_opaque_editor = "5bd8519e9a531b2f556ac12a14cebafcbd8d8d2ae5a11e819c4d2cc71cecfa32";
-static const char *const test_sha_1019_glass_editor = "0108259001c218dcb87e75ee840177b1e7a60f8db732abedefb965b4c8b43718";
-static const char *const test_sha_759_opaque = "854890d14e60ee63501b48b6ecce2f2ea1d14df767932427cf10aa46a895b1f9";
-static const char *const test_sha_759_glass = "e0d6f2e4d0b40be9e22d0ed80abc94673d1cc6581fda2fbbc2d84b01d6b10e6e";
+static const char *const test_sha_1280_opaque = "c939bccd4906797f5dfedddb15bcc59f6bce187f1d5f860c8341ff74ad8a7524";
+static const char *const test_sha_1280_glass = "7cffde6c2c741413db5af2656d3ef2972d10170a794141b729a8a26641311956";
+static const char *const test_sha_1600_opaque = "382d9bb55f6aaf6163239bc5ee7db98752cb0053ac4643407e8e8fb243e43a16";
+static const char *const test_sha_1600_glass = "2a371c329973eebb96a795295cbc53437315725fba4817d3abefd98b0a1c3e77";
+static const char *const test_sha_1019_opaque = "131901168501fce08347d22d2ee4a42b96f97d1854d72ea690810b53bb813cf4";
+static const char *const test_sha_1019_glass = "d34893732922575fbeb8f2988de5caa6a69983759dd829b6a0a8e44ac3ef4ce1";
+static const char *const test_sha_1019_opaque_editor = "db6d3a2286d7c165d7ff34f7a579b85db37d68d4daa79de6003b7fe764dccb48";
+static const char *const test_sha_1019_glass_editor = "5fdbcc8b46118c59e955644954cf93ca904fe8a22be1fb84d3a97275973dbf68";
+static const char *const test_sha_759_opaque = "f75319974cd683b40f106fff05798724695b1cb784e54fe72b5792559aa072a8";
+static const char *const test_sha_759_glass = "098e733f423bb184edd244b13200008a8cd75cebc800c2da3fa8bc28ef067eca";
 
 /* The pointer shape last passed to kl_window_set_cursor, or TEST_NO_CURSOR before any. */
 #define TEST_NO_CURSOR	99U

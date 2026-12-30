@@ -25,6 +25,7 @@
  */
 
 #include "bind/internal.h"
+#include "bind/canvas-placeholder.h"
 #include "base/stats.h"
 
 #include <assert.h>
@@ -2118,6 +2119,13 @@ timer_run_frame(
 			stopped = 1;
 			break;
 		}
+	}
+
+	/* The pictures OffscreenCanvases drew go to their placeholders; a unit of work of its own. */
+	if (status == 0 && !window->detached && window->canvas_noted != NULL) {
+		unit = bind_unit_begin(window, 0);
+		status = bind_canvas_placeholders_deliver(window);
+		bind_unit_end(unit);
 	}
 
 	/* The page's rendering is updated after the callbacks, so that what they changed is laid out once; a unit of work of its own. */

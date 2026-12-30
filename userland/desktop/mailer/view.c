@@ -20,9 +20,10 @@
  * Sending, getting mail, archiving, deleting and opening an unread
  * message are queued as requests for the window (ml_view_take_request),
  * which carries them out with the servers.  Without an account, or after
- * Add Account, the list and the message give way to the form of a new
- * account: the user's name, the address, the password and the two
- * servers, Sign In, and whether the browser may fill in sign-in codes.
+ * Add Account, the list and the message give way to the page of a new
+ * account (services.c): the services to choose from, and for IMAP the form
+ * with the user's name, the address, the password and the two servers,
+ * Sign In, and whether the browser may fill in sign-in codes.
  *
  * The accounts the resident keeps follow those by hand in the first pane,
  * each with the folders that play a part and the others folded under
@@ -195,6 +196,7 @@ static int view_has_role(const struct ml_shown *account, unsigned role);
 static const char *view_action_name(unsigned action);
 static int view_newer(const struct ml_message *messages, size_t a, size_t b);
 static int view_no_account(const struct ml_view *view);
+static int view_services_shown(const struct ml_view *view);
 static const struct ml_shown *view_account(const struct ml_view *view);
 static const struct ml_place *view_place_of(const struct ml_shown *account, const char *stream);
 static const char *view_inbox(const struct ml_shown *account);
@@ -436,6 +438,9 @@ ml_view_action(
 		view_setup_clear(view);
 		view->editing = -1;
 		view->adding = 1;
+		view->choosing = 1;
+		view->choice = -1;
+		view->asked = 0;
 		view->composing = 0;
 		view->opened = 1;
 		ml_log("SETUP open");
@@ -462,6 +467,7 @@ ml_view_action(
 			view_setup_clear(view);
 		view->composing = 0;
 		view->adding = 0;
+		view->choosing = 0;
 		view->editing = -1;
 		ml_log("COMPOSE kind=cancel");
 		break;
@@ -488,11 +494,22 @@ ml_view_key(
 	size_t count;
 	size_t at;
 	size_t i;
+	int shown;
+	int no_account;
+	int taken;
 
 	/* The keys with Ctrl, Alt or Super are the menu's. */
-	(void)now_us;
 	if ((modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
 		return;
+
+	/* The page of a new account takes its own keys while it shows. */
+	shown = view_services_shown(view);
+	if (shown) {
+		no_account = view_no_account(view);
+		taken = ml_services_key(view, key, !no_account, now_us);
+		if (taken)
+			return;
+	}
 
 	/* Esc goes back to the list of a narrow window. */
 	if (key == KL_KEY_ESC) {
@@ -607,13 +624,16 @@ ml_view_draw(
 	}
 
 	/*
-	 * Without an account, or after Add Account: the form of a new account
-	 * on one card where the list and the message go.
+	 * Without an account, or after Add Account: the page of a new account
+	 * or its form on one card where the list and the message go.
 	 */
 	if (layout.form.width > 0) {
 		if (view->glass)
 			kl_canvas_round(style->canvas, (float)layout.form.x, (float)layout.form.y, (float)layout.form.width, (float)layout.form.height, look->radius, style->theme->glass_content);
-		view_setup(view, ui, style, &layout.form, now_us);
+		if (view->choosing)
+			ml_services_draw(view, ui, style, &layout.form, !no_account, now_us);
+		else
+			view_setup(view, ui, style, &layout.form, now_us);
 	}
 
 	/* The list, on its card on glass. */
@@ -2178,10 +2198,10 @@ view_newer(
 }
 
 /*
- * Draws the form of a new account: its fields, Sign In (and Cancel when
- * an account is there already), the status, and whether the browser may
- * fill in sign-in codes from Mail.  The form of an account edited has
- * Save, Cancel and Remove Account (ws177-p015).
+ * Draws the form of a new account: its fields, Sign In, Back to the page of
+ * the services, the status, and whether the browser may fill in sign-in
+ * codes from Mail.  The form of an account edited has Save, Cancel and
+ * Remove Account.
  */
 static void
 view_setup(
@@ -2240,7 +2260,7 @@ view_setup(
 		y += 42;
 	}
 
-	/* Sign In, and Cancel when an account is there to go back to. */
+	/* Sign In, with Cancel for an account edited, or Back to the services for a new one. */
 	y += 8;
 	button.width = 110;
 	button.height = 34;
@@ -2250,11 +2270,21 @@ view_setup(
 	if (clicked)
 		ml_view_action(view, ML_ACTION_SIGN_IN, now_us);
 	no_account = view_no_account(view);
-	if (!no_account) {
+	if (view->editing >= 0 && !no_account) {
 		button.x -= button.width + 8;
 		clicked = kl_button(ui, style, ML_ID_SETUP_CANCEL, &button, "Cancel", 0U);
 		if (clicked)
 			ml_view_action(view, ML_ACTION_CANCEL, now_us);
+	}
+
+	/* A new account's form goes back to the services, keeping what was written. */
+	if (view->editing < 0) {
+		button.x = x;
+		clicked = kl_button(ui, style, ML_ID_SETUP_CANCEL, &button, "Back", 0U);
+		if (clicked) {
+			view->choosing = 1;
+			view->choice = -1;
+		}
 	}
 
 	/* An account edited can be removed, at the left (asked first). */
@@ -2281,6 +2311,19 @@ view_setup(
 		view_request(view, ML_ACTION_CODES, -1);
 		ml_log("CODES allowed=%d", on);
 	}
+}
+
+/*
+ * Asks the window to add an account of a service in Settings.
+ */
+void
+ml_view_ask_service(
+	struct ml_view *view,
+	unsigned service)
+{
+	/* The window starts Settings on that service. */
+	view_request(view, ML_ACTION_ADD_SERVICE, (long)service);
+	ml_log("REQUEST action=add-service service=%u", service);
 }
 
 /*
@@ -2488,6 +2531,7 @@ view_edit(
 	/* The form shows it. */
 	view->editing = view->account;
 	view->adding = 1;
+	view->choosing = 0;
 	view->composing = 0;
 	view->opened = 1;
 	view->status[0] = '\0';
@@ -2538,6 +2582,26 @@ view_no_account(
 
 	/* There is one. */
 	return 0;
+}
+
+/* Tells whether the page of the services shows: a new account chosen, or no account. */
+static int
+view_services_shown(
+	const struct ml_view *view)
+{
+	int no_account;
+
+	/* The form, or nothing of a new account. */
+	if (!view->choosing)
+		return 0;
+
+	/* Asked for with Add Account. */
+	if (view->adding)
+		return 1;
+
+	/* Or there is no account. */
+	no_account = view_no_account(view);
+	return no_account;
 }
 
 /* Gives the account of the resident that is shown; NULL on the side by hand or when it is gone. */
