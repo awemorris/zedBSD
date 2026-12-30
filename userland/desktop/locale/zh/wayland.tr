@@ -743,6 +743,10 @@ msg	Battery	电池
 msg	Charging	正在充电
 # userland/desktop/wayland/status-panel.c:1101
 msg	Plugged in	已接通电源
+# userland/desktop/wayland/status-panel.c:1151
+msg	The microphone is in use	麦克风正在使用中
+# userland/desktop/wayland/status-panel.c:1155
+msg	The sound of this device is being recorded	正在录制本设备的声音
 # userland/desktop/wayland/status-panel.c:1184, userland/desktop/wayland/volume.c:717
 msg	Sound	声音
 # userland/desktop/wayland/status-panel.c:1187, userland/desktop/wayland/volume.c:722
