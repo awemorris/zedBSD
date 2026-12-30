@@ -12,7 +12,55 @@
 
 #include "webgpu/usage.h"
 
+#include <assert.h>
 #include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The size of a scope's first table of resources; a power of two. */
+#define SCOPE_TABLE_MIN		16U
+
+/*
+ * What one scope recorded of one resource.
+ *
+ * It lasts until the scope is emptied.  While every part has had the same
+ * uses, whole holds them and parts is NULL.  The first use of a box smaller
+ * than the resource makes parts, one set of uses for each part, and whole is
+ * not read after that.
+ */
+struct scope_item {
+	void *resource;
+	struct webgpu_shape shape;
+	uint16_t whole;
+	uint16_t *parts;		/* [aspect][level][layer] */
+};
+
+/*
+ * The items in the order their resources were first added, and a table from
+ * a resource's address to its item.
+ *
+ * The table has open addressing: a slot holds the item's number plus one, or
+ * zero when it is empty, and its size is a power of two at least twice the
+ * number of items, so a search always ends.  failed is set by a refused use
+ * and cleared when the scope is emptied.
+ */
+struct webgpu_scope {
+	struct wb_vector items;
+	uint32_t *table;
+	size_t table_size;
+	int failed;
+};
+
+static int use_joins(uint16_t before, uint16_t added);
+static int range_is_whole(const struct webgpu_shape *shape, const struct webgpu_range *range);
+static int parts_create(const struct webgpu_shape *shape, uint16_t use, uint16_t **parts);
+static size_t part_index(const struct webgpu_shape *shape, uint32_t aspect, uint32_t level, uint32_t layer);
+static size_t scope_slot(const struct webgpu_scope *scope, const void *resource);
+static struct scope_item *scope_find(const struct webgpu_scope *scope, const void *resource);
+static int scope_reserve(struct webgpu_scope *scope);
+static void scope_publish(struct webgpu_scope *scope, const struct scope_item *item);
+static int item_check(const struct scope_item *item, const struct webgpu_range *range, uint16_t use, struct webgpu_conflict *conflict);
+static void item_record(struct scope_item *item, const struct webgpu_range *range, uint16_t use);
 
 /*
  * Makes an empty scope.
@@ -21,9 +69,21 @@ int
 webgpu_scope_create(
 	struct webgpu_scope **scope)
 {
+	struct webgpu_scope *made;
+
 	/* Nothing is made yet. */
 	*scope = NULL;
-	return ENOMEM;
+
+	/* Allocates the scope; its table comes with the first resource. */
+	made = calloc(1U, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	wb_vector_init(&made->items, sizeof(struct scope_item));
+	*scope = made;
+
+	/* Succeeded: the caller owns an empty scope. */
+	return 0;
 }
 
 /*
@@ -33,7 +93,15 @@ void
 webgpu_scope_free(
 	struct webgpu_scope *scope)
 {
-	UNUSED_PARAMETER(scope);
+	/* A scope that was never made. */
+	if (scope == NULL)
+		return;
+
+	/* Frees each item's parts, then the storage and the scope. */
+	webgpu_scope_clear(scope);
+	wb_vector_release(&scope->items);
+	free(scope->table);
+	free(scope);
 }
 
 /*
@@ -43,11 +111,29 @@ void
 webgpu_scope_clear(
 	struct webgpu_scope *scope)
 {
-	UNUSED_PARAMETER(scope);
+	struct scope_item *item;
+	size_t index;
+
+	/* Frees the parts of each item. */
+	for (index = 0; index < scope->items.count; index++) {
+		item = wb_vector_at(&scope->items, index);
+		free(item->parts);
+	}
+
+	/* Forgets the items, their places in the table and any refusal. */
+	wb_vector_clear(&scope->items);
+	if (scope->table != NULL)
+		memset(scope->table, 0, scope->table_size * sizeof(*scope->table));
+	scope->failed = 0;
 }
 
 /*
  * Records one use of a box of a resource's parts in a scope.
+ *
+ * It refuses with EINVAL a use that cannot be with one already recorded on a
+ * part of the box, and then records nothing of the call, writes the first
+ * such part to *conflict and marks the scope.  It reports ENOMEM, with
+ * nothing recorded, when memory runs out.
  */
 int
 webgpu_scope_add(
@@ -58,15 +144,63 @@ webgpu_scope_add(
 	uint16_t use,
 	struct webgpu_conflict *conflict)
 {
-	UNUSED_PARAMETER(scope);
-	UNUSED_PARAMETER(resource);
-	UNUSED_PARAMETER(shape);
-	UNUSED_PARAMETER(range);
-	UNUSED_PARAMETER(use);
-	UNUSED_PARAMETER(conflict);
+	struct scope_item fresh;
+	struct scope_item *item;
+	int whole;
+	int error;
 
-	/* Nothing is recorded yet. */
-	return ENOMEM;
+	assert(use != WEBGPU_USE_NONE);
+	assert((use & (use - 1U)) == 0);
+	assert((use & (WEBGPU_USE_READS | WEBGPU_USE_WRITES)) != 0);
+	assert(shape->aspects == 1U || shape->aspects == 2U);
+	assert(range->base_level <= shape->levels);
+	assert(range->levels <= shape->levels - range->base_level);
+	assert(range->base_layer <= shape->layers);
+	assert(range->layers <= shape->layers - range->base_layer);
+	assert((range->aspects >> shape->aspects) == 0);
+
+	/* A resource already named is checked first; a new one gets room before anything is recorded. */
+	item = scope_find(scope, resource);
+	if (item != NULL) {
+		assert(item->shape.levels == shape->levels);
+		assert(item->shape.layers == shape->layers);
+		assert(item->shape.aspects == shape->aspects);
+
+		/* Refuses the use before any part of the box is changed. */
+		error = item_check(item, range, use, conflict);
+		if (error != 0) {
+			scope->failed = 1;
+			return error;
+		}
+	} else {
+		/* Makes room for the item, so that publishing it cannot fail. */
+		error = scope_reserve(scope);
+		if (error != 0)
+			return error;
+
+		/* The new item has no use yet. */
+		fresh.resource = resource;
+		fresh.shape = *shape;
+		fresh.whole = WEBGPU_USE_NONE;
+		fresh.parts = NULL;
+		item = &fresh;
+	}
+
+	/* A box smaller than the resource needs the uses part by part. */
+	whole = range_is_whole(shape, range);
+	if (whole == 0 && item->parts == NULL) {
+		error = parts_create(shape, item->whole, &item->parts);
+		if (error != 0)
+			return error;
+	}
+
+	/* Records the use, then publishes a new item. */
+	item_record(item, range, use);
+	if (item == &fresh)
+		scope_publish(scope, &fresh);
+
+	/* Succeeded: the use is part of the scope. */
+	return 0;
 }
 
 /*
@@ -76,10 +210,8 @@ int
 webgpu_scope_failed(
 	const struct webgpu_scope *scope)
 {
-	UNUSED_PARAMETER(scope);
-
-	/* Nothing is recorded yet. */
-	return 0;
+	/* The mark a refusal leaves. */
+	return scope->failed;
 }
 
 /*
@@ -89,25 +221,23 @@ uint32_t
 webgpu_scope_count(
 	const struct webgpu_scope *scope)
 {
-	UNUSED_PARAMETER(scope);
-
-	/* Nothing is recorded yet. */
-	return 0;
+	/* One item stands for one resource. */
+	return (uint32_t)scope->items.count;
 }
 
 /*
- * Reports the resource at a number below the count.
+ * Reports the resource at a number below the count, in the order of their first use.
  */
 void *
 webgpu_scope_resource(
 	const struct webgpu_scope *scope,
 	uint32_t index)
 {
-	UNUSED_PARAMETER(scope);
-	UNUSED_PARAMETER(index);
+	const struct scope_item *item;
 
-	/* Nothing is recorded yet. */
-	return NULL;
+	/* Reports the item's resource. */
+	item = wb_vector_at(&scope->items, index);
+	return item->resource;
 }
 
 /*
@@ -131,7 +261,9 @@ void
 webgpu_track_release(
 	struct webgpu_track *track)
 {
-	UNUSED_PARAMETER(track);
+	/* Frees the parts and leaves a record that holds nothing. */
+	free(track->parts);
+	track->parts = NULL;
 }
 
 /*
@@ -152,14 +284,311 @@ webgpu_scope_enter(
 }
 
 /*
- * Names a use.
+ * Names a use.  For a set of uses it names the first one.
  */
 const char *
 webgpu_use_name(
 	uint16_t use)
 {
-	UNUSED_PARAMETER(use);
+	/* The names in the order of the bits. */
+	static const char *const names[] = {
+		"copy-src",
+		"index",
+		"vertex",
+		"indirect",
+		"uniform",
+		"storage-read",
+		"sampled",
+		"depth-read",
+		"copy-dst",
+		"storage",
+		"storage-write",
+		"storage-both",
+		"attachment"
+	};
+	size_t bit;
 
-	/* Nothing is named yet. */
+	/* Looks for the lowest bit that is set. */
+	for (bit = 0; bit < sizeof(names) / sizeof(names[0]); bit++) {
+		if ((use & (1U << bit)) != 0)
+			return names[bit];
+	}
+
+	/* No use at all. */
 	return "none";
+}
+
+/* Reports whether a use may join the uses a part already has in one scope. */
+static int
+use_joins(
+	uint16_t before,
+	uint16_t added)
+{
+	/* An unused part takes anything. */
+	if (before == WEBGPU_USE_NONE)
+		return 1;
+
+	/* Reads join reads. */
+	if (((before | added) & WEBGPU_USE_WRITES) == 0)
+		return 1;
+
+	/* A write joins no other use. */
+	if (before != added)
+		return 0;
+
+	/* The storage writes may be repeated; a copy destination and an attachment may not. */
+	switch (added) {
+	case WEBGPU_USE_STORAGE:
+	case WEBGPU_USE_STORAGE_WRITE:
+	case WEBGPU_USE_STORAGE_BOTH:
+		return 1;
+	default:
+		break;
+	}
+
+	return 0;
+}
+
+/* Reports whether a box is every part of a resource. */
+static int
+range_is_whole(
+	const struct webgpu_shape *shape,
+	const struct webgpu_range *range)
+{
+	/* Every level, every layer and every aspect. */
+	if (range->base_level != 0 || range->levels != shape->levels)
+		return 0;
+	if (range->base_layer != 0 || range->layers != shape->layers)
+		return 0;
+	if (range->aspects != (1U << shape->aspects) - 1U)
+		return 0;
+
+	return 1;
+}
+
+/* Makes the uses part by part, each the same one. */
+static int
+parts_create(
+	const struct webgpu_shape *shape,
+	uint16_t use,
+	uint16_t **parts)
+{
+	uint16_t *made;
+	size_t count;
+	size_t index;
+
+	/* Refuses a size that does not fit in memory. */
+	if (shape->levels != 0 && shape->layers > SIZE_MAX / sizeof(*made) / shape->aspects / shape->levels)
+		return ENOMEM;
+	count = (size_t)shape->aspects * shape->levels * shape->layers;
+
+	/* Allocates the parts. */
+	made = malloc(count * sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* Gives every part the one use. */
+	for (index = 0; index < count; index++)
+		made[index] = use;
+	*parts = made;
+
+	/* Succeeded: the caller owns the parts. */
+	return 0;
+}
+
+/* Reports the place of a part, [aspect][level][layer]. */
+static size_t
+part_index(
+	const struct webgpu_shape *shape,
+	uint32_t aspect,
+	uint32_t level,
+	uint32_t layer)
+{
+	/* The layers of one level lie together, and the levels of one aspect. */
+	return ((size_t)aspect * shape->levels + level) * shape->layers + layer;
+}
+
+/* Finds the table's slot that holds a resource's item, or the empty one where it would go. */
+static size_t
+scope_slot(
+	const struct webgpu_scope *scope,
+	const void *resource)
+{
+	const struct scope_item *item;
+	size_t mask;
+	size_t slot;
+	uint32_t hash;
+
+	/* Starts at the address's hash and walks past other resources. */
+	hash = wb_hash_bytes(&resource, sizeof(resource));
+	mask = scope->table_size - 1U;
+	for (slot = hash & mask; scope->table[slot] != 0; slot = (slot + 1U) & mask) {
+		item = wb_vector_at(&scope->items, scope->table[slot] - 1U);
+		if (item->resource == resource)
+			break;
+	}
+
+	/* Reports the slot. */
+	return slot;
+}
+
+/* Finds a resource's item, or NULL when the scope does not name it. */
+static struct scope_item *
+scope_find(
+	const struct webgpu_scope *scope,
+	const void *resource)
+{
+	struct scope_item *item;
+	size_t slot;
+
+	/* A scope that never held anything has no table. */
+	if (scope->table == NULL)
+		return NULL;
+
+	/* An empty slot means the resource is not named. */
+	slot = scope_slot(scope, resource);
+	if (scope->table[slot] == 0)
+		return NULL;
+
+	/* Reports the item. */
+	item = wb_vector_at(&scope->items, scope->table[slot] - 1U);
+	return item;
+}
+
+/* Makes room for one more item, in the array and in the table. */
+static int
+scope_reserve(
+	struct webgpu_scope *scope)
+{
+	const struct scope_item *item;
+	uint32_t *table;
+	size_t size;
+	size_t index;
+	size_t slot;
+	int error;
+
+	/* Keeps the table at least twice the number of items, placing the items again in a larger one. */
+	if ((scope->items.count + 1U) * 2U > scope->table_size) {
+		size = scope->table_size * 2U;
+		if (size < SCOPE_TABLE_MIN)
+			size = SCOPE_TABLE_MIN;
+		table = calloc(size, sizeof(*table));
+		if (table == NULL)
+			return ENOMEM;
+
+		/* Publishes the larger table and fills it. */
+		free(scope->table);
+		scope->table = table;
+		scope->table_size = size;
+		for (index = 0; index < scope->items.count; index++) {
+			item = wb_vector_at(&scope->items, index);
+			slot = scope_slot(scope, item->resource);
+			scope->table[slot] = (uint32_t)index + 1U;
+		}
+	}
+
+	/* Makes room in the array. */
+	error = wb_vector_reserve(&scope->items, 1U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: one more item can be published. */
+	return 0;
+}
+
+/* Puts a new item at the end of the array and in the table; scope_reserve has made room. */
+static void
+scope_publish(
+	struct webgpu_scope *scope,
+	const struct scope_item *item)
+{
+	size_t slot;
+	int error;
+
+	/* Finds the free slot before the item is in the array. */
+	slot = scope_slot(scope, item->resource);
+
+	/* Appends the item, which cannot fail now, and names it in the slot. */
+	error = wb_vector_push(&scope->items, item);
+	assert(error == 0);
+	UNUSED_PARAMETER(error);
+	scope->table[slot] = (uint32_t)scope->items.count;
+}
+
+/* Looks for a part of a box whose uses a new one cannot join. */
+static int
+item_check(
+	const struct scope_item *item,
+	const struct webgpu_range *range,
+	uint16_t use,
+	struct webgpu_conflict *conflict)
+{
+	uint32_t aspect;
+	uint32_t level;
+	uint32_t layer;
+	uint16_t before;
+	int joins;
+
+	/* One set of uses for every part is checked once, and only a refusal needs the walk to name a part. */
+	if (item->parts == NULL) {
+		joins = use_joins(item->whole, use);
+		if (joins != 0)
+			return 0;
+	}
+
+	/* Walks the box by aspect, level and layer. */
+	for (aspect = 0; aspect < item->shape.aspects; aspect++) {
+		if ((range->aspects & (1U << aspect)) == 0)
+			continue;
+		for (level = range->base_level; level < range->base_level + range->levels; level++) {
+			for (layer = range->base_layer; layer < range->base_layer + range->layers; layer++) {
+				before = item->whole;
+				if (item->parts != NULL)
+					before = item->parts[part_index(&item->shape, aspect, level, layer)];
+				joins = use_joins(before, use);
+				if (joins != 0)
+					continue;
+
+				/* Reports the first part in the way. */
+				conflict->resource = item->resource;
+				conflict->level = level;
+				conflict->layer = layer;
+				conflict->aspect = aspect;
+				conflict->before = before;
+				conflict->added = use;
+				return EINVAL;
+			}
+		}
+	}
+
+	/* Succeeded: the use joins every part of the box. */
+	return 0;
+}
+
+/* Adds a use to the parts of a box; a box that is not the whole resource needs parts. */
+static void
+item_record(
+	struct scope_item *item,
+	const struct webgpu_range *range,
+	uint16_t use)
+{
+	uint32_t aspect;
+	uint32_t level;
+	uint32_t layer;
+
+	/* With one set for every part the box is the whole resource. */
+	if (item->parts == NULL) {
+		item->whole |= use;
+		return;
+	}
+
+	/* Adds the use to each part of the box. */
+	for (aspect = 0; aspect < item->shape.aspects; aspect++) {
+		if ((range->aspects & (1U << aspect)) == 0)
+			continue;
+		for (level = range->base_level; level < range->base_level + range->levels; level++) {
+			for (layer = range->base_layer; layer < range->base_layer + range->layers; layer++)
+				item->parts[part_index(&item->shape, aspect, level, layer)] |= use;
+		}
+	}
 }
