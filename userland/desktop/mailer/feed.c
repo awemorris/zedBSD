@@ -241,6 +241,7 @@ static void feed_changes(struct ml_feed *feed);
 static int feed_save(struct ml_feed *feed, const struct feed_change *change);
 static void feed_keep(struct ml_feed *feed, struct ml_kept *kept);
 static int feed_send(struct ml_feed *feed, struct ml_letter *letter);
+static int feed_send_note(const char *directory, struct ml_letter *letter);
 static void feed_send_ask(struct ml_feed *feed, const struct feed_change *change);
 static int feed_send_seq(struct ml_feed *feed, const struct feed_change *change, uint64_t *seq);
 static int feed_send_look(const char *directory, const char *uuid, unsigned what, uint64_t *seq);
@@ -1170,10 +1171,11 @@ feed_keep(
 
 /*
  * Sends one message, losing it at no point and sending it once: the draft is
- * stored, then the change put into incoming/, then the draft taken away.  An
- * error after the draft is stored leaves it there.  A change that could not
- * be confirmed may still be in incoming/; it is left, and pressing Send again
- * keeps its uuid, so the resident takes one of them.  Takes letter; 0 when
+ * stored, noting the send, then the change put into incoming/, then the draft
+ * taken away.  An error after the draft is stored leaves it there.  A change
+ * that could not be confirmed may still be in incoming/; it is left, and
+ * pressing Send again keeps its uuid, also from the draft opened again, so
+ * the resident takes one of them.  Takes letter; 0 when
  * the change was put.
  */
 static int
@@ -1222,6 +1224,18 @@ feed_send(
 			return error;
 	}
 
+	/* The draft notes the send before it is put, so that it is looked for even if the window stops right after. */
+	error = feed_send_note(directory, letter);
+	if (error == ENOENT) {
+		feed_send_local(feed, directory, letter);
+		return error;
+	}
+	if (error != 0) {
+		letter->unsure = 0;
+		feed_sent_news(feed, letter, error, 0, 0);
+		return error;
+	}
+
 	/* The change, with the message, into incoming/. */
 	error = feed_send_put(directory, letter);
 	if (error == ENOENT) {
@@ -1255,6 +1269,23 @@ feed_send(
 
 	/* Succeeded: the message is on its way. */
 	return 0;
+}
+
+/* Stores the draft again with the send it is about to be put as; ENOENT: the account is gone. */
+static int
+feed_send_note(
+	const char *directory,
+	struct ml_letter *letter)
+{
+	struct mb_draft *draft;
+	int error;
+
+	draft = &letter->kept->draft;
+	memcpy(draft->send_uuid, letter->uuid, sizeof(draft->send_uuid));
+	draft->send_mark = letter->mark;
+	memcpy(draft->send_draft, draft->uuid, sizeof(draft->send_draft));
+	error = mb_draft_store(directory, draft);
+	return error;
 }
 
 /* Keeps a message of an account that goes in the local folder Drafts, and tells the window; it is not sent. */

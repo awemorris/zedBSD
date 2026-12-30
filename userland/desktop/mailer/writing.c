@@ -51,6 +51,7 @@ static int writing_text(const char *text, char **copy);
 static void writing_queue(struct ml_view *view, struct ml_kept *kept);
 static void writing_reset(struct ml_view *view);
 static void writing_fill(struct ml_view *view);
+static void writing_recall(struct ml_view *view);
 static int writing_receivers(const struct ml_view *view, struct ml_letter *letter, char *notice, size_t room);
 static int writing_address_check(const char *address, char *notice, size_t room);
 static int writing_message_id(const char *raw, size_t length, char **message_id);
@@ -304,6 +305,7 @@ ml_view_write_draft(
 		view->writing.given |= 1U << index;
 	}
 	view->attachment_count = index;
+	writing_recall(view);
 
 	/* The fields, and the draft as the one on the disk. */
 	writing_fill(view);
@@ -350,6 +352,7 @@ ml_view_writing_restore(
 		view->attachment_bytes += attachment->length;
 	}
 	view->attachment_count = index;
+	writing_recall(view);
 
 	/* Written again, and kept again in a while: nothing of it is known to be on the disk. */
 	writing_fill(view);
@@ -548,18 +551,22 @@ ml_view_writing_unsent(
 /*
  * Takes whether a version of the writing may wait to be sent, as a send that
  * did not succeed told it.  When none does, as when an earlier version was
- * already sent, the next Send takes a new uuid.
+ * already sent, the next Send takes a new uuid, and the draft is kept again
+ * 2 seconds from now_us without the send it noted.
  */
 void
 ml_view_writing_send_state(
 	struct ml_view *view,
-	const struct ml_feed_news *news)
+	const struct ml_feed_news *news,
+	uint64_t now_us)
 {
 	view->writing.send_unsure = news->unsure;
 	if (!news->unsure) {
 		view->writing.send_uuid[0] = '\0';
 		view->writing.send_draft[0] = '\0';
 		view->writing.send_mark = 0U;
+		view->writing.mark = ~writing_mark(view);
+		view->writing.changed_us = now_us;
 		return;
 	}
 
@@ -841,6 +848,13 @@ writing_copy_draft(
 	draft->next_number = kept->next_number;
 	draft->unsure = kept->unsure;
 
+	/* The send that may be there already: the writing's own, not the one of the draft as it was read. */
+	if (view->writing.send_unsure) {
+		memcpy(draft->send_uuid, view->writing.send_uuid, sizeof(draft->send_uuid));
+		memcpy(draft->send_draft, view->writing.send_draft, sizeof(draft->send_draft));
+		draft->send_mark = view->writing.send_mark;
+	}
+
 	/* The texts. */
 	error = writing_text(view->to.text, &draft->to);
 	if (error == 0)
@@ -1053,6 +1067,23 @@ writing_message_id(
 
 	/* Succeeded: the Message-ID of the message. */
 	return 0;
+}
+
+/* Takes the send the draft notes, which the next Send is to look for first. */
+static void
+writing_recall(
+	struct ml_view *view)
+{
+	const struct mb_draft *draft;
+
+	draft = &view->writing.draft;
+	if (draft->send_uuid[0] == '\0')
+		return;
+
+	view->writing.send_unsure = 1;
+	view->writing.send_mark = draft->send_mark;
+	memcpy(view->writing.send_uuid, draft->send_uuid, sizeof(view->writing.send_uuid));
+	memcpy(view->writing.send_draft, draft->send_draft, sizeof(view->writing.send_draft));
 }
 
 /* Puts the draft's texts in the fields. */
