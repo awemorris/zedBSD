@@ -37562,7 +37562,9 @@ cascade_keep_areas(
 	const struct css_grid_areas *const *kept;
 	const struct css_grid_areas *result;
 	struct css_grid_areas *copy;
+	size_t bytes;
 	size_t index;
+	int same_size;
 	int error;
 
 	/* The list of kept areas is shared by the lanes of the engine: the lookup and the insert are one turn. */
@@ -37570,19 +37572,32 @@ cascade_keep_areas(
 	result = NULL;
 
 	/* A copy kept before with the same cells. */
+	bytes = (size_t)areas->rows * (size_t)areas->columns * sizeof(areas->cells[0]);
 	for (index = 0; index < engine->home->kept_areas.count; index++) {
 		kept = wb_vector_at(&engine->home->kept_areas, index);
-		if (memcmp(*kept, areas, sizeof(*areas)) == 0) {
+
+		/* A value of another shape is another value. */
+		same_size = 0;
+		if ((*kept)->rows == areas->rows && (*kept)->columns == areas->columns)
+			same_size = 1;
+		if (!same_size)
+			continue;
+
+		/* The same name in every cell. */
+		if (memcmp((*kept)->cells, areas->cells, bytes) == 0) {
 			result = *kept;
 			goto done;
 		}
 	}
 
-	/* A new copy. */
-	copy = cascade_arena_take(engine, sizeof(*copy));
+	/* A new copy, its cells after it in one block. */
+	copy = cascade_arena_take(engine, sizeof(*copy) + bytes);
 	if (copy == NULL)
 		goto done;
-	memcpy(copy, areas, sizeof(*copy));
+	copy->rows = areas->rows;
+	copy->columns = areas->columns;
+	copy->cells = (struct vm_string **)(copy + 1);
+	memcpy(copy->cells, areas->cells, bytes);
 	error = wb_vector_push(&engine->home->kept_areas, &copy);
 	if (error != 0)
 		goto done;
