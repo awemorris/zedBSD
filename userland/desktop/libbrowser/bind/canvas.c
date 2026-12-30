@@ -171,7 +171,8 @@ enum canvas_word_kind {
 	CANVAS_WORD_ALIGN,
 	CANVAS_WORD_BASELINE,
 	CANVAS_WORD_DIRECTION,
-	CANVAS_WORD_RENDERING
+	CANVAS_WORD_RENDERING,
+	CANVAS_WORD_KERNING
 };
 
 /* The operations of the canvasOp native: the prelude uses the same numbers. */
@@ -343,6 +344,8 @@ static int canvas_direction_get(struct vm_realm *realm, vm_value this_value, con
 static int canvas_direction_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_text_rendering_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_text_rendering_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_font_kerning_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int canvas_font_kerning_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_letter_spacing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_letter_spacing_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_word_spacing_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -479,6 +482,7 @@ static const struct bind_attribute canvas_context_attributes[] = {
 	{ "textBaseline", canvas_text_baseline_get, canvas_text_baseline_set },
 	{ "direction", canvas_direction_get, canvas_direction_set },
 	{ "textRendering", canvas_text_rendering_get, canvas_text_rendering_set },
+	{ "fontKerning", canvas_font_kerning_get, canvas_font_kerning_set },
 	{ "letterSpacing", canvas_letter_spacing_get, canvas_letter_spacing_set },
 	{ "wordSpacing", canvas_word_spacing_get, canvas_word_spacing_set },
 	{ NULL, NULL, NULL }
@@ -2924,6 +2928,7 @@ canvas_integer_argument(
 static const char *const canvas_align_names[] = { "start", "end", "left", "right", "center", NULL };
 static const char *const canvas_baseline_names[] = { "alphabetic", "top", "hanging", "middle", "ideographic", "bottom", NULL };
 static const char *const canvas_direction_names[] = { "ltr", "rtl", "inherit", NULL };
+static const char *const canvas_kerning_names[] = { "auto", "normal", "none", NULL };
 static const char *const canvas_rendering_names[] = { "auto", "optimizeSpeed", "optimizeLegibility", "geometricPrecision", NULL };
 
 /* Reports the font as the text it was set from, normalized (font). */
@@ -3151,6 +3156,34 @@ canvas_text_rendering_set(
 	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_RENDERING);
 }
 
+/* Reports the kerning of the text (fontKerning). */
+static int
+canvas_font_kerning_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	return canvas_word_get(realm, this_value, CANVAS_WORD_KERNING, result);
+}
+
+/* Sets the kerning of the text; a word that is not one changes nothing (fontKerning). */
+static int
+canvas_font_kerning_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	*result = VM_VALUE_UNDEFINED;
+	return canvas_word_set(realm, this_value, args, count, CANVAS_WORD_KERNING);
+}
+
 /* Reports the space after each letter (letterSpacing). */
 static int
 canvas_letter_spacing_get(
@@ -3316,6 +3349,9 @@ canvas_word_get(
 	} else if (kind == CANVAS_WORD_RENDERING) {
 		names = canvas_rendering_names;
 		value = context->surface.state.text_rendering;
+	} else if (kind == CANVAS_WORD_KERNING) {
+		names = canvas_kerning_names;
+		value = context->surface.state.font_kerning;
 	}
 
 	/* Its name. */
@@ -3359,6 +3395,8 @@ canvas_word_set(
 		names = canvas_direction_names;
 	else if (kind == CANVAS_WORD_RENDERING)
 		names = canvas_rendering_names;
+	else if (kind == CANVAS_WORD_KERNING)
+		names = canvas_kerning_names;
 	for (index = 0; names[index] != NULL; index++) {
 		if (vm_string_equal_ascii(string, names[index]))
 			break;
@@ -3375,6 +3413,8 @@ canvas_word_set(
 		context->surface.state.baseline = index;
 	else if (kind == CANVAS_WORD_DIRECTION)
 		context->surface.state.direction = index;
+	else if (kind == CANVAS_WORD_KERNING)
+		context->surface.state.font_kerning = index;
 	else
 		context->surface.state.text_rendering = index;
 	return 0;
@@ -4201,6 +4241,7 @@ canvas_text_font(
 
 	/* The default face of the generic family. */
 	text_select_font(system, state->font.monospace, state->font.size, state->font.weight, font);
+	font->no_kern = state->font_kerning == CANVAS_FONT_KERNING_NONE;
 
 	/* The web fonts of the named families draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (system->family_count == 0)

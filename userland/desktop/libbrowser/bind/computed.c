@@ -311,6 +311,7 @@ enum computed_property {
 	COMPUTED_WILL_CHANGE,
 	COMPUTED_FONT_STRETCH,
 	COMPUTED_FONT_FEATURE_SETTINGS,
+	COMPUTED_FONT_KERNING,
 	COMPUTED_FONT_VARIATION_SETTINGS,
 	COMPUTED_FONT_SIZE_ADJUST,
 	COMPUTED_ORPHANS,
@@ -560,7 +561,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "font-variant-ligatures", "normal" },
 	{ "font-variant-numeric", "normal" },
 	{ "font-variant-east-asian", "normal" },
-	{ "font-kerning", "auto" },
 	{ "font-optical-sizing", "auto" },
 	{ "text-rendering", "auto" },
 	{ "-webkit-font-smoothing", "auto" },
@@ -916,6 +916,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "will-change", COMPUTED_WILL_CHANGE },
 	{ "font-stretch", COMPUTED_FONT_STRETCH },
 	{ "font-feature-settings", COMPUTED_FONT_FEATURE_SETTINGS },
+	{ "font-kerning", COMPUTED_FONT_KERNING },
 	{ "font-variation-settings", COMPUTED_FONT_VARIATION_SETTINGS },
 	{ "font-size-adjust", COMPUTED_FONT_SIZE_ADJUST },
 	{ NULL, 0 }
@@ -1013,6 +1014,9 @@ static const char *const computed_unicode_bidis[] = { "normal", "embed", "isolat
 
 /* The writing mode names, by enum css_writing_mode. */
 static const char *const computed_writing_modes[] = { "horizontal-tb", "vertical-lr", "vertical-rl" };
+
+/* The kerning names, by enum css_font_kerning. */
+static const char *const computed_font_kernings[] = { "auto", "normal", "none" };
 
 /* The text orientation names, by enum css_text_orientation. */
 static const char *const computed_text_orientations[] = { "mixed", "upright", "sideways" };
@@ -5590,6 +5594,9 @@ computed_write_keyword(
 		error = computed_number(style->font_stretch, out);
 		if (error == 0)
 			error = computed_ascii("%", out);
+		break;
+	case COMPUTED_FONT_KERNING:
+		error = computed_name(computed_font_kernings, 3, style->font_kerning, out);
 		break;
 	case COMPUTED_FONT_FEATURE_SETTINGS:
 		if (style->font_feature_settings != NULL) {

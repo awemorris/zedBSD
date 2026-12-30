@@ -8339,6 +8339,7 @@ cascade_compute(
 		style->font_variant_caps = parent->font_variant_caps;
 		style->font_stretch = parent->font_stretch;
 		style->font_non_shorthand = parent->font_non_shorthand;
+		style->font_kerning = parent->font_kerning;
 		style->font_feature_settings = parent->font_feature_settings;
 		style->font_variation_settings = parent->font_variation_settings;
 		style->font_size_adjust = parent->font_size_adjust;
@@ -25993,7 +25994,9 @@ cascade_apply(
 			style->font_non_shorthand |= bit;
 		else
 			style->font_non_shorthand &= (uint16_t)~bit;
-		if (property == CSS_PROP_FONT_FEATURE_SETTINGS)
+		if (property == CSS_PROP_FONT_KERNING)
+			style->font_kerning = (uint8_t)value->keyword;
+		else if (property == CSS_PROP_FONT_FEATURE_SETTINGS)
 			style->font_feature_settings = value->ident;
 		else if (property == CSS_PROP_FONT_VARIATION_SETTINGS)
 			style->font_variation_settings = value->ident;
@@ -27504,7 +27507,9 @@ cascade_inherit(
 
 		bit = (uint16_t)(1U << (unsigned)(property - CSS_PROP_FONT_KERNING));
 		style->font_non_shorthand = (uint16_t)((style->font_non_shorthand & ~bit) | (parent->font_non_shorthand & bit));
-		if (property == CSS_PROP_FONT_FEATURE_SETTINGS)
+		if (property == CSS_PROP_FONT_KERNING)
+			style->font_kerning = parent->font_kerning;
+		else if (property == CSS_PROP_FONT_FEATURE_SETTINGS)
 			style->font_feature_settings = parent->font_feature_settings;
 		else if (property == CSS_PROP_FONT_VARIATION_SETTINGS)
 			style->font_variation_settings = parent->font_variation_settings;

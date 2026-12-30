@@ -755,6 +755,13 @@ enum css_writing_mode {
 	CSS_WRITING_VERTICAL_RL
 };
 
+/* Whether pairs of glyphs are moved together or apart (font-kerning). */
+enum css_font_kerning {
+	CSS_FONT_KERNING_AUTO,
+	CSS_FONT_KERNING_NORMAL,
+	CSS_FONT_KERNING_NONE
+};
+
 /* How glyphs are oriented in a vertical writing mode. */
 enum css_text_orientation {
 	CSS_TEXT_ORIENTATION_MIXED,
@@ -2532,6 +2539,8 @@ struct css_style {
 	uint8_t font_variant_caps;
 	float font_stretch;
 	uint16_t font_non_shorthand;
+	/* font-kerning (css_font_kerning). */
+	uint8_t font_kerning;
 	/* Resolved computed values for font-feature-settings, font-variation-settings, and font-size-adjust (NULL for initial). */
 	struct vm_string *font_feature_settings;
 	struct vm_string *font_variation_settings;
