@@ -578,6 +578,7 @@ int cal_store_set_memo(const char *text);
 int cal_store_make(const char *name, unsigned *list);				/* EEXIST, EINVAL, ENOSPC: no number is left */
 int cal_store_rename(unsigned list, const char *name, unsigned *now);		/* EPERM for the four */
 int cal_store_remove(unsigned list, size_t *left);				/* left: files that stayed */
+int cal_store_remove_empty(unsigned list);					/* only the folder, when nothing is in it */
 const char *cal_list_name(unsigned list);
 const char *cal_list_log(unsigned list);	/* the name of one of the four; a folder's name is the user's, so "other" */
 kl_color cal_list_color(unsigned list);
