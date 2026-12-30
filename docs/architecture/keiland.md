@@ -1491,9 +1491,19 @@ bottom of the pictures' place, one row per ramp a frame draws, and finds each
 pixel's place on the gradient as `paint/vector/vec-gradient.c` does. A
 gradient the shader's single precision would paint otherwise (numbers over a
 million, or a radial one whose point of radius 0 falls on a pixel's centre)
-is drawn apart. Where a linear or conic gradient of opaque colors fills the
-whole canvas, the canvas is first filled with black, which starts a record
-there; the gradient covers it.
+is drawn apart. Where a linear or conic gradient of opaque colors, or an opaque
+pattern repeating both ways, fills the whole canvas, the canvas is first filled
+with black, which starts a record there; the fill covers it.
+
+A pattern is recorded the same way: its fill holds the picture's pixels and how
+a canvas pixel maps into them, with the directions that repeat, the smoothing
+and the global alpha, and `createPattern` holds the source's pixels in place of
+a copy, so that patterns made of one picture share it. The CPU samples such a
+run as drawing directly does; the GPU keeps the picture in the place `drawImage`
+keeps its parts, and `canvas-texture.frag` reads the four nearest texels, wraps
+and blends them. A picture too large for that place, or larger than the canvas,
+and numbers beyond 65536 at the canvas's corners (where single precision would
+read other texels) are drawn apart.
 
 With the same setting, `drawImage` of a picture that keeps its pixels by a hold
 (an image, a video's frame, an ImageBitmap or a canvas) is recorded as a run
