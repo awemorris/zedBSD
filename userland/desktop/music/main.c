@@ -12,7 +12,8 @@
  * once.  The view's requests are carried out here with the player; a
  * song chosen is queued with the songs shown (order.c), and one played
  * to its end goes on through the queue, as shuffle and repeat say (both
- * kept in music.conf).  Ctrl+Q quits.  What happens is logged on
+ * kept in music.conf).  Songs' files dropped on the window are added to
+ * the collection and played, queued in the order dropped.  Ctrl+Q quits.  What happens is logged on
  * standard error as "MUSIC" lines for the tests.
  *
  *   music [--width=N] [--height=N] [--timeout-s=N] [FILE]
@@ -20,6 +21,7 @@
 
 #include "play.h"
 
+#include "userland/desktop/drop-path/drop-path.h"
 #include "userland/desktop/paths.h"
 
 #include <errno.h>
@@ -27,6 +29,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 /* The fonts, the window's first size, and the longest wait for input. */
@@ -53,6 +56,10 @@
 
 /* Previous goes to the start of the song instead after this far into it (s). */
 #define MU_RESTART		3.0
+
+/* The most files a drop adds, and the longest path of one, with its NUL. */
+#define MU_DROPS_MAX		256U
+#define MU_DROP_PATH_MAX	4096U
 
 /* The folder of the songs under the home, and how often it is looked at for a change (microseconds). */
 #define MU_FOLDER		"Music"
@@ -95,6 +102,8 @@ struct mu_window {
 	int moving;
 	int lit_changed;
 	unsigned buttons_held;
+	/* Whether the drag over the window is its own (it is not taken). */
+	int drop_own;
 	int glass_decided;
 	long quarter;
 	long logged;
@@ -106,6 +115,21 @@ struct mu_window {
 	unsigned reopen_state;
 	uint64_t reopen_until;
 	uint64_t reopen_next;
+};
+
+/*
+ * What the view shows, kept by name while the collection changes and its
+ * indexes move: the files of the song playing and of the one chosen, the
+ * chosen album's title and artist, and the files of the queue's songs
+ * (queued_count of them, one slot a song of the collection then).
+ */
+struct mu_places {
+	char *playing;
+	char *chosen;
+	char *title;
+	char *artist;
+	char **queued;
+	size_t queued_count;
 };
 
 /* The window's menu. */
@@ -131,6 +155,8 @@ static int mu_library_start(const char *file, long *song);
 static void mu_file_notice(struct mu_window *music, int error, uint64_t now_us);
 static int mu_loop(struct mu_window *music, unsigned timeout);
 static void mu_input(struct mu_window *music, const struct kl_window_event *event);
+static void mu_drag(struct mu_window *music, const struct kl_window_event *event);
+static void mu_drop(struct mu_window *music, const char *list, size_t length, uint64_t now_us);
 static void mu_requests(struct mu_window *music, uint64_t now_us);
 static void mu_play_song(struct mu_window *music, long song, uint64_t now_us);
 static void mu_tell(struct mu_window *music, int error, uint64_t now_us);
@@ -150,6 +176,8 @@ static void mu_modes_show(struct mu_window *music);
 static void mu_follow(struct mu_window *music, uint64_t now_us);
 static void mu_look(struct mu_window *music, uint64_t now_us);
 static void mu_reload(struct mu_window *music, uint64_t now_us);
+static void mu_places_keep(const struct mu_window *music, struct mu_places *places);
+static int mu_places_find(struct mu_window *music, struct mu_places *places);
 static char *mu_copy(const char *text);
 static int mu_resize(struct mu_window *music);
 static double mu_units(unsigned scale, double pixels);
@@ -264,6 +292,11 @@ main(
 	 */
 	error = kl_window_set_pacing(music.window, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
 	mu_log("PACING motion=1 frame=1 errno=%d", error);
+
+	/* Songs' files dropped on the window are added and played. */
+	error = kl_window_accept_drops(music.window, KL_DROP_URIS);
+	if (error != 0)
+		mu_log("DND accept errno=%d", error);
 
 	/* The input of its frames. */
 	music.ui = kl_ui_create();
@@ -611,6 +644,13 @@ mu_input(
 		return;
 	}
 
+	/* A drag of files over the window, or dropped on it. */
+	if (event->kind == KL_WINDOW_DROP_ENTER || event->kind == KL_WINDOW_DROP_MOTION ||
+	    event->kind == KL_WINDOW_DROP_LEAVE || event->kind == KL_WINDOW_DROP) {
+		mu_drag(music, event);
+		return;
+	}
+
 	/* Lets the resizable albums divider handle pointer, touch, focus and Escape first. */
 	pane_flags = pn_input(&music->view.panes, music->ui, event, music->scale);
 	if ((pane_flags & PN_WHOLE) != 0U)
@@ -673,6 +713,221 @@ mu_input(
 		music->dirty = 1;
 	} else if (event->kind == KL_WINDOW_CLOSE) {
 		music->view.quit = 1;
+	}
+}
+
+/*
+ * Takes drag and drop's inputs: a drag of files is taken as a copy unless it
+ * is the window's own, and a drop adds the songs it names.
+ */
+static void
+mu_drag(
+	struct mu_window *music,
+	const struct kl_window_event *event)
+{
+	char *list;
+	size_t length;
+	unsigned type;
+	int error;
+
+	/* Whose drag it is, told when it comes. */
+	if (event->kind == KL_WINDOW_DROP_ENTER)
+		music->drop_own = event->pressed;
+
+	/* Each of the drag and drop inputs. */
+	switch (event->kind) {
+	case KL_WINDOW_DROP_ENTER:
+	case KL_WINDOW_DROP_MOTION:
+		if (music->drop_own)
+			kl_window_answer_drop(music->window, 0U, 0U);
+		else
+			kl_window_answer_drop(music->window, KL_DND_COPY, KL_DND_COPY);
+		break;
+	case KL_WINDOW_DROP_LEAVE:
+		music->drop_own = 0;
+		break;
+	case KL_WINDOW_DROP:
+		/* The list of files dropped. */
+		list = NULL;
+		length = 0U;
+		type = 0U;
+		error = kl_window_receive_drop(music->window, &list, &length, &type);
+		if (music->drop_own || error != 0 || type != KL_DROP_URIS) {
+			mu_log("DND drop refused errno=%d type=%u", error, type);
+			free(list);
+			kl_window_finish_drop(music->window, 0U);
+			music->drop_own = 0;
+			break;
+		}
+
+		/* The source is let go before the files are read, then they are added. */
+		kl_window_finish_drop(music->window, KL_DND_COPY);
+		mu_drop(music, list, length, kl_clock_us());
+		free(list);
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Adds the songs a drop names to the collection and plays them: the first
+ * of them, the others queued after it in the order dropped.  Folders and
+ * files that cannot be added are told; with none added nothing changes.
+ */
+static void
+mu_drop(
+	struct mu_window *music,
+	const char *list,
+	size_t length,
+	uint64_t now_us)
+{
+	struct mu_places places;
+	struct stat status;
+	char path[MU_DROP_PATH_MAX];
+	char *added[MU_DROPS_MAX];
+	size_t queue[MU_DROPS_MAX];
+	char notice[64];
+	size_t added_count;
+	size_t queue_count;
+	size_t cursor;
+	size_t index;
+	size_t other;
+	unsigned files;
+	unsigned folders;
+	unsigned refused;
+	unsigned skipped;
+	long song;
+	long found;
+	int directory;
+	int regular;
+	int result;
+	int failure;
+	int error;
+	int over;
+
+	/* What plays, is queued and is chosen, kept by file: adding a song moves the indexes. */
+	mu_places_keep(music, &places);
+
+	/* Each file of the list, added one by one and remembered by its path. */
+	cursor = 0U;
+	added_count = 0U;
+	files = 0U;
+	folders = 0U;
+	refused = 0U;
+	skipped = 0U;
+	failure = 0;
+	over = 0;
+	for (;;) {
+		error = dp_next_path(list, length, &cursor, path, sizeof(path), &skipped);
+		if (error != 0)
+			break;
+
+		/* No more than a drop may add. */
+		if (files == MU_DROPS_MAX) {
+			over = 1;
+			break;
+		}
+		files++;
+
+		/* A file that is there. */
+		result = stat(path, &status);
+		if (result != 0) {
+			failure = errno;
+			refused++;
+			continue;
+		}
+
+		/* Not a folder. */
+		directory = S_ISDIR(status.st_mode);
+		if (directory) {
+			folders++;
+			refused++;
+			continue;
+		}
+
+		/* A file to read, not a pipe or a device. */
+		regular = S_ISREG(status.st_mode);
+		if (!regular) {
+			failure = EINVAL;
+			refused++;
+			continue;
+		}
+
+		/* Into the collection. */
+		error = mu_library_add_file(path, &song);
+		mu_log("FILE song=%ld error=%d", song, error);
+		if (error != 0) {
+			failure = error;
+			refused++;
+			continue;
+		}
+
+		/* Its path: the next one added moves its index. */
+		added[added_count] = mu_copy(path);
+		if (added[added_count] == NULL) {
+			failure = ENOMEM;
+			refused++;
+			continue;
+		}
+		added_count++;
+	}
+
+	/* What was kept, found again in the collection as it is now (nothing left it). */
+	(void)mu_places_find(music, &places);
+
+	/* The songs added, by their indexes now, each once. */
+	queue_count = 0U;
+	for (index = 0U; index < added_count; index++) {
+		found = mu_library_find(added[index]);
+		free(added[index]);
+		if (found < 0)
+			continue;
+		for (other = 0U; other < queue_count; other++) {
+			if (queue[other] == (size_t)found)
+				break;
+		}
+
+		/* Not queued already. */
+		if (other == queue_count) {
+			queue[queue_count] = (size_t)found;
+			queue_count++;
+		}
+	}
+
+	/* A frame whatever came of it. */
+	music->dirty = 1;
+	mu_log("DROP files=%u songs=%lu refused=%u skipped=%u", files, (unsigned long)queue_count, refused, skipped);
+
+	/* Nothing added: why, and what plays goes on. */
+	if (queue_count == 0U) {
+		if (failure != 0)
+			mu_file_notice(music, failure, now_us);
+		else if (folders != 0U)
+			mu_view_notice(&music->view, "Drop songs, not a folder.", now_us);
+		else
+			mu_file_notice(music, EINVAL, now_us);
+		return;
+	}
+
+	/* The songs dropped are the queue, and the first of them plays. */
+	music->pending = -1;
+	music->failed = 0U;
+	error = mu_order_set(&music->order, queue, queue_count, queue[0]);
+	if (error != 0)
+		mu_log("QUEUE error=%d", error);
+	mu_log("QUEUE songs=%lu at=%lu", (unsigned long)music->order.count, (unsigned long)music->order.at);
+	mu_play_song(music, (long)queue[0], now_us);
+
+	/* What was left out. */
+	refused += skipped;
+	if (over) {
+		mu_view_notice(&music->view, "Only the first 256 files were added.", now_us);
+	} else if (refused == 1U) {
+		mu_view_notice(&music->view, "1 file could not be added.", now_us);
+	} else if (refused != 0U) {
+		(void)snprintf(notice, sizeof(notice), "%u files could not be added.", refused);
+		mu_view_notice(&music->view, notice, now_us);
 	}
 }
 
@@ -1370,58 +1625,25 @@ mu_reload(
 	struct mu_window *music,
 	uint64_t now_us)
 {
-	const struct mu_song *songs;
-	struct mu_album *albums;
+	struct mu_places places;
 	size_t song_count;
 	size_t album_count;
-	size_t index;
-	char *playing;
-	char *chosen;
-	char *title;
-	char *artist;
-	char **queued;
-	size_t queued_count;
-	int same;
+	int gone;
 	int error;
 
-	/* What is shown, by name. */
-	playing = NULL;
-	chosen = NULL;
-	title = NULL;
-	artist = NULL;
-	songs = mu_songs(&song_count);
-	albums = mu_albums(&album_count);
-	if (music->view.playing >= 0 && (size_t)music->view.playing < song_count)
-		playing = mu_copy(songs[music->view.playing].path);
-	if (music->view.chosen >= 0 && (size_t)music->view.chosen < song_count)
-		chosen = mu_copy(songs[music->view.chosen].path);
-	if (music->view.album >= 0 && (size_t)music->view.album < album_count) {
-		title = mu_copy(albums[music->view.album].title);
-		artist = mu_copy(albums[music->view.album].artist);
-	}
-
-	/* The queue's songs, by their files. */
-	queued = mu_queue_paths(music, songs, song_count);
-	queued_count = song_count;
+	/* What is shown and queued, by name. */
+	mu_places_keep(music, &places);
 
 	/* The collection again; the pictures go with the albums. */
 	mu_view_forget_pictures(&music->view);
 	error = mu_library_rescan();
-	songs = mu_songs(&song_count);
-	albums = mu_albums(&album_count);
+	(void)mu_songs(&song_count);
+	(void)mu_albums(&album_count);
 	mu_log("RESCAN songs=%lu albums=%lu error=%d", (unsigned long)song_count, (unsigned long)album_count, error);
-	mu_queue_follow(music, queued, queued_count);
 
-	/* The songs, found again by their files. */
-	music->view.playing = -1;
-	music->view.chosen = -1;
-	if (playing != NULL)
-		music->view.playing = mu_library_find(playing);
-	if (chosen != NULL)
-		music->view.chosen = mu_library_find(chosen);
-
-	/* A song playing that went: stopped. */
-	if (playing != NULL && music->view.playing < 0) {
+	/* Found again; a song playing that went is stopped. */
+	gone = mu_places_find(music, &places);
+	if (gone) {
 		mu_player_close(&music->player);
 		music->view.state = MU_STOPPED;
 		music->view.position = 0.0;
@@ -1429,22 +1651,90 @@ mu_reload(
 		mu_view_notice(&music->view, "This song's file is gone.", now_us);
 	}
 
-	/* The album, found again by its name and artist (every song when it went). */
+	/* A frame. */
+	music->dirty = 1;
+}
+
+/* Keeps what is shown and queued by name, before the collection's indexes change. */
+static void
+mu_places_keep(
+	const struct mu_window *music,
+	struct mu_places *places)
+{
+	const struct mu_song *songs;
+	const struct mu_album *albums;
+	size_t song_count;
+	size_t album_count;
+
+	/* The song playing, the one chosen and the album chosen. */
+	memset(places, 0, sizeof(*places));
+	songs = mu_songs(&song_count);
+	albums = mu_albums(&album_count);
+	if (music->view.playing >= 0 && (size_t)music->view.playing < song_count)
+		places->playing = mu_copy(songs[music->view.playing].path);
+	if (music->view.chosen >= 0 && (size_t)music->view.chosen < song_count)
+		places->chosen = mu_copy(songs[music->view.chosen].path);
+	if (music->view.album >= 0 && (size_t)music->view.album < album_count) {
+		places->title = mu_copy(albums[music->view.album].title);
+		places->artist = mu_copy(albums[music->view.album].artist);
+	}
+
+	/* The queue's songs, by their files. */
+	places->queued = mu_queue_paths(music, songs, song_count);
+	places->queued_count = song_count;
+}
+
+/*
+ * Finds again, in the collection as it is now, what mu_places_keep kept,
+ * and frees it: the queue, the song playing and the one chosen by their
+ * files, the album by its name and artist (every song when it went).
+ * Returns 1 when the song that was playing went, 0 otherwise.
+ */
+static int
+mu_places_find(
+	struct mu_window *music,
+	struct mu_places *places)
+{
+	const struct mu_album *albums;
+	size_t album_count;
+	size_t index;
+	int gone;
+	int same;
+
+	/* The queue follows its songs. */
+	mu_queue_follow(music, places->queued, places->queued_count);
+
+	/* The songs, found again by their files. */
+	music->view.playing = -1;
+	music->view.chosen = -1;
+	if (places->playing != NULL)
+		music->view.playing = mu_library_find(places->playing);
+	if (places->chosen != NULL)
+		music->view.chosen = mu_library_find(places->chosen);
+	gone = 0;
+	if (places->playing != NULL && music->view.playing < 0)
+		gone = 1;
+
+	/* The album, found again by its name and artist. */
+	albums = mu_albums(&album_count);
 	music->view.album = -1;
-	for (index = 0; title != NULL && artist != NULL && index < album_count; index++) {
-		same = strcmp(albums[index].title, title) == 0 && strcmp(albums[index].artist, artist) == 0;
+	for (index = 0; places->title != NULL && places->artist != NULL && index < album_count; index++) {
+		same = strcmp(albums[index].title, places->title) == 0 && strcmp(albums[index].artist, places->artist) == 0;
 		if (same) {
 			music->view.album = (long)index;
 			break;
 		}
 	}
 
-	/* The names, and a frame. */
-	free(playing);
-	free(chosen);
-	free(title);
-	free(artist);
-	music->dirty = 1;
+	/* The names go (the queue's files went with mu_queue_follow). */
+	free(places->playing);
+	free(places->chosen);
+	free(places->title);
+	free(places->artist);
+	memset(places, 0, sizeof(*places));
+
+	/* Succeeded: whether the playing song went. */
+	return gone;
 }
 
 /* Copies a string (NULL without memory). */
