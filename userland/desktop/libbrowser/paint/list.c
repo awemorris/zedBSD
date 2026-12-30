@@ -740,6 +740,7 @@ static void list_shadow_open(layout_unit *x, layout_unit *y, layout_unit *width,
     layout_unit beyond);
 static layout_unit list_shadow_unit(int64_t value);
 static layout_unit list_shadow_length(float px);
+static void list_whole_shape(struct list_shape *shape);
 static layout_unit list_whole_pixel(int64_t position);
 static void list_inset_shadows(struct list_walk *walk, const struct layout_box *box, int open);
 static void list_inset_shadow(struct list_walk *walk, const struct list_shape *padding, const struct css_shadow *shadow, int open);
@@ -18912,8 +18913,13 @@ list_shadows(
 	if (box->style->shadow_count == 0)
 		return;
 
-	/* The border box's shape, which the shadows follow. */
+	/*
+	 * The border box's shape, which the shadows follow, on the whole pixels
+	 * its background is drawn on: at a fraction a sharp shadow would show a
+	 * line along a side it does not reach past.
+	 */
 	list_border_shape(box, &border);
+	list_whole_shape(&border);
 
 	/* The shadows from the last to the first. */
 	for (index = box->style->shadow_count - 1; index >= 0; index--) {
@@ -19153,6 +19159,22 @@ list_whole_pixel(int64_t position)
 	return list_shadow_unit(pixels * LAYOUT_UNIT);
 }
 
+/* Puts each side of a shape on its nearest whole pixel (the radii stay). */
+static void
+list_whole_shape(
+	struct list_shape *shape)
+{
+	layout_unit right;
+	layout_unit bottom;
+
+	right = list_whole_pixel((int64_t)shape->x + shape->width);
+	bottom = list_whole_pixel((int64_t)shape->y + shape->height);
+	shape->x = list_whole_pixel(shape->x);
+	shape->y = list_whole_pixel(shape->y);
+	shape->width = list_shadow_unit((int64_t)right - shape->x);
+	shape->height = list_shadow_unit((int64_t)bottom - shape->y);
+}
+
 /*
  * Paints a box's inset shadows over its background, the last listed lowest:
  * inside its padding box, cut by the padding box's rounded corners when it
@@ -19166,8 +19188,6 @@ list_inset_shadows(
 {
 	struct list_shape padding;
 	struct paint_item item;
-	layout_unit right;
-	layout_unit bottom;
 	int rounded;
 	int index;
 	int any;
@@ -19181,12 +19201,7 @@ list_inset_shadows(
 	rounded = list_clip_shape(box, 1, &padding);
 
 	/* On the whole pixels the renderers round the background and borders to, so that a line keeps its width at a fraction. */
-	right = list_whole_pixel((int64_t)padding.x + padding.width);
-	bottom = list_whole_pixel((int64_t)padding.y + padding.height);
-	padding.x = list_whole_pixel(padding.x);
-	padding.y = list_whole_pixel(padding.y);
-	padding.width = list_shadow_unit((int64_t)right - padding.x);
-	padding.height = list_shadow_unit((int64_t)bottom - padding.y);
+	list_whole_shape(&padding);
 	if (!any || walk->error != 0 || padding.width <= 0 || padding.height <= 0)
 		return;
 
