@@ -418,7 +418,7 @@ draw_single(
 	pv_document_trim(&app->document, neighbour, app->page + 1);
 }
 
-/* Draws the window without a document: how to open one. */
+/* Draws the window without a document: how to open one, and the Open button. */
 static void
 draw_empty(
 	struct pv_app *app,
@@ -426,11 +426,22 @@ draw_empty(
 	struct kl_canvas *kl)
 {
 	int middle;
+	int x;
+	int y;
+	int width;
+	int height;
+	int label;
 
 	/* Two lines in the middle. */
 	middle = canvas->height / 2;
 	draw_centred(app, canvas, kl, middle - 8, "No document is open", DRAW_TEXT_LARGE, DRAW_TITLE);
 	draw_centred(app, canvas, kl, middle + 22, "Open a PDF with Ctrl+O, or from Files", DRAW_TEXT, DRAW_HINT);
+
+	/* The button under them. */
+	pv_app_open_button(app, &x, &y, &width, &height);
+	pv_canvas_round(canvas, x, y, width, height, height / 2, DRAW_BUTTON_DEFAULT);
+	label = draw_text_width(app, "Open\xe2\x80\xa6", DRAW_TEXT);
+	draw_text(app, kl, x + (width - label) / 2, y + height / 2 + 5, "Open\xe2\x80\xa6", DRAW_TEXT, draw_accent_ink);
 }
 
 /* Draws the page indicator at the bottom: "Page 3 of 10". */
@@ -534,6 +545,7 @@ draw_message(
 	int height;
 	int x;
 	int y;
+	uint32_t color;
 
 	/* A card as wide as the text, within the window. */
 	width = draw_text_width(app, app->message, DRAW_TEXT) + 32;
@@ -543,10 +555,15 @@ draw_message(
 	x = (canvas->width - width) / 2;
 	y = 20;
 	if (!app->has_document)
-		y = canvas->height / 2 + 48;
+		y = canvas->height / 2 + 96;
 	pv_canvas_round(canvas, x + 1, y + 2, width, height, 10, DRAW_SHADOW);
 	pv_canvas_round(canvas, x, y, width, height, 10, DRAW_MESSAGE);
-	draw_text(app, kl, x + 16, y + 26, app->message, DRAW_TEXT, DRAW_MESSAGE_TEXT);
+
+	/* Red for what went wrong, the ordinary text's colour for the rest. */
+	color = DRAW_MESSAGE_TEXT;
+	if (app->message_plain)
+		color = DRAW_TITLE;
+	draw_text(app, kl, x + 16, y + 26, app->message, DRAW_TEXT, color);
 }
 
 /*
