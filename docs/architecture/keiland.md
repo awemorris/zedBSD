@@ -2370,12 +2370,22 @@ desktop is not in the screenshot.
 ## Screen recording
 
 **Shift+Super+R**, or the *Screen Recording* row of the panel under the status
-pill, opens a panel that asks what to record: the system's sound (on at
-first), the microphone (off at first) and, on a display whose longer side is
-over 1920, its full resolution. *Start* counts three seconds and records.
-The same key, the bar's recording mark or the status panel's *Stop Recording*
-ends it. Recording needs a hardware H.264 encoder; a machine without one says
-that recording is not available.
+pill, opens a panel that asks what to record: the screen or an area of it, the
+system's sound (on at first), the microphone (off at first) and, for a picture
+whose longer side is over 1920, its full resolution. *Start* counts three
+seconds and records. The same key, the bar's recording mark or the status
+panel's *Stop Recording* ends it. Recording needs a hardware H.264 encoder; a
+machine without one says that recording is not available.
+
+For an *Area* the display that has the bar is darkened except the rectangle
+(first the middle 60% of each side, then the last one of the session). Eight
+marks resize it, a drag inside moves it, a drag outside draws a new one, and
+the arrows move it by two pixels, by ten with Shift; its sides are even and
+at least 128 pixels, and the size the file will have is written under it.
+Nothing under the darkened display hears the pointer, a finger or the pen. The
+area stays darkened for the count; while it is recorded, a red frame two
+pixels outside it, on the sides away from the display's edges, shows what is
+taken, and is not in the file. The range is remembered (`recording.range`).
 
 The file is `~/Videos/recording-YYYYMMDD-HHMMSS.mp4` (`-2` to `-999` for a
 taken name), mode 0600: H.264 pictures (BT.709, limited range), at most 30 a

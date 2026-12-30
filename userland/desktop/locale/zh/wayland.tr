@@ -697,67 +697,71 @@ msg	Power Saving	省电
 msg	Balanced	平衡
 # userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
 msg	Performance	性能
-# userland/desktop/wayland/record-panel.c:480, userland/desktop/wayland/record.c:1138, userland/desktop/wayland/record.c:1286
+# userland/desktop/wayland/record-panel.c:686, userland/desktop/wayland/record.c:1163, userland/desktop/wayland/record.c:1228
 msg	This display cannot be captured.	无法截取此显示器的画面。
-# userland/desktop/wayland/record-panel.c:482, userland/desktop/wayland/record.c:1145, userland/desktop/wayland/record.c:1421
+# userland/desktop/wayland/record-panel.c:688, userland/desktop/wayland/record.c:1170, userland/desktop/wayland/record.c:1485
 msg	Screen recording is not available on this device yet.	此设备暂不支持屏幕录制。
-# userland/desktop/wayland/record-panel.c:490, userland/desktop/wayland/record-panel.c:677
+# userland/desktop/wayland/record-panel.c:696, userland/desktop/wayland/record-panel.c:898
 ctx	record	Start	开始
-# userland/desktop/wayland/record-panel.c:543
+# userland/desktop/wayland/record-panel.c:761
 msg	Full resolution ({1} × {2})	原始分辨率（{1} × {2}）
-# userland/desktop/wayland/record-panel.c:644
-msg	Record the Screen	录制屏幕
-# userland/desktop/wayland/record-panel.c:651
+# userland/desktop/wayland/record-panel.c:862, userland/desktop/wayland/status-panel.c:1178
+msg	Screen Recording	屏幕录制
+# userland/desktop/wayland/record-panel.c:872
 msg	System sound	系统声音
-# userland/desktop/wayland/record-panel.c:653
+# userland/desktop/wayland/record-panel.c:874
 msg	Microphone	麦克风
-# userland/desktop/wayland/record.c:1138, userland/desktop/wayland/record.c:1145, userland/desktop/wayland/record.c:1182
+# userland/desktop/wayland/record-panel.c:1001
+ctx	record	Screen	屏幕
+# userland/desktop/wayland/record-panel.c:1002
+ctx	record	Area	区域
+# userland/desktop/wayland/record.c:1163, userland/desktop/wayland/record.c:1170, userland/desktop/wayland/record.c:1228
 msg	Recording not started	录制未开始
-# userland/desktop/wayland/record.c:1723, userland/desktop/wayland/record.c:1816, userland/desktop/wayland/record.c:2003
+# userland/desktop/wayland/record.c:1787, userland/desktop/wayland/record.c:1880, userland/desktop/wayland/record.c:2067
 msg	The recording stopped.	录制已停止。
-# userland/desktop/wayland/record.c:2004, userland/desktop/wayland/record.c:2092, userland/desktop/wayland/record.c:2120
+# userland/desktop/wayland/record.c:2068, userland/desktop/wayland/record.c:2156, userland/desktop/wayland/record.c:2184
 msg	Recording not saved	录制未保存
-# userland/desktop/wayland/record.c:2091
+# userland/desktop/wayland/record.c:2155
 msg	The file was deleted while it was recorded.	录制期间文件已被删除。
-# userland/desktop/wayland/record.c:2098, userland/desktop/wayland/record.c:2101
+# userland/desktop/wayland/record.c:2162, userland/desktop/wayland/record.c:2165
 msg	The file was moved or renamed while it was recorded.	录制期间文件已被移动或重命名。
-# userland/desktop/wayland/record.c:2099, userland/desktop/wayland/record.c:2155
+# userland/desktop/wayland/record.c:2163, userland/desktop/wayland/record.c:2219
 msg	Recording saved	录制已保存
-# userland/desktop/wayland/record.c:2102, userland/desktop/wayland/record.c:2137
+# userland/desktop/wayland/record.c:2166, userland/desktop/wayland/record.c:2201
 msg	The recording stopped	录制已中断
-# userland/desktop/wayland/record.c:2111, userland/desktop/wayland/record.c:2173
+# userland/desktop/wayland/record.c:2175, userland/desktop/wayland/record.c:2237
 msg	The disk is almost full.	磁盘空间即将用尽。
-# userland/desktop/wayland/record.c:2132
+# userland/desktop/wayland/record.c:2196
 msg	The first {1} was saved.	已保存前 {1}。
-# userland/desktop/wayland/record.c:2148
+# userland/desktop/wayland/record.c:2212
 msg	The sound of this device is missing or incomplete.	本机声音缺失或不完整。
-# userland/desktop/wayland/record.c:2152
+# userland/desktop/wayland/record.c:2216
 msg	The microphone is missing or incomplete.	麦克风声音缺失或不完整。
-# userland/desktop/wayland/record.c:2165
+# userland/desktop/wayland/record.c:2229
 msg	The screen was locked.	屏幕已锁定。
-# userland/desktop/wayland/record.c:2167
+# userland/desktop/wayland/record.c:2231
 msg	The computer went to sleep.	计算机已进入睡眠。
-# userland/desktop/wayland/record.c:2169
+# userland/desktop/wayland/record.c:2233
 msg	The display changed.	显示器已更改。
-# userland/desktop/wayland/record.c:2171
+# userland/desktop/wayland/record.c:2235
 msg	The graphics device was reset.	图形设备已重置。
-# userland/desktop/wayland/record.c:2221
+# userland/desktop/wayland/record.c:2285
 msg	The disk is almost full	磁盘空间即将用尽
-# userland/desktop/wayland/record.c:2221
+# userland/desktop/wayland/record.c:2285
 msg	The recording stops when 300 MB are left.	剩余 300 MB 时将停止录制。
-# userland/desktop/wayland/record.c:2310
+# userland/desktop/wayland/record.c:2374
 msg	The recording is not smooth	录制不流畅
-# userland/desktop/wayland/record.c:2310
+# userland/desktop/wayland/record.c:2374
 msg	This device cannot keep up with the screen.	此设备跟不上屏幕画面。
-# userland/desktop/wayland/record.c:2322
+# userland/desktop/wayland/record.c:2386
 msg	Nothing was recorded.	未录制到任何内容。
-# userland/desktop/wayland/record.c:2325, userland/desktop/wayland/screenshot.c:622
+# userland/desktop/wayland/record.c:2389, userland/desktop/wayland/screenshot.c:622
 msg	The disk is full.	磁盘已满。
-# userland/desktop/wayland/record.c:2327, userland/desktop/wayland/screenshot.c:625
+# userland/desktop/wayland/record.c:2391, userland/desktop/wayland/screenshot.c:625
 msg	The disk is read-only.	磁盘为只读。
-# userland/desktop/wayland/record.c:2329, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
+# userland/desktop/wayland/record.c:2393, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
 msg	There is not enough memory.	内存不足。
-# userland/desktop/wayland/record.c:2331
+# userland/desktop/wayland/record.c:2395
 msg	The file reached the largest size this disk allows.	文件已达到此磁盘允许的最大大小。
 # userland/desktop/wayland/screenshot.c:495
 msg	{1} A copy is in {2}.	{1}副本位于 {2}。
@@ -827,8 +831,6 @@ msg	Notifications	通知
 msg	The microphone is in use	麦克风正在使用中
 # userland/desktop/wayland/status-panel.c:1172
 msg	The sound of this device is being recorded	正在录制本设备的声音
-# userland/desktop/wayland/status-panel.c:1178
-msg	Screen Recording	屏幕录制
 # userland/desktop/wayland/status-panel.c:1182
 msg	Saving the recording…	正在保存录制内容…
 # userland/desktop/wayland/status-panel.c:1185
@@ -849,3 +851,6 @@ msg	No sound output	无音频输出
 msg	Sound Settings...	声音设置...
 # userland/desktop/wayland/volume.c:1700
 msg	Output	输出
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	Record the Screen	录制屏幕
