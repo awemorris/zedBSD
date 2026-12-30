@@ -24,6 +24,12 @@
  * account: the user's name, the address, the password and the two
  * servers, Sign In, and whether the browser may fill in sign-in codes.
  *
+ * The accounts the resident keeps follow those by hand in the first pane,
+ * each with the folders that play a part and the others folded under
+ * "Other Folders"; which side is shown is the view's (online), and the
+ * store gives that side's messages.  Their tools show only for what they
+ * allow, and a body not there yet shows its preview.
+ *
  * ws177-p015: Edit Account shows the same form with the account shown,
  * Save and Remove Account (asked first); a question (a certificate to
  * trust, an account to remove) is asked over the window with libkeiland's
@@ -33,6 +39,8 @@
  */
 
 #include "mailer.h"
+#include "account-read.h"
+#include "userland/desktop/libonline/words.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -92,8 +100,17 @@
 #define ML_ID_DIALOG		26U
 #define ML_ID_REMOVE		27U
 #define ML_ID_ATTACH		28U
+#define ML_ID_PLACE		29U
+#define ML_ID_RETRY		30U
 #define ML_ID_ATTACH_REMOVE	100U
 #define ML_ID_PANE		200U
+
+/* The resident's folders: the rows one account's ids leave room for, and how far each step into a folder is. */
+#define ML_VIEW_PLACE_ROWS	4096U
+#define ML_VIEW_INDENT		12
+
+/* The words when an account of the resident cannot be written to yet. */
+#define ML_VIEW_READ_ONLY_TEXT	"This account can only be read for now."
 
 /* Where the accounts' folders start below the sidebar's top, and how far above its bottom they end (Add Account, Get Mail). */
 #define ML_VIEW_FOLDERS_TOP	104
@@ -158,7 +175,6 @@ static int view_order(const void *a, const void *b);
 static void view_edit(struct ml_view *view);
 static void view_server_text(const struct ml_server *server, char *text, size_t size);
 static void view_setup_clear(struct ml_view *view);
-static size_t view_unread(const struct ml_view *view, int account, enum ml_folder folder);
 static int view_is_unread(const struct ml_view *view, size_t index);
 static int view_contains(const char *text, const char *part);
 static int view_lower(int c);
@@ -168,6 +184,23 @@ static void view_setup(struct ml_view *view, struct kl_ui *ui, const struct kl_s
 static void view_request(struct ml_view *view, unsigned action, long message);
 static const char *view_action_name(unsigned action);
 static int view_newer(const struct ml_message *messages, size_t a, size_t b);
+static int view_no_account(void);
+static const struct ml_shown *view_account(const struct ml_view *view);
+static const struct ml_place *view_place_of(const struct ml_shown *account, const char *stream);
+static const char *view_inbox(const struct ml_shown *account);
+static void view_follow(struct ml_view *view);
+static void view_first_online(struct ml_view *view);
+static void view_to_hand(struct ml_view *view);
+static int view_allowed(const struct ml_view *view, unsigned right);
+static int view_action_allowed(const struct ml_view *view, unsigned action);
+static int view_waiting(const struct ml_view *view);
+static int view_outgoing(const struct ml_view *view);
+static int view_body_there(const struct ml_message *message);
+static int view_matches(const struct ml_message *message, const char *part);
+static void view_open_online(struct ml_view *view, struct ml_message *message, long index);
+static int view_online_places(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, const struct kl_rect *viewport, size_t index, int y, uint64_t now_us);
+static int view_place_row(struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, const struct kl_rect *viewport, uint32_t id_index, int y, unsigned depth, enum kl_icon icon, const char *label, long unread, int current);
+static void view_pending_body(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct ml_message *message, const struct kl_rect *body, int x, int y, int width);
 
 /*
  * Makes the view's state: the first account's inbox, its first message
@@ -188,6 +221,9 @@ ml_view_init(
 	view->setup_address.plain = 1;
 	view->setup_imap.plain = 1;
 	view->setup_smtp.plain = 1;
+
+	/* The store gives the accounts by hand until a folder of the resident is shown. */
+	ml_online_choose("", "");
 
 	/* Initializes the resizable folders and message-list panes. */
 	error = pn_init(&view->panes, view_pane_specs, 2U, ML_VIEW_MAIN_LEAST, ML_ID_PANE);
@@ -328,7 +364,14 @@ ml_view_action(
 	unsigned action,
 	uint64_t now_us)
 {
-	UNUSED_PARAMETER(now_us);
+	int allowed;
+
+	/* What an account of the resident does not allow is only told. */
+	allowed = view_action_allowed(view, action);
+	if (!allowed) {
+		ml_view_notice(view, ML_VIEW_READ_ONLY_TEXT, now_us);
+		return;
+	}
 
 	/* Each action. */
 	switch (action) {
@@ -486,7 +529,7 @@ ml_view_draw(
 	struct kl_rect between;
 	const struct pn_look *look;
 	int normal[2];
-	size_t account_count;
+	int no_account;
 	unsigned shown;
 
 	/* The ground: clear on glass (the desktop shows between the cards), else white. */
@@ -500,6 +543,9 @@ ml_view_draw(
 		kl_canvas_fill(style->canvas, &whole, ML_COLOR_SURFACE);
 	}
 
+	/* The place shown follows the accounts of the resident as they come and go. */
+	view_follow(view);
+
 	/* Decides whether the window is narrow (showing a single pane). */
 	view->narrow = 0;
 	if (width < ML_VIEW_NARROW)
@@ -509,10 +555,10 @@ ml_view_draw(
 	look = view_look(view);
 	normal[0] = ML_VIEW_SIDEBAR;
 	normal[1] = ML_VIEW_LIST;
-	(void)ml_accounts(&account_count);
+	no_account = view_no_account();
 	if (view->narrow) {
 		shown = 0U;
-	} else if (view->adding || account_count == 0U) {
+	} else if (view->adding || no_account) {
 		shown = 1U;
 	} else {
 		shown = 3U;
@@ -680,14 +726,14 @@ view_layout(
 	int height,
 	struct view_layout *layout)
 {
-	size_t account_count;
+	int no_account;
 
 	/* The panes. */
 	view_layout_panes(view, width, height, layout);
 
 	/* The form, when there is no account or one is being added. */
-	(void)ml_accounts(&account_count);
-	if (!view->adding && account_count != 0U)
+	no_account = view_no_account();
+	if (!view->adding && !no_account)
 		return;
 
 	/* One card from the list's left to the message's right, or the whole narrow window. */
@@ -788,6 +834,7 @@ view_sidebar(
 	struct kl_rect row;
 	char count_text[24];
 	size_t account_count;
+	size_t online_count;
 	size_t unread;
 	size_t a;
 	int clicked;
@@ -837,7 +884,7 @@ view_sidebar(
 			row.width = area->width - 16;
 			row.height = 30;
 			current = 0;
-			if ((int)a == view->account && folder == (int)view->folder)
+			if (view->online[0] == '\0' && (int)a == view->account && folder == (int)view->folder)
 				current = 1;
 			y += 32;
 
@@ -847,7 +894,7 @@ view_sidebar(
 			clicked = kl_sidebar_item(ui, style, ML_ID_FOLDER, (uint32_t)(a * ML_FOLDERS + (size_t)folder), &row, view_folder_icons[folder], ml_folder_name((enum ml_folder)folder), current);
 
 			/* The count of unread messages at the right. */
-			unread = view_unread(view, (int)a, (enum ml_folder)folder);
+			unread = ml_store_unread((int)a, (enum ml_folder)folder);
 			if (unread != 0U) {
 				(void)snprintf(count_text, sizeof(count_text), "%zu", unread);
 				width = kl_text_width(style->text, count_text, strlen(count_text), ML_VIEW_TEXT_SMALL, 1);
@@ -856,6 +903,7 @@ view_sidebar(
 
 			/* Clicked: the folder shown, from its top, without a message chosen. */
 			if (clicked) {
+				view_to_hand(view);
 				view->account = (int)a;
 				view->folder = (enum ml_folder)folder;
 				view->selected = -1;
@@ -868,6 +916,11 @@ view_sidebar(
 		/* Space before the next account. */
 		y += 10;
 	}
+
+	/* Then the accounts of the resident. */
+	online_count = ml_online_count();
+	for (a = 0; a < online_count; a++)
+		y = view_online_places(view, ui, style, area, &viewport, a, y, now_us);
 
 	/* Their height for the next frame's scroll, the clip gone, and the bar while they move. */
 	view->sidebar_height = y - top;
@@ -904,6 +957,9 @@ view_list(
 	uint64_t now_us)
 {
 	const struct ml_account_config *accounts;
+	const struct ml_shown *online;
+	const struct ml_place *place;
+	const char *empty;
 	struct kl_rect field;
 	struct kl_rect list;
 	struct kl_rect row;
@@ -916,21 +972,48 @@ view_list(
 	size_t shown;
 	size_t unread;
 	size_t i;
+	int waiting;
+	int room;
 	int left;
 	int chosen;
 
 	/* Back to the folders is not needed: a narrow window keeps the folder; its name and account head the list. */
 	accounts = ml_accounts(&account_count);
 	left = area->x + 18;
-	(void)snprintf(title, sizeof(title), "%s", ml_folder_name(view->folder));
-	(void)kl_text_draw(style->text, style->canvas, left, area->y + 36, title, strlen(title), ML_VIEW_TEXT_TITLE, 1, style->theme->text);
+	online = view_account(view);
+	place = view_place_of(online, view->stream);
+	waiting = view_waiting(view);
+	if (view->online[0] == '\0') {
+		(void)snprintf(title, sizeof(title), "%s", ml_folder_name(view->folder));
+		(void)kl_text_draw(style->text, style->canvas, left, area->y + 36, title, strlen(title), ML_VIEW_TEXT_TITLE, 1, style->theme->text);
+	} else {
+		(void)snprintf(title, sizeof(title), "%s", "Mail");
+		if (place != NULL)
+			(void)snprintf(title, sizeof(title), "%s", place->name);
 
-	/* The counts beside the account. */
+		/* A folder's name may be long: cut before New Message in a narrow window. */
+		room = area->width - 36;
+		if (view->narrow)
+			room -= 130;
+		(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 36, title, ML_VIEW_TEXT_TITLE, 1, room, style->theme->text);
+	}
+
+	/* The counts beside the account; only the account while the folder's mail is on its way. */
 	shown = view_shown(view);
-	unread = view_unread(view, view->account, view->folder);
 	counts[0] = '\0';
-	if ((size_t)view->account < account_count)
+	if (view->online[0] == '\0' && (size_t)view->account < account_count) {
+		unread = ml_store_unread(view->account, view->folder);
 		(void)snprintf(counts, sizeof(counts), "%s \xc2\xb7 %zu messages, %zu unread", accounts[view->account].name, shown, unread);
+	} else if (online != NULL && waiting) {
+		(void)snprintf(counts, sizeof(counts), "%s", online->name);
+	} else if (online != NULL) {
+		unread = 0;
+		if (place != NULL && place->unread > 0)
+			unread = (size_t)place->unread;
+		(void)snprintf(counts, sizeof(counts), "%s \xc2\xb7 %zu messages, %zu unread", online->name, shown, unread);
+	}
+
+	/* Under the folder's name. */
 	(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 56, counts, ML_VIEW_TEXT_SMALL, 0, area->width - 36, style->theme->text_secondary);
 
 	/* In a narrow window, New Message at the right of the title. */
@@ -996,8 +1079,11 @@ view_list(
 	kl_canvas_clip_pop(style->canvas);
 	(void)kl_scroll_draw_bars(&view->list_scroll, style->canvas, &list, style->theme, now_us);
 	if (shown == 0U) {
-		left = kl_text_width(style->text, "No messages", strlen("No messages"), ML_VIEW_TEXT_BODY, 0);
-		(void)kl_text_draw(style->text, style->canvas, area->x + (area->width - left) / 2, list.y + 48, "No messages", strlen("No messages"), ML_VIEW_TEXT_BODY, 0, style->theme->text_faint);
+		empty = "No messages";
+		if (waiting)
+			empty = "Getting mail...";
+		left = kl_text_width(style->text, empty, strlen(empty), ML_VIEW_TEXT_BODY, 0);
+		(void)kl_text_draw(style->text, style->canvas, area->x + (area->width - left) / 2, list.y + 48, empty, strlen(empty), ML_VIEW_TEXT_BODY, 0, style->theme->text_faint);
 	}
 }
 
@@ -1015,9 +1101,13 @@ view_row(
 {
 	const struct ml_message *messages;
 	const struct ml_message *message;
+	const char *sender;
+	const char *words;
+	char receivers[ML_TEXT_MAX];
 	char line[160];
 	size_t count;
 	size_t i;
+	int outgoing;
 	int unread;
 	int date_width;
 	int left;
@@ -1035,11 +1125,19 @@ view_row(
 	if (unread)
 		kl_canvas_circle(style->canvas, (float)row->x + 10.0f, (float)row->y + 20.0f, 4.0f, style->theme->accent);
 
+	/* In the resident's Sent and Drafts, to whom it went stands where the sender does. */
+	sender = message->from_name;
+	outgoing = view_outgoing(view);
+	if (outgoing) {
+		(void)snprintf(receivers, sizeof(receivers), "To: %s", message->to);
+		sender = receivers;
+	}
+
 	/* The date at the right, the sender (bold while unread) before it. */
 	left = row->x + 22;
 	date_width = kl_text_width(style->text, message->date_short, strlen(message->date_short), ML_VIEW_TEXT_SMALL, 0);
 	(void)kl_text_draw(style->text, style->canvas, row->x + row->width - 10 - date_width, row->y + 24, message->date_short, strlen(message->date_short), ML_VIEW_TEXT_SMALL, 0, style->theme->text_secondary);
-	(void)kl_text_draw_fit(style->text, style->canvas, left, row->y + 24, message->from_name, ML_VIEW_TEXT_NAME, unread, row->width - 40 - date_width, style->theme->text);
+	(void)kl_text_draw_fit(style->text, style->canvas, left, row->y + 24, sender, ML_VIEW_TEXT_NAME, unread, row->width - 40 - date_width, style->theme->text);
 
 	/* The subject. */
 	(void)kl_text_draw_fit(style->text, style->canvas, left, row->y + 44, message->subject, ML_VIEW_TEXT_SMALL + 1U, unread, row->width - 56, style->theme->text);
@@ -1048,8 +1146,11 @@ view_row(
 	if ((message->flags & ML_ATTACHMENT) != 0U)
 		view_clip(style->canvas, (float)(row->x + row->width - 24), (float)row->y + 33.0f, 14.0f, style->theme->text_secondary);
 
-	/* A line of the words, the line breaks as spaces. */
-	(void)snprintf(line, sizeof(line), "%s", message->body);
+	/* A line of the words (the preview, where there is one), the line breaks as spaces. */
+	words = message->body;
+	if (message->preview != NULL)
+		words = message->preview;
+	(void)snprintf(line, sizeof(line), "%s", words);
 	for (i = 0; line[i] != '\0'; i++) {
 		/* A line break. */
 		if (line[i] == '\n')
@@ -1075,6 +1176,7 @@ view_reader(
 {
 	const struct ml_message *messages;
 	const struct ml_message *message;
+	const char *words;
 	struct kl_rect button;
 	struct kl_rect body;
 	char line[160];
@@ -1085,6 +1187,10 @@ view_reader(
 	size_t count;
 	double prev_y;
 	double next_y;
+	int can_send;
+	int can_change;
+	int there;
+	int code;
 	int clicked;
 	int content;
 	int x;
@@ -1117,8 +1223,9 @@ view_reader(
 		x = area->x + 50;
 	}
 
-	/* Reply, Reply All and Forward, left to right. */
-	for (i = 0; i < 3; i++) {
+	/* Reply, Reply All and Forward, left to right, when the account may send. */
+	can_send = view_allowed(view, ML_ALLOW_SEND);
+	for (i = 0; can_send && i < 3; i++) {
 		/* One tool. */
 		button.x = x;
 		button.y = area->y + 12;
@@ -1130,8 +1237,9 @@ view_reader(
 		x += button.width + 8;
 	}
 
-	/* Archive and Delete, as icons. */
-	for (i = 0; i < 2; i++) {
+	/* Archive and Delete, as icons, when the account's messages may be changed. */
+	can_change = view_allowed(view, ML_ALLOW_CHANGE);
+	for (i = 0; can_change && i < 2; i++) {
 		/* One of them. */
 		button.width = 36;
 		button.height = 32;
@@ -1165,8 +1273,15 @@ view_reader(
 	body.y = area->y + ML_VIEW_BAR;
 	body.width = area->width;
 	body.height = area->height - ML_VIEW_BAR;
-	content = 128 + view_words(style, message->body, 0, 0, area->width - 2 * ML_VIEW_PAD, ML_VIEW_TEXT_BODY, style->theme->text, 0) + 120;
-	if (message->code != NULL)
+	there = view_body_there(message);
+	words = message->body;
+	if (!there && message->preview != NULL)
+		words = message->preview;
+	code = 0;
+	if (there && message->code != NULL)
+		code = 1;
+	content = 128 + view_words(style, words, 0, 0, area->width - 2 * ML_VIEW_PAD, ML_VIEW_TEXT_BODY, style->theme->text, 0) + 120;
+	if (code)
 		content += 76;
 	prev_y = view->reader_scroll.y;
 	kl_scroll_set_size(&view->reader_scroll, (double)body.width, (double)content, (double)body.width, (double)body.height);
@@ -1202,7 +1317,7 @@ view_reader(
 	y += 116;
 
 	/* A sign-in code, standing out with what it is for. */
-	if (message->code != NULL) {
+	if (code) {
 		kl_canvas_round(style->canvas, (float)x, (float)y - 22.0f, (float)(area->width - 2 * ML_VIEW_PAD), 60.0f, 12.0f, ML_COLOR_CODE);
 		(void)kl_text_draw(style->text, style->canvas, x + 16, y + 17, message->code, strlen(message->code), 24U, 1, style->theme->accent);
 		(void)kl_text_draw_fit(style->text, style->canvas, x + 140, y + 4, "Sign-in code found in this message", ML_VIEW_TEXT_SMALL, 1, area->width - 2 * ML_VIEW_PAD - 156, style->theme->text);
@@ -1213,11 +1328,13 @@ view_reader(
 		y += 76;
 	}
 
-	/* The words. */
-	y += view_words(style, message->body, x, y, area->width - 2 * ML_VIEW_PAD, ML_VIEW_TEXT_BODY, style->theme->text, 1);
+	/* The words, or the preview while the body is not there. */
+	y += view_words(style, words, x, y, area->width - 2 * ML_VIEW_PAD, ML_VIEW_TEXT_BODY, style->theme->text, 1);
+	if (!there)
+		view_pending_body(view, ui, style, message, &body, x, y, area->width - 2 * ML_VIEW_PAD);
 
 	/* The file it carries, on a card. */
-	if (message->file_name != NULL) {
+	if (there && message->file_name != NULL) {
 		y += 16;
 		kl_canvas_round(style->canvas, (float)x, (float)y, 280.0f, 60.0f, 14.0f, KL_RGBA(0x8a96aa, 26));
 		kl_icon_file(style->canvas, style->text, (float)x + 10.0f, (float)y + 8.0f, 44.0f, style->theme->accent, NULL);
@@ -1526,6 +1643,7 @@ view_shown(
 	size_t count;
 	size_t found;
 	size_t i;
+	int online;
 	int held;
 
 	/* Room for every message of the store. */
@@ -1540,31 +1658,24 @@ view_shown(
 
 	/* Each message of the folder, while there is room. */
 	found = 0;
+	online = 0;
+	if (view->online[0] != '\0')
+		online = 1;
 	for (i = 0; i < count && found < view->shown_capacity; i++) {
-		/* Another account's or folder's. */
-		if (messages[i].account != view->account || messages[i].folder != view->folder)
+		/* Another account's or folder's (those of the resident are of the folder shown already). */
+		if (!online && (messages[i].account != view->account || messages[i].folder != view->folder))
 			continue;
 
-		/* The search's words in the sender. */
-		held = view_contains(messages[i].from_name, view->search.text);
-
-		/* Else in the subject. */
-		if (!held)
-			held = view_contains(messages[i].subject, view->search.text);
-
-		/* Else in the words. */
-		if (!held)
-			held = view_contains(messages[i].body, view->search.text);
-
-		/* Let through. */
+		/* Let through when the search's words are in it. */
+		held = view_matches(&messages[i], view->search.text);
 		if (held) {
 			view->shown[found] = i;
 			found++;
 		}
 	}
 
-	/* The newest first. */
-	if (found > 1U) {
+	/* The newest first (those of the resident come so). */
+	if (!online && found > 1U) {
 		view_sort_messages = messages;
 		qsort(view->shown, found, sizeof(view->shown[0]), view_order);
 		view_sort_messages = NULL;
@@ -1599,39 +1710,6 @@ view_order(
 
 	/* The second is newer. */
 	return 1;
-}
-
-/*
- * Reports how many messages of an account's folder are unread.
- */
-static size_t
-view_unread(
-	const struct ml_view *view,
-	int account,
-	enum ml_folder folder)
-{
-	const struct ml_message *messages;
-	size_t count;
-	size_t found;
-	size_t i;
-	int unread;
-
-	/* Each message of the folder, unread. */
-	messages = ml_messages(&count);
-	found = 0;
-	for (i = 0; i < count; i++) {
-		/* One of the folder's. */
-		if (messages[i].account != account || messages[i].folder != folder)
-			continue;
-
-		/* Counted when unread. */
-		unread = view_is_unread(view, i);
-		if (unread)
-			found++;
-	}
-
-	/* The count. */
-	return found;
 }
 
 /*
@@ -1733,6 +1811,12 @@ view_open(
 	view->adding = 0;
 	kl_scroll_move_to(&view->reader_scroll, 0.0, 0.0, 0, 0U);
 	ml_log("OPEN message=%ld", index);
+
+	/* One of the resident's: marked and its body asked for as the account allows. */
+	if (message->key != NULL) {
+		view_open_online(view, message, index);
+		return;
+	}
 
 	/* Read: the mark taken off, and the server told. */
 	if ((message->flags & ML_UNREAD) != 0U) {
@@ -1876,7 +1960,7 @@ view_setup(
 	struct kl_field *fields[5];
 	struct kl_rect field;
 	struct kl_rect button;
-	size_t account_count;
+	int no_account;
 	const char *title;
 	const char *done;
 	int clicked;
@@ -1929,8 +2013,8 @@ view_setup(
 	clicked = kl_button(ui, style, ML_ID_SIGN_IN, &button, done, KL_BUTTON_PRIMARY);
 	if (clicked)
 		ml_view_action(view, ML_ACTION_SIGN_IN, now_us);
-	(void)ml_accounts(&account_count);
-	if (account_count != 0U) {
+	no_account = view_no_account();
+	if (!no_account) {
 		button.x -= button.width + 8;
 		clicked = kl_button(ui, style, ML_ID_SETUP_CANCEL, &button, "Cancel", 0U);
 		if (clicked)
@@ -2109,6 +2193,10 @@ view_edit(
 	char server[ML_TEXT_MAX + 16U];
 	size_t count;
 
+	/* An account of the resident is changed in Settings, not here. */
+	if (view->online[0] != '\0')
+		return;
+
 	/* An account to edit. */
 	accounts = ml_accounts(&count);
 	if (view->account < 0 || (size_t)view->account >= count)
@@ -2156,4 +2244,562 @@ view_setup_clear(
 	kl_field_set(&view->setup_password, "");
 	kl_field_set(&view->setup_imap, "");
 	kl_field_set(&view->setup_smtp, "");
+}
+
+/* Tells whether there is no account at all, by hand or of the resident. */
+static int
+view_no_account(void)
+{
+	size_t hand_count;
+	size_t online_count;
+
+	/* Either kind. */
+	(void)ml_accounts(&hand_count);
+	online_count = ml_online_count();
+	if (hand_count == 0U && online_count == 0U)
+		return 1;
+
+	/* There is one. */
+	return 0;
+}
+
+/* Gives the account of the resident that is shown; NULL on the side by hand or when it is gone. */
+static const struct ml_shown *
+view_account(
+	const struct ml_view *view)
+{
+	const struct ml_shown *account;
+	size_t count;
+	size_t index;
+	int differs;
+
+	/* The side by hand. */
+	if (view->online[0] == '\0')
+		return NULL;
+
+	/* The account of the id shown. */
+	count = ml_online_count();
+	for (index = 0; index < count; index++) {
+		account = ml_online(index);
+		differs = strcmp(account->id, view->online);
+		if (differs == 0)
+			return account;
+	}
+
+	/* Gone. */
+	return NULL;
+}
+
+/* Gives an account's folder of a stream; NULL when it has none. */
+static const struct ml_place *
+view_place_of(
+	const struct ml_shown *account,
+	const char *stream)
+{
+	size_t index;
+	int differs;
+
+	/* No account. */
+	if (account == NULL)
+		return NULL;
+
+	/* Each folder. */
+	for (index = 0; index < account->place_count; index++) {
+		differs = strcmp(account->places[index].stream, stream);
+		if (differs == 0)
+			return &account->places[index];
+	}
+
+	/* Not one of them. */
+	return NULL;
+}
+
+/* Gives the stream of an account's inbox; "" while it has none. */
+static const char *
+view_inbox(
+	const struct ml_shown *account)
+{
+	size_t index;
+
+	/* The folder that plays the inbox. */
+	for (index = 0; index < account->place_count; index++) {
+		if (account->places[index].role == MB_ROLE_INBOX)
+			return account->places[index].stream;
+	}
+
+	/* None yet. */
+	return "";
+}
+
+/*
+ * Keeps the place shown right as the accounts of the resident come and go:
+ * a gone account gives way to the first inbox, a folder that came after its
+ * account or one that went is replaced by the inbox.
+ */
+static void
+view_follow(
+	struct ml_view *view)
+{
+	const struct ml_shown *account;
+	const struct ml_place *place;
+	const char *inbox;
+	size_t hand_count;
+	size_t online_count;
+	int differs;
+
+	/* How many of each kind there are. */
+	(void)ml_accounts(&hand_count);
+	online_count = ml_online_count();
+
+	/* By hand with no account there: the resident's first. */
+	if (view->online[0] == '\0') {
+		if (hand_count == 0U && online_count != 0U)
+			view_first_online(view);
+		return;
+	}
+
+	/* The account shown is there: its inbox when the folder shown is not one of its. */
+	account = view_account(view);
+	if (account != NULL) {
+		place = view_place_of(account, view->stream);
+		if (place != NULL)
+			return;
+		inbox = view_inbox(account);
+		differs = strcmp(inbox, view->stream);
+		if (differs != 0 && inbox[0] != '\0')
+			ml_view_place(view, account->id, inbox);
+		return;
+	}
+
+	/* Gone: the first account's inbox by hand, else the resident's first. */
+	if (hand_count == 0U && online_count != 0U) {
+		view_first_online(view);
+		return;
+	}
+
+	/* The inbox by hand, from its top. */
+	view_to_hand(view);
+	view->account = 0;
+	view->folder = ML_INBOX;
+	view->selected = -1;
+	kl_scroll_move_to(&view->list_scroll, 0.0, 0.0, 0, 0U);
+}
+
+/* Shows the inbox of the first account of the resident. */
+static void
+view_first_online(
+	struct ml_view *view)
+{
+	const struct ml_shown *account;
+	const char *inbox;
+
+	/* The first account and its inbox. */
+	account = ml_online(0U);
+	inbox = view_inbox(account);
+	ml_view_place(view, account->id, inbox);
+}
+
+/* Goes back to the side of the accounts by hand. */
+static void
+view_to_hand(
+	struct ml_view *view)
+{
+	/* No account of the resident, and the store's own side. */
+	view->online[0] = '\0';
+	view->stream[0] = '\0';
+	ml_online_choose("", "");
+}
+
+/*
+ * Shows a folder of an account of the resident: from its top, nothing
+ * chosen, and the window told so that its mail is read.
+ */
+void
+ml_view_place(
+	struct ml_view *view,
+	const char *id,
+	const char *stream)
+{
+	const struct ml_shown *account;
+	const struct ml_place *place;
+	unsigned role;
+
+	/* The place, and the store's side. */
+	(void)snprintf(view->online, sizeof(view->online), "%s", id);
+	(void)snprintf(view->stream, sizeof(view->stream), "%s", stream);
+	ml_online_choose(view->online, view->stream);
+
+	/* From its top, with no message chosen or being written. */
+	view->selected = -1;
+	view->composing = 0;
+	kl_scroll_move_to(&view->list_scroll, 0.0, 0.0, 0, 0U);
+	view_request(view, ML_ACTION_PLACE, -1);
+
+	/* Only the part it plays is told (no names). */
+	role = 0U;
+	account = view_account(view);
+	place = view_place_of(account, view->stream);
+	if (place != NULL)
+		role = place->role;
+	ml_log("PLACE role=%u", role);
+}
+
+/* Tells whether the account shown allows a right (ML_ALLOW_*); those by hand allow every one. */
+static int
+view_allowed(
+	const struct ml_view *view,
+	unsigned right)
+{
+	const struct ml_shown *account;
+
+	/* By hand. */
+	if (view->online[0] == '\0')
+		return 1;
+
+	/* The resident's account says. */
+	account = view_account(view);
+	if (account != NULL && (account->allowed & right) != 0U)
+		return 1;
+
+	/* Not this one. */
+	return 0;
+}
+
+/* Tells whether an action may be done on the account shown. */
+static int
+view_action_allowed(
+	const struct ml_view *view,
+	unsigned action)
+{
+	int allowed;
+
+	/* Writing needs the right to send, moving the right to change. */
+	allowed = 1;
+	switch (action) {
+	case ML_ACTION_NEW:
+	case ML_ACTION_REPLY:
+	case ML_ACTION_REPLY_ALL:
+	case ML_ACTION_FORWARD:
+		allowed = view_allowed(view, ML_ALLOW_SEND);
+		break;
+	case ML_ACTION_ARCHIVE:
+	case ML_ACTION_DELETE:
+		allowed = view_allowed(view, ML_ALLOW_CHANGE);
+		break;
+	default:
+		break;
+	}
+
+	/* What was found. */
+	return allowed;
+}
+
+/* Tells whether the folder shown of the resident is still on its way. */
+static int
+view_waiting(
+	const struct ml_view *view)
+{
+	const struct ml_shown *account;
+	int differs;
+
+	/* By hand nothing is waited for here. */
+	if (view->online[0] == '\0')
+		return 0;
+
+	/* No account, or no folder yet. */
+	account = view_account(view);
+	if (account == NULL || view->stream[0] == '\0')
+		return 1;
+
+	/* The messages given are of another folder. */
+	differs = strcmp(account->stream, view->stream);
+	if (differs != 0)
+		return 1;
+
+	/* They are there. */
+	return 0;
+}
+
+/* Tells whether the folder shown of the resident holds what the user sent or wrote. */
+static int
+view_outgoing(
+	const struct ml_view *view)
+{
+	const struct ml_shown *account;
+	const struct ml_place *place;
+
+	/* The folder of the resident. */
+	account = view_account(view);
+	place = view_place_of(account, view->stream);
+	if (place == NULL)
+		return 0;
+
+	/* Sent or Drafts. */
+	if (place->role == MB_ROLE_SENT || place->role == MB_ROLE_DRAFTS)
+		return 1;
+	return 0;
+}
+
+/* Tells whether a message's words are there to show (those by hand always are). */
+static int
+view_body_there(
+	const struct ml_message *message)
+{
+	/* By hand. */
+	if (message->key == NULL)
+		return 1;
+
+	/* The resident's: the body, or its words alone. */
+	if (message->body_state == MB_BODY_THERE || message->body_state == MB_BODY_TEXT)
+		return 1;
+	return 0;
+}
+
+/*
+ * Tells whether the search's words are in a message: in its sender or
+ * subject, then for one by hand in its words, for one of the resident in
+ * its preview, its sender's address or its receivers.
+ */
+static int
+view_matches(
+	const struct ml_message *message,
+	const char *part)
+{
+	int held;
+
+	/* The sender and the subject. */
+	held = view_contains(message->from_name, part);
+	if (!held)
+		held = view_contains(message->subject, part);
+	if (held)
+		return 1;
+
+	/* By hand: the words. */
+	if (message->key == NULL) {
+		held = view_contains(message->body, part);
+		return held;
+	}
+
+	/* The resident's: the preview, the address and the receivers. */
+	held = view_contains(message->preview, part);
+	if (!held)
+		held = view_contains(message->from_address, part);
+	if (!held)
+		held = view_contains(message->to, part);
+	return held;
+}
+
+/* Opens a message of the resident: marked read when that may be done, its body asked for when not there. */
+static void
+view_open_online(
+	struct ml_view *view,
+	struct ml_message *message,
+	long index)
+{
+	int can_change;
+
+	/* Read only where it can be told to the service. */
+	can_change = view_allowed(view, ML_ALLOW_CHANGE);
+	if (can_change && (message->flags & ML_UNREAD) != 0U) {
+		message->flags &= ~ML_UNREAD;
+		view_request(view, ML_ACTION_SEEN, index);
+	}
+
+	/* The body, when only the preview or the words are there. */
+	if (message->body_state == MB_BODY_NOT_ASKED || message->body_state == MB_BODY_TEXT)
+		view_request(view, ML_ACTION_BODY, index);
+}
+
+/*
+ * Draws one account of the resident in the folders' pane: its name and
+ * address, the folders that play a part, and the others folded under
+ * "Other Folders".  Reports where the next account starts.
+ */
+static int
+view_online_places(
+	struct ml_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	const struct kl_rect *viewport,
+	size_t index,
+	int y,
+	uint64_t now_us)
+{
+	const struct ml_shown *account;
+	const struct ml_place *place;
+	enum kl_icon icon;
+	uint64_t fold;
+	long unread;
+	size_t others;
+	size_t at;
+	int current;
+	int clicked;
+	int shown;
+	int differs;
+
+	/* The account's name, and its address under it. */
+	account = ml_online(index);
+	y = kl_sidebar_section(style, area->x + 8, y, area->width - 16, account->name);
+	(void)kl_text_draw_fit(style->text, style->canvas, area->x + 16, y + 4, account->address, 11U, 0, area->width - 32, style->theme->text_faint);
+	y += 14;
+
+	/* Where the folders of no part start, and how many of them are unread. */
+	others = 0;
+	while (others < account->place_count && account->places[others].role != MB_ROLE_NONE)
+		others++;
+	unread = 0;
+	for (at = others; at < account->place_count; at++) {
+		if (account->places[at].unread > 0)
+			unread += account->places[at].unread;
+	}
+
+	/* The accounts' bit of the fold (at most 64 accounts). */
+	fold = (uint64_t)1 << (index % ML_ONLINE_MAX);
+	shown = 0;
+	if ((view->unfolded & fold) != 0U)
+		shown = 1;
+
+	/* Each folder, the fold's row standing before those of no part. */
+	for (at = 0; at < account->place_count; at++) {
+		if (at == others) {
+			clicked = view_place_row(ui, style, area, viewport, (uint32_t)(index * ML_VIEW_PLACE_ROWS + account->place_count), y, 0U, KL_ICON_DISCLOSURE, "Other Folders", unread, 0);
+			y += 32;
+			if (clicked) {
+				view->unfolded ^= fold;
+				ml_log("FOLD account=%zu", index);
+			}
+
+			/* Folded: the rest do not show. */
+			if (!shown)
+				break;
+		}
+
+		/* The icon of the folder's part. */
+		place = &account->places[at];
+		icon = KL_ICON_FOLDER_LINE;
+		if (place->role >= MB_ROLE_INBOX && place->role <= MB_ROLE_TRASH)
+			icon = view_folder_icons[place->role - MB_ROLE_INBOX];
+
+		/* The row, lit when it is the folder shown. */
+		current = 0;
+		differs = strcmp(view->online, account->id);
+		if (differs == 0)
+			differs = strcmp(view->stream, place->stream);
+		if (differs == 0)
+			current = 1;
+		clicked = view_place_row(ui, style, area, viewport, (uint32_t)(index * ML_VIEW_PLACE_ROWS + at), y, place->depth, icon, place->name, place->unread, current);
+		y += 32;
+
+		/* Clicked: the folder shown. */
+		if (clicked) {
+			ml_view_place(view, account->id, place->stream);
+			kl_scroll_move_to(&view->list_scroll, 0.0, 0.0, 0, now_us);
+		}
+	}
+
+	/* Space before the next account. */
+	return y + 10;
+}
+
+/* Draws one folder's row of the resident with its unread count; 1 when it was clicked. */
+static int
+view_place_row(
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *area,
+	const struct kl_rect *viewport,
+	uint32_t id_index,
+	int y,
+	unsigned depth,
+	enum kl_icon icon,
+	const char *label,
+	long unread,
+	int current)
+{
+	struct kl_rect row;
+	char count_text[24];
+	char cut[ML_TEXT_MAX];
+	int count_width;
+	int room;
+	int clicked;
+
+	/* Further in for each folder it is in. */
+	row.x = area->x + 8 + (int)depth * ML_VIEW_INDENT;
+	row.y = y;
+	row.width = area->width - 16 - (int)depth * ML_VIEW_INDENT;
+	row.height = 30;
+
+	/* A row not wholly in the viewport is neither drawn nor pressed. */
+	if (row.y < viewport->y || row.y + row.height > viewport->y + viewport->height)
+		return 0;
+
+	/* The count of unread messages, and the room it leaves the name. */
+	count_text[0] = '\0';
+	count_width = 0;
+	room = row.width - 44;
+	if (unread > 0) {
+		(void)snprintf(count_text, sizeof(count_text), "%ld", unread);
+		count_width = kl_text_width(style->text, count_text, strlen(count_text), ML_VIEW_TEXT_SMALL, 1);
+		room -= count_width + 6;
+	}
+
+	/* The name cut to it. */
+	(void)kl_text_fit(style->text, label, ML_VIEW_TEXT_NAME, current, room, cut, sizeof(cut));
+	clicked = kl_sidebar_item(ui, style, ML_ID_PLACE, id_index, &row, icon, cut, current);
+
+	/* The count at the right. */
+	if (count_text[0] != '\0')
+		(void)kl_text_draw(style->text, style->canvas, row.x + row.width - 10 - count_width, row.y + 20, count_text, strlen(count_text), ML_VIEW_TEXT_SMALL, 1, style->theme->accent);
+
+	/* Succeeded: whether it was pressed. */
+	return clicked;
+}
+
+/*
+ * Draws what stands under the preview of a body not there yet: that it is
+ * being got, or why it could not be, with a button that asks again.
+ */
+static void
+view_pending_body(
+	struct ml_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct ml_message *message,
+	const struct kl_rect *body,
+	int x,
+	int y,
+	int width)
+{
+	const struct ol_word *word;
+	const char *reason;
+	struct kl_ui *input;
+	struct kl_rect button;
+	int clicked;
+
+	/* A line under the preview. */
+	y += 24;
+	if (message->body_state != MB_BODY_FAILED) {
+		(void)kl_text_draw_fit(style->text, style->canvas, x, y, "Getting the message...", ML_VIEW_TEXT_BODY, 0, width, style->theme->text_secondary);
+		return;
+	}
+
+	/* Why it could not be got. */
+	reason = "";
+	if (message->body_reason != NULL)
+		reason = message->body_reason;
+	word = ol_word_find(reason);
+	(void)kl_text_draw_fit(style->text, style->canvas, x, y, word->reason, ML_VIEW_TEXT_BODY, 0, width, style->theme->text_secondary);
+
+	/* Try Again, pressed only while it is wholly in view. */
+	button.x = x;
+	button.y = y + 14;
+	button.width = kl_button_width(style, "Try Again");
+	button.height = 32;
+	input = ui;
+	if (button.y < body->y || button.y + button.height > body->y + body->height)
+		input = NULL;
+	clicked = kl_button(input, style, ML_ID_RETRY, &button, "Try Again", 0U);
+	if (clicked)
+		view_request(view, ML_ACTION_BODY, view->selected);
 }
