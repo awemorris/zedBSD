@@ -54,6 +54,8 @@
 struct output {
 	int real;			/* its clock is the system's, else clock_ns */
 	int running;
+	int deaf;			/* it takes what it is given but reports none of it heard */
+	int stuck;			/* it takes nothing */
 	uint64_t last_ns;
 	uint64_t consumed;		/* since the stream was opened */
 	uint64_t written;		/* since the stream was opened */
@@ -117,6 +119,8 @@ static void check_hold(void);
 static void check_rest(void);
 static void check_rates(void);
 static void check_samples(void);
+static void check_blocked(void);
+static int follows_sine(const struct output *output, double frequency, size_t *frames, size_t *gaps);
 static void check_ended(void);
 static void check_close(void);
 static void check_thread(void);
@@ -154,6 +158,7 @@ main(
 	check_rest();
 	check_rates();
 	check_samples();
+	check_blocked();
 	check_ended();
 	check_close();
 	check_thread();
@@ -308,6 +313,8 @@ output_write(
 	(void)stream;
 	output = context;
 	output_advance(output);
+	if (output->stuck)
+		return 0;
 	room = RECORD_FRAMES - output->count;
 	kept = count;
 	if (kept > room)
@@ -332,6 +339,8 @@ output_heard(
 	output_advance(output);
 	if (time_ns != NULL)
 		*time_ns = 0;
+	if (output->deaf)
+		return 0;
 	return output->consumed;
 }
 
@@ -995,6 +1004,61 @@ check_samples(
 		webaudio_node_release(nodes[n]);
 		webaudio_node_release(gains[n]);
 	}
+	fixture_close(&fixture);
+}
+
+/*
+ * A device that reports nothing heard fills the source's ring, and one that
+ * takes nothing stops the mixer's taking: the time stands still and nothing
+ * is lost once it goes on.
+ */
+static void
+check_blocked(
+	void)
+{
+	struct fixture fixture;
+	struct webaudio_node *node;
+	double full;
+	size_t frames;
+	size_t gaps;
+	int follows;
+
+	fixture_open(&fixture, RATE, 0, 0);
+	fixture.output.deaf = 1;
+	node = oscillator(fixture.context, 440.0, 0.0);
+	webaudio_live_run(fixture.live, 1);
+	/*
+	 * The ring is full after about 0.45 s.  The mixer stops the output's stream
+	 * 1 s after it took the last frame, so the device hears again before that.
+	 */
+	fixture_run(&fixture, 700, 1);
+	full = (double)webaudio_graph_frame(fixture.context->graph) / RATE;
+	fixture_run(&fixture, 300, 1);
+	printf("  a deaf device: computed %.4f, then %.4f\n", full, (double)webaudio_graph_frame(fixture.context->graph) / RATE);
+	check(full > 0.45 && full < 0.55 && (double)webaudio_graph_frame(fixture.context->graph) / RATE == full, "blocked: a full ring stops the computing");
+	fixture.output.deaf = 0;
+	fixture_run(&fixture, 500, 1);
+	check((double)webaudio_graph_frame(fixture.context->graph) / RATE > full + 0.3, "blocked: it goes on once heard");
+	follows = follows_sine(&fixture.output, 440.0, &frames, &gaps);
+	check(follows && frames > 40000, "blocked: nothing computed was lost");
+	webaudio_node_release(node);
+	fixture_close(&fixture);
+
+	fixture_open(&fixture, RATE, 0, 0);
+	node = oscillator(fixture.context, 440.0, 0.0);
+	webaudio_live_run(fixture.live, 1);
+	fixture_run(&fixture, 500, 1);
+	fixture.output.stuck = 1;
+	fixture_run(&fixture, 200, 1);
+	full = (double)webaudio_graph_frame(fixture.context->graph) / RATE;
+	fixture_run(&fixture, 500, 1);
+	check((double)webaudio_graph_frame(fixture.context->graph) / RATE == full, "blocked: a device that takes nothing stops the computing");
+	fixture.output.stuck = 0;
+	fixture_run(&fixture, 500, 1);
+	check((double)webaudio_graph_frame(fixture.context->graph) / RATE > full + 0.3, "blocked: it goes on once taken");
+	follows = follows_sine(&fixture.output, 440.0, &frames, &gaps);
+	check(follows && frames > 40000, "blocked: nothing computed was lost after that");
+	webaudio_node_release(node);
 	fixture_close(&fixture);
 }
 
