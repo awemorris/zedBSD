@@ -53,8 +53,18 @@ struct terminal_connection;
 #define TERMINAL_MAX_COLUMNS	240U
 #define TERMINAL_MAX_ROWS	100U
 
-/* How many lines that scrolled off the top of the screen the terminal keeps to scroll back to. */
+/*
+ * The scrollback holds this many lines that scrolled off the top of the
+ * screen at the greatest width, more on a narrower grid (its cells are
+ * packed at the grid's width), and at most TERMINAL_HISTORY_ROWS.
+ */
 #define TERMINAL_HISTORY	1000U
+#define TERMINAL_HISTORY_ROWS	8000U
+
+/* How a row goes on in the next one (terminal_screen_line_wrap). */
+#define TERMINAL_WRAP_NONE	0	/* it does not: a line break, or nothing, follows */
+#define TERMINAL_WRAP_FULL	1	/* its last cell was written and the text went on */
+#define TERMINAL_WRAP_SHORT	2	/* a wide character did not fit in its last cell, which is no text */
 
 /* How many numeric parameters one control sequence keeps. */
 #define TERMINAL_PARAMETERS	16
@@ -295,6 +305,18 @@ struct terminal_cell {
 	uint16_t marks;
 };
 
+/*
+ * A cell the caller follows through a change of the grid's size: the
+ * column and the line, numbered as the screen's lines are.
+ */
+struct terminal_place {
+	unsigned column;
+	unsigned long line;
+
+	/* Set when the cell's text is no longer kept. */
+	int gone;
+};
+
 /* A cell stays 16 bytes, as the grids and the scrollback hold very many: a larger one does not compile. */
 typedef char terminal_cell_size_check[sizeof(struct terminal_cell) == 16U ? 1 : -1];
 
@@ -314,13 +336,17 @@ struct terminal_aside {
 	uint32_t background;
 	int inverse;
 	int bold;
+
+	/* How each row goes on in the next. */
+	uint8_t row_wraps[TERMINAL_MAX_ROWS];
 };
 
 /*
  * The character grid and the state of the byte stream that fills it.
  *
- * One lives for the terminal's whole run; a resize keeps the row of the
- * cursor, the rows above it going to the scrollback.
+ * One lives for the terminal's whole run; a change of the width lays the
+ * rows that go on in the next one out again, and the rows the screen has
+ * no room for go to the scrollback.
  */
 struct terminal_screen {
 	/* The grid's size in cells and its cells, row after row. */
@@ -419,9 +445,9 @@ struct terminal_screen {
 
 	/*
 	 * The scrollback: the lines that scrolled off the top of
-	 * the whole screen, a ring of TERMINAL_HISTORY lines of
-	 * TERMINAL_MAX_COLUMNS cells each, where the oldest line is in the
-	 * ring and how many are kept.  scrolled counts every line that ever
+	 * the whole screen, a ring of lines of as many cells as the grid is
+	 * wide (TERMINAL_HISTORY, TERMINAL_HISTORY_ROWS), where the oldest
+	 * line is in the ring and how many are kept.  scrolled counts every line that ever
 	 * scrolled off, so the screen's row r is line scrolled + r and the
 	 * oldest line kept is line scrolled - history_count.  view is how many
 	 * lines back from the live screen the window shows (0: the live
@@ -432,6 +458,9 @@ struct terminal_screen {
 	 * the keys set it back to 0.
 	 */
 	struct terminal_cell history[TERMINAL_HISTORY * TERMINAL_MAX_COLUMNS];
+	/* How each row of the screen, and each line of the scrollback in its slot of the ring, goes on in the next. */
+	uint8_t row_wraps[TERMINAL_MAX_ROWS];
+	uint8_t history_wraps[TERMINAL_HISTORY_ROWS];
 	unsigned history_first;
 	unsigned history_count;
 	unsigned long scrolled;
@@ -961,6 +990,8 @@ size_t terminal_primary_receive(struct terminal_window *window, char *text, size
 void terminal_screen_init(struct terminal_screen *screen, unsigned columns, unsigned rows);
 void terminal_screen_set_ambiguous_wide(struct terminal_screen *screen, int ambiguous_wide);
 void terminal_screen_resize(struct terminal_screen *screen, unsigned columns, unsigned rows);
+void terminal_screen_resize_places(struct terminal_screen *screen, unsigned columns, unsigned rows, struct terminal_place *places, unsigned count);
+int terminal_screen_line_wrap(const struct terminal_screen *screen, unsigned long line);
 void terminal_screen_write(struct terminal_screen *screen, const unsigned char *bytes, size_t length);
 struct terminal_cell *terminal_screen_cell(struct terminal_screen *screen, unsigned column, unsigned row);
 struct terminal_cell *terminal_screen_line_cell(struct terminal_screen *screen, unsigned column, unsigned long line);

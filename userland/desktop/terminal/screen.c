@@ -56,6 +56,9 @@ static const uint32_t screen_palette[16] = {
 
 static void screen_blank(struct terminal_screen *screen, unsigned column, unsigned row);
 static void screen_erase(struct terminal_screen *screen, unsigned row, unsigned first, unsigned last);
+static void screen_erase_text(struct terminal_screen *screen, unsigned row, unsigned first, unsigned last);
+static void screen_wrap(struct terminal_screen *screen, int wrap);
+static void screen_set_wrap_above(struct terminal_screen *screen, unsigned row, int wrap);
 static void screen_byte(struct terminal_screen *screen, unsigned char byte);
 static void screen_escape(struct terminal_screen *screen, unsigned char byte);
 static void screen_csi_byte(struct terminal_screen *screen, unsigned char byte);
@@ -273,6 +276,39 @@ terminal_screen_line_cell(
 }
 
 /*
+ * Tells how a line, of the scrollback or of the screen, goes on in the next
+ * one (TERMINAL_WRAP_*); a line the terminal no longer keeps or does not
+ * show yet does not.
+ */
+int
+terminal_screen_line_wrap(
+	const struct terminal_screen *screen,
+	unsigned long line)
+{
+	unsigned long oldest;
+	unsigned long index;
+	unsigned slot;
+
+	/* A line below the screen's last row is not shown yet. */
+	if (line >= screen->scrolled + screen->rows)
+		return TERMINAL_WRAP_NONE;
+
+	/* A line of the screen has its row's mark. */
+	if (line >= screen->scrolled)
+		return screen->row_wraps[line - screen->scrolled];
+
+	/* A line older than the oldest kept has gone. */
+	oldest = screen->scrolled - screen->history_count;
+	if (line < oldest)
+		return TERMINAL_WRAP_NONE;
+
+	/* A line of the scrollback has the mark of its slot of the ring. */
+	index = line - oldest;
+	slot = (unsigned)((screen->history_first + index) % TERMINAL_HISTORY);
+	return screen->history_wraps[slot];
+}
+
+/*
  * Gives the line a row of the window shows: the screen's row
  * when the view is on the live screen, a line of the scrollback when it is
  * back.
@@ -361,7 +397,8 @@ terminal_screen_in_range(
 
 /*
  * Writes the grid's text as UTF-8, a line per row without its trailing
- * spaces and without the empty rows at the bottom, into a buffer (cut at
+ * spaces (the rows that go on in the next one joined into one line, their
+ * spaces kept) and without the empty rows at the bottom, into a buffer (cut at
  * its size): the range selected with the pointer when there is one and
  * the whole screen is not selected (its lines may be in the scrollback),
  * else the whole grid.  Returns the number of bytes written,
@@ -387,8 +424,11 @@ terminal_screen_text(
 	unsigned long line;
 	unsigned long first;
 	unsigned long last;
+	unsigned width;
 	int only_range;
 	int inside;
+	int wrap;
+	int goes_on;
 
 	/* The range's lines when it is the range that is copied, else the screen's. */
 	only_range = 0;
@@ -407,8 +447,19 @@ terminal_screen_text(
 	kept = 0;
 	start = 0;
 	for (line = first; line <= last; line++) {
+		/* A row that goes on joins the next one when that one is copied too. */
+		wrap = terminal_screen_line_wrap(screen, line);
+		goes_on = 0;
+		if (wrap != TERMINAL_WRAP_NONE && line < last)
+			goes_on = 1;
+
+		/* The cell a wide character left at the right edge is no text. */
+		width = screen->columns;
+		if (wrap == TERMINAL_WRAP_SHORT)
+			width--;
+
 		/* Each cell of the line, as the character it shows. */
-		for (column = 0U; column < screen->columns; column++) {
+		for (column = 0U; column < width; column++) {
 			/*
 			 * A line no longer kept has no cells, a continuation is the
 			 * right half of a wide character written already, and a cell
@@ -445,6 +496,10 @@ terminal_screen_text(
 				length += count;
 			}
 		}
+
+		/* A row that goes on keeps its spaces and takes no line break. */
+		if (goes_on)
+			continue;
 
 		/* The row's trailing spaces go (the row started after the last line break). */
 		while (length > start && text[length - 1U] == ' ')
@@ -505,6 +560,81 @@ screen_erase(
 	/* Blanks each cell of the range. */
 	for (column = first; column <= last; column++)
 		screen_blank(screen, column, row);
+
+	/* A row erased to its right edge no longer goes on. */
+	if (last + 1U >= screen->columns)
+		screen->row_wraps[row] = TERMINAL_WRAP_NONE;
+}
+
+/* Erases part of a row for J and K; a row erased from its start to its end also ends the row above it. */
+static void
+screen_erase_text(
+	struct terminal_screen *screen,
+	unsigned row,
+	unsigned first,
+	unsigned last)
+{
+	/* Blanks the cells. */
+	screen_erase(screen, row, first, last);
+
+	/* Nothing above a row of which some text stays is changed. */
+	if (first != 0U || last + 1U < screen->columns || row >= screen->rows)
+		return;
+
+	/* The text above has lost what went on from it. */
+	screen_set_wrap_above(screen, row, TERMINAL_WRAP_NONE);
+}
+
+/*
+ * Goes on to the next row from a character that wrapped, and marks the row
+ * left behind, when the line feed takes the cursor on.
+ */
+static void
+screen_wrap(
+	struct terminal_screen *screen,
+	int wrap)
+{
+	int advances;
+
+	/* Below a region, on the last row, a line feed moves nothing. */
+	advances = 1;
+	if (screen->cursor_row + 1U >= screen->rows && screen->cursor_row != screen->scroll_bottom)
+		advances = 0;
+
+	/* Moves down, scrolling the region at its bottom. */
+	screen_line_feed(screen);
+
+	/* The row left behind is now the one above the cursor, wherever the scroll took it. */
+	if (advances)
+		screen_set_wrap_above(screen, screen->cursor_row, wrap);
+}
+
+/*
+ * Sets how the row above a row goes on: a row of the screen, or above the
+ * first row the newest line of the scrollback (the alternate screen has no
+ * line above it).
+ */
+static void
+screen_set_wrap_above(
+	struct terminal_screen *screen,
+	unsigned row,
+	int wrap)
+{
+	unsigned slot;
+
+	/* The row above on the screen. */
+	if (row > 0U) {
+		screen->row_wraps[row - 1U] = (uint8_t)wrap;
+		return;
+	}
+
+	/* Above the first row there is the scrollback's newest line, if any, and only for the main screen. */
+	if (screen->alternate || screen->history_count == 0U)
+		return;
+
+	/* Marks its slot of the ring. */
+	slot = (screen->history_first + screen->history_count - 1U) % TERMINAL_HISTORY;
+	screen->history_wraps[slot] = (uint8_t)wrap;
 }
 
 /* Interprets one byte in the parser's current state. */
@@ -790,15 +920,15 @@ screen_csi(
 		mode = screen_parameter(screen, 0, 0);
 		if (mode == 1) {
 			for (row = 0U; row < screen->cursor_row; row++)
-				screen_erase(screen, row, 0U, screen->columns - 1U);
-			screen_erase(screen, screen->cursor_row, 0U, screen->cursor_column);
+				screen_erase_text(screen, row, 0U, screen->columns - 1U);
+			screen_erase_text(screen, screen->cursor_row, 0U, screen->cursor_column);
 		} else if (mode == 2 || mode == 3) {
 			for (row = 0U; row < screen->rows; row++)
-				screen_erase(screen, row, 0U, screen->columns - 1U);
+				screen_erase_text(screen, row, 0U, screen->columns - 1U);
 		} else {
-			screen_erase(screen, screen->cursor_row, screen->cursor_column, screen->columns - 1U);
+			screen_erase_text(screen, screen->cursor_row, screen->cursor_column, screen->columns - 1U);
 			for (row = screen->cursor_row + 1U; row < screen->rows; row++)
-				screen_erase(screen, row, 0U, screen->columns - 1U);
+				screen_erase_text(screen, row, 0U, screen->columns - 1U);
 		}
 
 		break;
@@ -806,11 +936,11 @@ screen_csi(
 		/* Erases in the line: 0 from the cursor on, 1 up to the cursor, 2 all of it. */
 		mode = screen_parameter(screen, 0, 0);
 		if (mode == 1) {
-			screen_erase(screen, screen->cursor_row, 0U, screen->cursor_column);
+			screen_erase_text(screen, screen->cursor_row, 0U, screen->cursor_column);
 		} else if (mode == 2) {
-			screen_erase(screen, screen->cursor_row, 0U, screen->columns - 1U);
+			screen_erase_text(screen, screen->cursor_row, 0U, screen->columns - 1U);
 		} else {
-			screen_erase(screen, screen->cursor_row, screen->cursor_column, screen->columns - 1U);
+			screen_erase_text(screen, screen->cursor_row, screen->cursor_column, screen->columns - 1U);
 		}
 
 		break;
@@ -1112,13 +1242,22 @@ screen_scroll_up(
 		screen_range_moved(screen, top, bottom);
 	}
 
-	/* The rows that stay move up. */
-	for (row = top; row + count <= bottom; row++)
+	/* The rows that stay move up, their marks with them. */
+	for (row = top; row + count <= bottom; row++) {
 		memcpy(terminal_screen_cell(screen, 0U, row), terminal_screen_cell(screen, 0U, row + count), (size_t)screen->columns * sizeof(struct terminal_cell));
+		screen->row_wraps[row] = screen->row_wraps[row + count];
+	}
 
 	/* The rows that opened are blank. */
 	for (row = bottom + 1U - count; row <= bottom; row++)
 		screen_erase(screen, row, 0U, screen->columns - 1U);
+
+	/* Rows that left without going to the scrollback leave the rows next to them unjoined. */
+	if (!whole) {
+		screen_set_wrap_above(screen, top, TERMINAL_WRAP_NONE);
+		if (count < bottom - top + 1U)
+			screen->row_wraps[bottom - count] = TERMINAL_WRAP_NONE;
+	}
 }
 
 /* Moves the rows from top to bottom down by count, blanking the rows that open at the top. */
@@ -1142,13 +1281,20 @@ screen_scroll_down(
 	/* The text moves under a range on the region, which is dropped. */
 	screen_range_moved(screen, top, bottom);
 
-	/* The rows that stay move down, starting from the bottom. */
-	for (row = bottom; row >= top + count; row--)
+	/* The rows that stay move down, starting from the bottom, their marks with them. */
+	for (row = bottom; row >= top + count; row--) {
 		memcpy(terminal_screen_cell(screen, 0U, row), terminal_screen_cell(screen, 0U, row - count), (size_t)screen->columns * sizeof(struct terminal_cell));
+		screen->row_wraps[row] = screen->row_wraps[row - count];
+	}
 
 	/* The rows that opened are blank. */
 	for (row = top; row < top + count; row++)
 		screen_erase(screen, row, 0U, screen->columns - 1U);
+
+	/* The row above the region and the last row left of it have lost what went on from them. */
+	screen_set_wrap_above(screen, top, TERMINAL_WRAP_NONE);
+	if (count < bottom - top + 1U)
+		screen->row_wraps[bottom] = TERMINAL_WRAP_NONE;
 }
 
 /* Lays one screen's cells out in a new size, keeping the cursor's row on it (columns and rows are bounded already). */
@@ -1234,6 +1380,9 @@ screen_keep_line(
 		slot = screen->history_first;
 		screen->history_first = (screen->history_first + 1U) % TERMINAL_HISTORY;
 	}
+
+	/* The row's mark goes with it. */
+	screen->history_wraps[slot] = screen->row_wraps[row];
 
 	/* The row's cells, and blanks past the grid's width for a wider grid later. */
 	kept = &screen->history[(size_t)slot * TERMINAL_MAX_COLUMNS];
@@ -1426,7 +1575,7 @@ screen_alternate(
 	screen->changed = 1;
 }
 
-/* Trades what the screen shown has to itself with what is set aside: the cells, the cursor, the saved place, the pending wrap and the colours. */
+/* Trades what the screen shown has to itself with what is set aside: the cells and their marks, the cursor, the saved place, the pending wrap and the colours. */
 static void
 screen_exchange(
 	struct terminal_screen *screen)
@@ -1445,6 +1594,7 @@ screen_exchange(
 	shown.background = screen->background;
 	shown.inverse = screen->inverse;
 	shown.bold = screen->bold;
+	memcpy(shown.row_wraps, screen->row_wraps, sizeof(shown.row_wraps));
 
 	/* Shows what was set aside. */
 	aside = &screen->aside;
@@ -1458,6 +1608,7 @@ screen_exchange(
 	screen->background = aside->background;
 	screen->inverse = aside->inverse;
 	screen->bold = aside->bold;
+	memcpy(screen->row_wraps, aside->row_wraps, sizeof(screen->row_wraps));
 
 	/* Sets aside what was shown. */
 	*aside = shown;
@@ -1550,16 +1701,22 @@ screen_put(
 	if (wide)
 		width = 2U;
 
+	/* A grid one column wide has no room for a wide character: a space stands for it. */
+	if (width > screen->columns) {
+		codepoint = ' ';
+		width = 1U;
+	}
+
 	/* A wrap left pending by a character in the last column is done now, before this one is placed. */
 	if (screen->wrap_pending) {
 		screen->cursor_column = 0U;
-		screen_line_feed(screen);
+		screen_wrap(screen, TERMINAL_WRAP_FULL);
 	}
 
 	/* A character that does not fit on the row starts the next one. */
 	if (screen->cursor_column + width > screen->columns) {
 		screen->cursor_column = 0U;
-		screen_line_feed(screen);
+		screen_wrap(screen, TERMINAL_WRAP_SHORT);
 	}
 
 	/* The colours, swapped when inverse is on. */
@@ -1596,6 +1753,8 @@ screen_put(
 	 * scroll the screen.
 	 */
 	if (screen->cursor_column + width >= screen->columns) {
+		/* The row's last cell is written anew, so it goes on only once the next character wraps. */
+		screen->row_wraps[screen->cursor_row] = TERMINAL_WRAP_NONE;
 		screen->cursor_column = screen->columns - 1U;
 		screen->wrap_pending = 1;
 	} else {

@@ -84,6 +84,7 @@ main(
 	char **argv)
 {
 	/* The timing alone, built without the sanitizers. */
+	(void)argv;
 	if (argc > 1) {
 		test_time();
 	} else {
