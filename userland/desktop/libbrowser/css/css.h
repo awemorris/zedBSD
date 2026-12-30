@@ -3715,6 +3715,8 @@ const struct css_timing *css_timing_item(const struct vm_string *string, size_t 
 const char *css_timing_text(const struct css_timing *timing);
 /* Its value at a progress (NULL: the progress itself). */
 float css_timing_apply(const struct css_timing *timing, float progress);
+/* Reads an easing as a script writes it into its computed text; EINVAL when it is none, or ENOMEM. */
+int css_timing_canonical(const uint16_t *units, size_t length, struct wb_buffer *out);
 /* The value of a timing function (a transition-timing-function item as text) at a progress from 0 to 1. */
 float css_timing_ease(float progress, const char *text);
 int css_engine_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);
