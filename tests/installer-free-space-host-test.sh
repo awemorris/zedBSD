@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds and runs tests/installer-free-space-host-test.c with ASan and UBSan:
-# the installer's free ranges, its refusals, sizes, marks and request.
+# the installer's free ranges, its refusals, sizes, marks and request, and
+# what S2, S3, S8 and the deletion's dialog draw.
 #   sh tests/installer-free-space-host-test.sh [OUTDIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -eu
@@ -18,5 +19,6 @@ export TMPDIR
 	-o "$OUT/installer-free-space-host-test" \
 	tests/installer-free-space-host-test.c \
 	userland/desktop/installer/disk.c \
+	userland/desktop/installer/screens.c \
 	userland/desktop/libkeiland/translate.c
 "$OUT/installer-free-space-host-test"

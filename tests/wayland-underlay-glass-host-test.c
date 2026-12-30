@@ -182,6 +182,15 @@ kwl_log_frames(
 	return server->log_frames != 0U;
 }
 
+/* No screen recording's area covers the display. */
+int
+kwl_record_panel_covers(
+	void)
+{
+	/* Not covered. */
+	return 0;
+}
+
 /* Nothing secret is typed here. */
 int
 kwl_input_secret(

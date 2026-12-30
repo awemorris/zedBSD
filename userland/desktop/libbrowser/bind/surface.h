@@ -93,7 +93,9 @@ enum surface_idl {
 	/* The enumeration TaskPriority, whose values a member of an init is checked against. */
 	SURFACE_IDL_TASK_PRIORITY,
 	/* Promise<any>: a value that is not a promise is made one. */
-	SURFACE_IDL_PROMISE
+	SURFACE_IDL_PROMISE,
+	/* AudioBuffer: a member of an init that must be one. */
+	SURFACE_IDL_AUDIO_BUFFER
 };
 
 /*

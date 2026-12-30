@@ -65,6 +65,7 @@ static void flow_record_free(struct inst_app *app);
 static void flow_room_default(struct inst_app *app);
 static int flow_largest_room(const struct inst_app *app, const struct inst_disk *disk, uint64_t least, struct inst_room *room);
 static void flow_size_set(struct inst_app *app, uint64_t bytes);
+static void flow_size_tenths(uint64_t tenths, char *text, size_t size);
 static void flow_forget_choices(struct inst_app *app);
 static void flow_forget_gone(struct inst_app *app, const struct inst_disk *disk);
 static void flow_forget_passwords(struct inst_app *app);
@@ -728,6 +729,25 @@ inst_disk_choose(
 }
 
 /*
+ * Chooses S3's way of using the disk.  What was agreed to on S8 was of the
+ * other way; S4's marks stay.
+ */
+void
+inst_way_choose(
+	struct inst_app *app,
+	int whole)
+{
+	/* The same way keeps what was agreed. */
+	if (app->whole == whole)
+		return;
+
+	/* Another way. */
+	app->erase_agreed = 0;
+	app->whole = whole;
+	app->dirty = 1;
+}
+
+/*
  * Turns an item of S7 on or off: the required base stays, a heading opens
  * or closes, the desktop and the firmware go only after a warning, an
  * item that comes with another stays.
@@ -1246,6 +1266,14 @@ flow_probe_read(
 	struct inst_app *app)
 {
 	const struct inst_disk *disk;
+	int was_damaged;
+	int damaged;
+
+	/* Whether the disk chosen was already one whose table cannot be read. */
+	was_damaged = 0;
+	disk = inst_disk_find(&app->probe, app->disk);
+	if (disk != NULL)
+		was_damaged = inst_disk_damaged(disk);
 
 	/* The list. */
 	app->probe = app->incoming;
@@ -1262,6 +1290,11 @@ flow_probe_read(
 		flow_forget_choices(app);
 	} else {
 		flow_forget_gone(app, disk);
+
+		/* What was agreed to was said before the warning of an unread table. */
+		damaged = inst_disk_damaged(disk);
+		if (damaged && !was_damaged)
+			app->erase_agreed = 0;
 	}
 
 	/* The new list is logged. */
@@ -1311,15 +1344,12 @@ flow_install_line(
 		return;
 	}
 
-	/* What the disk holds: the loader's place, the swap, and the rest for S10. */
+	/* What the disk holds: the loader's place, the boot entry, and the rest for S10. */
 	inst_log("INSTALL %s", line);
 	matched = sscanf(line, "STATE loader %255s", app->loader_path);
 	if (matched == 1)
 		return;
 	matched = sscanf(line, "STATE boot-entry %7s", app->boot_entry);
-	if (matched == 1)
-		return;
-	matched = sscanf(line, "STATE swap %15s", app->swap_kind);
 	if (matched == 1)
 		return;
 	same = strncmp(line, "STATE table written", 19U);
@@ -1610,7 +1640,6 @@ flow_install(
 	app->state_count = 0;
 	app->loader_path[0] = '\0';
 	app->boot_entry[0] = '\0';
-	app->swap_kind[0] = '\0';
 	app->started_us = kl_clock_us();
 	if (error == 0) {
 		inst_log("INSTALL request units=%u whole=%d", count, app->whole);
@@ -1784,20 +1813,63 @@ flow_largest_room(
 	return 1;
 }
 
-/* Puts a size in the field: in GiB when it is whole ones, else in MiB. */
+/*
+ * Puts a size in the field: whole GiB, else GiB with a tenth cut down, so
+ * that what is read back is not past the free space.  When the cut would
+ * make a size that holds an installation read back too small, the tenth
+ * above is written while the free space has it, else the size in MiB.
+ */
 static void
 flow_size_set(
 	struct inst_app *app,
 	uint64_t bytes)
 {
+	const struct inst_disk *disk;
+	struct inst_room room;
 	char text[32];
+	uint64_t tenths;
+	uint64_t read_back;
+	uint64_t least;
+	int chosen;
+	int error;
 
-	/* The unit that says it exactly. */
-	if (bytes % INST_GIB == 0U)
+	/* Whole GiB say it exactly. */
+	if (bytes % INST_GIB == 0U) {
 		(void)snprintf(text, sizeof(text), "%llu GiB", (unsigned long long)(bytes / INST_GIB));
-	else
-		(void)snprintf(text, sizeof(text), "%llu MiB", (unsigned long long)(bytes / INST_MIB));
+		kl_field_set(&app->room_size, text);
+		return;
+	}
+
+	/* GiB with a tenth, cut down, and what that reads back as. */
+	tenths = bytes * 10U / INST_GIB;
+	flow_size_tenths(tenths, text, sizeof(text));
+	error = inst_size_parse(text, &read_back);
+	least = inst_free_least_bytes(app);
+	if (error != 0 || (bytes >= least && read_back < least)) {
+		/* The tenth above, when the free space chosen holds it. */
+		disk = flow_disk(app);
+		chosen = 0;
+		if (disk != NULL)
+			chosen = inst_room_chosen(app, disk, &room);
+		flow_size_tenths(tenths + 1U, text, sizeof(text));
+		error = inst_size_parse(text, &read_back);
+		if (error != 0 || !chosen || read_back > room.sectors * disk->sector_bytes)
+			(void)snprintf(text, sizeof(text), "%llu MiB", (unsigned long long)(bytes / INST_MIB));
+	}
+
+	/* The field holds it. */
 	kl_field_set(&app->room_size, text);
+}
+
+/* Writes a number of tenths of a GiB, such as "135.7 GiB". */
+static void
+flow_size_tenths(
+	uint64_t tenths,
+	char *text,
+	size_t size)
+{
+	/* The whole part and the tenth. */
+	(void)snprintf(text, size, "%llu.%llu GiB", (unsigned long long)(tenths / 10U), (unsigned long long)(tenths % 10U));
 }
 
 /* Lists a change written to the disk for S10. */

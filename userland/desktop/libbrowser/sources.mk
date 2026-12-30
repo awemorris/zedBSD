@@ -155,7 +155,10 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wasm/types.c \
 	$(LIBBROWSER_DIR)/wgsl/lexer.c \
 	$(LIBBROWSER_DIR)/wgsl/number.c \
-	$(LIBBROWSER_DIR)/wgsl/template.c
+	$(LIBBROWSER_DIR)/wgsl/template.c \
+	$(LIBBROWSER_DIR)/wgsl/tree.c \
+	$(LIBBROWSER_DIR)/wgsl/parse.c \
+	$(LIBBROWSER_DIR)/wgsl/parse-expression.c
 
 # The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
 ifneq ($(LIBBROWSER_HEAP),old)
@@ -184,9 +187,11 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/fourier.c \
 	$(LIBBROWSER_DIR)/webaudio/graph.c \
 	$(LIBBROWSER_DIR)/webaudio/live.c \
+	$(LIBBROWSER_DIR)/webaudio/offline.c \
 	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/resample.c \
+	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webgpu/format.c \
 	$(LIBBROWSER_DIR)/webgpu/limits.c \

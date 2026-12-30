@@ -13,17 +13,20 @@
  *
  *   busy...      a file is open: "ask" answers busy 2 and stays.
  *   fall...      exits with 1 shortly after it connected.
- *   ask...       asks for a password after it connected.
  *   stubborn...  ignores SIGTERM.
  *   slow...      a test of it does not end by itself.
  *   deaf...      ignores DISCONNECT.
  *   cannot...    a forgetting of it fails.
+ *   ask...       asks for a password after it connected (again when somebody
+ *                starts answering); "askt" asks as a test does.
+ *   bad...       fails with the word "password".
  *
  * Run through tests/remote-daemon-host-test.sh with a directory to work in.
  */
 
 #include "userland/desktop/remotefiles/children.h"
 #include "userland/desktop/remotefiles/daemon.h"
+#include "userland/desktop/remotefiles/requests.h"
 #include "userland/desktop/remotefiles/wire.h"
 
 #include "userland/desktop/libonline/control.h"
@@ -35,12 +38,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <malloc.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -82,22 +88,210 @@ static int wait_log(const char *log, const char *needle, int count, int millisec
 static pid_t log_pid(const char *log, const char *needle, int which);
 static int fake_child(const char *mode);
 static int child_end(struct rf_wire *wire, int status);
+static void child_question(struct rf_wire *wire, int number, int answered);
+static void child_phase(struct rf_wire *wire, const char *phase, const char *error);
 static void start_times(const char *log, const char *needle, int64_t *at, int count);
 static void unit_tests(const char *directory);
 static void daemon_tests(const char *directory);
 static void make_left(const char *directory, const char *id, const char *part);
+static void requests_tests(const char *directory);
 
-/* No compositor: the parent never opens one here, and these are not called. */
-struct wl_display *wl_display_connect(const char *name) { (void)name; return NULL; }
+/*
+ * The password of the test.  It reaches the parent and the client only in the
+ * ANSWER; no block of their heaps may hold it once it was used.
+ */
+#define SECRET		"Xy7#secret-bytes-q"
+
+/* The blocks of the heap that are live, so that all of them can be looked at. */
+#define HEAP_MOST	65536U
+
+static void *heap_blocks[HEAP_MOST];
+static pthread_mutex_t heap_lock = PTHREAD_MUTEX_INITIALIZER;
+static int heap_watch;			/* 1: blocks that hold the secret are reported */
+static int heap_left;			/* blocks let go of with the secret in them */
+
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+void __real_free(void *block);
+
+static int
+heap_holds(
+	void *block)
+{
+#ifdef __SANITIZE_THREAD__
+	/* Looking at another thread's block is a race; the other run looks. */
+	(void)block;
+	return 0;
+#else
+	return memmem(block, malloc_usable_size(block), SECRET, strlen(SECRET)) != NULL;
+#endif
+}
+
+static void
+heap_add(
+	void *block)
+{
+	size_t index;
+
+	if (block == NULL)
+		return;
+	pthread_mutex_lock(&heap_lock);
+	for (index = 0; index < HEAP_MOST; index++) {
+		if (heap_blocks[index] == NULL) {
+			heap_blocks[index] = block;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&heap_lock);
+}
+
+/* A block that goes must not hold the secret. */
+static void
+heap_drop(
+	void *block,
+	const char *how)
+{
+	size_t index;
+
+	if (block == NULL)
+		return;
+	pthread_mutex_lock(&heap_lock);
+	for (index = 0; index < HEAP_MOST; index++) {
+		if (heap_blocks[index] == block) {
+			heap_blocks[index] = NULL;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&heap_lock);
+	if (heap_watch != 0 && heap_holds(block)) {
+		heap_left++;
+		log_line("secret left: %s of %zu bytes pid=%d", how, malloc_usable_size(block), (int)getpid());
+	}
+}
+
+/* How many live blocks hold the secret. */
+static int
+heap_scan(
+	void)
+{
+	size_t index;
+	int found;
+
+	found = 0;
+	pthread_mutex_lock(&heap_lock);
+	for (index = 0; index < HEAP_MOST; index++) {
+		if (heap_blocks[index] != NULL && heap_holds(heap_blocks[index]))
+			found++;
+	}
+	pthread_mutex_unlock(&heap_lock);
+	return found;
+}
+
+void *
+__wrap_malloc(
+	size_t size)
+{
+	void *block;
+
+	block = __real_malloc(size);
+	heap_add(block);
+	return block;
+}
+
+void *
+__wrap_calloc(
+	size_t count,
+	size_t size)
+{
+	void *block;
+
+	block = __real_calloc(count, size);
+	heap_add(block);
+	return block;
+}
+
+void
+__wrap_free(
+	void *block)
+{
+	heap_drop(block, "free");
+	__real_free(block);
+}
+
+/* A block is always moved, so that what it held is checked. */
+void *
+__wrap_realloc(
+	void *block,
+	size_t size)
+{
+	void *moved;
+	size_t old;
+
+	moved = __wrap_malloc(size);
+	if (moved == NULL || block == NULL)
+		return moved;
+	old = malloc_usable_size(block);
+	memcpy(moved, block, old < size ? old : size);
+	__wrap_free(block);
+	return moved;
+}
+
+char *
+__wrap_strndup(
+	const char *text,
+	size_t most)
+{
+	char *copy;
+	size_t length;
+
+	length = strnlen(text, most);
+	copy = __wrap_malloc(length + 1U);
+	if (copy == NULL)
+		return NULL;
+	memcpy(copy, text, length);
+	copy[length] = '\0';
+	return copy;
+}
+
+char *
+__wrap_strdup(
+	const char *text)
+{
+	return __wrap_strndup(text, SIZE_MAX);
+}
+
+/* The parent looks through its own heap when it is asked to. */
+static void
+on_scan(
+	int number)
+{
+	(void)number;
+	log_line("scan found=%d left=%d pid=%d", heap_scan(), heap_left, (int)getpid());
+}
+
+/* A compositor only where the test names one, which keeps the notifications in the log. */
+struct wl_display *wl_display_connect(const char *name) { (void)name; return (struct wl_display *)&failures; }
 void wl_display_disconnect(struct wl_display *display) { (void)display; }
 int wl_display_get_fd(struct wl_display *display) { (void)display; return -1; }
 int wl_display_flush(struct wl_display *display) { (void)display; return 0; }
 int wl_display_dispatch_pending(struct wl_display *display) { (void)display; return 0; }
 int wl_display_dispatch(struct wl_display *display) { (void)display; return 0; }
-struct kl_system *kl_system_open(struct wl_display *display) { (void)display; return NULL; }
+struct kl_system *kl_system_open(struct wl_display *display) { (void)display; return (struct kl_system *)&failures; }
 void kl_system_close(struct kl_system *system) { (void)system; }
 int kl_system_dispatch(struct kl_system *system, unsigned *changed) { (void)system; (void)changed; return 0; }
 void kl_system_network_get_state(const struct kl_system *system, struct kl_network_state *state) { (void)system; memset(state, 0, sizeof(*state)); }
+
+int
+kl_system_notify(
+	struct kl_system *system,
+	const struct kl_notification *notification,
+	uint32_t *request)
+{
+	(void)system;
+	(void)request;
+	log_line("notify title=%s body=%s", notification->title, notification->body);
+	return 0;
+}
 
 int
 main(
@@ -128,6 +322,7 @@ main(
 
 	unit_tests(argv[1]);
 	daemon_tests(argv[1]);
+	requests_tests(argv[1]);
 	if (failures != 0) {
 		fprintf(stderr, "%d checks failed; the log is %s\n", failures, log);
 		return 1;
@@ -352,6 +547,41 @@ child_result(
 	child_send(wire, RF_WIRE_RESULT, body);
 }
 
+static void
+child_question(
+	struct rf_wire *wire,
+	int number,
+	int answered)
+{
+	struct mj_value *body;
+
+	body = mj_new(MJ_OBJECT);
+	ol_json_set_integer(body, "number", number);
+	ol_json_set_text(body, "kind", "password");
+	ol_json_set_text(body, "subject", "user@host");
+	ol_json_set_text(body, "detail", "Password:");
+	ol_json_set_boolean(body, "again", 0);
+	ol_json_set_boolean(body, "echo", 0);
+	ol_json_set_boolean(body, "remember", 1);
+	ol_json_set_boolean(body, "answered", answered);
+	child_send(wire, RF_WIRE_QUESTION, body);
+}
+
+static void
+child_phase(
+	struct rf_wire *wire,
+	const char *phase,
+	const char *error)
+{
+	struct mj_value *body;
+
+	body = mj_new(MJ_OBJECT);
+	ol_json_set_text(body, "phase", phase);
+	ol_json_set_text(body, "error", error);
+	ol_json_set_boolean(body, "mounted", 0);
+	child_send(wire, RF_WIRE_STATE, body);
+}
+
 /* Holds <home>/.local/share/keiland/remote/<id>/pid.lock as a real child does. */
 static void
 child_lock(
@@ -411,6 +641,11 @@ fake_child(
 	int folder;
 	int secret;
 	int left;
+	int waiting;
+	int on;
+	int good;
+	int64_t number;
+	const char *secret_text;
 	int taken;
 	int error;
 
@@ -459,20 +694,27 @@ fake_child(
 		return child_end(wire, 0);
 	}
 
+	waiting = 0;
 	if (strcmp(mode, "--try") == 0) {
-		if (strncmp(name_copy, "slow", 4) != 0) {
+		if (strncmp(name_copy, "askt", 4) == 0) {
+			waiting = 1;
+			child_question(wire, 1, 1);
+		} else if (strncmp(name_copy, "slow", 4) != 0) {
 			child_result(wire, "", 0);
 			return child_end(wire, 0);
 		}
 	} else {
 		child_lock(id_copy);
-		child_state(wire, name_copy, 500);
+		if (strncmp(name_copy, "bad", 3) == 0)
+			child_phase(wire, "failed", "password");
+		else
+			child_state(wire, name_copy, 500);
 		log_line("connected name=%s pid=%d", name_copy, (int)getpid());
 		if (strncmp(name_copy, "ask", 3) == 0) {
-			body = mj_new(MJ_OBJECT);
-			ol_json_set_integer(body, "number", 1);
-			ol_json_set_text(body, "kind", "password");
-			child_send(wire, RF_WIRE_QUESTION, body);
+			waiting = 1;
+			if (answers == 0)
+				child_phase(wire, "question", "");
+			child_question(wire, 1, answers);
 		}
 	}
 
@@ -492,7 +734,7 @@ fake_child(
 			return child_end(wire, 0);
 
 		/* A serving child keeps telling its space, and notices when nobody hears. */
-		if (strcmp(mode, "--serve") == 0 && parent_gone == 0 && now_ms() - last_state >= 50) {
+		if (strcmp(mode, "--serve") == 0 && parent_gone == 0 && waiting == 0 && strncmp(name_copy, "bad", 3) != 0 && now_ms() - last_state >= 50) {
 			last_state = now_ms();
 			left--;
 			child_state(wire, name_copy, left);
@@ -518,6 +760,26 @@ fake_child(
 			ol_json_parse(json, length, &body);
 			free(json);
 			log_line("got op=%u name=%s pid=%d", op, name_copy, (int)getpid());
+			if (op == RF_WIRE_ANSWERS) {
+				on = 0;
+				ol_json_boolean(body, "on", &on);
+				log_line("answers on=%d name=%s", on, name_copy);
+				if (on != 0 && waiting != 0)
+					child_question(wire, 2, 1);
+			}
+			if (op == RF_WIRE_ANSWER) {
+				number = 0;
+				ol_json_integer(body, "number", &number);
+				secret_text = ol_json_text(body, "secret");
+				good = secret_text != NULL && strcmp(secret_text, SECRET) == 0;
+				log_line("answer number=%lld ok=%d name=%s", (long long)number, good, name_copy);
+				waiting = 0;
+				if (strcmp(mode, "--try") == 0) {
+					child_result(wire, good != 0 ? "" : "password", 0);
+					mj_free(body);
+					return child_end(wire, 0);
+				}
+			}
 			if (op == RF_WIRE_DISCONNECT && strncmp(name_copy, "deaf", 4) != 0) {
 				how = ol_json_text(body, "how");
 				if (how != NULL && strcmp(how, "ask") == 0 && strncmp(name_copy, "busy", 4) == 0) {
@@ -1021,8 +1283,12 @@ start_parent(
 	pid_t pid;
 
 	pid = fork();
-	if (pid == 0)
+	if (pid == 0) {
+		/* A parent does not outlive a test that fell. */
+		(void)prctl(PR_SET_PDEATHSIG, SIGKILL);
+		signal(SIGUSR2, on_scan);
 		exit(rf_daemon_main(self));
+	}
 	return pid;
 }
 
@@ -1243,4 +1509,527 @@ daemon_tests(
 	expect_number("nothing was started", count_log(log, "start "), 0);
 	expect_number("nothing was cleared", count_log(log, "forget name="), 0);
 	expect("the file is left", stat(socket_path, &status) == 0 && status.st_size == 8);
+}
+
+
+/* One client of the control socket, and what it saw. */
+struct client {
+	struct ol_watch *watch;
+	char answer[OL_CONTROL_PAYLOAD_MAX + 1U];
+	char stored[8][33];
+	int stored_count;
+};
+
+static void
+client_open(
+	struct client *client)
+{
+	const char *kinds[1] = { "remote" };
+
+	memset(client, 0, sizeof(*client));
+	expect_number("watch", ol_watch_open(kinds, 1U, "test", NULL, NULL, &client->watch), 0);
+}
+
+/* Takes the store changes that came. */
+static void
+client_take_stored(
+	struct client *client)
+{
+	char account[33];
+
+	while (ol_watch_store_changed(client->watch, 0U, account) == 1) {
+		if (client->stored_count < 8)
+			memcpy(client->stored[client->stored_count++], account, sizeof(account));
+	}
+}
+
+/* Waits for a change of the account; forgets the ones seen. */
+static int
+client_stored(
+	struct client *client,
+	const char *account)
+{
+	int64_t end;
+	int index;
+
+	end = now_ms() + 3000;
+	for (;;) {
+		client_take_stored(client);
+		for (index = 0; index < client->stored_count; index++) {
+			if (strcmp(client->stored[index], account) == 0) {
+				client->stored_count = 0;
+				return 1;
+			}
+		}
+		if (now_ms() >= end)
+			return 0;
+		pause_ms(10);
+	}
+}
+
+/* Sends a request and waits for its answer. */
+static const char *
+client_ask(
+	struct client *client,
+	unsigned op,
+	const char *json)
+{
+	uint32_t request;
+	uint32_t got;
+	size_t kind;
+	char *answer;
+	int64_t end;
+
+	client->answer[0] = '\0';
+	expect_number("send", ol_watch_send(client->watch, 0U, op, json, &request), 0);
+	end = now_ms() + 5000;
+	while (now_ms() < end) {
+		if (ol_watch_answer(client->watch, &kind, &got, &answer) == 1) {
+			if (got == request) {
+				snprintf(client->answer, sizeof(client->answer), "%s", answer);
+				free(answer);
+				return client->answer;
+			}
+			free(answer);
+		}
+		pause_ms(5);
+	}
+	expect("an answer", 0);
+	return client->answer;
+}
+
+/* The number of a member of the answer; -1000 when it is missing. */
+static long long
+answer_number(
+	const char *answer,
+	const char *key)
+{
+	struct mj_value *root;
+	int64_t number;
+
+	number = -1000;
+	root = NULL;
+	if (ol_json_parse(answer, strlen(answer), &root) != 0)
+		return -1001;
+	if (ol_json_integer(root, key, &number) != 0)
+		number = -1000;
+	mj_free(root);
+	return number;
+}
+
+/* The text of a member of the answer; "-" when it is missing. */
+static const char *
+answer_text(
+	const char *answer,
+	const char *key)
+{
+	static char text[1024];
+	struct mj_value *root;
+	const char *found;
+
+	snprintf(text, sizeof(text), "-");
+	root = NULL;
+	if (ol_json_parse(answer, strlen(answer), &root) != 0)
+		return text;
+	found = ol_json_text(root, key);
+	if (found != NULL)
+		snprintf(text, sizeof(text), "%s", found);
+	mj_free(root);
+	return text;
+}
+
+/* The questions of the answer: how many, and the number and id of the first. */
+static int
+answer_questions(
+	const char *answer,
+	long long *number,
+	char *id,
+	size_t id_size)
+{
+	struct mj_value *root;
+	struct mj_value *array;
+	struct mj_value *item;
+	int64_t value;
+	int count;
+
+	root = NULL;
+	if (ol_json_parse(answer, strlen(answer), &root) != 0)
+		return -1;
+	array = ol_json_array(root, "questions");
+	if (array == NULL) {
+		mj_free(root);
+		return -1;
+	}
+	count = 0;
+	for (item = array->child; item != NULL; item = item->next) {
+		if (count == 0) {
+			value = 0;
+			ol_json_integer(item, "number", &value);
+			*number = value;
+			snprintf(id, id_size, "%s", ol_json_text(item, "id"));
+		}
+		count++;
+	}
+	mj_free(root);
+	return count;
+}
+
+/* The JSON of SAVE or TEST for a server. */
+static const char *
+server_json(
+	const char *id,
+	const char *name,
+	const char *host,
+	int remember)
+{
+	static char json[1024];
+
+	snprintf(json, sizeof(json), "{\"server\":{\"id\":\"%s\",\"name\":\"%s\",\"scheme\":\"sftp\",\"host\":\"%s\",\"user\":\"u\",\"automatic\":false,\"remember\":%s}}",
+		id, name, host, remember != 0 ? "true" : "false");
+	return json;
+}
+
+/* Saves a new server and gives its id. */
+static void
+client_save(
+	struct client *client,
+	const char *name,
+	char *id,
+	size_t size)
+{
+	const char *answer;
+
+	answer = client_ask(client, RF_OP_SAVE, server_json("", name, "host", 1));
+	expect_text("saved name", answer_text(answer, "name"), name);
+	snprintf(id, size, "%s", answer_text(answer, "id"));
+	expect("an id", rf_servers_id_fine(id));
+}
+
+static const char *
+id_json(
+	const char *id,
+	const char *more)
+{
+	static char json[256];
+
+	snprintf(json, sizeof(json), "{\"id\":\"%s\"%s}", id, more);
+	return json;
+}
+
+/* The answer of a question, with the password. */
+static const char *
+answer_json(
+	long long number)
+{
+	static char json[256];
+
+	snprintf(json, sizeof(json), "{\"number\":%lld,\"action\":\"answer\",\"yes\":true,\"secret\":\"%s\",\"remember\":true}", number, SECRET);
+	return json;
+}
+
+/* The phase of an account of the status; "-" when it is not there. */
+static const char *
+client_phase(
+	struct client *client,
+	const char *id)
+{
+	static struct ol_status status;
+	static char phase[16];
+	size_t index;
+
+	ol_watch_get(client->watch, 0U, &status);
+	snprintf(phase, sizeof(phase), "-");
+	for (index = 0; index < status.count; index++) {
+		if (strcmp(status.accounts[index].id, id) == 0)
+			snprintf(phase, sizeof(phase), "%s", status.accounts[index].phase);
+	}
+	return phase;
+}
+
+static int
+wait_phase(
+	struct client *client,
+	const char *id,
+	const char *phase)
+{
+	int64_t end;
+
+	end = now_ms() + 3000;
+	while (strcmp(client_phase(client, id), phase) != 0) {
+		if (now_ms() >= end)
+			return 0;
+		pause_ms(10);
+	}
+	return 1;
+}
+
+static void
+requests_tests(
+	const char *directory)
+{
+	static struct client a;
+	static struct client b;
+	static char home[256];
+	static char path[PATH_MAX];
+	static char kept[PATH_MAX];
+	char ids[4][40];
+	char id[40];
+	char last[40];
+	char more_json[64];
+	const char *log;
+	const char *answer;
+	struct mj_value *root;
+	struct mj_value *item;
+	long long number;
+	pid_t parent;
+	int count;
+	int pages;
+	int index;
+	int error;
+
+	/* A home of its own, with a folder a removal left with unsent changes. */
+	log = getenv("RF_FAKE_LOG");
+	truncate(log, 0);
+	heap_watch = 1;
+	snprintf(home, sizeof(home), "%s/q", directory);
+	mkdir(home, 0700);
+	setenv("HOME", home, 1);
+	setenv("XDG_RUNTIME_DIR", home, 1);
+	setenv("WAYLAND_DISPLAY", "test", 1);
+	snprintf(path, sizeof(path), "%s/.local", home);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/.local/share", home);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/.local/share/keiland", home);
+	mkdir(path, 0700);
+	snprintf(path, sizeof(path), "%s/.local/share/keiland/remote", home);
+	mkdir(path, 0700);
+	make_left(home, "cccccccccccccccc", "edit");
+	snprintf(kept, sizeof(kept), "%s/.local/share/keiland/remote/cccccccccccccccc", home);
+	snprintf(path, sizeof(path), "%s/.local/share/keiland/remote/control.sock", home);
+	parent = start_parent();
+	expect("the socket", wait_file(path, 1, 5000));
+	client_open(&a);
+	client_open(&b);
+
+	/* What a removal left with changes not sent is told of, and listed. */
+	expect("told of the kept", wait_log(log, "notify title=Remote Files body=Changes to a removed server were not sent.", 1, 3000));
+	answer = client_ask(&a, RF_OP_LIST, "{\"after\":\"\"}");
+	expect("kept in the list", strstr(answer, kept) != NULL);
+	expect("not more", strstr(answer, "\"more\": false") != NULL);
+	expect("not broken", strstr(answer, "\"broken\": false") != NULL);
+
+	/* The operations that come later, and requests that are wrong. */
+	expect("mounts", strstr(client_ask(&a, RF_OP_MOUNTS, "{}"), "\"mounts\": []") != NULL);
+	expect_number("problems", answer_number(client_ask(&a, RF_OP_PROBLEMS, "{}"), "error"), EOPNOTSUPP);
+	expect_number("resolve", answer_number(client_ask(&a, RF_OP_RESOLVE, "{}"), "error"), EOPNOTSUPP);
+	expect_number("browse", answer_number(client_ask(&a, RF_OP_BROWSE, "{}"), "error"), EOPNOTSUPP);
+	expect_number("an unknown one", answer_number(client_ask(&a, OL_OP_KIND_BASE + 1U, "{}"), "error"), EOPNOTSUPP);
+	expect_number("not an object", answer_number(client_ask(&a, RF_OP_MOUNTS, "[1]"), "error"), EINVAL);
+	expect_number("no server", answer_number(client_ask(&a, RF_OP_SAVE, "{}"), "error"), EINVAL);
+	answer = client_ask(&a, RF_OP_SAVE, server_json("", "x", "", 1));
+	expect_number("no host", answer_number(answer, "error"), EINVAL);
+	expect_text("the field", answer_text(answer, "field"), "host");
+	expect_number("an unknown id", answer_number(client_ask(&a, RF_OP_SAVE, server_json("0123456789abcdef", "x", "host", 1)), "error"), ENOENT);
+
+	/* Registrations, one of each behaviour. */
+	client_save(&a, "ask1", ids[0], sizeof(ids[0]));
+	client_save(&a, "busy1", ids[1], sizeof(ids[1]));
+	client_save(&a, "bad1", ids[2], sizeof(ids[2]));
+	client_save(&a, "cannot1", ids[3], sizeof(ids[3]));
+	answer = client_ask(&a, RF_OP_SAVE, server_json("", "ask1", "host", 1));
+	expect_number("the same name", answer_number(answer, "error"), EEXIST);
+	expect_text("its field", answer_text(answer, "field"), "name");
+	answer = client_ask(&a, RF_OP_LIST, "{\"after\":\"\"}");
+	expect("listed off", strstr(answer, "\"phase\": \"off\"") != NULL && strstr(answer, ids[3]) != NULL);
+	expect("mount path", strstr(client_ask(&a, RF_OP_MOUNTS, "{}"), "/Servers/ask1") != NULL);
+	expect("status of each", wait_phase(&a, ids[0], "off"));
+
+	/* A question is answered by one who said it answers. */
+	expect("no questions yet", strstr(client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":true,\"id\":\"\"}"), "\"questions\": []") != NULL);
+	expect_number("a bad id", answer_number(client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":true,\"id\":\"zz\"}"), "error"), EINVAL);
+	a.stored_count = 0;
+	expect_text("connect", client_ask(&a, RF_OP_CONNECT, id_json(ids[0], "")), "{}\n");
+	expect("a question is told", client_stored(&a, ids[0]));
+	answer = client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":true,\"id\":\"\"}");
+	expect_number("one question", answer_questions(answer, &number, id, sizeof(id)), 1);
+	expect_text("whose", id, ids[0]);
+	expect("kind and name", strstr(answer, "\"kind\": \"password\"") != NULL && strstr(answer, "\"name\": \"ask1\"") != NULL);
+	expect_number("another number", answer_number(client_ask(&a, RF_OP_ANSWER, answer_json(number + 100)), "error"), ENOENT);
+	expect_number("another action", answer_number(client_ask(&a, RF_OP_ANSWER, "{\"number\":1,\"action\":\"maybe\"}"), "error"), EINVAL);
+	expect_text("answer", client_ask(&a, RF_OP_ANSWER, answer_json(number)), "{}\n");
+	expect("the child got it", wait_log(log, "answer number=1 ok=1 name=ask1", 1, 3000));
+	expect_number("no question left", answer_questions(client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":true}"), &number, id, sizeof(id)), 0);
+
+	/* No block of the parent or of the client holds the password now. */
+	kill(parent, SIGUSR2);
+	expect("the parent looked", wait_log(log, "scan found=", 1, 3000));
+	expect_number("nothing in the parent", count_log(log, "scan found=0 left=0"), 1);
+	pause_ms(100);
+	expect_number("nothing live in the client", heap_scan(), 0);
+	expect_number("nothing let go with it", count_log(log, "secret left"), 0);
+
+	/* Connected: it is not removed or moved; its password is erased when no longer kept. */
+	expect("connected", wait_phase(&a, ids[0], "connected"));
+	expect_number("remove while connected", answer_number(client_ask(&a, RF_OP_REMOVE, id_json(ids[0], "")), "error"), EBUSY);
+	expect_number("moved while running", answer_number(client_ask(&a, RF_OP_SAVE, server_json(ids[0], "ask1", "other", 1)), "error"), EBUSY);
+	expect_text("only remember changes", answer_text(client_ask(&a, RF_OP_SAVE, server_json(ids[0], "ask1", "host", 0)), "name"), "ask1");
+	expect("the secret is erased", wait_log(log, "forget name=ask1 folder=0 secret=1", 1, 3000));
+	pause_ms(200);
+	expect_text("still connected", client_phase(&a, ids[0]), "connected");
+
+	/* Disconnections: a bad way, one that is busy, one at once, one that is off. */
+	expect_number("how", answer_number(client_ask(&a, RF_OP_DISCONNECT, id_json(ids[1], ",\"how\":\"later\"")), "error"), EINVAL);
+	expect_number("an off one", answer_number(client_ask(&a, RF_OP_DISCONNECT, id_json(ids[1], ",\"how\":\"ask\"")), "busy"), 0);
+	client_ask(&a, RF_OP_CONNECT, id_json(ids[1], ""));
+	expect("busy connected", wait_phase(&a, ids[1], "connected"));
+	answer = client_ask(&a, RF_OP_DISCONNECT, id_json(ids[1], ",\"how\":\"ask\""));
+	expect_number("files are open", answer_number(answer, "busy"), 2);
+	expect_text("still on", client_phase(&a, ids[1]), "connected");
+	expect_number("at once", answer_number(client_ask(&a, RF_OP_DISCONNECT, id_json(ids[1], ",\"how\":\"now\"")), "busy"), 0);
+	expect("off", wait_phase(&a, ids[1], "off"));
+
+	/* Changes not sent keep a removal back until it is said to discard them. */
+	snprintf(path, sizeof(path), "%s/.local/share/keiland/remote/%s/edit", home, ids[1]);
+	mkdir(path, 0700);
+	for (index = 0; index < 3; index++) {
+		snprintf(path, sizeof(path), "%s/.local/share/keiland/remote/%s/edit/%s", home, ids[1], index == 0 ? "1" : index == 1 ? "1.edit" : "2");
+		touch(path);
+	}
+	answer = client_ask(&a, RF_OP_REMOVE, id_json(ids[1], ""));
+	expect_number("kept back", answer_number(answer, "error"), ENOTEMPTY);
+	expect_number("how many", answer_number(answer, "pending"), 2);
+	expect("still listed", strstr(client_ask(&a, RF_OP_LIST, "{\"after\":\"\"}"), ids[1]) != NULL);
+	expect_text("discarded", client_ask(&a, RF_OP_REMOVE, id_json(ids[1], ",\"unsent\":\"discard\"")), "{}\n");
+	expect("cleared", wait_log(log, "forget name=busy1 folder=1 secret=0", 1, 3000));
+	expect("gone", strstr(client_ask(&a, RF_OP_LIST, "{\"after\":\"\"}"), ids[1]) == NULL);
+	expect_number("removed twice", answer_number(client_ask(&a, RF_OP_REMOVE, id_json(ids[1], "")), "error"), ENOENT);
+
+	/* A forgetting that fails is told. */
+	expect_text("remove cannot1", client_ask(&a, RF_OP_REMOVE, id_json(ids[3], "")), "{}\n");
+	expect("told", wait_log(log, "body=Some files of a removed server could not be cleared.", 1, 3000));
+
+	/* A failure is told once. */
+	client_ask(&a, RF_OP_CONNECT, id_json(ids[2], ""));
+	expect("the failure is told", wait_log(log, "notify title=bad1 body=The user name or the password is not right.", 1, 3000));
+	pause_ms(300);
+	expect_number("once", count_log(log, "notify title=bad1"), 1);
+
+	/* Two answer; while one does, the child stays answered; after the last went, it is not. */
+	client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":false}");
+	client_save(&a, "ask2", id, sizeof(id));
+	client_ask(&a, RF_OP_CONNECT, id_json(id, ""));
+	expect("asked of nobody", wait_log(log, "notify title=ask2 body=Needs your password.", 1, 3000));
+	expect_number("told once", count_log(log, "notify title=ask2"), 1);
+	expect_number("not listed", answer_questions(client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":false}"), &number, last, sizeof(last)), 0);
+	client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":true}");
+	expect("it hears", wait_log(log, "answers on=1 name=ask2", 1, 3000));
+	client_ask(&b, RF_OP_QUESTIONS, id_json(id, ",\"answers\":true"));
+	client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":false}");
+	pause_ms(200);
+	expect_number("still answered", count_log(log, "answers on=0 name=ask2"), 0);
+	expect_number("and it sees it", answer_questions(client_ask(&b, RF_OP_QUESTIONS, id_json(id, ",\"answers\":true")), &number, last, sizeof(last)), 1);
+	ol_watch_close(b.watch);
+	expect("nobody answers", wait_log(log, "answers on=0 name=ask2", 1, 3000));
+	client_open(&b);
+
+	/* The question left is answered, so that only the test's one is asked. */
+	client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":true}");
+	expect_number("still there", answer_questions(client_ask(&a, RF_OP_QUESTIONS, "{\"answers\":true}"), &number, last, sizeof(last)), 1);
+	expect_text("answered ask2", client_ask(&a, RF_OP_ANSWER, answer_json(number)), "{}\n");
+	expect("ask2 connected", wait_phase(&a, id, "connected"));
+
+	/* A test's question is its asker's alone. */
+	answer = client_ask(&a, RF_OP_TEST, server_json("", "x", "", 1));
+	expect_text("a bad test", answer_text(answer, "field"), "host");
+	{
+		uint32_t request;
+		char *result;
+		size_t kind;
+		uint32_t got;
+		int64_t end;
+
+		a.stored_count = 0;
+		expect_number("send test", ol_watch_send(a.watch, 0U, RF_OP_TEST, server_json("", "askt", "host", 1), &request), 0);
+		expect("the test asks", client_stored(&a, RF_QUESTIONS_OF_TESTS));
+		expect_number("not the other's", answer_questions(client_ask(&b, RF_OP_QUESTIONS, "{}"), &number, last, sizeof(last)), 0);
+		answer = client_ask(&a, RF_OP_QUESTIONS, "{}");
+		expect_number("the asker's", answer_questions(answer, &number, last, sizeof(last)), 1);
+		expect_text("no id", last, "");
+		expect_number("not for the other", answer_number(client_ask(&b, RF_OP_ANSWER, answer_json(number)), "error"), ENOENT);
+		expect_text("answered", client_ask(&a, RF_OP_ANSWER, answer_json(number)), "{}\n");
+		result = NULL;
+		end = now_ms() + 3000;
+		while (result == NULL && now_ms() < end) {
+			if (ol_watch_answer(a.watch, &kind, &got, &result) == 1 && got != request) {
+				free(result);
+				result = NULL;
+			}
+			pause_ms(5);
+		}
+		expect("the test's answer", result != NULL && strcmp(answer_text(result, "error"), "") == 0);
+		free(result);
+		kill(parent, SIGUSR2);
+		expect("looked again", wait_log(log, "scan found=", 2, 3000));
+		expect_number("clean again", count_log(log, "scan found=0 left=0"), 2);
+		pause_ms(100);
+		expect_number("the client too", heap_scan(), 0);
+
+		/* A test whose asker goes is ended. */
+		expect_number("send slow", ol_watch_send(b.watch, 0U, RF_OP_TEST, server_json("", "slow1", "host", 1), &request), 0);
+		expect("it runs", wait_log(log, "mode=--try use=test name=slow1", 1, 3000));
+		ol_watch_close(b.watch);
+		expect("it is ended", wait_log(log, "got op=34 name=slow1", 1, 3000));
+		client_open(&b);
+	}
+
+	/* Up to 32, told six at a time. */
+	count = 0;
+	root = NULL;
+	answer = client_ask(&a, RF_OP_LIST, "{\"after\":\"\"}");
+	if (ol_json_parse(answer, strlen(answer), &root) == 0) {
+		for (item = ol_json_array(root, "servers")->child; item != NULL; item = item->next)
+			count++;
+		mj_free(root);
+	}
+	for (index = count; index < (int)RF_SERVERS_MOST; index++) {
+		snprintf(more_json, sizeof(more_json), "more%d", index);
+		client_save(&a, more_json, last, sizeof(last));
+	}
+	expect_number("one too many", answer_number(client_ask(&a, RF_OP_SAVE, server_json("", "onemore", "host", 1)), "error"), ENOSPC);
+	count = 0;
+	pages = 0;
+	last[0] = '\0';
+	for (;;) {
+		answer = client_ask(&a, RF_OP_LIST, id_json("", ""));
+		if (pages > 0) {
+			snprintf(more_json, sizeof(more_json), "{\"after\":\"%s\"}", last);
+			answer = client_ask(&a, RF_OP_LIST, more_json);
+		}
+		root = NULL;
+		error = ol_json_parse(answer, strlen(answer), &root);
+		if (error != 0)
+			break;
+		for (item = ol_json_array(root, "servers")->child; item != NULL; item = item->next) {
+			snprintf(last, sizeof(last), "%s", ol_json_text(item, "id"));
+			count++;
+		}
+		pages++;
+		error = strstr(answer, "\"more\": true") != NULL;
+		mj_free(root);
+		if (error == 0 || pages > 10)
+			break;
+	}
+	expect_number("all of them", count, (long long)RF_SERVERS_MOST);
+	expect_number("six a page", pages, 6);
+	expect_number("after one not there", answer_number(client_ask(&a, RF_OP_LIST, "{\"after\":\"ffffffffffffffff\"}"), "error"), ENOENT);
+
+	/* Nothing left the password behind, and it ends. */
+	ol_watch_close(a.watch);
+	ol_watch_close(b.watch);
+	kill(parent, SIGTERM);
+	expect_number("ends", await_parent(parent, 8000), 0);
+	expect_number("never let go with the password", count_log(log, "secret left"), 0);
+	heap_watch = 0;
+	unsetenv("WAYLAND_DISPLAY");
 }

@@ -40,6 +40,7 @@ static int surface_event_init_entry(struct vm_realm *realm, vm_value init, const
 static int surface_event_convert(struct vm_realm *realm, const struct surface_interface *entry, const struct surface_member *member, vm_value given, vm_value *value);
 static int surface_event_task_priority(struct vm_realm *realm, const struct surface_interface *entry, const struct surface_member *member, vm_value given, vm_value *value);
 static int surface_event_default(struct vm_realm *realm, const struct surface_member *member, vm_value *value);
+static int surface_event_audio_buffer(vm_value value);
 static int surface_event_retarget(struct vm_realm *realm, const struct bind_event *event, vm_value *value);
 static int surface_event_range_seen(const struct bind_event *event);
 static int surface_event_legacy_init(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *missing);
@@ -1078,8 +1079,8 @@ surface_event_init_entry(
 		if (status != 0)
 			return vm_pin_return(realm->heap, mark, status);
 		if (!present) {
-			/* A TaskPriority or a promise member of an init is a required one. */
-			if (next->idl == SURFACE_IDL_TASK_PRIORITY || next->idl == SURFACE_IDL_PROMISE) {
+			/* A TaskPriority, promise or AudioBuffer member of an init is a required one. */
+			if (next->idl == SURFACE_IDL_TASK_PRIORITY || next->idl == SURFACE_IDL_PROMISE || next->idl == SURFACE_IDL_AUDIO_BUFFER) {
 				snprintf(text, sizeof(text), "Failed to construct '%s': Failed to read the '%s' property from '%sInit': Required member is undefined.",
 				    entry->name, next->name, entry->name);
 				status = vm_throw_type_error(realm, text);
@@ -1157,6 +1158,14 @@ surface_event_convert(
 		if (status != 0)
 			return status;
 		break;
+	case SURFACE_IDL_AUDIO_BUFFER:
+		flag = surface_event_audio_buffer(given);
+		if (!flag) {
+			status = vm_throw_type_error(realm, "Failed to construct the event: The provided value is not of type 'AudioBuffer'.");
+			return status;
+		}
+		*value = given;
+		break;
 	case SURFACE_IDL_UNSIGNED_SHORT:
 		status = vm_to_uint32(realm, given, &number);
 		if (status != 0)
@@ -1181,6 +1190,34 @@ surface_event_convert(
 
 	/* Succeeded: the value is converted. */
 	return 0;
+}
+
+/* Tells whether a value is an AudioBuffer of any window: a platform object the web-audio group branded so. */
+static int
+surface_event_audio_buffer(
+	vm_value value)
+{
+	struct vm_object *object;
+	struct vm_string *name;
+	int matched;
+
+	/* Only objects carry a brand. */
+	matched = vm_value_is_object(value);
+	if (!matched)
+		return 0;
+	object = vm_object_of(value);
+	if (object->kind != VM_KIND_PLATFORM)
+		return 0;
+
+	/* The brand is the interface's name. */
+	matched = vm_value_is_string(object->internal);
+	if (!matched)
+		return 0;
+	name = (struct vm_string *)vm_value_as_cell(object->internal);
+	matched = vm_string_equal_ascii(name, "AudioBuffer");
+
+	/* Reports whether it is one. */
+	return matched;
 }
 
 /* Converts a value of a member of the type TaskPriority: its string, which must be one of the three names. */
@@ -1282,6 +1319,9 @@ surface_event_default(
 	case SURFACE_IDL_ANY:
 	case SURFACE_IDL_PROMISE:
 		*value = VM_VALUE_UNDEFINED;
+		break;
+	case SURFACE_IDL_AUDIO_BUFFER:
+		*value = VM_VALUE_NULL;
 		break;
 	default:
 		return EINVAL;

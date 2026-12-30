@@ -21,6 +21,7 @@ struct mj_value {
 struct mj_value *mj_new(int type);
 void mj_free(struct mj_value *value);
 int mj_read(FILE *input, struct mj_value **value);
+int mj_read_bytes(const void *bytes, size_t length, struct mj_value **value);	/* mj_read of a document in memory, without a copy of it */
 int mj_write(FILE *output, const struct mj_value *value);
 struct mj_value *mj_get(struct mj_value *object, const char *key);
 int mj_set(struct mj_value *object, const char *key, int type, const char *text);
