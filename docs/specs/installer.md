@@ -236,9 +236,9 @@ Rules the screens apply (the helper checks them again, section 4.3):
 - **Password.** Non-empty and typed twice; it serves SSH, the text screen and
   the times when the PIN cannot be used. No password is asked for root: the
   installed system's root has no usable password, so the system is administered
-  with `sudo`, and an image configured without `sudo` has to provide another
-  means of administration. The Confirm screen says how the user signs in and
-  that root is locked.
+  with `sudo`. A system configured without `sudo` needs another means of
+  administration, and the installer then gives root the user's password (4.4).
+  The Confirm screen says how the user signs in and that root is locked.
 
 Text is translated through the `installer` domain and follows the desktop's
 language.
