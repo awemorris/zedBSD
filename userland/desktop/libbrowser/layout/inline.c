@@ -8232,6 +8232,10 @@ layout_marker_symbol(
 	owner = box;
 	while (owner->style->display != CSS_DISPLAY_LIST_ITEM && owner->parent != NULL)
 		owner = owner->parent;
+
+	/* ::marker's content is drawn as its characters, whatever the list style. */
+	if (owner->marker_content != NULL)
+		return 0;
 	symbol->kind = owner->style->list_style;
 
 	/* A triangle is as large as two thirds of the font, and stands on the baseline. */

@@ -738,7 +738,7 @@ layout_block_beside(
 
 	/* An outside-marker list item with no laid-out lines takes at least one line height so consecutive markers do not overlap. */
 	if (box->style->display == CSS_DISPLAY_LIST_ITEM &&
-	    box->style->list_style != CSS_LIST_NONE &&
+	    layout_has_marker(box) &&
 	    !box->style->list_style_inside &&
 	    (layout_containment(box) & 1U) == 0 &&
 	    !block_has_descendant_line(box, 0)) {
