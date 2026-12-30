@@ -118,6 +118,7 @@ static void test_case_narrow(void);
 static void test_case_parted(void);
 static void test_case_account(void);
 static void test_case_tell(void);
+static void test_case_more(void);
 static struct ce_group *test_meeting(int meeting);
 static void test_person(struct ce_event *event, const char *name, const char *mail, int self, int host);
 static void test_account_open_case(void);
@@ -186,6 +187,7 @@ main(
 	test_case_parted();
 	test_case_account();
 	test_case_tell();
+	test_case_more();
 
 	printf("calendar-editor-host-test: %s\n", test_failures == 0 ? "PASS" : "FAIL");
 	return test_failures == 0 ? 0 : 1;
@@ -1559,4 +1561,51 @@ test_person(
 	person->self = self;
 	person->host = host;
 	event->person_count++;
+}
+
+/* The marks that do not carry over, in words: each, all of them, and cut at a word, also in Japanese. */
+static void
+test_case_more(
+	void)
+{
+	static const char *const words[8] = {
+		"Attachments", "Online meeting", "Categories", "Color", "Private", "Shown as", "Formatted details", "Items of other apps",
+	};
+	char text[256];
+	char name[32];
+	size_t length;
+	size_t at;
+	int error;
+
+	/* None, and each alone. */
+	length = cal_more_words(0U, text, sizeof(text));
+	test_expect("more-none", length == 0U && text[0] == '\0');
+	for (at = 0U; at < 8U; at++) {
+		length = cal_more_words(1U << at, text, sizeof(text));
+		(void)snprintf(name, sizeof(name), "more-%zu", at);
+		test_expect(name, strcmp(text, words[at]) == 0 && length == strlen(words[at]));
+	}
+
+	/* All of them, with the list's separator. */
+	length = cal_more_words(0xffU, text, sizeof(text));
+	test_expect("more-all", strcmp(text, "Attachments, Online meeting, Categories, Color, Private, Shown as, Formatted details, Items of other apps") == 0 && length == strlen(text));
+
+	/* Cut at a word, with an ellipsis. */
+	(void)cal_more_words(0xffU, text, 24U);
+	test_expect("more-cut-first", strcmp(text, "Attachments\xe2\x80\xa6") == 0);
+	(void)cal_more_words(0xffU, text, 40U);
+	test_expect("more-cut-second", strcmp(text, "Attachments, Online meeting\xe2\x80\xa6") == 0);
+	length = cal_more_words(CE_MORE_ATTACHMENTS | CE_MORE_ONLINE, text, 28U);
+	test_expect("more-last-fits", strcmp(text, "Attachments, Online meeting") == 0 && length == 27U);
+	length = cal_more_words(0xffU, text, 3U);
+	test_expect("more-no-room", length == 0U && text[0] == '\0');
+
+	/* Translated, cut the same way. */
+	error = kl_tr_open_directory("userland/desktop/locale", "calendar", "ja");
+	test_expect("more-catalog", error == 0);
+	(void)cal_more_words(CE_MORE_ATTACHMENTS | CE_MORE_ONLINE | CE_MORE_CATEGORIES, text, sizeof(text));
+	test_expect("more-ja", strcmp(text, "添付ファイル、オンライン会議、分類項目") == 0);
+	(void)cal_more_words(CE_MORE_ATTACHMENTS | CE_MORE_ONLINE | CE_MORE_CATEGORIES, text, 40U);
+	test_expect("more-ja-cut", strcmp(text, "添付ファイル\xe2\x80\xa6") == 0);
+	kl_tr_close();
 }

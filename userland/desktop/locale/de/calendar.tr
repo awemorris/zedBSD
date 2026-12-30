@@ -121,6 +121,24 @@ msg	This Event	Dieser Termin
 msg	This and Later Events	Dieser und spätere Termine
 # userland/desktop/locale/calendar.keys:69
 msg	All Events	Alle Termine
+# userland/desktop/locale/calendar.keys:71
+msg	Attachments	Anhänge
+# userland/desktop/locale/calendar.keys:72
+msg	Online meeting	Onlinebesprechung
+# userland/desktop/locale/calendar.keys:73
+msg	Categories	Kategorien
+# userland/desktop/locale/calendar.keys:74
+msg	Color	Farbe
+# userland/desktop/locale/calendar.keys:75
+msg	Private	Privat
+# userland/desktop/locale/calendar.keys:76
+msg	Shown as	Anzeigen als
+# userland/desktop/locale/calendar.keys:77
+msg	Formatted details	Formatierte Details
+# userland/desktop/locale/calendar.keys:78
+msg	Items of other apps	Einträge anderer Apps
+# userland/desktop/locale/calendar.keys:79, userland/desktop/calendar/ask.c:140
+msg	, 	, 
 # userland/desktop/calendar/editor.c:279, userland/desktop/calendar/editor.c:341
 msg	The event could not be opened.	Der Termin konnte nicht geöffnet werden.
 # userland/desktop/calendar/editor.c:418

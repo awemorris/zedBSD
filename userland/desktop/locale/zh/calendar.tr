@@ -121,6 +121,24 @@ msg	This Event	仅此日程
 msg	This and Later Events	此日程及以后
 # userland/desktop/locale/calendar.keys:69
 msg	All Events	所有日程
+# userland/desktop/locale/calendar.keys:71
+msg	Attachments	附件
+# userland/desktop/locale/calendar.keys:72
+msg	Online meeting	联机会议
+# userland/desktop/locale/calendar.keys:73
+msg	Categories	类别
+# userland/desktop/locale/calendar.keys:74
+msg	Color	颜色
+# userland/desktop/locale/calendar.keys:75
+msg	Private	私密
+# userland/desktop/locale/calendar.keys:76
+msg	Shown as	显示为
+# userland/desktop/locale/calendar.keys:77
+msg	Formatted details	带格式的详细信息
+# userland/desktop/locale/calendar.keys:78
+msg	Items of other apps	其他应用的项目
+# userland/desktop/locale/calendar.keys:79, userland/desktop/calendar/ask.c:140
+msg	, 	、
 # userland/desktop/calendar/editor.c:279, userland/desktop/calendar/editor.c:341
 msg	The event could not be opened.	无法打开该日程。
 # userland/desktop/calendar/editor.c:418

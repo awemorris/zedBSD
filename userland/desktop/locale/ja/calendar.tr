@@ -121,6 +121,24 @@ msg	This Event	この予定のみ
 msg	This and Later Events	これ以降の予定
 # userland/desktop/locale/calendar.keys:69
 msg	All Events	すべての予定
+# userland/desktop/locale/calendar.keys:71
+msg	Attachments	添付ファイル
+# userland/desktop/locale/calendar.keys:72
+msg	Online meeting	オンライン会議
+# userland/desktop/locale/calendar.keys:73
+msg	Categories	分類項目
+# userland/desktop/locale/calendar.keys:74
+msg	Color	色
+# userland/desktop/locale/calendar.keys:75
+msg	Private	非公開
+# userland/desktop/locale/calendar.keys:76
+msg	Shown as	公開方法
+# userland/desktop/locale/calendar.keys:77
+msg	Formatted details	書式付きの詳細
+# userland/desktop/locale/calendar.keys:78
+msg	Items of other apps	ほかのアプリの項目
+# userland/desktop/locale/calendar.keys:79, userland/desktop/calendar/ask.c:140
+msg	, 	、
 # userland/desktop/calendar/editor.c:279, userland/desktop/calendar/editor.c:341
 msg	The event could not be opened.	予定を開けませんでした。
 # userland/desktop/calendar/editor.c:418
