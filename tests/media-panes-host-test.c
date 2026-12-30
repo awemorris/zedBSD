@@ -682,6 +682,61 @@ ph_contacts(
 }
 
 /*
+ * Stubs the store's order: the mock conversations stay where they are.
+ */
+void
+ph_store_sort(
+	long *selected)
+{
+	(void)selected;
+}
+
+/*
+ * Stubs the number's key: the mock numbers are never compared by key.
+ */
+int
+ph_number_key(
+	const char *number,
+	char *key,
+	size_t size)
+{
+	(void)number;
+	(void)key;
+	(void)size;
+	return EINVAL;
+}
+
+/*
+ * Stubs finding or making a number's conversation: none is found or made.
+ */
+long
+ph_store_conversation(
+	const char *number,
+	const char *name,
+	int create)
+{
+	(void)number;
+	(void)name;
+	(void)create;
+	return -1;
+}
+
+/*
+ * Stubs finding an item by its serial: a press finds none.
+ */
+int
+ph_store_find_serial(
+	unsigned long serial,
+	long *contact,
+	size_t *item)
+{
+	(void)serial;
+	(void)contact;
+	(void)item;
+	return ENOENT;
+}
+
+/*
  * Reports zero unsent attachments for mock conversations.
  */
 size_t
