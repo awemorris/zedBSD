@@ -54,6 +54,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -112,6 +113,7 @@ struct journal_images {
 	size_t capacity;
 };
 
+static int journal_in_use(const char *path);
 static int journal_start(struct notes_journal *journal, const struct notes_document *document, int tools);
 static int journal_append(struct notes_journal *journal, const struct notes_document *document, unsigned type, const struct notes_buffer *body);
 static void journal_record(struct notes_buffer *out, unsigned type, const unsigned char *body, size_t length);
@@ -726,6 +728,7 @@ notes_journal_newest(
 	int matched;
 	int found;
 	int written;
+	int written_now;
 	int error;
 
 	/* The folder, which may not exist yet. */
@@ -764,6 +767,13 @@ notes_journal_newest(
 			continue;
 		if ((size_t)written >= size)
 			continue;
+
+		/* One a running Notes is writing is that window's, not one to recover. */
+		written_now = journal_in_use(candidate);
+		if (written_now)
+			continue;
+
+		/* The newest so far. */
 		memcpy(path, candidate, (size_t)written + 1U);
 		newest = status.st_mtime;
 		found = 1;
@@ -778,6 +788,31 @@ notes_journal_newest(
 
 	/* Succeeded: the path of the newest journal. */
 	return 0;
+}
+
+/* Tells whether a running Notes writes a journal: it holds the lock on it (journal_start). */
+static int
+journal_in_use(
+	const char *path)
+{
+	int descriptor;
+	int refused;
+	int busy;
+
+	/* Tries the lock, without waiting; one that cannot be opened is left to the recovery to refuse. */
+	descriptor = open(path, O_RDONLY | O_CLOEXEC);
+	if (descriptor < 0)
+		return 0;
+	busy = 0;
+	refused = flock(descriptor, LOCK_SH | LOCK_NB);
+	if (refused != 0 && errno == EWOULDBLOCK)
+		busy = 1;
+
+	/* Closing gives back a lock that was taken. */
+	(void)close(descriptor);
+
+	/* Reports whether another holds it. */
+	return busy;
 }
 
 /* Writes a new journal: the header and a snapshot of the document, then keeps it open for appending. */
@@ -882,6 +917,9 @@ journal_start(
 	journal->descriptor = open(journal->path, O_WRONLY | O_APPEND);
 	if (journal->descriptor < 0)
 		return errno;
+
+	/* Marks it as one a running Notes writes; without the lock it is still a journal. */
+	(void)flock(journal->descriptor, LOCK_EX | LOCK_NB);
 
 	/* The snapshot's images, each once (ws175-p007). */
 	for (page = 0; page < document->page_count; page++) {

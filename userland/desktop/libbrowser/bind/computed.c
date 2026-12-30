@@ -205,6 +205,7 @@ enum computed_property {
 	COMPUTED_OUTLINE,
 	COMPUTED_PLACE_ITEMS,
 	COMPUTED_FONT,
+	COMPUTED_BACKGROUND,
 	COMPUTED_PERSPECTIVE_ORIGIN,
 	COMPUTED_GAP,
 	COMPUTED_MASK,
@@ -315,6 +316,7 @@ enum computed_property {
 	COMPUTED_FONT_KERNING,
 	COMPUTED_FONT_VARIATION_SETTINGS,
 	COMPUTED_FONT_SIZE_ADJUST,
+	COMPUTED_FONT_PALETTE,
 	COMPUTED_ORPHANS,
 	COMPUTED_WIDOWS,
 	COMPUTED_LINE_CLAMP,
@@ -462,6 +464,7 @@ static int computed_write_url(const struct vm_string *url, struct wb_units *out)
 static int computed_cursor_images(const struct css_cursor_images *images, struct wb_units *out);
 static int computed_write_image_set(const struct css_image_set *set, struct wb_units *out);
 static int computed_background_image(const struct css_style *style, struct wb_units *out);
+static int computed_background_picture(const struct css_background_layer *layer, struct wb_units *out);
 static int computed_background_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
 static int computed_mask_list(const struct css_style *style, int property, struct wb_units *out);
@@ -777,6 +780,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "filter", COMPUTED_FILTER },
 	{ "z-index", COMPUTED_Z_INDEX },
 	{ "font", COMPUTED_FONT },
+	{ "background", COMPUTED_BACKGROUND },
 	{ "font-size", COMPUTED_FONT_SIZE },
 	{ "font-weight", COMPUTED_FONT_WEIGHT },
 	{ "font-style", COMPUTED_FONT_STYLE },
@@ -931,6 +935,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "font-kerning", COMPUTED_FONT_KERNING },
 	{ "font-variation-settings", COMPUTED_FONT_VARIATION_SETTINGS },
 	{ "font-size-adjust", COMPUTED_FONT_SIZE_ADJUST },
+	{ "font-palette", COMPUTED_FONT_PALETTE },
 	{ NULL, 0 }
 };
 
@@ -1037,6 +1042,9 @@ static const char *const computed_writing_modes[] = { "horizontal-tb", "vertical
 
 /* What a computed font-size-adjust writes before its ratio, by enum css_font_adjust (none, and the default ex-height: nothing). */
 static const char *const computed_font_adjusts[] = { "", "", "cap-height ", "ch-width ", "ic-width ", "ic-height " };
+
+/* The keywords of font-palette, by enum css_font_palette (a named one is written as its name). */
+static const char *const computed_font_palettes[] = { "normal", "light", "dark" };
 
 /* The kerning names, by enum css_font_kerning. */
 static const char *const computed_font_kernings[] = { "auto", "normal", "none" };
@@ -2006,12 +2014,38 @@ computed_order_compare(
 	return strcmp(first, second);
 }
 
+/* The shorthands of the tables: they are read by name but not listed, as in other browsers. */
+static const char *const computed_unlisted[] = {
+	"background", "font", "gap", "mask", "outline", "place-items", NULL
+};
+
+/* Reports whether item() leaves a name out: a shorthand, or the name before it once more. */
+static int
+computed_is_unlisted(
+	const char *name,
+	const char *previous)
+{
+	size_t index;
+
+	/* A name that both tables have is listed once. */
+	if (previous != NULL && strcmp(name, previous) == 0)
+		return 1;
+	for (index = 0; computed_unlisted[index] != NULL; index++) {
+		if (strcmp(name, computed_unlisted[index]) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 /* Sorts the listed names (run once). */
 static void
 computed_order_make(
 	void *argument)
 {
+	const char *previous;
+	const char *name;
 	size_t index;
+	size_t kept;
 
 	UNUSED_PARAMETER(argument);
 	computed_order_count = 0;
@@ -2020,6 +2054,18 @@ computed_order_make(
 	for (index = 0; index < COMPUTED_FALLBACK_COUNT && computed_order_count < COMPUTED_ORDER_MAX; index++)
 		computed_order[computed_order_count++] = (uint16_t)(COMPUTED_ORDER_FALLBACK | index);
 	qsort(computed_order, computed_order_count, sizeof(computed_order[0]), computed_order_compare);
+
+	/* The shorthands and the repeated names are taken out. */
+	previous = NULL;
+	kept = 0;
+	for (index = 0; index < computed_order_count; index++) {
+		name = computed_order_name(computed_order[index]);
+		if (computed_is_unlisted(name, previous))
+			continue;
+		computed_order[kept++] = computed_order[index];
+		previous = name;
+	}
+	computed_order_count = kept;
 }
 
 /* Reports how many properties a computed declaration lists (length). */
@@ -5444,6 +5490,7 @@ computed_write_keyword(
 		/* The image of each layer, with ", " between them. */
 		error = computed_background_image(style, out);
 		break;
+	case COMPUTED_BACKGROUND:
 	case COMPUTED_BACKGROUND_REPEAT:
 	case COMPUTED_BACKGROUND_ATTACHMENT:
 	case COMPUTED_BACKGROUND_ORIGIN:
@@ -5697,6 +5744,13 @@ computed_write_keyword(
 				error = computed_number(style->font_adjust, out);
 		}
 
+		break;
+	case COMPUTED_FONT_PALETTE:
+		/* The keyword, or the name of the rule it names. */
+		if (style->font_palette == CSS_FONT_PALETTE_NAMED)
+			error = css_serialize_ident(style->font_palette_name, out);
+		else
+			error = computed_ascii(computed_font_palettes[style->font_palette], out);
 		break;
 	case COMPUTED_FONT_STYLE:
 		/* The keyword, and for oblique the angle when one was given. */
@@ -6927,23 +6981,28 @@ computed_background_image(
 			if (error != 0)
 				return error;
 		}
-
-		/* An image-set(), a gradient, the URL in quotes, or none. */
-		if (layer.image_set != NULL) {
-			error = computed_write_image_set(layer.image_set, out);
-		} else if (layer.gradient != NULL) {
-			error = computed_gradient(layer.gradient, out);
-		} else if (layer.image == NULL) {
-			error = computed_ascii("none", out);
-		} else {
-			error = computed_write_url(layer.image, out);
-		}
+		error = computed_background_picture(&layer, out);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: every layer is written. */
 	return 0;
+}
+
+/* Writes one layer's image: an image-set(), a gradient, the URL in quotes, or none. */
+static int
+computed_background_picture(
+	const struct css_background_layer *layer,
+	struct wb_units *out)
+{
+	if (layer->image_set != NULL)
+		return computed_write_image_set(layer->image_set, out);
+	if (layer->gradient != NULL)
+		return computed_gradient(layer->gradient, out);
+	if (layer->image == NULL)
+		return computed_ascii("none", out);
+	return computed_write_url(layer->image, out);
 }
 
 /* Writes a background longhand (or background-position) that has an entry for each layer, with ", " between them. */
@@ -6967,6 +7026,16 @@ computed_background_list(
 			if (error != 0)
 				return error;
 		}
+
+		/* The shorthand's color is the last layer's. */
+		if (property == COMPUTED_BACKGROUND && index == layers - 1) {
+			error = computed_slot_color(style, CSS_COLOR_SLOT_BACKGROUND, style->background_color,
+			    (style->current_colors & (1U << 4)) != 0U, out);
+			if (error == 0)
+				error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+		}
 		error = computed_background_entry(&layer, property, out);
 		if (error != 0)
 			return error;
@@ -6983,7 +7052,23 @@ computed_background_entry(
 	int property,
 	struct wb_units *out)
 {
+	static const int parts[] = {
+		COMPUTED_BACKGROUND_REPEAT, COMPUTED_BACKGROUND_ATTACHMENT, COMPUTED_BACKGROUND_POSITION, COMPUTED_BACKGROUND_SIZE,
+		COMPUTED_BACKGROUND_ORIGIN, COMPUTED_BACKGROUND_CLIP
+	};
+	size_t index;
 	int error;
+
+	/* The shorthand's layer: its image and then the entry of each longhand, the size after a slash. */
+	if (property == COMPUTED_BACKGROUND) {
+		error = computed_background_picture(layer, out);
+		for (index = 0; error == 0 && index < sizeof(parts) / sizeof(parts[0]); index++) {
+			error = computed_ascii(parts[index] == COMPUTED_BACKGROUND_SIZE ? " / " : " ", out);
+			if (error == 0)
+				error = computed_background_entry(layer, parts[index], out);
+		}
+		return error;
+	}
 
 	/* The keywords. */
 	if (property == COMPUTED_BACKGROUND_REPEAT) {

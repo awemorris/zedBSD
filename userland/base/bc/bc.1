@@ -4,20 +4,103 @@ bc \- arbitrary\-precision calculator
 .SH SYNOPSIS
 \fBbc\fR [\fB\-l\fR] [\fIfile\fR...]
 .SH DESCRIPTION
-Read each \fIfile\fR, or standard input if none is given or the name is \fB\-\fR, and evaluate the statements. A statement is an expression, which is evaluated and its value written, or an assignment, separated by newlines or semicolons. Expressions are made of numbers, variables, parentheses and the operators \fB+\fR, \fB\-\fR, \fB*\fR, \fB/\fR, \fB%\fR and \fB^\fR, and assignments with \fB=\fR.
+Read each \fIfile\fR in turn, then standard input, and run it one line at a time. The name \fB\-\fR stands for standard input, which is then not read again. A line holds statements separated by semicolons; a statement in braces or parentheses may go on over several lines. An error drops the rest of the line, and \fBbc\fR goes on with the next one. The statement \fBquit\fR ends \fBbc\fR as soon as it is read, even inside braces or a function: only the statements before it run.
 .PP
-The special variables \fBscale\fR (the number of digits after the decimal point), \fBibase\fR (the input base) and \fBobase\fR (the output base) are available. The numbers have arbitrary precision.
+An interrupt from the terminal stops the statements being run, and \fBbc\fR goes on with the next line; the exit status does not change. When standard input is not a terminal an interrupt ends \fBbc\fR.
+.PP
+A backslash before a newline joins two lines, a comment runs from \fB/*\fR to \fB*/\fR or from \fB#\fR to the end of the line.
+.SS Statements
+.TP
+\fIexpression\fR
+The value is written, unless the expression is an assignment. An assignment in parentheses is written.
+.TP
+\fB"\fItext\fB"\fR
+The text is written as it is, newlines included, with no newline after it.
+.TP
+\fB{ \fIstatement\fB ... }\fR
+Statements separated by semicolons or newlines.
+.TP
+\fBif (\fIc\fB) \fIstatement\fR [\fBelse \fIstatement\fR]
+The first statement when \fIc\fR is not 0, else the one after \fBelse\fR, which must be on the line where the first one ends.
+.TP
+\fBwhile (\fIc\fB) \fIstatement\fR
+Repeated while \fIc\fR is not 0.
+.TP
+\fBfor (\fIfirst\fB; \fIc\fB; \fIstep\fB) \fIstatement\fR
+\fIfirst\fR, then the statement and \fIstep\fR while \fIc\fR is not 0. Each part may be left out; without \fIc\fR the loop goes on until \fBbreak\fR or \fBreturn\fR.
+.TP
+\fBbreak\fR, \fBcontinue\fR
+Leave the innermost loop, or go on with its next round.
+.TP
+\fBreturn\fR [\fIexpression\fR]
+Leave the function with the value, or 0 without one.
+.PP
+The statement after \fBif\fR, \fBelse\fR, \fBwhile\fR, \fBfor\fR or \fBdefine\fR may start on a later line.
+.SS Functions
+.EX
+define \fIname\fB(\fIparameters\fB) {
+	auto \fInames\fB
+	\fIstatements\fB
+}
+.EE
+.PP
+A function is called as \fIname\fR\fB(\fIarguments\fR\fB)\fR. A parameter or \fBauto\fR name written \fIname\fR\fB[]\fR is an array; the argument for it is \fIarray\fR\fB[]\fR, and the whole array is copied. Autos start as 0. While the function runs, its parameters and autos hide the variables and arrays of the same names, also from the functions it calls. A function returns 0 at the end of its body. Calls may nest 1000 deep. A new definition replaces the old one.
+.SS Numbers
+Numbers have arbitrary precision and are written with the digits \fB0\fR\-\fB9\fR and \fBA\fR\-\fBF\fR and at most one point. A number of one digit has that digit's value in any base; in a longer number a digit of \fBibase\fR or more counts as \fBibase\fR\-1. Output lines longer than 68 characters are broken with a backslash and a newline.
+.SS Operators
+From the loosest to the tightest:
+.TP
+\fB<  <=  >  >=  ==  !=\fR
+The value is 1 when the relation holds, and else 0.
+.TP
+\fB=  +=  \-=  *=  /=  %=  ^=\fR
+Assignment, to the right, to a variable or an element of an array.
+.TP
+\fB+  \-\fR
+The result has the larger scale of the operands.
+.TP
+\fB*  /  %\fR
+A product keeps min(sa+sb, max(\fBscale\fR, sa, sb)) digits after the point. A quotient keeps \fBscale\fR digits, cut toward zero. The remainder is a\-(a/b)*b.
+.TP
+\fB^\fR
+Power, to the right. The exponent is cut to an integer. A negative power is the reciprocal to \fBscale\fR digits.
+.TP
+\fB\-\fR (unary), \fB++\fR, \fB\-\-\fR
+\fB\-2^2\fR is 4.
+.PP
+\fBlength(\fIe\fB)\fR is the number of significant digits, \fBscale(\fIe\fB)\fR the number of digits after the point, and \fBsqrt(\fIe\fB)\fR the square root, to the larger of \fBscale\fR and the scale of \fIe\fR.
+.SS Arrays
+\fIname\fR\fB[\fIe\fR\fB]\fR is an element of an array, numbered from 0 to 2047 by the integer part of \fIe\fR. An element never assigned is 0. Arrays, variables and functions have names of their own.
+.SS Variables
+Names start with a lower case letter and go on with lower case letters, digits and underscores. A variable never assigned is 0. Three have a meaning of their own:
+.TP
+\fBscale\fR
+The number of digits after the point, 0 at first.
+.TP
+\fBibase\fR
+The base numbers are read in, 2 to 16.
+.TP
+\fBobase\fR
+The base values are written in, 2 to 100. Above 16 each digit is written as two decimal digits after a space.
+.PP
+A value out of the range of one of these is reported, and the nearest end of the range is taken.
 .SH OPTIONS
 .TP
 \fB\-l\fR
-The standard math library is not implemented; using \fB\-l\fR is an error.
+Define the math functions before the program and set \fBscale\fR to 20:
+\fBs(\fIx\fB)\fR sine, \fBc(\fIx\fB)\fR cosine (\fIx\fR in radians),
+\fBa(\fIx\fB)\fR arctangent, \fBl(\fIx\fB)\fR natural logarithm,
+\fBe(\fIx\fB)\fR exponential and \fBj(\fIn\fB,\fIx\fB)\fR the Bessel function
+of integer order \fIn\fR. Each answers with \fBscale\fR digits after the point,
+whatever \fBibase\fR is. \fBl(\fIx\fB)\fR of 0 or less is the negative number
+of \fBscale\fR nines. A program may define these names again.
 .SH EXIT STATUS
 .TP
 0
 Success.
 .TP
 1
-A file could not be read.
+A file could not be read, or a line had an error.
 .TP
 2
 The usage was invalid.
@@ -33,6 +116,13 @@ Convert to hexadecimal:
 .RS
 .EX
 echo 'obase=16; 255' | bc
+.EE
+.RE
+.PP
+The sine of 1 with 20 digits:
+.RS
+.EX
+echo 's(1)' | bc \-l
 .EE
 .RE
 .SH SEE ALSO

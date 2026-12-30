@@ -1397,7 +1397,7 @@ test_sidebar(
 	cal_view_hide(&view, CAL_WORK, 0);
 	test_expect("sidebar-local-show", (view.hidden & (1U << CAL_WORK)) == 0U);
 
-	/* N4: each mark beside the first heading; "!" asks for Settings or says why. */
+	/* N4: each mark beside the first heading; "!" asks for Settings or for the page of changes. */
 	for (at = 0; at < 6U; at++) {
 		test_sidebar_accounts(&view, accounts, (unsigned)at);
 		view.notice[0] = '\0';
@@ -1410,7 +1410,8 @@ test_sidebar(
 		if (at == CAL_ACCOUNT_TROUBLE)
 			test_expect("sidebar-trouble", view.ask == CAL_ACTION_ACCOUNTS);
 		else if (at == CAL_ACCOUNT_REFUSED)
-			test_expect("sidebar-refused", view.ask == 0U && strstr(view.notice, "3 changes could not be made.") != NULL);
+			test_expect("sidebar-refused", view.ask == 0U && view.notice[0] == '\0' && view.sheet.wanted == 1 &&
+				    strcmp(view.sheet.wanted_account, view.accounts[0].id) == 0);
 		else
 			test_expect(name, view.ask == 0U && view.notice[0] == '\0');
 	}

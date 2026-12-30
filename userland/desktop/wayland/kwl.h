@@ -1132,6 +1132,12 @@ struct kwl_client {
 	uint64_t ping_ms;
 	unsigned unresponsive;
 	/*
+	 * Nonzero from a press of a window's close button until the client
+	 * answers a ping: a client that is not responding meanwhile is offered
+	 * to be ended (toplevel.c, notify-system.c).
+	 */
+	unsigned close_asked;
+	/*
 	 * The next ID from the server's range (0xff000000 and up) for an object
 	 * the compositor makes for this client (a wl_data_offer, data.c).
 	 */
@@ -3395,6 +3401,7 @@ int kwl_notify_activate(struct kwl_server *server, uint32_t id);
 uint32_t kwl_notify_system_post(struct kwl_server *server, const char *title, const char *body, unsigned flags, const char *command);
 uint32_t kwl_notify_app_post(struct kwl_server *server, const char *app, const char *title, const char *body, const char *command, const char *lock_text);
 void kwl_notify_system_activated(struct kwl_server *server, uint32_t id);
+void kwl_notify_client_stuck(struct kwl_client *client);
 void kwl_notify_battery(struct kwl_server *server);
 void kwl_notify_popup_tick(struct kwl_server *server);
 int kwl_notify_popup_button(struct kwl_server *server, uint32_t button, uint32_t state);

@@ -1098,6 +1098,22 @@ cl_order_join(
 		}
 	}
 
+	/*
+	 * The later one may carry versions of its own that it may find: a
+	 * removal of a thing whose bytes wait to be sent names the version they
+	 * will leave there, which joining must not lose.
+	 */
+	for (error = 0; (unsigned)error < later->sent_count; error++) {
+		const struct cl_sent *st;
+
+		st = &later->sent[error];
+		if (order_append_sent_unique(&sent_stage, st->parent, st->name, st->version) != 0) {
+			order_free_edit_fields(&sent_stage);
+			return 0;
+		}
+	}
+	error = 0;
+
 	/* Computes the resulting operation, fields, and keep mask per the join table. */
 	next_op = earlier->op;
 	next_folder = earlier->folder;

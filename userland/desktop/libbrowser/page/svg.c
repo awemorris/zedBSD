@@ -262,6 +262,8 @@ struct svg_style {
 	enum svg_baseline align;
 	/* visibility is hidden (or collapse): its own paints are not drawn, though its children's may be. */
 	int invisible;
+	/* pointer-events is none: a hit test passes through its own paints. */
+	int untouched;
 	/* The id of the paint server (a gradient) the fill and the stroke name with a url(); empty for a plain paint. */
 	char fill_ref[SVG_REF_MAX];
 	char stroke_ref[SVG_REF_MAX];
@@ -1477,6 +1479,7 @@ svg_style_start(
 	style->baseline = SVG_BASELINE_AUTO;
 	style->align = SVG_BASELINE_AUTO;
 	style->invisible = 0;
+	style->untouched = 0;
 	style->fill_ref[0] = '\0';
 	style->stroke_ref[0] = '\0';
 	style->marker_start[0] = '\0';
@@ -2550,7 +2553,7 @@ svg_draw_image(
 		covered = 0;
 		if (error == 0)
 			covered = svg_shape_covers(&shape, canvas->run->hit_x, canvas->run->hit_y, SVG_NONZERO);
-		if (covered)
+		if (covered && !style->untouched)
 			canvas->run->hit = canvas->run->use_count > 0 ? canvas->run->uses[0] : element;
 		free(shape.points);
 		return error;
@@ -2736,6 +2739,10 @@ svg_paint_shape(
 
 	/* A hidden element paints nothing, and so is not hit. */
 	if (style->invisible)
+		return 0;
+
+	/* What opts out of the pointer is not hit either (it still gives a clip path its shape, and has a place). */
+	if (style->untouched && canvas->run->hit_mode && canvas->run->find == NULL && canvas->run->clip_count <= canvas->run->mask_count)
 		return 0;
 
 	/* A hit test finds a paint that is not none however faint it is drawn: the opacities do not count. */
@@ -3322,6 +3329,7 @@ svg_text_color_glyph(
 	struct img_bitmap picture;
 	struct img_bitmap reduced;
 	struct text_glyph glyph;
+	struct text_font inked;
 	struct text_system *system;
 	const uint32_t *words;
 	uint32_t word;
@@ -3329,6 +3337,7 @@ svg_text_color_glyph(
 	uint32_t alpha_byte;
 	uint32_t channel;
 	uint32_t paint_color;
+	uint32_t ink;
 	unsigned shift;
 	size_t count;
 	size_t index;
@@ -3348,13 +3357,15 @@ svg_text_color_glyph(
 	if (style->invisible)
 		return 0;
 
-	/* Resolves the effective alpha from fill, or from stroke when fill is none. */
+	/* Resolves the effective alpha from fill, or from stroke when fill is none (a reference leaves the layers black). */
+	ink = 0xff000000U;
 	if (!style->fill_none) {
 		if (style->fill_ref[0] != '\0') {
 			color_alpha = 1.0f;
 		} else {
 			paint_color = style->fill_current ? style->color : style->fill;
 			color_alpha = (float)((paint_color >> 24) & 0xffU) / 255.0f;
+			ink |= paint_color & 0xffffffU;
 		}
 		alpha = style->opacity * style->fill_opacity * color_alpha;
 	} else if (!style->stroke_none) {
@@ -3363,6 +3374,7 @@ svg_text_color_glyph(
 		} else {
 			paint_color = style->stroke_current ? style->color : style->stroke;
 			color_alpha = (float)((paint_color >> 24) & 0xffU) / 255.0f;
+			ink |= paint_color & 0xffffffU;
 		}
 		alpha = style->opacity * style->stroke_opacity * color_alpha;
 	} else {
@@ -3386,7 +3398,9 @@ svg_text_color_glyph(
 
 	/* Fetches the color bitmap from the text cache (stays live until font_cache_clear). */
 	system = text->run->text;
-	error = text_glyph(system, font, code_point, 1, &glyph);
+	inked = *font;
+	inked.ink = ink;
+	error = text_glyph(system, &inked, code_point, 1, &glyph);
 	if (error != 0)
 		return error == ENOMEM ? ENOMEM : 0;
 	if (!glyph.colored || glyph.bitmap == NULL || glyph.width <= 0 || glyph.height <= 0)
@@ -3852,7 +3866,7 @@ svg_text_font(
 		if (((computed->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
-	(void)text_select_families(run->text, run->font_scope, families, (size_t)computed->family_count, style->font_weight, computed->font_italic, font, &serial);
+	(void)text_select_families(run->text, run->font_scope, families, (size_t)computed->family_count, computed->font_palettes, style->font_weight, computed->font_italic, font, &serial);
 }
 
 /*
@@ -9233,6 +9247,7 @@ svg_css_apply(
 		style->font_weight = computed->font_weight;
 	style->monospace = computed->generic_family == CSS_FAMILY_MONOSPACE;
 	style->invisible = computed->visibility != 0;
+	style->untouched = computed->pointer_events != 0;
 	/* The lengths of its shape: svg_geometry holds the first seven in order, and the width and height follow them. */
 	memcpy(style->geometry, computed->svg_geometry, sizeof(computed->svg_geometry));
 	style->geometry[SVG_GEOMETRY_WIDTH] = computed->width;
@@ -9304,6 +9319,7 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->font_adjust, sizeof(computed->font_adjust));
 	hash = svg_hash_bytes(hash, &computed->family_count, sizeof(computed->family_count));
 	hash = svg_hash_bytes(hash, &computed->family_generics, sizeof(computed->family_generics));
+	hash = svg_hash_bytes(hash, computed->font_palettes, sizeof(computed->font_palettes));
 	for (index = 0; index < computed->family_count; index++)
 		hash = svg_hash_string(hash, computed->families[index]);
 	hash = svg_hash_bytes(hash, &computed->visibility, sizeof(computed->visibility));

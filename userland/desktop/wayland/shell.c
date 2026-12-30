@@ -1434,7 +1434,7 @@ kwl_glass_button(
 	/* On a button, its action. */
 	pressed = button_at(surface, server->pointer_x, server->pointer_y);
 	if (pressed == BUTTON_CLOSE) {
-		(void)kwl_emit(surface->client, surface->role->top->id, 1U, NULL, 0U);
+		kwl_toplevel_close_ask(surface);
 		printf("KWL GLASS close surface=%u client=%llu\n", surface->id, (unsigned long long)surface->client->number);
 		return 1;
 	}
@@ -5156,7 +5156,7 @@ head_bar_press(
 	/* Its buttons. */
 	pressed = bar_button_at(&bar, server->pointer_x, server->pointer_y);
 	if (pressed == BUTTON_CLOSE) {
-		(void)kwl_emit(surface->client, surface->role->top->id, 1U, NULL, 0U);
+		kwl_toplevel_close_ask(surface);
 		printf("KWL GLASS close surface=%u output=%u client=%llu\n", surface->id, slot, (unsigned long long)surface->client->number);
 		return 1;
 	}
@@ -8114,7 +8114,7 @@ bar_press(
 
 	/* Its buttons. */
 	if (pressed == BUTTON_CLOSE) {
-		(void)kwl_emit(surface->client, surface->role->top->id, 1U, NULL, 0U);
+		kwl_toplevel_close_ask(surface);
 		printf("KWL GLASS close surface=%u client=%llu\n", surface->id, (unsigned long long)surface->client->number);
 		return 1;
 	}
@@ -9474,7 +9474,7 @@ wiseview_button(
 
 	/* Its close button closes the window. */
 	if (server->pointer_x >= tiles[index].x + tiles[index].width - 26 && server->pointer_y < tiles[index].y + 26) {
-		(void)kwl_emit(surface->client, surface->role->top->id, 1U, NULL, 0U);
+		kwl_toplevel_close_ask(surface);
 		printf("KWL WISEVIEW close-window surface=%u client=%llu\n", surface->id, (unsigned long long)surface->client->number);
 		return 1;
 	}

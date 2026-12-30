@@ -96,6 +96,7 @@ static int ui_place_current(struct fm_app *app, const struct fm_place *place);
 static const char *ui_location_kind_name(unsigned kind);
 static void ui_leave(struct fm_tab *tab);
 static void ui_mark_cut(struct fm_tab *tab);
+static void ui_start_file(struct fm_app *app, struct fm_location *location);
 static void ui_select_paths(struct fm_app *app, struct fm_tab *tab);
 static uint64_t ui_listing_digest(const struct fm_tab *tab);
 static uint64_t ui_digest_bytes(uint64_t digest, const void *bytes, size_t length);
@@ -200,6 +201,7 @@ fm_app_init(
 			(void)fm_path_copy(location.path, sizeof(location.path), app->home);
 		} else {
 			location.kind = FM_LOCATION_FOLDER;
+			ui_start_file(app, &location);
 		}
 	}
 
@@ -943,6 +945,7 @@ fm_ui_crumbs(
 	const char *path;
 	const char *part;
 	const char *end;
+	const char *usual;
 	size_t home_length;
 	size_t length;
 	size_t done;
@@ -1007,6 +1010,11 @@ fm_ui_crumbs(
 			length = sizeof(crumbs[count].location.path) - 1U;
 		memcpy(crumbs[count].location.path, path, length);
 		crumbs[count].location.path[length] = '\0';
+
+		/* A usual folder of the home folder has the name the sidebar gives it. */
+		usual = fm_places_usual(crumbs[count].location.path, app->home);
+		if (usual != NULL)
+			snprintf(crumbs[count].label, sizeof(crumbs[count].label), "%s", kl_tr(usual));
 		count++;
 		part = end;
 	}
@@ -1206,7 +1214,7 @@ fm_ui_open(
 	}
 
 	/* A file opens with its default way. */
-	fm_open_entry(app, index, 0);
+	fm_open_entry(app, index, -1);
 }
 
 /* Places the sidebar, the content and the preview for the window's size. */
@@ -1529,6 +1537,44 @@ ui_mark_cut(
 	fm_paths_free(paths, count);
 }
 
+/* Turns a start place that is a file into its folder, with the file to be selected there (a folder stays as it is). */
+static void
+ui_start_file(
+	struct fm_app *app,
+	struct fm_location *location)
+{
+	struct stat status;
+	char parent[FM_PATH_MAX];
+	int error;
+
+	/* Only a whole path, and not one that is not there (the folder's own message says so). */
+	if (location->path[0] != '/')
+		return;
+	error = lstat(location->path, &status);
+	if (error != 0)
+		return;
+
+	/* A folder, or a link to one, is the place itself. */
+	error = stat(location->path, &status);
+	if (error == 0 && S_ISDIR(status.st_mode))
+		return;
+
+	/* The folder that holds it. */
+	error = fm_path_parent(location->path, parent, sizeof(parent));
+	if (error != 0)
+		return;
+
+	/* The file is selected once the folder is read; without memory for that, only the folder opens. */
+	app->select_paths = calloc(1U, sizeof(app->select_paths[0]));
+	if (app->select_paths != NULL)
+		app->select_paths[0] = strdup(location->path);
+	if (app->select_paths != NULL && app->select_paths[0] != NULL)
+		app->select_count = 1U;
+
+	/* The folder in the file's place. */
+	(void)fm_path_copy(location->path, sizeof(location->path), parent);
+}
+
 /* Selects the items of the paths a finished operation left (and drops them). */
 static void
 ui_select_paths(
@@ -1558,9 +1604,11 @@ ui_select_paths(
 		}
 	}
 
-	/* The first has the cursor. */
+	/* The first has the cursor, and the next frame brings it into sight. */
 	tab->cursor = first;
 	tab->anchor = first;
+	if (first >= 0)
+		app->show_cursor = 1;
 
 	/* The paths were used. */
 	fm_paths_free(app->select_paths, app->select_count);

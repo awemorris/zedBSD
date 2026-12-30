@@ -474,6 +474,9 @@ struct page_frame_calls {
 /* How long the position of a scroller the person moved stays shown over it after the last move, in milliseconds. */
 #define PAGE_SCROLL_SHOWN_MS 1000.0
 
+/* How long what a tap pressed stays pressed to :active after it, in milliseconds. */
+#define PAGE_TAP_ACTIVE_MS 150.0
+
 /* The most ancestors a pointer's boundary events walk, and the most of the element it is over that it keeps. */
 #define PAGE_POINTER_CHAIN_MAX 256U
 
@@ -822,7 +825,8 @@ struct page_editing {
  * the place in the document last dragged to.  The pointer's last place in the
  * view (outside it when it is there) and the document's x less the view's are
  * kept, and scroll_due is when a drag held at an edge scrolls on (the page's
- * time; 0: it does not).
+ * time; 0: it does not).  A press on a PDF viewer's pages (pdf) selects in the
+ * viewer's own text; it is pending until the pointer moves from it.
  */
 struct page_selecting {
 	struct dom_node *node;
@@ -837,6 +841,7 @@ struct page_selecting {
 	int client_y;
 	int shift_x;
 	double scroll_due;
+	int pdf;
 };
 
 /*
@@ -1398,11 +1403,11 @@ struct page {
 	size_t images_held;
 	size_t images_near_running;
 	size_t images_near_bytes;
-	/* How many pictures' fetches were sent in the background and may still wait there (images.c; counted again by each look at the tiers). */
-	size_t images_background;
-	/* When (wb_stats_now_us; 0: not since a fetch was sent in the background) and at which scroll their places were last looked at. */
-	int64_t images_urge_us;
-	double images_urge_scroll;
+	/* How many pictures are being fetched (images.c). */
+	size_t images_fetching;
+	/* When (wb_stats_now_us; 0: not since a fetch was sent) and at which scroll the places of the pictures no display list has yet were last looked at. */
+	int64_t images_places_us;
+	double images_places_scroll;
 	/* How many pictures got their pixels in a bitmap the layout had the size of (images.c), and the count when the display list was last made. */
 	uint32_t images_pixels_generation;
 	uint32_t painted_images_pixels;
@@ -1736,6 +1741,9 @@ struct page {
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
 	/* The elements around the mouse's place, which :hover matches. */
 	struct page_user_chain hover;
+	/* The elements around what the mouse, a tap or Space presses, which :active matches, and when a tap's end it (page->now; 0: not by itself). */
+	struct page_user_chain active;
+	double active_due;
 	/* The elements around the focused one, itself first, which :focus-within matches (the states of the focus are given to them). */
 	struct page_user_chain focus_within;
 	/* The element the focus is on its way to while the one before hears that it lost it (a root of the heap; NULL: none). */
@@ -2091,6 +2099,24 @@ int page_pdf_key(struct page *page, const char *key, unsigned modifiers);
 int page_pdf_finger(struct page *page, const struct dom_node *node, int what, uint32_t contact, const struct page_pointer *pointer);
 /* Gives a turn of the wheel under Control at node to the viewer of its document, to zoom; returns 1 when it has one. */
 int page_pdf_wheel(struct page *page, const struct dom_node *node, const struct page_pointer *pointer);
+/* Carries out a click on the box of a PDF viewer's pages: *taken says a link was there; a URL the view is to follow is left in href with *follow 1. */
+int page_pdf_click(struct page *page, const struct dom_node *node, const struct page_pointer *pointer, struct wb_buffer *href, int *follow, int *taken);
+/*
+ * Begins a selection in the text of a PDF for a press on the box of a viewer's
+ * pages (*taken says it was one); a press for a menu keeps the selection, and a
+ * finger's long press takes the word.
+ */
+int page_pdf_select_press(struct page *page, const struct dom_node *node, const struct page_pointer *pointer, int *taken);
+/* Extends the selection of the PDF pressed to a place of the document, in page's device pixels. */
+void page_pdf_select_to(struct page *page, int x, int y);
+/*
+ * Carries out a copy or a select all (BIND_CLIPBOARD_*) for the pages of the
+ * PDF viewer of a document (*taken says the document has one); a viewer has
+ * nothing to cut.  Returns 0 or an errno value.
+ */
+int page_pdf_command(struct page *page, struct dom_document *document, int command, int *taken);
+/* Puts a plain text the person copied on the program's clipboard; returns 0 or an errno value. */
+int page_clipboard_put_text(struct page *page, const char *text, size_t length);
 /* How long in milliseconds until a viewer's zoom has rested and its tiles are asked, or -1. */
 int page_pdf_timeout(const struct page *page);
 /* Takes what the readers of the page's PDF documents answered, and puts at most one tile into the list's records. */
@@ -2488,6 +2514,8 @@ int page_pointer_slid(const struct page *page, uint32_t contact);
 void page_pointer_put_away(struct page *page);
 /* Takes the state of the mouse's place (:hover) to the elements around a node (NULL: none). */
 void page_hover_set(struct page *page, struct dom_node *target);
+/* Takes :active to the elements around a pressed node, or to it alone (only, as Space presses it); NULL: nothing is pressed. */
+void page_active_set(struct page *page, struct dom_node *target, int only);
 /* Drops the elements the page no longer shows from its chains, and their states. */
 void page_user_sweep(struct page *page);
 /*
@@ -2846,6 +2874,7 @@ int page_resolve_file(const char *base, const char *href, struct wb_buffer *out)
 int page_resolve_location(const char *base, const char *href, struct wb_buffer *out);
 int page_document_base(struct page *page, const char **base);
 int page_style_url(void *context, const struct dom_element *element, const struct vm_string *url, struct vm_string **resolved);
+int page_style_base_url(void *context, const struct vm_string *base, const struct vm_string *url, struct vm_string **resolved);
 int page_base_note(struct page *page);
 const char *page_base_of(struct page *page, const struct dom_element *element);
 void page_base_release(struct page *page);

@@ -235,6 +235,7 @@ static int style_length(struct vm_realm *realm, vm_value this_value, const vm_va
 static int style_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_get_property_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_get_property_priority(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int style_word_important(const struct vm_string *priority);
 static int style_set_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int style_remove_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
@@ -10076,9 +10077,29 @@ style_get_property_priority(
 	return 0;
 }
 
+/* Tells whether a priority is the word important, ASCII letters in any case. */
+static int
+style_word_important(
+	const struct vm_string *priority)
+{
+	static const char word[] = "important";
+	uint32_t index;
+
+	/* The word's letters and no more. */
+	if (priority->length != sizeof(word) - 1U)
+		return 0;
+	for (index = 0; index < priority->length; index++) {
+		if ((vm_string_at(priority, index) | 0x20U) != (uint16_t)word[index])
+			return 0;
+	}
+
+	/* Succeeded: it is the word. */
+	return 1;
+}
+
 /*
  * Sets a property to a value with an optional "important" priority; an
- * empty value removes it (setProperty).
+ * empty value, or null, removes it (setProperty).
  */
 static int
 style_set_property(
@@ -10096,6 +10117,7 @@ style_set_property(
 	struct wb_units units;
 	vm_value old_value;
 	unsigned registered;
+	char message[128];
 	int important;
 	int status;
 
@@ -10107,6 +10129,10 @@ style_set_property(
 	status = style_element(realm, this_value, &element);
 	if (status != 0)
 		return status;
+	if (count < 2U) {
+		snprintf(message, sizeof(message), "Failed to execute 'setProperty' on 'CSSStyleDeclaration': 2 arguments required, but only %u present.", count);
+		return vm_throw_type_error(realm, message);
+	}
 	roots[0] = NULL;
 	roots[1] = NULL;
 	roots[2] = NULL;
@@ -10127,20 +10153,23 @@ style_set_property(
 	if (status != 0)
 		goto cleanup;
 	roots[0] = &name->cell;
-	status = bind_to_string(realm, js_argument(args, count, 1), &value);
-	if (status != 0)
-		goto cleanup;
-	roots[1] = &value->cell;
+	value = NULL;
+	if (js_argument(args, count, 1) != VM_VALUE_NULL) {
+		status = bind_to_string(realm, js_argument(args, count, 1), &value);
+		if (status != 0)
+			goto cleanup;
+		roots[1] = &value->cell;
+	}
 	priority = NULL;
-	if (count > 2U && args[2] != VM_VALUE_UNDEFINED) {
+	if (count > 2U && args[2] != VM_VALUE_UNDEFINED && args[2] != VM_VALUE_NULL) {
 		status = bind_to_string(realm, args[2], &priority);
 		if (status != 0)
 			goto cleanup;
 		roots[2] = &priority->cell;
 	}
 
-	/* An empty value removes the property. */
-	if (value->length == 0) {
+	/* An empty value, or null, removes the property. */
+	if (value == NULL || value->length == 0) {
 		status = style_remove(realm, element, name, &old_value);
 		goto cleanup;
 	}
@@ -10149,10 +10178,10 @@ style_set_property(
 	if (!style_name_settable(name))
 		goto cleanup;
 
-	/* The priority must be "important" or nothing. */
+	/* The priority must be "important", in any case, or nothing. */
 	important = 0;
 	if (priority != NULL && priority->length != 0) {
-		important = vm_string_equal_ascii(priority, "important");
+		important = style_word_important(priority);
 		if (!important)
 			goto cleanup;
 	}

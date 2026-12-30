@@ -103,6 +103,7 @@ static int document_url(struct vm_realm *realm, vm_value this_value, const vm_va
 static int document_domain(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_domain_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_location(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int document_location_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_referrer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_hidden(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int document_visibility_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -149,7 +150,7 @@ static const struct bind_attribute document_attributes[] = {
 	{ "URL", document_url, NULL },
 	{ "documentURI", document_url, NULL },
 	{ "domain", document_domain, document_domain_set },
-	{ "location", document_location, NULL },
+	{ "location", document_location, document_location_set },
 	{ "referrer", document_referrer, NULL },
 	{ "hidden", document_hidden, NULL },
 	{ "visibilityState", document_visibility_state, NULL },
@@ -2162,7 +2163,6 @@ document_title_set(
 	struct dom_element *head;
 	struct dom_element *created;
 	struct dom_node *title;
-	struct dom_node *text;
 	struct vm_string *string;
 	struct vm_string *name;
 	struct vm_cell *string_root;
@@ -2215,30 +2215,24 @@ document_title_set(
 			return ENOMEM;
 		}
 
-		/* The head now owns the new title before text replacement begins. */
+		/* The head owns the new title before text replacement begins; mutation observers hear of it. */
 		title = &created->node;
-		dom_append_child(&head->node, title);
+		status = bind_insert(realm, &head->node, title, NULL);
+		if (status != 0) {
+			vm_heap_remove_root(realm->heap, &string_root);
+			return status;
+		}
 	}
 
-	/* Its children go, and one text node holds the title. */
-	while (title->first_child != NULL)
-		dom_remove(title->first_child);
+	/* One text node takes the place of its children, as one change. */
 	wb_units_init(&units);
-	status = vm_string_append_units(string, &units);
+	status = vm_string_append_units((struct vm_string *)string_root, &units);
 	vm_heap_remove_root(realm->heap, &string_root);
-	text = NULL;
-	if (status == 0 && units.length != 0) {
-		text = dom_text_create(document, units.data, units.length);
-		if (text == NULL)
-			status = ENOMEM;
-	}
-
-	/* The characters are in the node now; the node goes into the title. */
+	if (status == 0)
+		status = bind_replace_all_text(realm, title, units.data, units.length);
 	wb_units_release(&units);
 	if (status != 0)
 		return status;
-	if (text != NULL)
-		dom_append_child(title, text);
 
 	/* Succeeded: the title is set. */
 	return 0;
@@ -3023,7 +3017,7 @@ done:
 	return status;
 }
 
-/* Reports the window's Location object (location). */
+/* Reports the Location object of the document's window (location). */
 static int
 document_location(
 	struct vm_realm *realm,
@@ -3044,16 +3038,58 @@ document_location(
 	if (status != 0)
 		return status;
 
-	/* A window made without its environment has no location. */
-	window = bind_window_of(realm);
-	if (window->location == NULL) {
-		*result = VM_VALUE_NULL;
-		return 0;
+	/* A document that no window shows has no location, nor has a window made without its environment. */
+	window = document->view;
+	*result = VM_VALUE_NULL;
+	if (window != NULL && !window->detached && window->location != NULL)
+		*result = vm_value_cell(window->location);
+
+	/* Succeeded: the window's location, or null. */
+	return 0;
+}
+
+/* Sets the location of the document's window: its href, which navigates the window. */
+static int
+document_location_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct bind_window *window;
+	vm_value location;
+	vm_value value;
+	vm_key key;
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &location);
+	vm_pin_local(realm->heap, &value);
+	value = js_argument(args, count, 0);
+
+	/* The document, and the key before the location is read. */
+	status = document_this(realm, this_value, &document);
+	if (status != 0)
+		return status;
+	key = vm_key_from_ascii(realm->heap, "href");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+
+	/* A document that no window shows has nothing to navigate. */
+	window = document->view;
+	if (window != NULL && !window->detached && window->location != NULL)
+		location = vm_value_cell(window->location);
+	if (location == VM_VALUE_UNDEFINED) {
+		status = vm_throw_type_error(realm, "Failed to set the 'location' property on 'HTMLDocument': The attribute value is not an object");
+		return status;
 	}
 
-	/* Succeeded: the window's location. */
-	*result = vm_value_cell(window->location);
-	return 0;
+	/* The location's href takes the value. */
+	status = vm_property_put(realm, &location, key, &value);
+	return status;
 }
 
 /* Reports the URL the document's request was sent from (the empty string when there is none). */

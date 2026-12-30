@@ -423,6 +423,7 @@ struct environment_resize_sizes {
 	double rect[4];		/* padding-left, padding-top, content width, content height (physical) */
 };
 
+static void environment_source_changed(struct dom_element *element, const struct vm_string *name);
 static void environment_layout_observer_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void environment_intersection_entry_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void environment_resize_entry_trace(struct vm_visitor *visitor, struct vm_cell *cell);
@@ -1541,6 +1542,30 @@ bind_picture_images_restart(
 	return 0;
 }
 
+/* Drops the submission planned for the document an iframe shows when its src or srcdoc changes. */
+static void
+environment_source_changed(
+	struct dom_element *element,
+	const struct vm_string *name)
+{
+	struct bind_window *child;
+	int source;
+	int srcdoc;
+
+	/* Only the attributes that say what the frame shows. */
+	source = vm_string_equal_ascii(name, "src");
+	srcdoc = vm_string_equal_ascii(name, "srcdoc");
+	if (!source && !srcdoc)
+		return;
+
+	/* A frame that shows no document of this agent has none planned. */
+	child = bind_frame_child(&element->node);
+	if (child == NULL)
+		return;
+	child->navigation_serial++;
+	child->planned_form = 0;
+}
+
 /*
  * Queues ordinary attribute snapshots for the native observer registrations
  * of a Document, with or without an active window.
@@ -1572,6 +1597,10 @@ bind_environment_attribute_mutation(
 	toggle_window = bind_document_window(document);
 	if (toggle_window != NULL && toggle_window->detached)
 		toggle_window = NULL;
+
+	/* A new source of an iframe navigates it, which drops a submission planned for the document it shows. */
+	if (ns == DOM_NS_NONE && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME)
+		environment_source_changed(element, name);
 
 	/* Whether it is an event handler content attribute, decided before anything allocates. */
 	handler_type = -1;

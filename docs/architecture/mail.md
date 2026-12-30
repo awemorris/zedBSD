@@ -173,7 +173,7 @@ changes below; without it the window changes nothing of the account.
 | What the user does | Change | Also needs |
 | --- | --- | --- |
 | opens an unread message | read | |
-| Archive | move to the folder with the archive role | such a folder, and the message not in it |
+| Archive | move to the folder with the archive role | such a folder, and the message not in it, in the sent messages or in the drafts |
 | Delete, outside the trash | move to the trash | a trash folder |
 | Delete, in the trash, after a question | remove | `MB_CAN_REMOVE` |
 
