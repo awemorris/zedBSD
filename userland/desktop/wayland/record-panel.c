@@ -354,9 +354,30 @@ kwl_record_panel_box(
 }
 
 /*
+ * Tells whether the other displays' passes draw something of the panel's too:
+ * the cover of a window being chosen, or a window's count, since the window
+ * may be on any of them.
+ */
+int
+kwl_record_panel_spreads(void)
+{
+	struct kwl_object *window;
+	unsigned count;
+
+	/* A window being chosen. */
+	if (panel_view.open && panel_view.range == KWL_RECORD_WINDOW)
+		return 1;
+
+	/* Succeeded: whether a window's count shows. */
+	count = kwl_record_count();
+	window = kwl_record_window_shown();
+	return count != 0U && window != NULL;
+}
+
+/*
  * Draws the panel, the count, or an area's cover and frame on the display that
- * has the bar; a window's cover and count also on the other displays, where
- * the window may be.
+ * has the bar; a window's cover and count also on the other displays
+ * (kwl_record_panel_spreads).
  */
 void
 kwl_record_panel_draw(
@@ -364,7 +385,6 @@ kwl_record_panel_draw(
 	struct kwl_list *command)
 {
 	struct kwl_plane_rect output;
-	struct kwl_object *window;
 	VkRect2D area;
 	float edges[4];
 	unsigned count;
@@ -372,6 +392,7 @@ kwl_record_panel_draw(
 	int32_t centre;
 	int32_t middle;
 	int anchor;
+	int spreads;
 	int recorded;
 	int placed;
 	int choosing;
@@ -382,14 +403,14 @@ kwl_record_panel_draw(
 	count = kwl_record_count();
 	phase = kwl_record_phase();
 	recorded = kwl_record_area(&area);
-	window = kwl_record_window_shown();
 	choosing = panel_view.open && panel_view.range == KWL_RECORD_WINDOW;
 	if (!panel_view.open && count == 0U && !recorded)
 		return;
 
 	/* Only on that display, but for a window's cover and count. */
 	anchor = server->view_output == KWL_PLANE_ANCHOR;
-	if (!anchor && !choosing && !(count != 0U && window != NULL))
+	spreads = kwl_record_panel_spreads();
+	if (!anchor && !spreads)
 		return;
 
 	/* Over the windows and the popups, in the colours the appearance maps. */

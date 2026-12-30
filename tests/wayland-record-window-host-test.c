@@ -30,6 +30,8 @@
  *   scale     at 125 % an even picture of the window's size
  *   size      a window of another size ends the recording; one too small
  *             is refused
+ *   head      a second display's own pass (heads.c) draws the recording's
+ *             panel there, and is drawn again while the panel is on it
  *   screen    the frame's own pass gives the same bytes with the window's
  *             pass before it as without
  *   gone      the window destroyed while two frames that draw it are in
@@ -118,6 +120,11 @@ static struct kwl_client other_client;
 static struct window drag_icon;
 static struct kwl_object other_origin;
 
+/* The recording's panel, played: whether it is on the other displays, and the passes that drew it. */
+static int panel_spreads;
+static unsigned panel_draws;
+static unsigned panel_output;
+
 /* The stops record-window.c asked, and the checks. */
 static unsigned stops;
 static enum kwl_record_end stop_end;
@@ -143,6 +150,7 @@ static void case_cursor(void);
 static void case_secret(void);
 static void case_drag(void);
 static void case_mark(void);
+static void case_head(void);
 static void expect_mark(const char *what, int changed);
 static void expect_cursor(const char *what, int drawn);
 static void case_hidden(void);
@@ -163,6 +171,7 @@ main(
 	case_secret();
 	case_drag();
 	case_mark();
+	case_head();
 	case_hidden();
 	case_scale();
 	case_screen();
@@ -421,6 +430,65 @@ case_mark(
 	expect_mark("a commit on another desktop", 1);
 	lower.surface.desktop = 0U;
 	server.arrow = NULL;
+}
+
+/*
+ * The pass of a second display (the extended desktop) draws the panel, which
+ * holds the chosen window's frame and count there, and is remembered so that
+ * the display is drawn again when the panel leaves it.
+ */
+static void
+case_head(
+	void)
+{
+	static struct kwl_list list;
+	struct kwl_head *head;
+
+	head = &compose.heads[0];
+	compose.display_mode = KWL_DISPLAYS_EXTENDED;
+	head->in_frame = 1U;
+	head->open = 1U;
+	head->x = TARGET_WIDTH;
+	head->width = TARGET_WIDTH;
+	head->height = TARGET_HEIGHT;
+	head->output.width = TARGET_WIDTH;
+	head->output.height = TARGET_HEIGHT;
+
+	/* The pointer far from that display, which would draw it for the cursor. */
+	server.pointer_x = 0;
+	server.pointer_y = 0;
+
+	panel_spreads = 1;
+	panel_draws = 0U;
+	kwl_list_reset(&list);
+	kwl_heads_record(&server, &list, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	check(panel_draws == 1U && panel_output == 1U, "the panel drawn on the second display");
+	check(head->showed != 0U, "that display is drawn again");
+
+	panel_spreads = 0;
+	kwl_list_reset(&list);
+	kwl_heads_record(&server, &list, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	check(head->showed == 0U, "then left as it is");
+	head->in_frame = 0U;
+	head->open = 0U;
+	kwl_compose_bind_forget(&compose);
+}
+
+/* The recording's panel (record-panel.c), played. */
+void
+kwl_record_panel_draw(
+	struct kwl_server *desktop,
+	struct kwl_list *command)
+{
+	(void)command;
+	panel_draws++;
+	panel_output = desktop->view_output;
+}
+
+int
+kwl_record_panel_spreads(void)
+{
+	return panel_spreads;
 }
 
 /* Looks at the mark and says whether it changed since the look before. */
@@ -1183,13 +1251,31 @@ kwl_sheet_parent(
 	return surface->parent_window;
 }
 
-/* One display. */
-unsigned
-kwl_window_output(
-	struct kwl_object *surface)
+/* No wallpaper, and no system dialog's darkening on a second display. */
+const struct kwl_import *
+kwl_glass_wallpaper(
+	struct kwl_server *desktop)
 {
-	(void)surface;
-	return 0U;
+	(void)desktop;
+	return NULL;
+}
+
+void
+kwl_admin_ask_draw_head(
+	struct kwl_server *desktop,
+	struct kwl_list *command)
+{
+	(void)desktop;
+	(void)command;
+}
+
+void
+kwl_key_ask_draw_head(
+	struct kwl_server *desktop,
+	struct kwl_list *command)
+{
+	(void)desktop;
+	(void)command;
 }
 
 /* App Home shut. */
