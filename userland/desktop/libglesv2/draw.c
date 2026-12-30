@@ -118,6 +118,7 @@ static void draw_clear_clamp(VkClearValue *value);
 static void draw_clear_attachment(struct gles_state *state, const struct gles_target *target, const VkClearAttachment *attachment);
 static void draw_clear_color(struct zegl_context *context, struct gles_state *state, const struct gles_target *target, unsigned index, const VkClearValue *value);
 static void draw_clear_depth(struct zegl_context *context, struct gles_state *state, const struct gles_target *target, VkImageAspectFlags aspects, const VkClearValue *value);
+static uint32_t draw_blend_opaque(uint32_t factor);
 static VkBlendFactor draw_blend_factor(GLenum factor);
 static int draw_dual_source(const struct gles_raster *raster);
 static int draw_blend_alike(const struct gles_state *state, const struct gles_raster *raster);
@@ -3283,6 +3284,7 @@ draw_raster(
 	uint32_t buffers;
 	uint32_t covered;
 	uint32_t coverage;
+	int apart;
 
 	/* Everything not set is 0, so equal states compare equal. */
 	memset(raster, 0, sizeof(*raster));
@@ -3302,6 +3304,11 @@ draw_raster(
 	if (buffers != 0U)
 		raster->blend = buffers & ((1U << target->color_count) - 1U) & ~(target->integer_mask | target->opaque_mask);
 
+	/* Whether the attachments' factors may differ from each other (draw_blend_alike). */
+	apart = 0;
+	if (target->color_count == 1U || state->display->features.independentBlend)
+		apart = 1;
+
 	/* Each blending attachment's factors and equations: its draw buffer's (desktop GL 4.0's glBlendFunci), or the shared ones. */
 	for (index = 0U; index < target->color_count; index++) {
 		if ((raster->blend & (1U << index)) == 0U)
@@ -3313,6 +3320,17 @@ draw_raster(
 		raster->blend_dst_alpha[index] = function.dst_alpha;
 		raster->blend_equation_rgb[index] = function.equation_rgb;
 		raster->blend_equation_alpha[index] = function.equation_alpha;
+
+		/*
+		 * An attachment without alpha has a destination alpha of 1,
+		 * whatever draws and uploads left in the fourth channel of the
+		 * image that keeps it.
+		 */
+		channels = draw_channels_kept(target, index);
+		if ((channels & 8U) == 0U && apart) {
+			raster->blend_src_rgb[index] = draw_blend_opaque(function.src_rgb);
+			raster->blend_dst_rgb[index] = draw_blend_opaque(function.dst_rgb);
+		}
 	}
 
 	/* The colour mask as four bits on each attachment a draw buffer writes (its own mask once one was set). */
@@ -4866,6 +4884,26 @@ draw_scissor_rect(
 	rect.extent.width = (uint32_t)(right - left);
 	rect.extent.height = (uint32_t)(bottom - top);
 	return rect;
+}
+
+/* Returns the GL blend factor of the colours that is the same as a given one where the destination's alpha is 1. */
+static uint32_t
+draw_blend_opaque(
+	uint32_t factor)
+{
+	/* The three factors that read the destination's alpha: itself, one less it, and the least of that and the source's. */
+	switch (factor) {
+	case GL_DST_ALPHA:
+		return GL_ONE;
+	case GL_ONE_MINUS_DST_ALPHA:
+	case GL_SRC_ALPHA_SATURATE:
+		return GL_ZERO;
+	default:
+		break;
+	}
+
+	/* The others do not read it. */
+	return factor;
 }
 
 /* Returns Vulkan's blend factor for a GL one. */
