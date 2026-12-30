@@ -36,7 +36,8 @@ static int enc_parameter_sets(const void *state, const uint8_t **data, size_t *s
 static void enc_stats(const void *state, struct media_encoder_stats *stats);
 static void enc_close(void *state);
 
-static int build_parameter_sets(struct h264sw_enc *enc);
+static int build_parameter_sets(struct h264sw_enc *enc, const struct media_encoder_config *config);
+static void write_video_signal_type(struct h264enc_bits *bits, const struct media_encoder_config *config);
 static int encode_frame(struct h264sw_enc *enc, const struct media_encoder_picture *picture, int is_idr);
 static void write_slice_header(const struct h264sw_enc *enc, struct h264enc_bits *bits, int is_idr);
 
@@ -178,7 +179,7 @@ enc_open(
 
 	h264enc_residual_init();
 	h264enc_mb_tables(enc);
-	if (build_parameter_sets(enc) != 0) {
+	if (build_parameter_sets(enc, config) != 0) {
 		enc_close(enc);
 		return EINVAL;
 	}
@@ -334,7 +335,8 @@ enc_close(
 /* Encodes Constrained Baseline SPS and PPS into enc->ps_buf. */
 static int
 build_parameter_sets(
-	struct h264sw_enc *enc)
+	struct h264sw_enc *enc,
+	const struct media_encoder_config *config)
 {
 	struct h264enc_bits bw;
 	uint8_t tmp[128];
@@ -372,7 +374,7 @@ build_parameter_sets(
 	h264enc_bits_put(&bw, 1U, 1U);
 	h264enc_bits_put(&bw, 0U, 1U);
 	h264enc_bits_put(&bw, 0U, 1U);
-	h264enc_bits_put(&bw, 0U, 1U);
+	write_video_signal_type(&bw, config);
 	h264enc_bits_put(&bw, 0U, 1U);
 	h264enc_bits_put(&bw, 0U, 1U);
 	h264enc_bits_put(&bw, 0U, 1U);
@@ -419,6 +421,33 @@ build_parameter_sets(
 		return EINVAL;
 	enc->ps_len = sps_sz + pps_sz;
 	return 0;
+}
+
+/*
+ * Writes the video_signal_type of the VUI (E.1.1): the colour description of
+ * the configuration, or nothing when it has none.
+ */
+static void
+write_video_signal_type(
+	struct h264enc_bits *bits,
+	const struct media_encoder_config *config)
+{
+	/* video_signal_type_present_flag 0: a stream that says nothing of its colours. */
+	if (config->colour_description == 0) {
+		h264enc_bits_put(bits, 0U, 1U);
+		return;
+	}
+
+	/* The flag, video_format 5 (unspecified), video_full_range_flag and colour_description_present_flag. */
+	h264enc_bits_put(bits, 1U, 1U);
+	h264enc_bits_put(bits, 5U, 3U);
+	h264enc_bits_put(bits, (uint32_t)config->full_range, 1U);
+	h264enc_bits_put(bits, 1U, 1U);
+
+	/* colour_primaries, transfer_characteristics and matrix_coefficients, the code points of ITU-T H.273. */
+	h264enc_bits_put(bits, config->primaries, 8U);
+	h264enc_bits_put(bits, config->transfer, 8U);
+	h264enc_bits_put(bits, config->matrix, 8U);
 }
 
 /*

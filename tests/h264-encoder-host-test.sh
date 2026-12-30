@@ -36,7 +36,7 @@ echo "streams: $(wc -c < "$out/streams.h264") bytes, sha256 $hash"
 [ "$hash" = "$expected" ] || { echo "$name: FAIL (the output differs from the recorded one)"; exit 1; }
 
 # The scenes of pictures that hardly change: encoded, decoded by ffmpeg and compared with what was sent.
-if command -v ffmpeg >/dev/null 2>&1; then
+if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
 	mkdir -p "$out/scenes"
 	timeout 600 "$out/test" --scenes "$out/scenes" || { echo "$name: FAIL (scenes)"; exit 1; }
 	for stream in "$out"/scenes/*.h264; do
@@ -58,7 +58,23 @@ if command -v ffmpeg >/dev/null 2>&1; then
 		cmp "$kept.yuv" "$kept.dec.yuv" || { echo "$name: FAIL (the reconstruction of $kept is not what decodes)"; exit 1; }
 	done
 	echo "reconstruction: the same as ffmpeg's decoding"
+
+	# The colour description of the streams, as ffprobe reads it: range, matrix, transfer and primaries.
+	mkdir -p "$out/colour"
+	timeout 600 "$out/test" --colour "$out/colour" || { echo "$name: FAIL (colour)"; exit 1; }
+	for signal in none:unknown,unknown,unknown,unknown bt709:tv,bt709,bt709,bt709 \
+		170m-full:pc,smpte170m,smpte170m,smpte170m; do
+		stream="$out/colour/signal-${signal%%:*}.h264"
+		read_as=
+		for entry in color_range color_space color_transfer color_primaries; do
+			value=$(timeout 60 ffprobe -v error -f h264 -select_streams v:0 -show_entries stream=$entry \
+				-of default=noprint_wrappers=1:nokey=1 "$stream")
+			read_as=${read_as:+$read_as,}$value
+		done
+		echo "colour ${signal%%:*}: $read_as"
+		[ "$read_as" = "${signal#*:}" ] || { echo "$name: FAIL (colour ${signal%%:*} is not ${signal#*:})"; exit 1; }
+	done
 else
-	echo "$name: skip: the scenes and the reconstruction need ffmpeg"
+	echo "$name: skip: the scenes, the reconstruction and the colours need ffmpeg and ffprobe"
 fi
 echo "$name: PASS"

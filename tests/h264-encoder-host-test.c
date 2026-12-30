@@ -22,6 +22,7 @@
  *	h264-encoder-host-test --scenes DIRECTORY
  *	h264-encoder-host-test --check DIRECTORY
  *	h264-encoder-host-test --recon DIRECTORY
+ *	h264-encoder-host-test --colour DIRECTORY
  *
  * The first writes, for scenes of pictures that hardly change, the stream
  * (NAME.h264) and the pictures as sent (NAME.yuv, I420), and checks the sizes
@@ -30,7 +31,9 @@
  * with the sent ones.  The last writes, at quantizers below and above where
  * the chroma's differs from the luma's, each stream (recon-QP.h264) and the
  * encoder's own reconstruction of it (recon-QP.yuv), which the script
- * compares byte by byte with ffmpeg's decoding.
+ * compares byte by byte with ffmpeg's decoding.  --colour writes streams with
+ * a colour description and one without (signal-NAME.h264), which the script
+ * reads with ffprobe.
  */
 
 #include "userland/desktop/libmedia/h264/h264enc-mb.h"
@@ -107,6 +110,8 @@ static void test_scene_check(const char *directory, unsigned scene);
 static double test_psnr(const uint8_t *first, const uint8_t *second, size_t size);
 static int test_recon(const char *directory);
 static void test_recon_stream(const char *directory, unsigned qp);
+static int test_colour(const char *directory);
+static void test_colour_stream(const char *directory, const char *name, int description, int full_range, unsigned code);
 
 /* The checks that failed. */
 static unsigned test_failures;
@@ -161,6 +166,11 @@ main(
 		order = strcmp(argv[1], "--recon");
 		if (order == 0) {
 			status = test_recon(argv[2]);
+			return status;
+		}
+		order = strcmp(argv[1], "--colour");
+		if (order == 0) {
+			status = test_colour(argv[2]);
 			return status;
 		}
 	}
@@ -921,6 +931,113 @@ test_recon_stream(
 	media_h264sw_encoder_ops.close(state);
 	fclose(stream);
 	fclose(kept);
+	free(luma);
+	free(chroma);
+}
+
+/* Writes a stream of each colour description into the directory: none, BT.709 limited and SMPTE 170M full. */
+static int
+test_colour(
+	const char *directory)
+{
+	test_colour_stream(directory, "none", 0, 0, 0U);
+	test_colour_stream(directory, "bt709", 1, 0, 1U);
+	test_colour_stream(directory, "170m-full", 1, 1, 6U);
+
+	/* The result. */
+	if (test_failures != 0U) {
+		printf("%u failures\n", test_failures);
+		return 1;
+	}
+
+	/* Succeeded: every stream is written. */
+	return 0;
+}
+
+/* Encodes one picture with the primaries, transfer and matrix all the code point code. */
+static void
+test_colour_stream(
+	const char *directory,
+	const char *name,
+	int description,
+	int full_range,
+	unsigned code)
+{
+	struct media_encoder_config config;
+	struct media_encoder *encoder;
+	struct media_encoder_picture picture;
+	struct media_encoded packet;
+	uint8_t sets[256];
+	char path[1024];
+	uint8_t *luma;
+	uint8_t *chroma;
+	FILE *stream;
+	size_t size;
+	int error;
+
+	/* A grey picture. */
+	luma = malloc(64U * 48U);
+	chroma = malloc(64U * 24U);
+	if (luma == NULL || chroma == NULL)
+		exit(2);
+	memset(luma, 100, 64U * 48U);
+	memset(chroma, 128, 64U * 24U);
+	snprintf(path, sizeof(path), "%s/signal-%s.h264", directory, name);
+	stream = fopen(path, "wb");
+	if (stream == NULL) {
+		perror(path);
+		exit(2);
+	}
+
+	/* The encoder with the colour description. */
+	memset(&config, 0, sizeof(config));
+	config.codec = MEDIA_CODEC_H264;
+	config.width = 64U;
+	config.height = 48U;
+	config.rate_num = 30U;
+	config.rate_den = 1U;
+	config.rate_control = MEDIA_ENCODER_RATE_CQP;
+	config.qp = 26U;
+	config.input = MEDIA_ENCODER_INPUT_NV12;
+	config.allow = MEDIA_ENCODER_SOFTWARE;
+	config.colour_description = description;
+	config.full_range = full_range;
+	config.primaries = code;
+	config.transfer = code;
+	config.matrix = code;
+	encoder = NULL;
+	error = media_encoder_create(&config, &encoder);
+	if (error != 0) {
+		printf("colour %s: create error %d\n", name, error);
+		exit(2);
+	}
+	size = 0;
+	error = media_encoder_codec_data(encoder, MEDIA_CODEC_DATA_PARAMETER_SETS, sets, sizeof(sets), &size);
+	if (error != 0) {
+		printf("colour %s: parameter sets error %d\n", name, error);
+		exit(2);
+	}
+	fwrite(sets, 1, size, stream);
+
+	/* The one picture. */
+	memset(&picture, 0, sizeof(picture));
+	picture.plane[0] = luma;
+	picture.plane[1] = chroma;
+	picture.stride[0] = 64U;
+	picture.stride[1] = 64U;
+	error = media_encoder_send(encoder, &picture, 0, 0U);
+	if (error == 0)
+		error = media_encoder_receive(encoder, 0U, &packet);
+	if (error != 0) {
+		printf("colour %s: error %d\n", name, error);
+		test_failures++;
+	} else {
+		fwrite(packet.data, 1, packet.size, stream);
+	}
+
+	/* The encoder, the file and the picture go. */
+	media_encoder_close(encoder);
+	fclose(stream);
 	free(luma);
 	free(chroma);
 }
