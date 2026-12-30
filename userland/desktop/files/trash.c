@@ -31,7 +31,10 @@
  * The system's own mounts get no trash of their own (as GIO
  * leaves its system-internal mounts alone): the root, /tmp, /var/tmp and
  * /var, and anything under /dev, /proc, /sys, /run, /boot, /snap and
- * /var/lib.  An item there goes to the home trash.
+ * /var/lib.  An item there goes to the home trash.  So does an item on a
+ * file system a program serves (a server's or a cloud's folder): the list
+ * of trashes does not look into those, whose server may not answer, so a
+ * trash made there would never be seen.
  */
 
 #include "ops.h"
@@ -43,6 +46,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 /* The tops of the system's mounts that get no trash of their own (the whole path). */
@@ -76,6 +80,7 @@ static int trash_list_volume(char ***trashes, size_t *count, const char *topdir)
 static int trash_list_volume_add(char ***trashes, size_t *count, const char *path);
 static int trash_elsewhere(const char *item, const char *home, char *trash, size_t size);
 static int trash_system_top(const char *topdir);
+static int trash_served_top(const char *topdir);
 
 /*
  * Writes the trash's path (its files and info folders are made when
@@ -1105,6 +1110,7 @@ trash_elsewhere(
 	char files[FM_OPS_PATH_MAX + 8];
 	char topdir[FM_OPS_PATH_MAX];
 	int system;
+	int served;
 	int written;
 	int error;
 
@@ -1137,6 +1143,11 @@ trash_elsewhere(
 	/* A system or cloud mount gets no trash of its own. */
 	system = trash_system_top(topdir);
 	if (system != 0 || fm_mounts_is_cloud(topdir) != 0)
+		return EXDEV;
+
+	/* Nor does one a program serves, where the list of trashes never looks. */
+	served = trash_served_top(topdir);
+	if (served != 0)
 		return EXDEV;
 
 	/* The trash there, made when missing. */
@@ -1178,4 +1189,37 @@ trash_system_top(
 
 	/* A volume of the user's. */
 	return 0;
+}
+
+/*
+ * Tells whether a volume is a userfs, a file system a program serves.  The
+ * file system itself is asked, not the desktop's list of mounts, which may
+ * not have a new one yet and which Image Viewer does not keep.
+ */
+static int
+trash_served_top(
+	const char *topdir)
+{
+#ifdef LIBC_SYS_STATVFS_H
+	struct statvfs volume;
+	int match;
+	int error;
+
+	/* A volume that does not tell is taken for the user's own. */
+	error = statvfs(topdir, &volume);
+	if (error != 0)
+		return 0;
+
+	/* The type's name, which only this system's C library gives. */
+	match = strcmp(volume.f_basetype, "userfs");
+	if (match != 0)
+		return 0;
+
+	/* Succeeded: a program serves this one. */
+	return 1;
+#else
+	/* Only zedBSD has a userfs. */
+	(void)topdir;
+	return 0;
+#endif
 }
