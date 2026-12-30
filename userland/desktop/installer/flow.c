@@ -18,6 +18,7 @@
 #include "installer.h"
 
 #include "include/kern/os-name.h"
+#include "userland/base/passkey/passkey.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -26,10 +27,11 @@
 #include <string.h>
 #include <unistd.h>
 
-/* The longest login name, display name, password and hostname (admin/plan.h). */
+/* The longest login name, display name, password, PIN and hostname (admin/plan.h). */
 #define FLOW_USER_MAX		32U
 #define FLOW_FULLNAME_MAX	64U
 #define FLOW_PASSWORD_MAX	256U
+#define FLOW_PIN_MAX		6U
 #define FLOW_HOSTNAME_MAX	63U
 
 /* The uid of the image's default user, whom the installation's user replaces. */
@@ -103,8 +105,10 @@ inst_flow_start(
 	kl_field_set_limit(&app->hostname, FLOW_HOSTNAME_MAX);
 	app->password.secret = 1;
 	app->password_again.secret = 1;
-	app->root_password.secret = 1;
-	app->root_password_again.secret = 1;
+	app->pin.secret = 1;
+	app->pin_again.secret = 1;
+	kl_field_set_limit(&app->pin, FLOW_PIN_MAX);
+	kl_field_set_limit(&app->pin_again, FLOW_PIN_MAX);
 
 	/* The first screen, and the disks asked for. */
 	inst_show(app, INST_S1);
@@ -968,17 +972,17 @@ inst_user_refusal(
 		return 1;
 	}
 
-	/* Root's password, set and typed twice alike. */
-	valid = flow_text_valid(app->root_password.text, FLOW_PASSWORD_MAX, 1);
-	if (app->root_password.length == 0U || !valid) {
-		*reason = kl_tr("Type a password for root.");
+	/* The PIN, four to six digits. */
+	valid = passkey_is_pin(app->pin.text);
+	if (!valid) {
+		*reason = kl_tr("The PIN is four to six digits.");
 		return 1;
 	}
 
-	/* The two entries of root's password. */
-	same = strcmp(app->root_password.text, app->root_password_again.text);
+	/* The two entries of the PIN. */
+	same = strcmp(app->pin.text, app->pin_again.text);
 	if (same != 0) {
-		*reason = kl_tr("Root's two passwords differ.");
+		*reason = kl_tr("The two PINs differ.");
 		return 1;
 	}
 
@@ -1630,7 +1634,7 @@ flow_install(
 			error = flow_append(request, INST_REQUEST_MAX, &used, " %s", app->catalog.unit[i].name);
 	}
 
-	/* The user, the passwords, the automatic login and the hostname. */
+	/* The user, the password, the PIN, the automatic login and the hostname. */
 	if (error == 0)
 		error = flow_field(request, INST_REQUEST_MAX, &used, "user", app->user.text);
 	if (error == 0)
@@ -1638,7 +1642,7 @@ flow_install(
 	if (error == 0)
 		error = flow_field(request, INST_REQUEST_MAX, &used, "password", app->password.text);
 	if (error == 0)
-		error = flow_field(request, INST_REQUEST_MAX, &used, "root-password", app->root_password.text);
+		error = flow_field(request, INST_REQUEST_MAX, &used, "pin", app->pin.text);
 	if (error == 0) {
 		if (app->autologin)
 			error = flow_append(request, INST_REQUEST_MAX, &used, " autologin yes");
@@ -1656,7 +1660,7 @@ flow_install(
 	if (error == 0)
 		error = flow_append(request, INST_REQUEST_MAX, &used, "\n");
 
-	/* The progress, and the request (the passwords forgotten once sent). */
+	/* The progress, and the request (the password and the PIN forgotten once sent). */
 	(void)snprintf(app->installed_user, sizeof(app->installed_user), "%s", app->user.text);
 	app->step = 0;
 	app->steps = 11;
@@ -1675,7 +1679,7 @@ flow_install(
 		error = inst_helper_request(app, disk->registration, INST_JOB_INSTALL, request);
 	}
 
-	/* The request held the passwords: wipes it, and the fields. */
+	/* The request held the password and the PIN: wipes it, and the fields. */
 	memset(request, 0, INST_REQUEST_MAX);
 	free(request);
 	flow_forget_passwords(app);
@@ -1970,7 +1974,7 @@ flow_forget_gone(
 	}
 }
 
-/* Forgets the passwords typed (after the installation was sent). */
+/* Forgets the password and the PIN typed (after the installation was sent). */
 static void
 flow_forget_passwords(
 	struct inst_app *app)
@@ -1978,12 +1982,14 @@ flow_forget_passwords(
 	/* Each field's text, wiped. */
 	memset(&app->password, 0, sizeof(app->password));
 	memset(&app->password_again, 0, sizeof(app->password_again));
-	memset(&app->root_password, 0, sizeof(app->root_password));
-	memset(&app->root_password_again, 0, sizeof(app->root_password_again));
+	memset(&app->pin, 0, sizeof(app->pin));
+	memset(&app->pin_again, 0, sizeof(app->pin_again));
 	app->password.secret = 1;
 	app->password_again.secret = 1;
-	app->root_password.secret = 1;
-	app->root_password_again.secret = 1;
+	app->pin.secret = 1;
+	app->pin_again.secret = 1;
+	kl_field_set_limit(&app->pin, FLOW_PIN_MAX);
+	kl_field_set_limit(&app->pin_again, FLOW_PIN_MAX);
 }
 
 /* Reports whether a login name follows account-admin's rule (not root). */
