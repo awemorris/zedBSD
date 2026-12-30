@@ -34,8 +34,8 @@ void cs_alarms_words(struct cs_alarms *alarms, const struct ce_words *words);		/
 #ifdef CS_ALARMS_TEST_CLOCK
 /* A test's build reads the clock here, counts the files read and tells which change was last looked at. */
 extern _Atomic int64_t cs_alarms_test_clock;
-extern _Atomic unsigned cs_alarms_test_reads;
-extern _Atomic unsigned cs_alarms_test_seen;
+unsigned cs_alarms_test_reads(struct cs_alarms *alarms);
+unsigned cs_alarms_test_seen(struct cs_alarms *alarms);
 #endif
 
 #endif

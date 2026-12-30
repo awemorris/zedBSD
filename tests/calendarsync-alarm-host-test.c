@@ -232,6 +232,7 @@ home_look(
 	struct timespec pause;
 	size_t count;
 	size_t at;
+	unsigned seen;
 	int round;
 	int taken;
 
@@ -250,7 +251,8 @@ home_look(
 			if (answer == ANSWER_REFUSE)
 				cs_alarms_answer(home->alarms, 1);
 		}
-		if (cs_alarms_test_seen >= home->changes)
+		seen = cs_alarms_test_seen(home->alarms);
+		if (seen >= home->changes)
 			return;
 		(void)nanosleep(&pause, NULL);
 	}
@@ -794,6 +796,7 @@ test_files(
 {
 	struct home home;
 	unsigned reads;
+	unsigned now_read;
 
 	home_make(&home, base, "files", 1);
 	home_event(&home, "Work", "a.ics", "a", "Kept", NOON + 7200);
@@ -801,24 +804,27 @@ test_files(
 	home_event(&home, "Work", "c.ics", "c", "Removed", NOON + 1000);
 	cs_alarms_test_clock = NOON;
 	home_start(&home);
-	CHECK(cs_alarms_test_reads >= 3U);
+	reads = cs_alarms_test_reads(home.alarms);
+	CHECK(reads == 3U);
 
 	/* Nothing changed: a full look reads no file again. */
-	reads = cs_alarms_test_reads;
 	cs_alarms_test_clock = NOON + 310;
 	home_look(&home, ANSWER_TAKE);
-	CHECK(cs_alarms_test_reads == reads);
+	now_read = cs_alarms_test_reads(home.alarms);
+	CHECK(now_read == reads);
 
 	/* A file added and one removed are seen within a minute; one rewritten in place within five. */
 	home_event(&home, "Work", "d.ics", "d", "Added", NOON + 1000);
 	home_remove(&home, "Work", "c.ics");
 	cs_alarms_test_clock = NOON + 380;
 	home_look(&home, ANSWER_TAKE);
-	CHECK(cs_alarms_test_reads == reads + 1U);
+	now_read = cs_alarms_test_reads(home.alarms);
+	CHECK(now_read == reads + 1U);
 	home_event(&home, "Work", "b.ics", "b", "Moved earlier", NOON + 1000);
 	cs_alarms_test_clock = NOON + 700;
 	home_look(&home, ANSWER_TAKE);
-	CHECK(cs_alarms_test_reads == reads + 2U);
+	now_read = cs_alarms_test_reads(home.alarms);
+	CHECK(now_read == reads + 2U);
 	cs_alarms_test_clock = NOON + 1000;
 	home_look(&home, ANSWER_TAKE);
 	CHECK(home.said_count == 2U);
@@ -921,7 +927,7 @@ test_long_stop(
 	for (at = 0; at < 8; at++) {
 		(void)snprintf(file, sizeof(file), "e%d.ics", at);
 		(void)snprintf(uid, sizeof(uid), "e%d", at);
-		home_event(&home, "Work", file, uid, uid, NOON + 2 * 3600 + at * 60);
+		home_event(&home, "Work", file, uid, uid, NOON + 25 * 3600 - 1800 + at * 60);
 	}
 	cs_alarms_test_clock = NOON;
 	home_start(&home);
