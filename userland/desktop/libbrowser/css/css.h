@@ -2253,6 +2253,9 @@ struct css_spaced_color {
  * lengths in pixels where they do not depend on the layout.  Colors are
  * 0xAARRGGBB, not premultiplied.
  */
+/* The bit of css_style.font_non_shorthand set for font-optical-sizing: none (the bit of its property, counted from font-kerning). */
+#define CSS_FONT_OPTICAL_NONE	(1U << 7)
+
 /* The bit of css_style.flex_keywords that says align-content was declared stretch (its initial normal is kept as stretch). */
 #define CSS_FLEX_CONTENT_STRETCH	0x8000000U
 
@@ -3073,6 +3076,10 @@ struct css_zero_font {
 	/* font-size-adjust of the style (css_font_adjust and its ratio), which changes the size the glyphs are measured at. */
 	int font_adjust_metric;
 	float font_adjust;
+	/* What picks the instance of a variable font: font-stretch, font-variation-settings (an atom) and font-optical-sizing: auto. */
+	float stretch;
+	const struct vm_string *variation_settings;
+	int optical;
 };
 
 /* Tells a measure (the key's) of a document's font in pixels; negative when no font tells it. */

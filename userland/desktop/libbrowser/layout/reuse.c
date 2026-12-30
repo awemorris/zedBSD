@@ -526,6 +526,9 @@ layout_reuse_list_rows(
 	if (box->style->font_size != style->font_size || box->style->font_weight != style->font_weight ||
 	    box->style->text_transform != style->text_transform || box->style->zoom_eff != style->zoom_eff)
 		return NULL;
+	if (box->style->font_stretch != style->font_stretch || box->style->font_variation_settings != style->font_variation_settings ||
+	    box->style->font_non_shorthand != style->font_non_shorthand)
+		return NULL;
 
 	/* Rebuilds the rows when the select's letter-spacing changed. */
 	old_letter = layout_letter_spacing(box->style);
