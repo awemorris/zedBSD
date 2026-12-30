@@ -88,7 +88,7 @@ static void server_tokens(const char *json);
 static void server_reset(void);
 static int64_t server_requests(const char *part);
 static void acct_write(const struct world *world, const char *accounts);
-static void world_start(struct world *world, const char *binary, const char *accounts, const char *data);
+static void world_start(struct world *world, const char *binary, const char *accounts, const char *data, const char *plan);
 static void world_daemon(struct world *world);
 static int world_stop_daemon(struct world *world, int signal_number);
 static void world_end(struct world *world);
@@ -100,7 +100,7 @@ static int db_text(const struct world *world, const char *id, const char *key, c
 static int wait_count(const struct world *world, const char *id, const char *prefix, size_t count, int timeout_ms);
 static void item_prefix(const char *folder_id, char *prefix, size_t room);
 static void add_message(struct text *text, int *first, const char *folder, const char *id, int age);
-static char *mailbox_data(unsigned inbox, unsigned sent, unsigned projects);
+static char *mailbox_data(unsigned inbox, unsigned sent, unsigned projects, unsigned drafts, unsigned page);
 static void server_put(const char *folder, const char *id);
 static void send_front(struct world *world, const char *folder_id);
 static void send_sync(struct world *world, const char *id);
@@ -108,9 +108,34 @@ static int front_until(struct world *world, const char *folder_id, const char *p
 static void test_first_fill(void);
 static void test_front_folder(void);
 static void test_quiet_round(void);
+static void test_resume(void);
+static void test_broken_folder(void);
+static void test_gone_folder(void);
+static void test_sign_in_and_wait(void);
+static void test_other_service(void);
+static void test_change_refused(void);
+static int log_lines(const char *part);
 
 static const char *const account_a =
 	ID_A "\t1\t1\t0\tsecret93@example.com\tMailUser\t" TOKEN_A "\t3600\n";
+
+/* A second account of the same service, and one of a service mailsync does not serve. */
+static const char *const account_a_b =
+	ID_A "\t1\t1\t0\tsecret93@example.com\tMailUser\t" TOKEN_A "\t3600\n"
+	ID_B "\t2\t1\t0\tsecret93@example.com\tMailUser\t" TOKEN_B "\t3600\n";
+static const char *const account_a_b_signed_out =
+	ID_A "\t1\t1\t0\tsecret93@example.com\tMailUser\t" TOKEN_A "\t3600\n"
+	ID_B "\t2\t1\t2\tsecret93@example.com\tMailUser\t" TOKEN_B "\t3600\n";
+static const char *const account_a_b_again =
+	ID_A "\t1\t1\t0\tsecret93@example.com\tMailUser\t" TOKEN_A "\t3600\n"
+	ID_B "\t2\t1\t0\tsecret93@example.com\tMailUser\tMB_TOK_SECRET_NEW_B\t3600\n";
+static const char *const account_a_c =
+	ID_A "\t1\t1\t0\tsecret93@example.com\tMailUser\t" TOKEN_A "\t3600\n"
+	ID_C "\t3\t1\t0\tsecret93@example.com\tMailUser\tMB_TOK_SECRET_C\t3600\n";
+
+/* The pages of every delta come 50 ms late. */
+static const char *const slow_delta =
+	"{\"rules\":[{\"when\":{\"path\":\".*/messages/delta\",\"count\":null},\"do\":{\"delay_ms\":50}}]}";
 
 int
 main(
@@ -137,6 +162,12 @@ main(
 	test_first_fill();
 	test_front_folder();
 	test_quiet_round();
+	test_resume();
+	test_broken_folder();
+	test_gone_folder();
+	test_sign_in_and_wait();
+	test_other_service();
+	test_change_refused();
 
 	if (test_failures != 0) {
 		printf("mail-daemon: FAIL (%d)\n", test_failures);
@@ -160,8 +191,8 @@ test_first_fill(void)
 	item_prefix("F-INBOX", inbox, sizeof(inbox));
 	item_prefix("F-SENT", sent, sizeof(sent));
 	item_prefix("F-PROJ", projects, sizeof(projects));
-	data = mailbox_data(120U, 3U, 5U);
-	world_start(&world, binary_long, account_a, data);
+	data = mailbox_data(120U, 3U, 5U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
 	free(data);
 
 	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
@@ -188,8 +219,8 @@ test_front_folder(void)
 	char *data;
 
 	item_prefix("F-PROJ", projects, sizeof(projects));
-	data = mailbox_data(10U, 3U, 5U);
-	world_start(&world, binary_short, account_a, data);
+	data = mailbox_data(10U, 3U, 5U, 0U, 100U);
+	world_start(&world, binary_short, account_a, data, NULL);
 	free(data);
 
 	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
@@ -224,8 +255,8 @@ test_quiet_round(void)
 	int64_t end;
 
 	item_prefix("F-INBOX", inbox, sizeof(inbox));
-	data = mailbox_data(10U, 3U, 0U);
-	world_start(&world, binary_long, account_a, data);
+	data = mailbox_data(10U, 3U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
 	free(data);
 	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
 	CHECK(wait_count(&world, ID_A, inbox, 10U, 10000));
@@ -249,6 +280,270 @@ test_quiet_round(void)
 
 	world_end(&world);
 	printf("D3 done\n");
+}
+
+/* A first reading cut by SIGKILL goes on where it stopped; a round cut by its time also ends. */
+static void
+test_resume(void)
+{
+	struct world world;
+	char inbox[MB_KEY_ROOM];
+	char *data;
+	int64_t end;
+
+	item_prefix("F-INBOX", inbox, sizeof(inbox));
+	data = mailbox_data(1000U, 0U, 0U, 0U, 50U);
+	world_start(&world, binary_long, account_a, data, slow_delta);
+	end = mono_ms() + 20000;
+	while (db_count(&world, ID_A, inbox) < 300U && mono_ms() < end)
+		sleep_ms(20);
+	CHECK(world_stop_daemon(&world, SIGKILL) >= 0);
+	CHECK(db_count(&world, ID_A, inbox) < 1000U);
+	world_daemon(&world);
+	CHECK(wait_count(&world, ID_A, inbox, 1000U, 30000));
+	CHECK(server_requests("/F-INBOX/messages/delta") <= 25);
+	world_end(&world);
+
+	world_start(&world, binary_cut, account_a, data, slow_delta);
+	CHECK(wait_count(&world, ID_A, inbox, 1000U, 30000));
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 10000));
+	world_end(&world);
+	free(data);
+	printf("D4 done\n");
+}
+
+/* One folder that cannot be read does not stop the others. */
+static void
+test_broken_folder(void)
+{
+	struct world world;
+	char inbox[MB_KEY_ROOM];
+	char sent[MB_KEY_ROOM];
+	char drafts[MB_KEY_ROOM];
+	char *data;
+
+	item_prefix("F-INBOX", inbox, sizeof(inbox));
+	item_prefix("F-SENT", sent, sizeof(sent));
+	item_prefix("F-DRAFT", drafts, sizeof(drafts));
+	data = mailbox_data(120U, 3U, 0U, 2U, 100U);
+	world_start(&world, binary_long, account_a, data,
+		"{\"rules\":[{\"when\":{\"path\":\".*/F-SENT/messages/delta\",\"count\":null},\"do\":{\"bad_json\":true}}]}");
+	free(data);
+
+	CHECK(wait_phase(&world, ID_A, "waiting", "service", 20000));
+	CHECK(wait_count(&world, ID_A, inbox, 120U, 10000));
+	CHECK(wait_count(&world, ID_A, drafts, 2U, 10000));
+	server_put("F-INBOX", "IN-NEW");
+	send_sync(&world, ID_A);
+	CHECK(wait_count(&world, ID_A, inbox, 121U, 3000));
+	CHECK(db_count(&world, ID_A, sent) == 0U);
+
+	server_plan("{\"rules\":[]}");
+	send_sync(&world, ID_A);
+	CHECK(wait_phase(&world, ID_A, "idle", "", 10000));
+	CHECK(wait_count(&world, ID_A, sent, 3U, 10000));
+
+	world_end(&world);
+	printf("D5 done\n");
+}
+
+/* A folder deleted at the service is gone from the table after the next round. */
+static void
+test_gone_folder(void)
+{
+	struct world world;
+	char projects[MB_KEY_ROOM];
+	char stream[MB_STREAM_ROOM];
+	char key[64];
+	char value[512];
+	char *data;
+	int64_t end;
+
+	item_prefix("F-PROJ", projects, sizeof(projects));
+	data = mailbox_data(10U, 3U, 5U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	CHECK(front_until(&world, "F-PROJ", projects, 5U, 10000));
+	CHECK(mb_stream("F-PROJ", stream) == 0);
+	(void)snprintf(key, sizeof(key), "k/folder/%s", stream);
+
+	server_plan("{\"rules\":[{\"when\":{\"path\":\".*/F-PROJ/messages/delta\",\"count\":null},"
+		"\"do\":{\"status\":404,\"reason\":\"ErrorItemNotFound\"}}]}");
+	server_change("{\"op\":\"folder_remove\",\"id\":\"F-PROJ\"}");
+	end = mono_ms() + 15000;
+	while (db_text(&world, ID_A, key, value, sizeof(value)) != 0 && mono_ms() < end) {
+		send_front(&world, "F-PROJ");
+		send_sync(&world, ID_A);
+		sleep_ms(200);
+	}
+	CHECK(db_text(&world, ID_A, key, value, sizeof(value)) == 0);
+	CHECK(wait_count(&world, ID_A, projects, 0U, 5000));
+	CHECK(db_count(&world, ID_A, "k/folder/") == 2U);
+
+	world_end(&world);
+	printf("D6 done\n");
+}
+
+/*
+ * A sign-in that has ended stops that account only; a service that asks to
+ * wait gets no request meanwhile.
+ */
+static void
+test_sign_in_and_wait(void)
+{
+	struct world world;
+	char inbox[MB_KEY_ROOM];
+	char *data;
+	int64_t end;
+	int64_t first;
+
+	item_prefix("F-INBOX", inbox, sizeof(inbox));
+	data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a_b, data, NULL);
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	CHECK(wait_phase(&world, ID_B, "idle", NULL, 20000));
+
+	/* The service refuses B's token, and the account daemon says the user has to sign in. */
+	acct_write(&world, account_a_b_signed_out);
+	(void)kill(world.acct, SIGHUP);
+	server_tokens("{\"valid\":[\"" TOKEN_A "\"]}");
+	send_sync(&world, ID_B);
+	CHECK(wait_phase(&world, ID_B, "sign_in", "sign_in", 20000));
+	server_put("F-INBOX", "IN-NEW");
+	send_sync(&world, ID_A);
+	CHECK(wait_count(&world, ID_A, inbox, 11U, 5000));
+	CHECK(db_count(&world, ID_B, inbox) == 10U);
+
+	/* The user signs in again: a new token. */
+	server_tokens("{\"valid\":null}");
+	acct_write(&world, account_a_b_again);
+	(void)kill(world.acct, SIGHUP);
+	CHECK(wait_phase(&world, ID_B, "idle", NULL, 10000));
+	CHECK(wait_count(&world, ID_B, inbox, 11U, 5000));
+	world_end(&world);
+
+	data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	server_reset();
+	server_plan("{\"rules\":[{\"when\":{\"path\":\".*\",\"count\":1},\"do\":{\"status\":429,\"retry_after\":2}}]}");
+	send_sync(&world, ID_A);
+	end = mono_ms() + 5000;
+	while (server_requests("GET ") < 1 && mono_ms() < end)
+		sleep_ms(10);
+	first = mono_ms();
+	sleep_ms(1500);
+	CHECK(server_requests("GET ") == 1);
+	end = first + 6000;
+	while (server_requests("GET ") < 2 && mono_ms() < end)
+		sleep_ms(50);
+	CHECK(server_requests("GET ") >= 2);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 10000));
+	world_end(&world);
+	printf("D7 done\n");
+}
+
+/* An account of a service mailsync does not serve is broken; the others go on. */
+static void
+test_other_service(void)
+{
+	struct world world;
+	char inbox[MB_KEY_ROOM];
+	char *data;
+
+	item_prefix("F-INBOX", inbox, sizeof(inbox));
+	data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a_c, data, NULL);
+	free(data);
+	CHECK(wait_phase(&world, ID_C, "broken", NULL, 20000));
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	CHECK(wait_count(&world, ID_A, inbox, 10U, 10000));
+	world_end(&world);
+	printf("D8 done\n");
+}
+
+/*
+ * A change put in incoming/ is kept, blocked, and nothing is written at the
+ * service.  SIGTERM ends soon, and the account is ended once on the way.
+ */
+static void
+test_change_refused(void)
+{
+	struct world world;
+	struct ol_status_account account;
+	struct ol_change change;
+	char stream[MB_STREAM_ROOM];
+	char key[MB_KEY_ROOM];
+	char directory[600];
+	char inbox[MB_KEY_ROOM];
+	char json[96];
+	char uuid[37];
+	char *data;
+	uint32_t request;
+	int64_t end;
+	int closed;
+	int ms;
+
+	item_prefix("F-INBOX", inbox, sizeof(inbox));
+	data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	CHECK(wait_count(&world, ID_A, inbox, 10U, 10000));
+
+	CHECK(mb_stream("F-INBOX", stream) == 0);
+	CHECK(mb_key(stream, "IN0000", key) == 0);
+	memset(&change, 0, sizeof(change));
+	CHECK(mb_change_read(key, 1, &change) == 0);
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/mail/" ID_A, world.home);
+	CHECK(ol_incoming_put(directory, &change, -1, uuid) == 0);
+	ol_change_clear(&change);
+	(void)snprintf(json, sizeof(json), "{\"account\":\"" ID_A "\"}");
+	CHECK(ol_watch_send(world.watch, 0U, OL_OP_TAKE, json, &request) == 0);
+
+	memset(&account, 0, sizeof(account));
+	end = mono_ms() + 10000;
+	while ((status_of(&world, ID_A, &account) == 0 || account.blocked != 1U) && mono_ms() < end)
+		sleep_ms(50);
+	CHECK(account.blocked == 1U);
+	sleep_ms(500);
+	CHECK(status_of(&world, ID_A, &account) == 1);
+	CHECK(account.blocked == 1U);
+	CHECK(server_requests("POST ") == 0);
+	CHECK(server_requests("PATCH ") == 0);
+	CHECK(server_requests("DELETE ") == 0);
+
+	closed = log_lines("mail-test: closed");
+	ms = world_stop_daemon(&world, SIGTERM);
+	printf("SIGTERM: %d ms\n", ms);
+	CHECK(ms >= 0 && ms < 1000);
+	CHECK(log_lines("mail-test: closed") == closed + 1);
+	world_end(&world);
+	printf("D9 done\n");
+}
+
+/* The lines of the daemons' log that hold part. */
+static int
+log_lines(
+	const char *part)
+{
+	char line[1024];
+	FILE *file;
+	int count;
+
+	file = fopen(daemon_log, "r");
+	if (file == NULL)
+		return 0;
+	count = 0;
+	while (fgets(line, sizeof(line), file) != NULL) {
+		if (strstr(line, part) != NULL)
+			count++;
+	}
+	fclose(file);
+	return count;
 }
 
 /* A new message of the fake, received now. */
@@ -532,13 +827,14 @@ acct_write(
 	fclose(file);
 }
 
-/* Loads the service's data, starts the account daemon and mailsync, and watches it. */
+/* Loads the service's data and plan (NULL: none), starts the account daemon and mailsync, and watches it. */
 static void
 world_start(
 	struct world *world,
 	const char *binary,
 	const char *accounts,
-	const char *data)
+	const char *data,
+	const char *plan)
 {
 	static const char *const kinds[1] = { "mail" };
 	struct stat status;
@@ -564,7 +860,7 @@ world_start(
 	(void)snprintf(load, need, "{\"op\":\"load\",\"data\":%s}", data);
 	server_change(load);
 	free(load);
-	server_plan("{\"rules\":[]}");
+	server_plan(plan != NULL ? plan : "{\"rules\":[]}");
 	server_tokens("{\"valid\":null,\"reject\":[]}");
 	server_reset();
 
@@ -823,12 +1119,18 @@ add_message(
 	*first = 0;
 }
 
-/* The inbox, the sent items, and a folder of the user's with mail in it. */
+/*
+ * The inbox, the sent items, a folder of the user's and, when drafts is not
+ * 0, the drafts, with the mail in them; the service gives page messages a
+ * page.
+ */
 static char *
 mailbox_data(
 	unsigned inbox,
 	unsigned sent,
-	unsigned projects)
+	unsigned projects,
+	unsigned drafts,
+	unsigned page)
 {
 	struct text text;
 	char id[32];
@@ -836,8 +1138,10 @@ mailbox_data(
 	int first;
 
 	memset(&text, 0, sizeof(text));
-	text_add(&text, "{\"mail_page\":100,\"folders\":["
-		"{\"id\":\"F-INBOX\",\"name\":\"Inbox\",\"well_known\":\"inbox\",\"unread\":2},"
+	text_add(&text, "{\"mail_page\":%u,\"folders\":[", page);
+	if (drafts > 0U)
+		text_add(&text, "{\"id\":\"F-DRAFT\",\"name\":\"Drafts\",\"well_known\":\"drafts\",\"unread\":0},");
+	text_add(&text, "{\"id\":\"F-INBOX\",\"name\":\"Inbox\",\"well_known\":\"inbox\",\"unread\":2},"
 		"{\"id\":\"F-SENT\",\"name\":\"Sent\",\"well_known\":\"sentitems\",\"unread\":0},"
 		"{\"id\":\"F-PROJ\",\"name\":\"SECRET_FOLDER_92\",\"unread\":5}"
 		"],\"messages\":[");
@@ -853,6 +1157,10 @@ mailbox_data(
 	for (at = 0U; at < projects; at++) {
 		(void)snprintf(id, sizeof(id), "PR%04u", at);
 		add_message(&text, &first, "F-PROJ", id, (int)at + 60);
+	}
+	for (at = 0U; at < drafts; at++) {
+		(void)snprintf(id, sizeof(id), "DR%04u", at);
+		add_message(&text, &first, "F-DRAFT", id, (int)at + 60);
 	}
 	text_add(&text, "]}");
 	return text.bytes;

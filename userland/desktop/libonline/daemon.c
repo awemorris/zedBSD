@@ -157,6 +157,7 @@ struct ol_worker {
 	struct ol_cancel *cancel;
 	pthread_t thread;
 	int thread_running;
+	int ended;			/* the thread has done its last work and may be joined; under state_lock */
 	pthread_mutex_t lock;
 	pthread_cond_t cond;
 	int stop_flag;
@@ -354,6 +355,7 @@ ol_daemon_main(
 	int64_t next_t;
 	int64_t idle_due;
 	int64_t m_due;
+	int ended;
 	int ctrl_to;
 	int poll_rc;
 	struct ol_worker *wk;
@@ -707,7 +709,10 @@ ol_daemon_main(
 		}
 	}
 
-	/* Cancels all workers and waits up to 3 seconds on signal teardown before exiting. */
+	/*
+	 * Cancels all workers and, on signal teardown, joins each one that has
+	 * ended, waiting up to 3 seconds for one that does not.
+	 */
 	for (i = 0U; i < d.worker_count; i++)
 		daemon_request_worker_stop(d.workers[i]);
 
@@ -721,7 +726,14 @@ ol_daemon_main(
 			daemon_drain_jobs(&d);
 			any_alive = 0;
 			for (i = 0U; i < d.worker_count; i++) {
-				if (d.workers[i]->thread_running != 0)
+				if (d.workers[i]->thread_running == 0)
+					continue;
+				(void)pthread_mutex_lock(&d.state_lock);
+				ended = d.workers[i]->ended;
+				(void)pthread_mutex_unlock(&d.state_lock);
+				if (ended != 0)
+					daemon_join_worker_thread(d.workers[i]);
+				else
 					any_alive = 1;
 			}
 			if (any_alive == 0)
@@ -1899,6 +1911,7 @@ daemon_start_worker_thread(
 		if (error != 0)
 			return error;
 	}
+	w->ended = 0;
 	error = pthread_create(&w->thread, NULL, daemon_worker_thread, w);
 	if (error != 0)
 		return error;
@@ -4365,6 +4378,10 @@ daemon_worker_thread(
 		w->cmd_tail = NULL;
 		(void)pthread_mutex_unlock(&w->lock);
 	}
+	/* Tells the teardown that joining this thread no longer waits for its work. */
+	(void)pthread_mutex_lock(&w->daemon->state_lock);
+	w->ended = 1;
+	(void)pthread_mutex_unlock(&w->daemon->state_lock);
 	daemon_post_simple_job(w->daemon, w, DAEMON_JOB_WORKER_EXITED, 0U);
 	return NULL;
 }

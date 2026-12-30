@@ -17,12 +17,19 @@
 
 #include <keiland/keiland_online_account.h>
 
+#include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #define TEST_SERVICES	2U
 
 static const char *test_hosts[1];
 static struct ol_service test_services[TEST_SERVICES];
+static struct mail_remote test_graph;	/* Graph, whose close is told to the test */
+static pthread_once_t test_once = PTHREAD_ONCE_INIT;
+
+static void test_make(void);
+static void test_close(void *state);
 
 /*
  * Gives the tables of the services, on the fake service's address.
@@ -30,6 +37,32 @@ static struct ol_service test_services[TEST_SERVICES];
 const struct ol_service *
 mail_services(
 	size_t *count)
+{
+	(void)pthread_once(&test_once, test_make);
+
+	/* Succeeded: the table lives as long as the program. */
+	*count = TEST_SERVICES;
+	return test_services;
+}
+
+/*
+ * Gives the adapter of a service; NULL for one mailsync does not serve.
+ */
+const struct mail_remote *
+mail_remote_of(
+	unsigned service)
+{
+	if (service != KL_ONLINE_SERVICE_MICROSOFT_WORK && service != KL_ONLINE_SERVICE_MICROSOFT_PERSONAL)
+		return NULL;
+
+	/* Succeeded: both Microsoft services speak Graph. */
+	(void)pthread_once(&test_once, test_make);
+	return &test_graph;
+}
+
+/* Fills the tables from the environment. */
+static void
+test_make(void)
 {
 	const char *base;
 	const char *host;
@@ -49,25 +82,15 @@ mail_services(
 	}
 	test_services[0].service = KL_ONLINE_SERVICE_MICROSOFT_WORK;
 	test_services[1].service = KL_ONLINE_SERVICE_MICROSOFT_PERSONAL;
-
-	/* Succeeded: the table lives as long as the program. */
-	*count = TEST_SERVICES;
-	return test_services;
+	test_graph = *mg_remote();
+	test_graph.close = test_close;
 }
 
-/*
- * Gives the adapter of a service; NULL for one mailsync does not serve.
- */
-const struct mail_remote *
-mail_remote_of(
-	unsigned service)
+/* An account's end closes its adapter: the test counts these lines in the log. */
+static void
+test_close(
+	void *state)
 {
-	const struct mail_remote *remote;
-
-	if (service != KL_ONLINE_SERVICE_MICROSOFT_WORK && service != KL_ONLINE_SERVICE_MICROSOFT_PERSONAL)
-		return NULL;
-
-	/* Succeeded: both Microsoft services speak Graph. */
-	remote = mg_remote();
-	return remote;
+	fputs("mail-test: closed\n", stderr);
+	mg_remote()->close(state);
 }
