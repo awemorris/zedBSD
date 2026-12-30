@@ -602,8 +602,8 @@ reuse_local_ok(
 	if (layout_multicol_wanted(box))
 		return 0;
 
-	/* A form control, or a box a scroll moves the content of. */
-	if (box->control != 0)
+	/* A form control, a formula (small, and built again each time), or a box a scroll moves the content of. */
+	if (box->control != 0 || box->style->math)
 		return 0;
 	if (layout_scroll_offset(box, &x, &y))
 		return 0;
@@ -827,7 +827,7 @@ reuse_sealed_local(
 		return 0;
 	if (reuse_refers_elsewhere(box->style))
 		return 0;
-	if (box->control != 0)
+	if (box->control != 0 || box->style->math)
 		return 0;
 	if (layout_scroll_offset(box, &x, &y))
 		return 0;

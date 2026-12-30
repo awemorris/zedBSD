@@ -498,6 +498,8 @@ static const struct values_name values_names[] = {
 	{ "ruby-position", CSS_PROP_RUBY_POSITION },
 	{ "ruby-align", CSS_PROP_RUBY_ALIGN },
 	{ "ruby-overhang", CSS_PROP_RUBY_OVERHANG },
+	{ "math-style", CSS_PROP_MATH_STYLE },
+	{ "math-depth", CSS_PROP_MATH_DEPTH },
 	{ "backdrop-filter", CSS_PROP_BACKDROP_FILTER },
 	{ "will-change", CSS_PROP_WILL_CHANGE },
 	{ "contain", CSS_PROP_CONTAIN },
@@ -927,6 +929,7 @@ static const struct values_keyword values_display[] = {
 	{ "contents", CSS_DISPLAY_CONTENTS },
 	{ "ruby", CSS_DISPLAY_INLINE | CSS_DISPLAY_RUBY },
 	{ "ruby-text", CSS_DISPLAY_INLINE | CSS_DISPLAY_RUBY_TEXT },
+	{ "math", CSS_DISPLAY_INLINE_BLOCK | CSS_DISPLAY_MATH },
 	{ NULL, 0 }
 };
 
@@ -945,6 +948,7 @@ static const struct {
 	{ "flex", CSS_DISPLAY_FLEX, CSS_DISPLAY_INLINE_FLEX },
 	{ "grid", CSS_DISPLAY_GRID, CSS_DISPLAY_INLINE_GRID },
 	{ "ruby", CSS_DISPLAY_BLOCK | CSS_DISPLAY_RUBY, CSS_DISPLAY_INLINE | CSS_DISPLAY_RUBY },
+	{ "math", CSS_DISPLAY_BLOCK | CSS_DISPLAY_MATH, CSS_DISPLAY_INLINE_BLOCK | CSS_DISPLAY_MATH },
 	{ NULL, 0, 0 }
 };
 
@@ -1544,6 +1548,13 @@ static const struct values_keyword values_hyphens[] = {
 	{ "none", CSS_HYPHENS_NONE },
 	{ "manual", CSS_HYPHENS_MANUAL },
 	{ "auto", CSS_HYPHENS_AUTO },
+	{ NULL, 0 }
+};
+
+/* The keywords of math-style. */
+static const struct values_keyword values_math_style[] = {
+	{ "normal", CSS_MATH_STYLE_NORMAL },
+	{ "compact", CSS_MATH_STYLE_COMPACT },
 	{ NULL, 0 }
 };
 
@@ -2237,6 +2248,8 @@ static int values_mask_pair(struct css_parse *parse, const struct css_token *tok
 static int values_mask(struct css_parse *parse, const struct css_token *tokens, size_t count, int webkit, struct css_declaration *out, size_t *made);
 static int values_mask_property(int property);
 static int values_mask_word(const struct values_keyword *table, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_math_depth(const struct css_token *tokens, size_t count, struct css_value *value);
+static float values_math_depth_held(double number);
 static int values_mask_word_list(struct css_parse *parse, int property, const struct values_keyword *table, const struct css_token *tokens,
     size_t count, struct css_declaration *out, size_t *made);
 static int values_mask_unread_image(struct css_parse *parse, const struct css_token *tokens, size_t count);
@@ -10381,6 +10394,12 @@ values_single(
 	    tokens[0].number < 0)
 		return EINVAL;
 
+	/* math-depth has a grammar of its own: auto-add, add() of an integer, or an integer. */
+	if (property == CSS_PROP_MATH_DEPTH) {
+		error = values_math_depth(tokens, count, value);
+		return error;
+	}
+
 	/*
 	 * A number property may be a calculation of numbers: its result, rounded for an integer and held in the
 	 * property's range, is read as the one number token it stands for.
@@ -12308,6 +12327,9 @@ values_single(
 	case CSS_PROP_RUBY_OVERHANG:
 		table = values_ruby_overhang;
 		break;
+	case CSS_PROP_MATH_STYLE:
+		table = values_math_style;
+		break;
 	case CSS_PROP_TEXT_DECORATION_STYLE:
 		table = values_decoration_styles;
 		break;
@@ -12669,6 +12691,14 @@ values_single(
 
 	/* font-size: a keyword or a length. */
 	if (property == CSS_PROP_FONT_SIZE) {
+		/* math follows the change of math-depth from the parent. */
+		found = css_ident_equal(&tokens[0], "math");
+		if (found) {
+			value->kind = CSS_VALUE_LENGTH;
+			value->unit = CSS_DUNIT_FONT_MATH;
+			return 0;
+		}
+
 		found = values_keyword(values_font_size, &tokens[0], &keyword);
 		if (found) {
 			/* A keyword's size at the default size, marked as a keyword so the monospace family can rescale it. */
@@ -17719,6 +17749,83 @@ values_mask_word(
 
 	/* Succeeded: the keyword. */
 	return 0;
+}
+
+/*
+ * Reads math-depth: auto-add, an integer, or add() of an integer (spaces
+ * allowed inside the parentheses).  The tokens are without the whitespace
+ * around them.
+ */
+static int
+values_math_depth(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	const struct css_token *parts[3];
+	size_t index;
+	size_t made;
+	int same;
+
+	/* The word auto-add. */
+	if (count == 1U && tokens[0].type == CSS_TOKEN_IDENT) {
+		same = css_ident_equal(&tokens[0], "auto-add");
+		if (!same)
+			return EINVAL;
+		value->kind = CSS_VALUE_KEYWORD;
+		value->keyword = CSS_MATH_DEPTH_AUTO_ADD;
+		return 0;
+	}
+
+	/* A bare integer. */
+	if (count == 1U && tokens[0].type == CSS_TOKEN_NUMBER && tokens[0].integer) {
+		value->kind = CSS_VALUE_NUMBER;
+		value->number = values_math_depth_held(tokens[0].number);
+		return 0;
+	}
+
+	/* add(): the function, the integer and its closing parenthesis. */
+	made = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (made == 3U)
+			return EINVAL;
+		parts[made] = &tokens[index];
+		made++;
+	}
+
+	/* Anything but those three tokens is not a depth. */
+	if (made != 3U)
+		return EINVAL;
+	same = css_ident_equal(parts[0], "add");
+	if (parts[0]->type != CSS_TOKEN_FUNCTION || !same)
+		return EINVAL;
+	if (parts[1]->type != CSS_TOKEN_NUMBER || !parts[1]->integer)
+		return EINVAL;
+	if (parts[2]->type != CSS_TOKEN_CLOSE_PAREN)
+		return EINVAL;
+	value->kind = CSS_VALUE_KEYWORD;
+	value->keyword = CSS_MATH_DEPTH_ADD;
+	value->number = values_math_depth_held(parts[1]->number);
+
+	/* Succeeded: the value is an addition to the parent's depth. */
+	return 0;
+}
+
+/* Holds an integer of math-depth within the depths the cascade keeps. */
+static float
+values_math_depth_held(
+	double number)
+{
+	/* A very large or small number is the limit of its side. */
+	if (number > (double)CSS_MATH_DEPTH_LIMIT)
+		return (float)CSS_MATH_DEPTH_LIMIT;
+	if (number < -(double)CSS_MATH_DEPTH_LIMIT)
+		return -(float)CSS_MATH_DEPTH_LIMIT;
+
+	/* The number as written. */
+	return (float)number;
 }
 
 /*

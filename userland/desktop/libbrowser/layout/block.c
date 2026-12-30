@@ -1610,6 +1610,7 @@ layout_auto_margins(
 	int right_auto;
 	int aligned;
 	int across;
+	int formula;
 	int item;
 	int rtl;
 
@@ -1623,7 +1624,12 @@ layout_auto_margins(
 	right_auto = 0;
 	if (box->style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO && box->floating == CSS_FLOAT_NONE)
 		right_auto = 1;
-	if (box->atomic) {
+
+	/* A formula places its parts itself: theirs are zero too, and no alignment moves them. */
+	formula = 0;
+	if (box->parent != NULL)
+		formula = layout_math_wanted(box->parent);
+	if (box->atomic || formula) {
 		left_auto = 0;
 		right_auto = 0;
 	}
@@ -1635,7 +1641,7 @@ layout_auto_margins(
 	    box->parent->style->display != CSS_DISPLAY_INLINE_FLEX &&
 	    box->parent->style->display != CSS_DISPLAY_GRID &&
 	    box->parent->style->display != CSS_DISPLAY_INLINE_GRID &&
-	    box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow)
+	    box->floating == CSS_FLOAT_NONE && !box->atomic && !box->out_of_flow && !formula)
 		aligned = 1;
 
 	/* What such an alignment gave its margins before (a table's are shared again when its width changes) is not theirs. */
@@ -1787,9 +1793,13 @@ block_content(
 		error = layout_table(tree, box, containing_width);
 	} else if (layout_multicol_wanted(box)) {
 		error = block_columns(tree, box);
+	} else if (layout_math_wanted(box)) {
+		error = layout_math(tree, box);
 	} else if (box->children_inline) {
 		block_reset_inline_static(box);
 		error = layout_inline(tree, box);
+		if (error == 0)
+			error = layout_math_token(tree, box);
 	} else {
 		error = block_children(tree, box);
 	}
@@ -1995,7 +2005,7 @@ layout_owns_context(
 		return 1;
 
 	/* The displays that make a formatting context (an inline block, a flow-root, and the table cells laid out as blocks in this pass). */
-	if (box->atomic)
+	if (box->atomic || box->style->math)
 		return 1;
 	if (box->style->display == CSS_DISPLAY_INLINE_BLOCK)
 		return 1;

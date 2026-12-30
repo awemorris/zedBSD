@@ -2987,6 +2987,7 @@ inline_last_baseline(
 	layout_unit inner;
 	int contained;
 	int found;
+	int math;
 	int any;
 
 	/* Stops at the depth the layout stops at. */
@@ -3009,6 +3010,13 @@ inline_last_baseline(
 
 	/* What a block that kept its layout holds is where the final pass of that tree put it. */
 	placed = placed || box->reuse_skipped;
+
+	/* A formula's baseline is the one math.c found. */
+	math = layout_math_wanted(box);
+	if (math) {
+		*baseline = box->math_baseline;
+		return 1;
+	}
 
 	/* A form control drawn as a replaced box: its text's (a textarea gives a block around it none, as a box that scrolls). */
 	if (box->replaced && box->control != DOM_CONTROL_NONE) {
@@ -9521,6 +9529,7 @@ inline_first_baseline(
 	layout_unit inner;
 	int contained;
 	int found;
+	int math;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -9542,6 +9551,13 @@ inline_first_baseline(
 
 	/* What a block that kept its layout holds is where the final pass of that tree put it. */
 	placed = placed || box->reuse_skipped;
+
+	/* A formula's baseline is the one math.c found. */
+	math = layout_math_wanted(box);
+	if (math) {
+		*baseline = box->math_baseline;
+		return 1;
+	}
 
 	/* A form control's text. */
 	if (box->control != DOM_CONTROL_NONE) {

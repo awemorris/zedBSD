@@ -583,6 +583,19 @@ enum css_display {
 #define CSS_DISPLAY_LEGACY_BOX 0x800
 
 /*
+ * The flag a parsed display value carries with block or inline-block when
+ * its inner type is math (the layout of MathML); the cascade gives the flow
+ * display and keeps the flag as math.
+ */
+#define CSS_DISPLAY_MATH 0x8000
+
+/* The values of math-style: whether the parts of a formula are set in full (normal) or small (compact). */
+enum css_math_style {
+	CSS_MATH_STYLE_NORMAL,
+	CSS_MATH_STYLE_COMPACT
+};
+
+/*
  * The flags a parsed display value carries with table-row-group when it is
  * table-header-group or table-footer-group; the cascade gives the rest as
  * the display and sets the style's table_group.
@@ -2220,6 +2233,8 @@ struct css_style {
 	int table_group;
 	/* Whether the display is ruby or ruby-text (enum css_ruby). */
 	int ruby;
+	/* Whether the inner display is math (CSS_DISPLAY_MATH), which only a MathML element keeps. */
+	int math;
 	int position;
 	int float_side;
 	int clear;
@@ -2700,6 +2715,9 @@ struct css_style {
 	int ruby_position;
 	int ruby_align;
 	int ruby_overhang;
+	/* math-style (css_math_style) and math-depth (both inherited). */
+	int math_style;
+	int math_depth;
 	/*
 	 * text-emphasis (inherited): the mark (css_emphasis_mark), whether it is
 	 * the open one, the string drawn when the mark is one, the color (or
