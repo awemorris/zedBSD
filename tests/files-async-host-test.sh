@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds and runs tests/files-async-host-test.c against all of Files' sources
-# that do not talk to the compositor, and libkeiland, under ASan and UBSan.
+# that do not talk to the compositor, and libkeiland, under ASan and UBSan, or
+# under TSan when TSAN=1 (the readings share their listings with the window).
 # The test holds the calls on one folder back behind a gate, so the window's
 # readings of a slow folder can be driven step by step.
 #
@@ -28,6 +29,7 @@ F=$U/files
 K=$U/libkeiland/ui
 L=$U/libkeiland
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
+[ "${TSAN:-0}" = 1 ] && SAN="-fsanitize=thread"
 
 compile() {
 	prefix=$1

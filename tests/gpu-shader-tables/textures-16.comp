@@ -1,0 +1,45 @@
+#version 450
+// 16 textures in one stage.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0, std430) buffer O { vec4 o[]; } o;
+layout(set = 1, binding = 0) uniform sampler2D s0;
+layout(set = 1, binding = 1) uniform sampler2D s1;
+layout(set = 1, binding = 2) uniform sampler2D s2;
+layout(set = 1, binding = 3) uniform sampler2D s3;
+layout(set = 1, binding = 4) uniform sampler2D s4;
+layout(set = 1, binding = 5) uniform sampler2D s5;
+layout(set = 1, binding = 6) uniform sampler2D s6;
+layout(set = 1, binding = 7) uniform sampler2D s7;
+layout(set = 1, binding = 8) uniform sampler2D s8;
+layout(set = 1, binding = 9) uniform sampler2D s9;
+layout(set = 1, binding = 10) uniform sampler2D s10;
+layout(set = 1, binding = 11) uniform sampler2D s11;
+layout(set = 1, binding = 12) uniform sampler2D s12;
+layout(set = 1, binding = 13) uniform sampler2D s13;
+layout(set = 1, binding = 14) uniform sampler2D s14;
+layout(set = 1, binding = 15) uniform sampler2D s15;
+void main()
+{
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	vec2 t = (vec2(p) + 0.5) / 64.0;
+	uint x = gl_GlobalInvocationID.y * 64u + gl_GlobalInvocationID.x;
+	vec4 r = vec4(0.0);
+	r = r * 0.5 + textureLod(s0, t, 0.0);
+	r = r * 0.5 + textureLod(s1, t, 0.0);
+	r = r * 0.5 + textureLod(s2, t, 0.0);
+	r = r * 0.5 + textureLod(s3, t, 0.0);
+	r = r * 0.5 + textureLod(s4, t, 0.0);
+	r = r * 0.5 + textureLod(s5, t, 0.0);
+	r = r * 0.5 + textureLod(s6, t, 0.0);
+	r = r * 0.5 + textureLod(s7, t, 0.0);
+	r = r * 0.5 + textureLod(s8, t, 0.0);
+	r = r * 0.5 + textureLod(s9, t, 0.0);
+	r = r * 0.5 + textureLod(s10, t, 0.0);
+	r = r * 0.5 + textureLod(s11, t, 0.0);
+	r = r * 0.5 + textureLod(s12, t, 0.0);
+	r = r * 0.5 + textureLod(s13, t, 0.0);
+	r = r * 0.5 + textureLod(s14, t, 0.0);
+	r = r * 0.5 + textureLod(s15, t, 0.0);
+	o.o[x] = r;
+}

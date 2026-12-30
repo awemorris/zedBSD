@@ -415,6 +415,14 @@ the word's sentence (`userland/desktop/libonline/words.c`).  libonline begins th
 account again every five minutes, so it mounts by itself once the folder can be
 used.  The files window has no row for an account that is not mounted.
 
+The kernel keeps a program's working directory in the mount as the number of the
+folder, so the numbers it was told of folders are written, before they are
+told, into `$XDG_RUNTIME_DIR/cloudsync-nodes-<account>` (`numbers.c`), and the
+next daemon gives each folder still shown its number again before it serves.
+The table holds only for the same start of the machine, which the mounts do not
+outlive; it is not synced to the disk, and one that cannot be read or written is
+given up, the folders then answering `ESTALE` as they did without it.
+
 Each account has a thread that watches the table, three that send the queue
 (the changes wait while the account is paused), one that keeps the account and
 four that serve the mount; the daemon's own thread for the account runs the
@@ -721,7 +729,11 @@ details, and opens `http:`/`https:` `.url` files directly via `browser`.
   kernel, a stand-in accounts service and both fake services: reading, writing
   and removing, writing while the service is away and restarting, twenty kills
   while writing, a refused mount, a pause and a taken mount point, removing an
-  account, two accounts, and what `~/Cloud` may and may not be.
+  account, two accounts, what `~/Cloud` may and may not be, and folders'
+  numbers after a kill.
+- `tests/cloud-numbers-host-test.{c,sh}`: the table of folder numbers alone:
+  every broken shape of it, which line wins, four threads noting, and a disk
+  or a directory that takes nothing.
 - `tests/cloud-control-host-test.{c,sh}`: the daemon's commands with the same
   daemon and stand-ins (`tests/cloud-daemon-driver.{c,h}`): every kind of
   failed row and its retry, pages while rows go, a folder that cannot be made,

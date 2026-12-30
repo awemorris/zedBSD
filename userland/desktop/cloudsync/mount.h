@@ -23,6 +23,7 @@ struct cl_account;
 struct cl_fetch;
 struct cl_fetch_state;
 struct cl_mount;
+struct cl_numbers;
 struct cl_store_options;
 struct cl_write;
 struct userfs_operations;
@@ -61,6 +62,7 @@ void cl_mount_free(struct cl_mount *mount);					/* before cl_store_close: it end
 void cl_mount_hold(struct cl_mount *mount, int on);				/* 1: writing requests answer EROFS and no write is settled on the mount's thread; set with no request under way */
 const struct userfs_operations *cl_mount_operations(void);		/* their context is the cl_mount */
 void cl_mount_serving(struct cl_mount *mount, struct userfs_session *session, struct cl_fetch *fetch);	/* before the first userfs_session_serve */
+void cl_mount_numbers(struct cl_mount *mount, struct cl_numbers *numbers);	/* the folders' numbers are noted there; before the first request, and closed after cl_mount_free */
 void cl_mount_store_options(struct cl_account *account, struct cl_store_options *options);	/* hash, lock, unlock, last, add, context; the rest is the caller's */
 int cl_mount_settle(struct cl_mount *mount, uint64_t file);		/* the one way to finish a write: 0 done or nothing to do, EBUSY open, else why it failed */
 void cl_mount_write_state(struct cl_mount *mount, uint64_t file, int *open, int *error);	/* whether the kernel holds a write's file, and the errno of the last try to finish it; 0 and 0 when neither is known */

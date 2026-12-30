@@ -667,7 +667,7 @@ page_load_images(
 {
 	const struct dom_element *element;
 	struct css_media_env env;
-	uint32_t shape;
+	uint32_t loaders;
 	size_t index;
 	int known;
 	int error;
@@ -684,7 +684,7 @@ page_load_images(
 		dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 	}
 
-	/* The image, object and iframe elements, found in the tree again when one may have gone in or out or the base moved. */
+	/* The elements that load an image, found in the tree again when one that loads a resource may have gone in or out or the base moved. */
 	page->images_lazy_pending = 0;
 	known = images_list_current(page);
 	if (!known) {
@@ -694,7 +694,7 @@ page_load_images(
 		if (error != 0)
 			return error;
 	}
-	shape = page->document->shape_generation;
+	loaders = page->document->loader_generation;
 
 	/*
 	 * Once an <img> chose its picture by the media (a srcset with widths, a <picture>'s media), the watched ones choose again
@@ -722,10 +722,10 @@ page_load_images(
 	page->images_list_base_generation = page->document->base_generation;
 	page->images_list_env = env;
 
-	/* The list holds for the next layout too, unless loading changed the tree. */
-	if (shape != page->document->shape_generation)
+	/* The list holds for the next layout too, unless loading changed which elements load a resource. */
+	if (loaders != page->document->loader_generation)
 		return 0;
-	page->images_list_shape = shape;
+	page->images_list_loaders = loaders;
 	page->images_list_valid = 1;
 
 	/* Succeeded: every image the document names is in the table. */
@@ -1439,9 +1439,9 @@ static int
 images_list_current(
 	const struct page *page)
 {
-	/* No element went in or out, and the base the sources resolve against stayed. */
+	/* No element that loads a resource went in or out, and the base the sources resolve against stayed. */
 	return page->images_list_valid &&
-	    page->images_list_shape == page->document->shape_generation &&
+	    page->images_list_loaders == page->document->loader_generation &&
 	    page->images_list_base_generation == page->document->base_generation;
 }
 
