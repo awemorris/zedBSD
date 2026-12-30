@@ -33,6 +33,15 @@
 /* The room of each growing list at first. */
 #define COMPILE_FIRST_ROOM	64U
 
+/*
+ * Whether a local.set right after the instruction that made its value has
+ * that instruction write the local itself.  A test defines it as a variable
+ * of its own, to compare the code with and without.
+ */
+#ifndef COMPILE_RETARGET
+#define COMPILE_RETARGET	1
+#endif
+
 /* Where a value of the stack is now. */
 #define COMPILE_OWN		0U
 #define COMPILE_LOCAL		1U
@@ -124,6 +133,9 @@ struct compile_state {
 	uint32_t number_max;
 	uint32_t reference_max;
 	uint32_t settled;		/* how many values from the bottom are in their own registers for certain */
+	uint32_t result_word;		/* the word of the last instruction that names the register it wrote, or WASM_NONE */
+	uint32_t result_shift;		/* where in the word */
+	uint32_t result_value;		/* the place on the stack of the value it made */
 	struct compile_block *blocks;
 	uint32_t block_count;
 	uint32_t block_room;
@@ -167,6 +179,8 @@ static int compile_push_own(struct compile_state *state, int reference);
 static void compile_pop(struct compile_state *state);
 static int compile_require(struct compile_state *state, uint32_t count);
 static int compile_take(struct compile_state *state, uint32_t count, uint32_t *registers);
+static void compile_result(struct compile_state *state, uint32_t word, uint32_t shift);
+static int compile_retarget(struct compile_state *state, const struct compile_local *local, const struct compile_value *value);
 static void compile_constant(struct compile_state *state, uint32_t dest, uint32_t wide, uint64_t bits);
 static void compile_move(struct compile_state *state, int reference, uint32_t dest, uint32_t source);
 static void compile_place(struct compile_state *state, uint32_t index, uint32_t dest);
@@ -237,6 +251,7 @@ wasm_function_compile(
 	memset(&state, 0, sizeof(state));
 	state.module = module;
 	state.type_ids = type_ids;
+	state.result_word = WASM_NONE;
 	state.reader.bytes = module->bytes;
 	state.reader.error = &state.message;
 	compile_function(&state, function);
@@ -638,6 +653,8 @@ compile_one(
 	uint32_t operation,
 	uint32_t a)
 {
+	/* A new instruction: no earlier one's result may be moved any more. */
+	state->result_word = WASM_NONE;
 	compile_emit(state, VM_RAW_WORD(operation, a));
 }
 
@@ -838,6 +855,56 @@ compile_take(
 
 	/* Succeeded: the registers to read are known. */
 	return 0;
+}
+
+/*
+ * Notes that the instruction just written names, in the word at the shift, the
+ * register of the value now on top, so that a local.set of it may name the
+ * local instead.  Every instruction of the loop's reads all it reads before it
+ * writes, so the local may be among its operands.
+ */
+static void
+compile_result(
+	struct compile_state *state,
+	uint32_t word,
+	uint32_t shift)
+{
+	state->result_word = word;
+	state->result_shift = shift;
+	state->result_value = state->value_count - 1U;
+}
+
+/*
+ * Has the instruction that made a value, just popped, write a local instead,
+ * when it was the last one written: no copy and no label came after it.
+ * Returns 1 when it does.
+ */
+static int
+compile_retarget(
+	struct compile_state *state,
+	const struct compile_local *local,
+	const struct compile_value *value)
+{
+	uint32_t mask;
+
+	if (COMPILE_RETARGET == 0)
+		return 0;
+
+	/* A value that is a local or a constant has no instruction of its own. */
+	if (value->place != COMPILE_OWN)
+		return 0;
+
+	/* The last instruction must have made this value. */
+	if (state->result_word >= state->word_count || state->result_value != state->value_count)
+		return 0;
+
+	/* The register's half of the word names the local. */
+	mask = 0xFFFFU << state->result_shift;
+	state->words[state->result_word] = (state->words[state->result_word] & ~mask) | (local->reg << state->result_shift);
+	state->result_word = WASM_NONE;
+
+	/* Succeeded: the local is written. */
+	return 1;
 }
 
 /* Writes a constant into a register. */
@@ -1337,6 +1404,8 @@ compile_open(
 	if (status != 0)
 		return;
 
+	/* A loop's label is here, so what came before is not the last instruction on every way in. */
+	state->result_word = WASM_NONE;
 	block = &state->blocks[state->block_count - 1U];
 	block->start = state->word_count;
 	if (code != WASM_OP_IF)
@@ -1382,6 +1451,7 @@ compile_else(
 	state->settled = state->value_count;
 	if (block->else_patch != WASM_NONE)
 		compile_patch_resolve(state, block->else_patch);
+	state->result_word = WASM_NONE;
 	block->else_patch = WASM_NONE;
 	block->opcode = WASM_OP_ELSE;
 	state->dead = 0;
@@ -1409,6 +1479,9 @@ compile_close(
 	/* The branches to the block. */
 	for (patch = block->patches; patch != WASM_NONE; patch = state->patches[patch].next)
 		compile_patch_resolve(state, patch);
+
+	/* The end is a label, so what came before is not the last instruction on every way in. */
+	state->result_word = WASM_NONE;
 
 	/* What the block gives goes onto the block around it. */
 	while (state->value_count > block->value_base)
@@ -1894,6 +1967,7 @@ compile_step_plain(
 	uint32_t code;
 	uint32_t operation;
 	uint32_t wide;
+	uint32_t start;
 	int kind;
 	int status;
 
@@ -1921,7 +1995,9 @@ compile_step_plain(
 		if (status != 0)
 			return;
 
+		start = state->word_count;
 		compile_one(state, VM_RAW_MEMORY_SIZE, compile_register(state, state->value_count - 1U));
+		compile_result(state, start, 16U);
 		return;
 	case WASM_OP_MEMORY_GROW:
 		compile_numeric(state, VM_RAW_MEMORY_GROW);
@@ -1990,6 +2066,7 @@ compile_numeric(
 	uint32_t left;
 	uint32_t right;
 	uint32_t dest;
+	uint32_t start;
 	int status;
 
 	/* The number of values it takes, one or two. */
@@ -2013,7 +2090,12 @@ compile_numeric(
 		return;
 
 	dest = compile_register(state, state->value_count - 1U);
+	start = state->word_count;
 	compile_two(state, operation, dest, VM_RAW_WORD(left, right));
+
+	/* memory.grow is the host's, which the loop does not run. */
+	if (operation != VM_RAW_MEMORY_GROW)
+		compile_result(state, start, 16U);
 }
 
 /* A load: the value it reads is written to the register its address was in the place of. */
@@ -2024,6 +2106,7 @@ compile_load(
 {
 	uint32_t address;
 	uint32_t dest;
+	uint32_t start;
 	int status;
 
 	status = compile_require(state, 1U);
@@ -2037,7 +2120,9 @@ compile_load(
 		return;
 
 	dest = compile_register(state, state->value_count - 1U);
+	start = state->word_count;
 	compile_three(state, operation, 0U, VM_RAW_WORD(address, dest), state->instruction.second);
+	compile_result(state, start + 1U, 16U);
 }
 
 /* A store of the value on top at the address below it. */
@@ -2071,6 +2156,7 @@ compile_select(
 	uint32_t second;
 	uint32_t dest;
 	uint32_t operation;
+	uint32_t start;
 	int reference;
 	int status;
 
@@ -2104,7 +2190,9 @@ compile_select(
 	operation = VM_RAW_SELECT;
 	if (reference != 0)
 		operation = VM_RAW_REF_SELECT;
+	start = state->word_count;
 	compile_three(state, operation, dest, VM_RAW_WORD(first, second), condition);
+	compile_result(state, start, 16U);
 }
 
 /* local.get, local.set and local.tee. */
@@ -2159,6 +2247,7 @@ compile_store_local(
 	struct compile_value *held;
 	uint32_t own;
 	uint32_t at;
+	int retargeted;
 
 	/* The local's own value leaves it as it is. */
 	local = &state->locals[index];
@@ -2174,6 +2263,11 @@ compile_store_local(
 		held->place = COMPILE_OWN;
 		local->top = held->older;
 	}
+
+	/* The instruction just written made the value: it writes the local itself. */
+	retargeted = compile_retarget(state, local, &value);
+	if (retargeted != 0)
+		return;
 
 	/* Writes the value, from where it was. */
 	if (value.place == COMPILE_CONSTANT) {
@@ -2200,6 +2294,7 @@ compile_global(
 	uint32_t index;
 	uint32_t source;
 	uint32_t operation;
+	uint32_t start;
 	int reference;
 	int status;
 
@@ -2221,7 +2316,12 @@ compile_global(
 		operation = VM_RAW_GLOBAL_GET;
 		if (reference != 0)
 			operation = VM_RAW_GLOBAL_GET_REF;
+		start = state->word_count;
 		compile_two(state, operation, compile_register(state, state->value_count - 1U), index);
+
+		/* A global of references is the host's, which the loop does not run. */
+		if (reference == 0)
+			compile_result(state, start, 16U);
 		return;
 	}
 
@@ -2246,6 +2346,7 @@ compile_reference(
 	uint32_t code;
 	uint32_t source;
 	uint32_t index;
+	uint32_t start;
 	int status;
 
 	/* ref.null writes the null reference; its type does not matter. */
@@ -2255,7 +2356,9 @@ compile_reference(
 		if (status != 0)
 			return;
 
+		start = state->word_count;
 		compile_one(state, VM_RAW_REF_NULL, compile_register(state, state->value_count - 1U));
+		compile_result(state, start, 16U);
 		return;
 	}
 
@@ -2271,7 +2374,9 @@ compile_reference(
 		if (status != 0)
 			return;
 
+		start = state->word_count;
 		compile_two(state, VM_RAW_REF_IS_NULL, compile_register(state, state->value_count - 1U), source);
+		compile_result(state, start, 16U);
 		return;
 	}
 
@@ -2286,7 +2391,9 @@ compile_reference(
 	if (status != 0)
 		return;
 
+	start = state->word_count;
 	compile_two(state, VM_RAW_REF_FUNC, compile_register(state, state->value_count - 1U), index);
+	compile_result(state, start, 16U);
 }
 
 /*
@@ -2302,6 +2409,7 @@ compile_table(
 	uint32_t index;
 	uint32_t table;
 	uint32_t source;
+	uint32_t start;
 	int status;
 
 	code = state->instruction.info->code;
@@ -2338,8 +2446,10 @@ compile_table(
 		if (status != 0)
 			return;
 
+		start = state->word_count;
 		compile_three(state, VM_RAW_TABLE_GET, 0U,
 			      VM_RAW_WORD(registers[0], compile_register(state, state->value_count - 1U)), table);
+		compile_result(state, start + 1U, 16U);
 		return;
 	case WASM_OP_TABLE_SET:
 		status = compile_take(state, 2U, registers);
@@ -2353,7 +2463,9 @@ compile_table(
 		if (status != 0)
 			return;
 
+		start = state->word_count;
 		compile_two(state, VM_RAW_TABLE_SIZE, compile_register(state, state->value_count - 1U), table);
+		compile_result(state, start, 16U);
 		return;
 	case WASM_OP_TABLE_GROW:
 		/* The value, then the count; the host reads both before it writes the old size. */
