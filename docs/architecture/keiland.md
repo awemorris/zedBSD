@@ -374,8 +374,10 @@ on the screen is the gain of that speed. So it falls fastest where it is fast
 and ends short, as on macOS. The gain curve and the decay come from Apple's
 published scroll acceleration tables and published source; the rebound's
 values are those of Chromium's macOS overscroll. The position is a function of
-the time alone, so frames may come unevenly. A two-finger touch that does not
-move (an axis event of no distance) stops content that glides.
+the time alone, so frames may come unevenly. A move of no distance
+(`kl_scroller_axis` with 0, 0) presses the scroller too, so it stops content
+that glides. An inner scroller of a page that snaps to its rest is left where
+the fingers held it, without the momentum made up at the lift.
 
 Positions are logical pixels unless a program says how much of its positions
 one logical pixel is (`kl_scroller_set_scale`, `kl_scroll_set_scale`,
