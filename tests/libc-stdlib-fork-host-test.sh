@@ -53,6 +53,7 @@ add "$(extract '^static struct exit_handler_list quick_handlers =' 0 stdlib-extr
 add "$(grep -E '^static volatile uint32_t handler_lock;$' "$SRC/stdlib-extra.c")"
 add "$(grep -E '^static .*exit_handler_[a-z_]+[(].*[)];$' "$SRC/stdlib-extra.c")"
 add "$(awk '/^static void lock_handlers[(]void[)]$/,/^static void unlock_handlers[(]void[)]$/ { print } /^[{] __atomic_store_n\(&handler_lock/ { print }' "$SRC/stdlib-extra.c")"
+add "$(grep -E '^static volatile uintptr_t exit_owner;$' "$SRC/stdlib-extra.c")"
 add "$(extract '^atexit[(]$' 1 stdlib-extra.c)"
 add "$(extract '^__cxa_atexit[(]$' 1 stdlib-extra.c)"
 add "$(extract '^__cxa_finalize[(]$' 1 stdlib-extra.c)"

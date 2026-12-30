@@ -755,6 +755,13 @@ enum css_writing_mode {
 	CSS_WRITING_VERTICAL_RL
 };
 
+/* Whether pairs of glyphs are moved together or apart (font-kerning). */
+enum css_font_kerning {
+	CSS_FONT_KERNING_AUTO,
+	CSS_FONT_KERNING_NORMAL,
+	CSS_FONT_KERNING_NONE
+};
+
 /* How glyphs are oriented in a vertical writing mode. */
 enum css_text_orientation {
 	CSS_TEXT_ORIENTATION_MIXED,
@@ -1041,7 +1048,10 @@ enum css_list_style {
 	CSS_LIST_DECIMAL,
 	CSS_LIST_NONE,
 	CSS_LIST_DISCLOSURE_CLOSED,
-	CSS_LIST_DISCLOSURE_OPEN
+	CSS_LIST_DISCLOSURE_OPEN,
+	CSS_LIST_STRING,		/* The characters of list_style_text. */
+	/* The numbered ones but for decimal: CSS_LIST_NUMBERED and the place of the name in css_counter_style_names. */
+	CSS_LIST_NUMBERED
 };
 
 /* The values of background-repeat (the two axes together). */
@@ -1063,6 +1073,13 @@ enum css_repeat_axis {
 #define CSS_REPEAT_AXES(across, down)	(((across) << 2) | (down))
 #define CSS_REPEAT_AXES_X(code)		(((code) >> 2) & 3)
 #define CSS_REPEAT_AXES_Y(code)		((code) & 3)
+
+/* The box a layer of a background is placed in (background-origin); the padding box unless the style says so. */
+enum css_background_origin {
+	CSS_BACKGROUND_ORIGIN_PADDING,
+	CSS_BACKGROUND_ORIGIN_BORDER,
+	CSS_BACKGROUND_ORIGIN_CONTENT
+};
 
 /* The values of background-attachment that affect painting. */
 enum css_background_attachment {
@@ -1116,6 +1133,7 @@ enum css_background_list {
 	CSS_BG_LIST_IMAGE,
 	CSS_BG_LIST_REPEAT,
 	CSS_BG_LIST_CLIP,
+	CSS_BG_LIST_ORIGIN,
 	CSS_BG_LIST_ATTACHMENT,
 	CSS_BG_LIST_POSITION_X,
 	CSS_BG_LIST_POSITION_Y,
@@ -1691,8 +1709,24 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_SQUARE,
 	CSS_COUNTER_STYLE_DISCLOSURE_OPEN,
 	CSS_COUNTER_STYLE_DISCLOSURE_CLOSED,
-	CSS_COUNTER_STYLE_NONE
+	CSS_COUNTER_STYLE_NONE,
+	CSS_COUNTER_STYLE_CJK_DECIMAL,
+	CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC,
+	CSS_COUNTER_STYLE_JAPANESE_INFORMAL,
+	CSS_COUNTER_STYLE_HIRAGANA,
+	CSS_COUNTER_STYLE_HIRAGANA_IROHA,
+	CSS_COUNTER_STYLE_KATAKANA,
+	CSS_COUNTER_STYLE_KATAKANA_IROHA
 };
+
+/* The name of a counter style, as list-style-type and counter() write it. */
+struct css_counter_style_name {
+	const char *name;
+	int style;
+};
+
+/* The names (values.c), decimal the first; ended by a NULL name. */
+extern const struct css_counter_style_name css_counter_style_names[];
 
 /* The most candidates an image-set() keeps. */
 #define CSS_IMAGE_SET_OPTIONS	32
@@ -1802,6 +1836,7 @@ struct css_background_more {
 	int repeat[CSS_BACKGROUND_LAYERS];
 	int repeat_axes[CSS_BACKGROUND_LAYERS];
 	int clip[CSS_BACKGROUND_LAYERS];
+	int origin[CSS_BACKGROUND_LAYERS];
 	int attachment[CSS_BACKGROUND_LAYERS];
 	struct css_length position[2][CSS_BACKGROUND_LAYERS];
 	int size_keyword[CSS_BACKGROUND_LAYERS];
@@ -1820,6 +1855,7 @@ struct css_background_layer {
 	int repeat;
 	int repeat_axes;
 	int clip;
+	int origin;
 	int attachment;
 	struct css_length position[2];
 	int size_keyword;
@@ -2090,6 +2126,19 @@ enum css_color_slot {
 };
 
 /*
+ * A color written with currentcolor inside a color function, before it is worked out: the declaration's text, with its var()
+ * and light-dark() replaced, the property it is the value of (a shorthand's whole value) and the longhand of that value the
+ * color is.  Kept by the engine.
+ */
+struct css_color_formula {
+	const uint16_t *text;
+	size_t length;
+	int property;
+	int longhand;
+	int quirks;
+};
+
+/*
  * The color a property of a style was written in a space of its own (lab(), oklch(), color() and the like), kept for its
  * computed value; the style draws with its 8-bit color.  A style's nodes are a list, at most one for each property, shared
  * between the styles of the same list and never changed.
@@ -2104,6 +2153,12 @@ struct css_spaced_color {
 	unsigned none;
 	double c[3];
 	double alpha;
+	/*
+	 * What the color is worked out of again with an inheriting element's color (NULL: nothing), and the color it was worked
+	 * out with.  A color with a formula and no space of its own has a space of -1.
+	 */
+	const struct css_color_formula *formula;
+	uint32_t with;
 };
 
 /*
@@ -2376,6 +2431,8 @@ struct css_style {
 	int background_repeat_axes;
 	/* background-clip: 0 border-box, 1 padding-box, 2 content-box, 3 text (the glyphs of the box's text). */
 	int background_clip;
+	/* background-origin: enum css_background_origin. */
+	int background_origin;
 	int background_attachment;
 	struct css_length background_position[2];
 
@@ -2541,6 +2598,8 @@ struct css_style {
 	uint8_t font_variant_caps;
 	float font_stretch;
 	uint16_t font_non_shorthand;
+	/* font-kerning (css_font_kerning). */
+	uint8_t font_kerning;
 	/* Resolved computed values for font-feature-settings, font-variation-settings, and font-size-adjust (NULL for initial). */
 	struct vm_string *font_feature_settings;
 	struct vm_string *font_variation_settings;
@@ -2659,6 +2718,7 @@ struct css_style {
 	uint32_t text_decoration_color;
 	int text_decoration_current_color;
 	int list_style;
+	struct vm_string *list_style_text;	/* The string of CSS_LIST_STRING (an atom), else NULL. */
 	/*
 	 * list-style-image: the URL as written (an atom; NULL for none) with how
 	 * many image pixels make a CSS pixel (image-set()), or a gradient (in the
@@ -2925,6 +2985,8 @@ void css_prepared_destroy(struct css_prepared *prepared);
 
 /* The selector lists of scripts (parser.c, cascade.c). */
 int css_query_parse(struct vm_heap *heap, const uint16_t *units, size_t length, struct css_query **query);
+/* The same, of a document in quirks mode when quirks is nonzero: its class and id names are folded. */
+int css_query_parse_quirks(struct vm_heap *heap, const uint16_t *units, size_t length, int quirks, struct css_query **query);
 void css_query_destroy(struct css_query *query);
 /* The states of the user's doings (DOM_USER_*) a list asks (index.c). */
 unsigned css_query_user_states(const struct css_query *query);
@@ -3926,7 +3988,7 @@ unsigned css_touch_action_allowed(unsigned specified);
 void css_engine_query_begin(struct css_engine *engine);
 void css_engine_query_reuse(struct css_engine *engine);
 void css_engine_query_scope(struct css_engine *engine, struct dom_element *element);
-int css_engine_query_parse(struct css_engine *engine, const struct vm_string *text, uint32_t context_flags, const struct css_query **query, int *cached);
+int css_engine_query_parse(struct css_engine *engine, const struct vm_string *text, uint32_t context_flags, int quirks, const struct css_query **query, int *cached);
 unsigned css_engine_query_user_states(const struct css_query *query);
 int css_engine_query_matches(struct css_engine *engine, struct dom_element *element, const struct css_query *query);
 struct dom_node *css_engine_query_first(struct css_engine *engine, struct dom_node *root, const struct css_query *query);

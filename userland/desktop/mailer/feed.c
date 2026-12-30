@@ -8,8 +8,9 @@
 /*
  * The feed of the accounts the resident keeps (feed.h).
  *
- * One thread does all the reading.  Each round it hears the resident through
- * a control socket watcher, reads which accounts there are, reads the table
+ * One thread does all the reading and the saving.  Each round it first saves
+ * the changes the window asked, then hears the resident through a control
+ * socket watcher, reads which accounts there are, reads the table
  * of each account that changed (and, every few seconds, of the one shown, so
  * that a lost word of a change or a stored change of the window is not
  * missed), looks for the body asked for, and tells the resident which folder
@@ -17,8 +18,9 @@
  * newest of each kind and account, so that a window that is busy finds no
  * long queue.
  *
- * The thread never starts the resident and never writes an account's
- * directory.  An error of a file or a table never ends it.
+ * The thread never starts the resident and writes an account's directory only
+ * to leave a change in its incoming/.  An error of a file or a table never
+ * ends it.
  */
 
 #include "userland/desktop/mailer/feed.h"
@@ -57,6 +59,9 @@
 #define ML_FEED_BROKEN_MS	60000
 #endif
 
+/* In the queue of changes: the refused changes of an account are discarded. */
+#define FEED_DROP_REFUSED	100U
+
 /* The kind of accounts the feed watches, and the name it gives the resident. */
 #define FEED_KIND		"mail"
 #define FEED_NAME		"mailer"
@@ -76,6 +81,19 @@ struct feed_node {
 	struct ml_feed_news news;
 };
 
+/*
+ * A change the window asked, in the queue until it is saved: while it waits,
+ * no form of its account is given to the window.
+ */
+struct feed_change {
+	struct feed_change *next;
+	unsigned change;		/* ML_CHANGE_* or FEED_DROP_REFUSED */
+	char id[33];
+	char key[MB_KEY_ROOM];
+	char from[MB_STREAM_ROOM];	/* of a MOVE */
+	char to[MB_STREAM_ROOM];	/* of a MOVE */
+};
+
 /* What the window asked; under the lock. */
 struct feed_asked {
 	char show_id[33];
@@ -90,9 +108,9 @@ struct feed_asked {
 };
 
 /*
- * The feed.  lock guards asked and the queue of news (first, last); wake is
- * the pipe that ends the thread's wait.  Everything after them is the
- * thread's alone.
+ * The feed.  lock guards asked, the queue of news (first, last) and the queue
+ * of changes (first_change, last_change); wake is the pipe that ends the
+ * thread's wait.  Everything after them is the thread's alone.
  */
 struct ml_feed {
 	char *directory;
@@ -105,6 +123,8 @@ struct ml_feed {
 	struct feed_asked asked;
 	struct feed_node *first;
 	struct feed_node *last;
+	struct feed_change *first_change;
+	struct feed_change *last_change;
 
 	/* Whether the window is still to be woken for the news queued. */
 	int ready_due;
@@ -156,6 +176,13 @@ struct ml_feed {
 static void *feed_thread(void *argument);
 static void feed_round(struct ml_feed *feed, const struct feed_asked *asked);
 static void feed_wait(struct ml_feed *feed);
+static void feed_queue_change(struct ml_feed *feed, struct feed_change *change);
+static void feed_changes(struct ml_feed *feed);
+static int feed_save(struct ml_feed *feed, const struct feed_change *change);
+static void feed_discard(struct ml_feed *feed, const char *id);
+static void feed_failed(struct ml_feed *feed, const char *key, int error);
+static void feed_read_again(struct ml_feed *feed, const char *id);
+static int feed_waits(const struct ml_feed *feed, const char *id);
 static void feed_take_asked(struct ml_feed *feed, const struct feed_asked *asked);
 static void feed_body_asked(struct ml_feed *feed, const char *id, const char *key);
 static int feed_watch(struct ml_feed *feed);
@@ -358,6 +385,76 @@ ml_feed_sync(
 }
 
 /*
+ * Takes what the user did with the message key of the account id
+ * (ML_CHANGE_*): it is saved on the feed's thread, after those asked before,
+ * and the resident is told to take it in.  A MOVE names the streams of the
+ * folder the user saw the message in and of the one it goes to.  A change
+ * that cannot be saved comes back as FAILED news, and the account is given
+ * again as it is.  Returns EINVAL or ENOMEM; then nothing is asked.
+ */
+int
+ml_feed_change(
+	struct ml_feed *feed,
+	unsigned change,
+	const char *id,
+	const char *key,
+	const char *from,
+	const char *to)
+{
+	struct feed_change *made;
+
+	/* A change names its account and message, a move its folders too. */
+	if (feed == NULL || id == NULL || key == NULL)
+		return EINVAL;
+	if (change != ML_CHANGE_SEEN && change != ML_CHANGE_MOVE && change != ML_CHANGE_REMOVE)
+		return EINVAL;
+	if (change == ML_CHANGE_MOVE && (from == NULL || to == NULL))
+		return EINVAL;
+
+	/* A copy of what was asked. */
+	made = calloc(1U, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->change = change;
+	(void)snprintf(made->id, sizeof(made->id), "%s", id);
+	(void)snprintf(made->key, sizeof(made->key), "%s", key);
+	if (change == ML_CHANGE_MOVE) {
+		(void)snprintf(made->from, sizeof(made->from), "%s", from);
+		(void)snprintf(made->to, sizeof(made->to), "%s", to);
+	}
+
+	feed_queue_change(feed, made);
+
+	/* Succeeded: the thread saves it. */
+	return 0;
+}
+
+/*
+ * Asks the resident to discard the changes of the account id that the
+ * service refused, but the sends (they are the outbox's).  Without a running
+ * resident nothing is discarded.
+ */
+void
+ml_feed_drop_refused(
+	struct ml_feed *feed,
+	const char *id)
+{
+	struct feed_change *made;
+
+	if (feed == NULL || id == NULL)
+		return;
+
+	/* Queued like a change; without memory the user asks again. */
+	made = calloc(1U, sizeof(*made));
+	if (made == NULL)
+		return;
+	made->change = FEED_DROP_REFUSED;
+	(void)snprintf(made->id, sizeof(made->id), "%s", id);
+
+	feed_queue_change(feed, made);
+}
+
+/*
  * Takes the oldest news waiting into *news; 0 when there is none.  What it
  * carries is the caller's (feed.h).
  */
@@ -393,8 +490,8 @@ ml_feed_take(
 }
 
 /*
- * Ends the thread and frees the feed and every news not taken.  After it the
- * ready function is not called.
+ * Ends the thread and frees the feed and every news not taken, after every
+ * change asked is saved.  After it the ready function is not called.
  */
 void
 ml_feed_close(
@@ -454,8 +551,11 @@ feed_thread(
 
 		(void)pthread_mutex_unlock(&feed->lock);
 
-		if (asked.closing)
+		/* Nothing asked is left behind: the changes are saved before the end. */
+		if (asked.closing) {
+			feed_changes(feed);
 			break;
+		}
 		feed_round(feed, &asked);
 		feed_wait(feed);
 	}
@@ -473,6 +573,8 @@ feed_round(
 	int relist;
 	int due;
 
+	/* What the user did comes first: no table is read before it is saved. */
+	feed_changes(feed);
 	now = feed_clock();
 
 	/* The recheck's turn. */
@@ -540,6 +642,311 @@ feed_wait(
 		if (got <= 0)
 			break;
 	}
+}
+
+/*
+ * Puts a change at the end of the queue and takes away the forms of its
+ * account not yet given to the window, which were made before it.
+ */
+static void
+feed_queue_change(
+	struct ml_feed *feed,
+	struct feed_change *change)
+{
+	struct feed_node *dropped;
+	struct feed_node *node;
+	struct feed_node **link;
+	struct feed_node *last;
+	int differs;
+
+	dropped = NULL;
+
+	/* At the end of the changes, and the older forms of its account out of the news. */
+	(void)pthread_mutex_lock(&feed->lock);
+
+	if (feed->first_change == NULL)
+		feed->first_change = change;
+	else
+		feed->last_change->next = change;
+	feed->last_change = change;
+
+	last = NULL;
+	link = &feed->first;
+	while (*link != NULL) {
+		node = *link;
+		differs = 1;
+		if (node->news.kind == ML_FEED_SHOWN)
+			differs = strcmp(node->news.shown->id, change->id);
+		if (differs != 0) {
+			last = node;
+			link = &node->next;
+			continue;
+		}
+		*link = node->next;
+		node->next = dropped;
+		dropped = node;
+	}
+	feed->last = last;
+
+	(void)pthread_mutex_unlock(&feed->lock);
+
+	/* Freed after the lock. */
+	while (dropped != NULL) {
+		node = dropped;
+		dropped = node->next;
+		feed_release(&node->news);
+		free(node);
+	}
+
+	feed_wake(feed);
+}
+
+/*
+ * Saves every change that waits, in the order asked, then tells the resident
+ * once for each account to take them in.  A change stays in the queue until
+ * it is saved, so that no form of its account made before it is given.
+ */
+static void
+feed_changes(
+	struct ml_feed *feed)
+{
+	char told[ML_ONLINE_MAX][33];
+	struct feed_change *change;
+	size_t told_count;
+	size_t at;
+	char *json;
+	int differs;
+	int saved;
+	int error;
+
+	told_count = 0U;
+	for (;;) {
+		/* The oldest that waits. */
+		(void)pthread_mutex_lock(&feed->lock);
+
+		change = feed->first_change;
+
+		(void)pthread_mutex_unlock(&feed->lock);
+
+		if (change == NULL)
+			break;
+
+		/* Saved, or the refused ones discarded. */
+		saved = 0;
+		if (change->change == FEED_DROP_REFUSED) {
+			feed_discard(feed, change->id);
+		} else {
+			error = feed_save(feed, change);
+			if (error == 0)
+				saved = 1;
+			else
+				feed_failed(feed, change->key, error);
+		}
+
+		/* The resident is told of each account once. */
+		for (at = 0U; at < told_count; at++) {
+			differs = strcmp(told[at], change->id);
+			if (differs == 0)
+				break;
+		}
+		if (saved && at == told_count && told_count < ML_ONLINE_MAX) {
+			memcpy(told[told_count], change->id, sizeof(told[told_count]));
+			told_count++;
+		}
+
+		/* Its account is read from the start: what the window holds may differ from the disk. */
+		feed_read_again(feed, change->id);
+
+		/* Out of the queue. */
+		(void)pthread_mutex_lock(&feed->lock);
+
+		feed->first_change = change->next;
+		if (feed->first_change == NULL)
+			feed->last_change = NULL;
+
+		(void)pthread_mutex_unlock(&feed->lock);
+
+		free(change);
+	}
+
+	/* A resident that is away takes them in when it next runs. */
+	for (at = 0U; at < told_count && feed->watch != NULL; at++) {
+		error = feed_json_pair("account", told[at], NULL, NULL, &json);
+		if (error != 0)
+			continue;
+		(void)ol_watch_send(feed->watch, 0U, OL_OP_TAKE, json, NULL);
+		free(json);
+	}
+}
+
+/* Writes one change into its account's incoming/. */
+static int
+feed_save(
+	struct ml_feed *feed,
+	const struct feed_change *change)
+{
+	struct ol_change made;
+	char directory[PATH_MAX];
+	char uuid[37];
+	int written;
+	int error;
+
+	/* The change of the queue. */
+	switch (change->change) {
+	case ML_CHANGE_SEEN:
+		error = mb_change_read(change->key, 1, &made);
+		break;
+	case ML_CHANGE_MOVE:
+		error = mb_change_move(change->key, change->from, change->to, &made);
+		break;
+	case ML_CHANGE_REMOVE:
+		error = mb_change_remove(change->key, &made);
+		break;
+	default:
+		error = EINVAL;
+		break;
+	}
+	if (error != 0)
+		return error;
+
+	/* The account's directory; one removed has none. */
+	written = snprintf(directory, sizeof(directory), "%s/%s", feed->directory, change->id);
+	if (written < 0 || (size_t)written >= sizeof(directory)) {
+		ol_change_clear(&made);
+		return ENAMETOOLONG;
+	}
+
+	/* On the disk before this returns. */
+	uuid[0] = '\0';
+	error = ol_incoming_put(directory, &made, -1, uuid);
+	ol_change_clear(&made);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the change waits for the resident. */
+	return 0;
+}
+
+/*
+ * Asks the resident to discard each refused change of an account but the
+ * sends.  Its answers are not waited for; the table's change tells.
+ */
+static void
+feed_discard(
+	struct ml_feed *feed,
+	const char *id)
+{
+	const struct ol_change *change;
+	struct ol_pending pending;
+	struct mj_value *root;
+	struct ol_db *db;
+	char directory[PATH_MAX];
+	char table[PATH_MAX + 16];
+	char *json;
+	unsigned damaged;
+	size_t length;
+	size_t at;
+	int written;
+	int error;
+
+	if (feed->watch == NULL)
+		return;
+
+	/* The account's table and the changes that wait. */
+	written = snprintf(directory, sizeof(directory), "%s/%s", feed->directory, id);
+	if (written < 0 || (size_t)written >= sizeof(directory))
+		return;
+	(void)snprintf(table, sizeof(table), "%s/data.db", directory);
+	damaged = 0U;
+	error = ol_db_open(table, 0U, &db, &damaged);
+	if (error != 0)
+		return;
+	error = ol_pending_read(db, directory, &pending);
+	if (error != 0) {
+		ol_db_close(db);
+		return;
+	}
+
+	/* Each refused one, by its number. */
+	for (at = 0U; at < pending.count; at++) {
+		change = &pending.changes[at];
+		if (change->state != OL_CHANGE_BLOCKED || change->op == MB_OP_SEND)
+			continue;
+		root = mj_new(MJ_OBJECT);
+		if (root == NULL)
+			break;
+		error = ol_json_set_text(root, "account", id);
+		if (error == 0)
+			error = ol_json_set_integer(root, "seq", (int64_t)change->seq);
+		json = NULL;
+		if (error == 0)
+			error = ol_json_write(root, &json, &length);
+		mj_free(root);
+		if (error != 0)
+			break;
+		(void)ol_watch_send(feed->watch, 0U, OL_OP_DISCARD, json, NULL);
+		free(json);
+	}
+
+	ol_pending_clear(&pending);
+	ol_db_close(db);
+}
+
+/* Tells the window that a change could not be saved. */
+static void
+feed_failed(
+	struct ml_feed *feed,
+	const char *key,
+	int error)
+{
+	struct ml_feed_news news;
+
+	memset(&news, 0, sizeof(news));
+	news.kind = ML_FEED_FAILED;
+	news.error = error;
+	(void)snprintf(news.key, sizeof(news.key), "%s", key);
+	feed_push(feed, &news);
+}
+
+/*
+ * Closes an account's reader, so that its next reading gives its form again
+ * even when nothing on the disk changed.
+ */
+static void
+feed_read_again(
+	struct ml_feed *feed,
+	const char *id)
+{
+	struct feed_account *account;
+
+	account = feed_find(feed, id);
+	if (account == NULL)
+		return;
+
+	/* Opened again by the round's reading. */
+	mr_reader_close(account->reader);
+	account->reader = NULL;
+	account->changed = 1;
+	account->retry_at = 0;
+}
+
+/* Whether a change of the account id waits to be saved; under the lock. */
+static int
+feed_waits(
+	const struct ml_feed *feed,
+	const char *id)
+{
+	const struct feed_change *change;
+	int differs;
+
+	/* Each change waiting. */
+	for (change = feed->first_change; change != NULL; change = change->next) {
+		differs = strcmp(change->id, id);
+		if (differs == 0)
+			return 1;
+	}
+
+	return 0;
 }
 
 /* Takes in what the window asked since the last round. */
@@ -1227,6 +1634,7 @@ feed_push(
 	struct feed_node **link;
 	struct feed_node *last;
 	int replaces;
+	int waits;
 	int empty;
 
 	node = calloc(1U, sizeof(*node));
@@ -1237,6 +1645,17 @@ feed_push(
 	node->news = *news;
 
 	(void)pthread_mutex_lock(&feed->lock);
+
+	/* A form made before a change that still waits would show what the user took away. */
+	waits = 0;
+	if (news->kind == ML_FEED_SHOWN)
+		waits = feed_waits(feed, news->shown->id);
+	if (waits) {
+		(void)pthread_mutex_unlock(&feed->lock);
+		feed_release(&node->news);
+		free(node);
+		return;
+	}
 
 	/* The window is woken only when it had nothing to take. */
 	empty = feed->first == NULL;

@@ -249,6 +249,7 @@ static void main_opened(void);
 static void main_recent_refresh(void);
 static void main_recent_follow(void);
 static void main_replace_panel(uint64_t now_us, const struct kl_style *style, const struct kl_rect *area);
+static void main_float_panel(const struct kl_style *style, const struct kl_rect *panel);
 static void main_find_panel(uint64_t now_us, const struct kl_style *style, const struct kl_rect *area);
 static void main_panel_find_text(char *text, size_t size);
 static void main_host(struct te_app *app);
@@ -1147,6 +1148,20 @@ main_recent_refresh(void)
 	te_menu_recent(&main_menu, &main_app);
 }
 
+/* Draws the ground of a panel over the text: solid, as the text under it would show through a glass one. */
+static void
+main_float_panel(
+	const struct kl_style *style,
+	const struct kl_rect *panel)
+{
+	struct kl_style solid;
+
+	/* The window's look without its glass. */
+	solid = *style;
+	solid.glass = 0;
+	kl_panel(&solid, panel, 0);
+}
+
 /*
  * Draws Edit > Replace's panel over the card and carries out what was done
  * with it (ws128-p003): the text to find and its replacement, Replace (or
@@ -1205,7 +1220,7 @@ main_replace_panel(
 
 	/* The frame of input of its own: the panel, the two fields and the buttons. */
 	kl_ui_begin(main_panel_input, now_us);
-	kl_panel(style, &panel, 0);
+	main_float_panel(style, &panel);
 	top = kl_card(style, &panel, "Replace", "The next place found is selected; Replace All can be undone at once.");
 	rect.x = panel.x + 20;
 	rect.width = panel.width - 40;
@@ -1314,7 +1329,7 @@ main_find_panel(
 
 	/* The frame of input of its own: the panel, the field and the buttons. */
 	kl_ui_begin(main_panel_input, now_us);
-	kl_panel(style, &panel, 0);
+	main_float_panel(style, &panel);
 	top = kl_card(style, &panel, "Find", "The place found is selected as you type; Next and Previous go on.");
 	rect.x = panel.x + 20;
 	rect.width = panel.width - 40;

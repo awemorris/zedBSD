@@ -162,6 +162,26 @@ sent:
 | move from A to B | move from B to C | one move from A to C, also when C is A |
 | anything else, or an earlier one that may have been sent | | not joined |
 
+## What the window changes
+
+The window stores a change of a message of an account the resident keeps as a
+file in the account's `incoming/` (`ol_incoming_put`, written to the disk),
+and asks the resident to take it.  A table that says `MB_CAN_MOVE` offers the
+changes below; without it the window changes nothing of the account.
+
+| What the user does | Change | Also needs |
+| --- | --- | --- |
+| opens an unread message | read | |
+| Archive | move to the folder with the archive role | such a folder, and the message not in it |
+| Delete, outside the trash | move to the trash | a trash folder |
+| Delete, in the trash, after a question | remove | `MB_CAN_REMOVE` |
+
+The window shows the change at once; the next form of the account, read from
+the table with the waiting changes laid over it, confirms it.  A change that
+cannot be stored is told, and the account is read and shown again as it is.
+The changes the service refused are counted on the status line; pressing it
+asks the resident to discard them (a refused message to send is left).
+
 ## A round
 
 `mailsync` keeps each account in rounds.  A round takes what changed since

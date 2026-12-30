@@ -232,6 +232,9 @@ te_edit_key(
 		edit_newline(app);
 		return 1;
 	case TE_KEY_TAB:
+		/* With Control, Alt or Super it is a command of the desktop's or the window's, not text. */
+		if ((event->modifiers & (KL_MOD_CTRL | KL_MOD_ALT | KL_MOD_SUPER)) != 0U)
+			return 0;
 		edit_indent(app, (event->modifiers & TE_MOD_SHIFT) != 0U);
 		return 1;
 	case TE_KEY_INSERT:

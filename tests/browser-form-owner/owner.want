@@ -1,0 +1,27 @@
+TT table: a,s,b,go,o,fs,other | 7
+TT owners: a:f1 s:f1 b:f1 go:f1 pic:- o:f1 fs:f1
+TT form's names: a,s,pic,b
+TT closed early: in,late | late f2 | out null
+TT attribute: in3 | f1
+TT template:  | null | null
+TT entries: i5=v&j5=on | i5=v&j5=on&b5=z
+TT reset: v true
+TT validity: false true
+TT click: b5
+TT click, invalid: null
+TT reset button: v
+TT removed: null j5,b5,
+TT put back: null j5,b5,
+TT moved: null
+TT form set: f3
+TT form unset: null
+TT row moved: null
+TT clone: null
+TT whole table out: f1 a,s,b,go,o,fs
+TT whole table in: f1
+TT innerHTML: null 0
+TT innerHTML in: null
+TT innerHTML in the document: null 0
+TT written: y
+TT parts of w: true true 0
+TT done: 1

@@ -89,6 +89,7 @@ ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE
 	-DOL_DAEMON_TIME_DIV=120LL \
 	"$SYNC/main.c" "$SYNC/round.c" "$SYNC/calendars.c" "$SYNC/graph.c" "$SYNC/graph-read.c" \
 	"$SYNC/graph-event.c" "$SYNC/graph-rule.c" "$SYNC/notes.c" \
+	"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/queue.c" "$CORE/change.c" "$CORE/compare.c" "$CORE/join.c" \
 	"$ROOT/tests/calendarsync-services.c" \
 	"$ROOT/userland/desktop/calendar/choices.c" \
 	$CALENDAR_CORE $ONLINE_CORE \

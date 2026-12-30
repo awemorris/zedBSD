@@ -188,6 +188,10 @@ static void view_open(struct ml_view *view, long index);
 static void view_reply(struct ml_view *view, unsigned action);
 static void view_setup(struct ml_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_request(struct ml_view *view, unsigned action, long message);
+static void view_answered(struct ml_view *view, unsigned action);
+static void view_take_away(struct ml_view *view, unsigned action, uint64_t now_us);
+static int view_offers(const struct ml_view *view, unsigned action);
+static int view_has_role(const struct ml_shown *account, unsigned role);
 static const char *view_action_name(unsigned action);
 static int view_newer(const struct ml_message *messages, size_t a, size_t b);
 static int view_no_account(const struct ml_view *view);
@@ -415,6 +419,13 @@ ml_view_action(
 		/* The message shown, for the window to move; nothing is shown after it. */
 		if (view->selected < 0 || view->composing)
 			break;
+
+		/* One of the resident's: as far as its account and folder let it. */
+		if (view->online[0] != '\0') {
+			view_take_away(view, action, now_us);
+			break;
+		}
+
 		view_request(view, action, view->selected);
 		ml_log("REQUEST action=%s message=%ld", view_action_name(action), view->selected);
 		view->selected = -1;
@@ -1249,6 +1260,7 @@ view_reader(
 	double next_y;
 	int can_send;
 	int can_change;
+	int offered;
 	int there;
 	int code;
 	int clicked;
@@ -1300,6 +1312,14 @@ view_reader(
 	/* Archive and Delete, as icons, when the account's messages may be changed. */
 	can_change = view_allowed(view, ML_ALLOW_CHANGE);
 	for (i = 0; can_change && i < 2; i++) {
+		/* One the account or the folder shown does not offer is not there. */
+		action = ML_ACTION_DELETE;
+		if (i == 0)
+			action = ML_ACTION_ARCHIVE;
+		offered = view_offers(view, action);
+		if (!offered)
+			continue;
+
 		/* One of them. */
 		button.width = 36;
 		button.height = 32;
@@ -1309,11 +1329,8 @@ view_reader(
 
 		/* Archive (the first) or Delete, clicked; its icon, on a soft ground under the pointer. */
 		icon = KL_ICON_TRASH;
-		action = ML_ACTION_DELETE;
-		if (i == 0) {
+		if (i == 0)
 			icon = KL_ICON_FOLDER_LINE;
-			action = ML_ACTION_ARCHIVE;
-		}
 
 		/* Carried out when clicked. */
 		if ((hit & KL_HIT_CLICKED) != 0U)
@@ -1958,14 +1975,173 @@ view_request(
 	unsigned action,
 	long message)
 {
+	struct ml_request *request;
+	struct ml_message *about;
+
 	/* No room. */
 	if (view->request_count == ML_REQUESTS_MAX)
 		return;
 
 	/* At the end. */
-	view->requests[view->request_count].action = action;
-	view->requests[view->request_count].message = message;
+	request = &view->requests[view->request_count];
+	memset(request, 0, sizeof(*request));
+	request->action = action;
+	request->message = message;
 	view->request_count++;
+
+	/* One about the resident's side: named now, while the index still tells the message. */
+	if (view->online[0] == '\0')
+		return;
+	(void)snprintf(request->online, sizeof(request->online), "%s", view->online);
+	(void)snprintf(request->stream, sizeof(request->stream), "%s", view->stream);
+	if (action != ML_ACTION_SEEN && action != ML_ACTION_ARCHIVE && action != ML_ACTION_DELETE && action != ML_ACTION_BODY)
+		return;
+	about = ml_store_at(message);
+	if (about != NULL && about->key != NULL)
+		(void)snprintf(request->key, sizeof(request->key), "%s", about->key);
+}
+
+/* Queues the answer of a question about the resident's side, with what it was asked about. */
+static void
+view_answered(
+	struct ml_view *view,
+	unsigned action)
+{
+	struct ml_request *request;
+
+	/* No room: the user asks again. */
+	if (view->request_count == ML_REQUESTS_MAX)
+		return;
+
+	/* At the end. */
+	request = &view->requests[view->request_count];
+	memset(request, 0, sizeof(*request));
+	request->action = action;
+	request->message = -1;
+	(void)snprintf(request->online, sizeof(request->online), "%s", view->question_online);
+	(void)snprintf(request->stream, sizeof(request->stream), "%s", view->question_stream);
+	(void)snprintf(request->key, sizeof(request->key), "%s", view->question_key);
+	view->request_count++;
+}
+
+/*
+ * Carries out Archive or Delete on the message chosen of the resident: where
+ * the account has no such folder a notice says so, and in the trash Delete
+ * first asks.
+ */
+static void
+view_take_away(
+	struct ml_view *view,
+	unsigned action,
+	uint64_t now_us)
+{
+	const struct ml_shown *account;
+	const struct ml_place *place;
+	struct ml_message *message;
+	unsigned role;
+	int has;
+
+	/* The account, its folder shown, and the message. */
+	account = view_account(view);
+	message = ml_store_at(view->selected);
+	if (account == NULL || message == NULL || message->key == NULL)
+		return;
+	place = view_place_of(account, view->stream);
+	role = MB_ROLE_NONE;
+	if (place != NULL)
+		role = place->role;
+
+	/* In the trash, Delete is for good: asked first, where the service can. */
+	if (action == ML_ACTION_DELETE && role == MB_ROLE_TRASH) {
+		if ((account->can & MB_CAN_REMOVE) == 0U) {
+			ml_view_notice(view, "This account cannot delete messages for good.", now_us);
+			return;
+		}
+		ml_view_ask(view, ML_QUESTION_REMOVE_MESSAGE, "Delete this message for good?", "It cannot be brought back.");
+		(void)snprintf(view->question_key, sizeof(view->question_key), "%s", message->key);
+		return;
+	}
+
+	/* A message of the Archive is archived already. */
+	if (action == ML_ACTION_ARCHIVE && role == MB_ROLE_ARCHIVE)
+		return;
+
+	/* The folder it goes to must be there. */
+	has = view_has_role(account, MB_ROLE_TRASH);
+	if (action == ML_ACTION_ARCHIVE)
+		has = view_has_role(account, MB_ROLE_ARCHIVE);
+	if (!has) {
+		if (action == ML_ACTION_ARCHIVE)
+			ml_view_notice(view, "This account has no Archive folder.", now_us);
+		else
+			ml_view_notice(view, "This account has no Trash folder.", now_us);
+		return;
+	}
+
+	/* Queued for the window; nothing is shown after it. */
+	view_request(view, action, view->selected);
+	ml_log("REQUEST action=%s message=%ld", view_action_name(action), view->selected);
+	view->selected = -1;
+	view->opened = 0;
+}
+
+/* Tells whether the message shown can be archived or deleted (the tool is drawn then). */
+static int
+view_offers(
+	const struct ml_view *view,
+	unsigned action)
+{
+	const struct ml_shown *account;
+	const struct ml_place *place;
+	unsigned role;
+	int has;
+
+	/* By hand every folder offers both. */
+	if (view->online[0] == '\0')
+		return 1;
+
+	/* The account and its folder shown. */
+	account = view_account(view);
+	if (account == NULL)
+		return 0;
+	place = view_place_of(account, view->stream);
+	role = MB_ROLE_NONE;
+	if (place != NULL)
+		role = place->role;
+
+	/* Archive: with an Archive folder, outside it. */
+	if (action == ML_ACTION_ARCHIVE) {
+		if (role == MB_ROLE_ARCHIVE)
+			return 0;
+		has = view_has_role(account, MB_ROLE_ARCHIVE);
+		return has;
+	}
+
+	/* Delete: for good in the trash where the service can, else with a Trash folder. */
+	if (role == MB_ROLE_TRASH) {
+		if ((account->can & MB_CAN_REMOVE) != 0U)
+			return 1;
+		return 0;
+	}
+	has = view_has_role(account, MB_ROLE_TRASH);
+	return has;
+}
+
+/* Tells whether an account has a folder that plays a part. */
+static int
+view_has_role(
+	const struct ml_shown *account,
+	unsigned role)
+{
+	size_t index;
+
+	/* Each folder. */
+	for (index = 0; index < account->place_count; index++) {
+		if (account->places[index].role == role)
+			return 1;
+	}
+
+	return 0;
 }
 
 /* Names a move's action for the log. */
@@ -2122,6 +2298,11 @@ ml_view_ask(
 	view->question = question;
 	(void)snprintf(view->question_title, sizeof(view->question_title), "%s", title);
 	(void)snprintf(view->question_body, sizeof(view->question_body), "%s", body);
+
+	/* And the side it was asked on; a message's key is the caller's. */
+	(void)snprintf(view->question_online, sizeof(view->question_online), "%s", view->online);
+	(void)snprintf(view->question_stream, sizeof(view->question_stream), "%s", view->stream);
+	view->question_key[0] = '\0';
 	ml_log("QUESTION kind=%u", question);
 }
 
@@ -2129,7 +2310,8 @@ ml_view_ask(
  * Draws the question asked over a window of a size, between the caller's
  * kl_ui_begin and kl_ui_end of the question's own input, and takes its
  * answer: the window gets it as a request (ML_ACTION_TRUST, or
- * ML_ACTION_REMOVE_ACCOUNT when the removal is confirmed).
+ * ML_ACTION_REMOVE_ACCOUNT, _REMOVE_MESSAGE or _DROP_REFUSED when it is
+ * confirmed).
  */
 void
 ml_view_question(
@@ -2142,7 +2324,13 @@ ml_view_question(
 {
 	static const char *const trust_labels[] = { "Trust", "Cancel" };
 	static const char *const remove_labels[] = { "Remove", "Cancel" };
+	static const char *const delete_labels[] = { "Delete", "Cancel" };
+	static const char *const refused_labels[] = { "OK" };
 	const char *const *labels;
+	const struct ml_message *messages;
+	size_t count;
+	int label_count;
+	int differs;
 	struct kl_rect area;
 	unsigned question;
 	long trusted;
@@ -2156,15 +2344,22 @@ ml_view_question(
 
 	/* Its buttons. */
 	labels = trust_labels;
+	label_count = 2;
 	if (view->question == ML_QUESTION_REMOVE)
 		labels = remove_labels;
+	if (view->question == ML_QUESTION_REMOVE_MESSAGE)
+		labels = delete_labels;
+	if (view->question == ML_QUESTION_REFUSED) {
+		labels = refused_labels;
+		label_count = 1;
+	}
 
 	/* Over the whole window. */
 	area.x = 0;
 	area.y = 0;
 	area.width = width;
 	area.height = height;
-	answer = kl_dialog(ui, style, ML_ID_DIALOG, &area, view->question_title, view->question_body, labels, 2);
+	answer = kl_dialog(ui, style, ML_ID_DIALOG, &area, view->question_title, view->question_body, labels, label_count);
 	if (answer < 0)
 		return;
 
@@ -2185,6 +2380,23 @@ ml_view_question(
 	/* An account: removed when the user said so. */
 	if (question == ML_QUESTION_REMOVE && answer == 0)
 		view_request(view, ML_ACTION_REMOVE_ACCOUNT, view->editing);
+
+	/* The refused changes: seen, and discarded. */
+	if (question == ML_QUESTION_REFUSED && answer == 0)
+		view_answered(view, ML_ACTION_DROP_REFUSED);
+
+	/* A message deleted for good: that one, wherever the list has it now. */
+	if (question != ML_QUESTION_REMOVE_MESSAGE || answer != 0)
+		return;
+	view_answered(view, ML_ACTION_REMOVE_MESSAGE);
+	messages = ml_messages(&count);
+	if (view->selected < 0 || (size_t)view->selected >= count || messages[view->selected].key == NULL)
+		return;
+	differs = strcmp(messages[view->selected].key, view->question_key);
+	if (differs == 0) {
+		view->selected = -1;
+		view->opened = 0;
+	}
 }
 
 /*

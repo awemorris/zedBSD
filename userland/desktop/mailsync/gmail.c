@@ -863,6 +863,7 @@ table_update(
 	struct ol_batch *batch;
 	size_t at;
 	unsigned can;
+	unsigned wanted;
 	int error;
 
 	/* The folders; their texts stay the list's, and each is known by its stream. */
@@ -884,6 +885,11 @@ table_update(
 	if (error == 0)
 		error = mb_folders_put(line->db, batch, folders, list->count);
 
+	/* While mail cannot be marked read or moved here, moving is not offered to the window. */
+	wanted = GM_CAN;
+	if (gm_table.read == NULL || gm_table.move == NULL)
+		wanted &= ~MB_CAN_MOVE;
+
 	/* What can be done is written when the table tells something else. */
 	can = 0U;
 	if (error == 0) {
@@ -893,8 +899,8 @@ table_update(
 			error = 0;
 		}
 	}
-	if (error == 0 && can != GM_CAN)
-		error = mb_can_put(batch, GM_CAN);
+	if (error == 0 && can != wanted)
+		error = mb_can_put(batch, wanted);
 	if (error == 0)
 		error = ol_db_commit(line->db, batch);
 

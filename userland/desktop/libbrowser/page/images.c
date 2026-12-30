@@ -7268,7 +7268,7 @@ page_images_lazy_check(
 	page_publish_waiting(page);
 }
 
-/* Finds the table's image an <img> element shows, or NULL. */
+/* Finds the table's image an <img>, or an <image> of an svg, shows, or NULL. */
 static struct page_image *
 images_of_element(
 	struct page *page,
@@ -7277,24 +7277,31 @@ images_of_element(
 	struct wb_buffer location;
 	struct page_image *image;
 	float density;
+	int mode;
 	int found;
 	int error;
 
 	/* The source's location, and what the table has for it. */
 	wb_buffer_init(&location);
-	error = images_select(page, element, NULL, NULL, &location, &density, &found, NULL);
+	if (element->ns == DOM_NS_SVG) {
+		mode = page_cors_mode(element);
+		error = images_svg_location(page, element, &location, &found);
+	} else {
+		mode = images_mode(element);
+		error = images_select(page, element, NULL, NULL, &location, &density, &found, NULL);
+	}
 	if (error != 0 || !found) {
 		wb_buffer_release(&location);
 		return NULL;
 	}
-	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), images_kept_governed(page, element, wb_buffer_string(&location)));
+	image = images_find(page, wb_buffer_string(&location), mode, images_element_origin(page, element), images_kept_governed(page, element, wb_buffer_string(&location)));
 	wb_buffer_release(&location);
 	return image;
 }
 
 /*
- * Gives a canvas the picture of an <img> to draw (bind_host.element_bitmap;
- * its context is the page), starting the load of its source when it has
+ * Gives a canvas the picture of an <img>, or of an <image> of an svg, to draw
+ * (bind_host.element_bitmap; its context is the page), starting the load of its source when it has
  * not started.  NULL when the image is not loaded yet or has no source;
  * *flags says when it failed to load (BIND_PICTURE_BROKEN) and when it is
  * of another origin (BIND_PICTURE_TAINTED).
@@ -7316,8 +7323,8 @@ page_element_bitmap(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
 		return page_media_picture(page, element, flags);
 
-	/* Only an <img> of a document the page shows has a picture here. */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+	/* Only an <img> or an <image> of a document the page shows has a picture here. */
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG) && !dom_element_is(&element->node, DOM_NS_SVG, DOM_TAG_IMAGE))
 		return NULL;
 	error = page_image_host(page, element, 0, &state);
 	if (error != 0)

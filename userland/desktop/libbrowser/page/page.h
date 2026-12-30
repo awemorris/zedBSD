@@ -2063,8 +2063,8 @@ int page_load_html(struct page *page, const unsigned char *bytes, size_t length)
  */
 int page_load_pdf(struct page *page, struct wb_buffer *body, const char *location);
 /*
- * Whether a PDF is shown in the viewer here: the build lets it in
- * (WB_PDF_ENTRY) and a helper can be started.  Found out once.
+ * Whether a PDF is shown in the viewer here: a helper can be started.  Found
+ * out once.
  */
 int page_pdf_available(void);
 
@@ -3227,6 +3227,7 @@ void page_press_mark_free(struct page *page, struct page_press_mark *mark);
 /* What the clipboard does in a text control (form.c). */
 int page_control_selection(struct dom_element *element, struct wb_units *units, int *kept);
 int page_control_select_all(struct page *page, struct dom_element *element);
+int page_list_select_all(struct page *page, int *handled);
 int page_control_cut(struct page *page, struct dom_element *element, int script);
 int page_control_delete(struct page *page, struct dom_element *element, int forward, int *done);
 int page_control_insert_text(struct page *page, struct dom_element *element, const struct wb_units *text, int *done);

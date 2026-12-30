@@ -102,6 +102,12 @@ enum canvas_direction {
 	CANVAS_DIRECTION_INHERIT
 };
 
+enum canvas_font_kerning {
+	CANVAS_FONT_KERNING_AUTO,
+	CANVAS_FONT_KERNING_NORMAL,
+	CANVAS_FONT_KERNING_NONE
+};
+
 enum canvas_text_rendering {
 	CANVAS_TEXT_RENDERING_AUTO,
 	CANVAS_TEXT_RENDERING_OPTIMIZE_SPEED,
@@ -284,6 +290,7 @@ struct canvas_state {
 	int baseline;
 	int direction;
 	int text_rendering;
+	int font_kerning;
 	/* imageSmoothingEnabled, and imageSmoothingQuality (0 low, 1 medium, 2 high). */
 	int smoothing;
 	int smoothing_quality;

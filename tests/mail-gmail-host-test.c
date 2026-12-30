@@ -638,6 +638,7 @@ test_example(void)
 	struct mail_env env;
 	struct mb_folder *folders;
 	unsigned can;
+	unsigned wanted;
 	size_t count;
 	int error;
 
@@ -656,7 +657,10 @@ test_example(void)
 	can = 0U;
 	error = mb_can_read(env.db, &can);
 	CHECK(error == 0);
-	CHECK(can == (MB_CAN_MOVE | MB_CAN_SEARCH));
+	wanted = MB_CAN_SEARCH;
+	if (env.remote->read != NULL && env.remote->move != NULL)
+		wanted |= MB_CAN_MOVE;
+	CHECK(can == wanted);
 	env_close(&env);
 }
 

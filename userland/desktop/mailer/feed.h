@@ -12,8 +12,15 @@
  * opened and tells it which folder is in front.
  *
  * The window only asks and takes: nothing it calls here reads a table or
- * waits for the resident.  The window is woken by the ready function, which
- * is called on the feed's thread and only posts to the window.
+ * waits for the resident or the disk.  The window is woken by the ready
+ * function, which is called on the feed's thread and only posts to the
+ * window.
+ *
+ * What the user does with a message (ml_feed_change) is saved by the feed's
+ * thread as a change waiting in the account's directory, in the order it was
+ * asked; the resident sends it.  No form of an account is given while a
+ * change of it is still to be saved, so that what the user took away never
+ * shows again in between.
  */
 
 #ifndef MAILER_FEED_H
@@ -30,6 +37,12 @@
 #define ML_FEED_LIST		2U	/* which accounts there are, in order: ml_online_keep */
 #define ML_FEED_BODY		3U	/* the body last asked for */
 #define ML_FEED_STATUS		4U	/* what the resident says of its work */
+#define ML_FEED_FAILED		5U	/* a change could not be saved: news.error, news.key */
+
+/* What the user does with a message (ml_feed_change). */
+#define ML_CHANGE_SEEN		1U	/* marked read */
+#define ML_CHANGE_MOVE		2U	/* moved to another folder */
+#define ML_CHANGE_REMOVE	3U	/* deleted for good, from the trash */
 
 struct ml_shown;
 
@@ -44,7 +57,8 @@ struct ml_feed_news {
 	struct ml_shown *shown;		/* SHOWN */
 	char (*ids)[33];		/* LIST */
 	size_t count;			/* LIST */
-	char key[MB_KEY_ROOM];		/* BODY: the key that was asked for */
+	char key[MB_KEY_ROOM];		/* BODY: the key that was asked for; FAILED: the message's */
+	int error;			/* FAILED */
 	struct mr_body body;		/* BODY */
 	struct ol_status status;	/* STATUS */
 };
@@ -56,6 +70,8 @@ void ml_feed_show(struct ml_feed *feed, const char *id, const char *stream);		/*
 void ml_feed_body(struct ml_feed *feed, const char *id, const char *key);		/* "": no longer wanted */
 void ml_feed_front(struct ml_feed *feed, int front);					/* the window is in front */
 void ml_feed_sync(struct ml_feed *feed);						/* Get Mail */
+int ml_feed_change(struct ml_feed *feed, unsigned change, const char *id, const char *key, const char *from, const char *to);	/* from, to: the streams of a MOVE, else NULL; EINVAL, ENOMEM */
+void ml_feed_drop_refused(struct ml_feed *feed, const char *id);			/* the refused changes of an account but the sends */
 int ml_feed_take(struct ml_feed *feed, struct ml_feed_news *news);			/* 1: one taken */
 void ml_feed_close(struct ml_feed *feed);
 

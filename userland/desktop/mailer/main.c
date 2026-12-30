@@ -284,7 +284,12 @@ static void ml_list_news(struct ml_window *mailer, char (*ids)[33], size_t count
 static void ml_shown_news(struct ml_window *mailer, struct ml_shown *shown);
 static void ml_body_news(struct ml_window *mailer, const char *key, struct mr_body *body);
 static void ml_body_show(struct ml_window *mailer, const char *key);
-static void ml_body_wanted(struct ml_window *mailer, long index);
+static void ml_body_wanted(struct ml_window *mailer, const struct ml_request *request);
+static void ml_online_change(struct ml_window *mailer, const struct ml_request *request);
+static void ml_online_shown(struct ml_window *mailer, const struct ml_request *request, unsigned change, const char *to);
+static const struct ml_shown *ml_online_of(const char *id);
+static void ml_change_failed(struct ml_window *mailer, int error);
+static void ml_ask_refused(struct ml_window *mailer);
 static void ml_feed_place(struct ml_window *mailer);
 static void ml_show_hand(struct ml_window *mailer);
 static void ml_look_end(struct ml_window *mailer);
@@ -1328,6 +1333,9 @@ ml_feed_news(
 			mailer->said = news.status;
 			mailer->said_known = 1;
 			break;
+		case ML_FEED_FAILED:
+			ml_change_failed(mailer, news.error);
+			break;
 		default:
 			break;
 		}
@@ -1475,10 +1483,16 @@ ml_body_show(
 static void
 ml_body_wanted(
 	struct ml_window *mailer,
-	long index)
+	const struct ml_request *request)
 {
 	struct ml_message *message;
 	char key[MB_KEY_ROOM];
+	long index;
+
+	/* By its key: the list may have changed since it was asked. */
+	index = request->message;
+	if (request->key[0] != '\0')
+		index = ml_online_find(request->key);
 
 	/* A message of the resident. */
 	message = ml_store_at(index);
@@ -1489,6 +1503,183 @@ ml_body_wanted(
 	/* The one kept shows at once; the feed is asked either way (an opened mail is told to the resident). */
 	ml_body_show(mailer, key);
 	ml_feed_body(mailer->feed, mailer->view.online, key);
+}
+
+/*
+ * Saves what the user did with a message of the resident (read, moved or
+ * deleted), and shows it at once: the feed writes the change, the resident
+ * sends it.
+ */
+static void
+ml_online_change(
+	struct ml_window *mailer,
+	const struct ml_request *request)
+{
+	const struct ml_shown *account;
+	const char *from;
+	const char *to;
+	unsigned change;
+	unsigned role;
+	size_t index;
+	int error;
+
+	/* The account it was asked on, and the message. */
+	account = ml_online_of(request->online);
+	if (account == NULL || request->key[0] == '\0')
+		return;
+
+	/* What kind of change; a move names where from and where to. */
+	change = ML_CHANGE_SEEN;
+	from = NULL;
+	to = NULL;
+	if (request->action == ML_ACTION_REMOVE_MESSAGE)
+		change = ML_CHANGE_REMOVE;
+	if (request->action == ML_ACTION_ARCHIVE || request->action == ML_ACTION_DELETE) {
+		change = ML_CHANGE_MOVE;
+		role = MB_ROLE_TRASH;
+		if (request->action == ML_ACTION_ARCHIVE)
+			role = MB_ROLE_ARCHIVE;
+		for (index = 0; index < account->place_count && to == NULL; index++) {
+			if (account->places[index].role == role)
+				to = account->places[index].stream;
+		}
+		if (to == NULL)
+			return;
+		from = request->stream;
+	}
+
+	/* Saved on the feed's thread; without memory nothing changes. */
+	error = ml_feed_change(mailer->feed, change, request->online, request->key, from, to);
+	if (error != 0) {
+		ml_change_failed(mailer, error);
+		return;
+	}
+	ml_log("CHANGE kind=%u", change);
+
+	/* The screen first; the folders' streams are the account's, still there. */
+	ml_online_shown(mailer, request, change, to);
+}
+
+/* Shows a change at once in the account on the screen: the read mark, or the message gone. */
+static void
+ml_online_shown(
+	struct ml_window *mailer,
+	const struct ml_request *request,
+	unsigned change,
+	const char *to)
+{
+	struct ml_message *message;
+	char selected[MB_KEY_ROOM];
+	long found;
+	int unread;
+	int differs;
+
+	/* Another account on the screen: its next reading tells. */
+	differs = strcmp(mailer->view.online, request->online);
+	if (differs != 0)
+		return;
+	found = ml_online_find(request->key);
+	message = NULL;
+	if (found >= 0)
+		message = ml_store_at(found);
+
+	/* Read: the mark off, one unread fewer. */
+	if (change == ML_CHANGE_SEEN) {
+		if (message != NULL)
+			message->flags &= ~ML_UNREAD;
+		ml_online_unread(request->stream, -1);
+		return;
+	}
+
+	/* The message chosen, by its key, before the list changes. */
+	selected[0] = '\0';
+	if (mailer->view.selected >= 0) {
+		message = ml_store_at(mailer->view.selected);
+		if (message != NULL && message->key != NULL)
+			(void)snprintf(selected, sizeof(selected), "%s", message->key);
+	}
+
+	/* Gone from the list; an unread one takes its number with it. */
+	unread = 0;
+	if (found >= 0) {
+		message = ml_store_at(found);
+		if ((message->flags & ML_UNREAD) != 0U)
+			unread = 1;
+	}
+	(void)ml_online_hide(request->key);
+	if (unread) {
+		ml_online_unread(request->stream, -1);
+		if (to != NULL)
+			ml_online_unread(to, 1);
+	}
+
+	/* The message chosen stays chosen; one gone leaves none. */
+	if (selected[0] == '\0')
+		return;
+	mailer->view.selected = ml_online_find(selected);
+	if (mailer->view.selected < 0)
+		mailer->view.opened = 0;
+}
+
+/* The account of the resident of an id, or NULL. */
+static const struct ml_shown *
+ml_online_of(
+	const char *id)
+{
+	const struct ml_shown *shown;
+	size_t count;
+	size_t index;
+	int differs;
+
+	/* Each account. */
+	count = ml_online_count();
+	for (index = 0; index < count; index++) {
+		shown = ml_online(index);
+		differs = strcmp(shown->id, id);
+		if (differs == 0)
+			return shown;
+	}
+
+	return NULL;
+}
+
+/* Tells that a change could not be saved; the account's next form puts the message back. */
+static void
+ml_change_failed(
+	struct ml_window *mailer,
+	int error)
+{
+	const char *words;
+
+	/* The words of why. */
+	words = "The change could not be saved.";
+	if (error == ENOSPC || error == EDQUOT)
+		words = "The change could not be saved: the disk is full.";
+	if (error == ENOENT || error == EBUSY)
+		words = "This account is being removed.";
+	ml_view_notice(&mailer->view, words, kl_clock_us());
+	mailer->dirty = 1;
+	ml_log("CHANGE failed error=%d", error);
+}
+
+/* Asks, when the account shown has changes the service refused, whether they were seen. */
+static void
+ml_ask_refused(
+	struct ml_window *mailer)
+{
+	const struct ml_shown *shown;
+	char title[ML_TEXT_MAX];
+
+	/* Refused changes of the account shown. */
+	shown = ml_online_of(mailer->view.online);
+	if (shown == NULL || shown->refused == 0U)
+		return;
+
+	/* Their number, and that the mail shows as the server has it. */
+	(void)snprintf(title, sizeof(title), "%zu changes could not be made", shown->refused);
+	if (shown->refused == 1U)
+		(void)snprintf(title, sizeof(title), "1 change could not be made");
+	ml_view_ask(&mailer->view, ML_QUESTION_REFUSED, title, "The mail is shown as the server has it.");
 }
 
 /* Tells the feed the folder shown, when it changed. */
@@ -1899,7 +2090,18 @@ ml_requests(
 			continue;
 		}
 		if (request.action == ML_ACTION_BODY) {
-			ml_body_wanted(mailer, request.message);
+			ml_body_wanted(mailer, &request);
+			continue;
+		}
+
+		/* What was done with a message of the resident needs no server of Mail's own. */
+		if (request.action == ML_ACTION_REMOVE_MESSAGE ||
+		    (request.online[0] != '\0' && (request.action == ML_ACTION_ARCHIVE || request.action == ML_ACTION_DELETE || request.action == ML_ACTION_SEEN))) {
+			ml_online_change(mailer, &request);
+			continue;
+		}
+		if (request.action == ML_ACTION_DROP_REFUSED) {
+			ml_feed_drop_refused(mailer->feed, request.online);
 			continue;
 		}
 		if (request.action == ML_ACTION_ONLINE_STATUS) {
@@ -1911,6 +2113,8 @@ ml_requests(
 				differs = strcmp(account->error, "denied");
 			if (differs == 0)
 				ml_action(mailer, ML_ACTION_ONLINE_ACCOUNT);
+			else
+				ml_ask_refused(mailer);
 			continue;
 		}
 		if (request.action == ML_ACTION_GET)

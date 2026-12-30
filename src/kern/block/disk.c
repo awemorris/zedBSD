@@ -2726,8 +2726,13 @@ disk_sync_device(
 {
 	int error;
 
-	/* Writes the buffers back before flushing the device. */
+	/*
+	 * Writes the buffers back before flushing the device.  One that the disk
+	 * refuses does not keep the others in the cache of the device.
+	 */
 	error = buf_sync(disk);
+	if (error == EIO)
+		(void)bio_flush_device(disk);
 	if (error != 0)
 		return error;
 
@@ -2810,8 +2815,13 @@ disk_sync(
 {
 	int error;
 
-	/* Writes the buffers back before flushing the device. */
+	/*
+	 * Writes the buffers back before flushing the device.  One that the disk
+	 * refuses does not keep the others in the cache of the device.
+	 */
 	error = buf_sync(disk);
+	if (error == EIO)
+		(void)bio_flush_device(disk);
 	if (error != 0)
 		return error;
 
