@@ -47,7 +47,8 @@ struct rf_child_view {
  * question of it with it.  A result has the token given when it was asked for;
  * its "error" is a word, "" for success, "lost" when the child ended without
  * answering, and "canceled" when a later "now" took the place of an "ask".
- * Every token a request was taken with gets exactly one result.  A result with
+ * Every token a request was taken with gets exactly one result; a disconnect
+ * of a test only cancels it, and the test's own result answers that.  A result with
  * RF_CHILDREN_FORGET_TOKEN ("error" "forget") says that a removed
  * registration's folder or secret is left.  The bodies belong to the caller of
  * these functions.
