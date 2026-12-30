@@ -225,7 +225,8 @@ table_construct(
 		return vm_pin_return(realm->heap, mark, status);
 	}
 
-	/* Its members, read in the order scripts see: element, address, initial, maximum. */
+	/* Its members, read in the order scripts see: element (whose reading gives the type), address, initial, maximum. */
+	type = 0U;
 	status = table_element(realm, descriptor, &type);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);

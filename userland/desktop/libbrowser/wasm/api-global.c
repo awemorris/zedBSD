@@ -179,7 +179,8 @@ global_construct(
 		return vm_pin_return(realm->heap, mark, status);
 	}
 
-	/* Its members, read in the order scripts see: mutable, then value. */
+	/* Its members, read in the order scripts see: mutable, then value (whose reading gives the type). */
+	type = 0U;
 	status = global_member(realm, descriptor, "mutable", &mutable_value);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
