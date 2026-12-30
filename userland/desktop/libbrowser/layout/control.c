@@ -2889,8 +2889,8 @@ layout_control_rtl(
 
 /*
  * Tells how far from the left of a control's content box (room wide) its line (width wide, its last hang of it white
- * space) starts, by text-align and the direction rtl; indent is the text's indent, at the line's start.  A line too wide
- * for the box shows its start.
+ * space) starts, by text-align (text-align-last when the line is a last one, which no wrap ends: last) and the direction
+ * rtl; indent is the text's indent, at the line's start.  A line too wide for the box shows its start.
  */
 layout_unit
 layout_control_lead(
@@ -2899,7 +2899,8 @@ layout_control_lead(
 	layout_unit room,
 	layout_unit indent,
 	layout_unit width,
-	layout_unit hang)
+	layout_unit hang,
+	int last)
 {
 	layout_unit solid;
 	layout_unit lead;
@@ -2914,7 +2915,7 @@ layout_control_lead(
 		hang = 0;
 
 	/* Computes the solid line width after subtracting trailing hanging whitespace. */
-	align = style->text_align;
+	align = css_text_align_value(style, last);
 	solid = width - hang;
 	if (solid < 0)
 		solid = 0;
@@ -2972,7 +2973,7 @@ layout_control_row_lead(
 	hang = 0;
 	if (soft)
 		hang = line->hang;
-	return layout_control_lead(style, line->rtl, room, 0, line->width, hang);
+	return layout_control_lead(style, line->rtl, room, 0, line->width, hang, !soft);
 }
 
 /* The room of a pixel length; a percentage or an unset length is 0 (a row's frame does not follow its select's width). */

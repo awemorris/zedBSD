@@ -640,6 +640,7 @@ layout_inline(
 	    (box->style->direction == CSS_DIRECTION_RTL && box->out_of_flow &&
 	    inline_vertical_absolute_grid(box))) &&
 	    (box->style->text_align == CSS_TEXT_ALIGN_START || box->style->text_align == CSS_TEXT_ALIGN_LEFT) &&
+	    box->style->text_align_last == CSS_TEXT_ALIGN_AUTO &&
 	    inline_vertical_simple(box, 0, box->style->writing_mode, box->style->direction);
 
 	/* Takes the words kept of the block's last layout, or cuts its content into them. */
@@ -5198,13 +5199,17 @@ inline_finish_pieces(
 		}
 	}
 
+	/* What this line is aligned by; a line no wrap ends is a last line, which text-align-last may align. */
+	align = css_text_align_line(box->style, !wrapped);
+
 	/*
-	 * A wrapped line of a justified block fills its room: its spaces and the gaps beside its CJK characters share what
-	 * is left, the first ones a unit more where it does not divide evenly, and what follows each moves along by its
-	 * growth.  The preserved white space that ends the line does not grow.
+	 * A justified line (a wrapped one of a justified block, or a last one that text-align-last justifies) fills its
+	 * room: its spaces and the gaps beside its CJK characters share what is left, the first ones a unit more where it
+	 * does not divide evenly, and what follows each moves along by its growth.  The preserved white space that ends
+	 * the line does not grow.
 	 */
 	gaps = 0;
-	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline &&
+	if (align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline &&
 	    line_width > inline_pen_sub(x, hung)) {
 		for (index = start; index < hang_piece; index++) {
 			if (!inline_dropped_space(tree, pieces, index, trim_from))
@@ -5329,15 +5334,12 @@ inline_finish_pieces(
 		aligned_width = 0;
 	room = inline_pen_sub(line_width, aligned_width);
 	line.left = line_left;
-	align = box->style->text_align;
-	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY) {
+
+	/* A justified line stands at its start, which one with nothing to grow keeps. */
+	if (align == CSS_TEXT_ALIGN_JUSTIFY) {
 		align = CSS_TEXT_ALIGN_LEFT;
 		if (box->style->direction == CSS_DIRECTION_RTL)
 			align = CSS_TEXT_ALIGN_RIGHT;
-	} else if (align == CSS_TEXT_ALIGN_END) {
-		align = CSS_TEXT_ALIGN_RIGHT;
-		if (box->style->direction == CSS_DIRECTION_RTL)
-			align = CSS_TEXT_ALIGN_LEFT;
 	}
 
 	/* A ruby's annotation has the room it did not spread half at each side. */

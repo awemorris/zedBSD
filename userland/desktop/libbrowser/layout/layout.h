@@ -2805,7 +2805,7 @@ int layout_units_run_span(const struct layout_units_line *line, size_t run, size
 size_t layout_units_line_run(const struct layout_units_line *line, layout_unit x);
 size_t layout_units_line_edge(const struct layout_units_line *line, size_t run, int right);
 int layout_control_rtl(const struct dom_element *element, const struct css_style *style, const uint16_t *units, size_t length, size_t start);
-layout_unit layout_control_lead(const struct css_style *style, int rtl, layout_unit room, layout_unit indent, layout_unit width, layout_unit hang);
+layout_unit layout_control_lead(const struct css_style *style, int rtl, layout_unit room, layout_unit indent, layout_unit width, layout_unit hang, int last);
 layout_unit layout_control_row_lead(const struct css_style *style, const struct layout_units_line *line, layout_unit room, int soft, int wraps);
 
 /*

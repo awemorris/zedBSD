@@ -8776,6 +8776,7 @@ box_anonymous_style(
 	style->language = parent->language;
 	style->line_height = parent->line_height;
 	style->text_align = parent->text_align;
+	style->text_align_last = parent->text_align_last;
 	style->text_indent = parent->text_indent;
 	style->letter_spacing = parent->letter_spacing;
 	style->word_spacing = parent->word_spacing;
@@ -10434,11 +10435,9 @@ box_empty_line_start(
 		left = block->empty_line_left;
 		size = block->empty_line_room;
 	}
-	align = block->style->text_align;
-	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY)
+	align = css_text_align_line(block->style, 1);
+	if (align == CSS_TEXT_ALIGN_JUSTIFY)
 		align = rtl ? CSS_TEXT_ALIGN_RIGHT : CSS_TEXT_ALIGN_LEFT;
-	else if (align == CSS_TEXT_ALIGN_END)
-		align = rtl ? CSS_TEXT_ALIGN_LEFT : CSS_TEXT_ALIGN_RIGHT;
 	pos = left;
 	if (align == CSS_TEXT_ALIGN_CENTER)
 		pos = left + size / 2;
