@@ -85,7 +85,17 @@ struct wasm_variable *wasm_variable_of(vm_value value);
 
 #endif
 
+/* One function type of the process's: its bytes (the parameters, then the results), which last as long as the process. */
+struct wasm_function_type {
+	const uint8_t *types;
+	uint32_t parameters;
+	uint32_t results;
+};
+
 /* The process's number of a function type (types.c); any thread. */
 int wasm_type_number(const uint8_t *types, uint32_t parameters, uint32_t results, uint32_t *number);
+
+/* Reports the type of a number wasm_type_number gave, without a lock: 0, or EINVAL (types.c); any thread. */
+int wasm_type_of(uint32_t number, struct wasm_function_type *type);
 
 #endif

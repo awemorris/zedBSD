@@ -47,7 +47,6 @@ static int instance_link_error(struct vm_realm *realm, const struct wasm_module 
 static int instance_link_text(struct vm_realm *realm, const char *text);
 static int instance_allocate(struct wasm_instance *instance, struct wasm_shared_module *shared);
 static int instance_imports(struct vm_realm *realm, struct wasm_instance *instance, const vm_value *imports);
-static void instance_note_host(const struct wasm_module *module, uint32_t type, vm_value value);
 static int instance_definitions(struct vm_realm *realm, struct wasm_instance *instance);
 static int instance_segments(struct vm_realm *realm, struct wasm_instance *instance);
 static int instance_segment(struct vm_realm *realm, struct wasm_instance *instance, uint32_t number, uint64_t *stack);
@@ -769,7 +768,6 @@ instance_imports(
 		switch (import->kind) {
 		case WASM_KIND_FUNCTION:
 			vm_native_write(heap, &instance->raw.native, &instance->raw.functions[index], imports[number]);
-			instance_note_host(module, module->functions[index].type, imports[number]);
 			break;
 		case WASM_KIND_TABLE:
 			table = wasm_table_of(imports[number]);
@@ -792,43 +790,6 @@ instance_imports(
 
 	/* Succeeded: the imports are in. */
 	return 0;
-}
-
-/*
- * Tells a function of the embedder's which of its reference results may be
- * any value: those of type externref in the type it was imported as, which
- * every module that imports it agrees on.
- */
-static void
-instance_note_host(
-	const struct wasm_module *module,
-	uint32_t type,
-	vm_value value)
-{
-	const struct wasm_signature *signature;
-	const struct vm_function *function;
-	struct wasm_instance *host;
-	uint32_t index;
-	uint32_t reference;
-	uint8_t result_type;
-
-	/* Only a function of the embedder's has a body with no module. */
-	function = vm_function_of(value);
-	host = instance_of(function->data);
-	if (host == NULL || host->shared != NULL)
-		return;
-
-	/* A bit for each reference result, in the order of the results. */
-	signature = &module->types[type];
-	reference = 0U;
-	for (index = 0U; index < signature->results; index++) {
-		result_type = module->value_types[signature->first + signature->parameters + index];
-		if (result_type != WASM_TYPE_FUNCREF && result_type != WASM_TYPE_EXTERNREF)
-			continue;
-		if (result_type == WASM_TYPE_EXTERNREF)
-			host->any_results[reference / 32U] |= (uint32_t)1U << (reference % 32U);
-		reference++;
-	}
 }
 
 /* Makes the tables, the memory and the globals the module defines. */
