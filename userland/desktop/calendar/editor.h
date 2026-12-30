@@ -66,6 +66,7 @@
 #define CAL_ID_EDIT_ANSWER_ALL	84U
 #define CAL_ID_EDIT_PEOPLE	85U
 #define CAL_ID_EDIT_ACCOUNT	0x100U	/* and on, one for each account's calendar */
+#define CAL_ID_EDIT_LOCAL	0x200U	/* and on, by number, one for each calendar past the four */
 
 /*
  * One item of a day: an event or a memo kept there (its words), its time

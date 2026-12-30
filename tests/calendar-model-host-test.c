@@ -722,6 +722,141 @@ test_account(
 	cal_store_close();
 }
 
+/* Counts the alarms given, and those of the item of the hidden calendar. */
+struct ringing {
+	unsigned count;
+	unsigned hidden;
+	unsigned list;
+};
+
+/* Counts one alarm, and whether its item is of the hidden calendar. */
+static int
+ring_count(
+	void *context,
+	long item,
+	const struct ce_ring *ring)
+{
+	struct ringing *ringing;
+
+	(void)ring;
+	ringing = context;
+	ringing->count++;
+	if (cal_data_item(cal_store_data(), (size_t)item)->list == ringing->list)
+		ringing->hidden++;
+	return 0;
+}
+
+/* Checks each of forty folders' keys and colors, and the three accounts after them. */
+static void
+check_folder_calendars(
+	const struct cal_picture *picture,
+	const unsigned *lists)
+{
+	const struct cal_calendar *calendars;
+	char key[64];
+	size_t count;
+	size_t at;
+	int good;
+
+	calendars = cal_picture_calendars(picture, &count);
+	check(count == CAL_LOCAL_MAX + 3U, "the numbers of this computer and three accounts");
+	if (count != CAL_LOCAL_MAX + 3U)
+		return;
+	good = 1;
+	for (at = 4; at < 44; at++) {
+		(void)snprintf(key, sizeof(key), "local/c%02zu", at - 4U);
+		if (strcmp(calendars[lists[at]].key, key) != 0 || calendars[lists[at]].color != cal_list_color(lists[at]))
+			good = 0;
+	}
+	check(good, "each folder's key and color");
+	good = strcmp(calendars[CAL_LOCAL_MAX].key, "A1/c1") == 0 && strcmp(calendars[CAL_LOCAL_MAX + 1U].key, "A2/c1") == 0 &&
+	       strcmp(calendars[CAL_LOCAL_MAX + 2U].key, "A3/c1") == 0 && calendars[CAL_LOCAL_MAX + 2U].color == KL_RGB(0x22c55e);
+	check(good, "the accounts' after this computer's");
+}
+
+/* Forty calendars of folders and three accounts'; the fortieth hidden takes only its own out. */
+static void
+test_folders(
+	const char *root)
+{
+	const struct cal_picture *picture;
+	struct cal_calendar calendars[3];
+	struct cal_joined events[3];
+	struct test_account work;
+	struct cal_turn turns[64];
+	struct cal_days days;
+	struct cal_date date;
+	struct ringing ringing;
+	struct tm when;
+	unsigned lists[CAL_LOCAL_MAX];
+	char path[1100];
+	char name[32];
+	char file[64];
+	size_t count;
+	size_t all;
+	size_t at;
+	int64_t after;
+	int error;
+
+	for (at = 0; at < 40; at++) {
+		(void)snprintf(path, sizeof(path), "%s/c%02zu", root, at);
+		check(mkdir(path, 0700) == 0, "a folder");
+		(void)snprintf(name, sizeof(name), "c%02zu", at);
+		(void)snprintf(file, sizeof(file), "c%02zu.ics", at);
+		put(root, name, file, event(name, name, "DTSTART:20261230T100000\r\nDURATION:PT1H\r\nBEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nDESCRIPTION:x\r\nEND:VALARM\r\n"));
+	}
+	check(cal_store_open(root) == 0, "open");
+	check(cal_lists_sorted(lists) == 44U, "four and forty");
+
+	/* Three accounts, one calendar and one event each. */
+	account_read(&work, "BEGIN:VEVENT\r\nUID:joined\r\nDTSTART:20261230T120000\r\nDURATION:PT1H\r\nSUMMARY:Joined\r\nEND:VEVENT\r\n");
+	memset(calendars, 0, sizeof(calendars));
+	memset(events, 0, sizeof(events));
+	for (at = 0; at < 3; at++) {
+		(void)snprintf(calendars[at].key, sizeof(calendars[at].key), "A%zu/c1", at + 1U);
+		calendars[at].color = KL_RGB(0x22c55e);
+		calendars[at].shown = 1;
+		events[at].group = work.groups[0];
+		events[at].calendar = (unsigned)at;
+	}
+	account_days(&days);
+	cal_model_join(cal_part_make(&days, calendars, 3, events, 3));
+	date = december(30);
+	cal_model_range(&date, &date);
+
+	picture = cal_model_take();
+	count = cal_picture_day(picture, &date, turns, 64, &all);
+	check(count == 43 && all == 43, "forty of the folders and three of the accounts");
+	check_folder_calendars(picture, lists);
+
+	/* The fortieth folder hidden: only its turn goes, and only its alarm. */
+	cal_model_show("local/c39", 0);
+	picture = cal_model_take();
+	count = cal_picture_day(picture, &date, turns, 64, &all);
+	check(count == 42, "one turn fewer");
+	for (at = 0; at < count; at++)
+		check(strcmp(turns[at].title, "c39") != 0, "the hidden folder's turn is out");
+	count = cal_picture_day_every(picture, &date, turns, 64, &all);
+	check(count == 43, "every calendar");
+	check_folder_calendars(picture, lists);
+
+	memset(&when, 0, sizeof(when));
+	when.tm_year = 126;
+	when.tm_mon = 11;
+	when.tm_mday = 29;
+	after = (int64_t)mktime(&when);
+	memset(&ringing, 0, sizeof(ringing));
+	ringing.list = lists[43];
+	error = cal_model_rings(after, after + 3 * 86400, (uint64_t)1 << lists[43], ring_count, &ringing);
+	check(error == 0 && ringing.count == 39U && ringing.hidden == 0U, "thirty-nine alarms, none of the hidden one");
+
+	cal_model_show("local/c39", 1);
+	cal_model_join(NULL);
+	account_free(&work);
+	cal_model_close();
+	cal_store_close();
+}
+
 int
 main(
 	int argc,
@@ -766,6 +901,12 @@ main(
 	(void)cal_store_begin(root);
 	cal_store_close();
 	test_account(root);
+
+	(void)snprintf(root, sizeof(root), "%s/folders", argv[1]);
+	(void)mkdir(root, 0700);
+	(void)cal_store_begin(root);
+	cal_store_close();
+	test_folders(root);
 
 	if (failures != 0) {
 		printf("calendar-model-host-test: FAIL (%d)\n", failures);

@@ -40,6 +40,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 /* libkeiland's theme made the appearance's (internal to it). */
 void keiui_theme_set(unsigned appearance, unsigned accent);
@@ -126,6 +127,7 @@ static void test_put(const char *folder, const char *name, const char *lines);
 static void test_accounts(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *folder);
 static struct cal_part *test_account_part(struct ce_ics **ics);
 static void test_sidebar(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *folder);
+static void test_folder_calendars(const struct kl_style *style, const struct cal_date *today, const char *prefix, const char *folder);
 static struct cal_part *test_sidebar_part(size_t count, struct ce_ics **ics);
 static void test_sidebar_accounts(struct cal_view *view, struct cal_account *accounts, unsigned mark);
 static void test_sidebar_frame(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height);
@@ -463,6 +465,7 @@ main(
 
 	/* The accounts' calendars in the sidebar. */
 	test_sidebar(&style, &today, argv[3], argv[4]);
+	test_folder_calendars(&style, &today, argv[3], argv[4]);
 
 	/* Everything goes. */
 	cal_view_release(&view);
@@ -1526,6 +1529,77 @@ test_sidebar(
 	ce_ics_free(ics);
 	test_log_length = 0;
 	test_log[0] = '\0';
+}
+
+/*
+ * Calendars of folders of their own: listed after the four by name, a click
+ * hides one, an event made in one takes the title "New Event", and the
+ * editor's page of calendars lists them.
+ */
+static void
+test_folder_calendars(
+	const struct kl_style *style,
+	const struct cal_date *today,
+	const char *prefix,
+	const char *folder)
+{
+	static const char *const names[] = { "Reading", "Music", "Running club of the river" };
+	struct cal_choice choice;
+	struct cal_data *data;
+	struct cal_view view;
+	struct kl_ui *ui;
+	unsigned lists[CAL_LOCAL_MAX];
+	char path[1100];
+	size_t at;
+	int error;
+	int taken;
+
+	for (at = 0; at < 3U; at++) {
+		(void)snprintf(path, sizeof(path), "%s/%s", folder, names[at]);
+		(void)mkdir(path, 0700);
+	}
+	data = cal_store_read(folder);
+	if (data == NULL || cal_store_adopt(data) != 0) {
+		test_expect("folders-read", 0);
+		return;
+	}
+	(void)cal_model_changed();
+	test_expect("folders-sorted", cal_lists_sorted(lists) == 7U && strcmp(cal_list_name(lists[4]), "Music") == 0 &&
+		    strcmp(cal_list_name(lists[6]), "Running club of the river") == 0);
+
+	ui = kl_ui_create();
+	error = cal_view_init(&view, today, test_now);
+	if (ui == NULL || error != 0) {
+		test_expect("folders-view", 0);
+		return;
+	}
+	test_log_length = 0;
+	test_log[0] = '\0';
+	test_now += 1000000U;
+	test_watch_cuts = 0;
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	(void)test_save(&view, style->canvas, prefix, "folders", 0);
+
+	/* The fifth row is Music: a click hides it and keeps the choice. */
+	test_sidebar_click(&view, ui, style, 60, 316 + 16);
+	taken = cal_view_take_choice(&view, &choice);
+	test_expect("folders-hide", taken == 1 && strcmp(choice.key, "local/Music") == 0 && choice.shown == 0);
+	test_expect("folders-hide-bit", (view.hidden & ((uint64_t)1 << lists[4])) != 0U);
+	test_has("folders-log", "LIST other shown=0");
+	test_absent("folders-no-name", "Music");
+
+	/* A new event in one of them, and the page of calendars. */
+	editor_new(&view, lists[5], today);
+	test_expect("folders-title", strcmp(view.edit_title.text, "New Event") == 0);
+	view.edit_page = 1;
+	test_now += 2000000U;
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
+	(void)test_save(&view, style->canvas, prefix, "folders-page", 0);
+
+	cal_view_release(&view);
+	kl_ui_destroy(ui);
 }
 
 /* Passes or fails a check by name. */

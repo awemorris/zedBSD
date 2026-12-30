@@ -259,6 +259,7 @@ static void cal_accounts_show(struct cal_window *calendar);
 static unsigned cal_account_mark(const struct cal_window *calendar, const struct cf_account *account);
 static void cal_choices_start(struct cal_window *calendar);
 static void cal_choices_local(struct cal_window *calendar);
+static void cal_lists_follow(struct cal_window *calendar);
 static void cal_choices_accounts(struct cal_window *calendar);
 static void cal_choices_keep(struct cal_window *calendar);
 static void cal_view_asked(struct cal_window *calendar);
@@ -650,6 +651,7 @@ cal_loop(
 			if (event.kind == KL_APP_POST && event.code == CAL_POST_MODEL) {
 				(void)cal_model_take();
 				calendar->loaded = cal_model_loaded();
+				cal_lists_follow(calendar);
 				cal_dirty(calendar, "model");
 				continue;
 			}
@@ -2030,25 +2032,78 @@ cal_choices_start(
 	cal_choices_local(calendar);
 }
 
-/* Hides this computer's calendars the user's choices hide, and shows the others. */
+/* Hides this computer's calendars the user's choices hide and shows the others, each in the color chosen. */
 static void
 cal_choices_local(
 	struct cal_window *calendar)
 {
+	unsigned lists[CAL_LOCAL_MAX];
 	char key[CAL_KEY_ROOM];
+	uint32_t rgb;
+	kl_color color;
+	size_t count;
+	size_t at;
+	int chosen;
 	int shown;
-	int list;
 
 	calendar->note_again = 1;
 	if (calendar->choices == NULL)
 		return;
 
-	/* Each, shown unless hidden. */
-	for (list = 0; list < CAL_LISTS; list++) {
-		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name((unsigned)list));
+	/* Each there, shown unless hidden. */
+	count = cal_lists_sorted(lists);
+	for (at = 0; at < count; at++) {
+		(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(lists[at]));
 		shown = cal_choices_shown(calendar->choices, key, 1);
-		cal_view_hide(&calendar->view, (unsigned)list, !shown);
+		cal_view_hide(&calendar->view, lists[at], !shown);
+		color = cal_list_color(lists[at]);
+		chosen = cal_choices_color(calendar->choices, key, &rgb);
+		if (chosen == 1)
+			color = KL_RGB(rgb);
+		cal_model_color(key, color);
 	}
+}
+
+/*
+ * Applies the choices to the folders read.  The first time the program sees
+ * a user's folders of their own, they are hidden, so that a copy kept there
+ * does not suddenly show and remind; later ones are shown.
+ */
+static void
+cal_lists_follow(
+	struct cal_window *calendar)
+{
+	unsigned lists[CAL_LOCAL_MAX];
+	char key[CAL_KEY_ROOM];
+	size_t count;
+	size_t at;
+	int looked;
+	int loaded;
+	int error;
+
+	loaded = cal_model_loaded();
+	if (!loaded)
+		return;
+
+	/* Seen once: kept first, so that a file that cannot be written hides nothing. */
+	looked = 1;
+	if (calendar->choices != NULL)
+		looked = cal_choices_looked(calendar->choices);
+	if (!looked) {
+		error = cal_choices_set_looked(calendar->choices);
+		if (error != 0) {
+			cal_log("CHOICES write errno=%d", error);
+		} else {
+			count = cal_lists_sorted(lists);
+			for (at = CAL_LISTS; at < count; at++) {
+				(void)snprintf(key, sizeof(key), "local/%s", cal_list_name(lists[at]));
+				error = cal_choices_show(calendar->choices, key, 0);
+				if (error != 0)
+					cal_log("CHOICES write errno=%d", error);
+			}
+		}
+	}
+	cal_choices_local(calendar);
 }
 
 /* Shows and colors the calendars of the accounts' snapshot shown, as the service selects them unless the user chose. */
