@@ -4899,6 +4899,7 @@ inline_finish_pieces(
 
 	/* The strut: the block's own font and line height (the first line's are the ::first-line's). */
 	inline_line_height(tree, first_line && box->first_line_style != NULL ? box->first_line_style : box->style, &above, &below);
+	line.central = (below - above) / 2;
 
 	/* Counts the fragments: every piece but the forced breaks and dropped trailing spaces. */
 	memset(&line, 0, sizeof(line));
@@ -5366,6 +5367,7 @@ inline_finish_pieces(
 	/* Stacks the line under the ones before, clear of the ruby annotations between them. */
 	line.height = above + below;
 	line.baseline = above;
+	line.central += above;
 	push = 0;
 	line_above = NULL;
 	if (lines->count != 0)
@@ -9939,7 +9941,7 @@ layout_item_baseline(
 
 /*
  * The distance from a vertical line's box's start to its baseline: the middle
- * of the line for upright text, the line's alphabetic baseline for sideways
+ * of the block's font on it for upright text, the line's alphabetic baseline for sideways
  * text (logical is 1 for a box laid out in the logical frame).
  */
 static layout_unit
@@ -9949,24 +9951,26 @@ inline_line_across(
 	int logical)
 {
 	const struct css_style *style;
+	layout_unit below;
 
 	/* The style of the box whose line it is. */
 	style = box->style;
 	if (box->physical_style != NULL)
 		style = box->physical_style;
 
-	/* Upright text is centred on its line. */
+	/* Below the glyphs' tops: the middle of the block's font for upright text, else the alphabetic baseline. */
+	below = line->baseline;
 	if (style->writing_sideways == 0 && style->text_orientation != CSS_TEXT_ORIENTATION_SIDEWAYS)
-		return line->height / 2;
+		below = line->central;
 
 	/* sideways-lr turns the glyphs' top to the left, where its lines start. */
 	if (style->writing_mode == CSS_WRITING_VERTICAL_LR && style->writing_sideways == 1)
-		return line->baseline;
+		return below;
 
 	/* Turned clockwise, the glyphs' bottom is on the left: a vertical-rl line's end, a vertical-lr line's start. */
 	if (logical && style->writing_mode == CSS_WRITING_VERTICAL_RL)
-		return line->baseline;
-	return line->height - line->baseline;
+		return below;
+	return line->height - below;
 }
 
 /*
