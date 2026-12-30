@@ -42,6 +42,7 @@ int wl_display_get_fd(struct wl_display *display);
 int wl_display_flush(struct wl_display *display);
 int wl_display_dispatch_pending(struct wl_display *display);
 int wl_display_dispatch(struct wl_display *display);
+int wl_display_roundtrip(struct wl_display *display);
 #endif
 STUB
 
@@ -124,6 +125,8 @@ ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE
 	"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/graph-turn.c" "$SYNC/queue.c" \
 	"$ROOT/tests/calendarsync-services.c" \
 	"$ROOT/userland/desktop/calendar/choices.c" \
+	"$SYNC/alarms.c" "$ROOT/userland/desktop/calendar/account-read.c" "$ROOT/userland/desktop/calendar/words.c" \
+	"$CORE/alarm.c" "$CORE/folder.c" "$CORE/overlay.c" "$ROOT/tests/calendarsync-alarm-stubs.c" \
 	$CALENDAR_CORE $ONLINE_CORE \
 	"$ONLINE/daemon.c" "$ONLINE/leave.c" "$OUT/control.o" "$OUT/keep.o" \
 	"$ONLINE/sync.c" "$ONLINE/queue-run.c" "$ONLINE/tls.c" "$ONLINE/http.c" "$ONLINE/accounts.c" "$ONLINE/session.c" \

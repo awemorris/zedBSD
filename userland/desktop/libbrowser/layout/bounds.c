@@ -1396,6 +1396,9 @@ bounds_same_font(
 		return 0;
 	if (a->font_adjust_metric != b->font_adjust_metric || a->font_adjust != b->font_adjust)
 		return 0;
+	if (a->font_stretch != b->font_stretch || a->font_variation_settings != b->font_variation_settings ||
+	    (a->font_non_shorthand & CSS_FONT_OPTICAL_NONE) != (b->font_non_shorthand & CSS_FONT_OPTICAL_NONE))
+		return 0;
 	for (index = 0; index < a->family_count; index++) {
 		if (a->families[index] != b->families[index])
 			return 0;

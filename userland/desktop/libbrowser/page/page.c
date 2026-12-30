@@ -256,6 +256,7 @@ static void page_pdf_point(struct page *page, const struct dom_document *documen
 static void page_pdf_copy_take(struct page *page);
 static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
 static int page_gather_styles(struct page *page, const char *why);
+static int page_boxes_animated(const struct layout_box *box, int depth);
 static const char *page_styles_again(struct page *page, unsigned *asks);
 static int page_sheets_anew(void);
 static int page_layout_run(struct page *page, int width, int height);
@@ -275,6 +276,7 @@ static int page_layout_verify(struct page *page, const struct page_layout_args *
 static int page_unskip_work(void *argument);
 static int page_layout_whole(struct page *page, const struct page_layout_args *args, struct layout_tree *given, int serial, struct layout_tree *whole, struct css_engine **made);
 static int page_layout_parallel_verify(struct page *page, const struct page_layout_args *args);
+static int page_gate_boxless(void *context, const struct dom_node *node);
 static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
 static int page_reframe_work(void *argument);
 static int page_reframe_verify(struct page *page, const struct paint_scene *scene);
@@ -5330,8 +5332,8 @@ page_touch_actions_find(
  * again for another (the caller has them placed); the styles of every
  * element are current (page_restyle_work) and none came out different, and
  * no change of the document since reaches what
- * a box is made of (its layout bits are all clear; a style that came out
- * different set one).  Then nothing a box is made of can be different: they
+ * a box is made of (its layout bits are all clear, but those in elements
+ * without boxes, a head's; a style that came out different set one).  Then nothing a box is made of can be different: they
  * are the style, the element's attributes the layout reads, its state, its
  * children and text, the resources and the sizes, and each of them leaves a
  * mark (a pseudo-element's rules are told by the element's style).  The
@@ -5352,6 +5354,7 @@ page_layout_gate(
 	const struct layout_tree *previous;
 	const struct dom_document *document;
 	int scrolled;
+	int outside;
 
 	/* Only with the cache on and the styles made current for this layout. */
 	if (page_cache_mode() == PAGE_CACHE_OFF || !page->restyled)
@@ -5379,7 +5382,8 @@ page_layout_gate(
 
 	/* No change of the document that reaches a box (a style that came out different set its bit), and no style that asked for a container's size that was not known. */
 	document = page->document;
-	if (document->change_full_layout != 0U || (document->node.change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U)
+	outside = dom_changes_boxless(document, page_gate_boxless, page);
+	if (!outside)
 		return 0;
 	if (css_engine_container_missed(page->css))
 		return 0;
@@ -5389,6 +5393,22 @@ page_layout_gate(
 	if (*iframes != page->laid_out_iframes)
 		return 0;
 	return 1;
+}
+
+/* Tells whether an element makes no box now: its style, which is current, is of display: none (a dom_changes_boxless of page_layout_gate). */
+static int
+page_gate_boxless(
+	void *context,
+	const struct dom_node *node)
+{
+	const struct css_style *style;
+	struct page *page;
+
+	page = context;
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	style = css_engine_kept_style(page->css, (const struct dom_element *)node);
+	return style != NULL && style->display == CSS_DISPLAY_NONE;
 }
 
 /* Verifies the tree a layout stood for, with the display list made of it (a work lent by page_layout; the page is laid out with that tree when it runs). */
@@ -11667,8 +11687,10 @@ int
 page_update_styles(
 	struct page *page)
 {
+	const struct layout_tree *stands;
 	const char *why;
 	unsigned asks;
+	int animates;
 	int synced;
 	int pending;
 	int sheets_changed;
@@ -11753,10 +11775,16 @@ page_update_styles(
 
 	/*
 	 * An @keyframes that came or went starts and ends animations of styles that come out the same (a pseudo-element's
-	 * among them), which only a layout finds.
+	 * among them), which only a layout finds.  One that no style has an animation for reaches nothing.
 	 */
-	if ((asks & CSS_SHEET_WIDE_KEYFRAMES) != 0U)
-		dom_changes_mark_layout(&page->document->node);
+	if ((asks & CSS_SHEET_WIDE_KEYFRAMES) != 0U) {
+		stands = page->laid_out ? &page->layout : &page->previous_layout;
+		animates = css_engine_keeps_animated(page->css) || (!page->laid_out && !page->previous_laid_out);
+		if (!animates)
+			animates = page_boxes_animated(stands->root, 0);
+		if (animates)
+			dom_changes_mark_layout(&page->document->node);
+	}
 	page->styled_generation = page_generation(page);
 	if (!synced)
 		return 0;
@@ -11767,6 +11795,28 @@ page_update_styles(
 	/* The new style elements tell their scripts, once everything is brought up (a handler may change the document). */
 	error = page_sheets_fire_links(page);
 	return error;
+}
+
+/* Tells whether a box of a list of siblings, or one below them, has a style that names an animation (too deep a tree says yes). */
+static int
+page_boxes_animated(
+	const struct layout_box *box,
+	int depth)
+{
+	int animates;
+
+	if (box != NULL && depth > LAYOUT_DEPTH_MAX)
+		return 1;
+	for (; box != NULL; box = box->next) {
+		animates = box->style != NULL && css_style_animates(box->style);
+		if (!animates)
+			animates = page_boxes_animated(box->first_child, depth + 1);
+		if (animates)
+			return 1;
+	}
+
+	/* None does. */
+	return 0;
 }
 
 /*

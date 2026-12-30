@@ -31,7 +31,9 @@
  * The system's own mounts get no trash of their own (as GIO
  * leaves its system-internal mounts alone): the root, /tmp, /var/tmp and
  * /var, and anything under /dev, /proc, /sys, /run, /boot, /snap and
- * /var/lib.  An item there goes to the home trash.
+ * /var/lib.  An item there goes to the home trash.  So does an item on a
+ * file system a program serves (userfs): the list of trashes does not look
+ * into those, whose server may not answer.
  */
 
 #include "ops.h"
@@ -43,6 +45,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 /* The tops of the system's mounts that get no trash of their own (the whole path). */
@@ -1153,8 +1156,10 @@ static int
 trash_system_top(
 	const char *topdir)
 {
+	struct statvfs volume;
 	size_t index;
 	size_t length;
+	int error;
 	int match;
 
 	/* The tops named whole. */
@@ -1175,6 +1180,16 @@ trash_system_top(
 		if (topdir[length] == '\0' || topdir[length] == '/')
 			return 1;
 	}
+
+	/* A userfs, asked of itself: the mounts the desktop told may lack a new one.  Only zedBSD names the type. */
+	match = 1;
+	error = statvfs(topdir, &volume);
+#ifdef LIBC_SYS_STATVFS_H
+	if (error == 0)
+		match = strcmp(volume.f_basetype, "userfs");
+#endif
+	if (error == 0 && match == 0)
+		return 1;
 
 	/* A volume of the user's. */
 	return 0;
