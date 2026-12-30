@@ -18,7 +18,9 @@
  * A thumbnail made is kept in the cache folder ($XDG_CACHE_HOME/keiland/
  * photos) as <id>.ppm, a
  * binary PPM of the square as decoded (not turned), and read from there
- * the next time instead of decoding the photo.  The cache is not the
+ * the next time instead of decoding the photo.  One with another header
+ * than WORKER_CACHE_HEADER (made by a program that drew differently) is made
+ * again.  The cache is not the
  * library's: it can always be made again.
  */
 
@@ -35,6 +37,9 @@
 /* The most jobs waiting, and the most results not yet taken. */
 #define WORKER_JOBS		64U
 #define WORKER_RESULTS		64U
+
+/* A kept thumbnail's header, with its width and height; the comment numbers how a picture is drawn, and grows when that changes. */
+#define WORKER_CACHE_HEADER	"P6\n#2\n%d %d\n255\n"
 
 /* A job: the photo, a whole picture or a thumbnail, its turns, the library's generation, the file and the photo's id. */
 struct worker_job {
@@ -462,7 +467,7 @@ worker_cache_read(
 		return ENOENT;
 
 	/* Its header: exactly the one written. */
-	length = snprintf(header, sizeof(header), "P6\n%d %d\n255\n", PH_THUMB_SIDE, PH_THUMB_SIDE);
+	length = snprintf(header, sizeof(header), WORKER_CACHE_HEADER, PH_THUMB_SIDE, PH_THUMB_SIDE);
 	want = (size_t)PH_THUMB_SIDE * (size_t)PH_THUMB_SIDE * 3U;
 	bytes = malloc((size_t)length + want);
 	if (bytes == NULL) {
@@ -521,7 +526,7 @@ worker_cache_write(
 	bytes = malloc(size);
 	if (bytes == NULL)
 		return;
-	length = snprintf((char *)bytes, 32U, "P6\n%d %d\n255\n", PH_THUMB_SIDE, PH_THUMB_SIDE);
+	length = snprintf((char *)bytes, 32U, WORKER_CACHE_HEADER, PH_THUMB_SIDE, PH_THUMB_SIDE);
 	for (index = 0; index < (size_t)PH_THUMB_SIDE * (size_t)PH_THUMB_SIDE; index++) {
 		pixel = image->pixels[(index / PH_THUMB_SIDE) * image->stride + index % PH_THUMB_SIDE];
 		bytes[length + index * 3U] = (unsigned char)(pixel >> 16);

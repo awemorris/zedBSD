@@ -37,6 +37,7 @@ check() {
 }
 
 check lines
+check textarea
 
 if [ "$failures" -ne 0 ]; then
 	echo "$name-host-test: FAIL ($failures)"

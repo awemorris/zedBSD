@@ -171,6 +171,9 @@ struct page_font {
 	 */
 	uint32_t script_id;
 	int dropped;
+	/* A face a script made from bytes: the number of its first declaration (0: a face of a src), and its file as given until it is read. */
+	uint32_t file;
+	struct wb_buffer given;
 	/* Whether document.fonts.load asked for it (a text of the page uses it too: drawn, or the text system's word). */
 	int asked;
 	/* Whether no page text names it (a script's load of a face that is not in document.fonts): the document's set does not wait for it. */
@@ -835,6 +838,7 @@ page_fonts_declare(
 	const uint16_t *units,
 	size_t length,
 	int quiet,
+	const struct bind_font_file *file,
 	uint32_t *id)
 {
 	struct page *page;
@@ -878,6 +882,13 @@ page_fonts_declare(
 	if (font == NULL)
 		return EINVAL;
 
+	/* A face made from bytes is told by the number of its first declaration. */
+	if (file != NULL) {
+		font->file = file->first;
+		if (font->file == 0U)
+			font->file = font->script_id;
+	}
+
 	/* The file another script face of the same sources has is this one's too, so it is not fetched again. */
 	for (index = 0; index < page->fonts.count && font->bytes == NULL; index++) {
 		other = *(struct page_font **)wb_vector_at(&page->fonts, index);
@@ -886,6 +897,16 @@ page_fonts_declare(
 		same = fonts_share_allowed(other, font);
 		if (same)
 			fonts_share(other, font);
+	}
+
+	/* With none, the bytes are kept as they were given until a text needs them. */
+	if (file != NULL && font->bytes == NULL) {
+		error = wb_buffer_append(&font->given, file->bytes, file->length);
+		if (error != 0) {
+			page->fonts.count--;
+			fonts_free(font);
+			return error;
+		}
 	}
 
 	/* The page is laid out again with it (not for a face no text names), and the script gets its number. */
@@ -938,6 +959,7 @@ page_fonts_drop(
 	}
 	fonts_drop_job(font);
 	wb_buffer_release(&font->data);
+	wb_buffer_release(&font->given);
 	font->leader = NULL;
 	font->held = 0;
 
@@ -1937,6 +1959,7 @@ fonts_held_bytes(
 		size = text_face_file_size(&page->text, font->entry);
 	if (font->script_id == 0U)
 		return size;
+	size += font->given.length;
 	for (index = 0; index < font->source_count; index++)
 		size += strlen(font->sources[index]);
 
@@ -3246,6 +3269,7 @@ fonts_add_face(
 	font->started = -1.0;
 	font->script_id = script_id;
 	wb_buffer_init(&font->data);
+	wb_buffer_init(&font->given);
 
 	/* Its ranges are its own. */
 	if (face->range_count != 0) {
@@ -3474,6 +3498,10 @@ fonts_share_allowed(
 	/* Only script faces of the same sources. */
 	if (left->script_id == 0 || right->script_id == 0)
 		return 0;
+
+	/* Those made from bytes share within the declarations of one FontFace for one document. */
+	if (left->file != right->file || (left->file != 0U && left->scope != right->scope))
+		return 0;
 	same = fonts_sources_same(left, right);
 	if (!same)
 		return 0;
@@ -3529,6 +3557,9 @@ fonts_share(
 	to->bytes = from->bytes;
 	to->source = from->source;
 	to->state = FONTS_ARRIVED;
+
+	/* A face made from bytes need not keep those it was given. */
+	wb_buffer_release(&to->given);
 }
 
 /* Gives a script's face's file to the other script faces of its sources that were declared while it was on its way. */
@@ -3902,7 +3933,7 @@ fonts_start(
 	 * caches, preloads, or the network are consulted.
 	 */
 	refused = location == NULL;
-	if (!refused)
+	if (!refused && font->file == 0U)
 		refused = fonts_policy_refused(page, font, location, NULL);
 	if (refused) {
 		fonts_next_source(font);
@@ -3917,7 +3948,7 @@ fonts_start(
 	}
 
 	/* An http or https font the process keeps fresh comes at once; any other with a loader is fetched without blocking. */
-	remote = net_loader_takes(location);
+	remote = font->file == 0U && net_loader_takes(location);
 	if (page->loader != NULL && remote)
 		font->bytes = fonts_kept_find(font, location);
 	/* A face of the same document whose fetch of the same source is on its way is waited for (fonts_settle_followers). */
@@ -4037,6 +4068,10 @@ fonts_start(
 		wb_buffer_release(&cors_header);
 		wb_buffer_release(&origin);
 		wb_buffer_release(&csp_rules);
+	} else if (font->file != 0U) {
+		/* A face made from bytes: its file as given, whose bytes are turned into the font's own (or the font threads'). */
+		fonts_read(font, (const unsigned char *)font->given.data, font->given.length);
+		wb_buffer_release(&font->given);
 	} else {
 		/* Local or data: location is read directly. */
 		wb_buffer_init(&bytes);
@@ -4463,6 +4498,7 @@ fonts_free(
 	}
 	fonts_drop_job(font);
 	wb_buffer_release(&font->data);
+	wb_buffer_release(&font->given);
 	text_bytes_release(font->bytes);
 	for (index = 0; index < font->source_count; index++)
 		free(font->sources[index]);
