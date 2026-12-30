@@ -1,7 +1,7 @@
 # SMB client
 
-Status: the wire, names, statuses, keys, signatures and the connection up to a
-ready session with ECHO are in the tree; shares and files are not written yet
+Status: the wire, names, statuses, keys, signatures, the session with its
+trees, ECHO and LOGOFF are in the tree; files are not written yet
 
 ## Purpose
 
@@ -21,9 +21,9 @@ SMB implementation would also install.
 
 | Part | Files | What it does |
 | --- | --- | --- |
-| Interface | `smb-client.h` | the connection, its requests and its replies (those of shares and files are declared, not yet written) |
+| Interface | `smb-client.h` | the connection, its requests and its replies (those of files are declared, not yet written) |
 | Connection | `smb-client.c`, `smb-client-private.h` | frames, credits, message ids, the requests on their way |
-| Session | `smb-session.c` | NEGOTIATE, the sign-in, ECHO |
+| Session | `smb-session.c` | NEGOTIATE, the sign-in, trees, the check of the negotiation, ECHO, LOGOFF |
 | Wire | `smb-wire.[ch]` | little endian integers, the header of a message, the checks of places told by the server |
 | Names | `smb-name.[ch]` | paths and names between UTF-8 and UTF-16LE, and FILETIME |
 | Statuses | `smb-status.c` | NTSTATUS to errno and to a name |
@@ -115,7 +115,13 @@ client                                   server
                                    <-    MORE_PROCESSING_REQUIRED (NTLM CHALLENGE)
   SESSION_SETUP (NTLM AUTHENTICATE)->
                                    <-    SUCCESS, the session's flags: READY
-  ECHO, and later the shares       ->
+  TREE_CONNECT (\\host\share)       ->
+                                   <-    the tree, its kind and flags
+  IOCTL VALIDATE (3.0, 3.0.2, 2.1) ->
+                                   <-    the NEGOTIATE repeated; then the tree is reported
+  ECHO, requests in the tree       ->
+  TREE_DISCONNECT, LOGOFF          ->
+                                   <-    after LOGOFF the connection has ended
 ```
 
 Every dialect of the range asked for is offered in one NEGOTIATE; 3.1.1 adds
@@ -160,3 +166,43 @@ before anything of it is used.
 | largest read or write | the server's, at most 1 MiB, 64 KiB without large MTU | -- |
 | a security token or negotiate blob | 16 KiB | the connection ends |
 | negotiate contexts | 32 | the connection ends |
+
+## Trees, the check of the negotiation and LOGOFF
+
+A tree is a share of the host: a disk, a pipe (`IPC$`) or a printer.  At most
+32 are held at once, counting those on their way.  The reply tells whether
+the share is a disk or a pipe, is part of DFS, asks for encryption, and what
+access it gives at most; every request sent in a tree that asks for
+encryption is encrypted, and such a share is refused with
+`STATUS_ACCESS_DENIED` when the session has no key or no cipher.  A tree
+being left takes no more requests and its place is free once the server has
+answered, whatever it says.
+
+The NEGOTIATE of 3.0 and 3.0.2, and of 2.1 when 3.x was offered, is not
+protected by a hash, so an attacker could have changed it.  When the session
+has keys, the first tree is therefore followed, inside it, by a signed
+`FSCTL_VALIDATE_NEGOTIATE_INFO` with what the client sent, and its answer
+must repeat the server's capabilities, id, security mode and dialect before
+the tree is reported.  Until then no other tree is asked for.  A server that
+does not know the request (any error but `STATUS_ACCESS_DENIED`) is
+believed, since the signature shows that it has the session's key.
+
+The header of an answer sent after an interim one carries an AsyncId where
+the tree id would be, so a `TREE_CONNECT` answered that way names no tree and
+only that request fails; a tree id of an ordinary answer is taken as the
+server gives it.
+
+LOGOFF is the last request: once it is queued no other is taken, and after
+its answer the connection has ended.
+
+## What a bad server gets
+
+| What the server does | What happens |
+| --- | --- |
+| a wrong or missing signature, an unencrypted answer to an encrypted request, a frame whose tag does not check, a 3.1.1 negotiation changed on the way | the connection ends: `SMB_FAILURE_SIGNATURE` |
+| makes a guest or anonymous session the caller did not ask for | `SMB_FAILURE_GUEST` |
+| asks a session without keys to encrypt | `SMB_FAILURE_ENCRYPTION` |
+| lowers the dialect, answers the check of the negotiation with other values or refuses it with `STATUS_ACCESS_DENIED` | `SMB_FAILURE_DOWNGRADE` |
+| a dialect or cipher not offered, contexts twice or missing, a sign-in without end, no credit with nothing on its way, a length, place or chain that does not fit, an answer to no request or of another command or session, a tree id twice, an interim answer without the ASYNC flag | `SMB_FAILURE_PROTOCOL` |
+| ends or forgets the session | `SMB_FAILURE_ENDED` with its status |
+| a `TREE_CONNECT` answer too short, of an unknown kind of share, or sent after an interim one | only that request fails, with `EPROTO` |

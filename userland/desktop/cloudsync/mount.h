@@ -58,6 +58,7 @@ struct cl_open {
 
 int cl_mount_new(struct cl_account *account, struct cl_mount **mount);	/* after cl_account_open, before cl_account_attach: sets the account's hooks */
 void cl_mount_free(struct cl_mount *mount);					/* before cl_store_close: it ends the thread that settles writes */
+void cl_mount_hold(struct cl_mount *mount, int on);				/* 1: writing requests answer EROFS and no write is settled on the mount's thread; set with no request under way */
 const struct userfs_operations *cl_mount_operations(void);		/* their context is the cl_mount */
 void cl_mount_serving(struct cl_mount *mount, struct userfs_session *session, struct cl_fetch *fetch);	/* before the first userfs_session_serve */
 void cl_mount_store_options(struct cl_account *account, struct cl_store_options *options);	/* hash, lock, unlock, last, add, context; the rest is the caller's */
