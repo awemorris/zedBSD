@@ -345,6 +345,7 @@ loader_progress_begin(
 {
 	struct loader_decode *decode;
 	int differs;
+	int refused;
 	int redirect;
 	int error;
 
@@ -370,6 +371,11 @@ loader_progress_begin(
 
 	/* A 304 is the kept body, which only the end of the request has. */
 	if (head->status == 304)
+		return 0;
+
+	/* One its Cross-Origin-Resource-Policy keeps from the document that asks fails as a whole. */
+	refused = net_http_resource_refused(request->kind, request->mode, request->cookie_initiator, &request->url, headers);
+	if (refused)
 		return 0;
 
 	/* An answer to HEAD has no body. */
