@@ -63,7 +63,8 @@
  * named element (the block pulled from memory) instead of a load of every
  * element (a skinning vertex shader's array of 256 matrices), and the
  * sample count of a multisampled image (OpImageQuerySamples, the sampler's
- * sampleinfo message).
+ * sampleinfo message).  A compute shader's images are read with the same
+ * sampler messages as a draw's.
  *
  * Procedure referenced: Mesa 26.2.6
  * src/intel/compiler/brw/brw_nir_lower_texture.c (the size of a buffer
@@ -75,7 +76,7 @@
 					 DRV_GPU_SPIRV_FEATURE_GEOMETRY_POINT_SIZE | DRV_GPU_SPIRV_FEATURE_LOWER_STORAGE_IMAGES | \
 					 DRV_GPU_SPIRV_FEATURE_TEXEL_BUFFER_SIZE | DRV_GPU_SPIRV_FEATURE_LOWER_INPUT_ATTACHMENTS | \
 					 DRV_GPU_SPIRV_FEATURE_INLINE_CALLS | DRV_GPU_SPIRV_FEATURE_INDIRECT_BLOCKS | \
-					 DRV_GPU_SPIRV_FEATURE_QUERY_SAMPLES)
+					 DRV_GPU_SPIRV_FEATURE_QUERY_SAMPLES | DRV_GPU_SPIRV_FEATURE_COMPUTE_IMAGES)
 
 /*
  * The arrays of descriptors the compiler lowers: each element is a sampled
