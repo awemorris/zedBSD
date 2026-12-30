@@ -34,7 +34,10 @@
 
 /* The height of a button, the step to the next, and the lines of a value shown. */
 #define SHEET_BUTTON		32
+#define SHEET_BUTTON_TALL	50
 #define SHEET_STEP		40
+#define SHEET_LABEL		13U
+#define SHEET_LABEL_SIDE	8
 #define SHEET_VALUE_LINES	3
 #define SHEET_LINE		512U
 
@@ -71,6 +74,7 @@ static int sheet_question(struct cal_view *view, struct kl_ui *ui, const struct 
 static int sheet_details(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, int y);
 static int sheet_value(const struct kl_style *style, int x, int y, int width, const char *text, int lines, kl_color color);
 static int sheet_button(struct kl_ui *ui, const struct kl_style *style, uint32_t id, struct kl_rect *button, const char *label, unsigned flags);
+static void sheet_two_lines(const struct kl_style *style, const struct kl_rect *button, const char *label, kl_color ink);
 static void sheet_copy(struct cal_sheet *sheet, const char *text);
 
 /*
@@ -348,7 +352,7 @@ cal_sheet_band(
 	band.width = area->width - 28;
 	room = band.width - 40;
 	length = strlen(line);
-	width = kl_text_width(style->text, line, length, 12U, 1);
+	width = kl_text_width(style->text, line, length, 12U, 0);
 	band.height = 34;
 	if (width > room)
 		band.height = 50;
@@ -1081,7 +1085,10 @@ sheet_value(
 	return y;
 }
 
-/* Draws one button and moves to the next place; 1 when pressed. */
+/*
+ * Draws one button and moves to the next place; 1 when pressed.  Words too
+ * long for one line take two, in a taller button.
+ */
 static int
 sheet_button(
 	struct kl_ui *ui,
@@ -1091,12 +1098,75 @@ sheet_button(
 	const char *label,
 	unsigned flags)
 {
+	struct kl_rect tall;
+	kl_color ink;
 	int clicked;
+	int width;
 
-	clicked = kl_button(ui, style, id, button, label, flags);
-	button->y += SHEET_STEP;
+	/* Most words fit on one line. */
+	width = kl_text_width(style->text, label, strlen(label), SHEET_LABEL, 1);
+	if (width <= button->width - 2 * SHEET_LABEL_SIDE) {
+		clicked = kl_button(ui, style, id, button, label, flags);
+		button->y += SHEET_STEP;
+		return clicked;
+	}
+
+	/* The button without words, then the two lines of them in its colour. */
+	tall = *button;
+	tall.height = SHEET_BUTTON_TALL;
+	clicked = kl_button(ui, style, id, &tall, "", flags);
+	ink = style->theme->text;
+	if ((flags & KL_BUTTON_PRIMARY) != 0U)
+		ink = style->theme->accent_ink;
+	if ((flags & KL_BUTTON_DANGER) != 0U)
+		ink = KL_RGB(0xffffff);
+	if ((flags & KL_BUTTON_DISABLED) != 0U && (flags & (KL_BUTTON_PRIMARY | KL_BUTTON_DANGER)) == 0U)
+		ink = style->theme->text_faint;
+	sheet_two_lines(style, &tall, label, ink);
+	button->y += SHEET_BUTTON_TALL + SHEET_STEP - SHEET_BUTTON;
 
 	return clicked;
+}
+
+/* Draws a button's words in two lines, centred, the second cut where it is still too long. */
+static void
+sheet_two_lines(
+	const struct kl_style *style,
+	const struct kl_rect *button,
+	const char *label,
+	kl_color ink)
+{
+	char first[SHEET_LINE];
+	const char *rest;
+	size_t length;
+	size_t fit;
+	int room;
+	int width;
+	int x;
+
+	/* The words that fit the first line. */
+	room = button->width - 2 * SHEET_LABEL_SIDE;
+	length = strlen(label);
+	fit = kl_text_break(style->text, label, SHEET_LABEL, 1, room);
+	if (fit == 0U || fit > length || fit >= sizeof(first))
+		fit = length;
+	rest = label + fit;
+	while (rest[0] == ' ')
+		rest++;
+	while (fit > 0U && label[fit - 1U] == ' ')
+		fit--;
+	memcpy(first, label, fit);
+	first[fit] = '\0';
+
+	/* Each line in the middle. */
+	width = kl_text_width(style->text, first, fit, SHEET_LABEL, 1);
+	x = button->x + (button->width - width) / 2;
+	(void)kl_text_draw(style->text, style->canvas, x, button->y + 20, first, fit, SHEET_LABEL, 1, ink);
+	width = kl_text_width(style->text, rest, strlen(rest), SHEET_LABEL, 1);
+	if (width > room)
+		width = room;
+	x = button->x + (button->width - width) / 2;
+	(void)kl_text_draw_fit(style->text, style->canvas, x, button->y + 38, rest, SHEET_LABEL, 1, room, ink);
 }
 
 /* Keeps a text for the window to put on the clipboard. */

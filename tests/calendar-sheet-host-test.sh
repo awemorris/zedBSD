@@ -42,4 +42,5 @@ timeout 600 $CC -std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-u
 	$U/libpng/read.c src/libc/openbsd-sha2.c -pthread -lm -o "$WORK/calendar-sheet-host-test" || exit 2
 
 F=$U/fonts
-exec timeout 300 "$WORK/calendar-sheet-host-test" $F/mahora/Mahora-Regular.ttf $F/droid-sans-fallback/DroidSansFallbackFull.ttf "$WORK/pic"
+timeout 300 "$WORK/calendar-sheet-host-test" $F/mahora/Mahora-Regular.ttf $F/droid-sans-fallback/DroidSansFallbackFull.ttf "$WORK/pic" || exit 1
+DARK=1 exec timeout 300 "$WORK/calendar-sheet-host-test" $F/mahora/Mahora-Regular.ttf $F/droid-sans-fallback/DroidSansFallbackFull.ttf "$WORK/pic-dark"
