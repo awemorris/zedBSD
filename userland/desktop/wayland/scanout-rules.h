@@ -37,6 +37,7 @@
 #define KWL_SCANOUT_POINTER		8U
 #define KWL_SCANOUT_REFUSED		9U
 #define KWL_SCANOUT_ROTATED		10U
+#define KWL_SCANOUT_HEADS		11U
 
 /*
  * The facts of one pass: whether there is a window on top, it is
@@ -45,8 +46,9 @@
  * hardware's 180, the compositor's turn of 90 or 270), the image is of the
  * output's size, something is drawn over it (an overlay, a popup, a menu,
  * the system bar, an animation, the lock), a screenshot waits for a
- * composed frame, how long the pointer has been still, and whether the
- * display already refused this window.
+ * composed frame, another display shows the desktop or a part of it (a
+ * mirror or the extended desktop), how long the pointer has been still, and
+ * whether the display already refused this window.
  */
 struct kwl_scanout_facts {
 	unsigned window;
@@ -58,6 +60,7 @@ struct kwl_scanout_facts {
 	unsigned size_matches;
 	unsigned overlay;
 	unsigned shot;
+	unsigned heads;
 	uint64_t pointer_still_ms;
 	unsigned refused;
 };

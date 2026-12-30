@@ -55,6 +55,9 @@ int drv_i915_head_mode(struct i915_display *display, unsigned connector, uint32_
 /* The pipes besides the resident output's that its run leaves room for: BIT(the claimed head's pipe), or 0. */
 unsigned drv_i915_head_run_pipes(struct i915_display *display);
 
+/* The CD clock and the voltage level the claimed head needs, 0 and 0 when it may not be lit or no step gives it. */
+void drv_i915_head_run_clock(struct i915_display *display, uint32_t *khz, uint8_t *level);
+
 /* Latches the claimed head's connector limited until the topology moves (D-LIMIT). */
 void drv_i915_head_limit(struct i915_display *display, const char *why);
 
@@ -62,7 +65,7 @@ void drv_i915_head_limit(struct i915_display *display, const char *why);
  * ==== The worker's side (inside the display window) ====
  */
 
-/* Tells whether a head frame needs the resident output lit again for two pipes first. */
+/* Tells whether a head frame needs the resident output lit again first: for two pipes, or for a higher CD clock or level. */
 int drv_i915_head_needs_relight(struct i915_device *device);
 
 /* Shows one frame of the head (lit first when it is not): 0, ENXIO when it cannot be lit, or EIO. */

@@ -1,6 +1,6 @@
 ---
 id: apps.calendar.navigate
-title: Calendar の日付を keyboard で移り、月をめくる
+title: Calendar の日付を keyboard で移り、月を移る
 status: active
 areas: [calendar]
 paths: [userland/desktop/calendar/]
@@ -10,7 +10,7 @@ since: ws155
 ---
 
 ## 目的
-Calendar が今日を正しく知り、日付の移動・月めくり・今日への戻りが動くことを確かめる。
+Calendar が今日を正しく知り、日付の移動・月の移動・今日への戻りが動くことを確かめる。
 
 ## 準備
 App Home から Calendar を開く。target の日付を `date +%Y-%m-%d` で読む。
@@ -21,9 +21,9 @@ App Home から Calendar を開く。target の日付を `date +%Y-%m-%d` で読
 2. 操作: 窓の中を click して焦点を移し、右矢印。
    確認事項: 選択。正解: `CALENDAR SELECT date=` が翌日。確認方法: log、撮影。
 3. 操作: Page Down。
-   確認事項: 月。正解: `CALENDAR FLIP from=… to=…`、翌月の表。確認方法: log、撮影（めくりの絵は人が見る）。
+   確認事項: 月。正解: `CALENDAR SELECT date=` が翌月の日、翌月の表。確認方法: log、撮影。
 4. 操作: `t`。
-   確認事項: 今日へ。正解: `SELECT date=` が今日（か `FLIP … to=` が今日）。確認方法: log。
+   確認事項: 今日へ。正解: `SELECT date=` が今日。確認方法: log。
 
 ## 合格
 1〜4 の log。

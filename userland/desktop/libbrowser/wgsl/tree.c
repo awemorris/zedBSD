@@ -233,6 +233,7 @@ tree_parse(
 	int status;
 
 	/* Starts at the first token. */
+	parser.source = module->source;
 	parser.tokens = module->tokens;
 	parser.position = 0;
 	parser.half = 0;

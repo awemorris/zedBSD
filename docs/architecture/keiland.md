@@ -2404,8 +2404,8 @@ desktop is not in the screenshot.
 ## Screen recording
 
 **Shift+Super+R**, or the *Screen Recording* row of the panel under the status
-pill, opens a panel that asks what to record: the screen or an area of it, the
-system's sound (on at first), the microphone (off at first) and, for a picture
+pill, opens a panel that asks what to record: the screen, one window or an
+area, the system's sound (on at first), the microphone (off at first) and, for a picture
 whose longer side is over 1920, its full resolution. *Start* counts three
 seconds and records. The same key, the bar's recording mark or the status
 panel's *Stop Recording* ends it. Recording needs a hardware H.264 encoder; a
@@ -2419,7 +2419,51 @@ at least 128 pixels, and the size the file will have is written under it.
 Nothing under the darkened display hears the pointer, a finger or the pen. The
 area stays darkened for the count; while it is recorded, a red frame two
 pixels outside it, on the sides away from the display's edges, shows what is
-taken, and is not in the file. The range is remembered (`recording.range`).
+taken, and is not in the file. The range is remembered (`recording.range`: 0
+the screen, 1 an area, 2 a window).
+
+For a *Window* App Home and Wiseview are closed, the displays are dimmed but
+the window under the pointer, which is framed in the accent, and a press (or a
+touch) chooses it; on a sheet or a popup it chooses the window they belong to.
+The panel names the window chosen, and *Start* waits for one whose picture is
+at least 128 pixels a side. The count shows at the window's middle and nothing
+is dimmed or framed while it is recorded.
+
+### A window's picture
+
+Only the window is recorded: its body with its sub-surfaces (no title bar,
+shadow or rounded corners), its sheets (and the sheets hung under them) and
+popups where they lie within it, and the cursor while the window has the
+pointer. It is drawn again into an image of its own before the frame's pass
+and copied from there into the grab, so that other windows, notifications, the
+bar and the recording mark are never in the file; where the window is
+translucent, the ground is one plain colour (light `#F2F3F5`, dark
+`#1E1F22`), and the parts are drawn as opaque as the window's body whatever
+the windows' opacity setting is. The size is the window's size in units times
+its display's scale, rounded down to even pixels, at most the GPU's largest
+image and 16384 a side, and stays for the whole file: a window of another
+size, even by a pixel, ends the recording, as does a window that closes. A
+window that is covered, minimized, on another desktop or under App Home is
+recorded on and its client is told its frames were shown. Other applications'
+notifications show as usual while a window is recorded.
+
+The pointer's place can tell what is typed with it, as the keys of a dialog's
+keypad or of the on-screen keyboard, which are not in the window's picture. So
+the cursor is left out while a system dialog, App Home, Wiseview, the
+application switcher, an open menu or panel, the pairing's window or the power
+dialog shows, while the pointer is on the on-screen keyboard, and while a
+secret is typed or the pointer was last placed during one (the places the log
+keeps quiet about). A drag's icon is taken only when the recorded window's own
+application drags; another application's drag shows as the plain arrow.
+
+A new picture of a window is taken only when the picture would change: a
+commit, a place or a size of the window's parts, or what it shows of the
+pointer. The frames drawn for anything else (a dialog being typed into,
+another window) add no picture, whose time would tell when a key was pressed;
+the last picture is still written again once a second.
+
+The panel's cover and frame while a window is chosen, and the window's count,
+are drawn on every display, so that a window on any of them can be chosen.
 
 The file is `~/Videos/recording-YYYYMMDD-HHMMSS.mp4` (`-2` to `-999` for a
 taken name), mode 0600: H.264 pictures (BT.709, limited range), at most 30 a
@@ -2439,6 +2483,9 @@ whole fragment.
 | A lock or a sleep during the count | the count is given up | nothing is said |
 | Log out, power off, the session's end | the recorder is told to stop and is not waited for; one the session's cleanup kills leaves the fragmented file, which plays | nothing is said |
 | The display gone, or of another size or angle | stops | The display changed. |
+| A recorded window of another size | stops | The window changed its size. |
+| A recorded window closed, or its client gone | stops | The window was closed. |
+| The chosen window closed while its start waits for the display | nothing is recorded | Recording not started: The window was closed. |
 | The GPU lost | stops | The graphics device was reset. |
 | Under 1 GB free on the file's disk | warns once a recording, and goes on | |
 | Under 300 MB free | stops | The disk is almost full. |
@@ -2450,8 +2497,9 @@ whole fragment.
 The first reason stays: a sleep that locks the session is told as a sleep, and
 a person's stop that came first as the person's. A click on the notification
 of a file kept under its name opens it in Video Player. The lock screen shows
-none of it; the notification waits in the log. While pictures are taken, other
-applications' notifications go to the log without showing, but urgent ones.
+none of it; the notification waits in the log. While pictures of the screen or
+an area are taken, other applications' notifications go to the log without
+showing, but urgent ones.
 
 ### While the picture stands still
 
@@ -2463,6 +2511,10 @@ typed shows in the file:
   rest of a PIN's typing after one;
 - a password field, or the network's passphrase field, typed into while the
   on-screen keyboard shows, whose lit keys would tell what is typed.
+
+A window's picture holds no dialog of the desktop, so only the lock and login
+screens, and a password field of the recorded window typed into while the
+on-screen keyboard shows, make it stand still.
 
 A password typed on a keyboard of keys shows only as dots in the field, and is
 recorded as any picture.
@@ -2664,6 +2716,13 @@ never sees a password hash, a PIN hash or a key's stored public key. Settings'
 Security Keys page sets the PIN and registers security keys through the
 compositor's system extension, which passes the request to sessiond on the same
 control socket.
+
+The desktop's on-screen keyboard does not open on the login screen and the lock
+screen; they have a keypad of their own under the field (`lock-keypad.c`). It
+always shows for a PIN. For the password, which starts on the letters and
+reaches every printable ASCII character, it shows by itself only where the seat
+has a touch screen and no keyboard. With a keyboard, a finger on the field
+brings it and the next key typed takes it away.
 
 ## Files reading folders
 

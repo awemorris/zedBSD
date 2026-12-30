@@ -10,11 +10,13 @@
  * (userland/desktop/wayland/record-panel.c) with the recording, the drawing
  * and the desktop played by the test: where the panel and its parts are,
  * what it remembers, what a start asks for, the keys and buttons it takes,
- * when it closes, the count drawn, and an area's cover, rectangle, cursor and
- * frame.  A character of the test's font is seven pixels wide.
+ * when it closes, the count drawn, an area's cover, rectangle, cursor and
+ * frame, and a window's cover, frame and choice.  A character of the test's
+ * font is seven pixels wide.
  */
 
 #include "record.h"
+#include "record-window.h"
 #include "compose.h"
 #include "extras.h"
 #include "glass.h"
@@ -76,6 +78,15 @@ static int fullscreen;
 static int plain_bar;
 static unsigned other_dismissals;
 
+/* The window that may be chosen, played: where it is, its picture's size, what is kept, and what was put away. */
+static struct kwl_object *window;
+static struct kwl_object *kept_window;
+static VkRect2D window_rect;
+static VkExtent2D window_extent;
+static int window_answer;
+static unsigned home_dismissals;
+static unsigned wiseview_closes;
+
 /* What the last drawing drew. */
 static char texts[TEST_TEXTS][96];
 static int32_t text_x[TEST_TEXTS];
@@ -102,6 +113,8 @@ static void check_area(void);
 static void check_area_count(void);
 static void check_area_running(void);
 static void check_area_scaled(void);
+static void check_window(void);
+static void check_window_count(void);
 static int solid(float x, float y, float width, float height);
 static void motion(int32_t x, int32_t y);
 static void choose_area(int32_t x, int32_t y);
@@ -112,8 +125,10 @@ main(void)
 {
 	server = calloc(1U, sizeof(*server));
 	compose = calloc(1U, sizeof(*compose));
-	if (server == NULL || compose == NULL)
+	window = calloc(1U, sizeof(*window));
+	if (server == NULL || compose == NULL || window == NULL)
 		return 1;
+	(void)snprintf(window->title, sizeof(window->title), "A page of notes");
 	server->compose = compose;
 	server->glass = 1U;
 
@@ -128,8 +143,11 @@ main(void)
 	check_area_count();
 	check_area_running();
 	check_area_scaled();
+	check_window();
+	check_window_count();
 
 	printf("wayland-record-panel-host-test: %s (%u checks, %u failed)\n", failed == 0U ? "PASS" : "FAIL", checks, failed);
+	free(window);
 	free(compose);
 	free(server);
 	return failed == 0U ? 0 : 1;
@@ -183,6 +201,15 @@ reset(
 	fullscreen = 0;
 	plain_bar = 0;
 	other_dismissals = 0U;
+	kept_window = NULL;
+	window_rect.offset.x = 100;
+	window_rect.offset.y = 100;
+	window_rect.extent.width = 400U;
+	window_rect.extent.height = 300U;
+	window_extent = window_rect.extent;
+	window_answer = 0;
+	home_dismissals = 0U;
+	wiseview_closes = 0U;
 }
 
 /* Presses and releases the left button at a place; gives what the press answered. */
@@ -259,7 +286,7 @@ check_open(void)
 	expect(kwl_record_panel_open_output() == KWL_PLANE_ANCHOR, "on the display with the bar");
 	expect(probes == 1U && other_dismissals == 1U, "the encoder is asked and the other popups close");
 	draw();
-	expect(drawn("Screen Recording") && drawn("Screen") && drawn("Area") && drawn("System sound") && drawn("Microphone") && drawn("Cancel") && drawn("Start"),
+	expect(drawn("Screen Recording") && drawn("Screen") && drawn("Window") && drawn("Area") && drawn("System sound") && drawn("Microphone") && drawn("Cancel") && drawn("Start"),
 	    "its words");
 	expect(!drawn("Full resolution (1280 × 800)"), "no full row on a small display");
 	expect(text_y[0] == 800 - 32 - 236 + 28, "the title at the top of a 236 panel");
@@ -497,8 +524,8 @@ check_count(void)
 }
 
 /*
- * An area on a 1280x800 display: the range's buttons are 170 wide from x 466
- * and 644, at y 580..615.  The first area is 60% of each side in the middle,
+ * An area on a 1280x800 display: the range's buttons are 110 wide from x 466,
+ * 584 and 702, at y 580..615.  The first area is 60% of each side in the middle,
  * 256,160 768x480, under a cover, with its frame, marks and size.
  */
 static void
@@ -509,7 +536,7 @@ check_area(void)
 	reset(1280U, 800U);
 	kwl_record_panel_open(server, "test");
 	expect(!kwl_record_panel_covers(), "the screen has no cover");
-	expect(press(700, 598) == 1 && kwl_record_panel_is_open(), "the Area button");
+	expect(press(750, 598) == 1 && kwl_record_panel_is_open(), "the Area button");
 	expect(kwl_record_panel_covers(), "an area covers the display");
 	draw();
 	expect(solid(0.0f, 0.0f, 1280.0f, 160.0f) && solid(0.0f, 640.0f, 1280.0f, 160.0f) &&
@@ -552,16 +579,11 @@ check_area(void)
 	    "the start takes the area");
 	expect(stored_range == 1 && begun.full == 0U, "the range is remembered");
 
-	/* It opens as an area again, and Window (not offered yet) as the screen. */
+	/* It opens as an area again. */
 	kwl_record_panel_open(server, "test");
 	expect(kwl_record_panel_covers(), "an area again");
 	expect(kwl_record_panel_box(server, &box) == 1, "a box");
 	expect(key(TEST_KEY_ESC) == 1 && !kwl_record_panel_covers() && cursor == 0U, "Esc takes the cover away");
-	stored_range = 2;
-	kwl_record_panel_open(server, "test");
-	expect(!kwl_record_panel_covers(), "a window is the screen for now");
-	kwl_record_panel_dismiss(server, "test");
-
 	/* The Screen button leaves the area and keeps the screen. */
 	stored_range = 1;
 	kwl_record_panel_open(server, "test");
@@ -646,6 +668,148 @@ check_area_scaled(void)
 	(void)key(TEST_KEY_ENTER);
 	expect(begins == 1U && begun.area.offset.x == 20 && begun.area.offset.y == 20 &&
 	    begun.area.extent.width == 2400U && begun.area.extent.height == 1380U, "the pixels of the area");
+}
+
+/*
+ * A window on a 1280x800 display, at 100,100 400x300: the display dimmed
+ * around the one under the pointer, a press choosing it, its title in a row of
+ * 28 that makes the panel 264 (its top at y 504), and the start taking it.
+ */
+static void
+check_window(void)
+{
+	/* Kept from the last time: Home and Wiseview put away, all dim, nothing to start. */
+	reset(1280U, 800U);
+	stored_range = 2;
+	kwl_record_panel_open(server, "test");
+	expect(kwl_record_panel_covers() && home_dismissals == 1U && wiseview_closes == 1U, "a window covers, Home put away");
+	motion(900, 100);
+	draw();
+	expect(solid(0.0f, 0.0f, 1280.0f, 800.0f) && drawn("Screen Recording"), "all dim without a window");
+	(void)press(766, 738);
+	(void)key(TEST_KEY_ENTER);
+	expect(begins == 0U && kwl_record_panel_is_open(), "no start without a window");
+
+	/* The window under the pointer is framed. */
+	server->dirty = 0U;
+	motion(200, 200);
+	expect(server->dirty != 0U && cursor == 0U, "the frame follows, with an arrow");
+	draw();
+	expect(solid(0.0f, 0.0f, 1280.0f, 100.0f) && solid(0.0f, 400.0f, 1280.0f, 400.0f) &&
+	    solid(0.0f, 100.0f, 100.0f, 300.0f) && solid(500.0f, 100.0f, 780.0f, 300.0f), "the cover around it");
+	expect(solid(97.0f, 97.0f, 406.0f, 3.0f) && solid(97.0f, 400.0f, 406.0f, 3.0f) &&
+	    solid(97.0f, 100.0f, 3.0f, 300.0f) && solid(500.0f, 100.0f, 3.0f, 300.0f), "the frame outside it");
+	expect(!drawn("A page of notes"), "no title before it is chosen");
+
+	/* A press chooses it; its title shows, and the frame stays wherever the pointer goes. */
+	expect(press(200, 200) == 1 && kept_window == window && kwl_record_panel_is_open() && begins == 0U, "a press chooses");
+	motion(900, 100);
+	draw();
+	expect(drawn("A page of notes") && solid(97.0f, 97.0f, 406.0f, 3.0f), "the chosen one stays framed");
+	expect(text_y[0] == 800 - 32 - 264 + 28, "a row for the title");
+
+	/* A press off every window keeps the choice. */
+	expect(press(900, 100) == 1 && kept_window == window && kwl_record_panel_is_open(), "nothing else chosen");
+
+	/* The start takes the window, and the panel lets go of it. */
+	(void)press(766, 738);
+	expect(begins == 1U && begun.range == KWL_RECORD_WINDOW && begun.window == window && stored_range == 2, "the window is taken");
+	expect(!kwl_record_panel_is_open() && kept_window == NULL, "closed");
+
+	/* A window on the bar's band is not chosen through the bar; another button chooses nothing. */
+	kwl_record_panel_open(server, "test");
+	window_rect.offset.y = 0;
+	expect(press(200, 10) == 1 && kept_window == NULL && kwl_record_panel_is_open(), "not through the bar");
+	server->pointer_x = 200;
+	server->pointer_y = 200;
+	expect(kwl_record_panel_button(server, KWL_BUTTON_LEFT + 1U, 1U) == 1 && kept_window == NULL, "only the left button");
+	(void)kwl_record_panel_button(server, KWL_BUTTON_LEFT + 1U, 0U);
+	window_rect.offset.y = 100;
+
+	/* Too small: the reason, and no start. */
+	(void)press(200, 200);
+	window_answer = ERANGE;
+	draw();
+	expect(drawn("This window is too small to record."), "the reason");
+	(void)key(TEST_KEY_ENTER);
+	expect(begins == 1U && kwl_record_panel_is_open(), "too small to start");
+
+	/* Too large: the reason, and no start. */
+	window_answer = E2BIG;
+	draw();
+	expect(drawn("This window is too large to record."), "the reason for a large one");
+	(void)key(TEST_KEY_ENTER);
+	expect(begins == 1U && kwl_record_panel_is_open(), "too large to start");
+
+	/* A large window offers its own size. */
+	window_answer = 0;
+	window_extent.width = 2400U;
+	window_extent.height = 1380U;
+	draw();
+	expect(drawn("Full resolution (2400 × 1380)"), "the window's pixels");
+	window_extent = window_rect.extent;
+
+	/* A window gone leaves no choice. */
+	kept_window = NULL;
+	draw();
+	expect(!drawn("A page of notes"), "no title once gone");
+	(void)key(TEST_KEY_ENTER);
+	expect(begins == 1U, "nothing to start");
+
+	/* Another display is dimmed too, without the panel. */
+	expect(kwl_record_panel_spreads(), "a window's choice is on every display");
+	server->view_output = KWL_PLANE_ANCHOR + 1U;
+	draw();
+	expect(solid_count > 0U && text_count == 0U, "the cover on the other display");
+	expect(solid(97.0f, 97.0f, 406.0f, 3.0f), "and the frame around the window");
+	server->view_output = KWL_PLANE_ANCHOR;
+
+	/* The Screen and Area buttons leave the choice; the Window button asks anew. */
+	(void)press(200, 200);
+	(void)press(500, 598 - 28);
+	expect(kept_window == NULL && !kwl_record_panel_covers(), "the Screen button");
+	(void)press(620, 598);
+	expect(kwl_record_panel_covers() && home_dismissals == 3U, "the Window button");
+	(void)press(200, 200);
+	(void)press(750, 598 - 28);
+	expect(kept_window == NULL && kwl_record_panel_covers(), "the Area button");
+
+	/* Esc closes and lets go. */
+	(void)press(620, 598);
+	(void)press(200, 200);
+	(void)key(TEST_KEY_ESC);
+	expect(!kwl_record_panel_is_open() && kept_window == NULL, "Esc");
+}
+
+/* The count of a window: at its middle, nothing dimmed, the input going on; nothing drawn while it records. */
+static void
+check_window_count(void)
+{
+	reset(1280U, 800U);
+	phase = KWL_RECORD_COUNTING;
+	count_number = 2U;
+	kept_window = window;
+	expect(!kwl_record_panel_covers() && kwl_record_panel_showing(), "no cover while counting");
+	draw();
+	expect(solid_count == 1U && solid(240.0f, 190.0f, 120.0f, 120.0f), "the circle at its middle");
+	expect(text_count == 1U && text_x[0] == 300 && text_y[0] == 272, "the number");
+	expect(press(200, 200) == 0, "the press goes on");
+
+	/* A window may be on another display, whose pass draws the number there. */
+	expect(kwl_record_panel_spreads(), "a window's count is on every display");
+	server->view_output = KWL_PLANE_ANCHOR + 1U;
+	draw();
+	expect(solid(240.0f, 190.0f, 120.0f, 120.0f) && text_count == 1U, "the number on the other display");
+	server->view_output = KWL_PLANE_ANCHOR;
+	kept_window = NULL;
+	expect(!kwl_record_panel_spreads(), "a screen's count stays on its display");
+	kept_window = window;
+
+	phase = KWL_RECORD_RUNNING;
+	count_number = 0U;
+	draw();
+	expect(solid_count == 0U && text_count == 0U, "nothing drawn while it records");
+	expect(!kwl_record_panel_spreads(), "nothing on the other displays");
 }
 
 /* Tells whether the last frame filled a rectangle. */
@@ -749,6 +913,76 @@ kwl_record_cancel(
 	cancels++;
 }
 
+/* The window chosen, played. */
+void
+kwl_record_window_keep(
+	struct kwl_object *chosen)
+{
+	kept_window = chosen;
+}
+
+struct kwl_object *
+kwl_record_window_shown(void)
+{
+	return kept_window;
+}
+
+struct kwl_object *
+kwl_record_window_at(
+	struct kwl_server *desktop,
+	int32_t x,
+	int32_t y)
+{
+	(void)desktop;
+	if (x < window_rect.offset.x || y < window_rect.offset.y ||
+	    x >= window_rect.offset.x + (int32_t)window_rect.extent.width ||
+	    y >= window_rect.offset.y + (int32_t)window_rect.extent.height)
+		return NULL;
+	return window;
+}
+
+int
+kwl_record_window_rect(
+	struct kwl_server *desktop,
+	struct kwl_object *chosen,
+	VkRect2D *rect)
+{
+	(void)desktop;
+	(void)chosen;
+	*rect = window_rect;
+	return 0;
+}
+
+int
+kwl_record_window_ready(
+	struct kwl_server *desktop,
+	struct kwl_object *chosen,
+	VkExtent2D *extent)
+{
+	(void)desktop;
+	(void)chosen;
+	*extent = window_extent;
+	return window_answer;
+}
+
+void
+kwl_home_dismiss(
+	struct kwl_server *desktop,
+	const char *via)
+{
+	(void)desktop;
+	(void)via;
+	home_dismissals++;
+}
+
+void
+kwl_glass_close_wiseview(
+	struct kwl_server *desktop)
+{
+	(void)desktop;
+	wiseview_closes++;
+}
+
 /* The desktop around the panel, played. */
 void
 kwl_bar_popups_dismiss(
@@ -797,7 +1031,7 @@ kwl_settings_put(
 	else if (strcmp(name, "recording.full") == 0)
 		stored_full = strcmp(value, "1") == 0;
 	else if (strcmp(name, "recording.range") == 0)
-		stored_range = strcmp(value, "1") == 0;
+		stored_range = atoi(value);
 	else
 		expect(0, "only the panel's keys are kept");
 	return 0;

@@ -19,6 +19,8 @@
 #include "vm/vm.h"
 #include "vm/core.h"
 #include "wasm/store.h"
+#include "js/js.h"
+#include "js/builtin.h"
 #include "base/base.h"
 #include "base/os-system.h"
 #include "userland/tests/browser-threads/threads-posix.h"
@@ -65,6 +67,9 @@ static unsigned long test_reserves;
 static unsigned long test_releases;
 static long test_allocations;
 
+/* The times a lent buffer of a memory told that it went. */
+static unsigned test_buffers_gone;
+
 /* The checks that failed. */
 static unsigned test_failures;
 
@@ -82,6 +87,9 @@ static int test_followed(struct vm_weak *weak, vm_value slot, vm_value before);
 static void test_memory_making(void);
 static void test_memory_growing(void);
 static void test_memory_life(void);
+static void test_buffer_done(void *context);
+static int test_buffer_give(struct vm_heap *heap, struct vm_realm *realm, struct wasm_memory *memory);
+static void test_memory_buffer(void);
 static void test_table_making(void);
 static void test_table_writing(void);
 static void test_table_collecting(void);
@@ -130,6 +138,7 @@ main(
 	test_memory_making();
 	test_memory_growing();
 	test_memory_life();
+	test_memory_buffer();
 	test_table_making();
 	test_table_writing();
 	test_table_collecting();
@@ -146,8 +155,12 @@ main(
 	vm_heap_destroy(test_heap);
 	check(test_live() == 0UL, "destroy", "every reservation was given back");
 
-	/* What stays is the types' table, which lasts as long as the process: its 1000000 entries and one array of chains. */
-	check(test_allocations == 1000001L, "destroy", "only the types' table stays");
+	/*
+	 * What stays is the types' table, which lasts as long as the process: its
+	 * 1000000 entries, one array of chains, and the 977 chunks of 1024 types
+	 * each that give the type of a number.
+	 */
+	check(test_allocations == 1000978L, "destroy", "only the types' table stays");
 
 	/* The result. */
 	if (test_failures != 0U) {
@@ -686,6 +699,131 @@ test_memory_life(
 	check(test_live() == baseline, "release", "every memory gave its addresses back");
 	after = test_map_lines();
 	check(after <= lines + 8UL, "release", "the mappings do not add up");
+}
+
+/* What a lent buffer of a memory does when it goes, as the one Memory.buffer makes. */
+static void
+test_buffer_done(
+	void *context)
+{
+	test_buffers_gone++;
+	wasm_memory_block_release(context);
+}
+
+/* Lends the bytes of a memory as an ArrayBuffer its body keeps, as Memory.buffer does: 0 on success. */
+static int
+test_buffer_give(
+	struct vm_heap *heap,
+	struct vm_realm *realm,
+	struct wasm_memory *memory)
+{
+	struct wasm_memory_block *block;
+	vm_value buffer;
+	size_t mark;
+	int status;
+
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &buffer);
+	block = memory->block;
+	wasm_memory_block_keep(block);
+	status = js_typed_buffer_lend(realm, block->raw.bytes, (size_t)block->raw.size, test_buffer_done, block, &buffer);
+	if (status != 0) {
+		wasm_memory_block_release(block);
+	} else {
+		js_typed_buffer_hold(buffer);
+		vm_native_write(heap, &memory->native, &memory->buffer, buffer);
+	}
+	vm_pin_leave(heap, mark);
+	return status;
+}
+
+/* The buffer a memory gave: kept by its body, detached by a growth, and a user of the block of its own. */
+static void
+test_memory_buffer(
+	void)
+{
+	static vm_value body;
+	static vm_value seen;
+	struct vm_heap *heap;
+	struct vm_realm *realm;
+	struct wasm_memory *memory;
+	struct wasm_memory_block *block;
+	struct wasm_limits limits;
+	unsigned long live;
+	int64_t grown;
+	int status;
+	int held;
+
+	/* A heap of its own, with a realm for the buffers. */
+	test_collect();
+	live = test_live();
+	test_buffers_gone = 0U;
+	status = vm_heap_create(&heap, 0);
+	check(status == 0, "buffer", "a heap");
+	vm_heap_set_stack_base(heap, __builtin_frame_address(0));
+	status = vm_realm_create(heap, &realm);
+	check(status == 0, "buffer", "a realm");
+	status = js_install_builtins(realm);
+	check(status == 0, "buffer", "the builtins");
+	vm_heap_set_stack_base(heap, NULL);
+	body = VM_VALUE_UNDEFINED;
+	seen = VM_VALUE_UNDEFINED;
+	status = vm_pin_global(heap, &body);
+	check(status == 0, "buffer", "the body's slot");
+	status = vm_pin_global(heap, &seen);
+	check(status == 0, "buffer", "the buffer's slot");
+
+	/* A memory of one page that may grow to four. */
+	limits.minimum = 1U;
+	limits.maximum = 4U;
+	status = wasm_memory_new(heap, limits, &body);
+	memory = wasm_memory_of(body);
+	check(status == 0 && memory != NULL && memory->buffer == VM_VALUE_EMPTY, "buffer", "a memory without a buffer");
+	if (memory == NULL)
+		return;
+	block = memory->block;
+
+	/* The test takes a use of its own, so that the block can be read once the heap is done with it. */
+	wasm_memory_block_keep(block);
+	check(block->uses == 2U, "buffer", "the block counts a new user");
+
+	/* The body alone keeps the buffer, which is a user of the block of its own. */
+	status = test_buffer_give(heap, realm, memory);
+	check(status == 0 && block->uses == 3U, "buffer", "a buffer uses the block");
+	vm_heap_collect(heap);
+	vm_heap_collect(heap);
+	memory = wasm_memory_of(body);
+	seen = vm_value_newest(memory->buffer);
+	held = js_typed_buffer_held(seen);
+	check(test_buffers_gone == 0U && held == 1 && !js_typed_detached(seen), "buffer", "the body keeps its buffer through collections");
+
+	/* A growth that fails leaves it. */
+	grown = wasm_memory_grow(heap, memory, 4U);
+	check(grown == -1 && !js_typed_detached(seen) && memory->buffer != VM_VALUE_EMPTY, "buffer", "a failed growth leaves the buffer");
+
+	/* A growth by nothing detaches it and forgets it. */
+	grown = wasm_memory_grow(heap, memory, 0U);
+	check(grown == 1 && js_typed_detached(seen) && memory->buffer == VM_VALUE_EMPTY, "buffer", "a growth by nothing detaches");
+
+	/* And so does a growth by a page, with the address left where it was. */
+	status = test_buffer_give(heap, realm, memory);
+	seen = vm_value_newest(memory->buffer);
+	grown = wasm_memory_grow(heap, memory, 1U);
+	check(status == 0 && grown == 1 && js_typed_detached(seen) && memory->buffer == VM_VALUE_EMPTY, "buffer", "a growth detaches");
+	check(memory->block == block && block->pages == 2U, "buffer", "the block is the same and larger");
+
+	/* A buffer of the new size, then everything goes: the body and both buffers give up their uses. */
+	status = test_buffer_give(heap, realm, memory);
+	check(status == 0 && block->uses == 5U, "buffer", "each buffer is a user until it goes");
+	body = VM_VALUE_UNDEFINED;
+	seen = VM_VALUE_UNDEFINED;
+	vm_heap_collect(heap);
+	vm_heap_collect(heap);
+	vm_realm_destroy(realm);
+	vm_heap_destroy(heap);
+	check(test_buffers_gone == 3U && block->uses == 1U, "buffer", "every buffer told once and gave its use back");
+	wasm_memory_block_release(block);
+	check(test_live() == live, "buffer", "the addresses went back with the last use");
 }
 
 /* Creation of tables and their limits. */

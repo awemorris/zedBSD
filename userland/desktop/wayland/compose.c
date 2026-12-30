@@ -29,6 +29,7 @@
 #include "bridge.h"
 #include "netdisp.h"
 #include "record.h"
+#include "record-window.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -902,6 +903,8 @@ kwl_compose_draw(
 	unsigned missed;
 	unsigned popups;
 	unsigned subsurfaces;
+	unsigned told;
+	int recording;
 	unsigned index;
 	int partial;
 	int moving;
@@ -967,6 +970,12 @@ kwl_compose_draw(
 
 	/* The sub-surfaces follow them, held and told like them (subsurface.c draws them with their parents). */
 	subsurfaces = kwl_subsurface_collect(server, windows + all + popups, KWL_FRAME_WINDOWS - all - popups);
+
+	/* The popups of a recorded window that is not shown are held and told with them (record-window.c). */
+	told = all + popups + subsurfaces;
+	recording = kwl_record_active();
+	if (recording)
+		told = kwl_record_window_collect(server, windows, told, KWL_FRAME_WINDOWS);
 
 	/* The frame's start, when the per-frame lines were asked for (the parts of a frame). */
 	logged = kwl_log_frames(server);
@@ -1110,7 +1119,7 @@ kwl_compose_draw(
 	server->perf.compose_draw_cycles += kwl_cycles() - compose->frame_start_cycles;
 
 	/* The frame tells the surfaces it showed once its output's present is shown, the popups and sub-surfaces too. */
-	compose_tell(server, windows, all + popups + subsurfaces, &job);
+	compose_tell(server, windows, told, &job);
 	compose->frame_heads = NULL;
 	compose->frame_head_count = 0U;
 	server->dirty = 0;
@@ -3703,6 +3712,25 @@ kwl_compose_cursor(
 }
 
 /*
+ * Draws the compositor's arrow alone at the pointer in the pass being
+ * recorded: a recorded window's picture takes it while another client drags
+ * over the window (record-window.c).
+ */
+void
+kwl_compose_arrow(
+	struct kwl_server *server,
+	struct kwl_list *command)
+{
+	/* Where the cursor would be drawn: not before the pointer moved, nor over a bridge that lays its own. */
+	if (server->pointer_unmoved || kwl_bridge_cursor_takes(server))
+		return;
+
+	/* The arrow, its tip at the pointer. */
+	if (server->arrow != NULL)
+		compose_cursor_quad(server, command, server->arrow, NULL, server->pointer_x, server->pointer_y);
+}
+
+/*
  * Returns the image window mode samples for a surface: its GPU buffer's
  * import, or its copy of a wl_shm image; NULL when there is none yet.
  * Every drawing that samples a GPU buffer asks for it here, so the buffer
@@ -5267,6 +5295,9 @@ compose_record(
 
 	/* The pictures a window's dock or undock animation shows, drawn in its first frame (layer-cache.c). */
 	kwl_layers_anim_inband(server, command, windows, count);
+
+	/* A recorded window's own picture, drawn and copied before the frame's pass (record-window.c). */
+	kwl_record_draw_window(server, command);
 
 	/* The anchor's pass: its own part of the plane. */
 	server->view_output = KWL_PLANE_ANCHOR;

@@ -256,13 +256,15 @@ static void page_pdf_look(void *argument);
 static void page_pdf_point(struct page *page, const struct dom_document *document, const struct page_pointer *pointer, double *x, double *y);
 static void page_pdf_copy_take(struct page *page);
 static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
-static int page_gather_styles(struct page *page, const char *why);
+static int page_gather_styles(struct vm_cover cover, struct page *page, const char *why);
+static int page_update_styles_covered(struct vm_cover cover, struct page *page);
 static int page_boxes_animated(const struct layout_box *box, int depth);
 static const char *page_styles_again(struct page *page, unsigned *asks);
 static int page_sheets_anew(void);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
 static void page_viewport_engine(struct page *page);
+static void page_environment_changed(struct page *page);
 static int page_blank_response(const char *location, struct net_response *response);
 static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
@@ -2314,6 +2316,47 @@ page_parse_abort(
 	return 1;
 }
 
+/*
+ * Runs a microtask checkpoint of the page as a piece of the host's work, unless it runs inside one or under a script:
+ * the cells nothing has are freed while its scripts run, so that the caller keeps none over it but in a root or a pin.
+ */
+int
+page_task_checkpoint(
+	struct page *page)
+{
+	struct vm_cover cover;
+	int error;
+
+	/* The jobs, and what the host goes on with after them. */
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_checkpoint_covered(cover, page->window);
+	vm_cover_task_end(page->heap, cover);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the microtasks ran. */
+	return 0;
+}
+
+/* Tells the scripts that the page's document is interactive, as a piece of the host's work as page_task_checkpoint is one. */
+int
+page_tell_interactive(
+	struct page *page)
+{
+	struct vm_cover cover;
+	int error;
+
+	/* The state, and readystatechange when it is a new one. */
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_window_update_ready_state_covered(cover, page->window, "interactive");
+	vm_cover_task_end(page->heap, cover);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the document is interactive. */
+	return 0;
+}
+
 /* Gives the parser the text of the bytes up to end that it was not given yet (bytes is the whole document). */
 static int
 page_parse_feed(
@@ -2321,7 +2364,6 @@ page_parse_feed(
 	const unsigned char *bytes,
 	size_t end)
 {
-	struct vm_cover cover;
 	struct wb_units units;
 	int running;
 	int used;
@@ -2356,9 +2398,7 @@ page_parse_feed(
 		return error;
 
 	/* The parser has read what came: the observers hear of what it put in. */
-	cover = vm_cover_task_begin(page->heap);
-	error = bind_checkpoint_covered(cover, page->window);
-	vm_cover_task_end(page->heap, cover);
+	error = page_task_checkpoint(page);
 	if (error != 0)
 		return error;
 
@@ -2374,7 +2414,6 @@ page_parse_end(
 	size_t length)
 {
 	struct html_parser *parser;
-	struct vm_cover cover;
 	int running;
 	int error;
 
@@ -2402,14 +2441,12 @@ page_parse_end(
 		return 0;
 
 	/* The observers hear of the last of what the parser put in before the document is told to be read. */
-	cover = vm_cover_task_begin(page->heap);
-	error = bind_checkpoint_covered(cover, page->window);
-	vm_cover_task_end(page->heap, cover);
+	error = page_task_checkpoint(page);
 	if (error != 0)
 		return error;
 
 	/* The parse is over: the document is interactive before its deferred and async scripts run. */
-	error = bind_window_update_ready_state(page->window, "interactive");
+	error = page_tell_interactive(page);
 	if (error != 0)
 		return error;
 
@@ -2538,7 +2575,7 @@ page_load_feed(
 	error = page_parse_feed(page, page->parse_source.data, end);
 	if (error != 0)
 		return error;
-	return page_update_styles(page);
+	return page_task_update_styles(page);
 }
 
 /* Gives the parser the rest of the document, ends the parse, and starts loading the sheets it links. */
@@ -2562,7 +2599,7 @@ page_load_end(
 		fetch_error = page_modules_fetch(page);
 	else
 		page_modules_fetch_end(page);
-	error = page_update_styles(page);
+	error = page_task_update_styles(page);
 
 	/* The sheets the document links were taken: the parses begun ahead that none used go. */
 	page_sheet_jobs_end(page);
@@ -2620,14 +2657,14 @@ page_finish_html(
 
 	/* The document is parsed: DOMContentLoaded, then the window's load.  The sheets it links block its deferred scripts. */
 	if (started)
-		error = page_update_styles(page);
+		error = page_task_update_styles(page);
 	else
 		error = page_wait_sheets(page);
 	page_sheet_jobs_end(page);
 
 	/* An aborted parse has no end: no deferred script, no event, no load of what the document refers to. */
 	if (error == 0 && page->parse_aborted)
-		return page_gather_styles(page, "load");
+		return page_gather_styles(VM_COVER_NONE, page, "load");
 	if (error == 0 && !page->end_dropped)
 		error = page_deferred_run(page, page->window, NULL);
 	if (error == 0 && !page->end_dropped)
@@ -2642,7 +2679,7 @@ page_finish_html(
 		return error;
 
 	/* The style sheets of the document as the scripts left it. */
-	error = page_gather_styles(page, "load");
+	error = page_gather_styles(VM_COVER_NONE, page, "load");
 	if (error != 0)
 		return error;
 
@@ -3428,6 +3465,10 @@ page_viewport_publish(
 	page->images_view_width = (double)width / scale;
 	page->images_view_height = (double)height / scale;
 	page->images_view_scale = scale;
+
+	/* Another size makes the layout stale (another scale is noted as a change of the document). */
+	if (width != page->viewport_width || height != page->viewport_height)
+		page_environment_changed(page);
 	page->viewport_width = width;
 	page->viewport_height = height;
 	bind_window_set_viewport_exact(page->window, (int)lround((double)width / scale), (int)lround((double)height / scale),
@@ -3450,6 +3491,18 @@ page_viewport_engine(
 		return;
 	zoom = css_engine_base_zoom(page->css);
 	css_engine_set_viewport(page->css, (float)page->viewport_width / zoom, (float)page->viewport_height / zoom);
+}
+
+/*
+ * Counts a change of what the view shows the page in: the page is laid out again before its boxes answer a script or
+ * are drawn, and the change is a style change event of its own for the transitions.
+ */
+static void
+page_environment_changed(
+	struct page *page)
+{
+	page->environment_generation++;
+	css_motions_generation_advance(page->motions);
 }
 
 /*
@@ -3499,10 +3552,15 @@ page_set_window_fullscreen(
 	struct page *page,
 	int fullscreen)
 {
-	/* As 0 or 1, the window objects' too. */
-	page->window_fullscreen = 0;
+	int mode;
+
+	/* As 0 or 1, the window objects' too; another mode makes the layout stale. */
+	mode = 0;
 	if (fullscreen)
-		page->window_fullscreen = 1;
+		mode = 1;
+	if (mode != page->window_fullscreen)
+		page_environment_changed(page);
+	page->window_fullscreen = mode;
 	bind_window_set_window_fullscreen_tree(page->window, page->window_fullscreen);
 
 	/* The engines made already test the new mode. */
@@ -3522,10 +3580,15 @@ page_set_color_scheme(
 	struct page *page,
 	int dark)
 {
-	/* The scheme as 0 or 1, the window object's too. */
-	page->dark = 0;
+	int scheme;
+
+	/* The scheme as 0 or 1, the window object's too; another scheme makes the layout stale. */
+	scheme = 0;
 	if (dark)
-		page->dark = 1;
+		scheme = 1;
+	if (scheme != page->dark)
+		page_environment_changed(page);
+	page->dark = scheme;
 	bind_window_set_color_scheme(page->window, page->dark);
 
 	/* The engines made already test the new scheme. */
@@ -3550,6 +3613,10 @@ page_set_screen(
 		width = 0;
 		height = 0;
 	}
+
+	/* Another size makes the layout stale. */
+	if (width != page->screen_width || height != page->screen_height)
+		page_environment_changed(page);
 	page->screen_width = width;
 	page->screen_height = height;
 	bind_window_set_screen_tree(page->window, width, height);
@@ -3807,7 +3874,7 @@ page_load_resources(
 	int error;
 
 	/* The sheets the document links, and the images it shows. */
-	error = page_gather_styles(page, "load");
+	error = page_gather_styles(VM_COVER_NONE, page, "load");
 	if (error != 0)
 		return error;
 	error = page_load_images(page);
@@ -3977,6 +4044,7 @@ page_layout_run(
 	uint32_t old_laid_out_fonts_whole;
 	uint32_t old_gathered;
 	uint32_t old_generation;
+	uint32_t old_environment;
 	uint64_t old_frames;
 	size_t old_iframes;
 	size_t marked_fonts;
@@ -4116,6 +4184,7 @@ page_layout_run(
 
 		/* What the page was laid out with, kept for a verify that fails. */
 		old_generation = page->laid_out_generation;
+		old_environment = page->laid_out_environment;
 		old_frames = page->laid_out_frames;
 		old_iframes = page->laid_out_iframes;
 		old_transition = page->laid_out_transition;
@@ -4132,6 +4201,7 @@ page_layout_run(
 		page->laid_out_auto = page->auto_generation;
 		page->laid_out_gathered = page->gathered;
 		page->laid_out_generation = page_generation(page);
+		page->laid_out_environment = page->environment_generation;
 		page->laid_out_frames = frames;
 		page->laid_out_iframes = iframes;
 		page->laid_out_transition = page->transition_generation;
@@ -4180,6 +4250,7 @@ page_layout_run(
 				page->laid_out_auto = old_laid_out_auto;
 				page->laid_out_gathered = old_gathered;
 				page->laid_out_generation = old_generation;
+				page->laid_out_environment = old_environment;
 				page->laid_out_frames = old_frames;
 				page->laid_out_iframes = old_iframes;
 				page->laid_out_transition = old_transition;
@@ -4268,6 +4339,7 @@ page_layout_run(
 	page->laid_out_shape = shape;
 	page->laid_out_scale = page->device_scale;
 	page->laid_out_generation = page_generation(page);
+	page->laid_out_environment = page->environment_generation;
 	page->laid_out_frames = page_frames_generation_count(page, &page->laid_out_iframes);
 	page_frames_fonts_unpainted(page, page->document, &page->layout);
 	page_styles_settle(page);
@@ -11915,6 +11987,32 @@ int
 page_update_styles(
 	struct page *page)
 {
+	return page_update_styles_covered(VM_COVER_NONE, page);
+}
+
+int
+page_task_update_styles(
+	struct page *page)
+{
+	struct vm_cover cover;
+	int error;
+
+	/* The sheets, and what their links' handlers do. */
+	cover = vm_cover_task_begin(page->heap);
+	error = page_update_styles_covered(cover, page);
+	vm_cover_task_end(page->heap, cover);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the styles are the document's. */
+	return 0;
+}
+
+static int
+page_update_styles_covered(
+	struct vm_cover cover,
+	struct page *page)
+{
 	const struct layout_tree *stands;
 	const char *why;
 	unsigned asks;
@@ -11942,7 +12040,7 @@ page_update_styles(
 	if (page->css != NULL && !page_sheets_pending(page) &&
 	    (css_engine_calc_crowded(page->css) || css_motions_calc_crowded(page->motions))) {
 		css_motions_rehold(page->motions);
-		return page_gather_styles(page, "calc");
+		return page_gather_styles(cover, page, "calc");
 	}
 
 	/* Styles that are up to date stay. */
@@ -11985,7 +12083,7 @@ page_update_styles(
 
 	/* A new engine with the sheets as they are now. */
 	if (why != NULL) {
-		error = page_gather_styles(page, why);
+		error = page_gather_styles(cover, page, why);
 		return error;
 	}
 
@@ -12021,7 +12119,7 @@ page_update_styles(
 	page->document->user_states = css_engine_user_states(page->css);
 
 	/* The new style elements tell their scripts, once everything is brought up (a handler may change the document). */
-	error = page_sheets_fire_links(page);
+	error = page_sheets_fire_links(cover, page);
 	return error;
 }
 
@@ -13840,7 +13938,7 @@ page_load_xml(
 		return 0;
 
 	/* The document is parsed: the deferred and async scripts, the load events and the style sheets follow, as after an HTML parse. */
-	error = bind_window_update_ready_state(page->window, "interactive");
+	error = page_tell_interactive(page);
 	if (error != 0)
 		return error;
 
@@ -14086,6 +14184,7 @@ page_load_chosen(
 
 static int
 page_gather_styles(
+	struct vm_cover cover,
 	struct page *page,
 	const char *why)
 {
@@ -14203,7 +14302,7 @@ page_gather_styles(
 	}
 
 	/* The links whose sheets have arrived tell their scripts (a handler may change the document); a layout or a script leaves them to page_set_time. */
-	return page_sheets_fire_links(page);
+	return page_sheets_fire_links(cover, page);
 }
 
 /* A visited paint lookup cannot consult any history outside this page. */

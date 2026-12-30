@@ -1,9 +1,10 @@
 #!/bin/sh
 # Checks the WGSL parser (libbrowser/wgsl/) linked alone, under ASan and
-# UBSan: each rule of the module, declarations and expressions with a source
-# that keeps it and one that breaks it, the table of template lists, every
-# pair of binary operators, the bounds, damaged and mutated sources, sources of
-# the largest size on a 1 MiB stack, and the failure of each allocation.
+# UBSan: each rule of the module, declarations, expressions, attributes,
+# structures, functions and statements with a source that keeps it and one that
+# breaks it, the table of template lists, every pair of binary operators, the
+# bounds, whole shaders, damaged and mutated sources, sources of the largest
+# size on a 1 MiB stack, and the failure of each allocation.
 # --fuzz SECONDS runs libFuzzer for that long instead.
 # Last line: browser-wgsl-parse-host-test: PASS or FAIL.
 #   sh tests/browser-wgsl-parse-host-test.sh [--fuzz SECONDS] [WORK_DIR]
@@ -24,7 +25,7 @@ cc=${CC:-clang}
 directory=userland/desktop/libbrowser
 includes="-I. -I$directory"
 cflags="-std=c11 -D_DEFAULT_SOURCE -DVM_HEAP_NEW=1 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -pthread"
-wrapped="wgsl/lexer.c wgsl/number.c wgsl/template.c wgsl/tree.c wgsl/parse.c wgsl/parse-expression.c base/vector.c"
+wrapped="wgsl/lexer.c wgsl/number.c wgsl/template.c wgsl/tree.c wgsl/parse.c wgsl/parse-expression.c wgsl/parse-statement.c base/vector.c"
 plain="base/buffer.c base/utf.c vm/number.c js/unicode-props-table.c"
 
 # The libFuzzer run: the reader compiled for coverage, from the examples of the table and a dictionary.
@@ -40,11 +41,16 @@ if [ -n "$fuzz" ]; then
 	printf 'const v = a[i]<b[j]&&c[k]>d;' >"$work/corpus/d"
 	printf 'const x:array<i32,2>=array<i32,2>(1,2);' >"$work/corpus/e"
 	printf 'enable f16; diagnostic(off, a.b); var<storage, read_write> s : array<f32>; const_assert a<b<<c>(d);' >"$work/corpus/f"
+	printf 'struct S { @align(16) a : f32 } @group(0) @binding(0) var<uniform> u : S; @compute @workgroup_size(1) fn m() {}' >"$work/corpus/g"
+	printf '@vertex fn v(@builtin(vertex_index) i : u32) -> @builtin(position) vec4f { if i<1u { return vec4f(); } else if i>2u { discard; } return vec4f(1.0); }' >"$work/corpus/h"
+	printf 'fn s() { var i = 0; loop { switch i { case 0, 1: { i++; } default { break; } } continuing { i += 2; break if i > 9; } } }' >"$work/corpus/i"
+	printf 'fn t() { for (var i = 0; i < 4; i++) { while i < 2 { *p.x = 1; _ = a[i]; f(a<b, (c)<=d); } } }' >"$work/corpus/j"
 	: >"$work/dict"
 	for word in alias break case const const_assert continue continuing default diagnostic discard else enable \
 		false fn for if let loop override requires return struct switch true var while '&' '&&' '->' '@' '/' '!' \
 		'[' ']' '{' '}' ':' ',' '=' '==' '!=' '<' '<=' '<<' '>' '>=' '>>' '%' '-' '--' '.' '+' '++' '|' '||' '(' ')' \
-		';' '*' '~' '^' '+=' '-=' '*=' '/=' '%=' '&=' '|=' '^=' '<<=' '>>='; do
+		';' '*' '~' '^' '+=' '-=' '*=' '/=' '%=' '&=' '|=' '^=' '<<=' '>>=' '_' align binding blend_src builtin compute \
+		interpolate invariant location must_use size subgroup_size vertex fragment group id workgroup_size; do
 		printf '"%s"\n' "$word" >>"$work/dict"
 	done
 	if "$cc" $cflags $includes -fsanitize=fuzzer,address,undefined tests/browser-wgsl-parse-fuzz.c $sources -lm -o "$work/fuzz" 2>"$work/fuzz-build.log"; then

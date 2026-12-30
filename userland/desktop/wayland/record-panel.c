@@ -8,7 +8,7 @@
 /*
  * The screen recording's panel and count.  Shift+Super+R or the status
  * panel opens a small panel at the bottom centre of the display that has the
- * bar: the screen or an area of it, the system's sound, the microphone (off
+ * bar: the screen, a window or an area, the system's sound, the microphone (off
  * every time), the full size for a large picture, and Cancel and Start.  Start
  * keeps the choice and begins the recording (record.c), and a count of three
  * shows at the centre until the first picture is taken; Esc or the key again
@@ -20,15 +20,20 @@
  * which shows at the rectangle's middle, and while the area is recorded a red
  * frame stays just outside it, so none of them is in the recording.
  *
+ * For a window the display is dimmed around the window under the pointer,
+ * with a frame in the accent; a press chooses it, and the panel names it.
+ * Its count shows at the window's middle, with nothing dimmed.
+ *
  * The panel shows over fullscreen windows too.  It is closed by Cancel, Esc,
- * a press outside it (but for an area), another popup, a change of the
- * display, the lock screen or a system dialog.  While it is open it takes
+ * a press outside it (but for an area or a window), another popup, a change of
+ * the display, the lock screen or a system dialog.  While it is open it takes
  * every key pressed and every button; while the count shows only Esc is its
  * own.  Over a covered display no press reaches what is under the cover.
  */
 
 #include "record.h"
 #include "record-area.h"
+#include "record-window.h"
 #include "compose.h"
 #include "extras.h"
 #include "glass.h"
@@ -39,6 +44,7 @@
 #include "userland/desktop/recorder/record-wire.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -49,6 +55,7 @@
 #define PANEL_PADDING		16
 #define PANEL_TITLE		44
 #define PANEL_ROW		44
+#define PANEL_WINDOW_ROW	28
 #define PANEL_REASON		28
 #define PANEL_BUTTONS		60
 #define PANEL_BOTTOM		32
@@ -80,6 +87,10 @@
 #define AREA_FRAME_GAP		2
 #define AREA_FRAME_WIDTH	2
 
+/* A chosen window's cover, and its frame's width in units of the screen. */
+#define WINDOW_COVER		0.30f
+#define WINDOW_OUTLINE		3.0f
+
 /* How far an arrow moves the area, and with Shift (the area stays on even pixels). */
 #define AREA_STEP		2
 #define AREA_STEP_FAR		10
@@ -109,7 +120,8 @@ enum panel_row {
 /*
  * The panel.  taken_keys and taken_buttons remember the presses it took, so
  * that their releases are its own too, open or not; shown_available and
- * shown_reachable are what was last drawn.
+ * shown_reachable are what was last drawn, and hovered the window under the
+ * pointer while a window is chosen (only compared).
  */
 struct record_panel {
 	unsigned open;
@@ -119,16 +131,22 @@ struct record_panel {
 	unsigned full;
 	int shown_available;
 	unsigned shown_reachable;
+	const struct kwl_object *hovered;
 	uint32_t taken_keys[PANEL_KEYS / 32U];
 	uint32_t taken_buttons;
 };
 
-/* Where the panel's parts are, as they are now; area is 1 while a part of the display is chosen. */
+/*
+ * Where the panel's parts are, as they are now; area is 1 while a part of the
+ * display is chosen, window 1 while a window is, with the one chosen.
+ */
 struct panel_layout {
 	struct kwl_plane_rect output;
 	uint32_t pixels_width;
 	uint32_t pixels_height;
 	unsigned area;
+	unsigned window;
+	struct kwl_object *chosen;
 	int32_t x;
 	int32_t y;
 	int32_t width;
@@ -136,7 +154,9 @@ struct panel_layout {
 	int32_t range_top;
 	int32_t range_width;
 	int32_t screen_x;
+	int32_t window_x;
 	int32_t area_x;
+	int32_t window_top;
 	int32_t rows_top;
 	int32_t buttons_top;
 	int32_t cancel_x;
@@ -173,6 +193,10 @@ static uint32_t panel_area_motion(struct kwl_server *server);
 static uint32_t panel_area_cursor(enum record_area_part part);
 static void panel_area_key(struct kwl_server *server, uint32_t key);
 static void panel_range_press(struct kwl_server *server, const struct panel_layout *layout);
+static void panel_window_begin(struct kwl_server *server);
+static struct kwl_object *panel_window_under(struct kwl_server *server, const struct panel_layout *layout);
+static void panel_draw_window_cover(struct kwl_server *server, struct kwl_list *command);
+static void panel_count_place(struct kwl_server *server, int32_t *centre, int32_t *middle);
 static void panel_draw_row(struct kwl_server *server, struct kwl_list *command, const struct panel_layout *layout, int32_t top, const char *name, unsigned on, float fade);
 static void panel_draw_switch(struct kwl_server *server, struct kwl_list *command, int32_t right, int32_t middle, unsigned on, float fade);
 
@@ -200,11 +224,17 @@ kwl_record_panel_open(
 	panel_view.sound = 1U;
 	panel_view.microphone = 0U;
 	panel_view.full = 0U;
+	panel_view.hovered = NULL;
+	kwl_record_window_keep(NULL);
 	error = kwl_settings_number(server, "recording.range", &number);
 	if (error == 0 && number == (int)KWL_RECORD_AREA)
 		panel_view.range = KWL_RECORD_AREA;
+	if (error == 0 && number == (int)KWL_RECORD_WINDOW)
+		panel_view.range = KWL_RECORD_WINDOW;
 	if (panel_view.range == KWL_RECORD_AREA && server->compose != NULL)
 		record_area_begin(&panel_area, server->compose->target_width, server->compose->target_height);
+	if (panel_view.range == KWL_RECORD_WINDOW)
+		panel_window_begin(server);
 	error = kwl_settings_number(server, "recording.sound", &number);
 	if (error == 0)
 		panel_view.sound = number != 0;
@@ -228,8 +258,9 @@ kwl_record_panel_dismiss(
 		return;
 	panel_view.open = 0U;
 
-	/* A press on the area ends with the panel, and its cursor with it. */
+	/* A press on the area ends with the panel, and its cursor with it; so does the window chosen. */
 	record_area_release(&panel_area);
+	kwl_record_window_keep(NULL);
 	kwl_cursor_frame(server, 0U);
 	server->dirty = 1;
 	printf("KWL RECORD panel closed via=%s\n", via);
@@ -252,8 +283,8 @@ kwl_record_panel_open_output(void)
 }
 
 /*
- * Tells whether the pointer and the touches stay over the cover of an area:
- * while its panel is open, and during its count.
+ * Tells whether the pointer and the touches stay over the cover: while the
+ * panel of an area or a window is open, and during an area's count.
  */
 int
 kwl_record_panel_covers(void)
@@ -261,9 +292,9 @@ kwl_record_panel_covers(void)
 	VkRect2D area;
 	unsigned phase;
 
-	/* Open: only for an area. */
+	/* Open: for an area or a window. */
 	if (panel_view.open)
-		return panel_view.range == KWL_RECORD_AREA;
+		return panel_view.range == KWL_RECORD_AREA || panel_view.range == KWL_RECORD_WINDOW;
 
 	/* The count of an area. */
 	phase = kwl_record_phase();
@@ -290,11 +321,13 @@ kwl_record_panel_box(
 	struct panel_layout layout;
 	struct kwl_plane_rect output;
 	unsigned count;
+	int32_t centre;
+	int32_t middle;
 	int covers;
 
 	memset(box, 0, sizeof(*box));
 
-	/* The cover of an area takes the whole display. */
+	/* The cover of an area or a window takes the whole display. */
 	count = kwl_record_count();
 	covers = kwl_record_panel_covers();
 	if (covers && (panel_view.open || count != 0U)) {
@@ -313,17 +346,38 @@ kwl_record_panel_box(
 	/* The count's circle. */
 	if (count == 0U)
 		return 0;
-	(void)kwl_output_rect(server, KWL_PLANE_ANCHOR, &output);
-	kwl_overlay_box_add_shadowed(box, output.x + (int32_t)output.width / 2 - COUNT_SIDE / 2,
-	    output.y + (int32_t)output.height / 2 - COUNT_SIDE / 2, COUNT_SIDE, COUNT_SIDE, 0, 0);
+	panel_count_place(server, &centre, &middle);
+	kwl_overlay_box_add_shadowed(box, centre - COUNT_SIDE / 2, middle - COUNT_SIDE / 2, COUNT_SIDE, COUNT_SIDE, 0, 0);
 
 	/* Succeeded: the count's place. */
 	return 1;
 }
 
 /*
+ * Tells whether the other displays' passes draw something of the panel's too:
+ * the cover of a window being chosen, or a window's count, since the window
+ * may be on any of them.
+ */
+int
+kwl_record_panel_spreads(void)
+{
+	struct kwl_object *window;
+	unsigned count;
+
+	/* A window being chosen. */
+	if (panel_view.open && panel_view.range == KWL_RECORD_WINDOW)
+		return 1;
+
+	/* Succeeded: whether a window's count shows. */
+	count = kwl_record_count();
+	window = kwl_record_window_shown();
+	return count != 0U && window != NULL;
+}
+
+/*
  * Draws the panel, the count, or an area's cover and frame on the display that
- * has the bar.
+ * has the bar; a window's cover and count also on the other displays
+ * (kwl_record_panel_spreads).
  */
 void
 kwl_record_panel_draw(
@@ -335,16 +389,28 @@ kwl_record_panel_draw(
 	float edges[4];
 	unsigned count;
 	unsigned phase;
+	int32_t centre;
+	int32_t middle;
+	int anchor;
+	int spreads;
 	int recorded;
 	int placed;
+	int choosing;
 
-	/* Only on that display, and not on the login or lock screen. */
-	if (server->view_output != KWL_PLANE_ANCHOR || server->greeter || server->locked)
+	/* Not on the login or lock screen. */
+	if (server->greeter || server->locked)
 		return;
 	count = kwl_record_count();
 	phase = kwl_record_phase();
 	recorded = kwl_record_area(&area);
+	choosing = panel_view.open && panel_view.range == KWL_RECORD_WINDOW;
 	if (!panel_view.open && count == 0U && !recorded)
+		return;
+
+	/* Only on that display, but for a window's cover and count. */
+	anchor = server->view_output == KWL_PLANE_ANCHOR;
+	spreads = kwl_record_panel_spreads();
+	if (!anchor && !spreads)
 		return;
 
 	/* Over the windows and the popups, in the colours the appearance maps. */
@@ -353,7 +419,7 @@ kwl_record_panel_draw(
 	server->draw_section = KWL_SECTION_OTHER;
 	server->keep_colours = 0U;
 
-	/* The open panel, over the cover of the area being chosen. */
+	/* The open panel, over the cover of the area or the window being chosen. */
 	if (panel_view.open) {
 		if (panel_view.range == KWL_RECORD_AREA && server->compose != NULL) {
 			panel_area_rect(&area);
@@ -361,7 +427,10 @@ kwl_record_panel_draw(
 			panel_draw_marks(server, command, &area);
 			panel_draw_size(server, command, &area);
 		}
-		panel_draw_open(server, command);
+		if (choosing)
+			panel_draw_window_cover(server, command);
+		if (anchor)
+			panel_draw_open(server, command);
 		return;
 	}
 
@@ -380,9 +449,11 @@ kwl_record_panel_draw(
 		return;
 	}
 
-	/* The count of the screen, at the display's middle. */
-	(void)kwl_output_rect(server, KWL_PLANE_ANCHOR, &output);
-	panel_draw_count(server, command, count, output.x + (int32_t)output.width / 2, output.y + (int32_t)output.height / 2);
+	/* The count of a window at its middle, or of the screen at the display's. */
+	if (count == 0U)
+		return;
+	panel_count_place(server, &centre, &middle);
+	panel_draw_count(server, command, count, centre, middle);
 }
 
 /*
@@ -397,6 +468,7 @@ kwl_record_panel_button(
 	uint32_t state)
 {
 	struct panel_layout layout;
+	struct kwl_object *window;
 	enum panel_row row;
 	uint32_t bit;
 	int covers;
@@ -430,8 +502,9 @@ kwl_record_panel_button(
 	}
 
 	/*
-	 * A press outside the panel moves or draws the area being chosen; else it
-	 * closes the panel, and on the bar goes on to what is there.
+	 * A press outside the panel moves or draws the area being chosen, or
+	 * chooses the window under it; else it closes the panel, and on the bar
+	 * goes on to what is there.
 	 */
 	panel_layout(server, &layout);
 	inside = server->pointer_x >= layout.x && server->pointer_x < layout.x + layout.width &&
@@ -440,6 +513,16 @@ kwl_record_panel_button(
 		panel_view.taken_buttons |= bit;
 		if (button == KWL_BUTTON_LEFT && server->pointer_output == KWL_PLANE_ANCHOR)
 			panel_area_press(server, &layout);
+		return 1;
+	}
+	if (!inside && layout.window) {
+		panel_view.taken_buttons |= bit;
+		window = panel_window_under(server, &layout);
+		if (button != KWL_BUTTON_LEFT || window == NULL)
+			return 1;
+		kwl_record_window_keep(window);
+		server->dirty = 1;
+		printf("KWL RECORD window chosen\n");
 		return 1;
 	}
 	if (!inside) {
@@ -453,7 +536,7 @@ kwl_record_panel_button(
 	if (button != KWL_BUTTON_LEFT)
 		return 1;
 
-	/* The row of the range: the screen or an area. */
+	/* The row of the range: the screen, a window or an area. */
 	if (server->pointer_y >= layout.range_top && server->pointer_y < layout.rows_top) {
 		panel_range_press(server, &layout);
 		return 1;
@@ -499,13 +582,15 @@ kwl_record_panel_button(
 
 /*
  * Takes the pointer's motion while the panel is open or an area's count shows:
- * nothing under it hears it, and the cursor tells what a press would do.
- * Returns 1 when taken.
+ * nothing under it hears it, and the cursor tells what a press would do; a
+ * window chosen from follows the pointer.  Returns 1 when taken.
  */
 int
 kwl_record_panel_motion(
 	struct kwl_server *server)
 {
+	struct panel_layout layout;
+	const struct kwl_object *under;
 	uint32_t cursor;
 	int covers;
 
@@ -519,6 +604,15 @@ kwl_record_panel_motion(
 	if (panel_view.open && panel_view.range == KWL_RECORD_AREA)
 		cursor = panel_area_motion(server);
 	kwl_cursor_frame(server, cursor);
+
+	/* The frame goes to the window under the pointer. */
+	if (panel_view.open && panel_view.range == KWL_RECORD_WINDOW) {
+		panel_layout(server, &layout);
+		under = panel_window_under(server, &layout);
+		if (under != panel_view.hovered)
+			server->dirty = 1;
+		panel_view.hovered = under;
+	}
 
 	/* Succeeded: the motion was the panel's. */
 	return 1;
@@ -616,13 +710,19 @@ panel_start(
 {
 	struct panel_layout layout;
 	struct kwl_record_choice choice;
+	const char *range;
 
 	/* A press on the area in hand ends where it is. */
 	record_area_release(&panel_area);
 	panel_layout(server, &layout);
 
 	/* The range, the sound and the size are remembered; the microphone is not. */
-	(void)kwl_settings_put(server, "recording.range", layout.area ? "1" : "0");
+	range = "0";
+	if (layout.area)
+		range = "1";
+	if (layout.window)
+		range = "2";
+	(void)kwl_settings_put(server, "recording.range", range);
 	(void)kwl_settings_put(server, "recording.sound", panel_view.sound ? "1" : "0");
 	(void)kwl_settings_put(server, "recording.full", panel_view.full ? "1" : "0");
 	memset(&choice, 0, sizeof(choice));
@@ -630,6 +730,10 @@ panel_start(
 	if (layout.area) {
 		choice.range = KWL_RECORD_AREA;
 		panel_area_rect(&choice.area);
+	}
+	if (layout.window) {
+		choice.range = KWL_RECORD_WINDOW;
+		choice.window = layout.chosen;
 	}
 	choice.sound = panel_view.sound && layout.reachable;
 	choice.microphone = panel_view.microphone && layout.reachable;
@@ -646,12 +750,14 @@ panel_layout(
 {
 	struct kl_backend_audio_state audio;
 	struct kwl_compose *compose;
+	VkExtent2D extent;
 	char text[96];
 	uint32_t longest;
 	int32_t most;
 	int32_t wanted;
 	int available;
 	int readback;
+	int picture;
 
 	memset(layout, 0, sizeof(*layout));
 	(void)kwl_output_rect(server, KWL_PLANE_ANCHOR, &layout->output);
@@ -666,17 +772,28 @@ panel_layout(
 		layout->pixels_width = compose->target_width;
 		layout->pixels_height = compose->target_height;
 		layout->area = panel_view.range == KWL_RECORD_AREA;
+		layout->window = panel_view.range == KWL_RECORD_WINDOW;
 		readback = compose->readback != 0U;
 	}
 	longest = layout->pixels_width;
 	if (layout->pixels_height > longest)
 		longest = layout->pixels_height;
 
-	/* An area's own longer side decides for it. */
+	/* An area's own longer side decides for it, or the window's picture's. */
 	if (layout->area) {
 		longest = panel_area.width;
 		if (panel_area.height > longest)
 			longest = panel_area.height;
+	}
+	picture = ENOENT;
+	memset(&extent, 0, sizeof(extent));
+	if (layout->window) {
+		layout->chosen = kwl_record_window_shown();
+		if (layout->chosen != NULL)
+			picture = kwl_record_window_ready(server, layout->chosen, &extent);
+		longest = extent.width;
+		if (extent.height > longest)
+			longest = extent.height;
 	}
 	layout->full_shown = longest > RECORD_SHRUNK_SIDE;
 
@@ -686,8 +803,16 @@ panel_layout(
 		layout->reason = kl_tr("This display cannot be captured.");
 	} else if (available == 0) {
 		layout->reason = kl_tr("Screen recording is not available on this device yet.");
+	} else if (picture == ERANGE) {
+		layout->reason = kl_tr("This window is too small to record.");
+	} else if (picture == E2BIG) {
+		layout->reason = kl_tr("This window is too large to record.");
 	}
 	layout->can_start = readback && available == 1;
+
+	/* A window is to be chosen first, and large enough. */
+	if (layout->window && picture != 0)
+		layout->can_start = 0U;
 
 	/* The buttons as wide as their words. */
 	layout->cancel_width = glass_text_width(server, SIZE_BAR, kl_tr("Cancel")) + 32;
@@ -717,6 +842,8 @@ panel_layout(
 
 	/* The title, the range, the rows, the reason and the buttons. */
 	layout->height = PANEL_TITLE + 3 * PANEL_ROW + PANEL_BUTTONS;
+	if (layout->chosen != NULL)
+		layout->height += PANEL_WINDOW_ROW;
 	if (layout->full_shown)
 		layout->height += PANEL_ROW;
 	if (layout->reason != NULL)
@@ -728,26 +855,33 @@ panel_layout(
 	if (layout->y < layout->output.y + PANEL_MARGIN)
 		layout->y = layout->output.y + PANEL_MARGIN;
 	layout->range_top = layout->y + PANEL_TITLE;
-	layout->range_width = (layout->width - 2 * PANEL_PADDING - BUTTON_GAP) / 2;
+	layout->range_width = (layout->width - 2 * PANEL_PADDING - 2 * BUTTON_GAP) / 3;
 	layout->screen_x = layout->x + PANEL_PADDING;
-	layout->area_x = layout->screen_x + layout->range_width + BUTTON_GAP;
-	layout->rows_top = layout->range_top + PANEL_ROW;
+	layout->window_x = layout->screen_x + layout->range_width + BUTTON_GAP;
+	layout->area_x = layout->window_x + layout->range_width + BUTTON_GAP;
+	layout->window_top = layout->range_top + PANEL_ROW;
+	layout->rows_top = layout->window_top;
+	if (layout->chosen != NULL)
+		layout->rows_top += PANEL_WINDOW_ROW;
 	layout->buttons_top = layout->y + layout->height - PANEL_BUTTONS;
 	layout->start_x = layout->x + layout->width - PANEL_PADDING - layout->start_width;
 	layout->cancel_x = layout->start_x - BUTTON_GAP - layout->cancel_width;
 }
 
-/* Writes the row of the full size, with the pixels of the screen or of the area. */
+/* Writes the row of the full size, with the pixels of the screen, the area or the window. */
 static void
 panel_full_text(
 	struct kwl_server *server,
 	char *text,
 	size_t size)
 {
+	struct kwl_object *window;
+	VkExtent2D extent;
 	uint32_t pixels_width;
 	uint32_t pixels_height;
 	char width[16];
 	char height[16];
+	int error;
 
 	/* The layout asks only when the display is drawn. */
 	pixels_width = server->compose->target_width;
@@ -755,6 +889,14 @@ panel_full_text(
 	if (panel_view.range == KWL_RECORD_AREA) {
 		pixels_width = panel_area.width;
 		pixels_height = panel_area.height;
+	}
+	window = kwl_record_window_shown();
+	if (panel_view.range == KWL_RECORD_WINDOW && window != NULL) {
+		error = kwl_record_window_ready(server, window, &extent);
+		if (error == 0) {
+			pixels_width = extent.width;
+			pixels_height = extent.height;
+		}
 	}
 	(void)snprintf(width, sizeof(width), "%u", pixels_width);
 	(void)snprintf(height, sizeof(height), "%u", pixels_height);
@@ -818,6 +960,7 @@ panel_draw_open(
 	static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 	struct panel_layout layout;
 	struct glass_shape shape;
+	const char *name;
 	char text[96];
 	float fill[4];
 	float pale[4];
@@ -861,8 +1004,16 @@ panel_draw_open(
 	inner = layout.width - 2 * PANEL_PADDING;
 	glass_draw_text(server, command, SIZE_TITLE, left, layout.y + 28, kl_tr("Screen Recording"), inner, dark);
 
-	/* The screen or an area. */
+	/* The screen, a window or an area. */
 	panel_draw_range(server, command, &layout);
+
+	/* The window chosen, by its title. */
+	if (layout.chosen != NULL) {
+		name = layout.chosen->title;
+		if (name[0] == '\0')
+			name = kl_tr("Window");
+		glass_draw_text(server, command, SIZE_BAR, left, layout.window_top + 19, name, inner, soft);
+	}
 
 	/* The rows; the sound's are pale without the sound service. */
 	fade = 1.0f;
@@ -980,7 +1131,7 @@ panel_draw_count(
 	kwl_accent_done(server, kept);
 }
 
-/* Draws the two buttons of the range, the chosen one in the accent. */
+/* Draws the three buttons of the range, the chosen one in the accent. */
 static void
 panel_draw_range(
 	struct kwl_server *server,
@@ -990,8 +1141,8 @@ panel_draw_range(
 	static const float dark[4] = { 0.12f, 0.16f, 0.24f, 1.0f };
 	static const float grey[4] = { 0.62f, 0.66f, 0.72f, 0.35f };
 	static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-	const char *names[2];
-	int32_t places[2];
+	const char *names[3];
+	int32_t places[3];
 	float fill[4];
 	unsigned kept;
 	unsigned chosen;
@@ -999,14 +1150,20 @@ panel_draw_range(
 	int32_t top;
 
 	names[0] = kl_trc("record", "Screen");
-	names[1] = kl_trc("record", "Area");
+	names[1] = kl_trc("record", "Window");
+	names[2] = kl_trc("record", "Area");
 	places[0] = layout->screen_x;
-	places[1] = layout->area_x;
+	places[1] = layout->window_x;
+	places[2] = layout->area_x;
 	top = layout->range_top + (PANEL_ROW - BUTTON_HEIGHT) / 2;
-	chosen = panel_view.range == KWL_RECORD_AREA;
+	chosen = 0U;
+	if (panel_view.range == KWL_RECORD_WINDOW)
+		chosen = 1U;
+	if (panel_view.range == KWL_RECORD_AREA)
+		chosen = 2U;
 
-	/* Each button: the chosen one as the accent is, the other in grey. */
-	for (index = 0U; index < 2U; index++) {
+	/* Each button: the chosen one as the accent is, the others in grey. */
+	for (index = 0U; index < 3U; index++) {
 		if (index != chosen) {
 			glass_draw_solid(server, command, (float)places[index], (float)top, (float)layout->range_width, (float)BUTTON_HEIGHT, BUTTON_RADIUS, grey);
 			glass_draw_text_centred(server, command, SIZE_BAR, places[index] + layout->range_width / 2, top + 23, names[index], layout->range_width, dark);
@@ -1375,7 +1532,7 @@ panel_area_key(
 	server->dirty = 1;
 }
 
-/* Switches between the screen and an area with a press on their row. */
+/* Switches between the screen, a window and an area with a press on their row. */
 static void
 panel_range_press(
 	struct kwl_server *server,
@@ -1391,6 +1548,18 @@ panel_range_press(
 	/* The screen. */
 	if (server->pointer_x >= layout->screen_x && server->pointer_x < layout->screen_x + layout->range_width) {
 		panel_view.range = KWL_RECORD_SCREEN;
+		kwl_record_window_keep(NULL);
+		server->dirty = 1;
+		return;
+	}
+
+	/* A window, chosen anew. */
+	if (server->pointer_x >= layout->window_x && server->pointer_x < layout->window_x + layout->range_width) {
+		if (panel_view.range == KWL_RECORD_WINDOW)
+			return;
+		panel_view.range = KWL_RECORD_WINDOW;
+		panel_view.hovered = NULL;
+		panel_window_begin(server);
 		server->dirty = 1;
 		return;
 	}
@@ -1401,6 +1570,160 @@ panel_range_press(
 	if (server->compose == NULL)
 		return;
 	panel_view.range = KWL_RECORD_AREA;
+	kwl_record_window_keep(NULL);
 	record_area_begin(&panel_area, server->compose->target_width, server->compose->target_height);
 	server->dirty = 1;
+}
+
+/* Puts away what stands in the windows' places, so that one can be chosen: App Home and Wiseview. */
+static void
+panel_window_begin(
+	struct kwl_server *server)
+{
+	kwl_home_dismiss(server, "record");
+	kwl_glass_close_wiseview(server);
+}
+
+/* Gives the window a press at the pointer would choose: none over the panel or the bar. */
+static struct kwl_object *
+panel_window_under(
+	struct kwl_server *server,
+	const struct panel_layout *layout)
+{
+	struct kwl_object *window;
+	int bar;
+
+	/* The panel's own, and the bar's. */
+	if (server->pointer_x >= layout->x && server->pointer_x < layout->x + layout->width &&
+	    server->pointer_y >= layout->y && server->pointer_y < layout->y + layout->height)
+		return NULL;
+	bar = 0;
+	if (server->pointer_output == KWL_PLANE_ANCHOR)
+		bar = panel_bar_at(server);
+	if (bar)
+		return NULL;
+
+	/* Succeeded: the window there, or NULL. */
+	window = kwl_record_window_at(server, server->pointer_x, server->pointer_y);
+	return window;
+}
+
+/*
+ * Dims the display being drawn around the window chosen, or else the one under
+ * the pointer, and frames it in the accent; the whole display without one.
+ */
+static void
+panel_draw_window_cover(
+	struct kwl_server *server,
+	struct kwl_list *command)
+{
+	static const float cover[4] = { 0.0f, 0.0f, 0.0f, WINDOW_COVER };
+	struct panel_layout layout;
+	struct kwl_plane_rect output;
+	struct kwl_object *window;
+	VkRect2D rect;
+	float fill[4];
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float inner_left;
+	float inner_top;
+	float inner_right;
+	float inner_bottom;
+	unsigned kept;
+	int error;
+
+	/* The display, and the window on it. */
+	(void)kwl_output_rect(server, server->view_output, &output);
+	left = (float)output.x;
+	top = (float)output.y;
+	right = left + (float)output.width;
+	bottom = top + (float)output.height;
+	window = kwl_record_window_shown();
+	if (window == NULL) {
+		panel_layout(server, &layout);
+		window = panel_window_under(server, &layout);
+	}
+	error = ENOENT;
+	if (window != NULL)
+		error = kwl_record_window_rect(server, window, &rect);
+
+	/* Without one, all of the display is dim. */
+	kept = kwl_accent_as_is(server);
+	if (error != 0) {
+		glass_draw_solid(server, command, left, top, right - left, bottom - top, 0.0f, cover);
+		kwl_accent_done(server, kept);
+		return;
+	}
+
+	/* The window's sides, kept to the display. */
+	inner_left = (float)rect.offset.x;
+	inner_top = (float)rect.offset.y;
+	inner_right = inner_left + (float)rect.extent.width;
+	inner_bottom = inner_top + (float)rect.extent.height;
+	if (inner_left < left)
+		inner_left = left;
+	if (inner_top < top)
+		inner_top = top;
+	if (inner_right > right)
+		inner_right = right;
+	if (inner_bottom > bottom)
+		inner_bottom = bottom;
+	if (inner_right < inner_left)
+		inner_right = inner_left;
+	if (inner_bottom < inner_top)
+		inner_bottom = inner_top;
+
+	/* The four parts around it, where it leaves any. */
+	if (inner_top > top)
+		glass_draw_solid(server, command, left, top, right - left, inner_top - top, 0.0f, cover);
+	if (bottom > inner_bottom)
+		glass_draw_solid(server, command, left, inner_bottom, right - left, bottom - inner_bottom, 0.0f, cover);
+	if (inner_left > left)
+		glass_draw_solid(server, command, left, inner_top, inner_left - left, inner_bottom - inner_top, 0.0f, cover);
+	if (right > inner_right)
+		glass_draw_solid(server, command, inner_right, inner_top, right - inner_right, inner_bottom - inner_top, 0.0f, cover);
+	kwl_accent_done(server, kept);
+
+	/* The frame just outside the window, in the accent. */
+	inner_left = (float)rect.offset.x;
+	inner_top = (float)rect.offset.y;
+	inner_right = inner_left + (float)rect.extent.width;
+	inner_bottom = inner_top + (float)rect.extent.height;
+	kwl_accent_colour(server, server->dark, KWL_ACCENT_FILL, 1.0f, fill);
+	kept = kwl_accent_as_is(server);
+	glass_draw_solid(server, command, inner_left - WINDOW_OUTLINE, inner_top - WINDOW_OUTLINE, inner_right - inner_left + 2.0f * WINDOW_OUTLINE, WINDOW_OUTLINE, 0.0f, fill);
+	glass_draw_solid(server, command, inner_left - WINDOW_OUTLINE, inner_bottom, inner_right - inner_left + 2.0f * WINDOW_OUTLINE, WINDOW_OUTLINE, 0.0f, fill);
+	glass_draw_solid(server, command, inner_left - WINDOW_OUTLINE, inner_top, WINDOW_OUTLINE, inner_bottom - inner_top, 0.0f, fill);
+	glass_draw_solid(server, command, inner_right, inner_top, WINDOW_OUTLINE, inner_bottom - inner_top, 0.0f, fill);
+	kwl_accent_done(server, kept);
+}
+
+/* Gives where the count shows: the middle of the window recorded, or of the display with the bar. */
+static void
+panel_count_place(
+	struct kwl_server *server,
+	int32_t *centre,
+	int32_t *middle)
+{
+	struct kwl_plane_rect output;
+	struct kwl_object *window;
+	VkRect2D rect;
+	int error;
+
+	/* The display's. */
+	(void)kwl_output_rect(server, KWL_PLANE_ANCHOR, &output);
+	*centre = output.x + (int32_t)output.width / 2;
+	*middle = output.y + (int32_t)output.height / 2;
+
+	/* The window's, while there is one with an image. */
+	window = kwl_record_window_shown();
+	if (window == NULL)
+		return;
+	error = kwl_record_window_rect(server, window, &rect);
+	if (error != 0)
+		return;
+	*centre = rect.offset.x + (int32_t)rect.extent.width / 2;
+	*middle = rect.offset.y + (int32_t)rect.extent.height / 2;
 }

@@ -301,6 +301,11 @@ drv_i915_resident_run(
 	display->window.run_pipes = drv_i915_head_run_pipes(display);
 	env->cfg.also_pipes = (uint8_t)display->window.run_pipes;
 
+	/* The CD clock and level that head needs too: the run sets the larger need while every pipe is dark. */
+	drv_i915_head_run_clock(display, &display->window.run_clock_khz, &display->window.run_clock_level);
+	env->cfg.clock_floor_khz = display->window.run_clock_khz;
+	env->cfg.clock_floor_level = display->window.run_clock_level;
+
 	/* Kept buffers of another size (the output changed meanwhile) are given back and made again. */
 	mode = &env->cfg.mode;
 	if (kept &&

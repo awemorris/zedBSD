@@ -219,6 +219,12 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
    - Page flips occur at the display controller level via `GPU_DISPLAY_PRESENT`
      synchronized with hardware VBLANK, achieving bare-metal performance,
      ultra-low latency, and Variable Refresh Rate (VRR) support.
+   - The other displays are drawn by the composed frames. While another display
+     (a screen or a network display) mirrors the desktop or extends it, a
+     fullscreen game or video is therefore composed, and every display keeps
+     its picture. Direct scanout starts once the output is the only display
+     shown. A display connected during direct scanout lights when it ends.
+   - A fullscreen game hides the cursor on its own display only.
 5. **Video Overlays (Underlay)**:
    - A decoded NV12 picture can be shown by a hardware overlay plane instead of
      being composed: the compositor punches a transparent hole (premultiplied

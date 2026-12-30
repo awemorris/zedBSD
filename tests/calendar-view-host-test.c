@@ -8,9 +8,8 @@
 /*
  * Draws Calendar's view (userland/desktop/calendar/view.c) on
  * the host into pictures at chosen times, and drives it as the window
- * would: the start, a date clicked and the small desk calendar's page
- * turning, a kind of event dragged onto a date and the cell sinking, the
- * memo typed in and dragged onto a date, the event kept double clicked
+ * would: the start, a date clicked, a kind of event dragged onto a date and
+ * the cell sinking, the memo typed in and dragged onto a date, the event kept double clicked
  * and double tapped on its pill to edit it, a click where a day
  * has no item opening a new event in the months, the week and the day and in
  * a window too narrow for the panel (the editor over the months), the next
@@ -56,8 +55,8 @@ void keiui_theme_set(unsigned appearance, unsigned accent);
 #define TEST_SHORT_HEIGHT	680
 
 /* A window so short that the menu of a low row opens over it. */
-#define TEST_SHORT_MENU		440
-#define TEST_SCROLL_MENU	400
+#define TEST_SHORT_MENU		388
+#define TEST_SCROLL_MENU	348
 
 /* A point of the sidebar where nothing is, under its rows. */
 #define TEST_MENU_AWAY_X	60
@@ -172,7 +171,6 @@ static void test_has(const char *name, const char *expected);
 static void test_absent(const char *name, const char *unexpected);
 static void test_narrow(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const char *prefix);
 static int test_save(struct cal_view *view, const struct kl_canvas *canvas, const char *prefix, const char *name, int glass);
-static void test_page_ink(const struct cal_view *view, const char *name);
 
 /*
  * Draws and drives the view and checks what it logged.
@@ -182,7 +180,6 @@ main(
 	int argc,
 	char **argv)
 {
-	static const char *const flips[] = { "flip-0", "flip-1", "flip-2", "flip-3", "flip-4", "flip-5" };
 	static const char *const sinks[] = { "sink-0", "sink-1", "sink-2" };
 	static const uint32_t memo_keys[] = { KL_KEY_SPACE, 24U, 37U };
 	struct cal_date today;
@@ -194,12 +191,9 @@ main(
 	struct cal_view view;
 	struct kl_ui *ui;
 	uint32_t *pixels;
-	uint32_t *copy;
 	size_t count;
 	size_t kept;
-	int desk_only;
 	int error;
-	int same;
 	int i;
 
 	/* The fonts and the prefix of the pictures. */
@@ -221,10 +215,6 @@ main(
 	if (pixels == NULL)
 		return 2;
 
-	/* A copy of a frame, to compare. */
-	copy = calloc((size_t)TEST_WIDTH * TEST_HEIGHT, sizeof(copy[0]));
-	if (copy == NULL)
-		return 2;
 	error = kl_canvas_init(&canvas, pixels, TEST_WIDTH, TEST_WIDTH, TEST_HEIGHT);
 	if (error != 0)
 		return 2;
@@ -266,31 +256,14 @@ main(
 	(void)test_save(&view, &canvas, argv[3], "start", 0);
 	test_check("start", "READY today=2026-10-05");
 
-	/* A frame of the desk calendar alone (as the window draws while only it moves) is the whole frame's. */
-	test_now += 400000U;
-	desk_only = cal_view_desk_only(&view);
-	cal_view_draw_desk(&view, &style, test_now);
-	memcpy(copy, pixels, (size_t)TEST_WIDTH * TEST_HEIGHT * sizeof(pixels[0]));
-	test_frame(&view, ui, &style);
-	same = memcmp(copy, pixels, (size_t)TEST_WIDTH * TEST_HEIGHT * sizeof(pixels[0]));
-	if (!desk_only || same != 0) {
-		printf("FAIL desk-only desk_only=%d same=%d\n", desk_only, same);
-		test_failures++;
-	} else {
-		printf("PASS desk-only\n");
-	}
-
-	/* A date clicked (the 14th, Wednesday of the third week): its page turns, six frames over the turn. */
+	/* A date clicked (the 14th, Wednesday of the third week). */
 	test_click(&view, ui, &style, TEST_GRID_X + 3 * TEST_COLUMN + 49, TEST_GRID_Y + 52 + 2 * TEST_ROW + 52);
 	test_has("blank-month", "BLANK date=2026-10-14 mode=Month");
 	test_has("blank-new", "EDIT new list=Work");
-	test_check("select", "FLIP from=2026-10-05 to=2026-10-14");
-	for (i = 0; i < 6; i++) {
-		/* One frame of the turn. */
-		(void)test_save(&view, &canvas, argv[3], flips[i], 0);
-		test_now += 110000U;
-		test_frame(&view, ui, &style);
-	}
+	test_check("select", "SELECT date=2026-10-14");
+	test_now += 660000U;
+	test_frame(&view, ui, &style);
+	(void)test_save(&view, &canvas, argv[3], "selected", 0);
 
 	/* The click was where the 14th has no item, so a new event of the 14th opened; Cancel closes it. */
 	test_click(&view, ui, &style, TEST_CANCEL_X, TEST_SAVE_Y);
@@ -309,7 +282,7 @@ main(
 	(void)kl_ui_pointer_button(ui, 0, test_now + 20000U);
 	test_frame(&view, ui, &style);
 	test_frame(&view, ui, &style);
-	test_check("drop", "FLIP from=2026-10-14 to=2026-10-22 reduced=0\nEDIT open index=");
+	test_check("drop", "SELECT date=2026-10-22\nEDIT open index=");
 	for (i = 0; i < 3; i++) {
 		/* One frame of the sink. */
 		(void)test_save(&view, &canvas, argv[3], sinks[i], 0);
@@ -394,11 +367,11 @@ main(
 	(void)test_save(&view, &canvas, argv[3], "november", 0);
 
 	/* Work hidden from the sidebar. */
-	test_click(&view, ui, &style, 100, 196);
+	test_click(&view, ui, &style, 100, 144);
 	test_check("hide", "LIST Work shown=0");
 	(void)test_save(&view, &canvas, argv[3], "hidden", 0);
 
-	/* The motion reduced: a click turns the page at once. */
+	/* The motion reduced: today is chosen at once. */
 	cal_view_action(&view, CAL_ACTION_MOTION, test_now);
 	test_check("motion", "MOTION reduced=1");
 	cal_view_action(&view, CAL_ACTION_TODAY, test_now);
@@ -408,8 +381,8 @@ main(
 		test_frame(&view, ui, &style);
 	}
 
-	/* The page turned at once. */
-	test_check("reduced", "reduced=1");
+	/* Today chosen. */
+	test_check("reduced", "SELECT date=2026-10-05");
 	(void)test_save(&view, &canvas, argv[3], "reduced", 0);
 
 	/* The week and the day of the day chosen, then the months again. */
@@ -449,7 +422,7 @@ main(
 	test_expect("week-forward", view.selected.month == 10 && view.selected.day == 7);
 
 	/* Month View of the sidebar shows the months again; then the week as before. */
-	test_click(&view, ui, &style, 80, 81);
+	test_click(&view, ui, &style, 80, 29);
 	test_check("place-month", "MODE Month");
 	test_click(&view, ui, &style, 596, 30);
 
@@ -526,7 +499,6 @@ main(
 	kl_canvas_release(&canvas);
 	kl_canvas_release(&short_canvas);
 	free(pixels);
-	free(copy);
 	kl_text_close(&text);
 
 	/* Reports whether every check passed. */
@@ -1107,7 +1079,6 @@ test_accounts(
 	test_frame(&view, ui, style);
 	test_frame(&view, ui, style);
 	(void)test_save(&view, style->canvas, prefix, "account-month-dark", 0);
-	test_page_ink(&view, "desk-calendar-dark");
 
 	/* At 125 %: the months and the week, dark and light. */
 	pixels = malloc((size_t)TEST_SCALED_WIDTH * TEST_SCALED_HEIGHT * sizeof(pixels[0]));
@@ -1415,12 +1386,12 @@ test_sidebar(
 	eighth = *today;
 	eighth.day = 8;
 	before = cal_picture_day(cal_model_take(), &eighth, turns, 16, NULL);
-	test_sidebar_click(&view, ui, style, 60, 346 + 16);
+	test_sidebar_click(&view, ui, style, 60, 294 + 16);
 	after = cal_picture_day(cal_model_take(), &eighth, turns, 16, NULL);
 	test_expect("sidebar-hide", after + 1U == before);
 	taken = cal_view_take_choice(&view, &choice);
 	test_expect("sidebar-hide-choice", taken == 1 && strcmp(choice.key, "A1/c0") == 0 && choice.shown == 0);
-	test_sidebar_click(&view, ui, style, 60, 346 + 16);
+	test_sidebar_click(&view, ui, style, 60, 294 + 16);
 	after = cal_picture_day(cal_model_take(), &eighth, turns, 16, NULL);
 	test_expect("sidebar-show", after == before);
 	taken = cal_view_take_choice(&view, &choice);
@@ -1430,7 +1401,7 @@ test_sidebar(
 	test_has("sidebar-hide-log", "LIST calendar=64 shown=0");
 
 	/* A local row keeps its choice too. */
-	test_sidebar_click(&view, ui, style, 60, 180 + 16);
+	test_sidebar_click(&view, ui, style, 60, 128 + 16);
 	taken = cal_view_take_choice(&view, &choice);
 	test_expect("sidebar-local-choice", taken == 1 && strcmp(choice.key, "local/Work") == 0 && choice.shown == 0);
 	/* An event kept on the hidden calendar shows it again, and that choice is kept too. */
@@ -1460,7 +1431,7 @@ test_sidebar(
 		test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
 		(void)snprintf(name, sizeof(name), "sidebar-mark-%s", marks[at]);
 		(void)test_save(&view, style->canvas, prefix, name, 0);
-		test_sidebar_click(&view, ui, style, 212 - 8 - 14, 316 + 15);
+		test_sidebar_click(&view, ui, style, 212 - 8 - 14, 264 + 15);
 		if (at == CAL_ACCOUNT_TROUBLE)
 			test_expect("sidebar-trouble", view.ask == CAL_ACTION_ACCOUNTS);
 		else if (at == CAL_ACCOUNT_REFUSED)
@@ -1485,7 +1456,7 @@ test_sidebar(
 		return;
 	for (y = 0; y < 30; y++) {
 		for (x = 0; x < 24; x++)
-			short_mark[y * 24 + x] = pixels[(316 + y) * width + 180 + x];
+			short_mark[y * 24 + x] = pixels[(264 + y) * width + 180 + x];
 	}
 	memset(long_address, 'a', 300U);
 	(void)snprintf(long_address + 300, sizeof(long_address) - 300U, "@example.com");
@@ -1496,7 +1467,7 @@ test_sidebar(
 	same = 1;
 	for (y = 0; y < 30; y++) {
 		for (x = 0; x < 24; x++) {
-			if (short_mark[y * 24 + x] != pixels[(316 + y) * width + 180 + x])
+			if (short_mark[y * 24 + x] != pixels[(264 + y) * width + 180 + x])
 				same = 0;
 		}
 	}
@@ -1511,7 +1482,7 @@ test_sidebar(
 	test_now += 1000000U;
 	test_sidebar_frame(&view, ui, style, TEST_WIDTH, TEST_HEIGHT);
 	(void)test_save(&view, style->canvas, prefix, "sidebar-none", 0);
-	test_sidebar_click(&view, ui, style, 60, 316 + 16);
+	test_sidebar_click(&view, ui, style, 60, 264 + 16);
 	test_expect("sidebar-add", view.ask == CAL_ACTION_ACCOUNTS);
 
 	/* N6: the line under the days' names takes its height, and gives it back. */
@@ -1556,19 +1527,19 @@ test_sidebar(
 	(void)test_save(&view, style->canvas, prefix, "sidebar-many-end", 0);
 	calendars = cal_picture_calendars(cal_model_take(), &calendar_count);
 	test_expect("sidebar-many-count", calendars != NULL && calendar_count == CAL_LOCAL_MAX + 40U);
-	test_expect("sidebar-many-scrolled", view.side_scroll.y == 946.0);
+	test_expect("sidebar-many-scrolled", view.side_scroll.y == 894.0);
 	test_log_length = 0;
 	test_log[0] = '\0';
-	test_sidebar_click(&view, ui, style, 60, 316 + 30 + 39 * 34 - 946 + 16);
+	test_sidebar_click(&view, ui, style, 60, 264 + 30 + 39 * 34 - 894 + 16);
 	taken = cal_view_take_choice(&view, &choice);
 	test_expect("sidebar-many-last", taken == 1 && strcmp(choice.key, "A1/c39") == 0 && choice.shown == 0);
 	view.ask = 0U;
-	test_sidebar_click(&view, ui, style, 60, 316 + 30 + 40 * 34 - 946 + 16);
+	test_sidebar_click(&view, ui, style, 60, 264 + 30 + 40 * 34 - 894 + 16);
 	test_expect("sidebar-many-add", view.ask == CAL_ACTION_ACCOUNTS);
 	cal_view_select(&view, &eighth, test_now);
 	test_log_length = 0;
 	test_log[0] = '\0';
-	test_sidebar_click(&view, ui, style, 60, 117);
+	test_sidebar_click(&view, ui, style, 60, 65);
 	test_has("sidebar-many-today", "SELECT date=2026-10-05");
 	taken = cal_view_take_choice(&view, &choice);
 	test_expect("sidebar-many-under", taken == 0);
@@ -1633,7 +1604,7 @@ test_folder_calendars(
 	(void)test_save(&view, style->canvas, prefix, "folders", 0);
 
 	/* The fifth row is Music: a click hides it and keeps the choice. */
-	test_sidebar_click(&view, ui, style, 60, 316 + 16);
+	test_sidebar_click(&view, ui, style, 60, 264 + 16);
 	taken = cal_view_take_choice(&view, &choice);
 	test_expect("folders-hide", taken == 1 && strcmp(choice.key, "local/Music") == 0 && choice.shown == 0);
 	test_expect("folders-hide-bit", (view.hidden & ((uint64_t)1 << lists[4])) != 0U);
@@ -1774,23 +1745,23 @@ test_menu_rows(
 	unsigned run;
 
 	/* The four's rows: eight colors, the own color and the alerts; a folder's also a new name and deleting. */
-	test_expect("menu-count-four", test_menu_count(view, ui, style, 196) == 10U);
-	test_expect("menu-count-added", test_menu_count(view, ui, style, 332) == 12U);
+	test_expect("menu-count-four", test_menu_count(view, ui, style, 144) == 10U);
+	test_expect("menu-count-added", test_menu_count(view, ui, style, 280) == 12U);
 
 	/* Work's alerts muted by the keys; its row then shows the mark, and its menu allows them again. */
-	(void)test_menu_open(view, ui, style, 196);
+	(void)test_menu_open(view, ui, style, 144);
 	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
 	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
 	test_expect("menu-mute", view->side.menu == 0 && (view->quiet & ((uint64_t)1 << CAL_WORK)) != 0U &&
 		    test_menu_choice(view, CAL_CHOICE_QUIET, "local/Work", 1, 0));
-	(void)test_menu_open(view, ui, style, 196);
+	(void)test_menu_open(view, ui, style, 144);
 	(void)test_save(view, style->canvas, prefix, "menu-muted", 0);
 	test_menu_key(view, ui, style, KL_KEY_ESC, 0U);
 	test_expect("menu-esc", view->side.menu == 0);
 
 	/* Gym's color: the second; then its own again. */
 	gym = test_menu_list("Gym");
-	(void)test_menu_open(view, ui, style, 332);
+	(void)test_menu_open(view, ui, style, 280);
 	(void)test_save(view, style->canvas, prefix, "menu-folder", 0);
 	test_menu_key(view, ui, style, KL_KEY_DOWN, 0U);
 	test_menu_key(view, ui, style, KL_KEY_DOWN, 0U);
@@ -1798,7 +1769,7 @@ test_menu_rows(
 	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
 	calendars = cal_picture_calendars(cal_model_take(), &count);
 	test_expect("menu-color", calendars[gym].color == KL_RGB(0xef4444) && test_menu_choice(view, CAL_CHOICE_COLOR, "local/Gym", 0, 0xef4444));
-	(void)test_menu_open(view, ui, style, 332);
+	(void)test_menu_open(view, ui, style, 280);
 	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
 	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
 	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
@@ -1807,12 +1778,12 @@ test_menu_rows(
 	test_expect("menu-own", calendars[gym].color == cal_list_color(gym) && test_menu_choice(view, CAL_CHOICE_COLOR, "local/Gym", 0, -1));
 
 	/* Gym muted, then renamed to Run: the alerts' choice and the new name go with it. */
-	(void)test_menu_open(view, ui, style, 332);
+	(void)test_menu_open(view, ui, style, 280);
 	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
 	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
 	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
 	test_menu_clear(view);
-	(void)test_menu_open(view, ui, style, 332);
+	(void)test_menu_open(view, ui, style, 280);
 	test_menu_key(view, ui, style, KL_KEY_DOWN, 0U);
 	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
 	test_menu_frame(view, ui, style, TEST_HEIGHT);
@@ -1841,8 +1812,8 @@ test_menu_rows(
 	account.count = 2U;
 	(void)cal_view_accounts(view, &account, 1U);
 	test_menu_frame(view, ui, style, TEST_HEIGHT);
-	test_expect("menu-count-account", test_menu_count(view, ui, style, 430) == 11U);
-	(void)test_menu_open(view, ui, style, 430);
+	test_expect("menu-count-account", test_menu_count(view, ui, style, 378) == 11U);
+	(void)test_menu_open(view, ui, style, 378);
 	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
 	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
 	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
@@ -1888,7 +1859,7 @@ test_menu_presses(
 	test_expect("menu-keyboard-color", view->side.menu == 0 && test_menu_choice(view, CAL_CHOICE_COLOR, "local/Work", 0, 0xef4444));
 
 	/* A right click opens a row's menu; a press on the month closes it and chooses no day. */
-	row = test_menu_open(view, ui, style, 196);
+	row = test_menu_open(view, ui, style, 144);
 	selected = view->selected;
 	test_sidebar_click(view, ui, style, TEST_BLANK_X, TEST_BLANK_Y);
 	test_expect("menu-outside", view->side.menu == 0 && cal_same_day(&selected, &view->selected) && !view->editing);
@@ -1901,18 +1872,18 @@ test_menu_presses(
 	(void)test_save(view, style->canvas, prefix, "menu-hover", 0);
 	test_sidebar_click(view, ui, style, x, y);
 	test_expect("menu-more", view->side.menu && strcmp(view->side.menu_key, "local/Work") == 0 && view->choice_count == 0U);
-	(void)test_menu_open(view, ui, style, 230);
+	(void)test_menu_open(view, ui, style, 178);
 	test_expect("menu-moved", view->side.menu && strcmp(view->side.menu_key, "local/Personal") == 0);
 	test_menu_key(view, ui, style, KL_KEY_ESC, 0U);
 
 	/* A dot pressed by the pointer colors the calendar. */
-	row = test_menu_open(view, ui, style, 196);
+	row = test_menu_open(view, ui, style, 144);
 	test_sidebar_click(view, ui, style, row.x + 6 + 52 + 26, row.y + 34 + 6 + 32 + 16);
 	test_expect("menu-dot", view->side.menu == 0 && test_menu_choice(view, CAL_CHOICE_COLOR, "local/Work", 0, 0x14b8a6));
 
 	/* A finger held on a row opens its menu. */
 	test_now += 1000000U;
-	(void)kl_ui_touch_down(ui, 1, (uint32_t)(test_now / 1000U), test_now, 60.0, 196.0);
+	(void)kl_ui_touch_down(ui, 1, (uint32_t)(test_now / 1000U), test_now, 60.0, 144.0);
 	test_menu_frame(view, ui, style, TEST_HEIGHT);
 	test_now += 600000U;
 	test_menu_frame(view, ui, style, TEST_HEIGHT);
@@ -1928,7 +1899,7 @@ test_menu_presses(
 
 	/* In a short window the menu of a row low in the sidebar opens over it, inside the window: its alerts' item is there. */
 	test_menu_frame(view, ui, style, TEST_SHORT_MENU);
-	row = test_menu_open(view, ui, style, 366);
+	row = test_menu_open(view, ui, style, 314);
 	test_menu_frame(view, ui, style, TEST_SHORT_MENU);
 	(void)test_save(view, style->canvas, prefix, "menu-bottom", 0);
 	test_now += 1000000U;
@@ -1940,7 +1911,7 @@ test_menu_presses(
 
 	/* A scrolled sidebar closes the menu. */
 	test_menu_frame(view, ui, style, TEST_SCROLL_MENU);
-	(void)test_menu_open(view, ui, style, 196);
+	(void)test_menu_open(view, ui, style, 144);
 	view->side_scroll.y = 20.0;
 	test_menu_frame(view, ui, style, TEST_SCROLL_MENU);
 	test_menu_frame(view, ui, style, TEST_SCROLL_MENU);
@@ -1983,7 +1954,7 @@ test_menu_delete(
 
 	/* "Delete..." asks; Esc keeps. */
 	run = test_menu_list("Run");
-	(void)test_menu_open(view, ui, style, 366);
+	(void)test_menu_open(view, ui, style, 314);
 	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
 	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
 	test_menu_frame(view, ui, style, TEST_HEIGHT);
@@ -1993,7 +1964,7 @@ test_menu_delete(
 	test_expect("menu-ask-esc", view->side.asking == 0 && test_menu_there(root, "Run/e1.ics"));
 
 	/* Enter deletes the event; the other file keeps the folder, and that is told. */
-	(void)test_menu_open(view, ui, style, 366);
+	(void)test_menu_open(view, ui, style, 314);
 	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
 	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
 	test_menu_frame(view, ui, style, TEST_HEIGHT);
@@ -2004,7 +1975,7 @@ test_menu_delete(
 
 	/* A folder of nothing else goes whole. */
 	view->notice[0] = '\0';
-	(void)test_menu_open(view, ui, style, 332);
+	(void)test_menu_open(view, ui, style, 280);
 	test_menu_key(view, ui, style, KL_KEY_UP, 0U);
 	test_menu_key(view, ui, style, KL_KEY_ENTER, 0U);
 	test_menu_frame(view, ui, style, TEST_HEIGHT);
@@ -2040,7 +2011,7 @@ test_menu_language(
 	test_watch_cuts = 1;
 	test_now += 1000000U;
 	test_menu_frame(&view, ui, style, TEST_HEIGHT);
-	(void)test_menu_open(&view, ui, style, 332);
+	(void)test_menu_open(&view, ui, style, 280);
 	test_menu_frame(&view, ui, style, TEST_HEIGHT);
 	(void)snprintf(name, sizeof(name), "menu-%s", language);
 	(void)test_save(&view, style->canvas, prefix, name, 0);
@@ -2059,7 +2030,7 @@ test_menu_language(
 	test_menu_key(&view, ui, style, KL_KEY_ESC, 0U);
 
 	/* The question. */
-	(void)test_menu_open(&view, ui, style, 332);
+	(void)test_menu_open(&view, ui, style, 280);
 	test_menu_key(&view, ui, style, KL_KEY_UP, 0U);
 	test_menu_key(&view, ui, style, KL_KEY_ENTER, 0U);
 	test_menu_frame(&view, ui, style, TEST_HEIGHT);
@@ -2132,7 +2103,7 @@ test_menu_plus(
 {
 	struct kl_rect row;
 
-	row = test_menu_open(view, ui, style, 196);
+	row = test_menu_open(view, ui, style, 144);
 	test_menu_key(view, ui, style, KL_KEY_ESC, 0U);
 	test_sidebar_click(view, ui, style, row.x + row.width - 22, row.y - 15);
 	test_menu_frame(view, ui, style, test_menu_height);
@@ -2471,44 +2442,6 @@ test_double(
 		test_now += 200000U;
 		test_frame(view, ui, style);
 	}
-}
-
-/*
- * Checks that the number and the words under it are dark on the small desk
- * calendar's white paper, whatever the appearance.
- */
-static void
-test_page_ink(
-	const struct cal_view *view,
-	const char *name)
-{
-	const struct kl_image *image;
-	unsigned darkest[2];
-	unsigned green;
-	int x;
-	int y;
-	int part;
-
-	/* The darkest pixel of the number, and of the day of the week below it. */
-	image = &view->pages[SC_TEXTURE_PAGE];
-	darkest[0] = 255U;
-	darkest[1] = 255U;
-	for (y = 90; y < 250; y++) {
-		part = 0;
-		if (y > 210)
-			part = 1;
-		for (x = 0; x < image->width; x++) {
-			green = (image->pixels[(size_t)y * image->stride + (size_t)x] >> 8) & 0xffU;
-			if (green < darkest[part])
-				darkest[part] = green;
-		}
-	}
-	if (darkest[0] > 90U || darkest[1] > 130U) {
-		printf("FAIL %s number=%u words=%u\n", name, darkest[0], darkest[1]);
-		test_failures++;
-		return;
-	}
-	printf("PASS %s\n", name);
 }
 
 /*
@@ -2914,7 +2847,7 @@ test_copy_menu(
 {
 	int y;
 
-	for (y = 150; y < TEST_HEIGHT; y += 12) {
+	for (y = 98; y < TEST_HEIGHT; y += 12) {
 		test_now += 1000000U;
 		cal_view_context(view, 60.0, (double)y);
 		test_menu_frame(view, ui, style, TEST_HEIGHT);

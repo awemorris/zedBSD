@@ -5158,7 +5158,7 @@ script_fetch_progress(
 		/* The script ended the request in its callback (the entry may be gone), or its window went and left it. */
 		if (net_request_cancelled(request) || entry->page == NULL) {
 			net_progress_release(&progress);
-			(void)bind_checkpoint(page->window);
+			(void)page_task_checkpoint(page);
 			return;
 		}
 	}
@@ -5186,7 +5186,7 @@ script_fetch_progress(
 			}
 			net_progress_release(&progress);
 			if (told)
-				(void)bind_checkpoint(page->window);
+				(void)page_task_checkpoint(page);
 			return;
 		}
 		headers = cors ? wb_buffer_string(&exposed) : wb_buffer_string(&progress.headers);
@@ -5207,7 +5207,7 @@ script_fetch_progress(
 
 	/* Promise jobs the script's callbacks queued run now, as at the request's end. */
 	if (told)
-		(void)bind_checkpoint(page->window);
+		(void)page_task_checkpoint(page);
 }
 
 /*
@@ -6069,7 +6069,7 @@ page_wait_sheets(
 	if (page->loader == NULL) {
 		error = page_update_styles(page);
 		if (error == 0)
-			error = page_sheets_fire_links(page);
+			error = page_sheets_fire_links(VM_COVER_NONE, page);
 		return error;
 	}
 
@@ -6095,7 +6095,7 @@ page_wait_sheets(
 	/* The sheets that came are styled in, and their links' events (some a script's style query left) fire before what follows. */
 	error = page_update_styles(page);
 	if (error == 0)
-		error = page_sheets_fire_links(page);
+		error = page_sheets_fire_links(VM_COVER_NONE, page);
 	if (error != 0)
 		return error;
 
@@ -8438,6 +8438,7 @@ int
 page_fire_load(
 	struct page *page)
 {
+	struct vm_cover cover;
 	unsigned ends;
 	int present;
 	int error;
@@ -8455,11 +8456,13 @@ page_fire_load(
 	ends = page->stream_ends;
 	if (!page->load_stopped) {
 		/* A stop left the document complete, which it stays. */
-		error = bind_window_update_ready_state(page->window, "interactive");
+		error = page_tell_interactive(page);
 		if (error != 0)
 			return error;
 	}
-	error = bind_fire_dom_content_loaded(page->window);
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_fire_dom_content_loaded_covered(cover, page->window);
+	vm_cover_task_end(page->heap, cover);
 
 	/* The time DOMContentLoaded was dispatched, for the view's marks. */
 	page->dcl_us = wb_stats_now_us();
@@ -8488,7 +8491,9 @@ page_fire_load(
 	}
 
 	/* The links whose sheets are in fire before the window's load (one a script's style query styled in waited). */
-	error = page_sheets_fire_links(page);
+	cover = vm_cover_task_begin(page->heap);
+	error = page_sheets_fire_links(cover, page);
+	vm_cover_task_end(page->heap, cover);
 	if (error != 0)
 		return error;
 
@@ -8540,6 +8545,7 @@ int
 page_fire_load_resume(
 	struct page *page)
 {
+	struct vm_cover cover;
 	int error;
 
 	/* Nothing waits. */
@@ -8554,9 +8560,12 @@ page_fire_load_resume(
 		return 0;
 
 	/* The style sheets that came, styled in: their fonts start loading.  Their links' events (and any a script's style query left) fire before the window's load. */
-	error = page_update_styles(page);
-	if (error == 0)
-		error = page_sheets_fire_links(page);
+	error = page_task_update_styles(page);
+	if (error == 0) {
+		cover = vm_cover_task_begin(page->heap);
+		error = page_sheets_fire_links(cover, page);
+		vm_cover_task_end(page->heap, cover);
+	}
 	if (error != 0)
 		return error;
 
@@ -8933,7 +8942,9 @@ page_set_time(
 		return error;
 
 	/* What the layouts left to run a script: the load events of the links they styled in, then document.fonts.ready (before the window's load). */
-	error = page_sheets_fire_links(page);
+	cover = vm_cover_task_begin(page->heap);
+	error = page_sheets_fire_links(cover, page);
+	vm_cover_task_end(page->heap, cover);
 	if (error != 0)
 		return error;
 
@@ -9371,6 +9382,10 @@ script_needs_layout(
 			return 1;
 	}
 	if (page->laid_out_visits != page->visits_generation)
+		return 1;
+
+	/* Another viewport, color scheme, screen or full screen: the document is the same, its media queries may not answer the same. */
+	if (page->laid_out_environment != page->environment_generation)
 		return 1;
 
 	/* A frame's document that changed (a document of no iframe, unchanged since the layout, still has none to walk). */

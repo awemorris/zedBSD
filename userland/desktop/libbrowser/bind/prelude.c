@@ -340,7 +340,7 @@ static int prelude_fullscreen_chain_walk(struct bind_window *root, struct dom_el
 static void prelude_fullscreen_tell_frame(struct bind_window *window, struct dom_element *element, int state);
 static void prelude_fullscreen_tell_tree(struct bind_window *window, int state);
 static int prelude_fullscreen_leave_frame(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_fullscreen_call(struct bind_window *window, int op, int state);
+static int prelude_fullscreen_call(struct vm_cover cover, struct bind_window *window, int op, int state);
 static int prelude_set_close_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_close_needs(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_activation_stamp(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2682,10 +2682,12 @@ prelude_scroll_fragment(
 
 /*
  * Dispatches an event the browser fires (it is trusted) at a target: the type the event must have is the string a caller passed, or
- * (when ascii is not NULL) that text.  Whether no listener canceled it is the result.
+ * (when ascii is not NULL) that text.  Whether no listener canceled it is the result.  The caller, which gives its
+ * cover, uses no cell of its own after it that is in no root or pin.
  */
 static int
 prelude_fire_event(
+	struct vm_cover cover,
 	struct vm_realm *realm,
 	vm_value target,
 	vm_value event_value,
@@ -2731,7 +2733,7 @@ prelude_fire_event(
 
 	/* The browser's event is trusted. */
 	event->trusted = 1;
-	status = bind_dispatch(window, target, event_value, &canceled);
+	status = bind_dispatch_covered(cover, window, target, event_value, &canceled);
 	if (status != 0)
 		return status;
 
@@ -2759,7 +2761,7 @@ bind_prelude_fire(
 
 	/* The event, checked as one of the prelude's. */
 	kept = VM_VALUE_TRUE;
-	status = prelude_fire_event(realm, target, event, VM_VALUE_UNDEFINED, type, &kept);
+	status = prelude_fire_event(VM_COVER_NONE, realm, target, event, VM_VALUE_UNDEFINED, type, &kept);
 	*canceled = kept == VM_VALUE_FALSE;
 
 	/* Gives the slots back. */
@@ -2777,9 +2779,19 @@ prelude_fire(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cover cover;
+	int status;
+
 	UNUSED_PARAMETER(this_value);
 
-	return prelude_fire_event(realm, js_argument(args, count, 0), js_argument(args, count, 1), js_argument(args, count, 2), NULL, result);
+	/* The dispatch, after which nothing here uses a cell. */
+	cover = vm_cover_native(realm, prelude_fire);
+	status = prelude_fire_event(cover, realm, js_argument(args, count, 0), js_argument(args, count, 1), js_argument(args, count, 2), NULL, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: whether no listener canceled it. */
+	return 0;
 }
 
 /* pressExtends(node): whether a press with shift is moving the focus to this node. */
@@ -4081,7 +4093,7 @@ prelude_fire_form_data(
 	/* The mark as it was, set for the dispatch and put back after it. */
 	marked = form->constructing_entry_list;
 	form->constructing_entry_list = 1;
-	status = prelude_fire_event(realm, js_argument(args, count, 0), js_argument(args, count, 1), VM_VALUE_UNDEFINED, "formdata", result);
+	status = prelude_fire_event(VM_COVER_NONE, realm, js_argument(args, count, 0), js_argument(args, count, 1), VM_VALUE_UNDEFINED, "formdata", result);
 	form->constructing_entry_list = marked;
 	return status;
 }
@@ -9612,29 +9624,33 @@ prelude_fullscreen_tell_tree(
 /* Calls the prelude's fullscreen hook with an op and a state, then runs the jobs it left. */
 static int
 prelude_fullscreen_call(
+	struct vm_cover cover,
 	struct bind_window *window,
 	int op,
 	int state)
 {
 	vm_value arguments[2];
+	vm_value callee;
 	vm_value returned;
 	size_t mark;
 	int status;
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &callee);
 	vm_pin_local(window->realm->heap, &returned);
 
 	/* The call, whose failure is the page's to report. */
+	callee = vm_value_cell(window->fullscreen_hook);
 	arguments[0] = vm_value_int32(op);
 	arguments[1] = vm_value_int32(state);
-	status = vm_call(window->realm, vm_value_cell(window->fullscreen_hook), VM_VALUE_UNDEFINED, arguments, 2U, &returned);
+	status = vm_function_call_covered(cover, window->realm, &callee, &vm_undefined_slot, arguments, 2U, &returned);
 	status = bind_callback_status(window, status, "a fullscreen listener");
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
 	/* The promises it settled run their reactions. */
-	status = bind_checkpoint(window);
+	status = bind_checkpoint_covered(cover, window);
 	if (status != 0)
 		return vm_pin_return(window->realm->heap, mark, status);
 
@@ -9991,12 +10007,15 @@ bind_viewport_steps_pending(
  * before the resize it brought), the window's resize event, visualViewport's
  * resize event, then the media query lists whose result changed fire their
  * change events (in the order they were made), then the fullscreen events.
+ * The caller, which gives its cover, has the window in a root.
  */
 int
 bind_viewport_steps(
+	struct vm_cover cover,
 	struct bind_window *window)
 {
 	struct dom_element *asker;
+	vm_value callee;
 	vm_value returned;
 	int canceled;
 	int status;
@@ -10011,7 +10030,7 @@ bind_viewport_steps(
 	if (window->fullscreen_removed && window->fullscreen_hook != NULL) {
 		window->fullscreen_removed = 0;
 		prelude_fullscreen_ancestor(window);
-		status = prelude_fullscreen_call(window, 3, 0);
+		status = prelude_fullscreen_call(cover, window, 3, 0);
 		if (status != 0)
 			return status;
 	}
@@ -10034,7 +10053,7 @@ bind_viewport_steps(
 				prelude_fullscreen_tell_frame(asker->node.document->view, asker, BROWSER_FULLSCREEN_REFUSED);
 			}
 		}
-		status = prelude_fullscreen_call(window, 0, state);
+		status = prelude_fullscreen_call(cover, window, 0, state);
 		if (status != 0)
 			return status;
 	}
@@ -10043,16 +10062,17 @@ bind_viewport_steps(
 	if (window->viewport_width != window->reported_width || window->viewport_height != window->reported_height) {
 		window->reported_width = window->viewport_width;
 		window->reported_height = window->viewport_height;
-		status = bind_fire_event(window, NULL, "resize", 0, &canceled);
+		status = bind_fire_event_covered(cover, window, NULL, "resize", 0, &canceled);
 		if (status != 0)
 			return status;
-		status = bind_checkpoint(window);
+		status = bind_checkpoint_covered(cover, window);
 		if (status != 0)
 			return status;
 	}
 
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
+	vm_pin_local(window->realm->heap, &callee);
 	vm_pin_local(window->realm->heap, &returned);
 
 	/* visualViewport's resize, after the window's. */
@@ -10060,11 +10080,12 @@ bind_viewport_steps(
 	    (window->viewport_exact_width != window->reported_exact_width || window->viewport_exact_height != window->reported_exact_height)) {
 		window->reported_exact_width = window->viewport_exact_width;
 		window->reported_exact_height = window->viewport_exact_height;
-		status = vm_call(window->realm, vm_value_cell(window->viewport_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+		callee = vm_value_cell(window->viewport_hook);
+		status = vm_function_call_covered(cover, window->realm, &callee, &vm_undefined_slot, NULL, 0U, &returned);
 		status = bind_callback_status(window, status, "a visualViewport listener");
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);
-		status = bind_checkpoint(window);
+		status = bind_checkpoint_covered(cover, window);
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);
 	}
@@ -10072,11 +10093,12 @@ bind_viewport_steps(
 	/* The media query lists, after the resize. */
 	if (window->media_changed && window->media_query_hook != NULL) {
 		window->media_changed = 0;
-		status = vm_call(window->realm, vm_value_cell(window->media_query_hook), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+		callee = vm_value_cell(window->media_query_hook);
+		status = vm_function_call_covered(cover, window->realm, &callee, &vm_undefined_slot, NULL, 0U, &returned);
 		status = bind_callback_status(window, status, "a media query listener");
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);
-		status = bind_checkpoint(window);
+		status = bind_checkpoint_covered(cover, window);
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);
 	}
@@ -10084,7 +10106,7 @@ bind_viewport_steps(
 	/* The fullscreen events noted, after the resize. */
 	if (window->fullscreen_events && window->fullscreen_hook != NULL) {
 		window->fullscreen_events = 0;
-		status = prelude_fullscreen_call(window, 1, 0);
+		status = prelude_fullscreen_call(cover, window, 1, 0);
 		if (status != 0)
 			return vm_pin_return(window->realm->heap, mark, status);
 	}
@@ -10284,7 +10306,7 @@ bind_window_fullscreen_left(
 	/* The script drops its elements (one whose script was stopped runs no more, and its failures are its own). */
 	stopped = bind_window_was_terminated(window);
 	if (!stopped && window->fullscreen_hook != NULL)
-		(void)prelude_fullscreen_call(window, 2, 0);
+		(void)prelude_fullscreen_call(VM_COVER_NONE, window, 2, 0);
 
 	/* Succeeded: the program's full screen was held for the document. */
 	return 1;

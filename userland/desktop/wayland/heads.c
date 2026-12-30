@@ -50,6 +50,7 @@
 #include "extras.h"
 #include "half.h"
 #include "popup.h"
+#include "record.h"
 #include "subsurface.h"
 
 #include <errno.h>
@@ -2261,6 +2262,9 @@ heads_record_extended(
 		kwl_popup_draw(server, command);
 	}
 
+	/* The screen recording's cover and count of a window, which may be on this head (record-panel.c). */
+	kwl_record_panel_draw(server, command);
+
 	/* The head darkened while a system dialog shows on the output (admin-ask.c, key-ask-draw.c). */
 	kwl_admin_ask_draw_head(server, command);
 	kwl_key_ask_draw_head(server, command);
@@ -2284,8 +2288,9 @@ heads_record_extended(
 /*
  * Tells what a head shows besides its wallpaper: its windows (the frame's
  * list) and the pointer within a cursor's reach of it, App Home's
- * background, its bar, and the darkening of the admin dialog, as a mask
- * (1 the windows, 2 the pointer, 4 App Home, 8 the bar, 16 the darkening).
+ * background, its bar, the darkening of the admin dialog and the recording's
+ * panel, as a mask (1 the windows, 2 the pointer, 4 App Home, 8 the bar,
+ * 16 the darkening, 32 the recording's panel).
  */
 static unsigned
 heads_shows(
@@ -2346,6 +2351,11 @@ heads_shows(
 	showing = kwl_system_dialog_showing();
 	if (showing)
 		shows |= 16U;
+
+	/* The recording's choice of a window, or a window's count (record-panel.c). */
+	showing = kwl_record_panel_spreads();
+	if (showing)
+		shows |= 32U;
 
 	/* Succeeded: the mask. */
 	return shows;

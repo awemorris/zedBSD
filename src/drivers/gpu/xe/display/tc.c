@@ -298,6 +298,41 @@ drv_xe_tc_connect(
 }
 
 /*
+ * Records a port the firmware owns as connected.
+ *
+ * The firmware's ownership and TCSS power are taken as the driver's own,
+ * with a hold of the PICA's well, and all four lanes are taken as the
+ * display's since the port is only being stopped.
+ */
+int
+drv_xe_tc_adopt(
+	struct xe_tc *tc)
+{
+	uint32_t buffer;
+
+	/* Reads who holds the PHY; nothing is written. */
+	buffer = drv_xe_de_read(tc->de, tc->buffer);
+
+	/* A Thunderbolt port's PHY is not the display's to give back. */
+	if ((buffer & XE_TC_IO_TBT) != 0U)
+		return ENOTSUP;
+
+	/* The display does not own the PHY. */
+	if ((buffer & XE_TC_OWNERSHIP) == 0U)
+		return ENOENT;
+
+	/* The port holds the PICA's well like a connected one; the firmware's request already stands. */
+	tc->pica->users++;
+	tc->mode = XE_TC_DP_ALT;
+	if (tc->legacy_port)
+		tc->mode = XE_TC_LEGACY;
+	tc->max_lanes = 4U;
+
+	/* Succeeded: the port is the driver's to disconnect. */
+	return 0;
+}
+
+/*
  * Gives the ownership back and lets the power go.
  *
  * Procedure referenced: Linux 6.18.67 drivers/gpu/drm/i915/display/intel_tc.c

@@ -223,6 +223,12 @@ drv_xe_outputs_init(
 	if (de == NULL)
 		return ENOTSUP;
 
+	/* The outputs light pipe B, which a panel on another pipe than A may hold. */
+	if (device->memory.planes[0].pipe != 0U) {
+		kern_logf("xe: outputs: the panel is on pipe %c; no external outputs\n", 'A' + (int)device->memory.planes[0].pipe);
+		return ENOTSUP;
+	}
+
 	/* Allocates the outputs. */
 	outputs = kern_calloc(1U, sizeof(*outputs));
 	if (outputs == NULL)

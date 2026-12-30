@@ -3,11 +3,16 @@
 # while C code of the browser waits for a script: the elements such code has
 # in its hands stay (the element that loses the focus while its handlers run,
 # a script element that waits for style sheets while the callbacks of other
-# requests take it out of the document), the elements nothing has go also
-# within one long script (the script of a frame's document, a script another
-# one put in, which runs at the end of a timer's checkpoint, a click's
-# handler, an observer's callback for what the parser put in, at the end of
-# the text or before a script), and a page whose animation frames follow
+# requests take it out of the document, a frame that its own script, or one
+# of a frame in it, takes out from an observer's callback, a timer, a deferred
+# script or an event's handler), the elements nothing has go also within one
+# long script (the script of a frame's document, also of one its load's
+# handler gave the frame, a script another one put in, which runs at the end
+# of a timer's checkpoint, a click's handler, an observer's callback for what
+# the parser put in, at the end of the text or before a script, what waits for
+# a frame's fonts or for a part of a response, and the handlers of a sheet's
+# load, of readystatechange, also of an XML document's, of DOMContentLoaded,
+# of a frame's beforeunload, of a transition's end and of a message), and a page whose animation frames follow
 # one another does not grow because the time between two of them is too short
 # for a collection.
 # The first ones run with VM_GC_BODIES=1, which has everything that may be
@@ -31,6 +36,8 @@ failed=0
 
 # A loop of three million elements takes 60 MB when each is freed soon, and more than 1300 when none is before the script ends.
 loop_most_kib=200000
+loop_count=3000000
+[ "$sanitized" = 0 ] || loop_count=100000
 
 # The page of the animation frames has about 20 MB that live and lets 200 MB go.
 frames_most_bytes=100000000
@@ -46,7 +53,7 @@ trap cleanup EXIT
 
 # The server of the pages: a style sheet that is late, and two answers that come while a script waits for it.
 : > "$work/port"
-/usr/bin/python3 -I - "$work/port" 2> "$work/server.log" <<'PY' &
+/usr/bin/python3 -I - "$work/port" "$loop_count" 2> "$work/server.log" <<'PY' &
 import http.server
 import socketserver
 import sys
@@ -84,7 +91,7 @@ addEventListener('blur', function () { document.body.offsetHeight; script(); });
 addEventListener('load', function () { document.getElementById('o').focus(); console.log('focus ' + document.activeElement.id); });
 </script></body></html>"""
 
-LOOP = "var n = 0; for (var i = 0; i < 3000000; i++) { if (document.createElement('div')) n++; } console.log('end ' + n);"
+LOOP = "var n = 0; for (var i = 0; i < %s; i++) { if (document.createElement('div')) n++; } console.log('end ' + n);" % sys.argv[2]
 
 FRAME = '<!DOCTYPE html><iframe srcdoc="<script>' + LOOP + '</script>"></iframe>'
 
@@ -99,6 +106,57 @@ setTimeout(function () { var s = document.createElement('script'); s.src = '/loo
 OBSERVE = """<!DOCTYPE html><body><script>
 new MutationObserver(function (records, observer) { observer.disconnect(); """ + LOOP + """ }).observe(document, { childList: true, subtree: true });
 </script><p>x</p>%s</body>"""
+
+CHANGE = """<!DOCTYPE html><iframe id=f srcdoc="<p>x</p>"></iframe><script>
+var count = 0;
+f.onload = function () { if (count++ == 0) f.srcdoc = "<script>""" + LOOP + """<\\/script>"; };
+</script>"""
+
+FONTS = '<!DOCTYPE html><iframe srcdoc="<p>x</p><script>document.fonts.ready.then(function () { ' + LOOP + ' })</script>"></iframe>'
+
+PART = """<!DOCTYPE html><p>x</p><script>
+fetch('/slow-body').then(function (r) { return r.body.getReader().read(); }).then(function () { """ + LOOP + """ });
+</script>"""
+
+SHEET = """<!DOCTYPE html><p>x</p><script>
+var l = document.createElement('link');
+l.rel = 'stylesheet'; l.href = '/a.css'; l.onload = function () { """ + LOOP + """ };
+document.head.appendChild(l);
+</script>"""
+
+STATE = """<!DOCTYPE html><p>x</p><script>
+document.onreadystatechange = function () { if (document.readyState == 'interactive') { """ + LOOP + """ } };
+</script>"""
+
+PARSED = "<!DOCTYPE html><p>x</p><script>document.addEventListener('DOMContentLoaded', function () { " + LOOP + " });</script>"
+
+LEAVE = """<!DOCTYPE html><iframe id=f srcdoc="<script>onbeforeunload = function () { """ + LOOP + """ }</script>"></iframe><script>
+var count = 0;
+f.onload = function () { if (count++ == 0) setTimeout(function () { f.srcdoc = '<p>y</p>'; }, 50); };
+</script>"""
+
+TRANSITION = """<!DOCTYPE html><style>#t { color: red; transition: color 0.1s }</style><p id=t>x</p><script>
+t.addEventListener('transitionend', function () { """ + LOOP + """ });
+setTimeout(function () { t.style.color = 'blue'; }, 100);
+</script>"""
+
+MESSAGE = """<!DOCTYPE html><p>x</p><script>
+addEventListener('message', function () { """ + LOOP + """ });
+setTimeout(function () { postMessage(1, '*'); }, 100);
+</script>"""
+
+XML = """<html xmlns="http://www.w3.org/1999/xhtml"><body><p>x</p><script><![CDATA[
+document.onreadystatechange = function () { if (document.readyState == 'interactive') { """ + LOOP + """ } };
+]]></script></body></html>"""
+
+# A page whose frame is taken out from inside: gone() runs in the frame, or in one in it, and goes on after it.
+GONE = "<script>" + CHURN + "</script><iframe id=f src=/%s></iframe><script>%s</script>"
+OUT = "<script>var T = top; function gone(f) { f.remove(); f = null; T.churn(40000); T.console.log('end gone'); }"
+OUT_SCRIPT = """function put() { var s = T.document.createElement('script');
+s.src = 'data:text/javascript,' + encodeURIComponent("f.remove(); churn(40000); console.log('end gone')");
+T.document.head.appendChild(s); T.churn(1000); }"""
+OUT_OBSERVE = "new MutationObserver(function (r, o) { o.disconnect(); gone(%s); }).observe(document, { childList: true, subtree: true });</script><p>x</p>"
+OUT_AFTER = "<script>T.console.log('end but it ran')</script>"
 
 FRAMES = """<!DOCTYPE html><body><p id=d>x</p><script>
 var kept = [], count = 0, begun = performance.now();
@@ -124,6 +182,34 @@ PAGES = {
     "/loop.js": ("text/javascript", LOOP, 0),
     "/observe": ("text/html", OBSERVE % "", 0),
     "/observe-script": ("text/html", OBSERVE % "<script>console.log('waited')</script>", 0),
+    "/change": ("text/html", CHANGE, 0),
+    "/fonts": ("text/html", FONTS, 0),
+    "/part": ("text/html", PART, 0),
+    "/sheet": ("text/html", SHEET, 0),
+    "/state": ("text/html", STATE, 0),
+    "/parsed": ("text/html", PARSED, 0),
+    "/leave": ("text/html", LEAVE, 0),
+    "/transition": ("text/html", TRANSITION, 0),
+    "/message": ("text/html", MESSAGE, 0),
+    "/xml": ("application/xhtml+xml", XML, 0),
+    "/a.css": ("text/css", "p { color: red }", 0),
+    "/gone-observer": ("text/html", GONE % ("in-observer", ""), 0),
+    "/in-observer": ("text/html", OUT + OUT_OBSERVE % "frameElement" + OUT_AFTER, 0),
+    "/gone-nested": ("text/html", GONE % ("in-nested", ""), 0),
+    "/in-nested": ("text/html", "<p>m</p><iframe src=/in-nested-in></iframe><p>n</p>", 0),
+    "/in-nested-in": ("text/html", OUT + OUT_OBSERVE % "parent.frameElement" + OUT_AFTER, 0),
+    "/gone-timer": ("text/html", GONE % ("in-timer", ""), 0),
+    "/in-timer": ("text/html", OUT + OUT_SCRIPT + "setTimeout(put, 50); setTimeout(function () { T.console.log('end but it ran'); }, 400);</script>", 0),
+    "/gone-defer": ("text/html", GONE % ("in-defer", ""), 0),
+    "/in-defer": ("text/html", OUT + OUT_SCRIPT + "</script><script defer src=/put.js></script><script defer src=/ran.js></script><p>x</p>", 0),
+    "/put.js": ("text/javascript", "put();", 0),
+    "/ran.js": ("text/javascript", "T.console.log('end but it ran');", 0),
+    "/gone-sheet": ("text/html", GONE % ("in-sheet", ""), 0),
+    "/in-sheet": ("text/html", OUT + "</script><link rel=stylesheet href=/a.css onload='gone(frameElement)'><p>x</p>", 0),
+    "/gone-size": ("text/html", GONE % ("in-size", "setTimeout(function () { f.style.width = '77px'; }, 300);"), 0),
+    "/in-size": ("text/html", OUT + "onresize = function () { gone(frameElement); };</script><p>x</p>", 0),
+    "/gone-leave": ("text/html", GONE % ("in-leave", "setTimeout(function () { f.src = '/a'; }, 300);"), 0),
+    "/in-leave": ("text/html", OUT + "onbeforeunload = function () { gone(frameElement); };</script><p>x</p>", 0),
     "/frames": ("text/html", FRAMES, 0),
     "/fast.css": ("text/css", "@import url(/slow.css); b { color: blue }", 0),
     "/slow.css": ("text/css", "p { color: red }", 1.6),
@@ -139,6 +225,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path == "/slow-body":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", "8")
+            self.end_headers()
+            self.wfile.write(b"part")
+            self.wfile.flush()
+            time.sleep(1.5)
+            self.wfile.write(b"rest")
+            return
         kind, body, late = PAGES.get(self.path, ("text/plain", "", 0))
         time.sleep(late)
         self.send_response(200 if self.path in PAGES else 404)
@@ -210,14 +306,25 @@ for mode in --async --threads; do
 		run "$page$mode" $page 'request found true\nrequest done\nwaited\nend\n' $mode --settle-ms=8000 && echo "PASS $page$mode"
 	done
 done
+
+# A frame goes while its own script runs, and what waits for that script goes on without it (a frame has a resize only where it is drawn).
+for way in observer nested timer defer sheet leave size; do
+	for mode in --async --threads; do
+		[ "$way$mode" != size--async ] || continue
+		run "gone-$way$mode" "gone-$way" 'end gone\n' $mode --settle-ms=1500 && echo "PASS gone-$way$mode"
+	done
+done
 unset VM_GC_BODIES
 
 # The elements a long script lets go do not wait for its end.
-run frame frame 'end 3000000\n' --settle-ms=1000 && resident frame "$loop_most_kib"
-run click click 'end 3000000\n' --click=40,60 --settle-ms=1000 && resident click "$loop_most_kib"
-run insert insert 'end 3000000\n' --threads --settle-ms=1000 && resident insert "$loop_most_kib"
-run observe observe 'end 3000000\n' --threads --settle-ms=1000 && resident observe "$loop_most_kib"
-run observe-script observe-script 'end 3000000\nwaited\n' --threads --settle-ms=1000 && resident observe-script "$loop_most_kib"
+run frame frame "end $loop_count\n" --settle-ms=1000 && resident frame "$loop_most_kib"
+for script in change fonts part sheet state parsed leave transition message xml; do
+	run "$script" "$script" "end $loop_count\n" --threads --settle-ms=1000 && resident "$script" "$loop_most_kib"
+done
+run click click "end $loop_count\n" --click=40,60 --settle-ms=1000 && resident click "$loop_most_kib"
+run insert insert "end $loop_count\n" --threads --settle-ms=1000 && resident insert "$loop_most_kib"
+run observe observe "end $loop_count\n" --threads --settle-ms=1000 && resident observe "$loop_most_kib"
+run observe-script observe-script "end $loop_count\nwaited\n" --threads --settle-ms=1000 && resident observe-script "$loop_most_kib"
 
 # Frames that follow one another, on a thread of their own: a heap that comes to its limit is collected all the same.
 if run frames frames 'end true\n' --threads --settle-ms=20000; then

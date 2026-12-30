@@ -20,6 +20,7 @@
 #include "wasm/validate.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -125,6 +126,7 @@ static int validate_globals(struct validator *validator);
 static int validate_elements(struct validator *validator);
 static int validate_element(struct validator *validator, const struct wasm_elements *element);
 static int validate_data(struct validator *validator);
+static void validate_name_function(struct wasm_error *error, uint32_t function);
 
 /*
  * Validates one function the module defines.
@@ -233,9 +235,12 @@ wasm_module_check(
 		status = validate_data(&validator);
 	validate_release(&validator);
 
-	/* Checks each function. */
-	for (function = module->imported_functions; status == 0 && function < module->function_count; function++)
+	/* Checks each function, naming the one that is wrong. */
+	for (function = module->imported_functions; status == 0 && function < module->function_count; function++) {
 		status = wasm_function_check(module, function, declared, error);
+		if (status == EINVAL)
+			validate_name_function(error, function);
+	}
 
 	free(declared);
 	if (status != 0)
@@ -243,6 +248,22 @@ wasm_module_check(
 
 	/* Succeeded: the module is valid. */
 	return 0;
+}
+
+/* Puts "Compiling function #N failed: " before the text of an error, which is cut at its end when too long. */
+static void
+validate_name_function(
+	struct wasm_error *error,
+	uint32_t function)
+{
+	char text[WASM_ERROR_TEXT];
+
+	/* A copy of the text, for it is written over from its start. */
+	memcpy(text, error->text, sizeof(text));
+	text[sizeof(text) - 1U] = '\0';
+
+	/* The number counts the imported functions too; 120 bytes of text always fit after it. */
+	snprintf(error->text, sizeof(error->text), "Compiling function #%u failed: %.120s", (unsigned)function, text);
 }
 
 /* The name of a value type, for a message. */
