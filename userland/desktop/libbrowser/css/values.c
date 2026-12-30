@@ -500,6 +500,7 @@ static const struct values_name values_names[] = {
 	{ "ruby-overhang", CSS_PROP_RUBY_OVERHANG },
 	{ "math-style", CSS_PROP_MATH_STYLE },
 	{ "math-depth", CSS_PROP_MATH_DEPTH },
+	{ "math-shift", CSS_PROP_MATH_SHIFT },
 	{ "backdrop-filter", CSS_PROP_BACKDROP_FILTER },
 	{ "will-change", CSS_PROP_WILL_CHANGE },
 	{ "contain", CSS_PROP_CONTAIN },
@@ -1468,6 +1469,7 @@ static const struct values_keyword values_text_transform[] = {
 	{ "capitalize", CSS_TEXT_TRANSFORM_CAPITALIZE },
 	{ "uppercase", CSS_TEXT_TRANSFORM_UPPERCASE },
 	{ "lowercase", CSS_TEXT_TRANSFORM_LOWERCASE },
+	{ "math-auto", CSS_TEXT_TRANSFORM_MATH_AUTO },
 	{ NULL, 0 }
 };
 
@@ -1551,7 +1553,7 @@ static const struct values_keyword values_hyphens[] = {
 	{ NULL, 0 }
 };
 
-/* The keywords of math-style. */
+/* The keywords of math-style and math-shift. */
 static const struct values_keyword values_math_style[] = {
 	{ "normal", CSS_MATH_STYLE_NORMAL },
 	{ "compact", CSS_MATH_STYLE_COMPACT },
@@ -12328,6 +12330,7 @@ values_single(
 		table = values_ruby_overhang;
 		break;
 	case CSS_PROP_MATH_STYLE:
+	case CSS_PROP_MATH_SHIFT:
 		table = values_math_style;
 		break;
 	case CSS_PROP_TEXT_DECORATION_STYLE:
@@ -12836,6 +12839,10 @@ values_families(
 			/* The first name the system has a face for picks the face, one past the most kept too. */
 			if (face < 0 && name.length != 0) {
 				face = css_family_face(name.data, name.length);
+
+				/* math is a generic family only as a keyword: "math" in quotes names a family. */
+				if (face == CSS_FAMILY_MATH && quoted)
+					face = -1;
 				if (face >= 0)
 					value->family_face = (uint16_t)face;
 			}

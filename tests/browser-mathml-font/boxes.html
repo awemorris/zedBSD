@@ -1,0 +1,58 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><meta charset="utf-8">
+<style>
+@font-face { font-family: N; src: url(../../userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf); }
+@font-face { font-family: M; src: url(../../userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf); }
+body { margin: 0; font: 100px N; width: 600px; }
+math { font-family: M; }
+div { white-space: nowrap; }
+i { display: inline-block; width: 0; height: 0; }
+</style>
+<body><script>
+// The font has a MATH table.  The places of the boxes, from the inline start of the <math> and from its baseline (a block one: from its top), of spaces of known sizes.
+const s = (w, h, d) => `<mspace width="${w}px" height="${h}px" depth="${d}px"></mspace>`;
+let whole = 4;
+const f = (x) => Math.round(x * whole) / whole + 0;
+function t(name, block, html) {
+  const d = document.createElement('div');
+  d.innerHTML = '<i></i><math ' + (block ? 'display="block"' : '') + '>' + html + '</math>';
+  document.body.append(d);
+  const base = d.firstChild.getBoundingClientRect().bottom, m = d.lastChild.getBoundingClientRect();
+  const all = [d.lastChild, ...d.lastChild.querySelectorAll('*')];
+  const root = /^sqrt/.test(name);
+  const x0 = root ? all[2].getBoundingClientRect().x : m.x;
+  const R = (e) => { const r = e.getBoundingClientRect();
+    if (root && e.localName != 'mspace') return e.localName + ' ' + f(r.y - (block ? m.y : base));
+    return e.localName + ' ' + f(r.x - x0) + ',' + f(r.y - (block ? m.y : base)) + ' ' + f(r.width) + 'x' + f(r.height); };
+  console.log('TT ' + name + (block ? ' block' : '') + ' | ' + all.map(R).join(' | '));
+}
+document.fonts.load('100px N').then(() => document.fonts.load('100px M')).then(() => {
+  for (const b of [0, 1]) {
+    t('space', b, s(20, 30, 10));
+    t('fraction', b, '<mfrac>' + s(20, 30, 10) + s(40, 60, 5) + '</mfrac>');
+    t('fraction small', b, '<mfrac>' + s(20, 1, 1) + s(40, 1, 1) + '</mfrac>');
+    t('fraction thick', b, '<mfrac linethickness="20px">' + s(20, 30, 10) + s(40, 60, 5) + '</mfrac>');
+    t('fraction no line', b, '<mfrac linethickness="0">' + s(20, 30, 10) + s(40, 60, 5) + '</mfrac>');
+    t('fraction no line small', b, '<mfrac linethickness="0">' + s(20, 1, 1) + s(40, 1, 1) + '</mfrac>');
+    t('sup', b, '<msup>' + s(20, 1, 1) + s(10, 1, 1) + '</msup>');
+    t('sup on a tall base', b, '<msup>' + s(20, 200, 1) + s(10, 1, 1) + '</msup>');
+    t('sup deep', b, '<msup>' + s(20, 1, 1) + s(10, 1, 200) + '</msup>');
+    t('sub', b, '<msub>' + s(20, 1, 1) + s(10, 1, 1) + '</msub>');
+    t('sub of a deep base', b, '<msub>' + s(20, 1, 200) + s(10, 1, 1) + '</msub>');
+    t('sub tall', b, '<msub>' + s(20, 1, 1) + s(10, 200, 1) + '</msub>');
+    t('sub and sup', b, '<msubsup>' + s(20, 1, 1) + s(10, 1, 1) + s(15, 1, 1) + '</msubsup>');
+    t('sub and sup apart', b, '<msubsup>' + s(20, 1, 1) + s(10, 100, 1) + s(15, 1, 100) + '</msubsup>');
+    t('sub and sup apart 2', b, '<msubsup>' + s(20, 1, 1) + s(10, 100, 1) + s(15, 1, 20) + '</msubsup>');
+    t('sqrt', b, '<msqrt>' + s(20, 30, 10) + s(20, 30, 10) + '</msqrt>');
+    t('sqrt tall', b, '<msqrt>' + s(20, 300, 10) + '</msqrt>');
+    whole = 1;
+    t('nested', b, '<mfrac><mfrac>' + s(20, 30, 10) + s(20, 30, 10) + '</mfrac><msup>' + s(20, 30, 10) + s(20, 30, 10) + '</msup></mfrac>');
+    whole = 4;
+  }
+  t('sup in a denominator', 0, '<mfrac>' + s(20, 1, 1) + '<msup>' + s(20, 1, 1) + s(10, 1, 1) + '</msup></mfrac>');
+  t('sup cramped', 0, '<mrow style="math-shift: compact"><msup>' + s(20, 1, 1) + s(10, 1, 1) + '</msup></mrow>');
+  t('sup not cramped', 0, '<mrow style="math-shift: compact"><msup style="math-shift: normal">' + s(20, 1, 1) + s(10, 1, 1) + '</msup></mrow>');
+  t('table', 0, '<mrow><mtable style="border-spacing: 0"><mtr><mtd style="padding: 0">' + s(20, 30, 10) + '</mtd></mtr></mtable></mrow>');
+  t('bold', 0, '<mfrac style="font-weight: bold">' + s(20, 30, 10) + s(40, 60, 5) + '</mfrac>');
+});
+</script>
