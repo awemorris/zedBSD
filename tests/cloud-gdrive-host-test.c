@@ -1315,7 +1315,7 @@ test_4_mark_read_space_errors_and_host_isolation(void)
 #define MIB		(1024U * 1024U)
 #define GD_ITEMS_MAX	512U
 #define GD_SHAS_MAX	2048U
-#define GD_CONFLICT	"\xe7\xab\xb6\xe5\x90\x88"
+#define GD_CONFLICT	"Conflict"
 
 /* One item of the fake service, as GET /data tells it. */
 struct gd_item {

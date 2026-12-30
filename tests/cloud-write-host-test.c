@@ -2051,7 +2051,7 @@ restored_copies(
 	(void)pthread_mutex_lock(&model->lock);
 	for (index = 0U; index < model->item_count; index++) {
 		item = &model->items[index];
-		if (item->used == 0 || item->trashed != 0 || strstr(item->name, "\xe5\xbe\xa9\xe5\x85\x83") == NULL)
+		if (item->used == 0 || item->trashed != 0 || strstr(item->name, " (Restored ") == NULL)
 			continue;
 		if (want == NULL || (item->len == strlen(want) && memcmp(item->bytes, want, item->len) == 0))
 			count++;
