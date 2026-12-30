@@ -11,17 +11,20 @@
  * named after the UID, without a UID, several in one file, too long to be
  * read whole -- are read, kept and removed without losing or doubling one,
  * a change keeps the lines the store does not hold, and a write that fails
- * leaves the file that was there.
+ * leaves the file that was there.  Other folders of the root are calendars
+ * of their own, numbered once each.
  */
 
 #include "userland/desktop/calendar/calendar.h"
 
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -52,6 +55,21 @@ test_check(
 }
 
 #define CHECK(held)	test_check((held) != 0, #held, __LINE__)
+
+/* The store says how many folders were left out; the test counts the lines. */
+static unsigned test_logs;
+
+/*
+ * The log of the program, only counted here.
+ */
+void
+cal_log(
+	const char *format,
+	...)
+{
+	UNUSED_PARAMETER(format);
+	test_logs++;
+}
 
 /* Starts a case: a store of its own with its folders, closed again. */
 static void
@@ -926,6 +944,243 @@ test_original(void)
 	CHECK(test_holds(".original/Work/old.ics", old));
 }
 
+/* Makes a folder of the case's root. */
+static void
+test_folder_make(
+	const char *name)
+{
+	CHECK(mkdir(test_path(name), 0700) == 0);
+}
+
+/* Finds the number of a calendar shown, or CAL_LOCAL_MAX. */
+static unsigned
+test_number(
+	const char *name)
+{
+	unsigned lists[CAL_LOCAL_MAX];
+	size_t count;
+	size_t at;
+
+	count = cal_lists_sorted(lists);
+	for (at = 0; at < count; at++) {
+		if (strcmp(cal_list_name(lists[at]), name) == 0)
+			return lists[at];
+	}
+
+	return CAL_LOCAL_MAX;
+}
+
+/* Reads the case's root again into the open store, as the model does. */
+static void
+test_reload(void)
+{
+	struct cal_data *data;
+
+	data = cal_store_read(test_root);
+	CHECK(data != NULL);
+	if (data != NULL)
+		CHECK(cal_store_adopt(data) == 0);
+}
+
+/* A folder of its own is a calendar; what is not one is not shown. */
+static void
+test_folders(void)
+{
+	const struct cal_item *items;
+	unsigned lists[CAL_LOCAL_MAX];
+	size_t count;
+	unsigned music;
+
+	test_begin("folders");
+	test_folder_make("Music");
+	test_folder_make(".x");
+	test_folder_make("MEMOS");
+	test_folder_make("outside");
+	CHECK(rename(test_path("outside"), test_path(".outside")) == 0);
+	CHECK(symlink(".outside", test_path("Link")) == 0);
+	test_put("NotADir", "text\n");
+	test_put("Music/song.ics", EVENT("song", "Song"));
+	test_put(".x/hidden.ics", EVENT("hidden", "Hidden"));
+	test_put("MEMOS/upper.ics", EVENT("upper", "Upper"));
+	test_put(".outside/linked.ics", EVENT("linked", "Linked"));
+	CHECK(test_open() == 1U);
+	music = test_number("Music");
+	CHECK(music >= CAL_LISTS && music < CAL_LOCAL_MAX);
+	items = cal_items(&count);
+	CHECK(count == 1U && items[0].list == music && strcmp(items[0].title, "Song") == 0);
+	CHECK(cal_list_count() == (int)music + 1);
+	CHECK(cal_list_there(music) == 1 && cal_list_there(CAL_WORK) == 1);
+	CHECK(cal_lists_sorted(lists) == 5U && lists[0] == CAL_WORK && lists[3] == CAL_STUDY && lists[4] == music);
+
+	/* The color of the name's bytes: 513 is 1 past a multiple of 8. */
+	CHECK(cal_list_color(music) == KL_RGB(0xef4444));
+}
+
+/* A folder that appears keeps the others' numbers; the order is by name. */
+static void
+test_folder_added(void)
+{
+	const struct cal_item *items;
+	unsigned lists[CAL_LOCAL_MAX];
+	size_t count;
+	unsigned alpha;
+	unsigned music;
+	long song;
+
+	test_begin("insert");
+	test_folder_make("Music");
+	test_put("Music/song.ics", EVENT("song", "Song"));
+	CHECK(test_open() == 1U);
+	music = test_number("Music");
+	CHECK(music < CAL_LOCAL_MAX);
+	CHECK(cal_store_stale() == 0);
+	test_folder_make("Empty");
+	CHECK(cal_store_stale() == 1);
+	test_folder_make("Alpha");
+	test_put("Alpha/first.ics", EVENT("first", "First"));
+	test_reload();
+	CHECK(cal_store_stale() == 0);
+	song = test_find("Song");
+	items = cal_items(&count);
+	CHECK(count == 2U && song >= 0 && items[song].list == music && strcmp(cal_list_name(music), "Music") == 0);
+	alpha = test_number("Alpha");
+	CHECK(alpha != music && alpha < CAL_LOCAL_MAX);
+	CHECK(cal_lists_sorted(lists) == 7U);
+	CHECK(strcmp(cal_list_name(lists[4]), "Alpha") == 0 && strcmp(cal_list_name(lists[5]), "Empty") == 0 && lists[6] == music);
+}
+
+/* An event of an added calendar is saved, moved and deleted. */
+static void
+test_folder_events(void)
+{
+	static char read_back[TEST_FILE_MAX];
+	const struct cal_item *items;
+	struct cal_item item;
+	size_t count;
+	size_t length;
+	unsigned alpha;
+	unsigned comma;
+	unsigned music;
+	long kept;
+	long song;
+	FILE *file;
+
+	test_begin("added");
+	test_folder_make("Music");
+	test_folder_make("Alpha");
+	test_folder_make("A,b");
+	test_put("Music/song.ics", EVENT("song", "Song"));
+	CHECK(test_open() == 1U);
+	music = test_number("Music");
+	alpha = test_number("Alpha");
+	comma = test_number("A,b");
+	CHECK(music < CAL_LOCAL_MAX && alpha < CAL_LOCAL_MAX && comma < CAL_LOCAL_MAX);
+
+	/* Saved in place, then moved to another added calendar and to Work. */
+	CHECK(test_save(0, "Song two", music) == 0);
+	CHECK(test_there(".original/Music/song.ics"));
+	CHECK(test_save(0, "Song two", alpha) == 0);
+	CHECK(!test_there("Music/song.ics") && test_there("Alpha/song.ics"));
+	CHECK(test_open() == 1U);
+	items = cal_items(&count);
+	CHECK(count == 1U && items[0].list == alpha);
+	CHECK(test_save(0, "Song two", CAL_WORK) == 0);
+	CHECK(test_there("Work/song.ics") && !test_there("Alpha/song.ics"));
+	CHECK(cal_store_delete(0) == 0);
+	CHECK(!test_there("Work/song.ics"));
+
+	/* A new event goes into the folder, its name as the category (escaped). */
+	memset(&item, 0, sizeof(item));
+	item.list = comma;
+	item.date.year = 2027;
+	item.date.month = 1;
+	item.date.day = 9;
+	item.all_day = 1;
+	(void)snprintf(item.title, sizeof(item.title), "New");
+	CHECK(cal_store_save_event(-1, &item, &kept) == 0);
+	items = cal_items(&count);
+	CHECK(count == 1U && items[0].list == comma);
+	if (count != 1U)
+		return;
+	(void)snprintf(read_back, sizeof(read_back), "A,b/%s", items[0].file);
+	file = fopen(test_path(read_back), "r");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	length = fread(read_back, 1U, sizeof(read_back) - 1U, file);
+	(void)fclose(file);
+	read_back[length] = '\0';
+	CHECK(strstr(read_back, "CATEGORIES:A\\,b\r\n") != NULL);
+
+	/* A folder gone while its event is open: the save is of a file changed elsewhere. */
+	test_put("Music/song.ics", EVENT("song", "Song"));
+	CHECK(test_open() == 2U);
+	song = test_find("Song");
+	CHECK(song >= 0);
+	CHECK(rename(test_path("Music"), test_path(".gone")) == 0);
+	CHECK(test_save(song, "Late", music) == ESTALE);
+	test_reload();
+	CHECK(cal_list_there(music) == 0 && test_find("Song") < 0);
+	CHECK(rename(test_path(".gone"), test_path("Music")) == 0);
+	test_reload();
+	CHECK(cal_list_there(music) == 1 && test_number("Music") == music);
+}
+
+/*
+ * More folders than are shown: the first sixty by name, and a number once
+ * given stays with its name, so none is left for a later one.  Its own
+ * process, as the numbers are the process's.
+ */
+static void
+test_folder_many(void)
+{
+	static char name[64];
+	unsigned lists[CAL_LOCAL_MAX];
+	size_t count;
+	int at;
+
+	test_begin("many");
+	for (at = 0; at < 70; at++) {
+		(void)snprintf(name, sizeof(name), "d%02d", at);
+		test_folder_make(name);
+		(void)snprintf(name, sizeof(name), "d%02d/e.ics", at);
+		test_put(name, EVENT("e", "E"));
+	}
+	test_logs = 0U;
+	CHECK(test_open() == 60U);
+	count = cal_lists_sorted(lists);
+	CHECK(count == CAL_LOCAL_MAX);
+	CHECK(count == CAL_LOCAL_MAX && strcmp(cal_list_name(lists[4]), "d00") == 0 && strcmp(cal_list_name(lists[63]), "d59") == 0);
+	CHECK(test_logs != 0U);
+
+	/* The first moved away: the next has no number left for it. */
+	CHECK(rename(test_path("d00"), test_path(".d00")) == 0);
+	test_reload();
+	CHECK(cal_lists_sorted(lists) == 63U && test_number("d60") == CAL_LOCAL_MAX);
+}
+
+/* Runs the many-folders case in a process of its own. */
+static void
+test_apart(void)
+{
+	pid_t child;
+	int status;
+
+	(void)fflush(stdout);
+	child = fork();
+	CHECK(child >= 0);
+	if (child == 0) {
+		test_folder_many();
+		cal_store_close();
+		(void)fflush(stdout);
+		_exit(test_failures != 0U ? 1 : 0);
+	}
+	if (child < 0)
+		return;
+	CHECK(waitpid(child, &status, 0) == child);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
 /* Runs the cases in the folder given. */
 int
 main(
@@ -940,6 +1195,8 @@ main(
 	(void)setenv("TZ", "JST-9", 1);
 	tzset();
 
+	/* First, while no number but the four is given. */
+	test_apart();
 	test_alarm();
 	test_named();
 	test_no_uid();
@@ -956,6 +1213,9 @@ main(
 	test_failed_rewrite();
 	test_time_validation();
 	test_original();
+	test_folders();
+	test_folder_added();
+	test_folder_events();
 	cal_store_close();
 
 	if (test_failures != 0U) {
