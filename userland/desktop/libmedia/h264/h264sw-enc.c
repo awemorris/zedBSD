@@ -10,6 +10,7 @@
  * low-latency, zero B-frames) registered as a libmedia encoding back end.
  */
 
+#include "h264enc-bits.h"
 #include "h264sw-cavlc.h"
 #include "userland/desktop/libmedia/media-private.h"
 
@@ -24,18 +25,6 @@
 /* Minimum and maximum quantizer values in H.264. */
 #define H264ENC_QP_MIN		10U
 #define H264ENC_QP_MAX		51U
-
-/*
- * Dynamic bit writer building an RBSP before Annex-B emulation prevention.
- */
-struct h264enc_bw {
-	uint8_t *data;
-	size_t cap;
-	size_t byte_pos;
-	uint8_t cur;
-	unsigned bit_pos;
-	int overflow;
-};
 
 /*
  * Per-instance software H.264 encoder state.
@@ -83,17 +72,10 @@ static int enc_parameter_sets(const void *state, const uint8_t **data, size_t *s
 static void enc_stats(const void *state, struct media_encoder_stats *stats);
 static void enc_close(void *state);
 
-static void bw_init(struct h264enc_bw *bw, uint8_t *buf, size_t cap);
-static void bw_put_bit(struct h264enc_bw *bw, unsigned bit);
-static void bw_put_bits(struct h264enc_bw *bw, uint32_t val, unsigned n);
-static void bw_put_ue(struct h264enc_bw *bw, uint32_t val);
-static void bw_put_se(struct h264enc_bw *bw, int32_t val);
-static void bw_trailing_bits(struct h264enc_bw *bw);
-static size_t rbsp_to_annexb(const uint8_t *rbsp, size_t rbsp_len, uint8_t nal_hdr, uint8_t *out, size_t out_cap);
 static int build_parameter_sets(struct h264sw_enc *enc);
 static void copy_picture_planes(struct h264sw_enc *enc, const struct media_encoder_picture *pic, unsigned fmt);
 static int encode_frame(struct h264sw_enc *enc, int is_idr);
-static void encode_cavlc_block(struct h264enc_bw *bw, const int16_t *coeffs, unsigned max_coeffs, int nc, uint8_t *out_nz);
+static void encode_cavlc_block(struct h264enc_bits *bw, const int16_t *coeffs, unsigned max_coeffs, int nc, uint8_t *out_nz);
 static void fwd_4x4(const int16_t *in, int16_t *out);
 static void inv_4x4(const int16_t *in, int16_t *out);
 static void quant_4x4(int16_t *blk, uint32_t qp, int is_intra, int skip_dc);
@@ -436,144 +418,12 @@ enc_close(
 	free(enc);
 }
 
-/* Initializes a bit writer over buf[0..cap). */
-static void
-bw_init(
-	struct h264enc_bw *bw,
-	uint8_t *buf,
-	size_t cap)
-{
-	bw->data = buf;
-	bw->cap = cap;
-	bw->byte_pos = 0U;
-	bw->cur = 0U;
-	bw->bit_pos = 0U;
-	bw->overflow = 0;
-}
-
-/* Appends one bit to bw. */
-static void
-bw_put_bit(
-	struct h264enc_bw *bw,
-	unsigned bit)
-{
-	if (bw->overflow != 0)
-		return;
-	bw->cur = (uint8_t)((bw->cur << 1) | (bit & 1U));
-	bw->bit_pos++;
-	if (bw->bit_pos == 8U) {
-		if (bw->byte_pos >= bw->cap) {
-			bw->overflow = 1;
-			return;
-		}
-		bw->data[bw->byte_pos++] = bw->cur;
-		bw->cur = 0U;
-		bw->bit_pos = 0U;
-	}
-}
-
-/* Appends n bits (MSB first) to bw. */
-static void
-bw_put_bits(
-	struct h264enc_bw *bw,
-	uint32_t val,
-	unsigned n)
-{
-	unsigned i;
-	for (i = n; i > 0U; i--)
-		bw_put_bit(bw, (val >> (i - 1U)) & 1U);
-}
-
-/* Appends an unsigned Exp-Golomb code ue(val). */
-static void
-bw_put_ue(
-	struct h264enc_bw *bw,
-	uint32_t val)
-{
-	uint32_t code;
-	unsigned bits;
-	uint32_t tmp;
-	code = val + 1U;
-	bits = 0U;
-	tmp = code;
-	while (tmp > 0U) {
-		bits++;
-		tmp >>= 1;
-	}
-	if (bits > 1U)
-		bw_put_bits(bw, 0U, bits - 1U);
-	bw_put_bits(bw, code, bits);
-}
-
-/* Appends a signed Exp-Golomb code se(val). */
-static void
-bw_put_se(
-	struct h264enc_bw *bw,
-	int32_t val)
-{
-	uint32_t mapped;
-	if (val <= 0)
-		mapped = (uint32_t)(-val) * 2U;
-	else
-		mapped = (uint32_t)val * 2U - 1U;
-	bw_put_ue(bw, mapped);
-}
-
-/* Appends rbsp_trailing_bits (1 followed by zeros to byte boundary). */
-static void
-bw_trailing_bits(
-	struct h264enc_bw *bw)
-{
-	bw_put_bit(bw, 1U);
-	while (bw->bit_pos != 0U && bw->overflow == 0)
-		bw_put_bit(bw, 0U);
-}
-
-/* Writes a 4-byte Annex-B start code, NAL header, and escaped RBSP. */
-static size_t
-rbsp_to_annexb(
-	const uint8_t *rbsp,
-	size_t rbsp_len,
-	uint8_t nal_hdr,
-	uint8_t *out,
-	size_t out_cap)
-{
-	size_t pos;
-	size_t i;
-	unsigned zeros;
-	if (out_cap < 5U)
-		return 0U;
-	pos = 0U;
-	out[pos++] = 0x00U;
-	out[pos++] = 0x00U;
-	out[pos++] = 0x00U;
-	out[pos++] = 0x01U;
-	out[pos++] = nal_hdr;
-	zeros = 0U;
-	for (i = 0U; i < rbsp_len; i++) {
-		if (zeros == 2U && rbsp[i] <= 0x03U) {
-			if (pos >= out_cap)
-				return 0U;
-			out[pos++] = 0x03U;
-			zeros = 0U;
-		}
-		if (pos >= out_cap)
-			return 0U;
-		out[pos++] = rbsp[i];
-		if (rbsp[i] == 0x00U)
-			zeros++;
-		else
-			zeros = 0U;
-	}
-	return pos;
-}
-
 /* Encodes Constrained Baseline SPS and PPS into enc->ps_buf. */
 static int
 build_parameter_sets(
 	struct h264sw_enc *enc)
 {
-	struct h264enc_bw bw;
+	struct h264enc_bits bw;
 	uint8_t tmp[128];
 	size_t sps_sz;
 	size_t pps_sz;
@@ -581,76 +431,76 @@ build_parameter_sets(
 	uint32_t crop_b;
 
 	/* Encodes SPS RBSP. */
-	bw_init(&bw, tmp, sizeof(tmp));
-	bw_put_bits(&bw, 66U, 8U);
-	bw_put_bits(&bw, 0x40U, 8U);
-	bw_put_bits(&bw, 41U, 8U);
-	bw_put_ue(&bw, 0U);
-	bw_put_ue(&bw, 0U);
-	bw_put_ue(&bw, 2U);
-	bw_put_ue(&bw, 1U);
-	bw_put_bit(&bw, 0U);
-	bw_put_ue(&bw, enc->mb_w - 1U);
-	bw_put_ue(&bw, enc->mb_h - 1U);
-	bw_put_bit(&bw, 1U);
-	bw_put_bit(&bw, 1U);
+	h264enc_bits_init(&bw, tmp, sizeof(tmp));
+	h264enc_bits_put(&bw, 66U, 8U);
+	h264enc_bits_put(&bw, 0x40U, 8U);
+	h264enc_bits_put(&bw, 41U, 8U);
+	h264enc_bits_ue(&bw, 0U);
+	h264enc_bits_ue(&bw, 0U);
+	h264enc_bits_ue(&bw, 2U);
+	h264enc_bits_ue(&bw, 1U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_ue(&bw, enc->mb_w - 1U);
+	h264enc_bits_ue(&bw, enc->mb_h - 1U);
+	h264enc_bits_put(&bw, 1U, 1U);
+	h264enc_bits_put(&bw, 1U, 1U);
 	crop_r = (enc->mb_w * 16U - enc->width) / 2U;
 	crop_b = (enc->mb_h * 16U - enc->height) / 2U;
 	if (crop_r > 0U || crop_b > 0U) {
-		bw_put_bit(&bw, 1U);
-		bw_put_ue(&bw, 0U);
-		bw_put_ue(&bw, crop_r);
-		bw_put_ue(&bw, 0U);
-		bw_put_ue(&bw, crop_b);
+		h264enc_bits_put(&bw, 1U, 1U);
+		h264enc_bits_ue(&bw, 0U);
+		h264enc_bits_ue(&bw, crop_r);
+		h264enc_bits_ue(&bw, 0U);
+		h264enc_bits_ue(&bw, crop_b);
 	} else {
-		bw_put_bit(&bw, 0U);
+		h264enc_bits_put(&bw, 0U, 1U);
 	}
 	/* Emits VUI with max_num_reorder_frames=0 for zero-reorder low-latency DPB. */
-	bw_put_bit(&bw, 1U);
-	bw_put_bit(&bw, 0U);
-	bw_put_bit(&bw, 0U);
-	bw_put_bit(&bw, 0U);
-	bw_put_bit(&bw, 0U);
-	bw_put_bit(&bw, 0U);
-	bw_put_bit(&bw, 0U);
-	bw_put_bit(&bw, 0U);
-	bw_put_bit(&bw, 0U);
-	bw_put_bit(&bw, 1U);
-	bw_put_bit(&bw, 1U);
-	bw_put_ue(&bw, 0U);
-	bw_put_ue(&bw, 0U);
-	bw_put_ue(&bw, 10U);
-	bw_put_ue(&bw, 10U);
-	bw_put_ue(&bw, 0U);
-	bw_put_ue(&bw, 1U);
-	bw_trailing_bits(&bw);
+	h264enc_bits_put(&bw, 1U, 1U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_put(&bw, 1U, 1U);
+	h264enc_bits_put(&bw, 1U, 1U);
+	h264enc_bits_ue(&bw, 0U);
+	h264enc_bits_ue(&bw, 0U);
+	h264enc_bits_ue(&bw, 10U);
+	h264enc_bits_ue(&bw, 10U);
+	h264enc_bits_ue(&bw, 0U);
+	h264enc_bits_ue(&bw, 1U);
+	h264enc_bits_end(&bw);
 	if (bw.overflow != 0)
 		return EINVAL;
-	sps_sz = rbsp_to_annexb(tmp, bw.byte_pos, 0x67U, enc->ps_buf, 256U);
+	sps_sz = h264enc_nal(tmp, bw.size, 0x67U, enc->ps_buf, 256U);
 	if (sps_sz == 0U)
 		return EINVAL;
 
 	/* Encodes PPS RBSP. */
-	bw_init(&bw, tmp, sizeof(tmp));
-	bw_put_ue(&bw, 0U);
-	bw_put_ue(&bw, 0U);
-	bw_put_bit(&bw, 0U);
-	bw_put_bit(&bw, 0U);
-	bw_put_ue(&bw, 0U);
-	bw_put_ue(&bw, 0U);
-	bw_put_ue(&bw, 0U);
-	bw_put_bit(&bw, 0U);
-	bw_put_bits(&bw, 0U, 2U);
-	bw_put_se(&bw, 0);
-	bw_put_se(&bw, 0);
-	bw_put_se(&bw, 0);
-	bw_put_bit(&bw, 1U);
-	bw_put_bit(&bw, 0U);
-	bw_put_bit(&bw, 0U);
-	bw_trailing_bits(&bw);
+	h264enc_bits_init(&bw, tmp, sizeof(tmp));
+	h264enc_bits_ue(&bw, 0U);
+	h264enc_bits_ue(&bw, 0U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_ue(&bw, 0U);
+	h264enc_bits_ue(&bw, 0U);
+	h264enc_bits_ue(&bw, 0U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_put(&bw, 0U, 2U);
+	h264enc_bits_se(&bw, 0);
+	h264enc_bits_se(&bw, 0);
+	h264enc_bits_se(&bw, 0);
+	h264enc_bits_put(&bw, 1U, 1U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_put(&bw, 0U, 1U);
+	h264enc_bits_end(&bw);
 	if (bw.overflow != 0)
 		return EINVAL;
-	pps_sz = rbsp_to_annexb(tmp, bw.byte_pos, 0x68U, enc->ps_buf + sps_sz,
+	pps_sz = h264enc_nal(tmp, bw.size, 0x68U, enc->ps_buf + sps_sz,
 				256U - sps_sz);
 	if (pps_sz == 0U)
 		return EINVAL;
@@ -930,7 +780,7 @@ dequant_dc_blk(
 static void
 encode_chroma_mb(
 	struct h264sw_enc *enc,
-	struct h264enc_bw *bw,
+	struct h264enc_bits *bw,
 	uint32_t mbx,
 	uint32_t mby,
 	int is_idr)
@@ -1079,7 +929,7 @@ encode_frame(
 	struct h264sw_enc *enc,
 	int is_idr)
 {
-	struct h264enc_bw bw;
+	struct h264enc_bits bw;
 	uint32_t mby;
 	uint32_t mbx;
 	uint32_t mb_idx;
@@ -1098,24 +948,24 @@ encode_frame(
 	uint8_t nz;
 	uint8_t nal_hdr;
 	size_t out_sz;
-	bw_init(&bw, enc->rbsp, H264ENC_BUF_CAP);
+	h264enc_bits_init(&bw, enc->rbsp, H264ENC_BUF_CAP);
 
 	/* Writes the H.264 slice header. */
-	bw_put_ue(&bw, 0U);
-	bw_put_ue(&bw, is_idr != 0 ? 7U : 5U);
-	bw_put_ue(&bw, 0U);
-	bw_put_bits(&bw, enc->frame_num, 4U);
+	h264enc_bits_ue(&bw, 0U);
+	h264enc_bits_ue(&bw, is_idr != 0 ? 7U : 5U);
+	h264enc_bits_ue(&bw, 0U);
+	h264enc_bits_put(&bw, enc->frame_num, 4U);
 	if (is_idr != 0) {
-		bw_put_ue(&bw, enc->idr_id);
-		bw_put_bit(&bw, 0U);
-		bw_put_bit(&bw, 0U);
+		h264enc_bits_ue(&bw, enc->idr_id);
+		h264enc_bits_put(&bw, 0U, 1U);
+		h264enc_bits_put(&bw, 0U, 1U);
 	} else {
-		bw_put_bit(&bw, 0U);
-		bw_put_bit(&bw, 0U);
-		bw_put_bit(&bw, 0U);
+		h264enc_bits_put(&bw, 0U, 1U);
+		h264enc_bits_put(&bw, 0U, 1U);
+		h264enc_bits_put(&bw, 0U, 1U);
 	}
-	bw_put_se(&bw, (int32_t)enc->qp - 26);
-	bw_put_ue(&bw, 1U);
+	h264enc_bits_se(&bw, (int32_t)enc->qp - 26);
+	h264enc_bits_ue(&bw, 1U);
 	if (is_idr != 0) {
 		memset(enc->nz_y, 0, (size_t)enc->mb_w * enc->mb_h * 16U);
 		memset(enc->nz_u, 0, (size_t)enc->mb_w * enc->mb_h * 4U);
@@ -1162,7 +1012,7 @@ encode_frame(
 					memset(&enc->nz_v[mb_idx * 4U], 0, 4U);
 					continue;
 				}
-				bw_put_ue(&bw, skip_run);
+				h264enc_bits_ue(&bw, skip_run);
 				skip_run = 0U;
 			}
 
@@ -1191,9 +1041,9 @@ encode_frame(
 				memset(pred_v, 128U, sizeof(pred_v));
 
 				/* I_16x16_2_2_1 (DC, cbp_chroma=2, cbp_luma=15 -> mb_type=23). */
-				bw_put_ue(&bw, 23U);
-				bw_put_ue(&bw, 0U);
-				bw_put_se(&bw, 0);
+				h264enc_bits_ue(&bw, 23U);
+				h264enc_bits_ue(&bw, 0U);
+				h264enc_bits_se(&bw, 0);
 
 				{
 					int16_t ac_y[16][16];
@@ -1251,11 +1101,11 @@ encode_frame(
 				}
 			} else {
 				/* P_L0_16x16 with zero MV and CBP=47 (luma 15 + chroma 2 -> codeNum 12). */
-				bw_put_ue(&bw, 0U);
-				bw_put_se(&bw, 0);
-				bw_put_se(&bw, 0);
-				bw_put_ue(&bw, 12U);
-				bw_put_se(&bw, 0);
+				h264enc_bits_ue(&bw, 0U);
+				h264enc_bits_se(&bw, 0);
+				h264enc_bits_se(&bw, 0);
+				h264enc_bits_ue(&bw, 12U);
+				h264enc_bits_se(&bw, 0);
 				for (blk = 0U; blk < 16U; blk++) {
 					uint32_t by;
 					uint32_t bx;
@@ -1296,12 +1146,12 @@ encode_frame(
 		}
 	}
 	if (is_idr == 0 && skip_run > 0U)
-		bw_put_ue(&bw, skip_run);
-	bw_trailing_bits(&bw);
+		h264enc_bits_ue(&bw, skip_run);
+	h264enc_bits_end(&bw);
 	if (bw.overflow != 0)
 		return ENOBUFS;
 	nal_hdr = is_idr != 0 ? 0x65U : 0x41U;
-	out_sz = rbsp_to_annexb(enc->rbsp, bw.byte_pos, nal_hdr, enc->au_buf,
+	out_sz = h264enc_nal(enc->rbsp, bw.size, nal_hdr, enc->au_buf,
 				H264ENC_BUF_CAP);
 	if (out_sz == 0U)
 		return ENOBUFS;
@@ -1312,7 +1162,7 @@ encode_frame(
 /* Encodes a 4x4, 15-coeff AC, or 2x2 chroma DC block using H.264 CAVLC. */
 static void
 encode_cavlc_block(
-	struct h264enc_bw *bw,
+	struct h264enc_bits *bw,
 	const int16_t *coeffs,
 	unsigned max_coeffs,
 	int nc,
@@ -1363,7 +1213,7 @@ encode_cavlc_block(
 	if (nc < 0) {
 		for (idx = 0U; idx < H264SW_COEFF_TOKEN_CHROMA_DC_CODES; idx++) {
 			if (h264sw_cavlc_coeff_token_chroma_dc[idx].value == target_val) {
-				bw_put_bits(bw,
+				h264enc_bits_put(bw,
 					    h264sw_cavlc_coeff_token_chroma_dc[idx].code,
 					    h264sw_cavlc_coeff_token_chroma_dc[idx].length);
 				break;
@@ -1381,7 +1231,7 @@ encode_cavlc_block(
 			col = 3U;
 		for (idx = 0U; idx < H264SW_COEFF_TOKEN_CODES; idx++) {
 			if (h264sw_cavlc_coeff_token[col][idx].value == target_val) {
-				bw_put_bits(bw,
+				h264enc_bits_put(bw,
 					    h264sw_cavlc_coeff_token[col][idx].code,
 					    h264sw_cavlc_coeff_token[col][idx].length);
 				break;
@@ -1391,7 +1241,7 @@ encode_cavlc_block(
 	if (total_coeff == 0U)
 		return;
 	if (trailing_ones > 0U)
-		bw_put_bits(bw, t1_signs, trailing_ones);
+		h264enc_bits_put(bw, t1_signs, trailing_ones);
 
 	/* Encodes remaining non-zero levels in reverse scan order. */
 	suffix_len = (total_coeff > 10U && trailing_ones < 3U) ? 1 : 0;
@@ -1419,12 +1269,12 @@ encode_cavlc_block(
 			skipped_t1 = 4U;
 			if (suffix_len == 0) {
 				if (lv_code < 14U) {
-					bw_put_bits(bw, 0U, lv_code);
-					bw_put_bit(bw, 1U);
+					h264enc_bits_put(bw, 0U, lv_code);
+					h264enc_bits_put(bw, 1U, 1U);
 				} else if (lv_code < 30U) {
-					bw_put_bits(bw, 0U, 14U);
-					bw_put_bit(bw, 1U);
-					bw_put_bits(bw, lv_code - 14U, 4U);
+					h264enc_bits_put(bw, 0U, 14U);
+					h264enc_bits_put(bw, 1U, 1U);
+					h264enc_bits_put(bw, lv_code - 14U, 4U);
 				} else {
 					uint32_t rem;
 					unsigned p;
@@ -1434,9 +1284,9 @@ encode_cavlc_block(
 						rem -= (1U << (p - 3U));
 						p++;
 					}
-					bw_put_bits(bw, 0U, p);
-					bw_put_bit(bw, 1U);
-					bw_put_bits(bw, rem, p - 3U);
+					h264enc_bits_put(bw, 0U, p);
+					h264enc_bits_put(bw, 1U, 1U);
+					h264enc_bits_put(bw, rem, p - 3U);
 				}
 			} else {
 				uint32_t esc_thresh;
@@ -1444,9 +1294,9 @@ encode_cavlc_block(
 				if (lv_code < esc_thresh) {
 					prefix = lv_code >> (unsigned)suffix_len;
 					suffix = lv_code & ((1U << (unsigned)suffix_len) - 1U);
-					bw_put_bits(bw, 0U, prefix);
-					bw_put_bit(bw, 1U);
-					bw_put_bits(bw, suffix, (unsigned)suffix_len);
+					h264enc_bits_put(bw, 0U, prefix);
+					h264enc_bits_put(bw, 1U, 1U);
+					h264enc_bits_put(bw, suffix, (unsigned)suffix_len);
 				} else {
 					uint32_t rem;
 					unsigned p;
@@ -1456,9 +1306,9 @@ encode_cavlc_block(
 						rem -= (1U << (p - 3U));
 						p++;
 					}
-					bw_put_bits(bw, 0U, p);
-					bw_put_bit(bw, 1U);
-					bw_put_bits(bw, rem, p - 3U);
+					h264enc_bits_put(bw, 0U, p);
+					h264enc_bits_put(bw, 1U, 1U);
+					h264enc_bits_put(bw, rem, p - 3U);
 				}
 			}
 			if (suffix_len == 0)
@@ -1474,11 +1324,11 @@ encode_cavlc_block(
 		if (nc < 0) {
 			const struct h264sw_vlc_code *c;
 			c = &h264sw_cavlc_total_zeros_chroma_dc[total_coeff - 1U][zeros_left];
-			bw_put_bits(bw, c->code, c->length);
+			h264enc_bits_put(bw, c->code, c->length);
 		} else {
 			const struct h264sw_vlc_code *c;
 			c = &h264sw_cavlc_total_zeros[total_coeff - 1U][zeros_left];
-			bw_put_bits(bw, c->code, c->length);
+			h264enc_bits_put(bw, c->code, c->length);
 		}
 		rem_coeff = total_coeff;
 		for (i = (unsigned)last_nz; (int)i >= 0 && zeros_left > 0U && rem_coeff > 1U; i--) {
@@ -1493,7 +1343,7 @@ encode_cavlc_block(
 			}
 			row = zeros_left >= 7U ? 6U : zeros_left - 1U;
 			c = &h264sw_cavlc_run_before[row][run_before];
-			bw_put_bits(bw, c->code, c->length);
+			h264enc_bits_put(bw, c->code, c->length);
 			zeros_left -= run_before;
 			rem_coeff--;
 		}
