@@ -2,7 +2,8 @@
 # Builds Mail's resident (mailsync) for the host and runs
 # tests/mail-daemon-host-test.c against it, accountd-fake and
 # tests/online-fake/{server.py,graph_mail.py}.  The daemon's intervals are
-# 120 times shorter; two further builds shorten the intervals of a round.
+# 120 times shorter; two further builds shorten the intervals of a round.  The
+# bodies' part is built with a small cap, a short retry and its test stops.
 #
 #   sh tests/mail-daemon-host-test.sh OUTDIR
 #
@@ -124,6 +125,8 @@ for unit in mailbox waiting graph graph-read graph-fetch graph-json main; do
 done
 build_one services "$ROOT/tests/mail-daemon-services.c"
 build_one stubs "$OUT/daemon-stubs.c"
+build_one fetch "$MAIL/fetch.c" -DMAIL_FETCH_TEST_HOOKS -DMAIL_FETCH_RETRY_MS=2000 \
+	-DMAIL_FETCH_BODY_CAP=1048576ULL -DMAIL_FETCH_BODY_LOW=921600ULL
 
 # The three programs differ in the intervals of a round.
 build_one round "$MAIL/round.c"
@@ -133,7 +136,7 @@ build_one round-cut "$MAIL/round.c" -DMAIL_ROUND_LONG_MS=200
 SHARED=""
 for unit in platform connection control keep daemon leave db json words stall detail sync-core sync queue queue-run \
 	tls http accounts session mjson online-account answer secret protocol sha2 mailbox waiting graph graph-read \
-	graph-fetch graph-json main services stubs; do
+	graph-fetch graph-json main services stubs fetch; do
 	SHARED="$SHARED $OUT/obj/$unit.o"
 done
 # shellcheck disable=SC2086

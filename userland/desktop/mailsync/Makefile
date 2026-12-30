@@ -13,6 +13,7 @@ include $(REPO_ROOT)/userland/desktop/mailsync/sources.mk
 MAILSYNC_SOURCES := \
 	userland/desktop/mailsync/main.c \
 	userland/desktop/mailsync/round.c \
+	userland/desktop/mailsync/fetch.c \
 	userland/desktop/mailsync/services.c \
 	$(MAILSYNC_SHARED_SOURCES) \
 	$(MAILSYNC_REMOTE_SOURCES) \
