@@ -14,7 +14,9 @@
  * node with sound left when its input stops (an echo) lingers: it runs as a
  * source does until it has given all of it.  A node that listens (an
  * analyser) is computed while anything enters it, heard or not, though that
- * alone does not keep it.
+ * alone does not keep it.  The destination gives its mixed input on at its
+ * one output, and what it gives the graph's owner is that input mixed by the
+ * speakers rules to the graph's channels, whatever its own count is.
  *
  * The computation walks an order made once and kept until a connection, a
  * running source or the set of nodes changes.  The order is that of Tarjan's
@@ -105,6 +107,7 @@ struct webaudio_graph {
 	int loose;			/* nodes may be left on a loop that nothing keeps */
 	struct webaudio_node *ended_first;	/* the sources that ended and were not told yet */
 	struct webaudio_node *ended_last;
+	struct webaudio_bus given;	/* the destination's input mixed to channels, where its own count differs */
 };
 
 static int graph_reserve(struct webaudio_graph *graph, uint32_t count);
@@ -139,15 +142,16 @@ static uint32_t graph_input_channels(const struct webaudio_node *node, const str
 static void graph_mute(struct webaudio_node *node);
 static void graph_run_unheard(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static void gain_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
+static void destination_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 
 /* The gain's one parameter, the factor. */
 static const struct webaudio_param_info gain_params[] = {
 	{ "gain", 1.0f, -FLT_MAX, FLT_MAX, 1 }
 };
 
-/* The destination: its one input is what the graph gives. */
+/* The destination: its one input is what the graph gives, and it goes on at its one output as well. */
 static const struct webaudio_kind graph_kind_destination = {
-	"destination", 1, 0, sizeof(struct webaudio_node), 0, NULL, NULL, NULL, NULL, 0, 0
+	"destination", 1, 1, sizeof(struct webaudio_node), 0, NULL, NULL, destination_process, NULL, 0, 0
 };
 
 const struct webaudio_kind webaudio_kind_gain = {
@@ -212,6 +216,13 @@ webaudio_graph_create(
 		return error;
 	}
 
+	/* The same room for the mix it is given at, when its own count is changed. */
+	error = webaudio_bus_set(&made->given, channels);
+	if (error != 0) {
+		webaudio_graph_destroy(made);
+		return error;
+	}
+
 	/* Succeeded: the caller has a graph. */
 	*graph = made;
 	return 0;
@@ -252,7 +263,8 @@ webaudio_graph_destroy(
 		graph_node_free(node);
 	}
 
-	/* The arrays of the walk, the lock and the graph. */
+	/* The arrays of the walk, the mix, the lock and the graph. */
+	webaudio_bus_release(&graph->given);
 	free(graph->order);
 	free(graph->records);
 	free(graph->walk);
@@ -342,14 +354,21 @@ webaudio_graph_render(
 			continue;
 		}
 
-		/* The destination has nothing to compute. */
+		/* A node with no work of its own has nothing to compute. */
 		if (node->kind->process != NULL)
 			node->kind->process(node, &quantum);
 	}
 
-	/* Gives what reached the destination; a channel it has not is silence. */
+	/* What reached the destination; where it was mixed to another count, mixed to the graph's by the speakers rules. */
 	bus = &graph->destination->inputs[0].bus;
 	record = &graph->records[graph->destination->mark];
+	if (record->mixed && bus->channels != graph->channels) {
+		webaudio_bus_silence(&graph->given);
+		webaudio_bus_add(&graph->given, bus, WEBAUDIO_SPEAKERS);
+		bus = &graph->given;
+	}
+
+	/* Gives it; a channel that was not mixed is silence. */
 	for (channel = 0; channel < graph->channels; channel++) {
 		if (record->mixed && channel < bus->channels) {
 			memcpy(output[channel], bus->samples + (size_t)channel * WEBAUDIO_QUANTUM, WEBAUDIO_QUANTUM * sizeof(float));
@@ -2001,6 +2020,36 @@ graph_run_unheard(
 
 	/* The kind moves its state on; its outputs are silenced after. */
 	node->kind->process(node, quantum);
+}
+
+/* Gives the destination's input on at its output, which other nodes may take. */
+static void
+destination_process(
+	struct webaudio_node *node,
+	const struct webaudio_quantum *quantum)
+{
+	const struct webaudio_bus *input;
+	struct webaudio_bus *output;
+	int error;
+
+	(void)quantum;
+
+	/* The output has the input's channels, or one of silence for want of memory. */
+	input = &node->inputs[0].bus;
+	output = &node->outputs[0].bus;
+	error = webaudio_bus_set(output, input->channels);
+	if (error != 0) {
+		graph_mute(node);
+		return;
+	}
+
+	/* Silence in is silence out, else a copy. */
+	if (input->silent) {
+		webaudio_bus_silence(output);
+		return;
+	}
+	memcpy(output->samples, input->samples, (size_t)input->channels * WEBAUDIO_QUANTUM * sizeof(float));
+	output->silent = 0;
 }
 
 /* Gives the input times the gain. */

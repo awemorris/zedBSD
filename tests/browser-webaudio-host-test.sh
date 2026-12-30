@@ -13,7 +13,8 @@
 # and that the page ends without waiting for decodings.  Of an
 # AudioContext, computed in real time, tests/browser-webaudio/live.html checks the states, the time, the promises and the
 # leaving of documents, hidden, with BROWSER_AUTOPLAY=1 (which counts as the user's activation) as the collector usually
-# runs and as it moves, and as a page that ends with contexts still playing; and tests/browser-webaudio/live-gesture.html,
+# runs and as it moves, and as a page that ends with contexts still playing; tests/browser-webaudio/effect.html checks
+# the nodes that shape sound, as the collector usually runs and as it moves; and tests/browser-webaudio/live-gesture.html,
 # with a click from --click and without BROWSER_AUTOPLAY, what the user's first click changes.  A page prints WEBAUDIO
 # PASS name or WEBAUDIO FAIL name why on the console and WEBAUDIO DONE when it ran to the end.  The files in WORK_DIR are written
 # over, and none is removed.
@@ -80,6 +81,18 @@ judge source-hidden $? hidden
 (cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=500 --output=source.ppm \
 	--width=200 --height=200 "$page" >/dev/null 2>source.log)
 judge source $? "s1" "s2" "s3" "s4" "s5" "s6" "s7" "s8" "s9" "s10" "s11" "s12" "s13" "s14" "s15" "s16"
+
+# The nodes that shape sound: hidden, as the collector usually runs, and as it moves.
+page=$root/tests/browser-webaudio/effect.html
+(cd "$work" && env -u BROWSER_WEBAUDIO timeout 120 "$browser" --render --settle-ms=500 --output=effect-hidden.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>effect-hidden.log)
+judge effect-hidden $? hidden
+(cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=10000 --output=effect.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>effect.log)
+judge effect $? "e1" "e2" "e3" "e4" "e5" "e6" "e7" "e8" "e9" "e10"
+(cd "$work" && BROWSER_WEBAUDIO=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 600 "$browser" --render --settle-ms=20000 \
+	--output=effect-moving.ppm --width=200 --height=200 "$page" >/dev/null 2>effect-moving.log)
+judge effect-moving $? "e1" "e2" "e3" "e4" "e5" "e6" "e7" "e8" "e9" "e10"
 
 # The offline renderings: as the collector usually runs, and as it moves.
 page=$root/tests/browser-webaudio/offline.html
