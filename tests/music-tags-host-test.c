@@ -6,11 +6,13 @@
  */
 
 /*
- * Checks what Music makes of MP3 files' tags (tests/music-tags-host-test.sh
- * makes the files in the folder named on the command line): ffmpeg's ID3v2.3
- * and ID3v2.4 tags, an ID3v1 tag alone, tags built here (ID3v2.2, the text encodings, the
- * pictures, unsynchronisation, extended headers, padding, old writers' plain
- * sizes), damaged and cut tags, and the collection's listing.
+ * Checks what Music makes of MP3 and FLAC files' tags
+ * (tests/music-tags-host-test.sh makes the files in the folder named on the
+ * command line): ffmpeg's ID3v2.3 and ID3v2.4 tags, an ID3v1 tag alone, tags
+ * built here (ID3v2.2, the text encodings, the pictures, unsynchronisation,
+ * extended headers, padding, old writers' plain sizes), damaged and cut tags;
+ * ffmpeg's FLAC comments and picture, comments and pictures built here, and
+ * damaged and cut blocks; and the collection's listing.
  */
 
 #include "userland/desktop/music/music.h"
@@ -44,6 +46,12 @@ static unsigned long test_failures;
 static const char *test_folder;
 static unsigned char *test_audio;
 static size_t test_audio_size;
+
+/* plain.flac's bytes: its STREAMINFO block's 34 bytes and its frames. */
+static unsigned char *test_flac;
+static const unsigned char *test_streaminfo;
+static const unsigned char *test_frames;
+static size_t test_frames_size;
 
 /* Counts one check and tells a failed one. */
 static void
@@ -631,6 +639,457 @@ check_library(
 	mu_library_release();
 }
 
+/* Takes plain.flac apart: its STREAMINFO and where its frames begin. */
+static void
+flac_parts(
+	void)
+{
+	size_t size;
+	size_t at;
+	size_t length;
+	int last;
+
+	test_flac = load("plain.flac", &size);
+	if (size < 42U || memcmp(test_flac, "fLaC", 4U) != 0) {
+		printf("plain.flac is not FLAC\n");
+		exit(2);
+	}
+	test_streaminfo = test_flac + 8U;
+	at = 4U;
+	do {
+		if (size - at < 4U)
+			exit(2);
+		last = (test_flac[at] & 0x80U) != 0U;
+		length = (size_t)test_flac[at + 1U] << 16 | (size_t)test_flac[at + 2U] << 8 | test_flac[at + 3U];
+		at += 4U;
+		if (length > size - at)
+			exit(2);
+		at += length;
+	} while (!last);
+	test_frames = test_flac + at;
+	test_frames_size = size - at;
+}
+
+/* Adds a metadata block: its last flag and type, its length (said, which may lie), then its bytes. */
+static void
+flac_block(
+	struct test_bytes *run,
+	unsigned type,
+	int last,
+	size_t said,
+	const void *data,
+	size_t size)
+{
+	unsigned char byte;
+
+	byte = (unsigned char)(type | (last ? 0x80U : 0U));
+	put(run, &byte, 1U);
+	put_number(run, (uint32_t)said, 3U, 0);
+	put(run, data, size);
+}
+
+/* Adds a little-endian 32-bit number. */
+static void
+put_le32(
+	struct test_bytes *run,
+	uint32_t value)
+{
+	unsigned char bytes[4];
+
+	bytes[0] = (unsigned char)value;
+	bytes[1] = (unsigned char)(value >> 8);
+	bytes[2] = (unsigned char)(value >> 16);
+	bytes[3] = (unsigned char)(value >> 24);
+	put(run, bytes, 4U);
+}
+
+/* A Vorbis comment block's bytes: a vendor, the number said, then the comments. */
+static void
+comment_list(
+	struct test_bytes *run,
+	uint32_t said,
+	const char *const *comments,
+	size_t count)
+{
+	size_t length;
+	size_t i;
+
+	run->size = 0U;
+	put_le32(run, 4U);
+	put(run, "test", 4U);
+	put_le32(run, said);
+	for (i = 0U; i < count; i++) {
+		length = strlen(comments[i]);
+		put_le32(run, (uint32_t)length);
+		put(run, comments[i], length);
+	}
+}
+
+/* Adds a picture block of a type and the given bytes. */
+static void
+flac_picture(
+	struct test_bytes *run,
+	int last,
+	unsigned type,
+	const void *bytes,
+	size_t size)
+{
+	static struct test_bytes data;
+
+	data.size = 0U;
+	put_number(&data, type, 4U, 0);
+	put_number(&data, 10U, 4U, 0);
+	put(&data, "image/jpeg", 10U);
+	put_number(&data, 1U, 4U, 0);
+	put(&data, "c", 1U);
+	put(&data, "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 16U);
+	put_number(&data, (uint32_t)size, 4U, 0);
+	put(&data, bytes, size);
+	flac_block(run, 6U, last, data.size, data.data, data.size);
+}
+
+/*
+ * Writes a FLAC file: the given bytes first (ID3v2 tags), "fLaC", the
+ * STREAMINFO, the blocks, the frames.  The blocks' last one is marked so.
+ */
+static const char *
+write_flac(
+	const char *name,
+	const struct test_bytes *first,
+	const struct test_bytes *blocks)
+{
+	static struct test_bytes file;
+	static char path[1024];
+	FILE *output;
+
+	file.size = 0U;
+	if (first != NULL)
+		put(&file, first->data, first->size);
+	put(&file, "fLaC", 4U);
+	flac_block(&file, 0U, blocks->size == 0U, 34U, test_streaminfo, 34U);
+	put(&file, blocks->data, blocks->size);
+	put(&file, test_frames, test_frames_size);
+	snprintf(path, sizeof(path), "%s/%s", test_folder, name);
+	output = fopen(path, "wb");
+	if (output == NULL || fwrite(file.data, 1U, file.size, output) != file.size)
+		exit(2);
+	fclose(output);
+	return path;
+}
+
+/* The files ffmpeg tagged: comments and a cover, and one without tags. */
+static void
+check_flac_ffmpeg(
+	void)
+{
+	static const char *const names[] = { "tagged.flac", "jpeg.flac" };
+	static const char *const covers[] = { "cover.png", "cover.jpg" };
+	struct mu_tags tags;
+	unsigned char *cover;
+	size_t cover_size;
+	char path[1024];
+	unsigned i;
+
+	for (i = 0U; i < 2U; i++) {
+		snprintf(path, sizeof(path), "%s/%s", test_folder, names[i]);
+		read_song(path, &tags, names[i]);
+		expect_text(tags.title, "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e\xe3\x81\xae\xe9\xa1\x8c \xc3\xa9 \xf0\xa0\xae\xb7", "FLAC title");
+		expect_text(tags.artist, "\xe6\xad\x8c\xe6\x89\x8b \xc3\xa9", "FLAC artist");
+		expect_text(tags.album_artist, "Ensemble", "FLAC album artist");
+		expect_text(tags.album, "\xe3\x82\xa2\xe3\x83\xab\xe3\x83\x90\xe3\x83\xa0", "FLAC album");
+		expect(tags.track == 3, "FLAC track 3 of 12");
+		expect(tags.duration_ms >= 990 && tags.duration_ms <= 1010, "FLAC one second");
+		cover = load(covers[i], &cover_size);
+		expect(tags.has_cover && tags.cover_size == cover_size && tags.cover != NULL &&
+		       memcmp(tags.cover, cover, cover_size) == 0, "the FLAC cover's bytes");
+		free(cover);
+		mu_tags_release(&tags);
+	}
+
+	snprintf(path, sizeof(path), "%s/plain.flac", test_folder);
+	read_song(path, &tags, "plain.flac");
+	expect(tags.title[0] == '\0' && tags.artist[0] == '\0' && tags.album[0] == '\0' && tags.track == 0 && !tags.has_cover,
+	       "no FLAC tags, nothing said");
+	mu_tags_release(&tags);
+}
+
+/* The comments' names, the first of a name, and ID3v2 tags before the stream. */
+static void
+check_flac_comments(
+	void)
+{
+	static const char *const mixed[] = {
+		"NOEQUALS", "=empty", "title=Lower", "TITLE=Second", "Artist=A", "Album Artist=Band",
+		"album=Disc", "tracknumber=3/12", "TRACKNUMBER=5", "COMMENT=x" };
+	static const char *const joined[] = { "ALBUMARTIST=One", "Title=Right", "ALBUM=a\xff" "b\xc3" };
+	static struct test_bytes blocks;
+	static struct test_bytes list;
+	static struct test_bytes first;
+	static struct test_bytes body;
+	struct mu_tags tags;
+	const char *path;
+
+	blocks.size = 0U;
+	comment_list(&list, 10U, mixed, 10U);
+	flac_block(&blocks, 4U, 1, list.size, list.data, list.size);
+	path = write_flac("names.flac", NULL, &blocks);
+	read_song(path, &tags, "comment names");
+	expect_text(tags.title, "Lower", "a name in lower case, and the first of a name");
+	expect_text(tags.artist, "A", "a mixed-case name");
+	expect_text(tags.album_artist, "Band", "ALBUM ARTIST");
+	expect_text(tags.album, "Disc", "album");
+	expect(tags.track == 3, "the first TRACKNUMBER, 3 of 3/12");
+	mu_tags_release(&tags);
+
+	/* ID3v2 tags before the stream, one with a footer, and UTF-8 that is not. */
+	body.size = 0U;
+	text_frame(&body, 4U, "TIT2", 3U, "Wrong", 5U);
+	first.size = 0U;
+	put(&first, "ID3\4\0\0", 6U);
+	put_number(&first, (uint32_t)body.size, 4U, 1);
+	put(&first, body.data, body.size);
+	put(&first, "ID3\4\0\x10", 6U);
+	put_number(&first, (uint32_t)body.size, 4U, 1);
+	put(&first, body.data, body.size);
+	put(&first, "3DI\4\0\x10", 6U);
+	put_number(&first, (uint32_t)body.size, 4U, 1);
+	blocks.size = 0U;
+	comment_list(&list, 3U, joined, 3U);
+	flac_block(&blocks, 4U, 1, list.size, list.data, list.size);
+	path = write_flac("after-id3.flac", &first, &blocks);
+	read_song(path, &tags, "FLAC after ID3v2");
+	expect_text(tags.title, "Right", "the FLAC comments, not the ID3 tag");
+	expect_text(tags.album_artist, "One", "ALBUMARTIST");
+	expect_text(tags.album, "a\xef\xbf\xbd" "b\xef\xbf\xbd", "bad UTF-8 in a comment");
+	mu_tags_release(&tags);
+}
+
+/* The FLAC pictures chosen. */
+static void
+check_flac_pictures(
+	void)
+{
+	static struct test_bytes blocks;
+	static unsigned char large[MU_COVER_MAX + 1U];
+	static const unsigned char jpeg[] = { 0xff, 0xd8, 0xff, 0xe0, 1, 2 };
+	static const unsigned char png[] = { 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 7 };
+	struct mu_tags tags;
+	const char *path;
+
+	/* The front cover wins over an earlier picture, and the first front cover over a later. */
+	blocks.size = 0U;
+	flac_picture(&blocks, 0, 0U, png, sizeof(png));
+	flac_picture(&blocks, 0, 3U, jpeg, sizeof(jpeg));
+	flac_picture(&blocks, 1, 3U, png, sizeof(png));
+	path = write_flac("front.flac", NULL, &blocks);
+	read_song(path, &tags, "FLAC front cover");
+	expect(tags.cover_size == sizeof(jpeg) && tags.cover != NULL && memcmp(tags.cover, jpeg, sizeof(jpeg)) == 0,
+	       "the first FLAC front cover");
+	mu_tags_release(&tags);
+
+	/* Without a front cover, the first picture. */
+	blocks.size = 0U;
+	flac_picture(&blocks, 0, 0U, png, sizeof(png));
+	flac_picture(&blocks, 1, 4U, jpeg, sizeof(jpeg));
+	path = write_flac("first.flac", NULL, &blocks);
+	read_song(path, &tags, "first FLAC picture");
+	expect(tags.cover_size == sizeof(png) && tags.cover != NULL && memcmp(tags.cover, png, sizeof(png)) == 0,
+	       "the first FLAC picture");
+	mu_tags_release(&tags);
+
+	/* Too large a picture and bytes of no picture are passed over; the one after them is kept. */
+	blocks.size = 0U;
+	memcpy(large, jpeg, sizeof(jpeg));
+	flac_picture(&blocks, 0, 3U, large, sizeof(large));
+	flac_picture(&blocks, 0, 3U, "GIF89a", 6U);
+	flac_picture(&blocks, 1, 0U, png, sizeof(png));
+	path = write_flac("large.flac", NULL, &blocks);
+	read_song(path, &tags, "a FLAC picture too large");
+	expect(tags.cover_size == sizeof(png) && tags.cover != NULL && memcmp(tags.cover, png, sizeof(png)) == 0,
+	       "the picture after them");
+	mu_tags_release(&tags);
+}
+
+/* Reads a FLAC file's tags from the marker at its start, as far as they go; the reader may not take the file. */
+static void
+read_flac_tags(
+	const char *path,
+	uint64_t size)
+{
+	struct mu_tags tags;
+	int fd;
+
+	fd = open(path, O_RDONLY);
+	if (fd < 0)
+		exit(2);
+	memset(&tags, 0, sizeof(tags));
+	(void)mu_tags_flac(fd, 0U, size, &tags);
+	mu_tags_release(&tags);
+	close(fd);
+}
+
+/* Lies and cuts in the blocks: read as far as they go, never past the bytes. */
+static void
+check_flac_damage(
+	void)
+{
+	static const char *const kept[] = { "TITLE=Kept", "ARTIST=Who" };
+	static const unsigned char jpeg[] = { 0xff, 0xd8, 0xff, 0xe0, 1, 2 };
+	static struct test_bytes blocks;
+	static struct test_bytes list;
+	static struct test_bytes lie;
+	struct mu_tags tags;
+	const char *path;
+	unsigned char *bytes;
+	unsigned char *copy;
+	size_t size;
+	size_t area;
+	size_t length;
+	char changed[1024];
+	struct stat status;
+	FILE *output;
+	unsigned n;
+	int error;
+	int fd;
+
+	/* A number of comments of 2^32-1, and a comment longer than the block: what fits is taken. */
+	blocks.size = 0U;
+	comment_list(&list, 0xffffffffU, kept, 1U);
+	put_le32(&list, 0xfffffff0U);
+	put(&list, "ARTIST=lost", 11U);
+	flac_block(&blocks, 4U, 1, list.size, list.data, list.size);
+	path = write_flac("lies.flac", NULL, &blocks);
+	read_song(path, &tags, "lying comments");
+	expect_text(tags.title, "Kept", "the comment that fits");
+	expect(tags.artist[0] == '\0', "the lying comment is not read");
+	mu_tags_release(&tags);
+
+	/* A vendor string and a picture's lengths past the block: nothing from them, the next block read. */
+	blocks.size = 0U;
+	lie.size = 0U;
+	put_le32(&lie, 0xffffffffU);
+	put(&lie, "x", 1U);
+	flac_block(&blocks, 4U, 0, lie.size, lie.data, lie.size);
+	lie.size = 0U;
+	put_number(&lie, 3U, 4U, 0);
+	put_number(&lie, 0xffffffffU, 4U, 0);
+	put(&lie, "image/jpeg", 10U);
+	flac_block(&blocks, 6U, 0, lie.size, lie.data, lie.size);
+	lie.size = 0U;
+	put_number(&lie, 3U, 4U, 0);
+	put_number(&lie, 0U, 4U, 0);
+	put_number(&lie, 0U, 4U, 0);
+	put(&lie, "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0", 16U);
+	put_number(&lie, 0xffffffffU, 4U, 0);
+	put(&lie, jpeg, sizeof(jpeg));
+	flac_block(&blocks, 6U, 0, lie.size, lie.data, lie.size);
+	flac_picture(&blocks, 1, 0U, jpeg, sizeof(jpeg));
+	path = write_flac("past.flac", NULL, &blocks);
+	read_song(path, &tags, "lying lengths");
+	expect(tags.title[0] == '\0', "no title from the lying vendor");
+	expect(tags.cover_size == sizeof(jpeg), "the good picture after the lying ones");
+	mu_tags_release(&tags);
+
+	/* A block said longer than the file: the blocks before it are kept. */
+	blocks.size = 0U;
+	comment_list(&list, 2U, kept, 2U);
+	flac_block(&blocks, 4U, 0, list.size, list.data, list.size);
+	flac_block(&blocks, 6U, 1, 0xffffffU, jpeg, sizeof(jpeg));
+	path = write_flac("longer.flac", NULL, &blocks);
+	read_flac_tags(path, 0xffffffffU);
+	error = stat(path, &status);
+	fd = open(path, O_RDONLY);
+	if (error != 0 || fd < 0)
+		exit(2);
+	memset(&tags, 0, sizeof(tags));
+	error = mu_tags_flac(fd, 0U, (uint64_t)status.st_size, &tags);
+	close(fd);
+	expect(error == 0, "a block longer than the file");
+	expect_text(tags.title, "Kept", "the block before it is kept");
+	mu_tags_release(&tags);
+
+	/* A whole good file for the cuts and changes. */
+	blocks.size = 0U;
+	comment_list(&list, 2U, kept, 2U);
+	flac_block(&blocks, 4U, 0, list.size, list.data, list.size);
+	flac_picture(&blocks, 1, 3U, jpeg, sizeof(jpeg));
+	path = write_flac("good.flac", NULL, &blocks);
+	read_song(path, &tags, "the good FLAC");
+	expect(tags.has_cover && strcmp(tags.artist, "Who") == 0, "the good FLAC is read");
+	mu_tags_release(&tags);
+	bytes = load("good.flac", &size);
+	area = 4U + 4U + 34U + blocks.size;
+	snprintf(changed, sizeof(changed), "%s/changed.flac", test_folder);
+
+	/* Cut at every length up to past the blocks. */
+	for (length = 0U; length <= area + 64U && length <= size; length++) {
+		output = fopen(changed, "wb");
+		if (output == NULL || fwrite(bytes, 1U, length, output) != length)
+			exit(2);
+		fclose(output);
+		error = mu_tags_read(changed, &tags);
+		mu_tags_release(&tags);
+		read_flac_tags(changed, length);
+	}
+
+	/* One byte of the blocks changed, 20000 ways. */
+	copy = malloc(size);
+	if (copy == NULL)
+		exit(2);
+	srand(78U);
+	for (n = 0U; n < TEST_CHANGES; n++) {
+		memcpy(copy, bytes, size);
+		copy[(size_t)rand() % area] ^= (unsigned char)(1 + rand() % 255);
+		output = fopen(changed, "wb");
+		if (output == NULL || fwrite(copy, 1U, size, output) != size)
+			exit(2);
+		fclose(output);
+		if (n % 4U == 0U) {
+			(void)mu_tags_read(changed, &tags);
+			mu_tags_release(&tags);
+		}
+		read_flac_tags(changed, size);
+	}
+	expect(1, "FLAC cuts and changes survived");
+	free(copy);
+	free(bytes);
+}
+
+/* The collection lists a FLAC file whatever the case of its ending, with its tags. */
+static void
+check_flac_library(
+	void)
+{
+	const struct mu_song *songs;
+	char folder[1024];
+	char path[2048];
+	unsigned char *bytes;
+	size_t size;
+	size_t count;
+	FILE *output;
+	int error;
+
+	snprintf(folder, sizeof(folder), "%s/library-flac", test_folder);
+	if (mkdir(folder, 0700) != 0)
+		exit(2);
+	bytes = load("tagged.flac", &size);
+	snprintf(path, sizeof(path), "%s/SONG.FLAC", folder);
+	output = fopen(path, "wb");
+	if (output == NULL || fwrite(bytes, 1U, size, output) != size)
+		exit(2);
+	fclose(output);
+	free(bytes);
+	mu_library_set_cache("");
+	error = mu_library_scan(folder);
+	songs = mu_songs(&count);
+	expect(error == 0 && count == 1U, "the FLAC file is listed");
+	if (count == 1U) {
+		expect_text(songs[0].artist, "\xe6\xad\x8c\xe6\x89\x8b \xc3\xa9", "its FLAC artist in the list");
+		expect(songs[0].track == 3 && songs[0].duration_ms >= 990, "its FLAC number and length");
+	}
+	mu_library_release();
+}
+
 /* Runs the checks. */
 int
 main(
@@ -652,6 +1111,13 @@ main(
 	check_v1();
 	check_damage();
 	check_library();
+	flac_parts();
+	check_flac_ffmpeg();
+	check_flac_comments();
+	check_flac_pictures();
+	check_flac_damage();
+	check_flac_library();
+	free(test_flac);
 	free(test_audio);
 	if (test_failures != 0UL) {
 		printf("music-tags-host-test: FAIL (%lu of %lu)\n", test_failures, test_checks);

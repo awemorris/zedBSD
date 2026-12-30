@@ -342,10 +342,11 @@ cannot work or does not take the codec passes it on:
 2. A software H.264 decoder.
 3. The native AAC-LC decoder.
 4. The native MP3 (MPEG audio Layer III) decoder.
-5. The PCM decoder (uncompressed sound, as a WAVE file holds it).
+5. The native FLAC decoder.
+6. The PCM decoder (uncompressed sound, as a WAVE file holds it).
 
 In `userland/desktop/libmedia/`, `h264/` and `h265/` hold each codec's CPU and Vulkan Video paths, `video/` what
-the two share, `aac/` the AAC codec, `mp3/` the MP3 decoder, `pcm/` PCM and `audio/` the converter the sound codecs
+the two share, `aac/` the AAC codec, `mp3/` the MP3 decoder, `flac/` the FLAC decoder, `pcm/` PCM and `audio/` the converter the sound codecs
 share.
 
 Decoded video becomes CPU NV12 pictures through `vkCmdCopyImageToBuffer`, or,
@@ -366,6 +367,10 @@ Limits:
 - MP3 support is Layer III of MPEG-1, MPEG-2 and MPEG-2.5. Layers I and II
   and the free format (no declared bit rate) are not taken. A frame that is
   damaged, or whose main data is missing, plays as silence of its length.
+- FLAC support is native FLAC files (RFC 9639), up to 192 kHz and eight
+  channels, 4 to 32 bits; a stream whose rate, channels or sample size change
+  in the middle is not taken, and FLAC in Ogg, Matroska or MP4 is not read. A
+  damaged frame is left out.
 - The MP4 reader applies edit-list start and end trimming. `iTunSMPB` metadata
   is not read.
 
