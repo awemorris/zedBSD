@@ -248,6 +248,17 @@ rf_server_close(
 }
 
 /*
+ * Gives the backend the server was opened with.
+ */
+const struct rf_backend *
+rf_server_backend(
+	const struct rf_server *server)
+{
+	/* The options never change after the server is opened. */
+	return server->options.backend;
+}
+
+/*
  * Waits for a connection while the grace lasts, and starts a call on it.
  */
 int
