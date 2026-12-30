@@ -149,6 +149,7 @@ static int unit_check(const struct wasm_module *module, uint32_t function, int *
 static void check_units(const char *label, const struct program *program);
 static void test_add(void);
 static void test_globals(void);
+static void test_values(void);
 
 /* The host of this test's instances. */
 static const struct vm_raw_host test_host = { test_trap, test_function, test_ready, test_operation };
@@ -218,6 +219,7 @@ main(
 	/* The groups of cases. */
 	test_add();
 	test_globals();
+	test_values();
 
 	/* Everything the programs, the realm and the heap hold. */
 	for (index = 0U; index < test_program_count; index++)
@@ -969,4 +971,126 @@ test_globals(
 	expect_one("globals: i32 adds into the global", program, 0U, 5U, 0U, 12U);
 	expect_one("globals: the value stays for the next call", program, 0U, 1U, 0U, 13U);
 	expect_one("globals: i64", program, 1U, 0U, 0U, (uint64_t)-2);
+}
+
+/* Constants, locals, the numbers of every width, select, drop and return. */
+static void
+test_values(
+	void)
+{
+	static struct text text;
+	struct program *program;
+	uint32_t count;
+	int status;
+
+	text_begin(&text);
+
+	/* 0: the old value stays when the local is written after it was read. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 5, WASM_OP_LOCAL_SET, 0, WASM_OP_END);
+
+	/* 1: tee leaves the local, which the next set must not change. p * 2 then the local becomes 9. */
+	FUNCTION(&text, "i", "i", "i",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_TEE, 1, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_CONST, 9,
+		 WASM_OP_LOCAL_SET, 1, WASM_OP_I32_ADD, WASM_OP_END);
+
+	/* 2: a local that was never written is zero. */
+	FUNCTION(&text, "", "i", "ii",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_ADD, WASM_OP_END);
+
+	/* 3: a constant dropped writes nothing. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_I32_CONST, 5, WASM_OP_DROP, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 4: select of two locals. */
+	FUNCTION(&text, "iii", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 2, WASM_OP_SELECT, WASM_OP_END);
+
+	/* 5: select of two constants. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_I32_CONST, 11, WASM_OP_I32_CONST, 22, WASM_OP_LOCAL_GET, 0, WASM_OP_SELECT, WASM_OP_END);
+
+	/* 6: f64 1.5 + 2.25. */
+	FUNCTION(&text, "", "F", "",
+		 WASM_OP_F64_CONST, 0, 0, 0, 0, 0, 0, 0xf8, 0x3f, WASM_OP_F64_CONST, 0, 0, 0, 0, 0, 0, 0x02, 0x40,
+		 WASM_OP_F64_ADD, WASM_OP_END);
+
+	/* 7: f32 3.0 * 0.5, its bits read as an i32. */
+	FUNCTION(&text, "", "i", "",
+		 WASM_OP_F32_CONST, 0, 0, 0x40, 0x40, WASM_OP_F32_CONST, 0, 0, 0, 0x3f,
+		 WASM_OP_F32_MUL, WASM_OP_I32_REINTERPRET_F32, WASM_OP_END);
+
+	/* 8: i64 arithmetic with constants past 32 bits: (2^40 + p) * 3. */
+	FUNCTION(&text, "I", "I", "",
+		 WASM_OP_I64_CONST, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20, WASM_OP_LOCAL_GET, 0, WASM_OP_I64_ADD,
+		 WASM_OP_I64_CONST, 3, WASM_OP_I64_MUL, WASM_OP_END);
+
+	/* 9: return in the middle leaves the rest unrun, its two results in order. */
+	FUNCTION(&text, "i", "ii", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 3, WASM_OP_RETURN, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD,
+		 WASM_OP_END);
+
+	/* 10: unreachable traps. */
+	FUNCTION(&text, "", "", "", WASM_OP_UNREACHABLE, WASM_OP_END);
+
+	/* 11: a division by a local, which traps for zero. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_DIV_U, WASM_OP_END);
+
+	program = program_new(&text, "values");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("values: every unit passes the check", program);
+	expect_one("values: the value read before a set stays", program, 0U, 7U, 0U, 7U);
+	expect_one("values: tee and a later set", program, 1U, 21U, 0U, 42U);
+	expect_one("values: locals begin zero", program, 2U, 0U, 0U, 0U);
+	expect_one("values: a dropped constant", program, 3U, 8U, 0U, 8U);
+	count = unit_length(program->module, 3U, &status);
+	check("values: a dropped constant writes nothing", status == 0 && count == 1U);
+	count = unit_length(program->module, 4U, &status);
+	check("values: select of two locals needs no copy", status == 0 && count == 2U);
+	{
+		uint64_t arguments[3];
+		uint64_t wanted;
+
+		arguments[0] = 4U;
+		arguments[1] = 5U;
+		arguments[2] = 1U;
+		wanted = 4U;
+		expect("values: select takes the first", program, 4U, arguments, &wanted, 1U);
+		arguments[2] = 0U;
+		wanted = 5U;
+		expect("values: select takes the second", program, 4U, arguments, &wanted, 1U);
+	}
+
+	expect_one("values: select of constants, true", program, 5U, 1U, 0U, 11U);
+	expect_one("values: select of constants, false", program, 5U, 0U, 0U, 22U);
+	expect_one("values: f64 add", program, 6U, 0U, 0U, 0x400e000000000000ULL);
+	expect_one("values: f32 multiply and reinterpret", program, 7U, 0U, 0U, 0x3fc00000U);
+	expect_one("values: i64 past 32 bits", program, 8U, 1U, 0U, 3298534883331ULL);
+	{
+		uint64_t argument;
+		uint64_t wanted[2];
+
+		argument = 6U;
+		wanted[0] = 6U;
+		wanted[1] = 3U;
+		expect("values: return in the middle", program, 9U, &argument, wanted, 2U);
+		test_last_trap = -1;
+		status = program_run(program, 10U, &argument, wanted);
+		check("values: unreachable traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_UNREACHABLE);
+	}
+
+	expect_one("values: a division", program, 11U, 100U, 7U, 14U);
+	{
+		uint64_t arguments[2];
+		uint64_t wanted;
+
+		arguments[0] = 1U;
+		arguments[1] = 0U;
+		status = program_run(program, 11U, arguments, &wanted);
+		check("values: a division by zero traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_DIVIDE);
+	}
 }

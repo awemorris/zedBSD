@@ -8,6 +8,18 @@
 /*
  * Turning a validated function of a module into the code unit of raw numbers
  * that the virtual machine runs (wasm/compile.h).
+ *
+ * The body is read once, and the operand stack of the module's instructions is
+ * kept as a list of where each value is now: in its own register, which
+ * follows from its kind and its height, or still in a local, or a constant.
+ * The last two need no instruction until the value is used.  The registers of
+ * a frame are the number parameters, the number locals and the number stack,
+ * then the reference parameters, locals and stack; a reference register is
+ * written from zero and moved past the number registers at the end, when their
+ * count is known.
+ *
+ * The time and the memory are in proportion to the bytes of the body and the
+ * words of the code, however deep the blocks and however high the stack.
  */
 
 #include "wasm/compile.h"
@@ -18,9 +30,139 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The room of each growing list at first. */
+#define COMPILE_FIRST_ROOM	64U
+
+/* Where a value of the stack is now. */
+#define COMPILE_OWN		0U
+#define COMPILE_LOCAL		1U
+#define COMPILE_CONSTANT	2U
+
+/* The kinds of an instruction of the table in compile-ops.inc. */
+#define COMPILE_KIND_NONE	0
+#define COMPILE_KIND_NUMERIC	1
+#define COMPILE_KIND_LOAD	2
+#define COMPILE_KIND_STORE	3
+
+/*
+ * One value of the stack: where it is now.  Its own register follows from its
+ * kind and height.  The values that are one local are chained from the top
+ * down, so that a write of the local can move just those.
+ */
+struct compile_value {
+	uint8_t reference;		/* its kind */
+	uint8_t place;			/* COMPILE_OWN, COMPILE_LOCAL or COMPILE_CONSTANT */
+	uint8_t wide;			/* a constant of 64 bits */
+	uint32_t height;		/* among the values of its kind */
+	uint32_t older;			/* the value below that is the same local, or WASM_NONE */
+	uint64_t value;			/* the local, or the constant's bits */
+};
+
+/* One local of the function, the parameters first: its register and the topmost value that is it. */
+struct compile_local {
+	uint8_t reference;
+	uint32_t reg;			/* a number register, or one of the references counted from zero */
+	uint32_t top;			/* the value, or WASM_NONE */
+};
+
+/* The types a block takes or gives, and how many of them are references. */
+struct compile_types {
+	const uint8_t *types;
+	uint32_t count;
+	uint32_t references;
+};
+
+/* One open block: what opened it, where its values start and what a branch to it needs. */
+struct compile_block {
+	uint32_t opcode;		/* WASM_OP_BLOCK, LOOP, IF or ELSE; the function's is BLOCK */
+	struct compile_types takes;
+	struct compile_types gives;
+	uint32_t value_base;		/* the values below what it takes */
+	uint32_t number_base;		/* the number values among them */
+	uint32_t reference_base;	/* and the references */
+};
+
+/*
+ * The state of turning one function into code: the module, the reader over the
+ * body, the instruction being turned, the locals, the values of the stack, the
+ * open blocks and the words written.  dead says that the rest of the block is
+ * never run and is skipped, with skip_depth counting the blocks opened inside
+ * it.  error is 0 until something fails, and is then the answer.
+ */
+struct compile_state {
+	const struct wasm_module *module;
+	struct wasm_reader reader;
+	struct wasm_instruction instruction;
+	struct wasm_error message;
+	struct compile_local *locals;
+	uint32_t local_count;
+	uint32_t number_parameters;
+	uint32_t number_base;		/* the number registers before the stack: parameters and locals */
+	uint32_t reference_base;	/* the same for references */
+	struct compile_value *values;
+	uint32_t value_count;
+	uint32_t value_room;
+	uint32_t number_height;
+	uint32_t reference_height;
+	uint32_t number_max;
+	uint32_t reference_max;
+	uint32_t settled;		/* how many values from the bottom are in their own registers for certain */
+	struct compile_block *blocks;
+	uint32_t block_count;
+	uint32_t block_room;
+	uint32_t *words;
+	uint32_t word_count;
+	uint32_t word_room;
+	uint32_t skip_depth;
+	int dead;
+	int error;
+};
+
+static int compile_is_reference(uint8_t type);
+static struct compile_types compile_types_of(const uint8_t *types, uint32_t count);
+static void compile_function(struct compile_state *state, uint32_t function);
+static void compile_locals(struct compile_state *state, uint32_t function);
+static void compile_finish(struct compile_state *state, uint32_t function, const uint32_t *type_ids, struct vm_code *model);
+static void compile_release(struct compile_state *state);
+static void compile_patch_references(struct compile_state *state, uint32_t numbers);
+static void compile_add_references(struct compile_state *state, uint32_t offset, uint32_t numbers);
+static void compile_emit(struct compile_state *state, uint32_t word);
+static void compile_one(struct compile_state *state, uint32_t operation, uint32_t a);
+static void compile_two(struct compile_state *state, uint32_t operation, uint32_t a, uint32_t second);
+static void compile_three(struct compile_state *state, uint32_t operation, uint32_t a, uint32_t second, uint32_t third);
+static uint32_t compile_register(const struct compile_state *state, uint32_t index);
+static int compile_push(struct compile_state *state, int reference, uint32_t place, uint32_t wide, uint64_t value);
+static int compile_push_own(struct compile_state *state, int reference);
+static void compile_pop(struct compile_state *state);
+static int compile_require(struct compile_state *state, uint32_t count);
+static void compile_constant(struct compile_state *state, uint32_t dest, uint32_t wide, uint64_t bits);
+static void compile_move(struct compile_state *state, int reference, uint32_t dest, uint32_t source);
+static void compile_place(struct compile_state *state, uint32_t index, uint32_t dest);
+static uint32_t compile_use(struct compile_state *state, uint32_t index);
+static int compile_push_block(struct compile_state *state, uint32_t opcode, struct compile_types takes, struct compile_types gives);
+static void compile_return(struct compile_state *state);
+static void compile_end(struct compile_state *state);
+static void compile_step(struct compile_state *state);
+static void compile_step_plain(struct compile_state *state);
+static int compile_classify(uint32_t code, uint32_t *operation);
+static void compile_numeric(struct compile_state *state, uint32_t operation);
+static void compile_load(struct compile_state *state, uint32_t operation);
+static void compile_store(struct compile_state *state, uint32_t operation);
+static void compile_select(struct compile_state *state);
+static void compile_local_step(struct compile_state *state);
+static void compile_store_local(struct compile_state *state, uint32_t index, struct compile_value value);
+static void compile_global(struct compile_state *state);
+
 /*
  * Turns a function the module defines, which wasm_module_check has passed,
  * into a model of a code unit of raw numbers.
+ *
+ * The model's words are allocated, and wasm_compiled_free frees them; its
+ * registers, shape and type are set, type_ids having the number of each
+ * function type of the module in the process.  Returns 0; E2BIG for a
+ * function that needs more registers or words than a code unit has; ENOMEM;
+ * ENOTSUP for an instruction not translated; EINVAL for a body that was not
+ * checked.  Nothing is left allocated on an error.
  */
 int
 wasm_function_compile(
@@ -29,13 +171,33 @@ wasm_function_compile(
 	const uint32_t *type_ids,
 	struct vm_code *model)
 {
-	/* Nothing is turned into code yet. */
+	struct compile_state state;
+	int error;
+
+	/* Starts with an empty model; only a function with a body has code. */
 	memset(model, 0, sizeof(*model));
-	if (function >= module->function_count || type_ids == NULL)
+	if (function >= module->function_count || module->functions[function].import != WASM_NONE)
 		return EINVAL;
 
-	/* Reports that the instructions are not supported. */
-	return ENOTSUP;
+	/* Reads the body and writes the words. */
+	memset(&state, 0, sizeof(state));
+	state.module = module;
+	state.reader.bytes = module->bytes;
+	state.reader.error = &state.message;
+	compile_function(&state, function);
+
+	/* Makes the model of what was written. */
+	if (state.error == 0)
+		compile_finish(&state, function, type_ids, model);
+
+	/* Frees the lists; the words are the model's when it was made. */
+	error = state.error;
+	compile_release(&state);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the model is made. */
+	return 0;
 }
 
 /*
@@ -60,36 +222,1078 @@ wasm_signature_shape(
 	uint32_t type)
 {
 	const struct wasm_signature *signature;
-	uint32_t numbers;
-	uint32_t number_results;
-	uint32_t references;
-	uint32_t reference_results;
-	uint32_t index;
-	uint8_t value;
+	struct compile_types parameters;
+	struct compile_types results;
 
-	/* Counts the parameters and then the results by their kinds. */
+	/* Counts the references of the parameters and of the results. */
 	signature = &module->types[type];
-	numbers = 0U;
-	number_results = 0U;
-	references = 0U;
-	reference_results = 0U;
-	for (index = 0U; index < signature->parameters + signature->results; index++) {
-		value = module->value_types[signature->first + index];
-		if (value == WASM_TYPE_FUNCREF || value == WASM_TYPE_EXTERNREF) {
-			if (index < signature->parameters) {
-				references++;
+	parameters = compile_types_of(module->value_types + signature->first, signature->parameters);
+	results = compile_types_of(module->value_types + signature->first + signature->parameters, signature->results);
+
+	/* Succeeded: the shape of the type. */
+	return VM_RAW_SHAPE(parameters.count - parameters.references, results.count - results.references,
+			    parameters.references, results.references);
+}
+
+/* Says whether a value of a type is a reference. */
+static int
+compile_is_reference(
+	uint8_t type)
+{
+	/* The two reference types. */
+	if (type == WASM_TYPE_FUNCREF || type == WASM_TYPE_EXTERNREF)
+		return 1;
+
+	/* The numbers. */
+	return 0;
+}
+
+/* A list of types with its references counted. */
+static struct compile_types
+compile_types_of(
+	const uint8_t *types,
+	uint32_t count)
+{
+	struct compile_types list;
+	uint32_t index;
+	int reference;
+
+	/* Counts the references. */
+	list.types = types;
+	list.count = count;
+	list.references = 0U;
+	for (index = 0U; index < count; index++) {
+		reference = compile_is_reference(types[index]);
+		if (reference != 0)
+			list.references++;
+	}
+
+	/* Succeeded: the list. */
+	return list;
+}
+
+/* Writes the words of a function: its locals zeroed, then each instruction until the outermost block ends. */
+static void
+compile_function(
+	struct compile_state *state,
+	uint32_t function)
+{
+	const struct wasm_function *entry;
+	const struct wasm_signature *signature;
+	struct compile_types takes;
+	struct compile_types gives;
+	uint32_t type;
+	uint32_t zeroed;
+	int status;
+
+	/* The body begins with the declarations of the locals. */
+	entry = &state->module->functions[function];
+	state->reader.at = entry->body.offset;
+	state->reader.end = entry->body.offset + entry->body.length;
+	compile_locals(state, function);
+	if (state->error != 0)
+		return;
+
+	/* The whole function is a block that gives its results. */
+	type = entry->type;
+	signature = &state->module->types[type];
+	takes = compile_types_of(NULL, 0U);
+	gives = compile_types_of(state->module->value_types + signature->first + signature->parameters, signature->results);
+	status = compile_push_block(state, WASM_OP_BLOCK, takes, gives);
+	if (status != 0)
+		return;
+
+	/* The number locals that are no parameters start at zero; the frame's maker nulls the references. */
+	zeroed = state->number_base - state->number_parameters;
+	if (zeroed != 0U)
+		compile_two(state, VM_RAW_ENTER, state->number_parameters, zeroed);
+
+	/* The last end closes the outermost block. */
+	while (state->error == 0 && state->block_count != 0U) {
+		status = wasm_instruction_read(&state->reader, &state->instruction);
+		if (status != 0) {
+			state->error = EINVAL;
+			break;
+		}
+
+		compile_step(state);
+	}
+}
+
+/* Reads the locals and gives each its register: the parameters first, the numbers and references apart. */
+static void
+compile_locals(
+	struct compile_state *state,
+	uint32_t function)
+{
+	const struct wasm_signature *signature;
+	struct compile_local *local;
+	uint8_t *types;
+	uint32_t count;
+	uint32_t index;
+	int reference;
+	int status;
+
+	/* The types of the parameters and the locals. */
+	status = wasm_body_locals(&state->reader, state->module, function, &types, &count);
+	if (status != 0) {
+		state->error = status;
+		return;
+	}
+
+	state->locals = malloc(((size_t)count + 1U) * sizeof(*state->locals));
+	if (state->locals == NULL) {
+		free(types);
+		state->error = ENOMEM;
+		return;
+	}
+
+	/* Each takes the next register of its kind, the parameters first. */
+	signature = &state->module->types[state->module->functions[function].type];
+	state->local_count = count;
+	for (index = 0U; index < count; index++) {
+		local = &state->locals[index];
+		reference = compile_is_reference(types[index]);
+		local->reference = (uint8_t)reference;
+		local->top = WASM_NONE;
+		if (reference != 0) {
+			local->reg = state->reference_base++;
+			continue;
+		}
+
+		local->reg = state->number_base++;
+		if (index < signature->parameters)
+			state->number_parameters++;
+	}
+
+	free(types);
+}
+
+/* Makes the model of the words written: the counts of registers, the shape and the type. */
+static void
+compile_finish(
+	struct compile_state *state,
+	uint32_t function,
+	const uint32_t *type_ids,
+	struct vm_code *model)
+{
+	uint32_t type;
+	uint32_t numbers;
+	uint32_t references;
+
+	/* A frame has at most the registers a 16-bit number names. */
+	numbers = state->number_base + state->number_max;
+	references = state->reference_base + state->reference_max;
+	if (numbers + references > VM_RAW_REGISTERS_MAX) {
+		state->error = E2BIG;
+		return;
+	}
+
+	/* The reference registers go after the number registers. */
+	if (references != 0U)
+		compile_patch_references(state, numbers);
+
+	/* The words are the model's from here on. */
+	type = state->module->functions[function].type;
+	model->words = state->words;
+	model->word_count = state->word_count;
+	model->register_count = numbers + references;
+	model->raw_numbers = numbers;
+	model->raw_shape = wasm_signature_shape(state->module, type);
+	model->raw_type = type_ids[type];
+	model->flags = VM_CODE_WASM | VM_CODE_RAW;
+	state->words = NULL;
+}
+
+/* Frees what a translation holds, but not the words a model took. */
+static void
+compile_release(
+	struct compile_state *state)
+{
+	free(state->locals);
+	free(state->values);
+	free(state->blocks);
+	free(state->words);
+}
+
+/* Moves every reference register of the code past the number registers, walking the instructions. */
+static void
+compile_patch_references(
+	struct compile_state *state,
+	uint32_t numbers)
+{
+	uint32_t offset;
+	uint32_t operation;
+	uint32_t length;
+
+	/* Each instruction in turn. */
+	for (offset = 0U; offset < state->word_count; offset += length) {
+		operation = state->words[offset] & 0xFFFFU;
+		length = vm_raw_ops[operation].words;
+		if (operation == VM_RAW_BR_TABLE)
+			length = state->words[offset + 1U] + 3U;
+		compile_add_references(state, offset, numbers);
+	}
+}
+
+/* Moves the reference registers one instruction names past the number registers. */
+static void
+compile_add_references(
+	struct compile_state *state,
+	uint32_t offset,
+	uint32_t numbers)
+{
+	const char *token;
+	uint32_t operation;
+	uint32_t index;
+
+	/* The instructions whose operands the table cannot say name their references' first register. */
+	operation = state->words[offset] & 0xFFFFU;
+	token = vm_raw_ops[operation].operands;
+	if (*token == 'C') {
+		if (operation == VM_RAW_RETURN)
+			state->words[offset + 1U] += numbers;
+		if (operation == VM_RAW_CALL_WIDE)
+			state->words[offset + 3U] += numbers;
+		return;
+	}
+
+	/* The register in the first word's high half. */
+	if (*token == 'e' || *token == 's')
+		state->words[offset] += numbers << 16;
+	token++;
+
+	/* Each further word, a space apart: two register halves where the token is two letters. */
+	for (index = 1U; *token != '\0'; index++) {
+		token++;
+		if (*token == 'I' || *token == 'J' || *token == 'G' || *token == 'H' ||
+		    *token == 'F' || *token == 'T' || *token == 'L' || *token == 'D') {
+			token++;
+			continue;
+		}
+
+		if (token[0] == 'e' || token[0] == 's')
+			state->words[offset + index] += numbers;
+		if (token[1] == 'e' || token[1] == 's')
+			state->words[offset + index] += numbers << 16;
+		token += 2;
+	}
+}
+
+/* Appends a word, noting the error of too many words or no memory. */
+static void
+compile_emit(
+	struct compile_state *state,
+	uint32_t word)
+{
+	uint32_t *words;
+	uint32_t room;
+
+	/* After a failure nothing more is written. */
+	if (state->error != 0)
+		return;
+
+	/* A code unit has a most number of words. */
+	if (state->word_count >= WASM_COMPILE_MAX_WORDS) {
+		state->error = E2BIG;
+		return;
+	}
+
+	if (state->word_count == state->word_room) {
+		room = COMPILE_FIRST_ROOM;
+		if (state->word_room != 0U)
+			room = state->word_room * 2U;
+		words = realloc(state->words, (size_t)room * sizeof(*words));
+		if (words == NULL) {
+			state->error = ENOMEM;
+			return;
+		}
+
+		state->words = words;
+		state->word_room = room;
+	}
+
+	state->words[state->word_count++] = word;
+}
+
+/* Appends an instruction of one word. */
+static void
+compile_one(
+	struct compile_state *state,
+	uint32_t operation,
+	uint32_t a)
+{
+	compile_emit(state, VM_RAW_WORD(operation, a));
+}
+
+/* Appends an instruction of two words. */
+static void
+compile_two(
+	struct compile_state *state,
+	uint32_t operation,
+	uint32_t a,
+	uint32_t second)
+{
+	compile_one(state, operation, a);
+	compile_emit(state, second);
+}
+
+/* Appends an instruction of three words. */
+static void
+compile_three(
+	struct compile_state *state,
+	uint32_t operation,
+	uint32_t a,
+	uint32_t second,
+	uint32_t third)
+{
+	compile_two(state, operation, a, second);
+	compile_emit(state, third);
+}
+
+/* The own register of a value of the stack: a number register, or a reference one counted from zero. */
+static uint32_t
+compile_register(
+	const struct compile_state *state,
+	uint32_t index)
+{
+	const struct compile_value *value;
+
+	value = &state->values[index];
+	if (value->reference != 0U)
+		return state->reference_base + value->height;
+
+	/* A number's. */
+	return state->number_base + value->height;
+}
+
+/* Pushes a value of a kind, at a place; a local's value joins the chain of that local. */
+static int
+compile_push(
+	struct compile_state *state,
+	int reference,
+	uint32_t place,
+	uint32_t wide,
+	uint64_t value)
+{
+	struct compile_value *values;
+	struct compile_value *pushed;
+	uint32_t room;
+	uint32_t base;
+	uint32_t height;
+
+	/* Its own register must be one a 16-bit number names. */
+	base = state->number_base;
+	height = state->number_height;
+	if (reference != 0) {
+		base = state->reference_base;
+		height = state->reference_height;
+	}
+
+	if (base + height >= VM_RAW_REGISTERS_MAX) {
+		state->error = E2BIG;
+		return E2BIG;
+	}
+
+	if (state->value_count == state->value_room) {
+		room = COMPILE_FIRST_ROOM;
+		if (state->value_room != 0U)
+			room = state->value_room * 2U;
+		values = realloc(state->values, (size_t)room * sizeof(*values));
+		if (values == NULL) {
+			state->error = ENOMEM;
+			return ENOMEM;
+		}
+
+		state->values = values;
+		state->value_room = room;
+	}
+
+	pushed = &state->values[state->value_count];
+	pushed->reference = (uint8_t)reference;
+	pushed->place = (uint8_t)place;
+	pushed->wide = (uint8_t)wide;
+	pushed->height = height;
+	pushed->older = WASM_NONE;
+	pushed->value = value;
+
+	/* A value that is a local goes on top of that local's chain. */
+	if (place == COMPILE_LOCAL) {
+		pushed->older = state->locals[value].top;
+		state->locals[value].top = state->value_count;
+	}
+
+	state->value_count++;
+	if (reference != 0) {
+		state->reference_height++;
+		if (state->reference_height > state->reference_max)
+			state->reference_max = state->reference_height;
+	} else {
+		state->number_height++;
+		if (state->number_height > state->number_max)
+			state->number_max = state->number_height;
+	}
+
+	/* Succeeded: the value is on the stack. */
+	return 0;
+}
+
+/* Pushes a value an instruction writes into its own register. */
+static int
+compile_push_own(
+	struct compile_state *state,
+	int reference)
+{
+	int status;
+
+	status = compile_push(state, reference, COMPILE_OWN, 0U, 0U);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: its register is compile_register of the top. */
+	return 0;
+}
+
+/* Takes the value on top away. */
+static void
+compile_pop(
+	struct compile_state *state)
+{
+	const struct compile_value *value;
+
+	/* The top value of a local's chain is the chain's head, which goes. */
+	state->value_count--;
+	value = &state->values[state->value_count];
+	if (value->place == COMPILE_LOCAL)
+		state->locals[value->value].top = value->older;
+
+	if (value->reference != 0U) {
+		state->reference_height--;
+	} else {
+		state->number_height--;
+	}
+
+	if (state->settled > state->value_count)
+		state->settled = state->value_count;
+}
+
+/* Checks that the block has count values to take; a body that was checked always does. */
+static int
+compile_require(
+	struct compile_state *state,
+	uint32_t count)
+{
+	const struct compile_block *block;
+
+	block = &state->blocks[state->block_count - 1U];
+	if (state->value_count - block->value_base < count) {
+		state->error = EINVAL;
+		return EINVAL;
+	}
+
+	/* Succeeded: the values are there. */
+	return 0;
+}
+
+/* Writes a constant into a register. */
+static void
+compile_constant(
+	struct compile_state *state,
+	uint32_t dest,
+	uint32_t wide,
+	uint64_t bits)
+{
+	if (wide != 0U) {
+		compile_three(state, VM_RAW_CONST64, dest, (uint32_t)bits, (uint32_t)(bits >> 32));
+		return;
+	}
+
+	compile_two(state, VM_RAW_CONST32, dest, (uint32_t)bits);
+}
+
+/* Writes a copy of a register, unless it is the same register. */
+static void
+compile_move(
+	struct compile_state *state,
+	int reference,
+	uint32_t dest,
+	uint32_t source)
+{
+	if (dest == source)
+		return;
+
+	if (reference != 0) {
+		compile_two(state, VM_RAW_REF_MOVE, dest, source);
+		return;
+	}
+
+	compile_two(state, VM_RAW_MOVE, dest, source);
+}
+
+/* Writes what puts the value of the stack at index into a register of its kind, changing nothing of the stack. */
+static void
+compile_place(
+	struct compile_state *state,
+	uint32_t index,
+	uint32_t dest)
+{
+	const struct compile_value *value;
+	uint32_t source;
+
+	/* By where the value is now. */
+	value = &state->values[index];
+	if (value->place == COMPILE_CONSTANT) {
+		compile_constant(state, dest, value->wide, value->value);
+		return;
+	}
+
+	if (value->place == COMPILE_LOCAL) {
+		source = state->locals[value->value].reg;
+	} else {
+		source = compile_register(state, index);
+	}
+
+	compile_move(state, value->reference, dest, source);
+}
+
+/* The register an instruction reads the value at index from; a constant is written to its own register first. */
+static uint32_t
+compile_use(
+	struct compile_state *state,
+	uint32_t index)
+{
+	const struct compile_value *value;
+	uint32_t own;
+
+	/* A local's value is read where the local is. */
+	value = &state->values[index];
+	if (value->place == COMPILE_LOCAL)
+		return state->locals[value->value].reg;
+
+	own = compile_register(state, index);
+	if (value->place == COMPILE_CONSTANT)
+		compile_constant(state, own, value->wide, value->value);
+
+	/* Succeeded: the register that has the value. */
+	return own;
+}
+
+/* Opens a block, whose values start below what it takes. */
+static int
+compile_push_block(
+	struct compile_state *state,
+	uint32_t opcode,
+	struct compile_types takes,
+	struct compile_types gives)
+{
+	struct compile_block *blocks;
+	struct compile_block *block;
+	uint32_t room;
+
+	if (state->block_count == state->block_room) {
+		room = COMPILE_FIRST_ROOM;
+		if (state->block_room != 0U)
+			room = state->block_room * 2U;
+		blocks = realloc(state->blocks, (size_t)room * sizeof(*blocks));
+		if (blocks == NULL) {
+			state->error = ENOMEM;
+			return ENOMEM;
+		}
+
+		state->blocks = blocks;
+		state->block_room = room;
+	}
+
+	block = &state->blocks[state->block_count];
+	memset(block, 0, sizeof(*block));
+	block->opcode = opcode;
+	block->takes = takes;
+	block->gives = gives;
+	block->value_base = state->value_count - takes.count;
+	block->number_base = state->number_height - (takes.count - takes.references);
+	block->reference_base = state->reference_height - takes.references;
+	state->block_count++;
+
+	/* Succeeded: the block is open. */
+	return 0;
+}
+
+/*
+ * Writes a return of the function's results, which are on top of the stack,
+ * changing nothing of the stack, so that a branch that may not be taken can
+ * return too.  A single result that is still a local is returned from the
+ * local's register.
+ */
+static void
+compile_return(
+	struct compile_state *state)
+{
+	const struct compile_types *results;
+	const struct compile_value *value;
+	uint32_t index;
+	uint32_t first;
+	uint32_t reference_first;
+	uint32_t own;
+	int status;
+
+	results = &state->blocks[0].gives;
+	status = compile_require(state, results->count);
+	if (status != 0)
+		return;
+
+	/* A single result still in a local is returned from it. */
+	if (results->count == 1U) {
+		value = &state->values[state->value_count - 1U];
+		if (value->place == COMPILE_LOCAL) {
+			first = 0U;
+			reference_first = 0U;
+			if (value->reference != 0U) {
+				reference_first = state->locals[value->value].reg;
 			} else {
-				reference_results++;
+				first = state->locals[value->value].reg;
 			}
-		} else {
-			if (index < signature->parameters) {
-				numbers++;
-			} else {
-				number_results++;
-			}
+
+			compile_two(state, VM_RAW_RETURN, first, reference_first);
+			return;
 		}
 	}
 
-	/* Succeeded: the shape of the type. */
-	return VM_RAW_SHAPE(numbers, number_results, references, reference_results);
+	/* The others go into their own registers, which follow one another by kind. */
+	for (index = state->value_count - results->count; index < state->value_count; index++) {
+		own = compile_register(state, index);
+		compile_place(state, index, own);
+	}
+
+	first = state->number_base + state->number_height - (results->count - results->references);
+	reference_first = state->reference_base + state->reference_height - results->references;
+	compile_two(state, VM_RAW_RETURN, first, reference_first);
+}
+
+/*
+ * The end of the outermost block: a return of the results, which is written
+ * even when nothing reaches it, so that the code cannot run off its end.
+ */
+static void
+compile_end(
+	struct compile_state *state)
+{
+	const struct compile_types *results;
+	uint32_t index;
+	int reference;
+	int status;
+
+	/* Code that is not reached has no values: the results stand for them. */
+	results = &state->blocks[0].gives;
+	if (state->dead != 0) {
+		while (state->value_count > 0U)
+			compile_pop(state);
+		for (index = 0U; index < results->count; index++) {
+			reference = compile_is_reference(results->types[index]);
+			status = compile_push_own(state, reference);
+			if (status != 0)
+				return;
+		}
+	}
+
+	compile_return(state);
+	state->block_count = 0U;
+}
+
+/* Turns one instruction into its words. */
+static void
+compile_step(
+	struct compile_state *state)
+{
+	uint32_t code;
+	int status;
+
+	/* The rest of a block that is never run is read only to find where it ends. */
+	code = state->instruction.info->code;
+	if (state->dead != 0 && code != WASM_OP_END)
+		return;
+
+	switch (code) {
+	case WASM_OP_NOP:
+		break;
+	case WASM_OP_UNREACHABLE:
+		compile_one(state, VM_RAW_UNREACHABLE, 0U);
+		state->dead = 1;
+		break;
+	case WASM_OP_END:
+		compile_end(state);
+		break;
+	case WASM_OP_RETURN:
+		compile_return(state);
+		state->dead = 1;
+		break;
+	case WASM_OP_DROP:
+		status = compile_require(state, 1U);
+		if (status != 0)
+			return;
+
+		compile_pop(state);
+		break;
+	case WASM_OP_SELECT:
+	case WASM_OP_SELECT_TYPED:
+		compile_select(state);
+		break;
+	case WASM_OP_LOCAL_GET:
+	case WASM_OP_LOCAL_SET:
+	case WASM_OP_LOCAL_TEE:
+		compile_local_step(state);
+		break;
+	case WASM_OP_GLOBAL_GET:
+	case WASM_OP_GLOBAL_SET:
+		compile_global(state);
+		break;
+	default:
+		compile_step_plain(state);
+		break;
+	}
+}
+
+/* The constants, the conversions that keep the bits, and the instructions of compile-ops.inc; the others are not translated. */
+static void
+compile_step_plain(
+	struct compile_state *state)
+{
+	uint32_t code;
+	uint32_t operation;
+	uint32_t wide;
+	int kind;
+	int status;
+
+	code = state->instruction.info->code;
+	switch (code) {
+	case WASM_OP_I32_CONST:
+	case WASM_OP_F32_CONST:
+	case WASM_OP_I64_CONST:
+	case WASM_OP_F64_CONST:
+		/* A constant is written only when it is used. */
+		wide = 0U;
+		if (code == WASM_OP_I64_CONST || code == WASM_OP_F64_CONST)
+			wide = 1U;
+		(void)compile_push(state, 0, COMPILE_CONSTANT, wide, state->instruction.value);
+		return;
+	case WASM_OP_I32_REINTERPRET_F32:
+	case WASM_OP_I64_REINTERPRET_F64:
+	case WASM_OP_F32_REINTERPRET_I32:
+	case WASM_OP_F64_REINTERPRET_I64:
+		/* The bits stay as they are, wherever the value is. */
+		status = compile_require(state, 1U);
+		(void)status;
+		return;
+	case WASM_OP_MEMORY_SIZE:
+		status = compile_push_own(state, 0);
+		if (status != 0)
+			return;
+
+		compile_one(state, VM_RAW_MEMORY_SIZE, compile_register(state, state->value_count - 1U));
+		return;
+	case WASM_OP_MEMORY_GROW:
+		compile_numeric(state, VM_RAW_MEMORY_GROW);
+		return;
+	default:
+		break;
+	}
+
+	kind = compile_classify(code, &operation);
+	switch (kind) {
+	case COMPILE_KIND_NUMERIC:
+		compile_numeric(state, operation);
+		break;
+	case COMPILE_KIND_LOAD:
+		compile_load(state, operation);
+		break;
+	case COMPILE_KIND_STORE:
+		compile_store(state, operation);
+		break;
+	default:
+		state->error = ENOTSUP;
+		break;
+	}
+}
+
+/* Finds the virtual machine's operation of an instruction of compile-ops.inc and its kind. */
+static int
+compile_classify(
+	uint32_t code,
+	uint32_t *operation)
+{
+	/* One case for each line of the table. */
+	switch (code) {
+#define COMPILE_OPERATION(name) \
+	case WASM_OP_##name: \
+		*operation = VM_RAW_##name; \
+		return COMPILE_KIND_NUMERIC;
+#define COMPILE_LOAD(name, raw) \
+	case WASM_OP_##name: \
+		*operation = VM_RAW_##raw; \
+		return COMPILE_KIND_LOAD;
+#define COMPILE_STORE(name, raw) \
+	case WASM_OP_##name: \
+		*operation = VM_RAW_##raw; \
+		return COMPILE_KIND_STORE;
+#include "wasm/compile-ops.inc"
+#undef COMPILE_OPERATION
+#undef COMPILE_LOAD
+#undef COMPILE_STORE
+	default:
+		break;
+	}
+
+	/* No such instruction in the table. */
+	*operation = 0U;
+	return COMPILE_KIND_NONE;
+}
+
+/* An operation of one or two values that gives one, by the table of the module's instructions. */
+static void
+compile_numeric(
+	struct compile_state *state,
+	uint32_t operation)
+{
+	uint32_t operands;
+	uint32_t left;
+	uint32_t right;
+	uint32_t dest;
+	int status;
+
+	/* The number of values it takes, one or two. */
+	operands = 1U;
+	if (state->instruction.info->takes[1] != '\0')
+		operands = 2U;
+	status = compile_require(state, operands);
+	if (status != 0)
+		return;
+
+	left = compile_use(state, state->value_count - operands);
+	right = 0U;
+	if (operands == 2U) {
+		right = compile_use(state, state->value_count - 1U);
+		compile_pop(state);
+	}
+
+	compile_pop(state);
+	status = compile_push_own(state, 0);
+	if (status != 0)
+		return;
+
+	dest = compile_register(state, state->value_count - 1U);
+	compile_two(state, operation, dest, VM_RAW_WORD(left, right));
+}
+
+/* A load: the value it reads is written to the register its address was in the place of. */
+static void
+compile_load(
+	struct compile_state *state,
+	uint32_t operation)
+{
+	uint32_t address;
+	uint32_t dest;
+	int status;
+
+	status = compile_require(state, 1U);
+	if (status != 0)
+		return;
+
+	address = compile_use(state, state->value_count - 1U);
+	compile_pop(state);
+	status = compile_push_own(state, 0);
+	if (status != 0)
+		return;
+
+	dest = compile_register(state, state->value_count - 1U);
+	compile_three(state, operation, 0U, VM_RAW_WORD(address, dest), state->instruction.second);
+}
+
+/* A store of the value on top at the address below it. */
+static void
+compile_store(
+	struct compile_state *state,
+	uint32_t operation)
+{
+	uint32_t address;
+	uint32_t value;
+	int status;
+
+	status = compile_require(state, 2U);
+	if (status != 0)
+		return;
+
+	address = compile_use(state, state->value_count - 2U);
+	value = compile_use(state, state->value_count - 1U);
+	compile_pop(state);
+	compile_pop(state);
+	compile_three(state, operation, 0U, VM_RAW_WORD(address, value), state->instruction.second);
+}
+
+/* select: the first of two values when the number on top of them is not zero, the second when it is. */
+static void
+compile_select(
+	struct compile_state *state)
+{
+	uint32_t condition;
+	uint32_t first;
+	uint32_t second;
+	uint32_t dest;
+	int reference;
+	int status;
+
+	/* A select of references is not translated yet. */
+	if (state->instruction.info->code == WASM_OP_SELECT_TYPED) {
+		reference = compile_is_reference((uint8_t)state->instruction.value);
+		if (reference != 0) {
+			state->error = ENOTSUP;
+			return;
+		}
+	}
+
+	status = compile_require(state, 3U);
+	if (status != 0)
+		return;
+
+	if (state->values[state->value_count - 2U].reference != 0U) {
+		state->error = ENOTSUP;
+		return;
+	}
+
+	first = compile_use(state, state->value_count - 3U);
+	second = compile_use(state, state->value_count - 2U);
+	condition = compile_use(state, state->value_count - 1U);
+	compile_pop(state);
+	compile_pop(state);
+	compile_pop(state);
+	status = compile_push_own(state, 0);
+	if (status != 0)
+		return;
+
+	dest = compile_register(state, state->value_count - 1U);
+	compile_three(state, VM_RAW_SELECT, dest, VM_RAW_WORD(first, second), condition);
+}
+
+/* local.get, local.set and local.tee. */
+static void
+compile_local_step(
+	struct compile_state *state)
+{
+	struct compile_value value;
+	uint32_t code;
+	uint32_t index;
+	int reference;
+	int status;
+
+	code = state->instruction.info->code;
+	index = state->instruction.index;
+	if (index >= state->local_count) {
+		state->error = EINVAL;
+		return;
+	}
+
+	reference = state->locals[index].reference;
+	if (code == WASM_OP_LOCAL_GET) {
+		/* The value stays in the local until it is needed. */
+		(void)compile_push(state, reference, COMPILE_LOCAL, 0U, index);
+		return;
+	}
+
+	status = compile_require(state, 1U);
+	if (status != 0)
+		return;
+
+	value = state->values[state->value_count - 1U];
+	compile_pop(state);
+	compile_store_local(state, index, value);
+
+	/* What tee leaves is the local. */
+	if (code == WASM_OP_LOCAL_TEE)
+		(void)compile_push(state, reference, COMPILE_LOCAL, 0U, index);
+}
+
+/*
+ * Writes a value, just popped, into a local.  The values still on the stack
+ * that are the local are moved to their own registers first.
+ */
+static void
+compile_store_local(
+	struct compile_state *state,
+	uint32_t index,
+	struct compile_value value)
+{
+	struct compile_local *local;
+	struct compile_value *held;
+	uint32_t own;
+	uint32_t at;
+
+	/* The local's own value leaves it as it is. */
+	local = &state->locals[index];
+	if (value.place == COMPILE_LOCAL && value.value == index)
+		return;
+
+	/* Each value that is the local moves to its own register, from the top down. */
+	while (local->top != WASM_NONE) {
+		at = local->top;
+		held = &state->values[at];
+		own = compile_register(state, at);
+		compile_move(state, held->reference, own, local->reg);
+		held->place = COMPILE_OWN;
+		local->top = held->older;
+	}
+
+	/* Writes the value, from where it was. */
+	if (value.place == COMPILE_CONSTANT) {
+		compile_constant(state, local->reg, value.wide, value.value);
+		return;
+	}
+
+	if (value.place == COMPILE_LOCAL) {
+		compile_move(state, value.reference, local->reg, state->locals[value.value].reg);
+		return;
+	}
+
+	own = state->number_base + value.height;
+	if (value.reference != 0U)
+		own = state->reference_base + value.height;
+	compile_move(state, value.reference, local->reg, own);
+}
+
+/* global.get and global.set of a global of numbers. */
+static void
+compile_global(
+	struct compile_state *state)
+{
+	uint32_t index;
+	uint32_t source;
+	int reference;
+	int status;
+
+	index = state->instruction.index;
+	if (index >= state->module->global_count) {
+		state->error = EINVAL;
+		return;
+	}
+
+	/* A global of references is not translated yet. */
+	reference = compile_is_reference(state->module->globals[index].type);
+	if (reference != 0) {
+		state->error = ENOTSUP;
+		return;
+	}
+
+	if (state->instruction.info->code == WASM_OP_GLOBAL_GET) {
+		status = compile_push_own(state, 0);
+		if (status != 0)
+			return;
+
+		compile_two(state, VM_RAW_GLOBAL_GET, compile_register(state, state->value_count - 1U), index);
+		return;
+	}
+
+	status = compile_require(state, 1U);
+	if (status != 0)
+		return;
+
+	source = compile_use(state, state->value_count - 1U);
+	compile_pop(state);
+	compile_two(state, VM_RAW_GLOBAL_SET, source, index);
 }
