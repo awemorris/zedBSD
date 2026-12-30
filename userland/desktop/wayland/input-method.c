@@ -921,6 +921,10 @@ kwl_ime_field_changed(
  * Gives a key press to the input method before the compositor's own text field
  * takes it, while the field is the text input served (the place of
  * kwl_ime_key_grab for an application's).  Returns nonzero when taken.
+ *
+ * The field takes no key with Alt or Super: the desktop's shortcuts come
+ * first, and a key none of them used reaches the input method through
+ * kwl_ime_key_grab as before.
  */
 int
 kwl_ime_field_key(
@@ -933,6 +937,10 @@ kwl_ime_field_key(
 
 	/* Only while the field is served. */
 	if (server->ime == NULL || server->ime->active != &ime_field)
+		return 0;
+
+	/* A press with Alt or Super is the desktop's (the release has already found its way in kwl_ime_key_early). */
+	if (state != 0U && (server->modifiers & (IME_MODIFIER_ALT | IME_MODIFIER_META)) != 0U)
 		return 0;
 
 	/* The input method's grab, as for an application. */

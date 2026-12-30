@@ -3412,7 +3412,8 @@ kwl_glass_committed(
 /*
  * Handles the compositor's shortcuts: Ctrl+Alt+Left and Right, and Alt+Shift+Left
  * and Right, switch to the desktop before and after, Super+Tab opens
- * Wiseview (and while it is open every key is Wiseview's).  Returns 1 when
+ * Wiseview (and while it is open every key is Wiseview's), and the window
+ * keys maximize, minimize and close (half-shell.c).  Returns 1 when
  * the key is the compositor's.
  */
 int
@@ -3501,6 +3502,11 @@ kwl_glass_key(
 		super = 1;
 	surface = sheet_owner(kwl_top_window(server));
 	taken = kwl_arrange_key_swap(server, surface, key, state, super);
+	if (taken)
+		return 1;
+
+	/* The window keys: maximize and restore, minimize and close (half-shell.c). */
+	taken = kwl_half_key(server, key, state);
 	if (taken)
 		return 1;
 
@@ -6759,7 +6765,7 @@ window_dock(
 	surface->restore_default = 0U;
 	surface->restore_x = restore_x;
 	surface->restore_y = restore_y;
-	kwl_decoration_geometry(surface, &geometry_width, &geometry_height);
+	kwl_glass_settled_size(server, surface, &geometry_width, &geometry_height);
 	surface->restore_width = geometry_width;
 	surface->restore_height = geometry_height;
 	body_rect(server, surface, &from);
@@ -6905,6 +6911,41 @@ window_waits_size(
 
 	/* Succeeded: it waits. */
 	return 1;
+}
+
+/*
+ * Gives the size a window has: the size it was last told, while its client
+ * has not yet drawn that size (a window maximized or brought back a moment
+ * ago), else the size of its image.
+ */
+void
+kwl_glass_settled_size(
+	const struct kwl_server *server,
+	const struct kwl_object *surface,
+	uint32_t *width,
+	uint32_t *height)
+{
+	int waits;
+	int told;
+
+	/* The size of the image it draws now. */
+	kwl_decoration_geometry(surface, width, height);
+
+	/* A new size is on its way: a configure sent, or one to send when the animation ends. */
+	waits = window_waits_size(surface);
+	told = 0;
+	if (server->anim == surface && server->anim_configure)
+		told = 1;
+	if (!waits && !told)
+		return;
+
+	/* A window told no size keeps its image's. */
+	if (surface->window_width == 0U || surface->window_height == 0U)
+		return;
+
+	/* Succeeded: the size it was told. */
+	*width = surface->window_width;
+	*height = surface->window_height;
 }
 
 /*

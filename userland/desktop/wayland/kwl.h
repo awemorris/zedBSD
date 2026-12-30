@@ -3552,6 +3552,9 @@ void kwl_arrange_output_resized(struct kwl_server *server, unsigned output);
 int kwl_arrange_bar_press(struct kwl_server *server, uint32_t button, uint32_t state);
 void kwl_arrange_swap_cancel(struct kwl_server *server, const char *reason);
 int kwl_arrange_key_swap(struct kwl_server *server, struct kwl_object *surface, uint32_t key, uint32_t state, int super);
+int kwl_arrange_swapping(void);
+int kwl_half_key(struct kwl_server *server, uint32_t key, uint32_t state);
+void kwl_glass_settled_size(const struct kwl_server *server, const struct kwl_object *surface, uint32_t *width, uint32_t *height);
 void kwl_glass_committed(struct kwl_server *server, struct kwl_object *surface);
 int kwl_glass_key(struct kwl_server *server, uint32_t key, uint32_t state);
 
