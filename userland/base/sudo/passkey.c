@@ -6,17 +6,20 @@
  */
 
 /*
- * sudo --passkey: the caller is known by a security key registered for the
- * account, checked by /usr/sbin/passkey (docs/architecture/security.md,
- * "sudo").  The keys are those of this machine, and a session over SSH asks
- * them too.  Whatever keeps the key from being used says why in one line and
- * leaves the password to be asked.
+ * sudo --passkey: the caller is known by the account's PIN or by a security
+ * key registered for the account, checked by /usr/sbin/passkey
+ * (docs/architecture/security.md, "sudo").  They are those of this machine,
+ * and a session over SSH asks them too.  Whatever keeps one from being used
+ * says why in one line and leaves the next way: the key after the PIN, the
+ * password after both.
  *
  * The order: the caller must be a person's account and passkey there; the
  * controlling terminal must be sudo's to read; "enrolled" says whether there
- * is a key and whether the account asks for the key's PIN; the PIN is read
- * from the terminal; "auth-fido2 NAME sudo PIN" asks for the key, which
- * always takes a touch and no card left lying on a reader.
+ * is a PIN, a key, and whether the account asks for the key's PIN.  The PIN is
+ * read first, three tries, and checked by "auth NAME pin PIN"; an empty one
+ * goes on to the key.  For the key, its own PIN is read when the account asks
+ * for it and "auth-fido2 NAME sudo PIN" asks the key, which always takes a
+ * touch and no card left lying on a reader.
  *
  * passkey is run with nothing of the caller's: its own session, root in every
  * ID, "/", standard descriptors alone, default signals and an empty
@@ -26,6 +29,7 @@
  * and a signal that ends sudo ends passkey first.
  */
 
+#include "userland/base/passkey/passkey.h"
 #include "userland/base/sudo/sudo.h"
 
 #include <errno.h>
@@ -67,7 +71,7 @@
 #define PASSKEY_SLICE_MS		100
 #define PASSKEY_REAP_MS			20
 
-/* The first user ID of a person's account; security keys sign in no other. */
+/* The first user ID of a person's account; a PIN or a security key signs in no other. */
 #define PASSKEY_UID_FIRST		1000U
 
 /*
@@ -78,6 +82,9 @@
 #define PASSKEY_PIN_ROOM		72U
 #define PASSKEY_PIN_MOST		63U
 #define PASSKEY_PIN_LEAST		4U
+
+/* How many wrong tries of the account's PIN before the next way. */
+#define PASSKEY_PIN_TRIES		3
 
 /* The room of a request: the word, the name, the sudo word and the PIN. */
 #define PASSKEY_REQUEST_ROOM		512U
@@ -126,6 +133,7 @@ static int passkey_pin_needed(int key_pin);
 static int passkey_terminal(void);
 static int passkey_fall_back(const char *reason);
 static void passkey_log(struct sudo_record *record, const char *word);
+static int passkey_by_pin(const char *name, uid_t uid, struct sudo_record *record, int has_key);
 static int passkey_by_key(const char *name, uid_t uid, struct sudo_record *record, int terminal, int key_pin, char *request);
 static int passkey_pin(const char *name, struct sudo_record *record, char *pin, size_t size, int *outcome);
 static int passkey_ask(const char *prompt, struct sudo_record *record, char *secret, size_t size);
@@ -140,7 +148,7 @@ static void passkey_signals_release(const struct sigaction *saved, const struct 
 static uint64_t passkey_now_ms(void);
 
 /*
- * Knows the caller by a security key.
+ * Knows the caller by the account's PIN or a security key, the PIN first.
  */
 int
 passkey_authenticate(
@@ -157,30 +165,31 @@ passkey_authenticate(
 	int outcome;
 	int length;
 	int key_pin;
-	int enrolled;
+	int has_pin;
+	int has_key;
 	int run;
 	int executable;
 	int good;
 
 	/* A person's account, and the program that checks keys. */
 	if (uid < PASSKEY_UID_FIRST) {
-		outcome = passkey_fall_back("security keys are not available here");
+		outcome = passkey_fall_back("--passkey is not available here");
 		return outcome;
 	}
 	executable = access(SUDO_PASSKEY_PROGRAM, X_OK);
 	if (executable != 0) {
-		outcome = passkey_fall_back("security keys are not available here");
+		outcome = passkey_fall_back("--passkey is not available here");
 		return outcome;
 	}
 
 	/* The terminal the PIN and the touch are asked at, sudo's to read. */
 	terminal = passkey_terminal();
 	if (terminal < 0) {
-		outcome = passkey_fall_back("a terminal is required for the security key");
+		outcome = passkey_fall_back("a terminal is required for --passkey");
 		return outcome;
 	}
 
-	/* Whether the account has a key, and whether it asks for the key's PIN. */
+	/* Whether the account has a PIN or a key, and whether it asks for the key's PIN. */
 	outcome = PASSKEY_USE_PASSWORD;
 	length = snprintf(request, sizeof(request), "enrolled\n%s\n", name);
 	if (length < 0 || (size_t)length >= sizeof(request)) {
@@ -215,23 +224,149 @@ passkey_authenticate(
 		return outcome;
 	}
 
-	/* A key of the caller's that may sign in. */
+	/*
+	 * What the account has that may sign in.  All of the answer is read
+	 * here: the PIN's and the key's own runs write over it.
+	 */
 	key_pin = 0;
-	enrolled = passkey_reply_enrolled(passkey_answer.line, uid, &key_pin);
-	if (!enrolled) {
+	has_pin = passkey_reply_pin(passkey_answer.line, uid);
+	has_key = passkey_reply_enrolled(passkey_answer.line, uid, &key_pin);
+	if (!has_pin && !has_key) {
 		(void)text_escape(name, shown, sizeof(shown));
-		(void)snprintf(reason, sizeof(reason), "no security key is set up for %s", shown);
+		(void)snprintf(reason, sizeof(reason), "no PIN or security key is set up for %s", shown);
 		(void)close(terminal);
 		outcome = passkey_fall_back(reason);
 		return outcome;
 	}
 
-	/* The key. */
-	outcome = passkey_by_key(name, uid, record, terminal, key_pin, request);
+	/* The PIN first; the key when the PIN leaves the next way. */
+	outcome = PASSKEY_USE_PASSWORD;
+	if (has_pin)
+		outcome = passkey_by_pin(name, uid, record, has_key);
+
+	/* The PIN left the next way, and there is a key to ask. */
+	if (outcome == PASSKEY_USE_PASSWORD && has_key)
+		outcome = passkey_by_key(name, uid, record, terminal, key_pin, request);
 	(void)close(terminal);
 
-	/* Succeeded: what the key came to. */
+	/* Succeeded: what the PIN or the key came to. */
 	return outcome;
+}
+
+/*
+ * Asks for the account's PIN, three tries.  Returns PASSKEY_SIGNED_PIN,
+ * PASSKEY_GIVEN_UP, or PASSKEY_USE_PASSWORD for the next way: the key when
+ * there is one (has_key), else the password.
+ */
+static int
+passkey_by_pin(
+	const char *name,
+	uid_t uid,
+	struct sudo_record *record,
+	int has_key)
+{
+	char request[PASSKEY_REQUEST_ROOM];
+	char pin[PASSKEY_PIN_ROOM];
+	char shown[PASSKEY_NAME_ROOM];
+	char prompt[PASSKEY_PROMPT_ROOM];
+	char word[PASSKEY_WORD_ROOM];
+	const char *next;
+	int length;
+	int attempt;
+	int asked;
+	int run;
+	int differs;
+	int good;
+
+	/* The prompt names whose PIN is asked, and where an empty one goes. */
+	next = "the password";
+	if (has_key)
+		next = "the security key";
+	(void)text_escape(name, shown, sizeof(shown));
+	(void)snprintf(prompt, sizeof(prompt), "[sudo] PIN for %s (empty for %s): ", shown, next);
+
+	/* Three tries. */
+	for (attempt = 0; attempt < PASSKEY_PIN_TRIES; attempt++) {
+		asked = passkey_ask(prompt, record, pin, sizeof(pin));
+		if (asked != PASSKEY_ASK_TYPED) {
+			explicit_bzero(pin, sizeof(pin));
+
+			/* Given up ends sudo; empty goes on to the next way. */
+			if (asked == PASSKEY_ASK_GIVEN_UP)
+				return PASSKEY_GIVEN_UP;
+			return PASSKEY_USE_PASSWORD;
+		}
+
+		/* One that is not a PIN is not sent, and counts as a try. */
+		good = passkey_is_pin(pin);
+		if (!good) {
+			explicit_bzero(pin, sizeof(pin));
+			fprintf(stderr, "sudo: a PIN is four to six digits\n");
+			continue;
+		}
+
+		/* The request that checks the PIN; the PIN's copy is gone with it. */
+		length = snprintf(request, sizeof(request), "auth\n%s\npin\n%s\n", name, pin);
+		explicit_bzero(pin, sizeof(pin));
+		if (length < 0 || (size_t)length >= sizeof(request)) {
+			explicit_bzero(request, sizeof(request));
+			break;
+		}
+
+		/* passkey checks it, the request wiped once written. */
+		run = passkey_run(request, (size_t)length, SUDO_PASSKEY_ENROLLED_MS, -1, &passkey_answer);
+		if (run == PASSKEY_RUN_SIGNAL)
+			return PASSKEY_GIVEN_UP;
+
+		/* No answer. */
+		if (run != PASSKEY_RUN_ANSWERED) {
+			passkey_log(record, "no answer");
+			break;
+		}
+
+		/* Signed in: the whole answer, of the caller, and passkey's success. */
+		if (passkey_answer.result == PASSKEY_ANSWER_OK && passkey_answer.status == 0) {
+			good = passkey_reply_signed(passkey_answer.line, uid);
+			if (good)
+				return PASSKEY_SIGNED_PIN;
+		}
+
+		/* Anything but a refusal is no answer. */
+		if (passkey_answer.result != PASSKEY_ANSWER_FAIL) {
+			passkey_log(record, "bad answer");
+			break;
+		}
+		good = passkey_reply_word(passkey_answer.line, word, sizeof(word));
+		if (!good) {
+			passkey_log(record, "unknown");
+			break;
+		}
+		passkey_log(record, word);
+
+		/* A wrong PIN is asked again. */
+		differs = strcmp(word, "bad-secret");
+		if (differs == 0) {
+			fprintf(stderr, "sudo: the PIN is wrong\n");
+			continue;
+		}
+
+		/* passkey has turned the PIN off: the next way at once. */
+		differs = strcmp(word, "pin-off");
+		if (differs == 0) {
+			fprintf(stderr, "sudo: the PIN is off after too many wrong tries\n");
+			return PASSKEY_USE_PASSWORD;
+		}
+		break;
+	}
+
+	/* The tries are used up, or the PIN cannot be used. */
+	if (attempt == PASSKEY_PIN_TRIES)
+		fprintf(stderr, "sudo: three wrong PINs\n");
+	else
+		fprintf(stderr, "sudo: the PIN could not be used\n");
+
+	/* Succeeded in saying why: the next way. */
+	return PASSKEY_USE_PASSWORD;
 }
 
 /*
@@ -369,7 +504,7 @@ passkey_fall_back(
 	return PASSKEY_USE_PASSWORD;
 }
 
-/* Writes passkey's word of a key that did not sign the caller in to the log. */
+/* Writes passkey's word of a PIN or a key that did not sign the caller in to the log. */
 static void
 passkey_log(
 	struct sudo_record *record,
