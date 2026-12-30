@@ -255,6 +255,7 @@ ntlm_challenge_read(
 	const uint8_t *bytes;
 	const uint32_t needed = NTLM_FLAG_UNICODE | NTLM_FLAG_EXTENDED_SECURITY | NTLM_FLAG_TARGET_INFO;
 	size_t length;
+	uint32_t type;
 	int differs;
 	int error;
 
@@ -265,7 +266,8 @@ ntlm_challenge_read(
 	differs = memcmp(message, NTLM_SIGNATURE_TEXT, sizeof(NTLM_SIGNATURE_TEXT));
 	if (differs != 0)
 		return EPROTO;
-	if (load32(message + 8) != NTLM_TYPE_CHALLENGE)
+	type = load32(message + 8);
+	if (type != NTLM_TYPE_CHALLENGE)
 		return EPROTO;
 
 	/* The server must speak UTF-16, NTLM2 session security and send its target info. */

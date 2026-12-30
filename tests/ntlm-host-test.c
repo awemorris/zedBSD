@@ -676,6 +676,7 @@ run_spnego(void)
 	size_t size;
 	size_t index;
 	int has_ntlm;
+	int differs;
 	int error;
 
 	init_size = value("ntlm311.spnego_init", init_wrapped, sizeof(init_wrapped));
@@ -749,7 +750,8 @@ run_spnego(void)
 	memcpy(out, blob, blob_size);
 	response_size = blob_size;
 	for (index = 0U; index + 10U <= response_size; index++) {
-		if (memcmp(out + index, "\x2b\x06\x01\x04\x01\x82\x37\x02\x02\x0a", 10U) == 0)
+		differs = memcmp(out + index, "\x2b\x06\x01\x04\x01\x82\x37\x02\x02\x0a", 10U);
+		if (differs == 0)
 			out[index + 9U] = 0x0bU;
 	}
 	error = spnego_read_init(out, response_size, &has_ntlm);
@@ -758,7 +760,8 @@ run_spnego(void)
 	/* A supportedMech that is not NTLM. */
 	memcpy(out, challenge_wrapped, challenge_size);
 	for (index = 0U; index + 10U <= challenge_size; index++) {
-		if (memcmp(out + index, "\x2b\x06\x01\x04\x01\x82\x37\x02\x02\x0a", 10U) == 0) {
+		differs = memcmp(out + index, "\x2b\x06\x01\x04\x01\x82\x37\x02\x02\x0a", 10U);
+		if (differs == 0) {
 			out[index + 9U] = 0x0bU;
 			break;
 		}
