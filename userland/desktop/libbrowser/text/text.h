@@ -671,11 +671,13 @@ enum text_break_flags {
  *
  * text_break_previous returns an opaque state value that may carry internal
  * context flags or sentinel markers rather than a raw Unicode code point;
- * pass it only to text_break_* and text_justifies_beside.
+ * pass it only to text_break_* and text_justifies_beside.  text_break_next
+ * likewise, for the second code point of text_break_between.
  */
 int text_is_space(uint32_t code_point);
 int text_break_between(uint32_t before, uint32_t after, int flags);
 uint32_t text_break_previous(uint32_t before, uint32_t code_point);
+uint32_t text_break_next(uint32_t code_point, const uint16_t *units, size_t count);
 int text_break_keep_all(uint32_t before, uint32_t after, int flags);
 int text_break_letters(uint32_t before, uint32_t after, int flags);
 int text_justifies_beside(uint32_t code_point);

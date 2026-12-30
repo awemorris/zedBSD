@@ -2943,7 +2943,7 @@ layout_text_lines_next(
 				if (lines->break_all) {
 					can_break = text_break_letters(previous, code_point, lines->break_flags);
 				} else {
-					can_break = text_break_between(previous, code_point, lines->break_flags);
+					can_break = text_break_between(previous, text_break_next(code_point, lines->units + index + used, hard - index - used), lines->break_flags);
 				}
 			}
 			if (can_break) {
