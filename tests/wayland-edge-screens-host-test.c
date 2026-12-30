@@ -8,9 +8,10 @@
 /*
  * The host check of the swipes from the edges between App Home, Wiseview and
  * the desktop: from the desktop each opens its screen, and on either screen
- * (opening, open or closing) the swipe to the other does nothing, by the
- * touch pad, a finger and the mouse, nor does its release reach anything
- * once what covered the desktop has gone.  A tap at those edges, a drag
+ * (opening, open or closing) the swipe to the other does not open it: a
+ * finger's and the mouse's do nothing, nor does their release reach anything
+ * once what covered the desktop has gone, and the touch pad's closes the
+ * screen it began on with its usual fade.  A tap at those edges, a drag
  * across them and the swipes that close a screen do what they did.
  *
  * The real shell (shell.c), App Home (home.c) and rules (edge.c), with the
@@ -68,6 +69,7 @@ static int test_press(int32_t x, int32_t y, enum kwl_contact_source source);
 static void test_move(int32_t x, int32_t y, enum kwl_contact_source source);
 static int test_release(enum kwl_contact_source source);
 static void test_swipe(int32_t x, int32_t from, int32_t to, enum kwl_contact_source source);
+static void test_pass(unsigned milliseconds);
 static int test_home_open(void);
 static int test_wiseview_open(void);
 static void test_stays(enum test_screen screen, const char *what);
@@ -77,6 +79,8 @@ static void case_desktop(void);
 static void case_on_home(void);
 static void case_on_wiseview(void);
 static void case_held_past(void);
+static void case_pad_closes(void);
+static void case_pad_held(void);
 static void case_kept(void);
 
 /* A part of the compositor that takes no button, for it shows nothing. */
@@ -192,6 +196,8 @@ main(
 	case_on_home();
 	case_on_wiseview();
 	case_held_past();
+	case_pad_closes();
+	case_pad_held();
 	case_kept();
 
 	/* Succeeded when none failed. */
@@ -246,7 +252,7 @@ case_desktop(
 	test_check(test_wiseview_open() && !test_home_open(), "a finger from the top edge opens Wiseview", TEST_DESKTOP);
 }
 
-/* On App Home the swipe from the top edge does nothing, wherever in its width and depth the finger lands. */
+/* On App Home a finger's swipe from the top edge does nothing, wherever in its width and depth the finger lands. */
 static void
 case_on_home(
 	void)
@@ -257,10 +263,6 @@ case_on_home(
 	unsigned place;
 
 	for (index = 0U; index < 3U; index++) {
-		test_start(screens[index]);
-		test_pad(KWL_TOUCHPAD_GESTURE_TOP2);
-		test_stays(screens[index], "the pad's top edge");
-
 		test_start(screens[index]);
 		test_pad(KWL_TOUCHPAD_GESTURE_UP3);
 		test_stays(screens[index], "three fingers up");
@@ -277,7 +279,7 @@ case_on_home(
 	}
 }
 
-/* On Wiseview the swipe from the bottom edge does nothing. */
+/* On Wiseview a finger's and the mouse's swipe from the bottom edge does nothing. */
 static void
 case_on_wiseview(
 	void)
@@ -286,10 +288,6 @@ case_on_wiseview(
 	unsigned index;
 
 	for (index = 0U; index < 3U; index++) {
-		test_start(screens[index]);
-		test_pad(KWL_TOUCHPAD_GESTURE_BOTTOM2);
-		test_stays(screens[index], "the pad's bottom edge");
-
 		test_start(screens[index]);
 		test_swipe(TEST_MIDDLE, TEST_HEIGHT - 3, 200, KWL_CONTACT_TOUCH);
 		test_stays(screens[index], "a finger from the bottom edge");
@@ -339,6 +337,112 @@ case_held_past(
 	kwl_glass_gesture(&test_server, KWL_TOUCHPAD_GESTURE_TOP2, KWL_TOUCHPAD_PHASE_UPDATE, 40000, 0);
 	kwl_glass_gesture(&test_server, KWL_TOUCHPAD_GESTURE_TOP2, KWL_TOUCHPAD_PHASE_END, 40000, 900);
 	test_check(!test_wiseview_open(), "the pad's swipe past Home opens nothing", TEST_HOME);
+}
+
+/* The touch pad's swipe closes the screen it begins on, by its animation from where it is; the rest of the swipe starts nothing. */
+static void
+case_pad_closes(
+	void)
+{
+	static const uint32_t ends[] = { KWL_TOUCHPAD_PHASE_END, KWL_TOUCHPAD_PHASE_CANCEL };
+	uint64_t started;
+	float before;
+	unsigned index;
+
+	for (index = 0U; index < 2U; index++) {
+		/* App Home, open. */
+		test_start(TEST_HOME);
+		kwl_glass_gesture(&test_server, KWL_TOUCHPAD_GESTURE_TOP2, KWL_TOUCHPAD_PHASE_BEGIN, 3000, 0);
+		test_check(test_server.home_moving && test_server.home_from == 1.0f && test_server.home_to == 0.0f,
+			   "the pad's top edge starts Home's fade", TEST_HOME);
+		test_pass(80U);
+		kwl_glass_gesture(&test_server, KWL_TOUCHPAD_GESTURE_TOP2, KWL_TOUCHPAD_PHASE_UPDATE, 20000, 0);
+		before = kwl_home_progress(&test_server);
+		test_check(before > 0.0f && before < 1.0f && test_server.home_from == 1.0f, "Home is part of its way", TEST_HOME);
+		kwl_glass_gesture(&test_server, KWL_TOUCHPAD_GESTURE_TOP2, ends[index], 40000, 900);
+		test_check(kwl_home_progress(&test_server) == before, "the swipe's end leaves the fade alone", TEST_HOME);
+		test_pass(TEST_SETTLED);
+		test_check(kwl_glass_covers(&test_server) == 0U && !test_server.wiseview_pad && !test_server.home_pad,
+			   "Home has gone and Wiseview has not come", TEST_HOME);
+
+		/* The next swipe is a new one: from the desktop it opens Wiseview. */
+		test_pad(KWL_TOUCHPAD_GESTURE_TOP2);
+		test_check(test_wiseview_open() && !test_home_open(), "the next one opens Wiseview", TEST_HOME);
+
+		/* Wiseview, open. */
+		test_start(TEST_WISEVIEW);
+		kwl_glass_gesture(&test_server, KWL_TOUCHPAD_GESTURE_BOTTOM2, KWL_TOUCHPAD_PHASE_BEGIN, 3000, 0);
+		test_check(test_server.wiseview_moving && test_server.wiseview_from == 1.0f && test_server.wiseview_to == 0.0f,
+			   "the pad's bottom edge starts Wiseview's fade", TEST_WISEVIEW);
+		started = test_server.wiseview_start_ms;
+		test_pass(80U);
+		kwl_glass_gesture(&test_server, KWL_TOUCHPAD_GESTURE_BOTTOM2, KWL_TOUCHPAD_PHASE_UPDATE, 20000, 0);
+		kwl_glass_gesture(&test_server, KWL_TOUCHPAD_GESTURE_BOTTOM2, ends[index], 40000, 900);
+		test_check(test_server.wiseview_moving && test_server.wiseview_from == 1.0f && test_server.wiseview_start_ms == started,
+			   "the swipe's end leaves the fade alone", TEST_WISEVIEW);
+		test_pass(TEST_SETTLED);
+		test_check(kwl_glass_covers(&test_server) == 0U && !test_server.wiseview_pad && !test_server.home_pad,
+			   "Wiseview has gone and Home has not come", TEST_WISEVIEW);
+
+		/* The next one opens App Home. */
+		test_pad(KWL_TOUCHPAD_GESTURE_BOTTOM2);
+		test_check(test_home_open() && !test_wiseview_open(), "the next one opens Home", TEST_WISEVIEW);
+	}
+
+	/* On its way open, a screen turns back from where it is. */
+	test_start(TEST_HOME_OPENING);
+	before = kwl_home_progress(&test_server);
+	test_pad(KWL_TOUCHPAD_GESTURE_TOP2);
+	test_check(before > 0.0f && before < 1.0f && test_server.home_from == before && test_server.home_to == 0.0f && !test_wiseview_open(),
+		   "the pad's top edge turns Home back", TEST_HOME_OPENING);
+	test_start(TEST_WISEVIEW_OPENING);
+	test_pad(KWL_TOUCHPAD_GESTURE_BOTTOM2);
+	test_check(test_server.wiseview_from > 0.0f && test_server.wiseview_from < 1.0f && test_server.wiseview_to == 0.0f && !test_home_open(),
+		   "the pad's bottom edge turns Wiseview back", TEST_WISEVIEW_OPENING);
+
+	/* On its way closed, it goes on as it is; so does Home when the swipe down begins below the edge. */
+	test_start(TEST_HOME_CLOSING);
+	test_pad(KWL_TOUCHPAD_GESTURE_TOP2);
+	test_stays(TEST_HOME_CLOSING, "the pad's top edge");
+	test_start(TEST_HOME_CLOSING);
+	test_pad(KWL_TOUCHPAD_GESTURE_DOWN2);
+	test_stays(TEST_HOME_CLOSING, "the pad's swipe down");
+	test_start(TEST_WISEVIEW_CLOSING);
+	test_pad(KWL_TOUCHPAD_GESTURE_BOTTOM2);
+	test_stays(TEST_WISEVIEW_CLOSING, "the pad's bottom edge");
+}
+
+/* While a finger or a button holds a screen, the touch pad's swipe leaves it, and what holds it ends as ever. */
+static void
+case_pad_held(
+	void)
+{
+	/* A finger that turns App Home's pages. */
+	test_start(TEST_HOME);
+	(void)test_press(TEST_MIDDLE, 300, KWL_CONTACT_TOUCH);
+	test_move(TEST_MIDDLE - 40, 302, KWL_CONTACT_TOUCH);
+	test_pad(KWL_TOUCHPAD_GESTURE_TOP2);
+	test_check(test_home_open() && test_server.home_page_dragging && !test_wiseview_open(), "a page's drag keeps Home", TEST_HOME);
+	(void)test_release(KWL_CONTACT_TOUCH);
+	test_check(test_home_open() && !test_server.home_page_press, "and ends as ever", TEST_HOME);
+
+	/* A press the edge holds on Wiseview: its release is still a tap's. */
+	test_start(TEST_WISEVIEW);
+	(void)test_press(TEST_MIDDLE, TEST_HEIGHT - 3, KWL_CONTACT_TOUCH);
+	test_pad(KWL_TOUCHPAD_GESTURE_BOTTOM2);
+	test_check(test_wiseview_open() && test_server.edge_dead && !test_home_open(), "a held press keeps Wiseview", TEST_WISEVIEW);
+	(void)test_release(KWL_CONTACT_TOUCH);
+	test_check(!test_wiseview_open() && !test_server.edge_dead, "and its tap closes it", TEST_WISEVIEW);
+
+	/* A finger that is pulling Wiseview open. */
+	test_start(TEST_DESKTOP);
+	(void)test_press(TEST_MIDDLE, 5, KWL_CONTACT_TOUCH);
+	test_move(TEST_MIDDLE, 200, KWL_CONTACT_TOUCH);
+	test_pad(KWL_TOUCHPAD_GESTURE_BOTTOM2);
+	test_check(test_server.wiseview_gesture && !test_home_open(), "a finger's pull keeps Wiseview", TEST_WISEVIEW_OPENING);
+	test_move(TEST_MIDDLE, 500, KWL_CONTACT_TOUCH);
+	(void)test_release(KWL_CONTACT_TOUCH);
+	test_check(test_wiseview_open(), "and opens it", TEST_WISEVIEW_OPENING);
 }
 
 /* What the edges and the closing swipes did besides stays. */
@@ -427,6 +531,26 @@ test_pad(
 	kwl_glass_gesture(&test_server, gesture, KWL_TOUCHPAD_PHASE_UPDATE, 20000, 0);
 	kwl_glass_gesture(&test_server, gesture, KWL_TOUCHPAD_PHASE_UPDATE, 40000, 0);
 	kwl_glass_gesture(&test_server, gesture, KWL_TOUCHPAD_PHASE_END, 40000, 900);
+}
+
+/* Lets time pass after a first frame, from which Home's animation counts, to another frame, at which an animation that has ended settles. */
+static void
+test_pass(
+	unsigned milliseconds)
+{
+	/* The first frame. */
+	if (test_server.home_start_pending) {
+		test_server.home_start_pending = 0U;
+		test_server.home_start_ms = test_now;
+	}
+
+	/* The other: Home's own tick, and what the shell's does for Wiseview. */
+	test_now += milliseconds;
+	kwl_home_tick(&test_server);
+	if (test_server.wiseview_moving && test_now - test_server.wiseview_start_ms >= TEST_SETTLED) {
+		test_server.wiseview_moving = 0;
+		test_server.wiseview = test_server.wiseview_to;
+	}
 }
 
 /* Presses the left button, a finger's or the mouse's, at a point; reports whether the shell took it. */
@@ -525,6 +649,7 @@ test_stays(
 	test_start(screen);
 	test_check(now.home == test_server.home && now.home_to == test_server.home_to &&
 		   now.home_moving == test_server.home_moving && !now.home_dragging &&
+		   now.home_from == test_server.home_from && now.wiseview_from == test_server.wiseview_from &&
 		   !now.home_rise_press && !now.home_page_press && !now.home_pad &&
 		   now.wiseview == test_server.wiseview && now.wiseview_to == test_server.wiseview_to &&
 		   now.wiseview_moving == test_server.wiseview_moving && !now.wiseview_gesture &&

@@ -54,6 +54,8 @@ struct rf_registration *rf_servers_find(struct rf_servers *servers, const char *
  */
 int rf_servers_put(struct rf_servers *servers, struct rf_registration *entry, const char **field);
 int rf_servers_remove(struct rf_servers *servers, const char *id);	/* 0, ENOENT or EIO */
+/* The rules a registration keeps, for one that is not added: an empty name gets its usual one.  EINVAL: *field names what is wrong. */
+int rf_registration_check(struct rf_registration *entry, const char **field);
 int rf_servers_id_fine(const char *id);	/* 1: 16 lower-case hexadecimal digits, as every id is */
 
 int rf_registration_from_json(struct mj_value *object, struct rf_registration *entry);	/* 0, EINVAL or ENAMETOOLONG */

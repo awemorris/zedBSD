@@ -315,4 +315,14 @@ void webgl_vertex_attrib_floats(struct webgl_context *context, const char *funct
 void webgl_get_vertex_attrib(struct webgl_context *context, GLuint index, GLenum parameter, struct webgl_value *value);
 int64_t webgl_get_vertex_attrib_offset(struct webgl_context *context, GLuint index, GLenum parameter);
 
+/*
+ * The draws.  Nothing outside the bound buffers is ever read: a draw that
+ * would is refused with INVALID_OPERATION and draws nothing.  The offset of
+ * the indices is in bytes.
+ */
+void webgl_draw_arrays(struct webgl_context *context, GLenum mode, GLint first, GLsizei count);
+void webgl_draw_elements(struct webgl_context *context, GLenum mode, GLsizei count, GLenum type, int64_t offset);
+void webgl_draw_arrays_instanced(struct webgl_context *context, GLenum mode, GLint first, GLsizei count, GLsizei instances);
+void webgl_draw_elements_instanced(struct webgl_context *context, GLenum mode, GLsizei count, GLenum type, int64_t offset, GLsizei instances);
+
 #endif

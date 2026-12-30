@@ -17,7 +17,6 @@
 
 static void state_capability(GLenum capability, int on);
 static int state_effective_depth_test(const struct webgl_context *context);
-static int state_effective_stencil_test(const struct webgl_context *context);
 static GLboolean state_effective_alpha_mask(const struct webgl_context *context);
 static GLfloat state_effective_clear_alpha(const struct webgl_context *context);
 static int state_ready(struct webgl_context *context);
@@ -132,7 +131,7 @@ webgl_state_restore(
 
 	/* The capabilities, with the tests of a buffer the page did not ask for off. */
 	depth_test = state_effective_depth_test(context);
-	stencil_test = state_effective_stencil_test(context);
+	stencil_test = webgl_state_stencil_tested(context);
 	state_capability(GL_BLEND, state->blend);
 	state_capability(GL_CULL_FACE, state->cull_face);
 	state_capability(GL_DEPTH_TEST, depth_test);
@@ -259,6 +258,22 @@ webgl_state_capability(
 	return NULL;
 }
 
+/*
+ * Tells whether the stencil test really runs: off without a stencil buffer,
+ * unless the page's own framebuffer is bound.
+ */
+int
+webgl_state_stencil_tested(
+	const struct webgl_context *context)
+{
+	/* The drawing buffer without stencil never tests. */
+	if (context->bindings.framebuffer == NULL && !context->attributes.stencil)
+		return 0;
+
+	/* Succeeded: the page's. */
+	return context->state.stencil_test;
+}
+
 /* Whether the depth test is really on: off without a depth buffer, unless the page's own framebuffer is bound. */
 static int
 state_effective_depth_test(
@@ -269,18 +284,6 @@ state_effective_depth_test(
 
 	/* Succeeded: the page's. */
 	return context->state.depth_test;
-}
-
-/* Whether the stencil test is really on, likewise. */
-static int
-state_effective_stencil_test(
-	const struct webgl_context *context)
-{
-	if (context->bindings.framebuffer == NULL && !context->attributes.stencil)
-		return 0;
-
-	/* Succeeded: the page's. */
-	return context->state.stencil_test;
 }
 
 /* Whether alpha is really written: never into a drawing buffer without it. */
@@ -1158,7 +1161,7 @@ state_set_capability(
 	if (capability == GL_DEPTH_TEST)
 		written = state_effective_depth_test(context);
 	if (capability == GL_STENCIL_TEST)
-		written = state_effective_stencil_test(context);
+		written = webgl_state_stencil_tested(context);
 	state_capability(capability, written);
 }
 

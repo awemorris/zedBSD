@@ -779,8 +779,10 @@ module_read_table_type(
 	if (status != 0)
 		return status;
 
-	if (table->limits.minimum > WASM_MAX_TABLE_ITEMS)
-		return wasm_reader_fail(reader, start, "table size %u is too large", (unsigned)table->limits.minimum);
+	if (table->limits.minimum > WASM_MAX_TABLE_ITEMS) {
+		return wasm_reader_fail(reader, start, "initial table size (%u elements) is larger than implementation limit (10000000 elements)",
+					(unsigned)table->limits.minimum);
+	}
 
 	/* Succeeded: the table type is read. */
 	return 0;
@@ -885,8 +887,10 @@ module_read_memory_type(
 	if (status != 0)
 		return status;
 
-	if (limits.minimum > WASM_MAX_PAGES)
-		return wasm_reader_fail(reader, start, "memory of %u pages is larger than 65536 pages", (unsigned)limits.minimum);
+	if (limits.minimum > WASM_MAX_PAGES) {
+		return wasm_reader_fail(reader, start, "initial memory size (%u pages) is larger than implementation limit (65536 pages)",
+					(unsigned)limits.minimum);
+	}
 
 	if (limits.maximum != WASM_NONE && limits.maximum > WASM_MAX_PAGES)
 		return wasm_reader_fail(reader, start, "memory maximum of %u pages is larger than 65536 pages", (unsigned)limits.maximum);

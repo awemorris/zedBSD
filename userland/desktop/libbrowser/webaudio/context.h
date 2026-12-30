@@ -25,6 +25,8 @@
 #define WEBAUDIO_NEWS_SUSPENDED	2U	/* an offline rendering stopped at a time asked for */
 #define WEBAUDIO_NEWS_COMPLETE	4U	/* an offline rendering is done */
 
+struct webaudio_offline;		/* the computing of an offline context (offline.c) */
+
 /*
  * A graph shared by the handles of a script and the thread that computes
  * it.  The last one to let it go frees the graph.
@@ -36,6 +38,8 @@ struct webaudio_context {
 	uint32_t channels;
 	double rate;
 	struct webaudio_graph *graph;
+	struct webaudio_offline *offline;	/* the computing of an offline one, or NULL */
+	void (*offline_free)(struct webaudio_offline *offline);	/* frees it, at the last release */
 	struct wb_mutex lock;		/* over the three below */
 	uint32_t news;
 	void (*wake)(void *owner);
@@ -59,6 +63,9 @@ void webaudio_context_tell(struct webaudio_context *context, uint32_t news);
 
 /* Gives the news since the last call, and forgets them. */
 uint32_t webaudio_context_take(struct webaudio_context *context);
+
+/* Gives the news not taken yet, and keeps them. */
+uint32_t webaudio_context_pending(struct webaudio_context *context);
 
 /* Asks the thread that computes to stop, and tells whether it was asked. */
 void webaudio_context_close(struct webaudio_context *context);

@@ -611,6 +611,46 @@ environment carries a password.
 
 `tests/remote-daemon-host-test.sh` checks both with children of its own.
 
+## The requests of the parent
+
+`requests.c` answers the operations of the "remote" kind on `control.sock`
+(`control.c`), each with a JSON object.  Every request and every answer of a
+child is wiped before it is freed.
+
+| Operation | What it does |
+| --- | --- |
+| `STATUS` | one account per registration: `id`, `phase`, `error`, `pending`, `blocked` |
+| `MOUNTS` | for each registration, `account`, `service`, `name`, `path` (where it is or is to be mounted) and `mounted` |
+| `LIST` `{"after"}` | at most 6 registrations after the one named (fewer when they do not fit in 64 KiB), each with `now` (what its child tells); `kept` (folders of removed servers that hold changes not sent), `more`, `broken` |
+| `SAVE` `{"server"}` | adds or replaces a registration; a wrong or taken field is answered `{"error","field"}`; one that runs may only change `remember` and `automatic` (else `EBUSY`); `remember` turned off erases the saved password |
+| `REMOVE` `{"id","unsent"}` | not while mounted or connected (`EBUSY`); with changes not sent it answers `{"error":ENOTEMPTY,"pending":N}` and removes nothing unless `unsent` is `"discard"`; the saved password goes only when no other registration uses it |
+| `CONNECT` `{"id","guest"}` | starts the child or has it try again; `guest` is kept in the registration |
+| `DISCONNECT` `{"id","how"}` | `"ask"` or `"now"`; answered with the child's result, `{"busy","pending"}` |
+| `QUESTIONS` `{"answers","id"}` | says whether this client answers (for one registration, or `""` for all) and lists the questions it may see |
+| `ANSWER` `{"number","action",...}` | hands the answer to the child that asked |
+| `TEST` `{"server"}` | one connection of a registration that is not kept; answered `{"error","detail"}` |
+
+`PROBLEMS`, `RESOLVE` and `BROWSE` answer `EOPNOTSUPP` until they are made.
+
+- At most 16 clients answer.  A client that goes takes its part with it: each
+  child is told ANSWERS when a registration gets or loses its last answerer,
+  and a test it asked for is given up.
+- A question is kept under a number of the parent's.  The question of a test
+  belongs to the client that asked for the test: only it sees and answers it,
+  with `id` `""`.  As a test has no row in the status, a change of its questions
+  is told as a change of the store of the account `test`.
+- A question nobody answers is only told by a notification, once per
+  registration until it connects or is asked to connect again; so is a failure,
+  in the words of its error (`words.c`).
+- Folders that could not be cleared, and folders of removed servers that are
+  kept for their changes, are told by notifications; the second also in
+  `kept` of `LIST`.
+
+`control.c` wipes every byte of a request or of an answer before it lets the
+buffer go, on both sides of the socket, and `ol_json_parse` wipes its own copy
+of the text, so a password that passed through them does not stay on the heap.
+A client wipes what it built itself.
+
 ## The child
 
 A child (`child.c`) is `remotefilesd` started by the parent with its socket as

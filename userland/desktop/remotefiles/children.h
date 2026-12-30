@@ -67,7 +67,8 @@ int rf_children_open(const char *program, const char *directory, const char *boo
 int rf_children_start(struct rf_children *children, const struct rf_registration *entry, int answers);	/* runs already: tries now */
 int rf_children_try(struct rf_children *children, const struct rf_registration *entry, uint64_t token);	/* one connection for a test; result has the token; EAGAIN: four run */
 int rf_children_disconnect(struct rf_children *children, const char *id, const char *how, uint64_t token);	/* ENOTCONN: no child runs for it; EALREADY: one is under way, and only a "now" takes an "ask"'s place */
-int rf_children_forget(struct rf_children *children, const struct rf_registration *entry, int folder, int secret);	/* a connected one is disconnected first */
+int rf_children_forget(struct rf_children *children, const struct rf_registration *entry, int folder, int secret);	/* to clear the folder, a connected one is disconnected first */
+void rf_children_test_id(uint64_t token, char id[RF_SERVER_ID_SIZE]);	/* the name of the slot of a test */
 int rf_children_send(struct rf_children *children, const char *id, unsigned op, const struct mj_value *body, int secret);	/* id NULL: all */
 void rf_children_view(struct rf_children *children, const char *id, struct rf_child_view *view);
 int rf_children_idle(const struct rf_children *children);	/* 1: no child runs or waits to be started again */

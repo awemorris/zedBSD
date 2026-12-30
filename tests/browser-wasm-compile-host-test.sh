@@ -30,7 +30,7 @@ objects=
 libraries=
 for word in $link; do
 	case $word in
-	*/libbrowser/wasm/*.o) ;;
+	*/wasm/module.o|*/wasm/reader.o|*/wasm/instruction.o|*/wasm/validate.o|*/wasm/compile.o|*/wasm/table.o) ;;
 	*.o) objects="$objects $word" ;;
 	-L*|-l*|-Wl,-rpath*) libraries="$libraries $word" ;;
 	esac

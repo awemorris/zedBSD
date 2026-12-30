@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: the rendering of an OfflineAudioContext on a thread of the engine's, its end, its stops and the ended
+  sources, after the Web Audio API.  The checks are grouped by what they test: o1 the promise of startRendering, o2 the
+  end, o3 the length, o4 the refusals of suspend, o5 a stop, o6 resume, o7 changes while stopped, o8 ended, o9 a
+  context the page lets go of, o11 several at once, o12 a result too large, o13 the page is not settled while a
+  rendering computes (the first one takes a while, and no timer waits).  Prints WEBAUDIO PASS name / WEBAUDIO FAIL
+  name why, and WEBAUDIO DONE.
+-->
+<html><body>
+<script>
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+function equal(name, got, expected) {
+  check(name, got === expected, 'got ' + got + ' expected ' + expected);
+}
+// The name of the error a promise is rejected with.
+function rejected(promise) {
+  return promise.then(function () { return 'resolved'; }, function (e) { return e.name; });
+}
+async function rejects(name, promise, expected) {
+  equal(name, await rejected(promise), expected);
+}
+function constant(c, value, to) {
+  var s = new ConstantSourceNode(c, {offset: value});
+  s.connect(to || c.destination);
+  s.start();
+  return s;
+}
+// Whether every sample of an array from a frame to another is a value.
+function all(array, from, to, value) {
+  for (var i = from; i < to; i++) if (array[i] !== value) return 'frame ' + i + ' is ' + array[i];
+  return true;
+}
+function samples(name, array, from, to, value) {
+  var found = all(array, from, to, value);
+  check(name, found === true, found);
+}
+
+// 13: a rendering that takes a while; nothing else keeps the page unsettled.
+async function o13() {
+  var c = new OfflineAudioContext(1, 48000 * 20, 48000);
+  for (var i = 0; i < 20; i++) {
+    var osc = new OscillatorNode(c, {frequency: 100 + i});
+    var gain = new GainNode(c, {gain: 0.01});
+    osc.connect(gain);
+    gain.connect(c.destination);
+    osc.start();
+  }
+  var buffer = await c.startRendering();
+  equal('o13 long rendering ends', buffer.length, 48000 * 20);
+}
+
+// 1: the promise, the state at once, one statechange, and the refusals of a second call and a detached document.
+async function o1() {
+  var c = new OfflineAudioContext(1, 1000, 48000);
+  var changes = [];
+  c.onstatechange = function () { changes.push(c.state); };
+  equal('o1 state before', c.state, 'suspended');
+  var p = c.startRendering();
+  check('o1 promise', p instanceof Promise);
+  equal('o1 state at once', c.state, 'running');
+  equal('o1 no statechange at once', changes.length, 0);
+  await rejects('o1 second call', c.startRendering(), 'InvalidStateError');
+  await p;
+  await new Promise(function (r) { setTimeout(r, 0); });
+  equal('o1 statechanges', changes.join(), 'running,closed');
+  await rejects('o1 after the end', c.startRendering(), 'InvalidStateError');
+  await rejects('o1 not a context', OfflineAudioContext.prototype.startRendering.call({}), 'TypeError');
+
+  var frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  var other = new frame.contentWindow.OfflineAudioContext(1, 128, 48000);
+  var start = frame.contentWindow.OfflineAudioContext.prototype.startRendering;
+  frame.remove();
+  var name = 'nothing';
+  await start.call(other).then(function () { name = 'resolved'; }, function (e) { name = e.name; });
+  equal('o1 detached', name, 'InvalidStateError');
+}
+
+// 2 and 3: the end, its order, the event and the buffer of the context's length.
+async function o2() {
+  var c = new OfflineAudioContext(2, 1000, 48000);
+  constant(c, 1);
+  var order = [];
+  var event = null;
+  var fromEvent = null;
+  c.onstatechange = function () { order.push('statechange ' + c.state); };
+  var told = new Promise(function (resolve) {
+    c.addEventListener('complete', function (e) {
+      order.push('complete ' + c.state);
+      event = e;
+      fromEvent = e.renderedBuffer;
+      resolve();
+    });
+  });
+  var oncomplete = 0;
+  c.oncomplete = function (e) { oncomplete++; };
+  var buffer = await c.startRendering();
+  await told;
+  equal('o2 state', c.state, 'closed');
+  equal('o2 order', order.join(), 'statechange running,statechange closed,complete closed');
+  check('o2 event class', event instanceof OfflineAudioCompletionEvent && event instanceof Event && event.type === 'complete');
+  check('o2 same buffer', fromEvent === buffer && buffer instanceof AudioBuffer);
+  equal('o2 oncomplete', oncomplete, 1);
+  equal('o3 length', buffer.length, 1000);
+  equal('o3 channels', buffer.numberOfChannels, 2);
+  equal('o3 rate', buffer.sampleRate, 48000);
+  samples('o3 left', buffer.getChannelData(0), 0, 1000, 1);
+  samples('o3 right', buffer.getChannelData(1), 0, 1000, 1);
+
+  // The event as a page makes it.
+  var made = new OfflineAudioCompletionEvent('complete', {renderedBuffer: buffer});
+  check('o2 constructed', made.renderedBuffer === buffer && made.type === 'complete');
+  var names = [function () { new OfflineAudioCompletionEvent('complete'); },
+    function () { new OfflineAudioCompletionEvent('complete', {}); },
+    function () { new OfflineAudioCompletionEvent('complete', {renderedBuffer: {}}); },
+    function () { new OfflineAudioCompletionEvent('complete', {renderedBuffer: null}); }].map(function (f) {
+      try { f(); } catch (e) { return e.name; }
+      return 'nothing';
+    });
+  equal('o2 constructor refusals', names.join(), 'TypeError,TypeError,TypeError,TypeError');
+}
+
+// 4: what suspend refuses.
+async function o4() {
+  var c = new OfflineAudioContext(1, 1280, 48000);
+  await rejects('o4 negative', c.suspend(-1), 'TypeError');
+  await rejects('o4 not finite', c.suspend(Infinity), 'TypeError');
+  await rejects('o4 none', c.suspend(), 'TypeError');
+  await rejects('o4 at the end', c.suspend(1280 / 48000), 'InvalidStateError');
+  await rejects('o4 rounded to the end', c.suspend(1200 / 48000), 'InvalidStateError');
+  await rejects('o4 past the end', c.suspend(1e300), 'InvalidStateError');
+  var first = c.suspend(128 / 48000);
+  await rejects('o4 the same frame', c.suspend(100 / 48000), 'InvalidStateError');
+  c.startRendering();
+  await first;
+  await rejects('o4 passed', c.suspend(0), 'InvalidStateError');
+  var complete = new Promise(function (r) { c.oncomplete = r; });
+  await c.resume();
+  await complete;
+  await rejects('o4 closed', c.suspend(640 / 48000), 'InvalidStateError');
+}
+
+// 5 and 6: stops at frames rounded up to a quantum, the state and the time there, and resume.
+async function o5() {
+  var c = new OfflineAudioContext(1, 1280, 48000);
+  constant(c, 1);
+  var changes = [];
+  var stops = [];
+  c.onstatechange = function () { changes.push(c.state); };
+  await rejects('o6 before start', c.resume(), 'InvalidStateError');
+  function at(time) {
+    return c.suspend(time).then(function () {
+      stops.push(c.state + ' ' + Math.round(c.currentTime * 48000));
+      return c.resume();
+    });
+  }
+  var zero = at(0);
+  var two = at(200 / 48000);
+  var three = at(384 / 48000);
+  var rendering = c.startRendering();
+  await c.resume();
+  equal('o6 resume while running', c.state, 'running');
+  await zero;
+  await two;
+  await three;
+  var buffer = await rendering;
+  equal('o5 stops', stops.join(), 'suspended 0,suspended 256,suspended 384');
+  equal('o5 statechanges', changes.join(), 'running,suspended,running,suspended,running,suspended,running,closed');
+  samples('o5 result', buffer.getChannelData(0), 0, 1280, 1);
+  await rejects('o6 after the end', c.resume(), 'InvalidStateError');
+}
+
+// 7: what a page changes while stopped is heard from the frame it goes on from.
+async function o7() {
+  var c = new OfflineAudioContext(1, 1024, 48000);
+  var gain = new GainNode(c);
+  gain.connect(c.destination);
+  constant(c, 1, gain);
+  c.suspend(512 / 48000).then(function () {
+    gain.gain.value = 0.5;
+    constant(c, 0.25);
+    return c.resume();
+  });
+  var buffer = await c.startRendering();
+  samples('o7 before', buffer.getChannelData(0), 0, 512, 1);
+  samples('o7 after', buffer.getChannelData(0), 512, 1024, 0.75);
+}
+
+// 8: ended, in the order the sources ended, before complete.
+async function o8() {
+  var c = new OfflineAudioContext(1, 4800, 48000);
+  var order = [];
+  var a = constant(c, 1);
+  var b = constant(c, 1);
+  var loose = new ConstantSourceNode(c);
+  var silent = new ConstantSourceNode(c);
+  silent.connect(c.destination);
+  b.stop(1024 / 48000);
+  a.stop(2048 / 48000);
+  loose.start();
+  loose.stop(3072 / 48000);
+  a.onended = function (e) { order.push('a ' + e.type + ' ' + (e.target === a)); };
+  b.addEventListener('ended', function () { order.push('b'); });
+  loose.onended = function () { order.push('loose'); };
+  silent.onended = function () { order.push('silent'); };
+  var done = new Promise(function (r) { c.oncomplete = function () { order.push('complete'); r(); }; });
+  c.startRendering();
+  await done;
+  equal('o8 order', order.join(), 'b,a ended true,loose,complete');
+}
+
+// 9: a context and its sources that the page lets go of still tell of their ends.
+function forgotten(order) {
+  return new Promise(function (resolve) {
+    var c = new OfflineAudioContext(1, 48000, 48000);
+    var s = constant(c, 1);
+    s.stop(0.5);
+    s.onended = function () { order.push('ended'); };
+    c.oncomplete = function (e) {
+      order.push('complete ' + e.renderedBuffer.getChannelData(0)[0]);
+      resolve();
+    };
+    c.startRendering();
+  });
+}
+async function o9() {
+  var order = [];
+  var done = forgotten(order);
+  var held = [];
+  for (var i = 0; i < 20000; i++) held[i % 16] = {a: new Array(64), b: 'x' + i};
+  await done;
+  equal('o9 events', order.join(), 'ended,complete 1');
+}
+
+// 11: more renderings than the engine computes at once, all to their ends.
+async function o11() {
+  var list = [];
+  for (var i = 0; i < 6; i++) {
+    var c = new OfflineAudioContext(1, 48000, 48000);
+    constant(c, i + 1);
+    list.push(c.startRendering());
+  }
+  var buffers = await Promise.all(list);
+  equal('o11 all', buffers.map(function (b) { return b.getChannelData(0)[47999]; }).join(), '1,2,3,4,5,6');
+}
+
+// 12: a result whose memory cannot be had.
+async function o12() {
+  var c = new OfflineAudioContext(32, 0x20000000, 48000);
+  await rejects('o12 too large', c.startRendering(), 'NotSupportedError');
+  equal('o12 state', c.state, 'suspended');
+}
+
+async function main() {
+  var tests = [o13, o1, o2, o4, o5, o7, o8, o9, o11, o12];
+  for (var i = 0; i < tests.length; i++) {
+    try {
+      await tests[i]();
+    } catch (e) {
+      check(tests[i].name, false, 'threw ' + e.name + ' ' + e.message);
+    }
+  }
+  console.log('WEBAUDIO DONE');
+}
+main();
+</script>
+</body></html>

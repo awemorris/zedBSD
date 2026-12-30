@@ -145,37 +145,59 @@ through the helper. Each screen's Next is refused as follows.
 | Welcome | what it does, backup warning, network probe | the probe failed, or the machine was not started through UEFI |
 | Release | the releases of 2.1; download progress | the list is being read, failed or empty; none is chosen; a download is running (Next downloads the chosen release and continues once it is checked) |
 | Disk | one disk; others greyed with the reason | none chosen |
-| Partitions | use the whole disk, or choose partitions | nothing chosen |
-| Edit | delete and create, written at once | the disk has no sufficient ESP |
-| Root | the UFS root partition | none chosen, or too small |
-| Swap | a swap partition, or none (a swap file) | the partition is under 64 MiB |
+| How to use the disk | the whole disk, or a free space on it | nothing chosen, or the way chosen is not open on the disk |
+| Free space (only for a free space) | the free space and the size used of it, partitions marked for deletion; nothing is written | see **Free space** below |
 | Install | items, the default packages and firmware licences | the root is too small, or Firmware is on without accepting its licences |
 | User | name, display name, passwords, automatic login, hostname | a field breaks its rule |
-| Confirm | the whole plan | with the whole disk, the erase box is not ticked |
+| Confirm | the whole plan | with the whole disk, the erase box is not ticked; with a free space, the size no longer holds, or partitions are marked for deletion and the box is not ticked |
 | Progress, Failure, Finished | steps and bytes; the failing step and what the target now holds (Start over or Close); how to start the installed system | |
 
 Rules the screens apply (the helper checks them again, section 4.3):
 
 - **Disks offered.** Not in use by the running system (any mount source, boot
   slot, `/boot/efi`, active swap or loop backing file, traced to its disk), not
-  read-only, not file-backed, and at least the size of the smallest
-  installation.
-- **Choose partitions** is refused on a disk that is not GPT, whose GPT
-  `diskpart` cannot edit, that has 16 used entries, that has `/zedbsd.cfg` at
-  the root of any FAT on it (another zedBSD; a FAT that cannot be mounted
-  read-only counts as having one), or that has no sufficient ESP.
-- **Sufficient ESP.** FAT16 or FAT32 with a non-zero serial, free space of
-  at least the boot files plus 16 MiB, and neither `zedbsd.cfg` nor
-  `\EFI\ZEDBSD\BOOTX64.EFI` already there. A new ESP is 512 MiB. The first
-  sufficient ESP by slot is used.
-- **Create** puts a partition of the given size (default: the largest free
-  space) in the first free range that holds it, aligned to 1 MiB, typed
-  `zedBSD-unassigned`, unnamed, and zeroes its first and last MiB. Without an
-  ESP it also creates a 512 MiB ESP before it, in one table write, and
-  formats it; if that fails, the new entries are removed in one write. A write
-  is refused while a partition of the disk is mounted or the kernel cannot
-  reload the table. After any write the screens show the table read back, and
-  earlier Root, Swap and Confirm choices are cleared.
+  read-only, not file-backed, of 512- or 4096-byte sectors, and at least the
+  size of the smallest installation into a free space (below) plus 2 MiB.
+- **The whole disk** is refused on a disk smaller than a 512 MiB ESP, the 16
+  GiB swap partition, the smallest root and 3 MiB.
+- **A free space** is refused on a disk whose table is damaged (below) or is
+  not GPT, and on a GPT that `diskpart` cannot edit. Another installation on the
+  disk, or an ESP that is full or cannot be read, is no reason: the
+  installation makes its own ESP.
+- **A damaged table** (`probe`'s `damaged`, 4.2) lists no partitions, so the
+  disk may look empty. The whole disk may still be used, with a warning in the
+  colour of danger on the How to use the disk and Confirm screens; a new list
+  that finds the table damaged takes back an agreement already given.
+- **Free space.** The screen shows the partitions and the free ranges in the
+  disk's order. A free range is what no partition that stays holds between the
+  disk's first and last MiB, cut to the 1 MiB grid; a partition marked for
+  deletion counts as free, and joins the ranges beside it. A range smaller than
+  the smallest size is shown but cannot be chosen. Entering the screen chooses
+  the largest range that is large enough. **Delete partition** asks and then
+  only marks the partition, and **Keep partition** takes the mark off; either
+  chooses the range again with its whole size and takes back an agreement given
+  on Confirm. Choosing the other way of using the disk and coming back keeps the
+  marks. Another installation that stays (a partition kept with `zedbsd.cfg` or
+  `\EFI\ZEDBSD\BOOTX64.EFI`) is named: it is started from the firmware's
+  boot menu.
+- **Size of a free space.** A number with MiB, GiB or TiB (M, G, T; MiB when
+  none is given), rounded down to a MiB. A chosen range puts its whole size in
+  the field, in GiB with one decimal cut down (in MiB when that would be below
+  the smallest and one tenth more would not fit); **Use half** puts half, not
+  less than the smallest. Of the size T, the ESP takes 512 MiB, the swap
+  partition 16 GiB, and the root the rest. The smallest T is 512 MiB, 16 GiB
+  and the smallest root, rounded up to a MiB. Next is refused, in this order,
+  when the entries that stay and three more would be over 16, no range is
+  chosen, the text is not a size, the size is larger than the range, or it is
+  below the smallest (which the message gives in GiB, rounded up).
+
+| T | swap | root |
+| --- | --- | --- |
+| 200 GiB | 16 GiB | 187904 MiB |
+| 64 GiB | 16 GiB | 48640 MiB |
+| 32 GiB | 16 GiB | 15872 MiB |
+| 22528 MiB | 16 GiB | 5632 MiB |
+
 - **Root size.** At least 1.1 times the unpacked size of the chosen units,
   plus 1 GiB, plus 512 MiB when the default packages are installed, and enough
   inodes for 1.2 times the units' file count, as
@@ -183,18 +205,19 @@ Rules the screens apply (the helper checks them again, section 4.3):
   allowance, because the package index carries no installed size: Chromium is
   about 420 MiB installed, which the allowance covers with a margin. The
   downloaded files in the new root's `/var/pkg/cache` are removed when the
-  packages are installed (2.5). The Disk and Root
-  screens count the smallest installation, without the packages; the Install
-  screen counts them while their switch is on, so a root too small for them is
-  refused there and the switch can be turned off.
+  packages are installed (2.5). The smallest root of the Disk, How to use the
+  disk and Free space screens is that of the base unit alone, without the
+  packages; the Install screen counts the chosen units, and the packages while
+  their switch is on, so a root too small for them is refused there and the
+  switch can be turned off.
 - **Default packages.** The Install screen shows one row, "Default packages:"
   and the names (read from the helper's settings, which the helper reads again
   and decides by), with the allowance above and a switch, on by default. The
   row is absent when the settings name none. The Confirm screen lists the
   packages when the switch is on.
-- **Whole disk.** A 512 MiB ESP, a swap partition of 16 GiB whatever
-  the memory size (the kernel does not overcommit memory), the UFS root on the
-  rest.
+- **Partitions made.** Both ways make a 512 MiB ESP, a swap partition of 16
+  GiB whatever the memory size (the kernel does not overcommit memory), and the
+  UFS root; with the whole disk the root takes the rest of the disk.
 - **User.** Login name: a lower-case letter followed by lower-case letters,
   digits, `-` and `_`, at most 32 bytes, not `root` or a system account;
   display name at most 64 bytes; passwords non-empty and repeated; hostname
@@ -341,6 +364,29 @@ is `EIO` with `the partition table may have been partly written`.
 | 10 | `esp` | mount the ESP, write the loader, then `zedbsd.cfg` under a temporary name and rename it |
 | 11 | `finish` | unmount the ESP; write the boot entry (section 6) |
 
+Into a free space, the `check` step passes, before anything is written, only
+when:
+
+1. the disk is not one the running system uses (`EBUSY`), and its name, sector
+   size, size and table digest are those the screen showed (`ESTALE`);
+2. the table is a GPT that may be edited (`EOPNOTSUPP`; a damaged table is
+   refused here);
+3. the range is on the disk and on the 1 MiB grid;
+4. every partition to delete is an entry of the table with that start, size and
+   PARTUUID (`ESTALE`), and none is named twice;
+5. the entries that stay and three more are at most 16 (`ENOSPC`);
+6. the range overlaps no entry that stays (`EEXIST`);
+7. the deletions and additions, made in memory, leave every entry that stays
+   the same in each field (`EIO`);
+8. the root holds the units and the default packages, with their inodes
+   (`ENOSPC`).
+
+The `table` step writes the table once: the batch deletes a partition only when
+its slot still holds that start, size and PARTUUID (`delete-exact`), and the
+table read back must be the planned one before anything is formatted. The new
+partitions take slots after those of the entries that stay, where the table has
+them.
+
 A failure stops at its step with nothing left mounted and nothing rolled back.
 That includes the `packages` step: if `sysinst` exits with a non-zero status (no
 network, a package missing from the index, a checksum that does not match, no
@@ -380,7 +426,7 @@ Settings of the running system are not copied to the target.
 | ESP | `C12A7328-F81F-11D2-BA4B-00A0C93EC93B` | `EFI System` |
 | root (UFS) | `516E7CB6-6ECF-11D6-8FF8-00022D09712B` | `zedBSD installed root` |
 | swap | `516E7CB5-6ECF-11D6-8FF8-00022D09712B` | `zedBSD installed swap` |
-| made on the Edit screen, not yet used | `7EF6A3E2-F243-445D-B77A-C37CA9605418` (`zedBSD-unassigned`, [`<uapi/gpt-type.h>`](../../include/uapi/gpt-type.h)) | none |
+| left unused by an earlier installer (this one makes none) | `7EF6A3E2-F243-445D-B77A-C37CA9605418` (`zedBSD-unassigned`, [`<uapi/gpt-type.h>`](../../include/uapi/gpt-type.h)) | none |
 
 The names differ from the ordinary image's, and the configuration selects by
 PARTUUID, so neither makes the other's selection ambiguous.

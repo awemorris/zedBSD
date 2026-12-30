@@ -13,6 +13,9 @@
   // page asked for, so that every call gives the same one.  The records are in one WeakMap for all the frames of a
   // page, so a node of one frame's context connects in a call another's interface makes.  The source names no global
   // and calls no method of a built-in prototype: the handlers and the events come in with host.support().
+  // An offline context computes on a thread of the engine's: from startRendering until its end was told, the group
+  // that started it holds its record in busy under the context's number, and the engine's news (__news) become tasks
+  // that end its sources, stop it, settle the promises and fire the events.
   var call = host.call;
   var create = host.create;
   var weakMapGet = host.weakMapGet;
@@ -23,6 +26,14 @@
   var symbolIterator = host.symbolIterator;
   var records = host.registry(new host.WeakMap());
   var support = host.support();
+
+  // The offline contexts this group computes, by the engine's number of each.
+  var busy = create(null);
+
+  // What the engine tells of a computing context, one bit each.
+  var NEWS_ENDED = 1;
+  var NEWS_SUSPENDED = 2;
+  var NEWS_COMPLETE = 4;
 
   // The kinds of nodes host.nodeOpen makes.
   var GAIN = 0;
@@ -300,6 +311,11 @@
       channels: asked.channels,
       length: asked.length,
       state: 'suspended',
+      number: host.contextNumber(handle),
+      started: false,
+      resolve: null,
+      rendered: null,
+      stops: create(null),
       sounding: create(null),
       shapes: create(null)
     };
@@ -497,13 +513,8 @@
 
   // ---- AudioBuffer.
 
-  // Gives a new object the record of a new buffer of silence.
-  function openBuffer(object, asked, told) {
-    var handle;
-    checkSizes(asked, told);
-    handle = host.bufferOpen(asked.rate, asked.channels, asked.length);
-    if (handle === null)
-      throw host.domException('NotSupportedError', `${told}A buffer of ${asked.length} frames cannot be allocated.`);
+  // Gives a new object the record of a buffer of the engine's.
+  function keepBuffer(object, handle, asked) {
     call(weakMapSet, records, object, {
       __proto__: null,
       kind: 'buffer',
@@ -514,6 +525,16 @@
       data: create(null)
     });
     host.brand(object, 'AudioBuffer');
+  }
+
+  // Gives a new object the record of a new buffer of silence.
+  function openBuffer(object, asked, told) {
+    var handle;
+    checkSizes(asked, told);
+    handle = host.bufferOpen(asked.rate, asked.channels, asked.length);
+    if (handle === null)
+      throw host.domException('NotSupportedError', `${told}A buffer of ${asked.length} frames cannot be allocated.`);
+    keepBuffer(object, handle, asked);
   }
 
   // new AudioBuffer(options).
@@ -565,6 +586,121 @@
     held = buffer.data[channel];
     if (held !== undefined && host.floatsLength(held) === 0) return;
     host.bufferCopy(buffer.handle, channel, array, from, toBuffer);
+  }
+
+  // ---- Offline rendering.
+
+  // Tells a context's object of an event of a type.
+  function tell(context, type) {
+    support.fireAt(context.object, support.makeEvent(type), type);
+  }
+
+  // Ends the sources that ended, in their order; one that has ended no longer stays with its context.
+  function endSources(context) {
+    var tag, node;
+    for (;;) {
+      tag = host.takeEnded(context.handle);
+      if (tag === 0) break;
+      node = context.sounding[tag];
+      if (node === undefined) continue;
+      delete context.sounding[tag];
+      support.fireAt(node.object, support.makeEvent('ended'), 'ended');
+    }
+  }
+
+  // The stop a context was asked for: it is suspended at its frame and the promise of that frame is kept.
+  function deliverStop(context) {
+    var frame = host.contextFrame(context.handle);
+    var resolve = context.stops[frame];
+    delete context.stops[frame];
+    context.state = 'suspended';
+    if (resolve !== undefined) resolve();
+    tell(context, 'statechange');
+  }
+
+  // The end of a context's computing: closed, then the promise kept with the buffer and complete fired with it.
+  function deliverEnd(context) {
+    var object = create(host.prototype('AudioBuffer'));
+    var resolve = context.resolve;
+    delete busy[context.number];
+    keepBuffer(object, context.rendered, context);
+    context.rendered = null;
+    context.resolve = null;
+    context.state = 'closed';
+    tell(context, 'statechange');
+    resolve(object);
+    support.fireAt(context.object, host.completionEvent({ __proto__: null, renderedBuffer: object }), 'complete');
+  }
+
+  // A task of the engine's news of a context: the sources' ends first, then a stop or the end.
+  function deliver(context, bits) {
+    endSources(context);
+    if (bits & NEWS_SUSPENDED) deliverStop(context);
+    if (bits & NEWS_COMPLETE) deliverEnd(context);
+  }
+
+  // context.startRendering(): the context's frames computed on a thread of the engine's into a new buffer, which the
+  // promise is kept with when the computing is done.
+  function startRendering(receiver) {
+    return new support.Promise(function (resolve) {
+      var told = "Failed to execute 'startRendering' on 'OfflineAudioContext': ";
+      var context = needOffline(receiver);
+      var handle;
+      if (context.started) throw host.domException('InvalidStateError', `${told}cannot call startRendering more than once.`);
+      if (!host.attached()) throw host.domException('InvalidStateError', `${told}The document is not fully active.`);
+      handle = host.bufferOpen(context.rate, context.channels, context.length);
+      if (handle === null || host.offlineStart(context.handle, handle) !== 0)
+        throw host.domException('NotSupportedError', `${told}The result of ${context.length} frames cannot be computed.`);
+      context.started = true;
+      context.resolve = resolve;
+      context.rendered = handle;
+      context.state = 'running';
+      busy[context.number] = context;
+      support.post(function () { tell(context, 'statechange'); });
+    });
+  }
+
+  // context.suspend(time): asks for a stop before the quantum the time falls in or starts, rounded up to a quantum;
+  // the promise is kept when the context stops there.
+  function suspend(receiver, given, time) {
+    return new support.Promise(function (resolve) {
+      var told = "Failed to execute 'suspend' on 'OfflineAudioContext': ";
+      var context = needOffline(receiver);
+      var when, at, rest, frame;
+      needArguments(given, 1, told);
+      when = timeOf(time, told);
+      if (when < 0) throw new TypeError(`${told}The time provided (${when}) is negative.`);
+      at = when * context.rate;
+      rest = at % 128;
+      // A time that is a quantum's start but for the rounding of the product stays at it.
+      frame = rest <= 0.000001 ? at - rest : at - rest + 128;
+      if (context.state === 'closed' || !(frame < context.length))
+        throw host.domException('InvalidStateError', `${told}The suspend time (${when}) is past the end of the rendering.`);
+      if (host.offlineSuspend(context.handle, frame) !== 0)
+        throw host.domException('InvalidStateError', `${told}Cannot schedule a suspend at frame ${frame}.`);
+      context.stops[frame] = resolve;
+    });
+  }
+
+  // context.resume(): goes on from a stop; a context that is not stopped is left as it is.
+  function resume(receiver) {
+    return new support.Promise(function (resolve) {
+      var told = "Failed to execute 'resume' on 'OfflineAudioContext': ";
+      var context = needOffline(receiver);
+      if (!context.started || context.state === 'closed')
+        throw host.domException('InvalidStateError', `${told}The context is not rendering.`);
+      if (context.state !== 'suspended') {
+        resolve();
+        return;
+      }
+      if (host.offlineResume(context.handle) !== 0)
+        throw host.domException('InvalidStateError', `${told}The context cannot be resumed.`);
+      context.state = 'running';
+      support.post(function () {
+        resolve();
+        tell(context, 'statechange');
+      });
+    });
   }
 
   // ---- The sources.
@@ -795,6 +931,11 @@
   }
 
   return {
+    // The engine's news of the context of a number, told on the page's thread; a task acts on them.
+    __news: function (number, bits) {
+      var context = busy[number];
+      if (context !== undefined) support.post(function () { deliver(context, bits); });
+    },
     AudioParam: {
       get_value: function (receiver) {
         var param = need(receiver, 'param');
@@ -897,7 +1038,18 @@
       construct: function (object, first, second, third) {
         newOffline(object, arguments.length - 1, first, second, third);
       },
-      get_length: function (receiver) { return needOffline(receiver).length; }
+      get_length: function (receiver) { return needOffline(receiver).length; },
+      startRendering: function (receiver) { return startRendering(receiver); },
+      suspend: function (receiver, time) { return suspend(receiver, arguments.length - 1, time); },
+      resume: function (receiver) { return resume(receiver); },
+      get_oncomplete: function (receiver) {
+        needOffline(receiver);
+        return call(support.handlers.complete.get, receiver);
+      },
+      set_oncomplete: function (receiver, value) {
+        needOffline(receiver);
+        call(support.handlers.complete.set, receiver, value);
+      }
     },
     AudioNode: {
       get_context: function (receiver) { return need(receiver, 'node').context.object; },

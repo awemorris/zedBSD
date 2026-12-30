@@ -34,8 +34,8 @@ build() {
 	"$CC" $FLAGS $sanitizer $INCLUDES -D_GNU_SOURCE -include "$ROOT/tests/accountd-peer-host.h" -c "$ONLINE/control.c" -o "$OUT/control-$name.o"
 	# shellcheck disable=SC2086
 	"$CC" $FLAGS $sanitizer $INCLUDES "$ROOT/tests/remote-daemon-host-test.c" \
-		"$DIR/children.c" "$DIR/daemon.c" "$DIR/servers.c" "$DIR/wire.c" "$DIR/names.c" \
-		"$ONLINE/json.c" "$ROOT/userland/desktop/mediastorage/json.c" "$OUT/control-$name.o" -o "$OUT/remote-daemon-$name"
+		"$DIR/children.c" "$DIR/daemon.c" "$DIR/requests.c" "$DIR/words.c" "$DIR/servers.c" "$DIR/wire.c" "$DIR/names.c" \
+		"$ONLINE/json.c" "$ROOT/userland/desktop/mediastorage/json.c" "$OUT/control-$name.o" -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free,--wrap=strdup,--wrap=strndup -o "$OUT/remote-daemon-$name"
 }
 
 build asan "-fsanitize=address,undefined -fno-sanitize-recover=all"

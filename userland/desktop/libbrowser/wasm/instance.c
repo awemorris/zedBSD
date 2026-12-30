@@ -38,21 +38,19 @@
 static void instance_visit(struct vm_visitor *visitor, struct vm_cell *cell);
 static void instance_finalize(struct vm_heap *heap, struct vm_native *native);
 static struct wasm_instance *instance_of(vm_value value);
-static int instance_match(struct vm_realm *realm, const struct wasm_shared_module *shared, const vm_value *imports);
-static int instance_match_function(struct vm_realm *realm, const struct wasm_shared_module *shared, uint32_t number, vm_value value);
-static int instance_match_table(struct vm_realm *realm, const struct wasm_module *module, uint32_t number, vm_value value);
-static int instance_match_memory(struct vm_realm *realm, const struct wasm_module *module, uint32_t number, vm_value value);
-static int instance_match_global(struct vm_realm *realm, const struct wasm_module *module, uint32_t number, vm_value value);
-static int instance_link_error(struct vm_realm *realm, const struct wasm_module *module, uint32_t number, const char *text);
+static int instance_match(struct vm_realm *realm, const char *who, const struct wasm_shared_module *shared, const vm_value *imports);
+static int instance_match_function(struct vm_realm *realm, const char *who, const struct wasm_shared_module *shared, uint32_t number, vm_value value);
+static int instance_match_table(struct vm_realm *realm, const char *who, const struct wasm_module *module, uint32_t number, vm_value value);
+static int instance_match_memory(struct vm_realm *realm, const char *who, const struct wasm_module *module, uint32_t number, vm_value value);
+static int instance_match_global(struct vm_realm *realm, const char *who, const struct wasm_module *module, uint32_t number, vm_value value);
 static int instance_link_text(struct vm_realm *realm, const char *text);
 static int instance_allocate(struct wasm_instance *instance, struct wasm_shared_module *shared);
 static int instance_imports(struct vm_realm *realm, struct wasm_instance *instance, const vm_value *imports);
-static void instance_note_host(const struct wasm_module *module, uint32_t type, vm_value value);
-static int instance_definitions(struct vm_realm *realm, struct wasm_instance *instance);
+static int instance_definitions(struct vm_realm *realm, const char *who, struct wasm_instance *instance);
 static int instance_segments(struct vm_realm *realm, struct wasm_instance *instance);
 static int instance_segment(struct vm_realm *realm, struct wasm_instance *instance, uint32_t number, uint64_t *stack);
-static int instance_write_elements(struct vm_realm *realm, struct wasm_instance *instance);
-static int instance_write_data(struct vm_realm *realm, struct wasm_instance *instance);
+static int instance_write_elements(struct vm_realm *realm, const char *who, struct wasm_instance *instance);
+static int instance_write_data(struct vm_realm *realm, const char *who, struct wasm_instance *instance);
 static int instance_start(struct vm_realm *realm, struct wasm_instance *instance);
 static int instance_expression(struct vm_realm *realm, struct wasm_instance *instance, struct wasm_span span, uint64_t *number, vm_value *reference);
 static int instance_constant(struct vm_realm *realm, struct wasm_instance *instance, struct wasm_reader *reader, uint64_t *stack, uint64_t *number, vm_value *reference);
@@ -203,7 +201,7 @@ wasm_value_is_function(
 
 /*
  * Makes an instance of a shared module with its imports, and runs its start
- * function.
+ * function; the messages of its errors are headed "WebAssembly.Instance()".
  *
  * imports has a value for each import of the module, in slots the collector
  * knows.  The instance's value is stored in result, which the caller has
@@ -218,6 +216,29 @@ wasm_instance_new(
 	const vm_value *imports,
 	vm_value *result)
 {
+	int status;
+
+	/* The constructor's name heads the messages. */
+	status = wasm_instance_new_for(realm, "WebAssembly.Instance()", shared, imports, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the instance. */
+	return 0;
+}
+
+/*
+ * Makes an instance as wasm_instance_new does, with who heading the messages
+ * of the errors.
+ */
+int
+wasm_instance_new_for(
+	struct vm_realm *realm,
+	const char *who,
+	struct wasm_shared_module *shared,
+	const vm_value *imports,
+	vm_value *result)
+{
 	struct vm_heap *heap;
 	struct wasm_instance *instance;
 	vm_value self;
@@ -228,7 +249,7 @@ wasm_instance_new(
 	*result = VM_VALUE_UNDEFINED;
 
 	/* The imports fit before anything is made. */
-	status = instance_match(realm, shared, imports);
+	status = instance_match(realm, who, shared, imports);
 	if (status != 0)
 		return status;
 
@@ -248,13 +269,13 @@ wasm_instance_new(
 	if (status == 0)
 		status = instance_imports(realm, instance, imports);
 	if (status == 0)
-		status = instance_definitions(realm, instance);
+		status = instance_definitions(realm, who, instance);
 	if (status == 0)
 		status = instance_segments(realm, instance);
 	if (status == 0)
-		status = instance_write_elements(realm, instance);
+		status = instance_write_elements(realm, who, instance);
 	if (status == 0)
-		status = instance_write_data(realm, instance);
+		status = instance_write_data(realm, who, instance);
 	if (status == 0)
 		status = instance_start(realm, instance);
 	if (status == 0)
@@ -322,6 +343,59 @@ wasm_instance_export(
 	return 0;
 }
 
+/*
+ * Throws the LinkError of an import of a module: who, the import's number and
+ * the names it is taken by, then text.
+ *
+ * Returns VM_THROWN, or ENOMEM when the message cannot be made.
+ */
+int
+wasm_instance_link_error(
+	struct vm_realm *realm,
+	const char *who,
+	const struct wasm_module *module,
+	uint32_t number,
+	const char *text)
+{
+	const struct wasm_import *import;
+	char *message;
+	size_t room;
+	int status;
+
+	/* Room for the names, which may be any length, and the rest. */
+	import = &module->imports[number];
+	room = strlen(who) + strlen(text) + import->module.length + import->name.length + INSTANCE_MESSAGE_ROOM;
+	message = malloc(room);
+	if (message == NULL)
+		return ENOMEM;
+
+	/* The message, as browsers write it. */
+	snprintf(message, room, "%s: Import #%u \"%.*s\" \"%.*s\": %s", who, (unsigned)number,
+	    (int)import->module.length, (const char *)module->bytes + import->module.offset,
+	    (int)import->name.length, (const char *)module->bytes + import->name.offset, text);
+	status = instance_link_text(realm, message);
+	free(message);
+
+	/* Thrown. */
+	return status;
+}
+
+/* Reports the body of the instance an object a script sees shows, or NULL. */
+struct wasm_instance *
+wasm_instance_of_object(
+	vm_value value)
+{
+	struct vm_native *native;
+
+	/* The body of the object, when it is an instance's. */
+	native = vm_native_of(value, &instance_class);
+	if (native == NULL)
+		return NULL;
+
+	/* It is the body. */
+	return (struct wasm_instance *)(void *)native;
+}
+
 /* Visits what an instance's body reaches. */
 static void
 instance_visit(
@@ -331,8 +405,9 @@ instance_visit(
 	struct wasm_instance *instance;
 	uint32_t index;
 
-	/* The memory and the callee; an empty slot is passed over. */
+	/* The memory, the callee and the exports; an empty slot is passed over. */
 	instance = (struct wasm_instance *)(void *)cell;
+	vm_visit_value(visitor, &instance->exports);
 	vm_visit_value(visitor, &instance->memory);
 	vm_visit_value(visitor, &instance->callee);
 
@@ -398,6 +473,7 @@ instance_of(
 static int
 instance_match(
 	struct vm_realm *realm,
+	const char *who,
 	const struct wasm_shared_module *shared,
 	const vm_value *imports)
 {
@@ -411,16 +487,16 @@ instance_match(
 		status = 0;
 		switch (module->imports[number].kind) {
 		case WASM_KIND_FUNCTION:
-			status = instance_match_function(realm, shared, number, imports[number]);
+			status = instance_match_function(realm, who, shared, number, imports[number]);
 			break;
 		case WASM_KIND_TABLE:
-			status = instance_match_table(realm, module, number, imports[number]);
+			status = instance_match_table(realm, who, module, number, imports[number]);
 			break;
 		case WASM_KIND_MEMORY:
-			status = instance_match_memory(realm, module, number, imports[number]);
+			status = instance_match_memory(realm, who, module, number, imports[number]);
 			break;
 		default:
-			status = instance_match_global(realm, module, number, imports[number]);
+			status = instance_match_global(realm, who, module, number, imports[number]);
 			break;
 		}
 		if (status != 0)
@@ -435,6 +511,7 @@ instance_match(
 static int
 instance_match_function(
 	struct vm_realm *realm,
+	const char *who,
 	const struct wasm_shared_module *shared,
 	uint32_t number,
 	vm_value value)
@@ -461,7 +538,7 @@ instance_match_function(
 
 	/* It is not. */
 	if (matches == 0) {
-		status = instance_link_error(realm, module, number, "imported function does not match the expected type");
+		status = wasm_instance_link_error(realm, who, module, number, "imported function does not match the expected type");
 		return status;
 	}
 
@@ -473,6 +550,7 @@ instance_match_function(
 static int
 instance_match_table(
 	struct vm_realm *realm,
+	const char *who,
 	const struct wasm_module *module,
 	uint32_t number,
 	vm_value value)
@@ -507,13 +585,13 @@ instance_match_table(
 
 	/* The type is wrong. */
 	if (matches == 0) {
-		status = instance_link_error(realm, module, number, "imported table does not match the expected type");
+		status = wasm_instance_link_error(realm, who, module, number, "imported table does not match the expected type");
 		return status;
 	}
 
 	/* Its size is at least the declared least. */
 	if (table->raw.count < declared->limits.minimum) {
-		snprintf(text, sizeof(text), "WebAssembly.Instance(): table import %u is smaller than initial %u, got %u",
+		snprintf(text, sizeof(text), "%s: table import %u is smaller than initial %u, got %u", who,
 		    (unsigned)number, (unsigned)declared->limits.minimum, (unsigned)table->raw.count);
 		status = instance_link_text(realm, text);
 		return status;
@@ -523,14 +601,14 @@ instance_match_table(
 	if (declared->limits.maximum == WASM_NONE)
 		return 0;
 	if (table->maximum == WASM_NONE) {
-		snprintf(text, sizeof(text), "WebAssembly.Instance(): table import %u has no maximum length; required: %u",
+		snprintf(text, sizeof(text), "%s: table import %u has no maximum length; required: %u", who,
 		    (unsigned)number, (unsigned)declared->limits.maximum);
 		status = instance_link_text(realm, text);
 		return status;
 	}
 	if (table->maximum > declared->limits.maximum) {
 		snprintf(text, sizeof(text),
-		    "WebAssembly.Instance(): table import %u has a larger maximum size %u than the module's declared maximum %u",
+		    "%s: table import %u has a larger maximum size %u than the module's declared maximum %u", who,
 		    (unsigned)number, (unsigned)table->maximum, (unsigned)declared->limits.maximum);
 		status = instance_link_text(realm, text);
 		return status;
@@ -544,6 +622,7 @@ instance_match_table(
 static int
 instance_match_memory(
 	struct vm_realm *realm,
+	const char *who,
 	const struct wasm_module *module,
 	uint32_t number,
 	vm_value value)
@@ -556,7 +635,7 @@ instance_match_memory(
 	/* A memory. */
 	memory = wasm_memory_of(value);
 	if (memory == NULL) {
-		status = instance_link_error(realm, module, number, "memory import must be a WebAssembly.Memory object");
+		status = wasm_instance_link_error(realm, who, module, number, "memory import must be a WebAssembly.Memory object");
 		return status;
 	}
 
@@ -565,7 +644,7 @@ instance_match_memory(
 	if (pages < module->memory.minimum) {
 		snprintf(text, sizeof(text), "memory import has %u pages which is smaller than the declared initial of %u",
 		    (unsigned)pages, (unsigned)module->memory.minimum);
-		status = instance_link_error(realm, module, number, text);
+		status = wasm_instance_link_error(realm, who, module, number, text);
 		return status;
 	}
 
@@ -574,13 +653,13 @@ instance_match_memory(
 		return 0;
 	if (memory->maximum == WASM_NONE) {
 		snprintf(text, sizeof(text), "memory import has no maximum limit, expected at most %u", (unsigned)module->memory.maximum);
-		status = instance_link_error(realm, module, number, text);
+		status = wasm_instance_link_error(realm, who, module, number, text);
 		return status;
 	}
 	if (memory->maximum > module->memory.maximum) {
 		snprintf(text, sizeof(text), "memory import has a larger maximum size %u than the module's declared maximum %u",
 		    (unsigned)memory->maximum, (unsigned)module->memory.maximum);
-		status = instance_link_error(realm, module, number, text);
+		status = wasm_instance_link_error(realm, who, module, number, text);
 		return status;
 	}
 
@@ -592,6 +671,7 @@ instance_match_memory(
 static int
 instance_match_global(
 	struct vm_realm *realm,
+	const char *who,
 	const struct wasm_module *module,
 	uint32_t number,
 	vm_value value)
@@ -605,19 +685,19 @@ instance_match_global(
 	declared = &module->globals[module->imports[number].index];
 	variable = wasm_variable_of(value);
 	if (variable == NULL) {
-		status = instance_link_error(realm, module, number, "imported global does not match the expected type");
+		status = wasm_instance_link_error(realm, who, module, number, "imported global does not match the expected type");
 		return status;
 	}
 
 	/* One that the module may change is changeable, and the reverse. */
 	if (variable->changes != declared->changes) {
-		status = instance_link_error(realm, module, number, "imported global does not match the expected mutability");
+		status = wasm_instance_link_error(realm, who, module, number, "imported global does not match the expected mutability");
 		return status;
 	}
 
 	/* The same type. */
 	if (variable->type != declared->type) {
-		status = instance_link_error(realm, module, number, "imported global does not match the expected type");
+		status = wasm_instance_link_error(realm, who, module, number, "imported global does not match the expected type");
 		return status;
 	}
 
@@ -625,44 +705,13 @@ instance_match_global(
 	if (variable->type == WASM_TYPE_FUNCREF && variable->reference != VM_VALUE_NULL) {
 		is_function = wasm_value_is_function(variable->reference);
 		if (is_function == 0) {
-			status = instance_link_error(realm, module, number, "imported global does not match the expected type");
+			status = wasm_instance_link_error(realm, who, module, number, "imported global does not match the expected type");
 			return status;
 		}
 	}
 
 	/* Succeeded: it fits. */
 	return 0;
-}
-
-/* Throws the LinkError of an import: its number and the names it is taken by, then what is wrong. */
-static int
-instance_link_error(
-	struct vm_realm *realm,
-	const struct wasm_module *module,
-	uint32_t number,
-	const char *text)
-{
-	const struct wasm_import *import;
-	char *message;
-	size_t room;
-	int status;
-
-	/* Room for the names, which may be any length, and the rest. */
-	import = &module->imports[number];
-	room = strlen(text) + import->module.length + import->name.length + INSTANCE_MESSAGE_ROOM;
-	message = malloc(room);
-	if (message == NULL)
-		return ENOMEM;
-
-	/* The message, as browsers write it. */
-	snprintf(message, room, "WebAssembly.Instance(): Import #%u \"%.*s\" \"%.*s\": %s", (unsigned)number,
-	    (int)import->module.length, (const char *)module->bytes + import->module.offset,
-	    (int)import->name.length, (const char *)module->bytes + import->name.offset, text);
-	status = instance_link_text(realm, message);
-	free(message);
-
-	/* Thrown. */
-	return status;
 }
 
 /* Throws a LinkError with a message. */
@@ -769,7 +818,6 @@ instance_imports(
 		switch (import->kind) {
 		case WASM_KIND_FUNCTION:
 			vm_native_write(heap, &instance->raw.native, &instance->raw.functions[index], imports[number]);
-			instance_note_host(module, module->functions[index].type, imports[number]);
 			break;
 		case WASM_KIND_TABLE:
 			table = wasm_table_of(imports[number]);
@@ -794,47 +842,11 @@ instance_imports(
 	return 0;
 }
 
-/*
- * Tells a function of the embedder's which of its reference results may be
- * any value: those of type externref in the type it was imported as, which
- * every module that imports it agrees on.
- */
-static void
-instance_note_host(
-	const struct wasm_module *module,
-	uint32_t type,
-	vm_value value)
-{
-	const struct wasm_signature *signature;
-	const struct vm_function *function;
-	struct wasm_instance *host;
-	uint32_t index;
-	uint32_t reference;
-	uint8_t result_type;
-
-	/* Only a function of the embedder's has a body with no module. */
-	function = vm_function_of(value);
-	host = instance_of(function->data);
-	if (host == NULL || host->shared != NULL)
-		return;
-
-	/* A bit for each reference result, in the order of the results. */
-	signature = &module->types[type];
-	reference = 0U;
-	for (index = 0U; index < signature->results; index++) {
-		result_type = module->value_types[signature->first + signature->parameters + index];
-		if (result_type != WASM_TYPE_FUNCREF && result_type != WASM_TYPE_EXTERNREF)
-			continue;
-		if (result_type == WASM_TYPE_EXTERNREF)
-			host->any_results[reference / 32U] |= (uint32_t)1U << (reference % 32U);
-		reference++;
-	}
-}
-
 /* Makes the tables, the memory and the globals the module defines. */
 static int
 instance_definitions(
 	struct vm_realm *realm,
+	const char *who,
 	struct wasm_instance *instance)
 {
 	struct vm_heap *heap;
@@ -844,6 +856,7 @@ instance_definitions(
 	struct wasm_memory *memory;
 	struct wasm_variable *variable;
 	struct wasm_table *table;
+	char text[INSTANCE_MESSAGE_ROOM];
 	uint64_t bits;
 	vm_value reference;
 	vm_value made;
@@ -870,9 +883,13 @@ instance_definitions(
 		}
 	}
 
-	/* The memory. */
+	/* The memory, which may be larger than can be had: a RangeError, and the page goes on. */
 	if (status == 0 && module->has_memory != 0U && module->memory_imported == 0U) {
 		status = wasm_memory_new(heap, module->memory, &made);
+		if (status == ENOMEM) {
+			snprintf(text, sizeof(text), "%s: Out of memory: Cannot allocate Wasm memory for new instance", who);
+			status = vm_throw_range_error(realm, text);
+		}
 		if (status == 0) {
 			memory = wasm_memory_of(made);
 			vm_native_write(heap, &instance->raw.native, &instance->memory, made);
@@ -1008,12 +1025,14 @@ instance_segment(
 static int
 instance_write_elements(
 	struct vm_realm *realm,
+	const char *who,
 	struct wasm_instance *instance)
 {
 	const struct wasm_module *module;
 	const struct wasm_elements *elements;
 	struct wasm_segment *segment;
 	struct wasm_table *table;
+	char text[INSTANCE_MESSAGE_ROOM];
 	uint64_t offset;
 	vm_value reference;
 	uint32_t index;
@@ -1037,7 +1056,8 @@ instance_write_elements(
 		table = wasm_table_of(instance->table_values[elements->table]);
 		status = wasm_table_init(realm->heap, table, (uint32_t)offset, segment->items, segment->count);
 		if (status != 0) {
-			status = wasm_throw(realm, WASM_ERROR_RUNTIME, "WebAssembly.Instance(): table index is out of bounds");
+			snprintf(text, sizeof(text), "%s: table index is out of bounds", who);
+			status = wasm_throw(realm, WASM_ERROR_RUNTIME, text);
 			return status;
 		}
 
@@ -1053,6 +1073,7 @@ instance_write_elements(
 static int
 instance_write_data(
 	struct vm_realm *realm,
+	const char *who,
 	struct wasm_instance *instance)
 {
 	const struct wasm_module *module;
@@ -1080,7 +1101,7 @@ instance_write_data(
 		/* The whole segment fits, or nothing of it is written. */
 		size = instance->raw.memory->size;
 		if (offset + data->bytes.length > size) {
-			snprintf(text, sizeof(text), "WebAssembly.Instance(): data segment %u is out of bounds (offset %u, length %u, memory size %llu)",
+			snprintf(text, sizeof(text), "%s: data segment %u is out of bounds (offset %u, length %u, memory size %llu)", who,
 			    (unsigned)index, (unsigned)offset, (unsigned)data->bytes.length, (unsigned long long)size);
 			status = wasm_throw(realm, WASM_ERROR_RUNTIME, text);
 			return status;
