@@ -4426,7 +4426,8 @@ inline_split_point(
 	struct text_shape_walk shape;
 	struct text_shaped shaped;
 	const uint16_t *text;
-	uint32_t last;
+	uint32_t previous;
+	uint32_t next;
 	size_t length;
 	size_t base;
 	size_t fit;
@@ -4437,10 +4438,16 @@ inline_split_point(
 	int covered;
 	int tail;
 	int more;
+	int ends;
+	int whole_mark;
 	int error;
 
 	/* A word that breaks between any letters still keeps closing punctuation off a line's start and opening punctuation off its end. */
 	letters = inline_breaks_all(tree, piece);
+	whole_mark = 0;
+	if (letters && piece->box->style->overflow_wrap == CSS_OVERFLOW_WRAP_NORMAL)
+		whole_mark = 1;
+	previous = 0;
 	fit = 0;
 	fit_width = 0;
 
@@ -4508,7 +4515,7 @@ inline_split_point(
 			cluster = inline_pen_add(cluster, advance);
 			if (layout_word_separator(code_point))
 				cluster = inline_pen_add(cluster, word);
-			last = code_point;
+			previous = text_break_previous(previous, code_point);
 			end += used;
 			if (end >= piece->length)
 				break;
@@ -4517,12 +4524,26 @@ inline_split_point(
 				break;
 		}
 
-		/* The first cluster is taken when it must be, or when it continues one begun before the piece; a later one only when it fits. */
-		if ((offset != 0 || (!least && !joined)) && (int64_t)whole + (int64_t)cluster > (int64_t)room)
-			break;
+		/*
+		 * The first cluster is taken when it must be, or when it continues one begun before the piece; a later one only
+		 * when it fits, or when the front part cannot end before it and overflow breaks no word.
+		 */
+		if ((offset != 0 || (!least && !joined)) && (int64_t)whole + (int64_t)cluster > (int64_t)room) {
+			if (!least || !whole_mark || fit != 0)
+				break;
+		}
+
 		whole = inline_pen_add(whole, cluster);
 		offset = end;
-		if (!letters || offset >= piece->length || text_break_letters(last, code_point, layout_break_flags(piece->box->style, piece->box->style->language))) {
+		ends = 1;
+		if (letters && offset < piece->length) {
+			/* Whether the punctuation on both sides lets a line end here. */
+			next = text_break_next(code_point, piece->text + offset + used, piece->length - offset - used);
+			ends = text_break_letters(previous, next, layout_break_flags(piece->box->style, piece->box->style->language));
+		}
+
+		/* The front part may end after this cluster. */
+		if (ends) {
 			fit = offset;
 			fit_width = whole;
 		}
