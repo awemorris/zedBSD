@@ -988,6 +988,8 @@ class Connection(FileCommands):
     def do_IOCTL(self, request, session):
         body = request.body
         code = struct.unpack_from("<I", body, 4)[0]
+        if code == 0x0011C017:
+            return self.transceive(request, session)
         if code != FSCTL_VALIDATE_NEGOTIATE_INFO:
             return STATUS["INVALID_DEVICE_REQUEST"], error_body()
         need(self.dialect != 0x311, "VALIDATE_NEGOTIATE_INFO on a 3.1.1 connection")
