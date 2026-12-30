@@ -84,6 +84,7 @@ static void app_key(struct te_app *app, const struct te_event *event);
 static void app_request(struct te_app *app, enum te_after after);
 static void app_after(struct te_app *app);
 static void app_save(struct te_app *app);
+static void app_own_folder(char *folder, size_t size, int documents);
 static int app_read_only(const char *path);
 static int app_save_to(struct te_app *app, const char *path);
 static void app_size(struct te_app *app, int step);
@@ -1642,6 +1643,38 @@ app_save(
 	(void)te_app_save(app, NULL);
 }
 
+/*
+ * Gives a folder of the user's own: Documents when it is asked for and can
+ * be written to, else the home folder, else here.
+ */
+static void
+app_own_folder(
+	char *folder,
+	size_t size,
+	int documents)
+{
+	const char *home;
+	int refused;
+
+	/* The home folder, or here without one. */
+	home = getenv("HOME");
+	if (home == NULL || home[0] == '\0') {
+		snprintf(folder, size, ".");
+		return;
+	}
+
+	/* Its Documents, when there is one. */
+	if (documents) {
+		snprintf(folder, size, "%s/Documents", home);
+		refused = access(folder, W_OK | X_OK);
+		if (refused == 0)
+			return;
+	}
+
+	/* The home folder itself. */
+	snprintf(folder, size, "%s", home);
+}
+
 /* Reports whether a file is there and may not be written to: the errno value that says so, or 0. */
 static int
 app_read_only(
@@ -2010,8 +2043,9 @@ te_app_dialog_words(
 
 /*
  * Opens the file chooser (the window's) to open a file or to save as a
- * name, at the document's folder (or the home folder); its answer comes
- * back as a TE_EVENT_CHOSEN.
+ * name, at the document's folder (Documents to save when nothing can be
+ * written there, or the home folder); its answer comes back as a
+ * TE_EVENT_CHOSEN.
  */
 static void
 app_choose(
@@ -2019,9 +2053,9 @@ app_choose(
 	int saving)
 {
 	char folder[TE_PATH_MAX];
-	const char *home;
 	const char *name;
 	char *slash;
+	int refused;
 	int error;
 
 	/* Composed text goes into the document before the chooser takes the keys. */
@@ -2034,19 +2068,22 @@ app_choose(
 		return;
 	}
 
-	/* The document's folder, or home, or here. */
+	/* The document's folder. */
 	snprintf(folder, sizeof(folder), "%s", app->path);
 	slash = strrchr(folder, '/');
 	if (slash == folder)
 		folder[1] = '\0';
 	else if (slash != NULL)
 		*slash = '\0';
-	if (slash == NULL) {
-		home = getenv("HOME");
-		if (home == NULL || home[0] == '\0')
-			home = ".";
-		snprintf(folder, sizeof(folder), "%s", home);
-	}
+
+	/* The home folder for a new document; Documents to save the document of a folder that takes no new file. */
+	refused = 0;
+	if (slash == NULL)
+		app_own_folder(folder, sizeof(folder), 0);
+	else if (saving)
+		refused = app_read_only(folder);
+	if (refused != 0)
+		app_own_folder(folder, sizeof(folder), 1);
 
 	/* The name Save As starts with: the document's, or a new one. */
 	name = te_app_name(app);
