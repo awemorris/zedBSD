@@ -183,6 +183,18 @@ cannot be stored is told, and the account is read and shown again as it is.
 The changes the service refused are counted on the status line; pressing it
 asks the resident to discard them (a refused message to send is left).
 
+### Writing
+
+The window keeps a message being written for such an account as a draft (see
+Drafts).  It hands what is written to the thread that reads the accounts
+2 seconds after the first change not yet saved, and at once before something
+else takes the place of the compose or the window closes; a message emptied
+entirely is removed.  A save that fails keeps the writing and is tried again,
+and holds closing the window once.  A kept draft opened again is composed from
+it, with the files it names.  When the account is gone, what is written is
+saved in the local `Drafts` folder (see Mail on this computer).  Sending from
+these accounts is not offered.
+
 ## A round
 
 `mailsync` keeps each account in rounds.  A round takes what changed since

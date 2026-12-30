@@ -26,6 +26,9 @@
 /* How deep a folder may stand under another; a deeper one stands at the top. */
 #define SHOWN_DEPTH_MAX		10U
 
+/* The most bytes of a draft's text its row shows. */
+#define SHOWN_PREVIEW_MAX	200U
+
 /* The words of the folders that play a part, by enum mb_role (NONE has none). */
 static const char *const shown_roles[] = { "", "Inbox", "Sent", "Drafts", "Archive", "Trash", "Junk" };
 
@@ -35,6 +38,10 @@ static int shown_is_root(const struct mr_view *view, size_t index);
 static int shown_walk(const struct mr_view *view, struct ml_shown *shown, unsigned char *placed, size_t index, unsigned depth);
 static int shown_place(struct ml_shown *shown, const struct mb_folder *folder, const char *name, unsigned depth);
 static int shown_messages(const struct mr_view *view, time_t now, struct ml_shown *shown);
+static int shown_has_role(const struct mr_view *view, unsigned role);
+static int shown_drafts_folder(const struct mr_view *view);
+static int shown_draft(const struct mb_draft *draft, time_t now, struct ml_message *message);
+static int shown_preview(const char *body, char **preview);
 static int shown_message(const struct mr_line *line, time_t now, struct ml_message *message);
 static int shown_people(const struct mb_person *people, size_t count, int64_t more, char **text);
 static int shown_copy(const char *text, char **copy);
@@ -150,9 +157,10 @@ shown_name(
 
 /*
  * Lists the folders: those that play a part first, in the order of enum
- * mb_role, then the others as a tree, each after the one it is in; a folder
- * the tree does not reach (too deep, or in a ring) comes at the end, at the
- * top.
+ * mb_role (an account with drafts on this computer but no folder of them has
+ * "Drafts" after them), then the others as a tree, each after the one it is
+ * in; a folder the tree does not reach (too deep, or in a ring) comes at the
+ * end, at the top.
  */
 static int
 shown_places(
@@ -163,18 +171,20 @@ shown_places(
 	unsigned char *placed;
 	size_t count;
 	size_t index;
+	struct ml_place *place;
 	unsigned role;
+	int has;
 	int root;
 	int error;
 
-	/* Room for every folder. */
+	/* Room for every folder, and for the drafts' one. */
 	count = view->folder_count;
-	if (count == 0U)
+	if (count == 0U && view->draft_count == 0U)
 		return 0;
-	shown->places = calloc(count, sizeof(shown->places[0]));
+	shown->places = calloc(count + 1U, sizeof(shown->places[0]));
 	if (shown->places == NULL)
 		return ENOMEM;
-	placed = calloc(count, 1U);
+	placed = calloc(count + 1U, 1U);
 	if (placed == NULL)
 		return ENOMEM;
 
@@ -187,6 +197,19 @@ shown_places(
 				continue;
 			placed[index] = 1U;
 			error = shown_place(shown, folder, shown_roles[role], 0U);
+		}
+	}
+
+	/* The drafts on this computer, of an account without a folder of them. */
+	has = shown_has_role(view, MB_ROLE_DRAFTS);
+	if (error == 0 && !has && view->draft_count != 0U) {
+		place = &shown->places[shown->place_count];
+		error = shown_copy(shown_roles[MB_ROLE_DRAFTS], &place->name);
+		if (error == 0) {
+			(void)snprintf(place->stream, sizeof(place->stream), "%s", MR_LOCAL_DRAFTS);
+			place->role = MB_ROLE_DRAFTS;
+			place->unread = -1;
+			shown->place_count++;
 		}
 	}
 
@@ -321,33 +344,197 @@ shown_place(
 	return 0;
 }
 
-/* Makes the words of each message of the folder, in the order they came (the newest first). */
+/*
+ * Makes the words of each message of the folder, in the order they came (the
+ * newest first); in the folder of drafts, those on this computer come first.
+ */
 static int
 shown_messages(
 	const struct mr_view *view,
 	time_t now,
 	struct ml_shown *shown)
 {
+	size_t drafts;
+	size_t count;
 	size_t index;
+	int in_drafts;
 	int error;
 
+	/* The drafts on this computer stand in the folder of drafts. */
+	drafts = 0U;
+	in_drafts = shown_drafts_folder(view);
+	if (in_drafts)
+		drafts = view->draft_count;
+
 	/* Room for every message. */
-	if (view->count == 0U)
+	count = drafts + view->count;
+	if (count == 0U)
 		return 0;
-	shown->messages = calloc(view->count, sizeof(shown->messages[0]));
+	shown->messages = calloc(count, sizeof(shown->messages[0]));
 	if (shown->messages == NULL)
 		return ENOMEM;
 
 	/* Each one; a half made one is counted so that it is freed with the rest. */
-	for (index = 0; index < view->count; index++) {
+	for (index = 0; index < drafts; index++) {
 		shown->message_count = index + 1U;
-		error = shown_message(&view->lines[index], now, &shown->messages[index]);
+		error = shown_draft(&view->drafts[index], now, &shown->messages[index]);
+		if (error != 0)
+			return error;
+	}
+	for (index = 0; index < view->count; index++) {
+		shown->message_count = drafts + index + 1U;
+		error = shown_message(&view->lines[index], now, &shown->messages[drafts + index]);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: every message. */
 	return 0;
+}
+
+/* Whether the account has a folder that plays a part. */
+static int
+shown_has_role(
+	const struct mr_view *view,
+	unsigned role)
+{
+	size_t index;
+
+	for (index = 0; index < view->folder_count; index++) {
+		if ((unsigned)view->folders[index].role == role)
+			return 1;
+	}
+
+	return 0;
+}
+
+/* Whether the folder whose messages are shown is the one of the drafts. */
+static int
+shown_drafts_folder(
+	const struct mr_view *view)
+{
+	size_t index;
+	int differs;
+
+	/* The one of an account without such a folder. */
+	differs = strcmp(view->stream, MR_LOCAL_DRAFTS);
+	if (differs == 0)
+		return 1;
+
+	/* The folder that plays the drafts. */
+	for (index = 0; index < view->folder_count; index++) {
+		differs = strcmp(view->folders[index].stream, view->stream);
+		if (differs == 0)
+			return view->folders[index].role == MB_ROLE_DRAFTS;
+	}
+
+	return 0;
+}
+
+/* Makes the words of a draft's row: to whom it goes, its subject and the start of its text. */
+static int
+shown_draft(
+	const struct mb_draft *draft,
+	time_t now,
+	struct ml_message *message)
+{
+	char key[MB_KEY_ROOM];
+	char sender[ML_TEXT_MAX];
+	const char *to;
+	const char *cc;
+	const char *subject;
+	char date_short[32];
+	char date_long[96];
+	int error;
+
+	/* To whom it goes, and its subject. */
+	to = "";
+	if (draft->to != NULL)
+		to = draft->to;
+	cc = "";
+	if (draft->cc != NULL)
+		cc = draft->cc;
+	(void)snprintf(sender, sizeof(sender), "(No recipient)");
+	if (to[0] != '\0')
+		(void)snprintf(sender, sizeof(sender), "To: %s", to);
+	subject = "(No subject)";
+	if (draft->subject != NULL && draft->subject[0] != '\0')
+		subject = draft->subject;
+	(void)snprintf(key, sizeof(key), "d/%s", draft->uuid);
+
+	/* It is of no account by hand, and nothing is waited for. */
+	message->account = -1;
+	message->folder = ML_FOLDERS;
+	message->date = (time_t)draft->saved;
+	message->color = ml_message_color(to);
+	message->marks = MR_DRAFT;
+	message->body_state = MB_BODY_THERE;
+	if (draft->file_count != 0U)
+		message->flags |= ML_ATTACHMENT;
+	ml_message_dates(message->date, now, date_short, sizeof(date_short), date_long, sizeof(date_long));
+
+	/* Each of its words. */
+	error = shown_copy(key, &message->key);
+	if (error == 0)
+		error = shown_copy(sender, &message->from_name);
+	if (error == 0)
+		error = shown_copy("", &message->from_address);
+	if (error == 0)
+		error = shown_copy(to, &message->to);
+	if (error == 0)
+		error = shown_copy(cc, &message->cc);
+	if (error == 0)
+		error = shown_copy(subject, &message->subject);
+	if (error == 0)
+		error = shown_copy(date_short, &message->date_short);
+	if (error == 0)
+		error = shown_copy(date_long, &message->date_long);
+	if (error == 0)
+		error = shown_preview(draft->body, &message->preview);
+	if (error == 0)
+		error = shown_copy(message->preview, &message->body);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the row is whole. */
+	return 0;
+}
+
+/* Gives the start of a draft's text on one line, cut between characters. */
+static int
+shown_preview(
+	const char *body,
+	char **preview)
+{
+	char words[SHOWN_PREVIEW_MAX + 1U];
+	const char *text;
+	size_t length;
+	size_t at;
+	int error;
+
+	text = "";
+	if (body != NULL)
+		text = body;
+
+	/* No more than fits, not ending in the middle of a character. */
+	length = strlen(text);
+	if (length > SHOWN_PREVIEW_MAX) {
+		length = SHOWN_PREVIEW_MAX;
+		while (length > 0U && ((unsigned char)text[length] & 0xc0U) == 0x80U)
+			length--;
+	}
+	memcpy(words, text, length);
+	words[length] = '\0';
+
+	/* The breaks of lines are spaces in the row. */
+	for (at = 0U; at < length; at++) {
+		if (words[at] == '\n' || words[at] == '\r' || words[at] == '\t')
+			words[at] = ' ';
+	}
+
+	/* A copy of it. */
+	error = shown_copy(words, preview);
+	return error;
 }
 
 /* Makes the words of one message. */

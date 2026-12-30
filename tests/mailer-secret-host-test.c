@@ -3666,6 +3666,92 @@ ml_view_place(
 	(void)snprintf(view->stream, sizeof(view->stream), "%s", stream);
 }
 
+/* Nothing is written as a draft here: the writing of an account by hand only closes. */
+int
+ml_view_writing_leave(
+	struct ml_view *view)
+{
+	view->composing = 0;
+	return 0;
+}
+
+int
+ml_view_writing_due(
+	struct ml_view *view,
+	uint64_t now_us,
+	int now)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(now_us);
+	UNUSED_PARAMETER(now);
+	return 0;
+}
+
+void
+ml_view_write_draft(
+	struct ml_view *view,
+	const char *id,
+	struct mb_draft *draft,
+	struct ml_attachment *files)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(id);
+	UNUSED_PARAMETER(draft);
+	UNUSED_PARAMETER(files);
+}
+
+int
+ml_view_writing_restore(
+	struct ml_view *view,
+	struct ml_kept *kept,
+	uint64_t now_us)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(kept);
+	UNUSED_PARAMETER(now_us);
+	return 0;
+}
+
+void
+ml_view_writing_failed(
+	struct ml_view *view,
+	uint64_t now_us)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(now_us);
+}
+
+struct ml_kept *
+ml_view_take_kept(
+	struct ml_view *view)
+{
+	UNUSED_PARAMETER(view);
+	return NULL;
+}
+
+void
+ml_view_return_kept(
+	struct ml_view *view,
+	struct ml_kept *kept)
+{
+	UNUSED_PARAMETER(view);
+	UNUSED_PARAMETER(kept);
+}
+
+void
+ml_kept_free(
+	struct ml_kept *kept)
+{
+	UNUSED_PARAMETER(kept);
+}
+
+void
+mb_draft_clear(
+	struct mb_draft *draft)
+{
+	UNUSED_PARAMETER(draft);
+}
+
 int
 ml_view_services_shown(
 	const struct ml_view *view)
