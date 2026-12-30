@@ -4111,6 +4111,9 @@ shell_menu_input(
 
 	/* Each item to what it does. */
 	switch (item) {
+	case SHELL_MENU_TAB_NEW:
+		shell_tab_new(state);
+		break;
 	case SHELL_MENU_CLOSE:
 		shell_tab_close(state, state->tab);
 		break;
