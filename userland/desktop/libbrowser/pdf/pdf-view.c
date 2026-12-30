@@ -35,6 +35,7 @@
 #include "paint/paint.h"
 #include "pdf/pdf-client.h"
 #include "pdf/pdf-pages.h"
+#include "pdf/pdf-text.h"
 #include "pdf/pdf-tiles.h"
 #include "vm/vm.h"
 
@@ -126,6 +127,18 @@
 #define VIEW_LINKS_ASKED	1
 #define VIEW_LINKS_READ		2
 
+/*
+ * The text kept for selections: how far a page's has come, the questions out at once, the characters kept before the
+ * pages off the screen and outside the selection are let go, the longest copy in bytes, and the selection's colour
+ * (the page's own selection's).
+ */
+#define VIEW_TEXT_ASKED		1
+#define VIEW_TEXT_READ		2
+#define VIEW_TEXT_ASKED_MAX	8U
+#define VIEW_TEXT_TOTAL_MAX	(1U << 20)
+#define VIEW_COPY_MAX		(4U << 20)
+#define VIEW_SELECTED		0x59338fffU
+
 /* The last wait for readers let go: how long each pause is, and how long the whole wait may be. */
 #define VIEW_WAIT_MS		10
 #define VIEW_WAIT_NS		2000000000ULL
@@ -181,6 +194,7 @@ static const char view_markup[] =
 #define VIEW_ZOOM		"%u%%"
 #define VIEW_BOX_LABEL		"PDF document, %u pages"
 #define VIEW_NOT_DRAWN		"Some pages could not be drawn."
+#define VIEW_COPY_TOO_LONG	"The selection is too long to copy."
 
 /* The place a viewer was read at, taken before the pages are arranged anew. */
 struct view_place {
@@ -215,6 +229,39 @@ struct view_links {
 	struct wb_pdf_link *links;
 	char *uris;			/* what the links' uri point into */
 	uint64_t used;			/* links_clock when the page was last on the screen */
+};
+
+/* The characters of a page, asked of the reader when a selection reaches it. */
+struct view_text {
+	int state;			/* VIEW_TEXT_* */
+	uint32_t page;
+	uint32_t count;
+	struct wb_pdf_character *characters;
+};
+
+/* A point of a page, in points as shown. */
+struct view_place_text {
+	uint32_t page;
+	double x;
+	double y;
+};
+
+/*
+ * The selection of the text, kept as the points its two ends were put at, so
+ * that it holds while the text comes and the zoom changes, and the copy of it
+ * under way.
+ */
+struct view_selection {
+	int anchored;			/* a press or select all gave it its ends */
+	int set;			/* text is selected */
+	int all;			/* the whole document */
+	int unit;			/* WB_PDF_UNIT_*, what its ends reach to */
+	struct view_place_text anchor;
+	struct view_place_text focus;
+	int copying;			/* 1: a copy waits for its pages' text */
+	uint32_t copy_next;		/* the first page of the copy not asked for yet */
+	size_t copy_characters;		/* those read of the pages wholly in the copy */
+	int too_long;			/* 1: the note says a copy was too long */
 };
 
 /*
@@ -292,6 +339,14 @@ struct page_pdf {
 	/* The links of the pages on the screen and some before them, and a count of the times they were asked for. */
 	struct view_links links[VIEW_LINKS_PAGES];
 	uint64_t links_clock;
+
+	/* The text of the pages asked for, in the order of their numbers, its characters and the questions out. */
+	struct view_text *texts;
+	size_t texts_count;
+	size_t texts_room;
+	size_t texts_total;
+	unsigned texts_asked;
+	struct view_selection selection;
 };
 
 /* What the list's painting of the tiles works on. */
@@ -321,7 +376,7 @@ static void view_pinch_cancel(struct page_pdf *pdf);
 static double view_pinch_apart(const struct page_pdf *pdf);
 static void view_tap(struct page_pdf *pdf, double x, double y);
 static void view_tiles_ask(struct page_pdf *pdf);
-static void view_links_ask(struct page_pdf *pdf, const struct wb_pdf_tile_area *visible);
+static void view_links_ask(struct page_pdf *pdf);
 static struct view_links *view_links_find(struct page_pdf *pdf, uint32_t page);
 static struct view_links *view_links_room(struct page_pdf *pdf);
 static void view_links_release(struct view_links *record);
@@ -330,6 +385,20 @@ static int view_point_page(const struct page_pdf *pdf, double x, double y, uint3
 static const struct wb_pdf_link *view_link_at(const struct view_links *record, double across, double down);
 static void view_link_page(struct page_pdf *pdf, const struct wb_pdf_link *link);
 static void view_link_uri(const char *uri, struct wb_buffer *url);
+static void view_pages_on_screen(const struct page_pdf *pdf, uint32_t *first, uint32_t *end);
+static size_t view_text_place(const struct page_pdf *pdf, uint32_t page);
+static struct view_text *view_text_find(const struct page_pdf *pdf, uint32_t page);
+static int view_text_ask(struct page_pdf *pdf, uint32_t page);
+static void view_text_wanted(struct page_pdf *pdf);
+static void view_text_answer(struct page_pdf *pdf, struct wb_pdf_answer *answer);
+static void view_text_let_go(struct page_pdf *pdf);
+static int view_selection_pages(const struct page_pdf *pdf, uint32_t *first, uint32_t *last);
+static int view_selected_range(const struct page_pdf *pdf, uint32_t page, uint32_t *from, uint32_t *to);
+static void view_selection_changed(struct page_pdf *pdf);
+static void view_selection_anew(struct page_pdf *pdf);
+static void view_copy_too_long(struct page_pdf *pdf);
+static int view_copy_write(const struct page_pdf *pdf, uint32_t first, uint32_t last, struct wb_buffer *out);
+static int view_paint_selection(struct page_pdf *pdf, struct paint_list *list);
 static void view_password_send(struct page_pdf *pdf, struct dom_document *document);
 static void view_password_clear(struct dom_document *document);
 static size_t view_password_utf8(const uint16_t *units, size_t count, char *out, size_t room);
@@ -750,6 +819,205 @@ pdf_view_click(
 }
 
 /*
+ * Takes a press on the box of the pages, at a place of the viewer's viewport
+ * in device pixels: the selection begins there (by words on the second press
+ * in a row, by lines on the third), or with extend its end moves there from
+ * where it began.
+ */
+void
+pdf_view_select_press(
+	struct page_pdf *pdf,
+	double x,
+	double y,
+	int clicks,
+	int extend)
+{
+	struct view_selection *selection;
+	struct view_place_text point;
+	double device;
+	int found;
+
+	/* The page and the place on it under the point, the nearest page's beside the pages. */
+	device = pdf->window->device_scale;
+	if (!(device > 0.0))
+		device = 1.0;
+	found = view_point_page(pdf, x / device, y / device, &point.page, &point.x, &point.y);
+	if (!found)
+		return;
+	view_selection_anew(pdf);
+	selection = &pdf->selection;
+	if (selection->set)
+		view_selection_changed(pdf);
+
+	/* From where it began, or begun here; words and lines are selected at once. */
+	if (extend && selection->anchored) {
+		selection->focus = point;
+		selection->all = 0;
+		selection->set = 1;
+	} else {
+		selection->anchor = point;
+		selection->focus = point;
+		selection->anchored = 1;
+		selection->all = 0;
+		selection->set = 0;
+		selection->unit = WB_PDF_UNIT_CHARACTER;
+		if (clicks == 2)
+			selection->unit = WB_PDF_UNIT_WORD;
+		if (clicks >= 3)
+			selection->unit = WB_PDF_UNIT_LINE;
+		if (selection->unit != WB_PDF_UNIT_CHARACTER)
+			selection->set = 1;
+	}
+
+	/* The text it needs, and what it draws. */
+	view_text_wanted(pdf);
+	if (selection->set)
+		view_selection_changed(pdf);
+}
+
+/*
+ * Moves the selection's end to a place of the viewer's viewport, in device
+ * pixels, as a drag after a press goes.
+ */
+void
+pdf_view_select_drag(
+	struct page_pdf *pdf,
+	double x,
+	double y)
+{
+	struct view_place_text point;
+	double device;
+	int found;
+
+	/* Only after a press. */
+	if (!pdf->selection.anchored || pdf->selection.all)
+		return;
+	device = pdf->window->device_scale;
+	if (!(device > 0.0))
+		device = 1.0;
+	found = view_point_page(pdf, x / device, y / device, &point.page, &point.x, &point.y);
+	if (!found)
+		return;
+
+	/* The end moves, and a copy of what was selected before stops. */
+	view_selection_anew(pdf);
+	pdf->selection.focus = point;
+	pdf->selection.set = 1;
+	view_text_wanted(pdf);
+	view_selection_changed(pdf);
+}
+
+/*
+ * Selects the whole document, as far as its pages are shown.
+ */
+void
+pdf_view_select_all(
+	struct page_pdf *pdf)
+{
+	/* Nothing before the pages stand. */
+	if (!pdf->opened || pdf->pages.shown == 0U)
+		return;
+	view_selection_anew(pdf);
+	pdf->selection.anchored = 1;
+	pdf->selection.set = 1;
+	pdf->selection.all = 1;
+	pdf->selection.unit = WB_PDF_UNIT_CHARACTER;
+	view_text_wanted(pdf);
+	view_selection_changed(pdf);
+}
+
+/*
+ * Says whether text of the viewer is selected: 1 or 0.
+ */
+int
+pdf_view_selected(
+	const struct page_pdf *pdf)
+{
+	/* Succeeded: what the selection says. */
+	return pdf->selection.set;
+}
+
+/*
+ * Begins a copy of the selection: its pages not read yet are asked for, and
+ * pdf_view_copy_take gives the text once all are.
+ */
+void
+pdf_view_copy(
+	struct page_pdf *pdf)
+{
+	uint32_t first;
+	uint32_t last;
+	size_t at;
+	int found;
+
+	/* Only something selected. */
+	view_selection_anew(pdf);
+	found = view_selection_pages(pdf, &first, &last);
+	if (!found)
+		return;
+
+	/* The characters already read of the pages wholly in it, which alone may make it too long. */
+	pdf->selection.copying = 1;
+	pdf->selection.copy_next = first;
+	pdf->selection.copy_characters = 0U;
+	for (at = 0U; at < pdf->texts_count; at++) {
+		if (pdf->texts[at].page > first && pdf->texts[at].page < last)
+			pdf->selection.copy_characters += pdf->texts[at].count;
+	}
+	if (pdf->selection.copy_characters > VIEW_COPY_MAX) {
+		view_copy_too_long(pdf);
+		return;
+	}
+
+	/* The rest are asked. */
+	view_text_wanted(pdf);
+}
+
+/*
+ * Gives the text of a copy whose pages are all read, once: 1 with it in text,
+ * or 0.  A copy too long is given up with a note in its viewer.
+ */
+int
+pdf_view_copy_take(
+	struct page_pdf *first,
+	struct wb_buffer *text)
+{
+	struct page_pdf *pdf;
+	uint32_t from;
+	uint32_t last;
+	int found;
+	int error;
+
+	/* The first viewer whose copy is ready. */
+	for (pdf = first; pdf != NULL; pdf = pdf->next) {
+		if (!pdf->selection.copying)
+			continue;
+		found = view_selection_pages(pdf, &from, &last);
+		if (!found) {
+			pdf->selection.copying = 0;
+			continue;
+		}
+		if (pdf->selection.copy_next <= last || pdf->texts_asked != 0U)
+			continue;
+
+		/* Written whole, or not given at all; nothing is not put on the clipboard. */
+		pdf->selection.copying = 0;
+		wb_buffer_clear(text);
+		error = view_copy_write(pdf, from, last, text);
+		if (error == E2BIG)
+			view_copy_too_long(pdf);
+		if (error != 0 || text->length == 0U)
+			continue;
+
+		/* Succeeded: the text of the copy. */
+		return 1;
+	}
+
+	/* No copy is ready. */
+	return 0;
+}
+
+/*
  * Tells whether a viewer's window changed size since its pages were arranged.
  */
 int
@@ -1119,6 +1387,7 @@ view_free(
 	struct page_pdf *pdf)
 {
 	unsigned index;
+	size_t at;
 
 	/* Off the list. */
 	*pdf->link = pdf->next;
@@ -1135,6 +1404,9 @@ view_free(
 	wb_pdf_pages_release(&pdf->pages);
 	for (index = 0U; index < VIEW_LINKS_PAGES; index++)
 		view_links_release(&pdf->links[index]);
+	for (at = 0U; at < pdf->texts_count; at++)
+		free(pdf->texts[at].characters);
+	free(pdf->texts);
 	free(pdf);
 }
 
@@ -1916,8 +2188,9 @@ view_tiles_ask(
 	if (done)
 		wb_pdf_tiles_forget_previous(pdf->tiles);
 
-	/* The links of the pages on the screen, for a click. */
-	view_links_ask(pdf, &visible);
+	/* The links of the pages on the screen, for a click, and the text a selection needs. */
+	view_links_ask(pdf);
+	view_text_wanted(pdf);
 }
 
 /*
@@ -1927,21 +2200,16 @@ view_tiles_ask(
  */
 static void
 view_links_ask(
-	struct page_pdf *pdf,
-	const struct wb_pdf_tile_area *visible)
+	struct page_pdf *pdf)
 {
 	struct view_links *record;
-	double styled;
 	uint32_t first;
 	uint32_t end;
 	uint32_t page;
 	int error;
 
-	/* The pages on the screen, whose places in the box are in its CSS pixels. */
-	styled = pdf->shown.styled;
-	if (!(styled > 0.0))
-		return;
-	wb_pdf_pages_visible(&pdf->pages, visible->top / styled, visible->bottom / styled, &first, &end);
+	/* The pages on the screen. */
+	view_pages_on_screen(pdf, &first, &end);
 
 	/* Those kept are wanted still. */
 	pdf->links_clock++;
@@ -2198,6 +2466,9 @@ view_take(
 		} else if (answer.kind == WB_PDF_ANSWER_LINKS) {
 			/* Links change nothing that is shown. */
 			view_links_answer(pdf, &answer);
+		} else if (answer.kind == WB_PDF_ANSWER_TEXT) {
+			/* Text changes only what a selection draws. */
+			view_text_answer(pdf, &answer);
 		} else {
 			view_answer(pdf, &answer);
 			changed = 1;
@@ -2375,6 +2646,413 @@ view_link_uri(
 
 	/* Without room for it, the link is not followed. */
 	(void)wb_buffer_append_string(url, uri);
+}
+
+/* Gives the pages that show on the screen, from *first up to *end. */
+static void
+view_pages_on_screen(
+	const struct page_pdf *pdf,
+	uint32_t *first,
+	uint32_t *end)
+{
+	struct wb_pdf_tile_area visible;
+	double scale;
+	double width;
+	double height;
+	double styled;
+
+	/* None before a list drew the box. */
+	*first = 0U;
+	*end = 0U;
+	styled = pdf->shown.styled;
+	if (!(styled > 0.0))
+		return;
+
+	/* The screen, whose places in the box are in its CSS pixels. */
+	view_screen(pdf, &scale, &width, &height, &visible);
+	wb_pdf_pages_visible(&pdf->pages, visible.top / styled, visible.bottom / styled, first, end);
+}
+
+/* Gives where the text of a page is, or where it would go, among those kept. */
+static size_t
+view_text_place(
+	const struct page_pdf *pdf,
+	uint32_t page)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* They are in the order of their pages. */
+	low = 0U;
+	high = pdf->texts_count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (pdf->texts[middle].page < page)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* Succeeded: the place. */
+	return low;
+}
+
+/* Finds the text of a page asked for, or NULL. */
+static struct view_text *
+view_text_find(
+	const struct page_pdf *pdf,
+	uint32_t page)
+{
+	size_t at;
+
+	/* Where it would be. */
+	at = view_text_place(pdf, page);
+	if (at < pdf->texts_count && pdf->texts[at].page == page)
+		return &pdf->texts[at];
+
+	/* The page's was not asked for. */
+	return NULL;
+}
+
+/* Asks a page's text unless it is kept; returns 1 when it is kept or asked, 0 when not now. */
+static int
+view_text_ask(
+	struct page_pdf *pdf,
+	uint32_t page)
+{
+	struct view_text *grown;
+	struct view_text *record;
+	size_t room;
+	size_t at;
+	int error;
+
+	/* Kept already, or too many questions out, or no such page. */
+	record = view_text_find(pdf, page);
+	if (record != NULL)
+		return 1;
+	if (page >= pdf->pages.shown || pdf->texts_asked >= VIEW_TEXT_ASKED_MAX)
+		return 0;
+
+	/* Room for one more. */
+	if (pdf->texts_count == pdf->texts_room) {
+		room = pdf->texts_room == 0U ? 16U : pdf->texts_room * 2U;
+		grown = realloc(pdf->texts, room * sizeof(*grown));
+		if (grown == NULL)
+			return 0;
+		pdf->texts = grown;
+		pdf->texts_room = room;
+	}
+
+	/* The question, and its record in its place. */
+	error = wb_pdf_client_ask_text(pdf->client, page);
+	if (error != 0)
+		return 0;
+	at = view_text_place(pdf, page);
+	memmove(&pdf->texts[at + 1U], &pdf->texts[at], (pdf->texts_count - at) * sizeof(pdf->texts[0]));
+	record = &pdf->texts[at];
+	memset(record, 0, sizeof(*record));
+	record->state = VIEW_TEXT_ASKED;
+	record->page = page;
+	pdf->texts_count++;
+	pdf->texts_asked++;
+
+	/* Succeeded: it is asked. */
+	return 1;
+}
+
+/* Asks the text a selection needs: its ends' pages, its pages on the screen, and every page of a copy. */
+static void
+view_text_wanted(
+	struct page_pdf *pdf)
+{
+	uint32_t first;
+	uint32_t last;
+	uint32_t screen;
+	uint32_t end;
+	uint32_t page;
+	int asked;
+	int found;
+
+	/* Nothing is asked before a selection is begun. */
+	if (!pdf->selection.anchored || !pdf->opened || pdf->pages.shown == 0U)
+		return;
+	if (!pdf->selection.all) {
+		(void)view_text_ask(pdf, pdf->selection.anchor.page);
+		(void)view_text_ask(pdf, pdf->selection.focus.page);
+	}
+	found = view_selection_pages(pdf, &first, &last);
+	if (!found)
+		return;
+
+	/* The selected pages that show, to draw them. */
+	view_pages_on_screen(pdf, &screen, &end);
+	for (page = screen; page < end; page++) {
+		if (page >= first && page <= last)
+			(void)view_text_ask(pdf, page);
+	}
+
+	/* The copy's pages, in order, as the questions out allow. */
+	if (!pdf->selection.copying)
+		return;
+	while (pdf->selection.copy_next <= last) {
+		asked = view_text_ask(pdf, pdf->selection.copy_next);
+		if (!asked)
+			return;
+		pdf->selection.copy_next++;
+	}
+}
+
+/* Keeps the text an answer brings, for the record that waits for it, and asks what is wanted next. */
+static void
+view_text_answer(
+	struct page_pdf *pdf,
+	struct wb_pdf_answer *answer)
+{
+	struct view_text *record;
+	uint32_t first;
+	uint32_t last;
+	int found;
+
+	/* An answer nothing waits for is left. */
+	record = view_text_find(pdf, answer->page);
+	if (record == NULL || record->state != VIEW_TEXT_ASKED)
+		return;
+
+	/* A page whose text could not be read has none. */
+	record->characters = answer->characters;
+	record->count = answer->characters != NULL ? answer->count : 0U;
+	record->state = VIEW_TEXT_READ;
+	answer->characters = NULL;
+	pdf->texts_asked--;
+	pdf->texts_total += record->count;
+
+	/* A selected page is drawn; a copy whose whole pages are already too long stops. */
+	found = view_selection_pages(pdf, &first, &last);
+	if (found && answer->page >= first && answer->page <= last) {
+		view_selection_changed(pdf);
+		if (pdf->selection.copying && answer->page > first && answer->page < last) {
+			pdf->selection.copy_characters += record->count;
+			if (pdf->selection.copy_characters > VIEW_COPY_MAX)
+				view_copy_too_long(pdf);
+		}
+	}
+
+	/* Room is made, then the next pages are asked. */
+	view_text_let_go(pdf);
+	view_text_wanted(pdf);
+}
+
+/* Lets go of the text of pages off the screen and outside the selection once too much is kept. */
+static void
+view_text_let_go(
+	struct page_pdf *pdf)
+{
+	struct view_text *record;
+	uint32_t first;
+	uint32_t last;
+	uint32_t screen;
+	uint32_t end;
+	size_t at;
+	size_t kept;
+	int selected;
+	int wanted;
+
+	/* Nothing until there is too much. */
+	if (pdf->texts_total <= VIEW_TEXT_TOTAL_MAX)
+		return;
+	selected = view_selection_pages(pdf, &first, &last);
+	view_pages_on_screen(pdf, &screen, &end);
+
+	/* The others are kept in their order. */
+	kept = 0U;
+	for (at = 0U; at < pdf->texts_count; at++) {
+		record = &pdf->texts[at];
+		wanted = record->state != VIEW_TEXT_READ || (record->page >= screen && record->page < end) ||
+		    (selected && record->page >= first && record->page <= last);
+		if (!wanted && pdf->texts_total > VIEW_TEXT_TOTAL_MAX) {
+			pdf->texts_total -= record->count;
+			free(record->characters);
+			continue;
+		}
+		pdf->texts[kept] = *record;
+		kept++;
+	}
+	pdf->texts_count = kept;
+}
+
+/* Gives the first and last pages of the selection; returns 0 when nothing is selected. */
+static int
+view_selection_pages(
+	const struct page_pdf *pdf,
+	uint32_t *first,
+	uint32_t *last)
+{
+	uint32_t shown;
+	uint32_t from;
+	uint32_t to;
+
+	/* The pages the two ends were put on. */
+	shown = pdf->pages.shown;
+	if (!pdf->selection.set || shown == 0U)
+		return 0;
+	from = pdf->selection.anchor.page;
+	to = pdf->selection.focus.page;
+	if (pdf->selection.all) {
+		from = 0U;
+		to = shown - 1U;
+	}
+	if (from > to) {
+		from = pdf->selection.focus.page;
+		to = pdf->selection.anchor.page;
+	}
+
+	/* Succeeded: within the pages shown. */
+	*first = from < shown ? from : shown - 1U;
+	*last = to < shown ? to : shown - 1U;
+	return 1;
+}
+
+/* Gives the characters of a page in the selection, both ends in; returns 0 for none, or while its text is not read. */
+static int
+view_selected_range(
+	const struct page_pdf *pdf,
+	uint32_t page,
+	uint32_t *from,
+	uint32_t *to)
+{
+	const struct view_selection *selection;
+	const struct view_text *record;
+	const struct view_place_text *start;
+	const struct view_place_text *end;
+	const struct view_place_text *swapped;
+	uint32_t first;
+	uint32_t last;
+	uint32_t head;
+	uint32_t tail;
+	uint32_t other;
+	int found;
+
+	/* A page of the selection whose text is here. */
+	found = view_selection_pages(pdf, &first, &last);
+	if (!found || page < first || page > last)
+		return 0;
+	record = view_text_find(pdf, page);
+	if (record == NULL || record->state != VIEW_TEXT_READ || record->count == 0U)
+		return 0;
+	selection = &pdf->selection;
+	if (selection->all) {
+		*from = 0U;
+		*to = record->count - 1U;
+		return 1;
+	}
+
+	/* The two ends in the pages' order, then in the characters' order on one page. */
+	start = &selection->anchor;
+	end = &selection->focus;
+	if (start->page > end->page) {
+		swapped = start;
+		start = end;
+		end = swapped;
+	}
+	head = 0U;
+	tail = record->count - 1U;
+	if (page == start->page)
+		(void)wb_pdf_text_nearest(record->characters, record->count, start->x, start->y, &head);
+	if (page == end->page)
+		(void)wb_pdf_text_nearest(record->characters, record->count, end->x, end->y, &tail);
+	if (head > tail) {
+		other = head;
+		head = tail;
+		tail = other;
+	}
+
+	/* Each end out to its unit. */
+	wb_pdf_text_unit(record->characters, record->count, head, selection->unit, from, &other);
+	wb_pdf_text_unit(record->characters, record->count, tail, selection->unit, &other, to);
+
+	/* Succeeded: the range. */
+	return 1;
+}
+
+/* Has the list painted again, for the selection it draws changed. */
+static void
+view_selection_changed(
+	struct page_pdf *pdf)
+{
+	if (pdf->listed && pdf->stale == 0)
+		pdf->stale = 1;
+}
+
+/* Begins a selection anew: the copy of the one before stops, and its note goes. */
+static void
+view_selection_anew(
+	struct page_pdf *pdf)
+{
+	struct dom_document *document;
+
+	/* A copy still waiting is given up. */
+	pdf->selection.copying = 0;
+	if (!pdf->selection.too_long)
+		return;
+
+	/* The note that a copy was too long goes. */
+	pdf->selection.too_long = 0;
+	document = pdf->window->document;
+	if (document != NULL && document->pdf == pdf)
+		view_write(pdf, document);
+}
+
+/* Gives up a copy too long to make, and says so. */
+static void
+view_copy_too_long(
+	struct page_pdf *pdf)
+{
+	struct dom_document *document;
+
+	/* Stopped, and noted. */
+	pdf->selection.copying = 0;
+	pdf->selection.too_long = 1;
+	document = pdf->window->document;
+	if (document != NULL && document->pdf == pdf)
+		view_write(pdf, document);
+}
+
+/* Writes the selected characters of pages first to last, a newline between pages; 0, E2BIG or ENOMEM. */
+static int
+view_copy_write(
+	const struct page_pdf *pdf,
+	uint32_t first,
+	uint32_t last,
+	struct wb_buffer *out)
+{
+	const struct view_text *record;
+	uint32_t page;
+	uint32_t from;
+	uint32_t to;
+	int some;
+	int error;
+
+	/* Each page's part. */
+	for (page = first; page <= last; page++) {
+		some = view_selected_range(pdf, page, &from, &to);
+		if (!some)
+			continue;
+		if (out->length != 0U) {
+			error = wb_buffer_append_byte(out, '\n');
+			if (error != 0)
+				return error;
+		}
+		record = view_text_find(pdf, page);
+		error = wb_pdf_text_write(record->characters, from, to, out);
+		if (error != 0)
+			return error;
+		if (out->length > VIEW_COPY_MAX)
+			return E2BIG;
+	}
+
+	/* Succeeded: the text is written. */
+	return 0;
 }
 
 /* Takes a state: the first open makes the pages and asks their sizes. */
@@ -2574,6 +3252,10 @@ view_write(
 			view_note(document, VIEW_WRONG);
 		else
 			view_note(document, VIEW_LOCKED);
+		return;
+	}
+	if (pdf->selection.too_long) {
+		view_note(document, VIEW_COPY_TOO_LONG);
 		return;
 	}
 	if (pdf->opened && pdf->pages.shown < pdf->pages_total) {
@@ -2888,6 +3570,8 @@ view_paint(
 		(void)wb_pdf_tiles_each(&pdf->shown, &pdf->range, view_paint_tile, &painting);
 		error = painting.error;
 	}
+	if (error == 0)
+		error = view_paint_selection(pdf, list);
 	pdf->listed = error == 0;
 	pdf->stale = 0;
 	wb_stats_max(WB_STAT_PDF_WORK_MAX_US, (int64_t)((wb_os_thread_ns() - began) / 1000U));
@@ -2999,6 +3683,80 @@ view_paint_ground(
 	}
 
 	/* Succeeded: the paper is drawn. */
+	return 0;
+}
+
+/* Draws the selection over the pages the list draws: a rectangle for each run of a line. */
+static int
+view_paint_selection(
+	struct page_pdf *pdf,
+	struct paint_list *list)
+{
+	const struct view_text *record;
+	const struct wb_pdf_character *at;
+	struct wb_pdf_tile_page place;
+	double factor;
+	double left;
+	double top;
+	double right;
+	double bottom;
+	uint32_t first;
+	uint32_t end;
+	uint32_t page;
+	uint32_t from;
+	uint32_t to;
+	uint32_t index;
+	int some;
+	int breaks;
+	int error;
+
+	/* Nothing selected draws nothing. */
+	if (!pdf->selection.set)
+		return 0;
+	wb_pdf_pages_visible(&pdf->pages, pdf->range.top / pdf->shown.styled - 2.0, pdf->range.bottom / pdf->shown.styled + 2.0, &first, &end);
+	for (page = first; page < end; page++) {
+		some = view_selected_range(pdf, page, &from, &to);
+		if (!some)
+			continue;
+		record = view_text_find(pdf, page);
+		wb_pdf_tiles_page(&pdf->shown, page, &place);
+		factor = (double)place.scale / pdf->shown.rate;
+
+		/* The run from from, until a line's end or a character off its height. */
+		left = record->characters[from].left;
+		top = record->characters[from].top;
+		right = record->characters[from].right;
+		bottom = record->characters[from].bottom;
+		for (index = from + 1U; index <= to + 1U; index++) {
+			breaks = 1;
+			at = NULL;
+			if (index <= to) {
+				at = &record->characters[index];
+				breaks = record->characters[index - 1U].line_end || at->top >= bottom || at->bottom <= top;
+			}
+			if (!breaks) {
+				left = fmin(left, (double)at->left);
+				top = fmin(top, (double)at->top);
+				right = fmax(right, (double)at->right);
+				bottom = fmax(bottom, (double)at->bottom);
+				continue;
+			}
+
+			/* The run's rectangle, then the next one. */
+			error = view_paint_rect(pdf, list, (double)place.left + left * factor, (double)place.top + top * factor,
+			    (right - left) * factor, (bottom - top) * factor, VIEW_SELECTED);
+			if (error != 0)
+				return error;
+			if (at == NULL)
+				break;
+			left = at->left;
+			top = at->top;
+			right = at->right;
+			bottom = at->bottom;
+		}
+	}
+
+	/* Succeeded: the selection is drawn. */
 	return 0;
 }
 
