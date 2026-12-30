@@ -8,6 +8,7 @@
  * Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
  */
 
+#include "webaudio/effect.h"
 #include "webaudio/graph.h"
 #include "webaudio/node.h"
 #include "webaudio/param.h"
@@ -29,6 +30,13 @@
 
 /* The value a test tail gives. */
 #define TAIL_VALUE	7.0f
+
+/* The frames of the echo's delay of a quarter of a second, and of its longest delay. */
+#define ECHO_FRAMES	12000
+#define ECHO_LONGEST	1.0
+
+/* The frames of the pattern a buffer source plays. */
+#define PATTERN_FRAMES	1000
 
 /*
  * A node of the test that sounds on: it passes its input on, and for
@@ -56,6 +64,7 @@ static void check(int ok, const char *what);
 static int allocation_allowed(void);
 static void tail_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static void pass_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
+static void emit_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static struct webaudio_graph *graph_new(uint32_t channels);
 static struct webaudio_node *node_new(struct webaudio_graph *graph, const struct webaudio_kind *kind);
 static struct webaudio_node *pulse_new(struct webaudio_graph *graph, float value, uint32_t quanta);
@@ -66,6 +75,16 @@ static int all_are(const float *samples, float value);
 static void check_linger(void);
 static void check_linger_loop(void);
 static void check_late_source(void);
+static struct webaudio_node *buffer_new(struct webaudio_graph *graph, uint32_t channels, uint32_t length, float first, float second, int ramp);
+static struct webaudio_node *delay_new(struct webaudio_graph *graph, double longest, float seconds);
+static float pattern_at(int64_t frame);
+static void check_echo(void);
+static void check_in_and_out(void);
+static void check_delay_frames(void);
+static void check_delay_limits(void);
+static void check_delay_change(void);
+static void check_delay_channels(void);
+static void check_delay_memory(void);
 
 /* A node that sounds on after its input; through it a cycle may not go. */
 static const struct webaudio_kind tail_kind = {
@@ -80,6 +99,11 @@ static const struct webaudio_kind echo_kind = {
 /* A node that passes its input on and breaks a cycle. */
 static const struct webaudio_kind pass_kind = {
 	"test-pass", 1, 1, sizeof(struct webaudio_node), 1, NULL, NULL, pass_process, NULL, 0
+};
+
+/* A source of channels carrying 1, 2 ... (as many as channel_count). */
+static const struct webaudio_kind emit_kind = {
+	"test-emit", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process, NULL, 0
 };
 
 /*
@@ -101,6 +125,13 @@ main(
 	check_linger();
 	check_linger_loop();
 	check_late_source();
+	check_echo();
+	check_in_and_out();
+	check_delay_frames();
+	check_delay_limits();
+	check_delay_change();
+	check_delay_channels();
+	check_delay_memory();
 
 	/* Reports the outcome. */
 	if (failures != 0) {
@@ -246,6 +277,30 @@ pass_process(
 		return;
 	webaudio_bus_silence(out);
 	webaudio_bus_add(out, in, WEBAUDIO_DISCRETE);
+}
+
+/* Puts 1 on the first channel, 2 on the second, and so on. */
+static void
+emit_process(
+	struct webaudio_node *node,
+	const struct webaudio_quantum *quantum)
+{
+	struct webaudio_bus *out;
+	uint32_t channel;
+	uint32_t frame;
+	int error;
+
+	(void)quantum;
+
+	out = &node->outputs[0].bus;
+	error = webaudio_bus_set(out, node->channel_count);
+	if (error != 0)
+		return;
+	for (channel = 0; channel < out->channels; channel++) {
+		for (frame = 0; frame < WEBAUDIO_QUANTUM; frame++)
+			out->samples[channel * WEBAUDIO_QUANTUM + frame] = (float)(channel + 1);
+	}
+	out->silent = 0;
 }
 
 /* Makes a graph, ending the test where that fails. */
@@ -493,5 +548,499 @@ check_late_source(
 	check(all_are(out[0], 0.5f), "late: what they gave arrived");
 	webaudio_node_release(pass);
 	render(graph, out);
+	webaudio_graph_destroy(graph);
+}
+
+/*
+ * A running buffer source of that many frames: of one value for each channel
+ * (first and second), or, for a ramp, frame i carrying i + 1.
+ */
+static struct webaudio_node *
+buffer_new(
+	struct webaudio_graph *graph,
+	uint32_t channels,
+	uint32_t length,
+	float first,
+	float second,
+	int ramp)
+{
+	struct webaudio_buffer *buffer;
+	struct webaudio_node *node;
+	uint32_t frame;
+	int error;
+
+	error = webaudio_buffer_create(RATE, channels, length, &buffer);
+	if (error != 0) {
+		printf("FAIL buffer create %d\n", error);
+		exit(1);
+	}
+	for (frame = 0; frame < length; frame++) {
+		buffer->samples[0][frame] = first;
+		if (ramp)
+			buffer->samples[0][frame] = (float)(frame + 1U);
+		if (channels > 1)
+			buffer->samples[1][frame] = second;
+	}
+
+	node = node_new(graph, &webaudio_kind_buffer_source);
+	webaudio_source_set_buffer(node, buffer);
+	webaudio_buffer_release(buffer);
+	error = webaudio_source_start(node, 0.0);
+	if (error != 0) {
+		printf("FAIL buffer start %d\n", error);
+		exit(1);
+	}
+	return node;
+}
+
+/* A delay made for a longest delay, of so many seconds. */
+static struct webaudio_node *
+delay_new(
+	struct webaudio_graph *graph,
+	double longest,
+	float seconds)
+{
+	struct webaudio_node *node;
+	int error;
+
+	error = webaudio_node_make(graph, &webaudio_kind_delay, 0, 0, &longest, &node);
+	if (error != 0) {
+		printf("FAIL delay create %d\n", error);
+		exit(1);
+	}
+	set_value(node, seconds);
+	return node;
+}
+
+/* The pattern of the comparison: a value that is different from frame to frame, silence after. */
+static float
+pattern_at(
+	int64_t frame)
+{
+	if (frame < 0 || frame >= PATTERN_FRAMES)
+		return 0.0f;
+	return (float)((int)((frame * 7919) % 201) - 100) / 128.0f;
+}
+
+/*
+ * An impulse into a delay of a quarter of a second fed back through a gain of
+ * one half, everything let go at once: an echo every 12000 frames, each half
+ * the one before, until it is under -120 dB and the loop is gone.
+ */
+static void
+check_echo(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *delay;
+	struct webaudio_node *gain;
+	float out[2][WEBAUDIO_QUANTUM];
+	double wanted;
+	int64_t frame;
+	uint32_t index;
+	uint32_t count;
+	int bad;
+	int echoes;
+	int faint;
+
+	graph = graph_new(2);
+	source = buffer_new(graph, 1, 1, 1.0f, 0.0f, 0);
+	delay = delay_new(graph, ECHO_LONGEST, 0.25f);
+	gain = node_new(graph, &webaudio_kind_gain);
+	set_value(gain, 0.5f);
+	connect(source, delay);
+	connect(delay, gain);
+	connect(gain, delay);
+	connect(delay, webaudio_graph_destination(graph));
+	webaudio_node_release(source);
+	webaudio_node_release(delay);
+	webaudio_node_release(gain);
+
+	/* Renders until only the destination is left, checking every sample against the echoes. */
+	frame = 0;
+	bad = 0;
+	echoes = 0;
+	faint = 0;
+	count = 4;
+	while (count > 1 && frame < 800000) {
+		render(graph, out);
+		for (index = 0; index < WEBAUDIO_QUANTUM; index++, frame++) {
+			wanted = 0.0;
+			if (frame > 0 && frame % ECHO_FRAMES == 0)
+				wanted = pow(0.5, (double)(frame / ECHO_FRAMES - 1));
+			if ((double)out[0][index] != wanted || (double)out[1][index] != wanted)
+				bad++;
+			if (wanted >= 1.0e-6 && out[0][index] != 0.0f)
+				echoes++;
+			if (wanted > 0.0 && wanted < 1.0e-6 && out[0][index] != 0.0f)
+				faint++;
+		}
+		count = webaudio_graph_count(graph);
+	}
+	check(bad == 0, "2: an echo of 1, 0.5, 0.25 ... every 12000 frames, nothing between");
+	check(echoes == 20, "2: every echo above -120 dB was heard after its owners were gone");
+	check(faint >= 1, "7: an echo under -120 dB is given unchanged while the ring still holds louder ones");
+	check(count == 1, "2, 7: and then the loop is gone");
+	check(frame >= 21 * ECHO_FRAMES && frame < 26 * ECHO_FRAMES, "7: one longest delay after the last audible echo");
+	webaudio_graph_destroy(graph);
+}
+
+/*
+ * The same delay out of a cycle and on a cycle whose feedback is 0 gives the
+ * same samples, bit for bit; out of a cycle, a delay of whole frames gives the
+ * input that many frames later.
+ */
+static void
+check_in_and_out(
+	void)
+{
+	static const float times[2] = { 0.01f, 0.0078125f };
+	struct webaudio_graph *plain;
+	struct webaudio_graph *looped;
+	struct webaudio_node *source;
+	struct webaudio_node *other;
+	struct webaudio_node *delay;
+	struct webaudio_node *cycled;
+	struct webaudio_node *gain;
+	struct webaudio_buffer *buffer;
+	float out[2][WEBAUDIO_QUANTUM];
+	float back[2][WEBAUDIO_QUANTUM];
+	int64_t frame;
+	uint32_t index;
+	int quantum;
+	int round;
+	int different;
+	int wrong;
+	int heard;
+	int same;
+	int error;
+
+	for (round = 0; round < 2; round++) {
+		plain = graph_new(2);
+		looped = graph_new(2);
+		source = buffer_new(plain, 1, PATTERN_FRAMES, 0.0f, 0.0f, 0);
+		other = buffer_new(looped, 1, PATTERN_FRAMES, 0.0f, 0.0f, 0);
+		error = webaudio_buffer_create(RATE, 1, PATTERN_FRAMES, &buffer);
+		if (error != 0) {
+			printf("FAIL buffer create %d\n", error);
+			exit(1);
+		}
+		for (frame = 0; frame < PATTERN_FRAMES; frame++)
+			buffer->samples[0][frame] = pattern_at(frame);
+		webaudio_source_set_buffer(source, buffer);
+		webaudio_source_set_buffer(other, buffer);
+		webaudio_buffer_release(buffer);
+		delay = delay_new(plain, 0.01, times[round]);
+		cycled = delay_new(looped, 0.01, times[round]);
+		gain = node_new(looped, &webaudio_kind_gain);
+		set_value(gain, 0.0f);
+		connect(source, delay);
+		connect(delay, webaudio_graph_destination(plain));
+		connect(other, cycled);
+		connect(cycled, gain);
+		connect(gain, cycled);
+		connect(cycled, webaudio_graph_destination(looped));
+		webaudio_node_release(source);
+		webaudio_node_release(other);
+
+		different = 0;
+		wrong = 0;
+		heard = 0;
+		frame = 0;
+		for (quantum = 0; quantum < 20; quantum++) {
+			render(plain, out);
+			render(looped, back);
+			same = memcmp(out, back, sizeof(out));
+			if (same != 0)
+				different++;
+			for (index = 0; index < WEBAUDIO_QUANTUM; index++, frame++) {
+				if (out[0][index] != 0.0f)
+					heard++;
+				if (round == 1 && out[0][index] != pattern_at(frame - 375))
+					wrong++;
+			}
+		}
+		check(different == 0 && heard > 900, "2 (#2): in a cycle of no feedback and out of one, bit for bit the same");
+		if (round == 1)
+			check(wrong == 0, "2 (#2): and exactly the input 375 frames later, no quantum more or less");
+		webaudio_graph_destroy(plain);
+		webaudio_graph_destroy(looped);
+	}
+}
+
+/* A delay between two frames reads the line between them; a delay of 0 is the input itself. */
+static void
+check_delay_frames(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *delay;
+	float out[2][WEBAUDIO_QUANTUM];
+	int wrong;
+	uint32_t index;
+	float wanted;
+
+	/* 2^-10 seconds is 46.875 frames. */
+	graph = graph_new(2);
+	source = buffer_new(graph, 1, 1, 1.0f, 0.0f, 0);
+	delay = delay_new(graph, 1.0, 0.0009765625f);
+	connect(source, delay);
+	connect(delay, webaudio_graph_destination(graph));
+	render(graph, out);
+	wrong = 0;
+	for (index = 0; index < WEBAUDIO_QUANTUM; index++) {
+		wanted = 0.0f;
+		if (index == 46)
+			wanted = 0.125f;
+		if (index == 47)
+			wanted = 0.875f;
+		if (out[0][index] != wanted)
+			wrong++;
+	}
+	check(wrong == 0, "3: a delay between frames is a straight line between them");
+	webaudio_graph_destroy(graph);
+
+	graph = graph_new(2);
+	source = buffer_new(graph, 1, 1, 1.0f, 0.0f, 0);
+	delay = delay_new(graph, 1.0, 0.0f);
+	connect(source, delay);
+	connect(delay, webaudio_graph_destination(graph));
+	render(graph, out);
+	check(out[0][0] == 1.0f && out[0][1] == 0.0f, "3: a delay of 0 is the input");
+	webaudio_graph_destroy(graph);
+
+	/* On a cycle, a delay of 0 is one quantum. */
+	graph = graph_new(2);
+	source = buffer_new(graph, 1, 1, 1.0f, 0.0f, 0);
+	delay = delay_new(graph, 1.0, 0.0f);
+	connect(source, delay);
+	connect(delay, delay);
+	connect(delay, webaudio_graph_destination(graph));
+	render(graph, out);
+	check(all_are(out[0], 0.0f), "4: on a cycle nothing comes within the quantum");
+	render(graph, out);
+	check(out[0][0] == 1.0f && out[0][1] == 0.0f, "4: it comes 128 frames later");
+	webaudio_graph_destroy(graph);
+}
+
+/* A delay is held to the longest it was made for, which is checked. */
+static void
+check_delay_limits(
+	void)
+{
+	static const double refused[4] = { 0.0, -1.0, 180.0, NAN };
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *delay;
+	float out[2][WEBAUDIO_QUANTUM];
+	uint32_t index;
+	int64_t frame;
+	int64_t first;
+	int error;
+	int ok;
+
+	/* Asked for 1 second of a longest 0.01, it gives 480 frames. */
+	graph = graph_new(2);
+	source = buffer_new(graph, 1, 1, 1.0f, 0.0f, 0);
+	delay = delay_new(graph, 0.01, 1.0f);
+	connect(source, delay);
+	connect(delay, webaudio_graph_destination(graph));
+	webaudio_node_release(source);
+	first = -1;
+	frame = 0;
+	while (frame < 1024) {
+		render(graph, out);
+		for (index = 0; index < WEBAUDIO_QUANTUM; index++, frame++) {
+			if (first < 0 && out[0][index] != 0.0f)
+				first = frame;
+		}
+	}
+	check(first == 480, "5: the delay is held to the longest");
+	webaudio_graph_destroy(graph);
+
+	/* The longest is above 0 and below 180 seconds. */
+	graph = graph_new(2);
+	ok = 1;
+	for (index = 0; index < 4; index++) {
+		error = webaudio_node_make(graph, &webaudio_kind_delay, 0, 0, &refused[index], &delay);
+		if (error != ERANGE || delay != NULL)
+			ok = 0;
+	}
+	check(ok && webaudio_graph_count(graph) == 1, "5: a longest out of range is ERANGE");
+
+	/* Made with no setting, the longest is a second. */
+	source = buffer_new(graph, 1, 1, 1.0f, 0.0f, 0);
+	delay = node_new(graph, &webaudio_kind_delay);
+	set_value(delay, 1.0f);
+	connect(source, delay);
+	connect(delay, webaudio_graph_destination(graph));
+	first = -1;
+	frame = 0;
+	while (frame < 48128) {
+		render(graph, out);
+		for (index = 0; index < WEBAUDIO_QUANTUM; index++, frame++) {
+			if (first < 0 && out[0][index] != 0.0f)
+				first = frame;
+		}
+	}
+	check(first == 48000, "5: the default longest is a second");
+	webaudio_graph_destroy(graph);
+}
+
+/* delayTime changes within a quantum, frame by frame. */
+static void
+check_delay_change(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *delay;
+	float out[2][WEBAUDIO_QUANTUM];
+	uint32_t index;
+	int64_t frame;
+	int64_t behind;
+	float wanted;
+	int wrong;
+	int error;
+
+	/* A ramp of frame + 1: 375 frames behind until frame 1088, 750 after. */
+	graph = graph_new(2);
+	source = buffer_new(graph, 1, 4000, 0.0f, 0.0f, 1);
+	delay = delay_new(graph, 0.02, 0.0078125f);
+	error = webaudio_param_set(webaudio_node_param(delay, 0), 0.015625f, 1088.0 / RATE);
+	check(error == 0, "3: a change of delayTime scheduled");
+	connect(source, delay);
+	connect(delay, webaudio_graph_destination(graph));
+	wrong = 0;
+	frame = 0;
+	while (frame < 2048) {
+		render(graph, out);
+		for (index = 0; index < WEBAUDIO_QUANTUM; index++, frame++) {
+			behind = 375;
+			if (frame >= 1088)
+				behind = 750;
+			wanted = 0.0f;
+			if (frame >= behind)
+				wanted = (float)(frame - behind + 1);
+			if (out[0][index] != wanted)
+				wrong++;
+		}
+	}
+	check(wrong == 0, "3: delayTime is read for each frame");
+	webaudio_graph_destroy(graph);
+}
+
+/* The delay's channels follow the input, keep what is in it, and keep its own while the input is silent. */
+static void
+check_delay_channels(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *delay;
+	float out[2][WEBAUDIO_QUANTUM];
+	int quantum;
+	int error;
+
+	/* Stereo 1 and 2, then mono 1: the stereo in the ring becomes their mean. */
+	graph = graph_new(2);
+	source = node_new(graph, &emit_kind);
+	error = webaudio_node_set_channels(source, 2, WEBAUDIO_COUNT_EXPLICIT, WEBAUDIO_DISCRETE);
+	check(error == 0, "6: a stereo source");
+	delay = delay_new(graph, 1.0, 0.0078125f);
+	connect(source, delay);
+	connect(delay, webaudio_graph_destination(graph));
+	render(graph, out);
+	(void)webaudio_node_set_channels(source, 1, WEBAUDIO_COUNT_EXPLICIT, WEBAUDIO_DISCRETE);
+	render(graph, out);
+	render(graph, out);
+	render(graph, out);
+	check(out[0][0] == 1.5f && out[1][0] == 1.5f, "6: a change to mono mixes what is in the ring");
+	webaudio_graph_destroy(graph);
+
+	/* Mono 1, then stereo: what is in the ring goes to both. */
+	graph = graph_new(2);
+	source = node_new(graph, &emit_kind);
+	(void)webaudio_node_set_channels(source, 1, WEBAUDIO_COUNT_EXPLICIT, WEBAUDIO_DISCRETE);
+	delay = delay_new(graph, 1.0, 0.0078125f);
+	connect(source, delay);
+	connect(delay, webaudio_graph_destination(graph));
+	render(graph, out);
+	(void)webaudio_node_set_channels(source, 2, WEBAUDIO_COUNT_EXPLICIT, WEBAUDIO_DISCRETE);
+	render(graph, out);
+	render(graph, out);
+	render(graph, out);
+	check(out[0][0] == 1.0f && out[1][0] == 1.0f, "6: a change to stereo copies the mono in the ring to both");
+	webaudio_graph_destroy(graph);
+
+	/* A stereo sound that ended keeps its two sides to the end of the tail. */
+	graph = graph_new(2);
+	source = buffer_new(graph, 2, WEBAUDIO_QUANTUM, 0.5f, -0.25f, 0);
+	delay = delay_new(graph, 0.02, 0.0078125f);
+	connect(source, delay);
+	connect(delay, webaudio_graph_destination(graph));
+	webaudio_node_release(source);
+	for (quantum = 0; quantum < 4; quantum++)
+		render(graph, out);
+	check(out[0][0] == 0.5f && out[1][0] == -0.25f, "6: the tail of a stereo sound stays stereo after its source");
+
+	/* After the tail the ring takes the silent input's one channel. */
+	for (quantum = 0; quantum < 20; quantum++)
+		render(graph, out);
+	check(all_are(out[0], 0.0f) && all_are(out[1], 0.0f), "6: and then silence");
+	webaudio_graph_destroy(graph);
+}
+
+/* A delay that cannot be made is ENOMEM; a ring that cannot grow is silence for a quantum. */
+static void
+check_delay_memory(
+	void)
+{
+	static const double longest = 0.02;
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *delay;
+	struct webaudio_node *made;
+	float out[2][WEBAUDIO_QUANTUM];
+	int error;
+	int at;
+	int refused;
+	int created;
+
+	graph = graph_new(2);
+	refused = 0;
+	created = 0;
+	for (at = 0; at < 32; at++) {
+		allocations_left = at;
+		error = webaudio_node_make(graph, &webaudio_kind_delay, 0, 0, &longest, &made);
+		allocations_left = -1;
+		if (error == ENOMEM) {
+			refused++;
+		} else if (error == 0) {
+			created++;
+			webaudio_node_release(made);
+		}
+	}
+	check(refused > 0 && created > 0 && refused + created == 32, "11: a delay is made whole or ENOMEM");
+	check(webaudio_graph_count(graph) == 1, "11: and leaves nothing");
+
+	/* Stereo, then mono, then stereo again with no memory for the ring. */
+	source = node_new(graph, &emit_kind);
+	(void)webaudio_node_set_channels(source, 2, WEBAUDIO_COUNT_EXPLICIT, WEBAUDIO_DISCRETE);
+	delay = delay_new(graph, longest, 0.0f);
+	connect(source, delay);
+	connect(delay, webaudio_graph_destination(graph));
+	render(graph, out);
+	(void)webaudio_node_set_channels(source, 1, WEBAUDIO_COUNT_EXPLICIT, WEBAUDIO_DISCRETE);
+	render(graph, out);
+	(void)webaudio_node_set_channels(source, 2, WEBAUDIO_COUNT_EXPLICIT, WEBAUDIO_DISCRETE);
+	allocations_left = 0;
+	render(graph, out);
+	allocations_left = -1;
+	check(all_are(out[0], 0.0f) && all_are(out[1], 0.0f), "11: a ring that cannot grow is silence");
+	render(graph, out);
+	check(all_are(out[0], 1.0f) && all_are(out[1], 2.0f), "11: and sounds once it can");
 	webaudio_graph_destroy(graph);
 }
