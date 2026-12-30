@@ -285,6 +285,9 @@ struct pv_document {
  *
  * The same panel asks a page's number to go to (bar_page; bar_wrong: what
  * was typed is no number).
+ *
+ * ask_print says the question whether to print is shown over the window,
+ * with its title and words; want_print_now that it was answered Print.
  */
 struct pv_app {
 	struct pv_document document;
@@ -379,6 +382,10 @@ struct pv_app {
 	int want_bar_focus;
 	int bar_page;
 	int bar_wrong;
+	int ask_print;
+	int want_print_now;
+	char ask_title[256];
+	char ask_body[256];
 
 	/*
 	 * Drag and drop out of the window (ws189-p003): a press in the

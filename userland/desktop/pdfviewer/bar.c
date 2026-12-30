@@ -22,7 +22,8 @@
  *
  * The same panel asks a page's number (Go to Page, Ctrl+G): the field
  * starts with the page shown, all of it selected, "of N" at its right, and
- * Enter shows the page.
+ * Enter shows the page.  The question before a print (libkeiland's dialog)
+ * is drawn here too, over the whole window, and takes every input of it.
  */
 
 #include "window.h"
@@ -35,14 +36,20 @@
 /* The fallback font for characters the viewer's font lacks. */
 #define BAR_FALLBACK_FONT	KEILAND_DATADIR "/fonts/keiland-fallback.ttf"
 
-/* The field's id among the panel's widgets. */
+/* The field's id among the panel's widgets, and the question's. */
 #define BAR_FIELD		1U
+#define BAR_DIALOG		2U
+
+/* The buttons of the question before a print: the main one first, the one that cancels last. */
+static const char *const bar_print_labels[] = { "Print", "Cancel" };
 
 /* The evdev codes of Enter and the keypad's. */
 #define BAR_KEY_ENTER		28U
 #define BAR_KEY_KP_ENTER	96U
 
+static int bar_question_input(struct pv_bar *bar, struct pv_app *app, const struct kl_window_event *event);
 static int bar_inside(const struct pv_app *app, double x, double y);
+static unsigned bar_panel(struct pv_bar *bar, struct pv_app *app, const struct kl_style *style);
 static void bar_status(struct pv_app *app, char *out, size_t size);
 static void bar_go(struct pv_app *app, const char *text);
 static int bar_canvas(struct pv_bar *bar, uint32_t *pixels, size_t stride, int width, int height);
@@ -143,6 +150,13 @@ pv_bar_input(
 {
 	int inside;
 	int shift;
+	int taken;
+
+	/* A question over the window takes its inputs before the panel. */
+	if (app->ask_print && bar->ui != NULL) {
+		taken = bar_question_input(bar, app, event);
+		return taken;
+	}
 
 	/* Only while it is open. */
 	if (!app->bar_open || bar->ui == NULL)
@@ -258,21 +272,18 @@ pv_bar_draw(
 	int height,
 	uint64_t now_us)
 {
-	struct pv_bar_place place;
 	struct kl_style style;
 	struct kl_event event;
 	struct kl_rect rect;
 	const struct kl_theme *theme;
-	const char *placeholder;
-	char status[96];
 	unsigned reported;
-	int baseline;
+	int answer;
 	int again;
 	int taken;
 	int error;
 
 	/* Closed: the field has no keyboard and asks for no text input. */
-	if (!app->bar_open || bar->ui == NULL || !bar->text_ready) {
+	if ((!app->bar_open && !app->ask_print) || bar->ui == NULL || !bar->text_ready) {
 		if (bar->ui != NULL && bar->focused) {
 			kl_ui_clear_focus(bar->ui);
 			bar->focused = 0;
@@ -296,31 +307,23 @@ pv_bar_draw(
 	style.theme = theme;
 	style.glass = 0;
 
-	/* The panel. */
-	pv_find_bar_place(app, &place);
-	kl_canvas_round(&bar->canvas, (float)place.x, (float)place.y, (float)place.width, (float)place.height, theme->card_radius, theme->panel);
-	kl_canvas_round_border(&bar->canvas, (float)place.x, (float)place.y, (float)place.width, (float)place.height, theme->card_radius, 1.0f,
-			       theme->panel_edge);
-
-	/* The field. */
+	/* A frame of the widgets: the panel while it is open, then the question over it. */
 	kl_ui_begin(bar->ui, now_us);
-	rect.x = place.field_x;
-	rect.y = place.field_y;
-	rect.width = place.field_width;
-	rect.height = place.field_height;
-	placeholder = "Find";
-	if (app->bar_page)
-		placeholder = "Page";
-	reported = kl_field(bar->ui, &style, BAR_FIELD, &rect, &bar->field, placeholder);
-	again = kl_ui_end(bar->ui, now_us);
+	reported = 0U;
+	if (app->bar_open)
+		reported = bar_panel(bar, app, &style);
 
-	/* The place's number at its right, or the pages there are for a page's number. */
-	bar_status(app, status, sizeof(status));
-	if (status[0] != '\0') {
-		baseline = kl_text_center(theme->text_small, place.y, place.height);
-		(void)kl_text_draw_fit(&bar->text, &bar->canvas, place.status_x, baseline, status, theme->text_small, 0, PV_BAR_STATUS,
-				       theme->text_secondary);
+	/* The question before a print, over the whole window. */
+	answer = -1;
+	if (app->ask_print) {
+		rect.x = 0;
+		rect.y = 0;
+		rect.width = width;
+		rect.height = height;
+		answer = kl_dialog(bar->ui, &style, BAR_DIALOG, &rect, app->ask_title, app->ask_body, bar_print_labels, 2);
+		bar->focused = 0;
 	}
+	again = kl_ui_end(bar->ui, now_us);
 
 	/* What no part took is nothing. */
 	for (;;) {
@@ -355,6 +358,15 @@ pv_bar_draw(
 	if ((reported & KL_FIELD_CANCELLED) != 0U)
 		pv_find_bar_close(app);
 
+	/* The question answered: printed, or nothing sent. */
+	if (answer >= 0) {
+		if (answer == 0)
+			app->want_print_now = 1;
+		app->ask_print = 0;
+		kl_ui_clear_focus(bar->ui);
+		app->dirty = 1;
+	}
+
 	/* The text input while the field has the keyboard, at its caret. */
 	kl_ui_window_text(bar->ui, window);
 
@@ -379,6 +391,83 @@ bar_inside(
 		return 0;
 
 	/* On it. */
+	return 1;
+}
+
+/* Draws the panel with its field and what stands at its right, within a frame of the widgets; reports what the field did. */
+static unsigned
+bar_panel(
+	struct pv_bar *bar,
+	struct pv_app *app,
+	const struct kl_style *style)
+{
+	struct pv_bar_place place;
+	struct kl_rect rect;
+	const struct kl_theme *theme;
+	const char *placeholder;
+	char status[96];
+	unsigned reported;
+	int baseline;
+
+	/* The panel. */
+	theme = style->theme;
+	pv_find_bar_place(app, &place);
+	kl_canvas_round(&bar->canvas, (float)place.x, (float)place.y, (float)place.width, (float)place.height, theme->card_radius, theme->panel);
+	kl_canvas_round_border(&bar->canvas, (float)place.x, (float)place.y, (float)place.width, (float)place.height, theme->card_radius, 1.0f,
+			       theme->panel_edge);
+
+	/* The field. */
+	rect.x = place.field_x;
+	rect.y = place.field_y;
+	rect.width = place.field_width;
+	rect.height = place.field_height;
+	placeholder = "Find";
+	if (app->bar_page)
+		placeholder = "Page";
+	reported = kl_field(bar->ui, style, BAR_FIELD, &rect, &bar->field, placeholder);
+
+	/* The place's number at its right, or the pages there are for a page's number. */
+	bar_status(app, status, sizeof(status));
+	if (status[0] != '\0') {
+		baseline = kl_text_center(theme->text_small, place.y, place.height);
+		(void)kl_text_draw_fit(&bar->text, &bar->canvas, place.status_x, baseline, status, theme->text_small, 0, PV_BAR_STATUS,
+				       theme->text_secondary);
+	}
+
+	/* What the field did. */
+	return reported;
+}
+
+/* Gives the question the keys, the text, the pointer and the fingers, which are its own while it shows; 1 when it was one. */
+static int
+bar_question_input(
+	struct pv_bar *bar,
+	struct pv_app *app,
+	const struct kl_window_event *event)
+{
+	/* What is not input goes on to the window. */
+	switch (event->kind) {
+	case KL_WINDOW_KEY:
+	case KL_WINDOW_TEXT_COMMIT:
+	case KL_WINDOW_TEXT_PREEDIT:
+	case KL_WINDOW_TEXT_DELETE:
+	case KL_WINDOW_MOTION:
+	case KL_WINDOW_LEAVE:
+	case KL_WINDOW_BUTTON:
+	case KL_WINDOW_AXIS:
+	case KL_WINDOW_AXIS_STOP:
+	case KL_WINDOW_TOUCH_DOWN:
+	case KL_WINDOW_TOUCH_MOTION:
+	case KL_WINDOW_TOUCH_UP:
+	case KL_WINDOW_TOUCH_CANCEL:
+		break;
+	default:
+		return 0;
+	}
+
+	/* The widgets', drawn again. */
+	(void)kl_ui_window_input(bar->ui, event);
+	app->dirty = 1;
 	return 1;
 }
 

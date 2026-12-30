@@ -223,9 +223,10 @@ pv_app_close_document(
 	app->thumbnail_scroll = 0.0;
 	app->dirty = 1;
 
-	/* Nothing selected or found (the pages' words went with them), and no page asked for. */
+	/* Nothing selected or found (the pages' words went with them), no page asked for and no print asked. */
 	pv_find_clear(app);
 	pv_page_bar_close(app);
+	app->ask_print = 0;
 
 	/* The pages take the whole window again: the sidebar needs a document. */
 	app->width = app->window_width;
