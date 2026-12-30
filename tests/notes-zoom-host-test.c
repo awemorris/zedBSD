@@ -263,7 +263,6 @@ test_wheel_zoom(void)
 	/* (h) A wheel up: one step in about the pointer, stretched until the wheel rests. */
 	start(&touch);
 	notes_touch_view(&touch, &x, &y, &scale);
-	page_x = (250.0 - x) / scale;
 	page_y = (200.0 - y) / scale;
 	now = notes_touch_clock();
 	axis_event(&event, KL_WINDOW_AXIS, KL_AXIS_SOURCE_WHEEL, 250.0, 200.0, 0.0, -15.0, now);
@@ -271,12 +270,14 @@ test_wheel_zoom(void)
 	CHECK(used == 1, "zoom used %d", used);
 	CHECK(near(touch.zoom, 1.25, 0.001), "zoom %.4f", (double)touch.zoom);
 	CHECK(touch.zooming == 1, "zooming %d", touch.zooming);
+	notes_touch_view(&touch, &x, &y, &scale);
+	CHECK(near(y + page_y * scale, 200.0, 1.0), "wheel pointer y %.2f", y + page_y * scale);
 	due = notes_touch_tick(&touch, now + 50000U);
 	CHECK(touch.zooming == 1 && due == 70, "during zooming %d due %d", touch.zooming, due);
 	due = notes_touch_tick(&touch, now + 121000U);
 	CHECK(touch.zooming == 0 && due == -1, "after zooming %d due %d", touch.zooming, due);
 
-	/* A page that fits an axis is centred on it; down it scrolls, and there the pointer's point stays. */
+	/* A touch pad on a page that scrolls on both axes: the pointer's point stays on both. */
 	(void)zoom(&touch, NOTES_ZOOM_IN);
 	(void)zoom(&touch, NOTES_ZOOM_IN);
 	(void)zoom(&touch, NOTES_ZOOM_IN);
