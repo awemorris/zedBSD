@@ -113,7 +113,7 @@ static const enum mb_role round_roles[] = {
 
 static void round_run(struct ol_worker *worker, struct mail_account *account, struct ol_outcome *outcome, int *failure, int *wake);
 static void round_line(struct mail_account *account, struct mail_line *line);
-static void round_touched(void *context, const char *stream);
+static void mail_account_touched(void *context, const char *stream);
 static int round_folders_due(struct ol_worker *worker, const struct mail_account *account, int64_t now_ms);
 static int round_order_make(struct ol_worker *worker, struct mail_account *account, const struct mb_folder *folders, size_t count, int64_t now_ms, struct round_order *order);
 static void round_order_add(struct round_order *order, size_t at);
@@ -170,7 +170,7 @@ mail_begin(
 
 	/* What its changes work with. */
 	held->change.remote = remote;
-	held->change.touched = round_touched;
+	held->change.touched = mail_account_touched;
 	held->change.context = held;
 
 	(void)pthread_mutex_lock(&round_lock);
@@ -335,7 +335,7 @@ round_line(
  * covers the case that it does not.
  */
 static void
-round_touched(
+mail_account_touched(
 	void *context,
 	const char *stream)
 {
