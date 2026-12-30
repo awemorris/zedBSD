@@ -342,7 +342,7 @@ msg	Not set up: set a PIN on the Security Keys page.
 msg	No key registered: add one on the Security Keys page.
 msg	The password or a security key must stay on.
 # Remote Desktop, Storage, the look's pages and the network displays.
-msg	Dawn
+msg	Tokyo Morning
 # The security keys' page and popups (page-users-keys.c): the refusals' lines, the waits and the ways to sign in.
 msg	The password is wrong.
 msg	The key's PIN is wrong.
