@@ -73,6 +73,8 @@ ctx	month	Oct	oct
 ctx	month	Nov	nov
 # userland/desktop/locale/browser.keys:47
 ctx	month	Dec	dic
+# userland/desktop/locale/browser.keys:50
+msg	Find in page	Buscar en la página
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	Elegir carpeta
 # userland/desktop/browser/shell/files.c:76

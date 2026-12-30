@@ -806,6 +806,21 @@ struct browser_drag {
 	int hot_y;
 };
 
+/* Compares the characters as they were typed (browser_view_find): without it, letters of either case, of either width, hiragana and katakana, and letters with and without accents are the same. */
+#define BROWSER_FIND_MATCH_CASE		0x01U
+
+/*
+ * What a search in the page has found: how many places, which of them is the
+ * one marked (from 1; 0: none), whether the whole page was looked at, and
+ * whether there are more places, or more text, than a search takes.
+ */
+struct browser_find {
+	unsigned count;
+	unsigned current;
+	int done;
+	int capped;
+};
+
 /*
  * The program's callbacks (any may be NULL) and the pointer they get back.
  *
@@ -929,6 +944,16 @@ struct browser_drag {
  *   a key (what is a BROWSER_LIBRARY_ value), and the page's scripts did not
  *   take the key.  NULL: the keys do nothing.  (BROWSER_API_VERSION 25: the
  *   callbacks gained library_ask.)
+ * - find_told: what the search browser_view_find asked for has found so
+ *   far: once it is done, now and then while it goes on, and again when the
+ *   page changed or another page came and that is not what was told last.
+ *   (BROWSER_API_VERSION 26: the callbacks gained find_told.)
+ * - find_ask: the person asks to look for words in the page with Control
+ *   and F (step 0), or for the next place (step 1: F3, Control and G) or
+ *   the one before (step -1: those with Shift), and the page did not take
+ *   the key.  The program shows a field for the words and calls
+ *   browser_view_find and browser_view_find_next.  NULL: the keys do
+ *   nothing.  (BROWSER_API_VERSION 26: the callbacks gained find_ask.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -960,6 +985,8 @@ struct browser_callbacks {
 	int (*resubmit)(void *context, struct browser_view *view, uint64_t id);
 	void (*zoom)(void *context, struct browser_view *view, int step);
 	void (*library_ask)(void *context, struct browser_view *view, int what);
+	void (*find_told)(void *context, struct browser_view *view, const struct browser_find *found);
+	void (*find_ask)(void *context, struct browser_view *view, int step);
 };
 
 /*
@@ -1873,6 +1900,37 @@ int browser_view_text_target(struct browser_view *view, float caret[4]);
  * callbacks.
  */
 int browser_view_focus_field(struct browser_view *view, const char *autocomplete);
+
+/*
+ * Looks for words in the page shown, its shadow trees and the frames of its
+ * own agent: text is UTF-8, and flags the sum of BROWSER_FIND_*.  The search
+ * goes on in browser_view_process, a little at a time, and find_told tells
+ * what it finds; it follows the page as it changes and the pages that come
+ * after it, until browser_view_find_end.  The places found are painted, and
+ * the first from the top of what is shown is marked and scrolled into view.
+ * Words of no length find nothing.  Asking again looks for the new words
+ * instead.  Reports 0, EINVAL without
+ * text, E2BIG for more than 1024 UTF-16 units, or ENOMEM (the search before
+ * then goes on).
+ */
+int browser_view_find(struct browser_view *view, const char *text, unsigned flags);
+
+/* Ends the search of browser_view_find, when there is one.  Reports 0 or an errno value. */
+int browser_view_find_end(struct browser_view *view);
+
+/*
+ * Marks the next place browser_view_find found, or the one before
+ * (backward nonzero), going round at the ends, and scrolls it into view.
+ * While the search goes on it waits for its end.  find_told tells which it
+ * is.  Reports 0 or an errno value; without a search nothing happens.
+ */
+int browser_view_find_next(struct browser_view *view, int backward);
+
+/*
+ * Ends the search as browser_view_find_end does, and makes the place marked
+ * the document's selection, when there is one.
+ */
+int browser_view_find_select(struct browser_view *view);
 
 /*
  * What an input method reads around the caret: when the focused

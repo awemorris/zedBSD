@@ -14,6 +14,7 @@
  * are in.  Nothing waits on the page's thread.
  */
 
+#include "page/find.h"
 #include "page/page.h"
 #include "base/encoding.h"
 #include "bind/internal.h"
@@ -7600,13 +7601,15 @@ frame_highlight_styles(
 	int found;
 	int status;
 
-	/* A frame without highlights and selection takes no engine. */
+	/* A frame without highlights, selection and places find found takes no engine. */
 	*engine = NULL;
 	if (window == NULL)
 		return NULL;
 	found = bind_highlights_at(window, 0, &given);
 	if (found == 0)
 		found = page_highlights_selection(page, window, &range);
+	if (found == 0)
+		found = page_find_marked(page, window->document);
 	if (found == 0)
 		return NULL;
 

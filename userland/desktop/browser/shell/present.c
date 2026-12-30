@@ -52,8 +52,9 @@ static VkResult present_targets(struct shell_present *present);
 static void present_targets_free(struct shell_present *present);
 static VkResult present_commands(struct shell_present *present);
 static VkResult present_wait(struct shell_present *present);
-static VkResult present_pictures(struct shell_present *present, const struct shell_overlay *strip, const struct shell_overlay *overlay,
-    VkImage image);
+static void present_copy_between(struct shell_present *present);
+static VkResult present_pictures(struct shell_present *present, const struct shell_overlay *strip, const struct shell_overlay *bar,
+    const struct shell_overlay *overlay, VkImage image);
 static VkResult present_copy_fill(struct shell_present *present, struct shell_present_copy *copy, const struct shell_overlay *picture,
     const struct kl_rect *place);
 static void present_copy_record(struct shell_present *present, const struct shell_present_copy *copy, const struct kl_rect *place, VkImage image);
@@ -351,7 +352,8 @@ shell_present_drop(
  * drawn (for browser_view_presented).
  *
  * The row of tabs (strip) goes along the image's top, the view drawing
- * below it, and the card (overlay) in its middle.
+ * below it, the bar at its right edge below the row, and the card (overlay)
+ * in its middle, over both.
  *
  * Returns VK_ERROR_OUT_OF_DATE_KHR when the swapchain no longer matches
  * the window (the caller resizes and draws again), and VK_TIMEOUT or
@@ -363,6 +365,7 @@ shell_present_frame(
 	struct shell_present *present,
 	struct browser_view *view,
 	const struct shell_overlay *strip,
+	const struct shell_overlay *bar,
 	const struct shell_overlay *overlay,
 	struct shell_video *video,
 	uint64_t *serial)
@@ -457,8 +460,8 @@ shell_present_frame(
 			slot = shell_present_fence_take(present);
 	}
 
-	/* The row of tabs, when the page was drawn below it, and the picture over the page (the question's card), copied into the image. */
-	error = present_pictures(present, target.offset_y != 0U ? strip : NULL, overlay, target.image);
+	/* The row of tabs, when the page was drawn below it, the bar and the picture over the page (the question's card), copied into the image. */
+	error = present_pictures(present, target.offset_y != 0U ? strip : NULL, bar, overlay, target.image);
 	if (error != VK_SUCCESS) {
 		browser_view_submitted(view, 0);
 		return error;
@@ -561,6 +564,7 @@ shell_present_close(
 		/* The pictures' memory. */
 		present_copy_free(present, &present->card);
 		present_copy_free(present, &present->row);
+		present_copy_free(present, &present->bar);
 
 		/* The frame's commands and fence. */
 		if (present->pool != VK_NULL_HANDLE)
@@ -1055,9 +1059,25 @@ present_wait(
 	return VK_SUCCESS;
 }
 
+/* Records a barrier that ends the copy recorded before, so that the next one, which may cover part of it, comes over it. */
+static void
+present_copy_between(
+	struct shell_present *present)
+{
+	VkMemoryBarrier between;
+
+	memset(&between, 0, sizeof(between));
+	between.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+	between.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	between.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+	vkCmdPipelineBarrier(present->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &between,
+	    0U, NULL, 0U, NULL);
+}
+
 /*
- * Records the copies of the row of tabs along the top and of a picture into
- * the middle of an image the view drew (left ready to present, and left so):
+ * Records the copies of the row of tabs along the top, of the bar at the
+ * right below it and of a picture into the middle of an image the view drew
+ * (left ready to present, and left so):
  * the pictures in host memory, the image made a copy's destination, the
  * copies, and the image ready to present again.  Nothing without a picture,
  * or where the images take no copies (the pictures then do not show).  For
@@ -1067,13 +1087,15 @@ static VkResult
 present_pictures(
 	struct shell_present *present,
 	const struct shell_overlay *strip,
+	const struct shell_overlay *bar,
 	const struct shell_overlay *overlay,
 	VkImage image)
 {
 	VkImageMemoryBarrier barrier;
-	VkMemoryBarrier between;
 	struct kl_rect row_place;
+	struct kl_rect bar_place;
 	struct kl_rect place;
+	int written;
 	VkResult error;
 
 	/* Images that take no copies. */
@@ -1093,6 +1115,11 @@ present_pictures(
 			row_place.height = (int)present->extent.height;
 	}
 
+	/* Where the bar goes: at the right, below the row. */
+	memset(&bar_place, 0, sizeof(bar_place));
+	if (bar != NULL && bar->width != 0U)
+		shell_render_place_overlay(bar, present->extent.width, present->extent.height, &bar_place);
+
 	/* Where the card goes: in the middle. */
 	memset(&place, 0, sizeof(place));
 	if (overlay != NULL && overlay->width != 0U)
@@ -1102,17 +1129,28 @@ present_pictures(
 	if (place.width <= 0 || place.height <= 0)
 		place.width = 0;
 
+	/* The bar's likewise. */
+	if (bar_place.width <= 0 || bar_place.height <= 0)
+		bar_place.width = 0;
+
 	/* The row's likewise. */
 	if (row_place.width <= 0 || row_place.height <= 0)
 		row_place.width = 0;
 
 	/* Nothing to copy. */
-	if (row_place.width == 0 && place.width == 0)
+	if (row_place.width == 0 && bar_place.width == 0 && place.width == 0)
 		return VK_SUCCESS;
 
 	/* Each one's words in its host memory. */
 	if (row_place.width != 0) {
 		error = present_copy_fill(present, &present->row, strip, &row_place);
+		if (error != VK_SUCCESS)
+			return error;
+	}
+
+	/* The bar's. */
+	if (bar_place.width != 0) {
+		error = present_copy_fill(present, &present->bar, bar, &bar_place);
 		if (error != VK_SUCCESS)
 			return error;
 	}
@@ -1140,23 +1178,27 @@ present_pictures(
 	vkCmdPipelineBarrier(present->command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 0U, NULL,
 	    0U, NULL, 1U, &barrier);
 
-	/* The row, then the card over it (which may cover a part of it: one copy after the other). */
-	if (row_place.width != 0)
+	/* The row, the bar over it and the card over both, each ending before the next (which may cover a part of it). */
+	written = 0;
+	if (row_place.width != 0) {
 		present_copy_record(present, &present->row, &row_place, image);
-
-	/* The row's write ends before the card's begins. */
-	if (row_place.width != 0 && place.width != 0) {
-		memset(&between, 0, sizeof(between));
-		between.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-		between.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-		between.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-		vkCmdPipelineBarrier(present->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0U, 1U, &between,
-		    0U, NULL, 0U, NULL);
+		written = 1;
 	}
 
-	/* The card over the row. */
-	if (place.width != 0)
+	/* The bar. */
+	if (bar_place.width != 0) {
+		if (written)
+			present_copy_between(present);
+		present_copy_record(present, &present->bar, &bar_place, image);
+		written = 1;
+	}
+
+	/* The card. */
+	if (place.width != 0) {
+		if (written)
+			present_copy_between(present);
 		present_copy_record(present, &present->card, &place, image);
+	}
 
 	/* The image ready to present again. */
 	barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;

@@ -9,7 +9,8 @@
  * The custom highlights (::highlight()) and the selection (::selection) over
  * the texts of a page, as the painting reads them: for each text node a row of
  * parts, each with the highlights that cover it in their painting order, the
- * selection over them all.
+ * selection over them all, and over that the places find in the page found
+ * (the one marked darker), which no script sees.
  *
  * page_paint brings the copies of the windows' registries up to date on the
  * page's thread (that runs script, page_highlights_refresh);
@@ -22,6 +23,7 @@
  * style of the selection in the focused field, whose text the list draws.
  */
 
+#include "page/find.h"
 #include "page/page.h"
 
 #include "bind/internal.h"
@@ -107,6 +109,9 @@ struct highlight_making {
 	uint32_t selection;
 	int selectable;
 	int selected;
+	/* The rank of find's places (the marked one's one higher; UINT32_MAX without them), and their two styles. */
+	uint32_t find;
+	uint32_t find_styles[2];
 };
 
 static int highlight_control(struct highlight_making *making, struct dom_element *element);
@@ -114,6 +119,8 @@ static struct dom_element *highlight_field(const struct page *page, const struct
 static int highlight_selectable(struct highlight_making *making, const struct dom_element *element, const struct dom_node *node);
 static int highlight_order(const void *a, const void *b);
 static int highlight_entry_order(const void *a, const void *b);
+static int highlight_marks(struct wb_vector *entries, const struct page *page, const struct dom_document *document, uint32_t rank);
+static int highlight_found_styles(struct highlight_making *making);
 static int highlight_gather(struct wb_vector *entries, const struct dom_document *document, const struct bind_highlight_range *range, uint32_t rank, size_t *looked);
 static int highlight_end_holds(const struct dom_node *node, const struct dom_document *document, uint32_t offset);
 static const struct dom_node *highlight_root(const struct dom_node *node);
@@ -213,6 +220,7 @@ page_highlights_make(
 	size_t first;
 	size_t last;
 	int selected;
+	int marked;
 	int index;
 	int found;
 	int error;
@@ -234,9 +242,12 @@ page_highlights_make(
 		field = highlight_field(page, tree, window->document);
 	}
 
-	/* A page without highlights and selection ends here, before anything is taken. */
+	/* The places find in the page found in this document. */
+	marked = page_find_marked(page, window->document);
+
+	/* A page without highlights, selection and places ends here, before anything is taken. */
 	found = bind_highlights_at(window, 0, &highlight);
-	if (found == 0 && !selected && field == NULL)
+	if (found == 0 && !selected && field == NULL && !marked)
 		return;
 
 	/* The highlights with a name and a range, which can paint. */
@@ -245,6 +256,7 @@ page_highlights_make(
 	making.engine = engine;
 	making.tree = tree;
 	making.selection = UINT32_MAX;
+	making.find = UINT32_MAX;
 	wb_vector_init(&given, sizeof(struct highlight_given));
 	wb_vector_init(&entries, sizeof(struct highlight_entry));
 	wb_vector_init(&making.active, sizeof(struct highlight_active));
@@ -277,6 +289,10 @@ page_highlights_make(
 		ranked = given.items;
 	}
 
+	/* Find's places go over the selection; they are no highlight of the registry. */
+	if (marked)
+		making.find = (uint32_t)given.count;
+
 	/* The parts of texts the ranges cover. */
 	looked = 0;
 	for (rank = 0; error == 0 && rank < given.count && looked <= HIGHLIGHT_NODES_MAX; rank++) {
@@ -288,6 +304,8 @@ page_highlights_make(
 	}
 	if (error == 0 && selected)
 		error = highlight_gather(&entries, window->document, &selection, making.selection, &looked);
+	if (error == 0 && marked)
+		error = highlight_marks(&entries, page, window->document, making.find);
 
 	/* The table, its parts found a text node at a time. */
 	if (error == 0 && (entries.count != 0 || field != NULL)) {
@@ -305,6 +323,8 @@ page_highlights_make(
 			wb_vector_init(&making.table->styles, sizeof(struct layout_highlight_style));
 			making.given = ranked;
 			qsort(entries.items, entries.count, sizeof(struct highlight_entry), highlight_entry_order);
+			if (marked)
+				error = highlight_found_styles(&making);
 		}
 	}
 	all = entries.items;
@@ -378,6 +398,71 @@ highlight_field(
 
 	/* Succeeded: the field. */
 	return (struct dom_element *)element;
+}
+
+/* Adds the parts of texts find's places cover, at their rank (the marked place's one higher). */
+static int
+highlight_marks(
+	struct wb_vector *entries,
+	const struct page *page,
+	const struct dom_document *document,
+	uint32_t rank)
+{
+	const struct page_find_mark *found;
+	struct highlight_entry entry;
+	struct wb_vector marks;
+	size_t index;
+	int error;
+
+	/* The places of the search in this document. */
+	wb_vector_init(&marks, sizeof(struct page_find_mark));
+	error = page_find_marks(page, document, &marks);
+
+	/* Each as an entry of its text, up to as many as a table takes. */
+	for (index = 0; error == 0 && index < marks.count && entries->count < HIGHLIGHT_ENTRIES_MAX; index++) {
+		found = wb_vector_at(&marks, index);
+		entry.node = found->node;
+		entry.from = found->from;
+		entry.to = found->to;
+		entry.rank = rank + (found->current ? 1U : 0U);
+		error = wb_vector_push(entries, &entry);
+	}
+	wb_vector_release(&marks);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the places are among the entries. */
+	return 0;
+}
+
+/* Puts the two styles of find's places first in the table: black text on pale yellow, and on orange for the marked one. */
+static int
+highlight_found_styles(
+	struct highlight_making *making)
+{
+	static const uint32_t grounds[2] = { 0xffffe066U, 0xffff9632U };
+	struct layout_highlight_style style;
+	struct highlight_kept kept;
+	size_t index;
+	int error;
+
+	/* Each style, with what elements below it would inherit kept beside it. */
+	for (index = 0; index < 2U; index++) {
+		memset(&style, 0, sizeof(style));
+		style.declared = CSS_HIGHLIGHT_BACKGROUND | CSS_HIGHLIGHT_COLOR;
+		style.color = 0xff000000U;
+		style.background = grounds[index];
+		memset(&kept, 0, sizeof(kept));
+		making->find_styles[index] = (uint32_t)making->table->styles.count;
+		error = wb_vector_push(&making->table->styles, &style);
+		if (error == 0)
+			error = wb_vector_push(&making->kept, &kept);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the styles are in the table. */
+	return 0;
 }
 
 /* Keeps in the tree the style of the focused field's selection, when a ::selection rule gives it one. */
@@ -875,6 +960,12 @@ highlight_style(
 	uint32_t found;
 	size_t index;
 	int error;
+
+	/* Find's places have their fixed styles. */
+	if (rank >= making->find) {
+		*style = making->find_styles[rank - making->find];
+		return 0;
+	}
 
 	/* Goes up from the element to the first one already known, keeping the others (no recursion, the tree may be deep). */
 	making->chain.count = 0;

@@ -8265,6 +8265,57 @@ bind_selection_place(
 }
 
 /*
+ * Makes the window's selection run from one point to another, telling
+ * selectionchange as any change does.
+ */
+int
+bind_selection_span(
+	struct bind_window *window,
+	struct dom_node *start,
+	uint32_t start_offset,
+	struct dom_node *end,
+	uint32_t end_offset)
+{
+	vm_value arguments[5];
+	vm_value returned;
+	size_t mark;
+	size_t slot;
+	int status;
+
+	/* Without the prelude's hook there is no selection to move. */
+	if (window == NULL || window->detached || window->selection_hook == NULL)
+		return 0;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(window->realm->heap);
+	for (slot = 0; slot < 5U; slot++)
+		arguments[slot] = VM_VALUE_UNDEFINED;
+	vm_pin_local_values(window->realm->heap, arguments, 5U);
+	vm_pin_local(window->realm->heap, &returned);
+
+	/* The two points, as the hook takes them. */
+	arguments[0] = vm_value_int32(4);
+	status = bind_wrap(window, start, &arguments[1]);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	arguments[2] = vm_value_number((double)start_offset);
+	status = bind_wrap(window, end, &arguments[3]);
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	arguments[4] = vm_value_number((double)end_offset);
+
+	/* The hook, and the microtasks its events left. */
+	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 5U, &returned);
+	status = bind_callback_status(window, status, "the selection");
+	if (status != 0)
+		return vm_pin_return(window->realm->heap, mark, status);
+	status = bind_checkpoint(window);
+
+	/* Gives the answer back. */
+	return vm_pin_return(window->realm->heap, mark, status);
+}
+
+/*
  * Tells the window's selection that an element gets the focus, just before
  * the element's focus event is fired: an editing host gets a caret.
  */

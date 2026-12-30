@@ -73,6 +73,8 @@ ctx	month	Oct	10月
 ctx	month	Nov	11月
 # userland/desktop/locale/browser.keys:47
 ctx	month	Dec	12月
+# userland/desktop/locale/browser.keys:50
+msg	Find in page	ページ内を検索
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	フォルダを選択
 # userland/desktop/browser/shell/files.c:76

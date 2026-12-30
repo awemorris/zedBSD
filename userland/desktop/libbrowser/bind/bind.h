@@ -1858,6 +1858,10 @@ int bind_intersection_frame_note(struct bind_window *window, unsigned which);
 void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 /* Brings the caret (the focus end of the window's selection) into view, moving to the nearest edge; nothing selected moves nothing. */
 void bind_scroll_caret_into_view(struct bind_window *window);
+/* Brings a place in a document's text into view as focus() does an element: centered where it is out of view, to the nearer edge where it is partly in it. */
+void bind_scroll_place_into_view(struct bind_window *window, struct dom_node *node, uint32_t offset);
+/* Makes the window's selection run from one point to another. */
+int bind_selection_span(struct bind_window *window, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
 /* Tells the window, and the frames nested in its document, whether the program's window is fullscreen (timer.c). */
 void bind_window_set_window_fullscreen(struct bind_window *window, int fullscreen);

@@ -238,6 +238,7 @@ struct shell_tab {
 	int64_t visit_ms;
 	char *visit_title;
 	unsigned visit_titles;
+	struct shell_find_page find;
 };
 
 /*
@@ -372,6 +373,10 @@ struct shell_state {
 	/* The notice of how to leave the page's full screen (notice.c), and whether the last press was a finger's, which words it. */
 	struct shell_notice notice;
 	int touched;
+
+	/* The bar that looks for words in the page (find.c), and whether the page was told it has no focus since the bar has the keyboard. */
+	struct shell_find find;
+	int find_blurred;
 
 	/* The card of the downloads (downloads-card.c). */
 	struct shell_downloads_card card;
@@ -510,6 +515,10 @@ static int shell_drag_started(void *context, struct browser_view *view, const st
 static void shell_drag_answered(void *context, struct browser_view *view, unsigned action);
 static void shell_drag_image(struct shell_state *state, const struct browser_image *image);
 static void shell_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
+static void shell_find_asked(void *context, struct browser_view *view, int step);
+static void shell_find_result(void *context, struct browser_view *view, const struct browser_find *found);
+static void shell_find_follow(struct shell_state *state);
+static int shell_find_state(struct shell_state *state);
 static void shell_key(struct shell_state *state, const struct shell_event *event);
 static int shell_text(struct shell_state *state, const struct shell_event *event);
 static void shell_text_input(struct shell_state *state);
@@ -958,6 +967,8 @@ shell_tab_create(
 	callbacks.drag_start = shell_drag_started;
 	callbacks.drag_answer = shell_drag_answered;
 	callbacks.context_menu = shell_context_menu;
+	callbacks.find_ask = shell_find_asked;
+	callbacks.find_told = shell_find_result;
 	callbacks.zoom = shell_zoom_asked;
 	callbacks.library_ask = shell_library_asked;
 	callbacks.choose_file = shell_choose_file;
@@ -1114,6 +1125,7 @@ shell_tab_select(
 	/* The window's thread's front, and the drawing thread's copy of it. */
 	state->tab = tab;
 	shell_render_select(&state->render, tab);
+	shell_find_select(&state->find, tab != NULL ? &tab->find : NULL);
 }
 
 /* Tells whether a tab is the one its window shows (on the window's thread). */
@@ -1529,6 +1541,8 @@ shell_tab_leave(
 	/* The keyboard goes, and no more frames come; the field's end has nothing to give back to this page. */
 	(void)browser_view_focus(view, 0);
 	state->location_blurred = 0;
+	shell_find_let_go(&state->find);
+	state->find_blurred = 0;
 	browser_view_set_visible(view, 0);
 }
 
@@ -2331,6 +2345,7 @@ shell_loop(
 				shell_color_scheme(state);
 				shell_prompt_redraw(&state->prompt, &state->render, shell_clock());
 				shell_downloads_card_redraw(&state->card, &program->downloads, shell_card_text(state), &state->render, shell_clock());
+				shell_find_redraw(&state->find);
 				shell_tabs_redraw(&state->row);
 				shell_row_draw(state);
 			}
@@ -2347,6 +2362,7 @@ shell_loop(
 			for (state = program->windows; state != NULL; state = state->next) {
 				shell_prompt_language(&state->prompt, &state->render);
 				shell_downloads_card_redraw(&state->card, &program->downloads, shell_card_text(state), &state->render, shell_clock());
+				shell_find_redraw(&state->find);
 				for (tab = state->tabs; tab != NULL; tab = tab->next)
 					shell_tab_label(tab, browser_view_title(tab->view), browser_view_url(tab->view));
 
@@ -2412,6 +2428,9 @@ shell_loop(
 			shell_timeout_min(&timeout, shell_notice_round(&state->notice, state->prompt.text_open ? &state->prompt.text : NULL,
 			    state->tab->view, &state->render, state->fullscreen_told == BROWSER_FULLSCREEN_PAGE && !state->fullscreen_leaving,
 			    state->prompt.shown, state->touched, state->width, state->window.scale, shell_clock()));
+
+			/* The bar that looks for words in the page. */
+			shell_timeout_min(&timeout, shell_find_state(state));
 
 			/* The card of the downloads, under both. */
 			shell_timeout_min(&timeout, shell_downloads_card_look(state));
@@ -4301,6 +4320,8 @@ shell_input(
 	int taken;
 	int choosing;
 	int covered;
+	int pointed;
+	int held;
 	int error;
 	char room[SHELL_LOG_TEXT_ROOM];
 	const char *said;
@@ -4337,6 +4358,34 @@ shell_input(
 	    event->type == SHELL_EVENT_TEXT_COMMIT ||
 	    event->type == SHELL_EVENT_TEXT_PREEDIT ||
 	    event->type == SHELL_EVENT_TEXT_DELETE)) {
+		/* The input goes no further, with what it holds. */
+		free(event->data);
+		return;
+	}
+
+	/* While the find bar has the keyboard the shell's shortcuts still come first. */
+	if (state->find.focused && event->type == SHELL_EVENT_KEY) {
+		taken = shell_shortcut(state, event);
+		if (taken) {
+			shell_find_follow(state);
+			return;
+		}
+	}
+
+	/* The find bar takes its keys and texts, and the pointer on it; a press elsewhere gives the keyboard back to the page. */
+	pointed = state->find.pointed;
+	held = state->held_buttons != 0U || state->row_buttons != 0U;
+	taken = shell_find_input(&state->find, event, held, shell_clock());
+	shell_find_follow(state);
+	if (taken) {
+		/* Over the bar neither the row nor the page is pointed at. */
+		if (event->type == SHELL_EVENT_MOTION) {
+			state->pointer_on_row = 0;
+			shell_tabs_leave(&state->row);
+			if (!pointed && state->find.pointed)
+				(void)browser_view_pointer_leave(state->tab->view);
+		}
+
 		/* The input goes no further, with what it holds. */
 		free(event->data);
 		return;
@@ -4407,6 +4456,8 @@ shell_input(
 		/* The page under the pointer is none on the row of tabs or under the question's card. */
 		under = state->tab->view;
 		covered = shell_row_at(state, event->y);
+		if (!covered)
+			covered = shell_find_at(&state->find, event->x, event->y);
 		if (covered || state->prompt.shown)
 			under = NULL;
 		shell_drag_input(&state->drag, state->window.kui, under, event, (float)page.y, modifiers);
@@ -4425,7 +4476,8 @@ shell_input(
 
 		/* The page hears of the focus, which is the window's from now on whatever the location's field had. */
 		state->location_blurred = 0;
-		error = browser_view_focus(state->tab->view, event->pressed);
+		if (!state->find.focused)
+			error = browser_view_focus(state->tab->view, event->pressed);
 		break;
 	case SHELL_EVENT_TEXT_COMMIT:
 	case SHELL_EVENT_TEXT_PREEDIT:
@@ -4601,6 +4653,10 @@ shell_text_input(
 	int secret;
 	int known;
 	int same_field;
+
+	/* The find bar with the keyboard has the window's text input. */
+	if (state->find.focused)
+		return;
 
 	/* Whether the focus takes text, and whether it is a password's. */
 	tab = state->tab;
@@ -5027,6 +5083,13 @@ shell_location_take(
 	state->location_blurred = 1;
 	(void)browser_view_focus(state->tab->view, 0);
 
+	/* The find bar gives the keyboard up, its text input with it; the page stays without the focus. */
+	if (state->find.focused) {
+		shell_find_let_go(&state->find);
+		shell_find_caret(&state->find, state->window.kui);
+	}
+	state->find_blurred = 0;
+
 	/* Succeeded: the field has the keyboard. */
 	return 0;
 }
@@ -5153,6 +5216,13 @@ shell_menu_input(
 	case SHELL_MENU_DOWNLOADS:
 		state->card.toggled = 1;
 		break;
+	case SHELL_MENU_FIND:
+		/* The find bar comes out with the keyboard, unless a card covers the page. */
+		if (!state->prompt.shown) {
+			shell_find_ask(&state->find, 0);
+			shell_find_follow(state);
+		}
+		break;
 	case SHELL_MENU_HISTORY:
 		shell_library_show(state->program, state);
 		break;
@@ -5227,6 +5297,14 @@ shell_menu_key(
 	event.key = key;
 	event.modifiers = SHELL_MOD_CTRL;
 	event.pressed = 1;
+
+	/* The find bar with the keyboard takes it and its release, so that copy and paste work in its field. */
+	if (state->find.focused) {
+		(void)shell_find_input(&state->find, &event, 0, shell_clock());
+		event.pressed = 0;
+		(void)shell_find_input(&state->find, &event, 0, shell_clock());
+		return;
+	}
 	shell_key(state, &event);
 
 	/* And its release. */
@@ -6000,6 +6078,7 @@ shell_release(
 	shell_tabs_release(&state->row);
 	shell_prompt_close(&state->prompt);
 	shell_notice_close(&state->notice);
+	shell_find_close(&state->find);
 	shell_downloads_card_close(&state->card);
 
 	/* The pictures of the video the CPU's frames still hold, and the window's video, before the presenter and the window it is shown in. */
@@ -6602,6 +6681,11 @@ shell_touch_round(
 		if (choosing && input->type != SHELL_TOUCH_CANCEL)
 			continue;
 
+		/* A finger on the find bar is the bar's; one put down elsewhere leaves it the keyboard no more. */
+		taken = shell_find_touch(&state->find, input, shell_clock());
+		if (taken)
+			continue;
+
 		/* A finger that went down on the row of tabs is the row's until it lifts. */
 		taken = shell_row_finger(state, input, &row_action, &row_index);
 		if (taken)
@@ -6633,6 +6717,9 @@ shell_touch_round(
 
 	/* The queue is empty again: the window fills it from the next read. */
 	state->window.touch_count = 0U;
+
+	/* The keyboard may have changed hands with the fingers. */
+	shell_find_follow(state);
 
 	/* Time moves on for them, and they say when they want the next round. */
 	state->touch_due = shell_touch_tick(&state->touch, shell_touch_clock());
@@ -6856,6 +6943,85 @@ shell_context_menu(
 	state->menu_link = NULL;
 	if (link != NULL)
 		state->menu_link = strdup(link);
+}
+
+/* The page left Ctrl+F, F3 or Ctrl+G to the program (browser_view's find_ask): the front tab's find bar is asked for. */
+static void
+shell_find_asked(
+	void *context,
+	struct browser_view *view,
+	int step)
+{
+	struct shell_tab *tab;
+	struct shell_state *state;
+	int front;
+
+	/* Only for the page in front, and not under a card. */
+	UNUSED_PARAMETER(view);
+	tab = context;
+	state = tab->window;
+	front = shell_tab_shown(tab);
+	if (!front || state->prompt.shown)
+		return;
+
+	/* The bar keeps what was asked; the round does it. */
+	shell_find_ask(&state->find, step);
+}
+
+/* What a tab's search has found (browser_view's find_told), for its bar. */
+static void
+shell_find_result(
+	void *context,
+	struct browser_view *view,
+	const struct browser_find *found)
+{
+	struct shell_tab *tab;
+
+	UNUSED_PARAMETER(view);
+	tab = context;
+	shell_find_told(&tab->window->find, &tab->find, found);
+}
+
+/* Moves the keyboard between the page and the find bar as the bar has taken it or given it up. */
+static void
+shell_find_follow(
+	struct shell_state *state)
+{
+	/* The bar took it: the page lets go of it, with the keys it held. */
+	if (state->find.focused && !state->find_blurred) {
+		state->find_blurred = 1;
+		shell_held_forget(state, SHELL_FORGET_KEYS);
+		(void)browser_view_focus(state->tab->view, 0);
+		return;
+	}
+
+	/* The bar gave it up: the page has it again, and its field the window's text input. */
+	if (!state->find.focused && state->find_blurred) {
+		state->find_blurred = 0;
+		shell_find_caret(&state->find, state->window.kui);
+		if (state->focused && !state->location_blurred) {
+			(void)browser_view_focus(state->tab->view, 1);
+			state->tab->text_session = UINT64_MAX;
+			shell_text_input(state);
+		}
+	}
+}
+
+/* The find bar's round, with what follows from it; returns in how many milliseconds to look again (-1: no need). */
+static int
+shell_find_state(
+	struct shell_state *state)
+{
+	int timeout;
+
+	timeout = shell_find_round(&state->find, state->tab->view, shell_card_text(state), &state->render, state->width, state->window.scale,
+	    state->top, shell_clock());
+	shell_find_follow(state);
+	if (state->find.focused)
+		shell_find_caret(&state->find, state->window.kui);
+
+	/* Succeeded: when to look again. */
+	return timeout;
 }
 
 /*
