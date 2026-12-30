@@ -190,6 +190,9 @@ struct shell_state;
  * marks of its navigation the counters wrote (stats.c).  close_asked says
  * the tab is to be closed once no switch of tabs is under way.  typed is
  * what was typed into the location's field and left there, not opened.
+ * opener is the tab whose page asked for this one behind it (NULL for a tab
+ * opened otherwise, or once that one closed), which keeps its tabs in the
+ * order they were asked for.
  */
 struct shell_tab {
 	struct shell_state *window;
@@ -214,6 +217,7 @@ struct shell_tab {
 	struct shell_marks marks;
 	int close_asked;
 	struct shell_typed typed;
+	struct shell_tab *opener;
 };
 
 /*
@@ -376,7 +380,8 @@ struct shell_state {
  * view gave it, copied, with the window and the tab that asked (NULL when
  * they closed meanwhile) and, for the sessionStorage copied, that tab again
  * in source (NULL too when the page asked without an opener).  popup asks for
- * a window of its own, of width by height CSS pixels (0: not named).  A
+ * a window of its own, of width by height CSS pixels (0: not named), and
+ * background for a tab that stays behind the one that asked.  A
  * typed one (a later start's URL) is a location loaded as a tab's first page;
  * refused is the tabs of a window that could not take it (full, or going), for
  * the line said when no window of its own can be made either (0: none).
@@ -399,6 +404,7 @@ struct shell_open {
 	int popup;
 	unsigned width;
 	unsigned height;
+	int background;
 	int typed;
 	unsigned refused;
 };
@@ -958,6 +964,7 @@ shell_tab_destroy(
 	struct shell_state *state;
 	struct shell_open *open;
 	struct shell_tab **link;
+	struct shell_tab *other;
 
 	/* A drag taken from its page, or over it, is told of it no more; the views are compared before this one is gone. */
 	state = tab->window;
@@ -1001,6 +1008,12 @@ shell_tab_destroy(
 			state->tab_count--;
 			break;
 		}
+	}
+
+	/* No tab counts it as the one that asked for it now. */
+	for (other = state->tabs; other != NULL; other = other->next) {
+		if (other->opener == tab)
+			other->opener = NULL;
 	}
 
 	/* The page it opened on, the page that said why that did not open, and the location shown last. */
@@ -1092,8 +1105,9 @@ shell_tab_load(
 
 /*
  * Opens a tab to the right of after (NULL: of the one in front) and shows
- * it: on a page's request or a typed location, or (open NULL) on the start
- * page.  Returns 0, ENOSPC when the window holds its most tabs already, or
+ * it, or (a request with background) keeps it behind, after the tabs after
+ * asked for behind it before: on a page's request or a typed location, or
+ * (open NULL) on the start page.  Returns 0, ENOSPC when the window holds its most tabs already, or
  * an error after saying why.
  */
 static int
@@ -1105,6 +1119,7 @@ shell_tab_open(
 	struct shell_tab *tab;
 	struct shell_tab *left;
 	struct shell_tab **link;
+	int behind;
 	int error;
 
 	/* A window holds so many tabs. */
@@ -1123,6 +1138,16 @@ shell_tab_open(
 	left = state->tab;
 	if (after != NULL)
 		left = after;
+
+	/* One asked for behind a page goes after those it asked for behind it before, in the order they were asked. */
+	behind = 0;
+	if (open != NULL && open->background && after != NULL)
+		behind = 1;
+	if (behind) {
+		while (left->next != NULL && left->next->opener == after)
+			left = left->next;
+		tab->opener = after;
+	}
 
 	/* Where the new one is linked now. */
 	for (link = &state->tabs; *link != tab; link = &(*link)->next)
@@ -1146,10 +1171,15 @@ shell_tab_open(
 		return error;
 	}
 
-	/* Shown. */
-	shell_tab_switch(state, tab);
+	/* One asked for behind the page is listed in the row and stays behind; another is shown. */
+	if (open != NULL && open->background) {
+		shell_row_sync(state);
+		shell_row_update(state);
+	} else {
+		shell_tab_switch(state, tab);
+	}
 
-	/* Succeeded: the window shows the new tab. */
+	/* Succeeded: the window holds the new tab. */
 	return 0;
 }
 
@@ -2973,6 +3003,7 @@ shell_open_window(
 	open->popup = request->popup;
 	open->width = request->width;
 	open->height = request->height;
+	open->background = request->background;
 	if (!request->noopener)
 		open->source = tab;
 

@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		20
+#define BROWSER_API_VERSION		21
 
 /* What can be done now with the text where the menu is asked for (context_menu). */
 #define BROWSER_EDIT_COPY		1U
@@ -630,6 +630,10 @@ struct browser_authenticator_result {
  *   innerWidth, height or innerHeight), in CSS pixels; 0 where they ask for
  *   none.  They are the page's own words, up to 1000000: the program keeps
  *   the window within the screen.
+ * - background: nonzero when the person asked for a link in a tab behind the
+ *   page (Control with the click, or the middle button): the program keeps
+ *   the page that asked in front.  (BROWSER_API_VERSION 21: the request
+ *   gained background.)
  * (BROWSER_API_VERSION 12: the request gained popup, width and height.)
  */
 struct browser_open_request {
@@ -646,6 +650,7 @@ struct browser_open_request {
 	int popup;
 	unsigned width;
 	unsigned height;
+	int background;
 };
 
 /* What the clipboard callback is asked (struct browser_clipboard_request's operation). */
