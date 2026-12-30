@@ -203,6 +203,7 @@ move_labels(
 	int draft;
 	int bin;
 	int junk;
+	int spam;
 	int archive;
 	int kept;
 	size_t at;
@@ -241,9 +242,13 @@ move_labels(
 		used++;
 	}
 
-	/* It leaves the label of the folder it was in. */
+	/*
+	 * It leaves the label of the folder it was in, but into the bin a label
+	 * of the user's stays on, so that it comes back there from it.
+	 */
+	spam = id_is(from, "SPAM");
 	kept = id_is(from, GM_ARCHIVE);
-	if (from != NULL && kept == 0) {
+	if (from != NULL && kept == 0 && (bin == 0 || spam != 0)) {
 		kept = used != 0U && strcmp(removed[0], from) == 0;
 		if (kept == 0) {
 			removed[used] = from;

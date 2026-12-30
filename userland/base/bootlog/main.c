@@ -8,9 +8,9 @@
 /*
  * The bootlog service: keeps the kernel log of each boot on the boot FAT.
  *
- * A Raspberry Pi 4 whose root UFS turned read-only and whose network did
- * not come up left no log to read: the screen scrolled past it, the root
- * could not keep it and nothing could fetch it (BUG-288).  bootlog keeps
+ * A machine whose root turned read-only and whose network did not come up
+ * leaves no log to read: the screen scrolls past it, the root cannot keep
+ * it and nothing can fetch it.  bootlog keeps
  * the kernel log in a file of the boot partition's FAT instead
  * (/boot/boot0/log/boot-NNNNNN.txt), which the root's state does not
  * touch and which any computer reads from the SD card.
@@ -21,10 +21,12 @@
  * is after (with ten seconds at least between two), one when the log is
  * about to let go of text not yet kept, and one when the system stops,
  * forty-eight at most before the stop.  Each write appends only the text
- * not kept before and is made durable at once.  A file stops taking text
- * at 1 MiB, and no text is written when the FAT has less than 16 MiB
- * free, so the logs never crowd out the firmware and the kernels.  Between writes the log is
- * read from memory every two seconds; nothing is written then.
+ * not kept before and is made durable at once.  A file that reaches 1 MiB
+ * gives up what followed its first 512 KiB and goes on from there, so it
+ * holds how the boot began and how it ended.  No text is written when the
+ * FAT has less than 16 MiB free, so the logs never crowd out the firmware
+ * and the kernels.  Between writes the log is read from memory every two
+ * seconds; nothing is written then.
  */
 
 #include <errno.h>
@@ -61,11 +63,13 @@
 #define BOOTLOG_SNAPSHOT_TRIES 4
 
 /*
- * The most a file grows to, in bytes.  A boot whose log runs on keeps the
- * headers past this, but not the text, so the logs cannot fill the FAT the
+ * The most a file grows to, in bytes, so the logs cannot fill the FAT the
  * firmware and the kernels live on.
  */
 #define BOOTLOG_FILE_MAX (1024ULL * 1024ULL)
+
+/* How much of its start a file keeps when it is full. */
+#define BOOTLOG_FILE_START (512ULL * 1024ULL)
 
 /* The free space, in bytes, under which no more text is put on the volume. */
 #define BOOTLOG_FREE_MIN (16ULL * 1024ULL * 1024ULL)
@@ -133,7 +137,7 @@ static int bootlog_log_total(uint64_t *total);
 static int bootlog_snapshot(struct bootlog_state *state);
 static void bootlog_scan(struct bootlog_state *state);
 static void bootlog_request(struct bootlog_state *state, const char *reason);
-static void bootlog_header_format(char *header, size_t size, const char *reason, uint64_t uptime_ms, uint64_t lost, uint64_t left_out, int read_error);
+static void bootlog_header_format(char *header, size_t size, const char *reason, uint64_t uptime_ms, uint64_t lost, uint64_t left_out, int shortened, int read_error);
 static uint64_t bootlog_room(const struct bootlog_state *state);
 static void bootlog_write(struct bootlog_state *state, const char *reason);
 static void bootlog_poll(struct bootlog_state *state);
@@ -583,6 +587,7 @@ bootlog_header_format(
 	uint64_t uptime_ms,
 	uint64_t lost,
 	uint64_t left_out,
+	int shortened,
 	int read_error)
 {
 	struct statvfs root;
@@ -596,7 +601,7 @@ bootlog_header_format(
 	int asked;
 	int written;
 
-	/* Names the state of the root mount, which BUG-288 found read-only. */
+	/* Names the state of the root mount, which a failing disk turns read-only. */
 	root_state = "unknown";
 	asked = statvfs("/", &root);
 	if (asked == 0 && (root.f_flag & ST_RDONLY) != 0)
@@ -629,6 +634,16 @@ bootlog_header_format(
 	if (written < 0 || (size_t)written >= size)
 		return;
 	used = (size_t)written;
+
+	/* Says that the stretch does not follow the text above it. */
+	if (shortened) {
+		written = snprintf(header + used,
+				   size - used,
+				   "=== bootlog: the file was full: the log between the text above and the text below was removed ===\n");
+		if (written < 0 || (size_t)written >= size - used)
+			return;
+		used += (size_t)written;
+	}
 
 	/* Says how much of the log went before it could be kept. */
 	if (lost != 0) {
@@ -681,6 +696,7 @@ bootlog_write(
 	int read_error;
 	int copied;
 	int appended;
+	int shortened;
 
 	/* Copies the log as it is now. */
 	read_error = 0;
@@ -700,6 +716,17 @@ bootlog_write(
 		length = state->length - offset;
 	}
 
+	/* Makes room in a full file, and then keeps the whole copy, whose start may have been removed. */
+	shortened = bootlog_file_shorten(state->descriptor,
+					 BOOTLOG_FILE_MAX,
+					 BOOTLOG_FILE_START,
+					 &state->file_bytes,
+					 length);
+	if (shortened && copied == 0) {
+		offset = 0;
+		length = state->length;
+	}
+
 	/* Keeps only the newest text that the file and the volume have room for. */
 	left_out = 0;
 	room = bootlog_room(state);
@@ -717,6 +744,7 @@ bootlog_write(
 			      now_ms,
 			      lost,
 			      left_out,
+			      shortened,
 			      read_error);
 	appended = bootlog_file_append(state->descriptor,
 				       header,

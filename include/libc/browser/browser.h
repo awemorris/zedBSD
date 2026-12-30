@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		19
+#define BROWSER_API_VERSION		20
 
 /* What can be done now with the text where the menu is asked for (context_menu). */
 #define BROWSER_EDIT_COPY		1U
@@ -854,6 +854,16 @@ struct browser_drag {
  *   with browser_view_drag_*.  In place of drag_text when both are given;
  *   NULL: elements are not dragged.  (BROWSER_API_VERSION 19: the callbacks
  *   gained drag_start.)
+ * - resubmit: the program's reload (browser_view_go by 0) of a page a form's
+ *   POST brought would send the POST again: the program asks the person and
+ *   answers with browser_view_resubmit_answer, from inside the callback or
+ *   later, and returns 0, or an errno value when it cannot ask (nothing is
+ *   then sent, and the console says why).  Nothing is sent, and the page
+ *   hears nothing, until the answer; a second reload asks nothing more.  id
+ *   numbers the question; a call with id 0 says the question asked before no
+ *   longer holds (the page or its step of the history went), except at the
+ *   view's end.  NULL: the program's reload sends no POST again.
+ *   (BROWSER_API_VERSION 20: the callbacks gained resubmit.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -882,6 +892,7 @@ struct browser_callbacks {
 	void (*choose_file)(void *context, struct browser_view *view, const struct browser_file_request *request);
 	void (*context_menu)(void *context, struct browser_view *view, float x, float y, unsigned edits);
 	int (*drag_start)(void *context, struct browser_view *view, const struct browser_drag *drag);
+	int (*resubmit)(void *context, struct browser_view *view, uint64_t id);
 };
 
 /*
@@ -1275,6 +1286,16 @@ int browser_view_files_answer(struct browser_view *view, uint64_t id, const char
  * call.)
  */
 int browser_view_clipboard_answer(struct browser_view *view, uint64_t id, int error, const struct browser_clipboard_item *items, size_t count);
+
+/*
+ * Answers the resubmit callback's question of the number id: again nonzero
+ * posts the page's form again as it was posted first (after beforeunload),
+ * in the same step of the history; 0 leaves the page as it is.  The answer to
+ * a question that no longer holds, or that never was, does nothing and
+ * reports 0.  Returns 0 or ENOMEM (nothing is then sent).
+ * (BROWSER_API_VERSION 20.)
+ */
+int browser_view_resubmit_answer(struct browser_view *view, uint64_t id, int again);
 
 /*
  * A page that does not respond (the program's question "this page isn't

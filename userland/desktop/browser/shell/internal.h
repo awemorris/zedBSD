@@ -594,6 +594,11 @@ struct shell_notice {
  * is set while such an answer is told: nothing is asked meanwhile.  A press before
  * the card was in the window for a short while is not taken.
  *
+ * The same card asks whether to send a form again (kind
+ * SHELL_PROMPT_RESUBMIT), with Send again (wait) and Cancel (stop), as the
+ * clipboard card does; asked then answers resubmit_view's question
+ * resubmit_id (0: taken back, no answer).
+ *
  * finger_down says a finger presses the card as the pointer's button does:
  * finger is its wl_touch id, finger_x and finger_y (window pixels) where it
  * is (where it last moved to), which is where it lifts.
@@ -602,7 +607,8 @@ struct shell_notice {
 enum shell_prompt_kind {
 	SHELL_PROMPT_PAGE,		/* the question about a page that does not respond */
 	SHELL_PROMPT_ABOUT,		/* the lines about the program */
-	SHELL_PROMPT_CLIPBOARD		/* whether a page may read the clipboard */
+	SHELL_PROMPT_CLIPBOARD,		/* whether a page may read the clipboard */
+	SHELL_PROMPT_RESUBMIT		/* whether to send a form again */
 };
 
 struct shell_prompt {
@@ -641,6 +647,8 @@ struct shell_prompt {
 	void *asked_context;
 	int asked_error;
 	int giving_way;
+	struct browser_view *resubmit_view;
+	uint64_t resubmit_id;
 	int title_lines;
 	char about_lines[SHELL_ABOUT_LINES][SHELL_ABOUT_LINE];
 	unsigned about_count;
@@ -1239,6 +1247,9 @@ void shell_prompt_redraw(struct shell_prompt *prompt, struct shell_render *rende
 void shell_prompt_about(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
 int shell_prompt_clipboard(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render,
     void (*asked)(void *context, int error), void *context, uint64_t now_ms);
+int shell_prompt_resubmit(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, uint64_t id, uint64_t now_ms);
+void shell_prompt_resubmit_dismiss(struct shell_prompt *prompt, struct shell_render *render, const struct browser_view *view,
+    int withdrawn);
 void shell_prompt_dismiss(struct shell_prompt *prompt, struct shell_render *render);
 void shell_prompt_language(struct shell_prompt *prompt, struct shell_render *render);
 void shell_prompt_take_fingers(struct shell_prompt *prompt, struct shell_touch *touch);

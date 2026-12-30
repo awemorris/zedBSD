@@ -1551,6 +1551,13 @@ alpha. The shadow is the filtered picture's alpha blurred and moved, in the
 shadow's color (`canvas/canvas-shadow.c`), laid by the same mode before the
 drawing itself.
 
+A canvas with a `bitmaprenderer` context (`bind/canvas-renderer.c`) holds the
+picture of the last ImageBitmap given to it without copying its pixels, and the
+page shows that picture stretched over the size the canvas's width and height
+give. drawImage and createPattern take the picture at its own size, while the
+canvas read whole (createImageBitmap, toDataURL, toBlob, convertToBlob) is the
+attributes' size.
+
 ## libbrowser: drawing the page on the GPU
 
 The renderer (`userland/desktop/libbrowser/paint/vulkan.c`) draws the page's

@@ -9526,6 +9526,9 @@ __libc_init(
 	/* Runs the program's preinit and init tables. */
 	static_startup_init();
 #endif
+
+	/* What a constructor left in errno is not the program's: main starts with zero. */
+	errno = 0;
 }
 
 #if !defined(KERN_DYNAMIC_LIBC)

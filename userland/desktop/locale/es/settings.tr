@@ -1823,3 +1823,26 @@ msg	This desktop cannot change the wired settings.	Este escritorio no puede camb
 msg	Another network change is under way. Try again in a moment.	Hay otro cambio de red en curso. Inténtelo de nuevo en un momento.
 # userland/desktop/settings/wired.c:267
 msg	The settings could not be applied.	No se pudieron aplicar los ajustes.
+msg	This page is coming in a later version of {1}.	Esta página llegará en una versión posterior de {1}.
+msg	{1} d {2} h {3} min	{1} d {2} h {3} min
+msg	{1} h {2} min	{1} h {2} min
+msg	{1} min	{1} min
+msg	{1} GB ({2} GB free)	{1} GB ({2} GB libres)
+msg	The PIN and the security keys you sign in with.	El PIN y las llaves de seguridad con los que inicia sesión.
+msg	The device is paired.	El dispositivo está emparejado.
+msg	The phone is paired.	El teléfono está emparejado.
+msg	The device is removed.	El dispositivo se ha eliminado.
+msg	The device is connected.	El dispositivo está conectado.
+msg	The device is disconnected.	El dispositivo está desconectado.
+msg	Bluetooth is busy. Try again in a moment.	Bluetooth está ocupado. Vuelva a intentarlo en un momento.
+msg	The device did not answer.	El dispositivo no respondió.
+msg	The pairing was refused.	Se rechazó el emparejamiento.
+msg	Bluetooth is off or not available.	Bluetooth está desactivado o no está disponible.
+msg	This account may not change Bluetooth.	Esta cuenta no puede cambiar Bluetooth.
+msg	The device did not take the pairing. Try again, and confirm on both.	El dispositivo no aceptó el emparejamiento. Vuelva a intentarlo y confirme en ambos.
+msg	The device did not answer in time.	El dispositivo no respondió a tiempo.
+msg	That device is not known.	No se conoce ese dispositivo.
+msg	The device refused the connection.	El dispositivo rechazó la conexión.
+msg	This computer cannot connect to this kind of device.	Este equipo no puede conectarse a este tipo de dispositivo.
+msg	The device did not answer. Check that it is on and nearby.	El dispositivo no respondió. Compruebe que esté encendido y cerca.
+msg	The device could not be connected.	No se pudo conectar el dispositivo.

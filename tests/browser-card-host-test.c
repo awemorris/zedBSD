@@ -110,6 +110,19 @@ browser_view_stop_script(
 	return 0;
 }
 
+/* The resubmit card's answer (its checks are browser-shell-resubmit-host-test's). */
+int
+browser_view_resubmit_answer(
+	struct browser_view *view,
+	uint64_t id,
+	int again)
+{
+	(void)view;
+	(void)id;
+	(void)again;
+	return 0;
+}
+
 /* The page's title. */
 const char *
 browser_view_title(
@@ -134,11 +147,13 @@ shell_render_overlay(
 	struct shell_render *target,
 	const uint32_t *pixels,
 	uint32_t width,
-	uint32_t height)
+	uint32_t height,
+	int top)
 {
 	(void)target;
 	(void)width;
 	(void)height;
+	(void)top;
 	overlays++;
 	if (pixels != NULL && !card_given)
 		card_us = card_late ? 0U : now_us;

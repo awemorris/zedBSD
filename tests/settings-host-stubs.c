@@ -342,7 +342,6 @@ HOST_WEAK void kl_process_close(struct kl_process *process) { (void)process; }
 
 HOST_WEAK struct kl_system *kl_system_open(struct wl_display *display) { (void)display; return NULL; }
 HOST_WEAK void kl_system_close(struct kl_system *system) { (void)system; }
-HOST_WEAK void kl_window_set_title(struct kl_window *window, const char *title) { (void)window; (void)title; }
 HOST_WEAK unsigned kl_system_capabilities(const struct kl_system *system) { (void)system; return 0U; }
 HOST_WEAK int kl_system_dispatch(struct kl_system *system, unsigned *changed) { (void)system; if (changed != NULL) *changed = 0U; return 0; }
 HOST_WEAK int kl_system_take_result(struct kl_system *system, uint32_t *request, int *error) { (void)system; (void)request; (void)error; return 0; }
@@ -685,6 +684,14 @@ kl_launch(struct kl_app *app, const struct kl_launch_options *options)
 	snprintf(host_cloud_program, sizeof(host_cloud_program), "%s %s", options->argv[0], page);
 	printf("CLOUD-FAKE launch %s %s\n", options->argv[0], page);
 	return 0;
+}
+
+/* The title of the window, which is not drawn here. */
+HOST_WEAK void
+kl_window_set_title(struct kl_window *window, const char *title)
+{
+	(void)window;
+	(void)title;
 }
 
 HOST_WEAK void
