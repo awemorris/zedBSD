@@ -26,6 +26,8 @@
 /* The width of a line of the output, the most bytes a row holds and the most lines kept. */
 #define LINE_WIDTH 70U
 #define LINE_BYTES (ZBL_MENU_ROW_NAME_SIZE - 1U)
+/* The most characters of the typed line that are shown. */
+#define TYPED_WIDTH LINE_BYTES
 #define LINES_MAX 1000U
 
 /* The column ls writes the right text in, and the most names it writes. */
@@ -49,6 +51,28 @@
 #define TEXT_NO_SAVE "Nothing can be saved here."
 #define TEXT_NO_COMMAND ": no such command. Type help."
 
+/* The commands, in the order of their names below; CLI_COMMAND_NONE is no command. */
+enum cli_command {
+	CLI_COMMAND_HELP = 0,
+	CLI_COMMAND_SHOW,
+	CLI_COMMAND_LS,
+	CLI_COMMAND_KERNEL,
+	CLI_COMMAND_SYSTEM,
+	CLI_COMMAND_DATA,
+	CLI_COMMAND_SET,
+	CLI_COMMAND_UNSET,
+	CLI_COMMAND_BEFORE,
+	CLI_COMMAND_BOOT,
+	CLI_COMMAND_SAVE,
+	CLI_COMMAND_MENU,
+	CLI_COMMAND_NONE
+};
+
+/* The names of the commands, by their number. */
+static const char *const command_names[CLI_COMMAND_NONE] = {
+	"help", "show", "ls", "kernel", "system", "data", "set", "unset", "before", "boot", "save", "menu",
+};
+
 /* The help, a line for each command. */
 static const char *const help_lines[] = {
 	"show            what would be started",
@@ -65,6 +89,7 @@ static const char *const help_lines[] = {
 };
 
 static enum zbl_menu_action command_run(struct zbl_menu *menu);
+static enum cli_command command_find(const char *name);
 static enum zbl_menu_action command_do(struct zbl_menu *menu, const char *name, char *value);
 static void help_write(struct zbl_menu *menu);
 static void show_write(struct zbl_menu *menu);
@@ -146,9 +171,9 @@ menu_cli_row(
 		from = 0U;
 
 		/* A line that does not fit loses its start to "...". */
-		if (prompt + menu->typed_length > LINE_BYTES) {
+		if (prompt + menu->typed_length > TYPED_WIDTH) {
 			menu_text(&name, "...");
-			from = menu->typed_length - (LINE_BYTES - 3U);
+			from = menu->typed_length - (TYPED_WIDTH - 3U);
 		} else {
 			menu_text(&name, PROMPT);
 		}
@@ -265,20 +290,24 @@ command_run(
 	size_t at;
 	size_t index;
 
-	/* Takes the typed line and empties it. */
+	/* An empty line does nothing. */
 	length = menu->typed_length;
 	if (length == 0U)
 		return ZBL_MENU_NONE;
+
+	/* Takes the typed line and empties it. */
 	for (index = 0U; index < length; index++)
 		line[index] = menu->typed[index];
 	line[length] = '\0';
 	menu->typed_length = 0U;
 	menu->typed[0] = '\0';
 
-	/* Finds the command; a line of blanks is none. */
+	/* Passes the blanks before the command. */
 	at = 0U;
 	while (line[at] == ' ')
 		at++;
+
+	/* A line of blanks is no command. */
 	if (line[at] == '\0')
 		return ZBL_MENU_DRAW;
 
@@ -288,10 +317,12 @@ command_run(
 	menu_text(&text, line);
 	log_text(menu, echo);
 
-	/* Ends the command's name. */
+	/* Finds where the command's name ends. */
 	name = line + at;
 	while (line[at] != ' ' && line[at] != '\0')
 		at++;
+
+	/* Ends the name there. */
 	if (line[at] != '\0') {
 		line[at] = '\0';
 		at++;
@@ -319,6 +350,25 @@ command_run(
 	return action;
 }
 
+/* Gives the command of a name, or CLI_COMMAND_NONE. */
+static enum cli_command
+command_find(
+	const char *name)
+{
+	unsigned command;
+	int same;
+
+	/* Looks the name up, the case mattering. */
+	for (command = 0U; command < CLI_COMMAND_NONE; command++) {
+		same = word_is(name, command_names[command]);
+		if (same)
+			return (enum cli_command)command;
+	}
+
+	/* No command has the name. */
+	return CLI_COMMAND_NONE;
+}
+
 /* Does one command; value is writable, its blanks may be turned into ends. */
 static enum zbl_menu_action
 command_do(
@@ -327,40 +377,56 @@ command_do(
 	char *value)
 {
 	enum zbl_menu_action action;
+	enum cli_command command;
 	char unknown[ZBL_MENU_TYPED_MAX + sizeof(TEXT_NO_COMMAND)];
 	struct menu_text text;
 
 	/* Each command by its name; all but a few only write. */
 	action = ZBL_MENU_DRAW;
-	if (word_is(name, "help")) {
+	command = command_find(name);
+	switch (command) {
+	case CLI_COMMAND_HELP:
 		help_write(menu);
-	} else if (word_is(name, "show")) {
+		break;
+	case CLI_COMMAND_SHOW:
 		show_write(menu);
-	} else if (word_is(name, "ls")) {
+		break;
+	case CLI_COMMAND_LS:
 		ls_write(menu, value);
-	} else if (word_is(name, "kernel")) {
+		break;
+	case CLI_COMMAND_KERNEL:
 		kernel_command(menu, value);
-	} else if (word_is(name, "system")) {
+		break;
+	case CLI_COMMAND_SYSTEM:
 		system_command(menu, value);
-	} else if (word_is(name, "data")) {
+		break;
+	case CLI_COMMAND_DATA:
 		data_command(menu, value);
-	} else if (word_is(name, "set")) {
+		break;
+	case CLI_COMMAND_SET:
 		set_command(menu, value);
-	} else if (word_is(name, "unset")) {
+		break;
+	case CLI_COMMAND_UNSET:
 		unset_command(menu, value);
-	} else if (word_is(name, "before")) {
+		break;
+	case CLI_COMMAND_BEFORE:
 		before_command(menu);
-	} else if (word_is(name, "boot")) {
+		break;
+	case CLI_COMMAND_BOOT:
 		action = boot_command(menu);
-	} else if (word_is(name, "save")) {
+		break;
+	case CLI_COMMAND_SAVE:
 		action = save_command(menu);
-	} else if (word_is(name, "menu")) {
+		break;
+	case CLI_COMMAND_MENU:
 		menu_back(menu);
-	} else {
+		break;
+	default:
 		menu_text_start(&text, unknown, sizeof(unknown));
 		menu_text(&text, name);
 		menu_text(&text, TEXT_NO_COMMAND);
 		log_text(menu, unknown);
+		break;
 	}
 
 	/* Reports what the loader does next. */
@@ -397,14 +463,21 @@ show_write(
 	/* Writes each line that is not empty, without its ending. */
 	start = 0U;
 	while (start < size) {
+		/* Finds the line's end. */
 		end = start;
 		while (end < size && text[end] != '\n')
 			end++;
+
+		/* A CR before the LF is part of the ending. */
 		length = end - start;
 		if (length != 0U && text[start + length - 1U] == '\r')
 			length--;
+
+		/* Writes the line. */
 		if (length != 0U)
 			log_bytes(menu, text + start, length);
+
+		/* Goes on past the ending. */
 		start = end + 1U;
 	}
 
@@ -437,9 +510,11 @@ ls_write(
 	total = ls_group(menu, ZBL_BOOT_ITEM_SYSTEM, ZBL_BOOT_PLACE_FAT, part, total);
 	total = ls_group(menu, ZBL_BOOT_ITEM_DATA, ZBL_BOOT_PLACE_FAT, part, total);
 
-	/* The names past the forty are only counted. */
+	/* Forty names or fewer have nothing left to say. */
 	if (total <= LS_MAX)
 		return;
+
+	/* The names past the forty are only counted. */
 	menu_text_start(&text, more, sizeof(more));
 	menu_number(&text, total - LS_MAX);
 	menu_text(&text, " more. Type ls PART to narrow them.");
@@ -957,8 +1032,11 @@ static void
 refusal_write(
 	struct zbl_menu *menu)
 {
+	/* Without a refusal nothing moves. */
 	if (!menu->refused)
 		return;
+
+	/* Takes it off the warning and writes it. */
 	menu->refused = 0;
 	log_text(menu, menu->refusal);
 }
@@ -998,8 +1076,12 @@ log_bytes(
 			step = 1U;
 			while (at + take + step < length && ((unsigned char)bytes[at + take + step] & 0xc0U) == 0x80U)
 				step++;
+
+			/* Stops where the row has no room for the character. */
 			if (take + step > LINE_BYTES)
 				break;
+
+			/* Takes it. */
 			take += step;
 			characters++;
 		}
