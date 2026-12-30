@@ -2069,6 +2069,9 @@ static void
 mount_store_unlock(
 	void *context)
 {
+	/* A settle that ended here passes its file's number on first. */
+	cl_mount_standing_unlock((struct cl_account *)context);
+
 	/* Lets the other threads of the account go on. */
 	cl_account_unlock((struct cl_account *)context);
 }
@@ -2100,6 +2103,9 @@ mount_store_last(
 	*waiting = 0;
 	*there = 0;
 	account = (struct cl_account *)context;
+
+	/* A write that stands for a thing passes its number on at the unlock. */
+	cl_mount_standing_note(account, write);
 
 	/* Walks every waiting change of the object, the earliest first. */
 	differs = 0;

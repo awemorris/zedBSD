@@ -27,6 +27,7 @@
 #include "userland/desktop/cloudsync/mount.h"
 
 struct cl_account;
+struct cl_write;
 struct cl_fetch;
 struct cl_settle;			/* one write to be settled; mount-write.c's */
 struct userfs_attr;
@@ -52,6 +53,10 @@ struct cl_mount {
 	int closing;
 	pthread_cond_t settle_work;	/* the settling thread waits on it; on the monotonic clock */
 	pthread_t settler;
+	/* Guarded by the account's lock, between the store's last() and its unlock: */
+	char *standing_object;		/* a write being settled that stands for */
+	char *standing_target;		/* this thing, which takes */
+	uint64_t standing_node;		/* the write's number; 0: nothing to pass */
 };
 
 struct cl_fetch_want;			/* one waiting request; fetch.c's */
@@ -67,6 +72,8 @@ void cl_mount_job_stop(struct cl_mount *mount, uint64_t node);			/* the node's j
 int cl_mount_node_answer(struct cl_mount *mount, uint64_t node, struct userfs_attr *attr);	/* GETATTR's attributes; ESTALE */
 
 /* mount-write.c, for mount-read.c. */
+void cl_mount_standing_note(struct cl_account *account, const struct cl_write *write);	/* a settle is to put a write into the thing it stands for; with the account lock held */
+void cl_mount_standing_unlock(struct cl_account *account);	/* the store gives the account lock back; with it held */
 int cl_mount_write_start(struct cl_mount *mount);
 void cl_mount_write_stop(struct cl_mount *mount);
 int cl_mount_setattr(void *context, struct userfs_call *call, uint64_t node, uint32_t flags, const struct userfs_attr *attr);

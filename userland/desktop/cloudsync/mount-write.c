@@ -141,6 +141,7 @@ static void mount_write_unpin(struct cl_mount *mount, struct cl_open *open_conte
 static int mount_name_free(struct cl_account *account, const char *parent, const char *name, const char *except);
 static int mount_add_folder(struct cl_account *account, const char *object, const char *parent, const char *name);
 static int mount_find_removable(struct cl_mount *mount, uint64_t directory, const char *name, int folder, char **object, uint64_t *node);
+static int mount_rename_find(struct cl_account *account, uint64_t from, const char *name, uint64_t to, const char *new_name, char **object, char **parent, uint64_t *node, uint64_t *target);
 static int mount_remove_name(struct cl_mount *mount, struct userfs_call *call, uint64_t directory, const char *name, int folder);
 static int mount_folder_empty(struct cl_account *account, const char *object);
 static int mount_move(struct cl_mount *mount, const char *object, int folder, const char *parent, const char *name);
@@ -557,11 +558,11 @@ cl_mount_rename_call(
 	struct cl_mount *mount;
 	struct cl_account *account;
 	struct userfs_attr attr;
-	struct cl_seen seen;
 	char *object;
 	char *parent;
 	uint64_t node;
 	uint64_t target;
+	uint64_t stopped;
 	uint64_t replaced;
 	int noreplace;
 	int error;
@@ -572,49 +573,31 @@ cl_mount_rename_call(
 		return EROFS;
 	noreplace = (flags & USERFS_RENAME_NOREPLACE) != 0U;
 
-	/* What is renamed, where to, and what has the name there. */
-	object = NULL;
-	parent = NULL;
-	node = 0U;
-	target = 0U;
-	cl_account_lock(account);
-	error = cl_tree_node(account->tree, from, &seen);
-	if (error == ENOENT)
-		error = ESTALE;
-	if (error == 0 && seen.read_only != 0)
-		error = EACCES;
-	if (error == 0)
-		error = cl_tree_find(account->tree, seen.object, name, &seen);
-	if (error == 0) {
-		node = seen.node;
-		object = strdup(seen.object);
-		if (object == NULL)
-			error = ENOMEM;
-	}
-	if (error == 0) {
-		error = cl_tree_node(account->tree, to, &seen);
-		if (error == ENOENT)
-			error = ESTALE;
-	}
-	if (error == 0) {
-		parent = strdup(seen.object);
-		if (parent == NULL)
-			error = ENOMEM;
-	}
-	if (error == 0 && cl_tree_find(account->tree, parent, new_name, &seen) == 0 && seen.node != node)
-		target = seen.node;
-	cl_account_unlock(account);
-
-	/* The bytes being fetched for a replaced file are not wanted. */
-	if (error == 0 && target != 0U)
-		cl_mount_job_stop(mount, target);
-
+	/*
+	 * What is renamed, where to, and what has the name there.  A write that
+	 * is settled meanwhile gives its name to another object, so all of it
+	 * is looked up again under the same lock the rename is made with.
+	 */
+	stopped = 0U;
 	replaced = 0U;
-	if (error == 0) {
+	for (;;) {
+		object = NULL;
+		parent = NULL;
 		cl_account_lock(account);
-		error = cl_mount_rename(mount, object, parent, new_name, noreplace, &replaced);
+		error = mount_rename_find(account, from, name, to, new_name, &object, &parent, &node, &target);
+		if (error != 0 || target == 0U || target == stopped)
+			break;
+
+		/* The bytes being fetched for a replaced file are not wanted. */
 		cl_account_unlock(account);
+		free(object);
+		free(parent);
+		cl_mount_job_stop(mount, target);
+		stopped = target;
 	}
+	if (error == 0)
+		error = cl_mount_rename(mount, object, parent, new_name, noreplace, &replaced);
+	cl_account_unlock(account);
 	free(object);
 	free(parent);
 	if (error == 0)
@@ -1162,6 +1145,58 @@ cl_mount_settle_unused(
 }
 
 /*
+ * A settle asks the queue about a write that stands for another thing: the
+ * write's number is kept, to pass to that thing once the write is gone, so the
+ * file under the name keeps the number a program knows.  Called with the
+ * account locked, which the store holds until its unlock.
+ */
+void
+cl_mount_standing_note(
+	struct cl_account *account,
+	const struct cl_write *write)
+{
+	struct cl_mount *mount;
+	struct cl_seen seen;
+
+	mount = account->hooks.context;
+	if (mount == NULL || write->replaces == NULL || write->replaces[0] == '\0' ||
+	    strcmp(write->object, write->replaces) == 0)
+		return;
+	if (cl_tree_get(account->tree, write->object, &seen) != 0)
+		return;
+	mount->standing_object = strdup(write->object);
+	mount->standing_target = strdup(write->replaces);
+	if (mount->standing_object != NULL && mount->standing_target != NULL)
+		mount->standing_node = seen.node;
+}
+
+/*
+ * The store gives the account lock back: a noted write that is gone passes its
+ * number to the thing it stood for.  Called with the account locked.
+ */
+void
+cl_mount_standing_unlock(
+	struct cl_account *account)
+{
+	struct cl_mount *mount;
+	struct cl_seen seen;
+
+	mount = account->hooks.context;
+	if (mount == NULL)
+		return;
+	if (mount->standing_node != 0ULL && cl_account_sync_locked(account) == 0 &&
+	    cl_tree_get(account->tree, mount->standing_object, &seen) == ENOENT)
+		(void)cl_tree_take(account->tree, mount->standing_target, mount->standing_node);
+
+	/* One note for each lock of the store. */
+	free(mount->standing_object);
+	free(mount->standing_target);
+	mount->standing_object = NULL;
+	mount->standing_target = NULL;
+	mount->standing_node = 0ULL;
+}
+
+/*
  * Names the new thing that a write goes on as when the machine went down
  * with it unfinished: "name (restored date).ext" beside where it was, so the
  * thing it was writing keeps the bytes it had.  cl_store_recover calls this
@@ -1526,7 +1561,7 @@ mount_add_folder(
 
 /*
  * The thing of a name that UNLINK (folder 0) or RMDIR (folder 1) may remove.
- * object is the caller's to free.
+ * object is the caller's to free.  Called with the account locked.
  */
 static int
 mount_find_removable(
@@ -1544,7 +1579,6 @@ mount_find_removable(
 
 	account = mount->account;
 	*object = NULL;
-	cl_account_lock(account);
 	error = cl_tree_node(account->tree, directory, &dir);
 	if (error == ENOENT)
 		error = ESTALE;
@@ -1570,7 +1604,58 @@ mount_find_removable(
 		if (*object == NULL)
 			error = ENOMEM;
 	}
-	cl_account_unlock(account);
+	return error;
+}
+
+/*
+ * What a RENAME names, the folder it goes to and what has the new name (0:
+ * nothing).  Called with the account locked; object and parent are the
+ * caller's to free.
+ */
+static int
+mount_rename_find(
+	struct cl_account *account,
+	uint64_t from,
+	const char *name,
+	uint64_t to,
+	const char *new_name,
+	char **object,
+	char **parent,
+	uint64_t *node,
+	uint64_t *target)
+{
+	struct cl_seen seen;
+	int error;
+
+	*object = NULL;
+	*parent = NULL;
+	*node = 0U;
+	*target = 0U;
+	error = cl_tree_node(account->tree, from, &seen);
+	if (error == ENOENT)
+		error = ESTALE;
+	if (error == 0 && seen.read_only != 0)
+		error = EACCES;
+	if (error == 0)
+		error = cl_tree_find(account->tree, seen.object, name, &seen);
+	if (error == 0) {
+		*node = seen.node;
+		*object = strdup(seen.object);
+		if (*object == NULL)
+			error = ENOMEM;
+	}
+	if (error == 0) {
+		error = cl_tree_node(account->tree, to, &seen);
+		if (error == ENOENT)
+			error = ESTALE;
+	}
+	if (error == 0) {
+		*parent = strdup(seen.object);
+		if (*parent == NULL)
+			error = ENOMEM;
+	}
+	if (error == 0 && cl_tree_find(account->tree, *parent, new_name, &seen) == 0 && seen.node != *node)
+		*target = seen.node;
 	return error;
 }
 
@@ -1591,7 +1676,9 @@ mount_remove_name(
 
 	if (mount->held != 0)
 		return EROFS;
+	cl_account_lock(mount->account);
 	error = mount_find_removable(mount, directory, name, folder, &object, &node);
+	cl_account_unlock(mount->account);
 	if (error != 0)
 		return error;
 	free(object);
@@ -1603,12 +1690,14 @@ mount_remove_name(
 	if (folder == 0)
 		cl_mount_job_stop(mount, node);
 
-	/* Again, the tree having been free meanwhile. */
-	error = mount_find_removable(mount, directory, name, folder, &object, &now);
-	if (error != 0)
-		return error;
+	/*
+	 * Again, the tree having been free meanwhile, and removed under the same
+	 * lock: a write settled between would give the name to another object.
+	 */
 	cl_account_lock(mount->account);
-	error = cl_mount_remove(mount, object, 0);
+	error = mount_find_removable(mount, directory, name, folder, &object, &now);
+	if (error == 0)
+		error = cl_mount_remove(mount, object, 0);
 	cl_account_unlock(mount->account);
 	free(object);
 	if (error != 0)

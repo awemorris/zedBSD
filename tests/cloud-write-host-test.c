@@ -40,6 +40,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -139,6 +140,12 @@ static void test_moved_in(const char *base);
 static void test_disk_full_modify(const char *base);
 static void test_names_swapped(const char *base);
 static void test_unpacked(const char *base);
+static void test_times_stay(const char *base);
+static void test_number_kept(const char *base);
+static void test_changed_there_while_waiting(const char *base);
+static void test_numbers_after_restart(const char *base);
+static void test_removed_after_rename(const char *base);
+static void test_random_programs(const char *base);
 static size_t restored_copies(struct cl_model *model, const char *want);
 static void send_and_round(struct env *env);
 
@@ -2661,6 +2668,710 @@ test_unpacked(
 	cl_model_destroy(&model);
 }
 
+/*
+ * After a program closes a file it wrote, its times stay as they were then,
+ * through the settle, the send and the reading of the service: nothing the
+ * user did changes them.
+ */
+static void
+test_times_stay(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct userfs_attr before;
+	struct userfs_attr after;
+	static const char *const paths[] = { "n.txt", "w.txt", "d.txt" };
+	char id[128];
+	size_t path;
+	int step;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	CHECK(cl_model_put_file(&model, model.root_id, "w.txt", "remote", 6U, 1000, id) == 0);
+	CHECK(cl_model_put_file(&model, model.root_id, "d.txt", "old", 3U, 1000, id) == 0);
+	env_open(&env, base, "times-stay", &model);
+	env_round(&env);
+	program_create(&env, "n.txt", "made");
+	program_write(&env, "w.txt", 0U, 0U, "written");
+	program_create(&env, "t.tmp", "saved");
+	CHECK(fake_rename(env.session, "t.tmp", "d.txt", 0U, NULL) == 0);
+	for (path = 0U; path < sizeof(paths) / sizeof(paths[0]); path++) {
+		CHECK(fake_stat(env.session, paths[path], &before) == 0);
+		for (step = 0; step < 4; step++) {
+			if (step == 1)
+				wait_settled(&env);
+			else if (step == 2)
+				send_changes(&env);
+			else if (step == 3)
+				env_round(&env);
+			CHECK(fake_stat(env.session, paths[path], &after) == 0);
+			if (after.ctime != before.ctime || after.mtime != before.mtime) {
+				fprintf(stderr, "%s step %d: times %lld %lld, not %lld %lld\n", paths[path], step,
+				    (long long)after.mtime, (long long)after.ctime, (long long)before.mtime, (long long)before.ctime);
+				exit(1);
+			}
+		}
+	}
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/*
+ * A daemon killed and started again gives the numbers the kernel still knows
+ * to no other thing: a number from before answers ESTALE, the names answer.
+ */
+static void
+test_numbers_after_restart(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct env next;
+	struct userfs_attr folder;
+	struct userfs_attr file;
+	struct userfs_attr again;
+	char folder_id[128];
+	char id[128];
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	CHECK(cl_model_mkdir(&model, model.root_id, "d", folder_id) == 0);
+	CHECK(cl_model_put_file(&model, folder_id, "f.txt", "there", 5U, 1000, id) == 0);
+	env_open(&env, base, "numbers", &model);
+	env_round(&env);
+	CHECK(fake_stat(env.session, "d", &folder) == 0);
+	CHECK(fake_stat(env.session, "d/f.txt", &file) == 0);
+	env_kill(&env);
+	userfs_session_close(env.session);
+
+	env_open(&next, base, "numbers", &model);
+	env_round(&next);
+	CHECK(fake_getattr(next.session, folder.node, &again) == ESTALE);
+	CHECK(fake_getattr(next.session, file.node, &again) == ESTALE);
+	CHECK(fake_stat(next.session, "d", &again) == 0);
+	CHECK(again.node != folder.node && again.node != file.node);
+	CHECK(fake_stat(next.session, "d/f.txt", &again) == 0);
+	CHECK(again.node != folder.node && again.node != file.node);
+	env_close(&next);
+	cl_model_destroy(&model);
+}
+
+/*
+ * One program of a random run: it works on its own names, three at the top
+ * and two in its folder, and knows what each of them holds.
+ */
+struct program {
+	struct env *env;
+	uint64_t random;
+	char who;
+	unsigned serial;
+	unsigned steps;
+	int present[5];
+	char expected[5][128];
+	struct fake_file *held;
+	int held_at;			/* the name the held file has; -1: none */
+	char held_content[128];
+};
+
+static unsigned random_seed;		/* printed if the run ends in the middle */
+static int random_skips_sync;		/* the random run alone: its power loss is a change of boot, not of the disk */
+
+/* In place of the C library's, so the random run does not wait for the disk. */
+int
+fsync(
+	int fd)
+{
+	if (random_skips_sync != 0)
+		return 0;
+	return (int)syscall(SYS_fsync, fd);
+}
+
+static void
+random_report(void)
+{
+	if (random_seed != 0U)
+		fprintf(stderr, "cloud-write: random seed %u (CLOUD_WRITE_FIRST=%u)\n", random_seed, random_seed);
+}
+
+static unsigned
+random_below(
+	uint64_t *state,
+	unsigned below)
+{
+	*state ^= *state << 13;
+	*state ^= *state >> 7;
+	*state ^= *state << 17;
+	return (unsigned)(*state % below);
+}
+
+static void
+program_path(
+	const struct program *program,
+	int index,
+	char path[32])
+{
+	if (index < 3)
+		(void)snprintf(path, 32U, "%c%d", program->who, index);
+	else
+		(void)snprintf(path, 32U, "%cd/%d", program->who, index);
+}
+
+/* What bytes written at the start over the old ones leave. */
+static void
+random_over(
+	char old[128],
+	const char *bytes)
+{
+	char merged[128];
+	size_t length;
+
+	length = strlen(bytes);
+	(void)snprintf(merged, sizeof(merged), "%s%s", bytes, strlen(old) > length ? old + length : "");
+	(void)memcpy(old, merged, sizeof(merged));
+}
+
+static void
+program_check(
+	struct program *program,
+	int index)
+{
+	char path[32];
+
+	program_path(program, index, path);
+	if (program->present[index] != 0)
+		expect_file(program->env, path, program->expected[index]);
+	else
+		expect_gone(program->env, path);
+}
+
+/* One step of a program. */
+static void
+program_step(
+	struct program *program)
+{
+	struct fake_file *file;
+	char path[32];
+	char other_path[32];
+	char temporary[32];
+	char bytes[64];
+	char all[128];
+	uint32_t flags;
+	size_t got;
+	int index;
+	int other;
+	int early;
+
+	index = (int)random_below(&program->random, 5U);
+	program_path(program, index, path);
+	(void)snprintf(bytes, sizeof(bytes), "%c%u.%.*s", program->who, ++program->serial,
+	    (int)random_below(&program->random, 20U), "abcdefghijklmnopqrst");
+	switch (random_below(&program->random, 10U)) {
+	case 0:
+		/* Made. */
+		if (program->present[index] != 0)
+			break;
+		CHECK(fake_create(program->env->session, path, &file) == 0);
+		CHECK(fake_write(file, 0U, bytes, strlen(bytes)) == 0);
+		if (random_below(&program->random, 3U) == 0U)
+			CHECK(fake_sync(file) == 0);
+		fake_close(file);
+		program->present[index] = 1;
+		(void)snprintf(program->expected[index], sizeof(program->expected[index]), "%s", bytes);
+		break;
+	case 1:
+		/* Written over: from nothing, or at the start. */
+		if (program->present[index] == 0)
+			break;
+		flags = random_below(&program->random, 2U) == 0U ? USERFS_OPEN_TRUNCATE : 0U;
+		CHECK(fake_open(program->env->session, path, flags, &file) == 0);
+		CHECK(fake_write(file, 0U, bytes, strlen(bytes)) == 0);
+		if (random_below(&program->random, 3U) == 0U)
+			fake_flush(file);
+		fake_close(file);
+		if (flags != 0U)
+			program->expected[index][0] = '\0';
+		random_over(program->expected[index], bytes);
+		if (program->held != NULL && program->held_at == index)
+			(void)memcpy(program->held_content, program->expected[index], sizeof(program->held_content));
+		break;
+	case 2:
+		/* Saved by rename, before the close or after it. */
+		(void)snprintf(temporary, sizeof(temporary), "%ct", program->who);
+		early = random_below(&program->random, 2U) == 0U;
+		CHECK(fake_create(program->env->session, temporary, &file) == 0);
+		CHECK(fake_write(file, 0U, bytes, strlen(bytes)) == 0);
+		if (early != 0)
+			CHECK(fake_rename(program->env->session, temporary, path, 0U, NULL) == 0);
+		fake_close(file);
+		if (early == 0)
+			CHECK(fake_rename(program->env->session, temporary, path, 0U, NULL) == 0);
+		if (program->held != NULL && program->held_at == index)
+			program->held_at = -1;
+		program->present[index] = 1;
+		(void)snprintf(program->expected[index], sizeof(program->expected[index]), "%s", bytes);
+		break;
+	case 3:
+		/* Renamed. */
+		other = (int)random_below(&program->random, 5U);
+		if (program->present[index] == 0 || other == index)
+			break;
+		program_path(program, other, other_path);
+		CHECK(fake_rename(program->env->session, path, other_path, 0U, NULL) == 0);
+		if (program->held != NULL && program->held_at == other)
+			program->held_at = -1;
+		if (program->held != NULL && program->held_at == index)
+			program->held_at = other;
+		program->present[other] = 1;
+		(void)memcpy(program->expected[other], program->expected[index], sizeof(program->expected[other]));
+		program->present[index] = 0;
+		break;
+	case 4:
+		/* Removed. */
+		if (program->present[index] == 0)
+			break;
+		CHECK(fake_unlink(program->env->session, path) == 0);
+		if (program->held != NULL && program->held_at == index)
+			program->held_at = -1;
+		program->present[index] = 0;
+		break;
+	case 5:
+		/* Opened and kept; read whole, so a later write waits for no bytes. */
+		if (program->held != NULL || program->present[index] == 0)
+			break;
+		CHECK(fake_open(program->env->session, path, 0U, &program->held) == 0);
+		program->held_at = index;
+		(void)memcpy(program->held_content, program->expected[index], sizeof(program->held_content));
+		got = 0U;
+		CHECK(fake_read(program->held, 0U, all, sizeof(all), &got) == 0);
+		CHECK(got == strlen(program->held_content) && memcmp(all, program->held_content, got) == 0);
+		break;
+	case 6:
+		if (program->held == NULL)
+			break;
+		CHECK(fake_write(program->held, 0U, bytes, strlen(bytes)) == 0);
+		random_over(program->held_content, bytes);
+		if (program->held_at >= 0)
+			(void)memcpy(program->expected[program->held_at], program->held_content, sizeof(program->held_content));
+		if (random_below(&program->random, 3U) == 0U)
+			CHECK(fake_sync(program->held) == 0);
+		break;
+	case 7:
+		if (program->held == NULL)
+			break;
+		fake_close(program->held);
+		program->held = NULL;
+		program->held_at = -1;
+		break;
+	default:
+		program_check(program, index);
+		break;
+	}
+}
+
+static void *
+program_run(
+	void *argument)
+{
+	struct program *program;
+	unsigned step;
+
+	program = argument;
+	for (step = 0U; step < program->steps; step++)
+		program_step(program);
+	return NULL;
+}
+
+/* Learns from the mount what each of a program's names holds now. */
+static void
+random_learn(
+	struct program *program)
+{
+	struct userfs_attr attr;
+	struct fake_file *file;
+	char path[32];
+	size_t got;
+	int index;
+
+	for (index = 0; index < 5; index++) {
+		program_path(program, index, path);
+		program->present[index] = fake_stat(program->env->session, path, &attr) == 0;
+		if (program->present[index] == 0)
+			continue;
+		CHECK(fake_open(program->env->session, path, 0U, &file) == 0);
+		got = 0U;
+		CHECK(fake_read(file, 0U, program->expected[index], sizeof(program->expected[index]) - 1U, &got) == 0);
+		program->expected[index][got] = '\0';
+		fake_close(file);
+	}
+}
+
+/*
+ * The daemon dies between two steps, and the next one takes over; with the
+ * machine down too (boot), what every name held is somewhere at the service.
+ */
+static void
+random_restart(
+	const char *base,
+	const char *name,
+	struct cl_model *model,
+	struct env *env,
+	struct program programs[2],
+	const char *boot)
+{
+	char held[10][128];
+	unsigned count;
+	unsigned index;
+	int thread;
+
+	count = 0U;
+	for (thread = 0; thread < 2; thread++) {
+		for (index = 0U; index < 5U; index++) {
+			if (programs[thread].present[index] != 0)
+				(void)memcpy(held[count++], programs[thread].expected[index], sizeof(held[0]));
+		}
+	}
+	env_kill(env);
+	for (thread = 0; thread < 2; thread++) {
+		if (programs[thread].held != NULL)
+			fake_close(programs[thread].held);
+		programs[thread].held = NULL;
+		programs[thread].held_at = -1;
+	}
+	userfs_session_close(env->session);
+	if (boot != NULL)
+		test_boot = boot;
+	env_open(env, base, name, model);
+	if (boot == NULL)
+		return;
+
+	wait_settled(env);
+	send_and_round(env);
+	send_and_round(env);
+	for (index = 0U; index < count; index++) {
+		if (held[index][0] != '\0' && cl_model_has_bytes(model, held[index], strlen(held[index])) == 0) {
+			fprintf(stderr, "%s: \"%s\" is nowhere\n", name, held[index]);
+			exit(1);
+		}
+	}
+	for (thread = 0; thread < 2; thread++)
+		random_learn(&programs[thread]);
+}
+
+/* Live things straight inside a folder of the service. */
+static size_t
+live_inside(
+	struct cl_model *model,
+	const char *folder)
+{
+	size_t index;
+	size_t live;
+
+	live = 0U;
+	(void)pthread_mutex_lock(&model->lock);
+	for (index = 0U; index < model->item_count; index++) {
+		if (model->items[index].used != 0 && model->items[index].trashed == 0 &&
+		    strcmp(model->items[index].parent, folder) == 0)
+			live++;
+	}
+	(void)pthread_mutex_unlock(&model->lock);
+	return live;
+}
+
+/* One seed: two programs, three hundred steps, the daemon dying now and then. */
+static void
+random_run(
+	const char *base,
+	unsigned seed)
+{
+	struct cl_model model;
+	struct cl_model_fault fault;
+	struct cl_model_item item;
+	struct env env;
+	struct program programs[2];
+	pthread_t threads[2];
+	static char boots[16][32];
+	uint64_t random;
+	char name[64];
+	char path[32];
+	char file_name[16];
+	size_t top;
+	size_t inside;
+	unsigned boot;
+	unsigned round;
+	unsigned pick;
+	int thread;
+	int index;
+
+	random = 0x9e3779b97f4a7c15ULL * (seed + 1ULL);
+	boot = 0U;
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	(void)snprintf(name, sizeof(name), "random-%u", seed);
+	env_open(&env, base, name, &model);
+	env_round(&env);
+	memset(programs, 0, sizeof(programs));
+	for (thread = 0; thread < 2; thread++) {
+		programs[thread].env = &env;
+		programs[thread].who = thread == 0 ? 'x' : 'y';
+		programs[thread].random = random ^ (0x1234567ULL * (unsigned)(thread + 1));
+		programs[thread].steps = 10U;
+		programs[thread].held_at = -1;
+		(void)snprintf(path, sizeof(path), "%cd", programs[thread].who);
+		CHECK(fake_mkdir(env.session, path) == 0);
+	}
+
+	/* Even seeds lose the machine now and then, not only the daemon. */
+	for (round = 0U; round < 15U; round++) {
+		for (thread = 0; thread < 2; thread++)
+			CHECK(pthread_create(&threads[thread], NULL, program_run, &programs[thread]) == 0);
+		for (thread = 0; thread < 2; thread++)
+			CHECK(pthread_join(threads[thread], NULL) == 0);
+		pick = random_below(&random, 100U);
+		if (pick < 20U) {
+			send_and_round(&env);
+		} else if (pick < 30U) {
+			env_round(&env);
+		} else if (pick < 40U) {
+			send_once(&env);
+		} else if (pick < 48U) {
+			memset(&fault, 0, sizeof(fault));
+			fault.active = 1;
+			fault.kind = CL_MODEL_FAULT_CUT_AFTER;
+			cl_model_add_fault(&model, &fault);
+			send_once(&env);
+			cl_model_clear_faults(&model);
+			/*
+			 * Sent again before the programs go on: until then a thing
+			 * made with no answer is not known to be ours, and shows even
+			 * once a program has removed its own.
+			 */
+			send_and_round(&env);
+		} else if (pick < 58U) {
+			random_restart(base, name, &model, &env, programs, NULL);
+		} else if (pick < 64U && seed % 2U == 0U && boot < 16U) {
+			(void)snprintf(boots[boot], sizeof(boots[boot]), "boot-%u-%u", seed, boot);
+			random_restart(base, name, &model, &env, programs, boots[boot]);
+			boot++;
+		}
+	}
+
+	for (thread = 0; thread < 2; thread++) {
+		if (programs[thread].held != NULL)
+			fake_close(programs[thread].held);
+		programs[thread].held = NULL;
+		for (index = 0; index < 5; index++)
+			program_check(&programs[thread], index);
+	}
+	wait_settled(&env);
+	for (round = 0U; round < 3U; round++)
+		send_and_round(&env);
+
+	/*
+	 * The service has what the programs see; unless the machine went down
+	 * (restored copies), nothing more.
+	 */
+	top = 2U;
+	for (thread = 0; thread < 2; thread++) {
+		(void)snprintf(path, sizeof(path), "%cd", programs[thread].who);
+		CHECK(cl_model_find_live(&model, model.root_id, path, &item) == 0);
+		inside = 0U;
+		for (index = 0; index < 5; index++) {
+			program_check(&programs[thread], index);
+			if (programs[thread].present[index] == 0)
+				continue;
+			if (index < 3) {
+				(void)snprintf(file_name, sizeof(file_name), "%c%d", programs[thread].who, index);
+				expect_model(&model, model.root_id, file_name, programs[thread].expected[index]);
+				top++;
+			} else {
+				(void)snprintf(file_name, sizeof(file_name), "%d", index);
+				expect_model(&model, item.id, file_name, programs[thread].expected[index]);
+				inside++;
+			}
+		}
+		if (boot == 0U)
+			CHECK(live_inside(&model, item.id) == inside);
+		free(item.bytes);
+	}
+	if (boot == 0U)
+		CHECK(live_at_root(&model) == top);
+	env_close(&env);
+	test_boot = "boot1";
+	cl_model_destroy(&model);
+}
+
+/*
+ * A file written, then renamed over a name just freed and removed before any
+ * of it is sent, is gone at the service too: the removal carries the version
+ * the waiting content will leave there.
+ */
+static void
+test_removed_after_rename(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct userfs_attr attr;
+	char first[128];
+	char second[128];
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	CHECK(cl_model_put_file(&model, model.root_id, "a.txt", "first", 5U, 1000, first) == 0);
+	CHECK(cl_model_put_file(&model, model.root_id, "c.txt", "other", 5U, 1000, second) == 0);
+	env_open(&env, base, "removed-after-rename", &model);
+	env_round(&env);
+	program_write(&env, "a.txt", 0U, 0U, "again");
+	wait_settled(&env);
+	CHECK(fake_unlink(env.session, "c.txt") == 0);
+	CHECK(fake_rename(env.session, "a.txt", "c.txt", 0U, NULL) == 0);
+	CHECK(fake_unlink(env.session, "c.txt") == 0);
+	send_and_round(&env);
+	send_and_round(&env);
+	CHECK(fake_stat(env.session, "a.txt", &attr) == ENOENT);
+	CHECK(fake_stat(env.session, "c.txt", &attr) == ENOENT);
+	CHECK(cl_model_count_live(&model, model.root_id, "a.txt") == 0U);
+	CHECK(cl_model_count_live(&model, model.root_id, "c.txt") == 0U);
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/*
+ * Two programs at random, two hundred seeds from CLOUD_WRITE_FIRST (1).
+ */
+static void
+test_random_programs(
+	const char *base)
+{
+	const char *first_text;
+	unsigned first;
+	unsigned seed;
+
+	first_text = getenv("CLOUD_WRITE_FIRST");
+	first = first_text != NULL ? (unsigned)strtoul(first_text, NULL, 10) : 1U;
+	CHECK(first > 0U);
+	CHECK(atexit(random_report) == 0);
+	random_skips_sync = 1;
+	printf("cloud-write: random seeds %u to %u\n", first, first + 199U);
+	for (seed = first; seed < first + 200U; seed++) {
+		random_seed = seed;
+		random_run(base, seed);
+	}
+	random_seed = 0U;
+}
+
+/*
+ * A save by rename keeps the number the name got from the rename through the
+ * settle and the send, so a program that looked it up can go on using it.
+ */
+static void
+test_number_kept(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	struct fake_file *old;
+	struct userfs_attr renamed;
+	struct userfs_attr after;
+	char name[64];
+	char id[128];
+	int held;
+
+	for (held = 0; held < 2; held++) {
+		cl_model_init(&model, 'q', 0, 0, 0U);
+		CHECK(cl_model_put_file(&model, model.root_id, "d.txt", "old", 3U, 1000, id) == 0);
+		(void)snprintf(name, sizeof(name), "number-kept-%d", held);
+		env_open(&env, base, name, &model);
+		env_round(&env);
+		old = NULL;
+		if (held != 0)
+			CHECK(fake_open(env.session, "d.txt", 0U, &old) == 0);
+		CHECK(fake_create(env.session, "t.tmp", &file) == 0);
+		CHECK(fake_write(file, 0U, "new", 3U) == 0);
+		CHECK(fake_rename(env.session, "t.tmp", "d.txt", 0U, NULL) == 0);
+		CHECK(fake_stat(env.session, "d.txt", &renamed) == 0);
+		fake_close(file);
+		wait_settled(&env);
+		CHECK(fake_stat(env.session, "d.txt", &after) == 0);
+		CHECK(after.node == renamed.node);
+		CHECK(fake_getattr(env.session, renamed.node, &after) == 0);
+		send_and_round(&env);
+		send_and_round(&env);
+		CHECK(fake_stat(env.session, "d.txt", &after) == 0);
+		CHECK(after.node == renamed.node);
+		expect_file(&env, "d.txt", "new");
+		if (old != NULL)
+			fake_close(old);
+		env_close(&env);
+		cl_model_destroy(&model);
+	}
+}
+
+/*
+ * A file open while a change of it waits keeps its number when the service is
+ * read again; a change there meanwhile still ends in both contents kept, and
+ * once nothing waits, a change there gives the name a new number again.
+ */
+static void
+test_changed_there_while_waiting(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *held;
+	struct userfs_attr attr;
+	char bytes[64];
+	char id[128];
+	uint64_t node;
+	size_t got;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	CHECK(cl_model_put_file(&model, model.root_id, "f.txt", "one", 3U, 1000, id) == 0);
+	env_open(&env, base, "changed-while-waiting", &model);
+	env_round(&env);
+	program_write(&env, "f.txt", USERFS_OPEN_TRUNCATE, 0U, "mine");
+	wait_settled(&env);
+	CHECK(fake_open(env.session, "f.txt", 0U, &held) == 0);
+	CHECK(fake_read(held, 0U, bytes, sizeof(bytes), &got) == 0);
+	node = fake_node(held);
+
+	/* Changed there while the change waits: ours stays under the name. */
+	CHECK(cl_model_update_file(&model, id, "theirs", 6U, 3000) == 0);
+	env_round(&env);
+	CHECK(fake_stat(env.session, "f.txt", &attr) == 0);
+	CHECK(attr.node == node);
+	expect_file(&env, "f.txt", "mine");
+
+	/* Sent: a conflict, and both are kept. */
+	send_and_round(&env);
+	send_and_round(&env);
+	expect_model(&model, model.root_id, "f.txt", "theirs");
+	CHECK(cl_model_has_bytes(&model, "mine", 4U) != 0);
+	CHECK(live_at_root(&model) == 2U);
+	expect_file(&env, "f.txt", "theirs");
+	CHECK(fake_stat(env.session, "f.txt", &attr) == 0);
+	CHECK(attr.node != node);
+	fake_close(held);
+
+	/* Our own send keeps the number; a later change there renews it. */
+	program_write(&env, "f.txt", USERFS_OPEN_TRUNCATE, 0U, "again");
+	wait_settled(&env);
+	CHECK(fake_open(env.session, "f.txt", 0U, &held) == 0);
+	CHECK(fake_read(held, 0U, bytes, sizeof(bytes), &got) == 0);
+	node = fake_node(held);
+	send_and_round(&env);
+	send_and_round(&env);
+	expect_model(&model, model.root_id, "f.txt", "again");
+	CHECK(fake_stat(env.session, "f.txt", &attr) == 0);
+	CHECK(attr.node == node);
+	CHECK(cl_model_update_file(&model, id, "later", 5U, 4000) == 0);
+	env_round(&env);
+	CHECK(fake_stat(env.session, "f.txt", &attr) == 0);
+	CHECK(attr.node != node);
+	expect_file(&env, "f.txt", "later");
+	fake_close(held);
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
 int
 main(
 	int argc,
@@ -2733,6 +3444,18 @@ main(
 	printf("cloud-write: names_swapped ok\n");
 	test_unpacked(base);
 	printf("cloud-write: unpacked ok\n");
+	test_number_kept(base);
+	printf("cloud-write: number_kept ok\n");
+	test_changed_there_while_waiting(base);
+	printf("cloud-write: changed_there_while_waiting ok\n");
+	test_times_stay(base);
+	printf("cloud-write: times_stay ok\n");
+	test_numbers_after_restart(base);
+	printf("cloud-write: numbers_after_restart ok\n");
+	test_removed_after_rename(base);
+	printf("cloud-write: removed_after_rename ok\n");
+	test_random_programs(base);
+	printf("cloud-write: random_programs ok\n");
 
 	printf("cloud-write: PASS\n");
 	return 0;
