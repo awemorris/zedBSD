@@ -142,6 +142,7 @@ void kwl_record_probe(struct kwl_server *server);
 void kwl_record_panel_open(struct kwl_server *server, const char *via);
 void kwl_record_panel_dismiss(struct kwl_server *server, const char *via);
 int kwl_record_panel_is_open(void);
+int kwl_record_panel_covers(void);
 unsigned kwl_record_panel_open_output(void);
 int kwl_record_panel_showing(void);
 int kwl_record_panel_box(struct kwl_server *server, struct kwl_overlay_box *box);

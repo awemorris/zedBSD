@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds and runs tests/wayland-record-panel-host-test.c, the host test of the
 # screen recording's panel and count (userland/desktop/wayland/record-panel.c)
-# with the recording and the drawing played by the test, with ASan and UBSan.
+# with the area's rules and the recorder's sizes as they are, the recording and
+# the drawing played by the test, with ASan and UBSan.
 #
 #   sh tests/wayland-record-panel-host-test.sh [WORKDIR]
 #
@@ -18,7 +19,8 @@ FLAGS="-std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Wno-unused-paramet
 -fsanitize=address,undefined -fno-sanitize-recover=all -I$ROOT -I$W -I$ROOT/apps/keiland/include"
 mkdir -p "$WORK"
 
-if ! $CC $FLAGS "$ROOT/tests/wayland-record-panel-host-test.c" "$W/record-panel.c" -o "$WORK/test"; then
+if ! $CC $FLAGS "$ROOT/tests/wayland-record-panel-host-test.c" "$W/record-panel.c" "$W/record-area.c" \
+    "$ROOT/userland/desktop/recorder/record-wire.c" -o "$WORK/test"; then
 	echo "the test DID NOT BUILD"
 	echo "wayland-record-panel-host-test: FAIL"
 	exit 1

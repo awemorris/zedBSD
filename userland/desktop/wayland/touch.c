@@ -88,6 +88,7 @@
 #include "edge.h"
 #include "extras.h"
 #include "popup.h"
+#include "record.h"
 #include "subsurface.h"
 #include "userland/desktop/typed-log.h"
 #include <keiland/keiland.h>
@@ -1163,6 +1164,7 @@ contact_begin(
 	int inside;
 	int joined;
 	int held;
+	int covers;
 	int shown;
 	char place[KWL_SECRET_PLACE];
 	const char *at;
@@ -1185,13 +1187,16 @@ contact_begin(
 
 	/*
 	 * While a system dialog (system-dialog.c), the login screen or the lock
-	 * screen holds the input, a finger is its press through the shell, as
-	 * the pointer's left button; one more while another has it goes
-	 * nowhere.  No client, no keyboard's panel and no title bar hears a
-	 * finger meanwhile.
+	 * screen holds the input, or a recording's area covers the display
+	 * (record-panel.c), a finger is its press through the shell, as the
+	 * pointer's left button; one more while another has it goes nowhere.  No
+	 * client, no keyboard's panel and no title bar hears a finger meanwhile.
 	 */
 	held = kwl_system_dialog_holds(server);
 	if (server->greeter || server->locked)
+		held = 1;
+	covers = kwl_record_panel_covers();
+	if (covers)
 		held = 1;
 	if (held) {
 		busy = shell_busy();
