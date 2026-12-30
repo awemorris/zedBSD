@@ -31,16 +31,16 @@
  * one costs two seconds); the target (no root or system account; for
  * Settings, not oneself for a removal or a wheel removal; not a user
  * with a running process for a removal, unless root forces it); the
- * values (a new name, display name, password, shell, user ID and
+ * values (a new name, display name, password, PIN, shell, user ID and
  * groups by the rules).  Then the three files' new texts are made in
  * memory, and a change that would leave no administrator who can log
  * in, where there was one, is refused.  Only then are the files
  * changed, under the lock of the account files: the record of the
  * last user ID given, /etc/passkey's lines of the name (its PIN and
  * security keys, at an addition, so that none left over is taken, a
- * person's account then given the first PIN, 0000; at a removal, so
- * that a new account of the same name never finds them; at a
- * password's reset), at a removal accountd's files of the user's ID
+ * person's account that Settings adds then given the PIN it typed; at
+ * a removal, so that a new account of the same name never finds them;
+ * at a password's reset), at a removal accountd's files of the user's ID
  * (online accounts and saved secrets), then each account file that
  * changed, replaced
  * atomically (group, passwd, shadow for an addition, the reverse
@@ -149,13 +149,6 @@
 #define ADMIN_PATH_MAX		512U
 #define ADMIN_LINE_MAX		(ACCOUNT_HASH_MAX + 512U)
 
-/*
- * The PIN a person's new account is given, which the person changes in
- * Settings: a machine without a keyboard (a tablet) can type it on the
- * login screen's keypad.
- */
-#define ADMIN_FIRST_PIN		"0000"
-
 /* The largest small file read whole: the record of the last user ID, and the automatic login's. */
 #define ADMIN_SMALL_MAX		128U
 
@@ -247,7 +240,7 @@ static void admin_highest_in_directory(const char *path, int by_name, long *high
 static int admin_last_id_raise(long id);
 static int admin_passkey_forget(const char *name, int *changed);
 static int admin_online_forget(long uid);
-static int admin_passkey_first(const char *name, long uid);
+static int admin_passkey_first(const char *name, long uid, const char *pin);
 static int admin_passkey_lines(const char *name, const char *added, int *changed);
 static int admin_passkey_edit(const char *name, const char *added, char *text, char *output, int *changed);
 static int admin_busy(const char *name, long uid);
@@ -796,7 +789,7 @@ admin_add(
 	if (!valid)
 		return ADMIN_BAD_NAME;
 
-	/* Settings' display name and password by the rules. */
+	/* Settings' display name, password and PIN by the rules. */
 	if (!request->by_root) {
 		/* The display name. */
 		valid = admin_display_valid(request->display);
@@ -807,6 +800,11 @@ admin_add(
 		rule = account_password_check(request->fresh, NULL, 0);
 		if (rule != ACCOUNT_PASSWORD_OK)
 			return ADMIN_WEAK_PASSWORD;
+
+		/* The PIN: four to six digits. */
+		valid = passkey_is_pin(request->pin);
+		if (!valid)
+			return ADMIN_BAD_PIN;
 	}
 
 	/* Root's shell, a program that is there. */
@@ -887,10 +885,10 @@ admin_add(
 
 	/*
 	 * No PIN or security key left for the name is taken, and a
-	 * person's account gets the first PIN, 0000, so that it can
-	 * log in on a machine without a keyboard (a tablet).
+	 * person's account that Settings adds gets the PIN typed for it
+	 * (root's form has none).
 	 */
-	error = admin_passkey_first(request->name, id);
+	error = admin_passkey_first(request->name, id, request->pin);
 	if (error != 0)
 		return ADMIN_FAILED;
 
@@ -1921,14 +1919,15 @@ admin_online_forget(
 /*
  * Gives a new account its lines in /etc/passkey: none of the name's left
  * over, and for a person's account (a user ID from ADMIN_ID_FIRST to
- * ADMIN_ID_LAST) the first PIN, ADMIN_FIRST_PIN, hashed like a password.
+ * ADMIN_ID_LAST) with a PIN given, that PIN, hashed like a password.
  * Under the lock of the account files the caller holds.  Returns 0, or an
  * errno value, said in the log.
  */
 static int
 admin_passkey_first(
 	const char *name,
-	long uid)
+	long uid,
+	const char *pin)
 {
 	char hash[ACCOUNT_HASH_MAX];
 	char line[ADMIN_LINE_MAX];
@@ -1936,12 +1935,14 @@ admin_passkey_first(
 	int changed;
 	int error;
 
-	/* A system account gets no PIN: only what was left over goes. */
-	if (uid < ADMIN_ID_FIRST || uid > ADMIN_ID_LAST)
-		return admin_passkey_forget(name, &changed);
+	/* No PIN given, or a system account: only what was left over goes. */
+	if (pin == NULL || uid < ADMIN_ID_FIRST || uid > ADMIN_ID_LAST) {
+		error = admin_passkey_forget(name, &changed);
+		return error;
+	}
 
 	/* The PIN's line. */
-	error = account_password_hash(ADMIN_FIRST_PIN, hash, sizeof(hash));
+	error = account_password_hash(pin, hash, sizeof(hash));
 	if (error == 0) {
 		(void)snprintf(line, sizeof(line), "%s:%ld:pin:%s", name, uid, hash);
 		error = admin_passkey_lines(name, line, &changed);
@@ -1952,11 +1953,11 @@ admin_passkey_first(
 	/* A failure is said. */
 	if (error != 0) {
 		message = strerror(error);
-		syslog(LOG_ERR, "the first PIN of %s could not be set: %s", name, message);
+		syslog(LOG_ERR, "the PIN of %s could not be set: %s", name, message);
 		return error;
 	}
 
-	/* Succeeded: the account has its first PIN. */
+	/* Succeeded: the account has its PIN. */
 	return 0;
 }
 
