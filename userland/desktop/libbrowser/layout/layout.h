@@ -2460,6 +2460,20 @@ int layout_inline_split(const struct layout_box *box);
 size_t layout_inline_line_rects(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, size_t *line, size_t *item, struct layout_rect *rects, size_t max);
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
+
+/*
+ * The shape a list item's marker is drawn as in place of a character: the list style (a CSS_LIST value), how wide it is
+ * along the line, the room between it and the content, and how far its top and its bottom are above the baseline.
+ */
+struct layout_marker_symbol {
+	int kind;
+	layout_unit width;
+	layout_unit gap;
+	layout_unit top;
+	layout_unit bottom;
+};
+
+int layout_marker_symbol(const struct layout_tree *tree, const struct layout_box *box, const struct text_font *font, struct layout_marker_symbol *symbol);
 void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);
 layout_unit layout_empty_line_height(const struct layout_tree *tree, const struct layout_box *box);
 layout_unit layout_inline_empty_shift(const struct layout_tree *tree, const struct layout_line *line, const struct layout_box *box, int *edge);

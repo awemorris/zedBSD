@@ -755,7 +755,9 @@ bounds_inside_marker_shift(
 	const struct layout_line *line)
 {
 	const struct layout_fragment *marker;
+	struct layout_marker_symbol symbol;
 	struct text_glyph glyph;
+	int symbolic;
 	layout_unit gap;
 	size_t index;
 
@@ -782,6 +784,13 @@ bounds_inside_marker_shift(
 	gap = 0;
 	if (tree != NULL && tree->text != NULL && text_glyph(tree->text, &marker->font, 0x20U, 0, &glyph) == 0)
 		gap = layout_glyph_advance(tree->text, holder, &marker->font, 0x20U, &glyph);
+
+	/* A bullet or a triangle has a room of its own. */
+	if (tree != NULL && tree->text != NULL) {
+		symbolic = layout_marker_symbol(tree, holder, &marker->font, &symbol);
+		if (symbolic)
+			gap = symbol.gap;
+	}
 
 	/* Reports the marker advance plus its trailing space. */
 	return marker->width + gap;
