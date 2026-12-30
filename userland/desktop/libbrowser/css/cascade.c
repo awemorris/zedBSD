@@ -1853,6 +1853,7 @@ static const struct css_spaced_color *cascade_spaced_node(struct css_engine *eng
 static void cascade_spaced_replace(struct css_engine *engine, struct css_style *style, int slot, const struct css_spaced_color *color);
 static void cascade_spaced_set(struct css_engine *engine, struct css_style *style, int slot, const struct css_value *value);
 static void cascade_spaced_copy(struct css_engine *engine, struct css_style *style, int slot, const struct css_style *from);
+static int cascade_formula_attach(struct css_engine *engine, int property, int quirks, const struct css_token *tokens, size_t count, uint32_t with, struct css_declaration *declarations, size_t made, struct wb_arena *scratch);
 static const struct css_spaced_color *cascade_spaced_inherited(struct css_engine *engine, const struct css_spaced_color *list);
 static int cascade_spaced_inherited_same(const struct css_spaced_color *kept, const struct css_spaced_color *list, int first);
 static void cascade_svg_target_own(const struct css_style *style, struct css_svg_target *target);
@@ -17592,6 +17593,7 @@ cascade_resolve_pending(
 	struct cascade_match match;
 	struct css_parse parse;
 	struct css_token unset;
+	struct css_token *written;
 	struct wb_vector tokens;
 	struct wb_vector resolved;
 	struct cascade_subst_ctx ctx;
@@ -17599,7 +17601,9 @@ cascade_resolve_pending(
 	size_t index;
 	size_t item;
 	size_t made;
+	size_t written_count;
 	uint32_t color;
+	int found;
 	int pending;
 	int error;
 
@@ -17642,12 +17646,27 @@ cascade_resolve_pending(
 		if (error == 0)
 			error = cascade_scheme_tokens(style, matches[index].declaration, scratch, &tokens);
 
-		/* currentcolor in a color function is the element's color; in color itself, the parent's. */
+		/*
+		 * currentcolor in a color function is the element's color; in color itself, the parent's.  The tokens before it is
+		 * replaced are kept, for an element that inherits the color to work it out again with its own.
+		 */
+		found = 0;
+		written = NULL;
+		written_count = 0;
+		color = style->color;
 		if (error == 0 && matches[index].declaration->scheme_colors) {
-			color = style->color;
-			if (matches[index].declaration->pending_property == CSS_PROP_COLOR)
+			if (matches[index].declaration->pending_property == CSS_PROP_COLOR) {
 				color = parent_color;
-			error = css_current_color_tokens(scratch, tokens.items, tokens.count, color, NULL);
+			} else {
+				written_count = tokens.count;
+				written = wb_arena_alloc(scratch, written_count * sizeof(*written) + 1U);
+				if (written == NULL)
+					error = ENOMEM;
+				else if (written_count != 0U)
+					memcpy(written, tokens.items, written_count * sizeof(*written));
+			}
+			if (error == 0)
+				error = css_current_color_tokens(scratch, tokens.items, tokens.count, color, &found);
 		}
 		if (error == 0) {
 			parse.quirks = 0;
@@ -17657,6 +17676,9 @@ cascade_resolve_pending(
 			parse.quirks = matches[index].declaration->quirks;
 			error = css_parse_property(&parse, matches[index].declaration->pending_property, tokens.items, tokens.count, expanded, &made);
 		}
+		/* The color declarations of a color function that read currentcolor carry what they are worked out of. */
+		if (error == 0 && made > 0 && found && written != NULL)
+			error = cascade_formula_attach(engine, matches[index].declaration->pending_property, matches[index].declaration->quirks, written, written_count, color, expanded, made, scratch);
 		if (error == ENOMEM)
 			break;
 
@@ -17698,6 +17720,76 @@ cascade_resolve_pending(
 	*list = resolved;
 
 	/* Succeeded: no declaration waits any more. */
+	return 0;
+}
+
+/* Gives the color declarations that a value with currentcolor in a color function made the formula they are worked out of again with. */
+static int
+cascade_formula_attach(
+	struct css_engine *engine,
+	int property,
+	int quirks,
+	const struct css_token *tokens,
+	size_t count,
+	uint32_t with,
+	struct css_declaration *declarations,
+	size_t made,
+	struct wb_arena *scratch)
+{
+	struct css_color_formula shape;
+	const struct css_color_formula *formula;
+	struct css_spaced_color *node;
+	struct wb_units text;
+	const uint16_t *kept;
+	size_t length;
+	size_t index;
+	int error;
+
+	/* The value's text, kept by the engine: the same text of a property gives the same formula. */
+	wb_units_init(&text);
+	error = cascade_write_tokens(tokens, count, &text);
+	length = text.length;
+	kept = NULL;
+	if (error == 0 && length != 0U)
+		kept = cascade_keep(engine, text.data, length * sizeof(*text.data));
+	wb_units_release(&text);
+	if (error != 0)
+		return error;
+	if (length == 0U)
+		return 0;
+	if (kept == NULL)
+		return ENOMEM;
+
+	/* Zeroed first, so that the same formula has the same bytes. */
+	memset(&shape, 0, sizeof(shape));
+	shape.text = kept;
+	shape.length = length;
+	shape.property = property;
+	shape.quirks = quirks;
+	formula = cascade_keep(engine, &shape, sizeof(shape));
+	if (formula == NULL)
+		return ENOMEM;
+
+	/* Each color declared gets a node with the formula, with the space it was written in when it has one. */
+	for (index = 0; index < made; index++) {
+		if (declarations[index].value.kind != CSS_VALUE_COLOR)
+			continue;
+		node = wb_arena_alloc(scratch, sizeof(*node));
+		if (node == NULL)
+			return ENOMEM;
+		memset(node, 0, sizeof(*node));
+		if (declarations[index].value.spaced != NULL && declarations[index].value.spaced->packed == declarations[index].value.color) {
+			*node = *declarations[index].value.spaced;
+		} else {
+			node->packed = declarations[index].value.color;
+			node->space = -1;
+		}
+		node->formula = formula;
+		node->with = with;
+		declarations[index].value.spaced = node;
+	}
+
+	/* Succeeded: the colors carry their formula. */
 	return 0;
 }
 
@@ -35794,6 +35886,8 @@ cascade_spaced_node(
 	node.none = color->none;
 	memcpy(node.c, color->c, sizeof(node.c));
 	node.alpha = color->alpha;
+	node.formula = color->formula;
+	node.with = color->with;
 	kept = cascade_keep(engine, &node, sizeof(node));
 	return kept;
 }
@@ -35936,7 +36030,8 @@ cascade_spaced_inherited_same(
 			continue;
 		}
 		if (one->packed != other->packed || one->space != other->space || one->none != other->none ||
-		    one->alpha != other->alpha || memcmp(one->c, other->c, sizeof(one->c)) != 0)
+		    one->alpha != other->alpha || memcmp(one->c, other->c, sizeof(one->c)) != 0 ||
+		    one->formula != other->formula || one->with != other->with)
 			return 0;
 	}
 

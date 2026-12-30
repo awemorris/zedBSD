@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<meta charset="utf-8">
+<style>
+#p { color: rgb(255, 0, 0); --v: currentcolor; border-style: solid; outline-style: solid; }
+#c { color: rgb(0, 128, 0); border-style: solid; outline-style: solid; }
+#g { color: rgb(0, 0, 255); border-style: solid; }
+</style>
+<div id="p"><div id="c"><div id="g"></div></div></div>
+<svg width="0" height="0"><linearGradient id="sp"><stop id="sc"></stop></linearGradient></svg>
+<script>
+function say(name, value) { console.log("TT " + name + ": " + value); }
+const $ = id => document.getElementById(id), p = $("p"), c = $("c"), g = $("g");
+const get = (e, name) => getComputedStyle(e).getPropertyValue(name);
+const values = ["currentcolor", "color-mix(in srgb, currentcolor 50%, white)", "rgb(from currentcolor r g b / 0.5)",
+	"color(from currentcolor srgb g r b)", "hsl(from currentcolor h s 25%)", "contrast-color(currentcolor)", "light-dark(currentcolor, black)",
+	"color-mix(in srgb, color-mix(in srgb, black, currentcolor), black)", "color-mix(in srgb, var(--v), blue)", "color-mix(in srgb, red, blue)"];
+for (const v of values) {
+	p.style.backgroundColor = v;
+	c.style.backgroundColor = "inherit";
+	say(v, get(p, "background-color") + " > " + get(c, "background-color"));
+}
+const mix = "color-mix(in srgb, currentcolor 50%, white)";
+p.style.backgroundColor = c.style.backgroundColor = "";
+for (const name of ["border-top-color", "border-inline-end-color", "outline-color", "column-rule-color", "text-decoration-color", "background-color"]) {
+	p.style.setProperty(name, mix);
+	c.style.setProperty(name, "inherit");
+	g.style.setProperty(name, "inherit");
+	say(name, [p, c, g].map(e => get(e, name)).join(" > "));
+}
+for (const name of ["stop-color", "flood-color", "lighting-color"]) {
+	$("sp").style.color = "rgb(255, 0, 0)";
+	$("sc").style.color = "rgb(0, 128, 0)";
+	$("sp").style.setProperty(name, mix);
+	$("sc").style.setProperty(name, "inherit");
+	say(name, [$("sp"), $("sc")].map(e => get(e, name)).join(" > "));
+}
+for (const name of ["-webkit-text-fill-color", "-webkit-text-stroke-color", "text-emphasis-color", "caret-color", "fill", "stroke", "accent-color"]) {
+	p.style.setProperty(name, mix);
+	say(name, [p, c].map(e => get(e, name)).join(" > "));
+}
+
+/* What the parent and the child do later reaches the child. */
+c.style.color = "rgb(0, 0, 0)";
+say("the child's color", get(c, "background-color") + " > " + get(g, "background-color"));
+p.style.color = "rgb(0, 255, 255)";
+say("the parent's color", get(p, "background-color") + " > " + get(c, "background-color"));
+p.style.backgroundColor = "rgb(1, 2, 3)";
+say("a plain color", get(c, "background-color") + " > " + get(g, "background-color"));
+p.style.backgroundColor = mix;
+c.style.color = "";
+say("the mix again", get(c, "background-color") + " > " + get(g, "background-color"));
+const s = document.createElement("style");
+s.textContent = "#p { background-color: color-mix(in srgb, currentcolor, blue) !important }";
+document.head.append(s);
+say("from a sheet", get(c, "background-color"));
+s.remove();
+document.head.append(document.createElement("style"));
+say("the sheet goes", get(c, "background-color"));
+c.style.backgroundColor = "unset";
+say("unset", get(c, "background-color"));
+c.style.color = "inherit";
+c.style.backgroundColor = "inherit";
+say("the parent's own color", get(c, "background-color"));
+c.style.display = "none";
+say("not shown", get(g, "background-color"));
+say("done", 1);
+</script>
