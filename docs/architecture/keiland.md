@@ -2696,12 +2696,12 @@ signing in, and two others:
 | `STYLES` | The ways the session user can unlock now, as the greeter's `STYLES`. |
 | `KEYOWNER` | As the greeter's, for the session user's keys only. |
 | `CANCEL` | Stop a security key attempt under way. |
-| `ENROLLED` | The session user's PIN and security keys, without secrets (Settings' Users and Security Keys pages). |
+| `ENROLLED` | The session user's PIN and security keys, without secrets (Settings' Users and Sign-in pages). |
 | `ENROLL pin` / `ENROLL fido2 label`, then the current password and the new PIN or the key's PIN on the next lines | Set the PIN or register a security key for the session user. |
 | `REMOVE pin` / `REMOVE fido2 id`, then the current password on the next line | Remove the PIN or a security key of the session user. |
 | `SETOPTIONS key-pin key-touch` (each 0 or 1), then the current password on the next line | Choose whether a sign-in with a key asks the key's PIN, and an unlock its touch. |
 | `SETMETHODS methods` (`password,pin,fido2` or part of it), then the current password on the next line | Choose the sign-in methods of the login and lock screens. |
-| `CHANGE origin what`, `CONFIRM id style`, `GIVE id pin`, `CHANGE CANCEL` | A change of the PIN that sessiond keeps and has confirmed. **Not implemented yet** ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop-not-implemented-yet)). |
+| `CHANGE origin what`, `CONFIRM id style`, `GIVE id pin\|account`, `CHANGE CANCEL` | A change of the PIN that sessiond keeps and has confirmed ([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop)). |
 | `KEYINFO` | What key is there: `KEYINFO count=N`, and for one key its name, whether it has a PIN, the tries left and the PIN's fewest characters. |
 | `KEYPIN set`, then the new PIN on the next line / `KEYPIN change`, then the key's PIN and the new one | Set or change the key's own PIN. |
 | `KEYRESET`, then the current password on the next line | Reset the key: `REPLUG` while it is to be plugged in again, `TOUCH`, then `OK removed=N`. |
@@ -2716,9 +2716,10 @@ socket that another process could connect to exists.
 The lock screen is drawn by the user's own compositor, which runs as the user.
 It sends what the user typed to sessiond with `UNLOCK`, so the compositor
 never sees a password hash, a PIN hash or a key's stored public key. Settings'
-Security Keys page sets the PIN and registers security keys through the
-compositor's system extension, which passes the request to sessiond on the same
-control socket.
+Sign-in page changes the PIN and registers security keys through the
+compositor's system extension, which passes the requests to sessiond on the
+same control socket; for the PIN, Settings sends no secret
+([Changing the PIN from the desktop](security.md#changing-the-pin-from-the-desktop)).
 
 The desktop's on-screen keyboard does not open on the login screen and the lock
 screen; they have a keypad of their own under the field (`lock-keypad.c`). It
