@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <syslog.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -84,6 +85,8 @@ static int draft_text_copy(char **to, const char *text);
 static int draft_text_read(struct mj_value *root, const char *key, char **text);
 static int draft_json(const struct mb_draft *draft, char **text, size_t *length);
 static int draft_json_text(struct mj_value *root, const char *key, const char *text);
+static int draft_json_send(struct mj_value *root, const struct mb_draft *draft);
+static void draft_parse_send(struct mj_value *root, struct mb_draft *draft);
 static int draft_json_files(struct mj_value *root, const struct mb_draft *draft);
 static int draft_parse(int drafts, const char *uuid, struct mb_draft *draft);
 static int draft_parse_files(struct mj_value *root, struct mb_draft *draft);
@@ -435,6 +438,10 @@ mb_draft_parse(
 			(void)snprintf(draft->from_change, sizeof(draft->from_change), "%s", from_change);
 	}
 	free(from_change);
+
+	/* The send of it that may be there already. */
+	if (error == 0)
+		draft_parse_send(root, draft);
 	mj_free(root);
 	if (error != 0) {
 		mb_draft_clear(draft);
@@ -1288,6 +1295,8 @@ draft_json(
 		error = ol_json_set_integer(root, "unsure", 1);
 	if (error == 0)
 		error = draft_json_text(root, "from_change", draft->from_change);
+	if (error == 0 && draft->send_uuid[0] != '\0')
+		error = draft_json_send(root, draft);
 	if (error == 0)
 		error = ol_json_write(root, text, length);
 	mj_free(root);
@@ -1307,6 +1316,72 @@ draft_json_text(
 		return 0;
 	error = ol_json_set_text(root, key, text);
 	return error;
+}
+
+/* Sets the three fields of a send that may be there already. */
+static int
+draft_json_send(
+	struct mj_value *root,
+	const struct mb_draft *draft)
+{
+	char mark[17];
+	int error;
+
+	/* The mark as 16 hexadecimal digits, which a number of the file cannot hold whole. */
+	(void)snprintf(mark, sizeof(mark), "%016llx", (unsigned long long)draft->send_mark);
+	error = draft_json_text(root, "send_uuid", draft->send_uuid);
+	if (error == 0)
+		error = draft_json_text(root, "send_mark", mark);
+	if (error == 0)
+		error = draft_json_text(root, "send_draft", draft->send_draft);
+	return error;
+}
+
+/*
+ * Takes the send that may be there already: its three fields together, each of
+ * its shape, or none.  A broken one is taken as none, so that the draft is
+ * read all the same.
+ */
+static void
+draft_parse_send(
+	struct mj_value *root,
+	struct mb_draft *draft)
+{
+	struct mj_value *uuid;
+	struct mj_value *mark;
+	struct mj_value *named;
+	size_t length;
+	size_t digits;
+	int uuid_valid;
+	int named_valid;
+
+	/* A draft without one has none of them. */
+	uuid = mj_get(root, "send_uuid");
+	mark = mj_get(root, "send_mark");
+	named = mj_get(root, "send_draft");
+	if (uuid == NULL && mark == NULL && named == NULL)
+		return;
+
+	/* All three, as texts. */
+	if (uuid == NULL || mark == NULL || named == NULL ||
+	    uuid->type != MJ_STRING || mark->type != MJ_STRING || named->type != MJ_STRING) {
+		syslog(LOG_WARNING, "mail draft: a note of a send is broken, taken as none");
+		return;
+	}
+
+	/* The two names, and the mark of 16 hexadecimal digits. */
+	uuid_valid = draft_uuid_valid(uuid->text);
+	named_valid = draft_uuid_valid(named->text);
+	length = strlen(mark->text);
+	digits = strspn(mark->text, "0123456789abcdef");
+	if (!uuid_valid || !named_valid || length != 16U || digits != 16U) {
+		syslog(LOG_WARNING, "mail draft: a note of a send is broken, taken as none");
+		return;
+	}
+
+	(void)snprintf(draft->send_uuid, sizeof(draft->send_uuid), "%s", uuid->text);
+	(void)snprintf(draft->send_draft, sizeof(draft->send_draft), "%s", named->text);
+	draft->send_mark = (uint64_t)strtoull(mark->text, NULL, 16);
 }
 
 /* Sets the list of attached files. */

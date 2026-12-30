@@ -540,6 +540,10 @@ touch_gestures(
 			/* A long press on a word selects it, with its handles. */
 			selected = pv_select_word_at(app, (int)floor(gesture.x), (int)floor(gesture.y));
 			pv_log("TOUCH long-press x=%.0f y=%.0f selected=%d", gesture.x, gesture.y, selected);
+
+			/* Where there is no word, the context menu opens (not for a press that caught gliding pages). */
+			if (!selected && !touch->caught)
+				pv_app_ask_context(app, (int)floor(gesture.x), (int)floor(gesture.y));
 			break;
 		case KL_GESTURE_DRAG_BEGIN:
 			touch_drag_begin(touch, app, now);

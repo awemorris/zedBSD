@@ -107,6 +107,20 @@ static void window_put_unknown_same(void);
 static void window_put_unknown_sent(void);
 static void window_put_unknown_sent_changed(void);
 static void window_put_unknown_discarded(void);
+static void window_reopen_unknown_changed(void);
+static void window_reopen_unknown_same(void);
+static void window_reopen_unnoted(void);
+static void window_reopen(const char *home, void (*first)(void), void (*again)(void), size_t settled);
+static void window_compose(void);
+static void window_compose_end(void);
+static void window_draft_open(void);
+static void session_unknown_edited(void);
+static void session_reopened_changed(void);
+static void session_unknown_not_placed(void);
+static void session_reopened_same(void);
+static void session_unnoted(void);
+static void session_reopened_unnoted(void);
+static size_t drafts_noted(const struct test_account *account);
 static void serving_take(const struct ol_control_request *request);
 static int words_hold(const char *part);
 static void window_press(const char *text);
@@ -1352,6 +1366,243 @@ window_put_unknown_discarded(
 	writing_end(&account);
 }
 
+/* How many drafts note a send that may be there already. */
+static size_t
+drafts_noted(
+	const struct test_account *account)
+{
+	struct mb_draft *list;
+	size_t count;
+	size_t damaged;
+	size_t at;
+	size_t noted;
+	int error;
+
+	list = NULL;
+	count = 0U;
+	damaged = 0U;
+	error = mb_drafts_read(account->path, &list, &count, &damaged);
+	CHECK(error == 0 && damaged == 0U);
+	noted = 0U;
+	for (at = 0U; at < count; at++) {
+		if (list[at].send_uuid[0] != '\0')
+			noted++;
+	}
+	mb_drafts_free(list, count);
+	return noted;
+}
+
+/*
+ * One account served by two windows, one after the other, each a process of
+ * its own: what the second knows of the first is what is on the disk.  settled
+ * is how many messages wait in incoming/ after the first.
+ */
+static void
+window_reopen(
+	const char *home,
+	void (*first)(void),
+	void (*again)(void),
+	size_t settled)
+{
+	struct test_account account;
+	struct resident resident;
+	char mail[PATH_MAX];
+
+	test_home(home, mail, sizeof(mail));
+	test_account_make(&account, mail, "acct-a", 1);
+	test_put(&account, account.inbox, "Arrived", 1000);
+	resident_open(&resident, &account);
+	session_account = &account;
+	session_resident = &resident;
+	session_mail = mail;
+	test_window(first);
+	CHECK(incoming_count(&account) == settled);
+	test_window(again);
+	test_account_close(&account);
+}
+
+/* A window of the two, with the message about "ok plan" being written in it. */
+static void
+window_compose(
+	void)
+{
+	receiver_start(session_mail);
+	receiver_status_account("acct-a");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_open();
+	window_for(1500);
+	window_action(ML_ACTION_NEW);
+	CHECK(window_has("Attach..."));
+	window_field("To", "friend@example.com");
+	window_field("Subject", "ok plan");
+}
+
+/* Closes a window of the two. */
+static void
+window_compose_end(
+	void)
+{
+	window_close();
+	receiver_stop();
+}
+
+/* A window of the two that opens the draft of the message there. */
+static void
+window_draft_open(
+	void)
+{
+	receiver_start(session_mail);
+	receiver_status_account("acct-a");
+	window_status("", "idle", 1700000000, -1, 0);
+	window_open();
+	window_for(1500);
+	window_press("Drafts");
+	window_press("To: friend@example.com");
+	CHECK(window_has("Attach..."));
+}
+
+/* The first window: a put that cannot be told, then the writing edited. */
+static void
+session_unknown_edited(
+	void)
+{
+	window_compose();
+	put_fault = PUT_PLACED;
+	put_hides = 1;
+	window_action(ML_ACTION_SEND);
+	incoming_broken = 0;
+	window_field("Subject", " edited");
+	window_compose_end();
+}
+
+/*
+ * The second window: the edited one is not put while the earlier version
+ * waits, is told when that one was sent, and is then sent once.
+ */
+static void
+session_reopened_changed(
+	void)
+{
+	static const char *const earlier =
+	    "An earlier version of this message is already waiting to be sent. Discard it in Outbox to send this one.";
+	size_t noted;
+
+	window_draft_open();
+	CHECK(window_has("ok plan edited"));
+	window_action(ML_ACTION_SEND);
+	CHECK(window_has(earlier));
+	CHECK(window_has("Attach..."));
+	CHECK(incoming_count(session_account) == 1U);
+
+	/* The earlier version is sent: told once, and the note leaves the draft. */
+	resident_settle(session_resident);
+	window_action(ML_ACTION_SEND);
+	CHECK(window_has("An earlier version of this message was already sent. Send again to send this one too."));
+	CHECK(window_has("Attach..."));
+	CHECK(incoming_count(session_account) == 0U);
+	window_for(2600);
+	noted = drafts_noted(session_account);
+	CHECK(noted == 0U);
+	resident_settle(session_resident);
+	CHECK(session_resident->taken_count == 1U && strcmp(session_resident->subjects[0], "ok plan") == 0);
+
+	window_action(ML_ACTION_SEND);
+	CHECK(window_has("The message is being sent."));
+	CHECK(incoming_count(session_account) == 1U);
+	resident_settle(session_resident);
+	CHECK(session_resident->taken_count == 2U && strcmp(session_resident->subjects[1], "ok plan edited") == 0);
+	window_compose_end();
+}
+
+/* A put that cannot be told, the window closed and opened again. */
+static void
+window_reopen_unknown_changed(
+	void)
+{
+	window_reopen("y1", session_unknown_edited, session_reopened_changed, 1U);
+}
+
+/* The first window: a put that did nothing and cannot be told. */
+static void
+session_unknown_not_placed(
+	void)
+{
+	size_t noted;
+
+	window_compose();
+	put_fault = PUT_NOT_PLACED;
+	put_hides = 1;
+	window_action(ML_ACTION_SEND);
+	incoming_broken = 0;
+	CHECK(window_has("Attach..."));
+	noted = drafts_noted(session_account);
+	CHECK(noted == 1U);
+	window_compose_end();
+}
+
+/* The second window: the same writing is sent, once. */
+static void
+session_reopened_same(
+	void)
+{
+	size_t all;
+
+	window_draft_open();
+	window_action(ML_ACTION_SEND);
+	CHECK(!window_has("Attach..."));
+	CHECK(incoming_count(session_account) == 1U);
+	resident_settle(session_resident);
+	CHECK(session_resident->taken_count == 1U && strcmp(session_resident->subjects[0], "ok plan") == 0);
+	window_for(1500);
+	(void)drafts_about(session_account, "ok plan", &all);
+	CHECK(all == 0U);
+	window_compose_end();
+}
+
+/* A put that did nothing and cannot be told, the window closed and opened again. */
+static void
+window_reopen_unknown_same(
+	void)
+{
+	window_reopen("y2", session_unknown_not_placed, session_reopened_same, 0U);
+}
+
+/* The first window: a writing kept, with no send of it. */
+static void
+session_unnoted(
+	void)
+{
+	size_t noted;
+
+	window_compose();
+	window_for(2600);
+	noted = drafts_noted(session_account);
+	CHECK(noted == 0U);
+	window_compose_end();
+}
+
+/* The second window: it is sent as it is, once. */
+static void
+session_reopened_unnoted(
+	void)
+{
+	window_draft_open();
+	window_action(ML_ACTION_SEND);
+	CHECK(!window_has("Attach..."));
+	CHECK(incoming_count(session_account) == 1U);
+	resident_settle(session_resident);
+	CHECK(session_resident->taken_count == 1U && strcmp(session_resident->subjects[0], "ok plan") == 0);
+	window_compose_end();
+}
+
+/* A draft that notes no send is sent as it is, once. */
+static void
+window_reopen_unnoted(
+	void)
+{
+	window_reopen("y3", session_unnoted, session_reopened_unnoted, 0U);
+}
+
 /* The resident's side of a request of the window, when one serves it. */
 int
 __wrap_ol_control_server_take(
@@ -2275,6 +2526,12 @@ main(
 	printf("put unknown, sent, changed\n");
 	test_window(window_put_unknown_discarded);
 	printf("put unknown, discarded\n");
+	window_reopen_unknown_changed();
+	printf("opened again, changed\n");
+	window_reopen_unknown_same();
+	printf("opened again, same\n");
+	window_reopen_unnoted();
+	printf("opened again, unnoted\n");
 	printf("put faults done\n");
 	test_window(window_check_found);
 	test_window(window_check_missing);

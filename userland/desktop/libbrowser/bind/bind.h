@@ -118,6 +118,16 @@ struct bind_font_place {
 	int state;
 };
 
+/*
+ * The file of a face a script made from bytes (bind_host.fonts_declare): the bytes, the caller's, and the number of the
+ * face's first declaration for the document, whose file this one may share (0: this is the first).
+ */
+struct bind_font_file {
+	const unsigned char *bytes;
+	size_t length;
+	uint32_t first;
+};
+
 /* What element_bitmap says of a picture besides its pixels. */
 #define BIND_PICTURE_BROKEN	0x1U
 #define BIND_PICTURE_TAINTED	0x2U
@@ -1380,9 +1390,9 @@ struct bind_host {
 	 * again (quiet: no page text names it).  0, EINVAL when the text names no face to fetch, or ENOMEM.  fonts_drop
 	 * takes that face away again, and fonts_state tells where it is (enum bind_fonts_state).
 	 * fonts_state of number 0 tells whether any face of the document is on its way (coming), or else a sheet of it that
-	 * may name one (unasked), or neither (in).
+	 * may name one (unasked), or neither (in).  file (NULL: none) is the file of a face made from bytes, in place of its src.
 	 */
-	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
+	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, const struct bind_font_file *file, uint32_t *id);
 	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
 	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id, int start);
 	/* Lists the active sheet faces of a document in cascade order (struct bind_font_place). */

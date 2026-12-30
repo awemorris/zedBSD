@@ -8926,6 +8926,13 @@ cascade_compute(
 		style->font_style = parent->font_style;
 		style->font_oblique = parent->font_oblique;
 		style->font_variant_caps = parent->font_variant_caps;
+		style->font_ligatures = parent->font_ligatures;
+		style->font_numeric = parent->font_numeric;
+		style->font_east_asian = parent->font_east_asian;
+		style->font_position = parent->font_position;
+		style->font_emoji = parent->font_emoji;
+		style->font_alternates = parent->font_alternates;
+		style->font_language_override = parent->font_language_override;
 		style->font_stretch = parent->font_stretch;
 		style->font_non_shorthand = parent->font_non_shorthand;
 		style->font_kerning = parent->font_kerning;
@@ -27958,9 +27965,22 @@ cascade_apply(
 		else if (property == CSS_PROP_FONT_SIZE_ADJUST)
 			cascade_font_adjust(engine, style, value);
 		else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
+			style->font_east_asian = (uint8_t)value->keyword;
 			style->font_east_asian_proportional = 0;
-			if ((value->keyword & 2) != 0)
+			if (((unsigned)value->keyword & CSS_FONT_EAST_ASIAN_WIDTHS) == CSS_FONT_EAST_ASIAN_PROPORTIONAL)
 				style->font_east_asian_proportional = 1;
+		} else if (property == CSS_PROP_FONT_VARIANT_LIGATURES) {
+			style->font_ligatures = (uint16_t)value->keyword;
+		} else if (property == CSS_PROP_FONT_VARIANT_NUMERIC) {
+			style->font_numeric = (uint16_t)value->keyword;
+		} else if (property == CSS_PROP_FONT_VARIANT_POSITION) {
+			style->font_position = (uint8_t)value->keyword;
+		} else if (property == CSS_PROP_FONT_VARIANT_EMOJI) {
+			style->font_emoji = (uint8_t)value->keyword;
+		} else if (property == CSS_PROP_FONT_VARIANT_ALTERNATES) {
+			style->font_alternates = (uint8_t)value->keyword;
+		} else if (property == CSS_PROP_FONT_LANGUAGE_OVERRIDE) {
+			style->font_language_override = value->keyword != 0 ? value->ident : NULL;
 		}
 		break;
 	}
@@ -29533,7 +29553,20 @@ cascade_inherit(
 			style->font_adjust_metric = parent->font_adjust_metric;
 			style->font_adjust = parent->font_adjust;
 		} else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
+			style->font_east_asian = parent->font_east_asian;
 			style->font_east_asian_proportional = parent->font_east_asian_proportional;
+		} else if (property == CSS_PROP_FONT_VARIANT_LIGATURES) {
+			style->font_ligatures = parent->font_ligatures;
+		} else if (property == CSS_PROP_FONT_VARIANT_NUMERIC) {
+			style->font_numeric = parent->font_numeric;
+		} else if (property == CSS_PROP_FONT_VARIANT_POSITION) {
+			style->font_position = parent->font_position;
+		} else if (property == CSS_PROP_FONT_VARIANT_EMOJI) {
+			style->font_emoji = parent->font_emoji;
+		} else if (property == CSS_PROP_FONT_VARIANT_ALTERNATES) {
+			style->font_alternates = parent->font_alternates;
+		} else if (property == CSS_PROP_FONT_LANGUAGE_OVERRIDE) {
+			style->font_language_override = parent->font_language_override;
 		}
 
 		break;

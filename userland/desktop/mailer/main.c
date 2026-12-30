@@ -1827,7 +1827,7 @@ ml_sent_news(
 	/* A version that may wait to be sent is looked for before the next Send. */
 	differs = strcmp(mailer->view.writing.draft.uuid, news->key);
 	if (mailer->view.composing && differs == 0)
-		ml_view_writing_send_state(&mailer->view, news);
+		ml_view_writing_send_state(&mailer->view, news, now);
 	words = "The message could not be sent.";
 	if (news->error == ENOSPC || news->error == EDQUOT)
 		words = "The message could not be sent: the disk is full.";

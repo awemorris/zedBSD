@@ -190,6 +190,7 @@ static void test_music_bounds_and_fit(struct kl_text *text);
 static void test_music_shrink_restore(struct kl_text *text);
 static void test_music_guide_mode(struct kl_text *text);
 static void test_music_keyboard_and_keep(struct kl_text *text);
+static void test_music_context(struct kl_text *text);
 #elif defined(MEDIA_TEST_PHOTOS)
 static ph_time mock_time_make(int year, int month, int day, int hour);
 static void mock_photos_init(void);
@@ -915,6 +916,7 @@ main(
 	test_music_shrink_restore(&text);
 	test_music_guide_mode(&text);
 	test_music_keyboard_and_keep(&text);
+	test_music_context(&text);
 #elif defined(MEDIA_TEST_PHOTOS)
 	label = "photos";
 	mock_photos_init();
@@ -1581,6 +1583,79 @@ mock_music_init(
 		mock_songs[i].duration_ms = (int64_t)(180 + (int)(i % 90U)) * 1000;
 		mock_songs[i].album = i / 10U;
 	}
+}
+
+/* Verifies what a right press is on in Music's view, and what the context menu's actions ask. */
+static void
+test_music_context(
+	struct kl_text *text)
+{
+	struct test_driver drv;
+	struct mu_request request;
+	unsigned on;
+	int taken;
+
+	/* One opaque frame of 900x600: a column of 252, the songs' rows of 40 from 168, the bar from 520. */
+	test_driver_init(&drv, text, 900, 600, 0);
+	test_driver_draw_frame(&drv);
+
+	/* The second song's row: the song is chosen and nothing is asked. */
+	on = mu_view_context(&drv.view, 500.0, 227.0, drv.now_us);
+	test_expect("music context: song row", on == MU_CONTEXT_SONG);
+	test_expect("music context: song chosen", drv.view.chosen == 1);
+	test_expect("music context: song asks nothing", drv.view.request_count == 0U);
+
+	/* Its album shown: the song stays chosen. */
+	kl_field_set(&drv.view.search, "Track");
+	mu_view_action(&drv.view, MU_ACTION_SHOW_ALBUM, drv.now_us);
+	test_expect("music context: show album", drv.view.album == 0);
+	test_expect("music context: show album ends the search", drv.view.search.length == 0U);
+	test_expect("music context: show album keeps the song", drv.view.chosen == 1);
+
+	/* Play of the menu: the song chosen is asked for. */
+	mu_view_action(&drv.view, MU_ACTION_PLAY_CHOSEN, drv.now_us);
+	taken = mu_view_take_request(&drv.view, &request);
+	test_expect("music context: play chosen", taken == 1 && request.action == MU_ACTION_SONG && request.song == 1);
+	test_expect("music context: one request", drv.view.request_count == 0U);
+
+	/* The second album's row (All Songs first): it is shown, the search ends, no song is chosen. */
+	drv.dirty = 1;
+	test_driver_draw_frame(&drv);
+	kl_field_set(&drv.view.search, "Track");
+	on = mu_view_context(&drv.view, 100.0, 244.0, drv.now_us);
+	test_expect("music context: album row", on == MU_CONTEXT_ALBUM);
+	test_expect("music context: album shown", drv.view.album == 1);
+	test_expect("music context: album ends the search", drv.view.search.length == 0U);
+	test_expect("music context: album chooses no song", drv.view.chosen == -1);
+
+	/* Play with no song chosen: the album's first. */
+	mu_view_action(&drv.view, MU_ACTION_PLAY_CHOSEN, drv.now_us);
+	taken = mu_view_take_request(&drv.view, &request);
+	test_expect("music context: play album", taken == 1 && request.action == MU_ACTION_SONG && request.song == 10);
+
+	/* The bar, and the header, which has no menu. */
+	drv.dirty = 1;
+	test_driver_draw_frame(&drv);
+	on = mu_view_context(&drv.view, 450.0, 560.0, drv.now_us);
+	test_expect("music context: bar", on == MU_CONTEXT_BAR);
+	on = mu_view_context(&drv.view, 700.0, 60.0, drv.now_us);
+	test_expect("music context: header", on == MU_CONTEXT_NONE);
+
+	/* All Songs scrolled by 20: the part of the first row above the list takes no press, the rest does. */
+	drv.view.album = -1;
+	kl_scroll_move_to(&drv.view.songs_scroll, 0.0, 20.0, 0, drv.now_us);
+	drv.dirty = 1;
+	test_driver_draw_frame(&drv);
+	on = mu_view_context(&drv.view, 500.0, 158.0, drv.now_us);
+	test_expect("music context: row hidden above the list", on == MU_CONTEXT_NONE);
+	on = mu_view_context(&drv.view, 500.0, 178.0, drv.now_us);
+	test_expect("music context: row part seen", on == MU_CONTEXT_SONG && drv.view.chosen == 0);
+
+	/* The collection looked through again: the last frame's places are no more. */
+	mu_view_forget_pictures(&drv.view);
+	on = mu_view_context(&drv.view, 500.0, 178.0, drv.now_us);
+	test_expect("music context: forgotten", on == MU_CONTEXT_NONE);
+	test_driver_release(&drv);
 }
 
 /* Verifies untouched Music frames match the pre-change pixel SHA-256 hashes. */
