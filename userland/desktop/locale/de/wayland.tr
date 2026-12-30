@@ -256,11 +256,11 @@ msg	Bluetooth is off	Bluetooth ist aus
 # userland/desktop/wayland/bluetooth-bar.c:832
 msg	Starting...	Wird gestartet...
 # userland/desktop/wayland/bluetooth-bar.c:834
-msg	The adapter's firmware is missing	Die Firmware des Adapters fehlt
+msg	Adapter firmware is missing	Adapter-Firmware fehlt
 # userland/desktop/wayland/bluetooth-bar.c:836
-msg	This adapter is not supported	Dieser Adapter wird nicht unterstützt
+msg	Adapter not supported	Adapter nicht unterstützt
 # userland/desktop/wayland/bluetooth-bar.c:838
-msg	Bluetooth is not available	Bluetooth ist nicht verfügbar
+msg	Bluetooth is not available	Bluetooth nicht verfügbar
 # userland/desktop/wayland/bluetooth-bar.c:945
 msg	Disconnect	Trennen
 # userland/desktop/wayland/bluetooth-bar.c:947
@@ -568,15 +568,15 @@ msg	Key for {1}	Schlüssel für {1}
 # userland/desktop/wayland/network.c:1280
 msg	Enter: join   Esc: cancel	Eingabe: verbinden   Esc: abbrechen
 # userland/desktop/wayland/network.c:1296
-msg	Starting the network service...	Netzwerkdienst wird gestartet...
+msg	Starting the service...	Dienst wird gestartet...
 # userland/desktop/wayland/network.c:1302
-msg	Network service not available	Netzwerkdienst nicht verfügbar
+msg	Service not available	Dienst nicht verfügbar
 # userland/desktop/wayland/network.c:1309
 msg	No Wi-Fi hardware	Keine WLAN-Hardware
 # userland/desktop/wayland/network.c:1312
 msg	Wi-Fi is off	WLAN ist aus
 # userland/desktop/wayland/network.c:1315
-msg	Searching for a known network	Suche nach bekanntem Netzwerk
+msg	Looking for a network...	Netzwerk wird gesucht...
 # userland/desktop/wayland/network.c:1321
 msg	Connected to {1}	Verbunden mit {1}
 # userland/desktop/wayland/network.c:1427, userland/desktop/wayland/network.c:2319

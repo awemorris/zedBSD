@@ -2358,18 +2358,33 @@ test_group5_rename_and_overlays(
 	char home[FM_PATH_MAX];
 	char label[64];
 	int overlay;
+	int width;
 	int before;
 	int error;
 
-	/* Sets up list view so rename draws inside the first row. */
+	/* Among the icons, the field shows the whole of a name wider than the cell. */
 	snprintf(home, sizeof(home), "%s/home-g5", root);
 	(void)setup_home(home);
 	error = env_init(&test_main_env, text, folder, TEST_WIDTH, TEST_HEIGHT);
 	check("g5_env_init", error == 0);
 	if (error != 0)
 		return;
+	test_main_env.app.view = FM_VIEW_ICONS;
+	(void)env_draw(&test_main_env, 1000ULL, 2000ULL);
+	fm_select_only(fm_ui_tab(&test_main_env.app), 1);
+	fm_action_rename_begin(&test_main_env.app);
+	(void)env_draw(&test_main_env, 2000ULL, 3000ULL);
+	ev = make_text("untitled folder", 50ULL);
+	env_window_event(&test_main_env, &ev, 1);
+	(void)env_draw(&test_main_env, 3000ULL, 3500ULL);
+	(void)env_draw(&test_main_env, 3500ULL, 4000ULL);
+	width = kl_text_width(text, test_main_env.app.rename.text, test_main_env.app.rename.length, 14U, 0);
+	check("g5_icons_rename_shows_the_name", test_main_env.app.rename_shown != 0 && test_main_env.app.rename_rect.width >= width + 24);
+	fm_action_rename_end(&test_main_env.app, 0);
+
+	/* Sets up list view so rename draws inside the first row. */
 	test_main_env.app.view = FM_VIEW_LIST;
-	(void)env_draw(&test_main_env, 1000ULL, 5000ULL);
+	(void)env_draw(&test_main_env, 4000ULL, 5000ULL);
 
 	/* 5a. Starts rename, types text, drags the sidebar gap, and confirms rename field and text stay intact. */
 	tab = fm_ui_tab(&test_main_env.app);
