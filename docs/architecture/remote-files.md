@@ -295,6 +295,20 @@ the host lets a user mount one, one over a small and one over a read-only file
 system; it runs `tests/remote-backend-check.c` against the sftp server with
 and without its extensions.
 
+## The SMB backend
+
+**The list of a host's shares** (`smb-browse.c`, the backend's `browse`, for a
+registration that names no share) connects the share `IPC$`, opens the pipe
+`srvsvc`, binds the interface and calls NetrShareEnum at level 1, the bytes
+made and read by the codec of `libsmbclient` (`smb-rpc.h`,
+[smb-client.md](smb-client.md)).  The answer is collected whole, and the pipe
+and `IPC$` are let go of, before the first share is told; only disk shares
+that are not hidden are told, in the server's order, with their comments.  A
+share connected after its caller gave up is let go of when the answer comes.
+A server that refuses the pipe or the list gives that errno, `EACCES` as a
+rule.  `tests/remote-smb-browse-host-test.sh` checks it against the fake
+server.
+
 ## Names
 
 Names are strings of bytes and are carried as they are, UTF-8 or not; neither
