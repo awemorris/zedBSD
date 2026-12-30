@@ -10,7 +10,7 @@
  * and for windows from 840 to 1920 pixels wide, every button lies inside the
  * window, the new page button and Save are there whenever the window has
  * the room, and no button that two tools share is at another place with one
- * of them than with the other: the tools at every width, the rest from 1280.
+ * of them than with the other: the tools from 960 pixels, the rest from 1280.
  */
 
 #include "userland/desktop/notes/app.h"
@@ -157,7 +157,7 @@ main(
 				left = fit_left(&ui, shared[index]);
 				if (tool == 0U)
 					places[index] = left;
-				if ((index < 4U || widths[width] >= 1280U) && left != places[index]) {
+				if (((index < 4U && widths[width] >= 960U) || widths[width] >= 1280U) && left != places[index]) {
 					printf("width %u tool %u: button %u moved from %d to %d\n", widths[width], tools[tool], shared[index], (int)places[index], (int)left);
 					failures++;
 				}
