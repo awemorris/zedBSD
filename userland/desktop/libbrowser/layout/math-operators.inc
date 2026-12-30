@@ -10,6 +10,13 @@
  * characters in order, with the spaces before and after in eighteenths of an em
  * and the properties, then the operators of two characters.
  * https://w3c.github.io/mathml-core/#operator-dictionary
+ *
+ * The table includes material copied from or derived from MathML Core.
+ * Copyright (C) 2026 World Wide Web Consortium.  Distributed under the W3C
+ * Software and Document License
+ * (https://www.w3.org/copyright/software-license-2023/): the notice is in
+ * userland/base/licenses/browser/W3C-MathML-Core, which is installed as
+ * /usr/share/licenses/browser/W3C-MathML-Core.
  */
 
 /* The prefix form. */

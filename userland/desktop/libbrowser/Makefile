@@ -15,6 +15,7 @@ endif
 LIBBROWSER_IMAGE_DATA := \
 	/usr/share/licenses/browser/WHATWG-entities=userland/base/licenses/browser/WHATWG-entities \
 	/usr/share/licenses/browser/WHATWG-encoding=userland/base/licenses/browser/WHATWG-encoding \
+	/usr/share/licenses/browser/W3C-MathML-Core=userland/base/licenses/browser/W3C-MathML-Core \
 	/usr/share/licenses/browser/Unicode-License-V3=userland/base/licenses/browser/Unicode-License-V3 \
 	/usr/share/licenses/browser/Public-Suffix-List-MPL-2.0=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0 \
 	/usr/share/licenses/browser/+LICENSE=userland/base/licenses/browser/+LICENSE
