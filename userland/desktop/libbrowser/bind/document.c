@@ -34,7 +34,7 @@ static int document_close(struct vm_realm *realm, vm_value this_value, const vm_
 static void document_erase_listeners(struct bind_window *window);
 static int document_stream_open(struct bind_window *window);
 static void document_load_drop(struct bind_window *window);
-static int document_stream_finish(struct bind_window *window);
+static int document_stream_finish(struct vm_cover cover, struct bind_window *window);
 static int document_stream_closable(const struct bind_window *window);
 static int document_stream_pointless(const struct bind_window *window);
 static int document_stream_script(struct vm_cover cover, void *context, struct dom_element *script, uint32_t line, uint32_t column);
@@ -1024,7 +1024,7 @@ document_write_text(
 		if (window->document_parser_depth == 0) {
 			closable = document_stream_closable(window);
 			if (status == 0 && closable)
-				status = document_stream_finish(window);
+				status = document_stream_finish(VM_COVER_NONE, window);
 			if (status != 0) {
 				html_parser_destroy(window->document_parser);
 				window->document_parser = NULL;
@@ -1443,11 +1443,15 @@ document_close(
 	struct dom_document *document;
 	struct bind_window *window;
 	struct vm_cell *owner;
+	struct vm_cover cover;
 	int closable;
 	int status;
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+
+	/* The end of the input runs events, after which nothing here uses a cell that is in no root. */
+	cover = vm_cover_native(realm, document_close);
 
 	/* XML closing is invalid even when there is no associated stream. */
 	*result = VM_VALUE_UNDEFINED;
@@ -1480,7 +1484,7 @@ document_close(
 	status = vm_heap_add_root(realm->heap, &owner);
 	if (status != 0)
 		return status;
-	status = document_stream_finish(window);
+	status = document_stream_finish(cover, window);
 	vm_heap_remove_root(realm->heap, &owner);
 	if (status != 0)
 		return status;
@@ -1672,9 +1676,13 @@ document_load_drop(
 	return;
 }
 
-/* Runs EOF under active-parser ownership and releases storage only after return. */
+/*
+ * Runs EOF under active-parser ownership and releases storage only after
+ * return.  cover is the close's (vm/gc.h), for the events of the page's end.
+ */
 static int
 document_stream_finish(
+	struct vm_cover cover,
 	struct bind_window *window)
 {
 	struct dom_element *element;
@@ -1697,7 +1705,7 @@ document_stream_finish(
 
 	/* A primary Page's document runs the end of its parse (its readiness moves with it). */
 	if (status == 0 && !window->owned && !window->parser_aborted && window->host.document_stream_end != NULL)
-		return window->host.document_stream_end(window->host.context);
+		return window->host.document_stream_end(cover, window->host.context);
 	window->ready_state = "complete";
 	if (status != 0)
 		return status;
@@ -1807,7 +1815,7 @@ bind_stream_script_end(
 	if (window->document_parser_depth == 0) {
 		closable = document_stream_closable(window);
 		if (status == 0 && closable)
-			status = document_stream_finish(window);
+			status = document_stream_finish(VM_COVER_NONE, window);
 		if (status != 0) {
 			html_parser_destroy(window->document_parser);
 			window->document_parser = NULL;
