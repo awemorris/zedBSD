@@ -10,7 +10,8 @@
  * libkeiland's widgets and text, works it with keys, the pointer and a
  * finger, and writes pictures in the light and the dark appearance at three
  * scales.  The words and places of each frame are read through
- * kl_text_draw_fit, and the rows drawn counted through kl_list_row.
+ * kl_text_draw_fit and kl_text_draw (the buttons'), and the rows drawn
+ * counted through kl_list_row.
  *
  *   browser-library-view-host-test OUTDIR FONT FALLBACK [speed]
  *
@@ -56,6 +57,8 @@ unsigned kl_appearance_get(const struct kl_appearance *appearance);
 void keiui_theme_set(unsigned appearance, unsigned accent);
 int __real_kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
 int __wrap_kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
+int __real_kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
+int __wrap_kl_text_draw(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, size_t length, unsigned pixels, int bold, kl_color color);
 unsigned __real_kl_list_row(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_list *list, size_t index, struct kl_rect *row, kl_color *ink);
 unsigned __wrap_kl_list_row(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_list *list, size_t index, struct kl_rect *row, kl_color *ink);
 
@@ -79,6 +82,7 @@ static struct library_act chosen;
 static char chosen_url[256];
 static char chosen_host[256];
 
+static void record(const char *string, size_t length, int x, int baseline, int width);
 static void check(int ok, const char *what);
 static void draw(void);
 static void keep(const struct library_act *act);
@@ -101,6 +105,8 @@ static void test_japanese(void);
 static void take_after(const char *without);
 static void test_remove(void);
 static void test_menu(void);
+static void click_words(const char *words);
+static void test_clear(void);
 static void test_pictures(void);
 static void test_speed(void);
 static void write_picture(const char *name, int pixel_width, int pixel_height);
@@ -129,15 +135,47 @@ __wrap_kl_text_draw_fit(
 {
 	int result;
 
-	if (drawn_count < 512U) {
-		(void)snprintf(drawn[drawn_count].text, sizeof(drawn[0].text), "%s", string);
-		drawn[drawn_count].x = x;
-		drawn[drawn_count].width = room;
-		drawn[drawn_count].baseline = baseline;
-		drawn_count++;
-	}
+	record(string, strlen(string), x, baseline, room);
 	result = __real_kl_text_draw_fit(font, target, x, baseline, string, size, bold, room, color);
 	return result;
+}
+
+/* Keeps each text a button draws. */
+int
+__wrap_kl_text_draw(
+	struct kl_text *font,
+	struct kl_canvas *target,
+	int x,
+	int baseline,
+	const char *string,
+	size_t length,
+	unsigned size,
+	int bold,
+	kl_color color)
+{
+	int result;
+
+	record(string, length, x, baseline, 0);
+	result = __real_kl_text_draw(font, target, x, baseline, string, length, size, bold, color);
+	return result;
+}
+
+/* Keeps one text of the frame. */
+static void
+record(
+	const char *string,
+	size_t length,
+	int x,
+	int baseline,
+	int room)
+{
+	if (drawn_count >= 512U)
+		return;
+	(void)snprintf(drawn[drawn_count].text, sizeof(drawn[0].text), "%.*s", (int)length, string);
+	drawn[drawn_count].x = x;
+	drawn[drawn_count].width = room;
+	drawn[drawn_count].baseline = baseline;
+	drawn_count++;
 }
 
 /* Counts the rows drawn. */
@@ -737,6 +775,106 @@ test_menu(void)
 	check(chosen.kind == LIBRARY_ACT_MENU && view.list.selected == 1, "r12 a long press does too, and opens nothing");
 }
 
+/* Clicks the words drawn in the last frame, if they are there. */
+static void
+click_words(
+	const char *words)
+{
+	const struct drawn *found;
+
+	found = find(words);
+	check(found != NULL, words);
+	if (found == NULL)
+		return;
+	click(found->x + 4, found->baseline - 4);
+}
+
+/* "Clear History...": the card, its times, what keeps them from the rows behind, and the empty history. */
+static void
+test_clear(void)
+{
+	static const char *const spans[] = { "Last hour", "Today", "Last 7 days", "All time" };
+	struct history_list list;
+	int64_t today;
+	int64_t unused;
+	int64_t from[4];
+	int inside;
+	unsigned index;
+	unsigned item;
+	const struct drawn *body;
+
+	library_day(NOW_MS, &today, &unused);
+	from[0] = NOW_MS - 3600000LL;
+	from[1] = today;
+	from[2] = NOW_MS - 7LL * 86400000LL;
+	from[3] = INT64_MIN;
+
+	view_start();
+	take_sample();
+	frames();
+	click(200, row_y(1));
+	click_words("Clear History...");
+	body = find("The pages you visited are removed from this computer. Bookmarks, cookies and signed-in sites stay.");
+	check(view.asking && find("Clear history?") != NULL && body != NULL, "c5 the card with its title and words");
+	check(find("Last hour") != NULL && find("Today") != NULL && find("Last 7 days") != NULL && find("All time") != NULL &&
+	    find("Clear") != NULL && find("Cancel") != NULL, "c5 the four times and the two buttons");
+	check(rows_drawn == 0U && find("Cats") == NULL && find("Search history") == NULL, "c5 nothing of the list behind it");
+	check(view.span == LIBRARY_SPAN_HOUR, "c6 the last hour first");
+	write_picture("clear-card", width, height);
+	check(library_view_row_at(&view, &style, width, height, 200, row_y(1)) == -1, "c5 no row under the card for a middle press");
+
+	press(KEY_DELETE_CODE, 0U);
+	check(chosen.kind == LIBRARY_ACT_NONE, "c5 Delete removes nothing behind the card");
+	press(KEY_ENTER_CODE, 0U);
+	check(!view.asking && chosen.kind == LIBRARY_ACT_NONE, "c7 Enter is Cancel's, and opens no page");
+	press(KEY_ENTER_CODE, 0U);
+	check(view.asking, "c7 the keyboard came back to Clear History...");
+	press(KEY_ESC_CODE, 0U);
+	check(!view.asking && chosen.kind == LIBRARY_ACT_NONE && view.rows.count == 9U, "c7 Esc clears nothing");
+	frames();
+	click_words("Clear History...");
+	click_words("Cancel");
+	check(!view.asking && chosen.kind == LIBRARY_ACT_NONE, "c7 Cancel clears nothing");
+
+	for (index = 0U; index < 4U; index++) {
+		view_start();
+		take_sample();
+		frames();
+		click_words("Clear History...");
+		click_words(spans[index]);
+		check(view.span == (int)index, spans[index]);
+		click_words("Clear");
+		check(chosen.kind == LIBRARY_ACT_ERASE && chosen.erase.from_ms == from[index] && chosen.erase.to_ms == INT64_MAX &&
+		    chosen_url[0] == '\0' && chosen_host[0] == '\0' && !view.asking && view.busy, "c6 Clear asks for that time");
+		click_words("Clear History...");
+		check(!view.asking, "c10 no card while the removal runs");
+	}
+
+	view_start();
+	memset(&list, 0, sizeof(list));
+	library_view_take(&view, &list, 0, NOW_MS);
+	frames();
+	click_words("Clear History...");
+	check(!view.asking && find("No pages yet") != NULL, "c13 nothing to clear with an empty history");
+
+	/* The card in a narrow window: its words broken into lines inside the panel. */
+	width = 400;
+	height = 360;
+	view_start();
+	take_sample();
+	frames();
+	click_words("Clear History...");
+	inside = 1;
+	for (item = 0U; item < drawn_count; item++) {
+		if (drawn[item].x < 8 || drawn[item].x + drawn[item].width > width - 8 || drawn[item].baseline > height - 8)
+			inside = 0;
+	}
+	check(view.asking && inside && find("Cancel") != NULL, "c5 the card fits a narrow window");
+	write_picture("clear-card-narrow", width, height);
+	width = 900;
+	height = 620;
+}
+
 /* The glass panel, and the pictures in each appearance and scale. */
 static void
 test_pictures(void)
@@ -873,6 +1011,7 @@ main(
 		test_open();
 		test_remove();
 		test_menu();
+		test_clear();
 		test_pictures();
 		test_japanese();
 	}

@@ -34,7 +34,7 @@ sources="tests/browser-library-view-host-test.c $shell/library-view.c $shell/lib
 	$desktop/picture/color-glyph.c userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c
 	userland/base/libz/checksum.c $desktop/libpng/read.c"
 flags="-std=gnu11 -D_GNU_SOURCE -g -Wall -Wextra -Werror -I$out/include -I. -I$ui -I$desktop/libtruetype -I$desktop/browser"
-wraps="-Wl,--wrap=kl_text_draw_fit -Wl,--wrap=kl_list_row"
+wraps="-Wl,--wrap=kl_text_draw_fit -Wl,--wrap=kl_text_draw -Wl,--wrap=kl_list_row"
 # shellcheck disable=SC2086
 $cc $flags -O1 -fsanitize=address,undefined -fno-sanitize-recover=all $sources $desktop/libtruetype/*.c \
     $wraps -lpthread -lm -o "$out/test" ||

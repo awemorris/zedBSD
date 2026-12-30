@@ -672,6 +672,9 @@ window_frame(
 	w->lit_changed = 0;
 	w->dirty = 0;
 
+	/* The times the card and the day's headings count from are now's. */
+	w->view.now_ms = shell_library_now();
+
 	/* The whole view, or each part in turn with the rest keeping the last frame's pixels. */
 	if (count == 0U)
 		library_view_draw(&w->view, w->ui, &w->style, (int)w->logical_width, (int)w->logical_height, now_us, act);

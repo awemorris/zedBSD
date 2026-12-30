@@ -7,8 +7,9 @@
 
 /*
  * What the window of the browser's history shows (library-view.c): a search
- * field, and below it the pages visited, under a heading for each day.  It
- * draws one frame into a canvas and says what the person chose.  It knows no
+ * field with "Clear History..." beside it, and below them the pages visited,
+ * under a heading for each day, or the card that asks which time to clear.
+ * It draws one frame into a canvas and says what the person chose.  It knows no
  * window, no thread and no file, so that a host test draws it into pictures.
  */
 
@@ -36,6 +37,17 @@
 /* The room of a host, and of the menu's words that name one. */
 #define LIBRARY_HOST_MAX	512U
 #define LIBRARY_LABEL_MAX	640U
+
+/* How far back the card clears. */
+enum library_span {
+	LIBRARY_SPAN_HOUR,		/* the last hour */
+	LIBRARY_SPAN_TODAY,		/* since the day began */
+	LIBRARY_SPAN_WEEK,		/* the last 7 days */
+	LIBRARY_SPAN_ALL		/* everything */
+};
+
+/* The number of them. */
+#define LIBRARY_SPANS			4
 
 /* What the person chose in a frame. */
 enum library_act_kind {
@@ -77,6 +89,9 @@ struct library_view {
 	char message[256];		/* why the last removal failed, under the search ("" for none) */
 	char erase_host[LIBRARY_HOST_MAX];
 	char menu_label[LIBRARY_LABEL_MAX];
+	int asking;			/* the card that asks what to clear shows in place of the list */
+	int span;			/* what it clears (enum library_span) */
+	int on_clear;			/* "Clear History..." has the keyboard */
 	int menu_wanted;		/* a menu was asked at a point, for the next frame */
 	int menu_x;
 	int menu_y;

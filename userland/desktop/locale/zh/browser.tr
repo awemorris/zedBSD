@@ -23,7 +23,7 @@ msg	Send the form again?	要重新提交表单吗？
 msg	This page is the answer to a form you sent. Loading it again sends the form again, which may repeat what it did.	此页面是您提交表单后得到的结果。重新加载会再次发送表单，可能会重复之前的操作。
 # userland/desktop/locale/browser.keys:17
 msg	Send again	重新发送
-# userland/desktop/locale/browser.keys:18
+# userland/desktop/locale/browser.keys:18, userland/desktop/browser/shell/library-view.c:744, userland/desktop/browser/shell/library-view.c:745
 msg	Cancel	取消
 # userland/desktop/locale/browser.keys:20
 msg	Downloads are still going	下载仍在进行
@@ -81,35 +81,49 @@ msg	Choose File	选择文件
 msg	Files for this page	此页面可用的文件
 # userland/desktop/browser/shell/files.c:89
 msg	All files	所有文件
-# userland/desktop/browser/shell/library-view.c:396
+# userland/desktop/browser/shell/library-view.c:435
 msg	The history could not be changed.	无法更改历史记录。
-# userland/desktop/browser/shell/library-view.c:460
+# userland/desktop/browser/shell/library-view.c:499
 msg	Open	打开
-# userland/desktop/browser/shell/library-view.c:461
+# userland/desktop/browser/shell/library-view.c:500
 msg	Open in New Tab	在新标签页中打开
-# userland/desktop/browser/shell/library-view.c:462
+# userland/desktop/browser/shell/library-view.c:501
 msg	Copy Link	复制链接
-# userland/desktop/browser/shell/library-view.c:465
+# userland/desktop/browser/shell/library-view.c:504
 msg	Remove	移除
-# userland/desktop/browser/shell/library-view.c:475
+# userland/desktop/browser/shell/library-view.c:514
 msg	Remove All from {1}	移除 {1} 的全部记录
-# userland/desktop/browser/shell/library-view.c:615
-msg	Search history	搜索历史记录
-# userland/desktop/browser/shell/library-view.c:862
-msg	Loading...	正在加载...
-# userland/desktop/browser/shell/library-view.c:870
-msg	History cannot be read.	无法读取历史记录。
-# userland/desktop/browser/shell/library-view.c:872
-msg	No pages yet	还没有页面
-# userland/desktop/browser/shell/library-view.c:873
-msg	Nothing found	未找到任何内容
-# userland/desktop/browser/shell/library-view.c:919
+# userland/desktop/browser/shell/library-view.c:631, userland/desktop/browser/shell/library-view.c:666
+msg	Clear History...	清除历史记录...
+# userland/desktop/browser/shell/library-view.c:705
+msg	Clear history?	要清除历史记录吗？
+# userland/desktop/browser/shell/library-view.c:709
+msg	The pages you visited are removed from this computer. Bookmarks, cookies and signed-in sites stay.	您访问过的页面将从这台计算机中删除。书签、Cookie 和已登录的网站会保留。
+# userland/desktop/browser/shell/library-view.c:713
+msg	Last hour	过去 1 小时
+# userland/desktop/browser/shell/library-view.c:714, userland/desktop/browser/shell/library-view.c:1144
 msg	Today	今天
-# userland/desktop/browser/shell/library-view.c:924
+# userland/desktop/browser/shell/library-view.c:715
+msg	Last 7 days	过去 7 天
+# userland/desktop/browser/shell/library-view.c:716
+msg	All time	所有时间
+# userland/desktop/browser/shell/library-view.c:738, userland/desktop/browser/shell/library-view.c:740
+msg	Clear	清除
+# userland/desktop/browser/shell/library-view.c:840
+msg	Search history	搜索历史记录
+# userland/desktop/browser/shell/library-view.c:1087
+msg	Loading...	正在加载...
+# userland/desktop/browser/shell/library-view.c:1095
+msg	History cannot be read.	无法读取历史记录。
+# userland/desktop/browser/shell/library-view.c:1097
+msg	No pages yet	还没有页面
+# userland/desktop/browser/shell/library-view.c:1098
+msg	Nothing found	未找到任何内容
+# userland/desktop/browser/shell/library-view.c:1149
 msg	Yesterday	昨天
-# userland/desktop/browser/shell/library-view.c:946
+# userland/desktop/browser/shell/library-view.c:1171
 ctx	date	{1} {2}	{1}{2}日
-# userland/desktop/browser/shell/library-view.c:951
+# userland/desktop/browser/shell/library-view.c:1176
 ctx	date	{1} {2}, {3}	{3}年{1}{2}日
 # userland/desktop/browser/shell/library-window.c:134, userland/desktop/browser/shell/library-window.c:428
 msg	Library	资料库

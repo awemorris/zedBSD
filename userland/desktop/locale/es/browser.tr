@@ -23,7 +23,7 @@ msg	Send the form again?	¿Enviar el formulario de nuevo?
 msg	This page is the answer to a form you sent. Loading it again sends the form again, which may repeat what it did.	Esta página es la respuesta a un formulario que usted envió. Al volver a cargarla, el formulario se envía de nuevo, lo que puede repetir lo que hizo.
 # userland/desktop/locale/browser.keys:17
 msg	Send again	Enviar de nuevo
-# userland/desktop/locale/browser.keys:18
+# userland/desktop/locale/browser.keys:18, userland/desktop/browser/shell/library-view.c:744, userland/desktop/browser/shell/library-view.c:745
 msg	Cancel	Cancelar
 # userland/desktop/locale/browser.keys:20
 msg	Downloads are still going	Hay descargas en curso
@@ -81,35 +81,49 @@ msg	Choose File	Elegir archivo
 msg	Files for this page	Archivos para esta página
 # userland/desktop/browser/shell/files.c:89
 msg	All files	Todos los archivos
-# userland/desktop/browser/shell/library-view.c:396
+# userland/desktop/browser/shell/library-view.c:435
 msg	The history could not be changed.	No se pudo cambiar el historial.
-# userland/desktop/browser/shell/library-view.c:460
+# userland/desktop/browser/shell/library-view.c:499
 msg	Open	Abrir
-# userland/desktop/browser/shell/library-view.c:461
+# userland/desktop/browser/shell/library-view.c:500
 msg	Open in New Tab	Abrir en una pestaña nueva
-# userland/desktop/browser/shell/library-view.c:462
+# userland/desktop/browser/shell/library-view.c:501
 msg	Copy Link	Copiar enlace
-# userland/desktop/browser/shell/library-view.c:465
+# userland/desktop/browser/shell/library-view.c:504
 msg	Remove	Eliminar
-# userland/desktop/browser/shell/library-view.c:475
+# userland/desktop/browser/shell/library-view.c:514
 msg	Remove All from {1}	Eliminar todo de {1}
-# userland/desktop/browser/shell/library-view.c:615
-msg	Search history	Buscar en el historial
-# userland/desktop/browser/shell/library-view.c:862
-msg	Loading...	Cargando...
-# userland/desktop/browser/shell/library-view.c:870
-msg	History cannot be read.	No se puede leer el historial.
-# userland/desktop/browser/shell/library-view.c:872
-msg	No pages yet	Aún no hay páginas
-# userland/desktop/browser/shell/library-view.c:873
-msg	Nothing found	No se encontró nada
-# userland/desktop/browser/shell/library-view.c:919
+# userland/desktop/browser/shell/library-view.c:631, userland/desktop/browser/shell/library-view.c:666
+msg	Clear History...	Borrar historial...
+# userland/desktop/browser/shell/library-view.c:705
+msg	Clear history?	¿Borrar el historial?
+# userland/desktop/browser/shell/library-view.c:709
+msg	The pages you visited are removed from this computer. Bookmarks, cookies and signed-in sites stay.	Las páginas visitadas se eliminan de este equipo. Los marcadores, las cookies y las sesiones iniciadas se conservan.
+# userland/desktop/browser/shell/library-view.c:713
+msg	Last hour	Última hora
+# userland/desktop/browser/shell/library-view.c:714, userland/desktop/browser/shell/library-view.c:1144
 msg	Today	Hoy
-# userland/desktop/browser/shell/library-view.c:924
+# userland/desktop/browser/shell/library-view.c:715
+msg	Last 7 days	Últimos 7 días
+# userland/desktop/browser/shell/library-view.c:716
+msg	All time	Todo
+# userland/desktop/browser/shell/library-view.c:738, userland/desktop/browser/shell/library-view.c:740
+msg	Clear	Borrar
+# userland/desktop/browser/shell/library-view.c:840
+msg	Search history	Buscar en el historial
+# userland/desktop/browser/shell/library-view.c:1087
+msg	Loading...	Cargando...
+# userland/desktop/browser/shell/library-view.c:1095
+msg	History cannot be read.	No se puede leer el historial.
+# userland/desktop/browser/shell/library-view.c:1097
+msg	No pages yet	Aún no hay páginas
+# userland/desktop/browser/shell/library-view.c:1098
+msg	Nothing found	No se encontró nada
+# userland/desktop/browser/shell/library-view.c:1149
 msg	Yesterday	Ayer
-# userland/desktop/browser/shell/library-view.c:946
+# userland/desktop/browser/shell/library-view.c:1171
 ctx	date	{1} {2}	{2} {1}
-# userland/desktop/browser/shell/library-view.c:951
+# userland/desktop/browser/shell/library-view.c:1176
 ctx	date	{1} {2}, {3}	{2} {1} {3}
 # userland/desktop/browser/shell/library-window.c:134, userland/desktop/browser/shell/library-window.c:428
 msg	Library	Biblioteca

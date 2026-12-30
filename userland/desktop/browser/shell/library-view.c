@@ -17,6 +17,10 @@
  * page's on its day, or a heading's whole day), and the right button or a
  * long press on a row opens its menu, which also removes a whole site.  The
  * list changes only when the history is read again after a removal.
+ *
+ * "Clear History..." beside the search puts a card in place of the search and
+ * the list, which asks how far back to clear (the last hour at first); what
+ * is not drawn takes no input, so that the rows wait behind it unused.
  */
 
 #include "shell/library-view.h"
@@ -50,14 +54,32 @@
 /* The room of the words of a day. */
 #define LIBRARY_WORDS_MAX	128U
 
+/* The card: the sizes of its title and words, their lines' height, the items' width and the room between its parts. */
+#define LIBRARY_TEXT_CARD	16U
+#define LIBRARY_TEXT_BODY	13U
+#define LIBRARY_LINE		20
+#define LIBRARY_CARD_ITEMS	320
+#define LIBRARY_CARD_GAP	12
+#define LIBRARY_BODY_LINES	6
+#define LIBRARY_BODY_MAX	512U
+
 /* The key F, which goes to the search with Control. */
 #define LIBRARY_KEY_F		33U
 
 /* The widgets' numbers. */
 #define LIBRARY_ID_SEARCH	1U
 #define LIBRARY_ID_LIST		2U
+#define LIBRARY_ID_CLEAR_OPEN	3U
+#define LIBRARY_ID_SPAN		4U
+#define LIBRARY_ID_CLEAR	5U
+#define LIBRARY_ID_CANCEL	6U
 
-static void view_rects(const struct library_view *view, const struct kl_style *style, int width, int height, struct kl_rect *panel, struct kl_rect *search, struct kl_rect *list);
+static void view_rects(const struct library_view *view, const struct kl_style *style, int width, int height, struct kl_rect *panel, struct kl_rect *search, struct kl_rect *button, struct kl_rect *list);
+static void view_clear_button(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect);
+static void view_ask(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel, struct library_act *act);
+static int view_body(const struct kl_style *style, const char *body, int x, int y, int width);
+static void view_ask_end(struct library_view *view);
+static void view_clear(struct library_view *view, struct library_act *act);
 static void view_search(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect, uint64_t now_us);
 static void view_rebuild(struct library_view *view, uint64_t now_us);
 static long view_first_page(const struct library_view *view);
@@ -213,6 +235,7 @@ library_view_draw(
 	struct kl_rect all;
 	struct kl_rect panel;
 	struct kl_rect search;
+	struct kl_rect button;
 	struct kl_rect list;
 	struct kl_rect area;
 	const char *status;
@@ -247,32 +270,39 @@ library_view_draw(
 	else
 		kl_canvas_gradient(style->canvas, &all, style->theme->ground_top, style->theme->ground_bottom);
 
-	/* The panel and the search at its top. */
-	view_rects(view, style, width, height, &panel, &search, &list);
+	/* The panel; the card stands in it alone. */
+	view_rects(view, style, width, height, &panel, &search, &button, &list);
 	kl_panel(style, &panel, 0);
-	view_search(view, ui, style, &search, now_us);
-
-	/* Why the last removal failed, in a line under the search. */
-	if (view->message[0] != '\0') {
-		area = search;
-		area.y += search.height + LIBRARY_GAP;
-		area.height = style->theme->row_height;
-		(void)kl_text_draw_fit(style->text, style->canvas, area.x + LIBRARY_ROW_PAD, kl_text_center(LIBRARY_TEXT_TITLE, area.y, area.height),
-		    view->message, LIBRARY_TEXT_TITLE, 0, area.width - 2 * LIBRARY_ROW_PAD, style->theme->danger);
-	}
-
-	/* A word in place of the list, or the rows. */
-	status = view_status(view);
-	if (status != NULL) {
-		area = list;
-		area.width -= LIBRARY_ROW_BAR;
-		view_message(style, &area, status);
+	if (view->asking) {
+		view_ask(view, ui, style, &panel, act);
 	} else {
-		view_list(view, ui, style, &list, panel.width - 2 * LIBRARY_PADDING, act);
+		/* The search at its top, and the button that asks what to clear. */
+		view_search(view, ui, style, &search, now_us);
+		view_clear_button(view, ui, style, &button);
+
+		/* Why the last removal failed, in a line under the search. */
+		if (view->message[0] != '\0') {
+			area = search;
+			area.y += search.height + LIBRARY_GAP;
+			area.height = style->theme->row_height;
+			(void)kl_text_draw_fit(style->text, style->canvas, area.x + LIBRARY_ROW_PAD, kl_text_center(LIBRARY_TEXT_TITLE, area.y, area.height),
+			    view->message, LIBRARY_TEXT_TITLE, 0, list.width - LIBRARY_ROW_BAR - 2 * LIBRARY_ROW_PAD, style->theme->danger);
+		}
+
+		/* A word in place of the list, or the rows. */
+		status = view_status(view);
+		if (status != NULL) {
+			area = list;
+			area.width -= LIBRARY_ROW_BAR;
+			view_message(style, &area, status);
+		} else {
+			view_list(view, ui, style, &list, panel.width - 2 * LIBRARY_PADDING, act);
+		}
 	}
 
 	/* The frame's end, whether something still moves, and where the keyboard is now. */
 	view->typing = kl_ui_has_focus(ui, LIBRARY_ID_SEARCH, 0U);
+	view->on_clear = kl_ui_has_focus(ui, LIBRARY_ID_CLEAR_OPEN, 0U);
 	view->moving = kl_ui_end(ui, now_us);
 }
 
@@ -289,6 +319,14 @@ library_view_key(
 {
 	long first;
 
+	/* The card takes Esc to clear nothing, and nothing else goes to the rows behind it. */
+	if (view->asking) {
+		if (event->kind != KL_EVENT_KEY || event->code != KL_KEY_ESC || event->modifiers != 0U)
+			return 0;
+		view_ask_end(view);
+		return 1;
+	}
+
 	/* A finger held on a row asks for its menu. */
 	if (event->kind == KL_EVENT_LONG_PRESS) {
 		library_view_context(view, (int)event->x, (int)event->y);
@@ -301,7 +339,7 @@ library_view_key(
 
 	/* Delete removes the row chosen in the list; the search's own Delete the field takes. */
 	if (event->code == KL_KEY_DELETE && event->modifiers == 0U) {
-		if (view->typing || view->list.selected < 0)
+		if (view->typing || view->on_clear || view->list.selected < 0)
 			return 0;
 		view->opening = LIBRARY_ACT_ERASE;
 		view->redraw = 1;
@@ -354,17 +392,18 @@ library_view_row_at(
 {
 	struct kl_rect panel;
 	struct kl_rect search;
+	struct kl_rect button;
 	struct kl_rect list;
 	const char *status;
 	long index;
 
-	/* No rows while a word stands in their place. */
+	/* No rows while a word or the card stands in their place. */
 	status = view_status(view);
-	if (status != NULL)
+	if (status != NULL || view->asking)
 		return -1;
 
 	/* The point has to be inside the list, beside its scroll bar's room. */
-	view_rects(view, style, width, height, &panel, &search, &list);
+	view_rects(view, style, width, height, &panel, &search, &button, &list);
 	if (x < list.x || x >= list.x + list.width - LIBRARY_ROW_BAR)
 		return -1;
 	if (y < list.y || y >= list.y + list.height)
@@ -490,9 +529,11 @@ library_view_menu(
 	unsigned item,
 	struct library_act *act)
 {
-	/* Nothing until the item says so. */
+	/* Nothing until the item says so, and nothing behind the card. */
 	memset(act, 0, sizeof(*act));
 	view->redraw = 1;
+	if (view->asking)
+		return;
 
 	switch (item) {
 	case LIBRARY_MENU_OPEN:
@@ -565,7 +606,7 @@ library_view_panels(
 	return 1U;
 }
 
-/* Places the panel, the search at its top and the list below it, under the line of a failure. */
+/* Places the panel, the search and "Clear History..." at its top and the list below them, under the line of a failure. */
 static void
 view_rects(
 	const struct library_view *view,
@@ -574,18 +615,26 @@ view_rects(
 	int height,
 	struct kl_rect *panel,
 	struct kl_rect *search,
+	struct kl_rect *button,
 	struct kl_rect *list)
 {
+	int inner;
+
 	/* The panel, the window less its edges. */
 	panel->x = LIBRARY_MARGIN;
 	panel->y = LIBRARY_MARGIN;
 	panel->width = width - 2 * LIBRARY_MARGIN;
 	panel->height = height - 2 * LIBRARY_MARGIN;
+	inner = panel->width - 2 * LIBRARY_PADDING;
 
-	/* The search across the top. */
+	/* The button at the right of the top, and the search in what is left. */
+	button->width = kl_button_width(style, kl_tr("Clear History..."));
+	button->x = panel->x + panel->width - LIBRARY_PADDING - button->width;
+	button->y = panel->y + LIBRARY_PADDING;
+	button->height = style->theme->control_height;
 	search->x = panel->x + LIBRARY_PADDING;
-	search->y = panel->y + LIBRARY_PADDING;
-	search->width = panel->width - 2 * LIBRARY_PADDING;
+	search->y = button->y;
+	search->width = inner - button->width - LIBRARY_GAP;
 	search->height = style->theme->control_height;
 
 	/* The list takes the rest; its scroll bar stands in the padding. */
@@ -593,10 +642,186 @@ view_rects(
 	list->y = search->y + search->height + LIBRARY_GAP;
 	if (view->message[0] != '\0')
 		list->y += style->theme->row_height;
-	list->width = search->width + LIBRARY_ROW_BAR;
+	list->width = inner + LIBRARY_ROW_BAR;
 	list->height = panel->y + panel->height - LIBRARY_PADDING - list->y;
 	if (list->height < 0)
 		list->height = 0;
+}
+
+/* Draws "Clear History...", which asks what to clear unless there is nothing or a removal runs. */
+static void
+view_clear_button(
+	struct library_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *rect)
+{
+	unsigned flags;
+	int pressed;
+
+	/* Faded with nothing to clear. */
+	flags = 0U;
+	if (view->loading || view->busy || view->visits.count == 0U)
+		flags = KL_BUTTON_DISABLED;
+	pressed = kl_button(ui, style, LIBRARY_ID_CLEAR_OPEN, rect, kl_tr("Clear History..."), flags);
+	if (!pressed)
+		return;
+
+	/* The card, the last hour chosen and the keyboard on Cancel. */
+	view->asking = 1;
+	view->span = LIBRARY_SPAN_HOUR;
+	view->message[0] = '\0';
+	view->opening = LIBRARY_ACT_NONE;
+	view->menu_wanted = 0;
+	view->focus_wanted = LIBRARY_ID_CANCEL;
+	view->redraw = 1;
+}
+
+/* Draws the card that asks how far back to clear, in the panel. */
+static void
+view_ask(
+	struct library_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *panel,
+	struct library_act *act)
+{
+	static const enum kl_icon icons[LIBRARY_SPANS] = { KL_ICON_RECENTS, KL_ICON_TODAY, KL_ICON_LIST, KL_ICON_TRASH };
+	const char *labels[LIBRARY_SPANS];
+	struct kl_rect item;
+	struct kl_rect button;
+	int inner;
+	int index;
+	int current;
+	int pressed;
+	int x;
+	int y;
+
+	/* The title. */
+	x = panel->x + LIBRARY_PADDING;
+	y = panel->y + LIBRARY_PADDING;
+	inner = panel->width - 2 * LIBRARY_PADDING;
+	(void)kl_text_draw_fit(style->text, style->canvas, x, kl_text_center(LIBRARY_TEXT_CARD, y, style->theme->control_height),
+	    kl_tr("Clear history?"), LIBRARY_TEXT_CARD, 1, inner, style->theme->text);
+	y += style->theme->control_height;
+
+	/* What goes and what stays. */
+	y = view_body(style, kl_tr("The pages you visited are removed from this computer. Bookmarks, cookies and signed-in sites stay."), x, y, inner);
+	y += LIBRARY_GAP;
+
+	/* How far back. */
+	labels[LIBRARY_SPAN_HOUR] = kl_tr("Last hour");
+	labels[LIBRARY_SPAN_TODAY] = kl_tr("Today");
+	labels[LIBRARY_SPAN_WEEK] = kl_tr("Last 7 days");
+	labels[LIBRARY_SPAN_ALL] = kl_tr("All time");
+	item.x = x;
+	item.width = inner;
+	if (item.width > LIBRARY_CARD_ITEMS)
+		item.width = LIBRARY_CARD_ITEMS;
+	item.height = style->theme->row_height;
+	for (index = 0; index < LIBRARY_SPANS; index++) {
+		item.y = y;
+		current = 0;
+		if (index == view->span)
+			current = 1;
+		pressed = kl_sidebar_item(ui, style, LIBRARY_ID_SPAN, (uint32_t)index, &item, icons[index], labels[index], current);
+		if (pressed) {
+			view->span = index;
+			view->redraw = 1;
+		}
+		y += item.height;
+	}
+
+	/* Clear, and Cancel beside it. */
+	button.x = x;
+	button.y = y + LIBRARY_CARD_GAP;
+	button.width = kl_button_width(style, kl_tr("Clear"));
+	button.height = style->theme->control_height;
+	pressed = kl_button(ui, style, LIBRARY_ID_CLEAR, &button, kl_tr("Clear"), KL_BUTTON_DANGER);
+	if (pressed)
+		view_clear(view, act);
+	button.x += button.width + LIBRARY_GAP;
+	button.width = kl_button_width(style, kl_tr("Cancel"));
+	pressed = kl_button(ui, style, LIBRARY_ID_CANCEL, &button, kl_tr("Cancel"), 0U);
+	if (pressed && view->asking)
+		view_ask_end(view);
+}
+
+/* Writes the card's words broken into lines, and gives the height they end at. */
+static int
+view_body(
+	const struct kl_style *style,
+	const char *body,
+	int x,
+	int y,
+	int width)
+{
+	char line[LIBRARY_BODY_MAX];
+	size_t length;
+	int lines;
+
+	/* Each line holds what fits; the spaces that ended it are passed over. */
+	for (lines = 0; lines < LIBRARY_BODY_LINES && body[0] != '\0'; lines++) {
+		length = kl_text_break(style->text, body, LIBRARY_TEXT_BODY, 0, width);
+		if (length == 0U)
+			break;
+		if (length >= sizeof(line))
+			length = sizeof(line) - 1U;
+		memcpy(line, body, length);
+		line[length] = '\0';
+		(void)kl_text_draw_fit(style->text, style->canvas, x, kl_text_center(LIBRARY_TEXT_BODY, y, LIBRARY_LINE), line, LIBRARY_TEXT_BODY, 0, width, style->theme->text_secondary);
+		y += LIBRARY_LINE;
+		body += length;
+		while (body[0] == ' ')
+			body++;
+	}
+
+	/* Succeeded: where the words end. */
+	return y;
+}
+
+/* Takes the card away, the keyboard going back to the button that opened it. */
+static void
+view_ask_end(
+	struct library_view *view)
+{
+	view->asking = 0;
+	view->focus_wanted = LIBRARY_ID_CLEAR_OPEN;
+	view->redraw = 1;
+}
+
+/* Asks to remove every visit of the time the card chose, up to any later one (a clock that went back). */
+static void
+view_clear(
+	struct library_view *view,
+	struct library_act *act)
+{
+	int64_t today;
+	int64_t unused;
+	int64_t from;
+
+	/* One removal at a time. */
+	view_ask_end(view);
+	if (view->busy)
+		return;
+
+	/* Where the time begins. */
+	from = INT64_MIN;
+	if (view->span == LIBRARY_SPAN_HOUR)
+		from = view->now_ms - 60LL * 60LL * 1000LL;
+	if (view->span == LIBRARY_SPAN_TODAY) {
+		library_day(view->now_ms, &today, &unused);
+		from = today;
+	}
+	if (view->span == LIBRARY_SPAN_WEEK)
+		from = view->now_ms - 7LL * 24LL * 60LL * 60LL * 1000LL;
+
+	act->kind = LIBRARY_ACT_ERASE;
+	act->erase.from_ms = from;
+	act->erase.to_ms = INT64_MAX;
+	act->erase.url = NULL;
+	act->erase.host = NULL;
+	view_erasing(view, view->list.selected);
 }
 
 /* Draws the search field and does what typing in it asks. */
@@ -1103,6 +1328,8 @@ view_context_take(
 	if (!view->menu_wanted)
 		return;
 	view->menu_wanted = 0;
+	if (view->asking)
+		return;
 
 	/* A menu only on a row, which is chosen with the keyboard. */
 	row = library_view_row_at(view, style, width, height, view->menu_x, view->menu_y);
