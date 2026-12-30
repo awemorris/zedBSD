@@ -9,7 +9,10 @@
  * The window's menu (kl_window_set_menu): the compositor's System Menu on
  * zedBSD, the button at the title bar's left on Windows.  It offers what the
  * browser does: File (New Tab, Reopen Closed Tab, Close, Quit), Edit (Copy,
- * Paste), View (Reload, Full Screen), Go (Back, Forward) and Help (About).
+ * Paste), View (Reload, Zoom In, Zoom Out, Actual Size, Full Screen), Go
+ * (Back, Forward) and Help (About).  The zoom items carry no shortcut: a page,
+ * a map or a PDF's viewer may use Control with the plus, the minus or the zero
+ * itself, and the view asks the window to zoom only when nothing took it.
  *
  * New Tab, Reopen Closed Tab, Close, Quit and Full Screen carry a shortcut
  * (Ctrl+T, Ctrl+Shift+T, Ctrl+W, Ctrl+Q and F11): a shortcut of a menu is taken by the compositor, or by Windows' window,
@@ -58,6 +61,9 @@
 #define MENU_PASTE		21U
 #define MENU_RELOAD		30U
 #define MENU_FULLSCREEN		31U
+#define MENU_ZOOM_IN		32U
+#define MENU_ZOOM_OUT		33U
+#define MENU_ZOOM_NONE		34U
 #define MENU_BACK		40U
 #define MENU_FORWARD		41U
 #define MENU_ABOUT		50U
@@ -77,6 +83,9 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_PASTE, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Paste", SHELL_MENU_ACTION + SHELL_MENU_PASTE, KL_MENU_ROLE_PASTE, 0U, 0U },
 	{ MENU_VIEW, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_RELOAD, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Reload", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_RELOAD, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_ZOOM_IN, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Zoom In", SHELL_MENU_ACTION + SHELL_MENU_ZOOM_IN, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_ZOOM_OUT, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Zoom Out", SHELL_MENU_ACTION + SHELL_MENU_ZOOM_OUT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_ZOOM_NONE, MENU_VIEW, KL_MENU_ITEM_NORMAL, "Actual Size", SHELL_MENU_ACTION + SHELL_MENU_ZOOM_NONE, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_FULLSCREEN, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Full Screen", SHELL_MENU_ACTION + SHELL_MENU_FULLSCREEN, KL_MENU_ROLE_FULLSCREEN, 0U, MENU_KEY_F11 },
 	{ MENU_GO, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Go", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_BACK, MENU_GO, KL_MENU_ITEM_NORMAL, "Back", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_BACK, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -104,6 +113,9 @@ static const struct {
 	{ SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_PASTE, BROWSER_EDIT_PASTE },
 	{ SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_ALL, BROWSER_EDIT_SELECT_ALL }
 };
+
+/* The page's zooms in percent, from the smallest to the largest, which a step moves along. */
+static const unsigned zoom_steps[] = { 50U, 67U, 75U, 80U, 90U, 100U, 110U, 125U, 150U, 175U, 200U, 250U, 300U };
 
 /*
  * Gives the window its menu, showing whether it is fullscreen; the window
@@ -271,4 +283,39 @@ shell_menu_close(
 	if (menu->kui != NULL)
 		(void)kl_window_set_menu(menu->kui, NULL, 0U);
 	memset(menu, 0, sizeof(*menu));
+}
+
+/*
+ * Gives the page's zoom in percent after a step from zoom: to the next larger
+ * of the steps (1), the next smaller (-1) or the page's own size (0).  A step
+ * past an end keeps zoom.
+ */
+unsigned
+shell_zoom_next(
+	unsigned zoom,
+	int step)
+{
+	size_t index;
+	size_t count;
+
+	/* The page's own size. */
+	if (step == 0)
+		return SHELL_ZOOM_OWN;
+
+	/* The first step larger, or the last one smaller. */
+	count = sizeof(zoom_steps) / sizeof(zoom_steps[0]);
+	if (step > 0) {
+		for (index = 0; index < count; index++) {
+			if (zoom_steps[index] > zoom)
+				return zoom_steps[index];
+		}
+	} else {
+		for (index = count; index > 0U; index--) {
+			if (zoom_steps[index - 1U] < zoom)
+				return zoom_steps[index - 1U];
+		}
+	}
+
+	/* At an end. */
+	return zoom;
 }

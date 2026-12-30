@@ -7321,6 +7321,13 @@ remote_key(
 	if (page_close_key(page, entry->key, entry->modifiers, &handled) != 0 || handled)
 		return;
 
+	/* A PDF's viewer at the focus takes its own zoom keys before the view's page is made larger or smaller. */
+	if (entry->history == VIEW_ZOOM_IN || entry->history == VIEW_ZOOM_OUT || entry->history == VIEW_ZOOM_NONE) {
+		handled = page_pdf_key(page, entry->key, entry->modifiers);
+		if (handled)
+			return;
+	}
+
 	/* The view's own action of the key, which the view does. */
 	if (entry->history != VIEW_HISTORY_NONE) {
 		(void)remote_say(remote, REMOTE_UP_HISTORY, entry->history, 0, entry->navigation);
@@ -7377,13 +7384,14 @@ remote_wheel(
 	struct page *page;
 	int canceled;
 	int scrolled;
+	int zoomed;
 	int kept;
 	int error;
 
-	/* The event, on the page as it is laid out now, and the scrollers inside. */
+	/* The event, on the page as it is laid out now, and the scrollers inside (Control with the wheel scrolls here: the view's zoom is its own). */
 	page = remote->own;
 	(void)page_layout_current(page);
-	error = page_wheel_turn(page, pointer, &canceled, &scrolled);
+	error = page_wheel_turn(page, pointer, 0, &canceled, &scrolled, &zoomed);
 	if (error != 0 || canceled || scrolled)
 		return;
 

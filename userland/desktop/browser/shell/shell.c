@@ -93,6 +93,10 @@
 #define SHELL_POPUP_MIN_HEIGHT	150U
 #define SHELL_POPUP_MAX		4096U
 
+/* The least and the most device scale a view lays a page out at (browser_view_resize_scaled refuses others). */
+#define SHELL_SCALE_LEAST	0.25
+#define SHELL_SCALE_MOST	8.0
+
 /* What shell_held_forget forgets of what is kept as held: the keys, the page's buttons, the row's, and the fingers. */
 #define SHELL_FORGET_KEYS		0x01U
 #define SHELL_FORGET_PAGE_BUTTONS	0x02U
@@ -192,7 +196,8 @@ struct shell_state;
  * what was typed into the location's field and left there, not opened.
  * opener is the tab whose page asked for this one behind it (NULL for a tab
  * opened otherwise, or once that one closed), which keeps its tabs in the
- * order they were asked for.
+ * order they were asked for.  zoom is how large the person asked for its
+ * pages, in percent, which stays through its pages and switches of tabs.
  */
 struct shell_tab {
 	struct shell_state *window;
@@ -218,6 +223,7 @@ struct shell_tab {
 	int close_asked;
 	struct shell_typed typed;
 	struct shell_tab *opener;
+	unsigned zoom;
 };
 
 /*
@@ -567,7 +573,9 @@ static void shell_release(struct shell_state *state);
 static int shell_resize_view(struct shell_state *state);
 static void shell_color_scheme(struct shell_state *state);
 static int shell_view_scheme(struct browser_view *view);
-static double shell_view_scale(unsigned scale);
+static double shell_view_scale(unsigned scale, unsigned zoom);
+static void shell_zoom(struct shell_state *state, struct shell_tab *tab, int step);
+static void shell_zoom_asked(void *context, struct browser_view *view, int step);
 static void shell_screen(struct shell_state *state);
 static const char *shell_string(const char *string);
 static void shell_title(void *context, struct browser_view *view, const char *title);
@@ -855,6 +863,7 @@ shell_tab_create(
 	if (tab == NULL)
 		return ENOMEM;
 	tab->window = state;
+	tab->zoom = SHELL_ZOOM_OWN;
 
 	/* The page it opens on: the start page, or the request's (kept for the page that says why it did not open). */
 	tab->start = options->start;
@@ -888,6 +897,7 @@ shell_tab_create(
 	callbacks.drag_start = shell_drag_started;
 	callbacks.drag_answer = shell_drag_answered;
 	callbacks.context_menu = shell_context_menu;
+	callbacks.zoom = shell_zoom_asked;
 	callbacks.choose_file = shell_choose_file;
 	callbacks.context = tab;
 
@@ -1160,7 +1170,7 @@ shell_tab_open(
 
 	/* Laid out at the window's size below the row before its page is asked for. */
 	(void)browser_view_resize_scaled(tab->view, state->width, state->height - shell_content_top(state, state->height),
-	    shell_view_scale(state->window.scale));
+	    shell_view_scale(state->window.scale, tab->zoom));
 
 	/* Its screen and colors before its page's first script runs. */
 	browser_view_set_screen(tab->view, (unsigned)state->window.screen_width, (unsigned)state->window.screen_height);
@@ -3043,17 +3053,69 @@ shell_open_window(
 
 /*
  * The device scale the view lays the page out at: the window's scale over
- * KL_SCALE_BASE, so the page's CSS pixel is as many of the window's pixels
- * as the window's scale makes of one unit.
+ * KL_SCALE_BASE times the tab's zoom in percent, so the page's CSS pixel is as
+ * many of the window's pixels as the two make of one unit, within the scales a
+ * view takes.
  */
 static double
 shell_view_scale(
-	unsigned scale)
+	unsigned scale,
+	unsigned zoom)
 {
+	double device;
+
 	/* A window that does not tell its scale is at 100 %. */
 	if (scale == 0U)
 		scale = KL_SCALE_BASE;
-	return (double)scale / (double)KL_SCALE_BASE;
+	device = (double)scale / (double)KL_SCALE_BASE * (double)zoom / (double)SHELL_ZOOM_OWN;
+
+	/* A window and a page both enlarged stay within what a view lays out at. */
+	if (device < SHELL_SCALE_LEAST)
+		device = SHELL_SCALE_LEAST;
+	if (device > SHELL_SCALE_MOST)
+		device = SHELL_SCALE_MOST;
+	return device;
+}
+
+/* Makes a tab's pages larger (step 1), smaller (-1) or their own size (0), laying out the front one at once. */
+static void
+shell_zoom(
+	struct shell_state *state,
+	struct shell_tab *tab,
+	int step)
+{
+	unsigned zoom;
+	int status;
+
+	/* A step past an end changes nothing. */
+	zoom = shell_zoom_next(tab->zoom, step);
+	if (zoom == tab->zoom)
+		return;
+	tab->zoom = zoom;
+	printf("ZBROWSER ZOOM percent=%u\n", zoom);
+	fflush(stdout);
+
+	/* The front tab is laid out now; one behind is when it comes to the front. */
+	if (tab != state->tab || state->window.closed)
+		return;
+	status = shell_resize_view(state);
+	if (status != 0)
+		state->window.closed = 1;
+}
+
+/* The view's callback: the person asks for its page larger, smaller or at its own size (the keys, or Control with the wheel). */
+static void
+shell_zoom_asked(
+	void *context,
+	struct browser_view *view,
+	int step)
+{
+	struct shell_tab *tab;
+
+	/* The tab whose view asks. */
+	UNUSED_PARAMETER(view);
+	tab = context;
+	shell_zoom(tab->window, tab, step);
 }
 
 /* Gives the view the swapchain's size and the window's scale; nonzero on failure. */
@@ -3067,7 +3129,8 @@ shell_resize_view(
 	/* The view at the frames' size less the row of tabs, its CSS pixel the window's scale of them. */
 	top = shell_content_top(state, state->height);
 	top = shell_row_prepare(state, top);
-	error = browser_view_resize_scaled(state->tab->view, state->width, state->height - top, shell_view_scale(state->window.scale));
+	error = browser_view_resize_scaled(state->tab->view, state->width, state->height - top,
+	    shell_view_scale(state->window.scale, state->tab->zoom));
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot lay out the page: %s\n", wb_os_error_text(error));
 		return 1;
@@ -4253,6 +4316,15 @@ shell_menu_input(
 	case SHELL_MENU_CONTEXT_ALL:
 		shell_menu_key(state, SHELL_KEY_A);
 		break;
+	case SHELL_MENU_ZOOM_IN:
+		shell_zoom(state, state->tab, 1);
+		break;
+	case SHELL_MENU_ZOOM_OUT:
+		shell_zoom(state, state->tab, -1);
+		break;
+	case SHELL_MENU_ZOOM_NONE:
+		shell_zoom(state, state->tab, 0);
+		break;
 	case SHELL_MENU_FULLSCREEN:
 		/* The page's full screen is left; otherwise the window's is turned over. */
 		if (state->fullscreen_told == BROWSER_FULLSCREEN_PAGE) {
@@ -4950,7 +5022,7 @@ shell_resize_live(
 	/* The view lays the page out at the size less the row, at the scale the window has now (a command queued for its thread). */
 	top = shell_content_top(state, height);
 	top = shell_row_prepare(state, top);
-	(void)browser_view_resize_scaled(state->tab->view, width, height - top, shell_view_scale(state->window.scale));
+	(void)browser_view_resize_scaled(state->tab->view, width, height - top, shell_view_scale(state->window.scale, state->tab->zoom));
 	state->top = top;
 
 	/* The drawing thread draws at it, with the question's card placed in it. */
@@ -5594,7 +5666,7 @@ shell_touch_round(
 	/* What the page moved the scroll with its content since the last round, which the fingers' scroll goes on from. */
 	held = browser_view_scroll_held(state->tab->view);
 	if (held != state->touch_held)
-		shell_touch_held(&state->touch, state->tab->page_number, (held - state->touch_held) * shell_view_scale(state->window.scale));
+		shell_touch_held(&state->touch, state->tab->page_number, (held - state->touch_held) * shell_view_scale(state->window.scale, state->tab->zoom));
 	state->touch_held = held;
 	shell_touch_layout(&state->touch, state->tab->page_number, browser_view_scroll_y(state->tab->view), largest_y,
 	    (double)(state->height - state->top), browser_view_scroll_pending(state->tab->view));
