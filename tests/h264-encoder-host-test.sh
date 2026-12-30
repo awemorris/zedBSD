@@ -3,8 +3,9 @@
 # UBSan) and checks that the bytes it gives are those recorded here: a change
 # that only moves or speeds up code must leave every access unit and parameter
 # set as it was.  A change that is meant to change the output records the new
-# hash.  The scenes of pictures that hardly change are decoded with ffmpeg,
-# and are skipped without it.
+# hash.  The scenes of pictures that hardly change and the encoder's
+# reconstruction are checked against ffmpeg's decoding, and are skipped
+# without it.
 # Last line: h264-encoder-host-test: PASS or FAIL.
 #   sh tests/h264-encoder-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -12,7 +13,7 @@ set -u
 cd "$(dirname -- "$0")/.."
 out=${1:-${TMPDIR:-build/tmp}/h264-encoder}
 name=h264-encoder-host-test
-expected=1f81810fc13c40cadef7d1bf4758e5b59695bb115965c75652a281270dfee394
+expected=c833202a3e40e6f5c23953557e5353049bd336444db6debd1b6091833c55cf5f
 mkdir -p "$out/include/uapi"
 cp include/uapi/*.h "$out/include/uapi/" || { echo "$name: FAIL (headers)"; exit 1; }
 
@@ -45,7 +46,19 @@ if command -v ffmpeg >/dev/null 2>&1; then
 		[ -z "$errors" ] || { echo "$errors"; echo "$name: FAIL (ffmpeg found errors in $scene)"; exit 1; }
 	done
 	timeout 600 "$out/test" --check "$out/scenes" || { echo "$name: FAIL (scenes' pictures)"; exit 1; }
+
+	# The encoder's reconstruction is what ffmpeg decodes, byte for byte.
+	mkdir -p "$out/recon"
+	timeout 600 "$out/test" --recon "$out/recon" || { echo "$name: FAIL (recon)"; exit 1; }
+	for stream in "$out"/recon/*.h264; do
+		kept=${stream%.h264}
+		errors=$(timeout 600 ffmpeg -nostdin -hide_banner -loglevel error -y -f h264 -i "$stream" -f rawvideo \
+			-pix_fmt yuv420p "$kept.dec.yuv" 2>&1) || { echo "$errors"; echo "$name: FAIL (ffmpeg $kept)"; exit 1; }
+		[ -z "$errors" ] || { echo "$errors"; echo "$name: FAIL (ffmpeg found errors in $kept)"; exit 1; }
+		cmp "$kept.yuv" "$kept.dec.yuv" || { echo "$name: FAIL (the reconstruction of $kept is not what decodes)"; exit 1; }
+	done
+	echo "reconstruction: the same as ffmpeg's decoding"
 else
-	echo "$name: skip: the scenes need ffmpeg"
+	echo "$name: skip: the scenes and the reconstruction need ffmpeg"
 fi
 echo "$name: PASS"

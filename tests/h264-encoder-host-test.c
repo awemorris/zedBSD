@@ -21,14 +21,19 @@
  *
  *	h264-encoder-host-test --scenes DIRECTORY
  *	h264-encoder-host-test --check DIRECTORY
+ *	h264-encoder-host-test --recon DIRECTORY
  *
  * The first writes, for scenes of pictures that hardly change, the stream
  * (NAME.h264) and the pictures as sent (NAME.yuv, I420), and checks the sizes
  * of the access units that have nothing to say.  The script decodes each
  * stream with ffmpeg into NAME.dec.yuv, and the second compares those pictures
- * with the sent ones.
+ * with the sent ones.  The last writes, at quantizers below and above where
+ * the chroma's differs from the luma's, each stream (recon-QP.h264) and the
+ * encoder's own reconstruction of it (recon-QP.yuv), which the script
+ * compares byte by byte with ffmpeg's decoding.
  */
 
+#include "userland/desktop/libmedia/h264/h264enc-mb.h"
 #include "userland/desktop/libmedia/media-encoder.h"
 #include "userland/desktop/libmedia/media-private.h"
 
@@ -71,6 +76,12 @@
 /* The least PSNR of a scene's plane at quantizer 26. */
 #define TEST_PSNR_MINIMUM	34.0
 
+/* The size, the pictures and the quantizers of the comparison with the reconstruction. */
+#define TEST_RECON_WIDTH	130U
+#define TEST_RECON_HEIGHT	98U
+#define TEST_RECON_FRAMES	8U
+#define TEST_RECON_QUANTIZERS	7U
+
 /* One scene: its name, size, input form, quantizer and number of pictures. */
 struct test_scene {
 	const char *name;
@@ -94,6 +105,8 @@ static void test_scene_picture(uint8_t *luma, uint8_t *chroma, unsigned scene, u
 static int test_check(const char *directory);
 static void test_scene_check(const char *directory, unsigned scene);
 static double test_psnr(const uint8_t *first, const uint8_t *second, size_t size);
+static int test_recon(const char *directory);
+static void test_recon_stream(const char *directory, unsigned qp);
 
 /* The checks that failed. */
 static unsigned test_failures;
@@ -143,6 +156,11 @@ main(
 		order = strcmp(argv[1], "--check");
 		if (order == 0) {
 			status = test_check(argv[2]);
+			return status;
+		}
+		order = strcmp(argv[1], "--recon");
+		if (order == 0) {
+			status = test_recon(argv[2]);
 			return status;
 		}
 	}
@@ -782,4 +800,127 @@ test_psnr(
 	/* Succeeded: against the largest sample. */
 	ratio = 255.0 * 255.0 * (double)size / error;
 	return 10.0 * log10(ratio);
+}
+
+/* Writes each quantizer's stream and reconstruction into the directory. */
+static int
+test_recon(
+	const char *directory)
+{
+	static const unsigned quantizers[TEST_RECON_QUANTIZERS] = { 10U, 26U, 29U, 30U, 34U, 40U, 51U };
+	unsigned at;
+
+	/* Each quantizer. */
+	for (at = 0U; at < TEST_RECON_QUANTIZERS; at++)
+		test_recon_stream(directory, quantizers[at]);
+
+	/* The result. */
+	if (test_failures != 0U) {
+		printf("%u failures\n", test_failures);
+		return 1;
+	}
+
+	/* Succeeded: every stream and reconstruction is written. */
+	return 0;
+}
+
+/*
+ * Encodes a moving pattern and noise at one quantizer, one picture in high
+ * quality, through the back end itself, and keeps its reconstruction after
+ * each picture, cropped to the picture's size.
+ */
+static void
+test_recon_stream(
+	const char *directory,
+	unsigned qp)
+{
+	struct media_encoder_config config;
+	struct media_encoder_picture picture;
+	struct media_encoded packet;
+	const struct h264sw_enc *encoder;
+	const uint8_t *sets;
+	char path[1024];
+	uint8_t *luma;
+	uint8_t *chroma;
+	FILE *stream;
+	FILE *kept;
+	void *state;
+	size_t size;
+	size_t row;
+	unsigned frame;
+	unsigned kind;
+	unsigned flags;
+	int error;
+
+	/* The buffers and the two files. */
+	luma = malloc((size_t)TEST_RECON_WIDTH * TEST_RECON_HEIGHT);
+	chroma = malloc((size_t)TEST_RECON_WIDTH * TEST_RECON_HEIGHT / 2U);
+	if (luma == NULL || chroma == NULL)
+		exit(2);
+	snprintf(path, sizeof(path), "%s/recon-%u.h264", directory, qp);
+	stream = fopen(path, "wb");
+	snprintf(path, sizeof(path), "%s/recon-%u.yuv", directory, qp);
+	kept = fopen(path, "wb");
+	if (stream == NULL || kept == NULL) {
+		perror(path);
+		exit(2);
+	}
+
+	/* The back end, so that the planes it reconstructs can be read; the parameter sets go first. */
+	memset(&config, 0, sizeof(config));
+	config.codec = MEDIA_CODEC_H264;
+	config.width = TEST_RECON_WIDTH;
+	config.height = TEST_RECON_HEIGHT;
+	config.qp = qp;
+	config.input = MEDIA_ENCODER_INPUT_NV12;
+	error = media_h264sw_encoder_ops.open(&config, &state);
+	if (error != 0) {
+		printf("recon qp %u: open error %d\n", qp, error);
+		exit(2);
+	}
+	encoder = state;
+	error = media_h264sw_encoder_ops.parameter_sets(state, &sets, &size);
+	if (error != 0) {
+		printf("recon qp %u: parameter sets error %d\n", qp, error);
+		exit(2);
+	}
+	fwrite(sets, 1, size, stream);
+
+	/* Pictures of the pattern, then of noise; the third is asked for in high quality. */
+	for (frame = 0; frame < TEST_RECON_FRAMES; frame++) {
+		kind = TEST_PATTERN;
+		if (frame >= TEST_RECON_FRAMES / 2U)
+			kind = TEST_NOISE;
+		test_picture(luma, chroma, TEST_RECON_WIDTH, TEST_RECON_HEIGHT, kind, frame);
+		memset(&picture, 0, sizeof(picture));
+		picture.plane[0] = luma;
+		picture.plane[1] = chroma;
+		picture.stride[0] = TEST_RECON_WIDTH;
+		picture.stride[1] = TEST_RECON_WIDTH;
+		flags = 0U;
+		if (frame == 2U)
+			flags = MEDIA_ENCODE_HIGH_QUALITY;
+		error = media_h264sw_encoder_ops.send(state, &picture, (int64_t)frame * 33333, flags);
+		if (error == 0)
+			error = media_h264sw_encoder_ops.receive(state, 0U, &packet);
+		if (error != 0) {
+			printf("recon qp %u picture %u: error %d\n", qp, frame, error);
+			test_failures++;
+			break;
+		}
+		fwrite(packet.data, 1, packet.size, stream);
+		for (row = 0; row < TEST_RECON_HEIGHT; row++)
+			fwrite(encoder->ref_y + row * encoder->stride_y, 1, TEST_RECON_WIDTH, kept);
+		for (row = 0; row < TEST_RECON_HEIGHT / 2U; row++)
+			fwrite(encoder->ref_u + row * encoder->stride_c, 1, TEST_RECON_WIDTH / 2U, kept);
+		for (row = 0; row < TEST_RECON_HEIGHT / 2U; row++)
+			fwrite(encoder->ref_v + row * encoder->stride_c, 1, TEST_RECON_WIDTH / 2U, kept);
+	}
+
+	/* The encoder, the files and the pictures go. */
+	media_h264sw_encoder_ops.close(state);
+	fclose(stream);
+	fclose(kept);
+	free(luma);
+	free(chroma);
 }

@@ -11,11 +11,16 @@
  * The luma's 4x4 blocks are numbered in coding order (luma4x4BlkIdx, 6.4.3):
  * four 8x8 quarters in raster order, four blocks in raster order in each.  The
  * chroma's are in raster order.
+ *
+ * The chroma is quantized and scaled with its own quantizer, QPC of the
+ * luma's (Table 8-15, h264sw_chroma_qp): the picture parameter set's
+ * chroma_qp_index_offset is 0.
  */
 
 #include "h264enc-mb.h"
 #include "h264enc-residual.h"
 #include "h264sw-cavlc.h"
+#include "h264sw-tables.h"
 
 #include <string.h>
 
@@ -472,7 +477,11 @@ mb_transform_chroma(
 	unsigned block;
 	unsigned at;
 	unsigned coded_ac;
+	uint32_t qp;
 	int coded_dc;
+
+	/* The chroma's quantizer for the picture's. */
+	qp = h264sw_chroma_qp[enc->qp];
 
 	/* Each plane. */
 	coded_ac = 0U;
@@ -496,12 +505,12 @@ mb_transform_chroma(
 			}
 			h264enc_forward(samples, mb->chroma[plane][block]);
 			dc[block] = mb->chroma[plane][block][0];
-			coded_ac |= h264enc_quantize(mb->chroma[plane][block], enc->qp, is_idr, 1);
+			coded_ac |= h264enc_quantize(mb->chroma[plane][block], qp, is_idr, 1);
 		}
 
 		/* The four DC values. */
 		mb_hadamard_chroma(dc, mb->chroma_dc[plane]);
-		h264enc_quantize_dc(mb->chroma_dc[plane], 4U, enc->qp);
+		h264enc_quantize_dc(mb->chroma_dc[plane], 4U, qp);
 		for (at = 0U; at < 4U; at++) {
 			if (mb->chroma_dc[plane][at] != 0)
 				coded_dc = 1;
@@ -659,8 +668,10 @@ mb_rebuild_chroma(
 	size_t index;
 	unsigned plane;
 	unsigned block;
+	uint32_t qp;
 
-	/* Each plane. */
+	/* The chroma's quantizer for the picture's, and each plane. */
+	qp = h264sw_chroma_qp[enc->qp];
 	index = (size_t)mby * enc->mb_w + mbx;
 	for (plane = 0U; plane < 2U; plane++) {
 		ref = enc->ref_u;
@@ -672,7 +683,7 @@ mb_rebuild_chroma(
 
 		/* The DC values come back from their own block (8.5.11). */
 		mb_hadamard_chroma(mb->chroma_dc[plane], dc);
-		h264enc_dequantize_dc(dc, 4U, enc->qp, 1);
+		h264enc_dequantize_dc(dc, 4U, qp, 1);
 
 		/* Each block over its prediction. */
 		for (block = 0U; block < 4U; block++) {
@@ -685,7 +696,7 @@ mb_rebuild_chroma(
 				continue;
 			}
 
-			h264enc_dequantize(mb->chroma[plane][block], enc->qp, 1);
+			h264enc_dequantize(mb->chroma[plane][block], qp, 1);
 			mb->chroma[plane][block][0] = dc[block];
 			h264enc_inverse(mb->chroma[plane][block], samples);
 			if (is_idr != 0)
