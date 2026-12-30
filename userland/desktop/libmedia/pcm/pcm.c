@@ -15,6 +15,7 @@
  */
 
 #include "userland/desktop/libmedia/media-private.h"
+#include "userland/desktop/libmedia/audio/downmix.h"
 #include "userland/desktop/libmedia/audio/sound.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -33,20 +34,10 @@
 #define PCM_S32			4U
 #define PCM_F32			5U
 
-/*
- * Each channel's gain into the left and the right side, by the order a
- * WAVE file gives them: front left, front right, front centre, low
- * frequency, back left, back right, side left, side right.
- */
-static const float pcm_gains[PCM_CHANNELS_MAX][2] = {
-    {1.0f, 0.0f},
-    {0.0f, 1.0f},
-    {0.70710678f, 0.70710678f},
-    {0.0f, 0.0f},
-    {0.70710678f, 0.0f},
-    {0.0f, 0.70710678f},
-    {0.70710678f, 0.0f},
-    {0.0f, 0.70710678f}};
+/* Where the channels of a WAVE file are heard from, in the order it gives them. */
+static const uint8_t pcm_places[PCM_CHANNELS_MAX] = {
+    MEDIA_PLACE_LEFT, MEDIA_PLACE_RIGHT, MEDIA_PLACE_CENTRE, MEDIA_PLACE_LOW,
+    MEDIA_PLACE_BACK_LEFT, MEDIA_PLACE_BACK_RIGHT, MEDIA_PLACE_SIDE_LEFT, MEDIA_PLACE_SIDE_RIGHT};
 
 /*
  * The decoder: the samples' form, the channels, the gains of the channels
@@ -85,7 +76,6 @@ static void pcm_close(void *state);
 static int pcm_trim(void *state, int64_t before_us);
 static int64_t pcm_frame_us(const void *state);
 static float pcm_sample(const struct pcm_decoder *decoder, const unsigned char *frame, unsigned channel);
-static void pcm_mix(struct pcm_decoder *decoder);
 static int pcm_give(struct pcm_decoder *decoder);
 
 /* The back end as decoder.c calls it; it has no pictures. */
@@ -184,7 +174,7 @@ pcm_open(
 	decoder->channels = track->channels;
 	decoder->rate = track->sample_rate;
 	decoder->block = size * track->channels;
-	pcm_mix(decoder);
+	media_downmix_gains(pcm_places, decoder->channels, decoder->gains);
 	error = media_pcm_init(&decoder->sound, track->sample_rate, track->end_us);
 	if (error != 0) {
 		free(decoder);
@@ -426,49 +416,6 @@ pcm_sample(
 		if (!(real <= 1.0f))
 			return 1.0f;
 		return real;
-	}
-}
-
-/*
- * Chooses the channels' gains into the two sides: one channel is both
- * sides; of two or more they follow pcm_gains, scaled so that the sum of
- * the gains into either side does not pass 1.
- */
-static void
-pcm_mix(
-	struct pcm_decoder *decoder)
-{
-	float sums[2];
-	float normal;
-	unsigned channel;
-	unsigned side;
-
-	/* A single channel is heard on both sides at its own level. */
-	if (decoder->channels == 1U) {
-		decoder->gains[0][0] = 1.0f;
-		decoder->gains[0][1] = 1.0f;
-		return;
-	}
-
-	/* The table's gains and their sums into each side. */
-	sums[0] = 0.0f;
-	sums[1] = 0.0f;
-	for (channel = 0U; channel < decoder->channels; channel++) {
-		for (side = 0U; side < 2U; side++) {
-			decoder->gains[channel][side] = pcm_gains[channel][side];
-			sums[side] += pcm_gains[channel][side];
-		}
-	}
-
-	/* The larger sum bounds the sum of the samples, as the AAC mix does. */
-	normal = sums[0];
-	if (sums[1] > normal)
-		normal = sums[1];
-	if (normal < 1.0f)
-		normal = 1.0f;
-	for (channel = 0U; channel < decoder->channels; channel++) {
-		for (side = 0U; side < 2U; side++)
-			decoder->gains[channel][side] /= normal;
 	}
 }
 

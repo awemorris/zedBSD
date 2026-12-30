@@ -8,8 +8,8 @@
 /*
  * One account put together for the daemon: the service it is at, its table's
  * tree, its store, its mount, and the threads that serve them.  The daemon's
- * functions of one account (ol_daemon_kind) are here; main.c puts them in the
- * kind's table.
+ * functions of one account (ol_daemon_kind) are here and in leave.c (taking
+ * an account away); main.c puts them in the kind's table.
  */
 
 #ifndef CLOUDSYNC_RUN_H
@@ -48,8 +48,11 @@ const struct ol_service *cl_services(size_t *count);	/* services.c: where each s
 int cl_run_begin(struct ol_worker *worker);		/* a kind's functions; see ol_daemon_kind */
 void cl_run_round(struct ol_worker *worker, unsigned why, struct ol_outcome *outcome);
 void cl_run_end(struct ol_worker *worker);
-int cl_run_forget(struct ol_worker *worker);		/* EBUSY while anything of the user's is only here, or the mount is in use */
 const struct ol_queue_ops *cl_run_queue_ops(void);
+int cl_leave_unsent(struct ol_worker *worker, struct ol_unsent *unsent);	/* leave.c: a kind's functions for taking an account away */
+int cl_leave_hold(struct ol_worker *worker, int on);
+int cl_leave_keep(struct ol_worker *worker, char *parent, size_t parent_room, char *name, size_t name_room);
+int cl_leave_forget(struct ol_worker *worker);		/* EAGAIN while anything here was not counted, EBUSY while the mount is in use */
 int cl_run_mounts(struct mj_value *answer);		/* {"mounts":[...]}: from any thread, without the disk */
 
 /*
@@ -65,6 +68,30 @@ int cl_run_each(int (*each)(void *context, struct cl_run_view *view), void *cont
  * free its context.  EAGAIN when CL_RUN_JOBS wait already.
  */
 int cl_run_job(struct cl_run_view *view, void (*job)(void *context, struct cl_run_view *view, struct cl_line *line), void *context);
+
+/*
+ * Taking an account away (leave.c), on the account's thread.  hold_begin stops
+ * the writing (EBUSY while files are being moved into the home; view zeroed for
+ * an account not mounted), hold_quiet then the sending and the fetching, and
+ * hold_end lets it go on.  leave_open gives the mounted account, or its table
+ * and store opened without a mount (mounted 0).
+ */
+int cl_run_hold_begin(struct ol_worker *worker, struct cl_run_view *view);
+void cl_run_hold_quiet(struct ol_worker *worker);
+void cl_run_hold_end(struct ol_worker *worker);
+int cl_run_leave_open(struct ol_worker *worker, struct cl_run_view *view, int *mounted);
+void cl_run_leave_close(struct cl_run_view *view, int mounted);
+void cl_run_leave_remove_place(struct ol_worker *worker);	/* the empty directory of a mount no program uses */
+
+/* Around files moved into the home for the control: EBUSY while the account is being taken away. */
+int cl_run_move_begin(struct cl_run_view *view);
+void cl_run_move_end(struct cl_run_view *view);
+
+/* The names of the folder kept files go into and of a file whose own name was lost, in the screen's language. */
+void cl_run_kept_name(struct cl_run_view *view, const char *date, char *name, size_t room);
+void cl_run_unnamed_name(uint64_t number, char *name, size_t room);
+
+int cl_run_commit_text(struct ol_db *db, const char *key, const char *text);	/* one value, on the disk */
 
 /* Copies the files left without a record into the rescue folder; on the sending thread (a job's). */
 void cl_run_rescue(struct cl_run_view *view);

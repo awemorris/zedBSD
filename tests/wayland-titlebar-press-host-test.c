@@ -209,6 +209,9 @@ int32_t glass_text_width(struct kwl_server *server, enum glass_size size, const 
 int32_t kwl_media_width(void) { return 0; }
 int kwl_bluetooth_bar_width(void) { return 0; }
 int kwl_online_bar_width(struct kwl_server *server) { (void)server; return 0; }
+int kwl_recording_bar_width(void) { return 0; }
+void kwl_recording_bar_tick(struct kwl_server *server, uint64_t now) { (void)server; (void)now; }
+void kwl_recording_bar_draw(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top) { (void)server; (void)command; (void)x; (void)top; }
 unsigned kwl_window_output(struct kwl_object *surface) { (void)surface; return 0; }
 int kwl_title_tap_release(struct kwl_title_tap *tap, int32_t x, int32_t y, const void **window) { (void)tap; (void)x; (void)y; (void)window; return 0; }
 int kwl_arrange_key_swap(struct kwl_server *server, struct kwl_object *surface, uint32_t key, uint32_t state, int super) { (void)server; (void)surface; (void)key; (void)state; (void)super; return 0; }

@@ -143,6 +143,7 @@ static int home_key_vertical(const struct fm_app *app, int position, int directi
 static int home_key_sideways(const struct fm_app *app, int position, int direction);
 static void home_key_choose(struct fm_app *app, int position);
 static void home_key_ring(struct fm_app *app, struct kl_canvas *canvas);
+static void home_open_listed(struct fm_app *app, struct fm_tab *tab, const char *file);
 
 /*
  * Gathers what the dashboard shows: the folders' counts, the recent files
@@ -437,6 +438,7 @@ fm_home_click(
 	struct fm_location location;
 	struct fm_tab *tab;
 	char folder[FM_PATH_MAX];
+	char file[FM_PATH_MAX];
 	char *slash;
 	int found;
 
@@ -464,7 +466,8 @@ fm_home_click(
 		fm_ui_go(app, &location);
 	} else if (kind == FM_HIT_RECENT && index >= 0 && index < app->dashboard.recent_count) {
 		/* A recent file opens at once, as the page's folders do; its folder is shown behind it, with it selected. */
-		snprintf(folder, sizeof(folder), "%s", app->dashboard.recents[index].path);
+		snprintf(file, sizeof(file), "%s", app->dashboard.recents[index].path);
+		snprintf(folder, sizeof(folder), "%s", file);
 		slash = strrchr(folder, '/');
 		if (slash == NULL)
 			return;
@@ -474,6 +477,13 @@ fm_home_click(
 		snprintf(location.path, sizeof(location.path), "%s", folder);
 		fm_ui_go(app, &location);
 		tab = fm_ui_tab(app);
+
+		/* A folder slow to be listed selects and opens the file once it is. */
+		if (tab->reading != NULL) {
+			home_open_listed(app, tab, file);
+			return;
+		}
+
 		found = fm_select_find(tab, slash + 1);
 		fm_select_only(tab, found);
 		if (found >= 0)
@@ -1606,4 +1616,25 @@ home_folders_file(
 		if (size > 0U)
 			path[0] = '\0';
 	}
+}
+
+/* Has a recent file selected and opened once the shown folder, still being read, is listed. */
+static void
+home_open_listed(
+	struct fm_app *app,
+	struct fm_tab *tab,
+	const char *file)
+{
+	/* The path to select, in the place of any a finished operation left; without memory only the folder is shown. */
+	fm_ui_select_drop(app);
+	app->select_paths = calloc(1U, sizeof(app->select_paths[0]));
+	if (app->select_paths == NULL)
+		return;
+	app->select_paths[0] = strdup(file);
+	if (app->select_paths[0] == NULL)
+		return;
+	app->select_count = 1U;
+
+	/* The item with the cursor opens once the folder is listed. */
+	tab->open_listed = 1;
 }

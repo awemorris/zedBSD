@@ -1,0 +1,108 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What a file that writes a kind of node sees: the signal buses, the node
+ * itself and the table of a kind.
+ */
+
+#ifndef KEILAND_BROWSER_WEBAUDIO_NODE_H
+#define KEILAND_BROWSER_WEBAUDIO_NODE_H
+
+#include "webaudio/graph.h"
+
+/*
+ * One quantum of samples of some channels.  silent says every sample is 0
+ * (they are 0 then as well).
+ */
+struct webaudio_bus {
+	uint32_t channels;
+	uint32_t room;			/* the channels samples holds */
+	int silent;
+	float *samples;			/* channel after channel, WEBAUDIO_QUANTUM each */
+};
+
+/* What a node's work is given: when the quantum starts and the graph's rate. */
+struct webaudio_quantum {
+	uint64_t frame;
+	double rate;
+};
+
+/* A kind of node.  The calls are made with the graph's lock held. */
+struct webaudio_kind {
+	const char *name;
+	uint32_t inputs;
+	uint32_t outputs;
+	size_t size;			/* of the node, which begins with struct webaudio_node */
+	int delays;			/* a cycle may go through it */
+	int (*open)(struct webaudio_node *node);
+	void (*close)(struct webaudio_node *node);
+	void (*process)(struct webaudio_node *node, const struct webaudio_quantum *quantum);
+	const struct webaudio_param_info *params;	/* the parameters of each node of the kind */
+	uint32_t param_count;
+};
+
+struct webaudio_connection;		/* graph.c's */
+struct webaudio_param;			/* param.h */
+struct webaudio_param_info;
+
+/* One input of a node: the connections that end there and their mix. */
+struct webaudio_input {
+	struct webaudio_connection *first;
+	struct webaudio_bus bus;	/* what is connected, mixed */
+};
+
+/* One output of a node: the connections that leave it and what it gives. */
+struct webaudio_output {
+	struct webaudio_connection *first;
+	struct webaudio_bus bus;
+};
+
+/*
+ * A node of a graph.  It lives while its owner holds it, while a
+ * connection enters it or while it is a running source.
+ */
+struct webaudio_node {
+	const struct webaudio_kind *kind;
+	struct webaudio_graph *graph;
+	struct webaudio_node *previous, *next;	/* the graph's nodes */
+	struct webaudio_input *inputs;
+	struct webaudio_output *outputs;
+	uint32_t channel_count;
+	enum webaudio_count_mode count_mode;
+	enum webaudio_interpretation interpretation;
+	int held;
+	int running;			/* a source that sounds: it is kept, and computed even when nothing hears it */
+	uint32_t incoming;		/* connections to it */
+	uint32_t mark;			/* the walk's state */
+	int muted;			/* on a cycle without a delay */
+	struct webaudio_param *params;	/* param_count of the kind's */
+	int finished;			/* a source that ran out in the quantum being computed */
+	int listed;			/* on the graph's list of ended sources */
+	struct webaudio_node *ended_previous, *ended_next;	/* that list */
+};
+
+/* Makes room for a bus of that many channels; 0 or ENOMEM. */
+int webaudio_bus_set(struct webaudio_bus *bus, uint32_t channels);
+void webaudio_bus_silence(struct webaudio_bus *bus);
+void webaudio_bus_add(struct webaudio_bus *to, const struct webaudio_bus *from, enum webaudio_interpretation how);
+void webaudio_bus_release(struct webaudio_bus *bus);
+
+/* For the parameters: the graph's lock, and, with it held, the rate and the frames computed. */
+void webaudio_graph_lock(struct webaudio_graph *graph);
+void webaudio_graph_unlock(struct webaudio_graph *graph);
+double webaudio_graph_rate(const struct webaudio_graph *graph);
+uint64_t webaudio_graph_position(const struct webaudio_graph *graph);
+
+/* Finds the first frame whose time is a time or later (a frame past all times is UINT64_MAX). */
+uint64_t webaudio_frame_of(double time, double rate);
+
+/* For the sources: keeps and computes a started source, and ends one during its process.  With the lock held. */
+void webaudio_graph_start(struct webaudio_node *node);
+void webaudio_graph_finish(struct webaudio_node *node);
+
+#endif

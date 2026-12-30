@@ -41,6 +41,7 @@ msg	{1} — Image Viewer	{1} — Visor de imágenes
 msg	The file chooser could not be shown.	No se pudo mostrar el selector de archivos.
 msg	Moved to the Trash	Movido a la papelera
 msg	The image could not be moved to the Trash.	No se pudo mover la imagen a la papelera.
+msg	Already in the Trash	Ya está en la papelera
 msg	The application could not be started.	No se pudo iniciar la aplicación.
 msg	There is another file with that name.	Hay otro archivo con ese nombre.
 msg	The image is no longer in the Trash.	La imagen ya no está en la papelera.

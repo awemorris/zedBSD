@@ -932,6 +932,45 @@ struct shell_tab_row {
 	int changed;
 };
 
+/* What of the bar a point is on besides an item (its place among the root's): the mark for those that do not fit. */
+#define SHELL_BAR_MORE		(-2)
+
+/* The most rows of a menu of the bar, and the longest words of one, in bytes. */
+#define SHELL_BAR_MENU_ROWS	1024U
+#define SHELL_BAR_MENU_LABEL	256U
+
+struct bookmark;
+
+/*
+ * The bar of bookmarks under the row of tabs (bookmark-bar.c): the text it
+ * writes the titles with and the bookmarks it shows (the caller's), the
+ * window's width and scale it is laid out at with its height in pixels, how
+ * many of the root's show and whether others are left, what the pointer is
+ * over and what a press holds (an item's place, SHELL_BAR_MORE or -1), the
+ * picture and whether it is stale.
+ */
+struct shell_bar {
+	struct kl_text *text;
+	const struct bookmark_list *bookmarks;
+	uint32_t width;
+	uint32_t height;
+	unsigned scale;
+	unsigned fits;
+	int more;
+	int hover;
+	int pressed;
+	uint32_t *pixels;
+	size_t pixel_count;
+	int changed;
+};
+
+/* The rows of a menu of the bar, with their words. */
+struct shell_bar_menu {
+	struct kl_menu_entry rows[SHELL_BAR_MENU_ROWS];
+	char labels[SHELL_BAR_MENU_ROWS][SHELL_BAR_MENU_LABEL];
+	size_t count;
+};
+
 /* The titlebar's controls. */
 #define SHELL_CONTROL_BACK	1U
 #define SHELL_CONTROL_FORWARD	2U
@@ -1002,6 +1041,15 @@ struct shell_tab_row {
 #define SHELL_MENU_BOOKMARK_ADD	21U
 #define SHELL_MENU_BOOKMARKS	22U
 
+/* The Bookmarks menu's item that shows or hides the bar of bookmarks. */
+#define SHELL_MENU_BOOKMARKS_BAR	23U
+
+/*
+ * The action numbers of the rows of the bar's menus: the bookmark's id above
+ * SHELL_BAR_ACTION (which alone is the greyed row of an empty folder).
+ */
+#define SHELL_BAR_ACTION	0x40000000U
+
 /* How many choices of the menu wait for the main loop at most. */
 #define SHELL_MENU_EVENTS	16U
 
@@ -1016,6 +1064,7 @@ struct shell_menu {
 	unsigned event_count;
 	int sent;
 	int fullscreen;
+	int bar;
 };
 
 /* The kinds of thing done with the titlebar. */
@@ -1345,7 +1394,8 @@ void shell_text_fill(char *out, size_t size, const char *pattern, const char *fi
 
 /* The menu (menu.c). */
 int shell_menu_open(struct shell_menu *menu, struct shell_window *window, int fullscreen);
-void shell_menu_refresh(struct shell_menu *menu, int fullscreen);
+void shell_menu_refresh(struct shell_menu *menu, int fullscreen, int bar);
+int shell_menu_bar(struct shell_menu *menu, const struct kl_menu_entry *rows, size_t count, int x, int y);	/* 0 or errno; a menu of the bar of bookmarks */
 int shell_menu_context(struct shell_menu *menu, unsigned edits, const char *link, const char *page_url, int x, int y);	/* 0 or errno; link is NULL away from one; x and y are the window's pixels */
 unsigned shell_zoom_next(unsigned zoom, int step);	/* the page's zoom in percent after a step: larger (1), smaller (-1) or its own (0) */
 void shell_menu_post(struct shell_menu *menu, const struct kl_window_event *event);
@@ -1549,6 +1599,25 @@ unsigned shell_tabs_after_close(unsigned count, unsigned closed);
 void shell_tabs_cancel(struct shell_tab_row *row);
 const uint32_t *shell_tabs_draw(struct shell_tab_row *row);
 void shell_tabs_name(const char *title, const char *url, char *out, size_t size);
+
+/* The bar of bookmarks (bookmark-bar.c). */
+void shell_bar_init(struct shell_bar *bar, struct kl_text *text);
+void shell_bar_release(struct shell_bar *bar);
+uint32_t shell_bar_height(unsigned scale);
+void shell_bar_resize(struct shell_bar *bar, uint32_t width, unsigned scale);
+void shell_bar_set(struct shell_bar *bar, const struct bookmark_list *bookmarks);
+void shell_bar_redraw(struct shell_bar *bar);
+int shell_bar_hit(const struct shell_bar *bar, int x, int y);
+void shell_bar_motion(struct shell_bar *bar, int x, int y);
+void shell_bar_leave(struct shell_bar *bar);
+void shell_bar_press(struct shell_bar *bar, int x, int y);
+int shell_bar_let_go(struct shell_bar *bar, int x, int y);
+void shell_bar_cancel(struct shell_bar *bar);
+const struct bookmark *shell_bar_item(const struct shell_bar *bar, int item);
+int shell_bar_left(const struct shell_bar *bar, int item);
+const uint32_t *shell_bar_draw(struct shell_bar *bar);
+void shell_bar_menu_folder(struct shell_bar_menu *menu, const struct bookmark_list *list, uint32_t folder);
+void shell_bar_menu_rest(struct shell_bar_menu *menu, const struct bookmark_list *list, unsigned from);
 
 /* The diagnostic clock of the window's thread (latency.c). */
 int shell_latency_start(struct shell_latency *latency, struct kl_app *app);

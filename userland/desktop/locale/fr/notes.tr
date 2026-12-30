@@ -38,6 +38,9 @@ msg	Select	Sélectionner
 msg	Text	Texte
 msg	View	Présentation
 msg	Full Screen	Plein écran
+msg	Zoom In	Zoom avant
+msg	Zoom Out	Zoom arrière
+msg	Whole Page	Page entière
 msg	No Recent Notes	Aucune note récente
 # The toolbar's words (ui.c), short to fit the card.
 ctx	toolbar	Pen	Stylo
