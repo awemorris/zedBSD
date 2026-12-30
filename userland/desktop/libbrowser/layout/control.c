@@ -2488,6 +2488,9 @@ layout_units_begin(
 
 	/* The glyphs of the line, as the drawing walks them. */
 	text_shape_begin(&walk->shape, text, font, units, length, start, end, layout_shape_joins((layout_unit)font->letter, 0));
+
+	/* An opening mark that heads the line stays whole, whatever ends the line before it. */
+	walk->shape.beside.head = TEXT_HEAD_WHOLE;
 }
 
 /*
@@ -3880,8 +3883,9 @@ layout_text_lines_next(
 		cluster.flags = 0;
 		index = start;
 
-		/* The glyphs of the line, as the drawing walks them. */
+		/* The glyphs of the line, as the drawing walks them: an opening mark that heads it is whole. */
 		text_shape_begin(&walk, lines->text, &lines->font, lines->units, hard, start, hard, layout_shape_joins(letter, 0));
+		walk.beside.head = TEXT_HEAD_WHOLE;
 		more = text_shape_next(&walk, &shaped);
 		while (index < hard) {
 			used = wb_utf16_decode(lines->units + index, hard - index, &code_point);

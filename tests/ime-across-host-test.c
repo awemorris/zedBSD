@@ -13,7 +13,8 @@
  * of its candidates when a particle's costs depend on the word before it,
  * and that order against an everyday word of the supplement dictionary,
  * conjugated or not, a helping verb after a て form, the honorific words
- * made of お or ご, and the dictionary's nouns after other words.
+ * made of お or ご, the dictionary's nouns after other words, and the words
+ * listed for the forms of する alone (サ変).
  * The words and their
  * numbers are those of tests/ime-across-model.txt; the runner builds it as
  * written (v2.model) and without its particle and across lines (v1.model)
@@ -286,11 +287,11 @@ static const struct two_clause_case noun_cases[] = {
 };
 
 /*
- * Letters converted with the supplement dictionary and the honorific words:
- * the clauses as one string parted by "|" (NULL when not looked at), a part
+ * Letters converted with the supplement dictionary into any clauses: the
+ * clauses as one string parted by "|" (NULL when not looked at), a part
  * that must appear in it and a part that must not (NULL for none).
  */
-struct honorific_case {
+struct written_case {
 	const char *what;
 	const char *letters;
 	const char *expected;
@@ -303,7 +304,7 @@ struct honorific_case {
  * お or ご, what may follow it, and the noun headwords, the counters and
  * the short forms that keep the dictionary's words instead.
  */
-static const struct honorific_case honorific_cases[] = {
+static const struct written_case honorific_cases[] = {
 	{ "H1 a godan verb after お", "okikikudasai", "お聞きください", NULL, NULL },
 	{ "H2 a causative before ください", "okikasekudasai", "お聞かせください", NULL, NULL },
 	{ "H3 an ichidan verb after お", "okimesimasu", "お決めします", NULL, NULL },
@@ -326,6 +327,22 @@ static const struct honorific_case honorific_cases[] = {
 	{ "H20 お払い before ください", "oharaikudasai", "お払いください", NULL, NULL },
 	{ "H21 王家 alone", "oukeni", "王家に", NULL, NULL },
 	{ "H22 the honorific against a much cheaper word", "kutuwookakikudasai", "靴を|お書きください", NULL, NULL }
+};
+
+/*
+ * The cases of a word listed for the forms of する alone (てんきs /転記;サ変/):
+ * it is written before those forms and nowhere else, and only under a
+ * headword that ends with s.
+ */
+static const struct written_case suru_cases[] = {
+	{ "S1 before する", "tenkisuru", "転記する", NULL, NULL },
+	{ "S2 before した", "tenkisita", "転記した", NULL, NULL },
+	{ "S3 before します", "tenkisimasu", "転記します", NULL, NULL },
+	{ "S4 before される", "tenkisareru", "転記される", NULL, NULL },
+	{ "S5 the reading alone", "tenki", NULL, NULL, "転記" },
+	{ "S6 before を", "tenkiwo", NULL, NULL, "転記" },
+	{ "S7 before さる", "tenkisaru", NULL, NULL, "転記" },
+	{ "S8 a headword letter other than s", "asobisuru", NULL, NULL, "遊" }
 };
 
 /* Whether the engine's cases open the supplement dictionary of the working directory. */
@@ -364,7 +381,7 @@ static void case_two_clauses(const struct two_clause_case *cases, size_t count, 
 static void case_helper_chosen(void);
 static void case_split(const char *user_name, const char *letters, const char *expected);
 static void case_split_chosen(void);
-static void case_honorifics(void);
+static void case_written(const struct written_case *cases, size_t count, const char *group);
 static void case_honorific_long(const char *head, const char *repeated, size_t count, const char *tail);
 static void join_clauses(const struct ja_core *core, char *out, size_t size);
 static bool open_core(struct ja_core *core, const char *user_name, bool learning);
@@ -494,7 +511,8 @@ main(
 	case_split_chosen();
 
 	/* The honorific words, and readings as long as the engine takes them. */
-	case_honorifics();
+	case_written(honorific_cases, sizeof(honorific_cases) / sizeof(honorific_cases[0]), "honorific");
+	case_written(suru_cases, sizeof(suru_cases) / sizeof(suru_cases[0]), "suru");
 	case_honorific_long("", "a", JA_UNITS_MAX - 1U, "o");
 	case_honorific_long("o", "a", JA_HEADWORD_MAX, "kudasai");
 	case_honorific_long("go", "a", JA_HEADWORD_MAX, "kudasai");
@@ -1158,12 +1176,15 @@ case_split_chosen(void)
 	ja_core_close(&core);
 }
 
-/* Each honorific case, with a user dictionary of its own. */
+/* Each written case, with a user dictionary of its own. */
 static void
-case_honorifics(void)
+case_written(
+	const struct written_case *cases,
+	size_t count,
+	const char *group)
 {
 	static struct ja_core core;
-	const struct honorific_case *one;
+	const struct written_case *one;
 	char user_name[64];
 	char joined[TEST_PATH_MAX];
 	const char *found;
@@ -1172,10 +1193,10 @@ case_honorifics(void)
 	bool same;
 	int differs;
 
-	for (index = 0; index < sizeof(honorific_cases) / sizeof(honorific_cases[0]); index++) {
-		one = &honorific_cases[index];
+	for (index = 0; index < count; index++) {
+		one = &cases[index];
 
-		(void)snprintf(user_name, sizeof(user_name), "user-honorific-%zu", index);
+		(void)snprintf(user_name, sizeof(user_name), "user-%s-%zu", group, index);
 		ready = open_core(&core, user_name, true);
 		check(ready, one->what);
 		if (!ready)

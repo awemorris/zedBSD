@@ -2472,7 +2472,7 @@ int page_fonts_fetching(const struct page *page);
 int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
-int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
+int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, const struct bind_font_file *file, uint32_t *id);
 int page_fonts_state(void *context, struct dom_document *document, uint32_t id, int start);
 int page_fonts_list(void *context, struct dom_document *document, struct wb_vector *faces);
 int page_fonts_describe(void *context, struct dom_document *document, uint32_t id, struct wb_units *family, struct wb_units *descriptors, struct wb_units *sources);
