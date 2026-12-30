@@ -18986,17 +18986,18 @@ values_calc_sum(
 			continue;
 		}
 
-		/* A zero number counts as a length; any other number with a length spoils the sum. */
+		/* A number and a length do not add, the number zero included; zero leaves a ratio, itself a number, as it is. */
 		if (term->is_number) {
-			if (term->number != 0)
+			if (term->number != 0 || !right.sum.is_ratio)
 				return EINVAL;
 			memset(&term->sum, 0, sizeof(term->sum));
+			term->sum.is_ratio = 1;
 			term->is_number = 0;
 		}
 
 		/* The same for the right side. */
 		if (right.is_number) {
-			if (right.number != 0)
+			if (right.number != 0 || !term->sum.is_ratio)
 				return EINVAL;
 			continue;
 		}

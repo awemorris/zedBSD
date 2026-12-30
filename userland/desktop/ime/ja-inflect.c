@@ -26,7 +26,9 @@
  * made of their parts.  A plain or past form (行く, 行った, 高い) may go on
  * with the spoken んだ, んです and their like; a noun takes なんだ and なんです
  * as particles instead.  する and 来る have their own states, whose stems
- * し, き and こ take only the endings each really takes.  The rules
+ * し, き and こ take only the endings each really takes.  A verb's
+ * continuative or a noun after the honorific お or ご goes on with its own
+ * endings (ください, になる, する, いたす, いただく).  The rules
  * accept more than Japanese does; the segmenter's costs and the
  * dictionary decide among what they accept.
  */
@@ -55,7 +57,8 @@ enum inflect_tail {
 	TAIL_SURU_STEM,
 	TAIL_KURU,
 	TAIL_KURU_KI,
-	TAIL_KURU_KO
+	TAIL_KURU_KO,
+	TAIL_HONORIFIC
 };
 
 /*
@@ -210,6 +213,24 @@ static const struct inflect_suffix inflect_kuru_ko[] = {
 	{ NULL, TAIL_NONE }
 };
 
+/*
+ * What may follow a verb's continuative or a noun after お or ご
+ * (お送りします, お聞かせください, ご覧になります, ご確認いただけます);
+ * いたし takes both the polite and the past endings (いたします, いたした).
+ */
+static const struct inflect_suffix inflect_honorific[] = {
+	{ "ください", TAIL_END }, { "くださいませ", TAIL_END }, { "くださいます", TAIL_END }, { "くださいました", TAIL_END },
+	{ "くださる", TAIL_PLAIN }, { "くださり", TAIL_CONTINUATIVE }, { "くださっ", TAIL_PAST },
+	{ "になる", TAIL_PLAIN }, { "になり", TAIL_CONTINUATIVE }, { "になっ", TAIL_PAST }, { "になれ", TAIL_E_ROW },
+	{ "なさい", TAIL_END }, { "なさいませ", TAIL_END }, { "なさいます", TAIL_END }, { "なさる", TAIL_PLAIN },
+	{ "なさっ", TAIL_PAST },
+	{ "し", TAIL_SURU_STEM }, { "する", TAIL_PLAIN }, { "すれば", TAIL_END },
+	{ "いたし", TAIL_CONTINUATIVE }, { "いたし", TAIL_PAST }, { "いたす", TAIL_PLAIN },
+	{ "いただく", TAIL_PLAIN }, { "いただき", TAIL_CONTINUATIVE }, { "いただい", TAIL_PAST }, { "いただけ", TAIL_E_ROW },
+	{ "でき", TAIL_ICHIDAN },
+	{ NULL, TAIL_NONE }
+};
+
 /* What may follow a plain form (行くんだ, 思うんです, 高いんで); particles follow after it. */
 static const struct inflect_suffix inflect_plain[] = {
 	{ "んだ", TAIL_END }, { "んです", TAIL_END }, { "んだろう", TAIL_END }, { "んでしょう", TAIL_END },
@@ -235,7 +256,8 @@ static const struct inflect_state inflect_states[] = {
 	{ TAIL_SURU_STEM, false, inflect_suru_stem, TAIL_NONE },
 	{ TAIL_KURU, false, inflect_kuru, TAIL_NONE },
 	{ TAIL_KURU_KI, false, inflect_kuru_ki, TAIL_NONE },
-	{ TAIL_KURU_KO, false, inflect_kuru_ko, TAIL_NONE }
+	{ TAIL_KURU_KO, false, inflect_kuru_ko, TAIL_NONE },
+	{ TAIL_HONORIFIC, false, inflect_honorific, TAIL_NONE }
 };
 
 /*
@@ -395,7 +417,8 @@ ja_inflect_ends(
  * The reading holds every kana of the stem that does not change: a godan
  * verb conjugates through the row of the headword's letter straight after
  * it (かえr 帰: 帰ります), an ichidan verb's and an adjective's endings
- * follow it straight (かえr 変え: 変えます, たかi 高: 高かった).  A
+ * follow it straight (かえr 変え: 変えます, たかi 高: 高かった), and a サ変
+ * noun takes the forms of する alone (きしゃs 帰社: 帰社します).  A
  * candidate whose conjugation is not named takes every okurigana
  * ja_inflect_ends() knows.  The ends are marked as ja_inflect_ends()
  * marks them.
@@ -408,6 +431,9 @@ ja_inflect_conjugated_ends(
 	enum ja_conjugation conjugation,
 	bool *ends)
 {
+	bool suru[JA_UNITS_MAX + 1U];
+	size_t unit;
+
 	/* No okurigana fits after the last unit. */
 	if (stem_end >= text->unit_count)
 		return;
@@ -427,6 +453,18 @@ ja_inflect_conjugated_ends(
 		/* An adjective's dictionary form ends in い, its headword in i or k. */
 		if (consonant == 'i' || consonant == 'k')
 			inflect_walk(text, stem_end, TAIL_ADJECTIVE, ends);
+		break;
+	case JA_CONJUGATION_SURU:
+		/* する's forms, which the headword's s begins, added to the ends marked already. */
+		if (consonant != 's')
+			break;
+
+		memset(suru, 0, sizeof(suru));
+		ja_inflect_suru_ends(text, stem_end, suru);
+		for (unit = stem_end; unit <= text->unit_count; unit++) {
+			if (suru[unit])
+				ends[unit] = true;
+		}
 		break;
 	case JA_CONJUGATION_ANY:
 	default:
@@ -457,6 +495,86 @@ ja_inflect_suru_ends(
 	/* The stem し alone is no word of its own. */
 	if (start + 1U <= text->unit_count)
 		ends[start + 1U] = false;
+}
+
+/*
+ * Marks where what follows the word of an honorific (ください, になる and
+ * the like, with their own endings), beginning at a unit, can end.  Marks
+ * are added to ends and none is cleared.
+ */
+void
+ja_inflect_honorific_ends(
+	const struct ja_text *text,
+	size_t start,
+	bool *ends)
+{
+	/* Walks what may follow; nothing alone is no mark. */
+	inflect_walk(text, start, TAIL_HONORIFIC, ends);
+}
+
+/*
+ * Marks where a verb's continuative can end after a headword's reading, for
+ * a candidate of the given conjugation: a godan verb's i row (送り) and its
+ * a row before せ (聞かせ), an ichidan verb's stem itself (決め).  A
+ * candidate whose conjugation is not named takes every form a headword of
+ * SKK-JISYO.X can stand for: the godan ones, the ichidan one for r, a first
+ * kana of the headword's letter in the i or e row (食べ), and such a first
+ * kana followed by り (上がり).  Marks are added to ends and none is
+ * cleared; the last one can be at stem_end + 2.
+ */
+void
+ja_inflect_continuative_ends(
+	const struct ja_text *text,
+	size_t stem_end,
+	char consonant,
+	enum ja_conjugation conjugation,
+	bool *ends)
+{
+	uint32_t code;
+	uint32_t next_code;
+	uint32_t i_row;
+	uint32_t a_row;
+	char first_letter;
+	int vowel;
+
+	/* The reading may end where the text does, not past it. */
+	if (stem_end > text->unit_count)
+		return;
+
+	code = inflect_code_at(text, stem_end);
+	next_code = inflect_code_at(text, stem_end + 1U);
+
+	/* A godan verb: its i row (書き), and its a row before せ (聞かせ). */
+	if (conjugation == JA_CONJUGATION_GODAN || conjugation == JA_CONJUGATION_ANY) {
+		i_row = ja_godan_kana(consonant, 1);
+		if (code != 0U && code == i_row)
+			ends[stem_end + 1U] = true;
+
+		a_row = ja_godan_kana(consonant, 0);
+		if (code != 0U && code == a_row && next_code == 0x305bU)
+			ends[stem_end + 2U] = true;
+	}
+
+	/* An ichidan verb, whose continuative is its stem; its headword ends in r. */
+	if (conjugation == JA_CONJUGATION_ICHIDAN || (conjugation == JA_CONJUGATION_ANY && consonant == 'r'))
+		ends[stem_end] = true;
+
+	/* A longer okurigana of a candidate that names no conjugation. */
+	if (conjugation != JA_CONJUGATION_ANY || code == 0U)
+		return;
+
+	first_letter = ja_kana_consonant(code);
+	if (first_letter != consonant)
+		return;
+
+	/* The first kana in the i or e row (食べ). */
+	vowel = ja_kana_vowel(code);
+	if (vowel == 1 || vowel == 3)
+		ends[stem_end + 1U] = true;
+
+	/* The first kana followed by り (上がり). */
+	if (next_code == 0x308aU)
+		ends[stem_end + 2U] = true;
 }
 
 /*

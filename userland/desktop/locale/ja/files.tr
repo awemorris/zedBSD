@@ -28,6 +28,8 @@ msg	Favorites	よく使う項目
 msg	Locations	場所
 # userland/desktop/locale/files.keys:17
 msg	Devices	デバイス
+# userland/desktop/locale/files.keys:18
+msg	Cloud	クラウド
 # userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	まだ手元にありません
 # userland/desktop/locale/files.keys:20

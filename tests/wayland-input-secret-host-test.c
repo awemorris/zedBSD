@@ -105,6 +105,7 @@ int kwl_admin_ask_showing(void) { return test_dialog; }
 int kwl_admin_ask_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 1; }
 int kwl_volume_media_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
 void kwl_titlebar_key_released(uint32_t key) { (void)key; }
+void kwl_menu_key_released(uint32_t key) { (void)key; }
 void kwl_data_drag_cancel(struct kwl_server *server) { (void)server; }
 int kwl_keyboard_key_typed(struct kwl_server *server, uint32_t key, uint32_t state) { (void)server; (void)key; (void)state; return 0; }
 int kwl_super_tap_key(struct kwl_super_tap *tap, uint32_t key, uint32_t state, uint32_t others, uint64_t now_ms) { (void)tap; (void)key; (void)state; (void)others; (void)now_ms; return 0; }

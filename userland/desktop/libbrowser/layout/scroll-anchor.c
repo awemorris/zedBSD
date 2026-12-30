@@ -116,10 +116,18 @@ layout_anchor_path(
 		hash = anchor_mix(hash, &style->min_height, sizeof(style->min_height));
 		hash = anchor_mix(hash, &style->max_height, sizeof(style->max_height));
 
-		/* The space around it and inside it, and whether it has a transform. */
+		/* The space around it and inside it. */
 		hash = anchor_mix(hash, style->margin, sizeof(style->margin));
 		hash = anchor_mix(hash, style->padding, sizeof(style->padding));
+
+		/* Its transform, whose moves the boxes' places show, with the individual properties and the origin. */
 		hash = anchor_mix(hash, &style->transform_set, sizeof(style->transform_set));
+		hash = anchor_mix(hash, style->transform_ops, (size_t)style->transform_op_count * sizeof(*style->transform_ops));
+		hash = anchor_mix(hash, &style->transform_own, sizeof(style->transform_own));
+		hash = anchor_mix(hash, style->translate_own, sizeof(style->translate_own));
+		hash = anchor_mix(hash, style->rotate_own, sizeof(style->rotate_own));
+		hash = anchor_mix(hash, style->scale_own, sizeof(style->scale_own));
+		hash = anchor_mix(hash, style->transform_origin, sizeof(style->transform_origin));
 
 		/* The scale its places are measured in. */
 		hash = anchor_mix(hash, &style->zoom_base, sizeof(style->zoom_base));

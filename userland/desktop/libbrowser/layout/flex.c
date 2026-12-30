@@ -3371,6 +3371,18 @@ flex_base_size(
 				error = flex_min_content(tree, box, child, &content);
 			if (error != 0)
 				return error;
+		} else if (child->replaced && layout_replaced_picture(child) != NULL && css_length_relative(&own->width) &&
+		    own->height.unit != CSS_UNIT_AUTO) {
+			struct css_length saved_width;
+
+			/* A picture's width that is a percentage of the row counts as auto: its ratio gives the width from its height. */
+			saved_width = own->width;
+			own->width.unit = CSS_UNIT_AUTO;
+			error = layout_block(tree, child, box->width);
+			own->width = saved_width;
+			if (error != 0)
+				return error;
+			content = child->width;
 		} else {
 			error = layout_flex_item_width(tree, box, child, layout_max_content_unlimited, &content);
 			if (error != 0)

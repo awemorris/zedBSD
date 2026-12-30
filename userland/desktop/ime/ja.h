@@ -149,19 +149,21 @@ struct ja_text {
 
 /*
  * How a verb's or an adjective's candidate conjugates, as the candidate's
- * SKK annotation says (たべr /食べ;一段/, かえr /帰;五段/変え;一段/).
+ * SKK annotation says (たべr /食べ;一段/, かえr /帰;五段/変え;一段/), or that
+ * a noun is written for the forms of する alone (きしゃs /帰社;サ変/).
  *
  * The supplement writes a verb's stem with every kana that does not
  * change, so that its headword letter is the row of the kana that
  * conjugates (五段), the る of an ichidan verb (一段) or the い of an
- * adjective (形容詞).  A candidate without such an annotation, as every
+ * adjective (形容詞); a サ変 noun's headword ends with s.  A candidate without such an annotation, as every
  * one of SKK-JISYO.X is, may take every okurigana the rules know.
  */
 enum ja_conjugation {
 	JA_CONJUGATION_ANY,
 	JA_CONJUGATION_GODAN,
 	JA_CONJUGATION_ICHIDAN,
-	JA_CONJUGATION_ADJECTIVE
+	JA_CONJUGATION_ADJECTIVE,
+	JA_CONJUGATION_SURU
 };
 
 /*
@@ -670,6 +672,8 @@ int ja_user_save_later(const struct ja_user *user);
 void ja_inflect_ends(const struct ja_text *text, size_t stem_end, char consonant, bool adjective, bool *ends);
 void ja_inflect_conjugated_ends(const struct ja_text *text, size_t stem_end, char consonant, enum ja_conjugation conjugation, bool *ends);
 void ja_inflect_suru_ends(const struct ja_text *text, size_t start, bool *ends);
+void ja_inflect_honorific_ends(const struct ja_text *text, size_t start, bool *ends);
+void ja_inflect_continuative_ends(const struct ja_text *text, size_t stem_end, char consonant, enum ja_conjugation conjugation, bool *ends);
 void ja_inflect_kuru_ends(const struct ja_text *text, size_t start, bool *ends);
 void ja_inflect_kana_verb_ends(const struct ja_text *text, size_t start, bool *ends);
 size_t ja_inflect_kana_verb_stem(const struct ja_text *text, size_t start, size_t end);

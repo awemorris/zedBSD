@@ -26,6 +26,7 @@
 
 #include "files.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -79,6 +80,7 @@ static void drag_drop_favorites(struct fm_app *app);
 static void drag_drop_reorder(struct fm_app *app);
 static void drag_end(struct fm_app *app);
 static void drag_draw_target(struct fm_app *app, struct kl_canvas *canvas);
+static int drag_draw_items(struct fm_app *app, struct kl_canvas *canvas, float x, float y);
 static void drag_draw_badges(struct fm_app *app, struct kl_canvas *canvas, float x, float y);
 static void drag_draw_place(struct fm_app *app, struct kl_canvas *canvas);
 static void drag_go_out(struct fm_app *app);
@@ -222,11 +224,6 @@ fm_drag_draw(
 	struct fm_app *app,
 	struct kl_canvas *canvas)
 {
-	struct fm_tab *tab;
-	const struct fm_entry *entry;
-	float x;
-	float y;
-
 	/* A drop coming in lights its target alone (the compositor draws what is carried). */
 	if (app->drop_active != 0) {
 		drag_draw_target(app, canvas);
@@ -246,22 +243,37 @@ fm_drag_draw(
 	/* The target. */
 	drag_draw_target(app, canvas);
 
-	/* The pressed item stands for them all (the first selected one if it went). */
-	tab = fm_ui_tab(app);
-	entry = NULL;
-	if (app->press_index >= 0 && (size_t)app->press_index < tab->listing.count)
-		entry = &tab->listing.entries[app->press_index];
-	if (entry == NULL)
-		return;
+	/* The items below and right of the pointer (the target's name stays in sight). */
+	(void)drag_draw_items(app, canvas, (float)(app->pointer_x + DRAG_OFFSET_X), (float)(app->pointer_y + DRAG_OFFSET_Y));
+}
 
-	/* Its icon below and right of the pointer (the target's name stays in sight), on a soft shadow. */
-	x = (float)(app->pointer_x + DRAG_OFFSET_X);
-	y = (float)(app->pointer_y + DRAG_OFFSET_Y);
-	kl_canvas_shadow(canvas, x + 4.0f, y + 6.0f, DRAG_ICON - 8.0f, DRAG_ICON - 8.0f, 8.0f, 10.0f, FM_COLOR_SHADOW);
-	fm_grid_entry_icon(app, canvas, entry, x, y, (float)DRAG_ICON);
+/*
+ * Draws the picture the compositor shows at the pointer while it carries the
+ * dragged items, as they look within the window: FM_DRAG_PICTURE pixels
+ * square, its corner the pointer's.  Returns 0, or an errno value when there
+ * is nothing to draw or no memory.
+ */
+int
+fm_drag_picture(
+	struct fm_app *app,
+	uint32_t *pixels)
+{
+	struct kl_canvas canvas;
+	int error;
 
-	/* The count and the operation. */
-	drag_draw_badges(app, canvas, x, y);
+	/* A transparent canvas, at the scale the compositor enlarges it from. */
+	memset(pixels, 0, (size_t)FM_DRAG_PICTURE * FM_DRAG_PICTURE * sizeof(*pixels));
+	memset(&canvas, 0, sizeof(canvas));
+	error = kl_canvas_init(&canvas, pixels, FM_DRAG_PICTURE, FM_DRAG_PICTURE, FM_DRAG_PICTURE);
+	if (error != 0)
+		return error;
+
+	/* The items where they were under the pointer in the window. */
+	error = drag_draw_items(app, &canvas, (float)DRAG_OFFSET_X, (float)DRAG_OFFSET_Y);
+	kl_canvas_release(&canvas);
+
+	/* Reports whether there was an item. */
+	return error;
 }
 
 /*
@@ -990,6 +1002,34 @@ drag_end(
 	app->drag_source[0] = '\0';
 	app->spring_ms = 0U;
 	app->edge_ms = 0U;
+}
+
+/* Draws the dragged items at a point: the pressed one's icon, how many they are, and what the drop will do; returns ENOENT when the item went. */
+static int
+drag_draw_items(
+	struct fm_app *app,
+	struct kl_canvas *canvas,
+	float x,
+	float y)
+{
+	const struct fm_entry *entry;
+	const struct fm_tab *tab;
+
+	/* The pressed item stands for them all. */
+	tab = fm_ui_tab(app);
+	if (app->press_index < 0 || (size_t)app->press_index >= tab->listing.count)
+		return ENOENT;
+	entry = &tab->listing.entries[app->press_index];
+
+	/* Its icon on a soft shadow. */
+	kl_canvas_shadow(canvas, x + 4.0f, y + 6.0f, DRAG_ICON - 8.0f, DRAG_ICON - 8.0f, 8.0f, 10.0f, FM_COLOR_SHADOW);
+	fm_grid_entry_icon(app, canvas, entry, x, y, (float)DRAG_ICON);
+
+	/* The count and the operation. */
+	drag_draw_badges(app, canvas, x, y);
+
+	/* Succeeded: the items are drawn. */
+	return 0;
 }
 
 /* Lights the target's region: a tint and a blue edge. */

@@ -21,10 +21,15 @@ static const char *const cs_google_hosts[] = {
 	"www.googleapis.com"
 };
 
+static const char *const cs_caldav_hosts[] = {
+	".icloud.com"
+};
+
 static const struct ol_service cs_table[] = {
 	{ KL_ONLINE_SERVICE_MICROSOFT_WORK, "https://graph.microsoft.com/v1.0", cs_graph_hosts, 1U, NULL, OL_NAME_USER },
 	{ KL_ONLINE_SERVICE_MICROSOFT_PERSONAL, "https://graph.microsoft.com/v1.0", cs_graph_hosts, 1U, NULL, OL_NAME_USER },
-	{ KL_ONLINE_SERVICE_GOOGLE, "https://www.googleapis.com/calendar/v3", cs_google_hosts, 1U, NULL, OL_NAME_USER }
+	{ KL_ONLINE_SERVICE_GOOGLE, "https://www.googleapis.com/calendar/v3", cs_google_hosts, 1U, NULL, OL_NAME_USER },
+	{ KL_ONLINE_SERVICE_APPLE, "https://caldav.icloud.com/", cs_caldav_hosts, 1U, NULL, OL_NAME_ADDRESS }
 };
 
 /*
@@ -34,7 +39,7 @@ const struct ol_service *
 cs_services(
 	size_t *count)
 {
-	/* Microsoft Graph, for both kinds of its accounts, and Google Calendar. */
+	/* Microsoft Graph, for both kinds of its accounts, Google Calendar and iCloud's CalDAV. */
 	*count = sizeof(cs_table) / sizeof(cs_table[0]);
 	return cs_table;
 }
