@@ -187,6 +187,8 @@ static void test_once(void);
 static void check_size(const char *form, unsigned webgl, unsigned parts, const char *fragment);
 static void test_sizes(void);
 static void test_values(void);
+static void check_module(const char *label, unsigned webgl, const char *fragment);
+static void test_modf(void);
 
 int
 main(
@@ -209,6 +211,7 @@ main(
 	test_once();
 	test_sizes();
 	test_values();
+	test_modf();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -1265,17 +1268,29 @@ check_size(
 	unsigned parts,
 	const char *fragment)
 {
+	char label[128];
+
+	/* Named by the form and the size. */
+	snprintf(label, sizeof(label), "size: %s of %u, webgl %u", form, parts, webgl);
+	check_module(label, webgl, fragment);
+}
+
+/* A fragment shader that compiles and links, and whose module the drivers' parser takes. */
+static void
+check_module(
+	const char *label,
+	unsigned webgl,
+	const char *fragment)
+{
 	static const char *vertex = "#version 300 es\nin vec4 p;\nvoid main() { gl_Position = p; }\n";
 	struct subscripts check;
 	struct glsl_program program;
 	const uint32_t *words;
 	const char *refused;
-	char label[128];
 	size_t count;
 	int linked;
 
 	/* Compiled and linked. */
-	snprintf(label, sizeof(label), "size: %s of %u, webgl %u", form, parts, webgl);
 	memset(&check, 0, sizeof(check));
 	check.name = label;
 	check.webgl = webgl;
@@ -1418,6 +1433,67 @@ test_values(
 	/* The most a web page's may hold. */
 	expect_ok("values: the most", 2U, GLSL_STAGE_FRAGMENT, 0U,
 		  "#version 300 es\nprecision highp float;\nout vec4 color;\nvoid main() { float a[32768]; color = vec4(a[0]); }\n");
+	free(source.text);
+}
+
+/* modf of a float and of each vector, its whole part into every kind of place; and the constants of the language's limits. */
+static void
+test_modf(
+	void)
+{
+	static const char *head = "#version 300 es\nprecision highp float;\nuniform vec4 u;\nout vec4 color;\n";
+	static const char *types[] = { "float", "vec2", "vec3", "vec4" };
+	static const char *swizzles[] = { ".x", ".xy", ".xyz", "" };
+	static const char *others[] = {
+		"void main() { vec4 v = u; float f = modf(v.x * 8.0, v.x); color = vec4(f, v.x, 0.0, 1.0); }\n",
+		"void main() { vec4 v; float f = modf(u.x, v.w); f += modf(v.w, v.w); color = vec4(f, v.w, 0.0, 1.0); }\n",
+		"void main() { vec4 v; vec2 f = modf(u.xy, v.zx); color = vec4(f, v.zx); }\n",
+		"void main() { float a[3]; int i = int(u.y); float f = modf(u.x, a[i]); color = vec4(f, a[i], 0.0, 1.0); }\n",
+		"void main() { mat2 m; vec2 f = modf(u.xy, m[1]); color = vec4(f, m[1]); }\n",
+		"float g(float x) { float w; return modf(x, w) + w; }\nvoid main() { color = vec4(g(1.5), g(u.x), 0.0, 1.0); }\n",
+		"void main() { modf(u.x, color.x); color.yzw = u.yzw; }\n",
+		"int a[gl_MaxVertexOutputVectors + gl_MaxFragmentInputVectors + gl_MaxProgramTexelOffset + gl_MinProgramTexelOffset];\n"
+		"void main() { a[0] = gl_MaxVertexUniformVectors + gl_MaxFragmentUniformVectors; color = vec4(float(a[0])); }\n"
+	};
+	struct source source;
+	char text[256];
+	char label[128];
+	unsigned index;
+
+	/* Each type. */
+	memset(&source, 0, sizeof(source));
+	for (index = 0U; index < 4U; index++) {
+		snprintf(text, sizeof(text), "void main() { %s w; %s f = modf(u%s, w); color = vec4(0.0); color%s = f + w; }\n",
+			 types[index], types[index], swizzles[index], swizzles[index]);
+		source.length = 0U;
+		append(&source, head);
+		append(&source, text);
+		snprintf(label, sizeof(label), "modf: %s", types[index]);
+		check_module(label, 2U, source.text);
+	}
+
+	/* The whole part into a component, a swizzle, an element, a column, an output, and the constants. */
+	for (index = 0U; index < sizeof(others) / sizeof(others[0]); index++) {
+		source.length = 0U;
+		append(&source, head);
+		append(&source, others[index]);
+		snprintf(label, sizeof(label), "modf: place %u", index);
+		check_module(label, 2U, source.text);
+	}
+
+	/* It came with GLSL ES 3.00, and its whole part must be a place. */
+	expect_log("modf: not in 1.00", 1U, GLSL_STAGE_FRAGMENT, 0U,
+		   FRAGMENT_HEADER "void main() { float w; gl_FragColor = vec4(modf(1.5, w)); }\n", 0, "built-in 'modf'");
+	expect_ok("modf: a 1.00 shader's own, and round", 1U, GLSL_STAGE_FRAGMENT, 0U,
+		  FRAGMENT_HEADER "uniform float u;\nfloat round(float x) { return floor(x + 0.5); }\nfloat modf(float x, out float w) { w = round(x); return x - w; }\n"
+		  "void main() { float w; gl_FragColor = vec4(modf(u, w), w, round(u), 1.0); }\n");
+	expect_log("modf: not redefined in 3.00", 2U, GLSL_STAGE_FRAGMENT, 0U,
+		   "#version 300 es\nprecision highp float;\nout vec4 color;\nfloat round(float x) { return x; }\nvoid main() { color = vec4(round(1.0)); }\n",
+		   0, "cannot redefine built-in function 'round'");
+	source.length = 0U;
+	append(&source, head);
+	append(&source, "void main() { color = vec4(modf(u.x, 1.0)); }\n");
+	expect_log("modf: into a constant", 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, "error");
 	free(source.text);
 }
 

@@ -2459,6 +2459,7 @@ check_prototype(
 	struct glsl_node *parameter;
 	const struct glsl_type *return_type;
 	const struct glsl_builtin *builtin;
+	unsigned versions;
 	unsigned count;
 	unsigned index;
 	int same;
@@ -2471,8 +2472,11 @@ check_prototype(
 		glsl_error(shader, node->line, "a return type cannot have a storage qualifier");
 	check_reserved_name(shader, node->name, node->line);
 
-	/* OpenGL ES does not let a shader redefine a built-in function. */
+	/* OpenGL ES does not let a shader redefine a built-in function of its version (a later version's name is free). */
+	versions = glsl_version_mask(shader);
 	builtin = glsl_builtin_first(node->name);
+	while (builtin != NULL && (builtin->versions & versions) == 0U)
+		builtin = glsl_builtin_next(builtin);
 	if (builtin != NULL && shader->es) {
 		glsl_error(shader, node->line, "cannot redefine built-in function '%s'", node->name);
 		return NULL;

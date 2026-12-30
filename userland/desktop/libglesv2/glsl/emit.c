@@ -28,6 +28,9 @@
 /* The most components a flattened value has (a 4x4 matrix), and the most elements an aggregate has. */
 #define EMIT_MAX_SCALARS	16U
 
+/* GLSL.std.450's Trunc: the whole part toward zero. */
+#define EMIT_TRUNC		3U
+
 /* GLSL.std.450's FrexpStruct: a value's significand and exponent as a struct of two members. */
 #define EMIT_FREXP_STRUCT	52U
 
@@ -4396,7 +4399,11 @@ emit_call(
 		return result;
 	}
 
-	/* A built-in that writes out arguments (frexp, uaddCarry, usubBorrow, umulExtended, imulExtended). */
+	/* A built-in that writes out arguments (modf, frexp, uaddCarry, usubBorrow, umulExtended, imulExtended). */
+	if (node->builtin != NULL && node->builtin->operation == GLSL_BI_SPECIAL && node->builtin->number == GLSL_SPECIAL_MODF) {
+		result = emit_out_call(state, node);
+		return result;
+	}
 	if (node->builtin != NULL &&
 	    node->builtin->operation == GLSL_BI_SPECIAL &&
 	    node->builtin->number >= GLSL_SPECIAL_FREXP &&
@@ -5698,8 +5705,23 @@ emit_out_call(
 		count++;
 	}
 
-	/* The instruction and its struct: frexp's of the value's type and an int of its size, the others' of two of the integers. */
+	/* modf: the whole part toward zero into the out argument; what is left is the value. */
 	special = node->builtin->number;
+	if (special == GLSL_SPECIAL_MODF) {
+		part.type = values[0].type;
+		operands[0] = state->module->std450;
+		operands[1] = EMIT_TRUNC;
+		operands[2] = values[0].id;
+		part.id = glsl_emit_op(state, SPV_OP_EXT_INST, glsl_emit_type(state, part.type), operands, 3U);
+		operands[0] = values[0].id;
+		operands[1] = part.id;
+		values[0].id = glsl_emit_op(state, SPV_OP_F_SUB, glsl_emit_type(state, part.type), operands, 2U);
+		if (written[1])
+			emit_store(state, &paths[1], part);
+		return values[0];
+	}
+
+	/* The instruction and its struct: frexp's of the value's type and an int of its size, the others' of two of the integers. */
 	member = values[0].type;
 	if (special == GLSL_SPECIAL_FREXP) {
 		member = glsl_type_with_base(values[0].type, GLSL_BASE_INT);
