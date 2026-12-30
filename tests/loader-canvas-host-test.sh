@@ -54,7 +54,7 @@ sanitize="-fsanitize=address,undefined -fno-sanitize-recover=all"
 # shellcheck disable=SC2086
 timeout 300 "$cc" -std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $sanitize -I. \
 	tests/loader-canvas-host-test.c bootloader/common/menu-font.c bootloader/common/canvas.c \
-	bootloader/common/menu-font-data.c -o "$out/loader-canvas-host-test" || {
+	-o "$out/loader-canvas-host-test" || {
 	echo "loader-canvas-host-test: FAIL: the test does not build"
 	exit 1
 }
