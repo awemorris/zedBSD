@@ -161,6 +161,8 @@ struct js_module {
 	int rooted;
 	int evaluated;
 	int eval_status;
+	/* Whether the module's body awaits at its top level: it then runs as an async function, whose promise is its end. */
+	int awaits;
 };
 
 static void module_visit(struct vm_visitor *visitor, void *context);
@@ -171,6 +173,7 @@ static int module_exported_names(const struct js_module *module, struct module_n
 static int module_names_add(struct module_names *names, const uint16_t *name, size_t length);
 static int module_name_compare(const void *left, const void *right);
 static int module_namespace_env(struct js_module *module, struct vm_env **env);
+static int module_run(struct vm_cover cover, struct js_module *module, vm_value *completion);
 static int module_throw_unresolved(struct js_module *module, const struct js_module_import *import, const uint16_t *name, size_t length, int kind);
 static void module_namespace_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static int module_namespace_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -1131,6 +1134,10 @@ js_module_create(
 		started = wb_stats_now_us();
 		status = compile_program(realm, &program, &function, created, NULL, error);
 		wb_stats_add(WB_STAT_JS_COMPILE_US, wb_stats_now_us() - started);
+
+		/* The parser marks a program that awaits at its top level. */
+		if ((program.root->flags & JS_FLAG_ASYNC) != 0U)
+			created->awaits = 1;
 		js_program_release(&program);
 	}
 
@@ -1158,6 +1165,50 @@ js_module_create(
 
 	/* The instance is ready for one evaluation. */
 	*module = created;
+	return 0;
+}
+
+/* Runs a module's body once; *completion, a slot the caller pinned, takes what the call gave (a promise for a module that awaits). */
+static int
+module_run(
+	struct vm_cover cover,
+	struct js_module *module,
+	vm_value *completion)
+{
+	struct vm_heap *heap;
+	vm_value callee;
+	size_t mark;
+	size_t index;
+	int status;
+
+	/* A second call cannot repeat a module's side effects. */
+	if (module->evaluated)
+		return module->eval_status;
+	for (index = 0; index < module->import_count; index++) {
+		if (!module->imports[index].linked)
+			return EAGAIN;
+	}
+
+	/* The declarations of a module linked outside the graph are made now. */
+	status = js_module_instantiate(module);
+	if (status != 0)
+		return status;
+	module->evaluated = 1;
+
+	/* The run of its body. */
+	heap = module->realm->heap;
+	mark = vm_pin_enter(heap);
+	callee = module->function;
+	vm_pin_argument(heap, &callee);
+	status = vm_function_call_covered(cover, module->realm, &callee, &vm_undefined_slot, NULL, 0, completion);
+	vm_pin_leave(heap, mark);
+	module->eval_status = status;
+
+	/* Reports how the call ended; an async body ends it well and settles its promise later. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the body ran, or started. */
 	return 0;
 }
 
@@ -1247,44 +1298,68 @@ js_module_evaluate(
 	return status;
 }
 
-/* Evaluates a module as js_module_evaluate does, for C code that has a cover (vm/gc.h). */
+/*
+ * Evaluates a module as js_module_evaluate does, for C code that has a cover
+ * (vm/gc.h).  A module that awaits at its top level only starts here:
+ * js_module_start_covered gives the promise of its end.
+ */
 int
 js_module_evaluate_covered(
 	struct vm_cover cover,
 	struct js_module *module)
 {
 	struct vm_heap *heap;
-	vm_value callee;
 	vm_value completion;
 	size_t mark;
-	size_t index;
 	int status;
-
-	/* A second call cannot repeat a module's side effects. */
-	if (module->evaluated)
-		return module->eval_status;
-	for (index = 0; index < module->import_count; index++) {
-		if (!module->imports[index].linked)
-			return EAGAIN;
-	}
-	status = js_module_instantiate(module);
-	if (status != 0)
-		return status;
-	module->evaluated = 1;
 
 	/* The run of its body, whose completion nobody reads. */
 	heap = module->realm->heap;
 	mark = vm_pin_enter(heap);
-	callee = module->function;
-	vm_pin_argument(heap, &callee);
 	vm_pin_local(heap, &completion);
-	status = vm_function_call_covered(cover, module->realm, &callee, &vm_undefined_slot, NULL, 0, &completion);
-	vm_pin_leave(heap, mark);
-	module->eval_status = status;
-	return status;
+	status = module_run(cover, module, &completion);
+	return vm_pin_return(heap, mark, status);
 }
 
-/* Gives the namespace object of an evaluated module, the same object each time, whose properties read its exports live. */
+/* Whether a module's own body awaits at its top level (its body then runs as an async function). */
+int
+js_module_awaits(
+	const struct js_module *module)
+{
+	/* Recorded when the module was parsed. */
+	return module->awaits;
+}
+
+/*
+ * Runs the body of a module that awaits: *promise is the promise of its end,
+ * which the caller has pinned and must add a reaction to.  A throw of the
+ * body settles that promise; only a failure to start it is returned.  The
+ * module must not have run yet.
+ */
+int
+js_module_start_covered(
+	struct vm_cover cover,
+	struct js_module *module,
+	vm_value *promise)
+{
+	int status;
+
+	*promise = VM_VALUE_UNDEFINED;
+
+	/* Only a module whose body awaits, and only once, has a promise to give. */
+	if (!module->awaits || module->evaluated)
+		return EINVAL;
+
+	/* The body returns its promise as soon as it first awaits, or ends. */
+	status = module_run(cover, module, promise);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the module has started. */
+	return 0;
+}
+
+/* Gives the namespace object of a linked module, the same object each time, whose properties read its exports live. */
 int
 js_module_namespace(
 	struct js_module *module,
@@ -1294,7 +1369,9 @@ js_module_namespace(
 	int status;
 
 	*object = VM_VALUE_UNDEFINED;
-	if (!module->evaluated || module->eval_status != 0)
+
+	/* A module that awaits has a namespace before its body has ended; its importer gives the failure of one that failed. */
+	if (!module->instantiated)
 		return EAGAIN;
 	status = module_namespace_env(module, &env);
 	if (status != 0)
