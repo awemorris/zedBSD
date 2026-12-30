@@ -83,6 +83,7 @@
 #define VIEW_COLOR_TILE		KL_RGB(0xf2a900)
 #define VIEW_COLOR_TILE_LIGHT	KL_RGB(0xffc933)
 #define VIEW_COLOR_WHITE	KL_RGB(0xffffff)
+#define VIEW_COLOR_PROBLEM	kl_theme_choose(KL_RGB(0xc93a40), KL_RGB(0xff8a8d))
 
 /* Where the three parts go. */
 struct view_layout {
@@ -1087,7 +1088,7 @@ view_bar(
 	left = area->x + 16;
 	words = track.x - 60 - left - 64;
 	if (view->problem[0] != '\0') {
-		(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 46, view->problem, VIEW_TEXT_SMALL, 0, track.x - 70 - left, style->theme->danger);
+		(void)kl_text_draw_fit(style->text, style->canvas, left, area->y + 46, view->problem, VIEW_TEXT_SMALL, 0, track.x - 70 - left, VIEW_COLOR_PROBLEM);
 		return;
 	}
 

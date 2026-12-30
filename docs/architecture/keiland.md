@@ -2071,7 +2071,7 @@ copy cannot replace it; only the log says so, and the file in `~/Pictures` is
 not affected.
 
 A notification tells how it went. "Screenshot saved" gives the file's name,
-with its number if it has one. "Screenshot not saved" gives the reason, for
+with its number if it has one; a click on it opens the picture in Image Viewer. "Screenshot not saved" gives the reason, for
 example that the disk is full. Only the file in `~/Pictures` counts as saved: when it could not be written
 but the copy in `/tmp` was, the notification still says "Screenshot not
 saved", and adds where the copy is. The notification is posted after the
