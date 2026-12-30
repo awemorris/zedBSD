@@ -571,6 +571,8 @@ struct bind_window {
 	/* The task that delivers the IntersectionObservers' entries is queued, and its function (NULL until first needed, traced). */
 	int intersection_task_queued;
 	struct vm_cell *intersection_notify;
+	/* The function of the tasks that fire contentvisibilityautostatechange (NULL until first needed, traced). */
+	struct vm_cell *visibility_notify;
 	/* The rendering update asked for when a delayed IntersectionObserver is next due: whether one waits, when, and its function. */
 	int intersection_wake_queued;
 	double intersection_wake_due;
@@ -2148,6 +2150,8 @@ int bind_environment_rendering_covered(struct vm_cover cover, struct bind_window
 int bind_rendering_request(struct bind_window *window);
 /* The same for a scroll: the update runs before the next present when none has run since the last (timer.c). */
 int bind_rendering_request_prompt(struct bind_window *window);
+/* Queues the task that tells the page whether the content of an element with content-visibility auto is skipped now (environment.c). */
+int bind_visibility_changed(struct bind_window *window, struct dom_element *element);
 /*
  * Reports an error the engine found that no script threw: an error event at the window with the message, the
  * document's URL, line and column 0 and a null error; the console gets the message unless a listener cancels it (window.c).
@@ -2680,6 +2684,8 @@ int bind_surface_event_construct(struct vm_realm *realm, vm_value this_value, co
 int bind_surface_event_make(struct vm_realm *realm, uint32_t number, const vm_value *args, unsigned count, vm_value *result);
 /* Makes an event of a surface interface's ancestor one of that interface, with its prototype (the ancestor's when the window has no table). */
 int bind_surface_event_attach(struct bind_window *window, uint32_t number, vm_value value, struct bind_event *event);
+/* Fires contentvisibilityautostatechange at an element's wrapper, which the caller keeps alive (surface-event.c). */
+int bind_fire_visibility_event(struct vm_cover cover, struct bind_window *window, vm_value target, int skipped);
 /* Makes a trusted PromiseRejectionEvent of the window; the caller has pinned *value's slot. */
 int bind_surface_rejection_event(struct bind_window *window, const char *type, int cancelable, vm_value promise, vm_value reason, vm_value *value, struct bind_event **event);
 struct dom_node *bind_surface_event_source(const struct bind_event *event);

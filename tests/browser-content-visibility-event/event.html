@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<style>
+body { margin: 0 }
+.a { content-visibility: auto; height: 20px }
+.s { height: 5000px }
+</style>
+<div id="top" class="a">top</div>
+<div id="attr" class="a" oncontentvisibilityautostatechange="note(event, 'attribute')">x</div>
+<div id="wrap"><div id="late">late</div></div>
+<div class="s"></div>
+<div id="low" class="a"><div id="nest" class="a">nested</div></div>
+<div id="none" style="display: none">none</div>
+<script>
+let log = [];
+function note(e, how) {
+	log.push(e.target.id + ':' + (e.skipped ? 'skipped' : 'shown') + (how ? '/' + how : ''));
+	if (e.target.id === 'top' && !note.once) {
+		note.once = 1;
+		console.log('TT event', e.type, e.constructor.name, e instanceof Event, e.bubbles, e.composed, e.cancelable, e.isTrusted, e.eventPhase, e.currentTarget === top0);
+	}
+}
+const [top0, late, low, nest, none] = ['top', 'late', 'low', 'nest', 'none'].map(id => document.getElementById(id));
+for (const e of [top0, late, low, nest, none])
+	e.addEventListener('contentvisibilityautostatechange', e => { if (e.target === e.currentTarget) note(e); });
+document.body.addEventListener('contentvisibilityautostatechange', e => log.push('body heard ' + e.target.id));
+function frames(n) {
+	return new Promise(done => {
+		const step = () => n-- > 0 ? requestAnimationFrame(step) : setTimeout(done, 60);
+		step();
+	});
+}
+async function turn(name, act) {
+	log = [];
+	act();
+	await frames(6);
+	console.log('TT ' + name + ': ' + (log.sort().join(' ') || '-'));
+}
+addEventListener('load', async () => {
+	await frames(6);
+	console.log('TT load: ' + ['attr', 'top', 'low', 'nest', 'late', 'none'].map(id => log.filter(l => l.startsWith(id + ':')).pop() || id + ' -').join(' '));
+	await turn('gains auto near', () => late.classList.add('a'));
+	await turn('loses auto', () => late.classList.remove('a'));
+	await turn('gains it again', () => late.classList.add('a'));
+	await turn('hidden for a frame', () => late.style.contentVisibility = 'hidden');
+	await turn('auto from hidden', () => late.style.contentVisibility = '');
+	await turn('no box', () => late.style.display = 'none');
+	await turn('a box again', () => late.style.display = '');
+	await turn('box for the first time', () => { none.className = 'a'; none.style.display = ''; });
+	await turn('scrolled to the end', () => scrollTo(0, 5000));
+	await turn('scrolled back', () => scrollTo(0, 0));
+	await turn('there and back in one task', () => { scrollTo(0, 5000); scrollTo(0, 0); });
+	await turn('removed', () => { scrollTo(0, 5000); low.remove(); });
+	nest.remove();
+	await turn('put back', () => { document.body.append(low); });
+	await turn('back at the top', () => { scrollTo(0, 0); });
+	await turn('removed and put back', () => { const t = top0.nextSibling; top0.remove(); document.body.insertBefore(top0, t); });
+	await turn('focus in skipped', () => { low.tabIndex = 0; low.focus({ preventScroll: true }); });
+	await turn('blur', () => { low.blur(); });
+	const made = new ContentVisibilityAutoStateChangeEvent('contentvisibilityautostatechange', { skipped: true, bubbles: true });
+	console.log('TT made', made.skipped, made.bubbles, made.isTrusted, new ContentVisibilityAutoStateChangeEvent('x').skipped);
+	console.log('TT order');
+	log = [];
+	requestAnimationFrame(() => {
+		log.push('frame');
+		Promise.resolve().then(() => log.push('microtask'));
+		scrollTo(0, 5000);
+	});
+	await frames(5);
+	console.log('TT ' + log.slice(0, 2).join(' ') + ' then ' + log.slice(2).filter(l => !l.startsWith('body')).sort().join(' '));
+});
+</script>

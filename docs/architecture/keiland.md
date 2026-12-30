@@ -1378,6 +1378,9 @@ for every box with `content-visibility: auto` or an `auto` in `contain-intrinsic
 whose content is skipped has that size again. It is forgotten when a box is made without `auto` on the axis, and when the
 element has been out of the document for a rendering update.
 
+An element with `content-visibility: auto` hears `contentvisibilityautostatechange` after a rendering update judged it
+otherwise than its last event told (the first judgement included), each in a task of its own.
+
 ## libbrowser: a picture, a sound or a video opened by itself
 
 A response of an image, audio or video type (`page/resource.c`) is not read

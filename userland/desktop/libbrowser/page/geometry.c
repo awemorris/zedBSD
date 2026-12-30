@@ -199,6 +199,7 @@ static const struct layout_box *geometry_unskipped_box(struct page *page, const 
 static void geometry_scroll_place(struct page *page, double x, double y, int laid_out);
 static int geometry_scroll_within(const struct page *page);
 static void geometry_scroll_keep(struct page *page);
+static void geometry_auto_tell(struct page *page);
 static void geometry_auto_set(struct page *page, struct dom_element *element, unsigned state);
 static int geometry_auto_held(struct page *page, const struct dom_element *element);
 static int geometry_auto_top(struct dom_node *node, int depth);
@@ -2128,6 +2129,9 @@ page_rendering(
 			(void)bind_rendering_request(page->window);
 	}
 	page->rendering = 0;
+
+	/* Tells the page of the elements whose content is shown or skipped otherwise than their last event told. */
+	geometry_auto_tell(page);
 
 	/* Builds the display list once in virtual-clock mode to record paint timing before animation-frame observers run. */
 	if (laid_out && !page->frames_presented)
@@ -6231,6 +6235,32 @@ page_unskipped_release(
 	/* The engine the tree was made with goes after it. */
 	css_engine_destroy(page->unskipped_css);
 	page->unskipped_css = NULL;
+}
+
+/* Queues contentvisibilityautostatechange for each element with content-visibility auto whose content is shown or skipped otherwise than its last event told. */
+static void
+geometry_auto_tell(
+	struct page *page)
+{
+	const struct layout_auto *listed;
+	struct dom_element *element;
+	int status;
+
+	/* Only a page with a script hears of it, and only its laid out elements are judged. */
+	if (page->window == NULL || !page->laid_out)
+		return;
+
+	/* Queues a task for each (one for which there is no memory is told of in a later update). */
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next) {
+		/* One not judged yet, or shown or skipped as its last event told, has nothing to hear. */
+		element = (struct dom_element *)listed->box->node;
+		if (element->auto_state == DOM_AUTO_NEW || element->auto_state == element->auto_told)
+			continue;
+
+		status = bind_visibility_changed(page->window, element);
+		if (status != 0)
+			return;
+	}
 }
 
 /* Marks an element with content-visibility auto whose content is to be shown or skipped otherwise than the layout has it. */
