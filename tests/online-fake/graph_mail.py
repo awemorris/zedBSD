@@ -6,6 +6,8 @@
 
 import base64
 import datetime
+import email
+import email.policy
 import json
 import re
 import threading
@@ -19,6 +21,7 @@ OBJECT_FIELDS = {
     "cc": "ccRecipients", "date": "receivedDateTime",
 }
 JSON_HEADERS = {"Content-Type": "application/json"}
+BY_MID = "internetMessageId eq '"
 
 
 def reply(status, payload):
@@ -56,6 +59,13 @@ class GraphMailStore:
         self.new_ids = False
         self.deleted = []
         self.writes = []
+        self.send_mode = None
+        self.sent = {}
+        self.sent_raw = {}
+        self.sent_ids = set()
+        self.slow = []
+        self.drafts_made = 0
+        self.dropped_sent = 0
 
     def load(self, data):
         with self.lock:
@@ -72,7 +82,7 @@ class GraphMailStore:
 
     def _set(self, data):
         for key in ("mail_page", "partial", "bad_delta", "no_link", "extra_elements",
-                    "no_permanent", "fat_body", "new_ids", "count_unread"):
+                    "no_permanent", "fat_body", "new_ids", "count_unread", "send_mode"):
             if key in data:
                 setattr(self, key, data[key])
 
@@ -154,6 +164,10 @@ class GraphMailStore:
                 self.generation += 1
             elif op == "set":
                 self._set(payload)
+            elif op == "settle_sent":
+                for message_id in self.slow:
+                    self._become_sent(self.messages[message_id])
+                self.slow = []
 
     def get_stats(self):
         with self.lock:
@@ -162,8 +176,12 @@ class GraphMailStore:
     def get_data(self):
         with self.lock:
             messages = [{"id": m["id"], "folder": m["folder"], "read": m["read"]} for m in self.messages.values()]
+            # A draft that was taken for sending is no leftover, whatever it looks like.
+            left = sum(1 for m in self.messages.values() if m["draft"] and m["id"] not in self.slow)
             return {"folders": [dict(self.folders[f]) for f in self.order], "messages": messages,
-                    "deleted": list(self.deleted), "writes": list(self.writes)}
+                    "deleted": list(self.deleted), "writes": list(self.writes),
+                    "sent": dict(self.sent), "sent_raw": dict(self.sent_raw), "drafts_left": left,
+                    "drafts_made": self.drafts_made, "dropped_sent": self.dropped_sent}
 
     def handle(self, req):
         method = req["method"]
@@ -191,6 +209,8 @@ class GraphMailStore:
             return self._delta(req, urllib.parse.unquote(match.group(1)))
 
         match = re.match(r"^/v1\.0/me/mailFolders/([^/]+)/messages$", path)
+        if match and req["query"].get("$filter", [""])[0].startswith(BY_MID):
+            return self._by_mid(req, urllib.parse.unquote(match.group(1)))
         if match:
             return self._newest(req, urllib.parse.unquote(match.group(1)))
 
@@ -220,7 +240,9 @@ class GraphMailStore:
         path = req["path"]
         kind = req["headers"].get("content-type", "")
         body = req["body"] or b""
-        match = re.match(r"^/v1\.0/me/messages/([^/]+)(/move|/permanentDelete)?$", path)
+        if method == "POST" and path == "/v1.0/me/messages":
+            return self._create_draft(kind, body, immutable)
+        match = re.match(r"^/v1\.0/me/messages/([^/]+)(/move|/permanentDelete|/send)?$", path)
         if not match:
             return None
         message_id = urllib.parse.unquote(match.group(1))
@@ -228,6 +250,8 @@ class GraphMailStore:
         with self.lock:
             self.writes.append({"method": method, "path": path, "type": kind,
                                 "body": body.decode("utf-8", "replace"), "immutable": immutable})
+            if method == "POST" and action == "/send":
+                return self._send(message_id)
             if (method == "PATCH" and action is None) or (method == "POST" and action == "/move"):
                 if kind != "application/json":
                     return error(415, "UnsupportedMediaType")
@@ -255,12 +279,75 @@ class GraphMailStore:
                 if method == "POST" and self.no_permanent:
                     return error(400, "BadRequest")
                 message = self.messages.get(message_id)
+                if message_id in self.sent_ids:
+                    self.dropped_sent += 1
                 if message is None:
                     return error(404, "ErrorItemNotFound")
                 self.deleted.append({"id": message_id, "folder": message["folder"]})
                 self._remove_message(message_id)
                 return (204, {}, b"")
             return None
+
+    def _create_draft(self, kind, body, immutable):
+        with self.lock:
+            self.writes.append({"method": "POST", "path": "/v1.0/me/messages", "type": kind,
+                                "body": "", "immutable": immutable})
+            if not kind.startswith("text/plain"):
+                return error(415, "UnsupportedMediaType")
+            try:
+                raw = base64.b64decode(body, validate=True)
+            except ValueError:
+                return error(400, "ErrorMimeContentInvalidBase64String")
+            head = email.message_from_bytes(raw, policy=email.policy.default)
+            self.drafts_made += 1
+            message_id = f"D{self.drafts_made}"
+            self._put_message({"id": message_id, "folder": self._find_folder("drafts")["id"], "draft": True,
+                               "mid": str(head.get("Message-ID", "")), "subject": str(head.get("Subject", "")),
+                               "raw_b64": base64.b64encode(raw).decode("ascii")})
+            return reply(201, self._whole(self.messages[message_id]))
+
+    def _send(self, message_id):
+        # A send of what is no draft any more is taken too: it would reach the
+        # receivers a second time, and the count shows it.
+        message = self.messages.get(message_id)
+        if message is None:
+            return error(404, "ErrorItemNotFound")
+        mid = message["mid"]
+        self.sent[mid] = self.sent.get(mid, 0) + 1
+        self.sent_raw[mid] = message["raw_b64"]
+        if not message["draft"]:
+            return (202, {}, b"")
+        if self.send_mode == "slow":
+            if message_id not in self.slow:
+                self.slow.append(message_id)
+        elif self.send_mode == "lost":
+            # The id is gone, and the sent copy carries another Message-ID.
+            self.sent_ids.add(message_id)
+            self._remove_message(message_id)
+            copy = dict(message, id=message_id + "s", draft=False, mid="<rewritten@example.invalid>",
+                        folder=self._find_folder("sentitems")["id"])
+            self._put_message(copy)
+        else:
+            self._become_sent(message)
+        return (202, {}, b"")
+
+    def _become_sent(self, message):
+        message["draft"] = False
+        self.sent_ids.add(message["id"])
+        self._move_message(message["id"], self._find_folder("sentitems")["id"])
+
+    def _by_mid(self, req, name):
+        text = req["query"]["$filter"][0]
+        if not text.endswith("'"):
+            return error(400, "ErrorInvalidUrlQuery")
+        wanted = text[len(BY_MID):-1].replace("''", "'")
+        with self.lock:
+            folder = self._find_folder(name)
+            if folder is None:
+                return error(404, "ErrorItemNotFound")
+            found = [m for m in self.messages.values() if m["folder"] == folder["id"] and m["mid"] == wanted]
+            select = self._select(req)
+            return reply(200, {"value": [self._message_object(m, select) for m in found[:2]]})
 
     def _renamed(self, message, new_id, folder):
         del self.messages[message["id"]]
