@@ -12,6 +12,10 @@
  * counts every access that breaks the interface's rules.  Time passes only
  * when the driver pauses between two looks, so a wait's length is exact.
  *
+ * A chip can be slow at every byte, take a cancelling or ignore it, or be
+ * gone, its registers all ones.  The command's deadline and the question
+ * whether to give it up are set by the test.
+ *
  * The expected values are the ones the PC Client Platform TPM Profile 1.06
  * gives (sections 6.5.1.4 and 6.5.2), not what the source does.
  *
@@ -38,6 +42,7 @@
 #define BIT_GO			0x00000020U
 #define BIT_READY		0x00000040U
 #define BIT_VALID		0x00000080U
+#define BIT_CANCEL		0x01000000U
 
 /* The model's ticks in a millisecond: a tick is 10 ms. */
 #define TICK_MS			10U
@@ -75,6 +80,9 @@ struct model {
 	unsigned expect_drops_at;	/* Expect drops after this many bytes, 0 for the command's size */
 	unsigned exec_ticks;		/* the command's run, NEVER for ever */
 	int valid_delay;		/* stsValid is 0 for one look after every FIFO access */
+	unsigned slow_ticks;		/* the burst count is 0 for this long after every FIFO access */
+	int cancel_ignored;		/* commandCancel does nothing */
+	int gone;			/* nothing answers: every register reads all ones */
 	uint8_t response[MODEL_MESSAGE_MAX];
 	size_t response_size;		/* bytes the chip has to give */
 
@@ -89,6 +97,7 @@ struct model {
 	uint64_t go_at;
 	uint32_t offered;		/* what the last burst count still allows */
 	int invalid_once;
+	uint64_t slow_until;
 
 	/* What the driver did. */
 	uint8_t command[MODEL_MESSAGE_MAX];
@@ -97,6 +106,7 @@ struct model {
 	unsigned fifo_bytes;
 	unsigned go_writes;
 	unsigned ready_writes;
+	unsigned cancel_writes;
 	unsigned violations;
 	unsigned interface_writes;
 };
@@ -105,6 +115,7 @@ static struct model chip_model;
 static uint8_t model_registers[TPM_REGISTERS_SIZE];
 static uint64_t model_ticks;
 static unsigned model_looks;
+static uint64_t interrupt_from;		/* tpm_interrupted() says to give up from this tick on, 0 never */
 static unsigned test_failures;
 static unsigned test_checks;
 
@@ -220,7 +231,7 @@ model_status(void)
 		chip_model.stalled = 1;
 		chip_model.stall_since = model_ticks;
 	}
-	if (chip_model.stalled)
+	if (chip_model.stalled || model_ticks < chip_model.slow_until)
 		burst = 0;
 
 	chip_model.offered = burst;
@@ -250,6 +261,17 @@ tpm_pause(
 	model_ticks++;
 }
 
+/* The driver's question whether the command is to be given up. */
+int
+tpm_interrupted(
+	struct tpm_chip *chip)
+{
+	(void)chip;
+	if (interrupt_from != 0U && model_ticks >= interrupt_from)
+		return EAGAIN;
+	return 0;
+}
+
 /* Stops a test that looks for ever without ever pausing. */
 static void
 model_look(void)
@@ -271,6 +293,9 @@ kern_mmio_read8(
 	model_look();
 	model_advance();
 
+	if (chip_model.gone)
+		return 0xff;
+
 	if (model_offset(address) == REG_ACCESS) {
 		value = BIT_ACCESS_VALID;
 		if (chip_model.active)
@@ -289,6 +314,7 @@ kern_mmio_read8(
 			chip_model.offered--;
 		chip_model.fifo_bytes++;
 		chip_model.invalid_once = chip_model.valid_delay;
+		chip_model.slow_until = model_ticks + chip_model.slow_ticks;
 		if (chip_model.state != MODEL_COMPLETION || chip_model.response_read >= chip_model.response_size) {
 			model_violation("FIFO read with nothing there");
 			return 0xff;
@@ -307,6 +333,12 @@ kern_mmio_read32(
 	model_look();
 	model_advance();
 
+	if (chip_model.gone) {
+		/* The burst count of all ones is what is offered. */
+		chip_model.offered = 0xffffU;
+		return 0xffffffffU;
+	}
+
 	if (model_offset(address) == REG_STATUS)
 		return model_status();
 	if (model_offset(address) == REG_DID_VID)
@@ -324,6 +356,9 @@ kern_mmio_write8(
 	uint8_t value)
 {
 	model_advance();
+
+	if (chip_model.gone)
+		return;
 
 	if (model_offset(address) == REG_ACCESS) {
 		if (value == BIT_ACCESS_REQUEST) {
@@ -355,6 +390,7 @@ kern_mmio_write8(
 		chip_model.offered--;
 		chip_model.fifo_bytes++;
 		chip_model.invalid_once = chip_model.valid_delay;
+		chip_model.slow_until = model_ticks + chip_model.slow_ticks;
 		if (chip_model.state == MODEL_READY)
 			chip_model.state = MODEL_RECEPTION;
 		if (chip_model.state != MODEL_RECEPTION) {
@@ -374,6 +410,9 @@ kern_mmio_write32(
 	uint32_t value)
 {
 	model_advance();
+
+	if (chip_model.gone)
+		return;
 
 	if (model_offset(address) == REG_INTERFACE_ID) {
 		chip_model.interface_writes++;
@@ -413,6 +452,16 @@ kern_mmio_write32(
 		return;
 	}
 
+	if (value == BIT_CANCEL) {
+		chip_model.cancel_writes++;
+		if (chip_model.state == MODEL_EXECUTION && !chip_model.cancel_ignored) {
+			/* The command ends with a response that says it was cancelled. */
+			chip_model.state = MODEL_COMPLETION;
+			chip_model.response_size = 10;
+		}
+		return;
+	}
+
 	model_violation("STATUS written with another value");
 }
 
@@ -425,6 +474,8 @@ model_reset(
 	memset(chip, 0, sizeof(*chip));
 	chip->registers = model_registers;
 	chip->interface = &tpm_tis_interface;
+	chip->deadline = UINT64_MAX;
+	interrupt_from = 0;
 
 	chip_model.did_vid = 0x00011014U;
 	chip_model.burst = 64U;
@@ -871,6 +922,170 @@ test_idle(void)
 	CHECK(chip_model.violations == 0U);
 }
 
+/* A slow chip's send and receive end with the command's deadline, not only with each wait's time. */
+static void
+test_deadline(void)
+{
+	struct tpm_chip chip;
+	uint8_t command[100];
+	uint8_t response[100];
+	uint64_t began;
+	size_t size;
+	int error;
+
+	/* Every byte is late, but within TIMEOUT_A: 100 bytes would take 1000 ticks. */
+	model_reset(&chip);
+	chip_model.burst = 1;
+	chip_model.slow_ticks = 10;
+	fill_command(command, sizeof(command), sizeof(command));
+	error = chip.interface->request(&chip);
+	CHECK(error == 0);
+	began = model_ticks;
+	chip.deadline = began + 100U;
+	error = chip.interface->send(&chip, command, sizeof(command));
+	CHECK(error == ETIMEDOUT);
+	CHECK(model_ticks - began >= 100U && model_ticks - began <= 115U);
+	CHECK(chip_model.go_writes == 0U);
+	CHECK(locality_free());
+	CHECK(chip_model.violations == 0U);
+
+	/* The same for the response. */
+	model_reset(&chip);
+	fill_response(100, 100);
+	send_and_check(&chip, 10U);
+	model_ticks += 5U;
+	chip_model.burst = 1;
+	chip_model.slow_ticks = 10;
+	began = model_ticks;
+	chip.deadline = began + 100U;
+	error = chip.interface->receive(&chip, response, sizeof(response), &size);
+	CHECK(error == ETIMEDOUT);
+	CHECK(model_ticks - began >= 100U && model_ticks - began <= 115U);
+	CHECK(chip_model.response_read < 100U);
+	CHECK(locality_free());
+	CHECK(chip_model.violations == 0U);
+
+	/* A response that is there is read although the deadline has passed. */
+	model_reset(&chip);
+	fill_response(12, 12);
+	send_and_check(&chip, 10U);
+	model_ticks += 5U;
+	chip.deadline = model_ticks - 1U;
+	error = chip.interface->receive(&chip, response, sizeof(response), &size);
+	CHECK(error == 0);
+	CHECK(size == 12U);
+
+	/* The request's waits end with it too. */
+	model_reset(&chip);
+	chip_model.grant_ticks = NEVER;
+	began = model_ticks;
+	chip.deadline = began + 10U;
+	error = chip.interface->request(&chip);
+	CHECK(error == ETIMEDOUT);
+	CHECK(model_ticks - began >= 10U && model_ticks - began <= 15U);
+	CHECK(locality_free());
+
+	model_reset(&chip);
+	chip_model.ready_never = 1;
+	began = model_ticks;
+	chip.deadline = began + 10U;
+	error = chip.interface->request(&chip);
+	CHECK(error == ETIMEDOUT);
+	CHECK(model_ticks - began >= 10U && model_ticks - began <= 15U);
+	CHECK(locality_free());
+
+	/* The wait ends at once when the command is to be given up. */
+	model_reset(&chip);
+	chip_model.burst = 1;
+	chip_model.slow_ticks = 10;
+	error = chip.interface->request(&chip);
+	CHECK(error == 0);
+	began = model_ticks;
+	interrupt_from = began + 30U;
+	error = chip.interface->send(&chip, command, sizeof(command));
+	CHECK(error == ETIMEDOUT);
+	CHECK(model_ticks - began >= 30U && model_ticks - began <= 45U);
+	CHECK(chip_model.go_writes == 0U);
+	CHECK(locality_free());
+	CHECK(chip_model.violations == 0U);
+}
+
+/* cancel() writes commandCancel and returns; the chip ends the command, or not. */
+static void
+test_cancel(void)
+{
+	struct tpm_chip chip;
+	uint64_t began;
+	int finished;
+	int error;
+
+	model_reset(&chip);
+	chip_model.exec_ticks = NEVER;
+	fill_response(10, 10);
+	send_and_check(&chip, 10U);
+	began = model_ticks;
+	error = chip.interface->cancel(&chip);
+	CHECK(error == 0);
+	CHECK(model_ticks == began);
+	CHECK(chip_model.cancel_writes == 1U);
+	finished = 0;
+	error = chip.interface->done(&chip, &finished);
+	CHECK(error == 0);
+	CHECK(finished == 1);
+
+	/* idle() drops the response that was not read. */
+	chip.interface->idle(&chip);
+	CHECK(locality_free());
+	CHECK(chip_model.response_read == 0U);
+	CHECK(chip_model.violations == 0U);
+
+	/* A chip that ignores it goes on; idle() still gives the locality back. */
+	model_reset(&chip);
+	chip_model.exec_ticks = NEVER;
+	chip_model.cancel_ignored = 1;
+	send_and_check(&chip, 10U);
+	error = chip.interface->cancel(&chip);
+	CHECK(error == 0);
+	model_ticks += 500U;
+	finished = 1;
+	error = chip.interface->done(&chip, &finished);
+	CHECK(error == 0);
+	CHECK(finished == 0);
+	chip.interface->idle(&chip);
+	CHECK(locality_free());
+	CHECK(chip_model.violations == 0U);
+}
+
+/* A chip that is gone reads all ones: the command does not go through. */
+static void
+test_gone(void)
+{
+	struct tpm_chip chip;
+	uint8_t command[20];
+	uint8_t response[100];
+	size_t size;
+	int finished;
+	int error;
+
+	model_reset(&chip);
+	chip_model.gone = 1;
+	fill_command(command, sizeof(command), sizeof(command));
+	error = chip.interface->request(&chip);
+	CHECK(error == 0);
+
+	/* Expect stays set after the last byte. */
+	error = chip.interface->send(&chip, command, sizeof(command));
+	CHECK(error == EIO);
+
+	/* Data seems available, and the size it claims is past any buffer. */
+	finished = 0;
+	error = chip.interface->done(&chip, &finished);
+	CHECK(error == 0);
+	CHECK(finished == 1);
+	error = chip.interface->receive(&chip, response, sizeof(response), &size);
+	CHECK(error == EMSGSIZE);
+}
+
 int
 main(void)
 {
@@ -880,6 +1095,9 @@ main(void)
 	test_done();
 	test_receive();
 	test_idle();
+	test_deadline();
+	test_cancel();
+	test_gone();
 
 	printf("%u checks, %u failed\n", test_checks, test_failures);
 	if (test_failures != 0U) {

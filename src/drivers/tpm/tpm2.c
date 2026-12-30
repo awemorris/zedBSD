@@ -75,14 +75,16 @@ static int tpm2_suspend(void *context, uint64_t deadline);
 static int tpm2_resume(void *context, int *lost, uint64_t deadline);
 static void tpm2_shutdown(void *context, uint64_t deadline);
 static int tpm2_check_handles(uint32_t code, const uint8_t *command, size_t size);
-static int tpm2_wait_done(struct tpm_chip *chip, uint64_t deadline);
+static int tpm2_wait_done(struct tpm_chip *chip);
+static void tpm2_give_up(struct tpm_chip *chip);
+static int tpm2_interface_error(struct tpm_chip *chip, int error);
 static void tpm2_set_condition(struct tpm_chip *chip, uint32_t condition);
 static int tpm2_begin(struct tpm_chip *chip, struct security_info *info, uint64_t deadline);
 static uint32_t tpm2_message_size(uint32_t reported);
 static int tpm2_kernel_command(struct tpm_chip *chip, const uint8_t *command, size_t size, unsigned wait, uint64_t deadline, size_t *response_size, uint32_t *code);
-static int tpm2_startup(struct tpm_chip *chip, uint16_t type, uint64_t deadline);
+static int tpm2_startup(struct tpm_chip *chip, uint16_t type, unsigned wait, uint64_t deadline);
 static int tpm2_get_capability(struct tpm_chip *chip, uint32_t capability, uint32_t property, uint32_t count, unsigned wait, uint64_t deadline, uint32_t *code, uint32_t *returned);
-static int tpm2_property(struct tpm_chip *chip, uint32_t property, uint64_t deadline, uint32_t *code, uint32_t *value);
+static int tpm2_property(struct tpm_chip *chip, uint32_t property, unsigned wait, uint64_t deadline, uint32_t *code, uint32_t *value);
 static int tpm2_unload(struct tpm_chip *chip, unsigned wait, uint64_t deadline);
 static int tpm2_unload_type(struct tpm_chip *chip, uint32_t first, unsigned wait, uint64_t deadline);
 static int tpm2_flush_context(struct tpm_chip *chip, uint32_t handle, unsigned wait, uint64_t deadline);
@@ -165,38 +167,39 @@ tpm2_command(
 	/* There is no response until one was taken. */
 	*response_size = 0U;
 
-	/* Nothing is begun while the system stops the chip; the power's own commands are that stop. */
-	if (wait != TPM_WAIT_POWER && chip->node != NULL) {
-		error = drv_security_stopping(chip->node);
-		if (error != 0)
-			return error;
-	}
+	/* What every wait of this command ends at. */
+	chip->deadline = deadline;
+	chip->wait = wait;
+
+	/* Nothing is begun for a process that dies, or while the system stops the chip. */
+	error = tpm_interrupted(chip);
+	if (error != 0)
+		return error;
 
 	/* Takes the locality and brings the chip to where it takes a command. */
 	error = chip->interface->request(chip);
 	if (error != 0) {
-		if (error == ENXIO)
-			tpm2_set_condition(chip, SECURITY_STATE_FAILED);
+		error = tpm2_interface_error(chip, error);
 		return error;
 	}
 
 	/* Writes the command, waits until the chip carried it out and reads the response. */
 	received = 0U;
 	error = chip->interface->send(chip, command, size);
+	if (error != 0)
+		error = tpm2_interface_error(chip, error);
 	if (error == 0)
-		error = tpm2_wait_done(chip, deadline);
-	if (error == 0)
+		error = tpm2_wait_done(chip);
+	if (error == 0) {
 		error = chip->interface->receive(chip, response, capacity, &received);
-
-	/* The locality goes back, whatever became of the command. */
-	chip->interface->idle(chip);
-
-	/* An interface that says the chip is broken ends its use until a restart. */
-	if (error != 0) {
-		if (error == ENXIO)
-			tpm2_set_condition(chip, SECURITY_STATE_FAILED);
-		return error;
+		if (error != 0)
+			error = tpm2_interface_error(chip, error);
 	}
+
+	/* The locality goes back, whatever became of the command; a response not taken is dropped. */
+	chip->interface->idle(chip);
+	if (error != 0)
+		return error;
 
 	/* A response holds at least a header. */
 	if (received < TPM_HEADER_SIZE)
@@ -272,6 +275,37 @@ tpm2_start(
 }
 
 /*
+ * Tells whether something of the command's TPM_WAIT_* ends it before its
+ * deadline.
+ */
+int
+tpm_interrupted(
+	struct tpm_chip *chip)
+{
+	enum signal_fatal fatal;
+	int error;
+
+	/* The power's commands are the stop itself and end with their deadline only. */
+	if (chip->wait == TPM_WAIT_POWER)
+		return 0;
+
+	/* A program's command is not waited for once its process is sure to end. */
+	if (chip->wait == TPM_WAIT_USER) {
+		fatal = signal_fatal_pending(curthread);
+		if (fatal != SIGNAL_FATAL_NONE)
+			return EINTR;
+	}
+
+	/* The sleep and the shutdown; a chip without a node has neither yet. */
+	if (chip->node == NULL)
+		return 0;
+	error = drv_security_stopping(chip->node);
+
+	/* Reports what the node says, 0 to go on. */
+	return error;
+}
+
+/*
  * Waits a little between two looks at a register.
  */
 void
@@ -344,11 +378,33 @@ tpm2_recover(
 	void *context,
 	uint64_t deadline)
 {
-	UNUSED_PARAMETER(context);
-	UNUSED_PARAMETER(deadline);
+	struct tpm_chip *chip;
+	uint32_t code;
+	uint32_t manufacturer;
+	int error;
 
-	/* Not implemented yet. */
-	return ENOSYS;
+	chip = context;
+
+	/* A failure lasts until a restart. */
+	if (chip->condition == SECURITY_STATE_FAILED)
+		return ENXIO;
+
+	/* The first question takes the locality anew and makes the chip ready, which ends what it still ran. */
+	error = tpm2_property(chip, TPM_PT_MANUFACTURER, TPM_WAIT_KERNEL, deadline, &code, &manufacturer);
+	if (error != 0 && code == TPM_RC_INITIALIZE) {
+		error = tpm2_startup(chip, TPM_SU_CLEAR, TPM_WAIT_KERNEL, deadline);
+		if (error != 0)
+			return error;
+		error = tpm2_property(chip, TPM_PT_MANUFACTURER, TPM_WAIT_KERNEL, deadline, &code, &manufacturer);
+	}
+	if (error != 0)
+		return error;
+
+	/* It took a command again. */
+	tpm2_set_condition(chip, SECURITY_STATE_READY);
+
+	/* Succeeded: the chip answers again. */
+	return 0;
 }
 
 /*
@@ -475,18 +531,19 @@ tpm2_check_handles(
 }
 
 /*
- * Waits until the chip carried the command out, at most until the deadline
- * (ETIMEDOUT).  The response is looked for once even when the deadline has
- * passed.
+ * Waits until the chip carried the command out.  At the command's deadline
+ * (ETIMEDOUT), or when tpm_interrupted() says so, the command is cancelled and
+ * that is the answer.  The response is looked for once even when the deadline
+ * has passed.
  */
 static int
 tpm2_wait_done(
-	struct tpm_chip *chip,
-	uint64_t deadline)
+	struct tpm_chip *chip)
 {
 	uint64_t started;
 	uint64_t now;
 	int finished;
+	int ended;
 	int error;
 
 	/* Looks for the response, pausing between two looks. */
@@ -494,21 +551,98 @@ tpm2_wait_done(
 	for (;;) {
 		finished = 0;
 		error = chip->interface->done(chip, &finished);
-		if (error != 0)
+		if (error != 0) {
+			error = tpm2_interface_error(chip, error);
 			return error;
+		}
 		if (finished)
 			break;
 
-		/* The command took too long. */
+		/* The process dies, the system stops the chip, or the command took too long. */
+		ended = tpm_interrupted(chip);
 		now = clock_ticks();
-		if (now >= deadline)
-			return ETIMEDOUT;
+		if (ended == 0 && now >= chip->deadline)
+			ended = ETIMEDOUT;
+		if (ended != 0) {
+			tpm2_give_up(chip);
+			return ended;
+		}
 
 		tpm_pause(started);
 	}
 
 	/* Succeeded: the response is there. */
 	return 0;
+}
+
+/*
+ * Cancels the command under way and waits up to TPM_TIMEOUT_B_MS for it to
+ * end; its response is left for idle() to drop.  A chip that does not end it
+ * is STUCK.
+ */
+static void
+tpm2_give_up(
+	struct tpm_chip *chip)
+{
+	uint64_t started;
+	uint64_t end;
+	uint64_t now;
+	int finished;
+	int error;
+
+	/* The wait below tells what came of the asking. */
+	(void)chip->interface->cancel(chip);
+
+	/* The end is the chip's to make; the time is read before the last look. */
+	started = clock_ticks();
+	end = started + kern_ms_to_ticks(TPM_TIMEOUT_B_MS);
+	for (;;) {
+		now = clock_ticks();
+		finished = 0;
+		error = chip->interface->done(chip, &finished);
+		if (error != 0) {
+			(void)tpm2_interface_error(chip, error);
+			break;
+		}
+		if (finished)
+			return;
+		if (now > end)
+			break;
+
+		tpm_pause(started);
+	}
+
+	/* The chip did not end it; a broken one stays FAILED. */
+	tpm2_set_condition(chip, SECURITY_STATE_STUCK);
+}
+
+/*
+ * Gives the errno of an interface's step that failed: ENXIO means the chip is
+ * broken, and a wait that ended early for a signal or a stop answers with
+ * that instead of ETIMEDOUT.
+ */
+static int
+tpm2_interface_error(
+	struct tpm_chip *chip,
+	int error)
+{
+	int ended;
+
+	/* A broken chip ends its use until a restart. */
+	if (error == ENXIO) {
+		tpm2_set_condition(chip, SECURITY_STATE_FAILED);
+		return ENXIO;
+	}
+
+	/* Why the wait ended. */
+	if (error == ETIMEDOUT) {
+		ended = tpm_interrupted(chip);
+		if (ended != 0)
+			return ended;
+	}
+
+	/* The interface's own. */
+	return error;
 }
 
 /*
@@ -552,12 +686,12 @@ tpm2_begin(
 	int error;
 
 	/* The first question tells whether the firmware started the chip. */
-	error = tpm2_property(chip, TPM_PT_MANUFACTURER, deadline, &code, &manufacturer);
+	error = tpm2_property(chip, TPM_PT_MANUFACTURER, TPM_WAIT_POWER, deadline, &code, &manufacturer);
 	if (error != 0 && code == TPM_RC_INITIALIZE) {
-		error = tpm2_startup(chip, TPM_SU_CLEAR, deadline);
+		error = tpm2_startup(chip, TPM_SU_CLEAR, TPM_WAIT_POWER, deadline);
 		if (error != 0)
 			return error;
-		error = tpm2_property(chip, TPM_PT_MANUFACTURER, deadline, &code, &manufacturer);
+		error = tpm2_property(chip, TPM_PT_MANUFACTURER, TPM_WAIT_POWER, deadline, &code, &manufacturer);
 	}
 	if (error != 0)
 		return error;
@@ -566,23 +700,23 @@ tpm2_begin(
 	info->manufacturer = manufacturer;
 
 	/* The firmware's version, both halves. */
-	error = tpm2_property(chip, TPM_PT_FIRMWARE_VERSION_1, deadline, &code, &firmware);
+	error = tpm2_property(chip, TPM_PT_FIRMWARE_VERSION_1, TPM_WAIT_POWER, deadline, &code, &firmware);
 	if (error != 0)
 		return error;
 	info->firmware[0] = firmware;
 
-	error = tpm2_property(chip, TPM_PT_FIRMWARE_VERSION_2, deadline, &code, &firmware);
+	error = tpm2_property(chip, TPM_PT_FIRMWARE_VERSION_2, TPM_WAIT_POWER, deadline, &code, &firmware);
 	if (error != 0)
 		return error;
 	info->firmware[1] = firmware;
 
 	/* The largest command and response. */
-	error = tpm2_property(chip, TPM_PT_MAX_COMMAND_SIZE, deadline, &code, &size);
+	error = tpm2_property(chip, TPM_PT_MAX_COMMAND_SIZE, TPM_WAIT_POWER, deadline, &code, &size);
 	if (error != 0)
 		return error;
 	info->max_command = tpm2_message_size(size);
 
-	error = tpm2_property(chip, TPM_PT_MAX_RESPONSE_SIZE, deadline, &code, &size);
+	error = tpm2_property(chip, TPM_PT_MAX_RESPONSE_SIZE, TPM_WAIT_POWER, deadline, &code, &size);
 	if (error != 0)
 		return error;
 	info->max_response = tpm2_message_size(size);
@@ -665,6 +799,7 @@ static int
 tpm2_startup(
 	struct tpm_chip *chip,
 	uint16_t type,
+	unsigned wait,
 	uint64_t deadline)
 {
 	uint8_t command[TPM_STARTUP_SIZE];
@@ -678,7 +813,7 @@ tpm2_startup(
 	tpm2_put32(command + TPM_CODE_AT, TPM_CC_STARTUP);
 	tpm2_put16(command + TPM_HEADER_SIZE, type);
 
-	error = tpm2_kernel_command(chip, command, sizeof(command), TPM_WAIT_POWER, deadline, &response_size, &code);
+	error = tpm2_kernel_command(chip, command, sizeof(command), wait, deadline, &response_size, &code);
 	if (error != 0)
 		return error;
 
@@ -765,6 +900,7 @@ static int
 tpm2_property(
 	struct tpm_chip *chip,
 	uint32_t property,
+	unsigned wait,
 	uint64_t deadline,
 	uint32_t *code,
 	uint32_t *value)
@@ -774,7 +910,7 @@ tpm2_property(
 	int error;
 
 	/* Asks for this one property. */
-	error = tpm2_get_capability(chip, TPM_CAP_TPM_PROPERTIES, property, 1U, TPM_WAIT_POWER, deadline, code, &returned);
+	error = tpm2_get_capability(chip, TPM_CAP_TPM_PROPERTIES, property, 1U, wait, deadline, code, &returned);
 	if (error != 0)
 		return error;
 

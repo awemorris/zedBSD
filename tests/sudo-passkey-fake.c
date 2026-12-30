@@ -9,7 +9,9 @@
  * The stand-in of /usr/sbin/passkey for tests/sudo-passkey-host-test.c.  It
  * notes what it was started with (FAKE_DIR/facts), its request
  * (FAKE_DIR/request-OP) and its process ID, then does the steps of
- * FAKE_DIR/script-OP, OP being the request's first line:
+ * FAKE_DIR/script-OP, OP being the request's first line.  A run that finds
+ * FAKE_DIR/script-OP-first not empty does that one's steps instead and
+ * empties it, so the next run is answered differently:
  *
  *   w TEXT   writes TEXT and a line end      p TEXT  writes TEXT alone
  *   z        writes a NUL byte               b N     writes N bytes of 'a'
@@ -36,6 +38,7 @@ extern char **environ;
 static void note_facts(const char *zero);
 static void note(const char *name, const char *text, size_t length, const char *mode);
 static void pause_for(long milliseconds);
+static FILE *first_script(const char *op);
 static void leave(int number);
 
 int
@@ -75,9 +78,12 @@ main(int argc, char **argv)
 	(void)snprintf(number, sizeof(number), "%ld\n", (long)getpid());
 	note("pids", number, strlen(number), "a");
 
-	/* Its script's steps. */
-	(void)snprintf(path, sizeof(path), "%s/script-%s", FAKE_DIR, op);
-	script = fopen(path, "r");
+	/* Its script's steps, a first run's own when there is one. */
+	script = first_script(op);
+	if (script == NULL) {
+		(void)snprintf(path, sizeof(path), "%s/script-%s", FAKE_DIR, op);
+		script = fopen(path, "r");
+	}
 	if (script == NULL)
 		return 3;
 	while (fgets(line, sizeof(line), script) != NULL) {
@@ -180,6 +186,32 @@ note(const char *name, const char *text, size_t length, const char *mode)
 		return;
 	(void)fwrite(text, 1U, length, file);
 	(void)fclose(file);
+}
+
+/*
+ * Takes the script of a first run only: its text is read and the file
+ * emptied, so only one run sees it.  Returns NULL when there is none.
+ */
+static FILE *
+first_script(const char *op)
+{
+	static char text[4096];
+	char path[4096];
+	FILE *file;
+	size_t length;
+
+	(void)snprintf(path, sizeof(path), "%s/script-%s-first", FAKE_DIR, op);
+	file = fopen(path, "r");
+	if (file == NULL)
+		return NULL;
+	length = fread(text, 1U, sizeof(text), file);
+	(void)fclose(file);
+	if (length == 0U)
+		return NULL;
+	file = fopen(path, "w");
+	if (file != NULL)
+		(void)fclose(file);
+	return fmemopen(text, length, "r");
 }
 
 /* Ends with success when told to end. */

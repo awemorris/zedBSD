@@ -25,7 +25,7 @@ VARIANT                           ?=
 CONFIG_ROOTFS_DEVELOPMENT         ?= n
 
 # [Boot Splash]
-#  - Description: Reserved; does nothing now.
+#  - Description: Keep the firmware's logo on the screen and turn dots over it (x86_64 UEFI images).
 CONFIG_BOOT_SPLASH                ?= n
 
 # [Quiet Boot]

@@ -12,9 +12,11 @@
  *
  * The interface is a fake with a small model of a chip behind it: it keeps
  * loaded keys and sessions, answers TPM2_GetCapability, TPM2_Startup and
- * TPM2_FlushContext, and can be told to fail at any step.  The kernel's
- * calls are fakes too, with a clock that moves when the driver sleeps or
- * spins.  The source is included.
+ * TPM2_FlushContext, can be told to fail at any step, to run a command that
+ * never ends, and to answer a cancelling or not.  A fatal signal and a stop
+ * of the system can come while a command runs.  The kernel's calls are fakes
+ * too, with a clock that moves when the driver sleeps or spins.  The source
+ * is included.
  *
  * Run by tests/tpm2-host-test.sh.
  */
@@ -28,6 +30,17 @@
 #define KERN_DRIVERS_KAPI_ATOMIC_H
 void kern_thread_sleep_until(uint64_t deadline);
 void atomic_spin_hint(void);
+
+/* The part of the thread header that the fatal signal's question takes. */
+struct thread;
+enum signal_fatal {
+	SIGNAL_FATAL_NONE = 0,
+	SIGNAL_FATAL_KILL,
+	SIGNAL_FATAL_RETIRE
+};
+struct thread *thread_current(void);
+#define curthread	(thread_current())
+enum signal_fatal signal_fatal_pending(const struct thread *thread);
 
 #include TPM2_SOURCE
 
@@ -69,6 +82,18 @@ struct model {
 	unsigned done_polls;
 	int short_response;
 
+	/* A cancelled command ends cancel_ticks later, unless the chip ignores the cancelling. */
+	int cancel_ignored;
+	uint64_t cancel_ticks;
+	int done_error_after_cancel;
+
+	/* What comes while a command runs, after stop_after and fatal_after looks. */
+	unsigned stop_after;
+	int stop_value;
+	unsigned fatal_after;
+	enum signal_fatal fatal_value;
+	int stop_at_step;
+
 	/* Faults of the chip. */
 	uint32_t forced_code;
 	uint32_t forced_cc;
@@ -80,8 +105,13 @@ struct model {
 	uint8_t command[TEST_ROOM];
 	size_t command_size;
 	unsigned polls;
+	int cancelled;
+	uint64_t cancelled_at;
 
 	/* What happened. */
+	unsigned cancels;
+	uint64_t seen_deadline;
+	unsigned seen_wait;
 	unsigned requests;
 	unsigned sends;
 	unsigned receives;
@@ -99,6 +129,7 @@ static unsigned fake_spins;
 static int fake_stopping;
 static uint32_t fake_condition;
 static unsigned fake_conditions;
+static enum signal_fatal fake_fatal;
 static unsigned test_failures;
 static unsigned test_checks;
 
@@ -163,6 +194,20 @@ drv_security_stopping(
 {
 	(void)security;
 	return fake_stopping;
+}
+
+struct thread *
+thread_current(void)
+{
+	return NULL;
+}
+
+enum signal_fatal
+signal_fatal_pending(
+	const struct thread *thread)
+{
+	(void)thread;
+	return fake_fatal;
 }
 
 void
@@ -324,10 +369,24 @@ model_answer(uint8_t *response)
 }
 
 /* The fake interface. */
+/* A fatal signal or a stop that comes while the interface works. */
+static void
+arrive(void)
+{
+	if (model.stop_value != 0)
+		fake_stopping = model.stop_value;
+	if (model.fatal_value != SIGNAL_FATAL_NONE)
+		fake_fatal = model.fatal_value;
+}
+
 static int
 fake_request(struct tpm_chip *chip)
 {
 	model.requests++;
+	model.seen_deadline = chip->deadline;
+	model.seen_wait = chip->wait;
+	if (model.stop_at_step == 1)
+		arrive();
 	return model.request_error;
 }
 
@@ -335,6 +394,9 @@ static int
 fake_send(struct tpm_chip *chip, const uint8_t *command, size_t size)
 {
 	model.sends++;
+	model.cancelled = 0;
+	if (model.stop_at_step == 2)
+		arrive();
 	if (model.send_error != 0)
 		return model.send_error;
 	CHECK(size >= 10 && size <= sizeof(model.command));
@@ -354,6 +416,20 @@ fake_done(struct tpm_chip *chip, int *finished)
 		return model.done_error;
 	model.polls++;
 	*finished = 0;
+
+	/* A cancelled command ends some time later, or never. */
+	if (model.cancelled) {
+		if (model.done_error_after_cancel != 0)
+			return model.done_error_after_cancel;
+		if (!model.cancel_ignored && fake_now - model.cancelled_at >= model.cancel_ticks)
+			*finished = 1;
+		return 0;
+	}
+
+	if (model.stop_after != 0U && model.polls == model.stop_after)
+		fake_stopping = model.stop_value;
+	if (model.fatal_after != 0U && model.polls == model.fatal_after)
+		fake_fatal = model.fatal_value;
 	if (!model.never_done && model.polls > model.done_polls)
 		*finished = 1;
 	return 0;
@@ -366,6 +442,8 @@ fake_receive(struct tpm_chip *chip, uint8_t *response, size_t capacity, size_t *
 	size_t length;
 
 	model.receives++;
+	if (model.stop_at_step == 3)
+		arrive();
 	if (model.receive_error != 0)
 		return model.receive_error;
 	length = model_answer(answer);
@@ -381,6 +459,9 @@ fake_receive(struct tpm_chip *chip, uint8_t *response, size_t capacity, size_t *
 static int
 fake_cancel(struct tpm_chip *chip)
 {
+	model.cancels++;
+	model.cancelled = 1;
+	model.cancelled_at = fake_now;
 	return 0;
 }
 
@@ -423,6 +504,7 @@ reset(void)
 	fake_stopping = 0;
 	fake_condition = 0;
 	fake_conditions = 0;
+	fake_fatal = SIGNAL_FATAL_NONE;
 }
 
 static void
@@ -670,12 +752,13 @@ test_command(void)
 	reset();
 	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW - 1U) == 0);
 
-	/* It never finishes: given up at the deadline, and the chip is idled. */
+	/* It never finishes: cancelled at the deadline, the response dropped, and the chip is idled. */
 	reset();
 	model.never_done = 1;
 	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 50U) == ETIMEDOUT);
 	CHECK(fake_now >= FAKE_NOW + 50U && fake_now <= FAKE_NOW + 55U);
-	CHECK(model.idles == 1 && model.receives == 0 && size == 0);
+	CHECK(model.cancels == 1 && model.idles == 1 && model.receives == 0 && size == 0);
+	CHECK(chip.condition == SECURITY_STATE_READY && fake_conditions == 0);
 
 	/* A request that fails takes nothing to give back. */
 	reset();
@@ -826,13 +909,22 @@ test_start(void)
 	CHECK(tpm2_start(&chip, &info, FAKE_NOW + TPM_ATTACH_MS) == 0);
 	CHECK(info.state == SECURITY_STATE_STUCK && usable(&info));
 
-	/* It does not answer. */
+	/* It does not answer, but gives the command up when cancelled. */
 	reset();
 	chip.node = NULL;
 	model.never_done = 1;
 	CHECK(tpm2_start(&chip, &info, FAKE_NOW + TPM_ATTACH_MS) == 0);
 	CHECK(info.state == SECURITY_STATE_STUCK && usable(&info));
 	CHECK(fake_now - FAKE_NOW <= TPM_ATTACH_MS + 20U);
+
+	/* Nor the cancelling: the wait for its end comes on top. */
+	reset();
+	chip.node = NULL;
+	model.never_done = 1;
+	model.cancel_ignored = 1;
+	CHECK(tpm2_start(&chip, &info, FAKE_NOW + TPM_ATTACH_MS) == 0);
+	CHECK(info.state == SECURITY_STATE_STUCK && usable(&info));
+	CHECK(fake_now - FAKE_NOW <= TPM_ATTACH_MS + TPM_TIMEOUT_B_MS + 20U);
 
 	/* The interface says it is broken. */
 	reset();
@@ -925,10 +1017,250 @@ test_flush(void)
 	CHECK(tpm2_security_ops.flush(&chip, FAKE_NOW + 2000U) == ENXIO);
 	CHECK(model.requests == 0);
 
-	/* The chip does not answer: the error comes back. */
+	/* The chip does not answer: the error comes back, and the chip is not stuck since it gave up. */
 	reset();
 	model.never_done = 1;
 	CHECK(tpm2_security_ops.flush(&chip, FAKE_NOW + 100U) == ETIMEDOUT);
+	CHECK(model.cancels == 1 && chip.condition == SECURITY_STATE_READY);
+
+	/* It does not give up either: stuck. */
+	reset();
+	model.never_done = 1;
+	model.cancel_ignored = 1;
+	CHECK(tpm2_security_ops.flush(&chip, FAKE_NOW + 100U) == ETIMEDOUT);
+	CHECK(chip.condition == SECURITY_STATE_STUCK && fake_condition == SECURITY_STATE_STUCK);
+
+	/* A fatal signal does not end the unloading: it also runs while the process dies. */
+	reset();
+	load(0x80000000U);
+	fake_fatal = SIGNAL_FATAL_KILL;
+	model.done_polls = 10;
+	CHECK(tpm2_security_ops.flush(&chip, FAKE_NOW + 2000U) == 0);
+	CHECK(model.handle_count == 0 && model.cancels == 0);
+}
+
+/* A command is given up at its deadline, at a fatal signal and at a stop, and then cancelled. */
+static void
+test_cancel(void)
+{
+	size_t size;
+	uint64_t spent;
+
+	/* The chip answers the cancelling within TIMEOUT_B: the chip stays ready. */
+	reset();
+	model.never_done = 1;
+	model.cancel_ticks = 1900U;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 50U) == ETIMEDOUT);
+	spent = fake_now - FAKE_NOW;
+	CHECK(spent >= 1950U && spent <= 1960U);
+	CHECK(model.cancels == 1 && model.idles == 1 && model.receives == 0 && size == 0);
+	CHECK(chip.condition == SECURITY_STATE_READY && fake_conditions == 0);
+
+	/* It does not end within TIMEOUT_B: STUCK. */
+	reset();
+	model.never_done = 1;
+	model.cancel_ticks = 2100U;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 50U) == ETIMEDOUT);
+	spent = fake_now - FAKE_NOW;
+	CHECK(spent >= 2050U && spent <= 2060U);
+	CHECK(model.cancels == 1 && model.idles == 1);
+	CHECK(chip.condition == SECURITY_STATE_STUCK && fake_condition == SECURITY_STATE_STUCK);
+
+	/* It ignores the cancelling: STUCK. */
+	reset();
+	model.never_done = 1;
+	model.cancel_ignored = 1;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 50U) == ETIMEDOUT);
+	CHECK(chip.condition == SECURITY_STATE_STUCK && model.idles == 1);
+
+	/* The interface says the chip is broken while the end is waited for: FAILED. */
+	reset();
+	model.never_done = 1;
+	model.done_error_after_cancel = ENXIO;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 50U) == ETIMEDOUT);
+	CHECK(chip.condition == SECURITY_STATE_FAILED);
+
+	/* The command's deadline and what may end it are given to the interface. */
+	reset();
+	CHECK(send_one(&size, TPM_WAIT_KERNEL, FAKE_NOW + 77U) == 0);
+	CHECK(model.seen_deadline == FAKE_NOW + 77U && model.seen_wait == TPM_WAIT_KERNEL);
+
+	/* A fatal signal ends a program's command: a kill and an exec alike. */
+	reset();
+	model.never_done = 1;
+	model.fatal_after = 5U;
+	model.fatal_value = SIGNAL_FATAL_KILL;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 30000U) == EINTR);
+	CHECK(fake_now - FAKE_NOW < 100U && model.cancels == 1 && model.idles == 1);
+	CHECK(chip.condition == SECURITY_STATE_READY);
+	reset();
+	model.never_done = 1;
+	model.fatal_after = 5U;
+	model.fatal_value = SIGNAL_FATAL_RETIRE;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 30000U) == EINTR);
+
+	/* A signal that is there already sends nothing. */
+	reset();
+	fake_fatal = SIGNAL_FATAL_KILL;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 100U) == EINTR);
+	CHECK(model.requests == 0);
+
+	/* The kernel's own commands and the power's do not look at it. */
+	reset();
+	fake_fatal = SIGNAL_FATAL_KILL;
+	model.done_polls = 100U;
+	CHECK(send_one(&size, TPM_WAIT_KERNEL, FAKE_NOW + 1000U) == 0);
+	CHECK(send_one(&size, TPM_WAIT_POWER, FAKE_NOW + 1000U) == 0);
+	CHECK(model.cancels == 0);
+
+	/* A sleep or a shutdown ends a program's and the kernel's command; DOWN is no failure of the chip. */
+	reset();
+	model.never_done = 1;
+	model.stop_after = 5U;
+	model.stop_value = EAGAIN;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 30000U) == EAGAIN);
+	CHECK(fake_now - FAKE_NOW < 100U && model.cancels == 1 && model.idles == 1 && model.receives == 0);
+	reset();
+	model.never_done = 1;
+	model.stop_after = 5U;
+	model.stop_value = ENXIO;
+	CHECK(send_one(&size, TPM_WAIT_KERNEL, FAKE_NOW + 30000U) == ENXIO);
+	CHECK(model.cancels == 1 && chip.condition == SECURITY_STATE_READY && fake_conditions == 0);
+
+	/* A chip that does not give up at a stop is STUCK, and the stop is the answer. */
+	reset();
+	model.never_done = 1;
+	model.cancel_ignored = 1;
+	model.stop_after = 5U;
+	model.stop_value = EAGAIN;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 30000U) == EAGAIN);
+	spent = fake_now - FAKE_NOW;
+	CHECK(spent >= TPM_TIMEOUT_B_MS && spent < TPM_TIMEOUT_B_MS + 100U);
+	CHECK(chip.condition == SECURITY_STATE_STUCK);
+
+	/* The power's commands are not stopped. */
+	reset();
+	model.done_polls = 100U;
+	model.stop_after = 5U;
+	model.stop_value = EAGAIN;
+	model.fatal_after = 5U;
+	model.fatal_value = SIGNAL_FATAL_KILL;
+	CHECK(send_one(&size, TPM_WAIT_POWER, FAKE_NOW + 1000U) == 0);
+	CHECK(model.cancels == 0 && size == 27);
+
+	/* A response that is there is taken, though the stop has come meanwhile. */
+	reset();
+	model.stop_after = 1U;
+	model.stop_value = EAGAIN;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 1000U) == 0);
+	CHECK(model.cancels == 0);
+
+	/* A wait of the interface that ended for a stop or a signal answers with it, not with a timeout. */
+	reset();
+	model.send_error = ETIMEDOUT;
+	model.stop_at_step = 2;
+	model.stop_value = EAGAIN;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 100U) == EAGAIN);
+	CHECK(model.cancels == 0 && model.idles == 1);
+	reset();
+	model.receive_error = ETIMEDOUT;
+	model.stop_at_step = 3;
+	model.fatal_value = SIGNAL_FATAL_KILL;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 100U) == EINTR);
+	CHECK(model.idles == 1);
+	reset();
+	model.request_error = ETIMEDOUT;
+	model.stop_at_step = 1;
+	model.stop_value = ENXIO;
+	CHECK(send_one(&size, TPM_WAIT_KERNEL, FAKE_NOW + 100U) == ENXIO);
+	CHECK(chip.condition == SECURITY_STATE_READY && model.idles == 0);
+
+	/* A broken chip stays broken, whatever stops at the same time. */
+	reset();
+	model.send_error = ENXIO;
+	model.stop_at_step = 2;
+	model.stop_value = EAGAIN;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 100U) == ENXIO);
+	CHECK(chip.condition == SECURITY_STATE_FAILED);
+
+	/* Without a stop the timeout stays one. */
+	reset();
+	model.send_error = ETIMEDOUT;
+	CHECK(send_one(&size, TPM_WAIT_USER, FAKE_NOW + 100U) == ETIMEDOUT);
+	CHECK(chip.condition == SECURITY_STATE_READY && model.cancels == 0);
+}
+
+/* A STUCK chip is taken up again from the locality, and started if it lost that. */
+static void
+test_recover(void)
+{
+	int error;
+
+	/* It answers again: READY. */
+	reset();
+	chip.condition = SECURITY_STATE_STUCK;
+	load(0x80000000U);
+	CHECK(tpm2_security_ops.recover(&chip, FAKE_NOW + 2000U) == 0);
+	CHECK(chip.condition == SECURITY_STATE_READY);
+	CHECK(model.requests == 1 && model.startups == 0);
+	CHECK(tpm2_security_ops.flush(&chip, FAKE_NOW + 2000U) == 0);
+	CHECK(model.handle_count == 0);
+
+	/* It lost its start: Startup(CLEAR). */
+	reset();
+	chip.condition = SECURITY_STATE_STUCK;
+	model.started = 0;
+	CHECK(tpm2_security_ops.recover(&chip, FAKE_NOW + 2000U) == 0);
+	CHECK(model.startups == 1 && model.startup_type == TPM_SU_CLEAR);
+	CHECK(chip.condition == SECURITY_STATE_READY);
+
+	/* A chip that is gone: nothing answers as it should, and it stays STUCK. */
+	reset();
+	chip.condition = SECURITY_STATE_STUCK;
+	model.send_error = EIO;
+	error = tpm2_security_ops.recover(&chip, FAKE_NOW + 2000U);
+	CHECK(error != 0);
+	CHECK(chip.condition == SECURITY_STATE_STUCK);
+
+	/* A chip that still runs its command: stays STUCK. */
+	reset();
+	chip.condition = SECURITY_STATE_STUCK;
+	model.never_done = 1;
+	model.cancel_ignored = 1;
+	error = tpm2_security_ops.recover(&chip, FAKE_NOW + 2000U);
+	CHECK(error == ETIMEDOUT);
+	CHECK(chip.condition == SECURITY_STATE_STUCK);
+	CHECK(fake_now - FAKE_NOW <= 2000U + TPM_TIMEOUT_B_MS + 20U);
+
+	/* A broken one is not brought back. */
+	reset();
+	chip.condition = SECURITY_STATE_FAILED;
+	error = tpm2_security_ops.recover(&chip, FAKE_NOW + 2000U);
+	CHECK(error != 0);
+	CHECK(chip.condition == SECURITY_STATE_FAILED && model.requests == 0);
+
+	/* One that says it failed now is broken from here on. */
+	reset();
+	chip.condition = SECURITY_STATE_STUCK;
+	model.forced_cc = 0x17aU;
+	model.forced_code = 0x101U;
+	error = tpm2_security_ops.recover(&chip, FAKE_NOW + 2000U);
+	CHECK(error != 0);
+	CHECK(chip.condition == SECURITY_STATE_FAILED);
+
+	/* The system stops: nothing is sent. */
+	reset();
+	chip.condition = SECURITY_STATE_STUCK;
+	fake_stopping = EAGAIN;
+	CHECK(tpm2_security_ops.recover(&chip, FAKE_NOW + 2000U) == EAGAIN);
+	CHECK(model.requests == 0 && chip.condition == SECURITY_STATE_STUCK);
+
+	/* A fatal signal does not end it. */
+	reset();
+	chip.condition = SECURITY_STATE_STUCK;
+	fake_fatal = SIGNAL_FATAL_KILL;
+	model.done_polls = 10U;
+	CHECK(tpm2_security_ops.recover(&chip, FAKE_NOW + 2000U) == 0);
 }
 
 static void
@@ -958,6 +1290,8 @@ main(void)
 	test_command();
 	test_start();
 	test_flush();
+	test_cancel();
+	test_recover();
 	test_pause();
 
 	printf("%u checks, %u failures\n", test_checks, test_failures);

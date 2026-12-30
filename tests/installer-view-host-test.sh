@@ -55,7 +55,7 @@ compile() {
 }
 
 compile "$strict" tests/installer-view-host-test.c $installer/screens.c $installer/disk.c $installer/flow.c \
-	$installer/catalog.c $desktop/artwork/mark.c
+	$installer/catalog.c $desktop/artwork/mark.c userland/base/passkey/request.c
 compile "$loose" $ui/canvas.c $ui/drop-look.c $ui/text.c $ui/icons.c $ui/icons-line.c $ui/theme.c \
 	$ui/input.c $ui/scroll.c $ui/scroll-bar.c $ui/text-touch.c $ui/text-bar.c $ui/text-select.c \
 	$ui/ui.c $ui/widgets.c $ui/field.c $ui/text-area.c $ui/list.c $ui/cards.c \
