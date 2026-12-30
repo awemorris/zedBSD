@@ -684,7 +684,7 @@ layout_block_beside(
 	 * A flex or a grid container shares out the height its ratio gives as a
 	 * height of its own, once its content turns out to be no taller.
 	 */
-	if (error == 0 && ratio_shares && ratio_inside > box->height) {
+	if (error == 0 && ratio_shares && ratio_inside >= 0 && ratio_inside > box->height) {
 		if (written == NULL)
 			written = layout_style_w(tree, box);
 		error = ENOMEM;
