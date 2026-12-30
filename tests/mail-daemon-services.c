@@ -13,13 +13,16 @@
 
 #include "userland/desktop/mailsync/round.h"
 
+#include "userland/desktop/mailsync/fetch.h"
 #include "userland/desktop/mailsync/graph.h"
 
 #include <keiland/keiland_online_account.h>
 
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define TEST_SERVICES	2U
 
@@ -27,6 +30,8 @@ static const char *test_hosts[1];
 static struct ol_service test_services[TEST_SERVICES];
 static struct mail_remote test_graph;	/* Graph, whose close is told to the test */
 static pthread_once_t test_once = PTHREAD_ONCE_INIT;
+
+void mail_fetch_test_hook(const char *point);
 
 static void test_make(void);
 static void test_close(void *state);
@@ -84,6 +89,12 @@ test_make(void)
 	test_services[1].service = KL_ONLINE_SERVICE_MICROSOFT_PERSONAL;
 	test_graph = *mg_remote();
 	test_graph.close = test_close;
+
+	/* Power and network as the test says, since no compositor tells them. */
+	if (getenv("MAIL_TEST_MAINS") != NULL)
+		mail_fetch_mains(1);
+	if (getenv("MAIL_TEST_OFFLINE") != NULL)
+		mail_fetch_network(0);
 }
 
 /* An account's end closes its adapter: the test counts these lines in the log. */
@@ -93,4 +104,16 @@ test_close(
 {
 	fputs("mail-test: closed\n", stderr);
 	mg_remote()->close(state);
+}
+
+/* Kills the daemon at the step of a body MAIL_TEST_KILL names. */
+void
+mail_fetch_test_hook(
+	const char *point)
+{
+	const char *kill_at;
+
+	kill_at = getenv("MAIL_TEST_KILL");
+	if (kill_at != NULL && strcmp(kill_at, point) == 0)
+		(void)raise(SIGKILL);
 }

@@ -8,7 +8,10 @@
 /*
  * Host test of Mail's resident: mailsync runs against accountd-fake and the
  * fake Microsoft Graph, and the test reads the account's table the way the
- * window does, and talks to the daemon on its control socket.
+ * window does, and talks to the daemon on its control socket.  The bodies'
+ * build of mailsync has a cap of 1 MiB, retries after 2 s, and stops itself
+ * at the point MAIL_TEST_KILL names.  In the last case the feed of Mail's
+ * window (mailer/feed.c) follows the resident beside the test.
  */
 
 #include "userland/desktop/libonline/control.h"
@@ -16,6 +19,9 @@
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/queue.h"
 #include "userland/desktop/libonline/sync.h"
+#include "userland/desktop/mailer/feed.h"
+#include "userland/desktop/mailer/mailer.h"
+#include "userland/desktop/mailsync/fetch.h"
 #include "userland/desktop/mailsync/mailbox.h"
 #include "userland/desktop/mailsync/waiting.h"
 
@@ -58,6 +64,14 @@ struct world {
 	struct ol_watch *watch;
 };
 
+/* What a window holds of the first account, as the feed hands it over. */
+struct window {
+	struct ml_shown *shown;		/* the latest of the account; NULL: none yet */
+	unsigned body_state;		/* of the body last told (MB_BODY_*) */
+	char body_key[MB_KEY_ROOM];
+	int away;			/* the resident is told to be away */
+};
+
 /* A buffer that grows while a request's JSON is written. */
 struct text {
 	char *bytes;
@@ -76,6 +90,14 @@ static unsigned control_port;
 static const char *ca_file;
 static const char *daemon_log;
 static unsigned world_count;
+
+/* What the next daemon started is told, beyond its service. */
+static const char *daemon_kill;
+static int daemon_mains;
+static int daemon_offline;
+
+/* How many messages at the start of the inbox of mailbox_data carry a file. */
+static unsigned inbox_files;
 
 static void do_check(int cond, int line, const char *expr);
 static int64_t mono_ms(void);
@@ -100,7 +122,7 @@ static size_t db_count(const struct world *world, const char *id, const char *pr
 static int db_text(const struct world *world, const char *id, const char *key, char *value, size_t room);
 static int wait_count(const struct world *world, const char *id, const char *prefix, size_t count, int timeout_ms);
 static void item_prefix(const char *folder_id, char *prefix, size_t room);
-static void add_message(struct text *text, int *first, const char *folder, const char *id, int age);
+static void add_message(struct text *text, int *first, const char *folder, const char *id, int age, int file);
 static char *mailbox_data(unsigned inbox, unsigned sent, unsigned projects, unsigned drafts, unsigned page);
 static void server_put(const char *folder, const char *id);
 static void send_front(struct world *world, const char *folder_id);
@@ -123,6 +145,39 @@ static int item_state(const struct world *world, const char *folder_id, const ch
 static int64_t folder_unread(const struct world *world, const char *folder_id);
 static int server_message(const char *id, char *folder, size_t room, int *read);
 static int log_lines(const char *part);
+static void test_body_during_sync(void);
+static void test_body_answers(void);
+static void test_body_troubles(void);
+static void test_body_order(void);
+static void test_search(void);
+static void test_search_twice(void);
+static void test_killed_while_fetching(void);
+static void test_read_ahead(void);
+static void test_body_cap(void);
+static void test_stop_while_fetching(void);
+static void run_bodies(void);
+static void test_window_feed(void);
+static int window_ready(void *context);
+static void window_take(struct ml_feed *feed, struct window *window);
+static int window_messages(struct ml_feed *feed, struct window *window, const char *stream, size_t count, int timeout_ms);
+static int window_body(struct ml_feed *feed, struct window *window, const char *key, int timeout_ms);
+static int window_away(struct ml_feed *feed, struct window *window, int away, int timeout_ms);
+static int ask(struct world *world, unsigned op, const char *json, int64_t *serial);
+static int ask_body(struct world *world, const char *id, const char *key);
+static int ask_body_begun(struct world *world, const char *id, const char *key);
+static int ask_search(struct world *world, const char *text, int64_t *serial);
+static void message_key(const char *folder_id, const char *id, char *key, size_t room);
+static unsigned body_state(const struct world *world, const char *id, const char *key, char *word);
+static int wait_body(const struct world *world, const char *key, unsigned state, const char *word, int timeout_ms);
+static int body_matches(const struct world *world, const char *key, const char *expected, size_t length);
+static int body_file_matches(const struct world *world, const char *message, const char *key);
+static uint64_t bodies_bytes(const struct world *world, unsigned *unfinished);
+static size_t value_order(char ids[][16], size_t room);
+static void server_big(const char *id, unsigned long size, const char *field);
+static int wait_requests(const char *part, int64_t count, int timeout_ms);
+static int64_t search_requests(void);
+static int wait_search_request(int timeout_ms);
+static int wait_search(const struct world *world, int64_t serial, int done, char *word, size_t *results, int timeout_ms);
 
 static const char *const account_a =
 	ID_A "\t1\t1\t0\tsecret93@example.com\tMailUser\t" TOKEN_A "\t3600\n";
@@ -178,6 +233,8 @@ main(
 	test_change_refused();
 	test_changes_sent();
 	test_changes_cut();
+	run_bodies();
+	test_window_feed();
 
 	if (test_failures != 0) {
 		printf("mail-daemon: FAIL (%d)\n", test_failures);
@@ -536,6 +593,854 @@ test_change_refused(void)
 	CHECK(log_lines("mail-test: closed") == closed + 1);
 	world_end(&world);
 	printf("D9 done\n");
+}
+
+/* The bodies and searches the window asks for. */
+static void
+run_bodies(void)
+{
+	test_body_during_sync();
+	test_body_answers();
+	test_body_troubles();
+	test_body_order();
+	test_search();
+	test_search_twice();
+	test_killed_while_fetching();
+	test_read_ahead();
+	test_body_cap();
+	test_stop_while_fetching();
+}
+
+/* A body asked while the first reading crawls comes at once. */
+static void
+test_body_during_sync(void)
+{
+	struct world world;
+	char key[MB_KEY_ROOM];
+	char *data;
+
+	message_key("F-INBOX", "IN0900", key, sizeof(key));
+	data = mailbox_data(1000U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data,
+		"{\"rules\":[{\"when\":{\"path\":\".*/messages/delta\",\"count\":null},\"do\":{\"delay_ms\":3000}}]}");
+	free(data);
+
+	CHECK(ask_body_begun(&world, ID_A, key) == 0);
+	CHECK(wait_body(&world, key, MB_BODY_THERE, "", 2000));
+	CHECK(body_file_matches(&world, "IN0900", key));
+	world_end(&world);
+	printf("B1f done\n");
+}
+
+/* Asked again the service is not asked; an unknown id is gone; a bad key is refused. */
+static void
+test_body_answers(void)
+{
+	struct world world;
+	char key[MB_KEY_ROOM];
+	char missing[MB_KEY_ROOM];
+	char *data;
+
+	message_key("F-INBOX", "IN0001", key, sizeof(key));
+	message_key("F-INBOX", "NOPE", missing, sizeof(missing));
+	data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+
+	CHECK(ask_body(&world, ID_A, key) == 0);
+	CHECK(wait_body(&world, key, MB_BODY_THERE, "", 5000));
+	CHECK(server_requests("/$value") == 1);
+	CHECK(ask_body(&world, ID_A, key) == 0);
+	sleep_ms(500);
+	CHECK(server_requests("/$value") == 1);
+	CHECK(ask_body(&world, ID_A, missing) == 0);
+	CHECK(wait_body(&world, missing, MB_BODY_FAILED, "gone", 5000));
+	CHECK(ask_body(&world, ID_A, "x/y") == EINVAL);
+	CHECK(ask_body(&world, ID_A, "i/nostream") == EINVAL);
+	world_end(&world);
+	printf("B2f done\n");
+}
+
+/* A busy service and a cut answer keep the body asked; one too large is damaged. */
+static void
+test_body_troubles(void)
+{
+	struct world world;
+	char busy[MB_KEY_ROOM];
+	char cut[MB_KEY_ROOM];
+	char large[MB_KEY_ROOM];
+	char *data;
+
+	message_key("F-INBOX", "IN0001", busy, sizeof(busy));
+	message_key("F-INBOX", "IN0002", cut, sizeof(cut));
+	message_key("F-INBOX", "IN0003", large, sizeof(large));
+	data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+
+	server_plan("{\"rules\":[{\"when\":{\"path\":\".*/\\\\$value\",\"count\":null},\"do\":{\"status\":503}}]}");
+	CHECK(ask_body(&world, ID_A, busy) == 0);
+	sleep_ms(3000);
+	CHECK(body_state(&world, ID_A, busy, NULL) == MB_BODY_ASKED);
+	server_plan("{\"rules\":[]}");
+	send_sync(&world, ID_A);
+	CHECK(wait_body(&world, busy, MB_BODY_THERE, "", 30000));
+
+	server_plan("{\"rules\":[{\"when\":{\"path\":\".*/IN0002/\\\\$value\",\"count\":1},\"do\":{\"cut_body\":true}}]}");
+	CHECK(ask_body(&world, ID_A, cut) == 0);
+	CHECK(wait_body(&world, cut, MB_BODY_THERE, "", 75000));
+	CHECK(body_file_matches(&world, "IN0002", cut));
+
+	server_plan("{\"rules\":[]}");
+	server_big("IN0003", 300000000UL, "claim_size");
+	CHECK(ask_body(&world, ID_A, large) == 0);
+	CHECK(wait_body(&world, large, MB_BODY_FAILED, "damaged", 10000));
+	world_end(&world);
+	printf("B3f done\n");
+}
+
+/* The newest ask comes first; more asks than the queue holds drop the oldest. */
+static void
+test_body_order(void)
+{
+	struct world world;
+	char order[128][16];
+	char key[MB_KEY_ROOM];
+	char id[32];
+	char *data;
+	unsigned at;
+	unsigned there;
+	unsigned none;
+	size_t count;
+	int64_t end;
+
+	data = mailbox_data(100U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data,
+		"{\"rules\":[{\"when\":{\"path\":\".*/IN0000/\\\\$value\",\"count\":1},\"do\":{\"delay_ms\":1500}}]}");
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+
+	message_key("F-INBOX", "IN0000", key, sizeof(key));
+	CHECK(ask_body(&world, ID_A, key) == 0);
+	CHECK(wait_requests("/$value", 1, 5000));
+	for (at = 1U; at <= 3U; at++) {
+		(void)snprintf(id, sizeof(id), "IN%04u", at);
+		message_key("F-INBOX", id, key, sizeof(key));
+		CHECK(ask_body(&world, ID_A, key) == 0);
+	}
+	CHECK(wait_requests("/$value", 4, 10000));
+	count = value_order(order, 128U);
+	CHECK(count == 4U);
+	CHECK(strcmp(order[0], "IN0000") == 0);
+	CHECK(strcmp(order[1], "IN0003") == 0);
+	CHECK(strcmp(order[2], "IN0002") == 0);
+	CHECK(strcmp(order[3], "IN0001") == 0);
+
+	/* Seventy while one is slow: the 64 newest come. */
+	server_reset();
+	server_plan("{\"rules\":[{\"when\":{\"path\":\".*/IN0005/\\\\$value\",\"count\":1},\"do\":{\"delay_ms\":3000}}]}");
+	message_key("F-INBOX", "IN0005", key, sizeof(key));
+	CHECK(ask_body(&world, ID_A, key) == 0);
+	CHECK(wait_requests("/$value", 1, 5000));
+	for (at = 10U; at < 80U; at++) {
+		(void)snprintf(id, sizeof(id), "IN%04u", at);
+		message_key("F-INBOX", id, key, sizeof(key));
+		CHECK(ask_body(&world, ID_A, key) == 0);
+	}
+	message_key("F-INBOX", "IN0016", key, sizeof(key));
+	CHECK(wait_body(&world, key, MB_BODY_THERE, "", 30000));
+	end = mono_ms() + 5000;
+	while (server_requests("/$value") < 65 && mono_ms() < end)
+		sleep_ms(50);
+	CHECK(server_requests("/$value") == 65);
+	there = 0U;
+	none = 0U;
+	for (at = 10U; at < 80U; at++) {
+		(void)snprintf(id, sizeof(id), "IN%04u", at);
+		message_key("F-INBOX", id, key, sizeof(key));
+		if (body_state(&world, ID_A, key, NULL) == MB_BODY_THERE)
+			there++;
+		else if (body_state(&world, ID_A, key, NULL) == MB_BODY_NOT_ASKED)
+			none++;
+	}
+	CHECK(there == 64U);
+	CHECK(none == 6U);
+	world_end(&world);
+	printf("B4f done\n");
+}
+
+/*
+ * A search gives its results; a long text is refused; without a network it
+ * fails at once; one that does not come does not stop the bodies or SIGTERM.
+ */
+static void
+test_search(void)
+{
+	struct world world;
+	char key[MB_KEY_ROOM];
+	char word[33];
+	char text[202];
+	char *data;
+	int64_t serial;
+	size_t results;
+	int ms;
+
+	data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	server_put("F-INBOX", "zebra1");
+	server_put("F-INBOX", "zebra2");
+
+	CHECK(ask_search(&world, "SECRET_SUBJECT_91 zebra", &serial) == 0);
+	CHECK(wait_search(&world, serial, 1, word, &results, 5000));
+	CHECK(word[0] == '\0');
+	CHECK(results == 2U);
+	CHECK(ask_search(&world, "IN0003", &serial) == 0);
+	CHECK(wait_search(&world, serial, 1, word, &results, 5000));
+	CHECK(results == 1U);
+	CHECK(db_count(&world, ID_A, "k/found/") == 1U);
+
+	memset(text, 'a', 201U);
+	text[201] = '\0';
+	CHECK(ask_search(&world, text, &serial) == EINVAL);
+	world_end(&world);
+
+	/* Without a network. */
+	daemon_offline = 1;
+	data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	message_key("F-INBOX", "IN0001", key, sizeof(key));
+	CHECK(ask_body(&world, ID_A, key) == 0);
+	CHECK(ask_search(&world, "IN0001", &serial) == 0);
+	CHECK(wait_search(&world, serial, 1, word, &results, 3000));
+	CHECK(strcmp(word, "offline") == 0);
+	CHECK(body_state(&world, ID_A, key, NULL) == MB_BODY_ASKED);
+	CHECK(server_requests("/$value") == 0);
+	CHECK(search_requests() == 0);
+	world_end(&world);
+	daemon_offline = 0;
+
+	/* One whose answer does not come. */
+	data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data,
+		"{\"rules\":[{\"when\":{\"path\":\".*/me/messages$\",\"count\":null},\"do\":{\"delay_ms\":20000}}]}");
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	CHECK(ask_search(&world, "IN0001", &serial) == 0);
+	CHECK(wait_search_request(5000));
+	CHECK(ask_body(&world, ID_A, key) == 0);
+	CHECK(wait_body(&world, key, MB_BODY_THERE, "", 3000));
+	sleep_ms(200);
+	ms = world_stop_daemon(&world, SIGTERM);
+	printf("SIGTERM in a search: %d ms\n", ms);
+	CHECK(ms >= 0 && ms < 3000);
+	world_end(&world);
+	printf("B5f done\n");
+}
+
+/* A second search while the first waits: its results alone are left. */
+static void
+test_search_twice(void)
+{
+	struct world world;
+	char word[33];
+	char *data;
+	int64_t first;
+	int64_t second;
+	size_t results;
+
+	data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data,
+		"{\"rules\":[{\"when\":{\"path\":\".*/me/messages$\",\"count\":1},\"do\":{\"delay_ms\":1500}}]}");
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	CHECK(ask_search(&world, "IN000", &first) == 0);
+	CHECK(wait_search_request(5000));
+	CHECK(ask_search(&world, "IN0003", &second) == 0);
+	CHECK(second > first);
+	CHECK(wait_search(&world, second, 1, word, &results, 5000));
+	CHECK(results == 1U);
+	sleep_ms(2000);
+	CHECK(wait_search(&world, second, 1, word, &results, 100));
+	CHECK(db_count(&world, ID_A, "k/found/") == 1U);
+	world_end(&world);
+	printf("B6f done\n");
+}
+
+/* Killed at each step of a body, the next start finishes it without being asked. */
+static void
+test_killed_while_fetching(void)
+{
+	static const char *const points[3] = { "asked", "written", "renamed" };
+	struct world world;
+	char key[MB_KEY_ROOM];
+	char *data;
+	unsigned unfinished;
+	size_t at;
+	int status;
+
+	message_key("F-INBOX", "IN0002", key, sizeof(key));
+	for (at = 0U; at < 3U; at++) {
+		daemon_kill = points[at];
+		data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+		world_start(&world, binary_long, account_a, data, NULL);
+		free(data);
+		CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+		CHECK(ask_body(&world, ID_A, key) == 0);
+		CHECK(waitpid(world.daemon, &status, 0) == world.daemon);
+		CHECK(WIFSIGNALED(status));
+		world.daemon = 0;
+		daemon_kill = NULL;
+		world_daemon(&world);
+		CHECK(wait_body(&world, key, MB_BODY_THERE, "", 10000));
+		CHECK(body_file_matches(&world, "IN0002", key));
+		(void)bodies_bytes(&world, &unfinished);
+		CHECK(unfinished == 0U);
+		world_end(&world);
+	}
+	printf("B7f done\n");
+}
+
+/* On mains the newest mail without files is read ahead; an ask comes before the rest. */
+static void
+test_read_ahead(void)
+{
+	struct world world;
+	char order[32][16];
+	char key[MB_KEY_ROOM];
+	char id[32];
+	char *data;
+	unsigned at;
+	size_t count;
+	size_t found;
+	size_t index;
+	int64_t before;
+
+	inbox_files = 2U;
+	daemon_mains = 1;
+	data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data,
+		"{\"rules\":[{\"when\":{\"path\":\".*/\\\\$value\",\"count\":null},\"do\":{\"delay_ms\":300}}]}");
+	free(data);
+	CHECK(wait_requests("/$value", 2, 20000));
+	before = server_requests("/$value");
+	message_key("F-INBOX", "IN0000", key, sizeof(key));
+	CHECK(ask_body(&world, ID_A, key) == 0);
+	CHECK(wait_body(&world, key, MB_BODY_THERE, "", 3000));
+	CHECK(wait_requests("/$value", 9, 20000));
+	sleep_ms(1000);
+	CHECK(server_requests("/$value") == 9);
+	count = value_order(order, 32U);
+	found = count;
+	for (index = 0U; index < count; index++) {
+		if (strcmp(order[index], "IN0000") == 0)
+			found = index;
+	}
+	CHECK(found <= (size_t)before + 1U);
+	for (at = 2U; at < 10U; at++) {
+		(void)snprintf(id, sizeof(id), "IN%04u", at);
+		message_key("F-INBOX", id, key, sizeof(key));
+		CHECK(wait_body(&world, key, MB_BODY_THERE, "", 3000));
+	}
+	message_key("F-INBOX", "IN0001", key, sizeof(key));
+	CHECK(body_state(&world, ID_A, key, NULL) == MB_BODY_NOT_ASKED);
+	world_end(&world);
+	daemon_mains = 0;
+
+	/* On the battery nothing is read ahead. */
+	data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	sleep_ms(2000);
+	CHECK(server_requests("/$value") == 0);
+	world_end(&world);
+	inbox_files = 0U;
+	printf("B8f done\n");
+}
+
+/* The bodies stay under the cap; the ones opened longest ago go, record and file. */
+static void
+test_body_cap(void)
+{
+	struct world world;
+	char key[MB_KEY_ROOM];
+	char id[16];
+	char *data;
+	unsigned unfinished;
+	unsigned at;
+
+	data = mailbox_data(1U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	for (at = 1U; at <= 5U; at++) {
+		(void)snprintf(id, sizeof(id), "BIG%u", at);
+		server_big(id, 307200UL, "raw_size");
+		message_key("F-INBOX", id, key, sizeof(key));
+		CHECK(ask_body(&world, ID_A, key) == 0);
+		CHECK(wait_body(&world, key, MB_BODY_THERE, "", 10000));
+		sleep_ms(1100);
+	}
+	CHECK(bodies_bytes(&world, &unfinished) <= 1048576U);
+	message_key("F-INBOX", "BIG5", key, sizeof(key));
+	CHECK(body_state(&world, ID_A, key, NULL) == MB_BODY_THERE);
+	message_key("F-INBOX", "BIG1", key, sizeof(key));
+	CHECK(body_state(&world, ID_A, key, NULL) == MB_BODY_NOT_ASKED);
+	CHECK(db_count(&world, ID_A, "k/body/") == 3U);
+	world_end(&world);
+	printf("B9f done\n");
+}
+
+/* Removing the account and SIGTERM while a body crawls end soon. */
+static void
+test_stop_while_fetching(void)
+{
+	struct world world;
+	struct ol_status_account account;
+	char key[MB_KEY_ROOM];
+	char *data;
+	int64_t end;
+	int closed;
+	int ms;
+
+	message_key("F-INBOX", "IN0001", key, sizeof(key));
+	data = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	world_start(&world, binary_long, account_a_b, data,
+		"{\"rules\":[{\"when\":{\"path\":\".*/\\\\$value\",\"count\":null},\"do\":{\"delay_ms\":20000}}]}");
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	CHECK(wait_phase(&world, ID_B, "idle", NULL, 20000));
+	CHECK(ask_body(&world, ID_B, key) == 0);
+	CHECK(wait_requests("/$value", 1, 5000));
+	closed = log_lines("mail-test: closed");
+	acct_write(&world, account_a);
+	(void)kill(world.acct, SIGHUP);
+	end = mono_ms() + 3000;
+	memset(&account, 0, sizeof(account));
+	while (status_of(&world, ID_B, &account) != 0 && strcmp(account.phase, "missing") != 0 && mono_ms() < end)
+		sleep_ms(50);
+	/* The daemon keeps a gone account a while, as missing; it is ended already. */
+	CHECK(status_of(&world, ID_B, &account) == 0 || strcmp(account.phase, "missing") == 0);
+	CHECK(log_lines("mail-test: closed") == closed + 1);
+
+	CHECK(ask_body(&world, ID_A, key) == 0);
+	CHECK(wait_requests("/$value", 2, 5000));
+	ms = world_stop_daemon(&world, SIGTERM);
+	printf("SIGTERM in a body: %d ms\n", ms);
+	CHECK(ms >= 0 && ms < 3000);
+	world_end(&world);
+	printf("B10f done\n");
+}
+
+/* Sends an op of the window's and gives the error of its answer; -1: none came. */
+static int
+ask(
+	struct world *world,
+	unsigned op,
+	const char *json,
+	int64_t *serial)
+{
+	struct mj_value *root;
+	char *answer;
+	size_t kind;
+	uint32_t request;
+	uint32_t got;
+	int64_t error;
+	int64_t end;
+	int taken;
+
+	if (ol_watch_send(world->watch, 0U, op, json, &request) != 0)
+		return -1;
+	end = mono_ms() + 3000;
+	while (mono_ms() < end) {
+		answer = NULL;
+		taken = ol_watch_answer(world->watch, &kind, &got, &answer);
+		if (taken == 0) {
+			sleep_ms(10);
+			continue;
+		}
+		if (got != request) {
+			free(answer);
+			continue;
+		}
+		root = NULL;
+		error = -1;
+		if (ol_json_parse(answer, strlen(answer), &root) == 0) {
+			(void)ol_json_integer(root, "error", &error);
+			if (serial != NULL)
+				(void)ol_json_integer(root, "serial", serial);
+			mj_free(root);
+		}
+		free(answer);
+		return (int)error;
+	}
+	return -1;
+}
+
+static int
+ask_body(
+	struct world *world,
+	const char *id,
+	const char *key)
+{
+	char json[1024];
+
+	(void)snprintf(json, sizeof(json), "{\"account\":\"%s\",\"key\":\"%s\"}", id, key);
+	return ask(world, MB_ASK_BODY, json, NULL);
+}
+
+/* The same, once the account has begun and the daemon runs. */
+static int
+ask_body_begun(
+	struct world *world,
+	const char *id,
+	const char *key)
+{
+	int64_t end;
+	int error;
+
+	end = mono_ms() + 10000;
+	for (;;) {
+		error = ask_body(world, id, key);
+		if (error == 0 || mono_ms() >= end)
+			return error;
+		sleep_ms(50);
+	}
+}
+
+static int
+ask_search(
+	struct world *world,
+	const char *text,
+	int64_t *serial)
+{
+	char json[1024];
+
+	(void)snprintf(json, sizeof(json), "{\"account\":\"" ID_A "\",\"text\":\"%s\"}", text);
+	*serial = 0;
+	return ask(world, MB_ASK_SEARCH, json, serial);
+}
+
+static void
+message_key(
+	const char *folder_id,
+	const char *id,
+	char *key,
+	size_t room)
+{
+	char stream[MB_STREAM_ROOM];
+
+	CHECK(mb_stream(folder_id, stream) == 0);
+	CHECK(room >= MB_KEY_ROOM);
+	CHECK(mb_key(stream, id, key) == 0);
+}
+
+/* How far the body of a key is, and its word when word is not NULL. */
+static unsigned
+body_state(
+	const struct world *world,
+	const char *id,
+	const char *key,
+	char *word)
+{
+	char path[600];
+	char reason[33];
+	struct ol_db *db;
+	unsigned state;
+	int64_t opened;
+
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/mail/%s/data.db", world->home, id);
+	db = NULL;
+	if (word != NULL)
+		word[0] = '\0';
+	if (ol_db_open(path, 0U, &db, NULL) != 0)
+		return MB_BODY_NOT_ASKED;
+	state = MB_BODY_NOT_ASKED;
+	reason[0] = '\0';
+	(void)mb_body_state_read(db, key, &state, reason, &opened);
+	ol_db_close(db);
+	if (word != NULL)
+		(void)snprintf(word, 33U, "%s", reason);
+	return state;
+}
+
+static int
+wait_body(
+	const struct world *world,
+	const char *key,
+	unsigned state,
+	const char *word,
+	int timeout_ms)
+{
+	char reason[33];
+	unsigned have;
+	int64_t end;
+
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		have = body_state(world, ID_A, key, reason);
+		if (have == state && strcmp(reason, word) == 0)
+			return 1;
+		if (mono_ms() >= end) {
+			printf("body state %u %s, wanted %u %s\n", have, reason, state, word);
+			return 0;
+		}
+		sleep_ms(50);
+	}
+}
+
+/* 1: the body's file holds exactly expected. */
+static int
+body_matches(
+	const struct world *world,
+	const char *key,
+	const char *expected,
+	size_t length)
+{
+	char directory[600];
+	char path[800];
+	char bytes[4096];
+	FILE *file;
+	size_t got;
+
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/mail/" ID_A, world->home);
+	if (mb_body_path(directory, key, MB_BODY_WHOLE, path, sizeof(path)) != 0)
+		return 0;
+	file = fopen(path, "rb");
+	if (file == NULL)
+		return 0;
+	got = fread(bytes, 1U, sizeof(bytes), file);
+	fclose(file);
+	return got == length && memcmp(bytes, expected, length) == 0;
+}
+
+/* The text the fake gives for a message of mailbox_data. */
+static int
+body_file_matches(
+	const struct world *world,
+	const char *message,
+	const char *key)
+{
+	char expected[512];
+	int length;
+
+	length = snprintf(expected, sizeof(expected),
+		"From: secret93@example.com\r\nSubject: SECRET_SUBJECT_91 %s\r\n\r\nwords of %s\r\n", message, message);
+	return body_matches(world, key, expected, (size_t)length);
+}
+
+/* What the files under body/ take, and how many .new ones are left. */
+static uint64_t
+bodies_bytes(
+	const struct world *world,
+	unsigned *unfinished)
+{
+	char command[800];
+	char line[1024];
+	struct stat information;
+	uint64_t total;
+	FILE *list;
+	size_t length;
+
+	*unfinished = 0U;
+	total = 0U;
+	(void)snprintf(command, sizeof(command), "find '%s/.local/share/keiland/mail/" ID_A "/body' -type f", world->home);
+	list = popen(command, "r");
+	if (list == NULL)
+		return 0U;
+	while (fgets(line, sizeof(line), list) != NULL) {
+		line[strcspn(line, "\n")] = '\0';
+		length = strlen(line);
+		if (length > 4U && strcmp(line + length - 4U, ".new") == 0)
+			(*unfinished)++;
+		if (stat(line, &information) == 0)
+			total += (uint64_t)information.st_size;
+	}
+	(void)pclose(list);
+	return total;
+}
+
+/* The ids of the bodies the service was asked for, in order. */
+static size_t
+value_order(
+	char ids[][16],
+	size_t room)
+{
+	struct mj_value *root;
+	struct mj_value *list;
+	struct mj_value *entry;
+	const char *path;
+	const char *start;
+	const char *end;
+	char *body;
+	size_t count;
+
+	body = NULL;
+	root = NULL;
+	if (ctrl_http("GET", "/stats", NULL, &body) != 0 || body == NULL)
+		return 0U;
+	if (ol_json_parse(body, strlen(body), &root) != 0) {
+		free(body);
+		return 0U;
+	}
+	free(body);
+	count = 0U;
+	list = ol_json_array(root, "timestamps_ms");
+	for (entry = list == NULL ? NULL : list->child; entry != NULL && count < room; entry = entry->next) {
+		path = ol_json_text(entry, "path");
+		if (path == NULL || strstr(path, "/$value") == NULL)
+			continue;
+		start = strstr(path, "/messages/");
+		if (start == NULL)
+			continue;
+		start += strlen("/messages/");
+		end = strchr(start, '/');
+		if (end == NULL || end - start >= 16)
+			continue;
+		memcpy(ids[count], start, (size_t)(end - start));
+		ids[count][end - start] = '\0';
+		count++;
+	}
+	mj_free(root);
+	return count;
+}
+
+/* A message of the inbox whose body is size bytes (raw_size) or claims to be (claim_size). */
+static void
+server_big(
+	const char *id,
+	unsigned long size,
+	const char *field)
+{
+	char json[512];
+
+	(void)snprintf(json, sizeof(json), "{\"op\":\"msg_put\",\"id\":\"%s\",\"folder\":\"F-INBOX\","
+		"\"subject\":\"SECRET_SUBJECT_91 %s\",\"date\":%lld,\"mid\":\"<%s@example.com>\",\"%s\":%lu}",
+		id, id, (long long)time(NULL), id, field, size);
+	server_change(json);
+}
+
+static int
+wait_requests(
+	const char *part,
+	int64_t count,
+	int timeout_ms)
+{
+	int64_t end;
+	int64_t have;
+
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		have = server_requests(part);
+		if (have >= count)
+			return 1;
+		if (mono_ms() >= end) {
+			printf("%lld requests of %s, wanted %lld\n", (long long)have, part, (long long)count);
+			return 0;
+		}
+		sleep_ms(20);
+	}
+}
+
+/* The searches the service was asked for: the requests of its messages' list itself. */
+static int64_t
+search_requests(void)
+{
+	struct mj_value *root;
+	struct mj_value *counts;
+	struct mj_value *entry;
+	char *body;
+	int64_t total;
+
+	body = NULL;
+	root = NULL;
+	total = 0;
+	if (ctrl_http("GET", "/stats", NULL, &body) != 0 || body == NULL)
+		return -1;
+	if (ol_json_parse(body, strlen(body), &root) != 0) {
+		free(body);
+		return -1;
+	}
+	free(body);
+	counts = ol_json_object(root, "counts");
+	if (counts != NULL) {
+		for (entry = counts->child; entry != NULL; entry = entry->next) {
+			if (entry->key != NULL && strcmp(entry->key, "GET /v1.0/me/messages") == 0 && entry->text != NULL)
+				total += strtoll(entry->text, NULL, 10);
+		}
+	}
+	mj_free(root);
+	return total;
+}
+
+static int
+wait_search_request(
+	int timeout_ms)
+{
+	int64_t end;
+
+	end = mono_ms() + timeout_ms;
+	while (search_requests() < 1) {
+		if (mono_ms() >= end) {
+			printf("no search reached the service\n");
+			return 0;
+		}
+		sleep_ms(20);
+	}
+	return 1;
+}
+
+/* Waits for the search of serial to be done (or not), and gives its word and results. */
+static int
+wait_search(
+	const struct world *world,
+	int64_t serial,
+	int done,
+	char *word,
+	size_t *results,
+	int timeout_ms)
+{
+	char path[600];
+	char prefix[64];
+	struct mb_found found;
+	struct ol_db *db;
+	int64_t end;
+	int matched;
+
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/mail/" ID_A "/data.db", world->home);
+	(void)snprintf(prefix, sizeof(prefix), "k/found/%lld/", (long long)serial);
+	word[0] = '\0';
+	*results = 0U;
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		db = NULL;
+		matched = 0;
+		if (ol_db_open(path, 0U, &db, NULL) == 0) {
+			memset(&found, 0, sizeof(found));
+			if (mb_found_read(db, &found) == 0 && found.text != NULL && found.serial == serial &&
+			    found.done == done) {
+				matched = 1;
+				*results = ol_db_count(db, prefix);
+				if (found.word != NULL)
+					(void)snprintf(word, 33U, "%s", found.word);
+			}
+			mb_found_clear(&found);
+			ol_db_close(db);
+		}
+		if (matched)
+			return 1;
+		if (mono_ms() >= end) {
+			printf("search not done\n");
+			return 0;
+		}
+		sleep_ms(50);
+	}
 }
 
 /* The lines of the daemons' log that hold part. */
@@ -912,6 +1817,12 @@ world_daemon(
 		(void)snprintf(host, sizeof(host), "127.0.0.1:%u", service_port);
 		(void)setenv("MAIL_TEST_HOST", host, 1);
 		(void)setenv("MAIL_TEST_CA", ca_file, 1);
+		if (daemon_kill != NULL)
+			(void)setenv("MAIL_TEST_KILL", daemon_kill, 1);
+		if (daemon_mains != 0)
+			(void)setenv("MAIL_TEST_MAINS", "1", 1);
+		if (daemon_offline != 0)
+			(void)setenv("MAIL_TEST_OFFLINE", "1", 1);
 		(void)unsetenv("WAYLAND_DISPLAY");
 		(void)unsetenv("WAYLAND_SOCKET");
 		fd = open(daemon_log, O_WRONLY | O_CREAT | O_APPEND, 0600);
@@ -1120,15 +2031,16 @@ add_message(
 	int *first,
 	const char *folder,
 	const char *id,
-	int age)
+	int age,
+	int file)
 {
 	long long date;
 
 	date = (long long)time(NULL) - age;
 	text_add(text, "%s{\"id\":\"%s\",\"folder\":\"%s\",\"subject\":\"SECRET_SUBJECT_91 %s\","
 		"\"from\":[\"Writer\",\"secret93@example.com\"],\"to\":[[\"Me\",\"secret93@example.com\"]],"
-		"\"date\":%lld,\"read\":false,\"mid\":\"<%s@example.com>\",\"preview\":\"words of %s\"}",
-		*first != 0 ? "" : ",", id, folder, id, date, id, id);
+		"\"date\":%lld,\"read\":false,\"mid\":\"<%s@example.com>\",\"preview\":\"words of %s\"%s}",
+		*first != 0 ? "" : ",", id, folder, id, date, id, id, file != 0 ? ",\"file\":true" : "");
 	*first = 0;
 }
 
@@ -1161,19 +2073,19 @@ mailbox_data(
 	first = 1;
 	for (at = 0U; at < inbox; at++) {
 		(void)snprintf(id, sizeof(id), "IN%04u", at);
-		add_message(&text, &first, "F-INBOX", id, (int)at + 60);
+		add_message(&text, &first, "F-INBOX", id, (int)at + 60, at < inbox_files);
 	}
 	for (at = 0U; at < sent; at++) {
 		(void)snprintf(id, sizeof(id), "OUT%04u", at);
-		add_message(&text, &first, "F-SENT", id, (int)at + 60);
+		add_message(&text, &first, "F-SENT", id, (int)at + 60, 0);
 	}
 	for (at = 0U; at < projects; at++) {
 		(void)snprintf(id, sizeof(id), "PR%04u", at);
-		add_message(&text, &first, "F-PROJ", id, (int)at + 60);
+		add_message(&text, &first, "F-PROJ", id, (int)at + 60, 0);
 	}
 	for (at = 0U; at < drafts; at++) {
 		(void)snprintf(id, sizeof(id), "DR%04u", at);
-		add_message(&text, &first, "F-DRAFT", id, (int)at + 60);
+		add_message(&text, &first, "F-DRAFT", id, (int)at + 60, 0);
 	}
 	text_add(&text, "]}");
 	return text.bytes;
@@ -1330,11 +2242,11 @@ changes_data(void)
 	first = 1;
 	for (at = 0U; at < 3U; at++) {
 		(void)snprintf(id, sizeof(id), "IN%04u", at);
-		add_message(&text, &first, "F-INBOX", id, (int)at + 60);
+		add_message(&text, &first, "F-INBOX", id, (int)at + 60, 0);
 	}
 	for (at = 0U; at < 2U; at++) {
 		(void)snprintf(id, sizeof(id), "TR%04u", at);
-		add_message(&text, &first, "F-TRASH", id, (int)at + 60);
+		add_message(&text, &first, "F-TRASH", id, (int)at + 60, 0);
 	}
 	text_add(&text, "]}");
 	return text.bytes;
@@ -1467,4 +2379,199 @@ server_message(
 	}
 	mj_free(root);
 	return found;
+}
+
+/*
+ * The window's feed beside the resident itself: the mailbox appears, a new
+ * message comes after "Get Mail", a folder shown is fetched, a message's body
+ * arrives, and with the resident gone what was fetched is still shown.
+ */
+static void
+test_window_feed(void)
+{
+	struct world world;
+	struct window window;
+	struct ml_feed *feed;
+	char directory[512];
+	char inbox[17];
+	char projects[17];
+	char key[MB_KEY_ROOM];
+	char *data;
+	size_t index;
+	int differs;
+
+	inbox_files = 1U;
+	data = mailbox_data(120U, 0U, 5U, 0U, 100U);
+	world_start(&world, binary_long, account_a, data, NULL);
+	free(data);
+	inbox_files = 0U;
+	memset(&window, 0, sizeof(window));
+
+	/* The window starts and the inbox is there. */
+	CHECK(ol_kind_directory("mail", directory, sizeof(directory)) == 0);
+	CHECK(ml_feed_open(directory, window_ready, NULL, &feed) == 0);
+	CHECK(window_messages(feed, &window, NULL, 120U, 20000));
+	ml_feed_front(feed, 1);
+	if (window.shown == NULL) {
+		ml_feed_close(feed);
+		world_end(&world);
+		return;
+	}
+	(void)snprintf(inbox, sizeof(inbox), "%s", window.shown->stream);
+
+	/* A message the service gets appears after "Get Mail". */
+	server_put("F-INBOX", "NEW0001");
+	ml_feed_sync(feed);
+	CHECK(window_messages(feed, &window, inbox, 121U, 10000));
+
+	/* The body of the newest message, which has a file, arrives. */
+	message_key("F-INBOX", "IN0000", key, sizeof(key));
+	ml_feed_body(feed, ID_A, key);
+	CHECK(window_body(feed, &window, key, 10000));
+	ml_feed_body(feed, "", "");
+
+	/* A folder shown for the first time is fetched. */
+	projects[0] = '\0';
+	for (index = 0U; index < window.shown->place_count; index++) {
+		differs = strcmp(window.shown->places[index].name, "SECRET_FOLDER_92");
+		if (differs == 0)
+			(void)snprintf(projects, sizeof(projects), "%s", window.shown->places[index].stream);
+	}
+	CHECK(projects[0] != '\0');
+	ml_feed_show(feed, ID_A, projects);
+	CHECK(window_messages(feed, &window, projects, 5U, 10000));
+	CHECK(window_away(feed, &window, 0, 1000));
+
+	/* The resident goes: the window is told. */
+	CHECK(world_stop_daemon(&world, SIGTERM) >= 0);
+	CHECK(window_away(feed, &window, 1, 5000));
+	ml_feed_close(feed);
+
+	/* A window that starts without it shows what was fetched. */
+	ml_shown_free(window.shown);
+	memset(&window, 0, sizeof(window));
+	CHECK(ml_feed_open(directory, window_ready, NULL, &feed) == 0);
+	CHECK(window_messages(feed, &window, inbox, 121U, 5000));
+	CHECK(window_away(feed, &window, 1, 5000));
+	ml_feed_close(feed);
+	ml_shown_free(window.shown);
+
+	world_end(&world);
+	printf("E8 done\n");
+}
+
+/* The feed's wake-up: the test looks by itself. */
+static int
+window_ready(
+	void *context)
+{
+	(void)context;
+	return 0;
+}
+
+/* Takes all the news there is and keeps the latest of each. */
+static void
+window_take(
+	struct ml_feed *feed,
+	struct window *window)
+{
+	struct ml_feed_news news;
+	int differs;
+
+	while (ml_feed_take(feed, &news) == 1) {
+		switch (news.kind) {
+		case ML_FEED_SHOWN:
+			differs = strcmp(news.shown->id, ID_A);
+			if (differs != 0) {
+				ml_shown_free(news.shown);
+				break;
+			}
+			ml_shown_free(window->shown);
+			window->shown = news.shown;
+			break;
+		case ML_FEED_LIST:
+			free(news.ids);
+			break;
+		case ML_FEED_BODY:
+			window->body_state = news.body.state;
+			(void)snprintf(window->body_key, sizeof(window->body_key), "%s", news.key);
+			mr_body_clear(&news.body);
+			break;
+		case ML_FEED_STATUS:
+			window->away = news.status.running == 0;
+			break;
+		default:
+			break;
+		}
+	}
+}
+
+/* Waits until the folder shown (stream; NULL: any) has count messages; 1: it has. */
+static int
+window_messages(
+	struct ml_feed *feed,
+	struct window *window,
+	const char *stream,
+	size_t count,
+	int timeout_ms)
+{
+	int64_t end;
+	int differs;
+
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		window_take(feed, window);
+		differs = 1;
+		if (window->shown != NULL && window->shown->message_count == count)
+			differs = stream == NULL ? 0 : strcmp(window->shown->stream, stream);
+		if (differs == 0)
+			return 1;
+		if (mono_ms() >= end)
+			return 0;
+		sleep_ms(20);
+	}
+}
+
+/* Waits until the body of key is told to be there; 1: it is. */
+static int
+window_body(
+	struct ml_feed *feed,
+	struct window *window,
+	const char *key,
+	int timeout_ms)
+{
+	int64_t end;
+	int differs;
+
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		window_take(feed, window);
+		differs = strcmp(window->body_key, key);
+		if (differs == 0 && window->body_state == MB_BODY_THERE)
+			return 1;
+		if (mono_ms() >= end)
+			return 0;
+		sleep_ms(20);
+	}
+}
+
+/* Waits until the window is told that the resident is away (1) or not (0). */
+static int
+window_away(
+	struct ml_feed *feed,
+	struct window *window,
+	int away,
+	int timeout_ms)
+{
+	int64_t end;
+
+	end = mono_ms() + timeout_ms;
+	for (;;) {
+		window_take(feed, window);
+		if (window->away == away)
+			return 1;
+		if (mono_ms() >= end)
+			return 0;
+		sleep_ms(20);
+	}
 }
