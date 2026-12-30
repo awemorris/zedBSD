@@ -2444,6 +2444,15 @@ struct css_style {
 	unsigned char scroll_snap_stop;
 
 	/*
+	 * overscroll-behavior-x and -y (CSS_OVERSCROLL_*), scrollbar-width (CSS_SCROLLBAR_*) and scrollbar-gutter
+	 * (CSS_GUTTER_*), none of them inherited.
+	 */
+	unsigned char overscroll_x;
+	unsigned char overscroll_y;
+	unsigned char scrollbar_width;
+	unsigned char scrollbar_gutter;
+
+	/*
 	 * column-rule: the width (pixels with the zoom applied; it stays 3 when the style is none), the style
 	 * (CSS_BORDER_*) and the colour.
 	 */
@@ -3872,6 +3881,13 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
 #define CSS_SNAP_ALIGN_CENTER 3
 #define CSS_SNAP_STOP_NORMAL 0
 #define CSS_SNAP_STOP_ALWAYS 1
+
+/* overscroll-behavior-x and -y (css_style.overscroll_x, overscroll_y): 0 is auto, which chains; chain does too. */
+enum { CSS_OVERSCROLL_AUTO, CSS_OVERSCROLL_CONTAIN, CSS_OVERSCROLL_NONE, CSS_OVERSCROLL_CHAIN };
+/* scrollbar-width (css_style.scrollbar_width). */
+enum { CSS_SCROLLBAR_AUTO, CSS_SCROLLBAR_THIN, CSS_SCROLLBAR_NONE };
+/* scrollbar-gutter (css_style.scrollbar_gutter). */
+enum { CSS_GUTTER_AUTO, CSS_GUTTER_STABLE, CSS_GUTTER_BOTH_EDGES };
 
 /* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */
 #define CSS_TOUCH_ACTION_NONE 0x001U

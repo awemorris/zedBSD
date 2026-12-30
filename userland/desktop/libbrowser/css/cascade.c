@@ -25332,6 +25332,12 @@ cascade_margin_property(
 	if (property == CSS_PROP_OVERFLOW_BLOCK)
 		return vertical ? CSS_PROP_OVERFLOW_X : CSS_PROP_OVERFLOW_Y;
 
+	/* overscroll-behavior-inline and -block name them the same way. */
+	if (property == CSS_PROP_OVERSCROLL_INLINE)
+		return vertical ? CSS_PROP_OVERSCROLL_Y : CSS_PROP_OVERSCROLL_X;
+	if (property == CSS_PROP_OVERSCROLL_BLOCK)
+		return vertical ? CSS_PROP_OVERSCROLL_X : CSS_PROP_OVERSCROLL_Y;
+
 	/* The sizes: the inline size is the width when the lines are horizontal. */
 	if (property == CSS_PROP_INLINE_SIZE)
 		return vertical ? CSS_PROP_HEIGHT : CSS_PROP_WIDTH;
@@ -26562,6 +26568,18 @@ cascade_apply(
 		break;
 	case CSS_PROP_SCROLL_SNAP_STOP:
 		style->scroll_snap_stop = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
+	case CSS_PROP_OVERSCROLL_X:
+		style->overscroll_x = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
+	case CSS_PROP_OVERSCROLL_Y:
+		style->overscroll_y = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
+	case CSS_PROP_SCROLLBAR_WIDTH:
+		style->scrollbar_width = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
+	case CSS_PROP_SCROLLBAR_GUTTER:
+		style->scrollbar_gutter = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
@@ -27842,6 +27860,18 @@ cascade_inherit(
 		break;
 	case CSS_PROP_SCROLL_SNAP_STOP:
 		style->scroll_snap_stop = parent->scroll_snap_stop;
+		break;
+	case CSS_PROP_OVERSCROLL_X:
+		style->overscroll_x = parent->overscroll_x;
+		break;
+	case CSS_PROP_OVERSCROLL_Y:
+		style->overscroll_y = parent->overscroll_y;
+		break;
+	case CSS_PROP_SCROLLBAR_WIDTH:
+		style->scrollbar_width = parent->scrollbar_width;
+		break;
+	case CSS_PROP_SCROLLBAR_GUTTER:
+		style->scrollbar_gutter = parent->scrollbar_gutter;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = parent->touch_action;

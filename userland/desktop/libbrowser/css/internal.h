@@ -659,6 +659,13 @@ enum css_property {
 	CSS_PROP_SCROLL_SNAP_TYPE,
 	CSS_PROP_SCROLL_SNAP_ALIGN,
 	CSS_PROP_SCROLL_SNAP_STOP,
+	/* overscroll-behavior's axes (the flow-relative ones become physical in the cascade), and scrollbar-width and -gutter. */
+	CSS_PROP_OVERSCROLL_X,
+	CSS_PROP_OVERSCROLL_Y,
+	CSS_PROP_OVERSCROLL_INLINE,
+	CSS_PROP_OVERSCROLL_BLOCK,
+	CSS_PROP_SCROLLBAR_WIDTH,
+	CSS_PROP_SCROLLBAR_GUTTER,
 	/* overlay: UA-controlled top-layer participation (none or auto). */
 	CSS_PROP_OVERLAY,
 	/* perspective-origin: horizontal and vertical 2D origin. */

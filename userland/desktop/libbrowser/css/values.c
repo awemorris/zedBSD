@@ -124,6 +124,7 @@ enum values_shorthand {
 	SHORT_CONTAINER,
 	SHORT_BORDER_SPACING,
 	SHORT_OVERFLOW,
+	SHORT_OVERSCROLL,
 	SHORT_TRANSFORM,
 	SHORT_TRANSFORM_ORIGIN,
 	SHORT_ASPECT_RATIO,
@@ -355,6 +356,13 @@ static const struct values_name values_names[] = {
 	{ "overflow-y", CSS_PROP_OVERFLOW_Y },
 	{ "overflow-inline", CSS_PROP_OVERFLOW_INLINE },
 	{ "overflow-block", CSS_PROP_OVERFLOW_BLOCK },
+	{ "overscroll-behavior", SHORT_OVERSCROLL },
+	{ "overscroll-behavior-x", CSS_PROP_OVERSCROLL_X },
+	{ "overscroll-behavior-y", CSS_PROP_OVERSCROLL_Y },
+	{ "overscroll-behavior-inline", CSS_PROP_OVERSCROLL_INLINE },
+	{ "overscroll-behavior-block", CSS_PROP_OVERSCROLL_BLOCK },
+	{ "scrollbar-width", CSS_PROP_SCROLLBAR_WIDTH },
+	{ "scrollbar-gutter", CSS_PROP_SCROLLBAR_GUTTER },
 	{ "box-sizing", CSS_PROP_BOX_SIZING },
 	{ "content-visibility", CSS_PROP_CONTENT_VISIBILITY },
 	{ "-webkit-box-sizing", CSS_PROP_BOX_SIZING },
@@ -944,6 +952,23 @@ static const struct values_keyword values_snap_align[] = {
 static const struct values_keyword values_snap_stop[] = {
 	{ "normal", CSS_SNAP_STOP_NORMAL },
 	{ "always", CSS_SNAP_STOP_ALWAYS },
+	{ NULL, 0 }
+};
+
+/* The keywords of overscroll-behavior-x and -y. */
+static const struct values_keyword values_overscroll[] = {
+	{ "auto", CSS_OVERSCROLL_AUTO },
+	{ "contain", CSS_OVERSCROLL_CONTAIN },
+	{ "none", CSS_OVERSCROLL_NONE },
+	{ "chain", CSS_OVERSCROLL_CHAIN },
+	{ NULL, 0 }
+};
+
+/* The keywords of scrollbar-width. */
+static const struct values_keyword values_scrollbar_width[] = {
+	{ "auto", CSS_SCROLLBAR_AUTO },
+	{ "thin", CSS_SCROLLBAR_THIN },
+	{ "none", CSS_SCROLLBAR_NONE },
 	{ NULL, 0 }
 };
 
@@ -2028,6 +2053,7 @@ static uint32_t values_name_step(uint32_t hash, uint32_t c);
 static void values_name_index(void *argument);
 static int values_keyword(const struct values_keyword *table, const struct css_token *token, int *value);
 static int values_scroll_snap(int property, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_scrollbar_gutter(const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_display_words(const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_unit(const struct css_token *token, int *unit);
 static int values_length(const struct css_token *token, int allow_keywords, struct css_value *value);
@@ -2902,6 +2928,9 @@ css_parse_property(
 	case SHORT_OVERFLOW:
 		/* One keyword for both axes, or the horizontal then the vertical one. */
 		return values_pair(parse, CSS_PROP_OVERFLOW_X, CSS_PROP_OVERFLOW_Y, tokens, count, out, out_count);
+	case SHORT_OVERSCROLL:
+		/* The same: one keyword for both axes, or x then y. */
+		return values_pair(parse, CSS_PROP_OVERSCROLL_X, CSS_PROP_OVERSCROLL_Y, tokens, count, out, out_count);
 	case SHORT_TRANSFORM:
 		return values_transform(parse, tokens, count, out, out_count);
 	case SHORT_TRANSFORM_ORIGIN:
@@ -9657,6 +9686,63 @@ css_snap_seen(void)
 	return seen;
 }
 
+/*
+ * Reads scrollbar-gutter: auto alone, or stable with both-edges before or
+ * after it (CSS_GUTTER_*).  Returns 0, or EINVAL.
+ */
+static int
+values_scrollbar_gutter(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	size_t at;
+	unsigned automatic;
+	unsigned stable;
+	unsigned both;
+	int same;
+
+	/* Counts each of the words the value may hold. */
+	automatic = 0;
+	stable = 0;
+	both = 0;
+	for (at = 0; at < count; at++) {
+		if (tokens[at].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (tokens[at].type != CSS_TOKEN_IDENT)
+			return EINVAL;
+		same = css_ident_equal(&tokens[at], "auto");
+		if (same) {
+			automatic++;
+			continue;
+		}
+		same = css_ident_equal(&tokens[at], "stable");
+		if (same) {
+			stable++;
+			continue;
+		}
+		same = css_ident_equal(&tokens[at], "both-edges");
+		if (!same)
+			return EINVAL;
+		both++;
+	}
+
+	/* auto alone, or stable once with both-edges at most once. */
+	value->kind = CSS_VALUE_KEYWORD;
+	if (automatic == 1U && stable == 0U && both == 0U) {
+		value->keyword = CSS_GUTTER_AUTO;
+		return 0;
+	}
+	if (automatic != 0U || stable != 1U || both > 1U)
+		return EINVAL;
+	value->keyword = CSS_GUTTER_STABLE;
+	if (both == 1U)
+		value->keyword = CSS_GUTTER_BOTH_EDGES;
+
+	/* Succeeded: the gutter's keyword. */
+	return 0;
+}
+
 /* Looks a keyword up in a table; returns 1 and its value when it is there. */
 static int
 values_keyword(
@@ -10627,6 +10713,16 @@ values_single(
 		/* A keyword that stands alone takes no company. */
 		if (words_seen == 0U || (alone != 0U && words_seen != 1U))
 			return EINVAL;
+		return 0;
+	}
+
+	/* scrollbar-gutter: auto, or stable and optionally both-edges. */
+	if (property == CSS_PROP_SCROLLBAR_GUTTER) {
+		error = values_scrollbar_gutter(tokens, count, value);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the keyword is kept. */
 		return 0;
 	}
 
@@ -11684,6 +11780,15 @@ values_single(
 	case CSS_PROP_OVERFLOW_INLINE:
 	case CSS_PROP_OVERFLOW_BLOCK:
 		table = values_overflow;
+		break;
+	case CSS_PROP_OVERSCROLL_X:
+	case CSS_PROP_OVERSCROLL_Y:
+	case CSS_PROP_OVERSCROLL_INLINE:
+	case CSS_PROP_OVERSCROLL_BLOCK:
+		table = values_overscroll;
+		break;
+	case CSS_PROP_SCROLLBAR_WIDTH:
+		table = values_scrollbar_width;
 		break;
 	case CSS_PROP_VISIBILITY:
 		table = values_visibility;
@@ -13882,6 +13987,10 @@ values_wide_keyword(
 	case SHORT_OVERFLOW:
 		values_add(out, made, CSS_PROP_OVERFLOW_X, value);
 		values_add(out, made, CSS_PROP_OVERFLOW_Y, value);
+		return;
+	case SHORT_OVERSCROLL:
+		values_add(out, made, CSS_PROP_OVERSCROLL_X, value);
+		values_add(out, made, CSS_PROP_OVERSCROLL_Y, value);
 		return;
 	case SHORT_MARGIN_INLINE:
 		values_add(out, made, CSS_PROP_MARGIN_INLINE_START, value);

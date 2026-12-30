@@ -353,6 +353,14 @@ enum computed_property {
 	COMPUTED_SCROLL_SNAP_ALIGN,
 	COMPUTED_SCROLL_SNAP_STOP,
 
+	/* overscroll-behavior's physical and flow-relative axes, and scrollbar-width and -gutter. */
+	COMPUTED_OVERSCROLL_X,
+	COMPUTED_OVERSCROLL_Y,
+	COMPUTED_OVERSCROLL_INLINE,
+	COMPUTED_OVERSCROLL_BLOCK,
+	COMPUTED_SCROLLBAR_WIDTH,
+	COMPUTED_SCROLLBAR_GUTTER,
+
 	/* The flow-relative properties, eight families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color, scroll-margin and scroll-padding. */
 	COMPUTED_LOGICAL_FIRST,
 	COMPUTED_LOGICAL_LAST = COMPUTED_LOGICAL_FIRST + 31,
@@ -565,8 +573,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "text-rendering", "auto" },
 	{ "-webkit-font-smoothing", "auto" },
 	{ "scroll-behavior", "auto" },
-	{ "scrollbar-width", "auto" },
-	{ "scrollbar-gutter", "auto" },
 	{ "resize", "none" },
 	{ "forced-color-adjust", "auto" },
 	{ "print-color-adjust", "economy" },
@@ -583,7 +589,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 
 /* Names read like those above that item() does not list, as other browsers: shorthands and legacy aliases. */
 static const struct computed_fallback computed_unlisted_fallbacks[] = {
-	{ "overscroll-behavior", "auto" },
 	{ "-webkit-text-size-adjust", "auto" },
 	{ NULL, NULL }
 };
@@ -691,6 +696,12 @@ static const struct computed_entry computed_entries[] = {
 	{ "scroll-snap-type", COMPUTED_SCROLL_SNAP_TYPE },
 	{ "scroll-snap-align", COMPUTED_SCROLL_SNAP_ALIGN },
 	{ "scroll-snap-stop", COMPUTED_SCROLL_SNAP_STOP },
+	{ "overscroll-behavior-x", COMPUTED_OVERSCROLL_X },
+	{ "overscroll-behavior-y", COMPUTED_OVERSCROLL_Y },
+	{ "overscroll-behavior-inline", COMPUTED_OVERSCROLL_INLINE },
+	{ "overscroll-behavior-block", COMPUTED_OVERSCROLL_BLOCK },
+	{ "scrollbar-width", COMPUTED_SCROLLBAR_WIDTH },
+	{ "scrollbar-gutter", COMPUTED_SCROLLBAR_GUTTER },
 	{ "display", COMPUTED_DISPLAY },
 	{ "position", COMPUTED_POSITION },
 	{ "float", COMPUTED_FLOAT },
@@ -983,6 +994,11 @@ static const char *const computed_image_renderings[] = { "auto", "pixelated", "c
 
 /* The names of overflow, by enum css_overflow. */
 static const char *const computed_overflows[] = { "visible", "hidden", "clip", "scroll", "auto" };
+
+/* The names of overscroll-behavior (CSS_OVERSCROLL_*), scrollbar-width (CSS_SCROLLBAR_*) and scrollbar-gutter (CSS_GUTTER_*). */
+static const char *const computed_overscrolls[] = { "auto", "contain", "none", "chain" };
+static const char *const computed_scrollbar_widths[] = { "auto", "thin", "none" };
+static const char *const computed_scrollbar_gutters[] = { "auto", "stable", "stable both-edges" };
 
 /* The names of a radial gradient's size keywords, by enum css_gradient_extent (the first stands for an explicit size and is never written). */
 static const char *const computed_extents[] = { "", "closest-side", "closest-corner", "farthest-side", "farthest-corner" };
@@ -2325,6 +2341,7 @@ struct computed_box_shorthand {
 
 static const struct computed_box_shorthand computed_box_shorthands[] = {
 	{ "margin", 4, { "margin-top", "margin-right", "margin-bottom", "margin-left" } },
+	{ "overscroll-behavior", 2, { "overscroll-behavior-x", "overscroll-behavior-y" } },
 	{ "padding", 4, { "padding-top", "padding-right", "padding-bottom", "padding-left" } },
 	{ "inset", 4, { "top", "right", "bottom", "left" } },
 	{ "border-width", 4, { "border-top-width", "border-right-width", "border-bottom-width", "border-left-width" } },
@@ -5169,6 +5186,31 @@ computed_write_keyword(
 		break;
 	case COMPUTED_SCROLL_SNAP_STOP:
 		error = computed_ascii(style->scroll_snap_stop == CSS_SNAP_STOP_ALWAYS ? "always" : "normal", out);
+		break;
+	case COMPUTED_OVERSCROLL_X:
+		error = computed_name(computed_overscrolls, 4, style->overscroll_x, out);
+		break;
+	case COMPUTED_OVERSCROLL_Y:
+		error = computed_name(computed_overscrolls, 4, style->overscroll_y, out);
+		break;
+	case COMPUTED_OVERSCROLL_INLINE:
+		/* The inline axis is the horizontal one in a horizontal writing mode. */
+		if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+			error = computed_name(computed_overscrolls, 4, style->overscroll_x, out);
+		else
+			error = computed_name(computed_overscrolls, 4, style->overscroll_y, out);
+		break;
+	case COMPUTED_OVERSCROLL_BLOCK:
+		if (style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+			error = computed_name(computed_overscrolls, 4, style->overscroll_y, out);
+		else
+			error = computed_name(computed_overscrolls, 4, style->overscroll_x, out);
+		break;
+	case COMPUTED_SCROLLBAR_WIDTH:
+		error = computed_name(computed_scrollbar_widths, 3, style->scrollbar_width, out);
+		break;
+	case COMPUTED_SCROLLBAR_GUTTER:
+		error = computed_name(computed_scrollbar_gutters, 3, style->scrollbar_gutter, out);
 		break;
 	case COMPUTED_FILL:
 		error = computed_paint(style, CSS_COLOR_SLOT_FILL, style->fill_url, style->fill_url_fallback, style->fill_kind, style->fill_color, out);
