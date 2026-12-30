@@ -401,6 +401,15 @@ int truetype_find_axis(const struct truetype_face *face, uint32_t tag,
  */
 int truetype_set_axis(struct truetype_face *face, uint32_t tag, float value);
 
+/*
+ * The normalized value (-1 to 1, 2.14 fixed point) of the axis at a place of
+ * the fvar table, at the instance the face is at (what the conditions of a
+ * font's feature variations are compared with).  Returns zero, ENOENT when
+ * the face has no axis there, or EINVAL.
+ */
+int truetype_axis_coordinate(const struct truetype_face *face, unsigned index,
+			     int *coordinate);
+
 #ifdef __cplusplus
 }
 #endif

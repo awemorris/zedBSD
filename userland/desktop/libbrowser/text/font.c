@@ -252,6 +252,7 @@ static int font_grow(struct text_system *system);
 static void font_entry_free(struct text_glyph_entry *entry);
 static void font_bytes_count(struct text_bytes *bytes);
 static unsigned font_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int color, int *face_index, int *waiting, int *bold, int *used);
+static unsigned font_find_glyph(struct text_system *system, const struct text_font *font, uint32_t code_point, int color, int *face_index, int *waiting, int *bold, int *used);
 static int font_glyph_palette(const struct text_system *system, const struct text_font *font, int face, int used);
 static int font_face_entry(const struct text_system *system, const struct text_font *font);
 static int font_measure(struct text_system *system, const struct text_font *font, uint32_t code_point, struct text_glyph_entry *entry);
@@ -2507,6 +2508,8 @@ text_system_use_face(
 	struct text_face *slot;
 	int same;
 	int error;
+	const unsigned char *table;
+	size_t length;
 
 	/* The face it is already. */
 	*changed = 0;
@@ -2552,6 +2555,8 @@ text_system_use_face(
 	portable_atomic_fetch_add(&bytes->refs, 1U, PORTABLE_RELAXED);
 	slot->bytes = bytes;
 	slot->adjust = *adjust;
+	table = text_font_table(&bytes->data, "fvar", 16U, &length);
+	slot->varies = table != NULL;
 	text_layers_read(&bytes->data, &slot->layers);
 	slot->open = 1;
 
@@ -4244,6 +4249,34 @@ font_bytes_count(
 }
 
 /*
+ * Finds the glyph of a code point as font_find_glyph does, then takes the
+ * alternate the instance of its variable font's face requires (a vertical
+ * form, which is made of the glyph so chosen, is left as it is).
+ */
+static unsigned
+font_find(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	int color,
+	int *face_index,
+	int *waiting,
+	int *bold,
+	int *used)
+{
+	unsigned index;
+
+	/* The glyph, its face, and whether it is bold. */
+	index = font_find_glyph(system, font, code_point, color, face_index, waiting, bold, used);
+	if (TEXT_GLYPH_IS_UPRIGHT(code_point))
+		return index;
+
+	/* Succeeded: the glyph the face's instance draws. */
+	index = text_required_index(system, *face_index, index);
+	return index;
+}
+
+/*
  * Finds the face that draws a code point of a font and its glyph's index
  * there (0 when none has it): a member of the font's composite that covers
  * the code point and has the glyph (the one declared last first; in a
@@ -4268,7 +4301,7 @@ font_bytes_count(
  * preferred.
  */
 static unsigned
-font_find(
+font_find_glyph(
 	struct text_system *system,
 	const struct text_font *font,
 	uint32_t code_point,

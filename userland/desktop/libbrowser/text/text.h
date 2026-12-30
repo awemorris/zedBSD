@@ -337,6 +337,10 @@ struct text_face {
 	uint32_t proportional_singles[TEXT_VERTICAL_TABLES];
 	uint16_t proportional_single_lookups[TEXT_VERTICAL_TABLES];
 	unsigned proportional_single_count;
+	/* Those of its 'rvrn' features, the alternates its instance requires of every glyph, the same way. */
+	uint32_t required_singles[TEXT_VERTICAL_TABLES];
+	uint16_t required_single_lookups[TEXT_VERTICAL_TABLES];
+	unsigned required_single_count;
 	/* The font file its upright glyphs' top was found for (NULL before), and the face's typographic ascent and height in font units. */
 	const struct text_bytes *upright_bytes;
 	int upright_ascent;
@@ -876,6 +880,7 @@ int text_glyph_advance(struct text_system *system, const struct text_font *font,
 int text_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
 int text_font_char_widths(struct text_system *system, const struct text_font *font, float *average, int *maximum);
 unsigned text_vertical_index(struct text_system *system, int face, unsigned index);
+unsigned text_required_index(struct text_system *system, int face, unsigned index);
 unsigned text_proportional_index(struct text_system *system, int face, unsigned index);
 int32_t text_upright_top(struct text_system *system, const struct text_font *font, int face);
 int text_ligature(struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t offset, int required_only, uint32_t *glyph, size_t *units);
