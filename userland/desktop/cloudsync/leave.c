@@ -599,7 +599,10 @@ leave_walk_payloads(
 			error = ENAMETOOLONG;
 			break;
 		}
+		/* A sender may take away the payload of a change just sent meanwhile. */
 		result = lstat(path, &status);
+		if (result != 0 && errno == ENOENT)
+			continue;
 		if (result != 0) {
 			error = errno;
 			break;
