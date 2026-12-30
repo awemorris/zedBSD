@@ -227,11 +227,11 @@ def session_keys(dialect, cipher, session_key, preauth_value):
         return session_key[:16], None, None
     bits = 256 if cipher in (3, 4) else 128
     if dialect == 0x311:
-        signing = kdf(session_key, b"SMBSigningKey\x00", preauth_value, bits)
+        signing = kdf(session_key, b"SMBSigningKey\x00", preauth_value, 128)
         sending = kdf(session_key, b"SMBC2SCipherKey\x00", preauth_value, bits)
         receiving = kdf(session_key, b"SMBS2CCipherKey\x00", preauth_value, bits)
     else:
-        signing = kdf(session_key, b"SMB2AESCMAC\x00", b"SmbSign\x00", bits)
+        signing = kdf(session_key, b"SMB2AESCMAC\x00", b"SmbSign\x00", 128)
         sending = kdf(session_key, b"SMB2AESCCM\x00", b"ServerIn \x00", bits)
         receiving = kdf(session_key, b"SMB2AESCCM\x00", b"ServerOut\x00", bits)
     return signing[:16], sending, receiving

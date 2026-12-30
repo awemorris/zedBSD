@@ -124,7 +124,7 @@ def test_fixed(checks, vectors, final):
     checks.check("fixed cancel GMAC", sign(SIGNING_GMAC, key, message).hex() == "7b88b90328b73c7cee2b372781f8dcf2")
     for cipher in (3, 4):
         keys = session_keys(0x311, cipher, vectors["gcm311.session_key"], final["gcm311"])
-        checks.check("fixed 256 signing %d" % cipher, keys[0].hex() == "c3cfabfae897556aeb9cc60449460847")
+        checks.check("fixed 256 signing %d" % cipher, keys[0] == vectors["gcm311.signing_key"])
         checks.check("fixed 256 sending %d" % cipher,
                      keys[1].hex() == "cb61eb110446fbcaeb6a83beedb92779130b833a706e5b3495879d52195b90ed")
         checks.check("fixed 256 receiving %d" % cipher,
