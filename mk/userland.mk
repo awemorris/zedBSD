@@ -211,6 +211,7 @@ $(BUILD)/packages/libplayfield/.stamp: $(BUILD)/packages/libstrato/.stamp
 $(BUILD)/packages/playfield/.stamp:    $(BUILD)/packages/libplayfield/.stamp $(BUILD)/packages/libstrato/.stamp
 $(BUILD)/packages/suika3/.stamp:       $(BUILD)/packages/libplayfield/.stamp $(BUILD)/packages/libstrato/.stamp
 $(BUILD)/packages/dispsink/.stamp:    $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
+$(BUILD)/packages/calculator/.stamp: $(KEILAND_COMMON_DEPS)
 $(BUILD)/packages/calendar/.stamp:    $(KEILAND_COMMON_DEPS)
 $(BUILD)/packages/calendarsync/.stamp: $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
 $(BUILD)/packages/cloudsync/.stamp:    $(BUILD)/packages/libwayland/.stamp $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libssl/.stamp $(BUILD)/packages/libcrypto/.stamp
