@@ -10,7 +10,9 @@
 #
 
 LIBSMBCLIENT_SOURCES := \
+	userland/base/libsmbclient/smb-client.c \
 	userland/base/libsmbclient/smb-crypto.c \
 	userland/base/libsmbclient/smb-name.c \
+	userland/base/libsmbclient/smb-session.c \
 	userland/base/libsmbclient/smb-status.c \
 	userland/base/libsmbclient/smb-wire.c

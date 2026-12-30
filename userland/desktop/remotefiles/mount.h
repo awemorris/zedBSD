@@ -39,6 +39,7 @@ struct rf_mount_options {
 
 struct rf_mount;
 int rf_mount_open(const struct rf_mount_options *options, struct rf_mount **mount);	/* 0 or an errno */
+unsigned rf_mount_busy(struct rf_mount *mount);	/* how many files programs have open in it */
 
 /*
  * Stops the server too; rf_server_close stays the caller's.  An asker the
