@@ -25,7 +25,8 @@
  *
  * For an everyday word the dictionary's first candidate goes before the
  * table's, unless the word before a particle decided the table's candidate,
- * or the table writes its own much more cheaply than the dictionary's.
+ * or the table writes its own much more cheaply than the dictionary's: by
+ * less when the words around it are known.
  *
  * The table's lattice and the working buffers are allocated once when the
  * engine opens so that converting allocates nothing.
@@ -42,9 +43,16 @@
 /* The three tail fallback forms kept at the end of a candidate list: hiragana, katakana, half-width. */
 #define CONVERT_TAILS_MAX	3U
 
-/* How much cheaper the table's best writing of everyday words may be before it is taken (256 is one nat). */
+/*
+ * How much cheaper the table's best writing of everyday words may be before
+ * it is taken (256 is one nat): of words typed alone or that the dictionary
+ * writes in kana, and of words with others around them.
+ */
 #ifndef CONVERT_EVERYDAY_MARGIN
 #define CONVERT_EVERYDAY_MARGIN	2048
+#endif
+#ifndef CONVERT_CONTEXT_MARGIN
+#define CONVERT_CONTEXT_MARGIN	896
 #endif
 
 /*
@@ -84,7 +92,7 @@ static size_t convert_find_candidate(const struct ja_segment *segment, const cha
 static void convert_move_candidate(struct ja_segment *segment, size_t from, size_t to);
 static void convert_place_candidate(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length, size_t target_pos);
 static void convert_append_body(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length, char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX], const size_t tail_lengths[CONVERT_TAILS_MAX], size_t tail_count);
-static bool convert_table_cheaper(const struct ja_segment *listed, const char *writing);
+static bool convert_table_cheaper(const struct ja_segment *listed, const char *writing, int32_t margin);
 
 /*
  * Allocates the conversion state and builds the lattice for an open table.
@@ -278,7 +286,9 @@ ja_convert_split(
  * edges also stays with the dictionary, unless the table reads the piece as
  * one span that begins with a word it knows.  Every other range stays with
  * the table.  Spans made solely of sentence-ending marks always receive
- * JA_SPAN_DICTIONARY.  Returns the number of spans written, up to max.
+ * JA_SPAN_DICTIONARY.  A dictionary span keeps the number of the table's word
+ * that begins where it does, for the span before it.  Returns the number of
+ * spans written, up to max.
  */
 size_t
 ja_convert_choose_spans(
@@ -427,18 +437,26 @@ ja_convert_choose_spans(
 
 		/* Copies the chosen side's spans into the output with their source tags. */
 		if (use_dict) {
+			j = n_from;
 			for (i = o_from; i < o_to; i++) {
 				if (out_count >= max) {
 					truncated = true;
 					break;
 				}
 
+				/* Finds the table's span that begins here, if one does. */
+				while (j + 1U < n_to && table_spans[j].start < dict_spans[i].start)
+					j++;
+
 				chosen = dict_spans[i];
 				chosen.first_lexeme = 0;
+				if (table_spans[j].start == chosen.start && table_spans[j].first_lexeme != JA_MODEL_WORD_UNKNOWN)
+					chosen.first_lexeme = table_spans[j].first_lexeme;
 				chosen.last_lexeme = 0;
 				chosen.user_choice = false;
 				span_marks = ja_convert_range_all_marks(text, chosen.start, chosen.end);
 				if (span_marks) {
+					chosen.first_lexeme = 0;
 					chosen.source = JA_SPAN_DICTIONARY;
 				} else {
 					chosen.source = JA_SPAN_EVERYDAY;
@@ -550,6 +568,7 @@ ja_convert_candidates(
 	size_t listed_limit;
 	size_t i;
 	uint32_t alone_attached_class;
+	int32_t margin;
 	bool promote_dict;
 	bool across_wins;
 	bool dictionary_listed;
@@ -675,8 +694,18 @@ ja_convert_candidates(
 	    !segment->words[0].user_choice) {
 		ja_segment_candidates(&dict_lexicon, text, work);
 		dictionary_listed = true;
-		if (work->candidate_count != 0U && convert_table_cheaper(segment, work->candidates[0]))
-			source = JA_SPAN_TABLE;
+		if (work->candidate_count != 0U) {
+			/* The words around it decide sooner than its own cost, but not against a word written in kana. */
+			margin = CONVERT_CONTEXT_MARGIN;
+			candidate = work->candidates[0];
+			candidate_length = strlen(candidate);
+			kana_copy = convert_is_kana_copy(text, segment->start, segment->end, candidate, candidate_length);
+			if (kana_copy || (right == 0U && (left == NULL || left->surface == NULL)))
+				margin = CONVERT_EVERYDAY_MARGIN;
+
+			if (convert_table_cheaper(segment, candidate, margin))
+				source = JA_SPAN_TABLE;
+		}
 	}
 
 	/* Drops what was listed only for the price; a limit of zero lists one. */
@@ -2197,10 +2226,8 @@ convert_span_right(
 	if (index + 1U >= count)
 		return 0U;
 
-	/* Adjacent table spans pass the next span's first word when known. */
-	if (spans[index].source == JA_SPAN_TABLE &&
-	    spans[index + 1U].source == JA_SPAN_TABLE &&
-	    spans[index + 1U].first_lexeme != 0U)
+	/* The next span's first word, when the table knows it. */
+	if (spans[index + 1U].first_lexeme != 0U)
 		return spans[index + 1U].first_lexeme;
 
 	/* Otherwise leaves the right-side word undecided. */
@@ -2607,13 +2634,15 @@ convert_append_body(
 
 /*
  * Whether the table writes a range so much more cheaply than the dictionary's
- * writing of it that the table's writing is taken.  listed holds the table's
- * candidates of the range.  A writing the table has no word for is kept.
+ * writing of it that the table's writing is taken: by more than margin.
+ * listed holds the table's candidates of the range.  A writing the table has
+ * no word for is kept.
  */
 static bool
 convert_table_cheaper(
 	const struct ja_segment *listed,
-	const char *writing)
+	const char *writing,
+	int32_t margin)
 {
 	size_t i;
 	int differs;
@@ -2625,7 +2654,7 @@ convert_table_cheaper(
 			continue;
 		if (!listed->words[i].content_known)
 			return false;
-		if (listed->words[i].cost - listed->words[0].cost > CONVERT_EVERYDAY_MARGIN)
+		if (listed->words[i].cost - listed->words[0].cost > margin)
 			return true;
 		return false;
 	}

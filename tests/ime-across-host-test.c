@@ -69,6 +69,10 @@
 #define WORD_WEAR_NI		"\xe7\x9d\x80\xe3\x82\x8b\xe3\x81\xab"
 #define WORD_CUT_NI		"\xe5\x88\x87\xe3\x82\x8b\xe3\x81\xab"
 
+#define WORD_CAT_WO		"\xe7\x8c\xab\xe3\x82\x92"
+#define WORD_ROOT		"\xe6\xa0\xb9\xe5\xad\x90"
+#define KANA_INU_WO		"\xe3\x81\x84\xe3\x81\xac\xe3\x82\x92"
+
 /* The most candidates a case of their order looks at. */
 #define ORDER_MAX		4U
 
@@ -180,25 +184,27 @@ static const struct order_case order_cases[] = {
 };
 
 /*
- * Letters converted with the supplement dictionary: the first clause, and the
+ * Letters converted with the supplement dictionary: the first clause and the
  * first two writings of the second, for each version of the table.
  */
 struct everyday_case {
 	const char *what;
 	const char *letters;
-	const char *left;
+	const char *left[2];
 	const char *plain[2];
 	const char *across[2];
 };
 
 /* The cases of the everyday words. */
 static const struct everyday_case everyday_cases[] = {
-	{ "D1 wear shoes", "kutuwokiru", WORD_SHOE_WO, { WORD_CUT, WORD_WEAR }, { WORD_WEAR, WORD_CUT } },
-	{ "D2 a shorter dictionary word", "kutuwosiru", WORD_SHOE_WO, { WORD_SOUP, WORD_KNOW }, { WORD_KNOW, WORD_SOUP } },
-	{ "D3 a word written in kana", "kutuwoaru", WORD_SHOE_WO, { WORD_ARU, WORD_BE }, { WORD_ARU, WORD_BE } },
-	{ "D4 costs as usual", "kutuwokakeru", WORD_SHOE_WO, { WORD_RUN, WORD_HANG }, { WORD_RUN, WORD_HANG } },
-	{ "D5 the same start", "kutuwokiruni", WORD_SHOE_WO, { WORD_WEAR_LOAD, WORD_CUT_NI }, { WORD_WEAR_LOAD, WORD_WEAR_NI } },
-	{ "D6 no cost across", "fukuwokiru", WORD_LUCK_WO, { WORD_CUT, WORD_WEAR }, { WORD_CUT, WORD_WEAR } }
+	{ "D1 wear shoes", "kutuwokiru", { WORD_SHOE_WO, WORD_SHOE_WO }, { WORD_CUT, WORD_WEAR }, { WORD_WEAR, WORD_CUT } },
+	{ "D2 a shorter dictionary word", "kutuwosiru", { WORD_SHOE_WO, WORD_SHOE_WO }, { WORD_SOUP, WORD_KNOW }, { WORD_KNOW, WORD_SOUP } },
+	{ "D3 a word written in kana", "kutuwoaru", { WORD_SHOE_WO, WORD_SHOE_WO }, { WORD_ARU, WORD_BE }, { WORD_ARU, WORD_BE } },
+	{ "D4 costs as usual", "kutuwokakeru", { WORD_SHOE_WO, WORD_SHOE_WO }, { WORD_RUN, WORD_HANG }, { WORD_RUN, WORD_HANG } },
+	{ "D5 the same start", "kutuwokiruni", { WORD_SHOE_WO, WORD_SHOE_WO }, { WORD_WEAR_LOAD, WORD_CUT_NI }, { WORD_WEAR_LOAD, WORD_WEAR_NI } },
+	{ "D6 the word after decides", "fukuwokiru", { WORD_LUCK_WO, WORD_CLOTHES_WO }, { WORD_CUT, WORD_WEAR }, { WORD_WEAR, WORD_CUT } },
+	{ "D7 cheaper with a word after", "nekowokiru", { WORD_CAT_WO, WORD_CAT_WO }, { WORD_CUT, WORD_WEAR }, { WORD_CUT, WORD_WEAR } },
+	{ "D8 written in kana", "inuwokiru", { KANA_INU_WO, KANA_INU_WO }, { WORD_CUT, WORD_WEAR }, { WORD_CUT, WORD_WEAR } }
 };
 
 /* Whether the engine's cases open the supplement dictionary of the working directory. */
@@ -338,6 +344,7 @@ main(
 	case_everyday(true);
 	case_everyday_alone("user-kiru", "kiru", WORD_CUT);
 	case_everyday_alone("user-siru", "siru", WORD_SOUP);
+	case_everyday_alone("user-neko", "neko", WORD_ROOT);
 	case_everyday_chosen();
 	case_everyday_kept();
 
@@ -806,7 +813,7 @@ case_everyday(
 		/* The clauses as expected. */
 		if (same) {
 			segment = &core.segments[0];
-			differs = strcmp(segment->candidates[segment->selected], one->left);
+			differs = strcmp(segment->candidates[segment->selected], one->left[across]);
 			if (differs != 0)
 				same = false;
 			segment = &core.segments[1];

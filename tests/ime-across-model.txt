@@ -20,6 +20,10 @@ lexeme	26	6	0	有る
 lexeme	27	6	0	掛ける
 lexeme	28	6	0	駆ける
 lexeme	29	4	0	靴
+lexeme	30	4	0	猫
+lexeme	31	4	0	根子
+lexeme	32	4	0	犬
+lexeme	33	4	0	=
 pair	ふく	16	1600
 pair	ふく	20	1280
 pair	を	17	160
@@ -32,6 +36,10 @@ pair	ある	26	1280
 pair	かける	27	1280
 pair	かける	28	1600
 pair	くつ	29	1280
+pair	ねこ	30	1280
+pair	ねこ	31	2560
+pair	いぬ	32	1280
+pair	いぬ	33	2560
 pair	かみ	21	1280
 pair	かみ	22	1600
 connect	default	1600
