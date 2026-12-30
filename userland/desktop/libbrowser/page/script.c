@@ -215,6 +215,7 @@ struct script_hop {
 	int opaque_redirect;
 	/* It fetches a dedicated worker's script: worker-src is asked about it, not connect-src. */
 	int worker;
+	int track;
 
 	/*
 	 * The connect-src of the window that asked, as it was at the start: the rules each next location is asked
@@ -356,6 +357,7 @@ static int script_prefetched_same_sheet(const struct page *page, const struct pa
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
 static int script_window_opener(void *context);
+static int script_pdf_viewer(void *context);
 static int script_program_fullscreen(void *context);
 static int script_authenticator_available(void *context);
 static int script_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
@@ -454,6 +456,7 @@ static int script_cors_check(struct page *page, int cors, const char *origin, co
 static void script_preflight_arrived(void *context, struct net_request *request);
 static int script_hop_init(struct script_hop *hop, const char *location, const struct bind_request *request);
 static int script_url_refused(struct bind_window *window, enum bind_csp_kind kind, const char *location, const char *reached);
+static enum bind_csp_kind script_hop_kind(const struct script_hop *hop);
 static int script_hop_govern(const struct bind_window *window, struct script_hop *hop);
 static int script_hop_tell(struct bind_window *window, const struct script_hop *hop);
 static void script_hop_release(struct script_hop *hop);
@@ -2187,11 +2190,13 @@ page_start_scripts(
 	host.media = page_media_host;
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
+	host.media_captions = page_media_captions_host;
 	host.mse = &page_mse_calls;
 	host.sounding = page_media_sounding;
 	host.authenticator = &page_authenticator_calls;
 	host.clipboard = &page_clipboard_calls;
 	host.window_opener = script_window_opener;
+	host.pdf_viewer = script_pdf_viewer;
 	host.program_fullscreen = script_program_fullscreen;
 	host.image = page_image_host;
 	host.image_current = page_image_current;
@@ -3717,6 +3722,7 @@ script_hop_init(
 	hop->first = strdup(location);
 	hop->location = strdup(location);
 	hop->worker = request->worker;
+	hop->track = request->track;
 	if (request->method != NULL)
 		hop->method = strdup(request->method);
 	if (request->headers != NULL && request->headers[0] != '\0')
@@ -3814,9 +3820,25 @@ script_url_refused(
 	return 0;
 }
 
+/* The directive a request's redirects are judged by: worker-src for a worker's script, media-src for a track's file, else connect-src. */
+static enum bind_csp_kind
+script_hop_kind(
+	const struct script_hop *hop)
+{
+	/* The request's kind, as it was made. */
+	if (hop->worker)
+		return BIND_CSP_WORKER;
+	if (hop->track)
+		return BIND_CSP_MEDIA;
+
+	/* Succeeded: a script's request. */
+	return BIND_CSP_CONNECT;
+}
+
 /*
  * Gives a request's hops the rules of the window's connect-src (of its
- * worker-src for a worker's script) for its redirects.  0 or ENOMEM.
+ * worker-src for a worker's script, its media-src for a track's file) for its
+ * redirects.  0 or ENOMEM.
  */
 static int
 script_hop_govern(
@@ -3833,9 +3855,7 @@ script_hop_govern(
 
 	/* The rules of the enforced policies, when they have any. */
 	wb_buffer_init(&rules);
-	kind = BIND_CSP_CONNECT;
-	if (hop->worker)
-		kind = BIND_CSP_WORKER;
+	kind = script_hop_kind(hop);
 	error = bind_csp_hop_rules(window, kind, &rules);
 	if (error == 0 && rules.length != 0) {
 		hop->rules = strdup(wb_buffer_string(&rules));
@@ -3858,10 +3878,8 @@ script_hop_tell(
 {
 	enum bind_csp_kind kind;
 
-	/* A worker's script is judged by worker-src, another request by connect-src. */
-	kind = BIND_CSP_CONNECT;
-	if (hop->worker)
-		kind = BIND_CSP_WORKER;
+	/* Which directive judges the request. */
+	kind = script_hop_kind(hop);
 
 	/* A redirect stopped before it was followed. */
 	if (hop->stopped != NULL) {
@@ -3955,6 +3973,7 @@ script_hop_build(
 	send->redirect = NET_REDIRECT_MANUAL;
 	send->cache = access->cache;
 	send->worker = hop->worker;
+	send->track = hop->track;
 	script_access_cookie_send(page, access, send);
 	send->mode = access->mode == BIND_MODE_NO_CORS ? NET_MODE_NO_CORS : access->mode == BIND_MODE_SAME_ORIGIN ? NET_MODE_SAME_ORIGIN : NET_MODE_CORS;
 	return error;
@@ -4564,7 +4583,7 @@ script_request_sync(
 	kind = BIND_CSP_CONNECT;
 	if (request->worker)
 		kind = BIND_CSP_WORKER;
-	refused = error == 0 && script_url_refused(window, kind, wb_buffer_string(&location), NULL);
+	refused = error == 0 && !request->track && script_url_refused(window, kind, wb_buffer_string(&location), NULL);
 	if (refused) {
 		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
 		wb_buffer_release(&location);
@@ -4679,7 +4698,7 @@ script_request(
 	kind = BIND_CSP_CONNECT;
 	if (request->worker)
 		kind = BIND_CSP_WORKER;
-	refused = error == 0 && script_url_refused(window, kind, wb_buffer_string(&location), NULL);
+	refused = error == 0 && !request->track && script_url_refused(window, kind, wb_buffer_string(&location), NULL);
 	if (refused) {
 		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
 		wb_buffer_release(&location);
@@ -5843,6 +5862,11 @@ script_node_inserted(
 			if (error != 0)
 				return error;
 		}
+
+		/* A video or an audio, or a source put into one, chooses what it plays, in the document's tree or not. */
+		error = page_media_inserted(page, node);
+		if (error != 0)
+			return error;
 	}
 
 	/* Only a subtree that went into its document's tree, or a shadow tree in it, is connected. */
@@ -9448,6 +9472,22 @@ script_window_opener(
 
 	page = context;
 	return page->window_opener;
+}
+
+/* Whether a PDF is shown in the viewer here (navigator.pdfViewerEnabled). */
+static int
+script_pdf_viewer(
+	void *context)
+{
+	int shown;
+
+	UNUSED_PARAMETER(context);
+
+	/* The system and the helper decide, the same for every page. */
+	shown = page_pdf_available();
+
+	/* Succeeded: the answer is reported. */
+	return shown;
 }
 
 /* Whether the program can make its window fullscreen for this page's requests. */

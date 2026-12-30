@@ -186,8 +186,8 @@ row_json(
 		snprintf(detail, sizeof(detail), ",\"detail\":{\"status\":409,\"code\":\"zqdetail-code\",\"text\":\"zqdetail message\",\"time\":1700000000}");
 	return (size_t)snprintf(out, room,
 	    "{\"account\":\"%s\",\"key\":\"%s\",\"name\":\"%s\",\"place\":\"zqplace/reports\",\"size\":2048,"
-	    "\"word\":\"%s\",\"old\":%lld,\"count\":%u,\"holding\":%u,\"can\":[%s]%s}",
-	    id, row->key, row->name, row->word, row->old, row->count, row->holding, list, detail);
+	    "\"folder\":\"%s\",\"word\":\"%s\",\"old\":%lld,\"count\":%u,\"holding\":%u,\"can\":[%s]%s}",
+	    id, row->key, row->name, strcmp(row->key, "q:8") == 0 ? "zqpart/reports" : "/zqmount/zqfolder", row->word, row->old, row->count, row->holding, list, detail);
 }
 
 /* Answers one page of the list, under the lock. */
@@ -984,6 +984,9 @@ test_actions(void)
 	CHECK(strstr(host_cloud_copied(), "zqfile") == NULL);
 	picture("view-open");
 	seen = fake_seen();
+	CHECK(press(SE_CLOUD_FILE_OPEN, "q:4"));
+	CHECK(strstr(host_cloud_launched(), "/zqmount/zqfolder") != NULL);
+	CHECK(fake_seen() == seen);
 	CHECK(press(SE_CLOUD_FILE_MOVE, "q:4"));
 	UNTIL(app.cloud.files.moved[0] != '\0');
 	CHECK(fake_request_is(seen, OP_MOVE, 1U, "q:4"));
@@ -995,6 +998,7 @@ test_actions(void)
 	/* Discarding asks, and only its own button does it. */
 	seen = fake_seen();
 	CHECK(press(SE_CLOUD_FILE_HEAD, "q:8"));
+	CHECK(!press(SE_CLOUD_FILE_OPEN, "q:8"));
 	CHECK(press(SE_CLOUD_FILE_DISCARD, "q:8"));
 	CHECK(app.dialog.open != 0);
 	CHECK(strstr(app.dialog.body, "goes back to the version of 2023-11-14") != NULL);
@@ -1068,8 +1072,12 @@ test_keys(void)
 	CHECK(app.cloud.files.focus.part == SE_CLOUD_FILE_DISCARD);
 	picture("view-keyboard");
 	key(SE_KEY_TAB);
+	CHECK(app.cloud.files.focus.part == SE_CLOUD_FILE_OPEN);
+	key(SE_KEY_TAB);
 	CHECK(app.cloud.files.focus.part == SE_CLOUD_FILE_HEAD);
 	CHECK(strcmp(app.cloud.files.focus.key, "q:2") == 0);
+	key(SE_KEY_UP);
+	CHECK(app.cloud.files.focus.part == SE_CLOUD_FILE_OPEN);
 	key(SE_KEY_UP);
 	CHECK(app.cloud.files.focus.part == SE_CLOUD_FILE_DISCARD);
 	CHECK(strcmp(app.cloud.files.focus.key, "q:1") == 0);

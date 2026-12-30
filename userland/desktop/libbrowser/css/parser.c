@@ -139,6 +139,12 @@ static PORTABLE_THREAD_LOCAL unsigned parser_arguments_depth;
 static PORTABLE_THREAD_LOCAL int parser_user_agent;
 
 /*
+ * Nonzero while the selectors of a sheet or of a script's list of a document in quirks mode are read: their class and id
+ * names are folded to ASCII lower case, as the elements' are where they are compared (cascade.c).
+ */
+static PORTABLE_THREAD_LOCAL int parser_fold_names;
+
+/*
  * What may follow a pseudo-element in its compound (PARSER_AFTER_*), plus one, while the arguments of a logical
  * pseudo-class after one are read: each is then one compound of what may follow it.  Zero elsewhere.
  */
@@ -569,11 +575,15 @@ parser_sheet_back(
 	if (sheet->origin == CSS_ORIGIN_USER_AGENT)
 		parser_user_agent = 1;
 
+	/* A quirks-mode document's sheet names classes and ids without case. */
+	parser_fold_names = sheet->quirks;
+
 	/* Reads them. */
 	error = parser_rules(&state, tokens, count, NULL);
 
 	/* Takes the names back: nothing read after the sheet's rules may use them. */
 	parser_user_agent = 0;
+	parser_fold_names = 0;
 	if (error == 0)
 		error = parser_keep_imports(&state);
 	if (error == 0)
@@ -952,16 +962,38 @@ css_sheet_wide(
 }
 
 /*
- * Parses a selector list a script gave (querySelector, matches and
- * closest).  Returns 0 with a list the caller frees with
- * css_query_destroy, EINVAL when the text is not a selector list (the
- * script's SyntaxError), or ENOMEM.
+ * Parses a selector list as css_query_parse_quirks does for a document in standards mode.
  */
 int
 css_query_parse(
 	struct vm_heap *heap,
 	const uint16_t *units,
 	size_t length,
+	struct css_query **query)
+{
+	int error;
+
+	/* Names keep their case. */
+	error = css_query_parse_quirks(heap, units, length, 0, query);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the list is the caller's. */
+	return 0;
+}
+
+/*
+ * Parses a selector list a script gave (querySelector, matches and
+ * closest) of a document in quirks mode when quirks is nonzero.  Returns 0
+ * with a list the caller frees with css_query_destroy, EINVAL when the text
+ * is not a selector list (the script's SyntaxError), or ENOMEM.
+ */
+int
+css_query_parse_quirks(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	int quirks,
 	struct css_query **query)
 {
 	struct css_query *made;
@@ -997,7 +1029,9 @@ css_query_parse(
 	}
 
 	/* A list that does not parse is the script's syntax error. */
+	parser_fold_names = quirks;
 	error = parser_selectors(heap, &made->arena, range, &made->selectors, &made->count);
+	parser_fold_names = 0;
 	if (error != 0) {
 		css_query_destroy(made);
 		return error;
@@ -4231,7 +4265,7 @@ parser_compound(
 		} else if (token->type == CSS_TOKEN_HASH && token->hash_is_id) {
 			/* An id selector. */
 			simple->kind = CSS_SIMPLE_ID;
-			simple->name = parser_atom(heap, token, 0);
+			simple->name = parser_atom(heap, token, parser_fold_names);
 			if (simple->name == NULL)
 				return ENOMEM;
 			*specificity += 1U << 16;
@@ -4240,7 +4274,7 @@ parser_compound(
 			/* A class selector. */
 			(*index)++;
 			simple->kind = CSS_SIMPLE_CLASS;
-			simple->name = parser_atom(heap, &tokens[*index], 0);
+			simple->name = parser_atom(heap, &tokens[*index], parser_fold_names);
 			if (simple->name == NULL)
 				return ENOMEM;
 			*specificity += 1U << 8;
@@ -5676,6 +5710,7 @@ parser_all(
 	 */
 	for (property = 0; property < CSS_PROP_COUNT; property++) {
 		if (property == CSS_PROP_DIRECTION || property == CSS_PROP_OVERFLOW_INLINE || property == CSS_PROP_OVERFLOW_BLOCK ||
+		    property == CSS_PROP_OVERSCROLL_INLINE || property == CSS_PROP_OVERSCROLL_BLOCK ||
 		    (property >= CSS_PROP_MARGIN_INLINE_START && property <= CSS_PROP_MARGIN_BLOCK_END) ||
 		    (property >= CSS_PROP_PADDING_INLINE_START && property <= CSS_PROP_MAX_BLOCK_SIZE) ||
 		    (property >= CSS_PROP_SCROLL_MARGIN_INLINE_START && property <= CSS_PROP_SCROLL_PADDING_BLOCK_END) ||

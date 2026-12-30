@@ -116,7 +116,8 @@
  * 0 without pictures), whether there are pictures and sound, the length
  * (0 when unknown, as for a feed) and the position
  * (seconds), the number of the latest picture taken (it grows by one
- * each time media_engine_picture takes a newer one), whether a playing
+ * each time media_engine_picture takes a newer one) and that picture's
+ * time in the media (seconds, 0 before the first), whether a playing
  * engine stands still for want of data (a feed with no frame appended at
  * the time, or a sink that ran out of sound: 1, else 0), and how many
  * pictures were decoded and how many of them were dropped unseen because
@@ -147,6 +148,7 @@ struct media_status {
 	double duration;
 	double position;
 	uint64_t picture;
+	double picture_time;
 	int waiting;
 	uint64_t decoded;
 	uint64_t dropped;

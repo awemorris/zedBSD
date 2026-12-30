@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<meta charset="utf-8"><title>frame</title><script src="lib.js"></script><video id="v" muted preload="auto"></video><video id="w"></video>
+<script>
+var v = document.getElementById('v'), w = document.getElementById('w'), list = [];
+function next(e) { return new Promise(function (f) { e.requestVideoFrameCallback(function (now, m) { f({ now: now, m: m, me: this === e }); }); }); }
+function late(p, ms) { return Promise.race([p, wait(ms).then(function () { return null; })]); }
+(async function () {
+  var a, b, i, order = [], raf = 0, ids = [], last;
+  t('lengths', function () { return v.requestVideoFrameCallback.length + ' ' + v.cancelVideoFrameCallback.length + ' ' + ('requestVideoFrameCallback' in HTMLMediaElement.prototype) + ('requestVideoFrameCallback' in HTMLVideoElement.prototype); });
+  t('no argument', function () { return v.requestVideoFrameCallback(); });
+  t('null', function () { return v.requestVideoFrameCallback(null); });
+  t('object', function () { return v.requestVideoFrameCallback({}); });
+  t('numbers', function () { return v.requestVideoFrameCallback(function () { order.push('cancelled'); }) + ' ' + v.requestVideoFrameCallback(function () { order.push('b'); }) + ' ' + w.requestVideoFrameCallback(function () {}); });
+  t('cancel', function () { return v.cancelVideoFrameCallback(1) + ' ' + v.cancelVideoFrameCallback(99); });
+  t('cancel()', function () { return v.cancelVideoFrameCallback(); });
+  // The first picture of a video that does not play.
+  a = next(v); v.src = 'move.mp4';
+  a = await late(a, 4000); order.push('a');
+  t('first', function () { return a && [a.m.width, a.m.height, a.m.mediaTime, a.m.presentedFrames, a.me, v.currentTime, v.readyState >= 2, v.paused].join(); });
+  t('members', function () { return Object.keys(a.m).sort().join(); });
+  t('types', function () { return Object.keys(a.m).sort().map(function (k) { return typeof a.m[k]; }).join() + ' ' + (Object.getPrototypeOf(a.m) === Object.prototype); });
+  t('times', function () { return (a.m.presentationTime <= a.now) + ' ' + (a.m.expectedDisplayTime >= a.m.presentationTime) + ' ' + (Math.abs(a.now - performance.now()) < 500); });
+  await wait(50); t('order', function () { return order.join(); });
+  // No new picture, no call.
+  b = next(v); t('still', function () { return ''; }); out('still, called', (await late(b, 600)) !== null);
+  v.currentTime = 2.05; b = await late(b, 2000); t('after a seek', function () { return b && [b.m.mediaTime.toFixed(2), v.currentTime.toFixed(2)].join(); });
+  // Playing: every picture once, in order.
+  v.requestVideoFrameCallback(function f(now, m) { list.push(m); if (list.length < 9) v.requestVideoFrameCallback(f); });
+  (function tick() { raf++; requestAnimationFrame(tick); })();
+  await v.play(); await wait(1300);
+  t('played', function () { return list.length >= 8; });
+  t('steps', function () { var ok = true; for (i = 1; i < list.length; i++) if (!(list[i].mediaTime > list[i - 1].mediaTime) || !(list[i].presentedFrames > list[i - 1].presentedFrames)) ok = false; return ok; });
+  t('media times', function () { return list.every(function (m) { return Math.abs(m.mediaTime * 10 - Math.round(m.mediaTime * 10)) < 0.01; }); });
+  v.pause(); await wait(200);
+  // The order against the animation frames, and a request from inside a callback.
+  order = []; requestAnimationFrame(function q() { order.push('raf'); if (order.length < 40) requestAnimationFrame(q); });
+  v.requestVideoFrameCallback(function () { order.push('video'); v.requestVideoFrameCallback(function () { order.push('video 2'); }); requestAnimationFrame(function () { order.push('raf after'); }); throw new Error('thrown'); });
+  v.requestVideoFrameCallback(function () { order.push('other'); });
+  window.onerror = function (m) { order.push(m); return true; };
+  v.currentTime = 1; await wait(500);
+  t('one picture', function () { return order.filter(function (s) { return s !== 'raf'; }).join(); });
+  t('same frame', function () { return order.indexOf('raf after') - order.indexOf('other'); });
+  out('end', '');
+})();
+</script>

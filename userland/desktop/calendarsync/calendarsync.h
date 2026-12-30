@@ -8,8 +8,8 @@
 /*
  * The parts of calendarsync, the daemon that keeps the calendars of online
  * accounts in each account's table: one row of struct cs_service per service
- * it speaks to, the rounds of an account's thread, and the table's list of
- * calendars.
+ * it speaks to, the rounds of an account's thread, the table's list of
+ * calendars and the waiting changes sent (queue.c).
  */
 
 #ifndef CALENDARSYNC_H
@@ -17,6 +17,7 @@
 
 #include "userland/desktop/calendar/core/record.h"
 #include "userland/desktop/libonline/daemon.h"
+#include "userland/desktop/libonline/queue.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -45,7 +46,13 @@ struct cs_service {
 	void (*page_end)(struct cs_stream *stream);
 	int (*scope)(const struct ce_calendar *calendar, int64_t now, char *text, size_t room, char from[9], char to[9]);
 	int64_t poll_ms;		/* how often a calendar without changes to ask for is read whole */
+
+	/* The writing side; NULL: refused. */
+	void (*create)(struct ol_worker *worker, struct ol_change *change, struct ol_settle *settle, struct ol_outcome *outcome);
+	void (*created)(struct ol_worker *worker, const struct ol_change *change, struct ol_settle *settle, struct ol_outcome *outcome);	/* finds what change made; OL_DONE with settle->gone when it is not there */
 };
+
+extern const struct ol_queue_ops cs_queue_ops;	/* queue.c */
 
 const struct cs_service *cs_service_of(unsigned service);	/* NULL: not served */
 const struct ol_service *cs_services(size_t *count);		/* the addresses, or a test's */

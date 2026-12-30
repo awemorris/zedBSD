@@ -1,6 +1,22 @@
 # The compositor's texts in Japanese (domain wayland, WS158). mk/tools/tr.py update keeps the translations.
 # userland/desktop/locale/wayland.keys:3
 msg	Lock Screen	画面をロック
+msg	Files	ファイル
+msg	Browser	ブラウザ
+msg	Mail	メール
+msg	Calendar	カレンダー
+msg	Phone	電話
+msg	Notes	ノート
+msg	Photos	写真
+msg	Music	ミュージック
+msg	Text Editor	テキストエディタ
+msg	Remote Desktop	リモートデスクトップ
+msg	Terminal	ターミナル
+msg	Image Viewer	画像ビューア
+msg	Video Player	ビデオプレーヤー
+msg	PDF Viewer	PDF ビューア
+msg	Installer	インストーラ
+msg	System Monitor	システムモニタ
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:634
 msg	Log Out	ログアウト
 # userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1068
@@ -108,7 +124,7 @@ msg	Move it to another folder.	別のフォルダに移してください。
 # userland/desktop/locale/wayland.keys:60
 msg	The destination folder was deleted at the service.	移動先のフォルダがサービスで削除されました。
 # userland/desktop/locale/wayland.keys:61
-msg	The file on this computer cannot be read.	このコンピューターのファイルを読めません。
+msg	The file on this computer cannot be read.	このコンピュータのファイルを読めません。
 # userland/desktop/locale/wayland.keys:62
 msg	Check the original file.	元のファイルを確認してください。
 # userland/desktop/locale/wayland.keys:63
@@ -166,9 +182,9 @@ msg	Another person has this open.	ほかの人が開いています。
 # userland/desktop/locale/wayland.keys:89
 msg	Sync will continue automatically once it is closed.	閉じられると同期は自動で続きます。
 # userland/desktop/locale/wayland.keys:90, userland/desktop/wayland/cloud-bar.c:2025
-msg	This computer is out of storage.	このコンピューターの空きがありません。
+msg	This computer is out of storage.	このコンピュータの空きがありません。
 # userland/desktop/locale/wayland.keys:91
-msg	Free up some space on this computer.	このコンピューターの空きを増やしてください。
+msg	Free up some space on this computer.	このコンピュータの空きを増やしてください。
 # userland/desktop/locale/wayland.keys:92
 msg	The service is out of storage.	サービスの容量がありません。
 # userland/desktop/locale/wayland.keys:93
@@ -300,7 +316,7 @@ msg	Change	変える
 # userland/desktop/wayland/cloud-bar.c:1552
 msg	Discard the changes to "{1}"?	「{1}」の変更を破棄しますか？
 # userland/desktop/wayland/cloud-bar.c:1558
-msg	It goes back to the version of {1}. Your changes on this computer are lost.	{1} の版に戻ります。このコンピューターでの変更は無くなります。
+msg	It goes back to the version of {1}. Your changes on this computer are lost.	{1} の版に戻ります。このコンピュータでの変更は無くなります。
 # userland/desktop/wayland/cloud-bar.c:1560
 msg	This file is not kept anywhere.	このファイルはどこにも残りません。
 # userland/desktop/wayland/cloud-bar.c:1567
@@ -674,7 +690,7 @@ msg	No other windows	ほかのウインドウはありません
 # userland/desktop/wayland/shell.c:9183
 msg	Swipe left or right to choose · Swipe down to open	左右にスワイプして選ぶ · 下にスワイプして開く
 # userland/desktop/wayland/sleep.c:725
-msg	This computer cannot sleep.	このコンピューターはスリープできません。
+msg	This computer cannot sleep.	このコンピュータはスリープできません。
 # userland/desktop/wayland/sleep.c:728
 msg	Sleep was cancelled: Wi-Fi could not be turned off.	スリープを中止しました: Wi-Fi をオフにできませんでした。
 # userland/desktop/wayland/sleep.c:731

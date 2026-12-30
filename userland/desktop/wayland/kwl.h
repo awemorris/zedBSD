@@ -3759,6 +3759,7 @@ void kwl_seat_axis_finger(struct kwl_server *server, uint32_t time, int32_t vert
 void kwl_seat_axis_stop(struct kwl_server *server, uint32_t time);
 void kwl_seat_frame(struct kwl_server *server);
 void kwl_seat_grabs_end(struct kwl_server *server);
+void kwl_input_key(struct kwl_server *server, uint32_t time, uint32_t key, int32_t value);
 void kwl_seat_key(struct kwl_server *server, uint32_t time, uint32_t key, uint32_t state);
 void kwl_seat_key_deliver(struct kwl_server *server, uint32_t time, uint32_t key, uint32_t state);
 void kwl_seat_modifiers(struct kwl_server *server);

@@ -1177,6 +1177,17 @@ msg	Volume	音量
 msg	Output volume	输出音量
 # userland/desktop/settings/page-input.c:297
 msg	Muted	已静音
+msg	{1} (default)	{1}（默认）
+msg	Opaque windows	不透明窗口
+msg	{1} available	可用 {1}
+msg	No sound service	没有声音服务
+msg	Sound service running	声音服务正在运行
+msg	Speed	速度
+msg	Repeat {1} a second after {2} ms	{2} 毫秒后每秒重复 {1} 次
+msg	Unavailable	不可用
+msg	No Wi-Fi radio	没有 Wi-Fi 设备
+msg	Searching	正在搜索
+msg	On, not connected	已开启，未连接
 # userland/desktop/settings/page-input.c:309, userland/desktop/settings/page-input.c:309
 msg	Quiet	小
 # userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:310, userland/desktop/settings/page-input.c:311
@@ -1489,6 +1500,7 @@ msg	Remote Desktop	远程桌面
 msg	Other computers may connect to this desktop with RDP.	其他计算机可通过 RDP 连接到此桌面。
 # userland/desktop/settings/page-remote-desktop.c:82
 msg	Remote Desktop (RDP)	远程桌面 (RDP)
+msg	Connect to this computer over RDP.	通过 RDP 连接到此计算机。
 # userland/desktop/settings/page-remote-desktop.c:83, userland/desktop/settings/page-sharing.c:77
 msg	Turned on, it also starts with the computer.	开启后也会随计算机启动。
 # userland/desktop/settings/page-remote-desktop.c:85

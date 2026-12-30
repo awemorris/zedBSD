@@ -2127,6 +2127,16 @@ kl_window_present_parts(
 }
 
 int
+kl_window_set_cursor(
+	struct kl_window *window,
+	unsigned cursor)
+{
+	(void)window;
+	(void)cursor;
+	return 0;
+}
+
+int
 kl_window_present_resize(
 	struct kl_window *window,
 	uint32_t *width,

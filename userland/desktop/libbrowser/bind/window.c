@@ -5833,6 +5833,7 @@ window_trace(
 	vm_heap_visit(heap, &window->animation_hook);
 	vm_heap_visit(heap, &window->transition_hook);
 	vm_heap_visit(heap, &window->media_hook);
+	vm_heap_visit(heap, &window->video_frame_hook);
 	vm_heap_visit(heap, &window->object_url_reader);
 	vm_heap_visit(heap, &window->media_query_hook);
 	vm_heap_visit(heap, &window->cookie_hook);

@@ -1226,18 +1226,27 @@
   // upload (optional, with progress) hears of the request's body as it goes out: upload(sent, total), before the head.
   // preflight (optional) has a request to another origin ask the server's leave first even when its method and headers need none.
   // keepalive (optional) lets the request go on when the page goes.  eventSource (optional) marks an EventSource's request.
-  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob, eventSource) {
+  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight, keepalive, blob, eventSource, track) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
     id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {
       if (sync) { queued = [error, status, finalUrl, lines, buffer, type]; return; }
       callback(error, status, finalUrl, lines, buffer, type);
-    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive, blob, !!eventSource);
+    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight, !!keepalive, blob, !!eventSource, false, !!track);
     sync = false;
     if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
   }
   function networkError() { return new TypeError('Failed to fetch'); }
+  // A <track>'s file for the text tracks of the main prelude: a GET no connect-src is asked about (the media-src is asked of its URL
+  // first, and of its redirects by the page), whose text is given; null for anything but a response that may be read and succeeded.
+  native.shared.trackFetch = function (url, mode, credentials, done) {
+    var blob = REGEXP_TEST(/^blob:/i, url) ? native.objectUrlRecord(url) : null;
+    startRequest('GET', url, '', null, function (error, status, finalUrl, lines, buffer, type) {
+      if (error !== 0 || type === 2 || type === 3 || (status !== 0 && (status < 200 || status > 299))) done(null);
+      else done(native.decode(buffer));
+    }, credentials, mode, 'about:client', '', 'follow', 'default', undefined, undefined, false, false, blob, false, true);
+  };
   // The bytes of the bodies of the requests kept alive (fetch's and sendBeacon's) that are still on their way, and the most
   // they may hold together.
   var KEEPALIVE_LIMIT = 65536, keptGoing = 0;

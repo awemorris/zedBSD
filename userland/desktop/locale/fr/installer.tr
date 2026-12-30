@@ -280,7 +280,7 @@ msg	Try again	Réessayer
 # userland/desktop/installer/screens.c:823
 msg	This computer was not started with UEFI. The installer installs only on a computer started with UEFI.	Cet ordinateur n'a pas démarré en UEFI. L'installateur ne fonctionne qu'en UEFI.
 # userland/desktop/installer/screens.c:828
-msg	The installer's words follow the desktop's language (Settings, Languages).	La langue de l'installateur suit celle du bureau (Réglages, Langues).
+msg	The installer's words follow the desktop's language (Settings, Languages).	La langue de l'installateur suit celle du bureau (Paramètres, Langues).
 # userland/desktop/installer/screens.c:866
 msg	{1} is installed from one of its published releases. The newest is chosen; choose another to install it instead.	{1} est installé depuis une version publiée. La plus récente est choisie ; sélectionnez-en une autre si besoin.
 # userland/desktop/installer/screens.c:877

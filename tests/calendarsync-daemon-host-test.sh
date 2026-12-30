@@ -87,8 +87,9 @@ ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE
 
 "$CC" $CFLAGS -pthread \
 	-DOL_DAEMON_TIME_DIV=120LL \
-	"$SYNC/main.c" "$SYNC/round.c" "$SYNC/calendars.c" "$SYNC/graph.c" \
+	"$SYNC/main.c" "$SYNC/round.c" "$SYNC/calendars.c" "$SYNC/graph.c" "$SYNC/graph-read.c" \
 	"$SYNC/graph-event.c" "$SYNC/graph-rule.c" "$SYNC/notes.c" \
+	"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/queue.c" "$CORE/change.c" "$CORE/compare.c" "$CORE/join.c" \
 	"$ROOT/tests/calendarsync-services.c" \
 	"$ROOT/userland/desktop/calendar/choices.c" \
 	$CALENDAR_CORE $ONLINE_CORE \
@@ -124,7 +125,10 @@ if ! timeout 300 "$OUT/calendarsync-daemon-host-test" \
 fi
 cat "$OUT/run.log"
 
-if grep -q -E 'token-[abc]|example\.com|AAMk|Holidays|Team plans' "$OUT/run.log" "$RUN/server.log"; then
+# The daemon's messages are in run.log; the fake server records the path of
+# each request, which holds calendar ids.
+if grep -q -E 'token-[abc]|example\.com|AAMk|Holidays|Team plans' "$OUT/run.log" ||
+   grep -q -E 'token-[abc]|example\.com|Holidays|Team plans' "$RUN/server.log"; then
 	echo "a log holds a token, an address, a name or an id"
 	failures=$((failures + 1))
 fi

@@ -94,7 +94,8 @@ static const struct bind_trusted_sink trusted_named_sinks[] = {
 	{ BIND_TRUSTED_HTML, "Failed to execute 'parseFromString' on 'DOMParser'", "DOMParser parseFromString", 0 },
 	{ BIND_TRUSTED_HTML, "Failed to execute 'parseHTMLUnsafe' on 'Document'", "Document parseHTMLUnsafe", 0 },
 	{ BIND_TRUSTED_HTML, "Failed to execute 'execCommand' on 'Document'", "Document execCommand", 0 },
-	{ BIND_TRUSTED_SCRIPT_URL, "Failed to construct 'Worker'", "Worker constructor", 0 }
+	{ BIND_TRUSTED_SCRIPT_URL, "Failed to construct 'Worker'", "Worker constructor", 0 },
+	{ BIND_TRUSTED_SCRIPT_URL, "Failed to execute 'importScripts' on 'WorkerGlobalScope'", "WorkerGlobalScope importScripts", 0 }
 };
 
 /* The properties of an element that take a trusted value, by the name they are asked for (an attribute's, or the property's own), and their sinks.  Constant for the life of the program. */

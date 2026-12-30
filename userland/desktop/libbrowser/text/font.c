@@ -501,6 +501,7 @@ text_select_font(
 
 	/* Page text applies letter-spacing separately; control paths set their own. */
 	font->letter = 0;
+	font->no_kern = 0;
 
 	/* Succeeded: the selected face and independent logical/raster sizes are ready. */
 	return;
@@ -2159,6 +2160,7 @@ text_bytes_release(
 	} else {
 		wb_buffer_release(&bytes->data);
 	}
+	free(bytes->kern);
 	free(bytes);
 }
 

@@ -304,7 +304,7 @@ msg	A special monthly repeat	Répétition mensuelle spéciale
 # userland/desktop/calendar/editor.c:2993
 msg	A special yearly repeat	Répétition annuelle spéciale
 # userland/desktop/calendar/main.c:762
-msg	Settings could not be opened.	Impossible d’ouvrir Réglages.
+msg	Settings could not be opened.	Impossible d’ouvrir Paramètres.
 # userland/desktop/calendar/main.c:1984
 msg	The choice could not be saved.	Le choix n’a pas pu être enregistré.
 # userland/desktop/calendar/main.c:2112

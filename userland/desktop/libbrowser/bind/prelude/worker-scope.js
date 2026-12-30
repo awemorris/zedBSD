@@ -128,7 +128,7 @@
     var hrefs = OBJECT_CREATE(null), texts = OBJECT_CREATE(null), count = arguments.length, i, base;
     if (workerModuleScript)
       throw new SAFE_TYPE_ERROR("Failed to execute 'importScripts' on 'WorkerGlobalScope': Module scripts don't support importScripts().");
-    for (i = 0; i < count; i++) texts[i] = '' + arguments[i];
+    for (i = 0; i < count; i++) texts[i] = native.trustedString(arguments[i], '' + arguments[i], 'WorkerGlobalScope importScripts');
     base = native.scopeBase();
     for (i = 0; i < count; i++) {
       try {

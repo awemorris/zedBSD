@@ -982,6 +982,7 @@ implementation_parse(
 		if (status != 0)
 			goto cleanup;
 		html_parser_set_shadow_roots(parser, unsafe);
+		html_parser_set_detached(parser);
 		status = html_parser_feed(parser, units.data, units.length);
 		if (status == 0)
 			status = html_parser_finish(parser);

@@ -125,6 +125,9 @@ struct html_parser {
 	struct dom_element *head;
 	struct dom_element *form;
 
+	/* Whether the document has no browsing context (DOMParser's), where the form element pointer gives no control its form. */
+	int detached;
+
 	/* Whether a template with shadowrootmode becomes a shadow root. */
 	int shadow_roots;
 
@@ -203,6 +206,7 @@ void tb_process(struct html_parser *p, const struct tb_token *token);
 void tb_script_started(struct html_parser *p);
 void tb_script_ended(struct html_parser *p, struct dom_element *script);
 void tb_image_inserted(struct html_parser *p, struct dom_element *image);
+void tb_form_owns(struct html_parser *p, struct dom_element *element);
 void tb_meta_inserted(struct html_parser *p, struct dom_element *meta);
 void tb_style_opened(struct html_parser *p, struct dom_element *element);
 void tb_process_in_mode(struct html_parser *p, int mode, const struct tb_token *token);

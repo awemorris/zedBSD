@@ -1,0 +1,11 @@
+<!DOCTYPE html><body><script>
+const say=(n,v)=>console.log("TT "+n+": "+v), load=f=>new Promise(r=>{f.onload=r;document.body.append(f)}), wait=m=>new Promise(r=>setTimeout(r,m));
+const mk=(s,first)=>{const f=document.createElement("iframe"); if(s&&!first)f.src=s; return f};
+onload=async()=>{
+ for (const s of ["a.html","a.html?1",""]) { const n=history.length; const f=mk(s); await load(f); await wait(50); const m=history.length; f.remove(); await wait(50); say("add "+s, (m-n)+" "+(history.length-n)); }
+ { const n=history.length; const f=mk(""); await load(f); const p=new Promise(r=>f.onload=r); f.src="b.html"; await p; await wait(50); const m=history.length; f.remove(); await wait(50); say("blank then src", (m-n)+" "+(history.length-n)); }
+ { const n=history.length; const f=mk("a.html"); const d=document.createElement("div"); d.append(f); document.body.append(d); await new Promise(r=>f.onload=r); await wait(50); say("in a div", history.length-n); d.remove(); }
+ { const n=history.length; const d=document.createElement("div"); document.body.append(d); d.innerHTML='<iframe src="a.html?9"></iframe>'; await new Promise(r=>d.firstChild.onload=r); await wait(50); say("markup", history.length-n); d.remove(); }
+ say("done",1);
+};
+</script>

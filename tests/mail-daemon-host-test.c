@@ -8,7 +8,8 @@
 /*
  * Host test of Mail's resident: mailsync runs against accountd-fake and the
  * fake Microsoft Graph, and the test reads the account's table the way the
- * window does, and talks to the daemon on its control socket.  The bodies'
+ * window does, and talks to the daemon on its control socket.  A second fake
+ * serves Gmail for the Google account of two cases.  The bodies'
  * build of mailsync has a cap of 1 MiB, retries after 2 s, and stops itself
  * at the point MAIL_TEST_KILL names.  In the last case the feed of Mail's
  * window (mailer/feed.c) follows the resident beside the test.
@@ -18,6 +19,7 @@
 #include "userland/desktop/libonline/db.h"
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/queue.h"
+#include "userland/desktop/libonline/sync.h"
 #include "userland/desktop/mailer/feed.h"
 #include "userland/desktop/mailer/mailer.h"
 #include "userland/desktop/mailsync/fetch.h"
@@ -88,12 +90,15 @@ static unsigned service_port;
 static unsigned control_port;
 static const char *ca_file;
 static const char *daemon_log;
+static unsigned gmail_port;
+static unsigned gmail_control;
 static unsigned world_count;
 
 /* What the next daemon started is told, beyond its service. */
 static const char *daemon_kill;
 static int daemon_mains;
 static int daemon_offline;
+static int daemon_gmail;
 
 /* How many messages at the start of the inbox of mailbox_data carry a file. */
 static unsigned inbox_files;
@@ -136,6 +141,13 @@ static void test_gone_folder(void);
 static void test_sign_in_and_wait(void);
 static void test_other_service(void);
 static void test_change_refused(void);
+static void test_changes_sent(void);
+static void test_changes_cut(void);
+static char *changes_data(void);
+static void put_waiting(struct world *world, struct ol_change *change);
+static int item_state(const struct world *world, const char *folder_id, const char *id, int *read);
+static int64_t folder_unread(const struct world *world, const char *folder_id);
+static int server_message(const char *id, char *folder, size_t room, int *read);
 static int log_lines(const char *part);
 static void test_body_during_sync(void);
 static void test_body_answers(void);
@@ -149,6 +161,12 @@ static void test_body_cap(void);
 static void test_stop_while_fetching(void);
 static void run_bodies(void);
 static void test_window_feed(void);
+static void test_google(void);
+static void test_google_budget(void);
+static void gmail_load(const char *data);
+static void gmail_change(const char *json);
+static int64_t gmail_units_window(void);
+static int item_read_flag(const struct world *world, const char *id, const char *folder_id, const char *message);
 static int window_ready(void *context);
 static void window_take(struct ml_feed *feed, struct window *window);
 static int window_messages(struct ml_feed *feed, struct window *window, const char *stream, size_t count, int timeout_ms);
@@ -197,8 +215,8 @@ main(
 	int argc,
 	char **argv)
 {
-	if (argc != 10) {
-		fprintf(stderr, "usage: %s LONG SHORT CUT ACCT HOMES PORT CTRL CA LOG\n", argv[0]);
+	if (argc != 12) {
+		fprintf(stderr, "usage: %s LONG SHORT CUT ACCT HOMES PORT CTRL CA LOG GPORT GCTRL\n", argv[0]);
 		return 2;
 	}
 	binary_long = argv[1];
@@ -210,6 +228,8 @@ main(
 	control_port = (unsigned)atoi(argv[7]);
 	ca_file = argv[8];
 	daemon_log = argv[9];
+	gmail_port = (unsigned)atoi(argv[10]);
+	gmail_control = (unsigned)atoi(argv[11]);
 
 	(void)signal(SIGPIPE, SIG_IGN);
 	(void)setvbuf(stdout, NULL, _IOLBF, 0);
@@ -225,6 +245,10 @@ main(
 	test_change_refused();
 	run_bodies();
 	test_window_feed();
+	test_google();
+	test_google_budget();
+	test_changes_sent();
+	test_changes_cut();
 
 	if (test_failures != 0) {
 		printf("mail-daemon: FAIL (%d)\n", test_failures);
@@ -523,8 +547,9 @@ test_other_service(void)
 }
 
 /*
- * A change put in incoming/ is kept, blocked, and nothing is written at the
- * service.  SIGTERM ends soon, and the account is ended once on the way.
+ * A change that is refused, a move into a folder the table has not, is kept,
+ * blocked, and nothing is written at the service.  SIGTERM ends soon, and the
+ * account is ended once on the way.
  */
 static void
 test_change_refused(void)
@@ -533,6 +558,7 @@ test_change_refused(void)
 	struct ol_status_account account;
 	struct ol_change change;
 	char stream[MB_STREAM_ROOM];
+	char nowhere[MB_STREAM_ROOM];
 	char key[MB_KEY_ROOM];
 	char directory[600];
 	char inbox[MB_KEY_ROOM];
@@ -554,7 +580,8 @@ test_change_refused(void)
 	CHECK(mb_stream("F-INBOX", stream) == 0);
 	CHECK(mb_key(stream, "IN0000", key) == 0);
 	memset(&change, 0, sizeof(change));
-	CHECK(mb_change_read(key, 1, &change) == 0);
+	CHECK(mb_stream("F-NOWHERE", nowhere) == 0);
+	CHECK(mb_change_move(key, stream, nowhere, &change) == 0);
 	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/mail/" ID_A, world.home);
 	CHECK(ol_incoming_put(directory, &change, -1, uuid) == 0);
 	ol_change_clear(&change);
@@ -1810,6 +1837,12 @@ world_daemon(
 			(void)setenv("MAIL_TEST_MAINS", "1", 1);
 		if (daemon_offline != 0)
 			(void)setenv("MAIL_TEST_OFFLINE", "1", 1);
+		if (daemon_gmail != 0) {
+			(void)snprintf(base, sizeof(base), "https://127.0.0.1:%u", gmail_port);
+			(void)setenv("MAIL_TEST_GMAIL_BASE", base, 1);
+			(void)snprintf(host, sizeof(host), "127.0.0.1:%u", gmail_port);
+			(void)setenv("MAIL_TEST_GMAIL_HOST", host, 1);
+		}
 		(void)unsetenv("WAYLAND_DISPLAY");
 		(void)unsetenv("WAYLAND_SOCKET");
 		fd = open(daemon_log, O_WRONLY | O_CREAT | O_APPEND, 0600);
@@ -2271,4 +2304,512 @@ window_away(
 			return 0;
 		sleep_ms(20);
 	}
+}
+
+/* A read, a move and a removal from the trash reach the service. */
+static void
+test_changes_sent(void)
+{
+	struct world world;
+	struct ol_change change;
+	char inbox[MB_STREAM_ROOM];
+	char trash[MB_STREAM_ROOM];
+	char archive[MB_STREAM_ROOM];
+	char key[MB_KEY_ROOM];
+	char folder[32];
+	char *data;
+	int64_t end;
+	int read;
+	int found;
+
+	data = changes_data();
+	world_start(&world, binary_short, account_a, data, NULL);
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	end = mono_ms() + 10000;
+	while (item_state(&world, "F-TRASH", "TR0001", &read) == 0 && mono_ms() < end)
+		sleep_ms(50);
+	CHECK(mb_stream("F-INBOX", inbox) == 0);
+	CHECK(mb_stream("F-TRASH", trash) == 0);
+	CHECK(mb_stream("F-ARCH", archive) == 0);
+
+	/* The window puts the three changes and asks for them to be taken. */
+	memset(&change, 0, sizeof(change));
+	CHECK(mb_key(inbox, "IN0000", key) == 0);
+	CHECK(mb_change_read(key, 1, &change) == 0);
+	put_waiting(&world, &change);
+	CHECK(mb_key(inbox, "IN0001", key) == 0);
+	CHECK(mb_change_move(key, inbox, archive, &change) == 0);
+	put_waiting(&world, &change);
+	CHECK(mb_key(trash, "TR0000", key) == 0);
+	CHECK(mb_change_remove(key, &change) == 0);
+	put_waiting(&world, &change);
+
+	/* The service changes, and the table comes to match it. */
+	end = mono_ms() + 20000;
+	for (;;) {
+		found = server_message("IN0000", folder, sizeof(folder), &read) && read == 1;
+		found = found && server_message("IN0001", folder, sizeof(folder), &read) && strcmp(folder, "F-ARCH") == 0;
+		found = found && !server_message("TR0000", folder, sizeof(folder), &read);
+		found = found && item_state(&world, "F-INBOX", "IN0000", &read) != 0 && read == 1;
+		found = found && item_state(&world, "F-ARCH", "IN0001", &read) != 0;
+		found = found && item_state(&world, "F-INBOX", "IN0001", &read) == 0;
+		found = found && item_state(&world, "F-TRASH", "TR0000", &read) == 0;
+		found = found && db_count(&world, ID_A, "q/") == 0U;
+		found = found && folder_unread(&world, "F-INBOX") == 1 && folder_unread(&world, "F-ARCH") == 1;
+		if (found || mono_ms() >= end)
+			break;
+		sleep_ms(200);
+	}
+	CHECK(found);
+	CHECK(server_requests("PATCH ") == 1);
+	CHECK(server_requests("/move") == 1);
+	CHECK(server_requests("/permanentDelete") == 1);
+	world_end(&world);
+	printf("D10 done\n");
+}
+
+/*
+ * A move whose answer is cut is made once; a removal of a message another
+ * client took out of the trash does not remove it.
+ */
+static void
+test_changes_cut(void)
+{
+	struct world world;
+	struct ol_change change;
+	char inbox[MB_STREAM_ROOM];
+	char trash[MB_STREAM_ROOM];
+	char archive[MB_STREAM_ROOM];
+	char key[MB_KEY_ROOM];
+	char folder[32];
+	char *data;
+	int64_t end;
+	int read;
+	int done;
+
+	data = changes_data();
+	world_start(&world, binary_short, account_a, data,
+		    "[{\"when\":{\"method\":\"POST\",\"path\":\"/move$\"},\"do\":{\"cut_after\":true}}]");
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	end = mono_ms() + 10000;
+	while (item_state(&world, "F-TRASH", "TR0001", &read) == 0 && mono_ms() < end)
+		sleep_ms(50);
+	CHECK(mb_stream("F-INBOX", inbox) == 0);
+	CHECK(mb_stream("F-TRASH", trash) == 0);
+	CHECK(mb_stream("F-ARCH", archive) == 0);
+
+	memset(&change, 0, sizeof(change));
+	CHECK(mb_key(inbox, "IN0001", key) == 0);
+	CHECK(mb_change_move(key, inbox, archive, &change) == 0);
+	put_waiting(&world, &change);
+	end = mono_ms() + 20000;
+	for (;;) {
+		done = item_state(&world, "F-ARCH", "IN0001", &read) != 0;
+		done = done && item_state(&world, "F-INBOX", "IN0001", &read) == 0;
+		done = done && db_count(&world, ID_A, "q/") == 0U;
+		if (done || mono_ms() >= end)
+			break;
+		sleep_ms(200);
+	}
+	CHECK(done);
+	CHECK(server_requests("/move") == 1);
+	CHECK(server_message("IN0001", folder, sizeof(folder), &read) && strcmp(folder, "F-ARCH") == 0);
+
+	/* Another client takes a message out of the trash before the removal. */
+	server_change("{\"op\":\"msg_move\",\"id\":\"TR0000\",\"folder\":\"F-INBOX\"}");
+	CHECK(mb_key(trash, "TR0000", key) == 0);
+	CHECK(mb_change_remove(key, &change) == 0);
+	put_waiting(&world, &change);
+	end = mono_ms() + 20000;
+	for (;;) {
+		done = db_count(&world, ID_A, "q/") == 0U;
+		done = done && item_state(&world, "F-INBOX", "TR0000", &read) != 0;
+		done = done && item_state(&world, "F-TRASH", "TR0000", &read) == 0;
+		if (done || mono_ms() >= end)
+			break;
+		sleep_ms(200);
+	}
+	CHECK(done);
+	CHECK(server_message("TR0000", folder, sizeof(folder), &read) && strcmp(folder, "F-INBOX") == 0);
+	CHECK(server_requests("/permanentDelete") == 0);
+	CHECK(server_requests("DELETE ") == 0);
+	world_end(&world);
+	printf("D11 done\n");
+}
+
+/* An inbox, an archive and a trash with a few messages; unread counts are the mail's. */
+static char *
+changes_data(void)
+{
+	struct text text;
+	char id[32];
+	unsigned at;
+	int first;
+
+	memset(&text, 0, sizeof(text));
+	text_add(&text, "{\"count_unread\":true,\"folders\":["
+		"{\"id\":\"F-INBOX\",\"name\":\"Inbox\",\"well_known\":\"inbox\",\"unread\":0},"
+		"{\"id\":\"F-ARCH\",\"name\":\"Archive\",\"well_known\":\"archive\",\"unread\":0},"
+		"{\"id\":\"F-TRASH\",\"name\":\"Deleted\",\"well_known\":\"deleteditems\",\"unread\":0}"
+		"],\"messages\":[");
+	first = 1;
+	for (at = 0U; at < 3U; at++) {
+		(void)snprintf(id, sizeof(id), "IN%04u", at);
+		add_message(&text, &first, "F-INBOX", id, (int)at + 60, 0);
+	}
+	for (at = 0U; at < 2U; at++) {
+		(void)snprintf(id, sizeof(id), "TR%04u", at);
+		add_message(&text, &first, "F-TRASH", id, (int)at + 60, 0);
+	}
+	text_add(&text, "]}");
+	return text.bytes;
+}
+
+/* Puts a change the way the window does, and tells the daemon. */
+static void
+put_waiting(
+	struct world *world,
+	struct ol_change *change)
+{
+	char directory[600];
+	char json[96];
+	char uuid[37];
+	uint32_t request;
+
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/mail/" ID_A, world->home);
+	CHECK(ol_incoming_put(directory, change, -1, uuid) == 0);
+	ol_change_clear(change);
+	(void)snprintf(json, sizeof(json), "{\"account\":\"" ID_A "\"}");
+	CHECK(ol_watch_send(world->watch, 0U, OL_OP_TAKE, json, &request) == 0);
+}
+
+/* 1 and the read flag: the table has the message in the folder; 0: it has not. */
+static int
+item_state(
+	const struct world *world,
+	const char *folder_id,
+	const char *id,
+	int *read)
+{
+	struct mb_item item;
+	struct ol_db *db;
+	char path[600];
+	char stream[MB_STREAM_ROOM];
+	char key[MB_KEY_ROOM];
+	void *value;
+	size_t length;
+	int gone;
+	int error;
+
+	*read = 0;
+	CHECK(mb_stream(folder_id, stream) == 0);
+	CHECK(mb_key(stream, id, key) == 0);
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/mail/" ID_A "/data.db", world->home);
+	db = NULL;
+	if (ol_db_open(path, 0U, &db, NULL) != 0)
+		return 0;
+	value = NULL;
+	length = 0U;
+	gone = 0;
+	error = ol_item_get(db, key, &value, &length, &gone);
+	ol_db_close(db);
+	if (error != 0 || gone != 0) {
+		free(value);
+		return 0;
+	}
+	mb_item_init(&item);
+	if (mb_item_read(value, length, &item) == 0)
+		*read = item.read;
+	mb_item_clear(&item);
+	free(value);
+	return 1;
+}
+
+/* The unread count the table has for a folder; -1: none. */
+static int64_t
+folder_unread(
+	const struct world *world,
+	const char *folder_id)
+{
+	struct mb_folder *folders;
+	struct ol_db *db;
+	char path[600];
+	size_t count;
+	size_t at;
+	int64_t unread;
+
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/mail/" ID_A "/data.db", world->home);
+	db = NULL;
+	if (ol_db_open(path, 0U, &db, NULL) != 0)
+		return -1;
+	folders = NULL;
+	count = 0U;
+	unread = -1;
+	if (mb_folders_read(db, &folders, &count) == 0) {
+		for (at = 0U; at < count; at++) {
+			if (strcmp(folders[at].id, folder_id) == 0)
+				unread = folders[at].unread;
+		}
+		mb_folders_free(folders, count);
+	}
+	ol_db_close(db);
+	return unread;
+}
+
+/* 1, its folder and read flag: the service has the message; 0: it has not. */
+static int
+server_message(
+	const char *id,
+	char *folder,
+	size_t room,
+	int *read)
+{
+	struct mj_value *root;
+	struct mj_value *element;
+	const char *text;
+	char *body;
+	int found;
+
+	folder[0] = '\0';
+	*read = 0;
+	body = NULL;
+	root = NULL;
+	if (ctrl_http("GET", "/data", NULL, &body) != 0 || body == NULL)
+		return 0;
+	if (ol_json_parse(body, strlen(body), &root) != 0) {
+		free(body);
+		return 0;
+	}
+	free(body);
+	found = 0;
+	for (element = ol_json_array(root, "messages")->child; element != NULL; element = element->next) {
+		text = ol_json_text(element, "id");
+		if (strcmp(text, id) != 0)
+			continue;
+		found = 1;
+		(void)snprintf(folder, room, "%s", ol_json_text(element, "folder"));
+		(void)ol_json_boolean(element, "read", read);
+	}
+	mj_free(root);
+	return found;
+}
+
+/* Gives Gmail's fake its mailbox. */
+static void
+gmail_load(
+	const char *data)
+{
+	char *load;
+	size_t need;
+
+	need = strlen(data) + 32U;
+	load = malloc(need);
+	if (load == NULL)
+		abort();
+	(void)snprintf(load, need, "{\"op\":\"load\",\"data\":%s}", data);
+	gmail_change(load);
+	free(load);
+}
+
+/* A change at Gmail's fake, whose control port is another one. */
+static void
+gmail_change(
+	const char *json)
+{
+	unsigned graph;
+
+	graph = control_port;
+	control_port = gmail_control;
+	CHECK(ctrl_http("POST", "/change", json, NULL) == 0);
+	control_port = graph;
+}
+
+/* The most weight Gmail was asked for within any minute. */
+static int64_t
+gmail_units_window(void)
+{
+	struct mj_value *root;
+	char *body;
+	int64_t units;
+	unsigned graph;
+
+	graph = control_port;
+	control_port = gmail_control;
+	body = NULL;
+	CHECK(ctrl_http("GET", "/data", NULL, &body) == 0);
+	control_port = graph;
+	units = -1;
+	root = NULL;
+	if (body != NULL && ol_json_parse(body, strlen(body), &root) == 0) {
+		(void)ol_json_integer(root, "units_window", &units);
+		mj_free(root);
+	}
+	free(body);
+	return units;
+}
+
+/* The read mark of a message the table has; -1 when it has none. */
+static int
+item_read_flag(
+	const struct world *world,
+	const char *id,
+	const char *folder_id,
+	const char *message)
+{
+	char path[600];
+	char key[MB_KEY_ROOM];
+	struct mb_item item;
+	struct ol_db *db;
+	void *value;
+	size_t length;
+	int gone;
+	int read;
+
+	message_key(folder_id, message, key, sizeof(key));
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/mail/%s/data.db", world->home, id);
+	db = NULL;
+	if (ol_db_open(path, 0U, &db, NULL) != 0)
+		return -1;
+	value = NULL;
+	length = 0U;
+	gone = 0;
+	read = -1;
+	mb_item_init(&item);
+	if (ol_item_get(db, key, &value, &length, &gone) == 0 && !gone && mb_item_read(value, length, &item) == 0)
+		read = item.read;
+	mb_item_clear(&item);
+	free(value);
+	ol_db_close(db);
+	return read;
+}
+
+/* A Google account beside a Microsoft one: folders, mail, a body, a change at the service. */
+static void
+test_google(void)
+{
+	static const char data[] =
+		"{\"labels\":[{\"id\":\"Label_1\",\"name\":\"SECRET_FOLDER_92\"}],\"messages\":["
+		"{\"id\":\"g1\",\"labels\":[\"INBOX\",\"UNREAD\"],\"date\":1800000000,\"snippet\":\"one\","
+		"\"headers\":[{\"name\":\"From\",\"value\":\"secret93@example.com\"},{\"name\":\"Subject\",\"value\":\"SECRET_SUBJECT_91 one\"}]},"
+		"{\"id\":\"g2\",\"labels\":[\"INBOX\",\"Label_1\"],\"date\":1799999000,\"snippet\":\"two\","
+		"\"headers\":[{\"name\":\"Subject\",\"value\":\"SECRET_SUBJECT_91 two\"}]}]}";
+	static const char body[] =
+		"From: secret93@example.com\r\nSubject: SECRET_SUBJECT_91 one\r\n\r\none\r\n";
+	struct world world;
+	char inbox[MB_KEY_ROOM];
+	char label[MB_KEY_ROOM];
+	char microsoft[MB_KEY_ROOM];
+	char key[MB_KEY_ROOM];
+	char directory[600];
+	char path[800];
+	char bytes[256];
+	char reason[33];
+	char stream[MB_STREAM_ROOM];
+	char front[128];
+	uint32_t request;
+	char *mail;
+	FILE *file;
+	size_t got;
+	int64_t end;
+
+	item_prefix("INBOX", inbox, sizeof(inbox));
+	item_prefix("Label_1", label, sizeof(label));
+	item_prefix("F-INBOX", microsoft, sizeof(microsoft));
+	gmail_load(data);
+	mail = mailbox_data(10U, 0U, 0U, 0U, 100U);
+	daemon_gmail = 1;
+	world_start(&world, binary_long, account_a_c, mail, NULL);
+	daemon_gmail = 0;
+	free(mail);
+
+	CHECK(wait_phase(&world, ID_C, "idle", NULL, 20000));
+	CHECK(wait_count(&world, ID_C, inbox, 2U, 10000));
+	CHECK(wait_count(&world, ID_A, microsoft, 10U, 10000));
+	CHECK(db_count(&world, ID_C, "k/folder/") == 7U);
+	CHECK(item_read_flag(&world, ID_C, "INBOX", "g1") == 0);
+
+	/* A label's mail comes once its folder is shown. */
+	CHECK(mb_stream("Label_1", stream) == 0);
+	(void)snprintf(front, sizeof(front), "{\"account\":\"" ID_C "\",\"stream\":\"%s\"}", stream);
+	end = mono_ms() + 10000;
+	while (db_count(&world, ID_C, label) != 1U && mono_ms() < end) {
+		(void)ol_watch_send(world.watch, 0U, OL_OP_FRONT, front, &request);
+		sleep_ms(100);
+	}
+	CHECK(db_count(&world, ID_C, label) == 1U);
+
+	/* The body of the first. */
+	message_key("INBOX", "g1", key, sizeof(key));
+	CHECK(ask_body(&world, ID_C, key) == 0);
+	end = mono_ms() + 5000;
+	while (body_state(&world, ID_C, key, reason) != MB_BODY_THERE && mono_ms() < end)
+		sleep_ms(50);
+	CHECK(body_state(&world, ID_C, key, reason) == MB_BODY_THERE);
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/mail/" ID_C, world.home);
+	got = 0U;
+	if (mb_body_path(directory, key, MB_BODY_WHOLE, path, sizeof(path)) == 0) {
+		file = fopen(path, "rb");
+		if (file != NULL) {
+			got = fread(bytes, 1U, sizeof(bytes), file);
+			fclose(file);
+		}
+	}
+	CHECK(got == sizeof(body) - 1U && memcmp(bytes, body, got) == 0);
+
+	/* Read at the service: the next round brings it. */
+	gmail_change("{\"op\":\"msg_labels\",\"id\":\"g1\",\"remove\":[\"UNREAD\"]}");
+	send_sync(&world, ID_C);
+	end = mono_ms() + 10000;
+	while (item_read_flag(&world, ID_C, "INBOX", "g1") != 1 && mono_ms() < end)
+		sleep_ms(50);
+	CHECK(item_read_flag(&world, ID_C, "INBOX", "g1") == 1);
+
+	world_end(&world);
+	printf("G1 done\n");
+}
+
+/* A first reading of 300 messages stays under the minute's weight. */
+static void
+test_google_budget(void)
+{
+	struct world world;
+	struct text data;
+	char inbox[MB_KEY_ROOM];
+	char *mail;
+	int64_t units;
+	int64_t before;
+	int64_t stopped;
+	unsigned index;
+
+	memset(&data, 0, sizeof(data));
+	text_add(&data, "{\"messages\":[");
+	for (index = 0U; index < 300U; index++)
+		text_add(&data, "%s{\"id\":\"m%u\",\"labels\":[\"INBOX\"],\"date\":%lld}", index == 0U ? "" : ",", index,
+			 (long long)time(NULL) - (long long)index);
+	text_add(&data, "]}");
+	gmail_load(data.bytes);
+	free(data.bytes);
+	mail = mailbox_data(1U, 0U, 0U, 0U, 100U);
+	daemon_gmail = 1;
+	world_start(&world, binary_long, account_a_c, mail, NULL);
+	daemon_gmail = 0;
+	free(mail);
+
+	item_prefix("INBOX", inbox, sizeof(inbox));
+	sleep_ms(65000);
+	units = gmail_units_window();
+	printf("units in a minute: %lld\n", (long long)units);
+	CHECK(units <= 3500);
+	CHECK(units >= 3000);
+	CHECK(db_count(&world, ID_C, inbox) > 0U);
+
+	/* A stop ends the wait for the budget at once. */
+	before = mono_ms();
+	CHECK(world_stop_daemon(&world, SIGTERM) >= 0);
+	stopped = mono_ms() - before;
+	CHECK(stopped < 5000);
+	world_end(&world);
+	printf("G2 done\n");
 }

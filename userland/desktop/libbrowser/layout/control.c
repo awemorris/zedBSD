@@ -1663,7 +1663,7 @@ layout_units_width(
 	for (more = text_shape_next(&walk, &shaped);
 	     more > 0;
 	     more = text_shape_next(&walk, &shaped)) {
-		error = text_glyph(text, font, shaped.code_point, 0, &glyph);
+		error = text_shaped_glyph(&walk, &shaped, &glyph);
 		if (error != 0)
 			return error;
 		*width = layout_pen_advance(*width, (layout_unit)glyph.advance_units);
@@ -1762,7 +1762,7 @@ layout_units_to(
 
 			/* Its advance, with those of the glyphs drawn for the same characters. */
 			do {
-				error = text_glyph(walk->shape.system, walk->shape.font, shaped.code_point, 0, &glyph);
+				error = text_shaped_glyph(&walk->shape, &shaped, &glyph);
 				if (error != 0)
 					return error;
 				walk->advance += (layout_unit)glyph.advance_units;
@@ -2943,7 +2943,7 @@ layout_text_lines_next(
 				if (lines->break_all) {
 					can_break = text_break_letters(previous, code_point, lines->break_flags);
 				} else {
-					can_break = text_break_between(previous, code_point, lines->break_flags);
+					can_break = text_break_between(previous, text_break_next(code_point, lines->units + index + used, hard - index - used), lines->break_flags);
 				}
 			}
 			if (can_break) {
@@ -2967,7 +2967,7 @@ layout_text_lines_next(
 
 				/* Sums the advances of this glyph and any trailing reordered glyphs for the same units. */
 				do {
-					error = text_glyph(lines->text, &lines->font, shaped.code_point, 0, &glyph);
+					error = text_shaped_glyph(&walk, &shaped, &glyph);
 					if (error != 0)
 						return error;
 					advance = layout_pen_advance(advance, (layout_unit)glyph.advance_units);

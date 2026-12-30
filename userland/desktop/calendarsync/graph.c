@@ -16,6 +16,7 @@
  */
 
 #include "userland/desktop/calendarsync/graph.h"
+#include "userland/desktop/calendarsync/graph-internal.h"
 
 #include "userland/desktop/calendarsync/graph-event.h"
 #include "userland/desktop/libonline/link.h"
@@ -43,6 +44,11 @@
 #define CG_POLL_MS		(30LL * 60LL * 1000LL)
 #endif
 
+/* Whether its calendars may be written; a test may say so before it does. */
+#ifndef CG_WRITES
+#define CG_WRITES		0
+#endif
+
 static void cg_calendars(struct ol_worker *worker, const char *base, struct cs_found *found, struct ol_outcome *outcome);
 static int calendars_page(struct mj_value *root, struct cs_found *found);
 static void calendars_first(struct cs_found *found);
@@ -50,12 +56,14 @@ static void outcome_end(struct ol_outcome *outcome, unsigned kind, const char *w
 
 static const struct cs_service cg_row = {
 	KL_ONLINE_SERVICE_MICROSOFT_WORK,
-	0,
+	CG_WRITES,
 	cg_calendars,
-	NULL,
-	NULL,
-	NULL,
-	CG_POLL_MS
+	cg_page,
+	cg_page_end,
+	cg_scope,
+	CG_POLL_MS,
+	cg_create,
+	cg_created
 };
 
 /*
@@ -81,6 +89,24 @@ cg_get(
 	const char *url,
 	unsigned flags,
 	unsigned most,
+	struct mj_value **root,
+	struct ol_outcome *outcome)
+{
+	/* Classified as every request is. */
+	cg_get_classified(worker, url, flags, most, NULL, root, outcome);
+}
+
+/*
+ * Makes one GET to the service whose classification the caller has the last
+ * word on; otherwise as cg_get.
+ */
+void
+cg_get_classified(
+	struct ol_worker *worker,
+	const char *url,
+	unsigned flags,
+	unsigned most,
+	cg_classify_fn *classify,
 	struct mj_value **root,
 	struct ol_outcome *outcome)
 {
@@ -113,6 +139,7 @@ cg_get(
 	call.request.cancel = cancel;
 	call.flags = flags;
 	call.cost = 1U;
+	call.classify = classify;
 	session = ol_worker_session(worker);
 	http = ol_worker_http(worker);
 	ol_session_call(session, http, &call, outcome);
@@ -181,8 +208,12 @@ cg_calendars(
 		if (outcome->kind != OL_DONE)
 			goto fail;
 		error = calendars_page(root, found);
+		if (error == ENOMEM) {
+			outcome_end(outcome, OL_FAILED, "");
+			goto fail;
+		}
 		if (error != 0) {
-			outcome_end(outcome, error == ENOMEM ? OL_FAILED : OL_BROKEN, "");
+			outcome_end(outcome, OL_BROKEN, "");
 			goto fail;
 		}
 

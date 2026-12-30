@@ -1315,11 +1315,14 @@ element that would ask for it again.
 
 ## libbrowser: PDF documents
 
-A PDF is shown in a viewer only in a build with `WB_PDF_ENTRY=1`; the default
-is 0. The same viewer serves a PDF opened as a page and one in an `iframe`,
-`object` or `embed` (`page/page.h`, `pdf/pdf-view.c`). The viewer's document
-is fixed markup, with nothing of the PDF, its name or its title in it, and it
-has an origin of its own, so the page around it cannot read what it shows.
+A PDF is shown in a viewer where its reader, `keiland-pdf`, can be started
+(`page_pdf_available`); elsewhere, such as on a system that cannot narrow a
+process's rights, it is a file the browser cannot show, and
+`navigator.pdfViewerEnabled` is false. The same viewer serves a PDF opened as
+a page and one in an `iframe`, `object` or `embed` (`page/page.h`,
+`pdf/pdf-view.c`). The viewer's document is fixed markup, with nothing of the
+PDF, its name or its title in it, and it has an origin of its own, so the page
+around it cannot read what it shows.
 
 Each document has one client, one thread and one reader process, `keiland-pdf`
 (`pdf/pdf-client.h`; see [The PDF reader's process](security.md#the-pdf-readers-process)).
@@ -1478,7 +1481,7 @@ side, and is an Intel, NVIDIA or AMD GPU or a device on the CPU. Other GPUs
 draw canvases into pixels. `BROWSER_CANVAS=cpu` turns records off;
 `BROWSER_CANVAS=record` records on any GPU, and without one.
 
-With `BROWSER_CANVAS_FILLS=on` (off otherwise), a record keeps a gradient's
+Unless `BROWSER_CANVAS_FILLS=off`, a record keeps a gradient's
 fill as what it paints from: a run of quads with the gradient's geometry, the
 global alpha and the ramp of its stops (2048 premultiplied colors, made once
 for a gradient and shared by equal ones). The CPU colors such a run pixel by
@@ -1497,7 +1500,7 @@ With the same setting, `drawImage` of a picture that keeps its pixels by a hold
 that holds those pixels and the placement: the part of the picture read, the
 rectangle drawn into and the map between them. Nothing draws into pixels
 another holds, so they stay as they were. This applies where the transform only
-moves, the clip is a box of pixels, the compositing draws on the canvas
+moves and stretches, the clip is a box of pixels, the compositing draws on the canvas
 itself, the downscale needs no area averaging, and the part is at most 2048 on
 a side, 4 MiB and the canvas's own bytes. The CPU samples such a run as
 drawing directly does. The GPU keeps each part, told apart by the picture's
@@ -1690,7 +1693,8 @@ its own. It and its owner (a window of the page's thread, of an iframe's thread
 or of another worker) talk over a hidden pair of message ports of the view's
 registry (`view/ports.c`); the owner's end stays with the `Worker` object, the
 other is at home in the worker's window. Workers are made only by a view of its
-own threads, and the `Worker` interface is shown only with `BROWSER_WORKER=1`.
+own threads, and the `Worker` interface is shown unless `BROWSER_WORKER=0`
+hides it.
 
 Two locks guard them: the frames' registry lock (the list, each worker's state,
 the registry) and each worker's own (its inbox and what other threads ask of
@@ -1712,7 +1716,10 @@ no script and no stream of events) and there are at most 16: they stand still,
 with their timers, their clocks and the messages sent to them, until the page
 is shown again, and they do not count among the 64. A page whose workers are
 busy, or more than that, is not put away: it unloads, its workers end with it
-and it is loaded again when gone back to.
+and it is loaded again when gone back to. The workers are put away before the
+page hears `pagehide`, so what its handlers send them waits for the page to be
+shown; a worker those handlers make is put away only if it is at rest by the
+time they return, and otherwise the page is not kept.
 
 A Content-Security-Policy governs a worker as Chromium's does. Its making is
 asked of the owner's `worker-src`, or else `child-src`, `script-src` and
@@ -1723,6 +1730,8 @@ script from a server only under those of its response's headers (with its
 `Referrer-Policy`). Inside it, `importScripts` and `import()` are judged by the
 worker's `script-src` (`'strict-dynamic'` trusts them), `eval` as in a page,
 `fetch` by `connect-src` and a nested worker by the worker's `worker-src`.
+A module worker's static imports are judged by its maker's `worker-src`, and
+the worker's own policies come in once they are loaded, before it evaluates.
 
 The root script of a module worker (`type: 'module'`) is fetched by its owner,
 as a classic one's is, and what it imports by the worker's own thread, through
@@ -1742,7 +1751,7 @@ of the bytes and the type in one table under the frames' lock
 there (`url_get`), and a URL goes when it is revoked or its window goes. The
 table holds at most an eighth of memory (between 256 MiB and 4 GiB); beyond
 that a URL works only in the window that made it, and the console says so. A
-page without workers (or without `BROWSER_WORKER=1`) copies nothing.
+page without workers (or with `BROWSER_WORKER=0`) copies nothing.
 
 ## Terminal: the grid of characters
 
@@ -1876,6 +1885,9 @@ default, or moving a focused gap with the keyboard.
   press. Double-click and double-tap (within 400 ms, moving less than 4 units)
   reset to default; Escape and touch cancel restore the pre-drag width; focus
   loss or a competing overlay finishes at the current width (`pn_let_go`).
+  The pointer takes the left and right arrows over a band and keeps them while
+  the mouse drags, and the plain arrow otherwise: each application passes what
+  `pn_cursor` reports to `kl_window_set_cursor` once a round of its loop.
   Each visible gap registers a zero-width-clipped quiet button in `kl_ui` to
   join Tab order and draws a 2-unit `accent` focus ring around the bar; Left
   and Right move the seam by 8 units (40 with Shift, widening a right-hand pane
