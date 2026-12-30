@@ -3657,6 +3657,16 @@ ml_view_notice(
 }
 
 void
+ml_view_place(
+	struct ml_view *view,
+	const char *id,
+	const char *stream)
+{
+	(void)snprintf(view->online, sizeof(view->online), "%s", id);
+	(void)snprintf(view->stream, sizeof(view->stream), "%s", stream);
+}
+
+void
 ml_view_ask(
 	struct ml_view *view,
 	unsigned question,
@@ -4853,7 +4863,11 @@ scenario_main_status_failed(
 	ml_store_release();
 }
 
-/* The menu's Add Online Account opens Settings on the accounts' page; Add Account beside it stays the view's form. */
+/*
+ * The menu has Add Account alone, which is the view's (its page offers the
+ * services).  The window's action for the online accounts, which the status
+ * line asks, opens Settings on their page.
+ */
 static void
 scenario_main_online_account(void)
 {
@@ -4867,7 +4881,7 @@ scenario_main_online_account(void)
 	mailer.app = &mock_app_handle;
 	mailer.window = &mock_window_handle;
 
-	/* Both entries are in the menu, under the same head. */
+	/* One entry adds an account. */
 	online = NULL;
 	manual = NULL;
 	for (index = 0U; index < sizeof(ml_menu) / sizeof(ml_menu[0]); index++) {
@@ -4876,20 +4890,19 @@ scenario_main_online_account(void)
 		if (strcmp(ml_menu[index].label, "Add Account") == 0)
 			manual = &ml_menu[index];
 	}
-	test_check(online != NULL && manual != NULL, "online: both entries are in the menu");
-	if (online == NULL || manual == NULL)
+	test_check(online == NULL && manual != NULL, "online: the menu has Add Account alone");
+	if (manual == NULL)
 		return;
-	test_check(online->parent == manual->parent, "online: the entries are side by side");
 
-	/* The online one launches Settings from this window, and the view hears nothing. */
-	ml_action(&mailer, online->action);
+	/* The online accounts' action launches Settings from this window, and the view hears nothing. */
+	ml_action(&mailer, ML_ACTION_ONLINE_ACCOUNT);
 	test_check(mock_launch_calls == 1U && strcmp(mock_launched, "/usr/bin/settings cloud") == 0, "online: Settings opens on the accounts' page");
 	test_check(mock_launch_from == &mock_window_handle, "online: the launch is from the window");
 	test_check(mock_view_action == 0U && mailer.view.notice[0] == '\0', "online: the view hears nothing");
 
 	/* A launch that fails is told. */
 	mock_launch_error = ENOENT;
-	ml_action(&mailer, online->action);
+	ml_action(&mailer, ML_ACTION_ONLINE_ACCOUNT);
 	test_check(main_notice_is(&mailer, "Settings could not be opened."), "online: a failure is told");
 
 	/* The other one goes to the view as before. */
