@@ -10,7 +10,8 @@
  * zedBSD, the button at the title bar's left on Windows.  It offers what the
  * browser does: File (New Tab, Reopen Closed Tab, Close, Quit), Edit (Copy,
  * Paste), View (Reload, Zoom In, Zoom Out, Actual Size, Full Screen), Go
- * (Back, Forward) and Help (About).  The zoom items carry no shortcut: a page,
+ * (Back, Forward), Bookmarks (Add This Page, Show Bookmarks) and Help (About).
+ * The zoom items carry no shortcut: a page,
  * a map or a PDF's viewer may use Control with the plus, the minus or the zero
  * itself, and the view asks the window to zoom only when nothing took it.
  *
@@ -53,6 +54,7 @@
 #define MENU_VIEW		3U
 #define MENU_GO			4U
 #define MENU_HELP		5U
+#define MENU_BOOKMARKS		6U
 
 /* The items. */
 #define MENU_CLOSE		10U
@@ -73,6 +75,8 @@
 #define MENU_GO_LINE		42U
 #define MENU_HISTORY		43U
 #define MENU_ABOUT		50U
+#define MENU_BOOKMARK_ADD	60U
+#define MENU_BOOKMARK_SHOW	61U
 
 /* The most rows the menu over the page has: a link's three and the five of the edits. */
 #define MENU_CONTEXT_ROWS	8U
@@ -103,6 +107,9 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_FORWARD, MENU_GO, KL_MENU_ITEM_NORMAL, "Forward", SHELL_TITLEBAR_ACTION + SHELL_CONTROL_FORWARD, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_GO_LINE, MENU_GO, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_HISTORY, MENU_GO, KL_MENU_ITEM_NORMAL, "History", SHELL_MENU_ACTION + SHELL_MENU_HISTORY, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_BOOKMARKS, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Bookmarks", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_BOOKMARK_ADD, MENU_BOOKMARKS, KL_MENU_ITEM_NORMAL, "Add This Page", SHELL_MENU_ACTION + SHELL_MENU_BOOKMARK_ADD, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_BOOKMARK_SHOW, MENU_BOOKMARKS, KL_MENU_ITEM_NORMAL, "Show Bookmarks", SHELL_MENU_ACTION + SHELL_MENU_BOOKMARKS, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_HELP, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "Help", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_ABOUT, MENU_HELP, KL_MENU_ITEM_NORMAL, "About " SHELL_MENU_NAME, SHELL_MENU_ACTION + SHELL_MENU_ABOUT, KL_MENU_ROLE_ABOUT, 0U, 0U }
 };

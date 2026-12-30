@@ -8,10 +8,11 @@
 /*
  * The library's window: its kl_window and frames (on glass where the
  * compositor has it), its input and its view (library-view.c), which shows
- * the history read by the library's thread.  The history is read when the
- * window opens, when the program asks, when the window gets the keyboard a
- * while after the last read, and after a removal.  A menu of the rows and
- * the clipboard are the window's; a removal is asked of the library's thread
+ * the history read by the library's thread and the program's bookmarks.  The
+ * history and the bookmarks are read when the window opens, when the program
+ * asks, when the window gets the keyboard a while after the last read, and
+ * after a removal.  A menu of the rows, the clipboard and the left panel's
+ * width (panes.h) are the window's; a removal is asked of the library's thread
  * here, and what the person chose is given to the program, which opens pages
  * in a browser window and forgets the closed tabs removed.
  */
@@ -34,6 +35,9 @@
 /* The keys that close the window and end the program with Control. */
 #define LIBRARY_KEY_Q		16U
 #define LIBRARY_KEY_W		17U
+
+/* The name the pane widths are kept under. */
+#define LIBRARY_APP		"browser"
 
 /* The longest path of a font. */
 #define LIBRARY_PATH_MAX	1100U
@@ -85,6 +89,10 @@ static void window_act(struct shell_library_window *w, struct library_act *act);
 static void window_menu(struct shell_library_window *w, int x, int y);
 static void window_keys(struct shell_library_window *w);
 static void window_glass(struct shell_library_window *w);
+static void window_panes(struct shell_library_window *w, unsigned flags);
+static void window_pane_tick(struct shell_library_window *w);
+static void window_pane_keep(struct shell_library_window *w, uint64_t now_us, int all);
+static int window_wait_frame(const struct shell_library_window *w);
 static void window_present(struct shell_library_window *w, const struct kl_rect *parts, unsigned count);
 static double window_units(unsigned scale, double pixels);
 static int window_pixel(int units, unsigned scale);
@@ -160,6 +168,9 @@ shell_library_window_open(
 		return ENOMEM;
 	}
 
+	/* The left panel as wide as the person left it. */
+	pn_keep_load(&w->view.panes, LIBRARY_APP);
+
 	/* The history is read; the frames show "Loading..." until it comes. */
 	shell_library_window_reload(w);
 
@@ -179,9 +190,11 @@ shell_library_window_close(
 	if (w == NULL)
 		return;
 
-	/* A window not fully opened lacks some parts. */
-	if (w->view_made)
+	/* A window not fully opened lacks some parts; a width not written yet is written. */
+	if (w->view_made) {
+		window_pane_keep(w, kl_clock_us(), 1);
 		library_view_release(&w->view);
+	}
 	if (w->ui != NULL)
 		kl_ui_destroy(w->ui);
 	if (w->canvas_made)
@@ -208,7 +221,7 @@ shell_library_window_kui(
 }
 
 /*
- * Asks the library's thread to read the history again.
+ * Asks the library's thread to read the history and the bookmarks again.
  */
 void
 shell_library_window_reload(
@@ -216,6 +229,13 @@ shell_library_window_reload(
 {
 	struct history_list none;
 	int error;
+
+	/* The bookmarks, whose answer the program gives the window; one that cannot be asked for says why. */
+	error = shell_library_bookmarks(w->library);
+	if (error != 0) {
+		w->view.bookmarks_error = error;
+		w->dirty = 1;
+	}
 
 	/* Asked; until a first load answers, the window says it is reading. */
 	w->loaded_ms = shell_library_now();
@@ -231,6 +251,40 @@ shell_library_window_reload(
 	memset(&none, 0, sizeof(none));
 	w->answered = 1;
 	library_view_take(&w->view, &none, error, w->loaded_ms);
+	w->dirty = 1;
+}
+
+/*
+ * Takes the program's bookmarks and why they could not be read.
+ */
+void
+shell_library_window_bookmarks(
+	struct shell_library_window *w,
+	const struct bookmark_list *bookmarks,
+	int error)
+{
+	/* The view shows them in place of the old ones. */
+	w->view.bookmarks_error = error;
+	library_view_bookmarks(&w->view, bookmarks);
+	w->dirty = 1;
+}
+
+/*
+ * Shows the history or the bookmarks; bookmarks already shown keep their
+ * folder.
+ */
+void
+shell_library_window_place(
+	struct shell_library_window *w,
+	int bookmarks)
+{
+	/* From the history to the bookmarks' root. */
+	if (bookmarks && w->view.place == LIBRARY_PLACE_HISTORY)
+		library_view_go(&w->view, BOOKMARK_ROOT);
+
+	/* From a folder to the history. */
+	if (!bookmarks && w->view.place != LIBRARY_PLACE_HISTORY)
+		library_view_go(&w->view, LIBRARY_PLACE_HISTORY);
 	w->dirty = 1;
 }
 
@@ -266,7 +320,14 @@ shell_library_window_event(
 	struct shell_library_window *w,
 	const struct kl_window_event *event)
 {
+	unsigned flags;
 	int redraw;
+
+	/* The gap beside the left panel is dragged first; its input goes no further. */
+	flags = pn_input(&w->view.panes, w->ui, event, w->scale);
+	window_panes(w, flags);
+	if ((flags & PN_TOOK) != 0U)
+		return;
 
 	/* Any input but a motion may change what is shown. */
 	if (event->kind != KL_WINDOW_MOTION)
@@ -358,6 +419,9 @@ shell_library_window_round(
 		return 0;
 	}
 
+	/* The gap's waiting marks and keys, and the pointer's shape. */
+	window_pane_tick(w);
+
 	/* A new size first. */
 	if (w->resized) {
 		w->resized = 0;
@@ -392,29 +456,19 @@ int
 shell_library_window_wait(
 	const struct shell_library_window *w)
 {
-	int pace;
+	int frame;
+	int pane;
 
-	/* What waits for the next round at once. */
-	if (w->resized || w->closing || w->quitting || w->middle_url != NULL || w->menu_item != 0U)
-		return 0;
+	/* The next frame's time, or a waiting width's or mark's if that is sooner. */
+	frame = window_wait_frame(w);
+	pane = pn_wait(&w->view.panes, kl_clock_us());
+	if (pane < 0)
+		return frame;
+	if (frame < 0 || pane < frame)
+		return pane;
 
-	/* Nothing to draw. */
-	if (w->pixels == NULL)
-		return -1;
-	if (!w->dirty && !w->moving && !w->lit_changed)
-		return -1;
-
-	/* The compositor's answer first. */
-	pace = kl_window_frame_wait(w->window, kl_clock_us());
-	if (pace != 0)
-		return pace;
-
-	/* A frame due now, unless the compositor had no buffer for the last one. */
-	if (!w->present_busy && (w->dirty || w->lit_changed))
-		return 0;
-
-	/* Succeeded: a moving frame's time. */
-	return LIBRARY_MOVING_MS;
+	/* Succeeded: the frame's time. */
+	return frame;
 }
 
 /*
@@ -443,6 +497,36 @@ shell_library_window_quit(
 	quitting = w->quitting;
 	w->quitting = 0;
 	return quitting;
+}
+
+/* How long until the next frame is due (ms), or -1. */
+static int
+window_wait_frame(
+	const struct shell_library_window *w)
+{
+	int pace;
+
+	/* What waits for the next round at once. */
+	if (w->resized || w->closing || w->quitting || w->middle_url != NULL || w->menu_item != 0U)
+		return 0;
+
+	/* Nothing to draw. */
+	if (w->pixels == NULL)
+		return -1;
+	if (!w->dirty && !w->moving && !w->lit_changed)
+		return -1;
+
+	/* The compositor's answer first. */
+	pace = kl_window_frame_wait(w->window, kl_clock_us());
+	if (pace != 0)
+		return pace;
+
+	/* A frame due now, unless the compositor had no buffer for the last one. */
+	if (!w->present_busy && (w->dirty || w->lit_changed))
+		return 0;
+
+	/* Succeeded: a moving frame's time. */
+	return LIBRARY_MOVING_MS;
 }
 
 /* Opens the text the view is written with: the pages' sans and fallback, or the bundled data's. */
@@ -526,7 +610,7 @@ window_button(
 	struct shell_library_window *w,
 	const struct kl_window_event *event)
 {
-	const struct library_row *entry;
+	const char *url;
 	long row;
 	int x;
 	int y;
@@ -562,13 +646,11 @@ window_button(
 	x = (int)window_units(w->scale, event->x);
 	y = (int)window_units(w->scale, event->y);
 	row = library_view_row_at(&w->view, &w->style, (int)w->logical_width, (int)w->logical_height, x, y);
-	if (row < 0)
-		return;
-	entry = &w->view.rows.rows[row];
-	if (entry->heading)
+	url = library_view_row_url(&w->view, row);
+	if (url == NULL)
 		return;
 	free(w->middle_url);
-	w->middle_url = strdup(w->view.visits.visits[entry->visit].url);
+	w->middle_url = strdup(url);
 }
 
 /* The keyboard came: a read a while old is made again. */
@@ -654,9 +736,11 @@ window_frame(
 {
 	struct kl_rect parts[KL_FRAME_PARTS_MAX];
 	struct library_act chosen;
+	uint64_t ended;
 	unsigned count;
 	unsigned index;
 	int need;
+	int whole;
 
 	/* Only the widget under the pointer changed: drawn within the parts the widgets tell. */
 	count = 0U;
@@ -693,6 +777,13 @@ window_frame(
 	kl_ui_window_text(w->ui, w->window);
 	window_glass(w);
 	window_present(w, parts, count);
+
+	/* A drag of the gap turns to a guide line when whole frames are slow. */
+	ended = kl_clock_us();
+	whole = 0;
+	if (count == 0U)
+		whole = 1;
+	pn_drawn(&w->view.panes, now_us, ended, whole);
 
 	/* The keys no widget took are the view's. */
 	window_keys(w);
@@ -761,6 +852,8 @@ window_keys(
 	struct shell_library_window *w)
 {
 	struct kl_event event;
+	uint64_t now;
+	unsigned flags;
 	int taken;
 	int used;
 
@@ -769,35 +862,101 @@ window_keys(
 		taken = kl_ui_take(w->ui, &event);
 		if (!taken)
 			break;
+
+		/* A key goes to the focused gap first. */
+		if (event.kind == KL_EVENT_KEY) {
+			now = kl_clock_us();
+			flags = pn_key(&w->view.panes, w->ui, &event, now);
+			window_panes(w, flags);
+			if ((flags & PN_TOOK) != 0U)
+				continue;
+		}
 		used = library_view_key(&w->view, &event);
 		if (used)
 			w->dirty = 1;
 	}
 }
 
-/* Sets the frame's glass under the panel; a compositor without it leaves the window opaque from the next frame. */
+/* What the panes made of an input: the whole window drawn again, or the parts they damaged. */
+static void
+window_panes(
+	struct shell_library_window *w,
+	unsigned flags)
+{
+	/* A width that changes moves everything. */
+	if ((flags & PN_WHOLE) != 0U) {
+		w->dirty = 1;
+		return;
+	}
+
+	/* A bar or a line only its part. */
+	if ((flags & PN_PART) != 0U)
+		w->lit_changed = 1;
+}
+
+/* Carries out the panes' waiting marks and keys, shows the pointer's shape and writes a width that is due. */
+static void
+window_pane_tick(
+	struct shell_library_window *w)
+{
+	uint64_t now;
+	unsigned flags;
+	unsigned cursor;
+
+	/* A keyed reset or a mark whose time came. */
+	now = kl_clock_us();
+	flags = pn_tick(&w->view.panes, w->ui, now);
+	window_panes(w, flags);
+
+	/* The shape over the gap; the same shape again sends nothing. */
+	cursor = pn_cursor(&w->view.panes);
+	(void)kl_window_set_cursor(w->window, cursor);
+
+	/* A width whose time came is written. */
+	window_pane_keep(w, now, 0);
+}
+
+/* Writes the pane widths that are due (all of them at the close). */
+static void
+window_pane_keep(
+	struct shell_library_window *w,
+	uint64_t now_us,
+	int all)
+{
+	int error;
+
+	/* A width that cannot be kept is this run's alone. */
+	error = pn_keep_save(&w->view.panes, LIBRARY_APP, now_us, all);
+	if (error != 0) {
+		printf("ZBROWSER ERROR library-pane error=%d\n", error);
+		fflush(stdout);
+	}
+}
+
+/* Sets the frame's glass under the panels; a compositor without it leaves the window opaque from the next frame. */
 static void
 window_glass(
 	struct shell_library_window *w)
 {
-	struct kl_glass_panel panel;
+	struct kl_glass_panel panels[LIBRARY_PANELS];
 	size_t count;
+	size_t i;
 	int error;
 
 	/* An opaque window has none. */
 	if (!w->style.glass)
 		return;
 
-	/* The view's panel, in pixels. */
-	count = library_view_panels((int)w->logical_width, (int)w->logical_height, &panel, 1U);
-	if (count != 0U) {
-		panel.x = window_pixel(panel.x, w->scale);
-		panel.y = window_pixel(panel.y, w->scale);
-		panel.width = window_pixel(panel.width, w->scale);
-		panel.height = window_pixel(panel.height, w->scale);
-		panel.radius = window_pixel(panel.radius, w->scale);
+	/* The view's panels, in pixels. */
+	count = library_view_panels(&w->view, (int)w->logical_width, (int)w->logical_height, panels, LIBRARY_PANELS);
+	for (i = 0U; i < count; i++) {
+		panels[i].x = window_pixel(panels[i].x, w->scale);
+		panels[i].y = window_pixel(panels[i].y, w->scale);
+		panels[i].width = window_pixel(panels[i].width, w->scale);
+		panels[i].height = window_pixel(panels[i].height, w->scale);
+		panels[i].radius = window_pixel(panels[i].radius, w->scale);
 	}
-	error = kl_window_set_glass(w->window, &panel, count);
+	error = kl_window_set_glass(w->window, panels, count);
 	if (error != 0) {
 		w->style.glass = 0;
 		w->dirty = 1;

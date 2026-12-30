@@ -6,9 +6,16 @@
  */
 
 /*
- * The window of the browser's history: one panel with a search field and the
- * pages visited, newest first, under a heading for each day.  Each page shows
- * the time, the title and, when there is room, the host.
+ * The library's window (see library-view.h): the left panel (library-side.c),
+ * whose width the person chooses by dragging the gap beside it, and the right
+ * panel with a search field and what the left one chose.  A window narrower
+ * than 480 has no left panel; a button beside the search changes between the
+ * history and the bookmarks.
+ *
+ * In the history the pages visited stand newest first under a heading for each
+ * day.  Each page shows the time, the title and, when there is room, the host.
+ * In the bookmarks a folder's folders and pages stand in their order, and
+ * words searched find them in every folder.
  *
  * The rows are built again when the words searched change or new visits are
  * taken; a frame draws only the rows that show.  Enter or the down arrow in
@@ -18,6 +25,9 @@
  * long press on a row opens its menu, which also removes a whole site.  The
  * list changes only when the history is read again after a removal.
  *
+ * A bookmark opens as a page of the history does; a folder opens into the
+ * list.
+ *
  * "Clear History..." beside the search puts a card in place of the search and
  * the list, which asks how far back to clear (the last hour at first); what
  * is not drawn takes no input, so that the rows wait behind it unused.
@@ -25,7 +35,9 @@
 
 #include "shell/library-view.h"
 
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -63,6 +75,14 @@
 #define LIBRARY_BODY_LINES	6
 #define LIBRARY_BODY_MAX	512U
 
+/* The left panel: its width when not chosen, the least and most it is dragged to, the least the right one keeps, the width below which it is not shown, and the gap on glass. */
+#define LIBRARY_SIDE_DEFAULT	200
+#define LIBRARY_SIDE_MIN	120
+#define LIBRARY_SIDE_MAX	360
+#define LIBRARY_MAIN_LEAST	300
+#define LIBRARY_COMPACT		480
+#define LIBRARY_GLASS_GAP	8
+
 /* The key F, which goes to the search with Control. */
 #define LIBRARY_KEY_F		33U
 
@@ -73,8 +93,28 @@
 #define LIBRARY_ID_SPAN		4U
 #define LIBRARY_ID_CLEAR	5U
 #define LIBRARY_ID_CANCEL	6U
+#define LIBRARY_ID_PLACE	7U
 
-static void view_rects(const struct library_view *view, const struct kl_style *style, int width, int height, struct kl_rect *panel, struct kl_rect *search, struct kl_rect *button, struct kl_rect *list);
+/* Where the parts of the right panel stand, in units. */
+struct library_layout {
+	struct kl_rect panel;
+	struct kl_rect toggle;		/* History or Bookmarks, without the left panel */
+	struct kl_rect search;
+	struct kl_rect button;		/* Clear History..., in the history */
+	struct kl_rect list;
+};
+
+static void view_columns(const struct library_view *view, int width, int height, int gap, struct kl_rect *side, struct kl_rect *panel);
+static void view_layout(const struct library_view *view, const struct kl_style *style, int width, int height, struct library_layout *layout);
+static void view_side(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height);
+static void view_toggle(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect);
+static int view_searching(const struct library_view *view);
+static size_t view_count(const struct library_view *view);
+static const struct bookmark *view_item(const struct library_view *view, long index);
+static int view_shown_build(struct library_view *view);
+static void view_top(struct library_view *view);
+static void view_row_bookmark(const struct kl_style *style, const struct bookmark *item, const struct kl_rect *row, int inner, kl_color ink, int selected);
+static int view_row_host(const struct kl_style *style, const char *url, int inner, int end, int baseline, kl_color color);
 static void view_clear_button(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect);
 static void view_ask(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel, struct library_act *act);
 static int view_body(const struct kl_style *style, const char *body, int x, int y, int width);
@@ -105,6 +145,11 @@ static const char *const view_months[12] = {
 	"Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
 };
 
+/* The left panel, whose width is kept from one run to the next. */
+static const struct pn_spec view_pane_specs[1] = {
+	{ "browser.pane.library", PN_LEFT, LIBRARY_SIDE_MIN, LIBRARY_SIDE_MAX }
+};
+
 /*
  * Sets up a view with no visits, the keyboard going to the search.
  */
@@ -122,9 +167,23 @@ library_view_init(
 	if (error != 0)
 		return error;
 
-	/* The person starts by typing what to look for. */
+	/* The left panel's scroll and its width. */
+	error = kl_scroll_init(&view->side_scroll, KL_SCROLL_Y);
+	if (error != 0) {
+		kl_list_release(&view->list);
+		return error;
+	}
+	error = pn_init(&view->panes, view_pane_specs, 1U, LIBRARY_MAIN_LEAST, LIBRARY_ID_PANES);
+	if (error != 0) {
+		kl_scroll_release(&view->side_scroll);
+		kl_list_release(&view->list);
+		return error;
+	}
+
+	/* The person starts by typing what to look for in the history. */
 	view->focus_wanted = LIBRARY_ID_SEARCH;
 	view->erased_row = -1;
+	view->place = LIBRARY_PLACE_HISTORY;
 
 	/* Succeeded: the view can be drawn. */
 	return 0;
@@ -137,10 +196,14 @@ void
 library_view_release(
 	struct library_view *view)
 {
-	/* The list's scroll, the rows and the visits. */
+	/* The scrolls, the rows, the visits and what is made of the bookmarks. */
+	kl_scroll_release(&view->side_scroll);
 	kl_list_release(&view->list);
 	library_rows_release(&view->rows);
 	history_release(&view->visits);
+	free(view->shown);
+	free(view->folders);
+	free(view->folder_depths);
 }
 
 /*
@@ -158,20 +221,30 @@ library_view_take(
 	const struct library_row *old;
 	const struct library_row *row;
 	const char *url;
+	const char *words;
 	int64_t from;
 	size_t index;
 	long selected;
+	int history;
 	int heading;
 	int found;
 	int failed;
 	int same;
+
+	/* While the bookmarks show, the search and the selection are theirs. */
+	history = 0;
+	words = NULL;
+	if (view->place == LIBRARY_PLACE_HISTORY) {
+		history = 1;
+		words = view->search.text;
+	}
 
 	/* The page selected now, by its day and URL, which the new visits may keep. */
 	url = NULL;
 	from = 0;
 	heading = 0;
 	found = 0;
-	if (view->list.selected >= 0 && (size_t)view->list.selected < view->rows.count) {
+	if (history && view->list.selected >= 0 && (size_t)view->list.selected < view->rows.count) {
 		old = &view->rows.rows[view->list.selected];
 		url = view->visits.visits[old->visit].url;
 		from = old->from_ms;
@@ -185,7 +258,7 @@ library_view_take(
 		view->busy = 0;
 	view->redraw = 1;
 	view->now_ms = now_ms;
-	failed = library_rows_build(&view->rows, visits, view->search.text);
+	failed = library_rows_build(&view->rows, visits, words);
 	if (failed != 0) {
 		view->error = failed;
 		history_release(visits);
@@ -212,11 +285,130 @@ library_view_take(
 	view->visits = *visits;
 	memset(visits, 0, sizeof(*visits));
 	view->error = error;
+	if (!history) {
+		if (view->reading_after)
+			view->erased_row = -1;
+		view->reading_after = 0;
+		return;
+	}
 	view->list.selected = selected;
 
 	/* After a removal the row at the same place is chosen instead. */
 	if (view->reading_after)
 		view_select_after(view);
+}
+
+/*
+ * Takes the bookmarks, keeping the folder shown and the item selected when
+ * they are still there.
+ */
+void
+library_view_bookmarks(
+	struct library_view *view,
+	const struct bookmark_list *bookmarks)
+{
+	const struct bookmark *folder;
+	const struct bookmark *item;
+	size_t index;
+	int failed;
+
+	/* The new tree; a folder shown that is gone gives way to the root. */
+	view->bookmarks = bookmarks;
+	view->redraw = 1;
+	if (view->place > 0 && bookmarks != NULL) {
+		folder = bookmark_find(bookmarks, (uint32_t)view->place);
+		if (folder == NULL || folder->url != NULL) {
+			view->place = 0;
+			view->chosen_id = 0U;
+		}
+	}
+
+	/* The left panel's folders. */
+	failed = library_side_build(view);
+	if (failed != 0)
+		view->bookmarks_error = failed;
+
+	/* The history keeps its rows; the bookmarks are listed again. */
+	if (view->place == LIBRARY_PLACE_HISTORY)
+		return;
+	failed = view_shown_build(view);
+	if (failed != 0)
+		view->bookmarks_error = failed;
+
+	/* The item selected before is selected again. */
+	view->list.selected = -1;
+	for (index = 0U; index < view->shown_count && view->chosen_id != 0U; index++) {
+		item = &bookmarks->items[view->shown[index]];
+		if (item->id == view->chosen_id) {
+			view->list.selected = (long)index;
+			break;
+		}
+	}
+}
+
+/*
+ * Shows the history, the root of the bookmarks or a folder, from its top with
+ * nothing searched.
+ */
+void
+library_view_go(
+	struct library_view *view,
+	int place)
+{
+	int failed;
+
+	/* The card and the words of the last place go. */
+	view->place = place;
+	view->asking = 0;
+	view->message[0] = '\0';
+	view->opening = LIBRARY_ACT_NONE;
+	view->menu_wanted = 0;
+	view->chosen_id = 0U;
+	kl_field_set(&view->search, "");
+
+	/* What the place holds. */
+	if (place == LIBRARY_PLACE_HISTORY) {
+		failed = library_rows_build(&view->rows, &view->visits, NULL);
+		if (failed != 0)
+			view->error = failed;
+	} else {
+		failed = view_shown_build(view);
+		if (failed != 0)
+			view->bookmarks_error = failed;
+	}
+
+	/* From its top. */
+	view_top(view);
+}
+
+/*
+ * Gives the URL of the page of a row.
+ */
+const char *
+library_view_row_url(
+	const struct library_view *view,
+	long row)
+{
+	const struct library_row *entry;
+	const struct bookmark *item;
+
+	/* A row there is. */
+	if (row < 0 || (size_t)row >= view_count(view))
+		return NULL;
+
+	/* A bookmark's URL; a folder has none. */
+	if (view->place != LIBRARY_PLACE_HISTORY) {
+		item = view_item(view, row);
+		return item->url;
+	}
+
+	/* A page of the history; a heading has none. */
+	entry = &view->rows.rows[row];
+	if (entry->heading)
+		return NULL;
+
+	/* Succeeded: the page. */
+	return view->visits.visits[entry->visit].url;
 }
 
 /*
@@ -232,17 +424,32 @@ library_view_draw(
 	uint64_t now_us,
 	struct library_act *act)
 {
+	struct library_layout layout;
 	struct kl_rect all;
-	struct kl_rect panel;
-	struct kl_rect search;
-	struct kl_rect button;
-	struct kl_rect list;
 	struct kl_rect area;
 	const char *status;
+	const struct bookmark *item;
+	unsigned shown;
+	int normal;
+	int gap;
 
 	/* Nothing is chosen until a row says so. */
 	memset(act, 0, sizeof(*act));
 	view->redraw = 0;
+	view->frame_us = now_us;
+
+	/* The left panel's width for this window; a narrow one has none. */
+	view->compact = 0;
+	if (width < LIBRARY_COMPACT)
+		view->compact = 1;
+	gap = 0;
+	if (style->glass)
+		gap = LIBRARY_GLASS_GAP;
+	normal = LIBRARY_SIDE_DEFAULT;
+	shown = 1U;
+	if (view->compact)
+		shown = 0U;
+	pn_layout(&view->panes, width - 2 * LIBRARY_MARGIN, gap, &normal, shown);
 
 	/* The keyboard goes where the last change asked. */
 	if (view->focus_wanted != 0U)
@@ -270,34 +477,54 @@ library_view_draw(
 	else
 		kl_canvas_gradient(style->canvas, &all, style->theme->ground_top, style->theme->ground_bottom);
 
-	/* The panel; the card stands in it alone. */
-	view_rects(view, style, width, height, &panel, &search, &button, &list);
-	kl_panel(style, &panel, 0);
+	/* The left panel first: what it chooses shows in the right one at once. */
+	view_side(view, ui, style, width, height);
+
+	/* The right panel; the card stands in it alone. */
+	view_layout(view, style, width, height, &layout);
+	kl_panel(style, &layout.panel, 0);
 	if (view->asking) {
-		view_ask(view, ui, style, &panel, act);
+		view_ask(view, ui, style, &layout.panel, act);
 	} else {
-		/* The search at its top, and the button that asks what to clear. */
-		view_search(view, ui, style, &search, now_us);
-		view_clear_button(view, ui, style, &button);
+		/* The button that changes places without the left panel. */
+		if (view->compact) {
+			view_toggle(view, ui, style, &layout.toggle);
+			view_layout(view, style, width, height, &layout);
+		}
+
+		/* The search at its top, and in the history the button that asks what to clear. */
+		view_search(view, ui, style, &layout.search, now_us);
+		if (view->place == LIBRARY_PLACE_HISTORY)
+			view_clear_button(view, ui, style, &layout.button);
 
 		/* Why the last removal failed, in a line under the search. */
-		if (view->message[0] != '\0') {
-			area = search;
-			area.y += search.height + LIBRARY_GAP;
+		if (view->message[0] != '\0' && view->place == LIBRARY_PLACE_HISTORY) {
+			area = layout.search;
+			area.y += layout.search.height + LIBRARY_GAP;
 			area.height = style->theme->row_height;
 			(void)kl_text_draw_fit(style->text, style->canvas, area.x + LIBRARY_ROW_PAD, kl_text_center(LIBRARY_TEXT_TITLE, area.y, area.height),
-			    view->message, LIBRARY_TEXT_TITLE, 0, list.width - LIBRARY_ROW_BAR - 2 * LIBRARY_ROW_PAD, style->theme->danger);
+			    view->message, LIBRARY_TEXT_TITLE, 0, layout.list.width - LIBRARY_ROW_BAR - 2 * LIBRARY_ROW_PAD, style->theme->danger);
 		}
 
 		/* A word in place of the list, or the rows. */
 		status = view_status(view);
 		if (status != NULL) {
-			area = list;
+			area = layout.list;
 			area.width -= LIBRARY_ROW_BAR;
 			view_message(style, &area, status);
 		} else {
-			view_list(view, ui, style, &list, panel.width - 2 * LIBRARY_PADDING, act);
+			view_list(view, ui, style, &layout.list, layout.panel.width - 2 * LIBRARY_PADDING, act);
 		}
+	}
+
+	/* The gap's marks over everything. */
+	pn_over(&view->panes, style);
+
+	/* The bookmark selected, which a new reading of the bookmarks keeps. */
+	view->chosen_id = 0U;
+	if (view->place != LIBRARY_PLACE_HISTORY && view->list.selected >= 0 && (size_t)view->list.selected < view->shown_count) {
+		item = view_item(view, view->list.selected);
+		view->chosen_id = item->id;
 	}
 
 	/* The frame's end, whether something still moves, and where the keyboard is now. */
@@ -337,8 +564,10 @@ library_view_key(
 	if (event->kind != KL_EVENT_KEY)
 		return 0;
 
-	/* Delete removes the row chosen in the list; the search's own Delete the field takes. */
+	/* Delete removes the row chosen in the history; the search's own Delete the field takes. */
 	if (event->code == KL_KEY_DELETE && event->modifiers == 0U) {
+		if (view->place != LIBRARY_PLACE_HISTORY)
+			return 0;
 		if (view->typing || view->on_clear || view->list.selected < 0)
 			return 0;
 		view->opening = LIBRARY_ACT_ERASE;
@@ -390,12 +619,10 @@ library_view_row_at(
 	int x,
 	int y)
 {
-	struct kl_rect panel;
-	struct kl_rect search;
-	struct kl_rect button;
-	struct kl_rect list;
+	struct library_layout layout;
 	const char *status;
 	long index;
+	size_t count;
 
 	/* No rows while a word or the card stands in their place. */
 	status = view_status(view);
@@ -403,15 +630,16 @@ library_view_row_at(
 		return -1;
 
 	/* The point has to be inside the list, beside its scroll bar's room. */
-	view_rects(view, style, width, height, &panel, &search, &button, &list);
-	if (x < list.x || x >= list.x + list.width - LIBRARY_ROW_BAR)
+	view_layout(view, style, width, height, &layout);
+	if (x < layout.list.x || x >= layout.list.x + layout.list.width - LIBRARY_ROW_BAR)
 		return -1;
-	if (y < list.y || y >= list.y + list.height)
+	if (y < layout.list.y || y >= layout.list.y + layout.list.height)
 		return -1;
 
 	/* The row the scroll has under it. */
-	index = (long)(y - list.y + (int)view->list.scroll.y) / (long)style->theme->row_height;
-	if ((size_t)index >= view->rows.count)
+	index = (long)(y - layout.list.y + (int)view->list.scroll.y) / (long)style->theme->row_height;
+	count = view_count(view);
+	if ((size_t)index >= count)
 		return -1;
 
 	/* Succeeded: the row under the point. */
@@ -486,8 +714,8 @@ library_view_menu_rows(
 	size_t count;
 	int failed;
 
-	/* A menu needs a row and the room for its rows. */
-	if (capacity < LIBRARY_MENU_ROWS)
+	/* A menu needs a row of the history and the room for its rows. */
+	if (capacity < LIBRARY_MENU_ROWS || view->place != LIBRARY_PLACE_HISTORY)
 		return 0U;
 	if (view->list.selected < 0 || (size_t)view->list.selected >= view->rows.count)
 		return 0U;
@@ -532,7 +760,7 @@ library_view_menu(
 	/* Nothing until the item says so, and nothing behind the card. */
 	memset(act, 0, sizeof(*act));
 	view->redraw = 1;
-	if (view->asking)
+	if (view->asking || view->place != LIBRARY_PLACE_HISTORY)
 		return;
 
 	switch (item) {
@@ -567,8 +795,8 @@ library_view_site(
 	const struct library_row *entry;
 	size_t length;
 
-	/* Only a page has one. */
-	if (view->list.selected < 0 || (size_t)view->list.selected >= view->rows.count)
+	/* Only a page of the history has one. */
+	if (view->place != LIBRARY_PLACE_HISTORY || view->list.selected < 0 || (size_t)view->list.selected >= view->rows.count)
 		return 0U;
 	entry = &view->rows.rows[view->list.selected];
 	if (entry->heading)
@@ -580,72 +808,301 @@ library_view_site(
 }
 
 /*
- * Lists the window's glass panel for a window of width by height units.
+ * Lists the window's glass panels for a window of width by height units.
  */
 size_t
 library_view_panels(
+	const struct library_view *view,
 	int width,
 	int height,
 	struct kl_glass_panel *panels,
 	size_t capacity)
 {
-	/* Without room there is nothing to list. */
-	if (capacity == 0U)
-		return 0U;
+	struct kl_rect cards[LIBRARY_PANELS];
+	struct kl_rect side;
+	struct kl_rect panel;
+	size_t count;
+	size_t i;
 
-	/* The one panel, as a frame draws it. */
-	memset(&panels[0], 0, sizeof(panels[0]));
-	panels[0].x = LIBRARY_MARGIN;
-	panels[0].y = LIBRARY_MARGIN;
-	panels[0].width = width - 2 * LIBRARY_MARGIN;
-	panels[0].height = height - 2 * LIBRARY_MARGIN;
-	panels[0].radius = LIBRARY_PANEL_RADIUS;
-	panels[0].kind = KL_GLASS_CARD;
+	/* The left panel, when shown, and the right one, as a frame on glass draws them. */
+	view_columns(view, width, height, LIBRARY_GLASS_GAP, &side, &panel);
+	count = 0U;
+	if (side.width > 0) {
+		cards[count] = side;
+		count++;
+	}
+	cards[count] = panel;
+	count++;
+	if (count > capacity)
+		count = capacity;
 
-	/* Succeeded: the panel listed. */
-	return 1U;
+	/* Each as glass. */
+	for (i = 0U; i < count; i++) {
+		memset(&panels[i], 0, sizeof(panels[i]));
+		panels[i].x = cards[i].x;
+		panels[i].y = cards[i].y;
+		panels[i].width = cards[i].width;
+		panels[i].height = cards[i].height;
+		panels[i].radius = LIBRARY_PANEL_RADIUS;
+		panels[i].kind = KL_GLASS_CARD;
+	}
+
+	/* Succeeded: the panels listed. */
+	return count;
 }
 
-/* Places the panel, the search and "Clear History..." at its top and the list below them, under the line of a failure. */
+/* Places the left panel (none, of width 0, in a narrow window) and the right one beside it. */
 static void
-view_rects(
+view_columns(
+	const struct library_view *view,
+	int width,
+	int height,
+	int gap,
+	struct kl_rect *side,
+	struct kl_rect *panel)
+{
+	int share;
+
+	/* The chosen width once a frame has settled it. */
+	share = 0;
+	if (width >= LIBRARY_COMPACT) {
+		share = LIBRARY_SIDE_DEFAULT;
+		if (view->panes.has_layout)
+			share = pn_width(&view->panes, 0U);
+	}
+
+	/* The left panel at the edge. */
+	side->x = LIBRARY_MARGIN;
+	side->y = LIBRARY_MARGIN;
+	side->width = share;
+	side->height = height - 2 * LIBRARY_MARGIN;
+
+	/* The right one takes the rest. */
+	panel->x = LIBRARY_MARGIN;
+	if (share > 0)
+		panel->x += share + gap;
+	panel->y = LIBRARY_MARGIN;
+	panel->width = width - LIBRARY_MARGIN - panel->x;
+	panel->height = side->height;
+}
+
+/* Places the search, the buttons at its sides and the list below them, under the line of a failure. */
+static void
+view_layout(
 	const struct library_view *view,
 	const struct kl_style *style,
 	int width,
 	int height,
-	struct kl_rect *panel,
-	struct kl_rect *search,
-	struct kl_rect *button,
-	struct kl_rect *list)
+	struct library_layout *layout)
 {
+	struct kl_rect side;
+	int gap;
 	int inner;
+	int left;
+	int right;
 
-	/* The panel, the window less its edges. */
-	panel->x = LIBRARY_MARGIN;
-	panel->y = LIBRARY_MARGIN;
-	panel->width = width - 2 * LIBRARY_MARGIN;
-	panel->height = height - 2 * LIBRARY_MARGIN;
-	inner = panel->width - 2 * LIBRARY_PADDING;
+	/* The right panel. */
+	gap = 0;
+	if (style->glass)
+		gap = LIBRARY_GLASS_GAP;
+	view_columns(view, width, height, gap, &side, &layout->panel);
+	inner = layout->panel.width - 2 * LIBRARY_PADDING;
+	left = layout->panel.x + LIBRARY_PADDING;
+	right = layout->panel.x + layout->panel.width - LIBRARY_PADDING;
 
-	/* The button at the right of the top, and the search in what is left. */
-	button->width = kl_button_width(style, kl_tr("Clear History..."));
-	button->x = panel->x + panel->width - LIBRARY_PADDING - button->width;
-	button->y = panel->y + LIBRARY_PADDING;
-	button->height = style->theme->control_height;
-	search->x = panel->x + LIBRARY_PADDING;
-	search->y = button->y;
-	search->width = inner - button->width - LIBRARY_GAP;
-	search->height = style->theme->control_height;
+	/* The button that changes places, without the left panel. */
+	layout->toggle.x = left;
+	layout->toggle.y = layout->panel.y + LIBRARY_PADDING;
+	layout->toggle.width = 0;
+	layout->toggle.height = style->theme->control_height;
+	if (side.width == 0) {
+		layout->toggle.width = style->theme->control_height;
+		left += layout->toggle.width + LIBRARY_GAP;
+	}
+
+	/* In the history, the button that asks what to clear at the right. */
+	layout->button.width = 0;
+	layout->button.x = right;
+	layout->button.y = layout->toggle.y;
+	layout->button.height = style->theme->control_height;
+	if (view->place == LIBRARY_PLACE_HISTORY) {
+		layout->button.width = kl_button_width(style, kl_tr("Clear History..."));
+		layout->button.x = right - layout->button.width;
+		right = layout->button.x - LIBRARY_GAP;
+	}
+
+	/* The search in what is left of the top. */
+	layout->search.x = left;
+	layout->search.y = layout->toggle.y;
+	layout->search.width = right - left;
+	layout->search.height = style->theme->control_height;
 
 	/* The list takes the rest; its scroll bar stands in the padding. */
-	list->x = search->x;
-	list->y = search->y + search->height + LIBRARY_GAP;
-	if (view->message[0] != '\0')
-		list->y += style->theme->row_height;
-	list->width = inner + LIBRARY_ROW_BAR;
-	list->height = panel->y + panel->height - LIBRARY_PADDING - list->y;
-	if (list->height < 0)
-		list->height = 0;
+	layout->list.x = layout->panel.x + LIBRARY_PADDING;
+	layout->list.y = layout->search.y + layout->search.height + LIBRARY_GAP;
+	if (view->message[0] != '\0' && view->place == LIBRARY_PLACE_HISTORY)
+		layout->list.y += style->theme->row_height;
+	layout->list.width = inner + LIBRARY_ROW_BAR;
+	layout->list.height = layout->panel.y + layout->panel.height - LIBRARY_PADDING - layout->list.y;
+	if (layout->list.height < 0)
+		layout->list.height = 0;
+}
+
+/* Draws the left panel and the gap beside it, when the window is wide enough. */
+static void
+view_side(
+	struct library_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	int width,
+	int height)
+{
+	struct kl_rect side;
+	struct kl_rect panel;
+	struct kl_rect between;
+	int gap;
+
+	/* A narrow window has none. */
+	gap = 0;
+	if (style->glass)
+		gap = LIBRARY_GLASS_GAP;
+	view_columns(view, width, height, gap, &side, &panel);
+	if (side.width == 0)
+		return;
+
+	/* The panel with its rows, and the gap which the person drags. */
+	kl_panel(style, &side, 0);
+	library_side_draw(view, ui, style, &side);
+	between.x = side.x + side.width;
+	between.y = side.y;
+	between.width = panel.x - between.x;
+	between.height = side.height;
+	pn_handle(&view->panes, ui, style, 0U, &between);
+}
+
+/* Draws the button that changes between the history and the bookmarks. */
+static void
+view_toggle(
+	struct library_view *view,
+	struct kl_ui *ui,
+	const struct kl_style *style,
+	const struct kl_rect *rect)
+{
+	enum kl_icon icon;
+	int place;
+	int pressed;
+
+	/* The picture of where it goes. */
+	icon = KL_ICON_FOLDER_LINE;
+	place = BOOKMARK_ROOT;
+	if (view->place != LIBRARY_PLACE_HISTORY) {
+		icon = KL_ICON_RECENTS;
+		place = LIBRARY_PLACE_HISTORY;
+	}
+	pressed = kl_icon_button(ui, style, LIBRARY_ID_PLACE, 0U, rect, icon, LIBRARY_ICON_SIZE, 0U);
+	if (pressed)
+		library_view_go(view, place);
+}
+
+/* Tells whether anything but spaces is searched for. */
+static int
+view_searching(
+	const struct library_view *view)
+{
+	size_t i;
+
+	for (i = 0U; view->search.text[i] != '\0'; i++) {
+		if (view->search.text[i] != ' ')
+			return 1;
+	}
+
+	return 0;
+}
+
+/* Gives how many rows the place has. */
+static size_t
+view_count(
+	const struct library_view *view)
+{
+	if (view->place == LIBRARY_PLACE_HISTORY)
+		return view->rows.count;
+
+	return view->shown_count;
+}
+
+/* Gives the bookmark or folder of a row of the bookmarks, which is one of them. */
+static const struct bookmark *
+view_item(
+	const struct library_view *view,
+	long index)
+{
+	return &view->bookmarks->items[view->shown[index]];
+}
+
+/*
+ * Lists what the place of the bookmarks shows: the items of the folder in
+ * their order, or, with words searched, every item that has them.  Returns 0
+ * or ENOMEM.
+ */
+static int
+view_shown_build(
+	struct library_view *view)
+{
+	const struct bookmark *item;
+	const char *url;
+	size_t *shown;
+	size_t count;
+	size_t i;
+	int searching;
+	int matches;
+
+	/* The old list goes. */
+	free(view->shown);
+	view->shown = NULL;
+	view->shown_count = 0U;
+	if (view->bookmarks == NULL || view->bookmarks->count == 0U)
+		return 0;
+
+	/* Room for every item. */
+	shown = malloc(view->bookmarks->count * sizeof(*shown));
+	if (shown == NULL)
+		return ENOMEM;
+
+	/* The folder's items, or all that have the words. */
+	searching = view_searching(view);
+	count = 0U;
+	for (i = 0U; i < view->bookmarks->count; i++) {
+		item = &view->bookmarks->items[i];
+		if (searching) {
+			url = "";
+			if (item->url != NULL)
+				url = item->url;
+			matches = library_words_match(view->search.text, item->title, url);
+		} else {
+			matches = 0;
+			if (item->parent == (uint32_t)view->place)
+				matches = 1;
+		}
+		if (matches) {
+			shown[count] = i;
+			count++;
+		}
+	}
+	view->shown = shown;
+	view->shown_count = count;
+
+	/* Succeeded: the list is made. */
+	return 0;
+}
+
+/* Reads the list from its top with nothing selected. */
+static void
+view_top(
+	struct library_view *view)
+{
+	view->list.selected = -1;
+	kl_scroll_move_to(&view->list.scroll, 0.0, 0.0, 0, view->frame_us);
+	view->redraw = 1;
 }
 
 /* Draws "Clear History...", which asks what to clear unless there is nothing or a removal runs. */
@@ -833,11 +1290,15 @@ view_search(
 	const struct kl_rect *rect,
 	uint64_t now_us)
 {
+	const char *words;
 	unsigned changes;
 	long first;
 
 	/* The field, which tells what the keys did. */
-	changes = kl_field(ui, style, LIBRARY_ID_SEARCH, rect, &view->search, kl_tr("Search history"));
+	words = kl_tr("Search history");
+	if (view->place != LIBRARY_PLACE_HISTORY)
+		words = kl_tr("Search bookmarks");
+	changes = kl_field(ui, style, LIBRARY_ID_SEARCH, rect, &view->search, words);
 
 	/* Esc takes the words out; an empty field has none to take. */
 	if ((changes & KL_FIELD_CANCELLED) != 0U && view->search.length > 0U) {
@@ -868,6 +1329,16 @@ view_rebuild(
 {
 	int failed;
 
+	/* The bookmarks that have the words. */
+	if (view->place != LIBRARY_PLACE_HISTORY) {
+		failed = view_shown_build(view);
+		if (failed != 0)
+			view->bookmarks_error = failed;
+		view->list.selected = -1;
+		kl_scroll_move_to(&view->list.scroll, 0.0, 0.0, 0, now_us);
+		return;
+	}
+
 	/* Without the memory the rows before stay, with the error. */
 	failed = library_rows_build(&view->rows, &view->visits, view->search.text);
 	if (failed != 0) {
@@ -886,6 +1357,13 @@ view_first_page(
 	const struct library_view *view)
 {
 	size_t index;
+
+	/* Every row of the bookmarks can be chosen. */
+	if (view->place != LIBRARY_PLACE_HISTORY) {
+		if (view->shown_count == 0U)
+			return -1;
+		return 0;
+	}
 
 	/* Nothing to go to while the history is being read. */
 	if (view->loading)
@@ -935,11 +1413,13 @@ view_list(
 	struct library_act *act)
 {
 	const struct library_row *entry;
+	const struct bookmark *item;
 	struct kl_rect row;
 	kl_color ink;
 	enum library_act_kind kind;
 	unsigned changes;
 	unsigned row_changes;
+	size_t count;
 	size_t first;
 	size_t last;
 	size_t index;
@@ -947,7 +1427,8 @@ view_list(
 	int selected;
 
 	/* The keys first, then each row that shows. */
-	changes = kl_list_begin(ui, style, LIBRARY_ID_LIST, rect, &view->list, view->rows.count, &first, &last);
+	count = view_count(view);
+	changes = kl_list_begin(ui, style, LIBRARY_ID_LIST, rect, &view->list, count, &first, &last);
 	activated = -1;
 	if ((changes & KL_LIST_ACTIVATED) != 0U)
 		activated = view->list.selected;
@@ -958,6 +1439,11 @@ view_list(
 		selected = 0;
 		if ((long)index == view->list.selected)
 			selected = 1;
+		if (view->place != LIBRARY_PLACE_HISTORY) {
+			item = view_item(view, (long)index);
+			view_row_bookmark(style, item, &row, inner, ink, selected);
+			continue;
+		}
 		entry = &view->rows.rows[index];
 		if (entry->heading)
 			view_row_heading(view, style, entry, &row, ink, selected);
@@ -1021,16 +1507,11 @@ view_row_page(
 {
 	const struct history_visit *visit;
 	const char *title;
-	const char *host;
 	char clock[16];
-	char name[LIBRARY_HOST_MAX];
 	kl_color second;
-	size_t length;
 	float top;
 	int baseline;
 	int time_width;
-	int host_width;
-	int most;
 	int x;
 	int end;
 
@@ -1052,21 +1533,8 @@ view_row_page(
 	kl_icon_draw(style->canvas, KL_ICON_GLOBE, (float)x, top, (float)LIBRARY_ICON_SIZE, second);
 	x += LIBRARY_ICON_SIZE + LIBRARY_ROW_PAD;
 
-	/* The host at the right, in a wide enough panel, taking no more than its share. */
-	end = row->x + row->width - LIBRARY_ROW_PAD;
-	length = history_host(visit->url, &host);
-	if (inner >= LIBRARY_HOST_ROOM && length > 0U) {
-		if (length >= sizeof(name))
-			length = sizeof(name) - 1U;
-		memcpy(name, host, length);
-		name[length] = '\0';
-		most = inner * LIBRARY_HOST_SHARE / 100;
-		host_width = kl_text_width(style->text, name, length, LIBRARY_TEXT_SMALL, 0);
-		if (host_width > most)
-			host_width = most;
-		(void)kl_text_draw_fit(style->text, style->canvas, end - host_width, baseline, name, LIBRARY_TEXT_SMALL, 0, host_width, second);
-		end -= host_width + LIBRARY_ROW_PAD;
-	}
+	/* The host at the right. */
+	end = view_row_host(style, visit->url, inner, row->x + row->width - LIBRARY_ROW_PAD, baseline, second);
 
 	/* The title, or the URL of a page without one, in what is left. */
 	title = visit->title;
@@ -1077,11 +1545,110 @@ view_row_page(
 		(void)kl_text_draw_fit(style->text, style->canvas, x, baseline, title, LIBRARY_TEXT_TITLE, 0, end - x, ink);
 }
 
+/* Draws a folder or a bookmark: its picture, its title (or URL) and, when there is room, a bookmark's host. */
+static void
+view_row_bookmark(
+	const struct kl_style *style,
+	const struct bookmark *item,
+	const struct kl_rect *row,
+	int inner,
+	kl_color ink,
+	int selected)
+{
+	const char *title;
+	enum kl_icon icon;
+	kl_color second;
+	float top;
+	int baseline;
+	int x;
+	int end;
+
+	/* On the selected row every part takes its ink. */
+	second = style->theme->text_secondary;
+	if (selected)
+		second = ink;
+
+	/* A folder's picture, or a page's globe. */
+	icon = KL_ICON_GLOBE;
+	if (item->url == NULL)
+		icon = KL_ICON_FOLDER_LINE;
+	x = row->x + LIBRARY_ROW_PAD;
+	top = (float)row->y + (float)(row->height - LIBRARY_ICON_SIZE) * 0.5f;
+	kl_icon_draw(style->canvas, icon, (float)x, top, (float)LIBRARY_ICON_SIZE, second);
+	x += LIBRARY_ICON_SIZE + LIBRARY_ROW_PAD;
+
+	/* A bookmark's host at the right. */
+	end = row->x + row->width - LIBRARY_ROW_PAD;
+	baseline = kl_text_center(LIBRARY_TEXT_SMALL, row->y, row->height);
+	if (item->url != NULL)
+		end = view_row_host(style, item->url, inner, end, baseline, second);
+
+	/* The title, or the URL of a page without one, in what is left. */
+	title = item->title;
+	if (title[0] == '\0' && item->url != NULL)
+		title = item->url;
+	baseline = kl_text_center(LIBRARY_TEXT_TITLE, row->y, row->height);
+	if (end > x)
+		(void)kl_text_draw_fit(style->text, style->canvas, x, baseline, title, LIBRARY_TEXT_TITLE, 0, end - x, ink);
+}
+
+/* Draws a URL's host at the right end of a row, in a wide enough panel and taking no more than its share; gives the new end. */
+static int
+view_row_host(
+	const struct kl_style *style,
+	const char *url,
+	int inner,
+	int end,
+	int baseline,
+	kl_color color)
+{
+	const char *host;
+	char name[LIBRARY_HOST_MAX];
+	size_t length;
+	int width;
+	int most;
+
+	/* A narrow panel and a URL without a host show none. */
+	length = history_host(url, &host);
+	if (inner < LIBRARY_HOST_ROOM || length == 0U)
+		return end;
+	if (length >= sizeof(name))
+		length = sizeof(name) - 1U;
+	memcpy(name, host, length);
+	name[length] = '\0';
+
+	/* At the right, cut to its share. */
+	most = inner * LIBRARY_HOST_SHARE / 100;
+	width = kl_text_width(style->text, name, length, LIBRARY_TEXT_SMALL, 0);
+	if (width > most)
+		width = most;
+	(void)kl_text_draw_fit(style->text, style->canvas, end - width, baseline, name, LIBRARY_TEXT_SMALL, 0, width, color);
+
+	/* Succeeded: what is left of the row ends before it. */
+	return end - width - LIBRARY_ROW_PAD;
+}
+
 /* Gives the word that stands in place of the list, or NULL for the rows. */
 static const char *
 view_status(
 	const struct library_view *view)
 {
+	int searching;
+
+	/* The bookmarks: not read yet, none to show, or why. */
+	if (view->place != LIBRARY_PLACE_HISTORY) {
+		if (view->shown_count > 0U)
+			return NULL;
+		if (view->bookmarks_error != 0)
+			return kl_tr("Bookmarks cannot be read.");
+		if (view->bookmarks == NULL)
+			return kl_tr("Loading...");
+		searching = view_searching(view);
+		if (searching)
+			return kl_tr("Nothing found");
+		return kl_tr("No bookmarks here");
+	}
+
 	/* Still being read. */
 	if (view->loading)
 		return kl_tr("Loading...");
@@ -1206,10 +1773,28 @@ view_act(
 	struct library_act *act)
 {
 	const struct library_row *entry;
+	const struct bookmark *item;
+	size_t count;
 
 	/* A row there is. */
-	if (index < 0 || (size_t)index >= view->rows.count)
+	count = view_count(view);
+	if (index < 0 || (size_t)index >= count)
 		return;
+
+	/* A folder opens into the list; a bookmark opens or gives its URL. */
+	if (view->place != LIBRARY_PLACE_HISTORY) {
+		item = view_item(view, index);
+		if (item->url == NULL) {
+			if (kind == LIBRARY_ACT_OPEN || kind == LIBRARY_ACT_OPEN_BEHIND)
+				library_view_go(view, (int)item->id);
+			return;
+		}
+		if (kind != LIBRARY_ACT_ERASE) {
+			act->kind = kind;
+			act->url = item->url;
+		}
+		return;
+	}
 	if (kind == LIBRARY_ACT_ERASE) {
 		view_erase(view, index, act);
 		return;
@@ -1328,7 +1913,7 @@ view_context_take(
 	if (!view->menu_wanted)
 		return;
 	view->menu_wanted = 0;
-	if (view->asking)
+	if (view->asking || view->place != LIBRARY_PLACE_HISTORY)
 		return;
 
 	/* A menu only on a row, which is chosen with the keyboard. */

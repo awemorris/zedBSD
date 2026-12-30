@@ -6,17 +6,18 @@
  */
 
 /*
- * The browser's history, as the window's thread uses it (library.c): a thread
- * of its own does everything that waits for the disk, in the order it was
- * asked, so that the window never waits.  Visits are written without an
- * answer; loads and erases answer, and the thread wakes the program when an
- * answer is there to take.  A program with no data directory has no library,
- * and every call then takes a NULL one.
+ * The browser's history and bookmarks, as the window's thread uses them
+ * (library.c): a thread of its own does everything that waits for the disk, in
+ * the order it was asked, so that the window never waits.  Visits are written
+ * without an answer; loads, erases and changes of the bookmarks answer, and the
+ * thread wakes the program when an answer is there to take.  A program with no
+ * data directory has no library, and every call then takes a NULL one.
  */
 
 #ifndef KEILAND_BROWSER_SHELL_LIBRARY_H
 #define KEILAND_BROWSER_SHELL_LIBRARY_H
 
+#include "shell/bookmark.h"
 #include "shell/history.h"
 
 #include <stddef.h>
@@ -28,15 +29,25 @@
 /* What the library's thread finished. */
 enum shell_library_answer_kind {
 	SHELL_LIBRARY_HISTORY,		/* a load: list is the taker's */
-	SHELL_LIBRARY_ERASED		/* an erase: removed, and error */
+	SHELL_LIBRARY_ERASED,		/* an erase: removed, and error */
+	SHELL_LIBRARY_BOOKMARKS		/* a load or a change of the bookmarks: bookmarks is the taker's */
 };
 
-/* One finished load or erase; a load's list is released with history_release. */
+/*
+ * One finished load, erase or change; a history load's list is released with
+ * history_release, and the bookmarks with bookmark_release (both may be called
+ * on what an answer of another kind holds).  A change that failed gives no
+ * bookmarks.
+ */
 struct shell_library_answer {
 	enum shell_library_answer_kind kind;
 	int error;
 	size_t removed;
 	struct history_list list;
+	int changed;			/* the bookmarks came of a change */
+	uint32_t made;			/* the id a change's addition made, or 0 */
+	uint32_t ticket;		/* the number a change was asked with, or 0 */
+	struct bookmark_list bookmarks;
 };
 
 struct shell_library;
@@ -61,6 +72,16 @@ int shell_library_load(struct shell_library *library);
 /* Asks to erase; the strings are copied.  Returns 0 or an errno (ENOTSUP with no library). */
 int shell_library_erase(struct shell_library *library, const struct history_erase *erase);
 
+/* Asks for the bookmarks; the answer comes to shell_library_take.  Returns 0 or an errno. */
+int shell_library_bookmarks(struct shell_library *library);
+
+/*
+ * Asks to make one change to the bookmarks; its words are copied, and the
+ * answer holds the new bookmarks and ticket (0: nobody waits).  Returns 0 or
+ * an errno.
+ */
+int shell_library_change(struct shell_library *library, const struct bookmark_change *change, uint32_t ticket);
+
 /* Takes the oldest answer: 1 with *answer, 0 when none waits. */
 int shell_library_take(struct shell_library *library, struct shell_library_answer *answer);
 
@@ -72,7 +93,7 @@ int64_t shell_library_now(void);
 
 /*
  * The library's window (library-window.c): the program's one window of the
- * history, opened and carried out by the window's thread.  It says what the
+ * history and the bookmarks, opened and carried out by the window's thread.  It says what the
  * person chose in library_act (library-view.h); the program opens the page.
  */
 struct shell_library_window;
@@ -98,6 +119,15 @@ struct kl_window *shell_library_window_kui(const struct shell_library_window *wi
 
 /* Reads the history again. */
 void shell_library_window_reload(struct shell_library_window *window);
+
+/*
+ * Gives the window the program's bookmarks (NULL while they are not read yet;
+ * they stay the program's) and why they could not be read, or 0.
+ */
+void shell_library_window_bookmarks(struct shell_library_window *window, const struct bookmark_list *bookmarks, int error);
+
+/* Shows the history (bookmarks 0) or the bookmarks; bookmarks already shown keep their folder. */
+void shell_library_window_place(struct shell_library_window *window, int bookmarks);
 
 /* Takes the history a load read (the answer's list becomes the window's), or the end of a removal. */
 void shell_library_window_answer(struct shell_library_window *window, struct shell_library_answer *answer);

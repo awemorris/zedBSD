@@ -122,6 +122,11 @@ enum prompt_text {
 	PROMPT_TEXT_QUIT_BODY,
 	PROMPT_TEXT_KEEP_BROWSING,
 	PROMPT_TEXT_QUIT,
+	PROMPT_TEXT_BOOKMARK_ADDED,
+	PROMPT_TEXT_BOOKMARK_KNOWN,
+	PROMPT_TEXT_BOOKMARK_FAILED,
+	PROMPT_TEXT_DONE,
+	PROMPT_TEXT_REMOVE,
 	PROMPT_TEXTS
 };
 
@@ -143,10 +148,15 @@ static const char *const prompt_english[PROMPT_TEXTS] = {
 	"Downloads are still going",
 	"If you quit now, they will be stopped.",
 	"Keep Browsing",
-	"Quit"
+	"Quit",
+	"Bookmark added",
+	"Already a bookmark",
+	"The bookmark could not be saved.",
+	"Done",
+	"Remove"
 };
 
-/* What a drawing of the card says was chosen: nothing, its main button (Wait, OK, Allow, Send again, Keep Browsing) or the other (Stop script, Block, Cancel, Quit). */
+/* What a drawing of the card says was chosen: nothing, its main button (Wait, OK, Allow, Send again, Keep Browsing, Done) or the other (Stop script, Block, Cancel, Quit, Remove). */
 enum prompt_choice {
 	PROMPT_NONE,
 	PROMPT_WAIT,
@@ -174,6 +184,7 @@ static size_t prompt_host(const char *url, const char **host);
 static const char *prompt_tr(enum prompt_text text);
 static int prompt_inside(const struct shell_prompt *prompt, int x, int y);
 static int prompt_asks(enum shell_prompt_kind kind);
+static int prompt_one_button(const struct shell_prompt *prompt);
 static int prompt_ask(struct shell_prompt *prompt, struct shell_render *render, enum shell_prompt_kind kind,
     void (*asked)(void *context, int error), void *context, uint64_t now_ms);
 static void prompt_resubmit_asked(void *context, int error);
@@ -319,7 +330,7 @@ shell_prompt_round(
 /*
  * Takes an input of the window while a card shows: the pointer over the card
  * to its buttons (over the rest of the content it is dropped), and Enter and
- * Esc to Wait (the About card's OK); on an asking card (the clipboard's and
+ * Esc to Wait (the About card's OK, the bookmark card's Done); on an asking card (the clipboard's and
  * the resubmit's) Enter does nothing and Esc closes it.
  * Returns 1 when the input was the card's (taken or dropped), 0 when the
  * window goes on with it (a key the shell's shortcuts may take, the focus,
@@ -728,6 +739,73 @@ shell_prompt_dismiss(
 }
 
 /*
+ * Says in the card that the page of title was bookmarked (known: that it was
+ * bookmarked already) with Done and Remove, or, with error, that it could not
+ * be, with OK alone.  asked (NULL: nobody) is called once as the card goes,
+ * with context: 0 for Done, Enter and Esc, EACCES for Remove, and EPERM when
+ * the card went for another reason.  While another card than the About card
+ * shows, or without a font, nothing is shown and EPERM is returned.
+ *
+ * Returns 0 when the card shows, or EPERM.
+ */
+int
+shell_prompt_bookmark(
+	struct shell_prompt *prompt,
+	struct shell_render *render,
+	const char *title,
+	int known,
+	int error,
+	void (*asked)(void *context, int error),
+	void *context,
+	uint64_t now_ms)
+{
+	struct kl_rect done;
+	struct kl_rect remove;
+	int shown;
+
+	/* Another card keeps its words. */
+	if (prompt->shown && prompt->kind != SHELL_PROMPT_ABOUT)
+		return EPERM;
+
+	/* What the card says. */
+	(void)snprintf(prompt->bookmark_title, sizeof(prompt->bookmark_title), "%s", title);
+	prompt->bookmark_known = known;
+	prompt->bookmark_failed = 0;
+	if (error != 0)
+		prompt->bookmark_failed = 1;
+
+	/* The card, as an asking one is shown. */
+	shown = prompt_ask(prompt, render, SHELL_PROMPT_BOOKMARK, asked, context, now_ms);
+	if (shown != 0)
+		return shown;
+
+	/* The line the tests read: the card and its buttons in the window, in its pixels. */
+	prompt_pixel_rect(prompt, &prompt->wait, &done);
+	prompt_pixel_rect(prompt, &prompt->stop, &remove);
+	printf("ZBROWSER ASK bookmark shown x=%d y=%d width=%d height=%d done=%d,%d,%d,%d remove=%d,%d,%d,%d\n", prompt->x,
+	    prompt->y, prompt->pixel_width, prompt->pixel_height, prompt->x + done.x, prompt->y + done.y, done.width, done.height,
+	    prompt->x + remove.x, prompt->y + remove.y, remove.width, remove.height);
+	fflush(stdout);
+
+	/* Succeeded: the card shows. */
+	return 0;
+}
+
+/* Takes the bookmark card away, while it shows (the page it is about has gone). */
+void
+shell_prompt_bookmark_dismiss(
+	struct shell_prompt *prompt,
+	struct shell_render *render)
+{
+	/* Only that card. */
+	if (!prompt->shown || prompt->kind != SHELL_PROMPT_BOOKMARK)
+		return;
+
+	/* It goes, and nothing is taken away. */
+	prompt_hide(prompt, render, "dismissed");
+}
+
+/*
  * Places the card in the window's new size (pixels) at the window's scale
  * (96ths; the card is laid out in units, drawn at the scale), and draws it
  * again while it shows.
@@ -945,6 +1023,20 @@ prompt_hide(
 		return;
 	}
 
+	/* The bookmark card's line, and whether its bookmark is taken away. */
+	if (kind == SHELL_PROMPT_BOOKMARK) {
+		printf("ZBROWSER ASK bookmark hidden reason=%s\n", reason);
+		fflush(stdout);
+		asked = prompt->asked;
+		context = prompt->asked_context;
+		error = prompt->asked_error;
+		prompt->asked = NULL;
+		prompt->asked_context = NULL;
+		if (asked != NULL)
+			asked(context, error);
+		return;
+	}
+
 	/* An asking card's line, and its answer last: what the answer does may show another card. */
 	asks = prompt_asks(kind);
 	if (asks) {
@@ -969,6 +1061,23 @@ prompt_hide(
 	/* The line. */
 	printf("ZBROWSER PROMPT hidden task=%u reason=%s\n", (unsigned)prompt->task, reason);
 	fflush(stdout);
+}
+
+/* Whether the card has its main button alone: the About card's OK, and the OK of a bookmark that was not saved. */
+static int
+prompt_one_button(
+	const struct shell_prompt *prompt)
+{
+	/* The About card. */
+	if (prompt->kind == SHELL_PROMPT_ABOUT)
+		return 1;
+
+	/* A bookmark that could not be written has nothing to take away. */
+	if (prompt->kind == SHELL_PROMPT_BOOKMARK && prompt->bookmark_failed)
+		return 1;
+
+	/* Succeeded: it has two. */
+	return 0;
 }
 
 /* Carries out the button chosen: Wait asks again later, Stop script ends the task; either takes the card away. */
@@ -999,9 +1108,9 @@ prompt_answer(
 		return;
 	}
 
-	/* An asking card's button: the answer goes with the card. */
+	/* An asking card's button, or the bookmark card's: the answer goes with the card. */
 	asks = prompt_asks(prompt->kind);
-	if (asks) {
+	if (asks || prompt->kind == SHELL_PROMPT_BOOKMARK) {
 		if (choice == PROMPT_STOP) {
 			prompt->asked_error = EACCES;
 		} else {
@@ -1036,6 +1145,7 @@ static void
 prompt_compose(
 	struct shell_prompt *prompt)
 {
+	enum prompt_text text;
 	char seconds[16];
 	const char *name;
 
@@ -1059,6 +1169,24 @@ prompt_compose(
 		(void)snprintf(prompt->body, sizeof(prompt->body), "%s", prompt_tr(PROMPT_TEXT_RESUBMIT_BODY));
 		(void)snprintf(prompt->wait_label, sizeof(prompt->wait_label), "%s", prompt_tr(PROMPT_TEXT_SEND_AGAIN));
 		(void)snprintf(prompt->stop_label, sizeof(prompt->stop_label), "%s", prompt_tr(PROMPT_TEXT_CANCEL));
+		return;
+	}
+
+	/* The bookmark card's words: what happened, and the page's title unless it could not be saved. */
+	if (prompt->kind == SHELL_PROMPT_BOOKMARK) {
+		text = PROMPT_TEXT_BOOKMARK_ADDED;
+		if (prompt->bookmark_known)
+			text = PROMPT_TEXT_BOOKMARK_KNOWN;
+		if (prompt->bookmark_failed)
+			text = PROMPT_TEXT_BOOKMARK_FAILED;
+		(void)snprintf(prompt->title, sizeof(prompt->title), "%s", prompt_tr(text));
+		prompt->body[0] = '\0';
+		if (!prompt->bookmark_failed)
+			(void)snprintf(prompt->body, sizeof(prompt->body), "%s", prompt->bookmark_title);
+		(void)snprintf(prompt->wait_label, sizeof(prompt->wait_label), "%s", prompt_tr(PROMPT_TEXT_DONE));
+		if (prompt->bookmark_failed)
+			(void)snprintf(prompt->wait_label, sizeof(prompt->wait_label), "%s", "OK");
+		(void)snprintf(prompt->stop_label, sizeof(prompt->stop_label), "%s", prompt_tr(PROMPT_TEXT_REMOVE));
 		return;
 	}
 
@@ -1100,6 +1228,7 @@ prompt_layout(
 	int width;
 	int side;
 	int spare;
+	int one;
 
 	/* The window's size in units. */
 	window_width = (int)(((uint64_t)prompt->window_width * KL_SCALE_BASE) / prompt->scale);
@@ -1113,8 +1242,8 @@ prompt_layout(
 		width = PROMPT_WIDTH_MIN;
 
 	/*
-	 * The title is one line, cut where too long, but an asking card's, which takes the lines it needs: the clipboard's
-	 * names a host, and the resubmit's explanation is longer too.
+	 * The title is one line, cut where too long, but an asking card's and the bookmark card's, which take the lines they
+	 * need: the clipboard's names a host, and the resubmit's explanation is longer too.
 	 */
 	prompt->title_lines = 1;
 	most = PROMPT_LINES;
@@ -1122,6 +1251,13 @@ prompt_layout(
 		prompt_fit_title(prompt, width, PROMPT_TITLE_LINES);
 	if (prompt->kind == SHELL_PROMPT_RESUBMIT) {
 		most = PROMPT_RESUBMIT_LINES;
+		lines = prompt_title_fits(prompt, width, PROMPT_TITLE_LINES);
+		if (lines > 0)
+			prompt->title_lines = lines;
+	}
+
+	/* The bookmark card's title, which says what happened. */
+	if (prompt->kind == SHELL_PROMPT_BOOKMARK) {
 		lines = prompt_title_fits(prompt, width, PROMPT_TITLE_LINES);
 		if (lines > 0)
 			prompt->title_lines = lines;
@@ -1176,8 +1312,9 @@ prompt_layout(
 		spare = 0;
 	}
 
-	/* About has the first alone. */
-	if (prompt->kind != SHELL_PROMPT_ABOUT && spare < 2 * side)
+	/* About, and a bookmark that was not saved, have the first alone. */
+	one = prompt_one_button(prompt);
+	if (!one && spare < 2 * side)
 		side = spare / 2;
 
 	/* Their places. */
@@ -1219,7 +1356,8 @@ prompt_fit_low(
 		} else if (prompt->pad != PROMPT_LOW_PAD) {
 			prompt->pad = PROMPT_LOW_PAD;
 			prompt->gap = PROMPT_LOW_GAP;
-		} else if (prompt->title_lines > 1 && prompt->kind == SHELL_PROMPT_RESUBMIT) {
+		} else if (prompt->title_lines > 1 &&
+		    (prompt->kind == SHELL_PROMPT_RESUBMIT || prompt->kind == SHELL_PROMPT_BOOKMARK)) {
 			prompt->title_lines = 1;
 		} else if (prompt->title_lines > 1) {
 			prompt_fit_title(prompt, prompt->width, prompt->title_lines - 1);
@@ -1371,6 +1509,7 @@ prompt_draw(
 	int line;
 	int top;
 	int error;
+	int one;
 
 	/* Memory for the card at its size in pixels. */
 	count = (size_t)prompt->pixel_width * (size_t)prompt->pixel_height;
@@ -1455,7 +1594,8 @@ prompt_draw(
 	choice = PROMPT_NONE;
 	kl_ui_begin(prompt->ui, now_ms * 1000U);
 	clicked = 0;
-	if (prompt->kind != SHELL_PROMPT_ABOUT)
+	one = prompt_one_button(prompt);
+	if (!one)
 		clicked = kl_button(prompt->ui, &style, PROMPT_ID_STOP, &prompt->stop, prompt->stop_label, 0U);
 	if (clicked)
 		choice = PROMPT_STOP;
