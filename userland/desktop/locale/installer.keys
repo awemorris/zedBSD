@@ -6,7 +6,7 @@ msg	This disk is a file, not a device.
 msg	This disk's sector size is not supported.
 msg	This disk is too small.
 msg	The disk is too small to use this way.
-msg	The disk's partition table is damaged, so its free space is not known.
+msg	The disk's partition table is damaged, so its free space is not known. "diskpart repair" in a terminal shows whether it can be repaired.
 msg	Free space can be used only on a disk with a GPT partition table. Use the whole disk instead.
 msg	The disk's partition table cannot be edited here.
 # The partition types' names (disk.c disk_type_names).
@@ -91,3 +91,5 @@ msg	Invalid argument
 msg	Stale file handle
 msg	Operation not supported
 msg	File exists
+# A table with one damaged copy (disk.c inst_free_refusal).
+msg	One of the two copies of the disk's partition table is damaged. "diskpart repair" in a terminal can repair it.

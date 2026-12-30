@@ -35,6 +35,12 @@
 #define DISK_SWAP_BYTES		(16ULL * INST_GIB)
 
 /*
+ * The restriction of the table's restrictions the probe gives that marks a
+ * GPT with one of its two copies damaged.
+ */
+#define DISK_TABLE_DEGRADED	1U
+
+/*
  * The names of the partition types the screens show.  The table is
  * constant for the life of the program.
  */
@@ -388,12 +394,16 @@ inst_free_refusal(
 	/* A table that is there and cannot be read says nothing of its free space. */
 	damaged = inst_disk_damaged(disk);
 	if (damaged)
-		return "The disk's partition table is damaged, so its free space is not known.";
+		return "The disk's partition table is damaged, so its free space is not known. \"diskpart repair\" in a terminal shows whether it can be repaired.";
 
 	/* GPT, as the installation edits it. */
 	same = strcmp(disk->table, "gpt");
 	if (same != 0)
 		return "Free space can be used only on a disk with a GPT partition table. Use the whole disk instead.";
+
+	/* One damaged copy, and nothing else, can be repaired in a terminal. */
+	if (disk->restrictions == DISK_TABLE_DEGRADED)
+		return "One of the two copies of the disk's partition table is damaged. \"diskpart repair\" in a terminal can repair it.";
 	if (disk->restrictions != 0U)
 		return "The disk's partition table cannot be edited here.";
 
