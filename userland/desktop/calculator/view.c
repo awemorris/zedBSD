@@ -9,11 +9,13 @@
  * The window as drawn: on the upper card the expression, broken into lines at
  * its items, with the caret, and under it the answer; the lower card holds the
  * keys (view-keys.c).  A press on the expression puts the caret at the nearest
- * edge between two items.
+ * edge between two items.  A number too long for a line is broken after a group
+ * mark, which stays at the end of the line.
  */
 
 #include "view.h"
 #include "view-keys.h"
+#include "view-text.h"
 
 #include <keiland/keiland_text.h>
 #include <keiland/keiland_theme.h>
@@ -66,6 +68,7 @@ struct view_frame {
 	int line_height;
 	int widths[CALC_ITEMS_MAX];	/* Each item's. */
 	int trims[CALC_ITEMS_MAX];	/* The part of it that is space at its end. */
+	int marks[CALC_ITEMS_MAX];	/* The part of it that is a group mark at its start. */
 	unsigned char binary[CALC_ITEMS_MAX];	/* It may not start a line. */
 };
 
@@ -92,10 +95,12 @@ static void view_place(const struct calc_view *view, const struct calc_engine *e
 static void view_measure(const struct calc_view *view, const struct kl_style *style, const struct calc_expression *expression, struct view_frame *frame);
 static void view_break(struct calc_view *view, const struct calc_expression *expression, const struct view_frame *frame);
 static int view_chunk_end(const struct calc_expression *expression, int start);
+static int view_group_before(const struct calc_expression *expression, const struct view_frame *frame, int first, int index);
 static int view_is_number_part(const struct calc_expression *expression, int index);
 static void view_scroll_lines(struct calc_view *view, const struct calc_engine *engine, struct view_frame *frame, uint64_t now_us);
 static int view_caret_line(const struct calc_view *view, const struct calc_expression *expression);
 static int view_boundary_x(const struct calc_view *view, const struct view_frame *frame, int count, int line, int index);
+static int view_item_width(const struct view_frame *frame, int first, int index);
 static void view_input(struct calc_view *view, struct kl_ui *ui, struct calc_engine *engine, const struct view_frame *frame);
 static void view_press(struct calc_view *view, struct kl_ui *ui, struct calc_engine *engine, const struct view_frame *frame);
 static void view_draw_expression(const struct calc_view *view, const struct kl_style *style, const struct calc_engine *engine, const struct view_frame *frame);
@@ -362,14 +367,28 @@ view_measure(
 	const struct calc_item *item;
 	char text[CALC_ANSWER_ROOM];
 	size_t length;
+	size_t group;
 	int space;
+	int mark;
+	int order;
 	int i;
 
-	/* The width of the space beside an operator. */
+	/* The widths of the space beside an operator and of the mark between groups of digits. */
 	space = kl_text_width(style->text, " ", 1U, frame->pixels, 0);
+	group = strlen(view->locale->group);
+	mark = kl_text_width(style->text, view->locale->group, group, frame->pixels, 0);
 	for (i = 0; i < expression->count; i++) {
 		length = calc_format_item(expression, i, view->locale, text, sizeof(text));
-		frame->widths[i] = kl_text_width(style->text, text, length, frame->pixels, 0);
+		frame->widths[i] = calc_view_text_width(style, text, length, frame->pixels, 0);
+
+		/* A digit that starts a group is written with the mark before it. */
+		frame->marks[i] = 0;
+		item = &expression->items[i];
+		if (item->kind == CALC_DIGIT && group != 0U && length > group) {
+			order = strncmp(text, view->locale->group, group);
+			if (order == 0)
+				frame->marks[i] = mark;
+		}
 
 		/* An operator between two operands takes spaces on both sides. */
 		frame->trims[i] = 0;
@@ -380,7 +399,6 @@ view_measure(
 			frame->binary[i] = 1;
 
 		/* A power and a root join their two operands, too. */
-		item = &expression->items[i];
 		if (item->kind == CALC_POWER || item->kind == CALC_ROOT)
 			frame->binary[i] = 1;
 	}
@@ -389,7 +407,8 @@ view_measure(
 /*
  * Breaks the expression into lines: a number stays whole, and an operator
  * between two operands goes with the one before it.  Only a unit wider than a
- * line is broken, between its items.
+ * line is broken, between its items: after a group mark where the number has
+ * one on the line, which then ends the line.
  */
 static void
 view_break(
@@ -404,6 +423,8 @@ view_break(
 	int trim;
 	int split;
 	int over;
+	int mark;
+	int from;
 	int i;
 
 	view->lines[0] = 0;
@@ -435,18 +456,54 @@ view_break(
 			continue;
 		}
 		for (i = start; i < end; i++) {
+			/* Room is kept for the next item's mark, which stays here if the line ends after this one. */
+			mark = 0;
+			if (i + 1 < end)
+				mark = frame->marks[i + 1];
 			over = 0;
-			if (width > 0 && width + frame->widths[i] - frame->trims[i] > frame->room)
+			if (width > 0 && width + frame->widths[i] + mark - frame->trims[i] > frame->room)
 				over = 1;
-			if (over != 0 && frame->binary[i] == 0) {
-				view->lines[view->line_count] = i;
-				view->line_count++;
-				width = 0;
+			if (over == 0 || frame->binary[i] != 0) {
+				width += frame->widths[i];
+				continue;
 			}
-			width += frame->widths[i];
+
+			/* A new line, from the last group mark when there is one; the item is then tried on it. */
+			from = view_group_before(expression, frame, view->lines[view->line_count - 1], i);
+			view->lines[view->line_count] = from;
+			view->line_count++;
+			width = -frame->marks[from];
+			for (; from < i; from++)
+				width += frame->widths[from];
+			if (i == view->lines[view->line_count - 1])
+				width += frame->widths[i];
+			else
+				i--;
 		}
 	}
 	view->lines[view->line_count] = expression->count;
+}
+
+/* Finds where to end a full line before an item: after the last group mark of its digits, or right there. */
+static int
+view_group_before(
+	const struct calc_expression *expression,
+	const struct view_frame *frame,
+	int first,
+	int index)
+{
+	int i;
+
+	/* Back over the digits of the line, but not to its start. */
+	for (i = index; i > first; i--) {
+		if (frame->marks[i] != 0)
+			return i;
+		if (expression->items[i - 1].kind != CALC_DIGIT)
+			break;
+	}
+
+	/* Succeeded: no mark to break after. */
+	return index;
 }
 
 /* Finds where the unit starting at an item ends: a whole number, or the item alone. */
@@ -575,21 +632,35 @@ view_boundary_x(
 	int x;
 	int i;
 
-	/* A line broken before the end drops its last space. */
+	/* A line broken before the end drops its last space and takes the next item's mark. */
 	first = view->lines[line];
 	last = view->lines[line + 1];
 	width = 0;
 	for (i = first; i < last; i++)
-		width += frame->widths[i];
+		width += view_item_width(frame, first, i);
 	if (last < count)
-		width -= frame->trims[last - 1];
+		width += frame->marks[last] - frame->trims[last - 1];
 
 	x = frame->right - width;
 	for (i = first; i < index; i++)
-		x += frame->widths[i];
+		x += view_item_width(frame, first, i);
 
 	/* Succeeded: the edge's place. */
 	return x;
+}
+
+/* Tells how wide an item is on a line that starts at first: the first one's mark is on the line before. */
+static int
+view_item_width(
+	const struct view_frame *frame,
+	int first,
+	int index)
+{
+	if (index == first)
+		return frame->widths[index] - frame->marks[index];
+
+	/* Succeeded: the whole item. */
+	return frame->widths[index];
 }
 
 /* Registers the expression and the answer, and takes a press on the expression. */
@@ -642,10 +713,10 @@ view_press(
 
 	/* The nearest edge of that line. */
 	count = engine->expression.count;
-	edge = view_boundary_x(view, frame, count, line, view->lines[line]);
 	caret = view->lines[line];
 	nearest = -1.0;
 	for (i = view->lines[line]; i <= view->lines[line + 1]; i++) {
+		edge = view_boundary_x(view, frame, count, line, i);
 		distance = x - (double)edge;
 		if (distance < 0.0)
 			distance = -distance;
@@ -653,8 +724,6 @@ view_press(
 			nearest = distance;
 			caret = i;
 		}
-		if (i < view->lines[line + 1])
-			edge += frame->widths[i];
 	}
 
 	moved = calc_engine_set_caret(engine, caret);
@@ -671,6 +740,7 @@ view_draw_expression(
 	const struct view_frame *frame)
 {
 	char text[CALC_ANSWER_ROOM];
+	const char *shown;
 	kl_color color;
 	size_t length;
 	int caret_line;
@@ -700,8 +770,22 @@ view_draw_expression(
 		x = view_boundary_x(view, frame, count, line, view->lines[line]);
 		for (i = view->lines[line]; i < view->lines[line + 1]; i++) {
 			length = calc_format_item(&engine->expression, i, view->locale, text, sizeof(text));
-			(void)kl_text_draw(style->text, style->canvas, x, baseline, text, length, frame->pixels, 0, color);
-			x += frame->widths[i];
+			shown = text;
+
+			/* The first item's mark was drawn at the end of the line before. */
+			if (i == view->lines[line] && frame->marks[i] != 0) {
+				shown += strlen(view->locale->group);
+				length -= strlen(view->locale->group);
+			}
+			(void)calc_view_text_draw(style, x, baseline, shown, length, frame->pixels, 0, color);
+			x += view_item_width(frame, view->lines[line], i);
+		}
+
+		/* The next line's first mark ends this one. */
+		i = view->lines[line + 1];
+		if (i < count && frame->marks[i] != 0) {
+			length = strlen(view->locale->group);
+			(void)calc_view_text_draw(style, x, baseline, view->locale->group, length, frame->pixels, 0, color);
 		}
 
 		/* The caret, while the window has the keyboard and no answer shows. */
@@ -774,7 +858,7 @@ view_fit(
 	for (;;) {
 		length = calc_format_answer(number, view->locale, form, digits, text, size);
 		for (i = 0; i < size_count; i++) {
-			width = kl_text_width(style->text, text, length, sizes[i], bold);
+			width = calc_view_text_width(style, text, length, sizes[i], bold);
 			if (width <= room)
 				return sizes[i];
 		}
@@ -804,9 +888,9 @@ view_draw_right(
 	int baseline;
 
 	length = strlen(text);
-	width = kl_text_width(style->text, text, length, pixels, bold);
+	width = calc_view_text_width(style, text, length, pixels, bold);
 	baseline = kl_text_center(pixels, frame->answer.y, frame->answer.height);
-	(void)kl_text_draw(style->text, style->canvas, frame->right - width, baseline, text, length, pixels, bold, color);
+	(void)calc_view_text_draw(style, frame->right - width, baseline, text, length, pixels, bold, color);
 }
 
 /* Words for why "=" gave no answer, translated when drawn. */

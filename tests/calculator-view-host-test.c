@@ -93,6 +93,9 @@ static void test_pictures(void);
 static void test_picture_marks(const char *look);
 static void test_picture_states(const char *look, int width, int height, unsigned scale);
 static void test_answer_sizes(void);
+static void test_raised(void);
+static void test_marks(void);
+static int test_right_of(int index);
 static void test_languages(void);
 static void test_breaks(void);
 static void test_break_check(const char *what);
@@ -138,6 +141,8 @@ main(
 
 	test_pictures();
 	test_answer_sizes();
+	test_raised();
+	test_marks();
 	test_languages();
 	test_breaks();
 	test_caret_in_sight();
@@ -333,12 +338,13 @@ test_answer_sizes(void)
 	static const struct {
 		const char *keys;
 		const char *expected;
+		const char *raised;	/* Drawn small and high after it. */
 	} rows[] = {
-		{"60=", "60"},
-		{"123456789=", "123,456,789"},
-		{"12345678901=", "12,345,678,901"},
-		{"1234567890123=", "1,234,567,890,123"},
-		{"1E999=", "1 \xc3\x97 10\xe2\x81\xb9\xe2\x81\xb9\xe2\x81\xb9"}
+		{"60=", "60", ""},
+		{"123456789=", "123,456,789", ""},
+		{"12345678901=", "12,345,678,901", ""},
+		{"1234567890123=", "1,234,567,890,123", ""},
+		{"1E999=", "1 \xc3\x97 10", "999"}
 	};
 	static const unsigned sizes[] = {44U, 34U, 26U};
 	const struct test_drawn *drawn;
@@ -359,7 +365,8 @@ test_answer_sizes(void)
 		/* The size the words ask for in this font. */
 		expected = 0U;
 		for (j = 0; j < sizeof(sizes) / sizeof(sizes[0]); j++) {
-			width = kl_text_width(&test_text, rows[i].expected, strlen(rows[i].expected), sizes[j], 1);
+			width = kl_text_width(&test_text, rows[i].expected, strlen(rows[i].expected), sizes[j], 1) +
+			    kl_text_width(&test_text, rows[i].raised, strlen(rows[i].raised), (sizes[j] * 6U + 5U) / 10U, 1);
 			if (width <= display->width - 32) {
 				expected = sizes[j];
 				seen |= 1U << j;
@@ -376,8 +383,8 @@ test_answer_sizes(void)
 			printf("%s: %u pixels, \"%s\"\n", rows[i].keys, drawn->pixels, drawn->text);
 		test_expect(drawn->pixels == expected && drawn->bold != 0, "answer size");
 		test_expect(strcmp(drawn->text, rows[i].expected) == 0, "answer text");
-		test_expect(drawn->x >= display->x + 16 && drawn->x + drawn->width <= display->x + display->width - 16,
-		    "answer inside");
+		test_expect(drawn->x >= display->x + 16, "answer inside");
+		test_expect(test_right_of((int)(drawn - test_drawn)) <= display->x + display->width - 16, "answer inside");
 	}
 	test_expect(seen == 7U, "every size taken");
 
@@ -388,8 +395,8 @@ test_answer_sizes(void)
 	drawn = test_result();
 	test_expect(drawn != NULL && strstr(drawn->text, "\xc3\x97 10") != NULL, "scientific");
 	if (drawn != NULL)
-		test_expect(drawn->x + drawn->width <= test_view.layout.display.x + test_view.layout.display.width - 16,
-		    "scientific inside");
+		test_expect(test_right_of((int)(drawn - test_drawn)) <=
+		    test_view.layout.display.x + test_view.layout.display.width - 16, "scientific inside");
 }
 
 /* Draws an answer with each language's signs in the narrowest window. */
@@ -481,14 +488,25 @@ test_break_check(
 		first = test_view.lines[line];
 		last = test_view.lines[line + 1];
 
-		/* The width of the line, without the last item's trailing space. */
+		/*
+		 * The width of the line: without the last item's trailing space
+		 * and the first one's group mark, which ends the line before.
+		 */
 		width = 0;
 		for (i = first; i < last; i++) {
 			calc_format_item(expression, i, locale, text, sizeof(text));
 			length = (int)strlen(text);
-			if (i == last - 1 && length > 0 && text[length - 1] == ' ')
+			if (i == last - 1 && last < expression->count && length > 0 && text[length - 1] == ' ')
 				length--;
-			width += kl_text_width(&test_text, text, (size_t)length, 30U, 0);
+			start = 0;
+			if (i == first && first > 0 && text[0] == ',')
+				start = 1;
+			width += kl_text_width(&test_text, text + start, (size_t)(length - start), 30U, 0);
+		}
+		if (last < expression->count) {
+			calc_format_item(expression, last, locale, text, sizeof(text));
+			if (text[0] == ',')
+				width += kl_text_width(&test_text, ",", 1U, 30U, 0);
 		}
 		if (width > room && last - first > 1)
 			bad = 1;
@@ -520,6 +538,64 @@ test_break_check(
 		printf("%s: %d lines\n", what, test_view.line_count);
 		test_expect(0, "breaks");
 	}
+}
+
+/* Superscript digits are drawn as small raised digits, in the expression and the answer. */
+static void
+test_raised(void)
+{
+	const struct test_drawn *digit;
+	const struct test_drawn *raised;
+
+	test_start(360, 540, 96U);
+	test_type("3");
+	calc_engine_press(&test_engine, CALC_SQUARE, 0U);
+	test_settle();
+	digit = test_find("3", 30U);
+	raised = test_find("2", 18U);
+	test_expect(digit != NULL && raised != NULL, "raised square");
+	if (digit != NULL && raised != NULL) {
+		test_expect(raised->baseline == digit->baseline - 10, "raised higher");
+		test_expect(raised->x == digit->x + digit->width, "raised after");
+	}
+
+	/* The exponent of an answer is one run of one size. */
+	test_start(360, 540, 96U);
+	test_type("1E306=");
+	test_settle();
+	raised = test_find("306", 26U);
+	test_expect(raised != NULL && raised->bold != 0, "raised exponent");
+}
+
+/* A number broken between lines keeps its group mark at the end of the line. */
+static void
+test_marks(void)
+{
+	int i;
+	int j;
+	int marks;
+	int before;
+
+	test_start(320, 480, 96U);
+	test_type("1234567890123456789012345678901234567890");
+	test_settle();
+	marks = 0;
+	for (i = 0; i < test_drawn_count; i++) {
+		if (test_drawn[i].pixels != 30U || test_drawn[i].text[0] != ',')
+			continue;
+		if (strcmp(test_drawn[i].text, ",") == 0)
+			marks++;
+
+		/* Nothing starts a line with a mark. */
+		before = 0;
+		for (j = 0; j < test_drawn_count; j++) {
+			if (test_drawn[j].baseline == test_drawn[i].baseline && test_drawn[j].x < test_drawn[i].x)
+				before = 1;
+		}
+		test_expect(before != 0, "mark starts a line");
+	}
+	test_expect(test_view.line_count > 1 && marks > 0, "mark ends a line");
+	test_break_check("one long number");
 }
 
 /* Moves the caret through the longest expression; its line is always shown. */
@@ -780,6 +856,25 @@ test_result(void)
 	}
 
 	return NULL;
+}
+
+/* Tells where the texts drawn from one on, on its card, end. */
+static int
+test_right_of(
+	int index)
+{
+	int right;
+	int i;
+
+	right = test_drawn[index].x + test_drawn[index].width;
+	for (i = index + 1; i < test_drawn_count; i++) {
+		if (test_drawn[i].bold != test_drawn[index].bold)
+			break;
+		if (test_drawn[i].x + test_drawn[i].width > right)
+			right = test_drawn[i].x + test_drawn[i].width;
+	}
+
+	return right;
 }
 
 /* Writes the canvas as a PPM picture. */
