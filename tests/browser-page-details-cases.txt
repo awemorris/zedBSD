@@ -321,9 +321,9 @@ s('transform','translate(0)');s('transform','translate3D(0,0,0) perspective(0)')
 = got 8
 @@ animation-cancel-event-times
 <style>@keyframes k{from{width:1px}to{width:9px}}#a,#b{animation:k 5s}</style><div id=a></div><div id=b></div><div id=c></div><script>var l=[];function on(n,a){a.oncancel=function(e){l.push([n,e.constructor.name,e.currentTime,typeof e.timelineTime,e.type,e.bubbles].join())}}
-on('removed',$('a').getAnimations()[0]);var b=$('b').getAnimations()[0];on('css',b);var c=$('c').animate({width:['1px','9px']},5000);on('script',c);$('a').remove();b.cancel();c.cancel();setTimeout(function(){t(l.sort().join(' '))},400)</script>
+on('removed',$('a').getAnimations()[0]);var b=$('b').getAnimations()[0];on('css',b);var c=$('c').animate({width:['1px','9px']},5000);on('script',c);$('a').remove();b.cancel();c.cancel();setTimeout(function(){t(l.sort().join(' '))},150)</script>
 = css,AnimationPlaybackEvent,,number,cancel,false removed,AnimationPlaybackEvent,,number,cancel,false script,AnimationPlaybackEvent,,number,cancel,false
 @@ animation-finish-event-times
 <style>@keyframes k{from{width:1px}to{width:9px}}#a{animation:k .04s}</style><div id=a></div><div id=c></div><script>var l=[];function on(m,a){a.onfinish=function(e){l.push([m,e.constructor.name,e.currentTime,typeof e.timelineTime].join())}}
-var a=$('a').getAnimations()[0];on('css',a);a.finish();var d=$('c').animate({width:['1px','9px']},5000);on('called',d);d.finish();setTimeout(function(){t(l.sort().join(' '))},800)</script>
+var a=$('a').getAnimations()[0];on('css',a);a.finish();var d=$('c').animate({width:['1px','9px']},5000);on('called',d);d.finish();setTimeout(function(){t(l.sort().join(' '))},150)</script>
 = called,AnimationPlaybackEvent,5000,number css,AnimationPlaybackEvent,40,number
