@@ -1534,9 +1534,16 @@ frame to frame. A downscale that needs area averaging is still drawn into
 pixels.
 
 A drawing under a `globalCompositeOperation` other than source-over, or with a
-shadow or a `filter`, is made into a picture of its own and laid on the
-canvas's pixels (`canvas/canvas-mode.c`), so a record is settled into pixels
-before it. With a shadow or a filter the picture's window is wider than the
+shadow or a `filter`, is made into a picture of its own
+(`canvas/canvas-mode.c`). Where the mode changes pixels only where the shape
+is (source-over with a shadow or a filter, source-atop, destination-over,
+destination-out, lighter and xor), a record that keeps fills takes the picture
+as a run of that mode, with the clip's coverage in its alpha: the CPU lays it
+by the mode's formula, the GPU by a fixed blend (pipelines made when first
+drawn). Under a clip that covers pixels in part, the shadow and the shape are
+two runs rather than one, and lighter, whose sum saturates, is drawn into
+pixels; so are destination-out and xor on an opaque canvas, whose alpha must
+stay 1, and the other modes. With a shadow or a filter the picture's window is wider than the
 canvas: it reaches what the filter spreads, or casts a shadow, onto the pixels
 the clip leaves. The filter runs the functions the page's own `filter` runs
 (`paint/blend.h`) over the picture with its paint's alpha, before the global

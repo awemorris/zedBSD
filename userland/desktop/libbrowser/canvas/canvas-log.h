@@ -202,10 +202,20 @@ struct canvas_keys {
 	size_t count;
 };
 
-/* How the quads of a run change the pixels. */
+/*
+ * How the quads of a run change the pixels: painted over them or taking them
+ * away, or (a picture's run only) laid on them by a compositing mode that
+ * changes only where the shape is: source-atop, destination-over,
+ * destination-out, lighter and xor.
+ */
 enum canvas_run_kind {
 	CANVAS_RUN_OVER,
-	CANVAS_RUN_CLEAR
+	CANVAS_RUN_CLEAR,
+	CANVAS_RUN_ATOP,
+	CANVAS_RUN_UNDER,
+	CANVAS_RUN_OUT,
+	CANVAS_RUN_LIGHTER,
+	CANVAS_RUN_XOR
 };
 
 /*
@@ -335,7 +345,9 @@ void canvas_log_destroy(struct canvas_log *log);
 void canvas_log_clear(struct canvas_log *log, uint32_t ground);
 int canvas_log_quads(struct canvas_log *log, int kind, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
 int canvas_log_fill(struct canvas_log *log, struct canvas_fill *fill, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
-int canvas_log_picture(struct canvas_log *log, const struct img_bitmap *picture, int x, int y);
+int canvas_log_picture(struct canvas_log *log, int kind, const struct img_bitmap *picture, int x, int y);
+/* One pixel of a picture's run laid on the backdrop by its mode's kind (canvas-mode.c). */
+uint32_t canvas_mode_pixel(uint32_t backdrop, uint32_t source, int kind);
 int canvas_log_placed(struct canvas_log *log, const struct img_bitmap *source, const struct img_bitmap *picture, const struct canvas_placement *placement);
 struct canvas_key_slot *canvas_keys_find(const struct canvas_keys *keys, const struct canvas_key *key);
 int canvas_keys_add(struct canvas_keys *keys, const struct canvas_key *key, uint32_t x, uint32_t y);

@@ -429,7 +429,8 @@ canvas_log_add(
 }
 
 /*
- * Records a picture shown with its top left at (x, y), as a run of its own.
+ * Records a picture laid with its top left at (x, y) by a kind, as a run of
+ * its own.
  * The picture is one whose pixels are held, cut to the canvas by the caller;
  * the record holds its pixels once more.  Returns 0, or ENOMEM (the record
  * is as it was).
@@ -437,6 +438,7 @@ canvas_log_add(
 int
 canvas_log_picture(
 	struct canvas_log *log,
+	int kind,
 	const struct img_bitmap *picture,
 	int x,
 	int y)
@@ -475,7 +477,7 @@ canvas_log_picture(
 
 	/* The run that shows the picture's pixels. */
 	memset(&run, 0, sizeof(run));
-	run.kind = CANVAS_RUN_OVER;
+	run.kind = kind;
 	run.first = quads_before;
 	run.count = 1U;
 	run.bounds[0] = quad.left;
@@ -1547,6 +1549,13 @@ canvas_picture_paint(
 			texel = texels[column - run->picture_x];
 			if ((texel >> 24) == 0U)
 				continue;
+
+			/* A mode's picture carries its coverage in its alpha; its quad covers every pixel. */
+			if (run->kind != CANVAS_RUN_OVER) {
+				pixels[column - out->left] = canvas_mode_pixel(pixels[column - out->left], texel, run->kind);
+				continue;
+			}
+
 			pixels[column - out->left] = canvas_composite_pixel(pixels[column - out->left], texel, quad->coverage);
 		}
 	}
