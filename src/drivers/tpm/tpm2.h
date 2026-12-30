@@ -133,7 +133,11 @@ struct tpm_chip;
 #define TPM_TIMEOUT_C_MS		200U
 #define TPM_TIMEOUT_D_MS		30U
 
-/* The whole time the attachment may take, and how long TPM2_Startup is repeated while the chip says "later". */
+/*
+ * The time the attachment's commands are given (the end of a cancelled one is
+ * waited for past it), and how long TPM2_Startup is repeated while the chip
+ * says "later".
+ */
 #define TPM_ATTACH_MS			2000U
 #define TPM_STARTUP_RETRY_MS		750U
 
@@ -181,7 +185,10 @@ struct tpm_chip;
  *   idle     ends the command, whatever became of it, and gives the locality
  *            back.  Called once after every request that returned 0.
  *
- * Each returns 0, ETIMEDOUT when a register bit did not change in its time,
+ * Every wait of these ends at the earlier of its own time and the chip's
+ * deadline, and when tpm_interrupted() says so.
+ *
+ * Each returns 0, ETIMEDOUT when a register bit did not change in that time,
  * EIO for an answer against the specification, or ENXIO when the interface
  * itself says that the chip is broken.
  */
@@ -225,6 +232,10 @@ struct tpm_chip {
 
 	/* The published node, NULL during the attachment. */
 	struct drv_security *node;
+
+	/* The command under way: its deadline (a clock_ticks() time) and the TPM_WAIT_* that may end it sooner. */
+	uint64_t deadline;
+	unsigned wait;
 
 	/* The kernel's own commands and their responses. */
 	uint8_t scratch[TPM_KERNEL_MESSAGE_MAX];
@@ -282,14 +293,15 @@ int tpm2_check(void *context, const uint8_t *command, size_t size);
  * time.
  *
  * At the deadline, or when something of wait asks for it, the command is
- * cancelled and its end waited for up to TPM_TIMEOUT_B_MS.  When it ends,
- * the response is dropped and the answer is ETIMEDOUT, EINTR, or what
- * drv_security_stopping() said (EAGAIN, ENXIO); when it does not, the answer
- * is the same and the chip is STUCK.  ENXIO of the interface and a response
- * code TPM_RC_FAILURE make the chip FAILED.
+ * given up: one that the chip carries out is cancelled and its end waited for
+ * up to TPM_TIMEOUT_B_MS, past the deadline too.  The response is dropped and
+ * the answer is ETIMEDOUT, EINTR, or what drv_security_stopping() said
+ * (EAGAIN, ENXIO).  A chip that does not end the cancelled command is STUCK.
+ * ENXIO of the interface and a response code TPM_RC_FAILURE make the chip
+ * FAILED.
  *
- * The time in one register's wait is not interrupted, so a stop is seen at
- * the latest TPM_TIMEOUT_B_MS after it was asked for.
+ * The interface's waits end at the same times, so a stop is answered at the
+ * latest TPM_TIMEOUT_B_MS after it was asked for.
  */
 int tpm2_command(struct tpm_chip *chip, const uint8_t *command, size_t size, uint8_t *response, size_t capacity, size_t *response_size, unsigned wait, uint64_t deadline);
 
@@ -309,6 +321,13 @@ uint32_t tpm2_code(const uint8_t *response, size_t size);
  * it is broken as FAILED; both are 0 here, since their node is published.
  */
 int tpm2_start(struct tpm_chip *chip, struct security_info *info, uint64_t deadline);
+
+/*
+ * Tells whether something of the command's TPM_WAIT_* ends it before its
+ * deadline: 0, EINTR for a fatal signal of the process, or what
+ * drv_security_stopping() said.  An interface's waits look at it too.
+ */
+int tpm_interrupted(struct tpm_chip *chip);
 
 /*
  * Waits a little between two looks at a register: spins shortly during the

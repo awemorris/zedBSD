@@ -6,7 +6,8 @@
  */
 
 /*
- * The host test of the UEFI loader's start hint and wait.
+ * The host test of the UEFI loader's start hint and wait, and of logo=firmware,
+ * which keeps the picture the firmware left on the screen.
  *
  * It builds bootloader/uefi/bootx64.c into the program and gives it a fake
  * firmware: a screen in memory that Blt and the framebuffer share, a key
@@ -90,6 +91,9 @@ static UINT64 stall_microseconds;
 
 static void *pools[FAKE_POOLS];
 static int pool_refused;
+
+static unsigned set_mode_calls;
+static unsigned file_opens;
 
 static char console_text[CONSOLE_BYTES];
 static size_t console_used;
@@ -176,6 +180,7 @@ fake_set_mode(
 	UINT32 index)
 {
 	(void)self;
+	set_mode_calls++;
 	if (index >= 3U)
 		return EFI_UNSUPPORTED;
 	choose_mode(index);
@@ -548,6 +553,7 @@ fake_file_open(
 	(void)directory;
 	(void)mode;
 	(void)attributes;
+	file_opens++;
 	for (index = 0; index + 1U < sizeof(name) && path[index] != 0; index++)
 		name[index] = (char)path[index];
 	name[index] = 0;
@@ -596,6 +602,8 @@ reset(
 	snapshot_at = 0;
 	snapshot_taken = 0;
 	pool_refused = 0;
+	set_mode_calls = 0;
+	file_opens = 0;
 	console_used = 0;
 	console_calls = 0;
 	console_text[0] = 0;
@@ -1047,6 +1055,72 @@ test_notice(void)
 	check(loader.wait_seconds == 3U && fake_once.present == 0, "menu.wait once", "from zedonce.cfg");
 }
 
+/* What efi_main() does from the configuration to the logo; returns what show_logo() said. */
+static int
+draw_logo(
+	const char *text,
+	struct zbl6_framebuffer *framebuffer)
+{
+	struct zbl_uefi_framebuffer_mapping mapping;
+	int usable;
+
+	take_configuration(text);
+	byte_copy(&unchanged, &config, sizeof(config));
+	usable = framebuffer_from_gop(&gop, framebuffer, &mapping);
+	check(usable == 1, "framebuffer", "usable");
+	paint_picture();
+	check(prepare_screen(&loader, &volume, &config, &gop, framebuffer, &mapping, 0U) == EFI_SUCCESS, "screen", "set");
+	return show_logo(&loader, &volume, &config, framebuffer);
+}
+
+/* (e) logo=firmware keeps the firmware's picture: no file, no text, no mode change. */
+static void
+test_firmware_logo(void)
+{
+	struct zbl6_framebuffer framebuffer;
+	int shown;
+	UINTN kept;
+
+	fake_root.protocol.Open = fake_file_open;
+	memset(&volume, 0, sizeof(volume));
+	volume.root = &fake_root.protocol;
+
+	/* A 640x480 screen without an EDID: the picture stays and nothing is asked for. */
+	reset(MODE_VGA);
+	kept = held_length;
+	snapshot_at = 25U;
+	shown = draw_logo("kernel=vmunix\nkmsg=quiet\nlogo=firmware\n", &framebuffer);
+	check(shown == 1, "firmware logo", "is the logo");
+	check(file_opens == 0U, "firmware logo", "no file is opened");
+	check(set_mode_calls == 0U && mode_info.HorizontalResolution == 640U, "firmware logo", "the mode stays");
+	check(console_calls == 0U && held_length == kept, "firmware logo", "no text");
+	check(memcmp(screen, before_screen, sizeof(screen)) == 0, "firmware logo", "the picture stays");
+	(void)start_notice(&loader, &volume, &config, &unchanged, &gop, &framebuffer, 0, 0U, 0, shown);
+	check(count_colour(snapshot, HINT_FILL_PICTURE) > 0U, "firmware logo", "hint over the picture");
+	check(memcmp(screen, before_screen, sizeof(screen)) == 0, "firmware logo", "left after the hint");
+
+	/* A 1920x1080 screen of the splash's size is left alone too. */
+	reset(MODE_FULL);
+	shown = draw_logo("kernel=vmunix\nlogo=firmware\n", &framebuffer);
+	check(shown == 1 && set_mode_calls == 0U && file_opens == 0U, "firmware logo 1080p", "no mode, no file");
+
+	/* Text written over it: the screen under the boot is black. */
+	reset(MODE_FULL);
+	console_ascii(&loader, "warning\n");
+	hold_screen(&loader, 1U);
+	shown = draw_logo("kernel=vmunix\nkmsg=quiet\nlogo=firmware\n", &framebuffer);
+	check(shown == 0 && file_opens == 0U, "text before", "no logo and no file");
+	(void)start_notice(&loader, &volume, &config, &unchanged, &gop, &framebuffer, 0, 0U, 0, shown);
+	check(screen_is_black(), "text before", "black");
+
+	/* A file of another name is still opened and still asks for the splash's size. */
+	reset(MODE_VGA);
+	fake_usual.present = 0;
+	shown = draw_logo("kernel=vmunix\nlogo=logo.ppm\n", &framebuffer);
+	check(shown == 0 && file_opens != 0U, "logo file", "is opened");
+	check(set_mode_calls == 1U && mode_info.HorizontalResolution == 1920U, "logo file", "asks for 1920x1080");
+}
+
 static void
 on_halt(
 	int number)
@@ -1146,6 +1220,7 @@ main(void)
 	test_hint();
 	test_modifiers();
 	test_notice();
+	test_firmware_logo();
 	test_text();
 
 	printf("%u checks, %u failed\n", checks_made, checks_failed);
