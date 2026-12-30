@@ -1984,3 +1984,78 @@ msg	Resolution: {1}	解像度: {1}
 msg	{1} ({2}) — Connected	{1} ({2}) — 接続済み
 msg	{1} ({2}) — Connecting...	{1} ({2}) — 接続しています...
 msg	Network Display {1} ({2} — {3})	ネットワークディスプレイ {1} ({2} — {3})
+# The security keys' page and popups (page-users-keys.c): the refusals' lines, the waits and the ways to sign in.
+msg	The key's PIN is wrong.	キーの PIN が違います。
+msg	No security key was found. Plug it in, or hold it to the reader.	セキュリティキーが見つかりません。差し込むか、リーダーにかざしてください。
+msg	More than one key is there. Leave only the one key.	キーが複数あります。1 本だけにしてください。
+msg	The key's PIN is locked: too many wrong PINs. Reset the key to use it again.	キーの PIN がロックされています: PIN の間違いが多すぎます。もう一度使うにはキーを初期化してください。
+msg	Too many wrong PINs for now. Unplug the key, plug it in again, and try again.	PIN の間違いが続いています。キーを抜いて差し直してから、もう一度お試しください。
+msg	The key has no PIN yet. Set one first.	キーにはまだ PIN がありません。先に設定してください。
+msg	The key already has a PIN.	キーにはすでに PIN があります。
+msg	The key does not take that PIN.	キーはその PIN を受け付けません。
+msg	The key came back too late for its reset. Try again, and touch it at once.	初期化するにはキーの差し直しが遅すぎました。もう一度試し、すぐに触れてください。
+msg	The key was not touched in time.	時間内にキーに触れませんでした。
+msg	Cancelled.	キャンセルしました。
+msg	Your account is locked: it cannot have a security key.	アカウントがロックされているため、セキュリティキーは登録できません。
+msg	That key is no longer registered.	そのキーはもう登録されていません。
+msg	The security key did not answer.	セキュリティキーが応答しませんでした。
+msg	The security key could not be changed.	セキュリティキーを変更できませんでした。
+msg	Touch your security key, or hold it to the reader.	キーに触れるか、リーダーにかざしてください。
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	キーを差し直すか、リーダーにかざし直してください。
+msg	PIN and touch	PIN とタッチ
+msg	Touch only (no PIN)	タッチだけ (PIN なし)
+msg	No PIN, and no touch to unlock	PIN なし、ロック解除はタッチもなし
+msg	No security key is registered.	セキュリティキーは登録されていません。
+msg	One security key is registered.	セキュリティキーが 1 個登録されています。
+plural	{1} security key is registered.	{1} security keys are registered.	セキュリティキーが {1} 個登録されています。
+msg	Plug the key in again	キーを差し直してください
+msg	The key takes a reset only just after it is plugged in, so it is asked as soon as it comes back.	キーは差し込んだ直後にしか初期化できないため、戻ってきたらすぐに依頼します。
+msg	Remove "{1}"? It will no longer sign in or unlock on this computer. Type your password to remove it.	「{1}」を削除しますか？ このコンピュータのサインインやロック解除には使えなくなります。削除するにはパスワードを入力してください。
+msg	Remove the security key	セキュリティキーを削除
+msg	Reset the security key	セキュリティキーを初期化
+msg	Type your password. Then you will plug the key in again and touch it.	パスワードを入力してください。そのあと、キーを差し直して触れます。
+msg	Type your password to change how your key signs you in.	キーでのサインインの仕方を変えるには、パスワードを入力してください。
+msg	Add a security key	セキュリティキーを追加
+msg	Type your password to add a security key to your account.	アカウントにセキュリティキーを追加するには、パスワードを入力してください。
+msg	Your security key	お使いのセキュリティキー
+msg	Name the key	キーの名前
+msg	Give the key a name you will know it by in this list.	一覧で見分けられる名前をキーに付けてください。
+msg	YubiKey, for example	例: YubiKey
+msg	The key has no PIN yet. Choose one of {1} to {2} characters; the key asks it whenever it signs you in.	キーにはまだ PIN がありません。{1}〜{2} 文字で決めてください。サインインのたびにキーが求めます。
+msg	Set the key's PIN	キーの PIN を設定
+msg	The key's new PIN	キーの新しい PIN
+msg	Type the key's PIN now, then a new one of {1} to {2} characters.	現在のキーの PIN を入力してから、{1}〜{2} 文字の新しい PIN を入力してください。
+msg	Change the key's PIN	キーの PIN を変更
+msg	Key PIN	キーの PIN
+msg	The key's PIN now	現在のキーの PIN
+msg	Type the key's own PIN.	キー自体の PIN を入力してください。
+msg	Plug in the key, or hold it to the reader, and type the key's own PIN. A new key needs a PIN first: run fidoctl set-pin in Terminal.	キーを差し込むかリーダーにかざして、キー自体の PIN を入力してください。新しいキーには先に PIN が必要です: ターミナルで fidoctl set-pin を実行してください。
+msg	Type the key's own PIN. {1} tries are left before the key locks.	キー自体の PIN を入力してください。あと {1} 回間違えるとキーがロックされます。
+msg	The key's PIN	キーの PIN
+msg	The key's own PIN	キー自体の PIN
+msg	Forgot the PIN? Reset the key	PIN を忘れた場合はキーを初期化
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN.	セキュリティキーを持っている人は、PIN なしで触れるだけでこのコンピュータにサインインできます。
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN. While your key stays plugged in (or lies on the reader), anyone at this computer can unlock it with a swipe.	セキュリティキーを持っている人は、PIN なしで触れるだけでこのコンピュータにサインインできます。キーを差したまま (またはリーダーに置いたまま) の間は、このコンピュータの前にいる誰でもスワイプだけでロックを解除できます。
+msg	Resetting erases everything on the key: its PIN and every sign-in it holds, on this computer and on every other computer and website. This computer's sign-ins with it are removed too.	初期化すると、キーの中のものがすべて消えます: PIN と、キーが持つすべてのサインイン (このコンピュータの分も、他のすべてのコンピュータやウェブサイトの分も)。このコンピュータでのこのキーの登録も削除されます。
+msg	Check Again	もう一度確認
+msg	The desktop cannot tell what key is there.	デスクトップはどのキーがあるかを確認できません。
+msg	Looking for your security key...	セキュリティキーを探しています...
+msg	The desktop could not tell what key is there. Try again.	デスクトップはどのキーがあるかを確認できませんでした。もう一度お試しください。
+msg	Plug in your security key, or hold it to the reader.	セキュリティキーを差し込むか、リーダーにかざしてください。
+msg	Setting the key's PIN...	キーの PIN を設定しています...
+msg	Changing the key's PIN...	キーの PIN を変更しています...
+msg	Checking the password and the key...	パスワードとキーを確認しています...
+msg	Touch the key	キーに触れてください
+msg	When the key asks, touch it (its light blinks). A key held to the reader is touched by being there.	キーが求めたら (ランプが点滅したら) 触れてください。リーダーにかざしたキーは、そこにあるだけで触れたことになります。
+msg	Security key	セキュリティキー
+msg	The key's PIN is set. The key asks it whenever it signs you in.	キーの PIN を設定しました。サインインのたびにキーが求めます。
+plural	The key is reset. {1} sign-in registration on this computer went with it. Add it again to sign in with it.	The key is reset. {1} sign-in registrations on this computer went with it. Add it again to sign in with it.	キーを初期化しました。このコンピュータの {1} 件のサインイン登録も削除されました。このキーでサインインするには、もう一度追加してください。
+msg	Security key reset	セキュリティキーを初期化しました
+msg	Changed. The login screen always asks for a touch; the locked screen as you chose.	変更しました。ログイン画面では常にタッチを求め、ロック画面は選んだとおりになります。
+msg	The security key is removed.	セキュリティキーを削除しました。
+msg	The security key is added: {1} ({2}). The login and locked screens take it from now on.	セキュリティキーを追加しました: {1} ({2})。これからログイン画面とロック画面で使えます。
+msg	The security key is added ({1}). The login and locked screens take it from now on.	セキュリティキーを追加しました ({1})。これからログイン画面とロック画面で使えます。
+msg	The security key is added. The login and locked screens take it from now on.	セキュリティキーを追加しました。これからログイン画面とロック画面で使えます。
+msg	The key's name or PIN is not accepted.	キーの名前か PIN が使えません。
+msg	This desktop cannot use security keys.	このデスクトップではセキュリティキーを使えません。
+msg	The key may or may not have been reset. If it no longer signs in, add it again.	キーは初期化されたかもしれませんし、されていないかもしれません。サインインできなくなった場合は、もう一度追加してください。

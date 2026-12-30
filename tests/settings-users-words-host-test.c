@@ -8,8 +8,9 @@
 /*
  * Host test that the Users page's popups and administration are shown in
  * the user's language: the password's and the PIN's dialogs open with
- * Japanese words, and every translation of the administration and of the
- * dialogs fits the fixed buffer it is copied into.
+ * Japanese words, a security key's refusals are said in Japanese, and every
+ * translation of the administration and of the dialogs fits the fixed
+ * buffer it is copied into.
  *
  * Run by tests/settings-users-words-host-test.sh from the top of the tree.
  */
@@ -18,6 +19,7 @@
 
 #include <keiland/keiland.h>
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -41,6 +43,18 @@ static struct kl_text test_text;
 static char test_system;
 static unsigned test_checks;
 static unsigned test_failures;
+
+/* The word the fake desktop gives for a refusal. */
+static const char *test_refusal;
+
+/* The security keys' refusal words. */
+static const char *const test_refusals[] = {
+	"bad-secret", "bad-key-pin", "locked", "no-key", "many-keys", "key-locked", "key-replug", "no-pin",
+	"pin-set", "pin-policy", "not-allowed", "timeout", "canceled", "locked-account", "not-enrolled", "device"
+};
+
+/* The English words a Japanese line may keep: names and a command. */
+static const char *const test_kept_words[] = { "PIN", "USB", "NFC", "fidoctl", "set", "pin" };
 
 /* The administration's messages (the refusals' sayings and the page's own). */
 static const char *const test_messages[] = {
@@ -92,6 +106,8 @@ static void check(int passed, const char *what);
 static void check_fit(const char *language, const char *const *words, size_t count, size_t size);
 static void case_password_dialog(void);
 static void case_pin_dialog(void);
+static void case_key_refusals(void);
+static int english_left(const char *text);
 static void case_fit(void);
 
 /*
@@ -114,6 +130,7 @@ main(void)
 	check(opened == 0, "the Japanese catalog opens");
 	case_password_dialog();
 	case_pin_dialog();
+	case_key_refusals();
 	kl_tr_close();
 
 	/* Every language's words fit. */
@@ -150,6 +167,20 @@ kl_system_account_enrolled(
 	(void)system;
 	*pin = 0U;
 	*keys = 0U;
+	return 1;
+}
+
+/* The fake desktop: it refuses with the word the case chose. */
+int
+kl_system_account_refusal(
+	const struct kl_system *system,
+	uint32_t request,
+	char *reason,
+	size_t size)
+{
+	(void)system;
+	(void)request;
+	(void)snprintf(reason, size, "%s", test_refusal);
 	return 1;
 }
 
@@ -249,6 +280,68 @@ case_pin_dialog(void)
 	same = strcmp(test_app.dialog.labels[0], kl_tr("New PIN"));
 	check(same == 0, "the new PIN's label is the catalog's");
 	se_keys_end(&test_app);
+}
+
+/* Tells whether a line holds an English word of three or more letters that Japanese does not keep. */
+static int
+english_left(
+	const char *text)
+{
+	char word[64];
+	size_t length;
+	size_t index;
+	size_t kept;
+	int known;
+	int same;
+
+	/* Each run of ASCII letters. */
+	length = 0U;
+	for (index = 0U; ; index++) {
+		if (isascii((unsigned char)text[index]) && isalpha((unsigned char)text[index])) {
+			if (length + 1U < sizeof(word))
+				word[length++] = text[index];
+			continue;
+		}
+
+		/* A word that ends. */
+		word[length] = '\0';
+		known = length < 3U;
+		for (kept = 0U; kept < sizeof(test_kept_words) / sizeof(test_kept_words[0]); kept++) {
+			same = strcmp(word, test_kept_words[kept]);
+			if (same == 0)
+				known = 1;
+		}
+
+		/* An English word left. */
+		if (!known)
+			return 1;
+		length = 0U;
+		if (text[index] == '\0')
+			return 0;
+	}
+}
+
+/* Asks the line of each of the security keys' refusals: each is Japanese. */
+static void
+case_key_refusals(void)
+{
+	const char *line;
+	size_t index;
+	int left;
+	char what[256];
+
+	/* A desktop with keys. */
+	memset(&test_app, 0, sizeof(test_app));
+	test_app.system = (struct kl_system *)&test_system;
+
+	/* Each word the desktop may give. */
+	for (index = 0U; index < sizeof(test_refusals) / sizeof(test_refusals[0]); index++) {
+		test_refusal = test_refusals[index];
+		line = se_keys_refusal(&test_app, 1U);
+		left = english_left(line);
+		(void)snprintf(what, sizeof(what), "ja: the refusal \"%s\" says \"%.120s\"", test_refusal, line);
+		check(left == 0, what);
+	}
 }
 
 /* Checks in each language that each translation fits where it goes. */

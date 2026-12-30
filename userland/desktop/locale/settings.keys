@@ -335,3 +335,25 @@ msg	No key registered: add one on the Security Keys page.
 msg	The password or a security key must stay on.
 # Remote Desktop, Storage, the look's pages and the network displays.
 msg	Dawn
+# The security keys' page and popups (page-users-keys.c): the refusals' lines, the waits and the ways to sign in.
+msg	The password is wrong.
+msg	The key's PIN is wrong.
+msg	Too many wrong attempts. Wait, then try again.
+msg	No security key was found. Plug it in, or hold it to the reader.
+msg	More than one key is there. Leave only the one key.
+msg	The key's PIN is locked: too many wrong PINs. Reset the key to use it again.
+msg	Too many wrong PINs for now. Unplug the key, plug it in again, and try again.
+msg	The key has no PIN yet. Set one first.
+msg	The key already has a PIN.
+msg	The key does not take that PIN.
+msg	The key came back too late for its reset. Try again, and touch it at once.
+msg	The key was not touched in time.
+msg	Cancelled.
+msg	Your account is locked: it cannot have a security key.
+msg	That key is no longer registered.
+msg	The security key did not answer.
+msg	Touch your security key, or hold it to the reader.
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).
+msg	PIN and touch
+msg	Touch only (no PIN)
+msg	No PIN, and no touch to unlock

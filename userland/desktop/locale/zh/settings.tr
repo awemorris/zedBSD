@@ -1984,3 +1984,78 @@ msg	Resolution: {1}	分辨率：{1}
 msg	{1} ({2}) — Connected	{1}（{2}）— 已连接
 msg	{1} ({2}) — Connecting...	{1}（{2}）— 正在连接...
 msg	Network Display {1} ({2} — {3})	网络显示器 {1}（{2} — {3}）
+# The security keys' page and popups (page-users-keys.c): the refusals' lines, the waits and the ways to sign in.
+msg	The key's PIN is wrong.	密钥的 PIN 错误。
+msg	No security key was found. Plug it in, or hold it to the reader.	未找到安全密钥。请插入或将其靠近读卡器。
+msg	More than one key is there. Leave only the one key.	检测到多个密钥。请只保留一个。
+msg	The key's PIN is locked: too many wrong PINs. Reset the key to use it again.	密钥的 PIN 已锁定：错误次数过多。请重置密钥后再使用。
+msg	Too many wrong PINs for now. Unplug the key, plug it in again, and try again.	PIN 错误次数过多。请拔出密钥后重新插入，再试一次。
+msg	The key has no PIN yet. Set one first.	密钥还没有 PIN。请先设置。
+msg	The key already has a PIN.	密钥已经设置了 PIN。
+msg	The key does not take that PIN.	密钥不接受该 PIN。
+msg	The key came back too late for its reset. Try again, and touch it at once.	密钥重新插入太晚，无法重置。请重试并立即触摸它。
+msg	The key was not touched in time.	未在规定时间内触摸密钥。
+msg	Cancelled.	已取消。
+msg	Your account is locked: it cannot have a security key.	您的账户已锁定，无法使用安全密钥。
+msg	That key is no longer registered.	该密钥已不再注册。
+msg	The security key did not answer.	安全密钥没有响应。
+msg	The security key could not be changed.	无法更改安全密钥。
+msg	Touch your security key, or hold it to the reader.	请触摸安全密钥，或将其靠近读卡器。
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	请拔出密钥后重新插入（或从读卡器上移开后再次靠近）。
+msg	PIN and touch	PIN 和触摸
+msg	Touch only (no PIN)	仅触摸（无 PIN）
+msg	No PIN, and no touch to unlock	无 PIN，解锁无需触摸
+msg	No security key is registered.	未注册安全密钥。
+msg	One security key is registered.	已注册 1 个安全密钥。
+plural	{1} security key is registered.	{1} security keys are registered.	已注册 {1} 个安全密钥。
+msg	Plug the key in again	请重新插入密钥
+msg	The key takes a reset only just after it is plugged in, so it is asked as soon as it comes back.	密钥只能在刚插入后重置，因此会在重新插入后立即发出请求。
+msg	Remove "{1}"? It will no longer sign in or unlock on this computer. Type your password to remove it.	要移除“{1}”吗？它将无法再在此计算机上登录或解锁。请输入密码以移除。
+msg	Remove the security key	移除安全密钥
+msg	Reset the security key	重置安全密钥
+msg	Type your password. Then you will plug the key in again and touch it.	请输入密码。然后重新插入密钥并触摸它。
+msg	Type your password to change how your key signs you in.	请输入密码以更改密钥的登录方式。
+msg	Add a security key	添加安全密钥
+msg	Type your password to add a security key to your account.	请输入密码以向账户添加安全密钥。
+msg	Your security key	您的安全密钥
+msg	Name the key	为密钥命名
+msg	Give the key a name you will know it by in this list.	给密钥起一个便于在列表中识别的名称。
+msg	YubiKey, for example	例如 YubiKey
+msg	The key has no PIN yet. Choose one of {1} to {2} characters; the key asks it whenever it signs you in.	密钥还没有 PIN。请设置 {1} 到 {2} 个字符的 PIN；每次用它登录时密钥都会要求输入。
+msg	Set the key's PIN	设置密钥的 PIN
+msg	The key's new PIN	密钥的新 PIN
+msg	Type the key's PIN now, then a new one of {1} to {2} characters.	请先输入密钥当前的 PIN，再输入 {1} 到 {2} 个字符的新 PIN。
+msg	Change the key's PIN	更改密钥的 PIN
+msg	Key PIN	密钥 PIN
+msg	The key's PIN now	密钥当前的 PIN
+msg	Type the key's own PIN.	请输入密钥自身的 PIN。
+msg	Plug in the key, or hold it to the reader, and type the key's own PIN. A new key needs a PIN first: run fidoctl set-pin in Terminal.	请插入密钥或将其靠近读卡器，然后输入密钥自身的 PIN。新密钥需要先设置 PIN：请在终端中运行 fidoctl set-pin。
+msg	Type the key's own PIN. {1} tries are left before the key locks.	请输入密钥自身的 PIN。密钥锁定前还可尝试 {1} 次。
+msg	The key's PIN	密钥的 PIN
+msg	The key's own PIN	密钥自身的 PIN
+msg	Forgot the PIN? Reset the key	忘记 PIN？重置密钥
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN.	任何拿到您安全密钥的人都可以只需触摸、无需 PIN 就登录此计算机。
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN. While your key stays plugged in (or lies on the reader), anyone at this computer can unlock it with a swipe.	任何拿到您安全密钥的人都可以只需触摸、无需 PIN 就登录此计算机。只要密钥保持插入（或放在读卡器上），此计算机前的任何人都可以滑动解锁。
+msg	Resetting erases everything on the key: its PIN and every sign-in it holds, on this computer and on every other computer and website. This computer's sign-ins with it are removed too.	重置会清除密钥中的所有内容：它的 PIN 以及它保存的所有登录信息，包括此计算机以及其他所有计算机和网站上的。此计算机上用它进行的登录注册也会被移除。
+msg	Check Again	重新检查
+msg	The desktop cannot tell what key is there.	桌面无法识别当前的密钥。
+msg	Looking for your security key...	正在查找您的安全密钥...
+msg	The desktop could not tell what key is there. Try again.	桌面无法识别当前的密钥。请重试。
+msg	Plug in your security key, or hold it to the reader.	请插入安全密钥，或将其靠近读卡器。
+msg	Setting the key's PIN...	正在设置密钥的 PIN...
+msg	Changing the key's PIN...	正在更改密钥的 PIN...
+msg	Checking the password and the key...	正在验证密码和密钥...
+msg	Touch the key	请触摸密钥
+msg	When the key asks, touch it (its light blinks). A key held to the reader is touched by being there.	当密钥要求时（指示灯闪烁），请触摸它。靠近读卡器的密钥，放在那里即视为已触摸。
+msg	Security key	安全密钥
+msg	The key's PIN is set. The key asks it whenever it signs you in.	密钥的 PIN 已设置。每次用它登录时密钥都会要求输入。
+plural	The key is reset. {1} sign-in registration on this computer went with it. Add it again to sign in with it.	The key is reset. {1} sign-in registrations on this computer went with it. Add it again to sign in with it.	密钥已重置。此计算机上的 {1} 条登录注册也随之移除。要用它登录，请重新添加。
+msg	Security key reset	安全密钥已重置
+msg	Changed. The login screen always asks for a touch; the locked screen as you chose.	已更改。登录界面始终要求触摸；锁定界面按您的选择处理。
+msg	The security key is removed.	安全密钥已移除。
+msg	The security key is added: {1} ({2}). The login and locked screens take it from now on.	已添加安全密钥：{1}（{2}）。从现在起登录界面和锁定界面可使用它。
+msg	The security key is added ({1}). The login and locked screens take it from now on.	已添加安全密钥（{1}）。从现在起登录界面和锁定界面可使用它。
+msg	The security key is added. The login and locked screens take it from now on.	已添加安全密钥。从现在起登录界面和锁定界面可使用它。
+msg	The key's name or PIN is not accepted.	密钥的名称或 PIN 不被接受。
+msg	This desktop cannot use security keys.	此桌面无法使用安全密钥。
+msg	The key may or may not have been reset. If it no longer signs in, add it again.	密钥可能已重置，也可能没有。如果无法再用它登录，请重新添加。

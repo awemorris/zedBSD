@@ -1984,3 +1984,78 @@ msg	Resolution: {1}	Résolution : {1}
 msg	{1} ({2}) — Connected	{1} ({2}) — Connecté
 msg	{1} ({2}) — Connecting...	{1} ({2}) — Connexion...
 msg	Network Display {1} ({2} — {3})	Écran réseau {1} ({2} — {3})
+# The security keys' page and popups (page-users-keys.c): the refusals' lines, the waits and the ways to sign in.
+msg	The key's PIN is wrong.	Le code PIN de la clé est incorrect.
+msg	No security key was found. Plug it in, or hold it to the reader.	Aucune clé de sécurité trouvée. Branchez-la ou approchez-la du lecteur.
+msg	More than one key is there. Leave only the one key.	Plusieurs clés sont présentes. Ne laissez que la bonne.
+msg	The key's PIN is locked: too many wrong PINs. Reset the key to use it again.	Le code PIN de la clé est bloqué : trop de codes erronés. Réinitialisez la clé pour la réutiliser.
+msg	Too many wrong PINs for now. Unplug the key, plug it in again, and try again.	Trop de codes erronés pour l’instant. Débranchez la clé, rebranchez-la et réessayez.
+msg	The key has no PIN yet. Set one first.	La clé n’a pas encore de code PIN. Définissez-en un d’abord.
+msg	The key already has a PIN.	La clé a déjà un code PIN.
+msg	The key does not take that PIN.	La clé n’accepte pas ce code PIN.
+msg	The key came back too late for its reset. Try again, and touch it at once.	La clé est revenue trop tard pour sa réinitialisation. Réessayez et touchez-la aussitôt.
+msg	The key was not touched in time.	La clé n’a pas été touchée à temps.
+msg	Cancelled.	Annulé.
+msg	Your account is locked: it cannot have a security key.	Votre compte est verrouillé : il ne peut pas avoir de clé de sécurité.
+msg	That key is no longer registered.	Cette clé n’est plus enregistrée.
+msg	The security key did not answer.	La clé de sécurité n’a pas répondu.
+msg	The security key could not be changed.	La clé de sécurité n’a pas pu être modifiée.
+msg	Touch your security key, or hold it to the reader.	Touchez la clé ou approchez-la du lecteur.
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	Rebranchez la clé ou remettez-la sur le lecteur.
+msg	PIN and touch	Code PIN et toucher
+msg	Touch only (no PIN)	Toucher seul (sans code PIN)
+msg	No PIN, and no touch to unlock	Sans code PIN ni toucher pour déverrouiller
+msg	No security key is registered.	Aucune clé de sécurité enregistrée.
+msg	One security key is registered.	Une clé de sécurité est enregistrée.
+plural	{1} security key is registered.	{1} security keys are registered.	{1} clé de sécurité est enregistrée.	{1} clés de sécurité sont enregistrées.
+msg	Plug the key in again	Rebranchez la clé
+msg	The key takes a reset only just after it is plugged in, so it is asked as soon as it comes back.	La clé n’accepte la réinitialisation que juste après son branchement ; elle est donc demandée dès son retour.
+msg	Remove "{1}"? It will no longer sign in or unlock on this computer. Type your password to remove it.	Supprimer « {1} » ? Elle ne permettra plus de se connecter ni de déverrouiller cet ordinateur. Saisissez votre mot de passe pour la supprimer.
+msg	Remove the security key	Supprimer la clé de sécurité
+msg	Reset the security key	Réinitialiser la clé de sécurité
+msg	Type your password. Then you will plug the key in again and touch it.	Saisissez votre mot de passe. Vous rebrancherez ensuite la clé et la toucherez.
+msg	Type your password to change how your key signs you in.	Saisissez votre mot de passe pour changer la façon dont votre clé vous connecte.
+msg	Add a security key	Ajouter une clé de sécurité
+msg	Type your password to add a security key to your account.	Saisissez votre mot de passe pour ajouter une clé de sécurité à votre compte.
+msg	Your security key	Votre clé de sécurité
+msg	Name the key	Nommer la clé
+msg	Give the key a name you will know it by in this list.	Donnez à la clé un nom qui permette de la reconnaître dans cette liste.
+msg	YubiKey, for example	Par exemple, YubiKey
+msg	The key has no PIN yet. Choose one of {1} to {2} characters; the key asks it whenever it signs you in.	La clé n’a pas encore de code PIN. Choisissez-en un de {1} à {2} caractères ; la clé le demandera à chaque connexion.
+msg	Set the key's PIN	Définir le code PIN de la clé
+msg	The key's new PIN	Nouveau code PIN de la clé
+msg	Type the key's PIN now, then a new one of {1} to {2} characters.	Saisissez le code PIN actuel de la clé, puis un nouveau de {1} à {2} caractères.
+msg	Change the key's PIN	Changer le code PIN de la clé
+msg	Key PIN	Code PIN de la clé
+msg	The key's PIN now	Code PIN actuel de la clé
+msg	Type the key's own PIN.	Saisissez le code PIN propre à la clé.
+msg	Plug in the key, or hold it to the reader, and type the key's own PIN. A new key needs a PIN first: run fidoctl set-pin in Terminal.	Branchez la clé ou approchez-la du lecteur et saisissez le code PIN propre à la clé. Une clé neuve a d’abord besoin d’un code PIN : lancez fidoctl set-pin dans le Terminal.
+msg	Type the key's own PIN. {1} tries are left before the key locks.	Saisissez le code PIN propre à la clé. Essais restants avant le blocage de la clé : {1}.
+msg	The key's PIN	Le code PIN de la clé
+msg	The key's own PIN	Code PIN propre à la clé
+msg	Forgot the PIN? Reset the key	Code PIN oublié ? Réinitialisez la clé
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN.	Toute personne détenant votre clé de sécurité pourra se connecter à cet ordinateur d’un simple toucher, sans son code PIN.
+msg	Anyone who has your security key can sign in to this computer with a touch, without its PIN. While your key stays plugged in (or lies on the reader), anyone at this computer can unlock it with a swipe.	Toute personne détenant votre clé de sécurité pourra se connecter à cet ordinateur d’un simple toucher, sans son code PIN. Tant que votre clé reste branchée (ou posée sur le lecteur), toute personne devant cet ordinateur peut le déverrouiller d’un balayage.
+msg	Resetting erases everything on the key: its PIN and every sign-in it holds, on this computer and on every other computer and website. This computer's sign-ins with it are removed too.	La réinitialisation efface tout ce que contient la clé : son code PIN et toutes les connexions qu’elle détient, sur cet ordinateur et sur tous les autres ordinateurs et sites web. Les enregistrements de la clé sur cet ordinateur sont également supprimés.
+msg	Check Again	Vérifier à nouveau
+msg	The desktop cannot tell what key is there.	Le bureau ne peut pas déterminer quelle clé est présente.
+msg	Looking for your security key...	Recherche de votre clé de sécurité...
+msg	The desktop could not tell what key is there. Try again.	Le bureau n’a pas pu déterminer quelle clé est présente. Réessayez.
+msg	Plug in your security key, or hold it to the reader.	Branchez votre clé de sécurité ou approchez-la du lecteur.
+msg	Setting the key's PIN...	Définition du code PIN de la clé...
+msg	Changing the key's PIN...	Modification du code PIN de la clé...
+msg	Checking the password and the key...	Vérification du mot de passe et de la clé...
+msg	Touch the key	Touchez la clé
+msg	When the key asks, touch it (its light blinks). A key held to the reader is touched by being there.	Quand la clé le demande (son voyant clignote), touchez-la. Une clé approchée du lecteur est considérée comme touchée du seul fait de sa présence.
+msg	Security key	Clé de sécurité
+msg	The key's PIN is set. The key asks it whenever it signs you in.	Le code PIN de la clé est défini. La clé le demandera à chaque connexion.
+plural	The key is reset. {1} sign-in registration on this computer went with it. Add it again to sign in with it.	The key is reset. {1} sign-in registrations on this computer went with it. Add it again to sign in with it.	La clé est réinitialisée. {1} enregistrement de connexion sur cet ordinateur a été supprimé avec elle. Ajoutez-la à nouveau pour vous connecter avec elle.	La clé est réinitialisée. {1} enregistrements de connexion sur cet ordinateur ont été supprimés avec elle. Ajoutez-la à nouveau pour vous connecter avec elle.
+msg	Security key reset	Clé de sécurité réinitialisée
+msg	Changed. The login screen always asks for a touch; the locked screen as you chose.	Modifié. L’écran de connexion demande toujours un toucher ; l’écran de verrouillage suit votre choix.
+msg	The security key is removed.	La clé de sécurité est supprimée.
+msg	The security key is added: {1} ({2}). The login and locked screens take it from now on.	La clé de sécurité est ajoutée : {1} ({2}). Les écrans de connexion et de verrouillage l’acceptent désormais.
+msg	The security key is added ({1}). The login and locked screens take it from now on.	La clé de sécurité est ajoutée ({1}). Les écrans de connexion et de verrouillage l’acceptent désormais.
+msg	The security key is added. The login and locked screens take it from now on.	La clé de sécurité est ajoutée. Les écrans de connexion et de verrouillage l’acceptent désormais.
+msg	The key's name or PIN is not accepted.	Le nom ou le code PIN de la clé est refusé.
+msg	This desktop cannot use security keys.	Ce bureau ne peut pas utiliser de clés de sécurité.
+msg	The key may or may not have been reset. If it no longer signs in, add it again.	La clé a peut-être été réinitialisée. Si elle ne permet plus de se connecter, ajoutez-la à nouveau.
