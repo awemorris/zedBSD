@@ -487,7 +487,7 @@ panel_layout(
 	layout->cancel_width = glass_text_width(server, SIZE_BAR, kl_tr("Cancel")) + 32;
 	if (layout->cancel_width < BUTTON_WIDTH)
 		layout->cancel_width = BUTTON_WIDTH;
-	layout->start_width = glass_text_width(server, SIZE_BAR, kl_tr("Start")) + 32;
+	layout->start_width = glass_text_width(server, SIZE_BAR, kl_trc("record", "Start")) + 32;
 	if (layout->start_width < BUTTON_WIDTH)
 		layout->start_width = BUTTON_WIDTH;
 
@@ -674,7 +674,7 @@ panel_draw_open(
 	pale[3] = fade;
 	kept = kwl_accent_as_is(server);
 	glass_draw_solid(server, command, (float)layout.start_x, (float)button_top, (float)layout.start_width, (float)BUTTON_HEIGHT, BUTTON_RADIUS, fill);
-	glass_draw_text_centred(server, command, SIZE_BAR, layout.start_x + layout.start_width / 2, button_top + 23, kl_tr("Start"), layout.start_width, pale);
+	glass_draw_text_centred(server, command, SIZE_BAR, layout.start_x + layout.start_width / 2, button_top + 23, kl_trc("record", "Start"), layout.start_width, pale);
 	kwl_accent_done(server, kept);
 }
 

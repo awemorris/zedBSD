@@ -1607,6 +1607,7 @@ I	SpeechSynthesisUtterance	EventTarget	0	new
 I	SpeechSynthesisVoice	Object	0	illegal
 I	AudioDestinationNode	AudioNode	0	illegal
 I	AudioNode	EventTarget	0	illegal
+I	AudioParam	Object	0	illegal
 I	AudioScheduledSourceNode	AudioNode	0	illegal
 I	BaseAudioContext	EventTarget	0	illegal
 I	ConstantSourceNode	AudioScheduledSourceNode	1	new
@@ -3878,6 +3879,19 @@ P	AudioNode	channelInterpretation	attr-rw	-	ChannelInterpretation
 P	AudioNode	connect	op	1	-
 P	AudioNode	disconnect	op	0	-
 P	AudioNode	constructor	op	0	-
+P	AudioParam	value	attr-rw	-	float
+P	AudioParam	automationRate	attr-rw	-	AutomationRate
+P	AudioParam	defaultValue	attr	-	float
+P	AudioParam	minValue	attr	-	float
+P	AudioParam	maxValue	attr	-	float
+P	AudioParam	cancelAndHoldAtTime	op	1	-
+P	AudioParam	cancelScheduledValues	op	1	-
+P	AudioParam	exponentialRampToValueAtTime	op	2	-
+P	AudioParam	linearRampToValueAtTime	op	2	-
+P	AudioParam	setTargetAtTime	op	3	-
+P	AudioParam	setValueAtTime	op	2	-
+P	AudioParam	setValueCurveAtTime	op	3	-
+P	AudioParam	constructor	op	0	-
 P	AudioScheduledSourceNode	onended	attr-rw	-	EventHandler
 P	AudioScheduledSourceNode	start	op	0	-
 P	AudioScheduledSourceNode	stop	op	0	-

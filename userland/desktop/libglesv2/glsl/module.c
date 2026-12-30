@@ -23,6 +23,12 @@
 /* The length of the module header in words. */
 #define MODULE_HEADER		5U
 
+/*
+ * The most operands of an instruction with a string: room for two ids and a
+ * name of 263 bytes (libGLESv2's longest) with its zero byte.
+ */
+#define MODULE_STRING_OPERANDS	72U
+
 static void module_grow(struct glsl_module *module, struct glsl_words *words, size_t more);
 static uint32_t module_hash(const uint32_t *words, size_t count);
 static uint32_t module_find(struct glsl_module *module, uint32_t hash, const uint32_t *words, size_t count);
@@ -110,15 +116,15 @@ glsl_words_string(
 	unsigned before_count,
 	const char *text)
 {
-	uint32_t operands[GLSL_MAX_OPERANDS];
+	uint32_t operands[MODULE_STRING_OPERANDS];
 	size_t length;
 	size_t string_words;
 
 	/* The string's words, at least one zero byte after it. */
 	length = strlen(text);
 	string_words = length / 4U + 1U;
-	if (before_count + string_words > GLSL_MAX_OPERANDS) {
-		length = (GLSL_MAX_OPERANDS - before_count - 1U) * 4U;
+	if (before_count + string_words > MODULE_STRING_OPERANDS) {
+		length = (MODULE_STRING_OPERANDS - before_count - 1U) * 4U;
 		string_words = length / 4U + 1U;
 	}
 

@@ -59,7 +59,8 @@ page=$root/tests/browser-webaudio/graph.html
 judge hidden $? hidden
 (cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=500 --output=shown.ppm \
 	--width=200 --height=200 "$page" >/dev/null 2>shown.log)
-judge shown $? "shown names" "shown c2" "shown c3" "shown c4" "shown c5" "shown c6" "shown c7" "shown c8" "shown c10" "shown c17"
+judge shown $? "shown names" "shown c2" "shown c3" "shown c4" "shown c5" "shown c6" "shown c7" "shown c8" "shown c9" \
+	"shown c10" "shown c11" "shown c12" "shown c13" "shown c14" "shown c15" "shown c17"
 
 # Renders churn.html with a number of nodes, the collector moving at every 64th allocation and freeing fixed cells
 # wherever it may, and prints the process's peak memory in KiB (nothing when the page did not run to the end).

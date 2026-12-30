@@ -409,7 +409,7 @@ drv_i915_present_shutdown(
 		kern_logf("i915: resident display: XXX the held picture was not stopped within %u ms of the shutdown\n",
 		    I915_PRESENT_SHUTDOWN_STEPS * 10U);
 	} else {
-		kern_logf("i915: resident display: the held picture was stopped for the shutdown\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the held picture was stopped for the shutdown\n");
 	}
 }
 
@@ -681,7 +681,7 @@ drv_i915_present_display_present(
 			if (request->format == GPU_PIXEL_BGRA8888)
 				order = "BGRA";
 
-			kern_logf("i915: resident display: first frame %ux%u (stride %u; %s; %s) shown on the %ux%u panel\n",
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: first frame %ux%u (stride %u; %s; %s) shown on the %ux%u panel\n",
 			    request->width,
 			    request->height,
 			    request->stride,
@@ -1959,7 +1959,7 @@ drv_i915_present_hold_prepare(
 
 	/* Says what the hold ends in. */
 	if (reason == NULL) {
-		kern_logf("i915: resident display: the firmware's framebuffer (%ux%u, pitch %u px = %u bytes, GGTT pages %u..%u, firmware PLANE_STRIDE %u units, PLANE_SURF 0x%08x) can be shown again: the hold ends in the console picture\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the firmware's framebuffer (%ux%u, pitch %u px = %u bytes, GGTT pages %u..%u, firmware PLANE_STRIDE %u units, PLANE_SURF 0x%08x) can be shown again: the hold ends in the console picture\n",
 		    facts.boot_width,
 		    facts.boot_height,
 		    facts.boot_pitch_pixels,
@@ -1991,7 +1991,7 @@ drv_i915_present_hold_prepare(
 	}
 
 	/* Says which buffer the output holds, and for how long at most. */
-	kern_logf("i915: resident display: lease released; holding the last picture (buffer %c) for the next lease for up to %u ms\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: lease released; holding the last picture (buffer %c) for the next lease for up to %u ms\n",
 	    (char)('A' + display->resident_front),
 	    I915_PRESENT_HOLD_MS);
 }
@@ -2227,7 +2227,7 @@ drv_i915_present_hold_console(
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
-	kern_logf("i915: resident display: the plane shows the firmware's framebuffer (surface 0x%08x, pitch %u bytes) after holding the last picture for %llu ms; the text console may draw on it\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the plane shows the firmware's framebuffer (surface 0x%08x, pitch %u bytes) after holding the last picture for %llu ms; the text console may draw on it\n",
 	    surface,
 	    facts.boot_pitch_bytes,
 	    (unsigned long long)kern_ticks_to_ms(held));
@@ -2347,7 +2347,7 @@ drv_i915_present_console_surface(
 
 	/* Wakes the worker to end the hold; the plane flips and the core is told to ask again. */
 	if (ask) {
-		kern_logf("i915: resident display: the display core asks whether the text console may draw again: the hold of the last picture ends now\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the display core asks whether the text console may draw again: the hold of the last picture ends now\n");
 		drv_i915_worker_wake(device);
 	}
 
@@ -2969,12 +2969,12 @@ drv_i915_present_direct_time(
 	direct->timed_frames++;
 	if (direct->timed_frames == 1U) {
 		if (request->shown) {
-			kern_logf("i915: resident display: frame 1 %ux%u zero-copy latch_wait_us=%llu\n",
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: frame 1 %ux%u zero-copy latch_wait_us=%llu\n",
 			    request->frame.width,
 			    request->frame.height,
 			    (unsigned long long)(wait_ns / I915_PRESENT_DIRECT_NS_PER_US));
 		} else {
-			kern_logf("i915: resident display: frame 1 %ux%u copied (%s) gpu_copy_us=%llu latch_wait_us=%llu\n",
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: frame 1 %ux%u copied (%s) gpu_copy_us=%llu latch_wait_us=%llu\n",
 			    request->frame.width,
 			    request->frame.height,
 			    (request->reason != NULL) ? request->reason : "?",
@@ -3004,7 +3004,7 @@ drv_i915_present_direct_time(
 		copy_us = direct->copy_ns / copied / I915_PRESENT_DIRECT_NS_PER_US;
 
 	/* The period's counts and means, and a new period. */
-	kern_logf("i915: resident display: %llu shared frames, the last %u (%u zero-copy, %u copied) at gpu_copy_us=%llu latch_wait_us=%llu each\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: %llu shared frames, the last %u (%u zero-copy, %u copied) at gpu_copy_us=%llu latch_wait_us=%llu each\n",
 	    (unsigned long long)direct->timed_frames,
 	    direct->timed,
 	    direct->timed_direct,
@@ -3173,14 +3173,14 @@ drv_i915_present_direct_path(
 
 	/* Zero-copy, or copied and why. */
 	if (reason == NULL) {
-		kern_logf("i915: resident display: frame %llu: zero-copy, the plane scans out the presented %ux%u frame (stride %u, %s)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: frame %llu: zero-copy, the plane scans out the presented %ux%u frame (stride %u, %s)\n",
 		    (unsigned long long)direct->frames,
 		    request->frame.width,
 		    request->frame.height,
 		    request->frame.stride,
 		    (request->frame.format == GPU_PIXEL_RGBA8888) ? "RGBA" : "BGRA");
 	} else {
-		kern_logf("i915: resident display: frame %llu: copied by the GPU (%s): %ux%u frame, stride %u, format %u, offset %llu, physical 0x%llx\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: frame %llu: copied by the GPU (%s): %ux%u frame, stride %u, format %u, offset %llu, physical 0x%llx\n",
 		    (unsigned long long)direct->frames,
 		    reason,
 		    request->frame.width,
@@ -3193,7 +3193,7 @@ drv_i915_present_direct_path(
 
 	/* The last line says the later changes go uncounted in the log. */
 	if (direct->path_lines == I915_PRESENT_DIRECT_PATH_LINES)
-		kern_logf("i915: resident display: further changes between zero-copy and copied frames are not logged; the timing lines count both\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: further changes between zero-copy and copied frames are not logged; the timing lines count both\n");
 }
 
 /*
@@ -3297,10 +3297,18 @@ i915_present_release_locked(
 	/* Logs what the timing window holds so far. */
 	drv_i915_perf_report(&device->perf, 1);
 
-	kern_logf("i915: resident display: lease %llu released after %llu frame(s) (stop %s)\n",
-	    (unsigned long long)rd->lease,
-	    (unsigned long long)rd->lease_frames,
-	    stop);
+	/* Logs how the lease ended: a stop that failed is for everyone. */
+	if (error != 0) {
+		kern_logf("i915: resident display: lease %llu released after %llu frame(s) (stop %s)\n",
+		    (unsigned long long)rd->lease,
+		    (unsigned long long)rd->lease_frames,
+		    stop);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: lease %llu released after %llu frame(s) (stop %s)\n",
+		    (unsigned long long)rd->lease,
+		    (unsigned long long)rd->lease_frames,
+		    stop);
+	}
 
 	/* The panel is free. */
 	if (rd->owner != NULL)
@@ -3749,7 +3757,7 @@ i915_present_check_frame(
 		}
 	}
 
-	kern_logf("i915: resident display: check frame %u: source %ux%u pitch %u non-black %u fnv %08x (px(0,0)=%08x) | panel buffer %c non-black %u of %u fnv %08x (px(center)=%08x)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: check frame %u: source %ux%u pitch %u non-black %u fnv %08x (px(0,0)=%08x) | panel buffer %c non-black %u of %u fnv %08x (px(center)=%08x)\n",
 	    display->window.presents + 1U,
 	    source_width,
 	    source_height,
@@ -3865,7 +3873,7 @@ i915_present_flip(
 
 	/* The first flips are logged. */
 	if (k->flips_done <= 3U) {
-		kern_logf("i915: resident display: flip %u: surf 0x%08x -> 0x%08x | frame %u -> %u\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: flip %u: surf 0x%08x -> 0x%08x | frame %u -> %u\n",
 		    k->flips_done,
 		    result.old_surf,
 		    result.new_surf,
@@ -3907,7 +3915,7 @@ i915_present_hold_end(
 		return;
 
 	/* Says how long the output held the ended lease's picture. */
-	kern_logf("i915: resident display: the next lease's first frame after holding the last picture for %llu ms (no modeset)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the next lease's first frame after holding the last picture for %llu ms (no modeset)\n",
 	    (unsigned long long)kern_ticks_to_ms(held));
 }
 
@@ -4398,7 +4406,7 @@ i915_present_head(
 		head->present_tick = clock_ticks();
 		request->sequence = head->sequence;
 		if (head->sequence == 1U)
-			kern_logf("i915: display head: first frame %ux%u shown (connector %u)\n", request->width, request->height, head->connector);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: first frame %ux%u shown (connector %u)\n", request->width, request->height, head->connector);
 	}
 
 	mutex_unlock(&head->mutex);
@@ -4489,7 +4497,7 @@ i915_present_head_mode(
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
-	kern_logf("i915: display head: connector %u is re-timed to %ux%u, %d kHz\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display head: connector %u is re-timed to %ux%u, %d kHz\n",
 	    head->connector,
 	    (unsigned)next.mode.hdisplay,
 	    (unsigned)next.mode.vdisplay,
@@ -4636,7 +4644,7 @@ i915_present_retime_locked(
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
-	kern_logf("i915: resident display: connector %u is re-timed to %ux%u, %d kHz\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: connector %u is re-timed to %ux%u, %d kHz\n",
 	    next.connector,
 	    (unsigned)next.mode.hdisplay,
 	    (unsigned)next.mode.vdisplay,
@@ -4766,7 +4774,7 @@ i915_present_window_retry(
 	if (display->window.relight) {
 		display->window.relight = 0;
 		if (error == 0) {
-			kern_logf("i915: resident display: lit again for two pipes, for the second output's first frame\n");
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: lit again for two pipes, for the second output's first frame\n");
 			return 1;
 		}
 	}
@@ -5458,7 +5466,7 @@ i915_present_direct_log_order(
 		if (direct->order_restored_logged)
 			return;
 		direct->order_restored_logged = 1;
-		kern_logf("i915: resident display: PLANE_CTL 0x%08x: the plane's byte order is B, G, R, X again (logged once)\n", plane_ctl);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: PLANE_CTL 0x%08x: the plane's byte order is B, G, R, X again (logged once)\n", plane_ctl);
 		return;
 	}
 
@@ -5466,5 +5474,5 @@ i915_present_direct_log_order(
 	if (direct->order_changed_logged)
 		return;
 	direct->order_changed_logged = 1;
-	kern_logf("i915: resident display: PLANE_CTL 0x%08x: the plane reads the presented frame as R, G, B, X (logged once)\n", plane_ctl);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: PLANE_CTL 0x%08x: the plane reads the presented frame as R, G, B, X (logged once)\n", plane_ctl);
 }

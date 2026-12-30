@@ -776,6 +776,15 @@ kl_tr(
 	return english;
 }
 
+const char *
+kl_trc(
+	const char *context,
+	const char *english)
+{
+	(void)context;
+	return english;
+}
+
 int
 kl_tr_format(
 	char *out,
