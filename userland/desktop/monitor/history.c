@@ -7,9 +7,9 @@
 
 /*
  * The System Monitor's history: for each summary graph, a ring of the last
- * hour of one-second samples (design.md section 3.10).  The values kept are
- * what the graphs draw: shares for the CPU, the GPU and the memory, rates
- * in bytes a second for the network and the disks.
+ * hour of one-second samples.  The values kept are what the graphs draw:
+ * shares for the CPU, the GPU and the memory, rates in bytes a second for the
+ * network and the disks.
  */
 
 #include "monitor.h"

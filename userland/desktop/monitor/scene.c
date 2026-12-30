@@ -6,16 +6,14 @@
  */
 
 /*
- * The System Monitor's screen (design.md sections 2 and 3): the layout of
- * the plates, and a frame's shapes and glyphs built from the latest values,
- * the history and the state.
+ * The System Monitor's screen: the layout of the plates, and a frame's shapes
+ * and glyphs built from the latest values, the history and the state.
  *
- * ws134-p002 draws the plates flat, in their layers' tones: the summary
+ * The plates are drawn flat, in their layers' tones: the summary
  * row, the CPU's tiles, the state's nested squares, the GPU cards, the
  * network's and the disks' graphs, the memory's strata and the events.
- * The 3D core, the relief and the motion come with ws134-p003; the card
- * brought forward and the keyboard's edge (interact.c's input) with
- * ws134-p004.
+ * The 3D core and the relief are drawn over them (space.c), and the card
+ * brought forward and the keyboard's edge follow interact.c's input.
  *
  * The layout is made in a logical 1280x800 window and stretched to the
  * real one; the text is drawn at the smaller of the two scales, so that it
@@ -41,10 +39,10 @@
 /* The time ranges of the graphs, in samples, and their names. */
 static const unsigned scene_ranges[SM_RANGES] = { 60U, 300U, 900U, 3600U };
 
-/* Each plate's layer (design.md section 2.2): the summaries and the state in front, the details behind, the events at the back. */
+/* Each plate's layer: the summaries and the state in front, the details behind, the events at the back. */
 static const unsigned plate_layers[SM_PLATES] = { 2U, 2U, 2U, 2U, 2U, 1U, 2U, 1U, 1U, 1U, 1U, 2U, 0U };
 
-/* The parallax of each layer in logical pixels (design.md section 3.1): the back moves most. */
+/* The parallax of each layer in logical pixels: the back moves most. */
 static const float layer_parallax[3] = { 4.0f, 2.0f, 1.0f };
 
 /* The rules each plate shows the warning of (bits of 1 << enum sm_rule). */
@@ -64,7 +62,7 @@ static const unsigned plate_rules[SM_PLATES] = {
 	0U
 };
 
-/* The cards' titles (design.md section 3.9), in the order of enum sm_plate. */
+/* The cards' titles, in the order of enum sm_plate. */
 static const char *const card_titles[SM_PLATES] = {
 	"CPU", "GPU", "Memory", "Network", "Disk", "CPU cores", "System state", "Graphics", "Network", "Memory", "Disk", "Disk latency",
 	"Events"
@@ -129,7 +127,7 @@ static void card_process_button(struct sm_app *app, const struct sm_process_row 
 static float ease_out(float progress);
 
 /*
- * Lays the plates out in a window of a size (design.md section 2.3).
+ * Lays the plates out in a window of a size.
  */
 void
 sm_layout_compute(
@@ -236,9 +234,10 @@ sm_scene_build(
 	/*
 	 * How far the graphs have slid towards the next sample (none with the
 	 * clock stopped).  The slide goes in whole steps of the animation's
-	 * frame time from the sample (half a second at 2 fps), so the animation's
-	 * frames move the graphs by even steps and an input's frame between two
-	 * of them leaves the graphs where the last one put them.
+	 * frame time from the sample (half a second at 2 fps), so the
+	 * animation's frames move the graphs by even steps and an input's
+	 * frame between two of them leaves the graphs where the last one put
+	 * them.
 	 */
 	shift = 0.0f;
 	if (!app->fixed_clock &&
@@ -284,7 +283,7 @@ sm_scene_build(
 	build_disk(app, shift, now_ms);
 	build_events(app);
 
-	/* In front of everything: the keyboard's plate's edge, then the card (ws134-p004). */
+	/* In front of everything: the keyboard's plate's edge, then the card. */
 	build_keyboard(app);
 	build_card(app, shift);
 
@@ -821,7 +820,7 @@ build_network(
 	scene_graph(app, &graph, SM_SERIES_RX, peak, sm_rgb(TOKEN_CYAN, 1.0f), 1, shift);
 	scene_graph(app, &graph, SM_SERIES_TX, peak, sm_rgb(TOKEN_MINT, 1.0f), 1, shift);
 
-	/* The flows (design.md section 3.5): received from the left, sent from the right, faster and denser with more. */
+	/* The flows: received from the left, sent from the right, faster and denser with more. */
 	tube_y = graph.y + graph.height + 10.0f * s;
 	flow_tube(app, graph.x, tube_y, graph.width, 10.0f * s, app->motion.rx_phase, (float)(app->frame.rx_rate / fmax(peak, 1.0)), 0, 0.0f,
 		  sm_rgb(TOKEN_CYAN, 1.0f));
@@ -941,7 +940,7 @@ build_disk(
 				 sm_rgb(TOKEN_TEXT_DIM, 1.0f), 0);
 		scene_graph(app, &graph, lane_series[lane], peak, sm_rgb(lane_colors[lane], 1.0f), 1, shift);
 
-		/* Its flow below, jammed towards its end as the latency rises (design.md section 3.6). */
+		/* Its flow below, jammed towards its end as the latency rises. */
 		share = (float)(app->frame.read_rate / fmax(peak, 1.0));
 		phase = app->motion.read_phase;
 		if (lane == 1U) {
@@ -1037,9 +1036,9 @@ shown_text(
 }
 
 /*
- * Places the plates for this frame: each moved by its layer's parallax
- * (the camera's tilt and a slow sway, design.md section 3.1), and a plate
- * whose rule is at Warning or above a little forward (section 3.7).
+ * Places the plates for this frame: each moved by its layer's parallax (the
+ * camera's tilt and a slow sway), and a plate whose rule is at Warning or
+ * above a little forward.
  */
 static void
 view_compute(
@@ -1085,7 +1084,7 @@ view_compute(
 	}
 }
 
-/* Draws a plate of a layer, its edge amber or coral when one of its rules is raised (design.md section 3.7). */
+/* Draws a plate of a layer, its edge amber or coral when one of its rules is raised. */
 static void
 state_plate(
 	struct sm_app *app,
@@ -1124,11 +1123,10 @@ state_plate(
 }
 
 /*
- * Draws a value that slides when it changes (design.md section 3.1): the
- * characters that differ from the last value come in from below when it
- * rose (above when it fell) over 180 ms, and the old ones leave the other
- * way, faint.  The values' style is monospaced, so the characters keep
- * their places.  Reports the width.
+ * Draws a value that slides when it changes: the characters that differ from
+ * the last value come in from below when it rose (above when it fell) over
+ * 180 ms, and the old ones leave the other way, faint.  The values' style is
+ * monospaced, so the characters keep their places.  Reports the width.
  */
 static float
 value_text(
@@ -1171,9 +1169,9 @@ value_text(
 
 	/*
 	 * How far the slide has come: done at once with the clock stopped, no
-	 * old value, or frames further apart than the slide (2 fps), where the
-	 * first frame of a new value would show its changed characters faint
-	 * until the next one, half a second later (2026-10-12 user).
+	 * old value, or frames further apart than the slide (2 fps), where
+	 * the first frame of a new value would show its changed characters
+	 * faint until the next one, half a second later.
 	 */
 	progress = 1.0f;
 	if (!app->fixed_clock &&
@@ -1222,10 +1220,9 @@ value_text(
 }
 
 /*
- * Draws a flow (design.md sections 3.5 and 3.6): a faint tube and the
- * light pulses moving along it, as many and as bright as the share says,
- * from the left (or the right when backwards); jam crowds them towards
- * the far end.
+ * Draws a flow: a faint tube and the light pulses moving along it, as many
+ * and as bright as the share says, from the left (or the right when
+ * backwards); jam crowds them towards the far end.
  */
 static void
 flow_tube(
@@ -1295,8 +1292,8 @@ short_name(
  * Writes prefix and a device's name into out so that it fits a width in a
  * style: the whole name when it fits, else the name up to its first
  * parenthesis or comma ("llvmpipe (LLVM 19.1.7, 256 bits)" is "llvmpipe"),
- * else that cut further with "..." at the end (ws134-p003: the name was cut
- * at 24 characters, in the middle of a word).
+ * else that cut further with "..." at the end (the name was cut at 24
+ * characters, in the middle of a word).
  */
 static void
 fit_name(
@@ -1375,10 +1372,10 @@ build_keyboard(
 }
 
 /*
- * Draws the card brought forward (design.md section 3.9): the screen
- * behind it darkened, the card moving from its plate to the middle as it
- * comes out (eased), its title, value and note, a "Pinned" chip, and its
- * chart rising from below once it is mostly out.
+ * Draws the card brought forward: the screen behind it darkened, the card
+ * moving from its plate to the middle as it comes out (eased), its title,
+ * value and note, a "Pinned" chip, and its chart rising from below once it is
+ * mostly out.
  */
 static void
 build_card(

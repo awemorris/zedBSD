@@ -6,15 +6,15 @@
  */
 
 /*
- * Phone's view (WS170 p000; phone.h): the contacts at the left -- a search
- * field over a list of people, each with the picture of their initials,
- * the latest item and its time -- and at the right the chosen person's
- * timeline in the way of iOS's Messages: a header with the name, the
- * number and a call button, the items oldest first (messages in bubbles,
- * the person's grey at the left and one's own at the right, blue for RCS
- * and green for the carrier's SMS and MMS; calls, pictures and files on
- * cards; each day under its date), and at the bottom the field to write
- * a message in, with buttons to attach and to send.
+ * Phone's view (phone.h): the contacts at the left -- a search field over a
+ * list of people, each with the picture of their initials, the latest item
+ * and its time -- and at the right the chosen person's timeline in the way of
+ * iOS's Messages: a header with the name, the number and a call button, the
+ * items oldest first (messages in bubbles, the person's grey at the left and
+ * one's own at the right, blue for RCS and green for the carrier's SMS and
+ * MMS; calls, pictures and files on cards; each day under its date), and at
+ * the bottom the field to write a message in, with buttons to attach and to
+ * send.
  *
  * A window narrower than PH_VIEW_NARROW shows either the contacts or the
  * timeline, with a back button on the timeline.
@@ -131,10 +131,10 @@
 #define PH_COLOR_SURFACE	kl_theme_choose(KL_RGB(0xffffff), KL_RGB(0x23272f))
 
 /*
- * Small previews are bounded independently of the saved original files.
- * Each is made by keiland-preview in its sandbox without waiting
- * (ws157-p015): waiting for a free maker, being made, or done (made, or
- * refused: the image is then empty).
+ * Small previews are bounded independently of the saved original files.  Each
+ * is made by keiland-preview in its sandbox without waiting: waiting for a
+ * free maker, being made, or done (made, or refused: the image is then
+ * empty).
  */
 #define VIEW_MEDIA_DONE		0
 #define VIEW_MEDIA_WAITING	1
@@ -182,7 +182,8 @@ static const struct pn_look view_looks[2] = {
 };
 
 /*
- * The resizable contacts column specification kept for the lifetime of the view.
+ * The resizable contacts column specification kept for the lifetime of the
+ * view.
  */
 static const struct pn_spec view_pane_specs[1] = {
 	{ "phone.pane.contacts", PN_LEFT, PH_VIEW_PANE_MIN, PH_VIEW_PANE_MAX }
@@ -377,7 +378,7 @@ ph_view_action(
 		if (view->selected < 0)
 			break;
 
-		/* The paired phone takes no text to send (ws197-p004b). */
+		/* The paired phone takes no text to send. */
 		if (view->cannot_send) {
 			ph_view_notice(view, "The phone does not take texts to send.", now_us);
 			break;
@@ -713,7 +714,7 @@ ph_view_draw(
 	/* The question about removing a contact, under a call. */
 	view_delete_dialog(view, ui, style, width, height);
 
-	/* The paired phone's call over everything, while there is one (ws197-p006). */
+	/* The paired phone's call over everything, while there is one. */
 	if (view->call_count != 0U)
 		view_call_card(view, ui, style, width, now_us);
 
@@ -761,7 +762,7 @@ ph_view_wait(
 	uint64_t tick;
 	int wait;
 
-	/* A call on: its time changes at the next whole second since it started (ws197-p006). */
+	/* A call on: its time changes at the next whole second since it started. */
 	wait = -1;
 	if (view->call_since_us != 0U && now_us >= view->call_since_us) {
 		tick = 1000000U - (now_us - view->call_since_us) % 1000000U;
@@ -3472,10 +3473,10 @@ view_attach_choices(
 }
 
 /*
- * Draws the paired phone's call as a card at the window's top (ws197-p006):
- * who, what the call is doing, and its buttons -- Answer and Decline while
- * it rings, Hang Up, Keypad and (with two calls) Swap once it is on; the
- * keypad under them when it shows.
+ * Draws the paired phone's call as a card at the window's top: who, what the
+ * call is doing, and its buttons -- Answer and Decline while it rings, Hang
+ * Up, Keypad and (with two calls) Swap once it is on; the keypad under them
+ * when it shows.
  */
 static void
 view_call_card(
