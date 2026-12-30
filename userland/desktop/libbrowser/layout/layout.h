@@ -191,6 +191,8 @@ struct layout_line {
 	layout_unit y;
 	layout_unit height;
 	layout_unit baseline;
+	/* The middle of the block's own font on the line, below its top: the baseline of vertical upright text. */
+	layout_unit central;
 	layout_unit left;
 	/* How far the line went across when it was moved to its column (in left too), 0 outside columns. */
 	layout_unit column_x;
