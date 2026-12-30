@@ -3806,6 +3806,9 @@ input_paint_ring(
 	struct layout_rect rect;
 	struct dom_element *element;
 	const struct layout_box *box;
+	const struct layout_box *walk;
+	float shown;
+	uint32_t color;
 	layout_unit gap;
 	size_t first;
 	uint32_t pin;
@@ -3832,6 +3835,15 @@ input_paint_ring(
 	if (box != NULL && box->node == &element->node && box->style->outline_style_declared)
 		return 0;
 
+	/* The ring is as see-through as the element: a control made invisible over what stands for it shows none. */
+	shown = 1.0f;
+	for (walk = box; walk != NULL; walk = walk->parent)
+		shown *= walk->style->opacity;
+	color = (uint32_t)((float)(INPUT_RING_COLOR >> 24) * shown + 0.5f);
+	if (color == 0)
+		return 0;
+	color = color << 24 | (INPUT_RING_COLOR & 0xffffffU);
+
 	/* Cut as the element is by the clipping boxes around it (not by its own, which the ring is outside of). */
 	error = paint_around_begin(list, tree, box, 0, &around);
 	if (error != 0)
@@ -3847,7 +3859,7 @@ input_paint_ring(
 		rect.width + 2 * gap,
 		rect.height + 2 * gap,
 		INPUT_RING_WIDTH * LAYOUT_UNIT,
-		INPUT_RING_COLOR);
+		color);
 	if (error != 0)
 		return error;
 
