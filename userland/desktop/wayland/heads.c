@@ -150,6 +150,8 @@ struct heads_sync {
 };
 
 static int heads_take(struct kwl_server *server, struct kwl_head *head, struct kwl_head_opening *opening);
+static int heads_equip(struct kwl_server *server, struct kwl_head *head);
+static void heads_strip(struct kwl_server *server, struct kwl_head *head, struct kwl_head_rest *rest);
 static void heads_close(struct kwl_server *server, struct kwl_head *head);
 static void heads_let_go(struct kwl_server *server, struct kwl_head *head, struct kwl_head_rest *rest);
 static VkResult heads_targets(struct kwl_compose *compose, struct kwl_head *head);
@@ -1354,8 +1356,7 @@ heads_take(
 	struct kwl_head_opening *opening)
 {
 	struct kwl_compose *compose;
-	VkSemaphoreCreateInfo semaphore;
-	VkResult result;
+	int error;
 
 	/* The display and its swapchain. */
 	compose = server->compose;
@@ -1370,21 +1371,11 @@ heads_take(
 	/* Its scale, and its rectangle of the plane: its pixels over the scale. */
 	kwl_output_scale_head(server, head);
 
-	/* A view, a framebuffer and a present semaphore for each image, and the acquire's semaphore. */
-	result = heads_targets(compose, head);
-	if (result == VK_SUCCESS) {
-		memset(&semaphore, 0, sizeof(semaphore));
-		semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-		result = vkCreateSemaphore(compose->device, &semaphore, NULL, &head->acquired);
-	}
-
-	/* Without them nothing of the head is kept. */
-	if (result != VK_SUCCESS) {
-		heads_targets_destroy(compose, head);
-		vkdemo_display_close(compose->instance, compose->device, &head->output);
-		kwl_os_display_release(server, compose->physical, head->display);
+	/* What a frame draws into it; without it nothing of the head is kept. */
+	error = heads_equip(server, head);
+	if (error != 0) {
 		memset(head, 0, sizeof(*head));
-		return EIO;
+		return error;
 	}
 
 	/* Its place, a global for the clients, and a first picture at the next frame. */
@@ -1402,6 +1393,43 @@ heads_take(
 	printf("KWL OUTPUT head open name=%s width=%u height=%u refresh_mhz=%u x=%ld y=%ld images=%u pixels=%ux%u scale=%u\n", head->name,
 	       head->width, head->height, head->refresh, (long)head->x, (long)head->y, head->output.image_count, head->pixel_width,
 	       head->pixel_height, head->scale120);
+	return 0;
+}
+
+/*
+ * Makes what a frame draws into a head's swapchain (head->output): a view,
+ * a framebuffer and a present semaphore for each image, and the acquire's
+ * semaphore.  Returns 0, or EIO when they could not be made: then the
+ * swapchain is destroyed and the display given back here.
+ */
+static int
+heads_equip(
+	struct kwl_server *server,
+	struct kwl_head *head)
+{
+	struct kwl_compose *compose;
+	VkSemaphoreCreateInfo semaphore;
+	VkResult result;
+
+	/* A view, a framebuffer and a present semaphore for each image, and the acquire's semaphore. */
+	compose = server->compose;
+	result = heads_targets(compose, head);
+	if (result == VK_SUCCESS) {
+		memset(&semaphore, 0, sizeof(semaphore));
+		semaphore.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+		result = vkCreateSemaphore(compose->device, &semaphore, NULL, &head->acquired);
+	}
+
+	/* Without them the swapchain goes too. */
+	if (result != VK_SUCCESS) {
+		heads_targets_destroy(compose, head);
+		vkdemo_display_close(compose->instance, compose->device, &head->output);
+		kwl_os_display_release(server, compose->physical, head->display);
+		head->acquired = VK_NULL_HANDLE;
+		return EIO;
+	}
+
+	/* Succeeded: a frame can be drawn into it. */
 	return 0;
 }
 
@@ -1453,17 +1481,39 @@ heads_let_go(
 	if (head->global != 0U)
 		kwl_output_global_remove(server, head->global);
 
+	/* The swapchain kept for the display thread, and the head forgotten. */
+	heads_strip(server, head, rest);
+	memset(head, 0, sizeof(*head));
+}
+
+/*
+ * Takes a head's swapchain off it, the render thread parked: the image the
+ * render thread holds of it, its targets and its semaphore go, and rest
+ * keeps the swapchain, the surface and the display for
+ * kwl_heads_rest_destroy once no frame and no present of it may still run.
+ * The head is left without a swapchain.
+ */
+static void
+heads_strip(
+	struct kwl_server *server,
+	struct kwl_head *head,
+	struct kwl_head_rest *rest)
+{
+	struct kwl_compose *compose;
+
 	/* The image held of it, its targets and its semaphore. */
+	compose = server->compose;
 	kwl_compose_forget(server, 0U, 1U << (unsigned)(head - compose->heads));
 	heads_targets_destroy(compose, head);
 	if (head->acquired != VK_NULL_HANDLE)
 		vkDestroySemaphore(compose->device, head->acquired, NULL);
+	head->acquired = VK_NULL_HANDLE;
 
-	/* What is left, and the head forgotten. */
+	/* What is left goes to rest. */
 	rest->output = head->output;
 	rest->display = head->display;
 	memcpy(rest->name, head->name, sizeof(rest->name));
-	memset(head, 0, sizeof(*head));
+	memset(&head->output, 0, sizeof(head->output));
 }
 
 /*
