@@ -6,11 +6,10 @@
  */
 
 /*
- * The images of Image Viewer (ws091): a PNG (libpng), a JPEG
- * (libjpeg, turned as its EXIF orientation says) or a GIF
- * (libgif, every frame of an animated one composed) decoded into
- * premultiplied 0xAARRGGBB words.  The kind is told by the file's first
- * bytes, not by its name.
+ * The images of Image Viewer: a PNG (libpng), a JPEG (libjpeg, turned as its
+ * EXIF orientation says) or a GIF (libgif, every frame of an animated one
+ * composed) decoded into premultiplied 0xAARRGGBB words.  The kind is told by
+ * the file's first bytes, not by its name.
  *
  * An image larger than the viewer keeps (the presenter's largest texture,
  * IV_IMAGE_PIXELS_MAX pixels) is halved until it fits.  Transparent parts
@@ -21,8 +20,7 @@
  * showing it small without shimmering.
  *
  * The JPEG decoding, the EXIF orientation and the drawing of a GIF's frame
- * are shared with the file manager's thumbnails (userland/desktop/picture,
- * ws094-p013).
+ * are shared with the file manager's thumbnails (userland/desktop/picture).
  */
 
 #include "imageview.h"

@@ -6,7 +6,7 @@
  */
 
 /*
- * The undo history of Text Editor (plan/ws092/design.md section 7).
+ * The undo history of Text Editor.
  *
  * Every change is a step: text inserted or deleted at a position, with the
  * cursor and the selection before and after it.  Steps of one group are

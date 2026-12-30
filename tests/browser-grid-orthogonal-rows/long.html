@@ -1,0 +1,12 @@
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<!DOCTYPE html><style>
+body{margin:0;font-size:0;line-height:0} .g{display:grid;width:200px;justify-content:start;align-content:start}.f{display:flex;width:200px}.c{flex-direction:column}
+.v{writing-mode:vertical-lr} b{display:inline-block;width:20px;height:20px;vertical-align:top}
+</style><body><script>
+const five='<b></b>'.repeat(80);
+function t(name,cls,css,kids){const d=document.createElement('div');d.className=cls;d.style.cssText=css;d.innerHTML=kids;document.body.append(d);const o=d.getBoundingClientRect();
+console.log('TT '+name+' '+o.width+'x'+o.height+' '+[...d.children].map(c=>{const r=c.getBoundingClientRect();return (r.x-o.x)+','+(r.y-o.y)+' '+r.width+'x'+r.height}).join(' | '))}
+const k=(css)=>'<div class="v" style="'+css+'">'+five+'</div>';
+ t('grid auto','g','',k(''));t('grid max','g','grid-template-rows:max-content',k(''));t('grid start','g','align-items:start',k(''));
+t('grid 50%','g','',k('height:50%'));
+</script>

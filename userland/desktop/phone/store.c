@@ -6,8 +6,8 @@
  */
 
 /*
- * Phone's contacts and timelines on the disk (WS170 p002, plan/ws170/
- * phase001/phase.md section 1), under a root (~/Documents/Phone):
+ * Phone's contacts and timelines on the disk, under a root
+ * (~/Documents/Phone):
  *
  *   contacts/<id>.vcf          a contact: vCard 3.0's FN and TEL
  *   messages/<id>/<name>.txt   one item of its timeline: "Key: value"
@@ -18,9 +18,8 @@
  *   sync/bt-<address>.state    how far the paired phone's messages were
  *                              brought in (messages_since, deep_at)
  *
- * The paired phone's messages (ws197-p004b, plan/ws197/phase004/phase.md
- * sections 2 and 6.3) go to the conversation of their number's key: the
- * contact whose number has that key, else a folder of the number alone
+ * The paired phone's messages go to the conversation of their number's key:
+ * the contact whose number has that key, else a folder of the number alone
  * (messages/n<digits>, or messages/a<the sender's bytes in hexadecimal>),
  * read as the contact's once one is made.  A message with its key is kept
  * once, as s<key>.txt; one of this program's own sent texts, or one whose
@@ -104,10 +103,10 @@ static size_t store_contact_capacity;
 /* The number in the next file's name, so that two made in one second differ. */
 static unsigned long store_serial;
 
-/* The number naming the next item kept, for this run (ws197-p004b). */
+/* The number naming the next item kept, for this run. */
 static unsigned long store_item_serial;
 
-/* The country code a number written without one belongs to (ws197-p004 section 0, P8). */
+/* The country code a number written without one belongs to. */
 static char store_country[STORE_COUNTRY_MAX] = PH_COUNTRY_DEFAULT;
 
 static int store_load_contacts(void);
@@ -193,7 +192,7 @@ ph_store_open(
 	if (error != 0)
 		return error;
 
-	/* Everything in them: the contacts, then the numbers' conversations (ws197-p004b). */
+	/* Everything in them: the contacts, then the numbers' conversations. */
 	error = store_load_contacts();
 	if (error != 0)
 		return error;
@@ -284,10 +283,10 @@ ph_contacts(
 
 /*
  * Adds a contact, its file written; *index is where it is.  A number's
- * conversation of the same number becomes the contact (ws197-p004b: its
- * folder is read as the contact's).  Line breaks and other control bytes
- * of the name and the number become spaces.  Returns 0, EINVAL for an
- * empty number, or an errno value.
+ * conversation of the same number becomes the contact (its folder is read as
+ * the contact's).  Line breaks and other control bytes of the name and the
+ * number become spaces.  Returns 0, EINVAL for an empty number, or an errno
+ * value.
  */
 int
 ph_store_add_contact(
@@ -384,11 +383,11 @@ ph_store_add_contact(
 }
 
 /*
- * Changes a contact's name and number, its file written again with its
- * other lines kept.  When the number's key changes, the items kept in the
- * old number's folder are first moved into the contact's own.  Returns 0, EINVAL without a number, EEXIST
- * when another conversation has the number, or an errno value (the contact
- * unchanged).
+ * Changes a contact's name and number, its file written again with its other
+ * lines kept.  When the number's key changes, the items kept in the old
+ * number's folder are first moved into the contact's own.  Returns 0, EINVAL
+ * without a number, EEXIST when another conversation has the number, or an
+ * errno value (the contact unchanged).
  */
 int
 ph_store_change_contact(
@@ -614,8 +613,8 @@ ph_store_remove_contact(
 }
 
 /*
- * Finds the contact or conversation of a number (their number keys
- * compared, ws197-p004 section 0); its index, or -1.
+ * Finds the contact or conversation of a number (their number keys compared);
+ * its index, or -1.
  */
 long
 ph_store_find_number(
@@ -774,9 +773,9 @@ ph_channel_word(
 }
 
 /*
- * Sets the country code a number written without one belongs to (digits,
- * ws197-p004 section 0, P8: the region's; PH_COUNTRY_DEFAULT until one is
- * set).  A code that is not 1 to 4 digits leaves it as it is.
+ * Sets the country code a number written without one belongs to (digits: the
+ * region's; PH_COUNTRY_DEFAULT until one is set).  A code that is not 1 to 4
+ * digits leaves it as it is.
  */
 void
 ph_store_set_country(
@@ -800,10 +799,9 @@ ph_store_set_country(
 }
 
 /*
- * Makes a number's key (ws197-p004 section 0): a sender with letters, or a
- * number of fewer than six digits, is its words trimmed and in lower case;
- * another number is "+", its country code and its digits.  Returns 0, or
- * EINVAL for nothing or no room.
+ * Makes a number's key: a sender with letters, or a number of fewer than six
+ * digits, is its words trimmed and in lower case; another number is "+", its
+ * country code and its digits.  Returns 0, or EINVAL for nothing or no room.
  */
 int
 ph_number_key(
@@ -891,10 +889,10 @@ ph_number_key(
 }
 
 /*
- * Finds the conversation of a number (ws197-p004b): the contact whose
- * number has its key, or the number's conversation of its own, made (its
- * folder too) when create is 1 and there is none, named by name (the
- * number when empty or NULL).  Returns its index, or -1.
+ * Finds the conversation of a number: the contact whose number has its key,
+ * or the number's conversation of its own, made (its folder too) when create
+ * is 1 and there is none, named by name (the number when empty or NULL).
+ * Returns its index, or -1.
  */
 long
 ph_store_conversation(
@@ -968,14 +966,13 @@ ph_store_conversation(
 }
 
 /*
- * Keeps one message of the paired phone (ws197-p004 section 6.3): one the
- * store has by its key changes only to read when the phone read it; one
- * with a key matches one of the store's own without a source (the same
- * number, direction and words, within ten minutes), which takes the key;
- * else it is a new file s<key>.txt.  A message without a key (its time
- * not known) is kept unless one like it is there.  *contact and *item are
- * where it is, *merge what was done (PH_MERGE_*).  Returns 0, EINVAL, or
- * an errno value.
+ * Keeps one message of the paired phone: one the store has by its key changes
+ * only to read when the phone read it; one with a key matches one of the
+ * store's own without a source (the same number, direction and words, within
+ * ten minutes), which takes the key; else it is a new file s<key>.txt.  A
+ * message without a key (its time not known) is kept unless one like it is
+ * there.  *contact and *item are where it is, *merge what was done
+ * (PH_MERGE_*).  Returns 0, EINVAL, or an errno value.
  */
 int
 ph_store_phone_message(
@@ -1102,10 +1099,9 @@ ph_store_find_serial(
 }
 
 /*
- * Reads how far a paired phone was brought in (ws197-p004 section 6.2;
- * the contacts' and the calls' marks, ws197-p005 section 7.1): 0 with the
- * marks (0 for a line not there), ENOENT when nothing was, or EINVAL for
- * an address that is not one.
+ * Reads how far a paired phone was brought in (the contacts' and the calls'
+ * marks): 0 with the marks (0 for a line not there), ENOENT when nothing was,
+ * or EINVAL for an address that is not one.
  */
 int
 ph_store_sync_load(
@@ -1168,10 +1164,9 @@ ph_store_sync_load(
 }
 
 /*
- * Writes how far a paired phone was brought in: every mark's line, and
- * after them the lines of the file this program does not know, as they
- * were (ws197-p005 review-1 minor 6).  Returns 0, EINVAL for an address
- * that is not one, or an errno value.
+ * Writes how far a paired phone was brought in: every mark's line, and after
+ * them the lines of the file this program does not know, as they were (minor
+ * 6).  Returns 0, EINVAL for an address that is not one, or an errno value.
  */
 int
 ph_store_sync_save(
@@ -1241,16 +1236,15 @@ ph_store_sync_save(
 }
 
 /*
- * Plans what a whole reading of the phone's contacts lets go of
- * (ws197-p005 section 7.2, review-1 M2): current are the keys of the
- * copy, received those of the reading, missing those the last reading
- * did not have (received and missing sorted, ph_phonebook_sort_keys).
- * The reading counts only when it ended (complete), no page was capped,
- * and it brought one key at least and half of the copy's.  Then a key of
- * the copy not received is removed (remove[i] 1) when the last reading
- * missed it too, else it is missing from now on (missing_next[i] 1).
- * Returns 1 when the reading counts, 0 when it does not (nothing to
- * remove, the missing keys kept as they were).
+ * Plans what a whole reading of the phone's contacts lets go of: current are
+ * the keys of the copy, received those of the reading, missing those the last
+ * reading did not have (received and missing sorted, ph_phonebook_sort_keys).
+ * The reading counts only when it ended (complete), no page was capped, and
+ * it brought one key at least and half of the copy's.  Then a key of the copy
+ * not received is removed (remove[i] 1) when the last reading missed it too,
+ * else it is missing from now on (missing_next[i] 1).  Returns 1 when the
+ * reading counts, 0 when it does not (nothing to remove, the missing keys
+ * kept as they were).
  */
 int
 ph_phonebook_prune_plan(
@@ -1326,11 +1320,11 @@ ph_phonebook_sort_keys(
 /*
  * Tells whether the copy of a phone's contacts (taken from the phone at
  * copy_address, "AA:BB:CC:DD:EE:FF") is to be let go of, from the link's
- * state (ws197-p005 section 8.2, review-3 R1 and R2; Pc3 (b) provisional,
- * awaiting the user's answer): the record is known and gone (record 1),
- * or known and this user's (record 2, owner 1) with the switch off for
- * that phone or with another phone.  Not while the record is not known
- * (record 0), nor another user's.  Returns 1 to let it go, 0 to keep it.
+ * state: the record is
+ * known and gone (record 1), or known and this user's (record 2, owner 1)
+ * with the switch off for that phone or with another phone.  Not while the
+ * record is not known (record 0), nor another user's.  Returns 1 to let it
+ * go, 0 to keep it.
  */
 int
 ph_phonebook_forget(
@@ -1369,7 +1363,8 @@ ph_phonebook_forget(
 }
 
 /*
- * Resolves an imported name only when no editable local contact owns the number.
+ * Resolves an imported name only when no editable local contact owns the
+ * number.
  */
 const char *
 ph_store_phone_name(
@@ -1531,7 +1526,8 @@ ph_store_phone_call(
 }
 
 /*
- * Persists permanent media paths beside the message, preserving its key and caption.
+ * Persists permanent media paths beside the message, preserving its key and
+ * caption.
  */
 int
 ph_store_media(
@@ -1726,10 +1722,10 @@ store_load_contact(
 }
 
 /*
- * Reads the numbers' conversations (ws197-p004b): each folder of messages
- * that is no contact's, named for a number's key, is read as the contact's
- * of that number, or else as a conversation of its own.  A number's folder
- * without a message makes no row.
+ * Reads the numbers' conversations: each folder of messages that is no
+ * contact's, named for a number's key, is read as the contact's of that
+ * number, or else as a conversation of its own.  A number's folder without a
+ * message makes no row.
  */
 static int
 store_load_conversations(
@@ -2288,7 +2284,7 @@ store_write_item(
 	error = store_put(text, &used, "Kind: %s\nChannel: %s\nDirection: %s\nDate: %lld\nState: %s\n", store_kinds[item->kind], store_channels[item->channel],
 	    store_direction(item->outgoing), (long long)item->date, store_states[item->state]);
 
-	/* The detail, and the paired phone's fields (ws197-p004b). */
+	/* The detail, and the paired phone's fields. */
 	if (error == 0 && item->detail != NULL)
 		error = store_put(text, &used, "Detail: %s\n", item->detail);
 	if (error == 0 && item->source != NULL)
@@ -2461,7 +2457,7 @@ store_item_field(
 		return 1;
 	}
 
-	/* The paired phone's message: where it came from (ws197-p004b). */
+	/* The paired phone's message: where it came from. */
 	same = strcmp(key, "Source");
 	if (same == 0) {
 		item->source = value;
@@ -3389,8 +3385,8 @@ store_find_key(
 }
 
 /*
- * Finds the item of a conversation a message of the phone is (section
- * 6.3's candidates): a message the same way, of the same words, within ten
+ * Finds the item of a conversation a message of the phone is (the candidates
+ * for one message): a message the same way, of the same words, within ten
  * minutes, without a source unless with_source is 1, the nearest in time.
  * Returns 1 with its index, or 0.
  */

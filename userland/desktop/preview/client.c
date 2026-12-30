@@ -216,10 +216,10 @@ preview_picture(
 }
 
 /*
- * Starts a preview of a file without waiting for it (ws177-p010): its
- * output is a new temporary file only this process knows.  Returns 0 with
- * the pending picture, which preview_picture_follow follows, or an errno
- * value (nothing is then pending).
+ * Starts a preview of a file without waiting for it: its output is a new
+ * temporary file only this process knows.  Returns 0 with the pending
+ * picture, which preview_picture_follow follows, or an errno value (nothing
+ * is then pending).
  */
 int
 preview_picture_begin(
@@ -324,12 +324,12 @@ preview_picture_cancel(
 }
 
 /*
- * Asks keiland-preview what a media file is (--info) and reads its answer
- * (ws157-p013): the input is a descriptor of a regular file (read by the
- * child from its start, whatever its offset), the output a temporary file
- * only this process knows.  Returns 0 with *info, the child's status as
- * an errno value (preview_status_error), EPROTO for an answer that is not
- * --info's, or an errno value.
+ * Asks keiland-preview what a media file is (--info) and reads its answer:
+ * the input is a descriptor of a regular file (read by the child from its
+ * start, whatever its offset), the output a temporary file only this process
+ * knows.  Returns 0 with *info, the child's status as an errno value
+ * (preview_status_error), EPROTO for an answer that is not --info's, or an
+ * errno value.
  */
 int
 preview_info_read(

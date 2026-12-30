@@ -78,6 +78,8 @@ struct cal_part {
 	struct cal_picture *picture;
 	struct cal_calendar *calendars;
 	size_t calendar_count;
+	unsigned char *concealed;	/* one a given event: deleted on the screen, not listed */
+	size_t event_count;
 };
 
 /* What the walk of one item's turns holds; joined is set for an account's event, item for the store's. */
@@ -297,7 +299,9 @@ cal_part_make(
 		return NULL;
 	part->calendars = calloc(calendar_count + 1U, sizeof(*part->calendars));
 	part->picture = calloc(1U, sizeof(*part->picture));
-	if (part->calendars == NULL || part->picture == NULL) {
+	part->concealed = calloc(event_count + 1U, sizeof(*part->concealed));
+	part->event_count = event_count;
+	if (part->calendars == NULL || part->picture == NULL || part->concealed == NULL) {
 		cal_part_free(part);
 		return NULL;
 	}
@@ -341,6 +345,7 @@ cal_part_free(
 		return;
 	model_picture_free(part->picture);
 	free(part->calendars);
+	free(part->concealed);
 	free(part);
 }
 
@@ -355,6 +360,20 @@ cal_model_join(
 		return;
 	cal_part_free(model.part);
 	model.part = part;
+}
+
+/*
+ * Lists an event of the part no more, or again: the ones given to
+ * cal_part_make, by their index.  A new part lists every one.
+ */
+void
+cal_model_conceal(
+	size_t item,
+	int concealed)
+{
+	if (model.part == NULL || item >= model.part->event_count)
+		return;
+	model.part->concealed[item] = concealed != 0;
 }
 
 /*
@@ -1560,6 +1579,8 @@ model_part_turn(
 
 	for (; *at < end; (*at)++) {
 		turn = &part->picture->turns[part->picture->day_turns[*at]];
+		if (part->concealed[turn->item])
+			continue;
 		if (every || part->calendars[turn->calendar].shown)
 			return turn;
 	}

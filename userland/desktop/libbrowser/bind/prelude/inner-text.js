@@ -147,6 +147,18 @@
     var childrenHidden = function (element) {
       return NODE_KIND(element) === 1 && replaced[ELEMENT_LOCAL_NAME(element)] === 1 && ELEMENT_NAMESPACE(element) === 'http://www.w3.org/1999/xhtml';
     };
+    // Whether content-visibility skips the content of the node now (an element's only), and whether that of an element around
+    // an element is.
+    var skips = function (node, cache) {
+      // A shadow root has children and no style.
+      return NODE_KIND(node) === 1 && styleOf(node, cache).contentVisibility !== 'visible' && native.skipsContent(node);
+    };
+    var inSkipped = function (element, cache) {
+      for (var n = NODE_PARENT(element) || hostOfRoot(element); n; n = NODE_PARENT(n) || hostOfRoot(n)) {
+        if (skips(n, cache)) return true;
+      }
+      return false;
+    };
     // Whether the element has a box: it and each ancestor (through the shadow host) has a display other than none, and no
     // ancestor hides its children.
     var isRendered = function (element, cache) {
@@ -551,7 +563,7 @@
           }
         }
         if (limits && limits.exitedRowActive === node) childF.rowActive = true;
-        if (!childrenHidden(node) && FIRST_CHILD(node)) {
+        if (!childrenHidden(node) && FIRST_CHILD(node) && !skips(node, cache)) {
           stack[stack.length] = childF;
         } else {
           if (limits && SET_HAS(limits.endAncestors, node)) { limits.done = true; break; }
@@ -811,7 +823,7 @@
     var renderedText = function (element, limits) {
       var cache = new SAFE_MAP(), items = bare([]), out = '', pending = 0, trailing = false, afterCellTab = false, absorbNewline = false, i, item, keepLead;
       if (!isRendered(element, cache)) return limits ? '' : TEXT_CONTENT(element);
-      if (inClosedDetails(element)) return '';
+      if (inClosedDetails(element) || inSkipped(element, cache)) return '';
       if (limits && hasInertAncestor(element)) return '';
       if (limits) {
         limits.startHadRendered = hasRenderedBefore(limits.startNode, limits.startOffset, cache, true);
@@ -838,7 +850,7 @@
           isBlockBoundary(LAST_CHILD(limits.endNode), cache) && !hasUnselectableOnly(LAST_CHILD(limits.endNode), cache)) {
         limits.endAtBlockTail = true;
       }
-      if (!childrenHidden(element)) collectChildren(element, items, cache, limits);
+      if (!childrenHidden(element) && !skips(element, cache)) collectChildren(element, items, cache, limits);
       if (limits && (((limits.stop === null && limits.endNode === element) || limits.endAtBlockTail) || !hasSelectableAtEnd(limits.endNode, limits.endOffset, cache, element))) {
         if (!hasRenderedAfter(limits.endNode, limits.endOffset, cache)) {
           while (items.length > 0 && items[items.length - 1] && ((items[items.length - 1].collapsible && items[items.length - 1].text === ' ') || items[items.length - 1].crossedBlock || items[items.length - 1].visualOnly)) {

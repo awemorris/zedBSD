@@ -1,0 +1,90 @@
+.TH UNZIP 1
+.SH NAME
+unzip \- list, test and extract files of ZIP archives
+.SH SYNOPSIS
+\fBunzip\fR [\fB\-l\fR | \fB\-t\fR | \fB\-p\fR] [\fB\-n\fR | \fB\-o\fR] [\fB\-q\fR] [\fB\-j\fR] [\fB\-O\fR \fIcharset\fR] [\fB\-d\fR \fIdirectory\fR] \fIarchive\fR [\fIpattern\fR...]
+.SH DESCRIPTION
+\fBunzip\fR extracts the entries of the ZIP \fIarchive\fR into the current directory, or the one given with \fB\-d\fR, one line for each on standard output.
+Stored and deflated entries are read, with the Zip64 extensions for large archives; encrypted entries, other compression methods and archives split into several files are not supported.
+With \fIpattern\fRs, only the entries whose path, or a directory the path is in, matches one of them as a shell pattern are taken.
+Options come before the \fIarchive\fR.
+.PP
+Extraction never writes outside the destination.
+An entry whose name is absolute, has a drive letter, or has a \fB..\fR part is not extracted.
+A symbolic link in the destination is never followed: a path that goes through one fails, and with \fB\-o\fR a link in the way of a file is replaced by the file.
+Symbolic links in the archive are made after every file, and only when their target stays inside the destination (a \fB..\fR may only come first).
+Device, FIFO and socket entries are not made, and the set\-user\-ID, set\-group\-ID and sticky bits are dropped.
+.PP
+Each file is written under a temporary name (\fB.unzip.\fR\fIXXXXXX\fR) beside its place, checked against the recorded length and CRC\-32, and then given its name, so a failure or a signal never leaves part of a file.
+Modes and times come from the archive; a directory that was already there keeps its own.
+.PP
+A name in an archive is UTF\-8 when the archive says so.
+Otherwise it is in the character set of \fB\-O\fR, or one chosen for the whole archive: UTF\-8 when every such name is valid UTF\-8, CP932 (Shift_JIS) when every one can be read so and the language of the user is Japanese or one holds a two\-byte character, and CP437 otherwise.
+.SH OPTIONS
+.TP
+\fB\-l\fR
+List the entries with their sizes and times and write nothing.
+.TP
+\fB\-t\fR
+Read every entry, checking its length and CRC\-32, and write no file.
+.TP
+\fB\-p\fR
+Write the data of the files to standard output, with nothing else.
+.TP
+\fB\-n\fR
+Leave files that exist as they are. This is the default; each is named on standard error and the exit status is 1.
+.TP
+\fB\-o\fR
+Replace files that exist.
+.TP
+\fB\-q\fR
+Write no line for each entry.
+.TP
+\fB\-j\fR
+Put every file directly into the destination, by the last part of its name.
+.TP
+\fB\-O\fR \fIcharset\fR
+The character set of names that are not marked as UTF\-8: \fBUTF\-8\fR, \fBCP932\fR (also \fBSJIS\fR or \fBShift_JIS\fR) or \fBCP437\fR.
+.TP
+\fB\-d\fR \fIdirectory\fR
+Extract into \fIdirectory\fR, making it when only its last part is missing.
+.SH EXIT STATUS
+.TP
+0
+Success.
+.TP
+1
+A warning: a file was skipped because it exists, a special file was not made, a mode or time could not be set, or a pattern matched nothing.
+.TP
+2
+The archive is damaged, or its entries overlap.
+.TP
+3
+One or more entries could not be extracted: encrypted, another compression method, a wrong CRC, an unsafe name, or an error of the file system.
+.TP
+9
+The archive does not exist or cannot be read.
+.TP
+10
+The command line is wrong.
+.TP
+50
+The disk is full.
+.SH EXAMPLES
+List an archive, and extract it into a new directory:
+.RS
+.EX
+unzip \-l photos.zip
+unzip \-d photos photos.zip
+.EE
+.RE
+.PP
+Extract one directory, with names written by Japanese Windows:
+.RS
+.EX
+unzip \-O CP932 archive.zip reports
+.EE
+.RE
+.SH SEE ALSO
+.BR tar (1),
+.BR gzip (1)

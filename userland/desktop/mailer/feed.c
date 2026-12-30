@@ -1575,8 +1575,11 @@ feed_send_again(
 			return 0;
 		}
 		letter->earlier = ML_EARLIER_WAITS;
-		if (placed == FEED_PLACED_SENT)
+		if (placed == FEED_PLACED_SENT) {
+			/* That one is settled: once the user is told, the changed one is a message of its own. */
 			letter->earlier = ML_EARLIER_SENT;
+			letter->unsure = 0;
+		}
 		feed_sent_news(feed, letter, EALREADY, 0, 0);
 		return EALREADY;
 	}

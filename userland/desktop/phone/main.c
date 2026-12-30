@@ -6,33 +6,31 @@
  */
 
 /*
- * Phone's window (WS170 p000, p003; phone.h): a libkeiland application
- * with one window that shows the view (view.c), its menu (File: Quit;
- * Conversation: Call, Send Message, Attach File...), and the view's input.
- * Ctrl+Q quits.
+ * Phone's window (phone.h): a libkeiland application with one window that
+ * shows the view (view.c), its menu (File: Quit; Conversation: Call, Send
+ * Message, Attach File...), and the view's input.  Ctrl+Q quits.
  *
  * The contacts and their timelines are read from ~/Documents/Phone at the
  * start (store.c).  What the view asks the window carries out: a message
  * written is kept as "sending" and sent through the compositor's phone
- * (kl_system_phone_send, WS170 p004), its state kept as the phone tells
- * it; a call is made and kept with how it ended; a new contact is kept; a
- * contact's messages are marked read when it is shown.  A message that
- * comes is kept under its sender's contact (a new one for a number not
- * known) and told as a notification.  What happens is logged on standard
- * error as "PHONE" lines for the tests, never the numbers or the words.
+ * (kl_system_phone_send), its state kept as the phone tells it; a call is
+ * made and kept with how it ended; a new contact is kept; a contact's
+ * messages are marked read when it is shown.  A message that comes is kept
+ * under its sender's contact (a new one for a number not known) and told as a
+ * notification.  What happens is logged on standard error as "PHONE" lines
+ * for the tests, never the numbers or the words.
  *
- * The paired phone's messages (ws197-p004b, plan/ws197/phase004/phase.md
- * section 6): this program listens (kl_system_phone_listen) and brings
- * them in page by page (kl_system_phone_sync) when it starts, when the
- * phone's messages become ready, after a drop, every five minutes while
- * the phone tells no new message, and over the last seven days once a
- * day; how far it came is kept (sync/bt-<address>.state), advanced only by
- * a synchronisation that ended well.  A message that came by itself is
- * kept and told; one of a synchronisation is kept and not told.  Texts go
- * to the paired phone as SMS (kl_system_phone_send_text); one the phone
- * may or may not have sent is kept as unknown, and one still not sent an
- * hour later, after one more synchronisation, failed.  Messages read here
- * are marked read on the phone.
+ * The paired phone's messages: this program listens (kl_system_phone_listen)
+ * and brings them in page by page (kl_system_phone_sync) when it starts, when
+ * the phone's messages become ready, after a drop, every five minutes while
+ * the phone tells no new message, and over the last seven days once a day;
+ * how far it came is kept (sync/bt-<address>.state), advanced only by a
+ * synchronisation that ended well.  A message that came by itself is kept and
+ * told; one of a synchronisation is kept and not told.  Texts go to the
+ * paired phone as SMS (kl_system_phone_send_text); one the phone may or may
+ * not have sent is kept as unknown, and one still not sent an hour later,
+ * after one more synchronisation, failed.  Messages read here are marked read
+ * on the phone.
  *
  *   phone [--width=N] [--height=N] [--timeout-s=N] [--peer NUMBER]
  */
@@ -76,7 +74,7 @@
 #define PH_MESSAGES_OFF		0U
 #define PH_MESSAGES_READY	2U
 
-/* What the app says when no phone is set up, and when the paired phone is not connected (BUG-287). */
+/* What the app says when no phone is set up, and when the paired phone is not connected. */
 #define PH_NOTICE_SET_UP	"No phone is set up: in Settings, Bluetooth, press Use as phone on your phone."
 #define PH_NOTICE_NOT_LINKED	"The phone is not connected: turn its Bluetooth on and keep it near. Settings, Bluetooth shows its state."
 
@@ -170,13 +168,13 @@ struct ph_window {
 	int dirty;
 
 	/*
-	 * Only the lit widget changed since the last frame (BUG-226): the next
-	 * frame is drawn within the parts kl_ui_take_frame gives, when nothing
-	 * else changed (dirty draws the whole window).
+	 * Only the lit widget changed since the last frame: the next frame is
+	 * drawn within the parts kl_ui_take_frame gives, when nothing else
+	 * changed (dirty draws the whole window).
 	 */
 	int lit_changed;
 
-	/* The pointer's buttons held now: while one is, a motion that moves a held widget draws the whole window (a drag); otherwise only one that lights another widget draws its part (BUG-226). */
+	/* The pointer's buttons held now: while one is, a motion that moves a held widget draws the whole window (a drag); otherwise only one that lights another widget draws its part. */
 	unsigned buttons_held;
 	int resized;
 	/* Whether the last frame was not shown for the compositor still reading every buffer (it is drawn again after the next dispatch). */
@@ -187,7 +185,7 @@ struct ph_window {
 	/* The viewers started, processes of the application (NULL: a free slot); each slot is freed when its viewer ends. */
 	struct kl_process *viewers[16];
 
-	/* The second of the call's time drawn last (ws197-p006). */
+	/* The second of the call's time drawn last. */
 	uint64_t call_second;
 
 	/*
@@ -201,7 +199,7 @@ struct ph_window {
 	struct kl_media_picker *picker;
 	char *chooser_contact;
 	struct kl_system *system;
-	/* The imports of media into the library under way or waiting to begin, in their order (ws157-p014). */
+	/* The imports of media into the library under way or waiting to begin, in their order. */
 	struct ph_import *imports;
 	struct ph_pending {
 		uint32_t request;
@@ -210,13 +208,12 @@ struct ph_window {
 	} pending[PH_PENDING_MAX];
 
 	/*
-	 * The paired phone's messages (ws197-p004b): whether the compositor
-	 * carries them, the link as last told (link_known 0 before), the
-	 * synchronisation, the handles of the keys seen (a ring by
-	 * handle_next), the handles waiting to be marked read on the phone and
-	 * the request of the one under way (0 for none), when the texts not
-	 * sent are next looked at, and when the synchronisation for them was
-	 * asked (0 for none).
+	 * The paired phone's messages: whether the compositor carries them,
+	 * the link as last told (link_known 0 before), the synchronisation,
+	 * the handles of the keys seen (a ring by handle_next), the handles
+	 * waiting to be marked read on the phone and the request of the one
+	 * under way (0 for none), when the texts not sent are next looked at,
+	 * and when the synchronisation for them was asked (0 for none).
 	 */
 	int phone_sync;
 	struct kl_phone_link link;
@@ -370,7 +367,7 @@ main(
 	}
 	pn_keep_load(&phone.view.panes, "phone");
 
-	/* A number asked (a notification's click, ws197-p004 section 7): its conversation shown. */
+	/* A number asked (a notification's click): its conversation shown. */
 	if (peer != NULL)
 		ph_show_number(&phone, peer);
 
@@ -411,9 +408,9 @@ main(
 
 	/*
 	 * The pointer's motions merged, and each frame drawn once the
-	 * compositor took the last one (ws210-p014 F2): the pointer crossing
-	 * the view while a frame is on its way draws its latest place once,
-	 * not a frame queued for every widget it crossed (2026-10-12, the Pi 4).
+	 * compositor took the last one: the pointer crossing the view while a
+	 * frame is on its way draws its latest place once, not a frame queued
+	 * for every widget it crossed (the Pi 4).
 	 */
 	error = kl_window_set_pacing(phone.window, KL_PACING_MOTION | KL_PACING_FRAME, 0U);
 	ph_log("PACING motion=1 frame=1 errno=%d", error);
@@ -435,7 +432,7 @@ main(
 			ph_log("INSTANCE bind errno=%d", error);
 	}
 
-	/* The compositor's phone, and its messages of the paired phone heard (ws197-p004b). */
+	/* The compositor's phone, and its messages of the paired phone heard. */
 	phone.system = kl_app_system(phone.app);
 	if (phone.system != NULL) {
 		capabilities = kl_system_capabilities(phone.system);
@@ -607,7 +604,7 @@ ph_loop(
 			if (!taken)
 				break;
 
-			/* The desktop's appearance changed: the theme's colours are new, the window is drawn again (ws089-p017). */
+			/* The desktop's appearance changed: the theme's colours are new, the window is drawn again. */
 			if (event.kind == KL_APP_THEME) {
 				phone->dirty = 1;
 				continue;
@@ -647,7 +644,7 @@ ph_loop(
 		if (moved)
 			phone->dirty = 1;
 
-		/* The previews keiland-preview has made meanwhile (ws157-p015). */
+		/* The previews keiland-preview has made meanwhile. */
 		changed = ph_view_media_follow();
 		if (changed)
 			phone->dirty = 1;
@@ -679,7 +676,7 @@ ph_loop(
 			phone->dirty = 1;
 		}
 
-		/* A call on: drawn again at each new second of its time (ws197-p006). */
+		/* A call on: drawn again at each new second of its time. */
 		if (phone->view.call_since_us != 0U && now >= phone->view.call_since_us) {
 			second = (now - phone->view.call_since_us) / 1000000U;
 			if (second != phone->call_second) {
@@ -742,9 +739,9 @@ ph_input(
 		return;
 
 	/*
-	 * Any input may change the view, but a motion of the pointer only when
-	 * it lights another widget or drags, and the pointer leaving only the
-	 * widget it lit (BUG-226: a frame for every motion left the pointer
+	 * Any input may change the view, but a motion of the pointer only
+	 * when it lights another widget or drags, and the pointer leaving
+	 * only the widget it lit (a frame for every motion left the pointer
 	 * behind).
 	 */
 	if (event->kind != KL_WINDOW_MOTION && event->kind != KL_WINDOW_LEAVE)
@@ -765,9 +762,9 @@ ph_input(
 		break;
 	case KL_WINDOW_MOTION:
 		/*
-		 * A drag of a held widget (a field's selection) draws the whole
-		 * window; another lit widget only its part (BUG-226); a button held
-		 * over the same widget draws nothing.
+		 * A drag of a held widget (a field's selection) draws the
+		 * whole window; another lit widget only its part; a button
+		 * held over the same widget draws nothing.
 		 */
 		redraw = kl_ui_pointer_motion(phone->ui, ph_units(phone->scale, event->x), ph_units(phone->scale, event->y));
 		if (redraw && phone->buttons_held != 0U)
@@ -801,7 +798,7 @@ ph_input(
 		break;
 	case KL_WINDOW_AXIS:
 	case KL_WINDOW_AXIS_STOP:
-		/* The wheel glides; a touch pad's fingers hold the content, and it flies on when they lift (BUG-211). */
+		/* The wheel glides; a touch pad's fingers hold the content, and it flies on when they lift. */
 		taken = kl_ui_axis(phone->ui, event);
 		if (taken == KL_UI_AXIS_FLUNG)
 			ph_log("KINETIC fling source=finger");
@@ -830,7 +827,7 @@ ph_input(
 	case KL_WINDOW_TEXT_COMMIT:
 	case KL_WINDOW_TEXT_PREEDIT:
 	case KL_WINDOW_TEXT_DELETE:
-		/* Text from an input method or the on-screen keyboard, for the field with the keyboard (BUG-203, BUG-204). */
+		/* Text from an input method or the on-screen keyboard, for the field with the keyboard. */
 		(void)kl_ui_text(phone->ui, event);
 		break;
 	case KL_WINDOW_RESIZE:
@@ -982,9 +979,9 @@ ph_draw(
 		return;
 
 	/*
-	 * A frame once the compositor took the last one (ws210-p014 F2.2):
-	 * until then nothing is consumed, so what changes meanwhile is drawn
-	 * as one frame in its latest state.
+	 * A frame once the compositor took the last one: until then nothing
+	 * is consumed, so what changes meanwhile is drawn as one frame in its
+	 * latest state.
 	 */
 	pace = kl_window_frame_wait(phone->window, now_us);
 	if (pace != 0)
@@ -992,10 +989,9 @@ ph_draw(
 
 	/*
 	 * Only another widget lit: the frame is drawn within the parts the
-	 * widgets tell alone, the rest keeping its pixels (BUG-226,
-	 * ws210-p014: the widget lit when the last frame was drawn and the one
-	 * lit now; none when the pointer came back; the whole window when the
-	 * parts cannot be told).
+	 * widgets tell alone, the rest keeping its pixels (the widget lit
+	 * when the last frame was drawn and the one lit now; none when the
+	 * pointer came back; the whole window when the parts cannot be told).
 	 */
 	part_count = 0;
 	if (!phone->dirty && !phone->moving && phone->lit_changed) {
@@ -1036,10 +1032,10 @@ ph_draw(
 	}
 
 	/*
-	 * The text input is asked for while a field has the keyboard, and told
-	 * where its caret is, so that an input method's candidates and the
-	 * on-screen keyboard stay out of its way; the widgets' Cut, Copy and
-	 * Paste use the window's clipboard (ws190-p002: the bar of the fingers'
+	 * The text input is asked for while a field has the keyboard, and
+	 * told where its caret is, so that an input method's candidates and
+	 * the on-screen keyboard stay out of its way; the widgets' Cut, Copy
+	 * and Paste use the window's clipboard (the bar of the fingers'
 	 * selection too).
 	 */
 	kl_ui_window_text(phone->ui, phone->window);
@@ -1063,7 +1059,7 @@ ph_draw(
 		}
 	}
 
-	/* The frame shown, by its parts alone when it was drawn so (BUG-221). */
+	/* The frame shown, by its parts alone when it was drawn so. */
 	if (part_count != 0U && phone->scale != KL_SCALE_BASE) {
 		struct kl_rect pixel_parts[KL_FRAME_PARTS_MAX];
 
@@ -1161,7 +1157,7 @@ ph_wait(
 	if (pane_wait == 0)
 		return 0;
 
-	/* A frame wanted: whether it may be drawn now, or how long the compositor's answer is waited for at most (-1: until it comes, ws210-p014 F2.6). */
+	/* A frame wanted: whether it may be drawn now, or how long the compositor's answer is waited for at most (-1: until it comes). */
 	pace = -1;
 	if (phone->dirty || phone->lit_changed || phone->moving)
 		pace = kl_window_frame_wait(phone->window, now_us);
@@ -1487,7 +1483,7 @@ ph_media_picked(
 /*
  * Makes a photo's square thumbnail for the media picker, on the picker's
  * thread: the middle square at the side, made by keiland-preview in its
- * sandbox (photos/decode.c, ws157-p015).
+ * sandbox (photos/decode.c).
  */
 static int
 ph_media_thumbnail(
@@ -1911,9 +1907,9 @@ ph_viewer_ended(
 }
 
 /*
- * Keeps the message written as sending and sends it: to the paired phone
- * as SMS (ws197-p004b), else on the channel the contact's last message
- * went by (RCS for a first).
+ * Keeps the message written as sending and sends it: to the paired phone as
+ * SMS, else on the channel the contact's last message went by (RCS for a
+ * first).
  */
 static void
 ph_send(
@@ -1941,7 +1937,7 @@ ph_send(
 	if (phone->view.message.length == 0U && attachments == 0U)
 		return;
 
-	/* No phone set up: nothing kept or sent, where to set one up, and the refusal logged by length (the text stays to send later, BUG-287). */
+	/* No phone set up: nothing kept or sent, where to set one up, and the refusal logged by length (the text stays to send later). */
 	if (phone->system != NULL && phone->phone_sync && phone->link_known && phone->link.backend == PH_BACKEND_NONE) {
 		ph_view_notice(&phone->view, PH_NOTICE_SET_UP, kl_clock_us());
 		ph_log("REFUSED action=send contact=%ld length=%zu why=no-backend", contact, phone->view.message.length);
@@ -2023,11 +2019,11 @@ ph_send(
 }
 
 /*
- * Sends a contact's photos and videos as one MMS through the paired phone
- * (ws197-p010), the words written as their caption: the MIME body made from
- * the drafts, the media copied into the library (the item shows them), the
- * item kept as sending, then the body handed to the compositor.  The draft
- * stays when nothing could be sent.
+ * Sends a contact's photos and videos as one MMS through the paired phone,
+ * the words written as their caption: the MIME body made from the drafts, the
+ * media copied into the library (the item shows them), the item kept as
+ * sending, then the body handed to the compositor.  The draft stays when
+ * nothing could be sent.
  */
 static void
 ph_send_media(
@@ -2065,7 +2061,7 @@ ph_send_media(
 		return;
 	}
 
-	/* The media written apart for the library (copied without waiting: the item shows them once they are, ws157-p014). */
+	/* The media written apart for the library (copied without waiting: the item shows them once they are). */
 	import = NULL;
 	imported = ph_import_prepare(descriptor, &import);
 
@@ -2133,7 +2129,7 @@ ph_call(
 	if (contact < 0 || (size_t)contact >= count)
 		return;
 
-	/* Through the paired phone (ws197-p006): dialed by its hands-free unit; the phone's call history brings the call. */
+	/* Through the paired phone: dialed by its hands-free unit; the phone's call history brings the call. */
 	paired = ph_paired(phone);
 	if (paired) {
 		if (phone->view.hf.state != KL_PHONE_HF_READY) {
@@ -2177,8 +2173,8 @@ ph_call(
 
 /*
  * Takes the paired phone's calls and hands-free unit as libkeiland tells
- * them (ws197-p006): the call card shows while there is a call, the time
- * runs from the moment one is on, and the keypad goes with the last call.
+ * them: the call card shows while there is a call, the time runs from the
+ * moment one is on, and the keypad goes with the last call.
  */
 static void
 ph_calls(
@@ -2417,10 +2413,9 @@ ph_remember(
 }
 
 /*
- * Takes a request's result: the synchronisation's page, a mark on the
- * phone, a text of the paired phone (one that may or may not have gone is
- * unknown, ws197-p004 section 3.5), or a request of version 16 (a refusal
- * fails it).
+ * Takes a request's result: the synchronisation's page, a mark on the phone,
+ * a text of the paired phone (one that may or may not have gone is unknown),
+ * or a request of version 16 (a refusal fails it).
  */
 static void
 ph_result(
@@ -2504,9 +2499,9 @@ ph_items(
 }
 
 /*
- * Keeps one item of the paired phone (ws197-p004 section 6.3): counted for
- * its sync's page, its handle kept, marked read on the phone when it was
- * read here, and told when it came by itself, new and not read.
+ * Keeps one item of the paired phone: counted for its sync's page, its handle
+ * kept, marked read on the phone when it was read here, and told when it came
+ * by itself, new and not read.
  */
 static void
 ph_item(
@@ -2587,7 +2582,7 @@ ph_item(
 		return;
 	}
 
-	/* Imports originals through the compositor without waiting; their answer persists their permanent paths (ws157-p014). */
+	/* Imports originals through the compositor without waiting; their answer persists their permanent paths. */
 	if (item->has_mime) {
 		import = NULL;
 		error = ph_import_prepare(item->mime_descriptor, &import);
@@ -2629,7 +2624,7 @@ ph_item(
 		phone->view.to_end = 1;
 	}
 
-	/* Told: the other side's name and the first line; the lock screen shows the name alone (ws197-p004c). */
+	/* Told: the other side's name and the first line; the lock screen shows the name alone. */
 	(void)snprintf(title, sizeof(title), "Message from %s", contacts[contact].name);
 	(void)snprintf(body, sizeof(body), "%.*s", (int)strcspn(item->text, "\n"), item->text);
 	if (body[0] == '\0' && kept->media_count > 0U) {
@@ -2686,7 +2681,7 @@ ph_link(
 	phone->link_known = 1;
 	ph_log("LINK backend=%u messages=%u send=%u notify=%u owner=%u why=%s", link.backend, link.messages, link.can_send, link.notify, link.owner, link.why);
 
-	/* The send button: grey only for a connected phone that takes no texts (one not connected is told why on Send, BUG-287). */
+	/* The send button: grey only for a connected phone that takes no texts (one not connected is told why on Send). */
 	phone->view.cannot_send = 0;
 	if (link.backend == PH_BACKEND_BLUETOOTH && link.messages == PH_MESSAGES_READY && !link.can_send)
 		phone->view.cannot_send = 1;
@@ -2750,7 +2745,7 @@ ph_sync_want(
 
 /*
  * Starts the synchronisation wanted when none runs and the phone's
- * messages are ready (section 6.2): the first since thirty days ago, at
+ * messages are ready: the first since thirty days ago, at
  * most five hundred a folder; the next since the mark; the five minutes'
  * since ten minutes before the last start; the deep one over the last
  * seven days.
@@ -3103,9 +3098,8 @@ ph_sync_timers(
 }
 
 /*
- * Looks at the texts to the paired phone still sending or unknown an hour
- * on (ws197-p004 section 6.3): a synchronisation first, and those still
- * not matched after it failed.
+ * Looks at the texts to the paired phone still sending or unknown an hour on:
+ * a synchronisation first, and those still not matched after it failed.
  */
 static void
 ph_stale_texts(
@@ -3295,8 +3289,8 @@ ph_read_conversation(
 }
 
 /*
- * Puts an import of media at the end of the window's list and begins
- * what can begin (ws157-p014).
+ * Puts an import of media at the end of the window's list and begins what can
+ * begin.
  */
 static void
 ph_imports_add(

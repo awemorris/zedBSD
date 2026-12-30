@@ -543,7 +543,7 @@ struct layout_svg_fo {
  */
 #define LAYOUT_KEPT_WIDTHS	4
 
-/* The room of lines that run down a column or a row whose height is not fixed: more than any line needs. */
+/* The room of lines that run down a column or a row whose height is not fixed (a flex column's or an orthogonal grid item's): more than any line needs. */
 #define LAYOUT_ROOM_UNBOUNDED	((layout_unit)1 << 23)
 
 /*
@@ -732,6 +732,12 @@ struct layout_box {
 	int vertical_inline;
 	/* An in-flow item of a horizontal grid whose writing mode is vertical; its inline room is the row's height (negative: unbounded). */
 	int grid_orthogonal;
+	/*
+	 * The least and the most margin box height such an item was measured to have in rows not yet sized: with its lines
+	 * broken wherever they may, and with none broken (-1: not measured).
+	 */
+	layout_unit grid_least;
+	layout_unit grid_most;
 	/* The style of a block container's ::first-line (NULL when it has none); its first line takes the inherited colour and line height from it. */
 	const struct css_style *first_line_style;
 	/* The size of the grid area a grid item was placed in (its containing block); set when grid_area_set. */

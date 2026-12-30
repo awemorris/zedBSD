@@ -6,20 +6,19 @@
  */
 
 /*
- * The touch screen of Notes (ws081-p013, plan/ws081/design.md section 5):
- * the pen (and the pointer) writes, the fingers move the page.  One finger
- * scrolls a page zoomed past the window, gliding on after a flick and
- * stretching past its edges (libkeiland's kl_scroll); two fingers zoom
- * about the place between them; a double tap zooms in twice about the
- * tapped place, or back to the whole page; a tap on the toolbar presses its
- * button.
+ * The touch screen of Notes: the pen (and the pointer) writes, the fingers
+ * move the page.  One finger scrolls a page zoomed past the window, gliding
+ * on after a flick and stretching past its edges (libkeiland's kl_scroll);
+ * two fingers zoom about the place between them; a double tap zooms in twice
+ * about the tapped place, or back to the whole page; a tap on the toolbar
+ * presses its button.
  *
- * While writing with a finger is on (the toolbar's Finger, ws081-p015),
- * one finger on the page writes instead, as the pointer does, and two
- * fingers scroll and zoom: a second finger that comes while the first has
- * only just begun (NOTES_TOUCH_WRITE_GRACE_MS, NOTES_TOUCH_WRITE_SLOP)
- * takes the line back and the two scroll and zoom; a later one is left
- * alone.  Off, a finger never writes.
+ * While writing with a finger is on (the toolbar's Finger), one finger on the
+ * page writes instead, as the pointer does, and two fingers scroll and zoom:
+ * a second finger that comes while the first has only just begun
+ * (NOTES_TOUCH_WRITE_GRACE_MS, NOTES_TOUCH_WRITE_SLOP) takes the line back
+ * and the two scroll and zoom; a later one is left alone.  Off, a finger
+ * never writes.
  *
  * A palm resting on the screen while the pen writes is not a finger: the
  * touch screen lifts a contact it does not trust (HID Confidence 0, the
@@ -119,26 +118,26 @@ struct notes_touch_finger {
  *
  * The layout (notes_touch_layout) gives the window's size, the toolbar's
  * band, the margin, the page's size in points and the scale at which the
- * whole page fits; zoom multiplies that scale, and the scroll (kl_scroll,
- * ws090-p015, its ends and rubber band set for the zoomed page and the
- * room) holds the page's scroll (pixels, from its top left edge less the
- * margin) on the axes where the zoomed page is larger than the room
- * (scroll_* as it last gave it).  view_* is where the page is drawn (its top left in pixels, and
- * pixels per point).
+ * whole page fits; zoom multiplies that scale, and the scroll (kl_scroll, its
+ * ends and rubber band set for the zoomed page and the room) holds the page's
+ * scroll (pixels, from its top left edge less the margin) on the axes where
+ * the zoomed page is larger than the room (scroll_* as it last gave it).
+ * view_* is where the page is drawn (its top left in pixels, and pixels per
+ * point).
  *
  * pen_near says the pen is over the window, pen_left_us when it last left.
- * pressed says the scroll holds the fingers' touch, moving that it owns
- * the page's place (from a touch until the page rests), dragging that the
+ * pressed says the scroll holds the fingers' touch, moving that it owns the
+ * page's place (from a touch until the page rests), dragging that the
  * fingers' drag scrolls, and caught that the touch caught a gliding page;
  * toolbar that the first finger touched the toolbar (it only taps), base_*
- * the drag's offset when the scroll was last pressed.  While two fingers
- * zoom (pinching), anchor_* is the page's point, in points, that stays
- * between them, pinch_zoom the zoom and pinch_ratio their distance's ratio
- * when the zoom began; zooming is what the frame asks (the page's picture
- * may be stretched rather than drawn again).  bounds_* are the scroll's
- * ends and room as last set.  picture_pixels is the most pixels the page's
- * picture may have, which the device told by failing a larger one (0 until
- * then; BUG-296): the zoom stays within it.
+ * the drag's offset when the scroll was last pressed.  While two fingers zoom
+ * (pinching), anchor_* is the page's point, in points, that stays between
+ * them, pinch_zoom the zoom and pinch_ratio their distance's ratio when the
+ * zoom began; zooming is what the frame asks (the page's picture may be
+ * stretched rather than drawn again).  bounds_* are the scroll's ends and
+ * room as last set.  picture_pixels is the most pixels the page's picture may
+ * have, which the device told by failing a larger one (0 until then): the
+ * zoom stays within it.
  *
  * write_mode says one finger writes (the toolbar's Finger); writing that a
  * finger writes now: writer_id is that finger, writer_down_us when it
@@ -177,7 +176,7 @@ struct notes_touch {
 	/* The most pixels the page's picture may have, as the device told (0: only NOTES_TOUCH_PICTURE_MAX bounds it). */
 	double picture_pixels;
 
-	/* The taps not yet taken, oldest first, and whether each was on the toolbar (ws177-p012: the page's too). */
+	/* The taps not yet taken, oldest first, and whether each was on the toolbar (the page's too). */
 	float tap_x[NOTES_TOUCH_TAPS];
 	float tap_y[NOTES_TOUCH_TAPS];
 	unsigned char tap_toolbar[NOTES_TOUCH_TAPS];

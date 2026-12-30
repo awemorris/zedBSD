@@ -6,14 +6,13 @@
  */
 
 /*
- * Video Player (WS122): opens a file, plays it, pauses, stops and seeks.
- * The container is read and decoded by libmedia (ws177-p031): its reader
- * (mediafile, WS122 p003) and its decoders (the add-in that opens FFmpeg's
- * libavcodec, libavutil and libswscale, when the system has them, with
- * dlopen and without FFmpeg's headers, p004).  Without them the player says
- * that playing needs libavcodec.  The sound goes to libkeiland's sound
- * stream (audio.c, WS191); the window, its menu and the controls are
- * libkeiland's.
+ * Video Player: opens a file, plays it, pauses, stops and seeks.  The
+ * container is read and decoded by libmedia: its reader (mediafile) and its
+ * decoders (the add-in that opens FFmpeg's libavcodec, libavutil and
+ * libswscale, when the system has them, with dlopen and without FFmpeg's
+ * headers).  Without them the player says that playing needs libavcodec.  The
+ * sound goes to libkeiland's sound stream (audio.c); the window, its menu and
+ * the controls are libkeiland's.
  *
  * Two threads: the window's (main.c), which draws the picture whose time
  * has come and takes the input, and the media thread (media.c), which reads
@@ -60,9 +59,9 @@ struct kl_window;
  * With the presenter, the pictures decoded ahead at most, and the pictures
  * the player holds at once from the decoder: those, one held back by the
  * reader, the one shown, and those the frames still on the GPU drew.  Two
- * ahead, not three, leaves the decoder four pictures in flight within the
- * 17 slots of a High-profile stream (ws236-p011: 1080p60 decoded at about
- * 41 fps with three).
+ * ahead, not three, leaves the decoder four pictures in flight within the 17
+ * slots of a High-profile stream (1080p60 decoded at about 41 fps with
+ * three).
  */
 #define VP_GPU_PICTURES		2U
 #define VP_GPU_HOLD		(VP_GPU_PICTURES + 2U + VP_PRESENT_FRAMES)
@@ -169,9 +168,9 @@ struct vp_present {
 
 /*
  * The player's playback stream (audio.c): libkeiland's sound stream
- * (kl_audio_stream_*, WS191), its format, and whether it was made and
- * runs.  created and rate are read by the players' clocks; running is the
- * state the last start or stop left.
+ * (kl_audio_stream_*), its format, and whether it was made and runs.  created
+ * and rate are read by the players' clocks; running is the state the last
+ * start or stop left.
  */
 struct vp_audio {
 	struct kl_audio_stream *stream;

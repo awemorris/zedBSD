@@ -40,6 +40,7 @@
 #include "userland/desktop/calendar/editor.h"
 #include "userland/desktop/calendar/labels.h"
 #include "userland/desktop/calendar/model.h"
+#include "userland/desktop/calendar/undo.h"
 #include "userland/desktop/calendar/wish.h"
 
 #include <dirent.h>
@@ -116,6 +117,7 @@ static void test_press(uint32_t id);
 static void test_key(uint32_t key, unsigned modifiers);
 static void test_put(const char *folder, const char *name, const char *body);
 static const char *test_read(const char *folder, unsigned *files);
+static void test_put_raw(const char *folder, const char *name, const char *body);
 static void test_open_turn(int year, int month, int day);
 static const char *test_turns(void);
 static void test_picture(const char *name);
@@ -155,6 +157,8 @@ static struct ce_group *test_account_meeting(int meeting);
 static struct ce_group *test_account_group(const char *body);
 static void test_account_show(struct ce_group *group, int day, unsigned can, int can_write, int alarm_before);
 static struct cal_wish *test_account_wish(void);
+static struct cal_wish *test_held_wish(void);
+static void test_case_undo(void);
 static void test_account_calendars(void);
 
 /*
@@ -216,6 +220,7 @@ main(
 	test_case_buttons();
 	test_case_more();
 	test_case_copy();
+	test_case_undo();
 
 	printf("calendar-editor-host-test: %s\n", test_failures == 0 ? "PASS" : "FAIL");
 	return test_failures == 0 ? 0 : 1;
@@ -348,6 +353,24 @@ test_put(
 	(void)fclose(file);
 	(void)cal_store_open(test_root);
 	(void)cal_model_changed();
+}
+
+/* Writes a calendar file as another program would, without reading it in. */
+static void
+test_put_raw(
+	const char *folder,
+	const char *name,
+	const char *body)
+{
+	char path[1200];
+	FILE *file;
+
+	(void)snprintf(path, sizeof(path), "%s/%s/%s.ics", test_root, folder, name);
+	file = fopen(path, "wb");
+	if (file == NULL)
+		exit(2);
+	fprintf(file, "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Test//EN\r\nBEGIN:VEVENT\r\nUID:%s\r\nDTSTAMP:20260101T000000Z\r\n%sEND:VEVENT\r\nEND:VCALENDAR\r\n", name, body);
+	(void)fclose(file);
 }
 
 /* Every file of a calendar's folder, one after another; *files how many. */
@@ -1407,9 +1430,11 @@ test_account_asks(
 	test_picture("tell-cancel");
 	test_press(CAL_ID_EDIT_TELL);
 	wish = test_account_wish();
+	test_expect("ask-cancel-held", wish == NULL && !test_view.editing && test_view.undo.kind == CAL_UNDO_ACCOUNT);
+	wish = test_held_wish();
 	test_expect("ask-cancel-tells", wish != NULL && wish->kind == CAL_WISH_REMOVE && wish->tell == 1);
 	cal_wish_free(wish);
-	cal_view_wish_done(&test_view, 0, 0, test_now);
+	cal_view_held_done(&test_view, 0, test_now);
 	test_frame();
 	ce_group_free(group);
 
@@ -1428,10 +1453,10 @@ test_account_asks(
 	kl_tr_close();
 	test_frame();
 	test_press(CAL_ID_EDIT_QUIET);
-	wish = test_account_wish();
+	wish = test_held_wish();
 	test_expect("ask-decline-quiet", wish != NULL && wish->kind == CAL_WISH_REMOVE && wish->tell == 0);
 	cal_wish_free(wish);
-	cal_view_wish_done(&test_view, 0, 0, test_now);
+	cal_view_held_done(&test_view, 0, test_now);
 	test_frame();
 	ce_group_free(group);
 }
@@ -1907,6 +1932,123 @@ test_account_wish(
 		return NULL;
 
 	return wish;
+}
+
+/* The wish of a deletion held, once its time to be taken back ended. */
+static struct cal_wish *
+test_held_wish(
+	void)
+{
+	test_now += 9000000U;
+	(void)cal_view_undo_tick(&test_view, test_now);
+	return test_account_wish();
+}
+
+/* A deletion is taken back: a file of this computer put back, an account's held and then not sent. */
+static void
+test_case_undo(
+	void)
+{
+	static const char *const single = "SUMMARY:Ferry\r\nDTSTART:20261008T100000\r\nDTEND:20261008T110000\r\n";
+	static char before[65536];
+	const char *after;
+	struct ce_group *group;
+	struct cal_wish *wish;
+	unsigned count;
+	unsigned may;
+	int taken;
+
+	/* The button puts the file back byte for byte. */
+	test_new_store("undo-button");
+	test_put("Work", "s", single);
+	(void)snprintf(before, sizeof(before), "%s", test_read("Work", &count));
+	test_open_turn(2026, 10, 8);
+	test_press(CAL_ID_EDIT_DELETE);
+	(void)test_read("Work", &count);
+	test_expect("undo-offered", !test_view.editing && test_view.undo.kind == CAL_UNDO_STORE && count == 0U);
+	test_picture("undo-offered");
+	test_press(CAL_ID_UNDO);
+	after = test_read("Work", &count);
+	test_expect("undo-restored", test_view.undo.kind == CAL_UNDO_NONE && count == 1U && strcmp(after, before) == 0);
+
+	/* Ctrl+Z does the same. */
+	test_open_turn(2026, 10, 8);
+	test_press(CAL_ID_EDIT_DELETE);
+	test_key(44U, KL_MOD_CTRL);
+	after = test_read("Work", &count);
+	test_expect("undo-ctrl-z", test_view.undo.kind == CAL_UNDO_NONE && count == 1U && strcmp(after, before) == 0);
+
+	/* After its time the offer is gone and the deletion stays. */
+	test_open_turn(2026, 10, 8);
+	test_press(CAL_ID_EDIT_DELETE);
+	test_now += 9000000U;
+	taken = cal_view_undo_tick(&test_view, test_now);
+	test_key(44U, KL_MOD_CTRL);
+	(void)test_read("Work", &count);
+	test_expect("undo-ended", taken && test_view.undo.kind == CAL_UNDO_NONE && count == 0U);
+
+	/* A file changed by another program since is left as it is, and the user told. */
+	test_new_store("undo-changed");
+	test_put("Work", "s", "SUMMARY:Ferry\r\nDTSTART:20261008T100000\r\nRRULE:FREQ=WEEKLY;COUNT=4\r\n");
+	test_open_turn(2026, 10, 15);
+	test_press(CAL_ID_EDIT_DELETE);
+	test_press(CAL_ID_EDIT_ONE);
+	test_expect("undo-turn-offered", test_view.undo.kind == CAL_UNDO_STORE);
+	test_put_raw("Work", "s", "SUMMARY:Other\r\nDTSTART:20261008T100000\r\n");
+	cal_view_undo(&test_view, test_now);
+	test_frame();
+	after = test_read("Work", &count);
+	test_expect("undo-changed", strcmp(test_view.notice, "It was changed elsewhere, so it could not be brought back.") == 0 && strstr(after, "SUMMARY:Other") != NULL);
+	cal_model_rescan();
+
+	/* An account's event is held: taken back, nothing is ever sent. */
+	may = CE_CAN_CHANGE | CE_CAN_WHEN | CE_CAN_NOTES | CE_CAN_DELETE | CE_CAN_ALARM;
+	group = test_account_group(TEST_ACCOUNT_SERIES);
+	test_account_show(group, 8, may, 1, 1);
+	test_press(CAL_ID_EDIT_DELETE);
+	test_press(CAL_ID_EDIT_DELETE_ALL);
+	wish = test_account_wish();
+	test_expect("held-not-sent", wish == NULL && !test_view.editing && cal_view_conceals(&test_view, "acc/work", "key1") && !cal_view_conceals(&test_view, "acc/work", "key2"));
+	test_press(CAL_ID_UNDO);
+	test_now += 9000000U;
+	(void)cal_view_undo_tick(&test_view, test_now);
+	wish = test_account_wish();
+	test_expect("held-undone", wish == NULL && !cal_view_conceals(&test_view, "acc/work", "key1"));
+
+	/* Its time ends: one change, and hidden until the answer. */
+	test_account_show(group, 8, may, 1, 1);
+	test_press(CAL_ID_EDIT_DELETE);
+	test_press(CAL_ID_EDIT_DELETE_ALL);
+	wish = test_held_wish();
+	test_expect("held-sent", wish != NULL && wish->held && wish->reach == CE_REACH_ALL && cal_view_conceals(&test_view, "acc/work", "key1"));
+	cal_wish_free(wish);
+	wish = test_account_wish();
+	test_expect("held-once", wish == NULL);
+	cal_view_held_done(&test_view, 0, test_now);
+	test_expect("held-answered", !cal_view_conceals(&test_view, "acc/work", "key1"));
+
+	/* The next deletion lets the one before go at once; the one after waits for the answer. */
+	test_account_show(group, 8, may, 1, 1);
+	test_press(CAL_ID_EDIT_DELETE);
+	test_press(CAL_ID_EDIT_DELETE_ALL);
+	test_account_show(group, 8, may, 1, 1);
+	test_press(CAL_ID_EDIT_DELETE);
+	test_press(CAL_ID_EDIT_DELETE_ALL);
+	wish = test_account_wish();
+	test_expect("held-next", wish != NULL && wish->held);
+	cal_wish_free(wish);
+	cal_view_undo_commit(&test_view);
+	wish = test_account_wish();
+	test_expect("held-waits-answer", wish == NULL && cal_view_held_waiting(&test_view));
+	cal_view_held_done(&test_view, ESTALE, test_now);
+	test_frame();
+	test_expect("held-stale-told", strcmp(test_view.notice, "This event was changed elsewhere. Open it again.") == 0);
+	wish = test_account_wish();
+	test_expect("held-after-answer", wish != NULL && !cal_view_held_waiting(&test_view));
+	cal_wish_free(wish);
+	cal_view_held_done(&test_view, 0, test_now);
+	test_frame();
+	ce_group_free(group);
 }
 
 /* Joins the calendars of two accounts to the pictures: one only read among them. */

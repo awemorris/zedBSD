@@ -105,7 +105,7 @@ iv_present_open(
 	if (error != VK_SUCCESS)
 		return error;
 
-	/* The window's surface, made by libkeiland over the window (WS131 p017). */
+	/* The window's surface, made by libkeiland over the window. */
 	present->operation = "kl_window_vulkan_surface";
 	failed = kl_window_vulkan_surface(window->kui, present->instance, &present->surface);
 	if (failed != 0)
@@ -598,8 +598,8 @@ present_swapchain(
 	present->extent.height = height;
 
 	/*
-	 * See-through when the surface takes premultiplied alpha (the compositor that
-	 * can draw glass under the window), else opaque.
+	 * See-through when the surface takes premultiplied alpha (the
+	 * compositor that can draw glass under the window), else opaque.
 	 */
 	present->premultiplied = 0;
 	if ((capabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0U)

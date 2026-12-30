@@ -6,8 +6,7 @@
  */
 
 /*
- * Reading and saving files for Text Editor (plan/ws092/design.md
- * section 6).
+ * Reading and saving files for Text Editor.
  *
  * A file is read whole.  UTF-16 and the Japanese encodings are turned into
  * UTF-8 and saved in their own encoding again (encoding.c); a file that is

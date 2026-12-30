@@ -6,7 +6,7 @@
  */
 
 /*
- * Image Viewer (ws091): the parts that know neither Wayland nor Vulkan.
+ * Image Viewer: the parts that know neither Wayland nor Vulkan.
  *
  * An image (image.c) is decoded once into premultiplied 0xAARRGGBB words
  * on the CPU (transparent parts are laid over a checkerboard only as it is
@@ -50,11 +50,11 @@ struct kl_text;
 /* The most memory the frames of one animated GIF may take, in bytes (more: its first frame only). */
 #define IV_FRAMES_BYTES_MAX	(256U * 1024U * 1024U)
 
-/* How many applications Open With offers, and the longest name of one shown (ws128-p005). */
+/* How many applications Open With offers, and the longest name of one shown. */
 #define IV_OPENERS		8
 #define IV_OPENER_NAME		64
 
-/* How long a slideshow shows each image, in milliseconds (ws128-p005). */
+/* How long a slideshow shows each image, in milliseconds. */
 #define IV_SLIDESHOW_MS		3000U
 
 /* The modifiers of an input. */
@@ -161,8 +161,8 @@ enum iv_action {
 };
 
 /*
- * The actions of Open With's applications (ws128-p005): the first one's,
- * then one more for each further application, up to IV_OPENERS.
+ * The actions of Open With's applications: the first one's, then one more for
+ * each further application, up to IV_OPENERS.
  */
 #define IV_ACTION_OPEN_WITH_FIRST	100U
 
@@ -268,9 +268,9 @@ struct iv_animation {
 /*
  * The viewer: the images, the folder, how the image is shown, the pointer's
  * drag, the swipe to the next image, the chip and the message, whether the
- * file chooser is asked for (chooser_open: the viewer waits for the answer
- * of libkeiland's chooser, which the window shows starting at chooser_folder,
- * ws090-p008), and what the window is asked to do.
+ * file chooser is asked for (chooser_open: the viewer waits for the answer of
+ * libkeiland's chooser, which the window shows starting at chooser_folder),
+ * and what the window is asked to do.
  *
  * The view: the image is turned by rotation quarter turns clockwise and
  * drawn at scale window pixels to an image pixel (level 0's).  The turned
@@ -293,14 +293,14 @@ struct iv_animation {
  * the glass under it.
  *
  * want_trash asks the window to move the image shown to the trash, and
- * want_open_with (-1 for none) to open it in that application of Open
- * With; the window then tells the viewer (iv_app_removed) when the image
- * went.  want_undo asks it to put the last image moved to the trash back,
- * want_copy to put the image shown on the clipboard.  want_wallpaper asks
- * it to set the image shown as the wallpaper (Settings does it).  A slideshow (slideshow) goes on to the next image
- * every IV_SLIDESHOW_MS, the next step due at slideshow_due; it made the
- * window fill the screen when slideshow_screen is set, and leaves it again
- * when it stops.
+ * want_open_with (-1 for none) to open it in that application of Open With;
+ * the window then tells the viewer (iv_app_removed) when the image went.
+ * want_undo asks it to put the last image moved to the trash back, want_copy
+ * to put the image shown on the clipboard.  want_wallpaper asks it to set the
+ * image shown as the wallpaper (Settings does it).  A slideshow (slideshow)
+ * goes on to the next image every IV_SLIDESHOW_MS, the next step due at
+ * slideshow_due; it made the window fill the screen when slideshow_screen is
+ * set, and leaves it again when it stops.
  */
 struct iv_app {
 	struct iv_image *current;
@@ -393,7 +393,7 @@ struct iv_place {
 /*
  * The margin around the images in a window (not fullscreen), and the glass
  * card's inset from the window's edge: none, so that the card lines up with
- * the floating titlebar (ws090-p021).
+ * the floating titlebar.
  */
 #define IV_MARGIN		24
 #define IV_CARD_INSET		0
