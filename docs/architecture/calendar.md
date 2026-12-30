@@ -716,14 +716,21 @@ requests with the same mark, for a time it does not say.
 | `alarms` | `[]`: `isReminderOn` false. Else `isReminderOn` true and `reminderMinutesBeforeStart`, the minutes closest before the start. Only reminders after the start: refused. `"default"`: neither. |
 | `rules` | `recurrence` of the one `RRULE` line; none: left out of a new event, `null` when a rule is taken away. A line no pattern of the service says, or more than one, is refused. |
 
-Added or removed days (`dates`, `gone`) are refused, as are an event copied
-from one with other people or online (`of`), a calendar gone or not writable,
+Added days (`dates`) are refused, as are an event copied from one with other
+people or online (`of`), a calendar gone or not writable,
 and a refusal of the service (`ErrorAccessDenied` is told as read only).  A
 refused change stays blocked with its reason; nothing was sent.
 
 The event the service answers is written to the table at once.  A series is
 written with its turns counted from the rule, and the calendar is read again
 for its turns.
+
+A new series whose turns were removed (`gone`, a series parted at a turn) is
+created with its rule alone.  Before the creation is done, the removal of each
+of those turns is added to the queue (`DELETE_ONE`, `tell` 0), with a mark made
+from the creation's and the turn's name, so that a creation sent again adds
+each once.  Stopping in between leaves turns the user removed, never loses
+one.
 
 A request whose answer did not come is sent again with the same mark for an
 hour after the first time.  After that the service may have forgotten the mark,
@@ -787,9 +794,47 @@ cannot be told counts as somebody else.
 | The new series is refused | The cut is never sent. |
 | A removal: after the request | Read again: gone, done. |
 
+#### One turn of a series
+
+A change (`CHANGE_ONE`) or removal (`DELETE_ONE`) of one turn names it by the
+clock its start had (`original`), while the service gives every turn an id of
+its own.  The id is looked for in this order:
+
+1. The table's record of a changed or spread turn of the series with that name:
+   `GET /me/events/{id}`, used when its `originalStart` gives the name.
+2. `GET /me/events/{series}/instances` for 40 days either side of the original
+   start (366 for a yearly or unknown rule), all pages.  The service lists a
+   turn by where it is now, so the span is wide enough for a moved one.
+3. The master with `cancelledOccurrences` and the `exceptionOccurrences`: a
+   changed turn of the name is read by its id; the name's day among the
+   cancelled ones (`OID.<id>.<date>`, the series' clock), or a master that is
+   gone, says the turn is removed.
+
+A turn is matched by the name its `originalStart` gives on the series' clock,
+the same way the table names it, never by where it starts now.  Two turns of
+one name, or more than twenty pages, are not a match.
+
+| | Found | Removed, or no series | Not found |
+| --- | --- | --- | --- |
+| `CHANGE_ONE` | compared and `PATCH`ed as a whole event is | `conflict`; its record goes | `refused`, detail `TurnNotFound` |
+| `DELETE_ONE` | `DELETE` | done; its record goes | `refused`, detail `TurnNotFound` |
+
+A turn that cannot be found is never taken as removed: that would leave it at
+the service while it is gone here.  A change with `tell` 0 is not sent when
+anybody else is in that turn; guests of other turns do not count.  A turn moved
+over the one before or after it is refused by the service
+(`ErrorOccurrenceCrossingBoundary`, told as `crossing`).
+
+| Where a change of a turn stops | What happens next |
+| --- | --- |
+| During the search | Searched again after a wait. |
+| After the change or removal, before its answer is written | Found again: the new values there, or removed, done without sending. |
+| Between the removals added after a creation | The creation is done again and adds the rest; none twice. |
+
 Host tests: `tests/calendarsync-write-json-host-test.sh`,
 `tests/calendarsync-write-host-test.sh`,
-`tests/calendarsync-change-host-test.sh`.
+`tests/calendarsync-change-host-test.sh`,
+`tests/calendarsync-turn-host-test.sh`.
 
 ## Languages
 

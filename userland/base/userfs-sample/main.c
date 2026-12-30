@@ -90,6 +90,8 @@ struct sample_content {
 	int local;
 	char cache[32];				/* the local file's name; "" once unlinked */
 	int modifying;				/* the record says it changes */
+	int releasing;				/* its RELEASE is under way */
+	struct timespec late[2];		/* the times a SETATTR gave since then; UTIME_OMIT for none */
 	unsigned references;			/* the list, and each fetch */
 };
 
@@ -562,12 +564,23 @@ sample_setattr(
 			sample_attributes(&status, node, &answer);
 	}
 
-	/* The local file holds the time the node shows while it is in use. */
-	if (error == 0 && (flags & USERFS_SET_MTIME) != 0U) {
+	/*
+	 * The local file holds the time the node shows while it is in use.  The
+	 * copy back of a RELEASE may have begun, and takes these times at its end.
+	 */
+	if (error == 0 && (flags & (USERFS_SET_ATIME | USERFS_SET_MTIME)) != 0U) {
 		(void)pthread_mutex_lock(&sample->lock);
 		for (content = sample->contents; content != NULL; content = content->next) {
-			if (content->node == node && content->modifying != 0)
+			if (content->node != node || content->modifying == 0)
+				continue;
+			if ((flags & USERFS_SET_MTIME) != 0U)
 				(void)futimens(content->local, times);
+			if (content->releasing == 0)
+				continue;
+			if ((flags & USERFS_SET_ATIME) != 0U)
+				content->late[0] = times[0];
+			if ((flags & USERFS_SET_MTIME) != 0U)
+				content->late[1] = times[1];
 		}
 		(void)pthread_mutex_unlock(&sample->lock);
 	}
@@ -1162,6 +1175,12 @@ sample_release(
 		if (held->content == content)
 			break;
 	}
+	if (held != NULL) {
+		held->releasing = 1;
+		held->late[0].tv_sec = 0;
+		held->late[0].tv_nsec = UTIME_OMIT;
+		held->late[1] = held->late[0];
+	}
 	if (held != NULL && sample_node(sample, node) != NULL)
 		sample_node(sample, node)->releasing++;
 	(void)pthread_mutex_unlock(&sample->lock);
@@ -1205,6 +1224,9 @@ sample_release(
  * Copies a modified local file over its source and records the change over.
  * On a failure the local file and the record stay, and the next start of a
  * daemon puts them back.
+ *
+ * Requests after the RELEASE are served while the copy is made.  A name, a
+ * mode or a time they gave the file is newer than the RELEASE's and stays.
  */
 static void
 sample_copy_back(
@@ -1239,6 +1261,13 @@ sample_copy_back(
 	if (error == 0 && dead == 0) {
 		/* The name may have moved or gone while the copy was made. */
 		error = sample_path(sample, content->node, path, sizeof(path), &type, &dead);
+
+		/* The copy has the mode from its beginning, and the times of the RELEASE. */
+		if (error == 0 && dead == 0 && sample_stat(sample, path, &status) == 0 &&
+		    fchmodat(sample->source, temporary, status.st_mode & 0777, 0) != 0)
+			error = errno;
+		if (error == 0 && dead == 0 && utimensat(sample->source, temporary, content->late, AT_SYMLINK_NOFOLLOW) != 0)
+			error = errno;
 		if (error == 0 && dead == 0)
 			error = journal_replace(sample->source, temporary, path);
 
@@ -1249,6 +1278,10 @@ sample_copy_back(
 			known->copied = status.st_ctim;
 			known->shown.tv_sec = (time_t)attr->ctime;
 			known->shown.tv_nsec = (long)attr->ctime_nsec;
+
+			/* A time given since then went into the local file too, whose change time was answered. */
+			if (content->late[1].tv_nsec != UTIME_OMIT && fstat(content->local, &status) == 0)
+				known->shown = status.st_ctim;
 			(void)pthread_mutex_unlock(&sample->lock);
 		}
 		if (error != 0 || dead != 0)

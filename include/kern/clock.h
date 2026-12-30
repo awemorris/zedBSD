@@ -159,6 +159,22 @@ bool kern_rtc_read_counter(uint64_t *counter, uint64_t *frequency_hz);
  */
 void kern_usleep_range(unsigned min_us, unsigned max_us);
 
+/*
+ * Sets the machine's own clock, which runs while the machine is off, to
+ * whole seconds since the epoch, in UTC.  Returns 0 or an errno value.  It
+ * is called with interrupts disabled and must not sleep.
+ */
+typedef int (*kern_clock_rtc_write_fn)(
+	uint64_t unix_seconds);
+
+/*
+ * Names the function that sets the machine's own clock.  From then on
+ * clock_settime(2) sets that clock too.  Called once, during boot.
+ */
+void
+kern_clock_set_rtc_writer(
+	kern_clock_rtc_write_fn write);
+
 #ifndef KERN_HEADER_DRIVER_ONLY
 /* The clock's own calls, which only the kernel uses. */
 
@@ -173,6 +189,14 @@ kern_clock_settime(
 
 int
 kern_clock_realtime_synchronized(void);
+
+/*
+ * Reads the machine's own clock, as whole seconds since the epoch, while
+ * no other CPU sets it.  Reports false when it cannot be read.
+ */
+bool
+kern_clock_read_rtc(
+	uint64_t *unix_seconds);
 
 int
 kern_cpu_notify_probe(void);

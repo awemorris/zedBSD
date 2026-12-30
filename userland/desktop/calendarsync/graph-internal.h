@@ -6,7 +6,8 @@
  */
 
 /*
- * The writing side of Microsoft Graph, among its own parts (graph-write.c).
+ * The writing side of Microsoft Graph, among its own parts (graph-write.c
+ * and graph-turn.c).
  */
 
 #ifndef CALENDARSYNC_GRAPH_INTERNAL_H
@@ -38,5 +39,21 @@ void cg_change(struct ol_worker *worker, const struct ol_change *change, const s
 void cg_remove(struct ol_worker *worker, const struct ol_change *change, const struct cs_there *there, struct ol_settle *settle, struct ol_outcome *outcome);
 void cg_others(struct ol_worker *worker, const struct cs_there *there, int *others, struct ol_outcome *outcome);
 int cg_as_told(const struct ce_item *item, struct mj_value *patch);
+
+/* What the writing parts share (graph-write.c). */
+const char *cg_base(struct ol_worker *worker);		/* the service's address; NULL: none */
+char *cg_url(const char *base, const char *format, const char *id, struct ol_outcome *outcome);	/* format: two %s, base then id; NULL sets the outcome */
+void cg_read(struct ol_worker *worker, const char *url, unsigned most, struct mj_value **root, struct ol_outcome *outcome);	/* a GET whose refusal is told by Calendar's word */
+void cg_end(struct ol_outcome *outcome, unsigned kind, const char *word);
+int cg_key_parts(const char *key, char *stream, char *id, size_t room);	/* of "i/<stream>/<id>"; EINVAL */
+void cg_moment(int64_t instant, char *out, size_t room);		/* "YYYY-MM-DDTHH:MM:SSZ" */
+
+/* One turn of a series (graph-turn.c). */
+#define CG_TURN_FOUND	0U
+#define CG_TURN_REMOVED	1U	/* the service says so, or the series is gone */
+#define CG_TURN_UNKNOWN	2U
+
+/* Finds a turn of a series by the clock its start had.  there is filled when it is found. */
+unsigned cg_turn_find(struct ol_worker *worker, const struct ce_item *series, const char *original, struct cs_there *there, struct ol_outcome *outcome);	/* read only when outcome is OL_DONE */
 
 #endif

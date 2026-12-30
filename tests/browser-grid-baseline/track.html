@@ -1,0 +1,64 @@
+<!DOCTYPE html><meta charset=utf-8><style>body{margin:0;font:0/0 monospace}.c{display:grid;width:200px;height:200px;position:relative}u{display:inline-block}</style><div id=r></div><script src=lib.js></script><script>
+
+
+var G=getComputedStyle.bind(null);
+function Z(name,st,items,ks){var h='<div class=c style="width:auto;height:auto;display:inline-grid;justify-content:start;align-content:start;'+st+'">'+items.map(function(i,k){return ihtml(i,function(){return (i.x!=null?i.x:ks)}).replace('writing-mode','direction:ltr;writing-mode')}).join('')+'</div>';r.innerHTML=h;var c=r.firstChild,b=c.getBoundingClientRect(),s=G(c);
+say(name+' = '+b.width+'x'+b.height+' rows '+s.gridTemplateRows+' cols '+s.gridTemplateColumns+' at '+places(c))}
+function I(m,a,b,x,e){return it(m,a,b,Object.assign({x:x},e))}
+var AB='align-self:baseline;',AL='align-self:last baseline;',JB='justify-self:baseline;',JL='justify-self:last baseline;';
+[['first',AB,JB],['last',AL,JL]].forEach(function(k){var a=k[1],j=k[2],f=k[0]+' ';
+ var F='grid-auto-flow:column;';
+ // content-sized rows
+ Z(f+'row auto',F,[I('h',10,30,a),I('h',30,4,a)]);
+ Z(f+'row auto tall other',F,[I('h',10,30,a),I('h',30,4,a),I('h',60,0,'align-self:start;')]);
+ Z(f+'row auto percent height',F,[I('h',10,30,a+'height:50%;'),I('h',30,4,a)]);
+ Z(f+'row auto percent max',F,[I('h',10,30,a+'max-height:50%;'),I('h',30,4,a)]);
+ Z(f+'row auto percent min',F,[I('h',10,30,a+'min-height:100%;'),I('h',30,4,a)]);
+ Z(f+'row fixed percent height',F+'grid-template-rows:100px;',[I('h',10,30,a+'height:50%;'),I('h',30,4,a)]);
+ Z(f+'row one percent height',F,[I('h',10,30,a+'height:50%;')]);
+ Z(f+'row min-content',F+'grid-template-rows:min-content;',[I('h',10,30,a),I('h',30,4,a)]);
+ Z(f+'row minmax 0',F+'grid-template-rows:minmax(auto,0px);',[I('h',10,30,a),I('h',30,4,a)]);
+ Z(f+'row minmax 0 scroll',F+'grid-template-rows:minmax(auto,0px);',[I('h',10,30,a+'overflow:hidden;'),I('h',30,4,a+'overflow:hidden;')]);
+ Z(f+'row minmax 0 min-height',F+'grid-template-rows:minmax(auto,0px);',[I('h',10,30,a+'min-height:5px;'),I('h',30,4,a+'min-height:0;')]);
+ Z(f+'row minmax 0 height',F+'grid-template-rows:minmax(auto,0px);',[I('h',10,30,a+'height:20px;'),I('h',30,4,a+'height:50px;')]);
+ Z(f+'row fit-content',F+'grid-template-rows:fit-content(40px);',[I('h',10,30,a),I('h',30,4,a)]);
+ Z(f+'row fr',F+'grid-template-rows:1fr;height:100px;',[I('h',10,30,a),I('h',30,4,a)]);
+ Z(f+'row two rows','grid-template-columns:auto auto;row-gap:5px;',[I('h',10,30,a),I('h',30,4,a),I('h',12,0,a),I('h',6,40,a)]);
+ // spans
+ Z(f+'row span','grid-template-rows:auto auto;row-gap:4px;',[I('h',10,60,a+'grid-area:1/1/3/2;'),I('h',30,4,a+'grid-area:1/2;'),I('h',12,9,a+'grid-area:2/2;')]);
+ Z(f+'row span fixed','grid-template-rows:50px 60px;row-gap:4px;',[I('h',10,6,a+'grid-area:1/1/3/2;'),I('h',30,4,a+'grid-area:1/2;'),I('h',12,9,a+'grid-area:2/2;')]);
+ Z(f+'row two spans','grid-template-rows:auto auto auto;',[I('h',10,60,a+'grid-area:1/1/3/2;'),I('h',30,14,a+'grid-area:2/2/4/3;'),I('h',12,9,a+'grid-area:2/3;'),I('h',22,9,a+'grid-area:1/4;')]);
+ Z(f+'row span auto fixed','grid-template-rows:auto 20px;',[I('h',10,60,a+'grid-area:1/1/3/2;'),I('h',30,4,a+'grid-area:1/2;')]);
+ // margins, auto margins, stretch
+ Z(f+'row margins',F,[I('h',10,30,a,{g:[5,0,7,0]}),I('h',30,4,a,{g:[-6,0,3,0]}),I('h',8,4,a,{g:[1,0,40,0]})]);
+ Z(f+'row auto margin',F+'height:90px;grid-template-rows:90px;',[I('h',10,30,a,{g:['auto',0,0,0]}),I('h',30,4,a),I('h',6,4,a)]);
+ Z(f+'row empty',F,[I('h',0,0,a,{w:20,h:33}),I('h',30,4,a)]);
+ Z(f+'row orthogonal',F,[I('rl',10,30,a),I('h',30,4,a)]);
+ Z(f+'row orthogonal alone',F,[I('rl',10,30,a),I('rl',30,4,a+'height:44px;')]);
+ Z(f+'row by container',F+'align-items:'+a.slice(11),[I('h',10,30,''),I('h',30,4,''),I('h',20,4,'align-self:end;')]);
+ // columns
+ Z(f+'col rl','',[I('rl',10,30,j),I('rl',30,4,j)]);
+ Z(f+'col rl lr','',[I('rl',10,30,j),I('lr',30,4,j)]);
+ Z(f+'col lr','',[I('lr',10,30,j),I('lr',30,4,j)]);
+ Z(f+'col rl h','',[I('rl',10,30,j),I('h',30,4,j)]);
+ Z(f+'col h','',[I('h',10,30,j,{g:[0,0,0,9]}),I('h',30,4,j)]);
+ Z(f+'col h rtl','direction:rtl;',[I('h',10,30,j,{g:[0,0,0,9]}),I('h',30,4,j,{g:[0,5,0,0]})]);
+ Z(f+'col rl rtl','direction:rtl;',[I('rl',10,30,j),I('rl',30,4,j)]);
+ Z(f+'col sideways','',[I('rt',10,30,j),I('rt',30,4,j)]);
+ Z(f+'col empty','',[I('rl',0,0,j,{w:40,h:9}),I('rl',10,30,j)]);
+ Z(f+'col minmax 0','grid-template-columns:minmax(auto,0px);',[I('rl',10,30,j),I('rl',30,4,j)]);
+ Z(f+'col min-content','grid-template-columns:min-content;',[I('rl',10,30,j),I('rl',30,4,j)]);
+ Z(f+'col max-content','grid-template-columns:max-content;',[I('rl',10,30,j),I('rl',30,4,j)]);
+ Z(f+'col fr','width:150px;grid-template-columns:1fr;',[I('rl',10,30,j),I('rl',30,4,j)]);
+ Z(f+'col span','grid-template-columns:auto auto;column-gap:4px;',[I('rl',10,60,j+'grid-area:1/1/2/3;'),I('rl',30,4,j+'grid-area:2/1;'),I('rl',12,9,j+'grid-area:2/2;')]);
+ Z(f+'col span fixed','grid-template-columns:50px 60px;column-gap:4px;',[I('rl',10,6,j+'grid-area:1/1/2/3;'),I('rl',30,4,j+'grid-area:2/1;'),I('rl',12,9,j+'grid-area:2/2;')]);
+ Z(f+'col auto margin','width:90px;grid-template-columns:90px;',[I('rl',10,30,j,{g:[0,0,0,'auto']}),I('rl',30,4,j)]);
+ Z(f+'col by container','justify-items:'+j.slice(13),[I('rl',10,30,''),I('rl',30,4,''),I('h',20,4,'justify-self:end;')]);
+ // vertical containers
+ Z(f+'vertical rl row','writing-mode:vertical-rl;'+F,[I('rl',10,30,a),I('rl',30,4,a),I('h',9,8,a)]);
+ Z(f+'vertical lr row','writing-mode:vertical-lr;'+F,[I('lr',10,30,a),I('lr',30,4,a),I('rl',9,18,a)]);
+ Z(f+'vertical rl col','writing-mode:vertical-rl;',[I('h',10,30,j),I('h',30,4,j),I('rl',9,18,j)]);
+ Z(f+'vertical lr col','writing-mode:vertical-lr;',[I('h',10,30,j),I('h',30,4,j)]);
+ Z(f+'vertical sideways row','writing-mode:vertical-rl;text-orientation:sideways;'+F,[I('rt',10,30,a),I('rt',30,4,a)]);
+});
+</script>

@@ -13,7 +13,12 @@
  * just before it is sent: what is there already is not sent again, only the
  * fields that still hold the old value are sent, and anything somebody else
  * changed stops the change for the user.  A change the user was not asked
- * about also stops when somebody else is in any part of the event.
+ * about also stops when somebody else is in any part of the event, or for a
+ * change of one turn, in that turn.
+ *
+ * A new series whose turns were removed is created first; the removals of
+ * those turns then wait in the queue as changes of their own, each with a mark
+ * made from the creation's, so that adding them twice adds one.
  *
  * A change the service cannot carry out yet is refused and stays blocked.
  */
@@ -26,6 +31,7 @@
 #include "userland/desktop/libonline/json.h"
 
 #include <errno.h>
+#include <sha2.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +46,10 @@ static unsigned queue_conflict(void *context, struct ol_change *change, struct o
 static int queue_join(void *context, struct ol_change *earlier, const struct ol_change *later);
 static const struct cs_service *queue_service(struct ol_worker *worker);
 static int queue_writes(const struct cs_service *service);
+static int queue_of_event(unsigned op);
+static int queue_removal(unsigned op);
+static void queue_gone(struct ol_worker *worker, const struct ol_change *change, const struct ol_settle *settle, struct ol_outcome *outcome);
+static int queue_gone_one(struct ol_queue *queue, const char *uuid, const char *key, const char *name);
 static void queue_change(struct ol_worker *worker, const struct cs_service *service, const struct ol_change *change, const void *item, size_t length, struct ol_settle *settle, struct ol_outcome *outcome);
 static void queue_delete(struct ol_worker *worker, const struct cs_service *service, const struct ol_change *change, const void *item, size_t length, struct ol_settle *settle, struct ol_outcome *outcome);
 static int queue_compare(const struct cs_service *service, const struct ce_item *item, struct mj_value *patch, unsigned *answer, struct mj_value **left);
@@ -138,15 +148,21 @@ queue_send(
 {
 	const struct cs_service *service;
 	int writes;
+	int removal;
+	int of_event;
 
 	service = queue_service(context);
 	writes = queue_writes(service);
+	of_event = queue_of_event(change->op);
+	removal = queue_removal(change->op);
 	if (change->op == CE_OP_CREATE && service != NULL && service->create != NULL) {
 		service->create(context, change, settle, outcome);
-	} else if (change->op == CE_OP_CHANGE && writes != 0) {
-		queue_change(context, service, change, item, length, settle, outcome);
-	} else if (change->op == CE_OP_DELETE && writes != 0) {
+		if (outcome->kind == OL_DONE)
+			queue_gone(context, change, settle, outcome);
+	} else if (of_event != 0 && writes != 0 && removal != 0) {
 		queue_delete(context, service, change, item, length, settle, outcome);
+	} else if (of_event != 0 && writes != 0) {
+		queue_change(context, service, change, item, length, settle, outcome);
 	} else {
 		queue_refuse(outcome);
 		return;
@@ -169,10 +185,12 @@ queue_probe(
 	struct ol_outcome *outcome)
 {
 	const struct cs_service *service;
+	int of_event;
 	int same;
 
 	service = queue_service(context);
-	if (change->op == CE_OP_CHANGE || change->op == CE_OP_DELETE) {
+	of_event = queue_of_event(change->op);
+	if (of_event != 0) {
 		queue_now(context, change, settle, outcome);
 		if (outcome->kind != OL_DONE)
 			return OL_PROBE_LATER;
@@ -186,8 +204,10 @@ queue_probe(
 		return OL_PROBE_LATER;
 	}
 	service->created(context, change, settle, outcome);
-	if (outcome->kind == OL_DONE && settle->gone == 0 && settle->key != NULL)
+	if (outcome->kind == OL_DONE && settle->gone == 0 && settle->key != NULL) {
+		queue_gone(context, change, settle, outcome);
 		return OL_PROBE_DONE;
+	}
 
 	/* Succeeded: not seen so far. */
 	return OL_PROBE_LATER;
@@ -210,16 +230,22 @@ queue_now(
 	struct cs_there there;
 	struct mj_value *left;
 	unsigned answer;
+	int of_event;
+	int removal;
 	int writes;
 	int error;
 
+	/* A creation found is followed by its removed turns. */
 	service = queue_service(context);
 	if (change->op == CE_OP_CREATE && service != NULL && service->created != NULL) {
 		service->created(context, change, settle, outcome);
+		if (outcome->kind == OL_DONE && settle->gone == 0 && settle->key != NULL)
+			queue_gone(context, change, settle, outcome);
 		return;
 	}
 	writes = queue_writes(service);
-	if ((change->op != CE_OP_CHANGE && change->op != CE_OP_DELETE) || writes == 0) {
+	of_event = queue_of_event(change->op);
+	if (of_event == 0 || writes == 0) {
 		queue_refuse(outcome);
 		return;
 	}
@@ -230,18 +256,19 @@ queue_now(
 		cs_there_clear(&there);
 		return;
 	}
+	removal = queue_removal(change->op);
 	if (there.item == NULL) {
 		settle->gone = 1;
-		if (change->op == CE_OP_DELETE)
+		if (change->op != CE_OP_CHANGE)
 			queue_settle_gone(&there, settle, outcome);
-		else
+		if (removal == 0)
 			ol_worker_wake(context, NULL);
 		cs_there_clear(&there);
 		return;
 	}
 
 	/* A change that is all there is shown the way it is meant. */
-	if (change->op == CE_OP_CHANGE) {
+	if (removal == 0) {
 		left = NULL;
 		answer = CE_CLASH;
 		error = queue_compare(service, there.item, change->patch, &answer, &left);
@@ -264,14 +291,18 @@ queue_same(
 	struct ce_item *item;
 	struct mj_value *left;
 	unsigned answer;
+	int of_event;
+	int removal;
 	int error;
 
 	if (change->op == CE_OP_CREATE)
 		return settle->gone == 0 && settle->key != NULL;
-	if (change->op == CE_OP_DELETE)
+	removal = queue_removal(change->op);
+	if (removal != 0)
 		return settle->gone != 0;
 	service = queue_service(context);
-	if (change->op != CE_OP_CHANGE || service == NULL || settle->gone != 0 || settle->value == NULL)
+	of_event = queue_of_event(change->op);
+	if (of_event == 0 || service == NULL || settle->gone != 0 || settle->value == NULL)
 		return 0;
 
 	/* Every field of the change has its new value. */
@@ -312,6 +343,8 @@ queue_conflict(
 	struct mj_value *next;
 	unsigned answer;
 	char *base;
+	int of_event;
+	int removal;
 	int writes;
 	int others;
 	int meant;
@@ -323,12 +356,14 @@ queue_conflict(
 		return OL_CONFLICT_AGAIN;
 	service = queue_service(context);
 	writes = queue_writes(service);
-	if ((change->op != CE_OP_CHANGE && change->op != CE_OP_DELETE) || writes == 0) {
+	of_event = queue_of_event(change->op);
+	removal = queue_removal(change->op);
+	if (of_event == 0 || writes == 0) {
 		queue_refuse(outcome);
 		return OL_CONFLICT_BLOCK;
 	}
 	if (settle->gone != 0) {
-		if (change->op == CE_OP_DELETE)
+		if (removal != 0)
 			return OL_CONFLICT_DONE;
 		return OL_CONFLICT_BLOCK;
 	}
@@ -344,7 +379,8 @@ queue_conflict(
 	left = NULL;
 	answer = CE_CLASH;
 	meant = 0;
-	if (change->op == CE_OP_CHANGE) {
+	error = 0;
+	if (removal == 0) {
 		error = queue_compare(service, item, change->patch, &answer, &left);
 		if (error == 0 && answer == CE_DONE) {
 			ce_item_free(item);
@@ -352,8 +388,11 @@ queue_conflict(
 		}
 		if (error == 0 && answer == CE_FREE)
 			meant = 1;
-	} else {
+	} else if (change->op == CE_OP_DELETE) {
 		error = queue_meant(change->patch, item, &meant);
+	} else {
+		/* A turn is found by its name; there is no old value to compare. */
+		meant = 1;
 	}
 	if (error != 0 || meant == 0) {
 		mj_free(left);
@@ -376,7 +415,7 @@ queue_conflict(
 	}
 
 	/* The change holds what is left, on the version of now. */
-	if (change->op == CE_OP_CHANGE) {
+	if (removal == 0) {
 		error = queue_next_patch(change->patch, left, &next);
 		mj_free(left);
 		if (error != 0) {
@@ -449,6 +488,114 @@ queue_writes(
 
 	/* Succeeded: it has the whole writing side. */
 	return service->remove != NULL && service->others != NULL;
+}
+
+/* Whether a change is of an event or a turn the service has. */
+static int
+queue_of_event(
+	unsigned op)
+{
+	if (op == CE_OP_CHANGE || op == CE_OP_CHANGE_ONE)
+		return 1;
+
+	/* Succeeded: whether it removes one. */
+	return op == CE_OP_DELETE || op == CE_OP_DELETE_ONE;
+}
+
+/* Whether a change removes an event or a turn. */
+static int
+queue_removal(
+	unsigned op)
+{
+	/* Succeeded: whether it is one of the two removals. */
+	return op == CE_OP_DELETE || op == CE_OP_DELETE_ONE;
+}
+
+/*
+ * Adds, after a creation, the removal of each turn its event names as removed.
+ * The creation is done only once they all wait; a failure sends it again.
+ */
+static void
+queue_gone(
+	struct ol_worker *worker,
+	const struct ol_change *change,
+	const struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	struct ol_queue *queue;
+	struct mj_value *event;
+	struct mj_value *list;
+	struct mj_value *entry;
+	int error;
+
+	event = mj_get(change->patch, "event");
+	list = mj_get(event, "gone");
+	if (list == NULL || list->type != MJ_ARRAY || settle->key == NULL)
+		return;
+	queue = ol_worker_queue(worker);
+	for (entry = list->child; entry != NULL; entry = entry->next) {
+		if (entry->type != MJ_STRING || entry->text == NULL)
+			continue;
+		error = queue_gone_one(queue, change->uuid, settle->key, entry->text);
+		if (error != 0) {
+			queue_end(outcome, OL_FAILED);
+			return;
+		}
+	}
+}
+
+/* Adds the removal of one turn of a new series, without telling anybody. */
+static int
+queue_gone_one(
+	struct ol_queue *queue,
+	const char *uuid,
+	const char *key,
+	const char *name)
+{
+	struct ol_change change;
+	struct mj_value *patch;
+	char digest[SHA256_DIGEST_STRING_LENGTH];
+	char text[160];
+	char *object;
+	size_t length;
+	int error;
+
+	/* The mark: the first half of the digest of the creation's and the name. */
+	(void)snprintf(text, sizeof(text), "%s/%s", uuid, name);
+	length = strlen(text);
+	(void)SHA256Data((const uint8_t *)text, length, digest);
+	memset(&change, 0, sizeof(change));
+	(void)snprintf(change.uuid, sizeof(change.uuid), "%.8s-%.4s-%.4s-%.4s-%.12s",
+		       digest, digest + 8, digest + 12, digest + 16, digest + 20);
+
+	/* The removal of the named turn of the new series. */
+	patch = mj_new(MJ_OBJECT);
+	if (patch == NULL)
+		return ENOMEM;
+	error = ol_json_set_integer(patch, "v", 1);
+	if (error == 0)
+		error = ol_json_set_text(patch, "original", name);
+	if (error == 0)
+		error = ol_json_set_integer(patch, "tell", 0);
+	object = NULL;
+	if (error == 0) {
+		object = strdup(key);
+		if (object == NULL)
+			error = ENOMEM;
+	}
+	if (error == 0) {
+		change.object = object;
+		change.op = CE_OP_DELETE_ONE;
+		change.patch = patch;
+		error = ol_queue_add(queue, &change, NULL);
+	}
+	free(object);
+	mj_free(patch);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the removal waits. */
+	return 0;
 }
 
 /* Sends the fields of a change that the service does not have yet. */
@@ -543,8 +690,10 @@ queue_delete(
 	}
 
 	/* Another title or start is another event, and is not removed. */
-	meant = 0;
-	error = queue_meant(change->patch, there.item, &meant);
+	meant = 1;
+	error = 0;
+	if (change->op == CE_OP_DELETE)
+		error = queue_meant(change->patch, there.item, &meant);
 	if (error != 0) {
 		queue_fail(outcome, error);
 		cs_there_clear(&there);
@@ -657,7 +806,10 @@ queue_settle_there(
 	queue_end(outcome, OL_DONE);
 }
 
-/* The object is no more; the table drops its record. */
+/*
+ * The object is no more; the table drops its record.  A removed turn that was
+ * never in the table has none.
+ */
 static void
 queue_settle_gone(
 	const struct cs_there *there,
@@ -666,10 +818,13 @@ queue_settle_gone(
 {
 	char *key;
 
-	key = strdup(there->key);
-	if (key == NULL) {
-		queue_fail(outcome, ENOMEM);
-		return;
+	key = NULL;
+	if (there->key != NULL) {
+		key = strdup(there->key);
+		if (key == NULL) {
+			queue_fail(outcome, ENOMEM);
+			return;
+		}
 	}
 	free(settle->key);
 	settle->key = key;
