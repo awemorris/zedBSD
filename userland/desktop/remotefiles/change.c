@@ -19,6 +19,15 @@
  * bytes leave the directory; every failure leaves the bytes and the record,
  * and the change waits to be tried again or stays blocked.
  *
+ * The server's file is written only while it is the version the change knows
+ * (seen).  That version moves on only by the change's own writing: by what a
+ * close of the handle that was written tells, or by a look at the name that
+ * agrees with it.  A handle is kept from one round to the next only after a
+ * flush that was followed by such a look, and the name is looked at again
+ * before the handle is used; a round that stops for any reason closes it.  A
+ * size or a version that cannot be the change's own blocks the change, and so
+ * does a handle lost before it told what it held.
+ *
  * One lock, changes->lock, guards the list of the changes and their flags; it
  * is the last lock taken, and nothing of the disk, the backend or a callback
  * is called with it held (but fstat, which reads the inode in memory).  The
@@ -133,6 +142,10 @@ struct rf_change {
 	int64_t moved_ms;		/* when a call of the backend last went well */
 	struct rf_file *file;		/* open on the server for writing; NULL: none */
 	uint64_t generation;		/* of the connection file is open on */
+	int written;			/* file was written or cut since seen was taken from the server */
+	int known;			/* the hashes hold although sending is set: the handle was closed and told its version */
+	int timed;			/* a time was asked for and not yet seen to be taken */
+	struct timespec timed_at;	/* that time */
 	uint64_t server_size;		/* the size of the server's file; CHANGE_UNKNOWN */
 	struct change_unit *units;
 	uint64_t unit_count;
@@ -209,9 +222,14 @@ static int change_write(struct change_sender *sender, struct rf_change *change, 
 static int change_resize(struct rf_changes *changes, struct rf_change *change, uint64_t size);
 static int change_mark_sending(struct rf_changes *changes, struct rf_change *change);
 static int change_finish(struct rf_changes *changes, struct rf_change *change, uint64_t size, uint64_t epoch, struct rf_info *info, int *closed);
+static int change_look(struct rf_changes *changes, struct rf_change *change, struct rf_info *info);
+static int change_same(struct rf_changes *changes, const struct rf_change *change, const struct rf_version *now);
+static int change_checked(struct rf_changes *changes, const struct rf_change *change, const struct rf_info *info, uint64_t size);
+static void change_take_close(struct rf_changes *changes, struct rf_change *change, const struct rf_info *info);
+static int change_save(struct rf_changes *changes, struct rf_change *change);
 static int change_done(struct change_sender *sender, struct rf_change *change, uint64_t epoch, const struct rf_info *info, int closed);
 static int change_failed(struct change_sender *sender, struct rf_change *change, uint64_t epoch, int error);
-static void change_drop_file(struct rf_changes *changes, struct rf_change *change);
+static void change_drop_file(struct rf_changes *changes, struct rf_change *change, int keep);
 static int change_put_away(struct rf_changes *changes, struct rf_change *change, struct change_waiter **answers);
 static void *change_watch_main(void *argument);
 static void change_settle(struct rf_changes *changes, int put_away);
@@ -594,16 +612,14 @@ rf_changes_begin_empty(
 	made->users = 1U;
 	made->modifiers = 1U;
 
-	/* The new one holds the older one and takes over the server's file it had open. */
+	/* The new one holds the older one, and accepts the time the older one asked for. */
 	(void)pthread_mutex_lock(&changes->lock);
 
 	if (before != NULL) {
 		made->over = before;
 		before->held_by = made;
-		made->server_size = before->server_size;
-		made->file = before->file;
-		made->generation = before->generation;
-		before->file = NULL;
+		made->timed = before->timed;
+		made->timed_at = before->timed_at;
 		change_give_back(changes, before);
 	}
 	change_link(changes, made);
@@ -1291,16 +1307,10 @@ change_discard(
 	change->over = NULL;
 	change->held_by = NULL;
 
-	/* The older one goes on, with the server's file it had; its fsyncs stay. */
+	/* The older one goes on; its fsyncs stay. */
 	if (older != NULL) {
-		if (newer == NULL) {
+		if (newer == NULL)
 			older->due_ms = change->due_ms;
-			if (change->file != NULL && change->busy == 0 && older->ending == 0) {
-				older->file = change->file;
-				older->generation = change->generation;
-				change->file = NULL;
-			}
-		}
 		change_move_waiters(change, older);
 	} else {
 		change_answer_all(change, 0, answers);
@@ -1946,6 +1956,8 @@ change_enter(
 		return error;
 	if (change->file != NULL && turn->generation != change->generation) {
 		change->file = NULL;
+		change->written = 0;
+		change->known = 0;
 		rf_server_leave(changes->options.server, turn, ECANCELED);
 		return ENOTCONN;
 	}
@@ -1984,7 +1996,7 @@ change_leave_call(
 	rf_server_leave(changes->options.server, turn, error);
 }
 
-/* Opens the server's file for writing, when it is not, and compares its version. */
+/* Opens the server's file for writing, or looks at the one kept open, and compares its version. */
 static int
 change_open(
 	struct rf_changes *changes,
@@ -1998,36 +2010,49 @@ change_open(
 	int same;
 	int error;
 
-	if (change->file != NULL)
-		return 0;
-
 	backend = rf_server_backend(changes->options.server);
 	memset(&info, 0, sizeof(info));
-	error = change_enter(changes, change, &turn, 0);
-	if (error != 0)
-		return error;
-	file = NULL;
-	error = backend->open_file(turn.object, &turn.call, change->edit->path, RF_OPEN_WRITE, 0, &info, &file);
-	change_leave_call(changes, change, &turn, error);
-	if (error != 0)
-		return error;
-	change->file = file;
-	change->generation = turn.generation;
+	if (change->file == NULL) {
+		error = change_enter(changes, change, &turn, 0);
+		if (error != 0)
+			return error;
+		file = NULL;
+		error = backend->open_file(turn.object, &turn.call, change->edit->path, RF_OPEN_WRITE, 0, &info, &file);
+		change_leave_call(changes, change, &turn, error);
+		if (error != 0)
+			return error;
+		change->file = file;
+		change->generation = turn.generation;
+		change->written = 0;
 
-	/* What was sent on an earlier handle may or may not be there: send it all. */
-	if (change->edit->sending != 0)
-		change_forget(change);
-	change->server_size = info.size;
-
-	/* The server's file must be the one the change was made from. */
-	rf_version_of(&info, &version);
-	same = rf_version_same(&version, &change->edit->seen);
-	if (info.kind != RF_KIND_FILE || same == 0) {
-		change_drop_file(changes, change);
-		return ESTALE;
+		/* What an earlier handle sent without telling may or may not be there: send it all. */
+		if (change->edit->sending != 0 && change->known == 0)
+			change_forget(change);
+		change->known = 0;
+		change->server_size = info.size;
+	} else {
+		/* Another may have written since the handle was kept, or put another file at the name. */
+		error = change_look(changes, change, &info);
+		if (error != 0)
+			return error;
 	}
 
-	/* Succeeded: the file is open, in the version the change began from. */
+	/* The server's file must be the one the change knows; nothing was written, so nothing is taken from it. */
+	rf_version_of(&info, &version);
+	same = change_same(changes, change, &version);
+	if (info.kind != RF_KIND_FILE || same == 0)
+		return ESTALE;
+
+	/* A time asked for earlier was taken after all. */
+	if (change->timed != 0) {
+		change->edit->seen = version;
+		change->timed = 0;
+		error = change_save(changes, change);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the file is open, in a version the change knows. */
 	return 0;
 }
 
@@ -2143,6 +2168,7 @@ change_write(
 	error = change_enter(changes, change, &turn, 1);
 	if (error != 0)
 		return error;
+	change->written = 1;
 	error = backend->write(turn.object, &turn.call, change->file, offset, sender->buffer, (size_t)length);
 	change_leave_call(changes, change, &turn, error);
 	if (error != 0) {
@@ -2186,6 +2212,7 @@ change_resize(
 	error = change_enter(changes, change, &turn, 0);
 	if (error != 0)
 		return error;
+	change->written = 1;
 	error = backend->resize(turn.object, &turn.call, change->file, size);
 	change_leave_call(changes, change, &turn, error);
 	if (error != 0) {
@@ -2212,10 +2239,10 @@ change_mark_sending(
 	if (change->edit->sending != 0)
 		return 0;
 	change->edit->sending = 1;
-	error = rf_edits_save(changes->options.edits, change->edit);
+	error = change_save(changes, change);
 	if (error != 0) {
 		change->edit->sending = 0;
-		return change_modify_error(error);
+		return error;
 	}
 
 	/* Succeeded: the record says so. */
@@ -2224,9 +2251,9 @@ change_mark_sending(
 
 /*
  * Ends a round: a flush while programs may still write and the server flushes
- * to its disk, else a close, the time, and a look at the file by its name.
- * *closed says that info is the server's file now.  Any failure leaves it
- * unknown what the server has.
+ * to its disk, else a close; then a look at the file by its name, which must
+ * agree with what was written before the version is taken or the time set.
+ * *closed says that the server's file is closed and info is what it is now.
  */
 static int
 change_finish(
@@ -2241,9 +2268,12 @@ change_finish(
 	struct rf_turn turn;
 	struct rf_info timed;
 	struct rf_info last;
+	struct rf_version version;
 	struct timespec modified;
 	unsigned can;
 	int modifying;
+	int other;
+	int same;
 	int final;
 	int error;
 
@@ -2265,13 +2295,36 @@ change_finish(
 	if (error != 0) {
 		change_forget(change);
 		change->server_size = CHANGE_UNKNOWN;
-		change_drop_file(changes, change);
 		return error;
 	}
 
-	/* A file still being written stays open. */
-	if (modifying != 0 && (can & RF_CAN_FLUSH) != 0)
-		return 0;
+	/* A file still being written stays open, with the version the name shows now. */
+	if (modifying != 0 && (can & RF_CAN_FLUSH) != 0) {
+		error = change_look(changes, change, info);
+		if (error != 0)
+			return error;
+		if (info->kind != RF_KIND_FILE || info->size != size) {
+			change->written = 0;
+			return EIO;
+		}
+
+		/* A name that leads to another file is another's, and so is any difference when nothing was written. */
+		rf_version_of(info, &version);
+		other = (version.known & change->edit->seen.known & RF_INFO_ID) != 0 && version.id != change->edit->seen.id;
+		same = change_same(changes, change, &version);
+		if (other != 0 || (change->written == 0 && same == 0)) {
+			change->written = 0;
+			return ESTALE;
+		}
+
+		change->edit->seen = version;
+		change->edit->sending = 0;
+		change->written = 0;
+		change->timed = 0;
+		change->server_size = size;
+		error = change_save(changes, change);
+		return error;
+	}
 
 	/* The close reports what the server could not keep; it lets go of the file whatever it says. */
 	error = change_enter(changes, change, &turn, 0);
@@ -2281,6 +2334,37 @@ change_finish(
 	error = backend->close_file(turn.object, &turn.call, change->file, &last);
 	change->file = NULL;
 	change_leave_call(changes, change, &turn, error);
+	if (error != 0) {
+		/* A close that failed may still tell what the handle held. */
+		change_take_close(changes, change, &last);
+		change_forget(change);
+		change->server_size = CHANGE_UNKNOWN;
+		return error;
+	}
+	if (last.kind != RF_KIND_FILE || last.size != size) {
+		change_forget(change);
+		change->server_size = CHANGE_UNKNOWN;
+		return EIO;
+	}
+	rf_version_of(&last, &version);
+	same = change_same(changes, change, &version);
+	if (change->written == 0 && same == 0)
+		return ESTALE;
+
+	/* What the closed handle held is the change's own: kept before anything else can fail. */
+	change->edit->seen = version;
+	change->edit->sending = 0;
+	change->written = 0;
+	change->timed = 0;
+	change->server_size = size;
+	error = change_save(changes, change);
+	if (error != 0)
+		return error;
+
+	/* The file by its name must be the one closed, before anything is done to it. */
+	error = change_look(changes, change, info);
+	if (error == 0)
+		error = change_checked(changes, change, info, size);
 	if (error != 0) {
 		change_forget(change);
 		return error;
@@ -2299,36 +2383,162 @@ change_finish(
 		timed.known = RF_INFO_MODIFIED;
 		timed.modified = modified;
 		error = change_enter(changes, change, &turn, 0);
-		if (error == 0) {
-			error = backend->set(turn.object, &turn.call, change->edit->path, RF_SET_MODIFIED, &timed);
-			change_leave_call(changes, change, &turn, error);
-		}
-	}
+		if (error != 0)
+			return error;
 
-	/* The file by its name must be the one written. */
-	error = change_enter(changes, change, &turn, 0);
-	if (error == 0) {
-		error = backend->look(turn.object, &turn.call, change->edit->path, 1, info);
+		/* Whether it was taken is told by the look, this one or a later one. */
+		change->timed = 1;
+		change->timed_at = modified;
+		error = backend->set(turn.object, &turn.call, change->edit->path, RF_SET_MODIFIED, &timed);
 		change_leave_call(changes, change, &turn, error);
-	}
-	if (error != 0) {
-		change_forget(change);
-		change->server_size = CHANGE_UNKNOWN;
-		return error;
-	}
-	if (info->kind != RF_KIND_FILE || info->size != size) {
-		change_forget(change);
-		change->server_size = CHANGE_UNKNOWN;
-		return EIO;
+
+		error = change_look(changes, change, info);
+		if (error == 0)
+			error = change_checked(changes, change, info, size);
+		if (error != 0) {
+			change_forget(change);
+			return error;
+		}
 	}
 
 	/* The server's file is whole, and this is its version. */
 	rf_version_of(info, &change->edit->seen);
-	change->edit->sending = 0;
-	change->server_size = info->size;
+	change->timed = 0;
 	*closed = 1;
+	error = change_save(changes, change);
 
-	/* Succeeded: the round reached the end. */
+	/* Succeeded when the record took it: the round reached the end. */
+	return error;
+}
+
+/* Looks at the server's file of a change by its name. */
+static int
+change_look(
+	struct rf_changes *changes,
+	struct rf_change *change,
+	struct rf_info *info)
+{
+	const struct rf_backend *backend;
+	struct rf_turn turn;
+	int error;
+
+	backend = rf_server_backend(changes->options.server);
+	memset(info, 0, sizeof(*info));
+	error = change_enter(changes, change, &turn, 0);
+	if (error != 0)
+		return error;
+	error = backend->look(turn.object, &turn.call, change->edit->path, 1, info);
+	change_leave_call(changes, change, &turn, error);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: info is what the name shows. */
+	return 0;
+}
+
+/*
+ * Tells whether a version of the server's file is the one the change knows:
+ * seen, or, after a time was asked for, seen with that time.  Setting a time
+ * changes the file's own change time, which is then not compared.
+ */
+static int
+change_same(
+	struct rf_changes *changes,
+	const struct rf_change *change,
+	const struct rf_version *now)
+{
+	struct rf_abilities abilities;
+	struct rf_version expected;
+	int64_t apart_ns;
+	int64_t grain_ns;
+	int64_t apart_s;
+	int same;
+	int error;
+
+	same = rf_version_same(now, &change->edit->seen);
+	if (same != 0)
+		return 1;
+	if (change->timed == 0 || (now->known & change->edit->seen.known & RF_INFO_MODIFIED) == 0)
+		return 0;
+
+	/* The server keeps the time asked for only as finely as it keeps any. */
+	grain_ns = 1;
+	error = rf_server_abilities(changes->options.server, &abilities);
+	if (error == 0 && abilities.time_grain_ns > 1)
+		grain_ns = (int64_t)abilities.time_grain_ns;
+	apart_s = (int64_t)now->modified.tv_sec - (int64_t)change->timed_at.tv_sec;
+	if (apart_s > 10 || apart_s < -10)
+		return 0;
+	apart_ns = apart_s * 1000000000 + (now->modified.tv_nsec - change->timed_at.tv_nsec);
+	if (apart_ns >= grain_ns || apart_ns <= -grain_ns)
+		return 0;
+
+	/* Everything else must still be as it was. */
+	expected = change->edit->seen;
+	expected.known &= ~(unsigned)RF_INFO_CHANGED;
+	expected.modified = now->modified;
+	same = rf_version_same(now, &expected);
+	return same;
+}
+
+/* What a look after a close must show: a file of the size written, in the version the change knows. */
+static int
+change_checked(
+	struct rf_changes *changes,
+	const struct rf_change *change,
+	const struct rf_info *info,
+	uint64_t size)
+{
+	struct rf_version version;
+	int same;
+
+	if (info->kind != RF_KIND_FILE || info->size != size)
+		return EIO;
+	rf_version_of(info, &version);
+	same = change_same(changes, change, &version);
+	if (same == 0)
+		return ESTALE;
+
+	/* Succeeded: the name leads to what was written. */
+	return 0;
+}
+
+/*
+ * Takes the version a close told as the one the change knows, when something
+ * was written through that handle: what it holds is then the change's own,
+ * though maybe not all of it.  With nothing written a difference is somebody
+ * else's and nothing is taken.
+ */
+static void
+change_take_close(
+	struct rf_changes *changes,
+	struct rf_change *change,
+	const struct rf_info *info)
+{
+	if (change->written == 0 || info->kind != RF_KIND_FILE)
+		return;
+	rf_version_of(info, &change->edit->seen);
+	change->edit->sending = 1;
+	change->written = 0;
+	change->timed = 0;
+
+	/* A record left with the older version only makes a later run careful. */
+	(void)change_save(changes, change);
+}
+
+/* Saves the record of a change the caller has. */
+static int
+change_save(
+	struct rf_changes *changes,
+	struct rf_change *change)
+{
+	int error;
+
+	error = rf_edits_save(changes->options.edits, change->edit);
+	if (error != 0)
+		return change_modify_error(error);
+
+	/* Succeeded: the record says what the change does. */
 	return 0;
 }
 
@@ -2376,12 +2586,8 @@ change_done(
 
 	(void)pthread_mutex_unlock(&changes->lock);
 
-	if (final == 0) {
-		/* The record remembers the version the server has, while the programs still write. */
-		if (closed != 0)
-			(void)rf_edits_save(changes->options.edits, change->edit);
+	if (final == 0)
 		return 0;
-	}
 
 	changes->options.stored(changes->options.context, change->node, info, &modified, &changed);
 
@@ -2435,7 +2641,6 @@ change_failed(
 	int64_t most_ms;
 	int passing;
 	int told;
-	int blocked;
 
 	changes = sender->changes;
 	now_ms = change_now_ms();
@@ -2446,7 +2651,6 @@ change_failed(
 	if (error > 0 && error != ESTALE && error != ENETUNREACH && error != ENOTCONN && error != ETIMEDOUT)
 		error = rf_error_shown(error);
 
-	blocked = 0;
 	(void)pthread_mutex_lock(&changes->lock);
 
 	if (error == CHANGE_YIELD) {
@@ -2479,7 +2683,6 @@ change_failed(
 				change->due_ms = now_ms;
 			} else {
 				change->blocked = error;
-				blocked = 1;
 			}
 			if (told == ESTALE)
 				told = EIO;
@@ -2502,36 +2705,63 @@ change_failed(
 
 	(void)pthread_mutex_unlock(&changes->lock);
 
-	/* A blocked change holds nothing open on the server: it is compared again if it is tried. */
-	if (blocked != 0)
-		change_drop_file(changes, change);
+	/*
+	 * A round that stopped holds nothing open: the next one opens the file and
+	 * compares it again.  After a mere stop the hashes are still good.
+	 */
+	change_drop_file(changes, change, error == CHANGE_YIELD || error == CHANGE_LATER);
 
 	return 0;
 }
 
-/* Lets go of the server's file of a change, closing it when its connection still stands. */
+/*
+ * Lets go of the server's file of a change, closing it when its connection
+ * still stands and taking the version the close tells.  keep: nothing went
+ * wrong with what was sent, and the hashes stay good when the close does.
+ */
 static void
 change_drop_file(
 	struct rf_changes *changes,
-	struct rf_change *change)
+	struct rf_change *change,
+	int keep)
 {
 	const struct rf_backend *backend;
 	struct rf_turn turn;
 	struct rf_info info;
+	int64_t until_ms;
 	int error;
 
 	if (change->file == NULL)
 		return;
 	backend = rf_server_backend(changes->options.server);
-	error = change_enter(changes, change, &turn, 0);
+
+	/* A connection that is only being checked is waited for, so that the handle is not lost on it. */
+	until_ms = change_now_ms() + CHANGE_TAKE_MS;
+	for (;;) {
+		error = change_enter(changes, change, &turn, 0);
+		if (error != CHANGE_LATER || change_now_ms() >= until_ms ||
+		    rf_server_phase(changes->options.server) != RF_PHASE_CONNECTED)
+			break;
+		(void)pthread_mutex_lock(&changes->lock);
+
+		change_wait(changes, change_now_ms() + CHANGE_STANDING_MS);
+
+		(void)pthread_mutex_unlock(&changes->lock);
+	}
 	if (error == 0) {
 		memset(&info, 0, sizeof(info));
 		error = backend->close_file(turn.object, &turn.call, change->file, &info);
 		change_leave_call(changes, change, &turn, error);
+		change_take_close(changes, change, &info);
 	}
 
 	/* A file that could not be closed goes with its connection. */
 	change->file = NULL;
+	change->written = 0;
+	if (error == 0 && keep != 0)
+		change->known = 1;
+	else
+		change_forget(change);
 }
 
 /*
@@ -2550,7 +2780,7 @@ change_put_away(
 	uint64_t node;
 	int error;
 
-	change_drop_file(changes, change);
+	change_drop_file(changes, change, 0);
 
 	/* The bytes of a change the server has become a copy of the cache. */
 	kept = NULL;
