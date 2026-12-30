@@ -20,7 +20,8 @@ MAILSYNC_REMOTE_SOURCES := \
 	userland/desktop/mailsync/graph-read.c \
 	userland/desktop/mailsync/graph-fetch.c \
 	userland/desktop/mailsync/graph-write.c \
-	userland/desktop/mailsync/graph-send.c
+	userland/desktop/mailsync/graph-send.c \
+	userland/desktop/mailsync/graph-attach.c
 
 # Sending and the other changes, which only mailsync makes; the draft of a
 # message to send goes in base64, which Mail's message parts write.  Those
@@ -30,4 +31,5 @@ MAILSYNC_SEND_SOURCES := \
 	userland/desktop/mailsync/change.c \
 	userland/desktop/mailer/mime.c \
 	userland/desktop/mailer/code.c \
-	userland/desktop/mailer/jis.c
+	userland/desktop/mailer/jis.c \
+	userland/desktop/mailer/parts.c
