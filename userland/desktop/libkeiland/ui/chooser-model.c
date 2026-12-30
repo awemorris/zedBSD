@@ -1038,8 +1038,10 @@ static void
 model_places(
 	struct keiui_chooser *chooser)
 {
-	static const char *const names[] = { "Desktop", "Documents", "Downloads" };
-	static const enum kl_icon icons[] = { KL_ICON_DESKTOP, KL_ICON_DOCUMENTS, KL_ICON_DOWNLOADS };
+	static const char *const names[] = { "Desktop", "Documents", "Downloads", "Pictures", "Music", "Movies" };
+	static const enum kl_icon icons[] = {
+		KL_ICON_DESKTOP, KL_ICON_DOCUMENTS, KL_ICON_DOWNLOADS, KL_ICON_PICTURES, KL_ICON_MUSIC, KL_ICON_MOVIES
+	};
 	char path[KEIUI_CHOOSER_PATH_MAX];
 	const char *home;
 	size_t index;

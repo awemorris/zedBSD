@@ -201,6 +201,7 @@ static void test_photos_overlays_and_dnd(struct kl_text *text);
 static void test_photos_shrink_restore(struct kl_text *text);
 static void test_photos_guide_mode(struct kl_text *text);
 static void test_photos_keyboard_and_keep(struct kl_text *text);
+static void test_photos_empty(struct kl_text *text);
 #elif defined(MEDIA_TEST_PHONE)
 static void mock_phone_init(void);
 static size_t test_phone_first_visible(const struct ph_view *view, size_t item_count);
@@ -837,6 +838,7 @@ main(
 	test_photos_shrink_restore(&text);
 	test_photos_guide_mode(&text);
 	test_photos_keyboard_and_keep(&text);
+	test_photos_empty(&text);
 	test_expect("photos: decode/turn never called", mock_turn_calls == 0U);
 #elif defined(MEDIA_TEST_PHONE)
 	label = "phone";
@@ -1762,6 +1764,34 @@ mock_time_make(
 
 	/* Reports seconds since the epoch. */
 	return days * 86400 + (int64_t)hour * 3600;
+}
+
+/* Checks that an empty library's button asks for the Pictures folder, and that a library with photos has no such button. */
+static void
+test_photos_empty(
+	struct kl_text *text)
+{
+	struct test_driver drv;
+	size_t count;
+
+	/* The empty library, and a press on the button under the hint. */
+	count = mock_photo_count;
+	mock_photo_count = 0U;
+	test_driver_init(&drv, text, 1040, 700, 1);
+	test_driver_draw_frame(&drv);
+	test_driver_click(&drv, 340.0, 157.0);
+	test_driver_draw_frame(&drv);
+	test_expect("photos empty: the button asks for the Pictures folder", drv.view.import == PH_ACTION_IMPORT_PICTURES);
+	test_driver_release(&drv);
+
+	/* The photos back: the same place asks for nothing. */
+	mock_photo_count = count;
+	test_driver_init(&drv, text, 1040, 700, 1);
+	test_driver_draw_frame(&drv);
+	test_driver_click(&drv, 340.0, 157.0);
+	test_driver_draw_frame(&drv);
+	test_expect("photos empty: no button over photos", drv.view.import == 0U);
+	test_driver_release(&drv);
 }
 
 /* Populates 500 deterministic mock photos across 12 months and 4 mock albums. */

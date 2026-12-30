@@ -1212,7 +1212,7 @@ fm_ui_open(
 	}
 
 	/* A file opens with its default way. */
-	fm_open_entry(app, index, 0);
+	fm_open_entry(app, index, -1);
 }
 
 /* Places the sidebar, the content and the preview for the window's size. */

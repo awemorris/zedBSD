@@ -32,7 +32,7 @@
 #define KEIUI_CHOOSER_EXTENSIONS_MAX	256
 
 /* The most places in the sidebar, and the most recent files shown. */
-#define KEIUI_CHOOSER_PLACES_MAX	8
+#define KEIUI_CHOOSER_PLACES_MAX	10
 #define KEIUI_CHOOSER_RECENT_MAX	64
 
 /* The longest message shown, with its NUL. */

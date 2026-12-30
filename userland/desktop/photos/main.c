@@ -147,6 +147,7 @@ static int ph_parse(int argc, char **argv, unsigned *width, unsigned *height, un
 static void ph_library_start(struct ph_window *photos);
 static void ph_media_results(struct ph_window *photos);
 static void ph_import_path(struct ph_window *photos, const char *source, int notice);
+static void ph_import_pictures(struct ph_window *photos);
 static void ph_delete_dialog(struct ph_window *photos, uint64_t now_us);
 static void ph_refresh(struct ph_window *photos);
 static void ph_choose(struct ph_window *photos, unsigned purpose);
@@ -459,6 +460,27 @@ ph_import_path(
 
 	/* A notice is drawn without waiting for the compositor's helper. */
 	photos->dirty = 1;
+}
+
+/* Imports the home's Pictures folder, which needs no chooser. */
+static void
+ph_import_pictures(
+	struct ph_window *photos)
+{
+	char folder[PH_PATH_MAX];
+	const char *home;
+	int written;
+
+	/* The folder; without a home there is none. */
+	home = getenv("HOME");
+	if (home == NULL)
+		return;
+	written = snprintf(folder, sizeof(folder), "%s/Pictures", home);
+	if (written < 0 || (size_t)written >= sizeof(folder))
+		return;
+
+	/* The same import as a folder chosen. */
+	ph_import_path(photos, folder, 1);
 }
 
 /* Requests a fresh snapshot after preserving local metadata changes. */
@@ -796,10 +818,11 @@ ph_loop(
 		if (moved)
 			photos->dirty = 1;
 		ph_marks(photos);
-		if (photos->view.import != 0U) {
+		if (photos->view.import == PH_ACTION_IMPORT_PICTURES)
+			ph_import_pictures(photos);
+		else if (photos->view.import != 0U)
 			ph_choose(photos, photos->view.import);
-			photos->view.import = 0;
-		}
+		photos->view.import = 0;
 
 		/* The import the chooser answered. */
 		ph_chosen(photos);
