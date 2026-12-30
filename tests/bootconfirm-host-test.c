@@ -8,8 +8,8 @@
 /*
  * Host test of userland/base/bootconfirm (confirm.c and login.c).
  *
- * A directory stands for the volume.  openat, write, fsync and unlinkat are
- * counted, so that a child process can stop just before the n-th of them
+ * A directory stands for the volume.  write, fsync, unlinkat and an openat
+ * for writing are counted, so that a child process can stop just before the n-th of them
  * (and, for a write, halfway through it), which is what a power cut leaves.
  * They can also be made to fail or to do nothing.  The mark of the graphical
  * login, the accounting records and init's answer are stood in for too.
@@ -177,9 +177,11 @@ test_openat(
 		va_end(arguments);
 	}
 
-	cut_here();
-	if ((flags & (O_WRONLY | O_RDWR | O_CREAT)) != 0)
+	/* Only an open that may change the volume is a place to cut: reading leaves it as it was. */
+	if ((flags & (O_WRONLY | O_RDWR | O_CREAT)) != 0) {
+		cut_here();
 		change_count++;
+	}
 	if (open_fail_name != NULL && strcasecmp(name, open_fail_name) == 0) {
 		errno = EIO;
 		return -1;
@@ -244,7 +246,8 @@ test_fsync(
 		return -1;
 	}
 
-	status = fsync(descriptor);
+	/* The test's files need not reach the disk, and waiting for them is slow. */
+	status = 0;
 	if (revert_on && fstat(descriptor, &information) == 0 && S_ISDIR(information.st_mode))
 		revert_file();
 
@@ -616,7 +619,7 @@ open_volume(
 }
 
 static int
-reached_now(
+answer_reached(
 	void *context)
 {
 	(void)context;
@@ -625,7 +628,7 @@ reached_now(
 }
 
 static int
-reached_never(
+answer_unknown(
 	void *context)
 {
 	(void)context;
@@ -677,7 +680,7 @@ run_cut(
 		cut_at = n;
 		cut_half = half;
 		open_volume(directory, &volume);
-		(void)confirm_run(&volume, booted, reached_now, NULL, &end);
+		(void)confirm_run(&volume, booted, answer_reached, NULL, &end);
 		_exit(0);
 	}
 	if (waitpid(child, &status, 0) != child) {
@@ -736,7 +739,7 @@ test_table(
 		reset_hooks();
 		make_volume(&entry->before, upper, directory, sizeof(directory));
 		snprintf(what, sizeof(what), "%s%s", entry->name, upper ? " (capitals)" : "");
-		error = run_on(directory, entry->booted, reached_now, &end);
+		error = run_on(directory, entry->booted, answer_reached, &end);
 		check(error == 0, "%s: error %d, log %s", what, error, log_text);
 		check(end == entry->end, "%s: ended %d, expected %d", what, (int)end, (int)entry->end);
 		check_volume(what, directory, &entry->after);
@@ -822,14 +825,14 @@ test_cuts(
 				make_volume(&start->before, upper, second, sizeof(second));
 				(void)run_cut(second, 1, n, half);
 				reset_hooks();
-				error = run_on(second, 1, reached_now, &end);
+				error = run_on(second, 1, answer_reached, &end);
 				check(error == 0, "%s: going on: error %d, %s", what, error, log_text);
 				check_volume(what, second, &after);
 
 				/* The next start after a power cut: the trial variable is gone. */
 				loader_choice(directory, chosen, sizeof(chosen));
 				reset_hooks();
-				error = run_on(directory, 0, reached_now, &end);
+				error = run_on(directory, 0, answer_reached, &end);
 				check(error == 0, "%s: next start: error %d, %s", what, error, log_text);
 				check_file(what, directory, "zedtry.cfg", NULL);
 				check_file(what, directory, "zedtry.ok", NULL);
@@ -849,7 +852,7 @@ test_cuts(
 					loader_choice(third, again, sizeof(again));
 					check(strcmp(again, chosen) == 0, "%s second cut %ld: what starts changed to \"%s\"", what, m, again);
 					reset_hooks();
-					error = run_on(third, 0, reached_now, &end);
+					error = run_on(third, 0, answer_reached, &end);
 					check(error == 0, "%s second cut %ld: error %d, %s", what, m, error, log_text);
 					check_file(what, third, "zedtry.cfg", NULL);
 					check_file(what, third, "zedtry.ok", NULL);
@@ -889,7 +892,7 @@ test_failures(
 	revert_on = 1;
 	snprintf(revert_path, sizeof(revert_path), "%s/zedbsd.bak", directory);
 	snprintf(revert_text, sizeof(revert_text), "%s", BEFORE_TEXT);
-	error = run_on(directory, 1, reached_now, &end);
+	error = run_on(directory, 1, answer_reached, &end);
 	check(error != 0, "a volume that does not keep the writes: ran to the end");
 	check(end != CONFIRM_KEPT, "a volume that does not keep the writes: says kept");
 	check(logged("copy-backup"), "the step is not named: %s", log_text);
@@ -901,7 +904,7 @@ test_failures(
 	reset_hooks();
 	make_volume(&trial, 0, directory, sizeof(directory));
 	corrupt_write = 1;
-	error = run_on(directory, 1, reached_now, &end);
+	error = run_on(directory, 1, answer_reached, &end);
 	check(error == EIO, "a corrupting write: error %d", error);
 	check(logged("copy-backup"), "the step is not named: %s", log_text);
 	check_choice("corrupting write", directory, T_OLD);
@@ -913,7 +916,7 @@ test_failures(
 	reset_hooks();
 	make_volume(&trial, 0, directory, sizeof(directory));
 	fsync_fail_at = 1;
-	error = run_on(directory, 1, reached_now, &end);
+	error = run_on(directory, 1, answer_reached, &end);
 	check(error == EIO, "a failing sync: error %d", error);
 	check_choice("failing sync", directory, T_OLD);
 	check_file("failing sync", directory, "zedtry.ok", NULL);
@@ -922,7 +925,7 @@ test_failures(
 	reset_hooks();
 	make_volume(&trial, 0, directory, sizeof(directory));
 	fsync_fail_at = 3;
-	error = run_on(directory, 1, reached_now, &end);
+	error = run_on(directory, 1, answer_reached, &end);
 	check(error == EIO, "a failing sync of the mark: error %d", error);
 	check_choice("failing sync of the mark", directory, T_OLD);
 
@@ -930,7 +933,7 @@ test_failures(
 	reset_hooks();
 	make_volume(&marked, 0, directory, sizeof(directory));
 	ignore_unlink = 1;
-	error = run_on(directory, 1, reached_now, &end);
+	error = run_on(directory, 1, answer_reached, &end);
 	check(error != 0, "a removal that does nothing: ran to the end");
 	check(logged("remove-mark"), "the step is not named: %s", log_text);
 
@@ -938,7 +941,7 @@ test_failures(
 	reset_hooks();
 	make_volume(&trial, 0, directory, sizeof(directory));
 	readdir_fail = 1;
-	error = run_on(directory, 1, reached_now, &end);
+	error = run_on(directory, 1, answer_reached, &end);
 	check(error == EIO, "an unreadable directory: error %d", error);
 	check(end == CONFIRM_STOPPED, "an unreadable directory: ended %d", (int)end);
 	check(change_count == 0, "an unreadable directory: %ld changes", change_count);
@@ -949,7 +952,7 @@ test_failures(
 	reset_hooks();
 	make_volume(&trial, 0, directory, sizeof(directory));
 	open_fail_name = "zedtry.cfg";
-	error = run_on(directory, 1, reached_now, &end);
+	error = run_on(directory, 1, answer_reached, &end);
 	check(error == 0 && end == CONFIRM_STOPPED, "an unreadable trial: error %d end %d", error, (int)end);
 	check(change_count == 0, "an unreadable trial: %ld changes", change_count);
 	check(logged("zedtry.cfg"), "the file is not named: %s", log_text);
@@ -960,7 +963,7 @@ test_failures(
 	reset_hooks();
 	make_volume(&marked, 0, directory, sizeof(directory));
 	open_fail_name = "zedtry.ok";
-	error = run_on(directory, 1, reached_now, &end);
+	error = run_on(directory, 1, answer_reached, &end);
 	check(error == 0 && end == CONFIRM_STOPPED, "an unreadable mark: error %d end %d", error, (int)end);
 	check(change_count == 0, "an unreadable mark: %ld changes", change_count);
 	open_fail_name = NULL;
@@ -970,7 +973,7 @@ test_failures(
 	reset_hooks();
 	make_volume(&trial, 0, directory, sizeof(directory));
 	open_fail_name = "zedbsd.bak";
-	error = run_on(directory, 1, reached_now, &end);
+	error = run_on(directory, 1, answer_reached, &end);
 	check(error == 0 && end == CONFIRM_STOPPED, "an unreadable backup: error %d end %d", error, (int)end);
 	check(change_count == 0, "an unreadable backup: %ld changes", change_count);
 	open_fail_name = NULL;
@@ -991,14 +994,14 @@ test_usual_start(
 	reset_hooks();
 	waits_counted = 0;
 	make_volume(&usual, 0, directory, sizeof(directory));
-	error = run_on(directory, 0, reached_now, &end);
+	error = run_on(directory, 0, answer_reached, &end);
 	check(error == 0 && end == CONFIRM_NOTHING, "a usual start: error %d end %d", error, (int)end);
 	check(change_count == 0, "a usual start changes the volume %ld times", change_count);
 	check(waits_counted == 0, "a usual start asks for the login");
 
 	reset_hooks();
 	make_volume(&alone, 1, directory, sizeof(directory));
-	error = run_on(directory, 0, reached_now, &end);
+	error = run_on(directory, 0, answer_reached, &end);
 	check(error == 0 && end == CONFIRM_NOTHING, "a broken usual file: error %d end %d", error, (int)end);
 	check(change_count == 0, "a broken usual file is changed");
 }
@@ -1018,20 +1021,20 @@ test_unknown(
 
 	reset_hooks();
 	make_volume(&fresh, 0, directory, sizeof(directory));
-	error = run_on(directory, 1, reached_never, &end);
+	error = run_on(directory, 1, answer_unknown, &end);
 	check(error == 0 && end == CONFIRM_WAITS, "unknown, new trial: error %d end %d", error, (int)end);
 	check(change_count == 0, "unknown, new trial: changed");
 	check_volume("unknown, new trial", directory, &fresh);
 
 	reset_hooks();
 	make_volume(&marked, 0, directory, sizeof(directory));
-	error = run_on(directory, 1, reached_never, &end);
+	error = run_on(directory, 1, answer_unknown, &end);
 	check(error == 0 && end == CONFIRM_KEPT, "unknown, committed: error %d end %d", error, (int)end);
 	check_volume("unknown, committed", directory, &finished);
 
 	reset_hooks();
 	make_volume(&done, 0, directory, sizeof(directory));
-	error = run_on(directory, 1, reached_never, &end);
+	error = run_on(directory, 1, answer_unknown, &end);
 	check(error == 0 && end == CONFIRM_KEPT, "unknown, copy done: error %d end %d", error, (int)end);
 	check_volume("unknown, copy done", directory, &finished);
 }
@@ -1284,7 +1287,7 @@ lock_is_free(
 }
 
 static int
-reached_looking_at_the_lock(
+answer_looking_at_the_lock(
 	void *context)
 {
 	(void)context;
@@ -1319,7 +1322,7 @@ test_lock(
 	lock_free_while_waiting = 0;
 	lock_held_while_stepping = 0;
 	unlink_hook = look_at_the_lock;
-	error = confirm_run(&volume, 1, reached_looking_at_the_lock, NULL, &end);
+	error = confirm_run(&volume, 1, answer_looking_at_the_lock, NULL, &end);
 	check(error == 0 && end == CONFIRM_KEPT, "with a lock: error %d end %d", error, (int)end);
 	check(lock_free_while_waiting, "the lock is held while waiting");
 	check(lock_held_while_stepping, "the lock is not held while stepping");
