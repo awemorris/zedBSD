@@ -49,6 +49,30 @@ msg	The connection was lost.	Se perdió la conexión.
 msg	The file could not be saved.	No se pudo guardar el archivo.
 # userland/desktop/locale/browser.keys:34
 msg	Show in Files	Mostrar en Archivos
+# userland/desktop/locale/browser.keys:36
+ctx	month	Jan	ene
+# userland/desktop/locale/browser.keys:37
+ctx	month	Feb	feb
+# userland/desktop/locale/browser.keys:38
+ctx	month	Mar	mar
+# userland/desktop/locale/browser.keys:39
+ctx	month	Apr	abr
+# userland/desktop/locale/browser.keys:40
+ctx	month	May	mayo
+# userland/desktop/locale/browser.keys:41
+ctx	month	Jun	jun
+# userland/desktop/locale/browser.keys:42
+ctx	month	Jul	jul
+# userland/desktop/locale/browser.keys:43
+ctx	month	Aug	ago
+# userland/desktop/locale/browser.keys:44
+ctx	month	Sep	sep
+# userland/desktop/locale/browser.keys:45
+ctx	month	Oct	oct
+# userland/desktop/locale/browser.keys:46
+ctx	month	Nov	nov
+# userland/desktop/locale/browser.keys:47
+ctx	month	Dec	dic
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	Elegir carpeta
 # userland/desktop/browser/shell/files.c:76
@@ -57,5 +81,23 @@ msg	Choose File	Elegir archivo
 msg	Files for this page	Archivos para esta página
 # userland/desktop/browser/shell/files.c:89
 msg	All files	Todos los archivos
+# userland/desktop/browser/shell/library-view.c:398
+msg	Search history	Buscar en el historial
+# userland/desktop/browser/shell/library-view.c:645
+msg	Loading...	Cargando...
+# userland/desktop/browser/shell/library-view.c:653
+msg	History cannot be read.	No se puede leer el historial.
+# userland/desktop/browser/shell/library-view.c:655
+msg	No pages yet	Aún no hay páginas
+# userland/desktop/browser/shell/library-view.c:656
+msg	Nothing found	No se encontró nada
+# userland/desktop/browser/shell/library-view.c:702
+msg	Today	Hoy
+# userland/desktop/browser/shell/library-view.c:707
+msg	Yesterday	Ayer
+# userland/desktop/browser/shell/library-view.c:729
+ctx	date	{1} {2}	{2} {1}
+# userland/desktop/browser/shell/library-view.c:734
+ctx	date	{1} {2}, {3}	{2} {1} {3}
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	Nueva pestaña

@@ -1,0 +1,672 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The window of the browser's history (library-view.c): draws it with
+ * libkeiland's widgets and text, works it with keys, the pointer and a
+ * finger, and writes pictures in the light and the dark appearance at three
+ * scales.  The words and places of each frame are read through
+ * kl_text_draw_fit, and the rows drawn counted through kl_list_row.
+ *
+ *   browser-library-view-host-test OUTDIR FONT FALLBACK [speed]
+ *
+ * Runs in the zone of Tokyo, from the top of the tree (for the Japanese).
+ */
+
+#include "shell/library-view.h"
+
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define KEY_ESC_CODE	1U
+#define KEY_ENTER_CODE	28U
+#define KEY_T		20U
+#define KEY_C		46U
+#define KEY_A		30U
+#define KEY_Q		16U
+#define KEY_DOWN_CODE	108U
+
+/* The moment of the sample, 2026-12-30 15:00 in Tokyo, and its visits. */
+#define NOW_MS		1798610400000LL
+#define AT_1402		1798606920000LL
+#define AT_1430		1798608600000LL
+#define AT_1300		1798603200000LL
+#define AT_YESTERDAY	1798502400000LL
+#define AT_DECEMBER	1796086800000LL
+#define AT_LAST_YEAR	1762299000000LL
+
+/* A text a frame drew. */
+struct drawn {
+	char text[256];
+	int x;
+	int width;
+	int baseline;
+};
+
+unsigned kl_appearance_get(const struct kl_appearance *appearance);
+void keiui_theme_set(unsigned appearance, unsigned accent);
+int __real_kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
+int __wrap_kl_text_draw_fit(struct kl_text *text, struct kl_canvas *canvas, int x, int baseline, const char *string, unsigned pixels, int bold, int width, kl_color color);
+unsigned __real_kl_list_row(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_list *list, size_t index, struct kl_rect *row, kl_color *ink);
+unsigned __wrap_kl_list_row(struct kl_ui *ui, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_list *list, size_t index, struct kl_rect *row, kl_color *ink);
+
+static struct kl_text text;
+static struct kl_ui *ui;
+static struct kl_canvas canvas;
+static struct kl_style style;
+static struct library_view view;
+static uint32_t pixels[1440 * 960];
+static struct drawn drawn[512];
+static unsigned drawn_count;
+static unsigned rows_drawn;
+static unsigned appearance_now = KL_APPEARANCE_LIGHT;
+static unsigned scale_now = 96U;
+static const char *out_dir;
+static int failures;
+static int width = 900;
+static int height = 620;
+static uint64_t now_us = 1000000U;
+static struct library_act chosen;
+static char chosen_url[256];
+
+static void check(int ok, const char *what);
+static void draw(void);
+static void frames(void);
+static void press(uint32_t key, unsigned modifiers);
+static void click(int x, int y);
+static void click_again(int x, int y);
+static void tap(int x, int y);
+static int row_y(int row);
+static const struct drawn *find(const char *words);
+static void add(struct history_list *list, int64_t when_ms, const char *url, const char *title);
+static void take_sample(void);
+static void view_start(void);
+static void test_rows(void);
+static void test_widths(void);
+static void test_words(void);
+static void test_search(void);
+static void test_open(void);
+static void test_japanese(void);
+static void test_pictures(void);
+static void test_speed(void);
+static void write_picture(const char *name, int pixel_width, int pixel_height);
+
+/* The appearance the test says the desktop has. */
+unsigned
+kl_appearance_get(
+	const struct kl_appearance *appearance)
+{
+	(void)appearance;
+	return appearance_now;
+}
+
+/* Keeps each text the view draws. */
+int
+__wrap_kl_text_draw_fit(
+	struct kl_text *font,
+	struct kl_canvas *target,
+	int x,
+	int baseline,
+	const char *string,
+	unsigned size,
+	int bold,
+	int room,
+	kl_color color)
+{
+	int result;
+
+	if (drawn_count < 512U) {
+		(void)snprintf(drawn[drawn_count].text, sizeof(drawn[0].text), "%s", string);
+		drawn[drawn_count].x = x;
+		drawn[drawn_count].width = room;
+		drawn[drawn_count].baseline = baseline;
+		drawn_count++;
+	}
+	result = __real_kl_text_draw_fit(font, target, x, baseline, string, size, bold, room, color);
+	return result;
+}
+
+/* Counts the rows drawn. */
+unsigned
+__wrap_kl_list_row(
+	struct kl_ui *input,
+	const struct kl_style *look,
+	uint32_t id,
+	const struct kl_rect *rect,
+	struct kl_list *list,
+	size_t index,
+	struct kl_rect *row,
+	kl_color *ink)
+{
+	unsigned result;
+
+	rows_drawn++;
+	result = __real_kl_list_row(input, look, id, rect, list, index, row, ink);
+	return result;
+}
+
+/* Records a check's outcome and says it. */
+static void
+check(
+	int ok,
+	const char *what)
+{
+	if (ok) {
+		printf("ok   %s\n", what);
+		return;
+	}
+	printf("FAIL %s\n", what);
+	failures++;
+}
+
+/* Draws one frame. */
+static void
+draw(void)
+{
+	struct library_act act;
+	int pixel_width;
+	int pixel_height;
+
+	pixel_width = width * (int)scale_now / 96;
+	pixel_height = height * (int)scale_now / 96;
+	kl_canvas_release(&canvas);
+	assert(kl_canvas_init(&canvas, pixels, (size_t)pixel_width, pixel_width, pixel_height) == 0);
+	kl_canvas_set_scale(&canvas, scale_now);
+	style.canvas = &canvas;
+	drawn_count = 0U;
+	rows_drawn = 0U;
+	now_us += 20000U;
+	library_view_draw(&view, ui, &style, width, height, now_us, &act);
+	if (act.kind != LIBRARY_ACT_NONE) {
+		chosen = act;
+		(void)snprintf(chosen_url, sizeof(chosen_url), "%s", act.url);
+	}
+}
+
+/* Draws as the window would: the keys nothing took go to the view, until nothing is left to show. */
+static void
+frames(void)
+{
+	struct kl_event event;
+	int turn;
+
+	for (turn = 0; turn < 6; turn++) {
+		draw();
+		while (kl_ui_take(ui, &event) != 0)
+			(void)library_view_key(&view, &event);
+		if (!view.redraw && !view.moving)
+			break;
+	}
+}
+
+/* Presses a key and draws the frames that answer it; the choice is left in chosen. */
+static void
+press(
+	uint32_t key,
+	unsigned modifiers)
+{
+	memset(&chosen, 0, sizeof(chosen));
+	(void)kl_ui_key(ui, key, 1, modifiers);
+	(void)kl_ui_key(ui, key, 0, modifiers);
+	frames();
+}
+
+/* Clicks a point. */
+static void
+click(
+	int x,
+	int y)
+{
+	memset(&chosen, 0, sizeof(chosen));
+	now_us += 1000000U;
+	(void)kl_ui_pointer_motion(ui, x, y);
+	(void)kl_ui_pointer_button(ui, 1, now_us);
+	(void)kl_ui_pointer_button(ui, 0, now_us);
+	frames();
+}
+
+/* Clicks the same point again soon enough to make a double click. */
+static void
+click_again(
+	int x,
+	int y)
+{
+	memset(&chosen, 0, sizeof(chosen));
+	now_us += 50000U;
+	(void)kl_ui_pointer_motion(ui, x, y);
+	(void)kl_ui_pointer_button(ui, 1, now_us);
+	(void)kl_ui_pointer_button(ui, 0, now_us);
+	frames();
+}
+
+/* Taps a point with a finger. */
+static void
+tap(
+	int x,
+	int y)
+{
+	memset(&chosen, 0, sizeof(chosen));
+	now_us += 1000000U;
+	(void)kl_ui_touch_down(ui, 1, now_us, now_us, x, y);
+	(void)kl_ui_touch_up(ui, 1, now_us + 50000U, now_us + 50000U);
+	now_us += 50000U;
+	frames();
+}
+
+/* The middle of a row, with the list at its top. */
+static int
+row_y(
+	int row)
+{
+	return 8 + 12 + style.theme->control_height + 8 + style.theme->row_height * row + style.theme->row_height / 2;
+}
+
+/* The text drawn with these words in the last frame, or NULL. */
+static const struct drawn *
+find(
+	const char *words)
+{
+	unsigned index;
+
+	for (index = 0U; index < drawn_count; index++) {
+		if (strcmp(drawn[index].text, words) == 0)
+			return &drawn[index];
+	}
+	return NULL;
+}
+
+/* Puts one visit at the end of a list built by the test. */
+static void
+add(
+	struct history_list *list,
+	int64_t when_ms,
+	const char *url,
+	const char *title)
+{
+	if (list->count == list->room) {
+		list->room = list->room * 2U + 16U;
+		list->visits = realloc(list->visits, list->room * sizeof(*list->visits));
+		assert(list->visits != NULL);
+	}
+	list->visits[list->count].when_ms = when_ms;
+	list->visits[list->count].url = strdup(url);
+	list->visits[list->count].title = strdup(title);
+	list->count++;
+}
+
+/* The sample: two pages today, one yesterday, one this December, one last year. */
+static void
+take_sample(void)
+{
+	struct history_list list;
+
+	memset(&list, 0, sizeof(list));
+	add(&list, AT_LAST_YEAR, "https://old.example/", "Old");
+	add(&list, AT_DECEMBER, "https://dec.example/", "December");
+	add(&list, AT_YESTERDAY, "https://y.example/", "Yesterday's page");
+	add(&list, AT_1300, "https://site.test/notes", "");
+	add(&list, AT_1402, "https://example.org/cats", "Cats");
+	library_view_take(&view, &list, 0, NOW_MS);
+	check(list.visits == NULL && list.count == 0U, "the view keeps the visits given");
+}
+
+/* Starts a view with a fresh input. */
+static void
+view_start(void)
+{
+	if (ui != NULL) {
+		kl_ui_destroy(ui);
+		library_view_release(&view);
+	}
+	ui = kl_ui_create();
+	assert(ui != NULL);
+	assert(library_view_init(&view) == 0);
+	frames();
+}
+
+/* Cases 1, 2 and 9's beginning: the headings, the rows and their parts. */
+static void
+test_rows(void)
+{
+	const struct drawn *today;
+	const struct drawn *host;
+	const struct drawn *title;
+
+	view_start();
+	take_sample();
+	frames();
+	today = find("Today");
+	check(today != NULL && find("Yesterday") != NULL, "1 today and yesterday");
+	check(find("Dec 1") != NULL, "1 a day of this year by month and day");
+	check(find("Nov 5, 2025") != NULL, "1 a day of another year with the year");
+	check(find("2") != NULL, "1 the number of pages at the heading's right");
+	check(find("14:02") != NULL && find("13:00") != NULL, "the times");
+	check(find("Cats") != NULL, "the titles");
+	check(find("https://site.test/notes") != NULL, "2 a page without a title shows its URL");
+	host = find("example.org");
+	title = find("Cats");
+	check(host != NULL && title != NULL && title->x + title->width <= host->x, "the title stops before the host");
+}
+
+/* Cases 3 and 4: a narrow window has no host, and long words are cut. */
+static void
+test_widths(void)
+{
+	struct history_list list;
+	const struct drawn *host;
+	const struct drawn *title;
+	int inner;
+
+	view_start();
+	take_sample();
+	width = 400;
+	frames();
+	check(find("Cats") != NULL && find("example.org") == NULL, "3 no host in a panel narrower than 420");
+	width = 900;
+	frames();
+
+	view_start();
+	memset(&list, 0, sizeof(list));
+	add(&list, AT_1402, "https://a-very-long-host-name-that-goes-on-and-on-without-end-and-then-some-more-of-it.example.org/",
+	    "A title that is so long that it cannot ever fit inside of the row it is drawn in, not even by half, and it goes on");
+	library_view_take(&view, &list, 0, NOW_MS);
+	frames();
+	inner = width - 16 - 24;
+	host = find("a-very-long-host-name-that-goes-on-and-on-without-end-and-then-some-more-of-it.example.org");
+	title = find("A title that is so long that it cannot ever fit inside of the row it is drawn in, not even by half, and it goes on");
+	check(host != NULL && host->width <= inner * 30 / 100, "4 a long host takes at most 30 %");
+	check(title != NULL && host != NULL && title->x + title->width <= host->x && host->x + host->width <= width - 8, "4 a long title is cut before the host, inside the panel");
+}
+
+/* Cases 5 to 8: the word in place of the list. */
+static void
+test_words(void)
+{
+	struct history_list list;
+
+	view_start();
+	view.loading = 1;
+	frames();
+	check(find("Loading...") != NULL && rows_drawn == 0U, "5 Loading... while reading");
+	view.loading = 0;
+	frames();
+	check(find("No pages yet") != NULL, "6 no history");
+	take_sample();
+	frames();
+	press(KEY_Q, 0U);
+	press(KEY_Q, 0U);
+	check(find("Nothing found") != NULL && rows_drawn == 0U, "7 a search with nothing");
+	view_start();
+	memset(&list, 0, sizeof(list));
+	library_view_take(&view, &list, EACCES, NOW_MS);
+	frames();
+	check(find("History cannot be read.") != NULL, "8 a history that cannot be read");
+}
+
+/* Cases 9 to 11: typing, Enter, the down arrow and Esc. */
+static void
+test_search(void)
+{
+	long selected;
+
+	view_start();
+	take_sample();
+	frames();
+	click(200, row_y(1));
+	check(view.list.selected == 1 && !view.typing, "a click on a row selects it");
+	click(200, 8 + 12 + style.theme->control_height / 2);
+	check(view.typing, "a click on the search gives it the keyboard");
+	view.list.scroll.y = 30.0;
+	press(KEY_C, 0U);
+	press(KEY_A, 0U);
+	press(KEY_T, 0U);
+	check(strcmp(view.search.text, "cat") == 0 && view.rows.count == 2U, "9 typing builds the rows again");
+	check(view.list.selected == -1 && view.list.scroll.y == 0.0, "9 from the top with nothing selected");
+
+	press(KEY_ENTER_CODE, 0U);
+	check(view.list.selected == 1 && !view.typing && chosen.kind == LIBRARY_ACT_NONE, "10 Enter in the search moves to the first page");
+
+	click(200, 8 + 12 + style.theme->control_height / 2);
+	press(KEY_DOWN_CODE, 0U);
+	selected = view.list.selected;
+	check(selected == 1 && !view.typing, "10 the down arrow moves to the first page");
+	press(KEY_DOWN_CODE, 0U);
+	check(view.list.selected == 1 && view.rows.count == 2U, "the list takes the arrows itself");
+
+	click(200, 8 + 12 + style.theme->control_height / 2);
+	press(KEY_ESC_CODE, 0U);
+	check(view.search.length == 0U && view.rows.count == 9U, "11 Esc takes the words out");
+	press(KEY_ESC_CODE, 0U);
+	check(view.search.length == 0U && view.rows.count == 9U && view.typing, "11 Esc with no words does nothing");
+}
+
+/* Cases 12, 13 and the selection kept across a load. */
+static void
+test_open(void)
+{
+	struct history_list list;
+	long at;
+
+	view_start();
+	take_sample();
+	frames();
+
+	click(200, row_y(1));
+	check(chosen.kind == LIBRARY_ACT_NONE, "12 one click only selects");
+	click_again(200, row_y(1));
+	check(chosen.kind == LIBRARY_ACT_OPEN && strcmp(chosen_url, "https://example.org/cats") == 0, "12 a double click opens");
+	view.control = 1;
+	click(200, row_y(1));
+	click_again(200, row_y(1));
+	check(chosen.kind == LIBRARY_ACT_OPEN_BEHIND, "12 with Control held it opens behind");
+	view.control = 0;
+
+	click(200, row_y(2));
+	press(KEY_ENTER_CODE, 0U);
+	check(chosen.kind == LIBRARY_ACT_OPEN && strcmp(chosen_url, "https://site.test/notes") == 0, "12 Enter opens");
+	press(KEY_ENTER_CODE, KL_MOD_CTRL);
+	check(chosen.kind == LIBRARY_ACT_OPEN_BEHIND && strcmp(chosen_url, "https://site.test/notes") == 0, "12 Control with Enter opens behind");
+
+	tap(200, row_y(1));
+	check(chosen.kind == LIBRARY_ACT_OPEN && strcmp(chosen_url, "https://example.org/cats") == 0, "12 a finger's tap opens");
+
+	click(200, row_y(0));
+	press(KEY_ENTER_CODE, 0U);
+	check(chosen.kind == LIBRARY_ACT_NONE, "13 Enter on a heading does nothing");
+	click(200, row_y(0));
+	click_again(200, row_y(0));
+	check(chosen.kind == LIBRARY_ACT_NONE, "13 a double click on a heading does nothing");
+	tap(200, row_y(0));
+	check(chosen.kind == LIBRARY_ACT_NONE, "13 a tap on a heading does nothing");
+
+	/* The selected page stays selected when the history is read again with a newer visit. */
+	click(200, row_y(2));
+	at = view.list.selected;
+	check(at == 2, "the Notes row selected");
+	memset(&list, 0, sizeof(list));
+	add(&list, AT_YESTERDAY, "https://y.example/", "Yesterday's page");
+	add(&list, AT_1300, "https://site.test/notes", "");
+	add(&list, AT_1402, "https://example.org/cats", "Cats");
+	add(&list, AT_1430, "https://new.example/", "New");
+	library_view_take(&view, &list, 0, NOW_MS);
+	frames();
+	check(view.list.selected == 3, "the selection follows its page");
+
+	/* The row under a point, for the middle button. */
+	check(library_view_row_at(&view, &style, width, height, 200, row_y(3)) == 3, "the row under a point");
+	check(library_view_row_at(&view, &style, width, height, 2, row_y(3)) == -1 && library_view_row_at(&view, &style, width, height, 200, 10) == -1, "no row outside the list");
+}
+
+/* The same words in Japanese. */
+static void
+test_japanese(void)
+{
+	int error;
+
+	error = kl_tr_open_directory("userland/desktop/locale", "browser", "ja");
+	check(error == 0, "the Japanese catalog opens");
+	view_start();
+	take_sample();
+	frames();
+	check(find("今日") != NULL && find("昨日") != NULL, "today and yesterday in Japanese");
+	check(find("12月1日") != NULL && find("2025年11月5日") != NULL, "the dates in Japanese");
+}
+
+/* The glass panel, and the pictures in each appearance and scale. */
+static void
+test_pictures(void)
+{
+	static const unsigned scales[] = { 96U, 144U, 192U };
+	static const char *const names[] = { "light", "dark" };
+	struct kl_glass_panel panel;
+	char name[64];
+	unsigned appearance;
+	unsigned index;
+	unsigned item;
+	int inside;
+	size_t count;
+
+	count = library_view_panels(720, 480, &panel, 1U);
+	check(count == 1U && panel.x == 8 && panel.y == 8 && panel.width == 704 && panel.height == 464 && panel.radius == 16, "the glass panel");
+
+	width = 720;
+	height = 480;
+	for (appearance = 0U; appearance < 2U; appearance++) {
+		appearance_now = KL_APPEARANCE_LIGHT;
+		if (appearance == 1U)
+			appearance_now = KL_APPEARANCE_DARK;
+		keiui_theme_set(appearance_now, 0U);
+		style.theme = kl_theme_default();
+		for (index = 0U; index < 3U; index++) {
+			scale_now = scales[index];
+			view_start();
+			take_sample();
+			frames();
+			click(200, row_y(2));
+			inside = 1;
+			for (item = 0U; item < drawn_count; item++) {
+				if (drawn[item].x < 8 || drawn[item].x + drawn[item].width > width - 8)
+					inside = 0;
+			}
+			(void)snprintf(name, sizeof(name), "%s-%u", names[appearance], scale_now);
+			check(inside && drawn_count > 10U, "15 the words stay inside the panel");
+			write_picture(name, width * (int)scale_now / 96, height * (int)scale_now / 96);
+		}
+	}
+	appearance_now = KL_APPEARANCE_LIGHT;
+	keiui_theme_set(appearance_now, 0U);
+	style.theme = kl_theme_default();
+	scale_now = 96U;
+
+	/* A narrow window. */
+	width = 400;
+	view_start();
+	take_sample();
+	frames();
+	write_picture("narrow", width, height);
+	width = 900;
+	height = 620;
+}
+
+/* Case 14: 50,000 visits draw only the rows that show, soon enough. */
+static void
+test_speed(void)
+{
+	struct history_list list;
+	struct timespec before;
+	struct timespec after;
+	char url[64];
+	long long spent;
+	int visible;
+	int i;
+
+	view_start();
+	memset(&list, 0, sizeof(list));
+	for (i = 0; i < 50000; i++) {
+		(void)snprintf(url, sizeof(url), "https://example.org/page/%d", i);
+		add(&list, AT_1402 - (long long)i * 100000LL, url, "A title of a page");
+	}
+	library_view_take(&view, &list, 0, NOW_MS);
+	frames();
+	visible = height / style.theme->row_height + 2;
+	check((int)rows_drawn > 0 && (int)rows_drawn <= visible, "14 only the rows that show are drawn");
+	clock_gettime(CLOCK_MONOTONIC, &before);
+	draw();
+	clock_gettime(CLOCK_MONOTONIC, &after);
+	spent = (after.tv_sec - before.tv_sec) * 1000LL + (after.tv_nsec - before.tv_nsec) / 1000000LL;
+	printf("     a frame of 50,000 rows: %lld ms\n", spent);
+	check(spent < 50, "14 a frame of 50,000 rows within 50 ms");
+}
+
+/* Writes the canvas's pixels as a PPM picture. */
+static void
+write_picture(
+	const char *name,
+	int pixel_width,
+	int pixel_height)
+{
+	char path[2048];
+	FILE *file;
+	uint32_t pixel;
+	int i;
+
+	(void)snprintf(path, sizeof(path), "%s/%s.ppm", out_dir, name);
+	file = fopen(path, "wb");
+	assert(file != NULL);
+	fprintf(file, "P6\n%d %d\n255\n", pixel_width, pixel_height);
+	for (i = 0; i < pixel_width * pixel_height; i++) {
+		pixel = pixels[i];
+		fputc((int)((pixel >> 16) & 0xffU), file);
+		fputc((int)((pixel >> 8) & 0xffU), file);
+		fputc((int)(pixel & 0xffU), file);
+	}
+	assert(fclose(file) == 0);
+}
+
+int
+main(
+	int argc,
+	char **argv)
+{
+	if (argc < 4) {
+		fprintf(stderr, "usage: browser-library-view-host-test OUTDIR FONT FALLBACK [speed]\n");
+		return 2;
+	}
+	out_dir = argv[1];
+	assert(kl_text_open(&text, argv[2], argv[3]) == 0);
+	style.text = &text;
+	style.theme = kl_theme_default();
+	style.glass = 0;
+
+	if (argc > 4) {
+		test_speed();
+	} else {
+		test_rows();
+		test_widths();
+		test_words();
+		test_search();
+		test_open();
+		test_pictures();
+		test_japanese();
+	}
+
+	if (ui != NULL) {
+		kl_ui_destroy(ui);
+		library_view_release(&view);
+	}
+	kl_canvas_release(&canvas);
+	kl_text_close(&text);
+	if (failures != 0) {
+		printf("%d failed\n", failures);
+		return 1;
+	}
+	return 0;
+}

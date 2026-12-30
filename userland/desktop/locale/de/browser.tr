@@ -49,6 +49,30 @@ msg	The connection was lost.	Die Verbindung wurde unterbrochen.
 msg	The file could not be saved.	Die Datei konnte nicht gespeichert werden.
 # userland/desktop/locale/browser.keys:34
 msg	Show in Files	In „Dateien“ anzeigen
+# userland/desktop/locale/browser.keys:36
+ctx	month	Jan	Jan
+# userland/desktop/locale/browser.keys:37
+ctx	month	Feb	Feb
+# userland/desktop/locale/browser.keys:38
+ctx	month	Mar	Mär
+# userland/desktop/locale/browser.keys:39
+ctx	month	Apr	Apr
+# userland/desktop/locale/browser.keys:40
+ctx	month	May	Mai
+# userland/desktop/locale/browser.keys:41
+ctx	month	Jun	Jun
+# userland/desktop/locale/browser.keys:42
+ctx	month	Jul	Jul
+# userland/desktop/locale/browser.keys:43
+ctx	month	Aug	Aug
+# userland/desktop/locale/browser.keys:44
+ctx	month	Sep	Sep
+# userland/desktop/locale/browser.keys:45
+ctx	month	Oct	Okt
+# userland/desktop/locale/browser.keys:46
+ctx	month	Nov	Nov
+# userland/desktop/locale/browser.keys:47
+ctx	month	Dec	Dez
 # userland/desktop/browser/shell/files.c:71
 msg	Choose Folder	Ordner auswählen
 # userland/desktop/browser/shell/files.c:76
@@ -57,5 +81,23 @@ msg	Choose File	Datei auswählen
 msg	Files for this page	Dateien für diese Seite
 # userland/desktop/browser/shell/files.c:89
 msg	All files	Alle Dateien
+# userland/desktop/browser/shell/library-view.c:398
+msg	Search history	Verlauf durchsuchen
+# userland/desktop/browser/shell/library-view.c:645
+msg	Loading...	Wird geladen...
+# userland/desktop/browser/shell/library-view.c:653
+msg	History cannot be read.	Der Verlauf kann nicht gelesen werden.
+# userland/desktop/browser/shell/library-view.c:655
+msg	No pages yet	Noch keine Seiten
+# userland/desktop/browser/shell/library-view.c:656
+msg	Nothing found	Nichts gefunden
+# userland/desktop/browser/shell/library-view.c:702
+msg	Today	Heute
+# userland/desktop/browser/shell/library-view.c:707
+msg	Yesterday	Gestern
+# userland/desktop/browser/shell/library-view.c:729
+ctx	date	{1} {2}	{2}. {1}
+# userland/desktop/browser/shell/library-view.c:734
+ctx	date	{1} {2}, {3}	{2}. {1} {3}
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	Neuer Tab
