@@ -57,16 +57,26 @@
 /* How long a result waits for the output's move to be proven (ms) before it is answered as applied. */
 #define DISPLAYS_PENDING_MS	5000U
 
+/*
+ * How often the light kept is set at the start while the panel is being
+ * lit, and how long after a busy answer (ms) it is set again.  A setting
+ * that comes while the driver lights the panel waits there until it is lit.
+ */
+#define DISPLAYS_BOOT_LIGHT_TRIES	5U
+#define DISPLAYS_BOOT_LIGHT_MS		500U
+
 /* The longest output event: seven words, two strings and their lengths. */
 #define DISPLAYS_EVENT_MAX	(7U * 4U + 4U + KL_SYSTEM_DISPLAY_KEY_MAX + 4U + KL_SYSTEM_DISPLAY_LABEL_MAX + 8U)
 
 /*
  * The displays' own state: the snapshot's serial (moved at every change),
- * and whether the light of the start was set.
+ * whether the light of the start was asked for, and how many times it was
+ * set without its result being final (0: nothing of it is waited for).
  */
 static struct {
 	uint32_t serial;
 	unsigned boot_light_done;
+	unsigned boot_light_tries;
 } displays_state;
 
 /*
@@ -99,11 +109,15 @@ static struct displays_held *displays_held_list;
  */
 static struct kwl_timer displays_pending_timer;
 
+/* The timer of the start's light: armed after a busy answer, for its next setting; the event loop's thread's alone. */
+static struct kwl_timer displays_boot_light_timer;
+
 static void displays_snapshot(struct kwl_object *object);
 static void displays_output(struct kwl_object *object, struct kwl_server *server, unsigned index);
 static void displays_label(const char *key, char *label, size_t size);
 static int displays_light_get(struct kwl_server *server, unsigned *percent);
 static int displays_light_set(struct kwl_server *server, unsigned percent, int *saved);
+static void displays_boot_light_set(void *context, struct kwl_timer *timer);
 static int displays_apply_request(struct kwl_object *object, const unsigned char *bytes, size_t size);
 static int displays_brightness_request(struct kwl_object *object, const unsigned char *bytes, size_t size);
 static int displays_shown_request(struct kwl_object *object, const unsigned char *bytes, size_t size);
@@ -446,17 +460,17 @@ kwl_displays_key(
 }
 
 /*
- * Sets the light displays.conf keeps once a session's first frame is up
- * (D-BRIGHT-BOOT: the panel is not lit by the driver before it); a light
- * not kept stays as the firmware left it.  A displays result held back too
- * long is answered by its timer.
+ * Sets the light displays.conf keeps once a session's first frame was
+ * given (the panel is not lit by the driver before it, and is still being
+ * lit after it: kwl_displays_light_done sets a refused light again); a
+ * light not kept stays as the firmware left it.  A displays result held
+ * back too long is answered by its timer.
  */
 void
 kwl_displays_tick(
 	struct kwl_server *server)
 {
 	struct kwl_compose *compose;
-	int error;
 
 	/* Once, in a session, after its first frame. */
 	if (displays_state.boot_light_done || server->greeter)
@@ -470,9 +484,45 @@ kwl_displays_tick(
 	if (!compose->config.has_brightness)
 		return;
 
-	/* The panel's light, where the machine has one the compositor may set (by the display thread). */
-	error = kwl_backlight_set(server, compose->config.brightness);
-	printf("KWL DISPLAYS boot light percent=%u error=%d\n", compose->config.brightness, error);
+	/* Succeeded: the panel's light is asked for, and its result comes later. */
+	displays_boot_light_set(server, NULL);
+}
+
+/*
+ * Takes the result of a setting of the panel's light from the display
+ * thread, and logs a failure.  While the start's light is waited for, a
+ * panel not lit yet (EBUSY) has the light chosen last set again a moment
+ * later, a few times at most; any other result ends that, also the one of
+ * a light the user set meanwhile.
+ */
+void
+kwl_displays_light_done(
+	struct kwl_server *server,
+	unsigned percent,
+	int error)
+{
+	unsigned tries;
+
+	/* A panel still being lit at the start: set again, unless the lid put it out meanwhile. */
+	tries = displays_state.boot_light_tries;
+	if (error == EBUSY && tries != 0U && tries < DISPLAYS_BOOT_LIGHT_TRIES && !server->backlight_out) {
+		if (displays_boot_light_timer.fire == NULL)
+			kwl_timer_init(&displays_boot_light_timer, "displays-boot-light", displays_boot_light_set);
+		kwl_timer_set(server, &displays_boot_light_timer, kwl_milliseconds() + DISPLAYS_BOOT_LIGHT_MS);
+		return;
+	}
+
+	/* The start's light ends with this result. */
+	if (tries != 0U) {
+		displays_state.boot_light_tries = 0U;
+		kwl_timer_disarm(&server->timers, &displays_boot_light_timer);
+		printf("KWL DISPLAYS boot light percent=%u error=%d tries=%u\n", percent, error, tries);
+		return;
+	}
+
+	/* Another setting says only a failure. */
+	if (error != 0)
+		printf("KWL DISPLAYS light error=%d percent=%u\n", error, percent);
 }
 
 /* Sends an object the snapshot: an output event for each display connected, then done. */
@@ -882,6 +932,42 @@ displays_light_set(
 
 	/* Succeeded: the light is set. */
 	return 0;
+}
+
+/*
+ * Asks the display thread to set the start's light: the one chosen last,
+ * as displays.conf keeps it.  Called with the server, at the start and by
+ * the timer (timer, not used) after a busy answer.
+ */
+static void
+displays_boot_light_set(
+	void *context,
+	struct kwl_timer *timer)
+{
+	struct kwl_server *server;
+	unsigned percent;
+	int error;
+
+	UNUSED_PARAMETER(timer);
+
+	/* The choice it is read from. */
+	server = context;
+	if (server->compose == NULL)
+		return;
+	percent = server->compose->config.brightness;
+
+	/* While the lid holds the panel out, it is kept for the opening. */
+	if (server->backlight_out) {
+		displays_state.boot_light_tries = 0U;
+		server->backlight_saved = percent;
+		return;
+	}
+
+	/* Set; a machine without a light the compositor may set ends it. */
+	displays_state.boot_light_tries++;
+	error = kwl_backlight_set(server, percent);
+	if (error != 0)
+		kwl_displays_light_done(server, percent, error);
 }
 
 /* Carries out an apply(request, serial, mode, places). */

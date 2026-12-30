@@ -1156,6 +1156,7 @@ contact_begin(
 	struct kwl_object *window;
 	struct kwl_object *target;
 	uint32_t elapsed;
+	unsigned covers;
 	int32_t x;
 	int32_t y;
 	int busy;
@@ -1164,7 +1165,7 @@ contact_begin(
 	int inside;
 	int joined;
 	int held;
-	int covers;
+	int area_covers;
 	int shown;
 	char place[KWL_SECRET_PLACE];
 	const char *at;
@@ -1195,8 +1196,8 @@ contact_begin(
 	held = kwl_system_dialog_holds(server);
 	if (server->greeter || server->locked)
 		held = 1;
-	covers = kwl_record_panel_covers();
-	if (covers)
+	area_covers = kwl_record_panel_covers();
+	if (area_covers)
 		held = 1;
 	if (held) {
 		busy = shell_busy();
@@ -1273,8 +1274,11 @@ contact_begin(
 			return;
 		}
 
-		/* The surface under it. */
-		target = surface_at(server, x, y);
+		/* The surface under it, unless App Home or Wiseview covers it. */
+		target = NULL;
+		covers = kwl_glass_covers(server);
+		if (covers == 0U)
+			target = surface_at(server, x, y);
 
 		/* Its client must have wl_touch. */
 		bound = 0;

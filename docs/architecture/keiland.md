@@ -2224,7 +2224,7 @@ default, or moving a focused gap with the keyboard.
   its `KL_GLASS_CARD` panels with `pn_glass`, so a future unified layout with
   zero gaps only changes the look table and `pn_glass`.
 
-### The bottom edge
+### The bottom and top edges
 
 A swipe up from the bottom 20 pixels of the desktop opens App Home. The strip
 is a finger's: a touch that starts there is the swipe's, also over a window.
@@ -2232,6 +2232,34 @@ The mouse has the launcher for App Home, so its press in the strip goes to the
 window under it (the frame that resizes it, or the body), and starts the swipe
 only where no window is. Over a fullscreen window the same strip takes the
 window back to a window, for a finger and the mouse alike.
+
+A swipe down from the top edge opens Wiseview: a finger's on a touch screen, or
+two fingers' on a touch pad, where two fingers up from the bottom edge open App
+Home.
+
+**App Home and Wiseview do not lead to each other by a swipe.** While App Home
+covers the desktop, the swipe down from the top edge does nothing, and while
+Wiseview does, the swipe up from the bottom edge does nothing: neither the
+screen shown closes or moves, nor does the other open. A screen covers the
+desktop while it opens, is open and closes.
+
+- One function says what covers the desktop (`kwl_glass_covers`, `shell.c`) and
+  one says which edge is dead then (`kwl_edge_swipe_dead`, `edge.c`). The touch
+  pad, the touch screen and the mouse all ask them; no input path has a
+  condition of its own.
+- A dead swipe is the shell's until the fingers or the button lift, also when
+  the screen that covered the desktop goes meanwhile. No window hears any part
+  of it, and a second finger reaches no window under App Home or Wiseview.
+- The dead strip is 64 pixels deep, as far in as a group of fingers from the
+  edge may land. On App Home it is the output's whole width, for a finger. A
+  tap there acts when it lifts (App Home's bar and launcher at the top;
+  Wiseview closes, at the bottom), and a drag across the top turns App Home's
+  pages.
+- The swipes that close a screen stay: down on App Home from below the top
+  edge, and down from the top edge on Wiseview, which chooses the current tile
+  on a touch pad.
+- Keys and buttons are not swipes and are not held back. The Windows key opens
+  App Home also from Wiseview.
 
 ## Titlebar and system bar
 
