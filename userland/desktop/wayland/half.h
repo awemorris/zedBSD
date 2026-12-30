@@ -17,28 +17,48 @@
 #ifndef KWL_HALF_H
 #define KWL_HALF_H
 
+#include "arrange.h"
+
 #include <stdint.h>
+
+/* The halves of an output (0: none, as a new window starts). */
+#define KWL_HALF_NONE		0U
+#define KWL_HALF_LEFT		1U
+#define KWL_HALF_RIGHT		2U
 
 /* What a key with its modifiers asks of the window in front. */
 #define KWL_HALF_KEY_NONE	0U
 #define KWL_HALF_KEY_CLOSE	1U
 #define KWL_HALF_KEY_UP		2U
 #define KWL_HALF_KEY_DOWN	3U
+#define KWL_HALF_KEY_LEFT	4U
+#define KWL_HALF_KEY_RIGHT	5U
 
 /* What the window does then. */
 #define KWL_HALF_KEEP		0U
 #define KWL_HALF_MAXIMIZE	1U
 #define KWL_HALF_FLOAT		2U
 #define KWL_HALF_MINIMIZE	3U
+#define KWL_HALF_TO_LEFT	4U
+#define KWL_HALF_TO_RIGHT	5U
+#define KWL_HALF_BESIDE_LEFT	6U
+#define KWL_HALF_BESIDE_RIGHT	7U
 
-/* A window as the rule sees it: docked, over the whole output, and one with a parent. */
+/*
+ * A window as the rule sees it: docked, over the whole output, one with a
+ * parent, one of a fixed size, and the half of the output it is in now
+ * (KWL_HALF_NONE for a window at a place of its own).
+ */
 struct kwl_half_window {
 	unsigned maximized;
 	unsigned fullscreen;
 	unsigned child;
+	unsigned fixed;
+	unsigned half;
 };
 
 unsigned kwl_half_shortcut(uint32_t key, uint32_t modifiers);
 unsigned kwl_half_action(const struct kwl_half_window *window, unsigned asked);
+int kwl_half_frame(const struct kwl_arrange_rect *area, unsigned side, int32_t title, const int32_t limits[4], struct kwl_arrange_rect *frame);
 
 #endif
