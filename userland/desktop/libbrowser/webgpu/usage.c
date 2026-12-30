@@ -21,6 +21,21 @@
 #define SCOPE_TABLE_MIN		16U
 
 /*
+ * The layouts a texture's part can be in for its uses; the storage uses
+ * share one, and reads that need more than one are served by the common one.
+ */
+enum use_layout {
+	LAYOUT_NONE,
+	LAYOUT_COPY_SRC,
+	LAYOUT_COPY_DST,
+	LAYOUT_SAMPLED,
+	LAYOUT_DEPTH_READ,
+	LAYOUT_STORAGE,
+	LAYOUT_ATTACHMENT,
+	LAYOUT_COMMON
+};
+
+/*
  * What one scope recorded of one resource.
  *
  * It lasts until the scope is emptied.  While every part has had the same
@@ -61,6 +76,11 @@ static int scope_reserve(struct webgpu_scope *scope);
 static void scope_publish(struct webgpu_scope *scope, const struct scope_item *item);
 static int item_check(const struct scope_item *item, const struct webgpu_range *range, uint16_t use, struct webgpu_conflict *conflict);
 static void item_record(struct scope_item *item, const struct webgpu_range *range, uint16_t use);
+static enum use_layout use_layout(uint16_t uses);
+static int use_next(int texture, uint16_t before, uint16_t use, uint16_t *after);
+static int barrier_push(struct wb_vector *barriers, void *resource, const struct webgpu_range *range, uint16_t before, uint16_t after);
+static int item_barriers(const struct scope_item *item, struct webgpu_track *track, struct wb_vector *barriers);
+static void item_apply(const struct scope_item *item, struct webgpu_track *track);
 
 /*
  * Makes an empty scope.
@@ -267,7 +287,13 @@ webgpu_track_release(
 }
 
 /*
- * Lists the barriers a scope needs and records its uses.
+ * Lists the barriers a scope needs before it starts, after those already in
+ * barriers, and records the new uses in each resource's track.
+ *
+ * track_of gives the track of each resource the scope names, whose shape is
+ * the one the scope was given.  It reports ENOMEM, with barriers and every
+ * track's uses as they were, when memory runs out.  A scope with a refused
+ * use is not entered.
  */
 int
 webgpu_scope_enter(
@@ -275,12 +301,38 @@ webgpu_scope_enter(
 	webgpu_track_of track_of,
 	struct wb_vector *barriers)
 {
-	UNUSED_PARAMETER(scope);
-	UNUSED_PARAMETER(track_of);
-	UNUSED_PARAMETER(barriers);
+	const struct scope_item *item;
+	struct webgpu_track *track;
+	size_t start;
+	size_t index;
+	int error;
 
-	/* Nothing is computed yet. */
-	return ENOMEM;
+	assert(scope->failed == 0);
+	assert(barriers->item_size == sizeof(struct webgpu_barrier));
+
+	/* Does everything that can fail: the room for each track's parts and the barriers, with no use changed. */
+	start = barriers->count;
+	for (index = 0; index < scope->items.count; index++) {
+		item = wb_vector_at(&scope->items, index);
+		track = track_of(item->resource);
+		error = item_barriers(item, track, barriers);
+		if (error != 0) {
+			/* Takes back the barriers of this call. */
+			while (barriers->count > start)
+				wb_vector_pop(barriers);
+			return error;
+		}
+	}
+
+	/* Records the new uses, which cannot fail. */
+	for (index = 0; index < scope->items.count; index++) {
+		item = wb_vector_at(&scope->items, index);
+		track = track_of(item->resource);
+		item_apply(item, track);
+	}
+
+	/* Succeeded: the barriers are listed and the tracks hold the new uses. */
+	return 0;
 }
 
 /*
@@ -589,6 +641,236 @@ item_record(
 		for (level = range->base_level; level < range->base_level + range->levels; level++) {
 			for (layer = range->base_layer; layer < range->base_layer + range->layers; layer++)
 				item->parts[part_index(&item->shape, aspect, level, layer)] |= use;
+		}
+	}
+}
+
+/* Reports the layout a texture's part needs for a set of uses. */
+static enum use_layout
+use_layout(
+	uint16_t uses)
+{
+	/* One layout serves each use alone; a depth attachment that is only read can be sampled too. */
+	switch (uses) {
+	case WEBGPU_USE_NONE:
+		return LAYOUT_NONE;
+	case WEBGPU_USE_COPY_SRC:
+		return LAYOUT_COPY_SRC;
+	case WEBGPU_USE_COPY_DST:
+		return LAYOUT_COPY_DST;
+	case WEBGPU_USE_SAMPLED:
+		return LAYOUT_SAMPLED;
+	case WEBGPU_USE_DEPTH_READ:
+	case WEBGPU_USE_DEPTH_READ | WEBGPU_USE_SAMPLED:
+		return LAYOUT_DEPTH_READ;
+	case WEBGPU_USE_STORAGE_READ:
+	case WEBGPU_USE_STORAGE_WRITE:
+	case WEBGPU_USE_STORAGE_BOTH:
+		return LAYOUT_STORAGE;
+	case WEBGPU_USE_ATTACHMENT:
+		return LAYOUT_ATTACHMENT;
+	default:
+		break;
+	}
+
+	/* Reads that span several layouts. */
+	return LAYOUT_COMMON;
+}
+
+/*
+ * Reports whether a part that was used as before needs a barrier for a scope
+ * that uses it as use, and the uses it has after.
+ */
+static int
+use_next(
+	int texture,
+	uint16_t before,
+	uint16_t use,
+	uint16_t *after)
+{
+	enum use_layout old_layout;
+	enum use_layout new_layout;
+
+	/* The scope's uses are what the part has after, unless reads are added below. */
+	*after = use;
+
+	/* An unused texture part must still get a layout; an unused buffer has nothing to wait for. */
+	if (before == WEBGPU_USE_NONE) {
+		if (texture != 0)
+			return 1;
+		return 0;
+	}
+
+	/* A write before or after is waited for. */
+	if (((before | use) & WEBGPU_USE_WRITES) != 0)
+		return 1;
+
+	/* Reads after reads of a buffer are added, so that a later write waits for all of them. */
+	if (texture == 0) {
+		*after = before | use;
+		return 0;
+	}
+
+	/* A texture's reads are added only while its layout can stay. */
+	old_layout = use_layout(before);
+	new_layout = use_layout(before | use);
+	if (old_layout != new_layout)
+		return 1;
+
+	*after = before | use;
+	return 0;
+}
+
+/* Appends one barrier. */
+static int
+barrier_push(
+	struct wb_vector *barriers,
+	void *resource,
+	const struct webgpu_range *range,
+	uint16_t before,
+	uint16_t after)
+{
+	struct webgpu_barrier barrier;
+	int error;
+
+	/* Fills the barrier. */
+	barrier.resource = resource;
+	barrier.range = *range;
+	barrier.before = before;
+	barrier.after = after;
+
+	/* Appends it. */
+	error = wb_vector_push(barriers, &barrier);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the barrier is listed. */
+	return 0;
+}
+
+/*
+ * Lists one resource's barriers and makes the parts its track needs; the
+ * track's uses stay as they are.
+ */
+static int
+item_barriers(
+	const struct scope_item *item,
+	struct webgpu_track *track,
+	struct wb_vector *barriers)
+{
+	struct webgpu_range range;
+	uint32_t aspect;
+	uint32_t level;
+	uint32_t layer;
+	uint16_t before;
+	uint16_t after;
+	uint16_t use;
+	size_t part;
+	int needed;
+	int error;
+
+	assert(track->shape.levels == item->shape.levels);
+	assert(track->shape.layers == item->shape.layers);
+	assert(track->shape.aspects == item->shape.aspects);
+
+	/* One set of uses on both sides moves the whole resource at once. */
+	if (item->parts == NULL && track->parts == NULL) {
+		if (item->whole == WEBGPU_USE_NONE)
+			return 0;
+		needed = use_next(item->shape.texture, track->whole, item->whole, &after);
+		if (needed == 0)
+			return 0;
+
+		/* The barrier covers every part. */
+		range.base_level = 0;
+		range.levels = item->shape.levels;
+		range.base_layer = 0;
+		range.layers = item->shape.layers;
+		range.aspects = (1U << item->shape.aspects) - 1U;
+		error = barrier_push(barriers, item->resource, &range, track->whole, after);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: one barrier for the whole resource. */
+		return 0;
+	}
+
+	/* Uses that differ by part need the track part by part; a part keeps its one use until it is changed. */
+	if (track->parts == NULL) {
+		error = parts_create(&track->shape, track->whole, &track->parts);
+		if (error != 0)
+			return error;
+	}
+
+	/* Lists a barrier for each part that needs one. */
+	for (aspect = 0; aspect < item->shape.aspects; aspect++) {
+		for (level = 0; level < item->shape.levels; level++) {
+			for (layer = 0; layer < item->shape.layers; layer++) {
+				part = part_index(&item->shape, aspect, level, layer);
+				use = item->whole;
+				if (item->parts != NULL)
+					use = item->parts[part];
+				if (use == WEBGPU_USE_NONE)
+					continue;
+
+				before = track->parts[part];
+				needed = use_next(item->shape.texture, before, use, &after);
+				if (needed == 0)
+					continue;
+
+				/* One part. */
+				range.base_level = level;
+				range.levels = 1U;
+				range.base_layer = layer;
+				range.layers = 1U;
+				range.aspects = 1U << aspect;
+				error = barrier_push(barriers, item->resource, &range, before, after);
+				if (error != 0)
+					return error;
+			}
+		}
+	}
+
+	/* Succeeded: the barriers of this resource are listed. */
+	return 0;
+}
+
+/* Records in a track the uses a scope leaves on its resource; item_barriers has made the parts it needs. */
+static void
+item_apply(
+	const struct scope_item *item,
+	struct webgpu_track *track)
+{
+	uint32_t aspect;
+	uint32_t level;
+	uint32_t layer;
+	uint16_t after;
+	uint16_t use;
+	size_t part;
+
+	/* One set of uses on both sides moves the whole resource at once. */
+	if (item->parts == NULL && track->parts == NULL) {
+		if (item->whole == WEBGPU_USE_NONE)
+			return;
+		use_next(item->shape.texture, track->whole, item->whole, &after);
+		track->whole = after;
+		return;
+	}
+
+	/* Moves each part the scope uses; the others keep their uses. */
+	for (aspect = 0; aspect < item->shape.aspects; aspect++) {
+		for (level = 0; level < item->shape.levels; level++) {
+			for (layer = 0; layer < item->shape.layers; layer++) {
+				part = part_index(&item->shape, aspect, level, layer);
+				use = item->whole;
+				if (item->parts != NULL)
+					use = item->parts[part];
+				if (use == WEBGPU_USE_NONE)
+					continue;
+
+				use_next(item->shape.texture, track->parts[part], use, &after);
+				track->parts[part] = after;
+			}
 		}
 	}
 }
