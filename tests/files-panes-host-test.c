@@ -2358,6 +2358,8 @@ test_group5_rename_and_overlays(
 	char home[FM_PATH_MAX];
 	char label[64];
 	int overlay;
+	int folders;
+	size_t item;
 	int width;
 	int before;
 	int error;
@@ -2415,6 +2417,23 @@ test_group5_rename_and_overlays(
 	test_main_env.app.panes.panes[0].chosen = 0;
 	test_main_env.app.dirty = 1;
 	(void)env_draw(&test_main_env, 300000ULL, 305000ULL);
+
+	/* Get Info on every item tells of them together, and on one of it alone. */
+	folders = 0;
+	for (item = 0; item < tab->listing.count; item++) {
+		tab->listing.entries[item].selected = 1;
+		if (tab->listing.entries[item].folder != 0)
+			folders++;
+	}
+	fm_info_open(&test_main_env.app);
+	(void)env_draw(&test_main_env, 310000ULL, 315000ULL);
+	check("get_info_counts_every_selected_item", tab->listing.count > 1U && test_main_env.app.info.several == (int)tab->listing.count);
+	check("get_info_counts_the_folders", test_main_env.app.info.folders == folders);
+	fm_info_close(&test_main_env.app);
+	fm_select_only(tab, 0);
+	fm_info_open(&test_main_env.app);
+	check("get_info_of_one_item", test_main_env.app.info.several == 0);
+	fm_info_close(&test_main_env.app);
 
 	/* 5b. Tests Quick Look (0), Get Info (1), and Dialog (2). */
 	for (overlay = 0; overlay < 3; overlay++) {
