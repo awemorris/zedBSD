@@ -416,3 +416,19 @@ s('calc(2 * min(1px,1em) * 3)');s('calc(2 * 3 * min(1px,1em))');s('calc(min(1px,
 = calc(2 * (3 * min(1px,1em) * 4)) => calc(24 * min(1px, 1em))
 = calc((1px + 10%) / 2 * 4) => calc(20% + 2px)
 = calc(2 * 3 * 4px + 1em) => calc(1em + 24px)
+@@ svg-size-attribute-math-and-references
+<div id=h style="width:200px"></div><script>onload=function(){function s(m){$('h').innerHTML=m;return [].map.call($('h').children,function(e){var r=e.getBoundingClientRect();return r.width+'x'+r.height}).join(' ')}['calc(40)','min(40,50)','calc(40px)','calc(-5)','clamp(1,2,3)','max(10px,5)','calc(var(--a))','calc(50%)'].forEach(function(x){t(x,s('<svg style="--a:7" width="'+x+'" height=10></svg>'))});['50%','min-content','auto','stretch','20','foo'].forEach(function(x){t(x,s('<svg style="--p:'+x+'" width=30 height="var(--p)"></svg><svg style="--p:'+x+'" height=30 width="var(--p)"></svg><svg style="--p:'+x+'" height="var(--p)" viewBox="0 0 20 10"></svg>'),s('<svg height=30 width="var(--p)" style="--p:'+x+';width:min-content"></svg>'))})}</script>
+= calc(40) 40x10
+= min(40,50) 40x10
+= calc(40px) 40x10
+= calc(-5) 0x10
+= clamp(1,2,3) 2x10
+= max(10px,5) 200x10
+= calc(var(--a)) 7x10
+= calc(50%) 100x10
+= 50% 30x0 100x30 0x0 0x30
+= min-content 30x0 0x30 0x0 0x30
+= auto 30x0 0x30 0x0 0x30
+= stretch 30x0 200x30 0x0 0x30
+= 20 30x20 20x30 40x20 20x30
+= foo 30x0 0x30 0x0 0x30

@@ -216,7 +216,7 @@ layout_replaced_size(
 	if (!width_given && !css_length_relative(&box->style->width) && replaced_is_svg(box))
 		width_given = replaced_attribute(box, sideways ? "height" : "width", &width);
 	width_void = 0;
-	if (!width_given && box->style->width.unit == CSS_UNIT_AUTO)
+	if (!width_given)
 		width_void = replaced_svg_void(box, sideways ? 1 : 0);
 
 	/* A standalone SVG document's root <svg> without an explicit width fills the viewport. */
@@ -242,7 +242,7 @@ layout_replaced_size(
 	if (!height_given && !css_length_relative(&box->style->height) && replaced_is_svg(box))
 		height_given = replaced_attribute(box, sideways ? "width" : "height", &height);
 	height_void = 0;
-	if (!height_given && box->style->height.unit == CSS_UNIT_AUTO)
+	if (!height_given)
 		height_void = replaced_svg_void(box, sideways ? 0 : 1);
 
 	/* A standalone SVG document's root <svg> without an explicit height fills the viewport. */
