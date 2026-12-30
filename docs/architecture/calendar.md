@@ -602,6 +602,35 @@ is done (`CE_DONE`).  The other members of a change are not looked at.
 
 Host test: `tests/calendar-compare-host-test.sh`.
 
+### The daemon
+
+`calendarsync` (`usr/libexec`) runs while an account is used for calendars; the
+compositor starts it.  It is built on libonline's common daemon, with one row
+per service: Microsoft Graph for accounts of a company or a school and for
+personal ones.  An account of another service shows as broken.  Changes are not
+sent yet: every calendar is only looked at, and a change put into the queue is
+refused and stays blocked.
+
+Rounds come every 60 seconds while the account is in front, every 15 minutes
+behind, and every 30 minutes on battery.  The list of calendars is read at the
+start, an hour after the last time, five minutes after it while in front, and
+on the round after a calendar was found missing.  A shown calendar's events
+are read every round, a hidden one's at the start and once a day.
+
+A list is taken only whole: a page that fails, is not a list or points at
+another server changes nothing.  Only the first 200 calendars are kept.  The
+records are written only when they change.
+
+A calendar a list leaves out is not removed at once, because a service in
+trouble can give an empty or a short list for a while.  It is removed, with
+its events, only when at least two lists in a row were without it and ten
+minutes have passed since the first of them; a list that has it again starts
+the count over, and the count is kept in the record across restarts.  An event
+with a change that still waits stays, and then so does the calendar, to be
+looked at only.
+
+Host test: `tests/calendarsync-daemon-host-test.sh`.
+
 ### What Microsoft Graph gives
 
 `calendarsync/graph-event.c` reads one element of Graph's events or calendars
