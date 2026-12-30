@@ -56,13 +56,16 @@ void webaudio_graph_destroy(struct webaudio_graph *graph);
 
 struct webaudio_node *webaudio_graph_destination(struct webaudio_graph *graph);
 
+/* The graph's listener: a node with parameters and no inputs, held by the graph.  Made with it. */
+struct webaudio_node *webaudio_graph_listener(struct webaudio_graph *graph);
+
 /* Computes the next quantum: channels arrays of WEBAUDIO_QUANTUM floats, the destination's.  One thread at a time. */
 void webaudio_graph_render(struct webaudio_graph *graph, float *const *output);
 
 /* The frames computed so far. */
 uint64_t webaudio_graph_frame(struct webaudio_graph *graph);
 
-/* The nodes the graph holds, its destination among them. */
+/* The nodes the graph holds, its destination among them but not its listener. */
 uint32_t webaudio_graph_count(struct webaudio_graph *graph);
 
 /* Whether a source ended that webaudio_graph_ended would give. */

@@ -88,8 +88,11 @@ main(
 		printf("usage: calculator-history-host-test OUTDIR\n");
 		return 2;
 	}
+
+	/* The scratch directory of the test. */
 	test_base = argv[1];
 
+	/* Each group of cases. */
 	test_form();
 	test_broken();
 	test_locked();
@@ -103,10 +106,13 @@ main(
 	test_keep();
 	test_random();
 
+	/* Reports how many failed. */
 	if (test_failures != 0) {
 		printf("calculator-history-host-test: FAIL (%d)\n", test_failures);
 		return 1;
 	}
+
+	/* Succeeded: every case held. */
 	printf("calculator-history-host-test: PASS\n");
 	return 0;
 }
@@ -119,6 +125,8 @@ check(
 {
 	if (good)
 		return;
+
+	/* Counts it and says which. */
 	test_failures++;
 	printf("FAIL: %s\n", what);
 }
@@ -130,6 +138,7 @@ folder_new(
 {
 	char *made;
 
+	/* A new directory of its own under the scratch one. */
 	(void)snprintf(path, TEST_PATH_ROOM, "%s/h-XXXXXX", test_base);
 	made = mkdtemp(path);
 	if (made == NULL) {
@@ -156,11 +165,14 @@ file_write(
 {
 	FILE *file;
 
+	/* Replaces the file. */
 	file = fopen(path, "wb");
 	if (file == NULL) {
 		printf("FAIL: the file cannot be written\n");
 		exit(2);
 	}
+
+	/* With the bytes given. */
 	(void)fwrite(bytes, 1U, length, file);
 	(void)fclose(file);
 }
@@ -174,11 +186,14 @@ file_read(
 	FILE *file;
 	size_t length;
 
+	/* The text stays empty for a file that is not there. */
 	test_file[0] = '\0';
 	file_path(path, folder);
 	file = fopen(path, "rb");
 	if (file == NULL)
 		return test_file;
+
+	/* Reads it. */
 	length = fread(test_file, 1U, sizeof(test_file) - 1U, file);
 	test_file[length] = '\0';
 	(void)fclose(file);
@@ -194,6 +209,7 @@ history_file_write(
 {
 	char path[TEST_FILE_PATH_ROOM];
 
+	/* Writes the bytes as the folder's history file. */
 	file_path(path, folder);
 	file_write(path, bytes, length);
 }
@@ -212,6 +228,7 @@ add(
 	enum number_status status;
 	int read;
 
+	/* Reads the expression of the test. */
 	calc_expression_clear(&parsed);
 	read = calc_expression_read(&parsed, expression, strlen(expression));
 	check(read == 1, "the test's expression reads");
@@ -228,9 +245,12 @@ entry_text(
 {
 	static char text[CALC_TEXT_ROOM];
 
+	/* The text is empty past the last entry. */
 	text[0] = '\0';
 	if (index < history->count)
 		(void)calc_expression_write(&history->entries[index].expression, text, sizeof(text));
+
+	/* Succeeded: the entry's text. */
 	return text;
 }
 
@@ -246,11 +266,14 @@ expect(
 	int order;
 	int i;
 
+	/* The count first. */
 	if (history->count != count) {
 		printf("FAIL: %s: %d entries, not %d\n", what, history->count, count);
 		test_failures++;
 		return;
 	}
+
+	/* Then each expression. */
 	for (i = 0; i < count; i++) {
 		got = entry_text(history, i);
 		order = strcmp(got, expressions[i]);
@@ -271,6 +294,7 @@ expect_file(
 	const char *file;
 	int order;
 
+	/* The whole file against the text. */
 	file = file_read(folder);
 	order = strcmp(file, text);
 	if (order != 0) {
@@ -294,6 +318,7 @@ test_form(
 	struct stat status;
 	int error;
 
+	/* A folder without a file. */
 	folder_new(folder);
 	error = calc_history_open(&test_history, folder);
 	check(error == 0 && test_history.count == 0, "no file is an empty history");
@@ -309,6 +334,7 @@ test_form(
 	error = stat(path, &status);
 	check(error == 0 && (status.st_mode & 0777) == 0600, "the file's mode is 0600");
 
+	/* Another history reads it back. */
 	error = calc_history_open(&test_other, folder);
 	check(error == 0, "the file opens");
 	expect(&test_other, both, 2, "read back");
@@ -355,6 +381,7 @@ test_broken(
 	memcpy(bytes + length, tail, sizeof(tail) - 1U);
 	length += sizeof(tail) - 1U;
 
+	/* The file is written and read. */
 	folder_new(folder);
 	history_file_write(folder, bytes, length);
 	error = calc_history_open(&test_history, folder);
@@ -442,6 +469,7 @@ test_repeat(
 	char folder[TEST_PATH_ROOM];
 	int error;
 
+	/* A history of a new folder. */
 	folder_new(folder);
 	error = calc_history_open(&test_history, folder);
 	check(error == 0, "opens");
@@ -483,6 +511,7 @@ test_full(
 	int order;
 	int i;
 
+	/* More calculations than are kept. */
 	folder_new(folder);
 	error = calc_history_open(&test_history, folder);
 	check(error == 0, "opens");
@@ -491,6 +520,8 @@ test_full(
 		add(&test_history, 1000L + i, (i % 2) != 0 ? NUMBER_RADIANS : NUMBER_DEGREES,
 		    expression, "~3.14159265358979323846264338327950e0");
 	}
+
+	/* The newest two hundred are kept. */
 	check(test_history.count == CALC_HISTORY_MAX, "two hundred are kept");
 	check(test_history.entries[CALC_HISTORY_MAX - 1].when == 1001, "the oldest dropped");
 	error = calc_history_save(&test_history);
@@ -527,6 +558,7 @@ test_remove(
 	char folder[TEST_PATH_ROOM];
 	int error;
 
+	/* A history to remove entries from. */
 	folder_new(folder);
 	error = calc_history_open(&test_history, folder);
 	check(error == 0, "opens");
@@ -562,6 +594,7 @@ test_remove(
 	calc_history_remove(&test_history, 3);
 	expect(&test_history, again, 3, "no such entry");
 
+	/* Clearing removes them all. */
 	calc_history_clear(&test_history);
 	check(test_history.count == 0, "cleared");
 	error = calc_history_save(&test_history);
@@ -581,6 +614,7 @@ test_two_windows(
 	char folder[TEST_PATH_ROOM];
 	int error;
 
+	/* Calculations made at the same time. */
 	folder_new(folder);
 	error = calc_history_open(&test_history, folder);
 	add(&test_history, 1L, NUMBER_DEGREES, "1+1", "2");
@@ -650,17 +684,24 @@ test_two_processes(
 	int i;
 	int j;
 
+	/* Several processes save into one file at once. */
 	folder_new(folder);
 	(void)fflush(stdout);
 	for (i = 0; i < TEST_SAVERS; i++) {
 		child[i] = fork();
 		if (child[i] == 0)
 			_exit(save_many(folder, i));
+
+		/* Only the parent comes here. */
 		check(child[i] > 0, "a process starts");
 	}
+
+	/* Waits for each one. */
 	for (i = 0; i < TEST_SAVERS; i++) {
 		if (child[i] <= 0)
 			continue;
+
+		/* Its status says that every save of it did. */
 		waited = waitpid(child[i], &status, 0);
 		check(waited == child[i] && status == 0, "every save of a process succeeds");
 	}
@@ -679,6 +720,8 @@ test_two_processes(
 			}
 		}
 	}
+
+	/* Every calculation of every process is there. */
 	if (found != TEST_SAVERS * TEST_SAVES) {
 		printf("FAIL: two processes: %d of %d calculations are left\n", found, TEST_SAVERS * TEST_SAVES);
 		test_failures++;
@@ -695,9 +738,12 @@ save_many(
 	int error;
 	int i;
 
+	/* A process of its own opens, then saves again and again. */
 	error = calc_history_open(&test_history, folder);
 	if (error != 0)
 		return 1;
+
+	/* Each save adds one calculation. */
 	for (i = 0; i < TEST_SAVES; i++) {
 		(void)snprintf(expression, sizeof(expression), "%d+%d", saver + 1, i);
 		add(&test_history, 1000L + i, NUMBER_DEGREES, expression, "1");
@@ -721,12 +767,14 @@ test_unwritable(
 	int changed;
 	int error;
 
+	/* A history with one calculation saved. */
 	folder_new(folder);
 	error = calc_history_open(&test_history, folder);
 	add(&test_history, 1L, NUMBER_DEGREES, "1+1", "2");
 	error = calc_history_save(&test_history);
 	check(error == 0, "saves");
 
+	/* Its folder can then not be written. */
 	add(&test_history, 2L, NUMBER_DEGREES, "2+2", "4");
 	changed = chmod(folder, 0500);
 	check(changed == 0, "read only");
@@ -767,6 +815,7 @@ test_forget(
 	char folder[TEST_PATH_ROOM];
 	int error;
 
+	/* A saved history, changed, then forgotten. */
 	folder_new(folder);
 	error = calc_history_open(&test_history, folder);
 	add(&test_history, 1L, NUMBER_DEGREES, "1+1", "2");
@@ -793,6 +842,7 @@ test_keep(
 	char folder[TEST_PATH_ROOM];
 	int error;
 
+	/* A saved history, forgotten. */
 	folder_new(folder);
 	error = calc_history_open(&test_history, folder);
 	add(&test_history, 1L, NUMBER_DEGREES, "1+1", "2");
@@ -847,9 +897,12 @@ test_random(
 			seed = seed * 1103515245UL + 12345UL;
 			bytes[length + (seed >> 8) % line] = odd[(seed >> 20) % (sizeof(odd) - 1U)];
 		}
+
+		/* Appends the line. */
 		length += line;
 	}
 
+	/* The file of the damaged lines is read. */
 	folder_new(folder);
 	history_file_write(folder, bytes, length);
 	error = calc_history_open(&test_history, folder);

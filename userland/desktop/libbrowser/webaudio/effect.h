@@ -10,8 +10,9 @@
  * sounds on after its input stops (delay.c), the nodes that move channels,
  * the channel splitter, the channel merger and the stereo panner
  * (channel.c), the biquad filter (biquad.c), the wave shaper, which puts
- * each sample through a curve (shaper.c), and the analyser, which keeps the
- * latest sound to measure (analyser.c).
+ * each sample through a curve (shaper.c), the analyser, which keeps the
+ * latest sound to measure (analyser.c), and the panner, which places a
+ * sound in space around the graph's listener (panner.c).
  * Also the dynamics compressor, which turns loud sound down (compressor.c).
  */
 
@@ -55,6 +56,28 @@ extern const struct webaudio_kind webaudio_kind_shaper;
  */
 int webaudio_shaper_set_curve(struct webaudio_node *node, const float *curve, uint32_t count);
 int webaudio_shaper_set_oversample(struct webaudio_node *node, unsigned times);
+
+extern const struct webaudio_kind webaudio_kind_panner;		/* parameters: positionX, Y, Z, orientationX, Y, Z */
+
+/* How a panner turns a sound down with its distance from the listener. */
+enum webaudio_distance {
+	WEBAUDIO_DISTANCE_LINEAR,
+	WEBAUDIO_DISTANCE_INVERSE,
+	WEBAUDIO_DISTANCE_EXPONENTIAL
+};
+
+/* How a panner's distance and direction turn it down.  The caller checked the ranges. */
+struct webaudio_space {
+	enum webaudio_distance model;
+	double reference;
+	double most;
+	double rolloff;
+	double inner;			/* degrees */
+	double outer;
+	double outer_gain;
+};
+
+int webaudio_panner_set(struct webaudio_node *node, const struct webaudio_space *space);	/* 0 or EINVAL (another kind) */
 
 extern const struct webaudio_kind webaudio_kind_analyser;
 
