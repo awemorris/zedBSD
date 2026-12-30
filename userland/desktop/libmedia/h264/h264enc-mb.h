@@ -36,6 +36,10 @@
 /* The most bands a picture is divided into. */
 #define H264ENC_BANDS_MAX	8U
 
+/* What the load of a picture found of a macroblock: its source as the picture before's, or changed. */
+#define H264ENC_MB_SAME		0U
+#define H264ENC_MB_CHANGED	1U
+
 /* The threads that code an encoder's bands (h264enc-band.c). */
 struct h264enc_pool;
 
@@ -44,7 +48,9 @@ struct h264enc_pool;
  * first_row and rows never change after the open; rbsp and nal are the band's
  * own buffers, of room bytes each.  bits writes the slice into rbsp, nal_size
  * is the length of the slice's NAL unit in nal and error why it could not be
- * made, both of the last picture.
+ * made, both of the last picture.  written counts the macroblocks of the last
+ * picture that were not skipped, and changed, after a load, those whose source
+ * changed.
  */
 struct h264enc_band {
 	uint32_t first_row;
@@ -55,6 +61,8 @@ struct h264enc_band {
 	size_t nal_size;
 	size_t room;
 	int error;
+	uint32_t changed;
+	uint32_t written;
 };
 
 /*
@@ -100,6 +108,7 @@ struct h264sw_enc {
 	uint8_t *nz_u;
 	uint8_t *nz_v;
 	uint8_t *coded_qp;	/* each macroblock's quantizer when it was last written (not skipped); 255 before that */
+	uint8_t *mb_state;	/* each macroblock's H264ENC_MB_* after a load */
 	uint8_t code_of_cbp[2][48];	/* the codeNum of each coded_block_pattern, intra and inter, made at the open */
 	struct h264enc_band bands[H264ENC_BANDS_MAX];	/* the first band_count of them */
 	uint32_t band_count;

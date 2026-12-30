@@ -108,10 +108,20 @@
 #define TEST_BAND_HEIGHT	512U
 #define TEST_BAND_FRAMES	12U
 
-/* The size of the streams made with the caller's threads, 16 rows of macroblocks: four bands. */
+/*
+ * The size of the streams made with the caller's threads, 40 rows of
+ * macroblocks: four bands, with enough outside one band for the threads to be
+ * woken.
+ */
 #define TEST_THREADS_WIDTH	320U
-#define TEST_THREADS_HEIGHT	256U
-#define TEST_THREADS_FRAMES	6U
+#define TEST_THREADS_HEIGHT	640U
+#define TEST_THREADS_FRAMES	8U
+
+/*
+ * The picture of those streams that repeats the one before: the threads are
+ * not woken for the one after it, which changes everything again.
+ */
+#define TEST_THREADS_STILL	3U
 
 /* The room of one of those streams. */
 #define TEST_THREADS_BYTES	(1024U * 1024U)
@@ -1691,6 +1701,7 @@ test_caller_stream(
 	static uint8_t chroma[TEST_THREADS_WIDTH * TEST_THREADS_HEIGHT / 2U];
 	void *state;
 	unsigned frame;
+	unsigned page;
 	int error;
 
 	/* The encoder with four threads. */
@@ -1711,7 +1722,10 @@ test_caller_stream(
 	/* Each picture's access unit after the others. */
 	*size = 0U;
 	for (frame = 0; frame < TEST_THREADS_FRAMES; frame++) {
-		test_picture(luma, chroma, TEST_THREADS_WIDTH, TEST_THREADS_HEIGHT, TEST_SCROLL, frame);
+		page = frame;
+		if (frame == TEST_THREADS_STILL)
+			page = frame - 1U;
+		test_picture(luma, chroma, TEST_THREADS_WIDTH, TEST_THREADS_HEIGHT, TEST_SCROLL, page);
 		memset(&picture, 0, sizeof(picture));
 		picture.plane[0] = luma;
 		picture.plane[1] = chroma;

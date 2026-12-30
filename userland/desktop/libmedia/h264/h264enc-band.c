@@ -13,12 +13,14 @@
  * the counts and the quantizers of its own rows, and its own buffers; the
  * rest of the encoder it only reads.
  *
- * Each picture is a turn of the threads: the caller publishes the picture,
- * wakes the workers and, like them, takes one band at a time until none is
- * left, then waits until every band taken is coded.  The workers only wait
- * between two turns, so what the caller writes between two pictures (the
- * quantizer, the numbers of the slice headers) is seen by the next turn and
- * changed under none.
+ * Each job over a picture, its load or its coding, is a turn of the threads:
+ * the caller publishes the job, wakes the workers and, like them, takes one
+ * band at a time until none is left, then waits until every band taken is
+ * done.  The workers only wait between two turns, so what the caller writes
+ * between two turns (the quantizer, the numbers of the slice headers) is seen
+ * by the next one and changed under none.  A job that the workers could take
+ * little of from the caller is done by the caller alone: the workers stay
+ * asleep and no turn starts.
  */
 
 #include "h264enc-band.h"
@@ -38,6 +40,18 @@
 /* The most threads a recording takes when the caller leaves the number to the encoder. */
 #define H264ENC_BAND_RECORDING_THREADS	4U
 
+/*
+ * The workers are woken when the macroblocks expected to be coded outside the
+ * busiest band, all they could take off the caller's time, are more than this;
+ * below it, waking them costs more than they save.
+ */
+#define H264ENC_BAND_QUIET_MBS		384U
+
+/* What a turn of the threads does with each band. */
+#define H264ENC_BAND_LOAD		0
+#define H264ENC_BAND_CODE		1
+#define H264ENC_BAND_CODE_LOADED	2
+
 /* The name the caller's threads give a worker when theirs has none. */
 #define H264ENC_BAND_THREAD_NAME	"media-encode"
 
@@ -49,9 +63,9 @@ struct h264enc_worker {
 
 /*
  * The threads of one encoder's bands, from its open to its close, and the
- * turn they are in.  lock guards picture, is_idr, turn, next, left and quit.
- * turn counts the pictures; next is the first band no thread took and left the
- * bands not coded yet, so a band and its rows are one thread's at a time.  The
+ * turn they are in.  lock guards job, picture, is_idr, turn, next, left and
+ * quit.  turn counts the jobs; next is the first band no thread took and left
+ * the bands not done yet, so a band and its rows are one thread's at a time.  The
  * other members are set at the open and only read after it.
  */
 struct h264enc_pool {
@@ -59,6 +73,7 @@ struct h264enc_pool {
 	struct media_os_mutex lock;
 	struct media_os_cond work;	/* the workers wait here for a turn or quit */
 	struct media_os_cond done;	/* the caller waits here until none is left */
+	int job;			/* an H264ENC_BAND_* */
 	const struct media_encoder_picture *picture;
 	int is_idr;
 	uint64_t turn;
@@ -73,10 +88,14 @@ struct h264enc_pool {
 
 static uint32_t band_count_choose(const struct h264sw_enc *enc, const struct media_encoder_config *config);
 static int band_alloc(const struct h264sw_enc *enc, struct h264enc_band *band);
-static void band_encode(struct h264sw_enc *enc, struct h264enc_band *band, const struct media_encoder_picture *picture, int is_idr);
+static void band_run(struct h264sw_enc *enc, int job, const struct media_encoder_picture *picture, int is_idr);
+static uint32_t band_shared_work(const struct h264sw_enc *enc, int job, int is_idr);
+static void band_do(struct h264sw_enc *enc, struct h264enc_band *band, int job, const struct media_encoder_picture *picture, int is_idr);
+static void band_load(struct h264sw_enc *enc, struct h264enc_band *band, const struct media_encoder_picture *picture);
+static void band_encode(struct h264sw_enc *enc, struct h264enc_band *band, const struct media_encoder_picture *picture, int is_idr, int loaded);
 static void band_write_header(const struct h264sw_enc *enc, struct h264enc_band *band, int is_idr);
 static struct h264enc_pool *band_pool_start(struct h264sw_enc *enc, const struct media_threads *threads);
-static void band_pool_run(struct h264enc_pool *pool, const struct media_encoder_picture *picture, int is_idr);
+static void band_pool_run(struct h264enc_pool *pool, int job, const struct media_encoder_picture *picture, int is_idr);
 static void band_pool_take(struct h264enc_pool *pool);
 static void band_pool_stop(struct h264enc_pool *pool);
 static void band_worker_main(void *argument);
@@ -132,6 +151,16 @@ h264enc_bands_open(
 	return 0;
 }
 
+/* Takes a picture into the planes kept of it, a band at a time. */
+void
+h264enc_bands_load(
+	struct h264sw_enc *enc,
+	const struct media_encoder_picture *picture)
+{
+	/* Each band's macroblocks. */
+	band_run(enc, H264ENC_BAND_LOAD, picture, 0);
+}
+
 /*
  * Codes every band of a picture as its slice and joins the slices, in the
  * order of their rows, into the access unit.
@@ -140,19 +169,19 @@ int
 h264enc_bands_encode(
 	struct h264sw_enc *enc,
 	const struct media_encoder_picture *picture,
-	int is_idr)
+	int is_idr,
+	int loaded)
 {
 	const struct h264enc_band *band;
 	size_t size;
 	uint32_t index;
+	int job;
 
-	/* Each band's slice, with the threads or by the caller alone, one band after the other. */
-	if (enc->pool != NULL) {
-		band_pool_run(enc->pool, picture, is_idr);
-	} else {
-		for (index = 0U; index < enc->band_count; index++)
-			band_encode(enc, &enc->bands[index], picture, is_idr);
-	}
+	/* Each band's slice. */
+	job = H264ENC_BAND_CODE;
+	if (loaded != 0)
+		job = H264ENC_BAND_CODE_LOADED;
+	band_run(enc, job, picture, is_idr);
 
 	/* The slices one after the other; one that did not fit fails the picture. */
 	size = 0U;
@@ -257,15 +286,125 @@ band_alloc(
 }
 
 /*
+ * Does a job with every band: by the threads and the caller together, or by
+ * the caller alone, one band after the other, when the threads could take
+ * little from it or there are none.
+ */
+static void
+band_run(
+	struct h264sw_enc *enc,
+	int job,
+	const struct media_encoder_picture *picture,
+	int is_idr)
+{
+	uint32_t shared;
+	uint32_t index;
+
+	/* The threads take part when it is worth waking them. */
+	shared = band_shared_work(enc, job, is_idr);
+	if (enc->pool != NULL && shared > H264ENC_BAND_QUIET_MBS) {
+		band_pool_run(enc->pool, job, picture, is_idr);
+		return;
+	}
+
+	/* The caller does every band. */
+	for (index = 0U; index < enc->band_count; index++)
+		band_do(enc, &enc->bands[index], job, picture, is_idr);
+}
+
+/*
+ * The macroblocks a job is expected to code outside its busiest band: every
+ * one of a key picture, those a load found changed, or those the picture
+ * before wrote in each band.
+ */
+static uint32_t
+band_shared_work(
+	const struct h264sw_enc *enc,
+	int job,
+	int is_idr)
+{
+	const struct h264enc_band *band;
+	uint32_t work;
+	uint32_t total;
+	uint32_t most;
+	uint32_t index;
+
+	/* Each band's expected macroblocks. */
+	total = 0U;
+	most = 0U;
+	for (index = 0U; index < enc->band_count; index++) {
+		band = &enc->bands[index];
+		work = band->written;
+		if (job == H264ENC_BAND_CODE_LOADED)
+			work = band->changed;
+		if (is_idr != 0)
+			work = band->rows * enc->mb_w;
+		total += work;
+		if (work > most)
+			most = work;
+	}
+
+	/* Succeeded: all but the busiest band's. */
+	return total - most;
+}
+
+/* Does one job with one band. */
+static void
+band_do(
+	struct h264sw_enc *enc,
+	struct h264enc_band *band,
+	int job,
+	const struct media_encoder_picture *picture,
+	int is_idr)
+{
+	/* The load of its macroblocks, or their coding, from the picture or from what the load took of it. */
+	if (job == H264ENC_BAND_LOAD)
+		band_load(enc, band, picture);
+	else if (job == H264ENC_BAND_CODE_LOADED)
+		band_encode(enc, band, picture, is_idr, 1);
+	else
+		band_encode(enc, band, picture, is_idr, 0);
+}
+
+/* Takes a band's macroblocks of a picture and notes which changed. */
+static void
+band_load(
+	struct h264sw_enc *enc,
+	struct h264enc_band *band,
+	const struct media_encoder_picture *picture)
+{
+	uint32_t index;
+	uint32_t mbx;
+	uint32_t mby;
+	int changed;
+
+	/* Each macroblock of the band. */
+	band->changed = 0U;
+	for (mby = band->first_row; mby < band->first_row + band->rows; mby++) {
+		for (mbx = 0U; mbx < enc->mb_w; mbx++) {
+			changed = h264enc_mb_load(enc, picture, mbx, mby);
+			index = mby * enc->mb_w + mbx;
+			enc->mb_state[index] = H264ENC_MB_SAME;
+			if (changed != 0) {
+				enc->mb_state[index] = H264ENC_MB_CHANGED;
+				band->changed++;
+			}
+		}
+	}
+}
+
+/*
  * Codes one band of a picture as one I slice (is_idr) or P slice, into the
- * band's NAL unit, and leaves in band->error whether it fitted.
+ * band's NAL unit, and leaves in band->error whether it fitted.  loaded says
+ * the picture was taken into the planes and enc->mb_state already.
  */
 static void
 band_encode(
 	struct h264sw_enc *enc,
 	struct h264enc_band *band,
 	const struct media_encoder_picture *picture,
-	int is_idr)
+	int is_idr,
+	int loaded)
 {
 	struct h264enc_mb mb;
 	size_t first;
@@ -289,11 +428,18 @@ band_encode(
 	}
 
 	/* Each macroblock of the band in raster order: skipped, or predicted, written and reconstructed. */
+	band->written = 0U;
 	skip_run = 0U;
 	for (mby = band->first_row; mby < band->first_row + band->rows; mby++) {
 		for (mbx = 0U; mbx < enc->mb_w; mbx++) {
 			/* The macroblock of the picture, and whether it changed since the one before. */
-			changed = h264enc_mb_load(enc, picture, mbx, mby);
+			if (loaded != 0) {
+				changed = 0;
+				if (enc->mb_state[mby * enc->mb_w + mbx] == H264ENC_MB_CHANGED)
+					changed = 1;
+			} else {
+				changed = h264enc_mb_load(enc, picture, mbx, mby);
+			}
 
 			/* A P picture skips a macroblock that has nothing new to say. */
 			skipped = 0;
@@ -317,6 +463,7 @@ band_encode(
 			h264enc_mb_write(enc, band, mbx, mby, is_idr, &mb, skip_run);
 			h264enc_mb_rebuild(enc, mbx, mby, is_idr, &mb);
 			skip_run = 0U;
+			band->written++;
 		}
 	}
 
@@ -454,16 +601,18 @@ band_pool_start(
 	return pool;
 }
 
-/* Codes every band of a picture with the workers, and returns when all are coded. */
+/* Does a job with every band with the workers, and returns when all are done. */
 static void
 band_pool_run(
 	struct h264enc_pool *pool,
+	int job,
 	const struct media_encoder_picture *picture,
 	int is_idr)
 {
 	/* A new turn of the workers over the picture's bands. */
 	media_os_mutex_lock(&pool->lock);
 
+	pool->job = job;
 	pool->picture = picture;
 	pool->is_idr = is_idr;
 	pool->next = 0U;
@@ -480,8 +629,8 @@ band_pool_run(
 }
 
 /*
- * Takes and codes the bands of the turn until none is left.  The lock is held
- * on entry and on return, and not while a band is coded.
+ * Takes and does the bands of the turn until none is left.  The lock is held
+ * on entry and on return, and not while a band is done.
  */
 static void
 band_pool_take(
@@ -490,23 +639,25 @@ band_pool_take(
 	const struct media_encoder_picture *picture;
 	struct h264enc_band *band;
 	int is_idr;
+	int job;
 
 	/* Each band no thread took yet. */
 	while (pool->next < pool->enc->band_count) {
-		/* The band is this thread's, with the picture of the turn it belongs to. */
+		/* The band is this thread's, with the job and the picture of the turn it belongs to. */
 		band = &pool->enc->bands[pool->next];
 		pool->next++;
+		job = pool->job;
 		picture = pool->picture;
 		is_idr = pool->is_idr;
 
-		/* Its slice, beside the other threads. */
+		/* Its part of the job, beside the other threads. */
 		media_os_mutex_unlock(&pool->lock);
 
-		band_encode(pool->enc, band, picture, is_idr);
+		band_do(pool->enc, band, job, picture, is_idr);
 
 		media_os_mutex_lock(&pool->lock);
 
-		/* The last band coded lets the caller go. */
+		/* The last band done lets the caller go. */
 		pool->left--;
 		if (pool->left == 0U)
 			media_os_cond_signal(&pool->done);

@@ -153,11 +153,12 @@ enc_open(
 	enc->nz_u = (uint8_t *)calloc(mb_count, 4U);
 	enc->nz_v = (uint8_t *)calloc(mb_count, 4U);
 	enc->coded_qp = (uint8_t *)malloc(mb_count);
+	enc->mb_state = (uint8_t *)calloc(1U, mb_count);
 	enc->ps_buf = (uint8_t *)malloc(256U);
 	if (enc->cur_y == NULL || enc->cur_u == NULL || enc->cur_v == NULL ||
 	    enc->ref_y == NULL || enc->ref_u == NULL || enc->ref_v == NULL ||
 	    enc->nz_y == NULL || enc->nz_u == NULL || enc->nz_v == NULL ||
-	    enc->coded_qp == NULL ||
+	    enc->coded_qp == NULL || enc->mb_state == NULL ||
 	    enc->ps_buf == NULL) {
 		enc_close(enc);
 		return ENOMEM;
@@ -225,7 +226,7 @@ enc_send(
 		saved_qp = enc->qp;
 		if ((flags & MEDIA_ENCODE_HIGH_QUALITY) != 0U && enc->qp > 8U)
 			enc->qp = 8U;
-		error = h264enc_bands_encode(enc, picture, is_idr);
+		error = h264enc_bands_encode(enc, picture, is_idr, 0);
 		enc->qp = saved_qp;
 	}
 
@@ -356,6 +357,7 @@ enc_close(
 	free(enc->nz_u);
 	free(enc->nz_v);
 	free(enc->coded_qp);
+	free(enc->mb_state);
 	free(enc->ps_buf);
 	free(enc);
 }
