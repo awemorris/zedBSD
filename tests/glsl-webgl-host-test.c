@@ -12,10 +12,87 @@
  * the limits it keeps.  Build and run it with tests/glsl-webgl-host-test.sh,
  * with AddressSanitizer and UndefinedBehaviorSanitizer.
  *
- * usage: glsl-webgl-host-test   One line per check, PASS or FAIL.
+ * Built with WEBGL_TEST_FRONT_END defined, this file is instead the GPU
+ * drivers' SPIR-V parser (src/drivers/gpu/compiler/spirv.c), linked into the
+ * test so that the modules made are read as a driver reads them.
+ *
+ * usage: glsl-webgl-host-test [DIR]   One line per check, PASS or FAIL; the
+ * modules of the subscript checks are written into DIR for spirv-val.
+ * Nothing here is evidence about any GPU.
  */
 
-#define _POSIX_C_SOURCE 200809L
+const char *webgl_front_end(const unsigned int *words, unsigned long count, int fragment);
+
+#ifdef WEBGL_TEST_FRONT_END
+
+#include "src/drivers/gpu/compiler/spirv.c"
+
+#include <stdlib.h>
+
+/* The parser's memory, from the host's heap. */
+void *
+kern_malloc(
+	size_t size)
+{
+	/* The block. */
+	return malloc(size);
+}
+
+/* The parser's zeroed memory. */
+void *
+kern_calloc(
+	size_t count,
+	size_t size)
+{
+	/* The zeroed blocks. */
+	return calloc(count, size);
+}
+
+/* Returns the parser's memory. */
+void
+kern_free(
+	void *pointer)
+{
+	/* The block. */
+	free(pointer);
+}
+
+/*
+ * Parses a module as the GPU drivers do (with the GHCI profile): NULL when
+ * it is taken, the reason when it is refused.
+ */
+const char *
+webgl_front_end(
+	const unsigned int *words,
+	unsigned long count,
+	int fragment)
+{
+	struct drv_gpu_compile_diagnostic diagnostic;
+	struct drv_gpu_shader_ir *ir;
+	unsigned stage;
+	int error;
+
+	/* The module's stage. */
+	stage = DRV_GPU_STAGE_VERTEX;
+	if (fragment)
+		stage = DRV_GPU_STAGE_FRAGMENT;
+
+	/* Parsed, and what it made released. */
+	ir = NULL;
+	memset(&diagnostic, 0, sizeof(diagnostic));
+	error = drv_gpu_shader_parse_features(words, (uint32_t)count, stage, DRV_GPU_SPIRV_FEATURES_GHCI, &ir, &diagnostic);
+	if (ir != NULL)
+		drv_gpu_shader_ir_free(ir);
+	if (error == 0)
+		return NULL;
+
+	/* Succeeded: why it was refused. */
+	if (diagnostic.reason == NULL)
+		return "refused";
+	return diagnostic.reason;
+}
+
+#else
 
 #include "userland/desktop/libglesv2/glsl/glsl.h"
 
@@ -33,6 +110,16 @@
 /* The fragment shader header most cases start with. */
 #define FRAGMENT_HEADER	"precision mediump float;\n"
 
+/* The SPIR-V instructions the checks read. */
+#define OP_EXT_INST			12U
+#define OP_CONSTANT			43U
+#define OP_ACCESS_CHAIN			65U
+#define OP_VECTOR_EXTRACT_DYNAMIC	77U
+#define OP_I_ADD			128U
+
+/* GLSL.std.450's UMin. */
+#define STD450_UMIN	38U
+
 /* A source being built. */
 struct source {
 	char *text;
@@ -48,8 +135,27 @@ struct job {
 	char *log;
 };
 
+/* One program of a subscript check: its shaders, and the last elements its subscripts are brought to. */
+struct subscripts {
+	const char *name;
+	unsigned webgl;
+	const char *vertex;
+	const char *fragment;
+	uint32_t lasts;
+
+	/*
+	 * Whether the GPU drivers' parser takes it: they do not index the
+	 * inputs, a sampler array, or a vector or matrix of the uniforms at
+	 * run time (with or without WebGL), so those are only noted.
+	 */
+	int taken;
+};
+
 /* The checks that failed. */
 static unsigned failures;
+
+/* Where the modules are written for spirv-val (NULL: not written). */
+static const char *module_directory;
 
 static void report(const char *name, int passed, const char *log);
 static void expect_ok(const char *name, unsigned webgl, unsigned stage, unsigned extensions, const char *source);
@@ -69,11 +175,24 @@ static void expect_nesting(const char *form, unsigned deep, const char *head, co
 static void test_nesting(void);
 static void expect_length(const char *form, const char *head, const char *first, const char *part, const char *tail, unsigned parts, int compiles);
 static void test_lengths(void);
+static const uint32_t *definition(const uint32_t *words, size_t count, uint32_t id);
+static int inside(const uint32_t *words, size_t count, uint32_t lasts, unsigned *clamps);
+static unsigned instructions(const uint32_t *words, size_t count, unsigned opcode);
+static void write_module(const char *name, unsigned stage, const uint32_t *words, size_t count);
+static int link_case(const struct subscripts *check, struct glsl_program *program);
+static void check_subscripts(const struct subscripts *check);
+static void test_subscripts(void);
+static void test_once(void);
 
 int
 main(
-	void)
+	int argc,
+	char **argv)
 {
+	/* Where the modules go. */
+	if (argc > 1)
+		module_directory = argv[1];
+
 	/* Each group of checks. */
 	test_versions();
 	test_extensions();
@@ -82,6 +201,8 @@ main(
 	test_name_lengths();
 	test_nesting();
 	test_lengths();
+	test_subscripts();
+	test_once();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -739,3 +860,373 @@ test_lengths(
 		expect_length("else if", head, "if (u > 1.0) a = 1.0;", " else if (u > 2.0) a = 2.0;", " else a = 3.0; color = vec4(a); }\n", parts, compiles);
 	}
 }
+
+/* Returns the instruction that made an id (NULL: none of the constants and extended instructions). */
+static const uint32_t *
+definition(
+	const uint32_t *words,
+	size_t count,
+	uint32_t id)
+{
+	size_t at;
+	unsigned opcode;
+	unsigned length;
+
+	/* The constants and the extended instructions, the two a subscript may be. */
+	for (at = 5U; at < count; at += length) {
+		length = words[at] >> 16;
+		opcode = words[at] & 0xffffU;
+		if (length == 0U)
+			break;
+		if ((opcode == OP_CONSTANT || opcode == OP_EXT_INST) && words[at + 2U] == id)
+			return words + at;
+	}
+
+	/* Not one of them. */
+	return NULL;
+}
+
+/*
+ * Reports whether every subscript of a module is a constant or the UMin of
+ * something and a last element the case names (lasts: a bit for each), and
+ * nothing takes a vector's component by a computed index.  clamps counts
+ * the UMins.
+ */
+static int
+inside(
+	const uint32_t *words,
+	size_t count,
+	uint32_t lasts,
+	unsigned *clamps)
+{
+	const uint32_t *made;
+	const uint32_t *last;
+	size_t at;
+	unsigned opcode;
+	unsigned length;
+	unsigned index;
+
+	for (at = 5U; at < count; at += length) {
+		length = words[at] >> 16;
+		opcode = words[at] & 0xffffU;
+		if (length == 0U)
+			return 0;
+		if (opcode == OP_VECTOR_EXTRACT_DYNAMIC)
+			return 0;
+		if (opcode != OP_ACCESS_CHAIN)
+			continue;
+
+		/* Each index of the chain. */
+		for (index = 4U; index < length; index++) {
+			made = definition(words, count, words[at + index]);
+			if (made == NULL)
+				return 0;
+			if ((made[0] & 0xffffU) == OP_CONSTANT)
+				continue;
+			if (made[4] != STD450_UMIN)
+				return 0;
+			last = definition(words, count, made[6]);
+			if (last == NULL || (last[0] & 0xffffU) != OP_CONSTANT)
+				return 0;
+			if (last[3] >= 32U || (lasts & (1U << last[3])) == 0U)
+				return 0;
+			(*clamps)++;
+		}
+	}
+
+	/* Succeeded: every subscript stays inside. */
+	return 1;
+}
+
+/* Counts a module's instructions of an opcode. */
+static unsigned
+instructions(
+	const uint32_t *words,
+	size_t count,
+	unsigned opcode)
+{
+	size_t at;
+	unsigned length;
+	unsigned found;
+
+	found = 0U;
+	for (at = 5U; at < count; at += length) {
+		length = words[at] >> 16;
+		if (length == 0U)
+			break;
+		if ((words[at] & 0xffffU) == opcode)
+			found++;
+	}
+
+	/* Succeeded: how many there are. */
+	return found;
+}
+
+/* Writes one module for spirv-val. */
+static void
+write_module(
+	const char *name,
+	unsigned stage,
+	const uint32_t *words,
+	size_t count)
+{
+	char path[512];
+	const char *suffix;
+	FILE *file;
+	size_t written;
+	size_t at;
+
+	if (module_directory == NULL)
+		return;
+
+	/* The case's name as a file's. */
+	suffix = "vert";
+	if (stage == GLSL_STAGE_FRAGMENT)
+		suffix = "frag";
+	snprintf(path, sizeof(path), "%s/%s.%s.spv", module_directory, name, suffix);
+	for (at = strlen(module_directory) + 1U; path[at] != '\0'; at++) {
+		if (path[at] == ' ')
+			path[at] = '-';
+	}
+
+	/* The words. */
+	file = fopen(path, "wb");
+	if (file == NULL) {
+		report("write module", 0, path);
+		return;
+	}
+	written = fwrite(words, sizeof(*words), count, file);
+	if (fclose(file) != 0 || written != count)
+		report("write module", 0, path);
+}
+
+/* Compiles and links a case's two shaders; returns whether they did. */
+static int
+link_case(
+	const struct subscripts *check,
+	struct glsl_program *program)
+{
+	struct glsl_shader *vertex;
+	struct glsl_shader *fragment;
+	char *log;
+	int status;
+
+	/* Both shaders, saying which failed. */
+	vertex = glsl_compile_webgl(GLSL_STAGE_VERTEX, check->vertex, check->webgl, 0U, &log);
+	if (vertex == NULL) {
+		report(check->name, 0, log);
+		free(log);
+		return 0;
+	}
+	free(log);
+	fragment = glsl_compile_webgl(GLSL_STAGE_FRAGMENT, check->fragment, check->webgl, 0U, &log);
+	if (fragment == NULL) {
+		report(check->name, 0, log);
+		free(log);
+		glsl_shader_free(vertex);
+		return 0;
+	}
+	free(log);
+
+	/* The program. */
+	status = glsl_link(vertex, fragment, NULL, 0U, program, &log);
+	if (status != 0)
+		report(check->name, 0, log);
+	free(log);
+	glsl_shader_free(vertex);
+	glsl_shader_free(fragment);
+	return status == 0;
+}
+
+/*
+ * A program whose every computed subscript is brought inside, and whose
+ * modules the drivers' parser takes.
+ */
+static void
+check_subscripts(
+	const struct subscripts *check)
+{
+	struct glsl_program program;
+	const uint32_t *words;
+	const char *refused;
+	char label[128];
+	unsigned clamps;
+	unsigned stage;
+	size_t count;
+	int linked;
+	int passed;
+
+	linked = link_case(check, &program);
+	if (!linked)
+		return;
+
+	/* Each stage's module. */
+	passed = 1;
+	clamps = 0U;
+	for (stage = GLSL_STAGE_VERTEX; stage <= GLSL_STAGE_FRAGMENT; stage += GLSL_STAGE_FRAGMENT - GLSL_STAGE_VERTEX) {
+		words = program.code[stage];
+		count = program.words[stage];
+		if (!inside(words, count, check->lasts, &clamps))
+			passed = 0;
+		write_module(check->name, stage, words, count);
+		refused = webgl_front_end(words, count, stage == GLSL_STAGE_FRAGMENT);
+		if (refused == NULL)
+			continue;
+		if (check->taken) {
+			snprintf(label, sizeof(label), "front end: %s", check->name);
+			report(label, 0, refused);
+		} else {
+			printf("NOTE the drivers' parser refuses %s: %s\n", check->name, refused);
+		}
+	}
+
+	/* A subscript computed at run time was there to check. */
+	if (clamps == 0U)
+		passed = 0;
+	snprintf(label, sizeof(label), "subscripts: %s (%u brought inside)", check->name, clamps);
+	report(label, passed, NULL);
+	glsl_program_free(&program);
+}
+
+/* Every kind of thing a shader can index, at an index it computes. */
+static void
+test_subscripts(
+	void)
+{
+	static const char *flat1 = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+	static const char *flat3 = "#version 300 es\nin vec4 p;\nvoid main() { gl_Position = p; }\n";
+	static const char *head1 = FRAGMENT_HEADER "uniform float u;\nuniform int n;\nuniform mat4 m;\n";
+	static const char *head3 = "#version 300 es\nprecision mediump float;\nuniform float u;\nuniform int n;\nuniform uint k;\n"
+		"uniform mat4 m;\nuniform mat4 q;\nout vec4 color;\n";
+	static const struct {
+		const char *name;
+		unsigned webgl;
+		const char *body;
+		uint32_t lasts;
+		int taken;
+	} fragments[] = {
+		{ "uniform array", 1U, "uniform float a[4];\nvoid main() { gl_FragColor = vec4(a[n]); }\n", 1U << 3, 1 },
+		{ "uniform vector array", 1U, "uniform vec3 a[5];\nvoid main() { gl_FragColor = vec4(a[n].x); }\n", 1U << 4, 1 },
+		{ "uniform vector component", 1U, "uniform vec3 a[5];\nvoid main() { gl_FragColor = vec4(a[n][n]); }\n",
+		  (1U << 4) | (1U << 2), 0 },
+		{ "local array read and written", 1U,
+		  "void main() { float a[5]; a[n] = u; a[n + 1] += u; gl_FragColor = vec4(a[n]); }\n", 1U << 4, 1 },
+		{ "global array", 1U, "float a[6];\nvoid main() { a[n] = u; gl_FragColor = vec4(a[n]); }\n", 1U << 5, 1 },
+		{ "vector", 1U, "void main() { vec3 v = vec3(u); v[n] = u; v[n] += 1.0; gl_FragColor = vec4(v[n]); }\n", 1U << 2, 1 },
+		{ "matrix column", 1U, "void main() { mat3 a = mat3(u); a[n] = vec3(u); gl_FragColor = vec4(a[n][n], a[n].x, 0.0, 1.0); }\n", 1U << 2, 1 },
+		{ "struct arrays of arrays", 1U,
+		  "struct s { float x[3]; };\nvoid main() { s a[4]; a[n].x[n] = u; gl_FragColor = vec4(a[n].x[n]); }\n", (1U << 3) | (1U << 2), 1 },
+		{ "computed vector", 1U, "void main() { vec4 a = vec4(u); gl_FragColor = vec4((a * a)[n]); }\n", 1U << 3, 1 },
+		{ "function vector", 1U, "vec2 f() { return vec2(u); }\nvoid main() { gl_FragColor = vec4(f()[n]); }\n", 1U << 1, 1 },
+		{ "computed matrix", 1U, "void main() { gl_FragColor = (m * m)[n]; }\n", 1U << 3, 1 },
+		{ "constructor", 1U, "void main() { gl_FragColor = vec4(vec3(u, 0.0, 1.0)[n]); }\n", 1U << 2, 1 },
+		{ "out argument", 1U,
+		  "void g(out float x) { x = u; }\nvoid main() { float a[3]; g(a[n]); gl_FragColor = vec4(a[n]); }\n", 1U << 2, 1 },
+		{ "loop index", 1U,
+		  "uniform float a[4];\nvoid main() { float s = 0.0; for (int i = 0; i < 4; i++) s += a[i]; gl_FragColor = vec4(s); }\n", 1U << 3, 1 },
+		{ "sampler array", 1U,
+		  "uniform sampler2D t[2];\nvoid main() { vec4 s = vec4(0.0); for (int i = 0; i < 2; i++) s += texture2D(t[i], vec2(u)); gl_FragColor = s; }\n",
+		  1U << 1, 0 },
+		{ "swizzle of swizzle", 1U,
+		  "void main() { vec4 a[3]; a[n].zyx.x = u; gl_FragColor = vec4(a[n].xy.y, a[n].wz.yx.x, 0.0, 1.0); }\n", 1U << 2, 1 },
+		{ "uniform block array", 2U, "uniform B { float a[3]; vec4 v[2]; } b;\n"
+		  "void main() { color = vec4(b.a[n], b.v[n].x, 0.0, 1.0); }\n", (1U << 2) | (1U << 1), 1 },
+		{ "uniform block vector and matrix", 2U, "uniform B { vec4 v; mat2x3 h; } b;\n"
+		  "void main() { color = vec4(b.v[n], b.h[n][n], 0.0, 1.0); }\n", (1U << 3) | (1U << 1) | (1U << 2), 0 },
+		{ "unsigned index", 2U, "void main() { float a[7]; a[k] = u; color = vec4(a[k]); }\n", 1U << 6, 1 },
+		{ "function array", 2U, "float[3] f() { float a[3]; a[0] = u; a[1] = u; a[2] = u; return a; }\n"
+		  "void main() { color = vec4(f()[n]); }\n", 1U << 2, 1 },
+		{ "computed array", 2U, "void main() { float a[2] = float[2](u, u); float b[2]; b = a; color = vec4((b = a)[n]); }\n", 1U << 1, 1 },
+		{ "non-square matrix", 2U, "void main() { mat4x2 a = mat4x2(u); color = vec4(a[n][n], 0.0, 0.0, 1.0); }\n", (1U << 3) | (1U << 1), 1 },
+	};
+	static const struct subscripts stages[] = {
+		{ "varying array", 1U,
+		  "attribute vec4 p;\nvarying float v[3];\nvoid main() { int i = int(p.x); v[i] = p.y; gl_Position = p; }\n",
+		  FRAGMENT_HEADER "uniform int n;\nvarying float v[3];\nvoid main() { gl_FragColor = vec4(v[n]); }\n",
+		  1U << 2, 0 },
+		{ "attribute matrix", 1U,
+		  "attribute mat3 a;\nuniform int n;\nvoid main() { gl_Position = vec4(a[n], 1.0); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U << 2, 0 },
+		{ "vertex uniform array", 1U,
+		  "attribute vec4 p;\nuniform mat4 bones[24];\nvoid main() { gl_Position = bones[int(p.w)] * p; }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  1U << 23, 1 },
+	};
+	struct subscripts check;
+	struct source source;
+	size_t index;
+
+	/* The fragment shader's cases, then those of the two stages. */
+	for (index = 0U; index < sizeof(fragments) / sizeof(fragments[0]); index++) {
+		source.text = NULL;
+		if (fragments[index].webgl == 1U) {
+			append(&source, head1);
+			check.vertex = flat1;
+		} else {
+			append(&source, head3);
+			check.vertex = flat3;
+		}
+		append(&source, fragments[index].body);
+		check.name = fragments[index].name;
+		check.webgl = fragments[index].webgl;
+		check.fragment = source.text;
+		check.lasts = fragments[index].lasts;
+		check.taken = fragments[index].taken;
+		check_subscripts(&check);
+		free(source.text);
+	}
+	for (index = 0U; index < sizeof(stages) / sizeof(stages[0]); index++)
+		check_subscripts(&stages[index]);
+}
+
+/* A subscript with a side effect runs once: one integer addition for each i++. */
+static void
+test_once(
+	void)
+{
+	static const char *vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+	static const char *head = FRAGMENT_HEADER "uniform int n;\nuniform float u;\n";
+	static const struct {
+		const char *name;
+		const char *body;
+		unsigned additions;
+	} cases[] = {
+		{ "array add", "void main() { float a[3]; int i = n; a[i++] += 1.0; gl_FragColor = vec4(a[0]); }\n", 1U },
+		{ "vector add", "void main() { vec3 a; int i = n; a[i++] += 1.0; gl_FragColor = vec4(a, 1.0); }\n", 1U },
+		{ "swizzle written", "void main() { vec4 a[3]; int i = n; a[i++].xy.x = u; gl_FragColor = a[0]; }\n", 1U },
+		{ "swizzle read", "void main() { vec4 a[3]; int i = n; gl_FragColor = vec4(a[i++].zy.x); }\n", 1U },
+		{ "index of a swizzle", "void main() { vec4 a[3]; int i = n; gl_FragColor = vec4(a[i++].zy[0]); }\n", 1U },
+		{ "swizzle of a computed index", "vec4 f() { return vec4(u); }\n"
+		  "void main() { int i = n; gl_FragColor = vec4(f()[i++]) + f().xy.yx.xxxx; }\n", 1U },
+		{ "matrix", "void main() { mat3 a; int i = n; a[i++][i++] += 1.0; gl_FragColor = vec4(a[0], 1.0); }\n", 2U },
+	};
+	struct subscripts check;
+	struct glsl_program program;
+	struct source source;
+	char label[128];
+	unsigned additions;
+	size_t index;
+	int linked;
+
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.text = NULL;
+		append(&source, head);
+		append(&source, cases[index].body);
+		check.name = cases[index].name;
+		check.webgl = 1U;
+		check.vertex = vertex;
+		check.fragment = source.text;
+		linked = link_case(&check, &program);
+		if (linked) {
+			additions = instructions(program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT], OP_I_ADD);
+			snprintf(label, sizeof(label), "once: %s (%u additions)", cases[index].name, additions);
+			report(label, additions == cases[index].additions, NULL);
+			write_module(cases[index].name, GLSL_STAGE_FRAGMENT, program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT]);
+			glsl_program_free(&program);
+		}
+		free(source.text);
+	}
+}
+
+#endif

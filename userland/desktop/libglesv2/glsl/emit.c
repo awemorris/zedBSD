@@ -32,6 +32,9 @@
 /* GLSL.std.450's FrexpStruct: a value's significand and exponent as a struct of two members. */
 #define EMIT_FREXP_STRUCT	52U
 
+/* GLSL.std.450's UMin. */
+#define EMIT_UMIN		38U
+
 static unsigned emit_type_slot(struct emit_state *state, const struct glsl_type *type);
 static uint32_t emit_layout_type(struct emit_state *state, const struct glsl_type *type);
 static void emit_layout_members(struct emit_state *state, uint32_t structure, unsigned member, const struct glsl_type *type, uint32_t offset, const char *name, unsigned row_major);
@@ -109,6 +112,7 @@ static void emit_chain_below(struct emit_state *state, struct glsl_node *node);
 static int emit_chained(struct emit_state *state, const struct glsl_node *node);
 static int emit_is_path(struct emit_state *state, const struct glsl_node *node);
 static int emit_swizzled_path(struct emit_state *state, struct glsl_node *node, struct emit_path *path);
+static uint32_t emit_inside(struct emit_state *state, struct emit_value index, const struct glsl_type *object, const struct glsl_node *node);
 static struct emit_value emit_call(struct emit_state *state, struct glsl_node *node);
 static struct emit_value emit_constructor(struct emit_state *state, struct glsl_node *node);
 static unsigned emit_scalars(struct emit_state *state, struct emit_value value, uint32_t *ids, unsigned capacity);
@@ -3289,9 +3293,9 @@ emit_path(
 		if (status != 0 || path->swizzle_count != 0U || path->index_count == 16U)
 			return -1;
 
-		/* The index, constant or computed. */
+		/* The index, constant or computed (a web page's computed one brought inside). */
 		index = glsl_emit_expression(state, node->child[1]);
-		path->indices[path->index_count] = index.id;
+		path->indices[path->index_count] = emit_inside(state, index, node->child[0]->type, node->child[1]);
 		path->index_count++;
 		path->type = node->type;
 		return 0;
@@ -3584,16 +3588,14 @@ emit_selection(
 		return result;
 	}
 
-	/* A vector's component at a computed index. */
+	/* The index at run time, a web page's brought inside the value. */
 	index = glsl_emit_expression(state, node->child[1]);
-	if (object.type->kind == GLSL_KIND_VECTOR) {
-		operands[0] = object.id;
-		operands[1] = index.id;
-		result = emit_value_of(glsl_emit_op(state, SPV_OP_VECTOR_EXTRACT_DYNAMIC, glsl_emit_type(state, node->type), operands, 2U), node->type);
-		return result;
-	}
+	index.id = emit_inside(state, index, node->child[0]->type, node->child[1]);
 
-	/* An array's element or a matrix's column at a computed index: through a temporary variable. */
+	/*
+	 * An array's element, a matrix's column or a vector's component at a
+	 * computed index: through a temporary variable.
+	 */
 	temporary = emit_variable(state, object.type);
 	operands[0] = temporary;
 	operands[1] = object.id;
@@ -3702,6 +3704,60 @@ emit_increment(
 
 	/* Succeeded: the new value. */
 	return changed;
+}
+
+/*
+ * Brings a computed subscript inside what it indexes, for a web page's
+ * shader (any other is returned as it is): the lesser, unsigned, of it and
+ * the last element, which a negative one becomes too.
+ */
+static uint32_t
+emit_inside(
+	struct emit_state *state,
+	struct emit_value index,
+	const struct glsl_type *object,
+	const struct glsl_node *node)
+{
+	uint32_t operands[4];
+	uint32_t type;
+	uint32_t unsigned_index;
+	uint32_t last;
+	uint32_t inside;
+	unsigned length;
+
+	/* A constant one was checked against the object by the checker. */
+	if (state->shader->webgl == 0U || node->constant != NULL)
+		return index.id;
+
+	/* What the subscript indexes. */
+	length = 0U;
+	if (object->kind == GLSL_KIND_ARRAY)
+		length = object->length;
+	if (object->kind == GLSL_KIND_MATRIX)
+		length = object->columns;
+	if (object->kind == GLSL_KIND_VECTOR)
+		length = object->components;
+
+	/* A web page's shader has no array without a length (the link fails, rather than leave the index unbounded). */
+	if (length == 0U)
+		longjmp(*state->module->arena->failure, 1);
+
+	/* The index as unsigned: a negative one becomes larger than the last element. */
+	type = glsl_emit_type(state, glsl_type_scalar(GLSL_BASE_UINT));
+	unsigned_index = index.id;
+	if (index.type->base == GLSL_BASE_INT)
+		unsigned_index = glsl_emit_op(state, SPV_OP_BITCAST, type, &index.id, 1U);
+	last = emit_uint(state, length - 1U);
+
+	/* UMin of the two. */
+	operands[0] = state->module->std450;
+	operands[1] = EMIT_UMIN;
+	operands[2] = unsigned_index;
+	operands[3] = last;
+	inside = glsl_emit_op(state, SPV_OP_EXT_INST, type, operands, 4U);
+
+	/* Succeeded: the index inside. */
+	return inside;
 }
 
 /* Emits a binary operator. */
