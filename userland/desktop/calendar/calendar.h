@@ -300,6 +300,7 @@ struct cal_view {
 	 */
 	int64_t edit_number;
 	struct ce_group *edit_group;
+	int edit_foreign;		/* an account's event: no item of the store's */
 
 	/*
 	 * The editor's other fields: the end's day, the place, a repeat's

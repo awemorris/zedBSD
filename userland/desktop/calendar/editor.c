@@ -71,6 +71,8 @@ static const char *const editor_freqs[6] = { "", "DAILY", "WEEKLY", "MONTHLY", "
 static void editor_reset(struct cal_view *view);
 static int editor_turn_values(const struct ce_group *group, const char *name, struct ce_event **values);
 static void editor_load(struct cal_view *view, const struct ce_group *group);
+static void editor_marks(struct cal_view *view, const struct ce_group *group, const struct ce_event *values);
+static int editor_is_new(const struct cal_view *view);
 static void editor_form_read(struct cal_view *view, const struct ce_group *group);
 static void editor_shown(const struct ce_when *when, struct cal_date *date, int *minute);
 static void editor_values_end(const struct ce_event *values, struct cal_date *date, int *minute);
@@ -233,10 +235,8 @@ editor_open(
 {
 	const struct cal_item *items;
 	const struct ce_group *group;
-	const struct ce_event *master;
 	struct ce_event *values;
 	size_t count;
-	int series;
 	int error;
 
 	/* An account's event is not opened yet. */
@@ -271,17 +271,7 @@ editor_open(
 	if (turn != NULL)
 		(void)snprintf(view->edit_name, sizeof(view->edit_name), "%s", turn->name);
 
-	/*
-	 * A series whose rules are only partly understood, or in a zone nobody
-	 * knows, one changed turn without its series and an end this program
-	 * cannot read keep their days and times.
-	 */
-	master = group->master;
-	series = group->rule_count != 0 || group->date_count != 0;
-	view->edit_repeats = series || group->spread != 0 || group->change_count != 0 || master->original[0] != '\0';
-	view->edit_fixed = (master->marks & CE_END_UNREAD) != 0U || (values->marks & CE_END_UNREAD) != 0U || master->original[0] != '\0' || group->spread != 0;
-	if (series && ((group->partly & CE_PARTLY_STRANGE) != 0U || (master->start.zone == NULL && master->start.zone_name[0] != '\0')))
-		view->edit_fixed = 1;
+	editor_marks(view, group, values);
 	if (!items[index].memo)
 		editor_load(view, group);
 
@@ -473,6 +463,7 @@ editor_reset(
 {
 	editor_release(view);
 	view->edit_number = 0;
+	view->edit_foreign = 0;
 	view->edit_repeats = 0;
 	view->edit_fixed = 0;
 	view->edit_confirm = CAL_ASK_NONE;
@@ -552,6 +543,37 @@ editor_turn_values(
 	/* Succeeded: the turn's values. */
 	*values = copy;
 	return 0;
+}
+
+/*
+ * Marks whether the event repeats and whether its days and times are only
+ * shown: a series whose rules are only partly understood, or in a zone nobody
+ * knows, one changed turn without its series and an end this program cannot
+ * read keep their days and times.
+ */
+static void
+editor_marks(
+	struct cal_view *view,
+	const struct ce_group *group,
+	const struct ce_event *values)
+{
+	const struct ce_event *master;
+	int series;
+
+	master = group->master;
+	series = group->rule_count != 0 || group->date_count != 0;
+	view->edit_repeats = series || group->spread != 0 || group->change_count != 0 || master->original[0] != '\0';
+	view->edit_fixed = (master->marks & CE_END_UNREAD) != 0U || (values->marks & CE_END_UNREAD) != 0U || master->original[0] != '\0' || group->spread != 0;
+	if (series && ((group->partly & CE_PARTLY_STRANGE) != 0U || (master->start.zone == NULL && master->start.zone_name[0] != '\0')))
+		view->edit_fixed = 1;
+}
+
+/* Tells whether the editor holds an event not kept anywhere yet (not a file's item, nor an account's event). */
+static int
+editor_is_new(
+	const struct cal_view *view)
+{
+	return view->edit_index < 0 && !view->edit_foreign;
 }
 
 /* Fills the editor's fields from the values of the turn, and the repeat from its series. */
@@ -1054,7 +1076,7 @@ editor_main(
 	/* The title of the editor and the day. */
 	x = area->x + 4;
 	y = top + 22;
-	heading = view->edit_index < 0 ? kl_tr("New Event") : kl_tr("Edit Event");
+	heading = editor_is_new(view) ? kl_tr("New Event") : kl_tr("Edit Event");
 	(void)kl_text_draw(style->text, style->canvas, x, y, heading, strlen(heading), 18U, 1, style->theme->text);
 	error = editor_field_date(&view->edit_date, &view->edit.date, &date);
 	line[0] = '\0';
@@ -1174,7 +1196,7 @@ editor_when_rows(
 		view->edit_changed = 1;
 
 		/* A new event's alert follows: none for the whole day, ten minutes before a time. */
-		if (view->edit_index < 0 && !view->edit_alarm_chosen)
+		if (editor_is_new(view) && !view->edit_alarm_chosen)
 			view->edit_alarm = on ? CAL_ALARM_NONE : 10;
 	}
 	field.x = x + area->width - 60;
@@ -1862,7 +1884,7 @@ editor_buttons(
 	button.y = area->y + area->height - CAL_EDIT_BUTTONS;
 
 	/* Delete, for one kept. */
-	if (view->edit_index >= 0) {
+	if (!editor_is_new(view)) {
 		button.x = area->x + 4;
 		button.width = editor_button_width(style, kl_tr("Delete"));
 		clicked = kl_button(ui, style, CAL_ID_EDIT_DELETE, &button, kl_tr("Delete"), 0U);
@@ -2046,7 +2068,7 @@ editor_series(
 	const struct ce_group *group;
 
 	group = view->edit_group;
-	if (view->edit_index < 0 || group == NULL)
+	if (editor_is_new(view) || group == NULL)
 		return 0;
 
 	return group->rule_count != 0 || group->date_count != 0;
@@ -2199,7 +2221,7 @@ editor_save(
 	/* New days or times, against those filled. */
 	editor_shown(&view->edit_values->start, &was_start_date, &was_start);
 	editor_values_end(view->edit_values, &was_end_date, &was_end);
-	moved = view->edit_index < 0 || view->edit.all_day != view->edit_values->start.all_day ||
+	moved = editor_is_new(view) || view->edit.all_day != view->edit_values->start.all_day ||
 		!cal_same_day(&start_date, &was_start_date) || !cal_same_day(&end_date, &was_end_date) ||
 		(!view->edit.all_day && (start != was_start || end != was_end));
 	if (moved && !view->edit_fixed) {
@@ -2212,7 +2234,7 @@ editor_save(
 	}
 
 	/* A new alert. */
-	if (view->edit_alarm != CAL_ALARM_KEEP && (view->edit_index < 0 || view->edit_alarm != view->edit_alarm_was)) {
+	if (view->edit_alarm != CAL_ALARM_KEEP && (editor_is_new(view) || view->edit_alarm != view->edit_alarm_was)) {
 		values->alarm_count = 0U;
 		values->marks &= ~(CE_ALARM_DEFAULT | CE_ALARM_NONE | CE_ALARM_UNWRITTEN);
 		if (view->edit_alarm != CAL_ALARM_NONE) {
@@ -2463,7 +2485,7 @@ editor_words(
 
 	/* The title; none written takes the calendar's. */
 	error = 0;
-	if (view->edit_index < 0 || strcmp(view->edit_title.text, view->edit_title_was) != 0) {
+	if (editor_is_new(view) || strcmp(view->edit_title.text, view->edit_title_was) != 0) {
 		title = view->edit_title.length != 0U ? view->edit_title.text : editor_title(view->edit.list);
 		error = ce_event_text(&values->title, title);
 		*fields |= CE_F_TITLE;
@@ -2500,9 +2522,9 @@ editor_notes(
 	size_t rest;
 	int error;
 
-	if (view->edit_index >= 0 && !view->edit_text_changed)
+	if (!editor_is_new(view) && !view->edit_text_changed)
 		return 0;
-	if (view->edit_index >= 0 && (values->marks & CE_NOTES_CUT) != 0U) {
+	if (!editor_is_new(view) && (values->marks & CE_NOTES_CUT) != 0U) {
 		editor_refused(view, EMSGSIZE, now_us);
 		return EMSGSIZE;
 	}
@@ -2571,7 +2593,7 @@ editor_keep(
 	edit.rule = rule;
 
 	/* A new event, with its repeat. */
-	if (view->edit_index < 0) {
+	if (editor_is_new(view)) {
 		group = ce_group_new();
 		if (group == NULL)
 			return ENOMEM;
