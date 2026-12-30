@@ -150,7 +150,11 @@ static int directory_fails;
 static int file_writes;
 static int variable_writes;
 static int indication_writes;
+static EFI_STATUS indication_status;
 static int resets;
+static int reset_type;
+static int reset_words_shown;
+static char reset_words[ZBL_MENU_TEXT_SIZE];
 static int watchdog_stops;
 
 /* Memory. */
@@ -978,9 +982,11 @@ fake_set_variable(CHAR16 *name, const EFI_GUID *vendor, UINT32 attributes, UINTN
 	(void)vendor;
 	(void)attributes;
 	(void)data;
-	if (name[0] == 'O')
+	if (name[0] == 'O') {
 		indication_writes++;
-	else if (size != 0 && !(name[0] == 'Z' && name[6] == 'B' && name[10] == 'K'))
+		return indication_status;
+	}
+	if (size != 0 && !(name[0] == 'Z' && name[6] == 'B' && name[10] == 'K'))
 		variable_writes++;
 	return EFI_SUCCESS;
 }
@@ -988,11 +994,20 @@ fake_set_variable(CHAR16 *name, const EFI_GUID *vendor, UINT32 attributes, UINTN
 static void EFIAPI
 fake_reset_system(int type, EFI_STATUS status, UINTN size, void *data)
 {
-	(void)type;
+	struct zbl_canvas canvas;
+
 	(void)status;
 	(void)size;
 	(void)data;
 	resets++;
+	reset_type = type;
+
+	/* The words must be on the screen already: nothing draws after this call. */
+	(void)snprintf(reset_words, sizeof(reset_words), "%s", boot_menu.refused ? boot_menu.refusal : "");
+	memset(expected_screen, 0, sizeof(expected_screen));
+	zbl_canvas_init(&canvas, expected_screen, SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH);
+	zbl_menu_draw(&boot_menu, &canvas);
+	reset_words_shown = memcmp(expected_screen, screen, SCREEN_WIDTH * SCREEN_HEIGHT * 4U) == 0;
 	siglongjmp(stopped, RUN_RESET);
 }
 
@@ -1068,7 +1083,11 @@ world_reset(void)
 	file_writes = 0;
 	variable_writes = 0;
 	indication_writes = 0;
+	indication_status = EFI_SUCCESS;
 	resets = 0;
+	reset_type = -1;
+	reset_words_shown = 0;
+	reset_words[0] = '\0';
 	watchdog_stops = 0;
 	picture_budget = 1000;
 	pictures_allocated = 0;
@@ -1364,6 +1383,68 @@ test_leave(void)
 	check_booted(2, "rootpart=PARTUUID=" TEXT_A);
 }
 
+/* Paints what the firmware left on the screen before the loader ran. */
+static void
+paint_firmware_picture(void)
+{
+	size_t index;
+
+	for (index = 0; index < (size_t)mode_info.HorizontalResolution * mode_info.VerticalResolution; index++)
+		screen[index] = 0x00c0d0e0U ^ (uint32_t)(index % 251U);
+	memcpy(expected_screen, screen, sizeof(screen));
+}
+
+static int
+screen_is_black(void)
+{
+	size_t index;
+
+	for (index = 0; index < (size_t)mode_info.HorizontalResolution * mode_info.VerticalResolution; index++) {
+		if (screen[index] != 0U)
+			return 0;
+	}
+	return 1;
+}
+
+#define FIRMWARE_LOGO_TEXT USUAL "kmsg=quiet\nlogo=firmware\n"
+
+/* logo=firmware: the picture stays through a usual start, and is black after the menu. */
+static void
+test_firmware_logo(void)
+{
+	case_name = "firmware logo, no key";
+	world_reset();
+	set_text("zedbsd.cfg", FIRMWARE_LOGO_TEXT);
+	paint_firmware_picture();
+	run(5000);
+	check_booted(1, "logo=firmware");
+	check(memcmp(screen, expected_screen, (size_t)mode_info.HorizontalResolution * mode_info.VerticalResolution * 4U) == 0,
+	      "the firmware's picture is left");
+	check(console_used == 0U, "no text was written");
+
+	case_name = "firmware logo, Esc from the menu";
+	world_reset();
+	set_text("zedbsd.cfg", FIRMWARE_LOGO_TEXT);
+	paint_firmware_picture();
+	KEY_PLAIN(10);
+	KEY_ESC(20);
+	run(5000);
+	check_booted(1, "logo=firmware");
+	check(screen_is_black(), "the screen is black after the menu");
+
+	case_name = "firmware logo, booted from the menu";
+	world_reset();
+	set_text("zedbsd.cfg", FIRMWARE_LOGO_TEXT);
+	paint_firmware_picture();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_UP(30);
+	KEY_ENTER(40);
+	run(5000);
+	check_booted(1, "logo=firmware");
+	check(screen_is_black(), "the screen is black after the menu");
+}
+
 static void
 test_pictures(void)
 {
@@ -1455,6 +1536,22 @@ test_refusals(void)
 	run(5000);
 	check(ran == RUN_RESET, "the machine restarts");
 	check(indication_writes == 1, "the firmware settings were asked for");
+	check(reset_type == EfiResetCold, "it is a restart");
+	check(strcmp(reset_words, "Restarting into firmware settings...") == 0 && reset_words_shown, "the words came first");
+	check_clean();
+
+	case_name = "firmware settings refused";
+	world_reset();
+	indication_status = EFI_DEVICE_ERROR;
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	run(500);
+	check(resets == 0, "the machine goes on");
+	check(boot_menu.refused && strcmp(boot_menu.refusal, "The firmware settings cannot be opened from here.") == 0, "the refusal is told");
 	check_clean();
 
 	case_name = "restart";
@@ -1469,6 +1566,24 @@ test_refusals(void)
 	run(5000);
 	check(ran == RUN_RESET, "the machine restarts");
 	check(indication_writes == 0, "no variable for a restart");
+	check(reset_type == EfiResetCold, "it is a restart");
+	check(strcmp(reset_words, "Restarting...") == 0 && reset_words_shown, "the words came first");
+	check_clean();
+
+	case_name = "power off";
+	world_reset();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	run(5000);
+	check(ran == RUN_RESET, "the machine turns off");
+	check(reset_type == EfiResetShutdown, "it is a power off");
+	check(strcmp(reset_words, "Turning off...") == 0 && reset_words_shown, "the words came first");
 	check_clean();
 }
 
@@ -1833,6 +1948,7 @@ main(int argc, char **argv)
 	test_choices();
 	test_time();
 	test_leave();
+	test_firmware_logo();
 	test_pictures();
 	test_refusals();
 	test_sizes();

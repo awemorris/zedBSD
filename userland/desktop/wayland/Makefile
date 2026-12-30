@@ -176,6 +176,9 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/audio-stream.c \
 	userland/desktop/wayland/bluetooth-ask.c \
 	userland/desktop/wayland/admin-ask.c \
+	userland/desktop/wayland/confirm-form.c \
+	userland/desktop/wayland/confirm-ask.c \
+	userland/desktop/wayland/confirm-draw.c \
 	userland/desktop/wayland/system-dialog.c \
 	$(KL_BACKEND_SECURITY_KEY_SOURCES) \
 	userland/base/libpasskey/os-zedbsd.c \

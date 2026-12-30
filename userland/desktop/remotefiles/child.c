@@ -77,6 +77,13 @@
 #define CHILD_TEST_MS		180000LL
 
 /*
+ * The most shared folders a test tells, and the most bytes of their names and
+ * notes as they are written in a message, so that the answer stays under one.
+ */
+#define CHILD_SHARES_MOST	256U
+#define CHILD_SHARES_BYTES	32768U
+
+/*
  * How long one try of the mount waits for the mount an earlier child left, and
  * how long until the next try while programs keep files of it open.
  */
@@ -124,6 +131,12 @@ struct child_secret {
 	char secret[1025];
 	int remember;
 	int used;
+};
+
+/* A shared folder a test found. */
+struct child_share {
+	char name[256];
+	char note[128];			/* what the server says of it; cut when longer */
 };
 
 /* What the parent was last told of the connection. */
@@ -191,6 +204,11 @@ struct child_state {
 	int test_done;
 	int test_error;
 	char test_detail[256];
+	struct child_share *shares;	/* of a test that listed them; the test thread fills these before test_done */
+	size_t share_count;
+	size_t share_bytes;
+	int shares_more;		/* the server has more than are kept */
+	int shares_told;		/* the test listed them, also when there are none */
 	struct child_told told;
 };
 
@@ -216,6 +234,11 @@ static void child_finish(struct child_state *state);
 static void *child_watchdog_main(void *argument);
 static int child_test(struct child_state *state);
 static void *child_test_main(void *argument);
+static int child_list_shares(struct child_state *state, void *server, struct rf_call *call);
+static int child_share(void *context, const char *name, const char *note);
+static int child_share_named(const char *name);
+static size_t child_written(const char *text);
+static int child_add_shares(const struct child_state *state, struct mj_value *body);
 static int child_forget(struct child_state *state);
 static int child_remove_folder(struct child_state *state);
 static int child_remove_at(int above, const char *name, dev_t device, unsigned depth);
@@ -396,6 +419,8 @@ child_release(
 	/* The secrets and the last answer. */
 	child_wipe_secrets(state);
 	explicit_bzero(&state->reply, sizeof(state->reply));
+	free(state->shares);
+	state->shares = NULL;
 
 	/* The lock of the registration goes with the process. */
 	if (state->lock_descriptor >= 0)
@@ -1227,16 +1252,18 @@ child_test(
 	return 0;
 }
 
-/* Signs in, looks at the top and leaves. */
+/* Signs in, looks at the top or lists the shared folders, and leaves. */
 static void *
 child_test_main(
 	void *argument)
 {
 	struct child_state *state;
 	struct rf_asker asker;
+	struct rf_abilities abilities;
 	struct rf_call call;
 	struct rf_info info;
 	void *server;
+	int listing;
 	int error;
 
 	state = argument;
@@ -1245,13 +1272,24 @@ child_test_main(
 	server = NULL;
 	rf_call_begin(&call, &state->given_up, CHILD_TEST_MS / RF_TIME_DIV, 0);
 
-	/* The top must be a folder that can be looked at. */
+	/*
+	 * Without a place to go to, a server that can list its shared folders
+	 * tells them; else the top must be a folder that can be looked at.
+	 */
 	error = state->backend->open(&state->target, &asker, &call, &server);
 	if (error == 0) {
-		memset(&info, 0, sizeof(info));
-		error = state->backend->look(server, &call, "", 1, &info);
-		if (error == 0 && info.kind != RF_KIND_FOLDER)
-			error = ENOTDIR;
+		memset(&abilities, 0, sizeof(abilities));
+		state->backend->abilities(server, &abilities);
+		listing = state->target.place[0] == '\0' && (abilities.can & RF_CAN_BROWSE) != 0U && state->backend->browse != NULL;
+		if (listing != 0) {
+			error = child_list_shares(state, server, &call);
+		} else {
+			memset(&info, 0, sizeof(info));
+			error = state->backend->look(server, &call, "", 1, &info);
+			if (error == 0 && info.kind != RF_KIND_FOLDER)
+				error = ENOTDIR;
+		}
+
 		state->backend->close(server);
 	}
 
@@ -1263,6 +1301,147 @@ child_test_main(
 
 	child_wake(state);
 	return NULL;
+}
+
+/* Collects the server's shared folders into state.  0 or an errno. */
+static int
+child_list_shares(
+	struct child_state *state,
+	void *server,
+	struct rf_call *call)
+{
+	int error;
+
+	state->shares = calloc(CHILD_SHARES_MOST, sizeof(state->shares[0]));
+	if (state->shares == NULL)
+		return ENOMEM;
+	error = state->backend->browse(server, call, child_share, state);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the list is told, also when it is empty. */
+	state->shares_told = 1;
+	return 0;
+}
+
+/* Keeps one shared folder of the server's list; one that cannot be named is left out. */
+static int
+child_share(
+	void *context,
+	const char *name,
+	const char *note)
+{
+	struct child_state *state;
+	struct child_share *share;
+	char clean[sizeof(share->note)];
+	size_t cost;
+	int named;
+
+	state = context;
+	named = child_share_named(name);
+	if (named == 0)
+		return 0;
+	child_clean(clean, sizeof(clean), note);
+
+	/* Once one does not fit, the list stops there. */
+	cost = child_written(name) + child_written(clean);
+	if (state->shares_more != 0 || state->share_count >= CHILD_SHARES_MOST || state->share_bytes + cost > CHILD_SHARES_BYTES) {
+		state->shares_more = 1;
+		return 0;
+	}
+
+	share = &state->shares[state->share_count];
+	(void)snprintf(share->name, sizeof(share->name), "%s", name);
+	(void)snprintf(share->note, sizeof(share->note), "%s", clean);
+	state->share_count++;
+	state->share_bytes += cost;
+
+	/* The list goes on. */
+	return 0;
+}
+
+/* Tells whether a shared folder's name can be shown and used: UTF-8 with no control character and no "/". */
+static int
+child_share_named(
+	const char *name)
+{
+	const unsigned char *at;
+	size_t length;
+
+	length = strlen(name);
+	if (length == 0U || length >= sizeof(((struct child_share *)NULL)->name))
+		return 0;
+	at = (const unsigned char *)name;
+	while (at[0] != '\0') {
+		length = child_sequence(at);
+		if (length == 0U)
+			return 0;
+		if (length == 1U && (at[0] < 0x20U || at[0] == 0x7fU || at[0] == '/'))
+			return 0;
+
+		/* The controls above ASCII, U+0080 to U+009F. */
+		if (length == 2U && at[0] == 0xc2U && at[1] < 0xa0U)
+			return 0;
+		at += length;
+	}
+
+	return 1;
+}
+
+/* The bytes text takes in a message, where a quote and a backslash take two. */
+static size_t
+child_written(
+	const char *text)
+{
+	size_t written;
+
+	written = 0U;
+	for (; *text != '\0'; text++) {
+		written++;
+		if (*text == '"' || *text == '\\')
+			written++;
+	}
+
+	return written;
+}
+
+/* Adds the shared folders a test listed to its result.  0 or an errno. */
+static int
+child_add_shares(
+	const struct child_state *state,
+	struct mj_value *body)
+{
+	struct mj_value *array;
+	struct mj_value *item;
+	size_t index;
+	int error;
+
+	array = mj_new(MJ_ARRAY);
+	if (array == NULL)
+		return ENOMEM;
+	error = mj_attach(body, "shares", array);
+	if (error != 0) {
+		mj_free(array);
+		return ENOMEM;
+	}
+
+	for (index = 0; index < state->share_count; index++) {
+		item = mj_new(MJ_OBJECT);
+		if (item == NULL)
+			return ENOMEM;
+		mj_append(array, item);
+		error = ol_json_set_text(item, "name", state->shares[index].name);
+		if (error == 0)
+			error = ol_json_set_text(item, "note", state->shares[index].note);
+		if (error != 0)
+			return error;
+	}
+
+	if (state->shares_more != 0)
+		return ol_json_set_boolean(body, "more", 1);
+
+	/* Succeeded. */
+	return 0;
 }
 
 /* Clears away what a removed registration left.  The value is the exit status: 1 when something is left. */
@@ -1657,6 +1836,10 @@ child_send_result(
 		error = ol_json_set_integer(body, "busy", (int64_t)busy);
 	if (error == 0)
 		error = ol_json_set_integer(body, "pending", 0);
+
+	/* A test that listed the shared folders tells them. */
+	if (error == 0 && state->use == CHILD_USE_TEST && state->shares_told != 0 && word[0] == '\0')
+		error = child_add_shares(state, body);
 	if (error != 0) {
 		mj_free(body);
 		return;
