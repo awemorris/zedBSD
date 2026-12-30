@@ -27135,6 +27135,7 @@ cascade_apply(
 		if (value->kind == CSS_VALUE_INHERIT && property == CSS_PROP_CONTENT) {
 			style->content_kind = CSS_CONTENT_NONE;
 			style->content = NULL;
+			style->content_none = 0;
 			return;
 		}
 
@@ -28468,9 +28469,10 @@ cascade_apply(
 		/* The alignment is set. */
 		break;
 	case CSS_PROP_CONTENT:
-		/* A list of items, or none (normal and none). */
+		/* A list of items, or none (normal and none, which are told apart for a ::marker). */
 		style->content_kind = CSS_CONTENT_NONE;
 		style->content = NULL;
+		style->content_none = value->kind == CSS_VALUE_KEYWORD && value->keyword == 1;
 		if (value->kind == CSS_VALUE_CONTENT) {
 			/* Kept in the engine's arena: the declaration's own arena may end with this cascade. */
 			style->content = cascade_keep_content(engine, value->content, style->font_size);
@@ -28622,6 +28624,7 @@ cascade_inherit(
 	case CSS_PROP_CONTENT:
 		style->content_kind = parent->content_kind;
 		style->content = parent->content;
+		style->content_none = parent->content_none;
 		break;
 	case CSS_PROP_QUOTES:
 		style->quotes = parent->quotes;

@@ -132,6 +132,8 @@ static int box_details_content(struct layout_tree *tree, struct layout_box *box,
 static int box_first_letter(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_first_line(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_marker_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
+static int box_marker_content(struct layout_tree *tree, const struct dom_element *element, struct layout_box *box, const struct css_style *marker);
+static int box_content_item_text(struct layout_tree *tree, const struct dom_element *element, const struct css_style *style, const struct css_content_item *item, struct wb_units *text);
 static int box_control_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, const struct css_style *parent, struct layout_box *box, int pseudo, const struct layout_box **out);
 static int box_build_gauge(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box);
 static int box_gauge_part(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent, int pseudo, struct layout_box **out);
@@ -4134,6 +4136,16 @@ box_build_element(
 		box_append(parent, box);
 	}
 
+	/* A list item's ::marker comes before all else in it: its content's counters and quotes are those of this place. */
+	started = 0;
+	if (tree->construct_profile)
+		started = layout_profile_construct_start();
+	error = box_marker_pseudo(tree, css, element, box);
+	if (tree->construct_profile)
+		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
+	if (error != 0)
+		goto done;
+
 	/* A line break and a break opportunity have no boxes below them, whatever a script put in the element or a rule generates there. */
 	if (kind == LAYOUT_LINE_BREAK || (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_WBR)) {
 		error = 0;
@@ -4260,8 +4272,6 @@ box_build_element(
 		error = box_first_letter(tree, css, element, box);
 	if (error == 0)
 		error = box_first_line(tree, css, element, box);
-	if (error == 0)
-		error = box_marker_pseudo(tree, css, element, box);
 	if (tree->construct_profile)
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error != 0)
@@ -4452,7 +4462,85 @@ box_marker_pseudo(
 			box->marker_style = kept;
 		}
 	}
+
+	/* content: none, or a list of what to write, stands in place of the list style's marker. */
+	if (error == 0 && (style->content_none || style->content_kind == CSS_CONTENT_LIST))
+		error = box_marker_content(tree, element, box, style);
 	free(style);
+	return error;
+}
+
+/*
+ * Works out what a list item's ::marker content writes and keeps it with the
+ * box: nothing for none or an empty list, the characters of the items, or the
+ * picture of a url() with nothing but spaces beside it (a url() among other
+ * text shows the text alone).  Returns 0, or ENOMEM.
+ */
+static int
+box_marker_content(
+	struct layout_tree *tree,
+	const struct dom_element *element,
+	struct layout_box *box,
+	const struct css_style *marker)
+{
+	struct layout_marker_content *made;
+	const struct css_content_item *item;
+	struct vm_string *url;
+	struct wb_units text;
+	uint16_t *units;
+	float density;
+	size_t index;
+	int blank;
+	int error;
+
+	/* Kept with the box, in the tree's arena: the engine's values may end before a box taken into a later tree. */
+	made = wb_arena_zalloc(&tree->arena, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	box->marker_content = made;
+
+	/* none writes nothing. */
+	if (marker->content_none)
+		return 0;
+
+	/* The items in order (the alternative text is not drawn). */
+	wb_units_init(&text);
+	url = NULL;
+	density = 1.0f;
+	error = 0;
+	for (index = 0; index < marker->content->count && error == 0; index++) {
+		item = &marker->content->items[index];
+		if (item->is_alt)
+			continue;
+		if (item->kind == CSS_CONTENT_ITEM_URL) {
+			url = item->text;
+			density = item->density;
+			continue;
+		}
+		error = box_content_item_text(tree, element, marker, item, &text);
+	}
+
+	/* A picture takes the place of the characters when only spaces stand with it. */
+	blank = 1;
+	for (index = 0; index < text.length; index++) {
+		if (text.data[index] != 0x20U)
+			blank = 0;
+	}
+	if (error == 0 && url != NULL && blank) {
+		made->url = url;
+		made->density = density;
+		made->spaced = text.length != 0;
+	} else if (error == 0 && text.length != 0) {
+		units = wb_arena_alloc(&tree->arena, text.length * sizeof(uint16_t));
+		if (units == NULL) {
+			error = ENOMEM;
+		} else {
+			memcpy(units, text.data, text.length * sizeof(uint16_t));
+			made->text = units;
+			made->length = text.length;
+		}
+	}
+	wb_units_release(&text);
 	return error;
 }
 
@@ -5891,16 +5979,9 @@ box_build_pseudo(
 	const struct css_style *own;
 	struct layout_box *generated;
 	const struct css_content_item *item;
-	const struct vm_string *part;
-	struct dom_attribute *attribute;
 	struct wb_units text;
 	struct layout_counter *counter;
-	const struct vm_string *key;
-	uint16_t unit;
 	size_t index;
-	size_t position;
-	size_t unit_at;
-	size_t found;
 	int out_of_flow;
 	int floating;
 	int atomic;
@@ -5997,52 +6078,6 @@ box_build_pseudo(
 		if (item->is_alt)
 			continue;
 
-		/* A counter's number (0 when none is in scope), or every one in scope of the name joined by the separator. */
-		if (item->kind == CSS_CONTENT_ITEM_COUNTER || item->kind == CSS_CONTENT_ITEM_COUNTERS) {
-			tree->ordered_content = 1;
-			key = box_counter_key(item->text);
-			if (item->kind == CSS_CONTENT_ITEM_COUNTER) {
-				counter = box_counter_innermost(tree, key);
-				error = box_counter_format(&text, counter != NULL ? counter->value : 0, item->counter_style);
-				continue;
-			}
-			found = 0;
-			for (position = 0; position < tree->counter_count && error == 0; position++) {
-				if (!box_counter_named(&tree->counters[position], key))
-					continue;
-				if (found > 0) {
-					for (unit_at = 0; unit_at < item->separator->length && error == 0; unit_at++) {
-						unit = vm_string_at(item->separator, unit_at);
-						error = wb_units_append(&text, &unit, 1);
-					}
-				}
-				if (error == 0)
-					error = box_counter_format(&text, tree->counters[position].value, item->counter_style);
-				found++;
-			}
-			if (found == 0 && error == 0)
-				error = box_counter_format(&text, 0, item->counter_style);
-			continue;
-		}
-
-		/* The quotes: an opening one is one level in, a closing one is one level out (when there is a level). */
-		if (item->kind == CSS_CONTENT_ITEM_OPEN_QUOTE || item->kind == CSS_CONTENT_ITEM_NO_OPEN_QUOTE) {
-			tree->ordered_content = 1;
-			if (item->kind == CSS_CONTENT_ITEM_OPEN_QUOTE)
-				error = box_quote_append(&text, style, tree->quote_depth, 1);
-			tree->quote_depth++;
-			continue;
-		}
-		if (item->kind == CSS_CONTENT_ITEM_CLOSE_QUOTE || item->kind == CSS_CONTENT_ITEM_NO_CLOSE_QUOTE) {
-			tree->ordered_content = 1;
-			if (tree->quote_depth > 0) {
-				tree->quote_depth--;
-				if (item->kind == CSS_CONTENT_ITEM_CLOSE_QUOTE)
-					error = box_quote_append(&text, style, tree->quote_depth, 0);
-			}
-			continue;
-		}
-
 		/* A picture: the text before it gets its box, then the picture's. */
 		if (item->kind == CSS_CONTENT_ITEM_URL) {
 			error = box_pseudo_text(tree, generated, style, &text);
@@ -6051,24 +6086,8 @@ box_build_pseudo(
 			continue;
 		}
 
-		/* A string or an attribute's value adds its characters; the other items add nothing here. */
-		if (item->kind != CSS_CONTENT_ITEM_STRING && item->kind != CSS_CONTENT_ITEM_ATTR)
-			continue;
-		part = item->text;
-		if (item->kind == CSS_CONTENT_ITEM_ATTR) {
-			part = NULL;
-			attribute = dom_element_find_attribute(element, DOM_NS_NONE, item->text);
-			if (attribute != NULL)
-				part = attribute->value;
-		}
-
-		/* A missing attribute adds nothing; the rest adds its characters. */
-		if (part == NULL)
-			continue;
-		for (position = 0; position < part->length && error == 0; position++) {
-			unit = vm_string_at(part, position);
-			error = wb_units_append(&text, &unit, 1);
-		}
+		/* The other items add characters. */
+		error = box_content_item_text(tree, element, style, item, &text);
 	}
 
 	/* Memory ran out on the way. */
@@ -6109,6 +6128,95 @@ box_build_pseudo(
 
 	/* Succeeded: the pseudo-element's box is built. */
 	return 0;
+}
+
+/*
+ * Adds the characters one item of generated content writes: a string, an
+ * attribute's value, a counter's number (or every one of the name in scope),
+ * or a quote of the style (which moves the quote depth).  A url() and the
+ * other items add nothing here.  Returns 0, or ENOMEM.
+ */
+static int
+box_content_item_text(
+	struct layout_tree *tree,
+	const struct dom_element *element,
+	const struct css_style *style,
+	const struct css_content_item *item,
+	struct wb_units *text)
+{
+	const struct vm_string *part;
+	const struct vm_string *key;
+	const struct dom_attribute *attribute;
+	struct layout_counter *counter;
+	uint16_t unit;
+	size_t position;
+	size_t unit_at;
+	size_t found;
+	int error;
+
+	/* A counter's number (0 when none is in scope), or every one in scope of the name joined by the separator. */
+	error = 0;
+	if (item->kind == CSS_CONTENT_ITEM_COUNTER || item->kind == CSS_CONTENT_ITEM_COUNTERS) {
+		tree->ordered_content = 1;
+		key = box_counter_key(item->text);
+		if (item->kind == CSS_CONTENT_ITEM_COUNTER) {
+			counter = box_counter_innermost(tree, key);
+			return box_counter_format(text, counter != NULL ? counter->value : 0, item->counter_style);
+		}
+		found = 0;
+		for (position = 0; position < tree->counter_count && error == 0; position++) {
+			if (!box_counter_named(&tree->counters[position], key))
+				continue;
+			if (found > 0) {
+				for (unit_at = 0; unit_at < item->separator->length && error == 0; unit_at++) {
+					unit = vm_string_at(item->separator, unit_at);
+					error = wb_units_append(text, &unit, 1);
+				}
+			}
+			if (error == 0)
+				error = box_counter_format(text, tree->counters[position].value, item->counter_style);
+			found++;
+		}
+		if (found == 0 && error == 0)
+			error = box_counter_format(text, 0, item->counter_style);
+		return error;
+	}
+
+	/* The quotes: an opening one is one level in, a closing one is one level out (when there is a level). */
+	if (item->kind == CSS_CONTENT_ITEM_OPEN_QUOTE || item->kind == CSS_CONTENT_ITEM_NO_OPEN_QUOTE) {
+		tree->ordered_content = 1;
+		if (item->kind == CSS_CONTENT_ITEM_OPEN_QUOTE)
+			error = box_quote_append(text, style, tree->quote_depth, 1);
+		tree->quote_depth++;
+		return error;
+	}
+	if (item->kind == CSS_CONTENT_ITEM_CLOSE_QUOTE || item->kind == CSS_CONTENT_ITEM_NO_CLOSE_QUOTE) {
+		tree->ordered_content = 1;
+		if (tree->quote_depth > 0) {
+			tree->quote_depth--;
+			if (item->kind == CSS_CONTENT_ITEM_CLOSE_QUOTE)
+				error = box_quote_append(text, style, tree->quote_depth, 0);
+		}
+		return error;
+	}
+
+	/* A string or an attribute's value adds its characters; a missing attribute adds nothing. */
+	if (item->kind != CSS_CONTENT_ITEM_STRING && item->kind != CSS_CONTENT_ITEM_ATTR)
+		return 0;
+	part = item->text;
+	if (item->kind == CSS_CONTENT_ITEM_ATTR) {
+		part = NULL;
+		attribute = dom_element_find_attribute(element, DOM_NS_NONE, item->text);
+		if (attribute != NULL)
+			part = attribute->value;
+	}
+	if (part == NULL)
+		return 0;
+	for (position = 0; position < part->length && error == 0; position++) {
+		unit = vm_string_at(part, position);
+		error = wb_units_append(text, &unit, 1);
+	}
+	return error;
 }
 
 /* Adds the text gathered for a pseudo-element's box as a text box of it, if there is any, and empties it. */
@@ -8307,7 +8415,7 @@ box_fix_children(
 
 	/* An inside list marker is an inline box before the list item's first child. */
 	if (box->style->display == CSS_DISPLAY_LIST_ITEM && box->style->list_style_inside &&
-	    box->style->list_style != CSS_LIST_NONE) {
+	    layout_has_marker(box)) {
 		anonymous = box_new(tree, LAYOUT_ANONYMOUS_BLOCK, NULL, &style, box_writable(&style, NULL, box, 0, 0, CSS_FLOAT_NONE, 0));
 		if (anonymous == NULL)
 			return ENOMEM;
@@ -9132,6 +9240,19 @@ box_marker_target(
 }
 
 /*
+ * Tells whether a list item shows a marker: by what ::marker's content gives
+ * when a rule gives it, else by its list style.
+ */
+int
+layout_has_marker(
+	const struct layout_box *box)
+{
+	if (box->marker_content != NULL)
+		return box->marker_content->length != 0 || box->marker_content->url != NULL;
+	return box->style->list_style != CSS_LIST_NONE;
+}
+
+/*
  * Takes away the marker a box taken from the previous tree carries for a list item that was above it: the item the box
  * goes under gives it one again when it still holds its first line.
  */
@@ -9240,23 +9361,34 @@ box_marker_picture(
 {
 	const struct css_style *style;
 	const struct img_bitmap *bitmap;
+	const struct css_gradient *ramp;
+	const struct vm_string *url;
 	struct text_font font;
 	layout_unit em;
 	float scale;
 	float density;
+	float resolution;
 	int own_width;
 	int own_height;
 
-	/* The item's list style; no picture is the usual case. */
+	/* The picture of ::marker's content, else of the item's list style; no picture is the usual case. */
 	style = item->style;
-	if (style->list_style_image == NULL && style->list_style_gradient == NULL)
+	url = style->list_style_image;
+	ramp = style->list_style_gradient;
+	resolution = style->list_style_density;
+	if (item->marker_content != NULL) {
+		url = item->marker_content->url;
+		ramp = NULL;
+		resolution = item->marker_content->density;
+	}
+	if (url == NULL && ramp == NULL)
 		return 0;
 	layout_font_of(tree, item->marker_style != NULL ? item->marker_style : style, &font);
 	em = layout_from_px(font.size);
 
 	/* A gradient is drawn at 1em square. */
-	if (style->list_style_gradient != NULL) {
-		*gradient = style->list_style_gradient;
+	if (ramp != NULL) {
+		*gradient = ramp;
 		*width = em;
 		*height = em;
 		return 1;
@@ -9265,7 +9397,7 @@ box_marker_picture(
 	/* The image, once its pixels are there. */
 	if (tree->url_lookup == NULL)
 		return 0;
-	bitmap = tree->url_lookup(tree->image_context, tree->document, style->list_style_image);
+	bitmap = tree->url_lookup(tree->image_context, tree->document, url);
 	if (bitmap == NULL || bitmap->waiting || bitmap->width <= 0 || bitmap->height <= 0)
 		return 0;
 	*image = bitmap;
@@ -9282,7 +9414,7 @@ box_marker_picture(
 	own_height = bitmap->has_natural ? bitmap->natural_height : bitmap->height;
 	if (own_width <= 0 || own_height <= 0)
 		return 0;
-	density = style->list_style_density > 0.0f ? style->list_style_density : 1.0f;
+	density = resolution > 0.0f ? resolution : 1.0f;
 	scale = style->zoom_eff / density;
 	*width = layout_from_px((float)own_width * scale);
 	*height = layout_from_px((float)own_height * scale);
@@ -9313,6 +9445,26 @@ box_marker_text(
 	*tight = 0;
 	error = 0;
 	rtl = style->direction == CSS_DIRECTION_RTL && item->physical_style == NULL && style->writing_mode == CSS_WRITING_HORIZONTAL_TB;
+
+	/* ::marker's content: its characters are all, and no space follows them (one follows a picture that stands with one). */
+	if (item->marker_content != NULL) {
+		*tight = item->marker_content->url == NULL || !item->marker_content->spaced;
+		if (item->marker_content->length == 0)
+			return 0;
+		error = wb_units_append(text, item->marker_content->text, item->marker_content->length);
+
+		/* The spaces that end them are beside the content of a right-to-left item too. */
+		length = text->length;
+		while (error == 0 && rtl && length > 0 && text->data[length - 1U] == 0x20U)
+			length--;
+		if (error == 0 && length != 0 && length != text->length) {
+			memmove(&text->data[text->length - length], text->data, length * sizeof(text->data[0]));
+			for (index = 0; index < text->length - length; index++)
+				text->data[index] = 0x20U;
+		}
+		return error;
+	}
+
 	switch (style->list_style) {
 	case CSS_LIST_DISC:
 		return wb_units_append_code_point(text, BOX_BULLET_DISC);
@@ -9400,6 +9552,10 @@ box_inline_marker(
 	pictured = box_inline_marker_picture(tree, box);
 	if (pictured < 0)
 		return ENOMEM;
+
+	/* No space follows the picture of a ::marker content that has none. */
+	if (pictured && box->marker_content != NULL && !box->marker_content->spaced)
+		return 0;
 	wb_units_init(&marker);
 	tight = 0;
 	error = 0;
