@@ -316,6 +316,15 @@ confirmation phrases of the child programs (`WRITE NAME:REGISTRATION`,
 `FORMAT NAME:REGISTRATION`; see [block-and-storage](block-and-storage.md))
 are built from the identity just read, not from a child's output.
 
+The device zeroed is the one opened: its `BLKGETINFO` record is compared with
+the partition looked at, and it is reserved (`BLKRESERVE`) before the first
+byte is written, a few tries while another program has it open.
+
+When `diskpart` fails and the disk's table is not the one it was run on, the
+helper does not run it again and does not report the disk as stale: the answer
+is `EIO` with `the partition table may have been partly written` (after `STATE
+table partly written` for an edit).
+
 ### 4.4 Install steps
 
 | # | Step | Work |

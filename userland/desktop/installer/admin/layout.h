@@ -66,6 +66,15 @@ int layout_free_check(const struct dp_table *table, const struct layout_free *la
 int layout_gpt_marked(const struct dp_io *io);
 
 /*
+ * Judges a failed diskpart run by the disk looked at again: load_error is
+ * what looking at it said, changed whether its table is not the one diskpart
+ * was run on, tries_left how many more runs are allowed.  Returns 0 to run it
+ * again, or the errno value to stop with; partly is set when the table may
+ * have been partly written.
+ */
+int layout_diskpart_failed(int load_error, int strict, int changed, unsigned tries_left, int *partly);
+
+/*
  * Reports whether a device opened now is the partition looked at before:
  * the same registration on the same disk, at the same range.
  */

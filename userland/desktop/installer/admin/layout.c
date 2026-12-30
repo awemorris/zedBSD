@@ -194,6 +194,45 @@ layout_gpt_marked(
 }
 
 /*
+ * Judges a failed diskpart run.  A table that changed under it may hold a
+ * part of the write, which is not the same as a disk that had changed before
+ * anything was written (ESTALE): it is EIO, and partly is set.  Only a run
+ * that left the table as it was is tried again.
+ */
+int
+layout_diskpart_failed(
+	int load_error,
+	int strict,
+	int changed,
+	unsigned tries_left,
+	int *partly)
+{
+	/* Nothing is known to be partly written yet. */
+	*partly = 0;
+
+	/* A disk that could not be looked at again. */
+	if (load_error != 0 && load_error != ESTALE)
+		return load_error;
+
+	/* Another table than the one diskpart was run on. */
+	if (changed) {
+		*partly = 1;
+		return EIO;
+	}
+
+	/* The same table on a disk the request does not name any more. */
+	if (load_error == ESTALE && strict)
+		return ESTALE;
+
+	/* Nothing was written, and no run is left. */
+	if (tries_left == 0U)
+		return EIO;
+
+	/* Succeeded: diskpart may be run again. */
+	return 0;
+}
+
+/*
  * Reports whether a device opened now is the partition looked at before: a
  * device's name may come to mean another partition when a table is read
  * again, so what is written to is compared before a byte is written.
