@@ -105,6 +105,10 @@
 #define PH_ID_CALL_CARD		40U
 #define PH_ID_DELETE_DIALOG	41U
 #define PH_ID_DIAL		42U
+#define PH_ID_LINK		43U
+
+/* The most lines of links of one message that take a press, for their widgets' indexes. */
+#define PH_VIEW_LINK_SPOTS	64U
 
 /* The fewest digits a number typed into the search needs to start a conversation. */
 #define PH_VIEW_DIAL_DIGITS	3U
@@ -215,7 +219,13 @@ static void view_conversation(struct ph_view *view, struct kl_ui *ui, const stru
 static void view_header(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, const struct ph_contact *contact, const struct kl_rect *area, uint64_t now_us);
 static void view_timeline(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, const struct ph_contact *contact, const struct kl_rect *area, uint64_t now_us);
 static int view_item(const struct kl_style *style, const struct ph_item *item, const struct ph_item *previous, int x, int y, int width, int draw, struct ph_view *view, struct kl_ui *ui, size_t slot, const struct kl_rect *viewport);
-static int view_text(const struct kl_style *style, const struct ph_item *item, int x, int y, int width, int draw);
+static int view_text(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, const struct ph_item *item, size_t slot, const struct kl_rect *viewport, int x, int y, int width, int draw);
+static size_t view_link_next(const char *text, size_t from, size_t *start);
+static int view_link_stops(const char *at);
+static size_t view_link_trim(const char *link, size_t scheme, size_t length);
+static void view_spot_add(struct ph_view *view, const struct kl_rect *rect, const struct kl_rect *viewport, unsigned long serial, size_t start, size_t length);
+static int view_rect_cut(struct kl_rect *rect, const struct kl_rect *viewport);
+static void view_menu_forget(struct ph_view *view);
 static int view_call(const struct kl_style *style, const struct ph_item *item, int x, int y, int width, int draw);
 static int view_photo(const struct kl_style *style, const struct ph_item *item, int x, int y, int width, int draw);
 static int view_file(const struct kl_style *style, const struct ph_item *item, int x, int y, int width, int draw);
@@ -293,6 +303,9 @@ ph_view_release(
 	/* The scrolls. */
 	kl_scroll_release(&view->timeline_scroll);
 	kl_scroll_release(&view->contacts_scroll);
+
+	/* What the context menu was about. */
+	view_menu_forget(view);
 
 	/* A question not answered goes, and a form not saved. */
 	free(view->delete_id);
@@ -416,6 +429,16 @@ ph_view_action(
 		kl_field_set(&view->new_name, "");
 		kl_field_set(&view->new_number, "");
 		ph_log("ADD open");
+		break;
+	case PH_ACTION_COPY:
+		/* The message the context menu opened on. */
+		if (view->menu_text != NULL)
+			view_request(view, action, view->selected);
+		break;
+	case PH_ACTION_COPY_LINK:
+		/* The link it opened on. */
+		if (view->menu_link != NULL)
+			view_request(view, action, view->selected);
 		break;
 	case PH_ACTION_EDIT:
 		view_edit_open(view);
@@ -541,6 +564,74 @@ ph_view_key(
 }
 
 /*
+ * Takes a right press on a message: keeps its words, and the link under the
+ * press, for the context menu's Copy and Copy Link.  Returns 1 when a menu
+ * is to open.
+ */
+int
+ph_view_context(
+	struct ph_view *view,
+	double x,
+	double y)
+{
+	const struct ph_contact *contacts;
+	const struct ph_spot *spot;
+	const struct ph_spot *bubble;
+	const struct ph_spot *link;
+	const char *text;
+	size_t length;
+	size_t count;
+	size_t index;
+	size_t at;
+	long contact;
+	int error;
+
+	/* What an earlier menu was about goes. */
+	view_menu_forget(view);
+
+	/* A question, a call's card or the plus's choices stand over the timeline. */
+	if (view->delete_id != NULL || view->call_count != 0U || view->attach_choices)
+		return 0;
+
+	/* The message under the press, and the link under it. */
+	bubble = NULL;
+	link = NULL;
+	for (index = 0U; index < view->spot_count; index++) {
+		spot = &view->spots[index];
+		if (x < (double)spot->rect.x || x >= (double)(spot->rect.x + spot->rect.width))
+			continue;
+		if (y < (double)spot->rect.y || y >= (double)(spot->rect.y + spot->rect.height))
+			continue;
+		if (spot->length == 0U)
+			bubble = spot;
+		else
+			link = spot;
+	}
+	if (bubble == NULL)
+		return 0;
+
+	/* Its words, as the store keeps them now. */
+	error = ph_store_find_serial(bubble->serial, &contact, &at);
+	if (error != 0)
+		return 0;
+	contacts = ph_contacts(&count);
+	text = contacts[contact].items[at].text;
+	if (text == NULL)
+		return 0;
+	view->menu_text = strdup(text);
+	if (view->menu_text == NULL)
+		return 0;
+
+	/* The link, when the press is on one of this message's. */
+	length = strlen(text);
+	if (link != NULL && link->serial == bubble->serial && link->start + link->length <= length)
+		view->menu_link = strndup(text + link->start, link->length);
+
+	/* Succeeded: a menu for this message. */
+	return 1;
+}
+
+/*
  * Draws a frame of the view in a window of a size, between the caller's
  * kl_ui_begin and kl_ui_end, and takes what the input did to its widgets.
  */
@@ -560,6 +651,9 @@ ph_view_draw(
 	struct kl_rect between;
 	unsigned shown;
 	int normal;
+
+	/* The bubbles and links are recorded again as they are drawn. */
+	view->spot_count = 0U;
 
 	/* Resolves narrow mode and the contacts column width before laying out cards. */
 	view->narrow = 0;
@@ -2216,7 +2310,7 @@ view_item(
 		if (item->media_count > 0U &&
 		    (item->text == NULL || item->text[0] == '\0'))
 			break;
-		height += view_text(style, item, x, y + height, width, draw);
+		height += view_text(view, ui, style, item, slot, viewport, x, y + height, width, draw);
 		break;
 	case PH_CALL:
 		height += view_call(style, item, x, y + height, width, draw);
@@ -2251,12 +2345,17 @@ view_item(
 
 /*
  * Lays out (and draws) a message: its words broken into lines in a bubble
- * at its side, and under one's own its state.  Returns its height.
+ * at its side, and under one's own its state.  Its web links are underlined
+ * and take a click.  Returns its height.
  */
 static int
 view_text(
+	struct ph_view *view,
+	struct kl_ui *ui,
 	const struct kl_style *style,
 	const struct ph_item *item,
+	size_t slot,
+	const struct kl_rect *viewport,
 	int x,
 	int y,
 	int width,
@@ -2266,9 +2365,21 @@ view_text(
 	size_t starts[PH_VIEW_LINES_MAX];
 	size_t lengths[PH_VIEW_LINES_MAX];
 	const char *text;
+	struct ph_request *request;
+	struct kl_rect bubble;
+	struct kl_rect part;
+	struct kl_rect under;
 	kl_color ground;
 	kl_color ink;
 	float tail;
+	unsigned hit;
+	size_t link;
+	size_t link_length;
+	size_t from;
+	size_t to;
+	uint32_t parts;
+	int top;
+	int step;
 	size_t count;
 	size_t at;
 	size_t length;
@@ -2387,6 +2498,59 @@ view_text(
 				   ink);
 	}
 
+	/* The bubble takes a right press. */
+	bubble.x = left;
+	bubble.y = y;
+	bubble.width = bubble_width;
+	bubble.height = bubble_height;
+	view_spot_add(view, &bubble, viewport, item->serial, 0U, 0U);
+
+	/* Each link, wherever its lines broke it. */
+	top = y + (bubble_height - (int)count * (metrics.height + 2)) / 2;
+	step = metrics.height + 2;
+	parts = 0U;
+	link = 0U;
+	for (;;) {
+		link_length = view_link_next(text, link, &link);
+		if (link_length == 0U)
+			break;
+
+		/* The part of it on each line: underlined, clicked and pressed. */
+		for (i = 0; i < count && parts < PH_VIEW_LINK_SPOTS; i++) {
+			from = starts[i];
+			if (link > from)
+				from = link;
+			to = starts[i] + lengths[i];
+			if (link + link_length < to)
+				to = link + link_length;
+			if (from >= to)
+				continue;
+			part.x = left + PH_VIEW_PAD_X + kl_text_width(style->text, text + starts[i], from - starts[i], PH_VIEW_TEXT_BODY, 0);
+			part.y = top + (int)i * step;
+			part.width = kl_text_width(style->text, text + from, to - from, PH_VIEW_TEXT_BODY, 0);
+			part.height = step;
+			under = part;
+			under.y += metrics.ascent + 3;
+			under.height = 1;
+			kl_canvas_fill(style->canvas, &under, ink);
+			view_spot_add(view, &part, viewport, item->serial, link, link_length);
+
+			/* A click opens it (the second of a double click does not open it again). */
+			hit = 0U;
+			if (view_rect_cut(&part, viewport))
+				hit = kl_ui_hit_still(ui, PH_ID_LINK, (uint32_t)slot * PH_VIEW_LINK_SPOTS + parts, &part);
+			parts++;
+			if ((hit & KL_HIT_CLICKED) == 0U || (hit & KL_HIT_DOUBLE) != 0U)
+				continue;
+			if (view->request_count == PH_REQUESTS_MAX || link_length >= sizeof(request->path))
+				continue;
+			view_request(view, PH_ACTION_OPEN_LINK, view->selected);
+			request = &view->requests[view->request_count - 1U];
+			memcpy(request->path, text + link, link_length);
+		}
+		link += link_length;
+	}
+
 	/* One's own message's state, under it at the right. */
 	if (item->outgoing && item->detail != NULL) {
 		detail_width = kl_text_width(style->text, item->detail, strlen(item->detail), PH_VIEW_TEXT_SMALL - 1U, 0);
@@ -2395,6 +2559,165 @@ view_text(
 
 	/* The bubble's height, with the state. */
 	return height;
+}
+
+/*
+ * Finds the first web link of a message at or after a byte: http:// or
+ * https:// up to a space, a control character or one of "<>, without the
+ * marks that end a sentence.  Returns its length and gives its start, or 0
+ * for none.
+ */
+static size_t
+view_link_next(
+	const char *text,
+	size_t from,
+	size_t *start)
+{
+	const char *found;
+	size_t scheme;
+	size_t length;
+	int stops;
+	int same;
+
+	/* Each place "http" stands. */
+	found = strstr(text + from, "http");
+	while (found != NULL) {
+		/* One of the two schemes opened. */
+		scheme = 0U;
+		same = strncmp(found, "http://", 7U);
+		if (same == 0)
+			scheme = 7U;
+		same = strncmp(found, "https://", 8U);
+		if (same == 0)
+			scheme = 8U;
+
+		/* Its end, and something after the scheme. */
+		if (scheme != 0U) {
+			length = scheme;
+			stops = view_link_stops(found + length);
+			while (!stops) {
+				length++;
+				stops = view_link_stops(found + length);
+			}
+			length = view_link_trim(found, scheme, length);
+			if (length > scheme) {
+				*start = (size_t)(found - text);
+				return length;
+			}
+		}
+		found = strstr(found + 1, "http");
+	}
+
+	/* No link. */
+	return 0U;
+}
+
+/* Tells whether a link ends before this byte: a space, a control character, one of "<> or the end. */
+static int
+view_link_stops(
+	const char *at)
+{
+	unsigned char byte;
+	int wide;
+
+	byte = (unsigned char)*at;
+	if (byte <= 0x20U || byte == 0x7fU || byte == '"' || byte == '<' || byte == '>')
+		return 1;
+
+	/* The wide space of Japanese text. */
+	wide = strncmp(at, "\xe3\x80\x80", 3U);
+	if (wide == 0)
+		return 1;
+	return 0;
+}
+
+/* Gives a link's length without the marks at its end that belong to the sentence around it. */
+static size_t
+view_link_trim(
+	const char *link,
+	size_t scheme,
+	size_t length)
+{
+	static const char *const marks[] = {".", ",", ";", ":", "!", "?", ")", "\xe3\x80\x8d", "\xe3\x80\x82", "\xe3\x80\x81"};
+	size_t mark_length;
+	size_t index;
+	int same;
+
+	/* One mark after another, while any is at the end. */
+	index = 0U;
+	while (index < sizeof(marks) / sizeof(marks[0])) {
+		mark_length = strlen(marks[index]);
+		if (length >= scheme + mark_length) {
+			same = memcmp(link + length - mark_length, marks[index], mark_length);
+			if (same == 0) {
+				length -= mark_length;
+				index = 0U;
+				continue;
+			}
+		}
+		index++;
+	}
+
+	/* What is left. */
+	return length;
+}
+
+/* Keeps a bubble's or a link's visible place for a press (without room, it takes none). */
+static void
+view_spot_add(
+	struct ph_view *view,
+	const struct kl_rect *rect,
+	const struct kl_rect *viewport,
+	unsigned long serial,
+	size_t start,
+	size_t length)
+{
+	struct kl_rect shown;
+	int visible;
+
+	/* The part inside the timeline. */
+	shown = *rect;
+	visible = view_rect_cut(&shown, viewport);
+	if (!visible || view->spot_count == PH_SPOTS_MAX)
+		return;
+
+	/* Kept. */
+	view->spots[view->spot_count].rect = shown;
+	view->spots[view->spot_count].serial = serial;
+	view->spots[view->spot_count].start = start;
+	view->spots[view->spot_count].length = length;
+	view->spot_count++;
+}
+
+/* Cuts a rectangle to the viewport's height; 0 when none of it shows. */
+static int
+view_rect_cut(
+	struct kl_rect *rect,
+	const struct kl_rect *viewport)
+{
+	/* The top, then the bottom. */
+	if (rect->y < viewport->y) {
+		rect->height -= viewport->y - rect->y;
+		rect->y = viewport->y;
+	}
+	if (rect->y + rect->height > viewport->y + viewport->height)
+		rect->height = viewport->y + viewport->height - rect->y;
+	if (rect->height <= 0)
+		return 0;
+
+	/* Succeeded: some of it shows. */
+	return 1;
+}
+
+/* Frees the words and link the context menu was about. */
+static void
+view_menu_forget(
+	struct ph_view *view)
+{
+	free(view->menu_text);
+	view->menu_text = NULL;
+	free(view->menu_link);
+	view->menu_link = NULL;
 }
 
 /*
