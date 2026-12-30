@@ -148,7 +148,7 @@ for name, text in (("arabic", ARABIC), ("hebrew", HEBREW)):
     for kind in ("submit", "button"):
         control = picture(kind + "-" + name, "rtl", field(text, kind=kind))
         same(control, written, "a %s's %s label is drawn as the line of a centered <div>" % (kind, name))
-    written = picture("select-" + name + "-div", "rtl", line(text, "text-align:left"))
+    written = picture("select-" + name + "-div", "rtl", line(text))
     control = picture("select-" + name, "rtl",
                       '<select class="c" style="appearance:none"><option>%s</option></select>' % references(text))
     same(control, written, "a select's %s option is drawn as the line of a <div>" % name)
