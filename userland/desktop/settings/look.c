@@ -56,6 +56,7 @@
 #define LOOK_MOUSE_ACCEL	3
 #define LOOK_PAD_SPEED		100
 #define LOOK_PAD_ACCEL		2
+#define LOOK_PAD_SCROLL		100
 #define LOOK_RATE_MIN		5
 #define LOOK_RATE_MAX		60
 #define LOOK_RATE_DEFAULT	25
@@ -165,6 +166,7 @@ se_look_open(
 	look->touchpad_speed = LOOK_PAD_SPEED;
 	look->touchpad_acceleration = LOOK_PAD_ACCEL;
 	look->touchpad_natural = 1;
+	look->touchpad_scroll_speed = LOOK_PAD_SCROLL;
 	look->repeat_rate = LOOK_RATE_DEFAULT;
 	look->ime_method = 0;
 	look->repeat_delay = LOOK_DELAY_DEFAULT;
@@ -602,6 +604,7 @@ look_read(
 	look->touchpad_speed = kl_settings_get_int(look->settings, "touchpad.speed", LOOK_PAD_SPEED);
 	look->touchpad_acceleration = kl_settings_get_int(look->settings, "touchpad.acceleration", LOOK_PAD_ACCEL);
 	look->touchpad_natural = kl_settings_get_int(look->settings, "touchpad.natural", 1);
+	look->touchpad_scroll_speed = kl_settings_get_int(look->settings, "touchpad.scroll-speed", LOOK_PAD_SCROLL);
 	look->repeat_rate = kl_settings_get_int(look->settings, "keyboard.repeat.rate", LOOK_RATE_DEFAULT);
 	look->repeat_delay = kl_settings_get_int(look->settings, "keyboard.repeat.delay", LOOK_DELAY_DEFAULT);
 	look->swap_ctrl_caps = kl_settings_get_int(look->settings, "keyboard.swap.ctrl_caps", 0);
