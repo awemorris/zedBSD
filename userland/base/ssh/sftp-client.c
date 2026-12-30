@@ -1213,7 +1213,7 @@ client_check_extension(
 	if ((client->extensions & flag) == 0U)
 		return ENOTSUP;
 
-	/* The extension may be used. */
+	/* Succeeded: the extension may be used. */
 	return 0;
 }
 
@@ -1243,6 +1243,8 @@ client_begin_extension(
 
 	/* Keeps which one it is, for the reply that will come. */
 	client->inflight[*slot].extension = flag;
+
+	/* Succeeded: the request's header and name are queued. */
 	return 0;
 }
 
