@@ -33,7 +33,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 /* The sidebar's places' ID among libkeiland's widgets (ui-widgets.c). */
@@ -120,7 +119,7 @@ static void ui_keep(struct fm_tab *tab, struct ui_kept *kept);
 static void ui_put_up(struct fm_app *app, struct fm_tab *tab, struct ui_kept *kept, int last);
 static void ui_leave(struct fm_tab *tab);
 static void ui_mark_cut(struct fm_tab *tab);
-static void ui_start_file(struct fm_app *app, struct fm_location *location);
+static int ui_start_take(struct fm_app *app, struct fm_tab *tab);
 static void ui_select_paths(struct fm_app *app, struct fm_tab *tab);
 static void ui_check_start(struct fm_app *app, struct fm_tab *tab);
 static void ui_check_take(struct fm_app *app);
@@ -233,7 +232,13 @@ fm_app_init(
 			(void)fm_path_copy(location.path, sizeof(location.path), app->home);
 		} else {
 			location.kind = FM_LOCATION_FOLDER;
-			ui_start_file(app, &location);
+
+			/*
+			 * It may be a file, whose folder is meant then.  Its reading tells
+			 * (ui_start_take), so that the window asks nothing of it here.
+			 */
+			if (location.path[0] == '/')
+				app->starting = 1;
 		}
 	}
 
@@ -751,14 +756,24 @@ fm_ui_go(
 	struct fm_visit *visit;
 	int home_folder;
 	int root_folder;
+	int start_place;
 	int index;
 	int leaving;
 
-	/* Paths waiting to be selected belong to a place being left; a start file's stay for the first place. */
+	/* Paths waiting to be selected belong to a place being left. */
 	tab = fm_ui_tab(app);
 	leaving = 0;
 	if (tab->history_count > 0 || app->tab_count > 1)
 		leaving = 1;
+
+	/* The first tab leaving the place it started on gives up taking it for a file. */
+	if (tab->history_count > 0 && tab == app->tabs[0])
+		app->starting = 0;
+
+	/* The place a window starts on is kept among the recent folders once it is read, when it is a folder. */
+	start_place = 0;
+	if (app->starting != 0 && leaving == 0)
+		start_place = 1;
 
 	/* The place being left keeps its scroll and its cursor. */
 	if (tab->history_count > 0)
@@ -786,7 +801,7 @@ fm_ui_go(
 	/* A folder opened is kept among the recent folders (the home folder and the root are not worth it). */
 	home_folder = strcmp(location->path, app->home);
 	root_folder = strcmp(location->path, "/");
-	if (location->kind == FM_LOCATION_FOLDER && home_folder != 0 && root_folder != 0)
+	if (location->kind == FM_LOCATION_FOLDER && home_folder != 0 && root_folder != 0 && start_place == 0)
 		fm_home_folder_opened(location->path);
 
 	/* The place's items, from the top, with nothing selected. */
@@ -1715,9 +1730,12 @@ ui_read_take(
 	struct ui_kept kept;
 	uint64_t before;
 	uint64_t after;
+	size_t index;
 	int again;
+	int start;
 	int first;
 	int last;
+	int file;
 	int done;
 
 	/* Only a reading that finished is taken whole; one under way may have names and figures to show. */
@@ -1737,6 +1755,13 @@ ui_read_take(
 		first = 1;
 	before = ui_listing_digest(tab);
 
+	/* Whether this is the first reading of the place a window was started on. */
+	start = 0;
+	if (app->starting != 0 && tab == app->tabs[0] && tab->history_count == 1) {
+		start = 1;
+		app->starting = 0;
+	}
+
 	/* A folder that answered soon is waited for again next time; an event's reading may begin after the loop's time. */
 	if (app->now < tab->reading_since || app->now - tab->reading_since <= UI_READ_WAIT_MS)
 		tab->slow = 0;
@@ -1749,6 +1774,19 @@ ui_read_take(
 	tab->reading = NULL;
 	fm_work_drop(tab->check);
 	tab->check = NULL;
+
+	/* A window started on a file shows the file's folder instead, which is read now. */
+	if (start != 0) {
+		file = ui_start_take(app, tab);
+		if (file != 0) {
+			/* Nothing was listed, so no names kept are needed. */
+			for (index = 0; index < kept.count; index++)
+				free(kept.names[index]);
+			free(kept.names);
+			free(kept.cursor);
+			return 0;
+		}
+	}
 
 	/* The paths to select wait for the last reading of the tab shown. */
 	last = 0;
@@ -2012,42 +2050,55 @@ ui_mark_cut(
 	fm_paths_free(paths, count);
 }
 
-/* Turns a start place that is a file into its folder, with the file to be selected there (a folder stays as it is). */
-static void
-ui_start_file(
+/*
+ * Takes the first reading of the place a window was started on: a folder
+ * that opened is kept among the recent folders; a file turns the place into
+ * its folder, with the file to be selected there, and that folder is read.
+ * Returns 1 when it was a file, 0 otherwise.
+ */
+static int
+ui_start_take(
 	struct fm_app *app,
-	struct fm_location *location)
+	struct fm_tab *tab)
 {
-	struct stat status;
+	struct fm_location *location;
 	char parent[FM_PATH_MAX];
+	int home_folder;
+	int root_folder;
 	int error;
 
-	/* Only a whole path, and not one that is not there (the folder's own message says so). */
-	if (location->path[0] != '/')
-		return;
-	error = lstat(location->path, &status);
-	if (error != 0)
-		return;
+	/* A folder opened is kept among the recent folders (the home folder and the root are not worth it). */
+	location = &tab->history[tab->history_index].location;
+	if (tab->listing.error == 0) {
+		home_folder = strcmp(location->path, app->home);
+		root_folder = strcmp(location->path, "/");
+		if (home_folder != 0 && root_folder != 0)
+			fm_home_folder_opened(location->path);
+		return 0;
+	}
 
-	/* A folder, or a link to one, is the place itself. */
-	error = stat(location->path, &status);
-	if (error == 0 && S_ISDIR(status.st_mode))
-		return;
-
-	/* The folder that holds it. */
+	/* Only a file is taken for its folder; another failure is the place's own. */
+	if (tab->listing.error != ENOTDIR)
+		return 0;
 	error = fm_path_parent(location->path, parent, sizeof(parent));
 	if (error != 0)
-		return;
+		return 0;
 
 	/* The file is selected once the folder is read; without memory for that, only the folder opens. */
+	fm_ui_select_drop(app);
 	app->select_paths = calloc(1U, sizeof(app->select_paths[0]));
 	if (app->select_paths != NULL)
 		app->select_paths[0] = strdup(location->path);
 	if (app->select_paths != NULL && app->select_paths[0] != NULL)
 		app->select_count = 1U;
 
-	/* The folder in the file's place. */
+	/* The folder in the file's place, read at once. */
 	(void)fm_path_copy(location->path, sizeof(location->path), parent);
+	fm_dir_free(&tab->listing);
+	ui_read(app, tab, 0U);
+
+	/* Succeeded: it was a file. */
+	return 1;
 }
 
 /* Selects the items of the paths a finished operation left (and drops them). */

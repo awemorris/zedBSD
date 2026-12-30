@@ -1621,6 +1621,9 @@ struct fm_app {
 	char **select_paths;
 	size_t select_count;
 
+	/* Whether the first place shown may be a file, whose folder is meant then. */
+	int starting;
+
 	/* Whether the next frame scrolls the item with the cursor into sight (the items selected so may be far down). */
 	int show_cursor;
 
