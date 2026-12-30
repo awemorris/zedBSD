@@ -467,8 +467,15 @@ encode_frame(
 				continue;
 			}
 
-			/* The levels, their syntax and what a decoder makes of them. */
+			/* The levels; a P picture also skips a macroblock that the transform leaves nothing of. */
 			h264enc_mb_transform(enc, mbx, mby, is_idr, &mb);
+			if (is_idr == 0 && mb.cbp == 0U) {
+				h264enc_mb_skip(enc, mbx, mby);
+				skip_run++;
+				continue;
+			}
+
+			/* Their syntax and what a decoder makes of them. */
 			h264enc_mb_write(enc, &bw, mbx, mby, is_idr, &mb, skip_run);
 			h264enc_mb_rebuild(enc, mbx, mby, is_idr, &mb);
 			skip_run = 0U;

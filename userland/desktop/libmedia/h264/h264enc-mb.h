@@ -14,7 +14,9 @@
  * A picture's macroblocks are taken in raster order.  Each is first taken from
  * the picture by h264enc_mb_load.  For each one that is written,
  * h264enc_mb_transform, h264enc_mb_write and h264enc_mb_rebuild are then
- * called in turn; for each one that a P picture skips, h264enc_mb_skip.
+ * called in turn; for each one that a P picture skips, h264enc_mb_skip.  A P
+ * picture also skips one whose transform leaves nothing (a coded_block_pattern
+ * of 0): a skipped macroblock is the reference at the same place.
  */
 
 #ifndef LIBMEDIA_H264ENC_MB_H
@@ -120,7 +122,7 @@ void h264enc_mb_transform(const struct h264sw_enc *enc, uint32_t mbx, uint32_t m
  */
 void h264enc_mb_write(struct h264sw_enc *enc, struct h264enc_bits *bits, uint32_t mbx, uint32_t mby, int is_idr, const struct h264enc_mb *mb, uint32_t skip_run);
 
-/* Makes the reconstruction of a written macroblock; the levels of mb are scaled in place. */
+/* Makes the reconstruction of a written macroblock, from the counts h264enc_mb_write kept; the levels of mb are scaled in place. */
 void h264enc_mb_rebuild(struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, int is_idr, struct h264enc_mb *mb);
 
 #endif

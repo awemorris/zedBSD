@@ -22,9 +22,6 @@
 /* A P picture skips a macroblock whose samples differ from the reconstruction by less than this in all. */
 #define H264ENC_SKIP_SAD	128U
 
-/* The coded_block_pattern of a macroblock with all its values: the four luma quarters and the chroma AC. */
-#define H264ENC_CBP_ALL		47U
-
 /* The values of the chroma field of the coded_block_pattern. */
 #define H264ENC_CHROMA_NONE	0U
 #define H264ENC_CHROMA_DC	1U
@@ -33,9 +30,9 @@
 static int mb_load_block(uint8_t *kept, size_t kept_stride, const uint8_t *plane, size_t plane_stride, uint32_t width, uint32_t height, uint32_t x, uint32_t y, unsigned side, unsigned bytes);
 static void mb_pad(uint8_t *padded, const uint8_t *plane, size_t plane_stride, uint32_t width, uint32_t height, uint32_t x, uint32_t y, unsigned side, unsigned bytes);
 static void mb_split_chroma(struct h264sw_enc *enc, uint32_t mbx, uint32_t mby);
-static void mb_transform_intra_luma(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, struct h264enc_mb *mb);
-static void mb_transform_inter_luma(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, struct h264enc_mb *mb);
-static void mb_transform_chroma(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, int is_idr, struct h264enc_mb *mb);
+static unsigned mb_transform_intra_luma(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, struct h264enc_mb *mb);
+static unsigned mb_transform_inter_luma(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, struct h264enc_mb *mb);
+static unsigned mb_transform_chroma(const struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, int is_idr, struct h264enc_mb *mb);
 static void mb_write_luma(struct h264sw_enc *enc, struct h264enc_bits *bits, uint32_t mbx, uint32_t mby, int is_idr, const struct h264enc_mb *mb);
 static void mb_write_chroma(struct h264sw_enc *enc, struct h264enc_bits *bits, uint32_t mbx, uint32_t mby, const struct h264enc_mb *mb);
 static void mb_rebuild_luma(struct h264sw_enc *enc, uint32_t mbx, uint32_t mby, int is_idr, struct h264enc_mb *mb);
@@ -53,6 +50,7 @@ static void mb_residual(const uint8_t *cur, const uint8_t *ref, size_t stride, i
 static void mb_residual_flat(const uint8_t *cur, size_t stride, uint8_t value, int16_t *samples);
 static void mb_add(uint8_t *ref, size_t stride, const int16_t *samples);
 static void mb_add_flat(uint8_t *ref, size_t stride, uint8_t value, const int16_t *samples);
+static void mb_fill(uint8_t *ref, size_t stride, uint8_t value);
 static void mb_hadamard_chroma(const int16_t *values, int16_t *transformed);
 static uint8_t mb_clip(int32_t value);
 
@@ -193,17 +191,20 @@ h264enc_mb_transform(
 	int is_idr,
 	struct h264enc_mb *mb)
 {
+	unsigned luma;
+	unsigned chroma;
+
 	/* The luma, by the prediction of the picture's kind. */
 	if (is_idr != 0)
-		mb_transform_intra_luma(enc, mbx, mby, mb);
+		luma = mb_transform_intra_luma(enc, mbx, mby, mb);
 	else
-		mb_transform_inter_luma(enc, mbx, mby, mb);
+		luma = mb_transform_inter_luma(enc, mbx, mby, mb);
 
 	/* The chroma. */
-	mb_transform_chroma(enc, mbx, mby, is_idr, mb);
+	chroma = mb_transform_chroma(enc, mbx, mby, is_idr, mb);
 
-	/* Every part is written. */
-	mb->cbp = H264ENC_CBP_ALL;
+	/* The coded_block_pattern of the parts that have something. */
+	mb->cbp = luma | (chroma << 4);
 }
 
 /*
@@ -378,8 +379,12 @@ mb_split_chroma(
 	}
 }
 
-/* Transforms an intra macroblock's luma: the AC of each block, and the DC values through their Hadamard transform. */
-static void
+/*
+ * Transforms an intra macroblock's luma: the AC of each block, and the DC values
+ * through their Hadamard transform.  Returns the luma's coded_block_pattern,
+ * which for an Intra 16x16 macroblock is all of the AC or none.
+ */
+static unsigned
 mb_transform_intra_luma(
 	const struct h264sw_enc *enc,
 	uint32_t mbx,
@@ -391,26 +396,33 @@ mb_transform_intra_luma(
 	size_t offset;
 	unsigned block;
 	unsigned raster;
+	unsigned coded;
 
 	/* One DC value predicts the whole macroblock. */
 	mb->pred_luma = mb_dc_luma(enc, mbx, mby);
 
 	/* Each block: its AC values are quantized, its DC value is gathered by its place in the macroblock. */
+	coded = 0U;
 	for (block = 0U; block < 16U; block++) {
 		offset = mb_luma_offset(enc, mbx, mby, block, &raster);
 		mb_residual_flat(enc->cur_y + offset, enc->stride_y, mb->pred_luma, samples);
 		h264enc_forward(samples, mb->luma[block]);
 		dc[raster] = mb->luma[block][0];
-		(void)h264enc_quantize(mb->luma[block], enc->qp, 1, 1);
+		coded |= h264enc_quantize(mb->luma[block], enc->qp, 1, 1);
 	}
 
 	/* The sixteen DC values. */
 	h264enc_hadamard(dc, mb->luma_dc);
 	h264enc_quantize_dc(mb->luma_dc, 16U, enc->qp);
+
+	/* Succeeded: the AC values are coded when one is left. */
+	if (coded != 0U)
+		return 15U;
+	return 0U;
 }
 
-/* Transforms an inter macroblock's luma against the reference at the same place. */
-static void
+/* Transforms an inter macroblock's luma against the reference at the same place; returns its coded_block_pattern. */
+static unsigned
 mb_transform_inter_luma(
 	const struct h264sw_enc *enc,
 	uint32_t mbx,
@@ -421,18 +433,29 @@ mb_transform_inter_luma(
 	size_t offset;
 	unsigned block;
 	unsigned raster;
+	unsigned coded;
+	unsigned pattern;
 
-	/* Each block. */
+	/* Each block; a quarter is coded when one of its blocks has a value. */
+	pattern = 0U;
 	for (block = 0U; block < 16U; block++) {
 		offset = mb_luma_offset(enc, mbx, mby, block, &raster);
 		mb_residual(enc->cur_y + offset, enc->ref_y + offset, enc->stride_y, samples);
 		h264enc_forward(samples, mb->luma[block]);
-		(void)h264enc_quantize(mb->luma[block], enc->qp, 0, 0);
+		coded = h264enc_quantize(mb->luma[block], enc->qp, 0, 0);
+		pattern |= coded << (block / 4U);
 	}
+
+	/* Succeeded: the quarters that are coded. */
+	return pattern;
 }
 
-/* Transforms both chroma planes: the AC of each block, and the four DC values through a 2x2 transform. */
-static void
+/*
+ * Transforms both chroma planes: the AC of each block, and the four DC values
+ * through a 2x2 transform.  Returns the chroma field of the
+ * coded_block_pattern.
+ */
+static unsigned
 mb_transform_chroma(
 	const struct h264sw_enc *enc,
 	uint32_t mbx,
@@ -447,8 +470,13 @@ mb_transform_chroma(
 	size_t offset;
 	unsigned plane;
 	unsigned block;
+	unsigned at;
+	unsigned coded_ac;
+	int coded_dc;
 
 	/* Each plane. */
+	coded_ac = 0U;
+	coded_dc = 0;
 	for (plane = 0U; plane < 2U; plane++) {
 		cur = enc->cur_u;
 		ref = enc->ref_u;
@@ -468,13 +496,24 @@ mb_transform_chroma(
 			}
 			h264enc_forward(samples, mb->chroma[plane][block]);
 			dc[block] = mb->chroma[plane][block][0];
-			(void)h264enc_quantize(mb->chroma[plane][block], enc->qp, is_idr, 1);
+			coded_ac |= h264enc_quantize(mb->chroma[plane][block], enc->qp, is_idr, 1);
 		}
 
 		/* The four DC values. */
 		mb_hadamard_chroma(dc, mb->chroma_dc[plane]);
 		h264enc_quantize_dc(mb->chroma_dc[plane], 4U, enc->qp);
+		for (at = 0U; at < 4U; at++) {
+			if (mb->chroma_dc[plane][at] != 0)
+				coded_dc = 1;
+		}
 	}
+
+	/* Succeeded: the AC values too, the DC values alone, or nothing. */
+	if (coded_ac != 0U)
+		return H264ENC_CHROMA_AC;
+	if (coded_dc != 0)
+		return H264ENC_CHROMA_DC;
+	return H264ENC_CHROMA_NONE;
 }
 
 /* Writes the luma's residual: an intra macroblock's DC block and then the AC blocks, or an inter one's coded quarters. */
@@ -556,7 +595,7 @@ mb_write_chroma(
 	}
 }
 
-/* Reconstructs the luma. */
+/* Reconstructs the luma; a block without values stays its prediction. */
 static void
 mb_rebuild_luma(
 	struct h264sw_enc *enc,
@@ -567,19 +606,31 @@ mb_rebuild_luma(
 {
 	int16_t dc[16];
 	int16_t samples[16];
+	const uint8_t *counts;
 	size_t offset;
 	unsigned block;
 	unsigned raster;
 
-	/* An intra macroblock's DC values come back from their own block (8.5.10). */
+	/* An intra macroblock's DC values come back from their own block (8.5.10); an inter one has none of its own. */
+	memset(dc, 0, sizeof(dc));
 	if (is_idr != 0) {
 		h264enc_hadamard_inverse(mb->luma_dc, dc);
 		h264enc_dequantize_dc(dc, 16U, enc->qp, 0);
 	}
 
 	/* Each block over its prediction. */
+	counts = &enc->nz_y[(size_t)(mby * enc->mb_w + mbx) * 16U];
 	for (block = 0U; block < 16U; block++) {
 		offset = mb_luma_offset(enc, mbx, mby, block, &raster);
+
+		/* An inter block without values is the reference as it is, an intra one without them or a DC value is flat. */
+		if (counts[block] == 0U && is_idr == 0)
+			continue;
+		if (counts[block] == 0U && dc[raster] == 0) {
+			mb_fill(enc->ref_y + offset, enc->stride_y, mb->pred_luma);
+			continue;
+		}
+
 		h264enc_dequantize(mb->luma[block], enc->qp, is_idr);
 		if (is_idr != 0)
 			mb->luma[block][0] = dc[raster];
@@ -601,17 +652,23 @@ mb_rebuild_chroma(
 	struct h264enc_mb *mb)
 {
 	uint8_t *ref;
+	const uint8_t *counts;
 	int16_t dc[4];
 	int16_t samples[16];
 	size_t offset;
+	size_t index;
 	unsigned plane;
 	unsigned block;
 
 	/* Each plane. */
+	index = (size_t)mby * enc->mb_w + mbx;
 	for (plane = 0U; plane < 2U; plane++) {
 		ref = enc->ref_u;
-		if (plane == 1U)
+		counts = &enc->nz_u[index * 4U];
+		if (plane == 1U) {
 			ref = enc->ref_v;
+			counts = &enc->nz_v[index * 4U];
+		}
 
 		/* The DC values come back from their own block (8.5.11). */
 		mb_hadamard_chroma(mb->chroma_dc[plane], dc);
@@ -620,6 +677,14 @@ mb_rebuild_chroma(
 		/* Each block over its prediction. */
 		for (block = 0U; block < 4U; block++) {
 			offset = mb_chroma_offset(enc, mbx, mby, block);
+
+			/* A block without AC values or a DC value stays its prediction. */
+			if (counts[block] == 0U && dc[block] == 0) {
+				if (is_idr != 0)
+					mb_fill(ref + offset, enc->stride_c, mb->pred_chroma[plane][block]);
+				continue;
+			}
+
 			h264enc_dequantize(mb->chroma[plane][block], enc->qp, 1);
 			mb->chroma[plane][block][0] = dc[block];
 			h264enc_inverse(mb->chroma[plane][block], samples);
@@ -933,6 +998,20 @@ mb_add_flat(
 		for (x = 0U; x < 4U; x++)
 			ref[y * stride + x] = mb_clip((int32_t)value + samples[y * 4U + x]);
 	}
+}
+
+/* Writes a 4x4 block of one predicted value. */
+static void
+mb_fill(
+	uint8_t *ref,
+	size_t stride,
+	uint8_t value)
+{
+	unsigned y;
+
+	/* Each row. */
+	for (y = 0U; y < 4U; y++)
+		memset(ref + y * stride, value, 4U);
 }
 
 /* The 2x2 transform of the four chroma DC values, which is its own inverse but for scale (8.5.11.1). */
