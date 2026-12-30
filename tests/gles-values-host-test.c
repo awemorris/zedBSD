@@ -8,7 +8,8 @@
 /*
  * Host test of how OpenGL ES takes the values it is given: a scissor box
  * whose far corner is past the largest int, a clear colour outside [0, 1]
- * (OpenGL ES 3.0, 4.2.3), the sample coverage (4.1.3), a destination
+ * (OpenGL ES 3.0, 4.2.3), the sample coverage (4.1.3) and the other ways
+ * to leave samples out, a destination
  * alpha of a buffer that has none (4.1.7), and a clear depth outside
  * [0, 1].  It draws into framebuffer objects and pbuffers over the host's
  * Vulkan (lavapipe) and prints one line a case.
@@ -25,6 +26,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* The sample mask's capability and its call (OpenGL ES 3.1, which the library offers to a context of 3.0 too). */
+#ifndef GL_SAMPLE_MASK
+#define GL_SAMPLE_MASK	0x8E51
+extern void GL_APIENTRY glSampleMaski(GLuint maskNumber, GLbitfield mask);
+#endif
 
 /* The side of every buffer. */
 #define SIDE	16
@@ -87,6 +94,7 @@ static void test_scissor_blit(void);
 static void test_clear_color(void);
 static void test_clear_color_surface(EGLDisplay display, EGLSurface surface);
 static void test_coverage(void);
+static void test_sample_mask(void);
 static void test_clear_depth(void);
 static int factors_hold(void);
 static void test_destination_alpha(void);
@@ -120,6 +128,7 @@ main(void)
 	test_clear_color();
 	test_clear_color_surface(display, surface);
 	test_coverage();
+	test_sample_mask();
 	test_clear_depth();
 
 	/* The destination alpha of a framebuffer object without alpha. */
@@ -333,6 +342,7 @@ state_reset(void)
 	glDisable(GL_BLEND);
 	glDisable(GL_SAMPLE_COVERAGE);
 	glSampleCoverage(1.0f, GL_FALSE);
+	glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
 	glBlendFunc(GL_ONE, GL_ZERO);
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 	glViewport(0, 0, SIDE, SIDE);
@@ -709,6 +719,63 @@ test_coverage(void)
 	glGetFloatv(GL_SAMPLE_COVERAGE_VALUE, &kept[1]);
 	glSampleCoverage(1.0f, GL_FALSE);
 	check("the sample coverage glGet returns", kept[0] == 1.0f && kept[1] == 0.0f);
+}
+
+/* The fragment's alpha and the sample mask leave samples out of a multisampled buffer's draws alone. */
+static void
+test_sample_mask(void)
+{
+	static const GLenum format = GL_RGBA8;
+	struct buffers buffers;
+	int red;
+	int right;
+
+	/* A buffer of one sample: a draw of alpha 0, then one with every sample masked. */
+	buffers_open(&buffers, 1U, &format, 0U, 0);
+	glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+	draw_quad(1.0f, 0.0f, 0.0f, 0.0f);
+	glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+	right = pixel_is(SIDE - 1, SIDE - 1, 255U, 0U, 0U, 0U);
+	check("the alpha's coverage of a buffer of one sample", right);
+	glEnable(GL_SAMPLE_MASK);
+	glSampleMaski(0U, 0U);
+	draw_quad(0.0f, 1.0f, 0.0f, 1.0f);
+	glDisable(GL_SAMPLE_MASK);
+	right = pixel_is(SIDE - 1, SIDE - 1, 0U, 255U, 0U, 255U);
+	buffers_close(&buffers);
+	check("the sample mask of a buffer of one sample", right);
+
+	/* A pbuffer has one sample too. */
+	glBindFramebuffer(GL_FRAMEBUFFER, 0U);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+	draw_quad(1.0f, 0.0f, 0.0f, 0.0f);
+	glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+	right = pixel_is(SIDE - 1, SIDE - 1, 255U, 0U, 0U, 0U);
+	check("the alpha's coverage of a pbuffer", right);
+
+	/* Four samples: none for an alpha of 0, two of them for a mask of two, all without either. */
+	buffers_open(&buffers, 1U, &format, 0U, 4);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+	draw_quad(1.0f, 1.0f, 1.0f, 0.0f);
+	glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+	red = samples_resolve(&buffers);
+	right = red == 0;
+	glEnable(GL_SAMPLE_MASK);
+	glSampleMaski(0U, 5U);
+	draw_quad(1.0f, 1.0f, 1.0f, 1.0f);
+	glDisable(GL_SAMPLE_MASK);
+	glSampleMaski(0U, 0xffffffffU);
+	red = samples_resolve(&buffers);
+	right &= red >= 127 && red <= 128;
+	draw_quad(1.0f, 1.0f, 1.0f, 1.0f);
+	red = samples_resolve(&buffers);
+	right &= red == 255;
+	buffers_close(&buffers);
+	check("the alpha's coverage and the sample mask of four samples", right);
 }
 
 /* glClearBuffer's depths outside [0, 1] are clamped to it. */

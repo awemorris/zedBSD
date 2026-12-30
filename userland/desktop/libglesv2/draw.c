@@ -3378,12 +3378,13 @@ draw_raster(
 	if (state->depth_clamp && state->display->features.depthClamp)
 		raster->depth_clamp = 1U;
 
-	/* Whether the fragment's alpha thins its samples. */
-	raster->alpha_to_coverage = (uint32_t)state->sample_alpha_to_coverage;
+	/* Whether the fragment's alpha thins its samples, of a multisampled target's alone. */
+	if (target->samples > 1U)
+		raster->alpha_to_coverage = (uint32_t)state->sample_alpha_to_coverage;
 
-	/* Every sample, or those the sample mask keeps. */
+	/* Every sample, or of a multisampled target's those the sample mask keeps. */
 	raster->sample_mask = 0xffffffffU;
-	if (state->sample_mask)
+	if (state->sample_mask && target->samples > 1U)
 		raster->sample_mask = (uint32_t)state->sample_mask_value;
 
 	/* Of a multisampled target's (at most 8), the share the sample coverage keeps: the first ones, or inverted the others. */
