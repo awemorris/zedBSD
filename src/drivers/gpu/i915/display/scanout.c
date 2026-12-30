@@ -520,7 +520,7 @@ drv_i915_scanout_map_panel(
 
 	mutex_unlock(&device->mutex);
 
-	kern_logf("i915: resident display: panel buffers mapped for the GPU at 0x%llx / 0x%llx (%u pages each)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: panel buffers mapped for the GPU at 0x%llx / 0x%llx (%u pages each)\n",
 	    (unsigned long long)window->map_va[0],
 	    (unsigned long long)window->map_va[1],
 	    window->map_pages[0]);

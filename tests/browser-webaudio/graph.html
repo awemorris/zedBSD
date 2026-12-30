@@ -3,9 +3,10 @@
 <!-- Copyright (C) 2026 Awe Morris -->
 <!-- SPDX-License-Identifier: Zlib -->
 <!--
-  Web Audio: the offline context and the graph of its nodes, after the Web Audio API.  Without BROWSER_WEBAUDIO=1
+  Web Audio: the offline context, the graph of its nodes and their parameters, after the Web Audio API.  Without BROWSER_WEBAUDIO=1
   the interfaces are not on the global object, and the page only checks that ("hidden ..." checks); with it the page
-  checks the constructors, the attributes, the options, connect, disconnect and frames ("shown ..." checks).  Prints
+  checks the constructors, the attributes, the options, connect, disconnect, frames and AudioParam ("shown ..."
+  checks).  Prints
   WEBAUDIO PASS name / WEBAUDIO FAIL name why, and WEBAUDIO DONE.
 -->
 <html><body>
@@ -25,7 +26,7 @@ function throws(name, f, expected) {
   equal(name, thrown(f), expected);
 }
 
-var names = ['BaseAudioContext', 'OfflineAudioContext', 'AudioNode', 'AudioDestinationNode',
+var names = ['BaseAudioContext', 'OfflineAudioContext', 'AudioNode', 'AudioDestinationNode', 'AudioParam',
   'AudioScheduledSourceNode', 'GainNode', 'ConstantSourceNode', 'OfflineAudioCompletionEvent'];
 
 function hidden() {
@@ -234,6 +235,160 @@ function disconnections() {
   throws('shown c10 brand', function () { AudioNode.prototype.disconnect.call({}); }, 'TypeError');
 }
 
+var FLOAT_MOST = 3.4028234663852886e38;
+
+function params() {
+  var c = new OfflineAudioContext(1, 128, 8000);
+  var g = c.createGain();
+  var s = c.createConstantSource();
+  equal('shown c11 gain', g.gain.value, 1);
+  equal('shown c11 offset', s.offset.value, 1);
+  g.gain.value = 0.5;
+  equal('shown c11 write', g.gain.value, 0.5);
+  g.gain.value = 0.1;
+  equal('shown c11 float', g.gain.value, Math.fround(0.1));
+  g.gain.value = -FLOAT_MOST;
+  equal('shown c11 least', g.gain.value, -FLOAT_MOST);
+  equal('shown c11 options gain', new GainNode(c, {gain: 0.25}).gain.value, 0.25);
+  equal('shown c11 options gain float', new GainNode(c, {gain: 0.3}).gain.value, Math.fround(0.3));
+  equal('shown c11 options offset', new ConstantSourceNode(c, {offset: -3.5}).offset.value, -3.5);
+  throws('shown c11 infinite', function () { g.gain.value = Infinity; }, 'TypeError');
+  throws('shown c11 NaN', function () { g.gain.value = NaN; }, 'TypeError');
+  throws('shown c11 text', function () { g.gain.value = 'abc'; }, 'TypeError');
+  throws('shown c11 too large', function () { g.gain.value = 1e39; }, 'TypeError');
+  equal('shown c11 kept', g.gain.value, -FLOAT_MOST);
+  [g.gain, s.offset].forEach(function (p) {
+    equal('shown c12 default', p.defaultValue, 1);
+    equal('shown c12 least', p.minValue, -FLOAT_MOST);
+    equal('shown c12 most', p.maxValue, FLOAT_MOST);
+  });
+  equal('shown c13 rate', g.gain.automationRate, 'a-rate');
+  g.gain.automationRate = 'k-rate';
+  equal('shown c13 set', g.gain.automationRate, 'k-rate');
+  g.gain.automationRate = 'other';
+  equal('shown c13 unknown', g.gain.automationRate, 'k-rate');
+  g.gain.automationRate = 'a-rate';
+  equal('shown c13 back', g.gain.automationRate, 'a-rate');
+}
+
+function objects() {
+  var c = new OfflineAudioContext(1, 128, 8000);
+  var g = c.createGain();
+  var s = new ConstantSourceNode(c);
+  check('shown c11 same object', g.gain === g.gain && s.offset === s.offset && g.gain !== c.createGain().gain);
+  check('shown c11 interface', g.gain instanceof AudioParam && s.offset instanceof AudioParam && !(g.gain instanceof EventTarget));
+  equal('shown c11 tag', Object.prototype.toString.call(g.gain), '[object AudioParam]');
+  throws('shown c11 new', function () { new AudioParam(); }, 'TypeError');
+  throws('shown c11 brand', function () { Object.getOwnPropertyDescriptor(AudioParam.prototype, 'value').get.call({}); }, 'TypeError');
+  throws('shown c11 gain brand', function () { Object.getOwnPropertyDescriptor(GainNode.prototype, 'gain').get.call(s); }, 'TypeError');
+  throws('shown c11 offset brand', function () { Object.getOwnPropertyDescriptor(ConstantSourceNode.prototype, 'offset').get.call(g); }, 'TypeError');
+}
+
+function schedule() {
+  var c = new OfflineAudioContext(1, 128, 8000);
+  var p = c.createGain().gain;
+  equal('shown c14 set', p.setValueAtTime(0.5, 0.01), p);
+  equal('shown c14 linear', p.linearRampToValueAtTime(1, 0.02), p);
+  equal('shown c14 exponential', p.exponentialRampToValueAtTime(2, 0.03), p);
+  equal('shown c14 target', p.setTargetAtTime(0, 0.04, 0.1), p);
+  equal('shown c14 target constant 0', p.setTargetAtTime(0, 0.045, 0), p);
+  equal('shown c14 hold', p.cancelAndHoldAtTime(0.05), p);
+  equal('shown c14 cancel', p.cancelScheduledValues(0), p);
+  equal('shown c14 curve', p.setValueCurveAtTime([0, 1, 0.5], 0.01, 0.02), p);
+  p.cancelScheduledValues(0);
+  equal('shown c14 curve array', p.setValueCurveAtTime(new Float32Array([0, 1]), 0.01, 0.02), p);
+  p.cancelScheduledValues(0);
+  equal('shown c14 curve set', p.setValueCurveAtTime(new Set([1, 2]), 0.01, 0.02), p);
+  p.cancelScheduledValues(0);
+  var taken = 0;
+  var points = {};
+  points[Symbol.iterator] = function () {
+    return {next: function () { taken++; return {done: taken > 3, value: taken}; }};
+  };
+  equal('shown c14 curve iterable', p.setValueCurveAtTime(points, 0.01, 0.02), p);
+  equal('shown c14 curve iterated', taken, 4);
+  p.cancelScheduledValues(0);
+  equal('shown c14 past time', p.setValueAtTime(3, 0), p);
+}
+
+function refusals() {
+  var c = new OfflineAudioContext(1, 128, 8000);
+  var p = c.createGain().gain;
+  throws('shown c15 set value', function () { p.setValueAtTime(NaN, 0); }, 'TypeError');
+  throws('shown c15 set time', function () { p.setValueAtTime(1, Infinity); }, 'TypeError');
+  throws('shown c15 linear value', function () { p.linearRampToValueAtTime(Infinity, 0); }, 'TypeError');
+  throws('shown c15 target constant', function () { p.setTargetAtTime(1, 0, NaN); }, 'TypeError');
+  throws('shown c15 cancel time', function () { p.cancelScheduledValues(NaN); }, 'TypeError');
+  throws('shown c15 hold time', function () { p.cancelAndHoldAtTime(NaN); }, 'TypeError');
+  throws('shown c15 curve value', function () { p.setValueCurveAtTime([0, NaN], 0, 1); }, 'TypeError');
+  throws('shown c15 curve time', function () { p.setValueCurveAtTime([0, 1], NaN, 1); }, 'TypeError');
+  throws('shown c15 curve duration', function () { p.setValueCurveAtTime([0, 1], 0, Infinity); }, 'TypeError');
+  throws('shown c15 curve number', function () { p.setValueCurveAtTime(1, 0, 1); }, 'TypeError');
+  throws('shown c15 curve object', function () { p.setValueCurveAtTime({}, 0, 1); }, 'TypeError');
+  throws('shown c15 set negative', function () { p.setValueAtTime(1, -1); }, 'RangeError');
+  throws('shown c15 linear negative', function () { p.linearRampToValueAtTime(1, -1); }, 'RangeError');
+  throws('shown c15 exponential negative', function () { p.exponentialRampToValueAtTime(1, -1); }, 'RangeError');
+  throws('shown c15 target negative', function () { p.setTargetAtTime(1, -1, 1); }, 'RangeError');
+  throws('shown c15 target constant negative', function () { p.setTargetAtTime(1, 0, -1); }, 'RangeError');
+  throws('shown c15 curve negative', function () { p.setValueCurveAtTime([0, 1], -1, 1); }, 'RangeError');
+  throws('shown c15 cancel negative', function () { p.cancelScheduledValues(-1); }, 'RangeError');
+  throws('shown c15 hold negative', function () { p.cancelAndHoldAtTime(-1); }, 'RangeError');
+  throws('shown c15 exponential 0', function () { p.exponentialRampToValueAtTime(0, 1); }, 'RangeError');
+  throws('shown c15 exponential tiny', function () { p.exponentialRampToValueAtTime(1e-50, 1); }, 'RangeError');
+  throws('shown c15 duration 0', function () { p.setValueCurveAtTime([0, 1], 0, 0); }, 'RangeError');
+  throws('shown c15 duration negative', function () { p.setValueCurveAtTime([0, 1], 0, -1); }, 'RangeError');
+  throws('shown c15 curve one point', function () { p.setValueCurveAtTime([1], 0, 1); }, 'InvalidStateError');
+  throws('shown c15 curve empty', function () { p.setValueCurveAtTime([], 0, 1); }, 'InvalidStateError');
+  throws('shown c15 missing', function () { p.setValueAtTime(1); }, 'TypeError');
+  throws('shown c15 missing target', function () { p.setTargetAtTime(1, 0); }, 'TypeError');
+  throws('shown c15 missing curve', function () { p.setValueCurveAtTime([0, 1], 0); }, 'TypeError');
+  throws('shown c15 missing cancel', function () { p.cancelScheduledValues(); }, 'TypeError');
+  p.setValueCurveAtTime([0, 1], 0, 1);
+  throws('shown c15 overlap set', function () { p.setValueAtTime(1, 0.5); }, 'NotSupportedError');
+  throws('shown c15 overlap linear', function () { p.linearRampToValueAtTime(1, 0.5); }, 'NotSupportedError');
+  throws('shown c15 overlap exponential', function () { p.exponentialRampToValueAtTime(1, 0.5); }, 'NotSupportedError');
+  throws('shown c15 overlap target', function () { p.setTargetAtTime(1, 0.5, 1); }, 'NotSupportedError');
+  throws('shown c15 overlap curve', function () { p.setValueCurveAtTime([0, 1], 0.5, 1); }, 'NotSupportedError');
+  throws('shown c11 write in curve', function () { p.value = 2; }, 'NotSupportedError');
+  p.cancelScheduledValues(0);
+  throws('shown c11 write after cancel', function () { p.value = 2; }, 'nothing');
+  equal('shown c11 written', p.value, 2);
+  var q = c.createGain().gain;
+  q.setValueAtTime(1, 0.5);
+  throws('shown c15 curve over change', function () { q.setValueCurveAtTime([0, 1], 0.25, 1); }, 'NotSupportedError');
+}
+
+function paramConnections() {
+  var c = new OfflineAudioContext(1, 128, 8000);
+  var other = new OfflineAudioContext(1, 128, 8000);
+  var s = c.createConstantSource();
+  var g = c.createGain();
+  var h = c.createGain();
+  equal('shown c9 returns', s.connect(g.gain), undefined);
+  equal('shown c9 again', s.connect(g.gain, 0), undefined);
+  throws('shown c9 own gain', function () { g.connect(g.gain); }, 'nothing');
+  throws('shown c9 output', function () { s.connect(g.gain, 1); }, 'IndexSizeError');
+  throws('shown c9 other context', function () { s.connect(other.createGain().gain); }, 'InvalidAccessError');
+  throws('shown c10 param', function () { s.disconnect(g.gain); }, 'nothing');
+  throws('shown c10 param again', function () { s.disconnect(g.gain); }, 'InvalidAccessError');
+  throws('shown c10 param not connected', function () { s.disconnect(h.gain); }, 'InvalidAccessError');
+  s.connect(g.gain);
+  throws('shown c10 param output range', function () { s.disconnect(g.gain, 1); }, 'IndexSizeError');
+  throws('shown c10 param output', function () { s.disconnect(g.gain, 0); }, 'nothing');
+  throws('shown c10 param output again', function () { s.disconnect(g.gain, 0); }, 'InvalidAccessError');
+  s.connect(g.gain);
+  s.connect(h);
+  s.disconnect(h);
+  throws('shown c10 node keeps param', function () { s.disconnect(g.gain); }, 'nothing');
+  s.connect(g.gain);
+  s.disconnect();
+  throws('shown c10 all drops param', function () { s.disconnect(g.gain); }, 'InvalidAccessError');
+  s.connect(g.gain);
+  s.disconnect(0);
+  throws('shown c10 output drops param', function () { s.disconnect(g.gain); }, 'InvalidAccessError');
+  throws('shown c10 param three', function () { s.disconnect(g.gain, 0, 0); }, 'TypeError');
+}
+
 function frames() {
   var frame = document.createElement('iframe');
   document.body.appendChild(frame);
@@ -257,7 +412,8 @@ try {
   if (!('OfflineAudioContext' in window)) {
     hidden();
   } else {
-    [construction, attributes, constructors, options, channels, destination, connections, disconnections, frames]
+    [construction, attributes, constructors, options, channels, destination, connections, disconnections, params,
+      objects, schedule, refusals, paramConnections, frames]
       .forEach(function (part) {
         try {
           part();

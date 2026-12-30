@@ -138,7 +138,7 @@ drv_i915_xd9_backlight_start(
 	/* What the firmware set the PWM to. */
 	i915_xd9_backlight_read(backlight, &registers);
 	error = drv_i915_xd9_pwm_decode(registers.control, registers.period, registers.duty, backlight->packed, &pwm);
-	kern_logf("i915: backlight: %s PWM control 0x%08x period 0x%08x duty 0x%08x: %s, max %u min %u duty %u (%u %%)%s\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: backlight: %s PWM control 0x%08x period 0x%08x duty 0x%08x: %s, max %u min %u duty %u (%u %%)%s\n",
 	    backlight->packed ? "SPT" : "CNP",
 	    registers.control,
 	    registers.period,
@@ -166,7 +166,7 @@ drv_i915_xd9_backlight_start(
 	}
 
 	/* Succeeded: says the device is there. */
-	kern_logf("i915: backlight: the panel's light is a backlight device\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: backlight: the panel's light is a backlight device\n");
 }
 
 /*
@@ -220,7 +220,7 @@ drv_i915_xd9_backlight_suspend(
 
 	/* Succeeded: the light is off and its control kept. */
 	i915_xd9_backlight_slept = 1;
-	kern_logf("i915: backlight: the panel's light is off for the sleep\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: backlight: the panel's light is off for the sleep\n");
 }
 
 /* Turns the panel's light back on after a sleep that turned it off. */
@@ -236,7 +236,7 @@ drv_i915_xd9_backlight_resume(
 	i915_xd9_backlight_slept = 0;
 	drv_i915_xd_io_init(&i915_xd9_backlight_sleep_io, &device->gt.mmio, NULL);
 	drv_i915_xd9_pwm_resume(&i915_xd9_backlight_sleep_io, i915_xd9_backlight_slept_control);
-	kern_logf("i915: backlight: the panel's light is on again\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: backlight: the panel's light is on again\n");
 }
 
 /*

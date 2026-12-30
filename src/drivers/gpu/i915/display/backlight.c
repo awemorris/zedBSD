@@ -75,7 +75,7 @@ drv_i915_display_backlight_register(
 
 	/* The withdrawal gives it back. */
 	display->backlight = backlight;
-	kern_logf("i915: backlight: the panel's light is a backlight device\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: backlight: the panel's light is a backlight device\n");
 
 	/* Succeeded: the panel's light can be asked for. */
 	return 0;

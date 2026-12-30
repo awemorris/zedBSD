@@ -1316,7 +1316,7 @@ i915_output_hdmi_wait(
 
 	/* How long it waited, when it did. */
 	if (waited_ms != 0U)
-		kern_logf("i915: display output: waited %u ms for the HDMI sink (rc=%d)\n", waited_ms, error);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display output: waited %u ms for the HDMI sink (rc=%d)\n", waited_ms, error);
 
 	/* Not drivable: no output. */
 	if (error != 0) {
@@ -1380,7 +1380,7 @@ i915_output_dp_tc_wait(
 
 	/* How long it waited, when it did. */
 	if (waited_ms != 0U)
-		kern_logf("i915: display output: waited %u ms for the DisplayPort sink (rc=%d)\n", waited_ms, error);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display output: waited %u ms for the DisplayPort sink (rc=%d)\n", waited_ms, error);
 
 	/* Not drivable: no output, and the firmware's picture stays. */
 	if (error != 0) {
@@ -1427,13 +1427,13 @@ i915_output_inventory(
 			continue;
 		if (output.kind == I915_HPD_OUTPUT_HDMI && !(display->output.kind == I915_OUTPUT_KIND_HDMI && (int)index == summary.hdmi_connector)) {
 			status = drv_i915_hpd_probe_connector(display, index);
-			kern_logf("i915: display inventory: %s detected at the start (status %d), not lit\n", output.name, status);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display inventory: %s detected at the start (status %d), not lit\n", output.name, status);
 		}
 
 		/* A DP connector is detected now: a Type-C one probes its sink and releases the port. */
 		if (output.kind == I915_HPD_OUTPUT_DP) {
 			status = drv_i915_hpd_probe_connector(display, index);
-			kern_logf("i915: display inventory: %s detected at the start (status %d), not lit\n", output.name, status);
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display inventory: %s detected at the start (status %d), not lit\n", output.name, status);
 		}
 
 		/* Its state, the baseline of the first snapshot. */
@@ -1723,7 +1723,7 @@ i915_output_dp_ext(
 	}
 
 	/* Logs the choice. */
-	kern_logf("i915: resident display: DP on TC%d (DDI %c): %ux%u %d kHz (%s), link %u kHz x%u at %u bpp (limits %d kHz x%d)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: DP on TC%d (DDI %c): %ux%u %d kHz (%s), link %u kHz x%u at %u bpp (limits %d kHz x%d)\n",
 		  tc_port + 1,
 		  (char)('A' + port),
 		  mode.hdisplay,
