@@ -7502,7 +7502,8 @@ static const char prelude_source_26[] =
 	"    function pattern(source) {\n"
 	"      var re = MAP_GET(PATTERNS, source);\n"
 	"      if (re === undefined) {\n"
-	"        try { re = new RegExp('^(?:' + source + ')$', 'v'); } catch (e) { re = null; }\n"
+	"        // A pattern that is no expression by itself is passed over, also when it would be one inside the group.\n"
+	"        try { new RegExp(source, 'v'); re = new RegExp('^(?:' + source + ')$', 'v'); } catch (e) { re = null; }\n"
 	"        MAP_SET(PATTERNS, source, re);\n"
 	"      }\n"
 	"      return re;\n"
@@ -7510,11 +7511,11 @@ static const char prelude_source_26[] =
 	"    function inDatalist(el) { return el.closest('datalist') !== null; }\n"
 	"    function inputType(el) { return local(el) === 'input' ? el.type : ''; }\n"
 	"    // The flags a form-associated custom element gave itself, as bits in ValidityState's order; -1 for another element.\n"
-	"    function internalBits(el) { return native.internalsFlags(el); }\n"
+	"    function internalBits(el) { return native.internalsFlags(el); }\n";
+static const char prelude_source_27[] =
 	"    // Whether an element is a candidate for constraint validation.\n"
 	"    function candidate(el) {\n"
-	"      var name = local(el), type;\n";
-static const char prelude_source_27[] =
+	"      var name = local(el), type;\n"
 	"      if (internalBits(el) >= 0) return !(native.controlDisabled(el) || inDatalist(el) || el.hasAttribute('readonly'));\n"
 	"      if (name === 'fieldset' || name === 'output' || name === 'object') return false;\n"
 	"      if (native.controlDisabled(el) || inDatalist(el)) return false;\n"
@@ -7570,18 +7571,18 @@ static const char prelude_source_27[] =
 	"      }\n"
 	"      f.customError = customOf(el) !== '';\n"
 	"      if (name === 'select') {\n"
-	"        f.valueMissing = mutable(el) && selectMissing(el);\n"
+	"        f.valueMissing = selectMissing(el);\n"
 	"        return f;\n"
 	"      }\n"
 	"      if (name !== 'input' && name !== 'textarea') return f;\n"
 	"      v = el.value;\n"
 	"      if (name === 'input' && type === 'email') v = v.replace(/[\\n\\r]/g, '').replace(/^[ \\t\\n\\f\\r]+|[ \\t\\n\\f\\r]+$/g, '');\n"
 	"      // A radio button is missing when any button of its group is required and none is checked.\n"
-	"      if (type === 'radio') f.valueMissing = mutable(el) && radioGroupMissing(el);\n"
-	"      else if (el.hasAttribute('required') && mutable(el)) {\n"
-	"        if (name === 'textarea') f.valueMissing = v === '';\n"
-	"        else if (type === 'checkbox') f.valueMissing = !el.checked;\n"
-	"        else if (REQUIRED_TYPES.test(type)) f.valueMissing = v === '';\n"
+	"      if (type === 'radio') f.valueMissing = radioGroupMissing(el);\n"
+	"      else if (el.hasAttribute('required')) {\n"
+	"        if (type === 'checkbox') f.valueMissing = !el.checked;\n"
+	"        else if (type === 'file') f.valueMissing = v === '';\n"
+	"        else if (name === 'textarea' || REQUIRED_TYPES.test(type)) f.valueMissing = v === '' && mutable(el);\n"
 	"      }\n"
 	"      if (name === 'textarea' || TEXT_TYPES.test(type)) {\n"
 	"        if (v !== '' && native.controlUserEdited(el)) {\n"
@@ -7808,10 +7809,10 @@ static const char prelude_source_27[] =
 	"      var T = g.HTMLTextAreaElement.prototype;\n"
 	"      bool(T, 'required', 'required'); bool(T, 'readOnly', 'readonly');\n"
 	"      len(T, 'maxLength', 'maxlength', 'HTMLTextAreaElement'); len(T, 'minLength', 'minlength', 'HTMLTextAreaElement');\n"
-	"    }\n"
-	"    if (g.HTMLSelectElement) bool(g.HTMLSelectElement.prototype, 'required', 'required');\n"
-	"  })();\n";
+	"    }\n";
 static const char prelude_source_28[] =
+	"    if (g.HTMLSelectElement) bool(g.HTMLSelectElement.prototype, 'required', 'required');\n"
+	"  })();\n"
 	"  // ---- HTMLScriptElement's reflected attributes that keep no state of their own: defer and noModule (booleans), crossOrigin, referrerPolicy and\n"
 	"  // fetchPriority (enumerated), integrity and the obsolete charset, event and htmlFor; and supports().\n"
 	"  if (typeof g.HTMLScriptElement === 'function') (function () {\n"
@@ -8085,10 +8086,10 @@ static const char prelude_source_28[] =
 	"    function collect(candidates, found) {\n"
 	"      var blocks = [], base = document.baseURI || location.href, i, el, kind, size, url, done, tagList, n, e, p, href;\n"
 	"      for (i = 1; i + 3 < found.length; i += 4) {\n"
-	"        el = found[i]; kind = found[i + 1]; size = found[i + 2]; url = found[i + 3];\n"
-	"        if (kind === 0) { ARRAY_PUSH(blocks, el, size); continue; }\n"
-	"        if (kind === 1) url = el.currentSrc || el.src;\n";
+	"        el = found[i]; kind = found[i + 1]; size = found[i + 2]; url = found[i + 3];\n";
 static const char prelude_source_29[] =
+	"        if (kind === 0) { ARRAY_PUSH(blocks, el, size); continue; }\n"
+	"        if (kind === 1) url = el.currentSrc || el.src;\n"
 	"        else if (!(url = absolute(url, base))) continue;\n"
 	"        if (!WEAK_MAP_HAS(loads, el)) WEAK_MAP_SET(loads, el, PERFORMANCE_NOW());\n"
 	"        done = WEAK_MAP_GET(reported, el);\n"
@@ -8381,12 +8382,12 @@ static const char prelude_source_29[] =
 	"            this._lcpPending = [];\n"
 	"            this._lcpWanted = false;\n"
 	"            return;\n"
-	"          }\n"
+	"          }\n";
+static const char prelude_source_30[] =
 	"          if (!hasNative) super.disconnect();\n"
 	"        }\n"
 	"        var fresh = !SET_HAS(observers, this);\n"
-	"        SET_ADD(observers, this);\n";
-static const char prelude_source_30[] =
+	"        SET_ADD(observers, this);\n"
 	"        this._lcpWanted = true;\n"
 	"        if (options.buffered) hadBuffered = true;\n"
 	"        if (fresh && options.buffered && buffer.length) {\n"
@@ -8622,9 +8623,9 @@ static const char prelude_source_30[] =
 	"    }\n"
 	"    native.setCustomParseHook(parsed);\n"
 	"    // An upgraded element is not defined (as if it failed) until its constructor succeeds: it keeps FAILED as its definition until\n"
-	"    // then, so no callback runs for it while its constructor moves it or changes it.  A failed element keeps FAILED as its\n"
-	"    // definition: it is not upgraded again, and no callback runs for it.\n";
+	"    // then, so no callback runs for it while its constructor moves it or changes it.  A failed element keeps FAILED as its\n";
 static const char prelude_source_31[] =
+	"    // definition: it is not upgraded again, and no callback runs for it.\n"
 	"    // The attribute callbacks of an upgrade pass the values the attributes had before its constructor ran.\n"
 	"    function upgrade(element) {\n"
 	"      var definition = byName.get(localNameGet(element)), i, p, stack, initial;\n"
@@ -8869,10 +8870,10 @@ static const char prelude_source_31[] =
 	"          waiting.set(name, entry);\n"
 	"        }\n"
 	"        return entry.promise;\n"
-	"      },\n"
-	"      upgrade: function (root) { if (root && root.nodeType) upgradeTree(root); }\n"
-	"    };\n";
+	"      },\n";
 static const char prelude_source_32[] =
+	"      upgrade: function (root) { if (root && root.nodeType) upgradeTree(root); }\n"
+	"    };\n"
 	"    def(CustomElementRegistry.prototype, 'define', { define(name, constructor) { var operations = registryOf(this); needs(2, arguments.length, 'define'); operations.define(name, constructor); } }.define);\n"
 	"    def(CustomElementRegistry.prototype, 'get', { get(name) { var operations = registryOf(this); needs(1, arguments.length, 'get'); return operations.get(name); } }.get);\n"
 	"    def(CustomElementRegistry.prototype, 'getName', { getName(constructor) { var operations = registryOf(this); needs(1, arguments.length, 'getName'); return operations.getName(constructor); } }.getName);\n"

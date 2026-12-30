@@ -813,7 +813,7 @@ dom_control_validity(
 
 	/* A select misses a choice. */
 	if (element->tag == DOM_TAG_SELECT) {
-		missing = validity_mutable(element) && validity_select_missing(element);
+		missing = validity_select_missing(element);
 		if (missing)
 			*flags |= DOM_VALIDITY_VALUE_MISSING;
 		return 0;
@@ -1026,16 +1026,22 @@ validity_field(
 	if (!textarea)
 		type = dom_input_type(element);
 
-	/* A radio button is missing when a button of its group is required and none is checked; another control when it has no value. */
+	/*
+	 * A radio button is missing when a button of its group is required and none is checked; another control when it has no
+	 * value.  A text field that cannot be changed misses nothing; a check box, a radio button and a file field do, disabled
+	 * or not.
+	 */
 	missing = 0;
 	if (type == DOM_INPUT_RADIO) {
-		missing = validity_mutable(element) && validity_radio_missing(element);
+		missing = validity_radio_missing(element);
 	} else {
-		required = dom_attribute_ascii(element, "required") != NULL && validity_mutable(element);
+		required = dom_attribute_ascii(element, "required") != NULL;
 		if (required && type == DOM_INPUT_CHECKBOX)
 			missing = !dom_control_checked(element);
-		else if (required && (textarea || validity_read_only_type(type) || type == DOM_INPUT_FILE))
+		else if (required && type == DOM_INPUT_FILE)
 			missing = value->length == 0;
+		else if (required && (textarea || validity_read_only_type(type)))
+			missing = value->length == 0 && validity_mutable(element);
 	}
 	if (missing)
 		*flags |= DOM_VALIDITY_VALUE_MISSING;
