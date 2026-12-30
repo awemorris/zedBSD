@@ -59,6 +59,9 @@
 #define FIND_CURRENT		0x80ff8a00U
 #define FIND_SELECTION		((pv_draw_accent() & 0x00ffffffU) | 0x50000000U)
 
+/* Characters farther apart across than this share of their height (or a space wider) are not one line. */
+#define FIND_LINE_GAP		1.5
+
 /* Where the place shown stands in the view: across its middle, a third down. */
 #define FIND_SHOW_DOWN		3.0
 
@@ -140,6 +143,9 @@ static void find_reveal(struct pv_app *app);
 static int find_space_at(const unsigned char *at, const unsigned char *end);
 static int find_space_before(const unsigned char *at, const unsigned char *end);
 static int find_character_at(const struct pdf_page_text *text, double x, double y, int nearest, size_t *index);
+static void find_box(const double *quad, double *left, double *top, double *right, double *bottom);
+static int find_joined(const struct pdf_text_character *one, const struct pdf_text_character *next);
+static void find_across(const struct pdf_page_text *text, size_t at, double *left, double *right);
 static void find_mark(struct pv_canvas *canvas, const struct pdf_page_text *text, size_t from, size_t count, int x, int y, double scale, uint32_t color);
 static size_t find_utf8(uint32_t character, char *out);
 static void find_bounds(const struct pv_app *app, size_t *first_page, size_t *first, size_t *last_page, size_t *last);
@@ -1766,9 +1772,12 @@ find_reveal(
 
 /*
  * Finds the character of a page at a point (points): the one whose corners
- * hold it, or (nearest) the one nearest it, one whose height holds the
- * point's before any other (a point past a line's end stays on that line).
- * Returns 1 when one is found.
+ * hold it, or (nearest) the one nearest it, up and down counting more than
+ * across.  One of a line across whose height, widened by half of it above
+ * and below, holds the point's is taken before any other, and in the same
+ * column the line at the point's own height before a nearer one above or
+ * below it (a point past a short line's end stays on it).  Returns 1 when
+ * one is found.
  */
 static int
 find_character_at(
@@ -1783,32 +1792,31 @@ find_character_at(
 	double right;
 	double top;
 	double bottom;
+	double held_left;
+	double held_right;
 	double away_x;
 	double away_y;
 	double distance;
 	double best;
+	double held_distance;
 	size_t at;
-	unsigned corner;
+	size_t held;
 	int found;
+	int has_held;
+	int across;
 	int off;
 	int best_off;
 
 	/* Each character's box. */
 	found = 0;
+	has_held = 0;
+	held = 0;
+	held_distance = 0.0;
 	best = 0.0;
 	best_off = 1;
 	for (at = 0; at < text->count; at++) {
 		quad = text->characters[at].quad;
-		left = quad[0];
-		right = quad[0];
-		top = quad[1];
-		bottom = quad[1];
-		for (corner = 1; corner < 4U; corner++) {
-			left = fmin(left, quad[corner * 2U]);
-			right = fmax(right, quad[corner * 2U]);
-			top = fmin(top, quad[corner * 2U + 1U]);
-			bottom = fmax(bottom, quad[corner * 2U + 1U]);
-		}
+		find_box(quad, &left, &top, &right, &bottom);
 
 		/* How far the point is from the box (0 inside). */
 		away_x = fmax(fmax(left - x, x - right), 0.0);
@@ -1819,20 +1827,148 @@ find_character_at(
 			return 1;
 		}
 
-		/* The nearest so far, a line across at the point's height first (a turned line has no such height). */
-		off = 0;
-		if (away_y > 0.0 || fabs(quad[3] - quad[1]) > fabs(quad[2] - quad[0]))
-			off = 1;
+		/* The nearest so far, one of a line across near the point's height first (a turned line has no such height). */
+		across = 1;
+		if (fabs(quad[3] - quad[1]) > fabs(quad[2] - quad[0]))
+			across = 0;
+		off = 1;
+		if (across && away_y <= (bottom - top) / 2.0)
+			off = 0;
 		if (nearest && (!found || off < best_off || (off == best_off && distance < best))) {
 			best = distance;
 			best_off = off;
 			*index = at;
 			found = 1;
 		}
+
+		/* The nearest line across whose own height holds the point's. */
+		if (across && away_y == 0.0 && (!has_held || distance < held_distance)) {
+			has_held = 1;
+			held = at;
+			held_distance = distance;
+		}
+	}
+
+	/* In the same column, the line at the point's height wins. */
+	if (found && has_held && held != *index) {
+		find_across(text, held, &held_left, &held_right);
+		find_across(text, *index, &left, &right);
+		if (held_left < right && left < held_right)
+			*index = held;
 	}
 
 	/* The nearest, when asked for. */
 	return found;
+}
+
+/* Gives the upright box around a character's corners. */
+static void
+find_box(
+	const double *quad,
+	double *left,
+	double *top,
+	double *right,
+	double *bottom)
+{
+	unsigned corner;
+
+	/* From the first corner, widened to the others. */
+	*left = quad[0];
+	*right = quad[0];
+	*top = quad[1];
+	*bottom = quad[1];
+	for (corner = 1; corner < 4U; corner++) {
+		*left = fmin(*left, quad[corner * 2U]);
+		*right = fmax(*right, quad[corner * 2U]);
+		*top = fmin(*top, quad[corner * 2U + 1U]);
+		*bottom = fmax(*bottom, quad[corner * 2U + 1U]);
+	}
+}
+
+/*
+ * Tells whether two characters, one after the other, are of one line across:
+ * no line ends between them, and no gap or space as wide as between two
+ * columns parts them.
+ */
+static int
+find_joined(
+	const struct pdf_text_character *one,
+	const struct pdf_text_character *next)
+{
+	double left;
+	double top;
+	double right;
+	double bottom;
+	double next_left;
+	double next_top;
+	double next_right;
+	double next_bottom;
+	double tall;
+	double gap;
+
+	/* The line's own end. */
+	if ((one->flags & PDF_TEXT_LINE_END) != 0U)
+		return 0;
+
+	/* A gap across, either way. */
+	find_box(one->quad, &left, &top, &right, &bottom);
+	find_box(next->quad, &next_left, &next_top, &next_right, &next_bottom);
+	tall = fmax(bottom - top, next_bottom - next_top);
+	gap = fmax(next_left - right, left - next_right);
+	if (gap > tall * FIND_LINE_GAP)
+		return 0;
+
+	/* A space standing for such a gap. */
+	if (one->character == ' ' && right - left > tall * FIND_LINE_GAP)
+		return 0;
+	if (next->character == ' ' && next_right - next_left > tall * FIND_LINE_GAP)
+		return 0;
+
+	/* One line. */
+	return 1;
+}
+
+/* Gives how far across the line of a character reaches. */
+static void
+find_across(
+	const struct pdf_page_text *text,
+	size_t at,
+	double *left,
+	double *right)
+{
+	double box_left;
+	double box_top;
+	double box_right;
+	double box_bottom;
+	size_t first;
+	size_t last;
+	size_t index;
+	int joined;
+
+	/* Back to the line's first character, and on to its last. */
+	first = at;
+	while (first > 0) {
+		joined = find_joined(&text->characters[first - 1U], &text->characters[first]);
+		if (!joined)
+			break;
+		first--;
+	}
+
+	last = at;
+	while (last + 1U < text->count) {
+		joined = find_joined(&text->characters[last], &text->characters[last + 1U]);
+		if (!joined)
+			break;
+		last++;
+	}
+
+	/* The widest the line's boxes reach. */
+	find_box(text->characters[at].quad, left, &box_top, right, &box_bottom);
+	for (index = first; index <= last; index++) {
+		find_box(text->characters[index].quad, &box_left, &box_top, &box_right, &box_bottom);
+		*left = fmin(*left, box_left);
+		*right = fmax(*right, box_right);
+	}
 }
 
 /*

@@ -26,6 +26,11 @@
 /* How much more a distance up or down counts than one across, so a point beside a line takes its characters. */
 #define TEXT_DOWN_WEIGHT	4.0
 
+/* Characters farther apart across than this share of their height (or a space wider) are not one line. */
+#define TEXT_LINE_GAP		1.5
+
+static int text_joined(const struct wb_pdf_character *one, const struct wb_pdf_character *next);
+static void text_line(const struct wb_pdf_character *characters, uint32_t count, uint32_t at, double *left, double *right);
 static int text_class(uint32_t character);
 
 /*
@@ -44,17 +49,29 @@ wb_pdf_text_nearest(
 	double away_y;
 	double distance;
 	double best;
+	double held_distance;
+	double left;
+	double right;
+	double held_left;
+	double held_right;
+	double tall;
 	uint32_t at;
+	uint32_t held;
+	int has_held;
 	int off;
 	int best_off;
 
 	/*
-	 * Each character's box, and how far the point is from it (0 inside).  A
-	 * box whose height holds the point's is taken before any other, so that a
-	 * point far past the end of a line stays on that line.
+	 * Each character's box, and how far the point is from it (0 inside).
+	 * The nearest of those whose height, widened by half of it above and
+	 * below, holds the point's height is taken before any other, so that a
+	 * point between two lines keeps to its column.
 	 */
 	best = 0.0;
 	best_off = 1;
+	has_held = 0;
+	held = 0U;
+	held_distance = 0.0;
 	for (at = 0U; at < count; at++) {
 		box = &characters[at];
 		away_x = fmax(fmax((double)box->left - x, x - (double)box->right), 0.0);
@@ -65,14 +82,34 @@ wb_pdf_text_nearest(
 			return 1;
 		}
 
+		tall = (double)box->bottom - (double)box->top;
 		off = 0;
-		if (away_y > 0.0)
+		if (away_y > tall / 2.0)
 			off = 1;
 		if (at == 0U || off < best_off || (off == best_off && distance < best)) {
 			best = distance;
 			best_off = off;
 			*index = at;
 		}
+
+		/* The nearest whose own height holds the point's. */
+		if (away_y == 0.0 && (!has_held || distance < held_distance)) {
+			has_held = 1;
+			held = at;
+			held_distance = distance;
+		}
+	}
+
+	/*
+	 * In the same column, the line at the point's height wins over a longer
+	 * one nearer across just above or below it: a point past a short line's
+	 * end stays on it.
+	 */
+	if (has_held && held != *index) {
+		text_line(characters, count, held, &held_left, &held_right);
+		text_line(characters, count, *index, &left, &right);
+		if (held_left < right && left < held_right)
+			*index = held;
 	}
 
 	/* Succeeded: the nearest, when there is one. */
@@ -155,6 +192,82 @@ wb_pdf_text_write(
 
 	/* Succeeded: the text is appended. */
 	return 0;
+}
+
+/*
+ * Tells whether two characters, one after the other, are of one line across:
+ * no line ends between them, and no gap or space as wide as between two
+ * columns parts them.
+ */
+static int
+text_joined(
+	const struct wb_pdf_character *one,
+	const struct wb_pdf_character *next)
+{
+	double tall;
+	double gap;
+	double width;
+
+	/* The line's own end. */
+	if (one->line_end)
+		return 0;
+
+	/* A gap across, either way. */
+	tall = fmax((double)one->bottom - (double)one->top, (double)next->bottom - (double)next->top);
+	gap = fmax((double)next->left - (double)one->right, (double)one->left - (double)next->right);
+	if (gap > tall * TEXT_LINE_GAP)
+		return 0;
+
+	/* A space standing for such a gap. */
+	width = (double)one->right - (double)one->left;
+	if (one->character == ' ' && width > tall * TEXT_LINE_GAP)
+		return 0;
+	width = (double)next->right - (double)next->left;
+	if (next->character == ' ' && width > tall * TEXT_LINE_GAP)
+		return 0;
+
+	/* One line. */
+	return 1;
+}
+
+/* Gives how far across the line of a character reaches. */
+static void
+text_line(
+	const struct wb_pdf_character *characters,
+	uint32_t count,
+	uint32_t at,
+	double *left,
+	double *right)
+{
+	uint32_t first;
+	uint32_t last;
+	uint32_t index;
+	int joined;
+
+	/* Back to the line's first character, and on to its last. */
+	first = at;
+	while (first > 0U) {
+		joined = text_joined(&characters[first - 1U], &characters[first]);
+		if (!joined)
+			break;
+		first--;
+	}
+
+	last = at;
+	while (last + 1U < count) {
+		joined = text_joined(&characters[last], &characters[last + 1U]);
+		if (!joined)
+			break;
+		last++;
+	}
+
+	/* The widest the line's boxes reach. */
+	*left = characters[at].left;
+	*right = characters[at].right;
+	for (index = first; index <= last; index++) {
+		*left = fmin(*left, (double)characters[index].left);
+		*right = fmax(*right, (double)characters[index].right);
+	}
 }
 
 /* Reports the kind of a character (TEXT_CLASS_*). */

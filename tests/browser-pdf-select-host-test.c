@@ -145,10 +145,11 @@ test_unit(void)
 	expect_nearest(15.0, 15.0, 0U);
 	expect_nearest(200.0, 15.0, 11U);
 	expect_nearest(45.0, 27.0, 6U);
-	expect_nearest(5.0, 105.0, 16U);
+	expect_nearest(5.0, 106.0, 16U);
 	/* Right of a short line, at its height, the line itself wins over a longer one just below. */
 	expect_nearest(80.0, 205.0, 23U);
 	CHECK(!wb_pdf_text_nearest(page, 0U, 1.0, 1.0, &index), "no characters");
+
 
 	/* Words stay within their line and kind. */
 	expect_unit(0U, WB_PDF_UNIT_WORD, 0U, 1U);
@@ -171,6 +172,21 @@ test_unit(void)
 	expect_text(0U, 15U, "Hi,\n\xe6\xbc\xa2\xe5\xad\x97\xe3\x81\x8b\xe3\x81\xaa\xe3\x82\xab\xe3\x83\x8a\xe3\x83\xbc\xe3\x80\x82\ncd ef");
 	expect_text(16U, 17U, "\xf0\x9f\x98\x80z");
 	expect_text(1U, 2U, "i,");
+
+	/* Two columns: between two lines of the left one, the right one's line at the point's height is left alone. */
+	page_count = 0U;
+	line(ab, 2, 10.0f, 100.0f);		/* 0-1 */
+	line(cd, 2, 200.0f, 106.0f);		/* 2-3 */
+	line(ab, 2, 10.0f, 118.0f);		/* 4-5 */
+	expect_nearest(25.0, 115.0, 5U);
+	expect_nearest(25.0, 112.0, 1U);
+
+	/* Right of a short line, in the half of its height next to a longer one, the line itself wins. */
+	page_count = 0U;
+	line(ab, 2, 10.0f, 200.0f);		/* 0-1 */
+	line(japanese, 8, 10.0f, 212.0f);	/* 2-9 */
+	expect_nearest(85.0, 208.0, 1U);
+	expect_nearest(85.0, 213.0, 9U);
 }
 
 static const char *stack_base;
