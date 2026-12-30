@@ -172,6 +172,7 @@ struct ml_shown {
 #define ML_ACTION_SEND_DISCARD	31U	/* discarded, the user having said so */
 #define ML_ACTION_SEND_DETAILS	32U	/* the service's words about it are shown */
 #define ML_ACTION_SEND_COPY	33U	/* the words shown are copied */
+#define ML_ACTION_SEND_TO_DRAFT	34U	/* moved into Drafts, to be written further */
 
 /* The services whose mail the resident keeps, bits (1 << KL_ONLINE_SERVICE_*): the page of a new account offers these. */
 #define ML_ONLINE_SERVICES	((1U << KL_ONLINE_SERVICE_MICROSOFT_WORK) | (1U << KL_ONLINE_SERVICE_MICROSOFT_PERSONAL) | (1U << KL_ONLINE_SERVICE_GOOGLE))

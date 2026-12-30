@@ -112,6 +112,7 @@
 #define ML_ID_SEND_DETAILS	36U
 #define ML_ID_DETAILS_COPY	37U
 #define ML_ID_DETAILS_CLOSE	38U
+#define ML_ID_SEND_TO_DRAFT	39U
 #define ML_ID_ATTACH_REMOVE	100U
 #define ML_ID_PANE		200U
 
@@ -154,7 +155,7 @@ struct view_send_button {
 };
 
 /* The most of them a message has. */
-#define VIEW_SEND_BUTTONS	4U
+#define VIEW_SEND_BUTTONS	5U
 
 /* The folders' icons. */
 static const enum kl_icon view_folder_icons[ML_FOLDERS] = { KL_ICON_DOWNLOADS, KL_ICON_SHARE, KL_ICON_DOCUMENTS, KL_ICON_FOLDER_LINE, KL_ICON_TRASH };
@@ -2095,9 +2096,10 @@ view_open(
 	kl_scroll_move_to(&view->reader_scroll, 0.0, 0.0, 0, 0U);
 	ml_log("OPEN message=%ld", index);
 
-	/* A draft is written again, once the window has read it. */
+	/* A draft is written again, once the window has read it; not while it is still being taken out of the Outbox. */
 	if ((message->marks & MR_DRAFT) != 0U) {
-		view_request(view, ML_ACTION_DRAFT, index);
+		if ((message->marks & MR_MOVING) == 0U)
+			view_request(view, ML_ACTION_DRAFT, index);
 		return;
 	}
 
@@ -3688,6 +3690,15 @@ view_send_buttons(
 		count++;
 	}
 
+	/* One that waits for the user can be written further instead. */
+	if (send->state == MR_SEND_BLOCKED) {
+		buttons[count].label = "Move to Drafts";
+		buttons[count].id = ML_ID_SEND_TO_DRAFT;
+		buttons[count].action = ML_ACTION_SEND_TO_DRAFT;
+		buttons[count].flags = 0U;
+		count++;
+	}
+
 	/* Every one can be discarded. */
 	buttons[count].label = "Discard This Message...";
 	buttons[count].id = ML_ID_SEND_DISCARD;
@@ -3727,6 +3738,7 @@ view_send_press(
 	switch (action) {
 	case ML_ACTION_SEND_CHECK:
 	case ML_ACTION_SEND_AGAIN:
+	case ML_ACTION_SEND_TO_DRAFT:
 		view_send_request(view, action, send->uuid);
 		break;
 	case ML_ACTION_SEND_TWICE:

@@ -48,7 +48,7 @@ compile() {
 }
 
 OBJECTS=""
-TIMES="-DML_FEED_RECHECK_MS=600 -DML_FEED_FRONT_MS=700 -DML_FEED_ABSENT_MS=800 -DML_FEED_BROKEN_MS=1500"
+TIMES="-DML_FEED_RECHECK_MS=600 -DML_FEED_FRONT_MS=700 -DML_FEED_ABSENT_MS=800 -DML_FEED_BROKEN_MS=1500 -DML_FEED_ASK_MS=1500"
 STRICT="-std=c11 -D_DEFAULT_SOURCE -g -O1 -Wall -Wextra -Werror -Wdeclaration-after-statement -I$OUT/inc -I. -idirafter include/libc"
 TEST_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -I$OUT/inc -I. -I$L -idirafter include/libc"
 UI_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitialized -I$OUT/inc -I. -I$K -I$L -I$U/libtruetype"
@@ -62,6 +62,8 @@ compile ml "$STRICT" "$U/mailer/account-read.c" "$U/mailer/shown.c" "$U/mailer/o
 	"$U/mailer/writing.c" "$U/mailer/restore.c" "$U/mailer/parts.c"
 compile ml "$STRICT" "$U/mailsync/draft.c" "$U/mailsync/send.c"
 compile ml "$STRICT" "$U/mailer/compose.c"
+# What the removal of an account counts (keep.c); its folder of kept mail is left out by the link.
+compile keep "$STRICT -Wno-format-truncation -ffunction-sections" "$U/mailsync/keep.c"
 compile ol "$TEST_FLAGS -include tests/accountd-peer-host.h" \
 	"$U/libonline/db.c" "$U/libonline/json.c" "$U/libonline/sync-core.c" "$U/libonline/sync.c" \
 	"$U/libonline/queue.c" "$U/libonline/queue-run.c" "$U/libonline/pending.c" "$U/libonline/words.c" "$U/libonline/stall.c" \
@@ -82,7 +84,7 @@ compile kl "$UI_FLAGS" \
 	"$U/libpng/read.c"
 compile tt "$TT_FLAGS" "$U"/libtruetype/*.c
 
-timeout 120 "$CC" $SAN -Wl,--wrap=main -Wl,--wrap=kl_text_draw -Wl,--wrap=kl_text_draw_fit -Wl,--wrap=kl_text_open \
+timeout 120 "$CC" $SAN -Wl,--wrap=main -Wl,--gc-sections -Wl,--wrap=mb_draft_store -Wl,--wrap=ol_watch_send -Wl,--wrap=ol_watch_answer -Wl,--wrap=ol_queue_discard -Wl,--wrap=kl_text_draw -Wl,--wrap=kl_text_draw_fit -Wl,--wrap=kl_text_open \
 	-Wl,--wrap=ol_incoming_put -Wl,--wrap=ol_incoming_each \
 	-Wl,--wrap=ol_control_server_take -Wl,--wrap=ol_control_server_reply \
 	-o "$OUT/mailer-to-draft-host-test" $OBJECTS -pthread -lm || exit 2
