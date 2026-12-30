@@ -94,6 +94,7 @@ int kwl_network_secret(void) { return test_passphrase; }
 int kwl_system_dialog_holds(struct kwl_server *server) { return (test_dialog || test_draining) && !server->locked; }
 int kwl_key_view_draining(struct kwl_server *server) { (void)server; return test_draining; }
 int kwl_key_ask_showing(void) { return 0; }
+int kwl_record_panel_covers(void) { return 0; }
 int kwl_key_ask_holds(struct kwl_server *server) { return test_draining && !server->locked; }
 int kwl_key_ask_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)key; (void)state; return test_draining && !server->locked; }
 int kwl_key_ask_button(struct kwl_server *server, uint32_t button, uint32_t state) { (void)button; (void)state; return test_draining && !server->locked; }

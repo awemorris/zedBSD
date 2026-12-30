@@ -289,12 +289,12 @@ gles_read_pixels(
 	bottom = y;
 	if (bottom < 0)
 		bottom = 0;
-	right = x + width;
-	if (right > (GLint)read.extent.width)
-		right = (GLint)read.extent.width;
-	top = y + height;
-	if (top > (GLint)read.extent.height)
-		top = (GLint)read.extent.height;
+	right = (GLint)read.extent.width;
+	if ((int64_t)x + width < right)
+		right = x + width;
+	top = (GLint)read.extent.height;
+	if ((int64_t)y + height < top)
+		top = y + height;
 	if (left >= right || bottom >= top)
 		return 0;
 
@@ -722,6 +722,50 @@ gles_vertex_attrib_format(
 }
 
 /*
+ * Writes an alpha of 1 in a box (GL's: x, y, width and height) of every
+ * colour buffer drawn into that has alpha, whatever the scissor box and
+ * the colour mask, for a blit out of a buffer that has none.
+ */
+void
+gles_draw_opaque(
+	struct zegl_context *context,
+	struct gles_state *state,
+	const GLint *box)
+{
+	struct gles_target target;
+	VkClearValue value;
+	GLint kept[4];
+	uint32_t channels;
+	unsigned index;
+	int scissor_test;
+	int status;
+
+	/* The target's pass. */
+	status = gles_target_open(context, state, NULL, &target);
+	if (status != 0)
+		return;
+
+	/* The box in the scissor box's place, only meanwhile. */
+	scissor_test = state->scissor_test;
+	memcpy(kept, state->scissor, sizeof(kept));
+	state->scissor_test = 1;
+	memcpy(state->scissor, box, sizeof(kept));
+
+	/* The alpha alone of each buffer that has one (a target it cannot be drawn into keeps what the blit left). */
+	memset(&value, 0, sizeof(value));
+	value.color.float32[3] = 1.0f;
+	for (index = 0U; index < target.color_count; index++) {
+		channels = draw_channels_kept(&target, index);
+		if ((target.draw_mask & (1U << index)) != 0U && (channels & 8U) != 0U)
+			(void)draw_clear_masked(context, state, &target, GLES_CLEAR_FLOAT, index, 8U, &value);
+	}
+
+	/* The application's scissor box again. */
+	state->scissor_test = scissor_test;
+	memcpy(state->scissor, kept, sizeof(kept));
+}
+
+/*
  * Makes an attribute read the elements of a binding point, for
  * glVertexAttribBinding (OpenGL ES 3.1, desktop GL 4.3).  The caller has
  * checked the attribute and the vertex array.
@@ -1029,8 +1073,10 @@ glReadPixels(
 	if (width == 0 || height == 0)
 		return;
 
-	/* The pixels, tightly packed. */
-	rows = malloc((size_t)width * (size_t)height * pixel);
+	/* The pixels, tightly packed, when a size_t holds their bytes. */
+	rows = NULL;
+	if ((size_t)width <= SIZE_MAX / pixel / (size_t)height)
+		rows = malloc((size_t)width * (size_t)height * pixel);
 	if (rows == NULL) {
 		gles_error(context, GL_OUT_OF_MEMORY);
 		return;
@@ -3376,12 +3422,13 @@ draw_raster(
 	if (state->depth_clamp && state->display->features.depthClamp)
 		raster->depth_clamp = 1U;
 
-	/* Whether the fragment's alpha thins its samples. */
-	raster->alpha_to_coverage = (uint32_t)state->sample_alpha_to_coverage;
+	/* Whether the fragment's alpha thins its samples, of a multisampled target's alone. */
+	if (target->samples > 1U)
+		raster->alpha_to_coverage = (uint32_t)state->sample_alpha_to_coverage;
 
-	/* Every sample, or those the sample mask keeps. */
+	/* Every sample, or of a multisampled target's those the sample mask keeps. */
 	raster->sample_mask = 0xffffffffU;
-	if (state->sample_mask)
+	if (state->sample_mask && target->samples > 1U)
 		raster->sample_mask = (uint32_t)state->sample_mask_value;
 
 	/* Of a multisampled target's (at most 8), the share the sample coverage keeps: the first ones, or inverted the others. */

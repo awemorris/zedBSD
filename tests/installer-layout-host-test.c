@@ -6,8 +6,8 @@
  */
 
 /*
- * Host check for an installation into a free range: the request's grammar,
- * the plan's checks, and the partitions laid out and written into a table
+ * Host check for an installation into a free range: the request's grammar
+ * (and the requests it no longer has), the plan's checks, and the partitions laid out and written into a table
  * on a sparse file (in the directory given), with 512 and 4096 byte
  * sectors.  No device is opened.
  */
@@ -92,6 +92,7 @@ static void test_check(int condition, const char *what);
 static int test_read(const char *layout, struct plan_request *request, size_t *consumed);
 static void test_grammar(void);
 static void test_grammar_refusals(void);
+static void test_removed_requests(void);
 static void test_prefixes(void);
 static void test_plan_fill(uint32_t sector_bytes, struct plan_disk *disk, struct install_plan *plan);
 static int test_plan_check(const struct plan_disk *disk, const struct install_plan *plan);
@@ -147,6 +148,7 @@ main(
 	/* Runs the checks of the grammar and of the plan, both sector sizes. */
 	test_grammar();
 	test_grammar_refusals();
+	test_removed_requests();
 	test_prefixes();
 	test_plan_checks(512U);
 	test_plan_checks(4096U);
@@ -258,7 +260,6 @@ test_grammar(void)
 	test_check(request.install.deleted[0].disk == 7ULL && request.install.deleted[0].start == 1048578048ULL &&
 		   request.install.deleted[0].sectors == 943718400ULL, "the deleted range");
 	test_check(strcmp(request.install.deleted[0].partuuid, TEST_UUID) == 0, "the deleted PARTUUID");
-	test_check(request.install.has_swap_partition == 1, "a swap partition");
 	test_check(request.install.unit_count == 2U, "the units after the layout");
 	error = plan_install_check(&request.disk, &request.install);
 	test_check(error == 0, "the example passes the plan check");
@@ -306,6 +307,52 @@ test_grammar_refusals(void)
 	test_check(error == EINVAL, "a PARTUUID that is not one is refused");
 	error = test_read("free 2048 67108864 536870912 17179869184 delete 2 7:4096:2048:" TEST_UUID, &request, &consumed);
 	test_check(error == EINVAL, "a delete left out is refused");
+}
+
+/*
+ * Checks the requests the helper does not take: a change of the table, a
+ * layout in chosen partitions and a whole disk without a swap partition.
+ */
+static void
+test_removed_requests(void)
+{
+	static const char *const edit[] = {
+		"edit delete disk 7 nvme0n1 512 2000409264 "
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "
+		"part 7:4096:2048:" TEST_UUID "\n",
+		"edit create disk 7 nvme0n1 512 2000409264 "
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "
+		"new 2048 2048\n",
+		"edit create-with-esp disk 7 nvme0n1 512 2000409264 "
+		"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "
+		"esp 2048 1048576 new 1050624 2048\n"
+	};
+	static struct plan_request request;
+	size_t consumed;
+	unsigned i;
+	int error;
+
+	/* Each change of the table is no request at all. */
+	for (i = 0; i < sizeof(edit) / sizeof(edit[0]); i++) {
+		error = plan_request_read(edit[i], strlen(edit[i]), &request, &consumed);
+		test_check(error == EINVAL, "an edit request is refused");
+	}
+
+	/* Chosen partitions, with a swap file or a swap partition. */
+	error = test_read("chosen esp 7:2048:1048576:" TEST_UUID " root 7:1050624:2048:" TEST_UUID " swap none",
+			  &request, &consumed);
+	test_check(error == EINVAL, "a chosen layout without a swap partition is refused");
+	error = test_read("chosen esp 7:2048:1048576:" TEST_UUID " root 7:1050624:2048:" TEST_UUID
+			  " swap 7:1052672:2048:" TEST_UUID, &request, &consumed);
+	test_check(error == EINVAL, "a chosen layout with a swap partition is refused");
+
+	/* The whole disk always has a swap partition. */
+	error = test_read("whole 536870912 17179869184", &request, &consumed);
+	test_check(error == 0 && request.install.layout == PLAN_WHOLE, "a whole disk with a swap partition reads");
+	test_check(plan_install_check(&request.disk, &request.install) == 0, "and passes the plan check");
+	error = test_read("whole 536870912 0", &request, &consumed);
+	test_check(error == 0, "a whole disk without a swap partition reads");
+	test_check(plan_install_check(&request.disk, &request.install) == EINVAL, "and is refused by the plan check");
 }
 
 /* Checks that every prefix of a request is not yet whole. */
@@ -362,7 +409,6 @@ test_plan_fill(
 	plan->free.sectors = (32ULL << 30) / sector_bytes;
 	plan->free_esp_bytes = 512ULL << 20;
 	plan->free_swap_bytes = 16ULL << 30;
-	plan->has_swap_partition = 1;
 
 	/* Something to install and its person. */
 	plan->unit_count = 1U;
@@ -1816,19 +1862,17 @@ test_diskpart_failed(void)
 	int partly;
 
 	/* Unchanged, with runs left and with none. */
-	test_check(layout_diskpart_failed(0, 1, 0, 2U, &partly) == 0 && partly == 0, "an unchanged table is tried again");
-	test_check(layout_diskpart_failed(0, 1, 0, 0U, &partly) == EIO && partly == 0, "until no run is left");
+	test_check(layout_diskpart_failed(0, 0, 2U, &partly) == 0 && partly == 0, "an unchanged table is tried again");
+	test_check(layout_diskpart_failed(0, 0, 0U, &partly) == EIO && partly == 0, "until no run is left");
 
-	/* Changed: strict or not, whether the disk reads as stale or not. */
-	test_check(layout_diskpart_failed(ESTALE, 1, 1, 2U, &partly) == EIO && partly == 1, "a changed table under strict is partly written");
-	test_check(layout_diskpart_failed(ESTALE, 0, 1, 2U, &partly) == EIO && partly == 1, "and without strict");
-	test_check(layout_diskpart_failed(0, 0, 1, 2U, &partly) == EIO && partly == 1, "and on a disk that reads as before");
+	/* Changed: whether the disk reads as stale or not. */
+	test_check(layout_diskpart_failed(ESTALE, 1, 2U, &partly) == EIO && partly == 1, "a changed table is partly written");
+	test_check(layout_diskpart_failed(0, 1, 2U, &partly) == EIO && partly == 1, "and on a disk that reads as before");
 
 	/* Stale by another field, the table unchanged. */
-	test_check(layout_diskpart_failed(ESTALE, 1, 0, 2U, &partly) == ESTALE && partly == 0, "an unchanged table on another disk is stale");
-	test_check(layout_diskpart_failed(ESTALE, 0, 0, 2U, &partly) == 0 && partly == 0, "which is accepted without strict");
+	test_check(layout_diskpart_failed(ESTALE, 0, 2U, &partly) == ESTALE && partly == 0, "an unchanged table on another disk is stale");
 
 	/* A disk that could not be looked at. */
-	test_check(layout_diskpart_failed(ENODEV, 1, 1, 2U, &partly) == ENODEV && partly == 0, "a disk that is gone");
-	test_check(layout_diskpart_failed(EBUSY, 0, 0, 2U, &partly) == EBUSY && partly == 0, "a disk in use");
+	test_check(layout_diskpart_failed(ENODEV, 1, 2U, &partly) == ENODEV && partly == 0, "a disk that is gone");
+	test_check(layout_diskpart_failed(EBUSY, 0, 2U, &partly) == EBUSY && partly == 0, "a disk in use");
 }

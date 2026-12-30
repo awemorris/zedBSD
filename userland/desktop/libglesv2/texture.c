@@ -102,6 +102,7 @@
 static struct gles_texture *texture_bound(struct zegl_context *context, GLenum target, unsigned takes, unsigned *face);
 static struct gles_texture *texture_changing(struct zegl_context *context, GLenum target, unsigned takes, unsigned *face);
 static unsigned char *texture_compressed(struct zegl_context *context, const struct gles_format *format, GLsizei width, GLsizei height, GLsizei depth, GLsizei imageSize, const void *data);
+static int texture_range_inside(GLint offset, GLsizei size, int limit);
 static int texture_compressed_rectangle(const struct gles_level *level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth);
 static struct gles_texture *texture_new(GLuint name, GLenum target);
 static void texture_level_set(struct gles_texture *texture, unsigned face, GLint level, int width, int height, int depth, unsigned char *pixels, const struct gles_format *format);
@@ -1712,6 +1713,8 @@ glTexSubImage2D(
 	size_t bytes;
 	unsigned face;
 	GLsizei row;
+	int across;
+	int up;
 
 	/* The bound texture (a cube map's face) and a rectangle inside a specified level. */
 	context = gles_context();
@@ -1725,8 +1728,9 @@ glTexSubImage2D(
 
 	/* The level. */
 	destination = &texture->levels[face * GLES_LEVELS + (unsigned)level];
-	if (xoffset < 0 || yoffset < 0 || width < 0 || height < 0 ||
-	    xoffset + width > destination->width || yoffset + height > destination->height) {
+	across = texture_range_inside(xoffset, width, destination->width);
+	up = texture_range_inside(yoffset, height, destination->height);
+	if (!across || !up) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
 	}
@@ -1779,7 +1783,13 @@ glCopyTexImage2D(
 	texture = texture_changing(context, target, TEXTURE_IMAGE_2D, &face);
 	if (texture == NULL)
 		return;
-	if (level < 0 || level >= (GLint)GLES_LEVELS || width <= 0 || height <= 0 || border != 0) {
+	if (level < 0 ||
+	    level >= (GLint)GLES_LEVELS ||
+	    width <= 0 ||
+	    height <= 0 ||
+	    width > 16384 ||
+	    height > 16384 ||
+	    border != 0) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
 	}
@@ -1835,6 +1845,8 @@ glCopyTexSubImage2D(
 	size_t bytes;
 	unsigned face;
 	GLsizei row;
+	int across;
+	int up;
 
 	/* The bound texture (a cube map's face) and a rectangle inside a specified level. */
 	context = gles_context();
@@ -1848,8 +1860,9 @@ glCopyTexSubImage2D(
 
 	/* The level. */
 	destination = &texture->levels[face * GLES_LEVELS + (unsigned)level];
-	if (xoffset < 0 || yoffset < 0 || width <= 0 || height <= 0 ||
-	    xoffset + width > destination->width || yoffset + height > destination->height) {
+	across = texture_range_inside(xoffset, width, destination->width);
+	up = texture_range_inside(yoffset, height, destination->height);
+	if (width == 0 || height == 0 || !across || !up) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
 	}
@@ -2198,6 +2211,9 @@ glTexSubImage3D(
 	struct gles_level *destination;
 	unsigned char *converted;
 	unsigned face;
+	int across;
+	int up;
+	int deep;
 
 	/* The bound 3D or 2D array texture and a level. */
 	context = gles_context();
@@ -2211,15 +2227,10 @@ glTexSubImage3D(
 
 	/* A box inside the level. */
 	destination = &texture->levels[level];
-	if (xoffset < 0 ||
-	    yoffset < 0 ||
-	    zoffset < 0 ||
-	    width < 0 ||
-	    height < 0 ||
-	    depth < 0 ||
-	    xoffset + width > destination->width ||
-	    yoffset + height > destination->height ||
-	    zoffset + depth > destination->depth) {
+	across = texture_range_inside(xoffset, width, destination->width);
+	up = texture_range_inside(yoffset, height, destination->height);
+	deep = texture_range_inside(zoffset, depth, destination->depth);
+	if (!across || !up || !deep) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
 	}
@@ -2264,6 +2275,9 @@ glCopyTexSubImage3D(
 	struct gles_level *destination;
 	unsigned char *pixels;
 	unsigned face;
+	int across;
+	int up;
+	int deep;
 
 	/* The bound 3D or 2D array texture and a level. */
 	context = gles_context();
@@ -2277,14 +2291,10 @@ glCopyTexSubImage3D(
 
 	/* A rectangle inside one slice of the level. */
 	destination = &texture->levels[level];
-	if (xoffset < 0 ||
-	    yoffset < 0 ||
-	    zoffset < 0 ||
-	    width <= 0 ||
-	    height <= 0 ||
-	    xoffset + width > destination->width ||
-	    yoffset + height > destination->height ||
-	    zoffset >= destination->depth) {
+	across = texture_range_inside(xoffset, width, destination->width);
+	up = texture_range_inside(yoffset, height, destination->height);
+	deep = texture_range_inside(zoffset, 1, destination->depth);
+	if (width == 0 || height == 0 || !across || !up || !deep) {
 		gles_error(context, GL_INVALID_VALUE);
 		return;
 	}
@@ -3349,6 +3359,25 @@ texture_compressed(
 	return texels;
 }
 
+/* Reports whether a range of a level's texels along one axis lies inside it (without the sum of the two, which may be past the largest int). */
+static int
+texture_range_inside(
+	GLint offset,
+	GLsizei size,
+	int limit)
+{
+	/* From the start on. */
+	if (offset < 0 || size < 0)
+		return 0;
+
+	/* No larger than what the offset leaves. */
+	if (size > limit - offset)
+		return 0;
+
+	/* Succeeded: inside. */
+	return 1;
+}
+
 /*
  * Reports whether a box is whole compressed blocks inside a level: its
  * offsets multiples of 4 and its sizes too, unless they reach the level's
@@ -3364,16 +3393,15 @@ texture_compressed_rectangle(
 	GLsizei height,
 	GLsizei depth)
 {
+	int across;
+	int up;
+	int deep;
+
 	/* Inside the level. */
-	if (xoffset < 0 ||
-	    yoffset < 0 ||
-	    zoffset < 0 ||
-	    width < 0 ||
-	    height < 0 ||
-	    depth < 0 ||
-	    xoffset + width > level->width ||
-	    yoffset + height > level->height ||
-	    zoffset + depth > level->depth)
+	across = texture_range_inside(xoffset, width, level->width);
+	up = texture_range_inside(yoffset, height, level->height);
+	deep = texture_range_inside(zoffset, depth, level->depth);
+	if (!across || !up || !deep)
 		return 0;
 
 	/* On block corners. */

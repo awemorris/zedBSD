@@ -43,7 +43,6 @@ static int plan_number(struct plan_reader *reader, uint64_t *value);
 static int plan_read_disk(struct plan_reader *reader, struct plan_disk *disk);
 static int plan_read_tuple(struct plan_reader *reader, struct plan_tuple *tuple);
 static int plan_read_extent(struct plan_reader *reader, struct plan_extent *extent);
-static int plan_read_edit(struct plan_reader *reader, struct plan_request *request);
 static int plan_read_layout(struct plan_reader *reader, struct install_plan *plan);
 static int plan_read_free(struct plan_reader *reader, struct install_plan *plan);
 static int plan_read_units(struct plan_reader *reader, struct install_plan *plan);
@@ -53,10 +52,8 @@ static int plan_end(const struct plan_reader *reader);
 static int plan_token_valid(const char *token);
 static int plan_extent_inside(const struct plan_disk *disk, uint64_t start, uint64_t sectors);
 static int plan_extent_aligned(const struct plan_disk *disk, const struct plan_extent *extent);
-static int plan_overlap(uint64_t start, uint64_t sectors, uint64_t other_start, uint64_t other_sectors);
 static int plan_tuple_check(const struct plan_disk *disk, const struct plan_tuple *tuple);
 static int plan_whole_check(const struct plan_disk *disk, const struct install_plan *plan);
-static int plan_chosen_check(const struct plan_disk *disk, const struct install_plan *plan);
 static int plan_free_check(const struct plan_disk *disk, const struct install_plan *plan);
 static int plan_append(char *text, size_t capacity, size_t *used, const char *line, const char *value);
 
@@ -78,7 +75,6 @@ plan_request_read(
 	char verb[PLAN_TOKEN_MAX];
 	int probe_diff;
 	int cancel_diff;
-	int edit_diff;
 	int install_diff;
 	int error;
 
@@ -100,7 +96,6 @@ plan_request_read(
 	if (error == 0) {
 		probe_diff = strcmp(verb, "probe");
 		cancel_diff = strcmp(verb, "cancel");
-		edit_diff = strcmp(verb, "edit");
 		install_diff = strcmp(verb, "install");
 		if (probe_diff == 0) {
 			/* A probe has nothing more. */
@@ -108,9 +103,6 @@ plan_request_read(
 		} else if (cancel_diff == 0) {
 			/* A cancellation has nothing more. */
 			request->verb = PLAN_CANCEL;
-		} else if (edit_diff == 0) {
-			/* One change of the partition table. */
-			error = plan_read_edit(&reader, request);
 		} else if (install_diff == 0) {
 			/* The installation. */
 			error = plan_read_install(&reader, request);
@@ -141,12 +133,11 @@ plan_request_read(
 
 /*
  * Checks an installation's plan again, as the helper must: the disk's
- * geometry, a whole-disk layout that fits, chosen partitions on the
- * disk that do not overlap, a free range that holds the three partitions
- * and deletes each partition once, at least one unit and none twice, and
- * the typed fields by their rules.  Returns 0 or EINVAL.  Whether the
- * partitions are still the disk's, the units the index's and the user
- * one the system may have are the session's to check.
+ * geometry, a whole-disk layout that fits or a free range that holds the
+ * three partitions and deletes each partition once, at least one unit and
+ * none twice, and the typed fields by their rules.  Returns 0 or EINVAL.
+ * Whether the partitions are still the disk's, the units the index's and
+ * the user one the system may have are the session's to check.
  */
 int
 plan_install_check(
@@ -172,8 +163,6 @@ plan_install_check(
 	/* The layout. */
 	if (plan->layout == PLAN_WHOLE)
 		error = plan_whole_check(disk, plan);
-	else if (plan->layout == PLAN_CHOSEN)
-		error = plan_chosen_check(disk, plan);
 	else if (plan->layout == PLAN_FREE)
 		error = plan_free_check(disk, plan);
 	else
@@ -214,70 +203,6 @@ plan_install_check(
 		return EINVAL;
 
 	/* Succeeded: the plan holds together. */
-	return 0;
-}
-
-/*
- * Checks one change of the partition table: a partition to delete on the
- * request's disk, or new extents inside the disk, on the 1 MiB grid, an
- * ESP not smaller than a new one is made and not overlapping the other
- * new partition.  Returns 0 or EINVAL.
- */
-int
-plan_edit_check(
-	const struct plan_request *request)
-{
-	int overlapping;
-	int error;
-
-	/* A missing request. */
-	if (request == NULL)
-		return EINVAL;
-
-	/* A sector size the tools and the kernel take. */
-	if (request->disk.sector_bytes != 512U && request->disk.sector_bytes != 4096U)
-		return EINVAL;
-
-	/* A delete names a partition of the disk. */
-	if (request->verb == PLAN_EDIT_DELETE) {
-		error = plan_tuple_check(&request->disk, &request->part);
-		if (error != 0)
-			return error;
-
-		/* Succeeded: the delete may be tried. */
-		return 0;
-	}
-
-	/* Anything else makes partitions. */
-	if (request->verb != PLAN_EDIT_CREATE && request->verb != PLAN_EDIT_CREATE_WITH_ESP)
-		return EINVAL;
-
-	/* The new partition. */
-	error = plan_extent_aligned(&request->disk, &request->part_new);
-	if (error != 0)
-		return error;
-
-	/* A create without an ESP is done. */
-	if (request->verb == PLAN_EDIT_CREATE)
-		return 0;
-
-	/* The ESP, as large as a new one is made. */
-	error = plan_extent_aligned(&request->disk, &request->esp_new);
-	if (error != 0)
-		return error;
-	if (request->esp_new.sectors < PLAN_ESP_MIN_BYTES / request->disk.sector_bytes)
-		return EINVAL;
-
-	/* The two new partitions apart. */
-	overlapping = plan_overlap(
-		request->esp_new.start,
-		request->esp_new.sectors,
-		request->part_new.start,
-		request->part_new.sectors);
-	if (overlapping)
-		return EINVAL;
-
-	/* Succeeded: the change may be tried. */
 	return 0;
 }
 
@@ -528,7 +453,7 @@ plan_cfg_text(
 	if (error != 0)
 		return error;
 
-	/* The swap partition, when the plan has one; a swap file is /etc/fstab's. */
+	/* The swap partition, when there is one. */
 	if (cfg->swap_partuuid != NULL) {
 		error = plan_append(text, capacity, &used, "swap0=PARTUUID=", cfg->swap_partuuid);
 		if (error != 0)
@@ -902,80 +827,14 @@ plan_read_extent(
 	return 0;
 }
 
-/* Reads the rest of an edit request, after "edit". */
-static int
-plan_read_edit(
-	struct plan_reader *reader,
-	struct plan_request *request)
-{
-	char kind[PLAN_TOKEN_MAX];
-	int delete_diff;
-	int create_diff;
-	int create_esp_diff;
-	int error;
-
-	/* Which change, and the disk. */
-	error = plan_token(reader, kind, sizeof(kind));
-	if (error != 0)
-		return error;
-	error = plan_read_disk(reader, &request->disk);
-	if (error != 0)
-		return error;
-
-	/* Choose the change. */
-	delete_diff = strcmp(kind, "delete");
-	create_diff = strcmp(kind, "create");
-	create_esp_diff = strcmp(kind, "create-with-esp");
-	if (delete_diff == 0) {
-		/* The partition to delete. */
-		request->verb = PLAN_EDIT_DELETE;
-		error = plan_word(reader, "part");
-		if (error != 0)
-			return error;
-		error = plan_read_tuple(reader, &request->part);
-	} else if (create_diff == 0) {
-		/* The partition to make. */
-		request->verb = PLAN_EDIT_CREATE;
-		error = plan_word(reader, "new");
-		if (error != 0)
-			return error;
-		error = plan_read_extent(reader, &request->part_new);
-	} else if (create_esp_diff == 0) {
-		/* The ESP and the partition to make together. */
-		request->verb = PLAN_EDIT_CREATE_WITH_ESP;
-		error = plan_word(reader, "esp");
-		if (error != 0)
-			return error;
-		error = plan_read_extent(reader, &request->esp_new);
-		if (error != 0)
-			return error;
-		error = plan_word(reader, "new");
-		if (error != 0)
-			return error;
-		error = plan_read_extent(reader, &request->part_new);
-	} else {
-		/* No such change. */
-		error = EINVAL;
-	}
-
-	/* Reports why the change could not be read. */
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the change is read. */
-	return 0;
-}
-
-/* Reads LAYOUT: "whole ESP-BYTES SWAP-BYTES", "chosen esp T root T swap T|none" or "free ...". */
+/* Reads LAYOUT: "whole ESP-BYTES SWAP-BYTES" or "free ...". */
 static int
 plan_read_layout(
 	struct plan_reader *reader,
 	struct install_plan *plan)
 {
 	char kind[PLAN_TOKEN_MAX];
-	struct plan_reader saved;
 	int whole_diff;
-	int chosen_diff;
 	int free_diff;
 	int error;
 
@@ -986,7 +845,6 @@ plan_read_layout(
 
 	/* The whole disk: the sizes of the ESP and of the swap partition. */
 	whole_diff = strcmp(kind, "whole");
-	chosen_diff = strcmp(kind, "chosen");
 	free_diff = strcmp(kind, "free");
 	if (whole_diff == 0) {
 		plan->layout = PLAN_WHOLE;
@@ -996,65 +854,21 @@ plan_read_layout(
 		error = plan_number(reader, &plan->whole_swap_bytes);
 		if (error != 0)
 			return error;
-		plan->has_swap_partition = 0;
-		if (plan->whole_swap_bytes != 0U)
-			plan->has_swap_partition = 1;
 
 		/* Succeeded: the whole disk's layout is read. */
 		return 0;
 	}
 
-	/* A free range: its sectors, the sizes and the partitions to delete. */
-	if (free_diff == 0) {
-		error = plan_read_free(reader, plan);
-		if (error != 0)
-			return error;
-
-		/* Succeeded: the free range's layout is read. */
-		return 0;
-	}
-
-	/* Anything but the three layouts. */
-	if (chosen_diff != 0)
+	/* Anything but the two layouts. */
+	if (free_diff != 0)
 		return EINVAL;
 
-	/* The chosen partitions: the ESP and the root. */
-	plan->layout = PLAN_CHOSEN;
-	error = plan_word(reader, "esp");
-	if (error != 0)
-		return error;
-	error = plan_read_tuple(reader, &plan->esp);
-	if (error != 0)
-		return error;
-	error = plan_word(reader, "root");
-	if (error != 0)
-		return error;
-	error = plan_read_tuple(reader, &plan->root);
+	/* A free range: its sectors, the sizes and the partitions to delete. */
+	error = plan_read_free(reader, plan);
 	if (error != 0)
 		return error;
 
-	/* The swap partition, or "none" for a swap file on the root. */
-	error = plan_word(reader, "swap");
-	if (error != 0)
-		return error;
-	saved = *reader;
-	error = plan_word(reader, "none");
-	if (error == 0) {
-		/* Succeeded: a swap file is to be made. */
-		plan->has_swap_partition = 0;
-		return 0;
-	}
-
-	/* A token not yet whole, or a tuple read again from its start. */
-	if (error == EAGAIN)
-		return error;
-	*reader = saved;
-	error = plan_read_tuple(reader, &plan->swap);
-	if (error != 0)
-		return error;
-	plan->has_swap_partition = 1;
-
-	/* Succeeded: the layout is read. */
+	/* Succeeded: the free range's layout is read. */
 	return 0;
 }
 
@@ -1099,9 +913,8 @@ plan_read_free(
 			return error;
 	}
 
-	/* Keeps the number read; a free range always gets a swap partition. */
+	/* Keeps the number read. */
 	plan->delete_count = (unsigned)count;
-	plan->has_swap_partition = 1;
 
 	/* Succeeded: the layout is read. */
 	return 0;
@@ -1364,24 +1177,6 @@ plan_extent_aligned(
 	return 0;
 }
 
-/* Reports whether two ranges of sectors share one. */
-static int
-plan_overlap(
-	uint64_t start,
-	uint64_t sectors,
-	uint64_t other_start,
-	uint64_t other_sectors)
-{
-	/* One ends before the other starts. */
-	if (start + sectors <= other_start)
-		return 0;
-	if (other_start + other_sectors <= start)
-		return 0;
-
-	/* They overlap. */
-	return 1;
-}
-
 /* Checks that a tuple names a partition of the request's disk, on the disk. */
 static int
 plan_tuple_check(
@@ -1404,7 +1199,7 @@ plan_tuple_check(
 
 /*
  * Checks a whole-disk layout: an ESP of at least 512 MiB and a swap
- * partition (or none), both whole MiB, leaving the root at least 1 MiB
+ * partition, both whole MiB, leaving the root at least 1 MiB
  * between the first and the last 1 MiB of the disk.  The root's size for
  * what is installed is the session's to check.
  */
@@ -1416,9 +1211,11 @@ plan_whole_check(
 	uint64_t disk_bytes;
 	uint64_t taken;
 
-	/* The sizes, whole MiB, the ESP not smaller than a new one is made. */
-	if (plan->whole_esp_bytes < PLAN_ESP_MIN_BYTES)
+	/* An ESP not smaller than a new one is made, and a swap partition. */
+	if (plan->whole_esp_bytes < PLAN_ESP_MIN_BYTES || plan->whole_swap_bytes == 0U)
 		return EINVAL;
+
+	/* Both sizes whole MiB. */
 	if (plan->whole_esp_bytes % PLAN_ALIGN_BYTES != 0U || plan->whole_swap_bytes % PLAN_ALIGN_BYTES != 0U)
 		return EINVAL;
 
@@ -1437,49 +1234,6 @@ plan_whole_check(
 		return EINVAL;
 
 	/* Succeeded: the layout fits. */
-	return 0;
-}
-
-/*
- * Checks a chosen layout: the ESP, the root and the swap partition on the
- * disk, the root and the swap partition apart from each other and from
- * the ESP.
- */
-static int
-plan_chosen_check(
-	const struct plan_disk *disk,
-	const struct install_plan *plan)
-{
-	int overlapping;
-	int error;
-
-	/* The ESP and the root, on the disk and apart. */
-	error = plan_tuple_check(disk, &plan->esp);
-	if (error != 0)
-		return error;
-	error = plan_tuple_check(disk, &plan->root);
-	if (error != 0)
-		return error;
-	overlapping = plan_overlap(plan->esp.start, plan->esp.sectors, plan->root.start, plan->root.sectors);
-	if (overlapping)
-		return EINVAL;
-
-	/* A swap file needs no partition. */
-	if (!plan->has_swap_partition)
-		return 0;
-
-	/* The swap partition, on the disk and apart from both. */
-	error = plan_tuple_check(disk, &plan->swap);
-	if (error != 0)
-		return error;
-	overlapping = plan_overlap(plan->swap.start, plan->swap.sectors, plan->esp.start, plan->esp.sectors);
-	if (overlapping)
-		return EINVAL;
-	overlapping = plan_overlap(plan->swap.start, plan->swap.sectors, plan->root.start, plan->root.sectors);
-	if (overlapping)
-		return EINVAL;
-
-	/* Succeeded: the partitions may be used. */
 	return 0;
 }
 
