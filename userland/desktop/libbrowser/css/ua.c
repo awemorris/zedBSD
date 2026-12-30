@@ -227,7 +227,7 @@ const char css_user_agent_any_sheet[] =
 const char css_user_agent_math_sheet[] =
 	"* { font-size: math; display: block math; writing-mode: horizontal-tb !important; }\n"
 	"math { direction: ltr; text-indent: 0; letter-spacing: normal; line-height: normal; word-spacing: normal; font-family: math;"
-	" font-size: inherit; font-style: normal; font-weight: normal; display: inline math; math-style: compact; math-depth: 0; }\n"
+	" font-size: inherit; font-style: normal; font-weight: normal; display: inline math; math-style: compact; math-shift: normal; math-depth: 0; }\n"
 	"math[display=block i] { display: block math; math-style: normal; }\n"
 	"math[display=inline i] { display: inline math; math-style: compact; }\n"
 	"[displaystyle=false i] { math-style: compact; }\n"
@@ -238,6 +238,9 @@ const char css_user_agent_math_sheet[] =
 	"msub > :not(:first-child), msup > :not(:first-child), msubsup > :not(:first-child), mmultiscripts > :not(:first-child),"
 	" munder > :not(:first-child), mover > :not(:first-child), munderover > :not(:first-child) { math-depth: add(1); math-style: compact; }\n"
 	"mroot > :not(:first-child) { math-depth: add(2); math-style: compact; }\n"
+	"mfrac > :nth-child(2), msub > :nth-child(2), msubsup > :nth-child(2), mmultiscripts > :nth-child(even), msqrt, mroot { math-shift: compact; }\n"
+	"mi { text-transform: math-auto; }\n"
+	"mi[mathvariant=normal i] { text-transform: none; }\n"
 	"merror { border: 1px solid red; background-color: lightyellow; }\n"
 	"mphantom { visibility: hidden; }\n"
 	"mtable { display: table; math-style: compact; }\n"

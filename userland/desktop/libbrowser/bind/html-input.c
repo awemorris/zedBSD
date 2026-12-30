@@ -1872,7 +1872,8 @@ text_set_range_text(
 	if (status != 0)
 		goto done;
 	memmove(value.data + start + replacement.length, value.data + end, (value.length - end) * sizeof(uint16_t));
-	memcpy(value.data + start, replacement.data, replacement.length * sizeof(uint16_t));
+	if (replacement.length != 0)
+		memcpy(value.data + start, replacement.data, replacement.length * sizeof(uint16_t));
 	value.length = value.length - old_length + replacement.length;
 	new_end = start + replacement.length;
 

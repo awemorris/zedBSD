@@ -184,7 +184,23 @@
       }
       return false;
     };
-    var transformed = function (text, transform) {
+    // The italic letters text-transform: math-auto writes a text of one character with (MathML Core's italic mappings):
+    // each run's first and last letters and the italic of its first.  Every one is below U+10000, so a text of one unit.
+    var CHAR_CODE_AT = UNCURRY(String.prototype.charCodeAt), FROM_CODE_POINT = String.fromCodePoint;
+    var ITALICS = [0x41, 0x5a, 0x1d434, 0x68, 0x68, 0x210e, 0x61, 0x7a, 0x1d44e, 0x131, 0x131, 0x1d6a4, 0x237, 0x237, 0x1d6a5,
+      0x391, 0x3a1, 0x1d6e2, 0x3a3, 0x3a9, 0x1d6f4, 0x3b1, 0x3c9, 0x1d6fc, 0x3d1, 0x3d1, 0x1d717, 0x3d5, 0x3d5, 0x1d719,
+      0x3d6, 0x3d6, 0x1d71b, 0x3f0, 0x3f0, 0x1d718, 0x3f1, 0x3f1, 0x1d71a, 0x3f4, 0x3f4, 0x1d6f3, 0x3f5, 0x3f5, 0x1d716,
+      0x2202, 0x2202, 0x1d715, 0x2207, 0x2207, 0x1d6fb];
+    var italic = function (letter) {
+      var code = CHAR_CODE_AT(letter, 0);
+      for (var i = 0; i < ITALICS.length; i += 3) {
+        if (code >= ITALICS[i] && code <= ITALICS[i + 1]) return FROM_CODE_POINT(ITALICS[i + 2] + code - ITALICS[i]);
+      }
+      return letter;
+    };
+    // The text of a node's data (or of the part of it taken) as text-transform shows it.
+    var transformed = function (text, transform, data) {
+      if (transform === 'math-auto') return data.length === 1 && text.length === 1 ? italic(text) : text;
       if (transform === 'uppercase') return STRING_TO_UPPER_CASE(text);
       if (transform === 'lowercase') return STRING_TO_LOWER_CASE(text);
       if (transform === 'capitalize') return capitalized(text);
@@ -465,7 +481,7 @@
           to = CHARACTER_DATA(node).length;
           if (limits && node === limits.startNode) from = limits.startOffset;
           if (limits && node === limits.endNode) to = limits.endOffset;
-          var data = transformed(STRING_SLICE(CHARACTER_DATA(node), from, to), style.textTransform), ws = style.whiteSpace;
+          var data = transformed(STRING_SLICE(CHARACTER_DATA(node), from, to), style.textTransform, CHARACTER_DATA(node)), ws = style.whiteSpace;
           var chunk;
           if (ws === 'pre' || ws === 'pre-wrap' || ws === 'break-spaces') chunk = { __proto__: null, text: data, collapsible: false };
           else if (ws === 'pre-line') chunk = { __proto__: null, text: collapsed(data, true), collapsible: true };

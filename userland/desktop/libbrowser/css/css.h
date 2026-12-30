@@ -589,7 +589,7 @@ enum css_display {
  */
 #define CSS_DISPLAY_MATH 0x8000
 
-/* The values of math-style: whether the parts of a formula are set in full (normal) or small (compact). */
+/* The values of math-style and math-shift: whether the parts of a formula are set in full (normal) or small or cramped (compact). */
 enum css_math_style {
 	CSS_MATH_STYLE_NORMAL,
 	CSS_MATH_STYLE_COMPACT
@@ -902,7 +902,9 @@ enum css_text_transform {
 	CSS_TEXT_TRANSFORM_NONE,
 	CSS_TEXT_TRANSFORM_CAPITALIZE,
 	CSS_TEXT_TRANSFORM_UPPERCASE,
-	CSS_TEXT_TRANSFORM_LOWERCASE
+	CSS_TEXT_TRANSFORM_LOWERCASE,
+	/* MathML's math-auto: a text of one letter is written in mathematical italic. */
+	CSS_TEXT_TRANSFORM_MATH_AUTO
 };
 
 /* What a fill or stroke paints: nothing, a color, or currentcolor (kept as such, so that each element resolves it against its own color). */
@@ -1231,7 +1233,9 @@ enum css_align {
 enum css_generic_family {
 	CSS_FAMILY_SERIF,
 	CSS_FAMILY_SANS_SERIF,
-	CSS_FAMILY_MONOSPACE
+	CSS_FAMILY_MONOSPACE,
+	/* math: the system's mathematical font first. */
+	CSS_FAMILY_MATH
 };
 
 /* The language of an element's text, as far as the choice of its fonts depends on it. */
@@ -2740,9 +2744,10 @@ struct css_style {
 	int ruby_position;
 	int ruby_align;
 	int ruby_overhang;
-	/* math-style (css_math_style) and math-depth (both inherited). */
+	/* math-style, math-shift (both css_math_style) and math-depth (all inherited). */
 	int math_style;
 	int math_depth;
+	int math_shift;
 	/*
 	 * text-emphasis (inherited): the mark (css_emphasis_mark), whether it is
 	 * the open one, the string drawn when the mark is one, the color (or
@@ -3034,7 +3039,10 @@ enum css_font_measure {
 	CSS_FONT_MEASURE_CAP,
 	CSS_FONT_MEASURE_IDEOGRAPH,
 	/* The ratio of the first face's measure (the key's font_adjust_metric) to its em, which font-size-adjust: from-font takes. */
-	CSS_FONT_MEASURE_ASPECT
+	CSS_FONT_MEASURE_ASPECT,
+	/* The shares of the size a MATH table gives scripts and scripts of scripts (1 is 100 %), which font-size: math takes. */
+	CSS_FONT_MEASURE_SCRIPT,
+	CSS_FONT_MEASURE_SCRIPT_SCRIPT
 };
 
 /*
@@ -4095,7 +4103,8 @@ void css_transform_own_matrix(const struct css_style *style, float width, float 
 void css_transform_own_matrix_moved(const struct css_style *style, float width, float height, const struct css_matrix *offset, struct css_matrix *out);
 /*
  * A style's own transform in depth: translate, rotate and scale, the motion-path offset (NULL: none), then the functions of
- * transform; sixteen numbers column by column.  The transform-origin and the parent's perspective are not in it.
+ * transform, about the depth of the transform-origin; sixteen numbers column by column.  The origin's place in the plane and the
+ * parent's perspective are not in it.
  */
 void css_transform_own_matrix3d(const struct css_style *style, float width, float height, const struct css_matrix *offset, double *out);
 /* Whether the functions of a style's transform divide by depth: a perspective(), or a matrix3d() that does. */
