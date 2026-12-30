@@ -193,3 +193,44 @@ no backend function and no callback.  All waits use the monotonic clock.
 The workers (`work.c`) that make the calls are started per mount; some of them
 take only the short questions about one name, so that a large list or read never
 keeps a name waiting.  Closing the workers runs what still waits.
+
+## The copies on the disk
+
+What was read is kept in a directory of the mount (`cache.c`, `cache-map.c`),
+so that a file opened again in the same content is not fetched again.  The
+cache knows nothing of the mount or the network.
+
+- A copy is a file of the size of the remote one, with holes where nothing has
+  come yet; `units.c` keeps one bit for each 64 KiB unit that is there.  Its
+  number, `(start seconds << 20) | sequence`, names the file
+  (`<16 hexadecimal digits>`).
+- When a copy is given back with bytes in it, its record `<number>.map` is
+  written as a new file and renamed into place: a header of text lines (the
+  version, when the copy was made and last used, a mark of the machine's boot,
+  whether it was flushed, the remote path with other bytes than printable ASCII
+  as `%XX`) and the bits.  A record that lacks a line, has another length, does
+  not agree with the size of the file or cannot be read deletes both files.
+- A copy is used again for an open when its version is the same by the size and
+  by every field both know (modification and change time, change count,
+  identity), and the file had not changed within 2 seconds before the copy was
+  made: a server's time has a grain, so a later change in the same grain would
+  not show.  Without a modification time a copy is not used again.
+- A path in use gets a second copy; the one given back last stays.
+- A copy of 16 MiB or more is flushed to the disk with its record.  A smaller
+  one is not, so after a restart of the machine it is deleted, as its bytes may
+  be lost.
+- Deleted when the cache opens: copies without a record, records without a
+  copy, half written records, copies not used for 30 days.  At most 20,000
+  copies are kept, the least recently used going first.  The cache opens only
+  after the mount stands again, so that the kernel no longer uses the files of
+  an earlier run; while the mount may still use a file (the daemon ending with
+  files open), its bytes are not deleted.
+- Room: the disk keeps `max(2 GiB, min(20 GiB, a tenth of it))` free.  Below
+  that, copies nobody uses are deleted, 16 at a time, the least recently used
+  first.  A disk too small to keep that much still reads while the bytes and
+  64 MiB fit; else the read fails with `ENOSPC`.
+- An empty file has no record; it is made anew at each open.
+
+The cache has one lock, not held while a file is read, written or deleted.
+Its functions wait for the disk, so the threads that receive the kernel's
+requests do not call them.  `tests/remote-cache-host-test.sh` checks it.

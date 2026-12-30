@@ -1279,6 +1279,9 @@ main_request(
 static void
 main_drag_out(void)
 {
+	static uint32_t pixels[FM_DRAG_PICTURE * FM_DRAG_PICTURE];
+	const struct kl_drag_icon *shown;
+	struct kl_drag_icon icon;
 	struct fm_event event;
 	char **paths;
 	size_t count;
@@ -1287,12 +1290,23 @@ main_drag_out(void)
 	/* Releases any pane interaction before handing the drag to the compositor. */
 	fm_panes_cancel(&main_app);
 
+	/* The items' picture at the pointer; without one the compositor shows its own badge. */
+	shown = NULL;
+	error = fm_drag_picture(&main_app, pixels);
+	if (error == 0) {
+		memset(&icon, 0, sizeof(icon));
+		icon.pixels = pixels;
+		icon.width = FM_DRAG_PICTURE;
+		icon.height = FM_DRAG_PICTURE;
+		shown = &icon;
+	}
+
 	/* The selection's paths, and the drag with them. */
 	paths = NULL;
 	count = 0;
 	error = fm_selected_paths(&main_app, &paths, &count);
 	if (error == 0 && count > 0)
-		error = fm_dnd_start(&main_window, paths, count);
+		error = fm_dnd_start(&main_window, paths, count, shown);
 	if (error == 0 && count == 0)
 		error = ENOENT;
 	fm_paths_free(paths, count);
