@@ -587,6 +587,8 @@ notes_touch_axis(
 	float target;
 	float was;
 	int busy;
+	int resting;
+	int gliding;
 
 	/* Not while a finger is on the page, nor over the toolbar. */
 	busy = touch_busy(touch);
@@ -594,6 +596,24 @@ notes_touch_axis(
 		return 0;
 	if (event->y < (double)touch->top)
 		return 0;
+
+	/* A touch pad's fingers that have come and not moved (nothing on either axis). */
+	resting = 0;
+	if (event->axis_source == KL_AXIS_SOURCE_FINGER && event->dx == 0.0 && event->dy == 0.0)
+		resting = 1;
+
+	/* They only stop a page that glides; a page at rest is left alone. */
+	if (resting) {
+		gliding = touch->scroll.gliding || (touch->scroll.touched && touch->scroll.released);
+		if (!gliding)
+			return 0;
+
+		/* The fingers hold the page where it is. */
+		touch_bounds(touch);
+		(void)kl_scroll_axis_at(&touch->scroll, 0.0, 0.0, KL_AXIS_SOURCE_FINGER, event->time_us, event->arrival_us);
+		touch->moving = 1;
+		return 1;
+	}
 
 	/* With Control: a touch pad's fingers zoom by their distance, a wheel a step a notch. */
 	if (zoom) {

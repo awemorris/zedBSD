@@ -39,6 +39,8 @@
 static uint64_t touch_time(const struct shell_touch_event *event);
 static void touch_pad(struct shell_touch *touch, const struct shell_touch_event *event, uint64_t time);
 static void touch_pad_stop(struct shell_touch *touch, const struct shell_touch_event *event, uint64_t time);
+static int touch_pad_move(struct shell_touch *touch, double dx, double dy, uint64_t time, uint64_t now);
+static void touch_guess_across(struct shell_touch *touch);
 static void touch_pad_answered(struct shell_touch *touch);
 static void touch_bounds(struct shell_touch *touch);
 static void touch_own_page(struct shell_touch *touch);
@@ -1333,11 +1335,12 @@ touch_to_page(
 }
 
 /*
- * A touch pad's two fingers move the page by the event's y (pixels, as a
- * wheel scrolls) at the compositor's time: libkeiland's scroller takes the
- * page at their first move (from where it is, unless it already owns it; a
- * glide is caught) and follows them.  Fingers on the screen keep it from
- * them.
+ * A touch pad's two fingers move the scroll by the event's x and y (pixels, as
+ * a wheel scrolls) at the compositor's time: libkeiland's scroller takes the
+ * gesture's scroller at their first move (from where it is, unless it already
+ * owns it; a glide is caught) and follows them.  The page's own scroll takes
+ * only y: what they move sideways over it goes to the view as a wheel
+ * (shell_touch_across).  Fingers on the screen keep the scroller from them.
  */
 static void
 touch_pad(
@@ -1345,14 +1348,25 @@ touch_pad(
 	const struct shell_touch_event *event,
 	uint64_t time)
 {
-	double moved_x;
-	double moved_y;
 	int holding;
 	int caught;
 
 	/* Fingers on the screen hold the page. */
 	if (touch->followed > 0U || touch->scroller == NULL)
 		return;
+
+	/* Fingers that rest stop what the scroller still moves, and begin nothing. */
+	if (event->x == 0.0f && event->y == 0.0f) {
+		if (!touch->moving)
+			return;
+		caught = touch_pad_move(touch, 0.0, 0.0, time, event->arrival);
+		touch->pad_down = (touch->target == SHELL_TOUCH_TARGET_PAGE || touch->guessed);
+		if (caught) {
+			printf("ZBROWSER TOUCH caught source=finger scroll=%.0f\n", touch->scroll);
+			fflush(stdout);
+		}
+		return;
+	}
 
 	/* A gesture that lifted while it waited moved nothing: this one begins anew. */
 	if (touch->pad_lifted)
@@ -1385,21 +1399,88 @@ touch_pad(
 	}
 
 	/* The scroller follows the fingers and owns the scroll until it rests. */
-	moved_x = (double)event->x;
-	moved_y = (double)event->y;
-	caught = kl_scroller_axis(touch->scroller, moved_x, moved_y, time, event->arrival);
-	touch->moving = 1;
+	caught = touch_pad_move(touch, (double)event->x, (double)event->y, time, event->arrival);
 	touch->pad_down = (touch->target == SHELL_TOUCH_TARGET_PAGE || touch->guessed);
-
-	/* What the page was given for the time being is what an inner scroller gets, if the answer names one. */
-	if (touch->guessed) {
-		touch->guess_pad_x += moved_x;
-		touch->guess_pad_y += moved_y;
-	}
 	if (caught) {
 		printf("ZBROWSER TOUCH caught source=finger scroll=%.0f\n", touch->scroll);
 		fflush(stdout);
 	}
+}
+
+/*
+ * Gives the scroller the touch pad's fingers' move at its time.  Over the
+ * page's own scroll the sideways part is not the scroller's: it is kept for
+ * the view as a wheel, or, while the page is moved for the time being, until
+ * the answer says whose it is.  Returns 1 when the move caught a glide.
+ */
+static int
+touch_pad_move(
+	struct shell_touch *touch,
+	double dx,
+	double dy,
+	uint64_t time,
+	uint64_t now)
+{
+	double own;
+	int caught;
+
+	/* What the page was given for the time being is what an inner scroller gets, if the answer names one. */
+	own = dx;
+	if (touch->guessed) {
+		touch->guess_pad_x += dx;
+		touch->guess_pad_y += dy;
+		own = 0.0;
+	} else if (touch->target != SHELL_TOUCH_TARGET_INNER) {
+		touch->across += dx;
+		own = 0.0;
+	}
+
+	/* A move only sideways over the page leaves a scroller already held alone (its speed up and down stays). */
+	caught = 0;
+	if (dx == 0.0 || own != 0.0 || dy != 0.0 || !kl_scroller_axis_holding(touch->scroller))
+		caught = kl_scroller_axis(touch->scroller, own, dy, time, now);
+	touch->moving = 1;
+
+	/* Succeeded: whether moving content was caught. */
+	return caught;
+}
+
+/* What was moved sideways for the time being is the page's: it goes to the view. */
+static void
+touch_guess_across(
+	struct shell_touch *touch)
+{
+	if (touch->guessed && touch->question.pad) {
+		touch->across += touch->guess_pad_x;
+		touch->guess_pad_x = 0.0;
+	}
+}
+
+/*
+ * Takes the whole pixels the touch pad's fingers moved sideways over the page
+ * since the last take (right positive), keeping the fraction; returns 0 when
+ * there are none.
+ */
+int
+shell_touch_across(
+	struct shell_touch *touch)
+{
+	int pixels;
+
+	pixels = (int)touch->across;
+	touch->across -= (double)pixels;
+	return pixels;
+}
+
+/* Takes how many of the window's pixels a logical one is (the window's scale): the scroller's feel follows it. */
+void
+shell_touch_scale(
+	struct shell_touch *touch,
+	unsigned scale)
+{
+	if (touch->scroller == NULL || scale == 0U)
+		return;
+	kl_scroller_set_scale(touch->scroller, (double)scale / (double)KL_SCALE_BASE);
 }
 
 /* The view's answer for a touch pad's gesture is in: the scroller takes the gesture's scroller and its place. */
@@ -1528,12 +1609,7 @@ touch_pad_replay(
 	unsigned index;
 
 	for (index = 0; index < touch->pad_held; index++) {
-		(void)kl_scroller_axis(touch->scroller, touch->pad_held_dx[index], touch->pad_held_dy[index], touch->pad_held_us[index], now);
-		if (touch->guessed) {
-			touch->guess_pad_x += touch->pad_held_dx[index];
-			touch->guess_pad_y += touch->pad_held_dy[index];
-		}
-		touch->moving = 1;
+		(void)touch_pad_move(touch, touch->pad_held_dx[index], touch->pad_held_dy[index], touch->pad_held_us[index], now);
 	}
 	touch->pad_held = 0U;
 }
@@ -1633,6 +1709,7 @@ shell_touch_target(
 		return;
 	}
 	if (kind != SHELL_TOUCH_ANSWER_INNER) {
+		touch_guess_across(touch);
 		touch->target = SHELL_TOUCH_TARGET_PAGE;
 		touch->guessed = 0;
 		printf("ZBROWSER TOUCH target=page gesture=%u\n", (unsigned)gesture);
@@ -1646,6 +1723,7 @@ shell_touch_target(
 		else
 			continuing = touch->pressed && touch->dragging;
 		if (!continuing) {
+			touch_guess_across(touch);
 			touch->guessed = 0;
 			touch->target = SHELL_TOUCH_TARGET_PAGE;
 			touch->ended = touch->scroll_gesture;
@@ -1816,6 +1894,7 @@ touch_ask(
 		touch_lift_drop(touch);
 	if (touch->pad_lifted)
 		touch_pad_drop(touch);
+	touch_guess_across(touch);
 	if (touch->target == SHELL_TOUCH_TARGET_INNER)
 		touch_leave_inner(touch);
 	else if (touch->scroll_gesture != 0U)
@@ -1908,6 +1987,7 @@ touch_guess_expire(
 		return;
 	printf("ZBROWSER TOUCH target=page gesture=%u late\n", (unsigned)touch->scroll_gesture);
 	fflush(stdout);
+	touch_guess_across(touch);
 	touch->target = SHELL_TOUCH_TARGET_PAGE;
 	touch->ended = touch->scroll_gesture;
 	touch->scroll_gesture = 0U;
