@@ -322,6 +322,9 @@ DONE TOTAL`, `UNIT NAME`, `STATE TEXT` (what the disk holds now, such as
 `table written`, `formatted`, `table written, reload-failed` or `swap
 partition`), `DONE`, and `FAIL STEP ERRNO TEXT`. `cancel` or end of input is taken at the end of a step or
 between files of a unit; a table write or a format is never left half done.
+`STATE disk unchanged` comes before a `FAIL` only when nothing was written to
+the disk (diskpart was never run, or refused a busy disk and the disk's ends
+read as before).
 
 Before writing, every request is checked again against the disk as it is now:
 registration, size and table digest match what the screen showed; the disk is
