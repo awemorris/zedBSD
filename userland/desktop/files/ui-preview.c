@@ -691,7 +691,7 @@ preview_text(
 	return lines;
 }
 
-/* Writes an item's size: a file's bytes, or how many items a folder holds (counted once). */
+/* Writes an item's size: a file's bytes, or how many items a folder holds (nothing until they are counted). */
 static void
 preview_size_text(
 	struct fm_app *app,
@@ -715,9 +715,9 @@ preview_size_text(
 		return;
 	}
 
-	/* A folder's items, counted the first time it is shown. */
-	if (entry->child_count < 0)
-		entry->child_count = fm_dir_count(entry->path, app->show_hidden);
+	/* A folder's items, counted away from the window's thread the first time it is shown. */
+	if (entry->child_count == FM_COUNT_UNKNOWN)
+		fm_count_want(app, entry);
 	fm_dir_items_text(entry->child_count, text, size);
 }
 

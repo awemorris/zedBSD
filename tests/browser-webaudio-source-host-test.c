@@ -70,6 +70,8 @@ static void check_speed(void);
 static void check_exact(void);
 static void check_loop(void);
 static void check_empty(void);
+static void check_given_buffer(void);
+static void check_muted(void);
 static void check_channels(void);
 static void check_oscillator(void);
 static void check_shapes(void);
@@ -112,6 +114,8 @@ main(
 	check_exact();
 	check_loop();
 	check_empty();
+	check_given_buffer();
+	check_muted();
 	check_channels();
 	check_oscillator();
 	check_shapes();
@@ -719,7 +723,7 @@ check_loop(
 	webaudio_buffer_release(short_buffer);
 }
 
-/* Row 8: no buffer, or an empty one, is silent and ends. */
+/* Row 8: no buffer, or an empty one, is silent and ends at once, whatever its start. */
 static void
 check_empty(
 	void)
@@ -731,6 +735,7 @@ check_empty(
 	struct webaudio_buffer *buffer;
 	struct webaudio_node *first;
 	struct webaudio_node *second;
+	struct webaudio_node *third;
 
 	buffer = ramp_new(0, RATE);
 	graph = graph_new();
@@ -740,14 +745,86 @@ check_empty(
 	(void)webaudio_source_start(none, 0.0);
 	(void)webaudio_source_start(empty, 0.0);
 	(void)webaudio_source_start(later, seconds(1000));
+	(void)webaudio_source_stop(later, seconds(100000));
 	render(graph, 1);
 	first = webaudio_graph_ended(graph);
 	second = webaudio_graph_ended(graph);
-	check(left_is(0, 128, 0.0) && first != NULL && second != NULL && webaudio_graph_ended(graph) == NULL, "8: no buffer or an empty one ends at once");
-	render(graph, 7);
-	check(webaudio_graph_ended(graph) == later, "8: and at its start time");
+	third = webaudio_graph_ended(graph);
+	check(left_is(0, 128, 0.0) && first != NULL && second != NULL && third != NULL && webaudio_graph_ended(graph) == NULL,
+	    "8: no buffer or an empty one ends at once, a later start too");
 	webaudio_graph_destroy(graph);
 	webaudio_buffer_release(buffer);
+}
+
+/* Row 8: a buffer given before the next quantum is played. */
+static void
+check_given_buffer(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_buffer *buffer;
+
+	buffer = ramp_new(1000, RATE);
+	graph = graph_new();
+	source = source_new(graph, &webaudio_kind_buffer_source);
+	(void)webaudio_source_start(source, 0.0);
+	webaudio_source_set_buffer(source, buffer);
+	render(graph, 1);
+	check(left_ramp(0, 128, 0.0, 1.0) && webaudio_graph_ended(graph) == NULL, "8: a buffer given before the first quantum plays");
+	webaudio_graph_destroy(graph);
+	webaudio_buffer_release(buffer);
+}
+
+/* Row 17: a source on a cycle without a delay is silent but moves through its buffer. */
+static void
+check_muted(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *gain;
+	struct webaudio_buffer *buffer;
+	struct webaudio_buffer *brief;
+	struct webaudio_node *ended;
+	int waiting;
+
+	/* source -> gain, and the gain back into the source's rate and to the output. */
+	buffer = ramp_new(1000, RATE);
+	graph = graph_new();
+	source = node_new(graph, &webaudio_kind_buffer_source);
+	gain = node_new(graph, &webaudio_kind_gain);
+	webaudio_source_set_buffer(source, buffer);
+	(void)webaudio_connect(source, 0, gain, 0);
+	(void)webaudio_param_connect(gain, 0, webaudio_node_param(source, 0));
+	(void)webaudio_connect(gain, 0, webaudio_graph_destination(graph), 0);
+	(void)webaudio_source_start(source, 0.0);
+	render(graph, 2);
+	check(source->muted && left_is(0, 256, 0.0), "17: a buffer source on a cycle is silent");
+
+	/* Without the loop it sounds again, from where it has come to. */
+	(void)webaudio_param_disconnect(gain, 0, webaudio_node_param(source, 0));
+	render(graph, 1);
+	check(!source->muted && left_ramp(256, 384, 256.0, 1.0), "17: it has played on while silent");
+	webaudio_graph_destroy(graph);
+	webaudio_buffer_release(buffer);
+
+	/* One that runs out on the loop is told of. */
+	brief = ramp_new(200, RATE);
+	graph = graph_new();
+	source = node_new(graph, &webaudio_kind_buffer_source);
+	gain = node_new(graph, &webaudio_kind_gain);
+	webaudio_source_set_buffer(source, brief);
+	(void)webaudio_connect(source, 0, gain, 0);
+	(void)webaudio_param_connect(gain, 0, webaudio_node_param(source, 0));
+	(void)webaudio_source_start(source, 0.0);
+	render(graph, 1);
+	waiting = webaudio_graph_has_ended(graph);
+	render(graph, 1);
+	ended = webaudio_graph_ended(graph);
+	check(waiting == 0 && ended == source, "17: it ends when its buffer runs out");
+	webaudio_graph_destroy(graph);
+	webaudio_buffer_release(brief);
 }
 
 /* Row 9: the output has the buffer's channels. */

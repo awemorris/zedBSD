@@ -24,6 +24,7 @@ KEILAND_FILES_SOURCES := \
 	userland/desktop/files/ui-tabs.c \
 	userland/desktop/files/ui-grid.c \
 	userland/desktop/files/dir.c \
+	userland/desktop/files/counts.c \
 	userland/desktop/files/work.c \
 	userland/desktop/files/read.c \
 	userland/desktop/files/mime.c \

@@ -398,7 +398,7 @@ fm_dir_refresh(
 			continue;
 
 		/* What it is now; a folder's items are counted again when it is drawn. */
-		entry->child_count = -1;
+		entry->child_count = FM_COUNT_UNKNOWN;
 		error = fm_dir_status(entry);
 		if (error == 0)
 			changed++;
@@ -769,7 +769,7 @@ dir_add_name(
 	/* The new entry, empty, with its name. */
 	entry = &listing->entries[listing->count];
 	memset(entry, 0, sizeof(*entry));
-	entry->child_count = -1;
+	entry->child_count = FM_COUNT_UNKNOWN;
 	entry->name = strdup(name);
 	if (entry->name == NULL)
 		return NULL;
