@@ -29,10 +29,10 @@ if [ -n "$sanitize" ]; then
 	# The leaks of the libraries the engine links are not what this test is about.
 	export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0}"
 fi
-# The objects libbrowser.so is linked from, as the Makefile's own link command names them.
+# The objects libbrowser.so is linked from, as the Makefile's own link command names them, less WebGL's, which need EGL and which none of the others calls.
 objects=$(make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile CC="${CC:-cc}" \
     MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" browser |
-    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$')
+    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$' | grep -v '/webgl/')
 [ -n "$objects" ] || { echo "FAIL (the engine's objects were not found)"; exit 1; }
 . ./tests/browser-host-heap.sh
 heap_flags=$(browser_host_heap_flags "$build") || { echo "FAIL (heap)"; exit 1; }
