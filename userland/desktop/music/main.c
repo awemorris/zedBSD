@@ -108,6 +108,21 @@ struct mu_window {
 	uint64_t reopen_next;
 };
 
+/*
+ * What the view shows, kept by name while the collection changes and its
+ * indexes move: the files of the song playing and of the one chosen, the
+ * chosen album's title and artist, and the files of the queue's songs
+ * (queued_count of them, one slot a song of the collection then).
+ */
+struct mu_places {
+	char *playing;
+	char *chosen;
+	char *title;
+	char *artist;
+	char **queued;
+	size_t queued_count;
+};
+
 /* The window's menu. */
 static const struct kl_menu_entry mu_menu[] = {
 	{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "File", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -150,6 +165,8 @@ static void mu_modes_show(struct mu_window *music);
 static void mu_follow(struct mu_window *music, uint64_t now_us);
 static void mu_look(struct mu_window *music, uint64_t now_us);
 static void mu_reload(struct mu_window *music, uint64_t now_us);
+static void mu_places_keep(const struct mu_window *music, struct mu_places *places);
+static int mu_places_find(struct mu_window *music, struct mu_places *places);
 static char *mu_copy(const char *text);
 static int mu_resize(struct mu_window *music);
 static double mu_units(unsigned scale, double pixels);
@@ -1370,58 +1387,25 @@ mu_reload(
 	struct mu_window *music,
 	uint64_t now_us)
 {
-	const struct mu_song *songs;
-	struct mu_album *albums;
+	struct mu_places places;
 	size_t song_count;
 	size_t album_count;
-	size_t index;
-	char *playing;
-	char *chosen;
-	char *title;
-	char *artist;
-	char **queued;
-	size_t queued_count;
-	int same;
+	int gone;
 	int error;
 
-	/* What is shown, by name. */
-	playing = NULL;
-	chosen = NULL;
-	title = NULL;
-	artist = NULL;
-	songs = mu_songs(&song_count);
-	albums = mu_albums(&album_count);
-	if (music->view.playing >= 0 && (size_t)music->view.playing < song_count)
-		playing = mu_copy(songs[music->view.playing].path);
-	if (music->view.chosen >= 0 && (size_t)music->view.chosen < song_count)
-		chosen = mu_copy(songs[music->view.chosen].path);
-	if (music->view.album >= 0 && (size_t)music->view.album < album_count) {
-		title = mu_copy(albums[music->view.album].title);
-		artist = mu_copy(albums[music->view.album].artist);
-	}
-
-	/* The queue's songs, by their files. */
-	queued = mu_queue_paths(music, songs, song_count);
-	queued_count = song_count;
+	/* What is shown and queued, by name. */
+	mu_places_keep(music, &places);
 
 	/* The collection again; the pictures go with the albums. */
 	mu_view_forget_pictures(&music->view);
 	error = mu_library_rescan();
-	songs = mu_songs(&song_count);
-	albums = mu_albums(&album_count);
+	(void)mu_songs(&song_count);
+	(void)mu_albums(&album_count);
 	mu_log("RESCAN songs=%lu albums=%lu error=%d", (unsigned long)song_count, (unsigned long)album_count, error);
-	mu_queue_follow(music, queued, queued_count);
 
-	/* The songs, found again by their files. */
-	music->view.playing = -1;
-	music->view.chosen = -1;
-	if (playing != NULL)
-		music->view.playing = mu_library_find(playing);
-	if (chosen != NULL)
-		music->view.chosen = mu_library_find(chosen);
-
-	/* A song playing that went: stopped. */
-	if (playing != NULL && music->view.playing < 0) {
+	/* Found again; a song playing that went is stopped. */
+	gone = mu_places_find(music, &places);
+	if (gone) {
 		mu_player_close(&music->player);
 		music->view.state = MU_STOPPED;
 		music->view.position = 0.0;
@@ -1429,22 +1413,90 @@ mu_reload(
 		mu_view_notice(&music->view, "This song's file is gone.", now_us);
 	}
 
-	/* The album, found again by its name and artist (every song when it went). */
+	/* A frame. */
+	music->dirty = 1;
+}
+
+/* Keeps what is shown and queued by name, before the collection's indexes change. */
+static void
+mu_places_keep(
+	const struct mu_window *music,
+	struct mu_places *places)
+{
+	const struct mu_song *songs;
+	const struct mu_album *albums;
+	size_t song_count;
+	size_t album_count;
+
+	/* The song playing, the one chosen and the album chosen. */
+	memset(places, 0, sizeof(*places));
+	songs = mu_songs(&song_count);
+	albums = mu_albums(&album_count);
+	if (music->view.playing >= 0 && (size_t)music->view.playing < song_count)
+		places->playing = mu_copy(songs[music->view.playing].path);
+	if (music->view.chosen >= 0 && (size_t)music->view.chosen < song_count)
+		places->chosen = mu_copy(songs[music->view.chosen].path);
+	if (music->view.album >= 0 && (size_t)music->view.album < album_count) {
+		places->title = mu_copy(albums[music->view.album].title);
+		places->artist = mu_copy(albums[music->view.album].artist);
+	}
+
+	/* The queue's songs, by their files. */
+	places->queued = mu_queue_paths(music, songs, song_count);
+	places->queued_count = song_count;
+}
+
+/*
+ * Finds again, in the collection as it is now, what mu_places_keep kept,
+ * and frees it: the queue, the song playing and the one chosen by their
+ * files, the album by its name and artist (every song when it went).
+ * Returns 1 when the song that was playing went, 0 otherwise.
+ */
+static int
+mu_places_find(
+	struct mu_window *music,
+	struct mu_places *places)
+{
+	const struct mu_album *albums;
+	size_t album_count;
+	size_t index;
+	int gone;
+	int same;
+
+	/* The queue follows its songs. */
+	mu_queue_follow(music, places->queued, places->queued_count);
+
+	/* The songs, found again by their files. */
+	music->view.playing = -1;
+	music->view.chosen = -1;
+	if (places->playing != NULL)
+		music->view.playing = mu_library_find(places->playing);
+	if (places->chosen != NULL)
+		music->view.chosen = mu_library_find(places->chosen);
+	gone = 0;
+	if (places->playing != NULL && music->view.playing < 0)
+		gone = 1;
+
+	/* The album, found again by its name and artist. */
+	albums = mu_albums(&album_count);
 	music->view.album = -1;
-	for (index = 0; title != NULL && artist != NULL && index < album_count; index++) {
-		same = strcmp(albums[index].title, title) == 0 && strcmp(albums[index].artist, artist) == 0;
+	for (index = 0; places->title != NULL && places->artist != NULL && index < album_count; index++) {
+		same = strcmp(albums[index].title, places->title) == 0 && strcmp(albums[index].artist, places->artist) == 0;
 		if (same) {
 			music->view.album = (long)index;
 			break;
 		}
 	}
 
-	/* The names, and a frame. */
-	free(playing);
-	free(chosen);
-	free(title);
-	free(artist);
-	music->dirty = 1;
+	/* The names go (the queue's files went with mu_queue_follow). */
+	free(places->playing);
+	free(places->chosen);
+	free(places->title);
+	free(places->artist);
+	memset(places, 0, sizeof(*places));
+
+	/* Succeeded: whether the playing song went. */
+	return gone;
 }
 
 /* Copies a string (NULL without memory). */
