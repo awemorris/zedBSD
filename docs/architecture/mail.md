@@ -154,6 +154,35 @@ sent:
 | move from A to B | move from B to C | one move from A to C, also when C is A |
 | anything else, or an earlier one that may have been sent | | not joined |
 
+## Sending changes
+
+The resident sends the changes of an account through `libonline`'s queue,
+one message's changes in their order (`mailsync/change.[ch]`).  A service only
+makes one request at a time (`struct mail_remote`): it marks read, moves,
+removes for good, and tells which folder a message is in.  A service without
+these requests refuses every change, which is kept.
+
+| Case | Read | Move | Remove (for good, from the trash) |
+| --- | --- | --- | --- |
+| done | the flag goes onto the item where it is now | the body and the mark `k/moved` are moved over, and the item of the new folder comes with the end of the change | the item goes |
+| the service has no such message | done (the item goes) | done (the item goes) | done |
+| moved to another folder elsewhere | sent by its id; the flag goes onto the table's item | moved where asked (the later wins) | **not removed unless it is in the trash**; the change is dropped and the item is written where the message is |
+| the answer was cut | sent again | asked where it is: there, done; still where it was, moved again; in another folder or nowhere, done | sent again (gone: done) |
+| a conflict (409, 412) | sent again | sent again | sent again |
+| refused | kept with the word (the window shows the message as it was) | likewise | likewise |
+
+| Case | What happens |
+| --- | --- |
+| a change made before an earlier move (its `object` is the old key) | `k/moved` is followed to the message's key now |
+| a message was sent | the Sent folder is read again in the next round |
+| a read, move or removal was made | the list of folders (their unread counts) is read again, but not sooner than 60 seconds after the last time |
+| an account was removed and added again (changes kept with the word `returned`) | reads, moves and removals are dropped; sends are left for the user, except one already accepted, which only goes on to its copy |
+
+A moved message gets its body under the new key before the old one goes: the
+files are linked to the new names, the mark and the body's state are committed
+together, and only then are the old names removed.  Stopping anywhere loses
+neither the message nor its body.
+
 ## Sending
 
 A request to send cannot be made again without the chance of a second copy,
