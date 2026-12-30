@@ -307,6 +307,14 @@ struct shell_present {
 	VkFence video_fence[2];
 	int video_busy[2];
 
+	/*
+	 * Whether the instance has the two extensions that reading images made
+	 * on another device needs, and whether the device was made with those
+	 * that read them (the view is told: BROWSER_GPU_SHARED_IMAGES).
+	 */
+	int share_instance;
+	int shared_images;
+
 	/* Whether the swapchain's images take copies (the question's card, the row of tabs and the bar, copied over the page). */
 	int copy;
 	/* Whether the swapchain's images can be copied out of (a backdrop-filter reads the page drawn so far). */
