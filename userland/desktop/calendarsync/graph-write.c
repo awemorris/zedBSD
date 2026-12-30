@@ -13,6 +13,9 @@
  * while may be over, the event is looked for by the mark before anything is
  * sent again.
  *
+ * An invitation is answered at the event's accept, tentativelyAccept or
+ * decline, which tell the organizer.
+ *
  * A changed or removed event is read first, and only the fields that changed
  * are sent, with If-Match for the version read.  A series cut short keeps the
  * service's pattern as it is, so that nothing only the service knows of it is
@@ -437,13 +440,17 @@ cg_fetch(
 	struct ol_db *db;
 	const char *base;
 	const char *wanted;
+	const char *original;
 	char stream[OL_DB_KEY_MAX + 1U];
 	char id[OL_DB_KEY_MAX + 1U];
 	char *url;
 	int error;
 
-	/* A change of one turn finds the turn of its series. */
-	if (change->op == CE_OP_CHANGE_ONE || change->op == CE_OP_DELETE_ONE) {
+	/* A change or an answer of one turn finds the turn of its series. */
+	original = NULL;
+	if (change->op == CE_OP_ANSWER)
+		original = ol_json_text(change->patch, "original");
+	if (change->op == CE_OP_CHANGE_ONE || change->op == CE_OP_DELETE_ONE || original != NULL) {
 		write_fetch_turn(worker, change, there, outcome);
 		return;
 	}
@@ -677,6 +684,119 @@ cg_remove(
 	etag = ol_json_text(there->raw, "@odata.etag");
 	cg_call(worker, "DELETE", url, etag, NULL, NULL, outcome);
 	free(url);
+}
+
+/*
+ * Answers an invitation, unless the account organizes the event.
+ *
+ * The answer is done once the service takes it: the event is read back for
+ * the table, and when that fails the next round brings it.  A declined event
+ * the service takes away leaves the table.
+ */
+void
+cg_answer(
+	struct ol_worker *worker,
+	const struct ol_change *change,
+	const struct cs_there *there,
+	unsigned answer,
+	struct ol_settle *settle,
+	struct ol_outcome *outcome)
+{
+	struct mj_value *body;
+	struct mj_value *root;
+	const char *base;
+	const char *id;
+	const char *original;
+	const char *format;
+	char stream[OL_DB_KEY_MAX + 1U];
+	char unused[OL_DB_KEY_MAX + 1U];
+	char *url;
+	char *read_url;
+	char *key;
+	int64_t tell;
+	int organizer;
+	int error;
+
+	base = cg_base(worker);
+	id = ol_json_text(there->raw, "id");
+	error = EINVAL;
+	if (there->key != NULL)
+		error = cg_key_parts(there->key, stream, unused, sizeof(stream));
+	if (base == NULL || id == NULL || error != 0) {
+		cg_end(outcome, OL_REFUSED, "refused");
+		return;
+	}
+
+	/* The organizer's own event has no invitation to answer. */
+	organizer = 0;
+	error = ol_json_boolean(there->raw, "isOrganizer", &organizer);
+	if (error == 0 && organizer != 0) {
+		cg_end(outcome, OL_REFUSED, "not_invited");
+		return;
+	}
+
+	/* The organizer is told, unless the user said not to. */
+	tell = 0;
+	error = ol_json_integer(change->patch, "tell", &tell);
+	if (error != 0)
+		tell = 0;
+	body = mj_new(MJ_OBJECT);
+	if (body == NULL) {
+		cg_end(outcome, OL_FAILED, "");
+		return;
+	}
+	error = ol_json_set_boolean(body, "sendResponse", tell != 0);
+	if (error != 0) {
+		mj_free(body);
+		cg_end(outcome, OL_FAILED, "");
+		return;
+	}
+
+	/* Both addresses first: nothing may fail between the answer and its end. */
+	format = "%s/me/events/%s/decline";
+	if (answer == CE_ANSWER_YES)
+		format = "%s/me/events/%s/accept";
+	else if (answer == CE_ANSWER_MAYBE)
+		format = "%s/me/events/%s/tentativelyAccept";
+	url = cg_url(base, format, id, outcome);
+	if (url == NULL) {
+		mj_free(body);
+		return;
+	}
+	read_url = cg_url(base, "%s/me/events/%s", id, outcome);
+	if (read_url == NULL) {
+		mj_free(body);
+		free(url);
+		return;
+	}
+	cg_call(worker, "POST", url, NULL, body, NULL, outcome);
+	mj_free(body);
+	free(url);
+	if (outcome->kind != OL_DONE) {
+		free(read_url);
+		return;
+	}
+
+	/* The event as it is now, for the table. */
+	root = NULL;
+	cg_read(worker, read_url, 1U, &root, outcome);
+	free(read_url);
+	if (outcome->kind == OL_MISSING && answer == CE_ANSWER_NO) {
+		key = strdup(there->key);
+		if (key != NULL) {
+			free(settle->key);
+			settle->key = key;
+			settle->gone = 1;
+		}
+	}
+	if (outcome->kind == OL_DONE) {
+		original = NULL;
+		if (ol_json_text(change->patch, "original") != NULL)
+			original = there->item->event->original;
+		write_settle(worker, stream, root, there->item->spread, original, settle, outcome);
+		mj_free(root);
+	}
+	cg_end(outcome, OL_DONE, "");
 }
 
 /*

@@ -607,11 +607,12 @@ Host test: `tests/calendar-compare-host-test.sh`.
 `calendarsync` (`usr/libexec`) runs while an account is used for calendars; the
 compositor starts it.  It is built on libonline's common daemon, with one row
 per service: Microsoft Graph for accounts of a company or a school and for
-personal ones.  An account of another service shows as broken.  Every calendar
-is only looked at so far, so Calendar puts no change for it; of the changes the
-daemon takes, new events, and changes and removals of an event or a whole
-series, are sent (below); a change of one turn and an answer are refused and
-stay blocked.
+personal ones.  An account of another service shows as broken.  A Microsoft
+calendar the service says can be edited (`canEdit`) is written (`can_write` 1),
+and Calendar puts changes for it: new events, changes and removals of an event,
+a whole series or one turn, and answers to invitations are sent (below).  The
+calendars of birthdays and holidays and those shared to be read only stay
+looked at.
 
 Rounds come every 60 seconds while the account is in front, every 15 minutes
 behind, and every 30 minutes on battery.  The list of calendars is read at the
@@ -793,6 +794,49 @@ cannot be told counts as somebody else.
 | A series cut short: after the new series, before the cut | The later turns show twice, none is lost; the cut follows at the next start. |
 | The new series is refused | The cut is never sent. |
 | A removal: after the request | Read again: gone, done. |
+
+#### Answers
+
+An answer (`ANSWER`) to an invitation, to the whole event or to one turn (found
+as below), is sent only after `GET /me/events/{id}`:
+
+| What the service holds | What happens |
+| --- | --- |
+| The same answer | Nothing is sent; done. |
+| The account organizes the event | Refused, `not_invited`. |
+| No event | Declining is done and its record goes; another answer waits as `conflict`. |
+| Else | `POST /me/events/{id}/accept`, `tentativelyAccept` or `decline` with `{"sendResponse":true}` (`false` only when `tell` is 0), then read back. |
+
+The answer is done once the service takes it; a read back that fails leaves it
+to the next round, and a declined event the service takes away leaves the
+table.  An answer whose end is not known is read again: when the service tells
+it, done; else it is sent once more, and after two sendings only watched, then
+left as `unknown`.  The service does not say when it shows an answer, and every
+sending reaches the organizer again.
+
+A `409`, `412` or `404` sends it again after reading, unless the event is gone:
+then declining is done and another answer waits as `conflict`.
+
+| Where an answer stops | What happens next |
+| --- | --- |
+| Before the request | Sent at the next start, unless the service already tells it. |
+| After the request, before its answer is written, or a cut answer | Read again: the same answer is done; else sent once more, at most twice. |
+| The user sends a blocked one again | Read first; the same answer is done without sending. |
+
+#### Every operation
+
+| Change | Request | Sent again when the answer is lost |
+| --- | --- | --- |
+| New event | `POST /me/calendars/{id}/events` with `transactionId` | The same mark: one event |
+| Change of an event or a series | `PATCH /me/events/{id}` with `If-Match` | Compared first |
+| Change of one turn | `PATCH` of the turn's own id | Found and compared first |
+| Removal | `DELETE /me/events/{id}` | Read first; gone is done |
+| Removal of one turn | `DELETE` of the turn's own id | Found first; removed is done |
+| Answer | `POST .../accept`, `tentativelyAccept`, `decline` | Read first; once more at most |
+
+The host test `tests/calendarsync-all-host-test.sh` runs all of these together
+from Calendar's own changes, also with the daemon killed, with a failing
+service and beside changes made elsewhere.
 
 #### One turn of a series
 
