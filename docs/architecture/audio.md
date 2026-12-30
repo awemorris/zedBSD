@@ -363,6 +363,11 @@ ends that stream only.
 
 ### 6.1 Keiland (the desktop)
 
+Applications that play media files (the Browser, Video Player and Music)
+decode them with `libmedia` (AAC-LC, MP3 and uncompressed PCM; see section 2
+of [the media library](../specs/vulkan-video.md)) before writing the samples
+to these streams.
+
 Applications play sound through `libkeiland` (`kl_audio_*`): each stream
 connects to the Keiland compositor over the Wayland connection and receives
 a ring. The compositor checks the request (S16, S32 or F32; 1 or 2 channels;

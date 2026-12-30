@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		25
+#define BROWSER_API_VERSION		26
 
 /* What can be done now with the text where the menu is asked for (context_menu). */
 #define BROWSER_EDIT_COPY		1U

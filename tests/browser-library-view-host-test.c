@@ -6,10 +6,10 @@
  */
 
 /*
- * The window of the browser's history (library-view.c): draws it with
- * libkeiland's widgets and text, works it with keys, the pointer and a
- * finger, and writes pictures in the light and the dark appearance at three
- * scales.  The words and places of each frame are read through
+ * The window of the browser's history and bookmarks (library-view.c,
+ * library-side.c): draws it with libkeiland's widgets and text, works it with
+ * keys, the pointer and a finger, and writes pictures in the light and the
+ * dark appearance at three scales.  The words and places of each frame are read through
  * kl_text_draw_fit and kl_text_draw (the buttons'), and the rows drawn
  * counted through kl_list_row.
  *
@@ -35,6 +35,13 @@
 #define KEY_Q		16U
 #define KEY_DOWN_CODE	108U
 #define KEY_DELETE_CODE	111U
+#define KEY_D		32U
+#define KEY_M		50U
+#define KEY_N		49U
+#define KEY_O		24U
+
+/* A point in the right panel of a window 900 wide, past the left panel. */
+#define MAIN_X		420
 
 /* The moment of the sample, 2026-12-30 15:00 in Tokyo, and its visits. */
 #define NOW_MS		1798610400000LL
@@ -67,6 +74,7 @@ static struct kl_ui *ui;
 static struct kl_canvas canvas;
 static struct kl_style style;
 static struct library_view view;
+static struct bookmark_list marks;
 static uint32_t pixels[1440 * 960];
 static struct drawn drawn[512];
 static unsigned drawn_count;
@@ -109,6 +117,10 @@ static void click_words(const char *words);
 static void test_clear(void);
 static void test_pictures(void);
 static void test_speed(void);
+static const struct drawn *find_main(const char *words);
+static uint32_t mark(uint32_t parent, const char *url, const char *title);
+static void marks_start(void);
+static void test_bookmarks(void);
 static void write_picture(const char *name, int pixel_width, int pixel_height);
 
 /* The appearance the test says the desktop has. */
@@ -444,7 +456,7 @@ test_widths(void)
 	    "A title that is so long that it cannot ever fit inside of the row it is drawn in, not even by half, and it goes on");
 	library_view_take(&view, &list, 0, NOW_MS);
 	frames();
-	inner = width - 16 - 24;
+	inner = width - 16 - 200 - 24;
 	host = find("a-very-long-host-name-that-goes-on-and-on-without-end-and-then-some-more-of-it.example.org");
 	title = find("A title that is so long that it cannot ever fit inside of the row it is drawn in, not even by half, and it goes on");
 	check(host != NULL && host->width <= inner * 30 / 100, "4 a long host takes at most 30 %");
@@ -485,9 +497,9 @@ test_search(void)
 	view_start();
 	take_sample();
 	frames();
-	click(200, row_y(1));
+	click(MAIN_X, row_y(1));
 	check(view.list.selected == 1 && !view.typing, "a click on a row selects it");
-	click(200, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
 	check(view.typing, "a click on the search gives it the keyboard");
 	view.list.scroll.y = 30.0;
 	press(KEY_C, 0U);
@@ -499,14 +511,14 @@ test_search(void)
 	press(KEY_ENTER_CODE, 0U);
 	check(view.list.selected == 1 && !view.typing && chosen.kind == LIBRARY_ACT_NONE, "10 Enter in the search moves to the first page");
 
-	click(200, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
 	press(KEY_DOWN_CODE, 0U);
 	selected = view.list.selected;
 	check(selected == 1 && !view.typing, "10 the down arrow moves to the first page");
 	press(KEY_DOWN_CODE, 0U);
 	check(view.list.selected == 1 && view.rows.count == 2U, "the list takes the arrows itself");
 
-	click(200, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
 	press(KEY_ESC_CODE, 0U);
 	check(view.search.length == 0U && view.rows.count == 9U, "11 Esc takes the words out");
 	press(KEY_ESC_CODE, 0U);
@@ -524,36 +536,36 @@ test_open(void)
 	take_sample();
 	frames();
 
-	click(200, row_y(1));
+	click(MAIN_X, row_y(1));
 	check(chosen.kind == LIBRARY_ACT_NONE, "12 one click only selects");
-	click_again(200, row_y(1));
+	click_again(MAIN_X, row_y(1));
 	check(chosen.kind == LIBRARY_ACT_OPEN && strcmp(chosen_url, "https://example.org/cats") == 0, "12 a double click opens");
 	view.control = 1;
-	click(200, row_y(1));
-	click_again(200, row_y(1));
+	click(MAIN_X, row_y(1));
+	click_again(MAIN_X, row_y(1));
 	check(chosen.kind == LIBRARY_ACT_OPEN_BEHIND, "12 with Control held it opens behind");
 	view.control = 0;
 
-	click(200, row_y(2));
+	click(MAIN_X, row_y(2));
 	press(KEY_ENTER_CODE, 0U);
 	check(chosen.kind == LIBRARY_ACT_OPEN && strcmp(chosen_url, "https://site.test/notes") == 0, "12 Enter opens");
 	press(KEY_ENTER_CODE, KL_MOD_CTRL);
 	check(chosen.kind == LIBRARY_ACT_OPEN_BEHIND && strcmp(chosen_url, "https://site.test/notes") == 0, "12 Control with Enter opens behind");
 
-	tap(200, row_y(1));
+	tap(MAIN_X, row_y(1));
 	check(chosen.kind == LIBRARY_ACT_OPEN && strcmp(chosen_url, "https://example.org/cats") == 0, "12 a finger's tap opens");
 
-	click(200, row_y(0));
+	click(MAIN_X, row_y(0));
 	press(KEY_ENTER_CODE, 0U);
 	check(chosen.kind == LIBRARY_ACT_NONE, "13 Enter on a heading does nothing");
-	click(200, row_y(0));
-	click_again(200, row_y(0));
+	click(MAIN_X, row_y(0));
+	click_again(MAIN_X, row_y(0));
 	check(chosen.kind == LIBRARY_ACT_NONE, "13 a double click on a heading does nothing");
-	tap(200, row_y(0));
+	tap(MAIN_X, row_y(0));
 	check(chosen.kind == LIBRARY_ACT_NONE, "13 a tap on a heading does nothing");
 
 	/* The selected page stays selected when the history is read again with a newer visit. */
-	click(200, row_y(2));
+	click(MAIN_X, row_y(2));
 	at = view.list.selected;
 	check(at == 2, "the Notes row selected");
 	memset(&list, 0, sizeof(list));
@@ -566,8 +578,8 @@ test_open(void)
 	check(view.list.selected == 3, "the selection follows its page");
 
 	/* The row under a point, for the middle button. */
-	check(library_view_row_at(&view, &style, width, height, 200, row_y(3)) == 3, "the row under a point");
-	check(library_view_row_at(&view, &style, width, height, 2, row_y(3)) == -1 && library_view_row_at(&view, &style, width, height, 200, 10) == -1, "no row outside the list");
+	check(library_view_row_at(&view, &style, width, height, MAIN_X, row_y(3)) == 3, "the row under a point");
+	check(library_view_row_at(&view, &style, width, height, 2, row_y(3)) == -1 && library_view_row_at(&view, &style, width, height, MAIN_X, 10) == -1, "no row outside the list");
 }
 
 /* The same words in Japanese. */
@@ -632,7 +644,7 @@ test_remove(void)
 	view_start();
 	take_sample();
 	frames();
-	click(200, row_y(1));
+	click(MAIN_X, row_y(1));
 	press(KEY_DELETE_CODE, 0U);
 	check(chosen.kind == LIBRARY_ACT_ERASE && strcmp(chosen_url, "https://example.org/cats") == 0 && chosen_host[0] == '\0', "r1 Delete asks to remove the page");
 	check(chosen.erase.from_ms == from && chosen.erase.to_ms == to, "r1 on that day alone");
@@ -645,7 +657,7 @@ test_remove(void)
 	view_start();
 	take_sample();
 	frames();
-	click(200, row_y(0));
+	click(MAIN_X, row_y(0));
 	press(KEY_DELETE_CODE, 0U);
 	check(chosen.kind == LIBRARY_ACT_ERASE && chosen_url[0] == '\0' && chosen_host[0] == '\0', "r2 Delete on a heading asks to remove the day");
 	check(chosen.erase.from_ms == from && chosen.erase.to_ms == to, "r2 the whole of that day");
@@ -655,7 +667,7 @@ test_remove(void)
 	view_start();
 	take_sample();
 	frames();
-	click(200, row_y(8));
+	click(MAIN_X, row_y(8));
 	press(KEY_DELETE_CODE, 0U);
 	take_after("https://old.example/");
 	check(view.rows.count == 7U && view.list.selected == 6, "r8 after the last row, the new last row");
@@ -663,7 +675,7 @@ test_remove(void)
 	view_start();
 	take_sample();
 	frames();
-	click(200, row_y(1));
+	click(MAIN_X, row_y(1));
 	press(KEY_DELETE_CODE, 0U);
 	library_view_erased(&view, EIO);
 	frames();
@@ -673,7 +685,7 @@ test_remove(void)
 	frames();
 	check(find("The history could not be changed.") == NULL, "r9 the next action takes the word away");
 
-	click(200, 8 + 12 + style.theme->control_height / 2);
+	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
 	press(KEY_C, 0U);
 	view.list.selected = 1;
 	press(KEY_DELETE_CODE, 0U);
@@ -715,7 +727,7 @@ test_menu(void)
 	view_start();
 	take_sample();
 	frames();
-	click(200, row_y(1));
+	click(MAIN_X, row_y(1));
 	length = library_view_site(&view, &host);
 	check(length == strlen("example.org") && strncmp(host, "example.org", length) == 0, "r3 the host of the row chosen");
 	count = library_view_menu_rows(&view, rows, LIBRARY_MENU_ROWS);
@@ -743,7 +755,7 @@ test_menu(void)
 	check(chosen.kind == LIBRARY_ACT_ERASE && strcmp(chosen_url, "https://example.org/cats") == 0, "r1 the menu's Remove");
 	library_view_erased(&view, EIO);
 
-	click(200, row_y(0));
+	click(MAIN_X, row_y(0));
 	count = library_view_menu_rows(&view, rows, LIBRARY_MENU_ROWS);
 	check(count == 1U && strcmp(rows[0].label, "Remove") == 0 && rows[0].action == LIBRARY_MENU_REMOVE, "r4 a heading's menu removes alone");
 
@@ -752,7 +764,7 @@ test_menu(void)
 	add(&list, AT_1402, "file:///home/a/notes.html", "Notes");
 	library_view_take(&view, &list, 0, NOW_MS);
 	frames();
-	click(200, row_y(1));
+	click(MAIN_X, row_y(1));
 	count = library_view_menu_rows(&view, rows, LIBRARY_MENU_ROWS);
 	check(count == 5U && strcmp(rows[4].label, "Remove") == 0, "r3 a file has no host to remove");
 
@@ -760,13 +772,13 @@ test_menu(void)
 	take_sample();
 	frames();
 	memset(&chosen, 0, sizeof(chosen));
-	library_view_context(&view, 200, row_y(2));
+	library_view_context(&view, MAIN_X, row_y(2));
 	frames();
-	check(chosen.kind == LIBRARY_ACT_MENU && view.list.selected == 2 && chosen.x == 200 && chosen.y == row_y(2), "r12 the right button chooses the row and asks its menu");
+	check(chosen.kind == LIBRARY_ACT_MENU && view.list.selected == 2 && chosen.x == MAIN_X && chosen.y == row_y(2), "r12 the right button chooses the row and asks its menu");
 
 	memset(&chosen, 0, sizeof(chosen));
 	now_us += 1000000U;
-	(void)kl_ui_touch_down(ui, 1, now_us, now_us, 200, row_y(1));
+	(void)kl_ui_touch_down(ui, 1, now_us, now_us, MAIN_X, row_y(1));
 	frames();
 	now_us += 700000U;
 	frames();
@@ -812,7 +824,7 @@ test_clear(void)
 	view_start();
 	take_sample();
 	frames();
-	click(200, row_y(1));
+	click(MAIN_X, row_y(1));
 	click_words("Clear History...");
 	body = find("The pages you visited are removed from this computer. Bookmarks, cookies and signed-in sites stay.");
 	check(view.asking && find("Clear history?") != NULL && body != NULL, "c5 the card with its title and words");
@@ -821,7 +833,7 @@ test_clear(void)
 	check(rows_drawn == 0U && find("Cats") == NULL && find("Search history") == NULL, "c5 nothing of the list behind it");
 	check(view.span == LIBRARY_SPAN_HOUR, "c6 the last hour first");
 	write_picture("clear-card", width, height);
-	check(library_view_row_at(&view, &style, width, height, 200, row_y(1)) == -1, "c5 no row under the card for a middle press");
+	check(library_view_row_at(&view, &style, width, height, MAIN_X, row_y(1)) == -1, "c5 no row under the card for a middle press");
 
 	press(KEY_DELETE_CODE, 0U);
 	check(chosen.kind == LIBRARY_ACT_NONE, "c5 Delete removes nothing behind the card");
@@ -881,7 +893,7 @@ test_pictures(void)
 {
 	static const unsigned scales[] = { 96U, 144U, 192U };
 	static const char *const names[] = { "light", "dark" };
-	struct kl_glass_panel panel;
+	struct kl_glass_panel panels[LIBRARY_PANELS];
 	char name[64];
 	unsigned appearance;
 	unsigned index;
@@ -889,8 +901,15 @@ test_pictures(void)
 	int inside;
 	size_t count;
 
-	count = library_view_panels(720, 480, &panel, 1U);
-	check(count == 1U && panel.x == 8 && panel.y == 8 && panel.width == 704 && panel.height == 464 && panel.radius == 16, "the glass panel");
+	width = 720;
+	height = 480;
+	view_start();
+	frames();
+	count = library_view_panels(&view, 720, 480, panels, LIBRARY_PANELS);
+	check(count == 2U && panels[0].x == 8 && panels[0].y == 8 && panels[0].width == 200 && panels[0].height == 464 &&
+	    panels[0].radius == 16, "13 the left panel's glass");
+	check(count == 2U && panels[1].x == 216 && panels[1].y == 8 && panels[1].width == 496 && panels[1].height == 464,
+	    "13 the right panel's glass beside it, 8 apart");
 
 	width = 720;
 	height = 480;
@@ -905,7 +924,7 @@ test_pictures(void)
 			view_start();
 			take_sample();
 			frames();
-			click(200, row_y(2));
+			click(MAIN_X, row_y(2));
 			inside = 1;
 			for (item = 0U; item < drawn_count; item++) {
 				if (drawn[item].x < 8 || drawn[item].x + drawn[item].width > width - 8)
@@ -961,6 +980,175 @@ test_speed(void)
 	check(spent < 50, "14 a frame of 50,000 rows within 50 ms");
 }
 
+/* The text drawn with these words in the right panel of the last frame, or NULL. */
+static const struct drawn *
+find_main(
+	const char *words)
+{
+	unsigned index;
+
+	for (index = 0U; index < drawn_count; index++) {
+		if (drawn[index].x > 208 && strcmp(drawn[index].text, words) == 0)
+			return &drawn[index];
+	}
+	return NULL;
+}
+
+/* Adds a folder (url NULL) or a page to the sample's bookmarks and gives its id. */
+static uint32_t
+mark(
+	uint32_t parent,
+	const char *url,
+	const char *title)
+{
+	struct bookmark_change change;
+
+	memset(&change, 0, sizeof(change));
+	change.kind = BOOKMARK_ADD;
+	change.parent = parent;
+	change.url = url;
+	change.title = title;
+	change.when_ms = NOW_MS;
+	assert(bookmark_apply(&marks, &change) == 0);
+	return change.id;
+}
+
+/* The sample's bookmarks shown at their root: Work (with Docs and a page in it), Empty and a page. */
+static void
+marks_start(void)
+{
+	uint32_t work;
+	uint32_t docs;
+
+	bookmark_release(&marks);
+	work = mark(BOOKMARK_ROOT, NULL, "Work");
+	docs = mark(work, NULL, "Docs");
+	(void)mark(docs, "https://docs.example/manual", "Manual");
+	(void)mark(work, "https://tracker.example/", "Tracker");
+	(void)mark(BOOKMARK_ROOT, NULL, "Empty");
+	(void)mark(BOOKMARK_ROOT, "https://cats.example/", "Cats site");
+	view_start();
+	take_sample();
+	library_view_bookmarks(&view, &marks);
+	library_view_go(&view, BOOKMARK_ROOT);
+	frames();
+}
+
+/* The bookmarks: the left panel, folders and pages, the search, and narrow windows. */
+static void
+test_bookmarks(void)
+{
+	struct kl_glass_panel panels[LIBRARY_PANELS];
+	const struct drawn *root;
+	const struct drawn *work;
+	const struct drawn *docs;
+	struct bookmark_change change;
+	size_t count;
+	uint32_t work_id;
+	int control;
+
+	/* The left panel: the two rows and the folders, deeper ones further right. */
+	marks_start();
+	root = find("Bookmarks");
+	work = find("Work");
+	docs = find("Docs");
+	check(find("History") != NULL && root != NULL && work != NULL && find("Empty") != NULL, "b1 the two rows and the folders");
+	check(root != NULL && work != NULL && docs != NULL && work->x == root->x + 16 && docs->x == work->x + 16, "b1 each depth 16 further right");
+	check(rows_drawn == 3U && find_main("Work") != NULL && find_main("Cats site") != NULL && find_main("cats.example") != NULL,
+	    "b4 the root's folders and pages in the file's order, a page with its host");
+	check(find("Clear History...") == NULL && find("Search bookmarks") != NULL, "b12 b7 no Clear History... among the bookmarks");
+	write_picture("bookmarks-wide", width, height);
+	work_id = marks.items[0].id;
+
+	/* A folder's row goes into it. */
+	click(MAIN_X, row_y(0));
+	click_again(MAIN_X, row_y(0));
+	check(view.place == (int)work_id && rows_drawn == 2U && find_main("Docs") != NULL && find_main("Tracker") != NULL, "b5 a folder opens in the list");
+	check(chosen.kind == LIBRARY_ACT_NONE, "b5 and opens no page");
+
+	/* A page's row opens it, behind with Control. */
+	click(MAIN_X, row_y(1));
+	click_again(MAIN_X, row_y(1));
+	check(chosen.kind == LIBRARY_ACT_OPEN && strcmp(chosen_url, "https://tracker.example/") == 0, "b6 a double click opens");
+	control = view.control;
+	view.control = 1;
+	click(MAIN_X, row_y(1));
+	click_again(MAIN_X, row_y(1));
+	check(chosen.kind == LIBRARY_ACT_OPEN_BEHIND, "b6 with Control held it opens behind");
+	view.control = control;
+	press(KEY_ENTER_CODE, KL_MOD_CTRL);
+	check(chosen.kind == LIBRARY_ACT_OPEN_BEHIND && strcmp(chosen_url, "https://tracker.example/") == 0, "b6 Control with Enter opens behind");
+	press(KEY_DELETE_CODE, 0U);
+	check(chosen.kind == LIBRARY_ACT_NONE, "b6 Delete removes no bookmark");
+
+	/* The search finds pages of every folder and folders by name. */
+	marks_start();
+	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	press(KEY_M, 0U);
+	press(KEY_A, 0U);
+	press(KEY_N, 0U);
+	check(rows_drawn == 1U && find_main("Manual") != NULL, "b7 a page deep in a folder is found by its title");
+	marks_start();
+	click(MAIN_X, 8 + 12 + style.theme->control_height / 2);
+	press(KEY_D, 0U);
+	press(KEY_O, 0U);
+	press(KEY_C, 0U);
+	check(find_main("Docs") != NULL && find_main("Manual") != NULL && rows_drawn == 2U, "b7 a folder by its name and a page by its URL");
+
+	/* An empty folder, and bookmarks that cannot be read. */
+	marks_start();
+	click(MAIN_X, row_y(1));
+	click_again(MAIN_X, row_y(1));
+	check(rows_drawn == 0U && find("No bookmarks here") != NULL, "b8 an empty folder says so");
+	view_start();
+	view.bookmarks_error = EACCES;
+	library_view_bookmarks(&view, NULL);
+	library_view_go(&view, BOOKMARK_ROOT);
+	frames();
+	check(find("Bookmarks cannot be read.") != NULL, "b8 bookmarks that cannot be read say so");
+
+	/* A folder shown that is taken away gives way to the root. */
+	marks_start();
+	click(MAIN_X, row_y(0));
+	click_again(MAIN_X, row_y(0));
+	memset(&change, 0, sizeof(change));
+	change.kind = BOOKMARK_REMOVE;
+	change.id = work_id;
+	assert(bookmark_apply(&marks, &change) == 0);
+	library_view_bookmarks(&view, &marks);
+	frames();
+	check(view.place == (int)BOOKMARK_ROOT && find_main("Cats site") != NULL && find("Work") == NULL, "b5 a folder gone shows the root");
+
+	/* Narrower: the left panel gives way, then goes, with a button that changes places. */
+	marks_start();
+	width = 480;
+	style.glass = 1;
+	frames();
+	count = library_view_panels(&view, width, height, panels, LIBRARY_PANELS);
+	check(count == 2U && panels[0].width == 156 && panels[1].width == 300, "b3 the right panel keeps 300");
+	style.glass = 0;
+	width = 400;
+	frames();
+	count = library_view_panels(&view, width, height, panels, LIBRARY_PANELS);
+	check(count == 1U && find("History") == NULL && find_main("Cats site") == NULL && find("Cats site") != NULL, "b3 a narrow window has no left panel");
+	write_picture("bookmarks-narrow", width, height);
+	click(8 + 12 + style.theme->control_height / 2, 8 + 12 + style.theme->control_height / 2);
+	check(view.place == LIBRARY_PLACE_HISTORY && find("Cats") != NULL, "b3 the button goes to the history");
+	click(8 + 12 + style.theme->control_height / 2, 8 + 12 + style.theme->control_height / 2);
+	check(view.place == (int)BOOKMARK_ROOT && find("Cats site") != NULL, "b3 and back to the bookmarks");
+	width = 900;
+
+	/* The dark appearance. */
+	appearance_now = KL_APPEARANCE_DARK;
+	keiui_theme_set(appearance_now, 0U);
+	style.theme = kl_theme_default();
+	marks_start();
+	write_picture("bookmarks-dark", width, height);
+	appearance_now = KL_APPEARANCE_LIGHT;
+	keiui_theme_set(appearance_now, 0U);
+	style.theme = kl_theme_default();
+}
+
 /* Writes the canvas's pixels as a PPM picture. */
 static void
 write_picture(
@@ -1013,6 +1201,7 @@ main(
 		test_menu();
 		test_clear();
 		test_pictures();
+		test_bookmarks();
 		test_japanese();
 	}
 
@@ -1020,6 +1209,7 @@ main(
 		kl_ui_destroy(ui);
 		library_view_release(&view);
 	}
+	bookmark_release(&marks);
 	kl_canvas_release(&canvas);
 	kl_text_close(&text);
 	if (failures != 0) {

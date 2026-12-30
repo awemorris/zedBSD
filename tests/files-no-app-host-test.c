@@ -42,7 +42,7 @@ main(void)
 {
 	struct ow_way pager = { "Terminal (less)", "@terminal less %f" };
 	struct ow_way music = { "Music", "/usr/bin/music %f" };
-	struct fm_mime song = { "audio/mpeg", FM_CATEGORY_FILE };
+	struct fm_mime song = { "audio/ogg", FM_CATEGORY_FILE };
 	struct fm_mime text = { "text/plain", FM_CATEGORY_TEXT };
 	struct fm_mime code = { "application/json", FM_CATEGORY_CODE };
 	int unread;
@@ -60,7 +60,7 @@ main(void)
 	check("code", unread, 0);
 
 	/* The user's own choice. */
-	test_chosen = "audio/mpeg";
+	test_chosen = "audio/ogg";
 	unread = info_unread(&pager, &song);
 	check("the user's pager", unread, 0);
 

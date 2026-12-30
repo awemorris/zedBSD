@@ -29,7 +29,8 @@ ff() {
 	ffmpeg -hide_banner -loglevel error -nostdin -y "$@" || { echo "$name: FAIL (ffmpeg)"; exit 1; }
 }
 ff -f lavfi -i sine=frequency=440:duration=1 "$work/tone.wav"
-ff -f lavfi -i sine=frequency=440:duration=1 -c:a libmp3lame -write_id3v2 0 -f mp3 "$work/bare.mp3"
+ff -f lavfi -i sine=frequency=440:duration=1 -c:a libmp3lame -id3v2_version 0 -f mp3 "$work/bare.mp3"
+ff -f lavfi -i sine=frequency=440:duration=1 -c:a libmp3lame -metadata title=Tone -f mp3 "$work/tagged.mp3"
 ff -f lavfi -i color=c=0xff0000:s=160x120:r=10:d=1 -c:v libx264 -profile:v baseline -pix_fmt yuv420p "$work/clip.mp4"
 
 make -f apps/browser/linux/Makefile -j4 CC="${CC:-cc}" MIKUSCAPE_LINUX_BUILD="$build" \
@@ -88,6 +89,8 @@ def made(name):
 
 RED = png(40, 20)
 TONE = made("tone.wav")
+BARE_MP3 = made("bare.mp3")
+TAGGED_MP3 = made("tagged.mp3")
 CLIP = made("clip.mp4")
 BIG = png(3000, 2000)
 JPEG = base64.b64decode(
@@ -129,6 +132,9 @@ PAGES = {
     "/tone.wav": ({"Content-Type": "audio/wav"}, TONE),
     "/clip.mp4": ({"Content-Type": "video/mp4"}, CLIP),
     "/bare-tone": ({}, TONE),
+    "/bare-mp3": ({}, BARE_MP3),
+    "/tagged-mp3": ({}, TAGGED_MP3),
+    "/tone.mp3": ({"Content-Type": "audio/mpeg"}, TAGGED_MP3),
     "/bare-clip": ({}, CLIP),
     "/tone.ogg": ({"Content-Type": "application/ogg"}, b"OggS nothing more"),
     "/csp.wav": ({"Content-Type": "audio/wav", "Content-Security-Policy": "sandbox; default-src 'none'"}, TONE),
@@ -343,7 +349,10 @@ player() {
 	[ "$(grep -c '<video>$' "$work/$1.dom")" -eq 1 ] && grep -q '  controls=""$' "$work/$1.dom" &&
 	    grep -q '  autoplay=""$' "$work/$1.dom" && ! grep -q '<pre>\|<img>$' "$work/$1.dom"
 }
-for path in /tone.wav /clip.mp4 /bare-tone /bare-clip /tone.ogg /csp.wav; do
+# An MP3 with an ID3 tag and one without are told by their bytes.
+grep -q '^ID3' "$work/tagged.mp3" && ! head -c 3 "$work/bare.mp3" | grep -q ID3
+result $? "the MP3 files with and without a tag"
+for path in /tone.wav /clip.mp4 /bare-tone /bare-clip /tone.ogg /csp.wav /tone.mp3 /bare-mp3 /tagged-mp3; do
 	id=media$(echo "$path" | tr '/.' '--')
 	dump "$id" "$base$path"
 	player "$id" && [ "$(requests GET "$path")" -eq 1 ]
