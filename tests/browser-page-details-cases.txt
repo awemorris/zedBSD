@@ -680,3 +680,15 @@ try { Document(); } catch (error) { t(error.name); }
 = <Root/> true true
 = true 5 9
 = TypeError
+@@ node-subclasses
+<script>
+class Label extends Text { shout() { return this.data.toUpperCase(); } }
+class Note extends Comment { shout() { return this.data.toUpperCase(); } }
+class Part extends DocumentFragment { fill() { this.append('x', 'y'); return this.childNodes.length; } }
+t(new Label('ab').shout(), new Note('cd').shout(), new Part().fill());
+const kept = new Label('ef');
+document.body.append(kept);
+t(document.body.lastChild.shout(), Object.getPrototypeOf(new Text('')) === Text.prototype, new Label('q').splitText(0) instanceof Label);
+</script>
+= AB CD 2
+= EF true false
