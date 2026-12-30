@@ -10,14 +10,18 @@
  * in which they are computed and the computation of one quantum, with the
  * gain node and the destination.  A node's parameters (param.h) take
  * connections as its inputs do.  A source that runs out in a quantum is
- * ended after it, so that the nodes it feeds still read what it gave.
+ * ended after it, so that the nodes it feeds still read what it gave.  A
+ * node with sound left when its input stops (an echo) lingers: it runs as a
+ * source does until it has given all of it.
  *
  * The computation walks an order made once and kept until a connection, a
  * running source or the set of nodes changes.  The order is that of Tarjan's
  * walk of the strongly connected parts, which lists a part only after
  * everything it takes input from, and finds every node on a cycle.  Where a
  * cycle holds a node that may delay, the edges into that node are dropped
- * and the walk starts again; a cycle without one is muted.  Every array the
+ * and the walk starts again; a cycle without one is muted.  Such a node reads
+ * what its sources gave a quantum before, mixed at the end of that quantum
+ * while they are all still there.  Every array the
  * walk and the release of nodes need is made when a node is, so computing
  * never allocates but for the buses.
  */
@@ -115,6 +119,8 @@ static void graph_loose(struct webaudio_graph *graph, const struct webaudio_node
 static void graph_collect(struct webaudio_graph *graph);
 static void graph_node_drop_outputs(struct webaudio_node *node);
 static void graph_node_unlink(struct webaudio_graph *graph, struct webaudio_node *node);
+static void graph_take_late(struct webaudio_graph *graph);
+static int graph_node_audible(const struct webaudio_node *node);
 static void graph_end_sources(struct webaudio_graph *graph);
 static void graph_ended_add(struct webaudio_graph *graph, struct webaudio_node *node);
 static void graph_ended_remove(struct webaudio_graph *graph, struct webaudio_node *node);
@@ -295,12 +301,22 @@ webaudio_graph_render(
 	quantum.frame = graph->frame;
 	quantum.rate = graph->rate;
 
-	/* A node on a cycle whose inputs were left out reads what its sources gave last quantum. */
+	/*
+	 * A node on a cycle whose inputs were left out reads what its sources
+	 * gave last quantum: taken at the end of it, or now for a node that
+	 * was not on a cycle then.
+	 */
 	for (index = 0; index < graph->order_count; index++) {
 		node = graph->order[index];
 		record = &graph->records[node->mark];
-		if (record->deferred)
-			record->mixed = graph_mix(node);
+		node->late = record->deferred;
+		if (!record->deferred)
+			continue;
+		if (quantum.frame != 0 && node->taken == quantum.frame) {
+			record->mixed = 1;
+			continue;
+		}
+		record->mixed = graph_mix(node);
 	}
 
 	/* Computes each node after the nodes it takes input from. */
@@ -341,6 +357,9 @@ webaudio_graph_render(
 	}
 
 	graph->frame += WEBAUDIO_QUANTUM;
+
+	/* The inputs of the nodes on broken cycles are taken now, while what fed them this quantum is still there. */
+	graph_take_late(graph);
 
 	/* The sources that ran out stop and go, now that everything read them. */
 	graph_end_sources(graph);
@@ -785,6 +804,51 @@ webaudio_graph_finish(
 	struct webaudio_node *node)
 {
 	node->finished = 1;
+}
+
+/*
+ * Keeps and computes a node that has sound left with no input, as a running
+ * source is, until it calls webaudio_graph_finish; its end is told to
+ * nobody.  Called from the node's process, with the lock held.
+ */
+void
+webaudio_graph_linger(
+	struct webaudio_node *node)
+{
+	/* A node that runs already is kept. */
+	if (node->running)
+		return;
+
+	node->running = 1;
+	node->lingering = 1;
+	node->graph->dirty = 1;
+}
+
+/*
+ * Tells whether any sample of a bus is loud enough to count as sound.
+ */
+int
+webaudio_bus_audible(
+	const struct webaudio_bus *bus)
+{
+	size_t samples;
+	size_t index;
+	float sample;
+
+	/* A silent bus holds zeros. */
+	if (bus->silent)
+		return 0;
+
+	/* The first sample that is loud enough answers. */
+	samples = (size_t)bus->channels * WEBAUDIO_QUANTUM;
+	for (index = 0; index < samples; index++) {
+		sample = bus->samples[index];
+		if (sample >= WEBAUDIO_AUDIBLE || sample <= -WEBAUDIO_AUDIBLE)
+			return 1;
+	}
+
+	/* Every sample is silence. */
+	return 0;
 }
 
 /*
@@ -1235,7 +1299,8 @@ graph_loose(
 /*
  * Frees the nodes that only feed each other: those no held node and no
  * running source reaches.  A node that must sound on after its sources
- * stopped (a delay with echoes left) marks itself running while it does.
+ * stopped (a delay with echoes left) marks itself running while it does, and
+ * a node on a cycle with sound it has not heard yet is kept to hear it.
  */
 static void
 graph_collect(
@@ -1246,6 +1311,7 @@ graph_collect(
 	struct webaudio_connection *connection;
 	uint32_t pending;
 	uint32_t output;
+	int waits;
 
 	/* Nothing changed that could have cut a loop off. */
 	if (!graph->loose)
@@ -1255,11 +1321,18 @@ graph_collect(
 	/* The marks are the walk's, so the order is made again whatever is found. */
 	graph->dirty = 1;
 
-	/* Begins at every node an owner holds or a source runs. */
+	/* Begins at every node an owner holds, a source runs or sound waits for. */
 	pending = 0;
 	for (node = graph->first; node != NULL; node = node->next) {
 		node->mark = 0;
-		if (node->held || node->running) {
+		waits = 0;
+		if (node->waiting != 0 && node->waiting == graph->frame)
+			waits = 1;
+
+		/* A node kept only to hear is looked at again in the next collection. */
+		if (waits && !node->held && !node->running)
+			graph->loose = 1;
+		if (node->held || node->running || waits) {
 			node->mark = 1;
 			graph->settling[pending] = node;
 			pending++;
@@ -1296,8 +1369,61 @@ graph_collect(
 }
 
 /*
- * Stops the sources that ran out in the quantum: a held one is listed to be
- * told of, one nothing keeps goes.
+ * Mixes the inputs of the nodes on broken cycles for the next quantum.  A
+ * node that heard nothing and has sound coming is marked, so that a
+ * collection keeps it until it has heard it.  A node whose inputs cannot be
+ * mixed for want of memory is mixed again when that quantum starts.
+ */
+static void
+graph_take_late(
+	struct webaudio_graph *graph)
+{
+	struct webaudio_node *node;
+	uint32_t index;
+	int heard;
+	int coming;
+	int mixed;
+
+	/* Each such node of the order. */
+	for (index = 0; index < graph->order_count; index++) {
+		node = graph->order[index];
+		if (!node->late)
+			continue;
+
+		/* What it heard this quantum, then what it takes for the next. */
+		heard = graph_node_audible(node);
+		mixed = graph_mix(node);
+		if (!mixed)
+			continue;
+		node->taken = graph->frame;
+		coming = graph_node_audible(node);
+		if (coming && !heard)
+			node->waiting = graph->frame;
+	}
+}
+
+/* Tells whether any input of a node carries sound. */
+static int
+graph_node_audible(
+	const struct webaudio_node *node)
+{
+	uint32_t index;
+	int audible;
+
+	/* The node's own inputs; a parameter's input is no sound. */
+	for (index = 0; index < node->input_count; index++) {
+		audible = webaudio_bus_audible(&node->inputs[index].bus);
+		if (audible)
+			return 1;
+	}
+
+	/* None does. */
+	return 0;
+}
+
+/*
+ * Stops the sources and lingering nodes that ran out in the quantum: a held
+ * source is listed to be told of, one nothing keeps goes.
  */
 static void
 graph_end_sources(
@@ -1306,18 +1432,21 @@ graph_end_sources(
 	struct webaudio_node *node;
 	uint32_t index;
 	uint32_t pending;
+	int lingered;
 	int idle;
 
-	/* Every source that runs is in the order. */
+	/* Every source and lingering node that runs is in the order. */
 	pending = 0;
 	for (index = 0; index < graph->order_count; index++) {
 		node = graph->order[index];
 		if (!node->finished)
 			continue;
+		lingered = node->lingering;
 		node->finished = 0;
 		node->running = 0;
+		node->lingering = 0;
 		graph->dirty = 1;
-		if (node->held) {
+		if (node->held && !lingered) {
 			graph_ended_add(graph, node);
 			continue;
 		}
