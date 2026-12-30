@@ -146,8 +146,12 @@ main(
 	vm_heap_destroy(test_heap);
 	check(test_live() == 0UL, "destroy", "every reservation was given back");
 
-	/* What stays is the types' table, which lasts as long as the process: its 1000000 entries and one array of chains. */
-	check(test_allocations == 1000001L, "destroy", "only the types' table stays");
+	/*
+	 * What stays is the types' table, which lasts as long as the process: its
+	 * 1000000 entries, one array of chains, and the 977 chunks of 1024 types
+	 * each that give the type of a number.
+	 */
+	check(test_allocations == 1000978L, "destroy", "only the types' table stays");
 
 	/* The result. */
 	if (test_failures != 0U) {
