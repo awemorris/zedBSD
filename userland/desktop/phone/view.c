@@ -69,9 +69,9 @@
 #define PH_VIEW_TEXT_BODY	14U
 #define PH_VIEW_TEXT_SMALL	12U
 
-/* The most lines of a bubble, and the most contacts shown. */
+/* The most lines of a bubble, and the most contacts shown (as many as the store keeps). */
 #define PH_VIEW_LINES_MAX	32U
-#define PH_VIEW_CONTACTS_MAX	64U
+#define PH_VIEW_CONTACTS_MAX	1024U
 
 /* How long a notice shows. */
 #define PH_VIEW_NOTICE_US	4000000U
