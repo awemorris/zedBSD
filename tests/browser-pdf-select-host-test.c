@@ -319,6 +319,19 @@ blue_in_row(int y)
 	return count;
 }
 
+/* How many pixels of a row have the viewer's focus ring's colour. */
+static unsigned
+ring_in_row(int y)
+{
+	unsigned count;
+	int x;
+
+	count = 0U;
+	for (x = 0; x < VIEW_WIDTH; x++)
+		count += (unsigned)near(pixel(x, y), 0x8ab4f8U);
+	return count;
+}
+
 static void
 load(struct browser_view *view, const char *path)
 {
@@ -590,6 +603,36 @@ test_field(struct browser_view *view)
 	expect_copy(view, "the field", "1");
 }
 
+/*
+ * The pages take the focus with no ring around them, by a click or by Tab;
+ * the page number's field has one, so the colour would show.
+ */
+static void
+test_ring(struct browser_view *view)
+{
+	unsigned count;
+	int index;
+	int y;
+
+	printf("ring\n");
+	open_page(view, "/text.pdf", 400, 300);
+	click(view, 400.0f, LINE2, 0);
+	CHECK(ring_in_row(300) == 0U, "no ring after a click: %u", ring_in_row(300));
+	open_page(view, "/text.pdf", 400, 300);
+	key(view, "Tab", 0);
+	count = 0U;
+	for (y = 0; y < 44; y++)
+		count += ring_in_row(y);
+	CHECK(count > 0U, "the field's ring: %u", count);
+	for (index = 0; index < 4; index++)
+		key(view, "Tab", 0);
+	CHECK(ring_in_row(300) == 0U, "no ring after Tab: %u", ring_in_row(300));
+	count = 0U;
+	for (y = 0; y < 44; y++)
+		count += ring_in_row(y);
+	CHECK(count == 0U, "the focus left the bar: %u", count);
+}
+
 /* A page with no text selects nothing. */
 static void
 test_blank(struct browser_view *view)
@@ -655,6 +698,7 @@ main(int argc, char **argv)
 	test_zoomed(view);
 	test_frame(view);
 	test_field(view);
+	test_ring(view);
 	test_blank(view);
 	test_long(view);
 	browser_view_destroy(view);
