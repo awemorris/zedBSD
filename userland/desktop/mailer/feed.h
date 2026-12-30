@@ -37,6 +37,13 @@
  * What the user asks of a message of the Outbox (ml_feed_send_ask) is sent to
  * the resident by the number the message has at that moment, and its answer is
  * told as news.
+ *
+ * A message moved back into Drafts (ML_SEND_TO_DRAFT) is first stored as a
+ * draft of its own that names the message (from_change), and only then is the
+ * resident asked to discard it, so that at every point the message or its
+ * draft is there, never both to be sent.  What a draft still naming its
+ * message is to become is looked at again whenever the account changes, when
+ * Mail starts, and every few seconds, until the name is taken off.
  */
 
 #ifndef MAILER_FEED_H
@@ -59,11 +66,20 @@
 #define ML_FEED_DRAFT_OPENED	8U	/* a draft to be written again: news.id, key, draft, files; or news.error */
 #define ML_FEED_SENT		9U	/* a message was sent or not: news.error, id, key (its draft's uuid), local, serial, kept */
 #define ML_FEED_SEND_DONE	10U	/* what was asked of a message of the Outbox: news.id, key (its uuid), change, error (the resident's; ENOTCONN: none came) */
+#define ML_FEED_MOVED		11U	/* a message moved into Drafts: news.id, key (the draft's uuid), uuid (the message's), change, error */
 
 /* What the user asks of a message of the Outbox (ml_feed_send_ask). */
 #define ML_SEND_CHECK		1U	/* tried again: whether it arrived is looked for first */
 #define ML_SEND_TWICE		2U	/* sent again though it may arrive twice: only after the user said yes to that */
 #define ML_SEND_DISCARD		3U
+#define ML_SEND_TO_DRAFT	4U	/* moved into Drafts; answered by ML_FEED_MOVED */
+
+/*
+ * How a move ended, news.error of MOVED: 0, it is the draft now; EBUSY, it is
+ * being sent; EALREADY, it had been sent; else it could not be made a draft
+ * and nothing changed.  news.change is ML_SEND_TO_DRAFT when this window
+ * asked for it, and 0 when it ends a move asked before.
+ */
 
 /* What the user does with a message (ml_feed_change). */
 #define ML_CHANGE_SEEN		1U	/* marked read */
@@ -128,11 +144,11 @@ struct ml_feed_news {
 	struct mb_draft *draft;		/* DRAFT_OPENED */
 	struct ml_attachment *files;	/* DRAFT_OPENED */
 	int unsure;			/* SENT: whether it waits to be sent could not be told */
-	char uuid[37];			/* SENT: of the message that may be there */
+	char uuid[37];			/* SENT: of the message that may be there; MOVED: of the message moved */
 	uint64_t mark;			/* SENT: of the writing that may be there */
 	char unsure_draft[37];		/* SENT: the draft that version names */
 	unsigned earlier;		/* SENT: ML_EARLIER_*, with error EALREADY */
-	unsigned change;		/* SEND_DONE: ML_SEND_* */
+	unsigned change;		/* SEND_DONE: ML_SEND_*; MOVED: ML_SEND_TO_DRAFT or 0 */
 };
 
 struct ml_feed;

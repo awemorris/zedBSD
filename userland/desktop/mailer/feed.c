@@ -127,6 +127,26 @@ struct feed_ask {
 	char uuid[37];
 };
 
+/*
+ * The discard of a message whose draft was stored, awaiting its answer;
+ * request 0 for none.
+ */
+struct feed_move {
+	uint32_t request;
+	int64_t deadline;
+	char id[33];
+	char draft[37];
+	char from[37];
+};
+
+/* Where a message a draft was made of stands. */
+struct feed_place {
+	int found;			/* it waits */
+	uint64_t seq;			/* 0: the resident has not taken it yet */
+	int unsure;			/* it may have arrived */
+	int sent;			/* the service took it; only the copy into Sent is left */
+};
+
 /* News waiting for the window. */
 struct feed_node {
 	struct feed_node *next;
@@ -231,6 +251,17 @@ struct ml_feed {
 	/* The requests about messages of the Outbox, waiting for their answers. */
 	struct feed_ask asks[FEED_ASKS_MAX];
 	size_t ask_count;
+
+	/*
+	 * The messages moved into Drafts: the discard awaited, whether the
+	 * drafts that name their message are to be looked at again, whether
+	 * any did at the last look, and the messages this window asked to move.
+	 */
+	struct feed_move move;
+	int look_moves;
+	int moving;
+	char asked_moves[FEED_ASKS_MAX][37];
+	size_t asked_move_count;
 };
 
 static void *feed_thread(void *argument);
@@ -249,6 +280,22 @@ static int feed_ask_send(struct ml_feed *feed, const struct feed_change *change,
 static void feed_ask_news(struct ml_feed *feed, const char *id, const char *uuid, unsigned what, int error);
 static void feed_ask_answered(struct ml_feed *feed, uint32_t request, const char *json);
 static void feed_asks_expire(struct ml_feed *feed, int64_t now);
+static void feed_move_start(struct ml_feed *feed, const struct feed_change *change);
+static void feed_move_asked(struct ml_feed *feed, const char *from);
+static int feed_move_make(const char *directory, const char *from, char draft[37]);
+static int feed_move_drafted(const char *directory, const char *from, char draft[37]);
+static int feed_move_write(struct ol_db *db, const char *directory, const struct ol_change *change, char draft[37]);
+static int feed_move_stage(struct ol_db *db, const char *uuid, int *unsure, int *sent);
+static void feed_moves(struct ml_feed *feed);
+static void feed_move_step(struct ml_feed *feed, const char *id, const char *directory, const struct mb_draft *draft);
+static int feed_move_place(const char *directory, const char *from, struct feed_place *place);
+static void feed_move_take(struct ml_feed *feed, const char *id);
+static void feed_move_discard(struct ml_feed *feed, const char *id, const struct mb_draft *draft, uint64_t seq);
+static void feed_move_answered(struct ml_feed *feed, uint32_t request, const char *json);
+static int feed_move_mark(const char *directory, const char *uuid, const char *from, int unsure, int release);
+static void feed_move_drop(struct ml_feed *feed, const char *id, const char *directory, const char *uuid, const char *from, int error);
+static void feed_move_news(struct ml_feed *feed, const char *id, const char *draft, const char *from, int error);
+static void feed_move_expire(struct ml_feed *feed, int64_t now);
 static void feed_send_local(struct ml_feed *feed, const char *directory, struct ml_letter *letter);
 static int feed_send_again(struct ml_feed *feed, const char *directory, struct ml_letter *letter, int *settled);
 static int feed_send_placed(const char *directory, const char *uuid, unsigned *placed);
@@ -639,8 +686,9 @@ ml_feed_send(
 
 /*
  * Asks what the user wants of a message of the Outbox of an account, named by
- * its uuid: ML_SEND_CHECK, ML_SEND_TWICE or ML_SEND_DISCARD.  The answer comes
- * as ML_FEED_SEND_DONE.  Returns 0, EINVAL or ENOMEM.
+ * its uuid: ML_SEND_CHECK, ML_SEND_TWICE or ML_SEND_DISCARD, answered by
+ * ML_FEED_SEND_DONE, or ML_SEND_TO_DRAFT, answered by ML_FEED_MOVED.  Returns
+ * 0, EINVAL or ENOMEM.
  */
 int
 ml_feed_send_ask(
@@ -654,7 +702,7 @@ ml_feed_send_ask(
 	/* What is asked, of which message. */
 	if (feed == NULL || id == NULL || uuid == NULL)
 		return EINVAL;
-	if (what != ML_SEND_CHECK && what != ML_SEND_TWICE && what != ML_SEND_DISCARD)
+	if (what != ML_SEND_CHECK && what != ML_SEND_TWICE && what != ML_SEND_DISCARD && what != ML_SEND_TO_DRAFT)
 		return EINVAL;
 
 	/* A copy of what was asked. */
@@ -861,6 +909,10 @@ feed_round(
 		feed_list(feed);
 	feed_tell(feed);
 
+	/* The drafts that name their message are taken further before the tables are read. */
+	if (feed->look_moves || (due && feed->moving))
+		feed_moves(feed);
+
 	/* Their tables, the body wanted, and the folder in front. */
 	feed_tables(feed, now, due);
 	if (due && feed->body_given != MB_BODY_THERE)
@@ -870,6 +922,7 @@ feed_round(
 	feed_front(feed, now);
 	feed_answers(feed, now);
 	feed_asks_expire(feed, now);
+	feed_move_expire(feed, now);
 	feed_tell(feed);
 }
 
@@ -898,6 +951,8 @@ feed_wait(
 		if (feed->asks[at].deadline < next)
 			next = feed->asks[at].deadline;
 	}
+	if (feed->move.request != 0U && feed->move.deadline < next)
+		next = feed->move.deadline;
 
 	/* How long that is. */
 	now = feed_clock();
@@ -1318,6 +1373,11 @@ feed_send_ask(
 	uint64_t seq;
 	int error;
 
+	if (change->what == ML_SEND_TO_DRAFT) {
+		feed_move_start(feed, change);
+		return;
+	}
+
 	/* The number the message has now, then the request. */
 	seq = 0U;
 	error = feed_send_seq(feed, change, &seq);
@@ -1570,6 +1630,619 @@ feed_asks_expire(
 		feed->asks[at] = feed->asks[--feed->ask_count];
 		feed_ask_news(feed, ask.id, ask.uuid, ask.what, ENOTCONN);
 	}
+}
+
+/*
+ * Moves a message of the Outbox into Drafts: its draft is made and stored,
+ * naming the message, unless one names it already; the discard of the message
+ * follows (feed_moves).  A message that cannot be made a draft is told.
+ */
+static void
+feed_move_start(
+	struct ml_feed *feed,
+	const struct feed_change *change)
+{
+	char directory[PATH_MAX];
+	char draft[37];
+	int gone;
+	int error;
+
+	feed_move_asked(feed, change->key);
+	draft[0] = '\0';
+	error = feed_directory(feed, change->id, directory, sizeof(directory));
+	if (error == 0) {
+		gone = feed_forgotten(directory);
+		if (gone)
+			error = ENOENT;
+	}
+	if (error == 0)
+		error = feed_move_make(directory, change->key, draft);
+	if (error != 0) {
+		ml_log("MOVE draft error=%d", error);
+		feed_move_news(feed, change->id, draft, change->key, error);
+		return;
+	}
+	feed->look_moves = 1;
+}
+
+/* Remembers that the window asked to move a message, to tell it how that ends. */
+static void
+feed_move_asked(
+	struct ml_feed *feed,
+	const char *from)
+{
+	size_t at;
+	int differs;
+
+	for (at = 0U; at < feed->asked_move_count; at++) {
+		differs = strcmp(feed->asked_moves[at], from);
+		if (differs == 0)
+			return;
+	}
+
+	/* The oldest goes when there is no room; its end is then told as one asked before. */
+	if (feed->asked_move_count == FEED_ASKS_MAX) {
+		memmove(feed->asked_moves[0], feed->asked_moves[1], (FEED_ASKS_MAX - 1U) * sizeof(feed->asked_moves[0]));
+		feed->asked_move_count--;
+	}
+	(void)snprintf(feed->asked_moves[feed->asked_move_count], sizeof(feed->asked_moves[0]), "%.36s", from);
+	feed->asked_move_count++;
+}
+
+/*
+ * Stores the draft of a message to send, unless one names it already: asked
+ * again before the first is done, one draft is made.  EALREADY: it had been
+ * sent; ENOENT: it is not there.
+ */
+static int
+feed_move_make(
+	const char *directory,
+	const char *from,
+	char draft[37])
+{
+	const struct ol_change *change;
+	struct ol_pending pending;
+	struct ol_db *db;
+	char table[PATH_MAX + 16];
+	unsigned damaged;
+	unsigned placed;
+	size_t at;
+	int differs;
+	int error;
+
+	error = feed_move_drafted(directory, from, draft);
+	if (error != 0 || draft[0] != '\0')
+		return error;
+
+	/* The message as it waits now. */
+	(void)snprintf(table, sizeof(table), "%s/data.db", directory);
+	damaged = 0U;
+	error = ol_db_open(table, 0U, &db, &damaged);
+	if (error != 0)
+		return error;
+	error = ol_pending_read(db, directory, &pending);
+	if (error != 0) {
+		ol_db_close(db);
+		return error;
+	}
+	change = NULL;
+	for (at = 0U; at < pending.count && change == NULL; at++) {
+		differs = strcmp(pending.changes[at].uuid, from);
+		if (differs == 0 && pending.changes[at].op == MB_OP_SEND)
+			change = &pending.changes[at];
+	}
+	error = ENOENT;
+	if (change != NULL)
+		error = feed_move_write(db, directory, change, draft);
+	ol_pending_clear(&pending);
+	ol_db_close(db);
+
+	/* One no longer waiting may have been sent. */
+	if (change == NULL) {
+		placed = FEED_PLACED_NONE;
+		error = feed_send_placed(directory, from, &placed);
+		if (error == 0)
+			error = ENOENT;
+		if (placed == FEED_PLACED_SENT)
+			error = EALREADY;
+	}
+
+	return error;
+}
+
+/* Gives the draft that names a message, "" when none does. */
+static int
+feed_move_drafted(
+	const char *directory,
+	const char *from,
+	char draft[37])
+{
+	struct mb_draft *drafts;
+	size_t count;
+	size_t damaged;
+	size_t at;
+	int differs;
+	int error;
+
+	draft[0] = '\0';
+	error = mb_drafts_read(directory, &drafts, &count, &damaged);
+	if (error != 0)
+		return error;
+	for (at = 0U; at < count && draft[0] == '\0'; at++) {
+		differs = strcmp(drafts[at].from_change, from);
+		if (differs == 0)
+			memcpy(draft, drafts[at].uuid, 37U);
+	}
+	mb_drafts_free(drafts, count);
+
+	/* Succeeded: the drafts were looked through. */
+	return 0;
+}
+
+/*
+ * Makes and stores the draft of a message that waits: what was written, the
+ * message it answers, and that it may have arrived when it may.  It takes a
+ * name of its own, never that of the draft it was sent from.
+ */
+static int
+feed_move_write(
+	struct ol_db *db,
+	const char *directory,
+	const struct ol_change *change,
+	char draft[37])
+{
+	const struct mj_value *reply;
+	struct ml_kept *kept;
+	char *raw;
+	size_t length;
+	int unsure;
+	int sent;
+	int error;
+
+	unsure = 0;
+	sent = 0;
+	error = feed_move_stage(db, change->uuid, &unsure, &sent);
+	if (error != 0)
+		return error;
+	if (sent)
+		return EALREADY;
+
+	/* The message's file, read back as a draft. */
+	raw = NULL;
+	length = 0U;
+	error = mr_send_raw(directory, change->uuid, change->payload, &raw, &length);
+	if (error != 0)
+		return error;
+	kept = calloc(1U, sizeof(*kept));
+	if (kept == NULL) {
+		free(raw);
+		return ENOMEM;
+	}
+	error = ml_draft_from_raw(raw, length, &kept->draft, &kept->files);
+	free(raw);
+	if (error != 0) {
+		ml_kept_free(kept);
+		return error;
+	}
+
+	/* What the change knows of it. */
+	(void)snprintf(kept->draft.from_change, sizeof(kept->draft.from_change), "%.36s", change->uuid);
+	kept->draft.unsure = unsure || change->unsure;
+	reply = NULL;
+	if (change->patch != NULL)
+		reply = mj_get(change->patch, "reply");
+	if (reply != NULL && reply->text != NULL && reply->text[0] != '\0') {
+		kept->draft.reply_key = strdup(reply->text);
+		if (kept->draft.reply_key == NULL)
+			error = ENOMEM;
+	}
+	if (error == 0 && kept->draft.uuid[0] == '\0')
+		error = mb_uuid_new(kept->draft.uuid);
+
+	/* On the disk before the message is discarded. */
+	if (error == 0)
+		error = feed_keep_store(directory, kept);
+	if (error == 0)
+		memcpy(draft, kept->draft.uuid, 37U);
+	ml_kept_free(kept);
+	return error;
+}
+
+/* What the record of a send's stage says of it: whether it may have arrived, or was taken. */
+static int
+feed_move_stage(
+	struct ol_db *db,
+	const char *uuid,
+	int *unsure,
+	int *sent)
+{
+	struct mail_stage stage;
+	int error;
+
+	memset(&stage, 0, sizeof(stage));
+	error = mail_stage_read(db, uuid, &stage);
+	if (error == ENOENT)
+		return 0;
+
+	/* A record there that cannot be read may tell of a last request made. */
+	if (error == EINVAL || error == ENOTSUP) {
+		*unsure = 1;
+		return 0;
+	}
+	if (error != 0)
+		return error;
+	if (stage.maybe != 0 || stage.stage == MAIL_STAGE_SEND)
+		*unsure = 1;
+	*sent = stage.stage == MAIL_STAGE_SENT;
+	mail_stage_clear(&stage);
+
+	/* Succeeded: the record is told. */
+	return 0;
+}
+
+/* Takes further every draft of the accounts that names a message of the Outbox. */
+static void
+feed_moves(
+	struct ml_feed *feed)
+{
+	struct mb_draft *drafts;
+	char directory[PATH_MAX];
+	size_t count;
+	size_t damaged;
+	size_t account;
+	size_t at;
+	int differs;
+	int gone;
+	int error;
+
+	feed->look_moves = 0;
+	feed->moving = 0;
+	for (account = 0U; account < feed->account_count; account++) {
+		/* The drafts of an account that goes go with it, or are kept by the resident. */
+		error = feed_directory(feed, feed->accounts[account].card.id, directory, sizeof(directory));
+		if (error != 0)
+			continue;
+		gone = feed_forgotten(directory);
+		if (gone)
+			continue;
+		error = mb_drafts_read(directory, &drafts, &count, &damaged);
+		if (error != 0) {
+			feed->moving = 1;
+			continue;
+		}
+
+		/* Each that names its message; the one whose discard is awaited waits. */
+		for (at = 0U; at < count; at++) {
+			if (drafts[at].from_change[0] == '\0')
+				continue;
+			feed->moving = 1;
+			differs = strcmp(drafts[at].uuid, feed->move.draft);
+			if (feed->move.request != 0U && differs == 0)
+				continue;
+			feed_move_step(feed, feed->accounts[account].card.id, directory, &drafts[at]);
+		}
+		mb_drafts_free(drafts, count);
+	}
+}
+
+/*
+ * One draft that names its message: the message still waiting is discarded
+ * (once the draft says whether it may have arrived); one that is gone settles
+ * the draft as what the resident recorded of it says.  What cannot be told is
+ * left as it is.
+ */
+static void
+feed_move_step(
+	struct ml_feed *feed,
+	const char *id,
+	const char *directory,
+	const struct mb_draft *draft)
+{
+	struct feed_place place;
+	unsigned placed;
+	int unsure;
+	int error;
+
+	error = feed_move_place(directory, draft->from_change, &place);
+	if (error != 0)
+		return;
+	if (place.found && place.sent) {
+		feed_move_drop(feed, id, directory, draft->uuid, draft->from_change, EALREADY);
+		return;
+	}
+	if (place.found && place.seq == 0U) {
+		feed_move_take(feed, id);
+		return;
+	}
+	if (place.found) {
+		/* That it may have arrived is on the disk before the discard takes the record of it away. */
+		if (place.unsure && !draft->unsure) {
+			error = feed_move_mark(directory, draft->uuid, draft->from_change, 1, 0);
+			if (error != 0)
+				return;
+			feed_read_again(feed, id);
+		}
+		feed_move_discard(feed, id, draft, place.seq);
+		return;
+	}
+
+	/* It waits no more: what was recorded of it. */
+	placed = FEED_PLACED_NONE;
+	error = feed_send_placed(directory, draft->from_change, &placed);
+	if (error != 0 || placed == FEED_PLACED_WAITS)
+		return;
+	if (placed == FEED_PLACED_SENT) {
+		feed_move_drop(feed, id, directory, draft->uuid, draft->from_change, EALREADY);
+		return;
+	}
+	unsure = placed == FEED_PLACED_NONE;
+	error = feed_move_mark(directory, draft->uuid, draft->from_change, unsure, 1);
+	if (error != 0)
+		return;
+	feed_move_news(feed, id, draft->uuid, draft->from_change, 0);
+}
+
+/* Where the message of a uuid stands among those that wait; an error when it cannot be told. */
+static int
+feed_move_place(
+	const char *directory,
+	const char *from,
+	struct feed_place *place)
+{
+	struct ol_pending pending;
+	struct ol_db *db;
+	char table[PATH_MAX + 16];
+	unsigned damaged;
+	size_t at;
+	int differs;
+	int error;
+
+	/* An account without a table yet has taken nothing: looked at as one gone. */
+	memset(place, 0, sizeof(*place));
+	(void)snprintf(table, sizeof(table), "%s/data.db", directory);
+	damaged = 0U;
+	error = ol_db_open(table, 0U, &db, &damaged);
+	if (error == ENOENT)
+		return 0;
+	if (error != 0)
+		return error;
+	error = ol_pending_read(db, directory, &pending);
+	if (error != 0) {
+		ol_db_close(db);
+		return error;
+	}
+
+	/* The one of the uuid, and its stage. */
+	for (at = 0U; at < pending.count && !place->found; at++) {
+		differs = strcmp(pending.changes[at].uuid, from);
+		if (differs != 0 || pending.changes[at].op != MB_OP_SEND)
+			continue;
+		place->found = 1;
+		place->seq = pending.changes[at].seq;
+		place->unsure = pending.changes[at].unsure;
+		error = feed_move_stage(db, from, &place->unsure, &place->sent);
+	}
+	ol_pending_clear(&pending);
+	ol_db_close(db);
+	return error;
+}
+
+/* Asks the resident to take in what waits in incoming/. */
+static void
+feed_move_take(
+	struct ml_feed *feed,
+	const char *id)
+{
+	char *json;
+	int error;
+
+	if (feed->watch == NULL)
+		return;
+	error = feed_json_pair("account", id, NULL, NULL, &json);
+	if (error != 0)
+		return;
+	(void)ol_watch_send(feed->watch, 0U, OL_OP_TAKE, json, NULL);
+	free(json);
+}
+
+/* Asks a running resident to discard the message, one at a time; the answer comes to feed_answers. */
+static void
+feed_move_discard(
+	struct ml_feed *feed,
+	const char *id,
+	const struct mb_draft *draft,
+	uint64_t seq)
+{
+	struct mj_value *root;
+	uint32_t request;
+	size_t length;
+	char *json;
+	int error;
+
+	if (feed->watch == NULL || !feed->status.running || feed->move.request != 0U)
+		return;
+	root = mj_new(MJ_OBJECT);
+	if (root == NULL)
+		return;
+	error = ol_json_set_text(root, "account", id);
+	if (error == 0)
+		error = ol_json_set_integer(root, "seq", (int64_t)seq);
+	json = NULL;
+	if (error == 0)
+		error = ol_json_write(root, &json, &length);
+	mj_free(root);
+	if (error != 0)
+		return;
+	request = 0U;
+	error = ol_watch_send(feed->watch, 0U, OL_OP_DISCARD, json, &request);
+	free(json);
+	if (error != 0)
+		return;
+
+	feed->move.request = request;
+	feed->move.deadline = feed_clock() + ML_FEED_ASK_MS;
+	(void)snprintf(feed->move.id, sizeof(feed->move.id), "%s", id);
+	memcpy(feed->move.draft, draft->uuid, sizeof(feed->move.draft));
+	memcpy(feed->move.from, draft->from_change, sizeof(feed->move.from));
+}
+
+/*
+ * The answer to a move's discard: done, the draft stops naming the message;
+ * the message being sent, its draft goes.  Another answer leaves both, and
+ * the move is tried again at the next look.
+ */
+static void
+feed_move_answered(
+	struct ml_feed *feed,
+	uint32_t request,
+	const char *json)
+{
+	struct mj_value *value;
+	char directory[PATH_MAX];
+	int64_t code;
+	size_t length;
+	int gone;
+	int error;
+
+	if (feed->move.request == 0U || request != feed->move.request)
+		return;
+	feed->move.request = 0U;
+
+	code = ENOTCONN;
+	length = strlen(json);
+	error = ol_json_parse(json, length, &value);
+	if (error == 0) {
+		error = ol_json_integer(value, "error", &code);
+		if (error != 0)
+			code = ENOTCONN;
+		mj_free(value);
+	}
+	ml_log("MOVE discard error=%d", (int)code);
+	error = feed_directory(feed, feed->move.id, directory, sizeof(directory));
+	if (error != 0)
+		return;
+	gone = feed_forgotten(directory);
+	if (gone || (code != 0 && code != EBUSY))
+		return;
+
+	/* The other drafts waiting are looked at now. */
+	feed->look_moves = 1;
+	if (code == EBUSY) {
+		feed_move_drop(feed, feed->move.id, directory, feed->move.draft, feed->move.from, EBUSY);
+		return;
+	}
+	error = feed_move_mark(directory, feed->move.draft, feed->move.from, 0, 1);
+	if (error == 0)
+		feed_move_news(feed, feed->move.id, feed->move.draft, feed->move.from, 0);
+}
+
+/*
+ * Reads a draft that names a message again and stores it with unsure raised
+ * and, with release, naming it no more.  A draft that no longer names it is
+ * left as it is.
+ */
+static int
+feed_move_mark(
+	const char *directory,
+	const char *uuid,
+	const char *from,
+	int unsure,
+	int release)
+{
+	struct mb_draft draft;
+	int differs;
+	int error;
+
+	mb_draft_init(&draft);
+	error = mb_draft_read(directory, uuid, &draft);
+	if (error != 0)
+		return error;
+	differs = strcmp(draft.from_change, from);
+	if (differs == 0) {
+		if (unsure)
+			draft.unsure = 1;
+		if (release)
+			draft.from_change[0] = '\0';
+		error = mb_draft_store(directory, &draft);
+	}
+	mb_draft_clear(&draft);
+	return error;
+}
+
+/* Takes away a draft whose message was sent or is being sent, and tells so. */
+static void
+feed_move_drop(
+	struct ml_feed *feed,
+	const char *id,
+	const char *directory,
+	const char *uuid,
+	const char *from,
+	int error)
+{
+	char draft[37];
+	char sender[37];
+	int removed;
+
+	/* The names are the caller's draft's, which goes. */
+	(void)snprintf(draft, sizeof(draft), "%.36s", uuid);
+	(void)snprintf(sender, sizeof(sender), "%.36s", from);
+	removed = mb_draft_remove(directory, draft);
+	if (removed != 0 && removed != ENOENT) {
+		ml_log("MOVE draft stays error=%d", removed);
+		return;
+	}
+	feed_move_news(feed, id, draft, sender, error);
+}
+
+/* Tells the window how a move ended, and reads the account again. */
+static void
+feed_move_news(
+	struct ml_feed *feed,
+	const char *id,
+	const char *draft,
+	const char *from,
+	int error)
+{
+	struct ml_feed_news news;
+	size_t at;
+	int differs;
+
+	memset(&news, 0, sizeof(news));
+	news.kind = ML_FEED_MOVED;
+	news.error = error;
+	(void)snprintf(news.id, sizeof(news.id), "%s", id);
+	(void)snprintf(news.key, sizeof(news.key), "%s", draft);
+	(void)snprintf(news.uuid, sizeof(news.uuid), "%.36s", from);
+
+	/* Asked by this window: told once as such. */
+	for (at = 0U; at < feed->asked_move_count; at++) {
+		differs = strcmp(feed->asked_moves[at], news.uuid);
+		if (differs != 0)
+			continue;
+		news.change = ML_SEND_TO_DRAFT;
+		feed->asked_move_count--;
+		memmove(feed->asked_moves[at], feed->asked_moves[at + 1U], (feed->asked_move_count - at) * sizeof(feed->asked_moves[0]));
+		break;
+	}
+	ml_log("MOVE done error=%d", error);
+	feed_push(feed, &news);
+
+	/* The form that follows the news shows the draft as it is. */
+	feed_read_again(feed, id);
+	feed_wake(feed);
+}
+
+/* Gives up a discard not answered in time, or while the resident is away; both stay. */
+static void
+feed_move_expire(
+	struct ml_feed *feed,
+	int64_t now)
+{
+	if (feed->move.request == 0U)
+		return;
+	if (now < feed->move.deadline && feed->status.running)
+		return;
+	feed->move.request = 0U;
 }
 
 /*
@@ -2214,10 +2887,25 @@ feed_draft_read(
 
 	/* Marked unsure as the table says, as the list shows it. */
 	account = feed_find(feed, id);
+	state = MB_DRAFT_MOVING;
 	if (error == 0 && account != NULL) {
 		opened = feed_open_reader(feed, account, feed_clock());
 		if (opened == 0)
-			(void)mr_reader_draft_state(account->reader, draft, &state);
+			opened = mr_reader_draft_state(account->reader, draft, &state);
+		if (opened != 0)
+			state = MB_DRAFT_MOVING;
+	}
+
+	/*
+	 * One that names a message still there, or not told, is not opened; the
+	 * name of one gone is taken off what is opened, so that keeping the
+	 * writing never names it again.
+	 */
+	if (error == 0 && draft->from_change[0] != '\0') {
+		if (state == MB_DRAFT_MINE)
+			draft->from_change[0] = '\0';
+		else
+			error = EBUSY;
 	}
 
 	if (error != 0 && draft != NULL) {
@@ -2530,6 +3218,7 @@ feed_watch(
 		}
 		account->changed = 1;
 		account->retry_at = 0;
+		feed->look_moves = 1;
 
 		/* The body wanted may be among what changed. */
 		differs = strcmp(id, feed->body_id);
@@ -2569,6 +3258,7 @@ feed_status(
 			feed->absent_told = 0;
 			feed->front_stream[0] = '\0';
 			feed->body_check = 1;
+			feed->look_moves = 1;
 			if (feed->body_key[0] != '\0' && feed->body_state == MB_BODY_NOT_ASKED) {
 				feed->body_send = 1;
 				feed->body_send_at = now;
@@ -2662,6 +3352,7 @@ feed_list(
 	memcpy(feed->accounts, next, count * sizeof(next[0]));
 	feed->account_count = count;
 	feed->listed = 1;
+	feed->look_moves = 1;
 	free(cards);
 
 	memset(&news, 0, sizeof(news));
@@ -2774,6 +3465,7 @@ feed_table(
 	int64_t now)
 {
 	struct mr_view *view;
+	struct mb_draft gone;
 	const char *stream;
 	char directory[PATH_MAX];
 	size_t index;
@@ -2799,10 +3491,16 @@ feed_table(
 	if (view == NULL)
 		return;
 
-	/* A draft that was sent is taken away. */
+	/* A draft that was sent is taken away; one made of a message that was sent after all is told. */
 	written = feed_directory(feed, account->card.id, directory, sizeof(directory));
-	for (index = 0U; written == 0 && index < view->going_count; index++)
+	for (index = 0U; written == 0 && index < view->going_count; index++) {
+		mb_draft_init(&gone);
+		error = mb_draft_read(directory, view->going[index], &gone);
 		(void)mb_draft_remove(directory, view->going[index]);
+		if (error == 0 && gone.from_change[0] != '\0')
+			feed_move_news(feed, account->card.id, view->going[index], gone.from_change, EALREADY);
+		mb_draft_clear(&gone);
+	}
 
 	/* Until the window chooses, the first account's inbox is read for it. */
 	if (!feed->chosen && first && stream[0] == '\0')
@@ -3059,8 +3757,10 @@ feed_answers(
 			break;
 
 		/* One about a message of the Outbox. */
-		if (json != NULL)
+		if (json != NULL) {
 			feed_ask_answered(feed, request, json);
+			feed_move_answered(feed, request, json);
+		}
 
 		/* A resident not yet ready for the account is asked again later. */
 		if (json != NULL && request == feed->body_request && feed->body_request != 0U) {
@@ -3228,6 +3928,8 @@ feed_replaces(
 	int differs;
 
 	if (newer->kind != older->kind || newer->kind == ML_FEED_DRAFT || newer->kind == ML_FEED_SENT || newer->kind == ML_FEED_SEND_DONE)
+		return 0;
+	if (newer->kind == ML_FEED_MOVED)
 		return 0;
 
 	/* An account's only takes the place of the same account's. */

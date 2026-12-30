@@ -246,6 +246,8 @@ struct ml_window {
 	char check_id[33];
 	int check_answered;
 	uint64_t check_until;
+	/* The account whose message moved into Drafts is shown there once its drafts folder is known ("" for none). */
+	char moving_id[33];
 	char online_directory[ML_PATH_MAX];
 	struct ml_seen seen;
 	uint64_t startup_until;
@@ -336,6 +338,8 @@ static void ml_online_send(struct ml_window *mailer);
 static void ml_sent_news(struct ml_window *mailer, struct ml_feed_news *news);
 static void ml_send_asked(struct ml_window *mailer, const struct ml_request *request);
 static void ml_send_done(struct ml_window *mailer, const struct ml_feed_news *news);
+static void ml_moving_shown(struct ml_window *mailer, const char *id);
+static void ml_moved_news(struct ml_window *mailer, const struct ml_feed_news *news);
 static void ml_check_conclude(struct ml_window *mailer, const struct ml_shown *account);
 static void ml_check_end(struct ml_window *mailer, const char *note);
 static void ml_outbox_shown(struct ml_window *mailer, const char *id);
@@ -1575,6 +1579,7 @@ ml_feed_news(
 			(void)snprintf(id, sizeof(id), "%s", news.shown->id);
 			ml_shown_news(mailer, news.shown);
 			ml_outbox_shown(mailer, id);
+			ml_moving_shown(mailer, id);
 			break;
 		case ML_FEED_BODY:
 			ml_body_news(mailer, news.key, &news.body);
@@ -1598,6 +1603,9 @@ ml_feed_news(
 			break;
 		case ML_FEED_SEND_DONE:
 			ml_send_done(mailer, &news);
+			break;
+		case ML_FEED_MOVED:
+			ml_moved_news(mailer, &news);
 			break;
 		default:
 			break;
@@ -1848,12 +1856,14 @@ ml_send_asked(
 	unsigned what;
 	int error;
 
-	/* Tried again, sent again though it may arrive twice, or discarded. */
+	/* Tried again, sent again though it may arrive twice, moved into Drafts, or discarded. */
 	what = ML_SEND_CHECK;
 	if (request->action == ML_ACTION_SEND_TWICE)
 		what = ML_SEND_TWICE;
 	if (request->action == ML_ACTION_SEND_DISCARD)
 		what = ML_SEND_DISCARD;
+	if (request->action == ML_ACTION_SEND_TO_DRAFT)
+		what = ML_SEND_TO_DRAFT;
 	if (mailer->feed == NULL)
 		return;
 	error = ml_feed_send_ask(mailer->feed, what, request->online, request->key);
@@ -1862,6 +1872,12 @@ ml_send_asked(
 		return;
 	}
 	ml_log("SEND ask what=%u", what);
+
+	/* The Drafts it goes to are shown. */
+	if (request->action == ML_ACTION_SEND_TO_DRAFT) {
+		(void)snprintf(mailer->moving_id, sizeof(mailer->moving_id), "%s", request->online);
+		ml_moving_shown(mailer, mailer->moving_id);
+	}
 
 	/* Check Sent Mail tells what became of it; only the last one asked. */
 	if (request->action != ML_ACTION_SEND_CHECK)
@@ -1904,6 +1920,78 @@ ml_send_done(
 		words = "The message is being sent now.";
 	if (news->error == ENOTCONN)
 		words = "Mail is not being updated right now.";
+	ml_view_notice(&mailer->view, words, kl_clock_us());
+}
+
+/*
+ * Shows the Drafts of the account whose message is moving there, once they are
+ * among its folders, unless the user went elsewhere meanwhile.
+ */
+static void
+ml_moving_shown(
+	struct ml_window *mailer,
+	const char *id)
+{
+	const struct ml_shown *account;
+	size_t at;
+	int differs;
+
+	/* The account asked, still shown in its Outbox. */
+	differs = strcmp(id, mailer->moving_id);
+	if (mailer->moving_id[0] == '\0' || differs != 0)
+		return;
+	differs = strcmp(mailer->view.online, mailer->moving_id);
+	if (differs == 0)
+		differs = strcmp(mailer->view.stream, MR_OUTBOX);
+	if (differs != 0) {
+		mailer->moving_id[0] = '\0';
+		return;
+	}
+
+	/* Its folder of drafts, when it has one now. */
+	account = ml_online_of(id);
+	if (account == NULL)
+		return;
+	for (at = 0; at < account->place_count; at++) {
+		if (account->places[at].role != MB_ROLE_DRAFTS)
+			continue;
+		mailer->moving_id[0] = '\0';
+		ml_view_place(&mailer->view, account->id, account->places[at].stream);
+		mailer->view.opened = 0;
+		return;
+	}
+}
+
+/*
+ * Takes how a move into Drafts ended: the draft this window asked for is
+ * written again, unless something else is being written.
+ */
+static void
+ml_moved_news(
+	struct ml_window *mailer,
+	const struct ml_feed_news *news)
+{
+	const char *words;
+	int error;
+
+	if (news->error == 0) {
+		if (news->change != ML_SEND_TO_DRAFT)
+			return;
+		if (mailer->view.composing) {
+			ml_view_notice(&mailer->view, "The message was moved to Drafts.", kl_clock_us());
+			return;
+		}
+		error = ml_feed_draft_open(mailer->feed, news->id, news->key);
+		if (error != 0)
+			ml_view_notice(&mailer->view, "The draft could not be opened.", kl_clock_us());
+		return;
+	}
+
+	words = "The message could not be moved to Drafts.";
+	if (news->error == EALREADY)
+		words = "The message had been sent.";
+	if (news->error == EBUSY)
+		words = "The message is being sent now.";
 	ml_view_notice(&mailer->view, words, kl_clock_us());
 }
 
@@ -3031,7 +3119,8 @@ ml_requests(
 			continue;
 		}
 		if (request.action == ML_ACTION_SEND_CHECK || request.action == ML_ACTION_SEND_AGAIN ||
-		    request.action == ML_ACTION_SEND_TWICE || request.action == ML_ACTION_SEND_DISCARD) {
+		    request.action == ML_ACTION_SEND_TWICE || request.action == ML_ACTION_SEND_DISCARD ||
+		    request.action == ML_ACTION_SEND_TO_DRAFT) {
 			ml_send_asked(mailer, &request);
 			continue;
 		}

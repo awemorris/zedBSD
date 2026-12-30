@@ -41,7 +41,7 @@ static int shown_place(struct ml_shown *shown, const struct mb_folder *folder, c
 static int shown_messages(const struct mr_view *view, time_t now, struct ml_shown *shown);
 static int shown_has_role(const struct mr_view *view, unsigned role);
 static int shown_drafts_folder(const struct mr_view *view);
-static int shown_draft(const struct mb_draft *draft, time_t now, struct ml_message *message);
+static int shown_draft(const struct mb_draft *draft, int moving, time_t now, struct ml_message *message);
 static int shown_preview(const char *body, char **preview);
 static int shown_message(const struct mr_line *line, time_t now, struct ml_message *message);
 static int shown_outbox(const struct mr_view *view, time_t now, struct ml_shown *shown);
@@ -435,7 +435,7 @@ shown_messages(
 	/* Each one; a half made one is counted so that it is freed with the rest. */
 	for (index = 0; index < drafts; index++) {
 		shown->message_count = index + 1U;
-		error = shown_draft(&view->drafts[index], now, &shown->messages[index]);
+		error = shown_draft(&view->drafts[index], view->draft_moving[index], now, &shown->messages[index]);
 		if (error != 0)
 			return error;
 	}
@@ -489,10 +489,11 @@ shown_drafts_folder(
 	return 0;
 }
 
-/* Makes the words of a draft's row: to whom it goes, its subject and the start of its text. */
+/* Makes the words of a draft's row: to whom it goes, its subject and the start of its text (or that it is moving here). */
 static int
 shown_draft(
 	const struct mb_draft *draft,
+	int moving,
 	time_t now,
 	struct ml_message *message)
 {
@@ -551,6 +552,14 @@ shown_draft(
 		error = shown_preview(draft->body, &message->preview);
 	if (error == 0)
 		error = shown_copy(message->preview, &message->body);
+
+	/* One still being taken out of the Outbox says so in place of its words. */
+	if (error == 0 && moving) {
+		message->marks |= MR_MOVING;
+		free(message->preview);
+		message->preview = NULL;
+		error = shown_copy("Moving to Drafts...", &message->preview);
+	}
 	if (error != 0)
 		return error;
 
