@@ -127,6 +127,7 @@ static void test_words(uint32_t sector_bytes);
 static int test_write_cut(void *context, uint64_t offset, const void *data, size_t size);
 static void test_cut(uint32_t sector_bytes, unsigned step, int half, const char *word, unsigned restrictions);
 static void test_cuts(uint32_t sector_bytes);
+static void test_leftover_slot(uint32_t sector_bytes, int high);
 static void test_changed_after_look(uint32_t sector_bytes);
 
 int
@@ -172,7 +173,11 @@ main(
 	test_cuts(512U);
 	test_cuts(4096U);
 
-	/* A table changed after it was looked at. */
+	/* A slot with bytes left in it, and a table changed after it was looked at. */
+	test_leftover_slot(512U, 0);
+	test_leftover_slot(4096U, 0);
+	test_leftover_slot(512U, 1);
+	test_leftover_slot(4096U, 1);
 	test_changed_after_look(512U);
 	test_changed_after_look(4096U);
 
@@ -1636,6 +1641,69 @@ test_cuts(
 	/* Half the primary entries, or all of them without the header: the new backup copy alone reads. */
 	test_cut(sector_bytes, 3U, 1, "gpt", DP_DEGRADED);
 	test_cut(sector_bytes, 4U, 0, "gpt", DP_DEGRADED);
+}
+
+/*
+ * A record with no type and other bytes is not written over: the new
+ * partitions take other slots, after the entries that stay or, when the
+ * table does not go that far, the lowest ones, and the bytes stay.
+ */
+static void
+test_leftover_slot(
+	uint32_t sector_bytes,
+	int high)
+{
+	static uint8_t before_primary[16384];
+	static uint8_t before_backup[16384];
+	struct test_part parts[6];
+	struct test_disk disk;
+	struct plan_disk request_disk;
+	struct install_plan plan;
+	struct dp_table table;
+	unsigned slots[3];
+	unsigned count;
+	int started;
+	int error;
+
+	/* The Windows table, with another partition in slot 127 when the case asks. */
+	error = test_disk_open(&disk, sector_bytes);
+	test_check(error == 0, "the disk is made");
+	if (error != 0)
+		return;
+	memcpy(parts, test_windows, sizeof(test_windows));
+	count = sizeof(test_windows) / sizeof(test_windows[0]);
+	if (high) {
+		parts[count] = test_windows[4];
+		parts[count].slot = 127U;
+		parts[count].start_mib = 71000U;
+		count++;
+	}
+	error = test_disk_table(&disk, parts, count);
+	test_check(error == 0, "the table is made");
+
+	/* A start sector left in slot 6, which has no type. */
+	error = test_load(&disk, &table);
+	test_check(error == 0, "the table loads");
+	if (error != 0) {
+		test_disk_close(&disk);
+		return;
+	}
+	table.edited[5U * 128U + 32U] = 1U;
+	table.changed = 1;
+	error = dp_write(&table, &started);
+	test_check(error == 0, "the bytes are left in slot 6");
+	dp_free(&table);
+	test_entries(&disk, before_primary, before_backup);
+
+	/* The new partitions go after it. */
+	slots[0] = 7U;
+	slots[1] = 8U;
+	slots[2] = 9U;
+	test_fill_plan(&disk, TEST_FREE_MIB, TEST_FREE_SIZE_MIB, &request_disk, &plan);
+	test_written(&disk, &request_disk, &plan, slots, "bytes left in a slot");
+	test_entries(&disk, before_backup, before_primary);
+	test_check(before_backup[5U * 128U + 32U] == 1U && before_primary[5U * 128U + 32U] == 1U, "the bytes stay in slot 6");
+	test_disk_close(&disk);
 }
 
 /*

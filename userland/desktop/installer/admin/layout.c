@@ -25,8 +25,8 @@ static int layout_find_deletes(const struct dp_table *table, const struct instal
 static int layout_keep(const struct dp_table *table, const struct install_plan *plan, struct layout_free *layout);
 static int layout_range_free(const struct plan_extent *range, const struct layout_free *layout);
 static int layout_place(const struct plan_disk *disk, const struct install_plan *plan, struct layout_free *layout);
-static int layout_slots(const struct dp_table *table, struct layout_free *layout);
-static int layout_slot_kept(const struct layout_free *layout, unsigned slot);
+static int layout_slots(const struct dp_table *table, const struct install_plan *plan, struct layout_free *layout);
+static int layout_slot_usable(const struct dp_table *table, const struct install_plan *plan, const struct layout_free *layout, unsigned slot);
 static int layout_rehearse(struct dp_table *table, const struct install_plan *plan, const struct layout_free *layout);
 static const struct dp_part *layout_entry(const struct dp_table *table, unsigned slot);
 static int layout_entry_same(const struct dp_part *entry, const struct dp_part *kept);
@@ -78,7 +78,7 @@ layout_free_make(
 	error = layout_place(disk, plan, layout);
 	if (error != 0)
 		return error;
-	error = layout_slots(table, layout);
+	error = layout_slots(table, plan, layout);
 	if (error != 0)
 		return error;
 
@@ -378,11 +378,12 @@ layout_place(
  * that stays, when the table has slots left there: another system's loader
  * may look through the FAT partitions in the table's order, and an ESP made
  * now is not to come before the ones already there.  Otherwise the three
- * lowest free slots are used.
+ * lowest usable slots are used.
  */
 static int
 layout_slots(
 	const struct dp_table *table,
+	const struct install_plan *plan,
 	struct layout_free *layout)
 {
 	unsigned slot[LAYOUT_NEW];
@@ -390,7 +391,7 @@ layout_slots(
 	unsigned found;
 	unsigned candidate;
 	unsigned i;
-	int used;
+	int usable;
 
 	/* The highest slot an entry that stays holds. */
 	highest = 0U;
@@ -399,23 +400,29 @@ layout_slots(
 			highest = layout->kept[i].slot;
 	}
 
-	/* After it, when the table goes that far. */
+	/* The first usable ones after it. */
 	found = 0U;
-	if (table->slots >= LAYOUT_NEW && highest <= table->slots - LAYOUT_NEW) {
-		for (found = 0U; found < LAYOUT_NEW; found++)
-			slot[found] = highest + 1U + found;
-	}
-
-	/* Else the lowest slots no entry that stays holds. */
-	for (candidate = 1U; candidate <= table->slots && found < LAYOUT_NEW; candidate++) {
-		used = layout_slot_kept(layout, candidate);
-		if (used)
+	for (candidate = highest + 1U; candidate <= table->slots && found < LAYOUT_NEW; candidate++) {
+		usable = layout_slot_usable(table, plan, layout, candidate);
+		if (!usable)
 			continue;
 		slot[found] = candidate;
 		found++;
 	}
 
-	/* Refuses a table without three free slots. */
+	/* Else, when the table does not go that far, the lowest usable ones. */
+	if (found < LAYOUT_NEW) {
+		found = 0U;
+		for (candidate = 1U; candidate <= table->slots && found < LAYOUT_NEW; candidate++) {
+			usable = layout_slot_usable(table, plan, layout, candidate);
+			if (!usable)
+				continue;
+			slot[found] = candidate;
+			found++;
+		}
+	}
+
+	/* Refuses a table without three usable slots. */
 	if (found < LAYOUT_NEW)
 		return ENOSPC;
 
@@ -428,22 +435,42 @@ layout_slots(
 	return 0;
 }
 
-/* Reports whether an entry that stays holds a slot. */
+/*
+ * Reports whether a new partition may be made in a slot: no entry that
+ * stays holds it, and its record is deleted now or is all zero.  A record
+ * with no type but other bytes is one the table codec does not write over.
+ */
 static int
-layout_slot_kept(
+layout_slot_usable(
+	const struct dp_table *table,
+	const struct install_plan *plan,
 	const struct layout_free *layout,
 	unsigned slot)
 {
+	const uint8_t *record;
 	unsigned i;
 
-	/* Each entry that stays. */
+	/* Not the slot of an entry that stays. */
 	for (i = 0; i < layout->kept_count; i++) {
 		if (layout->kept[i].slot == slot)
+			return 0;
+	}
+
+	/* The slot of an entry deleted now, which the delete clears. */
+	for (i = 0; i < plan->delete_count; i++) {
+		if (layout->delete_slot[i] == slot)
 			return 1;
 	}
 
-	/* None holds it. */
-	return 0;
+	/* Else a record that is empty, 128 bytes as an editable GPT's are. */
+	record = table->edited + (size_t)(slot - 1U) * 128U;
+	for (i = 0; i < 128U; i++) {
+		if (record[i] != 0U)
+			return 0;
+	}
+
+	/* Succeeded: the slot is free. */
+	return 1;
 }
 
 /* Makes the deletes and the three additions on the loaded table, in memory only. */
