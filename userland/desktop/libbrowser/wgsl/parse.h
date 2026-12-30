@@ -56,6 +56,7 @@ int wgsl_parse_template(struct wgsl_parser *parser, struct wgsl_list *list);
 /* Reading declarations and the module (parse.c). */
 int wgsl_parse_value(struct wgsl_parser *parser, uint32_t attributes, uint32_t *made);
 int wgsl_parse_word(struct wgsl_parser *parser, uint32_t *made);
+int wgsl_parse_diagnostic(struct wgsl_parser *parser, struct wgsl_list *words);
 int wgsl_parse_module(struct wgsl_parser *parser, uint32_t *made);
 
 #endif

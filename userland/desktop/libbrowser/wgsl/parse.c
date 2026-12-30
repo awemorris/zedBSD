@@ -20,7 +20,6 @@ static int module_is_directive(enum wgsl_token_kind kind);
 static int module_directive(struct wgsl_parser *parser, uint32_t *made);
 static int module_names(struct wgsl_parser *parser, uint32_t *made);
 static int module_diagnostic(struct wgsl_parser *parser, uint32_t *made);
-static int module_control(struct wgsl_parser *parser, uint32_t *severity, uint32_t *rule);
 static int module_rule(struct wgsl_parser *parser, uint32_t *made);
 static int module_declaration(struct wgsl_parser *parser, uint32_t *made);
 static int module_alias(struct wgsl_parser *parser, uint32_t *made);
@@ -121,6 +120,55 @@ wgsl_parse_word(
 		return status;
 
 	/* Succeeded: the word is read. */
+	return 0;
+}
+
+/*
+ * Reads "(severity, rule)" of a diagnostic directive or attribute, a ','
+ * allowed before the ')'.  words is the two WORD nodes, the severity first.
+ */
+int
+wgsl_parse_diagnostic(
+	struct wgsl_parser *parser,
+	struct wgsl_list *words)
+{
+	enum wgsl_token_kind kind;
+	uint32_t severity;
+	uint32_t rule;
+	int status;
+
+	/* The '(', the severity and the ',' come first. */
+	status = wgsl_parse_expect(parser, WGSL_TOKEN_PARENTHESIS_LEFT);
+	if (status != 0)
+		return status;
+	status = wgsl_parse_word(parser, &severity);
+	if (status != 0)
+		return status;
+	status = wgsl_parse_expect(parser, WGSL_TOKEN_COMMA);
+	if (status != 0)
+		return status;
+
+	/* The rule may be a name of two parts. */
+	status = module_rule(parser, &rule);
+	if (status != 0)
+		return status;
+
+	/* A ',' may follow the last one. */
+	kind = wgsl_parse_peek(parser);
+	if (kind == WGSL_TOKEN_COMMA)
+		wgsl_parse_advance(parser);
+	status = wgsl_parse_expect(parser, WGSL_TOKEN_PARENTHESIS_RIGHT);
+	if (status != 0)
+		return status;
+
+	/* The two words are a list, which an attribute keeps as its arguments. */
+	words->first = 0;
+	words->last = 0;
+	words->count = 0;
+	wgsl_parse_append(parser, words, severity);
+	wgsl_parse_append(parser, words, rule);
+
+	/* Succeeded: both names are read. */
 	return 0;
 }
 
@@ -335,8 +383,9 @@ module_diagnostic(
 	uint32_t *made)
 {
 	struct wgsl_node node;
+	struct wgsl_list words;
+	struct wgsl_node *severity;
 	uint32_t start;
-	uint32_t severity;
 	uint32_t rule;
 	uint32_t last;
 	int status;
@@ -344,7 +393,7 @@ module_diagnostic(
 	/* Passes the keyword and reads the two names in parentheses. */
 	start = parser->position;
 	wgsl_parse_advance(parser);
-	status = module_control(parser, &severity, &rule);
+	status = wgsl_parse_diagnostic(parser, &words);
 	if (status != 0)
 		return status;
 
@@ -354,55 +403,23 @@ module_diagnostic(
 	if (status != 0)
 		return status;
 
+	/* The directive names its two words apart, so they are not left as a list. */
+	severity = wb_vector_at(&parser->nodes, words.first);
+	rule = severity->next;
+	severity->next = 0;
+
 	memset(&node, 0, sizeof(node));
 	node.kind = WGSL_NODE_DIAGNOSTIC;
 	node.token = start;
 	node.first = start;
 	node.last = last;
-	node.a = severity;
+	node.a = words.first;
 	node.b = rule;
 	status = wgsl_parse_node(parser, &node, made);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the directive is read. */
-	return 0;
-}
-
-/* Reads "(severity, rule)", a ',' allowed before the ')'. */
-static int
-module_control(
-	struct wgsl_parser *parser,
-	uint32_t *severity,
-	uint32_t *rule)
-{
-	enum wgsl_token_kind kind;
-	int status;
-
-	/* The '(', the severity and the ',' come first. */
-	status = wgsl_parse_expect(parser, WGSL_TOKEN_PARENTHESIS_LEFT);
-	if (status != 0)
-		return status;
-	status = wgsl_parse_word(parser, severity);
-	if (status != 0)
-		return status;
-	status = wgsl_parse_expect(parser, WGSL_TOKEN_COMMA);
-	if (status != 0)
-		return status;
-	/* The rule may be a name of two parts. */
-	status = module_rule(parser, rule);
-	if (status != 0)
-		return status;
-
-	/* A ',' may follow the last one. */
-	kind = wgsl_parse_peek(parser);
-	if (kind == WGSL_TOKEN_COMMA)
-		wgsl_parse_advance(parser);
-	status = wgsl_parse_expect(parser, WGSL_TOKEN_PARENTHESIS_RIGHT);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: both names are read. */
 	return 0;
 }
 
