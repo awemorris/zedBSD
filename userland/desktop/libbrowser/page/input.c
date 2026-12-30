@@ -482,14 +482,17 @@ page_wheel_event(
  * Turns the wheel at a point of the page: the wheel event goes to the element under it, and unless a listener cancels
  * it the innermost scroller around that element that can move takes the distance (*scrolled says one did; otherwise
  * the view scrolls the page).  The element is looked for once; one the listeners took out of the document is looked
- * for again, on the page as it is now.
+ * for again, on the page as it is now.  With zooms, Control with the wheel (neither Alt nor Meta) that neither a
+ * listener nor a PDF viewer took scrolls nothing and sets *zoomed, for the view's page to be made larger or smaller.
  */
 int
 page_wheel_turn(
 	struct page *page,
 	const struct page_pointer *pointer,
+	int zooms,
 	int *canceled,
-	int *scrolled)
+	int *scrolled,
+	int *zoomed)
 {
 	struct dom_node *target;
 	int blank;
@@ -498,6 +501,7 @@ page_wheel_turn(
 	/* The element under the point, held while the listeners run. */
 	*canceled = 0;
 	*scrolled = 0;
+	*zoomed = 0;
 	error = input_element_at(page, pointer->x, pointer->y, 1, 0, &target, &blank);
 	if (error != 0)
 		return error;
@@ -511,7 +515,12 @@ page_wheel_turn(
 	/* Control with the wheel over a PDF viewer zooms it; nothing scrolls then. */
 	if (error == 0 && !*canceled && (pointer->modifiers & BIND_MOD_CTRL) != 0U && page_pdf_wheel(page, target, pointer))
 		*scrolled = 1;
-	if (error == 0 && !*canceled && !*scrolled) {
+
+	/* Over anything else, Control with the wheel is the view's zoom, when it has one. */
+	if (error == 0 && !*canceled && !*scrolled && zooms &&
+	    (pointer->modifiers & (BIND_MOD_CTRL | BIND_MOD_ALT | BIND_MOD_META)) == BIND_MOD_CTRL)
+		*zoomed = 1;
+	if (error == 0 && !*canceled && !*scrolled && !*zoomed) {
 		/* The scrollers are those of the page as the listeners left it. */
 		(void)page_layout_current(page);
 

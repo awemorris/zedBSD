@@ -92,6 +92,7 @@ static void test_composed(void);
 static void test_compose_event(const char *text);
 static void test_context(void);
 static void test_context_forget(void);
+static void test_zoom_steps(void);
 static unsigned test_context_state(uint32_t item);
 
 int
@@ -108,6 +109,7 @@ main(void)
 	test_typed_queue();
 	test_typed_tabs();
 	test_context();
+	test_zoom_steps();
 
 	/* Succeeded or failed, as the last line. */
 	if (test_failures != 0U) {
@@ -346,6 +348,7 @@ test_table(void)
 	const struct kl_menu_entry *entry;
 	unsigned shortcuts;
 	unsigned shared;
+	unsigned zooms;
 	size_t i;
 	int error;
 
@@ -380,6 +383,19 @@ test_table(void)
 	}
 	test_check(shortcuts == 5U, "five shortcuts");
 	test_check(shared == 3U, "Back, Forward and Reload are the titlebar's actions");
+
+	/* View's zoom items, which have no shortcut: the keys are the page's first. */
+	zooms = 0U;
+	for (i = 0; i < test_menu_count; i++) {
+		entry = &test_menu[i];
+		if (entry->action == 0x20dU && strcmp(entry->label, "Zoom In") == 0)
+			zooms++;
+		if (entry->action == 0x20eU && strcmp(entry->label, "Zoom Out") == 0)
+			zooms++;
+		if (entry->action == 0x20fU && strcmp(entry->label, "Actual Size") == 0)
+			zooms++;
+	}
+	test_check(zooms == 3U, "Zoom In, Zoom Out and Actual Size");
 
 	/* The check of Full Screen: told once, then only when it changes. */
 	test_check(test_state_calls == 1U && test_state == 0U, "unchecked at opening");
@@ -1121,4 +1137,31 @@ test_typed_tabs(void)
 	shell_titlebar_tab_gone(&titlebar, first);
 	ended = shell_titlebar_typing_end(&titlebar, second);
 	test_check(ended == NULL, "typed tabs: the tab closed");
+}
+
+/* The steps of the page's zoom: up, down, back to the page's own size, and the ends. */
+static void
+test_zoom_steps(void)
+{
+	static const unsigned steps[] = { 50U, 67U, 75U, 80U, 90U, 100U, 110U, 125U, 150U, 175U, 200U, 250U, 300U };
+	size_t i;
+	int up;
+	int down;
+
+	/* Each step from the one below and from the one above. */
+	up = 1;
+	down = 1;
+	for (i = 0; i + 1U < sizeof(steps) / sizeof(steps[0]); i++) {
+		if (shell_zoom_next(steps[i], 1) != steps[i + 1U])
+			up = 0;
+		if (shell_zoom_next(steps[i + 1U], -1) != steps[i])
+			down = 0;
+	}
+	test_check(up, "zoom in goes through the steps");
+	test_check(down, "zoom out goes through the steps");
+
+	/* The ends, and the page's own size. */
+	test_check(shell_zoom_next(300U, 1) == 300U, "300 is the most");
+	test_check(shell_zoom_next(50U, -1) == 50U, "50 is the least");
+	test_check(shell_zoom_next(175U, 0) == 100U, "0 is the page's own size");
 }

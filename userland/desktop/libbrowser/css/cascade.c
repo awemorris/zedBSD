@@ -1561,6 +1561,7 @@ static int cascade_hint_color(struct wb_units *units, const char *property, cons
 static int cascade_hint_url(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_hint_svg_math(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_size(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_origin(struct wb_units *units, const struct vm_string *value);
 static int cascade_hint_white(uint16_t unit);
@@ -6729,7 +6730,6 @@ css_style_paint_only(
 		mixed.transform_op_count = kept->transform_op_count;
 		memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
 		mixed.transform_origin_z = kept->transform_origin_z;
-		memcpy(mixed.perspective_origin, kept->perspective_origin, sizeof(mixed.perspective_origin));
 		mixed.transform_set = kept->transform_set;
 		memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
 		mixed.translate_own_z = kept->translate_own_z;
@@ -6806,6 +6806,10 @@ css_style_paint_fits(
 	/* What the layout reads of the painted values. */
 	same = cascade_painted_reads_same(kept, style);
 	if (!same)
+		return 0;
+
+	/* The point a perspective is seen from, which the maps of the boxes inside are made of. */
+	if (memcmp(kept->perspective_origin, style->perspective_origin, sizeof(kept->perspective_origin)) != 0)
 		return 0;
 
 	/* The first layer: its image with the resolution it is shown at, and how it is drawn. */
@@ -13901,6 +13905,50 @@ cascade_hint_svg_size(
 	return cascade_hint_svg_length(units, property, value);
 }
 
+/*
+ * Appends an SVG length attribute that is no bare number: the CSS text as it is, after (for one with a calculation, which may
+ * give a number) the calculation in pixels.  The CSS parser drops the one of the two that is no length.
+ */
+static int
+cascade_hint_svg_math(
+	struct wb_units *units,
+	const char *property,
+	const struct vm_string *value)
+{
+	struct wb_units text;
+	size_t index;
+	size_t from;
+	int calculates;
+	int error;
+
+	/* The declaration of the text; a value that is not a hint gives none. */
+	wb_units_init(&text);
+	error = cascade_hint_value(&text, property, value);
+	calculates = 0;
+	from = strlen(property) + 1U;
+	for (index = from; index < text.length; index++)
+		calculates |= text.data[index] == '(';
+
+	/* The same value (without the property and the semicolon) times a pixel. */
+	if (error == 0 && calculates) {
+		error = cascade_hint_ascii(units, property);
+		if (error == 0)
+			error = cascade_hint_ascii(units, ":calc(");
+		if (error == 0)
+			error = wb_units_append(units, text.data + from, text.length - from - 1U);
+		if (error == 0)
+			error = cascade_hint_ascii(units, " * 1px);");
+	}
+
+	/* The text as it is. */
+	if (error == 0)
+		error = wb_units_append(units, text.data, text.length);
+	wb_units_release(&text);
+
+	/* Reports whether the declarations were written. */
+	return error;
+}
+
 /* Appends an SVG length attribute: a bare number is in pixels, anything else is CSS text. */
 static int
 cascade_hint_svg_length(
@@ -13938,7 +13986,7 @@ cascade_hint_svg_length(
 	for (index = first; index < last; index++) {
 		unit = vm_string_at(value, index);
 		if ((unit < '0' || unit > '9') && unit != '.' && unit != '+' && unit != '-' && unit != 'e' && unit != 'E')
-			return cascade_hint_value(units, property, value);
+			return cascade_hint_svg_math(units, property, value);
 	}
 
 	/* A bare number ends in a digit, and is in pixels. */
