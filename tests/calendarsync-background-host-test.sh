@@ -66,6 +66,7 @@ ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE
 	"$SYNC/graph-event.c" "$SYNC/graph-rule.c" "$SYNC/notes.c" \
 	"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/graph-turn.c" "$SYNC/queue.c" "$CORE/change.c" "$CORE/compare.c" "$CORE/join.c" \
 	"$SYNC/google.c" "$SYNC/google-read.c" "$SYNC/google-event.c" "$SYNC/google-write.c" "$SYNC/google-json.c" \
+	"$SYNC/caldav.c" "$SYNC/caldav-read.c" "$SYNC/caldav-item.c" "$SYNC/xml.c" \
 	"$ROOT/tests/calendarsync-services.c" \
 	"$ROOT/userland/desktop/calendar/choices.c" \
 	"$SYNC/alarms.c" "$ROOT/userland/desktop/calendar/account-read.c" "$ROOT/userland/desktop/calendar/words.c" \
