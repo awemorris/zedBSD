@@ -276,6 +276,8 @@ struct inline_cutter {
 	int bidi;
 	/* Whether an inline box of the block isolates its content (inline_isolates). */
 	int isolates;
+	/* Whether a line of the block may be justified: a word is then cut wherever it may grow (text_justifies_beside). */
+	int justifies;
 	int word_class;
 	uint32_t previous;
 	struct text_cluster cluster;
@@ -1838,6 +1840,9 @@ inline_cut(
 	cutter->after_space = 1;
 	cutter->open_edge = SIZE_MAX;
 	cutter->bidi = inline_reorders(box) || (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && inline_holds_right(box));
+	cutter->justifies =
+	    css_text_align_line(box->style, 0) == CSS_TEXT_ALIGN_JUSTIFY ||
+	    css_text_align_line(box->style, 1) == CSS_TEXT_ALIGN_JUSTIFY;
 	wb_vector_init(&cutter->pieces, sizeof(struct inline_piece));
 	wb_vector_init(&cutter->lone, sizeof(struct inline_lone));
 	wb_vector_init(&cutter->floats, sizeof(struct inline_lone));
@@ -2736,8 +2741,8 @@ inline_cut_text(
 		if (cutter->word != NULL && opportunity && wrap_lines)
 			inline_flush_word(cutter);
 
-		/* In a ruby's base or annotation each character that may be set apart from the one before it is a word of its own. */
-		if (cutter->word != NULL && !continues && !inside && (cutter->column != 0 || cutter->block->ruby_text)) {
+		/* In a justified block, and a ruby's base or annotation, each character that may be set apart from the one before it is a word of its own. */
+		if (cutter->word != NULL && !continues && !inside && (cutter->justifies || cutter->column != 0 || cutter->block->ruby_text)) {
 			apart = text_justifies_beside(cutter->previous);
 			if (!apart)
 				apart = text_justifies_beside(code_point);
