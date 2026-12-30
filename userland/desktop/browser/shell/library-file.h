@@ -17,6 +17,10 @@
 #define KEILAND_BROWSER_SHELL_LIBRARY_FILE_H
 
 #include <stddef.h>
+#include <stdint.h>
+
+/* The time now, in ms since 1970. */
+int64_t library_clock_ms(void);
 
 /* Makes the folder of the library (mode 0700) and the folders it is in. */
 int library_folder_make(const char *folder);

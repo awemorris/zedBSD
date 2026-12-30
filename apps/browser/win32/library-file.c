@@ -14,6 +14,17 @@
 #include "shell/library-file.h"
 
 #include <errno.h>
+#include <time.h>
+
+/*
+ * Reports the time now, to the second.
+ */
+int64_t
+library_clock_ms(
+	void)
+{
+	return (int64_t)time(NULL) * 1000;
+}
 
 /*
  * Makes the folder of the library.

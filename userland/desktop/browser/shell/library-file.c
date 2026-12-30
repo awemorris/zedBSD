@@ -39,6 +39,25 @@ static int library_folder_one(const char *folder);
 static int library_write_all(int descriptor, const char *data, size_t length);
 
 /*
+ * Reports the time now.
+ */
+int64_t
+library_clock_ms(
+	void)
+{
+	struct timespec now;
+	int status;
+
+	/* The system's clock of the calendar. */
+	status = clock_gettime(CLOCK_REALTIME, &now);
+	if (status != 0)
+		return (int64_t)time(NULL) * 1000;
+
+	/* Succeeded: in milliseconds. */
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000L;
+}
+
+/*
  * Makes the folder of the library and the folders it is in.
  */
 int

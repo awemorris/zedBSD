@@ -1,0 +1,425 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The thread of the browser's library (library.c): nothing until a visit,
+ * visits written together, the list dropping what comes beyond its most,
+ * failures said once, what waits written at the end, and loads and erases
+ * answered in the order asked.  The argument is an empty folder the test works
+ * in.  The appends are counted through --wrap of history_store_append.
+ */
+
+#include "shell/history-store.h"
+#include "shell/library.h"
+#include "shell/library-file.h"
+
+#include <sys/stat.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* The moment the visits are made at. */
+#define TEST_NOW	1767052800000LL
+
+/* The number of failed checks, and the folder the test works in. */
+static int failures;
+static char root[512];
+
+/* The appends the library's thread made, and the times it woke the program. */
+static atomic_int appends;
+static atomic_int wakes;
+
+int __real_history_store_append(const char *folder, const char *lines, size_t length, int64_t now_ms);
+int __wrap_history_store_append(const char *folder, const char *lines, size_t length, int64_t now_ms);
+
+static void check(int ok, const char *what);
+static void wake(void *context);
+static int wait_for(atomic_int *count, int wanted);
+static int wait_answer(struct shell_library *library, struct shell_library_answer *answer);
+static struct shell_library *open_in(const char *name, char *folder, size_t size);
+static void visit_many(struct shell_library *library, int count, int first);
+static int log_begin(void);
+static void log_end(int saved, char *out, size_t size);
+static int count_of(const char *text, const char *word);
+static void test_idle(void);
+static void test_together(void);
+static void test_full(void);
+static void test_failing(void);
+static void test_closing(void);
+static void test_none(void);
+static void test_answers(void);
+
+/* Counts the appends, then does the real one. */
+int
+__wrap_history_store_append(
+	const char *folder,
+	const char *lines,
+	size_t length,
+	int64_t now_ms)
+{
+	atomic_fetch_add(&appends, 1);
+	return __real_history_store_append(folder, lines, length, now_ms);
+}
+
+/* Records one check's outcome and says it. */
+static void
+check(
+	int ok,
+	const char *what)
+{
+	if (ok) {
+		printf("ok   %s\n", what);
+		return;
+	}
+	printf("FAIL %s\n", what);
+	failures++;
+}
+
+/* The library's wake. */
+static void
+wake(
+	void *context)
+{
+	(void)context;
+	atomic_fetch_add(&wakes, 1);
+}
+
+/* Waits up to ten seconds for a count to reach what is wanted. */
+static int
+wait_for(
+	atomic_int *count,
+	int wanted)
+{
+	int i;
+
+	for (i = 0; i < 1000; i++) {
+		if (atomic_load(count) >= wanted)
+			return 1;
+		usleep(10000);
+	}
+	return 0;
+}
+
+/* Waits up to ten seconds for an answer. */
+static int
+wait_answer(
+	struct shell_library *library,
+	struct shell_library_answer *answer)
+{
+	int got;
+	int i;
+
+	for (i = 0; i < 1000; i++) {
+		got = shell_library_take(library, answer);
+		if (got)
+			return 1;
+		usleep(10000);
+	}
+	return 0;
+}
+
+/* Opens a library in a new data directory of the test's folder and gives its folder. */
+static struct shell_library *
+open_in(
+	const char *name,
+	char *folder,
+	size_t size)
+{
+	struct shell_library *library;
+	char directory[600];
+	int error;
+
+	snprintf(directory, sizeof(directory), "%s/%s", root, name);
+	snprintf(folder, size, "%s/library", directory);
+	if (mkdir(directory, 0700) != 0)
+		exit(1);
+	error = shell_library_open(&library, directory, wake, NULL);
+	if (error != 0)
+		exit(1);
+	return library;
+}
+
+/* Records count visits of pages numbered from first. */
+static void
+visit_many(
+	struct shell_library *library,
+	int count,
+	int first)
+{
+	char url[64];
+	int i;
+
+	for (i = 0; i < count; i++) {
+		snprintf(url, sizeof(url), "https://e.org/%d", first + i);
+		shell_library_visit(library, TEST_NOW + i, url, "T");
+	}
+}
+
+/* Sends what is printed to a file; returns the saved output. */
+static int
+log_begin(void)
+{
+	char path[600];
+	int saved;
+	int descriptor;
+
+	fflush(stdout);
+	saved = dup(1);
+	snprintf(path, sizeof(path), "%s/log", root);
+	descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (saved < 0 || descriptor < 0)
+		exit(1);
+	dup2(descriptor, 1);
+	close(descriptor);
+	return saved;
+}
+
+/* Gives back the output and reads what was printed. */
+static void
+log_end(
+	int saved,
+	char *out,
+	size_t size)
+{
+	char path[600];
+	FILE *file;
+	size_t got;
+
+	fflush(stdout);
+	dup2(saved, 1);
+	close(saved);
+	snprintf(path, sizeof(path), "%s/log", root);
+	file = fopen(path, "r");
+	if (file == NULL)
+		exit(1);
+	got = fread(out, 1U, size - 1U, file);
+	out[got] = '\0';
+	fclose(file);
+}
+
+/* How often a word comes in a text. */
+static int
+count_of(
+	const char *text,
+	const char *word)
+{
+	const char *at;
+	int count;
+
+	count = 0;
+	for (at = strstr(text, word); at != NULL; at = strstr(at + 1, word))
+		count++;
+	return count;
+}
+
+/* Case 6: nothing is made before a visit. */
+static void
+test_idle(void)
+{
+	struct shell_library *library;
+	struct stat information;
+	char folder[640];
+
+	library = open_in("idle", folder, sizeof(folder));
+	shell_library_close(library);
+	check(stat(folder, &information) != 0, "6 no folder without a visit");
+}
+
+/* Case 7: visits that come one after another are written together. */
+static void
+test_together(void)
+{
+	struct history_list list;
+	struct shell_library *library;
+	char folder[640];
+	int held;
+	int error;
+
+	library = open_in("together", folder, sizeof(folder));
+	error = library_folder_make(folder);
+	check(error == 0, "7 the folder");
+	error = library_lock(folder, &held);
+	check(error == 0, "7 the lock holds the thread");
+	atomic_store(&appends, 0);
+	visit_many(library, 1, 0);
+	check(wait_for(&appends, 1), "7 the thread takes the first visit");
+	visit_many(library, 20, 1);
+	library_unlock(held);
+	shell_library_close(library);
+	error = history_store_load(folder, &list);
+	check(error == 0 && list.count == 21U, "7 all the visits are written");
+	check(atomic_load(&appends) == 2, "7 the twenty that waited are one append");
+	history_release(&list);
+}
+
+/* Case 8: a full list drops the newest and says so once. */
+static void
+test_full(void)
+{
+	struct history_list list;
+	struct shell_library *library;
+	char folder[640];
+	char log[2000];
+	int saved;
+	int held;
+	int error;
+
+	library = open_in("full", folder, sizeof(folder));
+	error = library_folder_make(folder);
+	check(error == 0, "8 the folder");
+	error = library_lock(folder, &held);
+	check(error == 0, "8 the disk is held");
+	atomic_store(&appends, 0);
+	saved = log_begin();
+	visit_many(library, 1, 0);
+	wait_for(&appends, 1);
+	visit_many(library, (int)SHELL_LIBRARY_QUEUE_MOST + 5, 1);
+	log_end(saved, log, sizeof(log));
+	library_unlock(held);
+	shell_library_close(library);
+	check(count_of(log, "ZBROWSER ERROR history-queue") == 1, "8 the full list is said once");
+	error = history_store_load(folder, &list);
+	check(error == 0 && list.count == SHELL_LIBRARY_QUEUE_MOST + 1U, "8 what was beyond the most is dropped");
+	history_release(&list);
+}
+
+/* Case 9: each failure of writing is said once. */
+static void
+test_failing(void)
+{
+	struct shell_library *library;
+	char folder[640];
+	char log[2000];
+	char expected[64];
+	int saved;
+	int descriptor;
+
+	library = open_in("failing", folder, sizeof(folder));
+	descriptor = open(folder, O_WRONLY | O_CREAT, 0600);
+	check(descriptor >= 0, "9 a file is where the folder should be");
+	close(descriptor);
+	atomic_store(&appends, 0);
+	saved = log_begin();
+	visit_many(library, 1, 0);
+	wait_for(&appends, 1);
+	usleep(100000);
+	visit_many(library, 1, 1);
+	wait_for(&appends, 2);
+	shell_library_close(library);
+	log_end(saved, log, sizeof(log));
+	snprintf(expected, sizeof(expected), "ZBROWSER ERROR history-write error=%d\n", ENOTDIR);
+	check(count_of(log, expected) == 1 && count_of(log, "history-write") == 1, "9 the failure is said once");
+}
+
+/* Case 10: what waits is written before the end. */
+static void
+test_closing(void)
+{
+	struct history_list list;
+	struct shell_library *library;
+	char folder[640];
+	int error;
+
+	library = open_in("closing", folder, sizeof(folder));
+	visit_many(library, 500, 0);
+	shell_library_close(library);
+	error = history_store_load(folder, &list);
+	check(error == 0 && list.count == 500U, "10 the visits are written before the end");
+	history_release(&list);
+}
+
+/* Case 11: no library does nothing. */
+static void
+test_none(void)
+{
+	struct shell_library_answer answer;
+	struct history_erase erase;
+
+	erase.from_ms = INT64_MIN;
+	erase.to_ms = INT64_MAX;
+	erase.url = NULL;
+	erase.host = NULL;
+	shell_library_visit(NULL, TEST_NOW, "https://e.org/", "T");
+	shell_library_title(NULL, TEST_NOW, "https://e.org/", "T");
+	check(shell_library_load(NULL) == ENOTSUP, "11 no library loads nothing");
+	check(shell_library_erase(NULL, &erase) == ENOTSUP, "11 no library erases nothing");
+	check(shell_library_take(NULL, &answer) == 0, "11 no library has no answer");
+	shell_library_close(NULL);
+	check(1, "11 closing no library");
+}
+
+/* Case 12: loads and erases answer in the order asked. */
+static void
+test_answers(void)
+{
+	struct shell_library_answer answer;
+	struct shell_library *library;
+	struct history_erase erase;
+	char folder[640];
+	int got;
+
+	library = open_in("answers", folder, sizeof(folder));
+	atomic_store(&wakes, 0);
+	shell_library_visit(library, TEST_NOW, "https://e.org/a", "A");
+	shell_library_title(library, TEST_NOW, "https://e.org/a", "Later");
+	shell_library_visit(library, TEST_NOW + 1, "https://e.org/b", "B");
+	check(shell_library_load(library) == 0, "12 a load is asked");
+	erase.from_ms = INT64_MIN;
+	erase.to_ms = INT64_MAX;
+	erase.url = "https://e.org/a";
+	erase.host = NULL;
+	check(shell_library_erase(library, &erase) == 0, "12 an erase is asked");
+	check(shell_library_load(library) == 0, "12 another load is asked");
+
+	check(wait_for(&wakes, 3), "12 the program is woken for each");
+	got = wait_answer(library, &answer);
+	check(got && answer.kind == SHELL_LIBRARY_HISTORY && answer.error == 0 && answer.list.count == 2U, "12 the first load has both");
+	check(got && answer.list.count == 2U && strcmp(answer.list.visits[0].title, "Later") == 0, "12 with the later title");
+	if (got)
+		history_release(&answer.list);
+	got = wait_answer(library, &answer);
+	check(got && answer.kind == SHELL_LIBRARY_ERASED && answer.error == 0 && answer.removed == 1U, "12 the erase takes one out");
+	got = wait_answer(library, &answer);
+	check(got && answer.kind == SHELL_LIBRARY_HISTORY && answer.list.count == 1U, "12 the second load has one");
+	if (got)
+		history_release(&answer.list);
+	got = shell_library_take(library, &answer);
+	check(got == 0, "12 no more answers");
+
+	/* An answer nobody takes is freed by the close. */
+	shell_library_load(library);
+	wait_for(&wakes, 4);
+	shell_library_close(library);
+}
+
+int
+main(
+	int argc,
+	char **argv)
+{
+	if (argc != 2 || strlen(argv[1]) >= sizeof(root))
+		return 2;
+	strcpy(root, argv[1]);
+
+	test_idle();
+	test_together();
+	test_full();
+	test_failing();
+	test_closing();
+	test_none();
+	test_answers();
+	if (failures != 0) {
+		printf("browser-library-host-test: FAIL (%d)\n", failures);
+		return 1;
+	}
+	printf("browser-library-host-test: PASS\n");
+	return 0;
+}
