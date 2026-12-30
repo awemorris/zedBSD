@@ -2022,6 +2022,16 @@ gles_release(
 	if (gles_fixed != NULL)
 		gles_fixed->release(state);
 
+	/* The programs the library's masked clears made, before their pipelines go. */
+	for (kind = 0U; kind < GLES_CLEAR_KINDS; kind++) {
+		for (name = 0U; name < GLES_COLOR_ATTACHMENTS; name++) {
+			program = state->clear_programs[kind][name];
+			if (program != NULL)
+				gles_program_release(state, program);
+			state->clear_programs[kind][name] = NULL;
+		}
+	}
+
 	/* The program pipeline objects, the programs, then the shaders left. */
 	state->program = NULL;
 	gles_pipelines_release(state);
