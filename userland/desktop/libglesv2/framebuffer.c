@@ -230,7 +230,7 @@ static struct gles_depth_resolve *framebuffer_resolve_objects(struct gles_state 
 static struct framebuffer_resolver *framebuffer_resolver(struct gles_state *state, struct gles_depth_resolve *resolve, VkFormat vk, VkImageAspectFlags aspects);
 static VkPipeline framebuffer_resolve_pipeline(struct gles_state *state, struct gles_depth_resolve *resolve, VkRenderPass pass, int stencil);
 static void framebuffer_resolve_free(struct gles_state *state);
-static void framebuffer_blit(struct gles_state *state, const struct framebuffer_side *source, const struct framebuffer_side *target, const GLint *rectangles, VkImageAspectFlags aspects, GLenum filter);
+static void framebuffer_blit(struct gles_state *state, const struct framebuffer_side *source, const struct framebuffer_side *target, const GLint *rectangles, VkImageAspectFlags aspects, GLenum filter, GLint *box);
 static int framebuffer_blit_axis(GLint a0, GLint a1, GLint b0, GLint b1, int32_t limit, int32_t low, int32_t high, int32_t *out);
 static uint32_t framebuffer_samples_mask(struct gles_state *state);
 static uint32_t framebuffer_integer_mask(struct gles_state *state);
@@ -2453,6 +2453,8 @@ glBlitFramebuffer(
 	struct framebuffer_side draw_colors[GLES_DRAW_BUFFERS];
 	struct framebuffer_side draw_depth;
 	GLint rectangles[8];
+	GLint box[4];
+	GLint depth_box[4];
 	VkImageAspectFlags depth_aspects;
 	unsigned count;
 	unsigned index;
@@ -2502,8 +2504,8 @@ glBlitFramebuffer(
 	if (read_color.samples > 1U || read_depth.samples > 1U)
 		multisampled = 1;
 	if (multisampled &&
-	    (srcX1 - srcX0 != dstX1 - dstX0 ||
-	     srcY1 - srcY0 != dstY1 - dstY0)) {
+	    ((int64_t)srcX1 - srcX0 != (int64_t)dstX1 - dstX0 ||
+	     (int64_t)srcY1 - srcY0 != (int64_t)dstY1 - dstY0)) {
 		gles_error(context, GL_INVALID_OPERATION);
 		return;
 	}
@@ -2594,7 +2596,8 @@ glBlitFramebuffer(
 	rectangles[6] = dstX1;
 	rectangles[7] = dstY1;
 
-	/* The colour into each draw buffer (a multisampled read buffer resolved first). */
+	/* The colour into each draw buffer (a multisampled read buffer resolved first), all of them in one box. */
+	memset(box, 0, sizeof(box));
 	if ((mask & GL_COLOR_BUFFER_BIT) != 0U && read_color.image != VK_NULL_HANDLE) {
 		if (read_color.samples > 1U) {
 			status = framebuffer_resolve(context, state, &read_color);
@@ -2604,13 +2607,24 @@ glBlitFramebuffer(
 
 		/* Each draw buffer. */
 		for (index = 0U; index < count; index++) {
-			framebuffer_blit(state, &read_color, &draw_colors[index], rectangles, VK_IMAGE_ASPECT_COLOR_BIT, filter);
+			framebuffer_blit(state, &read_color, &draw_colors[index], rectangles, VK_IMAGE_ASPECT_COLOR_BIT, filter, box);
 		}
 	}
 
 	/* The depth and stencil. */
 	if (depth_aspects != 0U)
-		framebuffer_blit(state, &read_depth, &draw_depth, rectangles, depth_aspects, GL_NEAREST);
+		framebuffer_blit(state, &read_depth, &draw_depth, rectangles, depth_aspects, GL_NEAREST, depth_box);
+
+	/*
+	 * A buffer without alpha is read as one of 1 (OpenGL ES 3.0, 4.3.3):
+	 * where the image that keeps it has a fourth channel, whatever draws
+	 * left there was copied.
+	 */
+	if (box[2] > 0 &&
+	    read_color.format != NULL &&
+	    read_color.format->base == GL_RGB &&
+	    read_color.format->components == 4U)
+		gles_draw_opaque(context, state, box);
 
 	/* Succeeded: the frame has the copies. */
 	context->draw->recorded = 1;
@@ -3730,6 +3744,10 @@ framebuffer_sides(
 		if (state->default_read_buffer == GL_BACK && surface->readable)
 			framebuffer_side_surface(surface, 0, read_color);
 		framebuffer_side_surface(surface, 1, read_depth);
+
+		/* A config without alpha is read as the colours alone. */
+		if (surface->config->alpha == 0 && read_color->format != NULL)
+			read_color->format = gles_format_find(state, GL_RGB8, GL_NONE);
 	} else {
 		index = GLES_COLOR_ATTACHMENTS;
 		if (read_fbo->read_buffer != GL_NONE)
@@ -4698,7 +4716,8 @@ framebuffer_resolve_free(
  * Copies a rectangle of one side into a rectangle of another with a
  * filter (GL's corners, rectangles[0..3] the read one's, [4..7] the draw
  * one's), inside the draw side's size and the scissor box, and marks what
- * it drew into.
+ * it drew into.  Writes the box it copied into (GL's: x, y, width and
+ * height, 0 when it copied nothing).
  */
 static void
 framebuffer_blit(
@@ -4707,7 +4726,8 @@ framebuffer_blit(
 	const struct framebuffer_side *target,
 	const GLint *rectangles,
 	VkImageAspectFlags aspects,
-	GLenum filter)
+	GLenum filter,
+	GLint *box)
 {
 	VkImageMemoryBarrier barriers[2];
 	VkImageBlit region;
@@ -4724,6 +4744,9 @@ framebuffer_blit(
 	int64_t top;
 	int inside;
 	int status;
+
+	/* Nothing copied yet. */
+	memset(box, 0, 4U * sizeof(*box));
 
 	/* Where the draw side may be written: its size, and the scissor box. */
 	low_x = 0;
@@ -4859,6 +4882,12 @@ framebuffer_blit(
 	barriers[1].newLayout = target->layout;
 	vkCmdPipelineBarrier(target->command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
 			     0U, 0U, NULL, 0U, NULL, 2U, barriers);
+
+	/* Where it copied, from the lesser corner (a mirrored rectangle's ends are the other way round). */
+	box[2] = abs(x[3] - x[2]);
+	box[3] = abs(y[3] - y[2]);
+	box[0] = (x[2] + x[3] - box[2]) / 2;
+	box[1] = (y[2] + y[3] - box[3]) / 2;
 
 	/* What was read and written waits for the frame; a texture's level on the CPU is older than its image. */
 	if (source->texture != NULL)
