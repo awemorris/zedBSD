@@ -58,6 +58,9 @@
 /* The key Q, which quits with Ctrl. */
 #define PH_KEY_Q		16U
 
+/* The longest list of files (their URIs) a drag of several photos carries. */
+#define PH_DRAG_LIST_MAX	65536U
+
 /* The longest side of a photo handed to another program as a picture (ws189-p003). */
 #define PH_DRAG_SIDE		2048
 
@@ -202,6 +205,8 @@ static void ph_drop(struct ph_window *photos, const char *list, size_t length);
 static void ph_drops_next(struct ph_window *photos);
 static void ph_drops_forget(struct ph_window *photos);
 static void ph_drag_start(struct ph_window *photos, long photo);
+static void ph_drag_many(struct ph_window *photos, long photo, size_t picked);
+static void ph_drag_icon(const struct ph_window *photos, long photo, struct kl_drag_icon *icon);
 static int ph_drag_picture(struct ph_window *photos, long photo, unsigned char **png, size_t *size);
 static int ph_uri(const char *path, char *uri, size_t size);
 static void ph_results(struct ph_window *photos);
@@ -1347,11 +1352,10 @@ ph_drag_start(
 	struct kl_drag_data data[2];
 	struct kl_drag_icon icon;
 	struct ph_photo *list;
-	struct ph_thumb *thumb;
-	const struct kl_image *picture;
 	unsigned char *png;
 	char uri[PH_PATH_MAX * 3 + 16];
 	size_t count;
+	size_t picked;
 	size_t uri_length;
 	size_t png_size;
 	int error;
@@ -1360,6 +1364,17 @@ ph_drag_start(
 	list = ph_photos(&count);
 	if (photo < 0 || (size_t)photo >= count)
 		return;
+
+	/* A drag from a photo not selected selects it alone; from one of several selected it takes them all. */
+	if (photos->view.open < 0 && (size_t)photo < photos->view.thumb_count) {
+		if (photos->view.picked[photo] == 0)
+			ph_pick_only(&photos->view, photo);
+		picked = ph_view_picked(&photos->view, NULL, 0U);
+		if (picked > 1U) {
+			ph_drag_many(photos, photo, picked);
+			return;
+		}
+	}
 
 	/* Its file as a URI with its line's end. */
 	error = ph_uri(list[photo].path, uri, sizeof(uri));
@@ -1379,23 +1394,7 @@ ph_drag_start(
 	data[1].data = NULL;
 	data[1].length = 0;
 
-	/* Its thumbnail under the pointer (the photo shown whole, else the grid's thumbnail), held at its middle. */
-	picture = NULL;
-	if (photo == photos->view.open && photos->view.picture.pixels != NULL)
-		picture = &photos->view.picture;
-	thumb = NULL;
-	if ((size_t)photo < photos->view.thumb_count)
-		thumb = &photos->view.thumbs[photo];
-	if (picture == NULL && thumb != NULL && thumb->state == PH_THUMB_READY)
-		picture = &thumb->image;
-	memset(&icon, 0, sizeof(icon));
-	if (picture != NULL && picture->stride == (size_t)picture->width) {
-		icon.pixels = picture->pixels;
-		icon.width = picture->width;
-		icon.height = picture->height;
-		icon.hot_x = picture->width / 2;
-		icon.hot_y = picture->height / 2;
-	}
+	ph_drag_icon(photos, photo, &icon);
 
 	/* The drag, from the press, as a copy; the press is the drag's now. */
 	if (icon.pixels != NULL) {
@@ -1424,6 +1423,118 @@ ph_drag_start(
 
 	/* Succeeded or not, the drag goes on (a picture not made leaves the file alone). */
 	ph_log("DND picture photo=%ld bytes=%lu errno=%d", photo, (unsigned long)png_size, error);
+}
+
+/*
+ * Starts a drag of the photos selected (picked of them), from one of them:
+ * their files as a list of URIs, the dragged one's picture under the
+ * pointer.  A list longer than the most a drag carries is not started.
+ */
+static void
+ph_drag_many(
+	struct ph_window *photos,
+	long photo,
+	size_t picked)
+{
+	struct kl_drag_data data;
+	struct kl_drag_icon icon;
+	struct ph_photo *list;
+	size_t *indices;
+	char *uris;
+	char uri[PH_PATH_MAX * 3 + 16];
+	size_t count;
+	size_t index;
+	size_t length;
+	size_t used;
+	int error;
+
+	/* The press is the drag's now, started or not (a release must not select the one photo). */
+	(void)kl_ui_pointer_cancel(photos->ui);
+
+	list = ph_photos(&count);
+	indices = malloc(picked * sizeof(indices[0]));
+	uris = malloc(PH_DRAG_LIST_MAX + 1U);
+	if (indices == NULL || uris == NULL) {
+		free(indices);
+		free(uris);
+		ph_log("DND failed count=%lu errno=%d", (unsigned long)picked, ENOMEM);
+		return;
+	}
+
+	/* Each file's line, in the list's order. */
+	picked = ph_view_picked(&photos->view, indices, picked);
+	used = 0U;
+	for (index = 0; index < picked; index++) {
+		error = ph_uri(list[indices[index]].path, uri, sizeof(uri));
+		if (error != 0) {
+			ph_log("DND failed photo=%lu errno=%d", (unsigned long)indices[index], error);
+			break;
+		}
+
+		length = strlen(uri);
+		if (length > PH_DRAG_LIST_MAX - used) {
+			ph_view_notice(&photos->view, "Too many photos to drag.", kl_clock_us());
+			break;
+		}
+
+		memcpy(uris + used, uri, length + 1U);
+		used += length;
+	}
+
+	free(indices);
+	if (index < picked) {
+		free(uris);
+		return;
+	}
+
+	/* The drag, from the press, as a copy. */
+	data.type = "text/uri-list";
+	data.data = uris;
+	data.length = used;
+	ph_drag_icon(photos, photo, &icon);
+	if (icon.pixels != NULL)
+		error = kl_window_start_drag_icon(photos->window, &data, 1U, KL_DND_COPY, kl_window_press_serial(photos->window), &icon);
+	else
+		error = kl_window_start_drag(photos->window, &data, 1U, KL_DND_COPY, kl_window_press_serial(photos->window));
+	free(uris);
+
+	if (error != 0) {
+		ph_log("DND failed count=%lu errno=%d", (unsigned long)picked, error);
+		return;
+	}
+
+	/* The log line the tests read. */
+	ph_log("DND start count=%lu", (unsigned long)picked);
+}
+
+/* A photo's picture under the pointer: the one shown whole, else the grid's thumbnail, held at its middle. */
+static void
+ph_drag_icon(
+	const struct ph_window *photos,
+	long photo,
+	struct kl_drag_icon *icon)
+{
+	const struct kl_image *picture;
+	const struct ph_thumb *thumb;
+
+	picture = NULL;
+	if (photo == photos->view.open && photos->view.picture.pixels != NULL)
+		picture = &photos->view.picture;
+	thumb = NULL;
+	if ((size_t)photo < photos->view.thumb_count)
+		thumb = &photos->view.thumbs[photo];
+	if (picture == NULL && thumb != NULL && thumb->state == PH_THUMB_READY)
+		picture = &thumb->image;
+
+	memset(icon, 0, sizeof(*icon));
+	if (picture == NULL || picture->stride != (size_t)picture->width)
+		return;
+
+	icon->pixels = picture->pixels;
+	icon->width = picture->width;
+	icon->height = picture->height;
+	icon->hot_x = picture->width / 2;
+	icon->hot_y = picture->height / 2;
 }
 
 /*
@@ -2068,6 +2179,15 @@ ph_draw(
 			}
 			photos->dirty = 1;
 		}
+
+		/* A finger's long press on a photo of the grid starts picking (not under a confirmation or the album card). */
+		if (event.kind == KL_EVENT_LONG_PRESS &&
+		    photos->removing_count == 0U &&
+		    photos->view.open < 0 &&
+		    !photos->view.adding) {
+			ph_view_long_press(&photos->view, event.x, event.y);
+			photos->dirty = 1;
+		}
 	}
 }
 
@@ -2114,12 +2234,16 @@ ph_draw_view(
 	size_t album;
 	long open;
 	long chosen;
+	size_t picked;
+	int picking;
 	int list;
 	int adding;
 
 	/* What the view shows before it draws. */
 	open = photos->view.open;
 	chosen = photos->view.chosen;
+	picked = photos->view.picked_count;
+	picking = photos->view.picking;
 	list = photos->view.list;
 	album = photos->view.album;
 	adding = photos->view.adding;
@@ -2128,7 +2252,7 @@ ph_draw_view(
 	kl_ui_begin(photos->ui, now_us);
 	ph_view_draw(&photos->view, photos->ui, &photos->style, (int)photos->logical_width, (int)photos->logical_height, now_us);
 	if (open != photos->view.open || chosen != photos->view.chosen || list != photos->view.list || album != photos->view.album ||
-	    adding != photos->view.adding)
+	    adding != photos->view.adding || picked != photos->view.picked_count || picking != photos->view.picking)
 		photos->dirty = 1;
 
 	/* The dialog consumes input after the view, using the common modal widget. */

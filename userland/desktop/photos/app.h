@@ -123,6 +123,11 @@ struct ph_view {
 	unsigned modifiers;
 	unsigned press_modifiers;
 
+	/* A finger's long press the next frame's grid takes (the photo under it). */
+	int long_pressed;
+	double long_x;
+	double long_y;
+
 	long open;
 	struct kl_image picture;
 	int picture_turns;
@@ -260,6 +265,7 @@ void ph_view_remember(struct ph_view *view, struct ph_view_keep *keep);
 void ph_view_restore(struct ph_view *view, struct ph_view_keep *keep);
 void ph_view_action(struct ph_view *view, unsigned action, uint64_t now_us);
 void ph_view_modifiers(struct ph_view *view, unsigned modifiers);
+void ph_view_long_press(struct ph_view *view, double x, double y);
 size_t ph_view_picked(const struct ph_view *view, size_t *indices, size_t capacity);
 void ph_view_key(struct ph_view *view, uint32_t key, unsigned modifiers, uint64_t now_us);
 void ph_view_result(struct ph_view *view, struct ph_result *result);

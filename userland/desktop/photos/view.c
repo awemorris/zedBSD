@@ -17,7 +17,9 @@
  *
  * Several photos are selected (pick.c) with Ctrl+click, Shift+click,
  * Shift+arrows and Ctrl+A; a click in the empty part of the grid takes the
- * selection away.
+ * selection away.  A finger's long press selects a photo and starts
+ * picking, where a tap adds or takes away until nothing is selected or Done
+ * is pressed.
  *
  * The view asks the window for the pictures it has not got (the photos in
  * sight without a thumbnail, the photo shown whole) by listing them; the
@@ -176,6 +178,7 @@ static void view_turn(struct ph_view *view, int step, uint64_t now_us);
 static void view_turn_image(struct kl_image *image, int step);
 static void view_step(struct ph_view *view, int step, int wrap, int extend, uint64_t now_us);
 static void view_click(struct ph_view *view, const size_t *indices, size_t count, size_t photo, unsigned hit, uint64_t now_us);
+static void view_long_take(struct ph_view *view, size_t photo, const struct kl_rect *rect, const struct kl_rect *list);
 static void view_slideshow(struct ph_view *view, uint64_t now_us);
 static void view_back(struct ph_view *view);
 static void view_choose(struct ph_view *view, int list, size_t album, uint64_t now_us);
@@ -547,6 +550,21 @@ ph_view_modifiers(
 	unsigned modifiers)
 {
 	view->modifiers = modifiers;
+}
+
+/*
+ * Takes a finger's long press at a place of the window: the next frame's
+ * grid selects the photo under it and starts picking.
+ */
+void
+ph_view_long_press(
+	struct ph_view *view,
+	double x,
+	double y)
+{
+	view->long_pressed = 1;
+	view->long_x = x;
+	view->long_y = y;
 }
 
 /*
@@ -1620,6 +1638,9 @@ view_grid(
 	double delta_y;
 	double target_y;
 
+	/* A change the window made to the selection (a drag from a photo not selected) is said too. */
+	view_log_picked(view);
+
 	/* The list and its name. */
 	count = view_shown(view, &indices);
 	photos = ph_photos(&photo_count);
@@ -1689,6 +1710,7 @@ view_grid(
 	if (count == 0U) {
 		view->grid_valid = 0;
 		view->anchor_valid = 0;
+		view->long_pressed = 0;
 		empty = "Import photos with Import (a folder) or File > Import Photo...";
 		if (view->list == PH_LIST_FAVORITES)
 			empty = "Mark a photo a favorite (F) to see it here.";
@@ -1864,10 +1886,15 @@ view_grid(
 			view_drag_arm(view, ui, (long)indices[index]);
 		if ((hit & KL_HIT_CLICKED) != 0U)
 			view_click(view, indices, count, indices[index], hit, now_us);
+		if (view->long_pressed)
+			view_long_take(view, indices[index], &cell_rect, &list);
 
 		/* The cell. */
 		view_cell(view, style, indices[index], &cell_rect, hit);
 	}
+
+	/* A long press beside the cells selects nothing. */
+	view->long_pressed = 0;
 
 	/* The cells' clip goes, and the bar shows while the grid moves. */
 	kl_canvas_clip_pop(style->canvas);
@@ -2750,6 +2777,37 @@ view_click(
 
 	if (show)
 		ph_view_open(view, (long)photo, now_us);
+}
+
+/* Selects the photo of a cell under a long press and starts picking (adds it while already picking). */
+static void
+view_long_take(
+	struct ph_view *view,
+	size_t photo,
+	const struct kl_rect *rect,
+	const struct kl_rect *list)
+{
+	double x;
+	double y;
+
+	/* Inside the cell, and inside the part of the grid in sight. */
+	x = view->long_x;
+	y = view->long_y;
+	if (x < (double)rect->x || x >= (double)(rect->x + rect->width))
+		return;
+	if (y < (double)rect->y || y >= (double)(rect->y + rect->height))
+		return;
+	if (y < (double)list->y || y >= (double)(list->y + list->height))
+		return;
+
+	view->long_pressed = 0;
+	view->drag_armed = 0;
+	if (!view->picking)
+		ph_pick_only(view, (long)photo);
+	else if (photo < view->thumb_count && view->picked[photo] == 0)
+		ph_pick_toggle(view, (long)photo);
+	view->picking = 1;
+	view_log_picked(view);
 }
 
 /* How many of the photos listed are selected. */
