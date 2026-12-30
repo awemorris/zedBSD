@@ -381,8 +381,11 @@ timing_step(
 	int steps;
 	float step;
 
+	/* An end's output is 1 whatever the jump (jump-both and jump-none have another count of them than of steps). */
 	steps = timing->steps;
 	step = (float)(int)(progress * (float)steps);
+	if (progress >= 1.0f && (timing->jump == TIMING_JUMP_BOTH || timing->jump == TIMING_JUMP_NONE))
+		return 1.0f;
 	if (progress >= 1.0f)
 		step = (float)steps;
 	if (timing->jump == TIMING_JUMP_START) {

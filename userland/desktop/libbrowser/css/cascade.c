@@ -244,6 +244,23 @@ struct cascade_held {
 	uint64_t idle_bytes;
 };
 
+/* Which end of a keyframe interval a keyframe offered is kept for. */
+#define CASCADE_INTERVAL_FROM	1
+#define CASCADE_INTERVAL_TO	2
+
+/*
+ * The interval of keyframes a progress falls in, as they are offered: the progress, the keyframes at its ends (NULL: the
+ * underlying value) and their offsets, and whether two keyframes stand at an end the progress is past.
+ */
+struct cascade_interval {
+	float progress;
+	float from_offset;
+	float to_offset;
+	const struct css_keyframe *from;
+	const struct css_keyframe *to;
+	int repeated;
+};
+
 /*
  * The media list made for one text of a media attribute, so that the same text gets the same list and the engine's arena does
  * not grow each time a sheet with it comes back.  The text and the list are in the engine's arena.
@@ -2025,6 +2042,10 @@ static int cascade_offset_path_mix(struct css_intern *intern, struct css_calc_ho
 static int cascade_offset_shape_mix(struct css_engine *engine, const struct css_offset_path *from, const struct css_offset_path *to, float share, struct css_style *style);
 static int cascade_keyframe_slot_cmp(const void *left, const void *right);
 static int cascade_keyframe_timing_equal(const struct vm_string *a, const struct vm_string *b);
+static float cascade_animation_ease(const struct css_animation *animation, const struct css_keyframe *frame, float share);
+static void cascade_interval_start(struct cascade_interval *interval, float progress);
+static int cascade_interval_offer(struct cascade_interval *interval, const struct css_keyframe *frame);
+static float cascade_interval_share(const struct css_animation *animation, const struct cascade_interval *interval);
 static void cascade_keyframe_meta(const struct css_keyframe *frame, const struct css_animation *animation, const struct vm_string **timing_out, int *composite_out);
 static const struct css_keyframes_rule *cascade_keyframes_rule(const struct css_engine *engine, const void *tree, const struct vm_string *name);
 static int cascade_keyframes_written_later(const struct css_keyframes_rule *rule, size_t place, const struct css_declaration *declaration);
@@ -29994,6 +30015,86 @@ cascade_animation_timed(
 	return 1;
 }
 
+/* Begins the search for the interval of a progress: until keyframes are offered, the underlying value stands at both ends. */
+static void
+cascade_interval_start(
+	struct cascade_interval *interval,
+	float progress)
+{
+	interval->progress = progress;
+	interval->from_offset = 0.0f;
+	interval->to_offset = 1.0f;
+	interval->from = NULL;
+	interval->to = NULL;
+	interval->repeated = 0;
+}
+
+/*
+ * Offers a keyframe that sets the property, in the rule's order; returns which
+ * end of the interval its value is to be kept for (CASCADE_INTERVAL_FROM or
+ * _TO, or 0 for neither).
+ *
+ * The interval begins at the last keyframe at or before the progress that is
+ * before 1 (below 0, at 0) and ends at the next one, so that past either end
+ * the nearest interval goes on (Web Animations).  Of two keyframes at 0 a
+ * progress below it takes the first's value, and of two at 1 a progress from 1
+ * takes the last's.
+ */
+static int
+cascade_interval_offer(
+	struct cascade_interval *interval,
+	const struct css_keyframe *frame)
+{
+	float offset;
+	float at;
+
+	offset = frame->offset;
+	at = interval->progress > 0.0f ? interval->progress : 0.0f;
+
+	/* It can begin the interval. */
+	if (offset < 1.0f && offset <= at) {
+		if (interval->progress < 0.0f && interval->from != NULL && interval->from != frame) {
+			interval->repeated = 1;
+			return 0;
+		}
+		if (interval->from != NULL && offset < interval->from_offset)
+			return 0;
+		interval->from = frame;
+		interval->from_offset = offset;
+		return CASCADE_INTERVAL_FROM;
+	}
+
+	/* Or end it: the first after the progress, and from 1 on the last at 1. */
+	if (interval->to != NULL && interval->to != frame) {
+		if (interval->progress < 1.0f && offset >= interval->to_offset)
+			return 0;
+		if (interval->progress >= 1.0f)
+			interval->repeated = 1;
+	}
+	interval->to = frame;
+	interval->to_offset = offset;
+	return CASCADE_INTERVAL_TO;
+}
+
+/*
+ * The share of the interval passed, eased: below 0 or past 1 when the progress
+ * is past an end.  Where two keyframes stand at that end it is one value alone.
+ */
+static float
+cascade_interval_share(
+	const struct css_animation *animation,
+	const struct cascade_interval *interval)
+{
+	float share;
+
+	if (interval->repeated)
+		return interval->progress < 0.0f ? 0.0f : 1.0f;
+	share = 0.0f;
+	if (interval->to_offset > interval->from_offset)
+		share = (interval->progress - interval->from_offset) / (interval->to_offset - interval->from_offset);
+	return cascade_animation_ease(animation, interval->from, share);
+}
+
 /*
  * Applies the timing function of the keyframe an interval of an animation starts from to the share of the interval passed: the
  * keyframe's own animation-timing-function, else the animation's (which a missing keyframe at an end has).
@@ -30053,13 +30154,11 @@ cascade_animation_opacity(
 	struct css_style *scratch,
 	float progress)
 {
+	struct cascade_interval interval;
+	int ends;
 	const struct css_keyframe *frame;
-	const struct css_keyframe *from_frame;
-	const struct css_keyframe *to_frame;
 	float from;
 	float to;
-	float from_offset;
-	float to_offset;
 	float share;
 	size_t index;
 	size_t declaration;
@@ -30068,10 +30167,7 @@ cascade_animation_opacity(
 	given = 0;
 	from = style->opacity;
 	to = style->opacity;
-	from_offset = 0.0f;
-	to_offset = 1.0f;
-	from_frame = NULL;
-	to_frame = NULL;
+	cascade_interval_start(&interval, progress);
 
 	/* The interval begins at the last keyframe before the progress and ends at the first after it; a keyframe's later value wins. */
 	for (index = 0; index < rule->frame_count; index++) {
@@ -30088,20 +30184,14 @@ cascade_animation_opacity(
 			}
 			if (cascade_animation_composite(animation, frame) != 0)
 				scratch->opacity += style->opacity;
-			if (frame->offset <= progress && (from_frame == NULL || frame->offset >= from_offset)) {
-				from_offset = frame->offset;
-				from_frame = frame;
+			ends = cascade_interval_offer(&interval, frame);
+			if ((ends & CASCADE_INTERVAL_FROM) != 0)
 				from = scratch->opacity;
-			}
-			if (frame->offset >= progress && (to_frame == NULL || frame->offset < to_offset || frame == to_frame)) {
-				to_offset = frame->offset;
-				to_frame = frame;
+			if ((ends & CASCADE_INTERVAL_TO) != 0)
 				to = scratch->opacity;
-			}
 		}
 	}
-	share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-	share = cascade_animation_ease(animation, from_frame, share);
+	share = cascade_interval_share(animation, &interval);
 	style->opacity = from + (to - from) * share;
 	if (style->opacity < 0.0f)
 		style->opacity = 0.0f;
@@ -30298,16 +30388,13 @@ cascade_animation_motion(
 	struct css_style *from;
 	struct css_style *to;
 	struct css_style *ref;
+	struct cascade_interval interval;
+	int ends;
 	const struct css_keyframe *frame;
-	const struct css_keyframe *from_frame;
-	float from_offset;
-	float to_offset;
 	float share;
 	size_t index;
 	int at_start;
 	int at_end;
-	int found_from;
-	int found_to;
 	int have_ref;
 	int sets;
 	int moved;
@@ -30343,11 +30430,7 @@ cascade_animation_motion(
 	}
 	*from = *style;
 	*to = *style;
-	from_offset = 0.0f;
-	to_offset = 1.0f;
-	found_from = 0;
-	found_to = 0;
-	from_frame = NULL;
+	cascade_interval_start(&interval, progress);
 	moved = 0;
 	for (index = 0; index < rule->frame_count; index++) {
 		frame = &rule->frames[index];
@@ -30365,26 +30448,21 @@ cascade_animation_motion(
 		}
 		if (!apply)
 			continue;
-		if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
-			from_offset = frame->offset;
-			found_from = 1;
-			from_frame = frame;
+		ends = cascade_interval_offer(&interval, frame);
+		if ((ends & CASCADE_INTERVAL_FROM) != 0)
 			*from = *scratch;
-		}
-		if (frame->offset >= progress && (!found_to || frame->offset < to_offset)) {
-			to_offset = frame->offset;
-			found_to = 1;
+		if ((ends & CASCADE_INTERVAL_TO) != 0)
 			*to = *scratch;
-		}
 	}
 	*moves = moved;
 	if (apply) {
-		share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-		if (share < 0.0f)
-			share = 0.0f;
-		if (share > 1.0f)
-			share = 1.0f;
-		share = cascade_animation_ease(animation, from_frame, share);
+		share = cascade_interval_share(animation, &interval);
+
+		/* A share of one end is that keyframe's value alone, in its own units. */
+		if (share == 1.0f)
+			*from = *to;
+		if (share == 0.0f)
+			*to = *from;
 
 		/* With no memory for the shared value the style keeps its own. */
 		(void)cascade_motion_style_mix(engine, channel, from, to, share, style);
@@ -32915,13 +32993,12 @@ cascade_animation_others(
 	struct css_mask_more mask_under;
 	struct css_mask_more from_mask;
 	struct css_mask_more to_mask;
+	struct cascade_interval interval;
 	const struct css_keyframe *frame;
 	const struct css_keyframe *from_frame;
 	const struct css_keyframe *to_frame;
 	const struct css_keyframe *chosen;
 	const struct css_shape *shape;
-	float from_offset;
-	float to_offset;
 	float share;
 	size_t index;
 	size_t at;
@@ -32948,29 +33025,19 @@ cascade_animation_others(
 			seen[group / 8] |= (unsigned char)(1U << (group % 8));
 
 			/* The nearest keyframes before and after the progress that set it. */
-			from_frame = NULL;
-			to_frame = NULL;
-			from_offset = 0.0f;
-			to_offset = 1.0f;
+			cascade_interval_start(&interval, progress);
 			for (at = 0; at < rule->frame_count; at++) {
 				frame = &rule->frames[at];
-				if (!cascade_animation_group_frame(engine, NULL, parent, frame, group, 0))
-					continue;
-				if (frame->offset <= progress && (from_frame == NULL || frame->offset >= from_offset)) {
-					from_offset = frame->offset;
-					from_frame = frame;
-				}
-				if ((progress < 1.0f ? frame->offset > progress : frame->offset >= progress) && (to_frame == NULL || frame->offset < to_offset)) {
-					to_offset = frame->offset;
-					to_frame = frame;
-				}
+				if (cascade_animation_group_frame(engine, NULL, parent, frame, group, 0))
+					(void)cascade_interval_offer(&interval, frame);
 			}
+			share = cascade_interval_share(animation, &interval);
+			from_frame = interval.from;
+			to_frame = interval.to;
 
-			/* An interval of no width, at the end, is the last keyframe's value alone, in its own units. */
-			if (from_frame != NULL && to_offset <= from_offset)
-				to_frame = from_frame;
-			share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-			share = cascade_animation_ease(animation, from_frame, share);
+			/* At the end, the last keyframe's value alone, in its own units. */
+			if (progress >= 1.0f && share == 1.0f && to_frame != NULL)
+				from_frame = to_frame;
 			work[0] = *style;
 			work[1] = *style;
 
@@ -33135,16 +33202,15 @@ cascade_animation_one(
 	int clocks,
 	float *at)
 {
+	struct cascade_interval interval;
+	int ends;
 	const struct css_keyframe *frame;
-	const struct css_keyframe *from_frame;
 	struct css_style *scratch;
 	const struct css_filter *own;
 	const struct css_filter *filter_items;
 	struct css_filter from[CSS_FILTERS];
 	struct css_filter to[CSS_FILTERS];
 	struct css_filter mixed[CSS_FILTERS];
-	float from_offset;
-	float to_offset;
 	float progress;
 	float share;
 	size_t index;
@@ -33153,8 +33219,6 @@ cascade_animation_one(
 	int to_count;
 	int property;
 	int pass;
-	int found_from;
-	int found_to;
 	int count;
 	const struct css_track *from_tracks;
 	const struct css_track *to_tracks;
@@ -33200,11 +33264,7 @@ cascade_animation_one(
 	for (pass = 0; pass < 2; pass++) {
 		property = pass == 0 ? CSS_PROP_BACKDROP_FILTER : CSS_PROP_FILTER;
 		own = pass == 0 ? style->backdrop_filters : style->filters;
-		from_offset = 0.0f;
-		to_offset = 1.0f;
-		found_from = 0;
-		found_to = 0;
-		from_frame = NULL;
+		cascade_interval_start(&interval, progress);
 		from_count = pass == 0 ? style->backdrop_filter_count : style->filter_count;
 		to_count = from_count;
 		cascade_filters_copy(from, own, from_count);
@@ -33218,26 +33278,21 @@ cascade_animation_one(
 					continue;
 				*scratch = *style;
 				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
-				if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
-					from_offset = frame->offset;
-					found_from = 1;
-					from_frame = frame;
+				ends = cascade_interval_offer(&interval, frame);
+				if ((ends & CASCADE_INTERVAL_FROM) != 0) {
 					from_count = pass == 0 ? scratch->backdrop_filter_count : scratch->filter_count;
 					cascade_filters_copy(from, pass == 0 ? scratch->backdrop_filters : scratch->filters, from_count);
 				}
-				if (frame->offset >= progress && (!found_to || frame->offset < to_offset)) {
-					to_offset = frame->offset;
-					found_to = 1;
+				if ((ends & CASCADE_INTERVAL_TO) != 0) {
 					to_count = pass == 0 ? scratch->backdrop_filter_count : scratch->filter_count;
 					cascade_filters_copy(to, pass == 0 ? scratch->backdrop_filters : scratch->filters, to_count);
 				}
 			}
 		}
-		if (!found_from && !found_to)
+		if (interval.from == NULL && interval.to == NULL)
 			continue;
 		/* An easing that overshoots is held to the ends: past them a filter's amount or a track's size may have no value (a negative blur). */
-		share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-		share = cascade_animation_ease(animation, from_frame, share);
+		share = cascade_interval_share(animation, &interval);
 		if (share < 0.0f)
 			share = 0.0f;
 		if (share > 1.0f)
@@ -33262,11 +33317,7 @@ cascade_animation_one(
 		property = pass == 0 ? CSS_PROP_GRID_TEMPLATE_COLUMNS : CSS_PROP_GRID_TEMPLATE_ROWS;
 		own_tracks = pass == 0 ? style->columns : style->rows;
 		own_count = pass == 0 ? style->column_count : style->row_count;
-		from_offset = 0.0f;
-		to_offset = 1.0f;
-		found_from = 0;
-		found_to = 0;
-		from_frame = NULL;
+		cascade_interval_start(&interval, progress);
 		from_tracks = own_tracks;
 		to_tracks = own_tracks;
 		from_tracks_count = own_count;
@@ -33280,26 +33331,21 @@ cascade_animation_one(
 					continue;
 				*scratch = *style;
 				cascade_animation_apply_decl(engine, scratch, parent, &frame->declarations[declaration]);
-				if (frame->offset <= progress && (!found_from || frame->offset >= from_offset)) {
-					from_offset = frame->offset;
-					found_from = 1;
-					from_frame = frame;
+				ends = cascade_interval_offer(&interval, frame);
+				if ((ends & CASCADE_INTERVAL_FROM) != 0) {
 					from_tracks = pass == 0 ? scratch->columns : scratch->rows;
 					from_tracks_count = pass == 0 ? scratch->column_count : scratch->row_count;
 				}
-				if (frame->offset >= progress && (!found_to || frame->offset < to_offset)) {
-					to_offset = frame->offset;
-					found_to = 1;
+				if ((ends & CASCADE_INTERVAL_TO) != 0) {
 					to_tracks = pass == 0 ? scratch->columns : scratch->rows;
 					to_tracks_count = pass == 0 ? scratch->column_count : scratch->row_count;
 				}
 			}
 		}
-		if (!found_from && !found_to)
+		if (interval.from == NULL && interval.to == NULL)
 			continue;
 		/* An easing that overshoots is held to the ends: past them a filter's amount or a track's size may have no value (a negative blur). */
-		share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-		share = cascade_animation_ease(animation, from_frame, share);
+		share = cascade_interval_share(animation, &interval);
 		if (share < 0.0f)
 			share = 0.0f;
 		if (share > 1.0f)
@@ -33637,6 +33683,7 @@ cascade_animation_customs(
 	const struct css_animation *animation,
 	float progress)
 {
+	struct cascade_interval interval;
 	const struct css_keyframe *frame;
 	const struct css_keyframe *from_frame;
 	const struct css_keyframe *to_frame;
@@ -33646,8 +33693,6 @@ cascade_animation_customs(
 	const struct css_declaration *to_decl;
 	const struct css_declaration *shown;
 	const struct css_property_rule *registered;
-	float from_offset;
-	float to_offset;
 	float share;
 	size_t index;
 	size_t at;
@@ -33683,25 +33728,19 @@ cascade_animation_customs(
 				continue;
 
 			/* The nearest keyframes before and after the progress that set it. */
-			from_frame = NULL;
-			to_frame = NULL;
-			from_offset = 0.0f;
-			to_offset = 1.0f;
+			cascade_interval_start(&interval, progress);
 			for (before = 0; before < rule->frame_count; before++) {
 				frame = &rule->frames[before];
-				if (cascade_keyframe_custom(frame, declaration->custom_name) == NULL)
-					continue;
-				if (frame->offset <= progress && (from_frame == NULL || frame->offset >= from_offset)) {
-					from_offset = frame->offset;
-					from_frame = frame;
-				}
-				if ((progress < 1.0f ? frame->offset > progress : frame->offset >= progress) && (to_frame == NULL || frame->offset < to_offset)) {
-					to_offset = frame->offset;
-					to_frame = frame;
-				}
+				if (cascade_keyframe_custom(frame, declaration->custom_name) != NULL)
+					(void)cascade_interval_offer(&interval, frame);
 			}
-			share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-			share = cascade_animation_ease(animation, from_frame, share);
+			share = cascade_interval_share(animation, &interval);
+			from_frame = interval.from;
+			to_frame = interval.to;
+
+			/* At the end, the last keyframe's value alone, as it wrote it. */
+			if (progress >= 1.0f && share == 1.0f && to_frame != NULL)
+				from_frame = to_frame;
 
 			/* The place of its value: the one an animation before this one gave, else a new one. */
 			for (slot = 0; slot < engine->work.anim_custom_count; slot++) {

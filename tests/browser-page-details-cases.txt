@@ -356,3 +356,15 @@ t(deg+' '+Math.round(r.left)+' '+Math.round(r.width)+' '+[b,d].map(function(e){r
 <script>function h(x, y) { return document.elementFromPoint(x, y).id; } t(h(10, 10), h(50, 10), h(95, 20), h(80, 20), h(130, 10), h(170, 10)); t(css('n', 'pointerEvents'), css('f', 'pointerEvents'), css('o', 'pointerEvents'), css('b', 'pointerEvents'))</script>
 = n f b s v b
 = all fill visiblepainted auto
+@@ keyframes-past-ends
+<div id=a style="width:0;height:5px"></div><script>
+function at(frames, easing, time, prop) { var a = $('a').animate(frames, { duration: 1000, fill: 'both', easing: easing }); a.pause(); a.currentTime = time; var v = css('a', prop); a.cancel(); return v }
+var over = 'cubic-bezier(0.3,1.8,0.7,1.8)', under = 'cubic-bezier(0.3,-0.8,0.7,-0.8)';
+t(at({ width: ['0px', '1000px'] }, over, 500, 'width'), at({ marginLeft: ['0px', '1000px'] }, under, 500, 'margin-left'), at({ width: ['100px', '1000px'] }, under, 500, 'width'));
+t(at({ opacity: [0, 0.8] }, over, 500, 'opacity'), at({ color: ['rgb(0, 0, 0)', 'rgb(200, 0, 0)'] }, over, 500, 'color'));
+t(at([{ offset: 0, marginLeft: '10px', easing: 'ease' }, { offset: 0, marginLeft: '20px' }, { marginLeft: '1000px' }], under, 500, 'margin-left'), at([{ marginLeft: '0px' }, { offset: 1, marginLeft: '500px', easing: 'ease' }, { offset: 1, marginLeft: '700px' }], over, 500, 'margin-left'));
+t(at([{ width: '0px', easing: 'steps(2, jump-both)' }, { width: '900px' }], 'linear', 1000, 'width'), at([{ width: '0px', easing: 'steps(2, jump-none)' }, { width: '900px' }], 'linear', 1000, 'width'))</script>
+= 1475px -475px 0px
+= 1 rgb(255, 0, 0)
+= 10px 700px
+= 900px 900px
