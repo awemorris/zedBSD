@@ -2272,6 +2272,7 @@ check_interface_formats(
 {
 	static const char *const left_out[] = {"r16unorm", "r16snorm", "rg16unorm", "rg16snorm", "rgba16unorm", "rgba16snorm"};
 	enum webgpu_format format;
+	const char *comment;
 	const char *cursor;
 	const char *end;
 	const char *name;
@@ -2295,6 +2296,13 @@ check_interface_formats(
 		name = strchr(cursor, '"');
 		if (name == NULL || name > end)
 			break;
+
+		/* The quotes of a comment name no format. */
+		comment = strstr(cursor, "//");
+		if (comment != NULL && comment < name) {
+			cursor = strchr(comment, '\n');
+			continue;
+		}
 
 		name++;
 		stop = strchr(name, '"');
