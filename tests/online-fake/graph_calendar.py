@@ -11,12 +11,19 @@
 # "all_day", "rule": {"pattern","range"}, "changes": {"YYYY-MM-DD": {...}},
 # "cancelled": ["YYYY-MM-DD"], "fields": {...}, "body_size": N}],
 # "master_in_delta": true, "no_delta": ["calendar id"], "page": N,
-# "repeat": "same"|"conflict"|"forget"}.
+# "repeat": "same"|"conflict"|"forget", "account": "address",
+# "ignore_match": true, "patch_error": "code",
+# "meddle": {"id", "set": {...}, "times": N}}.
+#
+# Every event carries a version in its etag; PATCH and DELETE answer 412 when
+# If-Match names another one, unless "ignore_match".  "meddle" changes an event
+# right after it was read, as somebody else would.
 #
 # A new event with the transactionId of one made before is answered with that
 # one ("same"), refused with 409 ("conflict") or made a second time
 # ("forget").  get_stats gives the events made and the requests that repeated
-# a mark, get_data the bodies received and the mails sent to other people.
+# a mark, get_data the bodies received, the changes and removals made, the
+# events left and the mails sent to other people.
 #
 # Delta links carry "<generation>.<number>.<start>.<end>", next links
 # "<generation>.<snapshot>.<position>"; "expire_marks" starts a new
@@ -114,6 +121,12 @@ class CalendarStore:
         self.mails = {}
         self.created = 0
         self.duplicates = 0
+        self.account = "user@example.com"
+        self.ignore_match = False
+        self.patch_error = None
+        self.meddle = None
+        self.patches = []
+        self.removals = []
 
     def load(self, data):
         with self.lock:
@@ -124,6 +137,12 @@ class CalendarStore:
             self.no_delta = list(data.get("no_delta", []))
             self.page = int(data.get("page", 0))
             self.repeat = data.get("repeat", "same")
+            self.account = data.get("account", "user@example.com")
+            self.ignore_match = bool(data.get("ignore_match", False))
+            self.patch_error = data.get("patch_error")
+            self.meddle = json.loads(json.dumps(data.get("meddle")))
+            self.patches = []
+            self.removals = []
             self.marks = {}
             self.bodies = []
             self.mails = {}
@@ -151,6 +170,8 @@ class CalendarStore:
             elif op == "event_put":
                 event = json.loads(json.dumps(payload["event"]))
                 old = self.events.get(event["id"])
+                if old:
+                    event["version"] = old.get("version", 1) + 1
                 ids = self.element_ids(old)
                 self.events[event["id"]] = event
                 self.note(event["calendar"], ids + self.element_ids(event))
@@ -158,8 +179,13 @@ class CalendarStore:
                 old = self.events.pop(payload["id"], None)
                 if old:
                     self.note(old["calendar"], self.element_ids(old))
+            elif op == "meddle":
+                self.meddle = dict(payload["meddle"])
+            elif op == "event_set":
+                self.set_fields(self.events[payload["id"]], payload["set"])
             elif op in ("turn_change", "turn_cancel"):
                 event = self.events[payload["id"]]
+                event["version"] = event.get("version", 1) + 1
                 if op == "turn_change":
                     event.setdefault("changes", {})[payload["date"]] = payload["change"]
                 else:
@@ -172,6 +198,16 @@ class CalendarStore:
     def note(self, calendar_id, ids):
         self.sequence += 1
         self.log.append((self.sequence, calendar_id, ids))
+
+    def set_fields(self, event, values):
+        """Somebody else's change of an event: its members, or its fields."""
+        for key, value in values.items():
+            if key == "fields":
+                event.setdefault("fields", {}).update(value)
+            else:
+                event[key] = value
+        event["version"] = event.get("version", 1) + 1
+        self.note(event["calendar"], self.element_ids(event))
 
     def turn_id(self, event, day):
         return f"{event['id']}.o.{day}"
@@ -188,10 +224,11 @@ class CalendarStore:
     def base_element(self, event, start, end, element_id):
         zone = event.get("zone", "UTC")
         all_day = bool(event.get("all_day", False))
-        element = {"id": element_id, "@odata.etag": "W/\"e\"", "isAllDay": all_day,
+        element = {"id": element_id, "@odata.etag": self.etag_of(event), "isAllDay": all_day,
                    "originalStartTimeZone": event.get("zone_label", zone),
                    "originalEndTimeZone": event.get("zone_label", zone),
-                   "isOrganizer": True}
+                   "isOrganizer": True, "attendees": [],
+                   "organizer": {"emailAddress": {"name": "User", "address": self.account}}}
         if all_day:
             element["start"] = graph_time(start)
             element["end"] = graph_time(end)
@@ -200,11 +237,15 @@ class CalendarStore:
             element["end"] = graph_time(to_utc(end, zone))
         return element
 
+    def etag_of(self, event):
+        return f"W/\"v{event.get('version', 1)}\""
+
     def texts(self, element, event, change):
         element["subject"] = change.get("subject", event.get("subject", ""))
         element["location"] = {"displayName": change.get("location", event.get("location", ""))}
         element["body"] = {"contentType": "text", "content": "a" * int(event.get("body_size", 0))}
         element.update(event.get("fields", {}))
+        element.update(change.get("fields", {}))
 
     def single_element(self, event):
         element = self.base_element(event, local(event["start"]), local(event["end"]), event["id"])
@@ -358,14 +399,96 @@ class CalendarStore:
             out["@odata.nextLink"] = self.link(req, urllib.parse.urlencode(kept + [("$skip", str(skip + size))], safe="$:"))
         return reply(200, out)
 
-    def one_event(self, path):
-        wanted = urllib.parse.unquote(path.rsplit("/", 1)[1])
+    def one_event(self, req, wanted):
         event = self.events.get(wanted)
         if event is None:
             return error_reply(404, "ErrorItemNotFound")
-        if event.get("type") == "series":
-            return reply(200, self.master_element(event))
-        return reply(200, self.single_element(event))
+        element = self.element_of(event)
+        if req["query"].get("$expand") == ["exceptionOccurrences"]:
+            element["exceptionOccurrences"] = [self.turn_element(event, day)
+                                               for day in sorted(event.get("changes", {}))]
+            return reply(200, element)
+        out = reply(200, element)
+        meddle = self.meddle
+        if meddle and meddle["id"] == wanted and meddle.get("times", 1) != 0:
+            meddle["times"] = meddle.get("times", 1) - 1
+            values = dict(meddle["set"])
+            for key, value in values.items():
+                if isinstance(value, str) and "#" in value:
+                    values[key] = value.replace("#", str(event.get("version", 1)))
+            self.set_fields(event, values)
+        return out
+
+    def match_fails(self, req, event):
+        given = req["headers"].get("if-match")
+        return not self.ignore_match and given is not None and given != self.etag_of(event)
+
+    def tell_others(self, event, how):
+        attendees = event.get("fields", {}).get("attendees", [])
+        for change in event.get("changes", {}).values():
+            attendees = attendees + change.get("fields", {}).get("attendees", [])
+        others = [a for a in attendees if a.get("emailAddress", {}).get("address") != self.account]
+        if others:
+            self.mails[how] = self.mails.get(how, 0) + len(others)
+
+    def patch(self, req, wanted):
+        """A change of an event: only the members the body names."""
+        if not req["headers"].get("content-type", "").startswith("application/json"):
+            return error_reply(415, "unsupportedMediaType")
+        event = self.events.get(wanted)
+        if event is None:
+            return error_reply(404, "ErrorItemNotFound")
+        if self.match_fails(req, event):
+            return error_reply(412, "ErrorIrresolvableConflict")
+        if self.patch_error:
+            return error_reply(400, self.patch_error)
+        body = json.loads(req["body"].decode("utf-8"))
+        old = self.element_ids(event)
+        rule = body.get("recurrence", event.get("rule"))
+        start = body.get("start", {}).get("dateTime", event["start"])
+        if "recurrence" in body and rule and "start" in body and rule["range"]["startDate"] != start[:10]:
+            return error_reply(400, "ErrorRecurrenceStart")
+        if "start" in body:
+            zone = ZONES.get(body["start"].get("timeZone"))
+            if zone is None:
+                return error_reply(400, "ErrorTimeZone")
+            event["zone"] = zone
+            event["zone_label"] = body["start"]["timeZone"]
+            event["start"] = body["start"]["dateTime"]
+            event["end"] = body["end"]["dateTime"]
+        if "isAllDay" in body:
+            event["all_day"] = bool(body["isAllDay"])
+        if "subject" in body:
+            event["subject"] = body["subject"]
+        if "location" in body:
+            event["location"] = body["location"].get("displayName", "")
+        for key in ("body", "isReminderOn", "reminderMinutesBeforeStart"):
+            if key in body:
+                event.setdefault("fields", {})[key] = body[key]
+        if "recurrence" in body:
+            if body["recurrence"] is None:
+                event.pop("rule", None)
+                event["type"] = "single"
+            else:
+                event["rule"] = body["recurrence"]
+                event["type"] = "series"
+        event["version"] = event.get("version", 1) + 1
+        self.patches.append({"id": wanted, "body": body, "match": req["headers"].get("if-match")})
+        self.tell_others(event, "patch")
+        self.note(event["calendar"], old + self.element_ids(event))
+        return reply(200, self.element_of(event))
+
+    def remove(self, req, wanted):
+        event = self.events.get(wanted)
+        if event is None:
+            return error_reply(404, "ErrorItemNotFound")
+        if self.match_fails(req, event):
+            return error_reply(412, "ErrorIrresolvableConflict")
+        self.removals.append(wanted)
+        self.tell_others(event, "delete")
+        del self.events[wanted]
+        self.note(event["calendar"], self.element_ids(event))
+        return (204, {}, b"")
 
     def create(self, req, calendar_id):
         """A new event of a calendar, from the body of a request."""
@@ -439,13 +562,19 @@ class CalendarStore:
         if req["method"] == "POST" and made:
             with self.lock:
                 return self.create(req, urllib.parse.unquote(made.group(1)))
+        single = re.match(r"^/v1\.0/me/events/([^/]+)$", path)
+        if single and req["method"] in ("PATCH", "DELETE"):
+            with self.lock:
+                if req["method"] == "PATCH":
+                    return self.patch(req, urllib.parse.unquote(single.group(1)))
+                return self.remove(req, urllib.parse.unquote(single.group(1)))
         if req["method"] != "GET":
             return error_reply(501, "notSupported")
         with self.lock:
             if path == "/v1.0/me/calendars":
                 return self.list_calendars(req)
-            if path.startswith("/v1.0/me/events/"):
-                return self.one_event(path)
+            if single:
+                return self.one_event(req, urllib.parse.unquote(single.group(1)))
             calendar_id = self.calendar_of(path)
             if calendar_id is None:
                 return error_reply(404, "ErrorItemNotFound")
@@ -480,4 +609,5 @@ def get_stats():
 
 def get_data():
     with STORE.lock:
-        return {"bodies": STORE.bodies, "mails": STORE.mails}
+        return {"bodies": STORE.bodies, "mails": STORE.mails, "patches": STORE.patches,
+                "removals": STORE.removals, "events": STORE.events}

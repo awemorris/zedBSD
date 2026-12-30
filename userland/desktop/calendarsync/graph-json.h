@@ -26,6 +26,17 @@ struct cg_form {
 };
 
 /*
+ * Fills form with the start of a "when", its clock kept in clock: what a rule
+ * of the same change counts from.
+ */
+int cg_form_of(struct mj_value *when, struct ce_time *clock, struct cg_form *form, const char **word);	/* ENOTSUP, EINVAL, ENOMEM */
+
+/*
+ * The zone name a rule of the form is sent with; NULL: a day-long one.
+ */
+const char *cg_form_zone_name(const struct cg_form *form);
+
+/*
  * Puts the fields of set that are there into body.  *word is the reason to
  * refuse with when ENOTSUP is returned, else NULL.
  */

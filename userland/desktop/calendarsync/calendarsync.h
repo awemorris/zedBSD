@@ -15,6 +15,7 @@
 #ifndef CALENDARSYNC_H
 #define CALENDARSYNC_H
 
+#include "userland/desktop/calendar/core/item.h"
 #include "userland/desktop/calendar/core/record.h"
 #include "userland/desktop/libonline/daemon.h"
 #include "userland/desktop/libonline/queue.h"
@@ -26,6 +27,13 @@
 struct cs_found {
 	struct ce_calendar *calendars;
 	size_t count;
+};
+
+/* What the service has of an object a waiting change is on. */
+struct cs_there {
+	struct ce_item *item;		/* NULL: it is gone */
+	char *key;			/* of its item in the table */
+	struct mj_value *raw;		/* as the service said it, for what it alone knows */
 };
 
 /* What one round of one calendar needs.  seen is the service's own, NULL at the start. */
@@ -50,6 +58,11 @@ struct cs_service {
 	/* The writing side; NULL: refused. */
 	void (*create)(struct ol_worker *worker, struct ol_change *change, struct ol_settle *settle, struct ol_outcome *outcome);
 	void (*created)(struct ol_worker *worker, const struct ol_change *change, struct ol_settle *settle, struct ol_outcome *outcome);	/* finds what change made; OL_DONE with settle->gone when it is not there */
+	void (*fetch)(struct ol_worker *worker, const struct ol_change *change, const void *item, size_t length, struct cs_there *there, struct ol_outcome *outcome);	/* the object as it is now; item: its record in the table, NULL: read it */
+	void (*change)(struct ol_worker *worker, const struct ol_change *change, const struct cs_there *there, struct mj_value *left, struct ol_settle *settle, struct ol_outcome *outcome);
+	void (*remove)(struct ol_worker *worker, const struct ol_change *change, const struct cs_there *there, struct ol_settle *settle, struct ol_outcome *outcome);
+	void (*others)(struct ol_worker *worker, const struct cs_there *there, int *others, struct ol_outcome *outcome);	/* 1: someone but the user is in some part of it */
+	int (*as_told)(const struct ce_item *item, struct mj_value *patch);	/* rewrites the new values of a change as the service will tell them back; errno */
 };
 
 extern const struct ol_queue_ops cs_queue_ops;	/* queue.c */
@@ -65,5 +78,8 @@ void cs_end(struct ol_worker *worker);
 int cs_calendars_put(struct ol_db *db, const struct cs_found *found, int writes, int64_t now);	/* errno */
 int cs_calendars_read(struct ol_db *db, struct ce_calendar **calendars, size_t *count);		/* in their order */
 void cs_calendars_free(struct ce_calendar *calendars, size_t count);
+
+void cs_there_clear(struct cs_there *there);		/* queue.c */
+int cs_json_copy(const struct mj_value *from, struct mj_value **copy);	/* queue.c; EINVAL, EMSGSIZE, ENOMEM */
 
 #endif
