@@ -12,11 +12,13 @@ msg	This disk is too small.	Ce disque est trop petit.
 # userland/desktop/locale/installer.keys:8
 msg	The disk is too small to use this way.	Le disque est trop petit pour être utilisé ainsi.
 # userland/desktop/locale/installer.keys:9
-msg	The disk's partition table is damaged, so its free space is not known.	La table de partitions est endommagée, l'espace libre est donc inconnu.
+msg	The disk's partition table is damaged, so its free space is not known. "diskpart repair" in a terminal shows whether it can be repaired.	La table de partitions est endommagée, l'espace libre est donc inconnu. « diskpart repair » dans un terminal indique si elle peut être réparée.
 # userland/desktop/locale/installer.keys:10
 msg	Free space can be used only on a disk with a GPT partition table. Use the whole disk instead.	L'espace libre n'est utilisable que sur un disque à table GPT. Utilisez tout le disque.
 # userland/desktop/locale/installer.keys:11
 msg	The disk's partition table cannot be edited here.	La table de partitions du disque ne peut pas être modifiée ici.
+# userland/desktop/locale/installer.keys:95
+msg	One of the two copies of the disk's partition table is damaged. "diskpart repair" in a terminal can repair it.	L'une des deux copies de la table de partitions du disque est endommagée. « diskpart repair » dans un terminal peut la réparer.
 # userland/desktop/locale/installer.keys:13
 msg	EFI system	Système EFI
 # userland/desktop/locale/installer.keys:14

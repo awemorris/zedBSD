@@ -106,7 +106,7 @@ the target design; the implementation follows ([rules](../style.md)).
 - [Security keys and account sign-in](passkey.md):
   `passkey`, `passkey-fido2`, `libpasskey`, `fidoctl` and the compositor's
   security key dialog: what works, the rules, and which of them a new program
-  uses.
+  uses; the parts of the Secure PIN, which are not implemented yet.
 - [Online service synchronization](online-sync.md):
   The shared `libonline` store (`ol_db`), JSON helpers and synchronization
   building blocks used by external mail, calendar and cloud storage daemons.

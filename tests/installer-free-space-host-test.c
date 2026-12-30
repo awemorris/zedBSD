@@ -995,7 +995,12 @@ test_refusals(void)
 	test_refusal("free without a table", inst_free_refusal(&test_app, disk), gpt_only);
 	test_disk(512U, 100000U, "gpt");
 	test_app.probe.disk[0].restrictions = 1U;
-	test_refusal("free on a restricted table", inst_free_refusal(&test_app, disk), "The disk's partition table cannot be edited here.");
+	test_refusal("free on a table with one damaged copy", inst_free_refusal(&test_app, disk),
+		     "One of the two copies of the disk's partition table is damaged. \"diskpart repair\" in a terminal can repair it.");
+	test_app.probe.disk[0].restrictions = 2U;
+	test_refusal("free on a table the editor cannot change", inst_free_refusal(&test_app, disk), "The disk's partition table cannot be edited here.");
+	test_app.probe.disk[0].restrictions = 3U;
+	test_refusal("free on a table with both restrictions", inst_free_refusal(&test_app, disk), "The disk's partition table cannot be edited here.");
 
 	/* S3 free: another installation and an ESP not read are no reason. */
 	test_disk(512U, 100000U, "gpt");
@@ -1397,7 +1402,7 @@ test_damaged(void)
 	test_app.disk = 7U;
 	test_app.whole = -1;
 	test_refusal("no free space of a table unread", inst_free_refusal(&test_app, disk),
-		     "The disk's partition table is damaged, so its free space is not known.");
+		     "The disk's partition table is damaged, so its free space is not known. \"diskpart repair\" in a terminal shows whether it can be repaired.");
 	test_refusal("the whole disk may be used", inst_whole_refusal(&test_app, disk), NULL);
 
 	/* S2 names the damage and counts no partitions. */

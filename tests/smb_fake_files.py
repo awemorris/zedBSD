@@ -9,6 +9,7 @@ import os
 import stat
 import struct
 
+import smb_fake_rpc
 from smb_fake_wire import from_utf16, need, payload_slice, STATUS, utf16
 
 # The FileId that stands for the handle of the request before, in a compound.
@@ -49,8 +50,10 @@ OPTION_DIRECTORY = 0x00000001
 OPTION_NON_DIRECTORY = 0x00000040
 OPTION_REPARSE_POINT = 0x00200000
 
-# The one pipe of IPC$: what is written into a transaction comes out again.
-PIPE_NAME = "echo"
+# The pipes of IPC$: in "echo" what is written into a transaction comes out
+# again, and "srvsvc" lists the shares.
+PIPE_NAMES = ("echo", "srvsvc")
+STATUS_PIPE_DISCONNECTED = 0xC00000B0
 ATTRIBUTE_NORMAL = 0x80
 
 
@@ -170,8 +173,13 @@ class Handle:
         self.directory = False
         self.virtual = False
         self.pipe = False
-        # What a pipe holds for the next reads.
+        # What a pipe holds for the next reads: the rest of the message being
+        # read, then the messages after it, and whether it ends broken.
         self.rest = b""
+        self.messages = []
+        self.cut = False
+        # Whether the srvsvc interface of this pipe was bound.
+        self.bound = False
         self.fd = None
         self.delete_pending = False
         self.names = None
@@ -312,7 +320,7 @@ class FileCommands:
         name = from_utf16(payload_slice(request.message, offset, size, 120, "CREATE name"), "CREATE name")
         share = session.trees[request.header.tree].share
         if share.upper() == "IPC$":
-            if name != PIPE_NAME or options & OPTION_DIRECTORY:
+            if name not in PIPE_NAMES or options & OPTION_DIRECTORY:
                 raise Refused("OBJECT_NAME_NOT_FOUND")
         parts = parse_path(name)
         if disposition not in (1, 2, 3):
@@ -459,8 +467,10 @@ class FileCommands:
 
     def pipe_answer(self, handle, length, command):
         """Takes up to length bytes of what the pipe holds, as a READ or an IOCTL answers."""
+        if not handle.rest and handle.messages:
+            handle.rest = handle.messages.pop(0)
         if command == "READ" and not handle.rest:
-            raise Refused("END_OF_FILE")
+            raise Refused(STATUS_PIPE_DISCONNECTED if handle.cut else "END_OF_FILE")
         data, handle.rest = handle.rest[:length], handle.rest[length:]
         status = STATUS["BUFFER_OVERFLOW"] if handle.rest else STATUS["SUCCESS"]
         if command == "READ":
@@ -469,15 +479,24 @@ class FileCommands:
         head += struct.pack("<IIIIII", 112, 0, 112, len(data), 0, 0)
         return status, head + data
 
+    def rpc_fault(self, name):
+        """Whether the fault name spoils the answer of this IOCTL."""
+        return self.server.faults.hit(name, "IOCTL", self.log, self.number)
+
     def transceive(self, request, session):
-        """FSCTL_PIPE_TRANSCEIVE: the input goes into the pipe and comes out again."""
+        """FSCTL_PIPE_TRANSCEIVE: the input goes into the pipe, and the answer of the pipe comes out."""
         offset, size = struct.unpack_from("<II", request.body, 24)
         limit = struct.unpack_from("<I", request.body, 44)[0]
         data = payload_slice(request.message, offset, size, 120, "IOCTL input")
         handle = self.find_handle(request, session)
         if not handle.pipe:
             raise Refused("INVALID_DEVICE_REQUEST")
-        handle.rest = bytes(data)
+        if handle.parts == ["srvsvc"]:
+            messages, handle.cut = smb_fake_rpc.answer(self.options, handle, bytes(data), self.rpc_fault)
+            handle.rest = messages.pop(0) if messages else b""
+            handle.messages = messages
+        else:
+            handle.rest = bytes(data)
         return self.pipe_answer(handle, limit, "IOCTL")
 
     # -------------------------------------------------------- SET_INFO

@@ -22,6 +22,14 @@ Macintosh uses for the characters a server name may not have; symbolic links
 are shown as reparse points and never followed.  --many NAME=N shows at the
 top of every share a read only folder NAME of N empty files f000000 up.
 --reparse PATH=TAGHEX shows PATH (with "/") of every share as a reparse point.
+--deny-share NAME refuses a TREE_CONNECT to a share of --share with access denied.
+The pipe "srvsvc" of IPC$ answers the bind of its interface and NetrShareEnum
+at level 1.  It lists the shares of --share, IPC$, and those of --share-info
+NAME=TYPEHEX[:COMMENT] (without ":" the comment is a null pointer), which may
+name a share of --share to change it; --share-many N adds N shares "s0000" up.
+--rpc-fragment N sends the answer in fragments of N bytes of its stub.  The
+faults rpc-nak, rpc-fault, rpc-status, rpc-length and rpc-cut spoil the bind
+or the list.
 In a compound, the related requests after a failed CREATE fail as it did;
 after another failure this server goes on with the handle, unless the fault
 chain-error makes it carry that status too.
@@ -78,6 +86,7 @@ def parse_arguments(arguments):
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--vectors", default=os.path.join(HERE, "data", "smb-vectors.txt"))
     parser.add_argument("--share", action="append", default=[], metavar="NAME=DIRECTORY")
+    parser.add_argument("--deny-share", action="append", default=[], metavar="NAME")
     parser.add_argument("--user", action="append", default=[], metavar="NAME:PASSWORD")
     parser.add_argument("--log")
     parser.add_argument("--guest", action="store_true")
@@ -102,6 +111,9 @@ def parse_arguments(arguments):
     parser.add_argument("--fault", action="append", default=[], metavar="NAME[@COMMAND][:N]")
     parser.add_argument("--many", action="append", default=[], metavar="NAME=N")
     parser.add_argument("--reparse", action="append", default=[], metavar="PATH=TAGHEX")
+    parser.add_argument("--share-info", action="append", default=[], metavar="NAME=TYPEHEX[:COMMENT]")
+    parser.add_argument("--share-many", type=int, default=0, metavar="N")
+    parser.add_argument("--rpc-fragment", type=int, default=4256, metavar="N")
     values = parser.parse_args(arguments)
     if values.self_test:
         return values, None
@@ -114,6 +126,7 @@ def parse_arguments(arguments):
         options.shares[name] = os.path.abspath(directory)
     if not options.shares:
         parser.error("at least one --share is needed")
+    options.denied = set(values.deny_share)
     for text in values.user:
         name, separator, password = text.partition(":")
         if not separator or not name:
@@ -139,10 +152,20 @@ def parse_arguments(arguments):
             if not path:
                 raise ValueError("--reparse needs PATH=TAGHEX: " + text)
             options.reparse[path] = int(tag, 16)
+        for text in values.share_info:
+            name, separator, rest = text.partition("=")
+            kind, colon, comment = rest.partition(":")
+            if not name or not separator:
+                raise ValueError("--share-info needs NAME=TYPEHEX[:COMMENT]: " + text)
+            options.share_info.append((name, int(kind, 16), comment if colon else None))
     except (KeyError, ValueError) as error:
         parser.error("bad value: %s" % error)
     if values.credits < 1 or values.max_io < 1:
         parser.error("--credits and --max-io are 1 or more")
+    if not 0 <= values.share_many <= 10000 or not 1 <= values.rpc_fragment <= 4256:
+        parser.error("--share-many is 0 to 10000 and --rpc-fragment 1 to 4256")
+    options.share_many = values.share_many
+    options.rpc_fragment = values.rpc_fragment
     options.log = values.log
     options.guest = values.guest
     options.anonymous = values.anonymous

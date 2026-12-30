@@ -41,6 +41,8 @@ FAULTS = {
     "bad-entry": "QUERY_DIRECTORY", "long-read": "READ", "long-write": "WRITE",
     "stall": "READ", "chain-error": "CLOSE", "encrypt-flag": "SESSION_SETUP",
     "bad-mic": "SESSION_SETUP", "plain-pending": "ECHO",
+    "rpc-nak": "IOCTL", "rpc-fault": "IOCTL", "rpc-status": "IOCTL",
+    "rpc-length": "IOCTL", "rpc-cut": "IOCTL",
 }
 
 
@@ -96,6 +98,8 @@ class Options:
 
     def __init__(self):
         self.shares = {}
+        # The shares a TREE_CONNECT is refused for.
+        self.denied = set()
         self.users = {}
         self.log = None
         self.guest = False
@@ -122,6 +126,12 @@ class Options:
         # and the paths shown as reparse points, with their tags.
         self.many = {}
         self.reparse = {}
+        # What the srvsvc pipe lists besides the shares: (name, type, comment or
+        # None) of each, a number of more of them, and the most bytes of the
+        # stub of one fragment of an answer.
+        self.share_info = []
+        self.share_many = 0
+        self.rpc_fragment = 4256
 
 
 class Session:
@@ -973,6 +983,8 @@ class Connection(FileCommands):
             share = next((n for n in self.options.shares if n.upper() == share.upper()), None)
             if share is None:
                 return STATUS["BAD_NETWORK_NAME"], error_body()
+            if share in self.options.denied:
+                return STATUS["ACCESS_DENIED"], error_body()
             kind, encrypted = 1, self.options.encrypt_share
         self.tree_count += 1
         self.new_tree = self.tree_count

@@ -71,6 +71,7 @@ diskpart init DISK DISKUUID [START COUNT TYPE PARTUUID NAME]...
 diskpart add DISK SLOT START COUNT TYPE [PARTUUID [NAME]]
 diskpart delete DISK SLOT
 diskpart batch DISK OPERATION...
+diskpart repair DISK [from primary|backup]
 diskpart --machine list
 diskpart --machine show DISK
 ```
@@ -117,6 +118,41 @@ The confirmation phrase of `add`, `delete` and `batch` is
 `WRITE NAME:REGISTRATION`. A mounted partition of the disk blocks the reload:
 `delete` and `batch` check this before writing, `add` may write and then
 report it.
+
+**repair.** Looks at the two copies of a GPT, the primary at sector 1 and the
+backup at the last sector, each on its own and never where a header says.
+Without `from` the disk is opened for reading only: nothing is written or
+reserved, and a disk in use can be looked at. It prints each copy's state
+(`valid`, `damaged header`, `damaged entries`, `invalid entries`, `cannot be
+read`), the disk GUID and partitions of a valid one, and, for two valid copies
+that differ, the slots that differ. `from primary` or `from backup` names the
+copy that is **kept**; `from` is required even when only one copy is valid.
+With it the disk is reserved before it is read and until it is closed (a disk
+that cannot be reserved, in use, file-backed or read-only, is not written),
+the sectors to be written are shown, and the phrase `WRITE NAME:REGISTRATION`
+is required. Then the other copy is written, its entries before its header,
+flushed and read back, the whole table is loaded again, and the kernel
+rereads it. The kept copy, the protective MBR and partition data are never
+written, so a power loss at any point leaves the kept copy valid and the
+repair can be run again.
+
+| Refused | errno |
+| --- | --- |
+| not a GPT disk (no `0xEE` record) | `EOPNOTSUPP` |
+| a damaged protective MBR (no signature, a malformed or doubled `0xEE` record) | `EINVAL` |
+| a hybrid protective MBR, or one that does not say the disk's size (the largest value is taken) | `EOPNOTSUPP` |
+| a copy made for a disk of another size: a valid one that names another place for the other copy, or a header with a good signature and checksum naming sectors past the disk's end | `EOPNOTSUPP` |
+| a header that is not 92 bytes, entries that are not 128 bytes, an array that is not a whole number of sectors or would not fit in the other copy's place | `EOPNOTSUPP` |
+| an entry array that is not at sector 2 (primary) or just below the last sector (backup): boot code may sit there | `EOPNOTSUPP` |
+| a copy that cannot be read | `EIO` |
+| no valid copy | `EINVAL` |
+| `from` naming a copy that is not valid | `EINVAL` |
+| a disk in use, file-backed or read-only, with `from` | the reservation's errno |
+
+Its exit status is 0 when the copies agree or the repair is done, 1 for a
+refusal or a failure, 2 for a wrong command line, 3 when the copy was written
+and verified but the kernel did not reread the table, and 4 when a repairable
+difference was found and nothing was written.
 
 **Exit status.** 0: every step, including closing, succeeded. 1: refusal or
 operation failure. 2: invalid syntax. 3: the table was written and verified but

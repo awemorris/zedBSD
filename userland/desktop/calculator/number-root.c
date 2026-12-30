@@ -152,10 +152,13 @@ number_divide_at(
 			order = digits_compare(remainder, divisor, NUMBER_DIVIDE_ROOM);
 			if (order < 0)
 				break;
+
+			/* Takes it away once more, which the digit counts. */
 			digits_subtract(remainder, divisor, NUMBER_DIVIDE_ROOM);
 			count++;
 		}
 
+		/* The count is this place's digit of the quotient. */
 		quotient[k] = (unsigned char)count;
 
 		/* Moves to the next place; the first digit is zero after the subtractions. */
@@ -170,6 +173,7 @@ number_divide_at(
 			rest = 1;
 	}
 
+	/* The mark after the digits tells the rounding that something was left. */
 	quotient[precision + 2] = (unsigned char)rest;
 
 	/* Signs that differ make a negative quotient. */
@@ -225,6 +229,8 @@ number_square_root_at(
 	lead = 0;
 	if (value->exponent % 2 == 0)
 		lead = 1;
+
+	/* Halves the even power of ten, which is the place of the root's first digit. */
 	exponent = (value->exponent - 1 + lead) / 2;
 
 	/* The trial divisor is twenty times the root found plus an odd number. */
@@ -247,11 +253,14 @@ number_square_root_at(
 			order = digits_compare(remainder, trial, NUMBER_ROOT_ROOM);
 			if (order < 0)
 				break;
+
+			/* Takes this odd number away and moves to the next one. */
 			digits_subtract(remainder, trial, NUMBER_ROOT_ROOM);
 			digits_add_two(trial, NUMBER_ROOT_ROOM);
 			digit++;
 		}
 
+		/* The count is this place's digit of the root. */
 		root[k] = (unsigned char)digit;
 
 		/* Makes the trial for the next digit; its last digit is odd, so taking one away borrows nothing. */
@@ -271,6 +280,7 @@ number_square_root_at(
 	if (value->count > position - lead)
 		rest = 1;
 
+	/* The mark after the digits tells the rounding that something was left. */
 	root[precision + 2] = (unsigned char)rest;
 
 	/* Rounds the digits of the root. */
@@ -301,6 +311,8 @@ number_power_whole(
 	if (exponent == 0) {
 		if (base->count == 0)
 			return NUMBER_NOT_DEFINED;
+
+		/* Makes the answer 1, as exact as the base was. */
 		number_from_integer(&one, 1L);
 		one.exact = base->exact;
 		*result = one;
@@ -313,6 +325,8 @@ number_power_whole(
 	if (base->count == 0) {
 		if (exponent < 0)
 			return NUMBER_DIVIDE_BY_ZERO;
+
+		/* Gives the zero base back. */
 		power = *base;
 		*result = power;
 
@@ -324,14 +338,20 @@ number_power_whole(
 	magnitude = exponent;
 	if (magnitude < 0)
 		magnitude = -magnitude;
+
+	/* Multiplies the base out, noting when the product leaves the reach of any answer. */
 	reach = number_multiply_out(&product, base, magnitude);
 
 	/* A product out of reach is too large or too small; a negative power swaps the two. */
 	if (reach != 0) {
 		if (exponent < 0)
 			reach = -reach;
+
+		/* A product above the reach is too large. */
 		if (reach > 0)
 			return NUMBER_TOO_LARGE;
+
+		/* A product below it is taken for 0, which is not exact. */
 		number_zero(&power);
 		power.exact = 0;
 		*result = power;
@@ -395,6 +415,8 @@ number_nearest_whole(
 	if (value->digit[places] >= 5) {
 		for (i = places; digits[i] == 9; i--)
 			digits[i] = 0;
+
+		/* The first digit that is not a nine takes the one. */
 		digits[i]++;
 	}
 
@@ -423,6 +445,7 @@ number_is_whole(
 	if (rounded.count > rounded.exponent + 1)
 		return 0;
 
+	/* Gives the whole number. */
 	*whole = rounded;
 
 	/* Succeeded: the value is whole. */
@@ -471,6 +494,8 @@ number_to_long(
 	/* Gives the sign. */
 	if (whole->negative != 0)
 		total = -total;
+
+	/* Gives the signed number. */
 	*integer = total;
 
 	/* Succeeded: the number fits. */
@@ -490,6 +515,8 @@ digits_compare(
 	for (i = 0; i < length; i++) {
 		if (left[i] < right[i])
 			return -1;
+
+		/* The larger digit is on the left. */
 		if (left[i] > right[i])
 			return 1;
 	}
@@ -519,6 +546,7 @@ digits_subtract(
 			borrow = 1;
 		}
 
+		/* Keeps the digit of this place. */
 		left[i] = (unsigned char)digit;
 	}
 }
@@ -564,6 +592,8 @@ number_reach(
 	/* The exponent says how far the value has gone. */
 	if (value->exponent > NUMBER_POWER_REACH)
 		return 1;
+
+	/* The same below the smallest reach. */
 	if (value->exponent < -NUMBER_POWER_REACH)
 		return -1;
 
@@ -601,6 +631,8 @@ number_multiply_out(
 		remaining /= 2;
 		if (remaining == 0)
 			break;
+
+		/* Squares the base for the next binary digit, checking its reach too. */
 		number_multiply_at(&square, &square, &square, NUMBER_WORK_DIGITS);
 		reach = number_reach(&square);
 		if (reach != 0)

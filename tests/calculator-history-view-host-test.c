@@ -123,21 +123,27 @@ main(
 {
 	int error;
 
+	/* The directory of the pictures and the two fonts. */
 	if (argc != 4) {
 		fprintf(stderr, "usage: calculator-history-view-host-test OUTDIR FONT FALLBACK\n");
 		return 2;
 	}
+
+	/* Opens the fonts. */
 	test_out = argv[1];
 	error = kl_text_open(&test_text, argv[2], argv[3]);
 	if (error != 0) {
 		fprintf(stderr, "calculator-history-view-host-test: cannot open the fonts\n");
 		return 2;
 	}
+
+	/* The style the frames are drawn with. */
 	test_style.canvas = &test_canvas;
 	test_style.text = &test_text;
 	test_style.theme = kl_theme_default();
 	test_style.glass = 0;
 
+	/* Each group of cases. */
 	test_pictures();
 	test_days();
 	test_scroll();
@@ -150,6 +156,8 @@ main(
 		kl_ui_destroy(test_ui);
 		calc_view_release(&test_view);
 	}
+
+	/* The canvas and the fonts. */
 	kl_canvas_release(&test_canvas);
 	kl_text_close(&test_text);
 
@@ -159,6 +167,7 @@ main(
 		return 1;
 	}
 
+	/* Succeeded: every case held. */
 	printf("calculator-history-view-host-test: PASS\n");
 	return 0;
 }
@@ -170,6 +179,7 @@ kl_appearance_get(
 {
 	(void)appearance;
 
+	/* The appearance that the test chose. */
 	return test_appearance;
 }
 
@@ -189,6 +199,7 @@ __wrap_kl_text_draw(
 	struct test_drawn *drawn;
 	int result;
 
+	/* Records the text drawn, while there is room. */
 	if (test_drawn_count < TEST_DRAWN_MAX && length < TEST_DRAWN_ROOM) {
 		drawn = &test_drawn[test_drawn_count];
 		drawn->x = x;
@@ -199,8 +210,11 @@ __wrap_kl_text_draw(
 		drawn->text[length] = '\0';
 		test_drawn_count++;
 	}
+
+	/* Draws it as the library does. */
 	result = __real_kl_text_draw(text, canvas, x, baseline, string, length, pixels, bold, color);
 
+	/* Succeeded: what the library returned. */
 	return result;
 }
 
@@ -245,6 +259,8 @@ test_pictures(void)
 	/* Two expressions in turn, as the newest one again is not added. */
 	for (i = 0; i < CALC_HISTORY_MAX; i++)
 		test_add(i % 2 == 0 ? "12+34=" : "56*7=", TEST_NOON);
+
+	/* The list at rest. */
 	test_settle();
 	test_write("light-pane-200");
 
@@ -327,6 +343,8 @@ test_scroll(void)
 	test_add("7=", TEST_TODAY);
 	for (i = 1; i < CALC_HISTORY_MAX; i++)
 		test_add(i % 2 == 0 ? "3=" : "4=", TEST_NOON);
+
+	/* The list at rest again. */
 	test_settle();
 	test_expect(test_view.history_view.content_height == 28 + 200 * 52, "content height");
 	test_expect(test_find("7", 17U) == NULL, "oldest out of sight");
@@ -340,6 +358,8 @@ test_scroll(void)
 		(void)kl_ui_wheel(test_ui, 0.0, 200.0, test_now);
 		test_frame();
 	}
+
+	/* Comes to rest at the end. */
 	test_settle();
 	test_write("light-pane-200-end");
 	test_expect(test_find("7", 17U) != NULL, "oldest in sight at the end");
@@ -411,6 +431,7 @@ test_question(void)
 	const struct test_drawn *drawn;
 	const struct kl_rect *card;
 
+	/* A pane with entries, to ask about. */
 	test_start(640, 540, 260, 0);
 	test_fill();
 	test_view.confirming = 1;
@@ -448,7 +469,9 @@ test_long_ones(void)
 	size_t length;
 	int found;
 	int i;
+	int order;
 
+	/* A long expression in a narrow pane. */
 	test_start(640, 540, 260, 0);
 	test_add("1234567890+1234567890+1234567890+1234567890+1234567890=", TEST_NOON);
 	test_settle();
@@ -459,13 +482,24 @@ test_long_ones(void)
 		drawn = &test_drawn[i];
 		if (drawn->pixels != 13U || drawn->x < card->x)
 			continue;
+
+		/* Only a text cut with a mark is looked at. */
 		length = strlen(drawn->text);
-		if (length < 3U || strcmp(drawn->text + length - 3U, "\xe2\x80\xa6") != 0)
+		if (length < 3U)
 			continue;
+
+		/* The mark is the text's last character. */
+		order = strcmp(drawn->text + length - 3U, "\xe2\x80\xa6");
+		if (order != 0)
+			continue;
+
+		/* The cut one. */
 		found = 1;
 		test_expect(strncmp(drawn->text, "1,234,567,890 + ", 16U) == 0, "beginning shown");
 		test_expect(drawn->x >= card->x + 12 && drawn->x + drawn->width <= card->x + card->width - 12 + 1, "cut inside");
 	}
+
+	/* It was drawn. */
 	test_expect(found == 1, "cut with a mark");
 
 	/* A narrow pane: the answer takes a power of ten and fits. */
@@ -501,12 +535,15 @@ test_add(
 	char one[2];
 	size_t i;
 
+	/* One character at a time. */
 	one[1] = '\0';
 	calc_engine_init(&test_engine);
 	for (i = 0; keys[i] != '\0'; i++) {
 		one[0] = keys[i];
 		calc_input_text(&test_engine, one, 0);
 	}
+
+	/* The keys made a calculation. */
 	test_expect(test_engine.answered != 0, "calculated");
 	calc_history_add(&test_history, when, test_engine.unit, &test_engine.expression, &test_engine.answer);
 }
@@ -521,19 +558,26 @@ test_start(
 {
 	int error;
 
+	/* A view already open is let go first. */
 	if (test_ui != NULL) {
 		kl_ui_destroy(test_ui);
 		calc_view_release(&test_view);
 	}
+
+	/* A new view and widgets. */
 	test_ui = kl_ui_create();
 	error = calc_view_init(&test_view);
 	if (test_ui == NULL || error != 0) {
 		printf("calculator-history-view-host-test: cannot start\n");
 		exit(2);
 	}
+
+	/* A history kept in memory only. */
 	error = calc_history_open(&test_history, "");
 	if (error != 0)
 		exit(2);
+
+	/* An empty calculator beside it. */
 	calc_engine_init(&test_engine);
 	test_view.wish.history_width = history_width;
 	test_view.wish.history_over = history_over;
@@ -552,14 +596,19 @@ test_frame(void)
 {
 	int error;
 
+	/* The pictures have room for so many pixels. */
 	if ((long)test_width * (long)test_height > TEST_PIXELS_MAX) {
 		printf("calculator-history-view-host-test: picture too large\n");
 		exit(2);
 	}
+
+	/* A canvas of the window's size, in place of the one before. */
 	kl_canvas_release(&test_canvas);
 	error = kl_canvas_init(&test_canvas, test_pixels, (size_t)test_width, test_width, test_height);
 	if (error != 0)
 		exit(2);
+
+	/* At 100 %. */
 	kl_canvas_set_scale(&test_canvas, 96U);
 	memset(test_pixels, 0, (size_t)test_width * (size_t)test_height * sizeof(test_pixels[0]));
 	test_drawn_count = 0;
@@ -570,6 +619,8 @@ test_frame(void)
 		test_choice = test_view.choice;
 		test_chosen = test_view.history_view.chosen;
 	}
+
+	/* And the question's answer. */
 	if (test_view.answer >= 0)
 		test_answer = test_view.answer;
 }
@@ -580,12 +631,17 @@ test_settle(void)
 {
 	int i;
 
+	/* Frames until nothing moves. */
 	for (i = 0; i < 200; i++) {
 		test_frame();
 		if (i > 2 && test_view.moving == 0 && test_view.changed == 0)
 			return;
+
+		/* A tenth of a second to the next frame. */
 		test_now += 100000U;
 	}
+
+	/* It never came to rest. */
 	test_expect(0, "never at rest");
 }
 
@@ -622,14 +678,20 @@ test_find(
 	unsigned pixels)
 {
 	int i;
+	int order;
 
+	/* The first drawing of the text, of that size when one is given. */
 	for (i = 0; i < test_drawn_count; i++) {
 		if (pixels != 0U && test_drawn[i].pixels != pixels)
 			continue;
-		if (strcmp(test_drawn[i].text, text) == 0)
+
+		/* Its text is compared. */
+		order = strcmp(test_drawn[i].text, text);
+		if (order == 0)
 			return &test_drawn[i];
 	}
 
+	/* None. */
 	return NULL;
 }
 
@@ -639,12 +701,16 @@ test_find_last(
 	const char *text)
 {
 	int i;
+	int order;
 
+	/* From the last drawing back. */
 	for (i = test_drawn_count - 1; i >= 0; i--) {
-		if (strcmp(test_drawn[i].text, text) == 0)
+		order = strcmp(test_drawn[i].text, text);
+		if (order == 0)
 			return &test_drawn[i];
 	}
 
+	/* None. */
 	return NULL;
 }
 
@@ -655,13 +721,17 @@ test_count(
 {
 	int count;
 	int i;
+	int order;
 
+	/* Counts the drawings that match. */
 	count = 0;
 	for (i = 0; i < test_drawn_count; i++) {
-		if (strcmp(test_drawn[i].text, text) == 0)
+		order = strcmp(test_drawn[i].text, text);
+		if (order == 0)
 			count++;
 	}
 
+	/* Succeeded: how many. */
 	return count;
 }
 
@@ -676,12 +746,15 @@ test_write(
 	int x;
 	int y;
 
+	/* The picture as a binary PPM. */
 	sprintf(path, "%.800s/%s.ppm", test_out, name);
 	file = fopen(path, "wb");
 	if (file == NULL) {
 		test_expect(0, "picture file");
 		return;
 	}
+
+	/* The header, then the pixels. */
 	fprintf(file, "P6\n%d %d\n255\n", test_canvas.width, test_canvas.height);
 	for (y = 0; y < test_canvas.height; y++) {
 		for (x = 0; x < test_canvas.width; x++) {
@@ -691,6 +764,8 @@ test_write(
 			fputc((int)(pixel & 0xffU), file);
 		}
 	}
+
+	/* The file is done with. */
 	fclose(file);
 }
 
@@ -703,6 +778,8 @@ test_expect(
 	/* Only the first few are printed. */
 	if (condition != 0)
 		return;
+
+	/* Counts every failure, and prints the first. */
 	test_failures++;
 	if (test_failures <= TEST_PRINTED_MAX)
 		printf("FAIL %s\n", what);

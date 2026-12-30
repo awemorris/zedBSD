@@ -14,7 +14,10 @@
 # load, of readystatechange, also of an XML document's, of DOMContentLoaded,
 # of a frame's beforeunload, of a transition's end and of a message), and a page whose animation frames follow
 # one another does not grow because the time between two of them is too short
-# for a collection.
+# for a collection.  The same holds for the handlers of a frame's document's
+# readystatechange, DOMContentLoaded and load, of the frame element's load and
+# of the events document.close() fires, and a frame may go from the handlers
+# of those events and of pageshow.
 # The first ones run with VM_GC_BODIES=1, which has everything that may be
 # freed freed at once; a browser built with the address sanitizer sees each
 # use of what was freed.  BROWSER_SANITIZED=1 leaves out the bounds of memory.
@@ -149,6 +152,29 @@ XML = """<html xmlns="http://www.w3.org/1999/xhtml"><body><p>x</p><script><![CDA
 document.onreadystatechange = function () { if (document.readyState == 'interactive') { """ + LOOP + """ } };
 ]]></script></body></html>"""
 
+def made(script):
+    return '<!DOCTYPE html><iframe srcdoc="<p>x</p><script>' + script + '</script>"></iframe>'
+
+
+# The events of a frame's document and of its element, each with the long loop in its handler.
+FRAME_STATE = made("document.onreadystatechange = function () { if (document.readyState == 'interactive') { " + LOOP + " } };")
+FRAME_PARSED = made("document.addEventListener('DOMContentLoaded', function () { " + LOOP + " });")
+FRAME_COMPLETE = made("document.onreadystatechange = function () { if (document.readyState == 'complete') { " + LOOP + " } };")
+FRAME_LOAD = made("onload = function () { " + LOOP + " };")
+ELEMENT = '<!DOCTYPE html><iframe id=f srcdoc="<p>x</p>"></iframe><script>f.onload = function () { ' + LOOP + ' };</script>'
+
+
+def closed(listen):
+    return """<!DOCTYPE html><p>x</p><script>
+setTimeout(function () { document.open(); """ + listen + """ document.write('<p>y</p>'); document.close(); }, 100);
+</script>"""
+
+
+# The events that document.close() fires while the script that closes waits.
+CLOSE_STATE = closed("document.onreadystatechange = function () { if (document.readyState == 'interactive') { " + LOOP + " } };")
+CLOSE_PARSED = closed("document.addEventListener('DOMContentLoaded', function () { " + LOOP + " });")
+CLOSE_LOAD = closed("onload = function () { " + LOOP + " };")
+
 # A page whose frame is taken out from inside: gone() runs in the frame, or in one in it, and goes on after it.
 GONE = "<script>" + CHURN + "</script><iframe id=f src=/%s></iframe><script>%s</script>"
 OUT = "<script>var T = top; function gone(f) { f.remove(); f = null; T.churn(40000); T.console.log('end gone'); }"
@@ -192,6 +218,14 @@ PAGES = {
     "/transition": ("text/html", TRANSITION, 0),
     "/message": ("text/html", MESSAGE, 0),
     "/xml": ("application/xhtml+xml", XML, 0),
+    "/frame-state": ("text/html", FRAME_STATE, 0),
+    "/frame-parsed": ("text/html", FRAME_PARSED, 0),
+    "/frame-complete": ("text/html", FRAME_COMPLETE, 0),
+    "/frame-load": ("text/html", FRAME_LOAD, 0),
+    "/element-load": ("text/html", ELEMENT, 0),
+    "/close-state": ("text/html", CLOSE_STATE, 0),
+    "/close-parsed": ("text/html", CLOSE_PARSED, 0),
+    "/close-load": ("text/html", CLOSE_LOAD, 0),
     "/a.css": ("text/css", "p { color: red }", 0),
     "/gone-observer": ("text/html", GONE % ("in-observer", ""), 0),
     "/in-observer": ("text/html", OUT + OUT_OBSERVE % "frameElement" + OUT_AFTER, 0),
@@ -210,6 +244,15 @@ PAGES = {
     "/in-size": ("text/html", OUT + "onresize = function () { gone(frameElement); };</script><p>x</p>", 0),
     "/gone-leave": ("text/html", GONE % ("in-leave", "setTimeout(function () { f.src = '/a'; }, 300);"), 0),
     "/in-leave": ("text/html", OUT + "onbeforeunload = function () { gone(frameElement); };</script><p>x</p>", 0),
+    "/gone-parsed": ("text/html", GONE % ("in-parsed", ""), 0),
+    "/in-parsed": ("text/html", OUT + "document.addEventListener('DOMContentLoaded', function () { gone(frameElement); });</script><p>x</p>", 0),
+    "/gone-complete": ("text/html", GONE % ("in-complete", ""), 0),
+    "/in-complete": ("text/html", OUT + "document.onreadystatechange = function () { if (document.readyState == 'complete') gone(frameElement); };</script><p>x</p>", 0),
+    "/gone-load": ("text/html", GONE % ("in-load", ""), 0),
+    "/in-load": ("text/html", OUT + "onload = function () { gone(frameElement); };</script><p>x</p>", 0),
+    "/gone-pageshow": ("text/html", GONE % ("in-pageshow", ""), 0),
+    "/in-pageshow": ("text/html", OUT + "onpageshow = function () { gone(frameElement); };</script><p>x</p>", 0),
+    "/gone-element": ("text/html", GONE % ("a", "f.onload = function () { var held = f; held.remove(); held = null; churn(40000); console.log('end gone'); };"), 0),
     "/frames": ("text/html", FRAMES, 0),
     "/fast.css": ("text/css", "@import url(/slow.css); b { color: blue }", 0),
     "/slow.css": ("text/css", "p { color: red }", 1.6),
@@ -307,8 +350,9 @@ for mode in --async --threads; do
 	done
 done
 
-# A frame goes while its own script runs, and what waits for that script goes on without it (a frame has a resize only where it is drawn).
-for way in observer nested timer defer sheet leave size; do
+# A frame goes while its own script or a handler of its events runs, and what
+# waits goes on without it (a frame has a resize only where it is drawn).
+for way in observer nested timer defer sheet leave size parsed complete load pageshow element; do
 	for mode in --async --threads; do
 		[ "$way$mode" != size--async ] || continue
 		run "gone-$way$mode" "gone-$way" 'end gone\n' $mode --settle-ms=1500 && echo "PASS gone-$way$mode"
@@ -318,7 +362,8 @@ unset VM_GC_BODIES
 
 # The elements a long script lets go do not wait for its end.
 run frame frame "end $loop_count\n" --settle-ms=1000 && resident frame "$loop_most_kib"
-for script in change fonts part sheet state parsed leave transition message xml; do
+for script in change fonts part sheet state parsed leave transition message xml \
+    frame-state frame-parsed frame-complete frame-load element-load close-state close-parsed close-load; do
 	run "$script" "$script" "end $loop_count\n" --threads --settle-ms=1000 && resident "$script" "$loop_most_kib"
 done
 run click click "end $loop_count\n" --click=40,60 --settle-ms=1000 && resident click "$loop_most_kib"

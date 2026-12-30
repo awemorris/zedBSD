@@ -72,11 +72,13 @@ main(void)
 	test_answer();
 	test_items();
 
+	/* Reports how many failed. */
 	if (test_failures != 0) {
 		printf("calculator-names-host-test: FAIL (%d)\n", test_failures);
 		return 1;
 	}
 
+	/* Succeeded: every case held. */
 	printf("calculator-names-host-test: PASS\n");
 	return 0;
 }
@@ -87,6 +89,8 @@ check(int condition, const char *what)
 {
 	if (condition)
 		return;
+
+	/* Counts it and says which. */
 	test_failures++;
 	printf("failed: %s\n", what);
 }
@@ -98,10 +102,13 @@ expect(const char *wanted, const char *what)
 	char text[CALC_TEXT_ROOM];
 	int order;
 
+	/* The expression as it is written. */
 	(void)calc_expression_write(&test_engine.expression, text, sizeof(text));
 	order = strcmp(text, wanted);
 	if (order == 0)
 		return;
+
+	/* Counts it and shows both. */
 	test_failures++;
 	printf("failed: %s: \"%s\", wanted \"%s\"\n", what, text, wanted);
 }
@@ -113,6 +120,7 @@ type_letters(const char *letters)
 	size_t i;
 	int taken;
 
+	/* Each letter is taken. */
 	for (i = 0; letters[i] != '\0'; i++) {
 		taken = calc_names_type(&test_engine, letters[i]);
 		check(taken == 1, letters);
@@ -126,6 +134,7 @@ settle(int next, enum calc_name wanted, int wanted_used, const char *what)
 	enum calc_name name;
 	int used;
 
+	/* What the letters become. */
 	name = calc_names_settle(&test_engine, next, &used);
 	check(name == wanted, what);
 	check(used == wanted_used, what);
@@ -155,6 +164,7 @@ test_every_name(void)
 {
 	size_t i;
 
+	/* Each name in turn. */
 	for (i = 0; i < sizeof(test_names) / sizeof(test_names[0]); i++) {
 		answer_five();
 		type_letters(test_names[i].letters);
@@ -169,6 +179,7 @@ test_typing(void)
 {
 	int taken;
 
+	/* A name as it is typed. */
 	calc_engine_init(&test_engine);
 	type_letters("s");
 	expect("'s", "a name begins");
@@ -182,6 +193,7 @@ test_typing(void)
 	(void)calc_engine_delete_before(&test_engine);
 	expect("'s", "Backspace takes a letter");
 
+	/* A letter that begins no name. */
 	calc_engine_init(&test_engine);
 	taken = calc_names_type(&test_engine, 'q');
 	check(taken == 0, "q begins no name");
@@ -228,6 +240,7 @@ test_answer(void)
 	settle('+', CALC_NAME_NONE, 0, "no answer yet");
 	expect("'a'n's", "the letters stay");
 
+	/* With an answer, "ans" is its name. */
 	answer_five();
 	press(CALC_DIGIT, 7U);
 	type_letters("ans");
@@ -258,6 +271,7 @@ test_items(void)
 	static const struct calc_item value[] = {{CALC_VALUE, 0U}};
 	int changed;
 
+	/* Items put in at once. */
 	calc_engine_init(&test_engine);
 	press(CALC_DIGIT, 5U);
 	changed = calc_engine_press_items(&test_engine, 0, ten, 5);

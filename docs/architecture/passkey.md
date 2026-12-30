@@ -126,7 +126,9 @@ application:
 | --- | --- |
 | `passkey` | `/usr/sbin/passkey`, the root program that checks a PIN or password and keeps `/etc/passkey`. In this tree the word does not mean a WebAuthn passkey. |
 | `passkey-fido2` | `/usr/libexec/passkey-fido2`, the security key part of `passkey`. Only `passkey` starts it. |
+| `passkey-tpm` | `/usr/libexec/passkey-tpm`, the Secure PIN part of `passkey`: a PIN checked by the machine's security chip. Only `passkey` will start it. **Not implemented yet.** |
 | `libpasskey` | C source files that speak CTAP2 and U2F and verify assertions. Not a program and not an installed library. |
+| `libsecurity` | C source files that speak to a TPM 2.0 for `passkey-tpm`. Not a program and not an installed library. **Not implemented yet.** |
 | `fidoctl` | `/usr/bin/fidoctl`, a command for a person to work with a key. |
 | The compositor's engine | The part of the compositor that shows the dialog and speaks to a key for an application. |
 | `kl_security_key_*` | The application's interface to that engine. It serves relying parties such as web sites. |
@@ -191,12 +193,12 @@ with `passkey`, so the account's sign-in methods apply to them too.
 | --- | --- | --- | --- |
 | Compositor | `_greeter` on the login screen, the user in a session | In a session, the user's key nodes | Checks an application's request before showing it |
 | [`sessiond`](../../userland/desktop/sessiond) | root | The counts of wrong PINs; gives the nodes to the session's user | The login screen for which account logs in; in a session the account is always the session's user |
-| [`passkey`](../../userland/base/passkey/passkey.8) | root (real user ID 0) | `/etc/passkey`, `/etc/shadow` | Its caller, for which account is meant |
+| [`passkey`](../../userland/base/passkey/passkey.8) | root (real user ID 0) | `/etc/passkey`, `/etc/shadow`, `/var/db/passkey` | Its caller, for which account is meant |
 | [`passkey-fido2`](../../userland/base/passkey-fido2/passkey-fido2.8) | root | `/etc/passkey`, the key and card nodes | Not the helper's bytes until they are checked against the record |
 | Device helper | `_passkey` (user ID 79) | Nothing by name; it is given the nodes and two pipes | Nothing from the device |
 | [`fidoctl`](../../userland/base/fidoctl/fidoctl.1) | The invoking user | The key nodes that user may open | |
 | [`sudo --passkey`](../../userland/base/sudo/sudo.1) | root (set-user-ID) | The controlling terminal, for the key's PIN | `passkey`'s answer about its own caller's account |
-| `account-admin` | root (set-user-ID) | `/etc/passkey`, to give a new account its first PIN and to remove an account's lines | |
+| `account-admin` | root (set-user-ID) | `/etc/passkey`, to give a new account the PIN typed in Settings and to remove an account's lines | |
 
 ## libpasskey
 
@@ -217,7 +219,8 @@ names the files it needs in its own Makefile.
 | `os-zedbsd.c`, `transport-nfc.c` | zedBSD's nodes and card slots; CTAP over ISO 7816 APDUs | yes | yes | zedBSD |
 | `os-linux.c`, `os-freebsd.c`, `os-no-card.c` | The nodes of Linux and FreeBSD, which list no cards | | | Linux, FreeBSD |
 
-`/usr/sbin/passkey` itself compiles none of them: it checks passwords and PINs
+`passkey-tpm` compiles `crypto.h` and `crypto-openssl.c` (**not implemented
+yet**). `/usr/sbin/passkey` itself compiles none of the files: it checks passwords and PINs
 with the C library's `crypt()`.
 
 ### Call order
@@ -267,6 +270,41 @@ requires.
   and a device point at the caller's `struct pk_hid` or `struct pk_nfc`, which
   must live as long as they are used. The caller wipes secrets.
 
+## The Secure PIN's parts (not implemented yet)
+
+**Not implemented yet**: the headers are in the tree and their functions answer
+`ENOSYS`; no image has the program. The design is in
+[Security](security.md#the-secure-pin-not-implemented-yet).
+
+```text
+ /usr/sbin/passkey (root)           chooses by the account's line
+   |  the same request, for a "tpm" line
+   v
+ /usr/libexec/passkey-tpm (root)    challenge, signature's check, /etc/passkey
+   |  records of fixed length on two pipes; the open node
+   v
+ chip helper (_passkey, chroot /var/empty)    libsecurity
+   |
+   v
+ /dev/securityN (the kernel: claim, list of commands, times)
+   |
+   v
+ TPM 2.0
+```
+
+| Files of [`libsecurity`](../../userland/base/libsecurity) | Contents |
+| --- | --- |
+| `tpm2.h` | The whole interface, and the rules its functions keep |
+| `tpm2-codec.c` | Bounded reading and writing, headers, what a response code means |
+| `tpm2-template.c` | The two keys' forms, public parts and names, signatures |
+| `tpm2-session.c` | Key derivation, encryption, the authorized session and its check |
+| `tpm2-key.c` | The parent key, the signing key, the chip's count of wrong tries |
+| `device.h`, `device-zedbsd.c` | The one function that reaches the chip, and `/dev/securityN` behind it. A test puts a simulator there. |
+
+A program that wants to know who a person is still asks `passkey`: whether the
+PIN is a hash or a key in the chip is decided by the account's line, and the
+request `auth NAME pin PIN` is the same.
+
 ## Transports and systems
 
 | | zedBSD | Linux | FreeBSD | Windows |
@@ -305,8 +343,8 @@ the PIN, without `passkey-fido2`, so a key's request answers `fail no-key`.
 
 It holds the PIN hashes, the registered keys with their signature counts, and
 each account's options. `passkey` writes the PIN and the options,
-`passkey-fido2` the keys and counts, `account-admin` the first PIN of a new
-account and the removal of an account's lines. The format is in
+`passkey-fido2` the keys and counts, `account-admin` the PIN of a new
+account that Settings adds and the removal of an account's lines. The format is in
 [passkey(5)](../../userland/base/man/man5/passkey.5), the rules around it in
 [Security](security.md#etcpasskey). The image installs it with mode 0600.
 
@@ -347,3 +385,5 @@ account and the removal of an account's lines. The format is in
   removal of records at a reset, look at no more than 32 registered keys across
   all accounts.
 - A registration is for this machine: it is in this machine's `/etc/passkey`.
+- The Secure PIN does not exist yet. The PIN is always the hash in
+  `/etc/passkey`.

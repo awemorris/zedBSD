@@ -7,8 +7,8 @@
 
 /*
  * The calculator's menus in the compositor's System Menu, the titlebar's
- * History button, and the context menus of the expression and the answer and
- * of a calculation of the history.
+ * Basic, Scientific and History buttons, and the context menus of the
+ * expression and the answer and of a calculation of the history.
  */
 
 #ifndef CALCULATOR_MENU_H
