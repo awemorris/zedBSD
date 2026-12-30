@@ -57,6 +57,11 @@
 #define MENU_DELETE_OBJECT	25U
 #define MENU_RESET_OBJECT	26U
 #define MENU_EDIT_TEXT		27U
+#define MENU_CUT		60U
+#define MENU_COPY		61U
+#define MENU_PASTE		62U
+#define MENU_SELECT_ALL		63U
+#define MENU_EDIT_LINE_2	64U
 
 /* Page. */
 #define MENU_PREVIOUS_PAGE	30U
@@ -106,6 +111,11 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_UNDO, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Undo", NOTES_ACTION_UNDO, KL_MENU_ROLE_UNDO, KL_MENU_CTRL, 'z' },
 	{ MENU_REDO, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Redo", NOTES_ACTION_REDO, KL_MENU_ROLE_REDO, KL_MENU_CTRL | KL_MENU_SHIFT, 'z' },
 	{ MENU_EDIT_LINE, MENU_EDIT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_CUT, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Cut", NOTES_ACTION_CUT, KL_MENU_ROLE_CUT, KL_MENU_CTRL, 'x' },
+	{ MENU_COPY, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Copy", NOTES_ACTION_COPY, KL_MENU_ROLE_COPY, KL_MENU_CTRL, 'c' },
+	{ MENU_PASTE, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Paste", NOTES_ACTION_PASTE, KL_MENU_ROLE_PASTE, KL_MENU_CTRL, 'v' },
+	{ MENU_SELECT_ALL, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Select All", NOTES_ACTION_SELECT_ALL, KL_MENU_ROLE_SELECT_ALL, KL_MENU_CTRL, 'a' },
+	{ MENU_EDIT_LINE_2, MENU_EDIT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_EDIT_TEXT, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Edit Text", NOTES_ACTION_EDIT_TEXT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_INSERT_IMAGE, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Insert Image...", NOTES_ACTION_INSERT_IMAGE, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_REPLACE_IMAGE, MENU_EDIT, KL_MENU_ITEM_NORMAL, "Replace Image...", NOTES_ACTION_REPLACE_IMAGE, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -180,6 +190,10 @@ notes_menu_refresh(
 	menu_action_state(window, NOTES_ACTION_DELETE_OBJECT, state->selected, 0);
 	menu_action_state(window, NOTES_ACTION_RESET_OBJECT, state->can_reset, 0);
 	menu_action_state(window, NOTES_ACTION_EDIT_TEXT, state->can_edit_text, 0);
+	menu_action_state(window, NOTES_ACTION_CUT, state->can_copy, 0);
+	menu_action_state(window, NOTES_ACTION_COPY, state->can_copy, 0);
+	menu_action_state(window, NOTES_ACTION_PASTE, state->can_paste, 0);
+	menu_action_state(window, NOTES_ACTION_SELECT_ALL, state->can_select_all, 0);
 	menu_action_state(window, NOTES_ACTION_OPEN_CLEAN, state->can_open_clean, 0);
 
 	/* The page before and the page after, when there are such pages. */
