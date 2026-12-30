@@ -13,7 +13,9 @@
  * makes an event); today is the system's day.  The events and memos
  * are read from ~/Documents/Calendar by the model's thread (model.c, on
  * the store, store.c) at the start, when the window comes to the front and
- * once a minute.  While the program runs, the alarms of the events
+ * once a minute.  The events of online accounts are read by the feed's
+ * thread (feed.c) from the tables their daemon writes, and shown with the
+ * others.  While the program runs, the alarms of the events
  * (core/alarm.c) are told as notifications, each once across programs; a
  * click on one opens its day.  One copy runs: a later start hands over the
  * day it was asked to show.  Ctrl+Q quits.  What happens is logged on
@@ -25,9 +27,11 @@
 #include "calendar.h"
 #include "editor.h"
 #include "event-text.h"
+#include "feed.h"
 #include "model.h"
 #include "words.h"
 
+#include "userland/desktop/libonline/control.h"
 #include "userland/desktop/paths.h"
 
 #include <errno.h>
@@ -65,6 +69,7 @@
 
 /* The code of the model's posts, and how often the files are looked at again (microseconds). */
 #define CAL_POST_MODEL		1U
+#define CAL_POST_FEED		2U
 #define CAL_RESCAN_US		60000000U
 
 /* The folder of what was told of the alarms, under the home; the most alarms one look says; the longest wait between looks (seconds); the notifications remembered for their click. */
@@ -172,6 +177,10 @@ struct cal_window {
 	char root[1024];
 	uint64_t scanned_us;
 
+	/* The reading of the online accounts (NULL without it), and the snapshot of them the model shows. */
+	struct cf_feed *feed;
+	struct cf_snapshot *feed_shown;
+
 	int day_first;
 	int drop_taken;
 };
@@ -218,6 +227,10 @@ static int cal_wait(const struct cal_window *calendar, uint64_t now_us);
 static void cal_store_start(struct cal_window *calendar);
 static void cal_model_start(struct cal_window *calendar);
 static void cal_model_notify(void *context);
+static void cal_feed_start(struct cal_window *calendar);
+static void cal_feed_ready(void *context);
+static void cal_feed_take(struct cal_window *calendar);
+static void cal_feed_days(struct cal_window *calendar);
 static void cal_remind(struct cal_window *calendar);
 static int cal_ring_take(void *context, long item, const struct ce_ring *ring);
 static void cal_ring_notify(struct cal_window *calendar, const struct ce_say *say, const char *locked);
@@ -374,8 +387,9 @@ main(
 			cal_log("INSTANCE bind error=%d", error);
 	}
 
-	/* The events and memos kept, read by the model's thread. */
+	/* The events and memos kept, read by the model's thread, then the online accounts' by the feed's. */
 	cal_model_start(&calendar);
+	cal_feed_start(&calendar);
 
 	/* The loop until the window closes, then flush any pending pane width saves. */
 	status = cal_loop(&calendar, timeout);
@@ -386,6 +400,8 @@ main(
 	if (calendar.canvas_made)
 		kl_canvas_release(&calendar.canvas);
 	free(calendar.pixels);
+	cf_close(calendar.feed);
+	cf_snapshot_free(calendar.feed_shown);
 	cal_model_close();
 	kl_instance_close(calendar.instance);
 	kl_app_close(calendar.app);
@@ -583,6 +599,12 @@ cal_loop(
 				continue;
 			}
 
+			/* The online accounts changed. */
+			if (event.kind == KL_APP_POST && event.code == CAL_POST_FEED) {
+				cal_feed_take(calendar);
+				continue;
+			}
+
 			/* A later start of Calendar handed over its day. */
 			if (event.kind == KL_APP_INSTANCE) {
 				cal_handed_over(calendar);
@@ -664,6 +686,9 @@ cal_loop(
 		/* A frame, followed by saving due pane widths and logging any completed drag report. */
 		cal_draw(calendar, now);
 		cal_pane_flush(calendar, now, 0);
+
+		/* The days the accounts' events are wanted for, as the view now shows them. */
+		cal_feed_days(calendar);
 	}
 }
 
@@ -902,6 +927,8 @@ cal_input(
 		calendar->view.quit = 1;
 		break;
 	case KL_WINDOW_FOCUS:
+		cf_front(calendar->feed, event->pressed);
+
 		/* The window came to the front: another program may have changed the files. */
 		if (event->pressed) {
 			calendar->scanned_us = kl_clock_us();
@@ -1684,6 +1711,69 @@ cal_model_notify(
 	void *context)
 {
 	(void)kl_app_post(context, CAL_POST_MODEL, NULL);
+}
+
+/* Starts the reading of the online accounts; without it Calendar shows the local events alone. */
+static void
+cal_feed_start(
+	struct cal_window *calendar)
+{
+	char directory[1024];
+	int error;
+
+	/* The directory of the accounts of the kind calendar. */
+	error = ol_kind_directory("calendar", directory, sizeof(directory));
+	if (error != 0) {
+		cal_log("FEED directory errno=%d", error);
+		return;
+	}
+	error = cf_open(directory, cal_feed_ready, calendar->app, &calendar->feed);
+	if (error != 0) {
+		cal_log("FEED thread=refused errno=%d", error);
+		return;
+	}
+	cal_feed_days(calendar);
+}
+
+/* Tells the window's thread that the accounts changed (on the feed's thread). */
+static void
+cal_feed_ready(
+	void *context)
+{
+	(void)kl_app_post(context, CAL_POST_FEED, NULL);
+}
+
+/* Shows the newest snapshot of the accounts. */
+static void
+cal_feed_take(
+	struct cal_window *calendar)
+{
+	struct cf_snapshot *snapshot;
+	int taken;
+
+	taken = cf_take(calendar->feed, &snapshot);
+	if (!taken)
+		return;
+
+	/* The model shows the new part before the old snapshot goes. */
+	cal_model_join(snapshot->part);
+	snapshot->part = NULL;
+	cf_snapshot_free(calendar->feed_shown);
+	calendar->feed_shown = snapshot;
+	cal_dirty(calendar, "accounts");
+}
+
+/* Tells the feed the days shown. */
+static void
+cal_feed_days(
+	struct cal_window *calendar)
+{
+	struct cal_days days;
+
+	if (calendar->feed == NULL)
+		return;
+	cal_model_days(&days);
+	cf_days(calendar->feed, &days);
 }
 
 /*

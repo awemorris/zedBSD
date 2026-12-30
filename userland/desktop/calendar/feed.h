@@ -1,0 +1,61 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The accounts' calendars and events, read for showing by a thread of its
+ * own (feed.c): the tables the daemon writes, with the changes that wait.
+ * The window takes snapshots and gives the part of each to the model.
+ */
+
+#ifndef CALENDAR_FEED_H
+#define CALENDAR_FEED_H
+
+#include <stddef.h>
+
+struct ca_calendar;
+struct ca_event;
+struct cal_calendar;
+struct cal_days;
+struct cal_part;
+struct ol_status;
+
+/* An account as the feed has it: its calendars are count of the snapshot's from first on. */
+struct cf_account {
+	char id[33];
+	unsigned service;	/* KL_ONLINE_SERVICE_* */
+	char address[321];
+	size_t first;
+	size_t count;
+	unsigned refused;	/* changes that could not be made */
+};
+
+/* Everything of the accounts at one time; never changed once made. */
+struct cf_snapshot {
+	struct cf_account *accounts;
+	size_t account_count;
+	struct cal_calendar *calendars;			/* key "<account>/<stream>", as the service has them */
+	const struct ca_calendar **sources;		/* one for each calendar */
+	size_t calendar_count;
+	const struct ca_event **events;			/* a turn's item is an index into these */
+	size_t event_count;
+	struct cal_part *part;				/* the taker hands it to cal_model_join and sets NULL */
+	void *kept;					/* feed.c's */
+};
+
+struct cf_feed;
+
+int cf_open(const char *directory, void (*ready)(void *context), void *context, struct cf_feed **feed);	/* directory: of the kind calendar; ready is called on the feed's thread */
+void cf_days(struct cf_feed *feed, const struct cal_days *days);	/* what is wanted now; cheap when it is the same */
+void cf_front(struct cf_feed *feed, int front);
+void cf_look(struct cf_feed *feed);					/* read again now: something was put into incoming/ */
+void cf_sync(struct cf_feed *feed);					/* ask the daemon to ask the services */
+int cf_take(struct cf_feed *feed, struct cf_snapshot **snapshot);	/* 1: a newer one, the caller's */
+int cf_status(struct cf_feed *feed, struct ol_status *status);		/* 1: changed since the last time */
+void cf_snapshot_free(struct cf_snapshot *snapshot);
+void cf_close(struct cf_feed *feed);
+
+#endif

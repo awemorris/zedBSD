@@ -1435,7 +1435,11 @@ style_element_quirks(
 	if (element->ns == DOM_NS_SVG || element->ns == DOM_NS_MATHML)
 		return 1;
 
-	/* HTML and unknown namespaces use standard mode. */
+	/* The others follow their document. */
+	if (element->node.document != NULL && element->node.document->quirks == DOM_QUIRKS)
+		return 1;
+
+	/* A document in standards mode. */
 	return 0;
 }
 
