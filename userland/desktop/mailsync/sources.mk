@@ -7,7 +7,8 @@
 MAILSYNC_SHARED_SOURCES := \
 	userland/desktop/mailsync/mailbox.c \
 	userland/desktop/mailsync/waiting.c \
-	userland/desktop/mailsync/local.c
+	userland/desktop/mailsync/local.c \
+	userland/desktop/mailsync/draft.c
 
 # Only mailsync compiles these.
 MAILSYNC_REMOTE_SOURCES := \

@@ -1840,6 +1840,45 @@ ol_queue_knows(
 }
 
 /*
+ * Tells what became of a change from its record, kept 30 days after it ended:
+ * OL_RECORD_NONE when there is none, else what the record says.  db may be a
+ * reader's, as its last refresh saw the table.
+ */
+int
+ol_queue_record(
+	struct ol_db *db,
+	const char *uuid,
+	unsigned *record)
+{
+	static const char *const states[] = { "queued", "done", "discarded", "joined" };
+	static const unsigned records[] = { OL_RECORD_QUEUED, OL_RECORD_DONE, OL_RECORD_DISCARDED, OL_RECORD_JOINED };
+	char state[16];
+	unsigned at;
+	int found;
+	int differs;
+	int error;
+
+	if (db == NULL || uuid == NULL || record == NULL)
+		return EINVAL;
+	*record = OL_RECORD_NONE;
+
+	found = 0;
+	error = queue_read_u_record(db, uuid, state, sizeof(state), NULL, NULL, &found);
+	if (error != 0)
+		return error;
+	if (found == 0)
+		return 0;
+	for (at = 0U; at < 4U; at++) {
+		differs = strcmp(state, states[at]);
+		if (differs == 0)
+			*record = records[at];
+	}
+
+	/* Succeeded: the record is told. */
+	return 0;
+}
+
+/*
  * Returns the highest sequence number ever assigned (persisted in n/last).
  */
 uint64_t

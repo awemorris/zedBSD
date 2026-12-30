@@ -406,3 +406,43 @@ rewrites a message.  Another `.eml` file is a read message like any other.
 | temporary files older than a day | removed by the next put into that folder |
 
 A message is at most 256 MiB, and at most 1,000 folders are listed.
+
+## Drafts
+
+A message being written for an account is kept in `drafts/` of the account's
+directory (`mailsync/draft.[ch]`, both programs), and goes away with the
+account's copy.
+
+| File | What |
+| --- | --- |
+| `<uuid>.json` | `{"v":1,"to","cc","subject","body","reply_id","reply_key","files":[{"n","name","type","size"}],"saved","unsure":1,"from_change"}`; what is empty or 0 is left out |
+| `<uuid>.<n>` | the bytes of one attachment; `n` from 1, never used twice in a draft |
+
+| Case | What happens |
+| --- | --- |
+| a save | every named attachment must be there; the text goes to `.tmp-...`, flushed, renamed over, the directory flushed; then the attachments no longer named are removed |
+| an attachment added | its bytes are put first, the same way; no draft names them until the next save |
+| a removal | the text, the directory flushed, then the attachments |
+| a read | a named attachment missing or of another size makes the draft damaged (`EIO`); a newer version's is `ENOTSUP` |
+| limits | 1 MiB of text, 1,000 drafts (`EDQUOT` for a new one), 16 attachments and 25 MiB |
+| sweeping | temporary files and attachments no draft names, older than a day; a damaged draft keeps its files |
+
+What a draft is, next to the changes that wait (`mb_draft_state`, the first
+row that holds):
+
+| Case | State |
+| --- | --- |
+| a waiting send names it (`patch.draft`) | going: the send has it |
+| `k/sent-draft/<uuid>` is there and its change was not discarded | going |
+| taken back from a send (`from_change`) that still waits | moving: still the send's |
+| ... that was done | going |
+| ... that was discarded | the user's |
+| ... of which there is no record | the user's, but it may have been sent |
+| anything else | the user's |
+
+What all drafts look like (`mb_drafts_mark`) is the SHA-256 over
+`<name>\n<size>\n<SHA-256>\n` of each file of `drafts/` not beginning with `.`,
+in the order of their names.
+
+As a message (`ml_compose_draft`), a draft has no `From` and no `Message-ID`,
+its receivers as written, and `X-Keiland-Unsure: 1` when it may have been sent.
