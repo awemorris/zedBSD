@@ -494,6 +494,8 @@ handle_message(
 		/* The version both speak: the client's, at most audiod's; a short HELLO or 0 is version 1. */
 		client->version = AUDIOD_PROTOCOL_VERSION_1;
 		if (length >= sizeof(request.hello) && request.hello.version >= AUDIOD_PROTOCOL_VERSION_2)
+			client->version = request.hello.version;
+		if (client->version > AUDIOD_PROTOCOL_VERSION)
 			client->version = AUDIOD_PROTOCOL_VERSION;
 		memset(&welcome, 0, sizeof(welcome));
 		welcome.header.type = AUDIOD_WELCOME;
