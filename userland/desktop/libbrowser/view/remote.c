@@ -90,13 +90,13 @@
 #define REMOTE_WAIT_MAX		1000U
 
 /* The most entries a frame's inbox holds (a message more is dropped). */
-#define REMOTE_INBOX_MAX	4096U
+#define REMOTE_INBOX_MAX	65536U
 
 /* The most input entries held on a frame while a paste waits for the program's answer. */
 #define REMOTE_PASTE_HELD_MAX	256U
 
 /* The most entries the queue to the view's agent holds before a message for a message port's end is refused. */
-#define REMOTE_UP_MAX		4096U
+#define REMOTE_UP_MAX		65536U
 
 /* How long an animation frame of a page with nothing new to draw waits for its chance, in nanoseconds (no present comes for it). */
 #define REMOTE_FRAME_NS		16000000ULL

@@ -53,7 +53,7 @@
 #define WORKERS_MAX		64U
 
 /* The most messages a worker's inbox holds that were not sent again. */
-#define WORKER_INBOX_MAX	4096U
+#define WORKER_INBOX_MAX	65536U
 
 /* The longest a worker's thread waits at a time, and how long it takes the news of its client and its messages in a round (ms). */
 #define WORKER_WAIT_MAX		1000U

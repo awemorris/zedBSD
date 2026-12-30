@@ -176,9 +176,12 @@ int ol_queue_discard(struct ol_queue *queue, uint64_t seq);		/* EBUSY while the 
 int ol_queue_hold(struct ol_queue *queue, const char *word);	/* every change that waits becomes blocked with this word */
 int ol_queue_settled_after(struct ol_queue *queue, const char *key, uint64_t serial);
 void ol_queue_counts(struct ol_queue *queue, size_t *waiting, size_t *blocked);	/* blocked: with those tried again by themselves, until they succeed */
+int ol_queue_knows(struct ol_queue *queue, const char *uuid);	/* 1: a change with this uuid was added before; adding it again does nothing */
 uint64_t ol_queue_last(struct ol_queue *queue);		/* the last number given, ever */
 int ol_queue_beyond(struct ol_queue *queue, uint64_t through, int *beyond);	/* takes incoming/ first; not 0: something there could not be taken */
 void ol_change_clear(struct ol_change *change);
+int ol_object_is_new(const char *object);						/* 1: a name given before the service made the object: "new-..." or "i/<stream>/new-<uuid>" */
+char *ol_queue_resolve_object(struct ol_db *db, const char *object);			/* the object as it is now, the caller's; NULL: no memory */
 void ol_queue_close(struct ol_queue *queue);
 int ol_incoming_put(const char *directory, const struct ol_change *change, int payload, char uuid[37]);	/* the application's side; payload: a descriptor to copy, or -1 */
 int ol_incoming_each(const char *directory, int (*each)(void *context, const struct ol_change *change), void *context);

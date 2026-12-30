@@ -25,11 +25,14 @@ window itself, which keeps the messages in memory.
 | --- | --- |
 | `i/<stream>/<id>` | one message; the value has the sync's 12-byte head, which `ol_item_get` takes off |
 | `k/folder/<stream>` | one folder |
+| `k/opened/<stream>` | `at`: seconds, when the folder was last at the front (written at most once an hour) |
 | `k/service` | what the service can do |
 | `k/moved/<key>` | `to`: the key the message of `<key>` has now |
 | `k/body/<key>` | how far the message's body is: `state` (`asked`, `there`, `words` or `failed`), `error` (why it failed) and `opened` (seconds, when the user last asked for it) |
 | `k/found` | the last search: `serial`, `text`, `done`, `more` (the service has more than is here) and `error` |
 | `k/found/<serial>/<key>` | one result of that search, with the record of a message |
+| `k/send/<uuid>` | how far the send of the change `<uuid>` has come (see Sending) |
+| `k/sent-draft/<uuid>` | for a draft written in Mail: `change`, the change that sent it, and `at` |
 
 `<stream>` names a folder: the first sixteen hex digits of the SHA-256 of the
 folder's id at the service.  `<id>` is the service's id of the message, with
@@ -151,3 +154,98 @@ sent:
 | read | read | one read with the later flag |
 | move from A to B | move from B to C | one move from A to C, also when C is A |
 | anything else, or an earlier one that may have been sent | | not joined |
+
+## A round
+
+`mailsync` keeps each account in rounds.  A round takes what changed since
+the last one, in this order, and takes each folder once:
+
+| What | When |
+| --- | --- |
+| the list of folders | first after the start; 30 minutes after the last one; 5 minutes after it while the window is at the front; in the round after a folder turned out to be gone; after a read, a move or a removal, 60 seconds after the last one or later |
+| the folders at the front | every round, first (when more than three folders are at the front, only the inbox is taken as such) |
+| the inbox | every round |
+| drafts, sent, archive, trash and junk | 30 minutes after their last round (Sent also in the round after a message was sent) |
+| a folder that was at the front within seven days | 30 minutes after its last round |
+| every other folder | not taken; the list of folders tells its unread count |
+
+| Case | What the round does |
+| --- | --- |
+| longer than 30 seconds | it stops after the page it is keeping, once it has kept one, and asks for another round at once, so that changes that wait get their turn; the next one goes on from that page |
+| the process is stopped in the middle | the next start goes on from the last page kept |
+| a folder is gone at the service | it is passed over, and the folders are listed again |
+| one folder's answer cannot be read, or its mark has to wait | the others go on; the round ends with the first such error |
+| the service cannot be reached or asks to wait, the sign-in is gone, there is no room, or the round is cancelled | the round ends there with that outcome, and the loop sets the state and the next time |
+| an account of a service `mailsync` does not know | that account is broken; the others work |
+| a change in `incoming/` | sent by the queue (below); a service without the request refuses it, and it stays, blocked |
+
+## Sending changes
+
+The resident sends the changes of an account through `libonline`'s queue,
+one message's changes in their order (`mailsync/change.[ch]`).  A service only
+makes one request at a time (`struct mail_remote`): it marks read, moves,
+removes for good, and tells which folder a message is in.  A service without
+these requests refuses every change, which is kept.
+
+| Case | Read | Move | Remove (for good, from the trash) |
+| --- | --- | --- | --- |
+| done | the flag goes onto the item where it is now | the body and the mark `k/moved` are moved over, and the item of the new folder comes with the end of the change | the item goes |
+| the service has no such message | done (the item goes) | done (the item goes) | done |
+| moved to another folder elsewhere | sent by its id; the flag goes onto the table's item | moved where asked (the later wins) | **not removed unless it is in the trash**; the change is dropped and the item is written where the message is |
+| the answer was cut | sent again | asked where it is: there, done; still where it was, moved again; in another folder or nowhere, done | sent again (gone: done) |
+| a conflict (409, 412) | sent again | sent again | sent again |
+| refused | kept with the word (the window shows the message as it was) | likewise | likewise |
+
+| Case | What happens |
+| --- | --- |
+| a change made before an earlier move (its `object` is the old key) | `k/moved` is followed to the message's key now |
+| a message was sent | the Sent folder is read again in the next round |
+| a read, move or removal was made | the list of folders (their unread counts) is read again, but not sooner than 60 seconds after the last time |
+| an account was removed and added again (changes kept with the word `returned`) | reads, moves and removals are dropped; sends are left for the user, except one already accepted, which only goes on to its copy |
+
+A moved message gets its body under the new key before the old one goes: the
+files are linked to the new names, the mark and the body's state are committed
+together, and only then are the old names removed.  Stopping anywhere loses
+neither the message nor its body.
+
+## Sending
+
+A request to send cannot be made again without the chance of a second copy,
+and a request whose answer is cut may or may not have been taken: a draft that
+is still at the service is no proof that it was not (it may only be waiting
+there).  The rules are one for all services (`mailsync/send.[ch]`); a service
+only says how its own requests are made.
+
+The record `k/send/<uuid>` holds `stage`, `draft` (the service's id of the
+draft), `attached` (the files it has), `since` (when the last request was
+about to be made), `maybe`, `told` (the user was told it could not be sent)
+and `copies` (failed tries of the copy); what is 0 or absent is not written.
+
+| Stage | Means |
+| --- | --- |
+| none | nothing was done yet |
+| `draft` | the service has a draft of the message |
+| `send` | the last request, which delivers, was made or is about to be |
+| `sent` | it was accepted; only the copy into the Sent folder is left |
+
+1. Right before the last request the stage `send` is committed.  When that
+   commit fails, the request is not made.
+2. What stopped at `send`, or carries `maybe`, may have arrived.  `maybe` is
+   never cleared once set.  Nothing is sent again by itself: a proof that it
+   arrived settles it; without one, the change is kept with the word
+   `unknown` and the user is asked.
+3. Only 401 and 429 surely turned the request away before it was looked at,
+   and only the codes a service names are surely a refusal.  Every other
+   answer, 404 too, is not known.
+4. A record that cannot be read, and a change taken from a damaged table, are
+   not known either.
+5. After `sent` nothing says the message was not sent: the copy into Sent is
+   tried three times, then it is done without it.
+6. "Try again" asks the service first.  Only the choice made knowing that it
+   may arrive twice sends again.
+7. A draft at the service is taken away only while `maybe` is not set.
+
+The queue removes `k/send/<uuid>` in the same commit that finishes the change
+or discards it; the sending code never removes it.  A trouble of a sending
+server of its own (SMTP), or a wait the last request got, holds back only the
+sends, not the account's other changes.

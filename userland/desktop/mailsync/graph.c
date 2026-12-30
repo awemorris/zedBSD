@@ -111,7 +111,12 @@ static const struct mail_remote mg_table = {
 	"90d50;v1",
 	mg_page,
 	mg_body,
-	mg_search
+	mg_search,
+	NULL,		/* read */
+	NULL,		/* move */
+	NULL,		/* remove */
+	NULL,		/* where */
+	NULL		/* sender */
 };
 
 /*

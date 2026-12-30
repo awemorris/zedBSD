@@ -230,6 +230,30 @@ kl_clock_us(
 }
 
 /*
+ * Stub for cf_days: the test reads no account.
+ */
+void
+cf_days(
+	struct cf_feed *feed,
+	const struct cal_days *days)
+{
+	UNUSED_PARAMETER(feed);
+	UNUSED_PARAMETER(days);
+}
+
+/*
+ * Stub for cf_front: the test reads no account.
+ */
+void
+cf_front(
+	struct cf_feed *feed,
+	int front)
+{
+	UNUSED_PARAMETER(feed);
+	UNUSED_PARAMETER(front);
+}
+
+/*
  * Stub for kl_app_open when linking main.c on the host.
  */
 struct kl_app *

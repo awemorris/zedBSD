@@ -23,7 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The largest shift or exponent, in bits, that is computed. */
+/* The bits of the largest BigInt an operation makes (its multiplication takes the square of them). */
 #define BIGINT_BITS_MAX	(1UL << 24)
 
 /* The limbs of inner work a long loop does between two looks for a request to stop. */
@@ -594,6 +594,95 @@ bn_from_int64(
 	return 0;
 }
 
+/*
+ * Tells whether the product of two numbers of these bits has more bits than
+ * a BigInt may, however small the two are for their bits.  A product that
+ * may still fit is made and looked at.
+ */
+static int
+bn_product_too_large(
+	size_t left,
+	size_t right)
+{
+	/* A product with zero is zero. */
+	if (left == 0 || right == 0)
+		return 0;
+
+	/* The least product has one bit fewer than the two together. */
+	return left + right - 1U > BIGINT_BITS_MAX;
+}
+
+/*
+ * Tells whether a power has more bits than a BigInt may: a power of a
+ * magnitude (of two bits or more) whose size is clearly past the largest.
+ * One near the largest is made and looked at.
+ */
+static int
+bn_power_too_large(
+	const uint32_t *a,
+	size_t n,
+	uint32_t exponent)
+{
+	double leading;
+	double bits;
+
+	/* The base-2 logarithm of the base, from its two highest limbs. */
+	leading = (double)a[n - 1U];
+	if (n > 1U)
+		leading += (double)a[n - 2U] / 4294967296.0;
+	bits = (double)(n - 1U) * 32.0 + log2(leading);
+
+	/* The power's; the bit left out is far more than the rounding. */
+	return bits * (double)exponent > (double)BIGINT_BITS_MAX + 1.0;
+}
+
+/* Makes the exponent-th power of a power of two, which is one bit (the caller has checked its place). */
+static int
+bn_pow_of_two(
+	const struct bn *a,
+	uint32_t exponent,
+	struct bn *out)
+{
+	uint32_t digit;
+	struct bn one;
+	int error;
+
+	/* One, moved to the bit's place. */
+	digit = 1U;
+	one.d = &digit;
+	one.n = 1U;
+	one.neg = 0;
+	error = bn_shift_left(&one, (mag_bits(a->d, a->n) - 1U) * exponent, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: an odd power keeps the sign. */
+	out->neg = a->neg && (exponent & 1U) != 0U;
+	return 0;
+}
+
+/* Tells whether a magnitude is a power of two. */
+static int
+mag_is_power_of_two(
+	const uint32_t *a,
+	size_t n)
+{
+	size_t i;
+
+	/* Zero is none. */
+	if (n == 0)
+		return 0;
+
+	/* Only the highest limb has a bit. */
+	for (i = 0; i + 1U < n; i++) {
+		if (a[i] != 0U)
+			return 0;
+	}
+
+	/* And only one. */
+	return (a[n - 1U] & (a[n - 1U] - 1U)) == 0U;
+}
+
 /* Makes base ^ exponent by repeated squaring. */
 static int
 bn_pow(
@@ -719,7 +808,7 @@ vm_bigint_from_digits(
 	if (length == 0)
 		return EINVAL;
 	per = length / 8U + 2U;
-	error = bn_alloc(&x, per * (radix == 10 ? 1U : 1U) + 1U);
+	error = bn_alloc(&x, per + 1U);
 	if (error != 0)
 		return error;
 	x.n = 0;
@@ -994,11 +1083,17 @@ bigint_shift(
 		/* A huge count: left is out of range, right gives 0 or -1. */
 		if (left && a->n != 0)
 			return vm_throw_range_error(realm, "Maximum BigInt size exceeded");
-		amount = (size_t)BIGINT_BITS_MAX * 64U;
+		if (left)
+			amount = 0;
+		else
+			amount = (size_t)BIGINT_BITS_MAX * 64U;
 	} else {
 		amount = count->n == 0 ? 0 : count->d[0];
 	}
 	if (left) {
+		/* The answer has the count's bits more than the number. */
+		if (a->n != 0 && mag_bits(a->d, a->n) + amount > BIGINT_BITS_MAX)
+			return vm_throw_range_error(realm, "Maximum BigInt size exceeded");
 		error = bn_shift_left(a, amount, &out);
 		if (error != 0)
 			return error;
@@ -1066,6 +1161,11 @@ vm_bigint_binary(
 		error = bn_add(&a, &b, 1, &out);
 		break;
 	case VM_NUMERIC_MUL:
+		if (bn_product_too_large(mag_bits(a.d, a.n), mag_bits(b.d, b.n))) {
+			free(a.d);
+			free(b.d);
+			return vm_throw_range_error(realm, "Maximum BigInt size exceeded");
+		}
 		error = bn_mul(realm->heap, &a, &b, &out);
 		break;
 	case VM_NUMERIC_DIV:
@@ -1106,12 +1206,15 @@ vm_bigint_binary(
 			bn_trim(&out);
 			break;
 		}
-		if (b.n > 1U || b.d[0] > BIGINT_BITS_MAX / 8U) {
+		if (b.n > 1U || (b.n == 1U && bn_power_too_large(a.d, a.n, b.d[0]))) {
 			free(a.d);
 			free(b.d);
 			return vm_throw_range_error(realm, "Maximum BigInt size exceeded");
 		}
-		error = bn_pow(realm->heap, &a, b.d[0], &out);
+		if (mag_is_power_of_two(a.d, a.n))
+			error = bn_pow_of_two(&a, b.d[0], &out);
+		else
+			error = bn_pow(realm->heap, &a, b.d[0], &out);
 		break;
 	case VM_NUMERIC_SHL:
 		error = bigint_shift(realm, &a, &b, 1, result);
@@ -1160,6 +1263,15 @@ vm_bigint_binary(
 	free(b.d);
 	if (error != 0)
 		return error;
+
+	/* An answer of more bits than a BigInt may have is dropped. */
+	bn_trim(&out);
+	if (mag_bits(out.d, out.n) > BIGINT_BITS_MAX) {
+		free(out.d);
+		return vm_throw_range_error(realm, "Maximum BigInt size exceeded");
+	}
+
+	/* Succeeded: the answer's cell. */
 	return bn_finish(realm->heap, &out, result);
 }
 
