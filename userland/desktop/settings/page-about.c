@@ -34,8 +34,8 @@
 
 /*
  * How often the machine's monitor samples while About is open, in
- * milliseconds (ws089-p013): quickly until the first memory has come, so
- * that the row shows at once (q830), then every two seconds.
+ * milliseconds: quickly until the first memory has come, so that the row
+ * shows at once, then every two seconds.
  */
 #define ABOUT_MONITOR_FIRST_MS	250U
 #define ABOUT_MONITOR_MS	2000U
@@ -108,7 +108,7 @@ se_about_draw(
 	count = about_add(rows, count, kl_tr("Memory"), memory);
 	y = about_card(app, canvas, x, y + ABOUT_CARD_GAP, width, kl_tr("This computer"), rows, count);
 
-	/* The memory follows the machine's monitor from now (ws089-p013). */
+	/* The memory follows the machine's monitor from now. */
 	if (app->monitor == NULL && app->system != NULL) {
 		app->monitor = kl_system_monitor_open(app->system, ABOUT_MONITOR_FIRST_MS);
 		se_log("ABOUT monitor open=%d", app->monitor != NULL);
@@ -294,8 +294,8 @@ about_uptime(
 }
 
 /*
- * Takes the newest frame of the machine's monitor (ws089-p013): the memory
- * About shows, drawn again when it changed (logged the first time).
+ * Takes the newest frame of the machine's monitor: the memory About shows,
+ * drawn again when it changed (logged the first time).
  */
 void
 se_about_follow(

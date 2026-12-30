@@ -303,6 +303,8 @@ static const struct motion_field motion_fields[] = {
 	{ "content-visibility", "", MOTION_FIELD_CONTENT_VISIBILITY, 0 },
 	{ "object-fit", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, object_fit) },
 	{ "overflow-anchor", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_anchor) },
+	{ "backface-visibility", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, backface_hidden) },
+	{ "transform-style", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, transform_3d) },
 	{ "isolation", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, isolation) },
 	{ "mix-blend-mode", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, mix_blend_mode) },
 	{ "box-sizing", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, box_sizing) },
@@ -545,10 +547,13 @@ struct motion_value {
 	const struct vm_string *url;
 };
 
-/* Where a mix writes the lists it makes: the functions of transform, a grid's tracks, the shadows, the filter functions or a shape. */
+/*
+ * Where a mix writes the lists it makes: the functions of transform, a grid's tracks, the shadows, the filter functions or a shape.
+ * The tracks and the path data are allocated, NULL until a mix makes them, and freed by the buffer's owner.
+ */
 struct motion_buffer {
 	struct css_transform_op ops[CSS_TRANSFORMS];
-	struct css_track tracks[CSS_TRACKS];
+	struct css_track *tracks;
 	struct css_shadow shadows[CSS_SHADOWS];
 	struct css_filter filters[CSS_FILTERS];
 	char *path_data;
@@ -774,6 +779,7 @@ static const char *const motion_names[MOTION_LENGTH_FIRST] = {
 static unsigned motion_shape_lengths(const struct css_shape *shape);
 static struct css_length *motion_shape_length(const struct css_shape *shape, unsigned index);
 static struct css_shape *motion_shape_copy(const struct css_shape *from);
+static void motion_mix_tracks(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static void motion_mix_shape(const struct motion_value *a, const struct motion_value *b, float t, struct css_calc_holder *holder, struct motion_value *out, struct motion_buffer *buffer);
 static void motion_scale_shape(struct motion_value *value, float ratio, const struct motion_value *near, struct css_calc_holder *holder);
 static void motion_scale_length(struct css_length *length, float ratio, const struct css_length *near, struct css_calc_holder *holder);
@@ -2905,28 +2911,37 @@ motion_mix_track_length(
 }
 
 /*
- * Mixes two lists of a grid's tracks into tracks: the tracks that blend move (motion_track_blends), the others change at the halfway
- * point.  Lists of different lengths give the second (b is the cascade's value, whose line names and repeat the style keeps).
- * Returns how many tracks it wrote.
+ * Mixes two lists of a grid's tracks into out: the tracks that blend move (motion_track_blends), the others change at the halfway
+ * point.  The mixed tracks are in the buffer's own run.  Lists of different lengths, and no memory for the run, give the second list
+ * as it is (b is the cascade's value, whose line names and repeat the style keeps).
  */
-static int
+static void
 motion_mix_tracks(
 	const struct motion_value *a,
 	const struct motion_value *b,
 	float t,
 	struct css_calc_holder *holder,
-	struct css_track *tracks)
+	struct motion_value *out,
+	struct motion_buffer *buffer)
 {
 	const struct css_track *from;
 	const struct css_track *to;
+	struct css_track *tracks;
 	int index;
 
-	if (a->track_count != b->track_count) {
-		if (b->track_count > 0)
-			memcpy(tracks, b->tracks, (size_t)b->track_count * sizeof(*tracks));
-		return b->track_count;
-	}
-	for (index = 0; index < a->track_count && index < CSS_TRACKS; index++) {
+	/* The second list as it is, unless the two can be mixed. */
+	out->tracks = b->tracks;
+	out->track_count = b->track_count;
+	if (a->track_count != b->track_count || b->track_count <= 0)
+		return;
+
+	/* A run for the mixed tracks. */
+	tracks = malloc((size_t)b->track_count * sizeof(*tracks));
+	if (tracks == NULL)
+		return;
+
+	/* Each track of the two. */
+	for (index = 0; index < b->track_count; index++) {
 		from = &a->tracks[index];
 		to = &b->tracks[index];
 		tracks[index] = t < 0.5f ? *from : *to;
@@ -2941,7 +2956,11 @@ motion_mix_tracks(
 		if (from->minimum_rule == CSS_TRACK_MINIMUM_LENGTH)
 			tracks[index].minimum = motion_mix_track_length(&from->minimum, &to->minimum, t, holder);
 	}
-	return index;
+
+	/* The buffer's earlier run is freed only now, since a or b may have been in it. */
+	free(buffer->tracks);
+	buffer->tracks = tracks;
+	out->tracks = tracks;
 }
 
 /* A color that may be currentcolor of the text shadows, as the element's color. */
@@ -3488,8 +3507,7 @@ motion_mix(
 		break;
 	case MOTION_GRID_COLUMNS:
 	case MOTION_GRID_ROWS:
-		out->track_count = motion_mix_tracks(a, b, t, holder, buffer->tracks);
-		out->tracks = out->track_count > 0 ? buffer->tracks : NULL;
+		motion_mix_tracks(a, b, t, holder, out, buffer);
 		out->keyword = t < 0.5f ? a->keyword : b->keyword;
 		break;
 	default:
@@ -4388,6 +4406,7 @@ motion_channel_apply(
 	int error;
 
 	buffer.path_data = NULL;
+	buffer.tracks = NULL;
 	memset(&buffer.room, 0, sizeof(buffer.room));
 	motion_get(style, kind, &base);
 
@@ -4489,6 +4508,7 @@ motion_channel_apply(
 			fresh = calloc(1U, sizeof(*fresh));
 			if (fresh == NULL) {
 				free(buffer.path_data);
+				free(buffer.tracks);
 				css_shape_room_free(&buffer.room);
 				return ENOMEM;
 			}
@@ -4509,6 +4529,7 @@ motion_channel_apply(
 			}
 			if (error != 0) {
 				free(buffer.path_data);
+				free(buffer.tracks);
 				css_shape_room_free(&buffer.room);
 				motion_run_free(fresh);
 				return error;
@@ -4538,6 +4559,7 @@ motion_channel_apply(
 			error = motion_keep(&active_run->to, &base, holder);
 			if (error != 0) {
 				free(buffer.path_data);
+				free(buffer.tracks);
 				css_shape_room_free(&buffer.room);
 				return error;
 			}
@@ -4547,7 +4569,9 @@ motion_channel_apply(
 			motion_bump_revision(motions);
 		}
 		free(buffer.path_data);
+		free(buffer.tracks);
 		buffer.path_data = NULL;
+		buffer.tracks = NULL;
 		css_shape_room_free(&buffer.room);
 	}
 	if (channel->moved) {
@@ -4575,6 +4599,7 @@ motion_channel_apply(
 	motion_current(kind, run, now, style->color, holder, &from, &buffer);
 	error = motion_put(intern, style, kind, &from);
 	free(buffer.path_data);
+	free(buffer.tracks);
 	css_shape_room_free(&buffer.room);
 	return error;
 }
@@ -8070,12 +8095,14 @@ css_motion_style_mix(
 	int error;
 
 	buffer.path_data = NULL;
+	buffer.tracks = NULL;
 	memset(&buffer.room, 0, sizeof(buffer.room));
 	motion_get(a, channel, &left);
 	motion_get(b, channel, &right);
 	motion_mix(channel, &left, &right, t, a->color, holder, &mixed, &buffer);
 	error = motion_put(intern, out, channel, &mixed);
 	free(buffer.path_data);
+	free(buffer.tracks);
 	css_shape_room_free(&buffer.room);
 	return error;
 }

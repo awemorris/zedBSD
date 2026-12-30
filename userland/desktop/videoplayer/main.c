@@ -803,7 +803,7 @@ vp_opened(
 		vp_log("RECENT failed error=%d", error);
 }
 
-/* Plays or pauses. */
+/* Plays or pauses; with no file open, asks for one. */
 static void
 vp_toggle(
 	struct vp_player *player)
@@ -826,6 +826,8 @@ vp_toggle(
 		vp_log("PLAY shown=%u time_ms=%lld", player->shown, (long long)(vp_media_clock(&player->media) * 1000.0));
 		vp_media_play(&player->media);
 		player->dirty = 1;
+	} else {
+		vp_choose(player);
 	}
 }
 
@@ -1276,6 +1278,8 @@ vp_draw_picture(
 	struct kl_rect whole;
 	struct kl_text_line line;
 	struct app_frame *picture;
+	const char *message;
+	unsigned state;
 	int picture_width;
 	int picture_height;
 	int fitted;
@@ -1294,14 +1298,23 @@ vp_draw_picture(
 	kl_canvas_fill(&player->canvas, &whole, KL_RGB(0x000000));
 	picture = player->picture;
 
-	/* Without a picture, what the window has to say, in the middle. */
+	/* Without a picture, what the window has to say, in the middle: the notice, or how to open a file while none is open. */
 	if (picture == NULL) {
-		if (player->notice[0] == '\0')
+		kl_mutex_lock(&player->media.lock);
+
+		state = player->media.state;
+
+		kl_mutex_unlock(&player->media.lock);
+
+		message = player->notice;
+		if (message[0] == '\0' && state == VP_EMPTY)
+			message = "Open a video with Ctrl+O, or from Files";
+		if (message[0] == '\0')
 			return;
 		kl_text_metrics(&player->text, 16U, &line);
-		text_width = kl_text_width(&player->text, player->notice, strlen(player->notice), 16U, 0);
-		(void)kl_text_draw(&player->text, &player->canvas, ((int)player->width - text_width) / 2, (int)player->height / 2 + line.ascent / 2,
-		    player->notice, strlen(player->notice), 16U, 0, KL_RGB(0xe0e0e0));
+		text_width = kl_text_width(&player->text, message, strlen(message), 16U, 0);
+		(void)kl_text_draw(&player->text, &player->canvas, ((int)player->logical_width - text_width) / 2, (int)player->logical_height / 2 + line.ascent / 2,
+		    message, strlen(message), 16U, 0, KL_RGB(0xe0e0e0));
 		return;
 	}
 
@@ -1691,7 +1704,7 @@ vp_draw_bar(
 	bar.height = VP_BAR_HEIGHT;
 	kl_canvas_fill(&player->canvas, &bar, KL_RGBA(0x000000, 160));
 
-	/* Play or pause. */
+	/* Play or pause, or a file to open while none is. */
 	button.x = 12;
 	button.y = bar.y + 12;
 	button.width = 84;
@@ -1699,9 +1712,15 @@ vp_draw_bar(
 	label = "Play";
 	if (state == VP_PLAYING)
 		label = "Pause";
+	if (state == VP_EMPTY)
+		label = "Open\xe2\x80\xa6";
 	pressed = kl_button(player->ui, &player->style, VP_ID_PLAY, &button, label, 0U);
 	if (pressed)
 		vp_toggle(player);
+
+	/* Without a file there is no time to show. */
+	if (state == VP_EMPTY)
+		return;
 
 	/* The time now and the length. */
 	clock = vp_media_clock(&player->media);

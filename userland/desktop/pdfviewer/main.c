@@ -54,6 +54,9 @@
 /* The application's identity in the compositor and the recent files. */
 #define MAIN_APPLICATION	"pdfviewer"
 
+/* The most bytes of a file's name the question before a print shows. */
+#define MAIN_ASK_NAME		80U
+
 /* An image dragged out of the window: drawn at twice the page's points, its longer side at most this (ws189-p003). */
 #define MAIN_DRAG_SCALE		2.0
 #define MAIN_DRAG_SIDE		2048.0
@@ -165,6 +168,7 @@ static int main_canvas_make(void);
 static void main_state(struct pv_state *state);
 static void main_opened(void);
 static void main_annotate(void);
+static void main_print_ask(void);
 static void main_print(void);
 static void main_print_follow(void);
 static void main_appearance_changed(void);
@@ -526,9 +530,13 @@ main_loop(
 			main_annotate();
 		}
 
-		/* A print asked for (ws145-p007), and the one under way followed. */
+		/* A print asked for is asked about first; answered Print, it is sent. */
 		if (main_app.want_print) {
 			main_app.want_print = 0;
+			main_print_ask();
+		}
+		if (main_app.want_print_now) {
+			main_app.want_print_now = 0;
 			main_print();
 		}
 
@@ -539,6 +547,7 @@ main_loop(
 		if (main_app.want_find_focus) {
 			main_app.want_find_focus = 0;
 			if (main_titlebar.shown) {
+				pv_page_bar_close(&main_app);
 				pv_titlebar_focus_find(&main_titlebar);
 			} else {
 				pv_find_bar_open(&main_app);
@@ -1049,6 +1058,99 @@ main_accent(void)
 	/* The theme's accent colours. */
 	theme = kl_theme_default();
 	pv_draw_set_accent(theme->accent, theme->accent_ink);
+}
+
+/*
+ * Asks whether to print the document, naming the default printer and the
+ * pages (a press of Ctrl+P by mistake sends no paper); without a printer it
+ * says so.
+ */
+static void
+main_print_ask(void)
+{
+	struct kl_printer printers[KL_PRINTERS_MAX];
+	struct kl_system *system;
+	const struct kl_printer *printer;
+	const char *name;
+	const char *slash;
+	const char *where;
+	const char *more;
+	unsigned long pages;
+	unsigned capabilities;
+	unsigned changed;
+	size_t length;
+	size_t count;
+	size_t index;
+
+	/* A document to print, and no question asked already. */
+	if (!main_app.has_document || main_app.ask_print)
+		return;
+
+	/* The desktop's printers. */
+	system = kl_app_system(main_kl);
+	capabilities = 0U;
+	if (system != NULL)
+		capabilities = kl_system_capabilities(system);
+	if ((capabilities & KL_SYSTEM_HAS_PRINTERS) == 0U) {
+		pv_app_message(&main_app, "This desktop cannot print.", 4000U);
+		pv_log("PRINT none");
+		return;
+	}
+
+	/* As the compositor has them now (a print under way keeps them fresh, and its changes are its own to take). */
+	if (main_print_request == 0U && main_print_job == 0U)
+		(void)kl_system_dispatch(system, &changed);
+	count = kl_system_printers_get(system, printers, KL_PRINTERS_MAX);
+	if (count == 0U) {
+		pv_app_message(&main_app, "No printer is set up. Add one in Settings.", 4000U);
+		pv_log("PRINT no-printer");
+		return;
+	}
+
+	/* A question that cannot be drawn is not asked, and nothing is sent without it. */
+	if (!main_bar.text_ready) {
+		pv_app_message(&main_app, "The document could not be printed.", 4000U);
+		return;
+	}
+
+	/* The default printer, else the first. */
+	printer = &printers[0];
+	for (index = 0U; index < count; index++) {
+		if ((printers[index].flags & KL_PRINTER_DEFAULT) != 0U) {
+			printer = &printers[index];
+			break;
+		}
+	}
+	where = printer->name;
+	if (where[0] == '\0')
+		where = printer->host;
+
+	/* The file's name, a long one cut at a character's start. */
+	name = main_app.document.path;
+	slash = strrchr(name, '/');
+	if (slash != NULL)
+		name = slash + 1;
+	length = strlen(name);
+	more = "";
+	if (length > MAIN_ASK_NAME) {
+		length = MAIN_ASK_NAME;
+		while (length > 0U && ((unsigned char)name[length] & 0xc0U) == 0x80U)
+			length--;
+		more = "\xe2\x80\xa6";
+	}
+
+	/* The question's words. */
+	(void)snprintf(main_app.ask_title, sizeof(main_app.ask_title), "Print \"%.*s%s\"?", (int)length, name, more);
+	pages = (unsigned long)main_app.document.count;
+	if (pages == 1UL)
+		(void)snprintf(main_app.ask_body, sizeof(main_app.ask_body), "1 page will be sent to %s.", where);
+	else
+		(void)snprintf(main_app.ask_body, sizeof(main_app.ask_body), "%lu pages will be sent to %s.", pages, where);
+
+	/* Asked. */
+	main_app.ask_print = 1;
+	main_app.dirty = 1;
+	pv_log("PRINT ask");
 }
 
 /*

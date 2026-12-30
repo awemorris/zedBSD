@@ -1918,6 +1918,60 @@ remote_initiator(
 	bind_origin_opaque(origin);
 }
 
+/*
+ * Moves a top-level document to a fragment of itself when that is all a frame of another agent asked its window for
+ * (up's URL differs from the document's only from "#" on), as the document's own script would.  Returns 1 when the
+ * request is done with, moved or canceled by a listener (*error is 0, ENOMEM or a fatal status), else 0: the URL is
+ * to be loaded.
+ */
+static int
+remote_top_fragment(
+	struct bind_window *window,
+	const struct remote_up *up,
+	int *error)
+{
+	struct wb_buffer now;
+	const char *text;
+	size_t length;
+	size_t wanted;
+	int beside;
+	int moved;
+	int how;
+
+	/* A frame's window is moved by its element's load, and a reload loads. */
+	if (window->frame != NULL || window->detached || window->host.location == NULL || up->replace == BIND_NAVIGATION_REVALIDATE)
+		return 0;
+
+	/* A URL without a fragment is loaded, the document's own too. */
+	wanted = strcspn(up->url, "#");
+	if (up->url[wanted] == '\0')
+		return 0;
+
+	/* What is before "#" must be the text of the document's URL now, which its scripts may have changed. */
+	beside = 0;
+	wb_buffer_init(&now);
+	*error = window->host.location(window->host.context, BIND_LOCATION_HREF, &now);
+	if (*error == 0) {
+		text = wb_buffer_string(&now);
+		length = strcspn(text, "#");
+		beside = length == wanted && memcmp(text, up->url, length) == 0;
+	}
+	wb_buffer_release(&now);
+	if (*error != 0)
+		return 1;
+	if (!beside)
+		return 0;
+
+	/* Goes there: a new entry, unless the frame asked for the entry's place. */
+	how = BIND_FRAGMENT_FOREIGN;
+	if (up->replace)
+		how = BIND_FRAGMENT_REPLACE;
+	*error = bind_frame_fragment(window, up->url, how, &moved);
+
+	/* Succeeded: nothing is left to load. */
+	return 1;
+}
+
 void
 view_remotes_deliver(
 	struct view_remotes *remotes,
@@ -2052,7 +2106,7 @@ view_remotes_deliver(
 				bind_session_ask(element, up->replace && up->replace != BIND_NAVIGATION_REVALIDATE);
 				error = page_remote_navigate(remote->page, element, &initiator, up->referrer, up->referrer_policy, up->url, up->rules,
 				    post, up->replace == BIND_NAVIGATION_REVALIDATE);
-			} else if (window != NULL)
+			} else if (window != NULL && (post != NULL || !remote_top_fragment(window, up, &error)))
 				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace, up->rules, post);
 			free(post);
 			break;

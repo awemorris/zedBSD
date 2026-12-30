@@ -6,12 +6,12 @@
  */
 
 /*
- * The Display page's arrangement (arrange.c, ws113-p006): the displays'
- * rectangles of the desktop's logical plane drawn scaled into a box, and
- * a display dragged to a new place that snaps to the others: next to one
- * of them, sharing a length of its edge, overlapping none, and level with
- * its top or bottom (or left or right) when it comes near.  It knows
- * nothing of the page, so the host tests run it alone.
+ * The Display page's arrangement (arrange.c): the displays' rectangles of the
+ * desktop's logical plane drawn scaled into a box, and a display dragged to a
+ * new place that snaps to the others: next to one of them, sharing a length
+ * of its edge, overlapping none, and level with its top or bottom (or left or
+ * right) when it comes near.  It knows nothing of the page, so the host tests
+ * run it alone.
  */
 
 #ifndef SE_ARRANGE_H

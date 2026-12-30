@@ -2077,7 +2077,7 @@ but the copy in `/tmp` was, the notification still says "Screenshot not
 saved", and adds where the copy is. The notification is posted after the
 picture was taken, so it is not in the picture it speaks of. Like every
 notification, it does not cover a full-screen window; it is then only in the
-log of notifications, which **Super+N** opens.
+log of notifications, which **Super+N** opens, and the Notifications row of the panel under the status pill.
 
 There is no screenshot in these cases:
 

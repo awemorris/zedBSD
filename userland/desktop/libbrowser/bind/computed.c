@@ -305,6 +305,8 @@ enum computed_property {
 	COMPUTED_FILL_RULE,
 	COMPUTED_OBJECT_FIT,
 	COMPUTED_OVERFLOW_ANCHOR,
+	COMPUTED_BACKFACE_VISIBILITY,
+	COMPUTED_TRANSFORM_STYLE,
 	COMPUTED_STROKE_LINECAP,
 	COMPUTED_STROKE_LINEJOIN,
 	COMPUTED_TEXT_ANCHOR,
@@ -512,9 +514,9 @@ static int computed_write_url_units(const uint16_t *units, size_t length, struct
 static int computed_write_offset(const struct css_style *style, int side, struct wb_units *out);
 static int computed_write_font_family(const struct css_style *style, struct wb_units *out);
 static int computed_grid_template(struct bind_window *window, struct dom_element *element, const struct css_style *style, struct wb_units *out);
-static int computed_write_tracks(const struct css_track *tracks, int count, const struct css_line_names *names, struct wb_units *out);
+static int computed_write_tracks(const struct css_track *tracks, int count, const struct css_name_lines *names, struct wb_units *out);
 static int computed_anchor_names(const struct css_anchor_names *names, const char *none, struct wb_units *out);
-static void computed_line_names(const struct css_line_names *names, const struct css_track_repeat *repeat, int repeats, int line, struct css_line_names *out);
+static void computed_line_names(const struct css_name_lines *names, const struct css_track_repeat *repeat, int repeats, int line, struct css_line_names *out);
 static void computed_names_add(struct css_line_names *out, const struct css_line_names *from, int first, int end);
 
 static int computed_track_minimum(const struct css_track *track, struct wb_units *out);
@@ -581,8 +583,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "resize", "none" },
 	{ "forced-color-adjust", "auto" },
 	{ "print-color-adjust", "economy" },
-	{ "backface-visibility", "visible" },
-	{ "transform-style", "flat" },
 	{ "mask-type", "luminance" },
 	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
@@ -924,6 +924,8 @@ static const struct computed_entry computed_entries[] = {
 	{ "fill-rule", COMPUTED_FILL_RULE },
 	{ "object-fit", COMPUTED_OBJECT_FIT },
 	{ "overflow-anchor", COMPUTED_OVERFLOW_ANCHOR },
+	{ "backface-visibility", COMPUTED_BACKFACE_VISIBILITY },
+	{ "transform-style", COMPUTED_TRANSFORM_STYLE },
 	{ "stroke-linecap", COMPUTED_STROKE_LINECAP },
 	{ "stroke-linejoin", COMPUTED_STROKE_LINEJOIN },
 	{ "text-anchor", COMPUTED_TEXT_ANCHOR },
@@ -962,6 +964,10 @@ static const char *const computed_object_fits[] = { "fill", "contain", "cover", 
 
 /* The names of overflow-anchor, by enum css_overflow_anchor. */
 static const char *const computed_overflow_anchors[] = { "auto", "none" };
+
+/* The names of backface-visibility and of transform-style, by the style's number for each. */
+static const char *const computed_backface_visibilities[] = { "visible", "hidden" };
+static const char *const computed_transform_styles[] = { "flat", "preserve-3d" };
 
 /* The names of transform-box, by enum css_transform_box. */
 static const char *const computed_transform_boxes[] = { "view-box", "content-box", "border-box", "fill-box", "stroke-box" };
@@ -3835,7 +3841,7 @@ computed_write_subgrid(
 	int columns,
 	struct wb_units *out)
 {
-	struct css_line_names lines[CSS_TRACKS + 1];
+	struct css_line_names *lines;
 	struct wb_vector sizes;
 	const struct css_subgrid_names *declared;
 	int span;
@@ -3867,7 +3873,9 @@ computed_write_subgrid(
 	/* The declared lists laid over the lines. */
 	if (span > CSS_TRACKS)
 		span = CSS_TRACKS;
-	memset(lines, 0, sizeof(lines));
+	lines = calloc((size_t)span + 1U, sizeof(*lines));
+	if (lines == NULL)
+		return ENOMEM;
 	declared = columns ? style->column_subgrid_names : style->row_subgrid_names;
 	css_subgrid_lines(declared, span + 1, lines);
 
@@ -3878,6 +3886,7 @@ computed_write_subgrid(
 		if (error == 0)
 			error = css_line_names_serialize(&lines[line], out);
 	}
+	free(lines);
 	return error;
 }
 
@@ -3892,7 +3901,7 @@ computed_write_grid(
 	int *handled)
 {
 	struct wb_vector sizes;
-	const struct css_line_names *names;
+	const struct css_name_lines *names;
 	const double *tracks;
 	size_t index;
 	int explicit_count;
@@ -6408,6 +6417,12 @@ computed_write_keyword(
 	case COMPUTED_OVERFLOW_ANCHOR:
 		error = computed_name(computed_overflow_anchors, 2, style->overflow_anchor, out);
 		break;
+	case COMPUTED_BACKFACE_VISIBILITY:
+		error = computed_name(computed_backface_visibilities, 2, style->backface_hidden, out);
+		break;
+	case COMPUTED_TRANSFORM_STYLE:
+		error = computed_name(computed_transform_styles, 2, style->transform_3d, out);
+		break;
 	case COMPUTED_STROKE_LINECAP:
 		error = computed_name(computed_linecaps, 3, style->stroke_linecap, out);
 		break;
@@ -6565,7 +6580,7 @@ computed_anchor_names(
  */
 static void
 computed_line_names(
-	const struct css_line_names *names,
+	const struct css_name_lines *names,
 	const struct css_track_repeat *repeat,
 	int repeats,
 	int line,
@@ -6580,32 +6595,32 @@ computed_line_names(
 	at = repeat->at;
 	length = repeat->length;
 	if (length <= 0 || repeats <= 1) {
-		computed_names_add(out, &names[line], 0, names[line].count);
+		computed_names_add(out, css_name_line(names, line), 0, CSS_LINE_NAMES);
 		return;
 	}
 
 	/* Before the repeat, at its first line, and after it. */
 	if (line <= at) {
-		computed_names_add(out, &names[line], 0, names[line].count);
+		computed_names_add(out, css_name_line(names, line), 0, CSS_LINE_NAMES);
 		return;
 	}
 	offset = line - at;
 	if (offset >= repeats * length) {
 		line -= (repeats - 1) * length;
-		computed_names_add(out, &names[line], 0, names[line].count);
+		computed_names_add(out, css_name_line(names, line), 0, CSS_LINE_NAMES);
 		return;
 	}
 
 	/* Between two repetitions: the last line's own names, then the first line's own ones. */
 	if (offset % length == 0) {
-		computed_names_add(out, &names[at + length], 0, repeat->name_end);
-		computed_names_add(out, &names[at], repeat->name_prefix, names[at].count);
+		computed_names_add(out, css_name_line(names, at + length), 0, repeat->name_end);
+		computed_names_add(out, css_name_line(names, at), repeat->name_prefix, CSS_LINE_NAMES);
 		return;
 	}
 
 	/* A line inside a repetition. */
 	line = at + offset % length;
-	computed_names_add(out, &names[line], 0, names[line].count);
+	computed_names_add(out, css_name_line(names, line), 0, CSS_LINE_NAMES);
 }
 
 /* Adds the names first to end of a line to a list (as many as it holds). */
@@ -6618,7 +6633,13 @@ computed_names_add(
 {
 	int index;
 
+	/* A line with no name adds none. */
+	if (from == NULL)
+		return;
+
 	/* Each name in turn. */
+	if (end > from->count)
+		end = from->count;
 	for (index = first; index < end && out->count < CSS_LINE_NAMES; index++)
 		out->names[out->count++] = from->names[index];
 }
@@ -6628,10 +6649,11 @@ static int
 computed_write_tracks(
 	const struct css_track *tracks,
 	int count,
-	const struct css_line_names *names,
+	const struct css_name_lines *names,
 	struct wb_units *out)
 {
 	const struct css_track *track;
+	const struct css_line_names *line_names;
 	int index;
 	int bounded;
 	int error;
@@ -6657,8 +6679,9 @@ computed_write_tracks(
 		}
 
 		/* The names of the line before the track. */
-		if (names != NULL && names[index].count > 0) {
-			error = css_line_names_serialize(&names[index], out);
+		line_names = css_name_line(names, index);
+		if (line_names != NULL) {
+			error = css_line_names_serialize(line_names, out);
 			if (error != 0)
 				return error;
 			error = computed_ascii(" ", out);
@@ -6706,11 +6729,12 @@ computed_write_tracks(
 	}
 
 	/* The names of the line after the last track. */
-	if (names != NULL && names[count].count > 0) {
+	line_names = css_name_line(names, count);
+	if (line_names != NULL) {
 		error = computed_ascii(" ", out);
 		if (error != 0)
 			return error;
-		error = css_line_names_serialize(&names[count], out);
+		error = css_line_names_serialize(line_names, out);
 		if (error != 0)
 			return error;
 	}

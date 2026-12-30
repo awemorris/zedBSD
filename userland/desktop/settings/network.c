@@ -6,44 +6,41 @@
  */
 
 /*
- * The network's backend of Settings (ws089-p003, WS131 p011): the
- * compositor's network through libkeiland's kl_system_* (system.c opens
- * it) -- the daemon's state and scans as the compositor tells them, the
- * interfaces, the DNS servers and the saved networks as its details, asked
- * for once a second -- and the requests the network pages make: the Wi-Fi
- * switch, a join, a disconnect, and a join with a new key (the compositor
- * saves the key, tells the daemon and joins, answering once).
+ * The network's backend of Settings: the compositor's network through
+ * libkeiland's kl_system_* (system.c opens it) -- the daemon's state and
+ * scans as the compositor tells them, the interfaces, the DNS servers and the
+ * saved networks as its details, asked for once a second -- and the requests
+ * the network pages make: the Wi-Fi switch, a join, a disconnect, and a join
+ * with a new key (the compositor saves the key, tells the daemon and joins,
+ * answering once).
  *
- * There is no Scan button (ws089-p021, the user's request of 2026-10-04):
- * while a page that lists the networks around is shown (Network, Wi-Fi),
- * Settings asks the compositor to keep the radios scanning
- * (kl_system_network_set_scanning) and the list follows each new scan; the
- * scan the compositor already has is listed at once.  Leaving those pages
- * or closing the window asks no longer.  The compositor counts every
- * window that asks, its own Wi-Fi menu included, so two Settings windows,
- * or Settings and the menu, keep the scans going until the last one stops.
- * An asking holds a minute in the compositor, so Settings asks again every
+ * There is no Scan button: while a page that lists the networks around is
+ * shown (Network, Wi-Fi), Settings asks the compositor to keep the radios
+ * scanning (kl_system_network_set_scanning) and the list follows each new
+ * scan; the scan the compositor already has is listed at once.  Leaving those
+ * pages or closing the window asks no longer.  The compositor counts every
+ * window that asks, its own Wi-Fi menu included, so two Settings windows, or
+ * Settings and the menu, keep the scans going until the last one stops.  An
+ * asking holds a minute in the compositor, so Settings asks again every
  * NETWORK_SCANNING_RENEW_MS while it shows the list (a Settings that hangs
  * stops keeping the radios busy).
  *
- * One network request is out at a time, the system bar's included.  A
- * switch, a disconnect or a join asked for while Settings' own request is
- * out waits in one slot and is sent when that one is answered, rather
- * than being refused (ws089-p012 C1, the system bar's way since
- * ws005-p019); one the compositor answered busy (the system bar's request
- * was out) waits there a moment and is sent again.  The asking for scans is
- * no request and never takes the slot.
+ * One network request is out at a time, the system bar's included.  A switch,
+ * a disconnect or a join asked for while Settings' own request is out waits
+ * in one slot and is sent when that one is answered, rather than being
+ * refused (the system bar's way); one the compositor answered busy (the
+ * system bar's request was out) waits there a moment and is sent again.  The
+ * asking for scans is no request and never takes the slot.
  *
  * Nothing here waits: the main loop calls se_network_poll every round, and
  * the answers arrive through system.c.
  *
- * The Wi-Fi switch shows the position asked at once (BUG-183), and a new
- * key moves from its form to the join when it is confirmed, so the form
- * closes while the join is under way and opens again, empty, when the key
- * did not work (BUG-186); the key is kept until the join is answered (a
- * busy answer sends it again) and wiped then.  Settings never speaks networkd's
- * protocol, nor reads the network's files, itself (plan/ws089/design.md
- * section 6, plan/ws131/design.md section 4).
+ * The Wi-Fi switch shows the position asked at once, and a new key moves from
+ * its form to the join when it is confirmed, so the form closes while the
+ * join is under way and opens again, empty, when the key did not work; the
+ * key is kept until the join is answered (a busy answer sends it again) and
+ * wiped then.  Settings never speaks networkd's protocol, nor reads the
+ * network's files, itself.
  */
 
 #include "settings.h"
@@ -63,7 +60,7 @@
 /* How often the asking for scans is renewed while a list of networks is shown (the compositor drops it after a minute), in milliseconds. */
 #define NETWORK_SCANNING_RENEW_MS	30000U
 
-/* How long the switch keeps the position asked after a successful answer, for the state to agree (BUG-183), in milliseconds. */
+/* How long the switch keeps the position asked after a successful answer, for the state to agree, in milliseconds. */
 #define NETWORK_SWITCH_HOLD_MS	4000U
 
 /* How often the main loop polls while a network page is shown or a request is outstanding, in milliseconds. */
@@ -116,7 +113,7 @@ se_network_open(
 	/*
 	 * The state the compositor told when the system opened, logged as a
 	 * change is: it is the first state, which the tests wait for, and no
-	 * change follows while it holds (WS131 p011, T2-021).
+	 * change follows while it holds.
 	 */
 	kl_system_network_get_state(app->system, &network->state);
 	se_log("NETWORK state reachable=%u connected=%u kind=%u interface=%s wifi=%u ssid=%s", network->state.reachable, network->state.connected, network->state.kind, network->state.interface, network->state.wifi, network->state.ssid);
@@ -170,7 +167,7 @@ se_network_poll(
 			app->dirty = 1;
 	}
 
-	/* The switch shows the state again once it agrees with what was asked, or a while after the answer (BUG-183). */
+	/* The switch shows the state again once it agrees with what was asked, or a while after the answer. */
 	if (network->wifi_wanted != 0) {
 		agrees = 0;
 		if ((network->wifi_wanted == 2) == (network->state.wifi != KL_WIFI_OFF && network->state.wifi != KL_WIFI_ABSENT))
@@ -242,7 +239,7 @@ se_network_result(
 		return 1;
 	}
 
-	/* A wired interface's configuration (ws089-p022): the editor says how it went, and the details are asked again. */
+	/* A wired interface's configuration: the editor says how it went, and the details are asked again. */
 	if (request != 0U && request == network->wired_request) {
 		network->wired_request = 0U;
 		se_wired_outcome(app, error);
@@ -319,8 +316,8 @@ se_network_close(
 
 /*
  * Turns the Wi-Fi on or off.  The switch shows the new position at once and
- * keeps it until the state agrees, the request fails, or a few seconds
- * after a successful answer (BUG-183: turning the radio on takes a second).
+ * keeps it until the state agrees, the request fails, or a few seconds after
+ * a successful answer (turning the radio on takes a second).
  */
 void
 se_network_wifi(
@@ -409,13 +406,13 @@ se_network_join_key(
 		return;
 	}
 
-	/* The name is copied first: the form's own name and key (which the caller may pass) are wiped below (T1-150). */
+	/* The name is copied first: the form's own name and key (which the caller may pass) are wiped below. */
 	(void)snprintf(name, sizeof(name), "%s", ssid);
 	ssid = name;
 
 	/*
-	 * The key goes from the form to the join (BUG-186): the form closes as
-	 * the join starts, and the key is kept only until it is sent.
+	 * The key goes from the form to the join: the form closes as the join
+	 * starts, and the key is kept only until it is sent.
 	 */
 	se_field_clear(&network->join_key);
 	(void)snprintf(network->join_key.text, sizeof(network->join_key.text), "%s", key);
@@ -436,11 +433,11 @@ se_network_join_key(
 }
 
 /*
- * Asks for a wired interface's configuration (ws089-p022); its answer comes
- * to se_wired_outcome.  It goes beside the Wi-Fi's requests: the compositor
- * answers busy while another network request is out.  Returns 0 when
- * asked, EBUSY while the last is not answered, or the errno value of
- * asking (ENOTSUP from an older desktop).
+ * Asks for a wired interface's configuration; its answer comes to
+ * se_wired_outcome.  It goes beside the Wi-Fi's requests: the compositor
+ * answers busy while another network request is out.  Returns 0 when asked,
+ * EBUSY while the last is not answered, or the errno value of asking (ENOTSUP
+ * from an older desktop).
  */
 int
 se_network_configure_wired(
@@ -577,7 +574,7 @@ network_take_details(
 	network->sent_total = sent;
 	network->sampled_at = now;
 
-	/* The wired interfaces' configuration when it or their count of IPv6 addresses changed, the log line the tests read (ws089-p022). */
+	/* The wired interfaces' configuration when it or their count of IPv6 addresses changed, the log line the tests read. */
 	for (index = 0; index < count; index++) {
 		if (network->links[index].wired_mode == KL_WIRED_UNKNOWN)
 			continue;
@@ -638,7 +635,7 @@ network_outcome(
 		return;
 	}
 
-	/* The switch's answer: a failure puts it back at once, a success leaves the state a few seconds to agree (BUG-183). */
+	/* The switch's answer: a failure puts it back at once, a success leaves the state a few seconds to agree. */
 	if (request == KL_NETWORK_WIFI_ON || request == KL_NETWORK_WIFI_OFF) {
 		network->wifi_until = app->now + NETWORK_SWITCH_HOLD_MS;
 		if (error != 0)
@@ -1003,10 +1000,10 @@ network_page_lists(
 }
 
 /*
- * Asks the compositor to keep the radios scanning (on 1), or no longer
- * (on 0), when that differs from what it was last told, and asks again
- * while on when the last asking is NETWORK_SCANNING_RENEW_MS old
- * (ws089-p021: an asking holds a minute).
+ * Asks the compositor to keep the radios scanning (on 1), or no longer (on
+ * 0), when that differs from what it was last told, and asks again while on
+ * when the last asking is NETWORK_SCANNING_RENEW_MS old (an asking holds a
+ * minute).
  */
 static void
 network_scanning(

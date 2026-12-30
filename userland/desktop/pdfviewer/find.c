@@ -85,6 +85,9 @@
 #define FIND_HANDLE_RADIUS	8
 #define FIND_HANDLE_REACH	24.0
 
+/* The largest number a page's field is read as (past it is the last page anyway). */
+#define FIND_PAGE_MAX		1000000UL
+
 /* The kinds of characters a word is a run of (two clicks, a long press). */
 #define FIND_CLASS_OTHER	0
 #define FIND_CLASS_LETTER	1
@@ -134,6 +137,8 @@ static size_t find_page_count(const struct pv_find_key *key, const uint32_t *que
 static void find_announce(struct pv_app *app);
 static int find_unreadable(struct pv_app *app);
 static void find_reveal(struct pv_app *app);
+static int find_space_at(const unsigned char *at, const unsigned char *end);
+static int find_space_before(const unsigned char *at, const unsigned char *end);
 static int find_character_at(const struct pdf_page_text *text, double x, double y, int nearest, size_t *index);
 static void find_mark(struct pv_canvas *canvas, const struct pdf_page_text *text, size_t from, size_t count, int x, int y, double scale, uint32_t color);
 static size_t find_utf8(uint32_t character, char *out);
@@ -870,8 +875,9 @@ pv_find_bar_open(
 	if (!app->has_document)
 		return;
 
-	/* Open, with the keyboard asked for (logged). */
+	/* Open for words, with the keyboard asked for (logged). */
 	app->bar_open = 1;
+	app->bar_page = 0;
 	app->want_bar_focus = 1;
 	app->dirty = 1;
 	pv_log("FIND bar open");
@@ -889,12 +895,132 @@ pv_find_bar_close(
 	if (!app->bar_open)
 		return;
 
+	/* A page's field leaves Find's marks alone. */
+	if (app->bar_page) {
+		pv_page_bar_close(app);
+		return;
+	}
+
 	/* Closed, the places found no longer marked (logged). */
 	app->bar_open = 0;
 	app->want_bar_focus = 0;
 	app->find_found = 0;
 	app->dirty = 1;
 	pv_log("FIND bar close");
+}
+
+/*
+ * Opens the panel inside the window for a page's number (Go to Page), in
+ * place of Find's words, and asks main.c to give it the keyboard.
+ */
+void
+pv_page_bar_open(
+	struct pv_app *app)
+{
+	/* A document to move in, and no password card over it. */
+	if (!app->has_document || app->asking_password)
+		return;
+
+	/* Open for a number, with the keyboard asked for (logged). */
+	app->bar_open = 1;
+	app->bar_page = 1;
+	app->bar_wrong = 0;
+	app->want_bar_focus = 1;
+	app->dirty = 1;
+	pv_log("PAGE bar open");
+}
+
+/*
+ * Closes the panel of a page's number; what Find marked stays marked.
+ */
+void
+pv_page_bar_close(
+	struct pv_app *app)
+{
+	/* Nothing open for a number. */
+	if (!app->bar_open || !app->bar_page)
+		return;
+
+	/* Closed (logged). */
+	app->bar_open = 0;
+	app->bar_page = 0;
+	app->bar_wrong = 0;
+	app->want_bar_focus = 0;
+	app->dirty = 1;
+	pv_log("PAGE bar close");
+}
+
+/*
+ * Reads a page's number as typed, spaces around it aside, in ASCII or
+ * full-width digits: the index of the page within a document of count pages
+ * (0 is the first page's number's, a number past the last is the last's).
+ * Returns 0 for anything else.
+ */
+int
+pv_page_number(
+	const char *text,
+	size_t count,
+	size_t *index)
+{
+	const unsigned char *at;
+	const unsigned char *end;
+	unsigned long number;
+	unsigned digit;
+	int digits;
+	int spaces;
+
+	/* Nothing to go to in an empty document. */
+	if (count == 0U)
+		return 0;
+
+	/* The text less the spaces around it, the ideographic space too. */
+	at = (const unsigned char *)text;
+	end = at + strlen(text);
+	for (;;) {
+		spaces = find_space_at(at, end);
+		if (spaces == 0)
+			break;
+		at += spaces;
+	}
+	for (;;) {
+		spaces = find_space_before(at, end);
+		if (spaces == 0)
+			break;
+		end -= spaces;
+	}
+
+	/* The digits, the number kept from overflowing. */
+	number = 0UL;
+	digits = 0;
+	while (at < end) {
+		if (*at >= '0' && *at <= '9') {
+			digit = (unsigned)(*at - '0');
+			at += 1;
+		} else if (end - at >= 3 && at[0] == 0xefU && at[1] == 0xbcU && at[2] >= 0x90U && at[2] <= 0x99U) {
+			digit = (unsigned)(at[2] - 0x90U);
+			at += 3;
+		} else {
+			return 0;
+		}
+
+		/* One more digit. */
+		number = number * 10UL + digit;
+		if (number > FIND_PAGE_MAX)
+			number = FIND_PAGE_MAX;
+		digits++;
+	}
+	if (digits == 0)
+		return 0;
+
+	/* The nearest page there is. */
+	if (number == 0UL)
+		number = 1UL;
+	if (number > count)
+		number = (unsigned long)count;
+
+	/* Succeeded: its index. */
+	*index = (size_t)(number - 1UL);
+	return 1;
 }
 
 /*
@@ -1044,6 +1170,7 @@ find_page_text(
 			page->text = NULL;
 			pv_log("TEXT failed page=%lu error=%d", (unsigned long)index, error);
 		} else {
+			pv_document_turn_text(&app->document, index, page->text);
 			pv_log("TEXT page=%lu characters=%lu", (unsigned long)index, (unsigned long)page->text->count);
 		}
 	}
@@ -1639,7 +1766,9 @@ find_reveal(
 
 /*
  * Finds the character of a page at a point (points): the one whose corners
- * hold it, or (nearest) the one nearest it.  Returns 1 when one is found.
+ * hold it, or (nearest) the one nearest it, one whose height holds the
+ * point's before any other (a point past a line's end stays on that line).
+ * Returns 1 when one is found.
  */
 static int
 find_character_at(
@@ -1661,10 +1790,13 @@ find_character_at(
 	size_t at;
 	unsigned corner;
 	int found;
+	int off;
+	int best_off;
 
 	/* Each character's box. */
 	found = 0;
 	best = 0.0;
+	best_off = 1;
 	for (at = 0; at < text->count; at++) {
 		quad = text->characters[at].quad;
 		left = quad[0];
@@ -1687,9 +1819,13 @@ find_character_at(
 			return 1;
 		}
 
-		/* The nearest so far. */
-		if (nearest && (!found || distance < best)) {
+		/* The nearest so far, a line across at the point's height first (a turned line has no such height). */
+		off = 0;
+		if (away_y > 0.0 || fabs(quad[3] - quad[1]) > fabs(quad[2] - quad[0]))
+			off = 1;
+		if (nearest && (!found || off < best_off || (off == best_off && distance < best))) {
 			best = distance;
+			best_off = off;
 			*index = at;
 			found = 1;
 		}
@@ -2131,5 +2267,37 @@ find_copy_page(
 
 	/* Succeeded: ended. */
 	(*out)[*length] = '\0';
+	return 0;
+}
+
+/* How many bytes of a space (ASCII's space or tab, or the ideographic space) begin at a place: 0 for none. */
+static int
+find_space_at(
+	const unsigned char *at,
+	const unsigned char *end)
+{
+	/* The ASCII ones. */
+	if (at < end && (*at == ' ' || *at == '\t'))
+		return 1;
+
+	/* U+3000, as an input method gives it. */
+	if (end - at >= 3 && at[0] == 0xe3U && at[1] == 0x80U && at[2] == 0x80U)
+		return 3;
+	return 0;
+}
+
+/* The same for the space that ends at a place, of a text that begins at at. */
+static int
+find_space_before(
+	const unsigned char *at,
+	const unsigned char *end)
+{
+	/* The ASCII ones. */
+	if (at < end && (end[-1] == ' ' || end[-1] == '\t'))
+		return 1;
+
+	/* U+3000. */
+	if (end - at >= 3 && end[-3] == 0xe3U && end[-2] == 0x80U && end[-1] == 0x80U)
+		return 3;
 	return 0;
 }

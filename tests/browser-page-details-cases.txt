@@ -195,3 +195,25 @@ $('c').showPopover(); $('c').popover = 'manual'; t($('c').matches(':popover-open
 <div id=a style="filter:brightness(1) contrast(1) saturate(1) invert(0) opacity(1) sepia(0) blur(1px) grayscale(0) brightness(2) contrast(3)">x</div>
 <script>t(css('a', 'filter'))</script>
 = brightness(1) contrast(1) saturate(1) invert(0) opacity(1) sepia(0) blur(1px) grayscale(0) brightness(2) contrast(3)
+@@ card-flip
+<style>.s{position:relative;width:100px;height:30px;perspective:600px}.c{width:100%;height:100%;position:relative;transform-style:preserve-3d}.f{position:absolute;inset:0;backface-visibility:hidden}.b{transform:rotateY(180deg)}</style><div class=s><div class=c id=c0 style=""><div class=f id=f0 style="">f</div><div class="f b" id=b0 style="">b</div></div></div><div class=s><div class=c id=c1 style="transform:rotateY(180deg)"><div class=f id=f1 style="">f</div><div class="f b" id=b1 style="">b</div></div></div><div class=s><div class=c id=c2 style="transform:rotateY(60deg)"><div class=f id=f2 style="">f</div><div class="f b" id=b2 style="">b</div></div></div><div class=s><div class=c id=c3 style="transform:rotateY(120deg)"><div class=f id=f3 style="">f</div><div class="f b" id=b3 style="">b</div></div></div><div class=s><div class=c id=c4 style="transform:rotateY(180deg);transform-style:flat"><div class=f id=f4 style="">f</div><div class="f b" id=b4 style="">b</div></div></div><div class=s><div class=c id=c5 style="transform:rotateX(180deg)"><div class=f id=f5 style="">f</div><div class="f b" id=b5 style="transform:rotateX(180deg)">b</div></div></div><div class=s><div class=c id=c6 style="transform:scaleX(-1)"><div class=f id=f6 style="">f</div><div class="f b" id=b6 style="">b</div></div></div><div class=s><div class=c id=c7 style="rotate:y 180deg"><div class=f id=f7 style="">f</div><div class="f b" id=b7 style="">b</div></div></div><div class=s><div class=c id=c8 style=""><div class=f id=f8 style="transform:scaleX(-1)">f</div><div class="f b" id=b8 style="transform:scaleX(-1) rotateY(180deg)">b</div></div></div><div class=s><div class=c id=c9 style="transform:rotateY(360deg)"><div class=f id=f9 style="">f</div><div class="f b" id=b9 style="">b</div></div></div><div class=s><div class=c id=c10 style="transform:rotateY(180deg)"><div class=f id=f10 style="">f</div><div class="f b" id=b10 style=""><i id=i style=position:relative>z</i></div></div></div><div class=s><div class=c id=c11 style=""><div class=f id=f11 style="">f</div><div class="f b" id=b11 style="transform:matrix3d(-1,0,0,0,0,1,0,0,0,0,-1,0,0,0,0,1)">b</div></div></div><div class=s><div class=c id=c12 style="transform:rotateY(180deg);opacity:.5"><div class=f id=f12 style="">f</div><div class="f b" id=b12 style="">b</div></div></div><div class=s><div class=c id=c13 style="transform:rotateY(180deg);overflow:hidden"><div class=f id=f13 style="">f</div><div class="f b" id=b13 style="">b</div></div></div><script>function at(i) { var r = $('c' + i).parentNode.getBoundingClientRect(), e = document.elementFromPoint(50, r.y + 15); return e ? e.id || e.className : 'none' }
+var o = []; for (var i = 0; i < 14; i++) o.push(at(i)); t(o.join(' '));
+t(document.elementFromPoint(3, $('i').parentNode.parentNode.parentNode.getBoundingClientRect().y + 8).id); t(css('f0', 'backface-visibility'), css('c0', 'transform-style'), css('c4', 'transform-style'), css('c0', 'backface-visibility'), css('i', 'backface-visibility'));
+$('c0').style.transform = 'rotateY(180deg)'; t(at(0)); $('c0').style.transform = 'rotateY(10deg)'; t(at(0)); $('f0').style.backfaceVisibility = 'visible'; $('c0').style.transform = 'rotateY(180deg)'; $('b0').style.display = 'none'; t(at(0));
+['hidden', 'visible', 'inherit', 'none'].forEach(function (v) { t(v, CSS.supports('backface-visibility', v), CSS.supports('-webkit-backface-visibility', v)) }); ['flat', 'preserve-3d', 'none'].forEach(function (v) { t(v, CSS.supports('transform-style', v), CSS.supports('-webkit-transform-style', v)) })</script>
+= f0 b1 f2 b3 f4 b5 f6 b7 f8 f9 b10 f11 f12 f13
+= i
+= hidden preserve-3d flat visible visible
+= b0
+= f0
+= f0
+= hidden true true
+= visible true true
+= inherit true true
+= none false false
+= flat true true
+= preserve-3d true true
+= none false false
+@@ preserve-3d-contains
+<div style="transform-style:preserve-3d;margin:20px;height:5px;width:50px"><div id=c style="position:fixed;top:0;left:0">x</div></div><div style="transform-style:flat;margin:20px;height:5px"><div id=d style="position:fixed;top:0;left:0">x</div></div><div style="backface-visibility:hidden;margin:20px;height:5px"><div id=e style="position:fixed;top:0;left:0">x</div></div><script>t(['c','d','e'].map(function(i){var r=$(i).getBoundingClientRect();return r.x+','+r.y}).join(' '))</script>
+= 20,20 0,0 0,0

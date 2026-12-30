@@ -231,6 +231,14 @@ struct ph_attachment {
 	int temporary;
 };
 
+
+/* The words written to a contact and not sent, kept while another contact is shown. */
+#define PH_WRITTEN_MAX 16U
+struct ph_written {
+	char *contact;
+	char *text;
+};
+
 struct ph_view {
 	struct kl_field search;
 	struct kl_field message;
@@ -253,12 +261,14 @@ struct ph_view {
 	char notice_text[160];
 	uint64_t notice_until;
 	int adding;
+	int adding_focus;	/* whether the form just opened: its first field takes the keyboard at the next frame */
 	struct kl_field new_name;
 	struct kl_field new_number;
 	struct ph_request requests[PH_REQUESTS_MAX];
 	size_t request_count;
 	struct ph_attachment attachments[PH_DRAFT_MAX];
 	size_t attachment_count;
+	struct ph_written written[PH_WRITTEN_MAX];
 	size_t attachment_page;
 	/* The plus's card of two choices (photos and videos, or a file) is shown. */
 	int attach_choices;
