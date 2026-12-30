@@ -922,6 +922,8 @@ struct bind_clipboard_calls {
 #define BIND_FOCUS_WINDOW	6
 /* Or the focus() a label's click of the mouse gives its control, which counts as a press of the mouse and shows no ring. */
 #define BIND_FOCUS_MOUSE	7
+/* Or the element a fragment navigation just reached: it takes the focus when it can, else the focus goes and Tab starts from it. */
+#define BIND_FOCUS_FRAGMENT	8
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
@@ -1401,7 +1403,8 @@ struct bind_host {
 	 * shows), what a label's click of the mouse does (BIND_FOCUS_MOUSE) or its blur() (BIND_FOCUS_BLUR: the focus
 	 * leaves the element if it has it), or moves it into a dialog or a popover that was just shown (BIND_FOCUS_DIALOG,
 	 * _POPOVER: to the element of it that takes it, which settles the document's autofocus), or into the element's
-	 * document as its window's focus() does (BIND_FOCUS_WINDOW).  Nothing happens for an element that cannot be
+	 * document as its window's focus() does (BIND_FOCUS_WINDOW), or to where a fragment navigation went
+	 * (BIND_FOCUS_FRAGMENT).  Nothing happens for an element that cannot be
 	 * focused; the events run before focus returns.
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);

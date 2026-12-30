@@ -1957,6 +1957,7 @@ bind_scroll_to_fragment(
 	struct vm_cell *target_root;
 	struct bind_box box;
 	int placed;
+	int moved;
 	int error;
 
 	*found = 0;
@@ -1971,9 +1972,11 @@ bind_scroll_to_fragment(
 	}
 
 	/* The element the fragment names, which becomes the document's target (none when it names nothing). */
+	target = window->document->target;
 	error = bind_mark_fragment(window, fragment, found);
 	if (error != 0 || !*found)
 		return error;
+	moved = !stay || window->document->target != target;
 	target = window->document->target;
 
 	/* The target stays alive while revealing runs scripts' toggle handlers. */
@@ -1992,6 +1995,10 @@ bind_scroll_to_fragment(
 	    window->host.node_box(window->host.context, target, &box) &&
 	    target->type == DOM_ELEMENT)
 		bind_scroll_target_into_view(window, (struct dom_element *)target, stay);
+
+	/* Tab goes on from where the navigation went (a document that scrolls to the same target again as it loads moves nothing). */
+	if (error == 0 && moved && target->type == DOM_ELEMENT && window->host.focus != NULL)
+		error = window->host.focus(window->host.context, (struct dom_element *)target, BIND_FOCUS_FRAGMENT | BIND_FOCUS_KEEP_SCROLL);
 	vm_heap_remove_root(window->realm->heap, &target_root);
 	if (error != 0)
 		return error;
