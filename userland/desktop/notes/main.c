@@ -137,6 +137,12 @@
 #define MAIN_KEY_DOWN		108U
 #define MAIN_KEY_DELETE		111U
 #define MAIN_KEY_ENTER		28U
+#define MAIN_KEY_0		11U
+#define MAIN_KEY_MINUS		12U
+#define MAIN_KEY_EQUAL		13U
+#define MAIN_KEY_KP_MINUS	74U
+#define MAIN_KEY_KP_PLUS	78U
+#define MAIN_KEY_KP_0		82U
 
 /* The keys of the brush, the pencil and the fill (W, the watercolour's, is above). */
 #define MAIN_KEY_B		48U
@@ -575,6 +581,7 @@ static void app_context(struct notes_app *app);
 static int app_context_choose(struct notes_app *app, float page_x, float page_y);
 static void app_touch(struct notes_app *app);
 static void app_axes(struct notes_app *app);
+static void app_zoom(struct notes_app *app, unsigned step);
 static void app_finger(struct notes_app *app);
 static void app_abort_contact(struct notes_app *app);
 static void app_hover(struct notes_app *app, const struct notes_input *input);
@@ -1583,6 +1590,10 @@ app_state(
 	state->draw_tool = app->draw_tool;
 	state->draws_open = app->draws_open;
 
+	/* A zoomed page can go back. */
+	if (app->touch.zoom > 1.001f)
+		state->zoomed = 1;
+
 	/* Undo while a change stands, redo while one was taken back. */
 	if (app->document.undo_done > 0U)
 		state->can_undo = 1;
@@ -1750,6 +1761,15 @@ app_action(
 
 	/* The other actions. */
 	switch (action) {
+	case NOTES_ACTION_ZOOM_IN:
+		app_zoom(app, NOTES_ZOOM_IN);
+		break;
+	case NOTES_ACTION_ZOOM_OUT:
+		app_zoom(app, NOTES_ZOOM_OUT);
+		break;
+	case NOTES_ACTION_ZOOM_WHOLE:
+		app_zoom(app, NOTES_ZOOM_WHOLE);
+		break;
 	case NOTES_ACTION_PEN:
 	case NOTES_ACTION_HIGHLIGHTER:
 	case NOTES_ACTION_BRUSH:
@@ -2046,6 +2066,18 @@ app_key(
 			break;
 		case MAIN_KEY_A:
 			app_action(app, NOTES_ACTION_SELECT_ALL);
+			break;
+		case MAIN_KEY_EQUAL:
+		case MAIN_KEY_KP_PLUS:
+			app_action(app, NOTES_ACTION_ZOOM_IN);
+			break;
+		case MAIN_KEY_MINUS:
+		case MAIN_KEY_KP_MINUS:
+			app_action(app, NOTES_ACTION_ZOOM_OUT);
+			break;
+		case MAIN_KEY_0:
+		case MAIN_KEY_KP_0:
+			app_action(app, NOTES_ACTION_ZOOM_WHOLE);
 			break;
 		default:
 			break;
@@ -2565,6 +2597,32 @@ app_axes(
 
 	/* All taken. */
 	app->window.axis_count = 0U;
+}
+
+/*
+ * Zooms the page a step, or back to the whole page (NOTES_ZOOM_*), about the
+ * middle of its room; nothing while something is drawn or dragged.
+ */
+static void
+app_zoom(
+	struct notes_app *app,
+	unsigned step)
+{
+	float x;
+	float y;
+	int changed;
+
+	/* A contact under way keeps its page where it is. */
+	if (app->contact != MAIN_CONTACT_NONE)
+		return;
+
+	/* The page about its room's middle, drawn when it changed. */
+	notes_touch_middle(&app->touch, &x, &y);
+	changed = notes_touch_zoom(&app->touch, step, x, y);
+	if (!changed)
+		return;
+	app->toolbar_dirty = 1;
+	app->redraw = 1;
 }
 
 /* Adds a sample to the stroke being drawn, or erases at it. */
@@ -6861,6 +6919,9 @@ app_box_keeps(
 	case NOTES_ACTION_FULLSCREEN:
 	case NOTES_ACTION_LEAVE_FULLSCREEN:
 	case NOTES_ACTION_FINGER:
+	case NOTES_ACTION_ZOOM_IN:
+	case NOTES_ACTION_ZOOM_OUT:
+	case NOTES_ACTION_ZOOM_WHOLE:
 		return 1;
 	default:
 		break;

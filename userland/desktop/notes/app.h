@@ -167,6 +167,11 @@
 #define NOTES_ACTION_PASTE		70U
 #define NOTES_ACTION_SELECT_ALL		71U
 
+/* The page zoomed a step in or out, or back to the whole page. */
+#define NOTES_ACTION_ZOOM_IN		72U
+#define NOTES_ACTION_ZOOM_OUT		73U
+#define NOTES_ACTION_ZOOM_WHOLE		74U
+
 /*
  * The pipelines a draw uses (render.c).  The first five are made with the
  * renderer; the pencil's grain and the watercolour's Multiply are made in two
@@ -409,6 +414,9 @@ struct notes_ui_state {
 	/* The drawing tool used last (its NOTES_ACTION_*), and whether the strip of drawing tools is open. */
 	unsigned draw_tool;
 	int draws_open;
+
+	/* Whether the page is zoomed past the whole, which Zoom Out and Whole Page undo. */
+	int zoomed;
 };
 
 /*
