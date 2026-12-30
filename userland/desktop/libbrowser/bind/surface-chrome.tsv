@@ -1618,8 +1618,11 @@ I	BiquadFilterNode	AudioNode	1	new
 I	ChannelMergerNode	AudioNode	1	new
 I	ChannelSplitterNode	AudioNode	1	new
 I	ConstantSourceNode	AudioScheduledSourceNode	1	new
+I	ConvolverNode	AudioNode	1	new
 I	DelayNode	AudioNode	1	new
+I	DynamicsCompressorNode	AudioNode	1	new
 I	GainNode	AudioNode	1	new
+I	IIRFilterNode	AudioNode	2	new
 I	OfflineAudioCompletionEvent	Event	2	new
 I	OfflineAudioContext	BaseAudioContext	1	new
 I	OscillatorNode	AudioScheduledSourceNode	1	new
@@ -3989,10 +3992,22 @@ P	ChannelMergerNode	constructor	op	1	-
 P	ChannelSplitterNode	constructor	op	1	-
 P	ConstantSourceNode	offset	attr	-	AudioParam
 P	ConstantSourceNode	constructor	op	1	-
+P	ConvolverNode	buffer	attr-rw	-	AudioBuffer?
+P	ConvolverNode	normalize	attr-rw	-	boolean
+P	ConvolverNode	constructor	op	1	-
 P	DelayNode	delayTime	attr	-	AudioParam
 P	DelayNode	constructor	op	1	-
+P	DynamicsCompressorNode	threshold	attr	-	AudioParam
+P	DynamicsCompressorNode	knee	attr	-	AudioParam
+P	DynamicsCompressorNode	ratio	attr	-	AudioParam
+P	DynamicsCompressorNode	reduction	attr	-	float
+P	DynamicsCompressorNode	attack	attr	-	AudioParam
+P	DynamicsCompressorNode	release	attr	-	AudioParam
+P	DynamicsCompressorNode	constructor	op	1	-
 P	GainNode	gain	attr	-	AudioParam
 P	GainNode	constructor	op	1	-
+P	IIRFilterNode	getFrequencyResponse	op	3	-
+P	IIRFilterNode	constructor	op	2	-
 P	OfflineAudioCompletionEvent	renderedBuffer	attr	-	AudioBuffer
 P	OfflineAudioCompletionEvent	constructor	op	2	-
 P	OfflineAudioContext	oncomplete	attr-rw	-	EventHandler

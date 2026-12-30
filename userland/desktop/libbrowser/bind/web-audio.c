@@ -20,7 +20,7 @@
  * of a context.  A channel's samples are lent to an ArrayBuffer of the page,
  * which holds the buffer as long as it lives.  The natives only check what a
  * handle is and give the graph's answer back; what an argument is to be is
- * the script's to say.  The lists a biquad's response, a wave shaper's curve
+ * the script's to say.  The lists a filter's response, a wave shaper's curve
  * and an analyser's readings pass are read and written at their bytes, so no
  * script of the page runs while they are used.
  *
@@ -80,6 +80,11 @@
 #define WEB_AUDIO_NODE_BIQUAD		8U
 #define WEB_AUDIO_NODE_SHAPER		9U
 #define WEB_AUDIO_NODE_ANALYSER		10U
+#define WEB_AUDIO_NODE_CONVOLVER	11U
+#define WEB_AUDIO_NODE_COMPRESSOR	12U
+
+/* The answer of convolverBuffer for a buffer a convolver cannot take, which the script sorts its exception by. */
+#define WEB_AUDIO_RESPONSE_REFUSED	1
 
 /* The answer of shaperCurve for a curve of fewer than 2 points, which the script sorts its exception by. */
 #define WEB_AUDIO_CURVE_SHORT		1
@@ -256,6 +261,7 @@ static void web_audio_release(struct vm_heap *heap, struct web_audio_handle *han
 static void web_audio_drop(const struct web_audio_holds *holds);
 static int web_audio_wrap(struct vm_realm *realm, const struct web_audio_holds *holds, vm_value *result);
 static int web_audio_floats(struct vm_realm *realm, vm_value *list, float **values, uint32_t *length);
+static int web_audio_doubles(struct vm_realm *realm, vm_value *list, double **values, uint32_t *length);
 static void web_audio_buffer_done(void *context);
 static int web_audio_of(struct vm_realm *realm, vm_value value, int kind, struct web_audio_handle **handle);
 static int web_audio_number(struct vm_realm *realm, const vm_value *args, unsigned count, unsigned index, double *number);
@@ -272,6 +278,11 @@ static int web_audio_node_make(struct vm_realm *realm, vm_value this_value, cons
 static int web_audio_node_new(struct vm_realm *realm, struct web_audio_handle *handle, const struct webaudio_kind *kind, uint32_t inputs, uint32_t outputs, const void *setting, vm_value *result);
 static int web_audio_biquad_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_biquad_response(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_responses(struct vm_realm *realm, const vm_value *args, unsigned count, struct web_audio_handle **handle, float **arrays, uint32_t *frequencies);
+static int web_audio_convolver_buffer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_compressor_reduction(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_iir_make(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_iir_response(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_shaper_curve(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_curve_points(struct vm_realm *realm, vm_value *given, float **values, uint32_t *length);
 static int web_audio_curve_copy(struct vm_realm *realm, const float *values, uint32_t length, vm_value *result);
@@ -362,6 +373,10 @@ const struct bind_group_native bind_web_audio_natives[] = {
 	{ "nodeMake", 5, web_audio_node_make },
 	{ "biquadType", 2, web_audio_biquad_type },
 	{ "biquadResponse", 4, web_audio_biquad_response },
+	{ "convolverBuffer", 3, web_audio_convolver_buffer },
+	{ "compressorReduction", 1, web_audio_compressor_reduction },
+	{ "iirMake", 3, web_audio_iir_make },
+	{ "iirResponse", 4, web_audio_iir_response },
 	{ "shaperCurve", 2, web_audio_shaper_curve },
 	{ "shaperOversample", 2, web_audio_shaper_oversample },
 	{ "analyserSet", 5, web_audio_analyser_set },
@@ -1230,6 +1245,10 @@ web_audio_node_make(
 		kind = &webaudio_kind_shaper;
 	} else if (number == (double)WEB_AUDIO_NODE_ANALYSER) {
 		kind = &webaudio_kind_analyser;
+	} else if (number == (double)WEB_AUDIO_NODE_CONVOLVER) {
+		kind = &webaudio_kind_convolver;
+	} else if (number == (double)WEB_AUDIO_NODE_COMPRESSOR) {
+		kind = &webaudio_kind_compressor;
 	} else {
 		return EINVAL;
 	}
@@ -1324,11 +1343,168 @@ web_audio_biquad_response(
 	vm_value *result)
 {
 	struct web_audio_handle *handle;
-	unsigned char *bytes[3];
-	size_t sizes[3];
+	float *arrays[3];
+	uint32_t frequencies;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The node and the arrays' floats. */
+	handle = NULL;
+	status = web_audio_responses(realm, args, count, &handle, arrays, &frequencies);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the response of as many frequencies as all three hold. */
+	webaudio_biquad_response(handle->holds.node, arrays[0], arrays[1], arrays[2], frequencies);
+	return 0;
+}
+
+/* iirResponse(node, frequency, magnitude, phase): an IIR filter's response at the frequencies, into the two Float32Arrays. */
+static int
+web_audio_iir_response(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	float *arrays[3];
+	uint32_t frequencies;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The node and the arrays' floats. */
+	handle = NULL;
+	status = web_audio_responses(realm, args, count, &handle, arrays, &frequencies);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the response of as many frequencies as all three hold. */
+	webaudio_iir_response(handle->holds.node, arrays[0], arrays[1], arrays[2], frequencies);
+	return 0;
+}
+
+/*
+ * Reads the arguments of a response: the node's handle and the floats of the
+ * three Float32Arrays, as many as the shortest holds.  The arrays' bytes are
+ * taken as they are now; nothing collects while they are used.
+ */
+static int
+web_audio_responses(
+	struct vm_realm *realm,
+	const vm_value *args,
+	unsigned count,
+	struct web_audio_handle **handle,
+	float **arrays,
+	uint32_t *frequencies)
+{
+	unsigned char *bytes;
+	size_t size;
 	size_t length;
 	unsigned index;
 	int found;
+	int status;
+
+	/* The node's handle. */
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_NODE, handle);
+	if (status != 0)
+		return status;
+
+	/* The three arrays, which the script checked. */
+	length = SIZE_MAX;
+	for (index = 0; index < 3U; index++) {
+		bytes = NULL;
+		size = 0;
+		found = js_typed_bytes(js_argument(args, count, index + 1U), &bytes, &size);
+		if (!found)
+			return EINVAL;
+		arrays[index] = (float *)(void *)bytes;
+		if (size < length)
+			length = size;
+	}
+
+	/* Succeeded: the arrays and their frequencies. */
+	*frequencies = (uint32_t)(length / sizeof(float));
+	return 0;
+}
+
+/*
+ * convolverBuffer(node, buffer, normalize): gives a convolver a copy of a
+ * buffer's sound as its response, evened in loudness when normalize is true,
+ * or takes the response away for null.  Gives 0, or 1 for a buffer it cannot
+ * take.
+ */
+static int
+web_audio_convolver_buffer(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct web_audio_handle *held;
+	struct webaudio_buffer *buffer;
+	vm_value given;
+	double normalize;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* Whether to even the loudness. */
+	status = web_audio_number(realm, args, count, 2, &normalize);
+	if (status != 0)
+		return status;
+
+	/* The node's handle. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_NODE, &handle);
+	if (status != 0)
+		return status;
+
+	/* The buffer's, when one is given. */
+	buffer = NULL;
+	given = js_argument(args, count, 1);
+	if (given != VM_VALUE_NULL) {
+		held = NULL;
+		status = web_audio_of(realm, given, WEB_AUDIO_HANDLE_BUFFER, &held);
+		if (status != 0)
+			return status;
+		buffer = held->holds.buffer;
+	}
+
+	/* The response is made ready here, on the script's thread. */
+	error = webaudio_convolver_set(handle->holds.node, buffer, normalize != 0.0);
+	if (error == EINVAL) {
+		*result = vm_value_int32(WEB_AUDIO_RESPONSE_REFUSED);
+		return 0;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the node has the response. */
+	*result = vm_value_int32(WEB_AUDIO_DONE);
+	return 0;
+}
+
+/* compressorReduction(node): how much a compressor turned the sound down, in decibels. */
+static int
+web_audio_compressor_reduction(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	float reduction;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -1340,22 +1516,66 @@ web_audio_biquad_response(
 	if (status != 0)
 		return status;
 
-	/* The three arrays' bytes as they are now, which the script checked; nothing collects while they are used. */
-	length = SIZE_MAX;
-	for (index = 0; index < 3U; index++) {
-		bytes[index] = NULL;
-		sizes[index] = 0;
-		found = js_typed_bytes(js_argument(args, count, index + 1U), &bytes[index], &sizes[index]);
-		if (!found)
-			return EINVAL;
-		if (sizes[index] < length)
-			length = sizes[index];
-	}
-
-	/* Succeeded: the response of as many frequencies as all three hold. */
-	webaudio_biquad_response(handle->holds.node, (const float *)(void *)bytes[0], (float *)(void *)bytes[1],
-	    (float *)(void *)bytes[2], (uint32_t)(length / sizeof(float)));
+	/* Succeeded: the decibels. */
+	reduction = webaudio_compressor_reduction(handle->holds.node);
+	*result = vm_value_number((double)reduction);
 	return 0;
+}
+
+/*
+ * iirMake(context, feedforward, feedback): a new IIR filter with the
+ * coefficients of the two lists, which the script checked and made of
+ * doubles, and its handle.
+ */
+static int
+web_audio_iir_make(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct webaudio_coefficients coefficients;
+	double *forward;
+	double *back;
+	vm_value list;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The two lists, each read from a pinned slot, as reading may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_local(realm->heap, &list);
+	list = js_argument(args, count, 1);
+	forward = NULL;
+	status = web_audio_doubles(realm, &list, &forward, &coefficients.forward_count);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	list = js_argument(args, count, 2);
+	back = NULL;
+	status = web_audio_doubles(realm, &list, &back, &coefficients.back_count);
+	if (status != 0) {
+		free(forward);
+		return vm_pin_return(realm->heap, mark, status);
+	}
+	coefficients.forward = forward;
+	coefficients.back = back;
+
+	/* The context's handle, found after the reading, and the node, which copies the coefficients. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status == 0)
+		status = web_audio_node_new(realm, handle, &webaudio_kind_iir, 0, 0, &coefficients, result);
+	free(forward);
+	free(back);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the node's handle. */
+	return vm_pin_return(realm->heap, mark, 0);
 }
 
 /*
@@ -2202,8 +2422,7 @@ web_audio_param_curve(
 
 /*
  * Reads a list of floats the script made into new memory, which the caller
- * frees.  The list is read from a pinned slot of the caller's; it has its
- * numbers as its own values, so nothing of the page runs.
+ * frees.  The list is read from a pinned slot of the caller's.
  */
 static int
 web_audio_floats(
@@ -2212,9 +2431,47 @@ web_audio_floats(
 	float **values,
 	uint32_t *length)
 {
+	double *numbers;
+	float *points;
+	uint32_t count;
+	uint32_t index;
+	int status;
+
+	/* The numbers, each of them a float the script made. */
+	numbers = NULL;
+	status = web_audio_doubles(realm, list, &numbers, &count);
+	if (status != 0)
+		return status;
+	points = calloc((size_t)count + 1U, sizeof(*points));
+	if (points == NULL) {
+		free(numbers);
+		return ENOMEM;
+	}
+	for (index = 0; index < count; index++)
+		points[index] = (float)numbers[index];
+	free(numbers);
+
+	/* Succeeded: the points. */
+	*values = points;
+	*length = count;
+	return 0;
+}
+
+/*
+ * Reads a list of numbers the script made into new memory, which the caller
+ * frees.  The list is read from a pinned slot of the caller's; it has its
+ * numbers as its own values, so nothing of the page runs.
+ */
+static int
+web_audio_doubles(
+	struct vm_realm *realm,
+	vm_value *list,
+	double **values,
+	uint32_t *length)
+{
 	vm_value item;
 	vm_key key;
-	float *points;
+	double *numbers;
 	double number;
 	uint32_t count;
 	uint32_t index;
@@ -2239,26 +2496,25 @@ web_audio_floats(
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	count = (uint32_t)number;
 
-	/* The points, each a number the script made a float. */
-	points = calloc((size_t)count + 1U, sizeof(*points));
-	if (points == NULL)
+	/* The numbers, which the script made. */
+	numbers = calloc((size_t)count + 1U, sizeof(*numbers));
+	if (numbers == NULL)
 		return vm_pin_return(realm->heap, mark, ENOMEM);
 	for (index = 0; index < count; index++) {
 		status = vm_property_get(realm, list, vm_value_int32((int32_t)index), &item);
 		if (status != 0) {
-			free(points);
+			free(numbers);
 			return vm_pin_return(realm->heap, mark, status);
 		}
-		status = vm_to_number(realm, item, &number);
+		status = vm_to_number(realm, item, &numbers[index]);
 		if (status != 0) {
-			free(points);
+			free(numbers);
 			return vm_pin_return(realm->heap, mark, status);
 		}
-		points[index] = (float)number;
 	}
 
-	/* Succeeded: the points. */
-	*values = points;
+	/* Succeeded: the numbers. */
+	*values = numbers;
 	*length = count;
 	return vm_pin_return(realm->heap, mark, 0);
 }
