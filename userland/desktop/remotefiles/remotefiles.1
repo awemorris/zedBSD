@@ -16,7 +16,7 @@ remotefiles \- servers as folders
 .PP
 The folders are read\-only for now: making, changing, renaming or removing anything in them fails with \fBRead\-only file system\fR, and nothing is changed on the server.
 .PP
-\fIURL\fR is \fBsftp://\fR[\fIuser\fR\fB@\fR]\fIhost\fR[\fB:\fR\fIport\fR][\fB/\fR\fIpath\fR], with an IPv6 address in brackets. The path is absolute on the server; without one the folder is the one the sign\-in starts in. A URL with a password in it is refused. Only SFTP servers are reached; SMB is not yet.
+\fIURL\fR is \fBsftp://\fR[\fIuser\fR\fB@\fR]\fIhost\fR[\fB:\fR\fIport\fR][\fB/\fR\fIpath\fR] or \fBsmb://\fR[\fIuser\fR\fB@\fR]\fIhost\fR[\fB:\fR\fIport\fR][\fB/\fR\fIshare\fR[\fB/\fR\fIfolder\fR]], with an IPv6 address in brackets. The path of SFTP is absolute on the server; without one the folder is the one the sign\-in starts in. A URL with a password in it is refused. SMB servers are not reached yet.
 .PP
 The \fB~/.ssh/config\fR of the user, then \fB/etc/ssh/ssh_config\fR, and the known_hosts files are used as \fBssh\fR(1) uses them, except that a host behind a \fBProxyCommand\fR cannot be reached. Only \fBssh\-ed25519\fR keys, of the server and of the user, are used. A server not met before is asked about; a key other than the one remembered is refused.
 .PP
@@ -27,6 +27,8 @@ A password or a passphrase that is kept is kept by the account's secret store, n
 .TP
 \fBadd\fR \fIURL\fR
 Saves the server and connects it, printing \fBConnected:\fR and the folder.
+.IP
+For an SMB URL without a share, \fBadd\fR first signs in and lists the server's shared folders with what the server says of them, and the one whose number is typed is saved and connected. A password typed for the list is used for that connection too. Without a terminal the list is written to standard output, one folder a line with its name and note separated by a tab, nothing is saved and the status is 1; \fBadd\fR it then with the share in the URL. With \fB\-\-no\-connect\fR the URL has to name the share.
 .TP
 \fBlist\fR
 Writes one line for each server: its name, phase (such as \fBoff\fR, \fBconnecting\fR, \fBconnected\fR, \fBoffline\fR, \fBquestion\fR or \fBfailed\fR), URL and folder, separated by tabs.

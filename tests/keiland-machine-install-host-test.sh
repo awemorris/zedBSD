@@ -10,8 +10,13 @@ top=$(pwd -P)
 base=${1:-"$top/build/tmp/keiland-machine-install-host"}
 mkdir -p "$base"
 out=$(mktemp -d "$base/run-XXXXXX")
-mkdir -p "$out/include/keiland" "$out/work"
+mkdir -p "$out/include/keiland" "$out/include/wayland" "$out/work"
 cp include/libc/keiland/keiland*.h "$out/include/keiland/"
+# system.c reads the window's header, which needs the tree's xdg-shell header over the host's wayland headers.
+cp include/libc/xdg-shell-client-protocol.h "$out/include/"
+cp include/libc/wayland/xdg-shell-client-protocol.h "$out/include/wayland/"
+printf '#include <wayland-client-core.h>\n' > "$out/include/wayland/wayland-client-core.h"
+printf '#include <wayland-client-protocol.h>\n' > "$out/include/wayland/wayland-client-protocol.h"
 ${CC:-cc} -std=gnu99 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 	-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
 	-I. -I"$out/include" \

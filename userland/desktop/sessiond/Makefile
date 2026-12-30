@@ -20,6 +20,8 @@ SESSIOND_SOURCES := \
 	userland/desktop/sessiond/seat.c \
 	userland/desktop/sessiond/auth.c \
 	userland/desktop/sessiond/auth-policy.c \
+	userland/desktop/sessiond/confirm.c \
+	userland/desktop/sessiond/confirm-rules.c \
 	userland/desktop/sessiond/power.c \
 	userland/desktop/sessiond/power-rules.c \
 	userland/desktop/sessiond/sleep.c \

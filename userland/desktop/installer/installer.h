@@ -106,7 +106,7 @@
 #define INST_PACKAGES_MAX	256U
 #define INST_PACKAGES_BYTES	(512ULL * INST_MIB)
 
-/* The screens, in the order of the wizard (S1a between S1 and S2, S7a between S7 and S8). */
+/* The screens, in the order of the wizard (S1a between S1 and S2, S7a, S7b and S7c between S7 and S8). */
 enum inst_screen {
 	INST_S1 = 0,
 	INST_S1A,
@@ -115,6 +115,8 @@ enum inst_screen {
 	INST_S4,
 	INST_S7,
 	INST_S7A,
+	INST_S7B,	/* the PIN */
+	INST_S7C,	/* the password */
 	INST_S8,
 	INST_S9,
 	INST_S10,
@@ -131,6 +133,14 @@ enum inst_dialog {
 	INST_DIALOG_DROP_FIRMWARE,
 	INST_DIALOG_START,
 	INST_DIALOG_STOP
+};
+
+/* What the PIN's page says under its field. */
+enum inst_pin_note {
+	INST_PIN_QUIET = 0,
+	INST_PIN_AGAIN,
+	INST_PIN_SHAPE,
+	INST_PIN_DIFFER
 };
 
 /* What the helper says of a file a FAT may hold: no, yes, or unknown (taken as yes). */
@@ -436,15 +446,20 @@ struct inst_app {
 	char packages[INST_PACKAGES_MAX];
 	int packages_chosen;
 
-	/* S7a: the user, the passwords, the automatic login and the hostname. */
+	/* S7a: the user, the automatic login and the hostname; S7c: the password; S7b: the PIN, typed twice. */
 	struct kl_field user;
 	struct kl_field fullname;
 	struct kl_field password;
 	struct kl_field password_again;
-	struct kl_field root_password;
-	struct kl_field root_password_again;
+	struct kl_field pin;
+	struct kl_field pin_again;
 	struct kl_field hostname;
 	int autologin;
+
+	/* S7b: the second typing of the PIN, what the page says, and the field to be given the keyboard. */
+	int pin_second;
+	enum inst_pin_note pin_note;
+	int pin_focus;
 
 	/* S8: the erasure of the whole disk, or of the partitions deleted, agreed. */
 	int erase_agreed;
@@ -568,6 +583,7 @@ void inst_release_choose(struct inst_app *app, unsigned release);
 void inst_reboot(struct inst_app *app);
 const char *inst_screen_word(enum inst_screen screen);
 int inst_user_refusal(const struct inst_app *app, const char **reason);
+void inst_pin_submit(struct inst_app *app);	/* ends a typing of S7b: the second one, or the page after */
 
 /* screens.c */
 void inst_draw(struct inst_app *app, uint64_t now_us);
