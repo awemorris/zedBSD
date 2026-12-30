@@ -6147,6 +6147,7 @@ geometry_layout_as(
 	int frames_too)
 {
 	int changed;
+	int animation_off;
 	int error;
 
 	/* A gated layout being verified, display lists being built, or a layout under way: the tree that stands answers (a layout started now would free or move the boxes being read). */
@@ -6171,7 +6172,12 @@ geometry_layout_as(
 
 	/* The layout, which a script forced: the position options that last fit stay as the last rendering left them. One that fails leaves the page without boxes. */
 	layout_try_remember(page->rendering);
+
+	/* The page is laid out as it is shown, with its animations, also for a script that reads a style without them. */
+	animation_off = css_animation_is_off();
+	css_animation_off(0);
 	error = page_layout(page, page->viewport_width, page->viewport_height);
+	css_animation_off(animation_off);
 	layout_try_remember(1);
 	if (error != 0)
 		return 0;
