@@ -76,6 +76,7 @@ static void told(unsigned count, unsigned current, int done, int capped);
 static uint32_t *copy_picture(void);
 static int same_picture(const uint32_t *copy);
 static void write_picture(const char *name);
+static size_t accent_in(int from, int to);
 static void test_open(void);
 static void test_words(void);
 static void test_steps(void);
@@ -404,6 +405,28 @@ write_picture(
 	(void)fclose(file);
 }
 
+/* Counts the pixels of a strong blue (the accent, shaded under the pointer or not) from, to across the picture, in units at 100 %. */
+static size_t
+accent_in(
+	int from,
+	int to)
+{
+	size_t found;
+	uint32_t pixel;
+	uint32_t y;
+	uint32_t x;
+
+	found = 0U;
+	for (y = 0U; y < picture_height; y++) {
+		for (x = (uint32_t)from; x < (uint32_t)to && x < picture_width; x++) {
+			pixel = picture[(size_t)y * picture_width + x];
+			if ((pixel & 0xffU) > ((pixel >> 16) & 0xffU) + 80U)
+				found++;
+		}
+	}
+	return found;
+}
+
 /* The bar comes out with the keyboard, and what was found is shown once per change. */
 static void
 test_open(void)
@@ -452,9 +475,12 @@ test_words(void)
 {
 	/* Aa searches the same words compared as typed; the keyboard stays in the field. */
 	calls_clear();
+	check(accent_in(AT_CASE - 16, AT_CASE + 16) < 10U, "Aa off has no accent");
 	bar_click(AT_CASE);
 	calls_are("find(cat,1);", "Aa searches again, case kept");
 	check(first.match_case == 1, "Aa is on");
+	(void)bar_round();
+	check(accent_in(AT_CASE - 16, AT_CASE + 16) > 100U, "Aa is in the accent");
 	write_picture("case");
 	(void)bar_type(SHELL_EVENT_TEXT_COMMIT, "s");
 	(void)bar_round();

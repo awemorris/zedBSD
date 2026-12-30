@@ -589,6 +589,51 @@ struct shell_notice {
 };
 
 /*
+ * What a tab's search keeps while other tabs show (find.c): whether its bar
+ * is out, whether letters are compared as typed, the words, and what was
+ * told last of what they found.
+ */
+struct shell_find_page {
+	int open;
+	int match_case;
+	struct kl_field field;
+	struct browser_find found;
+	int told;
+};
+
+/*
+ * The bar that looks for words in the page (find.c), one for a window: page
+ * is the front tab's (NULL: none).  focused says the bar has the window's
+ * keyboard, stale that it is to be drawn again; words, steps and shut wait
+ * for the next round, which calls the view.
+ */
+struct shell_find {
+	struct kl_ui *ui;
+	struct shell_find_page *page;
+	int focused;
+	int shown;
+	int stale;
+	int moving;
+	int words;		/* the words or their comparing changed */
+	int steps;		/* the places to go on (below 0: back) */
+	int shut;		/* the bar is to close */
+	int font_told;
+	int composing;
+	int pointed;		/* the pointer is over the bar */
+	int pressed;		/* a button went down on the bar and is held */
+	int finger_down;
+	int32_t finger;
+	uint32_t held_key;	/* the key pressed last while the bar had the keyboard (0: none) */
+	uint32_t *pixels;
+	size_t pixel_count;
+	uint32_t window_width;
+	unsigned scale;
+	uint32_t top;
+	int pixel_width;
+	int pixel_height;
+};
+
+/*
  * The question about a page that does not respond (prompt.c), all the
  * window's thread's: the rule of when (unresponsive.c), the widgets' input
  * and the text it is drawn with (ui NULL: never asked), whether the card
@@ -1425,6 +1470,20 @@ enum shell_notice_change shell_notice_step(struct shell_notice_rule *rule, int p
 int shell_notice_round(struct shell_notice *notice, struct kl_text *text, struct browser_view *view, struct shell_render *render,
     int page, int card, int touch, uint32_t width, unsigned scale, uint64_t now_ms);
 void shell_notice_close(struct shell_notice *notice);
+
+/* The bar that looks for words in the page (find.c). */
+void shell_find_select(struct shell_find *find, struct shell_find_page *page);
+void shell_find_ask(struct shell_find *find, int step);
+void shell_find_told(struct shell_find *find, struct shell_find_page *page, const struct browser_find *found);
+void shell_find_redraw(struct shell_find *find);
+void shell_find_let_go(struct shell_find *find);
+int shell_find_at(const struct shell_find *find, int x, int y);
+int shell_find_input(struct shell_find *find, const struct shell_event *event, int held, uint64_t now_ms);
+int shell_find_touch(struct shell_find *find, const struct shell_touch_event *event, uint64_t now_ms);
+int shell_find_round(struct shell_find *find, struct browser_view *view, struct kl_text *text, struct shell_render *render,
+    uint32_t width, unsigned scale, uint32_t top, uint64_t now_ms);
+void shell_find_caret(struct shell_find *find, struct kl_window *window);
+void shell_find_close(struct shell_find *find);
 
 /* The row of a window's tabs (tabs.c). */
 void shell_tabs_init(struct shell_tab_row *row, struct kl_text *text);
