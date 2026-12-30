@@ -260,6 +260,8 @@ struct fake_service {
 	int saw_auto_error;
 	uint64_t fixed_waits_ret;
 	int waits_mode;
+	int resolves_new;	/* an update goes to what a temporary name became, as a kind sends it */
+	char got_item[64];	/* the item the last update was handed */
 };
 
 static struct model_obj *
@@ -365,9 +367,8 @@ svc_send(
 	struct fake_service *svc;
 	const char *val_text;
 	struct model_obj *m;
+	char *now;
 
-	(void)item;
-	(void)length;
 	svc = context;
 
 	pthread_mutex_lock(&svc->lock);
@@ -520,9 +521,16 @@ svc_send(
 	}
 
 	/* Update / upload op. */
-	m = svc_find_obj_locked(svc, change->object);
-	if (m == NULL)
-		m = svc_get_or_make_locked(svc, change->object);
+	memset(svc->got_item, 0, sizeof(svc->got_item));
+	if (item != NULL && length < sizeof(svc->got_item))
+		memcpy(svc->got_item, item, length);
+	now = NULL;
+	if (svc->resolves_new != 0) {
+		now = ol_queue_resolve_object(svc->db, change->object);
+		CHECK(now != NULL);
+	}
+	m = svc_get_or_make_locked(svc, now != NULL ? now : change->object);
+	free(now);
 
 	if (svc->force_if_match_412 != 0 && change->base != NULL) {
 		char ver_str[32];
@@ -1756,6 +1764,166 @@ test_o_u_a_w_j_c_rows(
 	(*rows_passed) += 25;
 }
 
+/* A new object's temporary name as Calendar writes it, and the change's UUID. */
+#define NEW_EVENT	"i/0123456789abcdef/new-9a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d"
+#define NEW_EVENT_UUID	"9a0b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d"
+
+/* Queues a new event and a change of it, which stays a change of its own. */
+static void
+new_event_queue(
+	struct ol_db *db,
+	const char *acct,
+	struct fake_service *svc,
+	uint64_t *seq)
+{
+	struct ol_queue_ops ops;
+	struct ol_queue *q;
+	struct ol_change ch;
+	uint64_t second;
+
+	ops = svc_ops_no_waits;
+	ops.join = NULL;
+	CHECK(ol_queue_open(db, acct, 0U, &ops, svc, &q) == 0);
+
+	memset(&ch, 0, sizeof(ch));
+	memcpy(ch.uuid, NEW_EVENT_UUID, 37U);
+	ch.object = NEW_EVENT;
+	ch.op = 2U;
+	ch.patch = make_val_patch("made");
+	CHECK(ol_queue_add(q, &ch, seq) == 0);
+	mj_free(ch.patch);
+
+	memset(&ch, 0, sizeof(ch));
+	ch.object = NEW_EVENT;
+	ch.op = 1U;
+	ch.patch = make_val_patch("renamed");
+	second = 0U;
+	CHECK(ol_queue_add(q, &ch, &second) == 0 && second > *seq);
+	mj_free(ch.patch);
+
+	ol_queue_close(q);
+}
+
+/* Runs the queue and checks that the change reached the event that was made. */
+static void
+new_event_delivered(
+	struct ol_db *db,
+	const char *acct,
+	struct fake_service *svc)
+{
+	struct ol_queue *q;
+	struct ol_change ch;
+	struct model_obj *m;
+	void *value;
+	size_t length;
+	int64_t nt;
+	int ag;
+
+	svc->resolves_new = 1;
+	svc->db = db;
+	CHECK(ol_queue_open(db, acct, 0U, &svc_ops_no_waits, svc, &q) == 0);
+	CHECK(ol_queue_run(q, NULL, &nt, &ag) == 0);
+	CHECK(ol_queue_next(q, NULL, 0U, &ch) == ENOENT);
+	ol_queue_close(q);
+
+	CHECK(strcmp(svc->got_item, "made") == 0);
+	m = svc_find_obj_locked(svc, "i/s/real-1");
+	CHECK(m != NULL && strcmp(m->data, "renamed") == 0);
+	CHECK(svc_find_obj_locked(svc, NEW_EVENT) == NULL);
+	CHECK(svc->duplicate_creates == 0 && svc->next_id == 1);
+
+	value = NULL;
+	length = 0U;
+	CHECK(ol_db_get(db, "a/" NEW_EVENT, &value, &length) == 0);
+	CHECK(length == strlen("i/s/real-1") && memcmp(value, "i/s/real-1", length) == 0);
+	free(value);
+}
+
+/* Which names are temporary ones of objects the service has not made yet. */
+static void
+test_new_names(
+	int *rows_passed)
+{
+	CHECK(ol_object_is_new("new-s2") == 1);
+	CHECK(ol_object_is_new("new-" NEW_EVENT_UUID) == 1);
+	CHECK(ol_object_is_new(NEW_EVENT) == 1);
+	CHECK(ol_object_is_new("i/0123456789abcdef/new-party.ics") == 0);
+	CHECK(ol_object_is_new(NEW_EVENT ".ics") == 0);
+	CHECK(ol_object_is_new("i/0123456789abcdef/abc") == 0);
+	CHECK(ol_object_is_new("i/0123456789abcde/new-" NEW_EVENT_UUID) == 0);
+	CHECK(ol_object_is_new("i/0123456789abcdef/new-9A0B1C2D-3E4F-4A5B-8C6D-7E8F9A0B1C2D") == 0);
+	CHECK(ol_object_is_new("") == 0);
+	CHECK(ol_object_is_new(NULL) == 0);
+	(*rows_passed)++;
+}
+
+/* A temporary name under a stream: the change follows the new object. */
+static void
+test_new_object_rows(
+	const char *base,
+	int *rows_passed)
+{
+	static const char *const stops[2] = {"run_before_result_commit", "run_after_result_commit"};
+	char acct[256];
+	char dbp[512];
+	char name[32];
+	struct ol_db *db;
+	struct ol_queue *q;
+	struct ol_change ch;
+	struct fake_service svc;
+	struct model_obj *m;
+	uint64_t seq;
+	int i;
+
+	/* T2: the create is sent, then the change goes to what it became. */
+	mk_account_dir(base, "new_sent", acct, sizeof(acct));
+	svc_init(&svc);
+	(void)snprintf(dbp, sizeof(dbp), "%s/data.db", acct);
+	CHECK(ol_db_open(dbp, OL_DB_WRITE, &db, NULL) == 0);
+	new_event_queue(db, acct, &svc, &seq);
+	new_event_delivered(db, acct, &svc);
+	ol_db_close(db);
+	(*rows_passed)++;
+
+	/* T3: a kill on each side of the result's commit. */
+	for (i = 0; i < 2; i++) {
+		(void)snprintf(name, sizeof(name), "new_kill_%d", i);
+		mk_account_dir(base, name, acct, sizeof(acct));
+		svc_init(&svc);
+		(void)snprintf(dbp, sizeof(dbp), "%s/data.db", acct);
+		CHECK(ol_db_open(dbp, OL_DB_WRITE, &db, NULL) == 0);
+		new_event_queue(db, acct, &svc, &seq);
+		ol_db_close(db);
+
+		run_child_stop(stops[i], 0, child_s2_run, acct);
+
+		/* The service has what the killed daemon sent. */
+		svc_init(&svc);
+		m = svc_get_or_make_locked(&svc, "i/s/real-1");
+		(void)snprintf(m->data, sizeof(m->data), "made");
+		svc.next_id = 1;
+		svc_record_keyed_locked(&svc, NEW_EVENT_UUID, "i/s/real-1");
+
+		CHECK(ol_db_open(dbp, OL_DB_WRITE, &db, NULL) == 0);
+		new_event_delivered(db, acct, &svc);
+		ol_db_close(db);
+		(*rows_passed)++;
+	}
+
+	/* T3: discarding the create takes the change with it. */
+	mk_account_dir(base, "new_discard", acct, sizeof(acct));
+	svc_init(&svc);
+	(void)snprintf(dbp, sizeof(dbp), "%s/data.db", acct);
+	CHECK(ol_db_open(dbp, OL_DB_WRITE, &db, NULL) == 0);
+	new_event_queue(db, acct, &svc, &seq);
+	CHECK(ol_queue_open(db, acct, 0U, &svc_ops_no_waits, &svc, &q) == 0);
+	CHECK(ol_queue_discard(q, seq) == 0);
+	CHECK(ol_queue_next(q, NULL, 0U, &ch) == ENOENT);
+	ol_queue_close(q);
+	ol_db_close(db);
+	(*rows_passed)++;
+}
+
 static void
 test_waits_and_apart(
 	const char *base,
@@ -2330,6 +2498,8 @@ main(
 		test_t_rows(dir, &rows_passed);
 		test_s_and_r_rows(dir, &rows_passed);
 		test_o_u_a_w_j_c_rows(dir, &rows_passed);
+		test_new_names(&rows_passed);
+		test_new_object_rows(dir, &rows_passed);
 		test_waits_and_apart(dir, &rows_passed);
 		test_session_wait(dir, &rows_passed);
 		test_fuzz_2000(dir);
