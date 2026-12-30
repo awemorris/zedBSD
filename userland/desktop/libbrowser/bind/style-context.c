@@ -164,7 +164,7 @@ static int style_context_put(struct bind_style_context *context, const struct st
 static void style_context_note_wide(struct style_context_gathering *gathering, unsigned wide);
 static int style_context_media(struct bind_style_context *context, struct dom_element *element, const struct css_media **media);
 static int style_context_sheet(struct bind_style_context *context, struct dom_element *element, struct wb_units *units, struct css_sheet **sheet, int *mine);
-static struct css_sheet *style_context_shared_find(const struct bind_style_context *context, uint32_t hash, const struct wb_units *units);
+static struct css_sheet *style_context_shared_find(const struct bind_style_context *context, uint32_t hash, const struct wb_units *units, int quirks);
 static int style_context_shared_keep(struct bind_style_context *context, uint32_t hash, struct wb_units *units, struct css_sheet *sheet);
 static void style_context_shared_free(struct bind_shared_sheet *shared);
 static void style_context_shared_trim(struct bind_window *window);
@@ -2023,12 +2023,16 @@ style_context_sheet(
 {
 	struct css_sheet *made;
 	uint32_t hash;
+	int quirks;
 	int error;
 
 	/* A sheet parsed before from the same text against the same base. */
 	*mine = 0;
 	hash = wb_hash_units(units->data, units->length);
-	*sheet = style_context_shared_find(context, hash, units);
+	quirks = 0;
+	if (element->node.document->quirks == DOM_QUIRKS)
+		quirks = 1;
+	*sheet = style_context_shared_find(context, hash, units, quirks);
 	if (*sheet != NULL)
 		return 0;
 
@@ -2036,7 +2040,7 @@ style_context_sheet(
 	if (!context->verification)
 		wb_stats_add(WB_STAT_STYLE_FRAME_SHEETS_COUNT, 1);
 	made = NULL;
-	error = css_sheet_create(&made, element->node.document->heap, units->data, units->length);
+	error = css_sheet_create_quirks(&made, element->node.document->heap, units->data, units->length, quirks);
 	if (error != 0) {
 		css_sheet_destroy(made);
 
@@ -2078,12 +2082,14 @@ static struct css_sheet *
 style_context_shared_find(
 	const struct bind_style_context *context,
 	uint32_t hash,
-	const struct wb_units *units)
+	const struct wb_units *units,
+	int quirks)
 {
 	const struct bind_shared_sheet *shared;
 	const char *base;
 	size_t index;
 	int differs;
+	int mode;
 
 	/* Without a base URL the url() values stand as written. */
 	base = context->has_base ? wb_buffer_string(&context->base_text) : NULL;
@@ -2103,6 +2109,9 @@ style_context_shared_find(
 		if (units->length != 0)
 			differs = memcmp(shared[index].text, units->data, units->length * sizeof(uint16_t));
 		if (differs != 0)
+			continue;
+		mode = css_sheet_is_quirks(shared[index].sheet);
+		if (mode != quirks)
 			continue;
 		return shared[index].sheet;
 	}
