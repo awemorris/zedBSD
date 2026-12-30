@@ -142,6 +142,7 @@ $(eval $(call KEILAND_LINUX_DATA,share/licenses/libbrotli/RFC7932-BSD-2-Clause,u
 # The licenses of the browser engine's tables and of zedBSD itself.
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/WHATWG-entities,userland/base/licenses/browser/WHATWG-entities))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/WHATWG-encoding,userland/base/licenses/browser/WHATWG-encoding))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/W3C-MathML-Core,userland/base/licenses/browser/W3C-MathML-Core))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/Unicode-License-V3,userland/base/licenses/browser/Unicode-License-V3))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/browser/Public-Suffix-List-MPL-2.0,userland/base/licenses/browser/Public-Suffix-List-MPL-2.0))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/zedbsd/LICENSE,LICENSE))
@@ -264,6 +265,7 @@ MIKUSCAPE_LINUX_CODE_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/lice
 	libbrotli/RFC7932-BSD-2-Clause \
 	browser/WHATWG-entities \
 	browser/WHATWG-encoding \
+	browser/W3C-MathML-Core \
 	browser/Unicode-License-V3 \
 	browser/Public-Suffix-List-MPL-2.0 \
 	zedbsd/LICENSE \

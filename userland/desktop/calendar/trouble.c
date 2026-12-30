@@ -90,6 +90,10 @@ cal_trouble_make(
 	/* What may be done with it. */
 	trouble->kind = trouble_kind(refused);
 	trouble->creates = refused->op == CE_OP_CREATE;
+	if (refused->mine != NULL && refused->mine->master != NULL) {
+		trouble->keeps = 1;
+		trouble->series = refused->mine->rule_count != 0U || refused->mine->date_count != 0U || refused->mine->spread != 0;
+	}
 	error = 0;
 	if (trouble->kind == CAL_TROUBLE_CHANGED)
 		error = trouble_rows(refused, trouble);

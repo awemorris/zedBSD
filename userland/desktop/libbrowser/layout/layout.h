@@ -388,7 +388,7 @@ struct layout_memo_entry {
 };
 
 /* The most layouts of an item a record keeps. */
-#define LAYOUT_MEMO_ENTRIES	12
+#define LAYOUT_MEMO_ENTRIES	16
 
 /*
  * What a flex container or a grid remembers of the layouts of one of its items (flex.c), so that measuring the item
@@ -539,6 +539,9 @@ struct layout_svg_fo {
  * would measure another's away, at every level of a nest.
  */
 #define LAYOUT_KEPT_WIDTHS	4
+
+/* The room of lines that run down a column or a row whose height is not fixed: more than any line needs. */
+#define LAYOUT_ROOM_UNBOUNDED	((layout_unit)1 << 23)
 
 /*
  * A max-content width a box was measured to have, with a hash of what it was

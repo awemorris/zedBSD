@@ -12,8 +12,9 @@
  * then the band and the page of the view (sheet.c), driven as the window
  * would with items built by hand: each choice of each button, what is asked
  * first, the waiting, the answers, the list changing under the page, a
- * request during an edit or before the first list, and pictures of the page
- * in the languages at the panel's narrowest and widest.  libkeiland's ui.c is
+ * request during an edit or before the first list, the copy of what was
+ * meant kept on this computer, and pictures of the page in the languages at
+ * the panel's narrowest and widest.  libkeiland's ui.c is
  * included so that the test finds a widget's place.
  *
  *     calendar-sheet-host-test FONT FALLBACK PREFIX
@@ -34,6 +35,7 @@
 #include "userland/desktop/calendar/editor.h"
 #include "userland/desktop/calendar/feed.h"
 #include "userland/desktop/calendar/trouble.h"
+#include "userland/desktop/calendar/wish.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -131,6 +133,7 @@ static void test_case_choices(void);
 static void test_case_answers(void);
 static void test_case_list(void);
 static void test_case_editing(void);
+static void test_case_keep(void);
 static void test_case_pictures(void);
 
 /* Runs every case. */
@@ -189,6 +192,7 @@ main(
 	test_case_answers();
 	test_case_list();
 	test_case_editing();
+	test_case_keep();
 	test_case_pictures();
 	cal_view_release(&test_view);
 
@@ -918,6 +922,89 @@ test_case_editing(
 	test_press(CAL_ID_EDIT_CANCEL);
 	test_expect("T8 the page opens after the edit", !test_view.editing && test_view.sheet.open && test_find(CAL_ID_SHEET_FIRST, &rect));
 	test_key(KL_KEY_ESC);
+}
+
+/* "Keep a Copy": what was meant of a change goes to this computer, and the change stays to be chosen. */
+static void
+test_case_keep(
+	void)
+{
+	static const unsigned kinds[1] = { CAL_TROUBLE_CHANGED };
+	static const uint64_t seqs[1] = { 71U };
+	unsigned lists[CAL_LOCAL_MAX];
+	struct cal_wish *wish;
+	struct kl_rect rect;
+	char path[1100];
+	size_t count;
+	int error;
+	int taken;
+	int good;
+
+	/* This computer's calendars, in a folder of the test's own. */
+	(void)snprintf(path, sizeof(path), "%s-store", test_prefix);
+	error = cal_store_open(path);
+	if (error != 0)
+		exit(2);
+	count = cal_lists_sorted(lists);
+	test_expect("keep-calendars", count != 0U);
+	if (count == 0U)
+		return;
+
+	/* A change with nothing meant, or a window that makes no copies, has no button. */
+	test_open(CAL_TROUBLE_CHANGED, 70U);
+	test_view.copying.offered = 1;
+	test_frame();
+	test_expect("keep-nothing", !test_find(CAL_ID_COPY_KEEP, &rect));
+	test_view.sheet.troubles[0].keeps = 1;
+	test_view.copying.offered = 0;
+	test_frame();
+	test_expect("keep-not-offered", !test_find(CAL_ID_COPY_KEEP, &rect));
+	test_view.copying.offered = 1;
+	test_frame();
+	test_expect("keep-offered", test_find(CAL_ID_COPY_KEEP, &rect));
+	test_picture("keep-choices");
+	error = kl_tr_open_directory("userland/desktop/locale", "calendar", "ja");
+	test_expect("keep-ja", error == 0);
+	test_frame();
+	test_picture("keep-choices-ja");
+	test_press(CAL_ID_COPY_KEEP);
+	test_picture("keep-page-ja");
+	test_press(CAL_ID_SHEET_BACK);
+	kl_tr_close();
+	test_frame();
+
+	/* The page lists this computer's calendars alone; Back returns to the change. */
+	test_press(CAL_ID_COPY_KEEP);
+	test_expect("keep-page", test_find(CAL_ID_COPY_ROW + lists[0], &rect) && test_find(CAL_ID_COPY_NEW, &rect) && !test_find(CAL_ID_COPY_ROW + CAL_LOCAL_MAX, &rect));
+	test_picture("keep-page");
+	test_press(CAL_ID_SHEET_BACK);
+	test_expect("keep-back", test_view.sheet.open && !test_view.copying.sheet && test_find(CAL_ID_SHEET_FIRST, &rect));
+
+	/* Esc leaves the page and keeps the sheet. */
+	test_press(CAL_ID_COPY_KEEP);
+	test_key(KL_KEY_ESC);
+	test_expect("keep-escape", test_view.sheet.open && !test_view.copying.sheet);
+
+	/* A calendar asks for the copy of the change meant. */
+	test_press(CAL_ID_COPY_KEEP);
+	test_press(CAL_ID_COPY_ROW + lists[0]);
+	wish = NULL;
+	taken = cal_view_take_wish(&test_view, &wish);
+	good = taken && wish != NULL && wish->kind == CAL_WISH_COPY && wish->seq == 70U && wish->folder[0] != '\0' && strcmp(wish->source, TEST_ACCOUNT "/") == 0;
+	test_expect("keep-wish", good);
+	cal_wish_free(wish);
+	cal_view_copied(&test_view, 0, 0U, NULL, test_now);
+	test_frame();
+	test_expect("keep-done", test_view.sheet.open && !test_view.copying.sheet && test_find(CAL_ID_SHEET_FIRST, &rect));
+
+	/* The page goes when the change under it is another. */
+	test_press(CAL_ID_COPY_KEEP);
+	test_give(kinds, seqs, 1U);
+	test_frame();
+	test_expect("keep-changed", !test_view.copying.sheet);
+	test_view.copying.offered = 0;
+	test_view.sheet.open = 0;
+	test_frame();
 }
 
 /* The page in each language at the panel's narrowest and widest, and in a window too narrow for the panel. */

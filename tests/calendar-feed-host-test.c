@@ -22,6 +22,7 @@
 
 #include "userland/desktop/calendar/account-read.h"
 #include "userland/desktop/calendar/calendar.h"
+#include "userland/desktop/calendar/core/copy.h"
 #include "userland/desktop/calendar/core/change.h"
 #include "userland/desktop/calendar/feed.h"
 #include "userland/desktop/calendar/model.h"
@@ -33,6 +34,8 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <dirent.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -133,6 +136,9 @@ static unsigned put_end;
 static unsigned put_fail;
 static unsigned put_calls;
 
+/* Set while a copy's writing is to find no room left. */
+static int disk_full;
+
 /* How many checks failed so far; only the main thread counts. */
 static int failures;
 
@@ -187,6 +193,14 @@ static void test_rules_cut(const char *base);
 static void test_answer(const char *base);
 static void test_stopped(const char *base);
 static void test_gone(const char *base);
+static void test_copy(const char *base);
+static int copy_put(struct cf_feed *feed, struct cal_wish *wish, struct cf_snapshot **held, int *error, unsigned *lacks, struct cal_date span[2]);
+static struct cal_wish *copy_wish(const struct cf_snapshot *snapshot, const char *account, const char *stream, const char *id, const char *folder, const char *to);
+static struct cal_wish *copy_local(const char *text, const char *to);
+static size_t folder_files(const char *folder, char *name, size_t room);
+static struct ce_group *file_group(const char *folder, char *text, size_t room);
+int __real_fsync(int fd);
+int __wrap_fsync(int fd);
 static struct cf_snapshot *feed_open_on(const char *kind, struct cf_feed **feed);
 static struct cal_wish *wish_on(const struct cf_snapshot *snapshot, const char *account, const char *stream, const char *id, unsigned kind, unsigned reach, const char *name, const char *title);
 static unsigned count_turns(struct cf_snapshot *snapshot, const char *first, const char *second);
@@ -240,6 +254,7 @@ main(
 		test_stopped(argv[1]);
 		test_gone(argv[1]);
 		test_answer(argv[1]);
+		test_copy(argv[1]);
 		test_many(argv[1]);
 	}
 
@@ -1409,7 +1424,7 @@ wish_put(
 			cf_snapshot_free(*held);
 			*held = snapshot;
 		}
-		done = cf_put_done(feed, error, half);
+		done = cf_put_done(feed, error, half, NULL, NULL);
 		if (done)
 			return 1;
 		spent = test_ms(&start);
@@ -1514,6 +1529,362 @@ patch_text(
 		return NULL;
 
 	return text;
+}
+
+/*
+ * A copy of one event: to a folder of this computer or to an account's
+ * calendar, asked again when it lacks something, and nothing written when it
+ * cannot be.
+ */
+static void
+test_copy(
+	const char *base)
+{
+	static const char local[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:own-1\r\nDTSTART;TZID=Asia/Tokyo:20270112T090000\r\n"
+		"DTEND;TZID=Asia/Tokyo:20270112T100000\r\nSUMMARY:Own walk\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\n"
+		"EXDATE;TZID=Asia/Tokyo:20270119T090000\r\nX-FOO:kept\r\nCATEGORIES:Work\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	static const char twice[] =
+		"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:own-2\r\nDTSTART;TZID=Asia/Tokyo:20270112T090000\r\n"
+		"SUMMARY:Two rules\r\nRRULE:FREQ=WEEKLY;COUNT=3\r\nRRULE:FREQ=MONTHLY;COUNT=2\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+	static const char raw_item[] =
+		"{\"v\":1,\"kind\":\"one\",\"id\":\"r\",\"etag\":\"etag-r\",\"title\":\"Raw\",\"can\":" CAN_ALL ","
+		"\"start\":" TOKYO("20270112T090000") ",\"end\":" TOKYO("20270112T100000") ","
+		"\"raw\":\"BEGIN:VCALENDAR\\r\\nVERSION:2.0\\r\\nBEGIN:VEVENT\\r\\nUID:r\\r\\nDTSTART;TZID=Asia/Tokyo:20270112T090000\\r\\n"
+		"DTEND;TZID=Asia/Tokyo:20270112T100000\\r\\nSUMMARY:Raw\\r\\nX-FOO:from-service\\r\\nATTENDEE:mailto:x@example.com\\r\\n"
+		"END:VEVENT\\r\\nEND:VCALENDAR\\r\\n\"}";
+	struct account a;
+	struct account b;
+	struct streams streams;
+	struct cf_feed *feed;
+	struct cf_snapshot *held;
+	struct cal_wish *wish;
+	struct cal_date span[2];
+	struct spool spool;
+	struct ce_group *group;
+	struct ol_item item;
+	const char *value;
+	char kind[700];
+	char folder[800];
+	char name[300];
+	char word[128];
+	static char text[8192];
+	uint64_t seq;
+	unsigned lacks;
+	size_t files;
+	int result;
+	int error;
+
+	home_make(base, "copy", kind, sizeof(kind));
+	examples_make(kind, &a, &b, &streams);
+	item_set(&item, "r", raw_item);
+	account_sync(&a, streams.work, &item, 1U);
+	items_clear(&item, 1U);
+	held = feed_open_on(kind, &feed);
+	if (held == NULL)
+		return;
+
+	/* An account's series to a folder: one file that reads back as the same turns, under the folder's name. */
+	(void)snprintf(folder, sizeof(folder), "%s/copy-dest", base);
+	CHECK(mkdir(folder, 0700) == 0);
+	wish = copy_wish(held, "acct-a", streams.work, "s", folder, "");
+	result = copy_put(feed, wish, &held, &error, &lacks, span);
+	CHECK(result == 1 && error == 0);
+	files = folder_files(folder, name, sizeof(name));
+	CHECK(files == 1U);
+	group = file_group(folder, text, sizeof(text));
+	CHECK(group != NULL && group->rule_count == 1U && strcmp(group->master->title, "Standup") == 0);
+	CHECK(group != NULL && group->master->start.clock.day == 5 && group->master->start.clock.hour == 10);
+	CHECK(strstr(text, "CATEGORIES:copy-dest\r\n") != NULL);
+	ce_group_free(group);
+	spool_read(&a, &spool);
+	CHECK(spool.count == 0U);
+	spool_clear(&spool);
+	CHECK(event_of(held, streams.work, "s") != NULL);
+
+	/* The service's own iCalendar: its other lines stay; the others in it are left out, said first. */
+	(void)snprintf(folder, sizeof(folder), "%s/copy-raw", base);
+	CHECK(mkdir(folder, 0700) == 0);
+	wish = copy_wish(held, "acct-a", streams.work, "r", folder, "");
+	result = copy_put(feed, wish, &held, &error, &lacks, span);
+	CHECK(result == 1 && error == EAGAIN && lacks == CE_COPY_PEOPLE);
+	CHECK(folder_files(folder, name, sizeof(name)) == 0U);
+	wish = copy_wish(held, "acct-a", streams.work, "r", folder, "");
+	wish->agreed = (int)lacks;
+	result = copy_put(feed, wish, &held, &error, &lacks, span);
+	CHECK(result == 1 && error == 0);
+	CHECK(folder_files(folder, name, sizeof(name)) == 1U);
+	group = file_group(folder, text, sizeof(text));
+	CHECK(group != NULL && group->master->person_count == 0U);
+	CHECK(strstr(text, "X-FOO:from-service") != NULL && strstr(text, "ATTENDEE") == NULL);
+	ce_group_free(group);
+
+	/* To an account: a line it does not carry is said, then one new event of the copy, nobody in it. */
+	wish = copy_local(local, "acct-b");
+	(void)snprintf(wish->calendar, sizeof(wish->calendar), "acct-b/%s", streams.home);
+	result = copy_put(feed, wish, &held, &error, &lacks, span);
+	CHECK(result == 1 && error == EAGAIN && lacks == CAL_COPY_OTHER);
+	spool_read(&b, &spool);
+	CHECK(spool.count == 0U);
+	spool_clear(&spool);
+	wish = copy_local(local, "acct-b");
+	(void)snprintf(wish->calendar, sizeof(wish->calendar), "acct-b/%s", streams.home);
+	wish->agreed = (int)lacks;
+	result = copy_put(feed, wish, &held, &error, &lacks, span);
+	CHECK(result == 1 && error == 0);
+	spool_read(&b, &spool);
+	CHECK(spool.count == 1U);
+	CHECK(spool.count == 1U && spool.change[0].op == CE_OP_CREATE);
+	value = patch_text(spool.change[0].patch, "from", NULL, NULL, NULL, word, sizeof(word));
+	CHECK(value != NULL && strcmp(value, "copy") == 0);
+	value = patch_text(spool.change[0].patch, "event", "title", NULL, NULL, word, sizeof(word));
+	CHECK(value != NULL && strcmp(value, "Own walk") == 0);
+	CHECK(spool.count == 1U && strstr(spool.change[0].patch, "\"gone\"") != NULL && strstr(spool.change[0].patch, "\"20270119T090000\"") != NULL);
+	CHECK(spool.count == 1U && strstr(spool.change[0].patch, "people") == NULL);
+	spool_clear(&spool);
+
+	/* A series of two rules stays on this computer. */
+	wish = copy_local(twice, "acct-b");
+	(void)snprintf(wish->calendar, sizeof(wish->calendar), "acct-b/%s", streams.home);
+	wish->agreed = 0x7fff;
+	result = copy_put(feed, wish, &held, &error, &lacks, span);
+	CHECK(result == 1 && error == EDOM);
+
+	/* No room: nothing of the copy stays, not even a part of it. */
+	(void)snprintf(folder, sizeof(folder), "%s/copy-full", base);
+	CHECK(mkdir(folder, 0700) == 0);
+	wish = copy_local(local, folder);
+	disk_full = 1;
+	result = copy_put(feed, wish, &held, &error, &lacks, span);
+	disk_full = 0;
+	CHECK(result == 1 && error == ENOSPC);
+	CHECK(folder_files(folder, name, sizeof(name)) == 0U);
+
+	/* A refused change kept as a copy holds what the user meant, and stays refused. */
+	seq = refuse(feed, &a, &held, streams.work, "Lunch of mine");
+	(void)snprintf(folder, sizeof(folder), "%s/copy-mine", base);
+	CHECK(mkdir(folder, 0700) == 0);
+	wish = cal_wish_new();
+	CHECK(wish != NULL);
+	wish->kind = CAL_WISH_COPY;
+	(void)snprintf(wish->source, sizeof(wish->source), "acct-a/%s", streams.work);
+	wish->seq = seq;
+	(void)snprintf(wish->folder, sizeof(wish->folder), "%s", folder);
+	result = copy_put(feed, wish, &held, &error, &lacks, span);
+	CHECK(result == 1 && error == 0);
+	group = file_group(folder, text, sizeof(text));
+	CHECK(group != NULL && strcmp(group->master->title, "Lunch of mine") == 0);
+	ce_group_free(group);
+	CHECK(held->refused_count == 1U);
+
+	cf_close(feed);
+	cal_model_join(NULL);
+	cf_snapshot_free(held);
+	account_close(&a);
+	account_close(&b);
+}
+
+/* Hands a copy to the feed and waits for its answer. */
+static int
+copy_put(
+	struct cf_feed *feed,
+	struct cal_wish *wish,
+	struct cf_snapshot **held,
+	int *error,
+	unsigned *lacks,
+	struct cal_date span[2])
+{
+	struct cf_snapshot *snapshot;
+	struct timespec start;
+	double spent;
+	int result;
+	int taken;
+	int half;
+	int done;
+
+	*error = -1;
+	*lacks = 0U;
+	result = cf_put(feed, wish);
+	CHECK(result == 0);
+	if (result != 0)
+		return 0;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	for (;;) {
+		taken = cf_take(feed, &snapshot);
+		if (taken) {
+			cal_model_join(snapshot->part);
+			snapshot->part = NULL;
+			cf_snapshot_free(*held);
+			*held = snapshot;
+		}
+		done = cf_put_done(feed, error, &half, lacks, span);
+		if (done)
+			return 1;
+		spent = test_ms(&start);
+		if (spent > (double)TEST_WAIT_MS)
+			return 0;
+		test_sleep(5U);
+	}
+}
+
+/* A copy of an account's event, to a folder or (to "account/stream") an account's calendar. */
+static struct cal_wish *
+copy_wish(
+	const struct cf_snapshot *snapshot,
+	const char *account,
+	const char *stream,
+	const char *id,
+	const char *folder,
+	const char *to)
+{
+	const struct ca_event *event;
+	struct cal_wish *wish;
+
+	event = event_of(snapshot, stream, id);
+	CHECK(event != NULL);
+	wish = cal_wish_new();
+	CHECK(wish != NULL);
+	if (event == NULL || wish == NULL) {
+		cal_wish_free(wish);
+		return NULL;
+	}
+	wish->kind = CAL_WISH_COPY;
+	(void)snprintf(wish->source, sizeof(wish->source), "%s/%s", account, stream);
+	wish->key = strdup(event->key);
+	(void)snprintf(wish->folder, sizeof(wish->folder), "%s", folder);
+	(void)snprintf(wish->calendar, sizeof(wish->calendar), "%s", to);
+
+	return wish;
+}
+
+/* A copy of an event of this computer's, given by its file's text, to a folder (to starting with "/") or an account. */
+static struct cal_wish *
+copy_local(
+	const char *text,
+	const char *to)
+{
+	struct cal_wish *wish;
+	struct ce_group **groups;
+	struct ce_ics *ics;
+	size_t count;
+	int error;
+
+	wish = cal_wish_new();
+	CHECK(wish != NULL);
+	if (wish == NULL)
+		return NULL;
+	wish->kind = CAL_WISH_COPY;
+	ics = NULL;
+	error = ce_ics_read(text, strlen(text), &ics);
+	CHECK(error == 0);
+	groups = NULL;
+	count = 0U;
+	error = ce_ics_groups(ics, &groups, &count);
+	CHECK(error == 0 && count == 1U);
+	if (error == 0 && count == 1U) {
+		wish->group = groups[0];
+		groups[0] = NULL;
+	}
+	ce_groups_free(groups, count);
+	ce_ics_free(ics);
+	wish->raw = strdup(text);
+	if (to[0] == '/')
+		(void)snprintf(wish->folder, sizeof(wish->folder), "%s", to);
+
+	return wish;
+}
+
+/* Counts the files of a folder, every name of them, and gives the last. */
+static size_t
+folder_files(
+	const char *folder,
+	char *name,
+	size_t room)
+{
+	struct dirent *entry;
+	DIR *directory;
+	size_t count;
+
+	name[0] = '\0';
+	directory = opendir(folder);
+	CHECK(directory != NULL);
+	if (directory == NULL)
+		return 0U;
+	count = 0U;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+			continue;
+		(void)snprintf(name, room, "%s", entry->d_name);
+		count++;
+	}
+	(void)closedir(directory);
+
+	return count;
+}
+
+/* Reads the one file of a folder, its text and its event. */
+static struct ce_group *
+file_group(
+	const char *folder,
+	char *text,
+	size_t room)
+{
+	struct ce_group **groups;
+	struct ce_group *group;
+	struct ce_ics *ics;
+	char name[300];
+	char path[1200];
+	size_t length;
+	size_t count;
+	FILE *file;
+	int error;
+
+	text[0] = '\0';
+	(void)folder_files(folder, name, sizeof(name));
+	CHECK(strlen(name) > 4U && strcmp(name + strlen(name) - 4U, ".ics") == 0);
+	(void)snprintf(path, sizeof(path), "%s/%s", folder, name);
+	file = fopen(path, "r");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return NULL;
+	length = fread(text, 1U, room - 1U, file);
+	(void)fclose(file);
+	text[length] = '\0';
+	ics = NULL;
+	error = ce_ics_read(text, length, &ics);
+	CHECK(error == 0);
+	if (error != 0)
+		return NULL;
+	groups = NULL;
+	count = 0U;
+	error = ce_ics_groups(ics, &groups, &count);
+	ce_ics_free(ics);
+	CHECK(error == 0 && count == 1U);
+	group = NULL;
+	if (error == 0 && count == 1U) {
+		group = groups[0];
+		groups[0] = NULL;
+	}
+	ce_groups_free(groups, count);
+
+	return group;
+}
+
+/* Finds no room while the test asks for that; else writes to the disk. */
+int
+__wrap_fsync(
+	int fd)
+{
+	if (disk_full) {
+		errno = ENOSPC;
+		return -1;
+	}
+
+	return __real_fsync(fd);
 }
 
 /* Ends the process or fails at the call asked for; else puts the change. */

@@ -67,6 +67,11 @@ msg	Ends after some times
 msg	This Event
 msg	This and Later Events
 msg	All Events
+# What a copy lacks (copy-page.c).
+msg	The end of the details
+msg	Invitation and people
+msg	Attachments and online meeting
+msg	Occurrences changed on their own
 # What does not carry over to a new repeat, and the separator of the list (ask.c).
 msg	Attachments
 msg	Online meeting

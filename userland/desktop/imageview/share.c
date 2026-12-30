@@ -37,7 +37,7 @@
 /* How many bytes one step of a copy into a trash on another file system moves. */
 #define SHARE_COPY_CHUNK	65536U
 
-static int share_ways(const char *path, const char *format, struct fm_opener *openers);
+static int share_ways(const char *path, const char *format, struct ow_way *openers);
 static int share_absolute(const char *path, char *absolute, size_t size);
 static int share_trash_place(const char *path, const struct stat *status, char *trashed, size_t size);
 static int share_copy(const char *source, const char *target, mode_t mode);
@@ -139,7 +139,7 @@ iv_share_openers(
 	char names[][IV_OPENER_NAME],
 	int capacity)
 {
-	struct fm_opener openers[FM_OPENERS];
+	struct ow_way openers[FM_OPENERS];
 	size_t length;
 	int count;
 	int index;
@@ -174,7 +174,7 @@ iv_share_open_with(
 	const char *format,
 	int index)
 {
-	struct fm_opener openers[FM_OPENERS];
+	struct ow_way openers[FM_OPENERS];
 	int count;
 	int error;
 
@@ -220,7 +220,7 @@ static int
 share_ways(
 	const char *path,
 	const char *format,
-	struct fm_opener *openers)
+	struct ow_way *openers)
 {
 	struct fm_mime mime;
 	int count;
