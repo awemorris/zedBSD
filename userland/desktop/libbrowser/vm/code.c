@@ -60,6 +60,7 @@ static int dump_unit(const struct vm_code *code, uint32_t number, const struct v
 static int dump_text(const struct vm_string *string, struct wb_buffer *out);
 static int dump_raw(const struct vm_code *code, struct wb_buffer *out);
 static int dump_raw_words(const struct vm_code *code, uint32_t offset, uint32_t length, struct wb_buffer *out);
+static int code_fill_allowed(const struct vm_code *stub, const struct vm_code *model);
 static int dump_find(const struct vm_code **list, uint32_t count, const struct vm_code *code, uint32_t *number);
 
 /*
@@ -320,8 +321,9 @@ code_create(
 	made->source = model->source;
 	made->source_start = model->source_start;
 	made->source_end = model->source_end;
-	made->raw_reference_first = model->raw_reference_first;
-	made->raw_reference_count = model->raw_reference_count;
+	made->raw_numbers = model->raw_numbers;
+	made->raw_type = model->raw_type;
+	made->raw_shape = model->raw_shape;
 
 	/* The words. */
 	array = model->words;
@@ -397,7 +399,10 @@ code_array(
  * decide what a call to it does) and, as its first constant, the record of
  * the scopes around it (with no constant, none).  The stub has no words,
  * handlers or positions and one constant; vm_code_fill compiles it in.
- * A stub needs its source: it is what the first call reads again.
+ * A stub needs its source, which is what the first call reads again, but for
+ * one of WebAssembly's (VM_CODE_WASM): the embedder compiles that one from
+ * what it keeps itself, and only raw_type and lazy_state of the model are
+ * read besides the flags.
  */
 int
 vm_code_create_stub(
@@ -408,9 +413,9 @@ vm_code_create_stub(
 	struct vm_code *made;
 	vm_value *constants;
 
-	/* The stub reads its function from the source. */
+	/* The stub reads its function from the source, unless it is WebAssembly's. */
 	*code = NULL;
-	if (model->source == NULL)
+	if (model->source == NULL && (model->flags & VM_CODE_WASM) == 0U)
 		return EINVAL;
 
 	/* The one constant first, so that a failure makes no cell. */
@@ -440,6 +445,12 @@ vm_code_create_stub(
 	made->source_column = model->source_column;
 	made->lazy_state = model->lazy_state;
 
+	/* A stub of WebAssembly's has a type, and a shape that no call matches. */
+	if ((model->flags & VM_CODE_WASM) != 0U) {
+		made->raw_type = model->raw_type;
+		made->raw_shape = VM_RAW_SHAPE_NONE;
+	}
+
 	/* The constant, which the collector may now see. */
 	made->constants = constants;
 	made->constant_count = 1;
@@ -458,7 +469,8 @@ vm_code_create_stub(
  * before the fill (strict, constructor, class, derived, generator, async,
  * browser) must be the model's, else EINVAL.  No cell is made, so
  * the collector does not run in between.  The stub's name, source and its
- * range stay.
+ * range stay.  A unit of WebAssembly's is refused (vm_raw_function_fill
+ * fills those).
  */
 int
 vm_code_fill(
@@ -467,29 +479,61 @@ vm_code_fill(
 	const struct vm_code *model,
 	uint32_t *bad_offset)
 {
-	uint32_t *words;
-	vm_value *constants;
-	struct vm_handler *handlers;
-	struct vm_position *positions;
 	int error;
 	int raw;
+	int allowed;
 
-	/* Only a stub that was not filled is filled. */
+	/* Only a stub that was not filled, with the flags its callers read, is filled. */
 	*bad_offset = 0;
-	if ((stub->flags & VM_CODE_LAZY) == 0U)
+	allowed = code_fill_allowed(stub, model);
+	if (!allowed)
 		return EINVAL;
-
-	/* What a call reads before the fill (how it runs, suspends and constructs) must be what the compiled code says. */
-	if ((stub->flags & CODE_FILL_FLAGS) != (model->flags & CODE_FILL_FLAGS))
-		return EINVAL;
-
-	/* A stub has run nothing: it has no caches yet. */
-	assert(stub->caches == NULL && stub->cache_state == 0 && stub->literals == NULL && stub->jit == NULL);
 
 	/* The model must pass the check before anything is copied. */
 	error = code_check(model, bad_offset, &raw);
 	if (error != 0)
 		return error;
+
+	/* The model's copies take the stub's place. */
+	error = vm_code_fill_checked(heap, stub, model);
+	if (error != 0)
+		return error;
+
+	/* A unit with instructions of raw numbers is marked so. */
+	if (raw)
+		stub->flags |= VM_CODE_RAW;
+
+	/* Succeeded: the stub is a code unit. */
+	return 0;
+}
+
+/*
+ * Replaces a stub's words, constants, handlers and positions by copies of a
+ * model's, and its counts and flags by the model's, without checking the
+ * model: whoever calls this checked it (vm_code_fill, vm_raw_function_fill).
+ * All or nothing: EINVAL for a stub that was filled or whose flags are not the
+ * model's, ENOMEM when a copy cannot be made, the stub as it was in both.  It
+ * makes no cell, so the collector does not run.
+ */
+int
+vm_code_fill_checked(
+	struct vm_heap *heap,
+	struct vm_code *stub,
+	const struct vm_code *model)
+{
+	uint32_t *words;
+	vm_value *constants;
+	struct vm_handler *handlers;
+	struct vm_position *positions;
+	int allowed;
+
+	/* Only a stub that was not filled, with the flags its callers read, is filled. */
+	allowed = code_fill_allowed(stub, model);
+	if (!allowed)
+		return EINVAL;
+
+	/* A stub has run nothing: it has no caches yet. */
+	assert(stub->caches == NULL && stub->cache_state == 0 && stub->literals == NULL && stub->jit == NULL);
 
 	/* The copies, all of them before the stub is touched. */
 	constants = NULL;
@@ -529,10 +573,11 @@ vm_code_fill(
 	stub->register_count = model->register_count;
 	stub->parameter_count = model->parameter_count;
 	stub->arguments_register = model->arguments_register;
-	stub->raw_reference_first = model->raw_reference_first;
-	stub->raw_reference_count = model->raw_reference_count;
+	stub->raw_numbers = model->raw_numbers;
+	stub->raw_type = model->raw_type;
+	stub->raw_shape = model->raw_shape;
 	stub->flags = model->flags & ~(VM_CODE_LAZY | VM_CODE_SHARED);
-	if (raw)
+	if ((model->flags & VM_CODE_WASM) != 0U)
 		stub->flags |= VM_CODE_RAW;
 	vm_heap_barrier_owner(heap, &stub->cell);
 
@@ -710,7 +755,7 @@ dump_raw(
 	uint32_t operation;
 	int error;
 
-	/* Each instruction, whose length the operation or its second word says. */
+	/* Each instruction, whose length the operation or, for BR_TABLE, its second word says. */
 	offset = 0;
 	error = 0;
 	while (error == 0 && offset < code->word_count) {
@@ -718,8 +763,6 @@ dump_raw(
 		length = vm_raw_ops[operation].words;
 		if (operation == VM_RAW_BR_TABLE)
 			length = code->words[offset + 1U] + 3U;
-		else if (operation == VM_RAW_COLD)
-			length = code->words[offset + 1U];
 		error = wb_buffer_printf(out, "%5u %s", offset, vm_raw_ops[operation].name);
 		if (error == 0)
 			error = dump_raw_words(code, offset, length, out);
@@ -762,7 +805,7 @@ dump_raw_words(
 			token++;
 		if (*token == 'J')
 			error = wb_buffer_printf(out, " @%u", offset + word);
-		else if (*token == 'r' || *token == 'd' || *token == '-')
+		else if (*token == 'r' || *token == 'd' || *token == 's' || *token == 'e' || *token == '-')
 			error = wb_buffer_printf(out, " r%u r%u", word & 0xFFFFU, word >> 16);
 		else
 			error = wb_buffer_printf(out, " %u", word);
@@ -1019,6 +1062,24 @@ code_finalize(
 	vm_jit_code_free(heap, code);
 }
 
+/* Whether a model may fill a stub: the stub was not filled, and what a call reads before the fill (how it runs, suspends and constructs) is what the model says. */
+static int
+code_fill_allowed(
+	const struct vm_code *stub,
+	const struct vm_code *model)
+{
+	/* Only a stub is filled. */
+	if ((stub->flags & VM_CODE_LAZY) == 0U)
+		return 0;
+
+	/* The flags must agree, and WebAssembly's units fill its stubs only. */
+	if ((stub->flags & (CODE_FILL_FLAGS | VM_CODE_WASM)) != (model->flags & (CODE_FILL_FLAGS | VM_CODE_WASM)))
+		return 0;
+
+	/* Succeeded: the model may fill it. */
+	return 1;
+}
+
 /* Checks a model of a code unit; returns EINVAL with the fault's offset, or 0 and whether it has instructions of raw numbers. */
 static int
 code_check(
@@ -1038,15 +1099,10 @@ code_check(
 	int falls;
 	int error;
 
-	/* A unit of WebAssembly's has instructions of its own, which vm/raw.c checks. */
+	/* A unit of WebAssembly's is made only by filling a function's stub (vm/raw.c), which checks it against its instance. */
 	*raw = 0;
-	if ((code->flags & VM_CODE_WASM) != 0U) {
-		*raw = 1;
-		error = vm_raw_check(code, bad_offset);
-		if (error != 0)
-			return error;
-		return 0;
-	}
+	if ((code->flags & VM_CODE_WASM) != 0U)
+		return EINVAL;
 
 	/* A unit with no instruction, or with fewer registers than parameters, is refused. */
 	if (code->word_count == 0 || code->register_count < code->parameter_count)
