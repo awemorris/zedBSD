@@ -8,7 +8,9 @@
 /*
  * Software H.264 Constrained Baseline encoder (CAVLC, I and P slices,
  * low-latency, zero B-frames) registered as a libmedia encoding back end.
- * A picture is coded as one slice for each of its bands (h264enc-band.h).
+ * A picture is coded as one slice for each of its bands (h264enc-band.h),
+ * at the configured quantizer, or under CBR and VBR at the one the bit rate
+ * control chooses (h264enc-rate.h).
  */
 
 #include "h264enc-band.h"
@@ -25,7 +27,7 @@
 /* The level_idc a stream has unless it needs a higher one, level 4.1. */
 #define H264ENC_LEVEL_MIN	41U
 
-/* Under a rate control, unchanged macroblocks are written again while fewer than this part of all changed. */
+/* Under a rate control, unchanged macroblocks are written again while fewer than one in this many changed. */
 #define H264ENC_STILL_PART	10U
 
 /* Minimum and maximum quantizer values in H.264. */
@@ -466,7 +468,7 @@ code_rated(
 	/* A picture that hardly changed also brings coarse macroblocks up, with what its budget leaves. */
 	for (index = 0U; index < enc->band_count; index++)
 		enc->bands[index].quota = 0U;
-	if (is_idr == 0 && changed < macroblocks / H264ENC_STILL_PART)
+	if (is_idr == 0 && changed * H264ENC_STILL_PART < macroblocks)
 		share_again(enc, changed, budget);
 
 	/* The slices. */
