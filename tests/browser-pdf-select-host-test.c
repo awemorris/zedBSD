@@ -138,12 +138,16 @@ test_unit(void)
 	line(emoji, 2, 10.0f, 50.0f);		/* 16-17 */
 	line(ab, 2, 100.0f, 70.0f);		/* 18-19 */
 	line(cd, 2, 100.0f, 90.0f);		/* 20-21 */
+	line(ab, 2, 10.0f, 200.0f);		/* 22-23 */
+	line(japanese, 8, 10.0f, 212.0f);	/* 24-31 */
 
 	/* Inside a box, beside a line (the other column's is nearer), between lines and below. */
 	expect_nearest(15.0, 15.0, 0U);
 	expect_nearest(200.0, 15.0, 11U);
 	expect_nearest(45.0, 27.0, 6U);
-	expect_nearest(5.0, 100.0, 16U);
+	expect_nearest(5.0, 105.0, 16U);
+	/* Right of a short line, at its height, the line itself wins over a longer one just below. */
+	expect_nearest(80.0, 205.0, 23U);
 	CHECK(!wb_pdf_text_nearest(page, 0U, 1.0, 1.0, &index), "no characters");
 
 	/* Words stay within their line and kind. */
@@ -462,6 +466,8 @@ test_mouse(struct browser_view *view)
 	CHECK(blue_in_row((int)LINE0) > 50U && blue_in_row((int)LINE1) > 50U, "blue: %u %u", blue_in_row((int)LINE0), blue_in_row((int)LINE1));
 	CHECK(blue_in_row((int)LINE2) == 0U, "no blue below: %u", blue_in_row((int)LINE2));
 	expect_copy(view, "drag over two lines", "one two three\nfour five six");
+	drag(view, START, LINE0, 750.0f, LINE1);
+	expect_copy(view, "far past the second line", "one two three\nfour five six");
 	drag(view, PAST, LINE1, START, LINE0);
 	expect_copy(view, "drag upwards", "one two three\nfour five six");
 	click(view, 400.0f, LINE2, 0);
