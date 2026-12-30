@@ -164,6 +164,7 @@ TEST_TAKES_NOTHING(kwl_power_dialog_button)
 TEST_TAKES_NOTHING(kwl_power_menu_button)
 TEST_TAKES_NOTHING(kwl_status_panel_button)
 TEST_TAKES_NOTHING(kwl_record_panel_button)
+TEST_TAKES_NOTHING(kwl_record_mark_button)
 TEST_TAKES_NOTHING(kwl_switch_button)
 TEST_TAKES_NOTHING(kwl_volume_button)
 TEST_TAKES_NOTHING(kwl_admin_ask_key)
@@ -216,6 +217,8 @@ int32_t kwl_media_width(void) { return 0; }
 int kwl_bluetooth_bar_width(void) { return 0; }
 int kwl_online_bar_width(struct kwl_server *server) { (void)server; return 0; }
 int kwl_recording_bar_width(void) { return 0; }
+int kwl_record_mark_width(void) { return 0; }
+void kwl_record_mark_draw(struct kwl_server *server, struct kwl_list *command, unsigned slot, int32_t x, int32_t top, const float *ink) { (void)server; (void)command; (void)slot; (void)x; (void)top; (void)ink; }
 void kwl_recording_bar_tick(struct kwl_server *server, uint64_t now) { (void)server; (void)now; }
 void kwl_recording_bar_draw(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t top) { (void)server; (void)command; (void)x; (void)top; }
 unsigned kwl_window_output(struct kwl_object *surface) { (void)surface; return 0; }

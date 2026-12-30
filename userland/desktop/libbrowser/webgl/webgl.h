@@ -19,6 +19,9 @@
 #ifndef KEILAND_BROWSER_WEBGL_H
 #define KEILAND_BROWSER_WEBGL_H
 
+#include <GLES3/gl3.h>
+
+#include <stddef.h>
 #include <stdint.h>
 
 /* The images one canvas turns over: one shown, one committed and one to draw into. */
@@ -81,5 +84,123 @@ int webgl_context_present(struct webgl_context *context, struct paint_shared_ima
 
 /* Whether the context is lost. */
 int webgl_context_lost(const struct webgl_context *context);
+
+/* The errors WebGL has and OpenGL ES has not. */
+#define WEBGL_CONTEXT_LOST_WEBGL	0x9242U
+
+/* Pixel storage a page sets that OpenGL ES has not. */
+#define WEBGL_UNPACK_FLIP_Y			0x9240U
+#define WEBGL_UNPACK_PREMULTIPLY_ALPHA		0x9241U
+#define WEBGL_UNPACK_COLORSPACE_CONVERSION	0x9243U
+#define WEBGL_BROWSER_DEFAULT			0x9244U
+
+/* What kinds of object a page makes. */
+enum webgl_kind {
+	WEBGL_BUFFER = 1,
+	WEBGL_SHADER,
+	WEBGL_PROGRAM,
+	WEBGL_TEXTURE,
+	WEBGL_FRAMEBUFFER,
+	WEBGL_RENDERBUFFER
+};
+
+/*
+ * One object a page made.  holds counts who has it: the page's wrapper, the
+ * bindings of the context, and other objects (a program its shaders).  The
+ * context is NULL once it went; deleted is set by the page's delete call.
+ * An object of a kind with more to know starts with this structure.
+ */
+struct webgl_object {
+	enum webgl_kind kind;
+	GLuint name;
+	unsigned holds;
+	int deleted;
+	struct webgl_context *context;
+	struct webgl_object *next;
+	struct webgl_object *previous;
+};
+
+/* What a query gives: of which kind, count values in the array of that kind, a string or an object. */
+enum webgl_value_kind {
+	WEBGL_VALUE_NULL = 0,
+	WEBGL_VALUE_BOOL,
+	WEBGL_VALUE_INT,
+	WEBGL_VALUE_UINT,
+	WEBGL_VALUE_FLOAT,
+	WEBGL_VALUE_BOOLS,
+	WEBGL_VALUE_INTS,
+	WEBGL_VALUE_UINTS,
+	WEBGL_VALUE_FLOATS,
+	WEBGL_VALUE_STRING,
+	WEBGL_VALUE_OBJECT
+};
+
+/*
+ * The answer of one query.  Booleans are 0 or 1 in integers; a single value
+ * is the first of its array.  A string lives as long as the library, and no
+ * hold is taken of an object.
+ */
+struct webgl_value {
+	enum webgl_value_kind kind;
+	unsigned count;
+	union {
+		int32_t integers[16];
+		uint32_t unsigneds[16];
+		float floats[16];
+		const char *string;
+		struct webgl_object *object;
+	} as;
+};
+
+/* Called for a call refused: the function's WebGL name, the error and why.  message is the callee's to copy. */
+typedef void webgl_report(void *owner, const char *function, GLenum error, const char *message);
+void webgl_context_report(struct webgl_context *context, webgl_report *report, void *owner);
+
+/*
+ * The calls of the page.  A lost context does nothing for any of them and
+ * records no error (getError tells of the loss once).  A call refused leaves
+ * the state as it was.
+ */
+GLenum webgl_get_error(struct webgl_context *context);
+void webgl_get_parameter(struct webgl_context *context, GLenum parameter, struct webgl_value *value);
+int webgl_is_enabled(struct webgl_context *context, GLenum capability);
+void webgl_clear(struct webgl_context *context, GLbitfield mask);
+
+void webgl_enable(struct webgl_context *context, GLenum capability);
+void webgl_disable(struct webgl_context *context, GLenum capability);
+void webgl_blend_color(struct webgl_context *context, GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha);
+void webgl_blend_equation(struct webgl_context *context, GLenum mode);
+void webgl_blend_equation_separate(struct webgl_context *context, GLenum rgb, GLenum alpha);
+void webgl_blend_func(struct webgl_context *context, GLenum source, GLenum destination);
+void webgl_blend_func_separate(struct webgl_context *context, GLenum source_rgb, GLenum destination_rgb, GLenum source_alpha, GLenum destination_alpha);
+void webgl_clear_color(struct webgl_context *context, GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha);
+void webgl_clear_depth(struct webgl_context *context, GLfloat depth);
+void webgl_clear_stencil(struct webgl_context *context, GLint stencil);
+void webgl_color_mask(struct webgl_context *context, GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha);
+void webgl_depth_mask(struct webgl_context *context, GLboolean flag);
+void webgl_cull_face(struct webgl_context *context, GLenum mode);
+void webgl_front_face(struct webgl_context *context, GLenum mode);
+void webgl_depth_func(struct webgl_context *context, GLenum function);
+void webgl_depth_range(struct webgl_context *context, GLfloat near_value, GLfloat far_value);
+void webgl_hint(struct webgl_context *context, GLenum target, GLenum mode);
+void webgl_line_width(struct webgl_context *context, GLfloat width);
+void webgl_pixel_storei(struct webgl_context *context, GLenum parameter, GLint value);
+void webgl_polygon_offset(struct webgl_context *context, GLfloat factor, GLfloat units);
+void webgl_sample_coverage(struct webgl_context *context, GLfloat value, GLboolean invert);
+void webgl_scissor(struct webgl_context *context, GLint x, GLint y, GLsizei width, GLsizei height);
+void webgl_viewport(struct webgl_context *context, GLint x, GLint y, GLsizei width, GLsizei height);
+void webgl_stencil_func(struct webgl_context *context, GLenum function, GLint reference, GLuint mask);
+void webgl_stencil_func_separate(struct webgl_context *context, GLenum face, GLenum function, GLint reference, GLuint mask);
+void webgl_stencil_mask(struct webgl_context *context, GLuint mask);
+void webgl_stencil_mask_separate(struct webgl_context *context, GLenum face, GLuint mask);
+void webgl_stencil_op(struct webgl_context *context, GLenum fail, GLenum depth_fail, GLenum pass);
+void webgl_stencil_op_separate(struct webgl_context *context, GLenum face, GLenum fail, GLenum depth_fail, GLenum pass);
+
+/*
+ * Takes and lets go a hold of an object; the page's thread only.  The last one
+ * lets the object go, after its context too.
+ */
+void webgl_object_retain(struct webgl_object *object);
+void webgl_object_drop(struct webgl_object *object);
 
 #endif

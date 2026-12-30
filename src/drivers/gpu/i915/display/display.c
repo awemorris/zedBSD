@@ -347,7 +347,7 @@ drv_i915_display_irq_prepare(
 	/* Finds the PCH: display version, Alder Lake-P, a display, running as a guest. */
 	kern_memset(pch, 0, sizeof(*pch));
 	drv_i915_detect_pch(display, pch, (int)device->gt.display_ver, 1, 1, 1);
-	kern_logf("i915: display: PCH type=%d id=0x%04x source=%d bridges=%u bridge_dev=0x%04x subsys=%04x:%04x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: PCH type=%d id=0x%04x source=%d bridges=%u bridge_dev=0x%04x subsys=%04x:%04x\n",
 	    pch->type,
 	    (unsigned)pch->id,
 	    pch->source,
@@ -381,7 +381,7 @@ drv_i915_display_irq_log(
 		return;
 
 	/* Logs the interrupt masks the install computed. */
-	kern_logf("i915: display: interrupt masks: pipe_masked=0x%x pipe_enables=0x%x port_masked=0x%x misc_masked=0x%x pipe_a_mask=0x%x master_enabled=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: interrupt masks: pipe_masked=0x%x pipe_enables=0x%x port_masked=0x%x misc_masked=0x%x pipe_a_mask=0x%x master_enabled=%d\n",
 	    display->irq.de_pipe_masked,
 	    display->irq.de_pipe_enables,
 	    display->irq.de_port_masked,
@@ -465,7 +465,7 @@ drv_i915_display_serve(
 
 	/* Counts the pipes the firmware left lit, arms the hotplug pins and enables IPC. */
 	i915_display_arm(display, device->gt.irq.irqs_enabled);
-	kern_logf("i915: display: serve: firmware pipes lit=%u ipc=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: serve: firmware pipes lit=%u ipc=%d\n",
 	    dprobe->active_crtcs,
 	    dprobe->ipc_enabled);
 
@@ -483,11 +483,16 @@ drv_i915_display_serve(
 	hotplug = "NOT started";
 	if (display->hpd_started)
 		hotplug = "started";
-	kern_logf("i915: hotplug path: %s\n", hotplug);
+	/* Names the hotplug path: a path that did not start is for everyone. */
+	if (!display->hpd_started) {
+		kern_logf("i915: hotplug path: %s\n", hotplug);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: hotplug path: %s\n", hotplug);
+	}
 
 	/* A lit firmware display is left to the resident start's takeover. */
 	if (dprobe->active_crtcs != 0U && display->xd.firmware.take_over)
-		kern_logf("i915: the firmware display (%u lit pipe) is left to the resident start's takeover\n", dprobe->active_crtcs);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: the firmware display (%u lit pipe) is left to the resident start's takeover\n", dprobe->active_crtcs);
 
 	/* A lit firmware display without the takeover would be left unaccounted for: the start stops. */
 	if (dprobe->active_crtcs != 0U && !display->xd.firmware.take_over) {
@@ -498,7 +503,7 @@ drv_i915_display_serve(
 
 	/* Gives the start's power reference and the probe's runtime reference back. */
 	i915_display_publish(device);
-	kern_logf("i915: display: serving: wells_on %u -> %u dc_state=0x%x verify_mismatches=%u rpm usage=%d active=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: serving: wells_on %u -> %u dc_state=0x%x verify_mismatches=%u rpm usage=%d active=%d\n",
 	    dprobe->wells_on_before,
 	    dprobe->wells_on_after,
 	    (unsigned)dprobe->dc_state_after,
@@ -606,7 +611,7 @@ drv_i915_display_stop_serving(
 	if (display->dprobe.registered) {
 		i915_display_unpublish(device);
 		wells_on = drv_i915_display_power_wells_on(&display->power);
-		kern_logf("i915: stop: serving ended (rpm usage=%d, start reference taken again: wells_on=%u DC_STATE_EN=0x%08x)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: serving ended (rpm usage=%d, start reference taken again: wells_on=%u DC_STATE_EN=0x%08x)\n",
 		    drv_i915_rpm_usage(&device->gt.probe_pm),
 		    wells_on,
 		    drv_i915_read32(&device->gt.mmio, I915_DISPLAY_DC_STATE_EN));
@@ -842,11 +847,11 @@ drv_i915_display_stop(
 	/* The DMC and its workqueue. */
 	if (display->dmc_inited) {
 		drv_i915_dmc_fini(dmc, clock_ticks() + I915_DISPLAY_DMC_FINI_TICKS);
-		kern_logf("i915: dmc: stop (worker synced; load_seq_completed=%d, payload_writes=%u, dmc_ref_held=%d)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: dmc: stop (worker synced; load_seq_completed=%d, payload_writes=%u, dmc_ref_held=%d)\n",
 		    dmc->load_seq_completed_flag,
 		    dmc->dmc.payload_writes,
 		    dmc->dmc_wakeref_held);
-		kern_logf("i915: dmc: ver=%u.%u ids MAIN/A/B/C/D present=%d%d%d%d%d payload=%u/%u/%u/%u/%u\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: dmc: ver=%u.%u ids MAIN/A/B/C/D present=%d%d%d%d%d payload=%u/%u/%u/%u/%u\n",
 		    (unsigned)(dmc->dmc.version >> 16),
 		    (unsigned)(dmc->dmc.version & 0xffffU),
 		    dmc->dmc.dmc_info[0].present,
@@ -867,14 +872,14 @@ drv_i915_display_stop(
 	if (display->display_core_inited) {
 		display->power.start_held = 0;
 		display->display_core_inited = 0;
-		kern_logf("i915: stop: display core released (wells kept)\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: display core released (wells kept)\n");
 	}
 
 	/* The display's power. */
 	if (display->power_started) {
 		drv_i915_display_power_stop(&display->power);
 		display->power_started = 0;
-		kern_logf("i915: stop: display power released\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: display power released\n");
 	}
 
 	/* The VBT parser's lists and arena. */
@@ -884,7 +889,7 @@ drv_i915_display_stop(
 	if (display->vga_registered) {
 		drv_i915_vga_unregister(&display->vga_client);
 		display->vga_registered = 0;
-		kern_logf("i915: stop: VGA arbiter client unregistered\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: stop: VGA arbiter client unregistered\n");
 	}
 
 	/* The interrupt device no longer calls the display half. */
@@ -1138,7 +1143,7 @@ drv_i915_detect_pch(
 
 	/* A GPU without a display talks to no south display; a guest without a bridge guesses. */
 	if (found_bridge && !has_display) {
-		kern_logf("i915: display: no display: the PCH's south display is not used\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: no display: the PCH's south display is not used\n");
 		p->type = I915_PCH_NOP;
 		p->id = 0U;
 	} else if (!found_bridge) {
@@ -1277,7 +1282,7 @@ i915_display_read_tables(
 
 	/* ASLS (PCI configuration 0xFC) holds the OpRegion base. */
 	asls = drv_i915_pci_read32(&gt->pci, I915_PCI_ASLS);
-	kern_logf("i915: opregion: ASLS=0x%08x\n", asls);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: opregion: ASLS=0x%08x\n", asls);
 
 	/* Reads the OpRegion and the VBT it keeps into the display's copies. */
 	error = drv_i915_xd_read_opregion(&display->xd,
@@ -1352,8 +1357,12 @@ i915_display_resume_front(
 	/* The GMBUS controller lets its pin go and silences its interrupts. */
 	drv_i915_xd_gmbus_reset(&display->xd.io);
 
-	/* Logs the VGA plane's state. */
-	kern_logf("i915: resume: vga %d, workarounds %s\n", vga_result, platform != NULL ? "applied" : "none");
+	/* Logs the VGA plane's state: a plane that could not be turned off is for everyone. */
+	if (vga_result == EIO) {
+		kern_logf("i915: resume: vga %d, workarounds %s\n", vga_result, platform != NULL ? "applied" : "none");
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resume: vga %d, workarounds %s\n", vga_result, platform != NULL ? "applied" : "none");
+	}
 }
 
 /* Frees the hotplug's, the VBT parser's, the external DP ports' and the Type-C ports' state that exists, in reverse. */
@@ -1407,7 +1416,7 @@ i915_display_prepare_state(
 	 * VBT that cannot be read never stops the start.
 	 */
 	(void)drv_i915_bios_init_ex(display, &display->vbt_state, &gt->pci, display->opregion_vbt_present, I915_VBT_EXPLICIT, &gt->trace);
-	kern_logf("i915: display: VBT: source=%d found=%d version=%u child_devices=%u\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: VBT: source=%d found=%d version=%u child_devices=%u\n",
 	    display->vbt_state.source,
 	    display->vbt_state.vbt_found,
 	    (unsigned)display->vbt_state.version,
@@ -1464,7 +1473,7 @@ i915_display_check_firmware(
 	/* Reads what the firmware left on the display and decides whether the driver may use it. */
 	asls = drv_i915_pci_read32(&gt->pci, I915_PCI_ASLS);
 	(void)drv_i915_xd_check_firmware(&display->xd, gt->gmadr_base, gt->gmadr_size, gt->ggtt_entries, driver_first, asls);
-	kern_logf("i915: firmware: PCI COMMAND firmware=0x%04x now=0x%04x (memory and bus master set by the start, restored on teardown); no display register, GGTT entry or D-state written yet\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: firmware: PCI COMMAND firmware=0x%04x now=0x%04x (memory and bus master set by the start, restored on teardown); no display register, GGTT entry or D-state written yet\n",
 	    (unsigned)gt->pci.saved_command,
 	    (unsigned)drv_i915_pci_read16(&gt->pci, I915_PCI_COMMAND_WORD));
 
@@ -1477,7 +1486,7 @@ i915_display_check_firmware(
 	/* The firmware's output, the only one the driver lights by itself (the GPU scanout rule). */
 	drv_i915_gop_output_read(display->xd.choice.platform, firmware, &display->gop);
 	drv_i915_gop_output_name(&display->gop, name, sizeof(name));
-	kern_logf("i915: firmware: the firmware's output: %s (lit pipes 0x%x)\n", name, display->gop.pipes);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: firmware: the firmware's output: %s (lit pipes 0x%x)\n", name, display->gop.pipes);
 
 	/* One on an interface this driver cannot light keeps the firmware's picture: nothing on the display is touched. */
 	if (firmware->use && display->gop.kind == I915_GOP_OTHER) {
@@ -1535,7 +1544,7 @@ i915_display_core_init(
 	}
 
 	/* Logs what the core started with. */
-	kern_logf("i915: display: core started: cdclk=%u vco=%u dbuf=0x%x start reference %s\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: core started: cdclk=%u vco=%u dbuf=0x%x start reference %s\n",
 	    display->cdclk.hw.cdclk,
 	    display->cdclk.hw.vco,
 	    power->dbuf_slices,
@@ -1570,7 +1579,7 @@ i915_display_dmc_init(
 	kern_memset(&display->dmc_dev, 0, sizeof(display->dmc_dev));
 	drv_i915_dmc_init(&display->dmc_dev, &display->dmc_wq, &gt->mmio, &display->power, &display->xd);
 	display->dmc_inited = 1;
-	kern_logf("i915: dmc: step=0x%02x load queued (path=%s, work_submitted=%d)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: dmc: step=0x%02x load queued (path=%s, work_submitted=%d)\n",
 	    (unsigned)display->xd.choice.step,
 	    display->dmc_dev.fw_path != NULL ? display->dmc_dev.fw_path : "-",
 	    display->dmc_dev.work_submitted);
@@ -1598,7 +1607,7 @@ i915_display_bandwidth_start(
 
 	/* Keeps SAGV off; a refusal is in the record and in the log. */
 	(void)drv_i915_xd_bw_hold_sagv_off(&display->xd.io, platform, bw);
-	kern_logf("i915: display: bandwidth: restricted=%d qgv=0x%x psf=0x%x mask=0x%x answer=%d sagv=%d\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: bandwidth: restricted=%d qgv=0x%x psf=0x%x mask=0x%x answer=%d sagv=%d\n",
 	    bw->restricted,
 	    bw->kept_qgv,
 	    bw->kept_psf,
@@ -1650,7 +1659,7 @@ i915_display_memory_and_clocks(
 
 	/* The CD clock the hardware runs at. */
 	drv_i915_cdclk_refresh(&display->cdclk);
-	kern_logf("i915: display: CD clock: cdclk=%u vco=%u ref=%u voltage=%u\n", display->cdclk.hw.cdclk, display->cdclk.hw.vco, display->cdclk.hw.ref, (unsigned)display->cdclk.hw.voltage_level);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: CD clock: cdclk=%u vco=%u ref=%u voltage=%u\n", display->cdclk.hw.cdclk, display->cdclk.hw.vco, display->cdclk.hw.ref, (unsigned)display->cdclk.hw.voltage_level);
 
 	/* The start's workarounds of the display's version. */
 	if (platform != NULL)
@@ -1661,21 +1670,40 @@ i915_display_memory_and_clocks(
 
 	/* The front is done; the stop takes the panel's device apart from here on. */
 	display->front_done = 1;
-	kern_logf("i915: wm: levels=%u latency=%u/%u/%u/%u/%u/%u/%u/%u valid=%d sagv_status=%d block_time=%uus (mailbox %d) | vga %d\n",
-	    memory->levels,
-	    memory->latency[0],
-	    memory->latency[1],
-	    memory->latency[2],
-	    memory->latency[3],
-	    memory->latency[4],
-	    memory->latency[5],
-	    memory->latency[6],
-	    memory->latency[7],
-	    memory->valid,
-	    display->xd.bandwidth.sagv,
-	    memory->sagv_block_us,
-	    memory->sagv_error,
-	    vga_result);
+	/* Logs the watermark inputs: latencies or a VGA plane that failed are for everyone. */
+	if (!memory->valid || memory->sagv_error != 0 || vga_result == EIO) {
+		kern_logf("i915: wm: levels=%u latency=%u/%u/%u/%u/%u/%u/%u/%u valid=%d sagv_status=%d block_time=%uus (mailbox %d) | vga %d\n",
+		    memory->levels,
+		    memory->latency[0],
+		    memory->latency[1],
+		    memory->latency[2],
+		    memory->latency[3],
+		    memory->latency[4],
+		    memory->latency[5],
+		    memory->latency[6],
+		    memory->latency[7],
+		    memory->valid,
+		    display->xd.bandwidth.sagv,
+		    memory->sagv_block_us,
+		    memory->sagv_error,
+		    vga_result);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: wm: levels=%u latency=%u/%u/%u/%u/%u/%u/%u/%u valid=%d sagv_status=%d block_time=%uus (mailbox %d) | vga %d\n",
+		    memory->levels,
+		    memory->latency[0],
+		    memory->latency[1],
+		    memory->latency[2],
+		    memory->latency[3],
+		    memory->latency[4],
+		    memory->latency[5],
+		    memory->latency[6],
+		    memory->latency[7],
+		    memory->valid,
+		    display->xd.bandwidth.sagv,
+		    memory->sagv_block_us,
+		    memory->sagv_error,
+		    vga_result);
+	}
 
 	/* Succeeded: the front is done. */
 	return 0;
@@ -1731,10 +1759,10 @@ i915_display_setup_outputs(
 	ports->n = kept;
 
 	/* Names every port. */
-	kern_logf("i915: display: outputs: vbt outputs=%u ports=%u skipped=%u\n", display->xd.vbt.nchildren, ports->n, ports->skipped);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: outputs: vbt outputs=%u ports=%u skipped=%u\n", display->xd.vbt.nchildren, ports->n, ports->skipped);
 	for (index = 0U; index < ports->n; index++) {
 		port = &ports->port[index];
-		kern_logf("i915: port[%u]: DDI %c tc=%u dp=%d hdmi=%d edp=%d aux=%u type=0x%x\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: port[%u]: DDI %c tc=%u dp=%d hdmi=%d edp=%d aux=%u type=0x%x\n",
 		    index,
 		    (char)('A' + port->ddi),
 		    (unsigned)port->tc,
@@ -1776,19 +1804,30 @@ i915_display_sanitize(
 	 */
 	wells = 0U;
 	if (display->xd.firmware.lit_pipes != 0U)
-		kern_logf("i915: power wells: kept (lit pipes 0x%x: the firmware display is left to the takeover)\n", display->xd.firmware.lit_pipes);
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: power wells: kept (lit pipes 0x%x: the firmware display is left to the takeover)\n", display->xd.firmware.lit_pipes);
 	else
 		wells = drv_i915_display_power_sanitize(&display->power);
 
-	/* Logs what the sanitize corrected. */
-	kern_logf("i915: sanitize: lit pipes 0x%x, dmc pipes 0x%x, fbc off %d, clocks gated 0x%x, PLLs off 0x%x%s, wells off %u\n",
-	    display->xd.firmware.lit_pipes,
-	    report.dmc_pipes,
-	    report.fbc_off,
-	    report.clocks_gated,
-	    report.plls_off,
-	    report.plls_kept ? " (kept: a lit port's PLL is unknown)" : "",
-	    wells);
+	/* Logs what the sanitize corrected: a PLL kept on because its port is unknown is for everyone. */
+	if (report.plls_kept) {
+		kern_logf("i915: sanitize: lit pipes 0x%x, dmc pipes 0x%x, fbc off %d, clocks gated 0x%x, PLLs off 0x%x%s, wells off %u\n",
+		    display->xd.firmware.lit_pipes,
+		    report.dmc_pipes,
+		    report.fbc_off,
+		    report.clocks_gated,
+		    report.plls_off,
+		    report.plls_kept ? " (kept: a lit port's PLL is unknown)" : "",
+		    wells);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: sanitize: lit pipes 0x%x, dmc pipes 0x%x, fbc off %d, clocks gated 0x%x, PLLs off 0x%x%s, wells off %u\n",
+		    display->xd.firmware.lit_pipes,
+		    report.dmc_pipes,
+		    report.fbc_off,
+		    report.clocks_gated,
+		    report.plls_off,
+		    report.plls_kept ? " (kept: a lit port's PLL is unknown)" : "",
+		    wells);
+	}
 }
 
 /*
@@ -1882,7 +1921,7 @@ i915_display_publish(
 		dprobe->wells_on_before = drv_i915_display_power_wells_on(&display->power);
 		dprobe->wells_on_after = dprobe->wells_on_before;
 		dprobe->dc_state_after = (int)display->xd.power.dc_state;
-		kern_logf("i915: display: the start's power reference is kept until the takeover\n");
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: the start's power reference is kept until the takeover\n");
 	} else {
 		drv_i915_display_power_serve(&display->power, dprobe);
 	}
@@ -2346,7 +2385,7 @@ i915_display_claim(
 
 	mutex_unlock(&rd->mutex);
 
-	kern_logf("i915: resident display: lease %llu claimed\n", (unsigned long long)request->lease);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: lease %llu claimed\n", (unsigned long long)request->lease);
 
 	/* Succeeded: the session holds the display. */
 	return 0;
@@ -2500,7 +2539,7 @@ drv_i915_display_output_back(
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
 	/* Succeeded: the firmware's output is the resident output again. */
-	kern_logf("i915: resident display: the firmware's output (%s) is the output again\n", drv_i915_display_output_name(display));
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the firmware's output (%s) is the output again\n", drv_i915_display_output_name(display));
 }
 
 /*
@@ -3335,7 +3374,7 @@ i915_display_move(
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
 	/* Succeeded: the next frame lights the connector. */
-	kern_logf("i915: resident display: the output moves to connector %u (%s, Keiland's claim)\n", connector, drv_i915_display_output_name(display));
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident display: the output moves to connector %u (%s, Keiland's claim)\n", connector, drv_i915_display_output_name(display));
 	return 0;
 }
 
@@ -3526,7 +3565,7 @@ i915_display_edid_log(
 		reason = gpu_modes_check(edid, &caps, NULL, NULL, &edid->timings[index]);
 		if (reason == GPU_MODES_FITS)
 			listed++;
-		kern_logf("i915: display modes: %s %ux%u@%u mHz %u kHz: %s (%u)\n",
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display modes: %s %ux%u@%u mHz %u kHz: %s (%u)\n",
 		    panel ? "eDP" : drv_i915_display_output_name(display),
 		    edid->timings[index].h_active,
 		    edid->timings[index].v_active,
@@ -3535,7 +3574,7 @@ i915_display_edid_log(
 		    reason == GPU_MODES_FITS ? "carried" : "not carried",
 		    reason);
 	}
-	kern_logf("i915: display modes: %s %s 0x%04x: %u timings, %u carried (lanes %u, %u kHz)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display modes: %s %s 0x%04x: %u timings, %u carried (lanes %u, %u kHz)\n",
 	    panel ? "eDP" : drv_i915_display_output_name(display),
 	    edid->vendor,
 	    edid->product,
@@ -3591,7 +3630,7 @@ drv_i915_display_cdclk_apply(
 	display->cdclk.hw.cdclk = state.cdclk_khz;
 	display->cdclk.hw.bypass = state.bypass_khz;
 	display->cdclk.hw.voltage_level = state.voltage;
-	kern_logf("i915: display: CD clock set to %u kHz (vco=%u voltage=%u)\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display: CD clock set to %u kHz (vco=%u voltage=%u)\n",
 	    display->cdclk.hw.cdclk, display->cdclk.hw.vco, (unsigned)display->cdclk.hw.voltage_level);
 	return 0;
 }

@@ -41,8 +41,21 @@ $L/h265/h265sw-ps.c $L/h265/h265sw-vui.c $L/h265/h265sw-rps.c $L/h265/h265sw-sca
 "$CC" $flags -Wall -Wextra -Werror -Wno-format-truncation $objects $media -o "$OUT/keiland-recorder" -lpthread -ldl -lm ||
 	{ echo "$name: FAIL (build of the recorder)"; exit 2; }
 
+# The same recorder, its output.c told that the disk is nearly full.
+"$CC" $flags -Wall -Wextra -Werror -include tests/keiland-recorder-host-full.h -c $R/output.c -o "$OUT/output-full.o" ||
+	{ echo "$name: FAIL (build of output.c with a full disk)"; exit 2; }
+full=
+for object in $objects; do
+	if [ "$object" = "$OUT/output.o" ]; then
+		object="$OUT/output-full.o"
+	fi
+	full="$full $object"
+done
+"$CC" $flags -Wall -Wextra -Werror -Wno-format-truncation $full $media -o "$OUT/keiland-recorder-full" -lpthread -ldl -lm ||
+	{ echo "$name: FAIL (build of the recorder with a full disk)"; exit 2; }
+
 # The test, which speaks the wire protocol as the compositor.
 "$CC" $flags -Wall -Wextra -Werror tests/$name.c $R/record-wire.c $R/rate.c -o "$OUT/$name" ||
 	{ echo "$name: FAIL (build of the test)"; exit 2; }
 
-timeout 900 "$OUT/$name" "$OUT/keiland-recorder" "$work"
+timeout 900 "$OUT/$name" "$OUT/keiland-recorder" "$work" "$OUT/keiland-recorder-full"

@@ -293,7 +293,7 @@ msg	Disconnect	Desconectar
 msg	Connect	Conectar
 # userland/desktop/wayland/cloud-bar.c:997, userland/desktop/wayland/cloud-bar.c:2023, userland/desktop/wayland/online-bar.c:309
 msg	Sync is not running	La sincronización no está en ejecución
-# userland/desktop/wayland/cloud-bar.c:998, userland/desktop/wayland/record-panel.c:490, userland/desktop/wayland/record-panel.c:677
+# userland/desktop/wayland/cloud-bar.c:998
 msg	Start	Iniciar
 # userland/desktop/wayland/cloud-bar.c:1011, userland/desktop/wayland/cloud-bar.c:1423
 msg	Moved to "{1}"	Movido a «{1}»
@@ -367,85 +367,85 @@ msg	Sign in	Iniciar sesión
 msg	Settings	Ajustes
 # userland/desktop/wayland/cloud-bar.c:2123, userland/desktop/wayland/online-bar.c:347
 msg	Offline	Sin conexión
-# userland/desktop/wayland/greeter.c:799, userland/desktop/wayland/greeter.c:1616, userland/desktop/wayland/power-dialog.c:632
+# userland/desktop/wayland/greeter.c:803, userland/desktop/wayland/greeter.c:1620, userland/desktop/wayland/power-dialog.c:632
 msg	Restart	Reiniciar
-# userland/desktop/wayland/greeter.c:800, userland/desktop/wayland/greeter.c:1619
+# userland/desktop/wayland/greeter.c:804, userland/desktop/wayland/greeter.c:1623
 msg	Shut Down	Apagar
-# userland/desktop/wayland/greeter.c:1833
+# userland/desktop/wayland/greeter.c:1837
 msg	Starting session...	Iniciando sesión...
-# userland/desktop/wayland/greeter.c:1835
+# userland/desktop/wayland/greeter.c:1839
 msg	Touch your security key.	Toque su llave de seguridad.
-# userland/desktop/wayland/greeter.c:1837, userland/desktop/wayland/greeter.c:1914
+# userland/desktop/wayland/greeter.c:1841, userland/desktop/wayland/greeter.c:1918
 msg	Checking...	Comprobando...
-# userland/desktop/wayland/greeter.c:1840
+# userland/desktop/wayland/greeter.c:1844
 msg	Caps Lock is on.	Bloq Mayús está activado.
-# userland/desktop/wayland/greeter.c:1862
-msg	Use your password	Usar su contraseña
-# userland/desktop/wayland/greeter.c:1864
-msg	Use your PIN	Usar su PIN
 # userland/desktop/wayland/greeter.c:1866
+msg	Use your password	Usar su contraseña
+# userland/desktop/wayland/greeter.c:1868
+msg	Use your PIN	Usar su PIN
+# userland/desktop/wayland/greeter.c:1870
 msg	Use a security key	Usar una llave de seguridad
-# userland/desktop/wayland/greeter.c:1907
+# userland/desktop/wayland/greeter.c:1911
 msg	Try again	Intentar de nuevo
-# userland/desktop/wayland/greeter.c:1917
+# userland/desktop/wayland/greeter.c:1921
 msg	Checking your security key...	Comprobando su llave de seguridad...
-# userland/desktop/wayland/greeter.c:1919
+# userland/desktop/wayland/greeter.c:1923
 msg	Touch your security key	Toque su llave de seguridad
-# userland/desktop/wayland/greeter.c:1920
+# userland/desktop/wayland/greeter.c:1924
 msg	or hold it to the reader.	o acérquela al lector.
-# userland/desktop/wayland/greeter.c:1940, userland/desktop/wayland/greeter.c:3056
+# userland/desktop/wayland/greeter.c:1944, userland/desktop/wayland/greeter.c:3060
 msg	Password	Contraseña
-# userland/desktop/wayland/greeter.c:1942, userland/desktop/wayland/greeter.c:3058
+# userland/desktop/wayland/greeter.c:1946, userland/desktop/wayland/greeter.c:3062
 msg	PIN	PIN
-# userland/desktop/wayland/greeter.c:1944, userland/desktop/wayland/key-ask-draw.c:925
+# userland/desktop/wayland/greeter.c:1948, userland/desktop/wayland/key-ask-draw.c:925
 msg	Security key PIN	PIN de la llave de seguridad
-# userland/desktop/wayland/greeter.c:2175
+# userland/desktop/wayland/greeter.c:2179
 msg	Swipe up to unlock	Deslice hacia arriba para desbloquear
-# userland/desktop/wayland/greeter.c:2364
+# userland/desktop/wayland/greeter.c:2368
 msg	A PIN has four to six digits.	Un PIN tiene de cuatro a seis dígitos.
-# userland/desktop/wayland/greeter.c:2371
+# userland/desktop/wayland/greeter.c:2375
 msg	A security key's PIN has at least four characters.	El PIN de una llave de seguridad tiene al menos cuatro caracteres.
-# userland/desktop/wayland/greeter.c:2401, userland/desktop/wayland/greeter.c:2773, userland/desktop/wayland/greeter.c:2817
+# userland/desktop/wayland/greeter.c:2405, userland/desktop/wayland/greeter.c:2777, userland/desktop/wayland/greeter.c:2821
 msg	The login failed.	Error al iniciar sesión.
-# userland/desktop/wayland/greeter.c:2520
+# userland/desktop/wayland/greeter.c:2524
 msg	The computer could not be turned off.	No se pudo apagar el equipo.
-# userland/desktop/wayland/greeter.c:2523
+# userland/desktop/wayland/greeter.c:2527
 msg	The computer could not be restarted.	No se pudo reiniciar el equipo.
-# userland/desktop/wayland/greeter.c:2531, userland/desktop/wayland/greeter.c:2771, userland/desktop/wayland/power-dialog.c:364
+# userland/desktop/wayland/greeter.c:2535, userland/desktop/wayland/greeter.c:2775, userland/desktop/wayland/power-dialog.c:364
 msg	Busy. Try again.	Ocupado. Inténtelo de nuevo.
-# userland/desktop/wayland/greeter.c:2534
+# userland/desktop/wayland/greeter.c:2538
 msg	To turn it off, press and hold the power button. Recent changes may be lost.	Para apagarlo, mantenga pulsado el botón de encendido. Los cambios recientes pueden perderse.
-# userland/desktop/wayland/greeter.c:2661
+# userland/desktop/wayland/greeter.c:2665
 msg	Shutting down...	Apagando...
-# userland/desktop/wayland/greeter.c:2664
+# userland/desktop/wayland/greeter.c:2668
 msg	Restarting...	Reiniciando...
-# userland/desktop/wayland/greeter.c:2795
+# userland/desktop/wayland/greeter.c:2799
 msg	Use your password.	Use su contraseña.
-# userland/desktop/wayland/greeter.c:2803, userland/desktop/wayland/greeter.c:2831
+# userland/desktop/wayland/greeter.c:2807, userland/desktop/wayland/greeter.c:2835
 msg	That way to sign in is turned off. Use another.	Ese método de inicio de sesión está desactivado. Use otro.
-# userland/desktop/wayland/greeter.c:2810
+# userland/desktop/wayland/greeter.c:2814
 msg	This account is locked.	Esta cuenta está bloqueada.
-# userland/desktop/wayland/greeter.c:2824
+# userland/desktop/wayland/greeter.c:2828
 msg	That took too long. Try again.	Tardó demasiado. Inténtelo de nuevo.
-# userland/desktop/wayland/greeter.c:2844
+# userland/desktop/wayland/greeter.c:2848
 msg	Wrong PIN. Try again.	PIN incorrecto. Inténtelo de nuevo.
-# userland/desktop/wayland/greeter.c:2850
+# userland/desktop/wayland/greeter.c:2854
 msg	Wrong password. Try again.	Contraseña incorrecta. Inténtelo de nuevo.
-# userland/desktop/wayland/greeter.c:3060
+# userland/desktop/wayland/greeter.c:3064
 msg	Security Key	Llave de seguridad
-# userland/desktop/wayland/greeter.c:3178
+# userland/desktop/wayland/greeter.c:3182
 msg	Wrong security key PIN. Try again.	PIN de llave de seguridad incorrecto. Inténtelo de nuevo.
-# userland/desktop/wayland/greeter.c:3181
+# userland/desktop/wayland/greeter.c:3185
 msg	No registered security key is plugged in.	No hay ninguna llave de seguridad registrada conectada.
-# userland/desktop/wayland/greeter.c:3186
+# userland/desktop/wayland/greeter.c:3190
 msg	The security key is locked.	La llave de seguridad está bloqueada.
-# userland/desktop/wayland/greeter.c:3191
+# userland/desktop/wayland/greeter.c:3195
 msg	The security key did not answer.	La llave de seguridad no respondió.
-# userland/desktop/wayland/greeter.c:3196
+# userland/desktop/wayland/greeter.c:3200
 msg	This security key cannot be used.	No se puede usar esta llave de seguridad.
-# userland/desktop/wayland/greeter.c:3201
+# userland/desktop/wayland/greeter.c:3205
 msg	Enter your security key's PIN.	Introduzca el PIN de su llave de seguridad.
-# userland/desktop/wayland/greeter.c:3415
+# userland/desktop/wayland/greeter.c:3419
 msg	This security key is not registered here.	Esta llave de seguridad no está registrada aquí.
 # userland/desktop/wayland/home.c:3074
 msg	This app is not installed.	Esta aplicación no está instalada.
@@ -653,7 +653,7 @@ msg	No notifications	No hay notificaciones
 msg	Clear all notifications	Borrar todas las notificaciones
 # userland/desktop/wayland/notify-shell.c:211
 msg	System	Sistema
-# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4877
+# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4884
 msg	Window	Ventana
 # userland/desktop/wayland/notify-system.c:199
 msg	{1} is not responding	{1} no responde
@@ -697,10 +697,12 @@ msg	Power Saving	Ahorro de energía
 msg	Balanced	Equilibrado
 # userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
 msg	Performance	Rendimiento
-# userland/desktop/wayland/record-panel.c:480, userland/desktop/wayland/record.c:902, userland/desktop/wayland/record.c:1032
+# userland/desktop/wayland/record-panel.c:480, userland/desktop/wayland/record.c:1138, userland/desktop/wayland/record.c:1286
 msg	This display cannot be captured.	No se puede capturar esta pantalla.
-# userland/desktop/wayland/record-panel.c:482, userland/desktop/wayland/record.c:909, userland/desktop/wayland/record.c:1167
+# userland/desktop/wayland/record-panel.c:482, userland/desktop/wayland/record.c:1145, userland/desktop/wayland/record.c:1421
 msg	Screen recording is not available on this device yet.	La grabación de pantalla aún no está disponible en este dispositivo.
+# userland/desktop/wayland/record-panel.c:490, userland/desktop/wayland/record-panel.c:677
+ctx	record	Start	Iniciar
 # userland/desktop/wayland/record-panel.c:543
 msg	Full resolution ({1} × {2})	Resolución completa ({1} × {2})
 # userland/desktop/wayland/record-panel.c:644
@@ -709,22 +711,54 @@ msg	Record the Screen	Grabar la pantalla
 msg	System sound	Sonido del sistema
 # userland/desktop/wayland/record-panel.c:653
 msg	Microphone	Micrófono
-# userland/desktop/wayland/record.c:717, userland/desktop/wayland/record.c:1488, userland/desktop/wayland/record.c:1578
-msg	The recording stopped.	La grabación se detuvo.
-# userland/desktop/wayland/record.c:902, userland/desktop/wayland/record.c:909, userland/desktop/wayland/record.c:946
+# userland/desktop/wayland/record.c:1138, userland/desktop/wayland/record.c:1145, userland/desktop/wayland/record.c:1182
 msg	Recording not started	No se inició la grabación
-# userland/desktop/wayland/record.c:1759, userland/desktop/wayland/record.c:1777
+# userland/desktop/wayland/record.c:1723, userland/desktop/wayland/record.c:1816, userland/desktop/wayland/record.c:2003
+msg	The recording stopped.	La grabación se detuvo.
+# userland/desktop/wayland/record.c:2004, userland/desktop/wayland/record.c:2092, userland/desktop/wayland/record.c:2120
 msg	Recording not saved	No se guardó la grabación
-# userland/desktop/wayland/record.c:1817
+# userland/desktop/wayland/record.c:2091
+msg	The file was deleted while it was recorded.	El archivo se eliminó durante la grabación.
+# userland/desktop/wayland/record.c:2098, userland/desktop/wayland/record.c:2101
+msg	The file was moved or renamed while it was recorded.	El archivo se movió o cambió de nombre durante la grabación.
+# userland/desktop/wayland/record.c:2099, userland/desktop/wayland/record.c:2155
 msg	Recording saved	Grabación guardada
-# userland/desktop/wayland/record.c:1839
+# userland/desktop/wayland/record.c:2102, userland/desktop/wayland/record.c:2137
+msg	The recording stopped	La grabación se detuvo
+# userland/desktop/wayland/record.c:2111, userland/desktop/wayland/record.c:2173
+msg	The disk is almost full.	El disco está casi lleno.
+# userland/desktop/wayland/record.c:2132
+msg	The first {1} was saved.	Se guardaron los primeros {1}.
+# userland/desktop/wayland/record.c:2148
+msg	The sound of this device is missing or incomplete.	El sonido de este dispositivo falta o está incompleto.
+# userland/desktop/wayland/record.c:2152
+msg	The microphone is missing or incomplete.	El sonido del micrófono falta o está incompleto.
+# userland/desktop/wayland/record.c:2165
+msg	The screen was locked.	Se bloqueó la pantalla.
+# userland/desktop/wayland/record.c:2167
+msg	The computer went to sleep.	El equipo se suspendió.
+# userland/desktop/wayland/record.c:2169
+msg	The display changed.	La pantalla cambió.
+# userland/desktop/wayland/record.c:2171
+msg	The graphics device was reset.	Se restableció el dispositivo gráfico.
+# userland/desktop/wayland/record.c:2221
+msg	The disk is almost full	El disco está casi lleno
+# userland/desktop/wayland/record.c:2221
+msg	The recording stops when 300 MB are left.	La grabación se detendrá cuando queden 300 MB.
+# userland/desktop/wayland/record.c:2310
+msg	The recording is not smooth	La grabación no es fluida
+# userland/desktop/wayland/record.c:2310
+msg	This device cannot keep up with the screen.	Este dispositivo no puede seguir el ritmo de la pantalla.
+# userland/desktop/wayland/record.c:2322
 msg	Nothing was recorded.	No se grabó nada.
-# userland/desktop/wayland/record.c:1842, userland/desktop/wayland/screenshot.c:622
+# userland/desktop/wayland/record.c:2325, userland/desktop/wayland/screenshot.c:622
 msg	The disk is full.	El disco está lleno.
-# userland/desktop/wayland/record.c:1844, userland/desktop/wayland/screenshot.c:625
+# userland/desktop/wayland/record.c:2327, userland/desktop/wayland/screenshot.c:625
 msg	The disk is read-only.	El disco es de solo lectura.
-# userland/desktop/wayland/record.c:1846, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
+# userland/desktop/wayland/record.c:2329, userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835
 msg	There is not enough memory.	Memoria insuficiente.
+# userland/desktop/wayland/record.c:2331
+msg	The file reached the largest size this disk allows.	El archivo alcanzó el tamaño máximo que permite este disco.
 # userland/desktop/wayland/screenshot.c:495
 msg	{1} A copy is in {2}.	{1} Hay una copia en {2}.
 # userland/desktop/wayland/screenshot.c:588
@@ -737,39 +771,39 @@ msg	The Pictures folder cannot be written to.	No se puede escribir en Imágenes.
 msg	Could not write the file ({1}).	No se pudo escribir el archivo ({1}).
 # userland/desktop/wayland/screenshot.c:816, userland/desktop/wayland/screenshot.c:837, userland/desktop/wayland/screenshot.c:932
 msg	The screen could not be read.	No se pudo leer la pantalla.
-# userland/desktop/wayland/shell.c:4881
+# userland/desktop/wayland/shell.c:4888
 msg	Administrator: {1}	Administrador: {1}
-# userland/desktop/wayland/shell.c:4887
+# userland/desktop/wayland/shell.c:4894
 msg	{1} (not responding)	{1} (no responde)
-# userland/desktop/wayland/shell.c:9369
+# userland/desktop/wayland/shell.c:9377
 msg	No other windows	No hay otras ventanas
-# userland/desktop/wayland/shell.c:9376
+# userland/desktop/wayland/shell.c:9384
 msg	Swipe left or right to choose · Swipe down to open	Deslice a izquierda o derecha para elegir · Deslice hacia abajo para abrir
-# userland/desktop/wayland/sleep.c:725
+# userland/desktop/wayland/sleep.c:732
 msg	This computer cannot sleep.	Este equipo no puede suspenderse.
-# userland/desktop/wayland/sleep.c:728
+# userland/desktop/wayland/sleep.c:735
 msg	Sleep was cancelled: Wi-Fi could not be turned off.	Suspensión cancelada: no se pudo desactivar el Wi-Fi.
-# userland/desktop/wayland/sleep.c:731
+# userland/desktop/wayland/sleep.c:738
 msg	Sleep was cancelled: the disk was busy.	Suspensión cancelada: el disco estaba ocupado.
-# userland/desktop/wayland/sleep.c:734
+# userland/desktop/wayland/sleep.c:741
 msg	Sleep was cancelled: a USB device was busy.	Suspensión cancelada: un dispositivo USB estaba ocupado.
-# userland/desktop/wayland/sleep.c:737
+# userland/desktop/wayland/sleep.c:744
 msg	Sleep was cancelled: the display was busy.	Suspensión cancelada: la pantalla estaba ocupada.
-# userland/desktop/wayland/sleep.c:740
-msg	Sleep was cancelled: {1} was busy.	Suspensión cancelada: {1} estaba ocupado.
-# userland/desktop/wayland/sleep.c:743
-msg	Sleep was cancelled: {1} cannot sleep yet.	Suspensión cancelada: {1} aún no puede suspenderse.
 # userland/desktop/wayland/sleep.c:747
+msg	Sleep was cancelled: {1} was busy.	Suspensión cancelada: {1} estaba ocupado.
+# userland/desktop/wayland/sleep.c:750
+msg	Sleep was cancelled: {1} cannot sleep yet.	Suspensión cancelada: {1} aún no puede suspenderse.
+# userland/desktop/wayland/sleep.c:754
 msg	Sleep was cancelled ({1}, error {2}).	Suspensión cancelada ({1}, error {2}).
-# userland/desktop/wayland/sleep.c:749, userland/desktop/wayland/sleep.c:765
+# userland/desktop/wayland/sleep.c:756, userland/desktop/wayland/sleep.c:772
 msg	Sleep was cancelled (error {1}).	Suspensión cancelada (error {1}).
-# userland/desktop/wayland/sleep.c:756
+# userland/desktop/wayland/sleep.c:763
 msg	A device did not come back after sleep (error {1}).	Un dispositivo no volvió tras la suspensión (error {1}).
-# userland/desktop/wayland/sleep.c:759
+# userland/desktop/wayland/sleep.c:766
 msg	Sleep was cancelled: a network change is waiting to be confirmed.	Suspensión cancelada: hay un cambio de red pendiente de confirmación.
-# userland/desktop/wayland/sleep.c:762
+# userland/desktop/wayland/sleep.c:769
 msg	Sleep was cancelled: Wi-Fi was busy.	Suspensión cancelada: el Wi-Fi estaba ocupado.
-# userland/desktop/wayland/sleep.c:787
+# userland/desktop/wayland/sleep.c:794
 msg	Sleep	Suspender
 # userland/desktop/wayland/status-panel.c:1118
 msg	Bluetooth	Bluetooth

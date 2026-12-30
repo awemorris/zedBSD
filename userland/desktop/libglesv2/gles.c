@@ -32,25 +32,28 @@
  * gles_extension_names has the same names one by one): every device's,
  * then GL_EXT_color_buffer_float on a device that draws into a float
  * format (gles_state's color_buffer_float), then the two of memory another
- * device shares on one that imports it (zegl_display's external).
+ * device shares on one that imports it (zegl_display's external), then
+ * OpenGL ES's (not libGL's) compile of a web page's shader.
  */
 #define GLES_EXTENSIONS_EVERY \
 	"GL_OES_element_index_uint GL_OES_texture_npot GL_EXT_texture_format_BGRA8888 GL_EXT_blend_minmax"
 #define GLES_EXTENSIONS_FLOAT	GLES_EXTENSIONS_EVERY " GL_EXT_color_buffer_float"
 #define GLES_EXTENSIONS_MEMORY	" GL_EXT_memory_object GL_EXT_memory_object_fd"
+#define GLES_EXTENSIONS_WEB	" GL_ZEDBSD_web_shader"
 
 /* Where the names that depend on the device are in gles_extension_names. */
 #define GLES_EXTENSION_FLOAT	4U
 #define GLES_EXTENSION_MEMORY	5U
+#define GLES_EXTENSION_WEB	7U
 
 /* The largest uniform block a program may read, in bytes (OpenGL ES 3's minimum). */
 #define GLES_UNIFORM_BLOCK_SIZE	16384
 
 /*
  * The extensions this library offers, one name each, for glGetStringi.
- * They are the names of GLES_EXTENSIONS_FLOAT then GLES_EXTENSIONS_MEMORY
- * in the same order, and never change; a device has those it offers, in
- * that order.
+ * They are the names of GLES_EXTENSIONS_FLOAT, GLES_EXTENSIONS_MEMORY then
+ * GLES_EXTENSIONS_WEB in the same order, and never change; a context has
+ * those it offers, in that order.
  */
 static const char *const gles_extension_names[] = {
 	"GL_OES_element_index_uint",
@@ -59,7 +62,20 @@ static const char *const gles_extension_names[] = {
 	"GL_EXT_blend_minmax",
 	"GL_EXT_color_buffer_float",
 	"GL_EXT_memory_object",
-	"GL_EXT_memory_object_fd"
+	"GL_EXT_memory_object_fd",
+	"GL_ZEDBSD_web_shader"
+};
+
+/* glGetString's list of a device: [draws into float formats][imports shared memory][OpenGL ES's]. */
+static const char *const gles_extension_strings[2][2][2] = {
+	{
+		{ GLES_EXTENSIONS_EVERY, GLES_EXTENSIONS_EVERY GLES_EXTENSIONS_WEB },
+		{ GLES_EXTENSIONS_EVERY GLES_EXTENSIONS_MEMORY, GLES_EXTENSIONS_EVERY GLES_EXTENSIONS_MEMORY GLES_EXTENSIONS_WEB }
+	},
+	{
+		{ GLES_EXTENSIONS_FLOAT, GLES_EXTENSIONS_FLOAT GLES_EXTENSIONS_WEB },
+		{ GLES_EXTENSIONS_FLOAT GLES_EXTENSIONS_MEMORY, GLES_EXTENSIONS_FLOAT GLES_EXTENSIONS_MEMORY GLES_EXTENSIONS_WEB }
+	}
 };
 
 /* The fixed-function layer, NULL without one (libGL sets it before its first context). */
@@ -2006,6 +2022,16 @@ gles_release(
 	if (gles_fixed != NULL)
 		gles_fixed->release(state);
 
+	/* The programs the library's masked clears made, before their pipelines go. */
+	for (kind = 0U; kind < GLES_CLEAR_KINDS; kind++) {
+		for (name = 0U; name < GLES_COLOR_ATTACHMENTS; name++) {
+			program = state->clear_programs[kind][name];
+			if (program != NULL)
+				gles_program_release(state, program);
+			state->clear_programs[kind][name] = NULL;
+		}
+	}
+
 	/* The program pipeline objects, the programs, then the shaders left. */
 	state->program = NULL;
 	gles_pipelines_release(state);
@@ -2949,6 +2975,10 @@ gles_extension_offered(
 	const struct gles_state *state,
 	unsigned index)
 {
+	/* A web page's shaders, OpenGL ES's alone. */
+	if (index == GLES_EXTENSION_WEB)
+		return gles_fixed == NULL;
+
 	/* Float targets' extension. */
 	if (index == GLES_EXTENSION_FLOAT)
 		return state->color_buffer_float;
@@ -2966,23 +2996,27 @@ static const char *
 gles_extension_string(
 	const struct gles_state *state)
 {
-	/* Without a state, what every device has. */
-	if (state == NULL)
-		return GLES_EXTENSIONS_EVERY;
+	int colors;
+	int memory;
+	int web;
 
-	/* With shared memory, and float targets or not. */
-	if (state->display->external) {
+	/* A web page's shaders are OpenGL ES's (not libGL's). */
+	web = 0;
+	if (gles_fixed == NULL)
+		web = 1;
+
+	/* Float targets and shared memory, as the device has them. */
+	colors = 0;
+	memory = 0;
+	if (state != NULL) {
 		if (state->color_buffer_float)
-			return GLES_EXTENSIONS_FLOAT GLES_EXTENSIONS_MEMORY;
-		return GLES_EXTENSIONS_EVERY GLES_EXTENSIONS_MEMORY;
+			colors = 1;
+		if (state->display->external)
+			memory = 1;
 	}
 
-	/* Float targets alone, or neither. */
-	if (state->color_buffer_float)
-		return GLES_EXTENSIONS_FLOAT;
-
-	/* Succeeded: every device's. */
-	return GLES_EXTENSIONS_EVERY;
+	/* Succeeded: the list. */
+	return gles_extension_strings[colors][memory][web];
 }
 
 /*

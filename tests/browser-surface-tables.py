@@ -30,7 +30,8 @@ BIND = os.path.join(ROOT, "userland", "desktop", "libbrowser", "bind")
 
 # The names shown by an environment variable.
 SHOWN_BY_ENVIRONMENT = {"BROWSER_WEBAUDIO": ["BaseAudioContext", "OfflineAudioContext", "AudioNode", "AudioDestinationNode",
-                                             "AudioScheduledSourceNode", "GainNode", "ConstantSourceNode"]}
+                                             "AudioParam", "AudioScheduledSourceNode", "GainNode", "ConstantSourceNode",
+                                             "AudioBuffer", "AudioBufferSourceNode", "OscillatorNode", "PeriodicWave"]}
 
 
 def rows(path):

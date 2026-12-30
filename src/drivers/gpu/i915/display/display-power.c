@@ -165,7 +165,7 @@ drv_i915_display_power_start(
 
 	/* Records and logs what was prepared. */
 	drv_i915_trace_record(trace, I915_DISPLAY_POWER_TRACE_STAGE, I915_TRACE_ACQUIRE, "display power", (uint64_t)platform->nwells, (uint64_t)power->dc_allowed);
-	kern_logf("i915: display power: %u wells (%s), DC states allowed 0x%x, entered when idle 0x%x\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display power: %u wells (%s), DC states allowed 0x%x, entered when idle 0x%x\n",
 		platform->nwells,
 		platform->name,
 		power->dc_allowed,
@@ -570,12 +570,12 @@ drv_i915_display_power_log(
 		users = power->xd->power.refs[well];
 		lit = display_power_well_lit(power, well);
 		if (users != 0U || lit)
-			kern_logf("i915: display power: well %s: %u users, %s\n", desc->name, users, lit ? "on" : "off");
+			kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display power: well %s: %u users, %s\n", desc->name, users, lit ? "on" : "off");
 	}
 
 	/* The DC state and what its changes met. */
 	dc_state = drv_i915_xd_io_read(&power->xd->io, I915_XD_DC_STATE_EN);
-	kern_logf("i915: display power: DC_STATE_EN=0x%08x, DC off released %u times, DC state writes %u (rewrites %u), DMC program %s\n",
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display power: DC_STATE_EN=0x%08x, DC off released %u times, DC state writes %u (rewrites %u), DMC program %s\n",
 		dc_state,
 		power->dc_off_off,
 		power->xd->power.dc_writes,
@@ -638,7 +638,7 @@ drv_i915_display_power_core_start(
 	/* Records and logs the combo PHYs brought up. */
 	count = (unsigned)__builtin_popcount(phys);
 	drv_i915_trace_record(power->trace, I915_DISPLAY_POWER_TRACE_STAGE, I915_TRACE_ACQUIRE, "combo PHYs", (uint64_t)count, 0U);
-	kern_logf("i915: display power: combo PHYs up: %u (mask 0x%x)\n", count, phys);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display power: combo PHYs up: %u (mask 0x%x)\n", count, phys);
 
 	/* Reports where a fault stopped the start. */
 	if (error != 0) {
@@ -705,7 +705,7 @@ drv_i915_display_power_core_stop(
 	display_power_dc_log(&report);
 	if (phy_a_down != 0U)
 		kern_logf("i915: display power: combo PHY A was not up before the stop\n");
-	kern_logf("i915: display power: combo PHYs down\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display power: combo PHYs down\n");
 
 	/* The resume starts the core again. */
 	power->core_suspended = 1;
@@ -799,7 +799,7 @@ drv_i915_display_power_dc9_enter(
 	}
 
 	/* Succeeded: the display is in DC9. */
-	kern_logf("i915: display power: DC9 entered\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display power: DC9 entered\n");
 	return 0;
 }
 
@@ -828,7 +828,7 @@ drv_i915_display_power_dc9_leave(
 	}
 
 	/* Succeeded: the display left DC9. */
-	kern_logf("i915: display power: DC9 left\n");
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display power: DC9 left\n");
 	return 0;
 }
 
@@ -1352,7 +1352,7 @@ display_power_combo_up(
 	 */
 	if (count == 0U)
 		return;
-	kern_logf("i915: display power: combo PHYs up: %u (mask 0x%x)\n", count, written);
+	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: display power: combo PHYs up: %u (mask 0x%x)\n", count, written);
 }
 
 /*

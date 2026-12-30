@@ -25,6 +25,7 @@ $CC -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
 	-DAUDIO_SOCKET_PATH='"audiod.sock"' \
 	tests/wayland-recording-bar-host-test.c \
 	"$WAYLAND/recording-bar.c" \
+	"$WAYLAND/plane.c" \
 	"$BACKEND/audio-zedbsd.c" \
 	"$BACKEND/daemon-link-zedbsd.c" \
 	-o "$OUT/recording-bar-test"

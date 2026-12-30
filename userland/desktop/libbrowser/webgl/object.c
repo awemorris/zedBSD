@@ -1,0 +1,287 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The objects a page makes: who holds each, what a call may do with it, and
+ * how the GL name of one that went is deleted.  An object may go while another
+ * context is current (the page's garbage collector), so nothing here calls EGL:
+ * the name waits until the context is next used.  A context that ends cuts
+ * its objects loose, which then live as long as their holds.
+ */
+
+#include "webgl/internal.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* The room the list of dead names starts with. */
+#define OBJECT_DEAD_FIRST	16U
+
+/* What a kind of object does when its last hold goes, before the structure is freed. */
+typedef void object_end(struct webgl_object *object);
+
+/*
+ * What each kind does when it goes, indexed by kind: a kind that holds other
+ * objects lets them go here.  No kind does yet.
+ */
+static object_end *const object_ends[WEBGL_RENDERBUFFER + 1] = { NULL };
+
+static void object_unlink(struct webgl_object *object);
+static void object_queue(struct webgl_context *context, enum webgl_kind kind, GLuint name);
+static void object_delete_name(enum webgl_kind kind, GLuint name);
+static void object_drop_bindings(struct webgl_context *context);
+
+/*
+ * Takes one more hold of an object.
+ */
+void
+webgl_object_retain(
+	struct webgl_object *object)
+{
+	object->holds++;
+}
+
+/*
+ * Lets one hold go.  The last one lets the object go: its GL name waits for
+ * the context to be used again.
+ */
+void
+webgl_object_drop(
+	struct webgl_object *object)
+{
+	object_end *end;
+	struct webgl_context *context;
+
+	/* No object. */
+	if (object == NULL)
+		return;
+
+	object->holds--;
+	if (object->holds != 0U)
+		return;
+
+	/* What the kind holds goes with it. */
+	end = object_ends[object->kind];
+	if (end != NULL)
+		end(object);
+
+	/* A context that is still there forgets it and keeps its name to delete. */
+	context = object->context;
+	if (context != NULL) {
+		object_unlink(object);
+		if (object->name != 0U)
+			object_queue(context, object->kind, object->name);
+	}
+	free(object);
+}
+
+/*
+ * Makes an object with one hold, listed in its context.
+ */
+struct webgl_object *
+webgl_object_make(
+	struct webgl_context *context,
+	enum webgl_kind kind,
+	size_t bytes,
+	GLuint name)
+{
+	struct webgl_object *object;
+
+	/* The structure that starts with the object. */
+	object = calloc(1U, bytes);
+	if (object == NULL)
+		return NULL;
+	object->kind = kind;
+	object->name = name;
+	object->holds = 1U;
+	object->context = context;
+
+	/* First in its context's list. */
+	object->next = context->objects;
+	if (context->objects != NULL)
+		context->objects->previous = object;
+	context->objects = object;
+
+	/* Succeeded: an object. */
+	return object;
+}
+
+/*
+ * Tells whether a call may use an object as one of a kind.
+ */
+int
+webgl_object_check(
+	struct webgl_context *context,
+	const struct webgl_object *object,
+	enum webgl_kind kind,
+	const char *function)
+{
+	/* No object. */
+	if (object == NULL) {
+		webgl_error(context, function, GL_INVALID_OPERATION, "no object");
+		return 0;
+	}
+
+	/* One of another context, or of one that went. */
+	if (object->context != context) {
+		webgl_error(context, function, GL_INVALID_OPERATION, "the object is not of this context");
+		return 0;
+	}
+
+	/* One of another kind. */
+	if (object->kind != kind) {
+		webgl_error(context, function, GL_INVALID_OPERATION, "the object is of another kind");
+		return 0;
+	}
+
+	/* One the page deleted. */
+	if (object->deleted) {
+		webgl_error(context, function, GL_INVALID_OPERATION, "the object was deleted");
+		return 0;
+	}
+
+	/* Succeeded: it may be used. */
+	return 1;
+}
+
+/*
+ * Deletes the GL names of the objects that went.  The context is current.
+ */
+void
+webgl_object_collect(
+	struct webgl_context *context)
+{
+	size_t index;
+
+	/* Each name that waits. */
+	for (index = 0U; index < context->dead_count; index++)
+		object_delete_name(context->dead[index].kind, context->dead[index].name);
+	context->dead_count = 0U;
+}
+
+/*
+ * Lets the bindings go and cuts every object loose from a context that ends;
+ * the GL names go with the OpenGL ES context.
+ */
+void
+webgl_object_forget(
+	struct webgl_context *context)
+{
+	struct webgl_object *object;
+
+	object_drop_bindings(context);
+
+	/* Every object that is left lives on without a context. */
+	while (context->objects != NULL) {
+		object = context->objects;
+		object_unlink(object);
+		object->context = NULL;
+	}
+
+	free(context->dead);
+	context->dead = NULL;
+	context->dead_count = 0U;
+	context->dead_capacity = 0U;
+}
+
+/* Takes an object out of its context's list. */
+static void
+object_unlink(
+	struct webgl_object *object)
+{
+	struct webgl_context *context;
+
+	context = object->context;
+	if (object->previous != NULL)
+		object->previous->next = object->next;
+	else
+		context->objects = object->next;
+	if (object->next != NULL)
+		object->next->previous = object->previous;
+	object->next = NULL;
+	object->previous = NULL;
+}
+
+/* Keeps a name to delete; without memory it stays until the context ends. */
+static void
+object_queue(
+	struct webgl_context *context,
+	enum webgl_kind kind,
+	GLuint name)
+{
+	struct webgl_dead *grown;
+	size_t capacity;
+
+	/* A list that is full grows to twice its room. */
+	if (context->dead_count == context->dead_capacity) {
+		capacity = context->dead_capacity * 2U;
+		if (capacity == 0U)
+			capacity = OBJECT_DEAD_FIRST;
+		grown = realloc(context->dead, capacity * sizeof(*grown));
+		if (grown == NULL)
+			return;
+		context->dead = grown;
+		context->dead_capacity = capacity;
+	}
+
+	context->dead[context->dead_count].kind = kind;
+	context->dead[context->dead_count].name = name;
+	context->dead_count++;
+}
+
+/* Deletes one GL name of the kind. */
+static void
+object_delete_name(
+	enum webgl_kind kind,
+	GLuint name)
+{
+	/* The delete call of the kind. */
+	switch (kind) {
+	case WEBGL_BUFFER:
+		glDeleteBuffers(1, &name);
+		break;
+	case WEBGL_SHADER:
+		glDeleteShader(name);
+		break;
+	case WEBGL_PROGRAM:
+		glDeleteProgram(name);
+		break;
+	case WEBGL_TEXTURE:
+		glDeleteTextures(1, &name);
+		break;
+	case WEBGL_FRAMEBUFFER:
+		glDeleteFramebuffers(1, &name);
+		break;
+	case WEBGL_RENDERBUFFER:
+		glDeleteRenderbuffers(1, &name);
+		break;
+	}
+}
+
+/* Lets the hold of each binding go, so that what only the bindings held goes too. */
+static void
+object_drop_bindings(
+	struct webgl_context *context)
+{
+	struct webgl_bindings *bindings;
+	unsigned unit;
+
+	bindings = &context->bindings;
+	webgl_object_drop(bindings->array_buffer);
+	webgl_object_drop(bindings->element_array_buffer);
+	webgl_object_drop(bindings->program);
+	webgl_object_drop(bindings->framebuffer);
+	webgl_object_drop(bindings->renderbuffer);
+
+	/* The textures of each unit. */
+	for (unit = 0U; unit < WEBGL_UNITS; unit++) {
+		webgl_object_drop(bindings->texture_2d[unit]);
+		webgl_object_drop(bindings->texture_cube[unit]);
+	}
+
+	memset(bindings, 0, sizeof(*bindings));
+}

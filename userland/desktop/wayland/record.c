@@ -18,23 +18,37 @@
  * WAITING first: the frames are composed again and the start goes on once the
  * output is open, for three seconds at most, and the count begins then.  A
  * notification always says how a recording ended, once, but that a count the
- * person gave up ends without a word.  A stop by the key first takes the
- * change still owed, and the STOP waits for the picture that waits for a
- * slot, both for half a second at most.
+ * person, the lock or a sleep gave up ends without a word.  A stop by the key
+ * first takes the change still owed, and the STOP waits for the picture that
+ * waits for a slot, both for half a second at most.
+ *
+ * Besides the person, the lock, a sleep, a change of the output, a lost GPU
+ * and a disk with little room end a recording (enum kwl_record_end); the
+ * first of these reasons is kept and said.  The disk's free room is what the
+ * recorder's STATUS tells: the person is warned once below
+ * RECORD_DISK_LOW_BYTES and the recording stops below
+ * RECORD_DISK_STOP_BYTES.  Neither the lock nor a sleep waits for the file.
  * The pictures (record-pictures.c) are closed once no frame and no lane
  * holds a grab; a recording whose recorder ended before that stays CLOSING,
  * without a socket, until then.
  *
+ * The recording's own notifications are kept by number, so that they show
+ * while others wait in the log (notify-popup.c).  A recording that drops half
+ * of its pictures or more for five seconds in a row says so once.
+ *
  * A picture is taken from a frame at most 30 times a second; a change that
  * came too soon, or while no grab was free, is owed: a frame is asked for
  * when it may be taken, so the last change is always in the file.  While
- * nothing changes the last picture is sent again once a second.  While a
- * secret is on the screen no new picture is taken and the one before stays.
+ * nothing changes the last picture is sent again once a second.  While the
+ * picture stands still (kwl_record_holds) no new picture is taken and the one
+ * before stays.
  */
 
 #include "record.h"
 #include "record-pictures.h"
 #include "compose.h"
+#include "ime.h"
+#include "key-ask.h"
 
 #include "userland/desktop/paths.h"
 #include "userland/desktop/wayland/backend/keiland-backend.h"
@@ -86,6 +100,22 @@
 /* The longest a start waits for the output, in milliseconds. */
 #define RECORD_WAIT_MS		3000ULL
 
+/* How long the recorder's own recording of the sound is still counted after it ended, in milliseconds. */
+#define RECORD_SOUND_HOLD_MS	1000ULL
+
+/* The least time between two pictures counted as missed, in milliseconds (the pictures' interval). */
+#define RECORD_MISS_MS		29ULL
+
+/* How long a second of pictures is, and how many bad ones in a row are told. */
+#define RECORD_SECOND_MS	1000ULL
+#define RECORD_SLOW_SECONDS	5U
+
+/* The recording's own notifications remembered. */
+#define RECORD_NOTICES		4U
+
+/* The longest a saved recording's notification body may be. */
+#define RECORD_BODY		1024U
+
 /* The longest the probe is waited for, in milliseconds. */
 #define RECORD_PROBE_MS		3000ULL
 
@@ -116,6 +146,17 @@ union record_sent {
 	struct record_stop stop;
 };
 
+/* How a recording the recorder said DONE of ended, as its notification is made of it. */
+struct record_ending {
+	enum kwl_record_end end;
+	const char *failure;
+	int ready;
+	int error;
+	uint32_t flags;
+	int64_t duration_us;
+	const char *shown;
+};
+
 /*
  * The one recording at a time.  choice is what it was begun with; count_ms
  * is when the count began, ready says READY came, quiet that the person gave
@@ -130,7 +171,18 @@ union record_sent {
  * owed_ns when it may be; owed_ms and resend_ms are when the loop is to come
  * back for them (0: no time).  flush_ms is until when the last pictures are
  * waited for (0: no stop asked).  stuck says the queue had no room for a
- * picture, which is answered outside the lane's results.
+ * picture, which is answered outside the lane's results.  first_ms is when
+ * the first picture was taken (0: none) and stopped_ms when the stop came,
+ * both of the loop's clock, for the bar's time.  sounding says the START
+ * asked for the sound and the recording has not ended; sound_until_ms is
+ * until when the recorder's own recording of it is still counted after that.
+ * done_flags and done_us are DONE's.  end is the first reason other than the
+ * person's that stopped it, and disk_told that the disk's little room was
+ * said.  taken and missed are the pictures due
+ * in the current second (second_ms) that a grab held or none could,
+ * missed_ms when the last one was missed, bad_seconds how many seconds in a
+ * row lost half or more, slow_told that it was said.  notices are the numbers
+ * of the recording's own notifications, the next one written at notice_next.
  */
 static struct record_view {
 	enum record_state state;
@@ -173,6 +225,22 @@ static struct record_view {
 	uint64_t owed_ms;
 	uint64_t flush_ms;
 	int stuck;
+	uint64_t first_ms;
+	uint64_t stopped_ms;
+	int sounding;
+	uint64_t sound_until_ms;
+	uint32_t done_flags;
+	int64_t done_us;
+	enum kwl_record_end end;
+	int disk_told;
+	unsigned taken;
+	unsigned missed;
+	uint64_t missed_ms;
+	uint64_t second_ms;
+	unsigned bad_seconds;
+	int slow_told;
+	uint32_t notices[RECORD_NOTICES];
+	unsigned notice_next;
 	struct kwl_timer timer;
 } record_view;
 
@@ -213,7 +281,6 @@ static int record_output_ready(const struct kwl_server *server);
 static int record_output_coming(const struct kwl_server *server);
 static void record_started(struct kwl_server *server, pid_t pid, int error, void *context);
 static void record_uuids(struct kwl_compose *compose, struct record_start *start);
-static int record_secret(struct kwl_server *server);
 static int record_output_same(const struct kwl_server *server);
 static void record_stop_asked(struct kwl_server *server, const char *why);
 static void record_stop_now(struct kwl_server *server, const char *why);
@@ -235,7 +302,15 @@ static void record_close_tick(struct kwl_server *server);
 static void record_pictures_drop(void);
 static void record_slots_drop(void);
 static void record_tell_end(struct kwl_server *server);
-static void record_tell_saved(struct kwl_server *server);
+static void record_tell_ended(struct kwl_server *server);
+static const char *record_words(const struct record_ending *ending, char *body, size_t size);
+static const char *record_end_words(enum kwl_record_end end);
+static const char *record_end_name(enum kwl_record_end end);
+static void record_disk_take(struct kwl_server *server, uint64_t free_bytes);
+static void record_notice_keep(uint32_t id);
+static void record_sound_ended(void);
+static void record_missed(void);
+static void record_second(struct kwl_server *server, uint64_t now);
 static void record_tell(struct kwl_server *server, const char *title, const char *body);
 static const char *record_reason(int error);
 static int64_t record_now_ns(void);
@@ -274,12 +349,17 @@ kwl_record_toggle(
 		record_stop_asked(server, why);
 }
 
-/* Stops a recording that starts or runs, and saves what it holds. */
+/*
+ * Stops a recording that starts or runs for a reason other than the person's
+ * stop, and saves what it holds; nothing here waits for the file.
+ */
 void
 kwl_record_stop(
 	struct kwl_server *server,
-	const char *why)
+	enum kwl_record_end end)
 {
+	const char *why;
+
 	/* A start still waiting is given up. */
 	if (record_view.state == RECORD_STATE_WAITING) {
 		record_wait_end(server);
@@ -287,8 +367,79 @@ kwl_record_stop(
 	}
 
 	/* Only one that is not ending already. */
-	if (record_view.state == RECORD_STATE_COUNTING || record_view.state == RECORD_STATE_ON)
-		record_stop_now(server, why);
+	if (record_view.state != RECORD_STATE_COUNTING && record_view.state != RECORD_STATE_ON)
+		return;
+
+	/* The first reason stays; the person's stop, waiting for its last picture, came first. */
+	if (record_view.flush_ms == 0U && record_view.end == KWL_RECORD_BY_USER)
+		record_view.end = end;
+
+	/* A count the lock or a sleep ends is given up without a word. */
+	if (record_view.state == RECORD_STATE_COUNTING && (end == KWL_RECORD_LOCKED || end == KWL_RECORD_SLEEP))
+		record_view.quiet = 1;
+
+	/* The stop, the log naming the reason. */
+	why = record_end_name(end);
+	record_stop_now(server, why);
+}
+
+/*
+ * Tells whether the recorded picture stands still now (the sound goes on): on
+ * the login and lock screens, while a dialog asks for a password or a
+ * security key (and the rest of that typing), and while a password or a
+ * passphrase is typed on the on-screen keyboard, whose lit keys would tell
+ * it.  A password typed on a keyboard shows only as dots, and is taken.
+ */
+int
+kwl_record_holds(
+	struct kwl_server *server)
+{
+	int showing;
+	int keyboard;
+	int secret;
+
+	/* The login and lock screens. */
+	if (server->greeter || server->locked)
+		return 1;
+
+	/* The admin and security key dialogs, and what is left of a PIN's typing after one. */
+	showing = kwl_system_dialog_showing();
+	if (showing)
+		return 1;
+	showing = kwl_key_view_draining(server);
+	if (showing)
+		return 1;
+
+	/* Without the on-screen keyboard no key lights up. */
+	keyboard = kwl_keyboard_showing();
+	if (!keyboard)
+		return 0;
+
+	/* A password field, or the network's passphrase field. */
+	secret = kwl_text_input_secret(server);
+	if (secret)
+		return 1;
+	secret = kwl_network_secret();
+	if (secret)
+		return 1;
+
+	/* Succeeded: the picture is taken. */
+	return 0;
+}
+
+/*
+ * Says the machine woke from a sleep: a recording still being saved gets its
+ * whole time to end again, the sleep having been none of the recorder's.
+ */
+void
+kwl_record_woke(
+	struct kwl_server *server)
+{
+	/* Only one that waits for DONE has a time limit running. */
+	if (record_view.state != RECORD_STATE_STOPPING)
+		return;
+	record_view.deadline_ms = kwl_milliseconds() + RECORD_DONE_MS;
+	kwl_soon(server);
 }
 
 /*
@@ -372,6 +523,81 @@ kwl_record_phase(void)
 	}
 }
 
+/*
+ * Tells whether the bar's mark shows: while pictures are taken and while the
+ * file of some is saved.  *milliseconds is the file's length so far (it stops
+ * at the stop) and *saving is 1 while it is saved.
+ */
+int
+kwl_record_elapsed(
+	uint64_t now,
+	uint64_t *milliseconds,
+	int *saving)
+{
+	uint64_t end;
+	int stopping;
+
+	/* Nothing before the pictures, and nothing of a count given up. */
+	stopping = record_view.state == RECORD_STATE_STOPPING;
+	if (record_view.state != RECORD_STATE_ON && (!stopping || record_view.first_ms == 0U || record_view.quiet))
+		return 0;
+
+	/* The time from the first picture, to the stop once it came. */
+	end = now;
+	if (stopping)
+		end = record_view.stopped_ms;
+	*milliseconds = 0U;
+	if (record_view.first_ms != 0U && end > record_view.first_ms)
+		*milliseconds = end - record_view.first_ms;
+	*saving = stopping;
+	return 1;
+}
+
+/*
+ * Tells how many of the sound service's recordings of what is played are the
+ * recorder's: one from the START that asked for the sound until a second
+ * after the recording ended, its stream opening before READY and closing
+ * after DONE and the service saying so later.
+ */
+unsigned
+kwl_record_own_monitors(
+	uint64_t now,
+	uint64_t *until)
+{
+	/* The recorder is at work. */
+	*until = 0U;
+	if (record_view.sounding)
+		return 1U;
+
+	/* It ended a moment ago. */
+	if (now < record_view.sound_until_ms) {
+		*until = record_view.sound_until_ms;
+		return 1U;
+	}
+
+	/* Succeeded: none is the recorder's. */
+	return 0U;
+}
+
+/* Tells whether a notification is one of the recording's own. */
+int
+kwl_record_notice(
+	uint32_t id)
+{
+	unsigned index;
+
+	/* No notification has the number 0. */
+	if (id == 0U)
+		return 0;
+
+	/* One of the last ones posted. */
+	for (index = 0U; index < RECORD_NOTICES; index++) {
+		if (record_view.notices[index] == id)
+			return 1;
+	}
+	return 0;
+}
+
 /* Tells whether pictures are taken now (from READY to the stop). */
 int
 kwl_record_active(void)
@@ -451,7 +677,7 @@ kwl_record_probe(
 
 /*
  * Records into a frame's list the copy of the drawn image (in layout) into a
- * grab, when a picture is due and nothing secret shows; with no recording
+ * grab, when a picture is due and it does not stand still; with no recording
  * running nothing is added to the list.  compose->recorded then holds the
  * grab for the frame's completion.
  */
@@ -465,7 +691,7 @@ kwl_record_draw(
 	struct kwl_compose *compose;
 	unsigned grab;
 	int64_t now;
-	int secret;
+	int held;
 	int same;
 
 	/* Without a running recording the frame is as ever. */
@@ -475,14 +701,14 @@ kwl_record_draw(
 	/* A desktop of another size or angle ends the recording. */
 	same = record_output_same(server);
 	if (!same) {
-		record_stop_now(server, "output");
+		kwl_record_stop(server, KWL_RECORD_DISPLAY);
 		return;
 	}
 
-	/* A secret on the screen is not taken; the change is owed for after it. */
+	/* A picture that stands still takes no new one; the change is owed for after it. */
 	now = record_now_ns();
-	secret = record_secret(server);
-	if (secret) {
+	held = kwl_record_holds(server);
+	if (held) {
 		record_view.owed = 1;
 		record_view.owed_ns = now;
 		return;
@@ -501,8 +727,15 @@ kwl_record_draw(
 	if (grab == 0U) {
 		record_view.owed = 1;
 		record_view.owed_ns = now;
+		record_missed();
 		return;
 	}
+
+	/* The file's time starts at its first picture. */
+	if (record_view.first_ms == 0U)
+		record_view.first_ms = kwl_milliseconds();
+	record_view.taken++;
+	record_view.missed_ms = 0U;
 
 	/* Succeeded: this frame's picture is taken. */
 	compose->recorded = grab;
@@ -586,7 +819,7 @@ kwl_record_tick(
 	if (record_view.state == RECORD_STATE_ON || record_view.state == RECORD_STATE_COUNTING) {
 		same = record_output_same(server);
 		if (!same)
-			record_stop_now(server, "output");
+			kwl_record_stop(server, KWL_RECORD_DISPLAY);
 	}
 
 	/* The count's numbers, and its end. */
@@ -713,8 +946,11 @@ kwl_record_gpu_gone(
 		return;
 	}
 	if (record_view.state != RECORD_STATE_STOPPING) {
-		record_stop_now(server, "gpu lost");
-		record_view.failure = kl_tr("The recording stopped.");
+		kwl_record_stop(server, KWL_RECORD_GPU);
+	} else if (record_view.failure != NULL && record_view.end == KWL_RECORD_BY_USER) {
+		/* The compositor's own failure before this came of the lost device. */
+		record_view.end = KWL_RECORD_GPU;
+		record_view.failure = NULL;
 	}
 	if (record_view.stop_pending)
 		record_queue_stop(server);
@@ -732,7 +968,7 @@ kwl_record_output_changed(
 	/* A waiting start takes the output as it is once it is open. */
 	if (record_view.state == RECORD_STATE_WAITING)
 		return;
-	kwl_record_stop(server, "output");
+	kwl_record_stop(server, KWL_RECORD_DISPLAY);
 }
 
 /*
@@ -983,6 +1219,19 @@ record_begin(
 	record_view.owed_ms = 0U;
 	record_view.flush_ms = 0U;
 	record_view.stuck = 0;
+	record_view.first_ms = 0U;
+	record_view.stopped_ms = 0U;
+	record_view.sounding = 0;
+	record_view.done_flags = 0U;
+	record_view.done_us = 0;
+	record_view.end = KWL_RECORD_BY_USER;
+	record_view.disk_told = 0;
+	record_view.taken = 0U;
+	record_view.missed = 0U;
+	record_view.missed_ms = 0U;
+	record_view.second_ms = 0U;
+	record_view.bad_seconds = 0U;
+	record_view.slow_told = 0;
 	record_reader_start(&record_view.reader);
 
 	/* What is asked: the desktop's picture, on this device. */
@@ -1001,6 +1250,10 @@ record_begin(
 		start.start.flags |= RECORD_SYSTEM_SOUND;
 	if (audio.reachable && record_view.choice.microphone)
 		start.start.flags |= RECORD_MICROPHONE;
+
+	/* The recorder's own recording of the sound is not one the bar's mark tells of. */
+	if ((start.start.flags & RECORD_SYSTEM_SOUND) != 0U)
+		record_view.sounding = 1;
 	record_uuids(compose, &start.start);
 	(void)record_queue_message(&start, sizeof(start.start));
 
@@ -1009,6 +1262,7 @@ record_begin(
 	if (error != 0) {
 		printf("KWL RECORD spawn errno=%d\n", error);
 		record_tell(server, kl_tr("Recording not started"), strerror(error));
+		record_view.sounding = 0;
 		record_end(server);
 		return;
 	}
@@ -1165,6 +1419,7 @@ record_started(
 	}
 	printf("KWL RECORD spawn errno=%d\n", error);
 	record_view.failure = kl_tr("Screen recording is not available on this device yet.");
+	record_view.sounding = 0;
 	record_gone(server);
 }
 
@@ -1190,28 +1445,6 @@ record_uuids(
 	get(compose->physical, &properties);
 	memcpy(start->device_uuid, identity.deviceUUID, sizeof(start->device_uuid));
 	memcpy(start->driver_uuid, identity.driverUUID, sizeof(start->driver_uuid));
-}
-
-/* Tells whether something secret is on the screen: a password being typed, or a dialog that asks for one. */
-static int
-record_secret(
-	struct kwl_server *server)
-{
-	int showing;
-
-	/* A password field, the lock screen or a system dialog. */
-	showing = kwl_input_secret(server);
-	if (showing)
-		return 1;
-
-	/* The admin and security key dialogs. */
-	showing = kwl_admin_ask_showing();
-	if (showing)
-		return 1;
-	showing = kwl_key_ask_showing();
-	if (showing)
-		return 1;
-	return 0;
 }
 
 /* Tells whether the desktop is still the one the recording started on: open, of the same size and angle. */
@@ -1240,15 +1473,15 @@ record_stop_asked(
 	struct kwl_server *server,
 	const char *why)
 {
-	int secret;
+	int held;
 
 	/* The stop already asked. */
 	if (record_view.flush_ms != 0U)
 		return;
 
-	/* Nothing owed, no picture yet, or a secret showing: at once. */
-	secret = record_secret(server);
-	if (!record_view.owed || record_view.drawn_ns == 0 || secret) {
+	/* Nothing owed, no picture yet, or one that stands still: at once. */
+	held = kwl_record_holds(server);
+	if (!record_view.owed || record_view.drawn_ns == 0 || held) {
 		record_stop_now(server, why);
 		return;
 	}
@@ -1271,6 +1504,7 @@ record_stop_now(
 	printf("KWL RECORD stop why=%s\n", why);
 	server->dirty = 1;
 	record_view.state = RECORD_STATE_STOPPING;
+	record_view.stopped_ms = kwl_milliseconds();
 	record_view.stop_pending = 1;
 	record_view.owed = 0;
 	record_view.deadline_ms = kwl_milliseconds() + RECORD_DONE_MS;
@@ -1431,6 +1665,7 @@ record_message_take(
 			record_protocol_broken(server, "free");
 		return;
 	case RECORD_STATUS:
+		record_disk_take(server, message->status.disk_free);
 		return;
 	case RECORD_DONE:
 		record_done_take(server, message);
@@ -1514,6 +1749,9 @@ record_done_take(
 	(void)snprintf(record_view.done_path, sizeof(record_view.done_path), "%s", (const char *)&message->bytes[sizeof(message->done)]);
 	record_view.done = 1;
 	record_view.done_error = message->done.error;
+	record_view.done_flags = message->done.flags;
+	record_view.done_us = message->done.duration_us;
+	record_sound_ended();
 	printf("KWL RECORD done error=%d bytes=%llu duration_us=%lld\n", message->done.error,
 	    (unsigned long long)message->done.bytes, (long long)message->done.duration_us);
 
@@ -1590,19 +1828,22 @@ record_pace(
 {
 	int64_t now_ns;
 	unsigned drawable;
-	int secret;
+	int held;
 	int again;
 
 	/* Only while pictures are taken. */
 	if (record_view.state != RECORD_STATE_ON || record_view.pictures == NULL)
 		return;
 
+	/* What this second lost. */
+	record_second(server, now);
+
 	/* The owed change: a small damage draws a frame, which takes the whole picture. */
 	record_view.owed_ms = 0U;
 	now_ns = record_now_ns();
 	drawable = kwl_record_pictures_drawable(record_view.pictures);
-	secret = record_secret(server);
-	if (record_view.owed && !secret && drawable) {
+	held = kwl_record_holds(server);
+	if (record_view.owed && !held && drawable) {
 		if (now_ns >= record_view.owed_ns) {
 			kwl_damage_rect(server, 0, 0, 1, 1);
 		} else {
@@ -1690,7 +1931,11 @@ record_end(
 	if (record_view.child != 0)
 		record_view.last_child = record_view.child;
 	record_view.child = 0;
+	record_sound_ended();
 	kwl_timer_wake_at(server, &record_view.timer, "record", UINT64_MAX);
+
+	/* The loop's next pass takes the mark off the bar. */
+	kwl_soon(server);
 
 	/* The pictures go now, or once the frames and the lane are done with them. */
 	flying = 0U;
@@ -1764,28 +2009,24 @@ record_tell_end(
 	if (record_view.quiet && record_view.done_error == ENODATA && record_view.done_path[0] == '\0')
 		return;
 
-	/* A file kept. */
-	if (record_view.done_path[0] != '\0') {
-		record_tell_saved(server);
-		return;
-	}
-
-	/* No file: the compositor's own reason, or the recorder's. */
-	reason = record_view.failure;
-	if (reason == NULL)
-		reason = record_reason(record_view.done_error);
-	record_tell(server, kl_tr("Recording not saved"), reason);
+	/* What the recorder said of it, in words. */
+	record_tell_ended(server);
 }
 
-/* Posts the notification of a saved recording; a click plays it. */
+/*
+ * Posts the notification of a recording the recorder said DONE of; a click
+ * on one that kept a file under its name plays it.
+ */
 static void
-record_tell_saved(
+record_tell_ended(
 	struct kwl_server *server)
 {
+	struct record_ending ending;
 	char command[RECORD_COMMAND];
 	char shown[sizeof(record_view.done_path) + 2U];
+	char body[RECORD_BODY];
+	const char *title;
 	const char *opens;
-	const char *body;
 	const char *home;
 	size_t home_length;
 	int length;
@@ -1804,17 +2045,180 @@ record_tell_saved(
 	else
 		(void)snprintf(shown, sizeof(shown), "%s", record_view.done_path);
 
-	/* A file cut short by an error says why. */
-	body = shown;
-	if (record_view.done_error != 0)
-		body = record_reason(record_view.done_error);
+	/* The words, of everything known of the end. */
+	ending.end = record_view.end;
+	ending.failure = record_view.failure;
+	ending.ready = record_view.ready;
+	ending.error = record_view.done_error;
+	ending.flags = record_view.done_flags;
+	ending.duration_us = record_view.done_us;
+	ending.shown = shown;
+	title = record_words(&ending, body, sizeof(body));
 
-	/* A path the shell's quotes cannot hold, or too long a one, has no click. */
+	/* A file without a name, or a path the shell's quotes cannot hold, or too long a one, has no click. */
 	opens = command;
 	length = snprintf(command, sizeof(command), "%s '%s'", RECORD_PLAYER, record_view.done_path);
-	if (strchr(record_view.done_path, '\'') != NULL || length < 0 || (size_t)length >= sizeof(command))
+	if (record_view.done_path[0] == '\0' || strchr(record_view.done_path, '\'') != NULL || length < 0 || (size_t)length >= sizeof(command))
 		opens = NULL;
-	(void)kwl_notify_system_post(server, kl_tr("Recording saved"), body, 0U, opens);
+	record_notice_keep(kwl_notify_system_post(server, title, body, 0U, opens));
+}
+
+/*
+ * Words the end of a recording the recorder said DONE of: gives the
+ * notification's title and writes its body.  A file kept says where it is,
+ * why the recording stopped and what of the sound it lacks; one cut short by
+ * an error says why and how much was saved; one moved or removed while it was
+ * written, or none kept, says so.
+ */
+static const char *
+record_words(
+	const struct record_ending *ending,
+	char *body,
+	size_t size)
+{
+	const char *cause;
+	const char *reason;
+	char length_text[32];
+	char first[128];
+	uint64_t seconds;
+	size_t used;
+	int cut;
+
+	cause = record_end_words(ending->end);
+
+	/* A file the person removed while it was written is not saved. */
+	if ((ending->flags & RECORD_DONE_DELETED) != 0U) {
+		(void)snprintf(body, size, "%s", kl_tr("The file was deleted while it was recorded."));
+		return kl_tr("Recording not saved");
+	}
+
+	/* One moved while it was written is saved, but not where it could be opened from here. */
+	if ((ending->flags & RECORD_DONE_MOVED) != 0U) {
+		if (ending->error == 0) {
+			(void)snprintf(body, size, "%s", kl_tr("The file was moved or renamed while it was recorded."));
+			return kl_tr("Recording saved");
+		}
+		(void)snprintf(body, size, "%s\n%s", record_reason(ending->error), kl_tr("The file was moved or renamed while it was recorded."));
+		return kl_tr("The recording stopped");
+	}
+
+	/*
+	 * No file kept: a start the disk had no room for, the compositor's own
+	 * failure, why it stopped before a picture, or the recorder's error.
+	 */
+	if (ending->shown[0] == '\0') {
+		if (!ending->ready && ending->error == ENOSPC) {
+			reason = kl_tr("The disk is almost full.");
+		} else if (ending->failure != NULL) {
+			reason = ending->failure;
+		} else if (ending->error == ENODATA && cause != NULL) {
+			reason = cause;
+		} else {
+			reason = record_reason(ending->error);
+		}
+		(void)snprintf(body, size, "%s", reason);
+		return kl_tr("Recording not saved");
+	}
+
+	/* A file cut short, by an error or by the compositor's own failure. */
+	cut = 0;
+	if (ending->error != 0 || (ending->failure != NULL && ending->end == KWL_RECORD_BY_USER))
+		cut = 1;
+	if (cut) {
+		seconds = 0U;
+		if (ending->duration_us > 0)
+			seconds = (uint64_t)ending->duration_us / 1000000U;
+		kwl_record_time_text(seconds, length_text, sizeof(length_text));
+		(void)kl_tr_format(first, sizeof(first), kl_tr("The first {1} was saved."), length_text, (const char *)NULL);
+		reason = ending->shown;
+		if (ending->error != 0)
+			reason = record_reason(ending->error);
+		(void)snprintf(body, size, "%s\n%s", reason, first);
+		return kl_tr("The recording stopped");
+	}
+
+	/* Where it is, why it stopped, then what of the sound it lacks. */
+	(void)snprintf(body, size, "%s", ending->shown);
+	used = strlen(body);
+	if (cause != NULL) {
+		(void)snprintf(body + used, size - used, "\n%s", cause);
+		used = strlen(body);
+	}
+	if ((ending->flags & RECORD_DONE_SYSTEM_PARTIAL) != 0U) {
+		(void)snprintf(body + used, size - used, "\n%s", kl_tr("The sound of this device is missing or incomplete."));
+		used = strlen(body);
+	}
+	if ((ending->flags & RECORD_DONE_MICROPHONE_PARTIAL) != 0U)
+		(void)snprintf(body + used, size - used, "\n%s", kl_tr("The microphone is missing or incomplete."));
+
+	/* Succeeded: the whole recording was kept. */
+	return kl_tr("Recording saved");
+}
+
+/* Words why a recording stopped (NULL: the person stopped it). */
+static const char *
+record_end_words(
+	enum kwl_record_end end)
+{
+	switch (end) {
+	case KWL_RECORD_LOCKED:
+		return kl_tr("The screen was locked.");
+	case KWL_RECORD_SLEEP:
+		return kl_tr("The computer went to sleep.");
+	case KWL_RECORD_DISPLAY:
+		return kl_tr("The display changed.");
+	case KWL_RECORD_GPU:
+		return kl_tr("The graphics device was reset.");
+	case KWL_RECORD_DISK:
+		return kl_tr("The disk is almost full.");
+	default:
+		return NULL;
+	}
+}
+
+/* Names a reason of a stop for the log. */
+static const char *
+record_end_name(
+	enum kwl_record_end end)
+{
+	switch (end) {
+	case KWL_RECORD_LOCKED:
+		return "lock";
+	case KWL_RECORD_SLEEP:
+		return "sleep";
+	case KWL_RECORD_DISPLAY:
+		return "output";
+	case KWL_RECORD_GPU:
+		return "gpu lost";
+	case KWL_RECORD_DISK:
+		return "disk";
+	default:
+		return "user";
+	}
+}
+
+/* Warns once when the file's disk has little room, and stops the recording before it is full. */
+static void
+record_disk_take(
+	struct kwl_server *server,
+	uint64_t free_bytes)
+{
+	/* Only a recording that takes pictures; one not yet on was checked at its start. */
+	if (record_view.state != RECORD_STATE_ON)
+		return;
+
+	/* Too little: it stops while there is room to end the file. */
+	if (free_bytes < RECORD_DISK_STOP_BYTES) {
+		printf("KWL RECORD disk free=%llu\n", (unsigned long long)free_bytes);
+		kwl_record_stop(server, KWL_RECORD_DISK);
+		return;
+	}
+
+	/* Little: said once a recording, which goes on. */
+	if (free_bytes >= RECORD_DISK_LOW_BYTES || record_view.disk_told)
+		return;
+	record_view.disk_told = 1;
+	record_tell(server, kl_tr("The disk is almost full"), kl_tr("The recording stops when 300 MB are left."));
 }
 
 /* Posts a notification of the recording without a click. */
@@ -1824,7 +2228,86 @@ record_tell(
 	const char *title,
 	const char *body)
 {
-	(void)kwl_notify_post_system(server, title, body, 0U);
+	record_notice_keep(kwl_notify_post_system(server, title, body, 0U));
+}
+
+/* Remembers a notification as the recording's own (0: it was not kept). */
+static void
+record_notice_keep(
+	uint32_t id)
+{
+	if (id == 0U)
+		return;
+	record_view.notices[record_view.notice_next] = id;
+	record_view.notice_next = (record_view.notice_next + 1U) % RECORD_NOTICES;
+}
+
+/* The recording of the sound ends: its stream is still counted for a moment. */
+static void
+record_sound_ended(void)
+{
+	if (!record_view.sounding)
+		return;
+	record_view.sounding = 0;
+	record_view.sound_until_ms = kwl_milliseconds() + RECORD_SOUND_HOLD_MS;
+}
+
+/* Counts a picture no grab could take, once for each picture due. */
+static void
+record_missed(void)
+{
+	uint64_t now;
+
+	/* The same picture due again. */
+	now = kwl_milliseconds();
+	if (record_view.missed_ms != 0U && now < record_view.missed_ms + RECORD_MISS_MS)
+		return;
+	record_view.missed++;
+	record_view.missed_ms = now;
+}
+
+/*
+ * Ends each second of pictures: one that lost half of those due or more
+ * counts, and after five in a row the person is told, once a recording.
+ */
+static void
+record_second(
+	struct kwl_server *server,
+	uint64_t now)
+{
+	unsigned replaced;
+	unsigned wanted;
+	unsigned lost;
+
+	/* The first second starts here. */
+	if (record_view.second_ms == 0U) {
+		record_view.second_ms = now;
+		return;
+	}
+	if (now < record_view.second_ms + RECORD_SECOND_MS)
+		return;
+
+	/* Those no grab held, and those a newer one pushed out before a slot came. */
+	replaced = kwl_record_pictures_replaced(record_view.pictures);
+	wanted = record_view.taken + record_view.missed;
+	lost = record_view.missed + replaced;
+	record_view.taken = 0U;
+	record_view.missed = 0U;
+	record_view.second_ms = now;
+
+	/* A second with nothing due, or with most of it kept, ends a row of bad ones. */
+	if (wanted == 0U || lost * 2U < wanted) {
+		record_view.bad_seconds = 0U;
+		return;
+	}
+	record_view.bad_seconds++;
+	if (record_view.bad_seconds < RECORD_SLOW_SECONDS || record_view.slow_told)
+		return;
+
+	/* Said once: the recording goes on. */
+	record_view.slow_told = 1;
+	printf("KWL RECORD slow lost=%u wanted=%u\n", lost, wanted);
+	record_tell(server, kl_tr("The recording is not smooth"), kl_tr("This device cannot keep up with the screen."));
 }
 
 /* Words why a recording was not saved. */
@@ -1844,6 +2327,8 @@ record_reason(
 		return kl_tr("The disk is read-only.");
 	case ENOMEM:
 		return kl_tr("There is not enough memory.");
+	case EFBIG:
+		return kl_tr("The file reached the largest size this disk allows.");
 	default:
 		return strerror(error);
 	}

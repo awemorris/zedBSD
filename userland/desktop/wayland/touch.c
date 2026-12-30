@@ -1155,6 +1155,7 @@ contact_begin(
 	struct kwl_object *window;
 	struct kwl_object *target;
 	uint32_t elapsed;
+	unsigned covers;
 	int32_t x;
 	int32_t y;
 	int busy;
@@ -1268,8 +1269,11 @@ contact_begin(
 			return;
 		}
 
-		/* The surface under it. */
-		target = surface_at(server, x, y);
+		/* The surface under it, unless App Home or Wiseview covers it. */
+		target = NULL;
+		covers = kwl_glass_covers(server);
+		if (covers == 0U)
+			target = surface_at(server, x, y);
 
 		/* Its client must have wl_touch. */
 		bound = 0;

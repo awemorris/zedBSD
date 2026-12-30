@@ -69,9 +69,10 @@
  * The edges' gestures (the 2026-09-28 decision at the end of
  * plan/ws079/design-input-notes.md): from the top-left corner App Home,
  * from the top-right corner Notes (corner.c, also over Home), from the
- * bottom edge Wiseview (over Home the same swipe closes Home instead,
- * home.c).  Each counts only when it starts in its corner or edge, so a
- * stroke that starts inside a window never becomes one.  They work over a
+ * bottom edge App Home, from the top edge Wiseview.  App Home and Wiseview
+ * do not lead to each other: on either, the swipe to the other does nothing
+ * (edge_swipe_dead).  Each counts only when it starts in its corner or edge,
+ * so a stroke that starts inside a window never becomes one.  They work over a
  * fullscreen window too (kwl_glass_edge_button), except that there the
  * bottom edge's swipe takes the window back to a window instead of opening
  * Wiseview (ws099-p015).  A fullscreen window is composed like any other.
@@ -417,6 +418,7 @@ struct shell_bar {
 	int32_t bluetooth_x;
 	int32_t ime_x;
 	int32_t recording_x;
+	int32_t record_x;
 	int32_t desktops_x;
 	int32_t desktops_width;
 	int32_t desktops_line;
@@ -542,7 +544,6 @@ static void bar_cover_log(struct kwl_server *server, const struct kwl_object *co
 static int home_without_bar(struct kwl_server *server, uint32_t button, uint32_t state);
 static float wiseview_progress(struct kwl_server *server);
 static void wiseview_settle(struct kwl_server *server, float from, float to);
-static void wiseview_close_now(struct kwl_server *server, const char *via);
 static void wiseview_choose(struct kwl_server *server, const char *via);
 static void wiseview_move(struct kwl_server *server, int step);
 static int wiseview_pad_swipe(struct kwl_server *server, unsigned direction);
@@ -575,6 +576,9 @@ static int wiseview_button(struct kwl_server *server, uint32_t button, uint32_t 
 static void wiseview_log(struct kwl_server *server);
 static void wiseview_pill(struct kwl_server *server, struct kwl_list *command, int32_t x, int32_t y, int32_t width, int32_t height, float opacity);
 static int home_edge_press(struct kwl_server *server, uint32_t button, uint32_t state);
+static int edge_swipe_dead(struct kwl_server *server, unsigned edge);
+static int edge_dead_button(struct kwl_server *server, uint32_t button, uint32_t state);
+static int edge_dead_motion(struct kwl_server *server);
 static int band_button(struct kwl_server *server, uint32_t button, uint32_t state, int replays);
 static int band_motion(struct kwl_server *server, int replays);
 static int32_t band_depth(struct kwl_server *server);
@@ -1125,6 +1129,11 @@ kwl_glass_button(
 	if (pressed)
 		return 1;
 
+	/* A press whose swipe from its edge does nothing (App Home's and Wiseview's to each other). */
+	pressed = edge_dead_button(server, button, state);
+	if (pressed)
+		return 1;
+
 	/* Wiseview, open or being opened, takes every button. */
 	if (server->wiseview_gesture || server->wiseview > 0.0f || server->wiseview_moving) {
 		pressed = wiseview_button(server, button, state);
@@ -1560,6 +1569,11 @@ kwl_glass_edge_button(
 		return pressed;
 	}
 
+	/* A press whose swipe from its edge does nothing (App Home's and Wiseview's to each other). */
+	pressed = edge_dead_button(server, button, state);
+	if (pressed)
+		return 1;
+
 	/* Wiseview, opened from the keyboard (Super+Tab), takes every button. */
 	if (server->wiseview_gesture || server->wiseview > 0.0f || server->wiseview_moving) {
 		pressed = wiseview_button(server, button, state);
@@ -1632,7 +1646,12 @@ kwl_glass_edge_motion(
 	if (taken)
 		return 1;
 
-	/* A press held in the top edge's band (WS181). */
+	/* A press whose swipe from its edge does nothing keeps its motion. */
+	taken = edge_dead_motion(server);
+	if (taken)
+		return 1;
+
+	/* A press held in the top edge's band. */
 	taken = band_motion(server, 0);
 	if (taken)
 		return 1;
@@ -3842,6 +3861,7 @@ bar_layout_on(
 	int online_width;
 	int bluetooth_width;
 	int button;
+	int record_width;
 
 	/* The output's rectangle, the bar along its top. */
 	(void)kwl_output_rect(server, slot, &output);
@@ -3884,18 +3904,21 @@ bar_layout_on(
 	bar->clock_x -= shift;
 
 	/*
-	 * The status pill's slots: the network and the volume always, the
+	 * The status pill's slots: the network and the volume always, the screen
+	 * recording's mark while it records (its own width, at the left), the
 	 * recording marks while something records (one slot or two), the input
 	 * method's language and the removable media while they show, and the
 	 * battery on a machine that has one (the 2026-10-05 user decision), a
 	 * little wider while plugged in or charging for the "+".
 	 */
+	record_width = kwl_record_mark_width();
 	recording_width = kwl_recording_bar_width();
 	ime_width = kwl_ime_indicator_width(server);
 	media_width = kwl_media_width();
 	online_width = kwl_online_bar_width(server);
 	bluetooth_width = kwl_bluetooth_bar_width();
 	slots = 2 * BAR_SLOT;
+	slots += record_width;
 	slots += recording_width * BAR_SLOT;
 	if (ime_width > 0)
 		slots += BAR_SLOT;
@@ -3917,8 +3940,10 @@ bar_layout_on(
 	bar->status_width = slots + 2 * BAR_STATUS_PAD;
 	bar->status_x = bar->clock_pill_x - BAR_PILL_GAP - bar->status_width;
 
-	/* Each icon centred in its slot, from the left: the recording marks, the language, the media, Bluetooth, the network, the volume, the battery. */
+	/* Each icon centred in its slot, from the left after the screen recording's mark: the recording marks, the language, the media, Bluetooth, the network, the volume, the battery. */
 	place = bar->status_x + BAR_STATUS_PAD;
+	bar->record_x = place;
+	place += record_width;
 	bar->recording_x = place + (BAR_SLOT - 20) / 2;
 	place += recording_width * BAR_SLOT;
 	bar->ime_x = place + (BAR_SLOT - 26) / 2;
@@ -5564,8 +5589,9 @@ draw_status(
 	/* The date and time. */
 	glass_draw_text(server, command, SIZE_BAR, bar->clock_x, bar->top + BAR_BASELINE, bar->clock, 400, ink);
 
-	/* Every status icon. */
+	/* Every status icon, and the screen recording's mark. */
 	kwl_shell_status_icons(server, command, bar->top, bar->recording_x, bar->ime_x, bar->media_x, bar->online_x, bar->bluetooth_x, bar->signal_x, bar->volume_x, bar->battery_x, KWL_STATUS_ICON_ALL, ink);
+	kwl_record_mark_draw(server, command, bar->output, bar->record_x, bar->top, ink);
 }
 
 /*
@@ -8490,7 +8516,132 @@ wiseview_progress(
 }
 
 /*
- * Handles a button for the top edge's band (WS181, edge.c): a touch's left
+ * Gives what covers the desktop (KWL_EDGE_COVER_*): App Home and Wiseview,
+ * opening, open or closing.  The one place that looks at them for the
+ * edges' swipes of the touch pad, a finger and the mouse, and for a finger
+ * that would reach a window under them (touch.c).
+ */
+unsigned
+kwl_glass_covers(
+	struct kwl_server *server)
+{
+	unsigned covers;
+	float home;
+
+	/* App Home, also at the very start of its way or of a swipe that opens it. */
+	covers = 0U;
+	home = kwl_home_progress(server);
+	if (home > 0.0f || server->home_to > 0.0f || server->home_dragging)
+		covers |= KWL_EDGE_COVER_HOME;
+
+	/* Wiseview, likewise. */
+	if (server->wiseview_gesture || server->wiseview > 0.0f || server->wiseview_moving)
+		covers |= KWL_EDGE_COVER_WISEVIEW;
+
+	/* Succeeded: either, neither or both. */
+	return covers;
+}
+
+/* Tells whether the swipe in from an edge (KWL_EDGE_TOP_BAND or KWL_EDGE_BOTTOM_STRIP) does nothing now (the rule is edge.c's). */
+static int
+edge_swipe_dead(
+	struct kwl_server *server,
+	unsigned edge)
+{
+	unsigned covers;
+	int dead;
+
+	/* The rule, with what covers the desktop. */
+	covers = kwl_glass_covers(server);
+	dead = kwl_edge_swipe_dead(edge, covers);
+	return dead;
+}
+
+/*
+ * Handles a left press whose swipe in from its edge does nothing: one that
+ * starts at the bottom edge on Wiseview (as deep as a group of fingers
+ * lands), or a swipe down from the top edge on App Home (band_motion).  It is
+ * held until its release, also when what covered the desktop goes meanwhile.
+ * A tap at the bottom edge of the open Wiseview closes it, as a press
+ * anywhere beside its tiles does.  Returns 1 when the button was such a
+ * press's.
+ */
+static int
+edge_dead_button(
+	struct kwl_server *server,
+	uint32_t button,
+	uint32_t state)
+{
+	struct kwl_plane_rect output;
+	int dead;
+
+	/* Only the left button swipes. */
+	if (button != KWL_BUTTON_LEFT)
+		return 0;
+
+	/* The release of a held press ends it; a tap on the open Wiseview closes it. */
+	if (state == 0) {
+		if (!server->edge_dead)
+			return 0;
+		server->edge_dead = 0;
+		if (server->edge_dead_tap && server->wiseview > 0.0f && !server->wiseview_moving) {
+			printf("KWL WISEVIEW close\n");
+			wiseview_settle(server, 1.0f, 0.0f);
+		}
+
+		/* The release was the held press's. */
+		return 1;
+	}
+
+	/* A press at the bottom edge of Wiseview; another contact's gesture opening Wiseview keeps the buttons. */
+	server->edge_dead = 0;
+	dead = edge_swipe_dead(server, KWL_EDGE_BOTTOM_STRIP);
+	if (!dead || server->wiseview_gesture)
+		return 0;
+	(void)kwl_output_rect(server, server->pointer_output, &output);
+	if (server->pointer_y < output.y + (int32_t)output.height - KWL_EDGE_GROUP_BAND)
+		return 0;
+
+	/* Held; while Wiseview opens or closes a tap does nothing, as elsewhere on it. */
+	server->edge_dead = 1;
+	server->edge_dead_tap = !server->wiseview_moving;
+	server->edge_dead_x = server->pointer_x;
+	server->edge_dead_y = server->pointer_y;
+	printf("KWL EDGE swipe dead edge=bottom\n");
+
+	/* Succeeded: the press goes no further. */
+	return 1;
+}
+
+/*
+ * Follows a press edge_dead_button holds: its motion goes nowhere, and one
+ * that moves is no tap.  Returns 1 when the motion is the press's.
+ */
+static int
+edge_dead_motion(
+	struct kwl_server *server)
+{
+	int32_t moved;
+
+	/* Only a held press; one whose release something else took is over. */
+	if (!server->edge_dead)
+		return 0;
+	if ((server->buttons_down & 1U) == 0U) {
+		server->edge_dead = 0;
+		return 0;
+	}
+
+	/* Moved too far for a tap. */
+	moved = kwl_edge_distance(server->pointer_x - server->edge_dead_x, server->pointer_y - server->edge_dead_y);
+	if (moved >= TILE_DRAG_START)
+		server->edge_dead_tap = 0;
+
+	/* Succeeded: the motion goes no further. */
+	return 1;
+}
+
+/*
+ * Handles a button for the top edge's band (edge.c): a touch's left
  * press in the band is held until its motion tells (band_motion); the
  * release of a held press that never moved gives the press and the release
  * again where it was pressed (replays: the bar is drawn), or is lost (over
@@ -8506,6 +8657,7 @@ band_button(
 {
 	unsigned edge;
 	int32_t depth;
+	int dead;
 
 	/* A press being given again goes past the band. */
 	if (server->band_replay)
@@ -8516,7 +8668,7 @@ band_button(
 		server->band_press = 0;
 		if (replays) {
 			band_replay(server, 1);
-		} else {
+		} else if (!server->band_dead) {
 			band_handback(server, 1);
 		}
 
@@ -8535,6 +8687,11 @@ band_button(
 	/* Only in the band, as deep as the bar where it holds nothing a finger drags (edge.c, BUG-270). */
 	depth = band_depth(server);
 	edge = kwl_edge_classify_band(server->pointer_x, server->pointer_y, (int32_t)server->width, (int32_t)server->height, depth);
+
+	/* On App Home, where the swipe does nothing, the whole width: no swipe from the top edge pulls Home down either. */
+	dead = edge_swipe_dead(server, KWL_EDGE_TOP_BAND);
+	if (dead && server->pointer_y < depth)
+		edge = KWL_EDGE_TOP_BAND;
 	if (edge != KWL_EDGE_TOP_BAND)
 		return 0;
 
@@ -8543,6 +8700,7 @@ band_button(
 	 * window (replays 0), whose client is given a press that is no swipe.
 	 */
 	server->band_press = 1;
+	server->band_dead = (unsigned)dead;
 	server->band_start_x = server->pointer_x;
 	server->band_start_y = server->pointer_y;
 	server->band_since_ms = kwl_milliseconds();
@@ -8562,10 +8720,11 @@ band_button(
 }
 
 /*
- * Gives the top edge's band's depth at the pointer for a finger (BUG-270):
- * the whole bar's height, except over a docked window's menus, title and
- * buttons, where a finger pulls the window or opens a menu and the band
- * keeps the edge's own KWL_EDGE_BAND.
+ * Gives the top edge's band's depth at the pointer for a finger: the whole
+ * bar's height, except over a docked window's menus, title and buttons,
+ * where a finger pulls the window or opens a menu and the band keeps the
+ * edge's own KWL_EDGE_BAND.  On App Home it is as deep as a group of fingers
+ * lands, or the bar's height while a popup of the bar is open under it.
  */
 static int32_t
 band_depth(
@@ -8573,6 +8732,17 @@ band_depth(
 {
 	struct kwl_object *docked;
 	struct shell_bar bar;
+	int passes;
+	int dead;
+
+	/* On App Home the swipe does nothing, wherever the fingers of one from the edge land. */
+	dead = edge_swipe_dead(server, KWL_EDGE_TOP_BAND);
+	if (dead) {
+		passes = home_bar_passes(server);
+		if (passes)
+			return KWL_EDGE_BAND_DEEP;
+		return KWL_EDGE_GROUP_BAND;
+	}
 
 	/* Without a docked window the bar holds nothing a finger drags down. */
 	docked = docked_window(server, KWL_PLANE_ANCHOR);
@@ -8589,9 +8759,9 @@ band_depth(
 }
 
 /*
- * Follows a press held in the top edge's band (WS181): down far enough it
- * becomes the swipe that opens Wiseview from the top (App Home, open,
- * closes at once), across or up it is given again to what is under it
+ * Follows a press held in the top edge's band: down far enough it becomes
+ * the swipe that opens Wiseview from the top (or, on App Home, does nothing
+ * until it lifts), across or up it is given again to what is under it
  * (replays) or lost over a fullscreen window.  Returns 1 when the motion is
  * the band's, 0 when it goes on to what the press was given to.
  */
@@ -8600,21 +8770,47 @@ band_motion(
 	struct kwl_server *server,
 	int replays)
 {
+	unsigned axis;
 	unsigned kind;
+	int32_t moved;
+	int32_t dx;
+	int32_t dy;
+	int dead;
 
 	/* Only a held press. */
 	if (!server->band_press)
 		return 0;
 
+	/* On App Home now, or when it touched, the swipe down is dead: held until its release (edge_dead_button). */
+	dx = server->pointer_x - server->band_start_x;
+	dy = server->pointer_y - server->band_start_y;
+	dead = edge_swipe_dead(server, KWL_EDGE_TOP_BAND);
+	if (dead || server->band_dead) {
+		moved = kwl_edge_distance(dx, dy);
+		if (moved < KWL_EDGE_BAND_START)
+			return 1;
+		server->band_press = 0;
+		axis = kwl_edge_drag_axis(dx, dy);
+		if (axis == KWL_EDGE_DRAG_CLOSE || !replays) {
+			server->edge_dead = 1;
+			server->edge_dead_tap = 0;
+			printf("KWL EDGE swipe dead edge=top\n");
+			return 1;
+		}
+
+		/* Across, it is Home's (its pages). */
+		band_replay(server, 0);
+		return 0;
+	}
+
 	/* What the press is after this motion (edge.c). */
-	kind = kwl_edge_band_motion(server->pointer_x - server->band_start_x, server->pointer_y - server->band_start_y);
+	kind = kwl_edge_band_motion(dx, dy);
 	if (kind == KWL_EDGE_BAND_WAIT)
 		return 1;
 	server->band_press = 0;
 
 	/* The swipe down: Wiseview opens from the top, following the pointer. */
 	if (kind == KWL_EDGE_BAND_WISEVIEW) {
-		kwl_home_close_now(server, "top-edge");
 		server->wiseview_gesture = 1;
 		server->wiseview_top = 1;
 		server->wiseview_start_y = server->band_start_y;
@@ -8660,6 +8856,10 @@ band_hold_fired(
 	if (!server->band_press)
 		return;
 	if (server->greeter || server->locked)
+		return;
+
+	/* On App Home nothing takes a long press: a swipe that starts slowly stays held. */
+	if (server->band_dead)
 		return;
 
 	/* Not yet long enough (a press again after the timer was armed): the timer comes back then. */
@@ -8883,25 +9083,6 @@ wiseview_key(
 
 	/* The current tile moves. */
 	wiseview_move(server, step);
-}
-
-/*
- * Closes Wiseview at once, without its animation, for App Home to open from
- * its bottom edge (WS181; the touch pad's two fingers up, the 2026-10-13
- * user's instruction): no press of its tiles goes on.
- */
-static void
-wiseview_close_now(
-	struct kwl_server *server,
-	const char *via)
-{
-	/* Settled closed now, its press forgotten. */
-	server->wiseview = 0.0f;
-	server->wiseview_moving = 0;
-	server->wiseview_press = NULL;
-	server->wiseview_dragging = 0;
-	server->dirty = 1;
-	printf("KWL WISEVIEW close via=%s\n", via);
 }
 
 /*
@@ -9671,13 +9852,6 @@ wiseview_button(
 	if (state == 0 || button != KWL_BUTTON_LEFT || server->wiseview_moving)
 		return 1;
 
-	/* A press at the bottom edge closes Wiseview at once and starts the swipe up to App Home (WS181). */
-	if (server->pointer_y >= (int32_t)server->height - WISEVIEW_EDGE) {
-		wiseview_close_now(server, "bottom-edge");
-		(void)kwl_home_edge_press(server);
-		return 1;
-	}
-
 	/* The tile under the pointer. */
 	count = wiseview_windows(server, windows, WISEVIEW_WINDOWS);
 	wiseview_layout(server, windows, count, tiles);
@@ -10312,11 +10486,12 @@ kwl_glass_pad_scroll(
  * the touch screen's drag down on Home does (DOWN2, ws181-p012, the
  * 2026-10-13 user's instruction, which replaces ws181-p009's two fingers
  * up from the bottom edge: those do nothing on Home now, as the touch
- * screen's swipe up there), and two fingers down from the top edge go
- * from it to Wiseview; on Wiseview two fingers up from the bottom edge go
- * from it to App Home.  A tap of three fingers shows the switcher
- * (ws142-p005).  Nothing else starts over the login and lock screens, a
- * fullscreen window (D6), App Home, an open Wiseview or another swipe.
+ * screen's swipe up there).  App Home and Wiseview do not lead to each
+ * other: on App Home two fingers down from the top edge, and on Wiseview two
+ * fingers up from the bottom edge, do nothing (edge_swipe_dead).  A tap of
+ * three fingers shows the switcher.  Nothing else starts over the login and
+ * lock screens, a fullscreen window, App Home, an open Wiseview or another
+ * swipe.
  */
 void
 kwl_glass_gesture(
@@ -10331,9 +10506,9 @@ kwl_glass_gesture(
 	unsigned direction;
 	float home;
 	int switching;
-	int showing;
 	int dialog;
 	int taken;
+	int dead;
 	int may;
 	int secret;
 
@@ -10418,27 +10593,14 @@ kwl_glass_gesture(
 	    (home > 0.0f || server->home_to > 0.0f))
 		return;
 
-	/*
-	 * On App Home, two fingers down from the top edge close it (without
-	 * opening Wiseview).
-	 */
-	if (gesture == KWL_TOUCHPAD_GESTURE_TOP2 &&
-	    (home > 0.0f || server->home_to > 0.0f)) {
-		kwl_home_close_now(server, "pad-top");
+	/* App Home and Wiseview do not lead to each other: the swipe from the one to the other does nothing, to its end. */
+	dead = 0;
+	if (gesture == KWL_TOUCHPAD_GESTURE_TOP2)
+		dead = edge_swipe_dead(server, KWL_EDGE_TOP_BAND);
+	if (gesture == KWL_TOUCHPAD_GESTURE_BOTTOM2)
+		dead = edge_swipe_dead(server, KWL_EDGE_BOTTOM_STRIP);
+	if (dead)
 		return;
-	}
-
-	/*
-	 * While Wiseview shows, two fingers up from the bottom edge close it
-	 * (without opening App Home).
-	 */
-	showing = wiseview_showing(server);
-	if (gesture == KWL_TOUCHPAD_GESTURE_BOTTOM2 &&
-	    showing &&
-	    !server->wiseview_gesture) {
-		wiseview_close_now(server, "pad-bottom");
-		return;
-	}
 
 	/* While Wiseview shows, an edge's swipe of two fingers is a swipe of its tiles (from the top edge down chooses). */
 	if (phase == KWL_TOUCHPAD_PHASE_BEGIN) {
@@ -11016,6 +11178,11 @@ glass_motion_take(
 	if (taken)
 		return 1;
 	taken = kwl_power_dialog_motion(server);
+	if (taken)
+		return 1;
+
+	/* A press whose swipe from its edge does nothing keeps its motion. */
+	taken = edge_dead_motion(server);
 	if (taken)
 		return 1;
 

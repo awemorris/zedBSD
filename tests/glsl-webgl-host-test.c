@@ -104,6 +104,12 @@ webgl_front_end(
 /* The most bytes one generated source takes. */
 #define SOURCE_ROOM	(4U * 1024U * 1024U)
 
+/* What the log says of a loop that leaves Appendix A. */
+#define LOG_CONDITION	"a loop's condition compares its index with a constant expression"
+#define LOG_STEP	"a loop's expression steps its index by"
+#define LOG_DECLARED	"a for loop declares one int or float index"
+#define LOG_WRITTEN	"the index of a loop cannot be written in the loop"
+
 /* The stack of the thread the long chains compile and link on: a small thread's. */
 #define SMALL_STACK	(512U * 1024U)
 
@@ -113,6 +119,7 @@ webgl_front_end(
 /* The SPIR-V instructions the checks read. */
 #define OP_EXT_INST			12U
 #define OP_CONSTANT			43U
+#define OP_LOOP_MERGE			246U
 #define OP_ACCESS_CHAIN			65U
 #define OP_VECTOR_EXTRACT_DYNAMIC	77U
 #define OP_I_ADD			128U
@@ -189,6 +196,13 @@ static void test_sizes(void);
 static void test_values(void);
 static void check_module(const char *label, unsigned webgl, const char *fragment);
 static void test_modf(void);
+static void expect_limit(const char *name, unsigned stage, const char *source, const char *message);
+static void test_loops(void);
+static void test_indices(void);
+static void test_long_chains(void);
+static void expect_program(const char *name, unsigned vertex_webgl, const char *vertex, unsigned fragment_webgl, const char *fragment, const struct glsl_binding *bindings, unsigned binding_count, const char *message);
+static void test_program_rules(void);
+static void test_early_returns(void);
 
 int
 main(
@@ -212,6 +226,11 @@ main(
 	test_sizes();
 	test_values();
 	test_modf();
+	test_loops();
+	test_indices();
+	test_long_chains();
+	test_program_rules();
+	test_early_returns();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -1118,7 +1137,11 @@ check_subscripts(
 	glsl_program_free(&program);
 }
 
-/* Every kind of thing a shader can index, at an index it computes. */
+/*
+ * Every kind of thing a shader can index, at an index it computes.  A web
+ * page's 1.00 shader computes a subscript only from loop indices, or in a
+ * vertex shader's uniforms, so the other cases are 3.00 es shaders.
+ */
 static void
 test_subscripts(
 	void)
@@ -1135,34 +1158,34 @@ test_subscripts(
 		uint32_t lasts;
 		int taken;
 	} fragments[] = {
-		{ "uniform array", 1U, "uniform float a[4];\nvoid main() { gl_FragColor = vec4(a[n]); }\n", 1U << 3, 1 },
-		{ "uniform vector array", 1U, "uniform vec3 a[5];\nvoid main() { gl_FragColor = vec4(a[n].x); }\n", 1U << 4, 1 },
-		{ "uniform vector component", 1U, "uniform vec3 a[5];\nvoid main() { gl_FragColor = vec4(a[n][n]); }\n",
-		  (1U << 4) | (1U << 2), 0 },
-		{ "local array read and written", 1U,
-		  "void main() { float a[5]; a[n] = u; a[n + 1] += u; gl_FragColor = vec4(a[n]); }\n", 1U << 4, 1 },
-		{ "global array", 1U, "float a[6];\nvoid main() { a[n] = u; gl_FragColor = vec4(a[n]); }\n", 1U << 5, 1 },
-		{ "vector", 1U, "void main() { vec3 v = vec3(u); v[n] = u; v[n] += 1.0; gl_FragColor = vec4(v[n]); }\n", 1U << 2, 1 },
-		{ "matrix column", 1U, "void main() { mat3 a = mat3(u); a[n] = vec3(u); gl_FragColor = vec4(a[n][n], a[n].x, 0.0, 1.0); }\n", 1U << 2, 1 },
-		{ "struct arrays of arrays", 1U,
-		  "struct s { float x[3]; };\nvoid main() { s a[4]; a[n].x[n] = u; gl_FragColor = vec4(a[n].x[n]); }\n", (1U << 3) | (1U << 2), 1 },
-		{ "computed vector", 1U, "void main() { vec4 a = vec4(u); gl_FragColor = vec4((a * a)[n]); }\n", 1U << 3, 1 },
-		{ "function vector", 1U, "vec2 f() { return vec2(u); }\nvoid main() { gl_FragColor = vec4(f()[n]); }\n", 1U << 1, 1 },
-		{ "computed matrix", 1U, "void main() { gl_FragColor = (m * m)[n]; }\n", 1U << 3, 1 },
-		{ "constructor", 1U, "void main() { gl_FragColor = vec4(vec3(u, 0.0, 1.0)[n]); }\n", 1U << 2, 1 },
-		{ "out argument", 1U,
-		  "void g(out float x) { x = u; }\nvoid main() { float a[3]; g(a[n]); gl_FragColor = vec4(a[n]); }\n", 1U << 2, 1 },
+		{ "uniform array", 2U, "uniform float a[4];\nvoid main() { color = vec4(a[n]); }\n", 1U << 3, 1 },
+		{ "uniform vector array", 2U, "uniform vec3 a[5];\nvoid main() { color = vec4(a[n].x); }\n", 1U << 4, 1 },
+		{ "uniform vector component", 2U, "uniform vec3 a[5];\nvoid main() { color = vec4(a[n][n]); }\n",
+		  (1U << 4) | (1U << 2), 1 },
+		{ "local array read and written", 2U,
+		  "void main() { float a[5]; a[n] = u; a[n + 1] += u; color = vec4(a[n]); }\n", 1U << 4, 1 },
+		{ "global array", 2U, "float a[6];\nvoid main() { a[n] = u; color = vec4(a[n]); }\n", 1U << 5, 1 },
+		{ "vector", 2U, "void main() { vec3 v = vec3(u); v[n] = u; v[n] += 1.0; color = vec4(v[n]); }\n", 1U << 2, 1 },
+		{ "matrix column", 2U, "void main() { mat3 a = mat3(u); a[n] = vec3(u); color = vec4(a[n][n], a[n].x, 0.0, 1.0); }\n", 1U << 2, 1 },
+		{ "struct arrays of arrays", 2U,
+		  "struct s { float x[3]; };\nvoid main() { s a[4]; a[n].x[n] = u; color = vec4(a[n].x[n]); }\n", (1U << 3) | (1U << 2), 1 },
+		{ "computed vector", 2U, "void main() { vec4 a = vec4(u); color = vec4((a * a)[n]); }\n", 1U << 3, 1 },
+		{ "function vector", 2U, "vec2 f() { return vec2(u); }\nvoid main() { color = vec4(f()[n]); }\n", 1U << 1, 1 },
+		{ "computed matrix", 2U, "void main() { color = (m * m)[n]; }\n", 1U << 3, 1 },
+		{ "constructor", 2U, "void main() { color = vec4(vec3(u, 0.0, 1.0)[n]); }\n", 1U << 2, 1 },
+		{ "out argument", 2U,
+		  "void g(out float x) { x = u; }\nvoid main() { float a[3]; g(a[n]); color = vec4(a[n]); }\n", 1U << 2, 1 },
 		{ "loop index", 1U,
 		  "uniform float a[4];\nvoid main() { float s = 0.0; for (int i = 0; i < 4; i++) s += a[i]; gl_FragColor = vec4(s); }\n", 1U << 3, 1 },
 		{ "sampler array", 1U,
 		  "uniform sampler2D t[2];\nvoid main() { vec4 s = vec4(0.0); for (int i = 0; i < 2; i++) s += texture2D(t[i], vec2(u)); gl_FragColor = s; }\n",
 		  1U << 1, 0 },
-		{ "swizzle of swizzle", 1U,
-		  "void main() { vec4 a[3]; a[n].zyx.x = u; gl_FragColor = vec4(a[n].xy.y, a[n].wz.yx.x, 0.0, 1.0); }\n", 1U << 2, 1 },
+		{ "swizzle of swizzle", 2U,
+		  "void main() { vec4 a[3]; a[n].zyx.x = u; color = vec4(a[n].xy.y, a[n].wz.yx.x, 0.0, 1.0); }\n", 1U << 2, 1 },
 		{ "uniform block array", 2U, "uniform B { float a[3]; vec4 v[2]; } b;\n"
 		  "void main() { color = vec4(b.a[n], b.v[n].x, 0.0, 1.0); }\n", (1U << 2) | (1U << 1), 1 },
 		{ "uniform block vector and matrix", 2U, "uniform B { vec4 v; mat2x3 h; } b;\n"
-		  "void main() { color = vec4(b.v[n], b.h[n][n], 0.0, 1.0); }\n", (1U << 3) | (1U << 1) | (1U << 2), 0 },
+		  "void main() { color = vec4(b.v[n], b.h[n][n], 0.0, 1.0); }\n", (1U << 3) | (1U << 1) | (1U << 2), 1 },
 		{ "unsigned index", 2U, "void main() { float a[7]; a[k] = u; color = vec4(a[k]); }\n", 1U << 6, 1 },
 		{ "function array", 2U, "float[3] f() { float a[3]; a[0] = u; a[1] = u; a[2] = u; return a; }\n"
 		  "void main() { color = vec4(f()[n]); }\n", 1U << 2, 1 },
@@ -1170,13 +1193,13 @@ test_subscripts(
 		{ "non-square matrix", 2U, "void main() { mat4x2 a = mat4x2(u); color = vec4(a[n][n], 0.0, 0.0, 1.0); }\n", (1U << 3) | (1U << 1), 1 },
 	};
 	static const struct subscripts stages[] = {
-		{ "varying array", 1U,
-		  "attribute vec4 p;\nvarying float v[3];\nvoid main() { int i = int(p.x); v[i] = p.y; gl_Position = p; }\n",
-		  FRAGMENT_HEADER "uniform int n;\nvarying float v[3];\nvoid main() { gl_FragColor = vec4(v[n]); }\n",
+		{ "varying array", 2U,
+		  "#version 300 es\nin vec4 p;\nout float v[3];\nvoid main() { int i = int(p.x); v[i] = p.y; gl_Position = p; }\n",
+		  "#version 300 es\nprecision mediump float;\nuniform int n;\nin float v[3];\nout vec4 color;\nvoid main() { color = vec4(v[n]); }\n",
 		  1U << 2, 0 },
-		{ "attribute matrix", 1U,
-		  "attribute mat3 a;\nuniform int n;\nvoid main() { gl_Position = vec4(a[n], 1.0); }\n",
-		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		{ "attribute matrix", 2U,
+		  "#version 300 es\nin mat3 a;\nuniform int n;\nvoid main() { gl_Position = vec4(a[n], 1.0); }\n",
+		  "#version 300 es\nprecision mediump float;\nout vec4 color;\nvoid main() { color = vec4(0.0); }\n",
 		  1U << 2, 0 },
 		{ "vertex uniform array", 1U,
 		  "attribute vec4 p;\nuniform mat4 bones[24];\nvoid main() { gl_Position = bones[int(p.w)] * p; }\n",
@@ -1210,26 +1233,26 @@ test_subscripts(
 		check_subscripts(&stages[index]);
 }
 
-/* A subscript with a side effect runs once: one integer addition for each i++. */
+/* A subscript with a side effect runs once: one integer addition for each i++ (3.00 es shaders, as above). */
 static void
 test_once(
 	void)
 {
-	static const char *vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
-	static const char *head = FRAGMENT_HEADER "uniform int n;\nuniform float u;\n";
+	static const char *vertex = "#version 300 es\nin vec4 p;\nvoid main() { gl_Position = p; }\n";
+	static const char *head = "#version 300 es\nprecision mediump float;\nuniform int n;\nuniform float u;\nout vec4 color;\n";
 	static const struct {
 		const char *name;
 		const char *body;
 		unsigned additions;
 	} cases[] = {
-		{ "array add", "void main() { float a[3]; int i = n; a[i++] += 1.0; gl_FragColor = vec4(a[0]); }\n", 1U },
-		{ "vector add", "void main() { vec3 a; int i = n; a[i++] += 1.0; gl_FragColor = vec4(a, 1.0); }\n", 1U },
-		{ "swizzle written", "void main() { vec4 a[3]; int i = n; a[i++].xy.x = u; gl_FragColor = a[0]; }\n", 1U },
-		{ "swizzle read", "void main() { vec4 a[3]; int i = n; gl_FragColor = vec4(a[i++].zy.x); }\n", 1U },
-		{ "index of a swizzle", "void main() { vec4 a[3]; int i = n; gl_FragColor = vec4(a[i++].zy[0]); }\n", 1U },
+		{ "array add", "void main() { float a[3]; int i = n; a[i++] += 1.0; color = vec4(a[0]); }\n", 1U },
+		{ "vector add", "void main() { vec3 a; int i = n; a[i++] += 1.0; color = vec4(a, 1.0); }\n", 1U },
+		{ "swizzle written", "void main() { vec4 a[3]; int i = n; a[i++].xy.x = u; color = a[0]; }\n", 1U },
+		{ "swizzle read", "void main() { vec4 a[3]; int i = n; color = vec4(a[i++].zy.x); }\n", 1U },
+		{ "index of a swizzle", "void main() { vec4 a[3]; int i = n; color = vec4(a[i++].zy[0]); }\n", 1U },
 		{ "swizzle of a computed index", "vec4 f() { return vec4(u); }\n"
-		  "void main() { int i = n; gl_FragColor = vec4(f()[i++]) + f().xy.yx.xxxx; }\n", 1U },
-		{ "matrix", "void main() { mat3 a; int i = n; a[i++][i++] += 1.0; gl_FragColor = vec4(a[0], 1.0); }\n", 2U },
+		  "void main() { int i = n; color = vec4(f()[i++]) + f().xy.yx.xxxx; }\n", 1U },
+		{ "matrix", "void main() { mat3 a; int i = n; a[i++][i++] += 1.0; color = vec4(a[0], 1.0); }\n", 2U },
 	};
 	struct subscripts check;
 	struct glsl_program program;
@@ -1244,7 +1267,7 @@ test_once(
 		append(&source, head);
 		append(&source, cases[index].body);
 		check.name = cases[index].name;
-		check.webgl = 1U;
+		check.webgl = 2U;
 		check.vertex = vertex;
 		check.fragment = source.text;
 		linked = link_case(&check, &program);
@@ -1495,6 +1518,387 @@ test_modf(
 	append(&source, "void main() { color = vec4(modf(u.x, 1.0)); }\n");
 	expect_log("modf: into a constant", 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, "error");
 	free(source.text);
+}
+
+/*
+ * A 1.00 shader that a web page may have (message NULL) or may not, with a
+ * log that says message, in a context of either WebGL version.  A refused
+ * one still compiles outside a web page, where Appendix A does not apply.
+ */
+static void
+expect_limit(
+	const char *name,
+	unsigned stage,
+	const char *source,
+	const char *message)
+{
+	struct glsl_shader *shader;
+	char label[160];
+	char *log;
+
+	/* Both versions of WebGL. */
+	snprintf(label, sizeof(label), "%s, webgl 2", name);
+	if (message == NULL) {
+		expect_ok(name, 1U, stage, 0U, source);
+		expect_ok(label, 2U, stage, 0U, source);
+		return;
+	}
+	expect_log(name, 1U, stage, 0U, source, 0, message);
+	expect_log(label, 2U, stage, 0U, source, 0, message);
+
+	/* A program that is not a web page takes it. */
+	shader = glsl_compile_features(stage, source, 100U, GLSL_FEATURES_ALL, &log);
+	snprintf(label, sizeof(label), "%s, not WebGL", name);
+	report(label, shader != NULL, log);
+	glsl_shader_free(shader);
+	free(log);
+}
+
+/* Appendix A's loops: what a for loop's head may be, and what may not write its index. */
+static void
+test_loops(
+	void)
+{
+	static const char *head = FRAGMENT_HEADER "uniform int n;\nuniform float u;\nvoid f(inout int x) { x = 1; }\n"
+		"int g(int x) { return x; }\nconst int N = 4;\n";
+	static const struct {
+		const char *name;
+		const char *body;
+		const char *message;
+	} cases[] = {
+		{ "less", "for (int i = 0; i < 4; i++) { s += u; }", NULL },
+		{ "greater", "for (int i = 4; i > 0; i--) { s += u; }", NULL },
+		{ "less or equal", "for (int i = 0; i <= 4; ++i) { s += u; }", NULL },
+		{ "greater or equal", "for (int i = 4; i >= 0; --i) { s += u; }", NULL },
+		{ "equal", "for (int i = 0; i == 0; i += 2) { s += u; }", NULL },
+		{ "not equal", "for (int i = 4; i != 0; i -= 2) { s += u; }", NULL },
+		{ "float index", "for (float x = 0.0; x < 1.0; x += 0.25) { s += x; }", NULL },
+		{ "constant expressions", "for (int i = 2 * 3; i < N + int(1.5); i++) { s += u; }", NULL },
+		{ "break and continue", "for (int i = 0; i < 4; i++) { if (i == 2) continue; if (s > u) break; s += u; }", NULL },
+		{ "nested", "float a[16]; for (int i = 0; i < 16; i++) a[i] = 0.0; for (int i = 0; i < 4; i++) "
+		  "{ for (int j = 0; j < 2; j++) { s += a[i * 2 + j] + a[i + j] + a[N - 1 - i]; } }", NULL },
+		{ "an index passed in", "for (int i = 0; i < 4; i++) { s += float(g(i)); }", NULL },
+		{ "while", "while (s < 1.0) { s += 0.1; }", "a WebGL shader of 1.00 cannot use 'while' loops" },
+		{ "do", "do { s += 0.1; } while (s < 1.0);", "a WebGL shader of 1.00 cannot use 'do' loops" },
+		{ "no init", "int i = 0; for (; i < 4; i++) { s += u; }", "a for loop needs its declaration" },
+		{ "no condition", "for (int i = 0; ; i++) { if (i > 3) break; }", "a for loop needs its declaration" },
+		{ "no expression", "for (int i = 0; i < 4; ) { break; }", "a for loop needs its declaration" },
+		{ "declared outside", "int i; for (i = 0; i < 4; i++) { s += u; }", LOG_DECLARED },
+		{ "two variables", "for (int i = 0, j = 0; i < 4; i++) { s += u; }", LOG_DECLARED },
+		{ "bool index", "for (bool b = false; b == false; b = true) { s += u; }", LOG_DECLARED },
+		{ "start at a variable", "int m = 0; for (int i = m; i < 4; i++) { s += u; }", LOG_DECLARED },
+		{ "constant on the left", "for (int i = 0; 4 > i; i++) { s += u; }", LOG_CONDITION },
+		{ "uniform bound", "for (int i = 0; i < n; i++) { s += u; }", LOG_CONDITION },
+		{ "variable bound", "int m = 4; for (int i = 0; i < m; i++) { s += u; }", LOG_CONDITION },
+		{ "two conditions", "for (int i = 0; i < 4 && true; i++) { s += u; }", LOG_CONDITION },
+		{ "times", "for (int i = 1; i < 4; i *= 2) { s += u; }", LOG_STEP },
+		{ "add and assign", "for (int i = 0; i < 4; i = i + 1) { s += u; }", LOG_STEP },
+		{ "variable step", "for (int i = 0; i < 4; i += n) { s += u; }", LOG_STEP },
+		{ "comma step", "int j = 0; for (int i = 0; i < 4; i++, j++) { s += u; }", LOG_STEP },
+		{ "assigned in the body", "for (int i = 0; i < 4; i++) { i = 0; }", LOG_WRITTEN },
+		{ "added to in the body", "for (int i = 0; i < 4; i++) { i += 1; }", LOG_WRITTEN },
+		{ "incremented in the body", "for (int i = 0; i < 4; i++) { i++; }", LOG_WRITTEN },
+		{ "written through inout", "for (int i = 0; i < 4; i++) { f(i); }", LOG_WRITTEN },
+		{ "outer index in an inner loop", "for (int i = 0; i < 4; i++) { for (int j = 0; j < 4; j++) { i = j; } }", LOG_WRITTEN },
+		{ "outer index in an inner head", "for (int i = 0; i < 4; i++) { for (int j = 0; j < 4; i++) { } }", LOG_WRITTEN },
+	};
+	char source[1024];
+	char label[128];
+	size_t index;
+
+	/* Each body in a main of a fragment shader. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		snprintf(source, sizeof(source), "%svoid main() { float s = 0.0; %s gl_FragColor = vec4(s); }\n", head, cases[index].body);
+		snprintf(label, sizeof(label), "loops: %s", cases[index].name);
+		expect_limit(label, GLSL_STAGE_FRAGMENT, source, cases[index].message);
+	}
+
+	/* A 3.00 es shader of WebGL 2 is not held to them. */
+	expect_ok("loops: 3.00 es", 2U, GLSL_STAGE_FRAGMENT, 0U,
+		  "#version 300 es\nprecision mediump float;\nuniform int n;\nout vec4 color;\n"
+		  "void main() { float a[4]; int i = 0; while (i < n) { a[i] = 1.0; i++; } do { i--; } while (i > 0); "
+		  "for (int k = 0; k < n; k++) a[k] = 2.0; color = vec4(a[n]); }\n");
+
+	/* A function that nothing calls keeps the rules too. */
+	snprintf(source, sizeof(source), "%svoid unused() { float x = 0.0; while (x < 1.0) x += 0.1; }\nvoid main() { gl_FragColor = vec4(0.0); }\n", head);
+	expect_limit("loops: in a function not called", GLSL_STAGE_FRAGMENT, source, "a WebGL shader of 1.00 cannot use 'while' loops");
+}
+
+/* Appendix A's subscripts: constant-index expressions, but for a vertex shader's uniforms. */
+static void
+test_indices(
+	void)
+{
+	static const char *refused = "a subscript is built of constants and loop indices only";
+	static const char *fragment_head = FRAGMENT_HEADER "uniform int n;\nuniform float u;\n";
+	static const struct {
+		const char *name;
+		unsigned stage;
+		const char *source;
+		int allowed;
+	} cases[] = {
+		{ "vertex uniform array by an attribute", GLSL_STAGE_VERTEX,
+		  "attribute float k;\nuniform vec4 a[8];\nvoid main() { gl_Position = a[int(k)]; }\n", 1 },
+		{ "fragment uniform array", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "uniform int n;\nuniform vec4 a[8];\nvoid main() { gl_FragColor = a[n]; }\n", 0 },
+		{ "vertex array of its own", GLSL_STAGE_VERTEX,
+		  "attribute float k;\nvoid main() { float a[4]; a[0] = 1.0; gl_Position = vec4(a[int(k)]); }\n", 0 },
+		{ "vertex varying", GLSL_STAGE_VERTEX,
+		  "attribute float k;\nvarying float v[4];\nvoid main() { v[int(k)] = 1.0; gl_Position = vec4(0.0); }\n", 0 },
+		{ "uniform struct array member", GLSL_STAGE_VERTEX,
+		  "struct s { float a[4]; };\nattribute float k;\nuniform s u;\nvoid main() { gl_Position = vec4(u.a[int(k)]); }\n", 1 },
+		{ "uniform vector", GLSL_STAGE_VERTEX,
+		  "attribute float k;\nuniform vec4 w;\nvoid main() { gl_Position = vec4(w[int(k)]); }\n", 1 },
+		{ "vertex sampler array", GLSL_STAGE_VERTEX,
+		  "attribute float k;\nuniform sampler2D t[2];\nvoid main() { gl_Position = texture2D(t[int(k)], vec2(0.0)); }\n", 0 },
+		{ "function value", GLSL_STAGE_VERTEX,
+		  "attribute float k;\nvec4 f() { return vec4(1.0); }\nvoid main() { gl_Position = vec4(f()[int(k)]); }\n", 0 },
+		{ "vector by loop index", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "void main() { vec4 v = vec4(1.0); float s = 0.0; for (int i = 0; i < 4; i++) s += v[i]; gl_FragColor = vec4(s); }\n", 1 },
+		{ "matrix by loop indices", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "void main() { mat4 m = mat4(1.0); float s = 0.0; for (int i = 0; i < 4; i++) "
+		  "for (int j = 0; j < 4; j++) s += m[i][j]; gl_FragColor = vec4(s); }\n", 1 },
+		{ "built-in of a loop index", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "void main() { float a[4]; float s = 0.0; for (int i = 0; i < 4; i++) "
+		  "{ a[i] = 1.0; s += a[int(min(float(i), 3.0))] + a[int(vec2(i, 0)[0])]; } gl_FragColor = vec4(s); }\n", 1 },
+		{ "loop index after its loop", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "void main() { float a[4]; int k = 0; for (int i = 0; i < 4; i++) a[i] = 1.0; gl_FragColor = vec4(a[k]); }\n", 0 },
+		{ "function of a loop index", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "int g(int x) { return x; }\nvoid main() { float a[4]; for (int i = 0; i < 4; i++) a[g(i)] = 1.0; gl_FragColor = vec4(a[0]); }\n", 0 },
+		{ "variable in an index expression", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "uniform int n;\nvoid main() { float a[4]; for (int i = 0; i < 4; i++) a[i + n] = 1.0; gl_FragColor = vec4(a[0]); }\n", 0 },
+		{ "written in a subscript", GLSL_STAGE_FRAGMENT,
+		  FRAGMENT_HEADER "void main() { float a[4]; int k = 0; a[k++] = 1.0; gl_FragColor = vec4(a[0]); }\n", 0 },
+	};
+	const char *message;
+	char source[1024];
+	char label[128];
+	size_t index;
+
+	/* Each shader. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		snprintf(label, sizeof(label), "indices: %s", cases[index].name);
+		message = refused;
+		if (cases[index].allowed)
+			message = NULL;
+		expect_limit(label, cases[index].stage, cases[index].source, message);
+	}
+
+	/* A function that nothing calls keeps the rules too. */
+	snprintf(source, sizeof(source), "%sfloat unused() { float a[2]; a[0] = 1.0; return a[n]; }\nvoid main() { gl_FragColor = vec4(u); }\n", fragment_head);
+	expect_limit("indices: in a function not called", GLSL_STAGE_FRAGMENT, source, refused);
+}
+
+/* A long chain is read to its last part: a write of the index or a bad subscript there is found. */
+static void
+test_long_chains(
+	void)
+{
+	static const char *head = FRAGMENT_HEADER "uniform int n;\nuniform float u;\n"
+		"void main() { float a[4]; a[0] = u; float s = 0.0; for (int i = 0; i < 4; i++) s = u";
+	static const char *tails[] = {
+		" + float(i++); gl_FragColor = vec4(s); }\n",
+		" + a[n]; gl_FragColor = vec4(s); }\n",
+	};
+	static const char *messages[] = {
+		"the index of a loop cannot be written in the loop",
+		"a subscript is built of constants and loop indices only",
+	};
+	struct source source;
+	char label[128];
+	size_t index;
+
+	/* Each last part after 4000 others. */
+	for (index = 0U; index < 2U; index++) {
+		source.text = NULL;
+		append(&source, head);
+		append_times(&source, " + u", 4000U);
+		append(&source, tails[index]);
+		snprintf(label, sizeof(label), "long chain: %u", (unsigned)index);
+		expect_log(label, 1U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, messages[index]);
+		free(source.text);
+	}
+}
+
+/*
+ * A program of two shaders, each a web page's of its version (0: not a web
+ * page's), with the bindings given: it links (message NULL) or its log
+ * says message.
+ */
+static void
+expect_program(
+	const char *name,
+	unsigned vertex_webgl,
+	const char *vertex,
+	unsigned fragment_webgl,
+	const char *fragment,
+	const struct glsl_binding *bindings,
+	unsigned binding_count,
+	const char *message)
+{
+	struct glsl_shader *first;
+	struct glsl_shader *second;
+	struct glsl_program program;
+	const char *found;
+	char *log;
+	int status;
+	int passed;
+
+	/* Both shaders, which must compile. */
+	first = compile_case(GLSL_STAGE_VERTEX, vertex, vertex_webgl, &log);
+	if (first == NULL) {
+		report(name, 0, log);
+		free(log);
+		return;
+	}
+	free(log);
+	second = compile_case(GLSL_STAGE_FRAGMENT, fragment, fragment_webgl, &log);
+	if (second == NULL) {
+		report(name, 0, log);
+		free(log);
+		glsl_shader_free(first);
+		return;
+	}
+	free(log);
+
+	/* The link, as expected. */
+	status = glsl_link(first, second, bindings, binding_count, &program, &log);
+	passed = status == 0;
+	if (message != NULL) {
+		found = NULL;
+		if (log != NULL)
+			found = strstr(log, message);
+		passed = status != 0 && found != NULL;
+	}
+	report(name, passed, log);
+	if (status == 0)
+		glsl_program_free(&program);
+	free(log);
+	glsl_shader_free(first);
+	glsl_shader_free(second);
+}
+
+/* WebGL's rules of a program: attributes that share a location, uniform precisions, versions. */
+static void
+test_program_rules(
+	void)
+{
+	static const char *two = "attribute vec4 a;\nattribute vec4 b;\nvoid main() { gl_Position = a + b; }\n";
+	static const char *matrix = "attribute mat4 m;\nattribute vec4 b;\nvoid main() { gl_Position = m * b; }\n";
+	static const char *one_used = "attribute vec4 a;\nattribute vec4 b;\nvoid main() { gl_Position = a; }\n";
+	static const char *fragment = FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n";
+	static const char *aliased = "bound to a location another attribute has";
+	static const char *precisions = "has different precisions in the two shaders";
+	static const char *explicit_two = "#version 300 es\nlayout(location = 1) in vec4 a;\nlayout(location = 1) in vec4 b;\n"
+		"void main() { gl_Position = a + b; }\n";
+	static const char *fragment3 = "#version 300 es\nprecision mediump float;\nout vec4 color;\nvoid main() { color = vec4(0.0); }\n";
+	static const struct glsl_binding same[] = { { "a", 2U }, { "b", 2U } };
+	static const struct glsl_binding over[] = { { "m", 0U }, { "b", 3U } };
+	static const struct glsl_binding apart[] = { { "m", 0U }, { "b", 4U } };
+	static const struct {
+		const char *name;
+		const char *vertex;
+		const char *fragment;
+		int differs;
+	} uniforms[] = {
+		{ "float default against mediump", "uniform float u;\nvoid main() { gl_Position = vec4(u); }\n",
+		  FRAGMENT_HEADER "uniform float u;\nvoid main() { gl_FragColor = vec4(u); }\n", 1 },
+		{ "int default against mediump", "uniform int u;\nvoid main() { gl_Position = vec4(u); }\n",
+		  FRAGMENT_HEADER "uniform int u;\nvoid main() { gl_FragColor = vec4(u); }\n", 1 },
+		{ "vector array qualified", "uniform highp vec3 u[2];\nvoid main() { gl_Position = vec4(u[0], 1.0); }\n",
+		  FRAGMENT_HEADER "uniform mediump vec3 u[2];\nvoid main() { gl_FragColor = vec4(u[0], 1.0); }\n", 1 },
+		{ "the same qualifier", "uniform mediump float u;\nvoid main() { gl_Position = vec4(u); }\n",
+		  FRAGMENT_HEADER "uniform mediump float u;\nvoid main() { gl_FragColor = vec4(u); }\n", 0 },
+		{ "the same default", "precision mediump float;\nuniform float u;\nvoid main() { gl_Position = vec4(u); }\n",
+		  FRAGMENT_HEADER "uniform float u;\nvoid main() { gl_FragColor = vec4(u); }\n", 0 },
+		{ "int made highp", "uniform int u;\nvoid main() { gl_Position = vec4(u); }\n",
+		  FRAGMENT_HEADER "precision highp int;\nuniform int u;\nvoid main() { gl_FragColor = vec4(u); }\n", 0 },
+		{ "bool and sampler", "uniform bool b;\nvoid main() { gl_Position = vec4(b); }\n",
+		  FRAGMENT_HEADER "uniform bool b;\nuniform sampler2D t;\nvoid main() { gl_FragColor = texture2D(t, vec2(b)); }\n", 0 },
+	};
+	const char *message;
+	char label[128];
+	size_t index;
+
+	/* Two used attributes may not share a location, nor a column of a matrix. */
+	expect_program("attributes: one location", 1U, two, 1U, fragment, same, 2U, aliased);
+	expect_program("attributes: a matrix's column", 1U, matrix, 1U, fragment, over, 2U, aliased);
+	expect_program("attributes: after a matrix", 1U, matrix, 1U, fragment, apart, 2U, NULL);
+	expect_program("attributes: one not used", 1U, one_used, 1U, fragment, same, 2U, NULL);
+	expect_program("attributes: one location, not WebGL", 0U, two, 0U, fragment, same, 2U, NULL);
+	expect_program("attributes: layout locations", 2U, explicit_two, 2U, fragment3, NULL, 0U,
+		       "is at a location another attribute has");
+
+	/* Uniforms of both stages have one precision. */
+	for (index = 0U; index < sizeof(uniforms) / sizeof(uniforms[0]); index++) {
+		snprintf(label, sizeof(label), "precision: %s", uniforms[index].name);
+		message = NULL;
+		if (uniforms[index].differs)
+			message = precisions;
+		expect_program(label, 1U, uniforms[index].vertex, 1U, uniforms[index].fragment, NULL, 0U, message);
+		snprintf(label, sizeof(label), "precision: %s, not WebGL", uniforms[index].name);
+		expect_program(label, 0U, uniforms[index].vertex, 0U, uniforms[index].fragment, NULL, 0U, NULL);
+	}
+
+	/* A web page's shader is linked with another of the same version only. */
+	expect_program("versions: webgl1 and webgl2", 1U, one_used, 2U, fragment, NULL, 0U, "of the same version");
+	expect_program("versions: webgl1 and none", 1U, one_used, 0U, fragment, NULL, 0U, "of the same version");
+	expect_program("versions: none and webgl2", 0U, one_used, 2U, fragment, NULL, 0U, "of the same version");
+}
+
+/*
+ * A return far down a long function, after more statements than a small
+ * table holds, is still an early one.  The emitter runs a function that
+ * returns early inside a loop that runs once, and the source has no other
+ * loop, so the module has one OpLoopMerge.
+ */
+static void
+test_early_returns(
+	void)
+{
+	static const char *head = FRAGMENT_HEADER "uniform float u;\nfloat f(float x) {\n";
+	static const char *tail = "}\nvoid main() { gl_FragColor = vec4(f(u)); }\n";
+	static const struct {
+		const char *name;
+		const char *before;
+		const char *after;
+	} cases[] = {
+		{ "a return after 300 statements", "", "if (x > 0.5) return 1.0;\nreturn x;\n" },
+		{ "a return in a block after 300 statements", "{\n", "if (x > 0.5) { return 1.0; }\n}\nreturn x;\n" },
+		{ "a return before 300 statements", "if (x > 0.5) return 1.0;\n", "return x;\n" },
+	};
+	static const char *vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+	struct subscripts check;
+	struct glsl_program program;
+	struct source source;
+	char label[128];
+	unsigned merges;
+	size_t index;
+	int linked;
+
+	/* Each form, between 300 additions. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.text = NULL;
+		append(&source, head);
+		append(&source, cases[index].before);
+		append_times(&source, "x += 1.0;\n", 300U);
+		append(&source, cases[index].after);
+		append(&source, tail);
+		memset(&check, 0, sizeof(check));
+		check.name = cases[index].name;
+		check.webgl = 1U;
+		check.vertex = vertex;
+		check.fragment = source.text;
+		linked = link_case(&check, &program);
+		if (linked) {
+			merges = instructions(program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT], OP_LOOP_MERGE);
+			snprintf(label, sizeof(label), "early return: %s (%u loops)", cases[index].name, merges);
+			report(label, merges == 1U, NULL);
+			write_module(cases[index].name, GLSL_STAGE_FRAGMENT, program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT]);
+			glsl_program_free(&program);
+		}
+		free(source.text);
+	}
 }
 
 #endif

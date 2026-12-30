@@ -54,9 +54,14 @@ struct record_output {
 	int error;
 };
 
-/* What became of a recording: 0 or why it ended, its length, and the file kept (path empty: none). */
+/*
+ * What became of a recording: 0 or why it ended, the RECORD_DONE_* bits of its
+ * file's name, its length, and the file kept (path empty: none, or one moved
+ * or removed while it was written).
+ */
 struct record_result {
 	int error;
+	uint32_t flags;
 	int64_t duration_us;
 	uint64_t bytes;
 	char path[RECORD_PATH_MAX];
@@ -72,7 +77,8 @@ struct record_progress {
 
 /*
  * Makes the file of a recording started at now under home, and its writer
- * with config's pictures.  Returns 0 or an errno value (no file is left).
+ * with config's pictures.  Returns 0 or an errno value (no file is left),
+ * ENOSPC when the disk has less than RECORD_DISK_STOP_BYTES free.
  */
 int record_output_open(struct record_output *output, const char *home, time_t now, const struct media_writer_config *config);
 

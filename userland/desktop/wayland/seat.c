@@ -764,6 +764,13 @@ kwl_seat_button_shell(
 		return 1;
 	}
 
+	/* The bar's screen recording mark takes a press on it, which stops the recording, and its release (recording-bar.c). */
+	taken = kwl_record_mark_button(server, button, state);
+	if (taken) {
+		interactive_clear(server);
+		return 1;
+	}
+
 	/* A drag and drop takes the buttons; the release of the last one ends it (data.c). */
 	if (server->dnd_active) {
 		/* Drag-and-drop ownership supersedes a previous window operation. */
