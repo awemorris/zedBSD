@@ -17,6 +17,7 @@ KEILAND_FREEBSD_FILES_SOURCES := \
 	userland/desktop/files/ui-grid.c \
 	userland/desktop/files/dir.c \
 	userland/desktop/files/work.c \
+	userland/desktop/files/read.c \
 	userland/desktop/files/mime.c \
 	userland/desktop/files/places.c \
 	userland/desktop/files/cloud-none.c \

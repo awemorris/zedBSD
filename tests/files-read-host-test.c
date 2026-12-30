@@ -19,6 +19,7 @@
  */
 
 #include "files.h"
+#include "ops.h"
 #include "mounts.h"
 #include "work.h"
 
@@ -111,6 +112,25 @@ fm_trash_list(
 	*count = 1U;
 
 	/* Succeeded: the list is the caller's. */
+	return 0;
+}
+
+/* Joins a folder and a name. */
+int
+fm_path_join(
+	char *dst,
+	size_t size,
+	const char *folder,
+	const char *name)
+{
+	int written;
+
+	/* The two with a slash between them. */
+	written = snprintf(dst, size, "%s/%s", folder, name);
+	if (written < 0 || (size_t)written >= size)
+		return ENAMETOOLONG;
+
+	/* Succeeded: the path is written. */
 	return 0;
 }
 

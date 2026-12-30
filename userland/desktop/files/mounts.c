@@ -64,6 +64,7 @@ static uint64_t mounts_known_ms;
 static int mounts_wanted;
 
 static uint64_t mounts_now(void);
+static size_t mounts_covers(const char *mount, const char *path);
 
 /*
  * Updates known cloud mount prefixes so Trash skips scanning or creating
@@ -125,6 +126,56 @@ fm_mounts_is_cloud(
 
 	/* Not on any recorded cloud mount. */
 	return 0;
+}
+
+/*
+ * Writes the path of the mount that holds a path: the deepest of the mounts
+ * known and of the cloud drives, never the root.
+ *
+ * An empty path is written when no mount holds it, or when the mount does
+ * not fit in the room.
+ */
+void
+fm_mounts_of(
+	const char *path,
+	char *mount,
+	size_t size)
+{
+	const char *held;
+	size_t longest;
+	size_t length;
+	size_t index;
+
+	/* No room takes nothing. */
+	if (size == 0U)
+		return;
+	mount[0] = '\0';
+
+	/* The deepest of the mounts told by the desktop. */
+	held = NULL;
+	longest = 0U;
+	for (index = 0U; index < mounts_known_count; index++) {
+		length = mounts_covers(mounts_known[index].path, path);
+		if (length > longest) {
+			longest = length;
+			held = mounts_known[index].path;
+		}
+	}
+
+	/* A deeper cloud drive wins. */
+	for (index = 0U; index < mounts_cloud_count; index++) {
+		length = mounts_covers(mounts_cloud[index], path);
+		if (length > longest) {
+			longest = length;
+			held = mounts_cloud[index];
+		}
+	}
+
+	/* Writes it when it fits with its end. */
+	if (held == NULL || longest >= size)
+		return;
+	memcpy(mount, held, longest);
+	mount[longest] = '\0';
 }
 
 /*
@@ -245,6 +296,36 @@ fm_mounts_close(
 	/* Its copy and itself. */
 	free(mounts->list);
 	free(mounts);
+}
+
+/*
+ * The length of a mount's path when the path is the mount or lies below it,
+ * else 0; the root (a path of one character) covers nothing here.
+ */
+static size_t
+mounts_covers(
+	const char *mount,
+	const char *path)
+{
+	size_t length;
+	int match;
+
+	/* The root and an empty entry hold nothing. */
+	length = strlen(mount);
+	if (length <= 1U)
+		return 0U;
+
+	/* The path starts with the mount. */
+	match = strncmp(path, mount, length);
+	if (match != 0)
+		return 0U;
+
+	/* It ends there or goes on below it. */
+	if (path[length] == '\0' || path[length] == '/')
+		return length;
+
+	/* Another name that only starts the same. */
+	return 0U;
 }
 
 /* Reads the monotonic clock in milliseconds (0 when it cannot be read). */
