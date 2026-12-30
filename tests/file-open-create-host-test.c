@@ -756,6 +756,11 @@ test_refusals(void)
 	one_open("to-new", O_WRONLY, ENOENT, NULL, NULL, 0);
 	one_open("to-new", O_RDWR | O_TRUNC, ENOENT, NULL, NULL, 0);
 	one_open("plain", O_WRONLY, ENOENT, NULL, NULL, 0);
+
+	/* A missing name is missing whatever its directory would let be made. */
+	one_open("to-locked", O_WRONLY, ENOENT, NULL, NULL, 0);
+	one_open("to-locked", O_RDWR | O_TRUNC, ENOENT, NULL, NULL, 0);
+	one_open("to-case", O_WRONLY, ENOENT, NULL, NULL, 0);
 }
 
 /* O_EXCL and O_NOFOLLOW stop at the link. */

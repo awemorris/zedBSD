@@ -1034,9 +1034,8 @@ file_open_lookup_or_create(
 	else
 		namei_flags = 0;
 
-	/* An open that can change nothing only looks the path up. */
-	if (!file_access_writable(flags) &&
-	    (flags & (O_CREAT | O_TRUNC | O_APPEND)) == 0) {
+	/* An open that makes no name only looks the path up. */
+	if ((flags & O_CREAT) == 0) {
 		error = namei_path_flags_at(context, path, namei_flags, found);
 		if (error != 0)
 			return error;
@@ -1070,7 +1069,7 @@ file_open_lookup_or_create(
 	/* The checks and the creation are one namespace transaction. */
 	mount_vfs_transaction_enter(parent.p_mount);
 
-	/* Creates the file unless the name is taken or the flags forbid it. */
+	/* Creates the file unless the name is taken. */
 	error = file_open_create_locked(&parent, &last, cred, flags, mode,
 	    found);
 
@@ -1133,10 +1132,6 @@ file_open_create_locked(
 	/* Any other failure of that lookup fails the open. */
 	if (error != ENOENT && error != EOPNOTSUPP)
 		return error;
-
-	/* Without O_CREAT the name stays missing. */
-	if ((flags & O_CREAT) == 0)
-		return ENOENT;
 
 	/* The regular file a creation makes cannot take O_DIRECT; nothing is created. */
 	if ((flags & O_DIRECT) != 0)
