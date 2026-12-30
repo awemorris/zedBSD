@@ -2502,8 +2502,8 @@ glBlitFramebuffer(
 	if (read_color.samples > 1U || read_depth.samples > 1U)
 		multisampled = 1;
 	if (multisampled &&
-	    (srcX1 - srcX0 != dstX1 - dstX0 ||
-	     srcY1 - srcY0 != dstY1 - dstY0)) {
+	    ((int64_t)srcX1 - srcX0 != (int64_t)dstX1 - dstX0 ||
+	     (int64_t)srcY1 - srcY0 != (int64_t)dstY1 - dstY0)) {
 		gles_error(context, GL_INVALID_OPERATION);
 		return;
 	}

@@ -289,12 +289,12 @@ gles_read_pixels(
 	bottom = y;
 	if (bottom < 0)
 		bottom = 0;
-	right = x + width;
-	if (right > (GLint)read.extent.width)
-		right = (GLint)read.extent.width;
-	top = y + height;
-	if (top > (GLint)read.extent.height)
-		top = (GLint)read.extent.height;
+	right = (GLint)read.extent.width;
+	if ((int64_t)x + width < right)
+		right = x + width;
+	top = (GLint)read.extent.height;
+	if ((int64_t)y + height < top)
+		top = y + height;
 	if (left >= right || bottom >= top)
 		return 0;
 
@@ -1029,8 +1029,10 @@ glReadPixels(
 	if (width == 0 || height == 0)
 		return;
 
-	/* The pixels, tightly packed. */
-	rows = malloc((size_t)width * (size_t)height * pixel);
+	/* The pixels, tightly packed, when a size_t holds their bytes. */
+	rows = NULL;
+	if ((size_t)width <= SIZE_MAX / pixel / (size_t)height)
+		rows = malloc((size_t)width * (size_t)height * pixel);
 	if (rows == NULL) {
 		gles_error(context, GL_OUT_OF_MEMORY);
 		return;
