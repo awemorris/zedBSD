@@ -116,6 +116,7 @@ static void test_reading(void);
 static void test_missing(void);
 static void test_never(void);
 static void test_damaged(void);
+static void test_slow(void);
 
 /*
  * Runs every scenario, or one when CLOUD_RUN_ONLY names it; with --daemon it
@@ -173,6 +174,8 @@ main(
 		test_never();
 	if (wanted(only, "damaged"))
 		test_damaged();
+	if (wanted(only, "slow"))
+		test_slow();
 
 	if (failures != 0) {
 		printf("cloud-leave-test: FAIL (%d)\n", failures);
@@ -1145,5 +1148,29 @@ test_damaged(void)
 	}
 	CHECK(forget(&stage, found.through) == 0);
 	gone(&stage);
+	finish(&stage);
+}
+
+/* A stop that outlasts the daemon's wait for it: the copy after it is not refused. */
+static void
+test_slow(void)
+{
+	struct stage stage;
+	struct unsent found;
+	char name[256];
+	char path[700];
+
+	printf("== test_slow\n");
+	begin(&stage);
+	cut_service(graph_ctrl, 1);
+	CHECK(run(&stage, "pause", "finish_before_hash", "1") == 0);
+	write_file(&stage, "zq-slow.txt", "slow one");
+	CHECK(hold(&stage) == 0);
+	count(&stage, &found);
+	CHECK(found.copy == 1);
+	CHECK(keep(&stage, name, sizeof(name), NULL) == 0);
+	kept_path(&stage, name, "zq-slow.txt", path, sizeof(path));
+	CHECK(holds(path, "slow one"));
+	CHECK(release(&stage) == 0);
 	finish(&stage);
 }

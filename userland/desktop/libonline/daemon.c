@@ -5189,6 +5189,14 @@ daemon_worker_process_pending_hold(
 	}
 
 	(void)pthread_mutex_lock(&w->lock);
+
+	/*
+	 * A hold that took longer than the main thread waits had the calls
+	 * cancelled; what follows the hold (a copy) is not to be refused for
+	 * it.  A worker told to stop stays cancelled.
+	 */
+	if (rc == 0 && w->hold_cancel_sent != 0 && w->stop_flag == 0)
+		daemon_worker_refresh_cancel(w);
 	w->hold_pending = 0;
 	w->hold_pending_client_id = 0;
 	w->hold_cancel_sent = 0;
