@@ -1742,8 +1742,7 @@ compile_step_plain(
 	case WASM_OP_F32_REINTERPRET_I32:
 	case WASM_OP_F64_REINTERPRET_I64:
 		/* The bits stay as they are, wherever the value is. */
-		status = compile_require(state, 1U);
-		(void)status;
+		(void)compile_require(state, 1U);
 		return;
 	case WASM_OP_MEMORY_SIZE:
 		status = compile_push_own(state, 0);

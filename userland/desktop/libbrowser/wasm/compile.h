@@ -24,8 +24,20 @@
 /* The most words the code of one function has. */
 #define WASM_COMPILE_MAX_WORDS	(1U << 24)
 
+/*
+ * Turns a function the module defines, which wasm_module_check has passed,
+ * into a model of a code unit of raw numbers: its words (allocated, freed by
+ * wasm_compiled_free), its registers, its shape and its type.  type_ids has
+ * the number of each function type of the module in the process.
+ *
+ * Returns 0; E2BIG for a function that needs more registers or words than a
+ * code unit has; ENOMEM; ENOTSUP for an instruction not translated yet;
+ * EINVAL for a body that was not checked.
+ */
 int wasm_function_compile(const struct wasm_module *module, uint32_t function, const uint32_t *type_ids, struct vm_code *model);
 void wasm_compiled_free(struct vm_code *model);
+
+/* What a call of a function type takes and gives (VM_RAW_SHAPE). */
 uint64_t wasm_signature_shape(const struct wasm_module *module, uint32_t type);
 
 #endif
