@@ -542,6 +542,7 @@ ph_loop(
 	uint64_t now;
 	uint64_t second;
 	unsigned pane_flags;
+	unsigned cursor;
 	int changed;
 	int status;
 	int taken;
@@ -647,6 +648,10 @@ ph_loop(
 			phone->dirty = 1;
 		if ((pane_flags & PN_PART) != 0U)
 			phone->lit_changed = 1;
+
+		/* The pointer's shape follows the gap under it; the same shape again sends nothing. */
+		cursor = pn_cursor(&phone->view.panes);
+		(void)kl_window_set_cursor(phone->window, cursor);
 
 		/* A frame, any due pane save or drag report, then what its buttons asked. */
 		ph_draw(phone, now);

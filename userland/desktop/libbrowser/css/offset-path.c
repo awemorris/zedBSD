@@ -451,6 +451,50 @@ css_offset_path_data_compatible(
 }
 
 /*
+ * Reports whether two path() data strings are the same path: the same commands
+ * with the same numbers once every coordinate is absolute, however each was
+ * written.
+ */
+int
+css_offset_path_data_same(
+	const char *a,
+	const char *b)
+{
+	struct offset_path_cursor cursor_a;
+	struct offset_path_cursor cursor_b;
+	double args_a[OFFSET_ARGUMENTS];
+	double args_b[OFFSET_ARGUMENTS];
+	char cmd_a;
+	char cmd_b;
+	int need_a;
+	int need_b;
+	int step_a;
+	int step_b;
+	int index;
+
+	if (a == NULL || b == NULL)
+		return 0;
+
+	/* Steps both paths in lockstep and requires identical commands and numbers. */
+	offset_cursor_init(&cursor_a, a);
+	offset_cursor_init(&cursor_b, b);
+	for (;;) {
+		step_a = offset_cursor_next(&cursor_a, 1, &cmd_a, args_a, &need_a);
+		step_b = offset_cursor_next(&cursor_b, 1, &cmd_b, args_b, &need_b);
+		if (step_a < 0 || step_b < 0 || step_a != step_b)
+			return 0;
+		if (step_a == 0)
+			return 1;
+		if (cmd_a != cmd_b || need_a != need_b)
+			return 0;
+		for (index = 0; index < need_a; index++) {
+			if (args_a[index] != args_b[index])
+				return 0;
+		}
+	}
+}
+
+/*
  * Interpolates two compatible path() data strings at share in absolute
  * coordinates, returning a newly allocated NUL-terminated ASCII string in *out.
  */

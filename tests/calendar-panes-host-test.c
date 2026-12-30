@@ -60,6 +60,13 @@ static const char *const test_sha_1019_glass_editor = "0108259001c218dcb87e75ee8
 static const char *const test_sha_759_opaque = "854890d14e60ee63501b48b6ecce2f2ea1d14df767932427cf10aa46a895b1f9";
 static const char *const test_sha_759_glass = "e0d6f2e4d0b40be9e22d0ed80abc94673d1cc6581fda2fbbc2d84b01d6b10e6e";
 
+/* The pointer shape last passed to kl_window_set_cursor, or TEST_NO_CURSOR before any. */
+#define TEST_NO_CURSOR	99U
+static unsigned stub_cursor = TEST_NO_CURSOR;
+
+/* Rounds of cal_loop left before the stub dispatch ends the loop. */
+static unsigned stub_rounds_left;
+
 /* Virtual clock, window size, glass state, and present counters for the stub window. */
 static uint64_t stub_now_us = 1000000000ULL;
 static uint64_t stub_frame_cost_us;
@@ -145,6 +152,8 @@ static void test_editor_during_drag(void);
 static void test_card_and_gap_drags(void);
 static void test_guide_mode_whole_draws(void);
 static void test_keyboard_tab_and_keep(void);
+static void test_run_round(struct cal_window *cal);
+static void test_pointer_shape(void);
 
 /*
  * Runs all Calendar resizable-pane checks on the host.
@@ -188,6 +197,7 @@ main(
 	test_card_and_gap_drags();
 	test_guide_mode_whole_draws();
 	test_keyboard_tab_and_keep();
+	test_pointer_shape();
 
 	/* Releases shared font resources and any open store. */
 	cal_store_close();
@@ -287,7 +297,62 @@ kl_app_dispatch(
 	UNUSED_PARAMETER(app);
 	UNUSED_PARAMETER(timeout_ms);
 
+	/* Ends the loop once the rounds the test asked for have run. */
+	if (stub_rounds_left == 0U)
+		return 1;
+	stub_rounds_left--;
+
 	/* Never blocks in host tests. */
+	return 0;
+}
+
+/*
+ * Stub for kl_system_dispatch: the host takes no notifications.
+ */
+int
+kl_system_dispatch(
+	struct kl_system *system,
+	unsigned *changed)
+{
+	UNUSED_PARAMETER(system);
+
+	/* Nothing changed. */
+	if (changed != NULL)
+		*changed = 0U;
+
+	/* Succeeded: nothing was read. */
+	return 0;
+}
+
+/*
+ * Stub for kl_system_take_notify_event: the host has no notification events.
+ */
+int
+kl_system_take_notify_event(
+	struct kl_system *system,
+	struct kl_notify_event *event)
+{
+	UNUSED_PARAMETER(system);
+	UNUSED_PARAMETER(event);
+
+	/* Reports an empty queue. */
+	return 0;
+}
+
+/*
+ * Stub for kl_window_set_cursor: remembers what the loop passed.
+ */
+int
+kl_window_set_cursor(
+	struct kl_window *window,
+	unsigned cursor)
+{
+	UNUSED_PARAMETER(window);
+
+	/* Records the shape for the checks. */
+	stub_cursor = cursor;
+
+	/* Succeeded: the shape is taken. */
 	return 0;
 }
 
@@ -2508,5 +2573,53 @@ test_keyboard_tab_and_keep(
 	test_expect("keep-loaded-left-252", pn_width(&cal.view.panes, CAL_PANE_CALENDARS) == 252);
 	test_expect("keep-loaded-right-340", pn_width(&cal.view.panes, CAL_PANE_PANEL) == 340);
 
+	test_window_release(&cal);
+}
+
+/* Runs one round of cal_loop, so that the loop itself passes the pointer's shape. */
+static void
+test_run_round(
+	struct cal_window *cal)
+{
+	/* The dispatch lets one round run, and then ends the loop. */
+	stub_rounds_left = 1U;
+	stub_cursor = TEST_NO_CURSOR;
+	stub_now_us += 16000ULL;
+	(void)cal_loop(cal, 0U);
+}
+
+/* Checks that the loop passes the shape of the gap under the pointer. */
+static void
+test_pointer_shape(void)
+{
+	struct cal_window cal;
+	double panel_x;
+	double list_x;
+	double y;
+	int error;
+
+	/* A glass window wide enough for the calendars' list and the panel. */
+	test_open_fresh_store();
+	error = test_window_init(&cal, 1280U, TEST_HEIGHT, 1);
+	test_expect("pointer-shape-init", error == 0);
+	if (error != 0)
+		return;
+	test_window_settle(&cal);
+	panel_x = (double)(cal.view.panes.panes[CAL_PANE_PANEL].between.x + 4);
+	list_x = (double)(cal.view.panes.panes[CAL_PANE_CALENDARS].between.x + 4);
+	y = (double)TEST_HEIGHT / 2.0;
+
+	/* Each gap asks for the left and right arrows. */
+	test_send_motion(&cal, panel_x, y);
+	test_run_round(&cal);
+	test_expect("pointer-over-panel-gap", stub_cursor == KL_CURSOR_RESIZE_WIDTH);
+	test_send_motion(&cal, list_x, y);
+	test_run_round(&cal);
+	test_expect("pointer-over-list-gap", stub_cursor == KL_CURSOR_RESIZE_WIDTH);
+
+	/* Away from the gaps the shape is the arrow. */
+	test_send_motion(&cal, (list_x + panel_x) / 2.0, y);
+	test_run_round(&cal);
+	test_expect("pointer-over-month", stub_cursor == KL_CURSOR_ARROW);
 	test_window_release(&cal);
 }

@@ -1933,18 +1933,12 @@ bind_scroll_to_fragment(
 	}
 
 	/* The element the fragment names, which becomes the document's target (none when it names nothing). */
-	error = environment_fragment_target(window, fragment, &target);
-	if (error != 0)
+	error = bind_mark_fragment(window, fragment, found);
+	if (error != 0 || !*found)
 		return error;
-	if (window->document->target != target) {
-		window->document->target = target;
-		dom_note_change(&window->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
-	}
-	if (target == NULL)
-		return 0;
+	target = window->document->target;
 
 	/* The target stays alive while revealing runs scripts' toggle handlers. */
-	*found = 1;
 	target_root = &target->cell;
 	error = vm_heap_add_root(window->realm->heap, &target_root);
 	if (error != 0)
@@ -1965,6 +1959,37 @@ bind_scroll_to_fragment(
 		return error;
 
 	/* Succeeded: the target is shown. */
+	return 0;
+}
+
+/*
+ * Makes the element a fragment names (bind_scroll_to_fragment tells how) the document's target, and nothing the target when it
+ * names none, without a scroll; *found says whether it names one.
+ */
+int
+bind_mark_fragment(
+	struct bind_window *window,
+	const struct wb_buffer *fragment,
+	int *found)
+{
+	struct dom_node *target;
+	int error;
+
+	/* The element the fragment names. */
+	*found = 0;
+	error = environment_fragment_target(window, fragment, &target);
+	if (error != 0)
+		return error;
+
+	/* Another target than the one before changes what :target matches. */
+	if (window->document->target != target) {
+		window->document->target = target;
+		dom_note_change(&window->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
+	}
+	if (target != NULL)
+		*found = 1;
+
+	/* Succeeded: the target is the fragment's. */
 	return 0;
 }
 

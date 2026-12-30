@@ -3,7 +3,8 @@
 # them: the owner's worker-src at the making of a worker, then the worker's own
 # policy (its maker's for a blob: or data: script, its response's headers for
 # one from a server) for importScripts, import(), eval, fetch and a nested
-# worker.  A loopback server (python3) answers.
+# worker; the static imports of a module worker by the maker's worker-src; and
+# Trusted Types for importScripts.  A loopback server (python3) answers.
 # Last line: browser-worker-csp-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-worker-csp-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -34,6 +35,22 @@ Promise.resolve(fetch(P+'/i.js').then(function(){put('fetch ok')},function(e){pu
  w.onmessage=function(){put('nest ok');postMessage(out.join('; '))};w.onerror=function(){put('nest error');postMessage(out.join('; '))}});
 """
 
+# A module's script imports from its own origin, or from another, before anything of it runs.
+ROOT = "import '/m.js'; postMessage('module root ok');"
+CROSS = "import 'http://localhost:@PORT@/m.js'; postMessage('module cross ok');"
+BLOB = "import 'http://127.0.0.1:@PORT@/m.js';postMessage('module blob ok')"
+
+# A page that requires Trusted Types: the worker takes its policy, and asks importScripts for a TrustedScriptURL.
+TRUSTED = """<!doctype html><meta http-equiv="Content-Security-Policy" content="require-trusted-types-for 'script'"><script>
+var S=`var o=[];try{importScripts('http://127.0.0.1:@PORT@/i.js');o.push('imp ok')}catch(e){o.push('imp '+e.name+' '+e.message)}
+try{var p=trustedTypes.createPolicy('x',{createScriptURL:s=>s,createScript:s=>s});importScripts(p.createScriptURL('http://127.0.0.1:@PORT@/i.js'));o.push('timp ok')}catch(e){o.push('timp '+e.name+' '+e.message)}
+try{o.push('eval '+eval('1'))}catch(e){o.push('eval '+e.name)}
+try{o.push('teval '+eval(p.createScript('1')))}catch(e){o.push('teval '+e.name)}
+postMessage(o.join('; '))`;
+var u=URL.createObjectURL(new Blob([S]));try{new Worker(u)}catch(e){console.log('THROW '+e.name)}
+var q=trustedTypes.createPolicy('y',{createScriptURL:s=>s});var w=new Worker(q.createScriptURL(u));w.onmessage=e=>console.log('M '+e.data);w.onerror=e=>console.log('ERR '+e.message);
+</script><link rel=stylesheet href="/slow.css">"""
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -43,7 +60,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         url = urllib.parse.urlparse(self.path)
         query = urllib.parse.parse_qs(url.query, keep_blank_values=True)
         path, kind, status, extra = url.path, 'text/javascript', 200, []
-        if path == '/page':
+        if path == '/tt':
+            kind, body = 'text/html', TRUSTED.replace('@PORT@', str(port))
+        elif path == '/page':
             kind = 'text/html'
             how = query['how'][0]
             wc = urllib.parse.quote(query.get('wc', [''])[0])
@@ -52,15 +71,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 'data': "'data:text/javascript,'+encodeURIComponent(SRC)",
                 'http': "'/w.js?csp=" + wc + "'",
                 'redir': "'/redir'",
+                'mod': "'/mod.js?csp=" + wc + "'",
+                'modx': "'/modx.js?csp=" + wc + "'",
+                'bmod': 'URL.createObjectURL(new Blob([' + json.dumps(BLOB.replace('@PORT@', str(port))) + "],{type:'text/javascript'}))",
             }[how]
+            options = ",{type:'module'}" if 'mod' in how else ''
             body = ("<!doctype html><script nonce=n>var SRC=%s;var n=0;document.addEventListener('securitypolicyviolation',"
                     "function(e){console.log('PV '+e.effectiveDirective+' '+e.blockedURI+' '+e.disposition+' '+(e.target===document))});"
-                    "try{var w=new Worker(%s);w.onmessage=function(e){console.log('M '+e.data)};"
+                    "try{var w=new Worker(%s%s);w.onmessage=function(e){console.log('M '+e.data)};"
                     "w.onerror=function(e){console.log('ERR '+e.constructor.name+' '+e.message)}}"
                     "catch(e){console.log('THROW '+e.name+e.message)}</script><link rel=stylesheet href=/slow.css>"
-                    % (json.dumps(check), source))
+                    % (json.dumps(check), source, options))
         elif path == '/w.js':
             body = check
+        elif path == '/mod.js':
+            body = ROOT
+        elif path == '/modx.js':
+            body = CROSS.replace('@PORT@', str(port))
         elif path == '/m.js':
             body = 'export var a=1'
         elif path == '/i.js':
@@ -107,21 +134,25 @@ while [ ! -s "$work/port" ] && [ "$tries" -lt 50 ]; do sleep 0.1; tries=$((tries
 port=$(cat "$work/port")
 status=0
 
-# Loads the page that makes a worker: the messages and errors heard (not the worker's violation reports) and the owner's
-# reports of worker-src, without the URL blocked, must be the lines given, sorted.  The case is named: how, the page's
-# policy, the policy of the worker script's response, the lines.
-run() {
-	url=$("$python" -I -c 'import sys, urllib.parse; print("http://127.0.0.1:" + sys.argv[1] + "/page?" + urllib.parse.urlencode({"how": sys.argv[2], "csp": sys.argv[3], "wc": sys.argv[4]}))' "$port" "$1" "$2" "$3")
-	BROWSER_WORKER=1 timeout 60 "$browser" --run --async --threads --settle-ms=2500 "$url" > "$work/out" 2>&1
+# Loads a page that makes a worker: the messages and errors heard (not the worker's violation reports) and the owner's
+# reports of worker-src, without the URL blocked, must be the lines given, sorted.  Takes the URL, a name and the lines.
+heard() {
+	BROWSER_WORKER=1 timeout 60 "$browser" --run --async --threads --settle-ms=2500 "$1" > "$work/out" 2>&1
 	got=$(grep -e '^M ' -e '^ERR' -e '^PV worker-src' "$work/out" | grep -v '^M viol' | sed 's/^PV worker-src [^ ]* /PV worker-src /' | sort)
-	want=$(printf '%s\n' "$4" | sort)
+	want=$(printf '%s\n' "$3" | sort)
 	if [ "$got" = "$want" ]; then
-		echo "PASS $1 | $2 | $3"
+		echo "PASS $2"
 	else
-		echo "FAIL $1 | $2 | $3"
+		echo "FAIL $2"
 		printf '%s\n' "$got" | head -20
 		status=1
 	fi
+}
+
+# The page that makes a worker: how, the page's policy, the policy of the worker script's response, the lines.
+run() {
+	url=$("$python" -I -c 'import sys, urllib.parse; print("http://127.0.0.1:" + sys.argv[1] + "/page?" + urllib.parse.urlencode({"how": sys.argv[2], "csp": sys.argv[3], "wc": sys.argv[4]}))' "$port" "$1" "$2" "$3")
+	heard "$url" "$1 | $2 | $3" "$4"
 }
 
 ALL='M imp /i.js?s ok; imp other ok; imp data:tex ok; imp blob ok; eval ok; fetch ok; import self ok; import other ok; import data ok; nest ok'
@@ -156,6 +187,27 @@ PV worker-src enforce true'
 run blob "worker-src 'none'; $N" "" "$DENIED"
 run http "worker-src 'none'; $N" "" "$DENIED"
 run data "worker-src 'none'; $N" "" "$DENIED"
+
+# A module worker's static imports are asked of the maker's worker-src, then it runs under its own policy.
+for how in mod modx bmod; do
+	case $how in
+	mod) ok='M module root ok' ;;
+	modx) ok='M module cross ok' ;;
+	bmod) ok='M module blob ok' ;;
+	esac
+	other=$ok
+	if [ "$how" = modx ]; then other='ERR Event undefined'; fi
+	run $how "" "" "$ok"
+	run $how "$N 'self' blob:" "" "$other"
+	run $how "$N 'strict-dynamic'" "script-src 'none'" "$ok"
+	run $how "$N; worker-src 'self' blob:" "" "$other"
+	run $how "" "worker-src 'none'; script-src 'self'" "$ok"
+	run $how "" "worker-src 'self'; script-src 'none'" "$ok"
+done
+
+# importScripts takes a TrustedScriptURL under a page that requires Trusted Types.
+heard "http://127.0.0.1:$port/tt" trusted-types \
+	"M imp TypeError Failed to execute 'importScripts' on 'WorkerGlobalScope': This document requires 'TrustedScriptURL' assignment.; timp ok; eval EvalError; teval 1"
 
 if [ "$status" -eq 0 ]; then echo "$name: PASS"; else echo "$name: FAIL"; fi
 exit "$status"

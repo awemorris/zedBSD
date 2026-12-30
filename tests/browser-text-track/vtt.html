@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<meta charset="utf-8"><title>vtt</title><script src="lib.js"></script><video id="v" muted></video>
+<script>
+var T = '00:01.000 --> 00:02.000', H = 'WEBVTT\n\n';
+var files = {
+  'bom': '\ufeffWEBVTT\n\n' + T + '\nx', 'bom twice': '\ufeff\ufeffWEBVTT\n\n' + T + '\nx', 'tab after': 'WEBVTT\tq\n\n' + T + '\nx', 'lower case': 'webvtt\n\n' + T + '\nx', 'space before': ' WEBVTT\n\n' + T + '\nx',
+  'only': 'WEBVTT', 'cr': ('WEBVTT\n\n' + T + '\na\nb\n\n' + T + '\nc').replace(/\n/g, '\r'), 'crlf': ('WEBVTT\n\n' + T + '\na\nb\n\n' + T + '\nc').replace(/\n/g, '\r\n'), 'mixed': 'WEBVTT\r\n\r' + T + '\ra\n\r\n' + T + '\nc',
+  'timing in the header': 'WEBVTT\n' + T + '\nx', 'id in the header': 'WEBVTT\nid\n' + T + '\nx', 'no blank': H + T + '\na\n' + T + '\nb', 'many blanks': H + '\n\n\n' + T + '\na\n\n\n\n' + T + '\nb\n\n',
+  'id': H + 'a b --\n' + T + '\nx', 'id with arrow': H + 'a --> b\n' + T + '\nx', 'two ids': H + 'one\ntwo\n' + T + '\nx', 'no text': H + T, 'no text then': H + T + '\n\n' + T + '\nb', 'nul': H + T + '\na\0b',
+  'arrow in text': H + T + '\na\nb --> c\nd', 'note': H + 'NOTE\nx\n\nNOTEx\n' + T + '\ny\n\nNOTE ' + T + '\nz', 'style': H + 'STYLE\n::cue { color: red }\n\n' + T + '\nx', 'region': H + 'REGION\nid:f\nwidth:40%\n\n' + T + ' region:f\nx',
+  'hours': H + '100:00:01.000 --> 100:00:02.000\nx', 'one digit hour': H + '1:00:01.000 --> 1:00:02.000\nx', 'no spaces': H + '00:01.000-->00:02.000\nx', 'spaces': H + '  00:01.000 \t--> \t00:02.000  \nx',
+  'minute 60': H + '60:01.000 --> 61:02.000\nx', 'second 60': H + '00:60.000 --> 00:62.000\nx', 'two digits ms': H + '00:01.00 --> 00:02.000\nx', 'four digits ms': H + '00:01.0000 --> 00:02.000\nx', 'comma': H + '00:01,000 --> 00:02,000\nx', 'one digit minute': H + '0:01.000 --> 0:02.000\nx', 'hours 60': H + '60:00.000 --> 60:00:00.000\nx',
+  'end first': H + '00:05.000 --> 00:02.000\nx', 'same': H + '00:05.000 --> 00:05.000\nx', 'garbage after': H + T + 'x\nq', 'order': H + '00:05.000 --> 00:06.000\nb\n\n' + T + '\na', 'bad then good': H + '00:01.000 --> x\nlost\n\n' + T + '\na',
+  'text spaces': H + T + '\n  a  \n b', 'entity': H + T + '\n&amp;&lt;', 'long arrow': H + '00:01.000 ---> 00:02.000\nx', 'text blank tab': H + T + '\na\n \nb'
+};
+var settings = ['align:start', 'align:middle', 'align:center', 'align:left align:right', 'ALIGN:start', 'align: start', 'align :start', ':start align:end', 'line:5', 'line:-1', 'line:5.5', 'line:50%', 'line:50.5%', 'line:101%', 'line:-5%', 'line:5,end', 'line:5%,center', 'line:5,x', 'line:', 'line:x', 'line:+5', 'line:.5%', 'line:5.%',
+  'position:10%', 'position:10', 'position:10%,line-left', 'position:10%,center', 'position:10%,x', 'position:110%', 'size:30%', 'size:30', 'size:0%', 'size:100.0%', 'size:-1%', 'vertical:rl', 'vertical:lr', 'vertical:x', 'vertical:rl line:3', 'size:20% vertical:lr', 'size:20% line:4', 'a:b size:10%', 'size:10%\tposition:5%'];
+var v = document.getElementById('v');
+async function read(text) {
+  var k = document.createElement('track'), how; k.src = URL.createObjectURL(new Blob([text]));
+  var done = Promise.race([on(k, 'load').then(function () { return 'load'; }), on(k, 'error').then(function () { return 'error'; }), wait(3000)]);
+  v.appendChild(k); k.track.mode = 'hidden'; how = await done; k.remove();
+  return how + ' ' + Array.from(k.track.cues || [], cueText).join(' ; ');
+}
+(async function () {
+  var n, r;
+  for (n in files) { r = await read(files[n]); out(n, r); }
+  for (n of settings) { r = await read(H + T + ' ' + n + '\nx'); out(n.replace('\t', '\\t'), r.replace(/^load \|1\|2\|false\|/, '')); }
+  out('end', '');
+})();
+</script>

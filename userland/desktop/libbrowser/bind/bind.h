@@ -305,6 +305,9 @@ struct bind_media {
 	int height;
 	uint64_t decoded;		/* pictures decoded and dropped (getVideoPlaybackQuality) */
 	uint64_t dropped;
+	uint64_t presented;		/* the latest picture told to requestVideoFrameCallback: its number since the load, */
+	double picture_time;		/* its time in the media (seconds) */
+	double picture_seen;		/* and when the page saw it (ms, the window's clock) */
 };
 
 /* A media element's network state (HTMLMediaElement.networkState). */
@@ -343,6 +346,7 @@ struct bind_media {
 #define BIND_MEDIA_MUTED	8	/* value: 1 or 0 */
 #define BIND_MEDIA_PRESERVES_PITCH	9	/* value: 1 or 0 */
 #define BIND_MEDIA_CUE_AT	10	/* value: the next time (seconds) a text track cue starts or ends, NaN for none */
+#define BIND_MEDIA_FRAMES	11	/* value: 1 a script waits to be told of the video's new pictures, 0 none */
 
 /* Which time ranges of a media element bind_host.media_ranges gives. */
 #define BIND_MEDIA_BUFFERED	0
@@ -372,6 +376,7 @@ struct bind_caption {
 #define BIND_MEDIA_NOTIFY_SELECT	3	/* text: the URL chosen (NULL: the srcObject); *answer 0 no MediaSource, 1 attached, 2 not taken */
 #define BIND_MEDIA_NOTIFY_DETACH	4	/* text: NULL; the MediaSource attached to the element is closed */
 #define BIND_MEDIA_NOTIFY_CUES		5	/* text: NULL; the media reached the time of BIND_MEDIA_CUE_AT */
+#define BIND_MEDIA_NOTIFY_ADDED		6	/* text: NULL; an element with a <track> child has media now */
 
 /*
  * What an append is given and reports (bind_mse_calls.append).
@@ -519,6 +524,8 @@ struct bind_request {
 	const char *blob_type;
 	/* Whether it is for a dedicated worker's script: no connect-src is asked, and Sec-Fetch-Dest says so. */
 	int worker;
+	/* Whether it is for a <track>'s file: no connect-src is asked (the media-src was), and Sec-Fetch-Dest says so. */
+	int track;
 };
 
 /*
@@ -1876,6 +1883,12 @@ void bind_window_leave_script(struct bind_window *window, struct bind_script_sco
  * throws is reported and taken as 0.
  */
 int bind_media_notify(struct bind_window *window, struct dom_element *element, int what, const char *text, int *answer);
+/*
+ * A video a script waits on (BIND_MEDIA_FRAMES) has a new picture: the next
+ * rendering update calls the video frame callbacks.  Writes into *seen the
+ * window's time (ms) the picture was seen at.  Returns 0, or ENOMEM.
+ */
+int bind_video_frame_seen(struct bind_window *window, double *seen);
 /*
  * Appends the bytes of the Blob an object URL (blob:...) names to *out: the
  * window's own table is asked first, then those of the in-process frames of

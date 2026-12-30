@@ -2025,8 +2025,9 @@ bind_frames_unload(
 		if (list[index]->detached || list[index]->unloading)
 			continue;
 
-		/* The mark keeps the same window from hearing it twice. */
+		/* The mark keeps the same window from hearing it twice.  Its frame goes, which is no step of the page's history. */
 		bind_window_set_unloading(list[index]);
+		list[index]->going = 1;
 		status = bind_fire_page_transition(list[index], "pagehide", 0);
 		if (status == 0)
 			status = bind_window_set_hidden(list[index], 1);
@@ -2201,6 +2202,8 @@ frame_windows_apply(
 			if (!each->showing)
 				continue;
 			each->showing = 0;
+			if (!persisted)
+				each->going = 1;
 			status = bind_fire_page_transition(each, "pagehide", persisted);
 		} else if (what == FRAME_APPLY_SHOW) {
 			if (each->showing || !each->load_ended)
