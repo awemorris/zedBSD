@@ -191,6 +191,12 @@ struct ol_worker {
 	int purge_failed_restore;
 	struct daemon_worker_cmd *cmd_head;
 	struct daemon_worker_cmd *cmd_tail;
+	struct daemon_worker_cmd *hand_head;	/* the kind's commands, for the thread that does them; under lock */
+	struct daemon_worker_cmd *hand_tail;
+	pthread_cond_t hand_cond;		/* that thread's wait, with lock */
+	pthread_t hand;
+	int hand_running;			/* there is such a thread and it takes commands; under lock */
+	int hand_stop;				/* that thread is to end, whatever is listed; under lock */
 };
 
 /*
@@ -308,9 +314,13 @@ static void daemon_handle_system_events(struct ol_daemon *d);
 static void daemon_worker_reset_streams(struct ol_db *db);
 static void daemon_worker_refresh_counts(struct ol_worker *w);
 static void daemon_worker_map_outcome(struct ol_worker *w, const struct ol_outcome *outcome, int64_t now_ms);
-static void daemon_worker_add_command(struct ol_worker *w, struct daemon_worker_cmd *cmd);
+static void daemon_worker_add_command(struct ol_worker *w, struct daemon_worker_cmd *cmd, int kinds);
 static void daemon_worker_handle_commands(struct ol_worker *w);
 static void daemon_worker_do_command(struct ol_worker *w, struct daemon_worker_cmd *cmd);
+static void daemon_worker_start_hand(struct ol_worker *w);
+static void daemon_worker_stop_hand(struct ol_worker *w);
+static void *daemon_worker_hand(void *arg);
+static void daemon_drop_commands(struct daemon_worker_cmd **head, struct daemon_worker_cmd **tail);
 static void daemon_worker_refresh_cancel(struct ol_worker *w);
 static uint32_t daemon_count_core_damaged(struct ol_worker *w);
 static int daemon_collect_unsent(struct ol_worker *w, uint64_t *through_out, struct ol_unsent *u_out, uint32_t *damaged_out, uint64_t *copy_out, uint64_t *lost_out);
@@ -771,6 +781,7 @@ ol_daemon_main(
 		daemon_join_worker_thread(d.workers[i]);
 		free(d.workers[i]->settings);
 		(void)pthread_cond_destroy(&d.workers[i]->cond);
+		(void)pthread_cond_destroy(&d.workers[i]->hand_cond);
 		(void)pthread_mutex_destroy(&d.workers[i]->lock);
 		free(d.workers[i]);
 	}
@@ -2175,6 +2186,7 @@ daemon_create_account_dir(
 	(void)snprintf(w->phase, sizeof(w->phase), "%s", w->paused ? "paused" : "waiting");
 	(void)pthread_mutex_init(&w->lock, NULL);
 	daemon_init_mono_cond(&w->cond);
+	daemon_init_mono_cond(&w->hand_cond);
 
 	d->workers[d->worker_count++] = w;
 	*out_w = w;
@@ -2236,6 +2248,7 @@ daemon_scan_existing_dirs(
 		(void)snprintf(w->phase, sizeof(w->phase), "%s", w->has_forget ? "held" : (w->paused ? "paused" : "waiting"));
 		(void)pthread_mutex_init(&w->lock, NULL);
 		daemon_init_mono_cond(&w->cond);
+		daemon_init_mono_cond(&w->hand_cond);
 		d->workers[d->worker_count++] = w;
 	}
 	(void)closedir(dir);
@@ -3254,7 +3267,7 @@ daemon_handle_control_request(
 			(void)pthread_mutex_lock(&w->lock);
 			if (req->op == OL_OP_KEEP)
 				w->keeping = 1;
-			daemon_worker_add_command(w, cmd);
+			daemon_worker_add_command(w, cmd, 0);
 			(void)pthread_mutex_unlock(&w->lock);
 		}
 		break;
@@ -3315,7 +3328,7 @@ daemon_handle_control_request(
 				cmd->json = strdup(req->json != NULL ? req->json : "{}");
 				cmd->length = cmd->json != NULL ? strlen(cmd->json) : 0U;
 				(void)pthread_mutex_lock(&target->lock);
-				daemon_worker_add_command(target, cmd);
+				daemon_worker_add_command(target, cmd, 1);
 				(void)pthread_mutex_unlock(&target->lock);
 			} else {
 				(void)ol_control_server_reply_error(d->control, req->client_id, req->request, ENOTSUP);
@@ -3813,12 +3826,24 @@ daemon_worker_map_outcome(
 	(void)pthread_mutex_unlock(&w->daemon->state_lock);
 }
 
-/* Appends a command to the account's list and wakes its thread; w->lock is held. */
+/* Appends a command to the list of the thread that is to do it and wakes it; w->lock is held. */
 static void
 daemon_worker_add_command(
 	struct ol_worker *w,
-	struct daemon_worker_cmd *cmd)
+	struct daemon_worker_cmd *cmd,
+	int kinds)
 {
+	/* A kind's command does not wait for the account's thread while there is one for them. */
+	if (kinds != 0 && w->hand_running != 0) {
+		if (w->hand_tail != NULL)
+			w->hand_tail->next = cmd;
+		else
+			w->hand_head = cmd;
+		w->hand_tail = cmd;
+		(void)pthread_cond_broadcast(&w->hand_cond);
+		return;
+	}
+
 	/* The command waits its turn behind the ones already there. */
 	if (w->cmd_tail != NULL)
 		w->cmd_tail->next = cmd;
@@ -3912,6 +3937,126 @@ daemon_worker_do_command(
 	mj_free(answer);
 	free(cmd->json);
 	free(cmd);
+}
+
+/*
+ * Starts the thread that does the kind's commands, so that one is answered
+ * while the account's thread waits for the service.  Without it the account's
+ * thread does them.
+ */
+static void
+daemon_worker_start_hand(
+	struct ol_worker *w)
+{
+	struct daemon_worker_cmd *rest;
+	struct daemon_worker_cmd *cmd;
+	int kinds;
+	int error;
+
+	/* A kind with no command has nothing for the thread to do. */
+	if (w->daemon->kind->command == NULL)
+		return;
+
+	/* The thread takes commands once it is made; it waits for the lock until the list is set. */
+	(void)pthread_mutex_lock(&w->lock);
+
+	w->hand_stop = 0;
+	error = pthread_create(&w->hand, NULL, daemon_worker_hand, w);
+	if (error == 0) {
+		w->hand_running = 1;
+
+		/* What came before the thread did is listed again, the kind's commands to it, in their order. */
+		rest = w->cmd_head;
+		w->cmd_head = NULL;
+		w->cmd_tail = NULL;
+		while (rest != NULL) {
+			cmd = rest;
+			rest = cmd->next;
+			cmd->next = NULL;
+			kinds = 0;
+			if (cmd->op >= OL_OP_KIND_BASE && cmd->op != DAEMON_CMD_INTERNAL_RELEASE)
+				kinds = 1;
+			daemon_worker_add_command(w, cmd, kinds);
+		}
+	}
+
+	(void)pthread_mutex_unlock(&w->lock);
+}
+
+/* Ends the thread for the kind's commands once the one under way is done. */
+static void
+daemon_worker_stop_hand(
+	struct ol_worker *w)
+{
+	int running;
+
+	/* From here a command goes to the account's list, and what that thread has not begun stays. */
+	(void)pthread_mutex_lock(&w->lock);
+
+	running = w->hand_running;
+	w->hand_running = 0;
+	w->hand_stop = 1;
+	(void)pthread_cond_broadcast(&w->hand_cond);
+
+	(void)pthread_mutex_unlock(&w->lock);
+
+	/* The command under way ends before the kind does. */
+	if (running != 0)
+		(void)pthread_join(w->hand, NULL);
+}
+
+/* Does the kind's commands one at a time, in the order they came. */
+static void *
+daemon_worker_hand(
+	void *arg)
+{
+	struct ol_worker *w;
+	struct daemon_worker_cmd *cmd;
+
+	/* Takes one command at a time until the stop. */
+	w = (struct ol_worker *)arg;
+	for (;;) {
+		(void)pthread_mutex_lock(&w->lock);
+
+		/* Waits for a command or the stop. */
+		while (w->hand_stop == 0 && w->hand_head == NULL)
+			(void)pthread_cond_wait(&w->hand_cond, &w->lock);
+
+		/* The stop goes before the list: what is not begun is left. */
+		if (w->hand_stop != 0) {
+			(void)pthread_mutex_unlock(&w->lock);
+			break;
+		}
+		cmd = w->hand_head;
+		w->hand_head = cmd->next;
+		if (w->hand_head == NULL)
+			w->hand_tail = NULL;
+
+		(void)pthread_mutex_unlock(&w->lock);
+
+		daemon_worker_do_command(w, cmd);
+	}
+
+	/* Succeeded: the account's thread joins this one. */
+	return NULL;
+}
+
+/* Frees the commands of a list that are not going to be done; the list's lock is held. */
+static void
+daemon_drop_commands(
+	struct daemon_worker_cmd **head,
+	struct daemon_worker_cmd **tail)
+{
+	struct daemon_worker_cmd *cmd;
+
+	/* One at a time from the head. */
+	while (*head != NULL) {
+		cmd = *head;
+		*head = cmd->next;
+		free(cmd->json);
+		free(cmd);
+	}
+	*tail = NULL;
 }
 
 /* Opens DB, queue, HTTP and session handles and calls kind->begin. */
@@ -4129,6 +4274,9 @@ daemon_worker_thread(
 	int64_t now_ms;
 
 	w = (struct ol_worker *)arg;
+
+	/* The kind's commands are taken from the start, the opening included. */
+	daemon_worker_start_hand(w);
 	open_err = daemon_worker_open_handles(w);
 	now_ms = ol_clock_ms();
 
@@ -4423,20 +4571,18 @@ daemon_worker_thread(
 		}
 	}
 
+	/* Nothing of the kind's runs beside its end. */
+	daemon_worker_stop_hand(w);
 	daemon_worker_close_handles(w);
-	{
-		struct daemon_worker_cmd *cmd;
 
-		(void)pthread_mutex_lock(&w->lock);
-		while (w->cmd_head != NULL) {
-			cmd = w->cmd_head;
-			w->cmd_head = cmd->next;
-			free(cmd->json);
-			free(cmd);
-		}
-		w->cmd_tail = NULL;
-		(void)pthread_mutex_unlock(&w->lock);
-	}
+	/* What was not begun is dropped. */
+	(void)pthread_mutex_lock(&w->lock);
+
+	daemon_drop_commands(&w->cmd_head, &w->cmd_tail);
+	daemon_drop_commands(&w->hand_head, &w->hand_tail);
+
+	(void)pthread_mutex_unlock(&w->lock);
+
 	/* Tells the teardown that joining this thread no longer waits for its work. */
 	(void)pthread_mutex_lock(&w->daemon->state_lock);
 	w->ended = 1;
@@ -5112,7 +5258,7 @@ daemon_check_hold_timeouts_and_disconnects(
 					cmd->request = 0U;
 					cmd->json = strdup("{}");
 					cmd->length = 2U;
-					daemon_worker_add_command(w, cmd);
+					daemon_worker_add_command(w, cmd, 0);
 				}
 			}
 		}
@@ -5291,6 +5437,7 @@ daemon_evaluate_leaves(
 			daemon_join_worker_thread(w);
 			free(w->settings);
 			(void)pthread_cond_destroy(&w->cond);
+			(void)pthread_cond_destroy(&w->hand_cond);
 			(void)pthread_mutex_destroy(&w->lock);
 			free(w);
 			if (i + 1U < d->worker_count)
