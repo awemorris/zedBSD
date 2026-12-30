@@ -11965,6 +11965,7 @@ list_control_text(
 	int hinted;
 	int drawn;
 	int empty;
+	int align;
 	int rtl;
 	int error;
 
@@ -12103,16 +12104,12 @@ list_control_text(
 			icon = layout_from_px(16.0f * zoom);
 		total = width + icon;
 
-		/* A label that runs from the right, or starts or ends a line, is placed as a line is; a centered one stays centered. */
-		if (rtl || box->style->text_align == CSS_TEXT_ALIGN_START || box->style->text_align == CSS_TEXT_ALIGN_END) {
-			left = content.x + layout_control_lead(box->style, rtl, content.width, indent, total, 0);
-		} else {
-			left = content.x + indent;
-			if (box->style->text_align == CSS_TEXT_ALIGN_CENTER)
-				left = content.x + indent + (content.width - indent - total) / 2;
-			if (box->style->text_align == CSS_TEXT_ALIGN_RIGHT)
-				left = content.x + content.width - total;
-		}
+		/* The label is a last line, placed as a field's line is; a centered one running from the left stays centered. */
+		align = css_text_align_line(box->style, 1);
+		if (align == CSS_TEXT_ALIGN_CENTER && !rtl)
+			left = content.x + indent + (content.width - indent - total) / 2;
+		else
+			left = content.x + layout_control_lead(box->style, rtl, content.width, indent, total, 0, 1);
 
 		/* Paints the broken-image icon on the inline-start side and shifts the label past it. */
 		text_left = left;
@@ -12177,10 +12174,10 @@ list_control_text(
 	}
 
 	/* The line's place in the box.  An empty field's caret stands where a line of no width would, not by its placeholder. */
-	lead = layout_control_lead(shown_style, rtl, content.width, indent, width, 0);
+	lead = layout_control_lead(shown_style, rtl, content.width, indent, width, 0, 1);
 	caret_lead = lead;
 	if (empty)
-		caret_lead = layout_control_lead(box->style, rtl, content.width, indent, 0, 0);
+		caret_lead = layout_control_lead(box->style, rtl, content.width, indent, 0, 0, 1);
 
 	/* A kana input's caret covers the next character, or a character's width at the line's end and in an empty field. */
 	blocked = list_caret_blocks(walk, box, element);
@@ -12212,7 +12209,7 @@ list_control_text(
 	/* A negative indent is never scrolled into view: a line that runs from the right takes its scroll's range without it. */
 	bound = lead;
 	if (rtl && indent < 0)
-		bound = layout_control_lead(box->style, rtl, content.width, 0, width, 0);
+		bound = layout_control_lead(box->style, rtl, content.width, 0, width, 0, 1);
 
 	/* The scroll keeps the caret inside the content box, and no more of the box empty than it must. */
 	if (caret_lead + caret - control->scroll_x > content.width - room)
@@ -12927,7 +12924,7 @@ list_textarea(
 
 			/* An empty field's caret stands where a line of no width would, not by its placeholder. */
 			if (hinted) {
-				lead = layout_control_lead(box->style, rtl, content->width, 0, 0, 0);
+				lead = layout_control_lead(box->style, rtl, content->width, 0, 0, 0, 1);
 				caret_x = content->x - shift_x + lead;
 			}
 
@@ -13058,7 +13055,7 @@ list_select(
 		indent = layout_from_px(box->style->text_indent.value);
 		if (css_length_relative(&box->style->text_indent))
 			indent = layout_length_percent(content->width, &box->style->text_indent);
-		lead = layout_control_lead(box->style, rtl, inner.width, indent, ordered.width, 0);
+		lead = layout_control_lead(box->style, rtl, inner.width, indent, ordered.width, 0, 1);
 		list_units_line(walk, &ordered, list_control_color(box->style), inner.x + lead, top + ascent);
 		layout_units_line_end(&ordered);
 	}
