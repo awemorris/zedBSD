@@ -62,6 +62,7 @@ webgl_context_create(
 	made->session = session;
 	made->version = version;
 	made->egl = EGL_NO_CONTEXT;
+	webgl_arrays_init(made);
 	error = webgl_present_init(made);
 	if (error != 0) {
 		free(made);
@@ -94,6 +95,10 @@ webgl_context_create(
 	/* The state a new context has, with the viewport and the scissor of the buffer. */
 	webgl_state_init(made);
 	webgl_state_restore(made);
+
+	/* WebGL 2's primitive restart is always on. */
+	if (made->version == 2U)
+		glEnable(GL_PRIMITIVE_RESTART_FIXED_INDEX);
 
 	/* Succeeded: a context. */
 	*context = made;
@@ -421,6 +426,7 @@ context_limits_ask(
 	struct webgl_context *context)
 {
 	struct webgl_limits *limits;
+	GLint64 largest;
 
 	limits = &context->limits;
 	memset(limits, 0, sizeof(*limits));
@@ -444,6 +450,14 @@ context_limits_ask(
 	glGetIntegerv(GL_SUBPIXEL_BITS, &limits->subpixel_bits);
 	glGetFloatv(GL_ALIASED_LINE_WIDTH_RANGE, limits->line_width_range);
 	glGetFloatv(GL_ALIASED_POINT_SIZE_RANGE, limits->point_size_range);
+
+	/* The largest index a draw may name: OpenGL ES 2 names none, and more than 32 bits is all of them. */
+	limits->largest_index = UINT32_MAX;
+	largest = 0;
+	if (context->three)
+		glGetInteger64v(GL_MAX_ELEMENT_INDEX, &largest);
+	if (largest > 0 && largest < (GLint64)UINT32_MAX)
+		limits->largest_index = (uint32_t)largest;
 
 	/* The bindings have a fixed number of places. */
 	limits->vertex_attributes = context_limit_most(limits->vertex_attributes, WEBGL_UNITS);

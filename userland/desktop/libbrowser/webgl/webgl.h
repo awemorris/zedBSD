@@ -203,4 +203,38 @@ void webgl_stencil_op_separate(struct webgl_context *context, GLenum face, GLenu
 void webgl_object_retain(struct webgl_object *object);
 void webgl_object_drop(struct webgl_object *object);
 
+/*
+ * Buffers and vertex attributes.  A lost context does nothing for any of them
+ * (those that give a value give NULL, 0 or nothing).
+ */
+
+/* The divisor query of WebGL 2 and of the extension of WebGL 1. */
+#define WEBGL_VERTEX_ATTRIB_ARRAY_DIVISOR	0x88FEU
+
+struct webgl_object *webgl_create_buffer(struct webgl_context *context);
+void webgl_delete_buffer(struct webgl_context *context, struct webgl_object *buffer);
+int webgl_is_buffer(struct webgl_context *context, struct webgl_object *buffer);
+void webgl_bind_buffer(struct webgl_context *context, GLenum target, struct webgl_object *buffer);
+
+/* bufferData with a size: the bytes are 0. */
+void webgl_buffer_data_size(struct webgl_context *context, GLenum target, int64_t size, GLenum usage);
+
+/* bufferData and bufferSubData with bytes.  data is NULL only for the page's null; empty bytes come with a pointer that is not NULL. */
+void webgl_buffer_data(struct webgl_context *context, GLenum target, const void *data, size_t bytes, GLenum usage);
+void webgl_buffer_sub_data(struct webgl_context *context, GLenum target, int64_t offset, const void *data, size_t bytes);
+void webgl_get_buffer_parameter(struct webgl_context *context, GLenum target, GLenum parameter, struct webgl_value *value);
+
+void webgl_enable_vertex_attrib_array(struct webgl_context *context, GLuint index);
+void webgl_disable_vertex_attrib_array(struct webgl_context *context, GLuint index);
+void webgl_vertex_attrib_pointer(struct webgl_context *context, GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, int64_t offset);
+void webgl_vertex_attrib_divisor(struct webgl_context *context, GLuint index, GLuint divisor);
+
+/*
+ * vertexAttrib1f to vertexAttrib4fv: function is the WebGL name the page
+ * called, components how many numbers it takes and count how many values has.
+ */
+void webgl_vertex_attrib_floats(struct webgl_context *context, const char *function, GLuint index, unsigned components, const GLfloat *values, size_t count);
+void webgl_get_vertex_attrib(struct webgl_context *context, GLuint index, GLenum parameter, struct webgl_value *value);
+int64_t webgl_get_vertex_attrib_offset(struct webgl_context *context, GLuint index, GLenum parameter);
+
 #endif

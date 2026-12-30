@@ -80,7 +80,6 @@ struct webgl_drawbuffer {
  */
 struct webgl_bindings {
 	struct webgl_object *array_buffer;
-	struct webgl_object *element_array_buffer;
 	struct webgl_object *program;
 	struct webgl_object *framebuffer;
 	struct webgl_object *renderbuffer;
@@ -107,12 +106,60 @@ struct webgl_limits {
 	GLint subpixel_bits;
 	GLfloat line_width_range[2];
 	GLfloat point_size_range[2];
+
+	/* The largest index a draw of an indexed buffer may name. */
+	uint32_t largest_index;
 };
 
 /* The GL name of an object that went, to be deleted when its context is next used. */
 struct webgl_dead {
 	enum webgl_kind kind;
 	GLuint name;
+};
+
+/* What a buffer may be bound to; its first binding settles it for good. */
+enum webgl_buffer_type {
+	WEBGL_BUFFER_UNDECIDED = 0,
+	WEBGL_BUFFER_INDICES,
+	WEBGL_BUFFER_OTHER
+};
+
+/*
+ * A buffer.  copy is the layer's own copy of the bytes of a buffer of
+ * indices (NULL for others and for no bytes), which a draw reads to know the
+ * vertices it reaches; it always equals what OpenGL ES was given.
+ */
+struct webgl_buffer {
+	struct webgl_object object;
+	enum webgl_buffer_type type;
+	uint64_t size;
+	GLenum usage;
+	unsigned char *copy;
+};
+
+/* One vertex attribute's array.  buffer holds its object. */
+struct webgl_vertex_attribute {
+	struct webgl_object *buffer;
+	int enabled;
+	GLint size;
+	GLenum type;
+	GLboolean normalized;
+
+	/* The stride and the offset as the page gave them, and the divisor. */
+	GLsizei stride;
+	uint64_t offset;
+	GLuint divisor;
+
+	/* The bytes of one element, those from one to the next, and what the shader sees it as (GL_FLOAT, GL_INT or GL_UNSIGNED_INT). */
+	uint32_t bytes;
+	uint32_t step;
+	GLenum base;
+};
+
+/* What a vertex array object has: the buffer of the indices and the attributes. */
+struct webgl_vertex_array {
+	struct webgl_object *element_buffer;
+	struct webgl_vertex_attribute attributes[WEBGL_UNITS];
 };
 
 /*
@@ -240,6 +287,17 @@ struct webgl_context {
 	struct webgl_bindings bindings;
 	struct webgl_limits limits;
 
+	/* The arrays the page has without a vertex array object, and those in use. */
+	struct webgl_vertex_array default_arrays;
+	struct webgl_vertex_array *arrays;
+
+	/* The value of each attribute whose array is off, and what it was set as (GL_FLOAT, GL_INT or GL_UNSIGNED_INT). */
+	GLfloat current[WEBGL_UNITS][4];
+	GLenum current_base[WEBGL_UNITS];
+
+	/* Whether WebGL 1's extension of instanced arrays is on. */
+	int instanced_arrays;
+
 	/* The errors not yet asked for (one bit a kind), the reports made, and whether the loss was told. */
 	unsigned errors;
 	unsigned reports;
@@ -314,6 +372,18 @@ int webgl_object_check(struct webgl_context *context, const struct webgl_object 
 
 /* Lets the GL names of the objects that went while the context was not in use go; webgl_context_begin calls it. */
 void webgl_object_collect(struct webgl_context *context);
+
+/* What a buffer does when its last hold goes (buffer.c). */
+void webgl_buffer_end(struct webgl_object *object);
+
+/*
+ * The vertex arrays (attribute.c): the first values of a new context, the
+ * holds of one let go, and a buffer that is being deleted taken out of the
+ * attributes in use.
+ */
+void webgl_arrays_init(struct webgl_context *context);
+void webgl_arrays_release(struct webgl_vertex_array *arrays);
+void webgl_arrays_forget(struct webgl_context *context, const struct webgl_object *buffer);
 
 /* Lets the bindings go and cuts every object loose from a context that ends. */
 void webgl_object_forget(struct webgl_context *context);
