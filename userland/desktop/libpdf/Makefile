@@ -33,6 +33,7 @@ LIBPDF_SOURCES := \
 	userland/desktop/libpdf/type1.c \
 	userland/desktop/libpdf/cff.c \
 	userland/desktop/libpdf/cffdata.c \
+	userland/desktop/libpdf/cjk.c \
 	userland/desktop/libpdf/crypt.c
 
 $(eval $(call USERLAND_PACKAGE,libpdf,libpdf,*,y,library,$(LIBPDF_SOURCES),y,desktop,desktop/libpdf,base/libz desktop/libjpeg desktop/libtruetype,,shared-library,,,usr/lib))

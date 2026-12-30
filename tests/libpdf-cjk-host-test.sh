@@ -29,6 +29,33 @@ ${CC:-clang} -std=gnu11 -O1 -g -Wall -Wextra -Werror \
 	-Wl,-rpath,"$out/linux/lib" -Wl,-rpath-link,"$out/linux/lib" \
 	-o "$out/test" || { echo "$name: FAIL (build)"; exit 1; }
 
+# The national codings: every two-byte string against the browser engine's
+# decoder, and counted against Python's codecs.
+/usr/bin/python3 -I - "$out" <<'PY' || { echo "$name: FAIL (expected data)"; exit 1; }
+import struct
+import sys
+
+for codec in ("cp932", "euc_jp", "gbk", "big5hkscs", "cp949"):
+    values = []
+    for pair in range(65536):
+        try:
+            text = bytes((pair >> 8, pair & 255)).decode(codec)
+        except UnicodeDecodeError:
+            text = ""
+        values.append(ord(text) if len(text) == 1 else 0)
+    with open("%s/%s.bin" % (sys.argv[1], codec), "wb") as file:
+        file.write(struct.pack("<65536I", *values))
+PY
+/usr/bin/python3 -I userland/desktop/libpdf/tools/gen-cjk.py --check || { echo "$name: FAIL (cjk-table.inc)"; exit 1; }
+engine=userland/desktop/libbrowser/base
+${CC:-clang} -std=gnu17 -O1 -g -Wall -Wextra -Werror \
+	-I. -I"$out/linux/include" -Iuserland/desktop/libbrowser \
+	tests/libpdf-cjk-codes-host-test.c userland/desktop/libpdf/cjk.c \
+	$engine/encoding.c $engine/encoding-table.c $engine/buffer.c $engine/utf.c \
+	$engine/unicode.c $engine/unicode-case-table.c \
+	-o "$out/codes" || { echo "$name: FAIL (build codes)"; exit 1; }
+"$out/codes" "$out" || exit 1
+
 vl=userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf
 droid=userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf
 gothic=userland/desktop/fonts/gothic-a1/GothicA1-Regular.ttf
