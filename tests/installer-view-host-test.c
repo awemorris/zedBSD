@@ -545,6 +545,12 @@ test_password(void)
 	test_expect_label("s8-signin", "Root");
 	test_expect_words("s8-signin", "Locked. Use sudo.");
 
+	/* A system without sudo gives root the user's password. */
+	test_app.catalog.sudo_unit[0] = '\0';
+	test_frame();
+	test_expect_words("s8-signin", "The user's password");
+	(void)snprintf(test_app.catalog.sudo_unit, sizeof(test_app.catalog.sudo_unit), "%s", test_app.catalog.unit[0].name);
+
 	/* Back keeps what was typed. */
 	inst_back(&test_app);
 	test_expect(test_app.screen == INST_S7C, "s8: Back goes to the password");
@@ -694,6 +700,7 @@ test_start(void)
 	}
 	test_app.catalog.unit_count = i;
 	test_app.catalog.item_count = i;
+	(void)snprintf(test_app.catalog.sudo_unit, sizeof(test_app.catalog.sudo_unit), "%s", items[0].unit);
 	test_app.catalog.read = 1;
 	inst_catalog_choose(&test_app.catalog);
 	test_app.license_agreed = 1;
