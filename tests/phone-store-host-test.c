@@ -599,6 +599,68 @@ check_other_lines(
 	ph_store_close();
 }
 
+/* A contact's file that cannot be read, or is not a card, is not written over. */
+static void
+check_unkept(
+	void)
+{
+	static struct messages before;
+	static const char with_nul[] = "BEGIN:VCARD\r\nFN:Heidi\r\nTEL:090-1212-0000\r\nNOTE:a\0b\r\nEND:VCARD\r\n";
+	static const char no_end[] = "BEGIN:VCARD\r\nFN:Heidi\r\nTEL:090-1212-0000\r\nEMAIL:h@example.org\r\n";
+	char path[PATH_ROOM * 2];
+	char vcard[TEXT_ROOM];
+	char first_path[PATH_ROOM];
+	char id[64];
+	FILE *file;
+	size_t length;
+	long heidi;
+
+	/* A contact with a message in its number's folder, so that a number change would move it. */
+	start("unkept");
+	heidi = ph_store_conversation("090-1212-0000", NULL, 1);
+	add_text(heidi, 1000, "kept");
+	check(ph_store_add_contact("Heidi", "090-1212-0000", &heidi) == 0, "a contact");
+	(void)snprintf(id, sizeof(id), "%s", row(heidi)->id);
+	(void)snprintf(path, sizeof(path), "%s/contacts/%s.vcf", root, id);
+	(void)snprintf(first_path, sizeof(first_path), "%s", row(heidi)->items[0].path);
+	read_messages(&before);
+
+	/* A file with a NUL byte. */
+	file = fopen(path, "wb");
+	check(file != NULL, "the file opens");
+	if (file == NULL)
+		return;
+	(void)fwrite(with_nul, 1U, sizeof(with_nul) - 1U, file);
+	(void)fclose(file);
+	check(ph_store_change_contact(heidi, "Heidi H", "090-3434-0000") == EILSEQ, "a NUL byte refuses the change");
+	file = fopen(path, "rb");
+	length = 0U;
+	if (file != NULL) {
+		length = fread(vcard, 1U, sizeof(vcard), file);
+		(void)fclose(file);
+	}
+	check(length == sizeof(with_nul) - 1U && memcmp(vcard, with_nul, length) == 0, "the file with a NUL is byte for byte the same");
+	check(strcmp(row(heidi)->items[0].path, first_path) == 0 && strcmp(row(heidi)->name, "Heidi") == 0, "nothing moved, nothing changed");
+
+	/* A card without its end. */
+	write_file(path, no_end);
+	check(ph_store_change_contact(heidi, "Heidi H", "090-3434-0000") == EILSEQ, "a broken card refuses the change");
+	read_vcard(id, vcard, sizeof(vcard));
+	check(strcmp(vcard, no_end) == 0, "the broken card is the same");
+
+	/* A file without permission to read it (root reads it anyway). */
+	write_file(path, no_end);
+	if (geteuid() != 0) {
+		(void)chmod(path, 0000);
+		check(ph_store_change_contact(heidi, "Heidi H", "090-3434-0000") == EACCES, "an unreadable file refuses the change");
+		(void)chmod(path, 0600);
+		read_vcard(id, vcard, sizeof(vcard));
+		check(strcmp(vcard, no_end) == 0, "the unreadable file is the same");
+	}
+	check(strcmp(row(heidi)->items[0].path, first_path) == 0 && same_messages(&before), "no message moved or changed");
+	ph_store_close();
+}
+
 /* Runs every case. */
 int
 main(
@@ -618,6 +680,7 @@ main(
 	check_same_name();
 	check_failures();
 	check_other_lines();
+	check_unkept();
 
 	printf("phone-store: %d checks\n", checks);
 	if (failures != 0) {
