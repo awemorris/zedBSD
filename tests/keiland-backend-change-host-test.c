@@ -444,8 +444,9 @@ test_answers_read(
 	status = kl_backend_session_change_cancel(&test_backend);
 	check(status == ENOENT, "cancel after DONE: %d", status);
 
-	/* Lines without a change are nobody's. */
+	/* Lines without a change are nobody's (ASKED above was left to the other requests, of which none was asked). */
 	test_answer_count = 0;
+	test_session_count = 0;
 	say("ASK 7 pin\n");
 	say("NEED 7 pin\n");
 	say("CHANGE OK\n");
