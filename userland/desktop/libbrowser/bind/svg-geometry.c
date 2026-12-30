@@ -71,9 +71,10 @@ const struct bind_group_native bind_svg_values_natives[] = {
 	{ "floatText", 1, svg_values_float_text },
 	{ "angleNumber", 1, svg_values_angle_number },
 	{ "angleUnit", 1, svg_values_angle_unit },
-	{ "transformText", 1, bind_svg_transforms_text },
+	{ "attributeText", 1, bind_svg_list_text },
 	{ "transformRead", 1, bind_svg_transforms_read },
-	{ "transformWrite", 2, bind_svg_transforms_write },
+	{ "pointsRead", 1, bind_svg_points_read },
+	{ "attributeWrite", 2, bind_svg_list_write },
 	{ NULL, 0, NULL }
 };
 
@@ -114,6 +115,66 @@ bind_svg_graphics_transform_get(
 
 	/* Succeeded: the same object every time. */
 	*result = vm_value_cell(state->animated);
+	return 0;
+}
+
+/* The getter of SVGGraphicsElement's requiredExtensions, an SVGStringList. */
+int
+bind_svg_graphics_extensions_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A graphics element. */
+	element = NULL;
+	error = svg_geometry_element(realm, this_value, 1, &element);
+	if (error != 0)
+		return error;
+
+	/* Its list of the attribute. */
+	error = bind_svg_reflect_strings_of(element, "requiredExtensions", realm, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the same object every time. */
+	return 0;
+}
+
+/* The getter of SVGGraphicsElement's systemLanguage, an SVGStringList. */
+int
+bind_svg_graphics_language_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* A graphics element. */
+	element = NULL;
+	error = svg_geometry_element(realm, this_value, 1, &element);
+	if (error != 0)
+		return error;
+
+	/* Its list of the attribute. */
+	error = bind_svg_reflect_strings_of(element, "systemLanguage", realm, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the same object every time. */
 	return 0;
 }
 
