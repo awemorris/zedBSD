@@ -2960,6 +2960,8 @@ int kwl_error_code(struct kwl_client *client, uint32_t object, uint32_t code, co
 int kwl_take_fd(struct kwl_client *client);
 void kwl_delete_id(struct kwl_client *client, uint32_t id);
 void kwl_client_destroy(struct kwl_client *client);
+/* A connection the compositor makes of one end of a socket pair; NULL closes it (client-lend.c). */
+struct kwl_client *kwl_client_lend(struct kwl_server *server, int descriptor);
 char *kwl_client_program(struct kwl_client *client);
 struct kwl_object *kwl_find(struct kwl_client *client, uint32_t id);
 struct kwl_object *kwl_create(struct kwl_client *client, uint32_t id, enum kwl_kind kind, uint32_t version);
