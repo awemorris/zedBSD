@@ -1873,6 +1873,7 @@ graph_edge(
 		record->edge = graph_input_at(node, record->input)->first;
 		record->input++;
 	}
+
 	/* After its inputs, a node that hears the listener takes from it, once. */
 	if (record->edge == NULL) {
 		if (!node->hears || record->heard)
