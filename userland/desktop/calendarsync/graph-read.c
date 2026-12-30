@@ -13,8 +13,10 @@
  * into its turns there.  The first round reads the whole view as a delta and
  * the later ones only what changed, with the link the service gave.  A turn
  * has its time only, so the master of its series is asked for and put into the
- * same page as the turn, once a calendar a round.  Where the service has no
- * delta for a calendar, the calendar is marked to be read whole now and then.
+ * same page as the turn, once a calendar a round.  A master in a page is asked
+ * for in the same way, because only that reply names its removed turns, and so
+ * is the master of a removed turn that the table knows.  Where the service has
+ * no delta for a calendar, the calendar is marked to be read whole now and then.
  *
  * A page is given whole or not at all: a request for a master that fails
  * fails the page, which is then asked for again.  A page too large to take is
@@ -26,6 +28,7 @@
 #include "userland/desktop/calendar/core/item.h"
 #include "userland/desktop/calendarsync/graph-event.h"
 #include "userland/desktop/libonline/link.h"
+#include "userland/desktop/libonline/sync.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -87,6 +90,8 @@ static int page_marks(struct mj_value *root, const char *url, const char *base, 
 static void page_elements(struct cg_build *build, struct mj_value *value, struct ol_outcome *outcome);
 static int element_first(struct cg_build *build, struct mj_value *element, size_t at);
 static void element_rest(struct cg_build *build, struct mj_value *element, size_t at, struct ol_outcome *outcome);
+static void removed_turn(struct cg_build *build, const char *id, struct ol_outcome *outcome);
+static int table_item(struct cg_build *build, const char *key, struct ce_item **item);
 static void master_fetch(struct cg_build *build, const char *id, struct ol_outcome *outcome);
 static int master_read(struct cg_build *build, struct mj_value *json, const char *id);
 static int master_gone(struct cg_build *build, const char *id);
@@ -625,7 +630,7 @@ page_marks(
 	return 0;
 }
 
-/* Reads a page's elements: the masters and the removed first, then the rest. */
+/* Reads a page's elements: the removed first, then the rest with their masters. */
 static void
 page_elements(
 	struct cg_build *build,
@@ -657,7 +662,7 @@ page_elements(
 	}
 }
 
-/* Takes a removed element or a master of a series. */
+/* Takes a removed element; a removed master of a series is remembered as gone. */
 static int
 element_first(
 	struct cg_build *build,
@@ -666,6 +671,9 @@ element_first(
 {
 	struct cg_head head;
 	struct ce_item *item;
+	char key[CE_ITEM_SERIES_MAX + 1U];
+	char item_id[CE_ITEM_ID_ROOM];
+	unsigned kind;
 	int error;
 
 	/* Keeps the slot even when nothing comes into it. */
@@ -680,20 +688,27 @@ element_first(
 		return 0;
 	}
 
-	/* One the service has no more. */
-	if (head.removed) {
-		error = build_gone(build, head.id, at);
-		return error;
-	}
-	if (!head.series)
+	/* Only the removed are taken now; the rest need their masters. */
+	if (!head.removed)
 		return 0;
+	error = build_gone(build, head.id, at);
+	if (error != 0)
+		return error;
 
-	/* A master, whose start names its turns. */
+	/* A master the table knows is not asked for, however many turns go with it. */
+	kind = 0U;
+	error = ce_item_id(head.id, item_id);
+	if (error == 0)
+		error = ol_key(key, sizeof(key), build->stream->calendar->stream, item_id);
+	if (error != 0)
+		return 0;
 	item = NULL;
-	error = build_item(build, element, NULL, at, &item);
-	if (error == 0 && item != NULL)
-		error = seen_add(build->seen, head.id, &item->event->start);
+	error = table_item(build, key, &item);
+	if (item != NULL)
+		kind = item->kind;
 	ce_item_free(item);
+	if (error == 0 && kind == CE_ITEM_SERIES)
+		error = seen_add(build->seen, head.id, NULL);
 
 	/* Succeeded or out of memory. */
 	return error;
@@ -714,10 +729,24 @@ element_rest(
 	size_t place;
 	int error;
 
-	/* The removed and the masters are done; an unreadable head was counted. */
+	/* An unreadable head was counted. */
 	error = cg_event_head(element, &head);
-	if (error != 0 || head.removed || head.series)
+	if (error != 0)
 		return;
+
+	/* A turn taken out of a series changes its master's removed turns. */
+	if (head.removed) {
+		removed_turn(build, head.id, outcome);
+		return;
+	}
+
+	/* A master as a page tells it has no removed turns: it is asked for. */
+	if (head.series) {
+		master = seen_find(build->seen, head.id, &place);
+		if (master == NULL)
+			master_fetch(build, head.id, outcome);
+		return;
+	}
 
 	/* A turn needs its series. */
 	start = NULL;
@@ -746,6 +775,86 @@ element_rest(
 	ce_item_free(item);
 	if (error != 0)
 		outcome_end(outcome, OL_FAILED, error);
+}
+
+/*
+ * Asks for the master of the series a removed element belonged to, when the
+ * table's record of it names one.
+ */
+static void
+removed_turn(
+	struct cg_build *build,
+	const char *id,
+	struct ol_outcome *outcome)
+{
+	struct cg_master *master;
+	struct ce_item *turn;
+	struct ce_item *series;
+	const char *master_id;
+	char key[CE_ITEM_SERIES_MAX + 1U];
+	char item_id[CE_ITEM_ID_ROOM];
+	size_t place;
+	int error;
+
+	/* The record of the element, and of the series it names. */
+	error = ce_item_id(id, item_id);
+	if (error == 0)
+		error = ol_key(key, sizeof(key), build->stream->calendar->stream, item_id);
+	if (error != 0)
+		return;
+	turn = NULL;
+	series = NULL;
+	error = table_item(build, key, &turn);
+	if (error == 0 && turn != NULL && turn->series != NULL)
+		error = table_item(build, turn->series, &series);
+	ce_item_free(turn);
+	if (error != 0) {
+		outcome_end(outcome, OL_FAILED, error);
+		return;
+	}
+
+	/* A master not asked for yet this round, nor known to be gone. */
+	master_id = NULL;
+	if (series != NULL && series->kind == CE_ITEM_SERIES)
+		master_id = series->event->id;
+	if (master_id != NULL && master_id[0] != '\0') {
+		master = seen_find(build->seen, master_id, &place);
+		if (master == NULL)
+			master_fetch(build, master_id, outcome);
+	}
+	ce_item_free(series);
+}
+
+/*
+ * The table's record under a key; *item is NULL when there is none that can be
+ * read.  ENOMEM.
+ */
+static int
+table_item(
+	struct cg_build *build,
+	const char *key,
+	struct ce_item **item)
+{
+	struct ol_db *db;
+	void *value;
+	size_t length;
+	int gone;
+	int error;
+
+	*item = NULL;
+	db = ol_worker_db(build->stream->worker);
+	value = NULL;
+	length = 0U;
+	gone = 0;
+	error = ol_item_get(db, key, &value, &length, &gone);
+	if (error == 0)
+		error = ce_item_read(value, length, item);
+	free(value);
+	if (error == ENOMEM)
+		return ENOMEM;
+
+	/* Succeeded: the record, or none. */
+	return 0;
 }
 
 /* Asks for the master of a series and puts it into the page. */
