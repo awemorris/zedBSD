@@ -510,24 +510,6 @@ smb_client_transact(
 	return 0;
 }
 
-void
-smb_client_cancel(
-	struct smb_client *client,
-	uint32_t id)
-{
-	(void)client;
-	(void)id;
-}
-
-void
-smb_client_abandon(
-	struct smb_client *client,
-	uint32_t id)
-{
-	(void)client;
-	(void)id;
-}
-
 /*
  * Takes one answer of a request on files into its reply.
  *

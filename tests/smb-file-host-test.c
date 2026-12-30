@@ -643,9 +643,16 @@ pump_async(
 	unsigned late;
 	int error;
 
-	/* Until a message has an id to cancel with. */
+	/* Until enough messages have an id to cancel with. */
 	deadline = time(NULL) + WAIT_SECONDS;
 	for (;;) {
+		error = smb_client_next(link->client, &reply);
+		if (error == 0) {
+			check(0, "no answer is given before the interim one");
+			return;
+		}
+
+		/* The interim answers seen so far. */
 		late = 0U;
 		for (index = 0U; index < SMB_CLIENT_REQUESTS; index++) {
 			if (link->client->pending[index].used && link->client->pending[index].async_id != 0U)
@@ -654,11 +661,6 @@ pump_async(
 		if (late >= count)
 			return;
 
-		error = smb_client_next(link->client, &reply);
-		if (error == 0) {
-			check(0, "no answer is given before the interim one");
-			return;
-		}
 		if (error != EAGAIN || time(NULL) > deadline) {
 			check(0, "an interim answer comes");
 			return;
@@ -1824,8 +1826,8 @@ test_closing(void)
 	/* A read the server holds keeps the connection alive while the CREATE is answered with no credit left. */
 	(void)snprintf(context, sizeof(context), "a CLOSE that waits");
 	options_default(&options);
+	(void)snprintf(second, sizeof(second), "%s", scratch_name("waiting-second"));
 	name = scratch_name("waiting");
-	(void)snprintf(second, sizeof(second), "%s-second", name);
 	if (session_start(&server, &link, faults, &options, &tree) != 0) {
 		session_end(&server, &link);
 		return;
