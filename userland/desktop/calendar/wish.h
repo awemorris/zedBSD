@@ -21,6 +21,7 @@
 #define CAL_WISH_CREATE	1U
 #define CAL_WISH_EDIT	2U
 #define CAL_WISH_REMOVE	3U
+#define CAL_WISH_ANSWER	4U
 
 /* One operation of the editor, for the feed to turn into changes. */
 struct cal_wish {
@@ -35,6 +36,7 @@ struct cal_wish {
 	unsigned reach;
 	char name[20];		/* of the turn */
 	int tell;		/* the user agreed that others are told */
+	unsigned answer;	/* CE_ANSWER_YES, _MAYBE or _NO (an answer's) */
 };
 
 struct cal_wish *cal_wish_new(void);		/* empty; NULL without memory */

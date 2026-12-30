@@ -166,6 +166,7 @@ static void test_create(const char *base);
 static void test_reach(const char *base);
 static void test_changed(const char *base);
 static void test_rules_cut(const char *base);
+static void test_answer(const char *base);
 static void test_stopped(const char *base);
 static void test_gone(const char *base);
 static struct cf_snapshot *feed_open_on(const char *kind, struct cf_feed **feed);
@@ -219,6 +220,7 @@ main(
 		test_rules_cut(argv[1]);
 		test_stopped(argv[1]);
 		test_gone(argv[1]);
+		test_answer(argv[1]);
 		test_many(argv[1]);
 	}
 
@@ -1832,6 +1834,105 @@ test_stopped(
 		turns = count_turns(held, "Standup", "Moved");
 		CHECK(turns >= 4U);
 		CHECK(turns == (at == 2U || at == 4U ? 6U : 4U));
+		cf_close(feed);
+		cal_model_join(NULL);
+		cf_snapshot_free(held);
+		account_close(&a);
+		account_close(&b);
+	}
+}
+
+/*
+ * An answer is put as one change whatever else of the event changed, for a
+ * turn or the series; an event gone or no longer answerable is refused.
+ */
+static void
+test_answer(
+	const char *base)
+{
+	static const char *const turns[2] = { "20270112T100000", "" };
+	struct account a;
+	struct account b;
+	struct streams streams;
+	struct cf_feed *feed;
+	struct cf_snapshot *held;
+	struct cal_wish *wish;
+	struct ol_item item;
+	struct spool spool;
+	char kind[700];
+	char home[64];
+	char text[1024];
+	char patch[64];
+	const char *value;
+	size_t at;
+	int result;
+	int error;
+	int half;
+
+	/* One turn and the series, after the title changed at the service. */
+	for (at = 0; at < 2U; at++) {
+		(void)snprintf(home, sizeof(home), "answer%u", (unsigned)at);
+		home_make(base, home, kind, sizeof(kind));
+		examples_make(kind, &a, &b, &streams);
+		(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"series\",\"id\":\"s\",\"etag\":\"etag-s\",\"title\":\"Standup\",\"can\":[\"answer\"],"
+			       "\"start\":" TOKYO("20270105T100000") ",\"end\":" TOKYO("20270105T110000") ",\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=4\"]}");
+		item_set(&item, "s", text);
+		account_sync(&a, streams.work, &item, 1U);
+		items_clear(&item, 1U);
+		held = feed_open_on(kind, &feed);
+		if (held == NULL)
+			return;
+		wish = wish_on(held, "acct-a", streams.work, "s", CAL_WISH_ANSWER, at == 0U ? CE_REACH_ONE : CE_REACH_ALL, turns[at], "Standup");
+		wish->answer = CE_ANSWER_MAYBE;
+		(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"series\",\"id\":\"s\",\"etag\":\"etag-new\",\"title\":\"Renamed\",\"can\":[\"answer\"],"
+			       "\"start\":" TOKYO("20270105T100000") ",\"end\":" TOKYO("20270105T110000") ",\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=4\"]}");
+		item_set(&item, "s", text);
+		account_sync(&a, streams.work, &item, 1U);
+		items_clear(&item, 1U);
+		result = wish_put(feed, wish, &held, &error, &half);
+		CHECK(result == 1 && error == 0);
+		spool_read(&a, &spool);
+		CHECK(spool.count == 1U);
+		CHECK(spool.change[0].op == CE_OP_ANSWER);
+		CHECK(strcmp(spool.change[0].base, "etag-new") == 0);
+		value = patch_text(spool.change[0].patch, "answer", NULL, NULL, NULL, patch, sizeof(patch));
+		CHECK(value != NULL && strcmp(value, "maybe") == 0);
+		value = patch_text(spool.change[0].patch, "original", NULL, NULL, NULL, patch, sizeof(patch));
+		if (at == 0U)
+			CHECK(value != NULL && strcmp(value, "20270112T100000") == 0);
+		else
+			CHECK(value == NULL);
+		spool_clear(&spool);
+		cf_close(feed);
+		cal_model_join(NULL);
+		cf_snapshot_free(held);
+		account_close(&a);
+		account_close(&b);
+	}
+
+	/* No longer answerable, then gone: nothing is put. */
+	for (at = 0; at < 2U; at++) {
+		(void)snprintf(home, sizeof(home), "answer-gone%u", (unsigned)at);
+		home_make(base, home, kind, sizeof(kind));
+		examples_make(kind, &a, &b, &streams);
+		held = feed_open_on(kind, &feed);
+		if (held == NULL)
+			return;
+		wish = wish_on(held, "acct-a", streams.work, "l", CAL_WISH_ANSWER, CE_REACH_ALL, "", "Lunch");
+		wish->answer = CE_ANSWER_YES;
+		if (at == 0U) {
+			lunch_put(&a, streams.work, "Lunch");
+		} else {
+			item_set(&item, "l", "");
+			item.gone = 1;
+			account_sync(&a, streams.work, &item, 1U);
+			items_clear(&item, 1U);
+		}
+		result = wish_put(feed, wish, &held, &error, &half);
+		CHECK(result == 1 && error == ESTALE);
+		spool_read(&a, &spool);
+		CHECK(spool.count == 0U);
+		spool_clear(&spool);
 		cf_close(feed);
 		cal_model_join(NULL);
 		cf_snapshot_free(held);

@@ -1083,7 +1083,7 @@ feed_slot_of(
 	return NULL;
 }
 
-/* Makes the changes of a wish: a new event, or an edit or removal of the event as it is now. */
+/* Makes the changes of a wish: a new event, or an answer, edit or removal of the event as it is now. */
 static int
 feed_changes(
 	const struct feed_slot *slot,
@@ -1109,13 +1109,10 @@ feed_changes(
 		return error;
 	}
 
-	/* The event, unless it is gone or what the wish changes was changed. */
+	/* The event, unless it is gone. */
 	error = feed_find(slot, wish->key, &event);
 	if (error != 0)
 		return error;
-	fits = feed_fits(wish, event->group, event->etag);
-	if (fits != 0)
-		return fits;
 
 	/* The changes are of the event as it is now: its etag and the last change that waits. */
 	memset(&target, 0, sizeof(target));
@@ -1127,6 +1124,21 @@ feed_changes(
 	name = NULL;
 	if (wish->name[0] != '\0')
 		name = wish->name;
+	/*
+	 * An answer is made whatever else changed, while the event can still be
+	 * answered.  The organizer is told: that is what an answer is for.
+	 */
+	if (wish->kind == CAL_WISH_ANSWER) {
+		error = ce_change_answer(&target, name, wish->answer, 1, changes);
+		if (error == EACCES || error == ENOENT)
+			error = ESTALE;
+		return error;
+	}
+
+	/* An edit or removal, unless what it changes was changed since. */
+	fits = feed_fits(wish, event->group, event->etag);
+	if (fits != 0)
+		return fits;
 	if (wish->kind == CAL_WISH_REMOVE) {
 		error = ce_change_remove(&target, wish->reach, name, wish->tell, changes);
 		return error;
