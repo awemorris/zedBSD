@@ -77,4 +77,20 @@ void report_plan_default(const char *name);
 void report_plan_package(const char *name, const char *old, const char *version, uint64_t size);
 void report_plan_end(int dry_run);
 
+/*
+ * The progress of one download.  begin starts it (what is "kernel TAG" or
+ * "NAME VERSION"), progress tells the bytes so far, end closes it: complete
+ * says that all came.  On a terminal the line is written over again; elsewhere
+ * begin writes the one line there is.  With -m none of the three writes.
+ */
+void report_progress_begin(const char *what, uint64_t total);
+void report_progress(uint64_t done);
+void report_progress_end(int complete);
+
+/* Tells whether report_progress() is of any use: a person's terminal. */
+int report_on_terminal(void);
+
+/* "fetching NAME-VERSION" for a program; a person is told by the progress. */
+void report_package_fetch(const char *name, const char *version);
+
 #endif

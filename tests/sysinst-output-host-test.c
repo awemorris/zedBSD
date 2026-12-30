@@ -11,7 +11,9 @@
  * Host test of what sysinst writes about its work: the sentences for a person
  * and the lines that other programs read.  The expected text is written out
  * here from the description of the two forms, and each call is made with the
- * standard output and the standard error turned to a file each.
+ * standard output and the standard error turned to a file each.  The line of a
+ * download is checked on a terminal, a pseudo-terminal whose width the test
+ * sets and whose output processing it turns off.
  *
  *   sh tests/sysinst-output-host-test.sh
  *
@@ -20,9 +22,13 @@
 
 #include "../userland/base/sysinst/report.c"
 
+#include <fcntl.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <termios.h>
 #include <unistd.h>
 
 /* The longest text one check writes. */
@@ -39,6 +45,10 @@ static int saved_error;
 /* The number of checks that did not hold. */
 static int failures;
 
+/* The two ends of the pseudo-terminal the progress of a download is written to. */
+static int terminal_master;
+static int terminal_slave;
+
 static void capture_start(void);
 static void capture_read(FILE *file, char *text, size_t capacity);
 static void capture_check(const char *what, const char *output, const char *error);
@@ -49,6 +59,14 @@ static void check_messages_machine(void);
 static void check_messages_person(void);
 static void check_plan_machine(void);
 static void check_plan_person(void);
+static void terminal_open(void);
+static void terminal_width(unsigned columns);
+static void terminal_start(void);
+static void terminal_check(const char *what, const char *expected);
+static void terminal_show(const char *text);
+static void check_progress_machine(void);
+static void check_progress_pipe(void);
+static void check_progress_terminal(void);
 
 int
 main(
@@ -67,12 +85,16 @@ main(
 	check_steps_machine();
 	check_messages_machine();
 	check_plan_machine();
+	check_progress_machine();
 
 	/* The sentences for a person. */
 	report_set_machine(0);
 	check_steps_person();
 	check_messages_person();
 	check_plan_person();
+	check_progress_pipe();
+	terminal_open();
+	check_progress_terminal();
 
 	/* The sizes. */
 	check_size(0, "0 bytes");
@@ -394,4 +416,263 @@ check_plan_person(
 		      "  averylongpackagename  a default package, to be installed\n"
 		      "Nothing was changed (-n).\n",
 		      "");
+}
+
+/* Opens the pseudo-terminal, with no processing of what is written to it. */
+static void
+terminal_open(
+	void)
+{
+	struct termios settings;
+	const char *name;
+
+	/* The two ends. */
+	terminal_master = posix_openpt(O_RDWR | O_NOCTTY);
+	if (terminal_master < 0 || grantpt(terminal_master) != 0 || unlockpt(terminal_master) != 0) {
+		perror("pty");
+		exit(1);
+	}
+	name = ptsname(terminal_master);
+	if (name == NULL) {
+		perror("ptsname");
+		exit(1);
+	}
+	terminal_slave = open(name, O_RDWR | O_NOCTTY);
+	if (terminal_slave < 0) {
+		perror(name);
+		exit(1);
+	}
+
+	/* A newline that is written is read as it is. */
+	if (tcgetattr(terminal_slave, &settings) != 0) {
+		perror("tcgetattr");
+		exit(1);
+	}
+	settings.c_oflag &= (tcflag_t)~OPOST;
+	if (tcsetattr(terminal_slave, TCSANOW, &settings) != 0) {
+		perror("tcsetattr");
+		exit(1);
+	}
+}
+
+/* Sets the width the terminal tells. */
+static void
+terminal_width(
+	unsigned columns)
+{
+	struct winsize size;
+
+	/* Only the columns matter. */
+	memset(&size, 0, sizeof(size));
+	size.ws_row = 24;
+	size.ws_col = (unsigned short)columns;
+	if (ioctl(terminal_slave, TIOCSWINSZ, &size) != 0) {
+		perror("TIOCSWINSZ");
+		exit(1);
+	}
+}
+
+/* Turns the standard output to the terminal. */
+static void
+terminal_start(
+	void)
+{
+	/* What was written before stays on the real stream. */
+	fflush(stdout);
+	saved_output = dup(1);
+	if (saved_output < 0 || dup2(terminal_slave, 1) < 0)
+		exit(1);
+}
+
+/* Writes a text with its carriage returns and newlines made visible. */
+static void
+terminal_show(
+	const char *text)
+{
+	const char *cursor;
+
+	/* Each byte, the two controls as words. */
+	for (cursor = text; *cursor != '\0'; cursor++) {
+		if (*cursor == '\r')
+			fputs("\\r", stdout);
+		else if (*cursor == '\n')
+			fputs("\\n", stdout);
+		else
+			fputc(*cursor, stdout);
+	}
+}
+
+/* Puts the real stream back and compares what reached the terminal with what was expected. */
+static void
+terminal_check(
+	const char *what,
+	const char *expected)
+{
+	struct pollfd watched;
+	char written[OUTPUT_TEXT_MAX];
+	size_t used;
+	ssize_t count;
+	int ready;
+	int difference;
+
+	/* Puts the stream back. */
+	fflush(stdout);
+	dup2(saved_output, 1);
+	close(saved_output);
+
+	/* Reads until nothing more comes for a while. */
+	used = 0;
+	for (;;) {
+		watched.fd = terminal_master;
+		watched.events = POLLIN;
+		watched.revents = 0;
+		ready = poll(&watched, 1, 100);
+		if (ready <= 0)
+			break;
+		count = read(terminal_master, written + used, sizeof(written) - 1 - used);
+		if (count <= 0)
+			break;
+		used += (size_t)count;
+	}
+	written[used] = '\0';
+
+	/* Shows what was received, and compares. */
+	printf("terminal %s: ", what);
+	terminal_show(written);
+	printf("\n");
+	difference = strcmp(written, expected);
+	if (difference != 0) {
+		printf("FAIL terminal %s, wanted: ", what);
+		terminal_show(expected);
+		printf("\n");
+		failures++;
+	}
+}
+
+/* The progress of a download, and the line of a package, as a program reads them. */
+static void
+check_progress_machine(
+	void)
+{
+	/* The download writes nothing of its own; the package's name is told. */
+	capture_start();
+	report_progress_begin("a 1.0", 1000);
+	report_progress(500);
+	report_progress_end(1);
+	report_package_fetch("a", "1.0");
+	capture_check("machine progress", "fetching a-1.0\n", "");
+}
+
+/* The progress of a download when what is written is not a terminal. */
+static void
+check_progress_pipe(
+	void)
+{
+	int terminal;
+
+	/* One line at the start, and no carriage return. */
+	capture_start();
+	terminal = report_on_terminal();
+	report_progress_begin("kernel r2701-uat-22", 14700000);
+	report_progress(4200000);
+	report_progress_end(1);
+	report_package_fetch("a", "1.0");
+	capture_check("person progress in a pipe", "Downloading kernel r2701-uat-22 (14.7 MB)...\n", "");
+	if (terminal != 0) {
+		printf("FAIL a file is not a terminal\n");
+		failures++;
+	}
+}
+
+/* The line of a download on a terminal. */
+static void
+check_progress_terminal(
+	void)
+{
+	/* A download from the start to the end; a step that comes at once is not written. */
+	terminal_width(80);
+	terminal_start();
+	report_download("kernel", "r2701-uat-22", 14700000);
+	report_progress(1000000);
+	usleep(250000);
+	report_progress(4200000);
+	report_progress(4200001);
+	report_progress(14700000);
+	report_progress_end(1);
+	terminal_check("whole download",
+		       "\rDownloading kernel r2701-uat-22: 0 bytes of 14.7 MB (0%)"
+		       "\rDownloading kernel r2701-uat-22: 4.2 MB of 14.7 MB (28%)"
+		       "\rDownloading kernel r2701-uat-22: 14.7 MB of 14.7 MB (100%)"
+		       "\rDownloading kernel r2701-uat-22: 14.7 MB of 14.7 MB (100%)\n");
+
+	/* A shorter line has blanks over what the longer one left. */
+	terminal_start();
+	report_progress_begin("kernel r2701-uat-22", 14700000);
+	usleep(250000);
+	report_progress(999999);
+	usleep(250000);
+	report_progress(1000000);
+	report_progress_end(0);
+	terminal_check("shorter line",
+		       "\rDownloading kernel r2701-uat-22: 0 bytes of 14.7 MB (0%)"
+		       "\rDownloading kernel r2701-uat-22: 1000.0 KB of 14.7 MB (6%)"
+		       "\rDownloading kernel r2701-uat-22: 1.0 MB of 14.7 MB (6%)   \n");
+
+	/* A failure in the middle leaves the last line written and ends it. */
+	terminal_start();
+	report_progress_begin("kernel r2701-uat-22", 14700000);
+	usleep(250000);
+	report_progress(4200000);
+	report_progress_end(0);
+	terminal_check("failure in the middle",
+		       "\rDownloading kernel r2701-uat-22: 0 bytes of 14.7 MB (0%)"
+		       "\rDownloading kernel r2701-uat-22: 4.2 MB of 14.7 MB (28%)\n");
+
+	/* A width of 40 holds the sizes alone; the blanks reach no further than the width. */
+	terminal_start();
+	report_progress_begin("kernel r2701-uat-22", 14700000);
+	terminal_width(40);
+	usleep(250000);
+	report_progress(4200000);
+	report_progress_end(0);
+	terminal_check("width 40",
+		       "\rDownloading kernel r2701-uat-22: 0 bytes of 14.7 MB (0%)"
+		       "\r4.2 MB of 14.7 MB (28%)                \n");
+
+	/* A width of 10 holds the percentage alone. */
+	terminal_width(10);
+	terminal_start();
+	report_progress_begin("kernel r2701-uat-22", 14700000);
+	report_progress_end(0);
+	terminal_check("width 10", "\r0%\n");
+
+	/* A terminal that does not tell its width is taken to be 80 columns. */
+	terminal_width(0);
+	terminal_start();
+	report_progress_begin("kernel r2701-uat-22", 14700000);
+	report_progress_end(0);
+	terminal_check("width unknown", "\rDownloading kernel r2701-uat-22: 0 bytes of 14.7 MB (0%)\n");
+
+	/* More than the whole is not told. */
+	terminal_width(80);
+	terminal_start();
+	report_progress_begin("kernel r2701-uat-22", 14700000);
+	report_progress(20000000);
+	report_progress_end(0);
+	terminal_check("more than the whole",
+		       "\rDownloading kernel r2701-uat-22: 0 bytes of 14.7 MB (0%)"
+		       "\rDownloading kernel r2701-uat-22: 14.7 MB of 14.7 MB (100%)\n");
+
+	/* A download of nothing is whole. */
+	terminal_start();
+	report_progress_begin("x 1", 0);
+	report_progress_end(1);
+	terminal_check("nothing to download",
+		       "\rDownloading x 1: 0 bytes of 0 bytes (100%)"
+		       "\rDownloading x 1: 0 bytes of 0 bytes (100%)\n");
+
+	/* The line of a package's fetch is the program's; a person is told by the progress. */
+	terminal_start();
+	report_package_fetch("a", "1.0");
+	terminal_check("package fetch", "");
 }

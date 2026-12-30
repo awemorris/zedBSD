@@ -18,9 +18,20 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
 
 /* The longest text of a size, with its unit. */
 #define REPORT_SIZE_MAX		32
+
+/* The longest name of what is downloaded, and the longest line of its progress. */
+#define REPORT_WHAT_MAX		256
+#define REPORT_LINE_MAX		384
+
+/* The width of a terminal that does not tell its own, and how often a line of progress is written over, in ms. */
+#define REPORT_WIDTH_DEFAULT	80
+#define REPORT_PERIOD_MS	200
 
 /* The words of one step: the one a program reads, the sentence a person reads. */
 struct report_step_text {
@@ -38,6 +49,19 @@ static int report_machine;
 static int report_plan_open;
 static uint64_t report_plan_total;
 
+/*
+ * The download whose line is being written over on a terminal: whether there is
+ * one, its name, its whole and done bytes, the bytes of the text on the line
+ * now, and when it was last written.  report_progress_begin() fills them and
+ * report_progress_end() ends it.
+ */
+static int report_progress_active;
+static char report_progress_what[REPORT_WHAT_MAX];
+static uint64_t report_progress_total;
+static uint64_t report_progress_done;
+static size_t report_progress_length;
+static uint64_t report_progress_time;
+
 /* The texts of the steps, in the order of enum report_step. */
 static const struct report_step_text report_step_texts[] = {
 	{ "update", "Checking for updates..." },
@@ -52,6 +76,8 @@ static const struct report_step_text report_step_texts[] = {
 
 static void report_size_text(uint64_t size, char *text, size_t capacity);
 static void report_plan_head(void);
+static void report_progress_draw(void);
+static uint64_t report_milliseconds(void);
 
 /*
  * Chooses the form of what is written: the lines for a program (machine set),
@@ -100,16 +126,18 @@ report_download(
 	const char *tag,
 	uint64_t size)
 {
-	char text[REPORT_SIZE_MAX];
+	char what[REPORT_WHAT_MAX];
 
 	/* A program is told the step; the bytes that come are told by the download. */
 	if (report_machine) {
 		printf("STEP download %s %s\n", part, tag);
-	} else {
-		report_size_text(size, text, sizeof(text));
-		printf("Downloading %s %s (%s)...\n", part, tag, text);
+		fflush(stdout);
+		return;
 	}
-	fflush(stdout);
+
+	/* A person is told by the progress of the download. */
+	snprintf(what, sizeof(what), "%s %s", part, tag);
+	report_progress_begin(what, size);
 }
 
 /*
@@ -393,6 +421,123 @@ report_plan_end(
 }
 
 /*
+ * Starts the progress of one download: its line on a terminal, and elsewhere
+ * the one line that tells it.
+ */
+void
+report_progress_begin(
+	const char *what,
+	uint64_t total)
+{
+	char text[REPORT_SIZE_MAX];
+	int terminal;
+
+	/* A program is told by the lines of the download itself. */
+	if (report_machine)
+		return;
+
+	/* A pipe or a file gets one line, and nothing is written over. */
+	terminal = report_on_terminal();
+	if (!terminal) {
+		report_size_text(total, text, sizeof(text));
+		printf("Downloading %s (%s)...\n", what, text);
+		fflush(stdout);
+		return;
+	}
+
+	/* The line starts at nothing downloaded. */
+	snprintf(report_progress_what, sizeof(report_progress_what), "%s", what);
+	report_progress_total = total;
+	report_progress_done = 0;
+	report_progress_length = 0;
+	report_progress_active = 1;
+	report_progress_draw();
+}
+
+/*
+ * Tells the bytes downloaded so far.
+ */
+void
+report_progress(
+	uint64_t done)
+{
+	uint64_t now;
+
+	/* Only a line that is being written over changes. */
+	if (!report_progress_active)
+		return;
+
+	/* A download is never told to be more than it is. */
+	if (done > report_progress_total)
+		done = report_progress_total;
+	report_progress_done = done;
+
+	/* The line is not written too often, but the whole is always written. */
+	now = report_milliseconds();
+	if (done < report_progress_total && now - report_progress_time < REPORT_PERIOD_MS)
+		return;
+	report_progress_draw();
+}
+
+/*
+ * Ends the progress of a download: complete says that all of it came.  The line
+ * that is there stays, and what follows starts on the next one.
+ */
+void
+report_progress_end(
+	int complete)
+{
+	/* Only a line that is being written over has to be ended. */
+	if (!report_progress_active)
+		return;
+
+	/* A whole download is shown whole. */
+	if (complete) {
+		report_progress_done = report_progress_total;
+		report_progress_draw();
+	}
+	fputc('\n', stdout);
+	fflush(stdout);
+	report_progress_active = 0;
+}
+
+/*
+ * Tells whether a person's terminal is written to, where a line can be written
+ * over.
+ */
+int
+report_on_terminal(
+	void)
+{
+	int terminal;
+
+	/* A program reads its lines, wherever they go. */
+	if (report_machine)
+		return 0;
+
+	/* The standard output is what the lines are written to. */
+	terminal = isatty(STDOUT_FILENO);
+	if (terminal)
+		return 1;
+	return 0;
+}
+
+/*
+ * Writes that a package file is being fetched.
+ */
+void
+report_package_fetch(
+	const char *name,
+	const char *version)
+{
+	/* A person is told by the progress of the download. */
+	if (!report_machine)
+		return;
+	printf("fetching %s-%s\n", name, version);
+	fflush(stdout);
+}
+
+/*
  * Writes a size in bytes, or in KB, MB or GB of 1000 with one decimal, as the
  * desktop writes sizes.
  */
@@ -426,4 +571,83 @@ report_plan_head(
 		return;
 	printf("These will be changed:\n");
 	report_plan_open = 1;
+}
+
+/*
+ * Writes the line of the download over the one there: as much of it as the
+ * width of the terminal holds, with blanks over what a longer one left.
+ */
+static void
+report_progress_draw(
+	void)
+{
+	struct winsize size;
+	char done_text[REPORT_SIZE_MAX];
+	char total_text[REPORT_SIZE_MAX];
+	char line[REPORT_LINE_MAX];
+	size_t limit;
+	size_t length;
+	size_t covered;
+	unsigned percent;
+	int width;
+	int error;
+
+	/* The width is read each time, so that a window made narrower is followed. */
+	width = REPORT_WIDTH_DEFAULT;
+	error = ioctl(STDOUT_FILENO, TIOCGWINSZ, &size);
+	if (error == 0 && size.ws_col != 0)
+		width = size.ws_col;
+
+	/* The last column is left free, as writing it wraps on some terminals. */
+	limit = (size_t)width - 1U;
+
+	/* How far it is; a download of nothing is whole. */
+	percent = 100;
+	if (report_progress_total > 0U)
+		percent = (unsigned)(report_progress_done * 100U / report_progress_total);
+	report_size_text(report_progress_done, done_text, sizeof(done_text));
+	report_size_text(report_progress_total, total_text, sizeof(total_text));
+
+	/* The longest of the three texts that fits, or the shortest. */
+	snprintf(line, sizeof(line), "Downloading %s: %s of %s (%u%%)", report_progress_what, done_text, total_text, percent);
+	length = strlen(line);
+	if (length > limit) {
+		snprintf(line, sizeof(line), "%s of %s (%u%%)", done_text, total_text, percent);
+		length = strlen(line);
+	}
+	if (length > limit) {
+		snprintf(line, sizeof(line), "%u%%", percent);
+		length = strlen(line);
+	}
+
+	/* The line, and blanks over the rest of the one before it, which the width may have shortened. */
+	fputc('\r', stdout);
+	fputs(line, stdout);
+	covered = report_progress_length;
+	if (covered > limit)
+		covered = limit;
+	while (covered > length) {
+		fputc(' ', stdout);
+		covered--;
+	}
+	fflush(stdout);
+	report_progress_length = length;
+	report_progress_time = report_milliseconds();
+}
+
+/* Reads the clock that does not go back, in milliseconds. */
+static uint64_t
+report_milliseconds(
+	void)
+{
+	struct timespec now;
+	int error;
+
+	/* A clock that cannot be read reads as zero; the whole of a download is still written at its end. */
+	error = clock_gettime(CLOCK_MONOTONIC, &now);
+	if (error != 0)
+		return 0;
+
+	/* Succeeded: the time in milliseconds. */
+	return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
 }
