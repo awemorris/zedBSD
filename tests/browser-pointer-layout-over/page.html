@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>What a layout brings under the pointer</title>
+<style>
+html, body { margin: 0; height: 100%; }
+div { position: absolute; left: 0; top: 0; width: 100px; height: 100px; }
+</style>
+<div id="under"></div>
+<div id="over"></div>
+<div id="full" style="top: 200px"></div>
+<script>
+const name = e => e && (e.id || e.nodeName);
+const hovered = () => console.log('T hover ' + [...document.querySelectorAll(':hover')].map(name).join('>'));
+for (const type of ['pointerover', 'pointerout', 'mouseover', 'mouseout', 'mousemove', 'click'])
+	addEventListener(type, e => console.log('T ' + type + ' ' + name(e.target)), true);
+over.onclick = () => { over.remove(); setTimeout(hovered, 300); };
+under.onclick = () => { under.style.left = '300px'; setTimeout(hovered, 300); };
+full.onclick = () => { full.innerHTML = '<div id="inner"></div>'; setTimeout(hovered, 300); };
+</script>
