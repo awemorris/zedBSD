@@ -1926,8 +1926,12 @@ bluetooth, sound, battery, input method, virtual desktops). They are driven by
 the same compositor and reached by applications such as Settings through
 libkeiland. While a user session is active, the compositor also supervises the
 per-kind online synchronization daemons (`mailsync`, `calendarsync`,
-`cloudsync`) when enabled by accounts, background settings, or held local state,
-and surfaces Cloud Storage sync progress, pauses, and error alerts in the
+`cloudsync`) when enabled by accounts, background settings, or held local state.
+`mailsync` is started on a connection the compositor makes itself
+(`WAYLAND_SOCKET`), so its news of new mail (`kl_system_mail_arrived`) is
+believed by that connection and not by an `app_id` it could claim; a daemon that
+loses the connection and does not end within 10 seconds is stopped. The
+compositor also surfaces Cloud Storage sync progress, pauses, and error alerts in the
 system bar and status panel when a storage account and `cloudsync` exist.
 
 **Cloud Storage popup.** The cloud icon, and the Cloud Storage row of the

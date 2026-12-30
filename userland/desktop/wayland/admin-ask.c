@@ -75,7 +75,6 @@
 #include <keiland/keiland.h>
 
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1464,8 +1463,8 @@ admin_allow(
 
 /*
  * Makes a client of the compositor's end of a connection lent to a
- * program run as root.  Returns the client, or NULL (the descriptor is
- * closed then).
+ * program run as root (client-lend.c).  Returns the client, or NULL (the
+ * descriptor is closed then).
  */
 static struct kwl_client *
 admin_lend(
@@ -1473,41 +1472,17 @@ admin_lend(
 	int descriptor)
 {
 	struct kwl_client *client;
-	struct kwl_object *display;
-	int flags;
 
-	/* The connection is read without waiting, like every other. */
-	flags = fcntl(descriptor, F_GETFL);
-	if (flags >= 0)
-		flags = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK);
-	if (flags < 0) {
-		printf("KWL ADMIN lend-failed step=nonblock errno=%d\n", errno);
-		(void)close(descriptor);
-		return NULL;
-	}
-
-	/* The connection's state. */
-	client = calloc(1, sizeof(*client));
+	/* The connection; a lack of memory says nothing, a descriptor not made ready is logged. */
+	client = kwl_client_lend(server, descriptor);
 	if (client == NULL) {
-		(void)close(descriptor);
+		if (errno != ENOMEM)
+			printf("KWL ADMIN lend-failed step=nonblock errno=%d\n", errno);
 		return NULL;
 	}
 
 	/* It is lent to a program run as root: its windows may say so. */
-	client->fd = descriptor;
-	client->server = server;
-	client->number = ++server->client_serial;
-	client->connected_ms = kwl_milliseconds();
 	client->admin_lent = 1U;
-	client->next = server->clients;
-	server->clients = client;
-
-	/* The display, the connection's first object. */
-	display = kwl_create(client, 1, KWL_DISPLAY, 1);
-	if (display == NULL) {
-		kwl_client_destroy(client);
-		return NULL;
-	}
 
 	/* Succeeded: the connection is served from the next pass. */
 	printf("KWL CLIENT client=%llu fd=%d admin=1\n", (unsigned long long)client->number, descriptor);
