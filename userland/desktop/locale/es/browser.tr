@@ -81,23 +81,25 @@ msg	Choose File	Elegir archivo
 msg	Files for this page	Archivos para esta página
 # userland/desktop/browser/shell/files.c:89
 msg	All files	Todos los archivos
-# userland/desktop/browser/shell/library-view.c:398
+# userland/desktop/browser/shell/library-view.c:411
 msg	Search history	Buscar en el historial
-# userland/desktop/browser/shell/library-view.c:645
+# userland/desktop/browser/shell/library-view.c:658
 msg	Loading...	Cargando...
-# userland/desktop/browser/shell/library-view.c:653
+# userland/desktop/browser/shell/library-view.c:666
 msg	History cannot be read.	No se puede leer el historial.
-# userland/desktop/browser/shell/library-view.c:655
+# userland/desktop/browser/shell/library-view.c:668
 msg	No pages yet	Aún no hay páginas
-# userland/desktop/browser/shell/library-view.c:656
+# userland/desktop/browser/shell/library-view.c:669
 msg	Nothing found	No se encontró nada
-# userland/desktop/browser/shell/library-view.c:702
+# userland/desktop/browser/shell/library-view.c:715
 msg	Today	Hoy
-# userland/desktop/browser/shell/library-view.c:707
+# userland/desktop/browser/shell/library-view.c:720
 msg	Yesterday	Ayer
-# userland/desktop/browser/shell/library-view.c:729
+# userland/desktop/browser/shell/library-view.c:742
 ctx	date	{1} {2}	{2} {1}
-# userland/desktop/browser/shell/library-view.c:734
+# userland/desktop/browser/shell/library-view.c:747
 ctx	date	{1} {2}, {3}	{2} {1} {3}
+# userland/desktop/browser/shell/library-window.c:129, userland/desktop/browser/shell/library-window.c:400
+msg	Library	Biblioteca
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	Nueva pestaña

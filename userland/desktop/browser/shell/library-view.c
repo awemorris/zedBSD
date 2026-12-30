@@ -48,6 +48,9 @@
 #define LIBRARY_HOST_MAX	512U
 #define LIBRARY_WORDS_MAX	128U
 
+/* The key F, which goes to the search with Control. */
+#define LIBRARY_KEY_F		33U
+
 /* The widgets' numbers. */
 #define LIBRARY_ID_SEARCH	1U
 #define LIBRARY_ID_LIST		2U
@@ -248,8 +251,9 @@ library_view_draw(
 }
 
 /*
- * Takes a key no widget took: the down arrow moves to the list, and Control
- * with Enter opens the selected page behind.
+ * Takes a key no widget took: the down arrow moves to the list, Control with
+ * F goes to the search with its words selected, and Control with Enter opens
+ * the selected page behind.
  */
 int
 library_view_key(
@@ -268,6 +272,15 @@ library_view_key(
 		if (first < 0)
 			return 0;
 		view->to_list = 1;
+		view->redraw = 1;
+		return 1;
+	}
+
+	/* Control with F goes to the search, its words selected to be typed over. */
+	if (event->code == LIBRARY_KEY_F && (event->modifiers & KL_MOD_CTRL) != 0U) {
+		view->focus_wanted = LIBRARY_ID_SEARCH;
+		view->search.anchor = 0U;
+		view->search.caret = view->search.length;
 		view->redraw = 1;
 		return 1;
 	}

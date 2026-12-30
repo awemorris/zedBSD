@@ -81,23 +81,25 @@ msg	Choose File	选择文件
 msg	Files for this page	此页面可用的文件
 # userland/desktop/browser/shell/files.c:89
 msg	All files	所有文件
-# userland/desktop/browser/shell/library-view.c:398
+# userland/desktop/browser/shell/library-view.c:411
 msg	Search history	搜索历史记录
-# userland/desktop/browser/shell/library-view.c:645
+# userland/desktop/browser/shell/library-view.c:658
 msg	Loading...	正在加载...
-# userland/desktop/browser/shell/library-view.c:653
+# userland/desktop/browser/shell/library-view.c:666
 msg	History cannot be read.	无法读取历史记录。
-# userland/desktop/browser/shell/library-view.c:655
+# userland/desktop/browser/shell/library-view.c:668
 msg	No pages yet	还没有页面
-# userland/desktop/browser/shell/library-view.c:656
+# userland/desktop/browser/shell/library-view.c:669
 msg	Nothing found	未找到任何内容
-# userland/desktop/browser/shell/library-view.c:702
+# userland/desktop/browser/shell/library-view.c:715
 msg	Today	今天
-# userland/desktop/browser/shell/library-view.c:707
+# userland/desktop/browser/shell/library-view.c:720
 msg	Yesterday	昨天
-# userland/desktop/browser/shell/library-view.c:729
+# userland/desktop/browser/shell/library-view.c:742
 ctx	date	{1} {2}	{1}{2}日
-# userland/desktop/browser/shell/library-view.c:734
+# userland/desktop/browser/shell/library-view.c:747
 ctx	date	{1} {2}, {3}	{3}年{1}{2}日
+# userland/desktop/browser/shell/library-window.c:129, userland/desktop/browser/shell/library-window.c:400
+msg	Library	资料库
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	新建标签页

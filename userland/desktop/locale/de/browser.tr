@@ -81,23 +81,25 @@ msg	Choose File	Datei auswählen
 msg	Files for this page	Dateien für diese Seite
 # userland/desktop/browser/shell/files.c:89
 msg	All files	Alle Dateien
-# userland/desktop/browser/shell/library-view.c:398
+# userland/desktop/browser/shell/library-view.c:411
 msg	Search history	Verlauf durchsuchen
-# userland/desktop/browser/shell/library-view.c:645
+# userland/desktop/browser/shell/library-view.c:658
 msg	Loading...	Wird geladen...
-# userland/desktop/browser/shell/library-view.c:653
+# userland/desktop/browser/shell/library-view.c:666
 msg	History cannot be read.	Der Verlauf kann nicht gelesen werden.
-# userland/desktop/browser/shell/library-view.c:655
+# userland/desktop/browser/shell/library-view.c:668
 msg	No pages yet	Noch keine Seiten
-# userland/desktop/browser/shell/library-view.c:656
+# userland/desktop/browser/shell/library-view.c:669
 msg	Nothing found	Nichts gefunden
-# userland/desktop/browser/shell/library-view.c:702
+# userland/desktop/browser/shell/library-view.c:715
 msg	Today	Heute
-# userland/desktop/browser/shell/library-view.c:707
+# userland/desktop/browser/shell/library-view.c:720
 msg	Yesterday	Gestern
-# userland/desktop/browser/shell/library-view.c:729
+# userland/desktop/browser/shell/library-view.c:742
 ctx	date	{1} {2}	{2}. {1}
-# userland/desktop/browser/shell/library-view.c:734
+# userland/desktop/browser/shell/library-view.c:747
 ctx	date	{1} {2}, {3}	{2}. {1} {3}
+# userland/desktop/browser/shell/library-window.c:129, userland/desktop/browser/shell/library-window.c:400
+msg	Library	Bibliothek
 # userland/desktop/browser/shell/tabs.c:522
 msg	New Tab	Neuer Tab
