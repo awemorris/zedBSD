@@ -81,6 +81,7 @@ main(
 		return 1;
 	}
 
+	/* Succeeded: every check held. */
 	printf("calculator-icon: PASS\n");
 	return 0;
 }
@@ -93,6 +94,8 @@ check(
 {
 	if (good)
 		return;
+
+	/* Counts it and says which. */
 	failures++;
 	printf("FAIL: %s\n", what);
 }
@@ -106,6 +109,7 @@ test_names(
 	int shown;
 	int monitor;
 
+	/* The name and the app id find the picture. */
 	named = kwl_icon_named("calculator");
 	shown = kwl_icon_for_app_id("calculator");
 	monitor = kwl_icon_named("monitor");
@@ -128,6 +132,7 @@ test_picture(
 	size_t index;
 	int differs;
 
+	/* The two pictures at one size. */
 	kwl_icon_raster(GLASS_ICON_APP_CALCULATOR, PICTURE_SIDE, calculator, PICTURE_SIDE);
 	kwl_icon_raster(GLASS_ICON_APP_MONITOR, PICTURE_SIDE, monitor, PICTURE_SIDE);
 
@@ -144,6 +149,7 @@ test_picture(
 		}
 	}
 
+	/* They are not the same picture. */
 	differs = memcmp(calculator, monitor, sizeof(calculator));
 	check(differs != 0, "differs from the System Monitor's picture");
 }
@@ -173,6 +179,7 @@ write_sheet(
 	int shift;
 	int closed;
 
+	/* The sheet's ground. */
 	for (index = 0U; index < SHEET_WIDTH * SHEET_HEIGHT; index++)
 		sheet[index] = SHEET_GROUND;
 
@@ -192,9 +199,13 @@ write_sheet(
 						ground = (ground * (255U - alpha) + ((pixel >> shift) & 0xffU) * alpha) / 255U;
 						colour |= ground << shift;
 					}
+
+					/* Puts the pixel on the sheet. */
 					sheet[(top + row) * SHEET_WIDTH + left + column] = colour;
 				}
 			}
+
+			/* The next picture stands at its right. */
 			left += sides[size] + SHEET_GAP;
 		}
 	}
@@ -203,6 +214,8 @@ write_sheet(
 	file = fopen(path, "wb");
 	if (file == NULL)
 		return -1;
+
+	/* The header, then each pixel's three colours. */
 	fprintf(file, "P6\n%u %u\n255\n", SHEET_WIDTH, SHEET_HEIGHT);
 	for (index = 0U; index < SHEET_WIDTH * SHEET_HEIGHT; index++) {
 		bytes[0] = (unsigned char)(sheet[index] >> 16);
@@ -210,6 +223,8 @@ write_sheet(
 		bytes[2] = (unsigned char)sheet[index];
 		(void)fwrite(bytes, 1U, sizeof(bytes), file);
 	}
+
+	/* The file is whole only if it closes. */
 	closed = fclose(file);
 	if (closed != 0)
 		return -1;
