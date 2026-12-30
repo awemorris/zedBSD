@@ -80,10 +80,10 @@ kwl_edge_classify_band(
 }
 
 /*
- * Tells whether the swipe in from an edge does nothing with what covers the
- * desktop (KWL_EDGE_COVER_*): App Home and Wiseview do not lead to each
- * other, so the top edge's (to Wiseview) is dead on App Home, and the bottom
- * edge's (to App Home) on Wiseview.
+ * Tells whether the swipe in from an edge does not open its screen with what
+ * covers the desktop (KWL_EDGE_COVER_*): App Home and Wiseview do not lead to
+ * each other, so the top edge's (to Wiseview) is dead on App Home, and the
+ * bottom edge's (to App Home) on Wiseview.
  */
 int
 kwl_edge_swipe_dead(
