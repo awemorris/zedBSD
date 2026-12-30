@@ -92,6 +92,7 @@ static int restored_none(void *context, const struct cl_write *write, char fresh
 static void send_changes(struct env *env);
 static int unsettled(struct env *env);
 static void wait_settled(struct env *env);
+static void wait_writes(struct env *env, unsigned left);
 static void wait_hashing(int count);
 static void expect_size(struct env *env, const char *path, uint64_t size);
 static void expect_time(struct env *env, const char *path, int64_t modified);
@@ -111,6 +112,16 @@ static void test_names(const char *base);
 static void test_unlinked_then_written(const char *base);
 static void test_made_but_unsure_then_removed(const char *base);
 static void test_renamed_while_open(const char *base);
+static size_t live_at_root(struct cl_model *model);
+static void expect_content(struct cl_model *model, const char *id, const char *want);
+static void test_saved_by_rename(const char *base);
+static void test_replaced_and_moved_on(const char *base);
+static void test_killed_after_the_move(const char *base);
+static void test_killed_between_name_and_move(const char *base);
+static void test_renamed_before_the_close(const char *base);
+static void test_folder_over_empty_folder(const char *base);
+static void test_two_writers_after_rename(const char *base);
+static void test_killed_in_rename(const char *base);
 static void scenario(struct env *env, int acks);
 static void ack(int acks, const char *name, const char *bytes);
 static void check_after_kill(const char *base, const char *name, struct cl_model *model, const char *acks);
@@ -283,6 +294,14 @@ cl_engine_test_stop_hook(
 	const char *tag)
 {
 	(void)tag;
+}
+
+/* The mount's test hook: the same kill. */
+void
+cl_mount_test_stop_hook(
+	const char *tag)
+{
+	cl_store_test_stop_hook(tag);
 }
 
 int
@@ -482,19 +501,38 @@ unsettled(
 	return ol_db_next(env->db, "k/w/", NULL, key, sizeof(key)) == 0 && strncmp(key, "k/w/", 4U) == 0;
 }
 
-/* Waits, five seconds at most, until every write is settled. */
+/* Waits, five seconds at most, until only left writes are not settled. */
 static void
-wait_settled(
-	struct env *env)
+wait_writes(
+	struct env *env,
+	unsigned left)
 {
+	char cursor[OL_DB_KEY_MAX + 1U];
+	char key[OL_DB_KEY_MAX + 1U];
+	const char *after;
+	unsigned count;
 	int tries;
 
 	for (tries = 0; tries < 500; tries++) {
-		if (unsettled(env) == 0)
+		count = 0U;
+		after = NULL;
+		while (ol_db_next(env->db, "k/w/", after, key, sizeof(key)) == 0 && strncmp(key, "k/w/", 4U) == 0) {
+			(void)snprintf(cursor, sizeof(cursor), "%s", key);
+			after = cursor;
+			count++;
+		}
+		if (count <= left)
 			return;
 		(void)usleep(10000U);
 	}
 	CHECK(0 && "a write was not settled");
+}
+
+static void
+wait_settled(
+	struct env *env)
+{
+	wait_writes(env, 0U);
 }
 
 static void
@@ -600,8 +638,13 @@ expect_file(
 	struct fake_file *file;
 	char bytes[512];
 	size_t got;
+	int error;
 
-	CHECK(fake_open(env->session, path, 0U, &file) == 0);
+	error = fake_open(env->session, path, 0U, &file);
+	if (error != 0) {
+		fprintf(stderr, "open %s: %s\n", path, strerror(error));
+		exit(1);
+	}
 	got = 0U;
 	CHECK(fake_read(file, 0U, bytes, sizeof(bytes), &got) == 0);
 	if (got != strlen(want) || memcmp(bytes, want, got) != 0) {
@@ -1307,6 +1350,554 @@ test_renamed_while_open(
 	cl_model_destroy(&model);
 }
 
+/* How many things the top of the service shows. */
+static size_t
+live_at_root(
+	struct cl_model *model)
+{
+	size_t count;
+	size_t index;
+
+	count = 0U;
+	(void)pthread_mutex_lock(&model->lock);
+	for (index = 0U; index < model->item_count; index++) {
+		if (model->items[index].used != 0 && model->items[index].trashed == 0 &&
+		    strcmp(model->items[index].parent, model->root_id) == 0)
+			count++;
+	}
+	(void)pthread_mutex_unlock(&model->lock);
+	return count;
+}
+
+static void
+expect_content(
+	struct cl_model *model,
+	const char *id,
+	const char *want)
+{
+	struct cl_model_item item;
+
+	CHECK(cl_model_get_item(model, id, &item) == 0);
+	if (item.trashed != 0 || item.len != strlen(want) || memcmp(item.bytes, want, item.len) != 0) {
+		fprintf(stderr, "model %s: \"%.*s\" trashed %d, not \"%s\"\n", id, (int)item.len,
+		    (const char *)item.bytes, item.trashed, want);
+		exit(1);
+	}
+	free(item.bytes);
+}
+
+/*
+ * A program saves by writing a temporary file and renaming it over the file:
+ * every state of the temporary file over every state of the file.
+ */
+static void
+test_saved_by_rename(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_model_item item;
+	struct fake_file *saved;
+	struct fake_file *landed;
+	uint64_t replaced;
+	char name[64];
+	char id[128];
+	int from;
+	int onto;
+	int there;
+
+	for (from = 0; from < 5; from++) {
+		for (onto = 0; onto < 5; onto++) {
+			cl_model_init(&model, 'q', 0, 0, 0U);
+			there = onto == 0 || onto == 1 || onto == 4;
+			if (there != 0)
+				CHECK(cl_model_put_file(&model, model.root_id, "d.txt", "old d", 5U, 1000, id) == 0);
+			(void)snprintf(name, sizeof(name), "saved-%d-%d", from, onto);
+			env_open(&env, base, name, &model);
+			env_round(&env);
+			saved = NULL;
+			landed = NULL;
+
+			/* A temporary file already at the service is made first. */
+			if (from == 2 || from == 4) {
+				program_create(&env, "t.tmp", from == 2 ? "new s" : "first s");
+				wait_settled(&env);
+				send_changes(&env);
+				env_round(&env);
+			}
+
+			/* The file renamed onto. */
+			if (onto == 1) {
+				program_write(&env, "d.txt", USERFS_OPEN_TRUNCATE, 0U, "pending d");
+				wait_settled(&env);
+			} else if (onto == 2) {
+				program_create(&env, "d.txt", "made d");
+				wait_settled(&env);
+			} else if (onto == 3) {
+				CHECK(fake_create(env.session, "d.txt", &landed) == 0);
+				CHECK(fake_write(landed, 0U, "open d", 6U) == 0);
+			} else if (onto == 4) {
+				CHECK(fake_create(env.session, "x.tmp", &landed) == 0);
+				CHECK(fake_write(landed, 0U, "onto d", 6U) == 0);
+				CHECK(fake_rename(env.session, "x.tmp", "d.txt", 0U, NULL) == 0);
+			}
+
+			/* The temporary file. */
+			if (from == 0) {
+				CHECK(fake_create(env.session, "t.tmp", &saved) == 0);
+				CHECK(fake_write(saved, 0U, "new s", 5U) == 0);
+			} else if (from == 1) {
+				program_create(&env, "t.tmp", "new s");
+				wait_writes(&env, landed != NULL ? 1U : 0U);
+			} else if (from == 3) {
+				program_create(&env, "t.tmp", "first s");
+				wait_writes(&env, landed != NULL ? 1U : 0U);
+			}
+			if (from == 3 || from == 4) {
+				CHECK(fake_open(env.session, "t.tmp", USERFS_OPEN_TRUNCATE, &saved) == 0);
+				CHECK(fake_write(saved, 0U, "new s", 5U) == 0);
+			}
+
+			replaced = 0U;
+			CHECK(fake_rename(env.session, "t.tmp", "d.txt", 0U, &replaced) == 0);
+			CHECK(onto == 5 || replaced != 0U);
+			expect_gone(&env, "t.tmp");
+			if (from != 0 && from != 3 && from != 4) {
+				expect_size(&env, "d.txt", 5U);
+				expect_file(&env, "d.txt", "new s");
+			}
+			if (saved != NULL)
+				fake_close(saved);
+			if (landed != NULL)
+				fake_close(landed);
+			expect_gone(&env, "t.tmp");
+			expect_file(&env, "d.txt", "new s");
+			wait_settled(&env);
+			send_changes(&env);
+			env_round(&env);
+			expect_gone(&env, "t.tmp");
+			expect_file(&env, "d.txt", "new s");
+			expect_model(&model, model.root_id, "d.txt", "new s");
+			if (live_at_root(&model) != 1U) {
+				fprintf(stderr, "%s: %zu at the top\n", name, live_at_root(&model));
+				exit(1);
+			}
+			/* A temporary file the service never had leaves D its id. */
+			if (there != 0 && from != 2 && from != 4)
+				expect_content(&model, id, "new s");
+			if (there != 0 && (from == 2 || from == 4)) {
+				CHECK(cl_model_get_item(&model, id, &item) == 0);
+				CHECK(item.trashed != 0);
+				free(item.bytes);
+			}
+			env_close(&env);
+			cl_model_destroy(&model);
+		}
+	}
+}
+
+/*
+ * A file that took another's name is then replaced, removed or moved: the one
+ * it replaced never shows again.
+ */
+static void
+test_replaced_and_moved_on(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_model_item item;
+	struct fake_file *second;
+	char name[64];
+	char id[128];
+	const char *last;
+	int state;
+	int then;
+
+	for (state = 0; state < 3; state++) {
+		for (then = 0; then < 6; then++) {
+			cl_model_init(&model, 'q', 0, 0, 0U);
+			CHECK(cl_model_put_file(&model, model.root_id, "f1.txt", "one", 3U, 1000, id) == 0);
+			(void)snprintf(name, sizeof(name), "moved-on-%d-%d", state, then);
+			env_open(&env, base, name, &model);
+			env_round(&env);
+			second = NULL;
+
+			/* f2 takes f1's name. */
+			if (state == 0) {
+				CHECK(fake_create(env.session, "f2.tmp", &second) == 0);
+				CHECK(fake_write(second, 0U, "two", 3U) == 0);
+			} else {
+				program_create(&env, "f2.tmp", "two");
+				wait_settled(&env);
+				if (state == 2) {
+					send_changes(&env);
+					env_round(&env);
+				}
+			}
+			CHECK(fake_rename(env.session, "f2.tmp", "f1.txt", 0U, NULL) == 0);
+
+			if (then == 0) {
+				program_create(&env, "f3.tmp", "three");
+				wait_writes(&env, second != NULL ? 1U : 0U);
+				CHECK(fake_rename(env.session, "f3.tmp", "f1.txt", 0U, NULL) == 0);
+				expect_file(&env, "f1.txt", "three");
+			} else if (then == 1) {
+				CHECK(fake_unlink(env.session, "f1.txt") == 0);
+				expect_gone(&env, "f1.txt");
+			} else {
+				CHECK(fake_rename(env.session, "f1.txt", "g.txt", 0U, NULL) == 0);
+				expect_gone(&env, "f1.txt");
+				expect_file(&env, "g.txt", "two");
+				/* A second rename, at once or after the first one went. */
+				if (then >= 4) {
+					if (then == 5)
+						send_changes(&env);
+					CHECK(fake_rename(env.session, "g.txt", "h.txt", 0U, NULL) == 0);
+					expect_gone(&env, "g.txt");
+					expect_file(&env, "h.txt", "two");
+				}
+				if (then >= 3)
+					program_create(&env, "f1.txt", "again");
+			}
+			/* Sent while f2 is open still: the thing moved with its old bytes. */
+			if (second != NULL && then >= 3) {
+				wait_writes(&env, 1U);
+				send_changes(&env);
+				expect_model(&model, model.root_id, then == 3 ? "g.txt" : "h.txt", "one");
+				expect_model(&model, model.root_id, "f1.txt", "again");
+				CHECK(live_at_root(&model) == 2U);
+			}
+			if (second != NULL)
+				fake_close(second);
+			wait_settled(&env);
+			send_changes(&env);
+			env_round(&env);
+
+			if (then == 0) {
+				expect_file(&env, "f1.txt", "three");
+				expect_model(&model, model.root_id, "f1.txt", "three");
+				CHECK(live_at_root(&model) == 1U);
+			} else if (then == 1) {
+				expect_gone(&env, "f1.txt");
+				CHECK(live_at_root(&model) == 0U);
+				CHECK(cl_model_get_item(&model, id, &item) == 0);
+				CHECK(item.trashed != 0);
+				free(item.bytes);
+			} else {
+				last = then >= 4 ? "h.txt" : "g.txt";
+				expect_file(&env, last, "two");
+				expect_model(&model, model.root_id, last, "two");
+				if (then == 2) {
+					expect_gone(&env, "f1.txt");
+					CHECK(live_at_root(&model) == 1U);
+				} else {
+					expect_file(&env, "f1.txt", "again");
+					expect_model(&model, model.root_id, "f1.txt", "again");
+					CHECK(live_at_root(&model) == 2U);
+				}
+			}
+			expect_gone(&env, "f2.tmp");
+			env_close(&env);
+			cl_model_destroy(&model);
+		}
+	}
+}
+
+/*
+ * The daemon dies after the thing whose place a new write took has moved at the
+ * service, the write still open: the thing keeps its old bytes there, the new
+ * file under the old name stays, and the next daemon sends what was written.
+ */
+static void
+test_killed_after_the_move(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct env next;
+	struct fake_file *second;
+	char id[128];
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	CHECK(cl_model_put_file(&model, model.root_id, "f1.txt", "one", 3U, 1000, id) == 0);
+	env_open(&env, base, "killed-after-move", &model);
+	env_round(&env);
+
+	CHECK(fake_create(env.session, "f2.tmp", &second) == 0);
+	CHECK(fake_write(second, 0U, "two", 3U) == 0);
+	CHECK(fake_rename(env.session, "f2.tmp", "f1.txt", 0U, NULL) == 0);
+	CHECK(fake_rename(env.session, "f1.txt", "g.txt", 0U, NULL) == 0);
+	program_create(&env, "f1.txt", "again");
+	wait_writes(&env, 1U);
+	send_changes(&env);
+	fake_flush(second);
+	env_kill(&env);
+
+	expect_model(&model, model.root_id, "g.txt", "one");
+	expect_model(&model, model.root_id, "f1.txt", "again");
+	CHECK(live_at_root(&model) == 2U);
+	fake_close(second);
+	userfs_session_close(env.session);
+
+	env_open(&next, base, "killed-after-move", &model);
+	wait_settled(&next);
+	send_changes(&next);
+	env_round(&next);
+	expect_model(&model, model.root_id, "g.txt", "two");
+	expect_model(&model, model.root_id, "f1.txt", "again");
+	CHECK(live_at_root(&model) == 2U);
+	env_close(&next);
+	cl_model_destroy(&model);
+}
+
+/*
+ * A daemon killed between the new name of the write and the MOVE of the thing
+ * it replaces: what was written arrives, and under the new name.
+ */
+static void
+test_killed_between_name_and_move(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *second;
+	char id[128];
+	pid_t child;
+	int status;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	CHECK(cl_model_put_file(&model, model.root_id, "f1.txt", "one", 3U, 1000, id) == 0);
+	(void)fflush(stdout);
+	child = fork();
+	CHECK(child >= 0);
+	if (child == 0) {
+		env_open(&env, base, "killed-between", &model);
+		env_round(&env);
+		CHECK(fake_create(env.session, "f2.tmp", &second) == 0);
+		CHECK(fake_write(second, 0U, "two", 3U) == 0);
+		CHECK(fake_sync(second) == 0);
+		CHECK(fake_rename(env.session, "f2.tmp", "f1.txt", 0U, NULL) == 0);
+		(void)snprintf(stop_tag, sizeof(stop_tag), "%s", "rename_after_name");
+		stop_skip = 0;
+		(void)fake_rename(env.session, "f1.txt", "g.txt", 0U, NULL);
+		_exit(0);
+	}
+	CHECK(waitpid(child, &status, 0) == child);
+	CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+
+	env_open(&env, base, "killed-between", &model);
+	wait_settled(&env);
+	send_changes(&env);
+	env_round(&env);
+	expect_model(&model, model.root_id, "g.txt", "two");
+	expect_file(&env, "g.txt", "two");
+	expect_gone(&env, "f1.txt");
+	CHECK(live_at_root(&model) == 1U);
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/* Renamed over the file and then on, before the close. */
+static void
+test_renamed_before_the_close(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	char name[64];
+	char id[128];
+	int waiting;
+
+	for (waiting = 0; waiting < 2; waiting++) {
+		cl_model_init(&model, 'q', 0, 0, 0U);
+		CHECK(cl_model_put_file(&model, model.root_id, "d.txt", "old", 3U, 1000, id) == 0);
+		(void)snprintf(name, sizeof(name), "before-close-%d", waiting);
+		env_open(&env, base, name, &model);
+		env_round(&env);
+		if (waiting != 0) {
+			program_write(&env, "d.txt", USERFS_OPEN_TRUNCATE, 0U, "pending");
+			wait_settled(&env);
+		}
+		CHECK(fake_create(env.session, "t.tmp", &file) == 0);
+		CHECK(fake_write(file, 0U, "new", 3U) == 0);
+		CHECK(fake_rename(env.session, "t.tmp", "d.txt", 0U, NULL) == 0);
+		CHECK(fake_rename(env.session, "d.txt", "e.txt", 0U, NULL) == 0);
+		CHECK(fake_write(file, 3U, " text", 5U) == 0);
+		fake_close(file);
+		wait_settled(&env);
+		send_changes(&env);
+		env_round(&env);
+		expect_gone(&env, "d.txt");
+		expect_gone(&env, "t.tmp");
+		expect_file(&env, "e.txt", "new text");
+		expect_model(&model, model.root_id, "e.txt", "new text");
+		CHECK(live_at_root(&model) == 1U);
+		env_close(&env);
+		cl_model_destroy(&model);
+	}
+}
+
+/* A folder renamed onto an empty folder, which the service has or not. */
+static void
+test_folder_over_empty_folder(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_model_item item;
+	uint64_t replaced;
+	char name[64];
+	char id[128];
+	int there;
+
+	for (there = 0; there < 2; there++) {
+		cl_model_init(&model, 'q', 0, 0, 0U);
+		if (there != 0)
+			CHECK(cl_model_mkdir(&model, model.root_id, "b", id) == 0);
+		(void)snprintf(name, sizeof(name), "folder-over-%d", there);
+		env_open(&env, base, name, &model);
+		env_round(&env);
+		if (there == 0)
+			CHECK(fake_mkdir(env.session, "b") == 0);
+		CHECK(fake_mkdir(env.session, "a") == 0);
+		program_create(&env, "a/f.txt", "in a");
+		wait_settled(&env);
+		replaced = 0U;
+		CHECK(fake_rename(env.session, "a", "b", 0U, &replaced) == 0);
+		CHECK(replaced != 0U);
+		expect_gone(&env, "a");
+		expect_file(&env, "b/f.txt", "in a");
+		send_changes(&env);
+		env_round(&env);
+		expect_file(&env, "b/f.txt", "in a");
+		CHECK(live_at_root(&model) == 1U);
+		CHECK(cl_model_find_live(&model, model.root_id, "b", &item) == 0);
+		expect_model(&model, item.id, "f.txt", "in a");
+		free(item.bytes);
+		env_close(&env);
+		cl_model_destroy(&model);
+	}
+}
+
+/*
+ * A file being made is written again while it is renamed over a file: only its
+ * own writes leave no copy beside; a change another machine made after the
+ * first bytes arrived is kept, and the new bytes go beside it.
+ */
+static void
+test_two_writers_after_rename(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	char name[64];
+	char id[128];
+	int theirs;
+	int seen;
+
+	for (theirs = 0; theirs < 2; theirs++) {
+		for (seen = 0; seen < 2; seen++) {
+			cl_model_init(&model, 'q', 0, 0, 0U);
+			CHECK(cl_model_put_file(&model, model.root_id, "d.txt", "old", 3U, 1000, id) == 0);
+			(void)snprintf(name, sizeof(name), "two-%d-%d", theirs, seen);
+			env_open(&env, base, name, &model);
+			env_round(&env);
+			program_create(&env, "t.tmp", "first");
+			wait_settled(&env);
+			CHECK(fake_open(env.session, "t.tmp", 0U, &file) == 0);
+			CHECK(fake_write(file, 5U, " more", 5U) == 0);
+			CHECK(fake_rename(env.session, "t.tmp", "d.txt", 0U, NULL) == 0);
+			send_changes(&env);
+			expect_content(&model, id, "first");
+			if (theirs != 0)
+				CHECK(cl_model_update_file(&model, id, "theirs", 6U, 2000) == 0);
+			if (seen != 0)
+				env_round(&env);
+			fake_close(file);
+			wait_settled(&env);
+			send_changes(&env);
+			env_round(&env);
+			if (theirs == 0) {
+				expect_content(&model, id, "first more");
+				CHECK(live_at_root(&model) == 1U);
+			} else {
+				expect_content(&model, id, "theirs");
+				CHECK(cl_model_has_bytes(&model, "first more", 10U) != 0);
+				CHECK(live_at_root(&model) == 2U);
+			}
+			env_close(&env);
+			cl_model_destroy(&model);
+		}
+	}
+}
+
+/*
+ * A daemon killed at each point of a rename over a file, the renamed one being
+ * made and written: what the program synced is at the service or on the way.
+ */
+static void
+test_killed_in_rename(
+	const char *base)
+{
+	static const char *const tags[] = {
+		"rename_after_content", "rename_after_drop", "became_before_commit", "became_after_commit",
+		"rename_after_became", "rename_after_moved", "rename_after_unmake"
+	};
+	struct cl_model model;
+	struct env env;
+	struct cl_model_item item;
+	struct fake_file *file;
+	char name[64];
+	char id[128];
+	size_t tag;
+	pid_t child;
+	pid_t waited;
+	int status;
+
+	for (tag = 0U; tag < sizeof(tags) / sizeof(tags[0]); tag++) {
+		cl_model_init(&model, 'q', 0, 0, 0U);
+		CHECK(cl_model_put_file(&model, model.root_id, "d.txt", "old", 3U, 1000, id) == 0);
+		(void)snprintf(name, sizeof(name), "rename-kill-%zu", tag);
+		(void)fflush(stdout);
+		child = fork();
+		CHECK(child >= 0);
+		if (child == 0) {
+			env_open(&env, base, name, &model);
+			env_round(&env);
+			program_create(&env, "t.tmp", "first");
+			wait_settled(&env);
+			CHECK(fake_open(env.session, "t.tmp", 0U, &file) == 0);
+			CHECK(fake_write(file, 5U, " more", 5U) == 0);
+			CHECK(fake_sync(file) == 0);
+			(void)snprintf(stop_tag, sizeof(stop_tag), "%s", tags[tag]);
+			stop_skip = 0;
+			(void)fake_rename(env.session, "t.tmp", "d.txt", 0U, NULL);
+			_exit(0);
+		}
+		waited = waitpid(child, &status, 0);
+		CHECK(waited == child);
+		CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+		env_open(&env, base, name, &model);
+		wait_settled(&env);
+		send_changes(&env);
+		env_round(&env);
+		if (cl_model_has_bytes(&model, "first more", 10U) == 0) {
+			fprintf(stderr, "%s: the synced bytes are nowhere\n", tags[tag]);
+			exit(1);
+		}
+		CHECK(cl_model_find_live(&model, model.root_id, "d.txt", &item) == 0);
+		CHECK((item.len == 3U && memcmp(item.bytes, "old", 3U) == 0) ||
+		      (item.len == 5U && memcmp(item.bytes, "first", 5U) == 0) ||
+		      (item.len == 10U && memcmp(item.bytes, "first more", 10U) == 0));
+		free(item.bytes);
+		env_close(&env);
+		cl_model_destroy(&model);
+	}
+}
+
 int
 main(
 	int argc,
@@ -1341,6 +1932,22 @@ main(
 	printf("cloud-write: made_but_unsure_then_removed ok\n");
 	test_renamed_while_open(base);
 	printf("cloud-write: renamed_while_open ok\n");
+	test_saved_by_rename(base);
+	printf("cloud-write: saved_by_rename ok\n");
+	test_replaced_and_moved_on(base);
+	printf("cloud-write: replaced_and_moved_on ok\n");
+	test_killed_after_the_move(base);
+	printf("cloud-write: killed_after_the_move ok\n");
+	test_killed_between_name_and_move(base);
+	printf("cloud-write: killed_between_name_and_move ok\n");
+	test_renamed_before_the_close(base);
+	printf("cloud-write: renamed_before_the_close ok\n");
+	test_folder_over_empty_folder(base);
+	printf("cloud-write: folder_over_empty_folder ok\n");
+	test_two_writers_after_rename(base);
+	printf("cloud-write: two_writers_after_rename ok\n");
+	test_killed_in_rename(base);
+	printf("cloud-write: killed_in_rename ok\n");
 
 	printf("cloud-write: PASS\n");
 	return 0;

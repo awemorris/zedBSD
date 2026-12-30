@@ -68,6 +68,14 @@
 /* The last index of a name for bytes that could not go on under their own. */
 #define MOUNT_CONFLICT_MAX	99U
 
+/* Where a test kills the daemon inside a rename. */
+#ifdef CL_MOUNT_TEST_HOOKS
+extern void cl_mount_test_stop_hook(const char *tag);
+#define CL_MOUNT_STOP(tag)	cl_mount_test_stop_hook(tag)
+#else
+#define CL_MOUNT_STOP(tag)	((void)0)
+#endif
+
 /*
  * One file whose write is to be settled, or failed to be.
  */
@@ -91,6 +99,23 @@ struct cl_settle {
 struct mount_sent {
 	char *versions[CL_SENT_MAX];	/* oldest first */
 	unsigned count;
+};
+
+/*
+ * A rename onto another file: what is moved, what it lands on (D) and the
+ * thing whose name it takes over (T, D itself but when D is only a write).
+ */
+struct mount_taking {
+	const char *object;		/* what is renamed */
+	const char *parent;		/* the folder it goes into */
+	const char *name;		/* the name it gets */
+	const char *landed;		/* D */
+	const char *target;		/* T */
+	char version[513];		/* T's version when the change is made */
+	struct cl_write write;		/* the write of what is renamed */
+	int writing;
+	struct cl_write landed_write;	/* D's write */
+	int landed_writing;
 };
 
 /*
@@ -119,6 +144,7 @@ static int mount_find_removable(struct cl_mount *mount, uint64_t directory, cons
 static int mount_remove_name(struct cl_mount *mount, struct userfs_call *call, uint64_t directory, const char *name, int folder);
 static int mount_folder_empty(struct cl_account *account, const char *object);
 static int mount_move(struct cl_mount *mount, const char *object, int folder, const char *parent, const char *name);
+static int mount_add_move_to(struct cl_account *account, const char *object, int folder, const char *parent, const char *name);
 static int mount_unmake(struct cl_account *account, const char *object, int folder);
 static int mount_add_remove(struct cl_account *account, const char *object, const char *base, const struct mount_sent *sent, int folder, int tree);
 static int mount_add_removal_of(struct cl_account *account, const char *object, int folder, int tree);
@@ -127,6 +153,14 @@ static int mount_pending_versions(struct cl_account *account, const char *object
 static int mount_sent_add(struct mount_sent *sent, const char *version);
 static void mount_sent_clear(struct mount_sent *sent);
 static void mount_gone(struct cl_mount *mount, uint64_t node);
+static int mount_replace_folder(struct cl_mount *mount, const char *object, const char *landed, const char *parent, const char *name);
+static int mount_take_over(struct cl_mount *mount, const char *object, const char *landed, const char *parent, const char *name);
+static int mount_take_over_write(struct cl_mount *mount, struct mount_taking *taking);
+static int mount_take_over_making(struct cl_mount *mount, struct mount_taking *taking);
+static int mount_take_over_service(struct cl_mount *mount, struct mount_taking *taking);
+static int mount_drop_landed(struct cl_mount *mount, struct mount_taking *taking);
+static int mount_current_version(struct cl_account *account, const char *object, char out[513]);
+static int mount_content_change(struct cl_account *account, const struct mount_taking *taking, char version[513]);
 static int mount_set_time(struct cl_mount *mount, const struct cl_seen *seen, int64_t modified);
 static int mount_add_move(struct cl_account *account, const char *object, int folder, int64_t modified);
 static int mount_file_time(struct cl_mount *mount, uint64_t file, int64_t modified);
@@ -680,6 +714,10 @@ cl_mount_rename(
 	struct cl_seen seen;
 	struct cl_seen into;
 	struct cl_seen target;
+	char *moved;
+	char *landed;
+	char *folder_object;
+	uint64_t node;
 	int folder;
 	int same;
 	int below;
@@ -736,8 +774,29 @@ cl_mount_rename(
 	if (target.kind == CL_FOLDER && mount_folder_empty(account, target.object) == 0)
 		return ENOTEMPTY;
 
-	/* Taking a name over is not written yet. */
-	return EOPNOTSUPP;
+	/* The strings are the tree's, which the changes below alter. */
+	node = target.node;
+	moved = strdup(seen.object);
+	landed = strdup(target.object);
+	folder_object = strdup(into.object);
+	error = 0;
+	if (moved == NULL || landed == NULL || folder_object == NULL)
+		error = ENOMEM;
+	if (error == 0 && folder != 0)
+		error = mount_replace_folder(mount, moved, landed, folder_object, name);
+	else if (error == 0)
+		error = mount_take_over(mount, moved, landed, folder_object, name);
+	free(moved);
+	free(landed);
+	free(folder_object);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the content of what had the name goes on apart. */
+	mount_gone(mount, node);
+	if (replaced != NULL)
+		*replaced = node;
+	return 0;
 }
 
 /*
@@ -1548,15 +1607,12 @@ mount_move(
 {
 	struct cl_account *account;
 	struct cl_write write;
-	struct ol_change change;
-	struct cl_edit edit;
 	const char *service_parent;
 	const char *service_name;
-	uint64_t sequence;
 	char *kept;
 	char *moved_parent;
 	char *moved_name;
-	char empty[1];
+	char *stands_for;
 	int writing;
 	int making;
 	int pending;
@@ -1581,6 +1637,7 @@ mount_move(
 		service = cl_tree_service_at(account->tree, kept, &service_parent, &service_name) == 0;
 
 	/* The write's record. */
+	stands_for = NULL;
 	writing = 0;
 	memset(&write, 0, sizeof(write));
 	if (error == 0) {
@@ -1589,6 +1646,11 @@ mount_move(
 			writing = 1;
 		else if (error == ENOENT)
 			error = 0;
+	}
+	if (error == 0 && writing != 0 && write.replaces != NULL && write.replaces[0] != '\0') {
+		stands_for = strdup(write.replaces);
+		if (stands_for == NULL)
+			error = ENOMEM;
 	}
 	if (error == 0 && writing != 0) {
 		free(write.parent);
@@ -1605,32 +1667,554 @@ mount_move(
 	}
 	if (writing != 0)
 		cl_write_clear(&write);
+	CL_MOUNT_STOP("rename_after_name");
 
 	/* The MOVE. */
 	if (error == 0 && (service != 0 || pending != 0)) {
-		memset(&change, 0, sizeof(change));
-		error = mount_new_uuid(change.uuid);
-		if (error == 0) {
-			empty[0] = '\0';
-			change.object = kept;
-			change.base = empty;
-			memset(&edit, 0, sizeof(edit));
-			edit.op = CL_MOVE;
-			edit.folder = folder;
-			edit.parent = moved_parent;
-			edit.name = moved_name;
-			edit.modified = -1;
-			sequence = 0ULL;
-			error = cl_engine_add(account, &change, &edit, &sequence);
-		}
+		error = mount_add_move_to(account, kept, folder, moved_parent, moved_name);
 	} else if (error == 0 && writing == 0) {
 		error = ENOENT;
+	} else if (error == 0 && stands_for != NULL) {
+		/*
+		 * Only a write so far, of the place of a thing: that thing moves
+		 * now, or a new file under the old name would be sent while the
+		 * name is still taken.
+		 */
+		making = 0;
+		pending = 0;
+		error = mount_pending_versions(account, stands_for, NULL, &making, &pending);
+		if (error == 0 && (pending != 0 || cl_tree_service_at(account->tree, stands_for, &service_parent, &service_name) == 0))
+			error = mount_add_move_to(account, stands_for, 0, moved_parent, moved_name);
 	}
 	if (error == 0)
 		error = cl_account_sync_locked(account);
 	free(kept);
 	free(moved_parent);
 	free(moved_name);
+	free(stands_for);
+	return error;
+}
+
+/*
+ * Queues one MOVE of a thing to a parent and name.  Called with the account
+ * locked.
+ */
+static int
+mount_add_move_to(
+	struct cl_account *account,
+	const char *object,
+	int folder,
+	const char *parent,
+	const char *name)
+{
+	struct ol_change change;
+	struct cl_edit edit;
+	uint64_t sequence;
+	char empty[1];
+	int error;
+
+	memset(&change, 0, sizeof(change));
+	error = mount_new_uuid(change.uuid);
+	if (error != 0)
+		return error;
+	empty[0] = '\0';
+	change.object = (char *)object;
+	change.base = empty;
+	memset(&edit, 0, sizeof(edit));
+	edit.op = CL_MOVE;
+	edit.folder = folder;
+	edit.parent = (char *)parent;
+	edit.name = (char *)name;
+	edit.modified = -1;
+	sequence = 0ULL;
+	return cl_engine_add(account, &change, &edit, &sequence);
+}
+
+/*
+ * A folder renamed onto an empty one: the empty one is removed (or its making
+ * stopped), then the folder moves.  The order of the queue keeps the removal
+ * first.  Called with the account locked.
+ */
+static int
+mount_replace_folder(
+	struct cl_mount *mount,
+	const char *object,
+	const char *landed,
+	const char *parent,
+	const char *name)
+{
+	struct cl_account *account;
+	const char *service_parent;
+	const char *service_name;
+	int making;
+	int pending;
+	int service;
+	int error;
+
+	account = mount->account;
+	error = mount_pending_versions(account, landed, NULL, &making, &pending);
+	if (error != 0)
+		return error;
+	service = cl_tree_service_at(account->tree, landed, &service_parent, &service_name) == 0;
+	if (making != 0 && service == 0)
+		error = mount_unmake(account, landed, 1);
+	else
+		error = mount_add_removal_of(account, landed, 1, 0);
+	if (error == 0)
+		error = cl_account_sync_locked(account);
+	if (error != 0)
+		return error;
+	return mount_move(mount, object, 1, parent, name);
+}
+
+/*
+ * A file renamed onto another: it takes over the name, and what had it goes.
+ * How depends on where the renamed one is: only a write, a thing being made,
+ * or a thing at the service.  Every step leaves the name with the old bytes or
+ * the new.  Called with the account locked.
+ */
+static int
+mount_take_over(
+	struct cl_mount *mount,
+	const char *object,
+	const char *landed,
+	const char *parent,
+	const char *name)
+{
+	struct cl_account *account;
+	struct mount_taking taking;
+	const char *service_parent;
+	const char *service_name;
+	int making;
+	int pending;
+	int service;
+	int landed_making;
+	int landed_pending;
+	int landed_service;
+	int error;
+
+	account = mount->account;
+	memset(&taking, 0, sizeof(taking));
+	taking.object = object;
+	taking.parent = parent;
+	taking.name = name;
+	taking.landed = landed;
+	taking.target = landed;
+
+	/* The writes of both. */
+	error = cl_store_write_of(account->store, object, &taking.write);
+	if (error == 0)
+		taking.writing = 1;
+	else if (error != ENOENT)
+		return error;
+	error = cl_store_write_of(account->store, landed, &taking.landed_write);
+	if (error == 0)
+		taking.landed_writing = 1;
+	else if (error == ENOENT)
+		error = 0;
+
+	/* What D is: only a write, it may stand for the thing it replaces. */
+	landed_making = 0;
+	landed_pending = 0;
+	landed_service = 0;
+	if (error == 0)
+		error = mount_pending_versions(account, landed, NULL, &landed_making, &landed_pending);
+	if (error == 0)
+		landed_service = cl_tree_service_at(account->tree, landed, &service_parent, &service_name) == 0;
+	if (error == 0 && landed_service == 0 && landed_pending == 0 && taking.landed_writing != 0) {
+		if (taking.landed_write.replaces != NULL && taking.landed_write.replaces[0] != '\0') {
+			taking.target = taking.landed_write.replaces;
+			(void)snprintf(taking.version, sizeof(taking.version), "%s",
+			    taking.landed_write.replaces_version != NULL ? taking.landed_write.replaces_version : "");
+		} else {
+			/* Nothing is replaced: D's write goes, and this is a rename. */
+			error = mount_drop_landed(mount, &taking);
+			if (error == 0)
+				error = mount_move(mount, object, 0, parent, name);
+			goto done;
+		}
+	}
+
+	/* What is renamed. */
+	making = 0;
+	pending = 0;
+	service = 0;
+	if (error == 0)
+		error = mount_pending_versions(account, object, NULL, &making, &pending);
+	if (error == 0)
+		service = cl_tree_service_at(account->tree, object, &service_parent, &service_name) == 0;
+	if (error == 0) {
+		if (service == 0 && making == 0)
+			error = mount_take_over_write(mount, &taking);
+		else if (service == 0)
+			error = mount_take_over_making(mount, &taking);
+		else
+			error = mount_take_over_service(mount, &taking);
+	}
+	if (error == 0)
+		error = cl_account_sync_locked(account);
+done:
+	if (taking.writing != 0)
+		cl_write_clear(&taking.write);
+	if (taking.landed_writing != 0)
+		cl_write_clear(&taking.landed_write);
+	return error;
+}
+
+/*
+ * The renamed one is only a write: it records that it takes T's place, and
+ * becomes T's content when it is settled.
+ */
+static int
+mount_take_over_write(
+	struct cl_mount *mount,
+	struct mount_taking *taking)
+{
+	struct cl_account *account;
+	struct cl_write write;
+	int error;
+
+	account = mount->account;
+	if (taking->writing == 0)
+		return ENOENT;
+
+	/* One thing at a time is replaced: the one it was to replace goes first. */
+	error = 0;
+	if (taking->write.replaces != NULL && taking->write.replaces[0] != '\0' &&
+	    strcmp(taking->write.replaces, taking->target) != 0)
+		error = mount_add_remove(account, taking->write.replaces, taking->write.replaces_version, NULL, 0, 0);
+	if (error == 0 && taking->target == taking->landed)
+		error = mount_current_version(account, taking->target, taking->version);
+	if (error != 0)
+		return error;
+	write = taking->write;
+	write.parent = (char *)taking->parent;
+	write.name = (char *)taking->name;
+	write.replaces = (char *)taking->target;
+	write.replaces_version = taking->version;
+	error = cl_store_write_changed(account->store, &write);
+	if (error == 0)
+		error = mount_drop_landed(mount, taking);
+	return error;
+}
+
+/*
+ * The renamed one is being made and is not at the service: its bytes become
+ * T's content, what the store keeps of it becomes T's, and its making stops.
+ * A write of it goes on as T's, from the version the bytes just queued have.
+ */
+static int
+mount_take_over_making(
+	struct cl_mount *mount,
+	struct mount_taking *taking)
+{
+	struct cl_account *account;
+	struct cl_write write;
+	char version[513];
+	char *object;
+	char *target;
+	int error;
+
+	account = mount->account;
+	object = strdup(taking->object);
+	target = strdup(taking->target);
+	version[0] = '\0';
+	error = 0;
+	if (object == NULL || target == NULL)
+		error = ENOMEM;
+	if (error == 0 && taking->target == taking->landed)
+		error = mount_current_version(account, taking->target, taking->version);
+
+	/* First T gets the bytes. */
+	if (error == 0)
+		error = mount_content_change(account, taking, version);
+	CL_MOUNT_STOP("rename_after_content");
+	if (error == 0)
+		error = mount_drop_landed(mount, taking);
+	CL_MOUNT_STOP("rename_after_drop");
+	if (error == 0)
+		error = cl_account_sync_locked(account);
+
+	/* Then what is kept of it, and the number the program has, become T's. */
+	if (error == 0 && taking->writing != 0) {
+		write = taking->write;
+		write.parent = (char *)taking->parent;
+		write.name = (char *)taking->name;
+		write.replaces = NULL;
+		write.replaces_version = NULL;
+		error = cl_store_write_changed(account->store, &write);
+		if (error == 0)
+			error = cl_store_became(account->store, object, target, version);
+	} else if (error == 0)
+		error = cl_store_forked(account->store, object, target, taking->parent, taking->name);
+	CL_MOUNT_STOP("rename_after_became");
+	if (error == 0) {
+		error = cl_tree_forked(account->tree, object, target);
+		if (error == ENOENT)
+			error = 0;
+	}
+	if (error == 0 && account->hooks.moved != NULL)
+		account->hooks.moved(account->hooks.context, object, target);
+	if (error == 0)
+		error = cl_account_sync_locked(account);
+
+	/* Last its making stops. */
+	CL_MOUNT_STOP("rename_after_moved");
+	if (error == 0)
+		error = mount_unmake(account, object, 0);
+	CL_MOUNT_STOP("rename_after_unmake");
+	free(object);
+	free(target);
+	return error;
+}
+
+/*
+ * The renamed one is at the service: one MOVE that replaces T.  A T that only
+ * waits to be made is discarded after a plain MOVE instead, when it can be.
+ */
+static int
+mount_take_over_service(
+	struct cl_mount *mount,
+	struct mount_taking *taking)
+{
+	struct cl_account *account;
+	struct mount_sent sent;
+	struct ol_change change;
+	struct ol_change made;
+	struct cl_edit edit;
+	struct cl_write write;
+	const struct cl_change *entry;
+	const char *service_parent;
+	const char *service_name;
+	char version[513];
+	char made_version[513];
+	char empty[1];
+	uint64_t sequence;
+	uint64_t made_seq;
+	size_t at;
+	unsigned entries;
+	unsigned index;
+	int target_service;
+	int discard;
+	int making;
+	int pending;
+	int new_thing;
+	int error;
+
+	account = mount->account;
+
+	/* A MOVE that replaces is only made for a thing that has its id. */
+	new_thing = strncmp(taking->object, "new-", 4U) == 0;
+	if (new_thing != 0)
+		return EIO;
+
+	/* A write of it follows it, and replaces nothing of its own any more. */
+	error = 0;
+	empty[0] = '\0';
+	if (taking->writing != 0) {
+		if (taking->write.replaces != NULL && taking->write.replaces[0] != '\0' &&
+		    strcmp(taking->write.replaces, taking->target) != 0)
+			error = mount_add_remove(account, taking->write.replaces, taking->write.replaces_version, NULL, 0, 0);
+		write = taking->write;
+		write.parent = (char *)taking->parent;
+		write.name = (char *)taking->name;
+		write.replaces = empty;
+		write.replaces_version = empty;
+		if (error == 0)
+			error = cl_store_write_changed(account->store, &write);
+	}
+
+	/* Whether T only waits to be made, and can be forgotten. */
+	made_seq = 0ULL;
+	made_version[0] = '\0';
+	entries = 0U;
+	at = 0U;
+	while (error == 0 && cl_order_of(account->order, taking->target, &at, &entry) == 0) {
+		entries++;
+		if (entry->edit->op == CL_MAKE) {
+			made_seq = entry->seq;
+			(void)snprintf(made_version, sizeof(made_version), "%s",
+			    entry->edit->version != NULL ? entry->edit->version : "");
+		}
+	}
+	target_service = 0;
+	if (error == 0)
+		target_service = cl_tree_service_at(account->tree, taking->target, &service_parent, &service_name) == 0;
+	discard = 0;
+	if (error == 0 && target_service == 0 && entries == 1U && made_seq != 0ULL) {
+		memset(&made, 0, sizeof(made));
+		error = ol_queue_next(account->queue, NULL, made_seq - 1ULL, &made);
+		if (error == 0 && made.seq == made_seq)
+			discard = made.tried == 0 || made.unsure == 0;
+		if (error == 0)
+			ol_change_clear(&made);
+	}
+
+	/* The version of T the MOVE replaces, and what may be left there. */
+	memset(&sent, 0, sizeof(sent));
+	version[0] = '\0';
+	if (error == 0 && discard == 0) {
+		error = mount_pending_versions(account, taking->target, &sent, &making, &pending);
+		if (error == 0 && taking->target != taking->landed)
+			(void)snprintf(version, sizeof(version), "%s", taking->version);
+		else if (error == 0 && target_service != 0)
+			error = mount_service_version(account, taking->target, version);
+		else if (error == 0)
+			(void)snprintf(version, sizeof(version), "%s", made_version);
+	}
+
+	/* The MOVE. */
+	memset(&change, 0, sizeof(change));
+	if (error == 0)
+		error = mount_new_uuid(change.uuid);
+	if (error == 0) {
+		change.object = (char *)taking->object;
+		change.base = empty;
+		memset(&edit, 0, sizeof(edit));
+		edit.op = CL_MOVE;
+		edit.parent = (char *)taking->parent;
+		edit.name = (char *)taking->name;
+		edit.modified = -1;
+		if (discard == 0) {
+			edit.replaces = (char *)taking->target;
+			edit.replaces_version = version;
+			for (index = 0U; index < sent.count; index++)
+				edit.sent[index].version = sent.versions[index];
+			edit.sent_count = sent.count;
+		}
+		sequence = 0ULL;
+		error = cl_engine_add(account, &change, &edit, &sequence);
+	}
+	mount_sent_clear(&sent);
+
+	/* T's making goes; one already being sent is removed after it arrives. */
+	if (error == 0 && discard != 0) {
+		error = ol_queue_discard(account->queue, made_seq);
+		if (error == EBUSY)
+			error = mount_add_removal_of(account, taking->target, 0, 0);
+	}
+	if (error == 0)
+		error = mount_drop_landed(mount, taking);
+	return error;
+}
+
+/*
+ * Drops the write of what had the name, the changes being in.  What that write
+ * was to replace besides T is removed first, or it would show again.
+ */
+static int
+mount_drop_landed(
+	struct cl_mount *mount,
+	struct mount_taking *taking)
+{
+	struct cl_account *account;
+	const char *replaces;
+	int error;
+
+	account = mount->account;
+	if (taking->landed_writing == 0)
+		return 0;
+	replaces = taking->landed_write.replaces;
+	error = 0;
+	if (taking->target == taking->landed && replaces != NULL && replaces[0] != '\0')
+		error = mount_add_remove(account, replaces, taking->landed_write.replaces_version, NULL, 0, 0);
+	if (error == 0)
+		error = cl_store_drop(account->store, taking->landed_write.file, CL_WHY_REMOVED);
+	return error;
+}
+
+/* The version of a thing as it will be: what waits to be sent, else the service's. */
+static int
+mount_current_version(
+	struct cl_account *account,
+	const char *object,
+	char out[513])
+{
+	const struct cl_change *entry;
+	size_t at;
+
+	out[0] = '\0';
+	at = 0U;
+	while (cl_order_of(account->order, object, &at, &entry) == 0) {
+		if ((entry->edit->op == CL_CONTENT || entry->edit->op == CL_MAKE) &&
+		    entry->edit->version != NULL && entry->edit->version[0] != '\0')
+			(void)snprintf(out, 513U, "%s", entry->edit->version);
+	}
+	if (out[0] != '\0')
+		return 0;
+	return mount_service_version(account, object, out);
+}
+
+/*
+ * Adds T's content, the last bytes queued for the renamed one, under a further
+ * name of their payload; version gets their version.  Called with the account
+ * locked.
+ */
+static int
+mount_content_change(
+	struct cl_account *account,
+	const struct mount_taking *taking,
+	char version[513])
+{
+	const struct cl_change *entry;
+	struct ol_change queued;
+	struct ol_change change;
+	struct cl_edit edit;
+	char base[513];
+	char uuid[37];
+	uint64_t sequence;
+	uint64_t last;
+	int64_t modified;
+	size_t at;
+	int error;
+
+	/* The newest change of the renamed one that carries bytes. */
+	last = 0ULL;
+	modified = -1;
+	version[0] = '\0';
+	at = 0U;
+	while (cl_order_of(account->order, taking->object, &at, &entry) == 0) {
+		if (entry->edit->op != CL_CONTENT && entry->edit->op != CL_MAKE)
+			continue;
+		last = entry->seq;
+		modified = entry->edit->modified;
+		(void)snprintf(version, 513U, "%s", entry->edit->version != NULL ? entry->edit->version : "");
+	}
+	if (last == 0ULL)
+		return EIO;
+	memset(&queued, 0, sizeof(queued));
+	error = ol_queue_next(account->queue, NULL, last - 1ULL, &queued);
+	if (error != 0)
+		return error;
+	if (queued.seq != last || queued.payload == NULL || queued.payload[0] == '\0')
+		error = EIO;
+	uuid[0] = '\0';
+	if (error == 0)
+		error = cl_engine_link(account, queued.payload, queued.payload_size, uuid);
+
+	/* The change of T that carries them. */
+	memset(&change, 0, sizeof(change));
+	if (error == 0)
+		error = mount_new_uuid(change.uuid);
+	if (error == 0) {
+		(void)snprintf(base, sizeof(base), "%s", taking->version);
+		change.object = (char *)taking->target;
+		change.base = base;
+		change.payload = uuid;
+		change.payload_size = queued.payload_size;
+		(void)snprintf(change.payload_hash, sizeof(change.payload_hash), "%s", queued.payload_hash);
+		memset(&edit, 0, sizeof(edit));
+		edit.op = CL_CONTENT;
+		edit.version = version;
+		edit.modified = modified;
+		if (taking->target != taking->landed) {
+			edit.parent = (char *)taking->parent;
+			edit.name = (char *)taking->name;
+		}
+		sequence = 0ULL;
+		error = cl_engine_add(account, &change, &edit, &sequence);
+	}
+	ol_change_clear(&queued);
 	return error;
 }
 

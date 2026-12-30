@@ -35,7 +35,7 @@ FLAGS="-std=c11 -D_DEFAULT_SOURCE -O2 -g -Wall -Wextra -Werror -I$ROOT -I$ROOT/a
 "$CC" $FLAGS -D_GNU_SOURCE -c "$KEILAND/platform/platform-posix.c" -o "$OUT/platform-posix.o"
 "$CC" $FLAGS -D_GNU_SOURCE -c "$KEILAND/online-account/connection.c" -o "$OUT/connection.o"
 # shellcheck disable=SC2086
-"$CC" $FLAGS -DCL_STORE_TEST_HOOKS -DCL_ENGINE_TEST_HOOKS -pthread \
+"$CC" $FLAGS -DCL_STORE_TEST_HOOKS -DCL_ENGINE_TEST_HOOKS -DCL_MOUNT_TEST_HOOKS -pthread \
 	"$ROOT/tests/cloud-write-host-test.c" \
 	"$ROOT/tests/cloud-remote-model.c" \
 	"$ROOT/tests/cloud-kernel-fake.c" \
