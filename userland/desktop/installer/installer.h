@@ -74,6 +74,16 @@
 #define INST_REQUEST_MAX	12288U
 #define INST_MESSAGE_MAX	256U
 
+/* The most entries a table an installation takes may hold, and the partitions it makes in a free space. */
+#define INST_ENTRIES_MAX	16U
+#define INST_NEW_PARTS		3U
+
+/* The most partitions marked for deletion: a table has no more. */
+#define INST_REMOVED_MAX	16U
+
+/* The most free ranges of a disk: one more than its partitions. */
+#define INST_ROOMS_MAX		(INST_PARTS_MAX + 1U)
+
 /* The changes S4 wrote, and the states the helper reported, that S10 lists. */
 #define INST_WRITES_MAX		16U
 #define INST_STATES_MAX		8U
@@ -293,6 +303,12 @@ struct inst_tuple {
 	char partuuid[INST_GUID_MAX];
 };
 
+/* A free range of a disk, on the 1 MiB grid. */
+struct inst_room {
+	uint64_t start;
+	uint64_t sectors;
+};
+
 /*
  * The helper's processes: one that answers a request and ends (a probe,
  * the releases, a download), and the session that lives from the first
@@ -419,6 +435,17 @@ struct inst_app {
 	int edit_failed;
 	int reload_failed;
 
+	/*
+	 * S4, the free space: the partitions marked for deletion (nothing is
+	 * written before S8), the first sector of the free range chosen and
+	 * whether one is, and the size asked of it, as text.
+	 */
+	struct inst_tuple removed[INST_REMOVED_MAX];
+	unsigned removed_count;
+	uint64_t room_start;
+	int has_room;
+	struct kl_field room_size;
+
 	/* S5 and S6: the root and swap partitions, swap none (S6's explicit choice), the erasures agreed. */
 	struct inst_tuple root;
 	int has_root;
@@ -536,6 +563,12 @@ const struct inst_part *inst_part_find(const struct inst_probe *probe, const str
 void inst_tuple_of(const struct inst_part *part, struct inst_tuple *tuple);
 int inst_tuple_same(const struct inst_tuple *left, const struct inst_tuple *right);
 const char *inst_disk_refusal(const struct inst_app *app, const struct inst_disk *disk);
+const char *inst_whole_refusal(const struct inst_app *app, const struct inst_disk *disk);
+const char *inst_free_refusal(const struct inst_app *app, const struct inst_disk *disk);
+int inst_part_removed(const struct inst_app *app, const struct inst_part *part);
+unsigned inst_rooms(const struct inst_app *app, const struct inst_disk *disk, struct inst_room *room, unsigned most);
+int inst_room_chosen(const struct inst_app *app, const struct inst_disk *disk, struct inst_room *room);
+uint64_t inst_free_least_bytes(const struct inst_app *app);
 const char *inst_chosen_refusal(const struct inst_app *app, const struct inst_disk *disk);
 const struct inst_part *inst_disk_esp(const struct inst_app *app, const struct inst_disk *disk);
 int inst_part_esp(const struct inst_part *part);

@@ -317,14 +317,207 @@ inst_disk_refusal(
 	if (disk->sector_bytes != 512U && disk->sector_bytes != 4096U)
 		return "This disk's sector size is not supported.";
 
-	/* Room for the ESP, the swap partition and the base system. */
-	needed = INST_ESP_BYTES + inst_whole_swap_bytes(app, disk) + inst_root_needed(app, 1) + 3U * INST_MIB;
+	/*
+	 * Room for the ESP, the swap partition and the base system in a free
+	 * space between the disk's first and last MiB, the smaller of the two
+	 * ways of using the disk.
+	 */
+	needed = inst_free_least_bytes(app) + 2U * INST_MIB;
 	disk_bytes = inst_disk_bytes(disk);
 	if (disk_bytes < needed)
 		return "This disk is too small.";
 
 	/* The disk can take the installation. */
 	return NULL;
+}
+
+/*
+ * Reports why the whole disk cannot be used (S3), or NULL when it can:
+ * the ESP, the swap partition, the base system and the tables do not fit
+ * in it.
+ */
+const char *
+inst_whole_refusal(
+	const struct inst_app *app,
+	const struct inst_disk *disk)
+{
+	uint64_t needed;
+	uint64_t disk_bytes;
+
+	/* The three partitions, the MiB before them and the backup table's after. */
+	needed = INST_ESP_BYTES + inst_whole_swap_bytes(app, disk) + inst_root_needed(app, 1) + 3U * INST_MIB;
+	disk_bytes = inst_disk_bytes(disk);
+	if (disk_bytes < needed)
+		return "The disk is too small to use this way.";
+
+	/* The whole disk may be used. */
+	return NULL;
+}
+
+/*
+ * Reports why a free space of a disk cannot be used (S3), or NULL when it
+ * can: the disk has no GPT, or a table the editor does not change.  Whether
+ * a free space is large enough is S4's to say, since partitions may be
+ * deleted there.
+ */
+const char *
+inst_free_refusal(
+	const struct inst_app *app,
+	const struct inst_disk *disk)
+{
+	int same;
+
+	/* The table's restrictions decide, not the application's choices. */
+	(void)app;
+
+	/* GPT, as the installation edits it. */
+	same = strcmp(disk->table, "gpt");
+	if (same != 0)
+		return "Free space can be used only on a disk with a GPT partition table. Use the whole disk instead.";
+	if (disk->restrictions != 0U)
+		return "The disk's partition table cannot be edited here.";
+
+	/* A free space may be chosen. */
+	return NULL;
+}
+
+/* Reports whether a partition is marked for deletion. */
+int
+inst_part_removed(
+	const struct inst_app *app,
+	const struct inst_part *part)
+{
+	struct inst_tuple tuple;
+	unsigned i;
+	int same;
+
+	/* Each mark, by the partition's tuple. */
+	inst_tuple_of(part, &tuple);
+	for (i = 0; i < app->removed_count; i++) {
+		same = inst_tuple_same(&tuple, &app->removed[i]);
+		if (same)
+			return 1;
+	}
+
+	/* Not marked. */
+	return 0;
+}
+
+/*
+ * Gives the free ranges of a disk on the 1 MiB grid, between its first and
+ * last MiB, from the lowest sectors; the partitions marked for deletion
+ * count as free, so they join the room beside them.  Writes at most `most`
+ * of them and returns how many it wrote.
+ */
+unsigned
+inst_rooms(
+	const struct inst_app *app,
+	const struct inst_disk *disk,
+	struct inst_room *room,
+	unsigned most)
+{
+	const struct inst_part *part;
+	uint64_t cursor;
+	uint64_t limit;
+	uint64_t grid;
+	uint64_t next;
+	uint64_t next_end;
+	uint64_t from;
+	uint64_t to;
+	unsigned count;
+	unsigned i;
+	int removed;
+
+	/* The room the partitions may take. */
+	grid = disk_grid(disk);
+	if (disk->sectors < 3U * grid)
+		return 0;
+	cursor = grid;
+	limit = (disk->sectors - grid) / grid * grid;
+	count = 0;
+
+	/* From the lowest sectors: each partition that stays ends a free range. */
+	while (cursor < limit && count < most) {
+		/* The next partition that stays at or after the cursor (or one that holds it). */
+		next = limit;
+		next_end = limit;
+		for (i = 0; i < disk->part_count; i++) {
+			part = &app->probe.part[disk->first_part + i];
+			if (part->start + part->sectors <= cursor)
+				continue;
+			removed = inst_part_removed(app, part);
+			if (removed)
+				continue;
+			if (part->start < next) {
+				next = part->start;
+				next_end = part->start + part->sectors;
+			}
+		}
+
+		/* A partition that began before the cursor leaves no room before it. */
+		if (next < cursor)
+			next = cursor;
+
+		/* The free range before it, on the grid. */
+		from = (cursor + grid - 1U) / grid * grid;
+		to = next / grid * grid;
+		if (to > from) {
+			room[count].start = from;
+			room[count].sectors = to - from;
+			count++;
+		}
+
+		/* Past the partition. */
+		if (next >= limit)
+			break;
+		cursor = next_end;
+	}
+
+	/* The free ranges found. */
+	return count;
+}
+
+/* Gives the free range chosen, as the disk has it now; returns 1 with it, 0 when none is. */
+int
+inst_room_chosen(
+	const struct inst_app *app,
+	const struct inst_disk *disk,
+	struct inst_room *room)
+{
+	struct inst_room found[INST_ROOMS_MAX];
+	unsigned count;
+	unsigned i;
+
+	/* No choice was made. */
+	if (!app->has_room)
+		return 0;
+
+	/* The free range that starts where the chosen one did. */
+	count = inst_rooms(app, disk, found, INST_ROOMS_MAX);
+	for (i = 0; i < count; i++) {
+		if (found[i].start != app->room_start)
+			continue;
+		*room = found[i];
+		return 1;
+	}
+
+	/* It is gone. */
+	return 0;
+}
+
+/*
+ * Gives the smallest size of an installation into a free space, in whole
+ * MiB: the ESP, the swap partition and the root of the base system.
+ */
+uint64_t
+inst_free_least_bytes(
+	const struct inst_app *app)
+{
+	uint64_t bytes;
+
+	/* The three partitions, rounded up to the next MiB. */
+	bytes = INST_ESP_BYTES + DISK_SWAP_BYTES + inst_root_needed(app, 1);
+	return (bytes + INST_MIB - 1U) / INST_MIB * INST_MIB;
 }
 
 /*
