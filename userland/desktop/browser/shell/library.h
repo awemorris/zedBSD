@@ -46,6 +46,7 @@ struct shell_library_answer {
 	struct history_list list;
 	int changed;			/* the bookmarks came of a change */
 	uint32_t made;			/* the id a change's addition made, or 0 */
+	uint32_t ticket;		/* the number a change was asked with, or 0 */
 	struct bookmark_list bookmarks;
 };
 
@@ -74,8 +75,12 @@ int shell_library_erase(struct shell_library *library, const struct history_eras
 /* Asks for the bookmarks; the answer comes to shell_library_take.  Returns 0 or an errno. */
 int shell_library_bookmarks(struct shell_library *library);
 
-/* Asks to make one change to the bookmarks; its words are copied, and the answer holds the new bookmarks.  Returns 0 or an errno. */
-int shell_library_change(struct shell_library *library, const struct bookmark_change *change);
+/*
+ * Asks to make one change to the bookmarks; its words are copied, and the
+ * answer holds the new bookmarks and ticket (0: nobody waits).  Returns 0 or
+ * an errno.
+ */
+int shell_library_change(struct shell_library *library, const struct bookmark_change *change, uint32_t ticket);
 
 /* Takes the oldest answer: 1 with *answer, 0 when none waits. */
 int shell_library_take(struct shell_library *library, struct shell_library_answer *answer);

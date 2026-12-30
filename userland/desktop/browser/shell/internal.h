@@ -676,7 +676,8 @@ enum shell_prompt_kind {
 	SHELL_PROMPT_ABOUT,		/* the lines about the program */
 	SHELL_PROMPT_CLIPBOARD,		/* whether a page may read the clipboard */
 	SHELL_PROMPT_RESUBMIT,		/* whether to send a form again */
-	SHELL_PROMPT_QUIT		/* whether to end with downloads still going */
+	SHELL_PROMPT_QUIT,		/* whether to end with downloads still going */
+	SHELL_PROMPT_BOOKMARK		/* that a page was bookmarked, was already, or could not be */
 };
 
 struct shell_prompt {
@@ -721,10 +722,34 @@ struct shell_prompt {
 	int title_lines;
 	char about_lines[SHELL_ABOUT_LINES][SHELL_ABOUT_LINE];
 	unsigned about_count;
+	char bookmark_title[512];	/* the bookmarked page's title */
+	int bookmark_known;		/* it was bookmarked already */
+	int bookmark_failed;		/* it could not be written */
 	int finger_down;
 	int32_t finger;
 	float finger_x;
 	float finger_y;
+};
+
+struct bookmark_list;
+struct shell_library;
+
+/*
+ * One window's bookmarking of the page in front (bookmark-add.c): the
+ * program's bookmarks and library, the window's card and drawing thread, the
+ * window's number in the answers (ticket, its id and 1), the bookmark the
+ * card's Remove takes away (asked, 0: none), and whether an addition or a
+ * removal is on its way to the disk.
+ */
+struct shell_bookmarking {
+	const struct bookmark_list *bookmarks;
+	struct shell_library *library;
+	struct shell_prompt *prompt;
+	struct shell_render *render;
+	uint32_t ticket;
+	uint32_t asked;
+	int adding;
+	int removing;
 };
 
 /*
@@ -1472,6 +1497,11 @@ int shell_prompt_resubmit(struct shell_prompt *prompt, struct browser_view *view
 void shell_prompt_resubmit_dismiss(struct shell_prompt *prompt, struct shell_render *render, const struct browser_view *view,
     int withdrawn);
 void shell_prompt_dismiss(struct shell_prompt *prompt, struct shell_render *render);
+int shell_prompt_bookmark(struct shell_prompt *prompt, struct shell_render *render, const char *title, int known, int error,
+    void (*asked)(void *context, int error), void *context, uint64_t now_ms);	/* 0, or EPERM with another card */
+void shell_prompt_bookmark_dismiss(struct shell_prompt *prompt, struct shell_render *render);
+void shell_bookmark_add(struct shell_bookmarking *mark, const char *url, const char *title, uint64_t now_ms);	/* url NULL: no page to keep */
+void shell_bookmark_added(struct shell_bookmarking *mark, int error, uint32_t made, uint64_t now_ms);
 void shell_prompt_language(struct shell_prompt *prompt, struct shell_render *render);
 void shell_prompt_take_fingers(struct shell_prompt *prompt, struct shell_touch *touch);
 int shell_prompt_touch(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render,

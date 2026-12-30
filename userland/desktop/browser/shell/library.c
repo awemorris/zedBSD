@@ -56,6 +56,7 @@ struct library_job {
 	char *url;
 	char *host;
 	struct bookmark_change change;	/* its words point to url and title */
+	uint32_t ticket;		/* the asker's number for the change's answer */
 	char *title;
 };
 
@@ -280,7 +281,8 @@ shell_library_bookmarks(
 int
 shell_library_change(
 	struct shell_library *library,
-	const struct bookmark_change *change)
+	const struct bookmark_change *change,
+	uint32_t ticket)
 {
 	struct library_job *job;
 	int error;
@@ -295,6 +297,7 @@ shell_library_change(
 		return ENOMEM;
 	job->kind = LIBRARY_CHANGE;
 	job->change = *change;
+	job->ticket = ticket;
 	job->change.url = NULL;
 	job->change.title = NULL;
 	if (change->url != NULL) {
@@ -634,6 +637,7 @@ library_do_bookmarks(
 		answer.error = bookmark_store_load(library->folder, &answer.bookmarks);
 	} else {
 		answer.changed = 1;
+		answer.ticket = job->ticket;
 		answer.error = bookmark_store_change(library->folder, &job->change, 1U, &answer.bookmarks);
 		if (answer.error == 0 && job->change.kind == BOOKMARK_ADD)
 			answer.made = job->change.id;

@@ -728,6 +728,42 @@ shell_prompt_dismiss(
 }
 
 /*
+ * Says in the card that a page was bookmarked (known: that it already was;
+ * error: that it could not be), with its title.
+ */
+int
+shell_prompt_bookmark(
+	struct shell_prompt *prompt,
+	struct shell_render *render,
+	const char *title,
+	int known,
+	int error,
+	void (*asked)(void *context, int error),
+	void *context,
+	uint64_t now_ms)
+{
+	UNUSED_PARAMETER(prompt);
+	UNUSED_PARAMETER(render);
+	UNUSED_PARAMETER(title);
+	UNUSED_PARAMETER(known);
+	UNUSED_PARAMETER(error);
+	UNUSED_PARAMETER(asked);
+	UNUSED_PARAMETER(context);
+	UNUSED_PARAMETER(now_ms);
+	return EPERM;
+}
+
+/* Takes the bookmark card away, while it shows (the page it is about has gone). */
+void
+shell_prompt_bookmark_dismiss(
+	struct shell_prompt *prompt,
+	struct shell_render *render)
+{
+	UNUSED_PARAMETER(prompt);
+	UNUSED_PARAMETER(render);
+}
+
+/*
  * Places the card in the window's new size (pixels) at the window's scale
  * (96ths; the card is laid out in units, drawn at the scale), and draws it
  * again while it shows.

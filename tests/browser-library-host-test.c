@@ -467,7 +467,7 @@ test_bookmarks(void)
 	change.parent = BOOKMARK_ROOT;
 	change.title = "Work";
 	change.when_ms = TEST_NOW;
-	check(shell_library_change(library, &change) == 0, "15 a folder is asked");
+	check(shell_library_change(library, &change, 0U) == 0, "15 a folder is asked");
 	got = wait_answer(library, &answer);
 	check(got && answer.kind == SHELL_LIBRARY_BOOKMARKS && answer.error == 0 && answer.changed == 1 && answer.made != 0U && answer.bookmarks.count == 1U, "15 the folder is made");
 	made_folder = 0U;
@@ -478,15 +478,16 @@ test_bookmarks(void)
 	change.parent = made_folder;
 	change.url = "https://e.org/w";
 	change.title = "Page";
-	check(shell_library_change(library, &change) == 0, "15 a page is asked");
+	check(shell_library_change(library, &change, 5U) == 0, "15 a page is asked");
 	got = wait_answer(library, &answer);
 	check(got && answer.error == 0 && answer.bookmarks.count == 2U, "15 the page is added");
+	check(got && answer.ticket == 5U, "15 the answer holds the asker's number");
 	if (got)
 		bookmark_release(&answer.bookmarks);
 
 	/* A folder that is not there cannot hold one. */
 	change.parent = made_folder + 100U;
-	check(shell_library_change(library, &change) == 0, "15 a page in no folder is asked");
+	check(shell_library_change(library, &change, 0U) == 0, "15 a page in no folder is asked");
 	got = wait_answer(library, &answer);
 	check(got && answer.kind == SHELL_LIBRARY_BOOKMARKS && answer.error != 0 && answer.changed == 1 && answer.bookmarks.count == 0U, "15 a failed change gives no bookmarks");
 	if (got)
@@ -504,7 +505,7 @@ test_bookmarks(void)
 	}
 	change.parent = BOOKMARK_ROOT;
 	change.title = "Unread";
-	check(shell_library_change(library, &change) == 0, "15 an addition before any read");
+	check(shell_library_change(library, &change, 0U) == 0, "15 an addition before any read");
 	got = wait_answer(library, &answer);
 	check(got && answer.error == 0 && answer.bookmarks.count == 3U, "15 the others are kept");
 	if (got)
@@ -514,7 +515,7 @@ test_bookmarks(void)
 	change.parent = BOOKMARK_ROOT;
 	change.title = "Last";
 	check(shell_library_bookmarks(library) == 0, "15 a read nobody takes");
-	check(shell_library_change(library, &change) == 0, "15 a last change");
+	check(shell_library_change(library, &change, 0U) == 0, "15 a last change");
 	shell_library_close(library);
 	error = bookmark_store_load(folder, &list);
 	check(error == 0 && list.count == 4U, "15 the last change is in the file");
@@ -522,7 +523,7 @@ test_bookmarks(void)
 
 	/* No library reads and changes nothing. */
 	check(shell_library_bookmarks(NULL) == ENOTSUP, "15 no library reads no bookmarks");
-	check(shell_library_change(NULL, &change) == ENOTSUP, "15 no library changes none");
+	check(shell_library_change(NULL, &change, 0U) == ENOTSUP, "15 no library changes none");
 }
 
 int
