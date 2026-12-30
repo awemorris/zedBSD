@@ -1158,6 +1158,20 @@ M	AudioNode	channelCountMode	script:web-audio
 M	AudioNode	channelInterpretation	script:web-audio
 M	AudioNode	connect	script:web-audio
 M	AudioNode	disconnect	script:web-audio
+X	AudioParam	lazy	illegal	wrap
+R	AudioParam	object
+M	AudioParam	value	script:web-audio
+M	AudioParam	automationRate	script:web-audio
+M	AudioParam	defaultValue	script:web-audio
+M	AudioParam	minValue	script:web-audio
+M	AudioParam	maxValue	script:web-audio
+M	AudioParam	cancelAndHoldAtTime	script:web-audio
+M	AudioParam	cancelScheduledValues	script:web-audio
+M	AudioParam	exponentialRampToValueAtTime	script:web-audio
+M	AudioParam	linearRampToValueAtTime	script:web-audio
+M	AudioParam	setTargetAtTime	script:web-audio
+M	AudioParam	setValueAtTime	script:web-audio
+M	AudioParam	setValueCurveAtTime	script:web-audio
 X	AudioDestinationNode	lazy	illegal	wrap
 R	AudioDestinationNode	surface:AudioNode
 M	AudioDestinationNode	maxChannelCount	script:web-audio
@@ -1168,7 +1182,7 @@ M	AudioScheduledSourceNode	start	absent
 M	AudioScheduledSourceNode	stop	absent
 X	GainNode	lazy	script:web-audio	wrap
 R	GainNode	surface:AudioNode
-M	GainNode	gain	absent
+M	GainNode	gain	script:web-audio
 X	ConstantSourceNode	lazy	script:web-audio	wrap
 R	ConstantSourceNode	surface:AudioScheduledSourceNode
-M	ConstantSourceNode	offset	absent
+M	ConstantSourceNode	offset	script:web-audio
