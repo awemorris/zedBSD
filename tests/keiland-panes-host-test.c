@@ -93,6 +93,7 @@ static void test_group4_keyboard(void);
 static void test_group5_perf_and_guide(void);
 static void test_group6_pixels(void);
 static void test_group7_null_ui(void);
+static void test_group8_cursor(void);
 
 /*
  * Host stub reporting the appearance chosen by the current test case.
@@ -108,7 +109,7 @@ kl_appearance_get(
 }
 
 /*
- * Runs all seven host test groups for panes.c.
+ * Runs all eight host test groups for panes.c.
  */
 int
 main(void)
@@ -121,6 +122,7 @@ main(void)
 	test_group5_perf_and_guide();
 	test_group6_pixels();
 	test_group7_null_ui();
+	test_group8_cursor();
 
 	/* Prints summary and final PASS/FAIL line. */
 	printf("keiland-panes-host-test: %u checks, %u failures\n", test_checks, test_failures);
@@ -2067,5 +2069,142 @@ test_group7_null_ui(void)
 	act.time_us = 3120000ULL;
 	(void)pn_feed(&scene.panes, NULL, &act);
 
+	scene_release(&scene);
+}
+
+/*
+ * Group 8: The pointer shape the panes ask for (arrow or the left and right
+ * arrows) across hovering, dragging, fingers, held buttons and hidden panes.
+ */
+static void
+test_group8_cursor(void)
+{
+	static const struct pn_spec mail_specs[2] = {
+		{ "mailer.pane.folders", PN_LEFT, 180, 360 },
+		{ "mailer.pane.messages", PN_LEFT, 260, 600 }
+	};
+	struct test_scene scene;
+	struct kl_window_event ev;
+	struct pn_act act;
+	int normal[2];
+
+	/* Sets up Mail layout at 1180x400 with glass gap 10 (gap 0 center = 225). */
+	normal[0] = 220;
+	normal[1] = 340;
+	check("g8-scene-init", scene_init(&scene, mail_specs, 2U, 440, 1180, 400, 10, normal, 3U, 1) == 0);
+	(void)scene_frame(&scene, 1000ULL);
+	check("g8-null", pn_cursor(NULL) == KL_CURSOR_ARROW);
+	check("g8-untouched", pn_cursor(&scene.panes) == KL_CURSOR_ARROW);
+
+	/* 1) A mouse over the band of a gap shows the left and right arrows. */
+	ev = make_motion(225.0, 200.0, 2000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-hover-resize", pn_cursor(&scene.panes) == KL_CURSOR_RESIZE_WIDTH);
+
+	/* 2) Leaving the band, and leaving the window, show the arrow again. */
+	ev = make_motion(100.0, 200.0, 3000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-off-band-arrow", pn_cursor(&scene.panes) == KL_CURSOR_ARROW);
+	ev = make_motion(225.0, 200.0, 4000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	ev = make_leave(5000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-left-window-arrow", pn_cursor(&scene.panes) == KL_CURSOR_ARROW);
+
+	/* 3) A drag keeps the shape while the pointer is off the band and off the window. */
+	ev = make_button(KL_BUTTON_LEFT, 1, 225.0, 200.0, 100000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-grab-resize", pn_cursor(&scene.panes) == KL_CURSOR_RESIZE_WIDTH);
+	ev = make_motion(600.0, 200.0, 101000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	(void)scene_frame(&scene, 102000ULL);
+	check("g8-drag-off-band-resize", pn_cursor(&scene.panes) == KL_CURSOR_RESIZE_WIDTH);
+	ev = make_leave(103000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-drag-off-window-resize", pn_cursor(&scene.panes) == KL_CURSOR_RESIZE_WIDTH);
+
+	/* 4) Letting go away from the gap shows the arrow; letting go on it keeps the shape. */
+	ev = make_motion(600.0, 200.0, 104000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	ev = make_button(KL_BUTTON_LEFT, 0, 600.0, 200.0, 105000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-release-off-arrow", pn_cursor(&scene.panes) == KL_CURSOR_ARROW);
+	(void)scene_frame(&scene, 106000ULL);
+	ev = make_button(KL_BUTTON_LEFT, 1, 365.0, 200.0, 1000000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	ev = make_motion(275.0, 200.0, 1001000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	(void)scene_frame(&scene, 1002000ULL);
+	ev = make_button(KL_BUTTON_LEFT, 0, 275.0, 200.0, 1003000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-release-on-resize", pn_width(&scene.panes, 0U) == 270 && pn_cursor(&scene.panes) == KL_CURSOR_RESIZE_WIDTH);
+	(void)scene_frame(&scene, 1004000ULL);
+
+	/* 5) Escape, lost focus and another screen coming in front end the drag's shape. */
+	ev = make_button(KL_BUTTON_LEFT, 1, 275.0, 200.0, 2000000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	ev = make_motion(320.0, 200.0, 2001000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	(void)scene_frame(&scene, 2002000ULL);
+	ev = make_key(KL_KEY_ESC, 1, 0U, 2003000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-escape-arrow", !scene.panes.dragging && pn_cursor(&scene.panes) == KL_CURSOR_ARROW);
+	(void)scene_frame(&scene, 2004000ULL);
+	ev = make_motion(275.0, 200.0, 2005000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-escape-then-on-band-resize", pn_cursor(&scene.panes) == KL_CURSOR_RESIZE_WIDTH);
+	ev = make_button(KL_BUTTON_LEFT, 1, 275.0, 200.0, 3000000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	ev = make_focus(0, 3001000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-focus-lost-arrow", !scene.panes.dragging && pn_cursor(&scene.panes) == KL_CURSOR_ARROW);
+	(void)scene_frame(&scene, 3002000ULL);
+	ev = make_button(KL_BUTTON_LEFT, 1, 275.0, 200.0, 4000000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	(void)pn_let_go(&scene.panes, scene.ui);
+	check("g8-let-go-arrow", !scene.panes.dragging && pn_cursor(&scene.panes) == KL_CURSOR_ARROW);
+	(void)scene_frame(&scene, 4001000ULL);
+
+	/* 6) A finger dragging a gap has no pointer to shape. */
+	ev = make_touch_down(1, 275.0, 200.0, 5000000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	ev = make_touch_motion(1, 300.0, 200.0, 5001000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-finger-arrow", scene.panes.dragging && pn_cursor(&scene.panes) == KL_CURSOR_ARROW);
+	ev = make_touch_up(1, 5002000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-finger-up-arrow", pn_cursor(&scene.panes) == KL_CURSOR_ARROW);
+	(void)scene_frame(&scene, 5003000ULL);
+
+	/* 7) A button held elsewhere crosses the gap without asking for the shape. */
+	ev = make_motion(100.0, 200.0, 6000000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	ev = make_button(KL_BUTTON_LEFT, 1, 100.0, 200.0, 6001000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	ev = make_motion((double)pn_width(&scene.panes, 0U) + 5.0, 200.0, 6002000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-held-button-arrow", pn_cursor(&scene.panes) == KL_CURSOR_ARROW);
+	ev = make_button(KL_BUTTON_LEFT, 0, (double)pn_width(&scene.panes, 0U) + 5.0, 200.0, 6003000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	ev = make_motion((double)pn_width(&scene.panes, 0U) + 5.0, 200.0, 6004000ULL);
+	(void)feed_window_event(&scene, &ev, KL_SCALE_BASE);
+	check("g8-released-on-band-resize", pn_cursor(&scene.panes) == KL_CURSOR_RESIZE_WIDTH);
+	(void)scene_frame(&scene, 6005000ULL);
+
+	/* 8) Hiding the pane whose gap the pointer rests on shows the arrow. */
+	pn_layout(&scene.panes, scene.width, scene.gap, scene.normal, 2U);
+	check("g8-hidden-pane-arrow", pn_cursor(&scene.panes) == KL_CURSOR_ARROW);
+	scene_release(&scene);
+
+	/* The same answer comes without kl_ui, as the file manager drives the panes. */
+	check("g8-null-ui-init", scene_init(&scene, mail_specs, 2U, 440, 1180, 400, 10, normal, 3U, 0) == 0);
+	(void)scene_frame(&scene, 1000ULL);
+	memset(&act, 0, sizeof(act));
+	act.kind = PN_ACT_MOTION;
+	act.x = 225.0;
+	act.y = 200.0;
+	act.time_us = 2000ULL;
+	(void)pn_feed(&scene.panes, NULL, &act);
+	check("g8-null-ui-hover-resize", pn_cursor(&scene.panes) == KL_CURSOR_RESIZE_WIDTH);
 	scene_release(&scene);
 }

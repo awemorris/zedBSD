@@ -1876,6 +1876,9 @@ default, or moving a focused gap with the keyboard.
   press. Double-click and double-tap (within 400 ms, moving less than 4 units)
   reset to default; Escape and touch cancel restore the pre-drag width; focus
   loss or a competing overlay finishes at the current width (`pn_let_go`).
+  The pointer takes the left and right arrows over a band and keeps them while
+  the mouse drags, and the plain arrow otherwise: each application passes what
+  `pn_cursor` reports to `kl_window_set_cursor` once a round of its loop.
   Each visible gap registers a zero-width-clipped quiet button in `kl_ui` to
   join Tab order and draws a 2-unit `accent` focus ring around the bar; Left
   and Right move the seam by 8 units (40 with Shift, widening a right-hand pane
