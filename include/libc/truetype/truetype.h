@@ -137,6 +137,16 @@ int truetype_set_pixel_size(struct truetype_face *face, unsigned pixels);
  * Returns zero, or an errno value.
  */
 int truetype_set_bold(struct truetype_face *face, int bold);
+
+/*
+ * Slants every later glyph the face measures or draws in pixels: a point
+ * moves right by slant times its height over the baseline (the tangent of
+ * the angle; 0 for upright glyphs, as a face opens).  A family that comes
+ * without an italic takes its oblique from here.  The advance, and what is
+ * given in design units, stay as they are.
+ * Returns zero, or EINVAL for a missing face or a slant beyond one.
+ */
+int truetype_set_slant(struct truetype_face *face, float slant);
 /*
  * Opens a face's companions, the files a desktop installs
  * beside its font: bold_path holds the face's own glyphs, in the same

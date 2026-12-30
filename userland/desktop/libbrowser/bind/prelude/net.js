@@ -1238,13 +1238,13 @@
     return id;
   }
   function networkError() { return new TypeError('Failed to fetch'); }
-  // A <track>'s file for the text tracks of the main prelude: a GET no connect-src is asked about (the media-src is asked first), whose
-  // text and final URL are given; the text is null for anything but a response that may be read and succeeded.
+  // A <track>'s file for the text tracks of the main prelude: a GET no connect-src is asked about (the media-src is asked of its URL
+  // first, and of its redirects by the page), whose text is given; null for anything but a response that may be read and succeeded.
   native.shared.trackFetch = function (url, mode, credentials, done) {
     var blob = REGEXP_TEST(/^blob:/i, url) ? native.objectUrlRecord(url) : null;
     startRequest('GET', url, '', null, function (error, status, finalUrl, lines, buffer, type) {
-      if (error !== 0 || type === 2 || type === 3 || (status !== 0 && (status < 200 || status > 299))) done(null, finalUrl);
-      else done(native.decode(buffer), finalUrl);
+      if (error !== 0 || type === 2 || type === 3 || (status !== 0 && (status < 200 || status > 299))) done(null);
+      else done(native.decode(buffer));
     }, credentials, mode, 'about:client', '', 'follow', 'default', undefined, undefined, false, false, blob, false, true);
   };
   // The bytes of the bodies of the requests kept alive (fetch's and sendBeacon's) that are still on their way, and the most

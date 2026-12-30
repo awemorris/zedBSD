@@ -1252,6 +1252,11 @@ svg_size(
 	/* Without a viewBox, the attributes' sizes are the viewport the picture is drawn in before it is stretched to the size it is shown at. */
 	natural_x = !have_view && has_width && width > 0.0f ? width : 0.0f;
 	natural_y = !have_view && has_height && height > 0.0f ? height : 0.0f;
+	/* With one of them zero the picture has no size to stretch from. */
+	if ((has_width && width <= 0.0f) || (has_height && height <= 0.0f)) {
+		natural_x = 0.0f;
+		natural_y = 0.0f;
+	}
 	no_size = width <= 0.0f && height <= 0.0f && !have_view;
 	natural_set = 0;
 	natural_width = 0;
@@ -3832,6 +3837,7 @@ svg_text_font(
 	computed = style->css;
 	if (computed == NULL)
 		return;
+	font->slant = computed->font_italic;
 	count = text_family_count(run->text);
 	if (count == 0)
 		return;

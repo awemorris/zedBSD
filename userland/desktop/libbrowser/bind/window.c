@@ -2040,7 +2040,7 @@ bind_run_script_import(
 	/* Keeps in slots what is read after a call that may collect. */
 	mark = vm_pin_enter(window->realm->heap);
 	vm_pin_local(window->realm->heap, &completion);
-	status = window_run_source(VM_COVER_NONE, window, source, length, NULL, WINDOW_SCRIPT_EXTERNAL, url, 1, disclosure, 1U, 1U, &completion);
+	status = window_run_source(VM_COVER_NONE, window, source, length, NULL, WINDOW_SCRIPT_EXTERNAL, url, 0, disclosure, 1U, 1U, &completion);
 	vm_pin_leave(window->realm->heap, mark);
 
 	/* Reports how the script ended. */

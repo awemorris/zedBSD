@@ -21,6 +21,7 @@
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/sync.h"
 #include "userland/desktop/libonline/tls.h"
+#include "userland/desktop/mailsync/fetch.h"
 #include "userland/desktop/mailsync/mailbox.h"
 
 #include <errno.h>
@@ -76,6 +77,7 @@ struct mail_account {
 	struct ol_worker *worker;
 	const struct mail_remote *remote;
 	void *state;			/* what the service's open made */
+	struct mail_fetch *fetch;	/* its thread of bodies and searches */
 	struct mail_change change;	/* the changes' (change.c) */
 	int64_t folders_ms;		/* when the folders were listed; 0: list them */
 	int folders_touched;		/* a change was made: the counts are old */
@@ -173,6 +175,14 @@ mail_begin(
 	held->change.touched = mail_account_touched;
 	held->change.context = held;
 
+	/* Its bodies and searches have a thread of their own. */
+	error = mail_fetch_open(worker, remote, held->state, &held->fetch);
+	if (error != 0) {
+		remote->close(held->state);
+		free(held);
+		return error;
+	}
+
 	(void)pthread_mutex_lock(&round_lock);
 
 	held->next = round_accounts;
@@ -215,6 +225,9 @@ mail_round(
 	wake = 0;
 	round_run(worker, account, outcome, &failure, &wake);
 
+	/* What the window asked and could not be served may be tried again. */
+	mail_fetch_round_done(account->fetch, outcome->kind);
+
 	/* How much mail there is now, and another round at once when this one stopped short. */
 	db = ol_worker_db(worker);
 	items = ol_db_count(db, "i/");
@@ -252,6 +265,8 @@ mail_end(
 	if (account == NULL)
 		return;
 
+	/* No ask reaches it now; its thread ends before the adapter and the session go. */
+	mail_fetch_close(account->fetch);
 	account->remote->close(account->state);
 	free(account->followed);
 	free(account);
@@ -312,6 +327,67 @@ mail_account_change(
 
 	/* Succeeded: the account's own. */
 	return &account->change;
+}
+
+/*
+ * The account's thread of bodies and searches.
+ */
+struct mail_fetch *
+mail_account_fetch(
+	const struct mail_account *account)
+{
+	/* Set at begin and kept until end. */
+	return account->fetch;
+}
+
+/*
+ * Queues the body of a message for the worker's account.
+ *
+ * The list's lock is held across the call, so that the account's end does not
+ * close what is being asked.
+ */
+int
+mail_ask_body(
+	const struct ol_worker *worker,
+	const char *key)
+{
+	struct mail_account *account;
+	int error;
+
+	error = EAGAIN;
+	(void)pthread_mutex_lock(&round_lock);
+
+	for (account = round_accounts; account != NULL; account = account->next) {
+		if (account->worker == worker && account->fetch != NULL)
+			error = mail_fetch_body(account->fetch, key);
+	}
+
+	(void)pthread_mutex_unlock(&round_lock);
+	return error;
+}
+
+/*
+ * Queues a search for the worker's account; serial names its results.
+ */
+int
+mail_ask_search(
+	const struct ol_worker *worker,
+	const char *text,
+	int64_t *serial)
+{
+	struct mail_account *account;
+	int error;
+
+	error = EAGAIN;
+	(void)pthread_mutex_lock(&round_lock);
+
+	for (account = round_accounts; account != NULL; account = account->next) {
+		if (account->worker == worker && account->fetch != NULL)
+			error = mail_fetch_search(account->fetch, text, serial);
+	}
+
+	(void)pthread_mutex_unlock(&round_lock);
+	return error;
 }
 
 /* Fills what this thread speaks to the service with. */

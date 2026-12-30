@@ -1,14 +1,32 @@
 #!/usr/bin/python3
 # A fake of Microsoft Graph's calendars for tests/online-fake/server.py: the
-# list of calendars, paged with a link, with the header a real request needs.
-# A rule of the server's plan may give "next_link" to send another next link.
+# list of calendars, paged with a link, the calendar view of one calendar,
+# whole or as a delta, and one event by its id, with the header a real request
+# needs.  Series are expanded on the clock of their zone.  A rule of the
+# server's plan may give "next_link" to send another next link.
+#
+# Data: {"calendars":[...], "page_size": N, "events":[{"id", "calendar",
+# "type": "single"|"series", "subject", "location", "start", "end", "zone",
+# "all_day", "rule": {"pattern","range"}, "changes": {"YYYY-MM-DD": {...}},
+# "cancelled": ["YYYY-MM-DD"], "fields": {...}, "body_size": N}],
+# "master_in_delta": true, "no_delta": ["calendar id"], "page": N}.
+#
+# Delta links carry "<generation>.<number>.<start>.<end>", next links
+# "<generation>.<snapshot>.<position>"; "expire_marks" starts a new
+# generation, after which the older links answer 410.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
+import calendar as month_days
+import datetime
 import json
+import re
 import threading
 import urllib.parse
+import zoneinfo
 
 JSON_HEADERS = {"Content-Type": "application/json"}
+UTC = datetime.timezone.utc
+DAY_NAMES = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 
 def reply(status, value):
@@ -19,16 +37,78 @@ def error_reply(status, code):
     return reply(status, {"error": {"code": code, "message": code}})
 
 
+def local(text):
+    return datetime.datetime.fromisoformat(text)
+
+
+def to_utc(clock, zone):
+    return clock.replace(tzinfo=zoneinfo.ZoneInfo(zone)).astimezone(UTC).replace(tzinfo=None)
+
+
+def graph_time(clock):
+    return {"dateTime": clock.strftime("%Y-%m-%dT%H:%M:%S.0000000"), "timeZone": "UTC"}
+
+
+def stamp(clock):
+    return clock.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def occurrence_days(rule, until):
+    """The local dates of a series, from its range's start to before until."""
+    pattern = rule["pattern"]
+    span = rule["range"]
+    first = datetime.date.fromisoformat(span["startDate"])
+    interval = int(pattern.get("interval", 1))
+    days = []
+    day = first
+    while day < until and len(days) < 5000:
+        kind = pattern["type"]
+        hit = False
+        if kind == "daily":
+            hit = (day - first).days % interval == 0
+        elif kind == "weekly":
+            week = (day - (first - datetime.timedelta(days=(first.weekday() + 1) % 7))).days // 7
+            hit = week % interval == 0 and DAY_NAMES[day.weekday()] in pattern.get("daysOfWeek", [])
+        elif kind == "absoluteMonthly":
+            months = (day.year - first.year) * 12 + day.month - first.month
+            last = month_days.monthrange(day.year, day.month)[1]
+            hit = months % interval == 0 and day.day == min(int(pattern["dayOfMonth"]), last)
+        if hit:
+            if span.get("type") == "endDate" and day > datetime.date.fromisoformat(span["endDate"]):
+                break
+            days.append(day)
+            if span.get("type") == "numbered" and len(days) >= int(span["numberOfOccurrences"]):
+                break
+        day += datetime.timedelta(days=1)
+    return days
+
+
 class CalendarStore:
     def __init__(self):
         self.lock = threading.Lock()
         self.calendars = []
         self.page_size = 100
+        self.events = {}
+        self.master_in_delta = True
+        self.no_delta = []
+        self.page = 0
+        self.sequence = 0
+        self.log = []
+        self.generation = 1
+        self.snapshots = {}
+        self.snapshot_count = 0
 
     def load(self, data):
         with self.lock:
             self.calendars = [dict(c) for c in data.get("calendars", [])]
             self.page_size = int(data.get("page_size", 100))
+            self.events = {e["id"]: json.loads(json.dumps(e)) for e in data.get("events", [])}
+            self.master_in_delta = bool(data.get("master_in_delta", True))
+            self.no_delta = list(data.get("no_delta", []))
+            self.page = int(data.get("page", 0))
+            self.log = []
+            self.snapshots = {}
+            self.generation += 1
 
     def change(self, payload):
         op = payload.get("op")
@@ -45,18 +125,232 @@ class CalendarStore:
                 self.calendars.append(entry)
             elif op == "calendar_remove":
                 self.calendars = [c for c in self.calendars if c["id"] != payload["id"]]
+            elif op == "event_put":
+                event = json.loads(json.dumps(payload["event"]))
+                old = self.events.get(event["id"])
+                ids = self.element_ids(old)
+                self.events[event["id"]] = event
+                self.note(event["calendar"], ids + self.element_ids(event))
+            elif op == "event_remove":
+                old = self.events.pop(payload["id"], None)
+                if old:
+                    self.note(old["calendar"], self.element_ids(old))
+            elif op in ("turn_change", "turn_cancel"):
+                event = self.events[payload["id"]]
+                if op == "turn_change":
+                    event.setdefault("changes", {})[payload["date"]] = payload["change"]
+                else:
+                    event.setdefault("cancelled", []).append(payload["date"])
+                self.note(event["calendar"], [self.turn_id(event, payload["date"])])
+            elif op == "expire_marks":
+                self.generation += 1
+                self.snapshots = {}
+
+    def note(self, calendar_id, ids):
+        self.sequence += 1
+        self.log.append((self.sequence, calendar_id, ids))
+
+    def turn_id(self, event, day):
+        return f"{event['id']}.o.{day}"
+
+    def element_ids(self, event):
+        if event is None:
+            return []
+        ids = [event["id"]]
+        if event.get("type") == "series":
+            until = datetime.date(2030, 1, 1)
+            ids += [self.turn_id(event, d.isoformat()) for d in occurrence_days(event["rule"], until)]
+        return ids
+
+    def base_element(self, event, start, end, element_id):
+        zone = event.get("zone", "UTC")
+        all_day = bool(event.get("all_day", False))
+        element = {"id": element_id, "@odata.etag": "W/\"e\"", "isAllDay": all_day,
+                   "originalStartTimeZone": zone, "originalEndTimeZone": zone,
+                   "isOrganizer": True}
+        if all_day:
+            element["start"] = graph_time(start)
+            element["end"] = graph_time(end)
+        else:
+            element["start"] = graph_time(to_utc(start, zone))
+            element["end"] = graph_time(to_utc(end, zone))
+        return element
+
+    def texts(self, element, event, change):
+        element["subject"] = change.get("subject", event.get("subject", ""))
+        element["location"] = {"displayName": change.get("location", event.get("location", ""))}
+        element["body"] = {"contentType": "text", "content": "a" * int(event.get("body_size", 0))}
+        element.update(event.get("fields", {}))
+
+    def single_element(self, event):
+        element = self.base_element(event, local(event["start"]), local(event["end"]), event["id"])
+        element["type"] = "singleInstance"
+        element["iCalUId"] = "uid-" + event["id"]
+        self.texts(element, event, {})
+        return element
+
+    def master_element(self, event):
+        element = self.base_element(event, local(event["start"]), local(event["end"]), event["id"])
+        element["type"] = "seriesMaster"
+        element["iCalUId"] = "uid-" + event["id"]
+        element["recurrence"] = event["rule"]
+        self.texts(element, event, {})
+        return element
+
+    def turn_element(self, event, day):
+        start = local(event["start"])
+        length = local(event["end"]) - start
+        original = datetime.datetime.combine(datetime.date.fromisoformat(day), start.time())
+        change = event.get("changes", {}).get(day)
+        begin = original
+        finish = original + length
+        if change:
+            begin = local(change.get("start", original.isoformat()))
+            finish = local(change.get("end", (begin + length).isoformat()))
+        element = self.base_element(event, begin, finish, self.turn_id(event, day))
+        element["seriesMasterId"] = event["id"]
+        if event.get("all_day", False):
+            element["originalStart"] = stamp(original)
+        else:
+            element["originalStart"] = stamp(to_utc(original, event.get("zone", "UTC")))
+        if change:
+            element["type"] = "exception"
+            self.texts(element, event, change)
+        else:
+            element["type"] = "occurrence"
+        return element
+
+    def view(self, calendar_id, window, masters):
+        """The elements of a calendar's view, in a fixed order."""
+        first, until = window
+        out = []
+        for event in sorted(self.events.values(), key=lambda e: e["id"]):
+            if event["calendar"] != calendar_id:
+                continue
+            if event.get("type") != "series":
+                if local(event["start"]) < until and local(event["end"]) > first:
+                    out.append(self.single_element(event))
+                continue
+            turns = []
+            for day in occurrence_days(event["rule"], until.date()):
+                text = day.isoformat()
+                if text in event.get("cancelled", []) or datetime.datetime.combine(day, datetime.time()) < first:
+                    continue
+                turns.append(self.turn_element(event, text))
+            if masters and turns:
+                out.append(self.master_element(event))
+            out.extend(turns)
+        return out
+
+    def calendar_of(self, path):
+        if path.startswith("/v1.0/me/calendarView"):
+            for entry in self.calendars:
+                if entry.get("isDefaultCalendar"):
+                    return entry["id"]
+            return None
+        match = re.match(r"^/v1\.0/me/calendars/([^/]+)/calendarView", path)
+        if match:
+            wanted = urllib.parse.unquote(match.group(1))
+            for entry in self.calendars:
+                if entry["id"] == wanted:
+                    return wanted
+        return None
+
+    def page_of(self, req):
+        size = 100
+        found = re.search(r"odata\.maxpagesize=(\d+)", req["headers"].get("prefer", ""))
+        if found:
+            size = int(found.group(1))
+        if "$top" in req["query"]:
+            size = min(size, int(req["query"]["$top"][0]))
+        if self.page:
+            size = min(size, self.page)
+        return size
+
+    def link(self, req, query):
+        return f"https://127.0.0.1:{req['port']}{req['path']}?{query}"
+
+    def snapshot_page(self, req, snapshot, position):
+        items, last = self.snapshots[snapshot]
+        size = self.page_of(req)
+        out = {"value": items[position:position + size]}
+        if position + size < len(items):
+            out["@odata.nextLink"] = self.link(req, f"$skiptoken={self.generation}.{snapshot}.{position + size}")
+        else:
+            out["@odata.deltaLink"] = self.link(req, f"$deltatoken={last}")
+        return reply(200, out)
+
+    def known(self, element_id):
+        head = element_id.split(".o.")[0]
+        event = self.events.get(head)
+        series = event is not None and event.get("type") == "series"
+        return not (element_id == head and series and not self.master_in_delta)
+
+    def delta(self, req, calendar_id):
+        query = req["query"]
+        if "$skiptoken" in query:
+            generation, snapshot, position = query["$skiptoken"][0].split(".")
+            if int(generation) != self.generation or int(snapshot) not in self.snapshots:
+                return error_reply(410, "syncStateNotFound")
+            return self.snapshot_page(req, int(snapshot), int(position))
+        if "$deltatoken" in query:
+            generation, since, start, end = query["$deltatoken"][0].split(".")
+            if int(generation) != self.generation:
+                return error_reply(410, "syncStateNotFound")
+            window = (datetime.datetime.strptime(start, "%Y%m%d"), datetime.datetime.strptime(end, "%Y%m%d"))
+            current = {e["id"]: e for e in self.view(calendar_id, window, self.master_in_delta)}
+            changed = []
+            for number, owner, ids in self.log:
+                if number > int(since) and owner == calendar_id:
+                    changed += [i for i in ids if i not in changed]
+            items = []
+            for element_id in changed:
+                if element_id in current:
+                    items.append(current[element_id])
+                elif self.known(element_id):
+                    items.append({"id": element_id, "@removed": {"reason": "deleted"}})
+            last = f"{self.generation}.{self.sequence}.{start}.{end}"
+        else:
+            first = datetime.datetime.strptime(query["startDateTime"][0], "%Y-%m-%dT%H:%M:%SZ")
+            until = datetime.datetime.strptime(query["endDateTime"][0], "%Y-%m-%dT%H:%M:%SZ")
+            items = self.view(calendar_id, (first, until), self.master_in_delta)
+            last = f"{self.generation}.{self.sequence}.{first:%Y%m%d}.{until:%Y%m%d}"
+        self.snapshot_count += 1
+        self.snapshots[self.snapshot_count] = (items, last)
+        return self.snapshot_page(req, self.snapshot_count, 0)
+
+    def whole(self, req, calendar_id):
+        query = req["query"]
+        first = datetime.datetime.strptime(query["startDateTime"][0], "%Y-%m-%dT%H:%M:%SZ")
+        until = datetime.datetime.strptime(query["endDateTime"][0], "%Y-%m-%dT%H:%M:%SZ")
+        items = self.view(calendar_id, (first, until), False)
+        size = self.page_of(req)
+        skip = int(query.get("$skip", ["0"])[0])
+        out = {"value": items[skip:skip + size]}
+        if skip + size < len(items):
+            kept = [(k, v[0]) for k, v in query.items() if k != "$skip"]
+            out["@odata.nextLink"] = self.link(req, urllib.parse.urlencode(kept + [("$skip", str(skip + size))], safe="$:"))
+        return reply(200, out)
+
+    def one_event(self, path):
+        wanted = urllib.parse.unquote(path.rsplit("/", 1)[1])
+        event = self.events.get(wanted)
+        if event is None:
+            return error_reply(404, "ErrorItemNotFound")
+        if event.get("type") == "series":
+            return reply(200, self.master_element(event))
+        return reply(200, self.single_element(event))
 
     def list_calendars(self, req):
         port = req["port"]
         query = req["query"]
-        with self.lock:
-            start = int(query.get("$skiptoken", ["0"])[0])
-            entries = self.calendars[start:start + self.page_size]
-            end = start + len(entries)
-            out = {"value": entries}
-            if end < len(self.calendars):
-                token = urllib.parse.quote(str(end))
-                out["@odata.nextLink"] = f"https://127.0.0.1:{port}/v1.0/me/calendars?$top=100&$skiptoken={token}"
+        start = int(query.get("$skiptoken", ["0"])[0])
+        entries = self.calendars[start:start + self.page_size]
+        end = start + len(entries)
+        out = {"value": entries}
+        if end < len(self.calendars):
+            token = urllib.parse.quote(str(end))
+            out["@odata.nextLink"] = f"https://127.0.0.1:{port}/v1.0/me/calendars?$top=100&$skiptoken={token}"
         forced = req.get("do", {}).get("next_link")
         if forced:
             out["@odata.nextLink"] = forced
@@ -70,8 +364,20 @@ class CalendarStore:
             return error_reply(400, "badPrefer")
         if req["method"] != "GET":
             return error_reply(501, "notSupported")
-        if path == "/v1.0/me/calendars":
-            return self.list_calendars(req)
+        with self.lock:
+            if path == "/v1.0/me/calendars":
+                return self.list_calendars(req)
+            if path.startswith("/v1.0/me/events/"):
+                return self.one_event(path)
+            calendar_id = self.calendar_of(path)
+            if calendar_id is None:
+                return error_reply(404, "ErrorItemNotFound")
+            if path.endswith("/calendarView/delta"):
+                if calendar_id in self.no_delta:
+                    return error_reply(404, "ResourceNotFound")
+                return self.delta(req, calendar_id)
+            if path.endswith("/calendarView"):
+                return self.whole(req, calendar_id)
         return None
 
 

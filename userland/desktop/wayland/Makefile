@@ -195,6 +195,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/language-file.c \
 	userland/desktop/settings-keys/settings-keys.c \
 	userland/desktop/wayland/text-input.c \
+	userland/desktop/wayland/client-lend.c \
 	userland/desktop/wayland/input-method.c \
 	userland/desktop/wayland/desktop.c \
 	userland/desktop/wayland/inset.c \

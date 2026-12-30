@@ -46,17 +46,17 @@
 
 /*
  * Baseline SHA-256 checksums of rendered 0xAARRGGBB framebuffers produced by
- * Calendar's unmodified view (today 2026-12-29, empty store, light theme,
+ * Calendar's view without pane changes (today 2026-12-29, empty store, light theme,
  * Mahora-Regular / Mahora-Bold / JetBrainsMono / DroidSansFallbackFull).
  */
-static const char *const test_sha_1280_opaque = "fb67095badfdb3a256a9eb73f8d2a3c7d3dbee1a91343ec09dd3219fed2e530a";
-static const char *const test_sha_1280_glass = "42131cbe1b3be5a60e4e5004697695d0f7faa1a497bce36ca8d27b98fc73f5d3";
-static const char *const test_sha_1600_opaque = "c15e40f7c4a2a68c4f5f941ca9659f350d89b5ce7cccb2e5841e376582a56d73";
-static const char *const test_sha_1600_glass = "26f3578e95dc1c245c1de2535b3db3598900a27636276e944efbf6741948cb60";
-static const char *const test_sha_1019_opaque = "f7f4969fa75932df8051cf2be97349d51ec6d969f3eb9ee7d811ea5f46019cde";
-static const char *const test_sha_1019_glass = "71918e61bcc941311bc904352e912a9652133bfaed5b4b213e15319074696502";
-static const char *const test_sha_1019_opaque_editor = "d8e6511831e9ac7489f79133aeb04848aa4bc4e592ee5a2d8536010df35db99d";
-static const char *const test_sha_1019_glass_editor = "377dec6ae7f694710e760ae054368bb95f996a7513cfa4073be3f429a5f396d7";
+static const char *const test_sha_1280_opaque = "e90459026b87fe3eb216e6dde488a6aef892103111a03dc4e909619544478d53";
+static const char *const test_sha_1280_glass = "d1acd2daa906faf729093a4d25d9f31d4d06c39e9ea76debb5fe26e7e095a8c4";
+static const char *const test_sha_1600_opaque = "ecb9892c3844fe98673bb856a5913d33449f6c8a7db83947b62e3286c680f1b4";
+static const char *const test_sha_1600_glass = "588bd32ac2412a1c6aa968685f13379893506aded47778356ad10ce0a4492c37";
+static const char *const test_sha_1019_opaque = "0f78c51e850fd2646f4c6d0d1a4e2982a54e519a27b020f50d478b09f384abe7";
+static const char *const test_sha_1019_glass = "c2038e457885de890b4d8526c6cf1fc206acaa2e349f060332c1edf1616be784";
+static const char *const test_sha_1019_opaque_editor = "5bd8519e9a531b2f556ac12a14cebafcbd8d8d2ae5a11e819c4d2cc71cecfa32";
+static const char *const test_sha_1019_glass_editor = "0108259001c218dcb87e75ee840177b1e7a60f8db732abedefb965b4c8b43718";
 static const char *const test_sha_759_opaque = "854890d14e60ee63501b48b6ecce2f2ea1d14df767932427cf10aa46a895b1f9";
 static const char *const test_sha_759_glass = "e0d6f2e4d0b40be9e22d0ed80abc94673d1cc6581fda2fbbc2d84b01d6b10e6e";
 
@@ -384,6 +384,148 @@ kl_app_post(
 	UNUSED_PARAMETER(app);
 	UNUSED_PARAMETER(code);
 	UNUSED_PARAMETER(data);
+	return 0;
+}
+
+/*
+ * Stubs for what main.c reaches that this test does not exercise: opening
+ * Settings, the reading of the online accounts (no directory, so no feed),
+ * and the user's choices (none kept).
+ */
+int
+kl_launch(
+	struct kl_app *app,
+	const struct kl_launch_options *options)
+{
+	UNUSED_PARAMETER(app);
+	UNUSED_PARAMETER(options);
+	return ENOSYS;
+}
+
+int
+ol_kind_directory(
+	const char *kind,
+	char *path,
+	size_t room)
+{
+	UNUSED_PARAMETER(kind);
+	if (room != 0U)
+		path[0] = '\0';
+	return ENOENT;
+}
+
+int
+cf_open(
+	const char *directory,
+	void (*ready)(void *context),
+	void *context,
+	struct cf_feed **feed)
+{
+	UNUSED_PARAMETER(directory);
+	UNUSED_PARAMETER(ready);
+	UNUSED_PARAMETER(context);
+	*feed = NULL;
+	return ENOENT;
+}
+
+void
+cf_close(
+	struct cf_feed *feed)
+{
+	UNUSED_PARAMETER(feed);
+}
+
+void
+cf_sync(
+	struct cf_feed *feed)
+{
+	UNUSED_PARAMETER(feed);
+}
+
+int
+cf_take(
+	struct cf_feed *feed,
+	struct cf_snapshot **snapshot)
+{
+	UNUSED_PARAMETER(feed);
+	*snapshot = NULL;
+	return 0;
+}
+
+int
+cf_status(
+	struct cf_feed *feed,
+	struct ol_status *status)
+{
+	UNUSED_PARAMETER(feed);
+	UNUSED_PARAMETER(status);
+	return 0;
+}
+
+void
+cf_snapshot_free(
+	struct cf_snapshot *snapshot)
+{
+	UNUSED_PARAMETER(snapshot);
+}
+
+int
+cal_choices_open(
+	const char *path,
+	struct cal_choices **choices)
+{
+	UNUSED_PARAMETER(path);
+	*choices = NULL;
+	return ENOENT;
+}
+
+void
+cal_choices_close(
+	struct cal_choices *choices)
+{
+	UNUSED_PARAMETER(choices);
+}
+
+int
+cal_choices_shown(
+	const struct cal_choices *choices,
+	const char *key,
+	int otherwise)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
+	return otherwise;
+}
+
+int
+cal_choices_color(
+	const struct cal_choices *choices,
+	const char *key,
+	uint32_t *color)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
+	UNUSED_PARAMETER(color);
+	return 0;
+}
+
+int
+cal_choices_show(
+	struct cal_choices *choices,
+	const char *key,
+	int shown)
+{
+	UNUSED_PARAMETER(choices);
+	UNUSED_PARAMETER(key);
+	UNUSED_PARAMETER(shown);
+	return 0;
+}
+
+int
+cal_choices_refresh(
+	struct cal_choices *choices)
+{
+	UNUSED_PARAMETER(choices);
 	return 0;
 }
 

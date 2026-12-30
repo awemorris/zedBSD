@@ -110,6 +110,9 @@ struct worker_script {
 	char *mime;
 	int module;
 	int credentials;
+	/* Its maker's policies, carried, or the header lines of its response (either NULL). */
+	char *policies;
+	char *headers;
 };
 
 /* A message that waits in a worker's inbox: the end it is for, its number and its tape. */
@@ -1479,6 +1482,26 @@ worker_script_copy(
 		memcpy(copy->bytes, script->bytes, script->length);
 		copy->length = script->length;
 	}
+
+	/* Its maker's policies, when it takes them. */
+	if (script->policies != NULL) {
+		copy->policies = strdup(script->policies);
+		if (copy->policies == NULL) {
+			worker_script_release(copy);
+			return ENOMEM;
+		}
+	}
+
+	/* The header lines of its response, when it takes those. */
+	if (script->headers != NULL) {
+		copy->headers = strndup(script->headers, script->headers_length);
+		if (copy->headers == NULL) {
+			worker_script_release(copy);
+			return ENOMEM;
+		}
+	}
+
+	/* The rest, by value. */
 	copy->origin = *script->origin;
 	copy->insecure = script->insecure;
 	copy->module = script->module;
@@ -1498,6 +1521,8 @@ worker_script_release(
 	free(script->name);
 	free(script->mime);
 	free(script->bytes);
+	free(script->policies);
+	free(script->headers);
 	memset(script, 0, sizeof(*script));
 }
 
@@ -1754,6 +1779,14 @@ worker_make_page(
 	if (!begun)
 		return ECANCELED;
 	error = page_load_worker(page, worker->script.url, &worker->script.origin, worker->script.insecure);
+
+	/* Its policies, before any of its code: its maker's carried, or those of its response. */
+	if (error == 0 && worker->script.policies != NULL)
+		error = bind_csp_take(page->window, worker->script.policies);
+	else if (error == 0 && worker->script.headers != NULL)
+		error = page_policy_install_worker(page->window, worker->script.headers, strlen(worker->script.headers), worker->script.url);
+
+	/* The global. */
 	if (error == 0)
 		error = bind_worker_scope(page->window, worker->move, worker->script.name, worker->script.url, worker->script.module);
 	vm_agent_task_end(worker->agent);
@@ -1817,7 +1850,7 @@ worker_task_script(
 		error = page_run_worker_module(worker->page, worker->script.url, units.data, units.length, worker->script.mime,
 		    worker->script.credentials, &loaded);
 	else if (units.length != 0)
-		error = bind_run_script_external(worker->page->window, units.data, units.length, worker->script.url, 1, BIND_SCRIPT_BY_URL);
+		error = bind_run_script_external(worker->page->window, units.data, units.length, worker->script.url, 0, BIND_SCRIPT_BY_URL);
 	worker_task_result(worker, error);
 
 	/* A module that did not load ends the worker, which its owner hears as a failure (unless it asked for the end itself). */

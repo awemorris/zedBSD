@@ -78,6 +78,19 @@ struct cal_item {
 #define CAL_ACTION_NEXT		3U
 #define CAL_ACTION_MOTION	4U
 #define CAL_ACTION_QUIT		5U
+#define CAL_ACTION_SYNC		6U
+#define CAL_ACTION_ACCOUNTS	7U	/* the view asks for Settings */
+
+/* The mark beside an account's heading. */
+#define CAL_ACCOUNT_CALM	0U
+#define CAL_ACCOUNT_SYNCING	1U
+#define CAL_ACCOUNT_OFFLINE	2U
+#define CAL_ACCOUNT_MISSING	3U
+#define CAL_ACCOUNT_REFUSED	4U	/* changes that could not be made */
+#define CAL_ACCOUNT_TROUBLE	5U	/* the user has to do something in Settings */
+
+/* The most choices of the view the window has not taken yet. */
+#define CAL_CHOICES_MAX		8U
 
 /* What a drag of the memo is (a kind of event's is its index). */
 #define CAL_DRAG_MEMO		4
@@ -121,6 +134,22 @@ struct cal_cell {
 struct cal_drag_source {
 	struct kl_rect rect;
 	int kind;
+};
+
+/* An account as the sidebar shows it; its calendars are count of cal_picture_calendars' from first on. */
+struct cal_account {
+	char id[33];
+	char address[321];
+	unsigned mark;
+	unsigned refused;
+	size_t first;
+	size_t count;
+};
+
+/* Something chosen in the view for the window to keep: a calendar shown or hidden. */
+struct cal_choice {
+	char key[96];
+	int shown;
 };
 
 /*
@@ -172,6 +201,12 @@ struct cal_drag_source {
  * still with the pages it has now (drawn again as it is), its mesh, the icons of
  * the kinds of event, and the pictures of the two pages with their days
  * and the accent they were drawn in (ws179-p002).
+ *
+ * The accounts' calendars of the sidebar (copied; the calendars are the
+ * picture's), the choices the window has not taken yet (the oldest first),
+ * what the window is to do for the view (a CAL_ACTION_*, 0 for nothing),
+ * the scroll of the sidebar under its places, and the line under the days'
+ * names ("" for none).
  */
 /* How an event repeats, as the editor offers it (KEEP: a rule the editor cannot show, left as it is). */
 #define CAL_REPEAT_KEEP			(-1)
@@ -347,6 +382,14 @@ struct cal_view {
 	/* The resizable side panes (panel on the right, calendars on the left). */
 	struct pn_panes panes;
 
+	struct cal_account *accounts;
+	size_t account_count;
+	struct cal_choice choices[CAL_CHOICES_MAX];
+	size_t choice_count;
+	unsigned ask;
+	struct kl_scroll side_scroll;
+	char range_note[256];
+
 	struct r3_target target;
 	struct kl_image picture;
 	struct kl_image under;
@@ -421,6 +464,10 @@ unsigned cal_view_text_over(struct cal_view *view, double x, double y);
 void cal_view_text_leave(struct cal_view *view);
 int cal_view_text_drop(struct cal_view *view, const char *text, size_t length, const struct cal_date *today, int day_first, uint64_t now_us);
 void cal_view_text_failed(struct cal_view *view, uint64_t now_us);
+int cal_view_accounts(struct cal_view *view, const struct cal_account *accounts, size_t count);	/* copied; ENOMEM */
+void cal_view_hide(struct cal_view *view, enum cal_list list, int hidden);			/* a local calendar, as kept */
+int cal_view_take_choice(struct cal_view *view, struct cal_choice *choice);			/* 1: one taken */
+void cal_view_range_note(struct cal_view *view, const char *note);				/* the line under the heading; "": none */
 
 /* The log for the tests (main.c, and the host tests' own). */
 void cal_log(const char *format, ...);

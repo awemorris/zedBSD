@@ -130,7 +130,10 @@ static const struct motion_length motion_lengths[] = {
 	{ "cy", "", MOTION_SIDE(svg_geometry, 3), 0, 0 },
 	{ "r", "", MOTION_SIDE(svg_geometry, 4), 1, 0 },
 	{ "rx", "", MOTION_SIDE(svg_geometry, 5), 1, 0 },
-	{ "ry", "", MOTION_SIDE(svg_geometry, 6), 1, 0 }
+	{ "ry", "", MOTION_SIDE(svg_geometry, 6), 1, 0 },
+	{ "text-underline-offset", "", offsetof(struct css_style, text_underline_offset), 0, 0 },
+	{ "stroke-dashoffset", "", offsetof(struct css_style, stroke_dashoffset), 0, 0 },
+	{ "tab-size", "", offsetof(struct css_style, tab_size), 1, 1 }
 };
 /* The first channel of the other fields (the border, the outline and the others of motion_fields), after the lengths. */
 #define MOTION_FIELD_FIRST (MOTION_LENGTH_FIRST + (int)(sizeof(motion_lengths) / sizeof(motion_lengths[0])))
@@ -170,6 +173,11 @@ enum motion_field_kind {
 	MOTION_FIELD_VISIBILITY,
 	MOTION_FIELD_CONTENT_VISIBILITY,
 	MOTION_FIELD_KEYWORD,
+	MOTION_FIELD_STYLE_COLOR,
+	MOTION_FIELD_STYLE_PIXELS,
+	MOTION_FIELD_STRETCH,
+	MOTION_FIELD_ASPECT,
+	MOTION_FIELD_KIND_LENGTH,
 	MOTION_FIELD_DISPLAY
 };
 
@@ -195,6 +203,31 @@ enum motion_svg_which {
 	MOTION_SVG_FLOOD,
 	MOTION_SVG_LIGHTING
 };
+
+/* Which color a field of MOTION_FIELD_STYLE_COLOR is (its side). */
+enum motion_style_color {
+	MOTION_STYLE_CARET,
+	MOTION_STYLE_ACCENT,
+	MOTION_STYLE_TEXT_FILL,
+	MOTION_STYLE_TEXT_STROKE,
+	MOTION_STYLE_COLUMN_RULE
+};
+
+/* Which number of pixels a field of MOTION_FIELD_STYLE_PIXELS is (its side). */
+enum motion_style_pixels {
+	MOTION_STYLE_SPACING_X,
+	MOTION_STYLE_SPACING_Y,
+	MOTION_STYLE_RULE_WIDTH
+};
+
+/* Which length with keywords a field of MOTION_FIELD_KIND_LENGTH is (its side). */
+enum motion_kind_length {
+	MOTION_KIND_THICKNESS,
+	MOTION_KIND_VERTICAL_ALIGN
+};
+
+/* The kind of text-decoration-thickness that is a length (css_style.text_decoration_thickness_kind). */
+#define MOTION_THICKNESS_LENGTH 2
 
 /*
  * The color comes first: the channels apply in this order, and the colors that are currentcolor take the color it moved to (the shadows
@@ -272,6 +305,18 @@ static const struct motion_field motion_fields[] = {
 	{ "text-overflow", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, text_overflow) },
 	{ "table-layout", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, table_layout) },
 	{ "transform-box", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, transform_box) },
+	{ "caret-color", "", MOTION_FIELD_STYLE_COLOR, MOTION_STYLE_CARET },
+	{ "accent-color", "", MOTION_FIELD_STYLE_COLOR, MOTION_STYLE_ACCENT },
+	{ "-webkit-text-fill-color", "", MOTION_FIELD_STYLE_COLOR, MOTION_STYLE_TEXT_FILL },
+	{ "-webkit-text-stroke-color", "-webkit-text-stroke", MOTION_FIELD_STYLE_COLOR, MOTION_STYLE_TEXT_STROKE },
+	{ "column-rule-color", "column-rule", MOTION_FIELD_STYLE_COLOR, MOTION_STYLE_COLUMN_RULE },
+	{ "-webkit-border-horizontal-spacing", "border-spacing", MOTION_FIELD_STYLE_PIXELS, MOTION_STYLE_SPACING_X },
+	{ "-webkit-border-vertical-spacing", "border-spacing", MOTION_FIELD_STYLE_PIXELS, MOTION_STYLE_SPACING_Y },
+	{ "column-rule-width", "column-rule", MOTION_FIELD_STYLE_PIXELS, MOTION_STYLE_RULE_WIDTH },
+	{ "font-stretch", "font", MOTION_FIELD_STRETCH, 0 },
+	{ "aspect-ratio", "", MOTION_FIELD_ASPECT, 0 },
+	{ "text-decoration-thickness", "text-decoration", MOTION_FIELD_KIND_LENGTH, MOTION_KIND_THICKNESS },
+	{ "vertical-align", "", MOTION_FIELD_KIND_LENGTH, MOTION_KIND_VERTICAL_ALIGN },
 	{ "overlay", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overlay) },
 	{ "display", "", MOTION_FIELD_DISPLAY, 0 }
 };
@@ -305,7 +350,8 @@ motion_field_color(
 	kind = motion_fields[channel - MOTION_FIELD_FIRST].kind;
 	return kind == MOTION_FIELD_BORDER_COLOR || kind == MOTION_FIELD_OUTLINE_COLOR || kind == MOTION_FIELD_DECORATION_COLOR ||
 	    kind == MOTION_FIELD_EMPHASIS_COLOR ||
-	    kind == MOTION_FIELD_COLOR || kind == MOTION_FIELD_BACKGROUND_COLOR || kind == MOTION_FIELD_PAINT || kind == MOTION_FIELD_SVG_COLOR;
+	    kind == MOTION_FIELD_COLOR || kind == MOTION_FIELD_BACKGROUND_COLOR || kind == MOTION_FIELD_PAINT || kind == MOTION_FIELD_SVG_COLOR ||
+	    kind == MOTION_FIELD_STYLE_COLOR;
 }
 
 /* Whether a channel of a field is of pixels, which a new zoom scales (a width or an offset of the border or the outline, the font size, column-width). */
@@ -319,7 +365,7 @@ motion_field_pixels(
 		return 0;
 	kind = motion_fields[channel - MOTION_FIELD_FIRST].kind;
 	return kind == MOTION_FIELD_BORDER_WIDTH || kind == MOTION_FIELD_OUTLINE_WIDTH || kind == MOTION_FIELD_OUTLINE_OFFSET ||
-	    kind == MOTION_FIELD_FONT_SIZE || kind == MOTION_FIELD_COLUMN_WIDTH;
+	    kind == MOTION_FIELD_FONT_SIZE || kind == MOTION_FIELD_COLUMN_WIDTH || kind == MOTION_FIELD_STYLE_PIXELS;
 }
 
 /* The kind of a channel of a field (-1 for a channel that is not one). */
@@ -604,7 +650,8 @@ struct motion_scripted {
 /*
  * The element's record.  The animations' clocks, one for each name of the style's animation-name (anim_count of them, in its order),
  * the channels any of them gives a value now (anim_mask), and whether the style asked for animations in the computation under way
- * (anim_seen).  zoom is the zoom of the document its values were taken under (css_style.zoom_base; 0 before the first).
+ * (anim_seen).  zoom is the zoom its values were taken under, the document's times the element's and its ancestors'
+ * (css_style.zoom_eff; 0 before the first).
  *
  * The channels (MOTION_CHANNELS_ALL of them) are made only while the element needs them: a transition runs, an animation gives a
  * value, or the last computation found a value of a transition changed.  Without them, the style the cascade kept before holds the
@@ -708,6 +755,9 @@ static const char *const motion_names[MOTION_LENGTH_FIRST] = {
 	"transform", "translate", "scale", "opacity", "flex-grow", "flex-shrink", "order", "grid-template-columns", "grid-template-rows"
 };
 
+static void motion_style_color(int which, uint32_t color, int set, struct motion_value *value);
+static void motion_style_color_get(const struct css_style *style, int which, struct motion_value *value);
+static void motion_style_color_put(struct css_style *style, int which, const struct motion_value *value);
 static uint32_t motion_serial_next(void);
 static void motion_bump_revision(struct css_motions *motions);
 static void motion_count_cancels(struct css_motions *motions, const struct motion_record *record);
@@ -1093,6 +1143,107 @@ motion_count(
 	return count < 0 ? 0 : (count > most ? most : count);
 }
 
+/*
+ * Gives a value one of the inherited colors as a style keeps it, a color and whether it is set: caret-color and accent-color
+ * that are not set are auto, which only changes at once, and -webkit-text-fill-color and -webkit-text-stroke-color that are
+ * not set are currentcolor.
+ */
+static void
+motion_style_color(
+	int which,
+	uint32_t color,
+	int set,
+	struct motion_value *value)
+{
+	value->color = color;
+	value->current = 0;
+	value->keyword = 0;
+	if (!set && (which == MOTION_STYLE_CARET || which == MOTION_STYLE_ACCENT)) {
+		value->keyword = 1;
+		return;
+	}
+	if (!set || color == CSS_CURRENT_COLOR)
+		value->current = 1;
+}
+
+/* Gives a value the color of MOTION_FIELD_STYLE_COLOR that a style shows. */
+static void
+motion_style_color_get(
+	const struct css_style *style,
+	int which,
+	struct motion_value *value)
+{
+	switch (which) {
+	case MOTION_STYLE_CARET:
+		motion_style_color(which, style->caret_color, style->caret_set, value);
+		break;
+	case MOTION_STYLE_ACCENT:
+		motion_style_color(which, style->accent_color, style->accent_set, value);
+		break;
+	case MOTION_STYLE_TEXT_FILL:
+		motion_style_color(which, style->text_fill_color, style->text_fill_set, value);
+		break;
+	case MOTION_STYLE_TEXT_STROKE:
+		motion_style_color(which, style->text_stroke_color, style->text_stroke_set, value);
+		break;
+	default:
+		value->color = style->column_rule_color;
+		value->current = (int)((style->current_colors >> MOTION_COLUMN_RULE_CURRENT) & 1U);
+		break;
+	}
+}
+
+/* Writes a value's color of MOTION_FIELD_STYLE_COLOR into a style, currentcolor and auto kept as the style keeps them. */
+static void
+motion_style_color_put(
+	struct css_style *style,
+	int which,
+	const struct motion_value *value)
+{
+	uint32_t color;
+	int set;
+
+	/* auto is no color; currentcolor is kept as the keyword. */
+	color = value->color;
+	set = 1;
+	if (value->keyword != 0) {
+		color = 0U;
+		set = 0;
+	} else if (value->current && which != MOTION_STYLE_COLUMN_RULE) {
+		color = CSS_CURRENT_COLOR;
+		if (which == MOTION_STYLE_TEXT_FILL || which == MOTION_STYLE_TEXT_STROKE)
+			set = 0;
+	}
+
+	/* Each color where the style keeps it. */
+	switch (which) {
+	case MOTION_STYLE_CARET:
+		style->caret_color = color;
+		style->caret_set = set;
+		break;
+	case MOTION_STYLE_ACCENT:
+		style->accent_color = color;
+		style->accent_set = set;
+		break;
+	case MOTION_STYLE_TEXT_FILL:
+		style->text_fill_color = color;
+		style->text_fill_set = set;
+		break;
+	case MOTION_STYLE_TEXT_STROKE:
+		style->text_stroke_color = color;
+		style->text_stroke_set = set;
+		break;
+	default:
+		/* The layout and the paint read the color itself: currentcolor is told by its bit. */
+		style->column_rule_color = color;
+		if (value->current)
+			style->current_colors |= 1U << MOTION_COLUMN_RULE_CURRENT;
+		else
+			style->current_colors &= ~(1U << MOTION_COLUMN_RULE_CURRENT);
+		break;
+	}
+}
+
 /* The value of a property in a style (borrowing its functions). */
 static void
 motion_get(
@@ -1398,6 +1549,38 @@ motion_get(
 				value->whole = (double)css_style_display(style);
 				value->keyword = 1;
 				break;
+			case MOTION_FIELD_STYLE_COLOR:
+				motion_style_color_get(style, field->side, value);
+				break;
+			case MOTION_FIELD_STYLE_PIXELS:
+				if (field->side == MOTION_STYLE_RULE_WIDTH)
+					value->number = style->column_rule_width;
+				else
+					value->number = style->border_spacing[field->side];
+				break;
+			case MOTION_FIELD_STRETCH:
+				value->number = style->font_stretch;
+				break;
+			case MOTION_FIELD_ASPECT:
+				/* The ratio, whether auto goes with it; a box of no ratio (auto alone, or a side of 0) only changes at once. */
+				value->number = style->aspect_ratio;
+				value->whole = (double)style->aspect_auto;
+				value->keyword = !(style->aspect_ratio > 0.0f) || isinf(style->aspect_ratio);
+				break;
+			case MOTION_FIELD_KIND_LENGTH:
+				/* A length, or a keyword (one more than the style's). */
+				if (field->side == MOTION_KIND_THICKNESS) {
+					if (style->text_decoration_thickness_kind == MOTION_THICKNESS_LENGTH)
+						value->length = style->text_decoration_thickness;
+					else
+						value->keyword = style->text_decoration_thickness_kind + 1;
+				} else {
+					if (style->vertical_align == CSS_VALIGN_LENGTH)
+						value->length = style->vertical_offset;
+					else
+						value->keyword = style->vertical_align + 1;
+				}
+				break;
 			default:
 				value->color = style->outline_color;
 				value->current = (int)((style->current_colors >> MOTION_OUTLINE_CURRENT) & 1U);
@@ -1437,6 +1620,12 @@ motion_target(
 			value->length = style->text_target.letter_spacing;
 		else if (offset == offsetof(struct css_style, word_spacing))
 			value->length = style->text_target.word_spacing;
+		else if (offset == offsetof(struct css_style, text_underline_offset))
+			value->length = style->text_target.text_underline_offset;
+		else if (offset == offsetof(struct css_style, tab_size))
+			value->length = style->text_target.tab_size;
+		else if (offset == offsetof(struct css_style, stroke_dashoffset))
+			value->length = style->svg_target.stroke_dashoffset;
 		return;
 	}
 	if (channel < MOTION_FIELD_FIRST)
@@ -1471,6 +1660,24 @@ motion_target(
 		break;
 	case MOTION_FIELD_LINES:
 		value->number = (float)(field->side == 0 ? style->orphans_target : style->widows_target);
+		break;
+	case MOTION_FIELD_STYLE_COLOR:
+		/* column-rule-color is not inherited. */
+		if (field->side == MOTION_STYLE_CARET)
+			motion_style_color(field->side, style->text_target.caret_color, style->text_target.caret_set, value);
+		else if (field->side == MOTION_STYLE_ACCENT)
+			motion_style_color(field->side, style->text_target.accent_color, style->text_target.accent_set, value);
+		else if (field->side == MOTION_STYLE_TEXT_FILL)
+			motion_style_color(field->side, style->text_target.text_fill_color, style->text_target.text_fill_set, value);
+		else if (field->side == MOTION_STYLE_TEXT_STROKE)
+			motion_style_color(field->side, style->text_target.text_stroke_color, style->text_target.text_stroke_set, value);
+		break;
+	case MOTION_FIELD_STYLE_PIXELS:
+		if (field->side != MOTION_STYLE_RULE_WIDTH)
+			value->number = style->text_target.border_spacing[field->side];
+		break;
+	case MOTION_FIELD_STRETCH:
+		value->number = style->text_target.font_stretch;
 		break;
 	default:
 		break;
@@ -1846,6 +2053,40 @@ motion_put(
 				side = (int)value->whole;
 				css_style_display_set(style, side);
 				break;
+			case MOTION_FIELD_STYLE_COLOR:
+				motion_style_color_put(style, field->side, value);
+				break;
+			case MOTION_FIELD_STYLE_PIXELS:
+				if (field->side == MOTION_STYLE_RULE_WIDTH)
+					style->column_rule_width = value->number;
+				else
+					style->border_spacing[field->side] = value->number;
+				break;
+			case MOTION_FIELD_STRETCH:
+				style->font_stretch = value->number;
+				break;
+			case MOTION_FIELD_ASPECT:
+				style->aspect_ratio = value->number;
+				style->aspect_auto = (int)value->whole;
+				break;
+			case MOTION_FIELD_KIND_LENGTH:
+				/* A keyword leaves the length of the style as it is. */
+				if (field->side == MOTION_KIND_THICKNESS) {
+					if (value->keyword != 0) {
+						style->text_decoration_thickness_kind = value->keyword - 1;
+					} else {
+						style->text_decoration_thickness_kind = MOTION_THICKNESS_LENGTH;
+						style->text_decoration_thickness = value->length;
+					}
+				} else {
+					if (value->keyword != 0) {
+						style->vertical_align = value->keyword - 1;
+					} else {
+						style->vertical_align = CSS_VALIGN_LENGTH;
+						style->vertical_offset = value->length;
+					}
+				}
+				break;
 			default:
 				style->outline_color = value->color;
 				if (value->current)
@@ -1909,6 +2150,7 @@ motion_equal(
 	const struct motion_value *a,
 	const struct motion_value *b)
 {
+	int same;
 	int index;
 
 	switch (channel) {
@@ -1960,9 +2202,13 @@ motion_equal(
 				return 1;
 			if (a->set != b->set)
 				return 0;
-			if (a->keyword == CSS_OFFSET_PATH_DATA)
-				return a->item_count == b->item_count &&
-				    (a->item_count == 0 || memcmp(a->items, b->items, (size_t)a->item_count) == 0);
+			if (a->keyword == CSS_OFFSET_PATH_DATA) {
+				/* The same text, or the same commands and numbers written another way (the style's and the engine's). */
+				if (a->item_count == b->item_count && (a->item_count == 0 || memcmp(a->items, b->items, (size_t)a->item_count) == 0))
+					return 1;
+				same = css_offset_path_data_same(a->items, b->items);
+				return same;
+			}
 			if (a->number != b->number || a->own != b->own || a->current != b->current || a->whole != b->whole)
 				return 0;
 			if (a->whole != 0.0) {
@@ -1974,7 +2220,7 @@ motion_equal(
 			}
 			return 1;
 		}
-		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS) {
+		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS || motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH) {
 			if (a->keyword != b->keyword)
 				return 0;
 			if (a->keyword != 0)
@@ -2083,6 +2329,12 @@ motion_interpolable(
 			return 0;
 		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_ROTATE)
 			return a->whole == b->whole;
+		/* Two ratios move only when auto goes with both or with neither. */
+		if (motion_field_kind(channel) == MOTION_FIELD_ASPECT)
+			return a->whole == b->whole;
+		/* A length with keywords moves only between two lengths. */
+		if (motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH)
+			return motion_mixable_length(&a->length) && motion_mixable_length(&b->length);
 		/* visibility moves only between visible and another value. */
 		if (motion_field_kind(channel) == MOTION_FIELD_VISIBILITY)
 			return a->whole == MOTION_VISIBLE || b->whole == MOTION_VISIBLE;
@@ -2931,6 +3183,20 @@ motion_mix(
 		}
 		if (motion_field_kind(channel) == MOTION_FIELD_OFFSET_PATH) {
 			motion_mix_offset_path(a, b, t, holder, out, buffer);
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_ASPECT) {
+			/* Ratios mix by their logarithms (1/1 and 4/1 meet at 2/1); an end of the time is that ratio exactly. */
+			out->whole = a->whole;
+			out->number = expf(motion_lerp(logf(a->number), logf(b->number), t));
+			if (t == 0.0f)
+				out->number = a->number;
+			else if (t == 1.0f)
+				out->number = b->number;
+			break;
+		}
+		if (motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH) {
+			out->length = motion_mix_length(&a->length, &b->length, t, holder);
 			break;
 		}
 		if (channel >= MOTION_FIELD_FIRST) {
@@ -4184,7 +4450,7 @@ motion_scale(
 			}
 			break;
 		}
-		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS) {
+		if (motion_field_kind(channel) == MOTION_FIELD_LAYER_POS || motion_field_kind(channel) == MOTION_FIELD_KIND_LENGTH) {
 			if (!value->keyword)
 				motion_scale_length(&value->length, ratio, near != NULL && !near->keyword ? &near->length : NULL, holder);
 			break;
@@ -4226,7 +4492,7 @@ motion_forget(
 }
 
 /*
- * The document's zoom changed since an element's record took its values (a device pixel for a CSS pixel is another): the values
+ * The zoom changed since an element's record took its values (the document's or the element's: a device pixel for a CSS pixel is another): the values
  * the cascade gave last and the ones of a transition that runs are scaled, so that they are the same CSS pixels.  A value only
  * scaled is then the one the cascade gives now, and starts no transition; one the same computation changed (a media query of the
  * resolution) differs from it, and moves as any change does (css_motions_apply goes on).  When there is no memory, the channels
@@ -4340,7 +4606,7 @@ motion_channels_take(
 	need = record->anim_seen && motion_mask_meets(&record->anim_mask, &record->anim_mask);
 	/* A style of display: none needs them too when its display may be held by a transition that allows the discrete values. */
 	if (usable && (style->display != CSS_DISPLAY_NONE || (motion_mask_has(&moved, MOTION_DISPLAY) && items[MOTION_DISPLAY].discrete)) &&
-	    (before->zoom_base != style->zoom_base || (!ticked && motion_mask_meets(&moved, &eligible))))
+	    (before->zoom_eff != style->zoom_eff || (!ticked && motion_mask_meets(&moved, &eligible))))
 		need = 1;
 	if (!need)
 		return 0;
@@ -4357,7 +4623,7 @@ motion_channels_take(
 			return error;
 		record->channel[kind].has_last = 1;
 	}
-	record->zoom = before->zoom_base;
+	record->zoom = before->zoom_eff;
 	return 0;
 }
 
@@ -4543,9 +4809,9 @@ css_motions_apply(
 			*started = 0;
 	}
 
-	/* A new zoom of the document scales the values first: one only scaled is no change of it, one changed with it is. */
-	if (record->channel != NULL && record->zoom > 0.0f && style->zoom_base > 0.0f && record->zoom != style->zoom_base)
-		motion_rezoom(record, style, style->zoom_base / record->zoom, &motions->calc_holder);
+	/* A new zoom (the document's or the element's) scales the values first: one only scaled is no change of it, one changed with it is. */
+	if (record->channel != NULL && record->zoom > 0.0f && style->zoom_eff > 0.0f && record->zoom != style->zoom_eff)
+		motion_rezoom(record, style, style->zoom_eff / record->zoom, &motions->calc_holder);
 	idle = record->channel != NULL;
 	for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 		if (kind == MOTION_DISPLAY) {
@@ -4571,7 +4837,7 @@ css_motions_apply(
 		if (record->channel[kind].run != NULL || record->channel[kind].animated)
 			idle = 0;
 	}
-	record->zoom = style->zoom_base;
+	record->zoom = style->zoom_eff;
 	if (record->channel != NULL && style->display == CSS_DISPLAY_NONE) {
 		motion_forget(record);
 		motion_bump_revision(motions);
@@ -4725,6 +4991,7 @@ motion_painted(
 	case MOTION_FIELD_RADIUS:
 	case MOTION_FIELD_BOX_SHADOWS:
 	case MOTION_FIELD_TEXT_SHADOWS:
+	case MOTION_FIELD_STYLE_COLOR:
 		return 1;
 	default:
 		return 0;

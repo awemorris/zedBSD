@@ -744,10 +744,7 @@
     cors = TRACK_GET(media, 'crossorigin');
     native.shared.trackFetch(url, cors === null ? 'same-origin' : 'cors',
       cors !== null && STRING_TO_LOWER_CASE(cors) === 'use-credentials' ? 'include' : 'same-origin',
-      function (text, reached) {
-        if (text !== null && reached !== url && !native.mediaPolicy(media, reached)) text = null;
-        trackLoaded(track, serial, text);
-      });
+      function (text) { trackLoaded(track, serial, text); });
   }
   function trackClearCues(t) {
     var i, c;

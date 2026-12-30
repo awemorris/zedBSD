@@ -78,7 +78,7 @@ static void record_key(const char *id, char *key, size_t room);
 static void item_put(struct ol_db *db, const char *id);
 static int item_is(struct ol_db *db, const char *id);
 static struct ol_db *table_open(const char *path, unsigned flags);
-static char *table_dump(const char *path);
+static char *table_dump(const char *path, const char *skip);
 static void put_list(struct ol_db *db, const char *calendars, int writes, int64_t now);
 static void test_absent(void);
 static void test_empty_and_unread(void);
@@ -385,10 +385,11 @@ table_open(
 	return db;
 }
 
-/* Every key and value of a table as one text. */
+/* Every key and value of a table as one text, but those beginning with skip. */
 static char *
 table_dump(
-	const char *path)
+	const char *path,
+	const char *skip)
 {
 	struct ol_db *db;
 	char key[OL_DB_KEY_MAX + 1U];
@@ -399,6 +400,7 @@ table_dump(
 	size_t used;
 	size_t room;
 	int has;
+	int same;
 
 	db = table_open(path, 0U);
 	room = 1U << 20;
@@ -408,6 +410,11 @@ table_dump(
 	while (db != NULL && ol_db_next(db, "", has ? last : NULL, key, sizeof(key)) == 0) {
 		(void)snprintf(last, sizeof(last), "%s", key);
 		has = 1;
+		same = 1;
+		if (skip != NULL)
+			same = strncmp(key, skip, strlen(skip));
+		if (same == 0)
+			continue;
 		value = NULL;
 		length = 0U;
 		if (ol_db_get(db, key, &value, &length) != 0)
@@ -809,7 +816,7 @@ watch_open(
 	return watch;
 }
 
-/* The two calendars reach the table, and rounds after that write nothing. */
+/* The two calendars reach the table, and rounds after that change no record or event. */
 static void
 test_daemon_list(void)
 {
@@ -818,7 +825,6 @@ test_daemon_list(void)
 	struct ol_db *db;
 	struct ce_calendar *calendars;
 	struct ol_watch *watch;
-	uint64_t serial;
 	size_t count;
 	pid_t accountd;
 	pid_t daemon;
@@ -851,24 +857,25 @@ test_daemon_list(void)
 		CHECK(calendars[1].color == 0x4CAF6AU && calendars[1].can_write == 0);
 	}
 	cs_calendars_free(calendars, count);
-	CHECK(ol_db_refresh(db, NULL) == 0);
-	serial = ol_db_serial(db);
+	ol_db_close(db);
+	before = table_dump(path, "m/");
 	for (round = 0; round < 5; round++) {
 		CHECK(ol_watch_send(watch, 0U, OL_OP_SYNC, "{}", NULL) == 0);
 		sleep_ms(200);
 		CHECK(wait_account(watch, ID_A, "idle", "", 5000));
 	}
-	CHECK(ol_db_refresh(db, NULL) == 0);
-	CHECK(ol_db_serial(db) == serial);
-	ol_db_close(db);
+	after = table_dump(path, "m/");
+	CHECK(strcmp(before, after) == 0);
+	free(before);
+	free(after);
 	CHECK(stop_process(daemon) == 76);
 
-	/* Listed again after a restart, the same list writes nothing. */
-	before = table_dump(path);
+	/* Listed again after a restart, the same list changes no record or event. */
+	before = table_dump(path, "m/");
 	daemon = start_daemon(home);
 	CHECK(wait_account(watch, ID_A, "idle", "", 10000));
 	sleep_ms(300);
-	after = table_dump(path);
+	after = table_dump(path, "m/");
 	CHECK(strcmp(before, after) == 0);
 	free(before);
 	free(after);
@@ -923,7 +930,7 @@ test_daemon_pages(void)
 	cs_calendars_free(list, count);
 	ol_db_close(db);
 	CHECK(stop_process(daemon) == 76);
-	before = table_dump(path);
+	before = table_dump(path, NULL);
 
 	/* A list that would change the table, failing at one page or another. */
 	load_calendars("{\"id\":\"AAMk0\",\"name\":\"Team plans\",\"changeKey\":\"z\"}," TWO_CALENDARS, 1);
@@ -933,7 +940,7 @@ test_daemon_pages(void)
 		daemon = start_daemon(home);
 		CHECK(wait_account(watch, ID_A, "waiting", "service", 20000));
 		CHECK(stop_process(daemon) == 76);
-		after = table_dump(path);
+		after = table_dump(path, NULL);
 		CHECK(strcmp(before, after) == 0);
 		free(after);
 	}

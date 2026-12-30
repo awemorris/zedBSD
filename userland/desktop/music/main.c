@@ -471,6 +471,7 @@ mu_loop(
 	uint64_t started;
 	uint64_t now;
 	unsigned pane_flags;
+	unsigned cursor;
 	int status;
 	int taken;
 	int wait;
@@ -556,6 +557,10 @@ mu_loop(
 			music->dirty = 1;
 		if ((pane_flags & PN_PART) != 0U)
 			music->lit_changed = 1;
+
+		/* The pointer's shape follows the gap under it; the same shape again sends nothing. */
+		cursor = pn_cursor(&music->view.panes);
+		(void)kl_window_set_cursor(music->window, cursor);
 
 		/* A frame, followed by any completed drag report or due pane save. */
 		mu_draw(music, now);
