@@ -3710,9 +3710,12 @@ view_scroll_choose(
 				if (node != NULL)
 					scroller = page_scroll_find(view->page, node, (double)dx, (double)dy, &state);
 
-				/* The page's own scroll may still be the page's to stop: a wheel over a frame of another agent, or one a listener may cancel. */
+				/*
+				 * The page's own scroll may still be the page's to stop: a wheel over a frame of another agent, or one a
+				 * listener may cancel.  A scroller that keeps the scroll to itself holds it too: the page is not to move.
+				 */
 				if (scroller == NULL) {
-					if (framed) {
+					if (framed || state.kept) {
 						held = 1;
 					} else if (!blank && target != NULL) {
 						held = target->document != view->page->document || bind_wheel_held(page_input_window(view->page, target), target);
