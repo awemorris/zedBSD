@@ -260,6 +260,7 @@ static int web_audio_live_position(struct vm_realm *realm, vm_value this_value, 
 static int web_audio_activated(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static void web_audio_autoplay_read(void *argument);
 static int web_audio_context_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_count_contexts(const void *host, uint32_t *count);
 static struct web_audio_rendering *web_audio_due(void *host, uint32_t round);
 static void web_audio_news(struct bind_window *window, uint32_t number, uint32_t news);
 static void web_audio_unlist(const struct web_audio_rendering *rendering);
@@ -2902,7 +2903,13 @@ web_audio_autoplay_read(
 		web_audio_autoplay = 1;
 }
 
-/* contextCount(): the AudioContexts of the page that are not closed. */
+/*
+ * contextCount(limit): the AudioContexts of the page that are not closed.
+ *
+ * One the page forgot stays counted until it is collected, which the garbage
+ * of small cells alone may never bring: from half of a limit that is given on,
+ * a collection is asked for.
+ */
 static int
 web_audio_context_count(
 	struct vm_realm *realm,
@@ -2911,14 +2918,12 @@ web_audio_context_count(
 	unsigned count,
 	vm_value *result)
 {
-	struct web_audio_rendering *rendering;
 	struct bind_window *window;
+	double limit;
 	uint32_t found;
 	int error;
 
 	UNUSED_PARAMETER(this_value);
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
 	*result = vm_value_int32(0);
 
 	/* The window's page. */
@@ -2926,18 +2931,61 @@ web_audio_context_count(
 	if (window == NULL || window->detached)
 		return 0;
 
-	/* Each of the page's on the list that plays in real time. */
+	/* How many the page may have, when the caller says. */
+	limit = 0.0;
+	if (count >= 1U) {
+		error = vm_to_number(realm, args[0], &limit);
+		if (error != 0)
+			return error;
+	}
+
+	/* Those it has. */
+	error = web_audio_count_contexts(window->host.context, &found);
+	if (error != 0)
+		return error;
+
+	/*
+	 * Near the limit the forgotten ones are to go: at the next place that
+	 * may finalize them, or at once where a collection does that.
+	 */
+	if (count >= 1U && (double)found >= limit / 2.0) {
+#if VM_HEAP_NEW
+		vm_heap_want_collect(realm->heap);
+#else
+		vm_heap_collect(realm->heap);
+		error = web_audio_count_contexts(window->host.context, &found);
+		if (error != 0)
+			return error;
+#endif
+	}
+
+	/* Succeeded: the count. */
+	*result = vm_value_number((double)found);
+	return 0;
+}
+
+/* Counts the listed contexts of a host that play in real time. */
+static int
+web_audio_count_contexts(
+	const void *host,
+	uint32_t *count)
+{
+	struct web_audio_rendering *rendering;
+	uint32_t found;
+	int error;
+
+	/* Each of the host's on the list; the lock is not held over a collection, whose finalizers take it. */
 	error = wb_static_mutex_lock(&web_audio_lock);
 	if (error != 0)
 		return error;
 	found = 0;
 	for (rendering = web_audio_renderings; rendering != NULL; rendering = rendering->next) {
-		if (rendering->online && rendering->host == window->host.context)
+		if (rendering->online && rendering->host == host)
 			found++;
 	}
 	wb_static_mutex_unlock(&web_audio_lock);
 
-	/* Succeeded: the count. */
-	*result = vm_value_number((double)found);
+	/* Succeeded: how many. */
+	*count = found;
 	return 0;
 }

@@ -6503,7 +6503,7 @@ static const char prelude_group_web_audio_1[] =
 	"    if (!host.attached()) throw host.domException('InvalidStateError', `${told}The document is not fully active.`);\n"
 	"    if (rate < 3000 || rate > 768000)\n"
 	"      throw host.domException('NotSupportedError', `${told}The sample rate provided (${rate}) is outside the range [3000, 768000].`);\n"
-	"    if (host.contextCount() >= MOST_PLAYING)\n"
+	"    if (host.contextCount(MOST_PLAYING) >= MOST_PLAYING)\n"
 	"      throw host.domException('NotSupportedError', `${told}The number of hardware contexts provided is not less than the maximum (${MOST_PLAYING}).`);\n"
 	"    context = openContext(object, { __proto__: null, channels: 2, length: 0, rate: rate }, false);\n"
 	"    consider(context);\n"
@@ -6552,6 +6552,8 @@ static const char prelude_group_web_audio_1[] =
 	"    if (context.closing || context.failed || !context.wanted || !context.attached() || !context.activated()) return;\n"
 	"    if (context.running && context.waiting.length === 0) return;\n"
 	"    if (!context.running) {\n"
+	"      // The turn's currentTime is read before the thread may compute past it.\n"
+	"      timeNow(context);\n"
 	"      if (host.liveOpen(context.handle) !== 0) {\n"
 	"        context.failed = true;\n"
 	"        waiting = context.waiting;\n"
@@ -6828,12 +6830,12 @@ static const char prelude_group_web_audio_1[] =
 	"    var when;\n"
 	"    if (given < 1) throw new TypeError(`${told}1 argument required, but only 0 present.`);\n"
 	"    when = timeOf(time, told);\n"
-	"    checkTime(when, told);\n"
+	"    checkTime(when, told);\n";
+static const char prelude_group_web_audio_2[] =
 	"    return change(param, kind, 0, when, 0, told);\n"
 	"  }\n"
 	"\n"
-	"  // The value a parameter's info gives: 0 the default, 1 the least, 2 the most.\n";
-static const char prelude_group_web_audio_2[] =
+	"  // The value a parameter's info gives: 0 the default, 1 the least, 2 the most.\n"
 	"  function info(receiver, what) {\n"
 	"    var param = need(receiver, 'param');\n"
 	"    if (what === 1 && param.least !== undefined) return param.least;\n"
@@ -7187,11 +7189,11 @@ static const char prelude_group_web_audio_2[] =
 	"  // names.  A periodicWave is used whatever the type says.\n"
 	"  function newOscillator(object, given, context, options) {\n"
 	"    var told = \"Failed to construct 'OscillatorNode': \";\n"
-	"    var record = constructorArguments(given, context, options, told);\n"
+	"    var record = constructorArguments(given, context, options, told);\n";
+static const char prelude_group_web_audio_3[] =
 	"    var settings = nodeOptions(options, told);\n"
 	"    var detune = floatMember(options, 'detune', told);\n"
-	"    var frequency = floatMember(options, 'frequency', told);\n";
-static const char prelude_group_web_audio_3[] =
+	"    var frequency = floatMember(options, 'frequency', told);\n"
 	"    var wave, type, member, node;\n"
 	"    if (options !== undefined && options !== null) member = options.periodicWave;\n"
 	"    if (member !== undefined) wave = waveOf(member, `${told}Failed to read the 'periodicWave' property: `);\n"
@@ -7513,11 +7515,11 @@ static const char prelude_group_web_audio_3[] =
 	"        var text = `${value}`;\n"
 	"        if (TYPES[text] === undefined) return;\n"
 	"        if (text === 'custom')\n"
-	"          throw host.domException('InvalidStateError',\n"
+	"          throw host.domException('InvalidStateError',\n";
+static const char prelude_group_web_audio_4[] =
 	"            \"Failed to set the 'type' property on 'OscillatorNode': The type 'custom' is set with setPeriodicWave.\");\n"
 	"        setShape(node, text);\n"
-	"      },\n";
-static const char prelude_group_web_audio_4[] =
+	"      },\n"
 	"      get_frequency: function (receiver) { return needType(receiver, 'oscillator').params[0].object; },\n"
 	"      get_detune: function (receiver) { return needType(receiver, 'oscillator').params[1].object; },\n"
 	"      setPeriodicWave: function (receiver, value) {\n"

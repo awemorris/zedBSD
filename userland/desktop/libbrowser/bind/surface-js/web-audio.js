@@ -396,7 +396,7 @@
     if (!host.attached()) throw host.domException('InvalidStateError', `${told}The document is not fully active.`);
     if (rate < 3000 || rate > 768000)
       throw host.domException('NotSupportedError', `${told}The sample rate provided (${rate}) is outside the range [3000, 768000].`);
-    if (host.contextCount() >= MOST_PLAYING)
+    if (host.contextCount(MOST_PLAYING) >= MOST_PLAYING)
       throw host.domException('NotSupportedError', `${told}The number of hardware contexts provided is not less than the maximum (${MOST_PLAYING}).`);
     context = openContext(object, { __proto__: null, channels: 2, length: 0, rate: rate }, false);
     consider(context);
@@ -445,6 +445,8 @@
     if (context.closing || context.failed || !context.wanted || !context.attached() || !context.activated()) return;
     if (context.running && context.waiting.length === 0) return;
     if (!context.running) {
+      // The turn's currentTime is read before the thread may compute past it.
+      timeNow(context);
       if (host.liveOpen(context.handle) !== 0) {
         context.failed = true;
         waiting = context.waiting;
