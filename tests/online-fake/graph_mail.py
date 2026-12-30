@@ -50,6 +50,11 @@ class GraphMailStore:
         self.extra_elements = []
         self.bodies = 0
         self.searches = 0
+        self.no_permanent = False
+        self.fat_body = 0
+        self.new_ids = False
+        self.deleted = []
+        self.writes = []
 
     def load(self, data):
         with self.lock:
@@ -65,7 +70,8 @@ class GraphMailStore:
                 self._put_message(raw)
 
     def _set(self, data):
-        for key in ("mail_page", "partial", "bad_delta", "no_link", "extra_elements"):
+        for key in ("mail_page", "partial", "bad_delta", "no_link", "extra_elements",
+                    "no_permanent", "fat_body", "new_ids"):
             if key in data:
                 setattr(self, key, data[key])
 
@@ -154,7 +160,9 @@ class GraphMailStore:
 
     def get_data(self):
         with self.lock:
-            return {"folders": [dict(self.folders[f]) for f in self.order]}
+            messages = [{"id": m["id"], "folder": m["folder"], "read": m["read"]} for m in self.messages.values()]
+            return {"folders": [dict(self.folders[f]) for f in self.order], "messages": messages,
+                    "deleted": list(self.deleted), "writes": list(self.writes)}
 
     def handle(self, req):
         method = req["method"]
@@ -163,12 +171,16 @@ class GraphMailStore:
         if not path.startswith("/v1.0/me/"):
             return None
 
-        # Without the immutable ids, moving a message would change its id.
-        if 'IdType="ImmutableId"' not in req["headers"].get("prefer", ""):
+        # Every request must ask for the immutable ids.  A move is the exception:
+        # as at the real service, one without them is made and the message
+        # gets another id.
+        immutable = 'IdType="ImmutableId"' in req["headers"].get("prefer", "")
+        moving = method == "POST" and path.endswith("/move")
+        if not immutable and not moving:
             return error(400, "ErrorIdFormat")
 
         if method != "GET":
-            return None
+            return self._write(req, immutable)
 
         if path == "/v1.0/me/mailFolders":
             return self._list_folders(req, None)
@@ -201,6 +213,68 @@ class GraphMailStore:
             return self._get_folder(req, urllib.parse.unquote(match.group(1)))
 
         return None
+
+    def _write(self, req, immutable):
+        method = req["method"]
+        path = req["path"]
+        kind = req["headers"].get("content-type", "")
+        body = req["body"] or b""
+        match = re.match(r"^/v1\.0/me/messages/([^/]+)(/move|/permanentDelete)?$", path)
+        if not match:
+            return None
+        message_id = urllib.parse.unquote(match.group(1))
+        action = match.group(2)
+        with self.lock:
+            self.writes.append({"method": method, "path": path, "type": kind,
+                                "body": body.decode("utf-8", "replace"), "immutable": immutable})
+            if (method == "PATCH" and action is None) or (method == "POST" and action == "/move"):
+                if kind != "application/json":
+                    return error(415, "UnsupportedMediaType")
+                try:
+                    said = json.loads(body.decode("utf-8"))
+                except ValueError:
+                    return error(400, "ErrorInvalidRequest")
+                message = self.messages.get(message_id)
+                if message is None:
+                    return error(404, "ErrorItemNotFound")
+                if method == "PATCH":
+                    if not isinstance(said.get("isRead"), bool):
+                        return error(400, "ErrorInvalidRequest")
+                    self._patch_message({"id": message_id, "read": said["isRead"]})
+                    return reply(200, self._whole(message))
+                folder = said.get("destinationId")
+                if folder not in self.folders:
+                    return error(404, "ErrorItemNotFound")
+                if self.new_ids or not immutable:
+                    message = self._renamed(message, message_id + "x", folder)
+                else:
+                    self._move_message(message_id, folder)
+                return reply(201, self._whole(message))
+            if (method == "POST" and action == "/permanentDelete") or (method == "DELETE" and action is None):
+                if method == "POST" and self.no_permanent:
+                    return error(400, "BadRequest")
+                message = self.messages.get(message_id)
+                if message is None:
+                    return error(404, "ErrorItemNotFound")
+                self.deleted.append({"id": message_id, "folder": message["folder"]})
+                self._remove_message(message_id)
+                return (204, {}, b"")
+            return None
+
+    def _renamed(self, message, new_id, folder):
+        del self.messages[message["id"]]
+        self._record(message["folder"], "removed", message, ("deleted",))
+        message["id"] = new_id
+        message["folder"] = folder
+        self.messages[new_id] = message
+        self._record(folder, "full", message)
+        return message
+
+    def _whole(self, message):
+        whole = self._message_object(message, None)
+        content = "x" * self.fat_body if self.fat_body else message["preview"]
+        whole["body"] = {"contentType": "text", "content": content}
+        return whole
 
     def _find_folder(self, name):
         for folder_id in self.order:
