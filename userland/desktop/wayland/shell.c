@@ -9101,6 +9101,7 @@ draw_wiseview(
 	unsigned slot;
 	unsigned over;
 	int32_t width;
+	int32_t limit;
 
 	/*
 	 * The blurred wallpaper over the sharp one, and a little darker: the
@@ -9182,7 +9183,10 @@ draw_wiseview(
 	ink[3] = progress * 0.7f;
 	footer = kl_tr("Swipe left or right to choose · Swipe down to open");
 	width = glass_text_width(server, SIZE_BAR, footer);
-	glass_draw_text(server, command, SIZE_BAR, ((int32_t)server->width - width) / 2, (int32_t)server->height - 18, footer, 400, ink);
+	limit = (int32_t)server->width - 2 * WISEVIEW_SIDE;
+	if (width > limit)
+		width = limit;
+	glass_draw_text(server, command, SIZE_BAR, ((int32_t)server->width - width) / 2, (int32_t)server->height - 18, footer, limit, ink);
 
 	/* A frame of the way. */
 	logged = kwl_log_frames(server);
