@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- HTMLMediaElement, HTMLVideoElement, TimeRanges, MediaError, TextTrackList and Audio().
+  // ---- HTMLMediaElement, HTMLVideoElement, TimeRanges, MediaError and Audio().  The text tracks are text-track.js's.
   // The element's state is the host's (the page's media): mediaState reads it, mediaCall asks for a play, a seek, a load, a rate, the volume;
   // the host's news (events to queue, play() promises to settle) comes to one hook, which only queues work behind a timer of this window.
   var MEDIA_STATE = 0, MEDIA_PLAY = 1, MEDIA_PAUSE = 2, MEDIA_SEEK = 3, MEDIA_LOAD = 4, MEDIA_RATE = 5, MEDIA_DEFAULT_RATE = 6;
-  var MEDIA_VOLUME = 7, MEDIA_MUTED = 8, MEDIA_PRESERVES_PITCH = 9;
+  var MEDIA_VOLUME = 7, MEDIA_MUTED = 8, MEDIA_PRESERVES_PITCH = 9, MEDIA_CUE_AT = 10;
   var MEDIA_BUFFERED = 0, MEDIA_SEEKABLE = 1, MEDIA_PLAYED = 2;
   var mediaPost = function (fn) { SET_TIMEOUT(fn, 0); };
   var mediaEvent = g.Event;
@@ -22,7 +22,6 @@
   var mediaDetach = null;
   var mediaRangesToken = {};
   var mediaErrorToken = {};
-  var mediaTracksToken = {};
   var mediaQualityToken = {};
   var mediaCapabilitiesToken = {};
   var mediaStart = Date.now();
@@ -34,6 +33,8 @@
     var list, object;
     try {
       if (what === 1) {
+        // The cues are looked at first, so that their events come before what the page's listeners do at this one.
+        cueMediaEvent(element, text);
         list = function () { EVENT_TARGET_DISPATCH(element, new mediaEvent(text)); };
         if (mediaHeld !== null) mediaHeld.push(list);
         else mediaPost(list);
@@ -59,6 +60,10 @@
       }
       if (what === 4) {
         if (mediaDetach) mediaDetach(element);
+        return 0;
+      }
+      if (what === 5) {
+        marchCues(element, true);
         return 0;
       }
     } catch (e) {
@@ -118,20 +123,6 @@
   });
   tag(MediaError, 'MediaError');
   def(g, 'MediaError', MediaError);
-  class TextTrackList extends EventTarget {
-    constructor(token = undefined) {
-      if (token !== mediaTracksToken) throw new TypeError('Illegal constructor');
-      super();
-      this.onchange = null;
-      this.onaddtrack = null;
-      this.onremovetrack = null;
-    }
-    get length() { return 0; }
-    getTrackById(id) { return null; }
-  }
-  tag(TextTrackList, 'TextTrackList');
-  OBJECT_DEFINE_PROPERTY(TextTrackList.prototype, Symbol.iterator, { __proto__: null, value: Array.prototype.values, writable: true, configurable: true, enumerable: false });
-  def(g, 'TextTrackList', TextTrackList);
   // The counts of a video's pictures since its load (the host's: decoded and dropped, over every engine of the load).
   function VideoPlaybackQuality(token = undefined, time, total, dropped) {
     if (token !== mediaQualityToken) throw new TypeError('Illegal constructor');
@@ -222,11 +213,6 @@
       current = { code: code, object: new MediaError(mediaErrorToken, code, native.mediaErrorMessage(this)) };
       mediaErrors.set(this, current);
       return current.object;
-    });
-    mediaAccessor(P, 'textTracks', function () {
-      var list = mediaTextTracks.get(this);
-      if (!list) { list = new TextTrackList(mediaTracksToken); mediaTextTracks.set(this, list); }
-      return list;
     });
     mediaMethod(P, 'load', function load() { native.mediaCall(this, MEDIA_LOAD, -1); });
     mediaMethod(P, 'pause', function pause() { native.mediaCall(this, MEDIA_PAUSE, 0); });

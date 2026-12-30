@@ -300,6 +300,7 @@ static int media_present(struct page_media *media);
 static int media_follow_take(struct page_media *media);
 static void media_picture_let_go(struct page_media *media);
 static int media_sounds(const struct page_media *media);
+static int media_cue_wait(const struct page_media *media);
 static int media_take_gpu(struct page_media *media, struct media_frame *frame);
 static int media_take_cpu(struct page_media *media, struct media_frame *frame);
 static int media_picture_done(struct page_media *media);
@@ -1305,6 +1306,7 @@ page_media_timeout(
 	int timeout;
 	int drawn;
 	int held;
+	int cue;
 
 	/* A choice of a resource is made on the next round; a playing video's next picture comes at a frame's time; other playing media, their time's updates. */
 	timeout = -1;
@@ -1340,10 +1342,37 @@ page_media_timeout(
 		} else if (timeout < 0) {
 			timeout = MEDIA_IDLE_POLL_MS;
 		}
+
+		/* A text track cue starts or ends at a time: the round comes no later than that. */
+		cue = media_cue_wait(media);
+		if (cue > 0 && (timeout < 0 || timeout > cue))
+			timeout = cue;
 	}
 
 	/* The wait. */
 	return timeout;
+}
+
+/* How long until a playing media reaches its script's next cue time (ms, at least 1), or 0 for no time to wake at. */
+static int
+media_cue_wait(
+	const struct page_media *media)
+{
+	double wait;
+
+	/* No time asked for, or a playback that does not go toward it. */
+	if (isnan(media->cue_at) || !(media->playback_rate > 0.0))
+		return 0;
+
+	/* The media time left, as time of the clock; a time far off is left to the other waits. */
+	wait = ceil((media->cue_at - media->current_time) / media->playback_rate * 1000.0);
+	if (wait >= (double)MEDIA_IDLE_POLL_MS)
+		return MEDIA_IDLE_POLL_MS;
+	if (wait < 1.0)
+		return 1;
+
+	/* Succeeded: the milliseconds. */
+	return (int)wait;
 }
 
 /*
@@ -2027,6 +2056,10 @@ page_media_host(
 
 		case BIND_MEDIA_PRESERVES_PITCH:
 			media->preserves_pitch = value != 0.0;
+			break;
+
+		case BIND_MEDIA_CUE_AT:
+			media->cue_at = value;
 			break;
 
 		default:

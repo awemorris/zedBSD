@@ -342,6 +342,7 @@ struct bind_media {
 #define BIND_MEDIA_VOLUME	7	/* value: 0 to 1 */
 #define BIND_MEDIA_MUTED	8	/* value: 1 or 0 */
 #define BIND_MEDIA_PRESERVES_PITCH	9	/* value: 1 or 0 */
+#define BIND_MEDIA_CUE_AT	10	/* value: the next time (seconds) a text track cue starts or ends, NaN for none */
 
 /* Which time ranges of a media element bind_host.media_ranges gives. */
 #define BIND_MEDIA_BUFFERED	0
@@ -353,6 +354,7 @@ struct bind_media {
 #define BIND_MEDIA_NOTIFY_SETTLE	2	/* text: NULL resolves the pending play promises, else the DOMException's name rejects them */
 #define BIND_MEDIA_NOTIFY_SELECT	3	/* text: the URL chosen (NULL: the srcObject); *answer 0 no MediaSource, 1 attached, 2 not taken */
 #define BIND_MEDIA_NOTIFY_DETACH	4	/* text: NULL; the MediaSource attached to the element is closed */
+#define BIND_MEDIA_NOTIFY_CUES		5	/* text: NULL; the media reached the time of BIND_MEDIA_CUE_AT */
 
 /*
  * What an append is given and reports (bind_mse_calls.append).
