@@ -808,6 +808,9 @@ position_orthogonal_width(
 	layout_unit *width)
 {
 	struct layout_context context;
+	struct css_style *own;
+	struct css_length saved_width;
+	struct css_length saved_max;
 	struct wb_vector floats;
 	struct layout_kept_width held;
 	uint64_t key;
@@ -865,12 +868,28 @@ position_orthogonal_width(
 		return 0;
 	}
 
+	/* Percentages of the width being measured count as none. */
+	own = layout_style_w(tree, box);
+	if (own == NULL)
+		return ENOMEM;
+	saved_width = own->width;
+	saved_max = own->max_width;
+	if (css_length_relative(&saved_width))
+		own->width.unit = CSS_UNIT_AUTO;
+	if (css_length_relative(&saved_max))
+		own->max_width.unit = CSS_UNIT_NONE;
+
 	/* The item laid out in a context of its own. */
 	tree->measuring++;
 	layout_context_begin(tree, &context, &floats);
 	error = layout_block(tree, box, 0);
 	layout_context_end(tree, &context);
 	tree->measuring--;
+	own = layout_style_w(tree, box);
+	if (own == NULL)
+		return ENOMEM;
+	own->width = saved_width;
+	own->max_width = saved_max;
 	tree->containing_height = saved_height;
 	tree->containing_height_definite = saved_definite;
 	if (error != 0)
