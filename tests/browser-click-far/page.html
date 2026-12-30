@@ -1,0 +1,10 @@
+<!DOCTYPE html><meta charset=utf-8><title>Clicks whose release is far from the press</title><style>body{margin:0;font:16px/20px monospace}div,p,input,button,a,label{position:absolute;margin:0;box-sizing:border-box}
+#a{left:0;top:0;width:200px;height:100px}#b{left:200px;top:0;width:200px;height:100px}#wrap{left:0;top:0;width:400px;height:100px;background:#eee}
+#t{left:0;top:120px;width:400px}#bt{left:0;top:200px;width:200px;height:30px}#l{left:0;top:240px;width:200px;height:30px}#s{left:0;top:280px;width:100px;height:60px;overflow:auto}
+#cx{left:300px;top:240px;}
+</style><div id=wrap><div id=a></div><div id=b></div></div><p id=t>some words to be selected here</p><button id=bt>button</button><label id=l>label <span id=ls>text</span></label><input id=cx type=checkbox>
+<div id=s><div style="height:300px;position:static">x</div></div>
+<script>
+const n=e=>e.id||e.nodeName;
+for(const t of ['mousedown','mouseup','click','auxclick'])addEventListener(t,e=>console.log('TT '+t+' '+n(e.target)+(t=='click'?' ['+getSelection()+'] '+e.clientX+','+e.clientY:'')),true);
+</script>
