@@ -11,6 +11,7 @@
 
 set -u
 cd "$(dirname "$0")/.." || exit 1
+root=$(pwd)
 mkdir -p build/tmp || exit 1
 tmp=$(mktemp -d "${TMPDIR:-build/tmp}/bc-language.XXXXXX") || exit 1
 tmp=$(cd "$tmp" && pwd)
@@ -106,6 +107,60 @@ check no-newline '1+2' '3\n'
 check quit '1;quit;2\n3\n' '1\n'
 check quit-alone 'quit\n1\n' ''
 error quit-after-error '1/0;quit\n3\n' '' 'bc: standard input:1: divide by zero\n' 1
+
+# Statements, loops and functions.
+check for 'for(i=0;i<3;i++)i\n' '0\n1\n2\n'
+check while-break 'i=3;while(i>0){i=i-1;if(i==1)break;i}\n' '2\n'
+check if-else 'if(1<2){1;2}else 3\nif(1>2)1 else 3\n' '1\n2\n3\n'
+check inner-break 'while(1){while(1)break;7;break}\n' '7\n'
+check continue 'for(;;){x=x+1;if(x<3)continue;break}\nx\n' '3\n'
+check for-empty 'for(i=0;i<3;i++);i\n' '3\n'
+check arrays-by-value 'define g(a[]){auto i;a[0]=9;return(i)}\nb[0]=1;g(b[]);b[0]\n' '0\n1\n'
+check array-argument 'define h(a[]){return(a[1])}\nb[1]=4;h(b[])\n' '4\n'
+check autos 'define f(x){auto y;y=x;x=x+1;return(x*y)}\nf(3);f(f(1))\n' '12\n6\n'
+check no-value 'define v(){return}\nv();x=v();x\n' '0\n0\n'
+check end-of-body 'define v(){1}\nv()\ndefine w(){return()}\nw()\n' '1\n0\n0\n'
+check return-bare 'define f(x){return x+1}\nf(1)\n' '2\n'
+check arrays 'a[3]=4;a[3]++;a[3];a;a[9]\n' '4\n5\n0\n0\n'
+check element-index-once 'i=0;a[i++]+=5;i;a[0]\n' '1\n5\n'
+check dynamic-scope 'define f(){return(x)}\ndefine g(){auto x;x=5;return(f())}\nx=1;g();f();x\n' '5\n1\n1\n'
+check factorial 'define f(n){if(n<=1)return(1);return(n*f(n-1))}\nf(20)\n' '2432902008176640000\n'
+check strings '"hi";"a\nb";5\n' 'hia\nb5\n'
+check redefine 'define f(){return(1)}\nf()\ndefine f(){return(2)}\nf()\n' '1\n2\n'
+check parentheses-lines '(1+\n2)\n' '3\n'
+check many-lines 'define f(x) {\n  auto y\n  y = x\n  if (y > 0)\n    y = y + 1\n  return(y)\n}\nif (f(1) == 2)\n{\n  9\n}\nwhile (0)\n1\n2\n' '9\n2\n'
+check deep-recursion 'define r(n){if(n==0)return(0);return(r(n-1)+1)}\nr(900)\nr(999)\n' '900\n999\n'
+error too-deep 'define r(n){if(n==0)return(0);return(r(n-1)+1)}\nr(1000);1\n5\n' '5\n' 'bc: standard input:1: too many nested calls\n' 1
+error index-low 'a[-1];7\n8\n' '8\n' 'bc: standard input:1: array index out of range\n' 1
+error index-high 'a[2048]=1;7\n8\n' '8\n' 'bc: standard input:1: array index out of range\n' 1
+check index-top 'a[2047]=1;a[2047]\n' '1\n'
+error no-function 'g(1)\n5\n' '5\n' 'bc: standard input:1: function not defined\n' 1
+error arity 'define f(x){return(x)}\nf(1,2)\n5\n' '5\n' 'bc: standard input:2: wrong number of arguments\n' 1
+error argument-kind 'define f(x){return(x)}\nf(a[])\n5\n' '5\n' 'bc: standard input:2: wrong kind of argument\n' 1
+error array-value 'x=a[]\n5\n' '5\n' 'bc: standard input:1: syntax error\n' 1
+error stray-break 'break\n5\n' '5\n' 'bc: standard input:1: syntax error\n' 1
+error stray-return 'return(1)\n5\n' '5\n' 'bc: standard input:1: syntax error\n' 1
+error stray-else 'if(0)1\nelse 2\n5\n' '5\n' 'bc: standard input:2: syntax error\n' 1
+error body-unfinished 'define f(){\n1\n' '' 'bc: standard input:3: syntax error\n' 1
+check quit-in-function '1\ndefine f(){quit}\n2\n' '1\n'
+check quit-in-block 'if(0){quit}\n3\n' ''
+check locals-restored 'define f(x){auto a[];a[0]=x;return(a[0])}\na[0]=1;x=2;f(7);a[0];x\n' '7\n1\n2\n'
+error error-restores 'define f(x){return(1/0)}\nx=4;f(9)\nx\n' '4\n' 'bc: standard input:1: divide by zero\n' 1
+
+# Calls whose statements nest deeply stop with an error, not a crash, in a
+# build without sanitizers on the usual 8 MiB stack.
+cc -std=c99 -D_GNU_SOURCE -O2 -I"$root" -include "$root/tests/host-getprogname.h" \
+    "$root"/userland/base/bc/*.c "$root/userland/base/common/command.c" -o "$tmp/bc-plain" || exit 1
+negations=$(printf -- '-(%.0s' $(seq 60))
+closing=$(printf ')%.0s' $(seq 60))
+body="${negations}r(n-1)${closing}"
+got=$(printf 'define r(n){if(n==0)return(0);return(%s)}\nr(999)\n5\n' "$body" |
+    (ulimit -s 8192; timeout 20 ./bc-plain 2>err; echo "status $?"; cat err))
+wanted=$(printf '5\nstatus 1\nbc: standard input:1: too many nested calls\n')
+report deep-nesting "$wanted" "$got"
+
+# An interrupt at a terminal ends the line, not bc.
+report interrupt ok "$(/usr/bin/python3 -I "$root/tests/bc-language-host-test-tty.py" ./bc)"
 
 # Files are read in turn, then standard input, which - stands for once.
 printf 'a=5\na\n' >f1
