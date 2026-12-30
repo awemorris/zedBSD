@@ -515,12 +515,22 @@ drv_i915_worker_serve(
 		drv_i915_present_window(device);
 	}
 
-	kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident: stopping (executed=%u failed=%u presented=%u; waits woken by the engine interrupt %u, run out %u)\n",
-	    worker->executed,
-	    worker->failed,
-	    drv_i915_present_count(device),
-	    worker->wait_interrupts,
-	    worker->wait_timeouts);
+	/* A node that failed requests says so to everyone; a clean stop only to a reader of the diagnostics. */
+	if (worker->failed != 0U) {
+		kern_logf("i915: resident: stopping (executed=%u failed=%u presented=%u; waits woken by the engine interrupt %u, run out %u)\n",
+		    worker->executed,
+		    worker->failed,
+		    drv_i915_present_count(device),
+		    worker->wait_interrupts,
+		    worker->wait_timeouts);
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_I915, "i915: resident: stopping (executed=%u failed=%u presented=%u; waits woken by the engine interrupt %u, run out %u)\n",
+		    worker->executed,
+		    worker->failed,
+		    drv_i915_present_count(device),
+		    worker->wait_interrupts,
+		    worker->wait_timeouts);
+	}
 
 	/* Withdraws the node; open sessions keep it, and the device stop runs anyway. */
 	error = drv_i915_unpublish(device);
