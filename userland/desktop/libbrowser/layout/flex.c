@@ -983,7 +983,6 @@ flex_pack_box(
 	copy.grid_used_rows = NULL;
 	copy.subgrid_columns = NULL;
 	copy.subgrid_rows = NULL;
-	copy.subgrid_baselines = NULL;
 
 	/*
 	 * Multicolumn continuation boxes and their cloned styles are re-allocated from the arena on each layout:

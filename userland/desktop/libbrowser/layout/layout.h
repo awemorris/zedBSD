@@ -712,8 +712,6 @@ struct layout_box {
 	const layout_unit *subgrid_rows;
 	layout_unit subgrid_column_gap;
 	layout_unit subgrid_row_gap;
-	/* A subgrid in rows: for each row it spans the baseline groups the parent shares with it (first above, first below, last above, last below). */
-	const layout_unit *subgrid_baselines;
 
 	/* The text of a text box, whitespace kept as it came (the lines collapse it). */
 	const uint16_t *text;
@@ -2403,8 +2401,8 @@ int layout_emphasis_reach(const struct layout_tree *tree, const struct css_style
 int layout_emphasis_line_reach(const struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, layout_unit *over, layout_unit *under);
 int layout_vertical_baseline(const struct layout_box *box, int last, layout_unit *offset);
 int layout_logical_central_baseline(const struct layout_box *box, int last, layout_unit *offset);
-/* Finds where an item of a flex container (or a grid) has its baseline across an axis of the container's coordinates, and which end its group is flush to (inline.c). */
-void layout_item_baseline(const struct layout_box *container, const struct layout_box *item, int across, int last, layout_unit *offset, int *at_end);
+/* Finds where an item of a flex container (or a grid) has its baseline across an axis of the container's coordinates, and which end its group is flush to (inline.c).  Reports whether the baseline is one of the item's own lines, not a made one. */
+int layout_item_baseline(const struct layout_box *container, const struct layout_box *item, int across, int last, layout_unit *offset, int *at_end);
 int layout_first_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_last_baseline(const struct layout_box *box, layout_unit *baseline);
 int layout_flex(struct layout_tree *tree, struct layout_box *box);
