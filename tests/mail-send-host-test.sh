@@ -31,6 +31,7 @@ $CC $FLAGS -D_GNU_SOURCE -c "$KEILAND/online-account/connection.c" -o "$OUT/conn
 $CC $FLAGS -idirafter "$ROOT/include/libc" -pthread \
 	"$ROOT/tests/mail-send-host-test.c" \
 	"$ROOT/userland/desktop/mailsync/send.c" \
+	"$ROOT/userland/desktop/mailsync/stage.c" \
 	"$ROOT/userland/desktop/mailsync/mailbox.c" \
 	"$ROOT/userland/desktop/mailsync/waiting.c" \
 	"$ONLINE/db.c" "$ONLINE/json.c" "$ONLINE/words.c" "$ONLINE/stall.c" \

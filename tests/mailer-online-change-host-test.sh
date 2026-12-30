@@ -57,7 +57,7 @@ TT_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -w -I$OUT/inc -I. -I$U/libtruetype"
 compile ml "$STRICT $TIMES" "$U/mailer/feed.c"
 compile ml "$STRICT" "$U/mailer/account-read.c" "$U/mailer/shown.c" "$U/mailer/store.c" \
 	"$U/mailer/mime.c" "$U/mailer/jis.c" "$U/mailer/code.c" \
-	"$U/mailsync/mailbox.c" "$U/mailsync/waiting.c" "$U/mailsync/draft.c" "$U/mailsync/local.c" \
+	"$U/mailsync/mailbox.c" "$U/mailsync/waiting.c" "$U/mailsync/draft.c" "$U/mailsync/local.c" "$U/mailsync/stage.c" \
 	"$U/mailer/writing.c"
 # compose.c for the drafts; the test keeps its own ml_compose_with.
 compile ml "$STRICT -Dml_compose_with=ml_compose_with_linked" "$U/mailer/compose.c"
