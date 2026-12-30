@@ -10,7 +10,7 @@
  * on the same frames as JavaScript's (VM_CODE_WASM), which the loop of raw.c
  * runs while the frame is one of them.
  *
- * An instruction is one to five words (BR_TABLE says its own length).  The
+ * An instruction is one to six words (BR_TABLE says its own length).  The
  * first has the operation in its low half and a register in its high half; the
  * second, where there is one, has two registers, the lower half's first; the
  * rest are whole numbers.  The operations and what each takes are in
@@ -73,7 +73,9 @@ enum vm_raw_trap {
 	VM_RAW_TRAP_OVERFLOW,
 	VM_RAW_TRAP_TABLE,
 	VM_RAW_TRAP_SIGNATURE,
-	VM_RAW_TRAP_CONVERSION
+	VM_RAW_TRAP_CONVERSION,
+	VM_RAW_TRAP_REMAINDER,
+	VM_RAW_TRAP_NULL
 };
 
 /* The operations, VM_RAW_<NAME>, from vm/raw-ops.inc; what each takes is there too. */
@@ -112,7 +114,8 @@ extern struct vm_raw_memory vm_raw_no_memory;
 
 /*
  * A table: a native body, whose class visits the items.  Each item is
- * VM_VALUE_NULL or a reference.
+ * VM_VALUE_NULL or a reference; one that a call goes through holds only
+ * VM_VALUE_NULL and functions of WebAssembly's, which whoever writes it keeps.
  */
 struct vm_raw_table {
 #if VM_HEAP_NEW
