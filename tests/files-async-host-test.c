@@ -153,6 +153,16 @@ static void settle_counts(struct fm_app *app);
 static void test_thumbs(struct fm_app *app);
 static void settle_thumbs(struct fm_app *app);
 static int shows_thumb(struct fm_app *app, const char *name);
+static void mount_slow(void);
+static void test_typed_moves(struct fm_app *app);
+static void test_suggestions(struct fm_app *app);
+static void type_path(struct fm_app *app, const char *path);
+static void titlebar_path(struct fm_app *app, unsigned kind, uint32_t detail, const char *text);
+static void settle_suggestions(struct fm_app *app);
+static void test_drops(struct fm_app *app);
+static void drop_one(struct fm_app *app, const char *source, const char *folder);
+static void test_start_paths(struct kl_text *text);
+static void start_app(struct fm_app *app, struct kl_text *text, const char *start);
 
 /* Runs the checks: the fonts, a home of the test's own, then each scene. */
 int
@@ -234,6 +244,9 @@ main(
 	test_unanswered(&app);
 	test_counts(&app);
 	test_thumbs(&app);
+	test_typed_moves(&app);
+	test_suggestions(&app);
+	test_drops(&app);
 
 	/* The window closes while a folder is being read; then the folder answers. */
 	go_folder(&app, test_fast);
@@ -243,6 +256,9 @@ main(
 	fm_desktop_release(&app.desk);
 	fm_app_release(&app);
 	gate_open();
+
+	/* The first place a window is started on. */
+	test_start_paths(&text);
 
 	/* The threads of any reading finish, and the fonts go. */
 	usleep(300000U);
@@ -1459,6 +1475,349 @@ shows_thumb(
 	if (index < 0)
 		return 0;
 	return fm_thumb_get(app, tab->listing.entries[index].path, tab->listing.entries[index].modified) != NULL;
+}
+
+/* Tells the mounts that the slow folder is a server's. */
+static void
+mount_slow(void)
+{
+	struct kl_machine_mount mount;
+
+	memset(&mount, 0, sizeof(mount));
+	snprintf(mount.path, sizeof(mount.path), "%s", gate_slow);
+	snprintf(mount.type, sizeof(mount.type), "userfs");
+	fm_mounts_set(&mount, 1U);
+}
+
+/* A typed path or a menu's folder on a server is gone to at once, with nothing asked of it. */
+static void
+test_typed_moves(
+	struct fm_app *app)
+{
+	struct fm_tab *tab;
+	char path[FM_PATH_MAX];
+	char home[FM_PATH_MAX];
+
+	gate_open();
+	mount_slow();
+	go_folder(app, test_fast);
+	settle(app);
+
+	/* A folder that is not there on this computer is said so, and the window stays. */
+	snprintf(path, sizeof(path), "%s/nothing", test_fast);
+	app->message[0] = '\0';
+	fm_field_set(&app->location, path);
+	fm_input_location_go(app);
+	tab = fm_ui_tab(app);
+	check("typed: a missing folder here stays", strcmp(tab->history[tab->history_index].location.path, test_fast) == 0 && app->message[0] != '\0');
+
+	/* One on a silent server is gone to at once. */
+	gate_close();
+	gate_reset_calls();
+	snprintf(path, sizeof(path), "%s/nothing-there", gate_slow);
+	fm_field_set(&app->location, path);
+	fm_input_location_go(app);
+	tab = fm_ui_tab(app);
+	check("typed: a server path moves at once", strcmp(tab->history[tab->history_index].location.path, path) == 0 && !gate_window_waits);
+	check("typed: the window asks nothing of it", gate_window_calls == 0U);
+	gate_open();
+	settle(app);
+	draw_window(app);
+	check("typed: the page says it can't be opened", drawn_has("This folder can't be opened."));
+
+	/* The menu's folder of a home on the server. */
+	go_folder(app, test_fast);
+	settle(app);
+	snprintf(home, sizeof(home), "%s", app->home);
+	snprintf(app->home, sizeof(app->home), "%s", gate_slow);
+	gate_close();
+	gate_reset_calls();
+	fm_ui_action(app, FM_ACTION_GO_DOCUMENTS);
+	snprintf(path, sizeof(path), "%s/Documents", gate_slow);
+	tab = fm_ui_tab(app);
+	check("menu: a server folder is gone to at once", strcmp(tab->history[tab->history_index].location.path, path) == 0 && !gate_window_waits);
+	check("menu: the window asks nothing of it", gate_window_calls == 0U);
+	gate_open();
+	settle(app);
+	snprintf(app->home, sizeof(app->home), "%s", home);
+	go_folder(app, test_fast);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Puts a path in the titlebar's field as typed, and lets the typing rest. */
+static void
+type_path(
+	struct fm_app *app,
+	const char *path)
+{
+	titlebar_path(app, FM_TITLEBAR_CHANGED, 0U, path);
+	tick(app, 1000U);
+}
+
+/* Tells the app what the titlebar's path field did. */
+static void
+titlebar_path(
+	struct fm_app *app,
+	unsigned kind,
+	uint32_t detail,
+	const char *text)
+{
+	static struct fm_titlebar_event event;
+
+	memset(&event, 0, sizeof(event));
+	event.kind = kind;
+	event.id = FM_CONTROL_PATH;
+	event.detail = detail;
+	snprintf(event.text, sizeof(event.text), "%s", text);
+	app->now = test_now;
+	fm_ui_titlebar(app, &event);
+}
+
+/* Ticks until suggestions come, or for a little while. */
+static void
+settle_suggestions(
+	struct fm_app *app)
+{
+	int turn;
+
+	for (turn = 0; turn < 60; turn++) {
+		tick(app, 1U);
+		if (app->suggest_count != 0)
+			return;
+		usleep(5000U);
+	}
+}
+
+/* The path's suggestions are made away from the window, and the old ones never come late. */
+static void
+test_suggestions(
+	struct fm_app *app)
+{
+	char path[FM_PATH_MAX];
+	char typed[FM_PATH_MAX];
+
+	snprintf(path, sizeof(path), "%s/sugg-x", test_fast);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/sugg-a", gate_slow);
+	make_folder(path);
+	snprintf(path, sizeof(path), "%s/sugg-b", gate_slow);
+	make_folder(path);
+
+	gate_open();
+	mount_slow();
+	go_folder(app, test_fast);
+	settle(app);
+
+	/* On this computer. */
+	snprintf(typed, sizeof(typed), "%s/sugg", test_fast);
+	type_path(app, typed);
+	settle_suggestions(app);
+	check("suggest: the folders here", app->suggest_count == 1 && strcmp(app->suggest_labels[0], "sugg-x/") == 0);
+
+	/* On a silent server: typing goes on, and the folders come once it answers. */
+	gate_close();
+	gate_reset_calls();
+	snprintf(typed, sizeof(typed), "%s/sugg", gate_slow);
+	type_path(app, typed);
+	check("suggest: nothing yet from a silent server", app->suggest_count == 0 && !gate_window_waits);
+	check("suggest: the window asks nothing of it", gate_window_calls == 0U);
+	gate_open();
+	settle_suggestions(app);
+	check("suggest: the folders come later", app->suggest_count == 2 && strcmp(app->suggest_labels[0], "sugg-a/") == 0 && strcmp(app->suggest_labels[1], "sugg-b/") == 0);
+	check("suggest: each text goes on into the folder", app->suggest_count == 2 && strncmp(app->suggest_texts[0], typed, strlen(gate_slow) + 1U) == 0);
+
+	/* Typed again before they came: the old ones are not shown. */
+	gate_close();
+	type_path(app, typed);
+	titlebar_path(app, FM_TITLEBAR_CHANGED, 0U, test_fast);
+	gate_open();
+	usleep(100000U);
+	tick(app, 1U);
+	check("suggest: typed again, the old are not shown", app->suggest_count == 0);
+	titlebar_path(app, FM_TITLEBAR_DONE, KL_TEXT_CANCELLED, "");
+
+	/* Given up with Esc before they came. */
+	gate_close();
+	type_path(app, typed);
+	titlebar_path(app, FM_TITLEBAR_DONE, KL_TEXT_CANCELLED, typed);
+	gate_open();
+	usleep(100000U);
+	tick(app, 1U);
+	check("suggest: given up, none are shown", app->suggest_count == 0);
+
+	/* Entered before they came. */
+	gate_close();
+	type_path(app, typed);
+	titlebar_path(app, FM_TITLEBAR_DONE, KL_TEXT_SUBMITTED, test_fast);
+	gate_open();
+	usleep(100000U);
+	tick(app, 1U);
+	check("suggest: entered, none are shown", app->suggest_count == 0);
+	settle(app);
+
+	/* Gone elsewhere before they came. */
+	gate_close();
+	type_path(app, typed);
+	go_folder(app, test_fast);
+	gate_open();
+	usleep(100000U);
+	tick(app, 1U);
+	check("suggest: gone elsewhere, none are shown", app->suggest_count == 0);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Drops one item on a folder as a move and waits for the operation. */
+static void
+drop_one(
+	struct fm_app *app,
+	const char *source,
+	const char *folder)
+{
+	char path[FM_PATH_MAX];
+	char *paths[1];
+	int turn;
+
+	snprintf(path, sizeof(path), "%s", source);
+	paths[0] = path;
+	app->drop_operation = FM_TASK_MOVE;
+	snprintf(app->drop_folder, sizeof(app->drop_folder), "%s", folder);
+	fm_drop_perform(app, paths, 1U);
+	for (turn = 0; turn < 200 && app->task_count > 0; turn++) {
+		tick(app, 1U);
+		usleep(2000U);
+	}
+	check("drop: the operation finished", app->task_count == 0);
+}
+
+/* A drop between a server's mount and this computer copies; inside one mount it moves. */
+static void
+test_drops(
+	struct fm_app *app)
+{
+	char source[FM_PATH_MAX];
+	char folder[FM_PATH_MAX];
+	char made[FM_PATH_MAX];
+	char here[FM_PATH_MAX];
+
+	snprintf(folder, sizeof(folder), "%s/drop-in", gate_slow);
+	make_folder(folder);
+	snprintf(here, sizeof(here), "%s/drop-out", test_fast);
+	make_folder(here);
+	gate_open();
+	mount_slow();
+	go_folder(app, test_fast);
+	settle(app);
+
+	/* From the server to this computer. */
+	snprintf(source, sizeof(source), "%s/drop-a", gate_slow);
+	make_file(source);
+	drop_one(app, source, here);
+	snprintf(made, sizeof(made), "%s/drop-a", here);
+	check("drop: from a server copies", access(source, F_OK) == 0 && access(made, F_OK) == 0);
+
+	/* Inside the server's mount. */
+	snprintf(source, sizeof(source), "%s/drop-b", gate_slow);
+	make_file(source);
+	drop_one(app, source, folder);
+	snprintf(made, sizeof(made), "%s/drop-b", folder);
+	check("drop: inside one mount moves", access(source, F_OK) != 0 && access(made, F_OK) == 0);
+
+	/* From this computer to the server. */
+	snprintf(source, sizeof(source), "%s/drop-c", test_fast);
+	make_file(source);
+	drop_one(app, source, folder);
+	snprintf(made, sizeof(made), "%s/drop-c", folder);
+	check("drop: to a server copies", access(source, F_OK) == 0 && access(made, F_OK) == 0);
+
+	/* Both on this computer: as before, a move on one disk. */
+	snprintf(source, sizeof(source), "%s/drop-d", test_fast);
+	make_file(source);
+	drop_one(app, source, here);
+	snprintf(made, sizeof(made), "%s/drop-d", here);
+	check("drop: on this computer's disk moves", access(source, F_OK) != 0 && access(made, F_OK) == 0);
+
+	go_folder(app, test_fast);
+	settle(app);
+	fm_mounts_set(NULL, 0U);
+}
+
+/* Starts an app on a path, as files PATH does. */
+static void
+start_app(
+	struct fm_app *app,
+	struct kl_text *text,
+	const char *start)
+{
+	int error;
+
+	error = fm_app_init(app, text, start);
+	if (error != 0)
+		exit(2);
+}
+
+/* A window started on a file opens its folder with the file selected, and one on a server comes up at once. */
+static void
+test_start_paths(
+	struct kl_text *text)
+{
+	static struct fm_app app;
+	struct fm_location location;
+	struct fm_tab *tab;
+	char path[FM_PATH_MAX];
+	int index;
+	int recorded;
+
+	/* A file on this computer. */
+	gate_open();
+	fm_mounts_set(NULL, 0U);
+	snprintf(path, sizeof(path), "%s/a.txt", test_fast);
+	start_app(&app, text, path);
+	settle(&app);
+	tab = fm_ui_tab(&app);
+	check("start: a file opens its folder", strcmp(tab->history[tab->history_index].location.path, test_fast) == 0 && tab->listed);
+	check("start: the file is selected", name_selected(&app, "a.txt") && tab->cursor == find_item(&app, "a.txt"));
+	fm_app_release(&app);
+
+	/* A path that is not there. */
+	snprintf(path, sizeof(path), "%s/nothing", test_fast);
+	start_app(&app, text, path);
+	settle(&app);
+	tab = fm_ui_tab(&app);
+	draw_window(&app);
+	check("start: a missing path says so", strcmp(tab->history[tab->history_index].location.path, path) == 0 && drawn_has("This folder can't be opened."));
+	fm_app_release(&app);
+
+	/* A file on a silent server. */
+	mount_slow();
+	gate_close();
+	gate_reset_calls();
+	snprintf(path, sizeof(path), "%s/item-03.txt", gate_slow);
+	start_app(&app, text, path);
+	check("start: a server's file does not hold the window", !gate_window_waits);
+	check("start: the window asks nothing of it", gate_window_calls == 0U);
+	gate_open();
+	settle(&app);
+	tab = fm_ui_tab(&app);
+	check("start: its folder is listed", strcmp(tab->history[tab->history_index].location.path, gate_slow) == 0 && tab->listed);
+	check("start: the server's file is selected", name_selected(&app, "item-03.txt"));
+
+	/* The folder, not the file, is kept among the recent folders. */
+	memset(&location, 0, sizeof(location));
+	location.kind = FM_LOCATION_TODAY;
+	snprintf(location.path, sizeof(location.path), "%s", app.home);
+	fm_ui_go(&app, &location);
+	recorded = 0;
+	for (index = 0; index < app.dashboard.folder_count; index++) {
+		if (strcmp(app.dashboard.folders[index], path) == 0)
+			recorded = 2;
+		else if (recorded == 0 && strcmp(app.dashboard.folders[index], gate_slow) == 0)
+			recorded = 1;
+	}
+	check("start: the folder is recent, the file is not", recorded == 1);
+	fm_app_release(&app);
+	fm_mounts_set(NULL, 0U);
 }
 
 /* Records a drawn run of text and draws it. */

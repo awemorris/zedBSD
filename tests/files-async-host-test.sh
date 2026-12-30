@@ -64,7 +64,7 @@ compile fm "$FILES_FLAGS" \
 	"$F/ui-desktop-drag.c" "$F/ui-desktop-actions.c" "$F/desktop-layout.c" \
 	"$F/search.c" "$F/thumb.c" "$F/thumb-cache.c" "$F/peek.c" "$F/info.c" \
 	"$F/apps.c" "$U/open-with/open-with.c" "$F/touch.c" "$U/artwork/mark.c" \
-	"$F/extract.c" src/libc/openbsd-sha2.c
+	"$F/extract.c" "$F/ui-titlebar.c" src/libc/openbsd-sha2.c
 compile ui "$UI_FLAGS" \
 	"$K/canvas.c" "$K/text.c" "$K/icons.c" "$K/icons-line.c" "$K/theme.c" \
 	"$K/input.c" "$K/scroll.c" "$K/scroll-bar.c" "$K/text-touch.c" \
