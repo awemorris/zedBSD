@@ -11,8 +11,8 @@
 # of a timer's checkpoint, a click's handler, an observer's callback for what
 # the parser put in, at the end of the text or before a script, what waits for
 # a frame's fonts or for a part of a response, and the handlers of a sheet's
-# load, of readystatechange, of DOMContentLoaded and of a frame's
-# beforeunload), and a page whose animation frames follow
+# load, of readystatechange, also of an XML document's, of DOMContentLoaded,
+# of a frame's beforeunload, of a transition's end and of a message), and a page whose animation frames follow
 # one another does not grow because the time between two of them is too short
 # for a collection.
 # The first ones run with VM_GC_BODIES=1, which has everything that may be
@@ -135,6 +135,20 @@ var count = 0;
 f.onload = function () { if (count++ == 0) setTimeout(function () { f.srcdoc = '<p>y</p>'; }, 50); };
 </script>"""
 
+TRANSITION = """<!DOCTYPE html><style>#t { color: red; transition: color 0.1s }</style><p id=t>x</p><script>
+t.addEventListener('transitionend', function () { """ + LOOP + """ });
+setTimeout(function () { t.style.color = 'blue'; }, 100);
+</script>"""
+
+MESSAGE = """<!DOCTYPE html><p>x</p><script>
+addEventListener('message', function () { """ + LOOP + """ });
+setTimeout(function () { postMessage(1, '*'); }, 100);
+</script>"""
+
+XML = """<html xmlns="http://www.w3.org/1999/xhtml"><body><p>x</p><script><![CDATA[
+document.onreadystatechange = function () { if (document.readyState == 'interactive') { """ + LOOP + """ } };
+]]></script></body></html>"""
+
 # A page whose frame is taken out from inside: gone() runs in the frame, or in one in it, and goes on after it.
 GONE = "<script>" + CHURN + "</script><iframe id=f src=/%s></iframe><script>%s</script>"
 OUT = "<script>var T = top; function gone(f) { f.remove(); f = null; T.churn(40000); T.console.log('end gone'); }"
@@ -175,6 +189,9 @@ PAGES = {
     "/state": ("text/html", STATE, 0),
     "/parsed": ("text/html", PARSED, 0),
     "/leave": ("text/html", LEAVE, 0),
+    "/transition": ("text/html", TRANSITION, 0),
+    "/message": ("text/html", MESSAGE, 0),
+    "/xml": ("application/xhtml+xml", XML, 0),
     "/a.css": ("text/css", "p { color: red }", 0),
     "/gone-observer": ("text/html", GONE % ("in-observer", ""), 0),
     "/in-observer": ("text/html", OUT + OUT_OBSERVE % "frameElement" + OUT_AFTER, 0),
@@ -301,7 +318,7 @@ unset VM_GC_BODIES
 
 # The elements a long script lets go do not wait for its end.
 run frame frame "end $loop_count\n" --settle-ms=1000 && resident frame "$loop_most_kib"
-for script in change fonts part sheet state parsed leave; do
+for script in change fonts part sheet state parsed leave transition message xml; do
 	run "$script" "$script" "end $loop_count\n" --threads --settle-ms=1000 && resident "$script" "$loop_most_kib"
 done
 run click click "end $loop_count\n" --click=40,60 --settle-ms=1000 && resident click "$loop_most_kib"

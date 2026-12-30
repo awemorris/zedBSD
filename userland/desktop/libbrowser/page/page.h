@@ -1931,6 +1931,13 @@ struct page {
 	int dark;
 	/* Whether the view's window is fullscreen (the display-mode media feature). */
 	int window_fullscreen;
+	/*
+	 * Counts the changes of what the view shows the page in (the viewport, the color scheme, the full screen and the
+	 * screen), and the count the layout was made with: the document may be the same while its media queries and its
+	 * lengths of the viewport answer otherwise, so another count makes the layout stale.
+	 */
+	uint32_t environment_generation;
+	uint32_t laid_out_environment;
 	/* The color schemes the document's color-scheme meta asks for (CSS_COLOR_SCHEME_ bits), and the meta generation they were read at (scheme_valid 0: not read yet). */
 	unsigned scheme_bits;
 	unsigned long scheme_seen;
