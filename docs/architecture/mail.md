@@ -19,6 +19,13 @@ directory's `waiting.[ch]`, for both programs too.
 An account added by hand (IMAP and SMTP) is still served by a thread of Mail's
 window itself, which keeps the messages in memory.
 
+The compositor starts `mailsync` on a connection of its own
+(`wayland/online-daemons.c`) and takes the news of new mail
+(`kl_system_mail_arrived`, with a sign-in code found in it) from that
+connection, so that a code reaches the browser while no window of Mail is open.
+A window of Mail (`app_id` `mailer`) is still heard, for the accounts added by
+hand; an `app_id` is only the program's own word.
+
 ## The table of an account
 
 | Key | Record |
