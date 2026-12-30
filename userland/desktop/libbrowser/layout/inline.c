@@ -514,6 +514,7 @@ static layout_unit inline_glyph_advance(struct inline_cutter *cutter, uint32_t c
 static int inline_wrap_before(struct inline_cutter *cutter, struct layout_box *box, uint32_t first, int atomic, int continues);
 static void inline_mark_wrap(struct inline_cutter *cutter, int wrap);
 static const struct layout_box *inline_common_ancestor(const struct layout_box *block, const struct layout_box *a, const struct layout_box *b);
+static int inline_run_stops(const struct inline_piece *pieces, size_t index, size_t count);
 static void inline_run_tabs(struct layout_tree *tree, const struct layout_box *box, struct inline_piece *pieces, size_t index, size_t count, layout_unit line_left, layout_unit line_width, layout_unit x);
 static layout_unit inline_run_width(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static size_t inline_run_end(const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
@@ -3559,6 +3560,37 @@ inline_common_ancestor(
 }
 
 /*
+ * Tells whether an unbreakable run ends before a piece.  A space ends it
+ * unless what follows the space stays on the line with it, as inside a
+ * nowrap box.
+ */
+static int
+inline_run_stops(
+	const struct inline_piece *pieces,
+	size_t index,
+	size_t count)
+{
+	size_t next;
+
+	/* A forced break, hanging white space or a place lines may break ends the run. */
+	if (pieces[index].hangs || pieces[index].forced_break || pieces[index].wrap_before)
+		return 1;
+	if (!pieces[index].space)
+		return 0;
+
+	/* What follows the space, past the edges of boxes, decides: the break is before an edge that begins it. */
+	for (next = index + 1U; next < count; next++) {
+		if (pieces[next].space || pieces[next].hangs || pieces[next].forced_break || pieces[next].wrap_before)
+			return 1;
+		if (pieces[next].edge == 0)
+			return 0;
+	}
+
+	/* A space at the content's end hangs. */
+	return 1;
+}
+
+/*
  * Measures the preserved tabs of the unbreakable run that starts at a piece
  * at x where the run would put them on the line, so that the run is
  * measured with them; a tab is measured again where it is placed.
@@ -3579,7 +3611,7 @@ inline_run_tabs(
 
 	sum = inline_pen_clamp(pieces[index].width);
 	for (k = index + 1U; k < count && sum <= line_width; k++) {
-		if (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before)
+		if (inline_run_stops(pieces, k, count))
 			break;
 		if (pieces[k].tab)
 			pieces[k].width = inline_tab_width(tree, box, &pieces[k], line_left, line_width, inline_pen_add(x, sum));
@@ -3589,8 +3621,8 @@ inline_run_tabs(
 
 /*
  * Measures the width of the unbreakable run that starts at a piece: it
- * goes on until a space, a forced break or a piece lines may break before,
- * and stops adding once it is wider than a limit.
+ * goes on until a space lines may break after, a forced break or a piece
+ * lines may break before, and stops adding once it is wider than a limit.
  */
 static layout_unit
 inline_run_width(
@@ -3604,7 +3636,7 @@ inline_run_width(
 
 	sum = inline_pen_clamp(pieces[index].width);
 	for (k = index + 1U; k < count && sum <= limit; k++) {
-		if (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before)
+		if (inline_run_stops(pieces, k, count))
 			break;
 		sum = inline_pen_add(sum, pieces[k].width);
 	}
@@ -3624,7 +3656,7 @@ inline_run_end(
 
 	sum = inline_pen_clamp(pieces[index].width);
 	for (k = index + 1U; k < count && sum <= limit; k++) {
-		if (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before)
+		if (inline_run_stops(pieces, k, count))
 			break;
 		sum = inline_pen_add(sum, pieces[k].width);
 	}
@@ -3756,7 +3788,7 @@ inline_run_splits(
 	sum = 0;
 	content = 0;
 	for (k = index; k < count; k++) {
-		if (k > index && (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before))
+		if (k > index && inline_run_stops(pieces, k, count))
 			return 0;
 		sum = inline_pen_add(sum, pieces[k].width);
 		if (sum > limit)
@@ -3786,7 +3818,7 @@ inline_run_fills(
 
 	sum = 0;
 	for (k = index; k < count; k++) {
-		if (k > index && (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before))
+		if (k > index && inline_run_stops(pieces, k, count))
 			return 0;
 		sum = inline_pen_add(sum, pieces[k].width);
 		if (sum > limit)
