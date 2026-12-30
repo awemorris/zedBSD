@@ -101,8 +101,8 @@ enum admin_reason {
  * Settings' form gives the caller's password, the operation, and its
  * arguments (the name; the display name or keep-home/remove-home, the
  * new password, or the group; the new password and the new PIN of an
- * addition; admin or user).  The system language's one argument: "en" or "ja", the
- * language of the login screen) is held as the name.
+ * addition; admin or user).  The system language's one argument: "en" or
+ * "ja", the language of the login screen) is held as the name.
  *
  * Root's form has no password: the name, and what its keys gave -- the
  * display name (comment), the shell, the user ID (-1 when none was
