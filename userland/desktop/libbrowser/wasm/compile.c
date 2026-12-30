@@ -201,6 +201,7 @@ static void compile_select(struct compile_state *state);
 static void compile_local_step(struct compile_state *state);
 static void compile_store_local(struct compile_state *state, uint32_t index, struct compile_value value);
 static void compile_global(struct compile_state *state);
+static void compile_reference(struct compile_state *state);
 
 /*
  * Turns a function the module defines, which wasm_module_check has passed,
@@ -1708,6 +1709,11 @@ compile_step(
 	case WASM_OP_GLOBAL_SET:
 		compile_global(state);
 		break;
+	case WASM_OP_REF_NULL:
+	case WASM_OP_REF_IS_NULL:
+	case WASM_OP_REF_FUNC:
+		compile_reference(state);
+		break;
 	default:
 		compile_step_plain(state);
 		break;
@@ -1898,24 +1904,22 @@ compile_select(
 	uint32_t first;
 	uint32_t second;
 	uint32_t dest;
+	uint32_t operation;
 	int reference;
 	int status;
 
-	/* A select of references is not translated yet. */
-	if (state->instruction.info->code == WASM_OP_SELECT_TYPED) {
+	/* A typed select says its kind; an untyped one is of numbers. */
+	reference = 0;
+	if (state->instruction.info->code == WASM_OP_SELECT_TYPED)
 		reference = compile_is_reference((uint8_t)state->instruction.value);
-		if (reference != 0) {
-			state->error = ENOTSUP;
-			return;
-		}
-	}
 
 	status = compile_require(state, 3U);
 	if (status != 0)
 		return;
 
-	if (state->values[state->value_count - 2U].reference != 0U) {
-		state->error = ENOTSUP;
+	/* A body that was checked has no untyped select of references. */
+	if (state->values[state->value_count - 2U].reference != (uint8_t)reference) {
+		state->error = EINVAL;
 		return;
 	}
 
@@ -1925,12 +1929,16 @@ compile_select(
 	compile_pop(state);
 	compile_pop(state);
 	compile_pop(state);
-	status = compile_push_own(state, 0);
+	status = compile_push_own(state, reference);
 	if (status != 0)
 		return;
 
+	/* The two kinds have their own operations; the condition is a number in both. */
 	dest = compile_register(state, state->value_count - 1U);
-	compile_three(state, VM_RAW_SELECT, dest, VM_RAW_WORD(first, second), condition);
+	operation = VM_RAW_SELECT;
+	if (reference != 0)
+		operation = VM_RAW_REF_SELECT;
+	compile_three(state, operation, dest, VM_RAW_WORD(first, second), condition);
 }
 
 /* local.get, local.set and local.tee. */
@@ -2018,13 +2026,14 @@ compile_store_local(
 	compile_move(state, value.reference, local->reg, own);
 }
 
-/* global.get and global.set of a global of numbers. */
+/* global.get and global.set; a global of references has its own operations, which the host runs. */
 static void
 compile_global(
 	struct compile_state *state)
 {
 	uint32_t index;
 	uint32_t source;
+	uint32_t operation;
 	int reference;
 	int status;
 
@@ -2034,19 +2043,19 @@ compile_global(
 		return;
 	}
 
-	/* A global of references is not translated yet. */
+	/* The kind of the global names its operations. */
 	reference = compile_is_reference(state->module->globals[index].type);
-	if (reference != 0) {
-		state->error = ENOTSUP;
-		return;
-	}
 
+	/* A get gives the global's value in a new register. */
 	if (state->instruction.info->code == WASM_OP_GLOBAL_GET) {
-		status = compile_push_own(state, 0);
+		status = compile_push_own(state, reference);
 		if (status != 0)
 			return;
 
-		compile_two(state, VM_RAW_GLOBAL_GET, compile_register(state, state->value_count - 1U), index);
+		operation = VM_RAW_GLOBAL_GET;
+		if (reference != 0)
+			operation = VM_RAW_GLOBAL_GET_REF;
+		compile_two(state, operation, compile_register(state, state->value_count - 1U), index);
 		return;
 	}
 
@@ -2054,7 +2063,62 @@ compile_global(
 	if (status != 0)
 		return;
 
+	/* A set reads the value where it is. */
 	source = compile_use(state, state->value_count - 1U);
 	compile_pop(state);
-	compile_two(state, VM_RAW_GLOBAL_SET, source, index);
+	operation = VM_RAW_GLOBAL_SET;
+	if (reference != 0)
+		operation = VM_RAW_GLOBAL_SET_REF;
+	compile_two(state, operation, source, index);
+}
+
+/* ref.null, ref.is_null and ref.func. */
+static void
+compile_reference(
+	struct compile_state *state)
+{
+	uint32_t code;
+	uint32_t source;
+	uint32_t index;
+	int status;
+
+	/* ref.null writes the null reference; its type does not matter. */
+	code = state->instruction.info->code;
+	if (code == WASM_OP_REF_NULL) {
+		status = compile_push_own(state, 1);
+		if (status != 0)
+			return;
+
+		compile_one(state, VM_RAW_REF_NULL, compile_register(state, state->value_count - 1U));
+		return;
+	}
+
+	/* ref.is_null takes a reference and gives a number. */
+	if (code == WASM_OP_REF_IS_NULL) {
+		status = compile_require(state, 1U);
+		if (status != 0)
+			return;
+
+		source = compile_use(state, state->value_count - 1U);
+		compile_pop(state);
+		status = compile_push_own(state, 0);
+		if (status != 0)
+			return;
+
+		compile_two(state, VM_RAW_REF_IS_NULL, compile_register(state, state->value_count - 1U), source);
+		return;
+	}
+
+	/* ref.func names one of the module's functions. */
+	index = state->instruction.index;
+	if (index >= state->module->function_count) {
+		state->error = EINVAL;
+		return;
+	}
+
+	status = compile_push_own(state, 1);
+	if (status != 0)
+		return;
+
+	compile_two(state, VM_RAW_REF_FUNC, compile_register(state, state->value_count - 1U), index);
 }
