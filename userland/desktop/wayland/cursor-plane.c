@@ -32,6 +32,7 @@
 #include "compose.h"
 #include "bridge.h"
 #include "cursor-thread.h"
+#include "record.h"
 #include "extras.h"
 
 #include <stdio.h>
@@ -575,6 +576,11 @@ plane_state(
 	 */
 	plane = &server->compose->cursor_plane;
 	if (server->compose->rotation != KWL_ROTATE_0)
+		return -1;
+
+	/* A screen being recorded has the cursor in its frames (record.c). */
+	state = kwl_record_active();
+	if (state)
 		return -1;
 
 	/* The cursor as the frames would draw it. */

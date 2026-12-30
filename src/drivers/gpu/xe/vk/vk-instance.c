@@ -47,9 +47,37 @@
 #define XE_VK_HEAP_BYTES		(1024ULL * 1024ULL * 1024ULL)
 _Static_assert(XE_VK_HEAP_BYTES >= XE_MAX_RESOURCE_BYTES, "the heap must hold the largest allocation");
 
+/*
+ * The fewest storage buffers of one stage, and the fewest colour targets,
+ * storage buffers and storage images together of one fragment shader, a
+ * device names: what a device of an unlisted generation, or none, names.
+ */
+#define XE_VK_INSTANCE_STORAGE_BUFFERS		4U
+#define XE_VK_INSTANCE_OUTPUT_RESOURCES		8U
+
 /* The sample counts an attachment or a sampled image may have: one, two or four (Tile64, vk-image.c). */
 #define XE_VK_INSTANCE_ATTACHMENT_SAMPLES \
 	(VK_SAMPLE_COUNT_1_BIT | VK_SAMPLE_COUNT_2_BIT | VK_SAMPLE_COUNT_4_BIT)
+
+/*
+ * The numbers one generation names for the storage buffers of one stage and
+ * for the output resources of a fragment shader: the numbers checked on
+ * that generation's hardware, which may be fewer than the compiler takes.
+ */
+struct xe_instance_reported {
+	const struct xe_vk_gen *gen;
+	uint32_t storage_buffers;
+	uint32_t output_resources;
+};
+
+/*
+ * A row for each generation the executor runs, read when the limits are
+ * filled; it is constant.
+ */
+static const struct xe_instance_reported xe_instance_reported[] = {
+	{ &xe_vk_gen_xe2, 4U, 8U },
+	{ &xe_vk_gen_gen125, 4U, 8U },
+};
 
 /*
  * What the object table records for an instance, a physical device, a
@@ -74,7 +102,7 @@ static int xe_instance_properties(struct xe_vk_session *session, struct i915_wir
 static int xe_instance_properties2(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static VkPhysicalDeviceProperties *xe_instance_describe(struct xe_vk_session *session, struct i915_wire_reader *reader);
 static uint32_t xe_instance_ratio_bits(uint64_t numerator, uint64_t denominator);
-static void xe_instance_limits(VkPhysicalDeviceLimits *limits);
+static void xe_instance_limits(VkPhysicalDeviceLimits *limits, const struct xe_vk_gen *gen);
 static int xe_instance_features(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static VkPhysicalDeviceFeatures *xe_instance_feature_record(struct xe_vk_session *session, struct i915_wire_reader *reader);
 static int xe_instance_features2(struct xe_vk_session *session, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
@@ -487,8 +515,8 @@ xe_instance_describe(
 	/* Reports the PCI product. */
 	properties->deviceID = session->vk->xe->product;
 
-	/* Fills the limits. */
-	xe_instance_limits(&properties->limits);
+	/* Fills the limits of the device's generation. */
+	xe_instance_limits(&properties->limits, session->vk->gen);
 
 	/*
 	 * The timestamps a vkCmdWriteTimestamp takes are the command
@@ -573,8 +601,23 @@ xe_instance_ratio_bits(
  */
 static void
 xe_instance_limits(
-	VkPhysicalDeviceLimits *limits)
+	VkPhysicalDeviceLimits *limits,
+	const struct xe_vk_gen *gen)
 {
+	uint32_t storage_buffers;
+	uint32_t output_resources;
+	uint32_t index;
+
+	/* Takes the numbers this generation names, the fewest where it has no row. */
+	storage_buffers = XE_VK_INSTANCE_STORAGE_BUFFERS;
+	output_resources = XE_VK_INSTANCE_OUTPUT_RESOURCES;
+	for (index = 0U; index < sizeof(xe_instance_reported) / sizeof(xe_instance_reported[0]); index++) {
+		if (xe_instance_reported[index].gen == gen) {
+			storage_buffers = xe_instance_reported[index].storage_buffers;
+			output_resources = xe_instance_reported[index].output_resources;
+		}
+	}
+
 	/* Image, buffer and allocation sizes. */
 	limits->maxImageDimension1D = 16384U;
 	limits->maxImageDimension2D = 16384U;
@@ -599,7 +642,7 @@ xe_instance_limits(
 	limits->maxBoundDescriptorSets = 4U;
 	limits->maxPerStageDescriptorSamplers = 16U;
 	limits->maxPerStageDescriptorUniformBuffers = 12U;
-	limits->maxPerStageDescriptorStorageBuffers = 4U;
+	limits->maxPerStageDescriptorStorageBuffers = storage_buffers;
 	limits->maxPerStageDescriptorSampledImages = 16U;
 	limits->maxPerStageDescriptorStorageImages = 4U;
 	limits->maxPerStageDescriptorInputAttachments = 4U;
@@ -632,7 +675,7 @@ xe_instance_limits(
 	limits->maxFragmentInputComponents = 64U;
 	limits->maxFragmentOutputAttachments = 4U;
 	limits->maxFragmentDualSrcAttachments = 1U;
-	limits->maxFragmentCombinedOutputResources = 8U;
+	limits->maxFragmentCombinedOutputResources = output_resources;
 
 	/* Compute. */
 	limits->maxComputeSharedMemorySize = 16384U;

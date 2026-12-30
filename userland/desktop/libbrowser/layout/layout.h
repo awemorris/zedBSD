@@ -428,12 +428,14 @@ struct layout_memo {
 /*
  * A table's column elements (box.c, read by table.c): each one's width, the
  * width of the column group it is in (auto for none, which an auto layout
- * gives a column of no width of its own), and the first of the columns it
- * stands for (it stands for span of them).
+ * gives a column of no width of its own), the least width its min-width in
+ * pixels asks for (0 for none), and the first of the columns it stands for
+ * (it stands for span of them).
  */
 struct layout_table_column {
 	struct css_length width;
 	struct css_length group;
+	layout_unit least;
 	int first;
 	int span;
 };

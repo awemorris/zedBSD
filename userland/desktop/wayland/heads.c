@@ -31,6 +31,11 @@
  * the heads close with the output.  A display kept off by a choice (the
  * built-in panel under a closed lid, ws052-p012) gets no head.
  *
+ * Some machines light a second display only beside the built-in panel, so
+ * the output is on the panel whenever the panel is shown.  A choice that
+ * shows the panel moves the output there first and asks for the heads
+ * after; a panel asked for as a head beside an external output is refused.
+ *
  * The choice is applied through kwl_displays_apply (the system extension
  * of ws113-p005 calls it): the places are checked first, nothing changes
  * when they are refused, and the choice applied is written to
@@ -207,6 +212,9 @@ static int heads_is_window(const struct kwl_object *object);
 static void heads_redraw(struct kwl_server *server);
 static int heads_index(const struct kwl_compose *compose, VkDisplayKHR display);
 static int heads_off(const struct kwl_compose *compose, unsigned index);
+static void heads_choice_follow(struct kwl_server *server, unsigned again);
+static void heads_anchor_place(struct kwl_server *server);
+static void heads_make_failed(const struct kwl_head_opening *opening, const char *operation, VkResult result);
 
 /* The writings of displays.conf (struct heads_saving), the event loop's thread's alone. */
 static struct heads_saving heads_saving;
@@ -550,6 +558,10 @@ heads_sync_made(
 	compose = server->compose;
 	for (index = 0U; index < sync->rest_count; index++)
 		printf("KWL OUTPUT head closed name=%s\n", sync->rests[index].name);
+
+	/* The first heads are placed around the output at the place kept for it. */
+	if (sync->open_count != 0U)
+		heads_anchor_place(server);
 
 	/* Each head made, or refused. */
 	for (index = 0U; index < sync->open_count; index++) {
@@ -1111,6 +1123,7 @@ kwl_displays_apply(
 	int32_t head_y[KWL_HEADS];
 	unsigned count;
 	unsigned index;
+	unsigned again;
 	int place;
 	int error;
 
@@ -1172,6 +1185,9 @@ kwl_displays_apply(
 
 	/* The mode and the places, applied; the windows and the pointer on the heads go along (ws113-p007). */
 	(void)kwl_outputs(server, before);
+	again = 0U;
+	if (compose->display_mode != wanted->mode)
+		again = 1U;
 	compose->display_mode = wanted->mode;
 	compose->output_x = output_x;
 	compose->output_y = output_y;
@@ -1184,15 +1200,18 @@ kwl_displays_apply(
 	/* The windows and the pointer on the heads go with them, or to the anchor for the mirror. */
 	heads_windows_follow(server, before, wanted->mode == KWL_DISPLAYS_MIRROR);
 
-	/* The displays turned off follow the mode: shown in the mirror, no head in the extended mode (ws113-p014). */
-	kwl_heads_sync(server);
-	kwl_displays_anchor_follow(server);
-
-	/* The choice kept: the mode, the anchor (the output's display) and every place shown now. */
+	/* The places asked for are kept first: a display opened after the output moved takes its place from them. */
 	compose->config.mode = wanted->mode;
+	for (index = 0U; index < wanted->count && index < KWL_DISPLAYS_PLACES; index++)
+		(void)kwl_displays_set(&compose->config, wanted->places[index].key, wanted->places[index].x, wanted->places[index].y);
+
+	/* The displays turned off follow the mode: shown in the mirror, off in the extended mode. */
+	heads_choice_follow(server, again);
+
+	/* The choice kept: the anchor (the output's display) and every place shown now. */
 	(void)snprintf(compose->config.anchor, sizeof(compose->config.anchor), "%s", compose->display_name);
 	if (compose->display_name[0] != '\0')
-		(void)kwl_displays_set(&compose->config, compose->display_name, output_x, output_y);
+		(void)kwl_displays_set(&compose->config, compose->display_name, compose->output_x, compose->output_y);
 	for (index = 0U; index < KWL_HEADS; index++) {
 		head = &compose->heads[index];
 		if (!head->open || head->name[0] == '\0')
@@ -1579,6 +1598,7 @@ kwl_heads_make(
 	memset(&opening->output, 0, sizeof(opening->output));
 	result = kwl_compose_display_read(server, opening->display, &opening->width, &opening->height, &opening->refresh, read_name, sizeof(read_name));
 	if (result != VK_SUCCESS) {
+		heads_make_failed(opening, "read", result);
 		opening->error = ENXIO;
 		return;
 	}
@@ -1596,6 +1616,7 @@ kwl_heads_make(
 	if (result == VK_SUCCESS)
 		result = vkdemo_display_choose_format(compose->physical, &opening->output);
 	if (result != VK_SUCCESS) {
+		heads_make_failed(opening, "surface", result);
 		vkdemo_display_close(compose->instance, compose->device, &opening->output);
 		opening->error = EIO;
 		return;
@@ -1603,6 +1624,7 @@ kwl_heads_make(
 
 	/* A format other than the output's cannot take the output's pass. */
 	if (opening->output.format != compose->format) {
+		heads_make_failed(opening, "format", result);
 		vkdemo_display_close(compose->instance, compose->device, &opening->output);
 		opening->error = ENOTSUP;
 		return;
@@ -1611,6 +1633,7 @@ kwl_heads_make(
 	/* The display's permission for its swapchain. */
 	result = kwl_os_display_acquire(server, compose->physical, opening->display);
 	if (result != VK_SUCCESS) {
+		heads_make_failed(opening, "acquire", result);
 		vkdemo_display_close(compose->instance, compose->device, &opening->output);
 		opening->error = EIO;
 		return;
@@ -1621,6 +1644,7 @@ kwl_heads_make(
 	if (result != VK_SUCCESS ||
 	    opening->output.image_count > KWL_SWAPCHAIN_MAX ||
 	    opening->output.format != compose->format) {
+		heads_make_failed(opening, "swapchain", result);
 		vkdemo_display_close(compose->instance, compose->device, &opening->output);
 		kwl_os_display_release(server, compose->physical, opening->display);
 		opening->error = EIO;
@@ -1629,6 +1653,18 @@ kwl_heads_make(
 
 	/* Succeeded: the swapchain for the main thread to take in. */
 	opening->error = 0;
+}
+
+/* Logs the step at which a head's swapchain could not be made, with Vulkan's result (the refusal's own line has only an errno). */
+static void
+heads_make_failed(
+	const struct kwl_head_opening *opening,
+	const char *operation,
+	VkResult result)
+{
+	/* Succeeded: one line. */
+	printf("KWL OUTPUT head unmade name=%s operation=%s result=%d width=%u height=%u refresh_mhz=%u\n", opening->name, operation, (int)result,
+	    opening->width, opening->height, opening->refresh);
 }
 
 /*
@@ -1960,8 +1996,10 @@ heads_place(
 		}
 	}
 
-	/* Succeeded: right of the rightmost display. */
+	/* Right of the rightmost display; a place kept that no longer fits is replaced, so that the places kept stay a joined desk. */
 	kwl_displays_place_right(rects, count, &head->x, &head->y);
+	if (place >= 0)
+		(void)kwl_displays_set(&compose->config, head->name, head->x, head->y);
 }
 
 /* Lists the rectangles of the output and of the open heads but `skip`; returns how many, at most `room`. */
@@ -3166,10 +3204,9 @@ kwl_displays_set_shown(
 	head = heads_find(compose, compose->displays[index]);
 	if (!shown && head != NULL)
 		heads_close(server, head);
-	kwl_heads_sync(server);
+	heads_choice_follow(server, 1U);
 
-	/* An anchor turned off gives the desktop away, and the clients hear of it. */
-	kwl_displays_anchor_follow(server);
+	/* The clients hear of it. */
 	heads_changed(server);
 	what = "off";
 	if (shown)
@@ -3181,11 +3218,72 @@ kwl_displays_set_shown(
 }
 
 /*
- * Gives the desktop to a display on when the anchor's display is turned
- * off (ws113-p014): the output moves to the first connected display on that
- * takes it.  Nothing when the anchor is on, or no other display is on.
+ * Brings the output and the heads in line with a choice the user made just
+ * now.  The output comes first: a machine may light an external display
+ * beside its built-in panel only, never the panel beside an external one,
+ * so a panel turned on takes the output before any head is asked for (a
+ * head asked for first would be refused, and the refusal kept the panel
+ * dark until the next hotplug).  A move closes every head, and the follow
+ * after it opens them again beside the new output.  With again (another
+ * mode chosen, a display turned on or off) what was refused since the last
+ * hotplug is tried again; a choice of the places or of the light does not.
  */
-void
+static void
+heads_choice_follow(
+	struct kwl_server *server,
+	unsigned again)
+{
+	int moved;
+
+	/* Every display may be tried again. */
+	if (again) {
+		server->compose->limited = 0U;
+		server->compose->move_failed = 0U;
+	}
+
+	/* The output on the display that must have it; the heads follow its opening. */
+	moved = kwl_displays_anchor_follow(server);
+	if (moved)
+		return;
+
+	/* The output stays (or came back to the display it had): the heads beside it. */
+	kwl_heads_sync(server);
+}
+
+/* Puts the output at the place kept for its display (it moved, or was just opened), unless heads stand around it already. */
+static void
+heads_anchor_place(
+	struct kwl_server *server)
+{
+	struct kwl_compose *compose;
+	unsigned index;
+	int place;
+
+	/* A head shown was placed around the output where it is. */
+	compose = server->compose;
+	for (index = 0U; index < KWL_HEADS; index++) {
+		if (compose->heads[index].open)
+			return;
+	}
+
+	/* A display without a place kept stays where the output is. */
+	place = kwl_displays_find(&compose->config, compose->display_name);
+	if (place < 0)
+		return;
+
+	/* Its place. */
+	compose->output_x = compose->config.places[place].x;
+	compose->output_y = compose->config.places[place].y;
+}
+
+/*
+ * Moves the output to the display that must have it: the machine's own
+ * panel when the output is on an external display and the panel is on, or,
+ * when the anchor's display is turned off, the first connected display on
+ * that takes it.  Returns 1 when the output moved, 0 when it stays (no
+ * move was needed, or none was taken).
+ */
+int
 kwl_displays_anchor_follow(
 	struct kwl_server *server)
 {
@@ -3198,10 +3296,12 @@ kwl_displays_anchor_follow(
 	/* An open output whose display is turned off. */
 	compose = server->compose;
 	if (compose == NULL || !compose->output_open || compose->output_lost)
-		return;
+		return 0;
 	anchor = heads_index(compose, compose->display);
 	if (anchor < 0)
-		return;
+		return 0;
+
+	/* The machine's own panel, when it is on, takes the output from an external display. */
 	if (strstr(compose->display_names[anchor], ":edp:") == NULL) {
 		for (index = 0U; index < compose->display_count; index++) {
 			if ((int)index == anchor || compose->displays[index] == compose->kept_off)
@@ -3216,13 +3316,17 @@ kwl_displays_anchor_follow(
 				continue;
 			printf("KWL DISPLAYS anchor internal name=%s to=%s\n", compose->display_name, compose->display_names[index]);
 			error = kwl_output_switch(server, compose->displays[index]);
-			if (error == 0)
-				return;
+			if (error == 0) {
+				heads_anchor_place(server);
+				return 1;
+			}
 		}
 	}
+
+	/* Else only an anchor turned off gives the desktop away. */
 	off = heads_off(compose, (unsigned)anchor);
 	if (!off)
-		return;
+		return 0;
 
 	/* The first display on that takes the output. */
 	for (index = 0U; index < compose->display_count; index++) {
@@ -3239,9 +3343,14 @@ kwl_displays_anchor_follow(
 		/* The move. */
 		printf("KWL DISPLAYS anchor off name=%s to=%s\n", compose->display_name, compose->display_names[index]);
 		error = kwl_output_switch(server, compose->displays[index]);
-		if (error == 0)
-			return;
+		if (error == 0) {
+			heads_anchor_place(server);
+			return 1;
+		}
 	}
+
+	/* None took it. */
+	return 0;
 }
 
 /*

@@ -6,8 +6,9 @@
  */
 
 /*
- * The recorder's file: ~/Videos/recording-YYYYMMDD-HHMMSS.mp4, written by
- * libmedia's MP4 writer and made durable every ten seconds by a thread of its
+ * The recorder's file: ~/Videos/recording-YYYYMMDD-HHMMSS.mp4 of the
+ * pictures and, when recorded, one track of sound, written by libmedia's MP4
+ * writer and made durable every ten seconds by a thread of its
  * own, so that no picture waits for the disk.
  */
 
@@ -77,6 +78,12 @@ int record_output_open(struct record_output *output, const char *home, time_t no
 
 /* Writes one encoded picture at the encoder's time_us.  Returns 0 or the errno value of the failed write. */
 int record_output_picture(struct record_output *output, const void *data, size_t size, int64_t time_us, int key);
+
+/* Writes one AAC access unit of the sound.  Returns 0 or the errno value of the failed write. */
+int record_output_sound(struct record_output *output, const void *data, size_t size);
+
+/* The time on the file's clock the last picture lasts to when the recording ends at the encoder's end_us (negative: none given). */
+int64_t record_output_end(const struct record_output *output, int64_t end_us);
 
 /* The errno value of a write or a sync that failed, 0 while all went well. */
 int record_output_error(struct record_output *output);

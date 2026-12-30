@@ -182,7 +182,12 @@ struct js_binding {
 	int in_env;
 	uint32_t location;
 	int plain_function;
-	/* A parameter that has no value when its function begins, which a function or a direct eval in the parameters may read first. */
+	/*
+	 * A binding that has no value when its function begins, and that other
+	 * code may read before it has one: a parameter that a function or a
+	 * direct eval in the parameters may read first, or the hidden this of
+	 * a derived class's constructor before super(...).
+	 */
 	int late;
 };
 

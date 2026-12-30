@@ -151,9 +151,16 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wasm/reader.c \
 	$(LIBBROWSER_DIR)/wasm/instruction.c \
 	$(LIBBROWSER_DIR)/wasm/validate.c \
+	$(LIBBROWSER_DIR)/wasm/types.c \
 	$(LIBBROWSER_DIR)/wgsl/lexer.c \
 	$(LIBBROWSER_DIR)/wgsl/number.c \
 	$(LIBBROWSER_DIR)/wgsl/template.c
+
+# The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
+ifneq ($(LIBBROWSER_HEAP),old)
+LIBBROWSER_SCRIPT_SOURCES += $(LIBBROWSER_DIR)/wasm/memory.c \
+	$(LIBBROWSER_DIR)/wasm/table.c
+endif
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/audio.c \
@@ -165,6 +172,10 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
+	$(LIBBROWSER_DIR)/webgpu/format.c \
+	$(LIBBROWSER_DIR)/webgpu/limits.c \
+	$(LIBBROWSER_DIR)/webgpu/texture.c \
+	$(LIBBROWSER_DIR)/webgpu/usage.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-text.c \

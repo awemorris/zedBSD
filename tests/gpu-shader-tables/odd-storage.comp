@@ -1,0 +1,15 @@
+#version 450
+// A read and a write of storage buffers whose addresses take the second half of a register.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer A { uint v[]; } a;
+layout(set = 0, binding = 1, std430) buffer B { uint v[]; } b;
+layout(set = 0, binding = 2, std430) buffer C { uint v[]; } c;
+layout(set = 0, binding = 3, std430) buffer D { uint v[]; } d;
+void main()
+{
+	uint x = gl_GlobalInvocationID.x;
+	uint r = a.v[x] * 31u + b.v[x];
+	c.v[x] = r;
+	d.v[x] = r ^ 5u;
+}

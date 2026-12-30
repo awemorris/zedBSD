@@ -652,6 +652,8 @@ struct kwl_frame_slot {
 	uint64_t layers_generation;
 	unsigned scene_written;
 	unsigned flying;
+	/* The screen recording's grab the frame copied into, plus 1 (record.c), 0 for none. */
+	unsigned recorded;
 
 	/*
 	 * The fence is still signalled: its reset after the last job found no
@@ -808,6 +810,8 @@ struct kwl_compose {
 	struct kwl_object *overlay_pending_buffer;
 	uint32_t overlay_pending_surface;
 	unsigned walk_slot;
+	/* The screen recording's grab the frame being drawn copies into, plus 1 (record.c), 0 for none. */
+	unsigned recorded;
 	/*
 	 * The display list the drawing writes (draw-list.c, ws213-p003): reset
 	 * when a frame's or a layer's drawing begins, and replayed into command
@@ -1552,7 +1556,7 @@ void kwl_heads_presented(struct kwl_server *server, const struct kwl_render_outc
 void kwl_heads_frame_skipped(struct kwl_server *server);
 int kwl_displays_apply(struct kwl_server *server, const struct kwl_display_config *wanted, int *saved);
 int kwl_displays_set_shown(struct kwl_server *server, const char *key, unsigned shown, int *saved);
-void kwl_displays_anchor_follow(struct kwl_server *server);
+int kwl_displays_anchor_follow(struct kwl_server *server);
 void kwl_displays_move_failed(struct kwl_server *server, const char *back);
 size_t kwl_displays_describe(struct kwl_server *server, char *text, size_t size);
 

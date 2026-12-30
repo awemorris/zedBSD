@@ -1,227 +1,245 @@
 # The compositor's texts in Japanese (domain wayland, WS158). mk/tools/tr.py update keeps the translations.
 # userland/desktop/locale/wayland.keys:3
 msg	Lock Screen	画面をロック
-msg	Files	ファイル
-msg	Browser	ブラウザ
-msg	Mail	メール
-msg	Calendar	カレンダー
-msg	Phone	電話
-msg	Notes	ノート
-msg	Photos	写真
-msg	Music	ミュージック
-msg	Text Editor	テキストエディタ
-msg	Remote Desktop	リモートデスクトップ
-msg	Terminal	ターミナル
-msg	Image Viewer	画像ビューア
-msg	Video Player	ビデオプレーヤー
-msg	PDF Viewer	PDF ビューア
-msg	Installer	インストーラ
-msg	System Monitor	システムモニタ
 # userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:634
 msg	Log Out	ログアウト
-# userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1068
-msg	Network	ネットワーク
-# userland/desktop/locale/wayland.keys:8, userland/desktop/wayland/network.c:1132, userland/desktop/wayland/status-panel.c:1066
-msg	Wi-Fi	Wi-Fi
+# userland/desktop/locale/wayland.keys:6
+msg	Files	ファイル
+# userland/desktop/locale/wayland.keys:7
+msg	Browser	ブラウザ
+# userland/desktop/locale/wayland.keys:8
+msg	Mail	メール
 # userland/desktop/locale/wayland.keys:9
-msg	Ethernet	イーサネット
+msg	Calendar	カレンダー
 # userland/desktop/locale/wayland.keys:10
-msg	Interface	インターフェイス
+msg	Phone	電話
 # userland/desktop/locale/wayland.keys:11
-msg	Status	状態
-# userland/desktop/locale/wayland.keys:12, userland/desktop/wayland/bluetooth-bar.c:943
-msg	Connected	接続済み
-# userland/desktop/locale/wayland.keys:13, userland/desktop/wayland/network.c:1324
-msg	Not connected	未接続
+msg	Notes	ノート
+# userland/desktop/locale/wayland.keys:12
+msg	Photos	写真
+# userland/desktop/locale/wayland.keys:13
+msg	Music	ミュージック
 # userland/desktop/locale/wayland.keys:14
-msg	Network service not running	ネットワークサービスが動いていません
+msg	Text Editor	テキストエディタ
 # userland/desktop/locale/wayland.keys:15
-msg	IPv4 address	IPv4 アドレス
+msg	Remote Desktop	リモートデスクトップ
 # userland/desktop/locale/wayland.keys:16
-msg	Subnet mask	サブネットマスク
+msg	Terminal	ターミナル
 # userland/desktop/locale/wayland.keys:17
-msg	DNS	DNS
+msg	Calculator	電卓
 # userland/desktop/locale/wayland.keys:18
-msg	MAC address	MAC アドレス
+msg	Image Viewer	画像ビューア
 # userland/desktop/locale/wayland.keys:19
-msg	MTU	MTU
+msg	Video Player	ビデオプレーヤー
 # userland/desktop/locale/wayland.keys:20
-msg	Signal	信号の強さ
+msg	PDF Viewer	PDF ビューア
 # userland/desktop/locale/wayland.keys:21
-msg	Received	受信
+msg	Installer	インストーラ
 # userland/desktop/locale/wayland.keys:22
-msg	Sent	送信
-# userland/desktop/locale/wayland.keys:24
-msg	Looking for your security key...	セキュリティキーを探しています...
-# userland/desktop/locale/wayland.keys:25
-msg	Insert your key	キーを差してください
-# userland/desktop/locale/wayland.keys:26
-msg	Insert your key again	キーを差し直してください
+msg	System Monitor	システムモニタ
+# userland/desktop/locale/wayland.keys:25, userland/desktop/wayland/status-panel.c:1095
+msg	Network	ネットワーク
+# userland/desktop/locale/wayland.keys:26, userland/desktop/wayland/network.c:1148, userland/desktop/wayland/status-panel.c:1093
+msg	Wi-Fi	Wi-Fi
 # userland/desktop/locale/wayland.keys:27
-msg	Insert your security key into a USB port.	セキュリティキーを USB ポートに差してください。
+msg	Ethernet	イーサネット
 # userland/desktop/locale/wayland.keys:28
-msg	The key was removed. Insert it again to continue.	キーが抜けました。差し直すと続けられます。
+msg	Interface	インターフェイス
 # userland/desktop/locale/wayland.keys:29
-msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.	セキュリティキーはつながっていますが、このコンピュータで使う権限がありません。管理者に相談してください。
-# userland/desktop/locale/wayland.keys:30
-msg	Touch your key	キーに触れてください
-# userland/desktop/locale/wayland.keys:31
-msg	Touch the key you want to use	使うキーに触れてください
+msg	Status	状態
+# userland/desktop/locale/wayland.keys:30, userland/desktop/wayland/bluetooth-bar.c:970
+msg	Connected	接続済み
+# userland/desktop/locale/wayland.keys:31, userland/desktop/wayland/network.c:1362
+msg	Not connected	未接続
 # userland/desktop/locale/wayland.keys:32
-msg	Put a finger on its metal part or button.	金属の部分かボタンに、指で触れます。
+msg	Network service not running	ネットワークサービスが動いていません
 # userland/desktop/locale/wayland.keys:33
-msg	You may need to touch it twice.	2 回触れることがあります。
+msg	IPv4 address	IPv4 アドレス
 # userland/desktop/locale/wayland.keys:34
-msg	Enter your key's PIN	PIN を入力してください
+msg	Subnet mask	サブネットマスク
 # userland/desktop/locale/wayland.keys:35
-msg	Checking the PIN...	PIN を確かめています...
+msg	DNS	DNS
 # userland/desktop/locale/wayland.keys:36
-msg	Remove the key and insert it again	キーを抜いて、差し直してください
+msg	MAC address	MAC アドレス
 # userland/desktop/locale/wayland.keys:37
-msg	Too many wrong PINs.	PIN の間違いが続きました。
+msg	MTU	MTU
 # userland/desktop/locale/wayland.keys:38
-msg	Insert another key	別のキーを差してください
+msg	Signal	信号の強さ
 # userland/desktop/locale/wayland.keys:39
-msg	This key is not registered with this site.	このキーはこのサイトに登録されていません。
+msg	Received	受信
 # userland/desktop/locale/wayland.keys:40
-msg	Choose an account. The names come from the key.	アカウントを選んでください。名前はキーに保存されている物です。
-# userland/desktop/locale/wayland.keys:41
-msg	This key is already registered with this site.	このキーは、このサイトに既に登録されています。
+msg	Sent	送信
 # userland/desktop/locale/wayland.keys:42
-msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	PIN の間違いが多すぎて、このキーはロックされました。リセットが必要で、登録は全て消えます。
+msg	Looking for your security key...	セキュリティキーを探しています...
 # userland/desktop/locale/wayland.keys:43
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	このサイトには PIN のあるキーが必要ですが、このキーに PIN がありません。設定の「セキュリティキー」で設定してください。
+msg	Insert your key	キーを差してください
 # userland/desktop/locale/wayland.keys:44
-msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	このサイトには PIN のあるキーが必要ですが、このキーに PIN がありません。「fidoctl set-pin」で設定してください。
+msg	Insert your key again	キーを差し直してください
 # userland/desktop/locale/wayland.keys:45
-msg	This key wants a new PIN before it can be used.	このキーは、使う前に PIN の変更が必要です。
+msg	Insert your security key into a USB port.	セキュリティキーを USB ポートに差してください。
 # userland/desktop/locale/wayland.keys:46
-msg	This key cannot be used for this request.	このキーは、この要求には使えません。
+msg	The key was removed. Insert it again to continue.	キーが抜けました。差し直すと続けられます。
 # userland/desktop/locale/wayland.keys:47
-msg	This key has no room for another registration.	このキーには、これ以上登録できません。
+msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.	セキュリティキーはつながっていますが、このコンピュータで使う権限がありません。管理者に相談してください。
 # userland/desktop/locale/wayland.keys:48
-msg	The security key could not be used.	セキュリティキーを使えませんでした。
+msg	Touch your key	キーに触れてください
+# userland/desktop/locale/wayland.keys:49
+msg	Touch the key you want to use	使うキーに触れてください
 # userland/desktop/locale/wayland.keys:50
-msg	The service gave an unexpected reply.	サービスから想定外の応答がありました。
+msg	Put a finger on its metal part or button.	金属の部分かボタンに、指で触れます。
 # userland/desktop/locale/wayland.keys:51
-msg	Check the details and try again.	詳細を確認して、もう一度試してください。
+msg	You may need to touch it twice.	2 回触れることがあります。
 # userland/desktop/locale/wayland.keys:52
-msg	This name cannot be used at the service.	この名前はサービスで使えません。
+msg	Enter your key's PIN	PIN を入力してください
 # userland/desktop/locale/wayland.keys:53
-msg	Rename it.	名前を変えてください。
+msg	Checking the PIN...	PIN を確かめています...
 # userland/desktop/locale/wayland.keys:54
-msg	The folder path and name are too long.	フォルダのパスと名前が長すぎます。
+msg	Remove the key and insert it again	キーを抜いて、差し直してください
 # userland/desktop/locale/wayland.keys:55
-msg	Shorten the name or move it to a higher folder.	名前を短くするか、上のフォルダに移してください。
+msg	Too many wrong PINs.	PIN の間違いが続きました。
 # userland/desktop/locale/wayland.keys:56
-msg	This is larger than the service allows.	サービスで許される大きさを超えています。
+msg	Insert another key	別のキーを差してください
 # userland/desktop/locale/wayland.keys:57
-msg	Split it or move it to a local folder.	分割するか、ローカルフォルダに移してください。
+msg	This key is not registered with this site.	このキーはこのサイトに登録されていません。
 # userland/desktop/locale/wayland.keys:58
-msg	Changes cannot be saved in this location.	この場所には変更を保存できません。
+msg	Choose an account. The names come from the key.	アカウントを選んでください。名前はキーに保存されている物です。
 # userland/desktop/locale/wayland.keys:59
-msg	Move it to another folder.	別のフォルダに移してください。
+msg	This key is already registered with this site.	このキーは、このサイトに既に登録されています。
 # userland/desktop/locale/wayland.keys:60
-msg	The destination folder was deleted at the service.	移動先のフォルダがサービスで削除されました。
+msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	PIN の間違いが多すぎて、このキーはロックされました。リセットが必要で、登録は全て消えます。
 # userland/desktop/locale/wayland.keys:61
-msg	The file on this computer cannot be read.	このコンピュータのファイルを読めません。
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	このサイトには PIN のあるキーが必要ですが、このキーに PIN がありません。設定の「セキュリティキー」で設定してください。
 # userland/desktop/locale/wayland.keys:62
-msg	Check the original file.	元のファイルを確認してください。
+msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	このサイトには PIN のあるキーが必要ですが、このキーに PIN がありません。「fidoctl set-pin」で設定してください。
 # userland/desktop/locale/wayland.keys:63
-msg	This was also changed elsewhere.	ほかの場所でも変更されました。
+msg	This key wants a new PIN before it can be used.	このキーは、使う前に PIN の変更が必要です。
 # userland/desktop/locale/wayland.keys:64
-msg	Choose which version to keep.	残す版を選んでください。
+msg	This key cannot be used for this request.	このキーは、この要求には使えません。
 # userland/desktop/locale/wayland.keys:65
-msg	An earlier change this depends on was discarded.	前提となる以前の変更が破棄されました。
+msg	This key has no room for another registration.	このキーには、これ以上登録できません。
 # userland/desktop/locale/wayland.keys:66
-msg	Try again or discard this change.	もう一度試すか、この変更を破棄してください。
-# userland/desktop/locale/wayland.keys:67
-msg	This change was made while the account was removed.	この変更はアカウントが削除されている間に行われました。
+msg	The security key could not be used.	セキュリティキーを使えませんでした。
 # userland/desktop/locale/wayland.keys:68
-msg	Choose whether to send or discard it.	送るか破棄するかを選んでください。
+msg	The service gave an unexpected reply.	サービスから想定外の応答がありました。
 # userland/desktop/locale/wayland.keys:69
-msg	It is not known whether it was sent.	送れたかどうか分かりません。
+msg	Check the details and try again.	詳細を確認して、もう一度試してください。
 # userland/desktop/locale/wayland.keys:70
-msg	Check the service. Sending again may send it twice.	サービスを確認してください。もう一度送ると二重になることがあります。
+msg	This name cannot be used at the service.	この名前はサービスで使えません。
 # userland/desktop/locale/wayland.keys:71
-msg	The saved record is damaged.	保存した記録が壊れています。
+msg	Rename it.	名前を変えてください。
 # userland/desktop/locale/wayland.keys:72
-msg	Check the contents and save again.	内容を確認して、もう一度保存してください。
+msg	The folder path and name are too long.	フォルダのパスと名前が長すぎます。
 # userland/desktop/locale/wayland.keys:73
-msg	The address was refused.	アドレスが拒否されました。
+msg	Shorten the name or move it to a higher folder.	名前を短くするか、上のフォルダに移してください。
 # userland/desktop/locale/wayland.keys:74
-msg	Check the address.	アドレスを確認してください。
+msg	This is larger than the service allows.	サービスで許される大きさを超えています。
 # userland/desktop/locale/wayland.keys:75
-msg	This occurrence cannot cross a neighboring one.	この回は前後の回をまたげません。
+msg	Split it or move it to a local folder.	分割するか、ローカルフォルダに移してください。
 # userland/desktop/locale/wayland.keys:76
-msg	Choose another date or time.	別の日付か時刻を選んでください。
+msg	Changes cannot be saved in this location.	この場所には変更を保存できません。
 # userland/desktop/locale/wayland.keys:77
-msg	This repeat rule cannot be used at the service.	この繰り返しの決まりはサービスで使えません。
+msg	Move it to another folder.	別のフォルダに移してください。
 # userland/desktop/locale/wayland.keys:78
-msg	Change how it repeats.	繰り返し方を変えてください。
+msg	The destination folder was deleted at the service.	移動先のフォルダがサービスで削除されました。
 # userland/desktop/locale/wayland.keys:79
-msg	You are not invited to this event.	この予定に招待されていません。
+msg	The file on this computer cannot be read.	このコンピュータのファイルを読めません。
 # userland/desktop/locale/wayland.keys:80
-msg	Check with the organizer.	主催者に確認してください。
+msg	Check the original file.	元のファイルを確認してください。
 # userland/desktop/locale/wayland.keys:81
-msg	The service will not share this file.	サービスがこのファイルを渡しません。
+msg	This was also changed elsewhere.	ほかの場所でも変更されました。
 # userland/desktop/locale/wayland.keys:82
-msg	Check it at the service.	サービスで確認してください。
+msg	Choose which version to keep.	残す版を選んでください。
 # userland/desktop/locale/wayland.keys:83
-msg	No progress for 5 minutes.	5 分間進んでいません。
+msg	An earlier change this depends on was discarded.	前提となる以前の変更が破棄されました。
 # userland/desktop/locale/wayland.keys:84
-msg	Sync will try again automatically. You can also start over.	同期は自動でもう一度試します。最初からやり直すこともできます。
+msg	Try again or discard this change.	もう一度試すか、この変更を破棄してください。
 # userland/desktop/locale/wayland.keys:85
-msg	Failed repeatedly.	何度も失敗しました。
-# userland/desktop/locale/wayland.keys:86, userland/desktop/wayland/cloud-bar.c:2021
-msg	This item is still in use.	この項目はまだ使われています。
+msg	This change was made while the account was removed.	この変更はアカウントが削除されている間に行われました。
+# userland/desktop/locale/wayland.keys:86
+msg	Choose whether to send or discard it.	送るか破棄するかを選んでください。
 # userland/desktop/locale/wayland.keys:87
-msg	Close the application using it to sync.	同期するには、使っているアプリを閉じてください。
+msg	It is not known whether it was sent.	送れたかどうか分かりません。
 # userland/desktop/locale/wayland.keys:88
-msg	Another person has this open.	ほかの人が開いています。
+msg	Check the service. Sending again may send it twice.	サービスを確認してください。もう一度送ると二重になることがあります。
 # userland/desktop/locale/wayland.keys:89
-msg	Sync will continue automatically once it is closed.	閉じられると同期は自動で続きます。
-# userland/desktop/locale/wayland.keys:90, userland/desktop/wayland/cloud-bar.c:2025
-msg	This computer is out of storage.	このコンピュータの空きがありません。
+msg	The saved record is damaged.	保存した記録が壊れています。
+# userland/desktop/locale/wayland.keys:90
+msg	Check the contents and save again.	内容を確認して、もう一度保存してください。
 # userland/desktop/locale/wayland.keys:91
-msg	Free up some space on this computer.	このコンピュータの空きを増やしてください。
+msg	The address was refused.	アドレスが拒否されました。
 # userland/desktop/locale/wayland.keys:92
-msg	The service is out of storage.	サービスの容量がありません。
+msg	Check the address.	アドレスを確認してください。
 # userland/desktop/locale/wayland.keys:93
-msg	Free up some space.	空きを増やしてください。
+msg	This occurrence cannot cross a neighboring one.	この回は前後の回をまたげません。
 # userland/desktop/locale/wayland.keys:94
-msg	You need to sign in again.	もう一度サインインする必要があります。
+msg	Choose another date or time.	別の日付か時刻を選んでください。
 # userland/desktop/locale/wayland.keys:95
-msg	Sign in.	サインインしてください。
+msg	This repeat rule cannot be used at the service.	この繰り返しの決まりはサービスで使えません。
 # userland/desktop/locale/wayland.keys:96
-msg	This cannot be used with this account.	このアカウントでは使えません。
+msg	Change how it repeats.	繰り返し方を変えてください。
 # userland/desktop/locale/wayland.keys:97
-msg	Check with your administrator.	管理者に確認してください。
+msg	You are not invited to this event.	この予定に招待されていません。
 # userland/desktop/locale/wayland.keys:98
-msg	Offline.	オフラインです。
+msg	Check with the organizer.	主催者に確認してください。
 # userland/desktop/locale/wayland.keys:99
-msg	Sync will continue when connected.	接続すると同期が続きます。
+msg	The service will not share this file.	サービスがこのファイルを渡しません。
 # userland/desktop/locale/wayland.keys:100
-msg	This record was created by a newer version and cannot sync here.	この記録は新しい版で作られたため、ここでは同期できません。
+msg	Check it at the service.	サービスで確認してください。
 # userland/desktop/locale/wayland.keys:101
-msg	Update the system to continue. Nothing was erased.	続けるにはシステムを更新してください。何も消えていません。
+msg	No progress for 5 minutes.	5 分間進んでいません。
 # userland/desktop/locale/wayland.keys:102
-msg	A folder cannot be created in this location.	この場所にはフォルダを作れません。
+msg	Sync will try again automatically. You can also start over.	同期は自動でもう一度試します。最初からやり直すこともできます。
 # userland/desktop/locale/wayland.keys:103
-msg	Check Settings.	設定を確認してください。
-# userland/desktop/libonline/words.c
-msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.	~/Cloud がフォルダではなくリンクかファイルのため、クラウドのファイルを表示できません。
-# userland/desktop/libonline/words.c
-msg	Rename it or move it to another folder.	名前を変えるか、別のフォルダに移動してください。
-# userland/desktop/libonline/words.c
-msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.	~/Cloud フォルダを作成または変更できないため、クラウドのファイルを表示できません。
-# userland/desktop/libonline/words.c
-msg	Check the permissions of the home folder and of ~/Cloud.	ホームフォルダと ~/Cloud のアクセス権を確認してください。
-# userland/desktop/locale/wayland.keys:104
-msg	There are too many files, so only some are shown.	ファイルが多いため、一部だけを表示しています。
+msg	Failed repeatedly.	何度も失敗しました。
+# userland/desktop/locale/wayland.keys:104, userland/desktop/wayland/cloud-bar.c:2021
+msg	This item is still in use.	この項目はまだ使われています。
 # userland/desktop/locale/wayland.keys:105
-msg	The service is having trouble.	サービスで問題が起きています。
+msg	Close the application using it to sync.	同期するには、使っているアプリを閉じてください。
 # userland/desktop/locale/wayland.keys:106
+msg	Another person has this open.	ほかの人が開いています。
+# userland/desktop/locale/wayland.keys:107
+msg	Sync will continue automatically once it is closed.	閉じられると同期は自動で続きます。
+# userland/desktop/locale/wayland.keys:108, userland/desktop/wayland/cloud-bar.c:2025
+msg	This computer is out of storage.	このコンピュータの空きがありません。
+# userland/desktop/locale/wayland.keys:109
+msg	Free up some space on this computer.	このコンピュータの空きを増やしてください。
+# userland/desktop/locale/wayland.keys:110
+msg	The service is out of storage.	サービスの容量がありません。
+# userland/desktop/locale/wayland.keys:111
+msg	Free up some space.	空きを増やしてください。
+# userland/desktop/locale/wayland.keys:112
+msg	You need to sign in again.	もう一度サインインする必要があります。
+# userland/desktop/locale/wayland.keys:113
+msg	Sign in.	サインインしてください。
+# userland/desktop/locale/wayland.keys:114
+msg	This cannot be used with this account.	このアカウントでは使えません。
+# userland/desktop/locale/wayland.keys:115
+msg	Check with your administrator.	管理者に確認してください。
+# userland/desktop/locale/wayland.keys:116
+msg	Offline.	オフラインです。
+# userland/desktop/locale/wayland.keys:117
+msg	Sync will continue when connected.	接続すると同期が続きます。
+# userland/desktop/locale/wayland.keys:118
+msg	This record was created by a newer version and cannot sync here.	この記録は新しい版で作られたため、ここでは同期できません。
+# userland/desktop/locale/wayland.keys:119
+msg	Update the system to continue. Nothing was erased.	続けるにはシステムを更新してください。何も消えていません。
+# userland/desktop/locale/wayland.keys:120
+msg	A folder cannot be created in this location.	この場所にはフォルダを作れません。
+# userland/desktop/locale/wayland.keys:121
+msg	Check Settings.	設定を確認してください。
+# userland/desktop/locale/wayland.keys:122
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.	~/Cloud がフォルダではなくリンクかファイルのため、クラウドのファイルを表示できません。
+# userland/desktop/locale/wayland.keys:123
+msg	Rename it or move it to another folder.	名前を変えるか、別のフォルダに移動してください。
+# userland/desktop/locale/wayland.keys:124
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.	~/Cloud フォルダを作成または変更できないため、クラウドのファイルを表示できません。
+# userland/desktop/locale/wayland.keys:125
+msg	Check the permissions of the home folder and of ~/Cloud.	ホームフォルダと ~/Cloud のアクセス権を確認してください。
+# userland/desktop/locale/wayland.keys:126
+msg	There are too many files, so only some are shown.	ファイルが多いため、一部だけを表示しています。
+# userland/desktop/locale/wayland.keys:127
+msg	The service is having trouble.	サービスで問題が起きています。
+# userland/desktop/locale/wayland.keys:128
 msg	Sync will try again automatically.	同期は自動でもう一度試します。
 # userland/desktop/wayland/accounts.c:226
 msg	Sign in to {1} again	{1} にもう一度サインインしてください
@@ -229,13 +247,13 @@ msg	Sign in to {1} again	{1} にもう一度サインインしてください
 msg	Synchronizing has stopped.	同期は止まっています。
 # userland/desktop/wayland/accounts.c:253
 msg	{1} accounts need you to sign in again	{1} 件のアカウントで、もう一度サインインが必要です
-# userland/desktop/wayland/admin-ask.c:992
+# userland/desktop/wayland/admin-ask.c:996
 msg	Administrator permission	管理者の許可
-# userland/desktop/wayland/admin-ask.c:1003, userland/desktop/wayland/bluetooth-ask.c:419, userland/desktop/wayland/key-ask-draw.c:361
+# userland/desktop/wayland/admin-ask.c:1007, userland/desktop/wayland/bluetooth-ask.c:419, userland/desktop/wayland/key-ask-draw.c:361
 msg	Asked by {1}	{1} が求めています
-# userland/desktop/wayland/admin-ask.c:2032
+# userland/desktop/wayland/admin-ask.c:2013
 msg	Allow	許可
-# userland/desktop/wayland/admin-ask.c:2042, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/cloud-bar.c:1535
+# userland/desktop/wayland/admin-ask.c:2023, userland/desktop/wayland/bluetooth-ask.c:646, userland/desktop/wayland/cloud-bar.c:1535
 msg	Cancel	キャンセル
 # userland/desktop/wayland/bluetooth-ask.c:402
 msg	Pair with this device?	この機器とペアリングしますか？
@@ -247,31 +265,31 @@ msg	Type this number on the device, then press Enter.	機器でこの数字を�
 msg	Closes in {1} s	あと {1} 秒で閉じます
 # userland/desktop/wayland/bluetooth-ask.c:636
 msg	Pair	ペアリング
-# userland/desktop/wayland/bluetooth-bar.c:329
+# userland/desktop/wayland/bluetooth-bar.c:334
 msg	On	オン
-# userland/desktop/wayland/bluetooth-bar.c:486, userland/desktop/wayland/bluetooth-bar.c:728, userland/desktop/wayland/cloud-bar.c:2019
+# userland/desktop/wayland/bluetooth-bar.c:491, userland/desktop/wayland/bluetooth-bar.c:755, userland/desktop/wayland/cloud-bar.c:2019
 msg	The request failed.	できませんでした。
-# userland/desktop/wayland/bluetooth-bar.c:612
+# userland/desktop/wayland/bluetooth-bar.c:617
 msg	No paired devices	ペアリングした機器はありません
-# userland/desktop/wayland/bluetooth-bar.c:615
+# userland/desktop/wayland/bluetooth-bar.c:620
 msg	{1} more in Settings	ほか {1} 台は設定で
-# userland/desktop/wayland/bluetooth-bar.c:621
+# userland/desktop/wayland/bluetooth-bar.c:626
 msg	Bluetooth Settings...	Bluetooth の設定...
-# userland/desktop/wayland/bluetooth-bar.c:726
+# userland/desktop/wayland/bluetooth-bar.c:753
 msg	Bluetooth is busy. Try again.	Bluetooth が使用中です。もう一度試してください。
-# userland/desktop/wayland/bluetooth-bar.c:830
+# userland/desktop/wayland/bluetooth-bar.c:857
 msg	Bluetooth is off	Bluetooth はオフです
-# userland/desktop/wayland/bluetooth-bar.c:832
+# userland/desktop/wayland/bluetooth-bar.c:859
 msg	Starting...	起動中...
-# userland/desktop/wayland/bluetooth-bar.c:834
+# userland/desktop/wayland/bluetooth-bar.c:861
 msg	Adapter firmware is missing	ファームウェアがありません
-# userland/desktop/wayland/bluetooth-bar.c:836
+# userland/desktop/wayland/bluetooth-bar.c:863
 msg	Adapter not supported	対応していないアダプタです
-# userland/desktop/wayland/bluetooth-bar.c:838
+# userland/desktop/wayland/bluetooth-bar.c:865
 msg	Bluetooth is not available	Bluetooth は使えません
-# userland/desktop/wayland/bluetooth-bar.c:945
+# userland/desktop/wayland/bluetooth-bar.c:972
 msg	Disconnect	切断
-# userland/desktop/wayland/bluetooth-bar.c:947
+# userland/desktop/wayland/bluetooth-bar.c:974
 msg	Connect	接続
 # userland/desktop/wayland/cloud-bar.c:997, userland/desktop/wayland/cloud-bar.c:2023, userland/desktop/wayland/online-bar.c:309
 msg	Sync is not running	同期が動いていません
@@ -345,88 +363,92 @@ msg	Google Drive	Google ドライブ
 msg	Sign in again	もう一度サインインしてください
 # userland/desktop/wayland/cloud-bar.c:2103
 msg	Sign in	サインイン
-# userland/desktop/wayland/cloud-bar.c:2118, userland/desktop/wayland/status-panel.c:1107
+# userland/desktop/wayland/cloud-bar.c:2118, userland/desktop/wayland/status-panel.c:1146
 msg	Settings	設定
 # userland/desktop/wayland/cloud-bar.c:2123, userland/desktop/wayland/online-bar.c:347
 msg	Offline	オフライン
-# userland/desktop/wayland/greeter.c:796, userland/desktop/wayland/greeter.c:1613, userland/desktop/wayland/power-dialog.c:632
+# userland/desktop/wayland/greeter.c:799, userland/desktop/wayland/greeter.c:1616, userland/desktop/wayland/power-dialog.c:632
 msg	Restart	再起動
-# userland/desktop/wayland/greeter.c:797, userland/desktop/wayland/greeter.c:1616
+# userland/desktop/wayland/greeter.c:800, userland/desktop/wayland/greeter.c:1619
 msg	Shut Down	シャットダウン
-# userland/desktop/wayland/greeter.c:1830
+# userland/desktop/wayland/greeter.c:1833
 msg	Starting session...	セッションを開始しています...
-# userland/desktop/wayland/greeter.c:1832
+# userland/desktop/wayland/greeter.c:1835
 msg	Touch your security key.	セキュリティキーに触れてください。
-# userland/desktop/wayland/greeter.c:1834, userland/desktop/wayland/greeter.c:1908
+# userland/desktop/wayland/greeter.c:1837, userland/desktop/wayland/greeter.c:1914
 msg	Checking...	確認しています...
-# userland/desktop/wayland/greeter.c:1856
+# userland/desktop/wayland/greeter.c:1840
+msg	Caps Lock is on.	Caps Lock がオンです。
+# userland/desktop/wayland/greeter.c:1862
 msg	Use your password	パスワードを使う
-# userland/desktop/wayland/greeter.c:1858
+# userland/desktop/wayland/greeter.c:1864
 msg	Use your PIN	PIN を使う
-# userland/desktop/wayland/greeter.c:1860
+# userland/desktop/wayland/greeter.c:1866
 msg	Use a security key	セキュリティキーを使う
-# userland/desktop/wayland/greeter.c:1901
+# userland/desktop/wayland/greeter.c:1907
 msg	Try again	もう一度試す
-# userland/desktop/wayland/greeter.c:1911
+# userland/desktop/wayland/greeter.c:1917
 msg	Checking your security key...	セキュリティキーを確認しています...
-# userland/desktop/wayland/greeter.c:1913
+# userland/desktop/wayland/greeter.c:1919
 msg	Touch your security key	セキュリティキーに触れてください
-# userland/desktop/wayland/greeter.c:1914
+# userland/desktop/wayland/greeter.c:1920
 msg	or hold it to the reader.	またはリーダーにかざしてください。
-# userland/desktop/wayland/greeter.c:1934, userland/desktop/wayland/greeter.c:3046
+# userland/desktop/wayland/greeter.c:1940, userland/desktop/wayland/greeter.c:3056
 msg	Password	パスワード
-# userland/desktop/wayland/greeter.c:1936, userland/desktop/wayland/greeter.c:3048
+# userland/desktop/wayland/greeter.c:1942, userland/desktop/wayland/greeter.c:3058
 msg	PIN	PIN
-# userland/desktop/wayland/greeter.c:1938, userland/desktop/wayland/key-ask-draw.c:925
+# userland/desktop/wayland/greeter.c:1944, userland/desktop/wayland/key-ask-draw.c:925
 msg	Security key PIN	セキュリティキーの PIN
-# userland/desktop/wayland/greeter.c:2169
+# userland/desktop/wayland/greeter.c:2175
 msg	Swipe up to unlock	上にスワイプしてロックを解除
-# userland/desktop/wayland/greeter.c:2358
+# userland/desktop/wayland/greeter.c:2364
 msg	A PIN has four to six digits.	PIN は 4 桁から 6 桁です。
-# userland/desktop/wayland/greeter.c:2365
+# userland/desktop/wayland/greeter.c:2371
 msg	A security key's PIN has at least four characters.	セキュリティキーの PIN は 4 文字以上です。
-# userland/desktop/wayland/greeter.c:2510
-msg	The computer could not be turned off.	電源を切れませんでした。
-# userland/desktop/wayland/greeter.c:2513
-msg	The computer could not be restarted.	再起動できませんでした。
-# userland/desktop/wayland/greeter.c:2521, userland/desktop/wayland/greeter.c:2761, userland/desktop/wayland/power-dialog.c:364
-msg	Busy. Try again.	処理中です。もう一度お試しください。
-# userland/desktop/wayland/greeter.c:2524
-msg	To turn it off, press and hold the power button. Recent changes may be lost.	切るには、電源ボタンを長押ししてください。最近の変更が失われることがあります。
-# userland/desktop/wayland/greeter.c:2651
-msg	Shutting down...	シャットダウンしています...
-# userland/desktop/wayland/greeter.c:2654
-msg	Restarting...	再起動しています...
-# userland/desktop/wayland/greeter.c:2763, userland/desktop/wayland/greeter.c:2807
+# userland/desktop/wayland/greeter.c:2401, userland/desktop/wayland/greeter.c:2773, userland/desktop/wayland/greeter.c:2817
 msg	The login failed.	ログインできませんでした。
-# userland/desktop/wayland/greeter.c:2785
+# userland/desktop/wayland/greeter.c:2520
+msg	The computer could not be turned off.	電源を切れませんでした。
+# userland/desktop/wayland/greeter.c:2523
+msg	The computer could not be restarted.	再起動できませんでした。
+# userland/desktop/wayland/greeter.c:2531, userland/desktop/wayland/greeter.c:2771, userland/desktop/wayland/power-dialog.c:364
+msg	Busy. Try again.	処理中です。もう一度お試しください。
+# userland/desktop/wayland/greeter.c:2534
+msg	To turn it off, press and hold the power button. Recent changes may be lost.	切るには、電源ボタンを長押ししてください。最近の変更が失われることがあります。
+# userland/desktop/wayland/greeter.c:2661
+msg	Shutting down...	シャットダウンしています...
+# userland/desktop/wayland/greeter.c:2664
+msg	Restarting...	再起動しています...
+# userland/desktop/wayland/greeter.c:2795
 msg	Use your password.	パスワードを使ってください。
-# userland/desktop/wayland/greeter.c:2793, userland/desktop/wayland/greeter.c:2821
+# userland/desktop/wayland/greeter.c:2803, userland/desktop/wayland/greeter.c:2831
 msg	That way to sign in is turned off. Use another.	その方法でのサインインはオフになっています。ほかの方法を使ってください。
-# userland/desktop/wayland/greeter.c:2800
+# userland/desktop/wayland/greeter.c:2810
 msg	This account is locked.	このアカウントはロックされています。
-# userland/desktop/wayland/greeter.c:2814
+# userland/desktop/wayland/greeter.c:2824
 msg	That took too long. Try again.	時間がかかりすぎました。もう一度お試しください。
-# userland/desktop/wayland/greeter.c:2834
+# userland/desktop/wayland/greeter.c:2844
 msg	Wrong PIN. Try again.	PIN が違います。もう一度お試しください。
-# userland/desktop/wayland/greeter.c:2840
+# userland/desktop/wayland/greeter.c:2850
 msg	Wrong password. Try again.	パスワードが違います。もう一度お試しください。
-# userland/desktop/wayland/greeter.c:3050
+# userland/desktop/wayland/greeter.c:3060
 msg	Security Key	セキュリティキー
-# userland/desktop/wayland/greeter.c:3168
+# userland/desktop/wayland/greeter.c:3178
 msg	Wrong security key PIN. Try again.	セキュリティキーの PIN が違います。もう一度お試しください。
-# userland/desktop/wayland/greeter.c:3171
-msg	No registered security key is plugged in.	登録したセキュリティキーが挿さっていません。
-# userland/desktop/wayland/greeter.c:3176
-msg	The security key is locked.	セキュリティキーがロックされています。
 # userland/desktop/wayland/greeter.c:3181
-msg	The security key did not answer.	セキュリティキーが応答しませんでした。
+msg	No registered security key is plugged in.	登録したセキュリティキーが挿さっていません。
 # userland/desktop/wayland/greeter.c:3186
-msg	This security key cannot be used.	このセキュリティキーは使えません。
+msg	The security key is locked.	セキュリティキーがロックされています。
 # userland/desktop/wayland/greeter.c:3191
+msg	The security key did not answer.	セキュリティキーが応答しませんでした。
+# userland/desktop/wayland/greeter.c:3196
+msg	This security key cannot be used.	このセキュリティキーは使えません。
+# userland/desktop/wayland/greeter.c:3201
 msg	Enter your security key's PIN.	セキュリティキーの PIN を入力してください。
-# userland/desktop/wayland/greeter.c:3405
+# userland/desktop/wayland/greeter.c:3415
 msg	This security key is not registered here.	このセキュリティキーはこのコンピュータに登録されていません。
+# userland/desktop/wayland/home.c:3074
+msg	This app is not installed.	このアプリはインストールされていません。
 # userland/desktop/wayland/key-ask-draw.c:351
 msg	Sign in with a security key	セキュリティキーでログイン
 # userland/desktop/wayland/key-ask-draw.c:353
@@ -555,89 +577,93 @@ ctx	month	December	12月
 ctx	month	Dec	12月
 # userland/desktop/wayland/media.c:99
 msg	USB drive connected	USB ドライブが接続されました
-# userland/desktop/wayland/network.c:822
-msg	Could not save the key of {1}	{1} のパスワードを保存できませんでした
-# userland/desktop/wayland/network.c:824
-msg	Could not join {1} ({2})	{1} に接続できませんでした（{2}）
-# userland/desktop/wayland/network.c:1135, userland/desktop/wayland/network.c:1318
-msg	Connecting to {1}...	{1} に接続しています...
-# userland/desktop/wayland/network.c:1148
-msg	Looking for networks...	ネットワークを探しています...
-# userland/desktop/wayland/network.c:1150
-msg	No networks found	ネットワークが見つかりません
-# userland/desktop/wayland/network.c:1203
-msg	{1} more in Settings > Wi-Fi	ほかに {1} 件（設定 > Wi-Fi）
-# userland/desktop/wayland/network.c:1217
+# userland/desktop/wayland/network.c:656, userland/desktop/wayland/network.c:1233
 msg	Wired ({1}): connected	有線（{1}）: 接続済み
-# userland/desktop/wayland/network.c:1219
+# userland/desktop/wayland/network.c:658, userland/desktop/wayland/network.c:1235
 msg	Wired: not connected	有線: 未接続
-# userland/desktop/wayland/network.c:1275
+# userland/desktop/wayland/network.c:838
+msg	Could not save the key of {1}	{1} のパスワードを保存できませんでした
+# userland/desktop/wayland/network.c:840
+msg	Could not join {1} ({2})	{1} に接続できませんでした（{2}）
+# userland/desktop/wayland/network.c:1151, userland/desktop/wayland/network.c:1356
+msg	Connecting to {1}...	{1} に接続しています...
+# userland/desktop/wayland/network.c:1164
+msg	Looking for networks...	ネットワークを探しています...
+# userland/desktop/wayland/network.c:1166
+msg	No networks found	ネットワークが見つかりません
+# userland/desktop/wayland/network.c:1219
+msg	{1} more in Settings > Wi-Fi	ほかに {1} 件（設定 > Wi-Fi）
+# userland/desktop/wayland/network.c:1291
 msg	Key for {1}	{1} のパスワード
-# userland/desktop/wayland/network.c:1280
-msg	Enter: join   Esc: cancel	Enter: 接続   Esc: キャンセル
 # userland/desktop/wayland/network.c:1296
+msg	Enter: join   Esc: cancel	Enter: 接続   Esc: キャンセル
+# userland/desktop/wayland/network.c:1334
 msg	Starting the service...	サービスを開始中...
-# userland/desktop/wayland/network.c:1302
+# userland/desktop/wayland/network.c:1340
 msg	Service not available	サービスを使えません
-# userland/desktop/wayland/network.c:1309
+# userland/desktop/wayland/network.c:1347
 msg	No Wi-Fi hardware	Wi-Fi の機器がありません
-# userland/desktop/wayland/network.c:1312
+# userland/desktop/wayland/network.c:1350
 msg	Wi-Fi is off	Wi-Fi はオフです
-# userland/desktop/wayland/network.c:1315
+# userland/desktop/wayland/network.c:1353
 msg	Looking for a network...	ネットワークを検索中...
-# userland/desktop/wayland/network.c:1321
+# userland/desktop/wayland/network.c:1359
 msg	Connected to {1}	{1} に接続済み
-# userland/desktop/wayland/network.c:1427, userland/desktop/wayland/network.c:2319
+# userland/desktop/wayland/network.c:1465, userland/desktop/wayland/network.c:2357
 msg	Could not {1} ({2})	{1}できませんでした（{2}）
-# userland/desktop/wayland/network.c:1768
+# userland/desktop/wayland/network.c:1806
 msg	Connecting...	接続しています...
-# userland/desktop/wayland/network.c:2000
+# userland/desktop/wayland/network.c:2038
 ctx	network request	scan	ネットワークを探すことが
-# userland/desktop/wayland/network.c:2002
+# userland/desktop/wayland/network.c:2040
 ctx	network request	join	接続
-# userland/desktop/wayland/network.c:2004
+# userland/desktop/wayland/network.c:2042
 ctx	network request	disconnect	切断
-# userland/desktop/wayland/network.c:2006
+# userland/desktop/wayland/network.c:2044
 ctx	network request	turn Wi-Fi on	Wi-Fi をオンに
-# userland/desktop/wayland/network.c:2008
+# userland/desktop/wayland/network.c:2046
 ctx	network request	turn Wi-Fi off	Wi-Fi をオフに
-# userland/desktop/wayland/network.c:2010
+# userland/desktop/wayland/network.c:2048
 ctx	network request	save the key	パスワードを保存
-# userland/desktop/wayland/network.c:2012
+# userland/desktop/wayland/network.c:2050
 ctx	network request	configure wired	有線の設定が
-# userland/desktop/wayland/network.c:2018
+# userland/desktop/wayland/network.c:2056
 ctx	network request	do that	操作
-# userland/desktop/wayland/network.c:2190
+# userland/desktop/wayland/network.c:2228
 msg	The key must be 8 to 63 characters	パスワードは 8〜63 文字です
-# userland/desktop/wayland/network.c:2199
+# userland/desktop/wayland/network.c:2237
 msg	Could not save the key ({1})	パスワードを保存できませんでした（{1}）
-# userland/desktop/wayland/network.c:2229
+# userland/desktop/wayland/network.c:2267
 msg	Could not join {1}	{1} に接続できませんでした
-# userland/desktop/wayland/network.c:2293
+# userland/desktop/wayland/network.c:2331
 msg	Could not join {1}: no saved key	{1} に接続できませんでした: 保存したパスワードがありません
-# userland/desktop/wayland/network.c:2298
+# userland/desktop/wayland/network.c:2336
 msg	Wi-Fi is off; turn it on to join	Wi-Fi がオフです。接続するにはオンにしてください
-# userland/desktop/wayland/network.c:2301
+# userland/desktop/wayland/network.c:2339
 msg	This account may not control Wi-Fi	このアカウントは Wi-Fi を操作できません
-# userland/desktop/wayland/network.c:2310
+# userland/desktop/wayland/network.c:2348
 msg	{1} did not accept the key	{1} がパスワードを受け付けませんでした
-# userland/desktop/wayland/network.c:2312
+# userland/desktop/wayland/network.c:2350
 msg	{1} did not accept the key. The saved key was removed.	{1} がパスワードを受け付けませんでした。保存していたパスワードを削除しました
-# userland/desktop/wayland/network.c:2316
+# userland/desktop/wayland/network.c:2354
 msg	The Wi-Fi device failed while joining {1}; the key was not checked and not saved	{1} への接続中に Wi-Fi 機器が失敗しました。パスワードは確認も保存もされていません
-# userland/desktop/wayland/notify-log.c:216
+# userland/desktop/wayland/notify-log.c:217, userland/desktop/wayland/status-panel.c:1135
 msg	No notifications	通知はありません
-# userland/desktop/wayland/status-panel.c:1122
-plural	{1} notification	{1} notifications	通知 {1} 件
-# userland/desktop/wayland/notify-log.c:232
+# userland/desktop/wayland/notify-log.c:234
 msg	Clear all notifications	通知をすべて消去
-# userland/desktop/wayland/notify-shell.c:209
+# userland/desktop/wayland/notify-shell.c:211
 msg	System	システム
-# userland/desktop/wayland/notify-system.c:192
+# userland/desktop/wayland/notify-system.c:196, userland/desktop/wayland/shell.c:4865
+msg	Window	ウインドウ
+# userland/desktop/wayland/notify-system.c:199
+msg	{1} is not responding	{1} が応答していません
+# userland/desktop/wayland/notify-system.c:200
+msg	Click here to force it to quit. Unsaved work in it is lost.	ここをクリックすると強制終了します。保存していない内容は失われます。
+# userland/desktop/wayland/notify-system.c:284
 msg	{1}% of the battery is left	バッテリーの残りは {1}%です
-# userland/desktop/wayland/notify-system.c:198
+# userland/desktop/wayland/notify-system.c:290
 msg	Battery critically low	バッテリーの残量がほとんどありません
-# userland/desktop/wayland/notify-system.c:206
+# userland/desktop/wayland/notify-system.c:298
 msg	Battery low	バッテリーの残量が少なくなっています
 # userland/desktop/wayland/online-bar.c:316
 msg	Off - {1} changes waiting	オフ・{1} 件の変更をためています
@@ -671,35 +697,33 @@ msg	Power Saving	省電力
 msg	Balanced	バランス
 # userland/desktop/wayland/power-menu.c:504, userland/desktop/wayland/power-menu.c:599
 msg	Performance	パフォーマンス
-# userland/desktop/wayland/screenshot.c:489
+# userland/desktop/wayland/screenshot.c:495
 msg	{1} A copy is in {2}.	{1}コピーは {2} にあります。
-# userland/desktop/wayland/screenshot.c:571
+# userland/desktop/wayland/screenshot.c:588
 msg	Screenshot saved	画面を保存しました
-# userland/desktop/wayland/screenshot.c:581
+# userland/desktop/wayland/screenshot.c:598
 msg	Screenshot not saved	画面の保存に失敗
-# userland/desktop/wayland/screenshot.c:601, userland/desktop/wayland/screenshot.c:818, userland/desktop/wayland/screenshot.c:929
+# userland/desktop/wayland/screenshot.c:618, userland/desktop/wayland/screenshot.c:835, userland/desktop/wayland/screenshot.c:946
 msg	There is not enough memory.	メモリが足りません。
-# userland/desktop/wayland/screenshot.c:605
+# userland/desktop/wayland/screenshot.c:622
 msg	The disk is full.	ディスクに空きがありません。
-# userland/desktop/wayland/screenshot.c:608
+# userland/desktop/wayland/screenshot.c:625
 msg	The disk is read-only.	ディスクは読み取り専用です。
-# userland/desktop/wayland/screenshot.c:614
+# userland/desktop/wayland/screenshot.c:631
 msg	The Pictures folder cannot be written to.	ピクチャフォルダに書き込めません。
-# userland/desktop/wayland/screenshot.c:616, userland/desktop/wayland/screenshot.c:619
+# userland/desktop/wayland/screenshot.c:633, userland/desktop/wayland/screenshot.c:636
 msg	Could not write the file ({1}).	ファイルに書き込めませんでした（{1}）。
-# userland/desktop/wayland/screenshot.c:799, userland/desktop/wayland/screenshot.c:820, userland/desktop/wayland/screenshot.c:915
+# userland/desktop/wayland/screenshot.c:816, userland/desktop/wayland/screenshot.c:837, userland/desktop/wayland/screenshot.c:932
 msg	The screen could not be read.	画面を読み取れませんでした。
-# userland/desktop/wayland/screenshot.c:806, userland/desktop/wayland/screenshot.c:907
+# userland/desktop/wayland/screenshot.c:823, userland/desktop/wayland/screenshot.c:924
 msg	This display cannot be captured.	このディスプレイは撮影できません。
-# userland/desktop/wayland/shell.c:4789
-msg	Window	ウインドウ
-# userland/desktop/wayland/shell.c:4793
+# userland/desktop/wayland/shell.c:4869
 msg	Administrator: {1}	管理者: {1}
-# userland/desktop/wayland/shell.c:4799
+# userland/desktop/wayland/shell.c:4875
 msg	{1} (not responding)	{1}（応答なし）
-# userland/desktop/wayland/shell.c:9177
+# userland/desktop/wayland/shell.c:9357
 msg	No other windows	ほかのウインドウはありません
-# userland/desktop/wayland/shell.c:9183
+# userland/desktop/wayland/shell.c:9364
 msg	Swipe left or right to choose · Swipe down to open	左右にスワイプして選ぶ · 下にスワイプして開く
 # userland/desktop/wayland/sleep.c:725
 msg	This computer cannot sleep.	このコンピュータはスリープできません。
@@ -727,46 +751,48 @@ msg	Sleep was cancelled: a network change is waiting to be confirmed.	スリー�
 msg	Sleep was cancelled: Wi-Fi was busy.	スリープを中止しました: Wi-Fi が使用中でした。
 # userland/desktop/wayland/sleep.c:787
 msg	Sleep	スリープ
-# userland/desktop/wayland/status-panel.c:1074
-msg	Bluetooth	Bluetooth
-# userland/desktop/wayland/status-panel.c:1079
-msg	Cloud Storage	クラウドストレージ
-# userland/desktop/wayland/status-panel.c:1087, userland/desktop/wayland/volume.c:1669
-msg	Input	入力
-# userland/desktop/wayland/status-panel.c:1088
-msg	Tap to switch the language	タップして言語を切り替え
-# userland/desktop/wayland/status-panel.c
-msg	Notifications	通知
-# userland/desktop/wayland/status-panel.c:1097
-msg	Battery	バッテリー
-# userland/desktop/wayland/status-panel.c:1099
-msg	Charging	充電中
 # userland/desktop/wayland/status-panel.c:1101
+msg	Bluetooth	Bluetooth
+# userland/desktop/wayland/status-panel.c:1106
+msg	Cloud Storage	クラウドストレージ
+# userland/desktop/wayland/status-panel.c:1114, userland/desktop/wayland/volume.c:1701
+msg	Input	入力
+# userland/desktop/wayland/status-panel.c:1115
+msg	Tap to switch the language	タップして言語を切り替え
+# userland/desktop/wayland/status-panel.c:1124
+msg	Battery	バッテリー
+# userland/desktop/wayland/status-panel.c:1126
+msg	Charging	充電中
+# userland/desktop/wayland/status-panel.c:1128
 msg	Plugged in	電源接続中
+# userland/desktop/wayland/status-panel.c:1139
+plural	{1} notification	{1} notifications	通知 {1} 件
+# userland/desktop/wayland/status-panel.c:1141
+msg	Notifications	通知
 # userland/desktop/wayland/status-panel.c:1151
 msg	The microphone is in use	マイクを使用中です
 # userland/desktop/wayland/status-panel.c:1155
 msg	The sound of this device is being recorded	この機器の音が録音されています
-# userland/desktop/wayland/status-panel.c:1184, userland/desktop/wayland/volume.c:717
+# userland/desktop/wayland/status-panel.c:1231, userland/desktop/wayland/volume.c:721, userland/desktop/wayland/volume.c:1557
 msg	Sound	サウンド
-# userland/desktop/wayland/status-panel.c:1187, userland/desktop/wayland/volume.c:722
+# userland/desktop/wayland/status-panel.c:1234, userland/desktop/wayland/volume.c:726
 msg	Muted	消音
-# userland/desktop/wayland/status-panel.c:1189
+# userland/desktop/wayland/status-panel.c:1236
 msg	No sound	サウンドなし
-# userland/desktop/wayland/volume.c:744
+# userland/desktop/wayland/volume.c:748
 msg	Mute	消音
-# userland/desktop/wayland/volume.c:751
+# userland/desktop/wayland/volume.c:755, userland/desktop/wayland/volume.c:1556
 msg	Sound service is not running	サウンドサービスが動いていません
-# userland/desktop/wayland/volume.c:753
+# userland/desktop/wayland/volume.c:757, userland/desktop/wayland/volume.c:1554
 msg	No sound output	音声の出力がありません
-# userland/desktop/wayland/volume.c:793
+# userland/desktop/wayland/volume.c:797
 msg	Sound Settings...	サウンド設定...
-# userland/desktop/wayland/volume.c:1668
+# userland/desktop/wayland/volume.c:1700
 msg	Output	出力
-# userland/desktop/wayland/notify-system.c
-msg	{1} is not responding	{1} が応答していません
-msg	Click here to force it to quit. Unsaved work in it is lost.	ここをクリックすると強制終了します。保存していない内容は失われます。
-# userland/desktop/wayland/home.c
-msg	This app is not installed.	このアプリはインストールされていません。
-# userland/desktop/wayland/greeter.c
-msg	Caps Lock is on.	Caps Lock がオンです。
+# userland/desktop/wayland/record.c
+msg	Recording not started	録画を開始できませんでした
+msg	Screen recording is not available on this device yet.	このデバイスでは画面の録画はまだ使えません。
+msg	The recording stopped.	録画が停止しました。
+msg	Recording not saved	録画を保存できませんでした
+msg	Recording saved	録画を保存しました
+msg	Nothing was recorded.	何も録画されませんでした。
