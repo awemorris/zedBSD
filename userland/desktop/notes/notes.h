@@ -412,7 +412,8 @@ struct notes_page {
  * each piece put in its place, with the place and, in inserted, which of
  * the two it was.  Taking it back undoes them in the opposite order.  While
  * it stands (owned) the entry holds the strokes it took off; while it is
- * taken back it holds the pieces it had put in.
+ * taken back it holds the pieces it had put in.  A change that moves,
+ * deletes or pastes several strokes at once has the same form.
  *
  * An edit of an object (NOTES_UNDO_EDIT_OBJECT, ws175-p007) keeps the
  * object's state before and after it (NULL: none, an object as the page
@@ -579,6 +580,7 @@ int notes_document_init(struct notes_document *document, uint64_t time_base);
 void notes_document_free(struct notes_document *document);
 struct notes_stroke *notes_stroke_create(uint32_t id, unsigned tool, uint32_t color, float width, uint64_t start_ms);
 void notes_stroke_free(struct notes_stroke *stroke);
+struct notes_stroke *notes_stroke_copy(const struct notes_stroke *stroke, uint32_t id, float dx, float dy);
 int notes_stroke_append(struct notes_stroke *stroke, const struct notes_point *point);
 int notes_stroke_outline(struct notes_stroke *stroke);
 float notes_quantize(float value);
@@ -595,6 +597,9 @@ int notes_stroke_contains(struct notes_stroke *stroke, float x, float y, int see
 int notes_document_add_page(struct notes_document *document, size_t index);
 int notes_document_delete_page(struct notes_document *document, size_t index);
 int notes_document_restore_page(struct notes_document *document, size_t index, struct notes_page *page);
+int notes_document_move_strokes(struct notes_document *document, size_t page, uint32_t *ids, size_t count, float dx, float dy);
+int notes_document_remove_strokes(struct notes_document *document, size_t page, const uint32_t *ids, size_t count);
+int notes_document_add_strokes(struct notes_document *document, size_t page, struct notes_stroke **strokes, size_t count, size_t *added);
 void notes_document_erase_begin(struct notes_document *document);
 int notes_document_erase_at(struct notes_document *document, size_t page, float x, float y, float radius, size_t *removed);
 int notes_document_erase_parts_at(struct notes_document *document, size_t page, float x, float y, float radius, size_t *cut);

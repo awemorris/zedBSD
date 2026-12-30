@@ -82,6 +82,87 @@ static const uint8_t box_iroha[47] = {
 /* The ten digits as ideographs, for cjk-decimal. */
 static const uint16_t box_ideograph_digits[10] = { 0x3007U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU };
 
+/* One value of an additive counter style and the letters that stand for it (ended by 0). */
+struct box_additive {
+	int value;
+	uint16_t letters[3];
+};
+
+/* The Hebrew letters of the numbers up to 400; 15 and 16 are not written with the letters of 10 and 5 or 6 (the names of God). */
+static const struct box_additive box_hebrew[] = {
+	{ 400, { 0x05eaU } }, { 300, { 0x05e9U } }, { 200, { 0x05e8U } }, { 100, { 0x05e7U } }, { 90, { 0x05e6U } },
+	{ 80, { 0x05e4U } }, { 70, { 0x05e2U } }, { 60, { 0x05e1U } }, { 50, { 0x05e0U } }, { 40, { 0x05deU } },
+	{ 30, { 0x05dcU } }, { 20, { 0x05dbU } }, { 19, { 0x05d9U, 0x05d8U } }, { 18, { 0x05d9U, 0x05d7U } },
+	{ 17, { 0x05d9U, 0x05d6U } }, { 16, { 0x05d8U, 0x05d6U } }, { 15, { 0x05d8U, 0x05d5U } }, { 10, { 0x05d9U } },
+	{ 9, { 0x05d8U } }, { 8, { 0x05d7U } }, { 7, { 0x05d6U } }, { 6, { 0x05d5U } }, { 5, { 0x05d4U } },
+	{ 4, { 0x05d3U } }, { 3, { 0x05d2U } }, { 2, { 0x05d1U } }, { 1, { 0x05d0U } }, { 0, { 0U } }
+};
+
+/* The Georgian letters of the numbers up to 10000. */
+static const struct box_additive box_georgian[] = {
+	{ 10000, { 0x10f5U } }, { 9000, { 0x10f0U } }, { 8000, { 0x10efU } }, { 7000, { 0x10f4U } }, { 6000, { 0x10eeU } },
+	{ 5000, { 0x10edU } }, { 4000, { 0x10ecU } }, { 3000, { 0x10ebU } }, { 2000, { 0x10eaU } }, { 1000, { 0x10e9U } },
+	{ 900, { 0x10e8U } }, { 800, { 0x10e7U } }, { 700, { 0x10e6U } }, { 600, { 0x10e5U } }, { 500, { 0x10e4U } },
+	{ 400, { 0x10f3U } }, { 300, { 0x10e2U } }, { 200, { 0x10e1U } }, { 100, { 0x10e0U } }, { 90, { 0x10dfU } },
+	{ 80, { 0x10deU } }, { 70, { 0x10ddU } }, { 60, { 0x10f2U } }, { 50, { 0x10dcU } }, { 40, { 0x10dbU } },
+	{ 30, { 0x10daU } }, { 20, { 0x10d9U } }, { 10, { 0x10d8U } }, { 9, { 0x10d7U } }, { 8, { 0x10f1U } },
+	{ 7, { 0x10d6U } }, { 6, { 0x10d5U } }, { 5, { 0x10d4U } }, { 4, { 0x10d3U } }, { 3, { 0x10d2U } },
+	{ 2, { 0x10d1U } }, { 1, { 0x10d0U } }, { 0, { 0U } }
+};
+
+/* The twelve earthly branches and the ten heavenly stems. */
+static const uint16_t box_earthly_branches[12] = { 0x5b50U, 0x4e11U, 0x5bc5U, 0x536fU, 0x8fb0U, 0x5df3U, 0x5348U, 0x672aU, 0x7533U, 0x9149U, 0x620cU, 0x4ea5U };
+static const uint16_t box_heavenly_stems[10] = { 0x7532U, 0x4e59U, 0x4e19U, 0x4e01U, 0x620aU, 0x5df1U, 0x5e9aU, 0x8f9bU, 0x58ecU, 0x7678U };
+
+/* The letters of the alphabetic Hangul and Ethiopic styles, in their order. */
+static const uint32_t box_hangul[14] = { 0xac00U, 0xb098U, 0xb2e4U, 0xb77cU, 0xb9c8U, 0xbc14U, 0xc0acU, 0xc544U, 0xc790U, 0xcc28U, 0xce74U, 0xd0c0U, 0xd30cU, 0xd558U };
+static const uint32_t box_hangul_consonants[14] = { 0x3131U, 0x3134U, 0x3137U, 0x3139U, 0x3141U, 0x3142U, 0x3145U, 0x3147U, 0x3148U, 0x314aU, 0x314bU, 0x314cU, 0x314dU, 0x314eU };
+static const uint32_t box_halehame[26] = { 0x1200U, 0x1208U, 0x1210U, 0x1218U, 0x1220U, 0x1228U, 0x1230U, 0x1240U, 0x1260U, 0x1270U, 0x1280U, 0x1290U, 0x12a0U, 0x12a8U, 0x12c8U, 0x12d0U, 0x12d8U, 0x12e8U, 0x12f0U, 0x1308U, 0x1320U, 0x1330U, 0x1338U, 0x1340U, 0x1348U, 0x1350U };
+static const uint32_t box_halehame_am[33] = { 0x1200U, 0x1208U, 0x1210U, 0x1218U, 0x1220U, 0x1228U, 0x1230U, 0x1238U, 0x1240U, 0x1260U, 0x1270U, 0x1278U, 0x1280U, 0x1290U, 0x1298U, 0x12a0U, 0x12a8U, 0x12b8U, 0x12c8U, 0x12d0U, 0x12d8U, 0x12e0U, 0x12e8U, 0x12f0U, 0x1300U, 0x1308U, 0x1320U, 0x1328U, 0x1330U, 0x1338U, 0x1340U, 0x1348U, 0x1350U };
+static const uint32_t box_halehame_ti_er[31] = { 0x1200U, 0x1208U, 0x1210U, 0x1218U, 0x1228U, 0x1230U, 0x1238U, 0x1240U, 0x1250U, 0x1260U, 0x1270U, 0x1278U, 0x1290U, 0x1298U, 0x12a0U, 0x12a8U, 0x12b8U, 0x12c8U, 0x12d0U, 0x12d8U, 0x12e0U, 0x12e8U, 0x12f0U, 0x1300U, 0x1308U, 0x1320U, 0x1328U, 0x1330U, 0x1338U, 0x1348U, 0x1350U };
+static const uint32_t box_halehame_ti_et[34] = { 0x1200U, 0x1208U, 0x1210U, 0x1218U, 0x1220U, 0x1228U, 0x1230U, 0x1238U, 0x1240U, 0x1250U, 0x1260U, 0x1270U, 0x1278U, 0x1280U, 0x1290U, 0x1298U, 0x12a0U, 0x12a8U, 0x12b8U, 0x12c8U, 0x12d0U, 0x12d8U, 0x12e0U, 0x12e8U, 0x12f0U, 0x1300U, 0x1308U, 0x1320U, 0x1328U, 0x1330U, 0x1338U, 0x1340U, 0x1348U, 0x1350U };
+
+/* One East Asian counter style that writes a number with the names of its places (CSS Counter Styles 3 section 7). */
+struct box_cjk_style {
+	uint16_t digits[10];
+	uint16_t places[3];		/* Ten, hundred, thousand. */
+	uint16_t groups[2];		/* Ten thousand, a hundred million. */
+	uint16_t negative[7];		/* What stands before a negative number, ended by 0. */
+	int limit;			/* The greatest number written this way, on both sides of 0; others are cjk-decimal. */
+	int omit;			/* A one before a place or a group's name is left out. */
+	int ten_omit;			/* The one of a leading ten is left out. */
+	int zeros;			/* A zero stands for the places left empty between digits. */
+	int spaced;			/* A space stands between the groups. */
+};
+
+static const struct box_cjk_style box_simp_informal = {
+	{ 0x96f6U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU }, { 0x5341U, 0x767eU, 0x5343U }, { 0x4e07U, 0x4ebfU }, { 0x8d1fU, 0U }, 2147483647, 0, 1, 1, 0
+};
+static const struct box_cjk_style box_simp_formal = {
+	{ 0x96f6U, 0x58f9U, 0x8d30U, 0x53c1U, 0x8086U, 0x4f0dU, 0x9646U, 0x67d2U, 0x634cU, 0x7396U }, { 0x62feU, 0x4f70U, 0x4edfU }, { 0x4e07U, 0x4ebfU }, { 0x8d1fU, 0U }, 2147483647, 0, 0, 1, 0
+};
+static const struct box_cjk_style box_trad_informal = {
+	{ 0x96f6U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU }, { 0x5341U, 0x767eU, 0x5343U }, { 0x842cU, 0x5104U }, { 0x8ca0U, 0U }, 2147483647, 0, 1, 1, 0
+};
+static const struct box_cjk_style box_trad_formal = {
+	{ 0x96f6U, 0x58f9U, 0x8cb3U, 0x53c3U, 0x8086U, 0x4f0dU, 0x9678U, 0x67d2U, 0x634cU, 0x7396U }, { 0x62feU, 0x4f70U, 0x4edfU }, { 0x842cU, 0x5104U }, { 0x8ca0U, 0U }, 2147483647, 0, 0, 1, 0
+};
+static const struct box_cjk_style box_japanese_informal = {
+	{ 0x3007U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU }, { 0x5341U, 0x767eU, 0x5343U }, { 0U }, { 0x30deU, 0x30a4U, 0x30caU, 0x30b9U, 0U }, 9999, 1, 0, 0, 0
+};
+static const struct box_cjk_style box_japanese_formal = {
+	{ 0x96f6U, 0x58f1U, 0x5f10U, 0x53c2U, 0x56dbU, 0x4f0dU, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU }, { 0x62feU, 0x767eU, 0x9621U }, { 0U }, { 0x30deU, 0x30a4U, 0x30caU, 0x30b9U, 0U }, 9999, 0, 0, 0, 0
+};
+static const struct box_cjk_style box_korean_hangul = {
+	{ 0xc601U, 0xc77cU, 0xc774U, 0xc0bcU, 0xc0acU, 0xc624U, 0xc721U, 0xce60U, 0xd314U, 0xad6cU }, { 0xc2edU, 0xbc31U, 0xcc9cU }, { 0xb9ccU, 0xc5b5U }, { 0xb9c8U, 0xc774U, 0xb108U, 0xc2a4U, 0x0020U, 0U }, 2147483647, 0, 0, 0, 1
+};
+static const struct box_cjk_style box_korean_hanja_informal = {
+	{ 0x96f6U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU }, { 0x5341U, 0x767eU, 0x5343U }, { 0x842cU, 0x5104U }, { 0xb9c8U, 0xc774U, 0xb108U, 0xc2a4U, 0x0020U, 0U }, 2147483647, 1, 0, 0, 1
+};
+static const struct box_cjk_style box_korean_hanja_formal = {
+	{ 0x96f6U, 0x58f9U, 0x8cb3U, 0x53c3U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU }, { 0x62feU, 0x767eU, 0x4edfU }, { 0x842cU, 0x5104U }, { 0xb9c8U, 0xc774U, 0xb108U, 0xc2a4U, 0x0020U, 0U }, 2147483647, 0, 0, 0, 1
+};
+
 static void layout_measure_font(struct text_system *text, uint32_t scope, const struct css_zero_font *font, struct text_font *picked);
 static int box_clips_table_whole(const struct layout_box *box);
 static const struct layout_box *box_first_body(const struct layout_box *box);
@@ -162,7 +243,14 @@ static int box_marker(struct layout_tree *tree, struct layout_box *box, int numb
 static int box_marker_picture(struct layout_tree *tree, const struct layout_box *item, const struct img_bitmap **image, const struct css_gradient **gradient, layout_unit *width, layout_unit *height);
 static int box_inline_marker_picture(struct layout_tree *tree, struct layout_box *box);
 static int box_marker_text(const struct layout_box *item, int number, struct wb_units *text, int *tight);
-static int box_append_ideographic(struct wb_units *text, int value, int japanese);
+static int box_append_cjk_decimal(struct wb_units *text, int value);
+static int box_append_cjk(struct wb_units *text, int value, const struct box_cjk_style *style);
+static int box_append_additive(struct wb_units *text, int value, const struct box_additive *table);
+static int box_append_hebrew(struct wb_units *text, int value);
+static int box_append_armenian(struct wb_units *text, int value, uint16_t first);
+static int box_append_ethiopic(struct wb_units *text, int value);
+static uint32_t box_counter_suffix(int counter_style, int *tight);
+static void box_marker_visual(struct wb_units *text);
 static int box_inline_marker(struct layout_tree *tree, struct layout_box *box, int number);
 static void box_list_end_take(struct layout_tree *tree, const struct dom_element *element, struct layout_box *box, int depth);
 static void box_list_end_give(struct layout_tree *tree, const struct dom_element *element, const struct layout_box *box, int depth);
@@ -5554,7 +5642,7 @@ box_counters_apply(
 		if ((counts || numbered) && counter != NULL && counter->depth < depth &&
 		    (counter->depth != depth - 1 || element == NULL || !box_list_element(element->node.parent)))
 			tree->ordered_content = 1;
-		if ((counts || numbered) && (style->list_style == CSS_LIST_DECIMAL || style->list_style >= CSS_LIST_NUMBERED) && (counter == NULL || (counter->depth == depth && !counter->list)))
+		if ((counts || numbered) && (style->list_style == CSS_LIST_DECIMAL || style->list_style == CSS_LIST_NAMED || style->list_style >= CSS_LIST_NUMBERED) && (counter == NULL || (counter->depth == depth && !counter->list)))
 			tree->ordered_content = 1;
 		if ((counts || numbered) && counter == NULL && tree->counter_floor > 0 && box_counter_innermost(tree, NULL) != NULL)
 			tree->ordered_content = 1;
@@ -5701,50 +5789,298 @@ box_append_alphabetic(
 	return error;
 }
 
-/* Appends a value from 0 to 9999 in ideographs, the Chinese way (a hundred and one has a one before the hundred and a zero after it) or the Japanese one (neither). */
+/* Appends the decimal digits of a number as ideographs (cjk-decimal; a negative one in ASCII digits). */
 static int
-box_append_ideographic(
+box_append_cjk_decimal(
+	struct wb_units *text,
+	int value)
+{
+	size_t at;
+	int error;
+
+	if (value < 0)
+		return box_append_decimal(text, value, 0);
+
+	/* The decimal digits, each as its ideograph. */
+	at = text->length;
+	error = box_append_decimal(text, value, 0);
+	for (; error == 0 && at < text->length; at++)
+		text->data[at] = box_ideograph_digits[text->data[at] - '0'];
+	return error;
+}
+
+/*
+ * Appends a number written with the names of its places, group by group of
+ * four digits: each digit with its place, zeros and ones left out as the
+ * style says, the group's name after it.  A number past the style's limit is
+ * written in cjk-decimal.
+ */
+static int
+box_append_cjk(
 	struct wb_units *text,
 	int value,
-	int japanese)
+	const struct box_cjk_style *style)
 {
-	static const uint16_t digits[10] = { 0x96f6U, 0x4e00U, 0x4e8cU, 0x4e09U, 0x56dbU, 0x4e94U, 0x516dU, 0x4e03U, 0x516bU, 0x4e5dU };
-	static const uint16_t units[4] = { 0U, 0x5341U, 0x767eU, 0x5343U };
-	int divisor;
-	int digit;
+	int64_t magnitude;
+	int groups[3];
+	int count;
+	int group;
 	int place;
+	int digit;
+	int divisor;
+	int written;
 	int begun;
-	int zeros;
+	int pending;
+	int leading;
+	int drop;
+	size_t at;
 	int error;
 
 	/* Zero has a character of its own. */
 	if (value == 0)
-		return wb_units_append_code_point(text, japanese ? 0x3007U : digits[0]);
+		return wb_units_append_code_point(text, style->digits[0]);
+	magnitude = value < 0 ? -(int64_t)value : (int64_t)value;
+	if (magnitude > style->limit)
+		return box_append_cjk_decimal(text, value);
 
-	/* Each digit with its place; one zero stands for those between two digits. */
-	divisor = 1000;
-	begun = 0;
-	zeros = 0;
+	/* The sign. */
 	error = 0;
+	for (at = 0; value < 0 && error == 0 && style->negative[at] != 0U; at++)
+		error = wb_units_append_code_point(text, style->negative[at]);
+
+	/* The groups of four digits, the lowest first. */
+	for (count = 0; magnitude != 0 && count < 3; count++) {
+		groups[count] = (int)(magnitude % 10000);
+		magnitude /= 10000;
+	}
+
+	/* Written from the highest. */
+	written = 0;
+	pending = 0;
+	for (group = count - 1; error == 0 && group >= 0; group--) {
+		if (groups[group] == 0) {
+			pending = written;
+			continue;
+		}
+		if (written && style->spaced)
+			error = wb_units_append_code_point(text, ' ');
+
+		/* The group's digits with their places. */
+		begun = 0;
+		divisor = 1000;
+		for (place = 3; error == 0 && place >= 0; place--) {
+			digit = groups[group] / divisor % 10;
+			divisor /= 10;
+			if (digit == 0) {
+				if (written || begun)
+					pending = 1;
+				continue;
+			}
+			if (pending && style->zeros)
+				error = wb_units_append_code_point(text, style->digits[0]);
+			pending = 0;
+
+			/* A one is left out before a place or a group's name, or only that of a leading ten. */
+			leading = style->ten_omit && place == 1 && !written && !begun;
+			drop = digit == 1 && (leading || (style->omit && (place != 0 || (group > 0 && groups[group] == 1))));
+			if (error == 0 && !drop)
+				error = wb_units_append_code_point(text, style->digits[digit]);
+			if (error == 0 && place != 0)
+				error = wb_units_append_code_point(text, style->places[place - 1]);
+			begun = 1;
+		}
+
+		/* The group's name, and nothing is owed for the zeros that end it. */
+		if (error == 0 && group > 0)
+			error = wb_units_append_code_point(text, style->groups[group - 1]);
+		written = 1;
+		pending = 0;
+	}
+	return error;
+}
+
+/* Appends a number as the letters of an additive system, the greatest values first. */
+static int
+box_append_additive(
+	struct wb_units *text,
+	int value,
+	const struct box_additive *table)
+{
+	size_t at;
+	int error;
+
+	error = 0;
+	for (; error == 0 && table->value != 0; table++) {
+		while (error == 0 && value >= table->value) {
+			for (at = 0; error == 0 && at < 3U && table->letters[at] != 0U; at++)
+				error = wb_units_append_code_point(text, table->letters[at]);
+			value -= table->value;
+		}
+	}
+	return error;
+}
+
+/* Appends a number from 1 to 10999 in Hebrew letters: the thousands as a number followed by a geresh, then the rest. */
+static int
+box_append_hebrew(
+	struct wb_units *text,
+	int value)
+{
+	int error;
+
+	if (value < 1 || value > 10999)
+		return box_append_decimal(text, value, 0);
+
+	/* The thousands. */
+	error = 0;
+	if (value >= 1000) {
+		error = box_append_additive(text, value / 1000, box_hebrew);
+		if (error == 0)
+			error = wb_units_append_code_point(text, 0x05f3U);
+		value %= 1000;
+	}
+	if (error != 0)
+		return error;
+	return box_append_additive(text, value, box_hebrew);
+}
+
+/* Appends a number from 1 to 9999 in Armenian letters: nine letters from first for each of the four places. */
+static int
+box_append_armenian(
+	struct wb_units *text,
+	int value,
+	uint16_t first)
+{
+	int place;
+	int divisor;
+	int digit;
+	int error;
+
+	if (value < 1 || value > 9999)
+		return box_append_decimal(text, value, 0);
+	error = 0;
+	divisor = 1000;
 	for (place = 3; error == 0 && place >= 0; place--) {
 		digit = value / divisor % 10;
 		divisor /= 10;
-		if (digit == 0) {
-			zeros = begun;
-			continue;
-		}
-		if (zeros && !japanese)
-			error = wb_units_append_code_point(text, digits[0]);
-		zeros = 0;
-
-		/* A one is left out before a place in Japanese, and in Chinese where the number starts with ten. */
-		if (error == 0 && (digit != 1 || place == 0 || (!japanese && (begun || place != 1))))
-			error = wb_units_append_code_point(text, digits[digit]);
-		if (error == 0 && place != 0)
-			error = wb_units_append_code_point(text, units[place]);
-		begun = 1;
+		if (digit != 0)
+			error = wb_units_append_code_point(text, (uint32_t)(first + place * 9 + digit - 1));
 	}
 	return error;
+}
+
+/*
+ * Appends a number in the Ethiopic numerals (CSS Counter Styles 3 section
+ * 7.2): pairs of digits, each followed by the sign of a hundred (odd pairs)
+ * or of ten thousand (even ones), a one left out where the sign says it.
+ */
+static int
+box_append_ethiopic(
+	struct wb_units *text,
+	int value)
+{
+	int pairs[5];
+	int count;
+	int index;
+	int pair;
+	int drop;
+	int error;
+
+	if (value < 1)
+		return box_append_decimal(text, value, 0);
+	if (value == 1)
+		return wb_units_append_code_point(text, 0x1369U);
+
+	/* The pairs of digits, the lowest first. */
+	for (count = 0; value != 0 && count < 5; count++) {
+		pairs[count] = value % 100;
+		value /= 100;
+	}
+
+	/* Written from the highest: the tens, the units and the sign of the pair's place. */
+	error = 0;
+	for (index = count - 1; error == 0 && index >= 0; index--) {
+		pair = pairs[index];
+		drop = pair == 0 || (pair == 1 && (index == count - 1 || index % 2 == 1));
+		if (!drop && pair >= 10)
+			error = wb_units_append_code_point(text, (uint32_t)(0x1372 + pair / 10 - 1));
+		if (error == 0 && !drop && pair % 10 != 0)
+			error = wb_units_append_code_point(text, (uint32_t)(0x1369 + pair % 10 - 1));
+		if (error == 0 && index % 2 == 1 && pair != 0)
+			error = wb_units_append_code_point(text, 0x137bU);
+		if (error == 0 && index % 2 == 0 && index != 0)
+			error = wb_units_append_code_point(text, 0x137cU);
+	}
+	return error;
+}
+
+/*
+ * The character that ends a numbered marker of a counter style, and whether
+ * no space follows it: an ideographic comma for the ideographs and the kana,
+ * a comma for the Korean styles, a slash for Ethiopic numerals, a preface
+ * colon for the Ethiopic letters, and a period for the rest.
+ */
+static uint32_t
+box_counter_suffix(
+	int counter_style,
+	int *tight)
+{
+	*tight = 0;
+	switch (counter_style) {
+	case CSS_COUNTER_STYLE_KOREAN_HANGUL_FORMAL:
+	case CSS_COUNTER_STYLE_KOREAN_HANJA_INFORMAL:
+	case CSS_COUNTER_STYLE_KOREAN_HANJA_FORMAL:
+		return ',';
+	case CSS_COUNTER_STYLE_ETHIOPIC_NUMERIC:
+		return '/';
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME:
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_AM:
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ER:
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ET:
+		*tight = 1;
+		return 0x1366U;
+	default:
+		break;
+	}
+	if (counter_style >= CSS_COUNTER_STYLE_CJK_DECIMAL && counter_style < CSS_COUNTER_STYLE_DIGITS) {
+		*tight = 1;
+		return 0x3001U;
+	}
+	return '.';
+}
+
+/*
+ * Turns round each run of Hebrew letters (and their gereshes) in a marker's
+ * characters: the marker is drawn from left to right as it stands, and these
+ * read from the right.
+ */
+static void
+box_marker_visual(
+	struct wb_units *text)
+{
+	uint16_t unit;
+	size_t start;
+	size_t end;
+	size_t low;
+	size_t high;
+
+	for (start = 0; start < text->length; start = end) {
+		/* The run of them that starts here, if any. */
+		end = start;
+		while (end < text->length && ((text->data[end] >= 0x05d0U && text->data[end] <= 0x05eaU) || text->data[end] == 0x05f3U || text->data[end] == 0x05f4U))
+			end++;
+		if (end == start) {
+			end++;
+			continue;
+		}
+
+		/* Turned round where it stands. */
+		for (low = start, high = end - 1U; low < high; low++, high--) {
+			unit = text->data[low];
+			text->data[low] = text->data[high];
+			text->data[high] = unit;
+		}
+	}
 }
 
 /* Appends a value in a counter style (a value out of the style's range is drawn as a decimal one). */
@@ -5834,20 +6170,69 @@ box_counter_format(
 			letters[entry] = moved + box_iroha[entry];
 		return box_append_alphabetic(text, value, letters, (int)sizeof(box_iroha));
 	case CSS_COUNTER_STYLE_CJK_IDEOGRAPHIC:
+		return box_append_cjk(text, value, &box_trad_informal);
+	case CSS_COUNTER_STYLE_SIMP_CHINESE_INFORMAL:
+		return box_append_cjk(text, value, &box_simp_informal);
+	case CSS_COUNTER_STYLE_SIMP_CHINESE_FORMAL:
+		return box_append_cjk(text, value, &box_simp_formal);
+	case CSS_COUNTER_STYLE_TRAD_CHINESE_FORMAL:
+		return box_append_cjk(text, value, &box_trad_formal);
 	case CSS_COUNTER_STYLE_JAPANESE_INFORMAL:
-		if (value < 0 || value > 9999)
-			return box_append_decimal(text, value, 0);
-		return box_append_ideographic(text, value, counter_style == CSS_COUNTER_STYLE_JAPANESE_INFORMAL);
+		return box_append_cjk(text, value, &box_japanese_informal);
+	case CSS_COUNTER_STYLE_JAPANESE_FORMAL:
+		return box_append_cjk(text, value, &box_japanese_formal);
+	case CSS_COUNTER_STYLE_KOREAN_HANGUL_FORMAL:
+		return box_append_cjk(text, value, &box_korean_hangul);
+	case CSS_COUNTER_STYLE_KOREAN_HANJA_INFORMAL:
+		return box_append_cjk(text, value, &box_korean_hanja_informal);
+	case CSS_COUNTER_STYLE_KOREAN_HANJA_FORMAL:
+		return box_append_cjk(text, value, &box_korean_hanja_formal);
+	case CSS_COUNTER_STYLE_CJK_EARTHLY_BRANCH:
+		if (value < 1 || value > 12)
+			return box_append_cjk_decimal(text, value);
+		return wb_units_append_code_point(text, box_earthly_branches[value - 1]);
+	case CSS_COUNTER_STYLE_CJK_HEAVENLY_STEM:
+		if (value < 1 || value > 10)
+			return box_append_cjk_decimal(text, value);
+		return wb_units_append_code_point(text, box_heavenly_stems[value - 1]);
 	case CSS_COUNTER_STYLE_CJK_DECIMAL:
-		if (value < 0)
+		return box_append_cjk_decimal(text, value);
+	case CSS_COUNTER_STYLE_HEBREW:
+		return box_append_hebrew(text, value);
+	case CSS_COUNTER_STYLE_ARMENIAN:
+		return box_append_armenian(text, value, 0x0531U);
+	case CSS_COUNTER_STYLE_LOWER_ARMENIAN:
+		return box_append_armenian(text, value, 0x0561U);
+	case CSS_COUNTER_STYLE_GEORGIAN:
+		if (value < 1 || value > 19999)
 			return box_append_decimal(text, value, 0);
-
-		/* The decimal digits as ideographs. */
-		at = text->length;
-		error = box_append_decimal(text, value, 0);
-		for (; error == 0 && at < text->length; at++)
-			text->data[at] = box_ideograph_digits[text->data[at] - '0'];
-		return error;
+		return box_append_additive(text, value, box_georgian);
+	case CSS_COUNTER_STYLE_ETHIOPIC_NUMERIC:
+		return box_append_ethiopic(text, value);
+	case CSS_COUNTER_STYLE_HANGUL:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		return box_append_alphabetic(text, value, box_hangul, 14);
+	case CSS_COUNTER_STYLE_HANGUL_CONSONANT:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		return box_append_alphabetic(text, value, box_hangul_consonants, 14);
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		return box_append_alphabetic(text, value, box_halehame, 26);
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_AM:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		return box_append_alphabetic(text, value, box_halehame_am, 33);
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ER:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		return box_append_alphabetic(text, value, box_halehame_ti_er, 31);
+	case CSS_COUNTER_STYLE_ETHIOPIC_HALEHAME_TI_ET:
+		if (value < 1)
+			return box_append_decimal(text, value, 0);
+		return box_append_alphabetic(text, value, box_halehame_ti_et, 34);
 	case CSS_COUNTER_STYLE_DISC:
 		return wb_units_append_code_point(text, 0x2022U);
 	case CSS_COUNTER_STYLE_CIRCLE:
@@ -9352,6 +9737,7 @@ box_marker(
 	/* Its characters, by the item's list style. */
 	wb_units_init(&text);
 	error = box_marker_text(item, number, &text, &box->marker_tight);
+	box_marker_visual(&text);
 	if (error == 0 && text.length != 0 &&
 	    (text.length != box->marker_length || memcmp(text.data, box->marker, text.length * sizeof(uint16_t)) != 0)) {
 		units = wb_arena_alloc(&tree->arena, text.length * sizeof(uint16_t));
@@ -9472,8 +9858,8 @@ box_marker_text(
 	const struct css_style *style;
 	size_t index;
 	size_t length;
+	uint32_t suffix;
 	int counter_style;
-	int ideographic;
 	int rtl;
 	int error;
 
@@ -9531,16 +9917,15 @@ box_marker_text(
 		break;
 	}
 
-	/* A number, which the ideographs and the kana end with an ideographic comma that has its own space. */
+	/* A number and the character that ends it (a style this engine has not is numbered in decimals). */
 	counter_style = CSS_COUNTER_STYLE_DECIMAL;
 	if (style->list_style >= CSS_LIST_NUMBERED)
 		counter_style = css_counter_style_names[style->list_style - CSS_LIST_NUMBERED].style;
-	ideographic = counter_style >= CSS_COUNTER_STYLE_CJK_DECIMAL && counter_style < CSS_COUNTER_STYLE_DIGITS;
-	*tight = ideographic;
+	suffix = box_counter_suffix(counter_style, tight);
 
 	/* In a horizontal right-to-left list the marker is in its visual order: the period, the number, and a minus sign at the end. */
-	if (rtl && !ideographic) {
-		error = wb_units_append_code_point(text, '.');
+	if (rtl && !*tight) {
+		error = wb_units_append_code_point(text, suffix);
 		if (error != 0)
 			return error;
 		length = text->length;
@@ -9557,7 +9942,7 @@ box_marker_text(
 	/* The number and its end. */
 	error = box_counter_format(text, number, counter_style);
 	if (error == 0)
-		error = wb_units_append_code_point(text, ideographic ? 0x3001U : '.');
+		error = wb_units_append_code_point(text, suffix);
 	return error;
 }
 
@@ -9641,7 +10026,7 @@ box_inline_marker(
 	}
 
 	/* A numbered one is remade with what comes before it: the box is not taken from this tree for the next one. */
-	if (box->style->list_style == CSS_LIST_DECIMAL || box->style->list_style >= CSS_LIST_NUMBERED)
+	if (box->style->list_style == CSS_LIST_DECIMAL || box->style->list_style == CSS_LIST_NAMED || box->style->list_style >= CSS_LIST_NUMBERED)
 		tree->ordered_content = 1;
 	return 0;
 }

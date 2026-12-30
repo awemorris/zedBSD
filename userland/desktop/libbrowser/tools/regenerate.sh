@@ -11,6 +11,7 @@
 #   base/collate-table.c         the Unicode Collation Algorithm 17.0.0's DUCET (Unicode License V3)
 #   js/unicode-props-table.c     the Unicode Character Database 17.0.0's properties of \p{...} (Unicode License V3)
 #   text/grapheme-table.c        the Unicode Character Database 17.0.0's grapheme cluster breaks (Unicode License V3)
+#   text/segment-table.c         the Unicode Character Database 17.0.0's word and sentence breaks and scripts (Unicode License V3; LineBreak.txt is read from /usr/share/unicode)
 #   text/arabic-table.c          the Unicode Character Database 16.0.0's forms of Arabic letters (Unicode License V3)
 #   text/orientation-table.c     the Unicode Character Database's Vertical_Orientation (Unicode License V3; read from /usr/share/unicode, not fetched)
 #   text/linebreak-table.c       the Unicode Character Database's Line_Break and East_Asian_Width (Unicode License V3; read from /usr/share/unicode, not fetched)
@@ -79,6 +80,10 @@ fetch $ucd/extracted/DerivedBinaryProperties.txt \
 	13dd09d35a9377e33eb388a01e6581d4bfec6b2685316078c341982fa444071a DerivedBinaryProperties-17.0.0.txt
 fetch $ucd/auxiliary/GraphemeBreakProperty.txt \
 	d6b51d1d2ae5c33b451b7ed994b48f1f4dc62b2272a5831e7fd418514a6bae89 GraphemeBreakProperty-17.0.0.txt
+fetch $ucd/auxiliary/WordBreakProperty.txt \
+	72274cac1e6b919507db35655c3e175aa27274668a1ece95c28d2069f2ad9852 WordBreakProperty-17.0.0.txt
+fetch $ucd/auxiliary/SentenceBreakProperty.txt \
+	871c0c985ad95125e25b302414065a10839d068970bceb383ecec138f22a0a18 SentenceBreakProperty-17.0.0.txt
 fetch $ucd/emoji/emoji-data.txt \
 	2cb2bb9455cda83e8481541ecf5b6dfda66a3bb89efa3fa7c5297eccf607b72b emoji-data-17.0.0.txt
 fetch $ucd/Scripts.txt \
@@ -116,7 +121,9 @@ fetch $psl/LICENSE \
 "$python" "$src/tools/gen-unicode-arabic.py" "$lists/UnicodeData-16.0.0.txt" "$src/text/arabic-table.c"
 "$python" "$src/tools/gen-unicode-grapheme.py" "$lists/GraphemeBreakProperty-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" \
 	"$lists/DerivedCoreProperties-17.0.0.txt" "$src/text/grapheme-table.c"
+"$python" "$src/tools/gen-unicode-segment.py" "$lists/WordBreakProperty-17.0.0.txt" "$lists/SentenceBreakProperty-17.0.0.txt" \
+	"$lists/Scripts-17.0.0.txt" "$linebreak" "$src/text/segment-table.c"
 "$python" "$src/tools/gen-unicode-orientation.py" "$orientation" "$src/text/orientation-table.c"
 "$python" "$src/tools/gen-unicode-linebreak.py" "$linebreak" "$eaw" "$src/text/linebreak-table.c"
 "$python" "$src/../website/gen-psl.py" "$lists/public_suffix_list.dat" "$src/../website/psl-table.c"
-echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/base/unicode-normalize-table.c, $src/base/collate-table.c, $src/js/unicode-props-table.c, $src/text/arabic-table.c, $src/text/grapheme-table.c, $src/text/orientation-table.c, $src/text/linebreak-table.c and $src/../website/psl-table.c"
+echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/base/unicode-normalize-table.c, $src/base/collate-table.c, $src/js/unicode-props-table.c, $src/text/arabic-table.c, $src/text/grapheme-table.c, $src/text/segment-table.c, $src/text/orientation-table.c, $src/text/linebreak-table.c and $src/../website/psl-table.c"

@@ -91,6 +91,9 @@
 /* The longest a timer is waited for at once, in milliseconds. */
 #define VIEW_WAIT_MAX		60000.0
 
+/* How long a scroll rests before what it brought under the pointer is told of the pointer, in nanoseconds. */
+#define VIEW_OVER_REST_NS	100000000U
+
 /*
  * How long one browser_view_process spends on the requests that ended (the
  * scripts that arrived run in their callbacks), in nanoseconds: the rest
@@ -618,6 +621,10 @@ struct browser_view {
 	float pointer_x;
 	float pointer_y;
 	int pointer_inside;
+	/* The scroll and the time of the inner scroller's mark at the last round, and when the pointer is told what a scroll brought under it (wb_os_monotonic_ns; 0: no scroll since it was). */
+	layout_unit over_scroll_y;
+	double over_shown_due;
+	uint64_t over_due;
 	int press_button;
 	unsigned buttons_down;
 	/* The mouse's buttons whose press was given up for a drag (view_press_give_up): their releases are nobody's. */
@@ -902,6 +909,8 @@ static int view_update_page(struct browser_view *view);
 static int view_update_content(struct browser_view *view);
 static int view_renew_scene(struct browser_view *view);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
+static void view_over_settle(struct browser_view *view);
+static int view_over_timeout(const struct browser_view *view);
 static void view_take_scroll(struct browser_view *view);
 static void view_clamp_scroll(struct browser_view *view, int user);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
@@ -2344,6 +2353,11 @@ browser_view_timeout(
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
+	/* What a scroll brought under the pointer, once the scroll rests. */
+	media = view_over_timeout(view);
+	if (media >= 0 && (timeout < 0 || media < timeout))
+		timeout = media;
+
 	/* The page's next timer, in the page's own time. */
 	found = page_next_timer(view->page, &due);
 	if (!found)
@@ -2384,6 +2398,7 @@ browser_view_process(
 
 	/* The round of work, then the navigation's marks the page reached in it. */
 	view_process_round(view);
+	view_over_settle(view);
 	if (view->page != NULL)
 		vm_pin_round_end(view->page->heap);
 	view_clipboard_expire(&view->clipboard, view, view->page, &view->callbacks);
@@ -2402,6 +2417,73 @@ browser_view_process(
 	}
 	if (view->page != NULL)
 		(void)vm_heap_idle_sweep(view->page->heap, VIEW_IDLE_SWEEP_US);
+}
+
+/*
+ * Tells the page what a scroll brought under a pointer that did not move,
+ * once the scroll has rested for a moment: the element there gets :hover
+ * and the crossing's events, as if the pointer had come to it.  A button
+ * held, a drag, an open picker, and a frame of another agent under the
+ * pointer keep what they have.
+ */
+static void
+view_over_settle(
+	struct browser_view *view)
+{
+	struct page_pointer pointer;
+	uint64_t now;
+	int canceled;
+	int error;
+
+	/* No page, nothing scrolled. */
+	if (view->page == NULL) {
+		view->over_due = 0;
+		return;
+	}
+
+	/* A scroll since the last round, of the page or of a scroller in it (whose mark's time only ends otherwise), puts it off. */
+	now = wb_os_monotonic_ns();
+	if (view->scroll_y != view->over_scroll_y || view->page->scroll_shown_due > view->over_shown_due)
+		view->over_due = now + VIEW_OVER_REST_NS;
+	view->over_scroll_y = view->scroll_y;
+	view->over_shown_due = view->page->scroll_shown_due;
+	if (view->over_due == 0 || now < view->over_due)
+		return;
+
+	/* It rests: told once, when the pointer is the page's. */
+	view->over_due = 0;
+	if (!view->pointer_inside || view->buttons_down != 0U || view->hover_frame != 0)
+		return;
+	if (view->drag_page == view->page || page_picker_shown(view->page))
+		return;
+
+	/* The element at the place as the page is laid out now. */
+	view_page_time_sync(view);
+	error = view_update(view);
+	if (error != 0)
+		return;
+	view_pointer_at(view, view->pointer_x, view->pointer_y, 0, 0U, &pointer);
+	error = page_pointer_mouse(view->page, PAGE_POINTER_OVER, &pointer, &canceled);
+	if (error == 0)
+		view_changed(view);
+}
+
+/* Reports how long until view_over_settle has something to tell, in milliseconds (-1: no scroll waits to be told of). */
+static int
+view_over_timeout(
+	const struct browser_view *view)
+{
+	uint64_t now;
+
+	/* No scroll since the pointer was told. */
+	if (view->over_due == 0)
+		return -1;
+
+	/* Up to the next millisecond. */
+	now = wb_os_monotonic_ns();
+	if (now >= view->over_due)
+		return 0;
+	return (int)((view->over_due - now + 999999U) / 1000000U);
 }
 
 /* Collects the page's heap while the view waits at most wait_ms (negative: no bound), when its collection is due soon; whether it did. */

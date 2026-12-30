@@ -423,6 +423,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/arabic-table.c \
 	$(LIBBROWSER_DIR)/text/grapheme.c \
 	$(LIBBROWSER_DIR)/text/grapheme-table.c \
+	$(LIBBROWSER_DIR)/text/segment.c \
+	$(LIBBROWSER_DIR)/text/segment-table.c \
 	$(LIBBROWSER_DIR)/text/orientation.c \
 	$(LIBBROWSER_DIR)/text/orientation-table.c \
 	$(LIBBROWSER_DIR)/text/woff.c \
@@ -441,6 +443,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/grid-track.c \
 	$(LIBBROWSER_DIR)/layout/logical.c \
 	$(LIBBROWSER_DIR)/layout/math.c \
+	$(LIBBROWSER_DIR)/layout/math-operator.c \
 	$(LIBBROWSER_DIR)/layout/anchor.c \
 	$(LIBBROWSER_DIR)/layout/table.c \
 	$(LIBBROWSER_DIR)/layout/inline.c \
