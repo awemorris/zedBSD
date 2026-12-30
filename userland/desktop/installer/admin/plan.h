@@ -14,7 +14,7 @@
  *   probe
  *   cancel
  *   install DISK LAYOUT units N NAME... user FIELD fullname FIELD
- *           password FIELD root-password FIELD autologin yes|no
+ *           password FIELD pin FIELD autologin yes|no
  *           hostname FIELD [packages yes|no]
  *
  * where DISK is "disk REGISTRATION NAME SECTOR-BYTES SECTORS DIGEST" (the
@@ -31,6 +31,8 @@
  * the text a person typed, is LENGTH:BYTES -- the byte count in decimal,
  * a colon and exactly that many bytes -- so no space or newline in it can
  * break the request.  Other tokens are printable ASCII without a space.
+ * pin is the PIN the user signs in with at the login screen: four to six
+ * digits.  Root is given no password.
  * "packages no" asks for the default packages (the helper's settings name
  * them) to be left out; without the word they are installed.
  */
@@ -46,11 +48,12 @@
 /* The longest request the session holds. */
 #define PLAN_REQUEST_MAX	16384U
 
-/* The longest device name, login name, display name, password and hostname. */
+/* The longest device name, login name, display name, password, PIN and hostname. */
 #define PLAN_DEVICE_MAX		32U
 #define PLAN_USER_MAX		32U
 #define PLAN_FULLNAME_MAX	64U
 #define PLAN_PASSWORD_MAX	256U
+#define PLAN_PIN_MAX		6U
 #define PLAN_HOSTNAME_MAX	63U
 
 /* The text of a GUID: 8-4-4-4-12 hex digits. */
@@ -125,7 +128,7 @@ struct install_plan {
 	char user[PLAN_USER_MAX + 1U];
 	char fullname[PLAN_FULLNAME_MAX + 1U];
 	char password[PLAN_PASSWORD_MAX + 1U];
-	char root_password[PLAN_PASSWORD_MAX + 1U];
+	char pin[PLAN_PIN_MAX + 1U];
 	int autologin;
 	char hostname[PLAN_HOSTNAME_MAX + 1U];
 	int packages;

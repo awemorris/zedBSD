@@ -15,6 +15,7 @@
 #include "plan.h"
 
 #include "userland/base/common/account.h"
+#include "userland/base/passkey/passkey.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -120,7 +121,7 @@ plan_request_read(
 	if (error == EAGAIN && length >= PLAN_REQUEST_MAX)
 		error = EMSGSIZE;
 
-	/* A request not read leaves nothing of it behind, its passwords least of all. */
+	/* A request not read leaves nothing of it behind, its password and PIN least of all. */
 	if (error != 0) {
 		plan_request_forget(request);
 		return error;
@@ -189,11 +190,13 @@ plan_install_check(
 	if (!valid)
 		return EINVAL;
 
-	/* The passwords, both of them set. */
+	/* The user's password, set. */
 	valid = plan_password_valid(plan->password);
 	if (!valid)
 		return EINVAL;
-	valid = plan_password_valid(plan->root_password);
+
+	/* The PIN, four to six digits. */
+	valid = passkey_is_pin(plan->pin);
 	if (!valid)
 		return EINVAL;
 
@@ -472,7 +475,7 @@ plan_cfg_text(
 	return 0;
 }
 
-/* Clears a request's passwords from memory. */
+/* Clears a request's password and PIN from memory. */
 void
 plan_request_forget(
 	struct plan_request *request)
@@ -488,8 +491,8 @@ plan_request_forget(
 	byte = request->install.password;
 	for (i = 0; i < sizeof(request->install.password); i++)
 		byte[i] = '\0';
-	byte = request->install.root_password;
-	for (i = 0; i < sizeof(request->install.root_password); i++)
+	byte = request->install.pin;
+	for (i = 0; i < sizeof(request->install.pin); i++)
 		byte[i] = '\0';
 }
 
@@ -964,7 +967,7 @@ plan_read_units(
 	return 0;
 }
 
-/* Reads the user, the passwords, the automatic login and the hostname. */
+/* Reads the user, the password, the PIN, the automatic login and the hostname. */
 static int
 plan_read_people(
 	struct plan_reader *reader,
@@ -989,17 +992,17 @@ plan_read_people(
 	if (error != 0)
 		return error;
 
-	/* The user's password and root's. */
+	/* The user's password and PIN. */
 	error = plan_word(reader, "password");
 	if (error != 0)
 		return error;
 	error = plan_field(reader, plan->password, sizeof(plan->password));
 	if (error != 0)
 		return error;
-	error = plan_word(reader, "root-password");
+	error = plan_word(reader, "pin");
 	if (error != 0)
 		return error;
-	error = plan_field(reader, plan->root_password, sizeof(plan->root_password));
+	error = plan_field(reader, plan->pin, sizeof(plan->pin));
 	if (error != 0)
 		return error;
 
