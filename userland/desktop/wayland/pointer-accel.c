@@ -6,7 +6,7 @@
  */
 
 /*
- * A mouse's pointer acceleration (ws089-p024).
+ * A mouse's pointer acceleration, and a touch pad's scroll gain.
  *
  * A report's motion is first scaled by the user's speed (a percentage of
  * the counts, 100 moving one unit of the plane a count: a pixel at 100 %,
@@ -21,9 +21,15 @@
  * A mouse of 800 to 1000 counts an inch moves about 400 counts a second
  * when it is placed with care and 4000 or more when it is thrown across the
  * screen; the strongest level then triples the motion.
+ *
+ * Two fingers' scrolling on a touch pad goes further the faster the
+ * fingers move (kwl_scroll_gain); its curve is separate from the
+ * pointer's.
  */
 
 #include "pointer-accel.h"
+
+#include <math.h>
 
 /* The speeds (counts a second) the gain starts to rise at and stops rising at. */
 #define ACCEL_SLOW		400
@@ -39,6 +45,27 @@
 
 /* The most gain of each level, in 1/256: none, mild, medium, strong. */
 static const int64_t accel_most[] = { 256, 384, 576, 768 };
+
+/*
+ * The scroll's curve: the screen's speed in logical pixels a second for
+ * the fingers' speed s in millimetres a second.  Up to SCROLL_TANGENT_FROM
+ * it is SCROLL_LINEAR s + SCROLL_SQUARE s^2, then a line along the curve's
+ * tangent up to SCROLL_ROOT_FROM, then the square root of a line, both
+ * joining without a step.
+ *
+ * The values are worked out from the trackpad resolution (400 counts an
+ * inch) and acceleration table Apple publishes
+ * (HIDTrackpadScrollAcceleration) and from the description of the curve
+ * in Apple's published source (IOHIDFamily); no code is taken from it.
+ */
+#define SCROLL_LINEAR		3.5
+#define SCROLL_SQUARE		0.0622
+#define SCROLL_TANGENT_FROM	215.0
+#define SCROLL_TANGENT_SLOPE	30.246
+#define SCROLL_TANGENT_OFFSET	2875.195
+#define SCROLL_ROOT_FROM	410.0
+#define SCROLL_ROOT_SLOPE	576226.527
+#define SCROLL_ROOT_OFFSET	145514582.45
 
 static int64_t accel_magnitude(int64_t value);
 static void accel_motion(struct kwl_pointer_accel *accel, int64_t dx, int64_t dy, uint64_t time_us, int32_t speed, int32_t level, int64_t step, int64_t *moved_x, int64_t *moved_y);
@@ -124,6 +151,34 @@ kwl_pointer_accel_move_fine(
 {
 	/* A 256th of a unit is a 256th of the speed times the gain. */
 	accel_motion(accel, dx, dy, time_us, speed, level, ACCEL_SCALE / 256, fine_x, fine_y);
+}
+
+/*
+ * Gives the scroll's gain, in logical pixels a millimetre of the fingers'
+ * travel, at their speed in millimetres a second: the screen's speed of
+ * the curve over the fingers' speed (SCROLL_LINEAR for fingers at rest).
+ */
+double
+kwl_scroll_gain(
+	double speed)
+{
+	double screen_speed;
+
+	/* Fingers at rest have the curve's slope at its start. */
+	if (speed <= 0.0)
+		return SCROLL_LINEAR;
+
+	/* The screen's speed by the piece of the curve the fingers are on. */
+	if (speed <= SCROLL_TANGENT_FROM) {
+		screen_speed = SCROLL_LINEAR * speed + SCROLL_SQUARE * speed * speed;
+	} else if (speed <= SCROLL_ROOT_FROM) {
+		screen_speed = SCROLL_TANGENT_SLOPE * speed - SCROLL_TANGENT_OFFSET;
+	} else {
+		screen_speed = sqrt(SCROLL_ROOT_SLOPE * speed - SCROLL_ROOT_OFFSET);
+	}
+
+	/* Succeeded: the gain. */
+	return screen_speed / speed;
 }
 
 /*
