@@ -1048,14 +1048,16 @@ main_state(
 {
 	/* A clean state, so that states compare by their bytes. */
 	memset(state, 0, sizeof(*state));
-	state->has_document = main_app.has_document;
+
+	/* The document shown, which nothing acts on while the password card is over it. */
+	state->has_document = main_app.has_document && !main_app.asking_password;
 	state->count = main_app.document.count;
 	state->page = pv_app_current_page(&main_app);
 	state->mode = (int)main_app.mode;
 	state->fit = (int)main_app.fit;
 	state->thumbnails = main_app.thumbnails;
 	state->has_selection = main_app.has_selection;
-	state->has_contents = main_app.has_document && main_app.document.outline != NULL;
+	state->has_contents = state->has_document && main_app.document.outline != NULL;
 	state->contents = main_app.thumbnails && main_app.contents;
 }
 
