@@ -1,0 +1,77 @@
+# libkeiland's own widgets' texts in fr (domain keiland, shared by every program).
+# The file chooser's titles, sidebar and columns (libkeiland/ui/chooser-model.c, chooser-view.c).
+msg	Open	Ouvrir
+msg	Save As	Enregistrer sous
+msg	Places	Emplacements
+msg	Recent	Récents
+msg	Home	Dossier personnel
+msg	Computer	Ordinateur
+msg	Desktop	Bureau
+msg	Documents	Documents
+msg	Downloads	Téléchargements
+msg	Pictures	Images
+msg	Music	Musique
+msg	Movies	Vidéos
+msg	Media Library	Médiathèque
+msg	Name	Nom
+msg	Modified	Modifié
+msg	Size	Taille
+msg	%lld bytes	%lld octets
+# Why the list is empty.
+msg	Loading…	Chargement…
+msg	The media library is unavailable	La médiathèque n’est pas disponible
+msg	Can't open this folder: %s	Impossible d’ouvrir ce dossier : %s
+msg	No recent files	Aucun fichier récent
+msg	This folder is empty	Ce dossier est vide
+# The buttons, the new folder's field and the question before a file is replaced.
+msg	Cancel	Annuler
+msg	Save	Enregistrer
+msg	Select Folder	Choisir ce dossier
+msg	Open (%u+)	Ouvrir (%u+)
+msg	Open (%zu)	Ouvrir (%zu)
+msg	New Folder	Nouveau dossier
+msg	Name of the new folder	Nom du nouveau dossier
+msg	Replace	Remplacer
+msg	Replace "%s"?	Remplacer « %s » ?
+msg	A file with that name already exists in "%s". Replacing it overwrites its contents.	Un fichier portant ce nom existe déjà dans « %s ». Le remplacer écrase son contenu.
+# Why the chooser refused (chooser-model.c model_message).
+msg	There is no folder "%s".	Le dossier « %s » n’existe pas.
+msg	There is no file "%s".	Le fichier « %s » n’existe pas.
+msg	There is no folder for "%s".	Il n’y a aucun dossier pour « %s ».
+msg	A name can't contain "/".	Un nom ne peut pas contenir « / ».
+msg	"%s" can't be used as a name.	« %s » ne peut pas être utilisé comme nom.
+msg	The folder can't be made: %s	Impossible de créer le dossier : %s
+msg	"%s" already exists.	« %s » existe déjà.
+msg	Choose a folder to save in.	Choisissez un dossier d’enregistrement.
+msg	"%s" isn't a file.	« %s » n’est pas un fichier.
+msg	You can't save in "%s".	Impossible d’enregistrer dans « %s ».
+msg	There is not enough memory.	Mémoire insuffisante.
+# The system's reasons (strerror), which the chooser shows after its refusals.
+msg	No such file or directory	Aucun fichier ou dossier de ce type
+msg	Permission denied	Permission refusée
+msg	Not a directory	N’est pas un dossier
+msg	File name too long	Nom de fichier trop long
+msg	Too many levels of symbolic links	Trop de niveaux de liens symboliques
+msg	Too many open files	Trop de fichiers ouverts
+msg	No space left on device	Aucun espace libre sur le périphérique
+msg	Read-only file system	Système de fichiers en lecture seule
+msg	Input/output error	Erreur d’entrée/sortie
+msg	Operation not permitted	Opération non autorisée
+msg	Cannot allocate memory	Impossible d’allouer la mémoire
+# The media picker (picker-model.c, picker-view.c).
+msg	Photos & Videos	Photos et vidéos
+msg	You can choose up to %zu items.	Vous pouvez choisir jusqu’à %zu éléments.
+msg	Not enough memory to choose these items.	Mémoire insuffisante pour choisir ces éléments.
+msg	%zu selected, up to %zu	%zu sélectionnés, %zu au maximum
+msg	Choose up to %zu	Choisissez jusqu’à %zu
+msg	Choose one	Choisissez-en un
+msg	Try again later.	Réessayez plus tard.
+msg	No photos or videos	Aucune photo ni vidéo
+msg	Import them into the library with Photos.	Importez-les dans la photothèque avec Photos.
+msg	Add	Ajouter
+msg	Add (%zu)	Ajouter (%zu)
+# The bar over a selection of text (text-bar.c).
+msg	Cut	Couper
+msg	Copy	Copier
+msg	Paste	Coller
+msg	Select All	Tout sélectionner
