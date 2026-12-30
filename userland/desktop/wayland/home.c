@@ -56,6 +56,7 @@
 #include "touchpad.h"
 #include "activation.h"
 #include "ime.h"
+#include "notify.h"
 #include "language.h"
 #include "home-grid.h"
 
@@ -344,6 +345,7 @@ static void home_draw_letter(struct kwl_server *server, struct kwl_list *command
 static void home_stage(struct kwl_server *server, struct kwl_list *command, float x, float y, float width, float height, const float (*under)[4], unsigned under_count);
 static void home_stage_shapes(struct kwl_server *server, struct kwl_list *command, float x, float y, float width, float height);
 static void home_stage_picture(struct kwl_server *server, struct kwl_list *command);
+static void home_tell_missing(struct kwl_server *server, const char *name);
 static void home_draw_tile(struct kwl_server *server, struct kwl_list *command, float left, float top, float size, const float *color);
 static void home_parse_line(struct home_list *list, char *line);
 static uint32_t home_hex(const char *text);
@@ -3004,10 +3006,29 @@ kwl_home_open_app(
 		return 0;
 	}
 
-	/* Not in the list (an image without it). */
+	/* Not in the list (an image without it): the user is told, as nothing opens. */
 	*running = 0;
 	printf("KWL HOME open name=%s via=%s error=%d\n", name, via, ENOENT);
+	home_tell_missing(server, name);
 	return ENOENT;
+}
+
+/* Tells with a notification that the application the clock opens is not installed, once while the last such one is not over. */
+static void
+home_tell_missing(
+	struct kwl_server *server,
+	const char *name)
+{
+	static uint32_t told;
+	const struct kwl_notification *last;
+
+	/* One still waiting or on the screen says it already. */
+	last = kwl_notify_find(kwl_notify_model(), told);
+	if (told != 0U && last != NULL && last->where != KWL_NOTIFY_LOGGED)
+		return;
+
+	/* Which application, and that it is not here. */
+	told = kwl_notify_system_post(server, kl_tr(name), kl_tr("This app is not installed."), 0U, NULL);
 }
 
 /*

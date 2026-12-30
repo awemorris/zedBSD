@@ -202,15 +202,10 @@ function taken() {
 	setTimeout(function () { plain.scrollTo(0, 0); }, 100);
 }
 function refused() {
-	[function () { plain.scrollTo({top: 0, behavior: 'fast'}); },
-	    function () { target.scrollIntoView({behavior: 'slow'}); },
-	    function () { plain.scrollBy({top: 0, behavior: 'instant'}); }].forEach(function (call, i) {
-		try {
-			call();
-			console.log('MO refused ' + i + ' no');
-		} catch (e) {
-			console.log('MO refused ' + i + ' ' + e.constructor.name);
-		}
+	[function () { return plain.scrollTo({top: 0, behavior: 'fast'}); },
+	    function () { return target.scrollIntoView({behavior: 'slow'}); },
+	    function () { return plain.scrollBy({top: 0, behavior: 'instant'}); }].forEach(function (call, i) {
+		call().then(function () { console.log('MO refused ' + i + ' no'); }, function (e) { console.log('MO refused ' + i + ' ' + e.constructor.name); });
 	});
 	nested();
 }

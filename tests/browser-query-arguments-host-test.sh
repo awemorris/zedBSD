@@ -18,7 +18,7 @@ mkdir -p "$work" || exit 1
 cat > "$work/page.html" <<'HTML'
 <!DOCTYPE html><body><script>
 var objects = { Document: document, Element: document.body, DocumentFragment: document.createDocumentFragment() };
-var methods = ['querySelector', 'querySelectorAll', 'closest', 'matches', 'getElementById', 'getElementsByClassName', 'getElementsByTagName'];
+var methods = ['querySelector', 'querySelectorAll', 'closest', 'matches', 'webkitMatchesSelector', 'getElementById', 'getElementsByClassName', 'getElementsByTagName'];
 for (var kind in objects)
 	for (var method of methods)
 		if (method in objects[kind]) {
@@ -30,6 +30,7 @@ for (var kind in objects)
 document.body.append(document.createElement('undefined'), document.createElement('null'));
 console.log('CHK ' + document.querySelector(undefined).localName + ' ' + document.body.querySelectorAll(null).length);
 try { document.querySelector(''); } catch (e) { console.log('CHK ' + e.name); }
+try { document.body.webkitMatchesSelector('['); } catch (e) { console.log('CHK ' + e.message); }
 </script>
 HTML
 cat > "$work/expected" <<'EOF2'
@@ -42,6 +43,7 @@ CHK Element.querySelector refused
 CHK Element.querySelectorAll refused
 CHK Element.closest refused
 CHK Element.matches refused
+CHK Element.webkitMatchesSelector refused
 CHK Element.getElementsByClassName refused
 CHK Element.getElementsByTagName refused
 CHK DocumentFragment.querySelector refused
@@ -49,6 +51,7 @@ CHK DocumentFragment.querySelectorAll refused
 CHK DocumentFragment.getElementById refused
 CHK undefined 1
 CHK SyntaxError
+CHK Failed to execute 'webkitMatchesSelector' on 'Element': '[' is not a valid selector.
 EOF2
 timeout 60 "$browser" --run --settle-ms=200 "$work/page.html" > "$work/out" 2>&1
 grep -a '^CHK' "$work/out" > "$work/actual"

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<style>
+body { margin: 0; }
+.g { display: grid; width: 1000px; justify-content: start; align-content: start; }
+i { min-width: 0; min-height: 0; }
+</style>
+<body>
+<script>
+function row(count, make) {
+	const out = [];
+	for (let i = 0; i < count; i++)
+		out.push(make(i));
+	return out.join(' ');
+}
+function t(name, css, item) {
+	const grid = document.createElement('div');
+	grid.className = 'g';
+	grid.style.cssText = css;
+	grid.innerHTML = '<i style="' + item + '"></i>';
+	document.body.append(grid);
+	const style = getComputedStyle(grid);
+	const place = grid.firstElementChild.getBoundingClientRect();
+	const box = grid.getBoundingClientRect();
+	console.log('TT ' + name + ' cols ' + style.gridTemplateColumns.split(' ').length + ' rows ' + style.gridTemplateRows.split(' ').length +
+	    ' at ' + (place.x - box.x) + ',' + (place.y - box.y) + ' ' + place.width + 'x' + place.height);
+	return grid;
+}
+
+/* Names in many columns, in many rows, in both. */
+for (const n of [3, 31, 32, 33, 64, 200])
+	t('columns ' + n, 'grid-auto-columns:3px;grid-template-areas:"' + row(n, i => 'a' + i) + '"', 'grid-area:a' + (n - 1));
+for (const n of [31, 32, 33, 64, 200])
+	t('rows ' + n, 'grid-auto-rows:3px;grid-template-areas:' + row(n, i => '"r' + i + ' ."'), 'grid-area:r' + (n - 1));
+t('table', 'grid-auto-rows:2px;grid-auto-columns:3px;grid-template-areas:' + row(50, y => '"' + row(48, x => 'c' + (y >> 1) + '-' + (x >> 2)) + '"'), 'grid-area:c20-9');
+t('whole', 'grid-auto-rows:2px;grid-auto-columns:3px;grid-template-areas:' + row(40, y => '"' + row(40, x => 'all') + '"'), 'grid-area:all');
+t('edges', 'grid-auto-columns:3px;grid-template-areas:"' + row(40, i => i < 5 ? '.' : i < 36 ? 'mid' : 'end') + '"', 'grid-column:mid-end / end-end');
+
+/* The shorthand with many rows, their names and sizes. */
+t('template', 'grid-template:' + row(36, i => '[p' + i + '] "c' + i + '" ' + (i % 3 + 2) + 'px') + ' / 20px', 'grid-row:p35');
+t('grid', 'grid:' + row(40, i => '"c' + i + ' d' + i + '"') + ' / 4px 5px;grid-auto-rows:3px', 'grid-area:d39');
+
+/* A subgrid inside many areas has the names of the ones it spans. */
+const outer = t('outer', 'grid-auto-columns:3px;grid-template-areas:"' + row(40, i => 'a' + i) + '"', 'grid-column:3 / 40;display:grid;grid-template-columns:subgrid');
+outer.firstElementChild.innerHTML = '<b style="grid-column:a35"></b>';
+console.log('TT subgrid ' + outer.firstElementChild.firstElementChild.getBoundingClientRect().x + ' ' + outer.firstElementChild.firstElementChild.getBoundingClientRect().width);
+
+/* The texts, and what is refused. */
+const node = document.createElement('div');
+document.body.append(node);
+const text = row(35, y => '"' + row(34, x => (x + y) % 7 ? 'n' + y + '-' + x : '.') + '"');
+node.style.gridTemplateAreas = text;
+console.log('TT text ' + (node.style.gridTemplateAreas === text) + ' ' + (getComputedStyle(node).gridTemplateAreas === text));
+node.style.gridTemplateAreas = '"' + row(40, i => i === 39 ? 'a0' : 'a' + i) + '"';
+console.log('TT not a rectangle ' + (node.style.gridTemplateAreas === text));
+node.style.gridTemplateAreas = '"' + row(40, i => 'a' + i) + '" "' + row(39, i => 'b' + i) + '"';
+console.log('TT not as many ' + (node.style.gridTemplateAreas === text));
+</script>

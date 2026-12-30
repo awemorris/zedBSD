@@ -7226,7 +7226,10 @@ inline_reorder(
 		after = strong == INLINE_BIDI_LEFT ? INLINE_BIDI_LEFT : INLINE_BIDI_RIGHT;
 	else if (after == INLINE_BIDI_NEUTRAL)
 		after = base;
-	block = line->fragments[0].box->parent;
+	/* The pieces of a control's text (layout_bidi_runs) come from no box. */
+	block = line->fragments[0].box;
+	if (block != NULL)
+		block = block->parent;
 	while (block != NULL && block->kind == LAYOUT_INLINE)
 		block = block->parent;
 	inline_resolve(line, kind, depth, inner, level, cut, count, 0, count, 0, low, before, after, block);

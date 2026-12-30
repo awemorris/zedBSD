@@ -56,8 +56,10 @@ struct kl_text;
 #define PV_KEY_Q		16U
 #define PV_KEY_W		17U
 #define PV_KEY_E		18U
+#define PV_KEY_R		19U
 #define PV_KEY_O		24U
 #define PV_KEY_F		33U
+#define PV_KEY_G		34U
 #define PV_KEY_A		30U
 #define PV_KEY_C		46U
 #define PV_KEY_ENTER		28U
@@ -138,7 +140,10 @@ enum pv_action {
 	PV_ACTION_FIND_NEXT,
 	PV_ACTION_FIND_PREVIOUS,
 	PV_ACTION_COPY,
-	PV_ACTION_SELECT_ALL
+	PV_ACTION_SELECT_ALL,
+	PV_ACTION_GO_TO_PAGE,
+	PV_ACTION_ROTATE_RIGHT,
+	PV_ACTION_ROTATE_LEFT
 };
 
 /*
@@ -172,7 +177,8 @@ struct pv_canvas {
 };
 
 /*
- * One page of the open document: its shown size in points, its display
+ * One page of the open document: its shown size in points (after the
+ * document's turns), its display
  * list once interpreted (NULL before), its raster at one scale once
  * drawn, and its thumbnail once drawn for the sidebar (NULL before).  used
  * orders the rasters for the cache's eviction.  ws128-p004: its words as
@@ -217,6 +223,7 @@ struct pv_document {
 	size_t thumbnail_bytes;
 	uint64_t clock;
 	unsigned flags;
+	unsigned turns;
 };
 
 /*
@@ -280,6 +287,12 @@ struct pv_document {
  * selection are shown.  ws177-p043: the find field inside the window
  * (without the titlebar): whether it is open, and whether main.c is asked
  * to give it the keyboard.
+ *
+ * The same panel asks a page's number to go to (bar_page; bar_wrong: what
+ * was typed is no number).
+ *
+ * ask_print says the question whether to print is shown over the window,
+ * with its title and words; want_print_now that it was answered Print.
  */
 struct pv_app {
 	struct pv_document document;
@@ -372,6 +385,12 @@ struct pv_app {
 	int select_handles;
 	int bar_open;
 	int want_bar_focus;
+	int bar_page;
+	int bar_wrong;
+	int ask_print;
+	int want_print_now;
+	char ask_title[256];
+	char ask_body[256];
 
 	/*
 	 * Drag and drop out of the window (ws189-p003): a press in the
@@ -414,6 +433,15 @@ int pv_document_raster(struct pv_document *document, size_t index, double scale,
 void pv_document_trim(struct pv_document *document, size_t keep_first, size_t keep_last);
 int pv_document_thumbnail(struct pv_document *document, size_t index, const struct pv_page **page);
 void pv_document_trim_thumbnails(struct pv_document *document, size_t keep_first, size_t keep_last);
+
+/* Turns every page of the document by quarter turns clockwise (1 or 3); turns counts them (0 to 3). */
+void pv_document_turn(struct pv_document *document, unsigned quarters);
+
+/* A point of a page as shown, as the point of the page unturned that libpdf knows. */
+void pv_document_unturn_point(const struct pv_document *document, size_t index, double *x, double *y);
+
+/* Turns a page's words, just read, as the page is shown. */
+void pv_document_turn_text(const struct pv_document *document, size_t index, struct pdf_page_text *text);
 
 /* The view: layout, navigation and input (view.c). */
 void pv_app_init(struct pv_app *app, struct kl_text *text, int width, int height);
@@ -483,6 +511,13 @@ void pv_select_clear(struct pv_app *app);
 void pv_find_bar_open(struct pv_app *app);
 void pv_find_bar_close(struct pv_app *app);
 void pv_find_bar_place(const struct pv_app *app, struct pv_bar_place *place);
+
+/* Opens the panel for a page's number (Go to Page); closes it leaving Find's marks. */
+void pv_page_bar_open(struct pv_app *app);
+void pv_page_bar_close(struct pv_app *app);
+
+/* Reads a page's number as typed: its index, kept within the document; 0 when it is no number. */
+int pv_page_number(const char *text, size_t count, size_t *index);
 void pv_thumbnail_range(const struct pv_app *app, size_t *first, size_t *last);
 void pv_thumbnail_place(const struct pv_app *app, size_t index, int *x, int *y, int *width, int *height);
 void pv_password_layout(const struct pv_app *app, int *x, int *y, int *width, int *height);

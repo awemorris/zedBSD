@@ -10,6 +10,7 @@ MUSIC_SOURCES := \
 	userland/desktop/music/view.c \
 	userland/desktop/music/play.c \
 	userland/desktop/music/library.c \
+	userland/desktop/music/order.c \
 	userland/desktop/music/tags.c \
 	userland/desktop/music/cover.c \
 	userland/desktop/panes/panes.c \

@@ -2,7 +2,8 @@
 # Checks table span attribute parsing (colspan, rowspan, col/colgroup span) on
 # the Linux host using --dump=layout: leading ASCII whitespace and optional '+'
 # are accepted per HTML rules for parsing non-negative integers, while invalid,
-# negative, zero and large values keep their existing fallback/clamping.
+# negative and large values and a zero colspan keep their fallback/clamping, and a
+# zero rowspan reaches the end of its row group.
 # Last line: browser-table-span-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-table-span-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -109,7 +110,7 @@ check_td_size "colspan-neg-zero" \
 
 check_td_size "rowspan-zero" \
 	"${base}<table><tr><td rowspan=\"0\"></td><td></td></tr><tr><td></td></tr></table>" \
-	"75.00" "20.00"
+	"75.00" "40.00"
 
 check_td_size "colspan-double-plus" \
 	"${base}<table><tr><td colspan=\"++2\"></td><td></td><td></td></tr></table>" \

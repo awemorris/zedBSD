@@ -30,10 +30,15 @@
 /* The connection has a new tab's connection for the run to open (take gives it). */
 #define TERMINAL_READY_TAB	0x20U
 
-/* A connection's input modes: the echo is on, the input is read by the line, or DisplaySink target mode is active. */
+/*
+ * A connection's input modes: the echo is on, the input is read by the line,
+ * DisplaySink target mode is active, or something runs in the shell (closing
+ * would end it).
+ */
 #define TERMINAL_MODE_ECHO		0x1U
 #define TERMINAL_MODE_LINES		0x2U
 #define TERMINAL_MODE_TARGET_DISPLAY	0x4U
+#define TERMINAL_MODE_BUSY		0x8U
 
 /* What a picture's connection does besides (below). */
 struct terminal_picture_ops;

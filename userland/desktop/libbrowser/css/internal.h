@@ -602,6 +602,9 @@ enum css_property {
 	CSS_PROP_TAB_SIZE,
 	/* The distance from the viewer to the plane z = 0 of the children, or none. */
 	CSS_PROP_PERSPECTIVE,
+	/* backface-visibility: visible or hidden; transform-style: flat or preserve-3d. */
+	CSS_PROP_BACKFACE_VISIBILITY,
+	CSS_PROP_TRANSFORM_STYLE,
 	/* offset-rotate: auto or reverse and an angle, or an angle alone. */
 	CSS_PROP_OFFSET_ROTATE,
 	/* text-underline-offset: auto, or a length or percentage (of the font size), a negative one too. */
@@ -930,9 +933,15 @@ struct css_declared_track {
 	int maximum_rule;
 };
 
-/* A declared grid template, kept in the parse's arena (none is an empty list). */
+/*
+ * A declared grid template, kept in the parse's arena (none is an empty
+ * list).  Its tracks and line names grow as they are read: room is 0 with
+ * both NULL, or else tracks holds room of them and names room + 1, the ones
+ * not used zero.
+ */
 struct css_track_list {
-	struct css_declared_track tracks[CSS_TRACKS];
+	struct css_declared_track *tracks;
+	size_t room;
 	size_t count;
 	/* The one auto-fill or auto-fit repeat(): where its tracks start, how many, and whether it is auto-fit. */
 	int repeat_at;
@@ -942,7 +951,7 @@ struct css_track_list {
 	int repeat_name_prefix;
 	int repeat_name_end;
 	/* The names of the count + 1 lines around the tracks, and whether any line has one. */
-	struct css_line_names names[CSS_TRACKS + 1];
+	struct css_line_names *names;
 	int named;
 	/* A subgrid's value as it serializes ("subgrid" and its line-name lists), NUL-terminated in the arena; NULL otherwise. */
 	const char *subgrid;
@@ -1109,6 +1118,8 @@ struct css_custom {
 	int invalid;
 	/* For a node the engine keeps, how many nodes its list has, itself and those after it (0 for another); not part of its content. */
 	size_t length;
+	/* For a draft, whether its references are replaced yet (cascade_custom_state); 0 (resolved) for a node the engine keeps. */
+	unsigned char state;
 	/* For a node being drafted, the base of the declaration that set it (NULL for a node the engine keeps); not part of its content. */
 	const struct vm_string *base;
 };
@@ -1789,6 +1800,8 @@ int css_system_color(const struct css_token *token, int dark, uint32_t *color);
 
 /* Tells whether a value's functions and parentheses nest deeper than its recursive parsers allow. */
 int css_value_nests_too_deeply(const struct css_token *tokens, size_t count);
+/* Tells whether a property number (css_property_lookup's) is the font shorthand's. */
+int css_property_is_font_shorthand(int property);
 int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_component(const struct css_syntax_component *component, const struct css_token *tokens, size_t count, int *matched_out);
 int css_syntax_matches_rule(const struct css_property_rule *rule, const struct css_token *tokens, size_t count, int *matched_out);
@@ -1819,6 +1832,8 @@ struct css_custom_metrics {
 	float font_size;
 	float root_font_size;
 	float line_height;
+	/* The root element's line height (rlh). */
+	float root_line_height;
 	float viewport_width;
 	float viewport_height;
 	/* The writing mode is a vertical one (vi and vb). */

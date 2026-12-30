@@ -23,6 +23,7 @@
 
 #include "storage-scan.h"
 #include "storage-trash.h"
+#include "wallpaper-own.h"
 #include "arrange.h"
 #include "rotate.h"
 #include "resolution.h"
@@ -537,14 +538,13 @@ struct se_wired {
 };
 
 /*
- * The Storage page's analysis and Trash (storage.c, page-storage.c):
- * the folder analysed (the home unless the user went into a
- * folder) and its scan with the view last copied, the home; the trash's
- * folder, the scan of its files (its size) and its emptying, whether the
- * Empty button waits for its confirmation, the last message about it, and
- * when the page was last drawn again for a new count; whether the
- * desktop's recent list is kept (read once, q824) and the last message
- * about it (red for a failure).
+ * The Storage page's analysis and Trash (storage.c, page-storage.c): the
+ * folder analysed (the home unless the user went into a folder) and its scan
+ * with the view last copied, the home; the trash's folder, the scan of its
+ * files (its size) and its emptying, whether the Empty button waits for its
+ * confirmation, the last message about it, and when the page was last drawn
+ * again for a new count; whether the desktop's recent list is kept (read
+ * once) and the last message about it (red for a failure).
  */
 struct se_storage {
 	char home[SE_SCAN_PATH];
@@ -1062,15 +1062,14 @@ struct se_printers {
 };
 
 /*
- * The Bluetooth page: whether its state was logged once
- * (T1-438: the log says it even when no change comes), whether the desktop was told to watch,
- * when the scan was last asked (0: not scanning), the devices as last
- * drawn (the clicks name them by their place), the request asked (0 for
- * none) and its kind, and the last answer (red for a failure).  The
- * phone's switch ("Use as phone"): whether its link is
- * watched, the link as last told (phone_known 0 before), and the switch
- * under way: the step (SE_PHONE_STEP_*), on or off, the phone's address,
- * and the link_set asked (0 for none).
+ * The Bluetooth page: whether its state was logged once (the log says it even
+ * when no change comes), whether the desktop was told to watch, when the scan
+ * was last asked (0: not scanning), the devices as last drawn (the clicks
+ * name them by their place), the request asked (0 for none) and its kind, and
+ * the last answer (red for a failure).  The phone's switch ("Use as phone"):
+ * whether its link is watched, the link as last told (phone_known 0 before),
+ * and the switch under way: the step (SE_PHONE_STEP_*), on or off, the
+ * phone's address, and the link_set asked (0 for none).
  */
 struct se_bluetooth {
 	int state_logged;
@@ -1550,8 +1549,11 @@ struct se_search {
 	int reveal;
 };
 
-/* How many pictures the Wallpaper page offers at most, the default included, and the bytes of a path. */
-#define SE_WALLPAPERS		16U
+/*
+ * How many pictures the Wallpaper page offers at most (the default, 8 of the
+ * user's own and 15 shipped), and the bytes of a path.
+ */
+#define SE_WALLPAPERS		24U
 #define SE_PATH			256U
 
 /* How many file systems the Storage page shows. */
@@ -1677,6 +1679,8 @@ struct se_look {
 	int has_default;
 	int scanned;
 	struct se_look_loader loader;
+	/* The file chooser of a picture of the user's own, while it is open; NULL otherwise. */
+	struct kl_file_chooser *chooser;
 	struct se_volume volumes[SE_VOLUMES];
 	unsigned volume_count;
 	char message[SE_MESSAGE];
@@ -2269,6 +2273,7 @@ void se_look_set_number(struct se_app *app, const char *key, int value, int fall
 void se_look_set_wallpaper(struct se_app *app, int index);
 int se_look_set(struct se_app *app, const char *key, const char *value);
 void se_look_scan(struct se_app *app);
+void se_look_choose_picture(struct se_app *app);
 void se_look_volumes(struct se_app *app);
 void se_look_wallpaper_name(const struct se_app *app, char *name, size_t size);
 

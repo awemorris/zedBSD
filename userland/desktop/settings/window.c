@@ -6,19 +6,18 @@
  */
 
 /*
- * The window of Settings (WS131 p019): a window of libkeiland's
- * application, whose input becomes se_event values in a queue the main
- * loop hands to the interface, and the first screen's mode (About and
- * Display show it).
+ * The window of Settings: a window of libkeiland's application, whose input
+ * becomes se_event values in a queue the main loop hands to the interface,
+ * and the first screen's mode (About and Display show it).
  *
- * The application repeats a held key (its repeats come as presses).  A
- * finger is taken as the pointer: it moves the pointer where it lands,
- * presses the left button, and lets it go where it lifts (a tap is a
- * click; scrolling by finger comes later, ws089-p006).  The wheel scrolls
- * three pixels a unit (the compositor sends fifteen units a notch); a touch
- * pad's fingers say where they come from and when they lift (BUG-211).
- * The menus' choices join the queue as SE_EVENT_ACTION; the titlebar's
- * controls and fields go to its queue (titlebar.c).
+ * The application repeats a held key (its repeats come as presses).  A finger
+ * is taken as the pointer: it moves the pointer where it lands, presses the
+ * left button, and lets it go where it lifts (a tap is a click; scrolling by
+ * finger comes later).  The wheel scrolls three pixels a unit (the compositor
+ * sends fifteen units a notch); a touch pad's fingers say where they come
+ * from and when they lift.  The menus' choices join the queue as
+ * SE_EVENT_ACTION; the titlebar's controls and fields go to its queue
+ * (titlebar.c).
  */
 
 #include "window.h"
@@ -333,7 +332,7 @@ window_event(
 	case KL_WINDOW_TEXT_COMMIT:
 	case KL_WINDOW_TEXT_PREEDIT:
 	case KL_WINDOW_TEXT_DELETE:
-		/* An input method's text, for the field that takes it (ws090-p022). */
+		/* An input method's text, for the field that takes it. */
 		window_text(window, event);
 		break;
 	case KL_WINDOW_FOCUS:
@@ -539,7 +538,7 @@ window_modifiers(
 	return bits;
 }
 
-/* Queues an input method's text, the bytes it deletes before the caret, or the text it composes (ws090-p022). */
+/* Queues an input method's text, the bytes it deletes before the caret, or the text it composes. */
 static void
 window_text(
 	struct se_window *window,

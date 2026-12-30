@@ -6,12 +6,11 @@
  */
 
 /*
- * The Display page's angles (rotate.c, ws217-p004): the four pictures of a
- * display's angle in the order the page shows them, which of them can be
- * pressed, and which reason the page says below them, from what the
- * compositor tells of the display (libkeiland's kl_system_displays_rotation
- * and _rotations).  It knows nothing of the page, so the host tests run it
- * alone.
+ * The Display page's angles (rotate.c): the four pictures of a display's
+ * angle in the order the page shows them, which of them can be pressed, and
+ * which reason the page says below them, from what the compositor tells of
+ * the display (libkeiland's kl_system_displays_rotation and _rotations).  It
+ * knows nothing of the page, so the host tests run it alone.
  */
 
 #ifndef SE_ROTATE_H

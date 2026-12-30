@@ -4201,7 +4201,8 @@ geometry_scroll_range(
 	first = layout_box_of(tree, &element->node);
 	if (first == NULL)
 		return 0;
-	list = first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_SELECT;
+	/* A list box is replaced, or a block when it is positioned or floats. */
+	list = first->control == DOM_CONTROL_SELECT && (first->kind == LAYOUT_REPLACED || (first->kind == LAYOUT_BLOCK && first->list_rows != NULL));
 	textarea = (first->kind == LAYOUT_REPLACED || first->kind == LAYOUT_BLOCK) && first->control == DOM_CONTROL_TEXTAREA;
 	if (!list && !textarea && (first->kind != LAYOUT_BLOCK || !layout_clips(first)))
 		return 0;
@@ -4689,7 +4690,7 @@ geometry_tree_box_layout(
 	}
 
 	/* A list box scrolls over its rows. */
-	if (first != NULL && first->kind == LAYOUT_REPLACED && first->control == DOM_CONTROL_SELECT && node->type == DOM_ELEMENT)
+	if (first != NULL && (first->kind == LAYOUT_REPLACED || first->kind == LAYOUT_BLOCK) && first->control == DOM_CONTROL_SELECT && node->type == DOM_ELEMENT)
 		geometry_list_box_size(first, (struct dom_element *)node, box);
 
 	/* A textarea, atomic inline or a block, scrolls over the lines of its value whatever its overflow (visible is auto for it). */
@@ -4732,15 +4733,15 @@ geometry_list_inner(
 {
 	layout_unit left;
 	layout_unit top;
-	layout_unit bar;
+	struct layout_list_bar bar;
 
 	if (first == NULL || first->control != DOM_CONTROL_SELECT || dom_select_list_rows((struct dom_element *)select) == 0 ||
 	    !page_box_content_origin(tree, first, select, &left, &top))
 		return 0;
-	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * first->style->zoom_eff);
-	edges[0] = layout_to_px(left);
+	layout_list_bar(first, 0, &bar);
+	edges[0] = layout_to_px(left + bar.rows_x);
 	edges[1] = layout_to_px(top);
-	edges[2] = edges[0] + layout_to_px(first->width > bar ? first->width - bar : 0);
+	edges[2] = edges[0] + layout_to_px(first->width > bar.width ? first->width - bar.width : 0);
 	edges[3] = edges[1] + layout_to_px(first->height);
 	return 1;
 }
@@ -4763,7 +4764,7 @@ geometry_list_row(
 	struct bind_box held;
 	layout_unit left;
 	layout_unit top;
-	layout_unit bar;
+	struct layout_list_bar bar;
 	double zoom;
 
 	/* The select's box, and the row its layout gave the node (a row display: none has none). */
@@ -4786,10 +4787,10 @@ geometry_list_row(
 
 	/* The row's rectangle, where the layout places it and where it is painted. */
 	zoom = geometry_box_zoom(first);
-	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * first->style->zoom_eff);
-	rect.x = left + entry->x;
+	layout_list_bar(first, 0, &bar);
+	rect.x = left + bar.rows_x + entry->x;
 	rect.y = top + entry->y - layout_from_px((float)(((struct dom_element *)select)->scroll_y * first->style->zoom_eff));
-	rect.width = first->width - bar - entry->x - entry->inset;
+	rect.width = first->width - bar.width - entry->x - entry->inset;
 	if (rect.width < 0)
 		rect.width = 0;
 	rect.height = entry->height;
@@ -6043,6 +6044,7 @@ geometry_layout_as(
 	int frames_too)
 {
 	int changed;
+	int animation_off;
 	int error;
 
 	/* A gated layout being verified, display lists being built, or a layout under way: the tree that stands answers (a layout started now would free or move the boxes being read). */
@@ -6067,7 +6069,12 @@ geometry_layout_as(
 
 	/* The layout, which a script forced: the position options that last fit stay as the last rendering left them. One that fails leaves the page without boxes. */
 	layout_try_remember(page->rendering);
+
+	/* The page is laid out as it is shown, with its animations, also for a script that reads a style without them. */
+	animation_off = css_animation_is_off();
+	css_animation_off(0);
 	error = page_layout(page, page->viewport_width, page->viewport_height);
+	css_animation_off(animation_off);
 	layout_try_remember(1);
 	if (error != 0)
 		return 0;

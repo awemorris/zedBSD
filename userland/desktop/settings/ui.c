@@ -6,11 +6,11 @@
  */
 
 /*
- * The interface of Settings (plan/ws089/design.md section 3): the list of
- * pages on the left and the page on the right, each a card floating on
- * the compositor's frosted glass; the history of pages that the titlebar's Back,
- * Forward, Home and breadcrumb walk; the pointer, the wheel, the keys, and a
- * finger's drag on the touch screen, which scrolls the pane it holds.
+ * The interface of Settings: the list of pages on the left and the page on
+ * the right, each a card floating on the compositor's frosted glass; the
+ * history of pages that the titlebar's Back, Forward, Home and breadcrumb
+ * walk; the pointer, the wheel, the keys, and a finger's drag on the touch
+ * screen, which scrolls the pane it holds.
  *
  * A frame is drawn whole whenever something changed.  Drawing records the
  * clickable regions, and the next input is matched against them.
@@ -26,11 +26,10 @@
 #include <unistd.h>
 
 /*
- * The panes reach the window's edges, so that their outer edges line up
- * with the floating titlebar's and the titlebar's gap above them is
- * the compositor's alone (ws090-p021); on glass they stand apart by the compositor's
- * gap between the titlebar and the window (the file manager's
- * measurements, ws071-p017).
+ * The panes reach the window's edges, so that their outer edges line up with
+ * the floating titlebar's and the titlebar's gap above them is the
+ * compositor's alone; on glass they stand apart by the compositor's gap
+ * between the titlebar and the window (the file manager's measurements).
  */
 #define UI_GAP			10
 #define UI_GLASS_GAP		8
@@ -38,7 +37,7 @@
 /* The longest log line written (a longer one is cut short). */
 #define UI_LOG_LINE_MAX		1024
 
-/* The margin round a lit region drawn again alone (its edge and shadow, BUG-226). */
+/* The margin round a lit region drawn again alone (its edge and shadow). */
 #define UI_DAMAGE_MARGIN	6
 
 /* The list of pages' width, narrower in a narrow window, and the width that counts as narrow. */
@@ -282,10 +281,10 @@ se_ui_tick(
 {
 	uint64_t minute;
 
-	/* A touch pad's scrolling that flies on moves (BUG-211). */
+	/* A touch pad's scrolling that flies on moves. */
 	ui_kinetic_step(app, now);
 
-	/* The popup's busy ring and its idle time (ws199-p001). */
+	/* The popup's busy ring and its idle time. */
 	se_dialog_tick(app, now);
 
 	/* The Cloud page's words that a request failed, gone after their time. */
@@ -344,11 +343,11 @@ se_ui_go(
 	if (page >= SE_PAGES)
 		return;
 
-	/* A popup belongs to the page it opened on: going elsewhere cancels it (ws199-p001). */
+	/* A popup belongs to the page it opened on: going elsewhere cancels it. */
 	if (app->dialog.open != 0 && page != app->page)
 		se_dialog_dismiss(app);
 
-	/* The search's results give way to the page chosen, and so does the Welcome (left, not done: ws164-p002). */
+	/* The search's results give way to the page chosen, and so does the Welcome (left, not done). */
 	se_search_end(app);
 	if (app->welcome != 0) {
 		app->welcome = 0;
@@ -364,7 +363,7 @@ se_ui_go(
 	app->logged_count = -1;
 	app->dirty = 1;
 
-	/* No swatch keeps the keyboard across pages (ws177-p004). */
+	/* No swatch keeps the keyboard across pages. */
 	app->look.accent_focus = 0;
 
 	/* Nor a control of the Cloud page, which shows its accounts again. */
@@ -419,9 +418,9 @@ se_ui_draw(
 	int index;
 
 	/*
-	 * Only the lit regions are drawn again when nothing else changed
-	 * (BUG-226): every call draws, clipped to each part in turn, and the
-	 * rest of the frame keeps the pixels of the last one.
+	 * Only the lit regions are drawn again when nothing else changed:
+	 * every call draws, clipped to each part in turn, and the rest of the
+	 * frame keeps the pixels of the last one.
 	 */
 	part_count = 0;
 	if (app->dirty == 0 && app->dialog.open == 0)
@@ -469,12 +468,12 @@ se_ui_draw(
 }
 
 /*
- * Turns the change of the region under the pointer since the last frame
- * into the parts the next frame draws: the region lit when that frame was
- * drawn and the one lit now (BUG-226).  The rows crossed in between are
- * not drawn: the pointer crossing the list of pages while a slow frame was
- * drawn made the next one draw every row it crossed (2026-10-12, the Pi
- * 4).  Called once before each frame is decided.
+ * Turns the change of the region under the pointer since the last frame into
+ * the parts the next frame draws: the region lit when that frame was drawn
+ * and the one lit now.  The rows crossed in between are not drawn: the
+ * pointer crossing the list of pages while a slow frame was drawn made the
+ * next one draw every row it crossed (a Pi 4).  Called once before each frame
+ * is decided.
  */
 void
 se_ui_hover_settle(
@@ -704,10 +703,10 @@ se_ui_menu_state(
  * Writes one line to standard error, prefixed ZSETTINGS (the tests read
  * these lines).
  *
- * The line is made whole first and written with one write: a second
- * Settings shares the session's log while it hands its page over, and
- * pieces written one by one were interleaved with the first one's
- * ("ZSETTINGS ZSETTINGS DONE ...", T1-320).
+ * The line is made whole first and written with one write: a second Settings
+ * shares the session's log while it hands its page over, and pieces written
+ * one by one were interleaved with the first one's ("ZSETTINGS ZSETTINGS DONE
+ * ...").
  */
 void
 se_log(
@@ -945,9 +944,9 @@ ui_draw_page(
 	page = &se_pages[app->page];
 
 	/*
-	 * The Welcome's step above its bar (ws164-p002); else the search's
-	 * results in place of the page while a query is typed; else the header,
-	 * then the page's own cards.
+	 * The Welcome's step above its bar; else the search's results in
+	 * place of the page while a query is typed; else the header, then the
+	 * page's own cards.
 	 */
 	if (app->welcome != 0) {
 		content = *panel;
@@ -1108,7 +1107,7 @@ ui_button(
 	/* The region under the pointer. */
 	(void)ui_hit_at(app, event->x, event->y, &kind, &index);
 
-	/* Under a popup a press holds its control down and a release over it clicks: no drag, no scroll (ws199-p001). */
+	/* Under a popup a press holds its control down and a release over it clicks: no drag, no scroll. */
 	if (app->dialog.open != 0) {
 		if (event->pressed != 0) {
 			app->press_kind = kind;
@@ -1176,7 +1175,7 @@ ui_click(
 	const struct se_page *page;
 	int taken;
 
-	/* Under a popup only its own controls click (ws199-p001). */
+	/* Under a popup only its own controls click. */
 	if (app->dialog.open != 0) {
 		if (kind == SE_HIT_CONTROL)
 			(void)se_dialog_press(app, index);
@@ -1195,7 +1194,7 @@ ui_click(
 		return;
 	}
 
-	/* The Welcome's own controls (ws164-p002). */
+	/* The Welcome's own controls. */
 	if (kind == SE_HIT_CONTROL && app->welcome != 0) {
 		taken = se_welcome_press(app, index);
 		if (taken)
@@ -1348,9 +1347,8 @@ ui_touch_pane_word(
 
 /*
  * Scrolls the pane under the pointer by the wheel.  A touch pad's fingers
- * (BUG-211) hold the pane they began on until they lift: libkeiland's
- * scroller moves it with them and keeps their moves for the velocity
- * (ws090-p019); a wheel ends a flight.
+ * hold the pane they began on until they lift: libkeiland's scroller moves it
+ * with them and keeps their moves for the velocity; a wheel ends a flight.
  */
 static void
 ui_scroll(
@@ -1365,7 +1363,7 @@ ui_scroll(
 	int limit;
 	int height;
 
-	/* Nothing scrolls under a popup (ws199-p001). */
+	/* Nothing scrolls under a popup. */
 	if (app->dialog.open != 0)
 		return;
 
@@ -1403,8 +1401,8 @@ ui_scroll(
 }
 
 /*
- * The touch pad's fingers lift (BUG-211): the pane they held flies on at
- * their velocity, as libkeiland's scroller throws it, unless they rested.
+ * The touch pad's fingers lift: the pane they held flies on at their
+ * velocity, as libkeiland's scroller throws it, unless they rested.
  */
 static void
 ui_scroll_stop(
@@ -1468,9 +1466,9 @@ ui_scroll_by(
 }
 
 /*
- * Moves a flight on to a time (BUG-211): the pane where libkeiland's
- * scroller has it; the flight ends when the scroller rests or the pane
- * reaches an end.  Each step asks for a frame.
+ * Moves a flight on to a time: the pane where libkeiland's scroller has it;
+ * the flight ends when the scroller rests or the pane reaches an end.  Each
+ * step asks for a frame.
  */
 static void
 ui_kinetic_step(
@@ -1572,7 +1570,7 @@ ui_key(
 	if (event->pressed == 0)
 		return;
 
-	/* A popup takes every key (ws199-p001). */
+	/* A popup takes every key. */
 	used = se_dialog_key(app, event);
 	if (used != 0) {
 		app->dirty = 1;
@@ -1587,7 +1585,7 @@ ui_key(
 
 	/* While the search's results are shown, Up, Down, Enter and Esc are the search's. */
 	if (app->search.active != 0) {
-		/* Up chooses the result before (ws089-p012). */
+		/* Up chooses the result before. */
 		if (event->key == SE_KEY_UP) {
 			se_search_step(app, -1);
 			return;
@@ -1622,7 +1620,7 @@ ui_key(
 		}
 	}
 
-	/* The Welcome's keys: Enter, Esc, Alt with the arrows (ws177-p007). */
+	/* The Welcome's keys: Enter, Esc, Alt with the arrows. */
 	if (app->welcome != 0) {
 		used = se_welcome_key(app, event);
 		if (used != 0) {
@@ -1904,7 +1902,7 @@ ui_draw_frame(
 		kl_canvas_gradient(canvas, &whole, SE_COLOR_BACKGROUND_TOP, SE_COLOR_BACKGROUND_BOTTOM);
 	}
 
-	/* The list of pages, when shown, then the page; the text fields in their own frame of input (widgets.c, ws090-p007). */
+	/* The list of pages, when shown, then the page; the text fields in their own frame of input (widgets.c). */
 	se_fields_begin(app->now * 1000U);
 	if (app->show_sidebar != 0)
 		ui_draw_sidebar(app, canvas);
@@ -1917,9 +1915,9 @@ ui_draw_frame(
 
 /*
  * Adds a region, with UI_DAMAGE_MARGIN round it (a lit row's edge and
- * shadow), to the parts of the window the next frame draws, and asks for
- * that frame (BUG-226): merged with a near part, else a part of its own
- * (SE_DAMAGE_PARTS at most), else merged with the last part.
+ * shadow), to the parts of the window the next frame draws, and asks for that
+ * frame: merged with a near part, else a part of its own (SE_DAMAGE_PARTS at
+ * most), else merged with the last part.
  */
 static void
 ui_damage_add(
@@ -2022,9 +2020,9 @@ ui_rect_union(
 }
 
 /*
- * Asks for one region of the last frame to be drawn again alone
- * (BUG-226), or for the whole frame when the region is not in it.  A
- * frame drawn whole anyway needs nothing more.
+ * Asks for one region of the last frame to be drawn again alone, or for the
+ * whole frame when the region is not in it.  A frame drawn whole anyway needs
+ * nothing more.
  */
 static void
 ui_redraw_region(

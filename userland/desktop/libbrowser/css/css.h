@@ -89,13 +89,10 @@ struct css_filter {
 #define CSS_BOTTOM_LEFT 3
 
 /* The most tracks a grid template keeps (the ones after are dropped). */
-#define CSS_TRACKS 24
+#define CSS_TRACKS 10000
 
 /* The most names one grid line keeps (the ones after are dropped). */
 #define CSS_LINE_NAMES 8
-
-/* The most rows and columns grid-template-areas takes (a larger one is invalid). */
-#define CSS_AREA_TRACKS 32
 
 /*
  * The pseudo-elements that make boxes, as numbers of the
@@ -1647,6 +1644,16 @@ struct css_line_names {
 };
 
 /*
+ * The names of the lines around a template's tracks: count lines from the
+ * first one.  A template's is in the engine's arena, a subgrid's in the
+ * layout's.
+ */
+struct css_name_lines {
+	int count;
+	struct css_line_names lines[];
+};
+
+/*
  * One component of a subgrid's list of line names: a bracketed group, or a
  * repeat() of groups (repeat is 0 for a plain group, the count, or -1 for
  * auto-fill).
@@ -1667,13 +1674,15 @@ struct css_subgrid_names {
 
 /*
  * A grid-template-areas value: its rows and columns, and the name of each
- * cell, row after row (atoms; NULL for a null cell token).  The named
- * areas are the rectangles the cells of one name make.
+ * cell, row after row with no gap between the rows (atoms; NULL for a null
+ * cell token).  The named areas are the rectangles the cells of one name
+ * make.  No more than CSS_TRACKS rows and columns are taken (a larger value
+ * is invalid).
  */
 struct css_grid_areas {
 	int rows;
 	int columns;
-	struct vm_string *cells[CSS_AREA_TRACKS * CSS_AREA_TRACKS];
+	struct vm_string **cells;
 };
 
 /*
@@ -1720,7 +1729,9 @@ enum css_counter_style {
 	CSS_COUNTER_STYLE_HIRAGANA,
 	CSS_COUNTER_STYLE_HIRAGANA_IROHA,
 	CSS_COUNTER_STYLE_KATAKANA,
-	CSS_COUNTER_STYLE_KATAKANA_IROHA
+	CSS_COUNTER_STYLE_KATAKANA_IROHA,
+	/* Decimal in a script's own digits: this and the script's zero, which its other digits follow. */
+	CSS_COUNTER_STYLE_DIGITS = 0x10000
 };
 
 /* The name of a counter style, as list-style-type and counter() write it. */
@@ -2450,6 +2461,10 @@ struct css_style {
 	/* perspective-origin: x and y (default 50% 50%). */
 	struct css_length perspective_origin[2];
 
+	/* backface-visibility: hidden, and transform-style: preserve-3d (0: the initial values). */
+	int backface_hidden;
+	int transform_3d;
+
 	/* transform-box (enum css_transform_box); selects the reference box for transform-origin and transform percentages. */
 	int transform_box;
 
@@ -2792,8 +2807,8 @@ struct css_style {
 	 * lines from the first, and the named areas; all in the declaring
 	 * sheet's arena, NULL for none.
 	 */
-	const struct css_line_names *column_names;
-	const struct css_line_names *row_names;
+	const struct css_name_lines *column_names;
+	const struct css_name_lines *row_names;
 	/* A subgrid axis's value as it serializes (in the engine's arena), or NULL. */
 	const char *column_subgrid;
 	const char *row_subgrid;
@@ -3082,11 +3097,13 @@ int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
 int css_serialize_ident_units(const uint16_t *units, size_t length, struct wb_units *out);
 int css_line_names_serialize(const struct css_line_names *names, struct wb_units *out);
+const struct css_line_names *css_name_line(const struct css_name_lines *names, int line);
 void css_subgrid_lines(const struct css_subgrid_names *declared, int count, struct css_line_names *lines);
 int css_grid_line_serialize(const struct css_grid_place *place, int end, struct wb_units *out);
 int css_grid_lines_serialize(const struct css_grid_place *place, struct wb_units *out);
 int css_grid_area_serialize(const struct css_grid_place *row, const struct css_grid_place *column, struct wb_units *out);
 int css_grid_areas_serialize(const struct css_grid_areas *areas, struct wb_units *out);
+struct vm_string *css_grid_area_at(const struct css_grid_areas *areas, int row, int column);
 int css_grid_declaration_serialize(struct vm_heap *heap, const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 const char *const *css_grid_shorthand_longhands(const struct vm_string *name);
 const char *const *css_flex_shorthand_longhands(const struct vm_string *name);
@@ -3437,6 +3454,10 @@ uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 const struct css_style *css_engine_kept_style(struct css_engine *engine, const struct dom_element *element);
 /* Tells whether a style makes its box a stacking context without an integer z-index; contained: layout and paint containment apply to the box. */
 int css_style_makes_context(const struct css_style *style, int contained);
+/* Whether a style's transform-style keeps the depth of its children (what groups the element's painting makes it flat). */
+int css_style_preserves_3d(const struct css_style *style);
+/* Which way a style's own transform turns its front: 1 towards the viewer, -1 away, 0 when it has no area. */
+int css_transform_facing(const struct css_style *style);
 /*
  * Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is
  * made of); root: the element is the document's root; pseudo_takes: a pseudo-element of it took a value by an explicit inherit.

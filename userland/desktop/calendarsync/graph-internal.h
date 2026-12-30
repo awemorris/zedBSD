@@ -39,6 +39,7 @@ void cg_change(struct ol_worker *worker, const struct ol_change *change, const s
 void cg_remove(struct ol_worker *worker, const struct ol_change *change, const struct cs_there *there, struct ol_settle *settle, struct ol_outcome *outcome);
 void cg_others(struct ol_worker *worker, const struct cs_there *there, int *others, struct ol_outcome *outcome);
 int cg_as_told(const struct ce_item *item, struct mj_value *patch);
+void cg_answer(struct ol_worker *worker, const struct ol_change *change, const struct cs_there *there, unsigned answer, struct ol_settle *settle, struct ol_outcome *outcome);
 
 /* What the writing parts share (graph-write.c). */
 const char *cg_base(struct ol_worker *worker);		/* the service's address; NULL: none */

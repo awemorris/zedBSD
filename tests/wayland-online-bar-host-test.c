@@ -178,6 +178,8 @@ void kwl_cloud_bar_changed(struct kwl_server *server, unsigned changed) { (void)
 void kwl_cloud_open(struct kwl_server *server, unsigned slot) { (void)server; stub_cloud_opens++; stub_cloud_slot = slot; }
 int kwl_arrange_is_open(void) { return 0; }
 int kwl_notify_log_is_open(void) { return 0; }
+void kwl_notify_log_show(struct kwl_server *server) { (void)server; }
+size_t kwl_notify_log_length(void) { return 0U; }
 void kwl_network_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
 void kwl_bluetooth_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
 void kwl_volume_dismiss(struct kwl_server *server, const char *via) { (void)server; (void)via; }
@@ -547,7 +549,7 @@ main(int argc, char **argv)
 	(void)pthread_mutex_unlock(&srv.lock);
 	check(connected == 0U, "missing cloudsync opens no status watcher");
 	draw_panel_and_probe(&server);
-	check(drawn_rows_count == 6U, "missing cloudsync panel has 6 rows");
+	check(drawn_rows_count == 7U, "missing cloudsync panel has 7 rows");
 	check(saw_cloud_title == 0U, "missing cloudsync panel omits Cloud Storage");
 	kwl_status_panel_dismiss(&server, "test");
 
@@ -600,7 +602,7 @@ main(int argc, char **argv)
 	check(drawn_icon == GLASS_ICON_CLOUD, "stopped daemon draws cloud icon");
 	check(drawn_icon_color[3] < 0.5f, "stopped daemon icon is pale");
 
-	/* 4. Click icon -> opens status panel (7 rows, Cloud Storage after Bluetooth); Alt+click ignored. */
+	/* 4. Click icon -> opens status panel (8 rows, Cloud Storage after Bluetooth); Alt+click ignored. */
 	server.pointer_output = KWL_PLANE_ANCHOR;
 	server.pointer_x = 125;
 	server.pointer_y = 10;
@@ -621,7 +623,7 @@ main(int argc, char **argv)
 	last_cloud_y = -1;
 	kwl_status_panel_open(&server, KWL_PLANE_ANCHOR);
 	kwl_status_panel_draw(&server, &cmd);
-	check(drawn_rows_count == 7U, "status panel draws 7 rows");
+	check(drawn_rows_count == 8U, "status panel draws 8 rows");
 	check(saw_cloud_title == 1U, "status panel draws Cloud Storage");
 	check(last_bt_y >= 0 && last_cloud_y > last_bt_y, "Cloud Storage sits after Bluetooth");
 	check(strcmp(drawn_cloud_state, "Sync is not running") == 0, "panel renders stopped text");

@@ -10,6 +10,7 @@
  * (~/Documents/Calendar):
  *
  *   <Work|Personal|Family|Study>/<name>.ics  events (iCalendar VEVENT)
+ *   <other folder>/<name>.ics                 events of a calendar of its own
  *   Memos/<name>.ics                          memos kept on days (VJOURNAL)
  *   memo.txt                                  the application's memo
  *   .original/<folder>/<name>.ics             a file as it was before the
@@ -22,8 +23,14 @@
  * be written so is refused.  A file another program changed since it was
  * read is not written over (ESTALE).
  *
- * cal_store_read touches no global state, so that it may run on a thread of
- * its own; every other function is the window thread's.
+ * Each calendar has a number, given to its name once for as long as the
+ * program runs: the four first, then other folders as they are first seen.
+ * A folder whose name starts with a dot, the memos' folder, what is not a
+ * folder, a link and the folders past the first sixty by name are not shown.
+ *
+ * cal_store_read and cal_store_scan touch no global state but the numbers of
+ * the names (under a lock), so that they may run on a thread of their own;
+ * every other function is the window thread's.
  */
 
 #include "calendar.h"
@@ -32,9 +39,11 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -45,9 +54,18 @@
 /* The longest UID this program makes, with its NUL. */
 #define STORE_UID_ROOM		96U
 
-/* The folders: the calendars in their order, then the memos. */
-#define STORE_FOLDERS		(CAL_LISTS + 1)
-#define STORE_MEMOS		CAL_LISTS
+/* The memos' number, past the calendars' (0 to CAL_LOCAL_MAX - 1). */
+#define STORE_MEMOS		((int)CAL_LOCAL_MAX)
+
+/* The memos' folder. */
+#define STORE_MEMOS_FOLDER	"Memos"
+
+/* The room of a folder's name, and the most folders shown beside the four. */
+#define STORE_NAME_ROOM		256U
+#define STORE_OTHERS_MAX	((size_t)(CAL_LOCAL_MAX - (unsigned)CAL_LISTS))
+
+/* The colors a folder of its own takes. */
+#define STORE_COLORS		8U
 
 /* The application's memo's file, and the folder of the files as they were. */
 #define STORE_MEMO_FILE		"memo.txt"
@@ -67,6 +85,15 @@ struct cal_data {
 	size_t room;
 	uint64_t stamp;
 	unsigned skipped;
+	uint64_t there;		/* the numbers of the calendars read */
+	unsigned left_out;	/* the folders not shown for being too many */
+};
+
+/* The calendars of a root: their numbers, the four first and then by name. */
+struct store_list {
+	unsigned numbers[CAL_LOCAL_MAX];
+	size_t count;
+	unsigned left_out;
 };
 
 /* The folder read at the moment. */
@@ -79,13 +106,24 @@ struct store_reading {
 /* The minutes before its start a new event reminds at. */
 #define STORE_NEW_ALARM		10
 
-static const char *const store_folders[STORE_FOLDERS] = { "Work", "Personal", "Family", "Study", "Memos" };
-static const kl_color store_colors[CAL_LISTS] = {
+static const char *const store_folders[CAL_LISTS] = { "Work", "Personal", "Family", "Study" };
+
+/* The four's colors first; a folder of its own takes one of all eight by its name. */
+static const kl_color store_colors[STORE_COLORS] = {
 	KL_RGB(0x3b82f6),
 	KL_RGB(0xef4444),
 	KL_RGB(0x22c55e),
-	KL_RGB(0xf5b82e)
+	KL_RGB(0xf5b82e),
+	KL_RGB(0x8b5cf6),
+	KL_RGB(0x14b8a6),
+	KL_RGB(0xec4899),
+	KL_RGB(0xf97316)
 };
+
+/* The names given numbers past the four; a name written is never moved. */
+static pthread_mutex_t store_names_lock = PTHREAD_MUTEX_INITIALIZER;
+static char store_names[CAL_LOCAL_MAX][STORE_NAME_ROOM];
+static unsigned store_name_count = CAL_LISTS;
 
 /* The root folder (empty while the store is closed). */
 static char store_root[STORE_ROOT_MAX];
@@ -104,6 +142,11 @@ static int64_t store_last_number;
 static uint64_t store_revision = 1;
 
 static int store_file_read(void *context, struct ce_file *file);
+static int store_list_read(const char *root, struct store_list *list);
+static int store_name_compare(const void *left, const void *right);
+static int store_number_of(const char *name);
+static const char *store_folder_name(int folder);
+static uint64_t store_name_hash(const char *name);
 static uint64_t store_file_hash(int folder, const char *name, const struct stat *found);
 static uint64_t store_path_hash(const char *root, int folder, const char *name);
 static uint64_t store_scan_hash(const char *root);
@@ -165,10 +208,12 @@ cal_store_begin(
 	cal_store_close();
 	(void)snprintf(store_root, sizeof(store_root), "%s", root);
 	(void)mkdir(store_root, 0700);
-	for (folder = 0; folder < STORE_FOLDERS; folder++) {
+	for (folder = 0; folder < CAL_LISTS; folder++) {
 		(void)snprintf(path, sizeof(path), "%s/%s", store_root, store_folders[folder]);
 		(void)mkdir(path, 0700);
 	}
+	(void)snprintf(path, sizeof(path), "%s/%s", store_root, STORE_MEMOS_FOLDER);
+	(void)mkdir(path, 0700);
 
 	/* The application's memo (empty when there is none). */
 	store_memo = calloc(1U, CAL_MEMO_MAX);
@@ -195,19 +240,40 @@ cal_store_read(
 	const char *root)
 {
 	struct store_reading reading;
+	struct store_list list;
 	char path[CE_PATH_MAX];
+	const char *name;
 	struct cal_data *data;
+	size_t at;
 	int folder;
 	int error;
 
 	data = calloc(1U, sizeof(*data));
 	if (data == NULL)
 		return NULL;
+	error = store_list_read(root, &list);
+	if (error != 0) {
+		free(data);
+		return NULL;
+	}
+	data->left_out = list.left_out;
 	reading.data = data;
 	reading.root = root;
-	for (folder = 0; folder < STORE_FOLDERS; folder++) {
+
+	/* The calendars' folders, then the memos'. */
+	for (at = 0; at <= list.count; at++) {
+		folder = STORE_MEMOS;
+		if (at < list.count) {
+			folder = (int)list.numbers[at];
+			data->there |= (uint64_t)1 << folder;
+		}
+		name = store_folder_name(folder);
+
+		/* A folder of its own is part of what is there, empty too. */
+		if (folder >= CAL_LISTS && folder < STORE_MEMOS)
+			data->stamp += store_name_hash(name);
 		reading.folder = folder;
-		(void)snprintf(path, sizeof(path), "%s/%s", root, store_folders[folder]);
+		(void)snprintf(path, sizeof(path), "%s/%s", root, name);
 
 		/* A folder that cannot be read shows nothing. */
 		error = ce_folder_read(path, store_file_read, &reading, &data->skipped);
@@ -292,6 +358,8 @@ cal_store_adopt(
 	}
 	free(store_data.items);
 	free(store_data.entries);
+	if (data->left_out != 0U && data->left_out != store_data.left_out)
+		cal_log("LISTS left_out=%u", data->left_out);
 	store_data = *data;
 	free(data);
 	store_revision++;
@@ -467,7 +535,7 @@ cal_store_index(
 int
 cal_store_put(
 	long index,
-	enum cal_list list,
+	unsigned list,
 	const struct ce_group *after,
 	long *kept)
 {
@@ -487,7 +555,7 @@ cal_store_put(
 	int error;
 
 	*kept = index;
-	if ((unsigned)list >= CAL_LISTS)
+	if (list >= (unsigned)cal_list_count())
 		return EINVAL;
 	store_revision++;
 	if (index < 0) {
@@ -946,11 +1014,120 @@ cal_store_set_memo(
  */
 const char *
 cal_list_name(
-	enum cal_list list)
+	unsigned list)
 {
-	if ((unsigned)list >= CAL_LISTS)
-		return "";
-	return store_folders[list];
+	const char *name;
+
+	if (list < CAL_LISTS)
+		return store_folders[list];
+
+	/* A name given a number stays where it is, so it may be used after the lock. */
+	name = "";
+	(void)pthread_mutex_lock(&store_names_lock);
+	if (list < store_name_count)
+		name = store_names[list];
+	(void)pthread_mutex_unlock(&store_names_lock);
+
+	return name;
+}
+
+/*
+ * Reports a calendar's name for the log: one of the four's, else "other",
+ * as a folder's name is the user's.
+ */
+const char *
+cal_list_log(
+	unsigned list)
+{
+	if (list < CAL_LISTS)
+		return store_folders[list];
+	return "other";
+}
+
+/*
+ * Reports one past the highest number given to a calendar.
+ */
+int
+cal_list_count(void)
+{
+	unsigned count;
+
+	(void)pthread_mutex_lock(&store_names_lock);
+	count = store_name_count;
+	(void)pthread_mutex_unlock(&store_names_lock);
+
+	return (int)count;
+}
+
+/*
+ * Tells whether a calendar's folder was there at the last reading; the four
+ * always are.
+ */
+int
+cal_list_there(
+	unsigned list)
+{
+	if (list < CAL_LISTS)
+		return 1;
+	if (list >= CAL_LOCAL_MAX)
+		return 0;
+	return (store_data.there & ((uint64_t)1 << list)) != 0U;
+}
+
+/*
+ * Gives the numbers of the calendars there in the order they are shown: the
+ * four, then the others by name.  Returns how many.
+ */
+size_t
+cal_lists_sorted(
+	unsigned lists[CAL_LOCAL_MAX])
+{
+	const char *name;
+	const char *before;
+	unsigned count;
+	unsigned list;
+	size_t written;
+	size_t at;
+	int there;
+	int order;
+
+	for (written = 0; written < CAL_LISTS; written++)
+		lists[written] = (unsigned)written;
+
+	/* Each other one is put in its place among those written. */
+	count = (unsigned)cal_list_count();
+	for (list = CAL_LISTS; list < count; list++) {
+		there = cal_list_there(list);
+		if (!there)
+			continue;
+		name = cal_list_name(list);
+		for (at = written; at > CAL_LISTS; at--) {
+			before = cal_list_name(lists[at - 1U]);
+			order = strcmp(before, name);
+			if (order < 0)
+				break;
+			lists[at] = lists[at - 1U];
+		}
+		lists[at] = list;
+		written++;
+	}
+
+	return written;
+}
+
+/*
+ * Reports the numbers of the calendars data holds, a bit each.
+ */
+uint64_t
+cal_data_there(
+	const struct cal_data *data)
+{
+	uint64_t four;
+
+	/* The four are there before any reading. */
+	four = ((uint64_t)1 << CAL_LISTS) - 1U;
+
+	return data->there | four;
 }
 
 /*
@@ -958,11 +1135,24 @@ cal_list_name(
  */
 kl_color
 cal_list_color(
-	enum cal_list list)
+	unsigned list)
 {
-	if ((unsigned)list >= CAL_LISTS)
+	const unsigned char *byte;
+	const char *name;
+	unsigned sum;
+
+	if (list < CAL_LISTS)
+		return store_colors[list];
+	name = cal_list_name(list);
+	if (name[0] == '\0')
 		return KL_RGB(0x828282);
-	return store_colors[list];
+
+	/* A folder's color follows from its name alone. */
+	sum = 0U;
+	for (byte = (const unsigned char *)name; *byte != '\0'; byte++)
+		sum += *byte;
+
+	return store_colors[sum % STORE_COLORS];
 }
 
 /* Takes the groups of one file as items. */
@@ -1046,16 +1236,31 @@ static uint64_t
 store_scan_hash(
 	const char *root)
 {
+	struct store_list list;
 	char path[CE_PATH_MAX];
 	struct dirent *entry;
+	const char *name;
 	uint64_t stamp;
 	size_t length;
+	size_t at;
 	DIR *directory;
 	int folder;
+	int error;
+
+	/* Folders that cannot be listed make a summary that differs, so they are read again. */
+	error = store_list_read(root, &list);
+	if (error != 0)
+		return 0;
 
 	stamp = 0;
-	for (folder = 0; folder < STORE_FOLDERS; folder++) {
-		(void)snprintf(path, sizeof(path), "%s/%s", root, store_folders[folder]);
+	for (at = 0; at <= list.count; at++) {
+		folder = STORE_MEMOS;
+		if (at < list.count)
+			folder = (int)list.numbers[at];
+		name = store_folder_name(folder);
+		if (folder >= CAL_LISTS && folder < STORE_MEMOS)
+			stamp += store_name_hash(name);
+		(void)snprintf(path, sizeof(path), "%s/%s", root, name);
 		directory = opendir(path);
 		if (directory == NULL)
 			continue;
@@ -1072,6 +1277,176 @@ store_scan_hash(
 	}
 
 	return stamp;
+}
+
+/*
+ * Lists the calendars of a root with their numbers: the four, then its other
+ * folders by name.  Returns 0 or ENOMEM.
+ */
+static int
+store_list_read(
+	const char *root,
+	struct store_list *list)
+{
+	struct dirent *entry;
+	struct stat found;
+	char path[CE_PATH_MAX];
+	char **names;
+	char **grown;
+	size_t count;
+	size_t room;
+	size_t at;
+	DIR *directory;
+	int number;
+	int order;
+	int status;
+	int error;
+	int i;
+
+	memset(list, 0, sizeof(*list));
+	for (i = 0; i < CAL_LISTS; i++)
+		list->numbers[list->count++] = (unsigned)i;
+
+	/* A root that cannot be listed has only the four. */
+	directory = opendir(root);
+	if (directory == NULL)
+		return 0;
+
+	/* The names of the other folders. */
+	names = NULL;
+	count = 0U;
+	room = 0U;
+	error = 0;
+	for (;;) {
+		entry = readdir(directory);
+		if (entry == NULL)
+			break;
+		if (entry->d_name[0] == '.')
+			continue;
+		order = strcasecmp(entry->d_name, STORE_MEMOS_FOLDER);
+		if (order == 0)
+			continue;
+		for (i = 0; i < CAL_LISTS; i++) {
+			order = strcmp(entry->d_name, store_folders[i]);
+			if (order == 0)
+				break;
+		}
+		if (i < CAL_LISTS)
+			continue;
+
+		/* A folder itself, not a link to one. */
+		(void)snprintf(path, sizeof(path), "%s/%s", root, entry->d_name);
+		status = lstat(path, &found);
+		if (status != 0 || !S_ISDIR(found.st_mode))
+			continue;
+		if (count == room) {
+			grown = realloc(names, (room * 2U + 16U) * sizeof(*names));
+			if (grown == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			names = grown;
+			room = room * 2U + 16U;
+		}
+		names[count] = strdup(entry->d_name);
+		if (names[count] == NULL) {
+			error = ENOMEM;
+			break;
+		}
+		count++;
+	}
+	(void)closedir(directory);
+
+	/* The first by name are shown, those past them and past the numbers not. */
+	if (error == 0 && count != 0U) {
+		qsort(names, count, sizeof(*names), store_name_compare);
+		for (at = 0; at < count; at++) {
+			number = -1;
+			if (at < STORE_OTHERS_MAX)
+				number = store_number_of(names[at]);
+			if (number < 0) {
+				list->left_out++;
+				continue;
+			}
+			list->numbers[list->count++] = (unsigned)number;
+		}
+	}
+	for (at = 0; at < count; at++)
+		free(names[at]);
+	free(names);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the calendars are listed. */
+	return 0;
+}
+
+/* Orders two names by their bytes. */
+static int
+store_name_compare(
+	const void *left,
+	const void *right)
+{
+	const char *const *one;
+	const char *const *other;
+
+	one = left;
+	other = right;
+
+	return strcmp(*one, *other);
+}
+
+/* Gives a folder's number, a new one for a name not seen before; -1 with none left. */
+static int
+store_number_of(
+	const char *name)
+{
+	unsigned at;
+	int number;
+	int order;
+
+	(void)pthread_mutex_lock(&store_names_lock);
+	number = -1;
+	for (at = CAL_LISTS; at < store_name_count; at++) {
+		order = strcmp(store_names[at], name);
+		if (order == 0) {
+			number = (int)at;
+			break;
+		}
+	}
+	if (number < 0 && store_name_count < CAL_LOCAL_MAX) {
+		(void)snprintf(store_names[store_name_count], sizeof(store_names[0]), "%s", name);
+		number = (int)store_name_count;
+		store_name_count++;
+	}
+	(void)pthread_mutex_unlock(&store_names_lock);
+
+	return number;
+}
+
+/* The folder of a number. */
+static const char *
+store_folder_name(
+	int folder)
+{
+	if (folder == STORE_MEMOS)
+		return STORE_MEMOS_FOLDER;
+	return cal_list_name((unsigned)folder);
+}
+
+/* Summarizes a folder's name. */
+static uint64_t
+store_name_hash(
+	const char *name)
+{
+	const unsigned char *byte;
+	uint64_t hash;
+
+	hash = 14695981039346656037ULL;
+	for (byte = (const unsigned char *)name; *byte != '\0'; byte++)
+		hash = (hash ^ *byte) * 1099511628211ULL;
+
+	return (hash ^ 0x2fU) * 1099511628211ULL;
 }
 
 /*
@@ -1140,7 +1515,7 @@ store_item_of(
 	master = group->master;
 	memset(item, 0, sizeof(*item));
 	item->memo = folder == STORE_MEMOS;
-	item->list = item->memo ? CAL_WORK : (enum cal_list)folder;
+	item->list = item->memo ? (unsigned)CAL_WORK : (unsigned)folder;
 	store_cut(item->uid, sizeof(item->uid), master->uid);
 	store_cut(item->title, sizeof(item->title), master->title);
 	(void)snprintf(item->file, sizeof(item->file), "%s", file);
@@ -1225,7 +1600,10 @@ store_path(
 	char *path,
 	size_t size)
 {
-	(void)snprintf(path, size, "%s/%s/%s", root, store_folders[folder], file);
+	const char *name;
+
+	name = store_folder_name(folder);
+	(void)snprintf(path, size, "%s/%s/%s", root, name, file);
 }
 
 /* Keeps a copy of a file as it is, once, before the first change to it. */
@@ -1237,15 +1615,17 @@ store_keep_original(
 	char from[CE_PATH_MAX];
 	char to[CE_PATH_MAX];
 	char made[CE_PATH_MAX];
+	const char *name;
 	int error;
 
+	name = store_folder_name(folder);
 	(void)snprintf(made, sizeof(made), "%s/%s", store_root, STORE_ORIGINAL);
 	(void)mkdir(made, 0700);
-	(void)snprintf(made, sizeof(made), "%s/%s/%s", store_root, STORE_ORIGINAL, store_folders[folder]);
+	(void)snprintf(made, sizeof(made), "%s/%s/%s", store_root, STORE_ORIGINAL, name);
 	if (mkdir(made, 0700) != 0 && errno != EEXIST)
 		return errno;
 	store_path(store_root, folder, file, from, sizeof(from));
-	(void)snprintf(to, sizeof(to), "%s/%s/%s/%s", store_root, STORE_ORIGINAL, store_folders[folder], file);
+	(void)snprintf(to, sizeof(to), "%s/%s/%s/%s", store_root, STORE_ORIGINAL, name, file);
 	error = ce_file_keep(from, to);
 	if (error != 0)
 		return error;
@@ -1281,6 +1661,8 @@ store_set_category(
 {
 	struct ce_line *line;
 	struct ce_line *next;
+	const char *name;
+	char *value;
 	int error;
 
 	line = ce_line_next(part, "CATEGORIES", NULL);
@@ -1288,7 +1670,13 @@ store_set_category(
 		for (next = ce_line_next(part, "CATEGORIES", line); next != NULL; next = ce_line_next(part, "CATEGORIES", line))
 			ce_line_remove(next);
 	}
-	error = ce_part_set(part, "CATEGORIES", NULL, store_folders[folder]);
+	/* The name as text: its commas would otherwise make more categories. */
+	name = store_folder_name(folder);
+	error = ce_text_write(name, &value);
+	if (error != 0)
+		return error;
+	error = ce_part_set(part, "CATEGORIES", NULL, value);
+	free(value);
 	if (error != 0)
 		return error;
 

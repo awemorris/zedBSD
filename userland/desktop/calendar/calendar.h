@@ -25,6 +25,7 @@
 
 #include "date.h"
 #include "scene.h"
+#include "model.h"
 #include "ask.h"
 #include "sheet.h"
 
@@ -51,8 +52,15 @@ enum cal_list {
 };
 
 /*
+ * The numbers this computer's calendars may take, the four above first and
+ * then those of other folders; an account's calendars are numbered from here
+ * in a picture.
+ */
+#define CAL_LOCAL_MAX		64U
+
+/*
  * One event or memo kept (store.c): whether it is a memo kept on a day,
- * its UID, its calendar (an event's), its day, whether it lasts the whole
+ * its UID, its calendar (an event's number of this computer's), its day, whether it lasts the whole
  * day, its start and end (minutes of the day, for one with times), its
  * title, and its words: a memo's, or an event's DESCRIPTION (NULL or empty
  * for none).  A kept item's words are the store's own copy.  The store
@@ -61,7 +69,7 @@ enum cal_list {
 struct cal_item {
 	int memo;
 	char uid[96];
-	enum cal_list list;
+	unsigned list;
 	struct cal_date date;
 	int all_day;
 	int start;
@@ -150,7 +158,7 @@ struct cal_account {
 
 /* Something chosen in the view for the window to keep: a calendar shown or hidden. */
 struct cal_choice {
-	char key[96];
+	char key[CAL_KEY_ROOM];
 	int shown;
 };
 
@@ -160,7 +168,8 @@ struct cal_choice {
  * The days: today, the one chosen, the one the desk calendar shows, and
  * the first month of the scroll (six before today's).  The scroll of the
  * months, the month it is to go to at the next frame (0 for none), the
- * search field, and the calendars hidden (a bit each).
+ * search field, and the calendars of this computer hidden (a bit for each
+ * number).
  *
  * The motion: whether it is reduced (pages and cells change at once),
  * when the view began, a page turning
@@ -263,7 +272,7 @@ struct cal_view {
 	struct kl_scroll scroll;
 	int scroll_to;
 	int scroll_glide;
-	unsigned hidden;
+	uint64_t hidden;
 
 	int reduce_motion;
 	uint64_t started_us;
@@ -316,7 +325,7 @@ struct cal_view {
 	 * done with it (CE_CAN_*), whether its calendar can be written and
 	 * whether an alert may only be before the start.
 	 */
-	char edit_calendar[96];
+	char edit_calendar[CAL_KEY_ROOM];
 	char edit_calendar_name[128];
 	char *edit_key;
 	char *edit_etag;
@@ -486,7 +495,7 @@ const struct ce_group *cal_data_group(const struct cal_data *data, size_t index)
 const struct ce_group *cal_store_group(long index);
 int64_t cal_store_number(long index);
 long cal_store_index(int64_t number);
-int cal_store_put(long index, enum cal_list list, const struct ce_group *after, long *kept);
+int cal_store_put(long index, unsigned list, const struct ce_group *after, long *kept);
 void cal_store_close(void);
 const struct cal_item *cal_items(size_t *count);
 int cal_store_save_event(long index, const struct cal_item *item, long *kept);
@@ -496,8 +505,13 @@ int cal_store_part(long index, const struct ce_group *kept, const struct ce_grou
 int cal_store_add_memo(const struct cal_date *date, const char *text);
 const char *cal_store_memo(void);
 int cal_store_set_memo(const char *text);
-const char *cal_list_name(enum cal_list list);
-kl_color cal_list_color(enum cal_list list);
+const char *cal_list_name(unsigned list);
+const char *cal_list_log(unsigned list);	/* the name of one of the four; a folder's name is the user's, so "other" */
+kl_color cal_list_color(unsigned list);
+int cal_list_count(void);			/* one past the highest number given */
+int cal_list_there(unsigned list);		/* 1: its folder was there at the last reading (the four always) */
+size_t cal_lists_sorted(unsigned lists[CAL_LOCAL_MAX]);	/* those there, in the order shown */
+uint64_t cal_data_there(const struct cal_data *data);	/* a bit for each number whose folder was read */
 
 struct cal_opened;
 struct cal_wish;
@@ -524,7 +538,7 @@ void cal_view_text_leave(struct cal_view *view);
 int cal_view_text_drop(struct cal_view *view, const char *text, size_t length, const struct cal_date *today, int day_first, uint64_t now_us);
 void cal_view_text_failed(struct cal_view *view, uint64_t now_us);
 int cal_view_accounts(struct cal_view *view, const struct cal_account *accounts, size_t count);	/* copied; ENOMEM */
-void cal_view_hide(struct cal_view *view, enum cal_list list, int hidden);			/* a local calendar, as kept */
+void cal_view_hide(struct cal_view *view, unsigned list, int hidden);			/* a local calendar, as kept */
 int cal_view_take_choice(struct cal_view *view, struct cal_choice *choice);			/* 1: one taken */
 void cal_view_range_note(struct cal_view *view, const char *note);				/* the line under the heading; "": none */
 int cal_view_take_open(struct cal_view *view, size_t *item);				/* 1: an account's turn was pressed, its number in the snapshot */
