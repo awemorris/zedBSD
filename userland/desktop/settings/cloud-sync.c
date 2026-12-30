@@ -297,12 +297,11 @@ se_cloud_sync_line(
 		return SE_CLOUD_LINE_BAD;
 	}
 
-	/* A record the daemon cannot use. */
+	/* A record or a folder the daemon cannot use, for the reason it gives. */
 	differs = strcmp(phase, "broken");
 	if (differs == 0) {
-		differs = strcmp(word, "newer");
-		if (differs == 0) {
-			cloud_sync_word("newer", 1, text, size);
+		if (word[0] != '\0') {
+			cloud_sync_word(word, 1, text, size);
 			return SE_CLOUD_LINE_BAD;
 		}
 		(void)snprintf(text, size, "%s", kl_tr("It cannot be saved on this computer. Check the free space."));

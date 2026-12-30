@@ -78,6 +78,7 @@ static void test_place_existing(void);
 static void test_place_moved_record(void);
 static void test_place_refused(const char *how);
 static void expect_no_mount(struct ol_watch *watch);
+static void expect_reason(struct ol_watch *watch, const char *reason);
 static void test_rescue(void);
 static void test_restored_language(void);
 static int server_has_copy(const char *start);
@@ -960,6 +961,7 @@ test_place_refused(
 	char other[600];
 	char inner[700];
 	char local[600];
+	const char *reason;
 	int replaced;
 	pid_t accountd;
 
@@ -1008,6 +1010,14 @@ test_place_refused(
 	sleep_ms(300);
 	expect_no_mount(watch);
 
+	/* The status says why, and says it again after the account was tried again. */
+	reason = "cloud_folder";
+	if (strcmp(how, "uncreatable") == 0 || strcmp(how, "unwritable") == 0)
+		reason = "cloud_access";
+	expect_reason(watch, reason);
+	sleep_ms(4000);
+	expect_reason(watch, reason);
+
 	(void)snprintf(inner, sizeof(inner), "%s/OneDrive", place.home);
 	CHECK(lstat(inner, &status) != 0);
 	if (strcmp(how, "file") == 0)
@@ -1024,10 +1034,40 @@ test_place_refused(
 	}
 	if (strcmp(how, "unwritable") == 0)
 		CHECK(chmod(cloud, 0700) == 0);
+
+	/* Once the folder can be used the account mounts, and the reason goes. */
+	if (strcmp(how, "file") == 0)
+		CHECK(rename(cloud, other) == 0);
+	if (strcmp(how, "file") == 0 || strcmp(how, "unwritable") == 0) {
+		wait_mounted(&child, place.mount);
+		CHECK(wait_phase(watch, ID_A, "idle", 10000) == 1);
+		expect_reason(watch, "");
+	}
 	ol_watch_close(watch);
 	stop_daemon(&child);
 	(void)kill(accountd, SIGTERM);
 	(void)waitpid(accountd, NULL, 0);
+}
+
+/* The status of the account gives reason as its trouble, "" for none. */
+static void
+expect_reason(
+	struct ol_watch *watch,
+	const char *reason)
+{
+	struct ol_status status;
+	size_t at;
+	int found;
+
+	found = 0;
+	(void)ol_watch_get(watch, 0U, &status);
+	for (at = 0; status.running != 0 && at < status.count; at++) {
+		if (strcmp(status.accounts[at].id, ID_A) != 0)
+			continue;
+		found = 1;
+		CHECK(strcmp(status.accounts[at].error, reason) == 0);
+	}
+	CHECK(found == 1);
 }
 
 /* The mounts answer names no mount. */

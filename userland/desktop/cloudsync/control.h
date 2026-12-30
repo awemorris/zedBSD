@@ -21,18 +21,27 @@
 #define CL_OP_MARKS		(OL_OP_KIND_BASE + 1U)
 #define CL_OP_MOUNTS		(OL_OP_KIND_BASE + 2U)
 #define CL_OP_TRASH		(OL_OP_KIND_BASE + 3U)
+#define CL_OP_RENAME		(OL_OP_KIND_BASE + 4U)
+#define CL_OP_MOVE_LOCAL	(OL_OP_KIND_BASE + 5U)
 #define CL_OP_DOWNLOAD		(OL_OP_KIND_BASE + 6U)
 #define CL_OP_FREE		(OL_OP_KIND_BASE + 7U)
 #define CL_OP_AGAIN		(OL_OP_KIND_BASE + 8U)
+#define CL_OP_DROP		(OL_OP_KIND_BASE + 9U)
 
 struct mj_value;
 struct ol_worker;
 
 /*
- * The answer to one of the operations above but MOUNTS, on the daemon's main
- * thread and never waiting for the network.  Returns 0 with *answer set, or
- * the errno value answered; ENOTSUP for an operation not one of these.
+ * The answer to one of the operations above but MOUNTS and MOVE_LOCAL, on the
+ * daemon's main thread and never waiting for the network.  Returns 0 with
+ * *answer set, or the errno value answered; ENOTSUP for another operation.
  */
 int cl_control(struct ol_worker *worker, unsigned op, struct mj_value *json, struct mj_value **answer);
+
+/*
+ * The answer to MOVE_LOCAL, which copies files and so runs on the account's
+ * thread; as cl_control for the rest.
+ */
+int cl_control_command(unsigned op, struct mj_value *json, struct mj_value **answer);
 
 #endif

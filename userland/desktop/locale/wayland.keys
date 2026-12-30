@@ -118,6 +118,10 @@ msg	This record was created by a newer version and cannot sync here.
 msg	Update the system to continue. Nothing was erased.
 msg	A folder cannot be created in this location.
 msg	Check Settings.
+msg	~/Cloud is a link or a file, not a folder, so the cloud files cannot be shown.
+msg	Rename it or move it to another folder.
+msg	The folder ~/Cloud cannot be created or changed, so the cloud files cannot be shown.
+msg	Check the permissions of the home folder and of ~/Cloud.
 msg	There are too many files, so only some are shown.
 msg	The service is having trouble.
 msg	Sync will try again automatically.
