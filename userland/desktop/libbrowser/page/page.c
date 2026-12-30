@@ -3712,6 +3712,10 @@ page_layout(
 		}
 	}
 
+	/* A marquee that got a box or another room moves with the next rendering update, even when nothing else asks for one. */
+	if (error == 0 && page->document != NULL && page->document->marquee_seen && page->window != NULL)
+		(void)bind_rendering_request(page->window);
+
 	/* The inline svg pictures no box or item points at any more go (a layout the gate let stand made none). */
 	if (error == 0 && !page->layout_gated)
 		page_images_sweep(page);
