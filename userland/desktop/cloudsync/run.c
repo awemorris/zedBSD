@@ -140,6 +140,7 @@ static pthread_mutex_t run_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t run_idle = PTHREAD_COND_INITIALIZER;	/* a run's users went to none; with run_lock */
 static struct cl_run *runs;			/* guarded by run_lock */
 static pthread_mutex_t place_lock = PTHREAD_MUTEX_INITIALIZER;	/* one place chosen at a time; before run_lock */
+static pthread_mutex_t words_lock = PTHREAD_MUTEX_INITIALIZER;	/* the catalogs are the process's: one thread at a time; taken last */
 static char boot_value[RUN_BOOT_BYTES + 1U];	/* guarded by place_lock; "" until read */
 
 static struct cl_run *run_find(struct ol_worker *worker);
@@ -171,6 +172,9 @@ static int run_boot_read(const char *path, char value[RUN_BOOT_BYTES + 1U]);
 static void run_boot_random(char value[RUN_BOOT_BYTES + 1U]);
 static int run_rescue_folder(const struct cl_run *run, char *path, size_t room);
 static void run_rescue_name(const struct cl_run *run, char *name, size_t room);
+static const char *run_language_locked(void);
+static void run_word(void *context, enum cl_word which, char *out, size_t room);
+static int run_is_conflict_word(void *context, const char *word, size_t length);
 static void run_rescue_strays(struct cl_run *run);
 static void *run_watch(void *argument);
 static void *run_send(void *argument);
@@ -795,6 +799,8 @@ run_assemble_parts(
 	account_options.directory = directory;
 	account_options.remote = run->remote;
 	account_options.remote_ctx = run->remote_ctx;
+	account_options.words.text = run_word;
+	account_options.words.is_conflict = run_is_conflict_word;
 	error = cl_account_open(&account_options, &run->account);
 	if (error != 0)
 		return error;
@@ -1481,16 +1487,28 @@ run_rescue_name(
 	char *name,
 	size_t room)
 {
-	struct kl_settings *settings;
-	const char *language;
 	const char *service;
-	int setting;
 
 	service = "OneDrive";
 	if (run->service == KL_ONLINE_SERVICE_GOOGLE)
 		service = "Google Drive";
 
-	/* The desktop's language; English when it cannot be read. */
+	(void)pthread_mutex_lock(&words_lock);
+	(void)kl_tr_open("cloudsync", run_language_locked());
+	(void)kl_tr_format(name, room, kl_tr("{1} Recovered Files"), service, (const char *)NULL);
+	kl_tr_close();
+	(void)pthread_mutex_unlock(&words_lock);
+}
+
+/* The desktop's language; English when it cannot be read. */
+static const char *
+run_language_locked(
+	void)
+{
+	struct kl_settings *settings;
+	const char *language;
+	int setting;
+
 	setting = 0;
 	settings = kl_settings_open(NULL, "cloudsync");
 	if (settings != NULL) {
@@ -1501,12 +1519,63 @@ run_rescue_name(
 	if (language == NULL)
 		language = "en";
 
-	/* The catalogs are the process's: one thread at a time, and closed after. */
-	(void)pthread_mutex_lock(&place_lock);
-	(void)kl_tr_open("cloudsync", language);
-	(void)kl_tr_format(name, room, kl_tr("{1} Recovered Files"), service, (const char *)NULL);
+	/* Succeeded: the language's code. */
+	return language;
+}
+
+/* The words of copies' names in the language the screen shows (struct cl_words). */
+static void
+run_word(
+	void *context,
+	enum cl_word which,
+	char *out,
+	size_t room)
+{
+	const char *word;
+
+	(void)context;
+
+	(void)pthread_mutex_lock(&words_lock);
+	(void)kl_tr_open("cloudsync", run_language_locked());
+	if (which == CL_WORD_CONFLICT)
+		word = kl_tr("Conflict");
+	else
+		word = kl_tr("Restored");
+	(void)snprintf(out, room, "%s", word);
 	kl_tr_close();
-	(void)pthread_mutex_unlock(&place_lock);
+	(void)pthread_mutex_unlock(&words_lock);
+}
+
+/* Whether a word is the conflict's in any of the desktop's languages. */
+static int
+run_is_conflict_word(
+	void *context,
+	const char *word,
+	size_t length)
+{
+	const char *code;
+	const char *text;
+	int setting;
+	int found;
+
+	(void)context;
+
+	found = 0;
+	(void)pthread_mutex_lock(&words_lock);
+	for (setting = 0; found == 0; setting++) {
+		code = kl_tr_language_code(setting);
+		if (code == NULL)
+			break;
+		(void)kl_tr_open("cloudsync", code);
+		text = kl_tr("Conflict");
+		if (strlen(text) == length && memcmp(text, word, length) == 0)
+			found = 1;
+		kl_tr_close();
+	}
+	(void)pthread_mutex_unlock(&words_lock);
+
+	/* Succeeded: whether it is. */
+	return found;
 }
 
 /*

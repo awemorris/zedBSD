@@ -107,8 +107,9 @@ the empty one and then moves.
 when the writes of the old one are over.  Then `cl_store_recover` looks at
 every record: on the same boot it is settled as it is.  On another boot (the
 machine went down) a half-written change of an existing file cannot be trusted
-as its new content, so it goes on as a new file, `name (復元 date time).ext`,
-beside the unchanged one (`cl_mount_restored`); a new file goes as itself, and
+as its new content, so it goes on as a new file, `name (Restored date
+time).ext` (the word in the screen's language), beside the unchanged one
+(`cl_mount_restored`); a new file goes as itself, and
 an emptied file with nothing written is dropped.  Node numbers are not kept
 across daemons: a number from before answers `ESTALE` and is never given to
 another thing.
@@ -240,11 +241,14 @@ Conflicts are resolved automatically without blocking for user prompts:
   stopped fork made, unless the user has worked on that copy meanwhile; what is
   still on the object then goes to another copy, whose UUID is derived from the
   first one's.
-- **Conflict naming**: Sibling names use `name (競合 <host> YYYY-MM-DD HH.MM).ext`
+- **Conflict naming**: Sibling names use `name (Conflict <host> YYYY-MM-DD HH.MM).ext`
   with `<host>` truncated at the first `.` and sanitized via `cl_name_suggest`.
-  Existing trailing `(競合 ...)` qualifiers are replaced rather than nested, and
-  collisions against the local tree or service append ` 2` through ` 99` inside
-  the qualifier.
+  `Conflict` is written in the language the screen shows (domain `cloudsync`;
+  English when the setting cannot be read).  An existing trailing qualifier
+  whose first word is the conflict's in any of those languages (or the Japanese
+  used before) is replaced rather than nested; this only keeps the names short
+  and nothing else is decided from a name.  Collisions against the local tree
+  or service append ` 2` through ` 99` inside the qualifier.
 - **`CL_MOVE` and `CL_REMOVE` conflicts**: Missing `CL_MOVE` targets settle as
   done and remove the local `i/` entry; `CL_MOVE` (or ours-version `CL_CONTENT`)
   collisions drop any stale `x` target or rename to a conflict sibling and retry;

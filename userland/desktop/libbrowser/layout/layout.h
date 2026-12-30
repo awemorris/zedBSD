@@ -1636,7 +1636,7 @@ struct layout_tree {
 	int cached;
 	/* Whether the content of the boxes with content-visibility hidden is made (a tree built to answer what a script asks of a skipped content). */
 	unsigned char unskip;
-	/* The elements with a box of content-visibility auto that can skip its content (in the arena; for the page to judge): the ones the build made in tree order, then the ones of the boxes taken from the previous tree. */
+	/* The elements with a box that can skip its content, other than by content-visibility hidden (in the arena; for the page to judge the ones of content-visibility auto and to remember the sizes): the ones the build made in tree order, then the ones of the boxes taken from the previous tree. */
 	struct layout_auto *auto_first;
 	struct layout_auto *auto_last;
 	/* The boxes whose masks may come, go or change with the document's elements (in the arena; the page marks them), listed as those of auto_first are. */
@@ -2005,9 +2005,10 @@ layout_propagation_stopped(
 }
 
 /*
- * Whether content-visibility of a style (hidden, or auto) can skip the content of a box of a kind (enum layout_box_kind);
- * hidden always does, auto while the content is not near the viewport (layout_auto_skips).  item is 1 for an in-flow item
- * of a flex or grid container, which is made a block whatever its display (a table stays a table).
+ * Whether content-visibility of a style (hidden, or auto) can skip the content of a box of a kind (enum layout_box_kind), or
+ * a contain-intrinsic-size with auto has the box remember its size; hidden always skips, auto while the content is not near
+ * the viewport (layout_auto_skips).  item is 1 for an in-flow item of a flex or grid container, which is made a block
+ * whatever its display (a table stays a table).
  * It applies where size containment can: not to an inline box that is not atomic, nor to a table's rows and row groups
  * (css-contain-2), nor to a table; a cell's content is skipped all the same.
  */
@@ -2017,8 +2018,10 @@ layout_skippable(
 	const struct css_style *style,
 	int item)
 {
-	if (style->content_visibility == 0)
+	/* Neither content-visibility nor an auto size asks anything of the box. */
+	if (style->content_visibility == 0 && style->contain_intrinsic_auto[0] == 0U && style->contain_intrinsic_auto[1] == 0U)
 		return 0;
+
 	if (style->display == CSS_DISPLAY_TABLE || style->display == CSS_DISPLAY_INLINE_TABLE)
 		return 0;
 	if (item)
@@ -2047,6 +2050,10 @@ layout_skips_content(
 {
 	int skippable;
 	int skips;
+
+	/* A style without content-visibility skips nothing. */
+	if (style->content_visibility == 0)
+		return 0;
 
 	/* A box whose content can be skipped, by hidden always, */
 	skippable = layout_skippable(kind, style, item);
@@ -2628,7 +2635,8 @@ layout_unit layout_length_percent(layout_unit whole, const struct css_length *le
 
 /*
  * The size of the content box that size containment gives a box in place of its content's: contain-intrinsic-width or
- * -height (axis 0 or 1) when it is a length, else 0.
+ * -height (axis 0 or 1) when it is a length, else 0; a box whose content is skipped has its last remembered size instead,
+ * where auto asks for it.
  * https://drafts.csswg.org/css-sizing-4/#intrinsic-size-override
  */
 static inline layout_unit
@@ -2637,12 +2645,15 @@ layout_contained_size(
 	int axis)
 {
 	const struct dom_element *element;
+	int logical;
 
 	/* A box whose content is skipped has the size its element was last remembered with, when that is asked for (content-visibility auto always asks). */
 	if (box->node_element && (box->auto_skipped || (box->style->content_visibility == 2 && box->style->contain_intrinsic_auto[axis] != 0U))) {
+		/* The sizes are kept as inline and block ones: a box laid out in logical coordinates (physical_style) asks for those. */
+		logical = box->physical_style == NULL && box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ? 1 - axis : axis;
 		element = (const struct dom_element *)box->node;
-		if ((element->auto_sized & (1U << axis)) != 0U)
-			return layout_from_px(element->auto_size[axis] * box->style->zoom_eff);
+		if ((element->auto_sized & (1U << logical)) != 0U)
+			return layout_from_px(element->auto_size[logical] * box->style->zoom_eff);
 	}
 	if (box->style->contain_intrinsic[axis].unit != CSS_UNIT_PX)
 		return 0;

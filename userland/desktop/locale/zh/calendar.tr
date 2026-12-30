@@ -15,6 +15,10 @@ msg	Today	今天
 msg	Previous Month	上个月
 # userland/desktop/locale/calendar.keys:10
 msg	Next Month	下个月
+msg	Previous Week	上一周
+msg	Next Week	下一周
+msg	Previous Day	前一天
+msg	Next Day	后一天
 # userland/desktop/locale/calendar.keys:11
 msg	Reduce Motion	减弱动态效果
 # userland/desktop/locale/calendar.keys:13
@@ -326,7 +330,7 @@ msg	The copy could not be made.	无法复制。
 # userland/desktop/calendar/copy-page.c:252
 msg	This event cannot be copied: its time zone is not known.	无法复制此日程：时区未知。
 # userland/desktop/calendar/copy-page.c:254, userland/desktop/calendar/copy-page.c:453
-msg	This repeat can only be copied to this computer.	此重复日程只能复制到此电脑。
+msg	This repeat can only be copied to this computer.	此重复日程只能复制到此计算机。
 # userland/desktop/calendar/copy-page.c:256, userland/desktop/calendar/editor.c:3720
 msg	There is no room left to keep the event.	没有空间保存该日程。
 # userland/desktop/calendar/copy-page.c:292
@@ -338,7 +342,7 @@ msg	Copy	复制
 # userland/desktop/calendar/copy-page.c:365
 msg	The whole repeating event is copied.	将复制整个重复日程。
 # userland/desktop/calendar/copy-page.c:371, userland/desktop/calendar/sheet.c:859, userland/desktop/calendar/side.c:152
-msg	On This Computer	在此电脑上
+msg	On This Computer	在此计算机上
 # userland/desktop/calendar/copy-page.c:396
 msg	New Calendar...	新日历...
 # userland/desktop/calendar/copy-page.c:473, userland/desktop/calendar/editor.c:3059
@@ -564,7 +568,7 @@ msg	Discard Change...	放弃更改...
 # userland/desktop/calendar/sheet.c:575
 msg	Use the Cloud's	使用云端版本
 # userland/desktop/calendar/sheet.c:578, userland/desktop/calendar/sheet.c:584
-msg	Use This Computer's	使用此电脑的版本
+msg	Use This Computer's	使用此计算机的版本
 # userland/desktop/calendar/sheet.c:580
 msg	Delete Anyway	仍要删除
 # userland/desktop/calendar/sheet.c:590
@@ -626,11 +630,11 @@ msg	Mute Alerts	关闭提醒
 # userland/desktop/calendar/side.c:1170
 msg	Allow Alerts	开启提醒
 # userland/desktop/calendar/side.c:1173
-msg	Copy All to This Computer...	全部复制到此电脑...
+msg	Copy All to This Computer...	全部复制到此计算机...
 # userland/desktop/calendar/side.c:1179
 msg	Delete...	删除...
 # userland/desktop/calendar/side.c:1302
-msg	Copy "{1}" to this computer?	要将“{1}”复制到此电脑吗？
+msg	Copy "{1}" to this computer?	要将“{1}”复制到此计算机吗？
 # userland/desktop/calendar/side.c:1307
 plural	{1} event is kept here, from {2} to {3}.	{1} events are kept here, from {2} to {3}.	此处保存了 {2} 至 {3} 的 {1} 个日程。
 # userland/desktop/calendar/side.c:1310
@@ -640,7 +644,7 @@ msg	Stop	停止
 # userland/desktop/calendar/side.c:1412
 msg	The calendar could not be copied.	无法复制该日历。
 # userland/desktop/calendar/side.c:1414
-msg	There is no room left on this computer.	此电脑上没有剩余空间。
+msg	There is no room left on this computer.	此计算机上没有剩余空间。
 # userland/desktop/calendar/side.c:1419
 plural	{1} event was copied to "{2}".	{1} events were copied to "{2}".	已将 {1} 个日程复制到“{2}”。
 # userland/desktop/calendar/side.c:1423
@@ -650,7 +654,7 @@ plural	{1} lacks some of its contents.	{1} lack some of their contents.	{1} 个�
 # userland/desktop/calendar/side.c:1436
 msg	OK	确定
 # userland/desktop/calendar/side.c:1437
-msg	Copy All to This Computer	全部复制到此电脑
+msg	Copy All to This Computer	全部复制到此计算机
 # userland/desktop/calendar/side.c:1458, userland/desktop/calendar/view.c:2531
 ctx	month of a year	{1} {2}	{2}年{1}
 # userland/desktop/calendar/side.c:1509
@@ -665,8 +669,6 @@ msg	Other files are in it, so the folder was kept.	其中还有其他文件，�
 msg	(No title)	（无标题）
 # userland/desktop/calendar/view.c:690
 msg	Drop to use the date in the text	放下以使用文字中的日期
-# userland/desktop/calendar/view.c:1629
-msg	The menu is not in this version yet.	此版本尚无菜单。
 # userland/desktop/calendar/view.c:1988
 msg	+{1} more	还有 {1} 项
 # userland/desktop/calendar/view.c:2210

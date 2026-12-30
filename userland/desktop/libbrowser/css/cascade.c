@@ -13873,7 +13873,7 @@ cascade_hint_value(
 	if (first == last)
 		return 0;
 
-	/* Rejects what could end the declaration, start a block or a comment, or escape, and unbalanced parentheses. */
+	/* Rejects what could end the declaration, start a block or a comment, or escape, and a parenthesis that closes none. */
 	depth = 0;
 	quote = 0;
 	for (index = first; index < last; index++) {
@@ -13894,15 +13894,17 @@ cascade_hint_value(
 		if (unit == '/' && index + 1U < last && vm_string_at(value, index + 1U) == '*')
 			return 0;
 	}
-	if (depth != 0 || quote != 0)
+	if (quote != 0)
 		return 0;
 
-	/* Writes the declaration. */
+	/* Writes the declaration, with the parentheses the value's end closes. */
 	error = cascade_hint_ascii(units, property);
 	if (error == 0)
 		error = cascade_hint_ascii(units, ":");
 	for (index = first; index < last && error == 0; index++)
 		error = wb_units_append_code_point(units, vm_string_at(value, index));
+	for (; depth > 0 && error == 0; depth--)
+		error = cascade_hint_ascii(units, ")");
 	if (error == 0)
 		error = cascade_hint_ascii(units, ";");
 	return error;

@@ -2468,6 +2468,7 @@ int bind_legacy_name_visible(struct vm_heap *heap, struct vm_object *object, vm_
 extern const struct vm_native_operations bind_form_native;
 extern const struct vm_native_operations bind_select_native;
 extern const struct vm_native_operations bind_document_named_native;
+int bind_document_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_document_implementation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* Nodes (node.c). */

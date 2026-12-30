@@ -350,6 +350,7 @@ static const struct parser_pseudo_name parser_pseudo_functions[] = {
 
 static size_t parser_skip_block(const struct css_token *tokens, size_t count, size_t index);
 static int parser_block_closer(int type);
+static int parser_close_value(struct wb_arena *arena, struct token_range *value);
 static int parser_declaration_value(struct token_range value, int custom);
 static int parser_whole_curly_decl(const struct css_token *tokens, size_t count, size_t colon, size_t *end_out);
 static int parser_var_arguments(const struct css_token *tokens, size_t count, size_t index);
@@ -5823,6 +5824,15 @@ parser_declarations(
 		if (keyframe && important)
 			continue;
 
+		/* The end of the text closes what the last value leaves open (a custom property keeps its text). */
+		if (end == block.count && !(name->length > 2U && name->text[0] == '-' && name->text[1] == '-')) {
+			error = parser_close_value(arena, &value);
+			if (error != 0) {
+				wb_vector_release(&list);
+				return error;
+			}
+		}
+
 		/* all gives its CSS-wide keyword to every longhand (a keyframe ignores it, as it does the animation shorthand). */
 		if (css_ident_equal(name, "all")) {
 			if (keyframe)
@@ -5906,6 +5916,55 @@ parser_declarations(
 	wb_vector_release(&list);
 
 	/* Succeeded: the declarations are in the arena. */
+	return 0;
+}
+
+/*
+ * Closes the functions and blocks a value leaves open at its end, as the end of the text does: the value becomes a copy
+ * in the arena with their closing tokens.  A value nested deeper than the parser reads is left as it is.  0, or ENOMEM.
+ */
+static int
+parser_close_value(
+	struct wb_arena *arena,
+	struct token_range *value)
+{
+	int closers[PARSER_NEST_MAX];
+	struct css_token *closed;
+	size_t depth;
+	size_t index;
+	int closer;
+
+	/* The tokens that would close what is open, the innermost last. */
+	depth = 0;
+	for (index = 0; index < value->count; index++) {
+		closer = parser_block_closer(value->tokens[index].type);
+		if (closer >= 0) {
+			if (depth == PARSER_NEST_MAX)
+				return 0;
+			closers[depth++] = closer;
+		} else if (depth > 0 && value->tokens[index].type == closers[depth - 1U]) {
+			depth--;
+		}
+	}
+
+	/* Most values leave nothing open. */
+	if (depth == 0)
+		return 0;
+
+	/* The value with them. */
+	closed = wb_arena_alloc(arena, (value->count + depth) * sizeof(*closed));
+	if (closed == NULL)
+		return ENOMEM;
+	memcpy(closed, value->tokens, value->count * sizeof(*closed));
+	memset(closed + value->count, 0, depth * sizeof(*closed));
+	value->tokens = closed;
+	while (depth > 0) {
+		depth--;
+		closed[value->count].type = closers[depth];
+		value->count++;
+	}
+
+	/* Succeeded: every block of the value is closed. */
 	return 0;
 }
 

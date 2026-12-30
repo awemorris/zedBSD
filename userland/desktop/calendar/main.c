@@ -210,6 +210,9 @@ struct cal_window {
 	/* What the line under the days' names was last made for: the months' scroll, the view and the window's size; 1 in note_again after the calendars changed. */
 	double note_scroll;
 	int note_mode;
+
+	/* The view (CAL_MODE_*) the menu's words and checks are for. */
+	int menu_mode;
 	uint32_t note_width;
 	uint32_t note_height;
 	int note_again;
@@ -218,9 +221,11 @@ struct cal_window {
 	int drop_taken;
 };
 
-/* The window's menu. */
+/* The window's menu (Previous and Next Month are of the week or the day while the view shows those). */
 static const struct kl_menu_entry cal_menu[] = {
 	{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "File", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 12U, 1U, KL_MENU_ITEM_NORMAL, "New Event", CAL_ACTION_NEW, KL_MENU_ROLE_NEW, KL_MENU_CTRL, 'n' },
+	{ 13U, 1U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 9U, 1U, KL_MENU_ITEM_NORMAL, "Add Online Account", CAL_ACTION_ONLINE_ACCOUNT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 11U, 1U, KL_MENU_ITEM_NORMAL, "Sync Now", CAL_ACTION_SYNC, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 10U, 1U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -229,8 +234,35 @@ static const struct kl_menu_entry cal_menu[] = {
 	{ 4U, 3U, KL_MENU_ITEM_NORMAL, "Today", CAL_ACTION_TODAY, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 5U, 3U, KL_MENU_ITEM_NORMAL, "Previous Month", CAL_ACTION_PREVIOUS, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 6U, 3U, KL_MENU_ITEM_NORMAL, "Next Month", CAL_ACTION_NEXT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 14U, 3U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 15U, 3U, KL_MENU_ITEM_RADIO, "Month", CAL_ACTION_MONTH, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 16U, 3U, KL_MENU_ITEM_RADIO, "Week", CAL_ACTION_WEEK, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 17U, 3U, KL_MENU_ITEM_RADIO, "Day", CAL_ACTION_DAY, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 7U, 3U, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ 8U, 3U, KL_MENU_ITEM_CHECKBOX, "Reduce Motion", CAL_ACTION_MOTION, KL_MENU_ROLE_NONE, 0U, 0U }
+};
+
+/* The menu of the three dots over the months: what the window's menu has, without its levels. */
+static const struct kl_menu_entry cal_more[] = {
+	{ 1U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "New Event", CAL_ACTION_NEW, KL_MENU_ROLE_NONE, KL_MENU_CTRL, 'n' },
+	{ 2U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 3U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Today", CAL_ACTION_TODAY, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 4U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Previous Month", CAL_ACTION_PREVIOUS, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 5U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Next Month", CAL_ACTION_NEXT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 6U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 7U, KL_MENU_ROOT, KL_MENU_ITEM_RADIO, "Month", CAL_ACTION_MONTH, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 8U, KL_MENU_ROOT, KL_MENU_ITEM_RADIO, "Week", CAL_ACTION_WEEK, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 9U, KL_MENU_ROOT, KL_MENU_ITEM_RADIO, "Day", CAL_ACTION_DAY, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 10U, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 11U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Sync Now", CAL_ACTION_SYNC, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ 12U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Add Online Account", CAL_ACTION_ONLINE_ACCOUNT, KL_MENU_ROLE_NONE, 0U, 0U }
+};
+
+/* The names of the step back and the step on, by the view (CAL_MODE_*). */
+static const char *const cal_step_labels[3][2] = {
+	{ "Previous Month", "Next Month" },
+	{ "Previous Week", "Next Week" },
+	{ "Previous Day", "Next Day" }
 };
 
 int main(int argc, char **argv);
@@ -247,6 +279,8 @@ static void cal_drop(struct cal_window *calendar);
 static void cal_states(struct cal_window *calendar);
 static void cal_language(struct cal_window *calendar, const char *language);
 static void cal_menu_set(struct cal_window *calendar);
+static void cal_menu_words(const struct cal_window *calendar, struct kl_menu_entry *entries, size_t count);
+static void cal_more_open(struct cal_window *calendar);
 static int cal_loop(struct cal_window *calendar, unsigned timeout);
 static void cal_action(struct cal_window *calendar, unsigned action);
 static void cal_input(struct cal_window *calendar, const struct kl_window_event *event);
@@ -785,6 +819,12 @@ cal_loop(
 		cal_editor_asked(calendar);
 		cal_all_asked(calendar);
 		cal_range_note(calendar);
+
+		/* Another view in the middle: the menu names and checks it. */
+		if (calendar->view.mode != calendar->menu_mode) {
+			cal_menu_set(calendar);
+			cal_states(calendar);
+		}
 
 		/* The days the accounts' events are wanted for, as the view now shows them. */
 		cal_feed_days(calendar);
@@ -1752,13 +1792,23 @@ cal_today(
 }
 
 /*
- * Shows the menu's check of Reduce Motion as the view has it.
+ * Shows the menu's checks of the view in the middle and of Reduce Motion as
+ * the view has them.
  */
 static void
 cal_states(
 	struct cal_window *calendar)
 {
 	unsigned state;
+	int mode;
+
+	/* The view shown, one of the three. */
+	for (mode = CAL_MODE_MONTH; mode <= CAL_MODE_DAY; mode++) {
+		state = 0;
+		if (mode == calendar->view.mode)
+			state = KL_ACTION_CHECKED;
+		(void)kl_window_set_action_state(calendar->window, CAL_ACTION_MONTH + (unsigned)mode, state);
+	}
 
 	/* Checked while the motion is reduced. */
 	state = 0;
@@ -1773,14 +1823,48 @@ cal_menu_set(
 	struct cal_window *calendar)
 {
 	struct kl_menu_entry entries[sizeof(cal_menu) / sizeof(cal_menu[0])];
+
+	memcpy(entries, cal_menu, sizeof(entries));
+	cal_menu_words(calendar, entries, sizeof(entries) / sizeof(entries[0]));
+	(void)kl_window_set_menu(calendar->window, entries, sizeof(entries) / sizeof(entries[0]));
+	calendar->menu_mode = calendar->view.mode;
+}
+
+/* Gives the rows of a menu their words for the view shown, in the desktop's language. */
+static void
+cal_menu_words(
+	const struct cal_window *calendar,
+	struct kl_menu_entry *entries,
+	size_t count)
+{
 	size_t index;
 
-	for (index = 0; index < sizeof(cal_menu) / sizeof(cal_menu[0]); index++) {
-		entries[index] = cal_menu[index];
+	for (index = 0; index < count; index++) {
+		if (entries[index].action == CAL_ACTION_PREVIOUS)
+			entries[index].label = cal_step_labels[calendar->view.mode][0];
+		else if (entries[index].action == CAL_ACTION_NEXT)
+			entries[index].label = cal_step_labels[calendar->view.mode][1];
+
+		/* A separator has no words. */
 		if (entries[index].label[0] != '\0')
-			entries[index].label = kl_tr(cal_menu[index].label);
+			entries[index].label = kl_tr(entries[index].label);
 	}
-	(void)kl_window_set_menu(calendar->window, entries, sizeof(entries) / sizeof(entries[0]));
+}
+
+/* Opens the menu of the three dots under them. */
+static void
+cal_more_open(
+	struct cal_window *calendar)
+{
+	struct kl_menu_entry entries[sizeof(cal_more) / sizeof(cal_more[0])];
+	const struct kl_rect *dots;
+	int error;
+
+	memcpy(entries, cal_more, sizeof(entries));
+	cal_menu_words(calendar, entries, sizeof(entries) / sizeof(entries[0]));
+	dots = &calendar->view.more;
+	error = kl_window_popup_menu(calendar->window, entries, sizeof(entries) / sizeof(entries[0]), cal_pixel(dots->x, calendar->scale), cal_pixel(dots->y + dots->height + 4, calendar->scale));
+	cal_log("MORE error=%d", error);
 }
 
 /* Draws everything again in a new language. */
@@ -2286,6 +2370,12 @@ cal_view_asked(
 	if (action == 0U)
 		return;
 	calendar->view.ask = 0U;
+	if (action == CAL_ACTION_MORE) {
+		cal_more_open(calendar);
+		return;
+	}
+
+	/* An action, as from the menu. */
 	cal_action(calendar, action);
 	cal_dirty(calendar, "action");
 }
