@@ -60,6 +60,8 @@ static void bounds_walk(const struct layout_box *box, const struct dom_node *nod
 static int bounds_inside(const struct layout_box *box, const struct dom_node *node);
 static int bounds_boxed_in(const struct layout_box *box, const struct layout_box *own);
 static void bounds_lines(const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect, int *found);
+static void bounds_down(const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, const struct dom_node *node,
+    layout_unit start, layout_unit length, struct layout_rect *rect, int *found);
 static void bounds_add(struct layout_rect *rect, int *found, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static layout_unit bounds_hang_pulled(const struct layout_line *line);
 static layout_unit bounds_hang_step(const struct layout_fragment *fragment, layout_unit *pushed, layout_unit *pulled);
@@ -416,16 +418,7 @@ bounds_lines(
 			/* Vertical lines advance in physical y and occupy their line's physical x band. */
 			length = bounds_edge_trim(fragment, node, box->vertical_inline, &shift);
 			if (box->vertical_inline) {
-				x = left + line->y;
-				y = top + line->left + fragment->x + shift;
-				if (fragment->box != NULL && fragment->box->kind == LAYOUT_REPLACED && fragment->box->node == node) {
-					piece = fragment->box;
-					bounds_add(rect, found, x + piece->margin[CSS_LEFT], y + piece->margin[CSS_TOP],
-					    piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT],
-					    piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM]);
-					continue;
-				}
-				bounds_add(rect, found, x, y, line->height, length);
+				bounds_down(box, line, fragment, node, line->left + fragment->x + shift, length, rect, found);
 				continue;
 			}
 
@@ -447,6 +440,55 @@ bounds_lines(
 
 	/* Succeeded: all actual line fragments were considered without creating boxes. */
 	return;
+}
+
+/*
+ * Unions the rectangle of a piece of a vertical line, which starts at a place along the line and is as long as length.  Across
+ * the line it reaches from its font's descent to its ascent beside the line's baseline, as it is painted.
+ */
+static void
+bounds_down(
+	const struct layout_box *block,
+	const struct layout_line *line,
+	const struct layout_fragment *fragment,
+	const struct dom_node *node,
+	layout_unit start,
+	layout_unit length,
+	struct layout_rect *rect,
+	int *found)
+{
+	const struct layout_box *piece;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+
+	/* The ascent is toward the right and the line runs down, except in sideways-lr, whose lines run up. */
+	x = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT] + line->y;
+	y = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
+	if (block->vertical_inline == 2) {
+		x += line->baseline + fragment->shift - fragment->ascent;
+		y += block->height - start - length;
+	} else {
+		x += line->height - line->baseline - fragment->shift - fragment->descent;
+		y += start;
+	}
+	width = fragment->ascent + fragment->descent;
+	piece = fragment->box;
+
+	/* An inline replaced box's piece is its margin box: the box itself is inside the margins. */
+	if (piece != NULL && piece->kind == LAYOUT_REPLACED && piece->node == node) {
+		x += piece->margin[CSS_LEFT];
+		y += piece->margin[CSS_TOP];
+		width -= piece->margin[CSS_LEFT] + piece->margin[CSS_RIGHT];
+		length = piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM];
+	}
+
+	/* An inline box's side is as wide as its border box. */
+	if (piece != NULL && piece->kind == LAYOUT_INLINE && (fragment->edge == 1 || fragment->edge == 2)) {
+		x -= piece->border[CSS_LEFT] + piece->padding[CSS_LEFT];
+		width += piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT];
+	}
+	bounds_add(rect, found, x, y, width, length);
 }
 
 /* Unions positive rectangles while preserving the first actual empty rectangle as a fallback. */
@@ -2160,15 +2202,7 @@ bounds_line_walk(
 				previous = unit;
 				length = bounds_edge_trim(fragment, node, box->vertical_inline, &shift);
 				if (box->vertical_inline) {
-					x = left + line->y;
-					y = top + line->left + fragment->x + shift;
-					if (fragment->box != NULL && fragment->box->kind == LAYOUT_REPLACED && fragment->box->node == node) {
-						bounds_add(&rect, &found, x + fragment->box->margin[CSS_LEFT], y + fragment->box->margin[CSS_TOP],
-						    fragment->box->border[CSS_LEFT] + fragment->box->padding[CSS_LEFT] + fragment->box->width + fragment->box->padding[CSS_RIGHT] + fragment->box->border[CSS_RIGHT],
-						    fragment->box->border[CSS_TOP] + fragment->box->padding[CSS_TOP] + fragment->box->height + fragment->box->padding[CSS_BOTTOM] + fragment->box->border[CSS_BOTTOM]);
-						continue;
-					}
-					bounds_add(&rect, &found, x, y, line->height, length);
+					bounds_down(box, line, fragment, node, line->left + fragment->x + shift, length, &rect, &found);
 					continue;
 				}
 				x = left + line->left + fragment->x + shift;
