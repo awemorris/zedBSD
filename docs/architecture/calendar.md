@@ -841,10 +841,10 @@ Host test: `tests/calendarsync-google-json-host-test.sh`.
 
 #### The requests
 
-`calendarsync/google-write.c` sends the changes that wait: a new event, a
-change and a removal of a whole event or series.  A change of one turn and an
-answer to an invitation are not sent yet.  The calendars stay looked at only
-(`writes` 0 in the service's row) until the writing side is whole.
+`calendarsync/google-write.c` and `google-turn.c` send the changes that wait:
+a new event, a change and a removal of an event, a series or one turn of it,
+and an answer to an invitation.  The calendars stay looked at only (`writes` 0
+in the service's row) until the writing side is whole.
 
 | Change | Request | Id | `If-Match` | `sendUpdates` |
 | --- | --- | --- | --- | --- |
@@ -866,7 +866,40 @@ other changes go on.  After a change of the times or rules of a series the
 next round is started at once, for its turns.  The log names the operation,
 its result and the HTTP status only.
 
-Host test: `tests/calendarsync-google-write-host-test.sh`.
+A change and a removal of one turn, and an answer to one, carry the series'
+key and the turn's original start.  The series is the table's record, or is
+read from the service when the table has none; its start gives the clock the
+turn is named on.  The turn is then asked for with `GET
+…/events/{series}/instances?originalStart=…&showDeleted=true`, which finds it
+whether it stands where the rule puts it, was moved or was removed.  The
+original start is the moment of UTC of the name, or the day.
+
+| The lookup finds | Change of the turn | Removal of the turn |
+| --- | --- | --- |
+| The turn | `PATCH` of its id on its own `etag`, without `recurrence` | `DELETE` of its id |
+| A cancelled turn, or no series (404, 410) | Blocked as `conflict` | Done; the table is left to the next round |
+| No turn at that time | Refused as `refused` | Refused as `refused` |
+
+The record the service answers is written under the turn's own key; a removed
+one is kept there as a removed turn, so that the rule does not show it again
+before the next round.
+
+An answer is a `PATCH` of the event or the turn with `attendeesOmitted` and
+one's own row only, which leaves the other people as they are.  It names
+`sendUpdates` `all` when the organizer is to be told, else `none`.  An answer
+the service has already is not sent; the organizer's own event, and an
+invitation the account has no row in, are refused as `not_invited`.  An
+invitation that is gone is declined, but cannot be accepted.  A declined one
+stays in the calendar, as at the service.
+
+"This and later" parts a series in two.  The turns the service removed
+meanwhile are asked for with `GET …/events?iCalUID=…&singleEvents=false&showDeleted=true`,
+page after page: the series' cancelled turns from the cut on, and its excluded
+times, so that the new series leaves them out too.
+
+Host tests: `tests/calendarsync-google-write-host-test.sh`,
+`tests/calendarsync-google-turn-host-test.sh` and
+`tests/calendarsync-all-host-test.sh OUTDIR google`.
 
 ### What a CalDAV object gives
 

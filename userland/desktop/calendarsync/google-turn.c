@@ -41,6 +41,7 @@ static char *turn_listing_url(const char *base, const char *calendar, const char
 static int turn_cancelled(const struct ce_item *series, const char *stream, const char *zone, const char *from, struct mj_value *element, struct mj_value *names);
 static int turn_excluded(const struct ce_item *master, const char *from, struct mj_value *names);
 static int turn_name_add(struct mj_value *names, const char *name, const char *from);
+static int turn_copy(const struct mj_value *element, struct mj_value **copy);
 
 /*
  * The record of the event a turn's series is under key: the table's when it
@@ -450,7 +451,7 @@ turn_take(
 	if (error == 0)
 		error = ol_key(key, sizeof(key), stream, id);
 	if (error == 0)
-		error = cs_json_copy(element, &raw);
+		error = turn_copy(element, &raw);
 	if (error == 0) {
 		copy = strdup(key);
 		if (copy == NULL)
@@ -664,5 +665,31 @@ turn_name_add(
 	mj_append(names, value);
 
 	/* Succeeded: the name is in the array. */
+	return 0;
+}
+
+/* A copy of an element of an answer that outlives it; the caller's. */
+static int
+turn_copy(
+	const struct mj_value *element,
+	struct mj_value **copy)
+{
+	char *text;
+	size_t length;
+	int error;
+
+	/* Written and read again, which the reader of JSON makes a tree of its own. */
+	*copy = NULL;
+	text = NULL;
+	length = 0U;
+	error = ol_json_write(element, &text, &length);
+	if (error != 0)
+		return error;
+	error = ol_json_parse(text, length, copy);
+	free(text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the copy is the caller's. */
 	return 0;
 }

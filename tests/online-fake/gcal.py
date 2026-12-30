@@ -26,7 +26,8 @@
 # each reading of that event one is applied, as somebody else's change.  The
 # change ops "event_patch" {"calendar","id","patch"} and "event_erase"
 # {"calendar","id"} change and forget an event.  get_data also gives each
-# write (op, id, sendUpdates, body, status), the mails sent and the events.
+# write (op, id, sendUpdates, body, status), the mails sent, the events and
+# "lines", the turns of January to March 2027 as "title|MM-DDTHH:MM" of UTC.
 #
 # The turns of a series are those its rule gives on the clock of its zone
 # (DAILY and WEEKLY, with INTERVAL, BYDAY, COUNT, UNTIL, EXDATE and RDATE),
@@ -372,6 +373,29 @@ class GoogleStore:
                 return turn_of(master, when)
         return None
 
+    def lines(self):
+        """The turns of January to March 2027, each with its title and start."""
+        low = datetime.datetime(2027, 1, 1, tzinfo=UTC)
+        high = datetime.datetime(2027, 4, 1, tzinfo=UTC)
+        shown = []
+        for events in self.events.values():
+            for event_id, event in events.items():
+                if event.get("status") == "cancelled" or "recurringEventId" in event:
+                    continue
+                if "recurrence" not in event:
+                    shown.append(event)
+                    continue
+                for when in occurrences(event):
+                    turn = events.get(event_id + "_" + suffix_of(when)) or turn_of(event, when)
+                    if turn.get("status") != "cancelled":
+                        shown.append(turn)
+        found = []
+        for event in shown:
+            start = instant(event.get("start"))
+            if start is not None and low <= start < high:
+                found.append(f"{event.get('summary', '')}|{start.astimezone(UTC):%m-%dT%H:%M}")
+        return found
+
     def get_event(self, calendar_id, event_id):
         event = self.lookup(calendar_id, event_id)
         if event is None:
@@ -665,4 +689,5 @@ def get_stats():
 def get_data():
     with store.lock:
         return {"requests": list(store.requests), "writes": list(store.writes),
-                "mails": list(store.mails), "events": json.loads(json.dumps(store.events))}
+                "mails": list(store.mails), "events": json.loads(json.dumps(store.events)),
+                "lines": store.lines()}
