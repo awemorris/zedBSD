@@ -15,6 +15,7 @@
 
 #include "userland/desktop/mailsync/gmail-json.h"
 #include "userland/desktop/mailsync/remote.h"
+#include "userland/desktop/mailsync/send.h"
 #include "userland/desktop/mediastorage/json.h"
 
 #include <stddef.h>
@@ -71,6 +72,9 @@ void gm_search(struct mail_line *line, const char *text, int64_t serial, struct 
 void gm_read(struct mail_line *line, const char *stream, const char *id, int read, struct ol_outcome *outcome);
 void gm_move(struct mail_line *line, const char *stream, const char *id, const struct mb_folder *to, char **new_id, struct ol_outcome *outcome);
 void gm_where(struct mail_line *line, const char *stream, const char *id, char now[MB_STREAM_ROOM], struct ol_outcome *outcome);
+
+/* struct mail_remote's sender (gmail-send.c). */
+extern const struct mail_sender gm_sender;
 
 /* struct mail_remote's page (gmail-read.c). */
 void gm_page(struct mail_line *line, const struct mb_folder *folder, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);

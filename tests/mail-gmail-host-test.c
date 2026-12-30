@@ -2613,7 +2613,7 @@ static const struct move_case move_cases[] = {
 	{ "TRASH", "Label_7", BOTH("Label_7", Q("TRASH")) },
 	{ "TRASH", "archive", OFF(Q("INBOX") "," Q("TRASH")) },
 	{ "Label_8", "INBOX", BOTH("INBOX", Q("Label_8")) },
-	{ "Label_8", "TRASH", BOTH("TRASH", Q("INBOX") "," Q("Label_8")) },
+	{ "Label_8", "TRASH", BOTH("TRASH", Q("INBOX")) },
 	{ "Label_8", "SPAM", BOTH("SPAM", Q("INBOX") "," Q("Label_8")) },
 	{ "Label_8", "Label_7", BOTH("Label_7", Q("Label_8")) },
 	{ "Label_8", "archive", OFF(Q("INBOX") "," Q("Label_8")) },
@@ -2908,6 +2908,8 @@ test_where(void)
 	data_message(data, sizeof(data), "w5", "\"Label_7\",\"Label_8\"", OLD_DATE, "");
 	data_message(data, sizeof(data), "w6", "", OLD_DATE, "");
 	data_message(data, sizeof(data), "w7", "\"IMPORTANT\"", OLD_DATE, "");
+	data_message(data, sizeof(data), "w8", "\"Label_7\",\"TRASH\"", OLD_DATE, "");
+	data_message(data, sizeof(data), "w9", "\"Label_7\",\"SPAM\"", OLD_DATE, "");
 	data_end(data, sizeof(data));
 	serve(data);
 	env_open(&env, "v3");
@@ -2917,6 +2919,8 @@ test_where(void)
 	where_is(&env, "Label_7", "w2", "SPAM");
 	where_is(&env, "SPAM", "w3", "INBOX");
 	where_is(&env, "Label_7", "w3", "Label_7");
+	where_is(&env, "Label_7", "w8", "TRASH");
+	where_is(&env, "Label_7", "w9", "SPAM");
 	where_is(&env, "INBOX", "w4", "DRAFT");
 	where_is(&env, "INBOX", "w5", "Label_8");
 	where_is(&env, "Label_7", "w5", "Label_7");
