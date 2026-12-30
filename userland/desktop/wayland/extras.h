@@ -32,6 +32,13 @@ void kwl_cursor_images_destroy(struct kwl_server *server);
 int kwl_cursor_images_create(struct kwl_server *server);
 void kwl_cursor_images_rescale(struct kwl_server *server);
 const struct kwl_import *kwl_cursor_image(const struct kwl_server *server, int32_t *hotspot_x, int32_t *hotspot_y);
+/*
+ * The compositor's own cursors kwl_cursor_frame shows besides a frame's
+ * edges: moving a rectangle and drawing one (the recording's area).
+ */
+#define KWL_CURSOR_OWN_MOVE	0x100U
+#define KWL_CURSOR_OWN_CROSS	0x200U
+
 void kwl_cursor_frame(struct kwl_server *server, uint32_t edges);
 
 int kwl_viewport_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);

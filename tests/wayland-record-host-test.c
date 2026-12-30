@@ -128,6 +128,7 @@ static unsigned draws;
 static unsigned drawns;
 static unsigned resends;
 static int drawn_failed;
+static VkRect2D drawn_area;
 static int64_t drawn_time;
 static int open_error;
 static unsigned draw_answer = 1U;
@@ -167,6 +168,8 @@ static void check_secret(void);
 static void check_reasons(void);
 static void check_disk(void);
 static void check_file_words(void);
+static void check_area(void);
+static void recorder_ready_sized(uint32_t width, uint32_t height);
 static void send_status(uint64_t disk_free);
 static void end_told(int error, uint32_t flags, const char *path);
 static void check_endings(void);
@@ -228,6 +231,7 @@ main(void)
 	check_reasons();
 	check_disk();
 	check_file_words();
+	check_area();
 
 	printf("wayland-record-host-test: %s (%u checks, %u failed)\n", failed == 0U ? "PASS" : "FAIL", checks, failed);
 	free(compose);
@@ -305,6 +309,7 @@ reset(void)
 	sound_reachable = 1U;
 	panel_open = 0;
 	panel_opens = 0U;
+	memset(&drawn_area, 0, sizeof(drawn_area));
 }
 
 /* Reads every message the compositor sent, and notices its end of the socket. */
@@ -384,6 +389,15 @@ static void
 recorder_slots_ready(
 	uint32_t width)
 {
+	recorder_ready_sized(width, TEST_HEIGHT);
+}
+
+/* Sends four slots and a READY of a size. */
+static void
+recorder_ready_sized(
+	uint32_t width,
+	uint32_t height)
+{
 	struct record_slot slot;
 	struct record_ready ready;
 	unsigned index;
@@ -404,9 +418,9 @@ recorder_slots_ready(
 	record_header_set(&ready.header, RECORD_READY, sizeof(ready));
 	ready.slots = 4U;
 	ready.width = width;
-	ready.height = TEST_HEIGHT;
+	ready.height = height;
 	ready.coded_width = (width + 15U) / 16U * 16U;
-	ready.coded_height = TEST_HEIGHT;
+	ready.coded_height = (height + 15U) / 16U * 16U;
 	recorder_send(&ready, -1);
 }
 
@@ -484,6 +498,7 @@ begin(
 {
 	struct kwl_record_choice choice;
 
+	memset(&choice, 0, sizeof(choice));
 	choice.sound = sound;
 	choice.microphone = microphone;
 	choice.full = full;
@@ -792,6 +807,8 @@ check_pictures(void)
 	/* A frame takes a picture and says when the display shows it. */
 	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 	expect(draws == 1U && compose->recorded == 1U, "the frame takes a picture");
+	expect(drawn_area.offset.x == 0 && drawn_area.offset.y == 0 && drawn_area.extent.width == TEST_WIDTH &&
+	    drawn_area.extent.height == TEST_HEIGHT, "the whole desktop is taken");
 	kwl_record_frame_done(server, compose->recorded, 0);
 	expect(drawns == 1U && drawn_failed == 0 && drawn_time > 0, "the frame's completion reaches the picture");
 
@@ -2165,14 +2182,13 @@ kwl_record_pictures_draw(
 	struct kwl_list *command,
 	VkImage source,
 	VkImageLayout layout,
-	uint32_t width,
-	uint32_t height)
+	const VkRect2D *area)
 {
 	(void)pictures;
 	(void)command;
 	(void)source;
 	(void)layout;
-	expect(width == TEST_WIDTH && height == TEST_HEIGHT, "the whole desktop is taken");
+	drawn_area = *area;
 	if (draw_answer != 0U)
 		draws++;
 	return draw_answer;
@@ -2524,4 +2540,75 @@ vkGetInstanceProcAddr(
 	(void)instance;
 	(void)name;
 	return NULL;
+}
+
+/*
+ * A recording of an area: START and the copy take the rectangle, READY is
+ * checked against it, its place is told while it counts and runs, and one
+ * that lies outside the display does not start.
+ */
+static void
+check_area(void)
+{
+	const union record_message *message;
+	struct kwl_record_choice choice;
+	VkRect2D area;
+
+	memset(&choice, 0, sizeof(choice));
+	choice.range = KWL_RECORD_AREA;
+	choice.area.offset.x = 320;
+	choice.area.offset.y = 200;
+	choice.area.extent.width = 640U;
+	choice.area.extent.height = 360U;
+
+	/* The START has the area's size; the copy takes it; kwl_record_area tells it until the end. */
+	reset();
+	expect(kwl_record_area(&area) == 0, "no area with nothing recorded");
+	expect(kwl_record_begin(server, &choice) == 0, "the area is taken");
+	expect(kwl_record_area(&area) == 1 && area.offset.x == 320 && area.offset.y == 200 && area.extent.width == 640U, "told while counting");
+	spawn_deliver(0);
+	tick();
+	message = recorder_last(RECORD_START);
+	expect(message != NULL && message->start.width == 640U && message->start.height == 360U, "START has the area's size");
+	recorder_ready_sized(640U, 360U);
+	tick();
+	expect(opens == 1U, "READY of the area's size opens the pictures");
+	clock_ms += 3000U;
+	tick();
+	expect(kwl_record_active() && kwl_record_area(&area) == 1, "told while running");
+	kwl_record_draw(server, NULL, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	expect(draws == 1U && drawn_area.offset.x == 320 && drawn_area.offset.y == 200 && drawn_area.extent.width == 640U &&
+	    drawn_area.extent.height == 360U, "the frame's copy takes the area");
+	kwl_record_frame_done(server, compose->recorded, 0);
+	kwl_record_toggle(server, "test");
+	tick();
+	tick();
+	expect(kwl_record_area(&area) == 0, "not told while it saves");
+	recorder_done(0, "/home/someone/Videos/area.mp4");
+	recorder_close();
+	tick();
+	expect(!kwl_record_busy(), "off");
+
+	/* A READY larger than the area is not this recording's. */
+	reset();
+	(void)kwl_record_begin(server, &choice);
+	spawn_deliver(0);
+	tick();
+	recorder_ready_sized(660U, 360U);
+	tick();
+	expect(opens == 0U && !kwl_record_busy(), "a READY wider than the area ends it");
+
+	/* An area that lies outside the display starts nothing. */
+	reset();
+	choice.area.offset.x = 1000;
+	expect(kwl_record_begin(server, &choice) == ENODEV && spawns == 0U && !kwl_record_busy(), "an area past the display");
+	expect(strcmp(told_body, "This display cannot be captured.") == 0, "and it is told");
+
+	/* The whole screen tells no area. */
+	reset();
+	(void)begin(0U, 0U, 0U);
+	expect(kwl_record_area(&area) == 0, "a screen recording has no area");
+	kwl_record_cancel(server, "test");
+	spawn_deliver(0);
+	tick();
 }
