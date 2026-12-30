@@ -9,7 +9,8 @@
  * Text Editor reads UTF-16, ISO-2022-JP, EUC-JP and Shift_JIS files as
  * UTF-8 text and saves them in the encoding they were read in; a text the
  * encoding cannot hold is saved as UTF-8, and a save that fails leaves the
- * file and its encoding as they were.
+ * file and its encoding as they were.  A file whose bytes a save would
+ * write another way is told so.
  *
  *   test FOLDER	an empty folder of the test's own
  */
@@ -42,7 +43,9 @@ static int same(const char *path, const char *bytes, size_t size);
 static int load(const char *path, struct te_buffer *buffer, struct te_file_info *info);
 static int text_is(const struct te_buffer *buffer, const char *text);
 static void keeps(const char *what, const char *bytes, size_t size, const char *utf8, int encoding, const char *added, const char *saved, size_t saved_size);
+static void reshapes(const char *what, const char *bytes, size_t size, const char *utf8, int encoding, const char *saved, size_t saved_size);
 static void check_cases(void);
+static void check_reshaped(void);
 static void check_refused(void);
 static void check_fallback(void);
 
@@ -63,6 +66,7 @@ main(
 
 	/* Every case. */
 	check_cases();
+	check_reshaped();
 	check_refused();
 	check_fallback();
 
@@ -215,6 +219,8 @@ keeps(
 	expect(info.encoding == encoding, name);
 	snprintf(name, sizeof(name), "%s: text", what);
 	expect(text_is(&buffer, utf8), name);
+	snprintf(name, sizeof(name), "%s: no bytes change form", what);
+	expect(info.reshaped == 0, name);
 
 	/* Saved untouched, it is the same bytes. */
 	error = te_file_write("f.txt", &buffer, &info);
@@ -266,6 +272,83 @@ check_cases(void)
 	/* Half-width katakana: EUC-JP cannot read the last byte. */
 	keeps("half-width", KANA_SJIS, 3, KANA_UTF8, WB_ENCODING_SHIFT_JIS,
 	      "a", KANA_SJIS "a", 4);
+}
+
+/*
+ * One file whose bytes a save writes another way: read, told so, saved (the
+ * bytes given, the same characters).
+ */
+static void
+reshapes(
+	const char *what,
+	const char *bytes,
+	size_t size,
+	const char *utf8,
+	int encoding,
+	const char *saved,
+	size_t saved_size)
+{
+	struct te_buffer buffer;
+	struct te_file_info info;
+	char name[256];
+	int error;
+
+	/* The file, read and told. */
+	put("r.txt", bytes, size);
+	error = load("r.txt", &buffer, &info);
+	snprintf(name, sizeof(name), "%s: read", what);
+	expect(error == 0, name);
+	if (error != 0)
+		return;
+	snprintf(name, sizeof(name), "%s: encoding %d (%s)", what, info.encoding, te_encoding_name(info.encoding));
+	expect(info.encoding == encoding, name);
+	snprintf(name, sizeof(name), "%s: text", what);
+	expect(text_is(&buffer, utf8), name);
+	snprintf(name, sizeof(name), "%s: told", what);
+	expect(info.reshaped == 1, name);
+
+	/* Saved, the characters are written the encoding's way. */
+	error = te_file_write("r.txt", &buffer, &info);
+	snprintf(name, sizeof(name), "%s: saved", what);
+	expect(error == 0 && info.encoding == encoding && same("r.txt", saved, saved_size), name);
+	te_buffer_free(&buffer);
+}
+
+/* Duplicate codes, an older escape, and a choice settled by writing back. */
+static void
+check_reshaped(void)
+{
+	struct te_buffer buffer;
+	struct te_file_info info;
+	const char *first;
+	const char *second;
+	size_t first_length;
+	size_t second_length;
+	int error;
+
+	/* U+2252 as NEC row 13 has it (87 90), which a save writes as 81 e0. */
+	reshapes("nec duplicate", NIHONGO_SJIS "\x87\x90\n", 9, NIHONGO_UTF8 "\xe2\x89\x92\n", WB_ENCODING_SHIFT_JIS,
+		 NIHONGO_SJIS "\x81\xe0\n", 9);
+
+	/* ISO-2022-JP with the escape of JIS X 0208-1978, which a save writes as 1983's. */
+	reshapes("jis 1978", "\x1b$@F|K\\8l\x1b(B\n", 13, NIHONGO_UTF8 "\n", WB_ENCODING_ISO_2022_JP,
+		 NIHONGO_JIS "\n", 13);
+
+	/*
+	 * EUC-JP bytes (a half-width katakana, then a kanji of JIS) that also
+	 * read as Shift_JIS, with no half-width katakana but with a code a save
+	 * would write elsewhere: the reading that writes them back is taken.
+	 */
+	put("r.txt", "\x8e\xb1\xed\xa1\n", 5);
+	error = load("r.txt", &buffer, &info);
+	expect(error == 0 && info.encoding == WB_ENCODING_EUC_JP && info.reshaped == 0, "settled by writing back: EUC-JP");
+	if (error != 0)
+		return;
+	te_buffer_segments(&buffer, &first, &first_length, &second, &second_length);
+	expect(first_length >= 3U && memcmp(first, "\xef\xbd\xb1", 3) == 0, "settled by writing back: its katakana");
+	error = te_file_write("r.txt", &buffer, &info);
+	expect(error == 0 && same("r.txt", "\x8e\xb1\xed\xa1\n", 5), "settled by writing back: saved as it was");
+	te_buffer_free(&buffer);
 }
 
 /* Files that are not plain text, and bytes of no encoding. */
