@@ -155,6 +155,11 @@ static EFI_STATUS EFIAPI fake_read_key_ex(struct efi_simple_text_input_ex_protoc
 static EFI_STATUS EFIAPI fake_read_key(struct efi_simple_text_input_protocol *self, EFI_INPUT_KEY *key);
 static struct fake_variable *find_variable(const CHAR16 *name, const EFI_GUID *guid);
 static void put_variable(const char *name, const EFI_GUID *guid, const void *data, UINTN size);
+static void push_key(uint16_t scan, CHAR16 character, UINT32 state);
+static void reset_keys(void);
+static void add_others(void);
+static int others_unchanged(void);
+static void fill_body(uint8_t *body, size_t size);
 static void test_keys(void);
 static void test_plain_keys(void);
 static void test_list(void);
@@ -1080,7 +1085,7 @@ test_list(void)
 	check(list.items[0].number == 0, "no inode on FAT");
 	check(list.items[0].size == 100, "the size");
 	check(list.items[0].kind == ZBL_BOOT_ITEM_KERNEL, "the kind");
-	/* 2026-01-02 03:04:05 is 1767323045 seconds after 1970. */
+	/* The date add_file() gives, in seconds since 1970. */
 	check(list.items[0].modified == 1767323045, "an unknown time zone adds nothing");
 	check(open_handles() == 0, "no file left open");
 
@@ -1334,7 +1339,7 @@ fill_body(
 static void
 test_write(void)
 {
-	/* The order of the design, with the read back in pieces of 512 bytes. */
+	/* Remove the old, create, write, flush, close, then read back in pieces of 512 bytes. */
 	static const char *const with_old[] = {
 		"open \\zedtry.cfg rw",
 		"delete",
@@ -1369,7 +1374,7 @@ test_write(void)
 		if (strcmp(log_lines[index], with_old[index]) != 0)
 			same = 0;
 	}
-	check(same, "the order of the design");
+	check(same, "the order of the calls");
 	check(others_unchanged(), "the others are unchanged");
 	check(open_handles() == 0, "no file left open");
 

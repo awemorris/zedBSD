@@ -88,8 +88,14 @@ zbl_uefi_files_list(
 	unsigned examined;
 	int listed;
 
-	/* Refuses a call without its objects or its services. */
-	if (root == 0 || list == 0 || root->Read == 0 || root->SetPosition == 0)
+	/* Refuses a call without its list. */
+	if (list == 0)
+		return EFI_INVALID_PARAMETER;
+
+	/* Refuses a volume without the services. */
+	if (root == 0 ||
+	    root->Read == 0 ||
+	    root->SetPosition == 0)
 		return EFI_UNSUPPORTED;
 
 	/* Reads the directory from its start. */
@@ -152,8 +158,12 @@ zbl_uefi_file_read(
 	EFI_STATUS status;
 	enum zbl_boot_file_state state;
 
-	/* Refuses a call without its objects or its service. */
-	if (root == 0 || root->Open == 0 || path == 0 || size == 0 || (buffer == 0 && capacity != 0U))
+	/* Refuses a call without its objects or its service: nothing is known of the file. */
+	if (root == 0 ||
+	    root->Open == 0 ||
+	    path == 0 ||
+	    size == 0 ||
+	    (buffer == 0 && capacity != 0U))
 		return ZBL_BOOT_FILE_UNREADABLE;
 	*size = 0U;
 
@@ -242,7 +252,11 @@ zbl_uefi_trial_write(
 	/* Refuses a call without its objects or its service. */
 	if (root == 0 || root->Open == 0)
 		return EFI_UNSUPPORTED;
-	if (bytes == 0 || size == 0U || size > MENU_TRIAL_SIZE_MAX)
+
+	/* Refuses bytes that are no trial configuration. */
+	if (bytes == 0 ||
+	    size == 0U ||
+	    size > MENU_TRIAL_SIZE_MAX)
 		return EFI_INVALID_PARAMETER;
 
 	/* Removes the old trial, then writes the new one and reads it back. */

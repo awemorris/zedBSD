@@ -73,7 +73,7 @@ zbl_uefi_try_variable_set(
 	UINTN size;
 	uint64_t read_hash;
 	uint8_t written[ZBL_BOOT_TRY_SIZE];
-	uint8_t read[ZBL_BOOT_TRY_SIZE * 2U];
+	uint8_t stored[ZBL_BOOT_TRY_SIZE * 2U];
 	int usable;
 
 	/* Refuses a firmware without variables. */
@@ -90,14 +90,14 @@ zbl_uefi_try_variable_set(
 
 	/* Reads it back, into room for more so that a wrong size shows. */
 	attributes = 0U;
-	size = sizeof(read);
-	status = runtime->GetVariable(menu_try_name, &menu_try_space, &attributes, &size, read);
+	size = sizeof(stored);
+	status = runtime->GetVariable(menu_try_name, &menu_try_space, &attributes, &size, stored);
 	if (!EFI_ERROR(status) && size != ZBL_BOOT_TRY_SIZE)
 		status = EFI_DEVICE_ERROR;
 
 	/* Compares the value that stands. */
 	if (!EFI_ERROR(status)) {
-		read_hash = little_endian(read);
+		read_hash = little_endian(stored);
 		if (read_hash != hash)
 			status = EFI_DEVICE_ERROR;
 	}
@@ -233,7 +233,9 @@ zbl_uefi_reset_system(
 	int type;
 
 	/* Without the service there is nothing to call. */
-	if (system == 0 || system->RuntimeServices == 0 || system->RuntimeServices->ResetSystem == 0)
+	if (system == 0 ||
+	    system->RuntimeServices == 0 ||
+	    system->RuntimeServices->ResetSystem == 0)
 		return;
 
 	/* A restart starts the firmware over; power off turns the machine off. */
@@ -254,7 +256,9 @@ zbl_uefi_watchdog_off(
 	EFI_SYSTEM_TABLE *system)
 {
 	/* Without the service there is no watchdog to stop. */
-	if (system == 0 || system->BootServices == 0 || system->BootServices->SetWatchdogTimer == 0)
+	if (system == 0 ||
+	    system->BootServices == 0 ||
+	    system->BootServices->SetWatchdogTimer == 0)
 		return;
 
 	/* A time of zero disables the timer. */
