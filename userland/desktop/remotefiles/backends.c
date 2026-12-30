@@ -15,10 +15,12 @@
 #include <string.h>
 
 #include "userland/desktop/remotefiles/sftp.h"
+#include "userland/desktop/remotefiles/smb.h"
 
 /* The tables in the order the app offers them; they live as long as the program. */
 const struct rf_backend *const rf_backends[] = {
-	&rf_sftp_backend
+	&rf_sftp_backend,
+	&rf_smb_backend
 };
 
 /* How many there are. */

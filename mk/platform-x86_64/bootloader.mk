@@ -89,6 +89,7 @@ ZEFI_SOURCES := \
 	$(UEFI_LOADER)/screen.c \
 	$(UEFI_LOADER)/menu-run.c \
 	$(UEFI_LOADER)/partitions.c \
+	$(UEFI_LOADER)/boot-entries.c \
 	$(UEFI_LOADER)/mem.c \
 	bootloader/common/logo-path.c \
 	bootloader/common/boot-override.c \
@@ -162,6 +163,7 @@ $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/bootx64.o \
 			   $(BUILD)/uefi/screen.o \
 			   $(BUILD)/uefi/menu-run.o \
 			   $(BUILD)/uefi/partitions.o \
+			   $(BUILD)/uefi/boot-entries.o \
 			   $(BUILD)/uefi/common-canvas.o \
 			   $(BUILD)/uefi/common-menu-font.o \
 			   $(BUILD)/uefi/common-menu-font-data.o \
@@ -290,6 +292,10 @@ $(BUILD)/uefi/menu-run.o: $(UEFI_LOADER)/menu-run.c
 $(BUILD)/uefi/partitions.o: $(UEFI_LOADER)/partitions.c
 	@mkdir -p $(dir $@)
 	$(EFI_CC) $(EFI_CFLAGS) -c $< -o $@
+
+$(BUILD)/uefi/boot-entries.o: $(UEFI_LOADER)/boot-entries.c
+	@mkdir -p $(dir $@)
+	$(EFI_CC) $(EFI_CFLAGS) -I. -c $< -o $@
 
 $(BUILD)/uefi/common-canvas.o: bootloader/common/canvas.c
 	@mkdir -p $(dir $@)

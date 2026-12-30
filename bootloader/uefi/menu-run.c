@@ -18,6 +18,7 @@
 
 #include "menu-run.h"
 
+#include "boot-entries.h"
 #include "menu-firmware.h"
 #include "screen.h"
 #include "bootloader/common/boot-menu-draw.h"
@@ -30,11 +31,14 @@
 #define TEXT_NO_SETTINGS	"The firmware settings cannot be opened from here."
 #define TEXT_NO_RESET		"The firmware did not do it. Use the power button."
 #define TEXT_NO_SAVE		"Nothing can be saved here."
+#define TEXT_NO_NEXT		"The firmware did not take the choice. Use the firmware's own boot menu."
 
 /* The words shown while the firmware resets the machine, which can take many seconds. */
 #define TEXT_TO_SETTINGS	"Restarting into firmware settings..."
 #define TEXT_RESTART		"Restarting..."
 #define TEXT_POWER_OFF		"Turning off..."
+#define TEXT_TO_OTHER		"Restarting into "
+#define TEXT_TO_OTHER_END	"..."
 
 /* The pictures the menu is drawn on. */
 struct menu_pictures {
@@ -55,6 +59,8 @@ static int row_differs(const struct menu_pictures *pictures, uint32_t row);
 static void rows_write(const struct menu_pictures *pictures, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, uint32_t first, uint32_t count);
 static void machine_reset(struct zbl_uefi_menu_run *run, struct menu_pictures *pictures, enum zbl_uefi_reset kind, const char *text);
 static void firmware_settings(struct zbl_uefi_menu_run *run, struct menu_pictures *pictures);
+static void other_start(struct zbl_uefi_menu_run *run, struct menu_pictures *pictures);
+static size_t words_add(char *words, size_t used, size_t size, const char *text);
 
 /*
  * Shows the menu until a start or a leave is asked for, beginning with an
@@ -99,6 +105,10 @@ zbl_uefi_menu_run(
 			break;
 		case ZBL_MENU_FIRMWARE:
 			firmware_settings(run, &pictures);
+			pictures_draw(&pictures, run);
+			break;
+		case ZBL_MENU_START_OTHER:
+			other_start(run, &pictures);
 			pictures_draw(&pictures, run);
 			break;
 		case ZBL_MENU_RESTART:
@@ -299,6 +309,60 @@ machine_reset(
 	/* Resets the machine; the text gives way to the reason when it does not. */
 	zbl_uefi_reset_system(run->system, kind);
 	zbl_menu_refuse(run->menu, TEXT_NO_RESET);
+}
+
+/*
+ * Asks the firmware to start the entry chosen once at the next start, and
+ * restarts.  A firmware that refuses is told of and the machine goes on.
+ */
+static void
+other_start(
+	struct zbl_uefi_menu_run *run,
+	struct menu_pictures *pictures)
+{
+	const struct zbl_menu_other *other;
+	char words[ZBL_MENU_TEXT_SIZE];
+	EFI_STATUS status;
+	size_t used;
+
+	/* The menu asks only with an entry chosen. */
+	other = zbl_menu_other_chosen(run->menu);
+	if (other == 0)
+		return;
+
+	/* The one variable written; without it the machine does not restart. */
+	status = zbl_uefi_entry_next_set(run->system, other->number);
+	if (EFI_ERROR(status)) {
+		zbl_menu_refuse(run->menu, TEXT_NO_NEXT);
+		return;
+	}
+
+	/* Says which system comes next, and restarts. */
+	used = words_add(words, 0U, sizeof(words), TEXT_TO_OTHER);
+	used = words_add(words, used, sizeof(words), other->name);
+	(void)words_add(words, used, sizeof(words), TEXT_TO_OTHER_END);
+	machine_reset(run, pictures, ZBL_UEFI_RESET_RESTART, words);
+}
+
+/* Appends a text to words, cut to their room; returns the words' new length. */
+static size_t
+words_add(
+	char *words,
+	size_t used,
+	size_t size,
+	const char *text)
+{
+	size_t index;
+
+	/* Copies while there is room for the NUL. */
+	for (index = 0U; text[index] != '\0' && used + 1U < size; index++) {
+		words[used] = text[index];
+		used++;
+	}
+
+	/* Ends the words. */
+	words[used] = '\0';
+	return used;
 }
 
 /* Asks the firmware to open its settings at the next start, and restarts. */

@@ -11,15 +11,33 @@
 # Samba.
 #
 #   sh tests/smb-samba-host-test.sh
+#   sh tests/smb-samba-host-test.sh fake
+#
+# With "fake" the groups whose expectations the fake server (tests/smb-server-fake.py)
+# shares with Samba (remove, rename, share) run against it instead, to see
+# that the two behave alike; no Samba is needed.
 #
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-out=$root/build/tmp/smb-samba
-run=$out/run
+mode=${1:-samba}
 cc=${HOST_CC:-cc}
+case $mode in
+samba)
+	out=$root/build/tmp/smb-samba
+	run=$out/run
+	;;
+fake)
+	out=$root/build/tmp/smb-samba-fake
+	run=$out/run-$$
+	;;
+*)
+	echo "usage: sh tests/smb-samba-host-test.sh [fake]" >&2
+	exit 2
+	;;
+esac
 
-if [ ! -x /usr/sbin/smbd ] || [ ! -x /usr/bin/pdbedit ]; then
+if [ "$mode" = samba ] && { [ ! -x /usr/sbin/smbd ] || [ ! -x /usr/bin/pdbedit ]; }; then
 	echo "smb-samba: SKIP (no smbd and pdbedit)"
 	exit 77
 fi
@@ -63,24 +81,35 @@ timeout 300 "$cc" -std=c11 -O1 -g -Wall -Wextra -Werror -D_GNU_SOURCE \
 	"$root/tests/smb-samba-host-test.c" "$root/tests/smb-client-link.c" $objects -lpthread
 
 server=$root/tests/smb-samba-server.sh
-version=$(/usr/sbin/smbd --version | awk '{print $2}' | sed 's/\(-Debian\).*/\1/')
+version=fake
+if [ "$mode" = samba ]; then
+	version=$(/usr/sbin/smbd --version | awk '{print $2}' | sed 's/\(-Debian\).*/\1/')
+fi
 output=$out/output.log
 : >"$output"
 
 # Ends what runs, also when the run is interrupted.
 child=""
+fake=""
 cleanup() {
 	if [ -n "$child" ]; then
 		kill "$child" 2>/dev/null || true
 		child=""
 	fi
+	if [ -n "$fake" ]; then
+		kill "$fake" 2>/dev/null || true
+		fake=""
+	fi
+	[ "$mode" = samba ] || return 0
 	sh "$server" stop "$run" || true
 	: >"$run/private/password" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'echo "smb-samba: FAIL (interrupted)"; exit 1' INT TERM HUP
 
-sh "$server" account "$run"
+if [ "$mode" = samba ]; then
+	sh "$server" account "$run"
+fi
 
 total=0
 failed=0
@@ -141,6 +170,42 @@ group() {
 stop() {
 	sh "$server" stop "$run"
 }
+
+# The fake server in place of Samba: the share "files" and the account that runs
+# this, until its standard input, a fifo of this run, is closed.
+if [ "$mode" = fake ]; then
+	mkdir -p "$run/share" "$run/private"
+	printf '%s' fake-password >"$run/private/password"
+	mkfifo "$run/fake.in"
+	timeout 280 /usr/bin/python3 "$root/tests/smb-server-fake.py" --share "files=$run/share" \
+		--user "$(id -un):fake-password" --list-follows-links --log "$run/fake.log" \
+		<"$run/fake.in" >"$run/fake.out" &
+	fake=$!
+	exec 9>"$run/fake.in"
+	tries=0
+	until grep -q '^port ' "$run/fake.out" 2>/dev/null; do
+		tries=$((tries + 1))
+		[ $tries -lt 100 ] || { echo "smb-samba-fake: FAIL (the server did not start)"; exit 1; }
+		sleep 0.1
+	done
+	port=$(awk '/^port /{print $2; exit}' "$run/fake.out")
+	group remove
+	group rename
+	group share
+	exec 9>&-
+	wait "$fake" || failed=1
+	fake=""
+	if grep -q '^violation ' "$run/fake.log"; then
+		grep '^violation ' "$run/fake.log"
+		failed=1
+	fi
+	if [ $failed -ne 0 ]; then
+		echo "smb-samba-fake: FAIL ($total checks)"
+		exit 1
+	fi
+	echo "smb-samba-fake: PASS ($total checks)"
+	exit 0
+fi
 
 # The configuration of most rows.
 configure "" ""
