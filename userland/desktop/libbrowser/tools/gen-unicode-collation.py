@@ -16,9 +16,9 @@ signs, then the digits and everything after them in DUCET's order.  A code
 point that NFD changes is left out (a text is decomposed before it is looked
 up), and so is a code point above U+FFFF outside U+1D000..U+1D7FF and
 U+1F000..U+1FFFF and U+E0000..U+E0FFF (the tags and variation selectors).
-Consecutive code points whose weights are the same, or
-whose first primary goes up by one each, are one range.  The sequences of two
-or three code points (contractions) are a table of their own.
+Consecutive code points whose weights are the same, or whose first primary
+goes up by one each, are one range.  The sequences of two or three code points
+(contractions) are a table of their own.
 """
 
 import re
