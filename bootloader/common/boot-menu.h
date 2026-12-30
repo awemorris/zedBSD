@@ -26,6 +26,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "bootloader/common/boot-choice.h"
 #include "bootloader/common/boot-config-edit.h"
 #include "bootloader/common/boot-list.h"
 #include "bootloader/common/menu-key.h"
@@ -51,6 +52,10 @@
 
 /* How long an untouched menu waits before it boots the saved settings. */
 #define ZBL_MENU_SECONDS 60U
+
+/* The room of the lines changed by hand, and of a line being typed. */
+#define ZBL_MENU_EDITS_SIZE 1024U
+#define ZBL_MENU_TYPED_MAX 255U
 
 /* What the loader does after a key or a second. */
 enum zbl_menu_action {
@@ -91,8 +96,9 @@ struct zbl_menu_partition {
  * What the menu knows of the machine.
  *
  * The loader owns all of it and keeps it while the menu lives; partuuid,
- * notice, saved and before may be NULL.  The list is read by the menu only
- * after zbl_menu_listed(), and it must be sorted by then.
+ * notice, saved and before may be NULL.  usual says what zedbsd.cfg itself
+ * was found to be.  The list is read by the menu only after
+ * zbl_menu_listed(), and it must be sorted by then.
  */
 struct zbl_menu_machine {
 	const char *disk;
@@ -101,6 +107,7 @@ struct zbl_menu_machine {
 	const char *notice;
 	const struct zbl_config *saved;
 	const struct zbl_config *before;
+	enum zbl_boot_file_state usual;
 	const struct zbl_boot_list *list;
 	const struct zbl_menu_partition *partitions;
 	unsigned partition_count;
@@ -114,7 +121,8 @@ enum zbl_menu_row_kind {
 	ZBL_MENU_ROW_ITEM = 0,
 	ZBL_MENU_ROW_GROUP,
 	ZBL_MENU_ROW_GAP,
-	ZBL_MENU_ROW_TYPED
+	ZBL_MENU_ROW_TYPED,
+	ZBL_MENU_ROW_TEXT
 };
 
 /* The mark drawn before a row's name. */
@@ -136,7 +144,11 @@ struct zbl_menu_row {
 	char detail[ZBL_MENU_ROW_DETAIL_SIZE];
 };
 
-/* The rest of a screen; an empty text is not drawn, and the texts live until the next call that changes the menu. */
+/*
+ * The rest of a screen; an empty text is not drawn, and the texts live until
+ * the next call that changes the menu.  console is 1 on the screen that is
+ * drawn as a command line.
+ */
 struct zbl_menu_page {
 	const char *title;
 	const char *sub;
@@ -146,6 +158,7 @@ struct zbl_menu_page {
 	const char *enter;
 	const char *space;
 	int narrows;
+	int console;
 	size_t rows;
 	size_t selected;
 };
@@ -228,6 +241,17 @@ struct zbl_menu {
 	struct zbl_config made;
 	struct zbl_config scratch;
 	struct zbl_config_workspace workspace;
+
+	/* The lines changed by hand: "name=value" sets one and "-name" takes it out, each ending in a NUL. */
+	char edits[ZBL_MENU_EDITS_SIZE];
+	size_t edits_length;
+
+	/* The text being typed. */
+	char typed[ZBL_MENU_TYPED_MAX + 1U];
+	size_t typed_length;
+
+	/* The lines of the saved text that were left out, worded; empty when none were. */
+	char dropped[ZBL_MENU_TEXT_SIZE];
 
 	/* What the last making found: the first of the warnings that stop a boot or a save, or 0. */
 	int problem;

@@ -441,7 +441,7 @@ bind_run_timers_covered(
 	}
 
 	/* A change of the viewport comes first: the resize event and the media query lists' change events. */
-	status = bind_viewport_steps(window);
+	status = bind_viewport_steps(cover, window);
 	if (status != 0) {
 		if (owner != NULL)
 			vm_heap_remove_root(window->realm->heap, &owner);

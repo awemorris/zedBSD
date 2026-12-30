@@ -10,10 +10,11 @@
  *
  * A screen is a list of row codes, made when the screen or the narrowing text
  * changes; one row is worded only when it is asked for, so a list of a
- * thousand files costs no thousand rows.  Each screen is three functions in a
- * table: one that makes its codes, one that words a row and one that does
- * what Enter does on it.  The screens with no functions yet show their title
- * and no row.
+ * thousand files costs no thousand rows.  Each screen is up to four functions
+ * in a table: one that makes its codes, one that words a row, one that does
+ * what Enter does on it and one that takes the keys of its own.  The screens
+ * with no functions yet show their title and no row.  The screens of the
+ * options, of typing them and of saving are in boot-menu-options.c.
  */
 
 #include "bootloader/common/boot-menu-internal.h"
@@ -41,7 +42,7 @@
 #define CODE_PARTITION 0x1000U
 
 /* The codes from here on are rows that cannot be selected. */
-#define CODE_UNSELECTABLE 0x2000U
+#define CODE_UNSELECTABLE MENU_CODE_UNSELECTABLE
 #define CODE_GAP 0x2000U
 #define CODE_GROUP_PARTITION 0x2001U
 #define CODE_GROUP_EFI 0x2002U
@@ -62,13 +63,22 @@
 #define QUOTE_LEFT "\xe2\x80\x9c"
 #define QUOTE_RIGHT "\xe2\x80\x9d"
 
-/* What one screen is: its words, and the functions that make and act on its rows. */
+/* The mismatch of an image and its kernel, and what saving may do. */
+#define TEXT_MISMATCH "The kernel and the system image are not of the same version. The system may not start."
+#define TEXT_SAVE "If the system does not come up with the new settings, the next start uses the old ones."
+
+/*
+ * What one screen is: its words, and the functions that make and act on its
+ * rows.  key takes the keys of the screen's own first and returns 0 for the
+ * others.
+ */
 struct menu_screen_entry {
 	const char *title;
 	const char *sub;
 	void (*fill)(struct zbl_menu *menu);
 	void (*row)(const struct zbl_menu *menu, unsigned code, struct zbl_menu_row *row);
 	enum zbl_menu_action (*enter)(struct zbl_menu *menu, unsigned code);
+	int (*key)(struct zbl_menu *menu, const struct zbl_menu_key *key, enum zbl_menu_action *action);
 };
 
 static void main_fill(struct zbl_menu *menu);
@@ -83,17 +93,17 @@ static enum zbl_menu_action list_enter(struct zbl_menu *menu, unsigned code);
 
 /* The screens, by their number. */
 static const struct menu_screen_entry screens[] = {
-	{ "zedBSD", "Choose what to do. Nothing here changes the disk unless you save it.", main_fill, main_row, main_enter },
-	{ "Choose what to start", "Start once keeps the saved settings as they are.", custom_fill, custom_row, custom_enter },
-	{ "Kernel", "Newest first. Type part of a name to narrow the list.", list_fill, list_row, list_enter },
-	{ "System", "An image is the whole system in one read-only file.", list_fill, list_row, list_enter },
-	{ "Data", "Where an image keeps what you change.", list_fill, list_row, list_enter },
-	{ "Options", "", NULL, NULL, NULL },
-	{ "Type options", "", NULL, NULL, NULL },
-	{ "Save as the usual start?", "", NULL, NULL, NULL },
-	{ "Recovery", "", NULL, NULL, NULL },
-	{ "zedBSD could not be started", "", NULL, NULL, NULL },
-	{ "Command line", "", NULL, NULL, NULL },
+	{ "zedBSD", "Choose what to do. Nothing here changes the disk unless you save it.", main_fill, main_row, main_enter, NULL },
+	{ "Choose what to start", "Start once keeps the saved settings as they are.", custom_fill, custom_row, custom_enter, NULL },
+	{ "Kernel", "Newest first. Type part of a name to narrow the list.", list_fill, list_row, list_enter, NULL },
+	{ "System", "An image is the whole system in one read-only file.", list_fill, list_row, list_enter, NULL },
+	{ "Data", "Where an image keeps what you change.", list_fill, list_row, list_enter, NULL },
+	{ "Options", "Added to the ones zedbsd.cfg always has.", menu_options_fill, menu_options_row, menu_options_enter, menu_options_key },
+	{ "Type options", "One or more of name=value, with a blank between them.", menu_extra_fill, menu_extra_row, menu_extra_enter, menu_extra_key },
+	{ "Save as the usual start?", "", menu_save_fill, menu_save_row, menu_save_enter, NULL },
+	{ "Recovery", "", NULL, NULL, NULL, NULL },
+	{ "zedBSD could not be started", "", NULL, NULL, NULL, NULL },
+	{ "Command line", "", NULL, NULL, NULL, NULL },
 };
 
 /* The month names a date is written with. */
@@ -102,15 +112,12 @@ static const char *const month_names[12] = {
 	"Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 };
 
-static void menu_show(struct zbl_menu *menu);
-static void show_add(struct zbl_menu *menu, unsigned code);
 static int screen_is_list(enum zbl_menu_screen screen);
 static int list_takes(const struct zbl_menu *menu, const struct zbl_boot_item *item);
 static unsigned list_total(const struct zbl_menu *menu);
 static int list_narrows(const struct zbl_menu *menu);
 static int current_row(const struct zbl_menu *menu, unsigned code);
 static void select_current(struct zbl_menu *menu);
-static void select_first(struct zbl_menu *menu);
 static int row_selectable(const struct zbl_menu *menu, size_t index);
 static size_t row_next(const struct zbl_menu *menu, size_t from);
 static size_t row_previous(const struct zbl_menu *menu, size_t from);
@@ -118,14 +125,13 @@ static int selection_move(struct zbl_menu *menu, enum zbl_menu_key_kind kind);
 static enum zbl_menu_action key_act(struct zbl_menu *menu, const struct zbl_menu_key *key);
 static enum zbl_menu_action filter_act(struct zbl_menu *menu, const struct zbl_menu_key *key);
 static void note_build(struct zbl_menu *menu);
+static void changes_word(const struct zbl_menu *menu, struct menu_text *text);
 static void partition_name(const struct zbl_menu *menu, unsigned partition, struct menu_text *text);
 static void size_append(struct menu_text *text, uint64_t size);
 static void date_append(const struct zbl_menu *menu, struct menu_text *text, int64_t modified);
 static void two_digits(struct menu_text *text, unsigned number);
 static void item_detail(const struct zbl_menu *menu, const struct zbl_boot_item *item, struct menu_text *text);
 static void text_cut(struct menu_text *text);
-static void row_name(struct zbl_menu_row *row, const char *name);
-static void row_detail(struct zbl_menu_row *row, const char *detail);
 
 /*
  * Starts the menu on its main screen over a machine, which must stay for as
@@ -158,7 +164,7 @@ zbl_menu_init(
 
 	/* Shows the main screen on its first row. */
 	menu_show(menu);
-	select_first(menu);
+	menu_select_first(menu);
 }
 
 /*
@@ -257,7 +263,7 @@ zbl_menu_listed(
 	if (list)
 		select_current(menu);
 	else if (menu->selected >= menu->shown_count)
-		select_first(menu);
+		menu_select_first(menu);
 }
 
 /*
@@ -304,27 +310,40 @@ zbl_menu_page(
 	page->rows = menu->shown_count;
 	page->selected = menu->selected;
 	page->narrows = 0;
+	page->console = menu->screen == ZBL_MENU_CLI;
 	list = screen_is_list(menu->screen);
 	if (list)
 		page->narrows = list_narrows(menu);
 
-	/* Only the screen that chooses shows the settings as a line. */
-	page->line = "";
-	if (menu->screen == ZBL_MENU_CUSTOM)
-		page->line = menu->line;
+	/* The keys that do more on the screens of the options. */
+	if (menu->screen == ZBL_MENU_OPTIONS)
+		page->space = "turn on or off";
+	else if (menu->screen == ZBL_MENU_EXTRA)
+		page->enter = "keep";
 
-	/* The warning is the first that applies to the screen. */
+	/* The screens that change or save show the settings as a line; typing shows an example. */
+	page->line = "";
+	if (menu->screen == ZBL_MENU_CUSTOM || menu->screen == ZBL_MENU_OPTIONS || menu->screen == ZBL_MENU_SAVE)
+		page->line = menu->line;
+	else if (menu->screen == ZBL_MENU_EXTRA)
+		page->line = "Example: xe.native=off display.mode=1920x1080";
+
+	/* A refusal comes first on every screen, then the screen's own warning. */
 	notice = menu->machine->notice;
 	page->warning = "";
-	if (menu->screen == ZBL_MENU_CUSTOM) {
+	if (menu->refused) {
+		page->warning = menu->refusal;
+	} else if (menu->screen == ZBL_MENU_CUSTOM) {
 		if (menu->problem != MENU_PROBLEM_NONE)
 			page->warning = menu->problem_text;
-		else if (menu->refused)
-			page->warning = menu->refusal;
 		else if (menu->mismatched)
-			page->warning = "The kernel and the system image are not of the same version. The system may not start.";
-	} else if (menu->refused) {
-		page->warning = menu->refusal;
+			page->warning = TEXT_MISMATCH;
+		else
+			page->warning = menu->dropped;
+	} else if (menu->screen == ZBL_MENU_SAVE) {
+		page->warning = TEXT_SAVE;
+		if (menu->dropped[0] != '\0')
+			page->warning = menu->dropped;
 	} else if (menu->screen == ZBL_MENU_MAIN && notice != NULL) {
 		page->warning = notice;
 	} else if (menu->screen == ZBL_MENU_SYSTEM && !menu->boot0_ok) {
@@ -410,7 +429,7 @@ menu_go(
 	if (list)
 		select_current(menu);
 	else
-		select_first(menu);
+		menu_select_first(menu);
 
 	/* The disk is asked for once. */
 	if (list && !menu->listed && !menu->list_asked) {
@@ -446,7 +465,7 @@ menu_back(
 	menu->selected = menu->stack[menu->depth].selected;
 	selectable = row_selectable(menu, menu->selected);
 	if (!selectable)
-		select_first(menu);
+		menu_select_first(menu);
 }
 
 /*
@@ -539,8 +558,10 @@ menu_number(
 	menu_text_bytes(text, digits + at, sizeof(digits) - at);
 }
 
-/* Makes the codes of the shown screen's rows and the line under its title. */
-static void
+/*
+ * Makes the codes of the shown screen's rows and the line under its title.
+ */
+void
 menu_show(
 	struct zbl_menu *menu)
 {
@@ -554,6 +575,8 @@ menu_show(
 		menu_text(&sub, "Names with " QUOTE_LEFT);
 		menu_text(&sub, menu->filter);
 		menu_text(&sub, QUOTE_RIGHT);
+	} else if (menu->screen == ZBL_MENU_SAVE) {
+		menu_save_sub(menu, &sub);
 	} else {
 		menu_text(&sub, screens[menu->screen].sub);
 	}
@@ -564,9 +587,11 @@ menu_show(
 		screens[menu->screen].fill(menu);
 }
 
-/* Adds one row code, as far as the table has room. */
-static void
-show_add(
+/*
+ * Adds one row code, as far as the table has room.
+ */
+void
+menu_show_add(
 	struct zbl_menu *menu,
 	unsigned code)
 {
@@ -577,6 +602,52 @@ show_add(
 	/* Keeps the code. */
 	menu->shown[menu->shown_count] = (uint16_t)code;
 	menu->shown_count++;
+}
+
+/*
+ * Selects the first row that can be, or none.
+ */
+void
+menu_select_first(
+	struct zbl_menu *menu)
+{
+	int selectable;
+
+	/* Starts at the first row and moves on past what cannot be selected. */
+	menu->selected = 0U;
+	selectable = row_selectable(menu, 0U);
+	if (!selectable)
+		menu->selected = row_next(menu, 0U);
+}
+
+/*
+ * Sets a row's name.
+ */
+void
+menu_row_name(
+	struct zbl_menu_row *row,
+	const char *name)
+{
+	struct menu_text text;
+
+	/* Copies the text, cut to the room. */
+	menu_text_start(&text, row->name, sizeof(row->name));
+	menu_text(&text, name);
+}
+
+/*
+ * Sets a row's right text.
+ */
+void
+menu_row_detail(
+	struct zbl_menu_row *row,
+	const char *detail)
+{
+	struct menu_text text;
+
+	/* Copies the text, cut to the room. */
+	menu_text_start(&text, row->detail, sizeof(row->detail));
+	menu_text(&text, detail);
 }
 
 /* Reports whether a screen lists things from the disk. */
@@ -604,14 +675,14 @@ main_fill(
 	struct zbl_menu *menu)
 {
 	/* The four ways on, then the ways out. */
-	show_add(menu, CODE_MAIN_START);
-	show_add(menu, CODE_MAIN_CHOOSE);
-	show_add(menu, CODE_MAIN_RECOVERY);
-	show_add(menu, CODE_MAIN_CLI);
-	show_add(menu, CODE_GAP);
-	show_add(menu, CODE_MAIN_FIRMWARE);
-	show_add(menu, CODE_MAIN_RESTART);
-	show_add(menu, CODE_MAIN_POWER_OFF);
+	menu_show_add(menu, CODE_MAIN_START);
+	menu_show_add(menu, CODE_MAIN_CHOOSE);
+	menu_show_add(menu, CODE_MAIN_RECOVERY);
+	menu_show_add(menu, CODE_MAIN_CLI);
+	menu_show_add(menu, CODE_GAP);
+	menu_show_add(menu, CODE_MAIN_FIRMWARE);
+	menu_show_add(menu, CODE_MAIN_RESTART);
+	menu_show_add(menu, CODE_MAIN_POWER_OFF);
 }
 
 /* Words a row of the main screen. */
@@ -631,30 +702,30 @@ main_row(
 	/* Words each row by what it does. */
 	switch (code) {
 	case CODE_MAIN_START:
-		row_name(row, "Start zedBSD");
-		row_detail(row, menu->machine->disk);
+		menu_row_name(row, "Start zedBSD");
+		menu_row_detail(row, menu->machine->disk);
 		row->off = !menu->saved_good;
 		break;
 	case CODE_MAIN_CHOOSE:
-		row_name(row, "Choose what to start");
-		row_detail(row, "kernel, system, options");
+		menu_row_name(row, "Choose what to start");
+		menu_row_detail(row, "kernel, system, options");
 		break;
 	case CODE_MAIN_RECOVERY:
-		row_name(row, "Recovery");
-		row_detail(row, "repair without the installed system");
+		menu_row_name(row, "Recovery");
+		menu_row_detail(row, "repair without the installed system");
 		break;
 	case CODE_MAIN_CLI:
-		row_name(row, "Command line");
+		menu_row_name(row, "Command line");
 		break;
 	case CODE_MAIN_FIRMWARE:
-		row_name(row, "Firmware settings");
+		menu_row_name(row, "Firmware settings");
 		row->off = !menu->machine->may_open_firmware;
 		break;
 	case CODE_MAIN_RESTART:
-		row_name(row, "Restart");
+		menu_row_name(row, "Restart");
 		break;
 	default:
-		row_name(row, "Turn off");
+		menu_row_name(row, "Turn off");
 		break;
 	}
 }
@@ -705,20 +776,20 @@ custom_fill(
 	int offered;
 
 	/* The things chosen. */
-	show_add(menu, CODE_CUSTOM_KERNEL);
-	show_add(menu, CODE_CUSTOM_SYSTEM);
-	show_add(menu, CODE_CUSTOM_DATA);
-	show_add(menu, CODE_CUSTOM_OPTIONS);
+	menu_show_add(menu, CODE_CUSTOM_KERNEL);
+	menu_show_add(menu, CODE_CUSTOM_SYSTEM);
+	menu_show_add(menu, CODE_CUSTOM_DATA);
+	menu_show_add(menu, CODE_CUSTOM_OPTIONS);
 
 	/* The settings before, when they are worth it. */
 	offered = menu_before_offered(menu);
 	if (offered)
-		show_add(menu, CODE_CUSTOM_BEFORE);
+		menu_show_add(menu, CODE_CUSTOM_BEFORE);
 
 	/* The two ways to start. */
-	show_add(menu, CODE_GAP);
-	show_add(menu, CODE_CUSTOM_ONCE);
-	show_add(menu, CODE_CUSTOM_SAVE);
+	menu_show_add(menu, CODE_GAP);
+	menu_show_add(menu, CODE_CUSTOM_ONCE);
+	menu_show_add(menu, CODE_CUSTOM_SAVE);
 }
 
 /* Words a row of the screen that chooses what to start. */
@@ -751,12 +822,12 @@ custom_row(
 	/* Words each row. */
 	switch (code) {
 	case CODE_CUSTOM_KERNEL:
-		row_name(row, "Kernel");
+		menu_row_name(row, "Kernel");
 		menu_kernel_shown(menu, &kernel);
 		menu_text_bytes(&detail, kernel.name, kernel.length);
 		break;
 	case CODE_CUSTOM_SYSTEM:
-		row_name(row, "System");
+		menu_row_name(row, "System");
 		if (system.kind == ZBL_MENU_SYSTEM_PARTITION)
 			partition_name(menu, system.partition, &detail);
 		else
@@ -764,7 +835,7 @@ custom_row(
 
 		break;
 	case CODE_CUSTOM_DATA:
-		row_name(row, "Data");
+		menu_row_name(row, "Data");
 		row->off = system.kind != ZBL_MENU_SYSTEM_IMAGE;
 		if (system.kind == ZBL_MENU_SYSTEM_IMAGE) {
 			if (menu->edit_refused)
@@ -780,19 +851,19 @@ custom_row(
 
 		break;
 	case CODE_CUSTOM_OPTIONS:
-		row_name(row, "Options");
-		menu_text(&detail, "none added");
+		menu_row_name(row, "Options");
+		changes_word(menu, &detail);
 		break;
 	case CODE_CUSTOM_BEFORE:
-		row_name(row, "Start with the settings before");
+		menu_row_name(row, "Start with the settings before");
 		menu_text(&detail, "zedbsd.bak");
 		break;
 	case CODE_CUSTOM_ONCE:
-		row_name(row, "Start once");
+		menu_row_name(row, "Start once");
 		row->off = menu->problem != MENU_PROBLEM_NONE && menu->problem != MENU_PROBLEM_NOT_SAVABLE;
 		break;
 	default:
-		row_name(row, "Save and start");
+		menu_row_name(row, "Save and start");
 		menu_text(&detail, "becomes the usual start");
 		row->off = menu->problem != MENU_PROBLEM_NONE || !menu->machine->may_save;
 		break;
@@ -824,7 +895,7 @@ custom_enter(
 	case CODE_CUSTOM_BEFORE:
 		menu_base_set(menu, menu->machine->before);
 		menu_show(menu);
-		select_first(menu);
+		menu_select_first(menu);
 		action = ZBL_MENU_DRAW;
 		break;
 	case CODE_CUSTOM_ONCE:
@@ -958,7 +1029,7 @@ list_fill(
 
 	/* Before the disk is read there is one line. */
 	if (!menu->listed) {
-		show_add(menu, CODE_READING);
+		menu_show_add(menu, CODE_READING);
 		return;
 	}
 
@@ -982,11 +1053,11 @@ list_fill(
 
 			/* The group line comes before the first. */
 			if (!grouped)
-				show_add(menu, CODE_GROUP_INSTALLED);
+				menu_show_add(menu, CODE_GROUP_INSTALLED);
 
 			/* Lists the partition. */
 			grouped = 1;
-			show_add(menu, CODE_PARTITION + partition);
+			menu_show_add(menu, CODE_PARTITION + partition);
 			listed_any = 1;
 		}
 	}
@@ -1009,13 +1080,13 @@ list_fill(
 		if (item->place != place) {
 			place = item->place;
 			if (place == ZBL_BOOT_PLACE_FAT)
-				show_add(menu, CODE_GROUP_EFI);
+				menu_show_add(menu, CODE_GROUP_EFI);
 			else
-				show_add(menu, CODE_GROUP_PARTITION);
+				menu_show_add(menu, CODE_GROUP_PARTITION);
 		}
 
 		/* Lists the item. */
-		show_add(menu, list->order[index]);
+		menu_show_add(menu, list->order[index]);
 		listed_any = 1;
 	}
 
@@ -1023,18 +1094,18 @@ list_fill(
 	if (!listed_any) {
 		total = list_total(menu);
 		if (total == 0U)
-			show_add(menu, CODE_NONE_FOUND);
+			menu_show_add(menu, CODE_NONE_FOUND);
 		else
-			show_add(menu, CODE_NO_MATCH);
+			menu_show_add(menu, CODE_NO_MATCH);
 	}
 
 	/* What the disk's list had to leave out. */
 	if (list->truncated)
-		show_add(menu, CODE_TRUNCATED);
+		menu_show_add(menu, CODE_TRUNCATED);
 
 	/* Says that files could not be read. */
 	if (menu->incomplete)
-		show_add(menu, CODE_UNREAD);
+		menu_show_add(menu, CODE_UNREAD);
 }
 
 /* Words a row of a list. */
@@ -1230,21 +1301,7 @@ select_current(
 	}
 
 	/* Nothing chosen is listed. */
-	select_first(menu);
-}
-
-/* Selects the first row that can be, or none. */
-static void
-select_first(
-	struct zbl_menu *menu)
-{
-	int selectable;
-
-	/* Starts at the first row and moves on past what cannot be selected. */
-	menu->selected = 0U;
-	selectable = row_selectable(menu, 0U);
-	if (!selectable)
-		menu->selected = row_next(menu, 0U);
+	menu_select_first(menu);
 }
 
 /* Reports whether a row can be selected. */
@@ -1335,13 +1392,13 @@ selection_move(
 	case ZBL_MENU_KEY_DOWN:
 		target = row_next(menu, before);
 		if (target == menu->shown_count) {
-			select_first(menu);
+			menu_select_first(menu);
 			target = menu->selected;
 		}
 
 		break;
 	case ZBL_MENU_KEY_HOME:
-		select_first(menu);
+		menu_select_first(menu);
 		target = menu->selected;
 		break;
 	case ZBL_MENU_KEY_END:
@@ -1382,6 +1439,14 @@ key_act(
 	struct zbl_menu_row row;
 	enum zbl_menu_action action;
 	int moved;
+	int used;
+
+	/* A screen takes the keys of its own first. */
+	if (screens[menu->screen].key != NULL) {
+		used = screens[menu->screen].key(menu, key, &action);
+		if (used)
+			return action;
+	}
 
 	/* Each kind of key has one meaning. */
 	switch (key->kind) {
@@ -1479,7 +1544,7 @@ filter_act(
 	/* Shows the narrowed list from its first row. */
 	menu->filter[menu->filter_length] = '\0';
 	menu_show(menu);
-	select_first(menu);
+	menu_select_first(menu);
 
 	/* Reports a list to draw. */
 	return ZBL_MENU_DRAW;
@@ -1507,6 +1572,58 @@ note_build(
 
 	/* Says how to stop it. */
 	menu_text(&note, " unless a key is pressed.");
+}
+
+/* Writes how many lines were added and taken away by hand. */
+static void
+changes_word(
+	const struct zbl_menu *menu,
+	struct menu_text *text)
+{
+	const char *token;
+	size_t length;
+	unsigned record;
+	unsigned added;
+	unsigned taken;
+	int taken_away;
+	int more;
+
+	/* Counts the records of each kind. */
+	added = 0U;
+	taken = 0U;
+	for (record = 0U;; record++) {
+		more = menu_edit_at(menu, record, &token, &length, &taken_away);
+		if (!more)
+			break;
+
+		/* A name taken out, or a line set. */
+		if (taken_away)
+			taken++;
+		else
+			added++;
+	}
+
+	/* Nothing changed says so. */
+	if (added == 0U && taken == 0U) {
+		menu_text(text, "none added");
+		return;
+	}
+
+	/* The lines added. */
+	if (added != 0U) {
+		menu_number(text, added);
+		menu_text(text, " added");
+	}
+
+	/* Then those taken away. */
+	if (taken != 0U) {
+		if (added != 0U)
+			menu_text(text, ", ");
+
+		/* Says how many. */
+		menu_number(text, taken);
+		menu_text(text, " taken away");
+	}
 }
 
 /* Writes a partition's name; with more than one partition it carries the number. */
@@ -1703,30 +1820,4 @@ text_cut(
 	text->bytes[at + 2U] = '.';
 	text->bytes[at + 3U] = '\0';
 	text->length = at + 3U;
-}
-
-/* Sets a row's name. */
-static void
-row_name(
-	struct zbl_menu_row *row,
-	const char *name)
-{
-	struct menu_text text;
-
-	/* Copies the text, cut to the room. */
-	menu_text_start(&text, row->name, sizeof(row->name));
-	menu_text(&text, name);
-}
-
-/* Sets a row's right text. */
-static void
-row_detail(
-	struct zbl_menu_row *row,
-	const char *detail)
-{
-	struct menu_text text;
-
-	/* Copies the text, cut to the room. */
-	menu_text_start(&text, row->detail, sizeof(row->detail));
-	menu_text(&text, detail);
 }

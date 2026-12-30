@@ -9,10 +9,12 @@
  * From the boot menu's choices to a configuration.
  *
  * The menu holds the saved text, called the base, and the things chosen in
- * its place: a system, a kernel and a data image.  Every change makes the
- * configuration again from a copy of the base, so nothing of an earlier
- * choice stays behind, and a menu with nothing chosen gives back the base
- * byte for byte.  Every line is written through boot-config-edit.h.
+ * its place: a system, a kernel and a data image, and the lines changed by
+ * hand.  Every change makes the configuration again from a copy of the base,
+ * so nothing of an earlier choice stays behind, and a menu with nothing
+ * chosen gives back the base byte for byte.  Every line is written through
+ * boot-config-edit.h.  A saved text the loader would not boot is the base
+ * without the lines its parsers cannot use.
  *
  * The made text is then checked, and the first thing that stops it being
  * booted or saved becomes the warning the screen shows.  When the choices
@@ -33,9 +35,14 @@
 #define PARTUUID_PREFIX "PARTUUID="
 #define PARTUUID_LENGTH 36U
 
+/* How many lines of a saved text are left out at most, and how many of their numbers are named. */
+#define LEFT_OUT_MAX 64U
+#define LEFT_OUT_NAMED 8U
+
 /* The warnings' fixed texts. */
 #define TEXT_NO_DATA "The image needs a data image on the EFI partition. Copy data.img to it."
 #define TEXT_NO_SYSTEM "Choose a system first."
+#define TEXT_LEFT_OUT "Lines of zedbsd.cfg that cannot be used are left out: "
 
 static void config_copy(struct zbl_config *to, const struct zbl_config *from);
 static int config_same(const struct zbl_config *first, const struct zbl_config *second);
@@ -55,12 +62,18 @@ static size_t data_default(const struct zbl_menu *menu, const char **name);
 static void warning_build(struct zbl_menu *menu, enum zbl_config_result refusal);
 static void mismatch_check(struct zbl_menu *menu);
 static void line_build(struct zbl_menu *menu);
+static void base_clean(struct zbl_menu *menu);
+static void line_take_out(struct zbl_config *config, unsigned number);
+static unsigned line_original(const uint16_t *left_out, unsigned count, unsigned number);
+static void left_out_word(struct zbl_menu *menu, const uint16_t *left_out, unsigned count);
+static int typed_partition(const struct zbl_menu *menu, struct menu_system *system);
 
 /*
  * Takes the machine's configurations and makes the first configuration.
  *
- * A saved text the loader would not boot counts as nothing saved: the menu
- * starts from an empty text and chooses the first partition.
+ * A saved text the loader would not boot is the base without the lines that
+ * cannot be used, and the first partition is chosen when it names no system.
+ * A saved text beyond the file's bound counts as none.
  */
 void
 menu_config_init(
@@ -68,6 +81,7 @@ menu_config_init(
 {
 	const struct zbl_menu_machine *machine;
 	struct zbl_config_report report;
+	struct menu_system system;
 
 	/* Reads the configurations from the machine. */
 	machine = menu->machine;
@@ -84,15 +98,19 @@ menu_config_init(
 
 	/* Starts the base from the saved text, or from nothing. */
 	menu->base.size = 0U;
-	if (menu->saved_good)
+	if (machine->saved != NULL && machine->saved->size <= ZBL_KERN_CONFIG_FILE_MAX) {
 		config_copy(&menu->base, machine->saved);
+		if (!menu->saved_good)
+			base_clean(menu);
+	}
 
 	/* Tells whether boot0= names this volume. */
 	menu->boot0_ok = zbl_config_boot0_is(&menu->base, machine->uuid, machine->partuuid);
 
-	/* With nothing saved, the first partition is already chosen. */
+	/* A base that names no system, and cannot be booted, takes the first partition. */
 	choice_clear(&menu->choice);
-	if (!menu->saved_good && machine->partition_count != 0U) {
+	menu_system_of(menu, &menu->base, &system);
+	if (!menu->saved_good && system.kind == ZBL_MENU_SYSTEM_NONE && machine->partition_count != 0U) {
 		menu->choice.system = ZBL_MENU_SYSTEM_PARTITION;
 		menu->choice.partition = 0U;
 	}
@@ -102,8 +120,8 @@ menu_config_init(
 }
 
 /*
- * Makes the configuration again from the base and the choices, and finds the
- * warning and the line the screen shows.
+ * Makes the configuration again from the base, the choices and the lines
+ * changed by hand, and finds the warning and the line the screen shows.
  */
 void
 menu_rebuild(
@@ -137,6 +155,9 @@ menu_rebuild(
 		menu->edit_refused = 1;
 	} else {
 		refusal = choices_apply(menu);
+		if (refusal == ZBL_CONFIG_OK)
+			refusal = menu_edits_apply(menu);
+
 		if (refusal != ZBL_CONFIG_OK) {
 			menu->edit_refused = 1;
 			config_copy(&menu->made, &menu->base);
@@ -150,7 +171,8 @@ menu_rebuild(
 }
 
 /*
- * Makes another text the base, forgetting every choice.
+ * Makes another text the base, forgetting every choice and every line changed
+ * by hand.
  */
 void
 menu_base_set(
@@ -162,6 +184,8 @@ menu_base_set(
 	/* Takes the text and forgets what was chosen over the old one. */
 	config_copy(&menu->base, base);
 	choice_clear(&menu->choice);
+	menu->edits_length = 0U;
+	menu->dropped[0] = '\0';
 	machine = menu->machine;
 	menu->boot0_ok = zbl_config_boot0_is(&menu->base, machine->uuid, machine->partuuid);
 
@@ -294,13 +318,23 @@ menu_system_of(
 }
 
 /*
- * Reads the system of the next boot: the chosen one, or the base's.
+ * Reads the system of the next boot: the chosen one, or the base's, with a
+ * rootpart= changed by hand naming the partition of either.
  */
 void
 menu_system_effective(
 	const struct zbl_menu *menu,
 	struct menu_system *system)
 {
+	int typed;
+
+	/* A rootpart= typed over a partition names the one booted. */
+	if (menu->choice.system != ZBL_MENU_SYSTEM_IMAGE) {
+		typed = typed_partition(menu, system);
+		if (typed)
+			return;
+	}
+
 	/* A chosen partition. */
 	if (menu->choice.system == ZBL_MENU_SYSTEM_PARTITION) {
 		system->kind = ZBL_MENU_SYSTEM_PARTITION;
@@ -593,10 +627,16 @@ menu_choose_system_partition(
 	struct menu_system now;
 	struct menu_system base;
 
-	/* Choosing the system already in place changes nothing. */
+	/* Choosing a system takes its kernel and partition lines back from the hand. */
+	menu_edit_forget(menu, "kernel");
+	menu_edit_forget(menu, "rootpart");
+
+	/* Choosing the system already in place changes nothing else. */
 	menu_system_effective(menu, &now);
-	if (now.kind == ZBL_MENU_SYSTEM_PARTITION && now.partition == partition)
+	if (now.kind == ZBL_MENU_SYSTEM_PARTITION && now.partition == partition) {
+		menu_rebuild(menu);
 		return;
+	}
 
 	/* Another system takes its own kernel again. */
 	menu->choice.kernel_set = 0;
@@ -631,15 +671,21 @@ menu_choose_system_image(
 	int same;
 	int pairs;
 
-	/* Choosing the image already in place changes nothing. */
+	/* Choosing a system takes its kernel and partition lines back from the hand. */
+	menu_edit_forget(menu, "kernel");
+	menu_edit_forget(menu, "rootpart");
+
+	/* Choosing the image already in place changes nothing else. */
 	menu_system_effective(menu, &now);
 	same = 0;
 	if (now.kind == ZBL_MENU_SYSTEM_IMAGE)
 		same = menu_name_is(now.name, now.length, image);
 
-	/* Then there is nothing to do. */
-	if (same)
+	/* Then there is nothing more to do. */
+	if (same) {
+		menu_rebuild(menu);
 		return;
+	}
 
 	/* Another system takes its own kernel again. */
 	menu->choice.kernel_set = 0;
@@ -701,8 +747,9 @@ menu_choose_kernel(
 	size_t length;
 	int same;
 
-	/* A kernel chosen by hand answers the missing one. */
+	/* A kernel chosen on the list answers the missing one and any typed. */
 	menu->choice.kernel_missing = 0;
+	menu_edit_forget(menu, "kernel");
 
 	/* The base's own kernel is no change, unless the system changed. */
 	menu_kernel_of(menu, &menu->base, &base);
@@ -1342,10 +1389,14 @@ line_build(
 	size = zbl_config_strip_menu(menu->made.text, menu->made.size, menu->scratch.text);
 	text = menu->scratch.text;
 
-	/* Joins the lines, leaving out the endings and empty lines. */
+	/*
+	 * Joins the lines, leaving out the endings and empty lines.  A blank
+	 * takes the place of each ending, so the line is never longer than the
+	 * text and the NUL after its last byte fits.
+	 */
 	at = 0U;
 	pending = 0;
-	for (index = 0U; index < size && at + 2U < sizeof(menu->line); index++) {
+	for (index = 0U; index < size && at + 1U < sizeof(menu->line); index++) {
 		if (text[index] == '\n') {
 			pending = 1;
 			continue;
@@ -1369,4 +1420,212 @@ line_build(
 
 	/* Ends the line. */
 	menu->line[at] = '\0';
+}
+
+/*
+ * Takes out of the base the lines the loader's parsers cannot use, one at a
+ * time, and words which lines of the saved text they were.  A failure that
+ * belongs to no line stops it, and so does the most lines it takes out.
+ */
+static void
+base_clean(
+	struct zbl_menu *menu)
+{
+	uint16_t left_out[LEFT_OUT_MAX];
+	struct zbl_config_report report;
+	unsigned count;
+	unsigned original;
+	unsigned at;
+	int passed;
+
+	/* Takes out the line the parsers blame until none is blamed. */
+	for (count = 0U; count < LEFT_OUT_MAX; count++) {
+		passed = zbl_config_check(menu->base.text, menu->base.size, ZBL_CONFIG_FOR_BOOT, menu->machine->uuid, &menu->workspace, &report);
+		if (passed)
+			break;
+
+		/* A failure of no line is left for the screens to say. */
+		if (report.line == 0U)
+			break;
+
+		/* Keeps the line's number in the saved text, in order. */
+		original = line_original(left_out, count, report.line);
+		for (at = count; at != 0U && left_out[at - 1U] > original; at--)
+			left_out[at] = left_out[at - 1U];
+
+		/* Puts it in its place and takes the line out. */
+		left_out[at] = (uint16_t)original;
+		line_take_out(&menu->base, report.line);
+	}
+
+	/* Words what was left out. */
+	if (count != 0U)
+		left_out_word(menu, left_out, count);
+}
+
+/* Takes the line of a number, its ending with it, out of a text. */
+static void
+line_take_out(
+	struct zbl_config *config,
+	unsigned number)
+{
+	size_t start;
+	size_t end;
+	size_t index;
+	unsigned line;
+
+	/* Finds where the line starts. */
+	start = 0U;
+	for (line = 1U; line < number && start < config->size; start++) {
+		if (config->text[start] == '\n')
+			line++;
+	}
+
+	/* Finds where it ends, past its LF. */
+	end = start;
+	while (end < config->size && config->text[end] != '\n')
+		end++;
+
+	/* The LF goes with the line. */
+	if (end < config->size)
+		end++;
+
+	/* Moves the rest down over it. */
+	for (index = end; index < config->size; index++)
+		config->text[start + index - end] = config->text[index];
+
+	/* Shortens the text. */
+	config->size -= end - start;
+}
+
+/* Turns a line's number in the text left into its number in the saved text. */
+static unsigned
+line_original(
+	const uint16_t *left_out,
+	unsigned count,
+	unsigned number)
+{
+	unsigned line;
+	unsigned kept;
+	unsigned index;
+	int gone;
+
+	/* Counts the saved text's lines that are still there, up to the number-th. */
+	line = 0U;
+	kept = 0U;
+	while (kept < number) {
+		line++;
+		gone = 0;
+		for (index = 0U; index < count; index++) {
+			if (left_out[index] == line) {
+				gone = 1;
+				break;
+			}
+		}
+
+		/* A line still there counts. */
+		if (!gone)
+			kept++;
+	}
+
+	/* Reports the line's number in the saved text. */
+	return line;
+}
+
+/* Words the warning that names the lines left out. */
+static void
+left_out_word(
+	struct zbl_menu *menu,
+	const uint16_t *left_out,
+	unsigned count)
+{
+	struct menu_text text;
+	unsigned index;
+
+	/* Names the first lines. */
+	menu_text_start(&text, menu->dropped, sizeof(menu->dropped));
+	menu_text(&text, TEXT_LEFT_OUT);
+	for (index = 0U; index < count && index < LEFT_OUT_NAMED; index++) {
+		if (index != 0U)
+			menu_text(&text, ", ");
+
+		/* Writes the number. */
+		menu_number(&text, left_out[index]);
+	}
+
+	/* Says that there are others. */
+	if (count > LEFT_OUT_NAMED)
+		menu_text(&text, " and more");
+
+	/* Ends the sentence. */
+	menu_text(&text, ".");
+}
+
+/* Reads the system a rootpart= changed by hand names; returns 0 when there is no such line. */
+static int
+typed_partition(
+	const struct zbl_menu *menu,
+	struct menu_system *system)
+{
+	static const char name[] = "rootpart";
+	const char *token;
+	size_t length;
+	size_t at;
+	unsigned record;
+	int taken_away;
+	int more;
+	int partition;
+
+	/* Looks among the records for the partition's line. */
+	for (record = 0U;; record++) {
+		more = menu_edit_at(menu, record, &token, &length, &taken_away);
+		if (!more)
+			break;
+
+		/* The name is followed by '=' or, taken out, by nothing. */
+		if (length < sizeof(name) - 1U)
+			continue;
+
+		/* Compares the name. */
+		for (at = 0U; at < sizeof(name) - 1U; at++) {
+			if (token[at] != name[at])
+				break;
+		}
+
+		/* Another name. */
+		if (at != sizeof(name) - 1U)
+			continue;
+
+		/* A name taken out leaves no system. */
+		system->partition = 0U;
+		system->name = "";
+		system->length = 0U;
+		if (taken_away && length == at) {
+			system->kind = ZBL_MENU_SYSTEM_NONE;
+			return 1;
+		}
+
+		/* A longer name is another one. */
+		if (taken_away || length <= at || token[at] != '=')
+			continue;
+
+		/* A PARTUUID of the disk names its partition; any other value is shown as it is. */
+		token += at + 1U;
+		length -= at + 1U;
+		partition = partition_of(menu, token, length);
+		if (partition >= 0) {
+			system->kind = ZBL_MENU_SYSTEM_PARTITION;
+			system->partition = (unsigned)partition;
+		} else {
+			system->kind = ZBL_MENU_SYSTEM_OTHER;
+			system->name = token;
+			system->length = length;
+		}
+
+		/* The line was found. */
+		return 1;
+	}
+
+	/* No line names a partition. */
+	return 0;
 }
