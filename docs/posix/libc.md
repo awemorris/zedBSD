@@ -394,9 +394,9 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `hypot` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/cbrt-hypot.c:118`) |
 | `hypotf` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/cbrt-hypot.c:203`) |
 | `hypotl` | math.h | Base | supported | P | declared, defined in libc (`src/libc/math/long-double.c:1661`) |
-| `iconv` | iconv.h | Base | supported | P | declared, defined in libc (`src/libc/iconv.c:280`) |
-| `iconv_close` | iconv.h | Base | supported | P | declared, defined in libc (`src/libc/iconv.c:387`) |
-| `iconv_open` | iconv.h | Base | supported | P | declared, defined in libc (`src/libc/iconv.c:243`) |
+| `iconv` | iconv.h | Base | supported | P | declared, defined in libc (`src/libc/iconv.c:502`) |
+| `iconv_close` | iconv.h | Base | supported | P | declared, defined in libc (`src/libc/iconv.c:639`) |
+| `iconv_open` | iconv.h | Base | supported | P | declared, defined in libc (`src/libc/iconv.c:463`) |
 | `if_freenameindex` | net/if.h | Base | supported | P | declared, defined in libc (`src/libc/socket.c:1194`) |
 | `if_indextoname` | net/if.h | Base | supported | P | declared, defined in libc (`src/libc/socket.c:1082`) |
 | `if_nameindex` | net/if.h | Base | supported | P | declared, defined in libc (`src/libc/socket.c:1117`) |
