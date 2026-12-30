@@ -20,7 +20,10 @@ ${CC:-cc} -std=gnu11 -O1 -g -Wall -Wextra -Werror \
 	-fsanitize=address,undefined -fno-sanitize-recover=all \
 	-I. -I"$out/shim" \
 	tests/tpm2-kdf-host-test.c \
+	userland/base/libsecurity/tpm2-codec.c \
+	userland/base/libsecurity/tpm2-key.c \
 	userland/base/libsecurity/tpm2-session.c \
+	userland/base/libsecurity/tpm2-template.c \
 	userland/base/libpasskey/crypto-openssl.c \
 	-o "$out/test" -lcrypto ||
 	{ echo "tpm2-kdf-host-test.sh: FAIL (build)"; exit 2; }
