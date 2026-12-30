@@ -12,7 +12,10 @@
  * Sending is two requests: the first uploads the whole message, attachments
  * and all, as a draft and delivers nothing, so it may be made again; the
  * second sends that draft.  Before a draft is made, the drafts are looked
- * through for one of the same Message-ID, which a cut answer may have left.
+ * through for one of the same Message-ID, which a cut answer may have left,
+ * and when a draft had been asked for before, the sent too: the user may
+ * have sent that draft elsewhere.  The stage says a draft is being made, with
+ * no id yet, before the upload.
  *
  * Gmail takes the draft away when it sends it and puts a new message into the
  * sent.  A draft that is gone proves nothing, as the user can delete one; a
@@ -136,6 +139,7 @@ send_prepare(
 	struct stat about;
 	const char *mid;
 	char *copy;
+	int attempted;
 	int sent;
 	int status;
 	int error;
@@ -160,6 +164,9 @@ send_prepare(
 		(void)snprintf(outcome->word, sizeof(outcome->word), "large");
 		return 0;
 	}
+
+	/* A draft stage without an id: an upload was made before, whose answer is lost. */
+	attempted = stage->stage == MAIL_STAGE_DRAFT && stage->draft == NULL;
 
 	/* The draft of an earlier try serves, unless it has gone or been sent. */
 	stage_split(stage->draft, draft, thread);
@@ -190,9 +197,29 @@ send_prepare(
 		return 0;
 	}
 	if (draft[0] == '\0') {
+		/* The draft of an upload made before may have been sent elsewhere. */
+		if (attempted != 0) {
+			sent_find(line, mid, thread, &sent, outcome);
+			if (outcome->kind != OL_DONE) {
+				prepare_failure(outcome);
+				return 0;
+			}
+			if (sent != 0)
+				return 1;
+		}
 		reply_thread(line, payload, thread, outcome);
 		if (outcome->kind != OL_DONE)
 			return 0;
+
+		/* The table holds that an upload is made before it is. */
+		if (stage->stage == MAIL_STAGE_NONE) {
+			stage->stage = MAIL_STAGE_DRAFT;
+			error = mail_stage_store(sending, change, stage);
+			if (error != 0) {
+				outcome->kind = OL_FAILED;
+				return 0;
+			}
+		}
 		draft_make(line, sending->directory, payload, thread, draft, outcome);
 		if (outcome->kind != OL_DONE) {
 			prepare_failure(outcome);

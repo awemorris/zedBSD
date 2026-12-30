@@ -13,8 +13,8 @@
  *
  * What the fake service counts as sent is what would reach the receivers; it
  * must never be two unless the user chose to send again.  W1 to W6 are the
- * cases of the adapter; K1 kills the sender at every step, in a child that is
- * this program run again.
+ * cases of the adapter, W7 a draft the user sends elsewhere; K1 kills the
+ * sender at every step, in a child that is this program run again.
  *
  * A failed check prints the line alone: no id, name or URL goes to the output.
  */
@@ -185,6 +185,7 @@ static void test_w3(void);
 static void test_w4(void);
 static void test_w5(void);
 static void test_w6(void);
+static void test_w7(void);
 static void test_k1(void);
 
 /* ----- stop hooks ----- */
@@ -247,6 +248,7 @@ main(
 	test_w4();
 	test_w5();
 	test_w6();
+	test_w7();
 	test_k1();
 
 	ol_accounts_close(g_accounts);
@@ -1261,13 +1263,37 @@ test_w6(void)
 }
 
 /*
+ * The answer to the upload is lost, and the user has sent that draft
+ * elsewhere meanwhile: it is not uploaded and sent once more.
+ */
+static void
+test_w7(void)
+{
+	struct send_env env;
+	struct counts counts;
+
+	scenario(&env, "\"send_mode\":\"web\"");
+	fault(CREATE_PATH, "\"cut_after\":true", 1);
+	queue_short(&env);
+	drive(&env);
+	CHECK(is_done(&env));
+	counts_take(&counts);
+	CHECK(counts.delivered == 1);
+	CHECK(counts.drafts_made == 1);
+	CHECK(counts.sends == 0);
+	env_close(&env);
+}
+
+/*
  * Kills the sender at every step, with a reply that comes, one that is cut,
- * and a cut one of a service that does not show the sent message.
+ * a cut one of a service that does not show the sent message, and drafts the
+ * user sends elsewhere.
  */
 static void
 test_k1(void)
 {
-	static const char *const names[] = { "reply=comes", "reply=cut", "reply=cut hidden" };
+	static const char *const names[] = { "reply=comes", "reply=cut", "reply=cut hidden", "upload=cut web" };
+	static const char *const modes[] = { NULL, NULL, "\"send_mode\":\"hidden\"", "\"send_mode\":\"web\"" };
 	struct send_env env;
 	struct counts counts;
 	pid_t child;
@@ -1277,13 +1303,15 @@ test_k1(void)
 	int steps;
 	int n;
 
-	for (mode = 0; mode < 3; mode++) {
+	for (mode = 0; mode < 4; mode++) {
 		completed = 0;
 		steps = 0;
 		for (n = 1; n < 200 && completed == 0; n++) {
-			scenario(&env, mode == 2 ? "\"send_mode\":\"hidden\"" : NULL);
-			if (mode != 0)
+			scenario(&env, modes[mode]);
+			if (mode == 1 || mode == 2)
 				fault(SEND_PATH, "\"cut_after\":true", 1);
+			if (mode == 3)
+				fault(CREATE_PATH, "\"cut_after\":true", 1);
 			queue_short(&env);
 			env_close(&env);
 			child = child_start(&env, n);

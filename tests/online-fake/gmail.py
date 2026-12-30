@@ -5,7 +5,8 @@
 # against the service's per-minute limit.  "send_mode" in the data says how a
 # sent message shows: "rewrite" gives it another Message-ID and keeps the old
 # one in X-Google-Original-Message-ID, "hidden" keeps it out of sight until
-# the change {"op":"settle_sent"}.
+# the change {"op":"settle_sent"}, "web" has the user send each draft
+# elsewhere as soon as it is made.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
 import base64
@@ -393,7 +394,10 @@ class GmailStore:
             self.drafts_made += 1
             draft_id = "r-%04d" % self.drafts_made
             self.drafts[draft_id] = message_id
-            return reply(200, self._draft_reply(draft_id))
+            answer = reply(200, self._draft_reply(draft_id))
+            if self.send_mode == "web":
+                self._send_one(draft_id)
+            return answer
 
     def _draft_list(self, query):
         with self.lock:
@@ -435,27 +439,30 @@ class GmailStore:
                 return error(400, "invalidArgument")
             if draft_id not in self.drafts:
                 return error(404, "notFound")
+            message_id, thread = self._send_one(draft_id)
+            return reply(200, {"id": message_id, "threadId": thread, "labelIds": ["SENT"]})
 
-            # The draft goes, and a new message stands in the sent.
-            draft = self.messages[self.drafts.pop(draft_id)]
-            self._msg_remove(draft["id"])
-            headers = [dict(h) for h in draft["headers"]]
-            original = self._message_id(draft)
-            if self.send_mode == "rewrite":
-                for header in headers:
-                    if header["name"].lower() == "message-id":
-                        header["value"] = "<rewritten-%d@mail.example>" % self.made
-                headers.append({"name": "X-Google-Original-Message-ID", "value": original})
-            message_id = self._new_id()
-            self._put_message({"id": message_id, "thread": draft["thread"], "labels": ["SENT"], "headers": headers,
-                               "raw_b64": draft["raw_b64"]})
-            self._record(self.messages[message_id], [("messagesAdded", None)])
-            if self.send_mode == "hidden":
-                self.hidden.append(message_id)
-            self.sent[original] = self.sent.get(original, 0) + 1
-            self.sent_raw[original] = base64.b64encode(base64.urlsafe_b64decode(draft["raw_b64"])).decode("ascii")
-            self.sent_threads[original] = draft["thread"]
-            return reply(200, {"id": message_id, "threadId": draft["thread"], "labelIds": ["SENT"]})
+    def _send_one(self, draft_id):
+        # The draft goes, and a new message stands in the sent.
+        draft = self.messages[self.drafts.pop(draft_id)]
+        self._msg_remove(draft["id"])
+        headers = [dict(h) for h in draft["headers"]]
+        original = self._message_id(draft)
+        if self.send_mode == "rewrite":
+            for header in headers:
+                if header["name"].lower() == "message-id":
+                    header["value"] = "<rewritten-%d@mail.example>" % self.made
+            headers.append({"name": "X-Google-Original-Message-ID", "value": original})
+        message_id = self._new_id()
+        self._put_message({"id": message_id, "thread": draft["thread"], "labels": ["SENT"], "headers": headers,
+                           "raw_b64": draft["raw_b64"]})
+        self._record(self.messages[message_id], [("messagesAdded", None)])
+        if self.send_mode == "hidden":
+            self.hidden.append(message_id)
+        self.sent[original] = self.sent.get(original, 0) + 1
+        self.sent_raw[original] = base64.b64encode(base64.urlsafe_b64decode(draft["raw_b64"])).decode("ascii")
+        self.sent_threads[original] = draft["thread"]
+        return message_id, draft["thread"]
 
     def _get_thread(self, thread_id, query):
         with self.lock:
