@@ -62,6 +62,7 @@ typedef void (*page_script_time)(void *context, const char *name, int known_inli
 
 struct page;
 struct page_download;
+struct page_find;
 
 /* Whose a text put on the clipboard is: the person's copy, the person's cut (whose answer takes the text out), a script's execCommand, or its writeText (whose answer settles a promise). */
 #define PAGE_CLIPBOARD_PERSON	0
@@ -750,12 +751,12 @@ struct page_snap_view {
 };
 
 /*
- * A scroll under way that moves by itself (page/scroll-motion.c): the element (a root of the heap; NULL: none),
- * where it started and where it goes (the element's pixels), when it started and when the person's input behind it came
- * (the page's time), the velocity a spring starts with toward its place (the element's pixels a second), and its form
- * (PAGE_MOTION_*).
+ * A scroll under way that moves by itself (page/scroll-motion.c): the element or the page's document node (a root of
+ * the heap; NULL: none), where it started and where it goes (an element's pixels; CSS pixels for the document), when it
+ * started and when the person's input behind it came (the page's time), the velocity a spring starts with toward its
+ * place (the element's pixels a second), and its form (PAGE_MOTION_*).
  */
-#define PAGE_SCROLL_MOTIONS	8	/* how many elements move at a time */
+#define PAGE_SCROLL_MOTIONS	8	/* how many scrolls move at a time */
 #define PAGE_MOTION_SETTLE	0	/* a spring that comes to rest, at the end of a person's run */
 #define PAGE_MOTION_SMOOTH	1	/* an eased curve over a time by the distance, a script's smooth scroll or a key */
 struct page_scroll_motion {
@@ -1217,6 +1218,8 @@ struct page {
 	struct css_engine *css;
 	/* The transitions of the elements' transforms that run, which the engine is told of whenever it is made (kept for as long as the document). */
 	struct css_motions *motions;
+	/* The search in the page browser_view_find asked for (find.c; NULL when there is none). */
+	struct page_find *find;
 	/* The engine css took the place of, kept until a layout is made of css, for what the styles changed from (NULL for none). */
 	struct css_engine *retired_css;
 	struct text_system text;
@@ -3095,6 +3098,12 @@ void page_scroll_to(void *context, double x, double y);
 int page_scroll_restore(struct page *page, int last);
 void page_rendering(void *context);
 int page_layout_current(struct page *page);
+/* The layout of a document of the page's agent, lent to a reader (geometry.c). */
+struct page_tree_lease {
+	struct page_child_tree *record;
+};
+const struct layout_tree *page_tree_lend(struct page *page, struct dom_document *document, struct page_tree_lease *lease);
+void page_tree_return(struct page *page, struct page_tree_lease *lease);
 int page_restyle_standing(struct page *page);
 int page_verify_size(struct page *page, const struct dom_node *node, layout_unit width, layout_unit height, unsigned axes);
 int page_textarea_wrapped_value(void *context, struct dom_element *element, struct wb_units *out, int *wrapped);
@@ -3160,7 +3169,10 @@ int page_snap_borrow(struct page *page, struct dom_document *document, struct pa
 void page_snap_return(struct page *page, struct page_snap_view *view);
 void page_scroll_snapped(struct page *page, double x, double y);
 /* A scroll that moves by itself (scroll-motion.c): started, taken over by a script or the person's input, and stepped each frame. */
-void page_scroll_motion_to(struct page *page, struct dom_element *element, double x, double y, int kind, double input_at);
+void page_scroll_motion_to(struct page *page, struct dom_node *node, double x, double y, int kind, double input_at);
+int page_scroll_motion_document(void *context, double x, double y);
+void page_scroll_bound(struct page *page, double *x, double *y);
+void page_scroll_motion_place(struct page *page, double x, double y, int last);
 struct page_scroll_motion *page_scroll_motion_find(struct page *page, const struct dom_node *node);
 void page_scroll_motion_velocity(struct page *page, const struct dom_element *element, double vx, double vy);
 int page_scroll_motion_script(void *context, struct dom_element *scroller, double x, double y, int smooth);

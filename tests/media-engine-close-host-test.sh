@@ -21,7 +21,7 @@ make -f apps/browser/linux/Makefile -j3 MIKUSCAPE_LINUX_BUILD="$build" browser >
 
 "$CC" -std=c11 -D_POSIX_C_SOURCE=200809L -O1 -g -Wall -Wextra -Werror -I"$root" \
     tests/media-engine-close-host-test.c \
-    "$build"/obj/userland/desktop/libmedia/*.o "$build"/obj/userland/desktop/mediafile/*.o \
+    $(find "$build/obj/userland/desktop/libmedia" "$build/obj/userland/desktop/mediafile" -name "*.o") \
     -lvulkan -lpthread -ldl -lm -o "$work/$name" ||
 	{ echo "$name: FAIL (build)"; exit 1; }
 

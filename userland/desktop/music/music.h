@@ -8,9 +8,10 @@
 /*
  * Music: Keiland's music player for the songs in ~/Music.
  *
- * The songs are m4a files (AAC in MP4), their names, artists, albums
- * and covers come from the files' MP4 metadata, and the collection
- * groups them by album (library.c).  Playing (play.c) reads the file
+ * The songs are m4a files (AAC in MP4) and WAVE files; an m4a's names,
+ * artists, albums and covers come from the file's MP4 metadata (a WAVE
+ * file is named by its file), and the collection groups them by album
+ * (library.c).  Playing (play.c) reads the file
  * with mediafile, decodes the AAC with Video Player's add-in of
  * libavcodec (codec.c, opened with dlopen) and writes the sound to
  * libkeiland's sound stream (audio.c).

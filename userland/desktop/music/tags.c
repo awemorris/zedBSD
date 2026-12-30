@@ -6,8 +6,12 @@
  */
 
 /*
- * The tags of an m4a file: what the MP4's movie box says of the song.
- * The file's top-level boxes are walked with pread to find the movie
+ * The tags of a song's file.  Its first bytes tell its kind: a WAVE file
+ * has no tags read here, only its length and its sound, as mediafile reads
+ * them; anything else is taken for an MP4 (m4a), whose movie box says what
+ * the song is.
+ *
+ * The MP4's top-level boxes are walked with pread to find the movie
  * box (moov), which is read whole; in it, the movie header (mvhd)
  * gives the length, each track's handler (trak/mdia/hdlr) says
  * whether it is sound or pictures, and the iTunes-style list
@@ -18,7 +22,9 @@
  * the value.
  */
 
-#include "music.h"
+#include "tags-private.h"
+
+#include "userland/desktop/mediafile/mediafile.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -63,6 +69,8 @@ struct tags_box {
 	size_t size;
 };
 
+static int tags_is_wave(const unsigned char *head);
+static int tags_read_mp4(int fd, struct mu_tags *tags);
 static int tags_read_moov(int fd, unsigned char **moov, size_t *size);
 static int tags_next(const unsigned char *data, size_t size, size_t *offset, struct tags_box *box);
 static int tags_child(const unsigned char *data, size_t size, uint32_t type, struct tags_box *box);
@@ -70,19 +78,150 @@ static void tags_movie_header(const struct tags_box *box, struct mu_tags *tags);
 static void tags_track(const struct tags_box *box, struct mu_tags *tags);
 static void tags_meta(const struct tags_box *box, struct mu_tags *tags);
 static void tags_item(const struct tags_box *item, struct mu_tags *tags);
-static void tags_text(const unsigned char *value, size_t size, char *text);
 static uint32_t tags_be32(const unsigned char *bytes);
 static uint64_t tags_be64(const unsigned char *bytes);
 
 /*
  * Reads the tags of a file.  Returns 0 (tags holds what the file says;
  * what it does not say is empty, 0 or NULL), or an errno value: the file's
- * own, EINVAL for one that is not an MP4 with a movie box, EFBIG for a
- * movie box larger than read, ENOMEM.
+ * own, EINVAL for one that is neither a WAVE file mediafile reads nor an
+ * MP4 with a movie box, EFBIG for a movie box larger than read, ENOMEM.
  */
 int
 mu_tags_read(
 	const char *path,
+	struct mu_tags *tags)
+{
+	unsigned char head[TAGS_HEAD_SIZE];
+	ssize_t got;
+	int wave;
+	int error;
+	int fd;
+
+	/* Nothing known yet. */
+	memset(tags, 0, sizeof(*tags));
+
+	/* The first bytes tell the kind: a WAVE file has no tags read here, anything else is taken for an MP4. */
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return errno;
+	got = pread(fd, head, sizeof(head), 0);
+	wave = 0;
+	if (got == (ssize_t)sizeof(head))
+		wave = tags_is_wave(head);
+	if (wave) {
+		(void)close(fd);
+		error = mu_tags_sound(path, tags);
+		return error;
+	}
+	error = tags_read_mp4(fd, tags);
+	(void)close(fd);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file's tags are read. */
+	return 0;
+}
+
+/*
+ * Reads a sound file's length and whether it has sound (and pictures), with
+ * mediafile.  Returns 0, or the errno value media_file_open gave.
+ */
+int
+mu_tags_sound(
+	const char *path,
+	struct mu_tags *tags)
+{
+	const struct media_track *track;
+	struct media_file *file;
+	unsigned count;
+	unsigned index;
+	int error;
+
+	/* The file, as the player reads it. */
+	error = media_file_open(path, &file);
+	if (error != 0)
+		return error;
+
+	/* Its tracks: sound and pictures. */
+	count = media_file_track_count(file);
+	for (index = 0; index < count; index++) {
+		track = media_file_track(file, index);
+		if (track == NULL)
+			continue;
+		if (track->kind == MEDIA_TRACK_AUDIO)
+			tags->has_sound = 1;
+		else if (track->kind == MEDIA_TRACK_VIDEO)
+			tags->has_video = 1;
+	}
+
+	/* The length, in milliseconds. */
+	tags->duration_ms = media_file_duration_us(file) / 1000;
+	media_file_close(file);
+
+	/* Succeeded: the file's sound is known. */
+	return 0;
+}
+
+/*
+ * Copies a UTF-8 value into a text field of MU_TEXT_MAX bytes: as much as
+ * fits, not cutting a character, and stopping at a NUL or a control character.
+ */
+void
+mu_tags_text(
+	const unsigned char *value,
+	size_t size,
+	char *text)
+{
+	size_t length;
+
+	/* The bytes up to the end, a NUL or a control character, within the field. */
+	length = 0;
+	while (length < size && length < MU_TEXT_MAX - 1U && value[length] >= 0x20U && value[length] != 0x7fU)
+		length++;
+
+	/* Not ending inside a character: the continuation bytes of a cut character go. */
+	if (length < size && length == MU_TEXT_MAX - 1U) {
+		while (length > 0U && (value[length] & 0xc0U) == 0x80U)
+			length--;
+	}
+
+	/* The text. */
+	memcpy(text, value, length);
+	text[length] = '\0';
+}
+
+/*
+ * Frees the cover the tags hold.
+ */
+void
+mu_tags_release(
+	struct mu_tags *tags)
+{
+	/* The cover's bytes. */
+	free(tags->cover);
+	tags->cover = NULL;
+	tags->cover_size = 0;
+}
+
+/* Tells whether a file's first bytes are a WAVE file's: RIFF, a size, then WAVE. */
+static int
+tags_is_wave(
+	const unsigned char *head)
+{
+	int riff;
+	int wave;
+
+	/* The container's name and the form's. */
+	riff = memcmp(head, "RIFF", 4);
+	wave = memcmp(head + 8, "WAVE", 4);
+	return riff == 0 && wave == 0;
+}
+
+/* Reads the movie box of an MP4 and its tags into tags; 0 or an errno value. */
+static int
+tags_read_mp4(
+	int fd,
 	struct mu_tags *tags)
 {
 	struct tags_box box;
@@ -91,17 +230,9 @@ mu_tags_read(
 	size_t offset;
 	int found;
 	int error;
-	int fd;
-
-	/* Nothing known yet. */
-	memset(tags, 0, sizeof(*tags));
 
 	/* The movie box. */
-	fd = open(path, O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return errno;
 	error = tags_read_moov(fd, &moov, &moov_size);
-	(void)close(fd);
 	if (error != 0)
 		return error;
 
@@ -122,19 +253,6 @@ mu_tags_read(
 	/* Succeeded: the box is not needed after. */
 	free(moov);
 	return 0;
-}
-
-/*
- * Frees the cover the tags hold.
- */
-void
-mu_tags_release(
-	struct mu_tags *tags)
-{
-	/* The cover's bytes. */
-	free(tags->cover);
-	tags->cover = NULL;
-	tags->cover_size = 0;
 }
 
 /* Finds the file's top-level movie box and reads its payload; 0 or an errno value. */
@@ -404,16 +522,16 @@ tags_item(
 	/* The field. */
 	switch (item->type) {
 	case TAGS_NAME:
-		tags_text(value, size, tags->title);
+		mu_tags_text(value, size, tags->title);
 		break;
 	case TAGS_ARTIST:
-		tags_text(value, size, tags->artist);
+		mu_tags_text(value, size, tags->artist);
 		break;
 	case TAGS_ALBUM_ARTIST:
-		tags_text(value, size, tags->album_artist);
+		mu_tags_text(value, size, tags->album_artist);
 		break;
 	case TAGS_ALBUM:
-		tags_text(value, size, tags->album);
+		mu_tags_text(value, size, tags->album);
 		break;
 	case TAGS_TRACK:
 		/* Two bytes of padding, the number, the count of the album's tracks. */
@@ -434,34 +552,6 @@ tags_item(
 	default:
 		break;
 	}
-}
-
-/*
- * Copies a UTF-8 value into a text field: as much as fits, not cutting a
- * character, and stopping at a NUL or a control character.
- */
-static void
-tags_text(
-	const unsigned char *value,
-	size_t size,
-	char *text)
-{
-	size_t length;
-
-	/* The bytes up to the end, a NUL or a control character, within the field. */
-	length = 0;
-	while (length < size && length < MU_TEXT_MAX - 1U && value[length] >= 0x20U && value[length] != 0x7fU)
-		length++;
-
-	/* Not ending inside a character: the continuation bytes of a cut character go. */
-	if (length < size && length == MU_TEXT_MAX - 1U) {
-		while (length > 0U && (value[length] & 0xc0U) == 0x80U)
-			length--;
-	}
-
-	/* The text. */
-	memcpy(text, value, length);
-	text[length] = '\0';
 }
 
 /* Reads a big-endian 32-bit number. */

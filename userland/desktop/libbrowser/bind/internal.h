@@ -1708,6 +1708,8 @@ int bind_joint_record_frame(struct bind_window *top, struct dom_element *element
 int bind_joint_traverse_own(struct bind_window *window, uint32_t handle);
 int bind_joint_go_own(struct bind_window *top, int32_t delta, int held);
 void bind_session_drop_pending(struct dom_element *element);
+/* The frame of another agent an element shows ends without a navigation: its document hands nothing over any more. */
+void bind_session_abandon(struct dom_element *element);
 void bind_session_ask(struct dom_element *element, int replace);
 /* Takes, once, whether the navigation another window asked of the frame replaces its entry. */
 int bind_session_asked_replace(struct dom_element *element);

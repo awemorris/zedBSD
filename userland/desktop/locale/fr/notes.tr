@@ -43,8 +43,8 @@ msg	No Recent Notes	Aucune note récente
 ctx	toolbar	Pen	Stylo
 ctx	toolbar	Brush	Pinceau
 ctx	toolbar	Pencil	Crayon
-ctx	toolbar	Water	Aquarelle
-ctx	toolbar	Marker	Marqueur
+ctx	toolbar	Water	Aquar.
+ctx	toolbar	Marker	Marq.
 ctx	toolbar	Fill	Remplir
 ctx	toolbar	Eraser	Gomme
 ctx	toolbar	Part Eraser	Gomme partielle
@@ -52,7 +52,7 @@ ctx	toolbar	Select	Choisir
 ctx	toolbar	Text	Texte
 ctx	toolbar	Finger	Doigt
 ctx	toolbar	Undo	Annuler
-ctx	toolbar	Redo	Rétablir
+ctx	toolbar	Redo	Refaire
 ctx	toolbar	+ Page	+ Page
 ctx	toolbar	Save	Enreg.
 ctx	toolbar	Edit	Modifier

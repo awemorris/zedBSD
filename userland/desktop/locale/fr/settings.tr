@@ -2008,8 +2008,8 @@ msg	Your account is locked: it cannot have a security key.	Votre compte est verr
 msg	That key is no longer registered.	Cette clé n’est plus enregistrée.
 msg	The security key did not answer.	La clé de sécurité n’a pas répondu.
 msg	The security key could not be changed.	La clé de sécurité n’a pas pu être modifiée.
-msg	Touch your security key, or hold it to the reader.	Touchez la clé ou approchez-la du lecteur.
-msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	Rebranchez la clé ou remettez-la sur le lecteur.
+msg	Touch your security key, or hold it to the reader.	Touchez votre clé de sécurité ou approchez-la du lecteur.
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	Débranchez la clé puis rebranchez-la (ou éloignez-la du lecteur et approchez-la de nouveau).
 msg	PIN and touch	Code PIN et toucher
 msg	Touch only (no PIN)	Toucher seul (sans code PIN)
 msg	No PIN, and no touch to unlock	Sans code PIN ni toucher pour déverrouiller

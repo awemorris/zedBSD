@@ -428,7 +428,7 @@ test_dispatch(
 
 	memset(&news, 0, sizeof(news));
 	test_event_next = 0U;
-	status = shell_app_dispatch(NULL, 0, test_find, window, NULL, &news);
+	status = shell_app_dispatch(NULL, 0, test_find, NULL, window, NULL, &news);
 	test_check(status == 0, "dispatch");
 	test_event_count = 0U;
 }
@@ -453,6 +453,7 @@ test_table(void)
 	unsigned shortcuts;
 	unsigned shared;
 	unsigned zooms;
+	unsigned bookmarks;
 	size_t i;
 	int error;
 
@@ -500,6 +501,17 @@ test_table(void)
 			zooms++;
 	}
 	test_check(zooms == 3U, "Zoom In, Zoom Out and Actual Size");
+
+	/* The Bookmarks menu's two items, which have no shortcut: Control with D is the page's first. */
+	bookmarks = 0U;
+	for (i = 0; i < test_menu_count; i++) {
+		entry = &test_menu[i];
+		if (entry->action == 0x215U && strcmp(entry->label, "Add This Page") == 0 && entry->keysym == 0U)
+			bookmarks++;
+		if (entry->action == 0x216U && strcmp(entry->label, "Show Bookmarks") == 0 && entry->keysym == 0U)
+			bookmarks++;
+	}
+	test_check(bookmarks == 2U, "Add This Page and Show Bookmarks");
 
 	/* The check of Full Screen: told once, then only when it changes. */
 	test_check(test_state_calls == 1U && test_state == 0U, "unchecked at opening");

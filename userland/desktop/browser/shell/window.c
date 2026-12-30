@@ -168,6 +168,7 @@ shell_app_dispatch(
 	struct kl_app *app,
 	int timeout,
 	shell_window_find find,
+	shell_window_other other,
 	void *context,
 	struct shell_latency *latency,
 	struct shell_app_news *news)
@@ -195,6 +196,8 @@ shell_app_dispatch(
 				window_event(window, &event.input);
 			else if (event.input.kind == KL_WINDOW_POST && event.input.code == SHELL_POST_OPEN)
 				free(event.input.data);
+			else if (other != NULL)
+				other(context, event.window, &event.input);
 		}
 
 		/* The desktop's appearance changed: the main loop gives the views their scheme. */

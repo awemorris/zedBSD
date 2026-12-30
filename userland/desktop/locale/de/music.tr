@@ -35,7 +35,7 @@ msg	A cover could not be shown.	Ein Cover konnte nicht angezeigt werden.
 msg	Music	Musik
 msg	Search	Suchen
 msg	All Songs	Alle Titel
-msg	Put m4a files in the Music folder to see them here.	Legen Sie m4a-Dateien in den Ordner Music, um sie hier zu sehen.
+msg	Put songs in the Music folder to see them here.	Legen Sie Titel in den Ordner Music, um sie hier zu sehen.
 msg	No songs match.	Keine passenden Titel.
 msg	Not Playing	Keine Wiedergabe
 plural	{1} song	{1} songs	{1} Titel	{1} Titel

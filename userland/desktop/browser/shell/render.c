@@ -392,6 +392,31 @@ shell_render_strip(
 }
 
 /*
+ * Gives the drawing thread a picture to draw at the frame's right edge just
+ * below the row of tabs from now on, over the page and under the card
+ * (pixels NULL or a size 0: none), on the window's thread, the same way as
+ * shell_render_overlay.
+ */
+void
+shell_render_bar(
+	struct shell_render *render,
+	const uint32_t *pixels,
+	uint32_t width,
+	uint32_t height)
+{
+	/* Held to the right edge; the drawing thread puts it below the row. */
+	kl_mutex_lock(&render->lock);
+
+	render->bar.right = 0;
+	render->bar.top = 0;
+
+	kl_mutex_unlock(&render->lock);
+
+	/* The bar's picture. */
+	render_picture_give(render, &render->bar, &render->bar_changed, pixels, width, height);
+}
+
+/*
  * Places a picture copied over a frame of a size: in its middle, or its
  * top rows below the frame's top (as high as it fits), and across the middle
  * or its right columns left of the frame's right edge, cut to the frame (the
@@ -573,6 +598,8 @@ shell_render_close(
 	free(render->drawn_overlay.pixels);
 	free(render->strip.pixels);
 	free(render->drawn_strip.pixels);
+	free(render->bar.pixels);
+	free(render->drawn_bar.pixels);
 
 	/* The condition and the lock, and nothing is held any more. */
 	kl_cond_destroy(&render->changed);
@@ -738,7 +765,7 @@ render_wait(
 		if (render->stop)
 			break;
 		due = 0;
-		if (render->committed || render->sized || render->overlay_changed || render->strip_changed || retry)
+		if (render->committed || render->sized || render->overlay_changed || render->strip_changed || render->bar_changed || retry)
 			due = 1;
 		if (!render->has_commit)
 			due = 0;
@@ -886,7 +913,8 @@ render_gpu(
 	}
 
 	/* The frame, with the video placed before it is presented. */
-	result = shell_present_frame(present, render->view, &render->drawn_strip, &render->drawn_overlay, render->video, &serial);
+	result = shell_present_frame(present, render->view, &render->drawn_strip, &render->drawn_bar, &render->drawn_overlay, render->video,
+	    &serial);
 
 	/* The waits for an image are counted whether or not one came, so the statistics hear of them now. */
 	kl_mutex_lock(&render->lock);
@@ -1118,7 +1146,8 @@ render_cpu(
 	if (top != 0U)
 		render_strip_blit(&render->drawn_strip, frame);
 
-	/* The picture over it (the question's card), when there is one. */
+	/* The bar at the top right, then the picture over them (the question's card), when there are any. */
+	render_overlay_blit(&render->drawn_bar, frame);
 	render_overlay_blit(&render->drawn_overlay, frame);
 
 	/* The frame becomes the one drawn last; the one it replaces, not shown, is drawn into next. */
@@ -1262,7 +1291,7 @@ static void
 render_take_overlay(
 	struct shell_render *render)
 {
-	/* The card and the row, copied under the lock. */
+	/* The card, the row and the bar, copied under the lock. */
 	kl_mutex_lock(&render->lock);
 
 	render_picture_take(&render->drawn_overlay, &render->overlay, &render->overlay_changed);
@@ -1270,8 +1299,14 @@ render_take_overlay(
 	if (render->drawn_overlay.width != 0U && render->drawn_overlay.top == SHELL_OVERLAY_MIDDLE)
 		render->drawn_card = render->card;
 	render_picture_take(&render->drawn_strip, &render->strip, &render->strip_changed);
+	render_picture_take(&render->drawn_bar, &render->bar, &render->bar_changed);
 
 	kl_mutex_unlock(&render->lock);
+
+	/* The bar is just below the row of tabs, whose height the window's thread need not know. */
+	render->drawn_bar.top = 0;
+	if (render->drawn_strip.width != 0U)
+		render->drawn_bar.top = (int)render->drawn_strip.height;
 }
 
 /* Copies a picture of the window's into the drawing thread's own, when it changed (under the lock). */
@@ -1378,7 +1413,7 @@ render_overlay_fit(
 	return 0;
 }
 
-/* Copies the picture over a CPU's frame, in its middle. */
+/* Copies a picture over a CPU's frame, where it goes. */
 static void
 render_overlay_blit(
 	const struct shell_overlay *overlay,

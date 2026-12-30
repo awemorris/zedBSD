@@ -192,8 +192,9 @@ LIBKEILAND_WIN32_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(LIBKEILA
 
 include userland/desktop/browser/sources.mk
 
-BROWSER_UI_SOURCES := $(filter-out $(KEILAND_BROWSER_DIR)/main-posix.c,$(KEILAND_BROWSER_SOURCES)) \
-	apps/browser/win32/protect.c
+BROWSER_UI_SOURCES := $(filter-out $(KEILAND_BROWSER_DIR)/main-posix.c $(KEILAND_BROWSER_DIR)/shell/library-file.c,$(KEILAND_BROWSER_SOURCES)) \
+	apps/browser/win32/protect.c \
+	apps/browser/win32/library-file.c
 BROWSER_UI_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(BROWSER_UI_SOURCES))
 WIN32_SOURCES_browser-ui := $(BROWSER_UI_SOURCES)
 $(BROWSER_UI_OBJECTS): WIN32_CFLAGS += -I$(KEILAND_BROWSER_DIR) -DSHELL_APPLICATION_ID=\"Mikuscape\"

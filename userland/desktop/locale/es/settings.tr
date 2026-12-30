@@ -2009,7 +2009,7 @@ msg	That key is no longer registered.	Esa llave ya no está registrada.
 msg	The security key did not answer.	La llave de seguridad no respondió.
 msg	The security key could not be changed.	No se pudo cambiar la llave de seguridad.
 msg	Touch your security key, or hold it to the reader.	Toque su llave de seguridad o acérquela al lector.
-msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	Reconecte la llave o acérquela otra vez al lector.
+msg	Unplug the key, then plug it back in (or take it away from the reader and hold it there again).	Desconecte la llave y vuelva a conectarla (o retírela del lector y acérquela de nuevo).
 msg	PIN and touch	PIN y toque
 msg	Touch only (no PIN)	Solo tocar (sin PIN)
 msg	No PIN, and no touch to unlock	Sin PIN y sin tocar para desbloquear

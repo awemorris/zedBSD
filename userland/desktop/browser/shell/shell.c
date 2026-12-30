@@ -63,6 +63,8 @@
  */
 
 #include "shell/internal.h"
+#include "shell/library-view.h"
+#include "shell/library.h"
 #include "shell/location.h"
 #include "shell/log.h"
 #include "../../picture/png-write.h"
@@ -198,6 +200,11 @@ struct shell_state;
  * downloaded says the tab's first load became a download, so it shows no
  * page (nothing of it is kept to open again), and blank_wanted that the
  * loop is to show about:blank in it.
+ *
+ * What the history knows of the tab: visit_seen and visit_url are the
+ * view's number of entries and location as seen last, visit_ms the moment of
+ * the visit recorded for the page shown (0: none), and visit_title and
+ * visit_titles its title as written last and how many titles followed it.
  */
 struct shell_tab {
 	struct shell_state *window;
@@ -226,6 +233,12 @@ struct shell_tab {
 	unsigned zoom;
 	int downloaded;
 	int blank_wanted;
+	uint64_t visit_seen;
+	char *visit_url;
+	int64_t visit_ms;
+	char *visit_title;
+	unsigned visit_titles;
+	struct shell_find_page find;
 };
 
 /*
@@ -334,6 +347,9 @@ struct shell_state {
 	struct shell_files files;
 	struct shell_clipboard clipboard;
 	struct shell_prompt prompt;
+
+	/* The bookmarking of the page in front (bookmark-add.c), whose card is the prompt's. */
+	struct shell_bookmarking bookmarking;
 	int drag_armed;
 	int drag_press_x;
 	int drag_press_y;
@@ -360,6 +376,10 @@ struct shell_state {
 	/* The notice of how to leave the page's full screen (notice.c), and whether the last press was a finger's, which words it. */
 	struct shell_notice notice;
 	int touched;
+
+	/* The bar that looks for words in the page (find.c), and whether the page was told it has no focus since the bar has the keyboard. */
+	struct shell_find find;
+	int find_blurred;
 
 	/* The card of the downloads (downloads-card.c). */
 	struct shell_downloads_card card;
@@ -467,6 +487,15 @@ struct shell_program {
 	struct kl_app *wake_app;
 	int wake_missed;
 	int quitting;
+	/* The history of the pages visited (NULL without a data directory). */
+	struct shell_library *library;
+	/* The library's window while it is open, and the browser window that asked for it last (NULL when that one is gone). */
+	struct shell_library_window *library_window;
+	struct shell_state *library_from;
+	/* The bookmarks as last read or changed, whether they were read, and why the last read failed, or 0. */
+	struct bookmark_list bookmarks;
+	int bookmarks_read;
+	int bookmarks_error;
 };
 
 /*
@@ -493,6 +522,10 @@ static int shell_drag_started(void *context, struct browser_view *view, const st
 static void shell_drag_answered(void *context, struct browser_view *view, unsigned action);
 static void shell_drag_image(struct shell_state *state, const struct browser_image *image);
 static void shell_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
+static void shell_find_asked(void *context, struct browser_view *view, int step);
+static void shell_find_result(void *context, struct browser_view *view, const struct browser_find *found);
+static void shell_find_follow(struct shell_state *state);
+static int shell_find_state(struct shell_state *state);
 static void shell_key(struct shell_state *state, const struct shell_event *event);
 static int shell_text(struct shell_state *state, const struct shell_event *event);
 static void shell_text_input(struct shell_state *state);
@@ -554,6 +587,21 @@ static void shell_row_act(struct shell_state *state, int action, unsigned index)
 static void shell_frame_wake(void *context);
 static void shell_loop(struct shell_program *program);
 static void shell_window_after(struct shell_state *state);
+static void shell_library_start(struct shell_program *program);
+static void shell_library_asked(void *context, struct browser_view *view, int what);
+static void shell_bookmark_front(struct shell_state *state);
+static void shell_library_show(struct shell_program *program, struct shell_state *from, int bookmarks);
+static void shell_library_round(struct shell_program *program);
+static void shell_library_bookmarks_take(struct shell_program *program, struct shell_library_answer *answer);
+static void shell_library_bookmarks_give(struct shell_program *program);
+static void shell_library_quit(struct shell_program *program);
+static struct shell_state *shell_library_target(struct shell_program *program);
+static void shell_library_page(struct shell_program *program, const struct library_act *act);
+static void shell_library_other(void *context, struct kl_window *window, const struct kl_window_event *event);
+static void shell_library_hide(struct shell_program *program);
+static void shell_raise(struct shell_program *program, struct kl_window *source, struct kl_window *target);
+static void shell_visit_note(struct shell_tab *tab);
+static void shell_visit_title(struct shell_tab *tab, const char *url);
 static void shell_window_destroy(struct shell_program *program, struct shell_state *state);
 static void shell_program_release(struct shell_program *program);
 static struct shell_window *shell_find_window(void *context, struct kl_window *kui);
@@ -677,6 +725,9 @@ shell_run(
 		return 1;
 	}
 
+	/* The history of the pages visited, under the application's data directory. */
+	shell_library_start(&program);
+
 	/* The words of the question about a page that does not respond, in the desktop's language. */
 	shell_prompt_catalogs(kl_app_language(program.app));
 
@@ -752,6 +803,11 @@ shell_window_create(
 	program->next_id++;
 	state->stats_due = -1;
 	state->touch_due = -1;
+	state->bookmarking.bookmarks = &program->bookmarks;
+	state->bookmarking.library = program->library;
+	state->bookmarking.prompt = &state->prompt;
+	state->bookmarking.render = &state->render;
+	state->bookmarking.ticket = state->id + 1U;
 
 	/* A popup window is as large as its page asked, within bounds. */
 	if (open != NULL && open->popup)
@@ -926,7 +982,10 @@ shell_tab_create(
 	callbacks.drag_start = shell_drag_started;
 	callbacks.drag_answer = shell_drag_answered;
 	callbacks.context_menu = shell_context_menu;
+	callbacks.find_ask = shell_find_asked;
+	callbacks.find_told = shell_find_result;
 	callbacks.zoom = shell_zoom_asked;
+	callbacks.library_ask = shell_library_asked;
 	callbacks.choose_file = shell_choose_file;
 	callbacks.context = tab;
 
@@ -1012,6 +1071,10 @@ shell_tab_destroy(
 	/* The view, with its page, its history, its threads and its network. */
 	browser_view_destroy(tab->view);
 
+	/* What the history knew of the tab. */
+	free(tab->visit_url);
+	free(tab->visit_title);
+
 	/* A menu asked for over it is shown over no other page. */
 	if (state->menu_tab == tab) {
 		state->menu_asked = 0;
@@ -1077,6 +1140,7 @@ shell_tab_select(
 	/* The window's thread's front, and the drawing thread's copy of it. */
 	state->tab = tab;
 	shell_render_select(&state->render, tab);
+	shell_find_select(&state->find, tab != NULL ? &tab->find : NULL);
 }
 
 /* Tells whether a tab is the one its window shows (on the window's thread). */
@@ -1492,6 +1556,8 @@ shell_tab_leave(
 	/* The keyboard goes, and no more frames come; the field's end has nothing to give back to this page. */
 	(void)browser_view_focus(view, 0);
 	state->location_blurred = 0;
+	shell_find_let_go(&state->find);
+	state->find_blurred = 0;
 	browser_view_set_visible(view, 0);
 }
 
@@ -2294,18 +2360,24 @@ shell_loop(
 				shell_color_scheme(state);
 				shell_prompt_redraw(&state->prompt, &state->render, shell_clock());
 				shell_downloads_card_redraw(&state->card, &program->downloads, shell_card_text(state), &state->render, shell_clock());
+				shell_find_redraw(&state->find);
 				shell_tabs_redraw(&state->row);
 				shell_row_draw(state);
 			}
+			if (program->library_window != NULL)
+				shell_library_window_mark(program->library_window);
 		}
 
 		/* The desktop's language changed: the questions' words in it. */
 		if (program->news.languaged) {
 			program->news.languaged = 0;
 			shell_prompt_catalogs(program->news.language);
+			if (program->library_window != NULL)
+				shell_library_window_mark(program->library_window);
 			for (state = program->windows; state != NULL; state = state->next) {
 				shell_prompt_language(&state->prompt, &state->render);
 				shell_downloads_card_redraw(&state->card, &program->downloads, shell_card_text(state), &state->render, shell_clock());
+				shell_find_redraw(&state->find);
 				for (tab = state->tabs; tab != NULL; tab = tab->next)
 					shell_tab_label(tab, browser_view_title(tab->view), browser_view_url(tab->view));
 
@@ -2372,6 +2444,9 @@ shell_loop(
 			    state->tab->view, &state->render, state->fullscreen_told == BROWSER_FULLSCREEN_PAGE && !state->fullscreen_leaving,
 			    state->prompt.shown, state->touched, state->width, state->window.scale, shell_clock()));
 
+			/* The bar that looks for words in the page. */
+			shell_timeout_min(&timeout, shell_find_state(state));
+
 			/* The card of the downloads, under both. */
 			shell_timeout_min(&timeout, shell_downloads_card_look(state));
 			shell_timeout_min(&timeout, state->stats_due);
@@ -2388,8 +2463,13 @@ shell_loop(
 		if (missed || pending)
 			timeout = 0;
 
+		/* The library's window draws when it has something to show. */
+		if (program->library_window != NULL)
+			shell_timeout_min(&timeout, shell_library_window_wait(program->library_window));
+
 		/* The wait. */
-		status = shell_app_dispatch(program->app, timeout, shell_find_window, program, program->latency_on ? &program->latency : NULL, &program->news);
+		status = shell_app_dispatch(program->app, timeout, shell_find_window, shell_library_other, program,
+		    program->latency_on ? &program->latency : NULL, &program->news);
 		if (status != 0) {
 			fprintf(stderr, "browser: the connection to the compositor was lost\n");
 			break;
@@ -2398,6 +2478,9 @@ shell_loop(
 		/* What each window's input, titlebar, fingers and view have to tell. */
 		for (state = program->windows; state != NULL; state = state->next)
 			shell_window_after(state);
+
+		/* The library's answers and what was done in its window. */
+		shell_library_round(program);
 
 		/* The downloads the engine told of, and Downloads in the titlebar of each window once there is one. */
 		(void)shell_downloads_round(&program->downloads);
@@ -2494,6 +2577,10 @@ shell_window_after(
 	/* What the views published since: their state and their callbacks (which change no list of tabs); then how far the front load has come, in the location's box. */
 	for (tab = state->tabs; tab != NULL; tab = tab->next)
 		browser_view_process(tab->view);
+
+	/* What the tabs visit, those behind the front one too, goes into the history. */
+	for (tab = state->tabs; tab != NULL; tab = tab->next)
+		shell_visit_note(tab);
 
 	/* The menu over the page a view asked for in that. */
 	shell_menu_ask(state);
@@ -2743,6 +2830,10 @@ shell_window_destroy(
 	if (state->stats.on)
 		shell_stats_line(&state->stats, state->tab->view, &state->render, "final");
 
+	/* The library no longer opens pages in this window. */
+	if (program->library_from == state)
+		program->library_from = NULL;
+
 	/* The window's own parts, which the dispatch still delivers to while the drawing thread stops. */
 	shell_release(state);
 
@@ -2757,6 +2848,478 @@ shell_window_destroy(
 	free(state);
 	printf("ZBROWSER WINDOW close id=%u\n", number);
 	fflush(stdout);
+}
+
+/* Opens the history of the pages visited; without a data directory nothing is recorded. */
+static void
+shell_library_start(
+	struct shell_program *program)
+{
+	char directory[SHELL_DIRECTORY_MAX];
+	int error;
+
+	/* The application's data directory, which the engine's storage is in too. */
+	error = kl_app_storage_directory(program->app, directory, sizeof(directory));
+	if (error != 0) {
+		fprintf(stderr, "browser: no data directory: the history is not kept\n");
+		return;
+	}
+
+	/* The thread's library, which wakes the loop when it has answers. */
+	error = shell_library_open(&program->library, directory, shell_wake, program);
+	if (error != 0) {
+		fprintf(stderr, "browser: cannot keep the history: %s\n", wb_os_error_text(error));
+		return;
+	}
+
+	/* The bookmarks are read at once, without the first window waiting for them. */
+	error = shell_library_bookmarks(program->library);
+	if (error != 0)
+		program->bookmarks_error = error;
+}
+
+/* The view's callback: the person asks for the history or the bookmarks, or to bookmark the page, with a key. */
+static void
+shell_library_asked(
+	void *context,
+	struct browser_view *view,
+	int what)
+{
+	struct shell_tab *tab;
+
+	/* The library's window shows the history or the bookmarks, or the page in front is bookmarked. */
+	UNUSED_PARAMETER(view);
+	tab = context;
+	if (what == BROWSER_LIBRARY_ADD)
+		shell_bookmark_front(tab->window);
+	if (what == BROWSER_LIBRARY_HISTORY)
+		shell_library_show(tab->window->program, tab->window, 0);
+	if (what == BROWSER_LIBRARY_BOOKMARKS)
+		shell_library_show(tab->window->program, tab->window, 1);
+}
+
+/* Bookmarks the page the window shows (a page that says why it could not be opened is none). */
+static void
+shell_bookmark_front(
+	struct shell_state *state)
+{
+	struct shell_tab *tab;
+	const char *url;
+	const char *title;
+	uint64_t now_ms;
+	int failed;
+
+	/* The page shown now, not one still loading. */
+	tab = state->tab;
+	url = NULL;
+	failed = shell_failure_shown(tab);
+	if (!failed)
+		url = browser_view_url(tab->view);
+	title = browser_view_title(tab->view);
+	now_ms = shell_clock();
+	shell_bookmark_add(&state->bookmarking, url, title, now_ms);
+}
+
+/* Opens the library's window on the history or the bookmarks for a browser window, or brings the open one to the front and reads again. */
+static void
+shell_library_show(
+	struct shell_program *program,
+	struct shell_state *from,
+	int bookmarks)
+{
+	unsigned present;
+	int error;
+
+	/* Its pages open in this window from now on. */
+	program->library_from = from;
+
+	/* One window: the open one comes to the front. */
+	if (program->library_window != NULL) {
+		shell_library_window_place(program->library_window, bookmarks);
+		shell_library_window_reload(program->library_window);
+		shell_raise(program, from->window.kui, shell_library_window_kui(program->library_window));
+		printf("ZBROWSER LIBRARY shown\n");
+		fflush(stdout);
+		return;
+	}
+
+	/* A new one, shown as the pages are. */
+	present = KL_PRESENT_VULKAN;
+	if (program->options.no_gpu)
+		present = KL_PRESENT_SHM;
+	error = shell_library_window_open(&program->library_window, program->app, program->library, program->options.fonts, present);
+	if (error != 0) {
+		printf("ZBROWSER ERROR library-window error=%d\n", error);
+		fflush(stdout);
+		return;
+	}
+
+	/* The bookmarks as they are now, and the place asked for. */
+	shell_library_bookmarks_give(program);
+	shell_library_window_place(program->library_window, bookmarks);
+	printf("ZBROWSER LIBRARY shown\n");
+	fflush(stdout);
+}
+
+/* Takes the library thread's answers and carries out what the library's window says. */
+static void
+shell_library_round(
+	struct shell_program *program)
+{
+	struct shell_library_answer answer;
+	struct shell_state *asker;
+	struct library_act act;
+	uint64_t now_ms;
+	int taken;
+	int quit;
+	int closed;
+
+	/* The bookmarks are kept here; the history goes to the window, and without one is done with. */
+	for (;;) {
+		taken = shell_library_take(program->library, &answer);
+		if (!taken)
+			break;
+		if (answer.kind == SHELL_LIBRARY_BOOKMARKS) {
+			shell_library_bookmarks_take(program, &answer);
+
+			/* The window that asked for the change says it, while it is still there. */
+			asker = NULL;
+			if (answer.ticket != 0U)
+				asker = shell_find_number(program, answer.ticket - 1U);
+			if (asker != NULL) {
+				now_ms = shell_clock();
+				shell_bookmark_added(&asker->bookmarking, answer.error, answer.made, now_ms);
+			}
+		} else if (program->library_window != NULL) {
+			shell_library_window_answer(program->library_window, &answer);
+		}
+		history_release(&answer.list);
+		bookmark_release(&answer.bookmarks);
+	}
+	if (program->library_window == NULL)
+		return;
+
+	/* Ctrl+Q ends the program, as in a browser window. */
+	quit = shell_library_window_quit(program->library_window);
+	if (quit)
+		shell_library_quit(program);
+
+	/* The window's frame, and the page it chose. */
+	closed = shell_library_window_round(program->library_window, &act);
+	if (closed) {
+		shell_library_hide(program);
+		return;
+	}
+	if (act.kind == LIBRARY_ACT_ERASE) {
+		shell_closed_forget(program, &act.erase);
+		return;
+	}
+	if (act.kind != LIBRARY_ACT_NONE)
+		shell_library_page(program, &act);
+}
+
+/* Takes the bookmarks of a read or a change in place of the old ones; a failed one leaves them as they were. */
+static void
+shell_library_bookmarks_take(
+	struct shell_program *program,
+	struct shell_library_answer *answer)
+{
+	/* The new list is the program's; a change that failed leaves the error of the read as it was. */
+	if (answer->error == 0) {
+		bookmark_release(&program->bookmarks);
+		program->bookmarks = answer->bookmarks;
+		memset(&answer->bookmarks, 0, sizeof(answer->bookmarks));
+		program->bookmarks_read = 1;
+		program->bookmarks_error = 0;
+	} else if (!answer->changed) {
+		program->bookmarks_error = answer->error;
+	}
+	printf("ZBROWSER LIBRARY bookmarks count=%zu error=%d\n", program->bookmarks.count, answer->error);
+	fflush(stdout);
+
+	/* The open window shows them. */
+	shell_library_bookmarks_give(program);
+}
+
+/* Gives the library's window the bookmarks, or none while they are not read. */
+static void
+shell_library_bookmarks_give(
+	struct shell_program *program)
+{
+	const struct bookmark_list *bookmarks;
+
+	/* Nothing to give them to. */
+	if (program->library_window == NULL)
+		return;
+
+	/* A list not read yet is none. */
+	bookmarks = NULL;
+	if (program->bookmarks_read)
+		bookmarks = &program->bookmarks;
+	shell_library_window_bookmarks(program->library_window, bookmarks, program->bookmarks_error);
+}
+
+/* Ends the program from the library's window, asking first in a browser window when downloads still go. */
+static void
+shell_library_quit(
+	struct shell_program *program)
+{
+	struct shell_state *state;
+	int asked;
+
+	/* Where the question shows. */
+	state = shell_library_target(program);
+	if (state == NULL) {
+		program->quitting = 1;
+		return;
+	}
+
+	/* The question, or the end. */
+	asked = shell_quit_ask(program, state);
+	if (!asked) {
+		program->quitting = 1;
+		return;
+	}
+
+	/* The question's window comes forward, so that it is seen. */
+	shell_raise(program, shell_library_window_kui(program->library_window), state->window.kui);
+}
+
+/* Gives the browser window the library's pages open in: the one that asked last, else the oldest (NULL with none). */
+static struct shell_state *
+shell_library_target(
+	struct shell_program *program)
+{
+	struct shell_state *state;
+
+	/* The one that asked, while it lasts. */
+	state = program->library_from;
+	if (state != NULL && !state->window.closed)
+		return state;
+
+	/* Else the first still open. */
+	for (state = program->windows; state != NULL; state = state->next) {
+		if (!state->window.closed)
+			return state;
+	}
+	return NULL;
+}
+
+/* Opens a page chosen in the library: in the tab in front, the window brought forward, or in a new tab behind. */
+static void
+shell_library_page(
+	struct shell_program *program,
+	const struct library_act *act)
+{
+	struct shell_state *state;
+	struct shell_open *open;
+	int behind;
+	int failed;
+
+	/* A window to open it in. */
+	state = shell_library_target(program);
+	if (state == NULL)
+		return;
+	behind = 0;
+	if (act->kind == LIBRARY_ACT_OPEN_BEHIND)
+		behind = 1;
+
+	/* In the tab in front. */
+	if (!behind) {
+		shell_follow(state, act->url);
+		shell_raise(program, shell_library_window_kui(program->library_window), state->window.kui);
+		printf("ZBROWSER LIBRARY open behind=0\n");
+		fflush(stdout);
+		return;
+	}
+
+	/* A new tab behind, carried out by the loop as a link's is. */
+	failed = 0;
+	open = calloc(1U, sizeof(*open));
+	if (open != NULL)
+		open->url = shell_open_string(act->url, &failed);
+	if (open == NULL || open->url == NULL) {
+		shell_open_free(open);
+		printf("ZBROWSER ERROR tab-open error=%s\n", wb_os_error_text(ENOMEM));
+		fflush(stdout);
+		return;
+	}
+	open->typed = 1;
+	open->from_window = state;
+	open->from = state->tab;
+	open->background = 1;
+	shell_open_keep(program, open);
+	printf("ZBROWSER LIBRARY open behind=1\n");
+	fflush(stdout);
+}
+
+/* The dispatch's way to the library's window, which is not in the windows' list. */
+static void
+shell_library_other(
+	void *context,
+	struct kl_window *window,
+	const struct kl_window_event *event)
+{
+	struct shell_program *program;
+	struct kl_window *library;
+
+	/* Only its input. */
+	program = context;
+	if (program->library_window == NULL)
+		return;
+	library = shell_library_window_kui(program->library_window);
+	if (library == window)
+		shell_library_window_event(program->library_window, event);
+}
+
+/* Closes the library's window, if it is open. */
+static void
+shell_library_hide(
+	struct shell_program *program)
+{
+	if (program->library_window == NULL)
+		return;
+	shell_library_window_close(program->library_window);
+	program->library_window = NULL;
+	printf("ZBROWSER LIBRARY hidden\n");
+	fflush(stdout);
+}
+
+/* Brings a window of the program to the front, as the person asked from another of its windows; a compositor without activation leaves it. */
+static void
+shell_raise(
+	struct shell_program *program,
+	struct kl_window *source,
+	struct kl_window *target)
+{
+	struct wl_display *display;
+	char token[KL_ACTIVATION_TOKEN_MAX];
+	int error;
+
+	/* A token from the window the person works in, then the other comes forward. */
+	display = kl_app_display(program->app);
+	error = kl_activation_token(display, kl_window_surface(source), SHELL_APPLICATION_ID, token, sizeof(token));
+	if (error != 0)
+		return;
+	(void)kl_activate(display, kl_window_surface(target), token);
+}
+
+/*
+ * Records what a tab's view has come to.  A visit is a new entry and a new
+ * location together: a reload changes neither, Back or a replaceState only the
+ * location.  The page that says why a load failed is no visit.
+ */
+static void
+shell_visit_note(
+	struct shell_tab *tab)
+{
+	struct shell_program *program;
+	const char *url;
+	const char *title;
+	char *kept;
+	uint64_t visit;
+	int new_entry;
+	int new_url;
+	int differs;
+	int failed;
+	int error;
+
+	/* Nothing before the first page. */
+	visit = browser_view_visit(tab->view);
+	if (visit == 0U)
+		return;
+	url = browser_view_url(tab->view);
+	if (url == NULL)
+		return;
+
+	/* What changed since the view was seen last. */
+	new_entry = 0;
+	if (visit != tab->visit_seen)
+		new_entry = 1;
+	new_url = 0;
+	if (tab->visit_url == NULL) {
+		new_url = 1;
+	} else {
+		differs = strcmp(url, tab->visit_url);
+		if (differs != 0)
+			new_url = 1;
+	}
+
+	/* The card about a page bookmarked goes as the page in front moves on. */
+	if (new_url && tab == tab->window->tab)
+		shell_prompt_bookmark_dismiss(&tab->window->prompt, &tab->window->render);
+
+	/* The same page: only a title that came later. */
+	if (!new_entry && !new_url) {
+		shell_visit_title(tab, url);
+		return;
+	}
+
+	/* Keeps what was seen, both together. */
+	tab->visit_seen = visit;
+	free(tab->visit_url);
+	tab->visit_url = strdup(url);
+	if (!new_entry || !new_url) {
+		tab->visit_ms = 0;
+		return;
+	}
+
+	/* A new visit: forgets the one before, and records the page unless it says why a load failed. */
+	tab->visit_ms = 0;
+	tab->visit_titles = 0U;
+	free(tab->visit_title);
+	tab->visit_title = NULL;
+	failed = shell_failure_shown(tab);
+	if (failed)
+		return;
+	error = history_url_keep(url, &kept);
+	if (error != 0)
+		return;
+	program = tab->window->program;
+	title = browser_view_title(tab->view);
+	tab->visit_ms = shell_library_now();
+	shell_library_visit(program->library, tab->visit_ms, kept, title);
+	if (title != NULL)
+		tab->visit_title = strdup(title);
+	free(kept);
+}
+
+/* Writes a title that came after the visit was recorded, at most four of them. */
+static void
+shell_visit_title(
+	struct shell_tab *tab,
+	const char *url)
+{
+	struct shell_program *program;
+	const char *title;
+	char *kept;
+	int differs;
+	int error;
+
+	/* Only for a visit recorded, and only so many times. */
+	if (tab->visit_ms == 0 || tab->visit_titles >= 4U)
+		return;
+
+	/* A title there is, and other than the one written last. */
+	title = browser_view_title(tab->view);
+	if (title == NULL || title[0] == '\0')
+		return;
+	if (tab->visit_title != NULL) {
+		differs = strcmp(title, tab->visit_title);
+		if (differs == 0)
+			return;
+	}
+
+	/* The title's line carries the URL as the visit keeps it. */
+	error = history_url_keep(url, &kept);
+	if (error != 0)
+		return;
+	program = tab->window->program;
+	shell_library_title(program->library, tab->visit_ms, kept, title);
+	free(tab->visit_title);
+	tab->visit_title = strdup(title);
+	tab->visit_titles++;
+	free(kept);
 }
 
 /* Closes everything of the program, in this order: the diagnostic clock, the script of input, the offer of codes, the windows, what is left of the requests, the engine's instance and the application. */
@@ -2777,6 +3340,9 @@ shell_program_release(
 	/* The offer of a sign-in code, before the application's system goes. */
 	shell_mail_close(&program->mail, program->mail_window != NULL ? &program->mail_window->titlebar : NULL);
 	program->mail_window = NULL;
+
+	/* The library's window, before the windows it opens pages in. */
+	shell_library_hide(program);
 
 	/* The windows. */
 	while (program->windows != NULL)
@@ -2800,6 +3366,11 @@ shell_program_release(
 	if (program->instance != NULL)
 		(void)browser_instance_destroy(program->instance);
 	program->instance = NULL;
+
+	/* The history, which writes what waits; its thread wakes the application until then. */
+	shell_library_close(program->library);
+	program->library = NULL;
+	bookmark_release(&program->bookmarks);
 
 	/* The application, once nothing posts to it. */
 	shell_app_close(program->app);
@@ -2917,7 +3488,8 @@ shell_pump(
 	struct shell_program *program;
 
 	program = context;
-	(void)shell_app_dispatch(program->app, 0, shell_find_window, program, program->latency_on ? &program->latency : NULL, &program->news);
+	(void)shell_app_dispatch(program->app, 0, shell_find_window, shell_library_other, program,
+	    program->latency_on ? &program->latency : NULL, &program->news);
 }
 
 /* Frees a request for a window, and what it holds. */
@@ -3001,6 +3573,62 @@ shell_closed_keep(
 	/* The newest is the last. */
 	program->closed[program->closed_count] = copy;
 	program->closed_count++;
+}
+
+/*
+ * Forgets the closed tabs whose location a removal from the history takes, so
+ * that Reopen Closed Tab does not bring back what was removed.  A removal of
+ * days forgets them all when it reaches past now, and none otherwise, since
+ * when a tab was closed is not kept.
+ */
+void
+shell_closed_forget(
+	struct shell_program *program,
+	const struct history_erase *erase)
+{
+	struct history_erase matching;
+	struct history_visit visit;
+	int64_t now;
+	char *kept;
+	unsigned index;
+	unsigned left;
+	int matches;
+	int error;
+
+	/* A range of days with no page or host. */
+	if (erase->url == NULL && erase->host == NULL) {
+		now = shell_library_now();
+		if (erase->to_ms <= now)
+			return;
+		while (program->closed_count != 0U) {
+			program->closed_count--;
+			free(program->closed[program->closed_count]);
+		}
+		return;
+	}
+
+	/* Else by the page or host alone, on the form a visit is kept in. */
+	matching = *erase;
+	matching.from_ms = INT64_MIN;
+	matching.to_ms = INT64_MAX;
+	left = 0U;
+	for (index = 0U; index < program->closed_count; index++) {
+		matches = 0;
+		error = history_url_keep(program->closed[index], &kept);
+		if (error == 0) {
+			memset(&visit, 0, sizeof(visit));
+			visit.url = kept;
+			matches = history_matches(&matching, &visit);
+			free(kept);
+		}
+		if (matches) {
+			free(program->closed[index]);
+			continue;
+		}
+		program->closed[left] = program->closed[index];
+		left++;
+	}
+	program->closed_count = left;
 }
 
 /* Opens the tab closed last again, on the location it showed, to the right of the one in front (nothing without one, or with a full window). */
@@ -3807,6 +4435,8 @@ shell_input(
 	int taken;
 	int choosing;
 	int covered;
+	int pointed;
+	int held;
 	int error;
 	char room[SHELL_LOG_TEXT_ROOM];
 	const char *said;
@@ -3843,6 +4473,34 @@ shell_input(
 	    event->type == SHELL_EVENT_TEXT_COMMIT ||
 	    event->type == SHELL_EVENT_TEXT_PREEDIT ||
 	    event->type == SHELL_EVENT_TEXT_DELETE)) {
+		/* The input goes no further, with what it holds. */
+		free(event->data);
+		return;
+	}
+
+	/* While the find bar has the keyboard the shell's shortcuts still come first. */
+	if (state->find.focused && event->type == SHELL_EVENT_KEY) {
+		taken = shell_shortcut(state, event);
+		if (taken) {
+			shell_find_follow(state);
+			return;
+		}
+	}
+
+	/* The find bar takes its keys and texts, and the pointer on it; a press elsewhere gives the keyboard back to the page. */
+	pointed = state->find.pointed;
+	held = state->held_buttons != 0U || state->row_buttons != 0U;
+	taken = shell_find_input(&state->find, event, held, shell_clock());
+	shell_find_follow(state);
+	if (taken) {
+		/* Over the bar neither the row nor the page is pointed at. */
+		if (event->type == SHELL_EVENT_MOTION) {
+			state->pointer_on_row = 0;
+			shell_tabs_leave(&state->row);
+			if (!pointed && state->find.pointed)
+				(void)browser_view_pointer_leave(state->tab->view);
+		}
+
 		/* The input goes no further, with what it holds. */
 		free(event->data);
 		return;
@@ -3913,6 +4571,8 @@ shell_input(
 		/* The page under the pointer is none on the row of tabs or under the question's card. */
 		under = state->tab->view;
 		covered = shell_row_at(state, event->y);
+		if (!covered)
+			covered = shell_find_at(&state->find, event->x, event->y);
 		if (covered || state->prompt.shown)
 			under = NULL;
 		shell_drag_input(&state->drag, state->window.kui, under, event, (float)page.y, modifiers);
@@ -3931,7 +4591,8 @@ shell_input(
 
 		/* The page hears of the focus, which is the window's from now on whatever the location's field had. */
 		state->location_blurred = 0;
-		error = browser_view_focus(state->tab->view, event->pressed);
+		if (!state->find.focused)
+			error = browser_view_focus(state->tab->view, event->pressed);
 		break;
 	case SHELL_EVENT_TEXT_COMMIT:
 	case SHELL_EVENT_TEXT_PREEDIT:
@@ -4107,6 +4768,10 @@ shell_text_input(
 	int secret;
 	int known;
 	int same_field;
+
+	/* The find bar with the keyboard has the window's text input. */
+	if (state->find.focused)
+		return;
 
 	/* Whether the focus takes text, and whether it is a password's. */
 	tab = state->tab;
@@ -4533,6 +5198,13 @@ shell_location_take(
 	state->location_blurred = 1;
 	(void)browser_view_focus(state->tab->view, 0);
 
+	/* The find bar gives the keyboard up, its text input with it; the page stays without the focus. */
+	if (state->find.focused) {
+		shell_find_let_go(&state->find);
+		shell_find_caret(&state->find, state->window.kui);
+	}
+	state->find_blurred = 0;
+
 	/* Succeeded: the field has the keyboard. */
 	return 0;
 }
@@ -4659,6 +5331,22 @@ shell_menu_input(
 	case SHELL_MENU_DOWNLOADS:
 		state->card.toggled = 1;
 		break;
+	case SHELL_MENU_FIND:
+		/* The find bar comes out with the keyboard, unless a card covers the page. */
+		if (!state->prompt.shown) {
+			shell_find_ask(&state->find, 0);
+			shell_find_follow(state);
+		}
+		break;
+	case SHELL_MENU_HISTORY:
+		shell_library_show(state->program, state, 0);
+		break;
+	case SHELL_MENU_BOOKMARK_ADD:
+		shell_bookmark_front(state);
+		break;
+	case SHELL_MENU_BOOKMARKS:
+		shell_library_show(state->program, state, 1);
+		break;
 	case SHELL_MENU_COPY:
 	case SHELL_MENU_CONTEXT_COPY:
 		shell_menu_key(state, SHELL_KEY_C);
@@ -4730,6 +5418,14 @@ shell_menu_key(
 	event.key = key;
 	event.modifiers = SHELL_MOD_CTRL;
 	event.pressed = 1;
+
+	/* The find bar with the keyboard takes it and its release, so that copy and paste work in its field. */
+	if (state->find.focused) {
+		(void)shell_find_input(&state->find, &event, 0, shell_clock());
+		event.pressed = 0;
+		(void)shell_find_input(&state->find, &event, 0, shell_clock());
+		return;
+	}
 	shell_key(state, &event);
 
 	/* And its release. */
@@ -5503,6 +6199,7 @@ shell_release(
 	shell_tabs_release(&state->row);
 	shell_prompt_close(&state->prompt);
 	shell_notice_close(&state->notice);
+	shell_find_close(&state->find);
 	shell_downloads_card_close(&state->card);
 
 	/* The pictures of the video the CPU's frames still hold, and the window's video, before the presenter and the window it is shown in. */
@@ -6105,6 +6802,11 @@ shell_touch_round(
 		if (choosing && input->type != SHELL_TOUCH_CANCEL)
 			continue;
 
+		/* A finger on the find bar is the bar's; one put down elsewhere leaves it the keyboard no more. */
+		taken = shell_find_touch(&state->find, input, shell_clock());
+		if (taken)
+			continue;
+
 		/* A finger that went down on the row of tabs is the row's until it lifts. */
 		taken = shell_row_finger(state, input, &row_action, &row_index);
 		if (taken)
@@ -6136,6 +6838,9 @@ shell_touch_round(
 
 	/* The queue is empty again: the window fills it from the next read. */
 	state->window.touch_count = 0U;
+
+	/* The keyboard may have changed hands with the fingers. */
+	shell_find_follow(state);
 
 	/* Time moves on for them, and they say when they want the next round. */
 	state->touch_due = shell_touch_tick(&state->touch, shell_touch_clock());
@@ -6359,6 +7064,85 @@ shell_context_menu(
 	state->menu_link = NULL;
 	if (link != NULL)
 		state->menu_link = strdup(link);
+}
+
+/* The page left Ctrl+F, F3 or Ctrl+G to the program (browser_view's find_ask): the front tab's find bar is asked for. */
+static void
+shell_find_asked(
+	void *context,
+	struct browser_view *view,
+	int step)
+{
+	struct shell_tab *tab;
+	struct shell_state *state;
+	int front;
+
+	/* Only for the page in front, and not under a card. */
+	UNUSED_PARAMETER(view);
+	tab = context;
+	state = tab->window;
+	front = shell_tab_shown(tab);
+	if (!front || state->prompt.shown)
+		return;
+
+	/* The bar keeps what was asked; the round does it. */
+	shell_find_ask(&state->find, step);
+}
+
+/* What a tab's search has found (browser_view's find_told), for its bar. */
+static void
+shell_find_result(
+	void *context,
+	struct browser_view *view,
+	const struct browser_find *found)
+{
+	struct shell_tab *tab;
+
+	UNUSED_PARAMETER(view);
+	tab = context;
+	shell_find_told(&tab->window->find, &tab->find, found);
+}
+
+/* Moves the keyboard between the page and the find bar as the bar has taken it or given it up. */
+static void
+shell_find_follow(
+	struct shell_state *state)
+{
+	/* The bar took it: the page lets go of it, with the keys it held. */
+	if (state->find.focused && !state->find_blurred) {
+		state->find_blurred = 1;
+		shell_held_forget(state, SHELL_FORGET_KEYS);
+		(void)browser_view_focus(state->tab->view, 0);
+		return;
+	}
+
+	/* The bar gave it up: the page has it again, and its field the window's text input. */
+	if (!state->find.focused && state->find_blurred) {
+		state->find_blurred = 0;
+		shell_find_caret(&state->find, state->window.kui);
+		if (state->focused && !state->location_blurred) {
+			(void)browser_view_focus(state->tab->view, 1);
+			state->tab->text_session = UINT64_MAX;
+			shell_text_input(state);
+		}
+	}
+}
+
+/* The find bar's round, with what follows from it; returns in how many milliseconds to look again (-1: no need). */
+static int
+shell_find_state(
+	struct shell_state *state)
+{
+	int timeout;
+
+	timeout = shell_find_round(&state->find, state->tab->view, shell_card_text(state), &state->render, state->width, state->window.scale,
+	    state->top, shell_clock());
+	shell_find_follow(state);
+	if (state->find.focused)
+		shell_find_caret(&state->find, state->window.kui);
+
+	/* Succeeded: when to look again. */
+	return timeout;
 }
 
 /*

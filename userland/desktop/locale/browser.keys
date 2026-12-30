@@ -21,6 +21,12 @@ msg	Downloads are still going
 msg	If you quit now, they will be stopped.
 msg	Keep Browsing
 msg	Quit
+# The card that says a page was bookmarked (browser/shell/prompt.c): what happened, and its buttons.
+msg	Bookmark added
+msg	Already a bookmark
+msg	The bookmark could not be saved.
+msg	Done
+msg	Remove
 # The notice of how to leave a page's full screen (browser/shell/notice.c, drawn with kl_tr): by Esc, or by a swipe on a touch screen.
 msg	Press Esc to leave full screen
 msg	Swipe up from the bottom edge to leave full screen
@@ -32,3 +38,19 @@ msg	The disk is full.
 msg	The connection was lost.
 msg	The file could not be saved.
 msg	Show in Files
+# The months of the history's day headings (shell/library-view.c), drawn with kl_trc("month", month).
+ctx	month	Jan
+ctx	month	Feb
+ctx	month	Mar
+ctx	month	Apr
+ctx	month	May
+ctx	month	Jun
+ctx	month	Jul
+ctx	month	Aug
+ctx	month	Sep
+ctx	month	Oct
+ctx	month	Nov
+ctx	month	Dec
+# The bar that looks for words in the page (browser/shell/find.c, drawn with kl_tr):
+# what its empty field says.
+msg	Find in page

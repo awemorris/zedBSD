@@ -88,7 +88,7 @@ struct ow_builtin {
  * system's defaults.  Each application opens the kinds it reads when it is
  * installed: a PDF in PDF Viewer, a PNG, JPEG or
  * GIF picture in Image Viewer (which reads no other kind; the others stay
- * with Quick Look), a video in Video Player, an m4a song in
+ * with Quick Look), a video in Video Player, an m4a or WAVE song in
  * Music, an archive is extracted by Files (only one by its name), an HTML
  * page in
  * the Browser, and text in Text Editor.
@@ -102,6 +102,7 @@ static const struct ow_builtin ow_builtins[] = {
 	{ "image/" "*", "Quick Look", "@quicklook", NULL },
 	{ "video/" "*", "Video Player", KEILAND_BINDIR "/videoplayer %f", "videoplayer" },
 	{ "audio/mp4", "Music", KEILAND_BINDIR "/music %f", "music" },
+	{ "audio/wav", "Music", KEILAND_BINDIR "/music %f", "music" },
 	{ "text/html", "Browser", KEILAND_BINDIR "/browser %f", "browser" },
 	{ "application/x-mswinurl", "Browser", "@weblink", NULL },
 	{ OW_TEXT_TYPES, "Text Editor", KEILAND_BINDIR "/textedit %f", "textedit" },
