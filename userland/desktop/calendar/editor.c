@@ -239,6 +239,10 @@ editor_open(
 	int series;
 	int error;
 
+	/* An account's event is not opened yet. */
+	if (turn != NULL && turn->account)
+		return;
+
 	/* An item that is there, with its series or event. */
 	items = cal_items(&count);
 	if (index < 0 || (size_t)index >= count)

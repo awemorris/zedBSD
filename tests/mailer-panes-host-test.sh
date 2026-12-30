@@ -47,7 +47,7 @@ TEST_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-trun
 UI_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitialized -I$OUT/inc -I. -I$K -I$L -I$U/libtruetype"
 TT_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -w -I$OUT/inc -I. -I$U/libtruetype"
 
-compile ml "$STRICT" "$U/mailer/account.c" "$U/mailer/view.c" "$U/mailer/store.c" "$U/panes/panes.c" "$U/panes/panes-keep.c"
+compile ml "$STRICT" "$U/mailer/account.c" "$U/mailer/view.c" "$U/mailer/store.c" "$U/mailer/shown.c" "$U/libonline/words.c" "$U/panes/panes.c" "$U/panes/panes-keep.c"
 compile test "$TEST_FLAGS" tests/mailer-panes-host-test.c
 compile ui "$UI_FLAGS" \
 	"$K/canvas.c" "$K/drop-look.c" "$K/text.c" "$K/icons.c" "$K/icons-line.c" "$K/theme.c" \

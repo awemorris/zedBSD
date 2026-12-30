@@ -3870,6 +3870,19 @@ software_mix_channel(
 	}
 }
 
+/* Runs filter functions over a group's pixels (paint/blend.h); a url() is not run. */
+int
+paint_filter_pixels(
+	float *pixels,
+	float *alpha,
+	int width,
+	int height,
+	const struct css_filter *filters,
+	int filter_count)
+{
+	return software_filter_colors(pixels, alpha, width, height, filters, filter_count, 0, 0.0f, 0.0f);
+}
+
 /* Gives the blend of a source color with a backdrop color by a mode (PAINT_BLEND_MULTIPLY and up). */
 void
 paint_mix_color(

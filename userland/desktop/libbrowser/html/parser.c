@@ -2716,7 +2716,17 @@ parser_run(
 	p->cover = cover;
 
 	/* Takes one token after another, until a script the parser waits for stops it. */
-	while (!p->stopped && !p->failed && !p->blocked && p->pending_script == NULL) {
+	while (!p->stopped && !p->failed && !p->blocked) {
+		/* A script that a script now over wrote runs where the parser stopped (also when the parse goes on after a wait). */
+		if (p->pending_script != NULL) {
+			if (p->write_depth != 0)
+				break;
+			script = p->pending_script;
+			p->pending_script = NULL;
+			parser_run_script(cover, p, script);
+			continue;
+		}
+
 		/* A CDATA section may only open in foreign content. */
 		adjusted = tb_adjusted_current(p);
 		p->tokenizer.allow_cdata = 0;
@@ -2757,13 +2767,6 @@ parser_run(
 				p->pending_script = script;
 			else
 				parser_run_script(cover, p, script);
-		}
-
-		/* The one a finished script wrote runs where the parser stopped, and so does one that one writes. */
-		while (p->pending_script != NULL && p->write_depth == 0 && !p->stopped && !p->failed && !p->blocked) {
-			script = p->pending_script;
-			p->pending_script = NULL;
-			parser_run_script(cover, p, script);
 		}
 
 		/* End of file ends the run. */
