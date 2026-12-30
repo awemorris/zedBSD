@@ -89,7 +89,7 @@ struct css_filter {
 #define CSS_BOTTOM_LEFT 3
 
 /* The most tracks a grid template keeps (the ones after are dropped). */
-#define CSS_TRACKS 24
+#define CSS_TRACKS 10000
 
 /* The most names one grid line keeps (the ones after are dropped). */
 #define CSS_LINE_NAMES 8
@@ -1647,6 +1647,16 @@ struct css_line_names {
 };
 
 /*
+ * The names of the lines around a template's tracks: count lines from the
+ * first one.  A template's is in the engine's arena, a subgrid's in the
+ * layout's.
+ */
+struct css_name_lines {
+	int count;
+	struct css_line_names lines[];
+};
+
+/*
  * One component of a subgrid's list of line names: a bracketed group, or a
  * repeat() of groups (repeat is 0 for a plain group, the count, or -1 for
  * auto-fill).
@@ -2798,8 +2808,8 @@ struct css_style {
 	 * lines from the first, and the named areas; all in the declaring
 	 * sheet's arena, NULL for none.
 	 */
-	const struct css_line_names *column_names;
-	const struct css_line_names *row_names;
+	const struct css_name_lines *column_names;
+	const struct css_name_lines *row_names;
 	/* A subgrid axis's value as it serializes (in the engine's arena), or NULL. */
 	const char *column_subgrid;
 	const char *row_subgrid;
@@ -3088,6 +3098,7 @@ int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
 int css_serialize_ident_units(const uint16_t *units, size_t length, struct wb_units *out);
 int css_line_names_serialize(const struct css_line_names *names, struct wb_units *out);
+const struct css_line_names *css_name_line(const struct css_name_lines *names, int line);
 void css_subgrid_lines(const struct css_subgrid_names *declared, int count, struct css_line_names *lines);
 int css_grid_line_serialize(const struct css_grid_place *place, int end, struct wb_units *out);
 int css_grid_lines_serialize(const struct css_grid_place *place, struct wb_units *out);

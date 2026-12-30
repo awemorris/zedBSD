@@ -264,12 +264,14 @@ process_mode(
 	if (error != 0)
 		return error;
 
-	/* The echo and the line, in the connection's bits. */
+	/* The echo, the line and a running program, in the connection's bits. */
 	*mode = 0U;
 	if ((terminal & KL_PROCESS_TERMINAL_ECHO) != 0U)
 		*mode |= TERMINAL_MODE_ECHO;
 	if ((terminal & KL_PROCESS_TERMINAL_LINES) != 0U)
 		*mode |= TERMINAL_MODE_LINES;
+	if ((terminal & KL_PROCESS_TERMINAL_BUSY) != 0U)
+		*mode |= TERMINAL_MODE_BUSY;
 
 	/* Succeeded: the modes. */
 	return 0;

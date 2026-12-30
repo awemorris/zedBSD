@@ -7252,7 +7252,7 @@ page_hit_list_box(
 	struct dom_node *found;
 	layout_unit left;
 	layout_unit top;
-	layout_unit bar;
+	struct layout_list_bar bar;
 	size_t cursor;
 	int nested;
 
@@ -7268,10 +7268,10 @@ page_hit_list_box(
 		return node;
 	if (!layout_point_into(box, &x, &y))
 		return node;
-	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * box->style->zoom_eff);
-	x -= left;
+	layout_list_bar(box, 0, &bar);
+	x -= left + bar.rows_x;
 	y -= top;
-	if (x < 0 || x >= box->width - bar || y < 0 || y >= box->height)
+	if (x < 0 || x >= box->width - bar.width || y < 0 || y >= box->height)
 		return node;
 	y += layout_from_px((float)(element->scroll_y * box->style->zoom_eff));
 
@@ -7280,7 +7280,7 @@ page_hit_list_box(
 	cursor = 0;
 	for (row = dom_select_row_next(node, NULL, &nested); row != NULL; row = dom_select_row_next(node, row, &nested)) {
 		entry = layout_list_row_match(box->list_rows, row, &cursor);
-		if (entry == NULL || y < entry->y || y >= entry->y + entry->height || x < entry->x || x >= box->width - bar - entry->inset)
+		if (entry == NULL || y < entry->y || y >= entry->y + entry->height || x < entry->x || x >= box->width - bar.width - entry->inset)
 			continue;
 		if (!entry->group)
 			return row;

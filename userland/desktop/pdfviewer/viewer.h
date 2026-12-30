@@ -56,6 +56,7 @@ struct kl_text;
 #define PV_KEY_Q		16U
 #define PV_KEY_W		17U
 #define PV_KEY_E		18U
+#define PV_KEY_R		19U
 #define PV_KEY_O		24U
 #define PV_KEY_F		33U
 #define PV_KEY_G		34U
@@ -140,7 +141,9 @@ enum pv_action {
 	PV_ACTION_FIND_PREVIOUS,
 	PV_ACTION_COPY,
 	PV_ACTION_SELECT_ALL,
-	PV_ACTION_GO_TO_PAGE
+	PV_ACTION_GO_TO_PAGE,
+	PV_ACTION_ROTATE_RIGHT,
+	PV_ACTION_ROTATE_LEFT
 };
 
 /*
@@ -174,7 +177,8 @@ struct pv_canvas {
 };
 
 /*
- * One page of the open document: its shown size in points, its display
+ * One page of the open document: its shown size in points (after the
+ * document's turns), its display
  * list once interpreted (NULL before), its raster at one scale once
  * drawn, and its thumbnail once drawn for the sidebar (NULL before).  used
  * orders the rasters for the cache's eviction.  ws128-p004: its words as
@@ -219,6 +223,7 @@ struct pv_document {
 	size_t thumbnail_bytes;
 	uint64_t clock;
 	unsigned flags;
+	unsigned turns;
 };
 
 /*
@@ -428,6 +433,15 @@ int pv_document_raster(struct pv_document *document, size_t index, double scale,
 void pv_document_trim(struct pv_document *document, size_t keep_first, size_t keep_last);
 int pv_document_thumbnail(struct pv_document *document, size_t index, const struct pv_page **page);
 void pv_document_trim_thumbnails(struct pv_document *document, size_t keep_first, size_t keep_last);
+
+/* Turns every page of the document by quarter turns clockwise (1 or 3); turns counts them (0 to 3). */
+void pv_document_turn(struct pv_document *document, unsigned quarters);
+
+/* A point of a page as shown, as the point of the page unturned that libpdf knows. */
+void pv_document_unturn_point(const struct pv_document *document, size_t index, double *x, double *y);
+
+/* Turns a page's words, just read, as the page is shown. */
+void pv_document_turn_text(const struct pv_document *document, size_t index, struct pdf_page_text *text);
 
 /* The view: layout, navigation and input (view.c). */
 void pv_app_init(struct pv_app *app, struct kl_text *text, int width, int height);

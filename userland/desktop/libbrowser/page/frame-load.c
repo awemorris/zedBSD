@@ -9213,7 +9213,7 @@ frame_scroll_kept(
 	/* The viewport of a frame takes its root's behavior, whether or not the document overflows it. */
 	if (!document) {
 		/* Only a scroll container has a behavior: a list, a textarea, or a box that clips and may be scrolled. */
-		list = box->kind == LAYOUT_REPLACED && box->control == DOM_CONTROL_SELECT;
+		list = box->control == DOM_CONTROL_SELECT && (box->kind == LAYOUT_REPLACED || (box->kind == LAYOUT_BLOCK && box->list_rows != NULL));
 		textarea = (box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_BLOCK) && box->control == DOM_CONTROL_TEXTAREA;
 		if (!list && !textarea) {
 			if (box->kind != LAYOUT_BLOCK)

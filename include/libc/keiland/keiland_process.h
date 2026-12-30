@@ -73,9 +73,14 @@ struct kl_window;
 #define KL_PROCESS_TERMINATE	2U
 #define KL_PROCESS_KILL	3U
 
-/* A terminal's modes (kl_process_terminal_mode): what is typed is echoed, and the input is edited and taken by the line. */
+/*
+ * A terminal's modes (kl_process_terminal_mode): what is typed is echoed,
+ * the input is edited and taken by the line, and the program started is not
+ * the one in the foreground (a shell runs something).
+ */
 #define KL_PROCESS_TERMINAL_ECHO	0x1U
 #define KL_PROCESS_TERMINAL_LINES	0x2U
+#define KL_PROCESS_TERMINAL_BUSY	0x4U
 
 /*
  * What kl_process_read_line found: a whole line, or the start of a longer
@@ -166,9 +171,11 @@ int kl_process_resize(struct kl_process *process, unsigned columns, unsigned row
 
 /*
  * Reports the modes the process set on its terminal (KL_PROCESS_TERMINAL_*):
- * a password asked for is typed without an echo but by the line.  Returns
- * 0, ENOTSUP without a terminal or where the system does not tell, or EIO
- * when the terminal hung up.
+ * a password asked for is typed without an echo but by the line, and while
+ * another program than the one started runs in the foreground the BUSY bit
+ * is set (never where the system does not tell).  Returns 0, ENOTSUP
+ * without a terminal or where the system does not tell, or EIO when the
+ * terminal hung up.
  */
 int kl_process_terminal_mode(const struct kl_process *process, unsigned *mode);
 
