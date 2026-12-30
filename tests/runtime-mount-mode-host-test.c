@@ -113,7 +113,6 @@ inode_alloc(struct mount *mount, struct inode **result)
 	if (object == NULL)
 		return ENOMEM;
 	object->inode.i_mount = mount;
-	object->inode.i_mtime.tv_sec = MADE_TIME;
 	*result = &object->inode;
 	return 0;
 }
@@ -124,7 +123,19 @@ inode_alloc(struct mount *mount, struct inode **result)
 static int readonly(const struct inode *inode) { (void)inode; return 0; }
 static int inode_content_io_lock(struct inode *inode) { (void)inode; return refused_setattr; }
 int inode_truncate(struct inode *inode, off_t size) { (void)inode; (void)size; return EINVAL; }
-void inode_touch(struct inode *inode, unsigned mask) { (void)inode; (void)mask; }
+
+/* Moves the times asked for on by one step, so that the first touch and a later one differ. */
+void
+inode_touch(struct inode *inode, unsigned mask)
+{
+	if ((mask & INODE_ATTR_ATIME) != 0)
+		inode->i_atime.tv_sec += MADE_TIME;
+	if ((mask & INODE_ATTR_MTIME) != 0)
+		inode->i_mtime.tv_sec += MADE_TIME;
+	if ((mask & INODE_ATTR_CTIME) != 0)
+		inode->i_ctime.tv_sec += MADE_TIME;
+}
+
 void clock_realtime(time_t *seconds, long *nanoseconds) { *seconds = 1; *nanoseconds = 0; }
 unsigned vfs_setid_accept_begin(struct inode *inode, mode_t mode) { (void)inode; (void)mode; return 0; }
 void vfs_setid_accept_abort(struct inode *inode, unsigned pending) { (void)inode; (void)pending; }
@@ -304,7 +315,7 @@ check_root(const char *name, mode_t mode)
 	check(root->i_mode == (S_IFDIR | mode), what);
 	(void)snprintf(what, sizeof(what), "%s is root's", name);
 	check(root->i_uid == 0 && root->i_gid == 0, what);
-	(void)snprintf(what, sizeof(what), "%s keeps its time of change", name);
+	(void)snprintf(what, sizeof(what), "%s has the time it was made", name);
 	check(root->i_mtime.tv_sec == MADE_TIME, what);
 }
 
