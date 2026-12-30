@@ -54,7 +54,7 @@ passkey_tries_begin(
 	if (error != 0)
 		return error;
 
-	/* A count that is used up, or one that does not read, is off (so is one never read). */
+	/* Off when the count is used up or does not read; the value before the read is an off one. */
 	tries = PASSKEY_TRIES_MAX;
 	error = tries_read(opened, &tries);
 	if (error == 0 && tries >= PASSKEY_TRIES_MAX)
