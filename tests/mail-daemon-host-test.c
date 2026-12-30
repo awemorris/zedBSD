@@ -18,6 +18,7 @@
 #include "userland/desktop/libonline/db.h"
 #include "userland/desktop/libonline/json.h"
 #include "userland/desktop/libonline/queue.h"
+#include "userland/desktop/libonline/sync.h"
 #include "userland/desktop/mailer/feed.h"
 #include "userland/desktop/mailer/mailer.h"
 #include "userland/desktop/mailsync/fetch.h"
@@ -136,6 +137,13 @@ static void test_gone_folder(void);
 static void test_sign_in_and_wait(void);
 static void test_other_service(void);
 static void test_change_refused(void);
+static void test_changes_sent(void);
+static void test_changes_cut(void);
+static char *changes_data(void);
+static void put_waiting(struct world *world, struct ol_change *change);
+static int item_state(const struct world *world, const char *folder_id, const char *id, int *read);
+static int64_t folder_unread(const struct world *world, const char *folder_id);
+static int server_message(const char *id, char *folder, size_t room, int *read);
 static int log_lines(const char *part);
 static void test_body_during_sync(void);
 static void test_body_answers(void);
@@ -225,6 +233,8 @@ main(
 	test_change_refused();
 	run_bodies();
 	test_window_feed();
+	test_changes_sent();
+	test_changes_cut();
 
 	if (test_failures != 0) {
 		printf("mail-daemon: FAIL (%d)\n", test_failures);
@@ -523,8 +533,9 @@ test_other_service(void)
 }
 
 /*
- * A change put in incoming/ is kept, blocked, and nothing is written at the
- * service.  SIGTERM ends soon, and the account is ended once on the way.
+ * A change that is refused, a move into a folder the table has not, is kept,
+ * blocked, and nothing is written at the service.  SIGTERM ends soon, and the
+ * account is ended once on the way.
  */
 static void
 test_change_refused(void)
@@ -533,6 +544,7 @@ test_change_refused(void)
 	struct ol_status_account account;
 	struct ol_change change;
 	char stream[MB_STREAM_ROOM];
+	char nowhere[MB_STREAM_ROOM];
 	char key[MB_KEY_ROOM];
 	char directory[600];
 	char inbox[MB_KEY_ROOM];
@@ -554,7 +566,8 @@ test_change_refused(void)
 	CHECK(mb_stream("F-INBOX", stream) == 0);
 	CHECK(mb_key(stream, "IN0000", key) == 0);
 	memset(&change, 0, sizeof(change));
-	CHECK(mb_change_read(key, 1, &change) == 0);
+	CHECK(mb_stream("F-NOWHERE", nowhere) == 0);
+	CHECK(mb_change_move(key, stream, nowhere, &change) == 0);
 	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/mail/" ID_A, world.home);
 	CHECK(ol_incoming_put(directory, &change, -1, uuid) == 0);
 	ol_change_clear(&change);
@@ -2271,4 +2284,294 @@ window_away(
 			return 0;
 		sleep_ms(20);
 	}
+}
+
+/* A read, a move and a removal from the trash reach the service. */
+static void
+test_changes_sent(void)
+{
+	struct world world;
+	struct ol_change change;
+	char inbox[MB_STREAM_ROOM];
+	char trash[MB_STREAM_ROOM];
+	char archive[MB_STREAM_ROOM];
+	char key[MB_KEY_ROOM];
+	char folder[32];
+	char *data;
+	int64_t end;
+	int read;
+	int found;
+
+	data = changes_data();
+	world_start(&world, binary_short, account_a, data, NULL);
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	end = mono_ms() + 10000;
+	while (item_state(&world, "F-TRASH", "TR0001", &read) == 0 && mono_ms() < end)
+		sleep_ms(50);
+	CHECK(mb_stream("F-INBOX", inbox) == 0);
+	CHECK(mb_stream("F-TRASH", trash) == 0);
+	CHECK(mb_stream("F-ARCH", archive) == 0);
+
+	/* The window puts the three changes and asks for them to be taken. */
+	memset(&change, 0, sizeof(change));
+	CHECK(mb_key(inbox, "IN0000", key) == 0);
+	CHECK(mb_change_read(key, 1, &change) == 0);
+	put_waiting(&world, &change);
+	CHECK(mb_key(inbox, "IN0001", key) == 0);
+	CHECK(mb_change_move(key, inbox, archive, &change) == 0);
+	put_waiting(&world, &change);
+	CHECK(mb_key(trash, "TR0000", key) == 0);
+	CHECK(mb_change_remove(key, &change) == 0);
+	put_waiting(&world, &change);
+
+	/* The service changes, and the table comes to match it. */
+	end = mono_ms() + 20000;
+	for (;;) {
+		found = server_message("IN0000", folder, sizeof(folder), &read) && read == 1;
+		found = found && server_message("IN0001", folder, sizeof(folder), &read) && strcmp(folder, "F-ARCH") == 0;
+		found = found && !server_message("TR0000", folder, sizeof(folder), &read);
+		found = found && item_state(&world, "F-INBOX", "IN0000", &read) != 0 && read == 1;
+		found = found && item_state(&world, "F-ARCH", "IN0001", &read) != 0;
+		found = found && item_state(&world, "F-INBOX", "IN0001", &read) == 0;
+		found = found && item_state(&world, "F-TRASH", "TR0000", &read) == 0;
+		found = found && db_count(&world, ID_A, "q/") == 0U;
+		found = found && folder_unread(&world, "F-INBOX") == 1 && folder_unread(&world, "F-ARCH") == 1;
+		if (found || mono_ms() >= end)
+			break;
+		sleep_ms(200);
+	}
+	CHECK(found);
+	CHECK(server_requests("PATCH ") == 1);
+	CHECK(server_requests("/move") == 1);
+	CHECK(server_requests("/permanentDelete") == 1);
+	world_end(&world);
+	printf("D10 done\n");
+}
+
+/*
+ * A move whose answer is cut is made once; a removal of a message another
+ * client took out of the trash does not remove it.
+ */
+static void
+test_changes_cut(void)
+{
+	struct world world;
+	struct ol_change change;
+	char inbox[MB_STREAM_ROOM];
+	char trash[MB_STREAM_ROOM];
+	char archive[MB_STREAM_ROOM];
+	char key[MB_KEY_ROOM];
+	char folder[32];
+	char *data;
+	int64_t end;
+	int read;
+	int done;
+
+	data = changes_data();
+	world_start(&world, binary_short, account_a, data,
+		    "[{\"when\":{\"method\":\"POST\",\"path\":\"/move$\"},\"do\":{\"cut_after\":true}}]");
+	free(data);
+	CHECK(wait_phase(&world, ID_A, "idle", NULL, 20000));
+	end = mono_ms() + 10000;
+	while (item_state(&world, "F-TRASH", "TR0001", &read) == 0 && mono_ms() < end)
+		sleep_ms(50);
+	CHECK(mb_stream("F-INBOX", inbox) == 0);
+	CHECK(mb_stream("F-TRASH", trash) == 0);
+	CHECK(mb_stream("F-ARCH", archive) == 0);
+
+	memset(&change, 0, sizeof(change));
+	CHECK(mb_key(inbox, "IN0001", key) == 0);
+	CHECK(mb_change_move(key, inbox, archive, &change) == 0);
+	put_waiting(&world, &change);
+	end = mono_ms() + 20000;
+	for (;;) {
+		done = item_state(&world, "F-ARCH", "IN0001", &read) != 0;
+		done = done && item_state(&world, "F-INBOX", "IN0001", &read) == 0;
+		done = done && db_count(&world, ID_A, "q/") == 0U;
+		if (done || mono_ms() >= end)
+			break;
+		sleep_ms(200);
+	}
+	CHECK(done);
+	CHECK(server_requests("/move") == 1);
+	CHECK(server_message("IN0001", folder, sizeof(folder), &read) && strcmp(folder, "F-ARCH") == 0);
+
+	/* Another client takes a message out of the trash before the removal. */
+	server_change("{\"op\":\"msg_move\",\"id\":\"TR0000\",\"folder\":\"F-INBOX\"}");
+	CHECK(mb_key(trash, "TR0000", key) == 0);
+	CHECK(mb_change_remove(key, &change) == 0);
+	put_waiting(&world, &change);
+	end = mono_ms() + 20000;
+	for (;;) {
+		done = db_count(&world, ID_A, "q/") == 0U;
+		done = done && item_state(&world, "F-INBOX", "TR0000", &read) != 0;
+		done = done && item_state(&world, "F-TRASH", "TR0000", &read) == 0;
+		if (done || mono_ms() >= end)
+			break;
+		sleep_ms(200);
+	}
+	CHECK(done);
+	CHECK(server_message("TR0000", folder, sizeof(folder), &read) && strcmp(folder, "F-INBOX") == 0);
+	CHECK(server_requests("/permanentDelete") == 0);
+	CHECK(server_requests("DELETE ") == 0);
+	world_end(&world);
+	printf("D11 done\n");
+}
+
+/* An inbox, an archive and a trash with a few messages; unread counts are the mail's. */
+static char *
+changes_data(void)
+{
+	struct text text;
+	char id[32];
+	unsigned at;
+	int first;
+
+	memset(&text, 0, sizeof(text));
+	text_add(&text, "{\"count_unread\":true,\"folders\":["
+		"{\"id\":\"F-INBOX\",\"name\":\"Inbox\",\"well_known\":\"inbox\",\"unread\":0},"
+		"{\"id\":\"F-ARCH\",\"name\":\"Archive\",\"well_known\":\"archive\",\"unread\":0},"
+		"{\"id\":\"F-TRASH\",\"name\":\"Deleted\",\"well_known\":\"deleteditems\",\"unread\":0}"
+		"],\"messages\":[");
+	first = 1;
+	for (at = 0U; at < 3U; at++) {
+		(void)snprintf(id, sizeof(id), "IN%04u", at);
+		add_message(&text, &first, "F-INBOX", id, (int)at + 60);
+	}
+	for (at = 0U; at < 2U; at++) {
+		(void)snprintf(id, sizeof(id), "TR%04u", at);
+		add_message(&text, &first, "F-TRASH", id, (int)at + 60);
+	}
+	text_add(&text, "]}");
+	return text.bytes;
+}
+
+/* Puts a change the way the window does, and tells the daemon. */
+static void
+put_waiting(
+	struct world *world,
+	struct ol_change *change)
+{
+	char directory[600];
+	char json[96];
+	char uuid[37];
+	uint32_t request;
+
+	(void)snprintf(directory, sizeof(directory), "%s/.local/share/keiland/mail/" ID_A, world->home);
+	CHECK(ol_incoming_put(directory, change, -1, uuid) == 0);
+	ol_change_clear(change);
+	(void)snprintf(json, sizeof(json), "{\"account\":\"" ID_A "\"}");
+	CHECK(ol_watch_send(world->watch, 0U, OL_OP_TAKE, json, &request) == 0);
+}
+
+/* 1 and the read flag: the table has the message in the folder; 0: it has not. */
+static int
+item_state(
+	const struct world *world,
+	const char *folder_id,
+	const char *id,
+	int *read)
+{
+	struct mb_item item;
+	struct ol_db *db;
+	char path[600];
+	char stream[MB_STREAM_ROOM];
+	char key[MB_KEY_ROOM];
+	void *value;
+	size_t length;
+	int gone;
+	int error;
+
+	*read = 0;
+	CHECK(mb_stream(folder_id, stream) == 0);
+	CHECK(mb_key(stream, id, key) == 0);
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/mail/" ID_A "/data.db", world->home);
+	db = NULL;
+	if (ol_db_open(path, 0U, &db, NULL) != 0)
+		return 0;
+	value = NULL;
+	length = 0U;
+	gone = 0;
+	error = ol_item_get(db, key, &value, &length, &gone);
+	ol_db_close(db);
+	if (error != 0 || gone != 0) {
+		free(value);
+		return 0;
+	}
+	mb_item_init(&item);
+	if (mb_item_read(value, length, &item) == 0)
+		*read = item.read;
+	mb_item_clear(&item);
+	free(value);
+	return 1;
+}
+
+/* The unread count the table has for a folder; -1: none. */
+static int64_t
+folder_unread(
+	const struct world *world,
+	const char *folder_id)
+{
+	struct mb_folder *folders;
+	struct ol_db *db;
+	char path[600];
+	size_t count;
+	size_t at;
+	int64_t unread;
+
+	(void)snprintf(path, sizeof(path), "%s/.local/share/keiland/mail/" ID_A "/data.db", world->home);
+	db = NULL;
+	if (ol_db_open(path, 0U, &db, NULL) != 0)
+		return -1;
+	folders = NULL;
+	count = 0U;
+	unread = -1;
+	if (mb_folders_read(db, &folders, &count) == 0) {
+		for (at = 0U; at < count; at++) {
+			if (strcmp(folders[at].id, folder_id) == 0)
+				unread = folders[at].unread;
+		}
+		mb_folders_free(folders, count);
+	}
+	ol_db_close(db);
+	return unread;
+}
+
+/* 1, its folder and read flag: the service has the message; 0: it has not. */
+static int
+server_message(
+	const char *id,
+	char *folder,
+	size_t room,
+	int *read)
+{
+	struct mj_value *root;
+	struct mj_value *element;
+	const char *text;
+	char *body;
+	int found;
+
+	folder[0] = '\0';
+	*read = 0;
+	body = NULL;
+	root = NULL;
+	if (ctrl_http("GET", "/data", NULL, &body) != 0 || body == NULL)
+		return 0;
+	if (ol_json_parse(body, strlen(body), &root) != 0) {
+		free(body);
+		return 0;
+	}
+	free(body);
+	found = 0;
+	for (element = ol_json_array(root, "messages")->child; element != NULL; element = element->next) {
+		text = ol_json_text(element, "id");
+		if (strcmp(text, id) != 0)
+			continue;
+		found = 1;
+		(void)snprintf(folder, room, "%s", ol_json_text(element, "folder"));
+		(void)ol_json_boolean(element, "read", read);
+	}
+	mj_free(root);
+	return found;
 }
