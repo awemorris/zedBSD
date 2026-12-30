@@ -7642,7 +7642,7 @@ list_fragment(
 		glyphs[count].code_point = code_point;
 		if (vertical == 1)
 			glyphs[count].code_point = list_vertical_glyph(walk, fragment, &shaped);
-		glyphs[count].x = pen + (advance - (layout_unit)glyph.advance_units) / 2;
+		glyphs[count].x = pen + (advance - (layout_unit)glyph.advance_units) / 2 + (layout_unit)glyph.place_units;
 		if (starts != NULL)
 			starts[count] = (uint8_t)shaped.starts;
 		count++;
@@ -13515,7 +13515,7 @@ list_text_run(
 
 		/* Places it and moves the pen on. */
 		glyphs[count].code_point = shaped.code_point;
-		glyphs[count].x = pen;
+		glyphs[count].x = pen + (layout_unit)glyph.place_units;
 		count++;
 		pen = layout_pen_advance(pen, (layout_unit)glyph.advance_units);
 		if (ends != NULL)

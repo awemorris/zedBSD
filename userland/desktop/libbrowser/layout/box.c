@@ -89,7 +89,7 @@ static int box_own_effects(struct layout_tree *tree, struct css_style *style);
 static int box_own_shape(struct layout_tree *tree, const struct css_shape **shape);
 static int box_find_layer_images(struct layout_tree *tree, struct layout_box *box);
 static int box_font_memo_holds(const struct layout_font_memo *memo, uint64_t serial, const struct css_style *style, int default_face);
-static int box_font_unkerned(const struct css_style *style);
+static int box_font_feature(const struct css_style *style, const char *name);
 static int box_own_rooms(struct layout_tree *tree, struct layout_box *box, struct css_style *style);
 static int box_intrinsic_unit(int unit);
 static int box_writable(const struct css_style *style, const struct dom_node *node, const struct layout_box *parent, int replaced, int out_of_flow, int floating, int atomic);
@@ -2466,37 +2466,65 @@ box_font_memo_holds(
 	return 1;
 }
 
-/* Tells whether a style sets its text without kerning: font-feature-settings names 'kern' as off, or font-kerning is none and it does not name it. */
+/*
+ * Reads what font-feature-settings says of a feature, whose tag is given in
+ * its quotes: the first digit of its value, 1 when it has none, and -1 when
+ * the feature is not named.
+ */
 static int
-box_font_unkerned(
-	const struct css_style *style)
+box_font_feature(
+	const struct css_style *style,
+	const char *name)
 {
-	static const char name[] = "\"kern\"";
 	const struct vm_string *settings;
+	size_t length;
 	size_t at;
 	size_t index;
 
 	/* The last setting of the feature counts; its value is after a space (none: 1). */
 	settings = style->font_feature_settings;
-	at = 0;
-	if (settings != NULL)
-		at = settings->length;
-	while (at > 0) {
-		at--;
-		for (index = 0; index < sizeof(name) - 1U; index++) {
-			if (at + index >= settings->length || vm_string_at(settings, at + index) != (uint16_t)name[index])
+	if (settings == NULL)
+		return -1;
+	length = strlen(name);
+	for (at = settings->length; at > 0; at--) {
+		for (index = 0; index < length; index++) {
+			if (at - 1U + index >= settings->length || vm_string_at(settings, at - 1U + index) != (uint16_t)name[index])
 				break;
 		}
-		if (index < sizeof(name) - 1U)
+		if (index < length)
 			continue;
-		index += at;
+		index += at - 1U;
 		if (index + 1U >= settings->length || vm_string_at(settings, index) != ' ')
-			return 0;
-		return vm_string_at(settings, index + 1U) == '0';
+			return 1;
+		return (int)vm_string_at(settings, index + 1U) - '0';
 	}
 
-	/* The property's word. */
-	return style->font_kerning == CSS_FONT_KERNING_NONE;
+	/* The feature is not named. */
+	return -1;
+}
+
+/* Gives a font the features its style asks for: whether its pairs are not kerned, and whether its full-width glyphs take the room of their ink. */
+void
+layout_font_features(
+	const struct css_style *style,
+	struct text_font *font)
+{
+	int kern;
+	int palt;
+
+	/* What the style names goes before font-kerning. */
+	kern = box_font_feature(style, "\"kern\"");
+	font->no_kern = TEXT_KERN_ALL;
+	if (kern == 0)
+		font->no_kern = TEXT_KERN_NONE;
+	else if (kern < 0 && style->font_kerning == CSS_FONT_KERNING_NONE)
+		font->no_kern = TEXT_KERN_NONE;
+
+	/* The proportional alternates are of horizontal text. */
+	palt = box_font_feature(style, "\"palt\"");
+	font->palt = 0;
+	if (palt > 0 && style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+		font->palt = 1;
 }
 
 /*
@@ -2523,7 +2551,11 @@ layout_font_of(
 	text_select_font(tree->text, monospace, style->font_size, style->font_weight, font);
 	layout_font_language(style, font);
 	font->slant = style->font_italic;
-	font->no_kern = box_font_unkerned(style);
+	layout_font_features(style, font);
+
+	/* A vertical box, laid out as a horizontal one, has no proportional alternates across the line. */
+	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
+		font->palt = 0;
 
 	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (text_family_count(tree->text) == 0)
