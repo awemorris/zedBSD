@@ -2164,7 +2164,9 @@ control_local(
 		error = cl_order_of(view->account->order, object, &at, &change);
 		if (error != 0 || change == NULL)
 			break;
-		if (change->edit != NULL && change->edit->op == CL_CONTENT)
+		if (change->edit == NULL)
+			continue;
+		if (change->edit->op == CL_CONTENT || (change->edit->op == CL_MAKE && kind != CL_FOLDER))
 			return ENOTEMPTY;
 	}
 
