@@ -454,7 +454,11 @@ local_gather_stray(
 	return error;
 }
 
-/* One object, and, for a folder the service has not, everything waiting inside it. */
+/*
+ * One object, and, for a folder the service has not, everything waiting inside
+ * it.  The queue names a thing of the service by its item's key, the tree and
+ * the store by its id: an item here has the id.
+ */
 static int
 local_gather_object(
 	struct cl_run_view *run,
@@ -462,9 +466,13 @@ local_gather_object(
 	const char *root,
 	struct local_set *set)
 {
+	char id[CL_ID_MAX + 1U];
 	int error;
 
-	error = local_add(run, object, root, set);
+	error = cl_account_decode_item_key(object, id, sizeof(id));
+	if (error != 0)
+		return error;
+	error = local_add(run, id, root, set);
 	if (error != 0 || set->items[0].directory == 0)
 		return error;
 	error = local_gather_below(run, set->items[0].object, root, set);
@@ -545,21 +553,25 @@ local_below(
 	const char *root,
 	struct local_set *set)
 {
+	char id[CL_ID_MAX + 1U];
 	int there;
 	int below;
 	int differs;
 	int error;
 
-	differs = strcmp(object, head);
-	if (object[0] == '\0' || differs == 0)
+	error = cl_account_decode_item_key(object, id, sizeof(id));
+	if (error != 0)
+		return error;
+	differs = strcmp(id, head);
+	if (id[0] == '\0' || differs == 0)
 		return 0;
-	there = local_has(set, object);
+	there = local_has(set, id);
 	if (there != 0)
 		return 0;
-	below = cl_tree_below(run->account->tree, object, head);
+	below = cl_tree_below(run->account->tree, id, head);
 	if (below != 1)
 		return 0;
-	error = local_add(run, object, root, set);
+	error = local_add(run, id, root, set);
 	return error;
 }
 
@@ -655,15 +667,19 @@ local_changes(
 	struct local_changes *changes)
 {
 	struct ol_change change;
+	char queued[OL_DB_KEY_MAX + 1U];
 	uint64_t after;
 	int error;
 
 	memset(changes, 0, sizeof(*changes));
 	changes->modified = -1;
+	error = cl_account_encode_object(object, queued, sizeof(queued));
+	if (error != 0)
+		return error;
 	after = 0U;
 	for (;;) {
 		memset(&change, 0, sizeof(change));
-		error = ol_queue_next(run->queue, object, after, &change);
+		error = ol_queue_next(run->queue, queued, after, &change);
 		if (error == ENOENT)
 			break;
 		if (error == 0) {

@@ -956,6 +956,7 @@ control_gather_changes(
 	struct cl_edit edit;
 	struct control_change *grown;
 	struct control_change *made;
+	char object[CL_ID_MAX + 1U];
 	char *text;
 	size_t length;
 	size_t room;
@@ -992,10 +993,17 @@ control_gather_changes(
 		made->waits = cl_order_waits(view->account->order, change.seq);
 		if (made->waits == UINT64_MAX)
 			made->waits = 0U;
-		made->object = strdup(change.object != NULL ? change.object : "");
-		if (made->object == NULL) {
+
+		/* The queue names a thing of the service by its item's key: the tree's and the store's id is kept. */
+		error = cl_account_decode_item_key(change.object != NULL ? change.object : "", object, sizeof(object));
+		if (error == 0) {
+			made->object = strdup(object);
+			if (made->object == NULL)
+				error = ENOMEM;
+		}
+		if (error != 0) {
 			ol_change_clear(&change);
-			return ENOMEM;
+			return error;
 		}
 		state->change_count++;
 
@@ -1393,7 +1401,7 @@ control_fill_change(
 
 	/* Its content may be moved, and all of it given up unless it is being written. */
 	row->move = copied->op == CL_MAKE || copied->op == CL_CONTENT;
-	error = control_write_open(view, change.object, &open);
+	error = control_write_open(view, copied->object, &open);
 	if (error != 0) {
 		ol_change_clear(&change);
 		return error;
@@ -1430,10 +1438,10 @@ control_fill_change(
 	}
 	service_parent = NULL;
 	service_name = NULL;
-	error = control_service(view->account, change.object, &row->old, &service_parent, &service_name);
+	error = control_service(view->account, copied->object, &row->old, &service_parent, &service_name);
 	memset(&seen, 0, sizeof(seen));
 	if (error == 0)
-		error = cl_tree_get(view->account->tree, change.object, &seen);
+		error = cl_tree_get(view->account->tree, copied->object, &seen);
 	if (error != 0 && error != ENOENT) {
 		free(service_parent);
 		free(service_name);
@@ -3213,7 +3221,7 @@ control_row_object(
 	if (error == 0 && (change.object == NULL || change.object[0] == '\0'))
 		error = EINVAL;
 	if (error == 0)
-		(void)snprintf(object, room, "%s", change.object);
+		error = cl_account_decode_item_key(change.object, object, room);
 	ol_change_clear(&change);
 	return error;
 }
@@ -3225,14 +3233,18 @@ control_retry_blocked(
 	const char *object)
 {
 	struct ol_change change;
+	char queued[OL_DB_KEY_MAX + 1U];
 	uint64_t after;
 	unsigned state;
 	int error;
 
+	error = cl_account_encode_object(object, queued, sizeof(queued));
+	if (error != 0)
+		return error;
 	after = 0U;
 	for (;;) {
 		memset(&change, 0, sizeof(change));
-		error = ol_queue_next(view->queue, object, after, &change);
+		error = ol_queue_next(view->queue, queued, after, &change);
 		if (error == ENOENT)
 			break;
 		if (error != 0)

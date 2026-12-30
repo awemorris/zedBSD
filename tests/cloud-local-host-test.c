@@ -1137,5 +1137,13 @@ test_rename(void)
 	CHECK(wait_server_file(graph_ctrl, 0, "zq-good.txt", 7, 40000) == 1);
 	CHECK(gone_from(&stage, "failed", "zq-good.txt"));
 	CHECK(gone_from(&stage, "failed", "zq-bad:name.txt"));
+
+	/* A file the service has, whose new content is refused. */
+	plan("{\"method\":\"POST\",\"path\":\"/items/F1/\",\"count\":null,\"do\":{\"status\":403,\"reason\":\"accessDenied\"}}");
+	write_file(&stage, "zq-a.txt", "refused");
+	key_of(&stage, "failed", "zq-a.txt", key, sizeof(key));
+	CHECK(act(&stage, OP_RENAME, key, "zq-again.txt", NULL) == 0);
+	expect_cat(&stage.child, stage.place.mount, "zq-again.txt", "refused");
+	key_of(&stage, "failed", "zq-again.txt", key, sizeof(key));
 	finish(&stage);
 }
