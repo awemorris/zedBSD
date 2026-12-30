@@ -347,6 +347,9 @@ struct shell_state {
 	struct shell_files files;
 	struct shell_clipboard clipboard;
 	struct shell_prompt prompt;
+
+	/* The bookmarking of the page in front (bookmark-add.c), whose card is the prompt's. */
+	struct shell_bookmarking bookmarking;
 	int drag_armed;
 	int drag_press_x;
 	int drag_press_y;
@@ -799,6 +802,11 @@ shell_window_create(
 	program->next_id++;
 	state->stats_due = -1;
 	state->touch_due = -1;
+	state->bookmarking.bookmarks = &program->bookmarks;
+	state->bookmarking.library = program->library;
+	state->bookmarking.prompt = &state->prompt;
+	state->bookmarking.render = &state->render;
+	state->bookmarking.ticket = state->id + 1U;
 
 	/* A popup window is as large as its page asked, within bounds. */
 	if (open != NULL && open->popup)
@@ -2934,7 +2942,9 @@ shell_library_round(
 	struct shell_program *program)
 {
 	struct shell_library_answer answer;
+	struct shell_state *asker;
 	struct library_act act;
+	uint64_t now_ms;
 	int taken;
 	int quit;
 	int closed;
@@ -2944,10 +2954,20 @@ shell_library_round(
 		taken = shell_library_take(program->library, &answer);
 		if (!taken)
 			break;
-		if (answer.kind == SHELL_LIBRARY_BOOKMARKS)
+		if (answer.kind == SHELL_LIBRARY_BOOKMARKS) {
 			shell_library_bookmarks_take(program, &answer);
-		else if (program->library_window != NULL)
+
+			/* The window that asked for the change says it, while it is still there. */
+			asker = NULL;
+			if (answer.ticket != 0U)
+				asker = shell_find_number(program, answer.ticket - 1U);
+			if (asker != NULL) {
+				now_ms = shell_clock();
+				shell_bookmark_added(&asker->bookmarking, answer.error, answer.made, now_ms);
+			}
+		} else if (program->library_window != NULL) {
 			shell_library_window_answer(program->library_window, &answer);
+		}
 		history_release(&answer.list);
 		bookmark_release(&answer.bookmarks);
 	}
@@ -3199,6 +3219,10 @@ shell_visit_note(
 		if (differs != 0)
 			new_url = 1;
 	}
+
+	/* The card about a page bookmarked goes as the page in front moves on. */
+	if (new_url && tab == tab->window->tab)
+		shell_prompt_bookmark_dismiss(&tab->window->prompt, &tab->window->render);
 
 	/* The same page: only a title that came later. */
 	if (!new_entry && !new_url) {
