@@ -403,3 +403,26 @@ before, and before an upload that failed is started over (twice in one try),
 the service is asked what the draft has: the counted ones, or those and the
 next one, go on from there; anything else has the draft removed (only while
 `maybe` is not set) and made again, once.
+
+## Mail on this computer
+
+Mail that belongs to no account any more is kept below `~/Documents/Mail`
+(`mailsync/local.[ch]`): a folder is a directory, a message is one file of the
+whole message (raw MIME, attachments included), and the user may add, rename
+and delete both with other programs.  The name of a message's file is
+`<YYYYMMDD-HHMMSS>-<16 hex digits>[-u][-d].eml`, its date in UTC, `-u` an
+unread message and `-d` a draft, so that no index is needed and a mark never
+rewrites a message.  Another `.eml` file is a read message like any other.
+
+| Case | What happens |
+| --- | --- |
+| the root | made when missing, mode 0700; its `Trash` only then |
+| a folder's path | below the root, `a/b`; no empty, hidden, `.` or `..` segment, no control character, at most 8 deep |
+| a symbolic link below the root | never followed, and not listed |
+| a message put | written under `.tmp-<16 hex>`, flushed, read back by another descriptor and compared, renamed without replacing, the directory flushed |
+| a message moved where its name is taken | new hex digits, 8 times, then `EEXIST` |
+| a message deleted | to `Trash`; in `Trash`, for good |
+| a folder removed | only when it holds nothing but temporary files; the root and `Trash` stay |
+| temporary files older than a day | removed by the next put into that folder |
+
+A message is at most 256 MiB, and at most 1,000 folders are listed.
