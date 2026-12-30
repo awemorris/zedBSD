@@ -1411,7 +1411,7 @@ int kl_system_account_set_password(struct kl_system *system, const char *current
  * Asks for an administrator's change of the people's accounts (KL_VERSION 31;
  * docs/architecture/security.md): password is the caller's own, operation the
  * request's lines after it, each ended by a line end
- * ("add\nNAME\nDISPLAY\nPASSWORD\nadmin|user\n", "remove\nNAME\n
+ * ("add\nNAME\nDISPLAY\nPASSWORD\nPIN\nadmin|user\n", "remove\nNAME\n
  * keep-home|remove-home\n", "reset-password\nNAME\nPASSWORD\n",
  * "group-add\nNAME\nwheel|network\n", "group-remove\n..."), answered by a
  * result (kl_system_take_result): 0, EPERM when the caller is not an

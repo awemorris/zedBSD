@@ -249,6 +249,9 @@ storage](block-and-storage.md#2-diskpart):
   (`EOPNOTSUPP`), and `diskpart show` marks them as degraded or unsupported.
   A GPT made by Windows normally has the usual 128-byte entries. A disk
   with more than 16 active partitions cannot be edited.
+- **A table whose two copies disagree, or with one damaged copy,** is repaired
+  with `diskpart repair` before it is edited (see [block and
+  storage](block-and-storage.md#2-diskpart)).
 - **Logical sectors** of 512 and 4096 bytes are supported.
 - **An MBR** can be changed with `add` and `delete` (the type is a hexadecimal
   byte); `batch` and the GPT type GUIDs apply to a GPT only. An extended MBR

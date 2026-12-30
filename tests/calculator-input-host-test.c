@@ -156,6 +156,7 @@ main(void)
 		return 1;
 	}
 
+	/* Succeeded: every case held. */
 	printf("calculator-input-host-test: PASS\n");
 	return 0;
 }
@@ -180,10 +181,14 @@ test_place_one(
 	int least_width;
 	int least_height;
 	int i;
+	int display;
+	int keypad;
 
+	/* The layout against the table's cards. */
 	calc_layout_make(&layout, window->width, window->height, window->gap, 0);
-	if (memcmp(&layout.display, &window->display, sizeof(layout.display)) != 0 ||
-	    memcmp(&layout.keypad, &window->keypad, sizeof(layout.keypad)) != 0) {
+	display = memcmp(&layout.display, &window->display, sizeof(layout.display));
+	keypad = memcmp(&layout.keypad, &window->keypad, sizeof(layout.keypad));
+	if (display != 0 || keypad != 0) {
 		printf("%dx%d: display %d,%d %dx%d keypad %d,%d %dx%d\n", window->width, window->height,
 		    layout.display.x, layout.display.y, layout.display.width, layout.display.height,
 		    layout.keypad.x, layout.keypad.y, layout.keypad.width, layout.keypad.height);
@@ -196,9 +201,13 @@ test_place_one(
 	for (i = 0; i < layout.key_count; i++) {
 		if (layout.keys[i].rect.width < least_width)
 			least_width = layout.keys[i].rect.width;
+
+		/* And the shortest. */
 		if (layout.keys[i].rect.height < least_height)
 			least_height = layout.keys[i].rect.height;
 	}
+
+	/* The Basic keys, all of them. */
 	test_expect(layout.key_count == 20, "key count");
 	if (least_width != window->key_width || least_height != window->key_height) {
 		printf("%dx%d: least key %dx%d\n", window->width, window->height, least_width, least_height);
@@ -234,6 +243,8 @@ test_sweep(void)
 		for (height = 1; height <= 479; height += 13)
 			test_sweep_one(width, height, 10, 0);
 	}
+
+	/* One size where the keys still stand apart. */
 	test_sweep_one(200, 300, 10, 2);
 }
 
@@ -251,7 +262,12 @@ test_sweep_one(
 	int bad;
 	int i;
 	int j;
+	int inside;
+	int keypad_inside;
+	int overlaps;
+	int wanted;
 
+	/* Even a size too small is laid out with cards that have a size. */
 	calc_layout_make(&layout, width, height, gap, 0);
 	bad = 0;
 	if (layout.display.width < 1 || layout.display.height < 1 ||
@@ -263,25 +279,48 @@ test_sweep_one(
 		seen[layout.keys[i].key]++;
 		if (rect->width < 1 || rect->height < 1)
 			bad = 1;
-		if (usable == 1 && (rect->width < 48 || rect->height < 48 || test_inside(rect, width, height) == 0))
+
+		/* Its key's size and place. */
+		inside = test_inside(rect, width, height);
+		if (usable == 1 &&
+		    (rect->width < 48 || rect->height < 48 || inside == 0))
 			bad = 1;
+
+		/* No two keys overlap. */
 		for (j = 0; usable != 0 && j < i; j++) {
-			if (test_overlap(rect, &layout.keys[j].rect) != 0)
+			overlaps = test_overlap(rect, &layout.keys[j].rect);
+			if (overlaps != 0)
 				bad = 1;
 		}
-		if (usable == 1 && test_overlap(rect, &layout.display) != 0)
+
+		/* Nor over the display. */
+		overlaps = test_overlap(rect, &layout.display);
+		if (usable == 1 && overlaps != 0)
 			bad = 1;
 	}
+
+	/* Every key of Basic once, and no other. */
 	for (i = CALC_KEY_0; i < CALC_KEYS; i++) {
-		if (seen[i] != (i <= CALC_KEY_EQUALS))
+		wanted = 0;
+		if (i <= CALC_KEY_EQUALS)
+			wanted = 1;
+
+		/* A Basic key is there once, another not at all. */
+		if (seen[i] != wanted)
 			bad = 1;
 	}
-	if (usable == 1 && (test_inside(&layout.display, width, height) == 0 ||
-	    test_inside(&layout.keypad, width, height) == 0 || test_overlap(&layout.display, &layout.keypad) != 0))
+
+	/* A usable window has its two cards inside it and apart. */
+	inside = test_inside(&layout.display, width, height);
+	keypad_inside = test_inside(&layout.keypad, width, height);
+	overlaps = test_overlap(&layout.display, &layout.keypad);
+	if (usable == 1 &&
+	    (inside == 0 || keypad_inside == 0 || overlaps != 0))
 		bad = 1;
 	if (usable == 2 && layout.display.height != 70)
 		bad = 1;
 
+	/* Reports the size. */
 	if (bad != 0) {
 		printf("%dx%d gap %d\n", width, height, gap);
 		test_expect(0, "sweep");
@@ -297,6 +336,7 @@ test_history_places(void)
 	const struct kl_rect *rect;
 	int bad;
 	int i;
+	int overlaps;
 
 	/* Nowhere: without a wish, or with an empty one, there is no history. */
 	calc_layout_make(&layout, 720, 540, 10, 0);
@@ -317,9 +357,12 @@ test_history_places(void)
 	bad = 0;
 	for (i = 0; i < layout.key_count; i++) {
 		rect = &layout.keys[i].rect;
-		if (rect->x + rect->width > 440 || test_overlap(rect, &layout.history) != 0)
+		overlaps = test_overlap(rect, &layout.history);
+		if (rect->x + rect->width > 440 || overlaps != 0)
 			bad = 1;
 	}
+
+	/* The keys stay inside the card. */
 	test_expect(bad == 0, "keys inside the narrowed card");
 
 	/* Over the keys: the keys' card holds the history and no key; the width is not used. */
@@ -345,6 +388,7 @@ test_touch(void)
 	int took;
 	int changed;
 
+	/* A layout for the keypad to be pressed on. */
 	calc_layout_make(&layout, 360, 540, 10, 0);
 	memset(&keypad, 0, sizeof(keypad));
 
@@ -417,6 +461,7 @@ test_contacts(void)
 	double y;
 	int took;
 
+	/* A layout to press keys on. */
 	calc_layout_make(&layout, 360, 540, 10, 0);
 	memset(&keypad, 0, sizeof(keypad));
 
@@ -438,6 +483,8 @@ test_contacts(void)
 	/* Ten fingers are followed, an eleventh is not; the mouse still is. */
 	for (i = 0; i < 10; i++)
 		test_expect(test_down(&keypad, &layout, i, CALC_KEY_1, 0) == 1, "ten");
+
+	/* An eleventh finger is not followed. */
 	taken = test_down(&keypad, &layout, 10, CALC_KEY_3, 0);
 	test_expect(taken == 0, "eleventh");
 	test_expect(test_down(&keypad, &layout, CALC_CONTACT_MOUSE, CALC_KEY_3, 0) == 1, "mouse beside ten");
@@ -461,6 +508,7 @@ test_repeat(void)
 	double y;
 	int took;
 
+	/* A layout with Backspace to hold. */
 	calc_layout_make(&layout, 360, 540, 10, 0);
 	memset(&keypad, 0, sizeof(keypad));
 	test_center(&layout, CALC_KEY_DELETE, &x, &y);
@@ -561,6 +609,8 @@ test_typed(void)
 			printf("\"%s\": did %d\n", row->text, (int)did);
 			test_expect(0, "did");
 		}
+
+		/* The expression that the text typed. */
 		test_written(row->text, row->expression);
 	}
 
@@ -594,6 +644,8 @@ test_keys(void)
 		did = calc_input_key(&test_engine, keys[i], 0);
 		test_expect(did == CALC_DID_CHANGE, "key");
 	}
+
+	/* The keys made their expression. */
 	test_written("keys", "(1.5+2)*3-4/67890%");
 
 	/* Backspace, equals and clear. */
@@ -629,6 +681,8 @@ test_scientific_places(void)
 		if (layout.keys[i].rect.width < least)
 			least = layout.keys[i].rect.width;
 	}
+
+	/* The keys are 56 wide. */
 	test_expect(least == 56, "keys of 56");
 	left = test_find(&layout, CALC_KEY_FACTORIAL);
 	right = test_find(&layout, CALC_KEY_CLEAR);
@@ -652,6 +706,7 @@ test_scientific_places(void)
 	calc_layout_make(&layout, 800, 540, 8, NULL);
 	test_expect(layout.folded == 0 && layout.key_count == 20, "Basic");
 
+	/* Every width and height of a range. */
 	for (width = 320; width <= 1920; width += 7) {
 		for (height = 480; height <= 1200; height += 97) {
 			test_scientific_one(width, height, 10);
@@ -675,7 +730,9 @@ test_scientific_one(
 	int key;
 	int i;
 	int j;
+	int inside;
 
+	/* No key seen yet. */
 	memset(seen, 0, sizeof(seen));
 	groups = 1;
 	for (group = 0; group < groups; group++) {
@@ -683,14 +740,20 @@ test_scientific_one(
 		calc_layout_make(&layout, width, height, gap, &wish);
 		if (layout.folded != 0)
 			groups = 2;
+
+		/* Each key of the group shown. */
 		for (i = 0; i < layout.key_count; i++) {
 			seen[layout.keys[i].key] = 1;
-			if (layout.keys[i].rect.width < 48 || layout.keys[i].rect.height < 48 ||
-			    test_inside(&layout.keys[i].rect, width, height) == 0) {
+			inside = test_inside(&layout.keys[i].rect, width, height);
+			if (layout.keys[i].rect.width < 48 ||
+			    layout.keys[i].rect.height < 48 ||
+			    inside == 0) {
 				printf("%dx%d: key %d\n", width, height, (int)layout.keys[i].key);
 				test_expect(0, "a Scientific key's size");
 				return;
 			}
+
+			/* Against the ones before it. */
 			for (j = 0; j < i; j++)
 				test_expect(test_overlap(&layout.keys[i].rect, &layout.keys[j].rect) == 0, "Scientific keys apart");
 		}
@@ -700,8 +763,12 @@ test_scientific_one(
 	for (key = CALC_KEY_NONE + 1; key < CALC_KEYS; key++) {
 		if (groups == 1 && (key == CALC_KEY_FUNCTIONS || key == CALC_KEY_DIGITS))
 			continue;
+
+		/* Nor do the narrow groups have EXP. */
 		if (groups == 2 && key == CALC_KEY_EXPONENT)
 			continue;
+
+		/* Every other key is in a group. */
 		if (seen[key] == 0) {
 			printf("%dx%d: no key %d\n", width, height, key);
 			test_expect(0, "every key");
@@ -718,6 +785,7 @@ test_has(
 {
 	int i;
 
+	/* Looks for the key. */
 	for (i = 0; i < layout->key_count; i++) {
 		if (layout->keys[i].key == key)
 			return 1;
@@ -735,6 +803,7 @@ test_scientific_focus(void)
 	struct calc_keypad keypad;
 	struct calc_layout layout;
 
+	/* A wide layout to move the focus over. */
 	calc_layout_make(&layout, 720, 540, 8, &wish);
 	memset(&keypad, 0, sizeof(keypad));
 	calc_keypad_focus_move(&keypad, &layout, 1, 0);
@@ -785,6 +854,7 @@ test_scientific_keys(void)
 		test_written("one undo", rows[i].before);
 	}
 
+	/* Keys after an answer. */
 	test_after_answer(CALC_KEY_CUBE, CALC_DID_CHANGE, "[5e0]^3");
 	test_after_answer(CALC_KEY_RECIPROCAL, CALC_DID_CHANGE, "[5e0]^-1");
 	test_after_answer(CALC_KEY_EXP, CALC_DID_CHANGE, "e^(");
@@ -809,6 +879,7 @@ test_after_answer(
 {
 	enum calc_did got;
 
+	/* An answer to go on from. */
 	calc_engine_init(&test_engine);
 	test_type("2+3=");
 	got = calc_input_key(&test_engine, key, 0);
@@ -832,6 +903,7 @@ test_names_typed(void)
 	char text[64];
 	size_t i;
 
+	/* Each row types, then presses. */
 	for (i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
 		calc_engine_init(&test_engine);
 		test_type(rows[i].typed);
@@ -892,6 +964,7 @@ test_type(
 	char one[2];
 	size_t i;
 
+	/* One character at a time. */
 	one[1] = '\0';
 	for (i = 0; text[i] != '\0'; i++) {
 		one[0] = text[i];
@@ -912,6 +985,7 @@ test_random(void)
 	int choice;
 	int good;
 
+	/* A walk of random inputs. */
 	state = 17UL;
 	calc_engine_init(&test_engine);
 	for (step = 0; step < 200000L; step++) {
@@ -930,6 +1004,7 @@ test_random(void)
 			(void)calc_input_key(&test_engine, CALC_KEY_CLEAR, 0);
 		}
 
+		/* Every run of letters begins a name, after every step. */
 		good = test_letters_begin_names();
 		if (good == 0) {
 			printf("step %ld\n", step);
@@ -953,7 +1028,9 @@ test_letters_begin_names(void)
 	int i;
 	size_t name;
 	int found;
+	int order;
 
+	/* Each run of letters in turn. */
 	expression = &test_engine.expression;
 	length = 0;
 	for (i = 0; i <= expression->count; i++) {
@@ -962,15 +1039,22 @@ test_letters_begin_names(void)
 			length++;
 			continue;
 		}
+
+		/* There is no run between two other items. */
 		if (length == 0)
 			continue;
+
+		/* The run is looked up and the next one begun. */
 		run[length] = '\0';
 		length = 0;
 		found = 0;
 		for (name = 0; name < sizeof(names) / sizeof(names[0]); name++) {
-			if (strncmp(names[name], run, strlen(run)) == 0)
+			order = strncmp(names[name], run, strlen(run));
+			if (order == 0)
 				found = 1;
 		}
+
+		/* A run that begins no name fails. */
 		if (found == 0)
 			return 0;
 	}
@@ -989,6 +1073,7 @@ test_center(
 {
 	const struct calc_key_place *place;
 
+	/* The key's middle. */
 	place = test_find(layout, key);
 	*x = (double)(place->rect.x + place->rect.width / 2);
 	*y = (double)(place->rect.y + place->rect.height / 2);
@@ -1002,11 +1087,13 @@ test_find(
 {
 	int i;
 
+	/* Looks for the key. */
 	for (i = 0; i < layout->key_count; i++) {
 		if (layout->keys[i].key == key)
 			return &layout->keys[i];
 	}
 
+	/* It is not there. */
 	test_expect(0, "no such key");
 	return &layout->keys[0];
 }
@@ -1024,9 +1111,11 @@ test_down(
 	double y;
 	int taken;
 
+	/* Presses at the key's middle. */
 	test_center(layout, key, &x, &y);
 	taken = calc_keypad_down(keypad, layout, id, x, y, now_us);
 
+	/* Succeeded: whether it was taken. */
 	return taken;
 }
 
@@ -1043,9 +1132,11 @@ test_up(
 	double y;
 	int took;
 
+	/* Lifts at the key's middle. */
 	test_center(layout, key, &x, &y);
 	entered = calc_keypad_up(keypad, layout, id, x, y, &took);
 
+	/* Succeeded: the key entered. */
 	return entered;
 }
 
@@ -1057,9 +1148,12 @@ test_overlap(
 {
 	if (first->x + first->width <= second->x || second->x + second->width <= first->x)
 		return 0;
+
+	/* Nor where one is above the other. */
 	if (first->y + first->height <= second->y || second->y + second->height <= first->y)
 		return 0;
 
+	/* Succeeded: they overlap. */
 	return 1;
 }
 
@@ -1072,9 +1166,12 @@ test_inside(
 {
 	if (rect->x < 0 || rect->y < 0)
 		return 0;
+
+	/* Nor past the right or the bottom. */
 	if (rect->x + rect->width > width || rect->y + rect->height > height)
 		return 0;
 
+	/* Succeeded: it is inside. */
 	return 1;
 }
 
@@ -1085,9 +1182,12 @@ test_written(
 	const char *expected)
 {
 	char text[CALC_TEXT_ROOM];
+	int order;
 
+	/* The expression as it is written. */
 	calc_expression_write(&test_engine.expression, text, sizeof(text));
-	if (strcmp(text, expected) != 0) {
+	order = strcmp(text, expected);
+	if (order != 0) {
 		printf("%s: \"%s\", expected \"%s\"\n", what, text, expected);
 		test_expect(0, "expression");
 	}
@@ -1102,6 +1202,8 @@ test_expect(
 	/* Only the first few are printed. */
 	if (condition != 0)
 		return;
+
+	/* Counts every failure, and prints the first. */
 	test_failures++;
 	if (test_failures <= TEST_PRINTED_MAX)
 		printf("FAIL %s\n", what);

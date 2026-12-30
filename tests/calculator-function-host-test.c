@@ -104,6 +104,8 @@ main(
 	vectors = test_vectors(argv[1]);
 	for (i = 0; i < TEST_FUNCTIONS; i++)
 		printf("%s: %ld cases, %ld differ in the last place\n", test_names[i], test_cases[i], test_differences[i]);
+
+	/* Too few vectors mean that the file was cut short. */
 	if (vectors < TEST_VECTORS_MIN)
 		test_fail("vectors", "too few", "17001 or more");
 
@@ -506,6 +508,7 @@ test_vector_value(
 		text++;
 	}
 
+	/* The digits without the point. */
 	length = 0;
 	while (*text != 'e') {
 		if (*text != '.') {
@@ -513,6 +516,7 @@ test_vector_value(
 			length++;
 		}
 
+		/* Past the digit, or the point. */
 		text++;
 	}
 
@@ -611,6 +615,7 @@ test_vector_line(
 		return;
 	}
 
+	/* Counts the case. */
 	test_cases[index]++;
 
 	/* Reads the arguments and the answer. */
@@ -635,6 +640,7 @@ test_vector_line(
 	if (difference.count == 0)
 		return;
 
+	/* Counts the answer that differs. */
 	test_differences[index]++;
 
 	/* One in the 34th digit of the answer is the most allowed. */
@@ -676,16 +682,19 @@ test_vectors(
 		if (read == NULL)
 			break;
 
+		/* A line holds the name, the arguments and the answer. */
 		fields = sscanf(line, "%15s %127s %127s %127s", name, left, right, expected);
 		if (fields != 4) {
 			test_fail("vectors", line, "four fields");
 			break;
 		}
 
+		/* Runs the line's case. */
 		test_vector_line(name, left, right, expected);
 		count++;
 	}
 
+	/* The file is done with. */
 	fclose(file);
 
 	/* Gives how many were checked. */

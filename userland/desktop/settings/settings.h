@@ -1195,12 +1195,13 @@ enum se_admin_mode {
 	SE_ADMIN_NETWORK
 };
 
-/* The administration's fields: the new user's name and full name, a new password, and the administrator's own. */
-#define SE_ADMIN_FIELDS		4
+/* The administration's fields: the new user's name and full name, a new password, the new user's PIN, and the administrator's own password. */
+#define SE_ADMIN_FIELDS		5
 #define SE_ADMIN_NAME		0
 #define SE_ADMIN_FULL_NAME	1
 #define SE_ADMIN_PASSWORD	2
-#define SE_ADMIN_YOURS		3
+#define SE_ADMIN_PIN		3
+#define SE_ADMIN_YOURS		4
 
 /*
  * The Users page (page-users.c): the account as the passwd

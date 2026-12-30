@@ -301,18 +301,21 @@ test_apply(
 		return result;
 	}
 
+	/* Deletes after the caret. */
 	order = strcmp(operation, "DEL");
 	if (order == 0) {
 		result = calc_expression_delete_after(expression);
 		return result;
 	}
 
+	/* Closes a parenthesis. */
 	order = strcmp(operation, "close");
 	if (order == 0) {
 		calc_expression_close(expression);
 		return 1;
 	}
 
+	/* Puts a value in. */
 	order = strcmp(operation, "V");
 	if (order == 0) {
 		number_from_integer(&value, 42L);
@@ -368,6 +371,8 @@ test_limits(void)
 	calc_expression_clear(&expression);
 	for (i = 0; i < CALC_ITEMS_MAX - 1; i++)
 		calc_expression_insert(&expression, CALC_DIGIT, 1U);
+
+	/* The last place is still taken. */
 	inserted = calc_expression_insert(&expression, CALC_ADD, 0U);
 	test_check("500th item", inserted == 1 && expression.count == CALC_ITEMS_MAX);
 	memcpy(&before, &expression, sizeof(before));
@@ -381,6 +386,8 @@ test_limits(void)
 	calc_expression_clear(&expression);
 	for (i = 0; i < CALC_ITEMS_MAX - 1; i++)
 		calc_expression_insert(&expression, CALC_DIGIT, 1U);
+
+	/* A value and its times sign need two places. */
 	test_check("value and times in one place", calc_expression_insert_value(&expression, &value) == 0);
 	test_check("unchanged count", expression.count == CALC_ITEMS_MAX - 1);
 
@@ -388,6 +395,8 @@ test_limits(void)
 	calc_expression_clear(&expression);
 	for (i = 0; i < CALC_DEPTH_MAX; i++)
 		calc_expression_insert(&expression, CALC_OPEN, 0U);
+
+	/* As deep as may be. */
 	test_check("64 deep", expression.count == CALC_DEPTH_MAX);
 	test_check("65th parenthesis", calc_expression_insert(&expression, CALC_OPEN, 0U) == 0);
 	test_check("65th function", calc_expression_insert(&expression, CALC_SIN, 0U) == 0);
@@ -405,6 +414,7 @@ test_limits(void)
 		test_check("value", calc_expression_insert_value(&expression, &value) == 1);
 	}
 
+	/* A ninth value is refused, and changes nothing. */
 	memcpy(&before, &expression, sizeof(before));
 	test_check("ninth value", calc_expression_insert_value(&expression, &value) == 0);
 	test_check("ninth unchanged", memcmp(&before, &expression, sizeof(before)) == 0);
@@ -439,11 +449,16 @@ test_kinds(void)
 		expression.items[expression.count].detail = 0;
 		if (kind == CALC_DIGIT)
 			expression.items[expression.count].detail = 7;
+
+		/* A letter holds its character. */
 		if (kind == CALC_LETTER)
 			expression.items[expression.count].detail = 'q';
+
+		/* The next place. */
 		expression.count++;
 	}
 
+	/* Each kind of item as it is written. */
 	strcpy(expected, "7.E+-*/^r()%!spe[-2.5e1]'qsin(cos(tan(asin(acos(atan(sinh(cosh(tanh(asinh(acosh(atanh(ln(log(log2(sqrt(cbrt(abs(");
 	length = calc_expression_write(&expression, text, sizeof(text));
 	test_check("written kinds", strcmp(text, expected) == 0);
@@ -487,6 +502,8 @@ test_bad_texts(void)
 	text[0] = '\0';
 	for (i = 0; i < 9; i++)
 		strcat(text, "[1e0]");
+
+	/* Nine values are refused. */
 	read = calc_expression_read(&expression, text, strlen(text));
 	test_check("nine values", read == 0);
 	memset(text, '1', CALC_ITEMS_MAX + 1);
@@ -518,6 +535,8 @@ test_helpers(void)
 		calc_expression_clear(&first);
 		if (cases[i].text[0] != '\0')
 			calc_expression_read(&first, cases[i].text, strlen(cases[i].text));
+
+		/* Tells whether it holds work. */
 		test_check(cases[i].text, calc_expression_has_work(&first) == cases[i].work);
 	}
 
@@ -602,6 +621,8 @@ test_check_form(
 	for (i = 0; i < expression->count; i++) {
 		if (expression->items[i].kind != CALC_VALUE)
 			continue;
+
+		/* The value it names is there. */
 		test_check("value index", expression->items[i].detail < CALC_VALUES_MAX);
 		value = &expression->values[expression->items[i].detail % CALC_VALUES_MAX];
 		test_check("value form", value->count >= 0 && value->count <= NUMBER_DIGITS);
@@ -627,6 +648,7 @@ test_random_run(void)
 	enum calc_kind kind;
 	unsigned choice;
 	unsigned detail;
+	unsigned roll;
 	long step;
 	int result;
 
@@ -638,13 +660,20 @@ test_random_run(void)
 		if (choice < 55U) {
 			/* A key, digits more often than the others. */
 			kind = (enum calc_kind)test_random((unsigned)CALC_KINDS);
-			if (test_random(3U) == 0U)
+			roll = test_random(3U);
+			if (roll == 0U)
 				kind = CALC_DIGIT;
+
+			/* The detail that the kind needs. */
 			detail = 0U;
 			if (kind == CALC_DIGIT)
 				detail = test_random(10U);
+
+			/* A letter's character. */
 			if (kind == CALC_LETTER)
 				detail = (unsigned)'a' + test_random(26U);
+
+			/* Inserts it at the caret. */
 			result = calc_expression_insert(&expression, kind, detail);
 		} else if (choice < 62U) {
 			number_from_integer(&value, (long)test_random(1000U) - 500L);
@@ -667,6 +696,8 @@ test_random_run(void)
 		/* Checking the written form of every step is enough to do now and then for a long one. */
 		if (expression.count < 60 || step % 50 == 0)
 			test_check_form(&expression);
+
+		/* Stops at the first failure, which names its step. */
 		if (test_failures != 0) {
 			printf("random run stopped at step %ld\n", step);
 			break;

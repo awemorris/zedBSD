@@ -89,6 +89,7 @@ static void check_delay_frames(void);
 static void check_delay_limits(void);
 static void check_delay_change(void);
 static void check_delay_channels(void);
+static void check_delay_unheard(void);
 static void check_delay_memory(void);
 static void check_splitter(void);
 static void check_merger(void);
@@ -149,6 +150,7 @@ main(
 	check_delay_limits();
 	check_delay_change();
 	check_delay_channels();
+	check_delay_unheard();
 	check_delay_memory();
 	check_splitter();
 	check_merger();
@@ -1024,6 +1026,77 @@ check_delay_channels(
 	for (quantum = 0; quantum < 20; quantum++)
 		render(graph, out);
 	check(all_are(out[0], 0.0f) && all_are(out[1], 0.0f), "6: and then silence");
+	webaudio_graph_destroy(graph);
+}
+
+/*
+ * A delay gives one channel of silence while every frame it reads is before
+ * the sound that came in: at its start, after a longer delayTime, and again
+ * for the next sound once it has fallen silent.
+ */
+static void
+check_delay_unheard(
+	void)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *delay;
+	struct webaudio_node *probe;
+	float out[2][WEBAUDIO_QUANTUM];
+	int quantum;
+	int error;
+	int mono;
+
+	/* Stereo from frame 0 into a delay of 375 frames: quanta 0 and 1 read frames -375 to -120. */
+	graph = graph_new(2);
+	source = node_new(graph, &emit_kind);
+	(void)webaudio_node_set_channels(source, 2, WEBAUDIO_COUNT_EXPLICIT, WEBAUDIO_DISCRETE);
+	delay = delay_new(graph, 2.0, 0.0078125f);
+	probe = node_new(graph, &probe_kind);
+	connect(source, delay);
+	connect(delay, probe);
+	connect(probe, webaudio_graph_destination(graph));
+	render(graph, out);
+	check(probe_channels == 1 && probe_silent, "10: the first quantum of a delay is one channel of silence");
+	render(graph, out);
+	check(probe_channels == 1 && probe_silent, "10: and the second, which reads before the sound");
+	render(graph, out);
+	check(probe_channels == 2 && !probe_silent, "10: the quantum that reads frame 0 has the sound's channels");
+	check(out[0][119] == 1.0f && out[1][119] == 2.0f && out[0][118] == 0.0f, "10: at frame 375");
+
+	/* A delay of one second from frame 1024 reads long before frame 0 again. */
+	error = webaudio_param_set(webaudio_node_param(delay, 0), 1.0f, 1024.0 / RATE);
+	check(error == 0, "10: a longer delayTime scheduled");
+	for (quantum = 3; quantum < 8; quantum++)
+		render(graph, out);
+	check(probe_channels == 2, "10: still the sound's channels at frame 896");
+	render(graph, out);
+	check(probe_channels == 1 && probe_silent, "10: and one channel of silence once it reads before the sound");
+	webaudio_graph_destroy(graph);
+
+	/* A sound of one quantum, its tail, and another: the second starts as one channel again. */
+	graph = graph_new(2);
+	delay = delay_new(graph, 0.02, 0.0078125f);
+	probe = node_new(graph, &probe_kind);
+	connect(delay, probe);
+	connect(probe, webaudio_graph_destination(graph));
+	source = buffer_new(graph, 2, WEBAUDIO_QUANTUM, 0.5f, -0.25f, 0);
+	connect(source, delay);
+	webaudio_node_release(source);
+	for (quantum = 0; quantum < 24; quantum++)
+		render(graph, out);
+	source = buffer_new(graph, 2, WEBAUDIO_QUANTUM, 0.5f, -0.25f, 0);
+	connect(source, delay);
+	webaudio_node_release(source);
+	mono = 1;
+	for (quantum = 0; quantum < 2; quantum++) {
+		render(graph, out);
+		if (probe_channels != 1 || !probe_silent)
+			mono = 0;
+	}
+	check(mono, "10: a new sound after the tail is one channel of silence first");
+	render(graph, out);
+	check(probe_channels == 2 && !probe_silent, "10: then its two channels");
 	webaudio_graph_destroy(graph);
 }
 

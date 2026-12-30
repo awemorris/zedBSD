@@ -1305,8 +1305,11 @@ struct bind_host {
 	 * has the hooks that run inline scripts and load images); NULL: it runs inline scripts only.
 	 */
 	int (*document_stream_start)(void *context, struct bind_window *window, struct html_parser *parser);
-	/* Runs what follows the end of a script-created parser's input (DOMContentLoaded, the window's load); NULL: none. */
-	int (*document_stream_end)(void *context);
+	/*
+	 * Runs what follows the end of a script-created parser's input (DOMContentLoaded, the window's load); NULL: none.
+	 * cover is the close's (vm/gc.h), for the events, or none where no close gave one.
+	 */
+	int (*document_stream_end)(struct vm_cover cover, void *context);
 	/* Aborts the parse of the window's document that the host runs: 1 when one was running and is aborted, 0 when none was; NULL: none. */
 	int (*stop_parser)(void *context, struct bind_window *window);
 	/*

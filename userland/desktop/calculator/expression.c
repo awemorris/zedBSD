@@ -117,7 +117,11 @@ calc_expression_insert(
 	left_exponent = 0;
 	if (expression->caret > 0 && expression->items[expression->caret - 1].kind == CALC_EXPONENT)
 		left_exponent = 1;
-	if (left_exponent != 0 && (kind == CALC_ADD || kind == CALC_SUBTRACT)) {
+
+	/* Such a sign goes in as it stands. */
+	if (left_exponent != 0 &&
+	    (kind == CALC_ADD ||
+	     kind == CALC_SUBTRACT)) {
 		calc_put(expression, kind, 0U);
 
 		/* Succeeded: the exponent has its sign. */
@@ -161,8 +165,12 @@ calc_expression_insert(
 		break;
 	}
 
-	/* Gives whether the expression changed. */
-	return changed;
+	/* A refused item leaves the expression as it was. */
+	if (changed == 0)
+		return 0;
+
+	/* Succeeded: the expression changed. */
+	return 1;
 }
 
 /*
@@ -183,6 +191,8 @@ calc_expression_insert_value(
 	/* A full expression, and the middle of an exponent, take no value. */
 	if (expression->count >= CALC_ITEMS_MAX)
 		return 0;
+
+	/* No value goes into the middle of an exponent. */
 	inside = calc_in_exponent(expression, expression->caret - 1);
 	if (inside != 0)
 		return 0;
@@ -196,14 +206,19 @@ calc_expression_insert_value(
 	times_before = 0;
 	if (expression->caret > 0) {
 		kind = expression->items[expression->caret - 1].kind;
-		if (kind == CALC_DIGIT || kind == CALC_POINT || kind == CALC_VALUE)
+		if (kind == CALC_DIGIT ||
+		    kind == CALC_POINT ||
+		    kind == CALC_VALUE)
 			times_before = 1;
 	}
 
+	/* So does one after it. */
 	times_after = 0;
 	if (expression->caret < expression->count) {
 		kind = expression->items[expression->caret].kind;
-		if (kind == CALC_DIGIT || kind == CALC_POINT || kind == CALC_VALUE)
+		if (kind == CALC_DIGIT ||
+		    kind == CALC_POINT ||
+		    kind == CALC_VALUE)
 			times_after = 1;
 	}
 
@@ -211,6 +226,8 @@ calc_expression_insert_value(
 	changed = calc_put_operand(expression, CALC_VALUE, (unsigned)slot, times_before, times_after);
 	if (changed == 0)
 		return 0;
+
+	/* Keeps the number the item names. */
 	expression->values[slot] = *value;
 
 	/* Succeeded: the value is in the expression. */
@@ -238,10 +255,13 @@ calc_expression_insert_all(
 			changed = calc_expression_insert_value(&copy, &other->values[item->detail]);
 		else
 			changed = calc_expression_insert(&copy, (enum calc_kind)item->kind, item->detail);
+
+		/* Refuses a second point, and one in an exponent. */
 		if (changed == 0)
 			return 0;
 	}
 
+	/* Gives the expression the items of the copy. */
 	*expression = copy;
 
 	/* Succeeded: every item is in. */
@@ -259,6 +279,7 @@ calc_expression_delete_before(
 	if (expression->caret <= 0)
 		return 0;
 
+	/* Takes the item the caret passes. */
 	expression->caret--;
 	calc_remove(expression, expression->caret, 1);
 
@@ -277,6 +298,7 @@ calc_expression_delete_after(
 	if (expression->caret >= expression->count)
 		return 0;
 
+	/* Takes the item at the caret. */
 	calc_remove(expression, expression->caret, 1);
 
 	/* Succeeded: one item is gone. */
@@ -294,6 +316,8 @@ calc_expression_set_caret(
 	/* The caret stays between the first and past the last item. */
 	if (caret < 0)
 		caret = 0;
+
+	/* Nor past the last item. */
 	if (caret > expression->count)
 		caret = expression->count;
 
@@ -301,6 +325,7 @@ calc_expression_set_caret(
 	if (caret == expression->caret)
 		return 0;
 
+	/* Moves it. */
 	expression->caret = caret;
 
 	/* Succeeded: the caret moved. */
@@ -334,6 +359,7 @@ calc_expression_close(
 		depth--;
 	}
 
+	/* The caret goes to the end. */
 	expression->caret = expression->count;
 }
 
@@ -350,6 +376,8 @@ calc_expression_has_work(
 	/* Nothing, and one value alone, are their own answers. */
 	if (expression->count == 0)
 		return 0;
+
+	/* One value alone is its own answer. */
 	if (expression->count == 1 && expression->items[0].kind == CALC_VALUE)
 		return 0;
 
@@ -357,6 +385,8 @@ calc_expression_has_work(
 	i = 0;
 	if (expression->items[0].kind == CALC_SUBTRACT)
 		i = 1;
+
+	/* Every item left must belong to the number. */
 	for (; i < expression->count; i++) {
 		in_number = calc_in_number(expression, i);
 		if (in_number == 0)
@@ -377,6 +407,8 @@ calc_kind_opens(
 	/* A parenthesis, and every function with its own. */
 	if (kind == CALC_OPEN)
 		return 1;
+
+	/* Every function opens its own parenthesis. */
 	if (kind >= CALC_SIN && kind < CALC_KINDS)
 		return 1;
 
@@ -433,12 +465,17 @@ calc_expression_same(
 	for (i = 0; i < left->count; i++) {
 		if (left->items[i].kind != right->items[i].kind)
 			return 0;
+
+		/* A value's place among the values does not matter. */
 		if (left->items[i].kind != CALC_VALUE) {
 			if (left->items[i].detail != right->items[i].detail)
 				return 0;
+
+			/* Anything else must match in its detail too. */
 			continue;
 		}
 
+		/* The numbers must be the same, and as exact. */
 		first = &left->values[left->items[i].detail];
 		second = &right->values[right->items[i].detail];
 		order = number_compare(first, second);
@@ -499,6 +536,7 @@ calc_expression_write(
 		}
 	}
 
+	/* Ends the text. */
 	text[used] = '\0';
 
 	/* Succeeded: reports the length. */
@@ -526,11 +564,14 @@ calc_expression_read(
 	while (position < length) {
 		if (parsed.count >= CALC_ITEMS_MAX)
 			return 0;
+
+		/* Reads the next item. */
 		taken = calc_read_item(&parsed, text, length, &position, &values);
 		if (taken == 0)
 			return 0;
 	}
 
+	/* The caret goes to the end of what was read. */
 	parsed.caret = parsed.count;
 	*expression = parsed;
 
@@ -571,9 +612,13 @@ calc_is_sign(
 	/* A plus or minus right after the exponent's mark. */
 	if (index <= 0 || index >= expression->count)
 		return 0;
+
+	/* Only a plus or a minus is a sign. */
 	kind = expression->items[index].kind;
 	if (kind != CALC_ADD && kind != CALC_SUBTRACT)
 		return 0;
+
+	/* The mark of the exponent must stand before it. */
 	if (expression->items[index - 1].kind != CALC_EXPONENT)
 		return 0;
 
@@ -592,8 +637,12 @@ calc_in_number(
 
 	/* Digits, the point, the exponent's mark and its sign. */
 	kind = expression->items[index].kind;
-	if (kind == CALC_DIGIT || kind == CALC_POINT || kind == CALC_EXPONENT)
+	if (kind == CALC_DIGIT ||
+	    kind == CALC_POINT ||
+	    kind == CALC_EXPONENT)
 		return 1;
+
+	/* The sign of an exponent belongs to the number. */
 	sign = calc_is_sign(expression, index);
 	if (sign != 0)
 		return 1;
@@ -617,6 +666,8 @@ calc_in_exponent(
 	/* The mark itself, or the sign that follows it. */
 	if (expression->items[index].kind == CALC_EXPONENT)
 		return 1;
+
+	/* The sign of an exponent belongs to it. */
 	sign = calc_is_sign(expression, index);
 	if (sign != 0)
 		return 1;
@@ -641,6 +692,8 @@ calc_run_has(
 		in_number = calc_in_number(expression, i);
 		if (in_number == 0)
 			break;
+
+		/* This item is the kind asked for. */
 		if (expression->items[i].kind == kind)
 			return 1;
 	}
@@ -663,12 +716,16 @@ calc_ends_at(
 	ends = calc_kind_ends(kind);
 	if (ends == 0)
 		return 0;
+
+	/* Every other kind ends one. */
 	if (kind != CALC_POINT)
 		return 1;
 
 	/* A point ends an operand only beside a digit. */
 	if (index > 0 && expression->items[index - 1].kind == CALC_DIGIT)
 		return 1;
+
+	/* Or one after it. */
 	if (index + 1 < expression->count && expression->items[index + 1].kind == CALC_DIGIT)
 		return 1;
 
@@ -697,18 +754,25 @@ calc_depth_with(
 			opens = calc_kind_opens(kind);
 			if (opens != 0)
 				depth++;
+
+			/* The level of the new parenthesis counts too. */
 			if (depth > deepest)
 				deepest = depth;
 		}
 
+		/* The new item may stand past the last one. */
 		if (i == expression->count)
 			break;
+
+		/* Counts what this item opens or closes. */
 		item = (enum calc_kind)expression->items[i].kind;
 		opens = calc_kind_opens(item);
 		if (opens != 0)
 			depth++;
 		else if (item == CALC_CLOSE && depth > 0)
 			depth--;
+
+		/* Keeps the deepest level. */
 		if (depth > deepest)
 			deepest = depth;
 	}
@@ -808,6 +872,8 @@ calc_put_operand(
 	/* The times sign before goes first; the one after stays past the caret. */
 	if (times_before != 0)
 		calc_put(expression, CALC_MULTIPLY, 0U);
+
+	/* Puts the operand. */
 	calc_put(expression, kind, detail);
 	if (times_after != 0)
 		calc_splice(expression, expression->caret, CALC_MULTIPLY, 0U);
@@ -837,7 +903,9 @@ calc_insert_number(
 		left = calc_run_has(expression, caret - 1, -1, CALC_POINT);
 		right = calc_run_has(expression, caret, 1, CALC_POINT);
 		exponent = calc_run_has(expression, caret - 1, -1, CALC_EXPONENT);
-		if (left != 0 || right != 0 || exponent != 0)
+		if (left != 0 ||
+		    right != 0 ||
+		    exponent != 0)
 			return 0;
 	}
 
@@ -845,10 +913,13 @@ calc_insert_number(
 	times_before = 0;
 	if (caret > 0 && expression->items[caret - 1].kind == CALC_VALUE)
 		times_before = 1;
+
+	/* The same after it. */
 	times_after = 0;
 	if (caret < expression->count && expression->items[caret].kind == CALC_VALUE)
 		times_after = 1;
 
+	/* Puts it with the times signs. */
 	changed = calc_put_operand(expression, kind, detail, times_before, times_after);
 	if (changed == 0)
 		return 0;
@@ -878,9 +949,12 @@ calc_insert_exponent(
 	left = calc_run_has(expression, caret - 1, -1, CALC_EXPONENT);
 	right = calc_run_has(expression, caret, 1, CALC_EXPONENT);
 	point = calc_run_has(expression, caret, 1, CALC_POINT);
-	if (left != 0 || right != 0 || point != 0)
+	if (left != 0 ||
+	    right != 0 ||
+	    point != 0)
 		return 0;
 
+	/* Puts the mark. */
 	calc_put(expression, CALC_EXPONENT, 0U);
 
 	/* Succeeded: the number has its exponent's mark. */
@@ -899,6 +973,8 @@ calc_insert_minus(
 		left = &expression->items[expression->caret - 1];
 		if (left->kind == CALC_SUBTRACT)
 			return 0;
+
+		/* A plus before it becomes the minus. */
 		if (left->kind == CALC_ADD) {
 			left->kind = CALC_SUBTRACT;
 
@@ -907,6 +983,7 @@ calc_insert_minus(
 		}
 	}
 
+	/* Puts the minus at the caret. */
 	calc_put(expression, CALC_SUBTRACT, 0U);
 
 	/* Succeeded: the minus is in. */
@@ -933,12 +1010,16 @@ calc_insert_operator(
 		sign = calc_is_sign(expression, start - 1);
 		if (operator == 0 || sign != 0)
 			break;
+
+		/* This operator goes in the run too. */
 		start--;
 	}
 
 	/* An operator needs an operand before the run; without one, nothing changes. */
 	if (start == 0)
 		return 0;
+
+	/* The item before the run must end an operand. */
 	ends = calc_ends_at(expression, start - 1);
 	if (ends == 0)
 		return 0;
@@ -967,10 +1048,13 @@ calc_insert_mark(
 	/* It needs an operand before it. */
 	if (expression->caret == 0)
 		return 0;
+
+	/* The item before the caret must end an operand. */
 	ends = calc_ends_at(expression, expression->caret - 1);
 	if (ends == 0)
 		return 0;
 
+	/* Puts the mark. */
 	calc_put(expression, kind, 0U);
 
 	/* Succeeded: the mark is in. */
@@ -990,6 +1074,8 @@ calc_insert_close(
 	/* It needs an operand before it. */
 	if (expression->caret == 0)
 		return 0;
+
+	/* The item before the caret must end an operand. */
 	ends = calc_ends_at(expression, expression->caret - 1);
 	if (ends == 0)
 		return 0;
@@ -1004,9 +1090,11 @@ calc_insert_close(
 			depth--;
 	}
 
+	/* Without one there is nothing to close. */
 	if (depth == 0)
 		return 0;
 
+	/* Puts the closing parenthesis. */
 	calc_put(expression, CALC_CLOSE, 0U);
 
 	/* Succeeded: the parenthesis is closed. */
@@ -1037,6 +1125,7 @@ calc_insert_operand(
 			return 0;
 	}
 
+	/* Puts the operand. */
 	calc_put(expression, kind, detail);
 
 	/* Succeeded: the operand is in. */
@@ -1071,18 +1160,27 @@ calc_read_item(
 				break;
 		}
 
+		/* Refuses a missing bracket, and more values than there is room for. */
 		if (end >= remaining || *values >= CALC_VALUES_MAX)
 			return 0;
+
+		/* Reads the number between the brackets. */
 		status = number_from_text(&expression->values[*values], here + 1, end - 1);
 		if (status != NUMBER_OK)
 			return 0;
+
+		/* Records which value the item names. */
 		kind = CALC_VALUE;
 		detail = (unsigned)*values;
 		(*values)++;
 		matched = end + 1;
 	} else if (here[0] == '\'') {
-		if (remaining < 2 || here[1] < 'a' || here[1] > 'z')
+		if (remaining < 2 ||
+		    here[1] < 'a' ||
+		    here[1] > 'z')
 			return 0;
+
+		/* The letter is the item's detail. */
 		kind = CALC_LETTER;
 		detail = (unsigned)here[1];
 		matched = 2;
@@ -1123,9 +1221,13 @@ calc_match_word(
 	for (kind = 0; kind < CALC_KINDS; kind++) {
 		if (calc_words[kind] == NULL)
 			continue;
+
+		/* A longer word that fits in the text is tried. */
 		size = strlen(calc_words[kind]);
 		if (size > length || size <= best)
 			continue;
+
+		/* Compares the word with the text. */
 		order = memcmp(text, calc_words[kind], size);
 		if (order == 0) {
 			best = size;
@@ -1133,6 +1235,7 @@ calc_match_word(
 		}
 	}
 
+	/* Gives how much of the text the word took. */
 	*matched = best;
 
 	/* Succeeded: reports the kind, or that none fits. */

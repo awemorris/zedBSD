@@ -164,6 +164,8 @@ test_check_form(
 	if (number->count != 0) {
 		if (number->digit[0] == 0)
 			test_fail(label, "a leading zero", "none");
+
+		/* Nor one at the other end. */
 		if (number->digit[number->count - 1] == 0)
 			test_fail(label, "a trailing zero", "none");
 	}
@@ -266,6 +268,7 @@ test_check_operation(
 		return;
 	}
 
+	/* The result, its text and its form. */
 	test_check_text(label, &result, expected);
 	test_check_form(label, &result);
 }
@@ -382,16 +385,24 @@ test_check_order(
 	order = number_compare(&first, &second);
 	if (order < 0)
 		order = -1;
+
+	/* Only the sign of the answer is compared. */
 	if (order > 0)
 		order = 1;
+
+	/* Checks it this way round. */
 	test_check_int(left, order, expected);
 
 	/* The other way round gives the other answer. */
 	order = number_compare(&second, &first);
 	if (order < 0)
 		order = -1;
+
+	/* The sign alone again. */
 	if (order > 0)
 		order = 1;
+
+	/* Checks the other way round. */
 	test_check_int(right, order, -expected);
 }
 
@@ -482,6 +493,8 @@ test_long_text(void)
 	/* Writes 1234567890 fifty times. */
 	for (i = 0; i < 500; i++)
 		text[i] = (char)('0' + (i + 1) % 10);
+
+	/* Ends the text. */
 	text[500] = '\0';
 
 	/* The thirty-fifth digit is a five with more after it, so the last kept one goes up. */
@@ -916,6 +929,7 @@ test_vector_value(
 		text++;
 	}
 
+	/* The digits without the point. */
 	length = 0;
 	while (*text != 'e') {
 		if (*text != '.') {
@@ -923,6 +937,7 @@ test_vector_value(
 			length++;
 		}
 
+		/* Past the digit, or the point. */
 		text++;
 	}
 
@@ -1003,10 +1018,13 @@ test_vector_line(
 	if (precision != NUMBER_DIGITS)
 		return;
 
+	/* A square root has one operand. */
 	if (not_root == 0)
 		status = number_square_root(&result, &left);
 	else
 		status = answer(&result, &left, &right);
+
+	/* The operation succeeded. */
 	test_check_int(label, (int)status, (int)NUMBER_OK);
 	test_vector_compare(label, &result, expected);
 	test_check_int(label, result.exact, exact);
@@ -1033,6 +1051,8 @@ test_vector_compare(
 	order = strcmp(found, expected);
 	if (order != 0)
 		test_fail(label, found, expected);
+
+	/* And the form of the result. */
 	test_check_form(label, result);
 }
 
@@ -1091,16 +1111,19 @@ test_vectors(
 		if (read == NULL)
 			break;
 
+		/* A line holds the operation, the precision, the operands and the answer. */
 		fields = sscanf(line, "%7s %d %127s %127s %127s %d", operation, &precision, left, right, expected, &exact);
 		if (fields != 6) {
 			test_fail("vectors", line, "six fields");
 			break;
 		}
 
+		/* Runs the line's case. */
 		test_vector_line(operation, precision, left, right, expected, exact);
 		count++;
 	}
 
+	/* The file is done with. */
 	fclose(file);
 
 	/* Gives how many were checked. */

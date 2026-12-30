@@ -350,7 +350,9 @@ static int script_settle_pause(double wait, double *elapsed);
 static int script_settle_rounds(struct page *page, double budget);
 static int script_motions_running(const struct page *page);
 static int script_requests_waiting(const struct page *page);
-static int page_fire_load_events(struct page *page);
+static struct vm_cover page_load_cover(struct vm_cover given, struct vm_cover task);
+static int page_fire_load_covered(struct vm_cover cover, struct page *page);
+static int page_fire_load_events(struct vm_cover cover, struct page *page);
 static void script_layout_fonts(struct page *page);
 static int script_needs_layout(struct page *page, int frames_too, int allow_control_only);
 static int script_prefetched_same_sheet(const struct page *page, const struct page_prefetched *entry);
@@ -479,7 +481,7 @@ static int script_checkpoint(void *context);
 static int script_document_write(struct vm_cover cover, void *context, const uint16_t *units, size_t length);
 static int script_document_open(void *context, int *replace);
 static int script_document_stream_start(void *context, struct bind_window *window, struct html_parser *parser);
-static int script_document_stream_end(void *context);
+static int script_document_stream_end(struct vm_cover cover, void *context);
 static int script_inserted_push(struct script_inserted_list *list, struct dom_node *node);
 static int script_collect_inserted(struct dom_node *node, int include_meta, int depth, struct script_inserted_list *list);
 static int script_walk_inserted(struct page *page, struct bind_window *window, struct dom_node *node);
@@ -6008,10 +6010,12 @@ script_document_stream_start(
 /*
  * Runs the end of a script-created parse of the page's document: it is interactive, its deferred and ready
  * scripts and modules run, then DOMContentLoaded and the window's load as after the page's own parse.  Opened
- * in a listener of the window's load, only DOMContentLoaded fires here: that dispatch runs the rest.
+ * in a listener of the window's load, only DOMContentLoaded fires here: that dispatch runs the rest.  cover is
+ * that of the close that ended the input (vm/gc.h), or none.
  */
 static int
 script_document_stream_end(
+	struct vm_cover cover,
 	void *context)
 {
 	struct page *page;
@@ -6020,15 +6024,15 @@ script_document_stream_end(
 	/* The written text is parsed: the document is interactive. */
 	page = context;
 	page->stream_ends++;
-	error = bind_window_update_ready_state(page->window, "interactive");
+	error = bind_window_update_ready_state_covered(cover, page->window, "interactive");
 	if (error != 0)
 		return error;
 
 	/* The window's load being dispatched runs the rest. */
 	if (!page->window->load_ended && page->stream_in_load) {
-		error = bind_fire_dom_content_loaded(page->window);
+		error = bind_fire_dom_content_loaded_covered(cover, page->window);
 		if (error == 0 && page->stream_in_load)
-			error = bind_window_update_ready_state(page->window, "complete");
+			error = bind_window_update_ready_state_covered(cover, page->window, "complete");
 		if (error == 0)
 			error = page_update_styles(page);
 		return error;
@@ -6044,7 +6048,7 @@ script_document_stream_end(
 	if (error == 0)
 		error = page_modules_run(page, NULL);
 	if (error == 0)
-		error = page_fire_load(page);
+		error = page_fire_load_covered(cover, page);
 	if (error == 0)
 		error = page_update_styles(page);
 	return error;
@@ -8438,7 +8442,45 @@ int
 page_fire_load(
 	struct page *page)
 {
-	struct vm_cover cover;
+	int error;
+
+	/* No script waits for this end. */
+	error = page_fire_load_covered(VM_COVER_NONE, page);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the load's end ran as far as it could. */
+	return 0;
+}
+
+/*
+ * The cover an event of the load's end is told with: that of the piece of the
+ * host's work begun for it, or, under a script, where that piece gets none,
+ * the one the caller was given.
+ */
+static struct vm_cover
+page_load_cover(
+	struct vm_cover given,
+	struct vm_cover task)
+{
+	/* A piece of work of its own. */
+	if (task.segment != 0U)
+		return task;
+
+	/* Succeeded: what the caller has, which may be none. */
+	return given;
+}
+
+/*
+ * page_fire_load for a caller that has a cover of its own (vm/gc.h): the end
+ * of a script's stream, which runs while the script that closed it waits.
+ */
+static int
+page_fire_load_covered(
+	struct vm_cover cover,
+	struct page *page)
+{
+	struct vm_cover task;
 	unsigned ends;
 	int present;
 	int error;
@@ -8456,13 +8498,15 @@ page_fire_load(
 	ends = page->stream_ends;
 	if (!page->load_stopped) {
 		/* A stop left the document complete, which it stays. */
-		error = page_tell_interactive(page);
+		task = vm_cover_task_begin(page->heap);
+		error = bind_window_update_ready_state_covered(page_load_cover(cover, task), page->window, "interactive");
+		vm_cover_task_end(page->heap, task);
 		if (error != 0)
 			return error;
 	}
-	cover = vm_cover_task_begin(page->heap);
-	error = bind_fire_dom_content_loaded_covered(cover, page->window);
-	vm_cover_task_end(page->heap, cover);
+	task = vm_cover_task_begin(page->heap);
+	error = bind_fire_dom_content_loaded_covered(page_load_cover(cover, task), page->window);
+	vm_cover_task_end(page->heap, task);
 
 	/* The time DOMContentLoaded was dispatched, for the view's marks. */
 	page->dcl_us = wb_stats_now_us();
@@ -8491,9 +8535,9 @@ page_fire_load(
 	}
 
 	/* The links whose sheets are in fire before the window's load (one a script's style query styled in waited). */
-	cover = vm_cover_task_begin(page->heap);
-	error = page_sheets_fire_links(cover, page);
-	vm_cover_task_end(page->heap, cover);
+	task = vm_cover_task_begin(page->heap);
+	error = page_sheets_fire_links(page_load_cover(cover, task), page);
+	vm_cover_task_end(page->heap, task);
 	if (error != 0)
 		return error;
 
@@ -8511,7 +8555,7 @@ page_fire_load(
 	}
 
 	/* Then it is complete, and the window's load fires. */
-	error = page_fire_load_events(page);
+	error = page_fire_load_events(cover, page);
 	if (error != 0)
 		return error;
 
@@ -8578,7 +8622,7 @@ page_fire_load_resume(
 
 	/* The held-back load fires now. */
 	page->load_pending = 0;
-	error = page_fire_load_events(page);
+	error = page_fire_load_events(VM_COVER_NONE, page);
 	if (error != 0)
 		return error;
 
@@ -8832,9 +8876,10 @@ page_close(
 /* The document is complete: load, then pageshow, last of the loading's events. */
 static int
 page_fire_load_events(
+	struct vm_cover cover,
 	struct page *page)
 {
-	struct vm_cover cover;
+	struct vm_cover task;
 	int present;
 	double moved;
 	int error;
@@ -8854,14 +8899,14 @@ page_fire_load_events(
 	}
 
 	/* The document is complete, and the window's load fires. */
-	cover = vm_cover_task_begin(page->heap);
-	error = bind_window_update_ready_state_covered(cover, page->window, "complete");
-	vm_cover_task_end(page->heap, cover);
+	task = vm_cover_task_begin(page->heap);
+	error = bind_window_update_ready_state_covered(page_load_cover(cover, task), page->window, "complete");
+	vm_cover_task_end(page->heap, task);
 	if (error != 0)
 		return error;
-	cover = vm_cover_task_begin(page->heap);
-	error = bind_fire_window_load_covered(cover, page->window);
-	vm_cover_task_end(page->heap, cover);
+	task = vm_cover_task_begin(page->heap);
+	error = bind_fire_window_load_covered(page_load_cover(cover, task), page->window);
+	vm_cover_task_end(page->heap, task);
 	bind_window_set_load_ended(page->window);
 
 	/* The scripts prepared ahead that nothing took by now are not likely to be. */
@@ -8875,9 +8920,9 @@ page_fire_load_events(
 	/* The document is shown, not from the kept pages: pageshow, and from then on its page is showing. */
 	page->showing = 1;
 	page->window->in_pageshow = 1;
-	cover = vm_cover_task_begin(page->heap);
-	error = bind_fire_page_transition_covered(cover, page->window, "pageshow", 0);
-	vm_cover_task_end(page->heap, cover);
+	task = vm_cover_task_begin(page->heap);
+	error = bind_fire_page_transition_covered(page_load_cover(cover, task), page->window, "pageshow", 0);
+	vm_cover_task_end(page->heap, task);
 	page->window->in_pageshow = 0;
 	if (error != 0)
 		return error;
