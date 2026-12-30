@@ -1614,6 +1614,7 @@ I	AudioScheduledSourceNode	AudioNode	0	illegal
 I	BaseAudioContext	EventTarget	0	illegal
 I	ConstantSourceNode	AudioScheduledSourceNode	1	new
 I	GainNode	AudioNode	1	new
+I	OfflineAudioCompletionEvent	Event	2	new
 I	OfflineAudioContext	BaseAudioContext	1	new
 I	OscillatorNode	AudioScheduledSourceNode	1	new
 I	PeriodicWave	Object	1	new
@@ -3948,6 +3949,8 @@ P	ConstantSourceNode	offset	attr	-	AudioParam
 P	ConstantSourceNode	constructor	op	1	-
 P	GainNode	gain	attr	-	AudioParam
 P	GainNode	constructor	op	1	-
+P	OfflineAudioCompletionEvent	renderedBuffer	attr	-	AudioBuffer
+P	OfflineAudioCompletionEvent	constructor	op	2	-
 P	OfflineAudioContext	oncomplete	attr-rw	-	EventHandler
 P	OfflineAudioContext	length	attr	-	unsigned long
 P	OfflineAudioContext	resume	op	0	-

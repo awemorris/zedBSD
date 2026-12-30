@@ -1141,13 +1141,16 @@ M	BaseAudioContext	createWaveShaper	absent
 M	BaseAudioContext	decodeAudioData	absent
 M	BaseAudioContext	renderQuantumSize	script:web-audio
 M	BaseAudioContext	audioWorklet	absent
+X	OfflineAudioCompletionEvent	lazy	event:Event	wrap
+R	OfflineAudioCompletionEvent	bind:BIND_EVENT
+M	OfflineAudioCompletionEvent	renderedBuffer	native:bind_surface_event_get
 X	OfflineAudioContext	lazy	script:web-audio	wrap
 R	OfflineAudioContext	surface:BaseAudioContext
-M	OfflineAudioContext	oncomplete	absent
+M	OfflineAudioContext	oncomplete	script:web-audio
 M	OfflineAudioContext	length	script:web-audio
-M	OfflineAudioContext	resume	absent
-M	OfflineAudioContext	startRendering	absent
-M	OfflineAudioContext	suspend	absent
+M	OfflineAudioContext	resume	script:web-audio
+M	OfflineAudioContext	startRendering	script:web-audio
+M	OfflineAudioContext	suspend	script:web-audio
 X	AudioNode	lazy	illegal	wrap
 R	AudioNode	bind:BIND_EVENT_TARGET
 M	AudioNode	context	script:web-audio

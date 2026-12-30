@@ -5,8 +5,11 @@
 # they work; so is tests/browser-webaudio/source.html, of the buffers, the sources and the waves;
 # tests/browser-webaudio/churn.html makes and lets go of many nodes while the collector moves every young cell, where
 # four times as many nodes must not take much more memory; and tests/browser-webaudio/buffers.html makes and lets go of
-# many large buffers, as the collector usually runs and as it moves, where the process must stay under 600 MiB.  A page
-# prints WEBAUDIO PASS name or
+# many large buffers, as the collector usually runs and as it moves, where the process must stay under 600 MiB.  Of an
+# OfflineAudioContext's rendering, tests/browser-webaudio/offline.html checks the promise, the events, the stops and
+# the ended sources, as the collector usually runs and as it moves, and tests/browser-webaudio/offline-frames.html that
+# a rendering whose document goes stops, and that the browser does not wait for one when the page ends.  A page prints
+# WEBAUDIO PASS name or
 # WEBAUDIO FAIL name why on the console and WEBAUDIO DONE when it ran to the end.  The files in WORK_DIR are written
 # over, and none is removed.
 # Last line: browser-webaudio-host-test: PASS or FAIL.
@@ -72,6 +75,31 @@ judge source-hidden $? hidden
 (cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=500 --output=source.ppm \
 	--width=200 --height=200 "$page" >/dev/null 2>source.log)
 judge source $? "s1" "s2" "s3" "s4" "s5" "s6" "s7" "s8" "s9" "s10" "s11" "s12" "s13" "s14" "s15" "s16"
+
+# The offline renderings: as the collector usually runs, and as it moves.
+page=$root/tests/browser-webaudio/offline.html
+(cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=20000 --output=offline.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>offline.log)
+judge offline $? "o1" "o2" "o3" "o4" "o5" "o6" "o7" "o8" "o9" "o11" "o12" "o13"
+(cd "$work" && BROWSER_WEBAUDIO=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 600 "$browser" --render --settle-ms=20000 \
+	--output=offline-moving.ppm --width=200 --height=200 "$page" >/dev/null 2>offline-moving.log)
+judge offline-moving $? "o1" "o2" "o3" "o4" "o5" "o6" "o7" "o8" "o9" "o11" "o12" "o13"
+
+# The renderings of documents that go; the page is given 2 s and ends with one still computing, which the browser is
+# not to wait for.
+page=$root/tests/browser-webaudio/offline-frames.html
+started=$(date +%s%N)
+(cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=2000 --output=frames.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>frames.log)
+status=$?
+spent=$(( ($(date +%s%N) - started) / 1000000 ))
+judge frames "$status" "o10"
+if [ "$spent" -ge 7000 ]; then
+	echo "FAIL: frames left after ${spent} ms"
+	failures=$((failures + 1))
+else
+	echo "ok: frames left after ${spent} ms"
+fi
 
 # Renders buffers.html, with the collector as the arguments' environment sets it, and prints the process's peak memory
 # in KiB (nothing when the page did not run to the end).  The name is of the run's files.

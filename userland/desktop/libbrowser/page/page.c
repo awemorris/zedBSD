@@ -1007,6 +1007,9 @@ page_destroy(
 	/* A change of the cookies would wake a page that is going: its watch ends first. */
 	page_cookie_unwatch(page);
 
+	/* Nor do its audio contexts, which end. */
+	bind_web_audio_leave(page);
+
 	/* The input a request for files waits for is no root either, and the program hears that the request is over. */
 	page_files_abandon(page);
 
