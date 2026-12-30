@@ -55,6 +55,8 @@
  * recording.sound is 1 while a screen recording is to take the system's
  * sound (the choice of the recording's panel), recording.full 1 while it is
  * recorded at the display's own size; the microphone is never kept.
+ * recording.range is what a recording takes: 0 the screen, 1 an area of it
+ * (2, a window, is read as the screen until it can be chosen).
  * terminal.font and terminal.fallback-font are the font files the
  * terminal draws with (empty: its own), terminal.columns and
  * terminal.rows the grid its window opens with, and terminal.term the
@@ -99,6 +101,7 @@ static const struct kl_settings_key settings_keys[] = {
 	{ "calendar.background", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
 	{ "recording.sound", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 1, KL_SETTINGS_KEY_KEPT },
 	{ "recording.full", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_BOOL, 0, 1, 0, KL_SETTINGS_KEY_KEPT },
+	{ "recording.range", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 2, 0, KL_SETTINGS_KEY_KEPT },
 	{ "phone.backend", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 2, 0, KL_SETTINGS_KEY_KEPT },
 	{ "power.sleep.ac", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 240, 0, KL_SETTINGS_KEY_KEPT },
 	{ "power.sleep.battery", KL_SETTINGS_RESOLVER_COMPOSITOR, KL_SETTINGS_TYPE_INT, 0, 240, 0, KL_SETTINGS_KEY_KEPT },

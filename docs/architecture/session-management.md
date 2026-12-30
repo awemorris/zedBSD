@@ -81,6 +81,12 @@ parameters).
                                                                 +--------------------------+
 ```
 
+`sessiond` leaves two marks in `/run`. `desktop-shown` tells `init` not to wait
+any longer: it is also made when the graphical login fails to start, and it
+stays. `login-shown` says that the login screen or a desktop is on the display
+now: it is made when one takes the display, kept as the same file while one is
+there, and removed when none is left.
+
 ---
 
 ## 3. The Greeter Phase

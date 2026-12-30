@@ -1113,7 +1113,8 @@ vm_throw_error(
 	const char *message)
 {
 	static const char *const names[] = {
-		"Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError"
+		"Error", "TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError",
+		"CompileError", "LinkError", "RuntimeError"
 	};
 	vm_value error_value;
 	char text[256];

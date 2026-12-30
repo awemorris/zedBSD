@@ -370,7 +370,7 @@ static int script_cookie_get(void *context, struct bind_window *window, const ch
 static int script_cookie_set(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
 static int script_cookie_list(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 static int script_cookie_watch(void *context, struct bind_window *window, int on);
-static void script_cookie_wake(void *context);
+static void script_wake(void *context);
 static uint64_t script_cookie_changed(void *context);
 static int script_cookie_changes(void *context, struct bind_window *window, const char *url, size_t url_length, uint64_t *since, struct wb_buffer *out);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
@@ -2152,6 +2152,7 @@ page_start_scripts(
 	host.link_changed = script_link_changed;
 	host.links_before_meta = script_links_before_meta;
 	host.checkpoint = script_checkpoint;
+	host.thread_wake = script_wake;
 	host.script_time = script_time;
 	host.request = script_request;
 	host.request_cancel = script_request_cancel;
@@ -9194,6 +9195,7 @@ script_settle_rounds(
 		if (error != 0)
 			return error;
 		page_media_process(page);
+		bind_web_audio_process(page);
 
 		/*
 		 * A document changed since its layout, whose styles may start an animation or a transition, is laid out in
@@ -9234,8 +9236,8 @@ script_settle_rounds(
 		/* A script's request on its way is waited for past the clock's bound, as the window's clock does. */
 		requests = page->loader != NULL && script_requests_waiting(page);
 
-		/* A media's engine opening its file on its own thread is waited for within the bound too. */
-		opening = page_media_opening(page) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
+		/* A media's engine opening its file on its own thread, and an audio context computing, are waited for within the bound too. */
+		opening = (page_media_opening(page) || bind_web_audio_busy(page)) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
 
 		/* The frames the document's end started load after the timers due now, in a round of their own with no wait. */
 		if (page->frames_held && page->frame_loads.count != 0) {
@@ -9836,7 +9838,7 @@ script_cookie_watch(
 	/* The page's first window that watches starts the watch. */
 	if (page->cookie_watchers == 0U) {
 		page->cookie_watch_jar = page_cookies(page);
-		error = net_cookie_watch_add(page->cookie_watch_jar, script_cookie_wake, page, &page->cookie_watch);
+		error = net_cookie_watch_add(page->cookie_watch_jar, script_wake, page, &page->cookie_watch);
 		if (error != 0)
 			return error;
 	}
@@ -9846,9 +9848,9 @@ script_cookie_watch(
 	return 0;
 }
 
-/* Wakes a page's thread (context is the page) at a change of the cookies, under the jar's lock. */
+/* Wakes a page's thread (context is the page) from any thread, under a lock: at a change of the cookies or news of an audio context. */
 static void
-script_cookie_wake(
+script_wake(
 	void *context)
 {
 	page_wake(context);

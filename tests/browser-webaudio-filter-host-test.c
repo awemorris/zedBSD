@@ -1,9 +1,11 @@
 /*
  * Checks the Web Audio nodes that filter and measure what goes through them
- * (the biquad filter and the analyser), linked alone.  Every expected value is
- * worked out here from the formulas and rules of the Web Audio specification,
- * from what a filter of its type must do (its gain at 0, at the cutoff and at
- * half the rate), or from the transform of a cosine under a Blackman window.
+ * (the biquad filter, the wave shaper and the analyser), linked alone.  Every
+ * expected value is worked out here from the formulas and rules of the Web
+ * Audio specification, from what a filter of its type must do (its gain at 0,
+ * at the cutoff and at half the rate), from the harmonics a curve makes and
+ * the delay of the oversampling's filters, or from the transform of a cosine
+ * under a Blackman window.
  *   browser-webaudio-filter-host-test         runs the checks
  *   browser-webaudio-filter-host-test bench   prints the time of many filters
  *
@@ -38,6 +40,13 @@
 
 /* The quanta a check of one type compares. */
 #define TYPE_QUANTA	8
+
+/* The quanta that play the whole signal, and the frame from which its sound has settled. */
+#define SIGNAL_QUANTA	(SIGNAL_FRAMES / WEBAUDIO_QUANTUM)
+#define SETTLED_FRAME	256
+
+/* The points of the curve that cubes its input. */
+#define CUBE_POINTS	4097
 
 /* One second of quanta at RATE, and the filters of the timing. */
 #define BENCH_QUANTA	375
@@ -113,6 +122,20 @@ static void check_analyser_wave(void);
 static void check_analyser_spectrum(void);
 static void check_analyser_values(void);
 static void check_analyser_memory(void);
+static struct webaudio_node *shaper_new(struct webaudio_graph *graph, const float *curve, uint32_t count, unsigned times);
+static void signal_sine(int channel, double frequency, double amplitude);
+static void render_signal(struct webaudio_graph *graph, float out[2][SIGNAL_FRAMES]);
+static double sine_ratio(const float *out, double frequency, double amplitude, double delay);
+static double amplitude_at(const float *out, double frequency);
+static int holds(const float *samples, float value);
+static void check_shaper_pass(void);
+static void check_shaper_curve(void);
+static void check_shaper_rest(void);
+static void check_shaper_delay(void);
+static void check_shaper_aliases(void);
+static void check_shaper_tail(void);
+static void check_shaper_stereo(void);
+static void check_shaper_values(void);
 
 /* A source of channels playing the signal from the graph's first frame. */
 static const struct webaudio_kind emit_kind = {
@@ -156,6 +179,14 @@ main(
 	check_runaway();
 	check_silence();
 	check_memory();
+	check_shaper_pass();
+	check_shaper_curve();
+	check_shaper_rest();
+	check_shaper_delay();
+	check_shaper_aliases();
+	check_shaper_tail();
+	check_shaper_stereo();
+	check_shaper_values();
 	check_analyser_passes();
 	check_analyser_wave();
 	check_analyser_spectrum();
@@ -1584,6 +1615,527 @@ check_analyser_memory(
 	allocations_left = -1;
 	webaudio_graph_destroy(graph);
 	done("the analyser's memory", before);
+}
+
+/* A wave shaper with this curve and oversampling. */
+static struct webaudio_node *
+shaper_new(
+	struct webaudio_graph *graph,
+	const float *curve,
+	uint32_t count,
+	unsigned times)
+{
+	struct webaudio_node *node;
+	int error;
+
+	node = node_new(graph, &webaudio_kind_shaper);
+	error = webaudio_shaper_set_curve(node, curve, count);
+	check(error == 0, "shaper curve");
+	error = webaudio_shaper_set_oversample(node, times);
+	check(error == 0, "shaper oversample");
+	return node;
+}
+
+/* A sine from the start on one channel; the other is left as it is. */
+static void
+signal_sine(
+	int channel,
+	double frequency,
+	double amplitude)
+{
+	uint32_t frame;
+
+	for (frame = 0; frame < SIGNAL_FRAMES; frame++)
+		signal[channel][frame] = (float)(amplitude * sin(2.0 * TEST_PI * frequency * (double)frame / RATE));
+}
+
+/* Renders the whole signal's length. */
+static void
+render_signal(
+	struct webaudio_graph *graph,
+	float out[2][SIGNAL_FRAMES])
+{
+	float quantum[2][WEBAUDIO_QUANTUM];
+	uint32_t index;
+
+	for (index = 0; index < SIGNAL_QUANTA; index++) {
+		render(graph, quantum);
+		memcpy(out[0] + index * WEBAUDIO_QUANTUM, quantum[0], sizeof(quantum[0]));
+		memcpy(out[1] + index * WEBAUDIO_QUANTUM, quantum[1], sizeof(quantum[1]));
+	}
+}
+
+/* The ratio in decibels of a sine, delayed by that many frames, to what differs from it, once settled. */
+static double
+sine_ratio(
+	const float *out,
+	double frequency,
+	double amplitude,
+	double delay)
+{
+	double wanted;
+	double signal_power;
+	double noise_power;
+	uint32_t frame;
+
+	signal_power = 0.0;
+	noise_power = 0.0;
+	for (frame = SETTLED_FRAME; frame < SIGNAL_FRAMES; frame++) {
+		wanted = amplitude * sin(2.0 * TEST_PI * frequency * ((double)frame - delay) / RATE);
+		signal_power += wanted * wanted;
+		noise_power += ((double)out[frame] - wanted) * ((double)out[frame] - wanted);
+	}
+	return 10.0 * log10(signal_power / noise_power);
+}
+
+/* The size of one frequency in the settled output; the span holds whole periods of the test's frequencies. */
+static double
+amplitude_at(
+	const float *out,
+	double frequency)
+{
+	double along;
+	double across;
+	double angle;
+	uint32_t frame;
+
+	along = 0.0;
+	across = 0.0;
+	for (frame = SETTLED_FRAME; frame < SIGNAL_FRAMES; frame++) {
+		angle = 2.0 * TEST_PI * frequency * (double)frame / RATE;
+		along += (double)out[frame] * cos(angle);
+		across += (double)out[frame] * sin(angle);
+	}
+	return 2.0 * hypot(along, across) / (double)(SIGNAL_FRAMES - SETTLED_FRAME);
+}
+
+/* Whether every sample of a quantum is a value, to 1e-6. */
+static int
+holds(
+	const float *samples,
+	float value)
+{
+	uint32_t frame;
+
+	for (frame = 0; frame < WEBAUDIO_QUANTUM; frame++) {
+		if (!(fabsf(samples[frame] - value) <= 1.0e-6f))
+			return 0;
+	}
+	return 1;
+}
+
+/* With no curve the input goes on as it is, whatever the oversampling. */
+static void
+check_shaper_pass(
+	void)
+{
+	static const float identity[2] = { -1.0f, 1.0f };
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *shaper;
+	float out[2][WEBAUDIO_QUANTUM];
+	int same;
+	int error;
+	int before;
+
+	before = failures;
+	signal_noise();
+	graph = graph_new(2);
+	source = source_new(graph, 2);
+	shaper = shaper_new(graph, NULL, 0, 4);
+	connect(source, shaper);
+	connect(shaper, webaudio_graph_destination(graph));
+	render(graph, out);
+	same = memcmp(out[0], signal[0], sizeof(out[0]));
+	check(same == 0, "no curve passes the first channel");
+	same = memcmp(out[1], signal[1], sizeof(out[1]));
+	check(same == 0, "no curve passes the second channel");
+	check(!webaudio_graph_active(graph), "nothing lingers without a curve");
+
+	/* A curve taken away passes again, with no delay. */
+	error = webaudio_shaper_set_curve(shaper, identity, 2);
+	check(error == 0, "a curve");
+	render(graph, out);
+	error = webaudio_shaper_set_curve(shaper, NULL, 0);
+	check(error == 0, "no curve again");
+	render(graph, out);
+	same = memcmp(out[0], signal[0] + 2 * WEBAUDIO_QUANTUM, sizeof(out[0]));
+	check(same == 0, "passes after the curve is taken away");
+	webaudio_graph_destroy(graph);
+	done("6 no curve", before);
+}
+
+/* v = (N - 1) / 2 * (x + 1): straight lines between the points, the ends held. */
+static void
+check_shaper_curve(
+	void)
+{
+	static const float inputs[8] = { -2.0f, -1.0f, -0.5f, 0.0f, 0.5f, 1.0f, 2.0f, NAN };
+	static const float wanted[8] = { -0.5f, -0.5f, -0.15f, 0.2f, 0.6f, 1.0f, 1.0f, -0.5f };
+	float curve[3] = { -0.5f, 0.2f, 1.0f };
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *shaper;
+	float out[2][WEBAUDIO_QUANTUM];
+	uint32_t frame;
+	int right;
+	int before;
+
+	before = failures;
+	memset(signal, 0, sizeof(signal));
+	memcpy(signal[0], inputs, sizeof(inputs));
+	graph = graph_new(1);
+	source = source_new(graph, 1);
+	shaper = shaper_new(graph, curve, 3, 1);
+	connect(source, shaper);
+	connect(shaper, webaudio_graph_destination(graph));
+
+	/* The node has its own copy: changing the array afterwards changes nothing. */
+	curve[1] = 0.9f;
+	render(graph, out);
+	right = 1;
+	for (frame = 0; frame < 8; frame++) {
+		if (!(fabsf(out[0][frame] - wanted[frame]) <= 1.0e-6f))
+			right = 0;
+	}
+	check(right, "the curve's lines and ends");
+	check(fabsf(out[0][100] - 0.2f) <= 1.0e-6f, "silence takes the middle");
+	webaudio_graph_destroy(graph);
+	done("6 the curve", before);
+}
+
+/* A curve whose middle is not 0 sounds with nothing coming in, while something takes its output. */
+static void
+check_shaper_rest(
+	void)
+{
+	static const float resting[3] = { -0.5f, 0.2f, 1.0f };
+	static const float identity[2] = { -1.0f, 1.0f };
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *shaper;
+	float out[2][WEBAUDIO_QUANTUM];
+	uint32_t count;
+	int error;
+	int before;
+
+	before = failures;
+
+	/* The source and the owners go, and the value stays. */
+	memset(signal, 0, sizeof(signal));
+	graph = graph_new(1);
+	source = source_new(graph, 1);
+	shaper = shaper_new(graph, resting, 3, 1);
+	connect(source, shaper);
+	connect(shaper, webaudio_graph_destination(graph));
+	render(graph, out);
+	check(holds(out[0], 0.2f), "the middle from a silent input");
+	webaudio_node_release(shaper);
+	(void)webaudio_disconnect(source, 0, shaper, 0);
+	webaudio_node_release(source);
+	render(graph, out);
+	render(graph, out);
+	check(holds(out[0], 0.2f), "the middle with nothing coming in");
+	check(webaudio_graph_active(graph), "it sounds on");
+	count = webaudio_graph_count(graph);
+	check(count == 2U, "destination and shaper");
+	webaudio_graph_destroy(graph);
+
+	/* A curve that keeps silence, or none, ends it. */
+	graph = graph_new(1);
+	shaper = shaper_new(graph, resting, 3, 1);
+	connect(shaper, webaudio_graph_destination(graph));
+	render(graph, out);
+	check(holds(out[0], 0.2f) && webaudio_graph_active(graph), "never fed, still sounding");
+	error = webaudio_shaper_set_curve(shaper, identity, 2);
+	check(error == 0, "a curve through 0");
+	render(graph, out);
+	check(holds(out[0], 0.0f) && !webaudio_graph_active(graph), "stops with a curve through 0");
+	error = webaudio_shaper_set_curve(shaper, resting, 3);
+	check(error == 0, "the resting curve again");
+	render(graph, out);
+	error = webaudio_shaper_set_curve(shaper, NULL, 0);
+	check(error == 0, "no curve");
+	render(graph, out);
+	check(holds(out[0], 0.0f) && !webaudio_graph_active(graph), "stops with no curve");
+	webaudio_graph_destroy(graph);
+
+	/* With its output taken off and its owner gone, nothing is left of it. */
+	graph = graph_new(1);
+	shaper = shaper_new(graph, resting, 3, 2);
+	connect(shaper, webaudio_graph_destination(graph));
+	render(graph, out);
+	render(graph, out);
+	check(holds(out[0], 0.2f), "the middle when oversampled, once settled");
+	(void)webaudio_disconnect(shaper, 0, webaudio_graph_destination(graph), 0);
+	webaudio_node_release(shaper);
+	render(graph, out);
+	count = webaudio_graph_count(graph);
+	check(count == 1U && !webaudio_graph_active(graph), "a resting shaper nobody hears goes");
+	webaudio_graph_destroy(graph);
+	done("7 the middle of the curve", before);
+}
+
+/*
+ * A straight curve oversampled: a sine comes out as it went in, 31 frames late
+ * at 2 times and 46.5 at 4 times, at least 60 dB above everything else.
+ */
+static void
+check_shaper_delay(
+	void)
+{
+	static const float identity[2] = { -1.0f, 1.0f };
+	static const double frequencies[2] = { 1000.0, 10000.0 };
+	static const unsigned times[2] = { 2, 4 };
+	static const double delays[2] = { 31.0, 46.5 };
+	static float out[2][SIGNAL_FRAMES];
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *shaper;
+	double ratio;
+	int rate;
+	int tone;
+	int before;
+
+	before = failures;
+	for (rate = 0; rate < 2; rate++) {
+		for (tone = 0; tone < 2; tone++) {
+			memset(signal, 0, sizeof(signal));
+			signal_sine(0, frequencies[tone], 0.9);
+			graph = graph_new(1);
+			source = source_new(graph, 1);
+			shaper = shaper_new(graph, identity, 2, times[rate]);
+			connect(source, shaper);
+			connect(shaper, webaudio_graph_destination(graph));
+			render_signal(graph, out);
+			ratio = sine_ratio(out[0], frequencies[tone], 0.9, delays[rate]);
+			check(ratio >= 60.0, "an oversampled sine comes through");
+			printf("  %u times, %.0f Hz: %.1f dB\n", times[rate], frequencies[tone], ratio);
+			webaudio_graph_destroy(graph);
+		}
+	}
+	done("8 oversampled sines", before);
+}
+
+/*
+ * The cube of 0.9 sin at 10 kHz has a third harmonic of 0.9^3 / 4 at 30 kHz,
+ * which folds to 18 kHz at the rate itself and is filtered away when the
+ * curve is applied above it.
+ */
+static void
+check_shaper_aliases(
+	void)
+{
+	static const unsigned times[3] = { 1, 2, 4 };
+	static float curve[CUBE_POINTS];
+	static float out[2][SIGNAL_FRAMES];
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *shaper;
+	double third;
+	double folded;
+	double x;
+	uint32_t index;
+	int rate;
+	int before;
+
+	before = failures;
+	for (index = 0; index < CUBE_POINTS; index++) {
+		x = 2.0 * (double)index / (double)(CUBE_POINTS - 1) - 1.0;
+		curve[index] = (float)(x * x * x);
+	}
+	third = 0.9 * 0.9 * 0.9 / 4.0;
+
+	for (rate = 0; rate < 3; rate++) {
+		memset(signal, 0, sizeof(signal));
+		signal_sine(0, 10000.0, 0.9);
+		graph = graph_new(1);
+		source = source_new(graph, 1);
+		shaper = shaper_new(graph, curve, CUBE_POINTS, times[rate]);
+		connect(source, shaper);
+		connect(shaper, webaudio_graph_destination(graph));
+		render_signal(graph, out);
+		folded = amplitude_at(out[0], 18000.0);
+		if (times[rate] == 1U) {
+			check(fabs(folded - third) < 1.0e-3, "the harmonic folds at the rate itself");
+		} else {
+			check(folded < third / 1000.0, "the folded harmonic is filtered away");
+		}
+		printf("  %u times: 18 kHz at %g\n", times[rate], folded);
+		webaudio_graph_destroy(graph);
+	}
+	done("8 oversampling against folding", before);
+}
+
+/*
+ * An impulse through the oversampling comes out around 31 frames later with
+ * the same shape on both sides; one at the end of a quantum is still given in
+ * the next, after which the node is gone.
+ */
+static void
+check_shaper_tail(
+	void)
+{
+	static const float identity[2] = { -1.0f, 1.0f };
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *shaper;
+	float out[2][WEBAUDIO_QUANTUM];
+	double difference;
+	double worst;
+	uint32_t count;
+	uint32_t offset;
+	int before;
+
+	before = failures;
+
+	/* Twice the sum of the squares of an ideal half band's odd taps is one half, and the middle adds one half. */
+	signal_impulse();
+	graph = graph_new(1);
+	source = source_new(graph, 1);
+	shaper = shaper_new(graph, identity, 2, 2);
+	connect(source, shaper);
+	connect(shaper, webaudio_graph_destination(graph));
+	render(graph, out);
+	check(out[0][31] > 0.9f && out[0][31] <= 1.0f, "the impulse 31 frames later");
+	worst = 0.0;
+	for (offset = 1; offset <= 31; offset++) {
+		difference = fabs((double)out[0][31 - offset] - (double)out[0][31 + offset]);
+		if (difference > worst)
+			worst = difference;
+	}
+	check(worst <= 1.0e-6, "the same on both sides");
+	webaudio_graph_destroy(graph);
+
+	/* The owners let go after the quantum whose last frame is the impulse. */
+	memset(signal, 0, sizeof(signal));
+	signal[0][127] = 1.0f;
+	graph = graph_new(1);
+	source = source_new(graph, 1);
+	shaper = shaper_new(graph, identity, 2, 2);
+	connect(source, shaper);
+	connect(shaper, webaudio_graph_destination(graph));
+	render(graph, out);
+	webaudio_node_release(shaper);
+	(void)webaudio_disconnect(source, 0, shaper, 0);
+	webaudio_node_release(source);
+	check(webaudio_graph_active(graph), "lingers for the end of the sound");
+	render(graph, out);
+	check(out[0][30] > 0.9f, "the end of the sound is given");
+	check(!webaudio_graph_active(graph), "stops after it");
+	count = webaudio_graph_count(graph);
+	check(count == 1U, "the shaper is gone");
+	webaudio_graph_destroy(graph);
+	done("8 the oversampled tail", before);
+}
+
+/* Each channel has its own filters; a channel added starts from nothing. */
+static void
+check_shaper_stereo(
+	void)
+{
+	static const float identity[2] = { -1.0f, 1.0f };
+	static float out[2][SIGNAL_FRAMES];
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *shaper;
+	float quantum[2][WEBAUDIO_QUANTUM];
+	double first;
+	double second;
+	uint32_t frame;
+	int before;
+
+	before = failures;
+	memset(signal, 0, sizeof(signal));
+	signal_sine(0, 1000.0, 0.9);
+	signal_sine(1, 3000.0, 0.5);
+	graph = graph_new(2);
+	source = source_new(graph, 2);
+	shaper = shaper_new(graph, identity, 2, 2);
+	connect(source, shaper);
+	connect(shaper, webaudio_graph_destination(graph));
+	render_signal(graph, out);
+	first = sine_ratio(out[0], 1000.0, 0.9, 31.0);
+	second = sine_ratio(out[1], 3000.0, 0.5, 31.0);
+	check(first >= 60.0 && second >= 60.0, "each channel its own");
+	webaudio_graph_destroy(graph);
+
+	/* A constant 0.5 on both: the second channel, joining later, rises from 0. */
+	memset(signal, 0, sizeof(signal));
+	for (frame = 0; frame < SIGNAL_FRAMES; frame++) {
+		signal[0][frame] = 0.5f;
+		signal[1][frame] = 0.5f;
+	}
+	graph = graph_new(2);
+	source = source_new(graph, 1);
+	shaper = shaper_new(graph, identity, 2, 2);
+	connect(source, shaper);
+	connect(shaper, webaudio_graph_destination(graph));
+	render(graph, quantum);
+	render(graph, quantum);
+	check(fabsf(quantum[1][0] - 0.5f) <= 1.0e-3f, "mono given to both");
+	source->channel_count = 2;
+	render(graph, quantum);
+	check(fabsf(quantum[0][0] - 0.5f) <= 1.0e-3f, "the first channel goes on");
+	check(fabsf(quantum[1][0]) <= 1.0e-3f && fabsf(quantum[1][100] - 0.5f) <= 1.0e-3f, "the second from nothing");
+	webaudio_graph_destroy(graph);
+	done("8 the oversampled channels", before);
+}
+
+/* Silence with a curve through 0, values out of range, other kinds and no memory. */
+static void
+check_shaper_values(
+	void)
+{
+	static const float identity[2] = { -1.0f, 1.0f };
+	static const float halved[2] = { -0.5f, 0.5f };
+	struct webaudio_graph *graph;
+	struct webaudio_node *source;
+	struct webaudio_node *shaper;
+	float out[2][WEBAUDIO_QUANTUM];
+	int error;
+	int before;
+
+	before = failures;
+
+	/* Nothing in, silence out and marked so, nothing kept running. */
+	graph = graph_new(1);
+	shaper = shaper_new(graph, identity, 2, 4);
+	connect(shaper, webaudio_graph_destination(graph));
+	render(graph, out);
+	check(holds(out[0], 0.0f), "silence out");
+	check(shaper->outputs[0].bus.silent, "marked silent");
+	check(!webaudio_graph_active(graph), "nothing runs");
+	webaudio_graph_destroy(graph);
+
+	signal_noise();
+	graph = graph_new(1);
+	source = source_new(graph, 1);
+	shaper = shaper_new(graph, identity, 2, 1);
+	connect(source, shaper);
+	connect(shaper, webaudio_graph_destination(graph));
+	error = webaudio_shaper_set_curve(shaper, identity, 1);
+	check(error == ERANGE, "a curve of one point");
+	error = webaudio_shaper_set_oversample(shaper, 3);
+	check(error == ERANGE, "3 times");
+	error = webaudio_shaper_set_oversample(shaper, 0);
+	check(error == ERANGE, "0 times");
+	error = webaudio_shaper_set_curve(source, identity, 2);
+	check(error == EINVAL, "no curve on another kind");
+	error = webaudio_shaper_set_oversample(source, 2);
+	check(error == EINVAL, "no oversampling on another kind");
+
+	/* Without memory nothing changes. */
+	allocations_left = 0;
+	error = webaudio_shaper_set_curve(shaper, halved, 2);
+	check(error == ENOMEM, "no memory for the curve");
+	error = webaudio_shaper_set_oversample(shaper, 2);
+	check(error == ENOMEM, "no memory for the filters");
+	allocations_left = -1;
+	render(graph, out);
+	check(fabsf(out[0][0] - signal[0][0]) <= 1.0e-6f && fabsf(out[0][127] - signal[0][127]) <= 1.0e-6f, "the old curve at the old rate");
+	webaudio_graph_destroy(graph);
+	done("6 the shaper's values", before);
 }
 
 /* Prints the time of one second of many filters, with held and with moving values. */
