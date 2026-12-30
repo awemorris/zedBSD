@@ -6,9 +6,9 @@
  */
 
 /*
- * The decoding of JPEG and GIF pictures shared by Image Viewer and the
- * file manager (ws094-p013; picture.h).  The code is Image Viewer's
- * (ws091), moved here so that both programs read a picture the same way.
+ * The decoding of JPEG and GIF pictures shared by Image Viewer and the file
+ * manager (picture.h).  The code is Image Viewer's, moved here so that both
+ * programs read a picture the same way.
  */
 
 #include "picture.h"
@@ -441,7 +441,8 @@ kl_picture_jpeg_reduced(
 }
 
 /*
- * Draws one frame of a GIF onto its screen, leaving its transparent colour's pixels as they are.
+ * Draws one frame of a GIF onto its screen, leaving its transparent colour's
+ * pixels as they are.
  */
 void
 kl_picture_gif_draw(

@@ -625,6 +625,17 @@ check_links(
 	second = link_spot(1U);
 	check(second != NULL && click_opens(second, "http://f.example/x"), "and the other");
 
+	/* Japanese text right after a link, a link's own brackets in the sentence's, and a scheme in capitals. */
+	check(ph_store_add_item(dan, PH_TEXT, PH_SMS, 0, 250, PH_STATE_READ,
+	    "\xe8\xa6\x8bhttps://g.example/b\xe3\x80\x82\xe7\xb6\x9a (https://h.example/c_(d)) HTTP://I.example/?q=%20z!", NULL, &item) == 0,
+	    "a message with links between other marks");
+	show(dan);
+	frame();
+	check(link_spot(2U) != NULL && spot_reads(link_spot(2U), "https://g.example/b"), "a link ends where Japanese text goes on");
+	check(link_spot(3U) != NULL && spot_reads(link_spot(3U), "https://h.example/c_(d)"), "a link keeps the bracket it opened");
+	check(link_spot(4U) != NULL && spot_reads(link_spot(4U), "HTTP://I.example/?q=%20z"), "a scheme in capitals");
+	check(link_spot(5U) == NULL, "three more links");
+
 	/* A link broken over lines is one link on each. */
 	memcpy(long_link, "https://e.example/", 18U);
 	memset(long_link + 18, 'a', 100U);

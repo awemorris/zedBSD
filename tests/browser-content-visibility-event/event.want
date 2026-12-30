@@ -1,0 +1,22 @@
+TT event contentvisibilityautostatechange ContentVisibilityAutoStateChangeEvent true true false true true 2 true
+TT load: attr:shown/attribute top:shown low:skipped nest - late - none -
+TT gains auto near: body heard late late:shown
+TT loses auto: -
+TT gains it again: -
+TT hidden for a frame: -
+TT auto from hidden: -
+TT no box: -
+TT a box again: -
+TT box for the first time: body heard none none:skipped
+TT scrolled to the end: attr:skipped/attribute body heard attr body heard late body heard low body heard nest body heard none body heard top late:skipped low:shown nest:shown none:shown top:skipped
+TT scrolled back: attr:shown/attribute body heard attr body heard late body heard low body heard none body heard top late:shown low:skipped none:skipped top:shown
+TT there and back in one task: -
+TT removed: attr:skipped/attribute body heard attr body heard late body heard none body heard top late:skipped none:shown top:skipped
+TT put back: body heard low low:shown
+TT back at the top: attr:shown/attribute body heard attr body heard late body heard low body heard none body heard top late:shown low:skipped none:skipped top:shown
+TT removed and put back: -
+TT focus in skipped: body heard low low:shown
+TT blur: body heard low low:skipped
+TT made true true false false
+TT order
+TT frame microtask then attr:skipped/attribute late:skipped low:shown none:shown top:skipped

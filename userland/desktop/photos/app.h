@@ -57,6 +57,15 @@
 #define PH_ACTION_ZOOM_IN	17U	/* the photo shown whole, about the middle of the window */
 #define PH_ACTION_ZOOM_OUT	18U
 #define PH_ACTION_FIT		19U
+#define PH_ACTION_ALBUM_NEW	20U	/* the card that makes an album */
+#define PH_ACTION_ALBUM_RENAME	21U	/* the album shown */
+#define PH_ACTION_ALBUM_DELETE	22U	/* the album shown, after a confirmation */
+#define PH_ACTION_ALBUM_REMOVE	23U	/* the photos selected taken out of the album shown */
+
+/* What the album card is for: adding photos to an album, making one, or giving one another name. */
+#define PH_CARD_ADD		0
+#define PH_CARD_NEW		1
+#define PH_CARD_RENAME		2
 
 /* What the view has of a photo's thumbnail. */
 #define PH_THUMB_NONE		0
@@ -95,8 +104,12 @@ struct ph_thumb {
  * The thumbnails (one a photo), how many are kept and the frames drawn;
  * the photos wanted this frame.
  *
- * The card that adds a photo to an album: whether it shows, the photo it
- * adds, and the name of a new album typed in it.
+ * The album card: whether it shows, what it is for (PH_CARD_*), the photo
+ * it adds, the album it renames, the name typed in it and whether its field
+ * is still to take the keyboard.  The album whose deletion is asked about
+ * (empty for none), which the window confirms.  Albums are kept by their
+ * ids, since their indices change with their names.  Where the lists were
+ * last drawn, for a right click on an album.
  *
  * For the window: the marks or the albums changed (to save), the library
  * to read again, an import asked for (PH_ACTION_IMPORT or
@@ -170,8 +183,13 @@ struct ph_view {
 	size_t want_count;
 
 	int adding;
+	int card_kind;
 	long card_photo;
+	char card_album[PH_ID_SIZE];
+	int card_focus;
 	struct kl_field album_name;
+	char delete_album[PH_ID_SIZE];
+	struct kl_rect lists_area;
 
 	/*
 	 * The identities a deletion was asked for (allocated; removing_count of
@@ -227,9 +245,10 @@ struct ph_view {
  * What a reread of the library keeps of the view, by ids (the photos'
  * indices change with the library): the list and its album, the photos
  * shown whole, chosen, on the album card and armed for a drag (empty for
- * none), the photos selected (allocated; ph_view_restore frees them), the
- * picture shown whole with the turns it was made with and whether it
- * failed, the slideshow and when it goes on, and the grid's place.
+ * none), whether the card that makes or renames an album showed, the photos
+ * selected (allocated; ph_view_restore frees them), the picture shown whole
+ * with the turns it was made with and whether it failed, the slideshow and
+ * when it goes on, and the grid's place.
  */
 struct ph_view_keep {
 	int list;
@@ -237,6 +256,7 @@ struct ph_view_keep {
 	char open[PH_ID_SIZE];
 	char chosen[PH_ID_SIZE];
 	char card[PH_ID_SIZE];
+	int naming;
 	char drag[PH_ID_SIZE];
 	char (*picked)[PH_ID_SIZE];
 	size_t picked_count;
@@ -309,5 +329,7 @@ void ph_view_draw(struct ph_view *view, struct kl_ui *ui, const struct kl_style 
 size_t ph_view_panels(const struct ph_view *view, int width, int height, struct kl_glass_panel *panels, size_t capacity);
 void ph_view_notice(struct ph_view *view, const char *message, uint64_t now_us);
 long ph_view_drag_check(struct ph_view *view, double x, double y);
+int ph_view_album_context(struct ph_view *view, double x, double y, uint64_t now_us);
+void ph_view_album_delete_answer(struct ph_view *view, int confirmed, uint64_t now_us);
 
 #endif

@@ -613,6 +613,15 @@ test_account(
 	count = cal_picture_day_every(cal_model_take(), &date, turns, 8, &all);
 	check(count == 3 && all == 3, "every calendar");
 
+	/* An event deleted on the screen is listed nowhere, until shown again. */
+	cal_model_conceal(0U, 1);
+	account_is(30, "Lunch", "the concealed event out");
+	count = cal_picture_day_every(cal_model_take(), &date, turns, 8, &all);
+	check(count == 2 && all == 2, "out of every calendar too");
+	cal_model_conceal(0U, 0);
+	cal_model_conceal(99U, 1);
+	account_is(30, "Standup; Lunch", "listed again");
+
 	/* Another color at once. */
 	cal_model_color("A1/c1", KL_RGB(0x22c55e));
 	shown = cal_picture_calendars(cal_model_take(), &count);

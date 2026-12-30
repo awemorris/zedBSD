@@ -210,6 +210,11 @@ Send again after a failure that may have stored the change does not send it
 twice.  While the thread has the message, Send does nothing and the writing is
 not kept; closing it then is safe, as the draft is stored first.
 
+When it cannot be told whether the change was stored, the next Send looks for
+it first.  A message changed since is not put while the earlier version waits
+in the Outbox.  When the earlier version was already sent, the user is told so
+once, and the Send after that sends the changed message as one of its own.
+
 ## A round
 
 `mailsync` keeps each account in rounds.  A round takes what changed since

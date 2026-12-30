@@ -5084,7 +5084,9 @@ box_letter_punctuation(
 
 /*
  * Moves the first units of a text box (child, in parent; end of them) into a box of the element's ::first-letter before
- * it.  The box inherits from the one the text is in, as the letter would without it.
+ * it.  The box inherits from the one the text is in, as the letter would without it.  The boxes between the element's
+ * and the text are not taken for a later tree, as their text is cut for this one; one taken from the previous tree for
+ * this one is laid out again.
  */
 static int
 box_first_letter_part(
@@ -5098,6 +5100,7 @@ box_first_letter_part(
 	struct layout_box *part;
 	struct layout_box *letter;
 	struct layout_box *last;
+	struct layout_box *up;
 	struct layout_box **link;
 	int error;
 
@@ -5131,6 +5134,18 @@ box_first_letter_part(
 	child->text += end;
 	child->text_length -= end;
 	child->text_source += end;
+
+	/* The boxes up to the element's hold a text cut for it: what was kept of their layout goes, and they are built again next time. */
+	for (up = child; up != NULL && up->node != &element->node; up = up->parent) {
+		up->ordered = 1;
+		up->reuse_recorded = 0;
+		layout_forget_widths(up);
+		layout_memo_clear(up);
+	}
+
+	/* A box taken from the previous tree has the fonts of the letter picked. */
+	if (parent->born != tree->serial)
+		tree->marker_taken = 1;
 
 	/* Succeeded: the letter has the pseudo-element's box. */
 	return 0;
@@ -5783,9 +5798,10 @@ box_counters_apply(
 	 * it), unless the author's counter-set takes the hint's place.
 	 *
 	 * The boxes taken from the tree do not pass through here, so a box is not taken when an item in it changes a count its
-	 * parent list did not start: that changes what follows its parent.  Nor when a numbered item counts with one no list
-	 * started (one made in its place or by an earlier sibling item): a list or item put before it later would carry the count
-	 * on to it.  A count an earlier sibling list started is given back from the list's box when the list is taken.
+	 * parent list did not start: that changes what follows its parent.  Nor when an item starts a count itself, whatever its
+	 * marker shows, or a numbered item counts with one an earlier sibling item started: a list or item put before it later,
+	 * or its parent become an item, would carry a count on to it, and on from it to what follows.  A count an earlier
+	 * sibling list started is given back from the list's box when the list is taken.
 	 */
 	if (css_style_list_item(style)) {
 		counter = box_counter_scoped(tree, NULL);
@@ -5795,9 +5811,9 @@ box_counters_apply(
 		if ((counts || numbered) && counter != NULL && counter->depth < depth &&
 		    (counter->depth != depth - 1 || element == NULL || !box_list_element(element->node.parent)))
 			tree->ordered_content = 1;
-		if ((counts || numbered) && (style->list_style == CSS_LIST_DECIMAL || style->list_style == CSS_LIST_NAMED || style->list_style >= CSS_LIST_NUMBERED) && (counter == NULL || (counter->depth == depth && !counter->list)))
+		if ((counts || numbered) && counter == NULL)
 			tree->ordered_content = 1;
-		if ((counts || numbered) && counter == NULL && tree->counter_floor > 0 && box_counter_innermost(tree, NULL) != NULL)
+		if ((counts || numbered) && (style->list_style == CSS_LIST_DECIMAL || style->list_style == CSS_LIST_NAMED || style->list_style >= CSS_LIST_NUMBERED) && counter != NULL && counter->depth == depth && !counter->list)
 			tree->ordered_content = 1;
 		if (counts)
 			box_counter_add(tree, NULL, counter != NULL && counter->reversed ? -1 : 1, depth);

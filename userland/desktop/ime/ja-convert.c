@@ -12,7 +12,8 @@
  * When a table of words is open, splitting runs both the dictionary
  * segmenter (without the user dictionary) and the table's lattice, then
  * chooses per aligned range between them so that everyday words stay with
- * the dictionary while other text uses the table.  Any other clause typed on
+ * the dictionary while other text uses the table, unless the table splits a
+ * range of everyday words much more cheaply.  Any other clause typed on
  * its own uses the table when the table also reads it as one clause that
  * begins with a word it knows, because the dictionary does not order its
  * words by how often they are used; otherwise it stays with the dictionary.
@@ -56,6 +57,12 @@
 #ifndef CONVERT_CONTEXT_MARGIN
 #define CONVERT_CONTEXT_MARGIN	896
 #endif
+
+/*
+ * How much cheaper the table's split of a range must be before the split of
+ * the dictionary's everyday words gives way to it (256 is one nat).
+ */
+#define CONVERT_SPLIT_MARGIN	1536
 
 /*
  * How many candidates the table lists at most (ja_lattice_candidates());
@@ -137,6 +144,8 @@ static void convert_append_body(const struct ja_lattice *lattice, const struct j
 static bool convert_after_te(const struct ja_model *model, const struct ja_text *text, size_t start, const struct ja_left *left);
 static bool convert_is_helper(const struct ja_text *text, size_t start, size_t end);
 static void convert_reading_first(const struct ja_text *text, struct ja_segment *listed);
+static void convert_weigh_splits(struct ja_convert *convert, const struct ja_text *text, const struct ja_left *left, const struct ja_user *chosen, size_t dict_count, size_t table_count);
+static bool convert_split_cost(struct ja_convert *convert, const struct ja_text *text, const struct ja_left *left, uint32_t right, const struct ja_user *chosen, const struct ja_span *spans, size_t count, int32_t *cost);
 static size_t convert_ending(const struct ja_text *text, const struct ja_segment *segment, const char *writing);
 static bool convert_is_conjugated(const struct ja_text *text, size_t start, size_t end);
 static bool convert_table_cheaper(const struct ja_segment *listed, const char *writing, int32_t margin, bool absent);
@@ -216,7 +225,8 @@ ja_convert_clear_scratch(
  *
  * Without an open table, delegates directly to ja_segment_split.  With an
  * open table, splits with both the dictionaries (without the user
- * dictionary) and the lattice, then merges each aligned range through
+ * dictionary) and the lattice, weighs the two splits of the ranges of
+ * everyday words, then merges each aligned range through
  * ja_convert_choose_spans.  Returns the number of spans written, up to max.
  */
 size_t
@@ -306,6 +316,9 @@ ja_convert_split(
 		/* Succeeded: fell back to dictionary spans when the lattice produced none. */
 		return count;
 	}
+
+	/* Everyday words split where the table reads much cheaper ones are not taken as everyday. */
+	convert_weigh_splits(convert, text, left, chosen, dict_count, table_count);
 
 	/* Chooses per aligned range between the dictionary split and the table split. */
 	count = ja_convert_choose_spans(text,
@@ -2718,6 +2731,179 @@ convert_append_body(
 	added = ja_segment_add_candidate(segment, candidate, length);
 	if (added && segment->candidate_count > before)
 		ja_lattice_describe(lattice, text, segment, before);
+}
+
+/*
+ * Compares the two splits of each smallest aligned range whose dictionary
+ * spans are all everyday but cut otherwise than the table's, and drops the
+ * everyday flag of those spans when the table's split is cheaper by more
+ * than CONVERT_SPLIT_MARGIN, so that ja_convert_choose_spans() takes the
+ * table's (似合って, not に会って).  Uses the scratch segment.
+ */
+static void
+convert_weigh_splits(
+	struct ja_convert *convert,
+	const struct ja_text *text,
+	const struct ja_left *left,
+	const struct ja_user *chosen,
+	size_t dict_count,
+	size_t table_count)
+{
+	struct ja_span *dict;
+	const struct ja_span *table;
+	const struct ja_left *before;
+	struct ja_left previous;
+	char buffer[IME_CANDIDATE_MAX];
+	size_t dict_from;
+	size_t table_from;
+	size_t dict_to;
+	size_t table_to;
+	size_t i;
+	uint32_t right;
+	int32_t dict_cost;
+	int32_t table_cost;
+	bool everyday;
+	bool marks;
+	bool priced;
+
+	/* Walks both splits together, one aligned range at a time. */
+	dict = convert->dict_spans;
+	table = convert->table_spans;
+	dict_to = 0;
+	table_to = 0;
+	while (dict_to < dict_count && table_to < table_count) {
+		/* Takes one span of each split, then more of the one that ends first until both end together. */
+		dict_from = dict_to;
+		table_from = table_to;
+		dict_to++;
+		table_to++;
+		while (dict[dict_to - 1U].end != table[table_to - 1U].end) {
+			/* A split with nothing left leaves the rest as it is. */
+			if (dict[dict_to - 1U].end < table[table_to - 1U].end) {
+				if (dict_to >= dict_count)
+					return;
+
+				dict_to++;
+			} else {
+				if (table_to >= table_count)
+					return;
+
+				table_to++;
+			}
+		}
+
+		/* The same single span is no other split. */
+		if (dict_to - dict_from == 1U && table_to - table_from == 1U)
+			continue;
+
+		/* Only everyday words are taken before the table's. */
+		everyday = true;
+		for (i = dict_from; i < dict_to; i++) {
+			if (!dict[i].everyday)
+				everyday = false;
+		}
+
+		if (!everyday)
+			continue;
+
+		/* A range with a mark in it has no price. */
+		marks = ja_convert_range_has_mark(text, dict[dict_from].start, dict[dict_to - 1U].end);
+		if (marks)
+			continue;
+
+		/* The word before the range: the caller's, or the last word of the table's span there. */
+		before = NULL;
+		if (table_from == 0U) {
+			before = left;
+		} else {
+			/* A mark before the range leaves it at the start of a sentence. */
+			marks = ja_convert_range_all_marks(text, table[table_from - 1U].start, table[table_from - 1U].end);
+			if (!marks) {
+				/* Writes the table's span before and takes its last word. */
+				convert->work.start = table[table_from - 1U].start;
+				convert->work.end = table[table_from - 1U].end;
+				ja_lattice_candidates(convert->lattice, text, convert->work.start, convert->work.end,
+						      NULL, UINT32_MAX, chosen, 1U, &convert->work);
+				ja_convert_segment_left(text, &convert->work, &previous, buffer);
+				before = &previous;
+			}
+		}
+
+		/* The word after it: the table's, undecided when it has no number, or the end of the sentence. */
+		right = 0;
+		if (table_to < table_count) {
+			right = table[table_to].first_lexeme;
+			if (right == JA_MODEL_WORD_UNKNOWN)
+				right = UINT32_MAX;
+		}
+
+		/* Prices the dictionary's split between the words around the range. */
+		priced = convert_split_cost(convert, text, before, right, chosen, dict + dict_from, dict_to - dict_from, &dict_cost);
+		if (!priced)
+			continue;
+
+		/* Prices the table's split between the same words. */
+		priced = convert_split_cost(convert, text, before, right, chosen, table + table_from, table_to - table_from, &table_cost);
+		if (!priced)
+			continue;
+
+		/* A much cheaper split of the table leaves the range to it. */
+		if (dict_cost - table_cost > CONVERT_SPLIT_MARGIN) {
+			for (i = dict_from; i < dict_to; i++)
+				dict[i].everyday = false;
+		}
+	}
+}
+
+/*
+ * Adds up the table's cheapest writing of each span of a split, each priced
+ * after the one before it, between the words left and right of the split.
+ * Returns false when the table has no writing for a span.  The sum is of at
+ * most JA_UNITS_MAX clauses and fits.
+ */
+static bool
+convert_split_cost(
+	struct ja_convert *convert,
+	const struct ja_text *text,
+	const struct ja_left *left,
+	uint32_t right,
+	const struct ja_user *chosen,
+	const struct ja_span *spans,
+	size_t count,
+	int32_t *cost)
+{
+	struct ja_left previous;
+	const struct ja_left *before;
+	char buffer[IME_CANDIDATE_MAX];
+	size_t i;
+	uint32_t after;
+
+	/* Prices each span; only the last has a word decided after it. */
+	*cost = 0;
+	before = left;
+	for (i = 0; i < count; i++) {
+		/* The word after the split is known to its last span alone. */
+		after = UINT32_MAX;
+		if (i + 1U == count)
+			after = right;
+
+		/* Writes the span the table's cheapest way. */
+		convert->work.start = spans[i].start;
+		convert->work.end = spans[i].end;
+		ja_lattice_candidates(convert->lattice, text, spans[i].start, spans[i].end,
+				      before, after, chosen, 1U, &convert->work);
+		if (convert->work.candidate_count == 0U)
+			return false;
+
+		*cost += convert->work.words[0].cost;
+
+		/* Its last word is before the next span; the candidate is copied before the segment is used again. */
+		ja_convert_segment_left(text, &convert->work, &previous, buffer);
+		before = &previous;
+	}
+
+	/* Succeeded: the whole split has a price. */
+	return true;
 }
 
 /*

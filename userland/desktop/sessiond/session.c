@@ -15,33 +15,33 @@
  * utmpx.  An account whose home directory is not there yet gets it at its
  * first login.
  *
- * The session's user is also given the group "network" (2026-09-28 user
- * decision): networkd's socket admits that group, and the
- * system bar's network menu speaks to networkd as the session's user.
+ * The session's user is also given the group "network" (user decision):
+ * networkd's socket admits that group, and the system bar's network menu
+ * speaks to networkd as the session's user.
  *
- * networkd is told when the session opens and when it has ended
- * (2026-10-02 user decision): while the session is open, the
- * Wi-Fi networks saved in the user's own store are ones networkd joins on its
- * own; after the logout they are not, and what was joined with them ends.
- * The telling runs "net wifi session open|close UID" in the background, so a
- * slow or absent networkd never holds up a login or a logout.  The opening
- * is told again until networkd answers, since networkd starts after the
- * session of an automatic login at boot, and the closing waits for the
- * opening, so the two reach networkd in order.
+ * networkd is told when the session opens and when it has ended (user
+ * decision): while the session is open, the Wi-Fi networks saved in the
+ * user's own store are ones networkd joins on its own; after the logout they
+ * are not, and what was joined with them ends.  The telling runs "net wifi
+ * session open|close UID" in the background, so a slow or absent networkd
+ * never holds up a login or a logout.  The opening is told again until
+ * networkd answers, since networkd starts after the session of an automatic
+ * login at boot, and the closing waits for the opening, so the two reach
+ * networkd in order.
  *
- * The session ends when the script ends (the compositor's Log Out).  Whatever of
- * it is left is ended too: its process group, and every process of the
+ * The session ends when the script ends (the compositor's Log Out).  Whatever
+ * of it is left is ended too: its process group, and every process of the
  * user (not for root, whose processes are the system's).
  *
- * The hand-over of the display: the script is given one end of
- * a socket pair as descriptor 3 and the option --control-fd=3 for the compositor
- * (and its seat socket as descriptor 4 with --seat-fd=4, on which sessiond
- * opens the input devices for it while it holds the seat, seat.c).
- * The greeter stays on the screen while the session starts; the compositor says
- * READY when it is about to take the display, sessiond then has the
- * greeter give it back and answers GO.  A session that never says READY
- * (another script) has the greeter ended after SESSION_READY_SECONDS.  The
- * session's requests on the socket, one line each:
+ * The hand-over of the display: the script is given one end of a socket pair
+ * as descriptor 3 and the option --control-fd=3 for the compositor (and its
+ * seat socket as descriptor 4 with --seat-fd=4, on which sessiond opens the
+ * input devices for it while it holds the seat, seat.c).  The greeter stays
+ * on the screen while the session starts; the compositor says READY when it
+ * is about to take the display, sessiond then has the greeter give it back
+ * and answers GO.  A session that never says READY (another script) has the
+ * greeter ended after SESSION_READY_SECONDS.  The session's requests on the
+ * socket, one line each:
  *
  *   LOCKED, UNLOCKED the lock screen shows, or has gone; no answer.  A
  *                    session that crashes (sessiond_session_crashed) is
@@ -276,9 +276,10 @@ sessiond_session_run(
 	sessiond_admin_begin(control, account, daemon->session_locked);
 
 	/*
-	 * Waits for it to end, answering it, and giving a device that comes to
-	 * the user.  The wait is a second at most, for the session's end, which
-	 * is seen by waitpid (no event of a child that ends wakes the poll).
+	 * Waits for it to end, answering it, and giving a device that comes
+	 * to the user.  The wait is a second at most, for the session's end,
+	 * which is seen by waitpid (no event of a child that ends wakes the
+	 * poll).
 	 */
 	status = 0;
 	leaving = 0;
@@ -871,8 +872,8 @@ session_child(
 
 	/*
 	 * The session script, told the descriptors and whether it starts
-	 * locked (it hands its arguments to the compositor); only a failed exec
-	 * comes back.
+	 * locked (it hands its arguments to the compositor); only a failed
+	 * exec comes back.
 	 */
 	arguments[0] = "sh";
 	arguments[1] = (char *)daemon->session;

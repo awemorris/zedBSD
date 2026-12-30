@@ -547,7 +547,8 @@ ml_view_writing_unsent(
 
 /*
  * Takes whether a version of the writing may wait to be sent, as a send that
- * did not succeed told it.  When none does, the next Send takes a new uuid.
+ * did not succeed told it.  When none does, as when an earlier version was
+ * already sent, the next Send takes a new uuid.
  */
 void
 ml_view_writing_send_state(

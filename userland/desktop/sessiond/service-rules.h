@@ -7,9 +7,9 @@
 
 /*
  * What a session may ask of the system's services through sessiond
- * (service-rules.c, ws089-p025): the fixed table of the services it may
- * name, the words it may ask, and who may.  Nothing here reads a file or
- * speaks to init, so the host tests run it alone.
+ * (service-rules.c): the fixed table of the services it may name, the words
+ * it may ask, and who may.  Nothing here reads a file or speaks to init, so
+ * the host tests run it alone.
  */
 
 #ifndef SESSIOND_SERVICE_RULES_H

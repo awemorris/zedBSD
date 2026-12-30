@@ -6,15 +6,15 @@
  */
 
 /*
- * The window's glass in the compositor (Files' glass.c): the editor's card floats
- * on the compositor's frosted glass, and the desktop shows around it.  The compositor
- * draws the glass, its rim and the card's shadow (kl_glass_v1 through
- * libkeiland); the frame leaves its ground clear around the card.
+ * The window's glass in the compositor (Files' glass.c): the editor's card
+ * floats on the compositor's frosted glass, and the desktop shows around it.
+ * The compositor draws the glass, its rim and the card's shadow (kl_glass_v1
+ * through libkeiland); the frame leaves its ground clear around the card.
  *
- * The window is glass when its swapchain is see-through and the compositor has
- * glass; otherwise it keeps its own opaque ground.  The card is sent
- * before the frame is shown; libkeiland sends it only when it changed (WS131
- * p016: kl_window_set_glass).
+ * The window is glass when its swapchain is see-through and the compositor
+ * has glass; otherwise it keeps its own opaque ground.  The card is sent
+ * before the frame is shown; libkeiland sends it only when it changed
+ * (kl_window_set_glass).
  */
 
 #include "window.h"

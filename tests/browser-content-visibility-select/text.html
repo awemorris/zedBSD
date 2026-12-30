@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!-- Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib -->
+<style>
+body { margin: 0; font: 16px/20px sans-serif }
+.a { content-visibility: auto; contain-intrinsic-size: 10px 50px }
+.h { content-visibility: hidden }
+.s { height: 5000px }
+</style>
+<div id="first">one <b>two</b></div>
+<div id="hid" class="h">hidden <span style="display: none">none</span><p>para</p></div>
+<div id="tail">three<span class="h" style="display: inline-block">inside</span></div>
+<div class="s"></div>
+<div id="a1" class="a"><p id="p1">alpha</p></div>
+<div id="a2" class="a"><p id="p2">beta <i>gamma</i></p></div>
+<div id="a3" class="a"><p id="p3">delta</p></div>
+<script>
+const ids = ['a1', 'a2', 'a3'];
+const say = (...a) => console.log('TT', ...a.map(x => typeof x === 'string' ? JSON.stringify(x) : x));
+const heights = () => ids.map(i => document.getElementById(i).offsetHeight).join(' ');
+function frames(n) {
+	return new Promise(done => {
+		const step = () => n-- > 0 ? requestAnimationFrame(step) : setTimeout(done, 30);
+		step();
+	});
+}
+addEventListener('load', async () => {
+	await frames(4);
+	const s = getSelection();
+	say(document.body.innerText);
+	say(hid.innerText, hid.outerText, hid.querySelector('p').innerText, hid.textContent.length);
+	say(tail.innerText, a1.innerText, p2.innerText);
+	say(heights());
+	s.selectAllChildren(p2);
+	say(heights());
+	say(s.toString());
+	s.extend(p3, 0);
+	say(heights());
+	s.collapse(p2, 0);
+	say(heights());
+	s.removeAllRanges();
+	say(heights());
+	s.selectAllChildren(document.body);
+	say(heights());
+	say(s.toString());
+	s.removeAllRanges();
+	s.selectAllChildren(hid);
+	say(s.toString());
+	s.removeAllRanges();
+});
+</script>

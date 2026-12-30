@@ -6,13 +6,12 @@
  */
 
 /*
- * The scaling of keiland-preview (WS168 p003; preview.h): the size a
- * picture is made (within the size asked, its shape kept and never larger
- * than it is: contain; or the size asked itself: cover, the picture cut
- * to its shape from the middle), and the scaling itself, each pixel of
- * the result the average of the source pixels under it (weighed by how
- * much of each it covers; a pixel larger than the source's takes the one
- * under its middle).
+ * The scaling of keiland-preview (preview.h): the size a picture is made
+ * (within the size asked, its shape kept and never larger than it is:
+ * contain; or the size asked itself: cover, the picture cut to its shape from
+ * the middle), and the scaling itself, each pixel of the result the average
+ * of the source pixels under it (weighed by how much of each it covers; a
+ * pixel larger than the source's takes the one under its middle).
  */
 
 #include "preview.h"

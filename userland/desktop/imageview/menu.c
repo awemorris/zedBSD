@@ -6,16 +6,17 @@
  */
 
 /*
- * The menus of Image Viewer in the compositor's System Menu: File (Open, Close,
- * Quit), Edit (Undo Move to Trash, Copy), View (the fit, 100 %, the zoom,
- * the turns, the full screen), Go (the images of the folder) and Help; and the context menu of a right
- * press or a long press on the image, given to libkeiland as tables (WS131
- * p017: kl_window_set_menu, kl_window_popup_menu).  The viewer's state is
- * the actions' state (kl_window_set_action_state), which every item and
- * titlebar control of an action shows.  The compositor draws them and chooses an
- * item for its shortcut; the choice comes back as a KL_WINDOW_ACTION input
- * among the window's.  A compositor without the System Menu leaves the
- * viewer without menus, and the keys work as they do with them.
+ * The menus of Image Viewer in the compositor's System Menu: File (Open,
+ * Close, Quit), Edit (Undo Move to Trash, Copy), View (the fit, 100 %, the
+ * zoom, the turns, the full screen), Go (the images of the folder) and Help;
+ * and the context menu of a right press or a long press on the image, given
+ * to libkeiland as tables (kl_window_set_menu, kl_window_popup_menu).  The
+ * viewer's state is the actions' state (kl_window_set_action_state), which
+ * every item and titlebar control of an action shows.  The compositor draws
+ * them and chooses an item for its shortcut; the choice comes back as a
+ * KL_WINDOW_ACTION input among the window's.  A compositor without the System
+ * Menu leaves the viewer without menus, and the keys work as they do with
+ * them.
  */
 
 #include "window.h"
@@ -42,9 +43,8 @@
 #define MENU_WALLPAPER		17U
 
 /*
- * The items of File > Open With (ws128-p005): one slot for each
- * application, the first's ID and each further one's the next, labelled
- * and shown for the image shown.
+ * The items of File > Open With: one slot for each application, the first's
+ * ID and each further one's the next, labelled and shown for the image shown.
  */
 #define MENU_OPENER_FIRST	60U
 
@@ -244,7 +244,7 @@ iv_menu_refresh(
 	menu_action_state(menu, IV_ACTION_FIRST, can_go, 0);
 	menu_action_state(menu, IV_ACTION_LAST, can_go, 0);
 
-	/* Open With, Move to Trash and the slideshow need an image (ws128-p005). */
+	/* Open With, Move to Trash and the slideshow need an image. */
 	menu_action_state(menu, IV_ACTION_OPEN_WITH_MENU, state->has_image, 0);
 	menu_action_state(menu, IV_ACTION_TRASH, state->has_image, 0);
 	menu_action_state(menu, IV_ACTION_SLIDESHOW, state->has_image, state->slideshow);
@@ -289,9 +289,9 @@ iv_menu_context(
 }
 
 /*
- * Shows the applications of File > Open With for the image shown: each
- * slot takes an application's name and is shown, the slots left over are
- * hidden (ws128-p005).  The same names again send nothing.
+ * Shows the applications of File > Open With for the image shown: each slot
+ * takes an application's name and is shown, the slots left over are hidden.
+ * The same names again send nothing.
  */
 void
 iv_menu_openers(

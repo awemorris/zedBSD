@@ -361,6 +361,12 @@ msg	The new repeat was made, but the old one could not be cut short.	Se creó la
 msg	It could not be deleted.	No se pudo eliminar.
 # userland/desktop/calendar/editor.c:460, userland/desktop/calendar/editor.c:3853
 msg	Deleted.	Eliminado.
+# userland/desktop/calendar/undo.c
+msg	Undo	Deshacer
+# userland/desktop/calendar/undo.c
+msg	It was changed elsewhere, so it could not be brought back.	Se cambió en otro lugar, así que no se pudo recuperar.
+# userland/desktop/calendar/undo.c
+msg	It could not be brought back.	No se pudo recuperar.
 # userland/desktop/calendar/editor.c:462, userland/desktop/calendar/editor.c:3148, userland/desktop/calendar/editor.c:3506
 msg	Event saved.	Evento guardado.
 # userland/desktop/calendar/editor.c:734, userland/desktop/calendar/meeting-draw.c:133

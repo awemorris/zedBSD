@@ -6,8 +6,8 @@
  */
 
 /*
- * The System Monitor's drawing with Vulkan and the Wayland WSI (design.md
- * section 4), on the model of Notes' (userland/desktop/notes/render.c).
+ * The System Monitor's drawing with Vulkan and the Wayland WSI, on the model
+ * of Notes' (userland/desktop/notes/render.c).
  *
  * A frame is the scene's list of draws over one vertex buffer: shapes
  * (plates, lines, gradients) and glyphs from the atlas.  Two pipelines
@@ -21,9 +21,9 @@
  * is drawn (and again when the window's scale changes, after the device is
  * idle).
  *
- * A swapchain that is out of date is made again at the window's size; a
- * lost surface (the WSI gives up after waiting long for the compositor,
- * design.md section 4.3) is made again with its swapchain.
+ * A swapchain that is out of date is made again at the window's size; a lost
+ * surface (the WSI gives up after waiting long for the compositor) is made
+ * again with its swapchain.
  */
 
 #include "app.h"
@@ -38,7 +38,7 @@
 /* The vertex buffer's first size, in vertices. */
 #define RENDER_VERTICES_MIN	16384U
 
-/* The colour the window is cleared to (bg.deep, design.md section 2.4), as floats. */
+/* The colour the window is cleared to (bg.deep), as floats. */
 #define RENDER_CLEAR_RED	0.063f
 #define RENDER_CLEAR_GREEN	0.082f
 #define RENDER_CLEAR_BLUE	0.118f
@@ -185,8 +185,8 @@ sm_renderer_resize(
 }
 
 /*
- * Makes the surface and the swapchain again after the WSI lost the
- * surface (design.md section 4.3); the device and the rest stay.
+ * Makes the surface and the swapchain again after the WSI lost the surface;
+ * the device and the rest stay.
  */
 VkResult
 sm_renderer_recover(
@@ -357,9 +357,10 @@ sm_renderer_atlas(
 }
 
 /*
- * Draws a scene on the window and waits for it; reports how long each part
- * of the frame took in times.  VK_ERROR_OUT_OF_DATE_KHR and VK_ERROR_SURFACE_LOST_KHR
- * are the caller's to recover from (sm_renderer_resize, sm_renderer_recover).
+ * Draws a scene on the window and waits for it; reports how long each part of
+ * the frame took in times.  VK_ERROR_OUT_OF_DATE_KHR and
+ * VK_ERROR_SURFACE_LOST_KHR are the caller's to recover from
+ * (sm_renderer_resize, sm_renderer_recover).
  */
 VkResult
 sm_renderer_draw(
@@ -1294,8 +1295,8 @@ render_pipeline(
 	dynamic_state.pDynamicStates = dynamic;
 
 	/*
-	 * The pipeline.  It names no depth or stencil state: the render pass has
-	 * no depth attachment, the scene is drawn back to front, and the
+	 * The pipeline.  It names no depth or stencil state: the render pass
+	 * has no depth attachment, the scene is drawn back to front, and the
 	 * Raspberry Pi 4's driver refuses a pipeline that names one.
 	 */
 	memset(&pipeline, 0, sizeof(pipeline));

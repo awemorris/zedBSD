@@ -262,6 +262,16 @@ ol_worker_http(
 	return worker->http;
 }
 
+/* The writing side asks for another reading; this test reads by itself. */
+void
+ol_worker_wake(
+	struct ol_worker *worker,
+	const char *stream)
+{
+	(void)worker;
+	(void)stream;
+}
+
 struct ol_cancel *
 ol_worker_cancel(
 	struct ol_worker *worker)
