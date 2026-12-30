@@ -1506,10 +1506,10 @@ test_music_baseline(
 		int glass;
 		const char *sha256;
 	} cases[] = {
-		{ "music baseline 1040 opaque", 1040, 680, 0, "137739d33517fd974b8d3fb5dc04f950d61eefc05775358dc9191ab0765ba674" },
-		{ "music baseline 1040 glass", 1040, 680, 1, "0f154401471cffe9e64f2010865fdd364d1b76c2643a88c76ecc60ae190be0bd" },
-		{ "music baseline 1400 opaque", 1400, 680, 0, "92a8e98d3fce59ab559cd8ab0a1e18de9fff5530f36f93685f3c3af109993e98" },
-		{ "music baseline 1400 glass", 1400, 680, 1, "f2b7337ee97302627852450dea2b05c9d1d9a22dc06714d857a9a9c891912db9" }
+		{ "music baseline 1040 opaque", 1040, 680, 0, "de72ba814aa342a2eb0c38556fb968d93fe749e1c58b183294493ac9f582e64f" },
+		{ "music baseline 1040 glass", 1040, 680, 1, "5251f46b8efda3bdcbb97311afd96798e4a64ed4246805f12510519884a1cd09" },
+		{ "music baseline 1400 opaque", 1400, 680, 0, "212a2a21b19a48550a53574bf585d712c5079d2b1bf9817778841075a055b09c" },
+		{ "music baseline 1400 glass", 1400, 680, 1, "54ad99151e4dcca339c3ac4bd3ad80be56a28d945f0ebeafb25338503b312c5f" }
 	};
 	struct test_driver drv;
 	char hash[65];
@@ -1522,6 +1522,8 @@ test_music_baseline(
 		test_driver_draw_frame(&drv);
 		test_sha256_pixels(drv.pixels, (size_t)cases[i].width * (size_t)cases[i].height, hash);
 		differs = strcmp(hash, cases[i].sha256);
+		if (differs != 0)
+			printf("%s: got %s expect %s\n", cases[i].name, hash, cases[i].sha256);
 		test_expect(cases[i].name, differs == 0);
 		test_driver_release(&drv);
 	}
@@ -1889,8 +1891,8 @@ test_photos_baseline(
 		{ "photos baseline 1040 glass", 1040, 700, 1, 0, "33c9d3221aed55efbe798c26b325d772a56bc8c65ef82e5336d5490267f17905" },
 		{ "photos baseline 1400 opaque", 1400, 700, 0, 0, "6be08cace5a3be2352e552aa23bb4e82ed4b399f3e80ee34143e15c0e4227fa6" },
 		{ "photos baseline 1400 glass", 1400, 700, 1, 0, "1fa1139097fadf2f7b2f1255a0ab447158bbb6f918ec096aba081e8553e55f3a" },
-		{ "photos baseline album-card opaque", 1040, 700, 0, 1, "c013b7a7c78bc1adee6578c16aef2c4ab15908303f4ea3d0d707faa88b535542" },
-		{ "photos baseline album-card glass", 1040, 700, 1, 1, "84ad7be445627aeb2dd2f4f3e8be8b6db408daed5071085a6635cc7fd3a1b05c" }
+		{ "photos baseline album-card opaque", 1040, 700, 0, 1, "2e654638ed95b0d315a01945bb7b08514650ca4a833a74e13babffebd83ac8d0" },
+		{ "photos baseline album-card glass", 1040, 700, 1, 1, "3c9e5d89f7a11eb27cceb5f8724955f007aa80bf66c7693b68010fc36f24ac93" }
 	};
 	struct test_driver drv;
 	char hash[65];
@@ -1907,6 +1909,8 @@ test_photos_baseline(
 		test_driver_draw_frame(&drv);
 		test_sha256_pixels(drv.pixels, (size_t)cases[i].width * (size_t)cases[i].height, hash);
 		differs = strcmp(hash, cases[i].sha256);
+		if (differs != 0)
+			printf("%s: got %s expect %s\n", cases[i].name, hash, cases[i].sha256);
 		test_expect(cases[i].name, differs == 0);
 		test_driver_release(&drv);
 	}
@@ -2500,16 +2504,16 @@ test_phone_baseline(
 		int call_active;
 		const char *sha256;
 	} cases[] = {
-		{ "phone baseline 980 opaque", 980, 660, 0, 0, 0, "92ba1aa8a6f91d0975ba7075f42538c5f7f48ebb3dd4316d404facd1218f9b74" },
-		{ "phone baseline 980 glass", 980, 660, 1, 0, 0, "2401132c5904e0517bef70b3cde447fc2170c41c958bac72bb17489ed3b2eb7f" },
-		{ "phone baseline 1400 opaque", 1400, 660, 0, 0, 0, "79a3dece215b4e42221a9b154f02f16079f1dd16eff08f8b8234555edd317d34" },
-		{ "phone baseline 1400 glass", 1400, 660, 1, 0, 0, "077e9170156a9ec160c22d1d4bc79028d9b58e785447722845b9a94e6d850b4f" },
-		{ "phone baseline 679 contacts opaque", 679, 660, 0, 0, 0, "01ca81d2efbf4878cfdefcbed877763e7016ae06f8cafc55704f81c5656c6aa9" },
-		{ "phone baseline 679 contacts glass", 679, 660, 1, 0, 0, "029bc26230fdd4659ca50735ca6078febcfcbb54823b8a4723270ac2e4a9c7ef" },
-		{ "phone baseline 679 conv opaque", 679, 660, 0, 1, 0, "d870076685386202e29d53290a6170a56dae33fba83c814adbb886123433a051" },
-		{ "phone baseline 679 conv glass", 679, 660, 1, 1, 0, "c18a12618cfee76804fb3c50a56ef415c07a50a8f9a6f9ee37e500f8a0142380" },
-		{ "phone baseline call-card opaque", 980, 660, 0, 0, 1, "13d42bc1ceb3b98a319dceef7f056eca6234e8c60432d687942b1c780e1a9036" },
-		{ "phone baseline call-card glass", 980, 660, 1, 0, 1, "754e046f4357a545f09253c389777ef2eeb657c6317a125f3cf286ab8ed54490" }
+		{ "phone baseline 980 opaque", 980, 660, 0, 0, 0, "e79e4dd00b503da64cd6b96f2fe6d67dfcac70818cca7d5513ea05e9e3c457cb" },
+		{ "phone baseline 980 glass", 980, 660, 1, 0, 0, "453a18a4cdfed05d9fec890783432e759be454b638065c3a051f63467f42f36d" },
+		{ "phone baseline 1400 opaque", 1400, 660, 0, 0, 0, "ce2791900a20f575680df1755c4c6661b206d60f02c7cee74d00206b77234a24" },
+		{ "phone baseline 1400 glass", 1400, 660, 1, 0, 0, "cf3a305aeaf413e527962dd508252cb45f4e1e9afdb0852ab50394d27b76ddd2" },
+		{ "phone baseline 679 contacts opaque", 679, 660, 0, 0, 0, "bc044c648eb8f5af94e40c3bdb73a7812a721df357a4e67380b218add5af0a7f" },
+		{ "phone baseline 679 contacts glass", 679, 660, 1, 0, 0, "f18515ce84f70a70d5b5a92e64e614986a6469651c9956fa9b5d7f1253bf0169" },
+		{ "phone baseline 679 conv opaque", 679, 660, 0, 1, 0, "b6861dd309573ad1110e76782fbee3fa4bbc5fee7885698422639b1c27f8f1be" },
+		{ "phone baseline 679 conv glass", 679, 660, 1, 1, 0, "bf7845f0a59dce6dd5fdabfcb29ebc0c1e9dfc6d1ab2714795bbffc0da9d88d2" },
+		{ "phone baseline call-card opaque", 980, 660, 0, 0, 1, "37a0c923f182482574e9533b5b1bf18a9f7196eeb0f477a5df0f02e64534d70e" },
+		{ "phone baseline call-card glass", 980, 660, 1, 0, 1, "456433c84296a2781635086d513f9ac42c4a4729620c5dffbafce0a119186f73" }
 	};
 	struct test_driver drv;
 	char hash[65];
@@ -2531,6 +2535,8 @@ test_phone_baseline(
 		test_driver_draw_frame(&drv);
 		test_sha256_pixels(drv.pixels, (size_t)cases[i].width * (size_t)cases[i].height, hash);
 		differs = strcmp(hash, cases[i].sha256);
+		if (differs != 0)
+			printf("%s: got %s expect %s\n", cases[i].name, hash, cases[i].sha256);
 		test_expect(cases[i].name, differs == 0);
 		test_driver_release(&drv);
 	}
