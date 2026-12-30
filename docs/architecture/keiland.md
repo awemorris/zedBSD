@@ -2665,6 +2665,13 @@ Security Keys page sets the PIN and registers security keys through the
 compositor's system extension, which passes the request to sessiond on the same
 control socket.
 
+The desktop's on-screen keyboard does not open on the login screen and the lock
+screen; they have a keypad of their own under the field (`lock-keypad.c`). It
+always shows for a PIN. For the password, which starts on the letters and
+reaches every printable ASCII character, it shows by itself only where the seat
+has a touch screen and no keyboard. With a keyboard, a finger on the field
+brings it and the next key typed takes it away.
+
 ## Files reading folders
 
 Files never reads a folder on the thread that draws its window: a slow disk or
