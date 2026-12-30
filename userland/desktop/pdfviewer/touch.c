@@ -201,6 +201,10 @@ pv_touch_pad(
 	    !app->has_document)
 		return;
 
+	/* Fingers that have not moved only stop a view that glides; a view at rest is left alone. */
+	if (event->dx == 0.0 && event->dy == 0.0 && !touch->moving)
+		return;
+
 	/* The first move: the view's bounds, and its place unless the scroller owns it already. */
 	holding = kl_scroller_axis_holding(touch->scroller);
 	if (!holding) {

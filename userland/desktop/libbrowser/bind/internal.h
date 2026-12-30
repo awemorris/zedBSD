@@ -2095,6 +2095,8 @@ int bind_streams_natives(struct vm_realm *realm, struct vm_object *natives);
 
 /* The natives of the group "web-audio" (web-audio.c). */
 extern const struct bind_group_native bind_web_audio_natives[];
+/* Ends the audio contexts a window computes, as it is detached (web-audio.c). */
+void bind_web_audio_forget(struct bind_window *window);
 
 /* The natives of the group "geometry" (surface-geometry.c). */
 extern const struct bind_group_native bind_geometry_natives[];
@@ -2405,7 +2407,7 @@ void bind_sockets_release(struct bind_window *window);
 void bind_sockets_cancel(struct bind_window *window);
 int bind_follow_hyperlink(struct bind_window *window, struct dom_element *element, int user);
 int bind_viewport_steps_pending(const struct bind_window *window);
-int bind_viewport_steps(struct bind_window *window);
+int bind_viewport_steps(struct vm_cover cover, struct bind_window *window);
 /* The steps of cookieStore's change events (prelude.c): whether changes wait, firing them, and the end of the window's watch. */
 int bind_cookie_steps_pending(const struct bind_window *window);
 int bind_cookie_steps(struct bind_window *window);

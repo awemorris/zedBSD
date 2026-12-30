@@ -117,6 +117,7 @@ static int screen_welcome(struct inst_app *app, int x, int top, int width);
 static int screen_releases(struct inst_app *app, int x, int top, int width);
 static int screen_disks(struct inst_app *app, int x, int top, int width);
 static int screen_handling(struct inst_app *app, int x, int top, int width);
+static int screen_damaged(struct inst_app *app, int x, int top, int width);
 static int screen_free(struct inst_app *app, int x, int top, int width);
 static int screen_free_part(struct inst_app *app, const struct inst_disk *disk, const struct inst_part *part, uint32_t index, int x, int top, int width);
 static int screen_free_room(struct inst_app *app, const struct inst_disk *disk, const struct inst_room *room, uint32_t index, uint64_t least, int x, int top, int width);
@@ -447,6 +448,8 @@ screen_dialog(
 	char body[512];
 	char line[256];
 	struct kl_rect whole;
+	struct kl_theme warning_theme;
+	struct kl_style drawn_style;
 	size_t used;
 	int chosen;
 	int esp;
@@ -513,12 +516,21 @@ screen_dialog(
 	for (i = 0; i < 2; i++)
 		labels[i] = kl_tr(english[i]);
 
+	/* Deleting is dangerous: its main button is drawn as S8's Install is. */
+	drawn_style = app->style;
+	if (app->dialog == INST_DIALOG_DELETE) {
+		warning_theme = *app->style.theme;
+		warning_theme.accent = warning_theme.danger;
+		warning_theme.accent_ink = KL_RGB(0xffffff);
+		drawn_style.theme = &warning_theme;
+	}
+
 	/* The dialog over the window; Enter chooses the main button, Esc the last. */
 	whole.x = 0;
 	whole.y = 0;
 	whole.width = (int)app->logical_width;
 	whole.height = (int)app->logical_height;
-	chosen = kl_dialog(app->ui, &app->style, SCREEN_ID_DIALOG, &whole, title, body, labels, 2);
+	chosen = kl_dialog(app->ui, &drawn_style, SCREEN_ID_DIALOG, &whole, title, body, labels, 2);
 	if (chosen >= 0)
 		inst_dialog_answer(app, chosen);
 }
@@ -941,6 +953,7 @@ screen_disks(
 	char name[32];
 	const char *table;
 	int none_differs;
+	int damaged;
 	unsigned flags;
 	unsigned i;
 	int clicked;
@@ -968,6 +981,11 @@ screen_disks(
 
 			/* The line under the disk's name. */
 			(void)snprintf(detail, sizeof(detail), "%s: %s, %u %s", kl_tr("Partition table"), table, disk->entries, kl_tr("partitions"));
+
+			/* A table that cannot be read has no partitions to count. */
+			damaged = inst_disk_damaged(disk);
+			if (damaged)
+				(void)snprintf(detail, sizeof(detail), "%s: %s", kl_tr("Partition table"), kl_tr("damaged"));
 		}
 
 		/* The row, chosen when it is the disk now selected. */
@@ -1022,6 +1040,7 @@ screen_handling(
 	char line[256];
 	unsigned i;
 	int clicked;
+	int damaged;
 	int enabled;
 	int y;
 
@@ -1043,13 +1062,14 @@ screen_handling(
 	rect.width = width;
 	rect.height = SCREEN_ROW;
 	clicked = screen_choice(app, SCREEN_ID_HANDLING, 0U, &rect, app->whole == 1, enabled, kl_tr("Use the whole disk"), detail, "whole");
-	if (clicked) {
-		/* What is agreed to on S8 is of the way chosen. */
-		if (app->whole != 1)
-			app->erase_agreed = 0;
-		app->whole = 1;
-	}
+	if (clicked)
+		inst_way_choose(app, 1);
 	y = top + SCREEN_ROW + 8;
+
+	/* A table that cannot be read lists nothing, and the disk may still hold much. */
+	damaged = inst_disk_damaged(disk);
+	if (damaged && enabled)
+		y = screen_damaged(app, x + 42, y + 4, width - 42) + 8;
 
 	/* What it erases. */
 	if (disk->part_count > 0U) {
@@ -1073,15 +1093,30 @@ screen_handling(
 		detail = kl_tr("Keep the partitions there are. The system goes into a free space, in the size you choose.");
 	rect.y = y + 6;
 	clicked = screen_choice(app, SCREEN_ID_HANDLING, 1U, &rect, app->whole == 0, enabled, kl_tr("Use free space on the disk"), detail, "free");
-	if (clicked) {
-		/* What is agreed to on S8 is of the way chosen. */
-		if (app->whole != 0)
-			app->erase_agreed = 0;
-		app->whole = 0;
-	}
+	if (clicked)
+		inst_way_choose(app, 0);
 
 	/* Reports the edge below. */
 	return rect.y + SCREEN_ROW;
+}
+
+/* The warning of a disk whose partition table cannot be read, in the colour of danger; returns the edge below. */
+static int
+screen_damaged(
+	struct inst_app *app,
+	int x,
+	int top,
+	int width)
+{
+	int y;
+
+	/* The words say what the screen cannot show. */
+	y = screen_lines(app, x, top, width,
+			 kl_tr("The partition table of this disk cannot be read. The disk may look empty, but another system or data may still be on it. Using the whole disk erases all of it."),
+			 SCREEN_TEXT, 1, app->style.theme->bad, 6);
+
+	/* Reports the edge below. */
+	return y;
 }
 
 /*
@@ -1865,6 +1900,7 @@ screen_confirm(
 	unsigned i;
 	unsigned removed;
 	int dependency;
+	int damaged;
 	int y;
 
 	/* The disk. */
@@ -1946,7 +1982,15 @@ screen_confirm(
 	if (app->whole == 1) {
 		y += 8;
 		y = screen_lines(app, x, y, width, kl_tr("Everything on the disk is erased."), SCREEN_TEXT_TITLE, 1, theme->bad, 1);
-		y = screen_agree(app, x, y + 8, kl_tr("Erase the disk"));
+
+		/* A table that cannot be read is agreed to with its warning. */
+		damaged = inst_disk_damaged(disk);
+		if (damaged) {
+			y = screen_damaged(app, x, y + 6, width);
+			y = screen_agree(app, x, y + 8, kl_tr("Erase the disk and anything still on it"));
+		} else {
+			y = screen_agree(app, x, y + 8, kl_tr("Erase the disk"));
+		}
 	} else if (removed > 0U) {
 		y = screen_agree(app, x, y + 8, kl_tr("Delete the partitions listed"));
 	}
@@ -2266,9 +2310,6 @@ screen_done(
 	/* The user. */
 	(void)kl_tr_format(words, sizeof(words), kl_tr("Log in as {1} with the password you chose."), app->installed_user, (const char *)NULL);
 	y = screen_lines(app, x, y + SCREEN_GAP, width, words, SCREEN_TEXT, 0, theme->text, 2);
-	same = strcmp(app->swap_kind, "none");
-	if (same == 0)
-		y = screen_lines(app, x, y + 4, width, kl_tr("The system has no swap: the swap file could not be used."), SCREEN_TEXT, 0, theme->text_secondary, 2);
 
 	/* The drive this system was started from. */
 	y = screen_card(app, x, y + SCREEN_GAP, width, kl_tr("Remove the drive this system started from"),

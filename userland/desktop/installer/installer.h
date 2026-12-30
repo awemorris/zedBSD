@@ -462,8 +462,8 @@ struct inst_app {
 
 	/*
 	 * S10 and S11: what was written, the failure, the helper's states, the
-	 * loader's place, the firmware's boot entry ("none" when none was made)
-	 * and the swap.
+	 * loader's place and the firmware's boot entry ("none" when none was
+	 * made).
 	 */
 	char writes[INST_WRITES_MAX][INST_MESSAGE_MAX];
 	unsigned write_count;
@@ -475,7 +475,6 @@ struct inst_app {
 	unsigned state_count;
 	char loader_path[INST_PATH_MAX];
 	char boot_entry[8];
-	char swap_kind[16];
 	char installed_user[INST_NAME_MAX];
 	char power_message[INST_MESSAGE_MAX];
 
@@ -526,6 +525,7 @@ int inst_tuple_same(const struct inst_tuple *left, const struct inst_tuple *righ
 const char *inst_disk_refusal(const struct inst_app *app, const struct inst_disk *disk);
 const char *inst_whole_refusal(const struct inst_app *app, const struct inst_disk *disk);
 const char *inst_free_refusal(const struct inst_app *app, const struct inst_disk *disk);
+int inst_disk_damaged(const struct inst_disk *disk);
 int inst_part_removed(const struct inst_app *app, const struct inst_part *part);
 unsigned inst_rooms(const struct inst_app *app, const struct inst_disk *disk, struct inst_room *room, unsigned most);
 int inst_room_chosen(const struct inst_app *app, const struct inst_disk *disk, struct inst_room *room);
@@ -557,6 +557,7 @@ void inst_room_choose(struct inst_app *app, const struct inst_room *room);
 void inst_room_use(struct inst_app *app, int half);
 void inst_part_mark(struct inst_app *app, int removed);	/* marks or unmarks the partition selected */
 void inst_disk_choose(struct inst_app *app, uint32_t registration);
+void inst_way_choose(struct inst_app *app, int whole);	/* S3: 1 the whole disk, 0 a free space */
 void inst_item_toggle(struct inst_app *app, unsigned item);
 void inst_start_over(struct inst_app *app);
 void inst_probe_again(struct inst_app *app);

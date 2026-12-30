@@ -83,6 +83,9 @@ static void test_room(void);
 static void test_left(void);
 static void test_paths(void);
 static void test_threads(void);
+static void test_lend(void);
+static void test_put(void);
+static void test_whole(void);
 static void test_many(void);
 static void *thread_run(void *argument);
 
@@ -126,6 +129,9 @@ main(
 	test_left();
 	test_paths();
 	test_threads();
+	test_lend();
+	test_put();
+	test_whole();
 
 	/* The script reads the exit status. */
 	printf("remote-cache-host-test: %d failures\n", test_failures);
@@ -866,6 +872,163 @@ test_same_path(void)
 	CHECK(count_files(directory, ".map") == 1 && count_files(directory, "") == 1);
 	CHECK(file_there(directory, first_number, ".map"));
 	CHECK(!file_there(directory, second_number, ".map"));
+	rf_cache_close(cache);
+}
+
+/* A copy with every unit leaves the cache under another name and is no file of it afterwards. */
+static void
+test_lend(void)
+{
+	char directory[1024];
+	char place[1024];
+	char to[1100];
+	char bytes[16];
+	struct rf_cache *cache;
+	struct rf_version version;
+	struct rf_copy *copy;
+	uint64_t number;
+	int descriptor;
+	int error;
+
+	directory_new(directory, sizeof(directory), "lend");
+	directory_new(place, sizeof(place), "lent");
+	cache = cache_new(directory, BOOT_ONE, 0, 0);
+	version = version_old(10);
+
+	/* A copy with a unit missing is not lent. */
+	CHECK(rf_cache_take(cache, "p", &version, &copy, &descriptor) == 0);
+	number = copy->number;
+	CHECK(pwrite(descriptor, "0123456789", 10, 0) == 10);
+	close(descriptor);
+	snprintf(to, sizeof(to), "%s/a", place);
+	error = rf_cache_lend(cache, copy, to);
+	CHECK(error == EINVAL && copy->number == number);
+	rf_units_add(&copy->units, 0, copy->units.count);
+
+	/* A name that is taken is not written over, and a move that fails leaves the copy. */
+	file_write(to, "other", 5);
+	error = rf_cache_lend(cache, copy, to);
+	CHECK(error == EEXIST && copy->number == number);
+	CHECK(file_read(to, bytes, sizeof(bytes)) == 5 && memcmp(bytes, "other", 5) == 0);
+	snprintf(to, sizeof(to), "%s/no-such-folder/a", place);
+	error = rf_cache_lend(cache, copy, to);
+	CHECK(error == ENOENT && copy->number == number);
+	CHECK(file_there(directory, number, ""));
+
+	/* The move takes the file and leaves no record behind. */
+	rf_cache_give(cache, copy, 1, 0);
+	CHECK(rf_cache_take(cache, "p", &version, &copy, &descriptor) == 0);
+	CHECK(copy->number == number);
+	close(descriptor);
+	snprintf(to, sizeof(to), "%s/b", place);
+	error = rf_cache_lend(cache, copy, to);
+	CHECK(error == 0 && copy->number == 0);
+	CHECK(!file_there(directory, number, "") && !file_there(directory, number, ".map"));
+	CHECK(file_read(to, bytes, sizeof(bytes)) == 10 && memcmp(bytes, "0123456789", 10) == 0);
+	error = rf_cache_lend(cache, copy, to);
+	CHECK(error == EINVAL);
+
+	/* Giving it back deletes and writes nothing, and the next take is a new copy. */
+	rf_cache_give(cache, copy, 1, 0);
+	CHECK(count_files(directory, ".map") == 0 && count_files(directory, "") == 0);
+	CHECK(file_read(to, bytes, sizeof(bytes)) == 10);
+	CHECK(rf_cache_take(cache, "p", &version, &copy, &descriptor) == 0);
+	CHECK(copy->number != number && copy->units.present == 0);
+	close(descriptor);
+	rf_cache_give(cache, copy, 0, 0);
+	rf_cache_close(cache);
+}
+
+/* A whole file becomes the idle copy of its path, or stays where it was. */
+static void
+test_put(void)
+{
+	char directory[1024];
+	char place[1024];
+	char from[1100];
+	char bytes[16];
+	struct rf_cache *cache;
+	struct rf_version version;
+	struct rf_version other;
+	struct rf_copy *copy;
+	struct stat status;
+	uint64_t older;
+	int descriptor;
+	int error;
+
+	directory_new(directory, sizeof(directory), "put");
+	directory_new(place, sizeof(place), "from");
+	cache = cache_new(directory, BOOT_ONE, 0, 0);
+	version = version_old(10);
+	snprintf(from, sizeof(from), "%s/edit", place);
+
+	/* A file of another size, a missing one and a path too long stay out. */
+	file_write(from, "123456789", 9);
+	error = rf_cache_put(cache, from, "p", &version);
+	CHECK(error == EINVAL && stat(from, &status) == 0);
+	error = rf_cache_put(cache, "/no/such/file", "p", &version);
+	CHECK(error == ENOENT);
+
+	/* It replaces an idle copy of its path, and is read as that version after the cache opens again. */
+	older = take_give(cache, "p", &version, 1);
+	file_write(from, "0123456789", 10);
+	error = rf_cache_put(cache, from, "p", &version);
+	CHECK(error == 0);
+	CHECK(stat(from, &status) != 0 && errno == ENOENT);
+	CHECK(!file_there(directory, older, "") && !file_there(directory, older, ".map"));
+	CHECK(count_files(directory, "") == 1 && count_files(directory, ".map") == 1);
+	rf_cache_close(cache);
+	cache = cache_new(directory, BOOT_ONE, 0, 0);
+	CHECK(rf_cache_take(cache, "p", &version, &copy, &descriptor) == 0);
+	CHECK(copy->units.present == 1);
+	CHECK(pread(descriptor, bytes, 10, 0) == 10 && memcmp(bytes, "0123456789", 10) == 0);
+	close(descriptor);
+	rf_cache_give(cache, copy, 0, 0);
+
+	/* An empty file is only deleted. */
+	other = version_old(0);
+	file_write(from, "", 0);
+	error = rf_cache_put(cache, from, "empty", &other);
+	CHECK(error == 0 && stat(from, &status) != 0);
+	CHECK(count_files(directory, "") == 0);
+	rf_cache_close(cache);
+
+	/* The limit on the copies holds. */
+	cache = cache_new(directory, BOOT_ONE, 2, 0);
+	version = version_old(3);
+	file_write(from, "abc", 3);
+	CHECK(rf_cache_put(cache, from, "1", &version) == 0);
+	file_write(from, "abc", 3);
+	CHECK(rf_cache_put(cache, from, "2", &version) == 0);
+	file_write(from, "abc", 3);
+	CHECK(rf_cache_put(cache, from, "3", &version) == 0);
+	CHECK(count_files(directory, "") == 2 && count_files(directory, ".map") == 2);
+	rf_cache_close(cache);
+}
+
+/* A copy of no file of the cache has every unit and number 0. */
+static void
+test_whole(void)
+{
+	char directory[1024];
+	struct rf_cache *cache;
+	struct rf_version version;
+	struct rf_copy *copy;
+
+	directory_new(directory, sizeof(directory), "whole");
+	cache = cache_new(directory, BOOT_ONE, 0, 0);
+	version = version_old(3 * RF_UNIT + 1);
+	CHECK(rf_copy_whole("a/b", &version, &copy) == 0);
+	CHECK(copy->number == 0 && copy->units.count == 4 && copy->units.present == 4);
+	CHECK(strcmp(copy->path, "a/b") == 0 && rf_version_same(&copy->version, &version));
+	rf_cache_give(cache, copy, 1, 0);
+	CHECK(count_files(directory, "") == 0 && count_files(directory, ".map") == 0);
+	CHECK(rf_copy_whole("a/b", &version, &copy) == 0);
+	rf_copy_free(copy);
+	version = version_old(0);
+	CHECK(rf_copy_whole("empty", &version, &copy) == 0);
+	CHECK(copy->units.count == 0 && copy->units.present == 0);
+	rf_copy_free(copy);
 	rf_cache_close(cache);
 }
 

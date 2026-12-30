@@ -2196,6 +2196,8 @@ void page_svg_references_mark(struct page *page, struct dom_document *document, 
 int page_images_svg_named(const struct page *page, const struct dom_document *document, struct wb_vector *elements);
 int page_lend_paint(struct page *page, struct paint_list *list, struct layout_tree *tree, struct css_engine *engine, struct bind_window *window);
 int page_update_styles(struct page *page);
+/* The same as a piece of the host's work (page_task_checkpoint), whose links' handlers do not keep the cells nothing has. */
+int page_task_update_styles(struct page *page);
 uint32_t page_generation(const struct page *page);
 int page_load_resources(struct page *page);
 int page_wait_sheets(struct page *page);
@@ -2409,7 +2411,7 @@ void page_scripts_prepared(struct page *page);
 int page_scripts_unfinished(const struct page *page);
 /* Gives a page shown again what its scripts' requests brought while it was put away, in the order it came (script.c). */
 void page_bring_back(struct page *page);
-int page_sheets_fire_links(struct page *page);
+int page_sheets_fire_links(struct vm_cover cover, struct page *page);
 int page_sheets_style_changed(struct page *page, struct dom_element *element);
 int page_sheets_style_replaced(struct page *page, struct dom_element *element);
 int page_sheets_style_inserted(struct page *page, struct dom_node *root);
@@ -2517,6 +2519,9 @@ int page_url(const struct page *page, struct net_url *url);
 int page_run_script_element(struct vm_cover cover, void *context, struct dom_element *script, uint32_t line, uint32_t column);
 int page_fire_load(struct page *page);
 int page_fire_load_resume(struct page *page);
+/* A microtask checkpoint, and the document told to be interactive, each as a piece of the host's work: the caller keeps no cell over it that is in no root and no pin (page.c). */
+int page_task_checkpoint(struct page *page);
+int page_tell_interactive(struct page *page);
 int page_set_time(struct page *page, double now);
 /* Moves the page's clock, and its frames', to now without running a timer. */
 void page_advance_time(struct page *page, double now);

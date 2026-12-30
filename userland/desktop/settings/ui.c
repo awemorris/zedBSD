@@ -90,6 +90,7 @@ static void ui_touch_move(struct se_app *app, const struct se_event *event);
 static int ui_touch_release(struct se_app *app);
 static const char *ui_touch_pane_word(unsigned pane);
 static void ui_scroll(struct se_app *app, const struct se_event *event);
+static void ui_scroll_rest(struct se_app *app, int pane, const struct se_event *event);
 static void ui_scroll_stop(struct se_app *app, const struct se_event *event);
 static int ui_scroll_by(struct se_app *app, int pane, int amount);
 static void ui_kinetic_step(struct se_app *app, uint64_t now);
@@ -1427,6 +1428,12 @@ ui_scroll(
 	    event->y < list->y + list->height)
 		pane = SE_KINETIC_SIDEBAR;
 
+	/* Fingers that have not moved only stop a flight. */
+	if (event->source == SE_SOURCE_FINGER && event->distance == 0.0) {
+		ui_scroll_rest(app, pane, event);
+		return;
+	}
+
 	/* A wheel (or fingers without a scroller) moves the pane at once, and stops what flies. */
 	app->kinetic.flying = 0;
 	if (event->source != SE_SOURCE_FINGER || app->kinetic.scroller == NULL) {
@@ -1446,7 +1453,44 @@ ui_scroll(
 	}
 
 	/* The scroller follows the fingers (their times are the compositor's, its steps the clock's), and the pane follows it. */
-	(void)kl_scroller_axis(app->kinetic.scroller, 0.0, (double)event->scroll, (uint64_t)event->axis_ms * 1000U, (uint64_t)event->time * 1000U);
+	(void)kl_scroller_axis(app->kinetic.scroller, 0.0, event->distance, (uint64_t)event->axis_ms * 1000U, (uint64_t)event->time * 1000U);
+	(void)kl_scroller_step(app->kinetic.scroller, (uint64_t)event->time * 1000U, &x, &y);
+	(void)ui_kinetic_place(app, y);
+}
+
+/*
+ * Two fingers come to the touch pad and have not moved.  A flight stops; when
+ * they are over the pane that flies, the scroller takes it from where it is,
+ * so that a throw after it goes on faster, as after any catch.  A pane at
+ * rest is left alone.
+ */
+static void
+ui_scroll_rest(
+	struct se_app *app,
+	int pane,
+	const struct se_event *event)
+{
+	double x;
+	double y;
+	int limit;
+	int height;
+	int scroll;
+
+	/* Nothing flies. */
+	if (app->kinetic.flying == 0)
+		return;
+	app->kinetic.flying = 0;
+
+	/* Fingers over another pane stop the flight where it is. */
+	if (pane != app->kinetic.pane) {
+		scroll = ui_pane_scroll(app, app->kinetic.pane, &limit, &height);
+		kl_scroller_set_position(app->kinetic.scroller, 0.0, (double)scroll);
+		return;
+	}
+
+	/* The scroller holds the pane from where it is; their moves go on from here. */
+	app->kinetic.holding = 1;
+	(void)kl_scroller_axis(app->kinetic.scroller, 0.0, 0.0, (uint64_t)event->axis_ms * 1000U, (uint64_t)event->time * 1000U);
 	(void)kl_scroller_step(app->kinetic.scroller, (uint64_t)event->time * 1000U, &x, &y);
 	(void)ui_kinetic_place(app, y);
 }

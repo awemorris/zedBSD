@@ -38,6 +38,9 @@
 /* The keys held down that are told apart. */
 #define SESSION_HELD_MAX	32U
 
+/* How far a touch pad's fingers scroll for one notch of the server's wheel (logical pixels; the window does not follow the compositor's scale). */
+#define SESSION_NOTCH_PIXELS	60.0
+
 /* One connection window's record. */
 struct rdp_session_window {
 	struct rdp_app *app;
@@ -55,6 +58,7 @@ struct rdp_session_window {
 	int dirty;				/* The window must be drawn. */
 	uint32_t held[SESSION_HELD_MAX];	/* The held keys' scancodes, with their flags above. */
 	unsigned held_count;
+	double scroll_way;			/* The touch pad's fingers' way down not yet sent as a notch. */
 };
 
 static void session_free(struct rdp_session_window *w);
@@ -67,6 +71,7 @@ static void session_resize(struct rdp_session_window *w);
 static enum session_action session_draw(struct rdp_session_window *w);
 static void session_key(struct rdp_session_window *w, const struct kl_window_event *event);
 static void session_pointer(struct rdp_session_window *w, const struct kl_window_event *event);
+static void session_wheel(struct rdp_session_window *w, int down, uint16_t x, uint16_t y);
 static void session_release_held(struct rdp_session_window *w);
 static uint64_t session_now_us(void);
 
@@ -697,15 +702,50 @@ session_pointer(
 		rdp_app_session_send_mouse(w->session, flags, x, y);
 		return;
 	}
-	/* An axis of no distance (a touch pad's fingers resting on it) is no wheel notch. */
-	if (event->kind == KL_WINDOW_AXIS && (event->dx != 0.0 || event->dy != 0.0)) {
-		flags = RDP_PTR_FLAG_WHEEL;
-		if (event->dy > 0.0)
-			flags |= (uint16_t)(120U & 0x01FFU);
-		else
-			flags |= (uint16_t)(RDP_PTR_FLAG_WHEEL_NEGATIVE | ((-120) & 0x00FFU));
-		rdp_app_session_send_mouse(w->session, flags, x, y);
+	/* Fingers lifted from the touch pad leave no way behind. */
+	if (event->kind == KL_WINDOW_AXIS_STOP)
+		w->scroll_way = 0.0;
+
+	/* Only a way up or down turns the server's wheel. */
+	if (event->kind != KL_WINDOW_AXIS || event->dy == 0.0)
+		return;
+
+	/* A wheel's turn is one notch. */
+	if (event->axis_source != KL_AXIS_SOURCE_FINGER) {
+		session_wheel(w, event->dy > 0.0, x, y);
+		return;
 	}
+
+	/* A touch pad's fingers turn a notch for each length they go; a turn the other way starts again. */
+	if ((w->scroll_way > 0.0 && event->dy < 0.0) || (w->scroll_way < 0.0 && event->dy > 0.0))
+		w->scroll_way = 0.0;
+	w->scroll_way += event->dy;
+	while (w->scroll_way >= SESSION_NOTCH_PIXELS) {
+		w->scroll_way -= SESSION_NOTCH_PIXELS;
+		session_wheel(w, 1, x, y);
+	}
+	while (w->scroll_way <= -SESSION_NOTCH_PIXELS) {
+		w->scroll_way += SESSION_NOTCH_PIXELS;
+		session_wheel(w, 0, x, y);
+	}
+}
+
+/* One notch of the server's wheel at a place, down or up. */
+static void
+session_wheel(
+	struct rdp_session_window *w,
+	int down,
+	uint16_t x,
+	uint16_t y)
+{
+	uint16_t flags;
+
+	flags = RDP_PTR_FLAG_WHEEL;
+	if (down)
+		flags |= (uint16_t)(120U & 0x01FFU);
+	else
+		flags |= (uint16_t)(RDP_PTR_FLAG_WHEEL_NEGATIVE | ((-120) & 0x00FFU));
+	rdp_app_session_send_mouse(w->session, flags, x, y);
 }
 
 /* Releases every key the server holds. */

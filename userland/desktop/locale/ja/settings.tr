@@ -201,6 +201,8 @@ msg	Chinese (Pinyin)	中国語（ピンイン）
 msg	Simple Pinyin input method: type pinyin and choose a character.	簡易ピンイン入力メソッド: ピンインを入力して文字を選びます。
 # userland/desktop/locale/settings.keys:113
 msg	Pointer speed	ポインター速度
+# userland/desktop/locale/settings.keys:115
+msg	Scroll speed	スクロールの速さ
 # userland/desktop/locale/settings.keys:114
 msg	Slow	遅い
 # userland/desktop/locale/settings.keys:115

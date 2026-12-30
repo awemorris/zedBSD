@@ -130,7 +130,13 @@ command).
   `\ZEDBSD.CFG` (the mark of zedBSD's loader), so another system's loader is
   never replaced; sysinst never makes a loader that is not there. A file that
   is the release's already is not written. A new file is written beside the old
-  one as `BOOTX64.NEW`, flushed, read back and renamed over it. No ESP at
+  one as `BOOTX64.NEW`, flushed, read back and renamed over it. Before that, the
+  loader being replaced is kept as `BOOTX64.OLD` (written as `BOOTX64.TMP`,
+  checked and renamed) so that it can be given back from other media; a
+  `BOOTX64.OLD` without the mark is never touched, the one from before is
+  removed only when the new loader does not fit without that and both hold the
+  mark, and when no copy is kept the loader is replaced all the same, with the
+  line `NOTE loader-not-kept: REASON` under `-m`. No ESP at
   `/boot/efi`, no loader in it, or one that is not zedBSD's is a
   note (with `-m` the line `NOTE loader-not-updated: REASON`), not a failure; a
   write that fails is a warning and exit status 3, the kernel being in place

@@ -1552,7 +1552,7 @@ page_fonts_announce(
 	/* What the sets queued runs now. */
 	if (!told)
 		return 0;
-	error = bind_checkpoint(page->window);
+	error = page_task_checkpoint(page);
 	if (error != 0)
 		return error;
 

@@ -21,18 +21,31 @@
  * which holds the buffer as long as it lives.  The natives only check what a
  * handle is and give the graph's answer back; what an argument is to be is
  * the script's to say.
+ *
+ * A context a script asked to compute (webaudio/offline.h) and an
+ * AudioContext, which plays in real time (webaudio/live.h), are on one list
+ * of the process, each with a hold on it and the window whose scripts hear of
+ * it: the first until its end was told, the second from its making until it is
+ * closed, and either until the window goes.  A computing thread only leaves
+ * news on the context and wakes the page; bind_web_audio_process, on the
+ * page's thread, hands them to the group, which posts a task for them.
  */
 
 /* This file holds its script values in registered slots only. */
 #define VM_SLOT_API 1
 
+#include "base/audio.h"
+#include "base/os-time.h"
+#include "base/thread.h"
 #include "bind/internal.h"
 #include "bind/surface.h"
 #include "js/builtin.h"
 #include "js/js.h"
 #include "userland/desktop/portable.h"
 #include "webaudio/context.h"
+#include "webaudio/live.h"
 #include "webaudio/node.h"
+#include "webaudio/offline.h"
 #include "webaudio/param.h"
 #include "webaudio/source.h"
 
@@ -62,6 +75,16 @@
 
 /* The answer of a start of a source already started, and of a stop of one not started, as the script sorts them. */
 #define WEB_AUDIO_NOT_NOW		1
+
+/* The answers of offlineSuspend, as the script sorts them. */
+#define WEB_AUDIO_PASSED		1
+#define WEB_AUDIO_ASKED		2
+
+/* What livePosition tells of an AudioContext, as the script numbers it. */
+#define WEB_AUDIO_POSITION_HEARD	0U
+#define WEB_AUDIO_POSITION_WAITING	1U
+#define WEB_AUDIO_POSITION_PERFORMANCE	2U
+#define WEB_AUDIO_POSITION_TURN		3U
 
 /*
  * The most frames of a channel of a buffer: an ArrayBuffer holds 2^30 bytes
@@ -93,9 +116,9 @@ enum web_audio_handle_kind {
 
 /*
  * What a handle holds of the engine, each once, and lets go of when it goes:
- * a context's handle its context, a node's its context and its node, a
- * buffer's its samples and a wave's its wave.  What a kind does not hold is
- * NULL.
+ * a context's handle its context (and, of an AudioContext, its playing), a
+ * node's its context and its node, a buffer's its samples and a wave's its
+ * wave.  What a kind does not hold is NULL.
  */
 struct web_audio_holds {
 	int kind;			/* enum web_audio_handle_kind */
@@ -103,6 +126,7 @@ struct web_audio_holds {
 	struct webaudio_node *node;
 	struct webaudio_buffer *buffer;
 	struct webaudio_wave *wave;
+	struct web_audio_rendering *playing;	/* an AudioContext's entry, which the handle frees */
 	size_t bytes;			/* outside the heap, which the heap is told of: a buffer's samples */
 };
 
@@ -127,6 +151,33 @@ _Static_assert(offsetof(struct web_audio_handle, native_object) == offsetof(stru
 #endif
 
 /*
+ * A context a script computes or plays.  An offline one is on the process's
+ * list from offlineStart until bind_web_audio_process told its end, and the
+ * list owns it.  An AudioContext's is on it from its making until it is
+ * closed, and its handle owns it.  Either leaves the list when its window or
+ * its page goes.  host is the window's page.
+ */
+struct web_audio_rendering {
+	struct web_audio_rendering *next;
+	struct webaudio_context *context;	/* one hold */
+	struct bind_window *window;		/* whose scripts hear of it; NULL for an AudioContext closed */
+	void *host;
+	uint32_t told_round;			/* the last bind_web_audio_process that told of it */
+	int online;				/* an AudioContext's */
+	int running;				/* its live was last asked to play */
+	struct webaudio_live *live;		/* NULL until it is first run, and once it is closed */
+};
+
+/*
+ * The renderings and the playing contexts of every page of the process, and
+ * the count of the calls of bind_web_audio_process, both under this lock; it
+ * is taken before the locks of the computing threads and of a context.
+ */
+static struct wb_static_mutex web_audio_lock = WB_STATIC_MUTEX_INIT;
+static struct web_audio_rendering *web_audio_renderings;
+static uint32_t web_audio_round;
+
+/*
  * The number given to the last node made in the process, which the graph
  * keeps as the node's tag.
  *
@@ -134,6 +185,14 @@ _Static_assert(offsetof(struct web_audio_handle, native_object) == offsetof(stru
  * is never taken for one of another node; 0 stands for no node.
  */
 static uint32_t web_audio_tags;
+
+/*
+ * Whether the environment allows an AudioContext to play before the page was
+ * touched (BROWSER_AUTOPLAY=1, which the tests use).  Read once in the
+ * process, under web_audio_autoplay_once, and never changed.
+ */
+static struct wb_once web_audio_autoplay_once = WB_ONCE_INIT;
+static int web_audio_autoplay;
 
 #if VM_HEAP_NEW
 static void web_audio_finalize_native(struct vm_heap *heap, struct vm_native *native);
@@ -184,6 +243,29 @@ static int web_audio_source_loop(struct vm_realm *realm, vm_value this_value, co
 static int web_audio_wave_shape(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_wave_custom(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int web_audio_source_wave(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_offline_start(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_offline_suspend(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_offline_resume(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_take_ended(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_completion_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct web_audio_rendering *web_audio_playing_new(struct vm_realm *realm, struct webaudio_context *context);
+static void web_audio_playing_free(struct web_audio_rendering *playing);
+static void web_audio_stop(struct web_audio_rendering *playing);
+static int web_audio_live_start(struct web_audio_rendering *playing);
+static int web_audio_live_open(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_live_run(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_live_stir(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_live_close(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_live_position(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_activated(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static void web_audio_autoplay_read(void *argument);
+static int web_audio_context_count(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int web_audio_count_contexts(const void *host, uint32_t *count);
+static struct web_audio_rendering *web_audio_due(void *host, uint32_t round);
+static void web_audio_news(struct bind_window *window, uint32_t number, uint32_t news);
+static void web_audio_unlist(const struct web_audio_rendering *rendering);
+static void web_audio_end(const struct bind_window *window, const void *host);
+static void web_audio_rendering_free(struct web_audio_rendering *rendering);
 
 #if VM_HEAP_NEW
 /* The body class of a handle: a leaf, which holds no cell. */
@@ -201,7 +283,7 @@ static const struct vm_cell_type web_audio_type = { "web-audio-handle", NULL, we
 
 /* The natives of the group "web-audio". */
 const struct bind_group_native bind_web_audio_natives[] = {
-	{ "contextOpen", 2, web_audio_context_open },
+	{ "contextOpen", 3, web_audio_context_open },
 	{ "contextRate", 1, web_audio_context_rate },
 	{ "contextFrame", 1, web_audio_context_frame },
 	{ "contextNumber", 1, web_audio_context_number },
@@ -233,9 +315,261 @@ const struct bind_group_native bind_web_audio_natives[] = {
 	{ "waveShape", 2, web_audio_wave_shape },
 	{ "waveCustom", 4, web_audio_wave_custom },
 	{ "sourceWave", 2, web_audio_source_wave },
+	{ "offlineStart", 2, web_audio_offline_start },
+	{ "offlineSuspend", 2, web_audio_offline_suspend },
+	{ "offlineResume", 1, web_audio_offline_resume },
+	{ "takeEnded", 1, web_audio_take_ended },
+	{ "completionEvent", 1, web_audio_completion_event },
+	{ "liveOpen", 1, web_audio_live_open },
+	{ "liveRun", 2, web_audio_live_run },
+	{ "liveStir", 1, web_audio_live_stir },
+	{ "liveClose", 1, web_audio_live_close },
+	{ "livePosition", 2, web_audio_live_position },
+	{ "activated", 0, web_audio_activated },
+	{ "contextCount", 0, web_audio_context_count },
 	{ "support", 0, bind_scheduler_native_support },
 	{ NULL, 0, NULL }
 };
+
+/*
+ * Tells the scripts of a page what its audio contexts came to since the last
+ * call.  A context whose end is told leaves the list.
+ */
+void
+bind_web_audio_process(
+	void *host)
+{
+	struct web_audio_rendering *rendering;
+	struct bind_window *window;
+	uint32_t round;
+	uint32_t number;
+	uint32_t news;
+	int over;
+	int error;
+
+	/* Each context is told of once a call; news that come meanwhile wait for the next. */
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0)
+		return;
+	web_audio_round++;
+	round = web_audio_round;
+
+	/* One context with news after another; the lock is let go while the group is called. */
+	for (;;) {
+		rendering = web_audio_due(host, round);
+		if (rendering == NULL)
+			break;
+		rendering->told_round = round;
+		news = webaudio_context_take(rendering->context);
+		number = rendering->context->number;
+		window = rendering->window;
+
+		/* Its end takes it off the list before anything else can reach it. */
+		over = 0;
+		if ((news & WEBAUDIO_NEWS_COMPLETE) != 0) {
+			over = 1;
+			web_audio_unlist(rendering);
+		}
+
+		wb_static_mutex_unlock(&web_audio_lock);
+
+		web_audio_news(window, number, news);
+		if (over)
+			web_audio_rendering_free(rendering);
+
+		(void)wb_static_mutex_lock(&web_audio_lock);
+	}
+
+	wb_static_mutex_unlock(&web_audio_lock);
+}
+
+/*
+ * Tells whether a context of a page computes something a script waits for: an
+ * offline one that computes or has news, or an AudioContext that plays, whose
+ * time a script watches.
+ */
+int
+bind_web_audio_busy(
+	void *host)
+{
+	struct web_audio_rendering *rendering;
+	int busy;
+	int error;
+
+	/* Looks at each of the page's. */
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0)
+		return 0;
+	busy = 0;
+	for (rendering = web_audio_renderings; rendering != NULL && !busy; rendering = rendering->next) {
+		if (rendering->host != host)
+			continue;
+		busy = webaudio_offline_busy(rendering->context);
+		if (rendering->running)
+			busy = 1;
+	}
+	wb_static_mutex_unlock(&web_audio_lock);
+
+	/* Reports what the page waits for. */
+	return busy;
+}
+
+/*
+ * Tells whether a context of a page is heard: an AudioContext that runs and
+ * has a source that sounds.
+ */
+int
+bind_web_audio_sounding(
+	void *host)
+{
+	struct web_audio_rendering *rendering;
+	int sounding;
+	int error;
+
+	/* Looks at each of the page's that plays. */
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0)
+		return 0;
+	sounding = 0;
+	for (rendering = web_audio_renderings; rendering != NULL && !sounding; rendering = rendering->next) {
+		if (rendering->host != host || rendering->live == NULL)
+			continue;
+		sounding = webaudio_live_sounding(rendering->live);
+	}
+	wb_static_mutex_unlock(&web_audio_lock);
+
+	/* Reports what is heard. */
+	return sounding;
+}
+
+/*
+ * Ends every audio context of a page that goes, without a wait.
+ */
+void
+bind_web_audio_leave(
+	void *host)
+{
+	web_audio_end(NULL, host);
+}
+
+/*
+ * Ends the audio contexts a window computes or plays, as it is detached.
+ */
+void
+bind_web_audio_forget(
+	struct bind_window *window)
+{
+	web_audio_end(window, NULL);
+}
+
+/* Finds a rendering of a page with news this call has not told yet; the lock is held. */
+static struct web_audio_rendering *
+web_audio_due(
+	void *host,
+	uint32_t round)
+{
+	struct web_audio_rendering *rendering;
+	uint32_t news;
+
+	/* The first of the page's with news. */
+	for (rendering = web_audio_renderings; rendering != NULL; rendering = rendering->next) {
+		if (rendering->host != host || rendering->told_round == round)
+			continue;
+		news = webaudio_context_pending(rendering->context);
+		if (news != 0)
+			return rendering;
+	}
+
+	/* None. */
+	return NULL;
+}
+
+/* Hands a context's news to the group of the window, which posts a task for them; no script of the page runs here. */
+static void
+web_audio_news(
+	struct bind_window *window,
+	uint32_t number,
+	uint32_t news)
+{
+	vm_value args[2];
+	vm_value result;
+
+	/* The numbers are no cells. */
+	args[0] = vm_value_number((double)number);
+	args[1] = vm_value_number((double)news);
+	result = VM_VALUE_UNDEFINED;
+
+	/* A failure (memory, a script asked to end) loses the news, and nothing else. */
+	(void)bind_surface_group_call(window->realm, "BaseAudioContext", "__news", args, 2U, &result);
+}
+
+/* Takes a rendering off the list; the lock is held. */
+static void
+web_audio_unlist(
+	const struct web_audio_rendering *rendering)
+{
+	struct web_audio_rendering **link;
+
+	/* Finds the link that names it and passes over it. */
+	link = &web_audio_renderings;
+	while (*link != NULL && *link != rendering)
+		link = &(*link)->next;
+	if (*link == rendering)
+		*link = rendering->next;
+}
+
+/* Ends the contexts of a window, or of a page, that goes: the threads stop at their next quantum and tell nothing. */
+static void
+web_audio_end(
+	const struct bind_window *window,
+	const void *host)
+{
+	struct web_audio_rendering **link;
+	struct web_audio_rendering *rendering;
+	int matches;
+	int error;
+
+	/* Walks the list, taking off what is named. */
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0)
+		return;
+	link = &web_audio_renderings;
+	while (*link != NULL) {
+		rendering = *link;
+		matches = 0;
+		if (window != NULL && rendering->window == window)
+			matches = 1;
+		if (host != NULL && rendering->host == host)
+			matches = 1;
+		if (!matches) {
+			link = &rendering->next;
+			continue;
+		}
+
+		/* An AudioContext's entry stays its handle's: only its playing ends. */
+		*link = rendering->next;
+		if (rendering->online) {
+			web_audio_stop(rendering);
+			continue;
+		}
+
+		/* No wake runs after the watch ends, and the close stops the computing. */
+		webaudio_context_watch(rendering->context, NULL, NULL);
+		webaudio_context_close(rendering->context);
+		web_audio_rendering_free(rendering);
+	}
+	wb_static_mutex_unlock(&web_audio_lock);
+}
+
+/* Lets go of a rendering that is off the list: its wake, its hold and itself. */
+static void
+web_audio_rendering_free(
+	struct web_audio_rendering *rendering)
+{
+	webaudio_context_watch(rendering->context, NULL, NULL);
+	webaudio_context_release(rendering->context);
+	free(rendering);
+}
 
 #if VM_HEAP_NEW
 /* Lets go of what a collected handle holds. */
@@ -292,6 +626,7 @@ web_audio_drop(
 {
 	/* The destination is the graph's own; the graph refuses its release.  Each takes NULL. */
 	webaudio_node_release(holds->node);
+	web_audio_playing_free(holds->playing);
 	webaudio_context_release(holds->context);
 	webaudio_buffer_release(holds->buffer);
 	webaudio_wave_release(holds->wave);
@@ -505,7 +840,7 @@ web_audio_param_answer(
 	return 0;
 }
 
-/* contextOpen(rate, channels): a new context of a graph, and the handle of it. */
+/* contextOpen(rate, channels, online): a new context of a graph, and the handle of it; an AudioContext's is listed as one that may play. */
 static int
 web_audio_context_open(
 	struct vm_realm *realm,
@@ -518,16 +853,20 @@ web_audio_context_open(
 	struct web_audio_holds holds;
 	double rate;
 	double channels;
+	double online;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	*result = VM_VALUE_UNDEFINED;
 
-	/* The rate and the channels, which the script checked. */
+	/* The rate, the channels and the kind, which the script checked. */
 	status = web_audio_number(realm, args, count, 0, &rate);
 	if (status != 0)
 		return status;
 	status = web_audio_number(realm, args, count, 1, &channels);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 2, &online);
 	if (status != 0)
 		return status;
 
@@ -539,6 +878,15 @@ web_audio_context_open(
 	memset(&holds, 0, sizeof(holds));
 	holds.kind = WEB_AUDIO_HANDLE_CONTEXT;
 	holds.context = context;
+
+	/* An AudioContext is listed from now, so that the page's are counted; its handle owns the entry. */
+	if (online != 0.0) {
+		holds.playing = web_audio_playing_new(realm, context);
+		if (holds.playing == NULL) {
+			web_audio_drop(&holds);
+			return ENOMEM;
+		}
+	}
 	status = web_audio_wrap(realm, &holds, result);
 	if (status != 0)
 		return status;
@@ -1877,6 +2225,227 @@ web_audio_source_wave(
 	return 0;
 }
 
+/* offlineStart(context, buffer): computes a context's buffer on a thread of the engine's; the answer is 0 when it began. */
+static int
+web_audio_offline_start(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct web_audio_handle *held;
+	struct web_audio_rendering *rendering;
+	struct bind_window *window;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle and the buffer's. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+	held = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 1), WEB_AUDIO_HANDLE_BUFFER, &held);
+	if (status != 0)
+		return status;
+
+	/* The window that hears of it; one taken out of its document hears nothing. */
+	*result = vm_value_int32(WEB_AUDIO_NOT_NOW);
+	window = bind_window_of(realm);
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* The record on the list, and the wake, before a thread can tell anything. */
+	rendering = calloc(1, sizeof(*rendering));
+	if (rendering == NULL)
+		return 0;
+	rendering->window = window;
+	rendering->host = window->host.context;
+	rendering->context = webaudio_context_keep(handle->holds.context);
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0) {
+		web_audio_rendering_free(rendering);
+		return 0;
+	}
+	rendering->next = web_audio_renderings;
+	web_audio_renderings = rendering;
+	wb_static_mutex_unlock(&web_audio_lock);
+	webaudio_context_watch(rendering->context, window->host.thread_wake, rendering->host);
+
+	/* The computing; a failure takes the record back. */
+	error = webaudio_offline_start(rendering->context, held->holds.buffer);
+	if (error != 0) {
+		(void)wb_static_mutex_lock(&web_audio_lock);
+		web_audio_unlist(rendering);
+		wb_static_mutex_unlock(&web_audio_lock);
+		web_audio_rendering_free(rendering);
+		return 0;
+	}
+
+	/* Succeeded: it computes. */
+	*result = vm_value_int32(WEB_AUDIO_DONE);
+	return 0;
+}
+
+/* offlineSuspend(context, frame): asks for a stop before the quantum of a frame. */
+static int
+web_audio_offline_suspend(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	double frame;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle and the frame, which the script made a multiple of the quantum below the length. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 1, &frame);
+	if (status != 0)
+		return status;
+
+	/* The graph's frames it has taken on cannot be stopped at. */
+	error = webaudio_offline_suspend(handle->holds.context, (uint64_t)frame);
+	if (error == EINVAL) {
+		*result = vm_value_int32(WEB_AUDIO_PASSED);
+		return 0;
+	}
+	if (error == EEXIST) {
+		*result = vm_value_int32(WEB_AUDIO_ASKED);
+		return 0;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the stop is asked. */
+	*result = vm_value_int32(WEB_AUDIO_DONE);
+	return 0;
+}
+
+/* offlineResume(context): goes on from a stop; the answer is 0 when it does. */
+static int
+web_audio_offline_resume(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: whether it goes on. */
+	error = webaudio_offline_resume(handle->holds.context);
+	if (error != 0) {
+		*result = vm_value_int32(WEB_AUDIO_NOT_NOW);
+		return 0;
+	}
+	*result = vm_value_int32(WEB_AUDIO_DONE);
+	return 0;
+}
+
+/* takeEnded(context): the tag of one source that ended and was not told of yet, or 0 for none. */
+static int
+web_audio_take_ended(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct webaudio_node *node;
+	uint32_t tag;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+
+	/* The first of the graph's list, which its owner still holds. */
+	node = webaudio_graph_ended(handle->holds.context->graph);
+	tag = 0;
+	if (node != NULL)
+		tag = node->tag;
+
+	/* Succeeded: its number. */
+	*result = vm_value_number((double)tag);
+	return 0;
+}
+
+/* completionEvent(init): this window's OfflineAudioCompletionEvent of the type complete. */
+static int
+web_audio_completion_event(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value arguments[2];
+	vm_value new_target;
+	uint32_t number;
+	size_t mark;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Keeps in slots what is read after a call that may collect. */
+	mark = vm_pin_enter(realm->heap);
+	arguments[0] = VM_VALUE_UNDEFINED;
+	arguments[1] = js_argument(args, count, 0);
+	new_target = realm->new_target;
+	vm_pin_local_values(realm->heap, arguments, 2U);
+	vm_pin_local(realm->heap, &new_target);
+
+	/* The interface, and the event's type. */
+	status = bind_surface_number("OfflineAudioCompletionEvent", &number);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = bind_string(realm, "complete", &arguments[0]);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* The event is made as new would make it, but for the interface's own prototype whatever called this. */
+	realm->new_target = VM_VALUE_UNDEFINED;
+	status = bind_surface_event_make(realm, number, arguments, 2U, result);
+	realm->new_target = new_target;
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* Succeeded: the event is made. */
+	return vm_pin_return(realm->heap, mark, 0);
+}
+
 /* single(x): a number rounded to single precision, as a float of WebIDL is. */
 static int
 web_audio_single(
@@ -1959,5 +2528,464 @@ web_audio_attached(
 
 	/* Succeeded: the answer. */
 	*result = vm_value_boolean(attached);
+	return 0;
+}
+
+/* Lists a new AudioContext of the realm's window, or a NULL for no memory; its handle owns what is returned. */
+static struct web_audio_rendering *
+web_audio_playing_new(
+	struct vm_realm *realm,
+	struct webaudio_context *context)
+{
+	struct web_audio_rendering *playing;
+	struct bind_window *window;
+	int error;
+
+	/* The entry, with a hold of its own. */
+	playing = calloc(1, sizeof(*playing));
+	if (playing == NULL)
+		return NULL;
+	playing->online = 1;
+	playing->context = webaudio_context_keep(context);
+
+	/* One whose window has no document hears nothing and plays nothing. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->detached)
+		return playing;
+	playing->window = window;
+	playing->host = window->host.context;
+
+	/* It joins the list, which counts it among the page's. */
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0)
+		return playing;
+	playing->next = web_audio_renderings;
+	web_audio_renderings = playing;
+	wb_static_mutex_unlock(&web_audio_lock);
+
+	/* Succeeded: the entry is listed. */
+	return playing;
+}
+
+/* Ends and frees an AudioContext's entry, as its handle goes; NULL does nothing. */
+static void
+web_audio_playing_free(
+	struct web_audio_rendering *playing)
+{
+	int error;
+
+	/* No entry: an offline context, or a node. */
+	if (playing == NULL)
+		return;
+
+	/* Off the list and silent, if it was not already. */
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0)
+		return;
+	web_audio_unlist(playing);
+	web_audio_stop(playing);
+	wb_static_mutex_unlock(&web_audio_lock);
+
+	/* The hold and the entry. */
+	webaudio_context_release(playing->context);
+	free(playing);
+}
+
+/* Ends an AudioContext's playing without a wait, and its wake; the lock is held and the entry is off the list. */
+static void
+web_audio_stop(
+	struct web_audio_rendering *playing)
+{
+	/* The thread of the lives takes it apart at its next turn. */
+	webaudio_live_close(playing->live);
+	playing->live = NULL;
+	playing->running = 0;
+
+	/* No wake runs after the watch ends, and nothing of the window is read any more. */
+	webaudio_context_watch(playing->context, NULL, NULL);
+	playing->window = NULL;
+}
+
+/* Opens the live of an AudioContext that has none, held; 0, EINVAL (closed), or the error of the mixer or the live. */
+static int
+web_audio_live_start(
+	struct web_audio_rendering *playing)
+{
+	struct wb_audio_mixer *mixer;
+	struct webaudio_live *live;
+	int error;
+
+	/* A context closed, or whose window went, plays no more. */
+	if (playing == NULL || playing->window == NULL)
+		return EINVAL;
+	if (playing->live != NULL)
+		return 0;
+
+	/* The mixer the media play into, and a live of the graph played into it. */
+	mixer = NULL;
+	error = wb_audio_mixer_process(&mixer);
+	if (error != 0)
+		return error;
+	live = NULL;
+	error = webaudio_live_open(playing->context, mixer, WEBAUDIO_LIVE_THREADED, &live);
+	if (error != 0)
+		return error;
+
+	/* The wake, before the thread can tell anything. */
+	webaudio_context_watch(playing->context, playing->window->host.thread_wake, playing->host);
+
+	/* The list's readers see the live from here. */
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0) {
+		webaudio_live_close(live);
+		return error;
+	}
+	playing->live = live;
+	wb_static_mutex_unlock(&web_audio_lock);
+
+	/* Succeeded: the context can be run. */
+	return 0;
+}
+
+/* liveOpen(context): makes the playing of an AudioContext, held; 0, or the error's number. */
+static int
+web_audio_live_open(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: whether the playing is there. */
+	status = web_audio_live_start(handle->holds.playing);
+	*result = vm_value_int32(status);
+	return 0;
+}
+
+/* liveRun(context, on): plays (1) or holds (0) an AudioContext whose playing was made. */
+static int
+web_audio_live_run(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct web_audio_rendering *playing;
+	double on;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle and the way. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 1, &on);
+	if (status != 0)
+		return status;
+
+	/* One with no playing has nothing to run. */
+	playing = handle->holds.playing;
+	if (playing == NULL || playing->live == NULL)
+		return 0;
+
+	/* The live, and what the list's readers take it for. */
+	webaudio_live_run(playing->live, on != 0.0);
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0)
+		return error;
+	playing->running = on != 0.0;
+	wb_static_mutex_unlock(&web_audio_lock);
+
+	/* Succeeded: it plays or holds. */
+	return 0;
+}
+
+/* liveStir(context): has the thread look at an AudioContext again at once, as a source was started. */
+static int
+web_audio_live_stir(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: one that plays is stirred. */
+	if (handle->holds.playing != NULL && handle->holds.playing->live != NULL)
+		webaudio_live_stir(handle->holds.playing->live);
+	return 0;
+}
+
+/* liveClose(context): ends an AudioContext's playing for good. */
+static int
+web_audio_live_close(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	int error;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+	if (handle->holds.playing == NULL)
+		return 0;
+
+	/* Off the list, so that it counts no more, and silent; its handle frees the entry. */
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0)
+		return error;
+	web_audio_unlist(handle->holds.playing);
+	web_audio_stop(handle->holds.playing);
+	wb_static_mutex_unlock(&web_audio_lock);
+
+	/* Succeeded: it is closed. */
+	return 0;
+}
+
+/*
+ * livePosition(context, what): where the sound of an AudioContext is: 0 the
+ * seconds heard, 1 the seconds computed and not heard, 2 the performance.now()
+ * of its window at that moment, 3 the time of the window's turn (-1 for one
+ * closed).  The others are 0 until it plays and once it is closed.
+ */
+static int
+web_audio_live_position(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct web_audio_handle *handle;
+	struct web_audio_rendering *playing;
+	struct webaudio_live_position position;
+	double what;
+	double now;
+	double passed;
+	uint64_t mono;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* The context's handle and what is asked. */
+	handle = NULL;
+	status = web_audio_of(realm, js_argument(args, count, 0), WEB_AUDIO_HANDLE_CONTEXT, &handle);
+	if (status != 0)
+		return status;
+	status = web_audio_number(realm, args, count, 1, &what);
+	if (status != 0)
+		return status;
+
+	/* The time of the turn: the same for every read within one task. */
+	playing = handle->holds.playing;
+	if (what == (double)WEB_AUDIO_POSITION_TURN) {
+		*result = vm_value_number(-1.0);
+		if (playing != NULL && playing->window != NULL)
+			*result = vm_value_number(playing->window->now);
+		return 0;
+	}
+
+	/* One that does not play has heard nothing. */
+	*result = vm_value_number(0.0);
+	if (playing == NULL || playing->window == NULL || playing->live == NULL)
+		return 0;
+
+	/* Where the live says it is. */
+	webaudio_live_position(playing->live, &position);
+	if (what == (double)WEB_AUDIO_POSITION_HEARD) {
+		*result = vm_value_number(position.heard);
+		return 0;
+	}
+	if (what == (double)WEB_AUDIO_POSITION_WAITING) {
+		*result = vm_value_number(position.waiting);
+		return 0;
+	}
+
+	/* The window's performance.now() at that moment: the time it reads, less what passed since. */
+	now = bind_window_current_time(playing->window);
+	mono = wb_os_monotonic_ns();
+	passed = 0.0;
+	if (mono > position.time_ns)
+		passed = (double)(mono - position.time_ns) / 1.0e6;
+	now -= passed;
+	if (now < 0.0)
+		now = 0.0;
+
+	/* Succeeded: the time. */
+	*result = vm_value_number(now);
+	return 0;
+}
+
+/* activated(): whether the page may play: its window has had a user's activation, or the environment allows it anyway. */
+static int
+web_audio_activated(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int activated;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The environment allows it, or the window was touched. */
+	wb_once_run(&web_audio_autoplay_once, web_audio_autoplay_read, NULL);
+	window = bind_window_of(realm);
+	activated = web_audio_autoplay;
+	if (window != NULL && window->activated)
+		activated = 1;
+
+	/* Succeeded: the answer. */
+	*result = vm_value_boolean(activated);
+	return 0;
+}
+
+/* Reads whether the environment allows an AudioContext to play without a user's activation. */
+static void
+web_audio_autoplay_read(
+	void *argument)
+{
+	const char *value;
+	int differs;
+
+	UNUSED_PARAMETER(argument);
+
+	/* Only BROWSER_AUTOPLAY=1 does. */
+	value = getenv("BROWSER_AUTOPLAY");
+	if (value == NULL)
+		return;
+	differs = strcmp(value, "1");
+	if (differs == 0)
+		web_audio_autoplay = 1;
+}
+
+/*
+ * contextCount(limit): the AudioContexts of the page that are not closed.
+ *
+ * One the page forgot stays counted until it is collected, which the garbage
+ * of small cells alone may never bring: from half of a limit that is given on,
+ * a collection is asked for.
+ */
+static int
+web_audio_context_count(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	double limit;
+	uint32_t found;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_int32(0);
+
+	/* The window's page. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* How many the page may have, when the caller says. */
+	limit = 0.0;
+	if (count >= 1U) {
+		error = vm_to_number(realm, args[0], &limit);
+		if (error != 0)
+			return error;
+	}
+
+	/* Those it has. */
+	error = web_audio_count_contexts(window->host.context, &found);
+	if (error != 0)
+		return error;
+
+	/*
+	 * Near the limit the forgotten ones are to go: at the next place that
+	 * may finalize them, or at once where a collection does that.
+	 */
+	if (count >= 1U && (double)found >= limit / 2.0) {
+#if VM_HEAP_NEW
+		vm_heap_want_collect(realm->heap);
+#else
+		vm_heap_collect(realm->heap);
+		error = web_audio_count_contexts(window->host.context, &found);
+		if (error != 0)
+			return error;
+#endif
+	}
+
+	/* Succeeded: the count. */
+	*result = vm_value_number((double)found);
+	return 0;
+}
+
+/* Counts the listed contexts of a host that play in real time. */
+static int
+web_audio_count_contexts(
+	const void *host,
+	uint32_t *count)
+{
+	struct web_audio_rendering *rendering;
+	uint32_t found;
+	int error;
+
+	/* Each of the host's on the list; the lock is not held over a collection, whose finalizers take it. */
+	error = wb_static_mutex_lock(&web_audio_lock);
+	if (error != 0)
+		return error;
+	found = 0;
+	for (rendering = web_audio_renderings; rendering != NULL; rendering = rendering->next) {
+		if (rendering->online && rendering->host == host)
+			found++;
+	}
+	wb_static_mutex_unlock(&web_audio_lock);
+
+	/* Succeeded: how many. */
+	*count = found;
 	return 0;
 }

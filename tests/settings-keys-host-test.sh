@@ -133,6 +133,21 @@ key=window.opacity value=98
 key=window.opacity value=99
 END
 
+# The Touchpad page: the speed (7), acceleration (8), scroll speed (18) and natural (9) controls; the scroll speed (25 to 300
+# by 5, 100) is sent while its slider moves and again when it is let go.
+run touchpad touchpad \
+	key=15 key=15 key=15 key=106 key=105 key=15
+check touchpad <<'END'
+KEYS control=7
+KEYS control=8
+KEYS control=18
+key=touchpad.scroll-speed value=105
+key=touchpad.scroll-speed value=105
+key=touchpad.scroll-speed value=100
+key=touchpad.scroll-speed value=100
+KEYS control=9
+END
+
 # Home has no control of its own: Tab does nothing.
 run home home key=15 key=57 key=106
 check home </dev/null

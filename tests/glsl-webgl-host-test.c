@@ -21,7 +21,7 @@
  * Nothing here is evidence about any GPU.
  */
 
-const char *webgl_front_end(const unsigned int *words, unsigned long count, int fragment);
+const char *webgl_front_end(const unsigned int *words, unsigned long count, int fragment, int arrays);
 
 #ifdef WEBGL_TEST_FRONT_END
 
@@ -58,17 +58,20 @@ kern_free(
 }
 
 /*
- * Parses a module as the GPU drivers do (with the GHCI profile): NULL when
- * it is taken, the reason when it is refused.
+ * Parses a module as the GPU drivers do (with the GHCI profile, and with
+ * arrays as a driver that binds arrays of samplers does): NULL when it is
+ * taken, the reason when it is refused.
  */
 const char *
 webgl_front_end(
 	const unsigned int *words,
 	unsigned long count,
-	int fragment)
+	int fragment,
+	int arrays)
 {
 	struct drv_gpu_compile_diagnostic diagnostic;
 	struct drv_gpu_shader_ir *ir;
+	uint32_t features;
 	unsigned stage;
 	int error;
 
@@ -76,11 +79,14 @@ webgl_front_end(
 	stage = DRV_GPU_STAGE_VERTEX;
 	if (fragment)
 		stage = DRV_GPU_STAGE_FRAGMENT;
+	features = DRV_GPU_SPIRV_FEATURES_GHCI;
+	if (arrays)
+		features |= DRV_GPU_SPIRV_FEATURE_SAMPLER_ARRAYS;
 
 	/* Parsed, and what it made released. */
 	ir = NULL;
 	memset(&diagnostic, 0, sizeof(diagnostic));
-	error = drv_gpu_shader_parse_features(words, (uint32_t)count, stage, DRV_GPU_SPIRV_FEATURES_GHCI, &ir, &diagnostic);
+	error = drv_gpu_shader_parse_features(words, (uint32_t)count, stage, features, &ir, &diagnostic);
 	if (ir != NULL)
 		drv_gpu_shader_ir_free(ir);
 	if (error == 0)
@@ -136,6 +142,27 @@ webgl_front_end(
 #define OP_ACCESS_CHAIN			65U
 #define OP_VECTOR_EXTRACT_DYNAMIC	77U
 #define OP_I_ADD			128U
+#define OP_I_EQUAL			170U
+#define OP_F_ADD			129U
+#define OP_TYPE_ARRAY			28U
+#define OP_TYPE_POINTER			32U
+#define OP_VARIABLE			59U
+#define OP_ATOMIC_I_ADD			234U
+#define OP_IMAGE_SAMPLE_FIRST		87U
+#define OP_IMAGE_SAMPLE_LAST		90U
+#define OP_CONSTANT_COMPOSITE		44U
+#define OP_COMPOSITE_EXTRACT		81U
+#define OP_IMAGE_FETCH			95U
+#define OP_F_DIV			136U
+
+/* The image operands of a lookup. */
+#define IMAGE_BIAS			1U
+#define IMAGE_LOD			2U
+#define IMAGE_GRAD			4U
+#define IMAGE_CONST_OFFSET		8U
+
+/* GLSL.std.450's InterpolateAtCentroid. */
+#define STD450_INTERPOLATE_AT_CENTROID	76U
 
 /* GLSL.std.450's UMin. */
 #define STD450_UMIN	38U
@@ -169,6 +196,20 @@ struct subscripts {
 	 * run time (with or without WebGL), so those are only noted.
 	 */
 	int taken;
+};
+
+/*
+ * One form of OpenGL ES 3.00's texture functions: its name, its types (the
+ * sampler, then each argument: D a 2D, E a 3D, R a 2D array sampler of any
+ * texel type, s a 2D, q a cube, p a 2D array shadow one; 2 3 4 a vec, j k an
+ * ivec2 or ivec3, i an int, f a float), the image operands its lookup has in
+ * a fragment shader, and whether it divides by the coordinate's last part.
+ */
+struct lookup {
+	const char *function;
+	const char *types;
+	unsigned operands;
+	int projected;
 };
 
 /* The checks that failed. */
@@ -238,6 +279,22 @@ static void expect_depth(const char *name, unsigned webgl, unsigned outer, unsig
 static void test_depth(void);
 static void expect_size(const char *name, unsigned webgl, const char *body, unsigned statements, unsigned calls, const char *message);
 static void test_module_size(void);
+static int sampler_chains(const uint32_t *words, size_t count, unsigned *chains);
+static unsigned lookups(const uint32_t *words, size_t count);
+static void test_sampler_arrays(void);
+static void test_fragment_outputs(void);
+static void expect_compute(const char *name, const char *source, const char *message, unsigned atomics);
+static void test_picked_components(void);
+static const uint32_t *made_by(const uint32_t *words, size_t count, uint32_t id);
+static void lookup_source(const struct lookup *form, const char *prefix, int fragment, const char *offset, struct source *source);
+static int lookup_offset_right(const uint32_t *words, size_t count, uint32_t id, char code);
+static int lookup_right(const uint32_t *words, size_t count, const struct lookup *form, int fragment);
+static void check_lookup_form(const struct lookup *form, const char *prefix, int fragment);
+static void expect_lookup_error(const struct lookup *form, int fragment, unsigned webgl, const char *offset, const char *message);
+static void test_texture_forms(void);
+static void expect_version(const char *name, unsigned version, const char *source, const char *message);
+static void test_overloads(void);
+static void test_draw_buffers(void);
 
 int
 main(
@@ -274,6 +331,12 @@ main(
 	test_structs();
 	test_depth();
 	test_module_size();
+	test_sampler_arrays();
+	test_fragment_outputs();
+	test_picked_components();
+	test_texture_forms();
+	test_overloads();
+	test_draw_buffers();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -993,7 +1056,7 @@ definition(
  * Reports whether every subscript of a module is a constant or the UMin of
  * something and a last element the case names (lasts: a bit for each), and
  * nothing takes a vector's component by a computed index.  clamps counts
- * the UMins.
+ * the UMins, and those a subscript of a sampler array is compared by.
  */
 static int
 inside(
@@ -1016,6 +1079,14 @@ inside(
 			return 0;
 		if (opcode == OP_VECTOR_EXTRACT_DYNAMIC)
 			return 0;
+		if (opcode == OP_I_EQUAL) {
+			made = definition(words, count, words[at + 3U]);
+			if (made != NULL && (made[0] & 0xffffU) == OP_EXT_INST && made[4] == STD450_UMIN) {
+				last = definition(words, count, made[6]);
+				if (last != NULL && last[3] < 32U && (lasts & (1U << last[3])) != 0U)
+					(*clamps)++;
+			}
+		}
 		if (opcode != OP_ACCESS_CHAIN)
 			continue;
 
@@ -1193,7 +1264,7 @@ check_subscripts(
 		if (!inside(words, count, check->lasts, &clamps))
 			passed = 0;
 		write_module(check->name, stage, words, count);
-		refused = webgl_front_end(words, count, stage == GLSL_STAGE_FRAGMENT);
+		refused = webgl_front_end(words, count, stage == GLSL_STAGE_FRAGMENT, 0);
 		if (refused == NULL)
 			continue;
 		if (check->taken) {
@@ -1328,29 +1399,38 @@ test_once(
 		{ "swizzle of a computed index", "vec4 f() { return vec4(u); }\n"
 		  "void main() { int i = n; color = vec4(f()[i++]) + f().xy.yx.xxxx; }\n", 1U },
 		{ "matrix", "void main() { mat3 a; int i = n; a[i++][i++] += 1.0; color = vec4(a[0], 1.0); }\n", 2U },
+		{ "component of a swizzle added to", "void main() { vec4 a[3]; int i = n; a[i++].zyx[n] += 1.0; color = a[0]; }\n", 1U },
+		{ "component of a swizzle stepped", "void main() { vec4 a[3]; int i = n; a[i++].zyx[n]++; color = a[0]; }\n", 1U },
+		{ "component of a swizzle given", "void g(inout float x) { x = u; }\n"
+		  "void main() { vec4 a[3]; int i = n; g(a[i++].zyx[n]); color = a[0]; }\n", 1U },
+		{ "component of two swizzles", "void main() { vec4 a[3]; int i = n; a[i++].xy.yx[n] = u; color = a[0]; }\n", 1U },
 	};
 	struct subscripts check;
 	struct glsl_program program;
 	struct source source;
 	char label[128];
 	unsigned additions;
+	unsigned webgl;
 	size_t index;
 	int linked;
 
+	/* Each shader as a web page's, then as any other program's. */
+	for (webgl = 0U; webgl <= 2U; webgl += 2U)
 	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
 		source.text = NULL;
 		append(&source, head);
 		append(&source, cases[index].body);
 		check.name = cases[index].name;
-		check.webgl = 2U;
+		check.webgl = webgl;
 		check.vertex = vertex;
 		check.fragment = source.text;
 		linked = link_case(&check, &program);
 		if (linked) {
 			additions = instructions(program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT], OP_I_ADD);
-			snprintf(label, sizeof(label), "once: %s (%u additions)", cases[index].name, additions);
+			snprintf(label, sizeof(label), "once: %s, webgl %u (%u additions)", cases[index].name, webgl, additions);
 			report(label, additions == cases[index].additions, NULL);
-			write_module(cases[index].name, GLSL_STAGE_FRAGMENT, program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT]);
+			snprintf(label, sizeof(label), "once %u %s", webgl, cases[index].name);
+			write_module(label, GLSL_STAGE_FRAGMENT, program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT]);
 			glsl_program_free(&program);
 		}
 		free(source.text);
@@ -1402,7 +1482,7 @@ check_module(
 	words = program.code[GLSL_STAGE_FRAGMENT];
 	count = program.words[GLSL_STAGE_FRAGMENT];
 	write_module(label, GLSL_STAGE_FRAGMENT, words, count);
-	refused = webgl_front_end(words, count, 1);
+	refused = webgl_front_end(words, count, 1, 0);
 	report(label, refused == NULL, refused);
 	glsl_program_free(&program);
 }
@@ -1941,6 +2021,10 @@ test_early_returns(
 		{ "a return after 300 statements", "", "if (x > 0.5) return 1.0;\nreturn x;\n" },
 		{ "a return in a block after 300 statements", "{\n", "if (x > 0.5) { return 1.0; }\n}\nreturn x;\n" },
 		{ "a return before 300 statements", "if (x > 0.5) return 1.0;\n", "return x;\n" },
+		{ "a return 40 blocks deep", "",
+		  "{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{{\n"
+		  "if (x > 0.5) return 1.0;\n"
+		  "}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}\nreturn x;\n" },
 	};
 	static const char *vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
 	struct subscripts check;
@@ -2507,6 +2591,1044 @@ test_module_size(
 	/* A store of a constant takes none: 400 calls of 1000 of them are 1.2 million words. */
 	expect_size("size: words past 1048576", 2U, "a = 1.0; ", 1000U, 400U, LOG_LARGE);
 	expect_size("size: words past 1048576, not WebGL", 0U, "a = 1.0; ", 1000U, 400U, NULL);
+}
+
+/*
+ * Reports whether every access chain into an array of samplers takes only
+ * constants, and counts the chains.
+ */
+static int
+sampler_chains(
+	const uint32_t *words,
+	size_t count,
+	unsigned *chains)
+{
+	static uint32_t arrays[256];
+	static uint32_t pointers[256];
+	static uint32_t variables[256];
+	const uint32_t *made;
+	unsigned array_count;
+	unsigned pointer_count;
+	unsigned variable_count;
+	unsigned opcode;
+	unsigned length;
+	unsigned found;
+	unsigned index;
+	unsigned other;
+	size_t at;
+
+	/* The types and variables come before the code that reaches them. */
+	array_count = 0U;
+	pointer_count = 0U;
+	variable_count = 0U;
+	found = 0U;
+	for (at = 5U; at < count; at += length) {
+		length = words[at] >> 16;
+		opcode = words[at] & 0xffffU;
+		if (length == 0U)
+			return 0;
+		if (opcode == OP_TYPE_ARRAY && array_count < 256U)
+			arrays[array_count++] = words[at + 1U];
+		if (opcode == OP_TYPE_POINTER && words[at + 2U] == 0U) {
+			for (index = 0U; index < array_count; index++) {
+				if (arrays[index] == words[at + 3U] && pointer_count < 256U)
+					pointers[pointer_count++] = words[at + 1U];
+			}
+		}
+		if (opcode == OP_VARIABLE) {
+			for (index = 0U; index < pointer_count; index++) {
+				if (pointers[index] == words[at + 1U] && variable_count < 256U)
+					variables[variable_count++] = words[at + 2U];
+			}
+		}
+		if (opcode != OP_ACCESS_CHAIN)
+			continue;
+
+		/* A chain into one of the arrays: each index a constant. */
+		for (other = 0U; other < variable_count; other++) {
+			if (variables[other] != words[at + 3U])
+				continue;
+			found++;
+			for (index = 4U; index < length; index++) {
+				made = definition(words, count, words[at + index]);
+				if (made == NULL || (made[0] & 0xffffU) != OP_CONSTANT)
+					return 0;
+			}
+		}
+	}
+
+	/* Succeeded: every chain is constant. */
+	*chains = found;
+	return 1;
+}
+
+/* Counts a module's texture lookups. */
+static unsigned
+lookups(
+	const uint32_t *words,
+	size_t count)
+{
+	unsigned opcode;
+	unsigned found;
+
+	found = 0U;
+	for (opcode = OP_IMAGE_SAMPLE_FIRST; opcode <= OP_IMAGE_SAMPLE_LAST; opcode++)
+		found += instructions(words, count, opcode);
+
+	/* Succeeded: how many there are. */
+	return found;
+}
+
+/*
+ * A sampler of an array at a computed subscript: each element is looked up
+ * in a selection of its own, so no chain into the array takes anything but
+ * a constant, and the other arguments are evaluated once.
+ */
+static void
+test_sampler_arrays(
+	void)
+{
+	static const char *flat1 = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+	static const char *flat110 = "#version 110\nvoid main() { gl_Position = vec4(0.0); }\n";
+	static const struct {
+		const char *name;
+		unsigned webgl;
+		const char *vertex;
+		const char *fragment;
+		unsigned stage;
+		unsigned elements;
+		unsigned additions;
+	} cases[] = {
+		{ "choice in a loop", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[3];\nvoid main() { for (int i = 0; i < 3; i++) gl_FragColor = texture2D(t[i], vec2(u)); }\n",
+		  GLSL_STAGE_FRAGMENT, 3U, 0U },
+		{ "choice through two functions", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[2];\nvec4 f(sampler2D s, vec2 p) { return texture2D(s, p); }\n"
+		  "vec4 g(sampler2D s) { return f(s, vec2(u)); }\nvoid main() { for (int i = 0; i < 2; i++) gl_FragColor = g(t[i]); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, 0U },
+		{ "choice by an index expression", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[4];\nvoid main() { for (int i = 0; i < 2; i++) gl_FragColor = texture2D(t[i * 2 + 1], vec2(u)); }\n",
+		  GLSL_STAGE_FRAGMENT, 4U, 0U },
+		{ "choice of a cube", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform samplerCube c[2];\nvoid main() { for (int i = 0; i < 2; i++) gl_FragColor = textureCube(c[i], vec3(u, 1.0, 0.0)); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, 0U },
+		{ "choice with a level in a vertex shader", 1U,
+		  "uniform sampler2D t[2];\nattribute vec4 p;\nvoid main() { for (int i = 0; i < 2; i++) gl_Position = texture2DLod(t[i], p.xy, 0.0); }\n",
+		  FRAGMENT_HEADER "void main() { gl_FragColor = vec4(0.0); }\n",
+		  GLSL_STAGE_VERTEX, 2U, 0U },
+		{ "choice projected", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[2];\nvoid main() { for (int i = 0; i < 2; i++) gl_FragColor = texture2DProj(t[i], vec3(u, u, 1.0)); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, 0U },
+		{ "choice of an argument once", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[2];\nvec2 p() { return vec2(u + 1.0); }\n"
+		  "void main() { for (int i = 0; i < 2; i++) gl_FragColor = texture2D(t[i], p()); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, 1U },
+		{ "choice outside a web page", 0U, NULL,
+		  "#version 110\nuniform sampler2D t[3];\nuniform int n;\nvoid main() { gl_FragColor = texture2D(t[n], vec2(0.5)); }\n",
+		  GLSL_STAGE_FRAGMENT, 3U, 0U },
+		{ "choice outside a web page, two functions", 0U, NULL,
+		  "#version 120\nuniform sampler2D t[2];\nuniform int n;\nvec4 f(sampler2D s) { return texture2D(s, vec2(0.5)); }\n"
+		  "vec4 g(sampler2D s) { return f(s) + f(s); }\nvoid main() { gl_FragColor = g(t[n]); }\n",
+		  GLSL_STAGE_FRAGMENT, 2U, 0U },
+		{ "constant element", 1U, NULL,
+		  FRAGMENT_HEADER "uniform float u;\nuniform sampler2D t[2];\nvoid main() { gl_FragColor = texture2D(t[1], vec2(u)); }\n",
+		  GLSL_STAGE_FRAGMENT, 1U, 0U },
+	};
+	struct subscripts check;
+	struct glsl_program program;
+	const uint32_t *words;
+	const char *refused;
+	char label[160];
+	unsigned chains;
+	unsigned looked;
+	unsigned wanted;
+	unsigned additions;
+	size_t index;
+	size_t count;
+	int linked;
+	int constant;
+
+	/* Each shader. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		memset(&check, 0, sizeof(check));
+		check.name = cases[index].name;
+		check.webgl = cases[index].webgl;
+		check.vertex = cases[index].vertex;
+		if (check.vertex == NULL)
+			check.vertex = cases[index].webgl != 0U ? flat1 : flat110;
+		check.fragment = cases[index].fragment;
+		linked = link_case(&check, &program);
+		if (!linked)
+			continue;
+
+		/* The stage that samples. */
+		words = program.code[cases[index].stage];
+		count = program.words[cases[index].stage];
+		chains = 0U;
+		constant = sampler_chains(words, count, &chains);
+		looked = lookups(words, count);
+		wanted = cases[index].elements;
+		if (strcmp(cases[index].name, "choice outside a web page, two functions") == 0)
+			wanted *= 2U;
+		additions = instructions(words, count, OP_F_ADD);
+		snprintf(label, sizeof(label), "sampler array: %s (%u lookups, %u chains)", cases[index].name, looked, chains);
+		report(label, constant && looked == wanted && chains >= 1U &&
+		       (cases[index].additions == 0U || additions == cases[index].additions), NULL);
+		write_module(cases[index].name, cases[index].stage, words, count);
+		refused = webgl_front_end(words, count, cases[index].stage == GLSL_STAGE_FRAGMENT, 1);
+		snprintf(label, sizeof(label), "sampler array: the drivers' parser takes %s", cases[index].name);
+		report(label, refused == NULL, refused);
+		glsl_program_free(&program);
+	}
+}
+
+/*
+ * OpenGL ES 3.00 and later index an array of fragment outputs by constants
+ * only; a component of one is indexed as any vector is.
+ */
+static void
+test_fragment_outputs(
+	void)
+{
+	static const char *message = "an array of fragment outputs takes a constant index in OpenGL ES 3.00 and 3.10";
+	static const char *head = "#version 300 es\nprecision mediump float;\nuniform int n;\nout vec4 c[4];\n";
+	static const struct {
+		const char *name;
+		const char *body;
+		int allowed;
+	} cases[] = {
+		{ "an output at a computed index", "void main() { c[n] = vec4(0.0); }\n", 0 },
+		{ "an output at a loop index", "void main() { for (int i = 0; i < 4; i++) c[i] = vec4(0.0); }\n", 0 },
+		{ "a component of an output at a computed index", "void main() { c[n].x = 1.0; }\n", 0 },
+		{ "a component at a computed index", "void main() { c[0][n] = 1.0; }\n", 1 },
+		{ "an output at a constant index", "void main() { c[2] = vec4(0.0); }\n", 1 },
+	};
+	static const char *old = "precision mediump float;\nvoid main() { for (int i = 0; i < 1; i++) gl_FragData[i] = vec4(1.0); }\n";
+	struct glsl_shader *shader;
+	struct source source;
+	char label[128];
+	char *log;
+	size_t index;
+
+	/* Each body in a web page, then the same in OpenGL ES 3.10. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.text = NULL;
+		append(&source, head);
+		append(&source, cases[index].body);
+		snprintf(label, sizeof(label), "fragment outputs: %s", cases[index].name);
+		if (cases[index].allowed)
+			expect_ok(label, 2U, GLSL_STAGE_FRAGMENT, 0U, source.text);
+		else
+			expect_log(label, 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, message);
+		free(source.text);
+
+		source.text = NULL;
+		append(&source, "#version 310 es\nprecision mediump float;\nuniform int n;\nlayout(location = 0) out vec4 c[4];\n");
+		append(&source, cases[index].body);
+		log = NULL;
+		shader = glsl_compile(GLSL_STAGE_FRAGMENT, source.text, 310U, &log);
+		snprintf(label, sizeof(label), "fragment outputs: %s, 3.10", cases[index].name);
+		if (cases[index].allowed)
+			report(label, shader != NULL, log);
+		else
+			report(label, shader == NULL && log != NULL && strstr(log, message) != NULL, log);
+		glsl_shader_free(shader);
+		free(log);
+		free(source.text);
+	}
+
+	/* WebGL 1's gl_FragData is as it was. */
+	expect_ok("fragment outputs: gl_FragData at a loop index", 1U, GLSL_STAGE_FRAGMENT, 0U, old);
+}
+
+/* A compute shader that links, with that many atomics, or whose log says message. */
+static void
+expect_compute(
+	const char *name,
+	const char *source,
+	const char *message,
+	unsigned atomics)
+{
+	struct glsl_program program;
+	struct glsl_shader *shader;
+	char *log;
+	int status;
+	int passed;
+
+	log = NULL;
+	shader = glsl_compile(GLSL_STAGE_COMPUTE, source, 310U, &log);
+	if (shader == NULL) {
+		report(name, 0, log);
+		free(log);
+		return;
+	}
+	free(log);
+	log = NULL;
+	status = glsl_link_compute(shader, &program, &log);
+	glsl_shader_free(shader);
+	if (message != NULL) {
+		report(name, status != 0 && log != NULL && strstr(log, message) != NULL, log);
+		free(log);
+		if (status == 0)
+			glsl_program_free(&program);
+		return;
+	}
+	passed = status == 0 &&
+		 instructions(program.code[GLSL_STAGE_COMPUTE], program.words[GLSL_STAGE_COMPUTE], OP_ATOMIC_I_ADD) == atomics;
+	report(name, passed, log);
+	if (status == 0) {
+		write_module(name, GLSL_STAGE_COMPUTE, program.code[GLSL_STAGE_COMPUTE], program.words[GLSL_STAGE_COMPUTE]);
+		glsl_program_free(&program);
+	}
+	free(log);
+}
+
+/*
+ * A component picked from a swizzle where it is not only loaded and stored:
+ * an atomic (not lowered for a computed subscript) and an interpolation.
+ */
+static void
+test_picked_components(
+	void)
+{
+	static const char *head = "#version 310 es\nlayout(local_size_x = 1) in;\n"
+		"layout(std430, binding = 0) buffer B { uvec4 v; int n; };\n";
+	static const char *vertex = "#version 400\nout vec4 v;\nvoid main() { v = vec4(1.0); gl_Position = v; }\n";
+	static const char *fragment = "#version 400\nin vec4 v;\nuniform int n;\nout vec4 c;\n"
+		"void main() { c = vec4(interpolateAtCentroid(v.zyx[n]), interpolateAtCentroid(v.zyx[1]), 0.0, 1.0); }\n";
+	struct subscripts check;
+	struct glsl_program program;
+	struct source source;
+	int linked;
+
+	/* An atomic at a constant component of a swizzle is made; a computed one is not lost without a word. */
+	source.text = NULL;
+	append(&source, head);
+	append(&source, "void main() { atomicAdd(v.zyx[1], 1u); atomicAdd(v.yx.x, 1u); }\n");
+	expect_compute("picked: atomics at a component of a swizzle", source.text, NULL, 2U);
+	free(source.text);
+	source.text = NULL;
+	append(&source, head);
+	append(&source, "void main() { atomicAdd(v.zyx[n], 1u); }\n");
+	expect_compute("picked: an atomic at a computed component of a swizzle", source.text,
+		       "an atomic cannot take a component of a swizzle picked by a computed subscript", 0U);
+	free(source.text);
+
+	/* A storage buffer's component written and read, and a uniform's read, through a swizzle. */
+	source.text = NULL;
+	append(&source, "#version 310 es\nlayout(local_size_x = 1) in;\nuniform vec4 u;\nuniform int k;\n"
+		"layout(std430, binding = 0) buffer B { bvec4 b; vec4 v; int n; };\n"
+		"void main() { v.zyx[n] = u.wzyx[k]; v.zyx[n] += 1.0; b.zyx[n] = !b.yx[k]; }\n");
+	expect_compute("picked: a storage buffer's and a uniform's component", source.text, NULL, 0U);
+	free(source.text);
+
+	/* An input interpolated at a component of a swizzle. */
+	memset(&check, 0, sizeof(check));
+	check.name = "picked interpolation";
+	check.vertex = vertex;
+	check.fragment = fragment;
+	linked = link_case(&check, &program);
+	if (linked) {
+		write_module(check.name, GLSL_STAGE_FRAGMENT, program.code[GLSL_STAGE_FRAGMENT], program.words[GLSL_STAGE_FRAGMENT]);
+		report("picked: interpolation", 1, NULL);
+		glsl_program_free(&program);
+	}
+}
+
+/* Returns the instruction of a module that made an id, or NULL: constants, extracts and divisions only. */
+static const uint32_t *
+made_by(
+	const uint32_t *words,
+	size_t count,
+	uint32_t id)
+{
+	size_t at;
+	unsigned opcode;
+	unsigned length;
+
+	/* Each instruction of the kinds the lookups' operands may be. */
+	for (at = 5U; at < count; at += length) {
+		length = words[at] >> 16;
+		opcode = words[at] & 0xffffU;
+		if (length == 0U)
+			break;
+		if (opcode != OP_CONSTANT && opcode != OP_CONSTANT_COMPOSITE && opcode != OP_COMPOSITE_EXTRACT && opcode != OP_F_DIV)
+			continue;
+		if (words[at + 2U] == id)
+			return words + at;
+	}
+
+	/* Not one of them. */
+	return NULL;
+}
+
+/* Writes a shader of one stage that makes one call of a form, its offset argument the text given. */
+static void
+lookup_source(
+	const struct lookup *form,
+	const char *prefix,
+	int fragment,
+	const char *offset,
+	struct source *source)
+{
+	const char *sampler;
+	const char *argument;
+	char text[160];
+	size_t index;
+
+	/* The sampler's type by its letter. */
+	sampler = "sampler2D";
+	if (form->types[0] == 'E')
+		sampler = "sampler3D";
+	if (form->types[0] == 'R')
+		sampler = "sampler2DArray";
+	if (form->types[0] == 's')
+		sampler = "sampler2DShadow";
+	if (form->types[0] == 'q')
+		sampler = "samplerCubeShadow";
+	if (form->types[0] == 'p')
+		sampler = "sampler2DArrayShadow";
+
+	/* The declarations, and main's start with the call's. */
+	source->length = 0U;
+	append(source, "#version 300 es\nprecision highp float;\nprecision highp int;\nuniform vec4 u;\nuniform int n;\n");
+	snprintf(text, sizeof(text), "uniform highp %s%s s;\n", prefix, sampler);
+	append(source, text);
+	if (fragment) {
+		snprintf(text, sizeof(text), "out vec4 color;\nvoid main() { color = vec4(%s(s", form->function);
+	} else {
+		snprintf(text, sizeof(text), "void main() { gl_Position = vec4(%s(s", form->function);
+	}
+	append(source, text);
+
+	/* Each argument after the sampler: the coordinate, then levels, biases, gradients and the offset. */
+	for (index = 1U; form->types[index] != '\0'; index++) {
+		argument = "u.w";
+		switch (form->types[index]) {
+		case '2':
+			argument = index == 1U ? "u.xy" : "u.zw";
+			break;
+		case '3':
+			argument = index == 1U ? "u.xyz" : "u.yzw";
+			break;
+		case '4':
+			argument = "u";
+			break;
+		case 'i':
+			argument = "n";
+			break;
+		case 'j':
+			argument = index == 1U ? "ivec2(u.xy)" : offset;
+			break;
+		case 'k':
+			argument = index == 1U ? "ivec3(u.xyz)" : offset;
+			break;
+		default:
+			break;
+		}
+		append(source, ", ");
+		append(source, argument);
+	}
+
+	/* The end of main. */
+	append(source, ")); }\n");
+}
+
+/* Reports whether an id is the constant offset (-8, 7) of a code j, or (-8, 7, 1) of a k. */
+static int
+lookup_offset_right(
+	const uint32_t *words,
+	size_t count,
+	uint32_t id,
+	char code)
+{
+	static const int32_t wanted[3] = { -8, 7, 1 };
+	const uint32_t *composite;
+	const uint32_t *part;
+	unsigned components;
+	unsigned index;
+
+	/* A constant vector of the code's size. */
+	components = code == 'k' ? 3U : 2U;
+	composite = made_by(words, count, id);
+	if (composite == NULL || (composite[0] & 0xffffU) != OP_CONSTANT_COMPOSITE)
+		return 0;
+	if ((composite[0] >> 16) != 3U + components)
+		return 0;
+
+	/* Each component's value. */
+	for (index = 0U; index < components; index++) {
+		part = made_by(words, count, composite[3U + index]);
+		if (part == NULL || (part[0] & 0xffffU) != OP_CONSTANT || (int32_t)part[3] != wanted[index])
+			return 0;
+	}
+
+	/* Succeeded: the offset written. */
+	return 1;
+}
+
+/*
+ * Reports whether a module's one lookup is a form's: its instruction, its
+ * image operands and offset, its divisions, its reference and its gradients
+ * that are not divided.
+ */
+static int
+lookup_right(
+	const uint32_t *words,
+	size_t count,
+	const struct lookup *form,
+	int fragment)
+{
+	const uint32_t *lookup;
+	const uint32_t *made;
+	const uint32_t *part;
+	const char *wide;
+	size_t at;
+	unsigned opcode;
+	unsigned length;
+	unsigned found;
+	unsigned wanted;
+	unsigned operands;
+	unsigned divisions;
+	unsigned last;
+	unsigned reference;
+	unsigned next;
+	unsigned offset_at;
+	unsigned divided;
+	int shadow;
+	int fetch;
+	int differs;
+	char code;
+
+	/* The one image instruction. */
+	lookup = NULL;
+	found = 0U;
+	for (at = 5U; at < count; at += length) {
+		length = words[at] >> 16;
+		opcode = words[at] & 0xffffU;
+		if (length == 0U)
+			return 0;
+		if ((opcode >= OP_IMAGE_SAMPLE_FIRST && opcode <= OP_IMAGE_SAMPLE_LAST) || opcode == OP_IMAGE_FETCH) {
+			lookup = words + at;
+			found++;
+		}
+	}
+	if (found != 1U)
+		return 0;
+
+	/* The instruction: a level in a vertex shader, or where one or gradients are given; Dref's for a shadow sampler. */
+	shadow = form->types[0] == 's' || form->types[0] == 'q' || form->types[0] == 'p';
+	differs = strcmp(form->function, "texelFetchOffset");
+	fetch = differs == 0;
+	operands = form->operands;
+	if (!fragment && (operands & (IMAGE_LOD | IMAGE_GRAD)) == 0U)
+		operands |= IMAGE_LOD;
+	wanted = OP_IMAGE_SAMPLE_FIRST;
+	if ((operands & (IMAGE_LOD | IMAGE_GRAD)) != 0U)
+		wanted += 1U;
+	if (shadow)
+		wanted += 2U;
+	if (fetch)
+		wanted = OP_IMAGE_FETCH;
+	if ((lookup[0] & 0xffffU) != wanted)
+		return 0;
+
+	/* The divisions of a projective lookup: each part of the coordinate, and a shadow one's reference. */
+	divisions = 0U;
+	if (form->projected) {
+		divisions = 2U;
+		if (form->types[0] == 'E' || shadow)
+			divisions = 3U;
+	}
+	divided = instructions(words, count, OP_F_DIV);
+	if (divided != divisions)
+		return 0;
+
+	/* The divisor is the coordinate argument's last component. */
+	last = form->types[1] == '4' ? 3U : 2U;
+	if (form->projected) {
+		made = NULL;
+		for (at = 5U; at < count && made == NULL; at += words[at] >> 16) {
+			if ((words[at] & 0xffffU) == OP_F_DIV)
+				made = words + at;
+		}
+		if (made == NULL)
+			return 0;
+		part = made_by(words, count, made[4]);
+		if (part == NULL || (part[0] & 0xffffU) != OP_COMPOSITE_EXTRACT || part[4] != last)
+			return 0;
+	}
+
+	/* The reference: the component after the coordinate, divided with it. */
+	next = 5U;
+	if (shadow) {
+		reference = form->types[0] == 's' ? 2U : 3U;
+		made = made_by(words, count, lookup[5]);
+		if (made != NULL && form->projected && (made[0] & 0xffffU) == OP_F_DIV)
+			made = made_by(words, count, made[3]);
+		if (made == NULL || (made[0] & 0xffffU) != OP_COMPOSITE_EXTRACT || made[4] != reference)
+			return 0;
+		next = 6U;
+	}
+
+	/* The image operands' mask. */
+	if (operands == 0U)
+		return (lookup[0] >> 16) == next;
+	if ((lookup[0] >> 16) <= next || lookup[next] != operands)
+		return 0;
+
+	/* The operands in the order of their bits: the gradients are not divided, the offset is the one written. */
+	offset_at = next + 1U;
+	if ((operands & IMAGE_BIAS) != 0U)
+		offset_at += 1U;
+	if ((operands & IMAGE_LOD) != 0U)
+		offset_at += 1U;
+	if ((operands & IMAGE_GRAD) != 0U) {
+		for (at = 0U; at < 2U; at++) {
+			made = made_by(words, count, lookup[offset_at + at]);
+			if (made != NULL && (made[0] & 0xffffU) == OP_F_DIV)
+				return 0;
+		}
+		offset_at += 2U;
+	}
+	if ((operands & IMAGE_CONST_OFFSET) == 0U)
+		return (lookup[0] >> 16) == offset_at;
+	if ((lookup[0] >> 16) != offset_at + 1U)
+		return 0;
+
+	/* The offset is the size of the code after the coordinate's. */
+	code = 'j';
+	wide = strchr(form->types + 2, 'k');
+	if (wide != NULL)
+		code = 'k';
+	differs = lookup_offset_right(words, count, lookup[offset_at], code);
+
+	/* Succeeded: whether the offset is the one written. */
+	return differs;
+}
+
+/* One form in a vertex or a fragment shader of a web page: it links, both profiles take it, and its lookup is right. */
+static void
+check_lookup_form(
+	const struct lookup *form,
+	const char *prefix,
+	int fragment)
+{
+	static const char *vertex = "#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n";
+	static const char *flat = "#version 300 es\nprecision mediump float;\nout vec4 c;\nvoid main() { c = vec4(1.0); }\n";
+	struct subscripts check;
+	struct glsl_program program;
+	struct source source;
+	const uint32_t *words;
+	const char *refused;
+	const char *offset;
+	char label[160];
+	size_t count;
+	unsigned stage;
+	int linked;
+
+	/* The shader of the stage that looks up. */
+	offset = strchr(form->types + 2, 'k') != NULL ? "ivec3(-8, 7, 1)" : "ivec2(-8, 7)";
+	source.text = NULL;
+	lookup_source(form, prefix, fragment, offset, &source);
+	snprintf(label, sizeof(label), "lookup: %s %s%s %s", form->function, prefix, form->types, fragment ? "fragment" : "vertex");
+
+	/* Compiled and linked with the other stage. */
+	memset(&check, 0, sizeof(check));
+	check.name = label;
+	check.webgl = 2U;
+	check.vertex = fragment ? vertex : source.text;
+	check.fragment = fragment ? source.text : flat;
+	linked = link_case(&check, &program);
+	free(source.text);
+	if (!linked)
+		return;
+
+	/* The module of the stage, as spirv-val and a driver read it, and its instructions. */
+	stage = fragment ? GLSL_STAGE_FRAGMENT : GLSL_STAGE_VERTEX;
+	words = program.code[stage];
+	count = program.words[stage];
+	write_module(label, stage, words, count);
+	refused = webgl_front_end(words, count, fragment, 0);
+	if (refused == NULL)
+		refused = webgl_front_end(words, count, fragment, 1);
+	report(label, refused == NULL && lookup_right(words, count, form, fragment), refused);
+	glsl_program_free(&program);
+}
+
+/* One form whose call, in a stage and a context, says message (NULL: it compiles). */
+static void
+expect_lookup_error(
+	const struct lookup *form,
+	int fragment,
+	unsigned webgl,
+	const char *offset,
+	const char *message)
+{
+	struct source source;
+	char label[200];
+	unsigned stage;
+
+	/* The shader, and what its compiling says. */
+	source.text = NULL;
+	lookup_source(form, "", fragment, offset, &source);
+	snprintf(label, sizeof(label), "lookup: %s %s %s, webgl %u, %s: %s", form->function, form->types,
+		 fragment ? "fragment" : "vertex", webgl, offset, message != NULL ? message : "compiles");
+	stage = fragment ? GLSL_STAGE_FRAGMENT : GLSL_STAGE_VERTEX;
+	if (message != NULL) {
+		expect_log(label, webgl, stage, 0U, source.text, 0, message);
+	} else if (webgl != 0U) {
+		expect_ok(label, webgl, stage, 0U, source.text);
+	} else {
+		expect_old_ok(label, stage, source.text);
+	}
+	free(source.text);
+}
+
+/*
+ * OpenGL ES 3.00's texture functions the table of the compiler did not have
+ * (GLSL ES 3.00, section 8.8), each in a fragment shader, and those without
+ * a bias in a vertex shader, with every texel type their sampler has; their
+ * offsets constants, and in a web page from -8 to 7.
+ */
+static void
+test_texture_forms(
+	void)
+{
+	static const struct lookup forms[] = {
+		{ "texture", "s3f", IMAGE_BIAS, 0 },
+		{ "texture", "q4f", IMAGE_BIAS, 0 },
+		{ "textureProj", "D3f", IMAGE_BIAS, 1 },
+		{ "textureProj", "D4f", IMAGE_BIAS, 1 },
+		{ "textureProj", "E4f", IMAGE_BIAS, 1 },
+		{ "textureProj", "s4f", IMAGE_BIAS, 1 },
+		{ "textureProj", "s4", 0U, 1 },
+		{ "textureLod", "s3f", IMAGE_LOD, 0 },
+		{ "textureOffset", "E3kf", IMAGE_BIAS | IMAGE_CONST_OFFSET, 0 },
+		{ "textureOffset", "R3jf", IMAGE_BIAS | IMAGE_CONST_OFFSET, 0 },
+		{ "textureOffset", "s3jf", IMAGE_BIAS | IMAGE_CONST_OFFSET, 0 },
+		{ "texelFetchOffset", "Djij", IMAGE_LOD | IMAGE_CONST_OFFSET, 0 },
+		{ "texelFetchOffset", "Ekik", IMAGE_LOD | IMAGE_CONST_OFFSET, 0 },
+		{ "texelFetchOffset", "Rkij", IMAGE_LOD | IMAGE_CONST_OFFSET, 0 },
+		{ "textureProjOffset", "D3j", IMAGE_CONST_OFFSET, 1 },
+		{ "textureProjOffset", "D4j", IMAGE_CONST_OFFSET, 1 },
+		{ "textureProjOffset", "E4k", IMAGE_CONST_OFFSET, 1 },
+		{ "textureProjOffset", "s4j", IMAGE_CONST_OFFSET, 1 },
+		{ "textureProjOffset", "D3jf", IMAGE_BIAS | IMAGE_CONST_OFFSET, 1 },
+		{ "textureProjOffset", "D4jf", IMAGE_BIAS | IMAGE_CONST_OFFSET, 1 },
+		{ "textureProjOffset", "E4kf", IMAGE_BIAS | IMAGE_CONST_OFFSET, 1 },
+		{ "textureProjOffset", "s4jf", IMAGE_BIAS | IMAGE_CONST_OFFSET, 1 },
+		{ "textureLodOffset", "s3fj", IMAGE_LOD | IMAGE_CONST_OFFSET, 0 },
+		{ "textureProjLod", "s4f", IMAGE_LOD, 1 },
+		{ "textureProjLodOffset", "D3fj", IMAGE_LOD | IMAGE_CONST_OFFSET, 1 },
+		{ "textureProjLodOffset", "D4fj", IMAGE_LOD | IMAGE_CONST_OFFSET, 1 },
+		{ "textureProjLodOffset", "E4fk", IMAGE_LOD | IMAGE_CONST_OFFSET, 1 },
+		{ "textureProjLodOffset", "s4fj", IMAGE_LOD | IMAGE_CONST_OFFSET, 1 },
+		{ "textureGrad", "q433", IMAGE_GRAD, 0 },
+		{ "textureGrad", "p422", IMAGE_GRAD, 0 },
+		{ "textureGradOffset", "D222j", IMAGE_GRAD | IMAGE_CONST_OFFSET, 0 },
+		{ "textureGradOffset", "E333k", IMAGE_GRAD | IMAGE_CONST_OFFSET, 0 },
+		{ "textureGradOffset", "R322j", IMAGE_GRAD | IMAGE_CONST_OFFSET, 0 },
+		{ "textureGradOffset", "s322j", IMAGE_GRAD | IMAGE_CONST_OFFSET, 0 },
+		{ "textureGradOffset", "p422j", IMAGE_GRAD | IMAGE_CONST_OFFSET, 0 },
+		{ "textureProjGrad", "D322", IMAGE_GRAD, 1 },
+		{ "textureProjGrad", "D422", IMAGE_GRAD, 1 },
+		{ "textureProjGrad", "E433", IMAGE_GRAD, 1 },
+		{ "textureProjGrad", "s422", IMAGE_GRAD, 1 },
+		{ "textureProjGradOffset", "D322j", IMAGE_GRAD | IMAGE_CONST_OFFSET, 1 },
+		{ "textureProjGradOffset", "D422j", IMAGE_GRAD | IMAGE_CONST_OFFSET, 1 },
+		{ "textureProjGradOffset", "E433k", IMAGE_GRAD | IMAGE_CONST_OFFSET, 1 },
+		{ "textureProjGradOffset", "s422j", IMAGE_GRAD | IMAGE_CONST_OFFSET, 1 },
+	};
+	static const struct lookup present[] = {
+		{ "textureOffset", "D2j", IMAGE_CONST_OFFSET, 0 },
+		{ "textureLodOffset", "E3fk", IMAGE_LOD | IMAGE_CONST_OFFSET, 0 },
+	};
+	static const char *array_vertex = "#version 400\nvoid main() { gl_Position = vec4(0.0); }\n";
+	static const char *array_fragment = "#version 400\nuniform sampler2D t[3];\nuniform int n;\nuniform vec4 u;\nout vec4 c;\n"
+		"void main() { c = textureProjGradOffset(t[n], u.xyz, u.xy, u.zw, ivec2(-8, 7)); }\n";
+	static const char *prefixes[3] = { "", "i", "u" };
+	static const char *outside = "'s offset is outside -8 to 7";
+	const struct lookup *form;
+	struct subscripts check;
+	struct glsl_program program;
+	const uint32_t *words;
+	const char *variable;
+	const char *good;
+	const char *low;
+	const char *high;
+	size_t index;
+	size_t count;
+	unsigned type;
+	unsigned types;
+	int linked;
+	int wide;
+
+	/* The forms of the table. */
+	report("lookup: the table has 43 forms", sizeof(forms) / sizeof(forms[0]) == 43U, NULL);
+
+	/* Each form, in each texel type its sampler has; without a bias, in a vertex shader too. */
+	for (index = 0U; index < sizeof(forms) / sizeof(forms[0]); index++) {
+		form = &forms[index];
+		types = strchr("DER", form->types[0]) != NULL ? 3U : 1U;
+		for (type = 0U; type < types; type++) {
+			check_lookup_form(form, prefixes[type], 1);
+			if ((form->operands & IMAGE_BIAS) == 0U)
+				check_lookup_form(form, prefixes[type], 0);
+		}
+
+		/* A bias is a fragment shader's only. */
+		if ((form->operands & IMAGE_BIAS) != 0U) {
+			good = strchr(form->types + 2, 'k') != NULL ? "ivec3(-8, 7, 1)" : "ivec2(-8, 7)";
+			expect_lookup_error(form, 0, 2U, good, "takes these arguments");
+		}
+	}
+
+	/* Every offset is a constant, and in a web page from -8 to 7 (outside one, any constant). */
+	for (index = 0U; index < sizeof(forms) / sizeof(forms[0]) + sizeof(present) / sizeof(present[0]); index++) {
+		if (index < sizeof(forms) / sizeof(forms[0])) {
+			form = &forms[index];
+		} else {
+			form = &present[index - sizeof(forms) / sizeof(forms[0])];
+		}
+		if ((form->operands & IMAGE_CONST_OFFSET) == 0U)
+			continue;
+
+		/* The texts of the offsets of the form's size. */
+		wide = strchr(form->types + 2, 'k') != NULL;
+		variable = wide ? "ivec3(n, 0, 0)" : "ivec2(n, 0)";
+		good = wide ? "ivec3(-8, 7, -8)" : "ivec2(-8, 7)";
+		low = wide ? "ivec3(0, 0, -9)" : "ivec2(0, -9)";
+		high = wide ? "ivec3(8, 0, 0)" : "ivec2(8, 0)";
+		expect_lookup_error(form, 1, 2U, variable, "'s offset must be a constant expression");
+		expect_lookup_error(form, 1, 2U, good, NULL);
+		expect_lookup_error(form, 1, 2U, low, outside);
+		expect_lookup_error(form, 1, 2U, high, outside);
+		expect_lookup_error(form, 1, 0U, low, NULL);
+	}
+
+	/*
+	 * A sampler of an array at a computed subscript: the new forms are 1.30's
+	 * and on, which refuses one below 4.00 and indexes the array from 4.00.
+	 */
+	memset(&check, 0, sizeof(check));
+	check.name = "lookup: an array of samplers";
+	check.vertex = array_vertex;
+	check.fragment = array_fragment;
+	linked = link_case(&check, &program);
+	if (!linked)
+		return;
+	words = program.code[GLSL_STAGE_FRAGMENT];
+	count = program.words[GLSL_STAGE_FRAGMENT];
+	write_module("lookup array of samplers", GLSL_STAGE_FRAGMENT, words, count);
+	report("lookup: an array of samplers is indexed at run time",
+	       lookups(words, count) == 1U && instructions(words, count, OP_F_DIV) == 2U, NULL);
+	glsl_program_free(&program);
+}
+
+/* A fragment shader outside a web page that compiles (message NULL) or whose log says message. */
+static void
+expect_version(
+	const char *name,
+	unsigned version,
+	const char *source,
+	const char *message)
+{
+	struct glsl_shader *shader;
+	const char *found;
+	char *log;
+	int passed;
+
+	/* Compiled, and the log's text when it must not. */
+	shader = glsl_compile(GLSL_STAGE_FRAGMENT, source, version, &log);
+	passed = shader != NULL;
+	if (message != NULL) {
+		found = NULL;
+		if (log != NULL)
+			found = strstr(log, message);
+		passed = shader == NULL && found != NULL;
+	}
+	report(name, passed, log);
+	glsl_shader_free(shader);
+	free(log);
+}
+
+/*
+ * OpenGL ES 1.00 lets a shader overload a built-in's name with other
+ * parameter types; the same types, and any from 3.00 or in another version's
+ * language, stay as they were.
+ */
+static void
+test_overloads(
+	void)
+{
+	static const char *head = FRAGMENT_HEADER "uniform float u;\nuniform sampler2D s;\n";
+	static const struct {
+		const char *name;
+		const char *body;
+		const char *message;
+	} cases[] = {
+		{ "overload: another parameter list",
+		  "float sin(vec2 a, float b) { return a.x * b; }\nvoid main() { gl_FragColor = vec4(sin(vec2(u), 2.0), sin(u), sin(1.0), 1.0); }\n", NULL },
+		{ "overload: a built-in's own parameters", "float sin(float x) { return x; }\nvoid main() { gl_FragColor = vec4(sin(u)); }\n",
+		  "cannot redefine built-in function 'sin'" },
+		{ "overload: a built-in's own parameters declared", "float sin(float x);\nvoid main() { gl_FragColor = vec4(u); }\n",
+		  "cannot redefine built-in function 'sin'" },
+		{ "overload: a built-in's parameters with other qualifiers", "float sin(out float x) { x = 1.0; return x; }\nvoid main() { gl_FragColor = vec4(u); }\n",
+		  "cannot redefine built-in function 'sin'" },
+		{ "overload: another result of a built-in's parameters", "int sin(float x) { return 1; }\nvoid main() { gl_FragColor = vec4(u); }\n",
+		  "cannot redefine built-in function 'sin'" },
+		{ "overload: declared and defined",
+		  "float sin(vec2 a, float b);\nfloat sin(vec2 a, float b) { return a.x * b; }\nvoid main() { gl_FragColor = vec4(sin(vec2(u), 2.0), sin(u), 0.0, 1.0); }\n", NULL },
+		{ "overload: only declared, never called",
+		  "float sin(vec2 a, float b);\nvoid main() { gl_FragColor = vec4(sin(u)); }\n", NULL },
+		{ "overload: only declared, called", "float sin(vec2 a, float b);\nvoid main() { gl_FragColor = vec4(sin(vec2(u), u)); }\n", "function 'sin' is declared but not defined" },
+		{ "overload: a built-in's call in a constant beside one",
+		  "float sin(vec2 a, float b) { return b; }\nconst float c = sin(0.0);\nvoid main() { float v[int(c) + 1]; v[0] = u; gl_FragColor = vec4(v[0], sin(vec2(u), u), 0.0, 1.0); }\n", NULL },
+		{ "overload: arguments neither takes",
+		  "float sin(vec2 a, float b) { return b; }\nvoid main() { gl_FragColor = vec4(sin(vec2(u), vec2(u))); }\n", "no overload of 'sin' takes these arguments" },
+		{ "overload: a lookup of one's own beside the built-in",
+		  "vec4 texture2D(sampler2D t, vec2 p, vec2 q) { return texture2D(t, p + q); }\n"
+		  "void main() { gl_FragColor = texture2D(s, vec2(u), vec2(u)) + texture2D(s, vec2(u)) + texture2D(s, vec2(u), 1.0); }\n", NULL },
+		{ "overload: the built-in lookup's own parameters",
+		  "vec4 texture2D(sampler2D t, vec2 p, float bias) { return vec4(bias); }\nvoid main() { gl_FragColor = vec4(u); }\n",
+		  "cannot redefine built-in function 'texture2D'" },
+	};
+	static const char *bias_in_vertex = "uniform sampler2D s;\nvec4 texture2D(sampler2D t, vec2 p, float bias) { return texture2DLod(t, p, bias); }\n"
+		"void main() { gl_Position = texture2D(s, vec2(0.0), 0.0); }\n";
+	static const char *redefined = "cannot redefine built-in function 'sin'";
+	struct subscripts check;
+	struct glsl_program program;
+	struct source source;
+	char label[160];
+	const uint32_t *words;
+	const char *refused;
+	size_t index;
+	size_t count;
+	unsigned ext;
+	unsigned sampled;
+	int linked;
+
+	/* Each body in a web page and outside one. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.text = NULL;
+		append(&source, head);
+		append(&source, cases[index].body);
+		if (cases[index].message == NULL) {
+			expect_ok(cases[index].name, 1U, GLSL_STAGE_FRAGMENT, 0U, source.text);
+			snprintf(label, sizeof(label), "%s, outside a web page", cases[index].name);
+			expect_version(label, 100U, source.text, NULL);
+		} else {
+			expect_log(cases[index].name, 1U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, cases[index].message);
+		}
+		free(source.text);
+	}
+
+	/* A vertex shader has no bias, so its own lookup of one's parameters is free. */
+	expect_ok("overload: the lookup with a bias in a vertex shader", 1U, GLSL_STAGE_VERTEX, 0U, bias_in_vertex);
+
+	/* 3.00 and 3.10 take no function of a built-in's name. */
+	expect_log("overload: none in 3.00", 2U, GLSL_STAGE_FRAGMENT, 0U,
+		   "#version 300 es\nprecision mediump float;\nfloat sin(vec2 a, float b) { return b; }\nout vec4 c;\nvoid main() { c = vec4(0.0); }\n",
+		   0, redefined);
+	expect_version("overload: none in 3.10", 310U,
+		       "#version 310 es\nprecision mediump float;\nfloat sin(vec2 a, float b) { return b; }\nout vec4 c;\nvoid main() { c = vec4(0.0); }\n",
+		       redefined);
+
+	/* The desktop's language keeps its own rule: a function of the name hides the built-ins. */
+	expect_version("overload: desktop, another parameter list", 110U,
+		       "#version 110\nuniform float u;\nfloat sin(vec2 a, float b) { return b; }\nvoid main() { gl_FragColor = vec4(sin(vec2(u), u)); }\n", NULL);
+	expect_version("overload: desktop, the built-ins hidden", 110U,
+		       "#version 110\nuniform float u;\nfloat sin(vec2 a, float b) { return b; }\nvoid main() { gl_FragColor = vec4(sin(u)); }\n",
+		       "no overload of 'sin' takes these arguments");
+
+	/* The calls are the shader's and the built-ins' in the modules. */
+	source.text = NULL;
+	append(&source, head);
+	append(&source, cases[0].body);
+	memset(&check, 0, sizeof(check));
+	check.name = "overload: the calls made";
+	check.webgl = 1U;
+	check.vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+	check.fragment = source.text;
+	linked = link_case(&check, &program);
+	free(source.text);
+	if (!linked)
+		return;
+	words = program.code[GLSL_STAGE_FRAGMENT];
+	count = program.words[GLSL_STAGE_FRAGMENT];
+	write_module("overload sin", GLSL_STAGE_FRAGMENT, words, count);
+	ext = instructions(words, count, OP_EXT_INST);
+	refused = webgl_front_end(words, count, 1, 0);
+	report("overload: sin(u) is the built-in's, sin(v2, 2.0) the shader's", ext == 1U && refused == NULL, refused);
+	glsl_program_free(&program);
+
+	/* The lookup of one's own reads the texture with the built-in's: three lookups in all. */
+	source.text = NULL;
+	append(&source, head);
+	append(&source, cases[10].body);
+	check.name = "overload: the lookups made";
+	check.fragment = source.text;
+	linked = link_case(&check, &program);
+	free(source.text);
+	if (!linked)
+		return;
+	words = program.code[GLSL_STAGE_FRAGMENT];
+	count = program.words[GLSL_STAGE_FRAGMENT];
+	write_module("overload texture2D", GLSL_STAGE_FRAGMENT, words, count);
+	sampled = lookups(words, count);
+	refused = webgl_front_end(words, count, 1, 0);
+	report("overload: the shader's texture2D and the built-in's", sampled == 3U && refused == NULL, refused);
+	glsl_program_free(&program);
+}
+
+/* gl_MaxDrawBuffers is 1 in the old languages and 4 from OpenGL ES 3.00 and GLSL 1.30. */
+static void
+test_draw_buffers(
+	void)
+{
+	static const struct {
+		const char *name;
+		const char *head;
+		unsigned version;
+		unsigned buffers;
+	} cases[] = {
+		{ "1.00", FRAGMENT_HEADER, 100U, 1U },
+		{ "3.00", "#version 300 es\nprecision mediump float;\n", 300U, 4U },
+		{ "3.10", "#version 310 es\nprecision mediump float;\n", 310U, 4U },
+		{ "1.10", "#version 110\n", 110U, 1U },
+		{ "1.20", "#version 120\n", 120U, 1U },
+		{ "1.30", "#version 130\n", 130U, 4U },
+		{ "1.50", "#version 150\n", 150U, 4U },
+		{ "4.00", "#version 400\n", 400U, 4U },
+		{ "4.30", "#version 430\n", 430U, 4U },
+	};
+	struct source source;
+	char text[160];
+	char label[96];
+	char message[64];
+	size_t index;
+	unsigned buffers;
+
+	/* An array of gl_MaxDrawBuffers: its last element is in it, the one past it is not. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		buffers = cases[index].buffers;
+		source.text = NULL;
+		append(&source, cases[index].head);
+		snprintf(text, sizeof(text), "void main() { float a[gl_MaxDrawBuffers]; a[%u] = 1.0; }\n", buffers - 1U);
+		append(&source, text);
+		snprintf(label, sizeof(label), "draw buffers: %u in %s", buffers, cases[index].name);
+		expect_version(label, cases[index].version, source.text, NULL);
+
+		source.length = 0U;
+		append(&source, cases[index].head);
+		snprintf(text, sizeof(text), "void main() { float a[gl_MaxDrawBuffers]; a[%u] = 1.0; }\n", buffers);
+		append(&source, text);
+		snprintf(label, sizeof(label), "draw buffers: no more than %u in %s", buffers, cases[index].name);
+		snprintf(message, sizeof(message), "index %u is outside the %u elements", buffers, buffers);
+		expect_version(label, cases[index].version, source.text, message);
+		free(source.text);
+	}
 }
 
 #endif

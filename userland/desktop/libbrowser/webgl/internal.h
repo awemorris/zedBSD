@@ -302,6 +302,12 @@ struct webgl_context {
 	/* Whether WebGL 1's extension of instanced arrays is on. */
 	int instanced_arrays;
 
+	/* Whether WebGL 1's extension of indices of 32 bits is on. */
+	int element_index_uint;
+
+	/* About how many bytes the calls left in the recording since it was last submitted (webgl_context_spend). */
+	uint64_t spent;
+
 	/* The errors not yet asked for (one bit a kind), the reports made, and whether the loss was told. */
 	unsigned errors;
 	unsigned reports;
@@ -346,6 +352,16 @@ struct webgl_attribute {
 };
 
 /*
+ * The generic attributes a linked program reads, by location: used says
+ * whether, base what the shader sees it as (GL_FLOAT, GL_INT or
+ * GL_UNSIGNED_INT).  A matrix takes a place a column, an array one an element.
+ */
+struct webgl_inputs {
+	int used[WEBGL_UNITS];
+	GLenum base[WEBGL_UNITS];
+};
+
+/*
  * What a program's last link gave.  serial is new at every link, also a
  * failed one, so that the uniform places of the earlier links are known;
  * the tables are empty unless linked.
@@ -373,6 +389,9 @@ GLuint webgl_program_name_in_use(const struct webgl_context *context);
 int webgl_program_ready(const struct webgl_context *context);
 void webgl_shader_end(struct webgl_object *object);
 void webgl_program_end(struct webgl_object *object);
+
+/* The inputs of the current program, or NULL when it cannot draw (program.c). */
+const struct webgl_inputs *webgl_program_inputs(struct webgl_context *context);
 
 /* The names of attributes and uniforms (uniform.c): whether WebGL lets one be given (else INVALID_VALUE), and whether it is one of the reserved. */
 int webgl_name_check(struct webgl_context *context, const char *name, const char *function);
@@ -416,6 +435,9 @@ void webgl_state_layer_end(struct webgl_context *context);
 /* The place that says whether a capability of the page's is on, or NULL when there is no such one (state.c). */
 int *webgl_state_capability(struct webgl_context *context, GLenum capability);
 
+/* Whether the stencil test really runs: the page's, unless the drawing buffer has no stencil (state.c). */
+int webgl_state_stencil_tested(const struct webgl_context *context);
+
 /* Remembers an error of a WebGL call and reports it (error.c). */
 void webgl_error(struct webgl_context *context, const char *function, GLenum error, const char *message);
 
@@ -451,6 +473,9 @@ int webgl_context_begin(struct webgl_context *context);
 
 /* Notes that the drawing buffer was written, so the next present makes a picture. */
 void webgl_context_drawn(struct webgl_context *context);
+
+/* Notes about how many bytes a call leaves in the recording; past the most it may hold, the recording is submitted and waited for (context.c). */
+void webgl_context_spend(struct webgl_context *context, uint64_t bytes);
 
 /* Marks the session of the context, and so all its contexts, lost. */
 void webgl_context_lose(struct webgl_context *context);

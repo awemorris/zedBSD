@@ -29,11 +29,24 @@
 #include <stdint.h>
 #include <stdio.h>
 
-/* What a recording is asked to take: the system's sound, the microphone, and the display's own size. */
+/* What a recording's pictures are of: the whole display, a rectangle of it, or one window (the setting recording.range). */
+#define KWL_RECORD_SCREEN	0U
+#define KWL_RECORD_AREA		1U
+#define KWL_RECORD_WINDOW	2U
+
+/*
+ * What a recording is asked to take: the system's sound, the microphone, the
+ * display's own size, and the whole display, a rectangle of it or a window.
+ * area is that rectangle in the display's pixels and window that window, each
+ * only read when range says so.
+ */
 struct kwl_record_choice {
 	unsigned sound;
 	unsigned microphone;
 	unsigned full;
+	unsigned range;
+	VkRect2D area;
+	struct kwl_object *window;
 };
 
 /*
@@ -75,7 +88,9 @@ enum kwl_record_end {
 	KWL_RECORD_SLEEP,
 	KWL_RECORD_DISPLAY,
 	KWL_RECORD_GPU,
-	KWL_RECORD_DISK
+	KWL_RECORD_DISK,
+	KWL_RECORD_RESIZED,
+	KWL_RECORD_CLOSED
 };
 
 void kwl_record_toggle(struct kwl_server *server, const char *why);
@@ -83,6 +98,7 @@ int kwl_record_begin(struct kwl_server *server, const struct kwl_record_choice *
 void kwl_record_cancel(struct kwl_server *server, const char *why);
 unsigned kwl_record_count(void);
 unsigned kwl_record_phase(void);
+int kwl_record_area(VkRect2D *area);
 void kwl_record_stop(struct kwl_server *server, enum kwl_record_end end);
 int kwl_record_holds(struct kwl_server *server);
 void kwl_record_woke(struct kwl_server *server);
@@ -90,6 +106,7 @@ int kwl_record_active(void);
 int kwl_record_busy(void);
 int kwl_record_wants_frames(void);
 void kwl_record_draw(struct kwl_server *server, struct kwl_list *command, VkImage source, VkImageLayout layout);
+void kwl_record_draw_window(struct kwl_server *server, struct kwl_list *command);
 void kwl_record_frame_done(struct kwl_server *server, unsigned grab, int failed);
 void kwl_record_tick(struct kwl_server *server, uint64_t now);
 int kwl_record_child_ended(struct kwl_server *server, long child, int status);
@@ -131,6 +148,7 @@ void kwl_record_probe(struct kwl_server *server);
 void kwl_record_panel_open(struct kwl_server *server, const char *via);
 void kwl_record_panel_dismiss(struct kwl_server *server, const char *via);
 int kwl_record_panel_is_open(void);
+int kwl_record_panel_covers(void);
 unsigned kwl_record_panel_open_output(void);
 int kwl_record_panel_showing(void);
 int kwl_record_panel_box(struct kwl_server *server, struct kwl_overlay_box *box);

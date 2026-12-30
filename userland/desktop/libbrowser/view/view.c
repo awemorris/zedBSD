@@ -2720,6 +2720,7 @@ view_process_round(
 	/* The media's engines: their states and the pictures due. */
 	phase = view_front_unit_begin(view, 1);
 	page_media_process(view->page);
+	bind_web_audio_process(view->page);
 	view_front_unit_end(phase);
 
 	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page; a new window or a full screen they asked for goes to the program. */
@@ -7820,7 +7821,7 @@ view_rendering_checkpoint(
 		return 0;
 
 	/* The jobs (a stopped script is no error of the page, the console said so). */
-	error = bind_checkpoint(view->page->window);
+	error = page_task_checkpoint(view->page);
 	if (error == VM_TERMINATED)
 		error = 0;
 	if (error != 0 && view->callbacks.script_error != NULL)

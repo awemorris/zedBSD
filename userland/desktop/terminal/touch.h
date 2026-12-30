@@ -125,6 +125,9 @@ struct terminal_touch {
 	double base_y;
 	int repress;
 
+	/* The window's scale (96ths, kl_window_scale; 0 until told): a position's unit is the window's pixel. */
+	unsigned scale;
+
 	/* The layout. */
 	const void *screen;
 	unsigned cell_height;

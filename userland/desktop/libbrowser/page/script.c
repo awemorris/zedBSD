@@ -370,7 +370,7 @@ static int script_cookie_get(void *context, struct bind_window *window, const ch
 static int script_cookie_set(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
 static int script_cookie_list(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 static int script_cookie_watch(void *context, struct bind_window *window, int on);
-static void script_cookie_wake(void *context);
+static void script_wake(void *context);
 static uint64_t script_cookie_changed(void *context);
 static int script_cookie_changes(void *context, struct bind_window *window, const char *url, size_t url_length, uint64_t *since, struct wb_buffer *out);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
@@ -2152,6 +2152,7 @@ page_start_scripts(
 	host.link_changed = script_link_changed;
 	host.links_before_meta = script_links_before_meta;
 	host.checkpoint = script_checkpoint;
+	host.thread_wake = script_wake;
 	host.script_time = script_time;
 	host.request = script_request;
 	host.request_cancel = script_request_cancel;
@@ -5157,7 +5158,7 @@ script_fetch_progress(
 		/* The script ended the request in its callback (the entry may be gone), or its window went and left it. */
 		if (net_request_cancelled(request) || entry->page == NULL) {
 			net_progress_release(&progress);
-			(void)bind_checkpoint(page->window);
+			(void)page_task_checkpoint(page);
 			return;
 		}
 	}
@@ -5185,7 +5186,7 @@ script_fetch_progress(
 			}
 			net_progress_release(&progress);
 			if (told)
-				(void)bind_checkpoint(page->window);
+				(void)page_task_checkpoint(page);
 			return;
 		}
 		headers = cors ? wb_buffer_string(&exposed) : wb_buffer_string(&progress.headers);
@@ -5206,7 +5207,7 @@ script_fetch_progress(
 
 	/* Promise jobs the script's callbacks queued run now, as at the request's end. */
 	if (told)
-		(void)bind_checkpoint(page->window);
+		(void)page_task_checkpoint(page);
 }
 
 /*
@@ -6068,7 +6069,7 @@ page_wait_sheets(
 	if (page->loader == NULL) {
 		error = page_update_styles(page);
 		if (error == 0)
-			error = page_sheets_fire_links(page);
+			error = page_sheets_fire_links(VM_COVER_NONE, page);
 		return error;
 	}
 
@@ -6094,7 +6095,7 @@ page_wait_sheets(
 	/* The sheets that came are styled in, and their links' events (some a script's style query left) fire before what follows. */
 	error = page_update_styles(page);
 	if (error == 0)
-		error = page_sheets_fire_links(page);
+		error = page_sheets_fire_links(VM_COVER_NONE, page);
 	if (error != 0)
 		return error;
 
@@ -8437,6 +8438,7 @@ int
 page_fire_load(
 	struct page *page)
 {
+	struct vm_cover cover;
 	unsigned ends;
 	int present;
 	int error;
@@ -8454,11 +8456,13 @@ page_fire_load(
 	ends = page->stream_ends;
 	if (!page->load_stopped) {
 		/* A stop left the document complete, which it stays. */
-		error = bind_window_update_ready_state(page->window, "interactive");
+		error = page_tell_interactive(page);
 		if (error != 0)
 			return error;
 	}
-	error = bind_fire_dom_content_loaded(page->window);
+	cover = vm_cover_task_begin(page->heap);
+	error = bind_fire_dom_content_loaded_covered(cover, page->window);
+	vm_cover_task_end(page->heap, cover);
 
 	/* The time DOMContentLoaded was dispatched, for the view's marks. */
 	page->dcl_us = wb_stats_now_us();
@@ -8487,7 +8491,9 @@ page_fire_load(
 	}
 
 	/* The links whose sheets are in fire before the window's load (one a script's style query styled in waited). */
-	error = page_sheets_fire_links(page);
+	cover = vm_cover_task_begin(page->heap);
+	error = page_sheets_fire_links(cover, page);
+	vm_cover_task_end(page->heap, cover);
 	if (error != 0)
 		return error;
 
@@ -8539,6 +8545,7 @@ int
 page_fire_load_resume(
 	struct page *page)
 {
+	struct vm_cover cover;
 	int error;
 
 	/* Nothing waits. */
@@ -8553,9 +8560,12 @@ page_fire_load_resume(
 		return 0;
 
 	/* The style sheets that came, styled in: their fonts start loading.  Their links' events (and any a script's style query left) fire before the window's load. */
-	error = page_update_styles(page);
-	if (error == 0)
-		error = page_sheets_fire_links(page);
+	error = page_task_update_styles(page);
+	if (error == 0) {
+		cover = vm_cover_task_begin(page->heap);
+		error = page_sheets_fire_links(cover, page);
+		vm_cover_task_end(page->heap, cover);
+	}
 	if (error != 0)
 		return error;
 
@@ -8932,7 +8942,9 @@ page_set_time(
 		return error;
 
 	/* What the layouts left to run a script: the load events of the links they styled in, then document.fonts.ready (before the window's load). */
-	error = page_sheets_fire_links(page);
+	cover = vm_cover_task_begin(page->heap);
+	error = page_sheets_fire_links(cover, page);
+	vm_cover_task_end(page->heap, cover);
 	if (error != 0)
 		return error;
 
@@ -9194,6 +9206,7 @@ script_settle_rounds(
 		if (error != 0)
 			return error;
 		page_media_process(page);
+		bind_web_audio_process(page);
 
 		/*
 		 * A document changed since its layout, whose styles may start an animation or a transition, is laid out in
@@ -9234,8 +9247,8 @@ script_settle_rounds(
 		/* A script's request on its way is waited for past the clock's bound, as the window's clock does. */
 		requests = page->loader != NULL && script_requests_waiting(page);
 
-		/* A media's engine opening its file on its own thread is waited for within the bound too. */
-		opening = page_media_opening(page) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
+		/* A media's engine opening its file on its own thread, and an audio context computing, are waited for within the bound too. */
+		opening = (page_media_opening(page) || bind_web_audio_busy(page)) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
 
 		/* The frames the document's end started load after the timers due now, in a round of their own with no wait. */
 		if (page->frames_held && page->frame_loads.count != 0) {
@@ -9836,7 +9849,7 @@ script_cookie_watch(
 	/* The page's first window that watches starts the watch. */
 	if (page->cookie_watchers == 0U) {
 		page->cookie_watch_jar = page_cookies(page);
-		error = net_cookie_watch_add(page->cookie_watch_jar, script_cookie_wake, page, &page->cookie_watch);
+		error = net_cookie_watch_add(page->cookie_watch_jar, script_wake, page, &page->cookie_watch);
 		if (error != 0)
 			return error;
 	}
@@ -9846,9 +9859,9 @@ script_cookie_watch(
 	return 0;
 }
 
-/* Wakes a page's thread (context is the page) at a change of the cookies, under the jar's lock. */
+/* Wakes a page's thread (context is the page) from any thread, under a lock: at a change of the cookies or news of an audio context. */
 static void
-script_cookie_wake(
+script_wake(
 	void *context)
 {
 	page_wake(context);

@@ -11,7 +11,7 @@
  * carrying out of its actions (input.c), with the seat faked.
  *
  * A scroll's distance is the fingers' travel times a gain that grows with
- * their speed; two fingers coming to the pad are told as a scroll of
+ * their speed, times the user's scroll speed; two fingers coming to the pad are told as a scroll of
  * nothing, which stops what still glides, and their lifting is told even
  * when they never scrolled.  The expected distances are worked out from
  * the curve's formulas.
@@ -302,6 +302,32 @@ test_speeds(void)
 	}
 }
 
+/*
+ * The user's scroll speed, a percentage of the plain distance (52.88 pixels
+ * for twenty reports of 4 units), kept from 25 to 300; the notches stay the
+ * travel's.
+ */
+static void
+test_scroll_speed(void)
+{
+	static const int32_t percent[4] = { 200, 50, 0, 1000 };
+	static const double pixels[4] = { 105.76, 26.44, 13.22, 158.64 };
+	char name[64];
+	unsigned index;
+	int step;
+
+	for (index = 0U; index < 4U; index++) {
+		begin_two();
+		kwl_touchpad_set_feel(&test_pad, KWL_ACCEL_MEDIUM, 1, percent[index]);
+		for (step = 0; step < 20; step++)
+			move_both(0, 4);
+		snprintf(name, sizeof(name), "scroll speed %d%%", (int)percent[index]);
+		check_pixels(name, -test_fixed_y, pixels[index], 1.0);
+		check(-test_notches_y == 3, "notches of the travel at a scroll speed", (double)-test_notches_y);
+		lift_two();
+	}
+}
+
 /* A diagonal move: one gain from the length of the move, on both axes. */
 static void
 test_diagonal(void)
@@ -460,6 +486,7 @@ main(void)
 {
 	test_curve();
 	test_speeds();
+	test_scroll_speed();
 	test_diagonal();
 	test_afresh();
 	test_held_back();

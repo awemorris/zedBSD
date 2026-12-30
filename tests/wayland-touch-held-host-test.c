@@ -43,6 +43,7 @@ struct kwl_object *kwl_glass_body_at(struct kwl_server *server, int32_t x, int32
 struct kwl_object *kwl_glass_title_at(struct kwl_server *server, int32_t x, int32_t y) { (void)server; (void)x; (void)y; return NULL; }
 struct kwl_object *kwl_subsurface_at(struct kwl_object *surface, int32_t x, int32_t y) { (void)surface; (void)x; (void)y; return NULL; }
 int kwl_system_dialog_holds(struct kwl_server *server) { (void)server; return test_dialog; }
+int kwl_record_panel_covers(void) { return 0; }
 unsigned kwl_glass_covers(struct kwl_server *server) { (void)server; return test_covers; }
 int kwl_keyboard_at(int32_t x, int32_t y) { (void)x; (void)y; return 0; }
 void kwl_surface_size(const struct kwl_object *surface, uint32_t *width, uint32_t *height) { (void)surface; *width = 1900U; *height = 1100U; }
