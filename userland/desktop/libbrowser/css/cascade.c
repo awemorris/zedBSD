@@ -9390,6 +9390,12 @@ cascade_compute(
 			continue;
 		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
 			continue;
+
+		/* The winners of what picks a variable font's instance are applied: an overridden one would change what a ch before the winner measures. */
+		if (matches[index].declaration->property == CSS_PROP_FONT_STRETCH ||
+		    matches[index].declaration->property == CSS_PROP_FONT_OPTICAL_SIZING ||
+		    matches[index].declaration->property == CSS_PROP_FONT_VARIATION_SETTINGS)
+			continue;
 		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
 		    matches[index].declaration->property == CSS_PROP_DIRECTION)
 			continue;

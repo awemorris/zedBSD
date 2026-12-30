@@ -1569,7 +1569,10 @@ enum css_font_display {
 
 /*
  * One @font-face rule: the family it names (an atom), the
- * range of weights it covers, whether it is italic (or oblique), its
+ * range of weights it covers, the range of widths (font-stretch or
+ * font-width, in percent; both 0 when it gives none) and its
+ * font-variation-settings (an atom in the form the property keeps, NULL for
+ * normal), whether it is italic (or oblique), its
  * unicode-range (sorted, with the touching ranges joined, in the sheet's
  * arena; none for every code point), its font-display (a
  * css_font_display), the measures it overrides (ascent-override,
@@ -1588,6 +1591,9 @@ struct css_font_face {
 	int weight_max;
 	/* Whether the rule gives no weight (or auto): a variable font takes the weight asked for. */
 	int weight_auto;
+	float stretch_min;
+	float stretch_max;
+	struct vm_string *variation_settings;
 	int italic;
 	const struct css_unicode_range *ranges;
 	size_t range_count;

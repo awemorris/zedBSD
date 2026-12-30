@@ -119,6 +119,10 @@ struct page_font {
 	int weight_min;
 	int weight_max;
 	int weight_auto;
+	/* The widths its rule covers (both 0: none given) and its font-variation-settings (an atom; NULL for normal). */
+	float stretch_min;
+	float stretch_max;
+	const struct vm_string *variation_settings;
 	int italic;
 	struct text_range *ranges;
 	size_t range_count;
@@ -1970,6 +1974,7 @@ fonts_open_arrived(
 	int declare)
 {
 	struct page_font *font;
+	struct text_axes settings;
 	size_t index;
 	int should_declare;
 	int unlisted;
@@ -1998,7 +2003,7 @@ fonts_open_arrived(
 				should_declare = 1;
 		}
 		if (should_declare) {
-			error = text_declare_face(&page->text, font->scope, font->family, font->weight_min, font->weight_max, font->italic, font->ranges, font->range_count, &font->entry);
+			error = text_declare_face(&page->text, font->scope, font->family, font->weight_min, font->weight_max, font->stretch_min, font->stretch_max, font->italic, font->ranges, font->range_count, &font->entry);
 			if (error != 0) {
 				fonts_drop_job(font);
 				font->entry = -1;
@@ -2018,6 +2023,8 @@ fonts_open_arrived(
 				if (font->weight_auto)
 					text_auto_weight(&page->text, font->entry);
 				(void)text_adjust_face(&page->text, font->entry, &font->adjust);
+				layout_variation_settings(font->variation_settings, &settings);
+				(void)text_face_settings(&page->text, font->entry, &settings);
 				if (font->script_id != 0)
 					text_script_face(&page->text, font->entry);
 				font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
@@ -2282,8 +2289,8 @@ fonts_match(
 	int unlisted;
 	int family_match;
 	int covered;
-	int face_dist;
-	int best_dist;
+	struct text_fit fit;
+	struct text_fit best_fit;
 	int better;
 	int duplicate;
 	int error;
@@ -2309,20 +2316,17 @@ fonts_match(
 			if (!family_match)
 				continue;
 
-			/* Prefers matching italic style first, then the nearest weight distance. */
+			/* Prefers the nearest width, then matching italic style, then the nearest weight. */
+			text_fit_of(face->stretch_min, face->stretch_max, face->italic, face->weight_min, face->weight_max, 100.0f, font->italic, font->weight, &fit);
 			better = 0;
-			if (best == NULL) {
+			if (best == NULL)
 				better = 1;
-			} else if (face->italic == font->italic && best->italic != font->italic) {
-				better = 1;
-			} else if (face->italic == best->italic) {
-				face_dist = text_weight_distance(face->weight_min, face->weight_max, font->weight);
-				best_dist = text_weight_distance(best->weight_min, best->weight_max, font->weight);
-				if (face_dist < best_dist)
-					better = 1;
-			}
-			if (better)
+			else
+				better = text_fit_better(&fit, &best_fit);
+			if (better) {
 				best = face;
+				best_fit = fit;
+			}
 		}
 		if (best == NULL)
 			continue;
@@ -2341,6 +2345,8 @@ fonts_match(
 			if (!family_match || face->italic != best->italic)
 				continue;
 			if (face->weight_min != best->weight_min || face->weight_max != best->weight_max)
+				continue;
+			if (face->stretch_min != best->stretch_min || face->stretch_max != best->stretch_max)
 				continue;
 
 			/* Requires at least one code point of the sample text to fall inside unicode-range. */
@@ -2959,6 +2965,9 @@ fonts_matches_fast(
 		return 0;
 	if (candidate->weight_auto != face->weight_auto || candidate->italic != face->italic)
 		return 0;
+	if (candidate->stretch_min != face->stretch_min || candidate->stretch_max != face->stretch_max ||
+	    candidate->variation_settings != face->variation_settings)
+		return 0;
 	if (candidate->display != face->display || candidate->range_count != face->range_count)
 		return 0;
 	if (candidate->adjust.ascent != face->ascent_override ||
@@ -3219,6 +3228,9 @@ fonts_add_face(
 	font->weight_min = face->weight_min;
 	font->weight_max = face->weight_max;
 	font->weight_auto = face->weight_auto;
+	font->stretch_min = face->stretch_min;
+	font->stretch_max = face->stretch_max;
+	font->variation_settings = face->variation_settings;
 	font->italic = face->italic;
 	font->adjust.ascent = face->ascent_override;
 	font->adjust.descent = face->descent_override;
@@ -3578,6 +3590,9 @@ fonts_same_visual(
 	if (left->weight_min != right->weight_min || left->weight_max != right->weight_max)
 		return 0;
 	if (left->weight_auto != right->weight_auto || left->display != right->display)
+		return 0;
+	if (left->stretch_min != right->stretch_min || left->stretch_max != right->stretch_max ||
+	    left->variation_settings != right->variation_settings)
 		return 0;
 	if (left->range_count != right->range_count)
 		return 0;

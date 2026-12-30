@@ -88,6 +88,9 @@
 #define FONT_WIDTH_AXIS		0x77647468U	/* 'wdth' */
 #define FONT_OPTICAL_AXIS	0x6f70737aU	/* 'opsz' */
 
+/* What is added to a width's distance on the side a style's width looks at only after the other. */
+#define FONT_WIDTH_OTHER_SIDE	1.0e9
+
 /* The step a weight asked of a variable font is rounded to, so that a weight that moves takes only so many faces. */
 #define FONT_WEIGHT_STEP	10
 
@@ -300,11 +303,11 @@ static int font_nearest_slot(const struct text_system *system, const struct text
 static int font_slot_used(const struct text_system *system, int slot);
 static int font_composite_weight(const struct text_composite *composite, int weight);
 static int font_range_weight(const struct text_composite *composite, int weight);
-static int font_composite_get(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, int italic, int *composite);
+static int font_composite_get(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, float stretch_min, float stretch_max, int italic, int *composite);
 static int font_chain_bold(const struct text_system *system, const struct text_chain *chain, int entry, int face);
 static int font_range_contains(const struct text_family *family, uint32_t code_point);
 static int font_family_is(const struct text_system *system, const void *key, const void *family);
-static const struct text_composite *font_family_composite(struct text_system *system, uint32_t scope, const void *family, int weight, int italic);
+static const struct text_composite *font_family_composite(struct text_system *system, uint32_t scope, const void *family, float stretch, int weight, int italic);
 static int font_first_available(struct text_system *system, const struct text_composite *composite, int weight, const struct text_variation *variation, struct text_font *font, int *waiting);
 static int font_chain_varies(const struct text_system *system, const struct text_font *font);
 static int font_chain_add(struct text_system *system, const struct text_chain *chain);
@@ -565,6 +568,8 @@ font_composite_get(
 	const void *family,
 	int weight_min,
 	int weight_max,
+	float stretch_min,
+	float stretch_max,
 	int italic,
 	int *composite)
 {
@@ -577,7 +582,8 @@ font_composite_get(
 	/* The one there is. */
 	for (index = 0; index < system->composite_count; index++) {
 		entry = &system->composites[index];
-		if (entry->scope != scope || entry->weight_min != weight_min || entry->weight_max != weight_max)
+		if (entry->scope != scope || entry->weight_min != weight_min || entry->weight_max != weight_max ||
+		    entry->stretch_min != stretch_min || entry->stretch_max != stretch_max)
 			continue;
 		if (entry->italic != italic)
 			continue;
@@ -608,6 +614,8 @@ font_composite_get(
 	entry->family = family;
 	entry->weight_min = weight_min;
 	entry->weight_max = weight_max;
+	entry->stretch_min = stretch_min;
+	entry->stretch_max = stretch_max;
 	entry->any_auto = 0;
 	entry->italic = italic;
 	entry->last = -1;
@@ -636,6 +644,8 @@ text_declare_face(
 	const void *family,
 	int weight_min,
 	int weight_max,
+	float stretch_min,
+	float stretch_max,
 	int italic,
 	const struct text_range *ranges,
 	size_t range_count,
@@ -675,7 +685,7 @@ text_declare_face(
 	}
 
 	/* The composite of the same family, weights and style, or a new one. */
-	error = font_composite_get(system, scope, family, weight_min, weight_max, italic, &index);
+	error = font_composite_get(system, scope, family, weight_min, weight_max, stretch_min, stretch_max, italic, &index);
 	if (error != 0) {
 		free(kept);
 		return error;
@@ -697,6 +707,7 @@ text_declare_face(
 	member->weight_auto = 0;
 	member->listed = 1;
 	member->adjust = font_unadjusted;
+	memset(&member->settings, 0, sizeof(member->settings));
 	*entry = system->family_count;
 	composite->last = system->family_count;
 	composite->live++;
@@ -723,6 +734,26 @@ text_adjust_face(
 	if (entry < 0 || entry >= system->family_count || system->families[entry].state == TEXT_DECLARED_LOADED)
 		return EINVAL;
 	system->families[entry].adjust = *adjust;
+
+	/* Succeeded: the face opens with them. */
+	return 0;
+}
+
+/*
+ * Gives a declared face the values its @font-face rule's
+ * font-variation-settings give the axes, which it takes when it opens.
+ * EINVAL for a face that is not declared or is open.
+ */
+int
+text_face_settings(
+	struct text_system *system,
+	int entry,
+	const struct text_axes *settings)
+{
+	/* Only a declared face whose glyphs were not measured yet. */
+	if (entry < 0 || entry >= system->family_count || system->families[entry].state == TEXT_DECLARED_LOADED)
+		return EINVAL;
+	system->families[entry].settings = *settings;
 
 	/* Succeeded: the face opens with them. */
 	return 0;
@@ -1169,8 +1200,8 @@ font_set_axes(
  * of the wght axis (0: the file has none) and of the other axes the file has
  * whose value is away from the default, in the order of their tags.  The
  * weight and the width come first, kept within the ranges its rule gives,
- * then the optical size; the values font-variation-settings give come last,
- * kept within the axes' ranges alone.
+ * then the optical size, the rule's font-variation-settings and the style's,
+ * which are kept within the axes' ranges alone.
  */
 static void
 font_instance(
@@ -1198,9 +1229,15 @@ font_instance(
 	value = 100.0f;
 	if (variation != NULL)
 		value = variation->stretch;
+	if (composite->stretch_min > 0.0f && value < composite->stretch_min)
+		value = composite->stretch_min;
+	if (composite->stretch_min > 0.0f && value > composite->stretch_max)
+		value = composite->stretch_max;
 	font_axis_put(asked, &count, 2 + TEXT_AXES * 2, FONT_WIDTH_AXIS, value);
 	if (variation != NULL && variation->optical > 0.0f)
 		font_axis_put(asked, &count, 2 + TEXT_AXES * 2, FONT_OPTICAL_AXIS, variation->optical);
+	for (index = 0; index < member->settings.count; index++)
+		font_axis_put(asked, &count, 2 + TEXT_AXES * 2, member->settings.axis[index].tag, member->settings.axis[index].value);
 	if (variation != NULL) {
 		for (index = 0; index < variation->settings.count; index++)
 			font_axis_put(asked, &count, 2 + TEXT_AXES * 2, variation->settings.axis[index].tag, variation->settings.axis[index].value);
@@ -1822,6 +1859,7 @@ font_select_families(
 {
 	const struct text_composite *best;
 	struct text_chain chain;
+	float stretch;
 	size_t index;
 	int composite;
 	int entry;
@@ -1830,13 +1868,18 @@ font_select_families(
 	int added;
 	int drawn;
 
+	/* The width asked, which picks among a family's composites before style and weight. */
+	stretch = 100.0f;
+	if (variation != NULL)
+		stretch = variation->stretch;
+
 	/* Each family's composite, once, in the order of the list. */
 	memset(&chain, 0, sizeof(chain));
 	for (index = 0; index < family_count && chain.count < TEXT_CHAIN_MAX; index++) {
 		best = NULL;
 		composite = TEXT_CHAIN_DEFAULT;
 		if (families[index] != NULL) {
-			best = font_family_composite(system, scope, families[index], weight, italic);
+			best = font_family_composite(system, scope, families[index], stretch, weight, italic);
 			drawn = 0;
 			if (best == NULL && system->family_drawn != NULL)
 				drawn = system->family_drawn(families[index]);
@@ -1895,56 +1938,42 @@ font_select_families(
 }
 
 /*
- * Picks a family's composite for a weight and a style, as CSS font matching
- * does in short: the composites of the style asked for (or of the other
- * style when the family has none), the weight nearest the one asked for
- * (text_weight_distance).  A composite whose every member failed is not the
- * family's.  NULL when the family has none.
+ * Picks a family's composite for a width, a weight and a style, as CSS font
+ * matching does in short: the nearest width first, then the composites of the
+ * style asked for (or of the other style when the family has none), then the
+ * weight nearest the one asked for (text_weight_distance).  A composite whose
+ * every member failed is not the family's.  NULL when the family has none.
  */
 static const struct text_composite *
 font_family_composite(
 	struct text_system *system,
 	uint32_t scope,
 	const void *family,
+	float stretch,
 	int weight,
 	int italic)
 {
 	const struct text_composite *entry;
 	const struct text_composite *best;
-	int best_style;
-	int best_distance;
-	int style_matches;
-	int distance;
+	struct text_fit fit;
+	struct text_fit best_fit;
+	int better;
 	int index;
 
-	/* The family's composites, the best by style, then by weight. */
+	/* The family's composites, the best fit first declared winning a tie. */
 	best = NULL;
-	best_style = 0;
-	best_distance = 0;
+	memset(&best_fit, 0, sizeof(best_fit));
 	for (index = 0; index < system->composite_count; index++) {
 		entry = &system->composites[index];
 		if (entry->scope != scope || entry->live == 0 || !font_family_is(system, entry->family, family))
 			continue;
-
-		/* How well the composite fits. */
-		style_matches = 0;
-		if (entry->italic == italic)
-			style_matches = 1;
-		distance = text_weight_distance(entry->weight_min, entry->weight_max, weight);
-
-		/* A composite of the right style wins; among those of the same style, the nearer weight. */
-		if (best == NULL) {
+		text_fit_of(entry->stretch_min, entry->stretch_max, entry->italic, entry->weight_min, entry->weight_max, stretch, italic, weight, &fit);
+		better = 1;
+		if (best != NULL)
+			better = text_fit_better(&fit, &best_fit);
+		if (better) {
 			best = entry;
-		} else if (style_matches > best_style) {
-			best = entry;
-		} else if (style_matches == best_style && distance < best_distance) {
-			best = entry;
-		}
-
-		/* The best so far. */
-		if (best == entry) {
-			best_style = style_matches;
-			best_distance = distance;
+			best_fit = fit;
 		}
 	}
 	return best;
@@ -2797,6 +2826,65 @@ text_weight_distance(
 
 	/* A lighter face comes between the two. */
 	return 1000 + weight - weight_max;
+}
+
+/*
+ * Measures how a face whose rule covers the widths stretch_min to stretch_max
+ * (both 0: normal), is italic or not, and covers the weights weight_min to
+ * weight_max, fits a style of a width, style and weight.  A width within the
+ * range fits exactly; else, up to 100%, narrower faces come before wider ones,
+ * and past 100% wider ones before narrower ones, each the nearer first.
+ */
+void
+text_fit_of(
+	float stretch_min,
+	float stretch_max,
+	int italic,
+	int weight_min,
+	int weight_max,
+	float stretch,
+	int italic_asked,
+	int weight,
+	struct text_fit *fit)
+{
+	/* A face without widths is of the normal one. */
+	if (stretch_min <= 0.0f) {
+		stretch_min = 100.0f;
+		stretch_max = 100.0f;
+	}
+
+	/* The width: the distance on the side looked at first, or past it on the other side. */
+	fit->width = 0.0;
+	if (stretch > stretch_max && stretch <= 100.0f)
+		fit->width = (double)(stretch - stretch_max);
+	else if (stretch > stretch_max)
+		fit->width = FONT_WIDTH_OTHER_SIDE + (double)(stretch - stretch_max);
+	else if (stretch < stretch_min && stretch > 100.0f)
+		fit->width = (double)(stretch_min - stretch);
+	else if (stretch < stretch_min)
+		fit->width = FONT_WIDTH_OTHER_SIDE + (double)(stretch_min - stretch);
+
+	/* The style, then the weight. */
+	fit->style = italic != italic_asked;
+	fit->weight = text_weight_distance(weight_min, weight_max, weight);
+}
+
+/* Tells whether a face fits strictly better than the best so far: by the width, then the style, then the weight. */
+int
+text_fit_better(
+	const struct text_fit *fit,
+	const struct text_fit *best)
+{
+	/* The width decides first. */
+	if (fit->width != best->width)
+		return fit->width < best->width;
+
+	/* Then the style. */
+	if (fit->style != best->style)
+		return fit->style < best->style;
+
+	/* Then the weight. */
+	return fit->weight < best->weight;
 }
 
 /*
