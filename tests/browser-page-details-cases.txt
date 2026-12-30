@@ -692,3 +692,43 @@ t(document.body.lastChild.shout(), Object.getPrototypeOf(new Text('')) === Text.
 </script>
 = AB CD 2
 = EF true false
+@@ input-type-keeps-value
+<form id=f></form><script>
+const make = (type, value) => { const made = document.createElement('input'); made.type = type; if (value !== undefined) made.setAttribute('value', value); return made; };
+let field = make('color'); field.type = 'text'; t(field.value, field.defaultValue === '', field.cloneNode().value);
+field.setAttribute('value', 'later'); t(field.value);
+field = make('range', 'abc'); field.type = 'number'; field.stepUp(); t(field.value);
+field = make('range', '500'); field.type = 'text'; t(field.value); field.type = 'color'; field.type = 'text'; t(field.value); field.type = 'hidden'; t(field.value);
+field = make('date', '7'); field.type = 'text'; t(field.value === '', field.getAttribute('value'));
+field = make('color'); $('f').append(field); field.type = 'text'; $('f').reset(); t(field.value === '');
+</script>
+= #000000 true #000000
+= later
+= 51
+= 100
+= #000000
+= 500
+= true 7
+= true
+@@ value-closed-by-its-end
+<style>#a{color:red;width:calc(1px*(3 + 2</style><div id=a></div><div id=b></div><svg id=c width="20" height="calc(1px*3"></svg><script>
+t(getComputedStyle($('a')).width);
+t($('c').getBoundingClientRect().height);
+for (const text of ['width:calc(1px*3', 'width:min(1px,max(3px,2px', 'grid-template-columns:repeat(2,[a] 1fr', 'color:rgb(1,2,3 !important', 'width:calc(1px*3]', 'width:calc(1px;color:red']) {
+$('b').style.cssText = text; t($('b').style.cssText, CSS.supports(text)); }
+</script>
+= 5px
+= 3
+= width: calc(3px); true
+= width: calc(1px); true
+= grid-template-columns: repeat(2, [a] 1fr); true
+=  false
+=  false
+=  false
+@@ srcdoc-reload-navigation-type
+<iframe id=f srcdoc="<script>parent.tell(performance.getEntriesByType('navigation')[0].type, performance.navigation.type, performance.getEntriesByType('navigation')[0].name)</script>"></iframe><script>
+let told = 0;
+window.tell = (...given) => { t(...given); if (told++ === 0) setTimeout(() => $('f').contentWindow.location.reload(), 0); };
+</script>
+= navigate 0 about:srcdoc
+= reload 1 about:srcdoc
