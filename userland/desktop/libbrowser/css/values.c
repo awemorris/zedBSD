@@ -301,6 +301,7 @@ static const struct values_name values_names[] = {
 	{ "font-family", CSS_PROP_FONT_FAMILY },
 	{ "line-height", CSS_PROP_LINE_HEIGHT },
 	{ "text-align", CSS_PROP_TEXT_ALIGN },
+	{ "text-align-last", CSS_PROP_TEXT_ALIGN_LAST },
 	{ "text-indent", CSS_PROP_TEXT_INDENT },
 	{ "letter-spacing", CSS_PROP_LETTER_SPACING },
 	{ "word-spacing", CSS_PROP_WORD_SPACING },
@@ -1401,6 +1402,18 @@ static const struct values_keyword values_text_align[] = {
 	{ "-webkit-right", CSS_TEXT_ALIGN_WEBKIT_RIGHT },
 	{ "-webkit-center", CSS_TEXT_ALIGN_WEBKIT_CENTER },
 	{ "-internal-center", CSS_TEXT_ALIGN_INTERNAL_CENTER },
+	{ NULL, 0 }
+};
+
+/* The keywords of text-align-last. */
+static const struct values_keyword values_text_align_last[] = {
+	{ "auto", CSS_TEXT_ALIGN_AUTO },
+	{ "start", CSS_TEXT_ALIGN_START },
+	{ "end", CSS_TEXT_ALIGN_END },
+	{ "left", CSS_TEXT_ALIGN_LEFT },
+	{ "right", CSS_TEXT_ALIGN_RIGHT },
+	{ "center", CSS_TEXT_ALIGN_CENTER },
+	{ "justify", CSS_TEXT_ALIGN_JUSTIFY },
 	{ NULL, 0 }
 };
 
@@ -12054,6 +12067,9 @@ values_single(
 		break;
 	case CSS_PROP_TEXT_ALIGN:
 		table = values_text_align;
+		break;
+	case CSS_PROP_TEXT_ALIGN_LAST:
+		table = values_text_align_last;
 		break;
 	case CSS_PROP_DIRECTION:
 		table = values_direction;
