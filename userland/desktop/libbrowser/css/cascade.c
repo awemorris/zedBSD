@@ -6653,7 +6653,7 @@ css_style_preserves_3d(
  * Tells whether two styles of an element (the one kept and the one that
  * takes its place) differ only in what is painted of the element's own box
  * and not in what any box is made of: the background color, the places and
- * sizes of the background's layers, the gradients of the layers, of the mask
+ * sizes of the background's layers and of the mask's one layer, the gradients of the layers, of the mask
  * and of the border image that have one in both (the layout reads only
  * whether there is one; they are drawn of the style each time), the border colors, the columns' rule's color, the outline,
  * the corner radii, the box shadows and the opacity, the place
@@ -6736,6 +6736,9 @@ css_style_paint_only(
 	memcpy(mixed.background_position, kept->background_position, sizeof(mixed.background_position));
 	memcpy(mixed.background_size, kept->background_size, sizeof(mixed.background_size));
 	mixed.background_size_keyword = kept->background_size_keyword;
+	memcpy(mixed.mask_position, kept->mask_position, sizeof(mixed.mask_position));
+	memcpy(mixed.mask_size, kept->mask_size, sizeof(mixed.mask_size));
+	mixed.mask_size_keyword = kept->mask_size_keyword;
 	memcpy(mixed.object_position, kept->object_position, sizeof(mixed.object_position));
 	memcpy(mixed.border_color, kept->border_color, sizeof(mixed.border_color));
 	mixed.outline_width = kept->outline_width;
