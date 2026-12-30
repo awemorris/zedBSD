@@ -1487,6 +1487,7 @@ card_text(
 {
 	const struct sm_frame *frame;
 	const struct sm_info *info;
+	const char *plural;
 	char first[24];
 	char second[24];
 	char third[24];
@@ -1513,7 +1514,10 @@ card_text(
 
 		/* The first GPU's use, temperature and power. */
 		(void)sm_format_percent(value, value_size, frame->gpu_busy[0]);
-		(void)snprintf(note, note_size, "%.0f C   %.0f W   %u device(s)", frame->gpu_celsius[0], frame->gpu_watts[0], info->gpu_count);
+		plural = "s";
+		if (info->gpu_count == 1U)
+			plural = "";
+		(void)snprintf(note, note_size, "%.0f C   %.0f W   %u device%s", frame->gpu_celsius[0], frame->gpu_watts[0], info->gpu_count, plural);
 		break;
 	case SM_PLATE_MEMORY:
 	case SM_PLATE_STRATA:
