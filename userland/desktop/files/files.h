@@ -1770,7 +1770,7 @@ void fm_ui_back(struct fm_app *app);
 void fm_ui_forward(struct fm_app *app);
 void fm_ui_open(struct fm_app *app, int index);
 void fm_ui_message(struct fm_app *app, const char *message);
-void fm_ui_message_typed(struct fm_app *app, const char *before, const char *typed, const char *after);
+void fm_ui_message_typed(struct fm_app *app, const char *pattern, const char *typed);
 int fm_ui_wait(struct fm_app *app);
 int fm_ui_due(struct fm_app *app, uint64_t now);
 

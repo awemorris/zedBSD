@@ -89,22 +89,22 @@ fm_overlay_draw(
 	/* The question's words: what is deleted, and that it cannot be undone (or that the files stay, for Recents). */
 	fm_dir_items_text((long)app->dialog_count, items, sizeof(items));
 	if (app->dialog == FM_DIALOG_CLEAR_RECENTS) {
-		snprintf(title, sizeof(title), "Clear Recents?");
-		snprintf(detail, sizeof(detail), "The %s leave the recent list; the files stay.", items);
+		snprintf(title, sizeof(title), "%s", kl_tr("Clear Recents?"));
+		(void)kl_tr_format(detail, sizeof(detail), kl_tr("The {1} leave the recent list; the files stay."), items, (const char *)NULL);
 	} else if (app->dialog == FM_DIALOG_EMPTY_TRASH) {
-		snprintf(title, sizeof(title), "Empty the Trash?");
-		snprintf(detail, sizeof(detail), "The %s in the Trash will be deleted for good.", items);
+		snprintf(title, sizeof(title), "%s", kl_tr("Empty the Trash?"));
+		(void)kl_tr_format(detail, sizeof(detail), kl_tr("The {1} in the Trash will be deleted for good."), items, (const char *)NULL);
 	} else if (app->dialog_count == 1U) {
 		name = strrchr(app->dialog_paths[0], '/');
 		if (name == NULL)
 			name = app->dialog_paths[0];
 		else
 			name++;
-		snprintf(title, sizeof(title), "Delete \"%s\" for good?", name);
-		snprintf(detail, sizeof(detail), "It will not go to the Trash and can't be brought back.");
+		(void)kl_tr_format(title, sizeof(title), kl_tr("Delete \"{1}\" for good?"), name, (const char *)NULL);
+		snprintf(detail, sizeof(detail), "%s", kl_tr("It will not go to the Trash and can't be brought back."));
 	} else {
-		snprintf(title, sizeof(title), "Delete %s for good?", items);
-		snprintf(detail, sizeof(detail), "They will not go to the Trash and can't be brought back.");
+		(void)kl_tr_format(title, sizeof(title), kl_tr("Delete {1} for good?"), items, (const char *)NULL);
+		snprintf(detail, sizeof(detail), "%s", kl_tr("They will not go to the Trash and can't be brought back."));
 	}
 
 	/* The card in the middle of the window: libkeiland's white panel. */
@@ -117,11 +117,11 @@ fm_overlay_draw(
 	(void)kl_text_draw_fit(app->text, canvas, x + 24, y + 70, detail, 13U, 0, OVERLAY_DIALOG_WIDTH - 48, FM_COLOR_TEXT_SECONDARY);
 
 	/* Cancel, and the action in red. */
-	action = "Delete";
+	action = kl_tr("Delete");
 	if (app->dialog == FM_DIALOG_EMPTY_TRASH)
-		action = "Empty";
+		action = kl_tr("Empty");
 	if (app->dialog == FM_DIALOG_CLEAR_RECENTS)
-		action = "Clear";
+		action = kl_tr("Clear");
 	overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24 - 2 * OVERLAY_BUTTON_WIDTH - 10, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, "Cancel", FM_BUTTON_CANCEL, 0);
 	overlay_button(app, canvas, x + OVERLAY_DIALOG_WIDTH - 24 - OVERLAY_BUTTON_WIDTH, y + OVERLAY_DIALOG_HEIGHT - 24 - OVERLAY_BUTTON_HEIGHT, action, FM_BUTTON_CONFIRM, 1);
 }
@@ -249,8 +249,8 @@ overlay_button(
 	int index,
 	int primary)
 {
-	/* Uses the standard dialog button width. */
-	overlay_button_wide(app, canvas, x, y, OVERLAY_BUTTON_WIDTH, label, index, primary);
+	/* The standard dialog button width, and the label in the display language. */
+	overlay_button_wide(app, canvas, x, y, OVERLAY_BUTTON_WIDTH, kl_tr(label), index, primary);
 }
 
 /* Draws a button of the question with an explicit width. */
@@ -295,12 +295,12 @@ overlay_collision(
 	const struct fm_task *task;
 	const char *name;
 	const char *folder;
-	const char *verb;
 	const char *replace_label;
 	char title[FM_PATH_MAX + 32];
 	char where[FM_PATH_MAX + 64];
-	char question[128];
-	char all[64];
+	char question[192];
+	char all[128];
+	char number[24];
 	size_t left;
 	int merge;
 	int doubled;
@@ -329,9 +329,6 @@ overlay_collision(
 		folder++;
 
 	/* The words: permanent delete confirmation, or normal collision question. */
-	verb = "copying";
-	if (task->kind == FM_TASK_MOVE)
-		verb = "moving";
 	merge = fm_task_can_merge(task, app->collision_index);
 	doubled = fm_task_doubled(task, app->collision_index);
 	if (app->collision_forever != 0) {
@@ -339,17 +336,17 @@ overlay_collision(
 		snprintf(where, sizeof(where), "%s", kl_tr("The disk it is on has no Trash. Replacing it deletes it now."));
 		snprintf(question, sizeof(question), "%s", kl_tr("This can't be undone."));
 	} else if (doubled != 0) {
-		snprintf(title, sizeof(title), "Two items named \"%s\"", name);
-		snprintf(where, sizeof(where), "Another item you're %s goes into \"%s\" under this name.", verb, folder);
-		snprintf(question, sizeof(question), "Keep both, or skip this one?");
+		(void)kl_tr_format(title, sizeof(title), kl_tr("Two items named \"{1}\""), name, (const char *)NULL);
+		(void)kl_tr_format(where, sizeof(where), kl_tr("Another item goes into \"{1}\" under this name."), folder, (const char *)NULL);
+		snprintf(question, sizeof(question), "%s", kl_tr("Keep both, or skip this one?"));
 	} else if (merge != 0) {
-		snprintf(title, sizeof(title), "A folder named \"%s\" already exists", name);
-		snprintf(where, sizeof(where), "There is already a folder with this name in \"%s\".", folder);
-		snprintf(question, sizeof(question), "Merge the folders, or replace it with the one you're %s?", verb);
+		(void)kl_tr_format(title, sizeof(title), kl_tr("A folder named \"{1}\" already exists"), name, (const char *)NULL);
+		(void)kl_tr_format(where, sizeof(where), kl_tr("There is already a folder with this name in \"{1}\"."), folder, (const char *)NULL);
+		snprintf(question, sizeof(question), "%s", kl_tr("Merge the folders, or replace it with the new one?"));
 	} else {
-		snprintf(title, sizeof(title), "\"%s\" already exists", name);
-		snprintf(where, sizeof(where), "An item with this name is already in \"%s\".", folder);
-		snprintf(question, sizeof(question), "Replace it with the one you're %s, or keep both?", verb);
+		(void)kl_tr_format(title, sizeof(title), kl_tr("\"{1}\" already exists"), name, (const char *)NULL);
+		(void)kl_tr_format(where, sizeof(where), kl_tr("An item with this name is already in \"{1}\"."), folder, (const char *)NULL);
+		snprintf(question, sizeof(question), "%s", kl_tr("Replace it with the new one, or keep both?"));
 	}
 
 	/* The card in the middle of the window, wider for four answers or permanent delete wording. */
@@ -368,7 +365,8 @@ overlay_collision(
 	/* "Apply to all" when more names than this one are taken. */
 	left = fm_action_collision_left(app);
 	if (left > 1U) {
-		snprintf(all, sizeof(all), "Apply to all %lu conflicts", (unsigned long)left);
+		snprintf(number, sizeof(number), "%lu", (unsigned long)left);
+		(void)kl_tr_format(all, sizeof(all), kl_tr("Apply to all {1} conflicts"), number, (const char *)NULL);
 		overlay_check(app, canvas, x + 24, y + 110, all, app->collision_all);
 	}
 
@@ -388,9 +386,9 @@ overlay_collision(
 			replace_width = OVERLAY_BUTTON_WIDTH;
 		overlay_button_wide(app, canvas, right - replace_width, buttons_y, replace_width, replace_label, FM_BUTTON_REPLACE, 1);
 		right -= replace_width + 10;
-		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, kl_tr("Keep Both"), FM_BUTTON_KEEP_BOTH, 2);
+		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Keep Both", FM_BUTTON_KEEP_BOTH, 2);
 		right -= OVERLAY_BUTTON_WIDTH + 10;
-		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, kl_tr("Skip"), FM_BUTTON_SKIP, 0);
+		overlay_button(app, canvas, right - OVERLAY_BUTTON_WIDTH, buttons_y, "Skip", FM_BUTTON_SKIP, 0);
 		return;
 	}
 
@@ -500,7 +498,7 @@ overlay_task_text(
 
 	/* While planning, only the verb; then how many items are done of how many. */
 	if (task->state == FM_TASK_PLANNING) {
-		snprintf(text, size, "%s...", verb);
+		snprintf(text, size, "%s...", kl_tr(verb));
 		return;
 	}
 
@@ -508,13 +506,14 @@ overlay_task_text(
 	if (task->bytes_total >= OVERLAY_BYTES_SHOWN) {
 		fm_dir_size_text(task->bytes_done, done, sizeof(done));
 		fm_dir_size_text(task->bytes_total, total, sizeof(total));
-		snprintf(text, size, "%s %s of %s", verb, done, total);
+		(void)kl_tr_format(text, size, kl_tr("{1} {2} of {3}"), kl_tr(verb), done, total, (const char *)NULL);
 		return;
 	}
 
 	/* Otherwise its items. */
 	fm_dir_items_text((long)task->files_total, total, sizeof(total));
-	snprintf(text, size, "%s %llu of %s", verb, (unsigned long long)task->files_done, total);
+	snprintf(done, sizeof(done), "%llu", (unsigned long long)task->files_done);
+	(void)kl_tr_format(text, size, kl_tr("{1} {2} of {3}"), kl_tr(verb), done, total, (const char *)NULL);
 }
 
 /*
@@ -540,7 +539,7 @@ overlay_mount(
 	title[0] = '\0';
 	detail[0] = '\0';
 	if (device != NULL) {
-		snprintf(title, sizeof(title), "Mount \"%s\"?", device->name);
+		(void)kl_tr_format(title, sizeof(title), kl_tr("Mount \"{1}\"?"), device->name, (const char *)NULL);
 
 		/* Its size and file system, as far as the desktop told them. */
 		size[0] = '\0';
@@ -554,11 +553,11 @@ overlay_mount(
 		if (same == 0)
 			system = "UFS";
 		if (size[0] != '\0' && system[0] != '\0') {
-			snprintf(detail, sizeof(detail), "%s, %s. Programs on it can't be run.", size, system);
+			snprintf(detail, sizeof(detail), "%s, %s. %s", size, system, kl_tr("Programs on it can't be run."));
 		} else if (size[0] != '\0') {
-			snprintf(detail, sizeof(detail), "%s. Programs on it can't be run.", size);
+			snprintf(detail, sizeof(detail), "%s. %s", size, kl_tr("Programs on it can't be run."));
 		} else {
-			snprintf(detail, sizeof(detail), "Programs on it can't be run.");
+			snprintf(detail, sizeof(detail), "%s", kl_tr("Programs on it can't be run."));
 		}
 	}
 
