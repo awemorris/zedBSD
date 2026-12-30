@@ -92,6 +92,9 @@ struct cal_item {
 #define CAL_ACTION_QUIT		5U
 #define CAL_ACTION_SYNC		6U
 #define CAL_ACTION_ACCOUNTS	7U	/* the view asks for Settings */
+#define CAL_ACTION_MONTH	8U	/* the views, in the order of CAL_MODE_* */
+#define CAL_ACTION_WEEK		9U
+#define CAL_ACTION_DAY		10U
 
 /* The mark beside an account's heading. */
 #define CAL_ACCOUNT_CALM	0U
