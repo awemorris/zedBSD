@@ -1381,6 +1381,7 @@ static const struct values_keyword values_text_align[] = {
 	{ "-webkit-left", CSS_TEXT_ALIGN_WEBKIT_LEFT },
 	{ "-webkit-right", CSS_TEXT_ALIGN_WEBKIT_RIGHT },
 	{ "-webkit-center", CSS_TEXT_ALIGN_WEBKIT_CENTER },
+	{ "-internal-center", CSS_TEXT_ALIGN_INTERNAL_CENTER },
 	{ NULL, 0 }
 };
 
@@ -1865,10 +1866,10 @@ static const struct values_keyword values_units[] = {
 	{ NULL, 0 }
 };
 
-/* The relative font sizes, as percentages of the parent's. */
+/* The relative font sizes: one step of 1.2 down from the parent's size, or up. */
 static const struct values_keyword values_relative_size[] = {
-	{ "smaller", 83 },
-	{ "larger", 120 },
+	{ "smaller", -1 },
+	{ "larger", 1 },
 	{ NULL, 0 }
 };
 
@@ -12322,7 +12323,9 @@ values_single(
 		found = values_keyword(values_relative_size, &tokens[0], &keyword);
 		if (found) {
 			value->kind = CSS_VALUE_LENGTH;
-			value->number = (float)keyword;
+			value->number = 120.0f;
+			if (keyword < 0)
+				value->number = (float)(100.0 / 1.2);
 			value->unit = CSS_DUNIT_PERCENT;
 			return 0;
 		}

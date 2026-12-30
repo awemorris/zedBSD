@@ -191,6 +191,8 @@ struct layout_line {
 	layout_unit y;
 	layout_unit height;
 	layout_unit baseline;
+	/* The middle of the block's own font on the line, below its top: the baseline of vertical upright text. */
+	layout_unit central;
 	layout_unit left;
 	/* How far the line went across when it was moved to its column (in left too), 0 outside columns. */
 	layout_unit column_x;
@@ -554,6 +556,8 @@ struct layout_box {
 	unsigned char made_summary;
 	/* Whether a text box is the letter split off for a ::first-letter, whose style is the pseudo-element's and not its text's element's. */
 	unsigned char first_letter;
+	/* Whether a table's own width is that of its content, which keeps the automatic layout however wide its container's layout makes it. */
+	unsigned char table_auto;
 	struct dom_node *node;
 	/* The computed style the box was built with, which the layout reads: its own copy (own_style) in the tree's arena. */
 	const struct css_style *style;

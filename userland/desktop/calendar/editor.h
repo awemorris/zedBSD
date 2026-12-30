@@ -45,6 +45,9 @@
 #define CAL_ID_EDIT_ONE		32U
 #define CAL_ID_EDIT_LATER	33U
 #define CAL_ID_EDIT_CONTINUE	34U
+#define CAL_ID_EDIT_TELL	35U	/* delete, others told */
+#define CAL_ID_EDIT_QUIET	36U	/* delete, nobody told */
+#define CAL_ID_EDIT_WEB		37U
 #define CAL_ID_EDIT_END_DATE	40U
 #define CAL_ID_EDIT_PLACE	41U
 #define CAL_ID_EDIT_CALENDAR	42U
@@ -58,12 +61,14 @@
 #define CAL_ID_EDIT_OPTION	50U
 #define CAL_ID_EDIT_WEEKDAY	60U
 #define CAL_ID_EDIT_ENDS	70U
+#define CAL_ID_EDIT_ACCOUNT	0x100U	/* and on, one for each account's calendar */
 
 /*
  * One item of a day: an event or a memo kept there (its words), its time
  * as words (empty for all day or a later day of a long one), its calendar,
  * and its index in the store.  An account's event (account set) has no list
- * of the store's, only its calendar's color, and the editor does not open it.
+ * of the store's, only its calendar's color; index is then its number in the
+ * accounts' snapshot, and the window hands it to the editor.
  */
 struct view_entry {
 	const char *title;
@@ -92,6 +97,11 @@ void editor_draw(struct cal_view *view, struct kl_ui *ui, const struct kl_style 
 void editor_over(struct cal_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *main, uint64_t now_us);
 int editor_escape(struct cal_view *view);
 void editor_release(struct cal_view *view);
+void editor_open_account(struct cal_view *view, const struct cal_opened *opened, uint64_t now_us);
+int editor_take_wish(struct cal_view *view, struct cal_wish **wish);
+void editor_wish_done(struct cal_view *view, int error, int half, uint64_t now_us);
+int editor_take_link(struct cal_view *view, char *link, size_t room);
+int editor_wrap(const struct kl_style *style, int x, int y, int width, int bottom, const char *text, uint32_t size, kl_color color);
 
 /* What the editor asks of the view (view.c). */
 void cal_view_notice(struct cal_view *view, const char *message, uint64_t now_us);

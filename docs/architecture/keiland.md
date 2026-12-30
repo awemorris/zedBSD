@@ -1524,16 +1524,47 @@ A record holds at most 1024 different parts, 8 MiB of them and 64 MiB of the
 pictures they are of. A part counts nothing against what a frame sends, as the
 GPU keeps it.
 
+A picture drawn turned, skewed or mirrored, or in a clip of another shape, is
+recorded as a fill of its pixels, as a pattern is: the map from a canvas pixel
+into the user's space, the rectangle the point is kept on and the map from
+there into the picture, whose part's edge pixels stand for what lies beyond.
+The CPU samples it as drawing directly does, and `canvas-texture.frag` as it
+samples a pattern, so the picture's pixels stay where the GPU keeps them from
+frame to frame. A downscale that needs area averaging is still drawn into
+pixels.
+
 A drawing under a `globalCompositeOperation` other than source-over, or with a
-shadow or a `filter`, is made into a picture of its own and laid on the
-canvas's pixels (`canvas/canvas-mode.c`), so a record is settled into pixels
-before it. With a shadow or a filter the picture's window is wider than the
+shadow or a `filter`, is made into a picture of its own
+(`canvas/canvas-mode.c`). Where the mode changes pixels only where the shape
+is (source-over with a shadow or a filter, source-atop, destination-over,
+destination-out, lighter and xor), a record that keeps fills takes the picture
+as a run of that mode, with the clip's coverage in its alpha: the CPU lays it
+by the mode's formula, the GPU by a fixed blend (pipelines made when first
+drawn). Under a clip that covers pixels in part, the shadow and the shape are
+two runs rather than one, and lighter, whose sum saturates, is drawn into
+pixels; so are destination-out and xor on an opaque canvas, whose alpha must
+stay 1, and the other modes. With a shadow or a filter the picture's window is wider than the
 canvas: it reaches what the filter spreads, or casts a shadow, onto the pixels
 the clip leaves. The filter runs the functions the page's own `filter` runs
 (`paint/blend.h`) over the picture with its paint's alpha, before the global
 alpha. The shadow is the filtered picture's alpha blurred and moved, in the
 shadow's color (`canvas/canvas-shadow.c`), laid by the same mode before the
 drawing itself.
+
+A canvas with a `bitmaprenderer` context (`bind/canvas-renderer.c`) holds the
+picture of the last ImageBitmap given to it without copying its pixels, and the
+page shows that picture stretched over the size the canvas's width and height
+give. drawImage and createPattern take the picture at its own size, while the
+canvas read whole (createImageBitmap, toDataURL, toBlob, convertToBlob) is the
+attributes' size.
+
+A canvas whose drawing went to an OffscreenCanvas
+(`transferControlToOffscreen`, `bind/canvas-placeholder.c`) holds no pixels of
+its own: drawing on the OffscreenCanvas only notes it in its window. The next
+rendering update, after the animation frame callbacks, holds the picture's
+pixels once more, gives them to the canvas element and writes its width and
+height attributes to the picture's size, and the canvas keeps that picture
+until another comes.
 
 ## libbrowser: drawing the page on the GPU
 
@@ -1647,6 +1678,16 @@ no compiler. The second compiles them with the Raspberry Pi's shader compiler
 only the refusals above. The third draws the items by the short ways, the
 pieces and the composition on the host's Vulkan (lavapipe) and compares the
 pixels with those of the reference shaders it keeps.
+
+## libbrowser: Back and Forward
+
+The program's Back and Forward (`browser_view_go` by one step, the buttons,
+Alt with an arrow and a mouse's two side buttons) stop at each history entry of
+a document only once the user has pressed a mouse button or a key in it or in a
+frame of it, or lifted a finger; an untouched document is left as a whole, and a
+page that a script sent on to a new step without such a touch is passed over, so
+that a redirect or entries a page added by itself do not catch the user.
+`history.back()` and `history.go()` pass over nothing.
 
 ## The Browser App's tabs and the views behind
 

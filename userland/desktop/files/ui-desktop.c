@@ -41,6 +41,7 @@
 #define DESKTOP_ICON		64
 #define DESKTOP_ICON_TOP	4
 #define DESKTOP_TEXT		13U
+#define DESKTOP_TEXT_FIELD	14U
 #define DESKTOP_TEXT_BASELINE	(DESKTOP_ICON + 24)
 
 /* A two-line name's first baseline and the distance between its lines (both lines in the 104-pixel cell). */
@@ -1154,7 +1155,7 @@ desktop_field(
 	int width;
 
 	/* As wide as the name and a little room, at least the cell and at most two cells. */
-	width = kl_text_width(app->text, app->rename.text, app->rename.length, DESKTOP_TEXT, 0) + 32;
+	width = kl_text_width(app->text, app->rename.text, app->rename.length, DESKTOP_TEXT_FIELD, 0) + 28;
 	if (width < cell->width - 4)
 		width = cell->width - 4;
 	if (width > 2 * cell->width)

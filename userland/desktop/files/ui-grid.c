@@ -36,6 +36,10 @@
 #define GRID_TEXT_NAME		13U
 #define GRID_TEXT_DETAIL	11U
 
+/* libkeiland's field of a changed name: its text's size, and its two sides with room for the caret. */
+#define GRID_TEXT_FIELD		14U
+#define GRID_FIELD_SIDES	28
+
 /* The panel's corner radius. */
 #define GRID_RADIUS		16.0f
 
@@ -45,6 +49,7 @@
 static void grid_panel(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
 static void grid_title(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *area);
 static void grid_items(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner);
+static void grid_field(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner, const struct kl_rect *slot);
 static void grid_cell(struct fm_app *app, struct kl_canvas *canvas, struct fm_entry *entry, int index, const struct kl_rect *slot);
 static void grid_message(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner, const char *message, const char *hint);
 static void grid_band(struct fm_app *app, struct kl_canvas *canvas, const struct kl_rect *inner);
@@ -326,6 +331,7 @@ grid_items(
 	struct kl_rect cell;
 	struct fm_tab *tab;
 	size_t index;
+	int match;
 
 	/* As many columns as fit, the grid centred. */
 	tab = fm_ui_tab(app);
@@ -345,6 +351,52 @@ grid_items(
 			continue;
 		grid_cell(app, canvas, &tab->listing.entries[index], (int)index, &cell);
 	}
+
+	/* The name being changed, over the cells beside it. */
+	if (app->focus == FM_FOCUS_RENAME) {
+		for (index = 0; index < tab->listing.count; index++) {
+			match = strcmp(tab->listing.entries[index].path, app->rename_path);
+			if (match == 0)
+				break;
+		}
+
+		/* The cell in sight that has it. */
+		if (index < tab->listing.count) {
+			kl_grid_cell(&grid, index, tab->scroll, &cell);
+			if (cell.y + GRID_CELL_HEIGHT >= inner->y && cell.y <= inner->y + inner->height)
+				grid_field(app, canvas, inner, &cell);
+		}
+	}
+}
+
+/* Draws the field of the name being changed under an item's icon: as wide as the name, from one cell to two. */
+static void
+grid_field(
+	struct fm_app *app,
+	struct kl_canvas *canvas,
+	const struct kl_rect *inner,
+	const struct kl_rect *slot)
+{
+	struct kl_rect field;
+
+	/* As wide as the name with the field's sides and the caret. */
+	field.width = kl_text_width(app->text, app->rename.text, app->rename.length, GRID_TEXT_FIELD, 0) + GRID_FIELD_SIDES;
+	if (field.width < GRID_CELL_WIDTH - 4)
+		field.width = GRID_CELL_WIDTH - 4;
+	if (field.width > 2 * GRID_CELL_WIDTH)
+		field.width = 2 * GRID_CELL_WIDTH;
+
+	/* Centred under the icon, inside the panel. */
+	field.x = slot->x + (GRID_CELL_WIDTH - field.width) / 2;
+	if (field.x + field.width > inner->x + inner->width)
+		field.x = inner->x + inner->width - field.width;
+	if (field.x < inner->x)
+		field.x = inner->x;
+	field.y = slot->y + GRID_ICON + 16;
+	field.height = 24;
+
+	/* The field, white with the accent edge. */
+	fm_rename_draw(app, canvas, &field);
 }
 
 /* Draws one cell: libkeiland's ground and name, the icon and the detail line. */
@@ -358,7 +410,6 @@ grid_cell(
 {
 	struct kl_style style;
 	struct kl_rect cell;
-	struct kl_rect field;
 	struct kl_rect icon;
 	const char *name;
 	char detail[64];
@@ -374,7 +425,7 @@ grid_cell(
 	cell.width = GRID_CELL_WIDTH - 8;
 	cell.height = GRID_CELL_HEIGHT - 4;
 
-	/* The name being changed is a field, drawn after the ground. */
+	/* The name being changed is a field, drawn after the cells. */
 	renaming = 0;
 	if (app->focus == FM_FOCUS_RENAME) {
 		match = strcmp(entry->path, app->rename_path);
@@ -403,14 +454,10 @@ grid_cell(
 		kl_canvas_round(canvas, (float)icon.x, (float)icon.y, (float)GRID_ICON, (float)GRID_ICON, 8.0f, FM_COLOR_TILE);
 	fm_cloud_draw_entry_badge(app, canvas, entry, (float)icon.x, (float)icon.y, (float)GRID_ICON);
 
-	/* The field, white with the accent edge, where the name was. */
+	/* The field is where the name and the detail were (grid_field, after every cell). */
 	if (renaming != 0) {
-		field.x = slot->x + 2;
-		field.y = slot->y + GRID_ICON + 16;
-		field.width = GRID_CELL_WIDTH - 4;
-		field.height = 24;
-		fm_rename_draw(app, canvas, &field);
-		baseline = slot->y + GRID_ICON + 32;
+		fm_ui_hit(app, &cell, FM_HIT_ITEM, index);
+		return;
 	}
 
 	/* The detail: a folder's item count, a cloud web link's label, or a file's size. */

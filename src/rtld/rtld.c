@@ -1011,6 +1011,7 @@ static int relocate_object(struct rtld_object *object);
 static int apply_value(struct rtld_object *object, uintptr_t offset, uint32_t type, uint32_t symbol_index, uintptr_t addend, int is_rela);
 static uintptr_t resolve_relocation_symbol(struct rtld_object *object, uint32_t index);
 static uintptr_t symbol_value(struct rtld_object *object, const Elf_Sym *symbol);
+static uintptr_t requested_address(struct rtld_object *object, const Elf_Sym *symbol);
 static uintptr_t lookup_symbol_version(struct rtld_object *requester, const char *name, const char *required_version, int weak);
 static int reserved_loader_symbol(const char *name);
 static Elf_Sym *lookup_in_object_hashed(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
@@ -7191,6 +7192,40 @@ symbol_value(
 	return object->base + (uintptr_t)symbol->st_value;
 }
 
+/*
+ * Returns the address a program gets for a definition it asked for by name.
+ *
+ * The value of a thread-local variable is its place in its module's block, not
+ * an address: the calling thread's copy is the answer, made now when the thread
+ * has not used the module yet.  The caller holds the loader lock.
+ */
+static uintptr_t
+requested_address(
+	struct rtld_object *object,
+	const Elf_Sym *symbol)
+{
+	struct __tls_index index;
+	uintptr_t address;
+
+	/* An ordinary definition lies in the object's segments. */
+	if (ELF_ST_TYPE(symbol->st_info) != STT_TLS) {
+		address = symbol_value(object, symbol);
+		return address;
+	}
+
+	/* An object without a block has nothing the symbol could name. */
+	if (object->tls_module_id == 0)
+		return 0;
+
+	/* Asks for the variable as compiled code does, with the bias it takes off. */
+	index.module = object->tls_module_id;
+	index.offset = (uintptr_t)symbol->st_value - RTLD_DTV_OFFSET;
+	address = (uintptr_t)__tls_get_addr(&index);
+
+	/* The calling thread's copy. */
+	return address;
+}
+
 /* Supports the lookup symbol version operation. */
 static uintptr_t
 lookup_symbol_version(
@@ -8613,7 +8648,7 @@ lookup_global_optional(
 		symbol = lookup_for_request(object, &symbol_name, version);
 		if (symbol != NULL) {
 			*found = 1;
-			function_result = symbol_value(object, symbol);
+			function_result = requested_address(object, symbol);
 
 			/* The address of the definition. */
 			return function_result;
@@ -8661,7 +8696,7 @@ lookup_handle_graph(
 		symbol = lookup_for_request(current, &symbol_name, version);
 		if (symbol != NULL) {
 			*found = 1;
-			address = symbol_value(current, symbol);
+			address = requested_address(current, symbol);
 			return address;
 		}
 

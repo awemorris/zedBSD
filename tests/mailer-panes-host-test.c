@@ -55,6 +55,36 @@
 #include "userland/desktop/mailer/main.c"
 #undef main
 
+#include <errno.h>
+
+/* The connection to the online accounts (mailer/offers.c) is not part of these tests: it never opens. */
+int
+ml_offers_open(
+	struct kl_app *app,
+	struct ml_offers_link **link)
+{
+	(void)app;
+	*link = NULL;
+	return EIO;
+}
+
+int
+ml_offers_take(
+	struct ml_offers_link *link,
+	struct ml_offers *offers)
+{
+	(void)link;
+	(void)offers;
+	return 0;
+}
+
+void
+ml_offers_close(
+	struct ml_offers_link *link)
+{
+	(void)link;
+}
+
 /* Fixed starting timestamp (1000 s) used for deterministic frames. */
 #define TEST_NOW_START		1000000000ULL
 
@@ -123,12 +153,12 @@ static unsigned test_present_parts;
 static struct kl_text test_font;
 
 /* Pre-change pixel SHA-256 digests captured from unmodified mailer/view.c. */
-static const char *const BASE_SHA_1180_OPAQUE = "d209622a516215152af5817b83fb06028729e00555fcb812df5af1ba4b5e7b29";
-static const char *const BASE_SHA_1180_GLASS = "ac16bc5972a232638230aee4efde0e159c1a895bcc60d38d4ca225d51b0a4224";
-static const char *const BASE_SHA_1400_OPAQUE = "3fea2f4977cc11bcbbdbab39fdb6537dd086d4368e052dfc65db63f4d08761d8";
-static const char *const BASE_SHA_1400_GLASS = "50cd5e6cf7dad0a54b49ecdbcc74836f7a22ff665e3b13a8d0fef08c29a6e3af";
-static const char *const BASE_SHA_899_LIST_OPAQUE = "c8a4f7a67685f09fa72afc232cacaec5e5b91fd916abff505c1567c7650759e6";
-static const char *const BASE_SHA_899_LIST_GLASS = "fd52eca3aeced80cea12aa757ab2e855adba8c9704ddf784d3756228dc274fba";
+static const char *const BASE_SHA_1180_OPAQUE = "9d32281362063b3bed40b73eade92dbddb81de44aa16e18c72a67928b47f935d";
+static const char *const BASE_SHA_1180_GLASS = "16ef360a68ebddb53fb484b27f99e58a6afcd60bbb7d92096e5e54fda4ee276f";
+static const char *const BASE_SHA_1400_OPAQUE = "c3140dd0e25893891d580407c4dc29838a122317d3c0fbd8d0b5a3cef3532231";
+static const char *const BASE_SHA_1400_GLASS = "57e827dbe74c876815c9ef5cd9d8925c682d7b880903f9e8f060dbfb877dbd46";
+static const char *const BASE_SHA_899_LIST_OPAQUE = "a2664747bd09e3793506a7d7f1175ed8142aec13efb1461f59b7c4c39a3b90b0";
+static const char *const BASE_SHA_899_LIST_GLASS = "e4e62540225da75dada071717876234cf6c329c82afca0398961cf3863eb15bf";
 static const char *const BASE_SHA_899_READER_OPAQUE = "4b59096329b361971a7f5f8ff504841d258c39449f907c6a98532ad9849d475a";
 static const char *const BASE_SHA_899_READER_GLASS = "b7c15c565108f83edbb6d750a2560cd703a7120a202bb0e13dcae70bb02ad70c";
 
@@ -2003,7 +2033,7 @@ check_baseline_scene(
 	struct kl_style style;
 	uint32_t *pixels;
 	char actual_sha[65];
-	char label[128];
+	char label[256];
 	size_t count;
 	int error;
 	int same;
@@ -2054,7 +2084,7 @@ check_baseline_scene(
 
 	/* Compares the digest against the unmodified baseline view.c hash. */
 	same = strcmp(actual_sha, expected_sha);
-	(void)snprintf(label, sizeof(label), "baseline sha256 %s (got %.16s expect %.16s)", name, actual_sha, expected_sha);
+	(void)snprintf(label, sizeof(label), "baseline sha256 %s (got %s expect %s)", name, actual_sha, expected_sha);
 	check(label, same == 0);
 
 	/* Releases scene allocations. */

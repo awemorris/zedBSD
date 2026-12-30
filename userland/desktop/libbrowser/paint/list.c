@@ -3526,7 +3526,8 @@ list_mask_element(
  * pushed last): each layer that has a picture or a gradient, from the bottom one (the last of the list), after a mark of
  * how it is read and joined onto those under it.  A layer of none, of a picture that cannot be had, or that draws nothing
  * (a size of zero) is left out of the joining.  While a picture a layer names is on its way, nothing is pushed, so the box
- * shows nothing.  area is the border box, or an inline box's spans as one piece.
+ * shows nothing; while one waits for its pixels, only the layers that wait are, which draw nothing and tell the page where
+ * the picture is needed.  area is the border box, or an inline box's spans as one piece.
  */
 static void
 list_mask_layers(
@@ -3553,12 +3554,22 @@ list_mask_layers(
 	int element;
 	int luminance;
 	int pending;
+	int waiting;
 	int found;
 
 	/* A box shows nothing while a picture its mask names is on its way: the layout is made again when it comes or fails. */
 	pending = list_mask_pending(walk, box);
 	if (pending)
 		return;
+
+	/* Whether a picture that has its size waits for its pixels: the page is painted again when they come (images_pixels_moved). */
+	layers = css_mask_layer_count(box->style);
+	waiting = 0;
+	for (index = 0; index < layers; index++) {
+		picture = list_mask_source(box, index);
+		if (picture != NULL && picture->waiting && (box->mask_elements & (1U << index)) == 0U)
+			waiting = 1;
+	}
 
 	/* What a <mask> element's drawing and no-clip cover: the border box, its shadows and outline. */
 	found = paint_mask_area(box, &whole);
@@ -3575,13 +3586,16 @@ list_mask_layers(
 	walk->fill_owner = NULL;
 
 	/* Each layer, from the bottom one, which those above are joined onto. */
-	layers = css_mask_layer_count(box->style);
 	for (index = layers - 1; index >= 0; index--) {
 		css_mask_layer(box->style, index, &layer);
 		picture = list_mask_source(box, index);
 
 		/* A layer with nothing to show takes no part. */
 		if (layer.base.gradient == NULL && picture == NULL)
+			continue;
+
+		/* While one waits, only those that wait. */
+		if (waiting && (picture == NULL || !picture->waiting || (box->mask_elements & (1U << index)) != 0U))
 			continue;
 
 		/* The bottom layer of the list has nothing under it for its operator to act on: it is added. */
@@ -12230,7 +12244,7 @@ list_file_text(
 	layout_units_line_end(&ordered);
 }
 
-/* Draws a calendar in a square: a frame with a band at its top, and two rows of days. */
+/* Draws a calendar in a square: a frame two twenty-fourths thick with a band at its top, and two rings above it. */
 static void
 list_calendar_icon(
 	struct list_walk *walk,
@@ -12240,26 +12254,35 @@ list_calendar_icon(
 	layout_unit pixel,
 	uint32_t color)
 {
-	layout_unit head;
+	layout_unit left;
+	layout_unit top;
+	layout_unit width;
+	layout_unit height;
 	layout_unit band;
-	layout_unit dot;
-	int column;
-	int row;
+	layout_unit line;
+	layout_unit ring;
 
-	/* The frame below the rings' height, and the band. */
-	head = y + side / 8;
-	band = side / 4;
-	list_rect(walk, x, head, side, band, color);
-	list_rect(walk, x, head + band, pixel, y + side - head - band, color);
-	list_rect(walk, x + side - pixel, head + band, pixel, y + side - head - band, color);
-	list_rect(walk, x + pixel, y + side - pixel, side - 2 * pixel, pixel, color);
+	/* The sides of the frame, on whole pixels so that they are sharp, and no thinner than one. */
+	left = (side + 6 * pixel) / (12 * pixel) * pixel;
+	top = (side + 4 * pixel) / (8 * pixel) * pixel;
+	line = (side + 6 * pixel) / (12 * pixel) * pixel;
+	if (line < pixel)
+		line = pixel;
+	width = side - 2 * left;
+	height = (5 * side + 3 * pixel) / (6 * pixel) * pixel;
+	height -= line;
+	band = (5 * side + 12 * pixel) / (24 * pixel) * pixel;
 
-	/* The days: two rows of three dots. */
-	dot = side / 7;
-	for (row = 0; row < 2; row++) {
-		for (column = 0; column < 3; column++)
-			list_rect(walk, x + side * (column * 3 + 2) / 11, y + side * (row * 2 + 5) / 10, dot, dot, color);
-	}
+	/* The band, and the three sides below it. */
+	list_rect(walk, x + left, y + top, width, band, color);
+	list_rect(walk, x + left, y + top + band, line, height - band, color);
+	list_rect(walk, x + left + width - line, y + top + band, line, height - band, color);
+	list_rect(walk, x + left + line, y + top + height - line, width - 2 * line, line, color);
+
+	/* The rings stand on the band, an eighth of the square from its sides. */
+	ring = side / 8;
+	list_rect(walk, x + left + ring, y + top - line, line, line, color);
+	list_rect(walk, x + left + width - ring - line, y + top - line, line, line, color);
 }
 
 /* Draws a clock in a square: a frame with cut corners and its two hands. */

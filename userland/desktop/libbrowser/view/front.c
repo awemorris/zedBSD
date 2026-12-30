@@ -124,7 +124,8 @@ enum front_kind {
 	FRONT_DRAG_LEAVE,
 	FRONT_DRAG_DROP,
 	FRONT_DRAG_END,
-	FRONT_FILES
+	FRONT_FILES,
+	FRONT_RESUBMIT
 };
 
 /* What a notification tells the program. */
@@ -146,7 +147,8 @@ enum front_note_kind {
 	FRONT_NOTE_DRAG_ANSWER,
 	FRONT_NOTE_FILES,
 	FRONT_NOTE_CONTEXT_MENU,
-	FRONT_NOTE_DRAG_START
+	FRONT_NOTE_DRAG_START,
+	FRONT_NOTE_RESUBMIT
 };
 
 /*
@@ -242,6 +244,8 @@ struct front_note {
 	struct browser_clipboard_request *clipboard;
 	struct browser_open_request *open;
 	float caret[4];
+	/* The number of a resubmit question (0: the one asked before no longer holds). */
+	uint64_t id;
 };
 
 /*
@@ -436,6 +440,8 @@ static void front_authenticate(void *context, struct browser_view *view, const s
 static void front_choose_file(void *context, struct browser_view *view, const struct browser_file_request *request);
 static int front_open_window(void *context, struct browser_view *view, const struct browser_open_request *request);
 static int front_fullscreen(void *context, struct browser_view *view, int on);
+static int front_resubmit(void *context, struct browser_view *view, uint64_t id);
+static int front_resubmit_push(struct browser_view *view, uint64_t id, int number);
 static void front_focus_left(void *context, struct browser_view *view, int backward);
 static void front_drag_text(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 static int front_drag_start(void *context, struct browser_view *view, const struct browser_drag *drag);
@@ -512,6 +518,8 @@ view_front_create(
 		front->inner.choose_file = front_choose_file;
 	if (front->program.context_menu != NULL)
 		front->inner.context_menu = front_context_menu;
+	if (front->program.resubmit != NULL)
+		front->inner.resubmit = front_resubmit;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -747,6 +755,7 @@ view_front_go(
 	struct front_item item;
 	int possible;
 	int within;
+	int moves;
 	int error;
 
 	/* A step outside the history the program sees does nothing. */
@@ -761,11 +770,17 @@ view_front_go(
 
 	/*
 	 * A step among the page's own entries leaves the page and what it does;
-	 * one that leaves the document, or a reload, stops its work first.
+	 * one that leaves the document, or a reload, stops its work first.  A
+	 * reload that only asks whether to send a POST again leaves it working.
 	 */
 	shown = view_front_snapshot(view);
-	within = view_reach_within(&shown->reach, steps);
-	if (!within)
+	moves = steps;
+	if (steps == -1)
+		moves = shown->reach.back;
+	else if (steps == 1)
+		moves = shown->reach.forward;
+	within = view_reach_within(&shown->reach, moves);
+	if (!within && (steps != 0 || !shown->resubmits))
 		front_navigation(view_front_of(view));
 	error = front_push(view, &item);
 	if (error != 0)
@@ -839,6 +854,58 @@ view_front_fullscreen(
 	item.kind = FRONT_FULLSCREEN;
 	item.number = state;
 	(void)front_push(view, &item);
+}
+
+/* Queues the answer to a resubmit question, for the script thread. */
+int
+view_front_resubmit_answer(
+	struct browser_view *view,
+	uint64_t id,
+	int again)
+{
+	const struct view_snapshot *shown;
+	int number;
+	int error;
+
+	/* A POST sent again is a navigation, which stops the page's work first as a reload does. */
+	number = 0;
+	shown = view_front_snapshot(view);
+	if (again) {
+		number = 1;
+		if (shown->resubmits)
+			front_navigation(view_front_of(view));
+	}
+
+	/* The entry. */
+	error = front_resubmit_push(view, id, number);
+	if (error != 0)
+		return ENOMEM;
+
+	/* Succeeded: the answer is queued. */
+	return 0;
+}
+
+/* Queues an answer about a resubmit question: 1 to send again, 0 not to, -1 when the program could not ask. */
+static int
+front_resubmit_push(
+	struct browser_view *view,
+	uint64_t id,
+	int number)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry: the question's number and the answer. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_RESUBMIT;
+	item.sequence = id;
+	item.number = number;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer is queued. */
+	return 0;
 }
 
 /* Queues a color scheme. */
@@ -3114,6 +3181,13 @@ front_execute(
 		if (error == ENOMEM)
 			(void)browser_view_files_answer(view, item->sequence, NULL, 0);
 		break;
+	case FRONT_RESUBMIT:
+		/* The program's answer about sending a POST again (a question over by now takes nothing). */
+		if (item->number < 0)
+			view_resubmit_refuse(view, item->sequence);
+		else
+			error = browser_view_resubmit_answer(view, item->sequence, item->number);
+		break;
 	case FRONT_CLIPBOARD:
 		/* The program's answer about the clipboard (a request given up by now takes nothing). */
 		front_clipboard_tell(view, item);
@@ -4761,6 +4835,30 @@ front_choose_file(
 		(void)browser_view_files_answer(view, request->id, NULL, 0);
 }
 
+/* A reload would send a POST again, or a question of it is over (on the script thread): the program is asked on its thread. */
+static int
+front_resubmit(
+	void *context,
+	struct browser_view *view,
+	uint64_t id)
+{
+	struct front_note note;
+	int error;
+
+	UNUSED_PARAMETER(view);
+
+	/* Queued in order, so that a question's withdrawal follows it. */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_RESUBMIT;
+	note.id = id;
+	error = front_note(context, &note);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: browser_view_process tells it. */
+	return 0;
+}
+
 /* Copies a request for a new window, with its strings and body, in one block (freed with free). */
 static struct browser_open_request *
 front_open_copy(
@@ -5196,6 +5294,15 @@ front_tell(
 		error = calls->fullscreen(calls->context, view, note->state);
 		if (error != 0 && note->state != 0)
 			view_front_fullscreen(view, (int)BROWSER_FULLSCREEN_REFUSED);
+		break;
+	case FRONT_NOTE_RESUBMIT:
+		if (calls->resubmit == NULL)
+			break;
+
+		/* A program that cannot ask is answered for, so that the console says why nothing is sent. */
+		error = calls->resubmit(calls->context, view, note->id);
+		if (error != 0 && note->id != 0)
+			(void)front_resubmit_push(view, note->id, -1);
 		break;
 	case FRONT_NOTE_CLIPBOARD:
 		if (calls->clipboard == NULL)

@@ -256,6 +256,12 @@ struct ml_attachment {
 int ml_compose_with(const struct ml_account_config *account, const char *to, const char *cc, const char *subject, const char *body, const char *reply_to_id,
     const struct ml_attachment *attachments, size_t count, time_t now, char **raw, size_t *length);
 
+/* A message still being written, as a file to keep: the receivers as written, no sender and no Message-ID; unsure: "X-Keiland-Unsure: 1". */
+int ml_compose_draft(const char *to, const char *cc, const char *subject, const char *body, const char *reply_to_id, const struct ml_attachment *attachments, size_t count, int unsure, time_t now, char **raw, size_t *length);
+
+/* The same message without the lines of one field of its head; the caller's. */
+int ml_compose_without(const char *raw, size_t length, const char *field, char **rest, size_t *rest_length);
+
 /* The Japanese character sets (jis.c, ws177-p016): which one a charset name is, and its next character. */
 #define ML_JIS_NONE		0
 #define ML_JIS_ISO2022		1

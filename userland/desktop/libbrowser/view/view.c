@@ -168,6 +168,10 @@
 /* How many bytes of a document tell whether it starts with a byte order mark. */
 #define VIEW_ARRIVAL_DECIDE	3U
 
+/* What a history step was when it was left (history_marks): its document had been touched, or the program's Back and Forward pass over it. */
+#define VIEW_MARK_TOUCHED	1U
+#define VIEW_MARK_SKIP		2U
+
 /* How a page is reached: a new step of the history, a step already in it, or a new page in place of the step shown (location.replace). */
 enum view_step {
 	VIEW_STEP_NEW,
@@ -404,10 +408,21 @@ struct browser_view {
 	char *history_referrer[VIEW_HISTORY_MAX];
 	/* What brought each step's page when a POST did, which is never asked for again without its body being sent anew. */
 	struct view_post history_post[VIEW_HISTORY_MAX];
+	/*
+	 * The question asked of the program of a reload that would send a POST again
+	 * (0: none) and the number of the last one, the step it was asked of and what
+	 * that step sends.
+	 */
+	uint64_t resubmit_id;
+	uint64_t resubmit_serial;
+	size_t resubmit_index;
+	const struct bind_post *resubmit_post;
 	/* How many entries of the session history each step's document has (its pushState entries and frames' steps). */
 	uint32_t history_entries[VIEW_HISTORY_MAX];
 	/* What each step left holds (valid 0: never left, or shown again since); a record moves and goes with its step. */
 	struct view_left history_left[VIEW_HISTORY_MAX];
+	/* Each step's VIEW_MARK_*, set as it is left (0: not left, or left untouched and not to be passed over). */
+	uint8_t history_marks[VIEW_HISTORY_MAX];
 	size_t history_count;
 	size_t history_index;
 	layout_unit scroll_y;
@@ -462,6 +477,8 @@ struct browser_view {
 	struct view_left pending_left;
 	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
 	int navigation_scripted;
+	/* navigation_scripted of the navigation started last, which marks the step it leaves once its page arrives. */
+	int leaving_scripted;
 	/* Whether it is one that asks the server again rather than taking the kept response (a reload, or a refresh of the location itself). */
 	int navigation_revalidate;
 	/* Whether the navigation being started loads the page shown again (the new page takes its scroll), and the load in flight's. */
@@ -772,7 +789,15 @@ static void view_script_navigation(struct browser_view *view);
 static void view_history_go(struct browser_view *view, int entries);
 static int view_history_find(const struct browser_view *view, int entries, size_t *index, uint32_t *entry);
 static void view_history_reach(const struct browser_view *view, struct view_reach *reach);
+static int32_t view_history_back(const struct browser_view *view, const struct view_reach *reach, int touched);
+static int32_t view_history_forward(const struct browser_view *view, const struct view_reach *reach, int touched);
+static int view_history_touched(const struct browser_view *view);
+static void view_history_mark(struct browser_view *view, int fresh);
 static int view_step_go(struct browser_view *view, size_t index, uint32_t entry);
+static int view_resend_post(struct browser_view *view, const char *url, int step, size_t history_index);
+static void view_resubmit_ask(struct browser_view *view, size_t index);
+static void view_resubmit_drop(struct browser_view *view);
+static void view_resubmit_forget(struct browser_view *view, size_t index);
 static void view_history_give(const struct browser_view *view, struct page *page, int step, size_t history_index);
 static void view_history_truncate(struct browser_view *view);
 static void view_history_release(struct browser_view *view, size_t index);
@@ -781,7 +806,7 @@ static void view_history_forget_oldest(struct browser_view *view);
 static size_t view_history_insert(struct browser_view *view, size_t index);
 static int view_history_splits(const struct browser_view *view, const struct page *page, int step, size_t history_index);
 static void view_part_take(struct browser_view *view, struct page *page, int side, struct view_part *part);
-static void view_part_put(struct browser_view *view, size_t index, struct view_part *part);
+static void view_part_put(struct browser_view *view, size_t index, struct view_part *part, uint8_t mark);
 static int view_history_take(struct browser_view *view);
 static void view_script_navigation_of(struct browser_view *view, struct page *page, const char *from, int step, size_t history_index);
 static void view_parse_navigation(struct browser_view *view);
@@ -1260,6 +1285,10 @@ browser_view_destroy(
 		return;
 	}
 
+	/* A question under way is not taken back: the program is tearing the view down. */
+	view->resubmit_id = 0;
+	view->resubmit_post = NULL;
+
 	/* The page shown hears that the view closes, while all it may use is still there. */
 	view_close_page(view);
 
@@ -1521,6 +1550,12 @@ browser_view_can_go(
 		history_count = view->history_count;
 	}
 
+	/* One press of Back or Forward goes where the history's marks lead, if anywhere. */
+	if (steps == -1)
+		return reach.back != 0;
+	if (steps == 1)
+		return reach.forward != 0;
+
 	/* Widens before negation so INT_MIN remains a defined history query. */
 	if (steps < 0) {
 		if ((uint64_t)-(int64_t)steps > reach.before)
@@ -1596,8 +1631,14 @@ browser_view_go(
 		return 0;
 	}
 
-	/* An entry of the document shown is its own traversal (held: it stays in the document). */
+	/* One press of Back or Forward moves as far as the marks say; any other count is taken as it is. */
 	view_history_reach(view, &reach);
+	if (steps == -1)
+		steps = reach.back;
+	else if (steps == 1)
+		steps = reach.forward;
+
+	/* An entry of the document shown is its own traversal (held: it stays in the document). */
 	within = view_reach_within(&reach, steps);
 	if (within) {
 		error = bind_joint_go_own(view->page->window, steps, 1);
@@ -1624,6 +1665,182 @@ browser_view_go(
 
 	/* Succeeded: the page is shown, or loading. */
 	return 0;
+}
+
+/*
+ * Answers the resubmit callback's question (browser.h).  In a view of its own
+ * threads the answer is queued for the view's thread.
+ */
+int
+browser_view_resubmit_answer(
+	struct browser_view *view,
+	uint64_t id,
+	int again)
+{
+	const struct bind_post *post;
+	char *url;
+	int windowed;
+	int status;
+
+	/* A view of its own threads: the program's thread only queues the answer. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		status = view_front_resubmit_answer(view, id, again);
+		return status;
+	}
+
+	/* The answer to no question under way does nothing. */
+	if (id == 0 || id != view->resubmit_id)
+		return 0;
+
+	/* The question is over whatever the answer. */
+	post = view->resubmit_post;
+	view->resubmit_id = 0;
+	view->resubmit_post = NULL;
+	if (!again)
+		return 0;
+
+	/* Only the step the question was asked of, while it still holds what it sent then. */
+	(void)view_update_location(view);
+	if (view->history_index != view->resubmit_index || view->history_post[view->history_index].post != post)
+		return 0;
+
+	/* The page shown hears beforeunload, whose script may change the page's URL or the history. */
+	view_page_time_sync(view);
+	view_drop_refresh(view);
+	view_before_unload(view);
+	(void)view_update_location(view);
+	if (view->history_index != view->resubmit_index || view->history_post[view->history_index].post != post)
+		return 0;
+
+	/* A copy of the location: the new page lets go of this one. */
+	url = strdup(view->path);
+	if (url == NULL)
+		return ENOMEM;
+
+	/* The POST goes again as a reload of the step, asking the server and keeping the scroll. */
+	view->navigation_revalidate = 1;
+	view->navigation_reload = 1;
+	status = view_resend_post(view, url, VIEW_STEP_KEEP, view->history_index);
+	view->navigation_revalidate = 0;
+	view->navigation_reload = 0;
+	free(url);
+
+	/* The other failures of a load are told of as any load's are. */
+	if (status == ENOMEM)
+		return ENOMEM;
+
+	/* Succeeded: the page is loading, or loaded. */
+	return 0;
+}
+
+/*
+ * Tells the console of a POST that is not sent again because the program could
+ * not ask, when its question of the number id is still under way.
+ */
+void
+view_resubmit_refuse(
+	struct browser_view *view,
+	uint64_t id)
+{
+	/* A question already over. */
+	if (id == 0 || view->resubmit_id != id)
+		return;
+
+	/* The question is over, and nothing is sent. */
+	view->resubmit_id = 0;
+	view->resubmit_post = NULL;
+	view_console(view, 1, view_resend, sizeof(view_resend) - 1U);
+}
+
+/* Loads url posting again what the step at history_index holds, as it was posted first. */
+static int
+view_resend_post(
+	struct browser_view *view,
+	const char *url,
+	int step,
+	size_t history_index)
+{
+	const struct view_post *held;
+	int error;
+
+	/* The body, the Referer and its policy, and the origin that posted it first. */
+	held = &view->history_post[history_index];
+	error = view_navigate(view, url, step, history_index, held->referrer, held->policy, held->initiator, held->post);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page is shown, or loading. */
+	return 0;
+}
+
+/*
+ * Asks the program whether the reload of the shown step at index, whose page a
+ * POST brought, is to send that POST again (browser_view_resubmit_answer).  A
+ * question under way is not asked twice.  A POST whose body was not held, and
+ * a program with nobody to ask, are told of on the console.
+ */
+static void
+view_resubmit_ask(
+	struct browser_view *view,
+	size_t index)
+{
+	uint64_t id;
+	int error;
+
+	/* The question asked of an earlier reload is under way. */
+	if (view->resubmit_id != 0)
+		return;
+
+	/* Nothing to send, or nobody to ask. */
+	if (view->history_post[index].post == NULL || view->callbacks.resubmit == NULL) {
+		view_console(view, 1, view_resend, sizeof(view_resend) - 1U);
+		return;
+	}
+
+	/* The question is held before it is asked: the program may answer from inside the callback. */
+	view->resubmit_serial++;
+	id = view->resubmit_serial;
+	view->resubmit_id = id;
+	view->resubmit_index = index;
+	view->resubmit_post = view->history_post[index].post;
+	error = view->callbacks.resubmit(view->callbacks.context, view, id);
+
+	/* A program that could not ask will answer nothing. */
+	if (error != 0)
+		view_resubmit_refuse(view, id);
+}
+
+/*
+ * Takes the resubmit question back, when the page or the step it was asked of
+ * is gone: the program is told so with the number 0.
+ */
+static void
+view_resubmit_drop(
+	struct browser_view *view)
+{
+	/* No question under way. */
+	if (view->resubmit_id == 0)
+		return;
+
+	/* Cleared first: an answer given from inside the callback finds no question. */
+	view->resubmit_id = 0;
+	view->resubmit_post = NULL;
+	if (view->callbacks.resubmit != NULL)
+		(void)view->callbacks.resubmit(view->callbacks.context, view, 0);
+}
+
+/* Takes the resubmit question back when the step at index, which is letting go of its POST, is the one it was asked of. */
+static void
+view_resubmit_forget(
+	struct browser_view *view,
+	size_t index)
+{
+	/* A step that holds another POST, or none. */
+	if (view->resubmit_id == 0 || view->history_post[index].post != view->resubmit_post)
+		return;
+
+	view_resubmit_drop(view);
 }
 
 /*
@@ -7804,6 +8021,9 @@ view_fill_snapshot(
 	snapshot->history_index = view->history_index;
 	snapshot->history_count = view->history_count;
 	view_history_reach(view, &snapshot->reach);
+	snapshot->resubmits = 0;
+	if (view->callbacks.resubmit != NULL && view->history_index < view->history_count && view->history_post[view->history_index].post != NULL)
+		snapshot->resubmits = 1;
 	snapshot->progress = browser_view_load_progress(view);
 	snapshot->scroll_y = browser_view_scroll_y(view);
 	snapshot->scroll_held = view->scroll_held;
@@ -8056,6 +8276,9 @@ view_navigate(
 
 	/* A navigation begins: its marks start over. */
 	view_stats_navigation(&view->stats);
+
+	/* Whether a script sends the page away, for the step the page is left at (the last navigation started says it). */
+	view->leaving_scripted = view->navigation_scripted;
 
 	/* What posts is always a request of its own: never read at once, nor asked for with a GET in its place. */
 	if (post != NULL) {
@@ -8913,6 +9136,9 @@ view_show_page(
 	char *history_copy;
 	char *referrer_copy;
 	size_t index;
+	uint8_t before_mark;
+	int replaced_touched;
+	int leaves;
 	int split;
 	int error;
 
@@ -8924,6 +9150,9 @@ view_show_page(
 		page_destroy(page);
 		return ENOMEM;
 	}
+
+	/* A question of sending the replaced page's POST again is over. */
+	view_resubmit_drop(view);
 
 	/* A step that replaces or shows again one the history no longer has (a push dropped it) is a new one. */
 	if (step != VIEW_STEP_NEW && (view->history_count == 0 || history_index >= view->history_count))
@@ -8983,6 +9212,11 @@ view_show_page(
 	if (view->page != NULL)
 		page_files_abandon(view->page);
 
+	/* The step left for another is marked for the program's Back and Forward, while its page is at hand. */
+	leaves = step == VIEW_STEP_NEW || history_index != view->history_index;
+	if (leaves)
+		view_history_mark(view, step == VIEW_STEP_NEW);
+
 	/* A new step leaves the document shown at its current entry: the entries after it go, and from the step's count. */
 	if (step == VIEW_STEP_NEW && view->page != NULL && view->history_count != 0) {
 		error = bind_window_history_leave(view->page->window);
@@ -9007,6 +9241,9 @@ view_show_page(
 	memset(&before, 0, sizeof(before));
 	memset(&after, 0, sizeof(after));
 	split = view_history_splits(view, page, step, history_index);
+	replaced_touched = 0;
+	if (split)
+		replaced_touched = view_history_touched(view);
 
 	/*
 	 * The new page replaces the old one (kept for Back and Forward, unless it
@@ -9076,6 +9313,15 @@ view_show_page(
 		view->history_index = history_index;
 	}
 
+	/*
+	 * A step with a document of its own anew is not yet left.  A step gone to keeps the mark it was left with, and its
+	 * document loaded again is taken as touched when the one left was, so that Back and Forward still stop at its entries.
+	 */
+	if (step != VIEW_STEP_KEEP || !leaves)
+		view->history_marks[view->history_index] = 0;
+	else if (view->history_marks[view->history_index] == VIEW_MARK_TOUCHED)
+		bind_window_history_touch(view->page->window);
+
 	/* Whether the step's page is what a POST brought, and what that POST sent, which the step takes from the load. */
 	view_post_release(&view->history_post[view->history_index]);
 	if (page->posted != 0) {
@@ -9087,9 +9333,13 @@ view_show_page(
 
 	/* The replaced document's other entries go around the new one's step (the later ones first, which leaves it in place). */
 	if (after.entries != 0)
-		view_part_put(view, view->history_index + 1U, &after);
-	if (before.entries != 0)
-		view_part_put(view, view->history_index, &before);
+		view_part_put(view, view->history_index + 1U, &after, VIEW_MARK_TOUCHED);
+	if (before.entries != 0) {
+		before_mark = VIEW_MARK_SKIP;
+		if (replaced_touched)
+			before_mark = VIEW_MARK_TOUCHED;
+		view_part_put(view, view->history_index, &before, before_mark);
+	}
 
 	/* The step counts the document's entries (a push while it loaded drops the steps after it), and the document learns those around it. */
 	(void)view_history_take(view);
@@ -10283,6 +10533,9 @@ view_restore(
 	}
 	page_pdf_resume(kept.page);
 
+	/* A question of sending the left page's POST again is over. */
+	view_resubmit_drop(view);
+
 	/* Its workers go on from where they stopped. */
 	view_workers_thaw(view_page_workers(view), kept.page->window->number);
 
@@ -10299,6 +10552,7 @@ view_restore(
 	view_clipboard_abandon(&view->clipboard, view, view->page, &view->callbacks);
 	if (view->page != NULL)
 		page_files_abandon(view->page);
+	view_history_mark(view, 0);
 	view_keep(view, view->page, view->history_index);
 
 	/* The page comes back with the view's focus, its scroll, and its clock going on from where it stopped. */
@@ -11935,8 +12189,10 @@ view_update_location(
 	differs = 1;
 	if (length == old_length)
 		differs = strncmp(path, view->path, length);
-	if (differs != 0 && view->history_index < view->history_count)
+	if (differs != 0 && view->history_index < view->history_count) {
+		view_resubmit_forget(view, view->history_index);
 		view_post_release(&view->history_post[view->history_index]);
+	}
 
 	/* The location and the step shown. */
 	free(view->path);
@@ -14204,6 +14460,7 @@ view_history_reach(
 	uint32_t at;
 	size_t index;
 	int stopped;
+	int touched;
 
 	/* No history reaches nowhere. */
 	memset(reach, 0, sizeof(*reach));
@@ -14233,6 +14490,133 @@ view_history_reach(
 	reach->after = reach->own_after;
 	for (index = view->history_index + 1U; index < view->history_count; index++)
 		reach->after += view->history_entries[index];
+
+	/* Where one press of Back or Forward goes. */
+	touched = view_history_touched(view);
+	reach->back = view_history_back(view, reach, touched);
+	reach->forward = view_history_forward(view, reach, touched);
+}
+
+/*
+ * The entries one press of Back moves (negative; 0: none): one entry of a touched document, else to the last entry of
+ * the nearest earlier step the history does not pass over.
+ */
+static int32_t
+view_history_back(
+	const struct browser_view *view,
+	const struct view_reach *reach,
+	int touched)
+{
+	uint32_t passed;
+	size_t index;
+
+	/* A document the user touched is gone through entry by entry. */
+	if (touched && reach->own_before != 0U)
+		return -1;
+
+	/* Down the earlier steps, over those marked to be passed. */
+	passed = 0;
+	for (index = view->history_index; index > 0U; index--) {
+		if (view->history_marks[index - 1U] != VIEW_MARK_SKIP)
+			return -(int32_t)(reach->own_before + passed + 1U);
+		passed += view->history_entries[index - 1U];
+	}
+
+	/* Nowhere to go. */
+	return 0;
+}
+
+/*
+ * The entries one press of Forward moves (0: none): within the document shown (one entry of a touched one, to the last
+ * of an untouched one), else to the next step the history does not pass over, at the first entry of a document that was
+ * left touched and at the last one of any other.
+ */
+static int32_t
+view_history_forward(
+	const struct browser_view *view,
+	const struct view_reach *reach,
+	int touched)
+{
+	uint32_t passed;
+	size_t index;
+
+	/* The document shown has later entries. */
+	if (reach->own_after != 0U) {
+		if (touched)
+			return 1;
+		return (int32_t)reach->own_after;
+	}
+
+	/* Up the later steps, over those marked to be passed. */
+	passed = 0;
+	for (index = view->history_index + 1U; index < view->history_count; index++) {
+		if (view->history_marks[index] == VIEW_MARK_SKIP) {
+			passed += view->history_entries[index];
+			continue;
+		}
+		if (view->history_marks[index] == VIEW_MARK_TOUCHED)
+			return (int32_t)(passed + 1U);
+		return (int32_t)(passed + view->history_entries[index]);
+	}
+
+	/* Nowhere to go. */
+	return 0;
+}
+
+/* Records that the user's input went to a frame of another agent, which touches the page shown with it (bind_window_history_touch). */
+void
+view_history_touch(
+	struct browser_view *view)
+{
+	/* The frame's own window hears of it in its agent; the page shown, here. */
+	if (view->page != NULL)
+		bind_window_history_touch(view->page->window);
+}
+
+/* Whether the program's Back and Forward stop at each entry of the page shown: the user touched it, or nothing can tell. */
+static int
+view_history_touched(
+	const struct browser_view *view)
+{
+	const struct page *page;
+	int stopped;
+	int touched;
+
+	/* A page not there, or whose scripts were stopped, is taken as touched. */
+	page = view->page;
+	if (page == NULL || page->window == NULL)
+		return 1;
+	stopped = bind_window_was_terminated(page->window);
+	if (stopped)
+		return 1;
+	touched = bind_window_history_touched(page->window);
+	return touched;
+}
+
+/*
+ * Marks the step shown as it is left (fresh: for a new step): touched, or passed over when a script sends its untouched
+ * page to a new step.  A mark to pass over stays until the step is left touched.
+ */
+static void
+view_history_mark(
+	struct browser_view *view,
+	int fresh)
+{
+	uint8_t mark;
+	int touched;
+
+	/* Only the step of a page shown. */
+	if (view->page == NULL || view->history_index >= view->history_count)
+		return;
+
+	/* What the user did with its document. */
+	mark = 0;
+	touched = view_history_touched(view);
+	if (touched)
+		mark = VIEW_MARK_TOUCHED;
+	else if ((fresh && view->leaving_scripted) || view->history_marks[view->history_index] == VIEW_MARK_SKIP)
+		mark = VIEW_MARK_SKIP;
+	view->history_marks[view->history_index] = mark;
 }
 
 /*
@@ -14258,9 +14642,9 @@ view_step_go(
 	if (index == view->history_index)
 		reload = 1;
 
-	/* A page a POST brought is not loaded again: it stays as it is, and the console says why. */
+	/* A page a POST brought is not loaded again without the person's word, which the program is asked for. */
 	if (reload && view->history_post[index].posted) {
-		view_console(view, 1, view_resend, sizeof(view_resend) - 1U);
+		view_resubmit_ask(view, index);
 		return 0;
 	}
 
@@ -14439,7 +14823,9 @@ view_history_release(
 	free(view->history_referrer[index]);
 	view->history_referrer[index] = NULL;
 	view_left_release(view, index);
+	view_resubmit_forget(view, index);
 	view_post_release(&view->history_post[index]);
+	view->history_marks[index] = 0;
 }
 
 /*
@@ -14460,6 +14846,7 @@ view_history_move(
 	memmove(view->history_post + to, view->history_post + from, count * sizeof(view->history_post[0]));
 	memmove(view->history_entries + to, view->history_entries + from, count * sizeof(view->history_entries[0]));
 	memmove(view->history_left + to, view->history_left + from, count * sizeof(view->history_left[0]));
+	memmove(view->history_marks + to, view->history_marks + from, count * sizeof(view->history_marks[0]));
 }
 
 /* Forgets the oldest step of a history, with the page kept for it; the others move down. */
@@ -14477,6 +14864,7 @@ view_history_forget_oldest(
 	view->history_referrer[view->history_count] = NULL;
 	memset(&view->history_post[view->history_count], 0, sizeof(view->history_post[0]));
 	memset(&view->history_left[view->history_count], 0, sizeof(view->history_left[0]));
+	view->history_marks[view->history_count] = 0;
 	if (view->history_index != 0)
 		view->history_index--;
 
@@ -14524,6 +14912,7 @@ view_history_insert(
 	view->history_entries[index] = 0;
 	memset(&view->history_post[index], 0, sizeof(view->history_post[0]));
 	memset(&view->history_left[index], 0, sizeof(view->history_left[0]));
+	view->history_marks[index] = 0;
 	view->history_count++;
 	if (view->history_index >= index)
 		view->history_index++;
@@ -14592,7 +14981,8 @@ static void
 view_part_put(
 	struct browser_view *view,
 	size_t index,
-	struct view_part *part)
+	struct view_part *part,
+	uint8_t mark)
 {
 	size_t at;
 
@@ -14609,6 +14999,7 @@ view_part_put(
 		view->history_left[at] = part->left;
 		view->history_post[at].posted = part->posted;
 		view->history_entries[at] = part->entries;
+		view->history_marks[at] = mark;
 	}
 	memset(part, 0, sizeof(*part));
 }
@@ -14809,7 +15200,7 @@ view_script_navigation_of(
 			if (page != view->page && replace == BIND_NAVIGATION_REVALIDATE)
 				view_left_fill(view, page, &view->navigation_left);
 			if (held != NULL) {
-				(void)view_navigate(view, wb_buffer_string(&path), step, history_index, held->referrer, held->policy, held->initiator, held->post);
+				(void)view_resend_post(view, wb_buffer_string(&path), step, history_index);
 			} else {
 				(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referer, referrer_policy, started, post);
 			}

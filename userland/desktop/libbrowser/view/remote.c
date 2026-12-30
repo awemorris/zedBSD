@@ -2226,6 +2226,7 @@ view_remotes_pointer(
 	struct remote_entry entry;
 	int joined;
 	int press;
+	int touches;
 	int error;
 
 	/* The entry. */
@@ -2239,6 +2240,11 @@ view_remotes_pointer(
 	press = strcmp(type, "mousedown") == 0;
 	if (press)
 		entry.serial = remote_press_begin(remotes, frame);
+
+	/* A press in a frame touches the page shown (before the frames' lock). */
+	touches = press && bind_button_touches_history(pointer->button);
+	if (touches)
+		view_history_touch(remotes->view);
 
 	/* To the frame, if it is there: a move joins the one that waits last. */
 	error = ENOENT;
@@ -2395,6 +2401,8 @@ view_remotes_touch(
 
 	/* A finger lifted, or a tap's press, is the person's doing; a finger that only went down may still scroll. */
 	doing = what == PAGE_TOUCH_UP || what == VIEW_REMOTE_TAP_PRESS;
+	if (doing)
+		view_history_touch(remotes->view);
 
 	/* To the frame, if it is there. */
 	error = ENOENT;
@@ -2627,6 +2635,7 @@ view_remotes_key(
 	const char *code_text;
 	size_t key_length;
 	size_t code_length;
+	int touches;
 	int error;
 
 	/* The entry. */
@@ -2658,6 +2667,11 @@ view_remotes_key(
 		remote_entry_free(&entry);
 		return ENOMEM;
 	}
+
+	/* A key pressed in a frame touches the page shown, but for those bind_key_touches_history leaves out. */
+	touches = strcmp(entry.type, "keydown") == 0 && bind_key_touches_history(entry.key, modifiers);
+	if (touches)
+		view_history_touch(remotes->view);
 
 	/* To the frame, if it is there. */
 	error = ENOENT;

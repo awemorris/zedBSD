@@ -1061,7 +1061,7 @@ status_draw_row(
 	/* What the row shows. */
 	switch (row->kind) {
 	case STATUS_ROW_WIFI:
-		/* The network: Wi-Fi's switch and its state, or the wired connection's state without a switch. */
+		/* The network: Wi-Fi's switch and its state, or the wired connection's state beside a switch that cannot be used. */
 		kwl_network_panel_state(&usable, &on, state, sizeof(state));
 		(void)snprintf(name, sizeof(name), "%s", kl_tr("Wi-Fi"));
 		if (!usable)

@@ -22,6 +22,9 @@
 #include "fe/fe.h"
 #include "fe/fe_omp.h"
 
+/* An expression tree deeper than this is not walked further. */
+#define CHECK_TREE_DEPTH_MAX	2048U
+
 /*
  * The state of the walk over the structured block of one construct.
  */
@@ -33,6 +36,7 @@ struct check_walk {
 	int bound_loop;		/* the construct is a loop construct: its for is the loop at depth 1 */
 	int in_parallel;	/* the construct or an enclosing construct is a parallel region */
 	int in_concurrent;	/* the construct or an enclosing construct is a loop with order(concurrent) */
+	unsigned depth;		/* expressions entered and not left yet */
 };
 
 /*
@@ -151,6 +155,7 @@ fe_omp_check(
 		walk.omp = omp;
 		walk.loops = 0;
 		walk.switches = 0;
+		walk.depth = 0;
 		walk.bound_loop = 0;
 		if (omp->kind == FE_OMP_FOR || omp->kind == FE_OMP_PARALLEL_FOR)
 			walk.bound_loop = 1;
@@ -729,9 +734,11 @@ walk_expr(
 	const struct fe_expr *callee;
 	unsigned index;
 
-	/* An expression that is not there has nothing in it. */
-	if (expr == NULL)
+	/* An expression that is not there has nothing in it, and one too deep is not walked further. */
+	if (expr == NULL || walk->depth >= CHECK_TREE_DEPTH_MAX)
 		return;
+
+	walk->depth++;
 
 	/* va_start in a parallel region. */
 	if (expr->kind == FE_E_VA_START && walk->in_parallel != 0)
@@ -756,6 +763,8 @@ walk_expr(
 	/* A compound literal's values (sema replaces a generic selection by the arm it chose). */
 	if (expr->kind == FE_E_COMPOUND_LITERAL)
 		walk_init(walk, expr->init);
+
+	walk->depth--;
 }
 
 /*

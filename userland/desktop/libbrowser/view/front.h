@@ -139,13 +139,17 @@ struct view_place {
  * and after it in the whole history, and those of them that are the shown
  * document's own (own_before and own_after), which a traversal reaches without
  * loading anything.  A page whose scripts were stopped has none of its own, and
- * moves between documents only.
+ * moves between documents only.  back and forward are the entries one press of
+ * the program's Back or Forward moves (negative: back; 0: nowhere), which pass
+ * over what no user touched.
  */
 struct view_reach {
 	uint32_t before;
 	uint32_t after;
 	uint32_t own_before;
 	uint32_t own_after;
+	int32_t back;
+	int32_t forward;
 };
 
 /*
@@ -174,6 +178,8 @@ struct view_snapshot {
 	size_t history_count;
 	/* How far the history reaches from the entry shown. */
 	struct view_reach reach;
+	/* Whether a reload of the page shown would ask the program to send a POST again. */
+	int resubmits;
 	int progress;
 	double scroll_y;
 	double scroll_held;
@@ -246,6 +252,8 @@ int view_front_request_image(struct browser_view *view, float x, float y);
 int view_front_authenticator_answer(struct browser_view *view, uint64_t id, const struct browser_authenticator_result *result);
 int view_front_files_answer(struct browser_view *view, uint64_t id, const char *const *paths, size_t count);
 int view_front_clipboard_answer(struct browser_view *view, uint64_t id, int error, const struct bind_clipboard_data *data);
+int view_front_resubmit_answer(struct browser_view *view, uint64_t id, int again);
+void view_resubmit_refuse(struct browser_view *view, uint64_t id);
 
 /* The program's calls that wait for the script thread's answer (front.c): a settle, a dump, the page committed as it is now. */
 int view_front_settle(struct browser_view *view, double budget, unsigned flags);
