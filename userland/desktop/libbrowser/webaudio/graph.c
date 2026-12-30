@@ -99,6 +99,7 @@ struct webaudio_graph {
 	double rate;
 	uint32_t channels;
 	uint64_t frame;
+	uint64_t lead_ns;		/* how long after now the next quantum is heard */
 	struct webaudio_node *destination;
 	struct webaudio_node *listener;
 	struct webaudio_node *first;
@@ -363,6 +364,7 @@ webaudio_graph_render(
 
 	quantum.frame = graph->frame;
 	quantum.rate = graph->rate;
+	quantum.lead_ns = graph->lead_ns;
 
 	/*
 	 * A node on a cycle whose inputs were left out reads what its sources
@@ -455,6 +457,22 @@ webaudio_graph_frame(
 
 	/* Reports the frames. */
 	return frame;
+}
+
+/*
+ * Tells how long after now the next quanta are heard.
+ */
+void
+webaudio_graph_set_lead(
+	struct webaudio_graph *graph,
+	uint64_t lead_ns)
+{
+	/* The computation takes it up with the graph held still. */
+	wb_mutex_lock(&graph->lock);
+
+	graph->lead_ns = lead_ns;
+
+	wb_mutex_unlock(&graph->lock);
 }
 
 /*

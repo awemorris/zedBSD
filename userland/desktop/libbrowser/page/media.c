@@ -265,6 +265,8 @@ static void media_given(struct page_media *media);
 static int media_open_engine(struct page_media *media, const char *path, const struct media_source *source);
 static int media_wants_play(struct page_media *media);
 static void media_sound_close(struct page_media *media);
+static void media_tap_attach(struct page_media *media);
+static void media_tap_follow(const struct page_media *media);
 static size_t media_sink_write(void *context, const int16_t *frames, size_t count);
 static uint64_t media_sink_heard(void *context);
 static void media_sink_flush(void *context);
@@ -748,6 +750,9 @@ media_free(
 
 	/* The heap counts nothing of it any more. */
 	bind_external_tell(page->heap, &media->told, 0);
+
+	/* The hold on the tap, whose node may live on without a source. */
+	webaudio_tap_release(media->tap);
 
 	/* The captions, the picture and the record. */
 	free(media->captions);
@@ -2154,6 +2159,44 @@ page_media_host(
 }
 
 /*
+ * The window's call for an element's sound going into Web Audio
+ * (bind_host.media_tap): from now on the tap has it, over every engine the
+ * element opens.  An element is tapped once.
+ *
+ * Returns 0, EBUSY (it has a tap), ENOMEM, or EINVAL (not a media element).
+ */
+int
+page_media_tap_host(
+	void *context,
+	struct dom_element *element,
+	struct webaudio_tap *tap)
+{
+	struct page_media *media;
+	struct page *page;
+	int error;
+
+	/* The element's media, made if it has none. */
+	page = page_of_document(context, element->node.document);
+	media = media_find(page, element);
+	if (media == NULL) {
+		error = media_add(page, element, &media);
+		if (error != 0)
+			return error;
+	}
+
+	/* One tap for an element, for as long as it lives. */
+	if (media->tap != NULL)
+		return EBUSY;
+	media->tap = webaudio_tap_keep(tap);
+
+	/* The sound it has now goes there at once. */
+	media_tap_attach(media);
+
+	/* Succeeded: the element's sound goes to the tap. */
+	return 0;
+}
+
+/*
  * Appends an element's time ranges (bind_host.media_ranges) as pairs of
  * doubles; an element without media has none.
  */
@@ -2660,6 +2703,9 @@ media_fetch_clear(
 	/* The engine's state as of a new engine. */
 	memset(&media->status, 0, sizeof(media->status));
 	media->engine_rate = 1.0;
+
+	/* Nothing is known of where the next one comes from. */
+	media_tap_follow(media);
 }
 
 /*
@@ -2699,6 +2745,9 @@ media_sound_open(
 
 	/* The element's volume. */
 	media_sound_gain(media);
+
+	/* A tapped element's sound goes to its tap from the start. */
+	media_tap_attach(media);
 	return 0;
 }
 
@@ -2991,9 +3040,43 @@ static void
 media_sound_close(
 	struct page_media *media)
 {
+	/* The tap's node reads it no more, before it goes. */
+	if (media->tap != NULL)
+		webaudio_tap_source(media->tap, NULL);
+
 	/* The mixer stops reading the source and frees it. */
 	wb_audio_source_close(media->sound);
 	media->sound = NULL;
+}
+
+/* Gives an element's sound source to its tap, if it has both: the mixer reads it no more. */
+static void
+media_tap_attach(
+	struct page_media *media)
+{
+	/* An element that is not tapped, or has no source now, is left as it is. */
+	if (media->tap == NULL || media->sound == NULL)
+		return;
+
+	/* Whether it may be heard is told before any of it can be read. */
+	media_tap_follow(media);
+	wb_audio_source_divert(media->sound, 1);
+	webaudio_tap_source(media->tap, media->sound);
+}
+
+/* Tells an element's tap whether a script may hear the sound: the rule of a canvas that draws the pictures. */
+static void
+media_tap_follow(
+	const struct page_media *media)
+{
+	int clean;
+
+	/* An element that is not tapped has nobody to tell. */
+	if (media->tap == NULL)
+		return;
+
+	clean = media_origin_clean(media);
+	webaudio_tap_clean(media->tap, clean);
 }
 
 /* The sink's write: frames to the source's ring. */
@@ -3252,6 +3335,9 @@ media_note_origin_url(
 	media->answered = 1;
 	if (url == NULL || !bind_origin_owns_response(media_document_origin(media), url, origin_changes))
 		media->foreign = 1;
+
+	/* A script may hear a sound only as it may read the pictures. */
+	media_tap_follow(media);
 }
 
 /* The loader's callback for a media: its answer is taken while the element is kept. */

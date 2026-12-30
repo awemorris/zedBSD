@@ -47,6 +47,9 @@
 /* How many partitions of the disk the menu offers. */
 #define ZBL_MENU_PARTITION_MAX 128U
 
+/* How many other entries of the firmware's boot menu are offered. */
+#define ZBL_MENU_OTHER_MAX 32U
+
 /* How many rows a screen has at most: every item of a list, every partition and a few lines of text. */
 #define ZBL_MENU_SHOWN_MAX (ZBL_BOOT_LIST_MAX + ZBL_MENU_PARTITION_MAX + 8U)
 
@@ -70,7 +73,8 @@ enum zbl_menu_action {
 	ZBL_MENU_FIRMWARE,
 	ZBL_MENU_RESTART,
 	ZBL_MENU_POWER_OFF,
-	ZBL_MENU_LEAVE
+	ZBL_MENU_LEAVE,
+	ZBL_MENU_START_OTHER
 };
 
 /* The screens of the menu. */
@@ -85,7 +89,8 @@ enum zbl_menu_screen {
 	ZBL_MENU_SAVE,
 	ZBL_MENU_RECOVERY,
 	ZBL_MENU_FAILED,
-	ZBL_MENU_CLI
+	ZBL_MENU_CLI,
+	ZBL_MENU_OTHER
 };
 
 /* A zedBSD partition of the disk; partuuid is the 36 characters and a NUL. */
@@ -96,10 +101,21 @@ struct zbl_menu_partition {
 };
 
 /*
+ * Another entry of the firmware's boot menu: its number, the name it is shown
+ * with and its kind, which is empty when it is not known.
+ */
+struct zbl_menu_other {
+	uint16_t number;
+	char name[ZBL_MENU_ROW_NAME_SIZE];
+	const char *kind;
+};
+
+/*
  * What the menu knows of the machine.
  *
  * The loader owns all of it and keeps it while the menu lives; partuuid,
- * notice, saved and before may be NULL.  usual says what zedbsd.cfg itself
+ * notice, saved, before and others may be NULL.  others_cut says that there
+ * were more other entries than are kept.  usual says what zedbsd.cfg itself
  * was found to be.  The list is read by the menu only after
  * zbl_menu_listed(), and it must be sorted by then.
  */
@@ -114,6 +130,9 @@ struct zbl_menu_machine {
 	const struct zbl_boot_list *list;
 	const struct zbl_menu_partition *partitions;
 	unsigned partition_count;
+	const struct zbl_menu_other *others;
+	unsigned other_count;
+	int others_cut;
 	unsigned year;
 	int may_save;
 	int may_open_firmware;
@@ -264,6 +283,9 @@ struct zbl_menu {
 	/* The configuration of the last boot action. */
 	const struct zbl_config *result;
 
+	/* The other entry of the last action to start one. */
+	const struct zbl_menu_other *other;
+
 	/* The command line's output, each line ending in a new line. */
 	char log[ZBL_MENU_LOG_SIZE];
 	size_t log_length;
@@ -299,6 +321,7 @@ void zbl_menu_refuse(struct zbl_menu *menu, const char *text);
 void zbl_menu_page(const struct zbl_menu *menu, struct zbl_menu_page *page);
 void zbl_menu_row(const struct zbl_menu *menu, size_t index, struct zbl_menu_row *row);
 const struct zbl_config *zbl_menu_result(const struct zbl_menu *menu);
+const struct zbl_menu_other *zbl_menu_other_chosen(const struct zbl_menu *menu);
 
 /* Shows why a start failed and what can be done; tried is copied and may be NULL. */
 enum zbl_menu_action zbl_menu_fail(struct zbl_menu *menu, const char *reason, const struct zbl_config *tried);

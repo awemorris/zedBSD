@@ -3,7 +3,8 @@
 #
 # SPDX-License-Identifier: Zlib
 
-"""A false TPM 2.0 for tests/tpm2-session-host-test.c.
+"""A false TPM 2.0 for tests/tpm2-session-host-test.c and
+tests/tpm2-key-host-test.c.
 
 It is written from the formulas of the TPM 2.0 Library (Part 1, revision
 1.59, sections 11.4.10, 18.7, 18.8, 19.6 and 21) with Python's hmac and
@@ -11,11 +12,22 @@ hashlib and the cryptography package, not from the code under test.  It
 checks the HMAC of every command as a chip does and answers AUTH_FAIL when it
 does not hold.
 
+For the session's test TPM2_Create, TPM2_Load and TPM2_Sign answer random
+bytes of the right form.  After a K frame they behave as a chip's: a key is
+made, its private part opens only as it was given out, a signature is a real
+ECDSA signature, and a wrong secret is counted.
+
 Frames on standard input: one byte of kind, 4 bytes of length, the payload.
   T  a command for the chip          the answer is the response
   F  set the fault mode (its name)   the answer is empty
   A  the authValue of the next key   the answer is empty
   Q  ask a value by its name         the answer is the value
+  K  make and use real keys          the answer is empty
+  L  the count of tries and the settings, five numbers of 4 bytes: tries, max,
+     interval, the permanent and the startup-clear attributes
+                                     the answer is empty
+  V  check a signature of the last key made: hash, r, s (32 bytes each)
+                                     the answer is one byte, 1 when it holds
 Every answer is 4 bytes of length and the bytes.
 """
 
@@ -25,7 +37,9 @@ import os
 import struct
 import sys
 
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec, utils
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 CC_CREATE_PRIMARY = 0x131
@@ -34,6 +48,7 @@ CC_LOAD = 0x157
 CC_SIGN = 0x15d
 CC_FLUSH_CONTEXT = 0x165
 CC_START_AUTH_SESSION = 0x176
+CC_GET_CAPABILITY = 0x17a
 
 ST_NO_SESSIONS = 0x8001
 ST_SESSIONS = 0x8002
@@ -124,6 +139,13 @@ def parent_area(x, y, attributes=0x00030472):
             u16(0x10) + sized(x) + sized(y))
 
 
+def key_area(x, y, attributes=0x00040072):
+    """The TPMT_PUBLIC of the signing key's template with a point."""
+    return (u16(0x23) + u16(0x0b) + u32(attributes) + sized(b"") +
+            u16(0x10) + u16(0x18) + u16(0x0b) + u16(0x03) + u16(0x10) +
+            sized(x) + sized(y))
+
+
 class Chip:
     def __init__(self):
         self.mode = "ok"
@@ -140,6 +162,18 @@ class Chip:
         self.nonces = []
         self.commands = []
         self.retries = 0
+        self.keys = False
+        self.blobs = {}
+        self.key_loaded = False
+        self.loaded_key = None
+        self.last_key = None
+        self.codes = []
+        self.attributes = {}
+        self.tries = 0
+        self.max_tries = 32
+        self.interval = 7200
+        self.permanent = 0x404
+        self.startup = 0x8000000f
 
     def make_parent_key(self, short_x):
         while True:
@@ -176,6 +210,11 @@ class Chip:
             "commands": u32(len(self.commands)),
             "same-commands": u32(1 if len(set(self.commands)) <= 1 else 0),
             "new-nonces": u32(1 if len(set(self.nonces)) == len(self.nonces) else 0),
+            "codes": b"".join(u32(c) for c in self.codes),
+            "attributes": b"".join(u32(c) + u32(a) for c, a in sorted(self.attributes.items())),
+            "loaded": u32(int(self.parent_loaded) + int(self.key_loaded) + len(self.sessions)),
+            "tries": u32(self.tries),
+            "permanent": u32(self.permanent),
         }
         return values[name]
 
@@ -186,6 +225,7 @@ class Chip:
         if reader.u32() != len(data):
             return error_response(0x142)
         code = reader.u32()
+        self.codes.append(code)
 
         # The answers of a chip that is not ready for a command.
         if self.mode == "retry-once" and self.retries == 0:
@@ -201,6 +241,8 @@ class Chip:
                 return self.start_session(tag, reader)
             if code == CC_FLUSH_CONTEXT:
                 return self.flush(tag, reader)
+            if code == CC_GET_CAPABILITY:
+                return self.capability(tag, reader)
             if code in (CC_CREATE, CC_LOAD, CC_SIGN):
                 return self.session_command(code, tag, reader)
         except ValueError:
@@ -214,7 +256,33 @@ class Chip:
             return error_response(0x1e)
         self.flushed.append(handle)
         self.sessions.pop(handle, None)
+        if handle == PARENT_HANDLE:
+            self.parent_loaded = False
+        if handle == KEY_HANDLE:
+            self.key_loaded = False
         return success(b"", ST_NO_SESSIONS)
+
+    def capability(self, tag, reader):
+        capability, first, count = reader.u32(), reader.u32(), reader.u32()
+        reader.done()
+        if tag != ST_NO_SESSIONS or capability != 6:
+            return error_response(0x1c4)
+        if self.mode == "cap-error":
+            return error_response(0x101)
+        values = {0x200: self.permanent, 0x201: self.startup, 0x20e: self.tries,
+                  0x20f: self.max_tries, 0x210: self.interval, 0x211: 86400}
+        for index in range(0x202, 0x20e):
+            values[index] = 0
+        found = [(p, values[p]) for p in sorted(values) if p >= first][:count]
+        if self.mode == "cap-short":
+            found = found[:-1]
+        if self.mode == "cap-other":
+            found[-1] = (found[-1][0] + 1, found[-1][1])
+        listed = 5 if self.mode == "cap-capability" else 6
+        body = b"\x00" + u32(listed) + u32(len(found)) + b"".join(u32(p) + u32(v) for p, v in found)
+        if self.mode == "cap-extra":
+            body += b"\x00"
+        return success(body, ST_SESSIONS if self.mode == "cap-tag" else ST_NO_SESSIONS)
 
     def create_primary(self, tag, reader):
         if self.mode == "owned-auth":
@@ -314,12 +382,22 @@ class Chip:
             return error_response(0x18b)
         auth = self.auths.get(handle, b"").rstrip(b"\0")
         key = session_key + auth
+        self.attributes[code] = attributes
+        if self.keys and code == CC_SIGN and self.tries >= self.max_tries:
+            return error_response(0x921)
         command_hash = hashlib.sha256(u32(code) + name + parameters).digest()
         expected = hmac.new(key, command_hash + nonce_caller + nonce_chip + bytes([attributes]),
                             hashlib.sha256).digest()
         if len(nonce_caller) != 32 or not hmac.compare_digest(expected, mac):
+            if self.keys and code == CC_SIGN:
+                self.tries += 1
             return error_response(0x98e)
         self.nonces.append(nonce_caller)
+
+        # A chip that refuses an authorized command, each in its own way.
+        refusals = {"lockout": 0x921, "unfit": 0x2d6, "binding": 0x1e5, "failure": 0x101}
+        if self.mode in refusals:
+            return error_response(refusals[self.mode])
 
         # An error answer of a command that was authorized: no HMAC at all.
         if self.mode == "error":
@@ -335,7 +413,12 @@ class Chip:
             self.plain = parameters
 
         handles = b""
-        if code == CC_LOAD:
+        if self.keys:
+            made = self.real_command(code, handle, self.plain)
+            if isinstance(made, int):
+                return error_response(made)
+            handles, out = made
+        elif code == CC_LOAD:
             handles = u32(KEY_HANDLE)
             out = sized(b"\x00\x0b" + os.urandom(32))
         elif code == CC_CREATE:
@@ -397,6 +480,73 @@ class Chip:
         return response
 
 
+    def real_command(self, code, handle, plain):
+        """Create, Load and Sign as a chip does them: (handles, parameters) or a code."""
+        reader = Reader(plain)
+        if code == CC_CREATE:
+            sensitive = Reader(reader.sized())
+            auth = sensitive.sized()
+            data = sensitive.sized()
+            sensitive.done()
+            template = reader.sized()
+            if handle != PARENT_HANDLE or data != b"" or len(auth) > 32:
+                return 0x1d5
+            if template != key_area(b"", b""):
+                return 0x2d5
+            if reader.sized() != b"" or reader.u32() != 0:
+                return 0x3d5
+            reader.done()
+            private = ec.generate_private_key(ec.SECP256R1())
+            numbers = private.public_key().public_numbers()
+            attributes = 0x00040472 if self.mode == "public-bad" else 0x00040072
+            area = key_area(numbers.x.to_bytes(32, "big"), numbers.y.to_bytes(32, "big"), attributes)
+            blob = os.urandom(600 if self.mode == "private-huge" else 100)
+            self.blobs[blob] = (private, auth, area)
+            self.last_key = private
+            out = (sized(blob) + sized(area) + sized(os.urandom(60)) + sized(os.urandom(32)) +
+                   u16(0x8021) + u32(0x40000001) + sized(os.urandom(32)))
+            return b"", out
+        if code == CC_LOAD:
+            blob = reader.sized()
+            area = reader.sized()
+            reader.done()
+            if handle != PARENT_HANDLE or blob not in self.blobs or self.blobs[blob][2] != area:
+                return 0x1df
+            private, auth, area = self.blobs[blob]
+            self.loaded_key = private
+            self.key_loaded = True
+            self.auths[KEY_HANDLE] = auth
+            name = b"\x00\x0b" + hashlib.sha256(area).digest()
+            self.names[KEY_HANDLE] = name
+            if self.mode == "wrong-name":
+                name = name[:-1] + bytes([name[-1] ^ 1])
+            return u32(KEY_HANDLE), sized(name)
+        digest = reader.sized()
+        if (reader.u16(), reader.u16()) != (0x18, 0x0b):
+            return 0x2d2
+        if (reader.u16(), reader.u32(), reader.sized()) != (0x8024, 0x40000007, b""):
+            return 0x3d4
+        reader.done()
+        if handle != KEY_HANDLE or not self.key_loaded or len(digest) != 32:
+            return 0x1d5
+        signature = self.loaded_key.sign(digest, ec.ECDSA(utils.Prehashed(hashes.SHA256())))
+        r, s = utils.decode_dss_signature(signature)
+        scheme = 0x16 if self.mode == "sig-scheme" else 0x18
+        out = u16(scheme) + u16(0x0b) + sized(r.to_bytes(32, "big")) + sized(s.to_bytes(32, "big"))
+        if self.mode == "sig-extra":
+            out += b"\x00"
+        return b"", out
+
+    def verify(self, payload):
+        digest, r, s = payload[:32], payload[32:64], payload[64:]
+        signature = utils.encode_dss_signature(int.from_bytes(r, "big"), int.from_bytes(s, "big"))
+        try:
+            self.last_key.public_key().verify(signature, digest, ec.ECDSA(utils.Prehashed(hashes.SHA256())))
+        except InvalidSignature:
+            return b"\x00"
+        return b"\x01"
+
+
 def main():
     chip = Chip()
     stdin = sys.stdin.buffer
@@ -417,6 +567,13 @@ def main():
             chip.names[KEY_HANDLE] = chip.query("key-name")
         elif kind == b"Q":
             answer = chip.query(payload.decode())
+        elif kind == b"K":
+            chip.keys = True
+        elif kind == b"L":
+            values = struct.unpack(">IIIII", payload)
+            chip.tries, chip.max_tries, chip.interval, chip.permanent, chip.startup = values
+        elif kind == b"V":
+            answer = chip.verify(payload)
         stdout.write(u32(len(answer)) + answer)
         stdout.flush()
 

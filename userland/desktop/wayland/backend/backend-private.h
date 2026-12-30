@@ -115,6 +115,16 @@ struct kl_backend {
 	 */
 	uint32_t admin_awaited;
 	uint64_t admin_due_ms;
+	/*
+	 * The change of the PIN under way (zedBSD's session-zedbsd.c):
+	 * change_under_way from the asking to its end, change_id the number of
+	 * the manager's last question (0 for none) and change_asked the
+	 * question not answered yet (KL_BACKEND_CHANGE_ASK, AGAIN or NEED; 0
+	 * once answered or with no question).  All 0 with no change.
+	 */
+	unsigned change_under_way;
+	uint32_t change_id;
+	unsigned change_asked;
 	char admin_title[KL_BACKEND_ADMIN_TEXT];
 	char admin_message[KL_BACKEND_ADMIN_TEXT];
 	int admin_held[KL_BACKEND_ADMIN_HELD];

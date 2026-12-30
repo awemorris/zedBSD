@@ -2197,6 +2197,7 @@ page_start_scripts(
 	host.media_ranges = page_media_ranges;
 	host.media_text = page_media_text;
 	host.media_captions = page_media_captions_host;
+	host.media_tap = page_media_tap_host;
 	host.mse = &page_mse_calls;
 	host.sounding = page_media_sounding;
 	host.authenticator = &page_authenticator_calls;

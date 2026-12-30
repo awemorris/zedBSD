@@ -765,6 +765,8 @@ live_compute(
 	struct webaudio_live *live)
 {
 	float *planes[2];
+	uint64_t lead_ns;
+	size_t ahead;
 	int ended;
 	int ready;
 
@@ -772,8 +774,13 @@ live_compute(
 	planes[0] = live->left;
 	planes[1] = live->right;
 
+	/* This quantum is heard after what the source holds and what the mixer keeps ahead of the output. */
+	ahead = wb_audio_source_waiting(live->source) + WB_AUDIO_LEAD_FRAMES;
+	lead_ns = (uint64_t)ahead * 1000000000ULL / WB_AUDIO_RATE;
+
 	wb_static_mutex_unlock(&live_lock);
 
+	webaudio_graph_set_lead(live->context->graph, lead_ns);
 	webaudio_graph_render(live->context->graph, planes);
 
 	/* The thread of the scripts is told of the ended sources; told is this turn's alone. */

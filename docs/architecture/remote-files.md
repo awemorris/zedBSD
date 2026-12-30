@@ -1,6 +1,6 @@
 # Remote Files
 
-Status: SFTP servers are shown read-only; writing, SMB and the window are to come
+Status: SFTP and SMB servers are shown read-only; writing and the window are to come
 
 This document describes how Remote Files shows a place on a server (SFTP, SMB
 and later others) as a folder of the home, and where each part of that work
@@ -294,6 +294,58 @@ among them one that answers badly, one whose extensions are refused and, where
 the host lets a user mount one, one over a small and one over a read-only file
 system; it runs `tests/remote-backend-check.c` against the sftp server with
 and without its extensions.
+
+## The SMB backend
+
+**The table** (`smb.c`, the read in `smb-read.c`) works on a signed-in
+connection (`smb-connect.h`); the server object is that connection's place.  It
+is read-only: every function that changes the server, and an open to write or
+make a file, is `EROFS` and sends nothing.  A status of the server becomes its
+errno by `smb_status_errno`, and its name goes into the call's detail.  Names
+are taken as case-insensitive (`RF_CAN_FOLD`), as SMB servers are as a rule, so
+the framework takes a name from the list of its folder.
+
+- A path is the folder of the registration and the path under it, at most 4095
+  bytes.  A registration that names no share has no files: every path is
+  `ENOENT`, and only the list of shares (`browse`) asks the server.
+- What is shown: a folder is `0755`, a file `0644`, a file with the read-only
+  attribute `0444`.  A time the server leaves out is not told, and the file's
+  number only when the server tells one.
+- A symbolic link or a junction the server lets be opened is shown as the file
+  or folder it leads to, in a list as in a look, and no name is ever a link.
+  Only a name marked as a reparse point costs one more open in a list; other
+  reparse points stay what the framework leaves out.  A link the server itself
+  follows is already shown as its target; one that leads to a folder above it
+  makes a tree without end for a program that walks it.
+- A list asks for the first names with the open of the folder and then page by
+  page, gives each page before the next, and closes the folder without waiting.
+- An open is asked once more when the server says the name is not there, as a
+  name being replaced can be missing for a moment.
+- A read keeps up to 16 `READ`s of the server's size under way and gives the
+  bytes in their order.  A piece made short, by the server or by a lack of
+  credits, is asked again from where it stopped.  The file ends where the
+  server says so; a range that starts past the size the open told ends at that
+  size.
+- Closing takes the attributes from the close when the request is sent, and
+  succeeds also when it cannot be: the server closes the handle with the
+  connection.  Closing the server frees the files still open.
+- Space is that of the share: its size, and what this account may still use.
+
+**The list of a host's shares** (`smb-browse.c`, the backend's `browse`, for a
+registration that names no share) connects the share `IPC$`, opens the pipe
+`srvsvc`, binds the interface and calls NetrShareEnum at level 1, the bytes
+made and read by the codec of `libsmbclient` (`smb-rpc.h`,
+[smb-client.md](smb-client.md)).  The answer is collected whole, and the pipe
+and `IPC$` are let go of, before the first share is told; only disk shares
+that are not hidden are told, in the server's order, with their comments.  A
+share connected after its caller gave up is let go of when the answer comes.
+A server that refuses the pipe or the list gives that errno, `EACCES` as a
+rule.
+
+`tests/remote-smb-host-test.sh` checks the table against the fake server, under
+the several ways a server can sign, encrypt, limit and cut, and against a Samba
+of its own where there is one; `tests/remote-smb-browse-host-test.sh` checks
+the list of shares against the fake server.
 
 ## Names
 
