@@ -774,6 +774,45 @@ enum css_font_kerning {
 	CSS_FONT_KERNING_NONE
 };
 
+/*
+ * Which letters are drawn as small capitals (font-variant-caps).  The first
+ * two are the values computed.c's font shorthand compares against.
+ */
+enum css_font_caps {
+	CSS_FONT_CAPS_NORMAL,
+	CSS_FONT_CAPS_SMALL,
+	CSS_FONT_CAPS_ALL_SMALL,
+	CSS_FONT_CAPS_PETITE,
+	CSS_FONT_CAPS_ALL_PETITE,
+	CSS_FONT_CAPS_UNICASE,
+	CSS_FONT_CAPS_TITLING
+};
+
+/*
+ * The parts of font-variant, in the order the shorthand writes them, and all
+ * of them (the shorthand itself); css_font_variant_write takes one.
+ */
+enum css_font_variant_part {
+	CSS_FONT_VARIANT_LIGATURES,
+	CSS_FONT_VARIANT_CAPS,
+	CSS_FONT_VARIANT_ALTERNATES,
+	CSS_FONT_VARIANT_NUMERIC,
+	CSS_FONT_VARIANT_EAST_ASIAN,
+	CSS_FONT_VARIANT_POSITION,
+	CSS_FONT_VARIANT_EMOJI,
+	CSS_FONT_VARIANT_ALL
+};
+
+/*
+ * css_style keeps each of these longhands as the bits of its words (0 is
+ * normal): two bits for each group of two opposite words, one for a word
+ * alone.  These are the bits a reader outside the parser asks about.
+ */
+#define CSS_FONT_LIGATURES_NONE		0x100U	/* font-variant-ligatures: none */
+#define CSS_FONT_EAST_ASIAN_WIDTHS	0x18U	/* font-variant-east-asian's width words */
+#define CSS_FONT_EAST_ASIAN_PROPORTIONAL	0x10U	/* proportional-width */
+#define CSS_FONT_ALTERNATES_OTHER	0x2U	/* a function of font-variant-alternates */
+
 /* How glyphs are oriented in a vertical writing mode. */
 enum css_text_orientation {
 	CSS_TEXT_ORIENTATION_MIXED,
@@ -2699,12 +2738,21 @@ struct css_style {
 	/* The form of font-style (css_font_style), and for an oblique angle the angle in degrees (not zero). */
 	int font_style;
 	float font_oblique;
-	/* font-variant-caps (0 normal, 1 small-caps, 2 other non-normal), font-stretch (percentage, initial 100), and non-shorthand font-* mask. */
+	/* font-variant-caps (css_font_caps), font-stretch (percentage, initial 100), and non-shorthand font-* mask. */
 	uint8_t font_variant_caps;
 	float font_stretch;
 	uint16_t font_non_shorthand;
 	/* font-kerning (css_font_kerning). */
 	uint8_t font_kerning;
+	/* The bits of the words of the other font-variant longhands (css_font_variant_write writes them back). */
+	uint16_t font_ligatures;
+	uint16_t font_numeric;
+	uint8_t font_east_asian;
+	uint8_t font_position;
+	uint8_t font_emoji;
+	uint8_t font_alternates;
+	/* font-language-override's language system (NULL: normal). */
+	struct vm_string *font_language_override;
 	/* Whether font-variant-east-asian asks for proportional-width. */
 	uint8_t font_east_asian_proportional;
 	/* Resolved computed values for font-feature-settings and font-variation-settings (NULL for initial). */
@@ -3237,6 +3285,7 @@ int css_contain_canonical(const struct vm_string *name, const struct vm_string *
 int css_shadow_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_shape_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_value_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+int css_font_variant_write(const struct css_style *style, int part, struct wb_units *out);
 int css_offset_path_data_write(const char *data, int absolute, struct wb_units *out);
 int css_offset_path_data_compatible(const char *a, const char *b);
 int css_offset_path_data_same(const char *a, const char *b);

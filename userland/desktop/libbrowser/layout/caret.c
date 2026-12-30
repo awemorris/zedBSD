@@ -973,9 +973,9 @@ caret_block_rects(
 			caret_fragment_rect(block, line, fragment, from + pushed - pulled - fragment->hang, &piece);
 			piece.width = to - from;
 
-			/* A vertical line is measured lying down, its font's height about its central baseline. */
-			if (block->vertical_inline)
-				piece.y += line->central - line->baseline + fragment->ascent - piece.height / 2;
+			/* A vertical line is measured lying down, across its band from the left: its ascent is toward the right, but in sideways-lr. */
+			if (block->vertical_inline == 1)
+				piece.y += line->height - 2 * (line->baseline + fragment->shift) + fragment->ascent - fragment->descent;
 
 			/* The union with the line's other parts. */
 			if (!found) {

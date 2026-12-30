@@ -17,6 +17,11 @@
  * inputs as a KL_WINDOW_ACTION input and waits in the window's queue for the
  * main loop; the state shown is the actions'.
  *
+ * A press of the right button opens a context menu of top-level items
+ * (kl_window_popup_menu): of what is chosen, of the page, or of the open text
+ * box.  Its items are the menus' actions, so that its choices and its greyed
+ * items are theirs.
+ *
  * The shortcuts are the standard ones: Ctrl+N a new page, Ctrl+Shift+N a new
  * note, Ctrl+O open, Ctrl+S save, Ctrl+Shift+S save as, Ctrl+W close, Ctrl+Z
  * undo, Ctrl+Shift+Z redo (Ctrl+Y too, as a key of Notes'), Page Up and Page
@@ -89,6 +94,32 @@
 #define MENU_RECENT_FIRST	70U
 #define MENU_RECENT_NONE	80U
 
+/* The items of the context menu of what is chosen (menus of their own; the IDs of the three do not meet). */
+#define CONTEXT_CUT		100U
+#define CONTEXT_COPY		101U
+#define CONTEXT_PASTE		102U
+#define CONTEXT_CHOSEN_LINE	103U
+#define CONTEXT_EDIT_TEXT	104U
+#define CONTEXT_REPLACE_IMAGE	105U
+#define CONTEXT_RESET_OBJECT	106U
+#define CONTEXT_CHOSEN_LINE_2	107U
+#define CONTEXT_DELETE_OBJECT	108U
+
+/* The items of the context menu of the page. */
+#define CONTEXT_UNDO		110U
+#define CONTEXT_REDO		111U
+#define CONTEXT_PAGE_LINE	112U
+#define CONTEXT_PAGE_PASTE	113U
+#define CONTEXT_SELECT_ALL	114U
+#define CONTEXT_PAGE_LINE_2	115U
+#define CONTEXT_INSERT_IMAGE	116U
+
+/* The items of the context menu of the text box. */
+#define CONTEXT_BOX_CUT		120U
+#define CONTEXT_BOX_COPY	121U
+#define CONTEXT_BOX_PASTE	122U
+#define CONTEXT_BOX_SELECT_ALL	123U
+
 /* The keysyms of the shortcuts' keys that are not letters. */
 #define MENU_KEY_PAGE_UP	0xff55U
 #define MENU_KEY_PAGE_DOWN	0xff56U
@@ -138,6 +169,38 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_TEXT, MENU_TOOL, KL_MENU_ITEM_RADIO, "Text", NOTES_ACTION_TEXT, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_VIEW, KL_MENU_ROOT, KL_MENU_ITEM_SUBMENU, "View", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_FULLSCREEN, MENU_VIEW, KL_MENU_ITEM_CHECKBOX, "Full Screen", NOTES_ACTION_FULLSCREEN, KL_MENU_ROLE_FULLSCREEN, 0U, MENU_KEY_F11 }
+};
+
+/* The context menu of what is chosen (strokes, or an object of the PDF). */
+static const struct kl_menu_entry chosen_items[] = {
+	{ CONTEXT_CUT, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Cut", NOTES_ACTION_CUT, KL_MENU_ROLE_CUT, 0U, 0U },
+	{ CONTEXT_COPY, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy", NOTES_ACTION_COPY, KL_MENU_ROLE_COPY, 0U, 0U },
+	{ CONTEXT_PASTE, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Paste", NOTES_ACTION_PASTE, KL_MENU_ROLE_PASTE, 0U, 0U },
+	{ CONTEXT_CHOSEN_LINE, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ CONTEXT_EDIT_TEXT, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Edit Text", NOTES_ACTION_EDIT_TEXT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ CONTEXT_REPLACE_IMAGE, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Replace Image...", NOTES_ACTION_REPLACE_IMAGE, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ CONTEXT_RESET_OBJECT, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Reset", NOTES_ACTION_RESET_OBJECT, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ CONTEXT_CHOSEN_LINE_2, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ CONTEXT_DELETE_OBJECT, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Delete", NOTES_ACTION_DELETE_OBJECT, KL_MENU_ROLE_NONE, 0U, 0U }
+};
+
+/* The context menu of the page. */
+static const struct kl_menu_entry page_items[] = {
+	{ CONTEXT_UNDO, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Undo", NOTES_ACTION_UNDO, KL_MENU_ROLE_UNDO, 0U, 0U },
+	{ CONTEXT_REDO, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Redo", NOTES_ACTION_REDO, KL_MENU_ROLE_REDO, 0U, 0U },
+	{ CONTEXT_PAGE_LINE, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ CONTEXT_PAGE_PASTE, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Paste", NOTES_ACTION_PASTE, KL_MENU_ROLE_PASTE, 0U, 0U },
+	{ CONTEXT_SELECT_ALL, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Select All", NOTES_ACTION_SELECT_ALL, KL_MENU_ROLE_SELECT_ALL, 0U, 0U },
+	{ CONTEXT_PAGE_LINE_2, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ CONTEXT_INSERT_IMAGE, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Insert Image...", NOTES_ACTION_INSERT_IMAGE, KL_MENU_ROLE_NONE, 0U, 0U }
+};
+
+/* The context menu of the open text box. */
+static const struct kl_menu_entry box_items[] = {
+	{ CONTEXT_BOX_CUT, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Cut", NOTES_ACTION_CUT, KL_MENU_ROLE_CUT, 0U, 0U },
+	{ CONTEXT_BOX_COPY, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy", NOTES_ACTION_COPY, KL_MENU_ROLE_COPY, 0U, 0U },
+	{ CONTEXT_BOX_PASTE, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Paste", NOTES_ACTION_PASTE, KL_MENU_ROLE_PASTE, 0U, 0U },
+	{ CONTEXT_BOX_SELECT_ALL, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Select All", NOTES_ACTION_SELECT_ALL, KL_MENU_ROLE_SELECT_ALL, 0U, 0U }
 };
 
 static int menu_send(struct notes_window *window);
@@ -304,6 +367,51 @@ notes_menu_chosen(
 	/* Succeeded: the choice waits for the main loop. */
 	window->actions[window->action_count] = event->code;
 	window->action_count++;
+}
+
+/*
+ * Opens a context menu (NOTES_CONTEXT_*) at a place of the window, for its
+ * last press.  A menu still open is replaced; a compositor without the System
+ * Menu opens none, and the log says so.
+ */
+void
+notes_menu_context(
+	struct notes_window *window,
+	unsigned which,
+	int x,
+	int y)
+{
+	const struct kl_menu_entry *entries;
+	size_t count;
+	int error;
+
+	/* The items of the menu asked for. */
+	switch (which) {
+	case NOTES_CONTEXT_CHOSEN:
+		entries = chosen_items;
+		count = sizeof(chosen_items) / sizeof(chosen_items[0]);
+		break;
+	case NOTES_CONTEXT_BOX:
+		entries = box_items;
+		count = sizeof(box_items) / sizeof(box_items[0]);
+		break;
+	default:
+		entries = page_items;
+		count = sizeof(page_items) / sizeof(page_items[0]);
+		break;
+	}
+
+	/* The compositor shows it at the press. */
+	error = kl_window_popup_menu(window->kui, entries, count, x, y);
+	if (error != 0) {
+		printf("NOTES MENU context failed errno=%d\n", error);
+		fflush(stdout);
+		return;
+	}
+
+	/* The log line the tests read. */
+	printf("NOTES MENU context=%u x=%d y=%d\n", which, x, y);
+	fflush(stdout);
 }
 
 /*

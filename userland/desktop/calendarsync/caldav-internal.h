@@ -18,6 +18,7 @@
 #include "userland/desktop/calendarsync/xml.h"
 #include "userland/desktop/libonline/db.h"
 #include "userland/desktop/libonline/session.h"
+#include "userland/desktop/libonline/sync.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -44,9 +45,15 @@ int cd_home_read(struct ol_db *db, struct cd_home *home, int64_t *at);		/* ENOEN
 void cd_home_clear(struct cd_home *home);
 
 /* One request that reads: its answer as XML.  *url is replaced by the one that answered. */
-void cd_ask(struct ol_worker *worker, const char *method, char **url, const char *depth, const char *body, struct cs_xml **xml, struct ol_outcome *outcome);	/* xml: the caller's on OL_DONE */
+void cd_ask(struct ol_worker *worker, const char *method, char **url, const char *depth, const char *body, struct cs_xml **xml, struct ol_outcome *outcome);	/* depth NULL: none; xml: the caller's on OL_DONE */
 int cd_resolve(const char *base, const char *href, char **url);			/* EINVAL: not https, or a host written with a user */
 size_t cd_property(const struct cs_xml *xml, size_t response, const char *space, const char *name);	/* of a propstat that went well; 0: none */
 int cd_status(const char *line);						/* 207 from "HTTP/1.1 207 Multi-Status"; 0 */
+
+/* The reading of a calendar's events (caldav-read.c). */
+void cd_page(void *context, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);	/* ol_page_fn; context: struct cs_stream */
+void cd_page_end(struct cs_stream *stream);
+int cd_scope(const struct ce_calendar *calendar, int64_t now, char *text, size_t room, char from[9], char to[9]);
+int cd_collection(const struct cd_home *home, const char *calendar_id, char **url);				/* where a calendar is */
 
 #endif

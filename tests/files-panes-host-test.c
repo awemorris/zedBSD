@@ -601,6 +601,7 @@ void fm_action_undo(struct fm_app *a, int r) { UNUSED_PARAMETER(a); UNUSED_PARAM
 void fm_action_cancel_task(struct fm_app *a, int i) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(i); }
 void fm_action_add_favorite(struct fm_app *a) { UNUSED_PARAMETER(a); }
 int fm_action_transfer(struct fm_app *a, unsigned k, char *const *p, size_t c, const char *d) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(k); UNUSED_PARAMETER(p); UNUSED_PARAMETER(c); UNUSED_PARAMETER(d); return 0; }
+int fm_action_trash_fallback(struct fm_app *a, char *const *p, size_t c) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(p); UNUSED_PARAMETER(c); return 0; }
 void fm_action_collision(struct fm_app *a, unsigned ans) { UNUSED_PARAMETER(a); UNUSED_PARAMETER(ans); }
 void fm_action_collision_cancel(struct fm_app *a) { UNUSED_PARAMETER(a); }
 void fm_action_collision_all(struct fm_app *a) { UNUSED_PARAMETER(a); }

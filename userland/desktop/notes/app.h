@@ -54,6 +54,11 @@
 #define NOTES_TOOLS_OPENED	0x02U
 #define NOTES_TOOLS_CLOSED	0x04U
 
+/* The context menus: of what is chosen, of the page, and of the open text box. */
+#define NOTES_CONTEXT_CHOSEN	0U
+#define NOTES_CONTEXT_PAGE	1U
+#define NOTES_CONTEXT_BOX	2U
+
 /* What notes_ui_tool() gives for an action that is not a drawing tool's. */
 #define NOTES_UI_NOT_DRAWING	0xffffffffU
 
@@ -270,6 +275,11 @@ struct notes_window {
 	float pointer_y;
 	int pointer_down;
 	uint32_t modifiers;
+
+	/* Whether the right button asked for a context menu since the main loop looked, and where (surface pixels). */
+	int context_asked;
+	float context_x;
+	float context_y;
 
 	/* The input events, keys and menu choices not yet taken by the main loop, oldest first. */
 	struct notes_input inputs[NOTES_INPUTS];
@@ -743,6 +753,9 @@ void notes_menu_refresh(struct notes_window *window, const struct notes_ui_state
 void notes_menu_recent(struct notes_window *window, const char *const *paths, const int *present, unsigned count);
 void notes_menu_close(struct notes_window *window);
 void notes_menu_chosen(struct notes_window *window, const struct kl_window_event *event);
+
+/* Opens a context menu (NOTES_CONTEXT_*) at a place of the window, for its last press. */
+void notes_menu_context(struct notes_window *window, unsigned which, int x, int y);
 
 /* The drawing (render.c). */
 VkResult notes_renderer_open(struct notes_renderer *renderer, struct notes_window *window);

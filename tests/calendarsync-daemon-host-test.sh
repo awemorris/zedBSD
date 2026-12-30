@@ -92,6 +92,7 @@ ONLINE_CORE="$ONLINE/db.c $ONLINE/json.c $ONLINE/words.c $ONLINE/stall.c $ONLINE
 	"$SYNC/graph-event.c" "$SYNC/graph-rule.c" "$SYNC/notes.c" \
 	"$SYNC/graph-json.c" "$SYNC/graph-write.c" "$SYNC/graph-turn.c" "$SYNC/queue.c" "$CORE/change.c" "$CORE/compare.c" "$CORE/join.c" \
 	"$SYNC/google.c" "$SYNC/google-read.c" "$SYNC/google-event.c" "$SYNC/google-write.c" "$SYNC/google-json.c" \
+	"$SYNC/caldav.c" "$SYNC/caldav-read.c" "$SYNC/caldav-item.c" "$SYNC/xml.c" \
 	"$ROOT/tests/calendarsync-services.c" \
 	"$ROOT/userland/desktop/calendar/choices.c" \
 	"$SYNC/alarms.c" "$ROOT/userland/desktop/calendar/account-read.c" "$ROOT/userland/desktop/calendar/words.c" \
@@ -125,19 +126,23 @@ online_fake_start_server "$ROOT" "$RUN/certs/server.pem" "$RUN/certs/server.key"
 	"$RUN/google.port" "$RUN/google.ctrl" "gcal" "$RUN/data.json" "$RUN/server-google.log"
 GOOGLE_PORT=$(online_fake_wait_file "$RUN/google.port")
 GOOGLE_CTRL=$(online_fake_wait_file "$RUN/google.ctrl")
+online_fake_start_server "$ROOT" "$RUN/certs/server.pem" "$RUN/certs/server.key" \
+	"$RUN/caldav.port" "$RUN/caldav.ctrl" "caldav" "$RUN/data.json" "$RUN/server-caldav.log"
+CALDAV_PORT=$(online_fake_wait_file "$RUN/caldav.port")
+CALDAV_CTRL=$(online_fake_wait_file "$RUN/caldav.ctrl")
 
 failures=0
 if ! timeout 300 "$OUT/calendarsync-daemon-host-test" \
 	"$OUT/calendarsync" "$OUT/accountd-fake" "$HOMES" "$PORT" "$CTRL" "$RUN/certs/ca.pem" \
-	"$GOOGLE_PORT" "$GOOGLE_CTRL" > "$OUT/run.log" 2>&1; then
+	"$GOOGLE_PORT" "$GOOGLE_CTRL" "$CALDAV_PORT" "$CALDAV_CTRL" > "$OUT/run.log" 2>&1; then
 	failures=$((failures + 1))
 fi
 cat "$OUT/run.log"
 
 # The daemon's messages are in run.log; the fake server records the path of
 # each request, which holds calendar ids.
-if grep -q -E 'token-[abcd]|example\.com|AAMk|Holidays|Team plans' "$OUT/run.log" ||
-   grep -q -E 'token-[abcd]|example\.com|Holidays|Team plans' "$RUN/server.log" "$RUN/server-google.log"; then
+if grep -q -E 'token-[abcd]|apple-pass|example\.com|AAMk|Holidays|Team plans|Orchard' "$OUT/run.log" ||
+   grep -q -E 'token-[abcd]|apple-pass|example\.com|Holidays|Team plans|Orchard' "$RUN/server.log" "$RUN/server-google.log" "$RUN/server-caldav.log"; then
 	echo "a log holds a token, an address, a name or an id"
 	failures=$((failures + 1))
 fi

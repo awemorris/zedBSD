@@ -694,8 +694,9 @@ Host test: `tests/calendar-compare-host-test.sh`.
 `calendarsync` (`usr/libexec`) runs while an account is used for calendars, or
 while `calendar.background` is 1 (above); the compositor starts it.  It is built on libonline's common daemon, with one row
 per service: Microsoft Graph for accounts of a company or a school and for
-personal ones, and Google Calendar.  An account of another service shows as
-broken.  Google's calendars are only looked at (`can_write` 0).  A Microsoft
+personal ones, Google Calendar, and CalDAV for Apple accounts (iCloud).  An
+account of another service shows as broken.  Google's and Apple's calendars
+are only looked at (`can_write` 0).  A Microsoft
 calendar the service says can be edited (`canEdit`) is written (`can_write` 1),
 and Calendar puts changes for it: new events, changes and removals of an event,
 a whole series or one turn, and answers to invitations are sent (below).  The
@@ -953,6 +954,41 @@ next round is started at once, for its turns.  The log names the operation,
 its result and the HTTP status only.
 
 Host test: `tests/calendarsync-google-write-host-test.sh`.
+
+### What a CalDAV calendar gives
+
+`calendarsync/caldav.c` finds the calendar home of an account with `PROPFIND`
+(the principal, then the home, following up to three redirects to the
+account's own host) and lists the calendars that hold events.  What was found
+is kept a day in `k/home`; a home that is gone is looked for again.
+
+`calendarsync/caldav-read.c` reads a calendar, all of it and with no span of
+days: an object holds a whole series, so no range could be asked for.  A page
+is the next 50 objects of one list of what changed.
+
+| Server | The list | Nothing changed |
+| --- | --- | --- |
+| With `sync-collection` (RFC 6578) | the objects changed since the token; an answer cut short (507 for the collection) is asked again from the token it gives, up to 100 times | one request |
+| Without it | every object's version with `PROPFIND`, against the table; only when the collection's `getctag` moved | none |
+
+The objects of a page are read with one `calendar-multiget`; one whose answer
+does not name it, or says 404, is gone, and an object without an event (a
+reminder) is not kept.  An answer over 16 MiB is asked for again in parts of
+10 and then 1; a single object too large is left out, at most three a page.
+A page puts at most 12 MiB of records into the table and leaves the rest of
+its objects to the next page.  A list that fails takes nothing away.  Only the
+first 50,000 objects of a list are read.  The record's id is the last part of
+the object's address, with the escapes that need none undone.
+
+The mark of a calendar half read keeps the token the reading started from, the
+token of the first list and the last address of the pages done.  A daemon that
+starts again makes the list anew from the first of these and goes on after the
+last.  The token written at the end is always the one of the first list: what
+changed while the pages were read is read again, never missed.  A token the
+server no longer takes (`valid-sync-token`) starts the calendar over.
+
+Host tests: `tests/calendarsync-caldav-host-test.sh` (finding and listing),
+`tests/calendarsync-caldav-read-host-test.sh` (events).
 
 ### What a CalDAV object gives
 

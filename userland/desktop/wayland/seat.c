@@ -1172,9 +1172,11 @@ kwl_seat_key(
 			printf("KWL KEY in state=%u time_ms=%u at_us=%llu\n", state, time, (unsigned long long)kwl_log_us());
 	}
 
-	/* The release of a key a titlebar's field repeats ends the repeat, whatever takes the release (titlebar-shell.c). */
-	if (state == 0U)
+	/* The release of a key a titlebar's field or a menu's shortcut repeats ends the repeat, whatever takes the release. */
+	if (state == 0U) {
 		kwl_titlebar_key_released(key);
+		kwl_menu_key_released(key);
+	}
 
 	/*
 	 * The volume keys are the desktop's wherever the focus is, under a

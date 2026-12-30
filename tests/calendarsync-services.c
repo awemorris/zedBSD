@@ -9,7 +9,8 @@
  * The addresses of calendarsync in its host tests, linked in place of
  * calendarsync/services.c: the base, the host and the certificate authority
  * of a fake service come from the environment.  A fake Google Calendar is
- * served when CALENDARSYNC_GOOGLE_BASE names it.
+ * served when CALENDARSYNC_GOOGLE_BASE names it, and a fake CalDAV service
+ * for Apple accounts when CALENDARSYNC_CALDAV_BASE does.
  */
 
 #include "userland/desktop/calendarsync/calendarsync.h"
@@ -18,19 +19,22 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Gives the fake services: Microsoft Graph for both kinds of its accounts, and Google Calendar. */
+/* Gives the fake services: Microsoft Graph for both kinds of its accounts, Google Calendar and CalDAV. */
 const struct ol_service *
 cs_services(
 	size_t *count)
 {
-	static struct ol_service services[3];
+	static struct ol_service services[4];
 	static const char *hosts[1];
 	static const char *google_hosts[1];
 	static char google_host[64];
+	static const char *caldav_hosts[1];
+	static char caldav_host[64];
 	const char *base;
 	const char *host;
 	const char *ca;
 	const char *google;
+	const char *caldav;
 	const char *authority;
 	size_t length;
 	size_t at;
@@ -67,6 +71,21 @@ cs_services(
 		services[2].base = google;
 		services[2].hosts = google_hosts;
 		*count = 3U;
+	}
+
+	/* The fake CalDAV service's, for an Apple account. */
+	caldav = getenv("CALENDARSYNC_CALDAV_BASE");
+	if (caldav != NULL && strncmp(caldav, "https://", 8U) == 0) {
+		authority = caldav + 8;
+		length = strcspn(authority, "/");
+		(void)snprintf(caldav_host, sizeof(caldav_host), "%.*s", (int)length, authority);
+		caldav_hosts[0] = caldav_host;
+		services[*count] = services[0];
+		services[*count].service = KL_ONLINE_SERVICE_APPLE;
+		services[*count].base = caldav;
+		services[*count].hosts = caldav_hosts;
+		services[*count].name = OL_NAME_ADDRESS;
+		(*count)++;
 	}
 
 	/* Succeeded: the table of the fake. */
