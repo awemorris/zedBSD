@@ -28,6 +28,8 @@ msg	Favorites	Favoriten
 msg	Locations	Orte
 # userland/desktop/locale/files.keys:17
 msg	Devices	Geräte
+# userland/desktop/locale/files.keys:18
+msg	Cloud	Cloud
 # userland/desktop/locale/files.keys:19
 msg	Not on this computer yet	Noch nicht auf diesem Computer
 # userland/desktop/locale/files.keys:20
