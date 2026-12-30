@@ -18,7 +18,8 @@
  * - The same with a service that fails every third request.
  * - The same beside changes made elsewhere; only those asked for are mailed.
  * - A thousand changes.
- * - A table of a build that only looked at the calendars, then this one.
+ * - A table of a build that only looked at the calendars, then this one, then
+ *   that one again with changes waiting.
  *
  * Run by tests/calendarsync-all-host-test.sh.
  */
@@ -1763,6 +1764,17 @@ test_writes(void)
 	take(watch);
 	CHECK(wait_done(home, sent.uuid[0], 30000));
 	CHECK(data_count("patches") == 1U);
+
+	/* The build that only looks again: what waits is refused, not sent. */
+	stop_daemon(daemon);
+	memset(&sent, 0, sizeof(sent));
+	app_edit(home, "Dentist2", CE_REACH_ALL, NULL, "Dentist3", NULL, NULL, 0, &sent);
+	app_create(home, "Lunch", "20270121T120000", "20270121T130000", NULL, &sent);
+	daemon = start_daemon(home, old_daemon_path);
+	CHECK(wait_blocked(home, sent.uuid[0], "refused", 30000));
+	CHECK(wait_blocked(home, sent.uuid[1], "refused", 30000));
+	CHECK(data_count("patches") == 1U);
+	CHECK(data_count("bodies") == 0U);
 	teardown(watch, accountd, daemon);
 }
 

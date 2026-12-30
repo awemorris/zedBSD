@@ -612,7 +612,8 @@ calendar the service says can be edited (`canEdit`) is written (`can_write` 1),
 and Calendar puts changes for it: new events, changes and removals of an event,
 a whole series or one turn, and answers to invitations are sent (below).  The
 calendars of birthdays and holidays and those shared to be read only stay
-looked at.
+looked at.  A build that only looks at the calendars refuses the changes that
+still wait; they stay for the user to see.
 
 Rounds come every 60 seconds while the account is in front, every 15 minutes
 behind, and every 30 minutes on battery.  The list of calendars is read at the

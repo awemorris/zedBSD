@@ -161,7 +161,7 @@ queue_send(
 	writes = queue_writes(service);
 	of_event = queue_of_event(change->op);
 	removal = queue_removal(change->op);
-	if (change->op == CE_OP_CREATE && service != NULL && service->create != NULL) {
+	if (change->op == CE_OP_CREATE && service != NULL && service->writes != 0 && service->create != NULL) {
 		service->create(context, change, settle, outcome);
 		if (outcome->kind == OL_DONE)
 			queue_gone(context, change, settle, outcome);
@@ -533,12 +533,15 @@ queue_service(
 	return service;
 }
 
-/* Whether a service can change and remove events. */
+/*
+ * Whether a service can change and remove events.  A build whose calendars
+ * are only looked at sends nothing that still waits.
+ */
 static int
 queue_writes(
 	const struct cs_service *service)
 {
-	if (service == NULL || service->fetch == NULL || service->change == NULL)
+	if (service == NULL || service->writes == 0 || service->fetch == NULL || service->change == NULL)
 		return 0;
 
 	/* Succeeded: it has the whole writing side. */
