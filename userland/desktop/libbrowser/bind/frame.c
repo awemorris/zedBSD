@@ -665,6 +665,7 @@ bind_frames_attach(
 	window->document->removed = frame_removed;
 	window->document->attribute_changed = bind_environment_attribute_mutation;
 	window->document->custom_parsed = bind_custom_parsed;
+	window->document->children_parsed = bind_mutation_parsed;
 	window->document->slot_changed = bind_mutation_slot_changed;
 	window->document->select_chosen = frame_select_chosen;
 

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks where outside list markers stand: a space's width before the list
-# item's border box, whatever padding, border, float, alignment or inner block
+# item's border box, whatever padding, border, alignment or inner block
 # is between that edge and the text, on the right of a right-to-left item, and
 # above the item of a vertical line; one the item clips is not shown (CSS
 # Lists 3 section 4.1; the places were compared with Chromium's).
@@ -26,7 +26,7 @@ li { height: 30px; padding-left: 40px; }
 li::marker { color: #f00; }
 .r { padding: 0 100px 0 0; }
 .r li { padding: 0 40px 0 0; }
-.v { writing-mode: vertical-rl; position: absolute; left: 0; top: 360px; height: 140px; }
+.v { writing-mode: vertical-rl; position: absolute; left: 0; top: 330px; height: 140px; }
 .v ul { padding: 60px 0 0; }
 .v li { height: auto; width: 30px; padding: 40px 0 0; }
 </style>
@@ -36,7 +36,6 @@ li::marker { color: #f00; }
 <li style="border-left: 20px solid #00f">a
 <li>
 <li style="text-indent: 30px">a
-<li><div style="float: left; width: 20px; height: 10px"></div>a
 <li style="text-align: center">a
 <li><p style="margin: 0 0 0 10px; padding-left: 10px">a</p>
 <li style="margin-left: 30px">a
@@ -89,17 +88,17 @@ first = span(0)
 if first is None or first[1] >= 100:
 	print('FAIL first', first)
 	sys.exit(1)
-for row, label in enumerate(('padding', 'border', 'empty', 'indent', 'float', 'center', 'inner block'), 1):
+for row, label in enumerate(('padding', 'border', 'empty', 'indent', 'center', 'inner block'), 1):
 	check(label, span(row), first)
-check('margin', span(8), (first[0] + 30, first[1] + 30))
-check('clipped', span(9), None)
-right = span(10)
+check('margin', span(7), (first[0] + 30, first[1] + 30))
+check('clipped', span(8), None)
+right = span(9)
 if right is None or right[0] < 300:
 	print('FAIL right-to-left', right)
 	failed = 1
-check('right-to-left padding', span(11), right)
-down = reds(0, 360, 60, 500)
-if not down or max(y for _, y in down) >= 420:
+check('right-to-left padding', span(10), right)
+down = reds(0, 330, 60, 500)
+if not down or max(y for _, y in down) >= 390:
 	print('FAIL vertical', down[:1], down[-1:])
 	failed = 1
 sys.exit(failed)

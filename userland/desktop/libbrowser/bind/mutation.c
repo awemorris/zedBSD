@@ -225,6 +225,8 @@ struct mutation_custom_check {
 	int concerns;
 	/* The change is half of a move, which the custom elements' observer hears of on its own. */
 	int moving;
+	/* The node is new and the parser's: the custom elements' observer has nothing to do, as the parser connects it. */
+	int fresh;
 };
 
 /* The nodes one side of a childList record names: none, one (kept inline) or many. */
@@ -1763,7 +1765,7 @@ mutation_custom_skips(
 		return 0;
 
 	/* A move is one record of its own to that observer, not a removal and an insertion. */
-	if (check->moving)
+	if (check->moving || check->fresh)
 		return 1;
 
 	/* The answer is found once for each observer asked (the shadow roots it watches are its own). */
@@ -1776,6 +1778,60 @@ mutation_custom_skips(
 			check->concerns = check->removed[index]->type == DOM_ELEMENT && mutation_custom_tree(check->removed[index], observer);
 	}
 	return !check->concerns;
+}
+
+/*
+ * Queues the records of one node the page's parser has put into or taken out of a parent (struct dom_document
+ * children_parsed).  No script runs: the records are delivered at the next microtask checkpoint.
+ */
+int
+bind_mutation_parsed(
+	struct dom_document *document,
+	struct dom_node *parent,
+	struct dom_node *node,
+	int removed,
+	struct dom_node *previous,
+	struct dom_node *next)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	int observed;
+	int shadowed;
+	int status;
+
+	/* Only the page's window is told. */
+	window = document->view;
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* Most pages watch nothing, and nothing is made for them. */
+	observed = mutation_observed(parent);
+	if (!observed)
+		return 0;
+
+	/*
+	 * A node the parser has just made has no children, no shadow tree and no registration left by an earlier place;
+	 * one that was moved has the registration the removal left on it.
+	 */
+	shadowed = 0;
+	if (node->type == DOM_ELEMENT) {
+		element = (struct dom_element *)node;
+		shadowed = element->shadow_root != NULL;
+	}
+	window->parsed_fresh = !removed && node->first_child == NULL && node->observers == NULL && !shadowed;
+
+	/* The record of one node, of the list it left or joined. */
+	if (removed) {
+		status = bind_environment_children_mutation(window, parent, NULL, 0U, &node, 1U, previous, next);
+	} else {
+		status = bind_environment_children_mutation(window, parent, &node, 1U, NULL, 0U, previous, next);
+	}
+	window->parsed_fresh = 0;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: every interested observer holds a record of the change. */
+	return 0;
 }
 
 /*
@@ -1815,8 +1871,6 @@ bind_mutation_children(
 	int transient;
 	int status;
 
-	UNUSED_PARAMETER(window);
-
 	/* The common case watches nothing: no ancestor has a list, and nothing is allocated. */
 	status = mutation_observed(parent);
 	if (!status)
@@ -1833,6 +1887,7 @@ bind_mutation_children(
 	check.observer = NULL;
 	check.concerns = 0;
 	check.moving = parent->document->moving;
+	check.fresh = window != NULL && window->parsed_fresh;
 	transient = 0;
 	status = 0;
 	for (ancestor = parent;

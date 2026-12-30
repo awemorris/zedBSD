@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<meta charset="utf-8"><title>cue</title><script src="lib.js"></script><video id="v"></video><video id="w"></video>
+<script>
+var v = document.getElementById('v'), w = document.getElementById('w'), log = [], c, d, e, k, x;
+t('globals', function () { return ['TextTrack', 'TextTrackList', 'TextTrackCue', 'TextTrackCueList', 'VTTCue', 'VTTRegion', 'TrackEvent', 'HTMLTrackElement'].map(function (n) { return n + ':' + typeof window[n]; }).join(' '); });
+['TextTrack', 'TextTrackList', 'TextTrackCue', 'TextTrackCueList'].forEach(function (n) { t('new ' + n, function () { return new window[n](); }); });
+t('members', function () { return ['TextTrack', 'TextTrackList', 'TextTrackCue', 'TextTrackCueList', 'VTTCue', 'TrackEvent'].map(function (n) { return n + '{' + Object.getOwnPropertyNames(window[n].prototype).sort().join(',') + '}'; }).join(' '); });
+t('parents', function () { return [TextTrack, TextTrackList, TextTrackCue, TextTrackCueList, VTTCue].map(function (C) { return Object.getPrototypeOf(C).name || 'Function'; }).join(); });
+t('lengths', function () { return [VTTCue.length, TextTrack.prototype.addCue.length, TextTrack.prototype.removeCue.length, TextTrackList.prototype.getTrackById.length, TextTrackCueList.prototype.getCueById.length, v.addTextTrack.length, TrackEvent.length].join(); });
+t('VTTCue()', function () { return new VTTCue(); });
+t('VTTCue(1,2)', function () { return new VTTCue(1, 2); });
+t('VTTCue call', function () { return VTTCue(1, 2, 'a'); });
+t('VTTCue(NaN)', function () { return new VTTCue('a', 2, 'x'); });
+t('VTTCue(end NaN)', function () { return new VTTCue(1, NaN, 'x'); });
+t('VTTCue(inf)', function () { return new VTTCue(1, Infinity, 'x').endTime; });
+t('VTTCue(start inf)', function () { return new VTTCue(Infinity, 2, 'x').endTime; });
+t('VTTCue(-1)', function () { return new VTTCue(-1, -2, 'x').startTime; });
+c = new VTTCue(1, 2.5, 'a <b>b</b>');
+t('defaults', function () { return cueText(c) + '|' + c.track + '|' + c.region + '|' + c.lineAlign + '|' + c.positionAlign + '|' + c.onenter + '|' + c.onexit + '|' + c; });
+t('text null', function () { c.text = null; x = c.text; c.text = 'a <b>b</b> &amp; <i.x>i</i> <v Bob>v</v> <c.k.l>c</c> <00:01.5>t <u>u'; return x; });
+t('html', function () { var f = c.getCueAsHTML(), q = document.createElement('p'); q.appendChild(f); return f + ' ' + q.innerHTML; });
+t('id', function () { c.id = null; return c.id; });
+t('startTime=', function () { c.startTime = '3'; return c.startTime; });
+t('startTime=x', function () { c.startTime = 'x'; return c.startTime; });
+t('endTime=NaN', function () { c.endTime = NaN; return c.endTime; });
+t('endTime=inf', function () { c.endTime = Infinity; return c.endTime; });
+t('endTime=-inf', function () { c.endTime = -Infinity; return c.endTime; });
+[['vertical', ['rl', 'lr', 'x', '', null]], ['snapToLines', [0, 'a']], ['line', [5, '7', 'auto', 'x', NaN, -3, 101, Infinity]], ['position', [0, 50.5, 'auto', -1, 101, 'x']], ['size', [0, 33.3, -1, 101, 'x', 'auto']],
+ ['align', ['start', 'center', 'end', 'left', 'right', 'middle', '']], ['lineAlign', ['end']], ['pauseOnExit', [1, 0]]].forEach(function (p) {
+  p[1].forEach(function (q) { t(p[0] + '=' + JSON.stringify(q) + (q !== q || q === Infinity ? q : ''), function () { c[p[0]] = q; return c[p[0]]; }); });
+});
+t('list empty', function () { return v.textTracks.length + ' ' + v.textTracks[0] + ' ' + (v.textTracks === v.textTracks) + ' ' + v.textTracks; });
+t('add()', function () { return v.addTextTrack(); });
+t('add(x)', function () { return v.addTextTrack('x'); });
+t('add null', function () { return v.addTextTrack(null); });
+v.textTracks.onaddtrack = function (ev) { log.push('add ' + ev.constructor.name + ' ' + ev.track.label + ' ' + ev.bubbles + ev.cancelable); };
+v.textTracks.onchange = function (ev) { log.push('change ' + ev.constructor.name + ' ' + ids([0, 1, 2].map(function (i) { return { id: v.textTracks[i].mode }; }))); };
+d = v.addTextTrack('subtitles', 'L', 'en');
+e = v.addTextTrack('captions');
+k = v.addTextTrack('metadata', undefined, null);
+t('track', function () { return [d, d.kind, d.label, d.language, JSON.stringify(d.id), d.mode, d.cues, d.activeCues, d.cues.length, d.activeCues.length, d.oncuechange, d.inBandMetadataTrackDispatchType].join('|'); });
+t('track 2', function () { return [e.kind, e.label, e.language, k.kind, k.label, k.language].join('|'); });
+t('list', function () { return v.textTracks.length + ' ' + (v.textTracks[0] === d) + ' ' + (v.textTracks[3]) + ' ' + Object.keys(v.textTracks) + ' ' + ('1' in v.textTracks) + ('3' in v.textTracks); });
+t('list iterate', function () { return Array.from(v.textTracks).length + ' ' + v.textTracks.getTrackById('') + ' ' + v.textTracks.getTrackById('q'); });
+t('list set', function () { v.textTracks[0] = 5; return v.textTracks[0] === d; });
+t('add cue', function () { var r = d.addCue(c); return r + ' ' + (c.track === d) + ' ' + d.cues.length + ' ' + (d.cues[0] === c); });
+t('add cue again', function () { d.addCue(c); return d.cues.length; });
+t('add cue null', function () { d.addCue(null); });
+t('add cue()', function () { d.addCue(); });
+t('add cue object', function () { d.addCue({}); });
+t('add cue elsewhere', function () { k.addCue(c); return ids(d.cues) + ids(k.cues) + d.cues.length + k.cues.length + (c.track === k); });
+t('remove not here', function () { d.removeCue(c); });
+t('remove', function () { k.removeCue(c); return c.track + ' ' + k.cues.length; });
+t('remove null', function () { k.removeCue(null); });
+function cue(id, a, b) { var q = new VTTCue(a, b, id + '!'); q.id = id; return q; }
+var A = cue('A', 5, 6), B = cue('B', 1, 9), C = cue('C', 5, 8), D = cue('D', 5, 6), F = cue('F', 0, 1);
+t('order', function () { [A, B, C, D, F].forEach(function (q) { d.addCue(q); }); return ids(d.cues); });
+t('order after start', function () { F.startTime = 20; return ids(d.cues); });
+t('order after end', function () { D.endTime = 30; return ids(d.cues); });
+t('by id', function () { return (d.cues.getCueById('C') === C) + ' ' + d.cues.getCueById('') + ' ' + d.cues.getCueById('zz') + ' ' + d.cues.C + ' ' + d.cues[9]; });
+t('cues same', function () { var q = d.cues; return (q === d.cues) + ' ' + q + ' ' + Array.from(q).length + ' ' + Object.keys(q); });
+t('mode x', function () { d.mode = 'x'; return d.mode; });
+t('disabled', function () { var q = d.cues; d.mode = 'disabled'; return d.mode + ' ' + d.cues + ' ' + d.activeCues + ' ' + q.length; });
+t('disabled add', function () { d.addCue(cue('G', 2, 3)); d.mode = 'showing'; return ids(d.cues) + ' ' + ids(d.activeCues); });
+t('new enabled', function () { return e.mode + ' ' + ids(e.cues); });
+t('kind readonly', function () { d.kind = 'captions'; d.label = 'Z'; return d.kind + d.label; });
+t('TrackEvent', function () { var q = new TrackEvent('a', { track: d }); return [q.type, q.track === d, new TrackEvent('b').track, new TrackEvent('b', { track: null }).track].join(); });
+t('TrackEvent bad', function () { return new TrackEvent('a', { track: {} }).track; });
+t('elsewhere', function () { return w.textTracks.length + ' ' + (w.addTextTrack('chapters').kind); });
+t('order w', function () { return ids(log); });
+wait(200).then(function () { log.forEach(function (l, i) { out('event ' + i, l); }); out('end', ''); });
+</script>

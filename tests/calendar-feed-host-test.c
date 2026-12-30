@@ -1,0 +1,1160 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test of the thread that reads the accounts' tables for Calendar
+ * (calendar/feed.[ch]).
+ *
+ * The test is the daemon (it writes the tables and, in the watch case,
+ * serves the control socket) and the application that takes the snapshots.
+ *
+ *   calendar-feed-host-test DIRECTORY [watch]
+ *
+ * DIRECTORY must be empty; each case builds its home in it.  Without
+ * `watch` the cases that look by time run (the build shortens the times to
+ * look); with it the case of the control socket runs (the build lengthens
+ * them).
+ */
+
+#include "userland/desktop/calendar/account-read.h"
+#include "userland/desktop/calendar/calendar.h"
+#include "userland/desktop/calendar/core/change.h"
+#include "userland/desktop/calendar/feed.h"
+#include "userland/desktop/calendar/model.h"
+#include "userland/desktop/libonline/control.h"
+#include "userland/desktop/libonline/db.h"
+#include "userland/desktop/libonline/sync.h"
+
+#include <errno.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+
+/* The items of one page, and how many the timing uses. */
+#define TEST_PAGE_MAX		500
+#define TEST_MANY_SERIES	1000
+#define TEST_MANY_ITEMS		10000
+
+/* The longest wait for something that must come, in milliseconds. */
+#define TEST_WAIT_MS		10000
+
+/* A time of Tokyo as the record writes it. */
+#define TOKYO(clock)		"{\"t\":\"" clock "\",\"z\":\"Asia/Tokyo\"}"
+
+/* The words that allow every change. */
+#define CAN_ALL			"[\"change\",\"when\",\"notes\",\"delete\",\"alarm\"]"
+
+#define CHECK(condition) test_check((condition) != 0, __LINE__, #condition)
+
+/*
+ * One account as the daemon keeps it: the directory, the table and the queue
+ * that takes the application's changes.
+ */
+struct account {
+	char path[600];
+	char id[33];
+	struct ol_db *db;
+	struct ol_queue *queue;
+};
+
+/* The items one sync run hands over, and the mark it ends with. */
+struct page_source {
+	struct ol_item *items;
+	size_t count;
+	char done[32];
+};
+
+/* The daemon's control socket, served on a thread of the test. */
+struct daemon {
+	pthread_t thread;
+	pthread_mutex_t lock;
+	char path[800];
+	char told[33];
+	int stop;
+	int ready;
+	unsigned fronts;
+	unsigned syncs;
+};
+
+/* The calendars of the examples, by their streams. */
+struct streams {
+	char work[CE_STREAM_ROOM];
+	char birthdays[CE_STREAM_ROOM];
+	char home[CE_STREAM_ROOM];
+};
+
+/* How many checks failed so far; only the main thread counts. */
+static int failures;
+
+/* How many times the feed called ready. */
+static pthread_mutex_t ready_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned ready_count;
+
+static void test_check(int ok, int line, const char *text);
+static void test_ready(void *context);
+static unsigned test_ready_count(void);
+static void test_sleep(unsigned milliseconds);
+static double test_ms(const struct timespec *from);
+static void home_make(const char *base, const char *name, char *kind, size_t room);
+static unsigned account_how(void *context, const struct ol_change *change);
+static void account_card(const char *kind, const char *id, const char *address);
+static void account_make(struct account *account, const char *kind, const char *id, const char *address);
+static void account_close(struct account *account);
+static void account_calendar(struct account *account, const char *id, const char *name, int order, int first, char stream[CE_STREAM_ROOM]);
+static void account_record(struct account *account, const char *key, const char *value);
+static void account_sync(struct account *account, const char *stream, struct ol_item *items, size_t count);
+static void page_fetch(void *context, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);
+static void item_set(struct ol_item *item, const char *id, const char *text);
+static void items_clear(struct ol_item *items, size_t count);
+static void lunch_put(struct account *account, const char *stream, const char *title);
+static void dinner_put(struct account *account, const char *stream, const char *title);
+static void examples_make(const char *kind, struct account *a, struct account *b, struct streams *streams);
+static struct cal_days days_of(int year);
+static struct cf_snapshot *snapshot_wait(struct cf_feed *feed);
+static struct cf_snapshot *snapshot_join(struct cf_feed *feed, struct cf_snapshot *held);
+static const struct cf_account *account_of(const struct cf_snapshot *snapshot, const char *id);
+static const struct ca_event *event_of(const struct cf_snapshot *snapshot, const char *stream, const char *id);
+static int turn_of(const struct cf_snapshot *snapshot, int year, int month, int day, const char *title, struct cal_turn *turn);
+static void test_accounts(const char *base);
+static void test_many(const char *base);
+static void *daemon_run(void *argument);
+static int64_t daemon_now(void);
+static unsigned daemon_count(struct daemon *daemon, unsigned *count);
+static void test_watch(const char *base);
+
+/*
+ * Runs the cases asked for, each in its own home, and reports the failures.
+ */
+int
+main(
+	int argc,
+	char **argv)
+{
+	char store[600];
+	int error;
+	int watch;
+
+	/* Refuses a run without the directory to work in. */
+	if (argc != 2 && argc != 3) {
+		fprintf(stderr, "usage: %s DIRECTORY [watch]\n", argv[0]);
+		return 2;
+	}
+	watch = argc == 3;
+
+	/* The store of the local calendars is empty; the model is used without its thread. */
+	(void)setenv("TZ", "Asia/Tokyo", 1);
+	tzset();
+	(void)snprintf(store, sizeof(store), "%s/store", argv[1]);
+	error = cal_store_begin(store);
+	CHECK(error == 0);
+
+	if (watch) {
+		test_watch(argv[1]);
+	} else {
+		test_accounts(argv[1]);
+		test_many(argv[1]);
+	}
+
+	cal_model_close();
+	cal_store_close();
+	if (failures != 0) {
+		printf("calendar-feed: FAIL (%d)\n", failures);
+		return 1;
+	}
+
+	/* Succeeded: every case passed. */
+	printf("calendar-feed: PASS\n");
+	return 0;
+}
+
+/* The log the store asks for: nothing is written, so nothing of an account is shown. */
+void
+cal_log(
+	const char *format,
+	...)
+{
+	(void)format;
+}
+
+/* Counts a failed check and says where it was. */
+static void
+test_check(
+	int ok,
+	int line,
+	const char *text)
+{
+	if (ok != 0)
+		return;
+	failures++;
+	if (failures <= 40)
+		printf("FAIL line %d: %s\n", line, text);
+}
+
+/* Counts the calls of ready (on the feed's thread). */
+static void
+test_ready(
+	void *context)
+{
+	(void)context;
+
+	(void)pthread_mutex_lock(&ready_lock);
+	ready_count++;
+	(void)pthread_mutex_unlock(&ready_lock);
+}
+
+/* Reads the count of ready's calls. */
+static unsigned
+test_ready_count(void)
+{
+	unsigned count;
+
+	(void)pthread_mutex_lock(&ready_lock);
+	count = ready_count;
+	(void)pthread_mutex_unlock(&ready_lock);
+
+	return count;
+}
+
+/* Waits. */
+static void
+test_sleep(
+	unsigned milliseconds)
+{
+	(void)usleep((useconds_t)milliseconds * 1000U);
+}
+
+/* The milliseconds since a time of the monotonic clock. */
+static double
+test_ms(
+	const struct timespec *from)
+{
+	struct timespec now;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+
+	return (double)(now.tv_sec - from->tv_sec) * 1000.0 + (double)(now.tv_nsec - from->tv_nsec) / 1000000.0;
+}
+
+/* Makes a home of its own for a case, and gives its directory of the kind calendar. */
+static void
+home_make(
+	const char *base,
+	const char *name,
+	char *kind,
+	size_t room)
+{
+	char home[600];
+	int made;
+	int error;
+
+	(void)snprintf(home, sizeof(home), "%s/%s", base, name);
+	made = mkdir(home, 0700);
+	CHECK(made == 0);
+	(void)setenv("HOME", home, 1);
+	error = ol_kind_directory("calendar", kind, room);
+	CHECK(error == 0);
+}
+
+/* Tells the queue that sending again is harmless; nothing is sent. */
+static unsigned
+account_how(
+	void *context,
+	const struct ol_change *change)
+{
+	(void)context;
+	(void)change;
+
+	return OL_HOW_REPEAT;
+}
+
+/* Makes an account's directory with the card the daemon writes. */
+static void
+account_card(
+	const char *kind,
+	const char *id,
+	const char *address)
+{
+	char path[700];
+	FILE *file;
+	int made;
+
+	(void)snprintf(path, sizeof(path), "%s/%s", kind, id);
+	made = mkdir(path, 0700);
+	CHECK(made == 0);
+	(void)snprintf(path, sizeof(path), "%s/%s/account.json", kind, id);
+	file = fopen(path, "w");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+	(void)fprintf(file, "{\"id\":\"%s\",\"service\":1,\"address\":\"%s\"}\n", id, address);
+	(void)fclose(file);
+}
+
+/* Makes an account with its card, table and queue. */
+static void
+account_make(
+	struct account *account,
+	const char *kind,
+	const char *id,
+	const char *address)
+{
+	struct ol_queue_ops operations;
+	char table[700];
+	int error;
+
+	account_card(kind, id, address);
+	memset(account, 0, sizeof(*account));
+	(void)snprintf(account->id, sizeof(account->id), "%s", id);
+	(void)snprintf(account->path, sizeof(account->path), "%s/%s", kind, id);
+	(void)snprintf(table, sizeof(table), "%s/data.db", account->path);
+	error = ol_db_open(table, OL_DB_WRITE, &account->db, NULL);
+	CHECK(error == 0);
+
+	memset(&operations, 0, sizeof(operations));
+	operations.how = account_how;
+	error = ol_queue_open(account->db, account->path, 0U, &operations, NULL, &account->queue);
+	CHECK(error == 0);
+}
+
+/* Closes the daemon's side. */
+static void
+account_close(
+	struct account *account)
+{
+	ol_queue_close(account->queue);
+	ol_db_close(account->db);
+}
+
+/* Writes a calendar's record under its stream. */
+static void
+account_calendar(
+	struct account *account,
+	const char *id,
+	const char *name,
+	int order,
+	int first,
+	char stream[CE_STREAM_ROOM])
+{
+	struct ce_calendar calendar;
+	char key[64];
+	char *text;
+	size_t length;
+	int error;
+
+	error = ce_stream_of(id, stream);
+	CHECK(error == 0);
+
+	memset(&calendar, 0, sizeof(calendar));
+	calendar.id = (char *)id;
+	calendar.name = (char *)name;
+	calendar.order = order;
+	calendar.first = first;
+	calendar.can_write = 1;
+	calendar.selected = 1;
+	text = NULL;
+	error = ce_calendar_write(&calendar, &text, &length);
+	CHECK(error == 0);
+
+	(void)snprintf(key, sizeof(key), "k/cal/%s", stream);
+	account_record(account, key, text);
+	free(text);
+}
+
+/* Commits one value to the table as it is. */
+static void
+account_record(
+	struct account *account,
+	const char *key,
+	const char *value)
+{
+	struct ol_batch *batch;
+	int error;
+
+	error = ol_batch_new(&batch);
+	CHECK(error == 0);
+	error = ol_batch_put(batch, key, value, strlen(value));
+	CHECK(error == 0);
+	error = ol_db_commit(account->db, batch);
+	CHECK(error == 0);
+	ol_batch_free(batch);
+}
+
+/* Applies one page of items to a stream, as the daemon does. */
+static void
+account_sync(
+	struct account *account,
+	const char *stream,
+	struct ol_item *items,
+	size_t count)
+{
+	static unsigned runs;
+	struct page_source source;
+	struct ol_outcome outcome;
+	int again;
+	int error;
+
+	source.items = items;
+	source.count = count;
+	runs++;
+	(void)snprintf(source.done, sizeof(source.done), "d%u", runs);
+
+	memset(&outcome, 0, sizeof(outcome));
+	error = ol_sync_run(account->db, account->queue, stream, "all", page_fetch, &source, NULL, &again, &outcome);
+	CHECK(error == 0);
+	CHECK(outcome.kind == OL_DONE);
+}
+
+/* Hands the whole page over in one piece. */
+static void
+page_fetch(
+	void *context,
+	const char *mark,
+	int whole,
+	struct ol_page *page,
+	struct ol_outcome *outcome)
+{
+	struct page_source *source;
+
+	(void)mark;
+	(void)whole;
+	source = context;
+
+	page->items = source->items;
+	page->count = source->count;
+	page->done = source->done;
+	outcome->kind = OL_DONE;
+}
+
+/* Fills an item with a copy of its record. */
+static void
+item_set(
+	struct ol_item *item,
+	const char *id,
+	const char *text)
+{
+	memset(item, 0, sizeof(*item));
+	item->id = strdup(id);
+	item->value = strdup(text);
+	item->length = strlen(text);
+}
+
+/* Releases what item_set made. */
+static void
+items_clear(
+	struct ol_item *items,
+	size_t count)
+{
+	size_t at;
+
+	for (at = 0; at < count; at++) {
+		free(items[at].id);
+		free(items[at].value);
+	}
+}
+
+/* Writes the single event of the Work calendar. */
+static void
+lunch_put(
+	struct account *account,
+	const char *stream,
+	const char *title)
+{
+	struct ol_item item;
+	char text[1024];
+
+	(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"one\",\"id\":\"l\",\"etag\":\"etag-%s\",\"title\":\"%s\",\"can\":" CAN_ALL ","
+		       "\"start\":" TOKYO("20270107T120000") ",\"end\":" TOKYO("20270107T130000") "}", title, title);
+	item_set(&item, "l", text);
+	account_sync(account, stream, &item, 1U);
+	items_clear(&item, 1U);
+}
+
+/* Writes the single event of the Home calendar. */
+static void
+dinner_put(
+	struct account *account,
+	const char *stream,
+	const char *title)
+{
+	struct ol_item item;
+	char text[1024];
+
+	(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"one\",\"id\":\"h\",\"etag\":\"etag-%s\",\"title\":\"%s\",\"can\":" CAN_ALL ","
+		       "\"start\":" TOKYO("20270107T190000") ",\"end\":" TOKYO("20270107T200000") "}", title, title);
+	item_set(&item, "h", text);
+	account_sync(account, stream, &item, 1U);
+	items_clear(&item, 1U);
+}
+
+/* Two accounts: Work and Birthdays with a series, a single and a yearly event; Home with a single one. */
+static void
+examples_make(
+	const char *kind,
+	struct account *a,
+	struct account *b,
+	struct streams *streams)
+{
+	struct ol_item item;
+	char text[1024];
+
+	account_make(a, kind, "acct-a", "a@example.com");
+	account_calendar(a, "C1", "Work", 0, 1, streams->work);
+	account_calendar(a, "C2", "Birthdays", 1, 0, streams->birthdays);
+	(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"series\",\"id\":\"s\",\"etag\":\"etag-s\",\"title\":\"Standup\",\"can\":%s,"
+		       "\"start\":%s,\"end\":%s,\"rules\":[\"RRULE:FREQ=WEEKLY;BYDAY=TU;COUNT=4\"]}",
+		       CAN_ALL, TOKYO("20270105T100000"), TOKYO("20270105T110000"));
+	item_set(&item, "s", text);
+	account_sync(a, streams->work, &item, 1U);
+	items_clear(&item, 1U);
+	lunch_put(a, streams->work, "Lunch");
+	(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"series\",\"id\":\"y\",\"etag\":\"etag-y\",\"title\":\"Yearly\",\"can\":%s,"
+		       "\"start\":%s,\"end\":%s,\"rules\":[\"RRULE:FREQ=YEARLY\"]}",
+		       CAN_ALL, TOKYO("20270109T090000"), TOKYO("20270109T100000"));
+	item_set(&item, "y", text);
+	account_sync(a, streams->birthdays, &item, 1U);
+	items_clear(&item, 1U);
+
+	account_make(b, kind, "acct-b", "b@example.com");
+	account_calendar(b, "C9", "Home", 0, 1, streams->home);
+	dinner_put(b, streams->home, "Dinner");
+}
+
+/* The days around January of a year, today at the end of 2026. */
+static struct cal_days
+days_of(
+	int year)
+{
+	struct cal_days days;
+
+	memset(&days, 0, sizeof(days));
+	days.from.year = year - 1;
+	days.from.month = 12;
+	days.from.day = 1;
+	days.to.year = year;
+	days.to.month = 3;
+	days.to.day = 1;
+	days.today.year = 2026;
+	days.today.month = 12;
+	days.today.day = 30;
+
+	return days;
+}
+
+/* Waits for a snapshot that was not taken; NULL when none came. */
+static struct cf_snapshot *
+snapshot_wait(
+	struct cf_feed *feed)
+{
+	struct cf_snapshot *snapshot;
+	struct timespec start;
+	double spent;
+	int taken;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	for (;;) {
+		taken = cf_take(feed, &snapshot);
+		if (taken)
+			return snapshot;
+		spent = test_ms(&start);
+		if (spent > (double)TEST_WAIT_MS)
+			return NULL;
+		test_sleep(5U);
+	}
+}
+
+/* Waits for a snapshot and shows it; the one held is freed after it is shown. */
+static struct cf_snapshot *
+snapshot_join(
+	struct cf_feed *feed,
+	struct cf_snapshot *held)
+{
+	struct cf_snapshot *snapshot;
+
+	snapshot = snapshot_wait(feed);
+	CHECK(snapshot != NULL);
+	if (snapshot == NULL)
+		return held;
+	CHECK(snapshot->part != NULL);
+	cal_model_join(snapshot->part);
+	snapshot->part = NULL;
+	cf_snapshot_free(held);
+
+	return snapshot;
+}
+
+/* Finds an account of a snapshot by its id, or NULL. */
+static const struct cf_account *
+account_of(
+	const struct cf_snapshot *snapshot,
+	const char *id)
+{
+	size_t at;
+	int order;
+
+	if (snapshot == NULL)
+		return NULL;
+	for (at = 0; at < snapshot->account_count; at++) {
+		order = strcmp(snapshot->accounts[at].id, id);
+		if (order == 0)
+			return &snapshot->accounts[at];
+	}
+
+	return NULL;
+}
+
+/* Finds an event of a snapshot by its stream and id, or NULL. */
+static const struct ca_event *
+event_of(
+	const struct cf_snapshot *snapshot,
+	const char *stream,
+	const char *id)
+{
+	char key[64];
+	size_t at;
+	int order;
+	int error;
+
+	if (snapshot == NULL)
+		return NULL;
+	error = ol_key(key, sizeof(key), stream, id);
+	CHECK(error == 0);
+	for (at = 0; at < snapshot->event_count; at++) {
+		order = strcmp(snapshot->events[at]->key, key);
+		if (order == 0)
+			return snapshot->events[at];
+	}
+
+	return NULL;
+}
+
+/* Finds a day's turn by its title in the model's picture: 1 with the turn. */
+static int
+turn_of(
+	const struct cf_snapshot *snapshot,
+	int year,
+	int month,
+	int day,
+	const char *title,
+	struct cal_turn *turn)
+{
+	const struct cal_picture *picture;
+	struct cal_turn turns[32];
+	struct cal_date date;
+	size_t count;
+	size_t at;
+	int order;
+
+	memset(turn, 0, sizeof(*turn));
+	if (snapshot == NULL)
+		return 0;
+	date.year = year;
+	date.month = month;
+	date.day = day;
+	picture = cal_model_take();
+	count = cal_picture_day(picture, &date, turns, 32, NULL);
+	for (at = 0; at < count; at++) {
+		order = strcmp(turns[at].title, title);
+		if (order == 0) {
+			*turn = turns[at];
+			return 1;
+		}
+	}
+
+	return 0;
+}
+
+/* F1 to F5: what the accounts hold, changes that wait, accounts coming and going, a broken table, and no work when nothing changes. */
+static void
+test_accounts(
+	const char *base)
+{
+	struct account a;
+	struct account b;
+	struct streams streams;
+	struct cf_feed *feed;
+	struct cf_snapshot *held;
+	struct cf_snapshot *extra;
+	const struct cf_account *entry;
+	const struct ca_event *event;
+	struct ce_changes *changes;
+	struct ce_target target;
+	struct ce_edit edit;
+	struct ce_event *seen;
+	struct cal_turn turn;
+	struct cal_days days;
+	char kind[700];
+	char from[800];
+	char to[800];
+	char key[64];
+	char uuid[37];
+	unsigned char header[64];
+	unsigned before;
+	unsigned after;
+	FILE *file;
+	size_t index;
+	size_t written;
+	int error;
+	int found;
+	int order;
+
+	home_make(base, "f", kind, sizeof(kind));
+	examples_make(kind, &a, &b, &streams);
+
+	/* F1: two accounts, three calendars, a series and single events. */
+	feed = NULL;
+	error = cf_open(kind, test_ready, NULL, &feed);
+	CHECK(error == 0);
+	if (error != 0)
+		return;
+	days = days_of(2027);
+	cf_days(feed, &days);
+	held = snapshot_join(feed, NULL);
+	CHECK(held != NULL);
+	if (held == NULL) {
+		cf_close(feed);
+		return;
+	}
+	CHECK(test_ready_count() >= 1U);
+	CHECK(held->account_count == 2U);
+	CHECK(held->calendar_count == 3U);
+	entry = account_of(held, "acct-a");
+	CHECK(entry != NULL && entry->first == 0U && entry->count == 2U && entry->service == 1U);
+	CHECK(entry != NULL && strcmp(entry->address, "a@example.com") == 0);
+	entry = account_of(held, "acct-b");
+	CHECK(entry != NULL && entry->first == 2U && entry->count == 1U);
+	for (index = 0; index < held->calendar_count; index++) {
+		(void)snprintf(key, sizeof(key), "%s/%s", index < 2U ? "acct-a" : "acct-b", held->sources[index]->info.stream);
+		CHECK(strcmp(held->calendars[index].key, key) == 0);
+		CHECK(strcmp(held->calendars[index].name, held->sources[index]->info.name) == 0);
+		CHECK(held->calendars[index].shown == 1);
+		CHECK(held->calendars[index].can_write == 1);
+		CHECK(held->calendars[index].color != 0U);
+	}
+	found = turn_of(held, 2027, 1, 7, "Lunch", &turn);
+	CHECK(found);
+	if (found) {
+		CHECK(turn.item >= 0 && (size_t)turn.item < held->event_count);
+		(void)ol_key(key, sizeof(key), streams.work, "l");
+		if (turn.item >= 0 && (size_t)turn.item < held->event_count) {
+			order = strcmp(held->events[turn.item]->key, key);
+			CHECK(order == 0);
+		}
+		CHECK((turn.marks & CAL_TURN_WAITING) == 0U);
+	}
+	found = turn_of(held, 2027, 1, 7, "Dinner", &turn);
+	CHECK(found);
+	found = turn_of(held, 2027, 1, 12, "Standup", &turn);
+	CHECK(found);
+
+	/* F2: a change put into incoming/ is shown at the next look, waiting. */
+	event = event_of(held, streams.work, "l");
+	CHECK(event != NULL);
+	if (event != NULL) {
+		changes = calloc(1U, sizeof(*changes));
+		CHECK(changes != NULL);
+		error = ce_event_copy(event->group->master, &seen);
+		CHECK(error == 0);
+		error = ce_event_text(&seen->title, "Brunch");
+		CHECK(error == 0);
+		memset(&target, 0, sizeof(target));
+		target.group = event->group;
+		target.key = event->key;
+		target.etag = event->etag;
+		memset(&edit, 0, sizeof(edit));
+		edit.event = seen;
+		edit.fields = CE_F_TITLE;
+		error = ce_change_edit(&target, CE_REACH_ALL, NULL, &edit, 0, changes);
+		CHECK(error == 0);
+		CHECK(changes->count == 1U);
+		uuid[0] = '\0';
+		error = ol_incoming_put(a.path, &changes->change[0], -1, uuid);
+		CHECK(error == 0);
+		ce_event_free(seen);
+		ce_changes_clear(changes);
+		free(changes);
+	}
+	cf_look(feed);
+	held = snapshot_join(feed, held);
+	found = turn_of(held, 2027, 1, 7, "Brunch", &turn);
+	CHECK(found);
+	CHECK((turn.marks & CAL_TURN_WAITING) != 0U);
+
+	/* F3: a new account without a table, and one gone. */
+	account_card(kind, "acct-c", "c@example.com");
+	cf_look(feed);
+	held = snapshot_join(feed, held);
+	CHECK(held->account_count == 3U);
+	entry = account_of(held, "acct-c");
+	CHECK(entry != NULL && entry->count == 0U);
+	(void)snprintf(from, sizeof(from), "%s/acct-c", kind);
+	(void)snprintf(to, sizeof(to), "%s/gone-acct-c", kind);
+	error = rename(from, to);
+	CHECK(error == 0);
+	cf_look(feed);
+	held = snapshot_join(feed, held);
+	CHECK(held->account_count == 2U);
+	CHECK(account_of(held, "acct-c") == NULL);
+
+	/* F4: a table the reader refuses keeps what was shown; the other account goes on. */
+	account_close(&a);
+	memset(header, 0, sizeof(header));
+	memcpy(header, "OLDB0002", 8U);
+	memcpy(header + 16, "OLDB0002", 8U);
+	(void)snprintf(from, sizeof(from), "%s/acct-a/data.other", kind);
+	(void)snprintf(to, sizeof(to), "%s/acct-a/data.db", kind);
+	file = fopen(from, "w");
+	CHECK(file != NULL);
+	written = file == NULL ? 0U : fwrite(header, 1U, sizeof(header), file);
+	CHECK(written == sizeof(header));
+	if (file != NULL)
+		(void)fclose(file);
+	error = rename(from, to);
+	CHECK(error == 0);
+	dinner_put(&b, streams.home, "Supper");
+	cf_look(feed);
+	held = snapshot_join(feed, held);
+	found = turn_of(held, 2027, 1, 7, "Supper", &turn);
+	CHECK(found);
+	found = turn_of(held, 2027, 1, 7, "Brunch", &turn);
+	CHECK(found);
+	test_sleep(500U);
+	extra = NULL;
+	error = cf_take(feed, &extra);
+	CHECK(error == 0);
+	cf_snapshot_free(extra);
+
+	/* F5: twenty looks without a change call nothing; a range three years on shows that year's turns. */
+	before = test_ready_count();
+	for (index = 0; index < 20U; index++) {
+		cf_look(feed);
+		test_sleep(30U);
+	}
+	test_sleep(500U);
+	after = test_ready_count();
+	CHECK(after == before);
+	cf_days(feed, &days);
+	test_sleep(200U);
+	CHECK(test_ready_count() == before);
+	days = days_of(2030);
+	cf_days(feed, &days);
+	held = snapshot_join(feed, held);
+	cal_model_range(&days.from, &days.to);
+	found = turn_of(held, 2030, 1, 9, "Yearly", &turn);
+	CHECK(found);
+	found = turn_of(held, 2027, 1, 7, "Supper", &turn);
+	CHECK(!found);
+
+	cf_close(feed);
+	cal_model_join(NULL);
+	cf_snapshot_free(held);
+	account_close(&b);
+}
+
+/* F7: how long a large table takes from the start to ready; the time is not a pass condition. */
+static void
+test_many(
+	const char *base)
+{
+	static struct ol_item items[TEST_PAGE_MAX];
+	struct account account;
+	struct cf_feed *feed;
+	struct cf_snapshot *snapshot;
+	struct cal_days days;
+	struct timespec start;
+	char kind[700];
+	char stream[CE_STREAM_ROOM];
+	char series_key[64];
+	char text[1024];
+	char id[24];
+	double spent;
+	unsigned before;
+	int made;
+	int filled;
+	int error;
+
+	home_make(base, "m", kind, sizeof(kind));
+	account_make(&account, kind, "acct-a", "a@example.com");
+	account_calendar(&account, "C1", "Work", 0, 1, stream);
+
+	/* A thousand series with one changed turn each, the rest single events. */
+	filled = 0;
+	for (made = 0; made < TEST_MANY_ITEMS; made++) {
+		(void)snprintf(id, sizeof(id), "m%05d", made);
+		if (made < TEST_MANY_SERIES) {
+			(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"series\",\"id\":\"%s\",\"title\":\"S\",\"start\":%s,\"end\":%s,\"rules\":[\"RRULE:FREQ=WEEKLY;COUNT=4\"]}",
+				       id, TOKYO("20270105T100000"), TOKYO("20270105T110000"));
+		} else if (made < 2 * TEST_MANY_SERIES) {
+			(void)snprintf(series_key, sizeof(series_key), "i/%s/m%05d", stream, made - TEST_MANY_SERIES);
+			(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"change\",\"id\":\"%s\",\"series\":\"%s\",\"original\":\"20270112T100000\",\"title\":\"T\",\"start\":%s,\"end\":%s}",
+				       id, series_key, TOKYO("20270112T150000"), TOKYO("20270112T160000"));
+		} else {
+			(void)snprintf(text, sizeof(text), "{\"v\":1,\"kind\":\"one\",\"id\":\"%s\",\"title\":\"O\",\"start\":%s,\"end\":%s}",
+				       id, TOKYO("20270107T120000"), TOKYO("20270107T130000"));
+		}
+		item_set(&items[filled], id, text);
+		filled++;
+		if (filled == TEST_PAGE_MAX) {
+			account_sync(&account, stream, items, (size_t)filled);
+			items_clear(items, (size_t)filled);
+			filled = 0;
+		}
+	}
+	if (filled != 0) {
+		account_sync(&account, stream, items, (size_t)filled);
+		items_clear(items, (size_t)filled);
+	}
+
+	before = test_ready_count();
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	feed = NULL;
+	error = cf_open(kind, test_ready, NULL, &feed);
+	CHECK(error == 0);
+	if (error != 0)
+		return;
+	days = days_of(2027);
+	cf_days(feed, &days);
+	while (test_ready_count() == before) {
+		spent = test_ms(&start);
+		if (spent > 120000.0)
+			break;
+		test_sleep(2U);
+	}
+	spent = test_ms(&start);
+	printf("calendar-feed: F7 %d items, %.0f ms to ready\n", TEST_MANY_ITEMS, spent);
+	snapshot = snapshot_wait(feed);
+	CHECK(snapshot != NULL);
+	CHECK(snapshot != NULL && snapshot->event_count == TEST_MANY_ITEMS - TEST_MANY_SERIES);
+
+	cf_close(feed);
+	cf_snapshot_free(snapshot);
+	account_close(&account);
+}
+
+/* Serves the control socket, counting what asks to come to the front or to sync, and telling a store that changed. */
+static void *
+daemon_run(
+	void *argument)
+{
+	struct daemon *daemon;
+	struct ol_control_server *server;
+	struct ol_control_request request;
+	struct pollfd descriptors[32];
+	char *status;
+	char told[33];
+	size_t length;
+	size_t count;
+	uint64_t serial;
+	int stop;
+	int error;
+
+	daemon = argument;
+	server = NULL;
+	status = NULL;
+	length = 0U;
+	serial = 0U;
+	error = ol_control_server_open(daemon->path, "calendar", &server);
+	if (error != 0)
+		return NULL;
+	error = ol_status_to_json("calendar", NULL, 0U, &status, &length);
+	if (error != 0) {
+		ol_control_server_close(server);
+		return NULL;
+	}
+
+	(void)pthread_mutex_lock(&daemon->lock);
+	daemon->ready = 1;
+	(void)pthread_mutex_unlock(&daemon->lock);
+
+	for (;;) {
+		(void)pthread_mutex_lock(&daemon->lock);
+		stop = daemon->stop;
+		(void)snprintf(told, sizeof(told), "%s", daemon->told);
+		daemon->told[0] = '\0';
+		(void)pthread_mutex_unlock(&daemon->lock);
+		if (stop)
+			break;
+		if (told[0] != '\0') {
+			serial++;
+			ol_control_server_notify_store(server, told, serial);
+		}
+
+		count = ol_control_server_fill_poll(server, descriptors, 32U);
+		(void)poll(descriptors, (nfds_t)count, 20);
+		(void)ol_control_server_step(server, descriptors, count, daemon_now(), status, length);
+		for (;;) {
+			error = ol_control_server_take(server, &request);
+			if (error == 0)
+				break;
+			(void)pthread_mutex_lock(&daemon->lock);
+			if (request.op == OL_OP_FRONT)
+				daemon->fronts++;
+			if (request.op == OL_OP_SYNC)
+				daemon->syncs++;
+			(void)pthread_mutex_unlock(&daemon->lock);
+			(void)ol_control_server_reply_error(server, request.client_id, request.request, 0);
+			free(request.json);
+		}
+		(void)ol_control_server_flush_watches(server, daemon_now(), status, length);
+	}
+
+	free(status);
+	ol_control_server_close(server);
+	return NULL;
+}
+
+/* The daemon's clock in milliseconds. */
+static int64_t
+daemon_now(void)
+{
+	struct timespec now;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+
+	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/* Reads and clears one of the daemon's counts. */
+static unsigned
+daemon_count(
+	struct daemon *daemon,
+	unsigned *count)
+{
+	unsigned value;
+
+	(void)pthread_mutex_lock(&daemon->lock);
+	value = *count;
+	*count = 0U;
+	(void)pthread_mutex_unlock(&daemon->lock);
+
+	return value;
+}
+
+/* F6: a store the daemon says changed is read long before the next look, and the window in front says so. */
+static void
+test_watch(
+	const char *base)
+{
+	static struct daemon daemon;
+	struct account account;
+	struct account other;
+	struct streams streams;
+	struct cf_feed *feed;
+	struct cf_snapshot *held;
+	struct ol_status status;
+	struct cal_turn turn;
+	struct cal_days days;
+	struct timespec start;
+	char kind[700];
+	double spent;
+	unsigned total;
+	int changed;
+	int found;
+	int ready;
+	int error;
+
+	home_make(base, "w", kind, sizeof(kind));
+	examples_make(kind, &account, &other, &streams);
+	(void)pthread_mutex_init(&daemon.lock, NULL);
+	(void)snprintf(daemon.path, sizeof(daemon.path), "%s/control.sock", kind);
+	error = pthread_create(&daemon.thread, NULL, daemon_run, &daemon);
+	CHECK(error == 0);
+	ready = 0;
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	while (!ready) {
+		(void)pthread_mutex_lock(&daemon.lock);
+		ready = daemon.ready;
+		(void)pthread_mutex_unlock(&daemon.lock);
+		spent = test_ms(&start);
+		if (spent > (double)TEST_WAIT_MS)
+			break;
+		test_sleep(5U);
+	}
+	CHECK(ready);
+
+	feed = NULL;
+	error = cf_open(kind, test_ready, NULL, &feed);
+	CHECK(error == 0);
+	if (error != 0)
+		return;
+	days = days_of(2027);
+	cf_days(feed, &days);
+	held = snapshot_join(feed, NULL);
+
+	/* The daemon is followed once its state arrives. */
+	changed = 0;
+	memset(&status, 0, sizeof(status));
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	while (!changed || !status.running) {
+		changed = cf_status(feed, &status);
+		spent = test_ms(&start);
+		if (spent > (double)TEST_WAIT_MS)
+			break;
+		test_sleep(10U);
+	}
+	CHECK(status.running);
+	test_sleep(300U);
+
+	/* A store changed is read at once, not at the next look. */
+	lunch_put(&account, streams.work, "Moved");
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	(void)pthread_mutex_lock(&daemon.lock);
+	(void)snprintf(daemon.told, sizeof(daemon.told), "%s", "acct-a");
+	(void)pthread_mutex_unlock(&daemon.lock);
+	held = snapshot_join(feed, held);
+	spent = test_ms(&start);
+	CHECK(spent < 5000.0);
+	found = turn_of(held, 2027, 1, 7, "Moved", &turn);
+	CHECK(found);
+
+	/* In front, the daemon hears so at once and again; behind, no more. */
+	(void)daemon_count(&daemon, &daemon.fronts);
+	cf_front(feed, 1);
+	total = 0U;
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	while (total < 2U) {
+		total += daemon_count(&daemon, &daemon.fronts);
+		spent = test_ms(&start);
+		if (spent > 3000.0)
+			break;
+		test_sleep(10U);
+	}
+	CHECK(total >= 2U);
+	cf_sync(feed);
+	total = 0U;
+	(void)clock_gettime(CLOCK_MONOTONIC, &start);
+	while (total < 1U) {
+		total += daemon_count(&daemon, &daemon.syncs);
+		spent = test_ms(&start);
+		if (spent > 3000.0)
+			break;
+		test_sleep(10U);
+	}
+	CHECK(total == 1U);
+	cf_front(feed, 0);
+	test_sleep(400U);
+	(void)daemon_count(&daemon, &daemon.fronts);
+	test_sleep(1000U);
+	total = daemon_count(&daemon, &daemon.fronts);
+	CHECK(total == 0U);
+
+	cf_close(feed);
+	cal_model_join(NULL);
+	cf_snapshot_free(held);
+	(void)pthread_mutex_lock(&daemon.lock);
+	daemon.stop = 1;
+	(void)pthread_mutex_unlock(&daemon.lock);
+	(void)pthread_join(daemon.thread, NULL);
+	(void)pthread_mutex_destroy(&daemon.lock);
+	account_close(&account);
+	account_close(&other);
+}
