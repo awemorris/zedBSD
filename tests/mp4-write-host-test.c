@@ -782,9 +782,10 @@ test_compare(
 			test_check(0, "a packet too many", packet.track, 0);
 			break;
 		}
-		want = &test_pictures[counts[packet.track]];
 		if (packet.track == 1U)
-			want = &test_units[counts[packet.track]];
+			want = &test_units[counts[1]];
+		else
+			want = &test_pictures[counts[0]];
 		test_check(packet.size == want->size && memcmp(packet.data, want->data, want->size) == 0,
 		    "packet bytes", (long long)packet.size, (long long)want->size);
 		difference = packet.pts_us - want->time_us;
