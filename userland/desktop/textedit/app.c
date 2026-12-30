@@ -186,7 +186,7 @@ te_app_open(
 	struct te_file_info info;
 	const char *name;
 	const char *encoding;
-	char message[64];
+	char message[160];
 	char *text;
 	size_t length;
 	int error;
@@ -225,9 +225,12 @@ te_app_open(
 	encoding = te_encoding_name(info.encoding);
 	te_log("OPEN path=%s bytes=%lu lines=%lu crlf=%d bom=%d encoding=%s", path, (unsigned long)length, (unsigned long)app->buffer.line_count, info.crlf, info.bom, encoding);
 
-	/* A text of another encoding says which, and it is saved in it. */
+	/* A text of another encoding says which, and it is saved in it (and when a save writes some bytes another way, that). */
 	if (info.encoding != 0) {
-		snprintf(message, sizeof(message), "Opened as %s", encoding);
+		if (info.reshaped)
+			snprintf(message, sizeof(message), "Opened as %s. Saving writes some bytes another way; the characters stay.", encoding);
+		else
+			snprintf(message, sizeof(message), "Opened as %s", encoding);
 		te_app_message(app, message);
 	}
 
