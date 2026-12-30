@@ -551,4 +551,5 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/state.c \
 	$(LIBBROWSER_DIR)/webgl/error.c \
 	$(LIBBROWSER_DIR)/webgl/object.c \
+	$(LIBBROWSER_DIR)/webgl/query.c \
 	$(LIBBROWSER_DIR)/webgl/present.c
