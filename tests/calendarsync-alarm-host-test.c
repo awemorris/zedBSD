@@ -121,6 +121,9 @@ static void test_refused(const char *base);
 static void test_long_stop(const char *base);
 static void test_accounts(const char *base);
 static void test_synced(const char *base);
+static void test_nothing(const char *base);
+static void test_counts(const char *base);
+static void counted_account(struct account *account, const struct home *home, const char *id, const char *word);
 
 /*
  * Runs every case in a directory of its own.
@@ -146,6 +149,8 @@ main(
 	test_long_stop(argv[1]);
 	test_accounts(argv[1]);
 	test_synced(argv[1]);
+	test_nothing(argv[1]);
+	test_counts(argv[1]);
 
 	if (failures != 0) {
 		printf("calendarsync-alarm: FAIL (%d)\n", failures);
@@ -1035,4 +1040,114 @@ test_synced(
 	home_look(&home, ANSWER_TAKE);
 	CHECK(home.said_count == 1U);
 	account_close(&account);
+}
+
+/* That nothing is to come any more is told once each time it becomes so. */
+static void
+test_nothing(
+	const char *base)
+{
+	struct home home;
+	int nothing;
+
+	home_make(&home, base, "nothing", 1);
+	cs_alarms_test_clock = NOON;
+	home_start(&home);
+	nothing = cs_alarms_nothing(home.alarms);
+	CHECK(nothing == 1);
+	nothing = cs_alarms_nothing(home.alarms);
+	CHECK(nothing == 0);
+
+	/* An event to come: not nothing. */
+	home_event(&home, "Work", "a.ics", "a", "Later", NOON + 600);
+	cs_alarms_test_clock = NOON + 61;
+	home_look(&home, ANSWER_TAKE);
+	nothing = cs_alarms_nothing(home.alarms);
+	CHECK(nothing == 0);
+
+	/* Told at its time, and then nothing again, once. */
+	cs_alarms_test_clock = NOON + 600;
+	home_look(&home, ANSWER_TAKE);
+	CHECK(home.said_count == 1U);
+	nothing = cs_alarms_nothing(home.alarms);
+	CHECK(nothing == 1);
+	cs_alarms_test_clock = NOON + 700;
+	home_look(&home, ANSWER_TAKE);
+	nothing = cs_alarms_nothing(home.alarms);
+	CHECK(nothing == 0);
+}
+
+/* An account with one change of a moved event, blocked with a word. */
+static void
+counted_account(
+	struct account *account,
+	const struct home *home,
+	const char *id,
+	const char *word)
+{
+	struct ol_item items[1];
+	char work[CE_STREAM_ROOM];
+	char key[64];
+	int error;
+
+	account_make(account, home, id);
+	account_calendar(account, "C1", "Work", -1, work);
+	item_one(&items[0], "a", "Meeting", NOON + 86400, "");
+	account_sync(account, work, items, 1U);
+	items_clear(items, 1U);
+	(void)ol_key(key, sizeof(key), work, "a");
+	account_move(account, key, NOON + 90000);
+	error = ol_queue_hold(account->queue, word);
+	CHECK(error == 0);
+}
+
+/* The changes that wait for the user are counted, the ones tried again by themselves are not. */
+static void
+test_counts(
+	const char *base)
+{
+	static struct cs_trouble_seen seen[CS_ALARMS_ACCOUNTS];
+	struct home home;
+	struct account choose;
+	struct account retried;
+	size_t count;
+	size_t at;
+	int order;
+	int taken;
+
+	home_make(&home, base, "counts", 1);
+	counted_account(&choose, &home, "acct-1", "name");
+	counted_account(&retried, &home, "acct-2", "busy");
+
+	/* Not at the start, when the accounts had no chance to synchronize. */
+	cs_alarms_test_clock = NOON;
+	home_start(&home);
+	taken = cs_alarms_seen(home.alarms, seen, &count);
+	CHECK(taken == 0);
+
+	/* A minute after a table changed. */
+	cs_alarms_test_clock = NOON + 61;
+	home_look(&home, ANSWER_TAKE);
+	cs_alarms_test_clock = NOON + 130;
+	home_look(&home, ANSWER_TAKE);
+	taken = cs_alarms_seen(home.alarms, seen, &count);
+	CHECK(taken == 1);
+	CHECK(count == 2U);
+	for (at = 0; taken == 1 && at < count; at++) {
+		order = strcmp(seen[at].address, "a@example.com");
+		CHECK(order == 0);
+		order = strcmp(seen[at].id, "acct-1");
+		if (order == 0)
+			CHECK(seen[at].choices == 1U);
+		else
+			CHECK(seen[at].choices == 0U);
+	}
+
+	/* A jump of the time, as after a sleep, puts it off again. */
+	cs_alarms_test_clock = NOON + 7200;
+	home_look(&home, ANSWER_TAKE);
+	taken = cs_alarms_seen(home.alarms, seen, &count);
+	CHECK(taken == 0);
+	account_close(&choose);
+	account_close(&retried);
 }
