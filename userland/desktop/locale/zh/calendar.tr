@@ -4,372 +4,386 @@ msg	File	文件
 # userland/desktop/locale/calendar.keys:4
 msg	Add Online Account	添加在线账户
 # userland/desktop/locale/calendar.keys:5
-msg	Quit Calendar	退出日历
+msg	Sync Now	立即同步
 # userland/desktop/locale/calendar.keys:6
+msg	Quit Calendar	退出日历
+# userland/desktop/locale/calendar.keys:7
 msg	View	视图
-# userland/desktop/locale/calendar.keys:7, userland/desktop/calendar/view.c:1262, userland/desktop/calendar/view.c:1266
+# userland/desktop/locale/calendar.keys:8, userland/desktop/calendar/view.c:1651, userland/desktop/calendar/view.c:1655
 msg	Today	今天
-# userland/desktop/locale/calendar.keys:8
-msg	Previous Month	上个月
 # userland/desktop/locale/calendar.keys:9
-msg	Next Month	下个月
+msg	Previous Month	上个月
 # userland/desktop/locale/calendar.keys:10
+msg	Next Month	下个月
+# userland/desktop/locale/calendar.keys:11
 msg	Reduce Motion	减弱动态效果
-# userland/desktop/locale/calendar.keys:12
-msg	Month View	月视图
 # userland/desktop/locale/calendar.keys:13
-msg	Month	月
+msg	Month View	月视图
 # userland/desktop/locale/calendar.keys:14
-msg	Week	周
+msg	Month	月
 # userland/desktop/locale/calendar.keys:15
+msg	Week	周
+# userland/desktop/locale/calendar.keys:16
 msg	Day	日
-# userland/desktop/locale/calendar.keys:17
-msg	January	1月
 # userland/desktop/locale/calendar.keys:18
-msg	February	2月
+msg	January	1月
 # userland/desktop/locale/calendar.keys:19
-msg	March	3月
+msg	February	2月
 # userland/desktop/locale/calendar.keys:20
-msg	April	4月
+msg	March	3月
 # userland/desktop/locale/calendar.keys:21
-msg	May	5月
+msg	April	4月
 # userland/desktop/locale/calendar.keys:22
-msg	June	6月
+msg	May	5月
 # userland/desktop/locale/calendar.keys:23
-msg	July	7月
+msg	June	6月
 # userland/desktop/locale/calendar.keys:24
-msg	August	8月
+msg	July	7月
 # userland/desktop/locale/calendar.keys:25
-msg	September	9月
+msg	August	8月
 # userland/desktop/locale/calendar.keys:26
-msg	October	10月
+msg	September	9月
 # userland/desktop/locale/calendar.keys:27
-msg	November	11月
+msg	October	10月
 # userland/desktop/locale/calendar.keys:28
-msg	December	12月
+msg	November	11月
 # userland/desktop/locale/calendar.keys:29
-msg	Sunday	星期日
+msg	December	12月
 # userland/desktop/locale/calendar.keys:30
-msg	Monday	星期一
+msg	Sunday	星期日
 # userland/desktop/locale/calendar.keys:31
-msg	Tuesday	星期二
+msg	Monday	星期一
 # userland/desktop/locale/calendar.keys:32
-msg	Wednesday	星期三
+msg	Tuesday	星期二
 # userland/desktop/locale/calendar.keys:33
-msg	Thursday	星期四
+msg	Wednesday	星期三
 # userland/desktop/locale/calendar.keys:34
-msg	Friday	星期五
+msg	Thursday	星期四
 # userland/desktop/locale/calendar.keys:35
-msg	Saturday	星期六
+msg	Friday	星期五
 # userland/desktop/locale/calendar.keys:36
-msg	Sun	周日
+msg	Saturday	星期六
 # userland/desktop/locale/calendar.keys:37
-msg	Mon	周一
+msg	Sun	周日
 # userland/desktop/locale/calendar.keys:38
-msg	Tue	周二
+msg	Mon	周一
 # userland/desktop/locale/calendar.keys:39
-msg	Wed	周三
+msg	Tue	周二
 # userland/desktop/locale/calendar.keys:40
-msg	Thu	周四
+msg	Wed	周三
 # userland/desktop/locale/calendar.keys:41
-msg	Fri	周五
+msg	Thu	周四
 # userland/desktop/locale/calendar.keys:42
+msg	Fri	周五
+# userland/desktop/locale/calendar.keys:43
 msg	Sat	周六
-# userland/desktop/locale/calendar.keys:44
-msg	Work	工作
 # userland/desktop/locale/calendar.keys:45
-msg	Personal	个人
+msg	Work	工作
 # userland/desktop/locale/calendar.keys:46
-msg	Family	家庭
+msg	Personal	个人
 # userland/desktop/locale/calendar.keys:47
+msg	Family	家庭
+# userland/desktop/locale/calendar.keys:48
 msg	Study	学习
-# userland/desktop/locale/calendar.keys:49
-msg	Meeting, Task, Deadline	会议、任务、截止
 # userland/desktop/locale/calendar.keys:50
-msg	Health, Hobby, Errand	健康、爱好、杂事
+msg	Meeting, Task, Deadline	会议、任务、截止
 # userland/desktop/locale/calendar.keys:51
-msg	Class, Exam, Reading	课程、考试、阅读
+msg	Health, Hobby, Errand	健康、爱好、杂事
 # userland/desktop/locale/calendar.keys:52
+msg	Class, Exam, Reading	课程、考试、阅读
+# userland/desktop/locale/calendar.keys:53
 msg	Birthday, School, Trip	生日、学校、旅行
-# userland/desktop/locale/calendar.keys:54
-msg	New Work Event	新建工作日程
 # userland/desktop/locale/calendar.keys:55
-msg	New Personal Event	新建个人日程
+msg	New Work Event	新建工作日程
 # userland/desktop/locale/calendar.keys:56
-msg	New Family Event	新建家庭日程
+msg	New Personal Event	新建个人日程
 # userland/desktop/locale/calendar.keys:57
+msg	New Family Event	新建家庭日程
+# userland/desktop/locale/calendar.keys:58
 msg	New Study Event	新建学习日程
-# userland/desktop/locale/calendar.keys:59
-msg	days	天
 # userland/desktop/locale/calendar.keys:60
-msg	weeks	周
+msg	days	天
 # userland/desktop/locale/calendar.keys:61
-msg	months	个月
+msg	weeks	周
 # userland/desktop/locale/calendar.keys:62
-msg	years	年
+msg	months	个月
 # userland/desktop/locale/calendar.keys:63
-msg	Never ends	永不结束
+msg	years	年
 # userland/desktop/locale/calendar.keys:64
-msg	Ends on a date	在指定日期结束
+msg	Never ends	永不结束
 # userland/desktop/locale/calendar.keys:65
-msg	Ends after some times	重复若干次后结束
+msg	Ends on a date	在指定日期结束
 # userland/desktop/locale/calendar.keys:66
-msg	This Event	仅此日程
+msg	Ends after some times	重复若干次后结束
 # userland/desktop/locale/calendar.keys:67
-msg	This and Later Events	此日程及以后
+msg	This Event	仅此日程
 # userland/desktop/locale/calendar.keys:68
+msg	This and Later Events	此日程及以后
+# userland/desktop/locale/calendar.keys:69
 msg	All Events	所有日程
-# userland/desktop/calendar/editor.c:254
+# userland/desktop/calendar/editor.c:258
 msg	The event could not be opened.	无法打开该日程。
-# userland/desktop/calendar/editor.c:286
+# userland/desktop/calendar/editor.c:290
 msg	Only the start of the details is shown.	仅显示详情的开头。
-# userland/desktop/calendar/editor.c:288
+# userland/desktop/calendar/editor.c:292
 msg	Only some of its repeats are shown.	仅显示部分重复。
-# userland/desktop/calendar/editor.c:669, userland/desktop/calendar/editor.c:2991
+# userland/desktop/calendar/editor.c:673, userland/desktop/calendar/editor.c:2995
 msg	A special repeat	特殊重复
-# userland/desktop/calendar/editor.c:1005, userland/desktop/calendar/view.c:2374, userland/desktop/calendar/view.c:2667
+# userland/desktop/calendar/editor.c:1009, userland/desktop/calendar/view.c:2774, userland/desktop/calendar/view.c:3071
 msg	Memo	备忘录
-# userland/desktop/calendar/editor.c:1011, userland/desktop/calendar/editor.c:1015, userland/desktop/calendar/editor.c:1875
+# userland/desktop/calendar/editor.c:1015, userland/desktop/calendar/editor.c:1019, userland/desktop/calendar/editor.c:1879
 msg	Cancel	取消
-# userland/desktop/calendar/editor.c:1021, userland/desktop/calendar/editor.c:1022, userland/desktop/calendar/editor.c:1863
+# userland/desktop/calendar/editor.c:1025, userland/desktop/calendar/editor.c:1026, userland/desktop/calendar/editor.c:1867
 msg	Delete	删除
-# userland/desktop/calendar/editor.c:1053
+# userland/desktop/calendar/editor.c:1057
 msg	New Event	新建日程
-# userland/desktop/calendar/editor.c:1053
+# userland/desktop/calendar/editor.c:1057
 msg	Edit Event	编辑日程
-# userland/desktop/calendar/editor.c:1062
+# userland/desktop/calendar/editor.c:1066
 msg	Only part of this repeat can be shown.	只能显示该重复的一部分。
-# userland/desktop/calendar/editor.c:1071
+# userland/desktop/calendar/editor.c:1075
 msg	Title	标题
-# userland/desktop/calendar/editor.c:1085, userland/desktop/calendar/editor.c:1308, userland/desktop/calendar/main.c:314
+# userland/desktop/calendar/editor.c:1089, userland/desktop/calendar/editor.c:1312, userland/desktop/calendar/main.c:354
 msg	Calendar	日历
-# userland/desktop/calendar/editor.c:1094, userland/desktop/calendar/editor.c:1096, userland/desktop/calendar/editor.c:1410
+# userland/desktop/calendar/editor.c:1098, userland/desktop/calendar/editor.c:1100, userland/desktop/calendar/editor.c:1414
 msg	Repeat	重复
-# userland/desktop/calendar/editor.c:1103, userland/desktop/calendar/editor.c:1351
+# userland/desktop/calendar/editor.c:1107, userland/desktop/calendar/editor.c:1355
 msg	Alert	提醒
-# userland/desktop/calendar/editor.c:1112
+# userland/desktop/calendar/editor.c:1116
 msg	Location	地点
-# userland/desktop/calendar/editor.c:1123
+# userland/desktop/calendar/editor.c:1127
 msg	Details	详情
-# userland/desktop/calendar/editor.c:1165, userland/desktop/calendar/words.c:27
+# userland/desktop/calendar/editor.c:1169, userland/desktop/calendar/words.c:27
 msg	All day	全天
-# userland/desktop/calendar/editor.c:1184, userland/desktop/calendar/editor.c:1184, userland/desktop/calendar/editor.c:1193
+# userland/desktop/calendar/editor.c:1188, userland/desktop/calendar/editor.c:1188, userland/desktop/calendar/editor.c:1197
 msg	Starts	开始
-# userland/desktop/calendar/editor.c:1185, userland/desktop/calendar/editor.c:1185, userland/desktop/calendar/editor.c:1193
+# userland/desktop/calendar/editor.c:1189, userland/desktop/calendar/editor.c:1189, userland/desktop/calendar/editor.c:1197
 msg	Ends	结束
-# userland/desktop/calendar/editor.c:1287
+# userland/desktop/calendar/editor.c:1291
 msg	{1}: {2} {3} {4}, {5}	{1}: {4}{3}日{2} {5}
-# userland/desktop/calendar/editor.c:1363, userland/desktop/calendar/editor.c:1415
+# userland/desktop/calendar/editor.c:1367, userland/desktop/calendar/editor.c:1419
 msg	Now: {1}	当前: {1}
-# userland/desktop/calendar/editor.c:1444, userland/desktop/calendar/editor.c:1445, userland/desktop/calendar/editor.c:1445
+# userland/desktop/calendar/editor.c:1448, userland/desktop/calendar/editor.c:1449, userland/desktop/calendar/editor.c:1449
 msg	Every	每
-# userland/desktop/calendar/editor.c:1601
+# userland/desktop/calendar/editor.c:1605
 msg	times	次
-# userland/desktop/calendar/editor.c:1740
+# userland/desktop/calendar/editor.c:1744
 msg	None	无
-# userland/desktop/calendar/editor.c:1745
+# userland/desktop/calendar/editor.c:1749
 msg	The calendar's default	日历默认
-# userland/desktop/calendar/editor.c:1748
+# userland/desktop/calendar/editor.c:1752
 plural	{1} alert	{1} alerts	{1} 个提醒
-# userland/desktop/calendar/editor.c:1750
+# userland/desktop/calendar/editor.c:1754
 msg	A special alert	特殊提醒
-# userland/desktop/calendar/editor.c:1762
-msg	On the day at {1}	当天 {1}
-# userland/desktop/calendar/editor.c:1764
-msg	The day before at {1}	前一天 {1}
 # userland/desktop/calendar/editor.c:1766
+msg	On the day at {1}	当天 {1}
+# userland/desktop/calendar/editor.c:1768
+msg	The day before at {1}	前一天 {1}
+# userland/desktop/calendar/editor.c:1770
 msg	A week before at {1}	一周前 {1}
-# userland/desktop/calendar/editor.c:1769
+# userland/desktop/calendar/editor.c:1773
 plural	{1} day before at {2}	{1} days before at {2}	{1} 天前 {2}
-# userland/desktop/calendar/editor.c:1772
+# userland/desktop/calendar/editor.c:1776
 plural	{1} day after at {2}	{1} days after at {2}	{1} 天后 {2}
-# userland/desktop/calendar/editor.c:1779
+# userland/desktop/calendar/editor.c:1783
 msg	When it starts	开始时
-# userland/desktop/calendar/editor.c:1782
+# userland/desktop/calendar/editor.c:1786
 plural	{1} minute after	{1} minutes after	{1} 分钟后
-# userland/desktop/calendar/editor.c:1785
+# userland/desktop/calendar/editor.c:1789
 plural	{1} day before	{1} days before	提前 {1} 天
-# userland/desktop/calendar/editor.c:1788
+# userland/desktop/calendar/editor.c:1792
 plural	{1} hour before	{1} hours before	提前 {1} 小时
-# userland/desktop/calendar/editor.c:1791
+# userland/desktop/calendar/editor.c:1795
 plural	{1} minute before	{1} minutes before	提前 {1} 分钟
-# userland/desktop/calendar/editor.c:1812
+# userland/desktop/calendar/editor.c:1816
 msg	Never	永不
-# userland/desktop/calendar/editor.c:1815
+# userland/desktop/calendar/editor.c:1819
 msg	Every day	每天
-# userland/desktop/calendar/editor.c:1818
-msg	Every week	每周
 # userland/desktop/calendar/editor.c:1822
+msg	Every week	每周
+# userland/desktop/calendar/editor.c:1826
 msg	Every month on day {1}	每月 {1} 日
-# userland/desktop/calendar/editor.c:1834
+# userland/desktop/calendar/editor.c:1838
 msg	Every year on {1} {2}	每年{1}{2}日
-# userland/desktop/calendar/editor.c:1876, userland/desktop/calendar/editor.c:1886
+# userland/desktop/calendar/editor.c:1880, userland/desktop/calendar/editor.c:1890
 msg	Save	保存
-# userland/desktop/calendar/editor.c:1919
-msg	{1}  All day	{1}  全天
-# userland/desktop/calendar/editor.c:1921
-msg	{1} to {2}	{1} 至 {2}
 # userland/desktop/calendar/editor.c:1923
-msg	{1}  {2} to {3}	{1}  {2} 至 {3}
+msg	{1}  All day	{1}  全天
 # userland/desktop/calendar/editor.c:1925
+msg	{1} to {2}	{1} 至 {2}
+# userland/desktop/calendar/editor.c:1927
+msg	{1}  {2} to {3}	{1}  {2} 至 {3}
+# userland/desktop/calendar/editor.c:1929
 msg	{1} {2} to {3} {4}	{1} {2} 至 {3} {4}
-# userland/desktop/calendar/editor.c:1973
+# userland/desktop/calendar/editor.c:1977
 msg	Delete a repeating event	删除重复日程
-# userland/desktop/calendar/editor.c:1973
+# userland/desktop/calendar/editor.c:1977
 msg	Change a repeating event	更改重复日程
-# userland/desktop/calendar/editor.c:1984
+# userland/desktop/calendar/editor.c:1988
 plural	{1} changed event will lose its changes.	{1} changed events will lose their changes.	{1} 个已更改的日程将丢失更改。
-# userland/desktop/calendar/editor.c:1990
+# userland/desktop/calendar/editor.c:1994
 plural	{1} deleted event will not carry over.	{1} deleted events will not carry over.	{1} 个已删除的日程不会保留。
-# userland/desktop/calendar/editor.c:1995
+# userland/desktop/calendar/editor.c:1999
 msg	Continue	继续
-# userland/desktop/calendar/editor.c:2011
+# userland/desktop/calendar/editor.c:2015
 msg	How much of it should be deleted?	要删除哪些部分?
-# userland/desktop/calendar/editor.c:2011
+# userland/desktop/calendar/editor.c:2015
 msg	How much of it should change?	要更改哪些部分?
-# userland/desktop/calendar/editor.c:2105, userland/desktop/calendar/editor.c:2630, userland/desktop/calendar/editor.c:2723
+# userland/desktop/calendar/editor.c:2109, userland/desktop/calendar/editor.c:2634, userland/desktop/calendar/editor.c:2727
 msg	This event was changed elsewhere. Open it again.	该日程已在别处更改。请重新打开。
-# userland/desktop/calendar/editor.c:2278
+# userland/desktop/calendar/editor.c:2282
 msg	Event saved.	日程已保存。
-# userland/desktop/calendar/editor.c:2302, userland/desktop/calendar/editor.c:2368
+# userland/desktop/calendar/editor.c:2306, userland/desktop/calendar/editor.c:2372
 msg	Write the date as 2026-12-31.	请按 2026-12-31 的格式输入日期。
-# userland/desktop/calendar/editor.c:2316
+# userland/desktop/calendar/editor.c:2320
 msg	Write the times as 09:30.	请按 09:30 的格式输入时间。
-# userland/desktop/calendar/editor.c:2324, userland/desktop/calendar/editor.c:2329
+# userland/desktop/calendar/editor.c:2328, userland/desktop/calendar/editor.c:2333
 msg	The end is before the start.	结束早于开始。
-# userland/desktop/calendar/editor.c:2356
+# userland/desktop/calendar/editor.c:2360
 msg	Write the interval as 1 to 99.	间隔请输入 1 到 99。
-# userland/desktop/calendar/editor.c:2362
+# userland/desktop/calendar/editor.c:2366
 msg	Write the number of times as 1 to 999.	次数请输入 1 到 999。
-# userland/desktop/calendar/editor.c:2370
+# userland/desktop/calendar/editor.c:2374
 msg	The repeat ends before it starts.	重复在开始之前就结束了。
-# userland/desktop/calendar/editor.c:2626
+# userland/desktop/calendar/editor.c:2630
 msg	This event cannot be changed that way here.	无法在此处这样更改该日程。
-# userland/desktop/calendar/editor.c:2633
+# userland/desktop/calendar/editor.c:2637
 msg	There is no room left to keep the event.	没有空间保存该日程。
-# userland/desktop/calendar/editor.c:2636
+# userland/desktop/calendar/editor.c:2640
 msg	The details are too long to keep.	详情过长，无法保存。
-# userland/desktop/calendar/editor.c:2639
+# userland/desktop/calendar/editor.c:2643
 msg	Choose the weekdays again.	请重新选择星期。
-# userland/desktop/calendar/editor.c:2645, userland/desktop/calendar/view.c:2913
+# userland/desktop/calendar/editor.c:2649, userland/desktop/calendar/view.c:3351
 msg	The event could not be kept.	无法保存该日程。
-# userland/desktop/calendar/editor.c:2730
+# userland/desktop/calendar/editor.c:2734
 msg	It could not be deleted.	无法删除。
-# userland/desktop/calendar/editor.c:2737
+# userland/desktop/calendar/editor.c:2741
 msg	Deleted.	已删除。
-# userland/desktop/calendar/editor.c:2890
-ctx	Sunday	S	日
-# userland/desktop/calendar/editor.c:2892
-ctx	Monday	M	一
 # userland/desktop/calendar/editor.c:2894
-ctx	Tuesday	T	二
+ctx	Sunday	S	日
 # userland/desktop/calendar/editor.c:2896
-ctx	Wednesday	W	三
+ctx	Monday	M	一
 # userland/desktop/calendar/editor.c:2898
-ctx	Thursday	T	四
+ctx	Tuesday	T	二
 # userland/desktop/calendar/editor.c:2900
-ctx	Friday	F	五
+ctx	Wednesday	W	三
 # userland/desktop/calendar/editor.c:2902
+ctx	Thursday	T	四
+# userland/desktop/calendar/editor.c:2904
+ctx	Friday	F	五
+# userland/desktop/calendar/editor.c:2906
 ctx	Saturday	S	六
-# userland/desktop/calendar/editor.c:2918
+# userland/desktop/calendar/editor.c:2922
 ctx	weekday date	{1} {2} {3} {4}	{4}年{3}{2}日 {1}
-# userland/desktop/calendar/editor.c:2945
-msg	"{1}" repeats every day.	“{1}”每天重复。
-# userland/desktop/calendar/editor.c:2947
-msg	"{1}" repeats every week.	“{1}”每周重复。
 # userland/desktop/calendar/editor.c:2949
-msg	"{1}" repeats every month.	“{1}”每月重复。
+msg	"{1}" repeats every day.	“{1}”每天重复。
 # userland/desktop/calendar/editor.c:2951
-msg	"{1}" repeats every year.	“{1}”每年重复。
+msg	"{1}" repeats every week.	“{1}”每周重复。
 # userland/desktop/calendar/editor.c:2953
+msg	"{1}" repeats every month.	“{1}”每月重复。
+# userland/desktop/calendar/editor.c:2955
+msg	"{1}" repeats every year.	“{1}”每年重复。
+# userland/desktop/calendar/editor.c:2957
 msg	"{1}" repeats.	“{1}”会重复。
-# userland/desktop/calendar/editor.c:2964
-msg	Every month on the first {1}	每月第一个{1}
-# userland/desktop/calendar/editor.c:2966
-msg	Every month on the second {1}	每月第二个{1}
 # userland/desktop/calendar/editor.c:2968
-msg	Every month on the third {1}	每月第三个{1}
+msg	Every month on the first {1}	每月第一个{1}
 # userland/desktop/calendar/editor.c:2970
-msg	Every month on the fourth {1}	每月第四个{1}
+msg	Every month on the second {1}	每月第二个{1}
 # userland/desktop/calendar/editor.c:2972
+msg	Every month on the third {1}	每月第三个{1}
+# userland/desktop/calendar/editor.c:2974
+msg	Every month on the fourth {1}	每月第四个{1}
+# userland/desktop/calendar/editor.c:2976
 msg	Every month on the last {1}	每月最后一个{1}
-# userland/desktop/calendar/editor.c:2983
-msg	A special daily repeat	特殊的每日重复
-# userland/desktop/calendar/editor.c:2985
-msg	A special weekly repeat	特殊的每周重复
 # userland/desktop/calendar/editor.c:2987
-msg	A special monthly repeat	特殊的每月重复
+msg	A special daily repeat	特殊的每日重复
 # userland/desktop/calendar/editor.c:2989
+msg	A special weekly repeat	特殊的每周重复
+# userland/desktop/calendar/editor.c:2991
+msg	A special monthly repeat	特殊的每月重复
+# userland/desktop/calendar/editor.c:2993
 msg	A special yearly repeat	特殊的每年重复
-# userland/desktop/calendar/main.c:701
+# userland/desktop/calendar/main.c:762
 msg	Settings could not be opened.	无法打开“设置”。
-# userland/desktop/calendar/view.c:625
-msg	Drop to use the date in the text	放下以使用文字中的日期
-# userland/desktop/calendar/view.c:1141
-msg	My Calendars	我的日历
-# userland/desktop/calendar/view.c:1188
-msg	Adding a calendar is not in this version yet.	此版本尚不能添加日历。
-# userland/desktop/calendar/view.c:1194
-msg	Add Calendar	添加日历
-# userland/desktop/calendar/view.c:1205
-msg	A more organized you	井井有条的每一天
-# userland/desktop/calendar/view.c:1206
-msg	Plan today for a brighter tomorrow.	今天的计划，让明天更美好。
-# userland/desktop/calendar/view.c:1320
-msg	The menu is not in this version yet.	此版本尚无菜单。
-# userland/desktop/calendar/view.c:1371
+# userland/desktop/calendar/main.c:1984
+msg	The choice could not be saved.	无法保存您的选择。
+# userland/desktop/calendar/main.c:2112
+msg	{1}: events before {2} are not kept here.	{1}：此处未保存 {2} 之前的日程。
+# userland/desktop/calendar/main.c:2114
+msg	Some calendars keep no events before {1} here.	部分日历在此处未保存 {1} 之前的日程。
+# userland/desktop/calendar/main.c:2118
+msg	{1}: events after {2} are not kept here.	{1}：此处未保存 {2} 之后的日程。
+# userland/desktop/calendar/main.c:2120
+msg	Some calendars keep no events after {1} here.	部分日历在此处未保存 {1} 之后的日程。
+# userland/desktop/calendar/main.c:2144, userland/desktop/calendar/view.c:1760
 ctx	year	{1}	{1}年
-# userland/desktop/calendar/view.c:1373
+# userland/desktop/calendar/main.c:2146, userland/desktop/calendar/view.c:1762
 ctx	month heading	{1} {2}	{2} {1}
-# userland/desktop/calendar/view.c:1673
+# userland/desktop/calendar/view.c:670
+msg	Drop to use the date in the text	放下以使用文字中的日期
+# userland/desktop/calendar/view.c:1333
+msg	On This Computer	在此电脑上
+# userland/desktop/calendar/view.c:1366
+msg	Add Account...	添加账户...
+# userland/desktop/calendar/view.c:1384
+msg	A more organized you	井井有条的每一天
+# userland/desktop/calendar/view.c:1385
+msg	Plan today for a brighter tomorrow.	今天的计划，让明天更美好。
+# userland/desktop/calendar/view.c:1499
+plural	{1} change could not be made.	{1} changes could not be made.	有 {1} 项更改无法完成。
+# userland/desktop/calendar/view.c:1515
+msg	Not found	未找到
+# userland/desktop/calendar/view.c:1709
+msg	The menu is not in this version yet.	此版本尚无菜单。
+# userland/desktop/calendar/view.c:2071
 msg	+{1} more	还有 {1} 项
-# userland/desktop/calendar/view.c:1873
+# userland/desktop/calendar/view.c:2273
 msg	Add Event	添加日程
-# userland/desktop/calendar/view.c:1874
+# userland/desktop/calendar/view.c:2274
 msg	Drag an icon to a date on the calendar to create a new event.	将图标拖到日历的日期上即可新建日程。
-# userland/desktop/calendar/view.c:1910
+# userland/desktop/calendar/view.c:2310
 msg	Custom kinds are not in this version yet.	此版本尚不支持自定义类型。
-# userland/desktop/calendar/view.c:1920
+# userland/desktop/calendar/view.c:2320
 msg	Custom	自定义
-# userland/desktop/calendar/view.c:1921
+# userland/desktop/calendar/view.c:2321
 msg	Create your own	创建自己的类型
-# userland/desktop/calendar/view.c:2194
+# userland/desktop/calendar/view.c:2594
 ctx	month of a year	{1} {2}	{2}年{1}
-# userland/desktop/calendar/view.c:2238
+# userland/desktop/calendar/view.c:2638
 msg	Drag the memo onto a date to keep it there.	将备忘录拖到日期上即可保留在当天。
-# userland/desktop/calendar/view.c:2241
+# userland/desktop/calendar/view.c:2641
 msg	Drag the card onto a date to add an event.	将卡片拖到日期上即可添加日程。
-# userland/desktop/calendar/view.c:2375
+# userland/desktop/calendar/view.c:2775
 msg	Drag to a date	拖到日期上
-# userland/desktop/calendar/view.c:2391
+# userland/desktop/calendar/view.c:2791
 msg	Write a memo...	输入备忘录...
-# userland/desktop/calendar/view.c:2446
+# userland/desktop/calendar/view.c:2847
 ctx	date	{1} {2}, {3}	{3}年{1}{2}日
-# userland/desktop/calendar/view.c:2449
+# userland/desktop/calendar/view.c:2850
 plural	{1} item	{1} items	{1} 项
-# userland/desktop/calendar/view.c:2467
+# userland/desktop/calendar/view.c:2871
 msg	All day  {1}	全天  {1}
-# userland/desktop/calendar/view.c:2487, userland/desktop/calendar/view.c:3166
+# userland/desktop/calendar/view.c:2891, userland/desktop/calendar/view.c:3613
 msg	Nothing on this day.	当天没有内容。
-# userland/desktop/calendar/view.c:2506
+# userland/desktop/calendar/view.c:2910
 msg	Write something in the memo first.	请先在备忘录中输入内容。
-# userland/desktop/calendar/view.c:2513
+# userland/desktop/calendar/view.c:2917
 msg	The memo could not be kept.	无法保存备忘录。
-# userland/desktop/calendar/view.c:2530
-msg	Kept the memo on {1} {2}.	备忘录已保留在{1}{2}日。
 # userland/desktop/calendar/view.c:2934
+msg	Kept the memo on {1} {2}.	备忘录已保留在{1}{2}日。
+# userland/desktop/calendar/view.c:3372
 msg	Added to {1} {2}.	已添加到{1}{2}日。
-# userland/desktop/calendar/view.c:3107
+# userland/desktop/calendar/view.c:3546
 ctx	weekday and day	{1} {2}	{2}日 {1}
-# userland/desktop/calendar/view.c:3109
+# userland/desktop/calendar/view.c:3548
 ctx	weekday, month and day	{1}, {2} {3}	{2}{3}日 {1}
-# userland/desktop/calendar/view.c:3507
+# userland/desktop/calendar/view.c:3963
 msg	There is no text to add.	没有可添加的文字。
-# userland/desktop/calendar/view.c:3512, userland/desktop/calendar/view.c:3582
+# userland/desktop/calendar/view.c:3968, userland/desktop/calendar/view.c:4038
 msg	The text could not be read.	无法读取文字。
-# userland/desktop/calendar/view.c:3551
+# userland/desktop/calendar/view.c:4007
 msg	No date was found in the text. Set the date and save.	文字中未找到日期。请设置日期后保存。
-# userland/desktop/calendar/view.c:3568
+# userland/desktop/calendar/view.c:4024
 msg	The text was too long; its start was kept.	文字过长，仅保留开头。
 # userland/desktop/calendar/words.c:24
 msg	{1}–{2}	{1}–{2}
@@ -385,3 +399,8 @@ msg	{1} events	有 {1} 个日程
 msg	You have an event	你有一个日程
 # userland/desktop/calendar/words.c:31
 msg	Open Calendar to see them	请打开日历查看
+
+# Not asked for by the source any more (kept for a text that comes back):
+# msg	My Calendars	我的日历
+# msg	Adding a calendar is not in this version yet.	此版本尚不能添加日历。
+# msg	Add Calendar	添加日历
