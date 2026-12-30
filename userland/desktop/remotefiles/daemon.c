@@ -1,0 +1,840 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The parent of Remote Files (daemon.h).  One per user, held by a lock in
+ * ~/.local/share/keiland/remote/.  It connects the registrations that connect
+ * at login, keeps their children, and listens on the control socket.  It never
+ * talks to a server or mounts anything itself.  It stays while a registration
+ * is there, and ends 30 seconds after there is none, nobody is connected to it
+ * and no child runs.
+ */
+
+#include "userland/desktop/remotefiles/daemon.h"
+
+#include "userland/desktop/libonline/control.h"
+#include "userland/desktop/libonline/json.h"
+#include "userland/desktop/remotefiles/children.h"
+#include "userland/desktop/remotefiles/servers.h"
+#include "userland/desktop/remotefiles/wire.h"
+
+#include <keiland/keiland_system.h>
+#include <wayland-client.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+
+/* Test builds shrink the waits by dividing them. */
+#ifndef RF_TIME_DIV
+#define RF_TIME_DIV		1LL
+#endif
+
+/* How long with nothing to do before the parent ends, and how long it still answers. */
+#define DAEMON_IDLE_MS		30000LL
+#define DAEMON_GRACE_MS		2000LL
+
+/* How long the children get to end when the parent is told to. */
+#define DAEMON_END_MS		9000LL
+
+/* How often the grace looks for a held marker that came back. */
+#define DAEMON_GRACE_LOOK_MS	100LL
+
+/* The longest sleep, so that a clock that jumped is seen. */
+#define DAEMON_SLEEP_MS		60000LL
+
+/* How much further the wall clock runs than the steady one after the machine slept. */
+#define DAEMON_JUMP_MS		5000LL
+
+/* The descriptors of one poll: the signals, the display, the control socket with its clients and every child. */
+#define DAEMON_FDS_MOST		(2U + 1U + OL_CONTROL_CLIENTS_MAX + 80U)
+
+/* Why the parent ends. */
+#define DAEMON_RUNNING		0
+#define DAEMON_ENDING		1
+
+/*
+ * The one parent of this process.  It lives from rf_daemon_main's start to its
+ * return, on one thread.
+ */
+struct daemon_state {
+	struct ol_control_server *control;
+	struct rf_children *children;
+	struct rf_servers servers;
+	struct wl_display *display;	/* NULL: no notifications and no news of the network */
+	struct kl_system *system;
+	char directory[PATH_MAX];	/* ~/.local/share/keiland/remote */
+	char held[PATH_MAX];		/* the marker that has the compositor keep the parent */
+	char *status;			/* the status as the watchers get it */
+	size_t status_length;
+	int lock;			/* held while the parent runs */
+	int connected;			/* the network, as last told */
+	int ending;			/* DAEMON_* */
+	int64_t end_deadline_ms;
+	int64_t idle_since_ms;		/* 0: there is something to do */
+	int64_t grace_until_ms;		/* 0: no ending is under way */
+	int64_t wall_ms;		/* both clocks as last looked at */
+	int64_t mono_ms;
+};
+
+/* The write end of the pipe the signal handler writes into, -1 before it is made. */
+static volatile sig_atomic_t daemon_signal_fd = -1;
+
+static int daemon_start(struct daemon_state *state, const char *program, int signal_pipe[2]);
+static int daemon_take_lock(struct daemon_state *state);
+static int daemon_pipe(int descriptors[2]);
+static void daemon_on_signal(int number);
+static int daemon_boot_mark(char mark[33]);
+static void daemon_random_mark(char mark[33]);
+static void daemon_connect_display(struct daemon_state *state);
+static void daemon_drop_display(struct daemon_state *state);
+static void daemon_start_automatic(struct daemon_state *state);
+static void daemon_hold(struct daemon_state *state);
+static void daemon_release(struct daemon_state *state);
+static int daemon_loop(struct daemon_state *state, int signal_read);
+static void daemon_watch_clock(struct daemon_state *state);
+static void daemon_watch_network(struct daemon_state *state);
+static void daemon_tell_network(struct daemon_state *state);
+static int daemon_idle(struct daemon_state *state, int64_t now_ms, int64_t *wake_ms);
+static void daemon_read_signals(struct daemon_state *state, int signal_read, int64_t now_ms);
+static void daemon_requests(struct daemon_state *state);
+static void daemon_child_changed(void *context, const char *id);
+static int64_t daemon_clock_ms(clockid_t clock);
+
+/*
+ * Runs the parent.
+ */
+int
+rf_daemon_main(
+	const char *program)
+{
+	struct daemon_state *state;
+	struct rlimit limit;
+	int signal_pipe[2];
+	int status;
+
+	/* What the parent makes is the user's alone, it leaves no core, and a closed socket is an error. */
+	(void)umask(077);
+	limit.rlim_cur = 0;
+	limit.rlim_max = 0;
+	(void)setrlimit(RLIMIT_CORE, &limit);
+	(void)signal(SIGPIPE, SIG_IGN);
+
+	/* The state is large, because it holds the list. */
+	state = calloc(1U, sizeof(*state));
+	if (state == NULL)
+		return 78;
+	state->lock = -1;
+	signal_pipe[0] = -1;
+	signal_pipe[1] = -1;
+
+	/* Sets up, then runs until there is a reason to end. */
+	status = daemon_start(state, program, signal_pipe);
+	if (status == 0)
+		status = daemon_loop(state, signal_pipe[0]);
+
+	/* What is left of the children is killed, then everything is let go of. */
+	daemon_signal_fd = -1;
+	rf_children_close(state->children);
+	ol_control_server_close(state->control);
+	daemon_drop_display(state);
+	if (signal_pipe[0] >= 0)
+		(void)close(signal_pipe[0]);
+	if (signal_pipe[1] >= 0)
+		(void)close(signal_pipe[1]);
+	if (state->lock >= 0)
+		(void)close(state->lock);
+	free(state->status);
+	free(state);
+
+	/* The exit status. */
+	return status;
+}
+
+/* Sets the parent up: the lock, the socket, the signals, the list and the children.  0 or an exit status. */
+static int
+daemon_start(
+	struct daemon_state *state,
+	const char *program,
+	int signal_pipe[2])
+{
+	struct rf_children_calls calls;
+	struct ol_status_account none;
+	struct sockaddr_un address;
+	struct sigaction action;
+	char config[PATH_MAX];
+	char socket_path[PATH_MAX];
+	char boot[33];
+	const char *home;
+	int written;
+	int error;
+
+	/* The home holds the list and the parent's own directory. */
+	home = getenv("HOME");
+	if (home == NULL || home[0] != '/')
+		return 78;
+	error = ol_kind_directory("remote", state->directory, sizeof(state->directory));
+	if (error != 0)
+		return 78;
+	written = snprintf(state->held, sizeof(state->held), "%s/held", state->directory);
+	if (written < 0 || (size_t)written >= sizeof(state->held))
+		return 78;
+
+	/* One parent for each user. */
+	error = daemon_take_lock(state);
+	if (error != 0)
+		return error;
+
+	/* The control socket, whose name has to fit its address. */
+	written = snprintf(socket_path, sizeof(socket_path), "%s/control.sock", state->directory);
+	if (written < 0 || (size_t)written >= sizeof(address.sun_path))
+		return 78;
+	error = ol_control_server_open(socket_path, "remote", &state->control);
+	if (error != 0)
+		return 78;
+
+	/* The signals are read in the loop. */
+	error = daemon_pipe(signal_pipe);
+	if (error != 0)
+		return 78;
+	daemon_signal_fd = signal_pipe[1];
+	memset(&action, 0, sizeof(action));
+	action.sa_handler = daemon_on_signal;
+	(void)sigemptyset(&action.sa_mask);
+	(void)sigaction(SIGTERM, &action, NULL);
+	(void)sigaction(SIGINT, &action, NULL);
+	(void)sigaction(SIGCHLD, &action, NULL);
+
+	/* The mark of this boot, which tells a copy of an earlier one apart. */
+	error = daemon_boot_mark(boot);
+	if (error != 0)
+		return 78;
+
+	/* The list of servers; a broken one connects nothing. */
+	written = snprintf(config, sizeof(config), "%s/.config/keiland/remote-servers.json", home);
+	if (written < 0 || (size_t)written >= sizeof(config))
+		return 78;
+	(void)rf_servers_load(config, &state->servers);
+
+	/* The keeper of the children. */
+	memset(&calls, 0, sizeof(calls));
+	calls.changed = daemon_child_changed;
+	calls.context = state;
+	error = rf_children_open(program, state->directory, boot, &calls, &state->children);
+	if (error != 0)
+		return 78;
+
+	/* The status the watchers get before anything else is told. */
+	memset(&none, 0, sizeof(none));
+	error = ol_status_to_json("remote", &none, 0U, &state->status, &state->status_length);
+	if (error != 0)
+		return 78;
+
+	/* Notifications and the news of the network, when a compositor is there. */
+	daemon_connect_display(state);
+
+	/* Connects what connects at login, and stays while anything is registered. */
+	state->wall_ms = daemon_clock_ms(CLOCK_REALTIME);
+	state->mono_ms = daemon_clock_ms(CLOCK_MONOTONIC);
+	daemon_start_automatic(state);
+	if (state->servers.count != 0U)
+		daemon_hold(state);
+
+	/* Succeeded: the loop can run. */
+	return 0;
+}
+
+/* Takes the lock of the parent; 75 when another holds it. */
+static int
+daemon_take_lock(
+	struct daemon_state *state)
+{
+	char path[PATH_MAX];
+	int written;
+	int status;
+
+	/* The lock file is in the parent's directory. */
+	written = snprintf(path, sizeof(path), "%s/lock", state->directory);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return 78;
+	state->lock = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+	if (state->lock < 0)
+		return 78;
+
+	/* Another parent of this user keeps it. */
+	status = flock(state->lock, LOCK_EX | LOCK_NB);
+	if (status != 0)
+		return 75;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Makes a pipe that no child inherits and whose ends do not wait. */
+static int
+daemon_pipe(
+	int descriptors[2])
+{
+	int index;
+	int status;
+
+	/* The pipe. */
+	status = pipe(descriptors);
+	if (status != 0)
+		return errno;
+
+	/* Both ends. */
+	for (index = 0; index < 2; index++) {
+		status = fcntl(descriptors[index], F_SETFD, FD_CLOEXEC);
+		if (status != 0)
+			return errno;
+		status = fcntl(descriptors[index], F_SETFL, O_NONBLOCK);
+		if (status != 0)
+			return errno;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Writes into the pipe which signal came. */
+static void
+daemon_on_signal(
+	int number)
+{
+	char byte;
+	int saved;
+	ssize_t written;
+
+	/* "c" for a child that ended, "t" for an end asked for. */
+	saved = errno;
+	byte = 't';
+	if (number == SIGCHLD)
+		byte = 'c';
+	if (daemon_signal_fd >= 0) {
+		written = write((int)daemon_signal_fd, &byte, 1U);
+		(void)written;
+	}
+
+	errno = saved;
+}
+
+/*
+ * Gives the 32 digits of this boot: /run, and so $XDG_RUNTIME_DIR, is empty
+ * after each start of the machine, so the first parent of a boot makes them.
+ */
+static int
+daemon_boot_mark(
+	char mark[33])
+{
+	char path[PATH_MAX];
+	const char *runtime;
+	ssize_t count;
+	int written;
+	int descriptor;
+	int attempt;
+
+	/* Without a runtime directory every parent has a mark of its own. */
+	runtime = getenv("XDG_RUNTIME_DIR");
+	if (runtime == NULL || runtime[0] != '/') {
+		daemon_random_mark(mark);
+		return 0;
+	}
+
+	written = snprintf(path, sizeof(path), "%s/keiland-remote-boot", runtime);
+	if (written < 0 || (size_t)written >= sizeof(path))
+		return ENAMETOOLONG;
+
+	/* Reads the one there is, else makes one; a race makes it readable at the second try. */
+	for (attempt = 0; attempt < 2; attempt++) {
+		descriptor = open(path, O_RDONLY | O_CLOEXEC);
+		if (descriptor >= 0) {
+			count = read(descriptor, mark, 32U);
+			(void)close(descriptor);
+			if (count == 32) {
+				mark[32] = '\0';
+				return 0;
+			}
+		}
+
+		daemon_random_mark(mark);
+		descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+		if (descriptor >= 0) {
+			count = write(descriptor, mark, 32U);
+			(void)close(descriptor);
+			return 0;
+		}
+	}
+
+	/* A mark that cannot be kept only costs a copy once. */
+	daemon_random_mark(mark);
+	return 0;
+}
+
+/* Writes 32 random digits. */
+static void
+daemon_random_mark(
+	char mark[33])
+{
+	unsigned char bytes[16];
+	size_t index;
+	int status;
+
+	/* A random number, or the time and the process when there is none. */
+	status = getentropy(bytes, sizeof(bytes));
+	if (status != 0) {
+		memset(bytes, 0, sizeof(bytes));
+		(void)snprintf((char *)bytes, sizeof(bytes), "%lld%d", (long long)time(NULL), (int)getpid());
+	}
+
+	/* Two digits for each byte. */
+	for (index = 0; index < sizeof(bytes); index++)
+		(void)snprintf(mark + index * 2U, 3U, "%02x", bytes[index]);
+}
+
+/* Opens the compositor's connection; without it there is no notification and no news. */
+static void
+daemon_connect_display(
+	struct daemon_state *state)
+{
+	struct kl_network_state network;
+	const char *display;
+	const char *socket_name;
+
+	/* Only a session that has a compositor. */
+	state->connected = 1;
+	display = getenv("WAYLAND_DISPLAY");
+	socket_name = getenv("WAYLAND_SOCKET");
+	if ((display == NULL || display[0] == '\0') && (socket_name == NULL || socket_name[0] == '\0'))
+		return;
+
+	/* The connection and what Keiland adds to it. */
+	state->display = wl_display_connect(NULL);
+	if (state->display == NULL)
+		return;
+	state->system = kl_system_open(state->display);
+	if (state->system == NULL) {
+		daemon_drop_display(state);
+		return;
+	}
+
+	/* Where the network stands now. */
+	memset(&network, 0, sizeof(network));
+	kl_system_network_get_state(state->system, &network);
+	state->connected = (int)network.connected;
+}
+
+/* Closes the compositor's connection. */
+static void
+daemon_drop_display(
+	struct daemon_state *state)
+{
+	/* What Keiland added, then the connection. */
+	if (state->system != NULL)
+		kl_system_close(state->system);
+	state->system = NULL;
+	if (state->display != NULL)
+		wl_display_disconnect(state->display);
+	state->display = NULL;
+}
+
+/* Starts every registration that connects at login; nobody answers yet. */
+static void
+daemon_start_automatic(
+	struct daemon_state *state)
+{
+	size_t index;
+
+	/* One after another; a start that fails tries again on its own. */
+	for (index = 0; index < state->servers.count; index++) {
+		if (state->servers.entries[index].automatic != 0)
+			(void)rf_children_start(state->children, &state->servers.entries[index], 0);
+	}
+}
+
+/* Makes the marker that has the compositor keep the parent. */
+static void
+daemon_hold(
+	struct daemon_state *state)
+{
+	int descriptor;
+
+	/* An empty file says it. */
+	descriptor = open(state->held, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+	if (descriptor >= 0)
+		(void)close(descriptor);
+}
+
+/* Removes the marker. */
+static void
+daemon_release(
+	struct daemon_state *state)
+{
+	/* A marker that is not there is released already. */
+	(void)unlink(state->held);
+}
+
+/* Waits and does what comes until there is a reason to end.  The value is the exit status. */
+static int
+daemon_loop(
+	struct daemon_state *state,
+	int signal_read)
+{
+	struct pollfd fds[DAEMON_FDS_MOST];
+	size_t used;
+	size_t control_first;
+	size_t control_count;
+	size_t child_first;
+	size_t child_count;
+	int display_at;
+	int64_t now_ms;
+	int64_t wake_ms;
+	int timeout;
+	int control_timeout;
+	int ready;
+	int ended;
+	int error;
+
+	/* Nothing has been polled yet. */
+	child_first = 0U;
+	child_count = 0U;
+	display_at = -1;
+	memset(fds, 0, sizeof(fds));
+
+	/* One turn for each wait. */
+	for (;;) {
+		now_ms = daemon_clock_ms(CLOCK_MONOTONIC);
+		wake_ms = now_ms + DAEMON_SLEEP_MS;
+
+		/* What the children said, and what their waits are over. */
+		rf_children_step(state->children, fds + child_first, child_count, now_ms, &wake_ms);
+
+		/* The machine may have slept, or the network come back. */
+		daemon_watch_clock(state);
+		daemon_watch_network(state);
+
+		/* Ends when the parent is not needed, or when it was told to and the children are gone. */
+		if (state->ending == DAEMON_RUNNING) {
+			ended = daemon_idle(state, now_ms, &wake_ms);
+			if (ended != 0)
+				return 0;
+		} else {
+			ended = rf_children_end(state->children);
+			if (ended != 0 || now_ms >= state->end_deadline_ms)
+				return 0;
+			if (state->end_deadline_ms < wake_ms)
+				wake_ms = state->end_deadline_ms;
+		}
+
+		/* The watchers learn of changes. */
+		(void)ol_control_server_flush_watches(state->control, now_ms, state->status, state->status_length);
+
+		/* The signals, the compositor, the control socket and the children. */
+		fds[0].fd = signal_read;
+		fds[0].events = POLLIN;
+		fds[0].revents = 0;
+		used = 1U;
+		display_at = -1;
+		if (state->display != NULL) {
+			error = wl_display_flush(state->display);
+			if (error < 0) {
+				daemon_drop_display(state);
+			} else {
+				display_at = (int)used;
+				fds[used].fd = wl_display_get_fd(state->display);
+				fds[used].events = POLLIN;
+				fds[used].revents = 0;
+				used++;
+			}
+		}
+
+		control_first = used;
+		control_count = ol_control_server_fill_poll(state->control, &fds[control_first], DAEMON_FDS_MOST - control_first);
+		used += control_count;
+		child_first = used;
+		child_count = rf_children_fill_poll(state->children, &fds[child_first], DAEMON_FDS_MOST - child_first);
+		used += child_count;
+
+		/* Sleeps until something comes or the next deadline. */
+		timeout = 0;
+		if (wake_ms > now_ms)
+			timeout = (int)(wake_ms - now_ms);
+		control_timeout = ol_control_server_next_timeout(state->control, now_ms);
+		if (control_timeout >= 0 && control_timeout < timeout)
+			timeout = control_timeout;
+		ready = poll(fds, (nfds_t)used, timeout);
+		if (ready < 0) {
+			if (errno != EINTR)
+				return 76;
+
+			/* An interrupted wait has no events; the pipe is read at the next one. */
+			child_count = 0U;
+			continue;
+		}
+
+		now_ms = daemon_clock_ms(CLOCK_MONOTONIC);
+
+		/* The signals. */
+		if (fds[0].revents != 0)
+			daemon_read_signals(state, signal_read, now_ms);
+
+		/* The compositor. */
+		if (display_at >= 0 && fds[display_at].revents != 0) {
+			if ((fds[display_at].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+				error = -1;
+			else
+				error = wl_display_dispatch(state->display);
+			if (error < 0)
+				daemon_drop_display(state);
+		}
+
+		/* The control socket and its requests. */
+		if (control_count != 0U) {
+			(void)ol_control_server_step(state->control,
+						     &fds[control_first],
+						     control_count,
+						     now_ms,
+						     state->status,
+						     state->status_length);
+			daemon_requests(state);
+		}
+	}
+}
+
+/* Has the children try at once after the machine slept. */
+static void
+daemon_watch_clock(
+	struct daemon_state *state)
+{
+	int64_t wall_ms;
+	int64_t mono_ms;
+	int64_t jumped_ms;
+
+	/* How much further the wall clock went than the steady one since the last look. */
+	wall_ms = daemon_clock_ms(CLOCK_REALTIME);
+	mono_ms = daemon_clock_ms(CLOCK_MONOTONIC);
+	jumped_ms = (wall_ms - state->wall_ms) - (mono_ms - state->mono_ms);
+	state->wall_ms = wall_ms;
+	state->mono_ms = mono_ms;
+
+	/* A jump means the machine slept, and the connections may be dead. */
+	if (jumped_ms >= DAEMON_JUMP_MS)
+		daemon_tell_network(state);
+}
+
+/* Has the children try at once when the network comes back. */
+static void
+daemon_watch_network(
+	struct daemon_state *state)
+{
+	struct kl_network_state network;
+	unsigned changed;
+	int error;
+	int connected;
+
+	/* Without a compositor there is no news. */
+	if (state->system == NULL)
+		return;
+
+	/* Takes what arrived. */
+	error = wl_display_dispatch_pending(state->display);
+	if (error < 0) {
+		daemon_drop_display(state);
+		return;
+	}
+
+	/* What Keiland added reads its part of it; an error means the compositor went. */
+	changed = 0U;
+	error = kl_system_dispatch(state->system, &changed);
+	if (error != 0) {
+		daemon_drop_display(state);
+		return;
+	}
+
+	/* Only a network that came back is told. */
+	memset(&network, 0, sizeof(network));
+	kl_system_network_get_state(state->system, &network);
+	connected = (int)network.connected;
+	if (connected != 0 && state->connected == 0)
+		daemon_tell_network(state);
+	state->connected = connected;
+}
+
+/* Sends NETWORK to every child. */
+static void
+daemon_tell_network(
+	struct daemon_state *state)
+{
+	/* A child that cannot be told finds out on its own. */
+	(void)rf_children_send(state->children, NULL, RF_WIRE_NETWORK, NULL, 0);
+}
+
+/* Decides whether the parent is still needed; 1 when it may end now. */
+static int
+daemon_idle(
+	struct daemon_state *state,
+	int64_t now_ms,
+	int64_t *wake_ms)
+{
+	struct stat status;
+	size_t clients;
+	int quiet;
+	int idle;
+	int came_back;
+	int64_t due_ms;
+
+	/* Nothing registered, no child and nobody on the control socket. */
+	clients = ol_control_server_poll_count(state->control);
+	if (clients != 0U)
+		clients--;
+	quiet = rf_children_idle(state->children);
+	idle = 0;
+	if (state->servers.count == 0U && quiet != 0 && clients == 0U)
+		idle = 1;
+
+	/* In the grace a client or a new marker takes the ending back. */
+	if (state->grace_until_ms != 0) {
+		came_back = stat(state->held, &status);
+		if (idle == 0 || came_back == 0) {
+			state->grace_until_ms = 0;
+			state->idle_since_ms = 0;
+			daemon_hold(state);
+			return 0;
+		}
+
+		if (now_ms >= state->grace_until_ms)
+			return 1;
+		due_ms = now_ms + DAEMON_GRACE_LOOK_MS / RF_TIME_DIV + 1;
+		if (state->grace_until_ms < due_ms)
+			due_ms = state->grace_until_ms;
+		if (due_ms < *wake_ms)
+			*wake_ms = due_ms;
+		return 0;
+	}
+
+	/* Something to do keeps the parent. */
+	if (idle == 0) {
+		state->idle_since_ms = 0;
+		return 0;
+	}
+
+	/* The idle time begins now. */
+	if (state->idle_since_ms == 0)
+		state->idle_since_ms = now_ms;
+
+	/* After it the marker goes, and the grace begins. */
+	due_ms = state->idle_since_ms + DAEMON_IDLE_MS / RF_TIME_DIV;
+	if (now_ms >= due_ms) {
+		daemon_release(state);
+		state->grace_until_ms = now_ms + DAEMON_GRACE_MS / RF_TIME_DIV;
+		due_ms = now_ms + DAEMON_GRACE_LOOK_MS / RF_TIME_DIV + 1;
+	}
+
+	/* The next look. */
+	if (due_ms < *wake_ms)
+		*wake_ms = due_ms;
+	return 0;
+}
+
+/* Reads which signals came; an end asked for starts the ending. */
+static void
+daemon_read_signals(
+	struct daemon_state *state,
+	int signal_read,
+	int64_t now_ms)
+{
+	char bytes[64];
+	ssize_t count;
+	ssize_t index;
+
+	/* Every byte that waits. */
+	for (;;) {
+		count = read(signal_read, bytes, sizeof(bytes));
+		if (count <= 0)
+			break;
+
+		/* A child's end is taken up by the children's own step. */
+		for (index = 0; index < count; index++) {
+			if (bytes[index] == 't' && state->ending == DAEMON_RUNNING) {
+				state->ending = DAEMON_ENDING;
+				state->end_deadline_ms = now_ms + DAEMON_END_MS / RF_TIME_DIV;
+			}
+		}
+	}
+}
+
+/* Answers every request that waits; none is served yet. */
+static void
+daemon_requests(
+	struct daemon_state *state)
+{
+	struct ol_control_request request;
+	int taken;
+	int error;
+
+	/* One after another. */
+	for (;;) {
+		taken = ol_control_server_take(state->control, &request);
+		if (taken == 0)
+			break;
+
+		/* While ending, nothing is begun. */
+		error = EOPNOTSUPP;
+		if (state->ending != DAEMON_RUNNING)
+			error = ECANCELED;
+		(void)ol_control_server_reply_error(state->control, request.client_id, request.request, error);
+
+		/* The body may hold a secret. */
+		if (request.json != NULL)
+			explicit_bzero(request.json, request.length);
+		free(request.json);
+	}
+}
+
+/* The status of a registration may have changed. */
+static void
+daemon_child_changed(
+	void *context,
+	const char *id)
+{
+	struct daemon_state *state;
+
+	/* The watchers are told. */
+	(void)id;
+	state = context;
+	ol_control_server_notify_status(state->control);
+}
+
+/* Reads a clock in milliseconds. */
+static int64_t
+daemon_clock_ms(
+	clockid_t clock)
+{
+	struct timespec now;
+	int64_t milliseconds;
+
+	/* Reads it. */
+	(void)clock_gettime(clock, &now);
+	milliseconds = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+
+	/* The time. */
+	return milliseconds;
+}

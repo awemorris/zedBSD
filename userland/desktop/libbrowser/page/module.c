@@ -133,6 +133,11 @@ static int module_json_mime(const struct wb_buffer *type);
 static int module_add(struct page_modules *m, struct dom_element *script, int dynamic, char **copy, const struct wb_units *given);
 static int module_csp_check(struct page_modules *m, struct dom_element *script, const char *url, const struct wb_units *text, int *root_trusted);
 static int module_graph_ensure(struct page_modules *m);
+static void module_hold(void *context, int begin);
+static int module_report_later(struct page_modules *m, vm_value evaluation);
+static int module_report_rejection(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int module_import_wait(struct page_modules *m, vm_value evaluation, vm_value namespace_object, vm_value promise);
+static int module_import_namespace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int module_run_root(struct page_modules *m, const char *url, struct dom_element *element);
 static int module_fetch_response(struct page_modules *m, const char *url, const char *rules, struct net_response *response);
 static int module_hop_rules(struct page_modules *m, const char *url, int trusted, struct wb_buffer *out);
@@ -964,7 +969,8 @@ page_module_run(
  * nothing ran, and the console was told why.  An exception of a script is
  * reported as any other.  headers (NULL: none) are the header lines of the
  * script's response, whose policies the script runs under once its imports are
- * loaded.
+ * loaded.  A script that awaits at its top level, or imports one that does, is
+ * left running: its failure is reported when it comes.
  *
  * Returns 0, ENOMEM or VM_TERMINATED.
  */
@@ -988,6 +994,8 @@ page_run_worker_module(
 	struct wb_buffer type;
 	struct wb_buffer name;
 	struct wb_buffer refusal;
+	vm_value evaluation;
+	size_t mark;
 	int javascript;
 	int linked;
 	int checked;
@@ -1063,10 +1071,12 @@ page_run_worker_module(
 		status = page_policy_install_worker(window, headers, strlen(headers), url);
 	}
 
-	/* What it evaluates is under them. */
+	/* What it evaluates is under them; the promise of an evaluation that waits stays pinned until it has a reaction. */
+	mark = vm_pin_enter(page->heap);
+	vm_pin_local(page->heap, &evaluation);
 	if (status == 0) {
 		cover = vm_cover_task_begin(page->heap);
-		status = js_module_graph_run_covered(cover, m->graph, wb_buffer_string(&name), &syntax);
+		status = js_module_graph_run_covered(cover, m->graph, wb_buffer_string(&name), &syntax, &evaluation);
 		vm_cover_task_end(page->heap, cover);
 	}
 	module_ahead_leave(m);
@@ -1088,8 +1098,13 @@ page_run_worker_module(
 		status = 0;
 	}
 
+	/* A failure of an evaluation that waits is reported when it comes; the reaction is there before the microtasks run. */
+	if (status == 0 && evaluation != VM_VALUE_UNDEFINED)
+		status = module_report_later(m, evaluation);
+	vm_pin_leave(page->heap, mark);
+
 	/* The microtasks the script left. */
-	if (*loaded) {
+	if (*loaded && status == 0) {
 		cover = vm_cover_task_begin(page->heap);
 		checked = bind_checkpoint_covered(cover, window);
 		vm_cover_task_end(page->heap, cover);
@@ -1129,7 +1144,79 @@ module_graph_ensure(
 	status = js_module_graph_set_meta(m->graph, module_meta);
 	if (status != 0)
 		return status;
+	status = js_module_graph_set_hold(m->graph, module_hold);
+	if (status != 0)
+		return status;
 	return js_module_graph_set_take(m->graph, module_take);
+}
+
+/* Keeps a window's graph, as a run of its own does, while the graph goes on after an awaited module ends. */
+static void
+module_hold(
+	void *context,
+	int begin)
+{
+	struct page_modules *m;
+
+	/* The graph is not released while the count is not zero, even when a script removes its own frame. */
+	m = context;
+	if (begin) {
+		m->busy++;
+	} else {
+		m->busy--;
+	}
+}
+
+/* Reports the failure of an evaluation that waits, when it comes. */
+static int
+module_report_later(
+	struct page_modules *m,
+	vm_value evaluation)
+{
+	struct vm_function *function;
+	struct vm_realm *realm;
+	vm_value rejected;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	realm = modules_realm(m);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &evaluation);
+	vm_pin_local(realm->heap, &rejected);
+
+	/* A reaction to the rejection alone: a fulfilled evaluation has nothing to tell. */
+	status = js_builtin_function(realm, "", 1, module_report_rejection, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	rejected = vm_value_cell(function);
+	status = vm_promise_then(realm, evaluation, VM_VALUE_UNDEFINED, rejected, VM_VALUE_UNDEFINED, VM_VALUE_EMPTY, VM_VALUE_EMPTY);
+
+	/* Succeeded or not, the slots are given back. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* The reaction that reports an evaluation's failure to its window, as a failure of the script at the call is. */
+static int
+module_report_rejection(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* A window that is gone hears nothing. */
+	window = bind_window_of(realm);
+	if (window != NULL && !window->detached)
+		bind_report_exception_at(window, js_argument(args, count, 0), 1U, 1U);
+
+	/* Succeeded: the failure is told. */
+	return 0;
 }
 
 /*
@@ -1322,6 +1409,7 @@ module_run_root(
 	struct vm_cover cover;
 	vm_value kept_realm;
 	vm_value kept_target;
+	vm_value evaluation;
 	const char *event_type;
 	size_t index;
 	size_t mark;
@@ -1382,6 +1470,7 @@ module_run_root(
 	mark = vm_pin_enter(m->page->heap);
 	vm_pin_local(m->page->heap, &kept_realm);
 	vm_pin_local(m->page->heap, &kept_target);
+	vm_pin_local(m->page->heap, &evaluation);
 	if (window->realm->managed)
 		vm_keep(&kept_realm, window->realm);
 	target = element != NULL ? element : (found != NULL ? found->element : NULL);
@@ -1392,7 +1481,7 @@ module_run_root(
 			status = ENOENT;
 		} else {
 			cover = vm_cover_task_begin(m->page->heap);
-			status = js_module_graph_run_covered(cover, m->graph, url, &syntax);
+			status = js_module_graph_run_covered(cover, m->graph, url, &syntax, &evaluation);
 			vm_cover_task_end(m->page->heap, cover);
 		}
 	}
@@ -1407,6 +1496,13 @@ module_run_root(
 		event_type = parsed_or_ran ? "load" : "error";
 	else
 		event_type = parsed_or_ran ? NULL : "error";
+
+	/*
+	 * A root that waits has run for its element (a script's load does not wait for an await); its failure is
+	 * reported when it comes, and the reaction is there before the microtasks run.
+	 */
+	if (status == 0 && evaluation != VM_VALUE_UNDEFINED)
+		status = module_report_later(m, evaluation);
 
 	/* The microtasks run before the script's element hears of it. */
 	if (status != ENOMEM) {
@@ -1444,7 +1540,8 @@ module_run_root(
  * Starts the load of a module for import(), through the calling window's
  * graph, and gives a promise of its namespace.  The module and what it
  * imports are fetched side by side; a task of its own runs it once they all
- * came, and settles the promise (a worker runs it at the call).  The
+ * came, and settles the promise (a worker runs it at the call, or in a task of
+ * its own when the call is made while the graph evaluates a module).  The
  * specifier is resolved against the base URL now, and source_flags are those
  * of the script that called import().  Throws when the specifier names no
  * module or the window is gone.
@@ -1466,6 +1563,7 @@ page_import_module(
 	vm_value kept;
 	size_t index;
 	size_t mark;
+	int evaluating;
 	int status;
 
 	page = context;
@@ -1552,6 +1650,21 @@ page_import_module(
 	/* A window takes what already came; the promise is read again from the pinned slot, as what ran since may have moved it. */
 	if (!modules_window(m)->worker) {
 		(void)module_ahead_run(m);
+		*promise = import->promise;
+		return 0;
+	}
+
+	/* An evaluation cannot run inside another one: a worker that calls import() while a module runs has a task run it. */
+	evaluating = js_module_graph_evaluating(m->graph);
+	if (evaluating) {
+		import->ready = 1;
+		status = bind_timer_start(modules_realm(m), m->import_task, 0.0, BIND_TIMER_OWN);
+		if (status != 0) {
+			module_import_detach(m, index);
+			module_ahead_leave(m);
+			import_free(m, import);
+			return status;
+		}
 		*promise = import->promise;
 		return 0;
 	}
@@ -1672,6 +1785,7 @@ module_import_run(
 	struct vm_heap *heap;
 	vm_value kept_realm;
 	vm_value namespace_object;
+	vm_value evaluation;
 	vm_value reason;
 	size_t rest;
 	size_t mark;
@@ -1687,6 +1801,7 @@ module_import_run(
 	m->busy++;
 	mark = vm_pin_enter(heap);
 	vm_pin_local(heap, &namespace_object);
+	vm_pin_local(heap, &evaluation);
 	vm_pin_local(heap, &reason);
 	vm_pin_local(heap, &kept_realm);
 	if (realm->managed)
@@ -1700,7 +1815,7 @@ module_import_run(
 	} else {
 		saved = m->loading_trusted;
 		m->loading_trusted = import->trusted;
-		status = js_module_graph_import(m->graph, import->key, import->json, &syntax, &namespace_object);
+		status = js_module_graph_import(m->graph, import->key, import->json, &syntax, &namespace_object, &evaluation);
 		m->loading_trusted = saved;
 		if (status != 0 && status != VM_THROWN && status != ENOMEM && status != VM_TERMINATED) {
 			for (rest = 0; rest < m->imports.count; rest++) {
@@ -1713,9 +1828,11 @@ module_import_run(
 		}
 	}
 
-	/* The namespace resolves the promise; a failure rejects it with what was thrown. */
-	if (status == 0)
+	/* The namespace resolves the promise, once the evaluation has ended when it waits; a failure rejects it with what was thrown. */
+	if (status == 0 && evaluation == VM_VALUE_UNDEFINED)
 		status = vm_promise_resolve(realm, import->promise, namespace_object);
+	else if (status == 0)
+		status = module_import_wait(m, evaluation, namespace_object, import->promise);
 	else if (status != VM_THROWN && status != ENOMEM && status != VM_TERMINATED)
 		status = module_import_error(m, status, &syntax, import->key);
 	if (status == VM_THROWN) {
@@ -1733,6 +1850,65 @@ module_import_run(
 	/* The graph may go with its frame from here on. */
 	m->busy--;
 	return status;
+}
+
+/*
+ * Settles the promise of an import() when the evaluation it waits for does:
+ * with the module's namespace when that is fulfilled, and with its reason
+ * when it is rejected.
+ */
+static int
+module_import_wait(
+	struct page_modules *m,
+	vm_value evaluation,
+	vm_value namespace_object,
+	vm_value promise)
+{
+	struct vm_function *function;
+	struct vm_realm *realm;
+	vm_value fulfilled;
+	size_t mark;
+	int status;
+
+	/* Keeps in slots what is read after a call that may collect. */
+	realm = modules_realm(m);
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &evaluation);
+	vm_pin_argument(realm->heap, &namespace_object);
+	vm_pin_argument(realm->heap, &promise);
+	vm_pin_local(realm->heap, &fulfilled);
+
+	/* The function that gives the namespace, which it holds. */
+	status = js_builtin_function(realm, "", 1, module_import_namespace, NULL, &function);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	function->data = namespace_object;
+	vm_heap_barrier_value(realm->heap, &function->object.cell, namespace_object);
+	fulfilled = vm_value_cell(function);
+
+	/* The promise follows the evaluation: what the function gives, or the reason it was rejected with. */
+	status = vm_promise_then(realm, evaluation, fulfilled, VM_VALUE_UNDEFINED, promise, VM_VALUE_EMPTY, VM_VALUE_EMPTY);
+
+	/* Succeeded or not, the slots are given back. */
+	return vm_pin_return(realm->heap, mark, status);
+}
+
+/* The reaction of an import()'s evaluation that was fulfilled: the namespace it holds. */
+static int
+module_import_namespace(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Succeeded: the namespace. */
+	*result = js_builtin_callee(realm)->data;
+	return 0;
 }
 
 /* The task of a window's ready import(): runs the first of them, the microtasks running after it as after any timer. */

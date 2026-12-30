@@ -77,7 +77,9 @@ enum js_binding_kind {
 	JS_BINDING_WITH,
 	JS_BINDING_EVAL,
 	JS_BINDING_NEW_TARGET,
-	JS_BINDING_IMPORT_META
+	JS_BINDING_IMPORT_META,
+	JS_BINDING_SUPER_CALLEE,
+	JS_BINDING_SUPER_FIELDS
 };
 
 /*
@@ -145,6 +147,18 @@ extern const uint16_t js_home_name[JS_HOME_NAME_LENGTH];
 #define JS_THIS_NAME_LENGTH	11U
 extern const uint16_t js_this_name[JS_THIS_NAME_LENGTH];
 
+/*
+ * The names of the hidden bindings that a derived class's constructor keeps
+ * for the super(...) calls of the arrow functions inside it: its own
+ * function, whose prototype is the parent ("#super.callee"), and its
+ * instance fields' function, undefined without one ("#super.fields").  No
+ * identifier or private name can be either.
+ */
+#define JS_SUPER_CALLEE_NAME_LENGTH	13U
+extern const uint16_t js_super_callee_name[JS_SUPER_CALLEE_NAME_LENGTH];
+#define JS_SUPER_FIELDS_NAME_LENGTH	13U
+extern const uint16_t js_super_fields_name[JS_SUPER_FIELDS_NAME_LENGTH];
+
 /* The kinds of scope. */
 enum js_scope_kind {
 	JS_SCOPE_FUNCTION,
@@ -168,6 +182,8 @@ struct js_binding {
 	int in_env;
 	uint32_t location;
 	int plain_function;
+	/* A parameter that has no value when its function begins, which a function or a direct eval in the parameters may read first. */
+	int late;
 };
 
 /* The record of the scopes around a stub, and a scope restored from one (lazy.h). */
@@ -431,6 +447,9 @@ struct js_compiler {
 	int browser;
 	int builtin;
 	int has_with;
+	/* How many functions and direct evals the scope pass has met. */
+	uint32_t functions_seen;
+	uint32_t evals_seen;
 	/* Compiling so that a function that can be becomes a stub (a code unit its first call compiles): lazy, and with lazy_all each one that can, even where it is likely called at once. */
 	int lazy;
 	int lazy_all;
@@ -478,6 +497,8 @@ int js_scope_parameter_pending(const struct js_function_compiler *fc, const stru
 struct js_binding *js_scope_resolve_var(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t *hops);
 struct js_binding *js_scope_with(const struct js_function_compiler *fc, const uint16_t *name, size_t length, uint32_t index, uint32_t *hops);
 int js_is_direct_eval(const struct js_node *node);
+/* Tells whether a binding is a late parameter of a function around the running one, whose value may not be there yet. */
+int js_scope_binding_late(const struct js_function_compiler *fc, const struct js_binding *binding, const uint16_t *name, size_t length);
 uint32_t js_eval_record(struct js_function_compiler *fc, const struct js_node *call);
 int js_vars_are_global(const struct js_function_info *info);
 struct js_binding *js_scope_find(const struct js_scope *scope, const uint16_t *name, size_t length);
@@ -536,6 +557,8 @@ void js_bind_pattern(struct js_function_compiler *fc, struct js_node *target, ui
 void js_compile_class(struct js_function_compiler *fc, struct js_node *node, uint32_t target, const uint16_t *name, size_t length);
 void js_compile_fields(struct js_function_compiler *fc, struct js_node *class_node, int statics);
 void js_compile_field_init_call(struct js_function_compiler *fc, uint32_t object);
+/* Puts the this of a constructor whose arrow functions call super(...) in its frame, before an instruction that reads it there. */
+void js_sync_this(struct js_function_compiler *fc);
 void js_scope_enter(struct js_function_compiler *fc, struct js_scope *scope, struct js_scope **saved_scope, uint32_t *saved_env);
 void js_scope_leave(struct js_function_compiler *fc, struct js_scope *saved_scope, uint32_t saved_env);
 const uint16_t *js_private_name(struct js_compiler *compiler, struct js_node *node, size_t *length);

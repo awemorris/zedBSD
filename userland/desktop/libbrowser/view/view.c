@@ -3113,6 +3113,7 @@ browser_view_pointer_move(
 	int windowed;
 	int error;
 	int taken;
+	int gripped;
 
 	/* A view of its own threads: the program's thread only queues the move. */
 	windowed = view_front_window(view);
@@ -3164,6 +3165,11 @@ browser_view_pointer_move(
 	error = page_pointer_mouse(view->page, PAGE_POINTER_MOVE, &pointer, &canceled);
 	if (error == 0 && !canceled)
 		error = page_list_box_drag(view->page, &pointer);
+
+	/* A held resize grip takes the move: no selection or drag begins, even when mousemove was canceled. */
+	gripped = 0;
+	if (error == 0)
+		error = page_grip_drag(view->page, &pointer, &gripped);
 	if (error == 0 && !canceled)
 		page_list_bar_drag(view->page, &pointer);
 	if (error == 0 && !canceled)
@@ -3171,9 +3177,9 @@ browser_view_pointer_move(
 
 	/* A press on a draggable element is dragged, else a selection's drag goes on; a canceled mousemove stops neither. */
 	taken = 0;
-	if (error == 0)
+	if (error == 0 && !gripped)
 		error = page_drag_press(view->page, &pointer, &taken);
-	if (error == 0 && !taken)
+	if (error == 0 && !taken && !gripped)
 		error = page_selecting_drag(view->page, &pointer);
 
 	/* A press the page gave up for a drag is no more the page's, whether or not the program took the drag. */
@@ -3372,6 +3378,7 @@ view_pointer_button_run(
 	unsigned before;
 	unsigned bit;
 	int clicked;
+	int gripped;
 	int canceled;
 	int error;
 	int routed;
@@ -3511,9 +3518,22 @@ view_pointer_button_run(
 			return error;
 	}
 
+	/* A press of the mouse on a resize grip is the grip's (unless mousedown was canceled): it moves no focus. */
+	gripped = 0;
+	if (pressed &&
+	    !canceled &&
+	    button == BROWSER_BUTTON_PRIMARY &&
+	    contact == 0U &&
+	    view->page != NULL) {
+		error = page_grip_press(view->page, &pointer, &gripped);
+		if (error != 0)
+			return error;
+	}
+
 	/* The press of the main button moves the focus, unless mousedown was canceled (in the boxes the listeners left: no autofocus or fixup comes first). */
 	if (pressed &&
 	    !canceled &&
+	    !gripped &&
 	    button == BROWSER_BUTTON_PRIMARY &&
 	    view->page != NULL) {
 		error = view_update_page(view);
@@ -3576,6 +3596,7 @@ view_pointer_button_run(
 	/* The release of a slider's press fires change when the value moved (even when mouseup was canceled). */
 	if (!pressed && button == BROWSER_BUTTON_PRIMARY && view->page != NULL) {
 		page_list_bar_release(view->page);
+		page_grip_release(view->page);
 		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
@@ -3768,6 +3789,7 @@ browser_view_pointer_leave(
 
 		/* No release of a slider that was held will come, nor of a selection's drag. */
 		page_list_bar_release(view->page);
+		page_grip_release(view->page);
 		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
@@ -3835,6 +3857,7 @@ browser_view_cancel_press(
 
 		/* And one on a slider. */
 		page_list_bar_release(view->page);
+		page_grip_release(view->page);
 		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
@@ -5060,6 +5083,7 @@ browser_view_focus(
 			if (error != 0)
 				return error;
 			page_list_bar_release(view->page);
+			page_grip_release(view->page);
 			error = page_range_release(view->page);
 			if (error != 0)
 				return error;

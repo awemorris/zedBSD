@@ -1065,6 +1065,39 @@ enum css_text_spacing_trim {
 	CSS_TEXT_SPACING_TRIM_TRIM_START
 };
 
+/*
+ * The properties whose value is one keyword that a page may ask for and read
+ * back (css_style.hints): what a kept style holds is the keyword's number, 0
+ * for the initial one.  The order is the one of CSS_PROP_RESIZE and the
+ * properties after it.
+ */
+enum css_hint {
+	CSS_HINT_RESIZE,
+	CSS_HINT_TEXT_RENDERING,
+	CSS_HINT_PRINT_COLOR_ADJUST,
+	CSS_HINT_FONT_SMOOTHING,
+	CSS_HINT_FORCED_COLOR_ADJUST,
+	CSS_HINT_EMPTY_CELLS,
+	CSS_HINT_COUNT
+};
+
+/* The values of resize, as computed: auto computes to both. */
+enum css_resize {
+	CSS_RESIZE_NONE,
+	CSS_RESIZE_BOTH,
+	CSS_RESIZE_HORIZONTAL,
+	CSS_RESIZE_VERTICAL,
+	CSS_RESIZE_BLOCK,
+	CSS_RESIZE_INLINE,
+	CSS_RESIZE_AUTO
+};
+
+/* The values of empty-cells: whether an empty table cell draws its borders and background. */
+enum css_empty_cells {
+	CSS_EMPTY_CELLS_SHOW,
+	CSS_EMPTY_CELLS_HIDE
+};
+
 /* Tells whether a white-space value keeps white space as written. */
 static inline int
 css_white_space_preserves(
@@ -2645,13 +2678,14 @@ struct css_style {
 	unsigned char scroll_snap_stop;
 
 	/*
-	 * overscroll-behavior-x and -y (CSS_OVERSCROLL_*), scrollbar-width (CSS_SCROLLBAR_*) and scrollbar-gutter
-	 * (CSS_GUTTER_*), none of them inherited.
+	 * overscroll-behavior-x and -y (CSS_OVERSCROLL_*), scrollbar-width (CSS_SCROLLBAR_*), scrollbar-gutter
+	 * (CSS_GUTTER_*) and scroll-behavior (CSS_SCROLL_BEHAVIOR_*), none of them inherited.
 	 */
 	unsigned char overscroll_x;
 	unsigned char overscroll_y;
 	unsigned char scrollbar_width;
 	unsigned char scrollbar_gutter;
+	unsigned char scroll_behavior;
 
 	/*
 	 * column-rule: the width (pixels with the zoom applied; it stays 3 when the style is none), the style
@@ -2849,6 +2883,10 @@ struct css_style {
 	int text_wrap_style;
 	/* text-spacing-trim (css_text_spacing_trim). */
 	uint8_t text_spacing_trim;
+	/* The keyword properties of enum css_hint: all but the first (resize) are inherited. */
+	uint8_t hints[CSS_HINT_COUNT];
+	/* text-size-adjust: a percentage, negative for auto (inherited). */
+	float text_size_adjust;
 	int text_transform;
 	int text_overflow;
 	/* -webkit-box-orient (enum css_box_orient) and -webkit-line-clamp (the most lines shown; 0 is none). */
@@ -4262,6 +4300,8 @@ enum { CSS_OVERSCROLL_AUTO, CSS_OVERSCROLL_CONTAIN, CSS_OVERSCROLL_NONE, CSS_OVE
 enum { CSS_SCROLLBAR_AUTO, CSS_SCROLLBAR_THIN, CSS_SCROLLBAR_NONE };
 /* scrollbar-gutter (css_style.scrollbar_gutter). */
 enum { CSS_GUTTER_AUTO, CSS_GUTTER_STABLE, CSS_GUTTER_BOTH_EDGES };
+/* scroll-behavior (css_style.scroll_behavior). */
+enum { CSS_SCROLL_BEHAVIOR_AUTO, CSS_SCROLL_BEHAVIOR_SMOOTH };
 
 /* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */
 #define CSS_TOUCH_ACTION_NONE 0x001U

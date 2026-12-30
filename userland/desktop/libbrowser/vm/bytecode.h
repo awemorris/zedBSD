@@ -148,6 +148,9 @@ enum vm_opcode {
 	VM_OP_SET_HOME,		/* R function, R home object: a method made outside a class body remembers its home object */
 	VM_OP_SUPER_CONSTRUCT,	/* R dst, R first argument, N argument count: super(...), which binds this */
 	VM_OP_SUPER_CONSTRUCT_ARRAY,	/* R dst, R arguments (an array): super(...) with a spread */
+	VM_OP_SUPER_CALL,	/* R dst, R constructor, R new.target, R arguments (an array): the construction of super(...) for the constructor around an arrow function; this is not bound */
+	VM_OP_CHECK_UNBOUND,	/* R value: a ReferenceError unless the value is the empty value (a this that super() is about to bind) */
+	VM_OP_BIND_THIS,	/* R value: the frame's this (the empty value: none yet) */
 	VM_OP_NEW_PRIVATE_NAME,	/* R dst, C description: a class's new private name */
 	VM_OP_PRIVATE_GET,	/* R dst, R object, R private name */
 	VM_OP_PRIVATE_SET,	/* R object, R private name, R value */
@@ -372,6 +375,15 @@ struct vm_code {
 	uint32_t cache_multiplier;
 	/* The code's state of the just-in-time compilers (malloc'd, freed with the cell; NULL for none). */
 	struct vm_jit_code *jit;
+	/*
+	 * Of WebAssembly's code (VM_CODE_WASM): the raw_reference_count
+	 * registers from raw_reference_first always hold values, and the
+	 * collector looks at those and no others of the frame.  A reference is
+	 * always placed there; the other registers hold raw numbers, which are
+	 * no cell's.
+	 */
+	uint32_t raw_reference_first;
+	uint32_t raw_reference_count;
 };
 
 /* The code is strict mode code (this is not replaced; a failed assignment throws). */
@@ -437,6 +449,12 @@ struct vm_code {
  * only values in its registers.
  */
 #define VM_CODE_RAW		0x2000U
+
+/*
+ * The code is WebAssembly's: its words are instructions of raw numbers
+ * (vm/raw.h).  Always with VM_CODE_RAW.
+ */
+#define VM_CODE_WASM		0x8000U
 
 /*
  * An environment: the variables of one function (or script) that the

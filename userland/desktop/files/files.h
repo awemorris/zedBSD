@@ -33,6 +33,10 @@
 #include <sys/types.h>
 #include <time.h>
 
+/* The pool of threads and its jobs (work.h). */
+struct fm_work;
+struct fm_work_pool;
+
 /* The longest path and name the file manager handles, with the terminating NUL. */
 #define FM_PATH_MAX		1024
 #define FM_NAME_MAX		256
@@ -49,6 +53,10 @@
 
 /* How many places the sidebar lists. */
 #define FM_PLACES		40
+
+/* How long a folder may take to be listed before the window says it is loading, and that it still waits, in milliseconds. */
+#define FM_LOADING_MS		300U
+#define FM_WAITING_MS		10000U
 
 /* The list view's header and row heights (ui-list.c; the keyboard and the rubber band use them too). */
 #define FM_LIST_HEADER		30
@@ -452,6 +460,21 @@ struct fm_tab {
 	uint64_t checked_at;
 	/* The item from which the next check looks for files written since. */
 	size_t check_next;
+
+	/*
+	 * The reading of the place shown and the check of it, away from the
+	 * window's thread (NULL for none); whether to read once more after the
+	 * reading, whether the place was slow to answer, whether its items were
+	 * listed since the tab came here, whether the item with the cursor opens
+	 * once they are, and when the reading began (0 until a tick tells).
+	 */
+	struct fm_work *reading;
+	struct fm_work *check;
+	int reading_again;
+	int slow;
+	int listed;
+	int open_listed;
+	uint64_t reading_since;
 };
 
 /*
@@ -1559,6 +1582,12 @@ struct fm_app {
 	 */
 	int collision_cut;
 
+	/* The threads that read folders for the window. */
+	struct fm_work_pool *work;
+
+	/* Which words about the shown folder's wait the last frame was asked for: 0 none, 1 loading, 2 still waiting. */
+	int waited_stage;
+
 	/* The paths to select once the folder is read again (a finished task's outcome). */
 	char **select_paths;
 	size_t select_count;
@@ -1769,6 +1798,15 @@ void fm_ui_go(struct fm_app *app, const struct fm_location *location);
 void fm_log(const char *format, ...);
 int fm_ui_crumbs(struct fm_app *app, struct fm_crumb *crumbs, int capacity);
 void fm_ui_reload(struct fm_app *app, struct fm_tab *tab);
+
+/* Gives up what a tab reads and empties its listing, before the tab goes elsewhere or closes. */
+void fm_ui_unread(struct fm_tab *tab);
+
+/* Tells how long the shown place has kept the user waiting for its first listing, in milliseconds; 0 when it does not. */
+uint64_t fm_ui_waited(struct fm_app *app);
+
+/* Drops the paths to select once a folder is read. */
+void fm_ui_select_drop(struct fm_app *app);
 void fm_ui_back(struct fm_app *app);
 void fm_ui_forward(struct fm_app *app);
 void fm_ui_open(struct fm_app *app, int index);
@@ -1925,6 +1963,24 @@ int fm_dir_read_trash(struct fm_listing *listing);
 void fm_dir_size_text(uint64_t size, char *text, size_t length);
 void fm_dir_items_text(long count, char *text, size_t length);
 void fm_owner_text(uid_t uid, gid_t gid, char *text, size_t length);
+
+/* Reads the names and kinds of a folder's items, without asking for their sizes and times (fm_dir_status does). */
+int fm_dir_read_names(struct fm_listing *listing, const char *path, int hidden);
+
+/* Asks what one item is now: its size, times, owner and kind.  Returns 0 or an errno value, the item then unchanged but for its kind. */
+int fm_dir_status(struct fm_entry *entry);
+
+/* Starts reading a folder away from the window's thread (read.c); NULL when memory runs out. */
+struct fm_work *fm_read_start(struct fm_work_pool *pool, const char *path, int hidden);
+
+/* Moves what a finished reading read into an empty listing. */
+void fm_read_take(struct fm_work *work, struct fm_listing *listing);
+
+/* Starts looking whether a folder, or count of its items from first on, changed since the listing was read. */
+struct fm_work *fm_check_start(struct fm_work_pool *pool, const char *path, const struct fm_listing *listing, size_t first, size_t count);
+
+/* Puts what a finished check found into the listing and tells how many items changed; reports 1 when the folder is to be read again. */
+int fm_check_take(struct fm_work *work, struct fm_listing *listing, size_t *changed);
 
 /* The file types (mime.c). */
 const struct fm_mime *fm_mime_guess(const char *name, mode_t mode);

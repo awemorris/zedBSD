@@ -59,6 +59,10 @@ static void test_none(void);
 static void test_answers(void);
 static void test_after_erase(void);
 static void test_bookmarks(void);
+static void write_file(const char *path, const char *text);
+static int file_holds(const char *path, const char *words);
+static int import_file(struct shell_library *library, const char *path, struct shell_library_answer *answer);
+static void test_transfers(void);
 
 /* Counts the appends, then does the real one. */
 int
@@ -449,6 +453,8 @@ test_bookmarks(void)
 	struct bookmark_list list;
 	char folder[640];
 	uint32_t made_folder;
+	uint32_t first;
+	uint32_t second;
 	int error;
 	int got;
 
@@ -511,6 +517,29 @@ test_bookmarks(void)
 	if (got)
 		bookmark_release(&answer.bookmarks);
 
+	/*
+	 * The library's window asks with numbers no browser window has; a window
+	 * opened again gets another, so that the answer to the closed one is not
+	 * its.
+	 */
+	first = shell_library_ticket(library);
+	second = shell_library_ticket(library);
+	check(first != second && (first & SHELL_LIBRARY_TICKET) != 0U && (second & SHELL_LIBRARY_TICKET) != 0U, "16 the library window's numbers are its own");
+	change.parent = BOOKMARK_ROOT;
+	change.title = "Closed window";
+	check(shell_library_change(library, &change, first) == 0, "16 a change of a window then closed");
+	got = wait_answer(library, &answer);
+	check(got && shell_library_answers(&answer, first) == 1 && shell_library_answers(&answer, second) == 0, "16 the new window does not take it");
+	check(got && shell_library_answers(&answer, 0U) == 0, "16 nobody waiting takes none");
+	if (got)
+		bookmark_release(&answer.bookmarks);
+	check(shell_library_bookmarks(library) == 0, "16 a read");
+	got = wait_answer(library, &answer);
+	check(got && shell_library_answers(&answer, 0U) == 0 && shell_library_answers(&answer, first) == 0, "16 a read is no change's answer");
+	if (got)
+		bookmark_release(&answer.bookmarks);
+	check(shell_library_ticket(NULL) == 0U, "16 no library gives no number");
+
 	/* An answer nobody takes is freed by the close, and a change still waiting is made. */
 	change.parent = BOOKMARK_ROOT;
 	change.title = "Last";
@@ -518,12 +547,154 @@ test_bookmarks(void)
 	check(shell_library_change(library, &change, 0U) == 0, "15 a last change");
 	shell_library_close(library);
 	error = bookmark_store_load(folder, &list);
-	check(error == 0 && list.count == 4U, "15 the last change is in the file");
+	check(error == 0 && list.count == 5U, "15 the last change is in the file");
 	bookmark_release(&list);
 
 	/* No library reads and changes nothing. */
 	check(shell_library_bookmarks(NULL) == ENOTSUP, "15 no library reads no bookmarks");
 	check(shell_library_change(NULL, &change, 0U) == ENOTSUP, "15 no library changes none");
+}
+
+/* Writes a whole file of the test's. */
+static void
+write_file(
+	const char *path,
+	const char *text)
+{
+	FILE *file;
+
+	file = fopen(path, "w");
+	if (file == NULL)
+		return;
+	(void)fputs(text, file);
+	(void)fclose(file);
+}
+
+/* Tells whether a file's first bytes hold words. */
+static int
+file_holds(
+	const char *path,
+	const char *words)
+{
+	static char text[8192];
+	FILE *file;
+	size_t length;
+	char *found;
+
+	file = fopen(path, "r");
+	if (file == NULL)
+		return 0;
+	length = fread(text, 1U, sizeof(text) - 1U, file);
+	(void)fclose(file);
+	text[length] = '\0';
+	found = strstr(text, words);
+	return found != NULL;
+}
+
+/* Asks to read a file and gives the answer; 0 when none comes. */
+static int
+import_file(
+	struct shell_library *library,
+	const char *path,
+	struct shell_library_answer *answer)
+{
+	int error;
+	int got;
+
+	error = shell_library_import(library, path, "In", TEST_NOW, 7U);
+	if (error != 0)
+		return 0;
+	got = wait_answer(library, answer);
+	return got;
+}
+
+/* Reading another browser's file of bookmarks, and writing one. */
+static void
+test_transfers(void)
+{
+	static const char two[] =
+	    "<DL><p><DT><H3>F</H3><DL><p><DT><A HREF=\"https://a.example/\">a</A></DL><p>"
+	    "<DT><A HREF=\"https://b.example/\">b</A></DL><p>";
+	struct shell_library_answer answer;
+	struct shell_library *library;
+	struct bookmark_list list;
+	char folder[640];
+	char source[640];
+	char target[640];
+	char beside[660];
+	int error;
+	int status;
+	int got;
+	int answers;
+	int held;
+	int descriptor;
+
+	library = open_in("transfers", folder, sizeof(folder));
+	snprintf(source, sizeof(source), "%s/from.html", root);
+	snprintf(target, sizeof(target), "%s/bookmarks.html", root);
+	snprintf(beside, sizeof(beside), "%s.new", target);
+
+	/* The pages of a file go into a new folder, and the answer counts them. */
+	write_file(source, two);
+	got = import_file(library, source, &answer);
+	check(got && answer.kind == SHELL_LIBRARY_BOOKMARKS && answer.import == 1 && answer.changed == 1 && answer.error == 0, "17 a file is read");
+	check(got && answer.outcome == BOOKMARK_IMPORTED && answer.imported == 2U && answer.bookmarks.count == 4U, "17 two pages are counted and in");
+	answers = 0;
+	if (got)
+		answers = shell_library_answers(&answer, 7U);
+	check(answers == 1, "17 the answer is the asker's");
+	if (got)
+		bookmark_release(&answer.bookmarks);
+
+	/* A file that is not there, one too large, and one with nothing change nothing. */
+	got = import_file(library, "/nowhere/at/all.html", &answer);
+	check(got && answer.error != 0 && answer.outcome == BOOKMARK_IMPORT_UNREADABLE && answer.bookmarks.count == 0U, "17 a file not there cannot be read");
+	write_file(source, "");
+	descriptor = open(source, O_WRONLY);
+	status = -1;
+	if (descriptor >= 0) {
+		status = ftruncate(descriptor, (off_t)64 * 1024 * 1024 + 1);
+		close(descriptor);
+	}
+	got = import_file(library, source, &answer);
+	check(status == 0 && got && answer.error == EFBIG && answer.outcome == BOOKMARK_IMPORT_UNREADABLE, "17 a file over 64 MB cannot be read");
+	write_file(source, "<DL><p></DL><p>");
+	got = import_file(library, source, &answer);
+	check(got && answer.outcome == BOOKMARK_IMPORT_NONE && answer.imported == 0U, "17 a file with no bookmark says so");
+	error = bookmark_store_load(folder, &list);
+	check(error == 0 && list.count == 4U, "17 and none of them changes the bookmarks");
+	bookmark_release(&list);
+
+	/* The bookmarks go out as a file that reads back. */
+	error = shell_library_export(library, target, 9U);
+	got = wait_answer(library, &answer);
+	answers = 0;
+	if (got)
+		answers = shell_library_answers(&answer, 9U);
+	check(error == 0 && got && answer.kind == SHELL_LIBRARY_EXPORTED && answer.error == 0 && answers == 1, "18 the bookmarks are written");
+	held = file_holds(target, "<DT><A HREF=\"https://b.example/\"");
+	check(held, "18 as a file of the form");
+	got = import_file(library, target, &answer);
+	check(got && answer.outcome == BOOKMARK_IMPORTED && answer.imported == 2U, "18 which reads back");
+	if (got)
+		bookmark_release(&answer.bookmarks);
+
+	/* A file already beside the target is not written over. */
+	write_file(beside, "the person's own");
+	error = shell_library_export(library, target, 9U);
+	got = wait_answer(library, &answer);
+	check(error == 0 && got && answer.kind == SHELL_LIBRARY_EXPORTED && answer.error == EEXIST, "18 a file in the way of the writing is an error");
+	held = file_holds(beside, "the person's own");
+	check(held, "18 and it is left alone");
+
+	/* A write into no folder fails. */
+	error = shell_library_export(library, "/nowhere/at/all.html", 9U);
+	got = wait_answer(library, &answer);
+	check(error == 0 && got && answer.error != 0, "18 a file that cannot be written is an error");
+
+	shell_library_close(library);
+	check(shell_library_import(NULL, source, "In", TEST_NOW, 7U) == ENOTSUP, "17 no library reads no file");
+	check(shell_library_export(NULL, target, 9U) == ENOTSUP, "18 no library writes none");
 }
 
 int
@@ -544,6 +715,7 @@ main(
 	test_answers();
 	test_after_erase();
 	test_bookmarks();
+	test_transfers();
 	if (failures != 0) {
 		printf("browser-library-host-test: FAIL (%d)\n", failures);
 		return 1;

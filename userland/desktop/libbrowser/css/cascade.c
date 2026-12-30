@@ -8988,6 +8988,8 @@ cascade_compute(
 		style->white_space = parent->white_space;
 		style->text_wrap_style = parent->text_wrap_style;
 		style->text_spacing_trim = parent->text_spacing_trim;
+		memcpy(&style->hints[CSS_HINT_TEXT_RENDERING], &parent->hints[CSS_HINT_TEXT_RENDERING], CSS_HINT_COUNT - CSS_HINT_TEXT_RENDERING);
+		style->text_size_adjust = parent->text_size_adjust;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
 		style->line_break = parent->line_break;
@@ -10472,6 +10474,7 @@ css_initial_style(
 	style->white_space = CSS_WHITE_SPACE_NORMAL;
 	style->text_wrap_style = CSS_TEXT_WRAP_STYLE_AUTO;
 	style->text_spacing_trim = CSS_TEXT_SPACING_TRIM_NORMAL;
+	style->text_size_adjust = -1.0f;
 	style->text_transform = CSS_TEXT_TRANSFORM_NONE;
 	style->text_overflow = CSS_TEXT_OVERFLOW_CLIP;
 	style->appearance = CSS_APPEARANCE_AUTO;
@@ -27467,6 +27470,8 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_WRAP_MODE ||
 		    property == CSS_PROP_TEXT_WRAP_STYLE ||
 		    property == CSS_PROP_TEXT_SPACING_TRIM ||
+		    (property >= CSS_PROP_TEXT_RENDERING && property <= CSS_PROP_EMPTY_CELLS) ||
+		    property == CSS_PROP_TEXT_SIZE_ADJUST ||
 		    property == CSS_PROP_TEXT_TRANSFORM ||
 		    property == CSS_PROP_WORD_BREAK ||
 		    property == CSS_PROP_LINE_BREAK ||
@@ -28402,6 +28407,23 @@ cascade_apply(
 	case CSS_PROP_TEXT_SPACING_TRIM:
 		style->text_spacing_trim = (uint8_t)value->keyword;
 		break;
+	case CSS_PROP_RESIZE:
+		/* resize: auto computes to both. */
+		if (value->keyword == CSS_RESIZE_AUTO)
+			style->hints[CSS_HINT_RESIZE] = CSS_RESIZE_BOTH;
+		else
+			style->hints[CSS_HINT_RESIZE] = (uint8_t)value->keyword;
+		break;
+	case CSS_PROP_TEXT_RENDERING:
+	case CSS_PROP_PRINT_COLOR_ADJUST:
+	case CSS_PROP_FONT_SMOOTHING:
+	case CSS_PROP_FORCED_COLOR_ADJUST:
+	case CSS_PROP_EMPTY_CELLS:
+		style->hints[property - CSS_PROP_RESIZE] = (uint8_t)value->keyword;
+		break;
+	case CSS_PROP_TEXT_SIZE_ADJUST:
+		style->text_size_adjust = value->number;
+		break;
 	case CSS_PROP_TEXT_DECORATION_LINE:
 		style->text_decoration_line = value->keyword;
 		style->underline = value->keyword & (CSS_DECORATION_UNDERLINE | CSS_DECORATION_OVERLINE | CSS_DECORATION_LINE_THROUGH);
@@ -28589,6 +28611,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_SCROLLBAR_GUTTER:
 		style->scrollbar_gutter = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
+		break;
+	case CSS_PROP_SCROLL_BEHAVIOR:
+		style->scroll_behavior = value->kind == CSS_VALUE_KEYWORD ? (unsigned char)value->keyword : 0U;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
@@ -29879,6 +29904,17 @@ cascade_inherit(
 	case CSS_PROP_TEXT_SPACING_TRIM:
 		style->text_spacing_trim = parent->text_spacing_trim;
 		break;
+	case CSS_PROP_RESIZE:
+	case CSS_PROP_TEXT_RENDERING:
+	case CSS_PROP_PRINT_COLOR_ADJUST:
+	case CSS_PROP_FONT_SMOOTHING:
+	case CSS_PROP_FORCED_COLOR_ADJUST:
+	case CSS_PROP_EMPTY_CELLS:
+		style->hints[property - CSS_PROP_RESIZE] = parent->hints[property - CSS_PROP_RESIZE];
+		break;
+	case CSS_PROP_TEXT_SIZE_ADJUST:
+		style->text_size_adjust = parent->text_size_adjust;
+		break;
 	case CSS_PROP_TEXT_DECORATION_LINE:
 		style->text_decoration_line = parent->text_decoration_line;
 		style->underline = parent->underline;
@@ -29938,6 +29974,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_SCROLLBAR_GUTTER:
 		style->scrollbar_gutter = parent->scrollbar_gutter;
+		break;
+	case CSS_PROP_SCROLL_BEHAVIOR:
+		style->scroll_behavior = parent->scroll_behavior;
 		break;
 	case CSS_PROP_TOUCH_ACTION:
 		style->touch_action = parent->touch_action;

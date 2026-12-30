@@ -718,6 +718,44 @@ bind_style_set(
 	return 0;
 }
 
+/*
+ * Writes one property of an element's inline style, as its
+ * style.setProperty(name, value) does, with no script run.  The window is
+ * the one of the element's document, whose realm holds the strings.
+ */
+int
+bind_element_style_put(
+	struct bind_window *window,
+	struct dom_element *element,
+	const char *name,
+	const char *value)
+{
+	struct vm_heap *heap;
+	struct vm_string *made;
+	vm_value held_name;
+	vm_value held_value;
+	size_t mark;
+	int status;
+
+	/* The name and the value as strings, both kept while the other is made. */
+	heap = window->realm->heap;
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &held_name);
+	vm_pin_local(heap, &held_value);
+	made = vm_string_from_latin1(heap, (const unsigned char *)name, strlen(name));
+	if (made == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+	vm_keep(&held_name, made);
+	made = vm_string_from_latin1(heap, (const unsigned char *)value, strlen(value));
+	if (made == NULL)
+		return vm_pin_return(heap, mark, ENOMEM);
+	vm_keep(&held_value, made);
+
+	/* Sets the declaration (the strings may have moved since they were made). */
+	status = style_set(window->realm, element, (struct vm_string *)(void *)vm_value_as_cell(held_name), (struct vm_string *)(void *)vm_value_as_cell(held_value), 0);
+	return vm_pin_return(heap, mark, status);
+}
+
 /* Answers CSS.supports for a property and a value, or for a condition as @supports takes it. */
 static int
 style_css_supports(

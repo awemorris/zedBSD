@@ -73,6 +73,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [The browser's style engine and shadow trees](browser-style.md): When a kept
   style engine is brought up to a document's changes and when it is made again,
   and the rules a change to it must keep.
+- [The browser's scrolls that move by themselves](browser-scroll.md): Who holds
+  a scroll's place, how a smooth scroll moves, where `scroll-behavior` is read,
+  and what stops one under way.
 - [Calendar](calendar.md):
   Calendar's standalone core library (time zones, recurrence, iCalendar
   preservation, event models and alarms) and desktop/sync boundaries.
@@ -110,6 +113,9 @@ the target design; the implementation follows ([rules](../style.md)).
 - [Remote Files](remote-files.md):
   Servers (SFTP, SMB) shown as folders of the home: the processes, the backend
   port and its errno table, names and URLs, and the node tree.
+- [SMB client](smb-client.md):
+  The SMB 2.1 and 3.x client that Remote Files uses: its shape without I/O,
+  names on the wire, and keys, signatures and encryption.
 
 ---
 

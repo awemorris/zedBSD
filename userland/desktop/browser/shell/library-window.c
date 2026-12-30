@@ -25,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* The window's size at 100 %, the wait between moving frames, and how old a read may be when the keyboard comes. */
 #define LIBRARY_WINDOW_WIDTH	760U
@@ -35,6 +36,9 @@
 /* The keys that close the window and end the program with Control. */
 #define LIBRARY_KEY_Q		16U
 #define LIBRARY_KEY_W		17U
+
+/* The room of the date in the name of an imported folder. */
+#define LIBRARY_DATE_ROOM	16U
 
 /* The name the pane widths are kept under. */
 #define LIBRARY_APP		"browser"
@@ -56,8 +60,12 @@ struct shell_library_window {
 	struct kl_style style;
 	struct library_view view;
 	struct shell_library *library;
+	struct kl_app *app;		/* the program's, whose display a file chooser opens on */
+	struct kl_file_chooser *chooser;	/* the chooser of a file of bookmarks open now, or NULL */
+	int chooser_saving;		/* it chooses where to write, not what to read */
 	int view_made;
 	int answered;			/* A load has answered. */
+	uint32_t ticket;		/* The number its changes of the bookmarks are asked with. */
 	int64_t loaded_ms;		/* When the last load was asked. */
 	uint32_t *pixels;
 	uint32_t width;
@@ -87,6 +95,9 @@ static void window_resize(struct shell_library_window *w);
 static void window_frame(struct shell_library_window *w, uint64_t now_us, struct library_act *act);
 static void window_act(struct shell_library_window *w, struct library_act *act);
 static void window_menu(struct shell_library_window *w, int x, int y);
+static void window_choose(struct shell_library_window *w, int saving);
+static void window_chosen(void *data, struct kl_file_chooser *chooser, unsigned result, const char *path, size_t filter);
+static void window_import(struct shell_library_window *w, const char *path);
 static void window_keys(struct shell_library_window *w);
 static void window_glass(struct shell_library_window *w);
 static void window_panes(struct shell_library_window *w, unsigned flags);
@@ -118,6 +129,8 @@ shell_library_window_open(
 	if (w == NULL)
 		return ENOMEM;
 	w->library = library;
+	w->app = app;
+	w->ticket = shell_library_ticket(library);
 
 	/* The view, the text it is written with and the widgets' input. */
 	error = library_view_init(&w->view);
@@ -189,6 +202,10 @@ shell_library_window_close(
 	/* Nothing open. */
 	if (w == NULL)
 		return;
+
+	/* A chooser of this window goes with it, unanswered. */
+	if (w->chooser != NULL)
+		kl_file_chooser_destroy(w->chooser);
 
 	/* A window not fully opened lacks some parts; a width not written yet is written. */
 	if (w->view_made) {
@@ -289,13 +306,43 @@ shell_library_window_place(
 }
 
 /*
- * Takes the history a load read, or the end of a removal.
+ * Takes the history a load read, the end of a removal or the answer of a change
+ * of the bookmarks the window asked.
  */
 void
 shell_library_window_answer(
 	struct shell_library_window *w,
 	struct shell_library_answer *answer)
 {
+	int mine;
+
+	/* A file of bookmarks this window asked to be written. */
+	if (answer->kind == SHELL_LIBRARY_EXPORTED) {
+		mine = shell_library_answers(answer, w->ticket);
+		if (!mine)
+			return;
+		library_view_exported(&w->view, answer->error);
+		w->dirty = 1;
+		return;
+	}
+
+	/* A change this window asked; another's (or a closed window's) is none of its. */
+	if (answer->kind == SHELL_LIBRARY_BOOKMARKS) {
+		mine = shell_library_answers(answer, w->ticket);
+		if (!mine)
+			return;
+		if (answer->import)
+			library_view_imported(&w->view, answer->outcome, answer->imported);
+		else
+			library_view_answer(&w->view, answer->error, answer->made);
+		w->dirty = 1;
+
+		/* One removed by another browser: what there is now is read. */
+		if (answer->error == ENOENT && !answer->import)
+			shell_library_window_reload(w);
+		return;
+	}
+
 	/* A removal that changed the file is followed by reading it again. */
 	if (answer->kind == SHELL_LIBRARY_ERASED) {
 		library_view_erased(&w->view, answer->error);
@@ -810,6 +857,21 @@ window_act(
 		act->kind = LIBRARY_ACT_NONE;
 		return;
 	}
+	if (act->kind == LIBRARY_ACT_CHANGE) {
+		/* A change the library's thread makes; one it cannot take is said at once. */
+		error = shell_library_change(w->library, &act->change, w->ticket);
+		if (error != 0)
+			library_view_answer(&w->view, error, 0U);
+		act->kind = LIBRARY_ACT_NONE;
+		w->dirty = 1;
+		return;
+	}
+	if (act->kind == LIBRARY_ACT_IMPORT || act->kind == LIBRARY_ACT_EXPORT) {
+		/* The file is chosen in a chooser of its own over the window. */
+		window_choose(w, act->kind == LIBRARY_ACT_EXPORT);
+		act->kind = LIBRARY_ACT_NONE;
+		return;
+	}
 	if (act->kind != LIBRARY_ACT_ERASE)
 		return;
 
@@ -844,6 +906,114 @@ window_menu(
 		printf("ZBROWSER ERROR library-menu error=%d\n", error);
 		fflush(stdout);
 	}
+}
+
+/* Opens the chooser of a file of bookmarks to read or to write, unless one is open. */
+static void
+window_choose(
+	struct shell_library_window *w,
+	int saving)
+{
+	static const struct kl_file_chooser_listener listener = { window_chosen };
+	struct kl_file_chooser_options options;
+	struct kl_file_filter filters[2];
+	int error;
+
+	/* One at a time. */
+	if (w->chooser != NULL)
+		return;
+
+	/* HTML files first, the form other browsers write. */
+	memset(&options, 0, sizeof(options));
+	options.application = LIBRARY_APP;
+	options.mode = KL_FILE_CHOOSER_OPEN;
+	options.title = kl_tr("Import Bookmarks");
+	if (saving) {
+		options.mode = KL_FILE_CHOOSER_SAVE;
+		options.title = kl_tr("Export Bookmarks");
+		options.name = "bookmarks.html";
+	}
+	filters[0].label = kl_tr("Bookmark files");
+	filters[0].extensions = "html htm";
+	filters[1].label = kl_tr("All files");
+	filters[1].extensions = NULL;
+	options.filters = filters;
+	options.filter_count = 2U;
+
+	/* Over the Library's window; what cannot be opened is said as a failure. */
+	w->chooser_saving = saving;
+	w->chooser = kl_file_chooser_open(kl_app_display(w->app), kl_window_toplevel(w->window), &options, &listener, w);
+	if (w->chooser != NULL) {
+		w->view.choosing = 1;
+		return;
+	}
+	error = errno;
+	printf("ZBROWSER ERROR bookmarks-chooser error=%d\n", error);
+	fflush(stdout);
+	if (saving)
+		library_view_exported(&w->view, error);
+	else
+		library_view_imported(&w->view, BOOKMARK_IMPORT_FAILED, 0U);
+	w->dirty = 1;
+}
+
+/* The chooser answered: the file is given to the library's thread, and the chooser goes. */
+static void
+window_chosen(
+	void *data,
+	struct kl_file_chooser *chooser,
+	unsigned result,
+	const char *path,
+	size_t filter)
+{
+	struct shell_library_window *w;
+	int error;
+
+	(void)filter;
+	w = data;
+	if (result != KL_FILE_CHOOSER_CHOSEN || path == NULL || path[0] == '\0') {
+		w->view.choosing = 0;
+	} else if (w->chooser_saving) {
+		error = shell_library_export(w->library, path, w->ticket);
+		if (error != 0)
+			library_view_exported(&w->view, error);
+	} else {
+		window_import(w, path);
+	}
+	kl_file_chooser_destroy(chooser);
+	w->chooser = NULL;
+	w->dirty = 1;
+}
+
+/* Asks to read a file of bookmarks into a folder named after the day. */
+static void
+window_import(
+	struct shell_library_window *w,
+	const char *path)
+{
+	char date[LIBRARY_DATE_ROOM];
+	char name[LIBRARY_LABEL_MAX];
+	struct tm *local;
+	int64_t now_ms;
+	time_t seconds;
+	int failed;
+	int error;
+
+	/* The day here, written as year-month-day. */
+	now_ms = shell_library_now();
+	seconds = (time_t)(now_ms / 1000);
+	local = localtime(&seconds);
+	date[0] = '\0';
+	if (local != NULL)
+		(void)strftime(date, sizeof(date), "%Y-%m-%d", local);
+	failed = kl_tr_format(name, sizeof(name), kl_tr("Imported {1}"), date, (const char *)NULL);
+	if (failed != 0)
+		(void)snprintf(name, sizeof(name), "Imported %s", date);
+
+	/* The library's thread reads it; one it cannot take is said at once. */
+	error = shell_library_import(w->library, path, name, now_ms, w->ticket);
+	if (error != 0)
+		library_view_imported(&w->view, BOOKMARK_IMPORT_FAILED, 0U);
 }
 
 /* Gives the view the keys no widget took. */

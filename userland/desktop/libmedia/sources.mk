@@ -4,8 +4,10 @@
 # includes a file of another directory by its path from the top of the tree.
 #   aac/    the AAC decoder and encoder
 #   audio/  the converter the sound codecs share
+#   flac/   FLAC
 #   h264/   H.264, on the CPU and through Vulkan Video
 #   h265/   H.265, on the CPU and through Vulkan Video
+#   mp3/    MPEG audio Layer III
 #   pcm/    PCM
 #   sbc/    SBC
 #   video/  what the video codecs share
@@ -19,6 +21,8 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/encoder.c \
 	userland/desktop/libmedia/h264/vkvideo-enc.c \
 	userland/desktop/libmedia/h264/h264sw-enc.c \
+	userland/desktop/libmedia/h264/h264enc-bits.c \
+	userland/desktop/libmedia/h264/h264enc-residual.c \
 	userland/desktop/libmedia/h265/vkvideo-h265.c userland/desktop/libmedia/h265/h265-stream.c \
 	userland/desktop/libmedia/h265/h265-dpb.c userland/desktop/libmedia/h265/h265-std.c \
 	userland/desktop/libmedia/h265/h265sw-nal.c userland/desktop/libmedia/h265/h265sw-poc.c \
@@ -29,7 +33,7 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/aac/aac-huffman.c userland/desktop/libmedia/aac/aac-codec.c \
 	userland/desktop/libmedia/aac/aac-bands.c userland/desktop/libmedia/aac/aac-frame.c \
 	userland/desktop/libmedia/aac/aac-synth.c userland/desktop/libmedia/aac/aac.c userland/desktop/libmedia/audio/sound.c \
-	userland/desktop/libmedia/pcm/pcm.c \
+	userland/desktop/libmedia/audio/downmix.c userland/desktop/libmedia/pcm/pcm.c \
 	userland/desktop/libmedia/sbc/sbc.c userland/desktop/libmedia/aac/aac-encode.c \
 	userland/desktop/libmedia/video/vcodec-bitreader.c userland/desktop/libmedia/video/vcodec-nal.c \
 	userland/desktop/libmedia/video/vcodec-cabac.c userland/desktop/libmedia/h264/h264sw-nal.c \
@@ -52,6 +56,11 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/h264/h264sw-decoder.c userland/desktop/libmedia/h264/h264sw-backend.c \
 	userland/desktop/libmedia/h264/h264sw-gpu.c userland/desktop/libmedia/h264/h264sw-gpu-vulkan.c \
 	userland/desktop/mediafile/mediafile.c userland/desktop/mediafile/mp4.c userland/desktop/mediafile/mkv.c \
-	userland/desktop/mediafile/mp4-box.c userland/desktop/mediafile/fragments.c \
+	userland/desktop/mediafile/mp4-box.c userland/desktop/mediafile/fragments.c userland/desktop/mediafile/mp4-write.c \
 	userland/desktop/mediafile/ts.c userland/desktop/mediafile/ogg.c userland/desktop/mediafile/avi.c \
-	userland/desktop/mediafile/wav.c
+	userland/desktop/mediafile/wav.c userland/desktop/mediafile/mp3.c \
+	userland/desktop/mediafile/flac.c userland/desktop/libmedia/flac/flac-header.c \
+	userland/desktop/libmedia/flac/flac-frame.c userland/desktop/libmedia/flac/flac-decoder.c \
+	userland/desktop/libmedia/mp3/mp3-header.c userland/desktop/libmedia/mp3/mp3-tables.c \
+	userland/desktop/libmedia/mp3/mp3-frame.c userland/desktop/libmedia/mp3/mp3-lines.c \
+	userland/desktop/libmedia/mp3/mp3-synth.c userland/desktop/libmedia/mp3/mp3-decoder.c

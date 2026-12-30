@@ -728,6 +728,17 @@ keep_write(
 	if (!same)
 		return EAGAIN;
 
+	/*
+	 * So must one changed after it was read, for its message is an old one.
+	 * A change later than this is seen by mail_forget.
+	 */
+	error = mb_drafts_mark(directory, mark);
+	if (error != 0)
+		return error;
+	same = keep_mark_same(db, mark);
+	if (!same)
+		return EAGAIN;
+
 	/* Succeeded: all is written. */
 	return 0;
 }

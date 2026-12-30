@@ -20,6 +20,8 @@
 #include "shell/library-file.h"
 
 #include <keiland/keiland_thread.h>
+#include <sys/stat.h>
+#include <sys/types.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +29,9 @@
 
 /* The folder of the library within the browser's data directory. */
 #define LIBRARY_FOLDER		"library"
+
+/* The largest file of another browser's bookmarks that is read. */
+#define LIBRARY_IMPORT_MOST	((size_t)64U * 1024U * 1024U)
 
 /* The most different errors of writing that are said, each once. */
 #define LIBRARY_SAID_MOST	8U
@@ -37,7 +42,9 @@ enum library_job_kind {
 	LIBRARY_LOAD,		/* read the history */
 	LIBRARY_ERASE,		/* take visits out of it */
 	LIBRARY_BOOKMARKS,	/* read the bookmarks */
-	LIBRARY_CHANGE		/* change them */
+	LIBRARY_CHANGE,		/* change them */
+	LIBRARY_IMPORT,		/* read another browser's file into them */
+	LIBRARY_EXPORT		/* write them to such a file */
 };
 
 /*
@@ -69,7 +76,8 @@ struct library_answer {
 /*
  * The library.  The mutex guards the lists, waiting_lines, the flags and the
  * thread; the rest does not change after shell_library_open, but said and
- * said_count, which only the thread touches.
+ * said_count, which only the thread touches, and tickets, which only the
+ * window's thread does.
  */
 struct shell_library {
 	char *folder;
@@ -87,6 +95,7 @@ struct shell_library {
 	int queue_said;
 	int said[LIBRARY_SAID_MOST];
 	size_t said_count;
+	uint32_t tickets;
 };
 
 static void library_record(struct shell_library *library, char kind, int64_t when_ms, const char *url, const char *title);
@@ -95,6 +104,12 @@ static void library_enqueue(struct shell_library *library, struct library_job *j
 static void library_run(void *argument);
 static void library_do(struct shell_library *library, struct library_job *job, int stopping);
 static void library_do_bookmarks(struct shell_library *library, struct library_job *job, int stopping);
+static void library_do_import(struct shell_library *library, struct library_job *job);
+static void library_do_export(struct shell_library *library, struct library_job *job);
+static int library_import_read(struct shell_library *library, const struct library_job *job, struct shell_library_answer *answer);
+static int library_path_split(const char *path, char **folder, char **name);
+static int library_export_write(const char *path, const char *text, size_t length);
+static int library_transfer(struct shell_library *library, enum library_job_kind kind, const char *path, const char *folder, int64_t now_ms, uint32_t ticket);
 static int library_ask(struct shell_library *library, struct library_job *job);
 static void library_answer_release(struct shell_library_answer *answer);
 static void library_write(struct shell_library *library, const struct library_job *job);
@@ -324,6 +339,79 @@ shell_library_change(
 }
 
 /*
+ * Asks to read another browser's file into the bookmarks.
+ */
+int
+shell_library_import(
+	struct shell_library *library,
+	const char *path,
+	const char *folder,
+	int64_t now_ms,
+	uint32_t ticket)
+{
+	int error;
+
+	/* The work of reading it, with the folder's name. */
+	error = library_transfer(library, LIBRARY_IMPORT, path, folder, now_ms, ticket);
+
+	return error;
+}
+
+/*
+ * Asks to write the bookmarks to a file.
+ */
+int
+shell_library_export(
+	struct shell_library *library,
+	const char *path,
+	uint32_t ticket)
+{
+	int error;
+
+	/* The work of writing it. */
+	error = library_transfer(library, LIBRARY_EXPORT, path, NULL, 0, ticket);
+
+	return error;
+}
+
+/*
+ * Gives a number of a library's window.
+ */
+uint32_t
+shell_library_ticket(
+	struct shell_library *library)
+{
+	/* No library answers nothing. */
+	if (library == NULL)
+		return 0U;
+
+	/* The next one, with the bit of the library's windows. */
+	library->tickets++;
+
+	return SHELL_LIBRARY_TICKET | library->tickets;
+}
+
+/*
+ * Tells whether an answer is of a change or an export asked with a number.
+ */
+int
+shell_library_answers(
+	const struct shell_library_answer *answer,
+	uint32_t ticket)
+{
+	int change;
+
+	/* Only a change's or an export's, with that number. */
+	change = answer->kind == SHELL_LIBRARY_BOOKMARKS && answer->changed;
+	if ((!change && answer->kind != SHELL_LIBRARY_EXPORTED) || ticket == 0U)
+		return 0;
+	if (answer->ticket != ticket)
+		return 0;
+
+	return 1;
+}
+
+/*
  * Takes the oldest answer.
  */
 int
@@ -509,7 +597,50 @@ library_start(
 	return error;
 }
 
-/* Gives a load, an erase or a change to the thread; the job is freed when it cannot be taken. */
+/* Gives the thread an import or an export, with copies of the path and the folder's name. */
+static int
+library_transfer(
+	struct shell_library *library,
+	enum library_job_kind kind,
+	const char *path,
+	const char *folder,
+	int64_t now_ms,
+	uint32_t ticket)
+{
+	struct library_job *job;
+	int error;
+
+	/* No library answers nothing. */
+	if (library == NULL)
+		return ENOTSUP;
+
+	/* The work, holding its words. */
+	job = calloc(1, sizeof(*job));
+	if (job == NULL)
+		return ENOMEM;
+	job->kind = kind;
+	job->from_ms = now_ms;
+	job->ticket = ticket;
+	job->url = strdup(path);
+	if (job->url == NULL) {
+		library_job_release(job);
+		return ENOMEM;
+	}
+	if (folder != NULL) {
+		job->title = strdup(folder);
+		if (job->title == NULL) {
+			library_job_release(job);
+			return ENOMEM;
+		}
+	}
+
+	/* Gives it to the thread. */
+	error = library_ask(library, job);
+
+	return error;
+}
+
+/* Gives a load, an erase, a change, an import or an export to the thread; the job is freed when it cannot be taken. */
 static int
 library_ask(
 	struct shell_library *library,
@@ -601,6 +732,16 @@ library_do(
 		return;
 	}
 
+	/* A file the person chose to read or write. */
+	if (job->kind == LIBRARY_IMPORT) {
+		library_do_import(library, job);
+		return;
+	}
+	if (job->kind == LIBRARY_EXPORT) {
+		library_do_export(library, job);
+		return;
+	}
+
 	/* A load or an erase answers. */
 	memset(&answer, 0, sizeof(answer));
 	if (job->kind == LIBRARY_LOAD) {
@@ -643,6 +784,193 @@ library_do_bookmarks(
 			answer.made = job->change.id;
 	}
 	library_answer(library, &answer);
+}
+
+/* Reads another browser's file into the bookmarks, all of it or none; the answer says how it went. */
+static void
+library_do_import(
+	struct shell_library *library,
+	struct library_job *job)
+{
+	struct shell_library_answer answer;
+
+	/* A change like any other, with how the reading went beside it. */
+	memset(&answer, 0, sizeof(answer));
+	answer.kind = SHELL_LIBRARY_BOOKMARKS;
+	answer.changed = 1;
+	answer.import = 1;
+	answer.ticket = job->ticket;
+	answer.error = library_import_read(library, job, &answer);
+	if (answer.error != 0) {
+		printf("ZBROWSER ERROR bookmarks-import error=%d\n", answer.error);
+		fflush(stdout);
+	}
+	library_answer(library, &answer);
+}
+
+/* Reads the file, makes the changes of it and applies them; the answer's outcome and count are set. */
+static int
+library_import_read(
+	struct shell_library *library,
+	const struct library_job *job,
+	struct shell_library_answer *answer)
+{
+	struct bookmark_change *changes;
+	char *folder;
+	char *name;
+	char *data;
+	size_t length;
+	size_t count;
+	size_t i;
+	int error;
+
+	/* The file, no larger than is taken. */
+	answer->outcome = BOOKMARK_IMPORT_UNREADABLE;
+	error = library_path_split(job->url, &folder, &name);
+	if (error != 0)
+		return error;
+	data = NULL;
+	length = 0U;
+	error = library_file_read(folder, name, LIBRARY_IMPORT_MOST, &data, &length);
+	free(folder);
+	free(name);
+	if (error != 0)
+		return error;
+
+	/* The changes it says. */
+	answer->outcome = BOOKMARK_IMPORT_FAILED;
+	changes = NULL;
+	count = 0U;
+	error = bookmark_html_read(data, length, job->title, job->from_ms, &changes, &count);
+	free(data);
+	if (error == ENOENT)
+		answer->outcome = BOOKMARK_IMPORT_NONE;
+	if (error == ENOSPC)
+		answer->outcome = BOOKMARK_IMPORT_TOO_MANY;
+	if (error != 0)
+		return error;
+
+	/* All of them, or none. */
+	error = bookmark_store_change(library->folder, changes, count, &answer->bookmarks);
+	for (i = 0U; i < count; i++) {
+		if (changes[i].url != NULL)
+			answer->imported++;
+	}
+	bookmark_changes_free(changes, count);
+	if (error == ENOSPC)
+		answer->outcome = BOOKMARK_IMPORT_TOO_MANY;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pages are in. */
+	answer->outcome = BOOKMARK_IMPORTED;
+	return 0;
+}
+
+/* Writes the bookmarks, as their file has them, to the file the person chose. */
+static void
+library_do_export(
+	struct shell_library *library,
+	struct library_job *job)
+{
+	struct shell_library_answer answer;
+	struct bookmark_list list;
+	char *text;
+	size_t length;
+	int error;
+
+	/* The bookmarks from the disk, then their HTML. */
+	memset(&answer, 0, sizeof(answer));
+	answer.kind = SHELL_LIBRARY_EXPORTED;
+	answer.ticket = job->ticket;
+	text = NULL;
+	length = 0U;
+	error = bookmark_store_load(library->folder, &list);
+	if (error == 0)
+		error = bookmark_html_write(&list, &text, &length);
+	bookmark_release(&list);
+	if (error == 0)
+		error = library_export_write(job->url, text, length);
+	free(text);
+	if (error != 0) {
+		printf("ZBROWSER ERROR bookmarks-export error=%d\n", error);
+		fflush(stdout);
+	}
+	answer.error = error;
+	library_answer(library, &answer);
+}
+
+/* Cuts a path into its folder and name, both the caller's to free. */
+static int
+library_path_split(
+	const char *path,
+	char **folder,
+	char **name)
+{
+	const char *slash;
+	size_t length;
+
+	/* A path with no '/' is in the folder now worked in. */
+	slash = strrchr(path, '/');
+	if (slash == NULL) {
+		*folder = strdup(".");
+		*name = strdup(path);
+	} else {
+		*folder = strdup(path);
+		if (*folder != NULL) {
+			length = (size_t)(slash - path);
+			(*folder)[length] = '\0';
+		}
+		*name = strdup(slash + 1);
+	}
+	if (*folder == NULL || *name == NULL) {
+		free(*folder);
+		free(*name);
+		return ENOMEM;
+	}
+
+	/* Succeeded: the two parts. */
+	return 0;
+}
+
+/*
+ * Writes a file the person chose, the whole new one seen at once; the file
+ * beside it that the writing goes through is not one that is already there.
+ */
+static int
+library_export_write(
+	const char *path,
+	const char *text,
+	size_t length)
+{
+	struct stat information;
+	char *folder;
+	char *name;
+	char *beside;
+	size_t room;
+	int status;
+	int error;
+
+	/* A file of the name the writing goes through would be lost. */
+	room = strlen(path) + sizeof(".new");
+	beside = malloc(room);
+	if (beside == NULL)
+		return ENOMEM;
+	(void)snprintf(beside, room, "%s.new", path);
+	status = stat(beside, &information);
+	free(beside);
+	if (status == 0)
+		return EEXIST;
+
+	/* The same writing as the files of the library's own. */
+	error = library_path_split(path, &folder, &name);
+	if (error != 0)
+		return error;
+	error = library_file_replace(folder, name, text, length);
+	free(folder);
+	free(name);
+
+	return error;
 }
 
 /* Frees what an answer holds. */

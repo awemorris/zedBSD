@@ -110,6 +110,14 @@ enum computed_property {
 	COMPUTED_TEXT_WRAP_MODE,
 	COMPUTED_TEXT_WRAP_STYLE,
 	COMPUTED_TEXT_SPACING_TRIM,
+	COMPUTED_RESIZE,
+	COMPUTED_TEXT_RENDERING,
+	COMPUTED_PRINT_COLOR_ADJUST,
+	COMPUTED_FONT_SMOOTHING,
+	COMPUTED_FORCED_COLOR_ADJUST,
+	COMPUTED_EMPTY_CELLS,
+	COMPUTED_TEXT_SIZE_ADJUST,
+	COMPUTED_FONT_OPTICAL_SIZING,
 	COMPUTED_TEXT_WRAP,
 	COMPUTED_CURSOR,
 	COMPUTED_POINTER_EVENTS,
@@ -375,13 +383,14 @@ enum computed_property {
 	COMPUTED_SCROLL_SNAP_ALIGN,
 	COMPUTED_SCROLL_SNAP_STOP,
 
-	/* overscroll-behavior's physical and flow-relative axes, and scrollbar-width and -gutter. */
+	/* overscroll-behavior's physical and flow-relative axes, scrollbar-width and -gutter, and scroll-behavior. */
 	COMPUTED_OVERSCROLL_X,
 	COMPUTED_OVERSCROLL_Y,
 	COMPUTED_OVERSCROLL_INLINE,
 	COMPUTED_OVERSCROLL_BLOCK,
 	COMPUTED_SCROLLBAR_WIDTH,
 	COMPUTED_SCROLLBAR_GUTTER,
+	COMPUTED_SCROLL_BEHAVIOR,
 
 	/* The flow-relative properties, eight families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color, scroll-margin and scroll-padding. */
 	COMPUTED_LOGICAL_FIRST,
@@ -607,24 +616,9 @@ struct computed_fallback {
 };
 
 static const struct computed_fallback computed_fallbacks[] = {
-	{ "text-size-adjust", "auto" },
-	{ "font-optical-sizing", "auto" },
-	{ "text-rendering", "auto" },
-	{ "-webkit-font-smoothing", "auto" },
-	{ "scroll-behavior", "auto" },
-	{ "resize", "none" },
-	{ "forced-color-adjust", "auto" },
-	{ "print-color-adjust", "economy" },
 	{ "mask-type", "luminance" },
-	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
 	{ "caret-color", NULL },
-	{ NULL, NULL }
-};
-
-/* Names read like those above that item() does not list, as other browsers: shorthands and legacy aliases. */
-static const struct computed_fallback computed_unlisted_fallbacks[] = {
-	{ "-webkit-text-size-adjust", "auto" },
 	{ NULL, NULL }
 };
 
@@ -737,6 +731,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "overscroll-behavior-block", COMPUTED_OVERSCROLL_BLOCK },
 	{ "scrollbar-width", COMPUTED_SCROLLBAR_WIDTH },
 	{ "scrollbar-gutter", COMPUTED_SCROLLBAR_GUTTER },
+	{ "scroll-behavior", COMPUTED_SCROLL_BEHAVIOR },
 	{ "display", COMPUTED_DISPLAY },
 	{ "position", COMPUTED_POSITION },
 	{ "float", COMPUTED_FLOAT },
@@ -832,6 +827,14 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-wrap-mode", COMPUTED_TEXT_WRAP_MODE },
 	{ "text-wrap-style", COMPUTED_TEXT_WRAP_STYLE },
 	{ "text-spacing-trim", COMPUTED_TEXT_SPACING_TRIM },
+	{ "resize", COMPUTED_RESIZE },
+	{ "text-rendering", COMPUTED_TEXT_RENDERING },
+	{ "print-color-adjust", COMPUTED_PRINT_COLOR_ADJUST },
+	{ "-webkit-font-smoothing", COMPUTED_FONT_SMOOTHING },
+	{ "forced-color-adjust", COMPUTED_FORCED_COLOR_ADJUST },
+	{ "empty-cells", COMPUTED_EMPTY_CELLS },
+	{ "text-size-adjust", COMPUTED_TEXT_SIZE_ADJUST },
+	{ "font-optical-sizing", COMPUTED_FONT_OPTICAL_SIZING },
 	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
 	{ "word-break", COMPUTED_WORD_BREAK },
 	{ "hyphens", COMPUTED_HYPHENS },
@@ -1201,6 +1204,14 @@ static const char *const computed_line_breaks[] = { "auto", "loose", "normal", "
 
 /* The names of text-spacing-trim, by enum css_text_spacing_trim. */
 static const char *const computed_spacing_trims[] = { "normal", "space-all", "space-first", "trim-start" };
+
+/* The names of the keyword properties of enum css_hint, by the numbers their parsed keywords have. */
+static const char *const computed_resizes[] = { "none", "both", "horizontal", "vertical", "block", "inline" };
+static const char *const computed_text_renderings[] = { "auto", "optimizespeed", "optimizelegibility", "geometricprecision" };
+static const char *const computed_print_color_adjusts[] = { "economy", "exact" };
+static const char *const computed_font_smoothings[] = { "auto", "none", "antialiased", "subpixel-antialiased" };
+static const char *const computed_forced_color_adjusts[] = { "auto", "none", "preserve-parent-color" };
+static const char *const computed_empty_cells[] = { "show", "hide" };
 
 /* The names of vertical-align's keywords, by enum css_vertical_align. */
 static const char *const computed_vertical_aligns[] = {
@@ -2467,17 +2478,13 @@ bind_computed_fallback_name(
 {
 	size_t count;
 
-	/* The listed fallbacks, then the others; past their end there is none. */
+	/* Past the end of the table there is no name. */
 	count = COMPUTED_FALLBACK_COUNT;
-	if (index < count)
-		return computed_fallbacks[index].name;
-	index -= count;
-	count = sizeof(computed_unlisted_fallbacks) / sizeof(computed_unlisted_fallbacks[0]) - 1U;
 	if (index >= count)
 		return NULL;
 
 	/* Succeeded: the name. */
-	return computed_unlisted_fallbacks[index].name;
+	return computed_fallbacks[index].name;
 }
 
 /*
@@ -2500,13 +2507,11 @@ computed_fallback_value(
 			continue;
 
 		/* The caret's color is the element's text color. */
-		if (index < COMPUTED_FALLBACK_COUNT && computed_fallbacks[index].value == NULL)
+		if (computed_fallbacks[index].value == NULL)
 			return computed_value_of(realm, element, COMPUTED_COLOR, result);
 
 		/* Succeeded: the initial value. */
-		if (index < COMPUTED_FALLBACK_COUNT)
-			return bind_string(realm, computed_fallbacks[index].value, result);
-		return bind_string(realm, computed_unlisted_fallbacks[index - COMPUTED_FALLBACK_COUNT].value, result);
+		return bind_string(realm, computed_fallbacks[index].value, result);
 	}
 
 	/* No such property: empty. */
@@ -2607,6 +2612,8 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 static const struct computed_entry computed_specials[] = {
 	{ "word-wrap", COMPUTED_OVERFLOW_WRAP },
 	{ "-webkit-user-select", COMPUTED_USER_SELECT },
+	{ "-webkit-print-color-adjust", COMPUTED_PRINT_COLOR_ADJUST },
+	{ "-webkit-text-size-adjust", COMPUTED_TEXT_SIZE_ADJUST },
 	{ "animation", COMPUTED_ANIMATION },
 	{ "transition", COMPUTED_TRANSITION },
 	{ "border-spacing", COMPUTED_BORDER_SPACING },
@@ -5571,6 +5578,9 @@ computed_write_keyword(
 	case COMPUTED_SCROLLBAR_GUTTER:
 		error = computed_name(computed_scrollbar_gutters, 3, style->scrollbar_gutter, out);
 		break;
+	case COMPUTED_SCROLL_BEHAVIOR:
+		error = computed_ascii(style->scroll_behavior == CSS_SCROLL_BEHAVIOR_SMOOTH ? "smooth" : "auto", out);
+		break;
 	case COMPUTED_FILL:
 		error = computed_paint(style, CSS_COLOR_SLOT_FILL, style->fill_url, style->fill_url_fallback, style->fill_kind, style->fill_color, out);
 		break;
@@ -6239,6 +6249,39 @@ computed_write_keyword(
 		break;
 	case COMPUTED_TEXT_SPACING_TRIM:
 		error = computed_name(computed_spacing_trims, 4, style->text_spacing_trim, out);
+		break;
+	case COMPUTED_RESIZE:
+		error = computed_name(computed_resizes, 6, style->hints[CSS_HINT_RESIZE], out);
+		break;
+	case COMPUTED_TEXT_RENDERING:
+		error = computed_name(computed_text_renderings, 4, style->hints[CSS_HINT_TEXT_RENDERING], out);
+		break;
+	case COMPUTED_PRINT_COLOR_ADJUST:
+		error = computed_name(computed_print_color_adjusts, 2, style->hints[CSS_HINT_PRINT_COLOR_ADJUST], out);
+		break;
+	case COMPUTED_FONT_SMOOTHING:
+		error = computed_name(computed_font_smoothings, 4, style->hints[CSS_HINT_FONT_SMOOTHING], out);
+		break;
+	case COMPUTED_FORCED_COLOR_ADJUST:
+		error = computed_name(computed_forced_color_adjusts, 3, style->hints[CSS_HINT_FORCED_COLOR_ADJUST], out);
+		break;
+	case COMPUTED_EMPTY_CELLS:
+		error = computed_name(computed_empty_cells, 2, style->hints[CSS_HINT_EMPTY_CELLS], out);
+		break;
+	case COMPUTED_TEXT_SIZE_ADJUST:
+		if (style->text_size_adjust < 0.0f) {
+			error = computed_ascii("auto", out);
+		} else {
+			error = computed_number(style->text_size_adjust, out);
+			if (error == 0)
+				error = computed_ascii("%", out);
+		}
+		break;
+	case COMPUTED_FONT_OPTICAL_SIZING:
+		if ((style->font_non_shorthand & CSS_FONT_OPTICAL_NONE) != 0)
+			error = computed_ascii("none", out);
+		else
+			error = computed_ascii("auto", out);
 		break;
 	case COMPUTED_TEXT_WRAP:
 		error = computed_write_text_wrap(style, out);

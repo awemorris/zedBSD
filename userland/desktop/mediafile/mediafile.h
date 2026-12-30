@@ -7,7 +7,7 @@
 
 /*
  * Reads a media file's container without FFmpeg: MP4 and MOV (ISO BMFF, also
- * fragmented), Matroska and WebM, MPEG-TS, Ogg and AVI.  It finds the tracks
+ * fragmented), Matroska and WebM, MPEG-TS, Ogg, AVI, WAVE, FLAC and MP3.  It finds the tracks
  * and hands out their packets, the compressed frames, with their times, in
  * the order the file stores them; it does not decode.  The player chooses a
  * decoder from a track's codec and private data (the H.264 avcC, the AAC
@@ -44,6 +44,7 @@
 #define MEDIA_CODEC_THEORA		11U
 #define MEDIA_CODEC_MJPEG		12U
 #define MEDIA_CODEC_PCM		13U
+#define MEDIA_CODEC_FLAC	14U
 
 /* The longest codec name a track keeps (an MP4 four-character code or a Matroska CodecID). */
 #define MEDIA_CODEC_NAME_MAX	32U

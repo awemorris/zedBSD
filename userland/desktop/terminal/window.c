@@ -57,8 +57,9 @@
 #define WINDOW_KEY_ENTER	28U
 #define WINDOW_KEY_KP_ENTER	96U
 
-/* The evdev codes of the pointer's left and middle buttons. */
+/* The evdev codes of the pointer's left, right and middle buttons. */
 #define WINDOW_BUTTON_LEFT	0x110U
+#define WINDOW_BUTTON_RIGHT	0x111U
 #define WINDOW_BUTTON_MIDDLE	0x112U
 
 /*
@@ -475,6 +476,19 @@ window_event(
 		if (event->code == WINDOW_BUTTON_MIDDLE) {
 			if (event->pressed)
 				window_pointer_event(window, TERMINAL_POINTER_MIDDLE, event);
+			break;
+		}
+
+		/*
+		 * The right button's press opens the context menu there.  The
+		 * menu takes the buttons from then on, so a left button still
+		 * held is let go first.
+		 */
+		if (event->code == WINDOW_BUTTON_RIGHT) {
+			if (event->pressed) {
+				window_pointer_event(window, TERMINAL_POINTER_LET_GO, event);
+				terminal_menu_context(window, window->pointer_x, window->pointer_y);
+			}
 			break;
 		}
 

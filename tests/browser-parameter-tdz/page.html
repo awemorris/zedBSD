@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<meta charset=utf-8>
+<pre id=out></pre>
+<script>
+function t(s) { console.log('T ' + s); document.getElementById('out').textContent += 'T ' + s + '\n'; }
+function E(f) { try { return String(f()); } catch (e) { return e.name + ': ' + e.message; } }
+/* A closure or a direct eval of a parameter's default reads or writes a parameter that has no value yet. */
+t(E(function() { function f(a = eval('b'), b = 1) {} return f(); }));
+t(E(function() { function f(a = (() => b)(), b = 1) {} return f(); }));
+t(E(function() { function f(a = eval('a')) {} return f(); }));
+t(E(function() { function f(a = (() => a)()) {} return f(); }));
+t(E(function() { function f({x = (() => y)()} = {}, y = 1) {} return f(); }));
+t(E(function() { function f(a = (() => typeof b)(), b) {} return f(); }));
+t(E(function() { function f(a = (() => { b = 5; })(), b = 1) {} return f(); }));
+t(E(function() { function f(a = eval('b = 5'), b = 1) {} return f(); }));
+t(E(function() { function f(a = eval('c'), b = 1, ...c) {} return f(); }));
+t(E(function() { function f(a = function() { return b; }(), b = 1) {} return f(); }));
+t(E(function() { function f(a = (() => eval('b'))(), b = 1) {} return f(); }));
+t(E(function() { function f(a = new class { m() { return b; } }().m(), b = 1) {} return f(); }));
+t(E(function() { function f(a = class { static x = b; }, b = 1) {} return f(); }));
+t(E(function() { var f = (a = (() => b)(), b = 1) => 0; return f(); }));
+t(E(function() { var o = { m(a = (() => b)(), b = 1) {} }; return o.m(); }));
+t(E(function() { function* g(a = (() => b)(), b = 1) {} return g(); }));
+t(E(function() { function f(a = (() => b)(), [b] = [1]) {} return f(); }));
+t(E(function() { function f(a = (() => b)(), ...b) {} return f(); }));
+/* What stays as it was. */
+t(E(function() { function f(a = () => b, b = 1) { return a(); } return f(); }));
+t(E(function() { function f(a = () => b, b = 1) { b = 2; return a(); } return f(); }));
+t(E(function() { function f(a = () => b, b = 1) { return a; } return f()(); }));
+t(E(function() { function f(a = (() => b)(), b = 1) { return a; } return f(4); }));
+t(E(function() { function f(a = eval('var z = 3'), b = z) { return b; } return f(); }));
+t(E(function() { function f(a, b = () => a, c = b()) { return c; } return f(8); }));
+t(E(function() { function outer() { function f(a = () => b, b = 7) { return a(); } return f(); } return outer(); }));
+t(E(function() { function f({x} = {x: 2}, y = () => x) { return y(); } return f(); }));
+t(E(function() { function f(a, b = () => a) { var c = a + 1; return [b(), c].join(); } return f(1); }));
+t(E(function() { var log = []; function* g(a = log.push('a'), b = (() => log.push('b'))()) { log.push('body'); } var it = g(); log.push('made'); it.next(); return log.join(); }));
+var log = [];
+async function h(a = log.push('a'), b = (() => log.push('b'))()) { log.push('body'); }
+h();
+log.push('after');
+t(log.join());
+(async function(a = (() => b)(), b = 1) {})().catch(function(e) { t(e.name + ': ' + e.message); });
+</script>

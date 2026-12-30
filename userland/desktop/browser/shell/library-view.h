@@ -11,7 +11,8 @@
  * folders, and on the right a search field with what is chosen below it: the
  * pages visited under a heading for each day (with "Clear History..." beside
  * the search, and the card that asks which time to clear), or what a folder
- * of bookmarks holds.  It draws one frame into a canvas and says what the
+ * of bookmarks holds (with "New Folder" beside the search, the sheets that
+ * edit, add and move, and the question before a folder with bookmarks goes).  It draws one frame into a canvas and says what the
  * person chose.  It knows no window, no thread and no file, so that a host test
  * draws it into pictures.
  */
@@ -35,6 +36,35 @@
 #define LIBRARY_MENU_COPY		3U
 #define LIBRARY_MENU_REMOVE		4U
 #define LIBRARY_MENU_REMOVE_SITE	5U
+#define LIBRARY_MENU_EDIT		6U
+#define LIBRARY_MENU_MOVE		7U
+#define LIBRARY_MENU_DELETE		8U
+#define LIBRARY_MENU_FOLDER_RENAME	9U
+#define LIBRARY_MENU_FOLDER_DELETE	10U
+#define LIBRARY_MENU_FOLDER_NEW		11U
+#define LIBRARY_MENU_IMPORT		12U
+#define LIBRARY_MENU_EXPORT		13U
+
+/* The room inside a panel, and the space between its parts. */
+#define LIBRARY_PADDING			12
+#define LIBRARY_GAP			8
+
+/* The widgets' numbers of the right panel (library-view.c, library-sheet.c). */
+#define LIBRARY_ID_SEARCH		1U
+#define LIBRARY_ID_LIST			2U
+#define LIBRARY_ID_CLEAR_OPEN		3U
+#define LIBRARY_ID_SPAN			4U
+#define LIBRARY_ID_CLEAR		5U
+#define LIBRARY_ID_CANCEL		6U
+#define LIBRARY_ID_PLACE		7U
+#define LIBRARY_ID_NAME			8U
+#define LIBRARY_ID_ADDRESS		9U
+#define LIBRARY_ID_SAVE			10U
+#define LIBRARY_ID_NEW_FOLDER		11U
+#define LIBRARY_ID_MOVE_LIST		12U
+#define LIBRARY_ID_MOVE			13U
+#define LIBRARY_ID_DIALOG		14U
+#define LIBRARY_ID_MORE			15U
 
 /* The most glass panels the window lists. */
 #define LIBRARY_PANELS			2U
@@ -45,7 +75,7 @@
 #define LIBRARY_ID_PANES		30U
 
 /* The most rows the rows' menu has. */
-#define LIBRARY_MENU_ROWS		6U
+#define LIBRARY_MENU_ROWS		7U
 
 /* The room of a host, and of the menu's words that name one. */
 #define LIBRARY_HOST_MAX	512U
@@ -65,6 +95,16 @@ enum library_span {
 /* The number of them. */
 #define LIBRARY_SPANS			4
 
+/* What stands in the right panel in place of the search and the list (library-sheet.c). */
+enum library_sheet {
+	LIBRARY_SHEET_NONE,
+	LIBRARY_SHEET_CLEAR,		/* how far back to clear the history */
+	LIBRARY_SHEET_EDIT,		/* a bookmark's name and URL, or a folder's name */
+	LIBRARY_SHEET_FOLDER,		/* a new folder's name */
+	LIBRARY_SHEET_MOVE,		/* the folder an item goes to */
+	LIBRARY_SHEET_DELETE		/* whether a folder with bookmarks in it goes */
+};
+
 /* What the person chose in a frame. */
 enum library_act_kind {
 	LIBRARY_ACT_NONE,
@@ -72,13 +112,17 @@ enum library_act_kind {
 	LIBRARY_ACT_OPEN_BEHIND,	/* the page in a new tab behind */
 	LIBRARY_ACT_COPY,		/* the page's URL to the clipboard */
 	LIBRARY_ACT_ERASE,		/* visits taken out of the history */
-	LIBRARY_ACT_MENU		/* the rows' menu, at a point of the window */
+	LIBRARY_ACT_MENU,		/* the rows' menu, at a point of the window */
+	LIBRARY_ACT_CHANGE,		/* a change of the bookmarks, answered by library_view_answer */
+	LIBRARY_ACT_IMPORT,		/* a file of bookmarks to choose and read */
+	LIBRARY_ACT_EXPORT		/* a file to choose and write the bookmarks to */
 };
 
 struct library_act {
 	enum library_act_kind kind;
 	const char *url;		/* the view's, until its next change */
 	struct history_erase erase;	/* what to take out; its words are the view's */
+	struct bookmark_change change;	/* what to change; its words are the view's */
 	int x;				/* where the menu goes, in the window's units */
 	int y;
 };
@@ -105,12 +149,29 @@ struct library_view {
 	char message[256];		/* why the last removal failed, under the search ("" for none) */
 	char erase_host[LIBRARY_HOST_MAX];
 	char menu_label[LIBRARY_LABEL_MAX];
-	int asking;			/* the card that asks what to clear shows in place of the list */
+	int sheet;			/* what shows in place of the list (enum library_sheet) */
+	uint32_t target;		/* the item the sheet edits, moves or removes, or the folder a new one goes in */
+	int target_folder;		/* the item edited is a folder */
+	struct kl_field name;		/* the sheet's name, and the address of a bookmark */
+	struct kl_text_area address;
+	char change_title[KL_FIELD_MAX];	/* the words of the change asked */
+	char *change_url;
+	int changing;			/* a change of the bookmarks waits for its answer */
+	int sheet_sent;			/* the sheet shown asked for it */
+	int on_list;			/* the list has the keyboard */
+	struct kl_list move_list;	/* the folders of the sheet that moves */
+	struct bookmark_change wanted;	/* a change a key or a menu asked, for the next frame */
+	long removed_row;		/* the row chosen again after a change takes its item out, or -1 */
+	int menu_side;			/* the menu asked is a folder's of the left panel */
+	uint32_t side_menu;		/* which (0 the root) */
 	int span;			/* what it clears (enum library_span) */
 	int on_clear;			/* "Clear History..." has the keyboard */
 	int menu_wanted;		/* a menu was asked at a point, for the next frame */
 	int menu_x;
 	int menu_y;
+	int menu_more;			/* the menu asked is the button's beside the search */
+	int choosing;			/* a file is being chosen, read or written (the owner sets it) */
+	char notice[256];		/* what a reading of a file did, under the search ("" for none) */
 
 	/* The bookmarks, the program's (NULL while not read), and why they could not be read, or 0. */
 	const struct bookmark_list *bookmarks;
@@ -181,6 +242,22 @@ void library_view_erased(struct library_view *view, int error);
 /* The person does something new: the last failure's word goes. */
 void library_view_quiet(struct library_view *view);
 
+/*
+ * The change asked (LIBRARY_ACT_CHANGE) is over, with an errno value when it
+ * failed, and the id of what it added, or 0.  The new bookmarks have been taken
+ * before this.  After a success the sheet goes; a failure keeps it with why.
+ */
+void library_view_answer(struct library_view *view, int error, uint32_t id);
+
+/*
+ * A reading of a file of bookmarks is over (the new bookmarks have been taken
+ * before this): a success says how many pages came in, a failure why.
+ */
+void library_view_imported(struct library_view *view, enum bookmark_import outcome, size_t imported);
+
+/* A writing of the bookmarks to a file is over, with an errno value when it failed. */
+void library_view_exported(struct library_view *view, int error);
+
 /* Asks for the rows' menu at a point of the window (the right button); the next frame chooses the row under it. */
 void library_view_context(struct library_view *view, int x, int y);
 
@@ -209,6 +286,25 @@ size_t library_view_panels(const struct library_view *view, int width, int heigh
  * order when the bookmarks change, returning 0 or ENOMEM, and draws the panel.
  */
 int library_side_build(struct library_view *view);
+int library_side_row_at(const struct library_view *view, const struct kl_style *style, const struct kl_rect *panel, int x, int y, uint32_t *folder);
 void library_side_draw(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel);
+
+/*
+ * The sheets (library-sheet.c), for library-view.c: draws the one shown, shows
+ * the card that clears the history, the one that edits an item, the one that
+ * adds a folder to a folder, the one that moves an item or the question before
+ * a folder goes, and takes the sheet away.
+ */
+void library_sheet_draw(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel, struct library_act *act);
+void library_sheet_clear(struct library_view *view);
+void library_sheet_edit(struct library_view *view, uint32_t id);
+void library_sheet_folder(struct library_view *view, uint32_t parent);
+void library_sheet_move(struct library_view *view, uint32_t id);
+void library_sheet_delete(struct library_view *view, uint32_t id);
+void library_sheet_dialog(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, struct library_act *act);
+void library_sheet_close(struct library_view *view);
+
+/* A removal of the history starts from a row (library-view.c). */
+void library_view_erasing(struct library_view *view, long index);
 
 #endif

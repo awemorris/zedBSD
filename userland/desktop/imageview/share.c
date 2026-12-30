@@ -16,6 +16,9 @@
  * image's type, its chosen default first (files/apps.c).  Nothing here
  * draws or knows about the window.
  *
+ * An image already in a trash is left where it is, as Files leaves it: a
+ * second move would rename it and lose where it was.
+ *
  * The images moved to the trash are remembered, so that Undo can put them
  * back where they were: never over a file that is there, and the trash's
  * record of one goes only once it is back.
@@ -122,7 +125,8 @@ iv_share_wallpaper(
  * Moves a file to its trash (the home trash, or its volume's), with the
  * record of where it was, and writes where it went in the trash.
  *
- * Returns 0, or an errno value with the file where it was.
+ * Returns 0, EALREADY for a file that is in a trash already (nothing is
+ * changed), or another errno value with the file where it was.
  */
 int
 iv_share_trash(
@@ -132,6 +136,7 @@ iv_share_trash(
 {
 	struct stat status;
 	char absolute[FM_OPS_PATH_MAX];
+	char trash[FM_OPS_PATH_MAX];
 	int error;
 
 	/* Only a file that is there. */
@@ -143,6 +148,18 @@ iv_share_trash(
 	error = share_absolute(path, absolute, sizeof(absolute));
 	if (error != 0)
 		return error;
+
+	/* A file among a trash's files is in the trash already. */
+	error = fm_trash_of(absolute, trash, sizeof(trash));
+	if (error == 0)
+		return EALREADY;
+
+	/* The path as given too: a home reached through a link names its trash by the link. */
+	if (path[0] == '/') {
+		error = fm_trash_of(path, trash, sizeof(trash));
+		if (error == 0)
+			return EALREADY;
+	}
 
 	/* The file into its trash. */
 	error = share_trash_place(absolute, &status, trashed, size);

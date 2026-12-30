@@ -28,6 +28,8 @@
 #define CONTAINER_AUDIO_M4A	3U	/* audio/x-m4a */
 #define CONTAINER_VIDEO_MKV	4U	/* video/x-matroska */
 #define CONTAINER_AUDIO_WAV	5U	/* audio/wav, audio/wave, audio/x-wav, audio/vnd.wave */
+#define CONTAINER_AUDIO_MPEG	6U	/* audio/mpeg, audio/mp3, audio/x-mp3 */
+#define CONTAINER_AUDIO_FLAC	7U	/* audio/flac, audio/x-flac */
 
 /* What one codecs item is: the value media_classify_item reports. */
 #define ITEM_NO			0U	/* a codec that is not decoded */
@@ -567,6 +569,21 @@ media_container_of(
 		same = media_equals_nocase(subtype, subtype_length, "vnd.wave");
 		if (same != 0)
 			return CONTAINER_AUDIO_WAV;
+		same = media_equals_nocase(subtype, subtype_length, "mpeg");
+		if (same != 0)
+			return CONTAINER_AUDIO_MPEG;
+		same = media_equals_nocase(subtype, subtype_length, "mp3");
+		if (same != 0)
+			return CONTAINER_AUDIO_MPEG;
+		same = media_equals_nocase(subtype, subtype_length, "x-mp3");
+		if (same != 0)
+			return CONTAINER_AUDIO_MPEG;
+		same = media_equals_nocase(subtype, subtype_length, "flac");
+		if (same != 0)
+			return CONTAINER_AUDIO_FLAC;
+		same = media_equals_nocase(subtype, subtype_length, "x-flac");
+		if (same != 0)
+			return CONTAINER_AUDIO_FLAC;
 	}
 
 	/* Any other MIME type is not taken. */
@@ -712,9 +729,11 @@ media_judge(
 	if (container == CONTAINER_NONE)
 		return MEDIA_TYPE_NO;
 
-	/* A type with no codecs is a maybe: the container is known and what is in it is not. */
+	/* A type with no codecs is a maybe: the container is known and what is in it is not.  MPEG audio's and FLAC's types name their codec. */
 	if (codecs->length == 0U) {
 		*kinds = major;
+		if (container == CONTAINER_AUDIO_MPEG || container == CONTAINER_AUDIO_FLAC)
+			return MEDIA_TYPE_PROBABLY;
 		return MEDIA_TYPE_MAYBE;
 	}
 
@@ -756,10 +775,22 @@ media_judge(
 		if (trim_start == trim_end)
 			return MEDIA_TYPE_NO;
 
-		/* Judges the item: a WAVE file's one codec is its format tag 1, uncompressed sound. */
+		/* Judges the item: a WAVE file's one codec is its format tag 1, uncompressed sound; MPEG audio's is mp3; FLAC's is flac. */
 		kind = 0U;
 		if (container == CONTAINER_AUDIO_WAV) {
 			same = media_equals_exact(codecs->text + trim_start, trim_end - trim_start, "1");
+			if (same == 0)
+				return MEDIA_TYPE_NO;
+			kind = MEDIA_TYPE_AUDIO;
+			item_answer = ITEM_OK;
+		} else if (container == CONTAINER_AUDIO_MPEG) {
+			same = media_equals_exact(codecs->text + trim_start, trim_end - trim_start, "mp3");
+			if (same == 0)
+				return MEDIA_TYPE_NO;
+			kind = MEDIA_TYPE_AUDIO;
+			item_answer = ITEM_OK;
+		} else if (container == CONTAINER_AUDIO_FLAC) {
+			same = media_equals_exact(codecs->text + trim_start, trim_end - trim_start, "flac");
 			if (same == 0)
 				return MEDIA_TYPE_NO;
 			kind = MEDIA_TYPE_AUDIO;
