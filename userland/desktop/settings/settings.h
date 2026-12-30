@@ -31,6 +31,7 @@
 #include "timezone.h"
 #include "licenses-load.h"
 
+#include "userland/desktop/open-with/open-with.h"
 #include "userland/desktop/libonline/control.h"
 
 #include <keiland/keiland.h>
@@ -261,6 +262,7 @@ enum se_page_id {
 	SE_PAGE_APPEARANCE,
 	SE_PAGE_WALLPAPER,
 	SE_PAGE_NOTIFICATIONS,
+	SE_PAGE_APPS,
 	SE_PAGE_SOUND,
 	SE_PAGE_DISPLAY,
 	SE_PAGE_LANGUAGES,
@@ -1841,6 +1843,33 @@ struct se_licenses {
 	int line_height;
 };
 
+/* The rows of the Default Apps page. */
+#define SE_APPS_KINDS		6
+
+/*
+ * One row of Default Apps as last read: the applications its buttons name
+ * (its sample type's, and the choice when no list has it), the one in use
+ * (-1 none), and whether the row's other types open with another.
+ */
+struct se_apps_row {
+	struct ow_way ways[OW_WAYS + 1];
+	int count;
+	int current;
+	int differs;
+};
+
+/*
+ * The Default Apps page (page-apps.c): its rows, whether they are read
+ * (cleared when the page is left or the window comes forward), whether any
+ * type has a choice, and the error of the last change (0 none).
+ */
+struct se_apps {
+	struct se_apps_row rows[SE_APPS_KINDS];
+	int loaded;
+	int chosen;
+	int failed;
+};
+
 /*
  * Settings in one window: the page shown and its history, the list's and
  * the page's scroll, what the last frame drew, and what the pointer is
@@ -1951,6 +1980,9 @@ struct se_app {
 
 	/* About's Licenses view (page-licenses.c). */
 	struct se_licenses licenses;
+
+	/* The Default Apps page (page-apps.c). */
+	struct se_apps apps;
 
 	/* The titlebar's search and what it found. */
 	struct se_search search;
@@ -2302,6 +2334,8 @@ void se_input_drag(struct se_app *app, int index, int x, unsigned phase);
 int se_power_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 int se_notifications_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_notifications_press(struct se_app *app, int index);
+int se_apps_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+void se_apps_press(struct se_app *app, int index);
 void se_power_drag(struct se_app *app, int index, int x, unsigned phase);
 
 /* The sound's volume (sound.c), and its page's controls (hit indices). */

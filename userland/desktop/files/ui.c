@@ -283,6 +283,10 @@ fm_ui_event(
 	case FM_EVENT_FOCUS:
 		app->focused = event->focused;
 		app->dirty = 1;
+
+		/* Back in front, the menu's ways to open are read again (Settings may have changed them). */
+		if (event->focused)
+			app->menu_openers_path[0] = '\0';
 		break;
 	case FM_EVENT_ACTION:
 		fm_ui_action(app, event->action);

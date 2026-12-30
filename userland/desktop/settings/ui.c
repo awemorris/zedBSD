@@ -221,6 +221,12 @@ se_ui_event(
 	case SE_EVENT_FOCUS:
 		/* The chosen page's row is drawn in the accent only while the window has the focus. */
 		ui_focus(app, event->focused);
+
+		/* Default Apps reads its choices again, which Files may have changed. */
+		if (event->focused && app->page == SE_PAGE_APPS) {
+			app->apps.loaded = 0;
+			app->dirty = 1;
+		}
 		break;
 	case SE_EVENT_ACTION:
 		se_ui_action(app, event->action);
@@ -374,6 +380,9 @@ se_ui_go(
 	 */
 	app->logged_count = -1;
 	app->dirty = 1;
+
+	/* Default Apps reads its choices again when it is entered. */
+	app->apps.loaded = 0;
 
 	/* The keyboard's ring belongs to the page's controls: it goes with them. */
 	app->key_shown = 0;
@@ -2007,6 +2016,7 @@ ui_back(
 	app->page = app->history[app->history_index];
 	app->page_scroll = 0;
 	app->reveal = 1;
+	app->apps.loaded = 0;
 	app->dirty = 1;
 	se_log("PAGE %s back", se_pages[app->page].word);
 }
@@ -2030,6 +2040,7 @@ ui_forward(
 	app->page = app->history[app->history_index];
 	app->page_scroll = 0;
 	app->reveal = 1;
+	app->apps.loaded = 0;
 	app->dirty = 1;
 	se_log("PAGE %s forward", se_pages[app->page].word);
 }
