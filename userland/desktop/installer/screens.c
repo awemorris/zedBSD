@@ -77,6 +77,9 @@ enum screen_id {
 	SCREEN_ID_PAGE_AFTER,
 	SCREEN_ID_LICENSE_CLOSE,
 	SCREEN_ID_FIELD,
+	SCREEN_ID_PIN,
+	SCREEN_ID_PIN_GO,
+	SCREEN_ID_PIN_KEY,
 	SCREEN_ID_AUTOLOGIN,
 	SCREEN_ID_ERASE,
 	SCREEN_ID_START_OVER,
@@ -103,7 +106,7 @@ static const char *const screen_steps[][2] = {
 };
 
 /* The dots of the steps: the screens a person walks (S9 to S11 are the end's). */
-#define SCREEN_WALKED		8
+#define SCREEN_WALKED		10
 
 static void screen_ground(struct inst_app *app, struct kl_rect *panel);
 static int screen_title(struct inst_app *app, const struct kl_rect *panel, const char *title, const char *summary);
@@ -129,6 +132,10 @@ static int screen_free_size(struct inst_app *app, const struct inst_disk *disk, 
 static int screen_items(struct inst_app *app, int x, int top, int width);
 static int screen_license(struct inst_app *app, int x, int top, int width);
 static int screen_user(struct inst_app *app, int x, int top, int width);
+static int screen_pin(struct inst_app *app, int x, int top, int width);
+static void screen_pin_digit(struct kl_field *field, char digit);
+static void screen_pin_erase(struct kl_field *field);
+static int screen_password(struct inst_app *app, int x, int top, int width);
 static int screen_confirm(struct inst_app *app, int x, int top, int width);
 static void screen_confirm_free(struct inst_app *app, const struct inst_disk *disk, int x, int *top, int width);
 static int screen_agree(struct inst_app *app, int x, int top, const char *words);
@@ -420,6 +427,10 @@ screen_body(
 		return screen_items(app, x, top, width);
 	case INST_S7A:
 		return screen_user(app, x, top, width);
+	case INST_S7B:
+		return screen_pin(app, x, top, width);
+	case INST_S7C:
+		return screen_password(app, x, top, width);
 	case INST_S8:
 		return screen_confirm(app, x, top, width);
 	case INST_S9:
@@ -1839,7 +1850,7 @@ screen_license(
 	return baseline;
 }
 
-/* S7a: the user, the passwords, the automatic login and the computer's name. */
+/* S7a: the user, the automatic login and the computer's name. */
 static int
 screen_user(
 	struct inst_app *app,
@@ -1856,11 +1867,7 @@ screen_user(
 	theme = app->style.theme;
 	y = screen_field_row(app, 0U, x, top, width, kl_tr("User name"), &app->user, kl_tr("small letters, such as alice"), "user");
 	y = screen_field_row(app, 1U, x, y, width, kl_tr("Full name"), &app->fullname, kl_tr("Optional"), "fullname");
-	y = screen_field_row(app, 2U, x, y, width, kl_tr("Password"), &app->password, kl_tr("The user's password"), "password");
-	y = screen_field_row(app, 3U, x, y, width, kl_tr("Password again"), &app->password_again, kl_tr("The same again"), "password-again");
-	y = screen_field_row(app, 4U, x, y, width, kl_tr("Root's password"), &app->root_password, kl_tr("The administrator's password"), "root-password");
-	y = screen_field_row(app, 5U, x, y, width, kl_tr("Root's password again"), &app->root_password_again, kl_tr("The same again"), "root-password-again");
-	y = screen_field_row(app, 6U, x, y, width, kl_tr("Computer's name"), &app->hostname, "zedbsd", "hostname");
+	y = screen_field_row(app, 2U, x, y, width, kl_tr("Computer's name"), &app->hostname, "zedbsd", "hostname");
 
 	/* The automatic login: the installed system always starts at the desktop's login. */
 	(void)kl_row(&app->style, x - 20, y, width + 20, kl_tr("Log in automatically"), "", 1);
@@ -1879,6 +1886,214 @@ screen_user(
 	/* The user's rights. */
 	y = screen_lines(app, x, y + 8, width, kl_tr("The user is an administrator of the installed system (the wheel group)."), SCREEN_TEXT_SMALL, 0,
 			 theme->text_secondary, 2);
+
+	/* Reports the edge below. */
+	return y;
+}
+
+/*
+ * S7b: the PIN in a card: its field with the arrow at its right, a line that
+ * says what is expected, and the keys 1 to 9, OK, 0 and erase.
+ */
+static int
+screen_pin(
+	struct inst_app *app,
+	int x,
+	int top,
+	int width)
+{
+	/* The keys in order: the digits, OK ('o'), 0 and erase ('e'). */
+	static const char keys[] = "123456789o0e";
+	static const char *const names[] = {
+		"pin-1", "pin-2", "pin-3", "pin-4", "pin-5", "pin-6", "pin-7", "pin-8", "pin-9", "pin-ok", "pin-0", "pin-erase"
+	};
+	const struct kl_theme *theme;
+	struct kl_field *field;
+	const char *placeholder;
+	const char *note;
+	const char *label;
+	kl_color color;
+	struct kl_rect rect;
+	char digit[2];
+	unsigned changes;
+	unsigned i;
+	int card_width;
+	int card_height;
+	int inner_x;
+	int inner_width;
+	int key_width;
+	int submit;
+	int chosen;
+	int pressed;
+	int y;
+
+	/* The card, in the middle of the pane. */
+	theme = app->style.theme;
+	card_width = width;
+	if (card_width > 380)
+		card_width = 380;
+	card_height = SCREEN_PAD + 40 + 8 + 20 + 6 + 4 * 40 + 3 * 6 + SCREEN_PAD;
+	rect.x = x + (width - card_width) / 2;
+	rect.y = top;
+	rect.width = card_width;
+	rect.height = card_height;
+	kl_canvas_round(&app->canvas, (float)rect.x, (float)rect.y, (float)rect.width, (float)rect.height, theme->card_radius, theme->card);
+	kl_canvas_round_border(&app->canvas, (float)rect.x, (float)rect.y, (float)rect.width, (float)rect.height, theme->card_radius, 1.0f,
+			       theme->card_edge);
+	inner_x = rect.x + SCREEN_PAD;
+	inner_width = card_width - 2 * SCREEN_PAD;
+	y = top + SCREEN_PAD;
+
+	/* The field of the typing shown, which holds the keyboard from the start. */
+	field = &app->pin;
+	placeholder = kl_tr("New PIN");
+	if (app->pin_second) {
+		field = &app->pin_again;
+		placeholder = kl_tr("The same digits again");
+	}
+	if (app->pin_focus) {
+		kl_ui_set_focus(app->ui, SCREEN_ID_PIN, 0U);
+		app->pin_focus = 0;
+	}
+	rect.x = inner_x;
+	rect.y = y;
+	rect.width = inner_width - 60;
+	rect.height = 40;
+	changes = kl_field(app->ui, &app->style, SCREEN_ID_PIN, &rect, field, placeholder);
+	inst_control(app, "pin", &rect, 1);
+	if (changes != 0U)
+		app->dirty = 1;
+	submit = 0;
+	if ((changes & KL_FIELD_SUBMITTED) != 0U)
+		submit = 1;
+
+	/* The arrow at its right. */
+	rect.x = inner_x + inner_width - 52;
+	rect.width = 52;
+	pressed = kl_button(app->ui, &app->style, SCREEN_ID_PIN_GO, &rect, "\xe2\x86\x92", KL_BUTTON_PRIMARY);
+	inst_control(app, "pin-go", &rect, 1);
+	if (pressed)
+		submit = 1;
+	y += 40 + 8;
+
+	/* The line under them, whose room stays also when there is nothing to say. */
+	note = NULL;
+	color = theme->text_secondary;
+	switch (app->pin_note) {
+	case INST_PIN_AGAIN:
+		note = kl_tr("Type it once more.");
+		break;
+	case INST_PIN_SHAPE:
+		note = kl_tr("Use four to six digits.");
+		color = theme->bad;
+		break;
+	case INST_PIN_DIFFER:
+		note = kl_tr("The two do not match. Choose again.");
+		color = theme->bad;
+		break;
+	default:
+		break;
+	}
+	if (note != NULL)
+		(void)kl_text_draw_fit(&app->text, &app->canvas, inner_x, kl_text_center(SCREEN_TEXT_SMALL, y, 20), note, SCREEN_TEXT_SMALL, 0,
+				       inner_width, color);
+	y += 20 + 6;
+
+	/* The keys, three across. */
+	key_width = (inner_width - 2 * 6) / 3;
+	chosen = -1;
+	for (i = 0; keys[i] != '\0'; i++) {
+		rect.x = inner_x + (int)(i % 3U) * (key_width + 6);
+		rect.y = y + (int)(i / 3U) * (40 + 6);
+		rect.width = key_width;
+		rect.height = 40;
+		digit[0] = keys[i];
+		digit[1] = '\0';
+		label = digit;
+		if (keys[i] == 'o')
+			label = "OK";
+		if (keys[i] == 'e')
+			label = "\xe2\x86\x90";
+		pressed = kl_button(app->ui, &app->style, SCREEN_ID_PIN_KEY + 100U * (i + 1U), &rect, label, 0U);
+		inst_control(app, names[i], &rect, 1);
+		if (pressed)
+			chosen = (int)i;
+	}
+
+	/* What was pressed is done once every key is drawn (the field it changes may be another then). */
+	if (chosen >= 0) {
+		app->pin_focus = 1;
+		app->dirty = 1;
+		if (keys[chosen] == 'o') {
+			submit = 1;
+		} else if (keys[chosen] == 'e') {
+			screen_pin_erase(field);
+		} else {
+			screen_pin_digit(field, keys[chosen]);
+		}
+	}
+	if (submit)
+		inst_pin_submit(app);
+
+	/* Reports the edge below the card. */
+	return top + card_height;
+}
+
+/* Types a digit into a field of the PIN; a full field takes no more. */
+static void
+screen_pin_digit(
+	struct kl_field *field,
+	char digit)
+{
+	char typed[16];
+	size_t length;
+
+	/* The text with the digit after it; the field's limit cuts it. */
+	length = field->length;
+	if (length + 2U > sizeof(typed))
+		return;
+	memcpy(typed, field->text, length);
+	typed[length] = digit;
+	typed[length + 1U] = '\0';
+	kl_field_set(field, typed);
+	memset(typed, 0, sizeof(typed));
+}
+
+/* Takes the last character from a field of the PIN. */
+static void
+screen_pin_erase(
+	struct kl_field *field)
+{
+	char kept[16];
+	size_t length;
+
+	/* The text without its last character (all of its bytes). */
+	length = field->length;
+	while (length > 0U && ((unsigned char)field->text[length - 1U] & 0xc0U) == 0x80U)
+		length--;
+	if (length > 0U)
+		length--;
+	if (length + 1U > sizeof(kept))
+		return;
+	memcpy(kept, field->text, length);
+	kept[length] = '\0';
+	kl_field_set(field, kept);
+	memset(kept, 0, sizeof(kept));
+}
+
+/* S7c: the password, typed twice. */
+static int
+screen_password(
+	struct inst_app *app,
+	int x,
+	int top,
+	int width)
+{
+	int y;
+
+	/* The two fields. */
+	y = screen_field_row(app, 3U, x, top, width, kl_tr("Password"), &app->password, kl_tr("The user's password"), "password");
+	y = screen_field_row(app, 4U, x, y, width, kl_tr("Password again"), &app->password_again, kl_tr("The same again"), "password-again");
 
 	/* Reports the edge below. */
 	return y;
@@ -1942,7 +2157,9 @@ screen_confirm(
 	unsigned i;
 	unsigned removed;
 	int dependency;
+	const char *root;
 	int damaged;
+	int sudo;
 	int y;
 
 	/* The disk. */
@@ -2017,6 +2234,14 @@ screen_confirm(
 	/* The user's line. */
 	(void)snprintf(line, sizeof(line), "%s%s%s", app->user.text, separator, automatic);
 	screen_summary_row(app, x, &y, width, kl_tr("User"), line);
+	screen_summary_row(app, x, &y, width, kl_tr("Sign-in"), kl_tr("PIN and a password"));
+
+	/* Root is locked where sudo is installed, and has the user's password elsewhere. */
+	root = kl_tr("The user's password");
+	sudo = inst_catalog_has(&app->catalog, app->catalog.sudo_unit);
+	if (sudo)
+		root = kl_tr("Locked. Use sudo.");
+	screen_summary_row(app, x, &y, width, kl_tr("Root"), root);
 	screen_summary_row(app, x, &y, width, kl_tr("Computer's name"), app->hostname.text);
 
 	/* The whole disk's erasure, or the deletion of the partitions listed, agreed. */
@@ -2350,7 +2575,7 @@ screen_done(
 	y = screen_card(app, x, y, width, kl_tr("Start the installed system"), words, theme->accent);
 
 	/* The user. */
-	(void)kl_tr_format(words, sizeof(words), kl_tr("Log in as {1} with the password you chose."), app->installed_user, (const char *)NULL);
+	(void)kl_tr_format(words, sizeof(words), kl_tr("Log in as {1} with the PIN or the password you chose."), app->installed_user, (const char *)NULL);
 	y = screen_lines(app, x, y + SCREEN_GAP, width, words, SCREEN_TEXT, 0, theme->text, 2);
 
 	/* The drive this system was started from. */
@@ -2410,7 +2635,15 @@ screen_titles(
 		break;
 	case INST_S7A:
 		*title = kl_tr("User");
-		*summary = kl_tr("The user, the passwords and the computer's name");
+		*summary = kl_tr("The user and the computer's name");
+		break;
+	case INST_S7B:
+		*title = kl_tr("Choose a PIN");
+		*summary = kl_tr("Four to six digits to sign in with.");
+		break;
+	case INST_S7C:
+		*title = kl_tr("Password");
+		*summary = kl_tr("For SSH, the text screen, and when the PIN cannot be used.");
 		break;
 	case INST_S8:
 		*title = kl_tr("Confirm");

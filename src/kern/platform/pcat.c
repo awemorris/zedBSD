@@ -41,6 +41,10 @@
 #include <drivers/typec/ucsi-acpi.h>
 #endif
 
+#if CONFIG_DRIVER_TPM
+#include <drivers/tpm/tpm-acpi.h>
+#endif
+
 #if CONFIG_DRIVER_PCI_ACE
 #include <drivers/audio/pci-ace.h>
 #endif
@@ -247,6 +251,9 @@ kern_platform_init(
 	unsigned slot;
 	unsigned i;
 	int err;
+#if CONFIG_DRIVER_TPM && CONFIG_DRIVER_ACPI
+	int tpm_error;
+#endif
 
 	count = 0;
 
@@ -339,6 +346,19 @@ kern_platform_init(
 	if (drv_pci_ace_driver_register() != 0)
 		kern_logf("pci: ACE audio driver registration failed\n");
 #endif
+
+	/*
+	 * Looks for the TPM 2.0 the firmware describes, once the namespace
+	 * that holds its device is loaded.  The driver says why it leaves a
+	 * chip alone; a machine without a TPM says nothing.
+	 */
+#if CONFIG_DRIVER_TPM && CONFIG_DRIVER_ACPI
+	if (err == 0) {
+		tpm_error = drv_tpm_acpi_attach();
+		if (tpm_error == 0)
+			kern_log_boot_step("the TPM is attached");
+	}
+#endif /* CONFIG_DRIVER_TPM && CONFIG_DRIVER_ACPI */
 
 	/*
 	 * Starts the USB-C connectors' UCSI driver on the

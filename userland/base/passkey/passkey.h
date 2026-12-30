@@ -41,6 +41,8 @@
 #define PASSKEY_OP_AUTH_FIDO2	13
 #define PASSKEY_OP_KEY_OWNER	14
 #define PASSKEY_OP_SET_METHODS	15
+/* The PIN and, unless empty, the password, both set without the old ones (sessiond confirmed the person). */
+#define PASSKEY_OP_SET_PIN	16
 
 /* The file, its first line, and the version this passkey writes. */
 #ifndef PASSKEY_FILE
@@ -50,9 +52,8 @@
 #define PASSKEY_VERSION		1
 
 /*
- * The fewest and most digits of a PIN (four, so that the PIN a new account
- * is given, 0000, is one), the most security keys of an account, and a
- * key's reference's size (with its NUL).
+ * The fewest and most digits of a PIN (four at least), the most security
+ * keys of an account, and a key's reference's size (with its NUL).
  */
 #define PASSKEY_PIN_MIN		4U
 #define PASSKEY_PIN_DIGITS	6U

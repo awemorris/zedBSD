@@ -325,6 +325,9 @@ mikuscape_make_list(MIKUSCAPE_BROWSER_SOURCES userland/desktop/libbrowser/source
 mikuscape_make_list(MIKUSCAPE_BROWSER_POSIX_SOURCES userland/desktop/libbrowser/sources.mk LIBBROWSER_OS_SOURCES)
 mikuscape_make_list(MIKUSCAPE_BROWSER_POSIX_NET_SOURCES userland/desktop/libbrowser/sources.mk LIBBROWSER_OS_NET_SOURCES)
 list(REMOVE_ITEM MIKUSCAPE_BROWSER_SOURCES ${MIKUSCAPE_BROWSER_POSIX_SOURCES} ${MIKUSCAPE_BROWSER_POSIX_NET_SOURCES})
+# Windows has no EGL and OpenGL ES: WebGL's bindings answer that there is none.
+mikuscape_make_list(MIKUSCAPE_BROWSER_WEBGL_NONE_SOURCES userland/desktop/libbrowser/sources.mk LIBBROWSER_WEBGL_NONE_SOURCES)
+list(APPEND MIKUSCAPE_BROWSER_SOURCES ${MIKUSCAPE_BROWSER_WEBGL_NONE_SOURCES})
 set(MIKUSCAPE_BROWSER_WIN32_SOURCES
 	userland/desktop/libbrowser/base/os-win32.c
 	userland/desktop/libbrowser/base/os-system-win32.c

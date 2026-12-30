@@ -29,7 +29,7 @@
  * its driver when the instance can ask for them, and always the vendor, the
  * device and the pipeline cache UUID of its properties.
  */
-struct share_identity {
+struct gpu_share_identity {
 	int has_uuid;
 	uint8_t device_uuid[VK_UUID_SIZE];
 	uint8_t driver_uuid[VK_UUID_SIZE];
@@ -52,7 +52,7 @@ struct gpu_share {
 	PFN_vkGetMemoryFdKHR get_memory_fd;
 
 	/* What tells the maker's physical device apart, for a user of an image to be matched with it. */
-	struct share_identity identity;
+	struct gpu_share_identity identity;
 };
 
 const char *const gpu_share_extensions[GPU_SHARE_EXTENSIONS] = {
@@ -67,13 +67,13 @@ const char *const gpu_share_instance_extensions[GPU_SHARE_INSTANCE_EXTENSIONS] =
 
 static int share_error(VkResult error);
 static int share_device_offers(VkPhysicalDevice physical);
-static void share_identify(VkInstance instance, VkPhysicalDevice physical, struct share_identity *identity);
-static int share_same(const struct share_identity *first, const struct share_identity *second);
+static void share_identify(VkInstance instance, VkPhysicalDevice physical, struct gpu_share_identity *identity);
+static int share_same(const struct gpu_share_identity *first, const struct gpu_share_identity *second);
 static int share_supported(VkInstance instance, VkPhysicalDevice physical, VkExtent3D *largest);
 static void share_image_info(uint32_t width, uint32_t height, VkExternalMemoryImageCreateInfo *external, VkImageCreateInfo *image);
 static uint32_t share_memory_type(const VkPhysicalDeviceMemoryProperties *memory, uint32_t types);
 static int share_instance(VkInstance *instance);
-static int share_physical(struct gpu_share *share, const struct share_identity *wanted);
+static int share_physical(struct gpu_share *share, const struct gpu_share_identity *wanted);
 static int share_device(struct gpu_share *share);
 
 /*
@@ -87,7 +87,58 @@ gpu_share_open(
 	VkPhysicalDevice physical,
 	struct gpu_share **share)
 {
-	struct share_identity wanted;
+	struct gpu_share_identity *wanted;
+	int error;
+
+	*share = NULL;
+
+	/* The identity of the device the pages are drawn with. */
+	wanted = gpu_share_identity_make(instance, physical);
+	if (wanted == NULL)
+		return ENOMEM;
+
+	/* The maker on the device of that identity; the identity has done its work then. */
+	error = gpu_share_open_identity(wanted, share);
+	free(wanted);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: images can be made. */
+	return 0;
+}
+
+/*
+ * Takes what tells a physical device apart, through an instance that may be
+ * destroyed afterwards.  NULL without memory; free frees it.
+ */
+struct gpu_share_identity *
+gpu_share_identity_make(
+	VkInstance instance,
+	VkPhysicalDevice physical)
+{
+	struct gpu_share_identity *identity;
+
+	/* The record the caller keeps. */
+	identity = calloc(1U, sizeof(*identity));
+	if (identity == NULL)
+		return NULL;
+
+	/* Asked of the device while its instance lives. */
+	share_identify(instance, physical, identity);
+
+	/* Succeeded: the identity is the caller's. */
+	return identity;
+}
+
+/*
+ * Opens the maker of shared images on the physical device of an identity
+ * taken before; the instance it was taken through may be gone by now.
+ */
+int
+gpu_share_open_identity(
+	const struct gpu_share_identity *identity,
+	struct gpu_share **share)
+{
 	struct gpu_share *made;
 	int offered;
 	int error;
@@ -102,13 +153,10 @@ gpu_share_open(
 	if (made == NULL)
 		return ENOMEM;
 
-	/* The identity of the device the pages are drawn with. */
-	share_identify(instance, physical, &wanted);
-
 	/* The maker's own instance, the physical device of that identity, and its device. */
 	error = share_instance(&made->instance);
 	if (error == 0)
-		error = share_physical(made, &wanted);
+		error = share_physical(made, identity);
 	if (error == 0)
 		error = share_device(made);
 	if (error != 0) {
@@ -490,7 +538,7 @@ static void
 share_identify(
 	VkInstance instance,
 	VkPhysicalDevice physical,
-	struct share_identity *identity)
+	struct gpu_share_identity *identity)
 {
 	static const uint8_t none[VK_UUID_SIZE];
 	PFN_vkGetPhysicalDeviceProperties2KHR query;
@@ -529,8 +577,8 @@ share_identify(
 /* Tells whether two identities are of the same device and driver: by the UUIDs when both have them, else by the properties. */
 static int
 share_same(
-	const struct share_identity *first,
-	const struct share_identity *second)
+	const struct gpu_share_identity *first,
+	const struct gpu_share_identity *second)
 {
 	int differs;
 
@@ -707,10 +755,10 @@ share_instance(
 static int
 share_physical(
 	struct gpu_share *share,
-	const struct share_identity *wanted)
+	const struct gpu_share_identity *wanted)
 {
 	VkPhysicalDevice devices[SHARE_DEVICES];
-	struct share_identity identity;
+	struct gpu_share_identity identity;
 	uint32_t count;
 	uint32_t index;
 	VkResult result;

@@ -58,6 +58,10 @@ onload = async function () {
 		var made = new WebAssembly.Module(empty);
 		is(group + ' window Module', made instanceof WebAssembly.Module, true);
 
+		// A class of the frame's, with no prototype of its own, before the frame has read its WebAssembly.
+		var bare = new other.Function();
+		bare.prototype = null;
+		is(group + ' frame not read yet', WebAssembly.Module.exports(Reflect.construct(WebAssembly.Module, [empty], bare)).length, 0);
 		is(group + ' frame object', other.WebAssembly !== WebAssembly, true);
 		is(group + ' frame Module', other.WebAssembly.Module !== WebAssembly.Module, true);
 		var theirs = new other.WebAssembly.Module(empty);
@@ -123,6 +127,98 @@ onload = async function () {
 		theirTable.set(0, ours);
 		is(group + ' frame table', theirTable.get(0), ours);
 		is(group + ' frame table call', theirTable.get(0)(), 7);
+
+		// Every object of WebAssembly's is refused by the clone, told by what it holds and not by what a script says of it.
+		var objects = {
+			Module: new WebAssembly.Module(answering),
+			Instance: new WebAssembly.Instance(new WebAssembly.Module(answering)),
+			Memory: new WebAssembly.Memory({ initial: 1 }),
+			Table: new WebAssembly.Table({ element: 'anyfunc', initial: 1 }),
+			Global: new WebAssembly.Global({ value: 'i32', mutable: true }, 3)
+		};
+		var cloneRefused = "DataCloneError: Failed to execute 'structuredClone' on 'Window': #<";
+		var cloneRefusedEnd = '> could not be cloned.';
+		Object.keys(objects).forEach(function (name) {
+			var value = objects[name];
+			var spare = new ArrayBuffer(8);
+			var expected = cloneRefused + name + cloneRefusedEnd;
+			is(group + ' clone ' + name, thrownBy(function () { structuredClone(value); }), expected);
+			is(group + ' clone ' + name + ' in an object', thrownBy(function () {
+				structuredClone({ a: [new Map([[1, value]])] }, { transfer: [spare] });
+			}), expected);
+			is(group + ' clone ' + name + ' detaches nothing', spare.byteLength, 8);
+		});
+		var read = false;
+		var disguised = new WebAssembly.Memory({ initial: 1 });
+		Object.defineProperty(disguised, Symbol.toStringTag, { get: function () { read = true; return 'Table'; } });
+		Object.setPrototypeOf(disguised, Object.prototype);
+		is(group + ' clone disguised', thrownBy(function () { structuredClone(disguised); }), cloneRefused + 'Memory' + cloneRefusedEnd);
+		is(group + ' clone runs nothing of the page', read, false);
+		var cloned = structuredClone(new WebAssembly.CompileError('said'));
+		is(group + ' clone error', cloned instanceof Error && cloned.message, 'said');
+
+		// A message to a window of this origin, to a Worker and over a port is refused the same way and takes nothing.
+		var held = new WebAssembly.Memory({ initial: 1 });
+		var spare = new ArrayBuffer(8);
+		var postRefused = function (on) {
+			return "DataCloneError: Failed to execute 'postMessage' on '" + on + "': #<Memory> could not be cloned.";
+		};
+		is(group + ' post window', thrownBy(function () { window.postMessage(held, '*'); }), postRefused('Window'));
+		is(group + ' post window transfer', thrownBy(function () { window.postMessage({ x: held }, '*', [spare]); }), postRefused('Window'));
+		var poster = new Worker('api-worker.js');
+		is(group + ' post worker', thrownBy(function () { poster.postMessage(held); }), postRefused('Worker'));
+		is(group + ' post worker transfer', thrownBy(function () { poster.postMessage([held, spare], [spare]); }), postRefused('Worker'));
+		poster.terminate();
+		var pipe = new MessageChannel();
+		is(group + ' post port', thrownBy(function () { pipe.port1.postMessage(held, [spare]); }), postRefused('MessagePort'));
+		is(group + ' post kept', spare.byteLength, 8);
+
+		// A class of a frame's that has not read its WebAssembly gives the prototype the frame's object has when it is
+		// read: each kind of object in a frame of its own.
+		var freshFrame = function () {
+			var fresh = document.createElement('iframe');
+			document.body.appendChild(fresh);
+			return fresh.contentWindow;
+		};
+		var bareOf = function (of) {
+			var made = new of.Function();
+			made.prototype = null;
+			return made;
+		};
+		var made = {
+			Module: [WebAssembly.Module, [answering]],
+			Instance: [WebAssembly.Instance, [new WebAssembly.Module(answering)]],
+			Memory: [WebAssembly.Memory, [{ initial: 1 }]],
+			Table: [WebAssembly.Table, [{ element: 'anyfunc', initial: 1 }]],
+			Global: [WebAssembly.Global, [{ value: 'i32' }]],
+			CompileError: [WebAssembly.CompileError, ['said']]
+		};
+		Object.keys(made).forEach(function (name) {
+			var fresh = freshFrame();
+			var object = Reflect.construct(made[name][0], made[name][1], bareOf(fresh));
+			is(group + ' realm-lazy ' + name, Object.getPrototypeOf(object), fresh.WebAssembly[name].prototype);
+		});
+
+		// A frame whose WebAssembly was removed, made a getter or replaced before any read: the getter is not run, and
+		// the prototype is one of the frame's all the same.
+		var gone = {
+			deleted: function (of) { delete of.WebAssembly; },
+			getter: function (of) {
+				Object.defineProperty(of, 'WebAssembly', { configurable: true, get: function () { getterRuns++; return {}; } });
+			},
+			replaced: function (of) { of.WebAssembly = 5; }
+		};
+		var getterRuns = 0;
+		Object.keys(gone).forEach(function (how) {
+			var fresh = freshFrame();
+			var bare = bareOf(fresh);
+			gone[how](fresh);
+			var memory = Reflect.construct(WebAssembly.Memory, [{ initial: 1 }], bare);
+			var prototype = Object.getPrototypeOf(memory);
+			is(group + ' realm-gone ' + how, prototype !== WebAssembly.Memory.prototype && Object.getPrototypeOf(prototype) === fresh.Object.prototype, true);
+			is(group + ' realm-gone ' + how + ' names', String(memory), '[object WebAssembly.Memory]');
+		});
+		is(group + ' realm-gone runs no getter', getterRuns, 0);
 
 		is(group + ' worker', await fromWorker(), 'object,true,0,CompileError,true');
 	}

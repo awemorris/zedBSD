@@ -9,6 +9,10 @@
  * The remotefiles command (command.h).  It talks to the parent through the
  * client (client.h) and waits for what it asked for.
  *
+ * An SMB URL that names no share is tried first; the shared folders the server
+ * tells are listed and the user picks one of them, which is then saved and
+ * connected.
+ *
  * It answers the questions of the one server it connects when it has a
  * terminal to ask on, or a password to give (--password-fd).  A password is
  * read from the terminal with the echo off, or from the descriptor named; it
@@ -24,6 +28,8 @@
 #include "userland/desktop/remotefiles/client.h"
 #include "userland/desktop/remotefiles/target.h"
 #include "userland/desktop/remotefiles/words.h"
+
+#include "src/libc/columns.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -56,6 +62,9 @@
 /* The longest password, and line of the terminal, with the NUL. */
 #define COMMAND_SECRET_SIZE	1025U
 
+/* The widest the names of shared folders are padded to, in columns. */
+#define COMMAND_NAME_WIDTH	32U
+
 /* The signals a question waits for with the terminal changed. */
 #define COMMAND_SIGNALS		4U
 
@@ -83,6 +92,8 @@ struct command {
 	int have_password;		/* --password-fd's, not used yet */
 	int used_password;
 	int gave_up;			/* the user said no: what is asked after it is turned down too */
+	const char *testing;		/* the host while the questions of its test are answered, else NULL */
+	int kept_password;		/* password holds what a test was answered, for the connection */
 };
 
 /* The signal that arrived while a question waited, and the pipe it wakes the wait by. */
@@ -95,6 +106,13 @@ static int command_run(const char *verb, struct command *command, const struct c
 static int command_read_password(int descriptor, char *out, size_t size);
 static int command_add(struct command *command, const struct command_options *options);
 static int command_add_entry(const struct command_options *options, struct rf_registration *entry);
+static int command_choose(struct command *command, struct rf_registration *entry);
+static int command_shares(struct command *command, struct rf_registration *entry, const struct rf_client_result *result);
+static void command_unlisted(const struct rf_registration *entry, const struct rf_client_result *result);
+static void command_example(const struct rf_registration *entry, char *url, size_t size);
+static size_t command_number(const char *line, size_t most);
+static size_t command_width(const char *text);
+static int command_listed(const struct columns_range *table, size_t count, uint32_t value);
 static int command_list(struct command *command);
 static int command_connect(struct command *command, const struct command_options *options);
 static int command_disconnect(struct command *command, const struct command_options *options);
@@ -110,6 +128,7 @@ static int command_result(struct command *command, uint32_t ticket, struct rf_cl
 static const struct rf_client_server *command_server(const struct command *command, const char *id);
 static int command_reach(struct command *command, const char *id, const char *name);
 static int command_answer_one(struct command *command, const char *id, const char *name);
+static void command_unasked(const struct command *command, const char *name);
 static int command_question(struct command *command, const struct rf_client_question *question, const char *name);
 static int command_answer_secret(struct command *command, const struct rf_client_question *question, const char *name, const char *prompt);
 static int command_answer_yes(struct command *command, const struct rf_client_question *question, const char *name, const char *prompt);
@@ -186,7 +205,8 @@ command_usage(
 		"       remotefiles list\n"
 		"       remotefiles connect NAME [--password-fd N]\n"
 		"       remotefiles disconnect NAME [--force]\n"
-		"       remotefiles remove NAME [--force] [--discard]\n");
+		"       remotefiles remove NAME [--force] [--discard]\n"
+		"URL: sftp://[user@]host[:port][/path] or smb://[user@]host[:port][/share[/folder]]\n");
 	return 2;
 }
 
@@ -363,7 +383,10 @@ command_add(
 {
 	struct rf_registration entry;
 	struct rf_client_result result;
+	char url[2048];
 	uint32_t ticket;
+	int choosing;
+	int same;
 	int status;
 	int error;
 
@@ -371,10 +394,24 @@ command_add(
 	if (status != 0)
 		return status;
 
+	/* An SMB URL without a share asks the server what it has, and that needs a connection. */
+	same = strcmp(entry.place.scheme, "smb");
+	choosing = same == 0 && entry.place.place[0] == '\0';
+	if (choosing != 0 && options->no_connect != 0) {
+		command_example(&entry, url, sizeof(url));
+		fprintf(stderr, "remotefiles: --no-connect needs the name of the shared folder (%s).\n", url);
+		return 2;
+	}
+
 	/* The parent saves it, which gives it its id and name. */
 	status = command_open(command);
 	if (status != 0)
 		return status;
+	if (choosing != 0) {
+		status = command_choose(command, &entry);
+		if (status != 0)
+			return status;
+	}
 	error = rf_client_save(command->client, &entry, &ticket);
 	if (error != 0) {
 		fprintf(stderr, "remotefiles: %s\n", strerror(error));
@@ -419,7 +456,8 @@ command_add_entry(
 		return 2;
 	}
 	if (error != 0) {
-		fprintf(stderr, "remotefiles: that is not the URL of a server (sftp://[user@]host[:port][/path], without a password).\n");
+		fprintf(stderr, "remotefiles: that is not the URL of a server (sftp://[user@]host[:port][/path] or "
+			"smb://[user@]host[:port][/share[/folder]], without a password).\n");
 		return 2;
 	}
 
@@ -454,6 +492,295 @@ command_add_entry(
 	entry->remember = options->no_remember == 0;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Signs in to a server whose URL names no share, lists its shared folders and
+ * puts the one the user picks into entry.  A password given for it goes to the
+ * connection that follows, else it is wiped.  0 or the exit status.
+ */
+static int
+command_choose(
+	struct command *command,
+	struct rf_registration *entry)
+{
+	struct rf_client_result result;
+	uint32_t ticket;
+	int status;
+	int error;
+
+	error = rf_client_test(command->client, entry, &ticket);
+	if (error != 0) {
+		fprintf(stderr, "remotefiles: %s\n", strerror(error));
+		return 1;
+	}
+
+	/* The questions of the test are answered while its result is waited for. */
+	command->testing = entry->place.host;
+	status = command_result(command, ticket, &result);
+	command->testing = NULL;
+	if (status == 0)
+		status = command_shares(command, entry, &result);
+
+	if (status != 0) {
+		explicit_bzero(command->password, sizeof(command->password));
+		command->have_password = 0;
+		command->kept_password = 0;
+		return status;
+	}
+
+	/* The connection's first question is answered with what the test was answered. */
+	if (command->kept_password != 0) {
+		command->have_password = 1;
+		command->used_password = 0;
+		command->kept_password = 0;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Shows the shared folders of a test and takes the picked one into entry; 0, or the exit status. */
+static int
+command_shares(
+	struct command *command,
+	struct rf_registration *entry,
+	const struct rf_client_result *result)
+{
+	const struct rf_client_share *shares;
+	char name[256];
+	char note[128];
+	char host[256];
+	char line[64];
+	char prompt[64];
+	char url[2048];
+	size_t count;
+	size_t index;
+	size_t number;
+	size_t widest;
+	size_t width;
+	int digits;
+	int more;
+	int error;
+
+	if (result->error != 0) {
+		command_refused(result, entry->place.host);
+		return 1;
+	}
+	if (result->word[0] != '\0') {
+		command_unlisted(entry, result);
+		return 1;
+	}
+
+	command_printable(host, sizeof(host), entry->place.host);
+	command_example(entry, url, sizeof(url));
+	shares = rf_client_shares(command->client, &count, &more);
+	if (shares == NULL || count == 0U) {
+		fprintf(stderr, "remotefiles: \"%s\" has no shared folders to show. Give its name: %s\n", host, url);
+		return 1;
+	}
+
+	/* Without a terminal the list is the answer. */
+	if (command->tty == 0) {
+		for (index = 0U; index < count; index++) {
+			command_printable(name, sizeof(name), shares[index].name);
+			command_printable(note, sizeof(note), shares[index].note);
+			printf("%s\t%s\n", name, note);
+		}
+		(void)fflush(stdout);
+		if (more != 0)
+			fprintf(stderr, "remotefiles: Not all shared folders are shown.\n");
+		fprintf(stderr, "remotefiles: Give its name: %s\n", url);
+		return 1;
+	}
+
+	/* The notes start in one column, after the widest name that is not too wide. */
+	widest = 0U;
+	for (index = 0U; index < count; index++) {
+		command_printable(name, sizeof(name), shares[index].name);
+		width = command_width(name);
+		if (width > widest)
+			widest = width;
+	}
+	if (widest > COMMAND_NAME_WIDTH)
+		widest = COMMAND_NAME_WIDTH;
+	digits = snprintf(NULL, 0U, "%zu", count);
+
+	fprintf(stderr, "Shared folders on %s:\n", host);
+	for (index = 0U; index < count; index++) {
+		command_printable(name, sizeof(name), shares[index].name);
+		command_printable(note, sizeof(note), shares[index].note);
+		fprintf(stderr, "  %*zu  %s", digits, index + 1U, name);
+		if (note[0] != '\0') {
+			width = command_width(name);
+			fprintf(stderr, "%*s   %s", width < widest ? (int)(widest - width) : 0, "", note);
+		}
+		fputc('\n', stderr);
+	}
+	if (more != 0)
+		fprintf(stderr, "Not all shared folders are shown.\n");
+
+	/* Asked until a number of the list is typed. */
+	(void)snprintf(prompt, sizeof(prompt), "Folder to open (1-%zu): ", count);
+	for (;;) {
+		error = command_ask(prompt, 1, line, sizeof(line));
+		if (error == ECANCELED) {
+			fprintf(stderr, "remotefiles: The connection was canceled.\n");
+			return 1;
+		}
+		if (error != 0 && error != EMSGSIZE) {
+			fprintf(stderr, "remotefiles: %s\n", strerror(error));
+			return 1;
+		}
+		number = error == 0 ? command_number(line, count) : 0U;
+		if (number != 0U)
+			break;
+		(void)snprintf(prompt, sizeof(prompt), "Type a number from 1 to %zu: ", count);
+	}
+
+	(void)snprintf(entry->place.place, sizeof(entry->place.place), "%s", shares[number - 1U].name);
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Says why the shared folders were not listed, and how to name one when that may help. */
+static void
+command_unlisted(
+	const struct rf_registration *entry,
+	const struct rf_client_result *result)
+{
+	static const char *const unconnected[] = {
+		"password", "method", "key-changed", "name", "refused", "route", "version", "guest"
+	};
+	char text[1024];
+	char detail[256];
+	char url[2048];
+	size_t index;
+	int same;
+
+	same = strcmp(result->word, "canceled");
+	if (same == 0) {
+		fprintf(stderr, "remotefiles: The connection was canceled.\n");
+		return;
+	}
+	rf_word_say(result->word, entry, text, sizeof(text));
+	fprintf(stderr, "remotefiles: %s\n", text);
+
+	/* A sign-in or a connection that did not work is not helped by the folder's name. */
+	for (index = 0U; index < sizeof(unconnected) / sizeof(unconnected[0]); index++) {
+		same = strcmp(result->word, unconnected[index]);
+		if (same == 0) {
+			command_printable(detail, sizeof(detail), result->detail);
+			if (detail[0] != '\0')
+				fprintf(stderr, "remotefiles: (%s)\n", detail);
+			return;
+		}
+	}
+	command_example(entry, url, sizeof(url));
+	fprintf(stderr, "remotefiles: Give its name: %s\n", url);
+}
+
+/* Writes the URL of entry's server with NAME in the place of a shared folder. */
+static void
+command_example(
+	const struct rf_registration *entry,
+	char *url,
+	size_t size)
+{
+	struct rf_place place;
+	int error;
+
+	place = entry->place;
+	(void)snprintf(place.place, sizeof(place.place), "NAME");
+	place.folder[0] = '\0';
+	error = rf_place_write(&place, url, size);
+	if (error != 0)
+		(void)snprintf(url, size, "smb://HOST/NAME");
+}
+
+/* The number typed in line, 1 to most; 0 when it is not one of them. */
+static size_t
+command_number(
+	const char *line,
+	size_t most)
+{
+	size_t number;
+	size_t index;
+
+	number = 0U;
+	for (index = 0U; line[index] != '\0'; index++) {
+		if (line[index] < '0' || line[index] > '9')
+			return 0U;
+		number = number * 10U + (size_t)(line[index] - '0');
+		if (number > most)
+			return 0U;
+	}
+
+	return number;
+}
+
+/* The columns UTF-8 text takes on a terminal: none for a mark, two for an East Asian wide character (columns.h). */
+static size_t
+command_width(
+	const char *text)
+{
+	const unsigned char *at;
+	uint32_t value;
+	size_t width;
+	int listed;
+
+	width = 0U;
+	at = (const unsigned char *)text;
+	while (*at != '\0') {
+		if (*at >= 0xf0U) {
+			value = *at & 0x07U;
+		} else if (*at >= 0xe0U) {
+			value = *at & 0x0fU;
+		} else if (*at >= 0xc0U) {
+			value = *at & 0x1fU;
+		} else {
+			value = *at;
+		}
+
+		/* The bytes that go on with the character. */
+		for (at++; (*at & 0xc0U) == 0x80U; at++)
+			value = (value << 6) | (*at & 0x3fU);
+
+		listed = command_listed(columns_zero, COLUMNS_ZERO_RANGES, value);
+		if (listed != 0)
+			continue;
+		listed = command_listed(columns_wide, COLUMNS_WIDE_RANGES, value);
+		width += listed != 0 ? 2U : 1U;
+	}
+
+	return width;
+}
+
+/* Tells whether one of the sorted ranges of a table of columns.h holds a value. */
+static int
+command_listed(
+	const struct columns_range *table,
+	size_t count,
+	uint32_t value)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	low = 0U;
+	high = count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (value < table[middle].first)
+			high = middle;
+		else if (value > table[middle].last)
+			low = middle + 1U;
+		else
+			return 1;
+	}
+
 	return 0;
 }
 
@@ -872,6 +1199,7 @@ command_result(
 	struct rf_client_result *result)
 {
 	enum rf_client_state state;
+	int status;
 	int taken;
 
 	for (;;) {
@@ -894,6 +1222,13 @@ command_result(
 		if (state == RF_CLIENT_ABSENT) {
 			fprintf(stderr, "remotefiles: Remote Files did not start.\n");
 			return 1;
+		}
+
+		/* A test's questions, whose id is "", and no other. */
+		if (command->testing != NULL) {
+			status = command_answer_one(command, "", command->testing);
+			if (status != 0)
+				return status;
 		}
 		command_wait(command);
 	}
@@ -1098,9 +1433,14 @@ command_question(
 		/* The descriptor's password answers the first question. */
 		if (command->have_password != 0) {
 			error = rf_client_answer(command->client, question->number, NULL, command->password, question->remember);
-			explicit_bzero(command->password, sizeof(command->password));
 			command->have_password = 0;
 			command->used_password = 1;
+
+			/* A test's answer goes to the connection after it too. */
+			if (command->testing != NULL)
+				command->kept_password = 1;
+			else
+				explicit_bzero(command->password, sizeof(command->password));
 			if (error == EILSEQ) {
 				fprintf(stderr, "remotefiles: the password is not valid text.\n");
 				return 1;
@@ -1140,7 +1480,7 @@ command_answer_secret(
 	int error;
 
 	if (command->tty == 0) {
-		command_needs(name);
+		command_unasked(command, name);
 		return 1;
 	}
 	error = command_ask(prompt, 0, secret, sizeof(secret));
@@ -1154,6 +1494,12 @@ command_answer_secret(
 		return 1;
 	}
 	error = rf_client_answer(command->client, question->number, NULL, secret, question->remember);
+
+	/* A password typed for a test is typed once: the connection after it gets it too. */
+	if (command->testing != NULL && question->kind == RF_ASK_PASSWORD) {
+		(void)snprintf(command->password, sizeof(command->password), "%s", secret);
+		command->kept_password = 1;
+	}
 	explicit_bzero(secret, sizeof(secret));
 	if (error == EILSEQ) {
 		fprintf(stderr, "remotefiles: the password is not valid text.\n");
@@ -1178,7 +1524,7 @@ command_answer_yes(
 	int error;
 
 	if (command->tty == 0) {
-		command_needs(name);
+		command_unasked(command, name);
 		return 1;
 	}
 	for (;;) {
@@ -1205,6 +1551,19 @@ command_answer_yes(
 	command->gave_up = 1;
 	(void)rf_client_cancel(command->client, question->number);
 	return 0;
+}
+
+/* Says that a question cannot be answered without a terminal. */
+static void
+command_unasked(
+	const struct command *command,
+	const char *name)
+{
+	/* A server that is being tried has no registration to connect later. */
+	if (command->testing != NULL)
+		fprintf(stderr, "remotefiles: signing in to \"%s\" needs your answer. Run this command in a terminal.\n", command->testing);
+	else
+		command_needs(name);
 }
 
 /* Says that a question waits and nobody can be asked. */
@@ -1502,10 +1861,15 @@ command_printable(
 
 	used = 0U;
 	for (at = (const unsigned char *)text; *at != '\0' && used + 1U < size; at++) {
-		if (*at < 0x20U || *at == 0x7fU)
+		if (at[0] == 0xc2U && at[1] >= 0x80U && at[1] < 0xa0U) {
+			/* A control above ASCII, U+0080 to U+009F, is two bytes. */
 			out[used++] = '?';
-		else
+			at++;
+		} else if (*at < 0x20U || *at == 0x7fU) {
+			out[used++] = '?';
+		} else {
 			out[used++] = (char)*at;
+		}
 	}
 	out[used] = '\0';
 }

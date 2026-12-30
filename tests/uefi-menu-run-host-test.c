@@ -1,0 +1,2136 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The host test of the UEFI loader's boot menu at boot time.
+ *
+ * It builds bootloader/uefi/bootx64.c into the program and runs its
+ * efi_main against a fake firmware: a screen in memory, keys given at a
+ * number of 20 ms stalls, a FAT volume, GPT partitions holding UFS images,
+ * page and pool allocations, variables and a reset.  A run ends where the
+ * loader leaves boot services, halts, resets the machine, or has stalled for
+ * longer than the case allows.
+ *
+ *   uefi-menu-run-host-test --write-kernel FILE SEED
+ *   uefi-menu-run-host-test ROOT-A.img ROOT-B.img NO-BOOT.img
+ *
+ * The expected texts, kernels and counts are written by hand.
+ */
+
+#define _GNU_SOURCE
+
+#include <sys/mman.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <ucontext.h>
+
+#define efi_main loader_efi_main
+#include "bootloader/uefi/bootx64.c"
+#undef efi_main
+
+/* The transition code the loader copies: two words that are never run. */
+__asm__(".pushsection .data\n"
+	".globl zbl_transition_start\n"
+	".globl zbl_transition_quiet\n"
+	".globl zbl_transition_end\n"
+	"zbl_transition_start: .zero 8\n"
+	"zbl_transition_quiet: .zero 8\n"
+	"zbl_transition_end:\n"
+	".popsection\n");
+
+/* The made kernel: where its segment lies in the file and how long it is. */
+#define KERNEL_SEGMENT_OFFSET	0x2000U
+#define KERNEL_SEGMENT_BYTES	(64U * 1024U)
+#define KERNEL_SEGMENT_ZERO	0x3000U
+#define KERNEL_FILE_BYTES	(KERNEL_SEGMENT_OFFSET + KERNEL_SEGMENT_BYTES)
+
+/* The screen of the fake display and the pages one picture of it takes. */
+#define SCREEN_WIDTH		800U
+#define SCREEN_HEIGHT		600U
+#define SCREEN_PIXELS		(1024U * 768U)
+#define PICTURE_PAGES		469U
+
+/* The disks, their places and the device path bytes of each. */
+#define FAKE_DISKS		136U
+#define DISK_ESP		0U
+#define DEVICE_PATH_BYTES	128U
+#define ESP_SECTORS		65536U
+
+/* The follow-up tables of the fake firmware. */
+#define FAKE_RECORDS		64U
+#define FAKE_FILES		16U
+#define FAKE_KEYS		64U
+#define CONSOLE_BYTES		65536U
+#define MANY_FILES		1100U
+
+/* Where the low block and the kernel are placed. */
+#define LOW_BASE		0x100000ULL
+
+/* How a run ended. */
+enum outcome {
+	RUN_BOOTED = 1,
+	RUN_HALTED,
+	RUN_RESET,
+	RUN_GAVE_UP
+};
+
+struct fake_record {
+	void *address;
+	UINTN amount;
+	int used;
+};
+
+struct fake_disk {
+	EFI_BLOCK_IO_PROTOCOL block;
+	EFI_BLOCK_IO_MEDIA media;
+	uint8_t path[DEVICE_PATH_BYTES];
+	uint8_t *image;
+	uint64_t image_bytes;
+	int present;
+	int broken;
+};
+
+struct fake_entry {
+	char name[64];
+	uint8_t *bytes;
+	UINT64 length;
+	unsigned day;
+	int present;
+};
+
+struct fake_file {
+	EFI_FILE_PROTOCOL protocol;
+	struct fake_entry *entry;
+	UINT64 position;
+	unsigned next;
+};
+
+struct scripted_key {
+	unsigned at;
+	CHAR16 character;
+	uint16_t scan;
+};
+
+/* The PARTUUIDs of the two root partitions and their texts, written by hand. */
+static const uint8_t uuid_a[16] = { 0xa1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+static const uint8_t uuid_b[16] = { 0xb2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+static const uint8_t uuid_esp[16] = { 0xee, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+#define TEXT_A "030201a1-0504-0706-0809-0a0b0c0d0e0f"
+#define TEXT_B "030201b2-0504-0706-0809-0a0b0c0d0e0f"
+
+/* The usual configuration: the FAT volume's kernel on partition A. */
+#define USUAL "kernel=vmunix\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=800x600\n"
+
+/* The disks and images. */
+static struct fake_disk disks[FAKE_DISKS];
+static uint8_t *image_a;
+static uint8_t *image_b;
+static uint8_t *image_no_boot;
+static uint64_t image_a_bytes;
+static uint64_t image_b_bytes;
+static uint64_t image_no_boot_bytes;
+static uint8_t esp_image[1024 * 1024];
+
+/* The FAT volume. */
+static struct fake_entry entries[MANY_FILES + FAKE_FILES];
+static unsigned entry_count;
+static uint8_t kernels[2][KERNEL_FILE_BYTES];
+static uint8_t image_bytes_small[100];
+static int directory_fails;
+
+/* Counts of what the loader did to the disk, the variables and the machine. */
+static int file_writes;
+static int variable_writes;
+static int indication_writes;
+static EFI_STATUS indication_status;
+
+/* The firmware's boot variables and what was written to BootNext. */
+struct boot_variable {
+	char name[16];
+	uint8_t data[256];
+	UINTN size;
+};
+
+static struct boot_variable boot_variables[8];
+static unsigned boot_variable_count;
+static int next_writes;
+static UINT32 next_attributes;
+static uint8_t next_bytes[2];
+static UINTN next_size;
+static EFI_STATUS next_status;
+static int resets;
+static int reset_type;
+static int reset_words_shown;
+static char reset_words[ZBL_MENU_TEXT_SIZE];
+static int watchdog_stops;
+
+/* Memory. */
+static struct fake_record page_records[FAKE_RECORDS];
+static struct fake_record pool_records[FAKE_RECORDS];
+static int picture_budget;
+static int pictures_allocated;
+static int bad_frees;
+static int pictures_at_kernel;
+
+/* The screen. */
+static uint32_t screen[SCREEN_PIXELS] __attribute__((aligned(4096)));
+static uint32_t expected_screen[SCREEN_PIXELS];
+static unsigned screen_checks;
+static unsigned screen_mismatches;
+static EFI_GRAPHICS_OUTPUT_MODE_INFORMATION mode_info;
+static EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE gop_mode;
+static EFI_GRAPHICS_OUTPUT_PROTOCOL gop;
+
+/* Keys and time. */
+static struct scripted_key script[FAKE_KEYS];
+static unsigned script_count;
+static unsigned script_next;
+static unsigned stall_calls;
+static unsigned stall_limit;
+static unsigned checked_next;
+
+/* What the run left to look at. */
+static enum outcome ran;
+static sigjmp_buf stopped;
+static char boot_parameters[1024];
+static unsigned boot_seed;
+static int pictures_at_exit;
+static char console_text[CONSOLE_BYTES];
+static size_t console_used;
+
+/* The firmware's tables. */
+static EFI_BOOT_SERVICES boot_services;
+static EFI_RUNTIME_SERVICES runtime_services;
+static EFI_SYSTEM_TABLE system_table;
+static EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL text_output;
+static EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL input_ex;
+static EFI_SIMPLE_FILE_SYSTEM_PROTOCOL file_system;
+static EFI_LOADED_IMAGE_PROTOCOL loaded_image;
+static EFI_CONFIGURATION_TABLE tables[1];
+static uint8_t rsdp[64];
+static uint8_t loader_image[0x2000] __attribute__((aligned(4096)));
+static int image_token;
+static int console_token;
+
+static unsigned checks_made;
+static unsigned checks_failed;
+static const char *case_name = "";
+
+static void
+check(int condition, const char *what)
+{
+	checks_made++;
+	if (condition)
+		return;
+	printf("FAIL: %s: %s\n", case_name, what);
+	checks_failed++;
+}
+
+static void
+put_le(uint8_t *bytes, uint64_t value, unsigned width)
+{
+	unsigned index;
+
+	for (index = 0; index < width; index++)
+		bytes[index] = (uint8_t)(value >> (index * 8U));
+}
+
+static void
+write_kernel_bytes(uint8_t *file, uint8_t seed)
+{
+	uint64_t virtual_address;
+	uint8_t *program;
+	uint32_t word;
+
+	memset(file, 0, KERNEL_FILE_BYTES);
+	virtual_address = AMD64_KERNEL_LINK_VIRT_BASE + AMD64_KERNEL_LINK_PHYS_START;
+	memcpy(file, "\177ELF\2\1\1", 7);
+	put_le(file + 16, 2, 2);
+	put_le(file + 18, 62, 2);
+	put_le(file + 20, 1, 4);
+	put_le(file + 24, virtual_address, 8);
+	put_le(file + 32, 64, 8);
+	put_le(file + 52, 64, 2);
+	put_le(file + 54, 56, 2);
+	put_le(file + 56, 1, 2);
+	program = file + 64;
+	put_le(program + 0, 1, 4);
+	put_le(program + 4, 5, 4);
+	put_le(program + 8, KERNEL_SEGMENT_OFFSET, 8);
+	put_le(program + 16, virtual_address, 8);
+	put_le(program + 24, AMD64_KERNEL_LINK_PHYS_START, 8);
+	put_le(program + 32, KERNEL_SEGMENT_BYTES, 8);
+	put_le(program + 40, KERNEL_SEGMENT_BYTES + KERNEL_SEGMENT_ZERO, 8);
+	put_le(program + 48, 0x1000, 8);
+	for (word = 0; word < KERNEL_SEGMENT_BYTES / 4U; word++)
+		put_le(file + KERNEL_SEGMENT_OFFSET + word * 4U, ((uint32_t)seed << 24) + word, 4);
+}
+
+/* Memory. */
+
+static int
+record_add(struct fake_record *records, void *address, UINTN amount)
+{
+	unsigned index;
+
+	for (index = 0; index < FAKE_RECORDS; index++) {
+		if (!records[index].used) {
+			records[index].address = address;
+			records[index].amount = amount;
+			records[index].used = 1;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static int
+pictures_held(void)
+{
+	unsigned index;
+	int held;
+
+	held = 0;
+	for (index = 0; index < FAKE_RECORDS; index++) {
+		if (page_records[index].used && page_records[index].amount == PICTURE_PAGES)
+			held++;
+	}
+	return held;
+}
+
+static EFI_STATUS EFIAPI
+fake_allocate_pages(int type, int memory_type, UINTN pages, EFI_PHYSICAL_ADDRESS *address)
+{
+	void *wanted;
+	void *mapped;
+	int flags;
+
+	(void)memory_type;
+	wanted = 0;
+	flags = MAP_PRIVATE | MAP_ANONYMOUS;
+	if (type == AllocateAddress) {
+		wanted = (void *)(uintptr_t)*address;
+		flags |= MAP_FIXED_NOREPLACE;
+		pictures_at_kernel += pictures_held();
+	} else if (type == AllocateMaxAddress) {
+		/* The low block is placed; no other bounded request is granted. */
+		if (*address != LOW_BLOCK_MAX)
+			return EFI_OUT_OF_RESOURCES;
+		wanted = (void *)(uintptr_t)LOW_BASE;
+		flags |= MAP_FIXED_NOREPLACE;
+	}
+	if (pages == PICTURE_PAGES) {
+		if (picture_budget <= 0)
+			return EFI_OUT_OF_RESOURCES;
+		picture_budget--;
+		pictures_allocated++;
+	}
+	mapped = mmap(wanted, pages * PAGE_SIZE, PROT_READ | PROT_WRITE, flags, -1, 0);
+	if (mapped == MAP_FAILED)
+		return EFI_NOT_FOUND;
+	if (!record_add(page_records, mapped, pages))
+		return EFI_OUT_OF_RESOURCES;
+	*address = (EFI_PHYSICAL_ADDRESS)(uintptr_t)mapped;
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+fake_free_pages(EFI_PHYSICAL_ADDRESS address, UINTN pages)
+{
+	unsigned index;
+
+	for (index = 0; index < FAKE_RECORDS; index++) {
+		if (!page_records[index].used ||
+		    page_records[index].address != (void *)(uintptr_t)address ||
+		    page_records[index].amount != pages)
+			continue;
+		(void)munmap(page_records[index].address, pages * PAGE_SIZE);
+		page_records[index].used = 0;
+		return EFI_SUCCESS;
+	}
+	bad_frees++;
+	return EFI_INVALID_PARAMETER;
+}
+
+static EFI_STATUS EFIAPI
+fake_allocate_pool(int memory_type, UINTN amount, void **pool)
+{
+	void *storage;
+
+	(void)memory_type;
+	storage = malloc(amount);
+	if (storage == 0)
+		return EFI_OUT_OF_RESOURCES;
+	if (!record_add(pool_records, storage, amount)) {
+		free(storage);
+		return EFI_OUT_OF_RESOURCES;
+	}
+	*pool = storage;
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+fake_free_pool(void *pool)
+{
+	unsigned index;
+
+	for (index = 0; index < FAKE_RECORDS; index++) {
+		if (!pool_records[index].used || pool_records[index].address != pool)
+			continue;
+		free(pool);
+		pool_records[index].used = 0;
+		return EFI_SUCCESS;
+	}
+	bad_frees++;
+	return EFI_INVALID_PARAMETER;
+}
+
+static EFI_STATUS EFIAPI
+fake_get_memory_map(UINTN *map_size, EFI_MEMORY_DESCRIPTOR *map, UINTN *map_key, UINTN *descriptor_size, UINT32 *descriptor_version)
+{
+	*descriptor_size = sizeof(*map);
+	*descriptor_version = 1U;
+	*map_key = 1U;
+	if (map == 0 || *map_size < sizeof(*map)) {
+		*map_size = sizeof(*map);
+		return EFI_BUFFER_TOO_SMALL;
+	}
+	memset(map, 0, sizeof(*map));
+	map->Type = EfiConventionalMemory;
+	map->PhysicalStart = 0x200000ULL;
+	map->NumberOfPages = 0x10000ULL;
+	*map_size = sizeof(*map);
+	return EFI_SUCCESS;
+}
+
+/* Leaving boot services ends the run, after what the kernel would get is read. */
+static EFI_STATUS EFIAPI
+fake_exit_boot_services(EFI_HANDLE image, UINTN map_key)
+{
+	const struct zbl6_handoff_v8_uefi *handoff;
+	const uint32_t *words;
+	size_t length;
+
+	(void)image;
+	(void)map_key;
+	handoff = (const void *)(uintptr_t)(LOW_BASE + HANDOFF_OFFSET);
+	length = handoff->prefix.parameters.length;
+	if (length >= sizeof(boot_parameters))
+		length = sizeof(boot_parameters) - 1U;
+	memcpy(boot_parameters, handoff->prefix.parameters.text, length);
+	boot_parameters[length] = '\0';
+	words = (const void *)(uintptr_t)AMD64_KERNEL_LINK_PHYS_START;
+	boot_seed = words[1] >> 24;
+	pictures_at_exit = pictures_held();
+	siglongjmp(stopped, RUN_BOOTED);
+}
+
+/* Disks. */
+
+static EFI_STATUS EFIAPI
+fake_read_blocks(EFI_BLOCK_IO_PROTOCOL *block, UINT32 media_id, UINT64 lba, UINTN amount, void *buffer)
+{
+	struct fake_disk *disk;
+
+	(void)media_id;
+	disk = (struct fake_disk *)block;
+	if (disk->broken || disk->image == 0 || lba * 512U + amount > disk->image_bytes)
+		return EFI_DEVICE_ERROR;
+	memcpy(buffer, disk->image + lba * 512U, amount);
+	return EFI_SUCCESS;
+}
+
+static void
+make_device_path(uint8_t *path, unsigned disk, unsigned partition, const uint8_t *signature, int gpt)
+{
+	uint8_t *node;
+
+	memset(path, 0, DEVICE_PATH_BYTES);
+	node = path;
+	node[0] = 2;
+	node[1] = 1;
+	node[2] = 12;
+	node += 12;
+	node[0] = 1;
+	node[1] = 1;
+	node[2] = 6;
+	node += 6;
+	node[0] = 3;
+	node[1] = 18;
+	node[2] = 10;
+	node[4] = (uint8_t)disk;
+	node += 10;
+	node[0] = 4;
+	node[1] = 1;
+	node[2] = 42;
+	put_le(node + 4, partition, 4);
+	put_le(node + 8, 2048U * partition, 8);
+	put_le(node + 16, 32768U, 8);
+	memcpy(node + 24, signature, 16);
+	node[40] = gpt ? 2 : 1;
+	node[41] = gpt ? 2 : 1;
+	node += 42;
+	node[0] = 0x7f;
+	node[1] = 0xff;
+	node[2] = 4;
+}
+
+static void
+set_disk(unsigned index, uint8_t *image, uint64_t bytes, unsigned disk, unsigned partition, const uint8_t *signature, int gpt)
+{
+	struct fake_disk *slot;
+
+	slot = &disks[index];
+	memset(slot, 0, sizeof(*slot));
+	slot->present = 1;
+	slot->image = image;
+	slot->image_bytes = bytes;
+	slot->media.MediaId = 7U;
+	slot->media.MediaPresent = 1;
+	slot->media.LogicalPartition = 1;
+	slot->media.BlockSize = 512U;
+	slot->media.LastBlock = (index == DISK_ESP ? ESP_SECTORS : bytes / 512U) - 1U;
+	slot->block.Media = &slot->media;
+	slot->block.ReadBlocks = fake_read_blocks;
+	make_device_path(slot->path, disk, partition, signature, gpt);
+}
+
+static EFI_STATUS EFIAPI
+fake_locate_handle_buffer(int search, const EFI_GUID *protocol, void *key, UINTN *count, EFI_HANDLE **handles)
+{
+	EFI_HANDLE *list;
+	UINTN used;
+	unsigned index;
+	int filesystem;
+
+	(void)key;
+	if (fake_allocate_pool(EfiLoaderData, FAKE_DISKS * sizeof(*list), (void **)&list) != EFI_SUCCESS)
+		return EFI_OUT_OF_RESOURCES;
+	filesystem = search == ByProtocol && memcmp(protocol, &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, sizeof(*protocol)) == 0;
+	used = 0;
+	for (index = 0; index < FAKE_DISKS; index++) {
+		if (!disks[index].present || (filesystem && index != DISK_ESP))
+			continue;
+		list[used] = &disks[index];
+		used++;
+	}
+	*count = used;
+	*handles = list;
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+fake_connect_controller(EFI_HANDLE controller, EFI_HANDLE *driver, void *remaining, BOOLEAN recursive)
+{
+	(void)controller;
+	(void)driver;
+	(void)remaining;
+	(void)recursive;
+	return EFI_SUCCESS;
+}
+
+/* Files. */
+
+static EFI_STATUS EFIAPI fake_open(EFI_FILE_PROTOCOL *directory, EFI_FILE_PROTOCOL **file, const CHAR16 *path, UINT64 mode, UINT64 attributes);
+
+static EFI_STATUS EFIAPI
+fake_close(EFI_FILE_PROTOCOL *protocol)
+{
+	free(protocol);
+	return EFI_SUCCESS;
+}
+
+static void
+fill_information(const struct fake_entry *entry, EFI_FILE_INFO *info, UINTN size)
+{
+	memset(info, 0, size);
+	info->Size = size;
+	info->FileSize = entry->length;
+	info->ModificationTime.Year = 2026;
+	info->ModificationTime.Month = 1;
+	info->ModificationTime.Day = (uint8_t)entry->day;
+}
+
+static EFI_STATUS EFIAPI
+fake_read(EFI_FILE_PROTOCOL *protocol, UINTN *amount, void *buffer)
+{
+	struct fake_file *file;
+	struct fake_entry *entry;
+	UINTN name_length;
+	UINTN required;
+	UINTN index;
+	UINT64 left;
+	CHAR16 *name;
+
+	file = (struct fake_file *)protocol;
+
+	/* The root gives one entry a call. */
+	if (file->entry == 0) {
+		if (directory_fails)
+			return EFI_DEVICE_ERROR;
+		while (file->next < entry_count && !entries[file->next].present)
+			file->next++;
+		if (file->next >= entry_count) {
+			*amount = 0;
+			return EFI_SUCCESS;
+		}
+		entry = &entries[file->next];
+		name_length = strlen(entry->name);
+		required = __builtin_offsetof(EFI_FILE_INFO, FileName) + (name_length + 1U) * sizeof(CHAR16);
+		if (*amount < required) {
+			*amount = required;
+			return EFI_BUFFER_TOO_SMALL;
+		}
+		fill_information(entry, buffer, required);
+		name = (CHAR16 *)(void *)((uint8_t *)buffer + __builtin_offsetof(EFI_FILE_INFO, FileName));
+		for (index = 0; index <= name_length; index++)
+			name[index] = (CHAR16)entry->name[index];
+		*amount = required;
+		file->next++;
+		return EFI_SUCCESS;
+	}
+
+	left = 0;
+	if (file->position < file->entry->length)
+		left = file->entry->length - file->position;
+	if (*amount > left)
+		*amount = (UINTN)left;
+	memcpy(buffer, file->entry->bytes + file->position, *amount);
+	file->position += *amount;
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+fake_set_position(EFI_FILE_PROTOCOL *protocol, UINT64 position)
+{
+	struct fake_file *file;
+
+	file = (struct fake_file *)protocol;
+	file->position = position;
+	file->next = 0;
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+fake_get_info(EFI_FILE_PROTOCOL *protocol, const EFI_GUID *type, UINTN *amount, void *buffer)
+{
+	struct fake_file *file;
+	UINTN required;
+
+	(void)type;
+	file = (struct fake_file *)protocol;
+	required = __builtin_offsetof(EFI_FILE_INFO, FileName) + sizeof(CHAR16);
+	if (file->entry == 0)
+		return EFI_UNSUPPORTED;
+	if (buffer == 0 || *amount < required) {
+		*amount = required;
+		return EFI_BUFFER_TOO_SMALL;
+	}
+	fill_information(file->entry, buffer, required);
+	*amount = required;
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+fake_write(EFI_FILE_PROTOCOL *protocol, UINTN *amount, void *buffer)
+{
+	(void)protocol;
+	(void)amount;
+	(void)buffer;
+	file_writes++;
+	return EFI_DEVICE_ERROR;
+}
+
+static EFI_STATUS EFIAPI
+fake_delete(EFI_FILE_PROTOCOL *protocol)
+{
+	struct fake_file *file;
+
+	file = (struct fake_file *)protocol;
+	if (file->entry == 0 || strcasecmp(file->entry->name, "zedonce.cfg") != 0)
+		file_writes++;
+	else
+		file->entry->present = 0;
+	free(protocol);
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+fake_flush(EFI_FILE_PROTOCOL *protocol)
+{
+	(void)protocol;
+	return EFI_SUCCESS;
+}
+
+static struct fake_file *
+make_file(struct fake_entry *entry)
+{
+	struct fake_file *file;
+
+	file = calloc(1, sizeof(*file));
+	if (file == 0) {
+		printf("FAIL: no memory\n");
+		exit(1);
+	}
+	file->protocol.Open = fake_open;
+	file->protocol.Close = fake_close;
+	file->protocol.Read = fake_read;
+	file->protocol.Write = fake_write;
+	file->protocol.Delete = fake_delete;
+	file->protocol.Flush = fake_flush;
+	file->protocol.SetPosition = fake_set_position;
+	file->protocol.GetInfo = fake_get_info;
+	file->entry = entry;
+	return file;
+}
+
+static struct fake_entry *
+find_entry(const char *name)
+{
+	unsigned index;
+
+	for (index = 0; index < entry_count; index++) {
+		if (entries[index].present && strcasecmp(entries[index].name, name) == 0)
+			return &entries[index];
+	}
+	return 0;
+}
+
+static EFI_STATUS EFIAPI
+fake_open(EFI_FILE_PROTOCOL *directory, EFI_FILE_PROTOCOL **file, const CHAR16 *path, UINT64 mode, UINT64 attributes)
+{
+	struct fake_entry *entry;
+	char name[64];
+	size_t used;
+
+	(void)directory;
+	(void)attributes;
+	if (*path == '\\')
+		path++;
+	for (used = 0; path[used] != 0 && used + 1U < sizeof(name); used++)
+		name[used] = (char)path[used];
+	name[used] = '\0';
+	entry = find_entry(name);
+	if ((mode & (EFI_FILE_MODE_WRITE | EFI_FILE_MODE_CREATE)) != 0 && strcasecmp(name, "zedonce.cfg") != 0)
+		file_writes++;
+	if (entry == 0)
+		return EFI_NOT_FOUND;
+	*file = &make_file(entry)->protocol;
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+fake_open_volume(void *self, EFI_FILE_PROTOCOL **root)
+{
+	(void)self;
+	*root = &make_file(0)->protocol;
+	return EFI_SUCCESS;
+}
+
+static void
+set_entry(const char *name, const void *bytes, size_t length, unsigned day)
+{
+	struct fake_entry *entry;
+
+	entry = find_entry(name);
+	if (entry == 0) {
+		entry = &entries[entry_count];
+		entry_count++;
+		memset(entry, 0, sizeof(*entry));
+		(void)snprintf(entry->name, sizeof(entry->name), "%s", name);
+	} else {
+		free(entry->bytes);
+	}
+	entry->bytes = malloc(length + 1U);
+	memcpy(entry->bytes, bytes, length);
+	entry->length = length;
+	entry->day = day;
+	entry->present = 1;
+}
+
+static void
+set_text(const char *name, const char *text)
+{
+	set_entry(name, text, strlen(text), 1);
+}
+
+/* The screen. */
+
+static EFI_STATUS EFIAPI
+fake_query_mode(EFI_GRAPHICS_OUTPUT_PROTOCOL *self, UINT32 index, UINTN *size, EFI_GRAPHICS_OUTPUT_MODE_INFORMATION **info)
+{
+	EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *made;
+
+	(void)self;
+	if (index >= 2U)
+		return EFI_INVALID_PARAMETER;
+	if (fake_allocate_pool(EfiLoaderData, sizeof(*made), (void **)&made) != EFI_SUCCESS)
+		return EFI_OUT_OF_RESOURCES;
+	memset(made, 0, sizeof(*made));
+	made->HorizontalResolution = index == 0U ? SCREEN_WIDTH : 1024U;
+	made->VerticalResolution = index == 0U ? SCREEN_HEIGHT : 768U;
+	made->PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
+	made->PixelsPerScanLine = made->HorizontalResolution;
+	*size = sizeof(*made);
+	*info = made;
+	return EFI_SUCCESS;
+}
+
+static void
+choose_mode(unsigned index)
+{
+	memset(&mode_info, 0, sizeof(mode_info));
+	mode_info.HorizontalResolution = index == 0U ? SCREEN_WIDTH : 1024U;
+	mode_info.VerticalResolution = index == 0U ? SCREEN_HEIGHT : 768U;
+	mode_info.PixelFormat = PixelBlueGreenRedReserved8BitPerColor;
+	mode_info.PixelsPerScanLine = mode_info.HorizontalResolution;
+	gop_mode.MaxMode = 2U;
+	gop_mode.Mode = index;
+	gop_mode.Info = &mode_info;
+	gop_mode.SizeOfInfo = sizeof(mode_info);
+	gop_mode.FrameBufferBase = (EFI_PHYSICAL_ADDRESS)(uintptr_t)screen;
+	gop_mode.FrameBufferSize = (UINTN)mode_info.HorizontalResolution * mode_info.VerticalResolution * 4U;
+}
+
+static EFI_STATUS EFIAPI
+fake_set_mode(EFI_GRAPHICS_OUTPUT_PROTOCOL *self, UINT32 index)
+{
+	(void)self;
+	if (index >= 2U)
+		return EFI_UNSUPPORTED;
+	choose_mode(index);
+	memset(screen, 0, sizeof(screen));
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+fake_blt(EFI_GRAPHICS_OUTPUT_PROTOCOL *self, EFI_GRAPHICS_OUTPUT_BLT_PIXEL *buffer, int operation,
+	 UINTN source_x, UINTN source_y, UINTN destination_x, UINTN destination_y,
+	 UINTN width, UINTN height, UINTN delta)
+{
+	uint32_t *pixels;
+	uint32_t screen_width;
+	uint32_t screen_height;
+	UINTN stride;
+	UINTN x;
+	UINTN y;
+
+	(void)self;
+	pixels = (uint32_t *)(void *)buffer;
+	screen_width = mode_info.HorizontalResolution;
+	screen_height = mode_info.VerticalResolution;
+	stride = delta / 4U;
+	if (stride == 0U)
+		stride = width;
+	for (y = 0; y < height; y++) {
+		for (x = 0; x < width; x++) {
+			if (operation == EfiBltVideoFill && destination_x + width <= screen_width && destination_y + height <= screen_height)
+				screen[(destination_y + y) * screen_width + destination_x + x] = pixels[0];
+			else if (operation == EfiBltVideoToBltBuffer && source_x + width <= screen_width && source_y + height <= screen_height)
+				pixels[(destination_y + y) * stride + destination_x + x] = screen[(source_y + y) * screen_width + source_x + x];
+			else if (operation == EfiBltBufferToVideo && destination_x + width <= screen_width && destination_y + height <= screen_height)
+				screen[(destination_y + y) * screen_width + destination_x + x] = pixels[(source_y + y) * stride + source_x + x];
+			else
+				return EFI_INVALID_PARAMETER;
+		}
+	}
+	return EFI_SUCCESS;
+}
+
+/* Keys and time. */
+
+static void
+key(unsigned at, CHAR16 character, uint16_t scan)
+{
+	script[script_count].at = at;
+	script[script_count].character = character;
+	script[script_count].scan = scan;
+	script_count++;
+}
+
+#define KEY_PLAIN(at)	key((at), 'x', 0)
+#define KEY_ENTER(at)	key((at), '\r', 0)
+#define KEY_UP(at)	key((at), 0, 1)
+#define KEY_DOWN(at)	key((at), 0, 2)
+#define KEY_ESC(at)	key((at), 0, 0x17)
+
+static EFI_STATUS EFIAPI
+fake_read_key_ex(EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *self, EFI_KEY_DATA *data)
+{
+	(void)self;
+	data->KeyState.KeyShiftState = EFI_SHIFT_STATE_VALID;
+	if (script_next < script_count && script[script_next].at <= stall_calls) {
+		data->Key.ScanCode = script[script_next].scan;
+		data->Key.UnicodeChar = script[script_next].character;
+		script_next++;
+		return EFI_SUCCESS;
+	}
+	return EFI_NOT_READY;
+}
+
+static EFI_STATUS EFIAPI
+fake_set_state(EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL *self, uint8_t *toggle)
+{
+	(void)self;
+	(void)toggle;
+	return EFI_SUCCESS;
+}
+
+/* A turn of a wait: while the menu is up, the screen must be its picture. */
+static EFI_STATUS EFIAPI
+fake_stall(UINTN microseconds)
+{
+	struct zbl_canvas canvas;
+
+	(void)microseconds;
+	stall_calls++;
+	/* A countdown is redrawn only now and then, so it is not compared. */
+	if (pictures_held() > 0 && boot_menu.machine != 0 && boot_menu.seconds == 0U && mode_info.HorizontalResolution == SCREEN_WIDTH) {
+		if (script_next != checked_next) {
+			checked_next = script_next;
+			memset(expected_screen, 0, sizeof(expected_screen));
+			zbl_canvas_init(&canvas, expected_screen, SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH);
+			zbl_menu_draw(&boot_menu, &canvas);
+			screen_checks++;
+			if (memcmp(expected_screen, screen, SCREEN_WIDTH * SCREEN_HEIGHT * 4U) != 0)
+				screen_mismatches++;
+		}
+	}
+	if (stall_calls >= stall_limit)
+		siglongjmp(stopped, RUN_GAVE_UP);
+	return EFI_SUCCESS;
+}
+
+/* The rest of the firmware. */
+
+static EFI_STATUS EFIAPI
+fake_output_string(EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *self, const CHAR16 *string)
+{
+	(void)self;
+	while (*string != 0 && console_used + 1U < CONSOLE_BYTES) {
+		console_text[console_used] = (char)*string;
+		console_used++;
+		string++;
+	}
+	console_text[console_used] = '\0';
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+fake_locate_protocol(const EFI_GUID *protocol, void *registration, void **interface)
+{
+	(void)registration;
+	if (memcmp(protocol, &EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID, sizeof(*protocol)) == 0) {
+		*interface = &gop;
+		return EFI_SUCCESS;
+	}
+	return EFI_NOT_FOUND;
+}
+
+static EFI_STATUS EFIAPI
+fake_handle_protocol(EFI_HANDLE handle, const EFI_GUID *protocol, void **interface)
+{
+	struct fake_disk *disk;
+
+	if (handle == &image_token && memcmp(protocol, &EFI_LOADED_IMAGE_PROTOCOL_GUID, sizeof(*protocol)) == 0) {
+		*interface = &loaded_image;
+		return EFI_SUCCESS;
+	}
+	if (handle == &console_token) {
+		if (memcmp(protocol, &EFI_SIMPLE_TEXT_INPUT_EX_PROTOCOL_GUID, sizeof(*protocol)) != 0)
+			return EFI_UNSUPPORTED;
+		*interface = &input_ex;
+		return EFI_SUCCESS;
+	}
+	if ((uintptr_t)handle < (uintptr_t)disks || (uintptr_t)handle >= (uintptr_t)(disks + FAKE_DISKS))
+		return EFI_UNSUPPORTED;
+	disk = handle;
+	if (memcmp(protocol, &EFI_DEVICE_PATH_PROTOCOL_GUID, sizeof(*protocol)) == 0)
+		*interface = disk->path;
+	else if (memcmp(protocol, &EFI_BLOCK_IO_PROTOCOL_GUID, sizeof(*protocol)) == 0)
+		*interface = &disk->block;
+	else if (memcmp(protocol, &EFI_SIMPLE_FILE_SYSTEM_PROTOCOL_GUID, sizeof(*protocol)) == 0 && disk == &disks[DISK_ESP])
+		*interface = &file_system;
+	else
+		return EFI_UNSUPPORTED;
+	return EFI_SUCCESS;
+}
+
+static EFI_STATUS EFIAPI
+fake_set_watchdog(UINTN timeout, UINT64 code, UINTN size, CHAR16 *data)
+{
+	(void)code;
+	(void)size;
+	(void)data;
+	if (timeout == 0)
+		watchdog_stops++;
+	return EFI_SUCCESS;
+}
+
+static void
+boot_variable_set(const char *name, const void *data, UINTN size)
+{
+	struct boot_variable *variable;
+
+	variable = &boot_variables[boot_variable_count];
+	boot_variable_count++;
+	(void)snprintf(variable->name, sizeof(variable->name), "%s", name);
+	memcpy(variable->data, data, size);
+	variable->size = size;
+}
+
+/* A Boot#### entry of a partition of another disk, in the short form. */
+static void
+boot_entry_set(unsigned number, const char *description, const uint8_t *signature)
+{
+	uint8_t option[256];
+	uint8_t path[DEVICE_PATH_BYTES];
+	char name[16];
+	size_t used;
+	size_t length;
+	size_t index;
+
+	/* HD(1, signature) and its end node. */
+	memset(path, 0, sizeof(path));
+	path[0] = 4;
+	path[1] = 1;
+	path[2] = 42;
+	put_le(path + 4, 1, 4);
+	memcpy(path + 24, signature, 16);
+	path[40] = 2;
+	path[41] = 2;
+	path[42] = 0x7f;
+	path[43] = 0xff;
+	path[44] = 4;
+	length = 46;
+
+	memset(option, 0, sizeof(option));
+	put_le(option, 1, 4);
+	put_le(option + 4, length, 2);
+	used = 6;
+	for (index = 0; index <= strlen(description); index++) {
+		put_le(option + used, (uint8_t)description[index], 2);
+		used += 2;
+	}
+	memcpy(option + used, path, length);
+	used += length;
+	(void)snprintf(name, sizeof(name), "Boot%04X", number);
+	boot_variable_set(name, option, used);
+}
+
+static EFI_STATUS EFIAPI
+fake_get_variable(CHAR16 *name, const EFI_GUID *vendor, UINT32 *attributes, UINTN *size, void *data)
+{
+	char plain[24];
+	unsigned index;
+	size_t at;
+
+	(void)vendor;
+	for (at = 0; name[at] != 0 && at + 1U < sizeof(plain); at++)
+		plain[at] = (char)name[at];
+	plain[at] = '\0';
+	for (index = 0; index < boot_variable_count; index++) {
+		if (strcmp(boot_variables[index].name, plain) != 0)
+			continue;
+		if (*size < boot_variables[index].size) {
+			*size = boot_variables[index].size;
+			return EFI_BUFFER_TOO_SMALL;
+		}
+		memcpy(data, boot_variables[index].data, boot_variables[index].size);
+		*size = boot_variables[index].size;
+		if (attributes != 0)
+			*attributes = 7U;
+		return EFI_SUCCESS;
+	}
+	if (name[0] == 'O' && name[13] == 'S' && *size >= 8U) {
+		/* OsIndicationsSupported: the firmware setup can be asked for. */
+		memset(data, 0, 8U);
+		((uint8_t *)data)[0] = 1;
+		*size = 8U;
+		if (attributes != 0)
+			*attributes = 6U;
+		return EFI_SUCCESS;
+	}
+	return EFI_NOT_FOUND;
+}
+
+static EFI_STATUS EFIAPI
+fake_set_variable(CHAR16 *name, const EFI_GUID *vendor, UINT32 attributes, UINTN size, const void *data)
+{
+	(void)vendor;
+	if (name[0] == 'B' && name[4] == 'N') {
+		next_writes++;
+		next_attributes = attributes;
+		next_size = size;
+		if (size == sizeof(next_bytes))
+			memcpy(next_bytes, data, size);
+		return next_status;
+	}
+	if (name[0] == 'O') {
+		indication_writes++;
+		return indication_status;
+	}
+	if (size != 0 && !(name[0] == 'Z' && name[6] == 'B' && name[10] == 'K'))
+		variable_writes++;
+	return EFI_SUCCESS;
+}
+
+static void EFIAPI
+fake_reset_system(int type, EFI_STATUS status, UINTN size, void *data)
+{
+	struct zbl_canvas canvas;
+
+	(void)status;
+	(void)size;
+	(void)data;
+	resets++;
+	reset_type = type;
+
+	/* The words must be on the screen already: nothing draws after this call. */
+	(void)snprintf(reset_words, sizeof(reset_words), "%s", boot_menu.refused ? boot_menu.refusal : "");
+	memset(expected_screen, 0, sizeof(expected_screen));
+	zbl_canvas_init(&canvas, expected_screen, SCREEN_WIDTH, SCREEN_HEIGHT, SCREEN_WIDTH);
+	zbl_menu_draw(&boot_menu, &canvas);
+	reset_words_shown = memcmp(expected_screen, screen, SCREEN_WIDTH * SCREEN_HEIGHT * 4U) == 0;
+	siglongjmp(stopped, RUN_RESET);
+}
+
+/* A privileged instruction: cli is the loader halting; a read of CR4 reads zero. */
+static void
+fault(int signal_number, siginfo_t *information, void *context)
+{
+	static const int registers[16] = { REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI,
+					   REG_R8, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15 };
+	ucontext_t *state;
+	const uint8_t *code;
+	unsigned high;
+	unsigned at;
+
+	(void)information;
+	state = context;
+	code = (const uint8_t *)state->uc_mcontext.gregs[REG_RIP];
+	if (code[0] == 0xfaU)
+		siglongjmp(stopped, RUN_HALTED);
+	at = 0;
+	high = 0;
+	if ((code[0] & 0xf0U) == 0x40U) {
+		high = (code[0] & 1U) * 8U;
+		at = 1;
+	}
+	if (code[at] == 0x0fU && code[at + 1U] == 0x20U) {
+		state->uc_mcontext.gregs[registers[high + (code[at + 2U] & 7U)]] = 0;
+		state->uc_mcontext.gregs[REG_RIP] += at + 3U;
+		return;
+	}
+	printf("FAIL: unexpected fault (signal %d)\n", signal_number);
+	exit(1);
+}
+
+/* The worlds. */
+
+static void
+world_reset(void)
+{
+	unsigned index;
+
+	for (index = 0; index < FAKE_RECORDS; index++) {
+		if (page_records[index].used) {
+			(void)munmap(page_records[index].address, page_records[index].amount * PAGE_SIZE);
+			page_records[index].used = 0;
+		}
+		if (pool_records[index].used) {
+			free(pool_records[index].address);
+			pool_records[index].used = 0;
+		}
+	}
+	for (index = 0; index < entry_count; index++) {
+		free(entries[index].bytes);
+		entries[index].bytes = 0;
+		entries[index].present = 0;
+	}
+	entry_count = 0;
+	memset(disks, 0, sizeof(disks));
+	set_disk(DISK_ESP, esp_image, sizeof(esp_image), 0, 1, uuid_esp, 1);
+	set_disk(1, image_a, image_a_bytes, 0, 2, uuid_a, 1);
+	set_disk(2, image_b, image_b_bytes, 0, 3, uuid_b, 1);
+
+	set_entry("vmunix", kernels[0], KERNEL_FILE_BYTES, 1);
+	set_entry("vmunix-2", kernels[1], KERNEL_FILE_BYTES, 9);
+	set_entry("rootfs.img", image_bytes_small, sizeof(image_bytes_small), 1);
+	set_entry("data.img", image_bytes_small, sizeof(image_bytes_small), 1);
+	set_text("zedbsd.cfg", USUAL);
+
+	memset(&root_partition, 0, sizeof(root_partition));
+	memset(&boot_menu, 0, sizeof(boot_menu));
+	held_start = 0;
+	held_length = 0;
+	file_writes = 0;
+	variable_writes = 0;
+	indication_writes = 0;
+	indication_status = EFI_SUCCESS;
+	boot_variable_count = 0;
+	next_writes = 0;
+	next_attributes = 0;
+	next_size = 0;
+	memset(next_bytes, 0, sizeof(next_bytes));
+	next_status = EFI_SUCCESS;
+	resets = 0;
+	reset_type = -1;
+	reset_words_shown = 0;
+	reset_words[0] = '\0';
+	watchdog_stops = 0;
+	picture_budget = 1000;
+	pictures_allocated = 0;
+	pictures_at_kernel = 0;
+	pictures_at_exit = -1;
+	bad_frees = 0;
+	directory_fails = 0;
+	screen_checks = 0;
+	screen_mismatches = 0;
+	script_count = 0;
+	script_next = 0;
+	choose_mode(0);
+	memset(screen, 0, sizeof(screen));
+}
+
+/* Runs the loader until it ends, giving keys at their stalls. */
+static void
+run(unsigned limit)
+{
+	int code;
+
+	stall_calls = 0;
+	stall_limit = limit;
+	script_next = 0;
+	console_used = 0;
+	console_text[0] = '\0';
+	boot_parameters[0] = '\0';
+	boot_seed = 0;
+	checked_next = 0;
+	code = sigsetjmp(stopped, 1);
+	if (code == 0) {
+		(void)loader_efi_main(&image_token, &system_table);
+		ran = 0;
+		return;
+	}
+	ran = (enum outcome)code;
+}
+
+/* What every finished run must keep: no write but the allowed ones, and the menu's pages gone. */
+static void
+check_clean(void)
+{
+	check(file_writes == 0, "no file was written");
+	check(variable_writes == 0, "no variable was written");
+	check(next_writes == 0, "BootNext was not written");
+	check(bad_frees == 0, "nothing was freed twice");
+	check(screen_mismatches == 0, "the screen is the menu's picture");
+}
+
+static void
+check_booted(unsigned seed, const char *part)
+{
+	check(ran == RUN_BOOTED, "the kernel was started");
+	check(boot_seed == seed, "the expected kernel was loaded");
+	check(strstr(boot_parameters, part) != 0, "the parameters hold the expected text");
+	check(pictures_at_kernel == 0, "no picture was held while the kernel was loaded");
+	check(pictures_at_exit == 0, "no picture was held at the end");
+	check_clean();
+}
+
+/*
+ * Boots the text the menu made as zedbsd.cfg without a key, and compares the
+ * kernel and the parameters with what the menu booted.
+ */
+static void
+check_same_as_file(void)
+{
+	static char text[ZBL_KERN_CONFIG_FILE_MAX + 1];
+	static char parameters[sizeof(boot_parameters)];
+	const struct zbl_config *result;
+	unsigned seed;
+	size_t size;
+
+	result = zbl_menu_result(&boot_menu);
+	check(result != 0, "the menu has its result");
+	if (result == 0)
+		return;
+	size = result->size;
+	memcpy(text, result->text, size);
+	text[size] = '\0';
+	memcpy(parameters, boot_parameters, sizeof(parameters));
+	seed = boot_seed;
+
+	script_count = 0;
+	set_text("zedbsd.cfg", text);
+	{
+		unsigned index;
+
+		for (index = 0; index < FAKE_RECORDS; index++) {
+			if (page_records[index].used) {
+				(void)munmap(page_records[index].address, page_records[index].amount * PAGE_SIZE);
+				page_records[index].used = 0;
+			}
+		}
+	}
+	memset(&root_partition, 0, sizeof(root_partition));
+	run(5000);
+	check(ran == RUN_BOOTED, "the same text boots from a file");
+	check(boot_seed == seed, "the same kernel from a file");
+	check(strcmp(boot_parameters, parameters) == 0, "the same parameters from a file");
+}
+
+/* The cases. */
+
+static void
+test_usual(void)
+{
+	case_name = "no key";
+	world_reset();
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(pictures_allocated == 0, "the menu was not opened");
+	check(watchdog_stops == 0, "the watchdog was left");
+
+	case_name = "key, Enter";
+	world_reset();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_UP(30);
+	KEY_ENTER(40);
+	run(5000);
+	check(pictures_allocated == 2, "the menu took two pictures");
+	check(screen_checks > 0, "the menu was drawn");
+	check(watchdog_stops == 1, "the watchdog was stopped");
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check_same_as_file();
+}
+
+static void
+test_choices(void)
+{
+	static const char before[] = "kernel=vmunix-2\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=800x600\n";
+
+	case_name = "another kernel, once";
+	world_reset();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_ENTER(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	KEY_DOWN(70);
+	KEY_DOWN(80);
+	KEY_DOWN(90);
+	KEY_DOWN(100);
+	KEY_ENTER(110);
+	run(5000);
+	check_booted(2, "rootpart=PARTUUID=" TEXT_A);
+	check_same_as_file();
+
+	case_name = "a partition's kernel";
+	world_reset();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_ENTER(40);
+	KEY_UP(50);
+	KEY_ENTER(60);
+	KEY_DOWN(70);
+	KEY_DOWN(80);
+	KEY_DOWN(90);
+	KEY_DOWN(100);
+	KEY_ENTER(110);
+	run(5000);
+	check_booted(4, "rootpart=PARTUUID=" TEXT_A);
+	check_same_as_file();
+
+	case_name = "another partition";
+	world_reset();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_DOWN(40);
+	KEY_ENTER(50);
+	KEY_DOWN(60);
+	KEY_ENTER(70);
+	KEY_DOWN(80);
+	KEY_DOWN(90);
+	KEY_DOWN(100);
+	KEY_ENTER(110);
+	run(5000);
+	check(ran == RUN_BOOTED, "the kernel was started");
+	check(strstr(boot_parameters, "rootpart=PARTUUID=" TEXT_B) != 0, "the second partition is the root");
+	check_clean();
+	check_same_as_file();
+
+	case_name = "a system image";
+	world_reset();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_DOWN(40);
+	KEY_ENTER(50);
+	KEY_DOWN(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	KEY_DOWN(90);
+	KEY_DOWN(100);
+	KEY_DOWN(110);
+	KEY_ENTER(120);
+	run(5000);
+	check(ran == RUN_BOOTED, "the kernel was started");
+	check(strstr(boot_parameters, "overlay-root=") != 0, "an image is the system");
+	check(strstr(boot_parameters, "rootfs.img") != 0, "the image is named");
+	check_clean();
+	check_same_as_file();
+
+	case_name = "an option";
+	world_reset();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_ENTER(70);
+	key(80, ' ', 0);
+	KEY_ESC(90);
+	KEY_DOWN(100);
+	KEY_ENTER(110);
+	run(5000);
+	check_booted(1, "kmsg=console");
+	check_same_as_file();
+
+	case_name = "the settings before";
+	world_reset();
+	set_text("zedbsd.bak", before);
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	KEY_DOWN(90);
+	KEY_DOWN(100);
+	KEY_DOWN(110);
+	KEY_DOWN(120);
+	KEY_ENTER(130);
+	run(5000);
+	check_booted(2, "rootpart=PARTUUID=" TEXT_A);
+	check_same_as_file();
+}
+
+static void
+test_time(void)
+{
+	case_name = "sixty seconds";
+	world_reset();
+	KEY_PLAIN(10);
+	run(10000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(stall_calls >= 3010U && stall_calls < 3100U, "sixty seconds passed in the menu");
+
+	case_name = "a key at the last second";
+	world_reset();
+	KEY_PLAIN(10);
+	key(10U + 59U * 50U, 'z', 0);
+	run(10U + 59U * 50U + 600U * 50U);
+	check(ran == RUN_GAVE_UP, "nothing starts after a key");
+	check(boot_menu.seconds == 0U, "the countdown ended");
+	check_clean();
+}
+
+static void
+test_leave(void)
+{
+	case_name = "Esc, then the usual start";
+	world_reset();
+	KEY_PLAIN(10);
+	KEY_ESC(20);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	check(pictures_allocated == 2, "the menu was opened once");
+
+	case_name = "Esc, then the menu again";
+	world_reset();
+	KEY_PLAIN(10);
+	KEY_ESC(20);
+	KEY_PLAIN(30);
+	KEY_DOWN(40);
+	KEY_ENTER(50);
+	KEY_ENTER(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	KEY_DOWN(90);
+	KEY_DOWN(100);
+	KEY_DOWN(110);
+	KEY_DOWN(120);
+	KEY_ENTER(130);
+	run(5000);
+	check(pictures_allocated == 4, "the menu was opened twice");
+	check_booted(2, "rootpart=PARTUUID=" TEXT_A);
+}
+
+/* Paints what the firmware left on the screen before the loader ran. */
+static void
+paint_firmware_picture(void)
+{
+	size_t index;
+
+	for (index = 0; index < (size_t)mode_info.HorizontalResolution * mode_info.VerticalResolution; index++)
+		screen[index] = 0x00c0d0e0U ^ (uint32_t)(index % 251U);
+	memcpy(expected_screen, screen, sizeof(screen));
+}
+
+static int
+screen_is_black(void)
+{
+	size_t index;
+
+	for (index = 0; index < (size_t)mode_info.HorizontalResolution * mode_info.VerticalResolution; index++) {
+		if (screen[index] != 0U)
+			return 0;
+	}
+	return 1;
+}
+
+#define FIRMWARE_LOGO_TEXT USUAL "kmsg=quiet\nlogo=firmware\n"
+
+/* logo=firmware: the picture stays through a usual start, and is black after the menu. */
+static void
+test_firmware_logo(void)
+{
+	case_name = "firmware logo, no key";
+	world_reset();
+	set_text("zedbsd.cfg", FIRMWARE_LOGO_TEXT);
+	paint_firmware_picture();
+	run(5000);
+	check_booted(1, "logo=firmware");
+	check(memcmp(screen, expected_screen, (size_t)mode_info.HorizontalResolution * mode_info.VerticalResolution * 4U) == 0,
+	      "the firmware's picture is left");
+	check(console_used == 0U, "no text was written");
+
+	case_name = "firmware logo, Esc from the menu";
+	world_reset();
+	set_text("zedbsd.cfg", FIRMWARE_LOGO_TEXT);
+	paint_firmware_picture();
+	KEY_PLAIN(10);
+	KEY_ESC(20);
+	run(5000);
+	check_booted(1, "logo=firmware");
+	check(screen_is_black(), "the screen is black after the menu");
+
+	case_name = "firmware logo, booted from the menu";
+	world_reset();
+	set_text("zedbsd.cfg", FIRMWARE_LOGO_TEXT);
+	paint_firmware_picture();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_UP(30);
+	KEY_ENTER(40);
+	run(5000);
+	check_booted(1, "logo=firmware");
+	check(screen_is_black(), "the screen is black after the menu");
+}
+
+static void
+test_pictures(void)
+{
+	static struct loader_context flusher;
+
+	case_name = "one picture";
+	world_reset();
+	picture_budget = 1;
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_UP(40);
+	KEY_UP(50);
+	KEY_ENTER(60);
+	run(5000);
+	check(pictures_allocated == 1, "one picture was taken");
+	check(screen_checks > 0, "the menu was drawn");
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+
+	case_name = "no picture";
+	world_reset();
+	picture_budget = 0;
+	KEY_PLAIN(10);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+	flusher.system = &system_table;
+	flusher.boot = &boot_services;
+	console_flush(&flusher);
+	check(strstr(console_text, "loader: no memory for the menu") != 0, "the reason is told");
+}
+
+static void
+test_refusals(void)
+{
+	static const char before[] = "kernel=vmunix-2\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=1600x900\n";
+
+	case_name = "a video mode the screen has not";
+	world_reset();
+	set_text("zedbsd.bak", before);
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	KEY_DOWN(90);
+	KEY_DOWN(100);
+	KEY_DOWN(110);
+	KEY_DOWN(120);
+	KEY_ENTER(130);
+	run(1000);
+	check(ran == RUN_GAVE_UP, "nothing starts");
+	check(boot_menu.refused, "the refusal is shown");
+	check(strcmp(boot_menu.refusal, "This screen has no mode of that size.") == 0, "the refusal says why");
+	check(screen_checks > 0, "the menu was drawn");
+	check_clean();
+
+	case_name = "the usual start after a refusal";
+	world_reset();
+	set_text("zedbsd.bak", before);
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	KEY_DOWN(90);
+	KEY_DOWN(100);
+	KEY_DOWN(110);
+	KEY_DOWN(120);
+	KEY_ENTER(130);
+	KEY_ESC(140);
+	KEY_ESC(150);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+
+	case_name = "firmware settings";
+	world_reset();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	run(5000);
+	check(ran == RUN_RESET, "the machine restarts");
+	check(indication_writes == 1, "the firmware settings were asked for");
+	check(reset_type == EfiResetCold, "it is a restart");
+	check(strcmp(reset_words, "Restarting into firmware settings...") == 0 && reset_words_shown, "the words came first");
+	check_clean();
+
+	case_name = "firmware settings refused";
+	world_reset();
+	indication_status = EFI_DEVICE_ERROR;
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	run(500);
+	check(resets == 0, "the machine goes on");
+	check(boot_menu.refused && strcmp(boot_menu.refusal, "The firmware settings cannot be opened from here.") == 0, "the refusal is told");
+	check_clean();
+
+	case_name = "restart";
+	world_reset();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_ENTER(70);
+	run(5000);
+	check(ran == RUN_RESET, "the machine restarts");
+	check(indication_writes == 0, "no variable for a restart");
+	check(reset_type == EfiResetCold, "it is a restart");
+	check(strcmp(reset_words, "Restarting...") == 0 && reset_words_shown, "the words came first");
+	check_clean();
+
+	case_name = "power off";
+	world_reset();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	run(5000);
+	check(ran == RUN_RESET, "the machine turns off");
+	check(reset_type == EfiResetShutdown, "it is a power off");
+	check(strcmp(reset_words, "Turning off...") == 0 && reset_words_shown, "the words came first");
+	check_clean();
+}
+
+/* Three entries: the loader's own, which is the current one, and two others. */
+static void
+other_systems(void)
+{
+	static const uint8_t order_bytes[6] = { 0, 0, 1, 0, 2, 0 };
+	static const uint8_t current_bytes[2] = { 0, 0 };
+
+	boot_variable_set("BootOrder", order_bytes, sizeof(order_bytes));
+	boot_variable_set("BootCurrent", current_bytes, sizeof(current_bytes));
+	boot_entry_set(0, "zedBSD", uuid_esp);
+	boot_entry_set(1, "Windows Boot Manager", uuid_a);
+	boot_entry_set(2, "UEFI: USB", uuid_b);
+}
+
+static void
+test_other_systems(void)
+{
+	/* Main: Start zedBSD, Choose, Recovery, Command line, Start another system. */
+	case_name = "another system";
+	world_reset();
+	other_systems();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	run(5000);
+	check(ran == RUN_RESET, "the machine restarts");
+	check(reset_type == EfiResetCold, "it is a restart");
+	check(next_writes == 1 && next_size == 2U && next_attributes == 7U, "BootNext was written once");
+	check(next_bytes[0] == 2 && next_bytes[1] == 0, "it names the second entry");
+	check(strcmp(reset_words, "Restarting into UEFI: USB...") == 0 && reset_words_shown, "the words came first");
+	check(variable_writes == 0 && indication_writes == 0 && file_writes == 0, "nothing else was written");
+
+	case_name = "BootNext refused";
+	world_reset();
+	other_systems();
+	next_status = EFI_DEVICE_ERROR;
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	KEY_ENTER(70);
+	run(500);
+	check(resets == 0, "the machine goes on");
+	check(next_writes == 1, "one try");
+	check(boot_menu.refused &&
+	      strcmp(boot_menu.refusal, "The firmware did not take the choice. Use the firmware's own boot menu.") == 0,
+	      "the refusal is told");
+	check(variable_writes == 0 && indication_writes == 0 && file_writes == 0, "nothing else was written");
+
+	case_name = "the list opened and left";
+	world_reset();
+	other_systems();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_DOWN(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_ENTER(60);
+	KEY_ESC(70);
+	KEY_ESC(80);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+}
+
+/* A configuration file of exactly the largest size, padded with offered options. */
+static void
+padded_configuration(char *text, size_t size, const char *kernel)
+{
+	size_t used;
+	size_t line;
+
+	used = (size_t)sprintf(text, "kernel=%s\nrootpart=PARTUUID=" TEXT_A "\nmenu.wait=1\nvideo=800x600\n", kernel);
+	while (used < size) {
+		line = size - used;
+		if (line > 300U)
+			line = 300U;
+		if (size - used - line != 0U && size - used - line < 20U)
+			line -= 20U;
+		memset(text + used, 'a', line);
+		memcpy(text + used, "menu.option=x=", 14);
+		text[used + line - 1U] = '\n';
+		used += line;
+	}
+	text[size] = '\0';
+}
+
+static void
+test_sizes(void)
+{
+	static char usual[ZBL_KERN_CONFIG_FILE_MAX + 101];
+	static char before[ZBL_KERN_CONFIG_FILE_MAX + 101];
+
+	case_name = "settings of the largest size";
+	world_reset();
+	padded_configuration(usual, ZBL_KERN_CONFIG_FILE_MAX, "vmunix");
+	set_text("zedbsd.cfg", usual);
+	KEY_PLAIN(10);
+	KEY_ENTER(20);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+
+	case_name = "settings before of the largest size";
+	world_reset();
+	padded_configuration(before, ZBL_KERN_CONFIG_FILE_MAX, "vmunix-2");
+	set_text("zedbsd.bak", before);
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_DOWN(40);
+	KEY_DOWN(50);
+	KEY_DOWN(60);
+	KEY_DOWN(70);
+	KEY_ENTER(80);
+	KEY_DOWN(90);
+	KEY_DOWN(100);
+	KEY_DOWN(110);
+	KEY_DOWN(120);
+	KEY_ENTER(130);
+	run(5000);
+	check_booted(2, "rootpart=PARTUUID=" TEXT_A);
+
+	case_name = "broken settings larger than that";
+	world_reset();
+	padded_configuration(usual, ZBL_KERN_CONFIG_FILE_MAX + 100U, "vmunix-2");
+	set_text("zedbsd.cfg", usual);
+	set_text("zedbsd.bak", USUAL);
+	KEY_PLAIN(10);
+	KEY_ENTER(20);
+	run(5000);
+	check_booted(1, "rootpart=PARTUUID=" TEXT_A);
+}
+
+/* The partitions found, and their PARTUUID texts read back by the configuration's parser. */
+static void
+find_partitions(void)
+{
+	static struct zbl_uefi_partition_path disk;
+	enum zbl_uefi_device_path_result parsed;
+
+	parsed = zbl_uefi_partition_path_parse((const EFI_DEVICE_PATH_PROTOCOL *)disks[DISK_ESP].path, DEVICE_PATH_BYTES, &disk);
+	check(parsed == ZBL_UEFI_DEVICE_PATH_OK, "the boot partition's path parses");
+	zbl_uefi_partitions_find(&boot_services, &disk, &root_work, &boot_partitions);
+}
+
+static void
+check_partuuid(const char *text, const uint8_t *signature)
+{
+	static struct loader_context context;
+	static struct discovered_volume discovered;
+	static struct zbl_uefi_kern_config configuration;
+	char file[128];
+	unsigned hold;
+	int length;
+	EFI_STATUS status;
+
+	context.system = &system_table;
+	context.boot = &boot_services;
+	context.quiet_console = 1;
+	memset(&discovered, 0, sizeof(discovered));
+	(void)strcpy(discovered.uuid, "1234-ABCD");
+	length = sprintf(file, "kernel=vmunix\nrootpart=PARTUUID=%s\n", text);
+	status = parse_configuration(&context, &discovered, ZBL_UEFI_CONFIG_FILE_ZEDBSD, (const uint8_t *)file, (UINTN)length, &configuration, &hold);
+	check(status == EFI_SUCCESS, "the text is taken by the parser");
+	check(memcmp(discovered.root_files.partuuid, signature, 16) == 0, "the text reads back to the same bytes");
+}
+
+static void
+test_partitions(void)
+{
+	static uint8_t junk[1024 * 1024];
+	static uint8_t signatures[FAKE_DISKS][16];
+	unsigned index;
+	struct zbl_boot_list *list;
+	int whole;
+
+	list = &boot_menu_list;
+
+	case_name = "no partition";
+	world_reset();
+	disks[1].present = 0;
+	disks[2].present = 0;
+	find_partitions();
+	check(boot_partitions.count == 0U && !boot_partitions.incomplete, "none is found");
+
+	case_name = "one partition";
+	world_reset();
+	disks[2].present = 0;
+	find_partitions();
+	check(boot_partitions.count == 1U && boot_partitions.table[0].number == 2U, "one is found");
+	check(strcmp(boot_partitions.table[0].partuuid, TEXT_A) == 0, "its PARTUUID");
+	check(boot_partitions.table[0].size == image_a_bytes, "its size");
+	check_partuuid(boot_partitions.table[0].partuuid, uuid_a);
+
+	case_name = "three partitions out of order";
+	world_reset();
+	set_disk(1, image_a, image_a_bytes, 0, 7, uuid_a, 1);
+	set_disk(2, image_b, image_b_bytes, 0, 3, uuid_b, 1);
+	set_disk(3, image_no_boot, image_no_boot_bytes, 0, 5, uuid_esp, 1);
+	find_partitions();
+	check(boot_partitions.count == 3U, "three are found");
+	check(boot_partitions.table[0].number == 3U && boot_partitions.table[1].number == 5U &&
+	      boot_partitions.table[2].number == 7U, "in the order of their numbers");
+
+	case_name = "others passed over";
+	world_reset();
+	set_disk(1, image_a, image_a_bytes, 1, 2, uuid_a, 1);
+	set_disk(2, image_b, image_b_bytes, 0, 3, uuid_b, 0);
+	set_disk(3, junk, sizeof(junk), 0, 4, uuid_esp, 1);
+	find_partitions();
+	check(boot_partitions.count == 0U && !boot_partitions.incomplete,
+	      "another disk, an MBR partition and another file system are not listed");
+
+	case_name = "an unreadable partition";
+	world_reset();
+	disks[1].broken = 1;
+	find_partitions();
+	check(boot_partitions.count == 1U && boot_partitions.table[0].number == 3U, "the other is found");
+	check(boot_partitions.incomplete, "the list is not whole");
+
+	case_name = "more partitions than are listed";
+	world_reset();
+	for (index = 1; index <= 129U; index++) {
+		memcpy(signatures[index], uuid_a, 16);
+		signatures[index][15] = (uint8_t)index;
+		set_disk(index, image_a, image_a_bytes, 0, 130U - index + 1U, signatures[index], 1);
+	}
+	find_partitions();
+	check(boot_partitions.count == ZBL_MENU_PARTITION_MAX, "the most are listed");
+	check(boot_partitions.table[0].number == 2U && boot_partitions.table[127].number == 129U,
+	      "the smallest numbers are kept");
+	check(boot_partitions.incomplete, "the list is not whole");
+
+	case_name = "kernels of the partitions";
+	world_reset();
+	set_disk(3, image_no_boot, image_no_boot_bytes, 0, 4, uuid_esp, 1);
+	find_partitions();
+	zbl_boot_list_init(list);
+	whole = zbl_uefi_partitions_list(&boot_partitions, &root_work, list);
+	check(whole, "a partition without /boot is no error");
+	check(list->count == 3U, "two kernels of one and one of the other");
+
+	case_name = "one partition unreadable";
+	find_partitions();
+	disks[2].broken = 1;
+	zbl_boot_list_init(list);
+	whole = zbl_uefi_partitions_list(&boot_partitions, &root_work, list);
+	check(!whole, "the list is not whole");
+	check(list->count == 2U, "the other partition's kernels are listed");
+
+	case_name = "the kind of disk";
+	world_reset();
+	check(strcmp(zbl_uefi_disk_name((const EFI_DEVICE_PATH_PROTOCOL *)disks[DISK_ESP].path, DEVICE_PATH_BYTES), "SATA disk") == 0, "SATA");
+	disks[DISK_ESP].path[19] = 0x17;
+	check(strcmp(zbl_uefi_disk_name((const EFI_DEVICE_PATH_PROTOCOL *)disks[DISK_ESP].path, DEVICE_PATH_BYTES), "NVMe disk") == 0, "NVMe");
+	disks[DISK_ESP].path[19] = 5;
+	check(strcmp(zbl_uefi_disk_name((const EFI_DEVICE_PATH_PROTOCOL *)disks[DISK_ESP].path, DEVICE_PATH_BYTES), "USB disk") == 0, "USB");
+	disks[DISK_ESP].path[19] = 0x1a;
+	check(strcmp(zbl_uefi_disk_name((const EFI_DEVICE_PATH_PROTOCOL *)disks[DISK_ESP].path, DEVICE_PATH_BYTES), "SD card") == 0, "SD");
+	disks[DISK_ESP].path[19] = 0x1d;
+	check(strcmp(zbl_uefi_disk_name((const EFI_DEVICE_PATH_PROTOCOL *)disks[DISK_ESP].path, DEVICE_PATH_BYTES), "eMMC") == 0, "eMMC");
+	disks[DISK_ESP].path[19] = 0x0b;
+	check(strcmp(zbl_uefi_disk_name((const EFI_DEVICE_PATH_PROTOCOL *)disks[DISK_ESP].path, DEVICE_PATH_BYTES), "Disk") == 0, "any other");
+}
+
+/* The list the menu shows: opened by looking at the kernels. */
+static void
+open_kernel_list(void)
+{
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_ENTER(30);
+	KEY_ENTER(40);
+	run(200);
+}
+
+static void
+test_list(void)
+{
+	static uint8_t one = 1;
+	char name[64];
+	unsigned index;
+
+	case_name = "a whole list";
+	world_reset();
+	set_disk(3, image_no_boot, image_no_boot_bytes, 0, 4, uuid_esp, 1);
+	open_kernel_list();
+	check(boot_menu.listed && !boot_menu.incomplete, "the list is whole");
+	check(boot_menu_list.count == 7U, "three of the partitions and four of the volume");
+	check_clean();
+
+	case_name = "an unreadable EFI volume";
+	world_reset();
+	directory_fails = 1;
+	open_kernel_list();
+	check(boot_menu.listed && boot_menu.incomplete, "the list is not whole");
+	check(boot_menu_list.count == 3U, "the partitions' kernels are listed");
+	check_clean();
+
+	case_name = "too many files";
+	world_reset();
+	for (index = 0; index < 1030U; index++) {
+		(void)sprintf(name, "vmunix-%u", index);
+		set_entry(name, &one, 1, 1);
+	}
+	open_kernel_list();
+	check(boot_menu.listed && boot_menu.incomplete, "the list is not whole");
+	check_clean();
+}
+
+static uint8_t *
+read_image(const char *path, uint64_t *bytes)
+{
+	FILE *stream;
+	uint8_t *image;
+	long length;
+
+	stream = fopen(path, "rb");
+	if (stream == 0) {
+		printf("FAIL: %s cannot be read\n", path);
+		exit(1);
+	}
+	(void)fseek(stream, 0, SEEK_END);
+	length = ftell(stream);
+	(void)fseek(stream, 0, SEEK_SET);
+	image = malloc((size_t)length);
+	if (image == 0 || fread(image, 1, (size_t)length, stream) != (size_t)length) {
+		printf("FAIL: %s is short\n", path);
+		exit(1);
+	}
+	(void)fclose(stream);
+	*bytes = (uint64_t)length;
+	return image;
+}
+
+static void
+install_firmware(void)
+{
+	static const uint8_t boot_sector[] = { 0xeb, 0x3c, 0x90 };
+	struct sigaction action;
+
+	/* A FAT16 boot sector of a volume of 32 MiB. */
+	memcpy(esp_image, boot_sector, sizeof(boot_sector));
+	put_le(esp_image + 11, 512, 2);
+	esp_image[13] = 4;
+	put_le(esp_image + 14, 1, 2);
+	esp_image[16] = 2;
+	put_le(esp_image + 17, 512, 2);
+	esp_image[21] = 0xf8;
+	put_le(esp_image + 22, 64, 2);
+	put_le(esp_image + 32, ESP_SECTORS, 4);
+	esp_image[38] = 0x29;
+	put_le(esp_image + 39, 0x1234abcdU, 4);
+	esp_image[510] = 0x55;
+	esp_image[511] = 0xaa;
+
+	boot_services.AllocatePages = fake_allocate_pages;
+	boot_services.FreePages = fake_free_pages;
+	boot_services.GetMemoryMap = fake_get_memory_map;
+	boot_services.AllocatePool = fake_allocate_pool;
+	boot_services.FreePool = fake_free_pool;
+	boot_services.HandleProtocol = fake_handle_protocol;
+	boot_services.LocateProtocol = fake_locate_protocol;
+	boot_services.LocateHandleBuffer = fake_locate_handle_buffer;
+	boot_services.ConnectController = fake_connect_controller;
+	boot_services.ExitBootServices = fake_exit_boot_services;
+	boot_services.Stall = fake_stall;
+	boot_services.SetWatchdogTimer = fake_set_watchdog;
+	runtime_services.GetVariable = fake_get_variable;
+	runtime_services.SetVariable = fake_set_variable;
+	runtime_services.ResetSystem = fake_reset_system;
+	text_output.OutputString = fake_output_string;
+	input_ex.ReadKeyStrokeEx = fake_read_key_ex;
+	input_ex.SetState = fake_set_state;
+	system_table.ConOut = &text_output;
+	system_table.ConsoleInHandle = &console_token;
+	system_table.BootServices = &boot_services;
+	system_table.RuntimeServices = &runtime_services;
+	tables[0].VendorGuid = EFI_ACPI_20_TABLE_GUID;
+	tables[0].VendorTable = rsdp;
+	system_table.ConfigurationTable = tables;
+	system_table.NumberOfTableEntries = 1;
+	file_system.OpenVolume = fake_open_volume;
+	loaded_image.DeviceHandle = &disks[DISK_ESP];
+	loaded_image.ImageBase = loader_image;
+	loaded_image.ImageSize = sizeof(loader_image);
+	gop.QueryMode = fake_query_mode;
+	gop.SetMode = fake_set_mode;
+	gop.Blt = fake_blt;
+	gop.Mode = &gop_mode;
+
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = fault;
+	action.sa_flags = SA_SIGINFO | SA_NODEFER;
+	(void)sigaction(SIGSEGV, &action, 0);
+}
+
+int
+main(int argc, char **argv)
+{
+	static uint8_t file[KERNEL_FILE_BYTES];
+	FILE *stream;
+
+	if (argc == 4 && strcmp(argv[1], "--write-kernel") == 0) {
+		write_kernel_bytes(file, (uint8_t)atoi(argv[3]));
+		stream = fopen(argv[2], "wb");
+		if (stream == 0 || fwrite(file, 1, sizeof(file), stream) != sizeof(file))
+			return 1;
+		return fclose(stream) != 0;
+	}
+	if (argc != 4) {
+		printf("usage: %s ROOT-A.img ROOT-B.img NO-BOOT.img\n", argv[0]);
+		return 2;
+	}
+	(void)setvbuf(stdout, 0, _IONBF, 0);
+	image_a = read_image(argv[1], &image_a_bytes);
+	image_b = read_image(argv[2], &image_b_bytes);
+	image_no_boot = read_image(argv[3], &image_no_boot_bytes);
+	write_kernel_bytes(kernels[0], 1);
+	write_kernel_bytes(kernels[1], 2);
+	install_firmware();
+
+	test_usual();
+	test_choices();
+	test_time();
+	test_leave();
+	test_firmware_logo();
+	test_pictures();
+	test_refusals();
+	test_other_systems();
+	test_sizes();
+	test_partitions();
+	test_list();
+
+	printf("%u checks, %u failed\n", checks_made, checks_failed);
+	if (checks_failed != 0) {
+		printf("FAIL\n");
+		return 1;
+	}
+	printf("PASS\n");
+	return 0;
+}

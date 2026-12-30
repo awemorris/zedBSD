@@ -23,7 +23,7 @@
 #define WORDS_SFTP_PORT	22U
 #define WORDS_SMB_PORT	445U
 
-/* One word and its sentence; {1} is the host, {2} the port or the share. */
+/* One word and its sentence; {1} is the host, {2} the port, the share or the user. */
 struct words_line {
 	const char *word;
 	const char *text;
@@ -40,6 +40,8 @@ static const struct words_line words_lines[] = {
 	{ "share", "\"{1}\" has no shared folder named \"{2}\"." },
 	{ "version", "\"{1}\" is too old. SMB 2.1 or later is needed." },
 	{ "folder", "The folder is not there." },
+	{ "guest", "{1} does not know the name \"{2}\", but it lets guests in." },
+	{ "access", "The server does not let you open this folder." },
 	{ "occupied", "\"{1}\" is not empty, so the server cannot be shown there." },
 	{ "many", "Too many servers are connected already." },
 };
@@ -85,7 +87,7 @@ rf_word_say(
 	int sftp;
 	int same;
 
-	/* What {2} stands for: the share for "share", else the port. */
+	/* What {2} stands for: the share for "share", the user for "guest", else the port. */
 	sftp = strcmp(entry->place.scheme, "sftp");
 	number = entry->place.port;
 	if (number == 0U)
@@ -100,8 +102,13 @@ rf_word_say(
 		if (from[0] == '{' && (from[1] == '1' || from[1] == '2') && from[2] == '}') {
 			piece = entry->place.host;
 			if (from[1] == '2') {
+				piece = port;
 				same = strcmp(word, "share");
-				piece = same == 0 ? entry->place.place : port;
+				if (same == 0)
+					piece = entry->place.place;
+				same = strcmp(word, "guest");
+				if (same == 0)
+					piece = entry->place.user;
 			}
 			words_append(text, size, &used, piece, strlen(piece));
 			from += 3;

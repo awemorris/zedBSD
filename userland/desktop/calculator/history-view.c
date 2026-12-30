@@ -143,6 +143,8 @@ calc_history_view_draw(
 		history_draw_empty(style, &list);
 		return choice;
 	}
+
+	/* Takes the finger's scroll, then draws the rows inside the viewport. */
 	kl_ui_scroll_region(ui, CALC_ID_HISTORY, &list, &view->scroll);
 	kl_canvas_clip_push(style->canvas, &list);
 	row = history_draw_rows(view, ui, style, &list, history, locale, &days);
@@ -186,9 +188,13 @@ calc_history_view_at(
 		group = history_group(&history->entries[i], &days);
 		if (group != before)
 			top += HISTORY_HEADING;
+
+		/* A new heading's group. */
 		before = group;
 		if (y >= (double)top && y < (double)(top + HISTORY_ROW))
 			return i;
+
+		/* Passes the row. */
 		top += HISTORY_ROW;
 	}
 
@@ -206,13 +212,16 @@ calc_history_view_confirm(
 	const struct kl_rect *area)
 {
 	const char *labels[2];
+	const char *question;
+	const char *detail;
 	int chosen;
 
 	/* "Clear" is the main button; Esc keeps them. */
 	labels[0] = kl_tr("Clear");
 	labels[1] = kl_tr("Cancel");
-	chosen = kl_dialog(ui, style, CALC_ID_HISTORY_DIALOG, area, kl_tr("Clear the history?"),
-	    kl_tr("Every calculation in it is removed."), labels, 2);
+	question = kl_tr("Clear the history?");
+	detail = kl_tr("Every calculation in it is removed.");
+	chosen = kl_dialog(ui, style, CALC_ID_HISTORY_DIALOG, area, question, detail, labels, 2);
 
 	/* Succeeded: the button chosen, or -1. */
 	return chosen;
@@ -261,8 +270,11 @@ history_group(
 	const struct calc_history_entry *entry,
 	const struct history_days *days)
 {
+	/* Today. */
 	if (entry->when >= days->today)
 		return 0;
+
+	/* Yesterday. */
 	if (entry->when >= days->yesterday)
 		return 1;
 
@@ -281,12 +293,15 @@ history_height(
 	int height;
 	int i;
 
+	/* A heading where the group changes, and a row for each entry. */
 	height = 0;
 	before = -1;
 	for (i = 0; i < history->count; i++) {
 		group = history_group(&history->entries[i], days);
 		if (group != before)
 			height += HISTORY_HEADING;
+
+		/* The group of this entry. */
 		before = group;
 		height += HISTORY_ROW;
 	}
@@ -305,6 +320,8 @@ history_list_rect(
 	list->y = rect->y + HISTORY_TITLE;
 	list->width = rect->width;
 	list->height = rect->height - HISTORY_TITLE - HISTORY_FOOT;
+
+	/* A card too small has no rows in sight. */
 	if (list->height < 0)
 		list->height = 0;
 }
@@ -346,6 +363,8 @@ history_draw_title(
 		pressed = kl_icon_button(ui, style, CALC_ID_HISTORY_CLOSE, 0U, &button, KL_ICON_CLOSE, side / 2, KL_BUTTON_QUIET);
 		if (pressed != 0)
 			choice = CALC_HISTORY_CLOSE;
+
+		/* Clear stands before the close button. */
 		right = button.x - HISTORY_BUTTON_GAP;
 	}
 
@@ -359,6 +378,8 @@ history_draw_title(
 	flags = 0U;
 	if (history->count == 0)
 		flags = KL_BUTTON_DISABLED;
+
+	/* Draws Clear. */
 	pressed = kl_button(ui, style, CALC_ID_HISTORY_CLEAR, &button, words, flags);
 	if (pressed != 0)
 		choice = CALC_HISTORY_CLEAR_ASKED;
@@ -377,6 +398,7 @@ history_draw_empty(
 	int width;
 	int baseline;
 
+	/* Measures the words, then draws them in the middle. */
 	words = kl_tr("No calculations yet");
 	width = kl_text_width(style->text, words, strlen(words), style->theme->text_body, 0);
 	baseline = kl_text_center(style->theme->text_body, list->y, list->height);
@@ -405,6 +427,7 @@ history_draw_rows(
 	int baseline;
 	int i;
 
+	/* Walks down from the top of the scrolled rows. */
 	choice = CALC_HISTORY_NOTHING;
 	bottom = list->y + list->height;
 	top = list->y - (int)view->scroll.y;
@@ -419,6 +442,8 @@ history_draw_rows(
 				(void)kl_text_draw(style->text, style->canvas, list->x + HISTORY_MARGIN, baseline, words,
 				    strlen(words), HISTORY_TEXT_HEADING, 1, style->theme->text_secondary);
 			}
+
+			/* The rows of the day start below the heading. */
 			top += HISTORY_HEADING;
 			before = group;
 		}
@@ -429,6 +454,8 @@ history_draw_rows(
 			if (row != CALC_HISTORY_NOTHING)
 				choice = row;
 		}
+
+		/* Passes the row. */
 		top += HISTORY_ROW;
 	}
 
@@ -470,9 +497,13 @@ history_draw_row(
 		hit.height -= list->y - hit.y;
 		hit.y = list->y;
 	}
+
+	/* Cuts the part below the viewport. */
 	end = list->y + list->height;
 	if (hit.y + hit.height > end)
 		hit.height = end - hit.y;
+
+	/* Asks about the pointer over that part. */
 	state = kl_ui_hit(ui, CALC_ID_HISTORY_ROW, (uint32_t)index, &hit);
 
 	/* Its ground under the pointer. */
@@ -502,6 +533,8 @@ history_draw_row(
 	/* The second press of two at once comes with a click too. */
 	if ((state & KL_HIT_CLICKED) == 0U)
 		return CALC_HISTORY_NOTHING;
+
+	/* A click is about this row. */
 	view->chosen = index;
 	if ((state & KL_HIT_DOUBLE) != 0U)
 		return CALC_HISTORY_RECALL;
@@ -541,11 +574,15 @@ history_fit_expression(
 			cut = 1;
 			break;
 		}
+
+		/* Appends the item. */
 		memcpy(text + used, item, length);
 		used += length;
 		width += calc_view_text_width(style, item, length, HISTORY_TEXT_EXPRESSION, 0);
 		if (width + ellipsis <= room)
 			kept = used;
+
+		/* A row already too wide is cut. */
 		if (width > room) {
 			cut = 1;
 			break;
@@ -558,6 +595,8 @@ history_fit_expression(
 		memcpy(text + used, HISTORY_ELLIPSIS, strlen(HISTORY_ELLIPSIS));
 		used += strlen(HISTORY_ELLIPSIS);
 	}
+
+	/* Ends the text. */
 	text[used] = '\0';
 
 	/* Succeeded: the text's length. */
@@ -587,10 +626,16 @@ history_fit_answer(
 		width = calc_view_text_width(style, text, length, HISTORY_TEXT_ANSWER, 0);
 		if (width <= room)
 			break;
+
+		/* The fewest digits are what there is. */
 		if (form == CALC_FORM_SCIENTIFIC && digits == 1)
 			break;
+
+		/* Each further try has one digit less. */
 		if (form == CALC_FORM_SCIENTIFIC)
 			digits--;
+
+		/* Tries with a power of ten next. */
 		form = CALC_FORM_SCIENTIFIC;
 	}
 

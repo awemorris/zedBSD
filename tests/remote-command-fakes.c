@@ -16,7 +16,13 @@
  *         secret...  asks for a password; "swordfish" is right, three tries.
  *         newkey...  asks whether to take a new key.
  *         err-WORD   fails to open with the errno of that word (refused,
- *                    password).
+ *                    password; guest on SMB).
+ *
+ * The scheme "smb" asks as above and then lists shared folders, by a part of
+ * the host name: empty (none), deny (EACCES), cannot (EOPNOTSUPP), wide (a
+ * Japanese name), long (a long name), many (12), more (257), lock (one that
+ * may not be opened), else Documents and Photos.  Each SMB connection is noted
+ * in $HOME/opens with the share it was opened for.
  */
 
 #include "userland/desktop/remotefiles/backends.h"
@@ -38,6 +44,8 @@
 #define PASSWORD	"swordfish"
 
 static struct rf_backend command_backend;
+static struct rf_backend command_share_backend;
+static char command_share_host[256];
 static char command_hosts[64][64];
 static int command_host_count;
 
@@ -46,12 +54,24 @@ static int command_open_server(const struct rf_target *target, const struct rf_a
 static int command_password(const struct rf_target *target, const struct rf_asker *asker, struct rf_call *call, struct rf_question *question);
 static void steady(struct rf_info *info);
 static int command_look(void *server, struct rf_call *call, const char *path, int follow, struct rf_info *info);
+static int command_open_share(const struct rf_target *target, const struct rf_asker *asker, struct rf_call *call, void **server);
+static void command_share_abilities(void *server, struct rf_abilities *abilities);
+static int command_browse(void *server, struct rf_call *call, int (*each)(void *context, const char *name, const char *note), void *context);
 
-/* The protocols of the test: one, the fake server behind questions. */
+/* The protocols of the test: the fake server behind questions, as SFTP and as SMB. */
 const struct rf_backend *
 rf_backend_find(
 	const char *scheme)
 {
+	if (strcmp(scheme, "smb") == 0) {
+		command_share_backend = rf_fake_backend;
+		command_share_backend.scheme = "smb";
+		command_share_backend.open = command_open_share;
+		command_share_backend.look = command_look;
+		command_share_backend.abilities = command_share_abilities;
+		command_share_backend.browse = command_browse;
+		return &command_share_backend;
+	}
 	if (strcmp(scheme, "sftp") != 0)
 		return NULL;
 	command_backend = rf_fake_backend;
@@ -229,6 +249,97 @@ command_password(
 
 	snprintf(call->detail, sizeof(call->detail), "password: wrong");
 	return EPERM;
+}
+
+/* Notes the connection, then opens as the SFTP server does; the share "Locked" may not be opened. */
+static int
+command_open_share(
+	const struct rf_target *target,
+	const struct rf_asker *asker,
+	struct rf_call *call,
+	void **server)
+{
+	char path[PATH_MAX];
+	FILE *file;
+
+	snprintf(command_share_host, sizeof(command_share_host), "%s", target->host);
+	snprintf(path, sizeof(path), "%s/opens", getenv("HOME"));
+	file = fopen(path, "a");
+	if (file != NULL) {
+		fprintf(file, "open %s [%s]\n", target->host, target->place);
+		fclose(file);
+	}
+
+	if (strcmp(target->host, "err-guest") == 0) {
+		snprintf(call->detail, sizeof(call->detail), "guest: x");
+		return EPERM;
+	}
+	if (strcmp(target->place, "Locked") == 0)
+		return EACCES;
+
+	return command_open_server(target, asker, call, server);
+}
+
+static void
+command_share_abilities(
+	void *server,
+	struct rf_abilities *abilities)
+{
+	rf_fake_backend.abilities(server, abilities);
+	abilities->can |= RF_CAN_BROWSE;
+}
+
+static int
+command_browse(
+	void *server,
+	struct rf_call *call,
+	int (*each)(void *context, const char *name, const char *note),
+	void *context)
+{
+	char name[64];
+	int count;
+	int index;
+	int error;
+
+	(void)server;
+	(void)call;
+	if (strstr(command_share_host, "empty") != NULL)
+		return 0;
+	if (strstr(command_share_host, "deny") != NULL)
+		return EACCES;
+	if (strstr(command_share_host, "cannot") != NULL)
+		return EOPNOTSUPP;
+	if (strstr(command_share_host, "wide") != NULL) {
+		error = each(context, "\xe5\x86\x99\xe7\x9c\x9f", "family");
+		if (error == 0)
+			error = each(context, "es\x1b[31m", "not shown");
+		if (error == 0)
+			error = each(context, "Music", "x\x1b]0;y\x07\xc2\x9b");
+		return error;
+	}
+	if (strstr(command_share_host, "long") != NULL) {
+		error = each(context, "abcdefghijabcdefghijabcdefghijabcdefghij", "one");
+		if (error == 0)
+			error = each(context, "ab", "two");
+		return error;
+	}
+	if (strstr(command_share_host, "lock") != NULL)
+		return each(context, "Locked", "");
+	if (strstr(command_share_host, "many") != NULL || strstr(command_share_host, "more") != NULL) {
+		count = strstr(command_share_host, "many") != NULL ? 12 : 257;
+		for (index = 1; index <= count; index++) {
+			snprintf(name, sizeof(name), "s%02d", index);
+			error = each(context, name, "");
+			if (error != 0)
+				return error;
+		}
+		return 0;
+	}
+
+	error = each(context, "Documents", "Family papers");
+	if (error == 0)
+		error = each(context, "Photos", "");
+	return error;
 }
 
 /* A real server's change times do not move between two children. */

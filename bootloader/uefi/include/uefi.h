@@ -557,12 +557,41 @@ typedef struct {
 	UINTN FrameBufferSize;
 } EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE;
 
+/*
+ * The operations of Blt and one pixel of its buffer, blue first.
+ *
+ * Referenced: UEFI Specification 2.10, 12.9, Graphics Output Protocol, Blt().
+ */
+enum efi_graphics_output_blt_operation {
+	EfiBltVideoFill,
+	EfiBltVideoToBltBuffer,
+	EfiBltBufferToVideo,
+	EfiBltVideoToVideo,
+	EfiGraphicsOutputBltOperationMax
+};
+
+typedef struct {
+	uint8_t Blue;
+	uint8_t Green;
+	uint8_t Red;
+	uint8_t Reserved;
+} EFI_GRAPHICS_OUTPUT_BLT_PIXEL;
+
+/*
+ * Copies or fills a rectangle of the screen; Delta is the bytes of a row of
+ * the buffer.
+ */
+typedef EFI_STATUS(EFIAPI *EFI_GRAPHICS_OUTPUT_PROTOCOL_BLT)(struct efi_graphics_output_protocol *,
+							     EFI_GRAPHICS_OUTPUT_BLT_PIXEL *, int,
+							     UINTN, UINTN, UINTN, UINTN,
+							     UINTN, UINTN, UINTN);
+
 /* The graphics output the loader picks a mode and a framebuffer from. */
 typedef struct efi_graphics_output_protocol {
 	EFI_STATUS (EFIAPI *QueryMode)(struct efi_graphics_output_protocol *,
 	    UINT32, UINTN *, EFI_GRAPHICS_OUTPUT_MODE_INFORMATION **);
 	EFI_STATUS (EFIAPI *SetMode)(struct efi_graphics_output_protocol *, UINT32);
-	void *Blt;
+	EFI_GRAPHICS_OUTPUT_PROTOCOL_BLT Blt;
 	EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE *Mode;
 } EFI_GRAPHICS_OUTPUT_PROTOCOL;
 

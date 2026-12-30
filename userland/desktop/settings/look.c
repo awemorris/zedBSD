@@ -551,7 +551,7 @@ se_look_wallpaper_name(
 
 	/* No key: the default. */
 	if (app->look.wallpaper[0] == '\0') {
-		(void)kl_tr_format(name, size, kl_tr("{1} (default)"), kl_tr("Dawn"), (const char *)NULL);
+		(void)kl_tr_format(name, size, kl_tr("{1} (default)"), kl_tr("Tokyo Morning"), (const char *)NULL);
 		return;
 	}
 
@@ -767,7 +767,7 @@ look_list(
 
 	/* The default picture, when the image has one (tile 0; else tile 0 is the drawn landscape). */
 	look = &app->look;
-	look_add_picture(app, LOOK_DEFAULT_PICTURE, "Dawn");
+	look_add_picture(app, LOOK_DEFAULT_PICTURE, "Tokyo Morning");
 	look->has_default = 1;
 
 	/* The user's own, then the ones shipped. */

@@ -1743,6 +1743,18 @@ KERN_SOURCES += \
 KERN_MANPAGES += smartcard
 endif
 
+# [TPM 2.0 driver] (/dev/security)
+ifneq ($(filter y,$(CONFIG_DRIVER_TPM)),)
+KERN_CPPFLAGS += -DCONFIG_DRIVER_TPM=1
+KERN_SOURCES += \
+	src/drivers/generic/security.c \
+	src/drivers/tpm/tpm-acpi.c \
+	src/drivers/tpm/tpm-crb.c \
+	src/drivers/tpm/tpm-tis.c \
+	src/drivers/tpm/tpm2.c
+KERN_MANPAGES += security
+endif
+
 # [x86 Power Control driver]
 ifneq ($(filter y,$(CONFIG_DRIVER_X86_POWER_CONTROL)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_X86_POWER_CONTROL=1

@@ -114,7 +114,7 @@ smb_keys_make(
 		return 0;
 	}
 
-	/* Takes the length of the derivation and of the cipher keys. */
+	/* Takes the length of the cipher keys and of their derivation. */
 	bits = key_bits(cipher);
 	cipher_size = 0U;
 	if (cipher != 0U)
@@ -123,7 +123,7 @@ smb_keys_make(
 	/* 3.1.1 binds the keys to the hash over the negotiation. */
 	if (dialect == SMB_DIALECT_311) {
 		error = derive_key(session_key, "SMBSigningKey", sizeof("SMBSigningKey"),
-		    preauth, SMB_PREAUTH_SIZE, bits, keys->signing, sizeof(keys->signing));
+		    preauth, SMB_PREAUTH_SIZE, SIGNING_KEY_SIZE * 8U, keys->signing, sizeof(keys->signing));
 		if (error == 0 && cipher_size != 0U)
 			error = derive_key(session_key, "SMBC2SCipherKey", sizeof("SMBC2SCipherKey"),
 			    preauth, SMB_PREAUTH_SIZE, bits, keys->sending, cipher_size);
@@ -133,7 +133,8 @@ smb_keys_make(
 	} else {
 		/* 3.0 and 3.0.2 use fixed contexts, their NUL included. */
 		error = derive_key(session_key, "SMB2AESCMAC", sizeof("SMB2AESCMAC"),
-		    (const uint8_t *)"SmbSign", sizeof("SmbSign"), bits, keys->signing, sizeof(keys->signing));
+		    (const uint8_t *)"SmbSign", sizeof("SmbSign"), SIGNING_KEY_SIZE * 8U,
+		    keys->signing, sizeof(keys->signing));
 		if (error == 0 && cipher_size != 0U)
 			error = derive_key(session_key, "SMB2AESCCM", sizeof("SMB2AESCCM"),
 			    (const uint8_t *)"ServerIn ", sizeof("ServerIn "), bits, keys->sending, cipher_size);
@@ -460,9 +461,9 @@ smb_sealer_clear(
 }
 
 /*
- * The length in bits of the derivation, the "L" of 3.1.4.2: 256 for the
- * ciphers of 256 bits, 128 for the others and without a cipher.  The
- * signing key takes its first 16 bytes whatever it is.
+ * The length in bits of the derivation of the cipher keys, the "L" of
+ * 3.1.4.2: 256 for the ciphers of 256 bits, 128 for the others and without
+ * a cipher.  The signing key is always derived with 128.
  */
 static uint32_t
 key_bits(

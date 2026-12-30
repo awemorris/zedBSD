@@ -16,7 +16,12 @@
  * analyser) is computed while anything enters it, heard or not, though that
  * alone does not keep it.  The destination gives its mixed input on at its
  * one output, and what it gives the graph's owner is that input mixed by the
- * speakers rules to the graph's channels, whatever its own count is.
+ * speakers rules to the graph's channels, whatever its own count is.  The
+ * graph keeps for the script processors (script.c) how many of them need an
+ * answer before the next quantum and whether one filled a block.  The
+ * graph's listener is a node with parameters and nothing else: it is no part
+ * of any connection of its own, and it is computed, before the nodes that
+ * hear it, only when one of them is.
  *
  * The computation walks an order made once and kept until a connection, a
  * running source or the set of nodes changes.  The order is that of Tarjan's
@@ -82,6 +87,7 @@ struct graph_record {
 	int stacked;
 	int deferred;
 	int mixed;
+	int heard;			/* the walk went on to the listener from this node */
 };
 
 /*
@@ -94,6 +100,7 @@ struct webaudio_graph {
 	uint32_t channels;
 	uint64_t frame;
 	struct webaudio_node *destination;
+	struct webaudio_node *listener;
 	struct webaudio_node *first;
 	uint32_t count;
 	uint32_t room;			/* the nodes the arrays below hold */
@@ -107,6 +114,8 @@ struct webaudio_graph {
 	int loose;			/* nodes may be left on a loop that nothing keeps */
 	struct webaudio_node *ended_first;	/* the sources that ended and were not told yet */
 	struct webaudio_node *ended_last;
+	uint32_t script_holds;		/* the script processors whose answer the next quantum needs; computed offline only when 0 */
+	int script_filled;		/* a script processor filled a block and it was not asked about since */
 	struct webaudio_bus given;	/* the destination's input mixed to channels, where its own count differs */
 };
 
@@ -143,10 +152,30 @@ static void graph_mute(struct webaudio_node *node);
 static void graph_run_unheard(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static void gain_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static void destination_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
+static int listener_open(struct webaudio_node *node);
+static void listener_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 
 /* The gain's one parameter, the factor. */
 static const struct webaudio_param_info gain_params[] = {
 	{ "gain", 1.0f, -FLT_MAX, FLT_MAX, 1 }
+};
+
+/* The listener's parameters: where it is, the direction it looks and the direction up. */
+static const struct webaudio_param_info listener_params[WEBAUDIO_LISTENER_PARAMS] = {
+	{ "positionX", 0.0f, -FLT_MAX, FLT_MAX, 1 },
+	{ "positionY", 0.0f, -FLT_MAX, FLT_MAX, 1 },
+	{ "positionZ", 0.0f, -FLT_MAX, FLT_MAX, 1 },
+	{ "forwardX", 0.0f, -FLT_MAX, FLT_MAX, 1 },
+	{ "forwardY", 0.0f, -FLT_MAX, FLT_MAX, 1 },
+	{ "forwardZ", -1.0f, -FLT_MAX, FLT_MAX, 1 },
+	{ "upX", 0.0f, -FLT_MAX, FLT_MAX, 1 },
+	{ "upY", 1.0f, -FLT_MAX, FLT_MAX, 1 },
+	{ "upZ", 0.0f, -FLT_MAX, FLT_MAX, 1 }
+};
+
+/* The listener: nine parameters, no inputs and no outputs. */
+static const struct webaudio_kind graph_kind_listener = {
+	"listener", 0, 0, sizeof(struct webaudio_listener), 0, listener_open, NULL, listener_process, listener_params, WEBAUDIO_LISTENER_PARAMS, 0
 };
 
 /* The destination: its one input is what the graph gives, and it goes on at its one output as well. */
@@ -162,7 +191,7 @@ const struct webaudio_kind webaudio_kind_gain = {
  * Makes a graph with its destination.
  *
  * The destination takes channels channels, explicitly, and is held by the
- * graph until the graph is destroyed.
+ * graph until the graph is destroyed, as the listener is.
  */
 int
 webaudio_graph_create(
@@ -172,6 +201,7 @@ webaudio_graph_create(
 {
 	struct webaudio_graph *made;
 	struct webaudio_node *destination;
+	struct webaudio_node *listener;
 	int finite;
 	int error;
 
@@ -215,6 +245,14 @@ webaudio_graph_create(
 		webaudio_graph_destroy(made);
 		return error;
 	}
+
+	/* The listener the panners hear. */
+	error = graph_node_new(made, &graph_kind_listener, 0, 0, NULL, &listener);
+	if (error != 0) {
+		webaudio_graph_destroy(made);
+		return error;
+	}
+	made->listener = listener;
 
 	/* The same room for the mix it is given at, when its own count is changed. */
 	error = webaudio_bus_set(&made->given, channels);
@@ -283,6 +321,17 @@ webaudio_graph_destination(
 {
 	/* The destination never changes, so no lock is needed. */
 	return graph->destination;
+}
+
+/*
+ * Reports a graph's listener.
+ */
+struct webaudio_node *
+webaudio_graph_listener(
+	struct webaudio_graph *graph)
+{
+	/* The listener never changes, so no lock is needed. */
+	return graph->listener;
 }
 
 /*
@@ -417,10 +466,10 @@ webaudio_graph_count(
 {
 	uint32_t count;
 
-	/* Reads the count the calls on nodes change. */
+	/* Reads the count the calls on nodes change; the listener is not counted. */
 	wb_mutex_lock(&graph->lock);
 
-	count = graph->count;
+	count = graph->count - 1U;
 
 	wb_mutex_unlock(&graph->lock);
 
@@ -475,6 +524,93 @@ webaudio_graph_active(
 
 	/* Reports whether something sounds. */
 	return active;
+}
+
+/*
+ * Tells whether a script processor's answer is needed before the next quantum.
+ */
+int
+webaudio_graph_blocked(
+	struct webaudio_graph *graph)
+{
+	int blocked;
+
+	/* Looks at the count the processors keep. */
+	wb_mutex_lock(&graph->lock);
+
+	blocked = 0;
+	if (graph->script_holds != 0)
+		blocked = 1;
+
+	wb_mutex_unlock(&graph->lock);
+
+	/* Reports whether the computing has to wait. */
+	return blocked;
+}
+
+/*
+ * Tells whether a script processor filled a block since the last call, and
+ * forgets it.
+ */
+int
+webaudio_graph_script_ready(
+	struct webaudio_graph *graph)
+{
+	int filled;
+
+	/* Reads the mark the computation sets and takes it back. */
+	wb_mutex_lock(&graph->lock);
+
+	filled = graph->script_filled;
+	graph->script_filled = 0;
+
+	wb_mutex_unlock(&graph->lock);
+
+	/* Reports whether there is a block to tell the script of. */
+	return filled;
+}
+
+/*
+ * Notes that a script processor filled a block; the lock is held.
+ */
+void
+webaudio_graph_script_filled(
+	struct webaudio_graph *graph)
+{
+	graph->script_filled = 1;
+}
+
+/*
+ * Counts one script processor more, or one fewer, whose answer the next
+ * quantum needs; the lock is held.
+ */
+void
+webaudio_graph_script_holds(
+	struct webaudio_graph *graph,
+	int holds)
+{
+	/* One count for each processor that waits, taken back once. */
+	if (holds) {
+		graph->script_holds++;
+	} else {
+		graph->script_holds--;
+	}
+}
+
+/*
+ * Gives every node of the graph to a function; the lock is held.
+ */
+void
+webaudio_graph_each(
+	struct webaudio_graph *graph,
+	void (*visit)(struct webaudio_node *node, void *context),
+	void *context)
+{
+	struct webaudio_node *node;
+
+	/* The graph's list, newest first. */
+	for (node = graph->first; node != NULL; node = node->next)
+		visit(node, context);
 }
 
 /*
@@ -552,9 +688,9 @@ webaudio_node_release(
 	if (node == NULL)
 		return;
 
-	/* The graph holds its destination for as long as it lives. */
+	/* The graph holds its destination and its listener for as long as it lives. */
 	graph = node->graph;
-	if (node == graph->destination)
+	if (node == graph->destination || node == graph->listener)
 		return;
 
 	/* Drops the hold and lets the node go where nothing else keeps it. */
@@ -1513,12 +1649,16 @@ graph_end_sources(
 	graph_settle(graph, pending);
 }
 
-/* Puts a source at the end of the list of ended ones. */
+/* Puts a source at the end of the list of ended ones, once. */
 static void
 graph_ended_add(
 	struct webaudio_graph *graph,
 	struct webaudio_node *node)
 {
+	/* A processor run again may end again before it was told of. */
+	if (node->listed)
+		return;
+
 	node->ended_previous = graph->ended_last;
 	node->ended_next = NULL;
 	if (graph->ended_last != NULL) {
@@ -1764,6 +1904,7 @@ graph_walk(
 			record->low = *counter;
 			record->input = 0;
 			record->edge = NULL;
+			record->heard = 0;
 			record->stacked = 1;
 			(*counter)++;
 			graph->component[*parts] = current;
@@ -1827,8 +1968,14 @@ graph_edge(
 		record->edge = graph_input_at(node, record->input)->first;
 		record->input++;
 	}
-	if (record->edge == NULL)
-		return NULL;
+
+	/* After its inputs, a node that hears the listener takes from it, once. */
+	if (record->edge == NULL) {
+		if (!node->hears || record->heard)
+			return NULL;
+		record->heard = 1;
+		return node->graph->listener;
+	}
 
 	/* Gives the connection's source and moves to the next. */
 	source = record->edge->from;
@@ -2050,6 +2197,42 @@ destination_process(
 	}
 	memcpy(output->samples, input->samples, (size_t)input->channels * WEBAUDIO_QUANTUM * sizeof(float));
 	output->silent = 0;
+}
+
+/* Holds the parameters' defaults, which are read where the listener is not computed. */
+static int
+listener_open(
+	struct webaudio_node *node)
+{
+	struct webaudio_listener *listener;
+	struct webaudio_param *param;
+	uint32_t index;
+	uint32_t frame;
+
+	listener = (struct webaudio_listener *)node;
+	for (index = 0; index < WEBAUDIO_LISTENER_PARAMS; index++) {
+		param = &node->params[index];
+		for (frame = 0; frame < WEBAUDIO_QUANTUM; frame++)
+			param->values[frame] = param->info->value;
+		listener->steady[index] = 1;
+	}
+
+	/* Succeeded: nothing to allocate. */
+	return 0;
+}
+
+/* Computes the listener's values of the quantum, for the nodes that hear it. */
+static void
+listener_process(
+	struct webaudio_node *node,
+	const struct webaudio_quantum *quantum)
+{
+	struct webaudio_listener *listener;
+	uint32_t index;
+
+	listener = (struct webaudio_listener *)node;
+	for (index = 0; index < WEBAUDIO_LISTENER_PARAMS; index++)
+		listener->steady[index] = webaudio_param_compute(&node->params[index], quantum);
 }
 
 /* Gives the input times the gain. */

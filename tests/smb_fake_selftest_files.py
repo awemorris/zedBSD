@@ -26,6 +26,15 @@ PREVIOUS = b"\xff" * 16
 STAMP_FILETIME = 132224078450000000
 STAMP_SECONDS = 1577934245
 
+# The bind of srvsvc and NetrShareEnum of the host "127.0.0.1" (MS-SRVS
+# 3.1.4.8, C706 chapter 12), and a status of a broken pipe (MS-ERREF).
+RPC_BIND = bytes.fromhex("05000b03100000004800000001000000b810b810000000000100000000000100"
+                         "c84f324b7016d30112785a47bf6ee18803000000045d888aeb1cc9119fe808002b10486002000000")
+RPC_ENUM = bytes.fromhex("050000031000000060000000020000004800000000000f00"
+                         "000002000c000000000000000c0000005c005c003100320037002e0030002e0030002e003100"
+                         "00000100000001000000040002000000000000000000ffffffff0800020000000000")
+STATUS_PIPE_DISCONNECTED = 0xC00000B0
+
 
 class Run:
     """One logged in client on a share of its own, and what the checks need."""
@@ -143,7 +152,7 @@ def test_refusals(checks, root):
         run.refused("name %r" % name, name, "OBJECT_NAME_INVALID", disposition=3, access=ACCESS_WRITE)
     run.refused("disposition 4", "file", "NOT_SUPPORTED", disposition=4)
     pipes = client.tree_connect("IPC$")
-    run.expect("no pipes here", "OBJECT_NAME_NOT_FOUND", client.create, pipes, "srvsvc", ACCESS_READ, 1, 0)
+    run.expect("no such pipe", "OBJECT_NAME_NOT_FOUND", client.create, pipes, "samr", ACCESS_READ, 1, 0)
 
     reader = run.opened("file")
     writer = run.opened("file", ACCESS_WRITE)
@@ -234,7 +243,7 @@ def test_changes(checks, root):
     run.expect("rename onto a file", "OBJECT_NAME_COLLISION", client.rename, run.tree, handle["id"], "there")
     client.rename(run.tree, handle["id"], "there", replace=1)
     run.check("replaced", run.content("there") == b"hel\0\0\0" and not os.path.exists(run.path("dir", "moved")))
-    run.expect("rename onto a folder", "ACCESS_DENIED", client.rename, run.tree, handle["id"], "dir", 1)
+    run.expect("rename onto a folder", "OBJECT_NAME_COLLISION", client.rename, run.tree, handle["id"], "dir", 1)
     client.close_handle(run.tree, handle["id"])
 
     gone = run.opened("there", ACCESS_DELETE)
@@ -559,6 +568,73 @@ def test_pipe(checks, root):
     run.end()
 
 
+def rpc_exchange(run, pipes, handle, request):
+    """The fragments that answer request, read on until the last."""
+    fragments = [transceive(run, pipes, handle, request, 65536)]
+    while len(fragments[-1]) > 3 and not fragments[-1][3] & 2:
+        fragments.append(run.client.read(pipes, handle, 0, 65536))
+    return fragments
+
+
+def rpc_open(checks, root, name, server):
+    """A run with the srvsvc pipe open and bound; returns it, the tree, the handle and the bind's answer."""
+    run = Run(checks, root, name, server=server)
+    pipes = run.client.tree_connect("IPC$")
+    handle = run.client.create(pipes, "srvsvc", ACCESS_READ | ACCESS_WRITE, 1, 0)["id"]
+    ack = rpc_exchange(run, pipes, handle, RPC_BIND)
+    return run, pipes, handle, ack
+
+
+def rpc_done(run, pipes, handle):
+    run.client.close_handle(pipes, handle)
+    run.end()
+
+
+def test_rpc(checks, root):
+    """The srvsvc pipe and its faults."""
+    listed = {"share_info": [("hidden$", 0x80000000, None)], "rpc_fragment": 40}
+    run, pipes, handle, ack = rpc_open(checks, root, "rpc", listed)
+    run.check("bind_ack", len(ack) == 1 and ack[0][2] == 12 and len(ack[0]) == 68)
+    fragments = rpc_exchange(run, pipes, handle, RPC_ENUM)
+    stub = b"".join(fragment[24:] for fragment in fragments)
+    run.check("several responses", len(fragments) > 1 and all(f[2] == 2 for f in fragments))
+    run.check("three shares", struct.unpack_from("<II", stub, 12)[0] == 3
+              and "hidden$".encode("utf-16-le") in stub)
+    run.check("success", struct.unpack_from("<I", stub, len(stub) - 4)[0] == 0)
+    count = len(fragments)
+    rpc_done(run, pipes, handle)
+
+    run, pipes, handle, ack = rpc_open(checks, root, "rpc-nak", {"faults": ["rpc-nak"]})
+    run.check("nak", len(ack) == 1 and ack[0][2] == 13)
+    rpc_done(run, pipes, handle)
+
+    for fault in ("rpc-fault", "rpc-status", "rpc-length"):
+        run, pipes, handle, ack = rpc_open(checks, root, fault, {"faults": [fault]})
+        fragments = rpc_exchange(run, pipes, handle, RPC_ENUM)
+        stub = b"".join(fragment[24:] for fragment in fragments)
+        if fault == "rpc-fault":
+            run.check("fault", fragments[0][2] == 3 and struct.unpack_from("<I", stub, 0)[0] == 5)
+        elif fault == "rpc-status":
+            run.check("refused", struct.unpack_from("<I", stub, len(stub) - 4)[0] == 5)
+        else:
+            run.check("one more", struct.unpack_from("<I", stub, 12)[0] == 3
+                      and struct.unpack_from("<I", stub, 20)[0] == 2)
+        rpc_done(run, pipes, handle)
+
+    server = {"share_info": [("hidden$", 0x80000000, None)], "rpc_fragment": 40, "faults": ["rpc-cut"]}
+    run, pipes, handle, _ = rpc_open(checks, root, "rpc-cut", server)
+    first = transceive(run, pipes, handle, RPC_ENUM, 65536)
+    run.check("first fragment", first[3] == 1)
+    for _ in range(count - 2):
+        run.client.read(pipes, handle, 0, 65536)
+    try:
+        run.client.call("READ", run.client.read_body(handle, 0, 65536), pipes, STATUS_PIPE_DISCONNECTED)
+        run.check("broken pipe", True)
+    except ClientError as error:
+        run.check("broken pipe: %s" % error, False)
+    rpc_done(run, pipes, handle)
+
+
 def test_file_faults(checks, root):
     """The faults on files, seen on the client's side; returns the ones tried."""
     run = Run(checks, root, "short-read", server={"faults": ["short-read"]})
@@ -593,10 +669,246 @@ def test_file_faults(checks, root):
     attempt(checks, "fault long-write", root, "long-write", server={"faults": ["long-write"]}, action=long_read)
 
 
+def second_client(run):
+    """Another client of the run's server, logged in on the share: (client, tree)."""
+    other = Client(run.instance.port)
+    other.negotiate()
+    other.login()
+    return other, other.tree_connect("data")
+
+
+def open_shared(client, tree, name, access, share_access, options=0, expect=0):
+    """An open that lets others only share_access, which the client's create does not ask."""
+    body = bytearray(client.create_body(name, access, 1, options))
+    struct.pack_into("<I", body, 32, share_access)
+    _, reply, _ = client.call("CREATE", bytes(body), tree, expect)
+    return None if expect else parse_create(reply)
+
+
+def shared_refused(run, label, client, tree, name, access, share_access=7, options=0):
+    try:
+        open_shared(client, tree, name, access, share_access, options, expect=STATUS["SHARING_VIOLATION"])
+        run.check(label, True)
+    except ClientError as error:
+        run.check("%s: %s" % (label, error), False)
+
+
+def names_of(client, tree, folder=""):
+    entries, _ = client.listing(tree, folder)
+    return [entry["name"] for entry in entries]
+
+
+def name_of(client, tree, handle):
+    return client.query_info(tree, handle["id"], 18)[100:].decode("utf-16-le")
+
+
+def test_delete_pending(checks, root):
+    """A mark to remove is seen by every connection, and the last CLOSE removes."""
+    run = Run(checks, root, "delete pending")
+    client = run.client
+    other, tree = second_client(run)
+    run.make("file", b"abc")
+    held = other.create(tree, "file")
+    answers = client.compound(run.tree, remove_parts(run, "file"))
+    run.check("remove %s" % statuses(answers), statuses(answers) == [0, 0, 0])
+    run.check("name stays", os.path.exists(run.path("file")))
+    run.refused("open a marked file", "file", "DELETE_PENDING")
+    run.refused("open attributes of a marked file", "file", "DELETE_PENDING", access=0x00100080)
+    run.refused("make a marked name", "file", "OBJECT_NAME_COLLISION", access=ACCESS_WRITE, disposition=2)
+    run.check("still listed", "file" in names_of(client, run.tree))
+    run.check("delete pending answered", other.query_info(tree, held["id"], 18)[60] == 1)
+    other.close_handle(tree, held["id"])
+    run.check("removed by the last CLOSE", not os.path.exists(run.path("file")))
+
+    # A mark taken back removes nothing.
+    run.make("kept", b"k")
+    handle = run.opened("kept", ACCESS_DELETE)
+    client.set_info(run.tree, handle["id"], 13, b"\x01")
+    client.set_info(run.tree, handle["id"], 13, b"\x00")
+    client.close_handle(run.tree, handle["id"])
+    run.check("mark taken back", os.path.exists(run.path("kept")))
+
+    # The last CLOSE cannot remove: it says so, and the file stays.
+    os.mkdir(run.path("p"))
+    run.make("p/h", b"h")
+    held = other.create(tree, "p\\h")
+    answers = client.compound(run.tree, remove_parts(run, "p\\h"))
+    run.check("marked %s" % statuses(answers), statuses(answers) == [0, 0, 0])
+    os.chmod(run.path("p"), 0o555)
+    run.expect("close in a read only folder", "ACCESS_DENIED", other.close_handle, tree, held["id"])
+    run.check("file kept", os.path.exists(run.path("p", "h")))
+    answers = client.compound(run.tree, look_parts(run, "p\\h"))
+    run.check("seen again %s" % statuses(answers), statuses(answers) == [0, 0, 0, 0])
+    run.refused("remove in a read only folder", "p\\h", "ACCESS_DENIED", access=ACCESS_DELETE)
+    os.chmod(run.path("p"), 0o755)
+
+    # A folder that gets a file while it is marked stays.
+    os.mkdir(run.path("q"))
+    folder = open_shared(other, tree, "q", ACCESS_READ, 7, options=1)
+    answers = client.compound(run.tree, remove_parts(run, "q", folder=True))
+    run.check("empty folder marked %s" % statuses(answers), statuses(answers) == [0, 0, 0])
+    made = other.create(tree, "q\\x", ACCESS_WRITE, 2)
+    other.close_handle(tree, made["id"])
+    run.expect("close of a folder with a file", "DIRECTORY_NOT_EMPTY", other.close_handle, tree, folder["id"])
+    run.check("folder and file kept", os.path.exists(run.path("q", "x")))
+
+    # A connection that ends closes its handles, and the last one removes.
+    run.make("gone", b"g")
+    other.create(tree, "gone")
+    answers = client.compound(run.tree, remove_parts(run, "gone"))
+    run.check("gone marked %s" % statuses(answers), statuses(answers) == [0, 0, 0])
+    other.logoff()
+    other.close()
+    run.check("removed at LOGOFF", not os.path.exists(run.path("gone")))
+    run.end()
+
+
+def test_sharing(checks, root):
+    """ShareAccess: an open that asks what another does not let others have is refused."""
+    run = Run(checks, root, "sharing")
+    client = run.client
+    other, tree = second_client(run)
+    run.make("file", b"abc")
+
+    held = open_shared(other, tree, "file", ACCESS_READ | ACCESS_WRITE, 1)
+    reader = run.opened("file")
+    client.close_handle(run.tree, reader["id"])
+    shared_refused(run, "write while others may only read", client, run.tree, "file", ACCESS_WRITE)
+    shared_refused(run, "remove while others may only read", client, run.tree, "file", ACCESS_DELETE)
+    times = run.opened("file", 0x00100100)
+    client.close_handle(run.tree, times["id"])
+    other.close_handle(tree, held["id"])
+    writer = run.opened("file", ACCESS_WRITE)
+    shared_refused(run, "share no write while another writes", other, tree, "file", ACCESS_READ, share_access=1)
+    client.close_handle(run.tree, writer["id"])
+
+    held = open_shared(other, tree, "file", ACCESS_READ, 0)
+    shared_refused(run, "read while others share nothing", client, run.tree, "file", ACCESS_READ)
+    looked = run.opened("file", 0x00100080)
+    client.close_handle(run.tree, looked["id"])
+    other.close_handle(tree, held["id"])
+    again = run.opened("file", ACCESS_WRITE | ACCESS_DELETE)
+    client.close_handle(run.tree, again["id"])
+
+    os.mkdir(run.path("dir"))
+    held = open_shared(other, tree, "dir", ACCESS_READ, 1, options=1)
+    shared_refused(run, "remove a folder held without delete", client, run.tree, "dir", ACCESS_DELETE, options=1)
+    other.close_handle(tree, held["id"])
+    other.close()
+    run.end()
+
+
+def test_renames(checks, root):
+    """What a rename replaces, and what an open keeps it from."""
+    run = Run(checks, root, "renames")
+    client = run.client
+    other, tree = second_client(run)
+    run.make("source", b"s")
+    run.make("target", b"t")
+    handle = run.opened("source", ACCESS_DELETE)
+    held = other.create(tree, "target")
+    run.expect("replace an open file", "ACCESS_DENIED", client.rename, run.tree, handle["id"], "target", 1)
+    run.check("both unchanged", run.content("source") == b"s" and run.content("target") == b"t")
+    other.close_handle(tree, held["id"])
+    client.rename(run.tree, handle["id"], "target", replace=1)
+    run.check("replaced once closed", run.content("target") == b"s")
+    client.close_handle(run.tree, handle["id"])
+
+    os.mkdir(run.path("full"))
+    run.make("full/in", b"i")
+    os.mkdir(run.path("empty"))
+    folder = run.opened("full", ACCESS_DELETE, options=1)
+    client.rename(run.tree, folder["id"], "empty", replace=1)
+    run.check("folder over an empty folder", run.content("empty/in") == b"i" and not os.path.exists(run.path("full")))
+    client.close_handle(run.tree, folder["id"])
+    os.mkdir(run.path("y"))
+    run.make("y/y", b"y")
+    folder = run.opened("y", ACCESS_DELETE, options=1)
+    run.expect("folder over a folder with a file", "DIRECTORY_NOT_EMPTY", client.rename, run.tree, folder["id"],
+               "empty", 1)
+    run.expect("folder over a file", "OBJECT_NAME_COLLISION", client.rename, run.tree, folder["id"], "target", 1)
+    run.expect("folder into itself", "SHARING_VIOLATION", client.rename, run.tree, folder["id"], "y\\sub")
+    inside = other.create(tree, "y\\y")
+    run.expect("folder with an open file", "ACCESS_DENIED", client.rename, run.tree, folder["id"], "moved")
+    other.close_handle(tree, inside["id"])
+
+    # The folder itself may be open elsewhere, and that handle follows the name.
+    seen = open_shared(other, tree, "y", ACCESS_READ, 7, options=1)
+    client.rename(run.tree, folder["id"], "moved")
+    run.check("folder renamed", os.path.exists(run.path("moved", "y")))
+    run.check("other name follows", name_of(other, tree, seen) == "\\moved")
+    other.close_handle(tree, seen["id"])
+    client.close_handle(run.tree, folder["id"])
+    handle = run.opened("target", ACCESS_DELETE)
+    run.expect("file over a folder", "OBJECT_NAME_COLLISION", client.rename, run.tree, handle["id"], "moved", 1)
+    seen = other.create(tree, "target")
+    client.rename(run.tree, handle["id"], "renamed")
+    run.check("source held by another", run.content("renamed") == b"s" and name_of(other, tree, seen) == "\\renamed")
+    other.close_handle(tree, seen["id"])
+    client.close_handle(run.tree, handle["id"])
+    other.close()
+    run.end()
+
+
+def test_follows_links(checks, root):
+    """A listing that follows links shows what they lead to; a look still shows the link."""
+    run = Run(checks, root, "follow links", server={"list_follows_links": True})
+    client = run.client
+    outside = tempfile.mkdtemp(prefix="outside-", dir=root)
+    run.make("file", b"hello")
+    os.mkdir(run.path("dir"))
+    for target, link in (("file", "link"), ("dir", "linkdir"), ("nothing", "dead"), (outside, "out")):
+        os.symlink(target, run.path(link))
+    entries, _ = client.listing(run.tree, "")
+    listed = {entry["name"]: entry for entry in entries}
+    run.check("listed %a" % sorted(listed), sorted(listed) == [".", "..", "dir", "file", "link", "linkdir"])
+    run.check("file link", listed["link"]["attributes"] == 0x20 and listed["link"]["tag"] == 0
+              and listed["link"]["size"] == 5 and listed["link"]["id"] == listed["file"]["id"])
+    run.check("folder link", listed["linkdir"]["attributes"] == 0x10 and listed["linkdir"]["id"] == listed["dir"]["id"])
+    link = run.opened("link", options=0x200000)
+    run.check("look sees the link", link["attributes"] & 0x400)
+    client.close_handle(run.tree, link["id"])
+    run.end()
+
+
+def test_lenient_faults(checks, root):
+    """The faults that answer as a server in trouble does."""
+    run = Run(checks, root, "close-refused", server={"faults": ["close-refused@REMOVE"]})
+    run.make("file", b"abc")
+    answers = run.client.compound(run.tree, remove_parts(run, "file"))
+    run.check("refused %s" % statuses(answers), statuses(answers) == [0, 0, STATUS["ACCESS_DENIED"]])
+    run.check("file kept", os.path.exists(run.path("file")))
+    answers = run.client.compound(run.tree, remove_parts(run, "file"))
+    run.check("again %s" % statuses(answers), statuses(answers) == [0, 0, 0])
+    run.check("removed the second time", not os.path.exists(run.path("file")))
+    run.end()
+
+    run = Run(checks, root, "partial-write", server={"faults": ["partial-write"]})
+    handle = run.opened("new", ACCESS_WRITE, 2)
+    run.expect("partial write", "DISK_FULL", run.client.write, run.tree, handle["id"], 0, b"abcdefgh")
+    run.check("the first quarter written", run.content("new") == b"ab")
+    run.check("the next write is whole", run.client.write(run.tree, handle["id"], 0, b"xyz") == 3)
+    run.client.close_handle(run.tree, handle["id"])
+    run.end()
+
+    run = Run(checks, root, "lost-name", server={"faults": ["lost-name:2"]})
+    run.make("file", b"abc")
+    for attempt_number, status in enumerate(("SUCCESS", "OBJECT_NAME_NOT_FOUND", "SUCCESS"), 1):
+        if status == "SUCCESS":
+            run.client.close_handle(run.tree, run.opened("file")["id"])
+        else:
+            run.refused("open %d" % attempt_number, "file", status)
+    run.check("fault logged", "fault 1 lost-name" in run.instance.lines)
+    run.end()
+
+
 def test_files(checks, root):
     """All the groups of file checks, each in folders of its own under root."""
     root = tempfile.mkdtemp(prefix="files-", dir=root)
     for group in (test_content, test_refusals, test_changes, test_handles, test_names, test_listing,
-                  test_compounds, test_pipe, test_cancel, test_file_faults):
+                  test_compounds, test_pipe, test_rpc, test_cancel, test_file_faults,
+                  test_delete_pending, test_sharing, test_renames, test_follows_links, test_lenient_faults):
         guarded(checks, group.__name__, group, checks, root)
-    return {"short-read", "split-compound", "bad-entry", "long-read", "long-write", "stall", "chain-error"}
+    return {"short-read", "split-compound", "bad-entry", "long-read", "long-write", "stall", "chain-error",
+            "rpc-nak", "rpc-fault", "rpc-status", "rpc-length", "rpc-cut",
+            "close-refused", "partial-write", "lost-name"}

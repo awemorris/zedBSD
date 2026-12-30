@@ -59,6 +59,7 @@
 #include "image/image.h"
 #include "js/builtin.h"
 #include "net/net.h"
+#include "wasm/api.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -160,7 +161,7 @@ static const char remote_source_head[] =
 	"  function fail(what) { return new B.DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"  var CHILD = 0, PARENT = 1, TOP = 2, WINDOW = 3, known = {__proto__: null};\n"
 	"  var brand = native.brand, NONE = 0, ARRAY = 1, DATE = 2, REGEXP = 3, BOOLEAN = 4, NUMBER = 5,\n"
-	"    STRING = 6, BIGINT = 7, ERROR = 8, BUFFER = 9, TYPED = 10, DATA_VIEW = 11, MAP = 12, SET = 13, PLATFORM = 14;\n"
+	"    STRING = 6, BIGINT = 7, ERROR = 8, BUFFER = 9, TYPED = 10, DATA_VIEW = 11, MAP = 12, SET = 13, PLATFORM = 14, WEBASSEMBLY = 24;\n"
 	"  var KEPT = {__proto__: null, ImageBitmap: true, OffscreenCanvas: true, CryptoKey: true,\n"
 	"    ReadableStream: true, WritableStream: true, TransformStream: true};\n"
 	"  var held = [];\n"
@@ -350,6 +351,8 @@ static const char remote_source_head[] =
 	"        }\n"
 	"        throw fail(name ? name + ' object' : '#<Object>');\n"
 	"      }\n"
+	"      // An object of WebAssembly's holds what a copy cannot carry, and is refused rather than copied empty.\n"
+	"      if (is === WEBASSEMBLY) throw fail('#<' + native.platform(x) + '>');\n"
 	"      if (is !== NONE) throw fail('#<Object>');\n"
 	"      B.mapSet(seen, x, next++);\n"
 	"      keys = B.ObjectKeys(x);\n"
@@ -1453,6 +1456,7 @@ bind_clone_brand(
 	vm_value *result)
 {
 	const struct vm_object *object;
+	const char *wasm_name;
 	vm_value value;
 	int is_object;
 	int is_global;
@@ -1473,8 +1477,16 @@ bind_clone_brand(
 	switch (object->kind) {
 	case VM_KIND_OBJECT:
 		is_global = bind_window_is_global(object);
+
+		/* An object of WebAssembly's is told by the body inside, which no script can change. */
+		wasm_name = NULL;
+#if VM_HEAP_NEW
+		wasm_name = wasm_api_kind(value);
+#endif
 		if (is_global)
 			brand = BIND_BRAND_PLATFORM;
+		else if (wasm_name != NULL)
+			brand = BIND_BRAND_WEBASSEMBLY;
 		else
 			brand = BIND_BRAND_NONE;
 		break;
@@ -1572,6 +1584,7 @@ bind_clone_platform(
 	const struct vm_object *object;
 	struct vm_string *atom;
 	const char *name;
+	const char *wasm_name;
 	vm_value value;
 	int is_object;
 	int is_global;
@@ -1587,11 +1600,17 @@ bind_clone_platform(
 	value = js_argument(args, count, 0);
 	is_object = vm_value_is_object(value);
 	if (is_object) {
-		/* Identifies Window globals before platform kind checks. */
+		/* Identifies Window globals and WebAssembly's objects before platform kind checks. */
 		object = vm_object_of(value);
 		is_global = bind_window_is_global(object);
+		wasm_name = NULL;
+#if VM_HEAP_NEW
+		wasm_name = wasm_api_kind(value);
+#endif
 		if (is_global) {
 			name = "Window";
+		} else if (wasm_name != NULL) {
+			name = wasm_name;
 		} else if (object->kind == VM_KIND_PLATFORM) {
 			if (bind_image_bitmap_of(value) != NULL) {
 				name = "ImageBitmap";

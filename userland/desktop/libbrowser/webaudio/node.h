@@ -83,6 +83,7 @@ struct webaudio_node {
 	enum webaudio_count_mode count_mode;
 	enum webaudio_interpretation interpretation;
 	int held;
+	int hears;			/* it reads the graph's listener, which is computed before it; set by its kind's open */
 	uint32_t tag;			/* the owner's number for it; the graph never reads it */
 	int running;			/* a source that sounds: it is kept, and computed even when nothing hears it */
 	uint32_t incoming;		/* connections to it */
@@ -96,6 +97,18 @@ struct webaudio_node {
 	uint64_t waiting;		/* the frame of the quantum in which a late node first has sound to hear, or 0 */
 	int listed;			/* on the graph's list of ended sources */
 	struct webaudio_node *ended_previous, *ended_next;	/* that list */
+};
+
+/* The parameters of the graph's listener: the position, the direction it looks and the direction up. */
+#define WEBAUDIO_LISTENER_PARAMS	9
+
+/*
+ * The graph's listener, computed for the panners that hear it.  steady tells
+ * for each parameter whether its values of the last computation were all one.
+ */
+struct webaudio_listener {
+	struct webaudio_node node;
+	int steady[WEBAUDIO_LISTENER_PARAMS];
 };
 
 /* Makes room for a bus of that many channels; 0 or ENOMEM. */

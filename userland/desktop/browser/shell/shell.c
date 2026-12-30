@@ -872,9 +872,14 @@ shell_window_create(
 		fflush(stdout);
 	}
 
+	/* A page loaded below may ask for a GPU context before the window has its GPU: it waits a moment for it. */
+	if (!options->no_gpu)
+		browser_expect_gpu(1);
+
 	/* The first page, asked for before the window opens; one that cannot be opened leaves a page that says why, so the window still opens. */
 	error = shell_tab_load(tab, open);
 	if (error != 0) {
+		browser_expect_gpu(0);
 		shell_abandon(state);
 		return error;
 	}
@@ -882,6 +887,7 @@ shell_window_create(
 	/* The window, and the presenter that shows the page in it (the GPU's, or the CPU's). */
 	status = shell_surface_open(state, options);
 	if (status != 0) {
+		browser_expect_gpu(0);
 		shell_abandon(state);
 		return EIO;
 	}
@@ -6368,6 +6374,9 @@ shell_surface_fallback(
 	struct shell_state *state)
 {
 	int status;
+
+	/* No GPU comes to this window's views: a script that waits for one goes on. */
+	browser_expect_gpu(0);
 
 	/* A code offered in the titlebar is taken back before it goes. */
 	if (state == state->program->mail_window)

@@ -2,8 +2,8 @@
 
 Status: the wire, names, statuses, keys, signatures, the session with its
 trees, ECHO, LOGOFF, the requests on a handle (open, close, read, write,
-flush, change, transact), the requests that name a path, listings and giving a
-request up are in the tree
+flush, change, transact), the requests that name a path, listings, giving a
+request up and the list of a server's shares are in the tree
 
 ## Purpose
 
@@ -31,6 +31,7 @@ SMB implementation would also install.
 | Wire | `smb-wire.[ch]` | little endian integers, the header of a message, the checks of places told by the server |
 | Names | `smb-name.[ch]` | paths and names between UTF-8 and UTF-16LE, and FILETIME |
 | Statuses | `smb-status.c` | NTSTATUS to errno and to a name |
+| Shares | `smb-rpc.[ch]` | the list of a server's shares on its pipe `srvsvc`, apart from the engine |
 | Cryptography | `smb-crypto.[ch]` | the negotiation hash, the key derivation, signatures, encrypted frames |
 | Sign-in | `userland/base/libntlm` | NTLMv2 and SPNEGO |
 
@@ -90,18 +91,18 @@ mode with HMAC-SHA256:
 | client to server | `SMB2AESCCM`, `ServerIn ` (with a space) | `SMBC2SCipherKey` |
 | server to client | `SMB2AESCCM`, `ServerOut` | `SMBS2CCipherKey` |
 
-The derivation is 256 bits long with the ciphers of 256 bits and 128 otherwise;
-the signing key is always its first 16 bytes.  MS-SMB2 gives the length of 256
-bits for those ciphers without saying how it applies to the signing key; the
-client reads it as written above.  The session key of NTLM is 16
-bytes, so it is also the full session key that 3.1.1 takes for the ciphers of
-256 bits (MS-SMB2 3.2.5.3.1); a sign-in with a longer key would have to pass
-all of it.  With 2.1 the session key signs
-and there is no encryption.  A signature is HMAC-SHA256, AES-CMAC or AES-GMAC
-of the whole message with the signature field zero.  Every request of a
-session with keys is signed unless it is encrypted, and every answer of such a
-session must be signed, except interim ones, unsolicited ones and those that
-were decrypted; a wrong or missing signature ends the connection.
+The length of the derivation (the "L" of MS-SMB2 3.1.4.2) is 256 bits for the
+cipher keys of the two ciphers of 256 bits and 128 otherwise; the signing key
+is always derived with 128.  MS-SMB2 gives 256 for those ciphers without saying
+how it applies to the signing key; a running server confirms 128.  The session
+key of NTLM is 16 bytes, so it is also the full session key that 3.1.1 takes
+for the ciphers of 256 bits (MS-SMB2 3.2.5.3.1); a sign-in with a longer key
+would have to pass all of it.  With 2.1 the session key signs and there is no
+encryption.  A signature is HMAC-SHA256, AES-CMAC or AES-GMAC of the whole
+message with the signature field zero.  Every request of a session with keys is
+signed unless it is encrypted, and every answer of such a session must be
+signed, except interim ones, unsolicited ones and those that were decrypted; a
+wrong or missing signature ends the connection.
 
 An encrypted frame is the 52-byte transform header and then the messages under
 AES-CCM or AES-GCM, with 128 or 256 bits of key.  The nonce is a 64-bit count
@@ -247,8 +248,9 @@ A link is opened itself and never followed (`FILE_OPEN_REPARSE_POINT`).
 
 The top of the share (`""`) can be looked at, changed and listed, not removed
 or renamed.  DELETE_ON_CLOSE is not used, so that a folder that is not empty is
-refused instead of staying behind a success; `replace` lets a rename take over
-a file, never a folder.
+refused instead of staying behind a success.  `replace` asks for a rename to
+take over what has the new name; what may be replaced is the server's choice,
+and Samba replaces an empty folder with a folder.
 
 The status of a request is that of the first message that failed; the server
 spreads the failure of a CREATE to every message after it.  A CLOSE that alone
@@ -257,7 +259,9 @@ stays open and the engine closes it with a CLOSE of its own.  A removal is done
 when the server closes the handle, so in that case the name may stay until then,
 which a new listing shows.  A connection that ends before the answer gives no
 reply, and what happened is unknown.  When a change of both the size and the
-times fails, the size may already have been changed.
+times fails, the size may already have been changed, and the times may have
+changed when the size was refused; a caller that needs an order sends two
+requests.
 
 A look takes the size, the times, the attributes, the links and the id of the
 file.  A reparse point whose tag cannot be read is shown as neither a file nor
@@ -298,6 +302,35 @@ together are at most 128, so the list cannot overflow.  A handle whose tree is
 being left is forgotten.  A tree connect and a LOGOFF cannot be abandoned.
 An id that is unknown or already answered does nothing.
 
+## The list of shares
+
+A server's shares are asked of its `srvsvc` interface with DCE/RPC on the
+named pipe of the same name in `IPC$` (MS-SRVS NetrShareEnum at level 1,
+MS-RPCE, C706).  `smb-rpc.[ch]` is a codec of its own that does no I/O: it
+writes the two requests and reads their answers.  The caller connects `IPC$`,
+opens `srvsvc` for reading and writing, sends `smb_rpc_bind` with
+`smb_client_transact`, gives what comes to `smb_rpc_answer_add`, reading the
+pipe with `smb_client_read` while it answers `EAGAIN`, checks it with
+`smb_rpc_bind_check`, sends `smb_rpc_share_enum` the same way and takes the
+shares with `smb_rpc_share` from 0 to `ENOENT`.
+
+The PDUs are version 5.0, little endian, without authentication: the SMB
+session has authenticated already.  Only the bind of the interface
+(`4b324fc8-1670-01d3-1278-5a47bf6ee188` 3.0 with NDR 2.0) and the one call are
+written.  An answer is at most 1 MiB in at most 1024 fragments, a list at most
+4096 shares; the room kept for an answer follows the bytes that arrived, never
+a length the server told.  A list is given out only when all of it reads, to
+its return value, so that a cut answer is never taken for a short list; the
+status `ERROR_MORE_DATA` keeps what came, `ERROR_ACCESS_DENIED` and a fault
+that refuses are `EACCES`.
+
+A share's type keeps its kind (disk, printer, device, pipe); a special share,
+and one whose name ends in `$`, is marked hidden.  A share whose name a file
+here cannot have is left out; a comment is cut at a character when it does not
+fit, and a broken unit of UTF-16 reads as U+FFFD.  A server may list shares
+that the account cannot open, a guest included, and may refuse the call; the
+caller then takes a share's name typed by hand.
+
 ## What a bad server gets
 
 | What the server does | What happens |
@@ -311,4 +344,21 @@ An id that is unknown or already answered does nothing.
 | a `TREE_CONNECT` answer too short, of an unknown kind of share, or sent after an interim one | only that request fails, with `EPROTO` |
 | an answer of a request on files, on a path or of a listing whose body does not fit, with more bytes than asked, a count of a WRITE that is 0 or more than sent, or facts too short or of an impossible allocation unit | only that request fails, with `EPROTO` |
 | an entry of a listing that does not fit its bytes | `smb_list_entry` gives `EPROTO` |
+| an answer of the list of shares that does not fit, is cut, or goes past its limits | `smb_rpc_answer_add` or `smb_rpc_share` gives `EPROTO` |
 | too few credits for a compound, also after being asked for more | `SMB_FAILURE_PROTOCOL` |
+
+## What a Samba server does
+
+Seen with Samba 4.22 as the server; `tests/smb-samba-host-test.sh` runs a
+Samba of its own and checks these.  None of them has been checked with Windows.
+
+| Situation | What happens |
+| --- | --- |
+| a `replace` rename onto a file that anyone has open, this connection too | `STATUS_ACCESS_DENIED`; both files stay as they were |
+| a name replaced over and over while others open it | a reader never sees mixed or short content, but an open of the name that is always there can once give `STATUS_OBJECT_NAME_NOT_FOUND` |
+| a removal of a file that another has open | a success; the name stays until the last handle closes, listed, and a look or an open gets `STATUS_DELETE_PENDING` |
+| the file or folder of such a removal cannot be deleted at the last close (its parent made read-only, a file made in the folder) | it stays although the removal was a success; only the one who closes it last gets the error |
+| a rename of a folder that holds an open file | `STATUS_ACCESS_DENIED` |
+| a WRITE that fills the disk | `STATUS_DISK_FULL`, and the start of that request may already be written and the file longer |
+| a listing of a folder with links | a link is listed as what it leads to; one that leads nowhere or out of the share is not listed.  A look is of the link itself, so a caller looks before it goes into or removes a listed folder |
+| a removal of a folder that looks empty (only links that are not listed, or files the share hides) | `STATUS_DIRECTORY_NOT_EMPTY` |

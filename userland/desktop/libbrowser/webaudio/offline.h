@@ -9,8 +9,10 @@
  * The computing of an offline context: its graph is computed as fast as it
  * can into a buffer, on a thread of the engine's, at most two contexts at a
  * time.  The thread touches nothing but the context, its graph and the
- * buffer.  The context's news (context.h) tell of the ended sources, of each
- * stop and of the end.  Every call may be made from the thread of the
+ * buffer.  The context's news (context.h) tell of the ended sources, of the
+ * blocks of script processors, of each stop and of the end.  A computing that
+ * needs a script processor's answer leaves its thread until
+ * webaudio_offline_answered.  Every call may be made from the thread of the
  * scripts while the computing goes on.
  */
 
@@ -40,10 +42,13 @@ int webaudio_offline_suspend(struct webaudio_context *context, uint64_t frame);
 /* Goes on from a stop.  0 (also when it is not stopped), EINVAL (not started, or over), or a thread's error. */
 int webaudio_offline_resume(struct webaudio_context *context);
 
+/* Goes on with a rendering that waits for a script, once no processor needs an answer. */
+void webaudio_offline_answered(struct webaudio_context *context);
+
 /* Whether the rendering stands at a stop. */
 int webaudio_offline_stopped(struct webaudio_context *context);
 
-/* Whether it computes or waits for a thread, or has news not taken yet. */
+/* Whether it computes, waits for a thread or for a script, or has news not taken yet. */
 int webaudio_offline_busy(struct webaudio_context *context);
 
 #endif

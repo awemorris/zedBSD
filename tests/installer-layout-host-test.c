@@ -31,7 +31,7 @@
 /* The request's text after the layout. */
 #define TEST_TAIL \
 	" units 2 base desktop user 5:alice fullname 7:Alice A password 8:pa ss wd " \
-	"root-password 7:se:cret autologin yes hostname 6:zedbsd\n"
+	"pin 4:4829 autologin yes hostname 6:zedbsd\n"
 
 /* A PARTUUID a tuple of the test names. */
 #define TEST_UUID	"11111111-2222-4333-8444-555555555555"
@@ -415,7 +415,7 @@ test_plan_fill(
 	strcpy(plan->unit[0], "base");
 	strcpy(plan->user, "alice");
 	strcpy(plan->password, "pass word");
-	strcpy(plan->root_password, "root word");
+	strcpy(plan->pin, "4829");
 	strcpy(plan->hostname, "zedbsd");
 }
 

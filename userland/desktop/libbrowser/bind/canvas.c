@@ -82,6 +82,7 @@
 #include "bind/canvas-placeholder.h"
 #include "bind/canvas-renderer.h"
 #include "bind/internal.h"
+#include "bind/webgl.h"
 #include "canvas/canvas.h"
 #include "css/css.h"
 #include "js/builtin.h"
@@ -166,6 +167,13 @@ struct canvas_native {
 	const char *name;
 	unsigned length;
 	int (*function)(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+};
+
+/* The kinds of context getContext makes. */
+enum canvas_context_kind {
+	CANVAS_KIND_2D,
+	CANVAS_KIND_BITMAP,
+	CANVAS_KIND_WEBGL
 };
 
 /* Which of the state's words an attribute reads and sets. */
@@ -287,7 +295,7 @@ static int canvas_native_path_op(struct vm_realm *realm, vm_value this_value, co
 static int canvas_native_path_add(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int canvas_native_path_use(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct canvas_context *canvas_context_2d(struct vm_object *object);
-static vm_value canvas_context_again(struct vm_object *context, int renderer);
+static vm_value canvas_context_again(struct vm_object *context, enum canvas_context_kind kind);
 static void canvas_context_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void canvas_source_trace(struct vm_visitor *visitor, struct vm_cell *cell);
 static void canvas_trace_paint(struct vm_visitor *visitor, const struct canvas_paint *paint);
@@ -707,6 +715,7 @@ bind_canvas_bitmap(
 	const struct canvas_context *context;
 	struct canvas_renderer *renderer;
 	struct canvas_placeholder *placeholder;
+	struct bind_webgl *webgl;
 	int width;
 	int height;
 
@@ -731,6 +740,15 @@ bind_canvas_bitmap(
 		if (width == 0 || height == 0)
 			return NULL;
 		return bind_canvas_placeholder_shown(placeholder, width, height);
+	}
+
+	/* And the shared image a WebGL context gave. */
+	webgl = bind_webgl_of(element->canvas_context);
+	if (webgl != NULL) {
+		bind_canvas_size(element, &width, &height);
+		if (width == 0 || height == 0)
+			return NULL;
+		return bind_webgl_shown_picture(webgl, width, height);
 	}
 	context = canvas_context_2d(element->canvas_context);
 
@@ -1493,17 +1511,25 @@ canvas_native_path_use(
 	return 0;
 }
 
-/* Gives getContext on a canvas with a context: the same object to its own kind, null to the other. */
+/* Gives getContext on a canvas with a context: the same object to its own kind, null to the others. */
 static vm_value
 canvas_context_again(
 	struct vm_object *context,
-	int renderer)
+	enum canvas_context_kind kind)
 {
-	struct canvas_renderer *held;
+	enum canvas_context_kind held;
+	struct canvas_renderer *renderer;
+	struct bind_webgl *webgl;
 
-	/* Whether the context is the kind asked for. */
-	held = bind_canvas_renderer_of(context);
-	if ((held != NULL) != (renderer != 0))
+	/* The kind the context is. */
+	held = CANVAS_KIND_2D;
+	renderer = bind_canvas_renderer_of(context);
+	if (renderer != NULL)
+		held = CANVAS_KIND_BITMAP;
+	webgl = bind_webgl_of(context);
+	if (webgl != NULL)
+		held = CANVAS_KIND_WEBGL;
+	if (held != kind)
 		return VM_VALUE_NULL;
 
 	/* Succeeded: the context itself. */
@@ -1685,8 +1711,10 @@ canvas_get_context(
 	int present;
 	int alpha;
 	int frequently;
+	enum canvas_context_kind wanted;
 	int is_2d;
 	int renderer;
+	int webgl;
 	int status;
 
 	/* The canvas, and the kind of context asked for. */
@@ -1719,16 +1747,34 @@ canvas_get_context(
 		return status;
 	}
 
-	/* Only the 2D context and the bitmaprenderer exist; any other kind is not available. */
+	/* Only the 2D context, the bitmaprenderer and a shown WebGL exist; any other kind is not available. */
 	*result = VM_VALUE_NULL;
 	is_2d = vm_string_equal_ascii(kind, "2d");
 	renderer = vm_string_equal_ascii(kind, "bitmaprenderer");
-	if (!is_2d && !renderer)
+	webgl = bind_webgl_kind(kind);
+	if (!is_2d && !renderer && !webgl)
 		return 0;
+	wanted = CANVAS_KIND_2D;
+	if (renderer)
+		wanted = CANVAS_KIND_BITMAP;
+	if (webgl)
+		wanted = CANVAS_KIND_WEBGL;
 
 	/* A canvas that has a context gives it again, to its own kind. */
 	if (element->canvas_context != NULL) {
-		*result = canvas_context_again(element->canvas_context, renderer);
+		*result = canvas_context_again(element->canvas_context, wanted);
+		return 0;
+	}
+
+	/* A WebGL context reads its own attributes, and is null when it cannot be made. */
+	if (webgl) {
+		status = bind_webgl_make(realm, element, js_argument(args, count, 1), &object);
+		if (status != 0)
+			return status;
+		if (object != NULL)
+			*result = vm_value_cell(object);
+		else if (element->canvas_context != NULL)
+			*result = canvas_context_again(element->canvas_context, wanted);
 		return 0;
 	}
 
@@ -1753,7 +1799,7 @@ canvas_get_context(
 
 	/* Reading the options ran script, which may have made the context. */
 	if (element->canvas_context != NULL) {
-		*result = canvas_context_again(element->canvas_context, renderer);
+		*result = canvas_context_again(element->canvas_context, wanted);
 		return 0;
 	}
 
@@ -2722,6 +2768,7 @@ canvas_native_reset(
 	struct dom_element *element;
 	struct canvas_context *context;
 	struct canvas_renderer *renderer;
+	struct bind_webgl *webgl;
 	struct bind_window *window;
 	int note;
 
@@ -2742,6 +2789,13 @@ canvas_native_reset(
 		window = bind_window_of(realm);
 		if (window->host.canvas_changed != NULL)
 			window->host.canvas_changed(window->host.context, element, 1);
+		return 0;
+	}
+
+	/* A WebGL context starts again at the new size. */
+	webgl = bind_webgl_of(element->canvas_context);
+	if (webgl != NULL) {
+		bind_webgl_reset(realm, webgl);
 		return 0;
 	}
 	context = canvas_context_2d(element->canvas_context);
@@ -3926,6 +3980,7 @@ canvas_draw_source(
 	struct canvas_context *from;
 	struct canvas_renderer *renderer;
 	struct canvas_placeholder *placeholder;
+	struct bind_webgl *webgl;
 	char message[200];
 	size_t pictures;
 	int width;
@@ -4014,6 +4069,11 @@ canvas_draw_source(
 			*skip = 0;
 		return 0;
 	}
+
+	/* A WebGL context's picture is not read back yet: nothing is drawn. */
+	webgl = bind_webgl_of(element->canvas_context);
+	if (webgl != NULL)
+		return 0;
 	from = canvas_context_2d(element->canvas_context);
 	if (!from->surface.origin_clean)
 		*flags |= BIND_PICTURE_TAINTED;

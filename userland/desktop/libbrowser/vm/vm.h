@@ -1178,6 +1178,14 @@ typedef int (*vm_lazy_compile)(struct vm_realm *realm, struct vm_code *stub);
  */
 typedef int (*vm_lazy_make)(struct vm_realm *realm, uint32_t number, vm_value *value);
 
+/*
+ * Makes the prototype an intrinsic of a realm names, when it belongs to a
+ * part the realm makes at its first read: 0, also when it makes none, or an
+ * errno value, VM_THROWN or VM_TERMINATED.  It runs no script of a page; it
+ * may allocate, so it may collect.
+ */
+typedef int (*vm_intrinsic_make)(struct vm_realm *realm, unsigned which);
+
 /* A value made later being made now (its lazy value's number), on the C stack of the read, with the one it is nested in. */
 struct vm_lazy_frame {
 	const struct vm_lazy_frame *outer;
@@ -1305,6 +1313,8 @@ struct vm_realm {
 	vm_lazy_compile lazy_compile;
 	/* What makes the values properties hold until they are read (NULL: none, or no more: such a data property reads as undefined, such an accessor has no getter and no setter). */
 	vm_lazy_make lazy_make;
+	/* What makes an intrinsic of such a part, for an object another realm's constructor gives its prototype (NULL: none). */
+	vm_intrinsic_make intrinsic_make;
 	/* The host's check of a string made into code (NULL: any string may be). */
 	vm_compile_strings compile_strings;
 	/* The host's reading of a value that is not a string but stands for code (NULL: none does). */

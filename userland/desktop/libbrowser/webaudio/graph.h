@@ -56,13 +56,16 @@ void webaudio_graph_destroy(struct webaudio_graph *graph);
 
 struct webaudio_node *webaudio_graph_destination(struct webaudio_graph *graph);
 
+/* The graph's listener: a node with parameters and no inputs, held by the graph.  Made with it. */
+struct webaudio_node *webaudio_graph_listener(struct webaudio_graph *graph);
+
 /* Computes the next quantum: channels arrays of WEBAUDIO_QUANTUM floats, the destination's.  One thread at a time. */
 void webaudio_graph_render(struct webaudio_graph *graph, float *const *output);
 
 /* The frames computed so far. */
 uint64_t webaudio_graph_frame(struct webaudio_graph *graph);
 
-/* The nodes the graph holds, its destination among them. */
+/* The nodes the graph holds, its destination among them but not its listener. */
 uint32_t webaudio_graph_count(struct webaudio_graph *graph);
 
 /* Whether a source ended that webaudio_graph_ended would give. */
@@ -70,6 +73,21 @@ int webaudio_graph_has_ended(struct webaudio_graph *graph);
 
 /* Whether any node runs: a source that was started and has not ended, or a node that still sounds on. */
 int webaudio_graph_active(struct webaudio_graph *graph);
+
+/* Whether a script processor's answer is needed before the next quantum (script.h). */
+int webaudio_graph_blocked(struct webaudio_graph *graph);
+
+/* Whether a script processor filled a block since the last call; forgets it. */
+int webaudio_graph_script_ready(struct webaudio_graph *graph);
+
+/*
+ * For the script processors, with the graph's lock held: a block of one was
+ * filled; one more (1) or one fewer (0) of them needs an answer before the
+ * next quantum; and every node of the graph, given to visit.
+ */
+void webaudio_graph_script_filled(struct webaudio_graph *graph);
+void webaudio_graph_script_holds(struct webaudio_graph *graph, int holds);
+void webaudio_graph_each(struct webaudio_graph *graph, void (*visit)(struct webaudio_node *node, void *context), void *context);
 
 /* Makes a node, held by the caller until webaudio_node_release. */
 int webaudio_node_create(struct webaudio_graph *graph, const struct webaudio_kind *kind, struct webaudio_node **node);

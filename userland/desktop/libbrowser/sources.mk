@@ -164,7 +164,15 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/wgsl/symbols.c \
 	$(LIBBROWSER_DIR)/wgsl/names.c \
 	$(LIBBROWSER_DIR)/wgsl/type.c \
-	$(LIBBROWSER_DIR)/wgsl/layout.c
+	$(LIBBROWSER_DIR)/wgsl/layout.c \
+	$(LIBBROWSER_DIR)/wgsl/declare.c \
+	$(LIBBROWSER_DIR)/wgsl/type-name.c \
+	$(LIBBROWSER_DIR)/wgsl/constant.c \
+	$(LIBBROWSER_DIR)/wgsl/expression.c \
+	$(LIBBROWSER_DIR)/wgsl/operator.c \
+	$(LIBBROWSER_DIR)/wgsl/value.c \
+	$(LIBBROWSER_DIR)/wgsl/scalar.c \
+	$(LIBBROWSER_DIR)/wgsl/half.c
 
 # The memories, tables and globals of WebAssembly are bodies of the heap of vm/cell.h; the older heap has none.
 ifneq ($(LIBBROWSER_HEAP),old)
@@ -192,16 +200,22 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/webaudio/biquad.c \
 	$(LIBBROWSER_DIR)/webaudio/bus.c \
 	$(LIBBROWSER_DIR)/webaudio/channel.c \
+	$(LIBBROWSER_DIR)/webaudio/compressor.c \
 	$(LIBBROWSER_DIR)/webaudio/context.c \
+	$(LIBBROWSER_DIR)/webaudio/convolve.c \
+	$(LIBBROWSER_DIR)/webaudio/convolver.c \
 	$(LIBBROWSER_DIR)/webaudio/decode.c \
 	$(LIBBROWSER_DIR)/webaudio/delay.c \
 	$(LIBBROWSER_DIR)/webaudio/fourier.c \
 	$(LIBBROWSER_DIR)/webaudio/graph.c \
+	$(LIBBROWSER_DIR)/webaudio/iir.c \
 	$(LIBBROWSER_DIR)/webaudio/live.c \
 	$(LIBBROWSER_DIR)/webaudio/offline.c \
 	$(LIBBROWSER_DIR)/webaudio/oscillator.c \
+	$(LIBBROWSER_DIR)/webaudio/panner.c \
 	$(LIBBROWSER_DIR)/webaudio/param.c \
 	$(LIBBROWSER_DIR)/webaudio/resample.c \
+	$(LIBBROWSER_DIR)/webaudio/script.c \
 	$(LIBBROWSER_DIR)/webaudio/shaper.c \
 	$(LIBBROWSER_DIR)/webaudio/source.c \
 	$(LIBBROWSER_DIR)/webgpu/format.c \
@@ -557,6 +571,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/svg/svg-draw.c \
 	$(LIBBROWSER_DIR)/svg/svg-bitmap.c \
 	$(LIBBROWSER_DIR)/gpu/share.c \
+	$(LIBBROWSER_DIR)/gpu/share-process.c \
 	$(LIBBROWSER_DIR)/paint/shared-image.c \
 	$(LIBBROWSER_DIR)/paint/list.c \
 	$(LIBBROWSER_DIR)/paint/scene.c \
@@ -589,4 +604,9 @@ LIBBROWSER_WEBGL_SOURCES := $(LIBBROWSER_DIR)/webgl/session.c \
 	$(LIBBROWSER_DIR)/webgl/present.c \
 	$(LIBBROWSER_DIR)/webgl/program.c \
 	$(LIBBROWSER_DIR)/webgl/uniform.c \
-	$(LIBBROWSER_DIR)/webgl/draw.c
+	$(LIBBROWSER_DIR)/webgl/draw.c \
+	$(LIBBROWSER_DIR)/bind/webgl.c \
+	$(LIBBROWSER_DIR)/bind/webgl-call.c
+
+# The bindings of a build without WebGL, which answer that it has none: the Windows build takes it in place of the list above.
+LIBBROWSER_WEBGL_NONE_SOURCES := $(LIBBROWSER_DIR)/bind/webgl-none.c

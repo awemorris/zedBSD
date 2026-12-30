@@ -1988,7 +1988,7 @@ plural	{1} folder could not be read and is not counted.	{1} folders could not be
 msg	The recent list could not be changed ({1}).	无法更改最近使用列表（{1}）。
 msg	The recent list was cleared and is not kept.	最近使用列表已清除，且不再保存。
 msg	The setting could not be changed (error {1}).	无法更改设置（错误 {1}）。
-msg	Dawn	黎明
+msg	Tokyo Morning	东京早晨
 msg	Verification Code: {1}	验证码：{1}
 msg	Resolution: {1}	分辨率：{1}
 msg	{1} ({2}) — Connected	{1}（{2}）— 已连接
