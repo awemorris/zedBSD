@@ -8868,6 +8868,10 @@ cascade_compute(
 			continue;
 		if (matches[index].declaration->property == CSS_PROP_FONT_FAMILY)
 			continue;
+
+		/* The size adjustment's winner is applied too: an overridden one would change the size a unit declared before it measures. */
+		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE_ADJUST)
+			continue;
 		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
 			continue;
 		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
