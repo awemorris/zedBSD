@@ -54,6 +54,21 @@
 /* The most bytes of the PDUs a test writes. */
 #define WIRE_ROOM		(3U * 1024U * 1024U)
 
+/* The most bytes of a list of shares a test writes. */
+#define STUB_ROOM		(1024U * 1024U)
+
+/* The most units of a string of a test. */
+#define UNITS_ROOM		1024U
+
+/* One share a test puts in a list; a NULL string is a null pointer. */
+struct share_spec {
+	const uint16_t *name;
+	size_t name_count;
+	uint32_t type;
+	const uint16_t *comment;
+	size_t comment_count;
+};
+
 /* PDUs a test writes one after another, as a server would send them. */
 struct wire {
 	uint8_t bytes[WIRE_ROOM];
@@ -75,6 +90,17 @@ static void test_bind_answers(void);
 static void test_fragments(void);
 static void test_headers(void);
 static void test_limits(void);
+static size_t units_of(const char *text, uint16_t *units);
+static size_t list_stub(uint8_t *stub, const struct share_spec *shares, size_t count, uint32_t status);
+static size_t stub_string(uint8_t *stub, size_t at, const uint16_t *units, size_t count);
+static void wire_response(const uint8_t *stub, size_t size, size_t fragment);
+static int list_give(struct smb_rpc_answer *answer, const struct share_spec *shares, size_t count, uint32_t status, size_t fragment);
+static void share_check(const struct smb_rpc_answer *answer, size_t index, const char *name, const char *comment, uint32_t type, int hidden);
+static void test_shares(void);
+static void test_share_names(void);
+static void test_share_comments(void);
+static void test_share_answers(void);
+static void test_share_count(void);
 
 /*
  * Runs every group of checks and reports how they went.
@@ -113,6 +139,11 @@ main(
 	test_fragments();
 	test_headers();
 	test_limits();
+	test_shares();
+	test_share_names();
+	test_share_comments();
+	test_share_answers();
+	test_share_count();
 
 	/* Tells how it went. */
 	printf("smb-rpc: %lu checks, %lu failures, %u servers\n", checks, failures, servers);
@@ -606,6 +637,519 @@ test_limits(void)
 	wire_pdu(PDU_RESPONSE, PDU_LAST, 2U, body, 1U);
 	error = wire_add(answer);
 	check(error == EPROTO, "1 MiB and a byte");
+
+	smb_rpc_answer_close(answer);
+}
+
+/* The units of a text of ASCII. */
+static size_t
+units_of(
+	const char *text,
+	uint16_t *units)
+{
+	size_t count;
+
+	/* One unit for each byte. */
+	for (count = 0; text[count] != '\0'; count++)
+		units[count] = (uint8_t)text[count];
+
+	/* The count. */
+	return count;
+}
+
+/* Writes one string at the next multiple of 4: its counts, its units and a NUL (C706 14.3.4). */
+static size_t
+stub_string(
+	uint8_t *stub,
+	size_t at,
+	const uint16_t *units,
+	size_t count)
+{
+	size_t index;
+
+	/* The alignment of its counts. */
+	while (at % 4U != 0) {
+		stub[at] = 0;
+		at++;
+	}
+
+	/* The maximum, the offset and the count, with the NUL. */
+	smb_put32(stub + at, (uint32_t)(count + 1U));
+	smb_put32(stub + at + 4U, 0U);
+	smb_put32(stub + at + 8U, (uint32_t)(count + 1U));
+	at += 12U;
+
+	/* The units and the NUL. */
+	for (index = 0; index < count; index++)
+		smb_put16(stub + at + index * 2U, units[index]);
+	smb_put16(stub + at + count * 2U, 0U);
+	return at + (count + 1U) * 2U;
+}
+
+/* Writes the stub of the answer of NetrShareEnum at level 1 (MS-SRVS 3.1.4.8 and 2.2.4.33). */
+static size_t
+list_stub(
+	uint8_t *stub,
+	const struct share_spec *shares,
+	size_t count,
+	uint32_t status)
+{
+	size_t at;
+	size_t index;
+
+	/* The level, the tag, the container, its count, its array and the array's size. */
+	smb_put32(stub, 1U);
+	smb_put32(stub + 4U, 1U);
+	smb_put32(stub + 8U, 0x20000U);
+	smb_put32(stub + 12U, (uint32_t)count);
+	smb_put32(stub + 16U, 0x20004U);
+	smb_put32(stub + 20U, (uint32_t)count);
+	at = 24U;
+
+	/* The fixed parts. */
+	for (index = 0; index < count; index++) {
+		smb_put32(stub + at, shares[index].name != NULL ? 0x20008U : 0U);
+		smb_put32(stub + at + 4U, shares[index].type);
+		smb_put32(stub + at + 8U, shares[index].comment != NULL ? 0x2000cU : 0U);
+		at += 12U;
+	}
+
+	/* The strings. */
+	for (index = 0; index < count; index++) {
+		if (shares[index].name != NULL)
+			at = stub_string(stub, at, shares[index].name, shares[index].name_count);
+		if (shares[index].comment != NULL)
+			at = stub_string(stub, at, shares[index].comment, shares[index].comment_count);
+	}
+
+	/* The total, a resume handle of 0 and the return value. */
+	while (at % 4U != 0) {
+		stub[at] = 0;
+		at++;
+	}
+	smb_put32(stub + at, (uint32_t)count);
+	smb_put32(stub + at + 4U, 0x20010U);
+	smb_put32(stub + at + 8U, 0U);
+	smb_put32(stub + at + 12U, status);
+	return at + 16U;
+}
+
+/* Writes a stub as a response in fragments of at most fragment bytes of it. */
+static void
+wire_response(
+	const uint8_t *stub,
+	size_t size,
+	size_t fragment)
+{
+	size_t at;
+	size_t length;
+	unsigned flags;
+
+	/* One fragment after another, the first and the last marked. */
+	wire_clear();
+	at = 0;
+	do {
+		length = size - at;
+		if (length > fragment)
+			length = fragment;
+		flags = 0;
+		if (at == 0)
+			flags |= PDU_FIRST;
+		if (at + length == size)
+			flags |= PDU_LAST;
+		wire_pdu(PDU_RESPONSE, flags, 2U, stub + at, length);
+		at += length;
+	} while (at < size);
+}
+
+/* Gives the answer a list of shares in one go; returns what the add said. */
+static int
+list_give(
+	struct smb_rpc_answer *answer,
+	const struct share_spec *shares,
+	size_t count,
+	uint32_t status,
+	size_t fragment)
+{
+	static uint8_t stub[STUB_ROOM];
+	size_t size;
+
+	/* The stub, its fragments and the add. */
+	size = list_stub(stub, shares, count, status);
+	wire_response(stub, size, fragment);
+	return wire_add(answer);
+}
+
+/* Checks one share of an answer. */
+static void
+share_check(
+	const struct smb_rpc_answer *answer,
+	size_t index,
+	const char *name,
+	const char *comment,
+	uint32_t type,
+	int hidden)
+{
+	struct smb_rpc_share share;
+	int error;
+
+	/* The share is there with these facts. */
+	error = smb_rpc_share(answer, index, &share);
+	check(error == 0, "a share");
+	if (error != 0)
+		return;
+	check(strcmp(share.name, name) == 0, "its name");
+	check(strcmp(share.comment, comment) == 0, "its comment");
+	check(share.type == type, "its type");
+	check(share.hidden == hidden, "whether it is hidden");
+}
+
+/* The shares of an ordinary list and the kinds of their types. */
+static void
+test_shares(void)
+{
+	static const struct {
+		uint32_t type;
+		uint32_t kind;
+		int hidden;
+	} types[] = {
+		{ 0x00000000U, 0U, 0 },
+		{ 0x00000001U, 1U, 0 },
+		{ 0x00000002U, 2U, 0 },
+		{ 0x00000003U, 3U, 0 },
+		{ 0x00000004U, 2U, 0 },
+		{ 0x02000000U, 2U, 0 },
+		{ 0x40000000U, 0U, 0 },
+		{ 0x80000000U, 0U, 1 },
+		{ 0x80000003U, 3U, 1 }
+	};
+	static uint16_t names[3][UNITS_ROOM];
+	static uint16_t comments[3][UNITS_ROOM];
+	struct smb_rpc_answer *answer;
+	struct smb_rpc_share share;
+	struct share_spec shares[3];
+	size_t fragment;
+	size_t index;
+	int error;
+
+	(void)snprintf(context, sizeof(context), "shares");
+	error = smb_rpc_answer_open(&answer);
+	check(error == 0, "open");
+
+	/* A share, the pipe share and a share that is hidden by its name. */
+	memset(shares, 0, sizeof(shares));
+	shares[0].name = names[0];
+	shares[0].name_count = units_of("data", names[0]);
+	shares[0].comment = comments[0];
+	shares[0].comment_count = units_of("Files", comments[0]);
+	shares[1].name = names[1];
+	shares[1].name_count = units_of("IPC$", names[1]);
+	shares[1].type = 0x80000003U;
+	shares[1].comment = comments[1];
+	shares[1].comment_count = units_of("IPC Service", comments[1]);
+	shares[2].name = names[2];
+	shares[2].name_count = units_of("hidden$", names[2]);
+
+	/* One fragment, and fragments of every small size. */
+	for (fragment = 1; fragment <= 40U; fragment += 3U) {
+		error = list_give(answer, shares, 3U, 0U, fragment);
+		check(error == 0, "the list");
+		share_check(answer, 0U, "data", "Files", 0U, 0);
+		share_check(answer, 1U, "IPC$", "IPC Service", 3U, 1);
+		share_check(answer, 2U, "hidden$", "", 0U, 1);
+		error = smb_rpc_share(answer, 3U, &share);
+		check(error == ENOENT, "past the last");
+	}
+	error = list_give(answer, shares, 3U, 0U, 65000U);
+	check(error == 0, "the list whole");
+	share_check(answer, 2U, "hidden$", "", 0U, 1);
+
+	/* Every kind of type. */
+	for (index = 0; index < sizeof(types) / sizeof(types[0]); index++) {
+		shares[0].type = types[index].type;
+		error = list_give(answer, shares, 1U, 0U, 65000U);
+		check(error == 0, "one share");
+		share_check(answer, 0U, "data", "Files", types[index].kind, types[index].hidden);
+	}
+
+	/* A list with no share. */
+	error = list_give(answer, shares, 0U, 0U, 65000U);
+	check(error == 0, "no share");
+	error = smb_rpc_share(answer, 0U, &share);
+	check(error == ENOENT, "nothing in no share");
+
+	smb_rpc_answer_close(answer);
+}
+
+/* Names: none, what a file here cannot have, and other alphabets. */
+static void
+test_share_names(void)
+{
+	static const uint16_t japanese[] = { 0x5171U, 0x6709U };
+	static const uint16_t slash[] = { 'a', '/', 'b' };
+	static const uint16_t nul[] = { 'a', 0U, 'b' };
+	static uint16_t names[2][UNITS_ROOM];
+	struct smb_rpc_answer *answer;
+	struct smb_rpc_share share;
+	struct share_spec shares[5];
+	int error;
+
+	(void)snprintf(context, sizeof(context), "share names");
+	error = smb_rpc_answer_open(&answer);
+	check(error == 0, "open");
+
+	/* The names that cannot be are left out, and the index counts only the rest. */
+	memset(shares, 0, sizeof(shares));
+	shares[0].name = slash;
+	shares[0].name_count = 3U;
+	shares[1].name = japanese;
+	shares[1].name_count = 2U;
+	shares[1].comment = japanese;
+	shares[1].comment_count = 2U;
+	shares[2].name = nul;
+	shares[2].name_count = 3U;
+	shares[3].name = names[0];
+	shares[3].name_count = 0U;
+	shares[4].name = names[1];
+	shares[4].name_count = units_of("last", names[1]);
+	error = list_give(answer, shares, 5U, 0U, 65000U);
+	check(error == 0, "the list");
+	share_check(answer, 0U, "\xe5\x85\xb1\xe6\x9c\x89", "\xe5\x85\xb1\xe6\x9c\x89", 0U, 0);
+	share_check(answer, 1U, "last", "", 0U, 0);
+	error = smb_rpc_share(answer, 2U, &share);
+	check(error == ENOENT, "past the last");
+
+	/* A share without a name breaks the list, also for the share before it. */
+	shares[0] = shares[4];
+	shares[1].name = NULL;
+	error = list_give(answer, shares, 2U, 0U, 65000U);
+	check(error == 0, "a null name is whole");
+	error = smb_rpc_share(answer, 0U, &share);
+	check(error == EPROTO, "a null name");
+
+	smb_rpc_answer_close(answer);
+}
+
+/* Comments: longer than the room, cut at a character, and broken units. */
+static void
+test_share_comments(void)
+{
+	static uint16_t names[UNITS_ROOM];
+	static uint16_t comment[UNITS_ROOM];
+	static char expected[1024];
+	static const uint16_t broken[] = { 'a', 0xd800U, 'b', 0xdc00U, 0xdbffU };
+	struct smb_rpc_answer *answer;
+	struct share_spec shares[1];
+	size_t index;
+	int error;
+
+	(void)snprintf(context, sizeof(context), "share comments");
+	error = smb_rpc_answer_open(&answer);
+	check(error == 0, "open");
+	memset(shares, 0, sizeof(shares));
+	shares[0].name = names;
+	shares[0].name_count = units_of("c", names);
+	shares[0].comment = comment;
+
+	/* 600 bytes are cut to the 511 that fit. */
+	for (index = 0; index < 600U; index++)
+		comment[index] = 'x';
+	shares[0].comment_count = 600U;
+	memset(expected, 'x', 511U);
+	expected[511] = '\0';
+	error = list_give(answer, shares, 1U, 0U, 65000U);
+	check(error == 0, "long comment");
+	share_check(answer, 0U, "c", expected, 0U, 0);
+
+	/* 300 characters of 2 bytes are cut after the 255th, not in the 256th. */
+	for (index = 0; index < 300U; index++)
+		comment[index] = 0x00e9U;
+	shares[0].comment_count = 300U;
+	for (index = 0; index < 255U; index++)
+		memcpy(expected + index * 2U, "\xc3\xa9", 2U);
+	expected[510] = '\0';
+	error = list_give(answer, shares, 1U, 0U, 65000U);
+	check(error == 0, "two byte characters");
+	share_check(answer, 0U, "c", expected, 0U, 0);
+
+	/* 200 pairs of 4 bytes are cut after the 127th. */
+	for (index = 0; index < 200U; index++) {
+		comment[index * 2U] = 0xd83dU;
+		comment[index * 2U + 1U] = 0xde00U;
+	}
+	shares[0].comment_count = 400U;
+	for (index = 0; index < 127U; index++)
+		memcpy(expected + index * 4U, "\xf0\x9f\x98\x80", 4U);
+	expected[508] = '\0';
+	error = list_give(answer, shares, 1U, 0U, 65000U);
+	check(error == 0, "pairs");
+	share_check(answer, 0U, "c", expected, 0U, 0);
+
+	/* Halves of pairs alone become U+FFFD. */
+	shares[0].comment = broken;
+	shares[0].comment_count = 5U;
+	error = list_give(answer, shares, 1U, 0U, 65000U);
+	check(error == 0, "broken units");
+	share_check(answer, 0U, "c", "a\xef\xbf\xbd" "b\xef\xbf\xbd\xef\xbf\xbd", 0U, 0);
+
+	smb_rpc_answer_close(answer);
+}
+
+/* The return value, a refusing fault, and answers whose fields do not fit. */
+static void
+test_share_answers(void)
+{
+	static uint16_t names[UNITS_ROOM];
+	static uint8_t stub[4096];
+	static uint8_t broken[4096];
+	static const struct {
+		size_t at;
+		uint32_t value;
+		const char *what;
+	} breaks[] = {
+		{ 0U, 2U, "another level" },
+		{ 4U, 2U, "another tag" },
+		{ 8U, 0U, "no container" },
+		{ 12U, 2U, "one share more than the array" },
+		{ 16U, 0U, "no array" },
+		{ 20U, 0U, "an array smaller than the count" },
+		{ 20U, 0x10000000U, "an array larger than the bytes" },
+		{ 36U, 0U, "a maximum of no unit" },
+		{ 40U, 1U, "an offset" },
+		{ 44U, 0U, "a count of no unit" },
+		{ 44U, 6U, "a count past the maximum" },
+		{ 44U, 0x40000000U, "a count past the bytes" }
+	};
+	struct smb_rpc_answer *answer;
+	struct smb_rpc_share share;
+	struct share_spec shares[1];
+	uint8_t status[8];
+	uint8_t body[256];
+	size_t size;
+	size_t length;
+	size_t index;
+	int error;
+
+	(void)snprintf(context, sizeof(context), "share answers");
+	error = smb_rpc_answer_open(&answer);
+	check(error == 0, "open");
+	memset(shares, 0, sizeof(shares));
+	shares[0].name = names;
+	shares[0].name_count = units_of("data", names);
+
+	/* More data keeps what came, a refusal and another value give nothing. */
+	error = list_give(answer, shares, 1U, 0xeaU, 65000U);
+	check(error == 0, "more data");
+	share_check(answer, 0U, "data", "", 0U, 0);
+	error = list_give(answer, shares, 1U, 5U, 65000U);
+	check(error == 0, "a refusal is whole");
+	error = smb_rpc_share(answer, 0U, &share);
+	check(error == EACCES, "refused");
+	error = smb_rpc_share(answer, 100U, &share);
+	check(error == EACCES, "refused past the last too");
+	error = list_give(answer, shares, 1U, 87U, 65000U);
+	check(error == 0, "a failure is whole");
+	error = smb_rpc_share(answer, 0U, &share);
+	check(error == EIO, "failed");
+
+	/* A fault says why without a share. */
+	memset(status, 0, sizeof(status));
+	smb_put32(status, 5U);
+	wire_clear();
+	wire_pdu(PDU_FAULT, PDU_WHOLE, 2U, status, 8U);
+	error = wire_add(answer);
+	check(error == EACCES, "a fault");
+	error = smb_rpc_share(answer, 0U, &share);
+	check(error == EACCES, "no share of a fault");
+
+	/* Nothing from an answer that is not whole, that is a bind_ack, or of another call. */
+	smb_rpc_answer_clear(answer);
+	error = smb_rpc_share(answer, 0U, &share);
+	check(error == EPROTO, "no share of nothing");
+	size = bind_ack_body(body, "", 0U, 1U, 0U);
+	wire_clear();
+	wire_pdu(PDU_BIND_ACK, PDU_WHOLE, 1U, body, size);
+	error = wire_add(answer);
+	check(error == 0, "a bind_ack");
+	error = smb_rpc_share(answer, 0U, &share);
+	check(error == EPROTO, "no share of a bind_ack");
+	size = list_stub(stub, shares, 1U, 0U);
+	wire_clear();
+	wire_pdu(PDU_RESPONSE, PDU_WHOLE, 3U, stub, size);
+	error = wire_add(answer);
+	check(error == 0, "another call");
+	error = smb_rpc_share(answer, 0U, &share);
+	check(error == EPROTO, "no share of another call");
+
+	/* Fields that do not fit, one at a time: the name's counts start at 36. */
+	for (index = 0; index < sizeof(breaks) / sizeof(breaks[0]); index++) {
+		memcpy(broken, stub, size);
+		smb_put32(broken + breaks[index].at, breaks[index].value);
+		wire_response(broken, size, 65000U);
+		error = wire_add(answer);
+		check(error == 0, "whole");
+		error = smb_rpc_share(answer, 0U, &share);
+		check(error == EPROTO, breaks[index].what);
+	}
+
+	/* A string without its NUL. */
+	memcpy(broken, stub, size);
+	smb_put16(broken + 48U + 8U, 'x');
+	wire_response(broken, size, 65000U);
+	error = wire_add(answer);
+	check(error == 0, "whole");
+	error = smb_rpc_share(answer, 0U, &share);
+	check(error == EPROTO, "no NUL");
+
+	/* Every shorter stub: nothing is given of a list cut before its return value. */
+	for (length = 0; length < size; length++) {
+		wire_response(stub, length, 65000U);
+		error = wire_add(answer);
+		check(error == 0, "a cut stub is whole");
+		error = smb_rpc_share(answer, 0U, &share);
+		check(error == EPROTO, "a cut stub");
+	}
+
+	smb_rpc_answer_close(answer);
+}
+
+/* The most shares of a list. */
+static void
+test_share_count(void)
+{
+	static uint16_t names[UNITS_ROOM];
+	static struct share_spec shares[4097];
+	struct smb_rpc_answer *answer;
+	struct smb_rpc_share share;
+	size_t count;
+	size_t index;
+	int error;
+
+	(void)snprintf(context, sizeof(context), "share count");
+	error = smb_rpc_answer_open(&answer);
+	check(error == 0, "open");
+	count = units_of("s", names);
+	for (index = 0; index < 4097U; index++) {
+		memset(&shares[index], 0, sizeof(shares[index]));
+		shares[index].name = names;
+		shares[index].name_count = count;
+	}
+
+	/* 4096 are read, every one. */
+	error = list_give(answer, shares, 4096U, 0U, 4256U);
+	check(error == 0, "4096 shares");
+	for (index = 0; index < 4096U; index++) {
+		error = smb_rpc_share(answer, index, &share);
+		check(error == 0, "one of 4096");
+	}
+	error = smb_rpc_share(answer, 4096U, &share);
+	check(error == ENOENT, "past 4096");
+
+	/* 4097 are too many. */
+	error = list_give(answer, shares, 4097U, 0U, 4256U);
+	check(error == 0, "4097 shares are whole");
+	error = smb_rpc_share(answer, 0U, &share);
+	check(error == EPROTO, "4097 shares");
 
 	smb_rpc_answer_close(answer);
 }

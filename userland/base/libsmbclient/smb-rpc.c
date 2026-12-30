@@ -62,6 +62,21 @@
 /* The status of a fault that refuses the caller (nca_s_fault_access_denied). */
 #define RPC_STATUS_DENIED	5U
 
+/* The most shares of a list, the bytes of the fixed part of one, and the return values that keep what came (MS-ERREF 2.2). */
+#define RPC_SHARES_MAX		4096U
+#define RPC_SHARE_ENTRY		12U
+#define RPC_ERROR_DENIED	5U
+#define RPC_ERROR_MORE_DATA	0x000000eaU
+
+/* The type of a share: the low 28 bits name its kind, the top bit marks a special share (MS-SRVS 2.2.2.4). */
+#define RPC_TYPE_KIND		0x0fffffffU
+#define RPC_TYPE_SPECIAL	0x80000000U
+#define RPC_KIND_DEVICE		2U
+#define RPC_KIND_MOST		3U
+
+/* The character that stands for a broken unit of UTF-16. */
+#define RPC_REPLACEMENT		0xfffdU
+
 /* The most units of a host's name. */
 #define RPC_HOST_UNITS		255U
 
@@ -85,6 +100,29 @@ static const uint8_t rpc_interface[16] = {
 /* The NDR transfer syntax 8a885d04-1ceb-11c9-9fe8-08002b104860, version 2, as it goes on the wire. */
 static const uint8_t rpc_transfer[16] = {
 	0x04, 0x5d, 0x88, 0x8a, 0xeb, 0x1c, 0xc9, 0x11, 0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60
+};
+
+/*
+ * One share of a list that a name here can stand for: where its strings are
+ * in the stub, without their NULs, and its type as the server told it.
+ */
+struct rpc_share_entry {
+	size_t name_at;
+	size_t name_size;
+	size_t comment_at;
+	size_t comment_size;
+	uint32_t type;
+};
+
+/*
+ * A place in the stub of an answer, read from its start.  Once something does
+ * not fit, it stays failed and gives only zeros.
+ */
+struct rpc_reader {
+	const uint8_t *bytes;
+	size_t size;
+	size_t at;
+	int failed;
 };
 
 /*
@@ -115,6 +153,11 @@ struct smb_rpc_answer {
 	int whole;
 	int error;
 	int verdict;
+
+	/* The shares of a whole answer to the list, or why none are given. */
+	struct rpc_share_entry *shares;
+	size_t share_count;
+	int share_error;
 };
 
 static void rpc_header_write(uint8_t *out, unsigned type, size_t length, uint32_t call);
@@ -123,6 +166,12 @@ static int rpc_answer_fail(struct smb_rpc_answer *answer, int error);
 static int rpc_fragment_start(struct smb_rpc_answer *answer);
 static int rpc_answer_keep(struct smb_rpc_answer *answer, const uint8_t *bytes, size_t size);
 static int rpc_answer_finish(struct smb_rpc_answer *answer);
+static void rpc_answer_free(struct smb_rpc_answer *answer);
+static int rpc_shares_read(struct smb_rpc_answer *answer);
+static uint32_t rpc_read_long(struct rpc_reader *reader);
+static void rpc_read_string(struct rpc_reader *reader, size_t *at, size_t *size);
+static void rpc_comment_write(const uint8_t *bytes, size_t size, char *comment, size_t room);
+static size_t rpc_utf8_write(uint8_t *bytes, uint32_t character);
 
 /*
  * Writes the bind of the srvsvc interface, with NDR as its transfer syntax.
@@ -269,7 +318,7 @@ smb_rpc_answer_clear(
 	struct smb_rpc_answer *answer)
 {
 	/* What it holds goes, and it begins again. */
-	free(answer->stub);
+	rpc_answer_free(answer);
 	rpc_answer_reset(answer);
 }
 
@@ -284,8 +333,8 @@ smb_rpc_answer_close(
 	if (answer == NULL)
 		return;
 
-	/* Its bytes, then itself. */
-	free(answer->stub);
+	/* What it holds, then itself. */
+	rpc_answer_free(answer);
 	free(answer);
 }
 
@@ -412,6 +461,63 @@ smb_rpc_bind_check(
 	result = smb_get16(answer->stub + at + 4U);
 	if (result != 0)
 		return EOPNOTSUPP;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Gives the share of index in a whole answer to NetrShareEnum.
+ *
+ * Nothing is given unless the whole answer reads, to its return value.
+ */
+int
+smb_rpc_share(
+	const struct smb_rpc_answer *answer,
+	size_t index,
+	struct smb_rpc_share *share)
+{
+	const struct rpc_share_entry *entry;
+	uint32_t kind;
+	size_t length;
+	int error;
+
+	/* Only a whole answer; a fault says why the call did not succeed. */
+	if (answer->error != 0 || !answer->whole)
+		return EPROTO;
+	if (answer->verdict != 0)
+		return answer->verdict;
+
+	/* Only the answer to the list. */
+	if (answer->type != RPC_TYPE_RESPONSE || answer->call != RPC_CALL_ENUM)
+		return EPROTO;
+	if (answer->share_error != 0)
+		return answer->share_error;
+	if (index >= answer->share_count)
+		return ENOENT;
+
+	/* The name, which the reading of the list checked. */
+	entry = &answer->shares[index];
+	memset(share, 0, sizeof(*share));
+	error = smb_name_read(answer->stub + entry->name_at, entry->name_size, share->name);
+	if (error != 0)
+		return EPROTO;
+
+	/* The comment, empty when the server told none. */
+	rpc_comment_write(answer->stub + entry->comment_at, entry->comment_size, share->comment, sizeof(share->comment));
+
+	/* The kind; a value this client does not know is a device like any other. */
+	kind = entry->type & RPC_TYPE_KIND;
+	if (kind > RPC_KIND_MOST)
+		kind = RPC_KIND_DEVICE;
+	share->type = kind;
+
+	/* A special share and one whose name ends in "$" are not shown to people. */
+	length = strlen(share->name);
+	if ((entry->type & RPC_TYPE_SPECIAL) != 0)
+		share->hidden = 1;
+	else if (length != 0 && share->name[length - 1U] == '$')
+		share->hidden = 1;
 
 	/* Succeeded. */
 	return 0;
@@ -566,6 +672,12 @@ rpc_answer_finish(
 	/* The answer is whole. */
 	answer->whole = 1;
 	answer->verdict = 0;
+
+	/* A list of shares is read at once. */
+	if (answer->type == RPC_TYPE_RESPONSE && answer->call == RPC_CALL_ENUM)
+		return rpc_shares_read(answer);
+
+	/* Nothing more to judge of anything but a fault. */
 	if (answer->type != RPC_TYPE_FAULT)
 		return 0;
 
@@ -579,4 +691,290 @@ rpc_answer_finish(
 
 	/* Succeeded: the verdict is what smb_rpc_answer_add reports. */
 	return 0;
+}
+
+/* Frees what an answer holds. */
+static void
+rpc_answer_free(
+	struct smb_rpc_answer *answer)
+{
+	/* The bytes and the list of shares. */
+	free(answer->stub);
+	free(answer->shares);
+}
+
+/*
+ * Reads the answer of NetrShareEnum at level 1 (MS-SRVS 3.1.4.8) and keeps
+ * the places of the shares whose names a file here can have.  All of it is
+ * read to the return value, so that a cut answer is not taken for a short
+ * list.  Returns 0 or ENOMEM; share_error says what the list is.
+ */
+static int
+rpc_shares_read(
+	struct smb_rpc_answer *answer)
+{
+	struct rpc_reader reader;
+	struct rpc_share_entry entry;
+	char name[256];
+	const uint8_t *fixed;
+	uint32_t level;
+	uint32_t tag;
+	uint32_t container;
+	uint32_t count;
+	uint32_t array;
+	uint32_t most;
+	uint32_t name_referent;
+	uint32_t comment_referent;
+	uint32_t resume;
+	uint32_t status;
+	size_t entries_at;
+	size_t kept;
+	size_t index;
+	int error;
+
+	/* Until all of it reads, the list is broken. */
+	answer->share_error = EPROTO;
+	memset(&reader, 0, sizeof(reader));
+	reader.bytes = answer->stub;
+	reader.size = answer->size;
+
+	/* The level and the tag of the union, the container of level 1, its count and its array. */
+	level = rpc_read_long(&reader);
+	tag = rpc_read_long(&reader);
+	container = rpc_read_long(&reader);
+	count = rpc_read_long(&reader);
+	array = rpc_read_long(&reader);
+	if (reader.failed)
+		return 0;
+	if (level != RPC_LEVEL || tag != RPC_LEVEL || container == 0)
+		return 0;
+	if (count > RPC_SHARES_MAX)
+		return 0;
+	if (array == 0 && count != 0)
+		return 0;
+
+	/* The array's size, which holds the count and can be in the bytes left; nothing is sized by it. */
+	if (array != 0) {
+		most = rpc_read_long(&reader);
+		if (reader.failed)
+			return 0;
+		if (most < count || most > (reader.size - reader.at) / RPC_SHARE_ENTRY)
+			return 0;
+	}
+
+	/* The fixed parts come first, then the strings they point at, in their order. */
+	entries_at = reader.at;
+	reader.at += (size_t)count * RPC_SHARE_ENTRY;
+
+	/* Room for the shares, whose count the bytes have shown to be real. */
+	if (count != 0) {
+		answer->shares = calloc(count, sizeof(*answer->shares));
+		if (answer->shares == NULL)
+			return ENOMEM;
+	}
+
+	/* Reads the strings of one share after another. */
+	kept = 0;
+	for (index = 0; index < count; index++) {
+		/* The pointers and the type of the share. */
+		fixed = answer->stub + entries_at + index * RPC_SHARE_ENTRY;
+		name_referent = smb_get32(fixed);
+		memset(&entry, 0, sizeof(entry));
+		entry.type = smb_get32(fixed + 4U);
+		comment_referent = smb_get32(fixed + 8U);
+
+		/* A share without a name is none. */
+		if (name_referent == 0)
+			return 0;
+
+		/* Its name, and its comment when it has one. */
+		rpc_read_string(&reader, &entry.name_at, &entry.name_size);
+		if (comment_referent != 0)
+			rpc_read_string(&reader, &entry.comment_at, &entry.comment_size);
+		if (reader.failed)
+			return 0;
+
+		/* A share whose name a file here cannot have is left out. */
+		error = smb_name_read(answer->stub + entry.name_at, entry.name_size, name);
+		if (error != 0)
+			continue;
+		answer->shares[kept] = entry;
+		kept++;
+	}
+
+	/* The total, the resume handle when there is one, and the return value. */
+	(void)rpc_read_long(&reader);
+	resume = rpc_read_long(&reader);
+	if (resume != 0)
+		(void)rpc_read_long(&reader);
+	status = rpc_read_long(&reader);
+	if (reader.failed)
+		return 0;
+
+	/* What the call said of itself; more data keeps what came. */
+	if (status == RPC_ERROR_DENIED) {
+		answer->share_error = EACCES;
+	} else if (status != 0 && status != RPC_ERROR_MORE_DATA) {
+		answer->share_error = EIO;
+	} else {
+		answer->share_error = 0;
+		answer->share_count = kept;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Reads a 32 bit value at the next multiple of 4 from the start of the stub. */
+static uint32_t
+rpc_read_long(
+	struct rpc_reader *reader)
+{
+	size_t aligned;
+	uint32_t value;
+
+	/* A failed reader stays failed. */
+	if (reader->failed)
+		return 0;
+
+	/* The value must be within the stub. */
+	aligned = (reader->at + 3U) & ~(size_t)3U;
+	if (aligned > reader->size || reader->size - aligned < 4U) {
+		reader->failed = 1;
+		return 0;
+	}
+
+	/* Takes it. */
+	value = smb_get32(reader->bytes + aligned);
+	reader->at = aligned + 4U;
+	return value;
+}
+
+/*
+ * Reads a conformant and varying string of UTF-16 (C706 14.3.4): its three
+ * counts, then its units, the last a NUL.  *at and *size give the units
+ * without it.
+ */
+static void
+rpc_read_string(
+	struct rpc_reader *reader,
+	size_t *at,
+	size_t *size)
+{
+	uint32_t most;
+	uint32_t first;
+	uint32_t actual;
+	uint16_t last;
+
+	/* The maximum, the offset and the count of units. */
+	most = rpc_read_long(reader);
+	first = rpc_read_long(reader);
+	actual = rpc_read_long(reader);
+	if (reader->failed)
+		return;
+
+	/* The string starts at its first unit and holds its NUL, all within the stub. */
+	if (first != 0 || actual == 0 || actual > most || actual > (reader->size - reader->at) / 2U) {
+		reader->failed = 1;
+		return;
+	}
+	last = smb_get16(reader->bytes + reader->at + ((size_t)actual - 1U) * 2U);
+	if (last != 0) {
+		reader->failed = 1;
+		return;
+	}
+
+	/* Takes it. */
+	*at = reader->at;
+	*size = ((size_t)actual - 1U) * 2U;
+	reader->at += (size_t)actual * 2U;
+}
+
+/*
+ * Turns a comment into UTF-8 with a NUL, cut at a character when it does not
+ * fit, with U+FFFD for a unit that is half of no pair.
+ */
+static void
+rpc_comment_write(
+	const uint8_t *bytes,
+	size_t size,
+	char *comment,
+	size_t room)
+{
+	uint8_t encoded[4];
+	uint32_t character;
+	uint32_t unit;
+	uint32_t next;
+	size_t count;
+	size_t length;
+	size_t at;
+	size_t index;
+
+	/* Takes one unit, or one pair, after another. */
+	count = size / 2U;
+	at = 0;
+	for (index = 0; index < count; index++) {
+		/* A NUL ends the text early. */
+		unit = smb_get16(bytes + index * 2U);
+		if (unit == 0)
+			break;
+
+		/* A high surrogate with its low one is one character; half of a pair alone is broken. */
+		character = unit;
+		if (unit >= 0xd800U && unit <= 0xdfffU) {
+			character = RPC_REPLACEMENT;
+			next = 0;
+			if (unit <= 0xdbffU && index + 1U < count)
+				next = smb_get16(bytes + index * 2U + 2U);
+			if (next >= 0xdc00U && next <= 0xdfffU) {
+				character = 0x10000U + ((unit - 0xd800U) << 10) + (next - 0xdc00U);
+				index++;
+			}
+		}
+
+		/* The character goes in while a NUL still fits after it. */
+		length = rpc_utf8_write(encoded, character);
+		if (at + length >= room)
+			break;
+		memcpy(comment + at, encoded, length);
+		at += length;
+	}
+
+	/* Ends the text. */
+	comment[at] = '\0';
+}
+
+/* Writes one character in UTF-8 and reports its length. */
+static size_t
+rpc_utf8_write(
+	uint8_t *bytes,
+	uint32_t character)
+{
+	/* One byte for the ASCII characters. */
+	if (character < 0x80U) {
+		bytes[0] = (uint8_t)character;
+		return 1;
+	}
+
+	/* Two bytes up to U+07FF. */
+	if (character < 0x800U) {
+		bytes[0] = (uint8_t)(0xc0U | (character >> 6));
+		bytes[1] = (uint8_t)(0x80U | (character & 0x3fU));
+		return 2;
+	}
+
+	/* Three bytes for the rest of the first plane. */
+	if (character < 0x10000U) {
+		bytes[0] = (uint8_t)(0xe0U | (character >> 12));
+		bytes[1] = (uint8_t)(0x80U | ((character >> 6) & 0x3fU));
+		bytes[2] = (uint8_t)(0x80U | (character & 0x3fU));
+		return 3;
+	}
+
+	/* Four bytes above it. */
+	bytes[0] = (uint8_t)(0xf0U | (character >> 18));
+	bytes[1] = (uint8_t)(0x80U | ((character >> 12) & 0x3fU));
+	bytes[2] = (uint8_t)(0x80U | ((character >> 6) & 0x3fU));
+	bytes[3] = (uint8_t)(0x80U | (character & 0x3fU));
+	return 4;
 }
