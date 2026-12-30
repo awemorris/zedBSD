@@ -232,6 +232,7 @@ static int geometry_cascade(struct page *page, struct dom_element *element, stru
 static int geometry_computed_style(struct page *page, struct dom_element *element, struct css_style *style);
 static int geometry_hidden(struct page *page, struct dom_node *node);
 static int geometry_cascade_work(void *argument);
+static int geometry_own_flow(struct page *page, struct dom_element *root, struct css_style *style);
 static int geometry_root_flow(struct page *page, struct dom_element *root, struct css_style *style, int *bound);
 static int geometry_paint_space(uint16_t unit);
 static int geometry_paint_dimmed(const struct layout_box *box, const struct layout_box *block);
@@ -3651,8 +3652,8 @@ geometry_computed_style(
  * page_computed_style does; so does an element whose style the layout
  * changes or decides: one whose style or an ancestor's met a query
  * container or has a vertical writing mode, and any while a view
- * transition is shown.  The root's style takes its body's flow as its
- * box does.  ENOENT for an element outside the document.
+ * transition is shown.  The root's writing mode and direction are its
+ * own, not the body's its box is laid out with.  ENOENT for an element outside the document.
  */
 int
 page_cascaded_style(
@@ -3662,6 +3663,7 @@ page_cascaded_style(
 {
 	const struct dom_node *walk;
 	struct page *page;
+	int is_root;
 	int changed;
 	int bound;
 	int error;
@@ -3674,9 +3676,12 @@ page_cascaded_style(
 		return ENOENT;
 
 	/* A page laid out as it is now, or one showing a view transition, takes its boxes' styles. */
+	is_root = dom_flat_parent(&element->node) == &page->document->node;
 	changed = page_needs_layout_boxes(page);
 	if (!changed || page->transition_on) {
 		error = geometry_computed_style(page, element, style);
+		if (error == 0 && is_root)
+			error = geometry_own_flow(page, element, style);
 		return error;
 	}
 
@@ -3686,8 +3691,8 @@ page_cascaded_style(
 	if (error != 0)
 		return error;
 
-	/* The root element's box takes its body's writing mode and direction. */
-	if (!bound && dom_flat_parent(&element->node) == &page->document->node) {
+	/* The root element's box takes its body's writing mode and direction, which may make the layout decide. */
+	if (!bound && is_root) {
 		error = geometry_root_flow(page, element, style, &bound);
 		if (error != 0)
 			return error;
@@ -3696,8 +3701,13 @@ page_cascaded_style(
 	/* A style the layout decides is the layout's. */
 	if (bound) {
 		error = geometry_computed_style(page, element, style);
-		return error;
+		if (error != 0)
+			return error;
 	}
+
+	/* The computed values of the root element are its own, not the body's its box is laid out with. */
+	if (is_root)
+		return geometry_own_flow(page, element, style);
 
 	/* Succeeded: the style. */
 	return 0;
@@ -7389,6 +7399,34 @@ geometry_root_flow(
 	/* Succeeded: the root's flow is its box's. */
 	free(child_style);
 	return 0;
+}
+
+/*
+ * Puts the writing mode and direction the root element's own cascade gives back in its style: those its box takes from
+ * the body are used values, which getComputedStyle does not tell.
+ * https://drafts.csswg.org/css-writing-modes-4/#principal-flow
+ */
+static int
+geometry_own_flow(
+	struct page *page,
+	struct dom_element *root,
+	struct css_style *style)
+{
+	struct css_style *own;
+	int error;
+
+	/* The style is large: it is on the heap. */
+	own = malloc(sizeof(*own));
+	if (own == NULL)
+		return ENOMEM;
+	error = geometry_cascade(page, root, own, NULL);
+	if (error == 0) {
+		style->writing_mode = own->writing_mode;
+		style->writing_sideways = own->writing_sideways;
+		style->direction = own->direction;
+	}
+	free(own);
+	return error;
 }
 
 /*

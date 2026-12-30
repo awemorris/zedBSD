@@ -65,6 +65,8 @@ struct box_static_walk {
 };
 
 static void layout_measure_font(struct text_system *text, uint32_t scope, const struct css_zero_font *font, struct text_font *picked);
+static int box_clips_table_whole(const struct layout_box *box);
+static const struct layout_box *box_first_body(const struct layout_box *box);
 static int box_root_flow(struct layout_tree *tree, struct layout_box *root);
 static int box_wants_own_tracks(const struct css_style *style);
 static struct css_track *box_copy_tracks(struct layout_tree *tree, const struct css_track *tracks, int count, int capacity);
@@ -2107,6 +2109,22 @@ layout_padding_radii(
 }
 
 /*
+ * Tells whether a box is a table that has captions, which stand outside its borders, or whose borders are collapsed into
+ * its cells' ones: neither has a padding box to clip to, and other browsers clip both to the border box of the whole.
+ */
+static int
+box_clips_table_whole(
+	const struct layout_box *box)
+{
+	/* Only a table. */
+	if (box->style->display != CSS_DISPLAY_TABLE && box->style->display != CSS_DISPLAY_INLINE_TABLE)
+		return 0;
+
+	/* Collapsed borders, or captions. */
+	return box->style->border_collapse || box->table_caption_top != 0 || box->table_caption_bottom != 0;
+}
+
+/*
  * Finds what a box that clips its overflow leaves of its content: its padding box, or the box overflow-clip-margin says
  * grown by its length when overflow is clip on both axes, or no axis scrolls under paint containment (a box that scrolls
  * clips to its padding box, and one that clips one axis alone does, as in other browsers).  The corners are round only
@@ -2145,6 +2163,15 @@ layout_clip_area(
 	area->height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
 	if (axes == (LAYOUT_CLIP_X | LAYOUT_CLIP_Y))
 		area->rounded = layout_padding_radii(box, area->radius);
+
+	/* A table whose borders are not around all it holds keeps the whole of its box, captions and collapsed borders too. */
+	if (!area->rounded && box_clips_table_whole(box)) {
+		area->x = box->x;
+		area->y = box->y;
+		area->width += box->border[CSS_LEFT] + box->border[CSS_RIGHT];
+		area->height += box->border[CSS_TOP] + box->border[CSS_BOTTOM];
+		return axes;
+	}
 
 	/* Most boxes have no margin to their clip. */
 	style = box->style;
@@ -2651,6 +2678,26 @@ layout_style_clone(
 	return box_own_rooms(tree, clone, copy);
 }
 
+/* Finds the box of the first HTML body element among a box's children, and in the boxes no node made (those a table root has around it). */
+static const struct layout_box *
+box_first_body(
+	const struct layout_box *box)
+{
+	const struct layout_box *child;
+	const struct layout_box *body;
+
+	for (child = box->first_child; child != NULL; child = child->next) {
+		body = NULL;
+		if (child->node == NULL)
+			body = box_first_body(child);
+		else if (dom_element_is(child->node, DOM_NS_HTML, DOM_TAG_BODY))
+			body = child;
+		if (body != NULL)
+			return body;
+	}
+	return NULL;
+}
+
 /*
  * Gives the root element's box the writing mode and direction of its first
  * body child, as HTML documents use them.
@@ -2661,27 +2708,25 @@ box_root_flow(
 	struct layout_tree *tree,
 	struct layout_box *root)
 {
+	const struct layout_box *child;
 	struct css_style *style;
-	struct layout_box *child;
 
 	/* Containment on the root or body stops writing-mode and direction propagation. */
 	if (layout_propagation_stopped(root))
 		return 0;
 
-	/* The first child box of an HTML body element. */
-	for (child = root->first_child; child != NULL; child = child->next) {
-		if (child->node == NULL || !dom_element_is(child->node, DOM_NS_HTML, DOM_TAG_BODY))
-			continue;
-
-		/* Its flow is the root's. */
-		style = layout_style_w(tree, root);
-		if (style == NULL)
-			return ENOMEM;
-		style->writing_mode = child->style->writing_mode;
-		style->writing_sideways = child->style->writing_sideways;
-		style->direction = child->style->direction;
+	/* The first box of an HTML body element, if any. */
+	child = box_first_body(root);
+	if (child == NULL)
 		return 0;
-	}
+
+	/* Its flow is the root's. */
+	style = layout_style_w(tree, root);
+	if (style == NULL)
+		return ENOMEM;
+	style->writing_mode = child->style->writing_mode;
+	style->writing_sideways = child->style->writing_sideways;
+	style->direction = child->style->direction;
 	return 0;
 }
 
