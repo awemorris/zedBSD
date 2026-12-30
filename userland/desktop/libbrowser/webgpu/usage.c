@@ -24,7 +24,7 @@
  * The layouts a texture's part can be in for its uses; the storage uses
  * share one, and reads that need more than one are served by the common one.
  */
-enum use_layout {
+enum part_layout {
 	LAYOUT_NONE,
 	LAYOUT_COPY_SRC,
 	LAYOUT_COPY_DST,
@@ -76,7 +76,7 @@ static int scope_reserve(struct webgpu_scope *scope);
 static void scope_publish(struct webgpu_scope *scope, const struct scope_item *item);
 static int item_check(const struct scope_item *item, const struct webgpu_range *range, uint16_t use, struct webgpu_conflict *conflict);
 static void item_record(struct scope_item *item, const struct webgpu_range *range, uint16_t use);
-static enum use_layout use_layout(uint16_t uses);
+static enum part_layout use_layout(uint16_t uses);
 static int use_next(int texture, uint16_t before, uint16_t use, uint16_t *after);
 static int barrier_push(struct wb_vector *barriers, void *resource, const struct webgpu_range *range, uint16_t before, uint16_t after);
 static int item_barriers(const struct scope_item *item, struct webgpu_track *track, struct wb_vector *barriers);
@@ -406,6 +406,7 @@ use_joins(
 		break;
 	}
 
+	/* A repeated copy or attachment is refused. */
 	return 0;
 }
 
@@ -423,6 +424,7 @@ range_is_whole(
 	if (range->aspects != (1U << shape->aspects) - 1U)
 		return 0;
 
+	/* The box leaves nothing out. */
 	return 1;
 }
 
@@ -654,7 +656,7 @@ item_record(
 }
 
 /* Reports the layout a texture's part needs for a set of uses. */
-static enum use_layout
+static enum part_layout
 use_layout(
 	uint16_t uses)
 {
@@ -696,8 +698,8 @@ use_next(
 	uint16_t use,
 	uint16_t *after)
 {
-	enum use_layout old_layout;
-	enum use_layout new_layout;
+	enum part_layout old_layout;
+	enum part_layout new_layout;
 
 	/* The scope's uses are what the part has after, unless reads are added below. */
 	*after = use;
@@ -725,6 +727,7 @@ use_next(
 	if (old_layout != new_layout)
 		return 1;
 
+	/* The layout stays, so the new reads are added with no barrier. */
 	*after = before | use;
 	return 0;
 }
@@ -944,6 +947,7 @@ barriers_same(
 	if (one->after != other->after)
 		return 0;
 
+	/* The same layers make the same change. */
 	return 1;
 }
 
