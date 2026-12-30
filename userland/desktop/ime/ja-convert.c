@@ -27,7 +27,8 @@
  * table's, unless the word before a particle decided the table's candidate,
  * or the table writes its own much more cheaply than the dictionary's: by
  * less when the words around it are known, except for a conjugated word
- * (行こう) against a word that is not one.
+ * (行こう) against a word that is not one.  A helping verb after て is written
+ * in kana (食べてみる, 置いておく).
  *
  * The table's lattice and the working buffers are allocated once when the
  * engine opens so that converting allocates nothing.
@@ -63,6 +64,16 @@
 #define CONVERT_LISTED_MAX	12U
 
 /*
+ * A verb or an adjective that helps the て form before it: its stem, and the
+ * letter and the conjugation its endings follow.
+ */
+struct convert_helper {
+	const char *stem;
+	char letter;
+	enum ja_conjugation conjugation;
+};
+
+/*
  * The lattice of an open table and the scratch arrays reused across
  * conversions.
  *
@@ -75,6 +86,30 @@ struct ja_convert {
 	struct ja_span table_spans[JA_UNITS_MAX];
 	struct ja_text part;
 	struct ja_segment work;
+};
+
+/*
+ * The helping verbs and adjectives that are written in kana after a て form.
+ * The table is read only; 来る has endings of its own (ja-inflect.c) and is
+ * not listed.
+ */
+static const struct convert_helper convert_helpers[] = {
+	{ "い", 'r', JA_CONJUGATION_ICHIDAN },
+	{ "い", 'k', JA_CONJUGATION_GODAN },
+	{ "お", 'k', JA_CONJUGATION_GODAN },
+	{ "お", 'r', JA_CONJUGATION_GODAN },
+	{ "あ", 'r', JA_CONJUGATION_GODAN },
+	{ "や", 'r', JA_CONJUGATION_GODAN },
+	{ "み", 'r', JA_CONJUGATION_ICHIDAN },
+	{ "みせ", 'r', JA_CONJUGATION_ICHIDAN },
+	{ "あげ", 'r', JA_CONJUGATION_ICHIDAN },
+	{ "くれ", 'r', JA_CONJUGATION_ICHIDAN },
+	{ "くださ", 'r', JA_CONJUGATION_GODAN },
+	{ "しま", 'w', JA_CONJUGATION_GODAN },
+	{ "もら", 'w', JA_CONJUGATION_GODAN },
+	{ "いただ", 'k', JA_CONJUGATION_GODAN },
+	{ "ほし", 'i', JA_CONJUGATION_ADJECTIVE },
+	{ "ほし", 'k', JA_CONJUGATION_ADJECTIVE }
 };
 
 static bool convert_code_is_symbol(uint32_t code);
@@ -99,6 +134,9 @@ static size_t convert_find_candidate(const struct ja_segment *segment, const cha
 static void convert_move_candidate(struct ja_segment *segment, size_t from, size_t to);
 static void convert_place_candidate(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length, size_t target_pos);
 static void convert_append_body(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, const char *candidate, size_t length, char tails[CONVERT_TAILS_MAX][IME_CANDIDATE_MAX], const size_t tail_lengths[CONVERT_TAILS_MAX], size_t tail_count);
+static bool convert_after_te(const struct ja_model *model, const struct ja_text *text, size_t start, const struct ja_left *left);
+static bool convert_is_helper(const struct ja_text *text, size_t start, size_t end);
+static void convert_reading_first(const struct ja_text *text, struct ja_segment *listed);
 static size_t convert_ending(const struct ja_text *text, const struct ja_segment *segment, const char *writing);
 static bool convert_is_conjugated(const struct ja_text *text, size_t start, size_t end);
 static bool convert_table_cheaper(const struct ja_segment *listed, const char *writing, int32_t margin, bool absent);
@@ -586,6 +624,8 @@ ja_convert_candidates(
 	bool promote_dict;
 	bool across_wins;
 	bool dictionary_listed;
+	bool after_te;
+	bool helping;
 	bool alone_fits;
 	bool kana_copy;
 	bool is_tail;
@@ -702,13 +742,26 @@ ja_convert_candidates(
 	work->end = segment->end;
 	dictionary_listed = false;
 
-	/* An everyday span the table writes much more cheaply is read as the table's. */
+	/*
+	 * A helping verb after て is written in kana, and any other everyday span
+	 * the table writes much more cheaply is read as the table's.
+	 */
 	if (source == JA_SPAN_EVERYDAY &&
 	    segment->candidate_count != 0U &&
 	    !segment->words[0].user_choice) {
 		ja_segment_candidates(&dict_lexicon, text, work);
 		dictionary_listed = true;
-		if (work->candidate_count != 0U) {
+
+		/* Tells a helping verb: one of its forms, after a て form. */
+		helping = false;
+		after_te = convert_after_te(&core->model, text, segment->start, left);
+		if (after_te)
+			helping = convert_is_helper(text, segment->start, segment->end);
+
+		if (helping) {
+			/* The reading leads the dictionary's candidates and so the list. */
+			convert_reading_first(text, work);
+		} else if (work->candidate_count != 0U) {
 			/* The words around it decide sooner than its own cost, but not against a word written in kana. */
 			margin = CONVERT_CONTEXT_MARGIN;
 			absent = false;
@@ -2789,4 +2842,131 @@ convert_table_cheaper(
 
 	/* The table gives no price for it. */
 	return false;
+}
+
+/*
+ * Whether the word left of a range is the て or で of a て form (行って,
+ * 読んで), not the particle で nor a word that only ends so (初めて).
+ */
+static bool
+convert_after_te(
+	const struct ja_model *model,
+	const struct ja_text *text,
+	size_t start,
+	const struct ja_left *left)
+{
+	size_t end;
+	uint32_t place;
+	int differs;
+	bool particle;
+	bool matched;
+
+	/* Nothing is before the start of a sentence. */
+	if (left == NULL || left->surface == NULL)
+		return false;
+
+	/* The て is a word of its own. */
+	differs = strcmp(left->surface, "て");
+	if (differs == 0)
+		return true;
+
+	/* The voiced one shares its writing with the particle, which the table lists as one. */
+	differs = strcmp(left->surface, "で");
+	if (differs == 0 && left->lexeme > JA_MODEL_WORD_SYMBOL) {
+		particle = ja_model_particle(model, left->lexeme, &place);
+		if (particle)
+			return false;
+
+		/* Succeeded: a で the table does not keep as a particle. */
+		return true;
+	}
+
+	/* なって may be read as な and the particle って. */
+	differs = strcmp(left->surface, "って");
+	if (differs == 0 && start >= 3U) {
+		matched = ja_text_match(text, start - 3U, "なって", &end);
+		if (matched)
+			return true;
+	}
+
+	/* Another word. */
+	return false;
+}
+
+/*
+ * Whether a range reads as a form of a helping verb with the particles after
+ * it (みます, おいたので, くれた).
+ */
+static bool
+convert_is_helper(
+	const struct ja_text *text,
+	size_t start,
+	size_t end)
+{
+	bool ends[JA_UNITS_MAX + 1U];
+	bool tails[JA_UNITS_MAX + 1U];
+	size_t stem_end;
+	size_t i;
+	bool matched;
+
+	/* Marks where the forms of 来る can end. */
+	memset(ends, 0, sizeof(ends));
+	ja_inflect_kuru_ends(text, start, ends);
+
+	/* Adds where the forms of each listed verb can end. */
+	for (i = 0; i < sizeof(convert_helpers) / sizeof(convert_helpers[0]); i++) {
+		matched = ja_text_match(text, start, convert_helpers[i].stem, &stem_end);
+		if (matched)
+			ja_inflect_conjugated_ends(text, stem_end, convert_helpers[i].letter, convert_helpers[i].conjugation, ends);
+	}
+
+	/* One of the forms must reach the end, with particles or without. */
+	for (i = start + 1U; i <= end; i++) {
+		if (!ends[i])
+			continue;
+
+		/* Marks where the particles after this form can end. */
+		memset(tails, 0, sizeof(tails));
+		ja_particle_ends(text, i, tails);
+		if (tails[end])
+			return true;
+	}
+
+	/* No helping verb. */
+	return false;
+}
+
+/*
+ * Puts the reading as typed before a segment's other candidates.  A reading
+ * too long to be a candidate leaves the list as it is.
+ */
+static void
+convert_reading_first(
+	const struct ja_text *text,
+	struct ja_segment *listed)
+{
+	const char *reading;
+	size_t length;
+	size_t found;
+	bool added;
+
+	/* Looks for the reading among the candidates. */
+	reading = text->bytes + text->offsets[listed->start];
+	length = text->offsets[listed->end] - text->offsets[listed->start];
+	found = convert_find_candidate(listed, reading, length);
+
+	/* Adds it at the end; it takes the last place of a full list that lacks it. */
+	if (found >= listed->candidate_count) {
+		if (listed->candidate_count >= IME_CANDIDATES_MAX)
+			listed->candidate_count = IME_CANDIDATES_MAX - 1U;
+
+		added = ja_segment_add_candidate(listed, reading, length);
+		if (!added)
+			return;
+
+		found = listed->candidate_count - 1U;
+	}
+
+	/* The others keep their order. */
+	convert_move_candidate(listed, found, 0U);
 }

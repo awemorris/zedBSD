@@ -54,6 +54,14 @@ lexeme	60	4	0	奇行
 lexeme	61	4	0	帰航
 lexeme	62	4	0	寄稿
 lexeme	63	4	0	奇功
+lexeme	64	6	0	食べ
+lexeme	65	5	0	=
+lexeme	66	5	0	=
+lexeme	67	6	0	読ん
+lexeme	68	5	0	=
+lexeme	69	4	0	初めて
+lexeme	70	4	0	家
+lexeme	71	6	0	見よう
 pair	ふく	16	1600
 pair	ふく	20	1280
 pair	を	17	160
@@ -102,6 +110,14 @@ pair	きこう	60	2432
 pair	きこう	61	2624
 pair	きこう	62	2816
 pair	きこう	63	3008
+pair	たべ	64	1280
+pair	て	65	1280
+pair	で	66	1280
+pair	よん	67	1280
+pair	で	68	1296
+pair	はじめて	69	1280
+pair	いえ	70	1280
+pair	みよう	71	1280
 connect	default	1600
 connect	0	4	160
 connect	0	6	160
@@ -110,8 +126,10 @@ connect	5	5	160
 connect	6	0	160
 connect	6	5	160
 bigram	16	17	160
+bigram	67	68	0
 particle	17
 particle	23
+particle	66
 across	16	17	18	320
 across	22	17	19	1504
 across	16	23	18	1600
