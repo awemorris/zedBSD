@@ -52,3 +52,11 @@ s.setProperty('color', 'blue', 'IMPORTANT'); t('3', s.cssText); t(why(function (
 = 2 color: red;
 = 3 color: blue !important;
 = TypeError color: blue !important;
+@@ title-records
+<title>a</title><script>var o = new MutationObserver(function (r) { t(r.map(function (x) { return x.target.nodeName + '+' + x.addedNodes.length + '-' + x.removedNodes.length; })); });
+o.observe(document, {subtree: true, childList: true}); document.title = 'b'; t(document.title); document.title = ''; t($('x') === null, document.querySelector('title').childNodes.length); document.title = 'c'; o.takeRecords().forEach(function (x) { t(x.target.nodeName, x.addedNodes.length, x.removedNodes.length); }); o.disconnect()</script>
+= b
+= true 0
+= TITLE 1 1
+= TITLE 0 1
+= TITLE 1 0
