@@ -1102,3 +1102,11 @@ M	URLPattern	hash	script:url-pattern
 M	URLPattern	hasRegExpGroups	script:url-pattern
 M	URLPattern	exec	script:url-pattern
 M	URLPattern	test	script:url-pattern
+X	PerformanceEventTiming	lazy	illegal	wrap
+R	PerformanceEventTiming	bind:BIND_PERFORMANCE_ENTRY
+M	PerformanceEventTiming	processingStart	native:bind_performance_event_get
+M	PerformanceEventTiming	processingEnd	native:bind_performance_event_get
+M	PerformanceEventTiming	cancelable	native:bind_performance_event_get
+M	PerformanceEventTiming	target	native:bind_performance_event_get
+M	PerformanceEventTiming	interactionId	native:bind_performance_event_get
+M	PerformanceEventTiming	toJSON	native:bind_performance_entry_json

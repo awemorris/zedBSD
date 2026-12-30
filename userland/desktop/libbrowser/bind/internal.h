@@ -2331,7 +2331,13 @@ int bind_performance_timing_get(struct vm_realm *realm, vm_value this_value, con
 int bind_performance_timing_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /* performance.eventCounts (environment.c): counts a trusted event of a listed type, and the members of EventCounts. */
-void bind_performance_count_event(struct bind_window *window, const struct vm_string *type);
+int bind_performance_count_event(struct bind_window *window, const struct vm_string *type);
+/* The listeners of a counted event (type: its number) have run: the event waits for the next rendering update to become an entry. */
+void bind_performance_event_dispatched(struct bind_window *window, int type, const struct bind_event *event, double processing_start);
+/* A rendering update of the window ended: the events that waited for it become entries, for those who want them. */
+void bind_performance_event_presented(struct bind_window *window);
+/* The getters of PerformanceEventTiming (the interface table's native). */
+int bind_performance_event_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_counts_size(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_counts_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_counts_has(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
