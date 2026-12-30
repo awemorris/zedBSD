@@ -572,8 +572,8 @@ longer in the series.  `tell` is 1 only when the user agreed that the others
 are told.  New objects are `i/<stream>/new-<uuid>` with the uuid of the change.
 
 A series the service removed and the user makes anew is created with the
-`dates` and `gone` that the series itself holds; its turns changed on their own,
-and removed turns that are records of their own, are not in it.
+`dates` and `gone` that the series itself holds, and with the removed turns that
+are records of their own; its turns changed on their own are not in it.
 
 "This and later" from a later turn parts the series into two changes, to be
 stored in this order: the creation of the new series, waiting (`after`) for the
@@ -871,10 +871,13 @@ of the marks is `v1`.
 
 A removed turn is kept as an item of its series (`gone`): the service need not
 tell it again.  When the service says an event is gone, the items of its series
-in the table and in the page go with it, as the service may not name them.  A
-turn told before its master is kept and shows once the master comes; its
-`original` is read on the zone of its master, of the page or of the table, or
-else of its own `originalStartTime`.  A sync token the service no longer takes
+in the table and in the page go with it, as the service may not name them.
+Its removed turns in the table stay while a change waits for the series, so
+that making it anew leaves them out; they show nothing without their master,
+and go when the calendar is next read whole or the service says again that the
+series is gone.  A turn told before its master is kept and shows once the
+master comes; its `original` is read on the zone of its master, of the page or
+of the table, or else of its own `originalStartTime`.  A sync token the service no longer takes
 (410) reads the calendar whole again, and what was shown stays until it is
 read.  A page too large to take is asked for again with 50 events.
 

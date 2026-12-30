@@ -15,7 +15,9 @@
  * A series comes as its master, its changed and removed turns as elements of
  * their own; they are kept as items of the series (a removed turn too, as the
  * service need not tell it again).  When the service says an event is gone,
- * the items of its series that the table or the page holds go with it.
+ * the items of its series that the table or the page holds go with it, but
+ * for its removed turns while a change waits for it: the user may make the
+ * series anew without them.
  *
  * The mark is "S;<sync token>" at the end of a reading, and in the middle of
  * one "P;<first day>;;<page token>" for the first reading or
@@ -835,19 +837,23 @@ removed_has(
 
 /*
  * Marks as gone every item of the series of an event that is gone, those of
- * the page and those of the table, which is walked once.
+ * the page and those of the table, which is walked once.  A removed turn of
+ * the table stays as it is while a change waits for its series.
  */
 static int
 series_drop(
 	struct gc_reading *reading)
 {
 	struct ol_db *db;
+	struct ol_queue *queue;
+	struct ol_change change;
 	struct ce_item *item;
 	char prefix[OL_DB_KEY_MAX + 1U];
 	char key[OL_DB_KEY_MAX + 1U];
 	char after[OL_DB_KEY_MAX + 1U];
 	char id[CE_ITEM_ID_ROOM];
 	const char *previous;
+	char *text;
 	void *value;
 	size_t length;
 	size_t at;
@@ -868,6 +874,7 @@ series_drop(
 
 	/* The items of the table. */
 	db = ol_worker_db(reading->stream->worker);
+	queue = ol_worker_queue(reading->stream->worker);
 	(void)snprintf(prefix, sizeof(prefix), "i/%s/", reading->stream->calendar->stream);
 	previous = NULL;
 	for (;;) {
@@ -903,10 +910,25 @@ series_drop(
 			continue;
 		}
 		error = ce_item_id(item->event->id, id);
-		ce_item_free(item);
-		if (error != 0)
+		if (error != 0) {
+			ce_item_free(item);
 			continue;
-		error = page_add(reading, id, NULL, 0U, 1, NULL);
+		}
+
+		/* A removed turn is put as it is when a change waits. */
+		text = NULL;
+		length = 0U;
+		error = ENOENT;
+		if (item->kind == CE_ITEM_GONE)
+			error = ol_queue_next(queue, item->series, 0U, &change);
+		if (error == 0) {
+			ol_change_clear(&change);
+			error = ce_item_write(item, &text, &length);
+		}
+		ce_item_free(item);
+		if (error == ENOMEM || error == EIO)
+			return error;
+		error = page_add(reading, id, text, length, text == NULL, NULL);
 		if (error != 0)
 			return error;
 	}
