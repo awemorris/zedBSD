@@ -17,6 +17,7 @@ include $(REPO_ROOT)/userland/desktop/libonline/sources.mk
 CALENDAR_SOURCES := \
 	userland/desktop/calendar/main.c \
 	userland/desktop/calendar/view.c \
+	userland/desktop/calendar/side.c \
 	userland/desktop/calendar/editor.c \
 	userland/desktop/calendar/ask.c \
 	userland/desktop/calendar/trouble.c \

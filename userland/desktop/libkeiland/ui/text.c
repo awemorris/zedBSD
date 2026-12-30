@@ -35,6 +35,7 @@
 
 #include "internal.h"
 #include "../../picture/color-glyph.h"
+#include "userland/desktop/line-start.h"
 #include "userland/desktop/paths.h"
 #include "userland/desktop/portable.h"
 
@@ -537,7 +538,9 @@ text_ellipsis(
 /*
  * Finds where a string's first line ends when it is set in a width: after
  * the last space, dash, underscore or dot that fits, or after the last
- * character that fits when there is none.  A character and the Devanagari or
+ * character that fits when there is none (a Japanese full stop, small kana or
+ * closing bracket takes the character before it along to the next line).  A
+ * character and the Devanagari or
  * Bengali signs after it stay on one line.  Returns the byte length of the
  * first line (the whole string when it fits).
  */
@@ -603,8 +606,8 @@ kl_text_break(
 		return truetype_indic_signs(string, length, index);
 	}
 
-	/* Reports the break after the last character that fits. */
-	return fits;
+	/* Reports the break after the last character that fits, a full stop or a small kana not left to start the next line. */
+	return desktop_line_start_back(string, fits);
 }
 
 /*

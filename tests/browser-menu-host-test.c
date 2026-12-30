@@ -29,7 +29,7 @@
 #define TEST_EVENTS	32U
 
 /* How many of the menu's actions, from SHELL_MENU_ACTION up, have their states kept, and what one never told holds. */
-#define TEST_ACTIONS	16U
+#define TEST_ACTIONS	32U
 #define TEST_UNTOLD	0xffU
 
 /* A text typed into the location's field; its first word is the mark no line may hold. */
@@ -52,7 +52,9 @@ static uint32_t test_state_action;
 static unsigned test_state;
 static unsigned test_states[TEST_ACTIONS];
 
-/* The menu over the page as it was asked for last, and the error kl_window_popup_menu answers with. */
+/* The menu over the page as it was asked for last (its rows copied), and the error kl_window_popup_menu answers with. */
+#define TEST_ROWS	16U
+static struct kl_menu_entry test_popup_rows[TEST_ROWS];
 static const struct kl_menu_entry *test_popup;
 static size_t test_popup_count;
 static int test_popup_x;
@@ -91,7 +93,10 @@ static void test_typed_tabs(void);
 static void test_composed(void);
 static void test_compose_event(const char *text);
 static void test_context(void);
+static void test_context_link(void);
+static void test_link_rows(struct shell_menu *menu, const char *what, const char *link, const char *page, int open, int copy);
 static void test_context_forget(void);
+static void test_zoom_steps(void);
 static unsigned test_context_state(uint32_t item);
 
 int
@@ -108,6 +113,8 @@ main(void)
 	test_typed_queue();
 	test_typed_tabs();
 	test_context();
+	test_context_link();
+	test_zoom_steps();
 
 	/* Succeeded or failed, as the last line. */
 	if (test_failures != 0U) {
@@ -145,7 +152,7 @@ test_context(void)
 
 	/* With every edit possible: five rows at the point asked for. */
 	test_context_forget();
-	error = shell_menu_context(&menu, BROWSER_EDIT_COPY | BROWSER_EDIT_CUT | BROWSER_EDIT_PASTE | BROWSER_EDIT_SELECT_ALL, 30, 40);
+	error = shell_menu_context(&menu, BROWSER_EDIT_COPY | BROWSER_EDIT_CUT | BROWSER_EDIT_PASTE | BROWSER_EDIT_SELECT_ALL, NULL, NULL, 30, 40);
 	test_check(error == 0, "context: shown");
 	test_check(test_popup_count == 5U, "context: five rows");
 	test_check(test_popup_x == 30 && test_popup_y == 40, "context: at the point");
@@ -165,7 +172,7 @@ test_context(void)
 
 	/* What cannot be done now is greyed, and the window menu's Copy and Paste are left alone. */
 	test_context_forget();
-	error = shell_menu_context(&menu, BROWSER_EDIT_COPY | BROWSER_EDIT_SELECT_ALL, 0, 0);
+	error = shell_menu_context(&menu, BROWSER_EDIT_COPY | BROWSER_EDIT_SELECT_ALL, NULL, NULL, 0, 0);
 	test_check(error == 0, "context: shown again");
 	test_check(test_context_state(SHELL_MENU_CONTEXT_CUT) == KL_ACTION_DISABLED, "context: Cut greyed");
 	test_check(test_context_state(SHELL_MENU_CONTEXT_COPY) == 0U, "context: Copy left enabled");
@@ -176,7 +183,7 @@ test_context(void)
 
 	/* A compositor without context menus: its error comes back. */
 	test_popup_error = ENOTSUP;
-	error = shell_menu_context(&menu, 0U, 0, 0);
+	error = shell_menu_context(&menu, 0U, NULL, NULL, 0, 0);
 	test_check(error == ENOTSUP, "context: none without the compositor's");
 	test_popup_error = 0;
 
@@ -188,6 +195,105 @@ test_context(void)
 	test_check(taken == 1 && item == SHELL_MENU_CONTEXT_COPY, "context: the choice is queued");
 
 	shell_menu_close(&menu);
+}
+
+/* The menu over the page on a link: the rows it adds above the others, by the link's scheme and the page's. */
+static void
+test_context_link(void)
+{
+	struct shell_window window;
+	struct shell_menu menu;
+	uint32_t item;
+	int taken;
+	int error;
+
+	memset(&window, 0, sizeof(window));
+	window.kui = (struct kl_window *)&test_window_storage;
+	error = shell_menu_open(&menu, &window, 0);
+	test_check(error == 0, "menu opens");
+
+	/* A web page's and a file's link open in a new tab and are copied. */
+	test_link_rows(&menu, "link: http", "http://a.example/x", "http://a.example/", 1, 1);
+	test_link_rows(&menu, "link: https", "https://a.example/x", "http://a.example/", 1, 1);
+	test_link_rows(&menu, "link: file on a file", "file:///home/x.html", "file:///home/page.html", 1, 1);
+	test_link_rows(&menu, "link: file on a file's path", "file:///home/x.html", "/home/page.html", 1, 1);
+	test_link_rows(&menu, "link: http on a file", "http://a.example/x", "file:///home/page.html", 1, 1);
+	test_link_rows(&menu, "link: http, the page unknown", "http://a.example/x", NULL, 1, 1);
+
+	/* A web page does not open a file, and links of other schemes are only copied. */
+	test_link_rows(&menu, "link: file on http", "file:///etc/passwd", "http://a.example/", 0, 1);
+	test_link_rows(&menu, "link: file, the page unknown", "file:///etc/passwd", NULL, 0, 1);
+	test_link_rows(&menu, "link: javascript", "javascript:void(0)", "http://a.example/", 0, 1);
+	test_link_rows(&menu, "link: mailto", "mailto:someone@a.example", "http://a.example/", 0, 1);
+	test_link_rows(&menu, "link: data", "data:text/plain,x", "http://a.example/", 0, 1);
+	test_link_rows(&menu, "link: blob", "blob:http://a.example/1", "http://a.example/", 0, 1);
+
+	/* Away from a link the menu is the edits' alone. */
+	test_link_rows(&menu, "link: none", NULL, "http://a.example/", 0, 0);
+
+	/* What is chosen waits in the menu's queue. */
+	test_action(SHELL_MENU_ACTION + SHELL_MENU_LINK_OPEN);
+	test_dispatch(&window);
+	item = 0U;
+	taken = shell_menu_take(&menu, &item);
+	test_check(taken == 1 && item == SHELL_MENU_LINK_OPEN, "link: the choice to open is queued");
+
+	shell_menu_close(&menu);
+}
+
+/* Shows the menu over the page for one link and checks its rows: open and copy say which of the link's rows are there. */
+static void
+test_link_rows(
+	struct shell_menu *menu,
+	const char *what,
+	const char *link,
+	const char *page,
+	int open,
+	int copy)
+{
+	const char *labels[8];
+	uint32_t actions[8];
+	size_t count;
+	size_t i;
+	int error;
+	int as_wanted;
+
+	/* The rows wanted, in order. */
+	count = 0U;
+	if (open) {
+		labels[count] = "Open Link in New Tab";
+		actions[count] = SHELL_MENU_ACTION + SHELL_MENU_LINK_OPEN;
+		count++;
+	}
+	if (copy) {
+		labels[count] = "Copy Link";
+		actions[count] = SHELL_MENU_ACTION + SHELL_MENU_LINK_COPY;
+		count++;
+		labels[count] = "";
+		actions[count] = 0U;
+		count++;
+	}
+	labels[count] = "Cut";
+	actions[count++] = SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_CUT;
+	labels[count] = "Copy";
+	actions[count++] = SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_COPY;
+	labels[count] = "Paste";
+	actions[count++] = SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_PASTE;
+	labels[count] = "";
+	actions[count++] = 0U;
+	labels[count] = "Select All";
+	actions[count++] = SHELL_MENU_ACTION + SHELL_MENU_CONTEXT_ALL;
+
+	/* The menu shown, with each row's label, action, kind and an id of its own. */
+	test_context_forget();
+	error = shell_menu_context(menu, 0U, link, page, 5, 6);
+	as_wanted = error == 0 && test_popup_count == count;
+	for (i = 0U; as_wanted && i < count; i++) {
+		as_wanted = strcmp(test_popup[i].label, labels[i]) == 0 && test_popup[i].action == actions[i] &&
+		    test_popup[i].type == (actions[i] == 0U ? KL_MENU_ITEM_SEPARATOR : KL_MENU_ITEM_NORMAL) &&
+		    test_popup[i].parent == KL_MENU_ROOT && test_popup[i].id == (uint32_t)i + 1U;
+	}
+	test_check(as_wanted, what);
 }
 
 /* Forgets the states told and the menu over the page asked for. */
@@ -346,6 +452,7 @@ test_table(void)
 	const struct kl_menu_entry *entry;
 	unsigned shortcuts;
 	unsigned shared;
+	unsigned zooms;
 	size_t i;
 	int error;
 
@@ -380,6 +487,19 @@ test_table(void)
 	}
 	test_check(shortcuts == 5U, "five shortcuts");
 	test_check(shared == 3U, "Back, Forward and Reload are the titlebar's actions");
+
+	/* View's zoom items, which have no shortcut: the keys are the page's first. */
+	zooms = 0U;
+	for (i = 0; i < test_menu_count; i++) {
+		entry = &test_menu[i];
+		if (entry->action == 0x20dU && strcmp(entry->label, "Zoom In") == 0)
+			zooms++;
+		if (entry->action == 0x20eU && strcmp(entry->label, "Zoom Out") == 0)
+			zooms++;
+		if (entry->action == 0x20fU && strcmp(entry->label, "Actual Size") == 0)
+			zooms++;
+	}
+	test_check(zooms == 3U, "Zoom In, Zoom Out and Actual Size");
 
 	/* The check of Full Screen: told once, then only when it changes. */
 	test_check(test_state_calls == 1U && test_state == 0U, "unchecked at opening");
@@ -529,7 +649,10 @@ kl_window_popup_menu(
 	(void)window;
 	if (test_popup_error != 0)
 		return test_popup_error;
-	test_popup = entries;
+	memset(test_popup_rows, 0, sizeof(test_popup_rows));
+	if (count <= TEST_ROWS)
+		memcpy(test_popup_rows, entries, count * sizeof(*entries));
+	test_popup = test_popup_rows;
 	test_popup_count = count;
 	test_popup_x = x;
 	test_popup_y = y;
@@ -1121,4 +1244,31 @@ test_typed_tabs(void)
 	shell_titlebar_tab_gone(&titlebar, first);
 	ended = shell_titlebar_typing_end(&titlebar, second);
 	test_check(ended == NULL, "typed tabs: the tab closed");
+}
+
+/* The steps of the page's zoom: up, down, back to the page's own size, and the ends. */
+static void
+test_zoom_steps(void)
+{
+	static const unsigned steps[] = { 50U, 67U, 75U, 80U, 90U, 100U, 110U, 125U, 150U, 175U, 200U, 250U, 300U };
+	size_t i;
+	int up;
+	int down;
+
+	/* Each step from the one below and from the one above. */
+	up = 1;
+	down = 1;
+	for (i = 0; i + 1U < sizeof(steps) / sizeof(steps[0]); i++) {
+		if (shell_zoom_next(steps[i], 1) != steps[i + 1U])
+			up = 0;
+		if (shell_zoom_next(steps[i + 1U], -1) != steps[i])
+			down = 0;
+	}
+	test_check(up, "zoom in goes through the steps");
+	test_check(down, "zoom out goes through the steps");
+
+	/* The ends, and the page's own size. */
+	test_check(shell_zoom_next(300U, 1) == 300U, "300 is the most");
+	test_check(shell_zoom_next(50U, -1) == 50U, "50 is the least");
+	test_check(shell_zoom_next(175U, 0) == 100U, "0 is the page's own size");
 }

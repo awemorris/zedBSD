@@ -2510,7 +2510,7 @@ void page_child_verify(struct page *page, struct dom_document *document, struct 
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
 int page_wheel_event(struct page *page, const struct page_pointer *pointer, int cancelable, int *canceled);
-int page_wheel_turn(struct page *page, const struct page_pointer *pointer, int *canceled, int *scrolled);
+int page_wheel_turn(struct page *page, const struct page_pointer *pointer, int zooms, int *canceled, int *scrolled, int *zoomed);
 int page_pointer_mouse(struct page *page, int what, const struct page_pointer *pointer, int *canceled);
 int page_pointer_capture(void *context, struct dom_element *element, int32_t id, int op, int *answer);
 int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);

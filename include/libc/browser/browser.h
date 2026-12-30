@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		21
+#define BROWSER_API_VERSION		23
 
 /* What can be done now with the text where the menu is asked for (context_menu). */
 #define BROWSER_EDIT_COPY		1U
@@ -851,6 +851,9 @@ struct browser_drag {
  *   (browser_view_key).  A menu that takes the pointer, so that the button's
  *   release never comes, calls browser_view_cancel_press.  NULL: nothing is
  *   shown.  (BROWSER_API_VERSION 16: the callbacks gained context_menu.)
+ *   link is the absolute URL of the link the press landed on, valid during
+ *   the call only, or NULL for none, or for one the view cannot tell (a
+ *   frame's).  (BROWSER_API_VERSION 23: context_menu gained link.)
  * - drag_start: the pointer drags a draggable element or the selected text
  *   of the page out, with the main button held.  The program starts its
  *   drag and reports 0, or an errno value when it starts none (the page is
@@ -869,6 +872,12 @@ struct browser_drag {
  *   longer holds (the page or its step of the history went), except at the
  *   view's end.  NULL: the program's reload sends no POST again.
  *   (BROWSER_API_VERSION 20: the callbacks gained resubmit.)
+ * - zoom: the person asks for the page larger (step 1), smaller (-1) or at
+ *   its own size (0), with Control and the plus, the minus or the zero, or
+ *   Control with the wheel over it, and neither the page's scripts nor a
+ *   PDF's viewer took it.  The program lays the view out at another scale
+ *   (browser_view_resize_scaled).  NULL: the keys do nothing, and the wheel
+ *   scrolls the page.  (BROWSER_API_VERSION 22: the callbacks gained zoom.)
  *
  * In a view of its own threads (BROWSER_THREADING_OWN) every callback but
  * link is called on the program's thread, from browser_view_process; link
@@ -895,9 +904,10 @@ struct browser_callbacks {
 	void (*drag_text)(void *context, struct browser_view *view, const struct browser_clipboard_item *items, size_t count);
 	void (*drag_answer)(void *context, struct browser_view *view, unsigned action);
 	void (*choose_file)(void *context, struct browser_view *view, const struct browser_file_request *request);
-	void (*context_menu)(void *context, struct browser_view *view, float x, float y, unsigned edits);
+	void (*context_menu)(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
 	int (*drag_start)(void *context, struct browser_view *view, const struct browser_drag *drag);
 	int (*resubmit)(void *context, struct browser_view *view, uint64_t id);
+	void (*zoom)(void *context, struct browser_view *view, int step);
 };
 
 /*
