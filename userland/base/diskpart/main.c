@@ -18,6 +18,7 @@
 #include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 /* Machine records contain numeric fields and kernel device/GUID tokens only. */
@@ -30,10 +31,18 @@ static void show_machine(const struct dp_table *, const struct kern_block_info *
 /* The most active entries a written GPT may have, as add enforces. */
 #define BATCH_ACTIVE_MAX 16U
 
+/*
+ * The tries of the reload after a batch's write while the disk is busy, and
+ * the pause between them: under 3 seconds in all.
+ */
+#define BATCH_RELOAD_TRIES 6U
+#define BATCH_RELOAD_PAUSE_NS 500000000L
+
 /* What one operation of a batch does to its slot. */
 enum batch_kind {
 	BATCH_ADD,
 	BATCH_DELETE,
+	BATCH_DELETE_EXACT,
 	BATCH_SET
 };
 
@@ -84,7 +93,11 @@ static const char *type_name_of(const char *guid);
 static int batch_slot(const char *text, unsigned *slot);
 static int batch_parse(int argc, char **argv, struct batch_operation *operations, unsigned *operation_count);
 static int batch_apply(struct dp_table *table, const struct batch_operation *operations, unsigned operation_count);
+static int batch_delete_exact(struct dp_table *table, const struct batch_operation *operation);
 static int batch_confirm(const struct kern_block_info *info);
+static int batch_reserve_result(int error);
+static int batch_reread(void *context);
+static int batch_reload_written(int (*reload)(void *context), void *context);
 static int batch_disk(int argc, char **argv);
 
 static void
@@ -150,6 +163,7 @@ static void help(void)
 	puts("       diskpart init DISK DISKUUID [START COUNT TYPE PARTUUID NAME]...");
 	puts("       diskpart batch DISK OPERATION...");
 	puts("OPERATION: add SLOT START COUNT TYPE PARTUUID NAME | delete SLOT |");
+	puts("           delete-exact SLOT START COUNT PARTUUID |");
 	puts("           set SLOT TYPE PARTUUID NAME ATTRIBUTES (GPT only, one write).");
 	puts("SLOT is one-based; START/COUNT are decimal logical sectors.");
 	puts("TYPE: GPT GUID (PARTUUID required), or hexadecimal primary-MBR type.");
@@ -593,6 +607,7 @@ batch_parse(
 	int error;
 	int is_add;
 	int is_delete;
+	int is_delete_exact;
 	int is_set;
 
 	/* Reads the operations that follow the disk's name, one at a time. */
@@ -609,6 +624,7 @@ batch_parse(
 		word = argv[index];
 		is_add = strcmp(word, "add");
 		is_delete = strcmp(word, "delete");
+		is_delete_exact = strcmp(word, "delete-exact");
 		is_set = strcmp(word, "set");
 		if (is_add == 0) {
 			/* Reads add SLOT START COUNT TYPE PARTUUID NAME. */
@@ -637,6 +653,22 @@ batch_parse(
 			if (error != 0)
 				return EINVAL;
 			index += 2;
+		} else if (is_delete_exact == 0) {
+			/* Reads delete-exact SLOT START COUNT PARTUUID. */
+			if (argc - index < 5)
+				return EINVAL;
+			operation->kind = BATCH_DELETE_EXACT;
+			error = batch_slot(argv[index + 1], &operation->slot);
+			if (error != 0)
+				return EINVAL;
+			error = decimal(argv[index + 2], &operation->start);
+			if (error != 0)
+				return EINVAL;
+			error = decimal(argv[index + 3], &operation->count);
+			if (error != 0)
+				return EINVAL;
+			operation->uuid = argv[index + 4];
+			index += 5;
 		} else if (is_set == 0) {
 			/* Reads set SLOT TYPE PARTUUID NAME ATTRIBUTES. */
 			if (argc - index < 6)
@@ -657,18 +689,23 @@ batch_parse(
 			return EINVAL;
 		}
 
-		/* Refuses a GUID that is not one, before the device is touched. */
-		if (operation->kind != BATCH_DELETE) {
+		/* Refuses a type that is not a GUID, before the device is touched. */
+		if (operation->kind == BATCH_ADD || operation->kind == BATCH_SET) {
 			error = dp_guid_parse(operation->type, guid);
 			if (error != 0)
 				return EINVAL;
+		}
+
+		/* Refuses a PARTUUID that is not a GUID, which every operation but delete names. */
+		if (operation->kind != BATCH_DELETE) {
 			error = dp_guid_parse(operation->uuid, guid);
 			if (error != 0)
 				return EINVAL;
 		}
 
-		/* Refuses an empty addition. */
-		if (operation->kind == BATCH_ADD && operation->count == 0)
+		/* Refuses an empty addition, and an exact delete of an empty range. */
+		if ((operation->kind == BATCH_ADD || operation->kind == BATCH_DELETE_EXACT) &&
+		    operation->count == 0)
 			return EINVAL;
 
 		/* Counts the operation as taken. */
@@ -717,6 +754,9 @@ batch_apply(
 		case BATCH_DELETE:
 			error = dp_delete(table, operation->slot);
 			break;
+		case BATCH_DELETE_EXACT:
+			error = batch_delete_exact(table, operation);
+			break;
 		case BATCH_SET:
 			error = dp_modify(table, operation->slot, operation->type,
 			    operation->uuid, operation->name, operation->attributes);
@@ -739,6 +779,51 @@ batch_apply(
 		return ENOSPC;
 
 	/* Succeeded: the proposed table holds every operation. */
+	return 0;
+}
+
+/*
+ * Deletes the entry of a slot only when it is still the partition the caller
+ * named: its first sector, its size and its PARTUUID, so a table that changed
+ * since it was looked at loses no other partition.  Returns 0, or ESTALE when
+ * no entry is in the slot or it differs.
+ */
+static int
+batch_delete_exact(
+	struct dp_table *table,
+	const struct batch_operation *operation)
+{
+	const struct dp_part *part;
+	unsigned index;
+	int differs;
+	int error;
+
+	/* Finds the entry the slot holds now. */
+	part = NULL;
+	for (index = 0; index < table->count; index++) {
+		if (table->parts[index].slot == operation->slot)
+			part = &table->parts[index];
+	}
+
+	/* Refuses a slot that holds nothing. */
+	if (part == NULL)
+		return ESTALE;
+
+	/* Refuses an entry whose range is not the named one. */
+	if (part->start != operation->start || part->count != operation->count)
+		return ESTALE;
+
+	/* Refuses an entry whose PARTUUID is another, the case of the digits apart. */
+	differs = strcasecmp(part->uuid, operation->uuid);
+	if (differs != 0)
+		return ESTALE;
+
+	/* Deletes the entry, which changes only the table in memory. */
+	error = dp_delete(table, operation->slot);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the slot is free in the proposed table. */
 	return 0;
 }
 
@@ -782,12 +867,73 @@ batch_confirm(
 }
 
 /*
+ * Judges what BLKRESERVE said.  Returns 0 to go on with the write, or the
+ * errno value that refuses it.
+ */
+static int
+batch_reserve_result(
+	int error)
+{
+	/* A file-backed disk cannot be reserved; the compare before the write and the reload still guard it. */
+	if (error == EOPNOTSUPP)
+		return 0;
+
+	/* Reserved, or refused. */
+	return error;
+}
+
+/* Asks the kernel to reread the table of the disk whose descriptor context points to. */
+static int
+batch_reread(
+	void *context)
+{
+	int requested;
+
+	/* The reload. */
+	requested = ioctl(*(int *)context, BLKREREADPART, 0);
+	if (requested < 0)
+		return errno;
+
+	/* Succeeded: the kernel uses the table. */
+	return 0;
+}
+
+/*
+ * Reloads the table a batch wrote, again a few times while the disk is busy
+ * for a moment; nothing is written again.  Returns what the last try said.
+ */
+static int
+batch_reload_written(
+	int (*reload)(void *context),
+	void *context)
+{
+	struct timespec pause;
+	unsigned tries;
+	int error;
+
+	/* The reload, tried again only for a busy disk. */
+	pause.tv_sec = 0;
+	pause.tv_nsec = BATCH_RELOAD_PAUSE_NS;
+	for (tries = 0;; tries++) {
+		error = reload(context);
+		if (error != EBUSY || tries + 1U >= BATCH_RELOAD_TRIES)
+			break;
+		(void)nanosleep(&pause, NULL);
+	}
+
+	/* Reports the reload's answer. */
+	return error;
+}
+
+/*
  * Applies several GPT edits with one confirmation and one write.
  *
  * The disk's partitions must all be idle: the kernel must accept a reload
  * before the batch is shown and again right before it is written, so that
  * no mounted partition is changed and the new table is the one the kernel
- * uses afterwards.  The exit status is 0 when the table is written and
+ * uses afterwards.  The disk is then reserved until it is closed, so that no
+ * partition is opened or mounted between the write and its reload.  The
+ * exit status is 0 when the table is written and
  * reloaded, 3 when it is written but the reload failed, 2 for a bad
  * command line and 1 for anything else.
  */
@@ -806,6 +952,7 @@ batch_disk(
 	const char *advice;
 	unsigned operation_count;
 	int reloaded;
+	int reserved;
 	int loaded;
 	int started;
 	int closed;
@@ -905,6 +1052,20 @@ batch_disk(
 	if (error != 0)
 		goto out;
 
+	/*
+	 * Reserves the disk until it is closed: the kernel refuses it while a
+	 * partition is open or mounted, and refuses any new open afterwards.
+	 * This comes after the comparison above, which opens the partitions.  A
+	 * table written meanwhile is caught by the write's own compare.
+	 */
+	error = 0;
+	reserved = ioctl(fd, BLKRESERVE, &info);
+	if (reserved < 0)
+		error = errno;
+	error = batch_reserve_result(error);
+	if (error != 0)
+		goto out;
+
 	/* Writes both GPT copies and verifies them. */
 	error = dp_write(&table, &started);
 	if (error != 0) {
@@ -916,9 +1077,8 @@ batch_disk(
 	}
 
 	/* Makes the kernel use the new table; a failure leaves it written. */
-	reloaded = ioctl(fd, BLKREREADPART, 0);
-	if (reloaded < 0) {
-		error = errno;
+	error = batch_reload_written(batch_reread, &fd);
+	if (error != 0) {
 		advice = " No rollback attempted";
 		if (error == EBUSY)
 			advice = " Reboot required; live devices unchanged";

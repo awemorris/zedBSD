@@ -34,7 +34,7 @@ Ask the kernel to reread the partition table.
 Edit as described above.
 .TP
 \fBbatch\fR \fIdisk\fR \fIoperation\fR...
-Do several operations in one write. An \fIoperation\fR is \fBadd\fR \fIslot\fR \fIstart\fR \fIcount\fR \fItype\fR \fIpartuuid\fR \fIname\fR, \fBdelete\fR \fIslot\fR, or, for GPT only, \fBset\fR \fIslot\fR \fItype\fR \fIpartuuid\fR \fIname\fR \fIattributes\fR.
+Do several operations in one write. The disk is reserved from just before the write until the reload, so that no partition of it is opened or mounted meanwhile (a disk that cannot be reserved, as a file-backed one, is written without this); a reload refused because the disk is busy is tried again for a few seconds. An \fIoperation\fR is \fBadd\fR \fIslot\fR \fIstart\fR \fIcount\fR \fItype\fR \fIpartuuid\fR \fIname\fR, \fBdelete\fR \fIslot\fR, \fBdelete\-exact\fR \fIslot\fR \fIstart\fR \fIcount\fR \fIpartuuid\fR (the entry of \fIslot\fR is deleted only when its first sector, size and PARTUUID are the ones given, the case of the PARTUUID aside; otherwise the batch is refused and nothing is written), or, for GPT only, \fBset\fR \fIslot\fR \fItype\fR \fIpartuuid\fR \fIname\fR \fIattributes\fR.
 .TP
 \fB\-\-machine\fR
 Write records of numeric fields and kernel device and GUID tokens only, for programs.
