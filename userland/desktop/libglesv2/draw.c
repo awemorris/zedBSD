@@ -722,6 +722,50 @@ gles_vertex_attrib_format(
 }
 
 /*
+ * Writes an alpha of 1 in a box (GL's: x, y, width and height) of every
+ * colour buffer drawn into that has alpha, whatever the scissor box and
+ * the colour mask, for a blit out of a buffer that has none.
+ */
+void
+gles_draw_opaque(
+	struct zegl_context *context,
+	struct gles_state *state,
+	const GLint *box)
+{
+	struct gles_target target;
+	VkClearValue value;
+	GLint kept[4];
+	uint32_t channels;
+	unsigned index;
+	int scissor_test;
+	int status;
+
+	/* The target's pass. */
+	status = gles_target_open(context, state, NULL, &target);
+	if (status != 0)
+		return;
+
+	/* The box in the scissor box's place, only meanwhile. */
+	scissor_test = state->scissor_test;
+	memcpy(kept, state->scissor, sizeof(kept));
+	state->scissor_test = 1;
+	memcpy(state->scissor, box, sizeof(kept));
+
+	/* The alpha alone of each buffer that has one (a target it cannot be drawn into keeps what the blit left). */
+	memset(&value, 0, sizeof(value));
+	value.color.float32[3] = 1.0f;
+	for (index = 0U; index < target.color_count; index++) {
+		channels = draw_channels_kept(&target, index);
+		if ((target.draw_mask & (1U << index)) != 0U && (channels & 8U) != 0U)
+			(void)draw_clear_masked(context, state, &target, GLES_CLEAR_FLOAT, index, 8U, &value);
+	}
+
+	/* The application's scissor box again. */
+	state->scissor_test = scissor_test;
+	memcpy(state->scissor, kept, sizeof(kept));
+}
+
+/*
  * Makes an attribute read the elements of a binding point, for
  * glVertexAttribBinding (OpenGL ES 3.1, desktop GL 4.3).  The caller has
  * checked the attribute and the vertex array.
