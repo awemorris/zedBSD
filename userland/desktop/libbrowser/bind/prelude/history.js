@@ -1725,9 +1725,13 @@
     // list has the number of its place after it).  The hook runs in the layout, so it calls no method the page can replace and sets no index of
     // an array (a setter the page put on Array.prototype would run); its timers are fields of the state.
     var active = new SAFE_MAP(), pass = 0, waits = 0;
-    function fire(element, type, name, seconds) {
+    function fire(state, type, seconds) {
       native.animationCatchUp();
-      native.fire(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }), type);
+      native.fire(state.element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: state.name, elapsedTime: seconds, pseudoElement: state.pseudo }), type);
+    }
+    // Tells the element's Animation objects of a step: one of a pseudo-element names none, as the element can have an animation of its name.
+    function tell(state, op, flag) {
+      if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(state.element, op, flag, state.pseudo === '' ? state.name : null);
     }
     // The frame that sends an animation's end also shows its element without it before the next task runs, so what a later task changes
     // starts its transitions from the value under the animation; a timer sends it here, in no frame, so an element with a transition is
@@ -1758,7 +1762,7 @@
       if (!state.ended) {
         state.phase = 0;
         if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'cancel');
-        motionSend(state, function () { fire(element, 'animationcancel', state.name, seconds); });
+        motionSend(state, function () { fire(state, 'animationcancel', seconds); });
       } else if (typeof cssAnimLifecycleHook === 'function') {
         cssAnimLifecycleHook(element, 'gone');
       }
@@ -1787,7 +1791,7 @@
       at = state.delay + state.duration * next - at;
       state.iteration = SET_PAGE_TIMEOUT(function () {
         state.iter = next;
-        fire(element, 'animationiteration', state.name, state.duration * next / 1000);
+        fire(state, 'animationiteration', state.duration * next / 1000);
         iterate(element, state);
       }, at > 0 ? at : 0);
     }
@@ -1812,7 +1816,7 @@
             state.again = false;
             state.phase = 2;
             state.iter = iteration(state, elapsed(state));
-            fire(element, 'animationstart', state.name, seconds);
+            fire(state, 'animationstart', seconds);
             iterate(element, state);
           }, wait > 0 ? wait : 0);
       }
@@ -1824,8 +1828,8 @@
           CLEAR_TIMEOUT(state.iteration);
           // Asked for before the event, so that it comes before any task its listeners ask for.
           SET_TIMEOUT(function () { settle(element); }, 0);
-          if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 0, state.name);
-          fire(element, 'animationend', state.name, span(state) / 1000);
+          tell(state, 'end', 0);
+          fire(state, 'animationend', span(state) / 1000);
         }, wait > 0 ? wait : 0);
       }
       iterate(element, state);
@@ -1859,24 +1863,24 @@
         state.again = false;
         if (next >= 2) state.iter = iteration(state, at);
       }
-      if (turn >= 0) fire(element, 'animationiteration', state.name, state.duration * turn / 1000);
+      if (turn >= 0) fire(state, 'animationiteration', state.duration * turn / 1000);
       motionPhases(phase, next, a, total, function (kind, ms) {
-        if (kind === 'start') fire(element, 'animationstart', state.name, ms / 1000);
+        if (kind === 'start') fire(state, 'animationstart', ms / 1000);
         else if (kind === 'end') {
           SET_TIMEOUT(function () { settle(element); }, 0);
-          if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'end', 0, state.name);
-          fire(element, 'animationend', state.name, ms / 1000);
+          tell(state, 'end', 0);
+          fire(state, 'animationend', ms / 1000);
         } else if (kind === 'cancel') {
           var active = at - state.delay;
-          fire(element, 'animationcancel', state.name, (active < 0 ? 0 : (active > total ? total : active)) / 1000);
+          fire(state, 'animationcancel', (active < 0 ? 0 : (active > total ? total : active)) / 1000);
         }
       });
       if (state.gone || state.off || state.ask || MAP_GET(state.own.states, state.key) !== state) return;
       arm(element, state);
-      if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'rearm', 0, state.name);
+      tell(state, 'rearm', 0);
     }
-    function begin(element, holder, key, name, delay, duration, iterations, paused, serial) {
-      var state = { name: name, key: key, own: holder, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
+    function begin(element, pseudo, holder, key, name, delay, duration, iterations, paused, serial) {
+      var state = { name: name, pseudo: pseudo, key: key, own: holder, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
         delay: delay, duration: duration, iterations: iterations, paused: paused, origin: now(), held: paused ? 0 : -1, wait: 0,
         element: element, serial: 0, phase: 0, over: 0, off: false, gone: false, ask: 0, control: halt, decide: decide };
       var item = { element: element, state: state, next: null };
@@ -1941,7 +1945,9 @@
       else pumping = false;
     }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations, serial) {
-      var state, holder, key, n, flag, paused = op >= 8;
+      var state, holder, key, n, flag, pseudo = op >= 32 ? '::after' : (op >= 16 ? '::before' : ''), paused;
+      op %= 16;
+      paused = op >= 8;
       if (paused) op -= 8;
       // The times come from single floats: they are taken to the microsecond, as the page wrote them.
       delay = FLOOR(delay * 1000 + 0.5) / 1000;
@@ -1967,13 +1973,14 @@
           holder = { states: new SAFE_MAP(), count: 0 };
           MAP_SET(active, element, holder);
         }
-        // The animation of the name: the first not yet named in this layout (a name twice in a list has the number of its place after it).
+        // The animation of the name: the first not yet named in this layout (a name twice in a list has
+        // the number of its place after it, and one of a pseudo-element that before it).
         n = 0;
-        key = name;
+        key = pseudo === '' ? name : pseudo + '\u0000' + name;
         state = MAP_GET(holder.states, key);
         while (state && state.pass === pass) {
           n++;
-          key = name + '\u0000' + n;
+          key = pseudo + '\u0000' + name + '\u0000' + n;
           state = MAP_GET(holder.states, key);
         }
         if (state) {
@@ -1999,11 +2006,11 @@
             state.iterations = iterations;
             if (state.ended && elapsed(state) < delay + span(state)) { state.ended = false; state.started = false; state.again = true; }
             arm(element, state);
-            if (typeof cssAnimLifecycleHook === 'function') cssAnimLifecycleHook(element, 'sync', flag, state.name);
+            tell(state, 'sync', flag);
           }
           return;
         }
-        begin(element, holder, key, name, delay, duration, iterations, paused, serial);
+        begin(element, pseudo, holder, key, name, delay, duration, iterations, paused, serial);
         return;
       }
       // The transitions of the layout have started, whose events come before an animation's of the same time: the animations it named anew start.
