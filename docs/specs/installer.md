@@ -166,7 +166,11 @@ Rules the screens apply (the helper checks them again, section 4.3):
 - **A damaged table** (`probe`'s `damaged`, 4.2) lists no partitions, so the
   disk may look empty. The whole disk may still be used, with a warning in the
   colour of danger on the How to use the disk and Confirm screens; a new list
-  that finds the table damaged takes back an agreement already given.
+  that finds the table damaged takes back an agreement already given. The
+  refusal of a free space says that `diskpart repair`, in a terminal, shows
+  whether the table can be repaired; a GPT with one damaged copy is named as
+  such and `diskpart repair` can restore it. The installer repairs nothing
+  itself.
 - **Free space.** The screen shows the partitions and the free ranges in the
   disk's order. A free range is what no partition that stays holds between the
   disk's first and last MiB, cut to the 1 MiB grid; a partition marked for

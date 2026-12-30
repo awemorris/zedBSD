@@ -2649,7 +2649,7 @@ from passkey's own ([the request](security.md#the-request)):
 | `timeout` | `timeout`, `canceled`; or none, when sessiond stopped passkey |
 | `style-off`, `no-key`, `many-keys`, `cloned`, `pin-required`, `busy`, `bad-request` | the same word |
 | `internal` | `internal`; or none, when passkey ended by itself or is not there |
-| `pin-off` | none: sessiond has turned the PIN off and does not ask passkey |
+| `pin-off` | `pin-off`; or none, when sessiond has turned the PIN off and does not ask passkey |
 
 The session's other requests about the PIN and the keys (below) are told
 passkey's own word.

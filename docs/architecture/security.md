@@ -46,8 +46,8 @@ held by the account daemon; see [Online accounts](online-accounts.md).
 
 An administrator can do the following from Settings > Users:
 
-- add a user, with a name, a display name, a password and an administrator
-  switch; the new user is also put in the `video` group, whose members may
+- add a user, with a name, a display name, a password, a PIN and an
+  administrator switch; the new user is also put in the `video` group, whose members may
   open the GPU and so start the desktop from a console login (`useradd`
   puts only the groups it is given);
 - remove a user, keeping the home directory by default;
@@ -116,7 +116,7 @@ A caller that is not root (Settings) gives its password first:
 
 | Operation | Arguments |
 | --- | --- |
-| `add` | name, display name, new password, `admin` or `user` |
+| `add` | name, display name, new password, new PIN, `admin` or `user` |
 | `remove` | name, `keep-home` or `remove-home` |
 | `reset-password` | name, new password |
 | `group-add` | name, group (`wheel` or `network`) |
@@ -168,7 +168,8 @@ log, because anyone can set it.
 The answer is one line on standard output, `ok` or `error <reason>`, and the
 exit status is 0 or 1. The reasons are fixed words, such as
 `not-administrator`, `bad-password`, `no-such-user`, `name-taken`,
-`bad-name`, `weak-password`, `last-administrator`, `self`, `root`, `busy`,
+`bad-name`, `weak-password`, `bad-pin` (a PIN that is not four to six
+digits), `last-administrator`, `self`, `root`, `busy`,
 `home-exists`, `failed`, `bad-request`, `bad-value` (a key's value outside
 its rules), `id-taken`, `no-password` (an unlock with no password behind
 the lock) and `home-failed` (the account was made but its home could not
@@ -202,6 +203,8 @@ language.
    - A display name may not contain `:` or a control character.
    - A new password from Settings follows the shared password rules (at
      least 8 printable characters).
+   - A new user's PIN from Settings is four to six decimal digits
+     (`bad-pin`).
    - root's keys follow the rules under [Request format](#request-format).
 4. **The last administrator.** The tool makes the new texts of all three
    files in memory first. If the files had at least one administrator who
@@ -234,8 +237,9 @@ Only after every check passes does the tool change anything.
   the same name and number (always, even when another primary group is
   chosen), writes the `/etc/passwd`, `/etc/group` and `/etc/shadow` lines,
   and adds the user to the groups asked for. Settings writes the password's
-  hash (SHA-512 crypt). `useradd` writes `!`, a locked password, and the
-  password is set later with `passwd NAME`. The home is always
+  hash (SHA-512 crypt), and the hash of the PIN the administrator typed into
+  `/etc/passkey`. `useradd` writes `!`, a locked password, and the
+  password is set later with `passwd NAME`; its account has no PIN. The home is always
   `/home/<name>`. Unless `home none` is given, the tool creates it with mode
   0700, owned by the new user and their primary group, and copies the
   skeleton files from `/etc/skel` into it: only the regular files directly
@@ -348,8 +352,8 @@ The graphical login screen and the lock screen accept three kinds of
 credential, called styles:
 
 - **password**: the account's password, as everywhere else;
-- **pin**: a PIN of four to six digits; a person's new account has the PIN
-  0000, which the user changes on Settings' Security Keys page;
+- **pin**: a PIN of four to six digits, for an account that has one (see
+  [The PIN](#the-pin));
 - **fido2**: a FIDO2 security key the user registers on the same page,
   touched (or tapped on an NFC reader) and unlocked with the key's own PIN,
   unless the account chose otherwise.
@@ -450,12 +454,15 @@ user ID with the account it asked about. The reasons are fixed words:
 `bad-request`, `busy` and `internal`; for a key also `bad-key-pin`,
 `key-locked`, `key-replug`, `no-pin`, `pin-required`, `pin-policy`, `pin-set`
 and `not-allowed`, and for `key-owner` `none` and `many-owners`. `pin-off` is
-sessiond's own answer while it has turned the PIN off. The exit status is 0
-for `ok`, 1 for `fail` and 2 for an internal error. sessiond tells a passkey
-that ends without an answer as `internal` (it logs how it ended), and refuses
-at once with `internal`, without counting an attempt, when `/usr/sbin/passkey`
-is not there; `timeout` is only an attempt sessiond stopped. Every image with
-sessiond has passkey, because the sessiond package requires it.
+passkey's answer while the account's PIN is off after wrong PINs in a row
+([Failure counts and delays](#failure-counts-and-delays)); sessiond gives it
+too, without starting passkey, while its own count has turned the PIN off. The
+exit status is 0 for `ok`, 1 for `fail` and 2 for an internal error. sessiond
+tells a passkey that ends without an answer as `internal` (it logs how it
+ended), and refuses at once with `internal`, without counting an attempt, when
+`/usr/sbin/passkey` is not there; `timeout` is only an attempt sessiond
+stopped. Every image with sessiond has passkey, because the sessiond package
+requires it.
 
 passkey-fido2 waits 30 seconds for the user to touch a key. sessiond gives
 passkey 10 seconds for a password, a PIN, `key-info` or `key-owner`, 35
@@ -485,10 +492,28 @@ keyboard logs in and unlocks with the PIN on the screen's keypad, so a rule
 that asked for the password first after a restart would lock it out. After
 five wrong PINs in a row the PIN is turned off until the account logs in or
 unlocks with its password or a security key, or proves its password to set
-or remove its PIN or a key. Because the wrong PINs are kept in their file, a
+or remove its PIN or a key, to change its sign-in settings or to reset a key. Because the wrong PINs are kept in their file, a
 restart, which anyone at the login screen can cause, gives no new PIN
 attempts. A security key counts its own wrong PINs and locks
 itself after eight.
+
+passkey counts the wrong PINs too, so that the limit of five holds for every
+root program that sends it a PIN, not only sessiond. Its count is one file for
+each account, `/var/db/passkey/UID` (root's alone, mode 0600 in a directory of
+mode 0700), a digit and a line end. passkey counts a try and flushes it to the
+disk before it looks at the PIN, and holds the file's lock until the check is
+done: a try cut short counts as wrong, and tries made at once get no more than
+five between them. At five every PIN is answered `pin-off`, the hash not being
+computed. passkey's count starts again after a right PIN, an `auth` with the
+password or a security key, `auth-fido2`, and `enroll-pin`, `remove-pin`,
+`enroll-fido2`, `remove-fido2`, `set-options`, `set-methods` or `key-reset`
+that ends well. A count that cannot be read, written or made sense of also
+answers `pin-off`; the password and the keys still sign in, and they repair a
+damaged file.
+
+sessiond keeps its own count beside passkey's, and the same events start both
+again, with one difference: sessiond's starts again as soon as a key reset's
+password has proved right, passkey's only when the reset ends well.
 
 ### /etc/passkey
 
@@ -514,7 +539,8 @@ later version is only read. A malformed line is ignored and logged once.
 
 When an account is removed, its lines go first, before its `/etc/shadow`,
 `/etc/passwd` and `/etc/group` entries; adding an account removes any line
-left for its name and, for a person's account, adds the PIN 0000. Resetting a user's password through account
+left for its name, and Settings' addition writes the PIN the administrator
+typed. Resetting a user's password through account
 administration removes the user's PIN and security keys too, since a reset
 often follows a lost or misused account.
 
@@ -524,11 +550,12 @@ A PIN is four to six decimal digits, hashed like a password (SHA-512 crypt).
 Setting, changing or removing it requires the account's current password. An
 account whose password is locked cannot have a PIN.
 
-A person's account is given the PIN 0000 when it is made (Settings' or
-root's account administration, and the default user of an image), so that a
-tablet without a keyboard can log in before anyone has set a PIN; the user
-changes it in Settings. This is weaker than a PIN the user chose: anyone who
-knows the default can log in to an account whose PIN was never changed.
+The people of an installed system choose their PIN during the installation.
+Settings' Add User gives the new account the PIN the administrator typed. An
+account that `useradd` makes has no PIN; its user sets one in Settings. Only
+the default user of an installation image has the PIN 0000, so that a tablet
+without a keyboard can log in to it; anyone who knows that default can log in
+to an account whose PIN was never changed.
 Four digits give ten thousand combinations and six a million: the
 protection is the file's permissions, the limit of five attempts and the
 file of wrong attempts that a restart does not clear, not the hash.

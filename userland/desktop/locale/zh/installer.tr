@@ -12,11 +12,13 @@ msg	This disk is too small.	此磁盘太小。
 # userland/desktop/locale/installer.keys:8
 msg	The disk is too small to use this way.	磁盘太小，无法以这种方式使用。
 # userland/desktop/locale/installer.keys:9
-msg	The disk's partition table is damaged, so its free space is not known.	分区表已损坏，因此无法得知可用空间。
+msg	The disk's partition table is damaged, so its free space is not known. "diskpart repair" in a terminal shows whether it can be repaired.	分区表已损坏，因此无法得知可用空间。在终端中运行“diskpart repair”可查看能否修复。
 # userland/desktop/locale/installer.keys:10
 msg	Free space can be used only on a disk with a GPT partition table. Use the whole disk instead.	仅 GPT 分区表的磁盘可使用可用空间。请改用整个磁盘。
 # userland/desktop/locale/installer.keys:11
 msg	The disk's partition table cannot be edited here.	无法在此处编辑该磁盘的分区表。
+# userland/desktop/locale/installer.keys:95
+msg	One of the two copies of the disk's partition table is damaged. "diskpart repair" in a terminal can repair it.	该磁盘分区表的两个副本中有一个已损坏。可在终端中用“diskpart repair”修复。
 # userland/desktop/locale/installer.keys:13
 msg	EFI system	EFI 系统
 # userland/desktop/locale/installer.keys:14
