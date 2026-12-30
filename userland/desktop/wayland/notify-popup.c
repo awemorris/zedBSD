@@ -38,6 +38,7 @@
 #include "notify-flow.h"
 #include "notify-view.h"
 
+#include "userland/desktop/line-start.h"
 #include "userland/desktop/typed-log.h"
 
 #include <stdio.h>
@@ -744,9 +745,10 @@ popup_draw_icon(
 
 /*
  * Finds where a notification's body breaks into two lines in a width: the
- * byte after the last space of the longest beginning that fits, or the
- * last whole character that fits when no space does; 0 for a body that
- * fits on one line.  Measured once a notification.
+ * byte after the last space of the longest beginning that fits, or where
+ * a line may start (line-start.h) nearest its end when no space does, or
+ * only one in the first half of a Japanese line; 0 for a body that fits on
+ * one line.  Measured once a notification.
  */
 static size_t
 popup_line_break(
@@ -790,9 +792,9 @@ popup_line_break(
 			space = at;
 	}
 
-	/* After the last space when there is one, else where the characters stop fitting. */
-	popup.line_break.at = fits;
-	if (space > 0U)
+	/* After the last space unless it leaves almost nothing of a Japanese line, else where the characters stop fitting. */
+	popup.line_break.at = desktop_line_start_back(item->body, fits);
+	if (space > 0U && (space * 2U >= fits || (unsigned char)item->body[fits] < DESKTOP_LINE_WIDE))
 		popup.line_break.at = space;
 	return popup.line_break.at;
 }
