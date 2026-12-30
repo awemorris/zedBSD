@@ -171,6 +171,38 @@ pdf_page_links_close(
 	free(links);
 }
 
+/*
+ * Reads a destination, looking its name up once, as a page and how far down
+ * the page, -1 when it does not say.
+ *
+ * *steps is the work done for the answer so far, which the search adds to and
+ * is bounded by.  A destination that goes to no page of the document is
+ * ENOENT; memory running out is ENOMEM.
+ */
+int
+pdf_links_destination(
+	struct pdf_document *document,
+	struct pdf_object *value,
+	unsigned long *steps,
+	size_t *page,
+	double *top)
+{
+	struct links_state state;
+	int error;
+
+	/* Reads it as a link's destination is read, counting on. */
+	memset(&state, 0, sizeof(state));
+	state.document = document;
+	state.steps = *steps;
+	error = links_destination(&state, value, page, top);
+	*steps = state.steps;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: page and top are the destination. */
+	return 0;
+}
+
 /* Reads one annotation, adding its links when it is a shown link that goes somewhere. */
 static int
 links_annotation(
