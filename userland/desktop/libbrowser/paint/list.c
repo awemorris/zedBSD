@@ -2776,7 +2776,7 @@ list_inline_turn(
 	/* The block whose lines hold it. */
 	for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
 		;
-	if (block == NULL || box->anchor_hidden)
+	if (block == NULL || layout_box_unseen(box))
 		return;
 
 	/* The floats inside it, then its lines, painting only what the box's turn holds. */
@@ -2808,7 +2808,7 @@ list_box_part(
 	int grouped;
 
 	/* A box position-visibility hides paints nothing, nor does what is in it. */
-	if (box->anchor_hidden)
+	if (layout_box_unseen(box))
 		return;
 
 	/* Stops at the depth the layout stops at, or after an error. */
@@ -17409,6 +17409,9 @@ list_layer_opacity(
 	/* Each ancestor up to the top. */
 	opacity = 1.0f;
 	for (ancestor = layout_above(layer); ancestor != NULL; ancestor = layout_above(ancestor)) {
+		/* What is in a box that is not seen is not seen either. */
+		if (layout_box_unseen(ancestor))
+			return 0.0f;
 		opacity *= ancestor->style->opacity;
 		if (ancestor == top)
 			break;
