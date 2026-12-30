@@ -146,6 +146,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/accounts.c \
 	userland/desktop/wayland/online-daemons.c \
 	userland/desktop/wayland/online-bar.c \
+	userland/desktop/wayland/recording-bar.c \
 	userland/desktop/wayland/cloud-bar.c \
 	userland/desktop/wayland/media-library.c \
 	userland/desktop/wayland/language.c \
