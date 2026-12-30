@@ -10,7 +10,7 @@ import socket
 import struct
 
 from smb_fake_wire import (
-    av_bytes, COMMANDS, FLAG_ASYNC, FLAG_SIGNED, FRAME_MAXIMUM, FRAME_MINIMUM,
+    av_bytes, COMMANDS, FLAG_ASYNC, FLAG_RELATED, FLAG_SIGNED, FRAME_MAXIMUM, FRAME_MINIMUM,
     FSCTL_VALIDATE_NEGOTIATE_INFO, Header, hmac_md5, MECHANISMS, nt_hash, NTLM_ANONYMOUS,
     ntlm_authenticate_message, ntlm_challenge_read, NTLM_CLIENT_FLAGS, NTLM_KEY_EXCHANGE, ntlm_negotiate,
     NTLM_SEAL, NTLM_SIGN, ntlm_signature, NTLM_TARGET_INFO, ntowf_v2, preauth, rc4, seal, SESSION_ENCRYPT,
@@ -25,6 +25,13 @@ class ClientError(Exception):
     def __init__(self, reason, detail=""):
         Exception.__init__(self, reason + (" " + detail if detail else ""))
         self.reason = reason
+
+
+# The rights a request asks: to read, FILE_READ_DATA, attributes and SYNCHRONIZE; to write,
+# the writing rights besides; and DELETE to remove or rename.
+ACCESS_READ = 0x00120089
+ACCESS_WRITE = 0x00120196
+ACCESS_DELETE = 0x00110080
 
 
 # ---------------------------------------------------------------- client
@@ -418,3 +425,225 @@ class Client:
             self.echo()
         self.tree_disconnect(tree)
         self.logoff()
+
+    # -------------------------------------------------------- files
+
+    def create_body(self, name, access, disposition, options, attributes=0x80):
+        encoded = utf16(name)
+        body = struct.pack("<HBBIQQIIIIIHHII", 57, 0, 0, 2, 0, 0, access, attributes, 7, disposition, options,
+                           120, len(encoded), 0, 0)
+        return body + (encoded or b"\x00")
+
+    def create(self, tree, name, access=ACCESS_READ, disposition=1, options=0, expect=0):
+        """Opens or makes a file; name is the wire form, with "\\" between folders."""
+        header, body, _ = self.call("CREATE", self.create_body(name, access, disposition, options), tree, expect)
+        if expect:
+            return None
+        return parse_create(body)
+
+    def close_body(self, file_id, flags=1):
+        return struct.pack("<HHI", 24, flags, 0) + file_id
+
+    def close_handle(self, tree, file_id, flags=1, expect=0):
+        _, body, _ = self.call("CLOSE", self.close_body(file_id, flags), tree, expect)
+        if expect:
+            return None
+        if len(body) < 60:
+            raise ClientError("short-body")
+        values = struct.unpack_from("<HHIQQQQQQI", body, 0)
+        return {"flags": values[1], "write": values[5], "size": values[8], "attributes": values[9]}
+
+    def flush(self, tree, file_id, expect=0):
+        self.call("FLUSH", struct.pack("<HHI", 24, 0, 0) + file_id, tree, expect)
+
+    def read_body(self, file_id, offset, length, minimum=0):
+        return struct.pack("<HBBIQ16sIIIHH", 49, 80, 0, length, offset, file_id, minimum, 0, 0, 0, 0) + b"\x00"
+
+    def read(self, tree, file_id, offset, length, minimum=0, expect=0):
+        body = self.read_body(file_id, offset, length, minimum)
+        charge = max(0, length - 1) // 65536 + 1
+        _, reply, message = self.call("READ", body, tree, expect, charge=charge)
+        if expect:
+            return None
+        start, size = struct.unpack_from("<BxI", reply, 2)
+        data = message[start:start + size]
+        if len(data) != size:
+            raise ClientError("short-body")
+        if size > length:
+            raise ClientError("long-read")
+        return data
+
+    def write_body(self, file_id, offset, data):
+        return struct.pack("<HHIQ16sIIHHI", 49, 112, len(data), offset, file_id, 0, 0, 0, 0, 0) + (data or b"\x00")
+
+    def write(self, tree, file_id, offset, data, expect=0):
+        charge = max(0, len(data) - 1) // 65536 + 1
+        _, reply, _ = self.call("WRITE", self.write_body(file_id, offset, data), tree, expect, charge=charge)
+        if expect:
+            return None
+        count = struct.unpack_from("<I", reply, 4)[0]
+        if count > len(data):
+            raise ClientError("long-write")
+        return count
+
+    def set_info_body(self, file_id, info_class, data, info_type=1):
+        return struct.pack("<HBBIHHI", 33, info_type, info_class, len(data), 96, 0, 0) + file_id + (data or b"\x00")
+
+    def set_info(self, tree, file_id, info_class, data, info_type=1, expect=0):
+        self.call("SET_INFO", self.set_info_body(file_id, info_class, data, info_type), tree, expect)
+
+    def rename_data(self, name, replace):
+        encoded = utf16(name)
+        data = struct.pack("<B7xQI", replace, 0, len(encoded)) + encoded
+        return data + bytes(max(0, 24 - len(data)))
+
+    def rename(self, tree, file_id, name, replace=0, expect=0):
+        self.set_info(tree, file_id, 10, self.rename_data(name, replace), expect=expect)
+
+    def query_info_body(self, file_id, info_class, length, info_type=1):
+        return struct.pack("<HBBIHHIII", 41, info_type, info_class, length, 0, 0, 0, 0, 0) + file_id + b"\x00"
+
+    def query_info(self, tree, file_id, info_class, length=4096, info_type=1, expect=0):
+        body = self.query_info_body(file_id, info_class, length, info_type)
+        _, reply, message = self.call("QUERY_INFO", body, tree, expect)
+        if expect and expect != STATUS["BUFFER_OVERFLOW"]:
+            return None
+        offset, size = struct.unpack_from("<HI", reply, 2)
+        if size > length:
+            raise ClientError("entry")
+        return message[offset:offset + size]
+
+    def query_directory_body(self, file_id, flags, length, pattern="*", info_class=0x25):
+        encoded = utf16(pattern)
+        return struct.pack("<HBBI16sHHI", 33, info_class, flags, 0, file_id, 96, len(encoded), length) + encoded
+
+    def query_directory(self, tree, file_id, flags, length, pattern="*", info_class=0x25, expect=0):
+        """One page of a listing as entries, or None when there are no more."""
+        body = self.query_directory_body(file_id, flags, length, pattern, info_class)
+        message_id, _, sealed = self.post("QUERY_DIRECTORY", body, tree, charge=max(0, length - 1) // 65536 + 1)
+        header, reply, message = self.receive("QUERY_DIRECTORY", message_id, sealed)
+        if header.status == STATUS["NO_MORE_FILES"] and not expect:
+            return None
+        if header.status != expect:
+            raise ClientError("status", "%08x" % header.status)
+        if expect:
+            return None
+        offset, size = struct.unpack_from("<HI", reply, 2)
+        if size > length:
+            raise ClientError("entry")
+        return parse_entries(message[offset:offset + size])
+
+    def listing(self, tree, name, length=4096):
+        """All the entries of a folder, and the number of pages they took."""
+        folder = self.create(tree, name, options=1)
+        entries = []
+        pages = 0
+        flags = 1
+        while True:
+            page = self.query_directory(tree, folder["id"], flags, length)
+            if page is None:
+                break
+            entries += page
+            pages += 1
+            flags = 0
+        self.close_handle(tree, folder["id"])
+        return entries, pages
+
+    # -------------------------------------------------------- compounds and CANCEL
+
+    def post_compound(self, tree, parts, related=True):
+        """Sends (command, body) pairs as one frame; returns the message ids."""
+        sealing = self.encrypting or (tree in self.trees and self.trees[tree] & SHAREFLAG_ENCRYPT != 0)
+        messages = []
+        ids = []
+        for index, (command, body) in enumerate(parts):
+            flags = FLAG_RELATED if related and index else 0
+            message, message_id = self.build(command, body, tree, flags=flags)
+            if index + 1 < len(parts):
+                message += bytes((-len(message)) % 8)
+                message = message[:20] + struct.pack("<I", len(message)) + message[24:]
+            if self.keys is not None and not sealing:
+                message = signed_message(self.signing, self.keys[0], message)
+            messages.append(message)
+            ids.append(message_id)
+        frame = b"".join(messages)
+        if sealing:
+            self.nonce += 1
+            frame = seal(self.cipher, self.keys[1], struct.pack("<Q", self.nonce), self.session, frame)
+        self.send_bytes(frame)
+        return ids
+
+    def receive_compound(self, commands, ids):
+        """The answers to a compound, (header, body, message) each, and the number of frames."""
+        answers = []
+        frames = 0
+        while len(answers) < len(ids):
+            frame = self.read_frame()
+            frames += 1
+            was_sealed = frame[:4] == b"\xfdSMB"
+            if was_sealed:
+                _, frame = unseal(self.cipher, self.keys[2], frame)
+            position = 0
+            while True:
+                if len(answers) >= len(ids):
+                    raise ClientError("next")
+                header = Header.read(frame[position:])
+                end = position + header.next_offset if header.next_offset else len(frame)
+                if header.next_offset % 8 or end > len(frame):
+                    raise ClientError("next")
+                message = frame[position:end]
+                index = len(answers)
+                if header.command != COMMANDS[commands[index]] or header.message_id != ids[index]:
+                    raise ClientError("message-id")
+                if self.keys is not None and not was_sealed:
+                    self.check_signature(header, message)
+                self.credit_count += header.credits
+                answers.append((header, message[64:], message))
+                if not header.next_offset:
+                    break
+                position = end
+        return answers, frames
+
+    def compound(self, tree, parts, related=True):
+        ids = self.post_compound(tree, parts, related)
+        answers, self.frames = self.receive_compound([command for command, _ in parts], ids)
+        return answers
+
+    def cancel(self, message_id, async_id=None, tree=0):
+        """CANCEL of the request with this message id, by its async id once that is known."""
+        header = Header(command=COMMANDS["CANCEL"], message_id=message_id, charge=0, tree=tree, session=self.session)
+        if async_id is not None:
+            header.flags = FLAG_ASYNC
+            header.async_id = async_id
+        message = header.write() + struct.pack("<HH", 4, 0)
+        self.send_bytes(self.protect(message, tree, "CANCEL"))
+
+
+def parse_create(body):
+    if len(body) < 88:
+        raise ClientError("short-body")
+    values = struct.unpack_from("<HBBIQQQQQQII16sII", body, 0)
+    return {"action": values[3], "created": values[4], "accessed": values[5], "write": values[6],
+            "change": values[7], "allocation": values[8], "size": values[9], "attributes": values[10],
+            "id": values[12]}
+
+
+def parse_entries(data):
+    """The FileIdBothDirectoryInformation entries of one page."""
+    entries = []
+    position = 0
+    while True:
+        if position + 104 > len(data):
+            raise ClientError("entry")
+        step, _, created, accessed, write, change, size, allocation, attributes, length, tag = struct.unpack_from(
+            "<IIQQQQQQIII", data, position)
+        if position + 104 + length > len(data) or (step and (step % 8 or step < 104 + length)):
+            raise ClientError("entry")
+        file_id = struct.unpack_from("<Q", data, position + 96)[0]
+        name = data[position + 104:position + 104 + length].decode("utf-16-le", "surrogatepass")
+        entries.append({"name": name, "size": size, "attributes": attributes, "tag": tag, "write": write,
+                        "id": file_id, "change": change, "created": created, "accessed": accessed,
+                        "allocation": allocation})
+        if not step:
+            return entries
+        position += step

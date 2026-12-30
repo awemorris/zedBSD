@@ -17,25 +17,12 @@ from smb_fake_wire import (
     SIGNING_CMAC, SIGNING_GMAC, SIGNING_HMAC, SIGNINGS, spnego_read_init, spnego_read_response,
     spnego_write_init, spnego_write_response, STATUS, unseal, utf16, Violation,
 )
-from smb_fake_server import FAULTS, Options, Server
+from smb_fake_server import FAULTS, Server
 from smb_fake_client import Client, ClientError
+from smb_fake_checks import attempt, Checks, expect_violation, make_options, run_session
+from smb_fake_selftest_files import test_files
 
 # ---------------------------------------------------------------- self test
-
-class Checks:
-    """Counts the checks of the self test and prints the ones that fail."""
-
-    def __init__(self):
-        self.count = 0
-        self.failed = 0
-
-    def check(self, name, condition):
-        self.count += 1
-        if not condition:
-            self.failed += 1
-            print("FAIL " + name)
-        return condition
-
 
 def read_vectors(path):
     values = {}
@@ -144,35 +131,6 @@ def test_fixed(checks, vectors, final):
                      keys[2].hex() == "f8cae3069ffcdc7662e2941207af463614d520a1a204aaf6b9ead136de931111")
 
 
-def make_options(directory, **changes):
-    options = Options()
-    options.shares = {"data": directory}
-    options.users = {"kei": "pw"}
-    for name, value in changes.items():
-        setattr(options, name, value)
-    return options
-
-
-def run_session(checks, name, directory, client=None, server=None, share="data", echoes=3):
-    """One whole session: the client must end it and the server see no violation."""
-    instance = Server(make_options(directory, **(server or {})))
-    port = instance.start()
-    handle = None
-    reason = None
-    try:
-        handle = Client(port, **(client or {}))
-        handle.session_run(share, echoes)
-    except ClientError as error:
-        reason = error.reason
-    except Violation as error:
-        reason = "client violation " + str(error)
-    finally:
-        if handle is not None:
-            handle.close()
-        instance.stop()
-    checks.check("%s (client %s)" % (name, reason), reason is None)
-    checks.check("%s violations %s" % (name, instance.violations()), not instance.violations())
-    return instance
 
 
 def test_combinations(checks, directory):
@@ -202,30 +160,6 @@ def test_combinations(checks, directory):
             run_session(checks, "%s %s" % (dialect, mode), directory, server=server)
             count += 1
     return count
-
-
-def attempt(checks, name, directory, expected, client=None, server=None, echoes=3, share="data", action=None):
-    """A session that must end with the client's reason expected (None: no error)."""
-    instance = Server(make_options(directory, **(server or {})))
-    port = instance.start()
-    handle = None
-    reason = None
-    try:
-        handle = Client(port, **(client or {}))
-        if action is None:
-            handle.session_run(share, echoes)
-        else:
-            action(handle)
-    except ClientError as error:
-        reason = error.reason
-    except Violation as error:
-        reason = "client violation " + str(error)
-    finally:
-        if handle is not None:
-            handle.close()
-        instance.stop()
-    checks.check("%s: client says %s, expected %s" % (name, reason, expected), reason == expected)
-    return instance
 
 
 def test_accounts(checks, directory):
@@ -322,8 +256,8 @@ def test_accounts(checks, directory):
     checks.check("previous session violations", not instance.violations())
 
 
-def test_faults(checks, directory):
-    """Every fault of the table, seen on the client's side."""
+def test_faults(checks, directory, covered):
+    """Every fault of the table, seen on the client's side; covered holds the ones already tried."""
     encrypted = {"encrypt_session": True}
     cases = [
         ("bad-signature", "signature", {}, {}),
@@ -352,7 +286,6 @@ def test_faults(checks, directory):
         ("cut-before", "cut", {}, {}),
         ("cut-after", "cut", {}, {}),
     ]
-    covered = set()
     for fault, expected, client, server in cases:
         server = dict(server, faults=[fault])
         instance = attempt(checks, "fault " + fault, directory, expected, client=client, server=server)
@@ -390,28 +323,6 @@ def test_faults(checks, directory):
         checks.check("fault pending " + label + " violations", not instance.violations())
     covered.add("pending")
     checks.check("every fault is tried %s" % (set(FAULTS) - covered), covered == set(FAULTS))
-
-
-def expect_violation(checks, name, directory, action, server=None, word=""):
-    """The client breaks a rule: the server logs a violation and closes."""
-    instance = Server(make_options(directory, **(server or {})))
-    port = instance.start()
-    handle = None
-    closed = False
-    try:
-        handle = Client(port)
-        try:
-            action(handle)
-            handle.read_frame()
-        except ClientError as error:
-            closed = error.reason == "cut"
-    finally:
-        if handle is not None:
-            handle.close()
-        instance.stop()
-    lines = instance.violations()
-    checks.check("violation %s closes" % name, closed)
-    checks.check("violation %s logged %s" % (name, lines), len(lines) == 1 and word in lines[0])
 
 
 def test_violations(checks, directory):
@@ -598,7 +509,7 @@ def self_test(vectors_path):
     directory = tempfile.mkdtemp(prefix="share-")
     combinations = test_combinations(checks, directory)
     test_accounts(checks, directory)
-    test_faults(checks, directory)
+    test_faults(checks, directory, test_files(checks, directory))
     violations = test_violations(checks, directory)
     test_determinism(checks, directory)
     test_process(checks, directory)
