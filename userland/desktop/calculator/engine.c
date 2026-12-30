@@ -28,6 +28,8 @@ static void engine_live(struct calc_engine *engine);
 static void engine_restore(struct calc_engine *engine);
 static void engine_forget_answer(struct calc_engine *engine);
 static int engine_takes_answer(enum calc_kind kind);
+static int engine_begin(const struct calc_engine *engine, const struct calc_item *first, struct calc_expression *next);
+static int engine_put(const struct calc_engine *engine, struct calc_expression *expression, const struct calc_item *item);
 static int engine_delete(struct calc_engine *engine, int before);
 
 /*
@@ -43,6 +45,7 @@ calc_engine_init(
 	engine->failure = CALC_OK;
 	number_zero(&engine->answer);
 	number_zero(&engine->live);
+	number_zero(&engine->last);
 	engine->undo_count = 1;
 	engine->undo_place = 0;
 }
@@ -125,6 +128,55 @@ calc_engine_press_parenthesis(
 }
 
 /*
+ * Puts several items in at the caret, in place of the ones just before it.
+ *
+ * The change is made on a copy, which takes the expression's place only when
+ * every item was taken out and put in, so that one undo takes all of it back.
+ */
+int
+calc_engine_press_items(
+	struct calc_engine *engine,
+	int take,
+	const struct calc_item *items,
+	int count)
+{
+	struct calc_expression next;
+	int changed;
+	int i;
+
+	/* After "=" with nothing taken, the first item decides what the new expression starts from. */
+	if (engine->answered != 0 && take == 0) {
+		if (count <= 0)
+			return 0;
+		changed = engine_begin(engine, &items[0], &next);
+		if (changed == 0)
+			return 0;
+	} else {
+		next = engine->expression;
+	}
+
+	/* The items asked for go. */
+	for (i = 0; i < take; i++) {
+		changed = calc_expression_delete_before(&next);
+		if (changed == 0)
+			return 0;
+	}
+
+	/* Then every new one goes in, or nothing is changed. */
+	for (i = 0; i < count; i++) {
+		changed = engine_put(engine, &next, &items[i]);
+		if (changed == 0)
+			return 0;
+	}
+
+	engine->expression = next;
+	engine_changed(engine);
+
+	/* Succeeded: the items are in. */
+	return 1;
+}
+
+/*
  * Puts a number in at the caret.
  */
 int
@@ -196,9 +248,11 @@ calc_engine_equals(
 	else
 		engine->undo[engine->undo_place].caret = engine->expression.caret;
 
-	/* Shows the answer. */
+	/* Shows the answer, and keeps it for "ans". */
 	engine->answered = 1;
 	engine->answer = value;
+	engine->has_last = 1;
+	engine->last = value;
 	engine->failure = CALC_OK;
 	engine->has_live = 0;
 	work = calc_expression_has_work(&engine->expression);
@@ -517,6 +571,56 @@ engine_takes_answer(
 
 	/* Succeeded: the key starts anew. */
 	return 0;
+}
+
+/* Starts the expression a key after "=" begins, from the answer where the key follows one. */
+static int
+engine_begin(
+	const struct calc_engine *engine,
+	const struct calc_item *first,
+	struct calc_expression *next)
+{
+	int takes;
+	int changed;
+
+	/* A closing parenthesis or an exponent has nothing to go on. */
+	if (first->kind == CALC_CLOSE || first->kind == CALC_EXPONENT)
+		return 0;
+
+	/* The answer goes in first when the key follows an operand. */
+	calc_expression_clear(next);
+	takes = engine_takes_answer((enum calc_kind)first->kind);
+	if (takes != 0) {
+		changed = calc_expression_insert_value(next, &engine->answer);
+		if (changed == 0)
+			return 0;
+	}
+
+	/* Succeeded: the items go on from here. */
+	return 1;
+}
+
+/* Puts one item of several in at the caret; CALC_VALUE stands for the last answer. */
+static int
+engine_put(
+	const struct calc_engine *engine,
+	struct calc_expression *expression,
+	const struct calc_item *item)
+{
+	int changed;
+
+	/* The last answer goes in as one value, when there is one. */
+	if (item->kind == CALC_VALUE) {
+		if (engine->has_last == 0)
+			return 0;
+		changed = calc_expression_insert_value(expression, &engine->last);
+		return changed;
+	}
+
+	/* Any other item follows the rules of its key. */
+	changed = calc_expression_insert(expression, (enum calc_kind)item->kind, item->detail);
+
+	return changed;
 }
 
 /* Takes away the item before (before not 0) or after the caret. */

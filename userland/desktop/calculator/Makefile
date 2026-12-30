@@ -21,6 +21,7 @@ CALCULATOR_SOURCES := \
 	userland/desktop/calculator/input.c \
 	userland/desktop/calculator/keypad.c \
 	userland/desktop/calculator/layout.c \
+	userland/desktop/calculator/names.c \
 	userland/desktop/calculator/engine.c \
 	userland/desktop/calculator/history.c \
 	userland/desktop/calculator/paste.c \

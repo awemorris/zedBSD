@@ -39,6 +39,10 @@ struct calc_engine {
 	int has_live;
 	struct number live;
 
+	/* The answer of the last "=", for "ans". */
+	int has_last;
+	struct number last;
+
 	/* The expressions taken back and those before: undo[0] to undo[undo_count - 1], the present one at undo_place. */
 	struct calc_expression undo[CALC_UNDO_MAX];
 	int undo_count;
@@ -53,6 +57,14 @@ int calc_engine_press(struct calc_engine *engine, enum calc_kind kind, unsigned 
 
 /* Presses the one key of both parentheses: closes one that is open after an operand, else opens. */
 int calc_engine_press_parenthesis(struct calc_engine *engine);
+
+/*
+ * Takes away the take items before the caret and puts items in there, as one
+ * change to take back: all or, with 0, nothing.  An item of the kind
+ * CALC_VALUE stands for the last answer.  After "=" with take 0 the first item
+ * decides whether the answer is gone on from, as calc_engine_press does.
+ */
+int calc_engine_press_items(struct calc_engine *engine, int take, const struct calc_item *items, int count);
 
 /* Puts a number in at the caret, as pressing its key would. */
 int calc_engine_insert_value(struct calc_engine *engine, const struct number *value);
