@@ -79,6 +79,9 @@ static const char *const card_rules[SM_RULE_COUNT] = { "CPU", "Memory", "Swap", 
 /* The most lines of the background's grid (the logical window holds 27). */
 #define SCENE_GRID_LINES	64U
 
+/* How much of its colour a stratum of the memory has: little enough that the pale words on it read (4.5 to 1). */
+#define STRATA_FILL		0.30f
+
 /* How long a value's slide takes, and how far it moves, in milliseconds and logical pixels. */
 #define SCENE_SLIDE_MS		180U
 #define SCENE_SLIDE_DISTANCE	4.0f
@@ -861,7 +864,7 @@ build_memory(
 		sm_draw_round(&app->scene, box->x + 18.0f * s, y, width, height, 6.0f * s, sm_rgb(TOKEN_BED, 1.0f), sm_rgb(TOKEN_EDGE_0, 1.0f));
 		if (share > 0.0f) {
 			sm_draw_round(&app->scene, box->x + 18.0f * s, y, fmaxf(width * fminf(share, 1.0f), 8.0f * s), height, 6.0f * s,
-				    sm_color_mix(sm_rgb(TOKEN_BED, 1.0f), colors[layer], 0.75f), sm_rgb(0, 0.0f));
+				    sm_color_mix(sm_rgb(TOKEN_BED, 1.0f), colors[layer], STRATA_FILL), sm_rgb(0, 0.0f));
 		}
 
 		/* Its name and amount. */
