@@ -15,8 +15,12 @@
  * holds the context once and, for a node's handle, the node: a wrapper the
  * page lets go takes its node with it, as far as nothing else in the graph
  * keeps the node, and the graph goes with its last handle, whatever order
- * they are finalized in.  The natives only check what a handle is and give
- * the graph's answer back; what an argument is to be is the script's to say.
+ * they are finalized in.  A buffer's handle holds its samples, which the
+ * heap is told of as they are outside it, and a wave's its wave; neither is
+ * of a context.  A channel's samples are lent to an ArrayBuffer of the page,
+ * which holds the buffer as long as it lives.  The natives only check what a
+ * handle is and give the graph's answer back; what an argument is to be is
+ * the script's to say.
  */
 
 /* This file holds its script values in registered slots only. */
