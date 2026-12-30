@@ -3089,6 +3089,7 @@ web_audio_decode_start(
 	unsigned char *bytes;
 	vm_value value;
 	size_t length;
+	size_t room;
 	double rate;
 	int is_object;
 	int detached;
@@ -3136,7 +3137,10 @@ web_audio_decode_start(
 	decoding = calloc(1, sizeof(*decoding));
 	if (decoding == NULL)
 		return ENOMEM;
-	decoding->bytes = malloc(length == 0U ? 1U : length);
+	room = length;
+	if (room == 0U)
+		room = 1U;
+	decoding->bytes = malloc(room);
 	if (decoding->bytes == NULL) {
 		free(decoding);
 		return ENOMEM;

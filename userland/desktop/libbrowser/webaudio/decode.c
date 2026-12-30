@@ -95,6 +95,7 @@ webaudio_decode(
 	int found;
 	int error;
 
+	/* Nothing is held yet. */
 	*buffer = NULL;
 	file = NULL;
 	decoder = NULL;

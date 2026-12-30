@@ -608,6 +608,8 @@ damaged(
 	unsigned char *copy;
 	size_t at;
 	size_t cut;
+	size_t room;
+	size_t span;
 	unsigned i;
 	int error;
 	unsigned decoded;
@@ -615,7 +617,10 @@ damaged(
 	/* Cut short, in a block of its own size so that reading past the end is seen. */
 	decoded = 0U;
 	for (cut = 0; cut <= 64U && cut <= file->size; cut++) {
-		copy = malloc(cut == 0U ? 1U : cut);
+		room = cut;
+		if (room == 0U)
+			room = 1U;
+		copy = malloc(room);
 		if (copy == NULL)
 			exit(2);
 		memcpy(copy, file->data, cut);
@@ -634,9 +639,10 @@ damaged(
 	srand(seed);
 	for (i = 0; i < 2000U; i++) {
 		memcpy(copy, file->data, file->size);
-		at = (size_t)rand() % file->size;
-		if ((i & 1U) == 0U)
-			at = (size_t)rand() % (file->size < 512U ? file->size : 512U);
+		span = file->size;
+		if ((i & 1U) == 0U && span > 512U)
+			span = 512U;
+		at = (size_t)rand() % span;
 		copy[at] = (unsigned char)(copy[at] ^ (1 + rand() % 255));
 		buffer = NULL;
 		error = webaudio_decode(copy, file->size, 48000.0, NULL, &buffer);
