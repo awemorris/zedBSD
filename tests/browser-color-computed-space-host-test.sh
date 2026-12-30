@@ -268,6 +268,34 @@ check('shadow transition starts as rgb()', /^rgb\((\d), \1, \1\) /.test(getCompu
 t.style.transition = 'none';
 check('shadow transition at its end', getComputedStyle(t).boxShadow, 'color(srgb 1 1 1) 0px 0px 0px 0px');
 
+/* A shadow taken from the parent with currentcolor in a color function is worked out again with the child's color. */
+var above = document.createElement('div');
+above.style.cssText = 'color: lime; box-shadow: 1px 1px color-mix(in srgb, currentcolor, red); ' +
+	'text-shadow: 1px 1px color-mix(in srgb, currentcolor, red), 2px 2px blue, 3px 3px color-mix(in srgb, currentcolor, blue); ' +
+	'filter: blur(1px) drop-shadow(1px 1px color-mix(in srgb, currentcolor, red)); ' +
+	'backdrop-filter: drop-shadow(1px 1px color-mix(in srgb, currentcolor, blue))';
+var below = document.createElement('div');
+below.style.cssText = 'color: blue; box-shadow: inherit; filter: inherit; backdrop-filter: inherit';
+var bare = document.createElement('div');
+above.appendChild(below);
+above.appendChild(bare);
+document.body.appendChild(above);
+check('box-shadow of the parent\'s color', getComputedStyle(above).boxShadow, 'color(srgb 0.5 0.5 0) 1px 1px 0px 0px');
+check('box-shadow: inherit worked out again', getComputedStyle(below).boxShadow, 'color(srgb 0.5 0 0.5) 1px 1px 0px 0px');
+check('filter: inherit worked out again', getComputedStyle(below).filter,
+	'blur(1px) drop-shadow(color(srgb 0.5 0 0.5) 1px 1px 0px)');
+check('backdrop-filter: inherit worked out again', getComputedStyle(below).backdropFilter,
+	'drop-shadow(color(srgb 0 0 1) 1px 1px 0px)');
+check('text-shadow inherited worked out again', getComputedStyle(below).textShadow,
+	'color(srgb 0.5 0 0.5) 1px 1px 0px, rgb(0, 0, 255) 2px 2px 0px, color(srgb 0 0 1) 3px 3px 0px');
+check('text-shadow inherited with the same color', getComputedStyle(bare).textShadow,
+	'color(srgb 0.5 0.5 0) 1px 1px 0px, rgb(0, 0, 255) 2px 2px 0px, color(srgb 0 0.5 0.5) 3px 3px 0px');
+above.style.color = 'red';
+check('text-shadow after the parent\'s color changes', getComputedStyle(bare).textShadow,
+	'color(srgb 1 0 0) 1px 1px 0px, rgb(0, 0, 255) 2px 2px 0px, color(srgb 0.5 0 0.5) 3px 3px 0px');
+check('box-shadow: inherit after the parent\'s color changes', getComputedStyle(below).boxShadow,
+	'color(srgb 0.5 0 0.5) 1px 1px 0px 0px');
+
 console.log('DONE ' + (failed === 0 ? 'PASS' : 'FAIL'));
 </script>
 </body>
@@ -275,7 +303,36 @@ HTML
 
 timeout 60 "$browser" --run --settle-ms=300 --width=800 --height=400 "$work/test.html" > "$work/test.out" 2>&1
 grep -E '^(FAIL|DONE) ' "$work/test.out"
-if grep -q '^DONE PASS$' "$work/test.out"; then
+
+# A child's text shadow and inherited box shadow are painted with the color worked out of the child's color.
+cat > "$work/paint.html" <<'HTML'
+<!DOCTYPE html><meta charset="utf-8"><title>shadow paint</title>
+<body style="margin: 0; background: white">
+<div style="color: lime; text-shadow: 200px 0 color-mix(in srgb, currentcolor, red); font: bold 60px/80px sans-serif">
+<div style="color: blue">MMM</div></div>
+<div style="color: lime; box-shadow: 200px 0 color-mix(in srgb, currentcolor, red); width: 60px">
+<div style="color: blue; box-shadow: inherit; height: 60px"></div></div>
+HTML
+timeout 60 "$browser" --render --output="$work/paint.ppm" --width=400 --height=140 "$work/paint.html" > "$work/paint.out" 2>&1
+painted=$(/usr/bin/python3 -I - "$work/paint.ppm" <<'PY'
+import sys
+data = open(sys.argv[1], 'rb').read()
+parts = data.split(None, 4)
+width, height, pixels = int(parts[1]), int(parts[2]), parts[4]
+def count(top, bottom):
+    found = 0
+    for y in range(top, bottom):
+        for x in range(200, width):
+            red, green, blue = pixels[(y * width + x) * 3:(y * width + x) * 3 + 3]
+            if abs(red - 128) <= 1 and green <= 1 and abs(blue - 128) <= 1:
+                found += 1
+    return found
+print('PASS' if count(0, 80) > 50 and count(80, 140) > 3000 else 'FAIL %d %d' % (count(0, 80), count(80, 140)))
+PY
+)
+echo "painted shadows: $painted"
+
+if grep -q '^DONE PASS$' "$work/test.out" && [ "$painted" = PASS ]; then
 	echo "$name: PASS"
 	exit 0
 fi

@@ -1982,6 +1982,10 @@ static void cascade_spaced_copy(struct css_engine *engine, struct css_style *sty
 static void cascade_shadow_spaced(struct css_engine *engine, struct css_style *style, int slot, const struct css_declared_shadow *declared);
 static int cascade_formula_attach(struct css_engine *engine, int property, int quirks, const struct css_token *tokens, size_t count, uint32_t with, struct css_declaration *declarations, size_t made, struct wb_arena *scratch);
 static uint32_t *cascade_slot_color(struct css_style *style, int slot);
+static const uint32_t *cascade_shadow_place(const struct css_style *style, int slot);
+static int cascade_shadow_recolor(struct css_engine *engine, struct css_style *style, int slot, uint32_t color);
+static struct css_spaced_color *cascade_formula_node(struct css_engine *engine, struct css_color_formula *shape, int item, uint32_t packed, const struct css_spaced_color *spaced, uint32_t with, struct wb_arena *scratch);
+static int cascade_formula_value(const struct css_value *value, int item, uint32_t *packed, const struct css_spaced_color **spaced);
 static int cascade_formula_color(struct css_engine *engine, const struct css_color_formula *formula, uint32_t with, struct css_spaced_color *color, struct wb_arena *scratch);
 static int cascade_formulas_inherited(struct css_engine *engine, struct css_style *style, struct wb_arena *scratch);
 static const struct css_spaced_color *cascade_spaced_inherited(struct css_engine *engine, const struct css_spaced_color *list);
@@ -19270,7 +19274,10 @@ cascade_resolve_pending(
 	return 0;
 }
 
-/* Gives the color declarations that a value with currentcolor in a color function made the formula they are worked out of again with. */
+/*
+ * Gives the color declarations, and the shadows of the lists, that a value with currentcolor in a color function made the
+ * formula they are worked out of again with.
+ */
 static int
 cascade_formula_attach(
 	struct css_engine *engine,
@@ -19284,12 +19291,16 @@ cascade_formula_attach(
 	struct wb_arena *scratch)
 {
 	struct css_color_formula shape;
-	const struct css_color_formula *formula;
+	struct css_shadow_list *shadows;
+	struct css_filter_list *filters;
+	struct css_declared_shadow *shadow;
 	struct css_spaced_color *node;
+	struct css_value *value;
 	struct wb_units text;
 	const uint16_t *kept;
 	size_t length;
 	size_t index;
+	size_t item;
 	int error;
 
 	/* The value's text, kept by the engine: the same text of a property gives the same formula. */
@@ -19307,38 +19318,100 @@ cascade_formula_attach(
 	if (kept == NULL)
 		return ENOMEM;
 
+	/* Zeroed first, so that the same formula has the same bytes. */
+	memset(&shape, 0, sizeof(shape));
+	shape.text = kept;
+	shape.length = length;
+	shape.property = property;
+	shape.quirks = quirks;
+
 	/* Each color declared gets a node with its formula, with the space it was written in when it has one. */
 	for (index = 0; index < made; index++) {
-		if (declarations[index].value.kind != CSS_VALUE_COLOR)
-			continue;
-
-		/* Zeroed first, so that the same formula has the same bytes. */
-		memset(&shape, 0, sizeof(shape));
-		shape.text = kept;
-		shape.length = length;
-		shape.property = property;
+		value = &declarations[index].value;
 		shape.longhand = declarations[index].property;
-		shape.quirks = quirks;
-		formula = cascade_keep(engine, &shape, sizeof(shape));
-		if (formula == NULL)
-			return ENOMEM;
-		node = wb_arena_alloc(scratch, sizeof(*node));
-		if (node == NULL)
-			return ENOMEM;
-		memset(node, 0, sizeof(*node));
-		if (declarations[index].value.spaced != NULL && declarations[index].value.spaced->packed == declarations[index].value.color) {
-			*node = *declarations[index].value.spaced;
-		} else {
-			node->packed = declarations[index].value.color;
-			node->space = -1;
+		if (value->kind == CSS_VALUE_COLOR) {
+			node = cascade_formula_node(engine, &shape, 0, value->color, value->spaced, with, scratch);
+			if (node == NULL)
+				return ENOMEM;
+			value->spaced = node;
+		} else if (value->kind == CSS_VALUE_SHADOWS && value->shadows != NULL) {
+			/* A list is copied: the one declared may be shared.  A shadow of currentcolor itself is color's already. */
+			shadows = wb_arena_alloc(scratch, sizeof(*shadows));
+			if (shadows == NULL)
+				return ENOMEM;
+			*shadows = *value->shadows;
+			for (item = 0; item < shadows->count; item++) {
+				shadow = &shadows->shadows[item];
+				if (shadow->color == CSS_CURRENT_COLOR)
+					continue;
+				node = cascade_formula_node(engine, &shape, (int)item, shadow->color, shadow->spaced, with, scratch);
+				if (node == NULL)
+					return ENOMEM;
+				shadow->spaced = node;
+			}
+			value->shadows = shadows;
+		} else if (value->kind == CSS_VALUE_FILTERS && value->filters != NULL) {
+			/* The drop shadows of a filter list, the same way. */
+			filters = wb_arena_alloc(scratch, sizeof(*filters));
+			if (filters == NULL)
+				return ENOMEM;
+			*filters = *value->filters;
+			for (item = 0; item < filters->count; item++) {
+				shadow = &filters->filters[item].shadow;
+				if (filters->filters[item].kind != CSS_FILTER_DROP_SHADOW || shadow->color == CSS_CURRENT_COLOR)
+					continue;
+				node = cascade_formula_node(engine, &shape, (int)item, shadow->color, shadow->spaced, with, scratch);
+				if (node == NULL)
+					return ENOMEM;
+				shadow->spaced = node;
+			}
+			value->filters = filters;
 		}
-		node->formula = formula;
-		node->with = with;
-		declarations[index].value.spaced = node;
 	}
 
 	/* Succeeded: the colors carry their formula. */
 	return 0;
+}
+
+/*
+ * Makes the node of one color of a formula (item: which shadow or filter function of a list it is), in the scratch arena;
+ * NULL when memory runs out.
+ */
+static struct css_spaced_color *
+cascade_formula_node(
+	struct css_engine *engine,
+	struct css_color_formula *shape,
+	int item,
+	uint32_t packed,
+	const struct css_spaced_color *spaced,
+	uint32_t with,
+	struct wb_arena *scratch)
+{
+	const struct css_color_formula *formula;
+	struct css_spaced_color *node;
+
+	/* The formula of this item, kept by the engine. */
+	shape->item = item;
+	formula = cascade_keep(engine, shape, sizeof(*shape));
+	if (formula == NULL)
+		return NULL;
+
+	/* The node: the space the color was written in when it has one. */
+	node = wb_arena_alloc(scratch, sizeof(*node));
+	if (node == NULL)
+		return NULL;
+	memset(node, 0, sizeof(*node));
+	if (spaced != NULL && spaced->packed == packed) {
+		*node = *spaced;
+	} else {
+		node->packed = packed;
+		node->space = -1;
+	}
+	node->formula = formula;
+	node->with = with;
+
+	/* Succeeded: the color's node. */
+	return node;
 }
 
 /* One term of a calculated length: its coefficient times its unit's scale, or zero for a unit the sum lacks. */
@@ -38050,7 +38123,7 @@ cascade_spaced_copy(
 	/* A formula of the color the style took (not a stale one), worked out with another color, is worked out again. */
 	if (color != NULL && color->formula != NULL && color->with != style->color) {
 		packed = cascade_slot_color(style, slot);
-		if (*packed == color->packed) {
+		if (packed != NULL && *packed == color->packed) {
 			wb_arena_init(&scratch, 0);
 			error = cascade_formula_color(engine, color->formula, style->color, &made, &scratch);
 			wb_arena_release(&scratch);
@@ -38064,12 +38137,17 @@ cascade_spaced_copy(
 	cascade_spaced_replace(engine, style, slot, color);
 }
 
-/* Gives the style's 8-bit color of a slot. */
+/* Gives the style's 8-bit color of a property's slot (NULL for a shadow's slot, whose color is in a list). */
 static uint32_t *
 cascade_slot_color(
 	struct css_style *style,
 	int slot)
 {
+	/* The places in the lists of shadows and of filter functions. */
+	if ((slot >= CSS_COLOR_SLOT_TEXT_SHADOW && slot < CSS_COLOR_SLOT_INHERITED_END) || slot >= CSS_COLOR_SLOT_BOX_SHADOW)
+		return NULL;
+
+	/* A property's own color. */
 	switch (slot) {
 	case CSS_COLOR_SLOT_TEXT_EMPHASIS:
 		return &style->text_emphasis_color;
@@ -38109,6 +38187,39 @@ cascade_slot_color(
 	}
 }
 
+/* Gives the color a declared value has for a formula (item: of a list's shadow or filter function); 0 when it has none. */
+static int
+cascade_formula_value(
+	const struct css_value *value,
+	int item,
+	uint32_t *packed,
+	const struct css_spaced_color **spaced)
+{
+	const struct css_declared_shadow *shadow;
+
+	/* A color of its own. */
+	if (value->kind == CSS_VALUE_COLOR) {
+		*packed = value->color;
+		*spaced = value->spaced;
+		return 1;
+	}
+
+	/* The item's shadow in a list of shadows, or in a filter list the item's drop-shadow(). */
+	shadow = NULL;
+	if (value->kind == CSS_VALUE_SHADOWS && value->shadows != NULL && (size_t)item < value->shadows->count)
+		shadow = &value->shadows->shadows[item];
+	if (value->kind == CSS_VALUE_FILTERS && value->filters != NULL && (size_t)item < value->filters->count &&
+	    value->filters->filters[item].kind == CSS_FILTER_DROP_SHADOW)
+		shadow = &value->filters->filters[item].shadow;
+	if (shadow == NULL)
+		return 0;
+
+	/* Succeeded: the shadow's color. */
+	*packed = shadow->color;
+	*spaced = shadow->spaced;
+	return 1;
+}
+
 /* Works a formula out with a color: *color is the color of its longhand, with the formula in it.  Returns 0, EINVAL for no color or ENOMEM. */
 static int
 cascade_formula_color(
@@ -38119,11 +38230,14 @@ cascade_formula_color(
 	struct wb_arena *scratch)
 {
 	struct css_declaration expanded[CASCADE_EXPANSION_MAX];
+	const struct css_spaced_color *spaced;
 	struct css_parse parse;
 	struct css_token *tokens;
 	size_t count;
 	size_t made;
 	size_t index;
+	uint32_t packed;
+	int found;
 	int error;
 
 	/* The formula's tokens (without the tokenizer's end of file), currentcolor in its color functions this color. */
@@ -38147,15 +38261,18 @@ cascade_formula_color(
 
 	/* The formula's longhand among the declarations made (a logical one stays logical, as it was declared). */
 	for (index = 0; index < made; index++) {
-		if (expanded[index].property != formula->longhand || expanded[index].value.kind != CSS_VALUE_COLOR)
+		if (expanded[index].property != formula->longhand)
+			continue;
+		found = cascade_formula_value(&expanded[index].value, formula->item, &packed, &spaced);
+		if (!found)
 			continue;
 
 		/* Zeroed first; a color written in no space of its own has none. */
 		memset(color, 0, sizeof(*color));
-		if (expanded[index].value.spaced != NULL && expanded[index].value.spaced->packed == expanded[index].value.color) {
-			*color = *expanded[index].value.spaced;
+		if (spaced != NULL && spaced->packed == packed) {
+			*color = *spaced;
 		} else {
-			color->packed = expanded[index].value.color;
+			color->packed = packed;
 			color->space = -1;
 		}
 		color->formula = formula;
@@ -38169,7 +38286,10 @@ cascade_formula_color(
 	return EINVAL;
 }
 
-/* Works out again with its own color each formula of a style's colors that was worked out with another color. */
+/*
+ * Works out again with its own color each formula of a style's colors, those of its shadows included, that was worked out
+ * with another color.
+ */
 static int
 cascade_formulas_inherited(
 	struct css_engine *engine,
@@ -38178,6 +38298,7 @@ cascade_formulas_inherited(
 {
 	const struct css_spaced_color *color;
 	struct css_spaced_color made;
+	const uint32_t *shown;
 	uint32_t *packed;
 	int slot;
 	int error;
@@ -38192,18 +38313,133 @@ cascade_formulas_inherited(
 		if (color == NULL || color->formula == NULL || color->with == style->color)
 			continue;
 		packed = cascade_slot_color(style, slot);
-		if (*packed != color->packed)
+		shown = packed;
+		if (shown == NULL)
+			shown = cascade_shadow_place(style, slot);
+		if (shown == NULL || *shown != color->packed)
 			continue;
 		error = cascade_formula_color(engine, color->formula, style->color, &made, scratch);
 		if (error == ENOMEM)
 			return error;
 		if (error != 0)
 			continue;
-		*packed = made.packed;
+
+		/* The color in its field, or in its list. */
+		if (packed != NULL) {
+			*packed = made.packed;
+		} else {
+			error = cascade_shadow_recolor(engine, style, slot, made.packed);
+			if (error != 0)
+				return error;
+		}
 		cascade_spaced_replace(engine, style, slot, &made);
 	}
 
 	/* Succeeded: the inherited colors are the style's own. */
+	return 0;
+}
+
+/* Gives the 8-bit color at the place in a list of shadows or filters a slot stands for, or NULL when there is no such place. */
+static const uint32_t *
+cascade_shadow_place(
+	const struct css_style *style,
+	int slot)
+{
+	int item;
+
+	/* The text shadows. */
+	if (slot >= CSS_COLOR_SLOT_TEXT_SHADOW && slot < CSS_COLOR_SLOT_INHERITED_END) {
+		item = slot - CSS_COLOR_SLOT_TEXT_SHADOW;
+		if (item >= style->text_shadow_count)
+			return NULL;
+		return &style->text_shadows[item].color;
+	}
+
+	/* The box shadows. */
+	if (slot >= CSS_COLOR_SLOT_BOX_SHADOW && slot < CSS_COLOR_SLOT_FILTER_SHADOW) {
+		item = slot - CSS_COLOR_SLOT_BOX_SHADOW;
+		if (style->shadows == NULL || item >= style->shadow_count)
+			return NULL;
+		return &style->shadows[item].color;
+	}
+
+	/* The drop shadows of the filters, then of the backdrop filters. */
+	if (slot >= CSS_COLOR_SLOT_FILTER_SHADOW && slot < CSS_COLOR_SLOT_BACKDROP_SHADOW) {
+		item = slot - CSS_COLOR_SLOT_FILTER_SHADOW;
+		if (style->filters == NULL || item >= style->filter_count)
+			return NULL;
+		return &style->filters[item].color;
+	}
+	if (slot >= CSS_COLOR_SLOT_BACKDROP_SHADOW && slot < CSS_COLOR_SLOTS) {
+		item = slot - CSS_COLOR_SLOT_BACKDROP_SHADOW;
+		if (style->backdrop_filters == NULL || item >= style->backdrop_filter_count)
+			return NULL;
+		return &style->backdrop_filters[item].color;
+	}
+
+	/* A slot of a property's own color. */
+	return NULL;
+}
+
+/*
+ * Puts a color at the place of a shadow's slot, which cascade_shadow_place() found; a shared list is made again as a new
+ * shared value.  Returns 0 or ENOMEM.
+ */
+static int
+cascade_shadow_recolor(
+	struct css_engine *engine,
+	struct css_style *style,
+	int slot,
+	uint32_t color)
+{
+	struct css_shadow shadows[CSS_SHADOWS];
+	struct css_filter filters[CSS_FILTERS];
+	const struct css_shadow *kept_shadows;
+	const struct css_filter *kept_filters;
+	const struct css_filter **list;
+	int count;
+	int item;
+	int error;
+
+	/* The text shadows are the style's own. */
+	if (slot >= CSS_COLOR_SLOT_TEXT_SHADOW && slot < CSS_COLOR_SLOT_INHERITED_END) {
+		style->text_shadows[slot - CSS_COLOR_SLOT_TEXT_SHADOW].color = color;
+		return 0;
+	}
+
+	/* The box shadows. */
+	if (slot < CSS_COLOR_SLOT_FILTER_SHADOW) {
+		count = style->shadow_count < CSS_SHADOWS ? style->shadow_count : CSS_SHADOWS;
+		memset(shadows, 0, sizeof(shadows));
+		memcpy(shadows, style->shadows, (size_t)count * sizeof(shadows[0]));
+		shadows[slot - CSS_COLOR_SLOT_BOX_SHADOW].color = color;
+		error = cascade_intern_shadows(engine, shadows, count, &kept_shadows);
+		if (error != 0)
+			return error;
+		style->shadows = kept_shadows;
+		return 0;
+	}
+
+	/* The filters or the backdrop filters. */
+	if (slot < CSS_COLOR_SLOT_BACKDROP_SHADOW) {
+		item = slot - CSS_COLOR_SLOT_FILTER_SHADOW;
+		list = &style->filters;
+		count = style->filter_count;
+	} else {
+		item = slot - CSS_COLOR_SLOT_BACKDROP_SHADOW;
+		list = &style->backdrop_filters;
+		count = style->backdrop_filter_count;
+	}
+	if (count > CSS_FILTERS)
+		count = CSS_FILTERS;
+	cascade_filters_copy(filters, *list, count);
+	filters[item].color = color;
+	error = cascade_intern_filters(engine, filters, count, &kept_filters);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the list has the color. */
+	*list = kept_filters;
 	return 0;
 }
 
