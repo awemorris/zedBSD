@@ -65,6 +65,18 @@ VM_RAW_OPERATION(UNREACHABLE, 1, "-")
 VM_RAW_OPERATION(CALL, 3, "C")
 VM_RAW_OPERATION(CALL_WIDE, 5, "C")
 
+/*
+ * Calls through a table: the function is the table's item at the index in a
+ * number register, of the function type of the number.  CALL_INDIRECT: a and
+ * the second word as CALL's, the third the index's register (the high half
+ * zero), the fourth the type, the fifth the table.  CALL_INDIRECT_WIDE: a and
+ * the second and third words as CALL_WIDE's, the fourth the first register of
+ * the references and the index's register, the fifth the type, the sixth the
+ * table.
+ */
+VM_RAW_OPERATION(CALL_INDIRECT, 5, "C")
+VM_RAW_OPERATION(CALL_INDIRECT_WIDE, 6, "C")
+
 /* Values.  SELECT takes the first of its two registers when the third is not zero, the second when it is. */
 VM_RAW_OPERATION(MOVE, 2, "d r-")
 VM_RAW_OPERATION(CONST32, 2, "d I")
@@ -169,6 +181,103 @@ VM_RAW_OPERATION(STORE64, 3, "- rr I")
 VM_RAW_OPERATION(MEMORY_SIZE, 1, "d")
 
 /*
+ * f32 and f64 (vm/raw-float.h).  The names are the module's (wasm/opcodes.inc);
+ * reinterpret, const, load and store of them have no operation of their own,
+ * for the bits stay as they are in a register.
+ */
+VM_RAW_OPERATION(F32_ABS, 2, "d r-")
+VM_RAW_OPERATION(F32_NEG, 2, "d r-")
+VM_RAW_OPERATION(F32_CEIL, 2, "d r-")
+VM_RAW_OPERATION(F32_FLOOR, 2, "d r-")
+VM_RAW_OPERATION(F32_TRUNC, 2, "d r-")
+VM_RAW_OPERATION(F32_NEAREST, 2, "d r-")
+VM_RAW_OPERATION(F32_SQRT, 2, "d r-")
+VM_RAW_OPERATION(F32_ADD, 2, "d rr")
+VM_RAW_OPERATION(F32_SUB, 2, "d rr")
+VM_RAW_OPERATION(F32_MUL, 2, "d rr")
+VM_RAW_OPERATION(F32_DIV, 2, "d rr")
+VM_RAW_OPERATION(F32_MIN, 2, "d rr")
+VM_RAW_OPERATION(F32_MAX, 2, "d rr")
+VM_RAW_OPERATION(F32_COPYSIGN, 2, "d rr")
+VM_RAW_OPERATION(F32_EQ, 2, "d rr")
+VM_RAW_OPERATION(F32_NE, 2, "d rr")
+VM_RAW_OPERATION(F32_LT, 2, "d rr")
+VM_RAW_OPERATION(F32_GT, 2, "d rr")
+VM_RAW_OPERATION(F32_LE, 2, "d rr")
+VM_RAW_OPERATION(F32_GE, 2, "d rr")
+VM_RAW_OPERATION(F64_ABS, 2, "d r-")
+VM_RAW_OPERATION(F64_NEG, 2, "d r-")
+VM_RAW_OPERATION(F64_CEIL, 2, "d r-")
+VM_RAW_OPERATION(F64_FLOOR, 2, "d r-")
+VM_RAW_OPERATION(F64_TRUNC, 2, "d r-")
+VM_RAW_OPERATION(F64_NEAREST, 2, "d r-")
+VM_RAW_OPERATION(F64_SQRT, 2, "d r-")
+VM_RAW_OPERATION(F64_ADD, 2, "d rr")
+VM_RAW_OPERATION(F64_SUB, 2, "d rr")
+VM_RAW_OPERATION(F64_MUL, 2, "d rr")
+VM_RAW_OPERATION(F64_DIV, 2, "d rr")
+VM_RAW_OPERATION(F64_MIN, 2, "d rr")
+VM_RAW_OPERATION(F64_MAX, 2, "d rr")
+VM_RAW_OPERATION(F64_COPYSIGN, 2, "d rr")
+VM_RAW_OPERATION(F64_EQ, 2, "d rr")
+VM_RAW_OPERATION(F64_NE, 2, "d rr")
+VM_RAW_OPERATION(F64_LT, 2, "d rr")
+VM_RAW_OPERATION(F64_GT, 2, "d rr")
+VM_RAW_OPERATION(F64_LE, 2, "d rr")
+VM_RAW_OPERATION(F64_GE, 2, "d rr")
+
+/* The conversions, trapping and saturating. */
+VM_RAW_OPERATION(I32_TRUNC_F32_S, 2, "d r-")
+VM_RAW_OPERATION(I32_TRUNC_F32_U, 2, "d r-")
+VM_RAW_OPERATION(I32_TRUNC_F64_S, 2, "d r-")
+VM_RAW_OPERATION(I32_TRUNC_F64_U, 2, "d r-")
+VM_RAW_OPERATION(I64_TRUNC_F32_S, 2, "d r-")
+VM_RAW_OPERATION(I64_TRUNC_F32_U, 2, "d r-")
+VM_RAW_OPERATION(I64_TRUNC_F64_S, 2, "d r-")
+VM_RAW_OPERATION(I64_TRUNC_F64_U, 2, "d r-")
+VM_RAW_OPERATION(F32_CONVERT_I32_S, 2, "d r-")
+VM_RAW_OPERATION(F32_CONVERT_I32_U, 2, "d r-")
+VM_RAW_OPERATION(F32_CONVERT_I64_S, 2, "d r-")
+VM_RAW_OPERATION(F32_CONVERT_I64_U, 2, "d r-")
+VM_RAW_OPERATION(F32_DEMOTE_F64, 2, "d r-")
+VM_RAW_OPERATION(F64_CONVERT_I32_S, 2, "d r-")
+VM_RAW_OPERATION(F64_CONVERT_I32_U, 2, "d r-")
+VM_RAW_OPERATION(F64_CONVERT_I64_S, 2, "d r-")
+VM_RAW_OPERATION(F64_CONVERT_I64_U, 2, "d r-")
+VM_RAW_OPERATION(F64_PROMOTE_F32, 2, "d r-")
+VM_RAW_OPERATION(I32_TRUNC_SAT_F32_S, 2, "d r-")
+VM_RAW_OPERATION(I32_TRUNC_SAT_F32_U, 2, "d r-")
+VM_RAW_OPERATION(I32_TRUNC_SAT_F64_S, 2, "d r-")
+VM_RAW_OPERATION(I32_TRUNC_SAT_F64_U, 2, "d r-")
+VM_RAW_OPERATION(I64_TRUNC_SAT_F32_S, 2, "d r-")
+VM_RAW_OPERATION(I64_TRUNC_SAT_F32_U, 2, "d r-")
+VM_RAW_OPERATION(I64_TRUNC_SAT_F64_S, 2, "d r-")
+VM_RAW_OPERATION(I64_TRUNC_SAT_F64_U, 2, "d r-")
+
+/*
+ * memory.copy and memory.fill: a is where to, the second word the source or
+ * the byte, and the count.  Nothing is written unless every byte is in the
+ * memory.
+ */
+VM_RAW_OPERATION(MEMORY_COPY, 2, "r rr")
+VM_RAW_OPERATION(MEMORY_FILL, 2, "r rr")
+
+/*
+ * References.  REF_SELECT takes the first of its two registers when the number
+ * in the third is not zero; REF_FUNC gives the function of the number, which
+ * the host makes if it is not there yet (its code may stay a stub).
+ */
+VM_RAW_OPERATION(REF_MOVE, 2, "e s-")
+VM_RAW_OPERATION(REF_NULL, 1, "e")
+VM_RAW_OPERATION(REF_IS_NULL, 2, "d s-")
+VM_RAW_OPERATION(REF_SELECT, 3, "e ss r-")
+VM_RAW_OPERATION(REF_FUNC, 2, "e F")
+
+/* Reading a table: TABLE_GET's second word is the index's register and the result's. */
+VM_RAW_OPERATION(TABLE_GET, 3, "- re T")
+VM_RAW_OPERATION(TABLE_SIZE, 2, "d T")
+
+/*
  * The host's: MEMORY_GROW grows the memory by the pages in r and gives the old
  * size in pages, or -1, in a.  CALL_HOST calls the host's function of the
  * number in the second word with the unit's own arguments (numbers from
@@ -177,3 +286,20 @@ VM_RAW_OPERATION(MEMORY_SIZE, 1, "d")
  */
 VM_RAW_OPERATION(MEMORY_GROW, 2, "d r-")
 VM_RAW_OPERATION(CALL_HOST, 2, "C")
+
+/*
+ * The host's also: what changes a table, a global of references, or what of a
+ * segment is left.  The operands are in the order of the module's
+ * instruction: MEMORY_INIT and TABLE_INIT take where to (a), then where from
+ * and the count; TABLE_GROW gives the old size, or -1, in a.
+ */
+VM_RAW_OPERATION(MEMORY_INIT, 3, "r rr D")
+VM_RAW_OPERATION(DATA_DROP, 2, "- D")
+VM_RAW_OPERATION(TABLE_SET, 3, "- rs T")
+VM_RAW_OPERATION(TABLE_GROW, 3, "d rs T")
+VM_RAW_OPERATION(TABLE_FILL, 3, "r rs T")
+VM_RAW_OPERATION(TABLE_COPY, 4, "r rr T T")
+VM_RAW_OPERATION(TABLE_INIT, 4, "r rr T L")
+VM_RAW_OPERATION(ELEM_DROP, 2, "- L")
+VM_RAW_OPERATION(GLOBAL_GET_REF, 2, "e H")
+VM_RAW_OPERATION(GLOBAL_SET_REF, 2, "s H")

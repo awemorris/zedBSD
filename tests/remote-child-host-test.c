@@ -81,6 +81,9 @@ struct probe {
 };
 
 static int failures;
+
+/* The mark of the boot a START carries. */
+static const char *start_boot = "0123456789abcdef0123456789abcdef";
 static char self[PATH_MAX];
 static const char *home;
 
@@ -104,6 +107,11 @@ static void make_folder(const char *below);
 static int exists(const char *below);
 static void secret_path(const char *label, char *path);
 static int test_open(const struct rf_target *target, const struct rf_asker *asker, struct rf_call *call, void **server);
+static void steady(struct rf_info *info);
+static int test_look(void *server, struct rf_call *call, const char *path, int follow, struct rf_info *info);
+static int steady_name(void *context, const char *name, const struct rf_info *info);
+static int test_list(void *server, struct rf_call *call, const char *path, int (*each)(void *context, const char *name, const struct rf_info *info), void *context);
+static int test_open_file(void *server, struct rf_call *call, const char *path, unsigned flags, unsigned mode, struct rf_info *info, struct rf_file **file);
 static void *reader_main(void *argument);
 static int child_program(const char *mode);
 static void spawn_probe(struct probe *probe, const char *mode, const char *id);
@@ -132,6 +140,90 @@ static void test_forget(void);
 static void test_bad_start(void);
 static void test_children(void);
 static void test_takeover(void);
+static void test_boot(void);
+static void reader_open(struct userfs_session *session);
+
+/*
+ * Every child is a new process with a fake server of its own, whose change
+ * times are the time it was made; they are not told, as a real server's would
+ * not move between two children.
+ */
+static void
+steady(
+	struct rf_info *info)
+{
+	info->known &= ~(unsigned)RF_INFO_CHANGED;
+}
+
+static int
+test_look(
+	void *server,
+	struct rf_call *call,
+	const char *path,
+	int follow,
+	struct rf_info *info)
+{
+	int error;
+
+	error = rf_fake_backend.look(server, call, path, follow, info);
+	if (error == 0)
+		steady(info);
+	return error;
+}
+
+/* What a list passes a name on with. */
+struct names {
+	int (*each)(void *context, const char *name, const struct rf_info *info);
+	void *context;
+};
+
+static int
+steady_name(
+	void *context,
+	const char *name,
+	const struct rf_info *info)
+{
+	struct names *names;
+	struct rf_info told;
+
+	names = context;
+	told = *info;
+	steady(&told);
+	return names->each(names->context, name, &told);
+}
+
+static int
+test_list(
+	void *server,
+	struct rf_call *call,
+	const char *path,
+	int (*each)(void *context, const char *name, const struct rf_info *info),
+	void *context)
+{
+	struct names names;
+
+	names.each = each;
+	names.context = context;
+	return rf_fake_backend.list(server, call, path, steady_name, &names);
+}
+
+static int
+test_open_file(
+	void *server,
+	struct rf_call *call,
+	const char *path,
+	unsigned flags,
+	unsigned mode,
+	struct rf_info *info,
+	struct rf_file **file)
+{
+	int error;
+
+	error = rf_fake_backend.open_file(server, call, path, flags, mode, info, file);
+	if (error == 0 && info != NULL)
+		steady(info);
+	return error;
+}
 
 /* The test's own list of protocols: the fake one behind questions. */
 const struct rf_backend *
@@ -143,6 +235,9 @@ rf_backend_find(
 	test_backend = rf_fake_backend;
 	test_backend.scheme = "sftp";
 	test_backend.open = test_open;
+	test_backend.look = test_look;
+	test_backend.list = test_list;
+	test_backend.open_file = test_open_file;
 	return &test_backend;
 }
 
@@ -262,6 +357,7 @@ main(
 	test_bad_start();
 	test_children();
 	test_takeover();
+	test_boot();
 
 	expect("no password in what the children said", holds_password(heard, heard_length) == 0);
 	scan_tree(".local");
@@ -534,6 +630,13 @@ reader_main(
 	while (read_text("read-request", directory, sizeof(directory)) == 0)
 		pause_ms(20);
 	write_text("read-request", "");
+	if (strncmp(directory, "open ", 5) == 0) {
+		error = fake_session_wait(directory + 5, &session);
+		if (error == 0)
+			reader_open(session);
+		return NULL;
+	}
+
 	error = fake_session_wait(directory, &session);
 	if (error != 0)
 		return NULL;
@@ -635,7 +738,7 @@ send_start(
 	rf_registration_to_json(entry, server);
 	mj_attach(body, "server", server);
 	ol_json_set_text(body, "use", use);
-	ol_json_set_text(body, "boot", "0123456789abcdef0123456789abcdef");
+	ol_json_set_text(body, "boot", start_boot);
 	ol_json_set_boolean(body, "answers", answers);
 	ol_json_set_boolean(body, "forget_folder", folder);
 	ol_json_set_boolean(body, "forget_secret", secret);
@@ -1535,4 +1638,82 @@ test_takeover(
 	expect("the old one ended", kill(first, 0) != 0);
 	expect("the lock is the new one's", read_text(lock, text, sizeof(text)) != 0 && atol(text) != (long)first);
 	close_keeper();
+}
+
+/* Opens docs/a.txt in the child's mount and tells whether every byte was there, and the bytes. */
+static void
+reader_open(
+	struct userfs_session *session)
+{
+	struct fake_file *file;
+	char bytes[32];
+	char result[128];
+	size_t got;
+	int present;
+	int error;
+
+	file = NULL;
+	present = 0;
+	got = 0;
+	error = fake_open(session, "docs/a.txt", 0U, &file);
+	if (error == 0) {
+		present = fake_present(file);
+		error = fake_read(file, 0, bytes, sizeof(bytes) - 1U, &got);
+		fake_close(file);
+	}
+
+	bytes[got] = '\0';
+	snprintf(result, sizeof(result), "%d %d %s", error, present, bytes);
+	write_text("read-result", result);
+}
+
+/*
+ * A child started again with the mark of the same boot uses the copy it had;
+ * after a restart of the machine it does not.  A mark that is not one ends a
+ * serving child.
+ */
+static void
+test_boot(
+	void)
+{
+	static const struct {
+		const char *boot;
+		const char *result;
+	} rounds[] = {
+		{ "0123456789abcdef0123456789abcdef", "0 0 hello" },
+		{ "0123456789abcdef0123456789abcdef", "0 1 hello" },
+		{ "fedcba9876543210fedcba9876543210", "0 0 hello" }
+	};
+	struct rf_registration entry;
+	struct probe probe;
+	char request[PATH_MAX + 8];
+	char text[128];
+	int64_t end;
+	unsigned round;
+
+	fill(&entry, "00000000000000e7", "copies", "open-e7");
+	for (round = 0; round < sizeof(rounds) / sizeof(rounds[0]); round++) {
+		start_boot = rounds[round].boot;
+		write_text("reader", "1");
+		write_text("read-result", "");
+		spawn_probe(&probe, "--serve", entry.id);
+		send_start(&probe, &entry, "serve", 0, 0, 0);
+		end = now_ms() + 10000;
+		while (probe.path[0] == '\0' && now_ms() < end)
+			pump(&probe, 50);
+		snprintf(request, sizeof(request), "open %s", probe.path);
+		write_text("read-request", request);
+		end = now_ms() + 5000;
+		while (read_text("read-result", text, sizeof(text)) == 0 && now_ms() < end)
+			pump(&probe, 50);
+		expect_text("a copy of this boot", read_text("read-result", text, sizeof(text)) != 0 ? text : "", rounds[round].result);
+		send_how(&probe, "now");
+		expect_number("exit", finish(&probe, 10000), 0);
+	}
+
+	start_boot = "0123";
+	spawn_probe(&probe, "--serve", entry.id);
+	send_start(&probe, &entry, "serve", 0, 0, 0);
+	expect_number("a mark that is not one", finish(&probe, 10000), 78);
+	start_boot = "0123456789abcdef0123456789abcdef";
 }

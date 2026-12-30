@@ -29,6 +29,7 @@
 struct cl_account;
 struct cl_write;
 struct cl_fetch;
+struct cl_numbers;
 struct cl_settle;			/* one write to be settled; mount-write.c's */
 struct userfs_attr;
 struct userfs_call;
@@ -48,6 +49,7 @@ struct cl_mount {
 	struct cl_open *opens;		/* the contents the kernel has, newest first */
 	struct cl_open *jobs;		/* files fetched for the user that the kernel does not have (content 0) */
 	int held;			/* the account's writes are stopped: every writing request answers EROFS */
+	struct cl_numbers *numbers;	/* set by cl_mount_numbers; NULL: the folders' numbers are not noted */
 	struct cl_settle *settles;	/* guarded by lock, as is everything below */
 	uint64_t settling;		/* the file the settling thread works on, or 0 */
 	int closing;

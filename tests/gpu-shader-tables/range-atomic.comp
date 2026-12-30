@@ -1,0 +1,16 @@
+#version 450
+// The ranges and the atomics of storage buffers whose addresses share a register.
+// Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0, std430) buffer A { uint v[]; } a;
+layout(set = 0, binding = 1, std430) buffer B { uint v[]; } b;
+layout(set = 0, binding = 2, std430) buffer C { uint v[]; } c;
+layout(set = 0, binding = 3, std430) buffer D { uint v[]; } d;
+layout(set = 0, binding = 4, std430) buffer E { uint v[]; } e;
+void main()
+{
+	uint x = gl_GlobalInvocationID.x;
+	uint r = uint(a.v.length()) + uint(b.v.length()) * 3u + uint(d.v.length()) * 5u;
+	r += atomicAdd(b.v[0], 1u) + atomicCompSwap(d.v[1], x, c.v[x]);
+	e.v[x] = r;
+}

@@ -27,7 +27,8 @@ printf '#include "%s/include/uapi/userfs.h"\n' "$ROOT" > "$OUT/shim/uapi/userfs.
 FLAGS="-std=c17 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -O1 -pthread -I$ROOT -I$OUT/shim -Wl,--wrap=userfs_session_open,--wrap=userfs_session_close"
 DIR=$ROOT/userland/desktop/remotefiles
 SOURCES="$ROOT/tests/remote-mount-host-test.c $ROOT/tests/remote-backend-fake.c $ROOT/tests/cloud-kernel-fake.c
-	$DIR/mount.c $DIR/folder.c $DIR/server.c $DIR/work.c $DIR/node.c $DIR/call.c $DIR/names.c"
+	$DIR/mount.c $DIR/content.c $DIR/folder.c $DIR/server.c $DIR/work.c $DIR/node.c $DIR/cache.c $DIR/cache-map.c
+	$DIR/units.c $DIR/call.c $DIR/names.c"
 
 # shellcheck disable=SC2086
 "$CC" $FLAGS -fsanitize=address,undefined -fno-sanitize-recover=all $SOURCES -o "$OUT/remote-mount-asan"
