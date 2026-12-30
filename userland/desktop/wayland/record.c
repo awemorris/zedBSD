@@ -241,9 +241,10 @@ static const char *record_reason(int error);
 static int64_t record_now_ns(void);
 
 /*
- * The person's Shift+Super+R: starts a recording, gives a waiting or counting
- * one up, or stops the running one.  Nothing happens while one ends, nor on
- * the login and lock screens.
+ * The person's Shift+Super+R or the status panel's row: opens or closes the
+ * recording's panel, gives a waiting or counting recording up, or stops the
+ * running one.  Nothing happens while one ends, nor on the login and lock
+ * screens.
  */
 void
 kwl_record_toggle(
@@ -254,10 +255,15 @@ kwl_record_toggle(
 	if (server->greeter || server->locked)
 		return;
 
-	/* The key starts a recording, gives a waiting or counting one up, or stops a running one. */
+	/* An open panel closes. */
+	if (kwl_record_panel_is_open()) {
+		kwl_record_panel_dismiss(server, why);
+		return;
+	}
+
+	/* It opens the panel, gives a waiting or counting one up, or stops a running one. */
 	if (record_view.state == RECORD_STATE_OFF) {
-		memset(&record_view.choice, 0, sizeof(record_view.choice));
-		record_start(server, why);
+		kwl_record_panel_open(server, why);
 		return;
 	}
 	if (record_view.state == RECORD_STATE_WAITING || record_view.state == RECORD_STATE_COUNTING) {
@@ -720,6 +726,9 @@ void
 kwl_record_output_changed(
 	struct kwl_server *server)
 {
+	/* The panel's place is gone with the display's arrangement. */
+	kwl_record_panel_dismiss(server, "output");
+
 	/* A waiting start takes the output as it is once it is open. */
 	if (record_view.state == RECORD_STATE_WAITING)
 		return;

@@ -6,8 +6,8 @@
  */
 
 /*
- * The screen's recording as the compositor runs it: a recording begins with
- * what was chosen, /usr/libexec/keiland-recorder is started and a count of
+ * The screen's recording as the compositor runs it: a panel chooses what a
+ * recording takes (record-panel.c), a recording begins with that, /usr/libexec/keiland-recorder is started and a count of
  * three shows; once the count is over the frames drawn are copied into the
  * slots the recorder gives (record-pictures.c), and Shift+Super+R, a change of
  * the output or a lost GPU ends it.  The file is the recorder's; the
@@ -71,5 +71,21 @@ void kwl_record_finish(struct kwl_server *server);
  */
 int kwl_record_available(struct kwl_server *server);
 void kwl_record_probe(struct kwl_server *server);
+
+/*
+ * The recording's panel and the count of three (record-panel.c), on the
+ * display that has the bar.
+ */
+void kwl_record_panel_open(struct kwl_server *server, const char *via);
+void kwl_record_panel_dismiss(struct kwl_server *server, const char *via);
+int kwl_record_panel_is_open(void);
+unsigned kwl_record_panel_open_output(void);
+int kwl_record_panel_showing(void);
+int kwl_record_panel_box(struct kwl_server *server, struct kwl_overlay_box *box);
+void kwl_record_panel_draw(struct kwl_server *server, struct kwl_list *command);
+int kwl_record_panel_button(struct kwl_server *server, uint32_t button, uint32_t state);
+int kwl_record_panel_motion(struct kwl_server *server);
+int kwl_record_panel_key(struct kwl_server *server, uint32_t key, uint32_t state);
+void kwl_record_panel_tick(struct kwl_server *server);
 
 #endif

@@ -3665,7 +3665,8 @@ enum kwl_bar_popup {
 	KWL_BAR_POPUP_ARRANGE,
 	KWL_BAR_POPUP_NOTIFY_LOG,
 	KWL_BAR_POPUP_POWER,
-	KWL_BAR_POPUP_CLOUD
+	KWL_BAR_POPUP_CLOUD,
+	KWL_BAR_POPUP_RECORD
 };
 
 void kwl_status_panel_place(struct kwl_server *server, unsigned slot, int32_t x, int32_t top, int32_t width, int32_t right);

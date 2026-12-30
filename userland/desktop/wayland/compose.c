@@ -5399,6 +5399,9 @@ compose_record(
 
 			/* The open status popups over the bar and the windows (plain-shell.c). */
 			kwl_plain_shell_draw_popups(server, command);
+
+			/* The screen recording's panel or count, over fullscreen windows too (record-panel.c). */
+			kwl_record_panel_draw(server, command);
 		}
 
 		/* The input method's candidate window over the windows and their popups, in both looks (input-method.c). */

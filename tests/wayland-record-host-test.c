@@ -78,6 +78,10 @@ static int probe_refused;
 /* Whether the sound service is played as reached. */
 static unsigned sound_reachable = 1U;
 
+/* The panel, played: whether it is open and how often it was opened. */
+static int panel_open;
+static unsigned panel_opens;
+
 /* The last recorder's process ID; each spawn has its own, as processes do. */
 static pid_t last_pid = 4000;
 static int spawn_refused;
@@ -266,6 +270,8 @@ reset(void)
 	release_answer = 0;
 	sends_waiting = 0U;
 	sound_reachable = 1U;
+	panel_open = 0;
+	panel_opens = 0U;
 }
 
 /* Reads every message the compositor sent, and notices its end of the socket. */
@@ -469,12 +475,24 @@ check_refusals(void)
 	server->greeter = 0U;
 	server->locked = 1U;
 	kwl_record_toggle(server, "test");
-	expect(spawns == 0U && told == 0U && !kwl_record_busy(), "the greeter and the lock screen record nothing");
+	expect(spawns == 0U && told == 0U && !kwl_record_busy() && panel_opens == 0U, "the greeter and the lock screen record nothing");
+
+	/* The key with nothing recorded opens the panel, and pressed again closes it. */
+	reset();
+	kwl_record_toggle(server, "test");
+	expect(panel_opens == 1U && panel_open != 0 && spawns == 0U, "the key opens the panel");
+	kwl_record_toggle(server, "test");
+	expect(panel_open == 0 && panel_opens == 1U && !kwl_record_busy(), "and closes it");
+
+	/* A change of the output closes the panel. */
+	panel_open = 1;
+	kwl_record_output_changed(server);
+	expect(panel_open == 0, "a change of the output closes the panel");
 
 	/* A display whose frames cannot be copied. */
 	reset();
 	compose->readback = 0U;
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	expect(spawns == 0U && !kwl_record_busy(), "no start without readback");
 	expect(strcmp(told_title, "Recording not started") == 0 && strcmp(told_body, "This display cannot be captured.") == 0,
 	    "the display is told as not captured");
@@ -482,14 +500,14 @@ check_refusals(void)
 	/* A system without the recorder. */
 	reset();
 	recorder_missing = 1;
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	expect(spawns == 0U && !kwl_record_busy(), "no start without the recorder");
 	expect(strcmp(told_body, "Screen recording is not available on this device yet.") == 0, "the missing recorder is told");
 
 	/* A spawn refused at once. */
 	reset();
 	spawn_refused = EAGAIN;
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	expect(!kwl_record_busy() && told == 1U && strcmp(told_title, "Recording not started") == 0, "a refused spawn ends the start");
 
 	/* The panel's begin says why nothing starts. */
@@ -502,7 +520,7 @@ check_refusals(void)
 
 	/* A spawn that fails later. */
 	reset();
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	spawn_deliver(ENOENT);
 	expect(!kwl_record_busy() && strcmp(told_body, "Screen recording is not available on this device yet.") == 0,
 	    "a failed start is told");
@@ -988,7 +1006,7 @@ check_endings(void)
 
 	/* No hardware encoder: DONE comes before READY. */
 	reset();
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	spawn_deliver(0);
 	tick();
 	recorder_done(ENODEV, "");
@@ -1024,7 +1042,7 @@ check_ready_wrong(void)
 {
 	/* An odd width. */
 	reset();
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	spawn_deliver(0);
 	tick();
 	recorder_slots_ready(1279U);
@@ -1035,7 +1053,7 @@ check_ready_wrong(void)
 	/* A display whose format the pictures cannot take. */
 	reset();
 	open_error = ENOTSUP;
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	spawn_deliver(0);
 	tick();
 	recorder_slots_ready(TEST_WIDTH);
@@ -1054,7 +1072,7 @@ check_time_limits(void)
 {
 	/* READY never comes. */
 	reset();
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	spawn_deliver(0);
 	tick();
 	clock_ms += 9999U;
@@ -1068,7 +1086,7 @@ check_time_limits(void)
 
 	/* The same with the spawn still not told: killed once its ID comes. */
 	reset();
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	clock_ms += 10000U;
 	tick();
 	expect(!kwl_record_busy() && kills == 0U, "no ID to kill yet");
@@ -1092,7 +1110,7 @@ check_time_limits(void)
 
 	/* A stop while starting. */
 	reset();
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	spawn_deliver(0);
 	kwl_record_stop(server, "test");
 	tick();
@@ -1356,7 +1374,7 @@ check_waiting(void)
 	reset();
 	server->scanout = (struct kwl_game_chain *)&game;
 	compose->output_open = 0U;
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	expect(kwl_record_busy() && !kwl_record_active() && spawns == 0U && told == 0U, "a start in the game mode waits");
 	expect(kwl_record_wants_frames(), "and wants the frames composed");
 	expect(timer_at == clock_ms + 3000U, "for three seconds");
@@ -1393,7 +1411,7 @@ check_waiting(void)
 	/* The output never opens (a window on its way into the game mode). */
 	reset();
 	server->scanout_entering = (struct kwl_object *)&game;
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	expect(kwl_record_busy() && spawns == 0U, "a start as the game mode is entered waits");
 	clock_ms += 2999U;
 	tick();
@@ -1408,15 +1426,15 @@ check_waiting(void)
 	reset();
 	server->scanout = (struct kwl_game_chain *)&game;
 	compose->output_open = 0U;
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	kwl_record_toggle(server, "test");
 	expect(!kwl_record_busy() && told == 0U && spawns == 0U && timer_at == UINT64_MAX, "the key again cancels the wait");
 
 	/* So does a stop; the session's end too, and a lost GPU leaves it waiting. */
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	kwl_record_stop(server, "test");
 	expect(!kwl_record_busy() && told == 0U, "a stop cancels the wait");
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	kwl_record_gpu_gone(server);
 	expect(kwl_record_busy() && kills == 0U, "a lost GPU does not end the wait");
 	kwl_record_finish(server);
@@ -1425,7 +1443,7 @@ check_waiting(void)
 	/* No output and nothing on its way: refused at once. */
 	reset();
 	compose->output_open = 0U;
-	kwl_record_toggle(server, "test");
+	(void)begin(0U, 0U, 0U);
 	expect(!kwl_record_busy() && told == 1U && strcmp(told_body, "This display cannot be captured.") == 0, "no output is refused");
 }
 
@@ -1777,6 +1795,33 @@ kwl_notify_post_system(
 	unsigned flags)
 {
 	return kwl_notify_system_post(desktop, title, body, flags, NULL);
+}
+
+void
+kwl_record_panel_open(
+	struct kwl_server *desktop,
+	const char *via)
+{
+	(void)desktop;
+	(void)via;
+	panel_open = 1;
+	panel_opens++;
+}
+
+void
+kwl_record_panel_dismiss(
+	struct kwl_server *desktop,
+	const char *via)
+{
+	(void)desktop;
+	(void)via;
+	panel_open = 0;
+}
+
+int
+kwl_record_panel_is_open(void)
+{
+	return panel_open;
 }
 
 void

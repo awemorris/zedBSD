@@ -271,6 +271,26 @@ kwl_cloud_dismiss(struct kwl_server *server, const char *via)
 	(void)via;
 }
 
+/* The screen recording's panel is never open here. */
+int
+kwl_record_panel_is_open(void)
+{
+	return 0;
+}
+
+unsigned
+kwl_record_panel_open_output(void)
+{
+	return KWL_PLANE_SLOTS;
+}
+
+void
+kwl_record_panel_dismiss(struct kwl_server *server, const char *via)
+{
+	(void)server;
+	(void)via;
+}
+
 int
 kwl_ime_indicator_width(struct kwl_server *server)
 {

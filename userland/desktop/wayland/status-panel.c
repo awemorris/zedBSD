@@ -31,6 +31,7 @@
 #include "ime.h"
 #include "menu.h"
 #include "notify-view.h"
+#include "record.h"
 #include "userland/desktop/paths.h"
 #include <keiland/keiland.h>
 
@@ -448,6 +449,8 @@ kwl_bar_popups_dismiss(
 		kwl_power_menu_dismiss(server, via);
 	if (keep != KWL_BAR_POPUP_CLOUD)
 		kwl_cloud_dismiss(server, via);
+	if (keep != KWL_BAR_POPUP_RECORD)
+		kwl_record_panel_dismiss(server, via);
 }
 
 /*
@@ -475,6 +478,8 @@ kwl_bar_popups_dismiss_output(
 		kwl_power_menu_dismiss(server, via);
 	if (kwl_cloud_open_output() == slot)
 		kwl_cloud_dismiss(server, via);
+	if (kwl_record_panel_open_output() == slot)
+		kwl_record_panel_dismiss(server, via);
 }
 
 /*
@@ -495,7 +500,8 @@ kwl_bar_popups_bar_press(
 	if (state == 0U)
 		return 0;
 	if (!kwl_status_panel_is_open() && !kwl_volume_is_open() &&
-	    !kwl_network_is_open() && !kwl_bluetooth_is_open() && !kwl_power_menu_is_open() && !kwl_cloud_is_open())
+	    !kwl_network_is_open() && !kwl_bluetooth_is_open() && !kwl_power_menu_is_open() && !kwl_cloud_is_open() &&
+	    !kwl_record_panel_is_open())
 		return 0;
 	if (server->pointer_output >= KWL_PLANE_SLOTS)
 		return 0;
