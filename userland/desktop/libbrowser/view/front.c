@@ -133,7 +133,9 @@ enum front_kind {
 	FRONT_DRAG_DROP,
 	FRONT_DRAG_END,
 	FRONT_FILES,
-	FRONT_RESUBMIT
+	FRONT_RESUBMIT,
+	FRONT_FIND,
+	FRONT_FIND_END
 };
 
 /* What a notification tells the program. */
@@ -157,7 +159,8 @@ enum front_note_kind {
 	FRONT_NOTE_CONTEXT_MENU,
 	FRONT_NOTE_DRAG_START,
 	FRONT_NOTE_RESUBMIT,
-	FRONT_NOTE_ZOOM
+	FRONT_NOTE_ZOOM,
+	FRONT_NOTE_FIND
 };
 
 /*
@@ -255,6 +258,8 @@ struct front_note {
 	float caret[4];
 	/* The number of a resubmit question (0: the one asked before no longer holds). */
 	uint64_t id;
+	/* What the search in the page has found. */
+	struct browser_find find;
 };
 
 /*
@@ -460,6 +465,7 @@ static int front_drag_start(void *context, struct browser_view *view, const stru
 static void front_drag_answer(void *context, struct browser_view *view, unsigned action);
 static void front_context_menu(void *context, struct browser_view *view, float x, float y, unsigned edits, const char *link);
 static void front_zoom(void *context, struct browser_view *view, int step);
+static void front_find_told(void *context, struct browser_view *view, const struct browser_find *found);
 static int front_clipboard(void *context, struct browser_view *view, const struct browser_clipboard_request *request);
 static void front_clipboard_tell(struct browser_view *view, const struct front_item *item);
 static void front_clipboard_supersede(struct view_front *front, struct browser_view *view, int scripted, uint64_t waiting);
@@ -535,6 +541,8 @@ view_front_create(
 		front->inner.resubmit = front_resubmit;
 	if (front->program.zoom != NULL)
 		front->inner.zoom = front_zoom;
+	if (front->program.find_told != NULL)
+		front->inner.find_told = front_find_told;
 	front->inner.context = front;
 
 	/* Its lock and condition. */
@@ -1483,6 +1491,50 @@ view_front_focus_field(
 		return error;
 
 	/* Succeeded: the focus is queued. */
+	return 0;
+}
+
+/* Queues the words of a search in the page (browser_view_find); find_told answers. */
+int
+view_front_find(
+	struct browser_view *view,
+	const char *text,
+	unsigned flags)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry, with its own copy of the words. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND;
+	item.number = (int)flags;
+	item.text = front_copy(text);
+	if (item.text == NULL)
+		return ENOMEM;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the search is queued. */
+	return 0;
+}
+
+/* Queues the end of the search in the page. */
+int
+view_front_find_end(
+	struct browser_view *view)
+{
+	struct front_item item;
+	int error;
+
+	/* The entry. */
+	memset(&item, 0, sizeof(item));
+	item.kind = FRONT_FIND_END;
+	error = front_push(view, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the end is queued. */
 	return 0;
 }
 
@@ -3193,6 +3245,12 @@ front_execute(
 		break;
 	case FRONT_TEXT_MODE:
 		error = browser_view_text_mode(view, (unsigned)item->number);
+		break;
+	case FRONT_FIND:
+		error = browser_view_find(view, item->text, (unsigned)item->number);
+		break;
+	case FRONT_FIND_END:
+		error = browser_view_find_end(view);
 		break;
 	case FRONT_FOCUS_FIELD:
 		/* The focus, and the answer with the field's caret. */
@@ -5182,6 +5240,24 @@ front_zoom(
 	(void)front_note(context, &note);
 }
 
+/* The search in the page found something (on the script thread): the program is told on its thread, each in its order. */
+static void
+front_find_told(
+	void *context,
+	struct browser_view *view,
+	const struct browser_find *found)
+{
+	struct front_note note;
+
+	UNUSED_PARAMETER(view);
+
+	/* The notification (only a lack of memory loses it: the next report tells the program). */
+	memset(&note, 0, sizeof(note));
+	note.kind = FRONT_NOTE_FIND;
+	note.find = *found;
+	(void)front_note(context, &note);
+}
+
 /* Gives the program's answer about the clipboard, queued in an entry, to the view (on the script thread). */
 static void
 front_clipboard_tell(
@@ -5431,6 +5507,10 @@ front_tell(
 	case FRONT_NOTE_ZOOM:
 		if (calls->zoom != NULL)
 			calls->zoom(calls->context, view, note->state);
+		break;
+	case FRONT_NOTE_FIND:
+		if (calls->find_told != NULL)
+			calls->find_told(calls->context, view, &note->find);
 		break;
 	case FRONT_NOTE_FIELD:
 		if (calls->field != NULL) {

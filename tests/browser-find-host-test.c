@@ -438,11 +438,11 @@ changes(
 	/* A script adds paragraphs, and takes them out again: the count follows within two seconds. */
 	expect(view, "before the script", "zadd", 0, 0, 0);
 	told_count = 0;
-	(void)value_of(view, "var p=document.createElement('p');p.textContent='zadd';document.body.appendChild(p);1");
+	(void)value_of(view, "window.zp=document.createElement('p');zp.textContent='zadd';document.body.appendChild(zp);1");
 	wait_ms(view, 2000);
 	expect_told("a paragraph added is found", 1, 1);
 	told_count = 0;
-	(void)value_of(view, "document.body.removeChild(p);p=null;1");
+	(void)value_of(view, "document.body.removeChild(zp);window.zp=null;1");
 	wait_ms(view, 2000);
 	expect_told("a paragraph removed is not found", 0, 1);
 	(void)value_of(view, "for(var i=0;i<200000;i++){var x={a:i,b:[i]}};1");

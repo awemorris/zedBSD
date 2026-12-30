@@ -46,6 +46,8 @@
 #include "bind/internal.h"
 #include "canvas/canvas-log.h"
 #include "net/net.h"
+#include "page/find.h"
+#include "page/find-text.h"
 #include "page/page.h"
 #include "paint/canvas-gpu.h"
 #include "paint/gpu.h"
@@ -91,6 +93,9 @@
 
 /* The longest a timer is waited for at once, in milliseconds. */
 #define VIEW_WAIT_MAX		60000.0
+
+/* The most UTF-16 units of words browser_view_find takes. */
+#define VIEW_FIND_UNITS_MAX	1024U
 
 /* How long a scroll rests before what it brought under the pointer is told of the pointer, in nanoseconds. */
 #define VIEW_OVER_REST_NS	100000000U
@@ -747,6 +752,13 @@ struct browser_view {
 	/* The distance the wheel has turned with Control held that is not a zoom step yet (on the thread that runs the page). */
 	double zoom_rest;
 	/*
+	 * What the search in the page looks for (browser_view_find), and the
+	 * page it last searched, compared only: a page shown anew is told of
+	 * again (on the thread that runs the page).
+	 */
+	struct page_find_ask find;
+	const struct page *find_page;
+	/*
 	 * The view's diagnostic counters (browser_view_stats): changed
 	 * atomically by the view's threads, except the scripts' table, which
 	 * stats_lock guards.
@@ -968,6 +980,8 @@ static int view_drag_start(void *context, struct page *page, const struct bind_c
 static void view_drag_forget(struct browser_view *view);
 static int view_offer_valid(const struct browser_drop *drop);
 static void view_drag_round(struct browser_view *view);
+static int view_find_words(const char *text, struct wb_units *units);
+static void view_find_round(struct browser_view *view);
 static int view_offer_types(struct browser_view *view, const struct browser_drop *drop);
 static int view_offer_forms(struct browser_view *view, const struct browser_drop *drop);
 static const struct browser_clipboard_item *view_offer_find(const struct browser_drop *drop, const char *type);
@@ -1397,6 +1411,9 @@ browser_view_destroy(
 	view_post_release(&view->pending_post);
 	free(view->pending_referrer);
 	free(view->pending_rules);
+
+	/* The words the search in the page looked for. */
+	wb_units_release(&view->find.words);
 
 	/* The iframes' threads ended with the pages; their clients, then the loader, once no page uses it, then the view. */
 	if (view->front != NULL)
@@ -2377,6 +2394,15 @@ browser_view_timeout(
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
+	/* The search in the page, which goes on while the view is seen; a page shown anew has its first round at once. */
+	if (!view->hidden) {
+		media = page_find_timeout(view->page, &view->find);
+		if (view->find.on && view->page != view->find_page)
+			media = 0;
+		if (media >= 0 && (timeout < 0 || media < timeout))
+			timeout = media;
+	}
+
 	/* The rooms kept for the next scenes, once nothing moves. */
 	media = paint_scene_spare_timeout(view->scene);
 	if (media >= 0 && (timeout < 0 || media < timeout))
@@ -2691,6 +2717,11 @@ view_process_round(
 	 */
 	if (view->page->document->generation != view->title_generation)
 		view_update_title(view);
+	if (view->page == NULL)
+		return;
+
+	/* The search in the page goes on over the page as the scripts left it. */
+	view_find_round(view);
 	if (view->page == NULL)
 		return;
 
@@ -5330,6 +5361,74 @@ browser_view_focus_field(
 		return error;
 
 	/* Succeeded: the control has the focus. */
+	return 0;
+}
+
+/*
+ * Looks for words in the page shown, its shadow trees and the frames of its
+ * own agent: the search goes on in browser_view_process, and find_told tells
+ * what it finds.  Reports 0, EINVAL without text, E2BIG for too long words,
+ * or ENOMEM.
+ */
+int
+browser_view_find(
+	struct browser_view *view,
+	const char *text,
+	unsigned flags)
+{
+	struct wb_units words;
+	int windowed;
+	int error;
+
+	/* The words as units, checked before anything changes. */
+	error = view_find_words(text, &words);
+	if (error != 0)
+		return error;
+
+	/* A view of its own threads: the program's thread queues them. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		wb_units_release(&words);
+		error = view_front_find(view, text, flags);
+		return error;
+	}
+
+	/* The new words take the place of the old ones. */
+	wb_units_release(&view->find.words);
+	view->find.words = words;
+	view->find.flags = 0;
+	if ((flags & BROWSER_FIND_MATCH_CASE) != 0U)
+		view->find.flags = FIND_TEXT_AS_TYPED;
+	view->find.on = 1;
+	view->find.serial++;
+
+	/* Succeeded: the search goes on at the next round. */
+	return 0;
+}
+
+/*
+ * Ends the search of browser_view_find, when there is one.  Reports 0 or an
+ * errno value.
+ */
+int
+browser_view_find_end(
+	struct browser_view *view)
+{
+	int windowed;
+	int error;
+
+	/* A view of its own threads: the program's thread queues it. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_find_end(view);
+		return error;
+	}
+
+	/* The pages let their copies go at the next round. */
+	view->find.on = 0;
+	view->find.serial++;
+
+	/* Succeeded: nothing more is looked for. */
 	return 0;
 }
 
@@ -13355,6 +13454,58 @@ view_drag_round(
 	if (view->page == page && view->drag_page == page && !page->drag.active)
 		view_drag_forget(view);
 	view_changed(view);
+}
+
+/* Turns the words of browser_view_find into UTF-16 units, refusing no text and too many of them. */
+static int
+view_find_words(
+	const char *text,
+	struct wb_units *units)
+{
+	int error;
+
+	wb_units_init(units);
+	if (text == NULL)
+		return EINVAL;
+	error = wb_utf8_to_units((const unsigned char *)text, strlen(text), units);
+	if (error != 0) {
+		wb_units_release(units);
+		return error;
+	}
+	if (units->length > VIEW_FIND_UNITS_MAX) {
+		wb_units_release(units);
+		return E2BIG;
+	}
+
+	/* Succeeded: the units are the caller's. */
+	return 0;
+}
+
+/* Does a round of the search in the page and tells the program what it found; a view not seen is not searched. */
+static void
+view_find_round(
+	struct browser_view *view)
+{
+	struct browser_find found;
+	void *phase;
+	int told;
+
+	/* Nothing is looked for, and nothing of a search is left in the page. */
+	if (view->hidden || (!view->find.on && view->page->find == NULL))
+		return;
+
+	/* A page shown anew, also one the history kept, is told of again. */
+	if (view->find.on && view->page != view->find_page) {
+		view->find.serial++;
+		view->find_page = view->page;
+	}
+
+	/* The page's text is read and searched, as a unit of the page's own. */
+	phase = view_front_unit_begin(view, 1);
+	told = page_find_round(view->page, &view->find, &found);
+	view_front_unit_end(phase);
+	if (told && view->callbacks.find_told != NULL)
+		view->callbacks.find_told(view->callbacks.context, view, &found);
 }
 
 /* Tells whether the lists of a drag from outside are there, with their names. */
