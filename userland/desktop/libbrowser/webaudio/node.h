@@ -42,9 +42,13 @@ struct webaudio_kind {
 	int (*open)(struct webaudio_node *node);
 	void (*close)(struct webaudio_node *node);
 	void (*process)(struct webaudio_node *node, const struct webaudio_quantum *quantum);
+	const struct webaudio_param_info *params;	/* the parameters of each node of the kind */
+	uint32_t param_count;
 };
 
 struct webaudio_connection;		/* graph.c's */
+struct webaudio_param;			/* param.h */
+struct webaudio_param_info;
 
 /* One input of a node: the connections that end there and their mix. */
 struct webaudio_input {
@@ -76,6 +80,7 @@ struct webaudio_node {
 	uint32_t incoming;		/* connections to it */
 	uint32_t mark;			/* the walk's state */
 	int muted;			/* on a cycle without a delay */
+	struct webaudio_param *params;	/* param_count of the kind's */
 };
 
 /* Makes room for a bus of that many channels; 0 or ENOMEM. */
@@ -83,5 +88,11 @@ int webaudio_bus_set(struct webaudio_bus *bus, uint32_t channels);
 void webaudio_bus_silence(struct webaudio_bus *bus);
 void webaudio_bus_add(struct webaudio_bus *to, const struct webaudio_bus *from, enum webaudio_interpretation how);
 void webaudio_bus_release(struct webaudio_bus *bus);
+
+/* For the parameters: the graph's lock, and, with it held, the rate and the frames computed. */
+void webaudio_graph_lock(struct webaudio_graph *graph);
+void webaudio_graph_unlock(struct webaudio_graph *graph);
+double webaudio_graph_rate(const struct webaudio_graph *graph);
+uint64_t webaudio_graph_position(const struct webaudio_graph *graph);
 
 #endif

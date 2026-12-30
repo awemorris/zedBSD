@@ -11,6 +11,7 @@
 
 #include "webaudio/graph.h"
 #include "webaudio/node.h"
+#include "webaudio/param.h"
 #include "base/thread.h"
 #include "userland/desktop/portable.h"
 #include "userland/tests/browser-threads/threads-posix.h"
@@ -65,6 +66,7 @@ static void delay_process(struct webaudio_node *node, const struct webaudio_quan
 static void emit_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
 static struct webaudio_graph *graph_new(uint32_t channels);
 static struct webaudio_node *node_new(struct webaudio_graph *graph, const struct webaudio_kind *kind);
+static void set_value(struct webaudio_node *node, float value);
 static struct webaudio_node *constant_new(struct webaudio_graph *graph, float value);
 static struct webaudio_node *gain_new(struct webaudio_graph *graph, float value);
 static struct webaudio_node *emit_new(struct webaudio_graph *graph, uint32_t channels);
@@ -93,17 +95,17 @@ static void thread_render(void *argument);
 
 /* A node that passes its input on and records what it saw. */
 static const struct webaudio_kind probe_kind = {
-	"probe", 1, 1, sizeof(struct webaudio_node), 0, NULL, probe_close, probe_process
+	"probe", 1, 1, sizeof(struct webaudio_node), 0, NULL, probe_close, probe_process, NULL, 0
 };
 
 /* A node that passes its input on and lets a cycle go through it. */
 static const struct webaudio_kind delay_kind = {
-	"test-delay", 1, 1, sizeof(struct webaudio_node), 1, NULL, NULL, delay_process
+	"test-delay", 1, 1, sizeof(struct webaudio_node), 1, NULL, NULL, delay_process, NULL, 0
 };
 
 /* A source of channels carrying 1, 2, 3 ... (as many as channel_count). */
 static const struct webaudio_kind emit_kind = {
-	"test-emit", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process
+	"test-emit", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, emit_process, NULL, 0
 };
 
 /*
@@ -343,6 +345,21 @@ node_new(
 	return node;
 }
 
+/* Sets the one parameter of a gain or a constant source from now on. */
+static void
+set_value(
+	struct webaudio_node *node,
+	float value)
+{
+	int error;
+
+	error = webaudio_param_write(webaudio_node_param(node, 0), value);
+	if (error != 0) {
+		printf("FAIL param write %d\n", error);
+		exit(1);
+	}
+}
+
 /* A running constant source of one value. */
 static struct webaudio_node *
 constant_new(
@@ -352,7 +369,7 @@ constant_new(
 	struct webaudio_node *node;
 
 	node = node_new(graph, &webaudio_kind_constant);
-	webaudio_node_set_value(node, value);
+	set_value(node, value);
 	webaudio_node_run(node, 1);
 	return node;
 }
@@ -366,7 +383,7 @@ gain_new(
 	struct webaudio_node *node;
 
 	node = node_new(graph, &webaudio_kind_gain);
-	webaudio_node_set_value(node, value);
+	set_value(node, value);
 	return node;
 }
 
@@ -790,8 +807,8 @@ check_silence(
 	render(graph, out);
 	check(gain->outputs[0].bus.silent && all_are(out[0], 0.0f), "10: silent inputs give a silent output");
 
-	webaudio_node_set_value(source, 1.0f);
-	webaudio_node_set_value(gain, 0.0f);
+	set_value(source, 1.0f);
+	set_value(gain, 0.0f);
 	render(graph, out);
 	check(gain->outputs[0].bus.silent && probe_silent, "10: a gain of 0 is silent");
 	webaudio_graph_destroy(graph);
@@ -1209,7 +1226,7 @@ check_threads(
 		error = webaudio_connect(gain, 0, webaudio_graph_destination(work.graph), 0);
 		if (error != 0)
 			failed++;
-		webaudio_node_set_value(gain, 0.25f);
+		set_value(gain, 0.25f);
 		(void)webaudio_node_set_channels(gain, 2, WEBAUDIO_COUNT_MAX, WEBAUDIO_SPEAKERS);
 		if ((round % 3) == 0)
 			(void)webaudio_disconnect(gain, WEBAUDIO_ALL, NULL, WEBAUDIO_ALL);

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Checks the Web Audio graph (webaudio/graph.c, webaudio/bus.c) linked alone
+# Checks the Web Audio graph (webaudio/graph.c, webaudio/bus.c,
+# webaudio/param.c) linked alone
 # with the engine's threads over POSIX: under ASan and UBSan, and the two
 # thread check under TSan.
 # Last line: browser-webaudio-graph-host-test: PASS or FAIL.
@@ -35,12 +36,12 @@ build() {
 	sanitize=$1
 	dir=$work/$2
 	mkdir -p "$dir" || return 1
-	for part in graph bus; do
+	for part in graph bus param; do
 		"$cc" $cflags -fsanitize="$sanitize" -fno-omit-frame-pointer $includes -include "$work/alloc-wrap.h" \
 		    -c "$library/webaudio/$part.c" -o "$dir/$part.o" || return 1
 	done
 	"$cc" $cflags -fsanitize="$sanitize" -fno-omit-frame-pointer $includes \
-	    "$dir/graph.o" "$dir/bus.o" $support -lm -lpthread -o "$work/test-$2"
+	    "$dir/graph.o" "$dir/bus.o" "$dir/param.o" $support -lm -lpthread -o "$work/test-$2"
 }
 
 run() {

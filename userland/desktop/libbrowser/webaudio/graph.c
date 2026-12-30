@@ -8,7 +8,8 @@
 /*
  * The graph of Web Audio (graph.h): its nodes, their connections, the order
  * in which they are computed and the computation of one quantum, with the
- * gain node, the constant source and the destination.
+ * gain node, the constant source and the destination.  A node's parameters
+ * (param.h) take connections as its inputs do.
  *
  * The computation walks an order made once and kept until a connection, a
  * running source or the set of nodes changes.  The order is that of Tarjan's
@@ -22,9 +23,11 @@
 
 #include "webaudio/graph.h"
 #include "webaudio/node.h"
+#include "webaudio/param.h"
 #include "base/thread.h"
 
 #include <errno.h>
+#include <float.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,14 +39,17 @@
 #define GRAPH_ROOM_FIRST	16U
 
 /*
- * A connection from one node's output to another's input, linked on both
- * ends so that it can be found from the output and dropped from the input.
+ * A connection from one node's output to another's input or parameter,
+ * linked on both ends so that it can be found from the output and dropped
+ * from the input.  It names the node fed, and the input or the parameter.
  */
 struct webaudio_connection {
 	struct webaudio_node *from;
 	struct webaudio_node *to;
 	uint32_t output;
-	uint32_t input;
+	uint32_t input;			/* the node's input, when no parameter */
+	struct webaudio_param *param;	/* the parameter fed, or NULL */
+	struct webaudio_input *end;	/* the list it is on */
 	struct webaudio_connection *next_out;
 	struct webaudio_connection *next_in;
 	struct webaudio_connection *previous_in;
@@ -88,20 +94,14 @@ struct webaudio_graph {
 	int loose;			/* nodes may be left on a loop that nothing keeps */
 };
 
-/*
- * A gain or a constant source: a node with one value, which both kinds keep
- * in the same place so that the calls that change it need not tell them
- * apart.
- */
-struct graph_value_node {
-	struct webaudio_node node;
-	float value;
-};
-
 static int graph_reserve(struct webaudio_graph *graph, uint32_t count);
 static int graph_node_new(struct webaudio_graph *graph, const struct webaudio_kind *kind, struct webaudio_node **node);
 static int graph_node_buses(struct webaudio_node *node);
 static void graph_node_free(struct webaudio_node *node);
+static uint32_t graph_input_count(const struct webaudio_node *node);
+static struct webaudio_input *graph_input_at(const struct webaudio_node *node, uint32_t index);
+static int graph_link(struct webaudio_node *from, uint32_t output, struct webaudio_node *to, uint32_t input, struct webaudio_param *param);
+static int graph_unlink(struct webaudio_node *from, uint32_t output, const struct webaudio_node *to, uint32_t input, const struct webaudio_param *param);
 static int graph_node_idle(const struct webaudio_node *node);
 static void graph_settle(struct webaudio_graph *graph, uint32_t pending);
 static void graph_loose(struct webaudio_graph *graph, const struct webaudio_node *node);
@@ -109,7 +109,7 @@ static void graph_collect(struct webaudio_graph *graph);
 static void graph_node_drop_outputs(struct webaudio_node *node);
 static void graph_node_unlink(struct webaudio_graph *graph, struct webaudio_node *node);
 static void graph_connection_drop(struct webaudio_connection *connection);
-static int graph_connection_wanted(const struct webaudio_connection *connection, const struct webaudio_node *to, uint32_t input);
+static int graph_connection_wanted(const struct webaudio_connection *connection, const struct webaudio_node *to, uint32_t input, const struct webaudio_param *param);
 static void graph_order(struct webaudio_graph *graph);
 static int graph_order_walk(struct webaudio_graph *graph);
 static int graph_walk(struct webaudio_graph *graph, uint32_t root, uint32_t *counter, uint32_t *parts);
@@ -119,22 +119,30 @@ static int graph_self_edge(const struct graph_record *record);
 static int graph_mix(struct webaudio_node *node);
 static uint32_t graph_input_channels(const struct webaudio_node *node, const struct webaudio_input *input);
 static void graph_mute(struct webaudio_node *node);
-static int gain_open(struct webaudio_node *node);
 static void gain_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
-static int constant_open(struct webaudio_node *node);
 static void constant_process(struct webaudio_node *node, const struct webaudio_quantum *quantum);
+
+/* The gain's one parameter, the factor. */
+static const struct webaudio_param_info gain_params[] = {
+	{ "gain", 1.0f, -FLT_MAX, FLT_MAX, 1 }
+};
+
+/* The constant source's one parameter, the value it gives. */
+static const struct webaudio_param_info constant_params[] = {
+	{ "offset", 1.0f, -FLT_MAX, FLT_MAX, 1 }
+};
 
 /* The destination: its one input is what the graph gives. */
 static const struct webaudio_kind graph_kind_destination = {
-	"destination", 1, 0, sizeof(struct webaudio_node), 0, NULL, NULL, NULL
+	"destination", 1, 0, sizeof(struct webaudio_node), 0, NULL, NULL, NULL, NULL, 0
 };
 
 const struct webaudio_kind webaudio_kind_gain = {
-	"gain", 1, 1, sizeof(struct graph_value_node), 0, gain_open, NULL, gain_process
+	"gain", 1, 1, sizeof(struct webaudio_node), 0, NULL, NULL, gain_process, gain_params, 1
 };
 
 const struct webaudio_kind webaudio_kind_constant = {
-	"constant", 0, 1, sizeof(struct graph_value_node), 0, constant_open, NULL, constant_process
+	"constant", 0, 1, sizeof(struct webaudio_node), 0, NULL, NULL, constant_process, constant_params, 1
 };
 
 /*
@@ -485,8 +493,7 @@ webaudio_connect(
 	struct webaudio_node *to,
 	uint32_t input)
 {
-	struct webaudio_graph *graph;
-	struct webaudio_connection *connection;
+	int error;
 
 	/* Both nodes are of one graph. */
 	if (from == NULL || to == NULL)
@@ -500,47 +507,61 @@ webaudio_connect(
 	if (input >= to->kind->inputs)
 		return ERANGE;
 
-	graph = from->graph;
-	wb_mutex_lock(&graph->lock);
+	/* Links them with the graph held still. */
+	wb_mutex_lock(&from->graph->lock);
 
-	/* The same connection made already is left as it is. */
-	for (connection = from->outputs[output].first; connection != NULL; connection = connection->next_out) {
-		if (connection->to == to && connection->input == input) {
-			wb_mutex_unlock(&graph->lock);
-			return 0;
-		}
-	}
+	error = graph_link(from, output, to, input, NULL);
 
-	/* Allocates the connection. */
-	connection = calloc(1, sizeof(*connection));
-	if (connection == NULL) {
-		wb_mutex_unlock(&graph->lock);
-		return ENOMEM;
-	}
-	connection->from = from;
-	connection->to = to;
-	connection->output = output;
-	connection->input = input;
+	wb_mutex_unlock(&from->graph->lock);
 
-	/* Links it at both ends. */
-	connection->next_out = from->outputs[output].first;
-	from->outputs[output].first = connection;
-	connection->next_in = to->inputs[input].first;
-	if (connection->next_in != NULL)
-		connection->next_in->previous_in = connection;
-	to->inputs[input].first = connection;
-	to->incoming++;
-	graph->dirty = 1;
-
-	wb_mutex_unlock(&graph->lock);
+	/* Reports why they could not be connected. */
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the output feeds the input. */
 	return 0;
 }
 
 /*
+ * Connects an output of a node to a parameter of a node; the same connection
+ * twice is one.
+ */
+int
+webaudio_param_connect(
+	struct webaudio_node *from,
+	uint32_t output,
+	struct webaudio_param *param)
+{
+	int error;
+
+	/* The node and the parameter's node are of one graph. */
+	if (from == NULL || param == NULL)
+		return EINVAL;
+	if (from->graph != param->node->graph)
+		return EINVAL;
+
+	/* The number names an output there is. */
+	if (output >= from->kind->outputs)
+		return ERANGE;
+
+	/* Links them with the graph held still. */
+	wb_mutex_lock(&from->graph->lock);
+
+	error = graph_link(from, output, param->node, 0, param);
+
+	wb_mutex_unlock(&from->graph->lock);
+
+	/* Reports why they could not be connected. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the output feeds the parameter. */
+	return 0;
+}
+
+/*
  * Drops the connections from a node that match: every output or one, every
- * node or one, every input of it or one.
+ * node and parameter or one node, every input of it or one.
  */
 int
 webaudio_disconnect(
@@ -549,15 +570,7 @@ webaudio_disconnect(
 	struct webaudio_node *to,
 	uint32_t input)
 {
-	struct webaudio_graph *graph;
-	struct webaudio_connection **link;
-	struct webaudio_connection *connection;
-	struct webaudio_node *target;
-	uint32_t each;
-	uint32_t pending;
 	int matched;
-	int wanted;
-	int idle;
 
 	/* The numbers and the node name things there are. */
 	if (from == NULL)
@@ -573,47 +586,11 @@ webaudio_disconnect(
 			return ERANGE;
 	}
 
-	graph = from->graph;
-	wb_mutex_lock(&graph->lock);
+	wb_mutex_lock(&from->graph->lock);
 
-	/* Takes the matching connections off their lists and notes the nodes nothing feeds now. */
-	matched = 0;
-	pending = 0;
-	for (each = 0; each < from->kind->outputs; each++) {
-		if (output != WEBAUDIO_ALL && each != output)
-			continue;
+	matched = graph_unlink(from, output, to, input, NULL);
 
-		link = &from->outputs[each].first;
-		while (*link != NULL) {
-			connection = *link;
-			wanted = graph_connection_wanted(connection, to, input);
-			if (!wanted) {
-				link = &connection->next_out;
-				continue;
-			}
-
-			/* The connection goes from both ends. */
-			target = connection->to;
-			*link = connection->next_out;
-			graph_connection_drop(connection);
-			matched = 1;
-
-			idle = graph_node_idle(target);
-			if (idle) {
-				graph->settling[pending] = target;
-				pending++;
-			}
-		}
-	}
-
-	/* Nodes nothing keeps go only now, when no list is being walked; a loop may be cut off. */
-	if (matched) {
-		graph->dirty = 1;
-		graph->loose = 1;
-	}
-	graph_settle(graph, pending);
-
-	wb_mutex_unlock(&graph->lock);
+	wb_mutex_unlock(&from->graph->lock);
 
 	/* There was nothing to disconnect. */
 	if (!matched)
@@ -624,25 +601,79 @@ webaudio_disconnect(
 }
 
 /*
- * Sets the value of a gain or of a constant source.
+ * Drops the connections from a node's output, or from every one, to a
+ * parameter.
+ */
+int
+webaudio_param_disconnect(
+	struct webaudio_node *from,
+	uint32_t output,
+	struct webaudio_param *param)
+{
+	int matched;
+
+	/* The number and the parameter name things there are. */
+	if (from == NULL || param == NULL)
+		return EINVAL;
+	if (from->graph != param->node->graph)
+		return EINVAL;
+	if (output != WEBAUDIO_ALL && output >= from->kind->outputs)
+		return ERANGE;
+
+	wb_mutex_lock(&from->graph->lock);
+
+	matched = graph_unlink(from, output, NULL, WEBAUDIO_ALL, param);
+
+	wb_mutex_unlock(&from->graph->lock);
+
+	/* There was nothing to disconnect. */
+	if (!matched)
+		return ENOENT;
+
+	/* Succeeded: the connections are gone. */
+	return 0;
+}
+
+/*
+ * Takes and gives the lock of a graph, for the parameters' calls.
  */
 void
-webaudio_node_set_value(
-	struct webaudio_node *node,
-	float value)
+webaudio_graph_lock(
+	struct webaudio_graph *graph)
 {
-	struct graph_value_node *valued;
+	wb_mutex_lock(&graph->lock);
+}
 
-	/* Only those two kinds have a value. */
-	if (node->kind != &webaudio_kind_gain && node->kind != &webaudio_kind_constant)
-		return;
+/*
+ * Gives back the lock of a graph.
+ */
+void
+webaudio_graph_unlock(
+	struct webaudio_graph *graph)
+{
+	wb_mutex_unlock(&graph->lock);
+}
 
-	valued = (struct graph_value_node *)node;
-	wb_mutex_lock(&node->graph->lock);
+/*
+ * Reports the rate of a graph, which never changes.
+ */
+double
+webaudio_graph_rate(
+	const struct webaudio_graph *graph)
+{
+	/* Reports the rate. */
+	return graph->rate;
+}
 
-	valued->value = value;
-
-	wb_mutex_unlock(&node->graph->lock);
+/*
+ * Reports the frames a graph has computed; the lock is held.
+ */
+uint64_t
+webaudio_graph_position(
+	const struct webaudio_graph *graph)
+{
+	/* Reports the frames. */
+	return graph->frame;
 }
 
 /*
@@ -737,6 +768,7 @@ graph_node_new(
 	struct webaudio_node *made;
 	uint32_t inputs;
 	uint32_t outputs;
+	uint32_t index;
 	int error;
 
 	/* Loops that nothing keeps go before the arrays grow to hold them. */
@@ -777,6 +809,17 @@ graph_node_new(
 		return ENOMEM;
 	}
 
+	/* Its parameters, at their defaults. */
+	if (kind->param_count != 0) {
+		made->params = calloc(kind->param_count, sizeof(*made->params));
+		if (made->params == NULL) {
+			graph_node_free(made);
+			return ENOMEM;
+		}
+		for (index = 0; index < kind->param_count; index++)
+			webaudio_param_init(&made->params[index], made, &kind->params[index]);
+	}
+
 	/* Each bus holds one channel from the start, so a muted node can always give silence. */
 	error = graph_node_buses(made);
 	if (error != 0) {
@@ -810,15 +853,17 @@ static int
 graph_node_buses(
 	struct webaudio_node *node)
 {
+	struct webaudio_input *input;
 	uint32_t index;
 	int error;
 
-	/* The inputs. */
-	for (index = 0; index < node->kind->inputs; index++) {
-		error = webaudio_bus_set(&node->inputs[index].bus, 1);
+	/* The inputs and the parameters' inputs. */
+	for (index = 0; index < graph_input_count(node); index++) {
+		input = graph_input_at(node, index);
+		error = webaudio_bus_set(&input->bus, 1);
 		if (error != 0)
 			return error;
-		webaudio_bus_silence(&node->inputs[index].bus);
+		webaudio_bus_silence(&input->bus);
 	}
 
 	/* The outputs. */
@@ -850,9 +895,150 @@ graph_node_free(
 			webaudio_bus_release(&node->outputs[index].bus);
 	}
 
+	/* The parameters and their schedules. */
+	if (node->params != NULL) {
+		for (index = 0; index < node->kind->param_count; index++)
+			webaudio_param_release(&node->params[index]);
+	}
+
+	free(node->params);
 	free(node->inputs);
 	free(node->outputs);
 	free(node);
+}
+
+/* The inputs a node takes connections at: its own and its parameters'. */
+static uint32_t
+graph_input_count(
+	const struct webaudio_node *node)
+{
+	/* Reports both together. */
+	return node->kind->inputs + node->kind->param_count;
+}
+
+/* One of those inputs, the node's own first. */
+static struct webaudio_input *
+graph_input_at(
+	const struct webaudio_node *node,
+	uint32_t index)
+{
+	/* The node's own. */
+	if (index < node->kind->inputs)
+		return &node->inputs[index];
+
+	/* A parameter's. */
+	return &node->params[index - node->kind->inputs].input;
+}
+
+/* Links an output to an input or a parameter; the same connection twice is one.  The lock is held. */
+static int
+graph_link(
+	struct webaudio_node *from,
+	uint32_t output,
+	struct webaudio_node *to,
+	uint32_t input,
+	struct webaudio_param *param)
+{
+	struct webaudio_connection *connection;
+	struct webaudio_input *end;
+
+	/* The list the connection will be on. */
+	if (param != NULL) {
+		end = &param->input;
+	} else {
+		end = &to->inputs[input];
+	}
+
+	/* The same connection made already is left as it is. */
+	for (connection = from->outputs[output].first; connection != NULL; connection = connection->next_out) {
+		if (connection->end == end)
+			return 0;
+	}
+
+	/* Allocates the connection. */
+	connection = calloc(1, sizeof(*connection));
+	if (connection == NULL)
+		return ENOMEM;
+	connection->from = from;
+	connection->to = to;
+	connection->output = output;
+	connection->input = input;
+	connection->param = param;
+	connection->end = end;
+
+	/* Links it at both ends. */
+	connection->next_out = from->outputs[output].first;
+	from->outputs[output].first = connection;
+	connection->next_in = end->first;
+	if (connection->next_in != NULL)
+		connection->next_in->previous_in = connection;
+	end->first = connection;
+	to->incoming++;
+	from->graph->dirty = 1;
+
+	/* Succeeded: the output feeds the end. */
+	return 0;
+}
+
+/* Drops the matching connections from a node and lets go what nothing keeps; 1 where any matched. */
+static int
+graph_unlink(
+	struct webaudio_node *from,
+	uint32_t output,
+	const struct webaudio_node *to,
+	uint32_t input,
+	const struct webaudio_param *param)
+{
+	struct webaudio_graph *graph;
+	struct webaudio_connection **link;
+	struct webaudio_connection *connection;
+	struct webaudio_node *target;
+	uint32_t each;
+	uint32_t pending;
+	int matched;
+	int wanted;
+	int idle;
+
+	/* Takes the matching connections off their lists and notes the nodes nothing feeds now. */
+	graph = from->graph;
+	matched = 0;
+	pending = 0;
+	for (each = 0; each < from->kind->outputs; each++) {
+		if (output != WEBAUDIO_ALL && each != output)
+			continue;
+
+		link = &from->outputs[each].first;
+		while (*link != NULL) {
+			connection = *link;
+			wanted = graph_connection_wanted(connection, to, input, param);
+			if (!wanted) {
+				link = &connection->next_out;
+				continue;
+			}
+
+			/* The connection goes from both ends. */
+			target = connection->to;
+			*link = connection->next_out;
+			graph_connection_drop(connection);
+			matched = 1;
+
+			idle = graph_node_idle(target);
+			if (idle) {
+				graph->settling[pending] = target;
+				pending++;
+			}
+		}
+	}
+
+	/* Nodes nothing keeps go only now, when no list is being walked; a loop may be cut off. */
+	if (matched) {
+		graph->dirty = 1;
+		graph->loose = 1;
+	}
+	graph_settle(graph, pending);
+
+	/* Reports whether anything matched. */
+	return matched;
 }
 
 /* Tells whether nothing keeps a node: no owner, no running, no input. */
@@ -1041,7 +1227,7 @@ graph_connection_drop(
 	struct webaudio_input *input;
 
 	/* Unlinks it from the input's list. */
-	input = &connection->to->inputs[connection->input];
+	input = connection->end;
 	if (connection->previous_in != NULL) {
 		connection->previous_in->next_in = connection->next_in;
 	} else {
@@ -1059,10 +1245,15 @@ static int
 graph_connection_wanted(
 	const struct webaudio_connection *connection,
 	const struct webaudio_node *to,
-	uint32_t input)
+	uint32_t input,
+	const struct webaudio_param *param)
 {
-	/* A named node must be the one fed. */
-	if (to != NULL && connection->to != to)
+	/* A named parameter must be the one fed. */
+	if (param != NULL && connection->param != param)
+		return 0;
+
+	/* A named node must be the one fed, at an input of its own. */
+	if (to != NULL && (connection->to != to || connection->param != NULL))
 		return 0;
 
 	/* A named input of it must be the one fed. */
@@ -1142,8 +1333,8 @@ graph_order_walk(
 		node = graph->order[index];
 		if (!graph->records[node->mark].deferred)
 			continue;
-		for (input = 0; input < node->kind->inputs; input++) {
-			for (connection = node->inputs[input].first; connection != NULL; connection = connection->next_in) {
+		for (input = 0; input < graph_input_count(node); input++) {
+			for (connection = graph_input_at(node, input)->first; connection != NULL; connection = connection->next_in) {
 				restart = graph_walk(graph, connection->from->mark, &counter, &parts);
 				if (restart)
 					return 1;
@@ -1236,6 +1427,7 @@ graph_edge(
 {
 	struct webaudio_node *node;
 	struct webaudio_node *source;
+	uint32_t count;
 
 	/* The edges into a node on a broken cycle are left out. */
 	if (record->deferred)
@@ -1243,8 +1435,9 @@ graph_edge(
 
 	/* Moves past the inputs that have no connection left. */
 	node = record->node;
-	while (record->edge == NULL && record->input < node->kind->inputs) {
-		record->edge = node->inputs[record->input].first;
+	count = graph_input_count(node);
+	while (record->edge == NULL && record->input < count) {
+		record->edge = graph_input_at(node, record->input)->first;
 		record->input++;
 	}
 	if (record->edge == NULL)
@@ -1328,8 +1521,8 @@ graph_self_edge(
 		return 0;
 
 	/* Looks for a connection from itself. */
-	for (input = 0; input < record->node->kind->inputs; input++) {
-		for (connection = record->node->inputs[input].first; connection != NULL; connection = connection->next_in) {
+	for (input = 0; input < graph_input_count(record->node); input++) {
+		for (connection = graph_input_at(record->node, input)->first; connection != NULL; connection = connection->next_in) {
 			if (connection->from == record->node)
 				return 1;
 		}
@@ -1360,6 +1553,17 @@ graph_mix(
 		webaudio_bus_silence(&input->bus);
 		for (connection = input->first; connection != NULL; connection = connection->next_in)
 			webaudio_bus_add(&input->bus, &connection->from->outputs[connection->output].bus, node->interpretation);
+	}
+
+	/* A parameter takes what is connected to it down to one channel. */
+	for (index = 0; index < node->kind->param_count; index++) {
+		input = &node->params[index].input;
+		error = webaudio_bus_set(&input->bus, 1);
+		if (error != 0)
+			return 0;
+		webaudio_bus_silence(&input->bus);
+		for (connection = input->first; connection != NULL; connection = connection->next_in)
+			webaudio_bus_add(&input->bus, &connection->from->outputs[connection->output].bus, WEBAUDIO_SPEAKERS);
 	}
 
 	/* Succeeded: the inputs are mixed. */
@@ -1415,37 +1619,28 @@ graph_mute(
 	}
 }
 
-/* A gain begins at 1. */
-static int
-gain_open(
-	struct webaudio_node *node)
-{
-	((struct graph_value_node *)node)->value = 1.0f;
-
-	/* Succeeded: the gain is ready. */
-	return 0;
-}
-
 /* Gives the input times the gain. */
 static void
 gain_process(
 	struct webaudio_node *node,
 	const struct webaudio_quantum *quantum)
 {
-	struct graph_value_node *gain;
+	struct webaudio_param *gain;
 	struct webaudio_bus *input;
 	struct webaudio_bus *output;
-	uint32_t sample;
+	uint32_t channel;
+	uint32_t frame;
 	uint32_t samples;
 	float value;
+	int constant;
 	int error;
 
-	(void)quantum;
-
-	gain = (struct graph_value_node *)node;
+	/* The factor of the quantum, computed whatever comes in. */
+	gain = &node->params[0];
+	constant = webaudio_param_compute(gain, quantum);
 	input = &node->inputs[0].bus;
 	output = &node->outputs[0].bus;
-	value = gain->value;
+	value = gain->values[0];
 
 	/* The output has the input's channels, or one of silence for want of memory. */
 	error = webaudio_bus_set(output, input->channels);
@@ -1454,64 +1649,62 @@ gain_process(
 		return;
 	}
 
-	/* Silence in, or a gain of 0, is silence out. */
-	if (input->silent || value == 0.0f) {
+	/* Silence in, or a gain of 0 throughout, is silence out. */
+	if (input->silent || (constant && value == 0.0f)) {
 		webaudio_bus_silence(output);
 		return;
 	}
 
-	/* A gain of 1 copies; any other multiplies. */
+	/* A gain of 1 copies, another one value multiplies, and a changing one follows the frames. */
 	samples = input->channels * WEBAUDIO_QUANTUM;
-	if (value == 1.0f) {
+	if (constant && value == 1.0f) {
 		memcpy(output->samples, input->samples, (size_t)samples * sizeof(float));
+	} else if (constant) {
+		for (frame = 0; frame < samples; frame++)
+			output->samples[frame] = input->samples[frame] * value;
 	} else {
-		for (sample = 0; sample < samples; sample++)
-			output->samples[sample] = input->samples[sample] * value;
+		for (channel = 0; channel < input->channels; channel++) {
+			for (frame = 0; frame < WEBAUDIO_QUANTUM; frame++)
+				output->samples[channel * WEBAUDIO_QUANTUM + frame] = input->samples[channel * WEBAUDIO_QUANTUM + frame] * gain->values[frame];
+		}
 	}
 	output->silent = 0;
 }
 
-/* A constant source begins at 1, not running. */
-static int
-constant_open(
-	struct webaudio_node *node)
-{
-	((struct graph_value_node *)node)->value = 1.0f;
-
-	/* Succeeded: the source is ready. */
-	return 0;
-}
-
-/* Gives one channel of the value while the source runs. */
+/* Gives one channel of the parameter's value while the source runs. */
 static void
 constant_process(
 	struct webaudio_node *node,
 	const struct webaudio_quantum *quantum)
 {
-	struct graph_value_node *constant;
+	struct webaudio_param *offset;
 	struct webaudio_bus *output;
 	uint32_t frame;
 	float value;
+	int constant;
 	int error;
 
-	(void)quantum;
-
-	constant = (struct graph_value_node *)node;
+	/* The value of the quantum, computed whether it runs or not. */
+	offset = &node->params[0];
+	constant = webaudio_param_compute(offset, quantum);
 	output = &node->outputs[0].bus;
-	value = constant->value;
+	value = offset->values[0];
 
 	/* One channel always fits. */
 	error = webaudio_bus_set(output, 1);
 	if (error != 0)
 		return;
 
-	/* A stopped source, or one of 0, is silence. */
-	if (!node->running || value == 0.0f) {
+	/* A stopped source, or one of 0 throughout, is silence. */
+	if (!node->running || (constant && value == 0.0f)) {
 		webaudio_bus_silence(output);
 		return;
 	}
 
-	for (frame = 0; frame < WEBAUDIO_QUANTUM; frame++)
+	for (frame = 0; frame < WEBAUDIO_QUANTUM; frame++) {
+		if (!constant)
+			value = offset->values[frame];
 		output->samples[frame] = value;
+	}
 	output->silent = 0;
 }
