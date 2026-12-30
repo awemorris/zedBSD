@@ -277,12 +277,16 @@ number_compare_magnitude(
 	/* Zero is below every other magnitude. */
 	if (left->count == 0)
 		return -1;
+
+	/* Every other magnitude is above zero. */
 	if (right->count == 0)
 		return 1;
 
 	/* The higher first digit is the larger magnitude. */
 	if (left->exponent < right->exponent)
 		return -1;
+
+	/* A lower first digit is the smaller magnitude. */
 	if (left->exponent > right->exponent)
 		return 1;
 
@@ -290,6 +294,8 @@ number_compare_magnitude(
 	for (i = 0; i < NUMBER_WORK_DIGITS; i++) {
 		if (left->digit[i] < right->digit[i])
 			return -1;
+
+		/* The first digit that differs decides. */
 		if (left->digit[i] > right->digit[i])
 			return 1;
 	}
@@ -589,6 +595,8 @@ number_pack(
 	count = length;
 	if (count > precision)
 		count = precision;
+
+	/* Copies them over a run of zeros, so that every digit past them is zero. */
 	memset(kept, 0, sizeof(kept));
 	memcpy(kept, digits, (size_t)count);
 
@@ -596,6 +604,8 @@ number_pack(
 	tail_first = 0;
 	if (length > count)
 		tail_first = digits[count];
+
+	/* Any digit after the first dropped one decides whether a half is only a half. */
 	tail_more = 0;
 	for (i = count + 1; i < length; i++) {
 		if (digits[i] != 0)
@@ -626,6 +636,8 @@ number_pack(
 		for (i = count - 1; i >= 0; i--) {
 			if (kept[i] != 9)
 				break;
+
+			/* This nine turns to zero and the one carries on. */
 			kept[i] = 0;
 		}
 
@@ -741,6 +753,7 @@ number_sum(
 				carry = 1;
 			}
 
+			/* Keeps the digit of this place. */
 			sum[i] = (unsigned char)digit;
 		}
 	}
@@ -779,6 +792,8 @@ number_sum_answer(
 			noise = *left;
 		else
 			noise = *right;
+
+		/* Lowers it by the places below which a sum is noise. */
 		noise.exponent -= NUMBER_NOISE_PLACES;
 
 		/* Drops a sum below that edge. */
@@ -830,6 +845,8 @@ number_scan_digits(
 		/* Anything else ends the digits. */
 		if (text[i] < '0' || text[i] > '9')
 			break;
+
+		/* Takes the digit's value. */
 		digit = text[i] - '0';
 		seen = 1;
 
@@ -837,6 +854,8 @@ number_scan_digits(
 		if (scan->length == 0 && digit == 0) {
 			if (point != 0)
 				scan->place--;
+
+			/* A leading zero is not kept. */
 			continue;
 		}
 
@@ -885,6 +904,8 @@ number_scan_exponent(
 	if (i < length && (text[i] == '+' || text[i] == '-')) {
 		if (text[i] == '-')
 			negative = 1;
+
+		/* Passes the sign. */
 		i++;
 	}
 
@@ -895,12 +916,16 @@ number_scan_exponent(
 		seen = 1;
 		if (value <= NUMBER_EXPONENT_CAP)
 			value = value * 10 + (text[i] - '0');
+
+		/* Passes the digit. */
 		i++;
 	}
 
 	/* Gives the signed exponent and where it ended. */
 	if (negative != 0)
 		value = -value;
+
+	/* Gives the value. */
 	*exponent = value;
 	*position = i;
 
