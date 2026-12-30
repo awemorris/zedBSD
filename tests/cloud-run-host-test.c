@@ -698,6 +698,10 @@ test_removal(void)
 	int64_t deadline;
 	pid_t accountd;
 	int error;
+	const char *name;
+	char kept[900];
+	char content[16];
+	int descriptor;
 
 	printf("== test_removal\n");
 	seed_graph();
@@ -722,8 +726,24 @@ test_removal(void)
 		mj_free(root);
 	}
 	free(answer);
-	(void)snprintf(request, sizeof(request), "{\"account\":\"" ID_A "\",\"through\":%lld,\"stay\":\"\"}", (long long)through);
-	CHECK(control(watch, OL_OP_FORGET, request, NULL) == EBUSY);
+	/* What is not sent is copied into the home before the account could go. */
+	answer = NULL;
+	CHECK(control(watch, OL_OP_KEEP, "{\"account\":\"" ID_A "\"}", &answer) == 0);
+	name = NULL;
+	root = NULL;
+	if (answer != NULL && ol_json_parse(answer, strlen(answer), &root) == 0)
+		name = ol_json_text(root, "name");
+	(void)snprintf(kept, sizeof(kept), "%s/Documents/%s/zq-u.txt", place.home, name != NULL ? name : "");
+	mj_free(root);
+	free(answer);
+	memset(content, 0, sizeof(content));
+	descriptor = open(kept, O_RDONLY);
+	CHECK(descriptor >= 0);
+	if (descriptor >= 0) {
+		CHECK(read(descriptor, content, sizeof(content) - 1U) == 6);
+		(void)close(descriptor);
+	}
+	CHECK(strcmp(content, "unsent") == 0);
 	CHECK(stat(account, &status) == 0);
 	CHECK(control(watch, OL_OP_RELEASE, "{\"account\":\"" ID_A "\"}", NULL) == 0);
 

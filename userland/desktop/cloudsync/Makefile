@@ -15,6 +15,7 @@ CLOUDSYNC_SOURCES := \
 	userland/desktop/cloudsync/run.c \
 	userland/desktop/cloudsync/control.c \
 	userland/desktop/cloudsync/local.c \
+	userland/desktop/cloudsync/leave.c \
 	userland/desktop/cloudsync/services.c \
 	userland/desktop/cloudsync/account.c \
 	userland/desktop/cloudsync/engine.c \

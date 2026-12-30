@@ -52,7 +52,6 @@ static int servers_parse_entry(struct rf_servers *servers, struct mj_value *obje
 static int servers_check(const struct rf_registration *entry, const char **field);
 static int servers_text_fine(const char *text);
 static unsigned servers_continuations(unsigned char lead, unsigned char *lowest, unsigned char *highest);
-static int servers_id_fine(const char *id);
 static int servers_name_taken(const struct rf_servers *servers, const char *name, const struct rf_registration *except);
 static int servers_names_match(const char *left, const char *right);
 static void servers_usual_name(struct rf_registration *entry);
@@ -492,6 +491,32 @@ rf_registration_label(
 	return 0;
 }
 
+/*
+ * Tells whether an id is 16 hexadecimal digits in lower case.
+ */
+int
+rf_servers_id_fine(
+	const char *id)
+{
+	size_t index;
+
+	/* One digit at a time. */
+	for (index = 0; index < RF_SERVER_ID_SIZE - 1U; index++) {
+		if (id[index] >= '0' && id[index] <= '9')
+			continue;
+		if (id[index] >= 'a' && id[index] <= 'f')
+			continue;
+		return 0;
+	}
+
+	/* Nothing may follow the sixteenth. */
+	if (id[index] != '\0')
+		return 0;
+
+	/* The id is fine. */
+	return 1;
+}
+
 /* Reads the whole file, refusing what is not a regular file of a usual size. */
 static int
 servers_read_file(
@@ -638,7 +663,7 @@ servers_parse_entry(
 		return error;
 
 	/* Each one has an id of its own. */
-	fine = servers_id_fine(entry->id);
+	fine = rf_servers_id_fine(entry->id);
 	if (fine == 0)
 		return EINVAL;
 	twin = rf_servers_find(servers, entry->id);
@@ -835,30 +860,6 @@ servers_continuations(
 
 	/* No character begins with this byte. */
 	return 0U;
-}
-
-/* Tells whether an id is 16 hexadecimal digits in lower case. */
-static int
-servers_id_fine(
-	const char *id)
-{
-	size_t index;
-
-	/* One digit at a time. */
-	for (index = 0; index < RF_SERVER_ID_SIZE - 1U; index++) {
-		if (id[index] >= '0' && id[index] <= '9')
-			continue;
-		if (id[index] >= 'a' && id[index] <= 'f')
-			continue;
-		return 0;
-	}
-
-	/* Nothing may follow the sixteenth. */
-	if (id[index] != '\0')
-		return 0;
-
-	/* The id is fine. */
-	return 1;
 }
 
 /* Tells whether a registration other than except has the name, ignoring the case of ASCII letters. */

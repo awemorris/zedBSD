@@ -72,6 +72,7 @@ fm_grid_draw(
 	struct kl_rect inner;
 	struct fm_tab *tab;
 	char message[512];
+	uint64_t waited;
 
 	/* The panel. */
 	grid_panel(app, canvas, area);
@@ -102,6 +103,17 @@ fm_grid_draw(
 	inner.height = area->height - GRID_TITLE_HEIGHT - 4;
 	app->layout.content_height = 0;
 	app->layout.items = inner;
+
+	/* A folder not listed yet shows nothing for a moment, then says that it is loading, and later that it still waits. */
+	if (tab->listed == 0 && tab->reading != NULL) {
+		waited = fm_ui_waited(app);
+		if (waited >= FM_WAITING_MS) {
+			grid_message(app, canvas, &inner, kl_tr("Loading\xe2\x80\xa6"), kl_tr("Still waiting for an answer."));
+		} else if (waited >= FM_LOADING_MS) {
+			grid_message(app, canvas, &inner, kl_tr("Loading\xe2\x80\xa6"), NULL);
+		}
+		return;
+	}
 
 	/* A folder that could not be read says so. */
 	if (tab->listing.error != 0) {
@@ -321,8 +333,10 @@ grid_title(
 		room = area->width / 2;
 	left += kl_text_draw_fit(app->text, canvas, left, baseline, name, GRID_TEXT_TITLE, 1, room, FM_COLOR_TEXT) + 12;
 
-	/* How many items, after it, quietly, where there is room (a search still walking says so). */
+	/* How many items, after it, quietly, where there is room (a search still walking says so); none for a folder not listed yet. */
 	if (tab->listing.error != 0)
+		return;
+	if (tab->listed == 0 && tab->reading != NULL)
 		return;
 	fm_dir_items_text((long)tab->listing.count, count, sizeof(count));
 	if (location->kind == FM_LOCATION_SEARCH && app->search.active != 0) {

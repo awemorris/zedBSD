@@ -24,10 +24,10 @@ work=$(mktemp -d "$OUT/run.XXXXXX") || exit 2
 cd "$ROOT" || exit 2
 M=userland/desktop/mediafile
 L=userland/desktop/libmedia
-sources="tests/mp4-write-host-test.c $(ls $M/*.c) $L/encoder.c $L/bits.c $L/media-os-posix.c $L/mp3/mp3-header.c
+sources="tests/mp4-write-host-test.c $(ls $M/*.c) $L/encoder.c $L/bits.c $L/media-os-posix.c $L/mp3/mp3-header.c $L/flac/flac-header.c
 $L/aac/aac-encode.c $L/aac/aac-huffman.c $L/aac/aac-bands.c
 $L/video/vcodec-bitreader.c $L/video/vcodec-nal.c $L/video/vcodec-cabac.c
-$L/h264/h264sw-enc.c $L/h264/h264sw-cavlc.c $L/h264/h264sw-mb.c $L/h264/h264sw-tables.c
+$L/h264/h264sw-enc.c $(ls $L/h264/h264enc-*.c) $L/h264/h264sw-cavlc.c $L/h264/h264sw-mb.c $L/h264/h264sw-tables.c
 $L/h265/h265sw-ps.c $L/h265/h265sw-vui.c $L/h265/h265sw-rps.c $L/h265/h265sw-scaling.c"
 "$CC" -std=gnu17 -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -g -O1 -Wall -Wextra -Werror -Wno-format-truncation \
     -fsanitize=address,undefined -fno-sanitize-recover=all -I"$OUT/inc" -I. -I$L \

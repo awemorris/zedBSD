@@ -11,7 +11,8 @@
  * argument or environment carries a password.  A child that ends without being
  * asked to is started again after 2, 5, 15 and then every 60 seconds; one that
  * ran for a minute starts over.  A child of an earlier parent that still holds
- * its registration's lock is told to end before the new one starts.
+ * its registration's lock is told to end before the new one starts.  A child
+ * told to disconnect now that has not ended after 10 seconds is killed.
  */
 
 #include "userland/desktop/remotefiles/children.h"
@@ -51,6 +52,11 @@
 /* A child that ran this long starts over with the short wait. */
 #define CHILDREN_STEADY_MS	60000LL
 
+/* How long a child told to disconnect now gets to end before it is killed. */
+#ifndef RF_KILL_MS
+#define RF_KILL_MS		(10000LL / RF_TIME_DIV)
+#endif
+
 /* How soon a child whose socket closed is looked at again. */
 #define CHILDREN_REAP_MS	20LL
 
@@ -88,6 +94,7 @@ struct child_slot {
 	uint64_t token;
 	int64_t started_ms;
 	int64_t restart_ms;		/* when it is started again; 0: not waiting */
+	int64_t kill_ms;		/* when a child told to disconnect now is killed; 0: none was */
 	unsigned failures;		/* the falls since a steady run */
 	struct rf_child_view view;
 };
@@ -119,7 +126,7 @@ static void children_copy_text(struct mj_value *body, const char *key, char *out
 static uint64_t children_number(struct mj_value *body, const char *key);
 static void children_drop_wire(struct child_slot *slot);
 static void children_reap(struct rf_children *children, struct child_slot *slot, int status, int64_t now_ms);
-static void children_answer_lost(struct rf_children *children, struct child_slot *slot, const char *word);
+static void children_answer(struct rf_children *children, const char *id, uint64_t token, const char *word, const char *detail);
 static void children_fell(struct rf_children *children, struct child_slot *slot, int64_t now_ms);
 static int children_begin_forget(struct rf_children *children, struct child_slot *slot);
 static int children_disconnect_send(struct child_slot *slot, const char *how);
@@ -314,6 +321,9 @@ rf_children_disconnect(
 	uint64_t token)
 {
 	struct child_slot *slot;
+	uint64_t replaced;
+	int64_t deadline;
+	int taking_over;
 	int now;
 	int error;
 
@@ -329,14 +339,31 @@ rf_children_disconnect(
 		return ENOTCONN;
 	}
 
-	/* "now" ends it; "ask" leaves it to answer whether it did. */
+	/* One disconnection at a time, but "now" may take the place of an "ask" that waits. */
 	now = strcmp(how, "now");
+	taking_over = 0;
+	if (slot->use == CHILD_SERVE && slot->awaiting != CHILD_NO_ANSWER) {
+		if (slot->awaiting == CHILD_AWAIT_NOW || now != 0)
+			return EALREADY;
+		taking_over = 1;
+	}
+
+	/* Says it to the child; one that was not told keeps the time it had. */
+	deadline = slot->kill_ms;
+	error = children_disconnect_send(slot, how);
+	if (error != 0) {
+		slot->kill_ms = deadline;
+		return error;
+	}
+
+	/* "now" ends it; "ask" leaves it to answer whether it did. */
 	if (now == 0) {
 		slot->stopping = 1;
 		slot->again = 0;
 	}
 
 	/* A test keeps its own result. */
+	replaced = slot->token;
 	if (slot->use == CHILD_SERVE) {
 		slot->awaiting = CHILD_AWAIT_ASK;
 		if (now == 0)
@@ -344,10 +371,9 @@ rf_children_disconnect(
 		slot->token = token;
 	}
 
-	/* Says it to the child. */
-	error = children_disconnect_send(slot, how);
-	if (error != 0)
-		return error;
+	/* The "ask" whose place was taken is answered. */
+	if (taking_over != 0)
+		children_answer(children, id, replaced, "canceled", "");
 
 	/* Succeeded: the child answers or ends. */
 	return 0;
@@ -582,6 +608,18 @@ rf_children_step(
 				if (error == EPROTO && slot->pid != 0)
 					(void)kill(slot->pid, SIGKILL);
 				children_drop_wire(slot);
+			}
+		}
+
+		/* A child that was to end at once and did not is killed. */
+		if (slot->pid != 0 && slot->kill_ms != 0) {
+			if (now_ms >= slot->kill_ms) {
+				slot->kill_ms = 0;
+				(void)kill(slot->pid, SIGKILL);
+				if (now_ms + CHILDREN_REAP_MS / RF_TIME_DIV < *wake_ms)
+					*wake_ms = now_ms + CHILDREN_REAP_MS / RF_TIME_DIV + 1;
+			} else if (slot->kill_ms < *wake_ms) {
+				*wake_ms = slot->kill_ms;
 			}
 		}
 
@@ -860,6 +898,7 @@ children_spawn(
 	}
 
 	/* The new process is asked nothing yet. */
+	slot->kill_ms = 0;
 	slot->stopping = 0;
 	slot->again = 0;
 	slot->started_ms = children_now_ms();
@@ -1094,6 +1133,10 @@ children_message(
 		children_tell_gone(children, id, (uint32_t)number);
 		break;
 	case RF_WIRE_RESULT:
+		/* A "now" is never answered with open files: that answers an "ask" it took the place of. */
+		number = children_number(body, "busy");
+		if (slot->awaiting == CHILD_AWAIT_NOW && number != 0U)
+			break;
 		if (slot->awaiting != CHILD_NO_ANSWER) {
 			token = slot->token;
 			slot->awaiting = CHILD_NO_ANSWER;
@@ -1139,7 +1182,7 @@ children_state(
 	same = memcmp(&view, &slot->view, sizeof(view));
 	if (same == 0)
 		return;
-	slot->view = view;
+	memcpy(&slot->view, &view, sizeof(view));
 	children_tell_changed(children, slot->id);
 }
 
@@ -1227,18 +1270,21 @@ children_reap(
 		word = "lost";
 		if (slot->awaiting == CHILD_AWAIT_NOW && clean != 0)
 			word = "";
-		children_answer_lost(children, slot, word);
+		slot->awaiting = CHILD_NO_ANSWER;
+		children_answer(children, id, slot->token, word, "");
 
 		/* The parent may have started or forgotten it again while it heard. */
 		if (slot->use != use || slot->pid != 0)
 			return;
 	}
 
-	/* A test and a forgetting are over. */
+	/* A test and a forgetting are over; a forgetting that failed is told. */
 	if (use != CHILD_SERVE) {
 		children_free(slot);
 		if (use == CHILD_TRY)
 			children_tell_gone(children, id, 0U);
+		if (use == CHILD_FORGET && clean == 0)
+			children_answer(children, id, RF_CHILDREN_FORGET_TOKEN, "forget", "what it left could not be cleared");
 		return;
 	}
 
@@ -1247,7 +1293,9 @@ children_reap(
 
 	/* A removed registration is forgotten now. */
 	if (slot->forget_after != 0) {
-		(void)children_begin_forget(children, slot);
+		error = children_begin_forget(children, slot);
+		if (error != 0)
+			children_answer(children, id, RF_CHILDREN_FORGET_TOKEN, "forget", strerror(error));
 		children_tell_changed(children, id);
 		return;
 	}
@@ -1276,22 +1324,19 @@ children_reap(
 	children_tell_changed(children, id);
 }
 
-/* Gives the result a child did not send. */
+/* Gives a token its result when the child does not send it. */
 static void
-children_answer_lost(
+children_answer(
 	struct rf_children *children,
-	struct child_slot *slot,
-	const char *word)
+	const char *id,
+	uint64_t token,
+	const char *word,
+	const char *detail)
 {
 	struct mj_value *body;
-	uint64_t token;
-	char id[RF_SERVER_ID_SIZE];
 	int error;
 
-	/* What it was waited for is answered now. */
-	token = slot->token;
-	memcpy(id, slot->id, sizeof(id));
-	slot->awaiting = CHILD_NO_ANSWER;
+	/* A parent may not care. */
 	if (children->calls.result == NULL)
 		return;
 
@@ -1301,7 +1346,7 @@ children_answer_lost(
 		return;
 	error = ol_json_set_text(body, "error", word);
 	if (error == 0)
-		error = ol_json_set_text(body, "detail", "");
+		error = ol_json_set_text(body, "detail", detail);
 	if (error == 0)
 		error = ol_json_set_integer(body, "busy", 0);
 	if (error == 0)
@@ -1386,7 +1431,13 @@ children_disconnect_send(
 	const char *how)
 {
 	struct mj_value *body;
+	int now;
 	int error;
+
+	/* A child told to end at once has a time to do it in. */
+	now = strcmp(how, "now");
+	if (now == 0 && slot->kill_ms == 0)
+		slot->kill_ms = children_now_ms() + RF_KILL_MS;
 
 	/* A closed socket has a child that is ending anyway. */
 	if (slot->wire == NULL)

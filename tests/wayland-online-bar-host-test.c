@@ -10,7 +10,8 @@
  * (online-bar.c, status-panel.c, online-daemons.c, online-zedbsd.c, icons.c):
  * visibility rules, lazy watcher opening, icon & status text priorities,
  * 2s/1s busy hysteresis, red alert ink, PAUSE/RESUME + error rollback,
- * daemon restart persistence, and opening Cloud Settings.
+ * daemon restart persistence, and opening Cloud Settings; and the panel's rows
+ * of the running recordings (status-panel.c), from a fake state of the mark.
  *
  * Built and run by tests/wayland-online-bar-host-test.sh.
  */
@@ -67,6 +68,12 @@ static unsigned saw_cloud_title;
 static int last_bt_y = -1;
 static int last_cloud_y = -1;
 static unsigned expect_next_state_text;
+
+/* What the fake recording mark shows (KWL_RECORDING_* bits), and where the panel drew each recording's row. */
+static unsigned stub_recording;
+static int32_t mic_row_x;
+static int32_t mic_row_y;
+static int32_t recorded_row_y;
 
 static struct {
 	pthread_mutex_t lock;
@@ -205,6 +212,7 @@ void kwl_bluetooth_panel_state(unsigned *usable, unsigned *on, char *text, size_
 void kwl_bluetooth_panel_switch(struct kwl_server *server) { (void)server; }
 void kwl_bluetooth_panel_open(struct kwl_server *server, unsigned slot) { (void)server; (void)slot; }
 int kwl_bluetooth_bar_width(void) { return 20; }
+unsigned kwl_recording_bar_state(void) { return stub_recording; }
 int kwl_ime_indicator_width(struct kwl_server *server) { (void)server; return 24; }
 int kwl_ime_panel_label(struct kwl_server *server, char *text, size_t size) { (void)server; (void)snprintf(text, size, "EN"); return 1; }
 void kwl_ime_panel_next(struct kwl_server *server) { (void)server; }
@@ -253,6 +261,12 @@ void glass_draw_text(struct kwl_server *server, struct kwl_list *command, enum g
 	if (text == NULL)
 		return;
 	if (size == SIZE_TITLE) {
+		if (strcmp(text, "The microphone is in use") == 0) {
+			mic_row_x = cur_row_x;
+			mic_row_y = cur_row_y;
+		}
+		if (strcmp(text, "The sound of this device is being recorded") == 0)
+			recorded_row_y = cur_row_y;
 		if (strcmp(text, "Bluetooth") == 0)
 			last_bt_y = baseline;
 		if (strcmp(text, "Cloud Storage") == 0) {
@@ -793,6 +807,33 @@ main(int argc, char **argv)
 	check(saw_r == 1U, "server received RESUME");
 	check(on == 0U, "failed RESUME rolled switch back to OFF");
 	kwl_status_panel_dismiss(&server, "test");
+
+	/* 8. Recording: two rows of 44 at the top (the microphone's first), which a press does nothing on. */
+	stub_recording = KWL_RECORDING_MICROPHONE | KWL_RECORDING_SOUND;
+	drawn_rows_count = 0U;
+	mic_row_y = -1;
+	recorded_row_y = -1;
+	draw_panel_and_probe(&server);
+	check(drawn_rows_count == 10U, "recording panel draws 10 rows");
+	check(mic_row_y >= 0 && recorded_row_y == mic_row_y + 44 + 8, "the sound's row follows the microphone's");
+	server.pointer_x = mic_row_x + 20;
+	server.pointer_y = mic_row_y + 20;
+	stub_spawn_calls = 0U;
+	stub_cloud_opens = 0U;
+	check(kwl_status_panel_button(&server, KWL_BUTTON_LEFT, 1U) == 1, "a press on the microphone's row is the panel's");
+	check(kwl_status_panel_is_open() == 1, "a press on the microphone's row keeps the panel");
+	check(stub_spawn_calls == 0U && stub_cloud_opens == 0U, "a press on the microphone's row does nothing");
+	kwl_status_panel_dismiss(&server, "test");
+
+	/* The sound alone: one row, at the top. */
+	stub_recording = KWL_RECORDING_SOUND;
+	drawn_rows_count = 0U;
+	mic_row_y = -1;
+	recorded_row_y = -1;
+	draw_panel_and_probe(&server);
+	check(drawn_rows_count == 9U && mic_row_y == -1 && recorded_row_y >= 0, "the sound alone has its row only");
+	kwl_status_panel_dismiss(&server, "test");
+	stub_recording = 0U;
 
 	kwl_online_bar_close();
 	kwl_online_daemons_close(&server);

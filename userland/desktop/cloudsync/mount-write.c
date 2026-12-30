@@ -242,6 +242,28 @@ cl_mount_write_stop(
 }
 
 /*
+ * Stops the account's writing, or lets it go on.  While stopped, every writing
+ * request answers EROFS and the settling thread settles nothing of its own, so
+ * that what is only on this computer stays as it is.  Reading goes on.
+ */
+void
+cl_mount_hold(
+	struct cl_mount *mount,
+	int on)
+{
+	if (mount == NULL)
+		return;
+
+	/* The settling thread is woken to go on, or to sleep. */
+	(void)pthread_mutex_lock(&mount->lock);
+
+	mount->held = on;
+	(void)pthread_cond_broadcast(&mount->settle_work);
+
+	(void)pthread_mutex_unlock(&mount->lock);
+}
+
+/*
  * SETATTR: only the modification time is kept.  It goes where a rename goes,
  * to the queue for a thing the service has or is to have, and to the write
  * not settled yet.  Modes and owners are answered as done and change nothing.
@@ -634,6 +656,8 @@ cl_mount_remove(
 	int error;
 
 	account = mount->account;
+	if (mount->held != 0)
+		return EROFS;
 	error = cl_tree_get(account->tree, object, &seen);
 	if (error != 0)
 		return error;
@@ -3064,6 +3088,12 @@ mount_settle_thread(
 	(void)pthread_mutex_lock(&mount->lock);
 
 	while (mount->closing == 0) {
+		/* Nothing is settled while the account's writing is stopped. */
+		if (mount->held != 0) {
+			(void)pthread_cond_wait(&mount->settle_work, &mount->lock);
+			continue;
+		}
+
 		/* The one an OPEN waits for first, else any that is due. */
 		now = cl_account_mono_now(mount->account);
 		pick = NULL;

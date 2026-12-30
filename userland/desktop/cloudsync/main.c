@@ -46,7 +46,10 @@ static struct ol_daemon_kind kind = {
 	.battery_ms = CLOUD_BATTERY_MS,
 	.command = cloud_command,
 	.urgent = cloud_urgent,
-	.forget = cl_run_forget
+	.unsent = cl_leave_unsent,
+	.keep = cl_leave_keep,
+	.forget = cl_leave_forget,
+	.hold = cl_leave_hold
 };
 
 /*
@@ -109,7 +112,7 @@ cloud_urgent(
 	return 0;
 }
 
-/* Answers what takes long, on the account's thread: moving files into the home. */
+/* Answers what takes long, on the daemon's thread for commands, one at a time in the order they came: moving files into the home. */
 static int
 cloud_command(
 	struct ol_worker *worker,
