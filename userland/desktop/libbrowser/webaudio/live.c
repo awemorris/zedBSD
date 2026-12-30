@@ -757,8 +757,8 @@ live_flush_held(
 
 /*
  * Computes the next quantum into left and right with the lock let go, and
- * tells of a source that ended, once a turn.  The lock is held before and
- * after.
+ * tells of a source that ended, once a turn, and of a script processor's
+ * block that waits.  The lock is held before and after.
  */
 static void
 live_compute(
@@ -768,6 +768,7 @@ live_compute(
 	uint64_t lead_ns;
 	size_t ahead;
 	int ended;
+	int ready;
 
 	/* The graph writes its two channels into the live's arrays. */
 	planes[0] = live->left;
@@ -790,6 +791,11 @@ live_compute(
 			live->told = 1;
 		}
 	}
+
+	/* And of a block a script processor filled, which the computing does not wait for. */
+	ready = webaudio_graph_script_ready(live->context->graph);
+	if (ready)
+		webaudio_context_tell(live->context, WEBAUDIO_NEWS_SCRIPT);
 
 	(void)wb_static_mutex_lock(&live_lock);
 }

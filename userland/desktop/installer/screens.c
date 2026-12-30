@@ -2157,7 +2157,9 @@ screen_confirm(
 	unsigned i;
 	unsigned removed;
 	int dependency;
+	const char *root;
 	int damaged;
+	int sudo;
 	int y;
 
 	/* The disk. */
@@ -2233,7 +2235,13 @@ screen_confirm(
 	(void)snprintf(line, sizeof(line), "%s%s%s", app->user.text, separator, automatic);
 	screen_summary_row(app, x, &y, width, kl_tr("User"), line);
 	screen_summary_row(app, x, &y, width, kl_tr("Sign-in"), kl_tr("PIN and a password"));
-	screen_summary_row(app, x, &y, width, kl_tr("Root"), kl_tr("Locked. Use sudo."));
+
+	/* Root is locked where sudo is installed, and has the user's password elsewhere. */
+	root = kl_tr("The user's password");
+	sudo = inst_catalog_has(&app->catalog, app->catalog.sudo_unit);
+	if (sudo)
+		root = kl_tr("Locked. Use sudo.");
+	screen_summary_row(app, x, &y, width, kl_tr("Root"), root);
 	screen_summary_row(app, x, &y, width, kl_tr("Computer's name"), app->hostname.text);
 
 	/* The whole disk's erasure, or the deletion of the partitions listed, agreed. */

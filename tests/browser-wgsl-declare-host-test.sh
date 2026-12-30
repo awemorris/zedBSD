@@ -1,8 +1,8 @@
 #!/bin/sh
 # Checks the types of WGSL declarations (libbrowser/wgsl/declare.c,
-# type-name.c and constant.c) linked with the parser, the names and the type
-# table, under ASan and UBSan: the types written for each declaration, the
-# places and texts of errors, every built-in type name, module variables of
+# type-name.c, constant.c, expression.c and operator.c) linked with the parser,
+# the names and the type table, under ASan and UBSan: the types written for
+# each declaration, the places and texts of errors, every built-in type name, module variables of
 # every space, sources of the largest size on a 1 MiB stack, the failure of
 # each allocation and mutated sources.
 # --fuzz SECONDS runs libFuzzer for that long instead.
@@ -25,7 +25,7 @@ cc=${CC:-clang}
 directory=userland/desktop/libbrowser
 includes="-I. -I$directory"
 cflags="-std=c11 -D_DEFAULT_SOURCE -DVM_HEAP_NEW=1 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -pthread"
-wrapped="wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c base/vector.c"
+wrapped="wgsl/names.c wgsl/symbols.c wgsl/predeclared.c wgsl/type.c wgsl/layout.c wgsl/declare.c wgsl/type-name.c wgsl/constant.c wgsl/expression.c wgsl/operator.c wgsl/value.c wgsl/scalar.c wgsl/half.c base/vector.c"
 plain="wgsl/lexer.c wgsl/number.c wgsl/template.c wgsl/tree.c wgsl/parse.c wgsl/parse-expression.c wgsl/parse-statement.c base/buffer.c base/utf.c vm/number.c js/unicode-props-table.c"
 
 # The libFuzzer run: everything compiled for coverage, from a few modules and a dictionary.
