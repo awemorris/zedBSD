@@ -2499,7 +2499,15 @@
         }
         return { body: entriesQuery(form, list), type: 'application/x-www-form-urlencoded' };
       }
-      var action, method, target, u, data, list, source, handling, post = null, rules;
+      // The window of this origin the submission navigates, which it is planned for (null: a new one, or another origin's).
+      function plannedWindow() {
+        if (target === null || /^\s*(_self)?\s*$/i.test(target)) return g;
+        if (/^\s*_top\s*$/i.test(target)) return sameOriginWindow(g.top);
+        if (/^\s*_parent\s*$/i.test(target)) return sameOriginWindow(WINDOW_PARENT(g));
+        if (/^\s*_blank\s*$/i.test(target)) return null;
+        return sameOriginWindow(namedFrame(target, { navigated: false }, null, null));
+      }
+      var action, method, target, u, data, list, source, handling, post = null, rules, planWindow, plan = 0;
       if (native.entryListBusy(form)) return;
       action = attr('formaction', 'action');
       method = SUBMIT_LOWER(SUBMIT_STRING(attr('formmethod', 'method') || 'get'));
@@ -2525,7 +2533,8 @@
         return;
       }
       list = formEntries(form, submitter);
-      if (list === null) return;
+      // A formdata listener may have taken the form out of its document: it is not sent then.
+      if (list === null || !SUBMIT_IS_CONNECTED(form)) return;
       data = null;
       // A POST's entries go in its body, which only an http or https address is sent.  A GET's are the query of the action, but a
       // javascript: action runs as it is: the entries are not a query on a script.
@@ -2539,9 +2548,14 @@
       // what the redirects of the send are asked of; the native keeps it for the navigation of the task that sends.
       rules = native.formActionAllowed(form, u);
       if (!rules) return;
+      // Until its task runs it is the window's planned navigation: a later one drops it, and the window's load waits for it.
+      // A javascript: URL leaves no document, so it is planned for none.
+      planWindow = /^\s*javascript:/i.test(u) ? null : plannedWindow();
+      if (planWindow) plan = native.planForm(planWindow);
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
         // Another window's navigation: a GET goes there with the entries as the query, and a POST with its body in the enctype asked.
         SUBMIT_SET_TIMEOUT(function () {
+          if (plan && !native.planTake(planWindow, plan)) return;
           native.sendForm(form, rules, u, function () {
             navigateTarget(target, u, submitter || form, data, user === true,
                 { rel: SUBMIT_GET_ATTRIBUTE(form, 'rel'), policy: null, post: post });
@@ -2552,6 +2566,7 @@
       source = submitter || form;
       handling = native.loadEnded() ? 'auto' : 'replace';
       SUBMIT_SET_TIMEOUT(function () {
+        if (plan && !native.planTake(planWindow, plan)) return;
         native.sendForm(form, rules, u, function () {
           navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data, post: post, user: user === true });
         });

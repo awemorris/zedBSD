@@ -22,7 +22,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `aio_suspend` | aio.h | Base | supported | P | declared, defined in libc (`src/libc/aio.c:145`); a submitted request has completed, so it returns 0 at once when any request of the list was submitted, and otherwise waits out the timeout and fails with `EAGAIN` |
 | `aio_write` | aio.h | Base | partial | R | same as `aio_read()` |
 | `call_once` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3053`) |
-| `clock_getcpuclockid` | time.h | CPT | n/a | P | not declared and not defined; the option is reported unsupported (`_POSIX_CPUTIME` is -1) |
+| `clock_getcpuclockid` | time.h | CPT | supported | H | src/libc/posix.c: 0 and the caller's own process ID give `CLOCK_PROCESS_CPUTIME_ID`; another process is `EPERM` (the standard allows it) and a missing one `ESRCH`; the kernel counts at every context switch (src/kern/sched/sched.c). The C library source was run in `tests/cpu-clock-libc-host-test.sh`; not run on a target |
 | `cnd_broadcast` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3064`) |
 | `cnd_destroy` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3080`) |
 | `cnd_init` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3090`) |
@@ -99,7 +99,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `pthread_detach` | pthread.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:730`) |
 | `pthread_equal` | pthread.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:928`) |
 | `pthread_exit` | pthread.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:646`); kernel call `thread_exit` |
-| `pthread_getcpuclockid` | pthread.h, time.h | TCT | n/a | P | not declared and not defined; the option is reported unsupported (`_POSIX_THREAD_CPUTIME` is -1) |
+| `pthread_getcpuclockid` | pthread.h, time.h | TCT | supported | H | src/libc/pthread.c: the clock of a thread of the calling process (the thread number with `KERN_CLOCK_THREAD_CPUTIME`); `ESRCH` when the thread is gone. The C library source was run in `tests/cpu-clock-libc-host-test.sh`; not run on a target |
 | `pthread_getschedparam` | pthread.h | TPS | supported | P | declared, defined in libc (`src/libc/pthread.c:1401`) |
 | `pthread_getspecific` | pthread.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:2827`) |
 | `pthread_join` | pthread.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:679`); kernel call `thread_join` |

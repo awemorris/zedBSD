@@ -1409,6 +1409,35 @@ pthread_getname_np(
 }
 
 /*
+ * Gives the CPU-time clock of a thread of the calling process
+ * (pthread_getcpuclockid of POSIX).
+ *
+ * The clock's number carries the thread's, so nothing is kept here; the
+ * kernel says whether the thread is still there.  errno is left as it was.
+ */
+int
+pthread_getcpuclockid(
+	pthread_t thread,
+	clockid_t *clock_id)
+{
+	clockid_t id;
+	int saved;
+	int result;
+
+	/* Asks the kernel whether the thread's clock exists. */
+	id = KERN_CLOCK_THREAD_CPUTIME | (clockid_t)thread;
+	saved = errno;
+	result = clock_getres(id, NULL);
+	errno = saved;
+	if (result != 0)
+		return ESRCH;
+
+	/* Succeeded: the clock of the thread. */
+	*clock_id = id;
+	return 0;
+}
+
+/*
  * Fills a thread attributes structure with the attributes of an existing
  * thread (GNU pthread_getattr_np).
  */

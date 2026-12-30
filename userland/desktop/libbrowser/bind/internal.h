@@ -657,6 +657,14 @@ struct bind_window {
 	const char *ready_state;
 	/* Set once the window's load event has finished dispatching. */
 	int load_ended;
+	/* Set while the window hears its first pageshow: a navigation still replaces the entry. */
+	int in_pageshow;
+	/* How many navigations of the window were asked for (a fragment's move is none): a submission planned before one is dropped by it. */
+	uint32_t navigation_serial;
+	/* The submission planned for the window: its number (0: none). */
+	uint32_t planned_form;
+	/* The window whose form planned it; only compared with the host's windows, as it may be gone. */
+	const struct bind_window *planned_from;
 	/* Set once a frame's element is told of the load of this window's document. */
 	int element_loaded;
 	/* Set when the window's document is being left for another (its page is hidden): its navigation methods are refused. */

@@ -1271,6 +1271,9 @@ test_not_allowed(void)
 	static struct sample s;
 	static struct harness h;
 	static const unsigned actions[5] = { ML_ACTION_NEW, ML_ACTION_REPLY, ML_ACTION_REPLY_ALL, ML_ACTION_ARCHIVE, ML_ACTION_DELETE };
+	static const char *const kept[2] = { "sent", "drafts" };
+	static const char *const names[2] = { "Sent", "Drafts" };
+	const struct note *row;
 	size_t index;
 
 	/* Nothing allowed. */
@@ -1311,6 +1314,39 @@ test_not_allowed(void)
 	ml_view_action(&h.view, ML_ACTION_NEW, h.now);
 	check("V6 new written", h.view.composing);
 	harness_close(&h);
+
+	/* A sent message and a draft are deleted, but not archived. */
+	for (index = 0; index < 2U; index++) {
+		ml_store_release();
+		sample_start(&s, TEST_ACCOUNT, "taro@example.com");
+		sample_usual_folders(&s);
+		sample_of(&s, kept[index]);
+		sample_message(&s, "Ann", "mail", "p", TEST_WHEN - 10);
+		sample_put(&s, ML_ALLOW_CHANGE | ML_ALLOW_SEND);
+		if (harness_open(&h, TEST_WIDE) != 0) {
+			check("V6 open kept", 0);
+			return;
+		}
+		(void)take(&h);
+		row = note_last(names[index], TEST_LIST_LEFT);
+		if (row != NULL)
+			click(&h, row->x + 3, row->y - 4);
+		(void)take(&h);
+		sample_put(&s, ML_ALLOW_CHANGE | ML_ALLOW_SEND);
+		draw(&h);
+		(void)click_words(&h, "mail", TEST_LIST_LEFT);
+		(void)take(&h);
+		check("V6 kept folder", strcmp(h.view.stream, kept[index]) == 0 && h.view.selected == 0L);
+		check("V6 no archive tool", drew_icon(KL_ICON_TRASH, TEST_READER_LEFT) && !drew_icon(KL_ICON_FOLDER_LINE, TEST_READER_LEFT));
+		ml_view_action(&h.view, ML_ACTION_ARCHIVE, h.now);
+		check("V6 archive told", strcmp(h.view.notice, "Sent messages and drafts cannot be archived.") == 0);
+		(void)take(&h);
+		check("V6 not archived", taken_of(ML_ACTION_ARCHIVE) == 0U && h.view.selected == 0L);
+		ml_view_action(&h.view, ML_ACTION_DELETE, h.now);
+		(void)take(&h);
+		check("V6 deleted", taken_of(ML_ACTION_DELETE) == 1U);
+		harness_close(&h);
+	}
 }
 
 /* Checks the folded folders and scrolling to the last of many (V7). */

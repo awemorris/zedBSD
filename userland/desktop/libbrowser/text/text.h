@@ -227,6 +227,26 @@ struct text_adjust {
 /* How many metrics a face's ratios are kept for (those of text_font_adjust). */
 #define TEXT_FONT_ADJUSTS	5
 
+/* The colour layers of a face (COLR version 0 and CPAL): offsets in its file, all checked against the tables' lengths. */
+struct text_layers {
+	/* The base glyph records (6 bytes each, sorted by glyph). */
+	size_t bases;
+	/* The layer records (4 bytes each). */
+	size_t records;
+	/* The colour index of each palette's first entry (2 bytes each). */
+	size_t palettes;
+	/* The colour records (4 bytes each: blue, green, red, alpha). */
+	size_t colors;
+	/* How many base glyphs there are (0: the face has no layers). */
+	unsigned base_count;
+	unsigned record_count;
+	unsigned entry_count;
+	unsigned palette_count;
+	unsigned color_count;
+	/* Whether a layer takes the text's colour. */
+	int inks;
+};
+
 /*
  * One font file and its face.
  */
@@ -289,6 +309,8 @@ struct text_face {
 	/* The font file its ratios of the metrics to the em were measured from (NULL before), and those ratios (text_face_aspect). */
 	const struct text_bytes *aspect_bytes;
 	float aspects[TEXT_FONT_ADJUSTS];
+	/* The colour layers of a web face; set before the face is open, which other threads read. */
+	struct text_layers layers;
 };
 
 /* A range of code points, first to last inclusive. */
@@ -433,6 +455,8 @@ struct text_font {
 	int palt;
 	int font_adjust_metric;
 	float font_adjust;
+	/* The text's colour as the layers of a colour face take it (0xFF000000 | 0xRRGGBB; 0: not decided, drawn black). */
+	uint32_t ink;
 };
 
 /*
@@ -484,13 +508,23 @@ struct text_glyph {
 #define TEXT_GLYPH_L1_SLOTS	512U
 
 /*
- * One place of a thread's glyph cache: the key and outline width of the
+ * What a cached glyph looks like past its key: the outline's width, a bit
+ * when it leans and its size adjustment (font_look), and the text's colour it
+ * is drawn with.
+ */
+struct text_look {
+	uint64_t outline;
+	uint32_t ink;
+};
+
+/*
+ * One place of a thread's glyph cache: the key and look of the
  * glyph it holds, and the glyph as the text system gave it (its bitmap, when
  * it had been drawn; the bitmap's memory is the text system's).
  */
 struct text_glyph_l1_slot {
 	uint64_t key;
-	uint64_t look;
+	struct text_look look;
 	int used;
 	struct text_glyph glyph;
 };
@@ -590,7 +624,19 @@ struct text_system {
 	struct wb_mutex lock;
 };
 
+/* Colour layers (layers.c). */
+/* Reads a font file's layer tables; a file without them, or with broken ones, has no layers. */
+void text_layers_read(const struct wb_buffer *data, struct text_layers *layers);
+/* Finds the layers of a glyph: how many (0: it is not made of layers) and the number of the first. */
+unsigned text_layers_of(const struct wb_buffer *data, const struct text_layers *layers, unsigned glyph, unsigned *first);
+/* Reads one layer: its glyph and its colour as a straight 0xAARRGGBB (ink when the layer takes the text's colour or the palette has no such entry). */
+uint32_t text_layer_color(const struct wb_buffer *data, const struct text_layers *layers, unsigned record, uint32_t ink, unsigned *glyph);
+
 /* Fonts (font.c). */
+/* Finds a table of a font file by its tag, at least min_length bytes long, and reports its length within the file; NULL when there is none. */
+const unsigned char *text_font_table(const struct wb_buffer *data, const char *tag, size_t min_length, size_t *table_length);
+/* Tells whether a layer of a face takes the text's colour. */
+int text_face_inks(const struct text_system *system, int face);
 int text_system_open(struct text_system *system, const struct text_font_paths *paths);
 int text_system_open_with(struct text_system *system, const struct text_font_paths *paths, const struct text_font_companions *companions);
 const char *text_default_path(int face);

@@ -209,6 +209,8 @@ struct vm_agent {
  * caches) checks for them by this flag.
  */
 #define VM_OBJECT_LAZY_SLOTS 0x80U
+/* The object is an error though its kind is another (a DOMException, whose kind is a platform object's): Error.isError says so. */
+#define VM_OBJECT_ERROR_DATA 0x100U
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
 #define VM_HINT_DEFAULT 0
 #define VM_HINT_NUMBER 1
