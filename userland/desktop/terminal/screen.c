@@ -146,7 +146,9 @@ terminal_screen_set_ambiguous_wide(
  * Gives the grid a new size.  The cursor's row stays on the grid: the rows a
  * lower grid has no room for go to the scrollback, and a higher one takes
  * them back when the text reached its last row.  A row's cells past a
- * narrower grid's edge are lost.
+ * narrower grid's edge are lost.  While a program has the alternate screen,
+ * the main screen set aside takes the same rules, and the alternate one is
+ * cut or filled.
  */
 void
 terminal_screen_resize(
@@ -154,6 +156,9 @@ terminal_screen_resize(
 	unsigned columns,
 	unsigned rows)
 {
+	unsigned old_columns;
+	unsigned old_rows;
+
 	/* The new size, bounded like the first. */
 	if (columns == 0U)
 		columns = 1U;
@@ -167,6 +172,23 @@ terminal_screen_resize(
 	/* An unchanged size keeps everything. */
 	if (columns == screen->columns && rows == screen->rows)
 		return;
+
+	/*
+	 * The main screen set aside is laid out in its own place for a moment.
+	 * The grid's size goes back to the old one after it, as the alternate
+	 * screen's cells are still laid out in that.
+	 */
+	if (screen->alternate) {
+		old_columns = screen->columns;
+		old_rows = screen->rows;
+		screen_exchange(screen);
+		screen->alternate = 0;
+		screen_resize_grid(screen, columns, rows);
+		screen_exchange(screen);
+		screen->alternate = 1;
+		screen->columns = old_columns;
+		screen->rows = old_rows;
+	}
 
 	/* Lays the screen shown out again in the new size. */
 	screen_resize_grid(screen, columns, rows);
