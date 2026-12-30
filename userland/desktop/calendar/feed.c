@@ -98,9 +98,6 @@ struct feed_kept {
 };
 
 /* One account as the thread follows it. */
-/* A uuid as text, with its NUL. */
-#define FEED_UUID_ROOM		37U
-
 struct feed_slot {
 	struct ol_card card;
 	struct ca_reader *reader;	/* NULL: not open */
@@ -211,14 +208,12 @@ static int feed_copy_plain(const struct ce_group *group, struct ce_group **plain
 static int feed_copy_read(const char *text, size_t length, struct ce_ics **ics, struct ce_group **group);
 static int feed_copy_events(struct ce_part *part, unsigned depth, const char *category, int *others);
 static int feed_copy_carried(struct ce_line *line);
-static int feed_copy_keep(const char *folder, const char *uuid, struct ce_ics *ics);
 static int feed_copy_send(struct cf_feed *feed, const struct cal_wish *wish, uint64_t now, struct ce_group *copy, int *half);
 static int feed_copy_days(const struct ce_group *copy, struct mj_value *patch);
 static int feed_copy_names(struct mj_value *event, const char *key, char (*names)[CE_NAME_ROOM], size_t count);
 static int feed_name_compare(const void *a, const void *b);
 static void feed_copy_span(const struct ce_group *group, struct cal_date *span);
 static void feed_copy_widen(struct cal_date *span, const struct ce_time *day);
-static int feed_uuid(char uuid[FEED_UUID_ROOM]);
 static struct feed_slot *feed_slot_of(struct cf_feed *feed, const char *calendar);
 static int feed_changes(const struct feed_slot *slot, const struct cal_wish *wish, struct ce_changes *changes);
 static int feed_find(const struct feed_slot *slot, const char *key, const struct ca_event **found);
@@ -631,6 +626,168 @@ cf_close(
 	(void)pthread_cond_destroy(&feed->wake);
 	(void)pthread_mutex_destroy(&feed->lock);
 	free(feed);
+}
+
+/*
+ * Holds the events of one of a snapshot's calendars, so that they stay after
+ * the snapshot is freed, until cf_view_release.  Returns NULL when the
+ * snapshot has no such calendar.
+ */
+void *
+cf_view_hold(
+	const struct cf_snapshot *snapshot,
+	size_t calendar)
+{
+	const struct ca_calendar *source;
+	const struct ca_view *view;
+	const struct feed_kept *kept;
+	size_t at;
+
+	if (snapshot == NULL || calendar >= snapshot->calendar_count || snapshot->kept == NULL)
+		return NULL;
+	source = snapshot->sources[calendar];
+	kept = snapshot->kept;
+	for (at = 0; at < kept->count; at++) {
+		view = kept->views[at]->view;
+		if (source >= view->calendars && source < view->calendars + view->count) {
+			feed_view_hold(kept->views[at]);
+			return kept->views[at];
+		}
+	}
+
+	return NULL;
+}
+
+/*
+ * Lets go of what cf_view_hold gave (NULL does nothing).
+ */
+void
+cf_view_release(
+	void *held)
+{
+	feed_view_release(held);
+}
+
+/*
+ * Makes a random uuid of version 4, for a copy's UID and file.  Returns 0 or
+ * an errno value.
+ */
+int
+cf_uuid(
+	char uuid[CF_UUID_ROOM])
+{
+	unsigned char bytes[16];
+	size_t done;
+	ssize_t got;
+	int error;
+
+	/* Fills the bytes, going on after a short read or a signal. */
+	done = 0U;
+	while (done < sizeof(bytes)) {
+		got = getrandom(bytes + done, sizeof(bytes) - done, 0U);
+		if (got < 0) {
+			error = errno;
+			if (error == EINTR)
+				continue;
+			return error;
+		}
+		done += (size_t)got;
+	}
+
+	/* Marks it as a random uuid of version 4. */
+	bytes[6] = (unsigned char)((bytes[6] & 0x0fU) | 0x40U);
+	bytes[8] = (unsigned char)((bytes[8] & 0x3fU) | 0x80U);
+	(void)snprintf(uuid, CF_UUID_ROOM, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+		       bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+		       bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
+
+	/* Succeeded: the uuid is written. */
+	return 0;
+}
+
+/*
+ * Makes the copy of an event: its file and the event that file reads as,
+ * the caller's, and in lacks what it lacks.  raw is the service's own
+ * iCalendar, or NULL.  A copy takes the name of the calendar it goes to, so
+ * its categories are not something it lacks.  Returns 0 or an errno value.
+ */
+int
+cf_copy_text(
+	const struct ce_group *group,
+	const char *raw,
+	const char *uid,
+	struct ce_ics **ics,
+	struct ce_group **copy,
+	unsigned *lacks)
+{
+	struct ce_group *plain;
+	char *text;
+	size_t length;
+	int error;
+
+	*ics = NULL;
+	*copy = NULL;
+	*lacks = 0U;
+	plain = NULL;
+	text = NULL;
+	length = 0U;
+	error = feed_copy_plain(group, &plain);
+	if (error == 0)
+		error = ce_copy_ics(plain, raw, uid, (int64_t)time(NULL), &text, &length, lacks);
+	ce_group_free(plain);
+	if (error == 0)
+		error = feed_copy_read(text, length, ics, copy);
+	free(text);
+	if (error != 0) {
+		ce_ics_free(*ics);
+		*ics = NULL;
+		return error;
+	}
+
+	/* Succeeded: the file and the event are the caller's. */
+	return 0;
+}
+
+/*
+ * Keeps a copy as <uid>.ics in a folder of this computer, under category as
+ * the event's one category.  Returns 0 or an errno value.
+ */
+int
+cf_copy_keep(
+	const char *folder,
+	const char *uid,
+	const char *category,
+	struct ce_ics *ics)
+{
+	char file[CF_UUID_ROOM + 8U];
+	char *escaped;
+	char *text;
+	size_t length;
+	int others;
+	int error;
+
+	error = ce_text_write(category, &escaped);
+	if (error != 0)
+		return error;
+	others = 0;
+	error = feed_copy_events(ce_ics_root(ics), 0U, escaped, &others);
+	free(escaped);
+	if (error != 0)
+		return error;
+
+	text = NULL;
+	length = 0U;
+	error = ce_ics_write(ics, &text, &length);
+	if (error != 0)
+		return error;
+	(void)snprintf(file, sizeof(file), "%s.ics", uid);
+	error = ce_copy_write(folder, file, text, length);
+	free(text);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the file is there. */
+	return 0;
 }
 
 /* The thread: waits, reads what is to be read, and gives a snapshot when something changed. */
@@ -1309,13 +1466,11 @@ feed_copy_make(
 	int *half)
 {
 	const struct ce_group *group;
-	struct ce_group *plain;
 	struct ce_group *copy;
 	struct ce_ics *ics;
-	char uuid[FEED_UUID_ROOM];
+	char uuid[CF_UUID_ROOM];
 	char *raw;
-	char *text;
-	size_t length;
+	const char *slash;
 	int account;
 	int others;
 	int error;
@@ -1330,21 +1485,12 @@ feed_copy_make(
 	}
 
 	/* The copy as the text of a file, then as that text reads. */
-	plain = NULL;
-	text = NULL;
-	length = 0U;
 	ics = NULL;
 	copy = NULL;
-	error = feed_uuid(uuid);
+	error = cf_uuid(uuid);
 	if (error == 0)
-		error = feed_copy_plain(group, &plain);
-	if (error == 0)
-		error = ce_copy_ics(plain, raw, uuid, (int64_t)time(NULL), &text, &length, lacks);
-	ce_group_free(plain);
+		error = cf_copy_text(group, raw, uuid, &ics, &copy, lacks);
 	free(raw);
-	if (error == 0)
-		error = feed_copy_read(text, length, &ics, &copy);
-	free(text);
 
 	/* What is lacking where it goes, beside what the copy itself lacks. */
 	account = wish->folder[0] == '\0';
@@ -1368,8 +1514,14 @@ feed_copy_make(
 		error = EAGAIN;
 	if (error == 0 && account)
 		error = feed_copy_send(feed, wish, now, copy, half);
-	else if (error == 0)
-		error = feed_copy_keep(wish->folder, uuid, ics);
+	else if (error == 0) {
+		/* This computer's calendar is its folder's name. */
+		slash = strrchr(wish->folder, '/');
+		if (slash == NULL)
+			error = EINVAL;
+		else
+			error = cf_copy_keep(wish->folder, uuid, slash + 1, ics);
+	}
 	ce_group_free(copy);
 	ce_ics_free(ics);
 	if (error != 0)
@@ -1591,48 +1743,6 @@ feed_copy_carried(
 	return 0;
 }
 
-/* Keeps a copy as a file of a folder of this computer, under the folder's name as its category. */
-static int
-feed_copy_keep(
-	const char *folder,
-	const char *uuid,
-	struct ce_ics *ics)
-{
-	const char *slash;
-	char file[FEED_UUID_ROOM + 8U];
-	char *category;
-	char *text;
-	size_t length;
-	int others;
-	int error;
-
-	slash = strrchr(folder, '/');
-	if (slash == NULL)
-		return EINVAL;
-	error = ce_text_write(slash + 1, &category);
-	if (error != 0)
-		return error;
-	others = 0;
-	error = feed_copy_events(ce_ics_root(ics), 0U, category, &others);
-	free(category);
-	if (error != 0)
-		return error;
-
-	text = NULL;
-	length = 0U;
-	error = ce_ics_write(ics, &text, &length);
-	if (error != 0)
-		return error;
-	(void)snprintf(file, sizeof(file), "%s.ics", uuid);
-	error = ce_copy_write(folder, file, text, length);
-	free(text);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the file is there. */
-	return 0;
-}
-
 /*
  * Puts a new event of an account's calendar made from a copy: nobody is in
  * it, and its added and removed days go with it.
@@ -1832,39 +1942,6 @@ feed_copy_widen(
 	}
 }
 
-/* Makes a random uuid of version 4 for the copy's UID and file. */
-static int
-feed_uuid(
-	char uuid[FEED_UUID_ROOM])
-{
-	unsigned char bytes[16];
-	size_t done;
-	ssize_t got;
-	int error;
-
-	/* Fills the bytes, going on after a short read or a signal. */
-	done = 0U;
-	while (done < sizeof(bytes)) {
-		got = getrandom(bytes + done, sizeof(bytes) - done, 0U);
-		if (got < 0) {
-			error = errno;
-			if (error == EINTR)
-				continue;
-			return error;
-		}
-		done += (size_t)got;
-	}
-
-	/* Marks it as a random uuid of version 4. */
-	bytes[6] = (unsigned char)((bytes[6] & 0x0fU) | 0x40U);
-	bytes[8] = (unsigned char)((bytes[8] & 0x3fU) | 0x80U);
-	(void)snprintf(uuid, FEED_UUID_ROOM, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-		       bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-		       bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]);
-
-	/* Succeeded: the uuid is written. */
-	return 0;
-}
 
 /*
  * Starts what the user chose for a refused change: the new change put where
