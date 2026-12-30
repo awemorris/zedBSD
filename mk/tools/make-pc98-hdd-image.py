@@ -188,8 +188,6 @@ def create(args: argparse.Namespace) -> None:
         copy_to_fat(temporary, boot_offset, args.kernel, "/vmunix")
         copy_to_fat(temporary, boot_offset, args.zedbsd_config, "/BOOTZBSD.CFG")
         copy_to_fat(temporary, boot_offset, args.zedbsd_config, "/zedbsd.cfg")
-        if args.logo is not None and args.logo.is_file():
-            copy_to_fat(temporary, boot_offset, args.logo, "/logo.ppm")
 
         # Run validation
         checker = Path(__file__).with_name("check-pc98-hdd-image.py")
@@ -203,8 +201,6 @@ def create(args: argparse.Namespace) -> None:
                       "--stage2", str(args.stage2),
                       "--partition-pbr", str(args.partition_pbr),
                       "--bootzbsd", str(args.bootzbsd)]
-        if args.logo is not None and args.logo.is_file():
-            check_args += ["--logo", str(args.logo)]
         check_args.append(str(temporary))
 
         run(*check_args)
@@ -218,7 +214,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Create PC-98 HDD image")
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--zedbsd-config", type=Path, required=True)
-    parser.add_argument("--logo", type=Path)
     parser.add_argument("--ufs-root", type=Path, required=True)
     parser.add_argument("--swap-image", "--swapfile", dest="swap_image",
                         type=Path, required=True)
