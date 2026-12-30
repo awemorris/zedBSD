@@ -560,3 +560,17 @@ s('calc(2 * min(1px,1em) * 3)');s('calc(2 * 3 * min(1px,1em))');s('calc(min(1px,
 = stretch 30x0 200x30 0x0 0x30
 = 20 30x20 20x30 40x20 20x30
 = foo 30x0 0x30 0x0 0x30
+@@ very-long-radius
+<style>p{margin:0;width:100px;height:40px;background:#48c}div{height:44px}</style><div id=a><p style="border-radius:calc(infinity*1px)"></div><div id=b><p style="border-radius:1e9px 1e8px"></div><div id=c><p style="border-radius:0 1e9px 0 0"></div><script>function at(i,x,y){var r=$(i).getBoundingClientRect(),e=document.elementFromPoint(r.x+x,r.y+y);return e?e.localName+(e.parentNode.id||e.id||''):'-'}['a','b','c'].forEach(function(i){t(i,at(i,2,2),at(i,50,2),at(i,98,2),at(i,98,38),at(i,2,20))})</script>
+= a diva pa diva diva pa
+= b divb pb divb divb pb
+= c pc pc divc pc pc
+@@ very-long-boxes
+<style>div>p{margin:0;width:100px;height:40px;background:#48c}div{height:44px}</style><div id=c style="overflow:clip"><p style="width:calc(infinity*1px)"></div><div id=g><p style="position:relative;left:calc(infinity*1px)"></div><div id=h style="overflow:auto;width:100px"><p style="padding-right:calc(infinity*1px)"></div><div id=i style="display:grid;gap:calc(infinity*1px);width:100px"><p></div><div id=j style="display:flex;width:300px"><p style="flex:1 1 calc(infinity*1px)"><p style="flex:1 1 100px"></div><div id=k style="overflow:hidden;position:relative"><p style="position:absolute;inset:-1e9px;width:auto;height:auto"></div><script>['c','g','h','i','j','k'].forEach(function(i){var p=$(i).querySelector('p'),r=p.getBoundingClientRect();t(i,r.x>1e6,r.y-$(i).getBoundingClientRect().y<-1e6,r.width>1e6||r.width,r.height>1e6||r.height,$(i).scrollWidth>1e6)});t(document.documentElement.scrollWidth>1e6,document.elementFromPoint(50,$('k').offsetTop+20).parentNode.id)</script>
+= c false false true 40 true
+= g true false 100 40 true
+= h false false true 40 true
+= i false false 100 40 false
+= j false false 300 40 false
+= k false true true true false
+= true 

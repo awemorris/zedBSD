@@ -40,6 +40,12 @@
 /* The writing mode of sideways-lr in a tree's logical_mode (the three of the style are 0 to 2). */
 #define LAYOUT_SIDEWAYS_LR	3
 
+/*
+ * The longest length a style's pixels or percentage give (8388608 px): the sum of a few of them (a box's place, its size and the frame
+ * around it) still fits a layout_unit.
+ */
+#define LAYOUT_LENGTH_MAX	((layout_unit)1 << 29)
+
 /* The deepest box nesting laid out (deeper boxes are dropped). */
 #define LAYOUT_DEPTH_MAX	256
 
@@ -450,6 +456,9 @@ struct layout_list_row {
 	layout_unit padding[4];
 	float font_size;
 	int font_weight;
+	int align;		/* the side its label is at (left, right or center) */
+	int rtl;
+	layout_unit indent;	/* the label's text-indent, at its start */
 	int group;
 };
 

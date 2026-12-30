@@ -1186,11 +1186,11 @@ layout_from_px(
 	units = px * (float)LAYOUT_UNIT;
 	if (units != units)
 		return 0;
-	limit = (float)INT32_MAX;
+	limit = (float)LAYOUT_LENGTH_MAX;
 	if (units >= limit)
-		return INT32_MAX;
+		return LAYOUT_LENGTH_MAX;
 	if (units <= -limit)
-		return -INT32_MAX;
+		return -LAYOUT_LENGTH_MAX;
 
 	/* Rounds ordinary values away from zero at the half. */
 	if (units < 0)
@@ -2282,18 +2282,18 @@ layout_border_radii(
 	if (!round)
 		return 0;
 
-	/* The radii shrink by the same factor until no two on a side overlap. */
+	/* The radii shrink by the same factor until no two on a side overlap (the sum of two very long ones is only had as a float). */
 	factor = 1.0f;
-	room = (float)whole[0] / (float)(radius[CSS_TOP_LEFT][0] + radius[CSS_TOP_RIGHT][0] + 1);
+	room = (float)whole[0] / ((float)radius[CSS_TOP_LEFT][0] + (float)radius[CSS_TOP_RIGHT][0] + 1.0f);
 	if (room < factor)
 		factor = room;
-	room = (float)whole[0] / (float)(radius[CSS_BOTTOM_LEFT][0] + radius[CSS_BOTTOM_RIGHT][0] + 1);
+	room = (float)whole[0] / ((float)radius[CSS_BOTTOM_LEFT][0] + (float)radius[CSS_BOTTOM_RIGHT][0] + 1.0f);
 	if (room < factor)
 		factor = room;
-	room = (float)whole[1] / (float)(radius[CSS_TOP_LEFT][1] + radius[CSS_BOTTOM_LEFT][1] + 1);
+	room = (float)whole[1] / ((float)radius[CSS_TOP_LEFT][1] + (float)radius[CSS_BOTTOM_LEFT][1] + 1.0f);
 	if (room < factor)
 		factor = room;
-	room = (float)whole[1] / (float)(radius[CSS_TOP_RIGHT][1] + radius[CSS_BOTTOM_RIGHT][1] + 1);
+	room = (float)whole[1] / ((float)radius[CSS_TOP_RIGHT][1] + (float)radius[CSS_BOTTOM_RIGHT][1] + 1.0f);
 	if (room < factor)
 		factor = room;
 	if (factor < 1.0f) {
