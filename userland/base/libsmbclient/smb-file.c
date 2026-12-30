@@ -29,6 +29,7 @@
 #define READ_BODY		49U			/* with the one byte of its buffer */
 #define WRITE_HEAD		48U
 #define FLUSH_BODY		24U
+#define IOCTL_HEAD		56U
 
 /* Where a READ asks for its data to start in the answer. */
 #define READ_PADDING		0x50U
@@ -58,8 +59,10 @@
 /* CLOSE asks for the facts of the file. */
 #define CLOSE_FACTS		0x0001U
 
-/* The transaction of a named pipe. */
+/* The transaction of a named pipe, and the most it carries either way. */
 #define FSCTL_PIPE_TRANSCEIVE	0x0011c017U
+#define IOCTL_IS_FSCTL		0x00000001U
+#define TRANSACT_MAX		65536U
 
 /* The last place of a file that a read or a write may name. */
 #define PLACE_LIMIT		((uint64_t)1 << 63)
@@ -443,6 +446,11 @@ smb_client_set(
 	return 0;
 }
 
+/*
+ * Writes a message into a named pipe and reads the answer to it in one
+ * request (FSCTL_PIPE_TRANSCEIVE).  What does not fit answer_max stays in the
+ * pipe and is read afterwards.
+ */
 int
 smb_client_transact(
 	struct smb_client *client,
@@ -452,13 +460,54 @@ smb_client_transact(
 	size_t answer_max,
 	uint32_t *id)
 {
-	(void)client;
-	(void)handle;
-	(void)data;
-	(void)size;
-	(void)answer_max;
-	(void)id;
-	return ENOSYS;
+	uint8_t head[IOCTL_HEAD];
+	struct smb_message message;
+	size_t length;
+	int error;
+
+	/* The caller gives a pipe's handle and the message, and takes the id. */
+	if (handle == NULL || data == NULL || id == NULL)
+		return EINVAL;
+
+	/* Something to say and room for an answer, within one credit's bytes. */
+	if (size == 0U || size > TRANSACT_MAX)
+		return EINVAL;
+	if (answer_max == 0U || answer_max > TRANSACT_MAX)
+		return EINVAL;
+
+	/* Only a handle of a connected tree. */
+	error = handle_ready(client, handle);
+	if (error != 0)
+		return error;
+
+	/* The request (2.2.31): the input follows the fixed part. */
+	memset(head, 0, sizeof(head));
+	smb_put16(head, 57U);
+	smb_put32(head + 4, FSCTL_PIPE_TRANSCEIVE);
+	memcpy(head + 8, handle->id, sizeof(handle->id));
+	smb_put32(head + 24, (uint32_t)(SMB_HEADER_SIZE + IOCTL_HEAD));
+	smb_put32(head + 28, (uint32_t)size);
+	smb_put32(head + 44, (uint32_t)answer_max);
+	smb_put32(head + 48, IOCTL_IS_FSCTL);
+
+	/* It costs what the larger of the two needs. */
+	length = size;
+	if (answer_max > length)
+		length = answer_max;
+	memset(&message, 0, sizeof(message));
+	message.command = SMB_COMMAND_IOCTL;
+	message.length = (uint32_t)length;
+	message.want = (uint32_t)answer_max;
+	message.head = head;
+	message.head_size = sizeof(head);
+	message.tail = data;
+	message.tail_size = size;
+	error = smb_engine_send(client, &message, 1U, SMB_REPLY_TRANSACT, handle->tree, id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
 }
 
 void
