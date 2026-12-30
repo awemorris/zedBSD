@@ -352,6 +352,10 @@ static const struct values_name values_names[] = {
 	{ "aspect-ratio", SHORT_ASPECT_RATIO },
 	{ "object-fit", CSS_PROP_OBJECT_FIT },
 	{ "overflow-anchor", CSS_PROP_OVERFLOW_ANCHOR },
+	{ "backface-visibility", CSS_PROP_BACKFACE_VISIBILITY },
+	{ "-webkit-backface-visibility", CSS_PROP_BACKFACE_VISIBILITY },
+	{ "transform-style", CSS_PROP_TRANSFORM_STYLE },
+	{ "-webkit-transform-style", CSS_PROP_TRANSFORM_STYLE },
 	{ "object-position", SHORT_OBJECT_POSITION },
 	{ "transform-origin", SHORT_TRANSFORM_ORIGIN },
 	{ "-webkit-transform-origin", SHORT_TRANSFORM_ORIGIN },
@@ -780,6 +784,8 @@ static const struct values_alias values_aliases[] = {
 	{ "-webkit-transform-origin", "transform-origin" },
 	{ "-webkit-perspective", "perspective" },
 	{ "-webkit-perspective-origin", "perspective-origin" },
+	{ "-webkit-backface-visibility", "backface-visibility" },
+	{ "-webkit-transform-style", "transform-style" },
 	{ "-webkit-box-sizing", "box-sizing" },
 	{ "-webkit-flex", "flex" },
 	{ "-webkit-flex-direction", "flex-direction" },
@@ -1551,6 +1557,20 @@ static const struct values_keyword values_object_fit[] = {
 static const struct values_keyword values_overflow_anchor[] = {
 	{ "auto", CSS_OVERFLOW_ANCHOR_AUTO },
 	{ "none", CSS_OVERFLOW_ANCHOR_NONE },
+	{ NULL, 0 }
+};
+
+/* The keywords of backface-visibility. */
+static const struct values_keyword values_backface_visibility[] = {
+	{ "visible", 0 },
+	{ "hidden", 1 },
+	{ NULL, 0 }
+};
+
+/* The keywords of transform-style. */
+static const struct values_keyword values_transform_style[] = {
+	{ "flat", 0 },
+	{ "preserve-3d", 1 },
 	{ NULL, 0 }
 };
 
@@ -12019,6 +12039,12 @@ values_single(
 		break;
 	case CSS_PROP_OVERFLOW_ANCHOR:
 		table = values_overflow_anchor;
+		break;
+	case CSS_PROP_BACKFACE_VISIBILITY:
+		table = values_backface_visibility;
+		break;
+	case CSS_PROP_TRANSFORM_STYLE:
+		table = values_transform_style;
 		break;
 	case CSS_PROP_BORDER_COLLAPSE:
 		table = values_border_collapse;

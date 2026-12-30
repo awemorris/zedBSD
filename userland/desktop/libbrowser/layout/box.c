@@ -1373,6 +1373,47 @@ layout_is_positioned(
 	return 0;
 }
 
+/*
+ * Tells whether a box and what is in it are neither painted nor hit: hidden
+ * with its anchor, or turned away with its backface hidden.  A side is
+ * turned away by its own transform and by those of the boxes above it that
+ * keep the depth of their children (preserve-3d), up to the first one that
+ * does not.
+ * https://drafts.csswg.org/css-transforms-2/#backface-visibility-property
+ */
+int
+layout_box_unseen(
+	const struct layout_box *box)
+{
+	const struct layout_box *up;
+	int facing;
+
+	/* position-visibility hides it. */
+	if (box->anchor_hidden)
+		return 1;
+
+	/* Most boxes show whatever side faces the viewer. */
+	if (!box->style->backface_hidden)
+		return 0;
+
+	/* Only a box that takes a transform has a side. */
+	if (box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED)
+		return 0;
+
+	/* Its own turn, and the turns of the elements above that keep its depth (an anonymous box has no style of its own to say). */
+	facing = css_transform_facing(box->style);
+	for (up = box->parent; up != NULL; up = up->parent) {
+		if (!up->node_element)
+			continue;
+		if (!css_style_preserves_3d(up->style))
+			break;
+		facing *= css_transform_facing(up->style);
+	}
+
+	/* A side turned away shows nothing. */
+	return facing < 0;
+}
+
 /* Tells whether a box is the containing block of the boxes out of the flow inside it: a positioned box (an inline one too) or one with a transform. */
 int
 layout_contains_absolute(
@@ -7872,6 +7913,8 @@ box_split_inline(
 	style->transform_set = 0;
 	style->transform_own = 0;
 	style->perspective.unit = CSS_UNIT_NONE;
+	style->transform_3d = 0;
+	style->backface_hidden = 0;
 	style->offset_rotate = 0.0f;
 	style->offset_rotate_fixed = 0;
 	style->offset_path = NULL;

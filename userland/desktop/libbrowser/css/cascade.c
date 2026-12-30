@@ -6457,10 +6457,10 @@ cascade_style_same_but_custom(
 /*
  * Tells whether a style makes its box a stacking context without an integer
  * z-index: an opacity under one, a filter or a backdrop filter, a clip-path,
- * a transform, isolation, a blend mode, a will-change that names a property
- * that makes one, layout or paint containment (which content-visibility
- * brings) when contained tells it applies to the box, or a fixed or sticky
- * position.
+ * a transform, preserve-3d, isolation, a blend mode, a will-change that
+ * names a property that makes one, layout or paint containment (which
+ * content-visibility brings) when contained tells it applies to the box, or
+ * a fixed or sticky position.
  * https://drafts.csswg.org/css-color-3/#transparency
  * https://drafts.fxtf.org/filter-effects-2/#BackdropFilterProperty
  * https://drafts.fxtf.org/css-masking-1/#the-clip-path
@@ -6483,8 +6483,8 @@ css_style_makes_context(
 	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 ||
 	    style->offset_path != NULL ||
 	    style->isolation != 0 || style->mix_blend_mode != 0 ||
-	    style->perspective.unit != CSS_UNIT_NONE || (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 ||
-	    masked)
+	    style->perspective.unit != CSS_UNIT_NONE || style->transform_3d ||
+	    (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 || masked)
 		return 1;
 
 	/* Layout or paint containment, where it applies. */
@@ -6493,6 +6493,35 @@ css_style_makes_context(
 
 	/* A fixed or sticky box, z-index auto or not. */
 	return style->position == CSS_POSITION_FIXED || style->position == CSS_POSITION_STICKY;
+}
+
+/*
+ * Tells whether a style's transform-style keeps the depth of its children:
+ * preserve-3d, and nothing that paints the element and its content as one
+ * (opacity under one, an overflow other than visible, a filter, a clip-path,
+ * a mask, isolation, a blend mode, or paint containment), which makes the
+ * used value flat.
+ * https://drafts.csswg.org/css-transforms-2/#grouping-property-values
+ */
+int
+css_style_preserves_3d(
+	const struct css_style *style)
+{
+	/* The declared value. */
+	if (!style->transform_3d)
+		return 0;
+
+	/* The effects that group the painting of the element with its content. */
+	if (style->opacity < 1.0f || style->filter_count != 0 || style->clip_url != NULL || style->clip_shape != NULL ||
+	    style->isolation != 0 || style->mix_blend_mode != 0 || css_style_masked(style))
+		return 0;
+
+	/* Clipped or scrolled content. */
+	if (style->overflow_x != CSS_OVERFLOW_VISIBLE || style->overflow_y != CSS_OVERFLOW_VISIBLE)
+		return 0;
+
+	/* Paint containment, which content-visibility brings. */
+	return (style->contain & 4) == 0 && style->content_visibility == 0;
 }
 
 /*
@@ -10107,6 +10136,8 @@ css_initial_style(
 	style->aspect_auto = 1;
 	style->object_fit = CSS_OBJECT_FIT_FILL;
 	style->overflow_anchor = CSS_OVERFLOW_ANCHOR_AUTO;
+	style->backface_hidden = 0;
+	style->transform_3d = 0;
 	style->object_position[0].unit = CSS_UNIT_PERCENT;
 	style->object_position[0].value = 50.0f;
 	style->object_position[0].offset = 0;
@@ -10186,10 +10217,11 @@ css_initial_style(
 
 /*
  * Tells whether a box of a style is the containing block of the fixed boxes
- * inside it: a transform, a filter or a backdrop filter (not the root's), a
- * will-change that names one of those, paint or layout containment, or a
- * content-visibility that is not visible (which contains the paint), the
- * last two when contained tells containment applies to the box.
+ * inside it: a transform, preserve-3d, a filter or a backdrop filter (not
+ * the root's), a will-change that names one of those, paint or layout
+ * containment, or a content-visibility that is not visible (which contains
+ * the paint), the last two when contained tells containment applies to the
+ * box.
  * https://drafts.csswg.org/css-transforms-1/#containing-block-for-all-descendants
  * https://drafts.fxtf.org/filter-effects-1/#FilterProperty
  * https://drafts.csswg.org/css-contain-2/#containment-paint
@@ -10200,10 +10232,10 @@ css_style_contains_fixed(
 	int root,
 	int contained)
 {
-	/* A transform, active offset-path, perspective, or will-change naming a property that makes one. */
+	/* A transform, active offset-path, perspective, preserve-3d, or will-change naming a property that makes one. */
 	if (style->transform_set || style->transform_own != 0 ||
 	    style->offset_path != NULL ||
-	    style->perspective.unit != CSS_UNIT_NONE ||
+	    style->perspective.unit != CSS_UNIT_NONE || style->transform_3d ||
 	    (style->will_change_contains & CSS_WILL_CHANGE_FIXED) != 0)
 		return 1;
 
@@ -26813,6 +26845,12 @@ cascade_apply(
 	case CSS_PROP_OVERFLOW_ANCHOR:
 		style->overflow_anchor = value->keyword;
 		break;
+	case CSS_PROP_BACKFACE_VISIBILITY:
+		style->backface_hidden = value->keyword;
+		break;
+	case CSS_PROP_TRANSFORM_STYLE:
+		style->transform_3d = value->keyword;
+		break;
 	case CSS_PROP_OBJECT_POSITION_X:
 	case CSS_PROP_OBJECT_POSITION_Y:
 		style->object_position[property - CSS_PROP_OBJECT_POSITION_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
@@ -28295,6 +28333,12 @@ cascade_inherit(
 		break;
 	case CSS_PROP_OVERFLOW_ANCHOR:
 		style->overflow_anchor = parent->overflow_anchor;
+		break;
+	case CSS_PROP_BACKFACE_VISIBILITY:
+		style->backface_hidden = parent->backface_hidden;
+		break;
+	case CSS_PROP_TRANSFORM_STYLE:
+		style->transform_3d = parent->transform_3d;
 		break;
 	case CSS_PROP_OBJECT_POSITION_X:
 	case CSS_PROP_OBJECT_POSITION_Y:
