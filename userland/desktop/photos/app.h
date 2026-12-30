@@ -55,6 +55,7 @@
 #define PH_ACTION_ALBUM		13U	/* the card that adds the photo to an album */
 
 #define PH_ACTION_DELETE 14U
+#define PH_ACTION_SHOW		16U	/* the photo's file shown in Files */
 
 /* What the view has of a photo's thumbnail. */
 #define PH_THUMB_NONE		0

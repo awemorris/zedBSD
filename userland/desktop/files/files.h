@@ -1508,6 +1508,9 @@ struct fm_app {
 	char **select_paths;
 	size_t select_count;
 
+	/* Whether the next frame scrolls the item with the cursor into sight (the items selected so may be far down). */
+	int show_cursor;
+
 	/* The search: the field, when it was last typed in (0 when the search is up to date), the scope, the folder it was started from, and the walk. */
 	struct fm_field search_field;
 	uint64_t search_typed_at;
