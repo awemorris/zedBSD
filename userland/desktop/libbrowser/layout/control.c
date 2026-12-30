@@ -19,6 +19,7 @@
 #include "base/unicode.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -43,6 +44,20 @@
 
 /* The room a textarea keeps for its scroll bar, in pixels, as in Chromium. */
 #define CONTROL_SCROLLBAR	15
+
+/*
+ * The scroll bar of a list box, in pixels at its zoom, as in Chromium's
+ * Linux theme: its width (scrollbar-width auto and thin), the room left
+ * free at each end of the thumb's track, the room an arrow stands in (at
+ * most; half the bar's height when that is less) and the shortest thumb.
+ */
+#define CONTROL_BAR_WIDTH	15
+#define CONTROL_BAR_THIN	10
+#define CONTROL_BAR_END		18
+#define CONTROL_BAR_THIN_END	12
+#define CONTROL_BAR_BUTTON	17
+#define CONTROL_BAR_THIN_BUTTON	11
+#define CONTROL_BAR_THUMB	17
 
 /* The room of a number field's spin button, in CSS pixels. */
 #define CONTROL_SPIN_BUTTON	15
@@ -92,6 +107,7 @@ static layout_unit control_zero_width(const struct layout_tree *tree, const stru
 static long control_number(const struct dom_element *element, const char *name, long fallback);
 static int control_line(const struct layout_tree *tree, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
 static layout_unit control_select_padding(const struct css_style *style);
+static int control_list_bar_width(const struct css_style *style);
 static void range_measure(const struct layout_box *box, layout_unit length, layout_unit breadth, double ratio, struct layout_range *range);
 static void range_translation(const struct layout_box *part, layout_unit *x, layout_unit *y);
 static void range_offset(const struct layout_box *part, const struct css_style *containing, layout_unit basis_x, layout_unit basis_y, layout_unit *x, layout_unit *y);
@@ -352,7 +368,7 @@ layout_control_measure(
 		/* A list box is as wide as its widest row and its scroll bar, and as tall as its rows. */
 		rows = dom_select_list_rows(element);
 		if (rows > 0 && box->list_rows != NULL) {
-			box->natural_width = box->list_rows->widest + layout_from_px((float)CONTROL_SCROLLBAR * box->style->zoom_eff);
+			box->natural_width = box->list_rows->widest + layout_from_px((float)control_list_bar_width(box->style) * box->style->zoom_eff);
 			box->natural_height = (layout_unit)rows * box->list_rows->item;
 			box->has_baseline = 0;
 			return 0;
@@ -936,6 +952,105 @@ layout_control_select_inset(
 	}
 	*start = (layout_unit)(int)(CONTROL_SELECT_START * style->zoom_eff) * LAYOUT_UNIT;
 	*end = (layout_unit)(int)(CONTROL_SELECT_END * style->zoom_eff) * LAYOUT_UNIT;
+}
+
+/*
+ * Finds the scroll bar of a list box scrolled to a place (in the layout's
+ * units): at the right of its padding box (at the left in a right-to-left
+ * box), as tall as the padding box, with an arrow's room at each end and the
+ * thumb on the track between.  A box whose rows all fit has no thumb, and
+ * neither does one too short for it; scrollbar-width none and an overflow
+ * that hides give no bar at all.
+ * https://drafts.csswg.org/css-scrollbars-1/#scrollbar-width
+ */
+void
+layout_list_bar(
+	const struct layout_box *box,
+	layout_unit scrolled,
+	struct layout_list_bar *bar)
+{
+	const struct css_style *style;
+	float zoom;
+	float end;
+	float button;
+	float height;
+	float content;
+	float range;
+	float track;
+	float length;
+	float place;
+	int width;
+
+	/* No bar until it is found to have one. */
+	memset(bar, 0, sizeof(*bar));
+	style = box->style;
+	width = control_list_bar_width(style);
+	if (width == 0)
+		return;
+	zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
+
+	/* The bar along the padding box's side, the rows beside it. */
+	bar->width = layout_from_px((float)width * zoom);
+	bar->x = box->width + box->padding[CSS_RIGHT] - bar->width;
+	if (style->direction == CSS_DIRECTION_RTL) {
+		bar->x = -box->padding[CSS_LEFT];
+		bar->rows_x = bar->width;
+	}
+	bar->top = -box->padding[CSS_TOP];
+	bar->height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+
+	/* The room of the arrows, and the track the thumb moves on. */
+	end = CONTROL_BAR_END;
+	button = CONTROL_BAR_BUTTON;
+	if (style->scrollbar_width == CSS_SCROLLBAR_THIN) {
+		end = CONTROL_BAR_THIN_END;
+		button = CONTROL_BAR_THIN_BUTTON;
+	}
+	bar->button = layout_from_px(button * zoom);
+	if (bar->button > bar->height / 2)
+		bar->button = bar->height / 2;
+	bar->track_at = layout_from_px(end * zoom);
+	bar->track = bar->height - 2 * bar->track_at;
+
+	/* The share of the content the box shows, its rows below its padding's top and above its bottom's. */
+	height = layout_to_px(bar->height) / zoom;
+	content = layout_to_px(box->padding[CSS_TOP] + box->padding[CSS_BOTTOM]) / zoom;
+	if (box->list_rows != NULL)
+		content += layout_to_px(box->list_rows->total) / zoom;
+	track = height - 2.0f * end;
+	if (content <= height || track <= 0.0f)
+		return;
+
+	/* The thumb, whole pixels long and no shorter than it can be grasped, on the track. */
+	length = floorf(track * height / content);
+	if (length < CONTROL_BAR_THUMB)
+		length = CONTROL_BAR_THUMB;
+	if (length > track)
+		length = floorf(track);
+	range = content - height;
+	place = layout_to_px(scrolled) / zoom;
+	if (place < 0.0f)
+		place = 0.0f;
+	if (place > range)
+		place = range;
+	bar->thumb = layout_from_px(length * zoom);
+	bar->thumb_at = bar->track_at + layout_from_px(floorf((track - length) * place / range + 0.5f) * zoom);
+}
+
+/* The width of a list box's scroll bar in pixels before its zoom: none for scrollbar-width none or an overflow that hides it. */
+static int
+control_list_bar_width(
+	const struct css_style *style)
+{
+	/* The properties that take the bar away. */
+	if (style->scrollbar_width == CSS_SCROLLBAR_NONE ||
+	    style->overflow_y == CSS_OVERFLOW_HIDDEN || style->overflow_y == CSS_OVERFLOW_CLIP)
+		return 0;
+
+	/* A thin one, or a whole one. */
+	if (style->scrollbar_width == CSS_SCROLLBAR_THIN)
+		return CONTROL_BAR_THIN;
+	return CONTROL_BAR_WIDTH;
 }
 
 /*

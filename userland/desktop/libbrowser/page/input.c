@@ -3597,6 +3597,10 @@ page_paint_scroll_shown(
 	box = node->type == DOM_ELEMENT ? layout_box_of(tree, node) : tree->root;
 	if (box != NULL && box->style != NULL && box->style->scrollbar_width == CSS_SCROLLBAR_NONE)
 		return 0;
+
+	/* A list box has a scroll bar of its own. */
+	if (node->type == DOM_ELEMENT && box != NULL && box->control == DOM_CONTROL_SELECT)
+		return 0;
 	box = NULL;
 	pin = 0;
 	if (node->type == DOM_ELEMENT) {
