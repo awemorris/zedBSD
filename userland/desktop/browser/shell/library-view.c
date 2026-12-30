@@ -364,9 +364,11 @@ library_view_go(
 {
 	int failed;
 
-	/* The card and the words of the last place go. */
+	/* The sheet and the words of the last place go; a change still asked chooses no row here. */
 	view->place = place;
 	view->sheet = LIBRARY_SHEET_NONE;
+	view->sheet_sent = 0;
+	view->removed_row = -1;
 	view->message[0] = '\0';
 	view->opening = LIBRARY_ACT_NONE;
 	view->menu_wanted = 0;

@@ -1628,6 +1628,17 @@ test_move(void)
 	changes_asked = 0U;
 	press(KEY_DOWN_CODE, KL_MOD_ALT);
 	check(changes_asked == 0U, "e9 Alt with the arrows does nothing among results");
+
+	/* A removal answered after the person went elsewhere chooses no row there. */
+	marks_start();
+	select_row(2);
+	changes_asked = 0U;
+	press(KEY_DELETE_CODE, 0U);
+	check(changes_asked == 1U, "e12 a removal asked");
+	click_words("History");
+	library_view_answer(&view, 0, 0U);
+	frames();
+	check(view.place == LIBRARY_PLACE_HISTORY && view.list.selected == -1, "e12 and no row chosen after going elsewhere");
 }
 
 /* The menu of a folder of the left panel. */
