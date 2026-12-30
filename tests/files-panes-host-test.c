@@ -19,6 +19,7 @@
  */
 
 #include "files.h"
+#include "mounts.h"
 #include "touch.h"
 #include "userland/desktop/libkeiland/settings-private.h"
 
@@ -682,6 +683,9 @@ main(
 	/* Fixes timezone to UTC so list view timestamps match across environments. */
 	setenv("TZ", "UTC", 1);
 	tzset();
+
+	/* The mounts told, none of them a server's: the sidebar's folders are checked. */
+	fm_mounts_set(NULL, 0U);
 
 	/* Creates the 60-file test folder once for all groups. */
 	snprintf(folder, sizeof(folder), "%s/testdir", argv[3]);

@@ -12,7 +12,10 @@
  * by hand, every unit checked against its instance, the time of the
  * translation measured at two sizes, each of its allocations made to fail,
  * and, when WASM_SPEC_CASES names a file of modules taken from the
- * specification's tests, every function of each of them translated.
+ * specification's tests, every function of each of them translated.  The
+ * modules that run are run a second time translated without the writing of a
+ * result into its local, and modules changed a byte at a time are read,
+ * validated, translated and checked.
  */
 
 #include "vm/vm.h"
@@ -24,6 +27,8 @@
 #include "wasm/module.h"
 #include "wasm/validate.h"
 #include "wasm/compile.h"
+#include "wasm/reader.h"
+#include "wasm/store.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -41,6 +46,16 @@
 #define TEST_FUNCTIONS		32U
 #define TEST_TYPES		64U
 #define TEST_GLOBALS		8U
+
+/* The most tables, segments and items of one segment of a module of this test. */
+#define TEST_TABLES		4U
+#define TEST_SEGMENTS		4U
+#define TEST_ITEMS		16U
+
+/* The most modules changed a byte at a time, and the sizes of the ones taken from the specification's tests. */
+#define TEST_MUTANTS		50U
+#define TEST_MUTANT_SMALLEST	40U
+#define TEST_MUTANT_LARGEST	1500U
 
 /* The most programs, each with a pinned slot for its instance. */
 #define TEST_PROGRAMS		256U
@@ -67,10 +82,19 @@ struct text {
 	struct blob functions;
 	struct blob code;
 	struct blob globals;
+	struct blob imports;
+	struct blob tables;
+	struct blob elements;
+	struct blob datas;
 	struct blob module;
 	uint32_t type_count;
-	uint32_t function_count;
+	uint32_t function_count;	/* the imported ones first */
+	uint32_t import_count;
 	uint32_t global_count;
+	uint32_t table_count;
+	uint32_t element_count;
+	uint32_t data_count;
+	int counts_data;		/* writes the data count section, which memory.init needs */
 	uint32_t memory_pages;
 	char type_keys[TEST_TYPES][64];
 	uint64_t global_values[TEST_GLOBALS];
@@ -82,6 +106,12 @@ struct test_instance {
 	vm_value functions[TEST_FUNCTIONS];
 	uint64_t *globals[TEST_GLOBALS];
 	uint64_t values[TEST_GLOBALS];
+	vm_value references[TEST_GLOBALS];
+	vm_value table_values[TEST_TABLES];
+	struct vm_raw_table *tables[TEST_TABLES];
+	vm_value items[TEST_SEGMENTS][TEST_ITEMS];
+	uint32_t item_counts[TEST_SEGMENTS];	/* 0 for a segment dropped */
+	uint32_t data_sizes[TEST_SEGMENTS];	/* the same */
 };
 
 /* A module and the one instance of it. */
@@ -112,6 +142,14 @@ static unsigned test_program_count;
 static struct vm_raw_memory test_memory_object;
 static unsigned char test_memory[TEST_PAGES_MAX * VM_RAW_PAGE_BYTES];
 
+/* The bytes of the small modules run, to be changed a byte at a time. */
+static struct blob test_corpus[TEST_MUTANTS];
+static unsigned test_corpus_count;
+
+/* The instructions of the units run, and whether a result is written into its local (compile.c reads it). */
+static unsigned long test_instructions;
+int wasm_test_retarget = 1;
+
 /* The last trap's reason, and the allocation that is to fail next (0 for none). */
 static int test_last_trap;
 static long test_countdown;
@@ -132,6 +170,11 @@ static void text_free(struct text *text);
 static uint32_t text_type(struct text *text, const char *parameters, const char *results);
 static uint32_t text_function(struct text *text, const char *parameters, const char *results, const char *locals, const uint8_t *body, size_t size);
 static void text_global(struct text *text, char letter, unsigned changes, int64_t value);
+static void text_import(struct text *text, const char *parameters, const char *results);
+static void text_table(struct text *text, char letter, uint32_t minimum, uint32_t maximum);
+static void text_elements(struct text *text, unsigned flags, uint32_t table, uint32_t offset, const uint8_t *functions, uint32_t count);
+static void text_data(struct text *text, const char *bytes);
+static void corpus_add(const uint8_t *bytes, size_t size);
 static uint32_t text_type_long(struct text *text, uint32_t results);
 static uint32_t text_function_long(struct text *text, uint32_t type, uint32_t numbers, uint32_t references, const struct blob *body);
 static void text_finish(struct text *text);
@@ -140,6 +183,7 @@ static int test_trap(struct vm_realm *realm, enum vm_raw_trap reason);
 static int test_function(struct vm_realm *realm, struct vm_raw_instance *instance, uint32_t index);
 static int test_ready(struct vm_realm *realm, const vm_value *function);
 static int test_operation(struct vm_realm *realm, struct vm_raw_instance *instance, const struct vm_code *code, const uint32_t *words, uint64_t *registers);
+static int test_call_host(struct vm_realm *realm, const struct vm_code *code, uint32_t host, uint64_t *registers);
 static void test_visit(struct vm_visitor *visitor, struct vm_cell *cell);
 static struct program *program_new(struct text *text, const char *label);
 static struct program *program_of(const struct vm_raw_instance *instance);
@@ -157,6 +201,13 @@ static void test_control(void);
 static void test_calls(void);
 static void test_memory_case(void);
 static void test_references(void);
+static void test_indirect(void);
+static void test_tables(void);
+static void test_bulk(void);
+static void test_reference_values(void);
+static void test_retarget(void);
+static void test_groups(void);
+static void test_mutants(void);
 static void test_layout(void);
 static void test_limits(void);
 static struct wasm_module *time_module(unsigned shape, uint32_t size);
@@ -230,18 +281,21 @@ main(
 	if (status != 0)
 		return 2;
 
-	/* The groups of cases. */
-	test_add();
-	test_globals();
-	test_values();
-	test_control();
-	test_calls();
-	test_memory_case();
-	test_references();
-	test_layout();
+	/* The groups of cases that run code, with and without the writing of a result into its local. */
+	wasm_test_retarget = 1;
+	test_groups();
+	printf("instructions of the units run, results written into locals: %lu\n", test_instructions);
+	wasm_test_retarget = 0;
+	test_instructions = 0UL;
+	test_groups();
+	printf("instructions of the units run, results copied into locals: %lu\n", test_instructions);
+	wasm_test_retarget = 1;
+
+	/* The rest. */
 	test_limits();
 	test_time();
 	test_memory_failure();
+	test_mutants();
 	test_specification();
 
 	/* Everything the programs, the realm and the heap hold. */
@@ -256,6 +310,26 @@ main(
 
 	/* Succeeded: every case passed. */
 	return 0;
+}
+
+/* Every group of cases that runs the code. */
+static void
+test_groups(
+	void)
+{
+	test_add();
+	test_globals();
+	test_values();
+	test_control();
+	test_calls();
+	test_memory_case();
+	test_references();
+	test_indirect();
+	test_tables();
+	test_bulk();
+	test_reference_values();
+	test_retarget();
+	test_layout();
 }
 
 /* The test's allocator: fails the allocation the countdown reaches. */
@@ -434,6 +508,10 @@ text_free(
 	free(text->functions.data);
 	free(text->code.data);
 	free(text->globals.data);
+	free(text->imports.data);
+	free(text->tables.data);
+	free(text->elements.data);
+	free(text->datas.data);
 	free(text->module.data);
 	text_begin(text);
 }
@@ -542,7 +620,7 @@ text_function_long(
 	return text->function_count++;
 }
 
-/* Adds a global of a number type with its first value. */
+/* Adds a global with its first value, null for a reference type. */
 static void
 text_global(
 	struct text *text,
@@ -554,6 +632,15 @@ text_global(
 		exit(2);
 	blob_byte(&text->globals, type_byte(letter));
 	blob_byte(&text->globals, (uint8_t)changes);
+	if (letter == 'r' || letter == 'x') {
+		/* A global of references begins null. */
+		blob_byte(&text->globals, WASM_OP_REF_NULL);
+		blob_byte(&text->globals, type_byte(letter));
+		blob_byte(&text->globals, WASM_OP_END);
+		text->global_count++;
+		return;
+	}
+
 	if (letter == 'I') {
 		blob_byte(&text->globals, WASM_OP_I64_CONST);
 	} else {
@@ -564,6 +651,126 @@ text_global(
 	blob_byte(&text->globals, WASM_OP_END);
 	text->global_values[text->global_count] = (uint64_t)value;
 	text->global_count++;
+}
+
+/* Adds a function imported from the module "m" under the name "f"; before any function of its own. */
+static void
+text_import(
+	struct text *text,
+	const char *parameters,
+	const char *results)
+{
+	uint32_t type;
+
+	if (text->function_count != text->import_count)
+		exit(2);
+	type = text_type(text, parameters, results);
+	blob_byte(&text->imports, 1U);
+	blob_byte(&text->imports, 'm');
+	blob_byte(&text->imports, 1U);
+	blob_byte(&text->imports, 'f');
+	blob_byte(&text->imports, 0U);
+	blob_unsigned(&text->imports, type);
+	text->import_count++;
+	text->function_count++;
+}
+
+/* Adds a table of references of a type, with a maximum unless it is 0. */
+static void
+text_table(
+	struct text *text,
+	char letter,
+	uint32_t minimum,
+	uint32_t maximum)
+{
+	if (text->table_count >= TEST_TABLES)
+		exit(2);
+	blob_byte(&text->tables, type_byte(letter));
+	if (maximum == 0U) {
+		blob_byte(&text->tables, 0U);
+		blob_unsigned(&text->tables, minimum);
+	} else {
+		blob_byte(&text->tables, 1U);
+		blob_unsigned(&text->tables, minimum);
+		blob_unsigned(&text->tables, maximum);
+	}
+
+	text->table_count++;
+}
+
+/*
+ * Adds a segment of functions' numbers: flags 0 goes into table 0 and 2 into
+ * the table named, both at offset; 1 waits to be used; 3 only declares.
+ */
+static void
+text_elements(
+	struct text *text,
+	unsigned flags,
+	uint32_t table,
+	uint32_t offset,
+	const uint8_t *functions,
+	uint32_t count)
+{
+	uint32_t index;
+
+	if (text->element_count >= TEST_SEGMENTS || count > TEST_ITEMS)
+		exit(2);
+	blob_byte(&text->elements, (uint8_t)flags);
+	if (flags == 2U)
+		blob_unsigned(&text->elements, table);
+	if (flags == 0U || flags == 2U) {
+		blob_byte(&text->elements, WASM_OP_I32_CONST);
+		blob_signed(&text->elements, (int64_t)offset);
+		blob_byte(&text->elements, WASM_OP_END);
+	}
+
+	if (flags != 0U)
+		blob_byte(&text->elements, 0U);
+	blob_unsigned(&text->elements, count);
+	for (index = 0U; index < count; index++)
+		blob_unsigned(&text->elements, functions[index]);
+	text->element_count++;
+}
+
+/* Adds a data segment of the bytes of a string, which waits to be used. */
+static void
+text_data(
+	struct text *text,
+	const char *bytes)
+{
+	size_t length;
+	size_t at;
+
+	if (text->data_count >= TEST_SEGMENTS)
+		exit(2);
+	length = strlen(bytes);
+	blob_byte(&text->datas, 1U);
+	blob_unsigned(&text->datas, length);
+	for (at = 0U; at < length; at++)
+		blob_byte(&text->datas, (uint8_t)bytes[at]);
+	text->data_count++;
+	text->counts_data = 1;
+}
+
+/* Keeps the bytes of a small module for the changing of its bytes, unless as many are kept already. */
+static void
+corpus_add(
+	const uint8_t *bytes,
+	size_t size)
+{
+	unsigned index;
+
+	if (test_corpus_count >= TEST_MUTANTS)
+		return;
+
+	/* The second run of the groups makes the same modules again. */
+	for (index = 0U; index < test_corpus_count; index++) {
+		if (test_corpus[index].size == size && memcmp(test_corpus[index].data, bytes, size) == 0)
+			return;
+	}
+
+	blob_bytes(&test_corpus[test_corpus_count], bytes, size);
+	test_corpus_count++;
 }
 
 /* Puts the module together from its sections. */
@@ -577,7 +784,11 @@ text_finish(
 	text->module.size = 0U;
 	blob_bytes(&text->module, header, sizeof(header));
 	blob_section(&text->module, 1U, text->type_count, &text->types);
-	blob_section(&text->module, 3U, text->function_count, &text->functions);
+	if (text->import_count != 0U)
+		blob_section(&text->module, 2U, text->import_count, &text->imports);
+	blob_section(&text->module, 3U, text->function_count - text->import_count, &text->functions);
+	if (text->table_count != 0U)
+		blob_section(&text->module, 4U, text->table_count, &text->tables);
 	if (text->memory_pages != 0U) {
 		memset(&memory, 0, sizeof(memory));
 		blob_byte(&memory, 0x00U);
@@ -588,7 +799,18 @@ text_finish(
 
 	if (text->global_count != 0U)
 		blob_section(&text->module, 6U, text->global_count, &text->globals);
-	blob_section(&text->module, 10U, text->function_count, &text->code);
+	if (text->element_count != 0U)
+		blob_section(&text->module, 9U, text->element_count, &text->elements);
+	if (text->counts_data != 0) {
+		/* The data count section holds one number. */
+		blob_byte(&text->module, 12U);
+		blob_unsigned(&text->module, 1U);
+		blob_unsigned(&text->module, text->data_count);
+	}
+
+	blob_section(&text->module, 10U, text->function_count - text->import_count, &text->code);
+	if (text->data_count != 0U)
+		blob_section(&text->module, 11U, text->data_count, &text->datas);
 }
 
 /* Reads and validates the module written; NULL, having said so, when it is refused. */
@@ -665,6 +887,10 @@ test_ready(
 	struct program *program;
 	struct vm_code model;
 	uint32_t bad;
+	uint32_t type;
+	uint32_t offset;
+	uint32_t operation;
+	uint32_t length;
 	int status;
 
 	UNUSED_PARAMETER(realm);
@@ -672,10 +898,25 @@ test_ready(
 	stub = vm_function_fixed_part(*function)->code;
 	made = vm_function_of(*function);
 	program = program_of((struct vm_raw_instance *)(void *)vm_value_as_cell(made->data));
-	status = wasm_function_compile(program->module, stub->lazy_state, program->type_ids, &model);
+	if (program->module->functions[stub->lazy_state].import != WASM_NONE) {
+		type = program->module->functions[stub->lazy_state].type;
+		status = wasm_host_call_compile(wasm_signature_shape(program->module, type), program->type_ids[type],
+						stub->lazy_state, &model);
+	} else {
+		status = wasm_function_compile(program->module, stub->lazy_state, program->type_ids, &model);
+	}
 	if (status != 0) {
 		printf("  function %u is not translated: %d\n", (unsigned)stub->lazy_state, status);
 		return status;
+	}
+
+	/* Counts the instructions of the unit. */
+	for (offset = 0U; offset < model.word_count; offset += length) {
+		operation = model.words[offset] & 0xFFFFU;
+		length = vm_raw_ops[operation].words;
+		if (operation == VM_RAW_BR_TABLE)
+			length = model.words[offset + 1U] + 3U;
+		test_instructions++;
 	}
 
 	bad = 0U;
@@ -686,7 +927,10 @@ test_ready(
 	return status;
 }
 
-/* The host's instructions: MEMORY_GROW only. */
+/*
+ * The host's instructions: the memory's growth, the globals of references, the
+ * writes of tables and segments, and the calls of the functions imported.
+ */
 static int
 test_operation(
 	struct vm_realm *realm,
@@ -695,14 +939,93 @@ test_operation(
 	const uint32_t *words,
 	uint64_t *registers)
 {
+	struct test_instance *own;
+	struct program *program;
+	struct wasm_table *table;
+	struct wasm_table *source;
+	const struct wasm_data *data;
 	uint64_t pages;
 	uint64_t grown;
+	uint64_t to;
+	uint64_t from;
+	uint64_t count;
+	int64_t before;
+	uint32_t a;
+	uint32_t low;
+	uint32_t high;
+	int status;
 
-	UNUSED_PARAMETER(realm);
-	UNUSED_PARAMETER(code);
+	own = (struct test_instance *)(void *)instance;
+	a = words[0] >> 16;
+	low = words[1] & 0xFFFFU;
+	high = words[1] >> 16;
 
-	if ((words[0] & 0xFFFFU) != VM_RAW_MEMORY_GROW)
+	/* Each of the host's instructions. */
+	switch (words[0] & 0xFFFFU) {
+	case VM_RAW_MEMORY_GROW:
+		break;
+	case VM_RAW_GLOBAL_GET_REF:
+		registers[a] = own->references[words[1]];
+		return 0;
+	case VM_RAW_GLOBAL_SET_REF:
+		vm_native_write(test_heap, &instance->native, &own->references[words[1]], registers[a]);
+		return 0;
+	case VM_RAW_TABLE_SET:
+		table = wasm_table_of(own->table_values[words[2]]);
+		status = wasm_table_set(test_heap, table, (uint32_t)registers[low], registers[high]);
+		if (status != 0)
+			return test_trap(realm, VM_RAW_TRAP_TABLE);
+		return 0;
+	case VM_RAW_TABLE_GROW:
+		table = wasm_table_of(own->table_values[words[2]]);
+		before = wasm_table_grow(test_heap, table, (uint32_t)registers[low], registers[high]);
+		registers[a] = (uint32_t)before;
+		return 0;
+	case VM_RAW_TABLE_FILL:
+		table = wasm_table_of(own->table_values[words[2]]);
+		status = wasm_table_fill(test_heap, table, (uint32_t)registers[a], (uint32_t)registers[low], registers[high]);
+		if (status != 0)
+			return test_trap(realm, VM_RAW_TRAP_TABLE);
+		return 0;
+	case VM_RAW_TABLE_COPY:
+		table = wasm_table_of(own->table_values[words[2]]);
+		source = wasm_table_of(own->table_values[words[3]]);
+		status = wasm_table_copy(test_heap, table, (uint32_t)registers[a], source, (uint32_t)registers[low],
+					 (uint32_t)registers[high]);
+		if (status != 0)
+			return test_trap(realm, VM_RAW_TRAP_TABLE);
+		return 0;
+	case VM_RAW_TABLE_INIT:
+		table = wasm_table_of(own->table_values[words[2]]);
+		from = (uint32_t)registers[low];
+		count = (uint32_t)registers[high];
+		if (from + count > own->item_counts[words[3]])
+			return test_trap(realm, VM_RAW_TRAP_TABLE);
+		status = wasm_table_init(test_heap, table, (uint32_t)registers[a], &own->items[words[3]][from], (uint32_t)count);
+		if (status != 0)
+			return test_trap(realm, VM_RAW_TRAP_TABLE);
+		return 0;
+	case VM_RAW_ELEM_DROP:
+		own->item_counts[words[1]] = 0U;
+		return 0;
+	case VM_RAW_MEMORY_INIT:
+		program = program_of(instance);
+		data = &program->module->data[words[2]];
+		to = (uint32_t)registers[a];
+		from = (uint32_t)registers[low];
+		count = (uint32_t)registers[high];
+		if (from + count > own->data_sizes[words[2]] || to + count > instance->memory->size)
+			return test_trap(realm, VM_RAW_TRAP_MEMORY);
+		memcpy(instance->memory->bytes + to, program->module->bytes + data->bytes.offset + from, (size_t)count);
+		return 0;
+	case VM_RAW_DATA_DROP:
+		own->data_sizes[words[1]] = 0U;
+		return 0;
+	case VM_RAW_CALL_HOST:
+		return test_call_host(realm, code, words[1], registers);
+	default:
 		return EINVAL;
+	}
 
 	pages = instance->memory->size / VM_RAW_PAGE_BYTES;
 	grown = pages + (uint32_t)registers[words[1] & 0xFFFFU];
@@ -716,6 +1039,33 @@ test_operation(
 	return 0;
 }
 
+/*
+ * The functions a module of this test imports, by their numbers: 0 subtracts
+ * its second i32 from its first; 1 takes a reference and an i64 and gives the
+ * i64 plus one and the reference.
+ */
+static int
+test_call_host(
+	struct vm_realm *realm,
+	const struct vm_code *code,
+	uint32_t host,
+	uint64_t *registers)
+{
+	UNUSED_PARAMETER(realm);
+
+	if (host == 0U) {
+		registers[0] = (uint32_t)((uint32_t)registers[0] - (uint32_t)registers[1]);
+		return 0;
+	}
+
+	if (host != 1U || code->raw_numbers == 0U)
+		return EINVAL;
+
+	/* The reference stays in the first reference register, which is the result's too. */
+	registers[0] = registers[0] + 1U;
+	return 0;
+}
+
 /* Traces the functions of an instance's body. */
 static void
 test_visit(
@@ -726,6 +1076,9 @@ test_visit(
 
 	instance = (struct test_instance *)(void *)cell;
 	vm_visit_values(visitor, instance->functions, TEST_FUNCTIONS);
+	vm_visit_values(visitor, instance->references, TEST_GLOBALS);
+	vm_visit_values(visitor, instance->table_values, TEST_TABLES);
+	vm_visit_values(visitor, &instance->items[0][0], TEST_SEGMENTS * TEST_ITEMS);
 }
 
 /* Finds the program of an instance. */
@@ -743,7 +1096,7 @@ program_of(
 	exit(2);
 }
 
-/* Makes the program of a module written, with one instance of it. */
+/* Makes the program of a module written, with one instance of it, its tables and its segments. */
 static struct program *
 program_new(
 	struct text *text,
@@ -753,13 +1106,22 @@ program_new(
 	struct wasm_module *module;
 	struct vm_native *native;
 	struct test_instance *instance;
+	const struct wasm_elements *elements;
+	const struct wasm_table_type *table;
+	struct wasm_reader reader;
+	struct wasm_error error;
 	uint32_t index;
+	uint32_t item;
+	uint32_t function;
+	int status;
 
 	module = text_module(text, label);
 	if (module == NULL)
 		return NULL;
-	if (test_program_count >= TEST_PROGRAMS || module->function_count > TEST_FUNCTIONS || module->global_count > TEST_GLOBALS)
+	if (test_program_count >= TEST_PROGRAMS || module->function_count > TEST_FUNCTIONS || module->global_count > TEST_GLOBALS ||
+	    module->table_count > TEST_TABLES || module->element_count > TEST_SEGMENTS || module->data_count > TEST_SEGMENTS)
 		exit(2);
+	corpus_add(text->module.data, text->module.size);
 
 	program = &test_programs[test_program_count];
 	program->module = module;
@@ -779,12 +1141,76 @@ program_new(
 	instance->raw.function_count = module->function_count;
 	instance->raw.globals = instance->globals;
 	instance->raw.global_count = module->global_count;
+	instance->raw.tables = instance->tables;
+	instance->raw.table_count = module->table_count;
+	instance->raw.element_count = module->element_count;
+	instance->raw.data_count = module->data_count;
 	for (index = 0U; index < TEST_GLOBALS; index++) {
 		instance->values[index] = text->global_values[index];
 		instance->globals[index] = &instance->values[index];
+		instance->references[index] = VM_VALUE_NULL;
+		if (index >= module->global_count)
+			continue;
+		if (module->globals[index].type == WASM_TYPE_FUNCREF || module->globals[index].type == WASM_TYPE_EXTERNREF)
+			instance->globals[index] = NULL;
 	}
 
 	test_program_count++;
+
+	/* The tables, of nulls. */
+	for (index = 0U; index < module->table_count; index++) {
+		table = &module->tables[index];
+		status = wasm_table_new(test_heap, table->element, table->limits, VM_VALUE_NULL, &test_stub);
+		if (status != 0)
+			exit(2);
+		vm_native_write(test_heap, &instance->raw.native, &instance->table_values[index], test_stub);
+		instance->tables[index] = &wasm_table_of(test_stub)->raw;
+	}
+
+	/* The segments of elements, each a list of functions' values, then those that go into a table. */
+	for (index = 0U; index < module->element_count; index++) {
+		elements = &module->elements[index];
+		memset(&reader, 0, sizeof(reader));
+		reader.bytes = module->bytes;
+		reader.error = &error;
+		reader.at = elements->items.offset;
+		reader.end = elements->items.offset + elements->items.length;
+		for (item = 0U; item < elements->count; item++) {
+			status = wasm_read_u32(&reader, &function, "function");
+			if (status != 0)
+				exit(2);
+			if (instance->functions[function] == VM_VALUE_EMPTY) {
+				status = test_function(test_realm, &instance->raw, function);
+				if (status != 0)
+					exit(2);
+			}
+
+			vm_native_write(test_heap, &instance->raw.native, &instance->items[index][item], instance->functions[function]);
+		}
+
+		instance->item_counts[index] = elements->count;
+		if (elements->mode == WASM_SEGMENT_DECLARED)
+			instance->item_counts[index] = 0U;
+		if (elements->mode != WASM_SEGMENT_ACTIVE)
+			continue;
+
+		/* The offset is the one constant of the segment's expression, a byte of i32.const and its number. */
+		reader.at = elements->place.offset + 1U;
+		reader.end = elements->place.offset + elements->place.length;
+		status = wasm_read_u32(&reader, &function, "offset");
+		if (status != 0)
+			exit(2);
+		status = wasm_table_init(test_heap, wasm_table_of(instance->table_values[elements->table]), function,
+					 instance->items[index], elements->count);
+		if (status != 0)
+			exit(2);
+		instance->item_counts[index] = 0U;
+	}
+
+	/* What is left of each data segment. */
+	for (index = 0U; index < module->data_count; index++)
+		instance->data_sizes[index] = module->data[index].bytes.length;
+
 	return program;
 }
 
@@ -950,7 +1376,7 @@ unit_check(
 		if (status != 0)
 			printf("  function %u: refused at word %u of %u\n", (unsigned)function, (unsigned)bad, (unsigned)model.word_count);
 		wasm_compiled_free(&model);
-	} else if (*answer != ENOTSUP && *answer != E2BIG) {
+	} else if (*answer != E2BIG) {
 		printf("  function %u: translator answered %d\n", (unsigned)function, *answer);
 		status = *answer;
 	}
@@ -975,7 +1401,7 @@ check_units(
 		return;
 
 	passed = 1;
-	for (function = 0U; function < program->module->function_count; function++) {
+	for (function = program->module->imported_functions; function < program->module->function_count; function++) {
 		status = unit_check(program->module, function, &answer);
 		if (status != 0 || answer != 0)
 			passed = 0;
@@ -1548,11 +1974,8 @@ test_references(
 	struct program *program;
 	uint64_t arguments[2];
 	uint64_t results[2];
-	uint32_t function;
 	uint32_t count;
 	int status;
-	int answer;
-	int passed;
 
 	text_begin(&text);
 	(void)text_type(&text, "x", "x");
@@ -1593,7 +2016,7 @@ test_references(
 	FUNCTION(&text, "xi", "i", "x",
 		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_SET, 2, WASM_OP_LOCAL_GET, 1, WASM_OP_END);
 
-	/* 7: a select of references is not translated yet. */
+	/* 7: a select of references. */
 	FUNCTION(&text, "xxi", "x", "",
 		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 2, WASM_OP_SELECT_TYPED, 1, 0x6f,
 		 WASM_OP_END);
@@ -1603,20 +2026,16 @@ test_references(
 	if (program == NULL)
 		return;
 
-	/* Every unit but the last passes the check; the select of references is not translated. */
-	passed = 1;
-	for (function = 0U; function < 7U; function++) {
-		status = unit_check(program->module, function, &answer);
-		if (status != 0 || answer != 0)
-			passed = 0;
-	}
-
-	check("references: every unit passes the check", passed);
-	status = unit_check(program->module, 7U, &answer);
-	check("references: a select of references is not translated", status == 0 && answer == ENOTSUP);
+	check_units("references: every unit passes the check", program);
 
 	test_arguments[0] = VM_VALUE_TRUE;
 	test_arguments[1] = VM_VALUE_FALSE;
+	arguments[0] = 1U;
+	status = program_run(program, 7U, arguments, results);
+	check("references: a select takes the first", status == 0 && test_results[0] == VM_VALUE_TRUE);
+	arguments[0] = 0U;
+	status = program_run(program, 7U, arguments, results);
+	check("references: a select takes the second", status == 0 && test_results[0] == VM_VALUE_FALSE);
 	arguments[0] = 5U;
 	status = program_run(program, 0U, arguments, results);
 	check("references: swapped", status == 0 && results[0] == 5U && test_results[0] == VM_VALUE_FALSE && test_results[1] == VM_VALUE_TRUE);
@@ -1640,6 +2059,708 @@ test_references(
 	check("references: a number result", status == 0 && results[0] == 9U);
 	count = unit_length(program->module, 2U, &status);
 	check("references: a single local result is returned from it", status == 0 && count == 1U);
+}
+
+/* Calls through a table: each kind of value, the index from each place, the traps, a second table and a function imported. */
+static void
+test_indirect(
+	void)
+{
+	static const uint8_t in_table[] = {2, 3, 0, 4, 5, 1};
+	static const uint8_t in_second[] = {3};
+	static struct text text;
+	struct program *program;
+	uint64_t arguments[2];
+	uint64_t results[2];
+	int status;
+
+	text_begin(&text);
+	text_import(&text, "ii", "i");
+	text_import(&text, "xI", "Ix");
+	(void)text_type(&text, "i", "i");
+	(void)text_type(&text, "xix", "xix");
+	text_table(&text, 'r', 8U, 0U);
+	text_table(&text, 'r', 2U, 0U);
+	text_elements(&text, 0U, 0U, 0U, in_table, 6U);
+	text_elements(&text, 2U, 1U, 1U, in_second, 1U);
+
+	/* 2 and 3: add and multiply; 4: of another type; 5: swaps its references. */
+	FUNCTION(&text, "ii", "i", "", WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_ADD, WASM_OP_END);
+	FUNCTION(&text, "ii", "i", "", WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_MUL, WASM_OP_END);
+	FUNCTION(&text, "i", "i", "", WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD, WASM_OP_END);
+	FUNCTION(&text, "xix", "xix", "", WASM_OP_LOCAL_GET, 2, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 6: the index from a local. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_I32_CONST, 10, WASM_OP_I32_CONST, 3, WASM_OP_LOCAL_GET, 0, WASM_OP_CALL_INDIRECT, 0, 0, WASM_OP_END);
+
+	/* 7: the index a constant. */
+	FUNCTION(&text, "", "i", "",
+		 WASM_OP_I32_CONST, 10, WASM_OP_I32_CONST, 3, WASM_OP_I32_CONST, 1, WASM_OP_CALL_INDIRECT, 0, 0, WASM_OP_END);
+
+	/* 8: the index computed, above the arguments. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_I32_CONST, 10, WASM_OP_I32_CONST, 3, WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD,
+		 WASM_OP_CALL_INDIRECT, 0, 0, WASM_OP_END);
+
+	/* 9: arguments from a local, with a value below the call. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_I32_CONST, 0xe4, 0x00, WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 0,
+		 WASM_OP_CALL_INDIRECT, 0, 0, WASM_OP_I32_ADD, WASM_OP_END);
+
+	/* 10: the second table. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_I32_CONST, 10, WASM_OP_I32_CONST, 3, WASM_OP_LOCAL_GET, 0, WASM_OP_CALL_INDIRECT, 0, 1, WASM_OP_END);
+
+	/* 11: references among numbers, the index a local. */
+	FUNCTION(&text, "xixi", "xix", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 2, WASM_OP_LOCAL_GET, 3,
+		 WASM_OP_CALL_INDIRECT, 3, 0, WASM_OP_END);
+
+	/* 12: references among numbers, the index a constant. */
+	FUNCTION(&text, "xi", "xix", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 4,
+		 WASM_OP_CALL_INDIRECT, 3, 0, WASM_OP_END);
+
+	/* 13: the imported function with a reference, through the table; 14: called straight. */
+	FUNCTION(&text, "xI", "Ix", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_CONST, 5, WASM_OP_CALL_INDIRECT, 1, 0, WASM_OP_END);
+	FUNCTION(&text, "xI", "Ix", "", WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_CALL, 1, WASM_OP_END);
+
+	/* 15: the imported function of numbers, called straight. */
+	FUNCTION(&text, "ii", "i", "", WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_CALL, 0, WASM_OP_END);
+
+	program = program_new(&text, "indirect");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("indirect: every unit passes the check", program);
+	expect_one("indirect: the first item", program, 6U, 0U, 0U, 13U);
+	expect_one("indirect: another item", program, 6U, 1U, 0U, 30U);
+	expect_one("indirect: an imported function through the table", program, 6U, 2U, 0U, 7U);
+	arguments[0] = 3U;
+	status = program_run(program, 6U, arguments, results);
+	check("indirect: a function of another type traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_SIGNATURE);
+	arguments[0] = 6U;
+	status = program_run(program, 6U, arguments, results);
+	check("indirect: a null item traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_NULL);
+	arguments[0] = 8U;
+	status = program_run(program, 6U, arguments, results);
+	check("indirect: an index past the table traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_TABLE);
+	expect_one("indirect: a constant index", program, 7U, 0U, 0U, 30U);
+	expect_one("indirect: a computed index", program, 8U, 0U, 0U, 30U);
+	expect_one("indirect: a computed index, imported", program, 8U, 1U, 0U, 7U);
+	expect_one("indirect: a value below the call", program, 9U, 5U, 0U, 110U);
+	expect_one("indirect: the second table", program, 10U, 1U, 0U, 30U);
+	arguments[0] = 0U;
+	status = program_run(program, 10U, arguments, results);
+	check("indirect: the second table's null", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_NULL);
+
+	/* The references are swapped and the number passes between them. */
+	test_arguments[0] = VM_VALUE_TRUE;
+	test_arguments[1] = VM_VALUE_FALSE;
+	arguments[0] = 9U;
+	arguments[1] = 4U;
+	status = program_run(program, 11U, arguments, results);
+	check("indirect: references and numbers", status == 0 && results[0] == 9U &&
+	      test_results[0] == VM_VALUE_FALSE && test_results[1] == VM_VALUE_TRUE);
+	arguments[0] = 7U;
+	status = program_run(program, 12U, arguments, results);
+	check("indirect: references and a constant index", status == 0 && results[0] == 7U &&
+	      test_results[0] == VM_VALUE_TRUE && test_results[1] == VM_VALUE_TRUE);
+	arguments[0] = 41U;
+	status = program_run(program, 13U, arguments, results);
+	check("indirect: the imported function with a reference", status == 0 && results[0] == 42U && test_results[0] == VM_VALUE_TRUE);
+	test_arguments[0] = VM_VALUE_FALSE;
+	status = program_run(program, 14U, arguments, results);
+	check("indirect: the imported function called straight", status == 0 && results[0] == 42U && test_results[0] == VM_VALUE_FALSE);
+	expect_one("indirect: the imported function of numbers", program, 15U, 10U, 3U, 7U);
+}
+
+/* The table instructions and elem.drop, with the values they take apart from one another. */
+static void
+test_tables(
+	void)
+{
+	static const uint8_t passive[] = {0, 1};
+	static const uint8_t declared[] = {0, 1, 2};
+	static struct text text;
+	struct program *program;
+	uint64_t arguments[3];
+	uint64_t results[1];
+	int status;
+
+	text_begin(&text);
+	(void)text_type(&text, "", "i");
+	text_table(&text, 'r', 3U, 8U);
+	text_table(&text, 'x', 2U, 0U);
+	text_elements(&text, 1U, 0U, 0U, passive, 2U);
+	text_elements(&text, 3U, 0U, 0U, declared, 3U);
+
+	/* 0 to 2: the functions the items are. */
+	FUNCTION(&text, "", "i", "", WASM_OP_I32_CONST, 10, WASM_OP_END);
+	FUNCTION(&text, "", "i", "", WASM_OP_I32_CONST, 20, WASM_OP_END);
+	FUNCTION(&text, "", "i", "", WASM_OP_I32_CONST, 30, WASM_OP_END);
+
+	/* 3: calls item i; 4: table.init; 5: table.size; 6: table.grow. */
+	FUNCTION(&text, "i", "i", "", WASM_OP_LOCAL_GET, 0, WASM_OP_CALL_INDIRECT, 0, 0, WASM_OP_END);
+	FUNCTION(&text, "iii", "", "", WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 2, 0xfc, 0x0c, 0, 0, WASM_OP_END);
+	FUNCTION(&text, "", "i", "", 0xfc, 0x10, 0, WASM_OP_END);
+	FUNCTION(&text, "i", "i", "", WASM_OP_REF_FUNC, 2, WASM_OP_LOCAL_GET, 0, 0xfc, 0x0f, 0, WASM_OP_END);
+
+	/* 7: table.fill; 8: table.copy; 9: table.set. */
+	FUNCTION(&text, "ii", "", "", WASM_OP_LOCAL_GET, 0, WASM_OP_REF_FUNC, 1, WASM_OP_LOCAL_GET, 1, 0xfc, 0x11, 0, WASM_OP_END);
+	FUNCTION(&text, "iii", "", "", WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 2, 0xfc, 0x0e, 0, 0, WASM_OP_END);
+	FUNCTION(&text, "i", "", "", WASM_OP_LOCAL_GET, 0, WASM_OP_REF_FUNC, 2, WASM_OP_TABLE_SET, 0, WASM_OP_END);
+
+	/* 10: whether item i is null; 11: elem.drop. */
+	FUNCTION(&text, "i", "i", "", WASM_OP_LOCAL_GET, 0, WASM_OP_TABLE_GET, 0, WASM_OP_REF_IS_NULL, WASM_OP_END);
+	FUNCTION(&text, "", "", "", 0xfc, 0x0d, 0, WASM_OP_END);
+
+	/* 12: sets an item of the external references; 13: gets one; 14: grows them; 15: their count. */
+	FUNCTION(&text, "ix", "", "", WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_TABLE_SET, 1, WASM_OP_END);
+	FUNCTION(&text, "i", "x", "", WASM_OP_LOCAL_GET, 0, WASM_OP_TABLE_GET, 1, WASM_OP_END);
+	FUNCTION(&text, "xi", "i", "", WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, 0xfc, 0x0f, 1, WASM_OP_END);
+	FUNCTION(&text, "", "i", "", 0xfc, 0x10, 1, WASM_OP_END);
+
+	program = program_new(&text, "tables");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("tables: every unit passes the check", program);
+	expect_one("tables: an item begins null", program, 10U, 0U, 0U, 1U);
+	expect_one("tables: the size", program, 5U, 0U, 0U, 3U);
+
+	/* table.init writes the passive segment's two functions. */
+	arguments[0] = 0U;
+	arguments[1] = 0U;
+	arguments[2] = 2U;
+	status = program_run(program, 4U, arguments, results);
+	check("tables: init", status == 0);
+	expect_one("tables: the first function of the segment", program, 3U, 0U, 0U, 10U);
+	expect_one("tables: the second", program, 3U, 1U, 0U, 20U);
+	expect_one("tables: the item past them stays null", program, 10U, 2U, 0U, 1U);
+	arguments[0] = 2U;
+	status = program_run(program, 9U, arguments, results);
+	check("tables: set", status == 0);
+	expect_one("tables: the item set", program, 3U, 2U, 0U, 30U);
+	expect_one("tables: grow gives the old size", program, 6U, 1U, 0U, 3U);
+	expect_one("tables: the size after growing", program, 5U, 0U, 0U, 4U);
+	expect_one("tables: the item grown", program, 3U, 3U, 0U, 30U);
+
+	/* table.fill writes the second function into the first two items. */
+	arguments[0] = 0U;
+	arguments[1] = 2U;
+	status = program_run(program, 7U, arguments, results);
+	check("tables: fill", status == 0);
+	expect_one("tables: filled, the first", program, 3U, 0U, 0U, 20U);
+	expect_one("tables: filled, the second", program, 3U, 1U, 0U, 20U);
+	expect_one("tables: not filled", program, 3U, 2U, 0U, 30U);
+
+	/* table.copy moves items 2 and 3 over items 1 and 2. */
+	arguments[0] = 1U;
+	arguments[1] = 2U;
+	arguments[2] = 2U;
+	status = program_run(program, 8U, arguments, results);
+	check("tables: copy", status == 0);
+	expect_one("tables: copied, the source read first", program, 3U, 1U, 0U, 30U);
+	expect_one("tables: copied, the second", program, 3U, 2U, 0U, 30U);
+	expect_one("tables: the item before the copy", program, 3U, 0U, 0U, 20U);
+
+	/* A run past the end traps and writes nothing. */
+	arguments[0] = 3U;
+	arguments[1] = 0U;
+	arguments[2] = 2U;
+	status = program_run(program, 4U, arguments, results);
+	check("tables: init past the end traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_TABLE);
+	expect_one("tables: nothing was written", program, 3U, 3U, 0U, 30U);
+	expect_one("tables: grow past the maximum gives -1", program, 6U, 100U, 0U, 0xffffffffU);
+	expect_one("tables: the size stays", program, 5U, 0U, 0U, 4U);
+	status = program_run(program, 11U, arguments, results);
+	check("tables: drop", status == 0);
+	arguments[0] = 0U;
+	arguments[1] = 0U;
+	arguments[2] = 1U;
+	status = program_run(program, 4U, arguments, results);
+	check("tables: init of a dropped segment traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_TABLE);
+	arguments[0] = 4U;
+	arguments[2] = 0U;
+	status = program_run(program, 4U, arguments, results);
+	check("tables: init of nothing at the end", status == 0);
+
+	/* The external references. */
+	test_arguments[0] = VM_VALUE_TRUE;
+	arguments[0] = 1U;
+	status = program_run(program, 12U, arguments, results);
+	check("tables: an external reference set", status == 0);
+	status = program_run(program, 13U, arguments, results);
+	check("tables: and got", status == 0 && test_results[0] == VM_VALUE_TRUE);
+	arguments[0] = 0U;
+	status = program_run(program, 13U, arguments, results);
+	check("tables: another stays null", status == 0 && test_results[0] == VM_VALUE_NULL);
+	arguments[0] = 2U;
+	status = program_run(program, 13U, arguments, results);
+	check("tables: get past the end traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_TABLE);
+	test_arguments[0] = VM_VALUE_FALSE;
+	arguments[0] = 3U;
+	status = program_run(program, 14U, arguments, results);
+	check("tables: grow by a reference", status == 0 && results[0] == 2U);
+	expect_one("tables: the grown count", program, 15U, 0U, 0U, 5U);
+	arguments[0] = 4U;
+	status = program_run(program, 13U, arguments, results);
+	check("tables: the grown item", status == 0 && test_results[0] == VM_VALUE_FALSE);
+}
+
+/* The memory's bulk instructions and data.drop. */
+static void
+test_bulk(
+	void)
+{
+	static struct text text;
+	struct program *program;
+	uint64_t arguments[3];
+	uint64_t results[1];
+	int status;
+
+	test_memory_object.size = VM_RAW_PAGE_BYTES;
+	memset(test_memory, 0, sizeof(test_memory));
+	text_begin(&text);
+	text.memory_pages = 1U;
+	text_data(&text, "hello");
+
+	/* 0: memory.init; 1: data.drop; 2: memory.copy; 3: memory.fill; 4: a byte. */
+	FUNCTION(&text, "iii", "", "", WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 2, 0xfc, 0x08, 0, 0, WASM_OP_END);
+	FUNCTION(&text, "", "", "", 0xfc, 0x09, 0, WASM_OP_END);
+	FUNCTION(&text, "iii", "", "", WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 2, 0xfc, 0x0a, 0, 0, WASM_OP_END);
+	FUNCTION(&text, "iii", "", "", WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 2, 0xfc, 0x0b, 0, WASM_OP_END);
+	FUNCTION(&text, "i", "i", "", WASM_OP_LOCAL_GET, 0, WASM_OP_I32_LOAD8_U, 0, 0, WASM_OP_END);
+
+	program = program_new(&text, "bulk");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("bulk: every unit passes the check", program);
+	arguments[0] = 100U;
+	arguments[1] = 1U;
+	arguments[2] = 3U;
+	status = program_run(program, 0U, arguments, results);
+	check("bulk: init", status == 0);
+	expect_one("bulk: the first byte written", program, 4U, 100U, 0U, 'e');
+	expect_one("bulk: the last", program, 4U, 102U, 0U, 'l');
+	expect_one("bulk: the byte after", program, 4U, 103U, 0U, 0U);
+
+	/* The runs overlap; the source is read as if first. */
+	arguments[0] = 101U;
+	arguments[1] = 100U;
+	arguments[2] = 3U;
+	status = program_run(program, 2U, arguments, results);
+	check("bulk: copy", status == 0);
+	expect_one("bulk: copied over itself", program, 4U, 101U, 0U, 'e');
+	expect_one("bulk: the copy's last", program, 4U, 103U, 0U, 'l');
+	arguments[0] = 200U;
+	arguments[1] = 0x1ffU;
+	arguments[2] = 4U;
+	status = program_run(program, 3U, arguments, results);
+	check("bulk: fill", status == 0);
+	expect_one("bulk: filled with the low byte", program, 4U, 203U, 0U, 255U);
+	expect_one("bulk: filled no further", program, 4U, 204U, 0U, 0U);
+
+	/* A run past the end of the segment or the memory traps and writes nothing. */
+	arguments[0] = 300U;
+	arguments[1] = 3U;
+	arguments[2] = 3U;
+	status = program_run(program, 0U, arguments, results);
+	check("bulk: init past the segment traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_MEMORY);
+	expect_one("bulk: nothing was written", program, 4U, 300U, 0U, 0U);
+	arguments[0] = VM_RAW_PAGE_BYTES - 3U;
+	arguments[1] = 1U;
+	arguments[2] = 4U;
+	status = program_run(program, 3U, arguments, results);
+	check("bulk: fill past the memory traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_MEMORY);
+	expect_one("bulk: nothing was filled", program, 4U, VM_RAW_PAGE_BYTES - 3U, 0U, 0U);
+	status = program_run(program, 1U, arguments, results);
+	check("bulk: drop", status == 0);
+	arguments[0] = 0U;
+	arguments[1] = 0U;
+	arguments[2] = 1U;
+	status = program_run(program, 0U, arguments, results);
+	check("bulk: init of a dropped segment traps", status == VM_THROWN && test_last_trap == (int)VM_RAW_TRAP_MEMORY);
+	arguments[2] = 0U;
+	status = program_run(program, 0U, arguments, results);
+	check("bulk: init of nothing", status == 0);
+}
+
+/* The reference instructions, the globals of references and select of references. */
+static void
+test_reference_values(
+	void)
+{
+	static const uint8_t declared[] = {0};
+	static struct text text;
+	struct program *program;
+	uint64_t arguments[1];
+	uint64_t results[1];
+	int status;
+
+	text_begin(&text);
+	text_global(&text, 'r', 1U, 0);
+	text_global(&text, 'x', 1U, 0);
+	text_elements(&text, 3U, 0U, 0U, declared, 1U);
+
+	/* 0: global.get; 1: global.set; 2: select; 3: select of a null. */
+	FUNCTION(&text, "", "x", "", WASM_OP_GLOBAL_GET, 1, WASM_OP_END);
+	FUNCTION(&text, "x", "", "", WASM_OP_LOCAL_GET, 0, WASM_OP_GLOBAL_SET, 1, WASM_OP_END);
+	FUNCTION(&text, "xxi", "x", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 2, WASM_OP_SELECT_TYPED, 1, 0x6f, WASM_OP_END);
+	FUNCTION(&text, "xi", "x", "",
+		 WASM_OP_REF_NULL, 0x6f, WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_SELECT_TYPED, 1, 0x6f, WASM_OP_END);
+
+	/* 4: ref.is_null of a parameter; 5: of ref.null; 6: ref.func into a global; 7: whether the global is null. */
+	FUNCTION(&text, "x", "i", "", WASM_OP_LOCAL_GET, 0, WASM_OP_REF_IS_NULL, WASM_OP_END);
+	FUNCTION(&text, "", "i", "", WASM_OP_REF_NULL, 0x70, WASM_OP_REF_IS_NULL, WASM_OP_END);
+	FUNCTION(&text, "", "i", "",
+		 WASM_OP_REF_FUNC, 0, WASM_OP_GLOBAL_SET, 0, WASM_OP_GLOBAL_GET, 0, WASM_OP_REF_IS_NULL, WASM_OP_END);
+	FUNCTION(&text, "", "i", "", WASM_OP_GLOBAL_GET, 0, WASM_OP_REF_IS_NULL, WASM_OP_END);
+
+	program = program_new(&text, "reference values");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("reference values: every unit passes the check", program);
+	expect_one("reference values: the global begins null", program, 7U, 0U, 0U, 1U);
+	expect_one("reference values: ref.func", program, 6U, 0U, 0U, 0U);
+	expect_one("reference values: the global keeps it", program, 7U, 0U, 0U, 0U);
+	test_arguments[0] = VM_VALUE_TRUE;
+	test_arguments[1] = VM_VALUE_FALSE;
+	status = program_run(program, 1U, arguments, results);
+	check("reference values: global.set", status == 0);
+	status = program_run(program, 0U, arguments, results);
+	check("reference values: global.get", status == 0 && test_results[0] == VM_VALUE_TRUE);
+	arguments[0] = 1U;
+	status = program_run(program, 2U, arguments, results);
+	check("reference values: select, the first", status == 0 && test_results[0] == VM_VALUE_TRUE);
+	arguments[0] = 0U;
+	status = program_run(program, 2U, arguments, results);
+	check("reference values: select, the second", status == 0 && test_results[0] == VM_VALUE_FALSE);
+	arguments[0] = 1U;
+	status = program_run(program, 3U, arguments, results);
+	check("reference values: select takes the null", status == 0 && test_results[0] == VM_VALUE_NULL);
+	arguments[0] = 0U;
+	status = program_run(program, 3U, arguments, results);
+	check("reference values: select takes the parameter", status == 0 && test_results[0] == VM_VALUE_TRUE);
+	status = program_run(program, 4U, arguments, results);
+	check("reference values: a reference is not null", status == 0 && results[0] == 0U);
+	test_arguments[0] = VM_VALUE_NULL;
+	status = program_run(program, 4U, arguments, results);
+	check("reference values: null is null", status == 0 && results[0] == 1U);
+	expect_one("reference values: ref.null", program, 5U, 0U, 0U, 1U);
+}
+
+/*
+ * A result written into its local by the instruction that made it: the same
+ * answers as with a copy, where the local is read by that instruction, where
+ * an older value of the local waits on the stack and where a label comes
+ * between.
+ */
+static void
+test_retarget(
+	void)
+{
+	static const uint8_t in_table[] = {0};
+	static struct text text;
+	struct program *program;
+	uint64_t arguments[3];
+	uint64_t results[1];
+	uint32_t count;
+	uint32_t wanted;
+	int status;
+
+	test_memory_object.size = VM_RAW_PAGE_BYTES;
+	memset(test_memory, 0, sizeof(test_memory));
+	text_begin(&text);
+	text.memory_pages = 1U;
+	text_global(&text, 'i', 1U, 7);
+	text_table(&text, 'r', 2U, 0U);
+	text_elements(&text, 0U, 0U, 0U, in_table, 1U);
+	(void)text_type(&text, "i", "i");
+	(void)text_type(&text, "i", "");
+
+	/* 0: x = x + 1. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD, WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 1: the older x waits on the stack: x + (x + 1). */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD, WASM_OP_LOCAL_SET, 0,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_ADD, WASM_OP_END);
+
+	/* 2: a label between: 7 when the second is not zero, twice the first when it is. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_I32_CONST, 7, WASM_OP_LOCAL_GET, 1, WASM_OP_BR_IF, 0, WASM_OP_DROP,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 2, WASM_OP_I32_MUL, WASM_OP_END,
+		 WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 3: a loop's label between: counts from p + 1 to 10. */
+	FUNCTION(&text, "i", "i", "i",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD,
+		 WASM_OP_LOOP, 1,
+		 WASM_OP_LOCAL_SET, 1, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_CONST, 10, WASM_OP_I32_LT_U,
+		 WASM_OP_IF, 0x40, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD, WASM_OP_BR, 1, WASM_OP_END,
+		 WASM_OP_END, WASM_OP_LOCAL_GET, 1, WASM_OP_END);
+
+	/* 4: the arms of an if between. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_IF, 0x7f, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD,
+		 WASM_OP_ELSE, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_CONST, 2, WASM_OP_I32_ADD, WASM_OP_END,
+		 WASM_OP_LOCAL_SET, 1, WASM_OP_LOCAL_GET, 1, WASM_OP_END);
+
+	/* 5: a load whose address is the local written; 6: a store to make it from. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_LOAD, 2, 4, WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+	FUNCTION(&text, "ii", "", "", WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_STORE, 2, 0, WASM_OP_END);
+
+	/* 7: both operands are the local written. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_I32_MUL, WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 8: select into the local it chooses by. */
+	FUNCTION(&text, "iii", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 2, WASM_OP_SELECT, WASM_OP_LOCAL_SET, 2,
+		 WASM_OP_LOCAL_GET, 2, WASM_OP_END);
+
+	/* 9: global.get; 10: memory.size; 11: table.size. */
+	FUNCTION(&text, "", "i", "i", WASM_OP_GLOBAL_GET, 0, WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+	FUNCTION(&text, "", "i", "i", WASM_OP_MEMORY_SIZE, 0, WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+	FUNCTION(&text, "", "i", "i", 0xfc, 0x10, 0, WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 12: ref.func; 13: ref.null over it; 14: table.get. */
+	FUNCTION(&text, "", "i", "r", WASM_OP_REF_FUNC, 0, WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_REF_IS_NULL, WASM_OP_END);
+	FUNCTION(&text, "", "i", "r",
+		 WASM_OP_REF_FUNC, 0, WASM_OP_LOCAL_SET, 0, WASM_OP_REF_NULL, 0x70, WASM_OP_LOCAL_SET, 0,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_REF_IS_NULL, WASM_OP_END);
+	FUNCTION(&text, "", "i", "r",
+		 WASM_OP_I32_CONST, 0, WASM_OP_TABLE_GET, 0, WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_REF_IS_NULL, WASM_OP_END);
+
+	/* 15: ref.is_null into a number; 16: select of references into one of them. */
+	FUNCTION(&text, "x", "i", "i",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_REF_IS_NULL, WASM_OP_LOCAL_SET, 1, WASM_OP_LOCAL_GET, 1, WASM_OP_END);
+	FUNCTION(&text, "xxi", "x", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_LOCAL_GET, 2, WASM_OP_SELECT_TYPED, 1, 0x6f,
+		 WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 17: tee: twice x + 5. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 5, WASM_OP_I32_ADD, WASM_OP_LOCAL_TEE, 0, WASM_OP_LOCAL_GET, 0,
+		 WASM_OP_I32_ADD, WASM_OP_END);
+
+	/* 18: the bits of 1.5 + 2.5 kept through reinterpret. */
+	FUNCTION(&text, "", "i", "i",
+		 WASM_OP_F32_CONST, 0, 0, 0xc0, 0x3f, WASM_OP_F32_CONST, 0, 0, 0x20, 0x40, WASM_OP_F32_ADD,
+		 WASM_OP_I32_REINTERPRET_F32, WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 19: the result of a call. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_CALL, 0, WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 20: a block that takes the value. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD, WASM_OP_BLOCK, 1, WASM_OP_LOCAL_SET, 0, WASM_OP_END,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	/* 21: memory.grow's old size. */
+	FUNCTION(&text, "i", "i", "",
+		 WASM_OP_I32_CONST, 1, WASM_OP_MEMORY_GROW, 0, WASM_OP_LOCAL_SET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_END);
+
+	program = program_new(&text, "retarget");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("retarget: every unit passes the check", program);
+	expect_one("retarget: x = x + 1", program, 0U, 41U, 0U, 42U);
+	wanted = 3U;
+	if (wasm_test_retarget == 0)
+		wanted = 4U;
+	count = unit_length(program->module, 0U, &status);
+	check("retarget: x = x + 1 in two instructions before the return", status == 0 && count == wanted);
+	expect_one("retarget: the older value stays", program, 1U, 20U, 0U, 41U);
+	expect_one("retarget: a branch past the multiply", program, 2U, 5U, 1U, 7U);
+	expect_one("retarget: the multiply", program, 2U, 5U, 0U, 10U);
+	expect_one("retarget: a loop counts", program, 3U, 3U, 0U, 10U);
+	expect_one("retarget: a loop once", program, 3U, 20U, 0U, 21U);
+	expect_one("retarget: the first arm", program, 4U, 1U, 10U, 11U);
+	expect_one("retarget: the other arm", program, 4U, 0U, 10U, 12U);
+	arguments[0] = 64U;
+	arguments[1] = 1234U;
+	status = program_run(program, 6U, arguments, results);
+	check("retarget: the store", status == 0);
+	expect_one("retarget: a load into its address", program, 5U, 60U, 0U, 1234U);
+	expect_one("retarget: a square", program, 7U, 9U, 0U, 81U);
+	arguments[0] = 4U;
+	arguments[1] = 5U;
+	arguments[2] = 1U;
+	status = program_run(program, 8U, arguments, results);
+	check("retarget: select takes the first", status == 0 && results[0] == 4U);
+	arguments[2] = 0U;
+	status = program_run(program, 8U, arguments, results);
+	check("retarget: select takes the second", status == 0 && results[0] == 5U);
+	expect_one("retarget: global.get", program, 9U, 0U, 0U, 7U);
+	expect_one("retarget: memory.size", program, 10U, 0U, 0U, 1U);
+	expect_one("retarget: table.size", program, 11U, 0U, 0U, 2U);
+	expect_one("retarget: ref.func", program, 12U, 0U, 0U, 0U);
+	expect_one("retarget: ref.null over it", program, 13U, 0U, 0U, 1U);
+	expect_one("retarget: table.get", program, 14U, 0U, 0U, 0U);
+	test_arguments[0] = VM_VALUE_TRUE;
+	status = program_run(program, 15U, arguments, results);
+	check("retarget: ref.is_null", status == 0 && results[0] == 0U);
+	test_arguments[1] = VM_VALUE_FALSE;
+	arguments[0] = 0U;
+	status = program_run(program, 16U, arguments, results);
+	check("retarget: a select of references", status == 0 && test_results[0] == VM_VALUE_FALSE);
+	expect_one("retarget: tee", program, 17U, 16U, 0U, 42U);
+	expect_one("retarget: reinterpret", program, 18U, 0U, 0U, 0x40800000U);
+	expect_one("retarget: a call's result", program, 19U, 1U, 0U, 2U);
+	expect_one("retarget: a block's parameter", program, 20U, 6U, 0U, 7U);
+	expect_one("retarget: memory.grow", program, 21U, 0U, 0U, 1U);
+	test_memory_object.size = VM_RAW_PAGE_BYTES;
+}
+
+/*
+ * Each byte of a few modules changed in turn: the module is refused, or each
+ * of its functions is translated and passes the check.
+ */
+static void
+test_mutants(
+	void)
+{
+	struct wasm_module *module;
+	struct wasm_error error;
+	uint8_t *bytes;
+	uint8_t original;
+	const char *path;
+	FILE *cases;
+	char *line;
+	char *hex;
+	size_t room;
+	size_t size;
+	size_t at;
+	size_t index;
+	ssize_t got;
+	unsigned value;
+	unsigned which;
+	unsigned kind;
+	unsigned long eligible;
+	unsigned long changed;
+	unsigned long accepted;
+	unsigned long functions;
+	uint32_t function;
+	int answer;
+	int status;
+	int good;
+	int defined;
+
+	/* The modules the groups ran, then, from the specification's tests, one in every so many of the small ones with functions. */
+	path = getenv("WASM_SPEC_CASES");
+	cases = NULL;
+	if (path != NULL && path[0] != '\0')
+		cases = fopen(path, "r");
+	line = NULL;
+	room = 0U;
+	eligible = 0UL;
+	while (cases != NULL && test_corpus_count < TEST_MUTANTS) {
+		got = getline(&line, &room, cases);
+		if (got < 0)
+			break;
+
+		line[strcspn(line, "\n")] = '\0';
+		hex = strchr(line, ' ');
+		if (hex == NULL)
+			continue;
+		hex++;
+		size = strlen(hex) / 2U;
+		if (size < TEST_MUTANT_SMALLEST || size > TEST_MUTANT_LARGEST)
+			continue;
+
+		bytes = malloc(size);
+		if (bytes == NULL)
+			exit(2);
+		for (index = 0U; index < size; index++) {
+			if (sscanf(hex + index * 2U, "%2x", &value) != 1)
+				exit(2);
+			bytes[index] = (uint8_t)value;
+		}
+
+		module = NULL;
+		status = wasm_module_read(bytes, size, &module, &error);
+		if (status == 0)
+			status = wasm_module_check(module, &error);
+		defined = 0;
+		if (status == 0 && module->function_count > module->imported_functions)
+			defined = 1;
+		wasm_module_free(module);
+		if (defined != 0 && eligible++ % 17UL == 0UL)
+			corpus_add(bytes, size);
+		free(bytes);
+	}
+
+	free(line);
+	if (cases != NULL)
+		fclose(cases);
+
+	/* Each byte of each, one more, inverted and zero. */
+	good = 1;
+	changed = 0UL;
+	accepted = 0UL;
+	functions = 0UL;
+	for (which = 0U; which < test_corpus_count; which++) {
+		bytes = test_corpus[which].data;
+		size = test_corpus[which].size;
+		for (at = 0U; at < size; at++) {
+			original = bytes[at];
+			for (kind = 0U; kind < 3U; kind++) {
+				if (kind == 0U) {
+					bytes[at] = (uint8_t)(original + 1U);
+				} else if (kind == 1U) {
+					bytes[at] = (uint8_t)~original;
+				} else {
+					bytes[at] = 0U;
+				}
+
+				changed++;
+				module = NULL;
+				status = wasm_module_read(bytes, size, &module, &error);
+				if (status == 0)
+					status = wasm_module_check(module, &error);
+				if (status != 0) {
+					wasm_module_free(module);
+					continue;
+				}
+
+				accepted++;
+				for (function = module->imported_functions; function < module->function_count; function++) {
+					status = unit_check(module, function, &answer);
+					functions++;
+					if (status != 0) {
+						printf("  module %u, byte %zu changed to %u: function %u fails\n", which, at,
+						       (unsigned)bytes[at], (unsigned)function);
+						good = 0;
+					}
+				}
+
+				wasm_module_free(module);
+			}
+
+			bytes[at] = original;
+		}
+	}
+
+	printf("mutants: %u modules, %lu changed, %lu accepted, %lu functions translated\n", test_corpus_count, changed, accepted,
+	       functions);
+	check("mutants: every accepted one translates and passes the check", good != 0 && accepted > 0UL);
 }
 
 /* Where the registers are, what is copied only when it must be, and what is written for a few instructions. */
@@ -2067,7 +3188,6 @@ test_specification(
 	unsigned long modules;
 	unsigned long refused;
 	unsigned long translated;
-	unsigned long unsupported;
 	unsigned long too_big;
 	uint32_t function;
 	ssize_t got;
@@ -2093,7 +3213,6 @@ test_specification(
 	modules = 0UL;
 	refused = 0UL;
 	translated = 0UL;
-	unsupported = 0UL;
 	too_big = 0UL;
 	good = 1;
 	for (;;) {
@@ -2138,8 +3257,6 @@ test_specification(
 
 			if (answer == 0) {
 				translated++;
-			} else if (answer == ENOTSUP) {
-				unsupported++;
 			} else if (answer == E2BIG) {
 				too_big++;
 				printf("  %s: function %u is E2BIG\n", line, (unsigned)function);
@@ -2151,7 +3268,7 @@ test_specification(
 
 	free(line);
 	fclose(cases);
-	printf("specification: %lu modules (%lu refused by the reader or validator); functions: %lu translated, %lu not supported, %lu too big\n",
-	       modules, refused, translated, unsupported, too_big);
+	printf("specification: %lu modules (%lu refused by the reader or validator); functions: %lu translated, %lu too big\n",
+	       modules, refused, translated, too_big);
 	check("specification: every unit passes the check", good != 0 && translated > 0UL);
 }

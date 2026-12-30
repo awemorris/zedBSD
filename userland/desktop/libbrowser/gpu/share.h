@@ -64,6 +64,9 @@ void gpu_share_close(struct gpu_share *share);
  */
 int gpu_share_make(struct gpu_share *share, uint32_t width, uint32_t height, struct gpu_share_layout *layout, int *descriptor);
 
+/* Tells whether the maker is on the physical device of these UUIDs (VK_UUID_SIZE bytes each); 0 when it does not know its own. */
+int gpu_share_same_device(const struct gpu_share *share, const uint8_t *device, const uint8_t *driver);
+
 /* Tells whether the system's Vulkan offers the instance extensions gpu_share_instance_extensions names. */
 int gpu_share_instance_offered(void);
 

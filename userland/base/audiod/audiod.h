@@ -207,7 +207,7 @@ int audiod_route_request(struct audiod_client *client, const uint8_t *bytes, uin
 void audiod_route_client_gone(struct audiod_client *client);
 void audiod_route_tick(int64_t now_ns);
 int audiod_route_timeout_ms(int64_t now_ns);
-int audiod_route_media_to_device(void);
+int audiod_route_streams_to_sink(void);
 int audiod_route_output_exists(void);
 int audiod_route_call_flows(void);
 int audiod_route_capture_allowed(const struct audiod_client *client);

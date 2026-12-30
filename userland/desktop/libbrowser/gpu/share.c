@@ -25,20 +25,6 @@
 #define SHARE_USAGE		(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
 
 /*
- * The maker of shared images: its own instance and device, the memory types
- * of the physical device, the largest image it takes and the call that
- * exports.  It submits no work, so no drawer's shader can lose it.
- */
-struct gpu_share {
-	VkInstance instance;
-	VkPhysicalDevice physical;
-	VkDevice device;
-	VkPhysicalDeviceMemoryProperties memory;
-	VkExtent3D largest;
-	PFN_vkGetMemoryFdKHR get_memory_fd;
-};
-
-/*
  * What tells one physical device from another: the UUIDs of the device and
  * its driver when the instance can ask for them, and always the vendor, the
  * device and the pipeline cache UUID of its properties.
@@ -50,6 +36,23 @@ struct share_identity {
 	uint32_t vendor;
 	uint32_t device;
 	uint8_t cache_uuid[VK_UUID_SIZE];
+};
+
+/*
+ * The maker of shared images: its own instance and device, the memory types
+ * of the physical device, the largest image it takes and the call that
+ * exports.  It submits no work, so no drawer's shader can lose it.
+ */
+struct gpu_share {
+	VkInstance instance;
+	VkPhysicalDevice physical;
+	VkDevice device;
+	VkPhysicalDeviceMemoryProperties memory;
+	VkExtent3D largest;
+	PFN_vkGetMemoryFdKHR get_memory_fd;
+
+	/* What tells the maker's physical device apart, for a user of an image to be matched with it. */
+	struct share_identity identity;
 };
 
 const char *const gpu_share_extensions[GPU_SHARE_EXTENSIONS] = {
@@ -210,6 +213,34 @@ gpu_share_make(
 	layout->type = type;
 	*descriptor = fd;
 	return 0;
+}
+
+/*
+ * Tells whether the maker is on the physical device and driver of two UUIDs,
+ * as another interface (OpenGL ES) reports them.
+ */
+int
+gpu_share_same_device(
+	const struct gpu_share *share,
+	const uint8_t *device,
+	const uint8_t *driver)
+{
+	int differs;
+
+	/* A maker that does not know its own UUIDs matches nothing. */
+	if (!share->identity.has_uuid)
+		return 0;
+
+	/* The device's and the driver's. */
+	differs = memcmp(share->identity.device_uuid, device, VK_UUID_SIZE);
+	if (differs != 0)
+		return 0;
+	differs = memcmp(share->identity.driver_uuid, driver, VK_UUID_SIZE);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: the same. */
+	return 1;
 }
 
 /*
@@ -708,6 +739,7 @@ share_physical(
 
 		/* Succeeded: this is the device the images are made on. */
 		share->physical = devices[index];
+		share->identity = identity;
 		vkGetPhysicalDeviceMemoryProperties(devices[index], &share->memory);
 		return 0;
 	}
