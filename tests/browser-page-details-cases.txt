@@ -285,3 +285,22 @@ t(why(function(){PerformanceEntry.prototype.navigationId}));</script>
 = j 0,428,258,129
 = k 0,557,129,32
 = l 0,589,129,80
+@@ function-zeros-have-units
+<div id=a></div><script>function s(p,v){var e=$('a');e.style.cssText='';e.style.setProperty(p,v);t(v,'=>',e.style.getPropertyValue(p))}
+s('transform','translate(0)');s('transform','translate3D(0,0,0) perspective(0)');s('transform','translateX(0) rotate(0) skewX(0) rotate3d(0,0,1,0) scale(0) matrix(1,0,0,1,0,0)');s('clip','rect(0,1px,0,0)');s('grid-template-columns','repeat(2, 0)');s('grid-template-columns','repeat(2, minmax(0,1fr)) 0');s('grid-template-columns','fit-content(0)');s('background-image','linear-gradient(red 0,blue)');s('background-image','linear-gradient(0,red 0,rgb(0,0,0) 0)');s('background-image','radial-gradient(0 at 0 0,red,blue)');s('background-image','conic-gradient(at 0 0,red 0,blue 0 0)');s('background-image','repeating-linear-gradient(to left, hsl(0 0% 0%) 0, blue calc(0 * 1px))');s('--x','translate(0)');s('grid-template-columns','[a] 0 [b] minmax(min(0px,1px),0)');s('transition-timing-function','cubic-bezier(0,0,1,1)');s('transform','translate(var(--q),0)')</script>
+= translate(0) => translate(0px)
+= translate3D(0,0,0) perspective(0) => translate3d(0px, 0px, 0px) perspective(0px)
+= translateX(0) rotate(0) skewX(0) rotate3d(0,0,1,0) scale(0) matrix(1,0,0,1,0,0) => translateX(0px) rotate(0deg) skewX(0deg) rotate3d(0, 0, 1, 0deg) scale(0) matrix(1, 0, 0, 1, 0, 0)
+= rect(0,1px,0,0) => rect(0px, 1px, 0px, 0px)
+= repeat(2, 0) => repeat(2, 0px)
+= repeat(2, minmax(0,1fr)) 0 => repeat(2, minmax(0px, 1fr)) 0px
+= fit-content(0) => fit-content(0px)
+= linear-gradient(red 0,blue) => linear-gradient(red 0px, blue)
+= linear-gradient(0,red 0,rgb(0,0,0) 0) => linear-gradient(0deg, red 0px, rgb(0, 0, 0) 0px)
+= radial-gradient(0 at 0 0,red,blue) => radial-gradient(0px at 0px 0px, red, blue)
+= conic-gradient(at 0 0,red 0,blue 0 0) => conic-gradient(at 0px 0px, red 0deg, blue 0deg, blue 0deg)
+= repeating-linear-gradient(to left, hsl(0 0% 0%) 0, blue calc(0 * 1px)) => repeating-linear-gradient(to left, rgb(0, 0, 0) 0px, blue calc(0px))
+= translate(0) => translate(0)
+= [a] 0 [b] minmax(min(0px,1px),0) => [a] 0px [b] minmax(calc(0px), 0px)
+= cubic-bezier(0,0,1,1) => cubic-bezier(0, 0, 1, 1)
+= translate(var(--q),0) => translate(var(--q),0)
