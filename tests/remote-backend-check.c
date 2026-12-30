@@ -326,7 +326,10 @@ make_folder(
 	begin_call(&call);
 	error = checker->backend->make_folder(checker->server, &call, path, 0755);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Makes a new file with these bytes. */
@@ -352,7 +355,10 @@ put_file(
 	if (error == 0)
 		error = closed;
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Looks at a name itself. */
@@ -368,7 +374,10 @@ look_at(
 	begin_call(&call);
 	error = checker->backend->look(checker->server, &call, path, 0, info);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Removes a file. */
@@ -383,7 +392,10 @@ remove_file(
 	begin_call(&call);
 	error = checker->backend->remove_file(checker->server, &call, path);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Removes a folder. */
@@ -398,7 +410,10 @@ remove_folder(
 	begin_call(&call);
 	error = checker->backend->remove_folder(checker->server, &call, path);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Renames. */
@@ -415,7 +430,10 @@ rename_to(
 	begin_call(&call);
 	error = checker->backend->rename(checker->server, &call, from, to, flags);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Opens a file. */
@@ -434,7 +452,10 @@ open_path(
 	*file = NULL;
 	error = checker->backend->open_file(checker->server, &call, path, flags, 0644, info, file);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Closes a file. */
@@ -450,7 +471,10 @@ close_path(
 	begin_call(&call);
 	error = checker->backend->close_file(checker->server, &call, file, info);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Writes bytes into an open file. */
@@ -468,7 +492,10 @@ write_at(
 	begin_call(&call);
 	error = checker->backend->write(checker->server, &call, file, offset, bytes, size);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Reads a range into a buffer of the range's size, noting each byte given. */
@@ -496,7 +523,10 @@ read_into(
 	*end = UINT64_MAX;
 	error = checker->backend->read(checker->server, &call, file, offset, length, reading_sink, reading, end);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Takes one piece of a read, watching that it is in range and new. */
@@ -587,7 +617,10 @@ list_folder(
 	begin_call(&call);
 	error = checker->backend->list(checker->server, &call, path, listing_each, listing);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Keeps one name of a list. */

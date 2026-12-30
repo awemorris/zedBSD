@@ -87,11 +87,13 @@ rf_path_check(
 	start = 0;
 	while (start <= length) {
 		end = start;
+
+		/* Finds where this part ends. */
 		while (path[end] != '/' && path[end] != '\0')
 			end++;
-		part = end - start;
 
 		/* An empty part is a leading, a trailing or a doubled "/". */
+		part = end - start;
 		if (part == 0)
 			return EINVAL;
 
@@ -105,6 +107,7 @@ rf_path_check(
 		if (part > RF_NAME_MOST)
 			return ENAMETOOLONG;
 
+		/* Goes on after the "/", or past the end of the path. */
 		start = end + 1;
 	}
 
@@ -155,6 +158,7 @@ rf_path_join(
 		folder_length++;
 	}
 
+	/* The name goes in with its NUL. */
 	memcpy(out + folder_length, name, name_length + 1);
 
 	/* Succeeded: out holds the path. */
@@ -182,6 +186,7 @@ rf_name_folded(
 	for (;;) {
 		left_character = names_next(&left);
 		right_character = names_next(&right);
+		/* The first characters that differ end the comparison. */
 		left_lower = names_lower(left_character);
 		right_lower = names_lower(right_character);
 		if (left_lower != right_lower)
@@ -213,6 +218,7 @@ names_next(
 	unsigned third;
 	unsigned fourth;
 
+	/* Looks at the lead byte. */
 	at = *bytes;
 	lead = at[0];
 
@@ -228,6 +234,7 @@ names_next(
 
 	/* A character of two bytes. */
 	if (lead >= 0xc2U && lead <= 0xdfU) {
+		/* Takes it when the continuation byte is one. */
 		second = names_continuation(at[1], 0x80U, 0xbfU);
 		if (second != 0) {
 			*bytes = at + 2;
@@ -239,11 +246,16 @@ names_next(
 	if (lead >= 0xe0U && lead <= 0xefU) {
 		lowest = 0x80U;
 		highest = 0xbfU;
+
+		/* E0 with a lower continuation would be an overlong form. */
 		if (lead == 0xe0U)
 			lowest = 0xa0U;
+
+		/* ED with a higher continuation would be a surrogate. */
 		if (lead == 0xedU)
 			highest = 0x9fU;
 
+		/* Takes it when both continuation bytes are right. */
 		second = names_continuation(at[1], lowest, highest);
 		if (second != 0) {
 			third = names_continuation(at[2], 0x80U, 0xbfU);
@@ -260,11 +272,16 @@ names_next(
 	if (lead >= 0xf0U && lead <= 0xf4U) {
 		lowest = 0x80U;
 		highest = 0xbfU;
+
+		/* F0 with a lower continuation would be an overlong form. */
 		if (lead == 0xf0U)
 			lowest = 0x90U;
+
+		/* F4 with a higher continuation is past U+10FFFF. */
 		if (lead == 0xf4U)
 			highest = 0x8fU;
 
+		/* Takes it when all three continuation bytes are right. */
 		second = names_continuation(at[1], lowest, highest);
 		if (second != 0) {
 			third = names_continuation(at[2], 0x80U, 0xbfU);
@@ -293,8 +310,11 @@ names_continuation(
 	unsigned char lowest,
 	unsigned char highest)
 {
+	/* Below the range. */
 	if (byte < lowest)
 		return 0;
+
+	/* Above the range. */
 	if (byte > highest)
 		return 0;
 
@@ -327,6 +347,7 @@ names_lower(
 		return lower;
 	}
 
+	/* Cyrillic. */
 	if (character >= 0x400U && character <= 0x52fU) {
 		lower = names_lower_cyrillic(character);
 		return lower;
@@ -380,6 +401,7 @@ names_lower_cyrillic(
 
 	/* The row after the palochka has its capitals at the odd numbers. */
 	if (character >= 0x4c1U && character <= 0x4ceU) {
+		/* A capital at an odd number has its small letter next. */
 		if ((character & 1U) != 0)
 			return character + 1U;
 		return character;
@@ -389,6 +411,7 @@ names_lower_cyrillic(
 	if ((character >= 0x460U && character <= 0x481U) ||
 	    (character >= 0x48aU && character <= 0x4bfU) ||
 	    (character >= 0x4d0U && character <= 0x52fU)) {
+		/* A capital at an even number has its small letter next. */
 		if ((character & 1U) == 0)
 			return character + 1U;
 	}

@@ -57,6 +57,7 @@ rf_call_ended(
 
 	/* The framework giving the call up is seen before the deadline. */
 	if (call->given_up != NULL) {
+		/* A flag that is not 0 means the framework no longer waits. */
 		given_up = atomic_load(call->given_up);
 		if (given_up != 0)
 			return ECANCELED;

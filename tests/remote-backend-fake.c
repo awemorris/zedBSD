@@ -375,7 +375,10 @@ rf_fake_put(
 
 	(void)pthread_mutex_unlock(&store->lock);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /*
@@ -425,7 +428,10 @@ rf_fake_link(
 
 	(void)pthread_mutex_unlock(&store->lock);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /*
@@ -454,7 +460,10 @@ rf_fake_take(
 
 	(void)pthread_mutex_unlock(&store->lock);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /*
@@ -496,7 +505,10 @@ rf_fake_get(
 
 	(void)pthread_mutex_unlock(&store->lock);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /*
@@ -826,7 +838,10 @@ fake_list(
 	free(infos);
 	free(names);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Tells about one name. */
@@ -854,7 +869,10 @@ fake_look(
 		fake_info(fake->store, entry, info);
 
 	error = fake_leave(fake, call, error, after, 0);
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Reads what a link leads to. */
@@ -896,7 +914,10 @@ fake_read_link(
 	}
 
 	error = fake_leave(fake, call, error, after, 0);
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Opens a file, making it when asked to. */
@@ -914,6 +935,7 @@ fake_open_file(
 	struct fake_store *store;
 	struct fake_entry *folder;
 	struct fake_entry *entry;
+	struct fake_entry *taken;
 	struct rf_file *made;
 	char name[RF_PATH_MOST + 1];
 	int after;
@@ -936,7 +958,10 @@ fake_open_file(
 	if (error == 0 && (flags & RF_OPEN_NEW) != 0) {
 		change = 1;
 		error = fake_walk_parent(store, fake->top, path, &folder, name);
-		if (error == 0 && fake_child(store, folder, name) != NULL)
+		taken = NULL;
+		if (error == 0)
+			taken = fake_child(store, folder, name);
+		if (taken != NULL)
 			error = EEXIST;
 		if (error == 0) {
 			if ((store->plan.can & RF_CAN_MODE) == 0)
@@ -1078,7 +1103,10 @@ fake_read(
 
 	free(piece);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Writes bytes into a file, growing it as needed. */
@@ -1118,7 +1146,10 @@ fake_write(
 	}
 
 	error = fake_leave(fake, call, error, after, 1);
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Grows or shrinks a file. */
@@ -1149,7 +1180,10 @@ fake_resize(
 		fake_changed(fake->store, file->entry);
 
 	error = fake_leave(fake, call, error, after, 1);
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Has nothing to write out, since memory is all there is. */
@@ -1169,7 +1203,10 @@ fake_flush(
 		return error;
 
 	error = fake_leave(server, call, 0, after, 0);
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Lets go of an open file, whatever the answer is. */
@@ -1210,7 +1247,10 @@ fake_close_file(
 	}
 
 	error = fake_leave(fake, call, 0, after, 0);
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Sets mode and times. */
@@ -1250,7 +1290,10 @@ fake_set(
 	}
 
 	error = fake_leave(fake, call, error, after, 1);
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Makes a folder. */
@@ -1264,6 +1307,7 @@ fake_make_folder(
 	struct fake_server *fake;
 	struct fake_entry *folder;
 	struct fake_entry *entry;
+	struct fake_entry *taken;
 	char name[RF_PATH_MOST + 1];
 	int after;
 	int error;
@@ -1278,7 +1322,10 @@ fake_make_folder(
 		error = EROFS;
 	if (error == 0)
 		error = fake_walk_parent(fake->store, fake->top, path, &folder, name);
-	if (error == 0 && fake_child(fake->store, folder, name) != NULL)
+	taken = NULL;
+	if (error == 0)
+		taken = fake_child(fake->store, folder, name);
+	if (taken != NULL)
 		error = EEXIST;
 
 	if (error == 0) {
@@ -1292,7 +1339,10 @@ fake_make_folder(
 	}
 
 	error = fake_leave(fake, call, error, after, 1);
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Removes a file or a link. */
@@ -1323,7 +1373,10 @@ fake_remove_file(
 		fake_remove(fake->store, entry);
 
 	error = fake_leave(fake, call, error, after, 1);
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Removes an empty folder. */
@@ -1358,7 +1411,10 @@ fake_remove_folder(
 		fake_remove(fake->store, entry);
 
 	error = fake_leave(fake, call, error, after, 1);
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Renames, replacing only when asked to. */
@@ -1440,7 +1496,10 @@ fake_rename(
 	}
 
 	error = fake_leave(fake, call, error, after, 1);
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Tells how much room there is. */
@@ -1476,7 +1535,10 @@ fake_space(
 	}
 
 	error = fake_leave(fake, call, error, after, 0);
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Finds the store of a host, NULL when none was made. */
@@ -1615,7 +1677,10 @@ fake_leave(
 
 	(void)pthread_mutex_unlock(&server->store->lock);
 
-	return error;
+	if (error != 0)
+		return error;
+
+	return 0;
 }
 
 /* Reads why the connection ended, 0 while it works. */

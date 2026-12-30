@@ -117,6 +117,7 @@ rf_place_write(
 		target_put(&writer, ";");
 	}
 
+	/* An empty user still needs its "@" after a domain. */
 	if (place->user[0] != '\0' || place->domain[0] != '\0') {
 		target_put_encoded(&writer, place->user, TARGET_USER);
 		target_put(&writer, "@");
@@ -141,6 +142,7 @@ rf_place_write(
 	/* The path: the folder itself for SFTP, the share and then the folder for SMB. */
 	sftp = strcmp(place->scheme, "sftp");
 	if (sftp == 0) {
+		/* No folder means no path at all. */
 		if (place->folder[0] != '\0') {
 			if (place->folder[0] != '/')
 				target_put(&writer, "/");
@@ -149,6 +151,8 @@ rf_place_write(
 	} else if (place->place[0] != '\0') {
 		target_put(&writer, "/");
 		target_put_encoded(&writer, place->place, TARGET_SEGMENT);
+
+		/* A folder in the share follows it. */
 		if (place->folder[0] != '\0') {
 			target_put(&writer, "/");
 			target_put_encoded(&writer, place->folder, TARGET_PATH);
@@ -157,6 +161,7 @@ rf_place_write(
 
 	/* Refuses to give part of a URL. */
 	if (writer.overflow != 0) {
+		/* Leaves an empty string, not a cut-off URL. */
 		if (size != 0)
 			url[0] = '\0';
 		return ENAMETOOLONG;
@@ -211,6 +216,7 @@ target_scheme(
 
 	/* Schemes are compared without case, and kept in lower case. */
 	for (index = 0; index < length; index++) {
+		/* Writes the letter in lower case. */
 		byte = url[index];
 		if (byte >= 'A' && byte <= 'Z')
 			byte = (char)(byte - 'A' + 'a');
@@ -247,6 +253,7 @@ target_authority(
 	/* The user information ends at the last "@", so that a user name may hold one. */
 	at = length;
 	for (index = 0; index < length; index++) {
+		/* Remembers the last "@" seen. */
 		if (authority[index] == '@')
 			at = index;
 	}
@@ -293,12 +300,14 @@ target_userinfo(
 	if (smb == 0)
 		semicolon = memchr(userinfo, ';', length);
 
+	/* The domain is what stands before ";". */
 	if (semicolon != NULL) {
 		domain_length = (size_t)(semicolon - userinfo);
 		error = target_decode(userinfo, domain_length, place->domain, sizeof(place->domain));
 		if (error != 0)
 			return error;
 
+		/* The user name follows the ";". */
 		userinfo = semicolon + 1;
 		length -= domain_length + 1;
 	}
@@ -342,6 +351,7 @@ target_host(
 		if (bracket == NULL)
 			return EINVAL;
 
+		/* What stands between the brackets is the host. */
 		bracketed = 1;
 		host = hostport + 1;
 		host_length = (size_t)(bracket - host);
@@ -349,11 +359,13 @@ target_host(
 		/* After "]" only a port may follow. */
 		after = (size_t)(bracket - hostport) + 1;
 		if (after != length) {
+			/* Anything else after "]" is not a port. */
 			if (hostport[after] != ':')
 				return EINVAL;
 			port = hostport + after + 1;
 		}
 	} else {
+		/* A ":" separates the host from the port. */
 		colon = memchr(hostport, ':', length);
 		if (colon != NULL) {
 			host_length = (size_t)(colon - hostport);
@@ -375,18 +387,22 @@ target_host(
 
 	/* A host holds no space, control character or character of the URL's own. */
 	for (index = 0; place->host[index] != '\0'; index++) {
+		/* No space or control character. */
 		byte = (unsigned char)place->host[index];
 		if (byte <= 0x20U || byte == 0x7fU)
 			return EINVAL;
 		found = strchr("/@?#[]", byte);
 		if (found != NULL)
 			return EINVAL;
+
+		/* A ":" outside brackets would have ended the host. */
 		if (byte == ':' && bracketed == 0)
 			return EINVAL;
 	}
 
 	/* An address in brackets is IPv6, which has ":" in it. */
 	if (bracketed != 0) {
+		/* A name in brackets is not an address. */
 		found = strchr(place->host, ':');
 		if (found == NULL)
 			return EINVAL;
@@ -420,13 +436,17 @@ target_port(
 	/* Adds up the digits, stopping as soon as the number is too large. */
 	number = 0;
 	for (index = 0; index < length; index++) {
+		/* Only digits. */
 		if (digits[index] < '0' || digits[index] > '9')
 			return EINVAL;
+
+		/* A port is at most 65535. */
 		number = number * 10U + (unsigned)(digits[index] - '0');
 		if (number > 65535U)
 			return EINVAL;
 	}
 
+	/* Port 0 is no port. */
 	if (number == 0)
 		return EINVAL;
 
@@ -456,6 +476,7 @@ target_path(
 	int share_taken;
 	int error;
 
+	/* The two protocols read the path differently. */
 	sftp = strcmp(place->scheme, "sftp");
 
 	/* A path of SFTP is absolute, so it starts with "/" even when there are no parts. */
@@ -470,6 +491,7 @@ target_path(
 	share_taken = 0;
 	at = path;
 	while (*at != '\0') {
+		/* Decodes this part; empty ones are skipped. */
 		length = strcspn(at, "/");
 		if (length != 0) {
 			error = target_decode(at, length, segment, sizeof(segment));
@@ -481,6 +503,7 @@ target_path(
 			if (slash != NULL)
 				return EINVAL;
 
+			/* The first part of SMB is the share, the rest the folder. */
 			if (sftp != 0 && share_taken == 0) {
 				share_length = strlen(segment);
 				if (share_length >= sizeof(place->place))
@@ -494,7 +517,10 @@ target_path(
 			}
 		}
 
+		/* Moves past the part. */
 		at += length;
+
+		/* Steps over the "/" that ended the part. */
 		if (*at == '/')
 			at++;
 	}
@@ -517,8 +543,11 @@ target_decode(
 	int low;
 	char byte;
 
+	/* Nothing is written yet. */
 	used = 0;
 	at = 0;
+
+	/* One byte of the decoded text at a time. */
 	while (at < length) {
 		byte = text[at];
 		at++;
@@ -539,12 +568,14 @@ target_decode(
 				return EINVAL;
 		}
 
+		/* Keeps room for the NUL. */
 		if (used + 1 >= size)
 			return ENAMETOOLONG;
 		out[used] = byte;
 		used++;
 	}
 
+	/* Ends the decoded text. */
 	out[used] = '\0';
 
 	/* Succeeded: out holds the decoded part. */
@@ -556,10 +587,15 @@ static int
 target_hex(
 	char digit)
 {
+	/* A decimal digit. */
 	if (digit >= '0' && digit <= '9')
 		return digit - '0';
+
+	/* A small letter. */
 	if (digit >= 'a' && digit <= 'f')
 		return digit - 'a' + 10;
+
+	/* A capital letter. */
 	if (digit >= 'A' && digit <= 'F')
 		return digit - 'A' + 10;
 
@@ -583,15 +619,18 @@ target_append(
 	if (*used != 0 && folder[*used - 1] != '/')
 		separator = 1;
 
+	/* The part must fit after what is there. */
 	length = strlen(segment);
 	if (*used + separator + length >= size)
 		return ENAMETOOLONG;
 
+	/* Puts the "/" in front. */
 	if (separator != 0) {
 		folder[*used] = '/';
 		(*used)++;
 	}
 
+	/* Copies it with its NUL. */
 	memcpy(folder + *used, segment, length + 1);
 	*used += length;
 
@@ -611,12 +650,14 @@ target_put(
 	if (writer->overflow != 0)
 		return;
 
+	/* The text must fit with its NUL. */
 	length = strlen(text);
 	if (writer->used + length >= writer->size) {
 		writer->overflow = 1;
 		return;
 	}
 
+	/* Copies it. */
 	memcpy(writer->out + writer->used, text, length + 1);
 	writer->used += length;
 }
@@ -636,6 +677,8 @@ target_put_encoded(
 	/* One byte at a time. */
 	for (index = 0; text[index] != '\0'; index++) {
 		byte = (unsigned char)text[index];
+
+		/* A plain byte goes as it is, any other as "%XX". */
 		plain = target_is_plain(byte, extra);
 		if (plain != 0) {
 			piece[0] = (char)byte;
@@ -644,6 +687,7 @@ target_put_encoded(
 			(void)snprintf(piece, sizeof(piece), "%%%02X", byte);
 		}
 
+		/* Writes the byte or its escape. */
 		target_put(writer, piece);
 	}
 }

@@ -88,6 +88,7 @@ rf_tree_open(
 	if (made == NULL)
 		return ENOMEM;
 
+	/* Fills the fields that need no memory. */
 	made->boot = boot_seconds << 32;
 	made->sequence = 1;
 	made->most = most;
@@ -101,6 +102,7 @@ rf_tree_open(
 		return ENOMEM;
 	}
 
+	/* Allocates the table of names. */
 	made->names = calloc(made->buckets, sizeof(*made->names));
 	if (made->names == NULL) {
 		free(made->numbers);
@@ -210,6 +212,7 @@ rf_tree_child(
 	/* Looks through the chain of the folder and name. */
 	bucket = tree_name_bucket(folder->number, name, tree->buckets);
 	for (found = tree->names[bucket]; found != NULL; found = found->name_next) {
+		/* A name in another folder is another node. */
 		if (found->parent != folder)
 			continue;
 		differ = strcmp(found->name, name);
@@ -252,6 +255,8 @@ rf_tree_add(
 	if (existing != NULL && existing->kind == kind) {
 		tree_touch(tree, existing);
 		*node = existing;
+
+		/* Succeeded: the name was already known. */
 		return 0;
 	}
 
@@ -301,6 +306,7 @@ rf_tree_path(
 	/* Measures the names and the "/" between them. */
 	length = 0;
 	for (at = node; at != tree->top; at = at->parent) {
+		/* Every name but the first one counted is followed by a "/". */
 		if (length != 0)
 			length++;
 		length += strlen(at->name);
@@ -310,6 +316,7 @@ rf_tree_path(
 			return ENAMETOOLONG;
 	}
 
+	/* The path and its NUL must fit. */
 	if (length >= size)
 		return ENAMETOOLONG;
 
@@ -320,6 +327,8 @@ rf_tree_path(
 		part = strlen(at->name);
 		end -= part;
 		memcpy(path + end, at->name, part);
+
+		/* Puts the "/" before this name, unless it is the first. */
 		if (end != 0) {
 			end--;
 			path[end] = '/';
@@ -366,6 +375,7 @@ rf_tree_move(
 
 	/* A folder cannot go below itself. */
 	for (at = folder; at != NULL; at = at->parent) {
+		/* Reaching the node on the way up means the folder lies below it. */
 		if (at == node)
 			return EINVAL;
 	}
@@ -374,6 +384,8 @@ rf_tree_move(
 	differ = strcmp(node->name, name);
 	if (node->parent == folder && differ == 0) {
 		tree_touch(tree, node);
+
+		/* Succeeded: nothing had to move. */
 		return 0;
 	}
 
@@ -416,6 +428,7 @@ rf_tree_drop(
 	if (out != 0)
 		return;
 
+	/* Takes the whole part of the tree out. */
 	tree_drop_all(tree, node);
 }
 
@@ -451,6 +464,7 @@ rf_tree_settle(
 	passed = 0;
 	in_a_row = 0;
 	for (;;) {
+		/* Nothing more to do once the tree is within its limit. */
 		live = tree->live.length + 1;
 		if (live <= tree->most)
 			break;
@@ -459,10 +473,12 @@ rf_tree_settle(
 		if (in_a_row >= tree->live.length || passed >= TREE_SKIPS_MOST)
 			break;
 
+		/* Looks at the oldest node. */
 		node = tree->live.oldest;
 		if (node == NULL)
 			break;
 
+		/* Passes over a node that is held or has names below it. */
 		held = tree_is_held(node);
 		if (held != 0 || node->first_child != NULL) {
 			tree_touch(tree, node);
@@ -471,6 +487,7 @@ rf_tree_settle(
 			continue;
 		}
 
+		/* Lets go of it. */
 		tree_unlink(tree, node);
 		tree_list_take(&tree->live, node);
 		tree_free(tree, node);
@@ -497,11 +514,13 @@ tree_copy(
 	size_t size;
 	char *copy;
 
+	/* Allocates room for the name and its NUL. */
 	size = strlen(name) + 1;
 	copy = malloc(size);
 	if (copy == NULL)
 		return NULL;
 
+	/* Fills the copy. */
 	memcpy(copy, name, size);
 
 	/* Succeeded: the caller owns the copy. */
@@ -558,6 +577,7 @@ tree_number_bucket(
 	mixed = (number - tree->boot) * 0x9e3779b97f4a7c15ULL;
 	mixed >>= 32;
 
+	/* The bucket within the table. */
 	return (size_t)mixed & (buckets - 1);
 }
 
@@ -571,15 +591,20 @@ tree_name_bucket(
 	uint64_t hash;
 	size_t index;
 
+	/* Starts from the folder, so that one name in two folders spreads. */
 	hash = 14695981039346656037ULL ^ parent;
 	hash *= 1099511628211ULL;
+
+	/* Mixes every byte of the name in. */
 	for (index = 0; name[index] != '\0'; index++) {
 		hash ^= (unsigned char)name[index];
 		hash *= 1099511628211ULL;
 	}
 
+	/* Folds the high bits into the low ones. */
 	hash ^= hash >> 32;
 
+	/* The bucket within the table. */
 	return (size_t)hash & (buckets - 1);
 }
 
@@ -596,6 +621,7 @@ tree_grow(
 	size_t index;
 	size_t bucket;
 
+	/* Allocates both tables before moving anything. */
 	buckets = tree->buckets * 2;
 	numbers = calloc(buckets, sizeof(*numbers));
 	if (numbers == NULL)
@@ -627,6 +653,7 @@ tree_grow(
 		}
 	}
 
+	/* Puts the new tables in place of the old. */
 	free(tree->numbers);
 	free(tree->names);
 	tree->numbers = numbers;
@@ -642,6 +669,7 @@ tree_number_insert(
 {
 	size_t bucket;
 
+	/* Puts it at the head of its chain. */
 	bucket = tree_number_bucket(tree, node->number, tree->buckets);
 	node->number_next = tree->numbers[bucket];
 	tree->numbers[bucket] = node;
@@ -656,8 +684,10 @@ tree_number_remove(
 	struct rf_node **at;
 	size_t bucket;
 
+	/* Walks its chain. */
 	bucket = tree_number_bucket(tree, node->number, tree->buckets);
 	for (at = &tree->numbers[bucket]; *at != NULL; at = &(*at)->number_next) {
+		/* Takes it out of the chain once it is found. */
 		if (*at == node) {
 			*at = node->number_next;
 			break;
@@ -674,13 +704,17 @@ tree_link(
 {
 	size_t bucket;
 
+	/* Puts it at the head of the folder's children. */
 	node->parent = folder;
 	node->previous_sibling = NULL;
 	node->next_sibling = folder->first_child;
+
+	/* The old first child now follows the new one. */
 	if (folder->first_child != NULL)
 		folder->first_child->previous_sibling = node;
 	folder->first_child = node;
 
+	/* Puts it into the name table under the folder. */
 	bucket = tree_name_bucket(folder->number, node->name, tree->buckets);
 	node->name_next = tree->names[bucket];
 	tree->names[bucket] = node;
@@ -695,21 +729,27 @@ tree_unlink(
 	struct rf_node **at;
 	size_t bucket;
 
+	/* Finds its place in the chain while it still has its folder. */
 	bucket = tree_name_bucket(node->parent->number, node->name, tree->buckets);
 	for (at = &tree->names[bucket]; *at != NULL; at = &(*at)->name_next) {
+		/* Takes it out of the chain once it is found. */
 		if (*at == node) {
 			*at = node->name_next;
 			break;
 		}
 	}
 
+	/* Closes the gap among the children of the folder. */
 	if (node->previous_sibling != NULL)
 		node->previous_sibling->next_sibling = node->next_sibling;
 	else
 		node->parent->first_child = node->next_sibling;
+
+	/* The next sibling, when there is one, points back past it. */
 	if (node->next_sibling != NULL)
 		node->next_sibling->previous_sibling = node->previous_sibling;
 
+	/* It is in no folder now. */
 	node->parent = NULL;
 	node->next_sibling = NULL;
 	node->previous_sibling = NULL;
@@ -724,6 +764,8 @@ tree_list_add(
 {
 	node->newer = NULL;
 	node->older = list->newest;
+
+	/* Links after the old newest, or starts an empty list. */
 	if (list->newest != NULL)
 		list->newest->newer = node;
 	else
@@ -738,15 +780,19 @@ tree_list_take(
 	struct tree_list *list,
 	struct rf_node *node)
 {
+	/* Closes the gap on the older side. */
 	if (node->older != NULL)
 		node->older->newer = node->newer;
 	else
 		list->oldest = node->newer;
+
+	/* Closes the gap on the newer side. */
 	if (node->newer != NULL)
 		node->newer->older = node->older;
 	else
 		list->newest = node->older;
 
+	/* It is in no list now. */
 	node->older = NULL;
 	node->newer = NULL;
 	list->length--;
@@ -760,12 +806,16 @@ tree_touch(
 {
 	int out;
 
+	/* The top is in no list. */
 	if (node == tree->top)
 		return;
+
+	/* A dropped node has no place in the order. */
 	out = tree_is_out(tree, node);
 	if (out != 0)
 		return;
 
+	/* Moves it to the newest end. */
 	tree_list_take(&tree->live, node);
 	tree_list_add(&tree->live, node);
 }
@@ -790,14 +840,18 @@ tree_drop_all(
 	struct rf_node *at;
 	struct rf_node *up;
 
+	/* Starts at the node being dropped. */
 	at = node;
 	for (;;) {
 		/* Goes down to a node without children. */
 		while (at->first_child != NULL)
 			at = at->first_child;
 
+		/* Takes the node out. */
 		up = at->parent;
 		tree_detach(tree, at);
+
+		/* The node itself was the last one. */
 		if (at == node)
 			break;
 
@@ -813,6 +867,8 @@ tree_free(
 	struct rf_node *node)
 {
 	tree_number_remove(tree, node);
+
+	/* Releases what the caller put on the node. */
 	if (node->data != NULL && tree->release != NULL)
 		tree->release(node->data);
 	free(node->name);
@@ -825,8 +881,11 @@ tree_is_out(
 	const struct rf_tree *tree,
 	const struct rf_node *node)
 {
+	/* The top has no folder but is not dropped. */
 	if (node == tree->top)
 		return 0;
+
+	/* A node in a folder is in the tree. */
 	if (node->parent != NULL)
 		return 0;
 
@@ -839,8 +898,11 @@ static int
 tree_is_held(
 	const struct rf_node *node)
 {
+	/* Open files hold it. */
 	if (node->uses != 0)
 		return 1;
+
+	/* What is not sent yet holds it. */
 	if (node->pinned != 0)
 		return 1;
 
