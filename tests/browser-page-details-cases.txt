@@ -525,3 +525,21 @@ t(at(80, 40), at(130, 40), at(80, 160))</script>
 <script>function at(x, y) { var e = document.elementFromPoint(x, y); return e && e.id || (e && e.localName) || '-'; }
 t(at(80, 80), at(30, 80), at(130, 80), at(150, 80), at(48, 80))</script>
 = a l a a l
+@@ preserve-3d-changed
+<style>.p{perspective:600px;width:100px;height:100px;margin:30px}.c{width:100px;height:100px;position:relative;transform-style:preserve-3d;transform:rotateY(10deg);pointer-events:none}.c>div{position:absolute;inset:0;backface-visibility:hidden;pointer-events:auto}</style>
+<div class=p><div class=c id=c><div id=a style="transform:translateZ(1px)"></div><div id=b style="transform:rotateY(180deg)"></div></div></div>
+<script>function at() { var e = document.elementFromPoint(80, 80); return e && e.id || (e && e.localName) || '-'; }
+t(at(), box('a'), box('b')); $('c').style.transform = 'rotateY(170deg)'; t(at(), box('a'), box('b')); $('a').style.transform = 'rotateY(180deg) translateZ(40px)'; t(at(), box('a'))</script>
+= a 30,29,99,102 30,29,99,101
+= b 32,29,98,101 31,29,99,101
+= a 21,26,105,109
+@@ preserve-3d-moved
+<style>.c{width:100px;height:100px;position:relative;margin:40px;transform-style:preserve-3d;transform:translate(30px,10px) rotateY(30deg)}.c>div{position:absolute;inset:0;transform:translate(10px,20px) translateZ(40px)}</style>
+<div class=c id=c><div id=a></div></div>
+<script>t(box('c'), box('a'))</script>
+= 77,50,87,100 105,70,87,100
+@@ preserve-3d-inline-img
+<style>.c{width:200px;height:100px;margin:40px;transform-style:preserve-3d;transform:rotateY(40deg)}canvas{width:60px;height:60px;transform:translateZ(60px);vertical-align:top;background:#000}</style>
+<div class=c>x <canvas id=a width=60 height=60></canvas> y</div>
+<script>t(box('a'))</script>
+= 117,40,46,60
