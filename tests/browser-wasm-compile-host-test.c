@@ -207,6 +207,8 @@ static void test_bulk(void);
 static void test_reference_values(void);
 static void test_retarget(void);
 static void test_immediate_forms(void);
+static void test_fused_forms(void);
+static void test_unfused_forms(void);
 static void test_groups(void);
 static void test_mutants(void);
 static void test_layout(void);
@@ -331,6 +333,8 @@ test_groups(
 	test_reference_values();
 	test_retarget();
 	test_immediate_forms();
+	test_fused_forms();
+	test_unfused_forms();
 	test_layout();
 }
 
@@ -2558,6 +2562,225 @@ test_immediate_forms(
 	expect_one("immediates: a division", program, first + 4U, 10U, 0U, 3U);
 	count = unit_length(program->module, first + 4U, &status);
 	check("immediates: a division takes a register", status == 0 && count == 3U);
+}
+
+/*
+ * A br_if and an if on a comparison of two locals, or on eqz, take the
+ * comparison into the branch.  Each comparison is run both ways round (br_if
+ * branches when it holds, if branches past its first arm when it does not) on
+ * equal values and on a negative one on either side; the answers are worked out
+ * by hand, and each unit has one instruction less than with the comparison
+ * apart.
+ */
+static void
+test_fused_forms(
+	void)
+{
+	static const struct {
+		const char *name;
+		uint8_t opcode;
+		uint8_t unary;
+		uint32_t equal;		/* 3 op 3, or eqz 0 */
+		uint32_t negative;	/* 0x80000001 op 3, or eqz 3 */
+		uint32_t swapped;	/* 3 op 0x80000001, or eqz 0x80000001 */
+	} cases[] = {
+		{"fused: eq", WASM_OP_I32_EQ, 0, 1U, 0U, 0U},
+		{"fused: ne", WASM_OP_I32_NE, 0, 0U, 1U, 1U},
+		{"fused: lt_s", WASM_OP_I32_LT_S, 0, 0U, 1U, 0U},
+		{"fused: lt_u", WASM_OP_I32_LT_U, 0, 0U, 0U, 1U},
+		{"fused: gt_s", WASM_OP_I32_GT_S, 0, 0U, 0U, 1U},
+		{"fused: gt_u", WASM_OP_I32_GT_U, 0, 0U, 1U, 0U},
+		{"fused: le_s", WASM_OP_I32_LE_S, 0, 1U, 1U, 0U},
+		{"fused: le_u", WASM_OP_I32_LE_U, 0, 1U, 0U, 1U},
+		{"fused: ge_s", WASM_OP_I32_GE_S, 0, 1U, 0U, 1U},
+		{"fused: ge_u", WASM_OP_I32_GE_U, 0, 1U, 1U, 0U},
+		{"fused: eqz", WASM_OP_I32_EQZ, 1, 1U, 0U, 0U}
+	};
+	static struct text text;
+	struct program *program;
+	uint8_t body[32];
+	uint64_t first[3];
+	uint64_t second[3];
+	uint32_t expected[3];
+	uint32_t number;
+	uint32_t index;
+	uint32_t way;
+	uint32_t form;
+	uint32_t count;
+	size_t size;
+	int status;
+
+	text_begin(&text);
+	number = sizeof(cases) / sizeof(cases[0]);
+	for (index = 0U; index < number; index++) {
+		/* Form 0: br_if out of a block, past the return of 0, to the 1. */
+		size = 0U;
+		body[size++] = WASM_OP_BLOCK;
+		body[size++] = 0x40U;
+		body[size++] = WASM_OP_LOCAL_GET;
+		body[size++] = 0U;
+		if (cases[index].unary == 0U) {
+			body[size++] = WASM_OP_LOCAL_GET;
+			body[size++] = 1U;
+		}
+
+		body[size++] = cases[index].opcode;
+		body[size++] = WASM_OP_BR_IF;
+		body[size++] = 0U;
+		body[size++] = WASM_OP_I32_CONST;
+		body[size++] = 0U;
+		body[size++] = WASM_OP_RETURN;
+		body[size++] = WASM_OP_END;
+		body[size++] = WASM_OP_I32_CONST;
+		body[size++] = 1U;
+		body[size++] = WASM_OP_END;
+		text_function(&text, "ii", "i", "", body, size);
+
+		/* Form 1: if with a value. */
+		size = 0U;
+		body[size++] = WASM_OP_LOCAL_GET;
+		body[size++] = 0U;
+		if (cases[index].unary == 0U) {
+			body[size++] = WASM_OP_LOCAL_GET;
+			body[size++] = 1U;
+		}
+
+		body[size++] = cases[index].opcode;
+		body[size++] = WASM_OP_IF;
+		body[size++] = 0x7fU;
+		body[size++] = WASM_OP_I32_CONST;
+		body[size++] = 1U;
+		body[size++] = WASM_OP_ELSE;
+		body[size++] = WASM_OP_I32_CONST;
+		body[size++] = 0U;
+		body[size++] = WASM_OP_END;
+		body[size++] = WASM_OP_END;
+		text_function(&text, "ii", "i", "", body, size);
+	}
+
+	program = program_new(&text, "fused");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("fused: every unit passes the check", program);
+	for (index = 0U; index < number; index++) {
+		first[0] = 3U;
+		second[0] = 3U;
+		first[1] = 0x80000001U;
+		second[1] = 3U;
+		first[2] = 3U;
+		second[2] = 0x80000001U;
+		if (cases[index].unary != 0U) {
+			first[0] = 0U;
+			first[1] = 3U;
+			first[2] = 0x80000001U;
+		}
+
+		expected[0] = cases[index].equal;
+		expected[1] = cases[index].negative;
+		expected[2] = cases[index].swapped;
+		for (form = 0U; form < 2U; form++) {
+			for (way = 0U; way < 3U; way++)
+				expect_one(cases[index].name, program, 2U * index + form, first[way], second[way], expected[way]);
+			count = unit_length(program->module, 2U * index + form, &status);
+			check("fused: the comparison is in the branch", status == 0 && count == 5U);
+		}
+	}
+}
+
+/*
+ * Where the comparison's value is read again, or something comes between it
+ * and the branch, the comparison stays an instruction of its own; and the
+ * branches that carry values, return, loop or follow copies go the right way.
+ */
+static void
+test_unfused_forms(
+	void)
+{
+	static struct text text;
+	struct program *program;
+	uint32_t count;
+	uint32_t wanted;
+	int status;
+
+	text_begin(&text);
+	(void)text_type(&text, "i", "");
+
+	/* 0: tee: the result is read again after the branch. */
+	FUNCTION(&text, "ii", "i", "i",
+		 WASM_OP_BLOCK, 0x40, WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_LT_S, WASM_OP_LOCAL_TEE, 2,
+		 WASM_OP_BR_IF, 0, WASM_OP_END, WASM_OP_LOCAL_GET, 2, WASM_OP_END);
+
+	/* 1: the result is used twice: kept, and the branch reads the local. */
+	FUNCTION(&text, "ii", "i", "i",
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_LT_S, WASM_OP_LOCAL_TEE, 2,
+		 WASM_OP_LOCAL_GET, 2, WASM_OP_BR_IF, 0, WASM_OP_DROP, WASM_OP_I32_CONST, 9, WASM_OP_END, WASM_OP_END);
+
+	/* 2: a value below the if is copied into its register between the comparison and the branch. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_LT_S,
+		 WASM_OP_IF, 0x7f, WASM_OP_I32_CONST, 0xe4, 0x00, WASM_OP_ELSE, WASM_OP_I32_CONST, 0xc8, 0x01, WASM_OP_END,
+		 WASM_OP_I32_ADD, WASM_OP_END);
+
+	/* 3: a loop's label between the comparison and the br_if. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_BLOCK, 0x40, WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_LT_S,
+		 WASM_OP_LOOP, 0, WASM_OP_BR_IF, 1, WASM_OP_I32_CONST, 1, WASM_OP_RETURN, WASM_OP_END,
+		 WASM_OP_END, WASM_OP_I32_CONST, 0, WASM_OP_END);
+
+	/* 4: a loop's backward branch: counts to the parameter. */
+	FUNCTION(&text, "i", "i", "i",
+		 WASM_OP_LOOP, 0x40, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_CONST, 1, WASM_OP_I32_ADD, WASM_OP_LOCAL_TEE, 1,
+		 WASM_OP_LOCAL_GET, 0, WASM_OP_I32_LT_U, WASM_OP_BR_IF, 0, WASM_OP_END, WASM_OP_LOCAL_GET, 1, WASM_OP_END);
+
+	/* 5: a br_if of the function, which returns when the comparison holds. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_I32_CONST, 1, WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_LT_S, WASM_OP_BR_IF, 0,
+		 WASM_OP_DROP, WASM_OP_I32_CONST, 0, WASM_OP_END);
+
+	/* 6: a br_if carrying a value that is a local, so the copy is after the branch. */
+	FUNCTION(&text, "ii", "i", "",
+		 WASM_OP_BLOCK, 0x7f, WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 0, WASM_OP_LOCAL_GET, 1, WASM_OP_I32_LT_S,
+		 WASM_OP_BR_IF, 0, WASM_OP_DROP, WASM_OP_I32_CONST, 9, WASM_OP_END, WASM_OP_END);
+
+	program = program_new(&text, "unfused");
+	text_free(&text);
+	if (program == NULL)
+		return;
+
+	check_units("unfused: every unit passes the check", program);
+	expect_one("unfused: tee when it holds", program, 0U, 1U, 2U, 1U);
+	expect_one("unfused: tee when it does not", program, 0U, 2U, 1U, 0U);
+	/* The local is zeroed, then the comparison, the branch and the return. */
+	wanted = 4U;
+	if (wasm_test_retarget == 0)
+		wanted = 5U;
+	count = unit_length(program->module, 0U, &status);
+	check("unfused: tee keeps the comparison", status == 0 && count == wanted);
+	expect_one("unfused: used twice when it holds", program, 1U, 1U, 2U, 1U);
+	expect_one("unfused: used twice when it does not", program, 1U, 2U, 1U, 9U);
+	expect_one("unfused: an if with a value below, first arm", program, 2U, 1U, 2U, 101U);
+	expect_one("unfused: an if with a value below, other arm", program, 2U, 7U, 2U, 207U);
+	count = unit_length(program->module, 2U, &status);
+	check("unfused: a copy keeps the comparison", status == 0 && count == 8U);
+	expect_one("unfused: a loop label, taken", program, 3U, 1U, 2U, 0U);
+	expect_one("unfused: a loop label, not taken", program, 3U, 2U, 1U, 1U);
+	count = unit_length(program->module, 3U, &status);
+	check("unfused: a loop label keeps the comparison", status == 0 && count == 6U);
+	expect_one("unfused: a backward compare-and-branch", program, 4U, 100000U, 0U, 100000U);
+	/* The local zeroed, the addition, the compare-and-branch and the return. */
+	count = unit_length(program->module, 4U, &status);
+	wanted = 4U;
+	if (wasm_test_retarget == 0)
+		wanted = 5U;
+	check("unfused: the backward branch takes the comparison in", status == 0 && count == wanted);
+	expect_one("unfused: a return when it holds", program, 5U, 1U, 2U, 1U);
+	expect_one("unfused: a return when it does not", program, 5U, 2U, 1U, 0U);
+	count = unit_length(program->module, 5U, &status);
+	check("unfused: a return takes the comparison in", status == 0 && count == 5U);
+	expect_one("unfused: a carried value when it holds", program, 6U, 1U, 2U, 1U);
+	expect_one("unfused: a carried value when it does not", program, 6U, 2U, 1U, 9U);
 }
 
 /*
