@@ -503,6 +503,7 @@ kwl_record_pictures_waiting(
 	unsigned count;
 	unsigned index;
 
+	/* A failed conversion ends the pictures. */
 	if (pictures->error != 0)
 		return 0U;
 
