@@ -1572,6 +1572,8 @@ struct css_sheet {
 	struct vm_heap *heap;
 	struct css_rule_index index;
 	int origin;
+	/* Whether it is a sheet of a document in quirks mode: its declarations take lengths without a unit and colors without a #. */
+	int quirks;
 	/*
 	 * The identifiers of the sheet that may name a data-*, aria-*, role or
 	 * tabindex attribute (in an attribute selector or attr()), copies of
@@ -1664,7 +1666,7 @@ int css_tokenize_stop(struct wb_arena *arena, const uint16_t *units, size_t leng
 int css_tokenize_loose(struct wb_arena *arena, const uint16_t *units, size_t length, int (*stop)(void *context), void *stop_context, struct css_token **tokens, size_t *count);
 
 /* The parser (parser.c). */
-int css_parse_sheet(struct vm_heap *heap, const uint16_t *units, size_t length, int origin, struct css_sheet *sheet);
+int css_parse_sheet(struct vm_heap *heap, const uint16_t *units, size_t length, int origin, int quirks, struct css_sheet *sheet);
 int css_parse_declarations(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *units, size_t length, struct css_declaration **declarations, size_t *count);
 int css_parse_declarations_quirks(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *units, size_t length, int quirks, struct css_declaration **declarations, size_t *count);
 int css_supports_tokens(struct vm_heap *heap, const struct css_token *tokens, size_t count, int *holds);
