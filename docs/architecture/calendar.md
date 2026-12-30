@@ -732,7 +732,33 @@ created with its rule alone.  Before the creation is done, the removal of each
 of those turns is added to the queue (`DELETE_ONE`, `tell` 0), with a mark made
 from the creation's and the turn's name, so that a creation sent again adds
 each once.  Stopping in between leaves turns the user removed, never loses
-one.
+one.  A removal is added only for a turn the new series' rule has (a series
+told in part keeps every one): a turn it never has would only be refused.
+
+The turns somebody removed from the old series at the service are not in the
+table, so the new half of a parted series (`from` `split`, with rules) asks for
+them before anything is made, with
+`GET /me/events/{id}?$select=id,cancelledOccurrences`.  Each entry ends in a
+date, read on the old series' clock; the service does not say which zone's
+date it is, so a date alone removes nothing:
+
+- only a name from the parted turn (`of.original`) on, that the old series'
+  rule has (as the table holds it, before the cut is sent), and that
+  `cg_turn_find` then says is gone, is taken.  One that is there or that nobody
+  knows is not.
+- a turn the creation names in `gone` is checked the same way, moved back to
+  the old clock: one the old series still has, or one its rule never had, is
+  left out; one gone or unknown stays.
+- when the old series' record is not in the table, or its rule is told in part,
+  the rule is not checked.
+
+A name moves to the new series by the clock: a time by the difference between
+the two starts' clocks (so that a clock change between them does not shift it),
+a day by the difference of their days, and a day that becomes a time takes the
+new start's time.  When a request for the removed turns fails, nothing is
+created and the change is tried again; one found after an hour is not done
+until they were asked for.  A series the service has no more, a copy and an
+event without rules ask nothing more.
 
 A request whose answer did not come is sent again with the same mark for an
 hour after the first time.  After that the service may have forgotten the mark,

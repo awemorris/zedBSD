@@ -107,6 +107,36 @@
 	"\"zone\":\"Asia/Tokyo\",\"start\":\"2027-01-12T08:00:00\",\"end\":\"2027-01-12T08:30:00\"," \
 	"\"rule\":" WEEKLY_RULE("tuesday", "2027-01-12", "3") "}"
 
+/* Eight days in a row in Tokyo. */
+#define DAILY \
+	"{\"id\":\"d1\",\"calendar\":\"AAMkMain\",\"type\":\"series\",\"subject\":\"Daily\",\"location\":\"\"," \
+	"\"zone\":\"Asia/Tokyo\",\"start\":\"2027-01-12T10:00:00\",\"end\":\"2027-01-12T11:00:00\"," \
+	"\"rule\":{\"pattern\":{\"type\":\"daily\",\"interval\":1}," \
+	"\"range\":{\"type\":\"numbered\",\"startDate\":\"2027-01-12\",\"numberOfOccurrences\":8}}}"
+
+/* Four Mondays of whole days. */
+#define DAY_FOUR \
+	"{\"id\":\"a2\",\"calendar\":\"AAMkMain\",\"type\":\"series\",\"subject\":\"Chores\",\"location\":\"\"," \
+	"\"zone\":\"UTC\",\"start\":\"2027-01-18T00:00:00\",\"end\":\"2027-01-19T00:00:00\",\"all_day\":true," \
+	"\"rule\":" WEEKLY_RULE("monday", "2027-01-18", "4") "}"
+
+/* Four Sundays in New York over the clock's change forward. */
+#define NEW_YORK_FOUR \
+	"{\"id\":\"n4\",\"calendar\":\"AAMkMain\",\"type\":\"series\",\"subject\":\"Spring\",\"location\":\"\"," \
+	"\"zone\":\"America/New_York\",\"zone_label\":\"Eastern Standard Time\"," \
+	"\"start\":\"2027-02-28T09:00:00\",\"end\":\"2027-02-28T10:00:00\"," \
+	"\"rule\":" WEEKLY_RULE("sunday", "2027-02-28", "4") "}"
+
+/* Four mornings in Tokyo, each the day before in UTC. */
+#define MORNING_FOUR \
+	"{\"id\":\"m4\",\"calendar\":\"AAMkMain\",\"type\":\"series\",\"subject\":\"Run\",\"location\":\"\"," \
+	"\"zone\":\"Asia/Tokyo\",\"start\":\"2027-01-12T08:00:00\",\"end\":\"2027-01-12T08:30:00\"," \
+	"\"rule\":" WEEKLY_RULE("tuesday", "2027-01-12", "4") "}"
+
+/* The lines of the six Tuesdays after "this and later" at the third, with 9 February removed. */
+#define SIX_LATER_WITHOUT_09 \
+	"Sixfold|01-12T01:00;Sixfold|01-19T01:00;Later|01-26T01:00;Later|02-02T01:00;Later|02-16T01:00;"
+
 #define GUESTS_ON(day)	"\"" day "\":{\"fields\":{\"attendees\":" OTHER_GUEST "}}"
 #define MOVED_19	"\"2027-01-19\":{\"start\":\"2027-01-21T10:00:00\",\"end\":\"2027-01-21T11:00:00\"}"
 
@@ -135,6 +165,9 @@ struct op {
 	int tell;
 	const char *meanwhile;	/* a change of the service made before it is sent */
 	int hold;		/* the daemon is not told, it is not running */
+	const char *rule;	/* a new repetition, or NULL */
+	void (*alter)(struct ol_change *change);	/* rewrites each change before it is put, or NULL */
+	int first_only;		/* only the first change is put */
 };
 
 /* The changes one operation made. */
@@ -218,6 +251,26 @@ static void test_elsewhere(void);
 static void test_guests(void);
 static void test_crossing(void);
 static void test_later_gone(void);
+static void sync_now(struct ol_watch *watch);
+static int wait_split(const char *home, const struct sent *sent, int timeout_ms);
+static void cancel_turn(const char *series, const char *day);
+static void service_lines(char *out, size_t room);
+static int lines_are(const char *wanted, int timeout_ms);
+static int lines_have(const char *wanted);
+static int wait_unshown(const char *home, const char *line, int timeout_ms);
+static void split_later(struct op *op, const char *on, const char *name);
+static int wait_unsure(const char *home, const char *uuid, int timeout_ms);
+static void first_sent_age(const char *home, int64_t seconds);
+static void alter_add_gone(struct ol_change *change);
+static void alter_copy(struct ol_change *change);
+static void alter_no_rules(struct ol_change *change);
+static void test_split_gone(void);
+static void test_split_moved(void);
+static void test_split_misread(void);
+static void test_split_rule(void);
+static void test_split_faults(void);
+static void test_split_probe(void);
+static void test_split_none(void);
 
 static void
 do_check(
@@ -991,6 +1044,10 @@ submit(
 		edit.fields |= CE_F_PLACE;
 	if (op->start != NULL)
 		edit.fields |= CE_F_WHEN;
+	if (op->rule != NULL) {
+		edit.rule = op->rule;
+		edit.fields |= CE_F_RULE;
+	}
 	if (op->remove != 0)
 		error = ce_change_remove(&target, op->reach, op->name, op->tell, &changes);
 	else
@@ -1005,6 +1062,10 @@ submit(
 		ctrl_post("/change", op->meanwhile);
 	account_path(home, "", directory, sizeof(directory));
 	for (at = 0; at < changes.count; at++) {
+		if (at != 0U && op->first_only != 0)
+			break;
+		if (op->alter != NULL)
+			op->alter(&changes.change[at]);
 		CHECK(ol_incoming_put(directory, &changes.change[at], -1, sent->uuid[at]) == 0);
 		sent->count++;
 	}
@@ -1883,6 +1944,687 @@ test_later_gone(void)
 	}
 }
 
+/* Asks the daemon for a round now. */
+static void
+sync_now(
+	struct ol_watch *watch)
+{
+	CHECK(ol_watch_send(watch, 0U, OL_OP_SYNC, "{\"account\":\"" ID_A "\"}", NULL) == 0);
+}
+
+/* Waits until the changes of a split, and the removals added after it, are done. */
+static int
+wait_split(
+	const char *home,
+	const struct sent *sent,
+	int timeout_ms)
+{
+	size_t at;
+	int done;
+
+	/* The changes are in the incoming directory until the daemon takes them. */
+	for (at = 0; at < sent->count; at++) {
+		done = wait_done(home, sent->uuid[at], timeout_ms);
+		if (done == 0)
+			return 0;
+	}
+	return wait_empty(home, timeout_ms);
+}
+
+/* Somebody else removes a turn of a series at the service. */
+static void
+cancel_turn(
+	const char *series,
+	const char *day)
+{
+	char body[256];
+
+	(void)snprintf(body, sizeof(body), "{\"op\":\"turn_cancel\",\"id\":\"%s\",\"date\":\"%s\"}", series, day);
+	ctrl_post("/change", body);
+}
+
+/* Every turn the service holds, "title|start in UTC;". */
+static void
+service_lines(
+	char *out,
+	size_t room)
+{
+	struct mj_value *data;
+	struct mj_value *entry;
+	size_t used;
+
+	data = data_read();
+	out[0] = '\0';
+	used = 0U;
+	for (entry = mj_get(data, "lines") != NULL ? mj_get(data, "lines")->child : NULL; entry != NULL; entry = entry->next) {
+		(void)snprintf(out + used, room - used, "%s;", entry->text);
+		used = strlen(out);
+	}
+	mj_free(data);
+}
+
+/* Waits until the service holds exactly the turns given. */
+static int
+lines_are(
+	const char *wanted,
+	int timeout_ms)
+{
+	char lines[4096];
+	int64_t start;
+
+	start = clock_ms();
+	for (;;) {
+		service_lines(lines, sizeof(lines));
+		if (strcmp(lines, wanted) == 0)
+			return 1;
+		if (clock_ms() - start > timeout_ms) {
+			printf("  lines %s\n", lines);
+			return 0;
+		}
+		sleep_ms(200);
+	}
+}
+
+/* Whether the service holds every turn given, "a;b;", beside any others. */
+static int
+lines_have(
+	const char *wanted)
+{
+	char lines[4096];
+	char one[128];
+	const char *at;
+	const char *end;
+	int all;
+
+	service_lines(lines, sizeof(lines));
+	all = 1;
+	for (at = wanted; *at != '\0'; at = end + 1) {
+		end = strchr(at, ';');
+		(void)snprintf(one, sizeof(one), "%.*s", (int)(end - at + 1), at);
+		if (strstr(lines, one) == NULL)
+			all = 0;
+	}
+	if (all == 0)
+		printf("  lines %s\n", lines);
+	return all;
+}
+
+/* Waits until the view shows a turn no more. */
+static int
+wait_unshown(
+	const char *home,
+	const char *line,
+	int timeout_ms)
+{
+	struct lines lines;
+	int64_t start;
+
+	start = clock_ms();
+	for (;;) {
+		lines_read(home, &lines);
+		if (lines.text[0] != '\0' && strstr(lines.text, line) == NULL)
+			return 1;
+		if (clock_ms() - start > timeout_ms)
+			return 0;
+		sleep_ms(100);
+	}
+}
+
+/* "This and later" at a turn, under a new title. */
+static void
+split_later(
+	struct op *op,
+	const char *on,
+	const char *name)
+{
+	op_init(op, on);
+	op->title = "Later";
+	op->reach = CE_REACH_LATER;
+	op->name = name;
+}
+
+/* Waits until a change is sent without knowing whether it arrived. */
+static int
+wait_unsure(
+	const char *home,
+	const char *uuid,
+	int timeout_ms)
+{
+	struct queued queued;
+	int64_t start;
+
+	start = clock_ms();
+	for (;;) {
+		queued_read(home, uuid, &queued);
+		if (queued.there && queued.unsure)
+			return 1;
+		if (clock_ms() - start > timeout_ms)
+			return 0;
+		sleep_ms(20);
+	}
+}
+
+/* Makes the one unsure change look sent that long ago; the daemon must be stopped. */
+static void
+first_sent_age(
+	const char *home,
+	int64_t seconds)
+{
+	struct ol_db *db;
+	struct ol_batch *batch;
+	struct mj_value *root;
+	char path[512];
+	char key[OL_DB_KEY_MAX + 1U];
+	void *value;
+	char *text;
+	size_t length;
+	unsigned damaged;
+
+	account_path(home, "/data.db", path, sizeof(path));
+	db = NULL;
+	CHECK(ol_db_open(path, OL_DB_WRITE, &db, &damaged) == 0);
+	if (db == NULL)
+		return;
+	CHECK(ol_db_next(db, "q/", NULL, key, sizeof(key)) == 0);
+	value = NULL;
+	CHECK(ol_db_get(db, key, &value, &length) == 0);
+	root = NULL;
+	CHECK(ol_json_parse(value, length, &root) == 0);
+	CHECK(ol_json_set_integer(root, "first_sent", (int64_t)time(NULL) - seconds) == 0);
+	text = NULL;
+	CHECK(ol_json_write(root, &text, &length) == 0);
+	batch = NULL;
+	CHECK(ol_batch_new(&batch) == 0);
+	CHECK(ol_batch_put(batch, key, text, length) == 0);
+	CHECK(ol_db_commit(db, batch) == 0);
+	ol_batch_free(batch);
+	free(text);
+	mj_free(root);
+	free(value);
+	ol_db_close(db);
+}
+
+/* Names the turn of 2 February as removed in a creation, though the series has it. */
+static void
+alter_add_gone(
+	struct ol_change *change)
+{
+	struct mj_value *event;
+	struct mj_value *list;
+	struct mj_value *entry;
+
+	if (change->op != CE_OP_CREATE)
+		return;
+	event = mj_get(change->patch, "event");
+	list = mj_get(event, "gone");
+	if (list == NULL) {
+		list = mj_new(MJ_ARRAY);
+		CHECK(mj_attach(event, "gone", list) == 0);
+	}
+	entry = mj_new(MJ_STRING);
+	entry->text = strdup("20270202T100000");
+	mj_append(list, entry);
+}
+
+/* Makes a creation a copy's rather than the second half of a series. */
+static void
+alter_copy(
+	struct ol_change *change)
+{
+	if (change->op == CE_OP_CREATE)
+		CHECK(mj_set(change->patch, "from", MJ_STRING, "copy") == 0);
+}
+
+/* Takes the repetition out of a creation. */
+static void
+alter_no_rules(
+	struct ol_change *change)
+{
+	struct mj_value *rules;
+
+	if (change->op != CE_OP_CREATE)
+		return;
+	rules = mj_get(mj_get(change->patch, "event"), "rules");
+	CHECK(rules != NULL);
+	if (rules == NULL)
+		return;
+	mj_free(rules->child);
+	rules->child = NULL;
+	rules->tail = NULL;
+}
+
+/*
+ * A turn removed at the service does not come back with the new half of a
+ * series: told to Calendar before the split, and not told.
+ */
+static void
+test_split_gone(void)
+{
+	char home[256];
+	struct ol_watch *watch;
+	struct op op;
+	struct sent sent;
+	struct sent old;
+	pid_t accountd;
+	pid_t daemon;
+	unsigned kind;
+
+	printf("== test_split_gone\n");
+	for (kind = 0U; kind < 3U; kind++) {
+		setup(home, sizeof(home), SIX_SERIES, "", NULL, &watch, &accountd, &daemon);
+		if (kind == 0U) {
+			cancel_turn("w2", "2027-02-09");
+			sync_now(watch);
+			CHECK(wait_unshown(home, "Sixfold|02-09T01:00", 30000));
+		} else {
+			stop_daemon(daemon);
+			if (kind == 2U) {
+				/* Calendar removes a turn of its own first. */
+				op_turn(&op, "Sixfold", "20270202T100000", 1);
+				op.hold = 1;
+				submit(home, watch, &op, &old);
+			}
+		}
+		split_later(&op, "Sixfold", "20270126T100000");
+		op.hold = kind != 0U;
+		submit(home, watch, &op, &sent);
+		CHECK(sent.count == 2U);
+		if (kind != 0U) {
+			cancel_turn("w2", "2027-02-09");
+			daemon = start_daemon(home, NULL);
+		}
+		CHECK(wait_split(home, &sent, 30000));
+		if (kind == 2U) {
+			CHECK(lines_are("Sixfold|01-12T01:00;Sixfold|01-19T01:00;Later|01-26T01:00;Later|02-16T01:00;", 30000));
+			CHECK(cancelled_are("AAMkNew1", "2027-02-02,2027-02-09"));
+			CHECK(data_count("removals") == 3U);
+		} else {
+			CHECK(lines_are(SIX_LATER_WITHOUT_09, 30000));
+			CHECK(cancelled_are("AAMkNew1", "2027-02-09"));
+			CHECK(data_count("removals") == 1U);
+		}
+		CHECK(events_named("AAMkNew") == 1U);
+		CHECK(mail_count() == 0U);
+		teardown(watch, accountd, daemon);
+	}
+}
+
+/*
+ * The removed turns follow the new half's clock: another weekday and hour, all
+ * days, over the clock's change in New York, and a morning in Tokyo.
+ */
+static void
+test_split_moved(void)
+{
+	static const struct {
+		const char *events;
+		const char *series;
+		const char *title;	/* the series' */
+		const char *name;	/* the turn parted at */
+		const char *start;	/* the new start, or NULL: a new title */
+		const char *end;
+		const char *cancelled;
+		const char *lines;
+	} cases[] = {
+		{ SIX_SERIES, "w2", "Sixfold", "20270126T100000", "20270127T110000", "20270127T120000", "2027-02-09",
+		  "Sixfold|01-12T01:00;Sixfold|01-19T01:00;Sixfold|01-27T02:00;Sixfold|02-03T02:00;Sixfold|02-17T02:00;" },
+		{ DAY_FOUR, "a2", "Chores", "20270125", "20270126", "20270127", "2027-02-01",
+		  "Chores|01-18T00:00;Chores|01-26T00:00;Chores|02-09T00:00;" },
+		{ NEW_YORK_FOUR, "n4", "Spring", "20270307T090000", NULL, NULL, "2027-03-21",
+		  "Spring|02-28T14:00;Later|03-07T14:00;Later|03-14T13:00;" },
+		{ MORNING_FOUR, "m4", "Run", "20270119T080000", NULL, NULL, "2027-02-02",
+		  "Run|01-11T23:00;Later|01-18T23:00;Later|01-25T23:00;" }
+	};
+	char home[256];
+	struct ol_watch *watch;
+	struct op op;
+	struct sent sent;
+	pid_t accountd;
+	pid_t daemon;
+	size_t at;
+
+	printf("== test_split_moved\n");
+	for (at = 0; at < sizeof(cases) / sizeof(cases[0]); at++) {
+		setup(home, sizeof(home), cases[at].events, "", NULL, &watch, &accountd, &daemon);
+		stop_daemon(daemon);
+		split_later(&op, cases[at].title, cases[at].name);
+		if (cases[at].start != NULL) {
+			op.title = NULL;
+			op.start = cases[at].start;
+			op.end = cases[at].end;
+		}
+		op.hold = 1;
+		submit(home, watch, &op, &sent);
+		cancel_turn(cases[at].series, cases[at].cancelled);
+		daemon = start_daemon(home, NULL);
+		CHECK(wait_split(home, &sent, 30000));
+		CHECK(lines_are(cases[at].lines, 30000));
+		CHECK(data_count("removals") == 1U);
+		CHECK(mail_count() == 0U);
+		teardown(watch, accountd, daemon);
+	}
+}
+
+/*
+ * A master that names its removed days a day off takes no meeting away, nor
+ * does a name that says a turn the series has is removed.
+ */
+static void
+test_split_misread(void)
+{
+	static const struct {
+		const char *shift;
+		const char *rule;	/* of the new half, with the day read wrong in it */
+		const char *line;	/* that day */
+	} shifts[] = {
+		{ ",\"cancelled_shift\":1", "FREQ=WEEKLY;BYDAY=WE,TH;COUNT=8", "Later|02-10T01:00;" },
+		{ ",\"cancelled_shift\":-1", "FREQ=WEEKLY;BYDAY=MO,TH;COUNT=8", "Later|02-08T01:00;" }
+	};
+	char home[256];
+	struct ol_watch *watch;
+	struct op op;
+	struct sent sent;
+	struct sent old;
+	pid_t accountd;
+	pid_t daemon;
+	size_t at;
+
+	printf("== test_split_misread\n");
+	for (at = 0; at < sizeof(shifts) / sizeof(shifts[0]); at++) {
+		/* A daily series: the day read is a turn the series has. */
+		setup(home, sizeof(home), DAILY, shifts[at].shift, NULL, &watch, &accountd, &daemon);
+		stop_daemon(daemon);
+		split_later(&op, "Daily", "20270114T100000");
+		op.hold = 1;
+		submit(home, watch, &op, &sent);
+		cancel_turn("d1", "2027-01-16");
+		daemon = start_daemon(home, NULL);
+		CHECK(wait_split(home, &sent, 30000));
+		CHECK(lines_have("Daily|01-12T01:00;Daily|01-13T01:00;Later|01-14T01:00;Later|01-15T01:00;"
+				 "Later|01-17T01:00;Later|01-18T01:00;Later|01-19T01:00;"));
+		CHECK(data_count("removals") == 0U);
+		teardown(watch, accountd, daemon);
+
+		/* A weekly one: the day read is no turn of it. */
+		setup(home, sizeof(home), SIX_SERIES, shifts[at].shift, NULL, &watch, &accountd, &daemon);
+		stop_daemon(daemon);
+		split_later(&op, "Sixfold", "20270126T100000");
+		op.hold = 1;
+		submit(home, watch, &op, &sent);
+		cancel_turn("w2", "2027-02-09");
+		daemon = start_daemon(home, NULL);
+		CHECK(wait_split(home, &sent, 30000));
+		CHECK(lines_have(SIX_LATER_WITHOUT_09));
+		CHECK(data_count("removals") == 0U);
+		teardown(watch, accountd, daemon);
+
+		/* The new half repeats on the day read wrong, which nobody removed. */
+		setup(home, sizeof(home), SIX_SERIES, shifts[at].shift, NULL, &watch, &accountd, &daemon);
+		stop_daemon(daemon);
+		split_later(&op, "Sixfold", "20270126T100000");
+		op.rule = shifts[at].rule;
+		op.hold = 1;
+		submit(home, watch, &op, &sent);
+		cancel_turn("w2", "2027-02-09");
+		daemon = start_daemon(home, NULL);
+		CHECK(wait_split(home, &sent, 30000));
+		CHECK(lines_have(shifts[at].line));
+		CHECK(data_count("removals") == 0U);
+		teardown(watch, accountd, daemon);
+	}
+
+	/* A creation that names a turn the old series has as removed keeps it. */
+	setup(home, sizeof(home), SIX_SERIES, "", NULL, &watch, &accountd, &daemon);
+	stop_daemon(daemon);
+	split_later(&op, "Sixfold", "20270126T100000");
+	op.alter = alter_add_gone;
+	op.hold = 1;
+	submit(home, watch, &op, &sent);
+	daemon = start_daemon(home, NULL);
+	CHECK(wait_split(home, &sent, 30000));
+	CHECK(lines_have("Later|02-02T01:00;Later|02-09T01:00;"));
+	CHECK(data_count("removals") == 0U);
+	teardown(watch, accountd, daemon);
+
+	/* A turn Calendar removed, already gone at the service, stays gone. */
+	setup(home, sizeof(home), SIX_SERIES, "", NULL, &watch, &accountd, &daemon);
+	op_turn(&op, "Sixfold", "20270202T100000", 1);
+	submit(home, watch, &op, &old);
+	CHECK(wait_done(home, old.uuid[0], 20000));
+	CHECK(wait_unshown(home, "Sixfold|02-02T01:00", 30000));
+	split_later(&op, "Sixfold", "20270126T100000");
+	submit(home, watch, &op, &sent);
+	CHECK(wait_split(home, &sent, 30000));
+	CHECK(lines_are("Sixfold|01-12T01:00;Sixfold|01-19T01:00;Later|01-26T01:00;Later|02-09T01:00;Later|02-16T01:00;", 30000));
+	teardown(watch, accountd, daemon);
+}
+
+/*
+ * A new rule without the removed turn removes nothing and refuses nothing; one
+ * that has it removes it.
+ */
+static void
+test_split_rule(void)
+{
+	static const struct {
+		const char *rule;
+		unsigned removals;
+		const char *lines;
+	} cases[] = {
+		{ "FREQ=WEEKLY;BYDAY=MO,TH;COUNT=4", 0U,
+		  "Sixfold|01-12T01:00;Sixfold|01-19T01:00;Later|01-28T01:00;Later|02-01T01:00;Later|02-04T01:00;Later|02-08T01:00;" },
+		{ "FREQ=DAILY;COUNT=20", 1U, NULL }
+	};
+	char home[256];
+	struct ol_watch *watch;
+	struct op op;
+	struct sent sent;
+	pid_t accountd;
+	pid_t daemon;
+	size_t at;
+
+	printf("== test_split_rule\n");
+	for (at = 0; at < sizeof(cases) / sizeof(cases[0]); at++) {
+		setup(home, sizeof(home), SIX_SERIES, "", NULL, &watch, &accountd, &daemon);
+		stop_daemon(daemon);
+		split_later(&op, "Sixfold", "20270126T100000");
+		op.rule = cases[at].rule;
+		op.hold = 1;
+		submit(home, watch, &op, &sent);
+		cancel_turn("w2", "2027-02-09");
+		daemon = start_daemon(home, NULL);
+		CHECK(wait_split(home, &sent, 30000));
+		CHECK(data_count("removals") == cases[at].removals);
+		CHECK(events_named("AAMkNew") == 1U);
+		if (cases[at].lines != NULL) {
+			CHECK(lines_are(cases[at].lines, 30000));
+		} else {
+			CHECK(cancelled_are("AAMkNew1", "2027-02-09"));
+			CHECK(lines_have("Later|02-08T01:00;Later|02-10T01:00;"));
+		}
+		teardown(watch, accountd, daemon);
+	}
+}
+
+/*
+ * The removed turns cannot be asked for: nothing is made, and the same result
+ * comes later.  A creation whose answer is lost and a daemon killed between
+ * the removals end the same.
+ */
+static void
+test_split_faults(void)
+{
+	static const char *const faults[] = {
+		"{\"cut_before\":true}",
+		"{\"status\":503,\"retry_after\":1,\"reason\":\"serviceNotAvailable\"}",
+		"{\"status\":429,\"retry_after\":1,\"reason\":\"tooManyRequests\"}"
+	};
+	char home[256];
+	char rule[512];
+	struct ol_watch *watch;
+	struct op op;
+	struct sent sent;
+	pid_t accountd;
+	pid_t daemon;
+	int64_t start;
+	size_t at;
+
+	printf("== test_split_faults\n");
+	for (at = 0; at < sizeof(faults) / sizeof(faults[0]); at++) {
+		setup(home, sizeof(home), SIX_SERIES, "", NULL, &watch, &accountd, &daemon);
+		stop_daemon(daemon);
+		split_later(&op, "Sixfold", "20270126T100000");
+		op.hold = 1;
+		submit(home, watch, &op, &sent);
+		cancel_turn("w2", "2027-02-09");
+		(void)snprintf(rule, sizeof(rule),
+			       "{\"when\":{\"method\":\"GET\",\"path\":\"/me/events/w2$\",\"count\":null},\"do\":%s}", faults[at]);
+		plan(rule);
+		daemon = start_daemon(home, NULL);
+		start = clock_ms();
+		while (requests_to("GET /v1.0/me/events/w2") == 0U && clock_ms() - start < 30000)
+			sleep_ms(50);
+		CHECK(requests_to("GET /v1.0/me/events/w2") != 0U);
+		sleep_ms(1500);
+		CHECK(requests_to("POST /v1.0/me/calendars/") == 0U);
+		CHECK(events_named("AAMkNew") == 0U);
+		plan("");
+		CHECK(wait_split(home, &sent, 90000));
+		CHECK(lines_are(SIX_LATER_WITHOUT_09, 30000));
+		CHECK(events_named("AAMkNew") == 1U);
+		teardown(watch, accountd, daemon);
+	}
+
+	/* The answer of the creation is lost. */
+	setup(home, sizeof(home), SIX_SERIES, "", NULL, &watch, &accountd, &daemon);
+	stop_daemon(daemon);
+	split_later(&op, "Sixfold", "20270126T100000");
+	op.hold = 1;
+	submit(home, watch, &op, &sent);
+	cancel_turn("w2", "2027-02-09");
+	plan("{\"when\":{\"method\":\"POST\"},\"do\":{\"cut_after\":true}}");
+	daemon = start_daemon(home, NULL);
+	CHECK(wait_split(home, &sent, 60000));
+	CHECK(lines_are(SIX_LATER_WITHOUT_09, 30000));
+	CHECK(events_named("AAMkNew") == 1U);
+	teardown(watch, accountd, daemon);
+
+	/* Killed after the first of three removals added. */
+	setup(home, sizeof(home), SIX_SERIES, "", NULL, &watch, &accountd, &daemon);
+	stop_daemon(daemon);
+	split_later(&op, "Sixfold", "20270126T100000");
+	op.hold = 1;
+	submit(home, watch, &op, &sent);
+	cancel_turn("w2", "2027-02-02");
+	cancel_turn("w2", "2027-02-09");
+	cancel_turn("w2", "2027-02-16");
+	plan("");
+	stop_skip = 2U;
+	daemon = start_daemon(home, "add_after_commit");
+	wait_killed(daemon);
+	stop_skip = 0U;
+	CHECK(events_named("AAMkNew") == 1U);
+	daemon = start_daemon(home, NULL);
+	CHECK(wait_split(home, &sent, 60000));
+	CHECK(lines_are("Sixfold|01-12T01:00;Sixfold|01-19T01:00;Later|01-26T01:00;", 30000));
+	CHECK(events_named("AAMkNew") == 1U);
+	CHECK(data_count("removals") == 3U);
+	teardown(watch, accountd, daemon);
+}
+
+/*
+ * A creation looked for more than an hour after its sending: the removed turns
+ * are asked for before it counts as found.
+ */
+static void
+test_split_probe(void)
+{
+	char home[256];
+	struct ol_watch *watch;
+	struct op op;
+	struct sent sent;
+	struct queued queued;
+	pid_t accountd;
+	pid_t daemon;
+	int64_t start;
+
+	printf("== test_split_probe\n");
+	setup(home, sizeof(home), SIX_SERIES, "", NULL, &watch, &accountd, &daemon);
+	stop_daemon(daemon);
+	split_later(&op, "Sixfold", "20270126T100000");
+	op.hold = 1;
+	submit(home, watch, &op, &sent);
+	cancel_turn("w2", "2027-02-09");
+	plan("{\"when\":{\"method\":\"POST\"},\"do\":{\"cut_after\":true}}");
+	daemon = start_daemon(home, NULL);
+	CHECK(wait_unsure(home, sent.uuid[0], 20000));
+	stop_daemon(daemon);
+	first_sent_age(home, 4000);
+	plan("{\"when\":{\"method\":\"GET\",\"path\":\"/me/events/w2$\",\"count\":null},"
+	     "\"do\":{\"status\":503,\"retry_after\":1,\"reason\":\"serviceNotAvailable\"}}");
+	daemon = start_daemon(home, NULL);
+	start = clock_ms();
+	while (requests_to("GET /v1.0/me/events/w2") == 0U && clock_ms() - start < 30000)
+		sleep_ms(50);
+	CHECK(requests_to("GET /v1.0/me/events/w2") != 0U);
+	sleep_ms(1500);
+	queued_read(home, sent.uuid[0], &queued);
+	CHECK(queued.there != 0);
+	CHECK(recorded_done(home, sent.uuid[0]) == 0);
+	plan("");
+	CHECK(wait_split(home, &sent, 90000));
+	CHECK(requests_to("POST ") == 0U);
+	CHECK(lines_are(SIX_LATER_WITHOUT_09, 30000));
+	CHECK(events_named("AAMkNew") == 1U);
+	teardown(watch, accountd, daemon);
+}
+
+/*
+ * A series that is gone is made as before; a copy and an event without rules
+ * ask nothing about another series.
+ */
+static void
+test_split_none(void)
+{
+	static void (*const alters[])(struct ol_change *) = { alter_copy, alter_no_rules };
+	char home[256];
+	struct ol_watch *watch;
+	struct op op;
+	struct sent sent;
+	pid_t accountd;
+	pid_t daemon;
+	size_t at;
+
+	printf("== test_split_none\n");
+	setup(home, sizeof(home), SIX_SERIES, "", NULL, &watch, &accountd, &daemon);
+	stop_daemon(daemon);
+	split_later(&op, "Sixfold", "20270126T100000");
+	op.hold = 1;
+	submit(home, watch, &op, &sent);
+	ctrl_post("/change", "{\"op\":\"event_remove\",\"id\":\"w2\"}");
+	daemon = start_daemon(home, NULL);
+	CHECK(wait_done(home, sent.uuid[0], 30000));
+	CHECK(events_named("AAMkNew") == 1U);
+	CHECK(data_count("removals") == 0U);
+	teardown(watch, accountd, daemon);
+
+	for (at = 0; at < sizeof(alters) / sizeof(alters[0]); at++) {
+		setup(home, sizeof(home), SIX_SERIES, "", NULL, &watch, &accountd, &daemon);
+		stop_daemon(daemon);
+		split_later(&op, "Sixfold", "20270126T100000");
+		op.hold = 1;
+		op.alter = alters[at];
+		op.first_only = 1;
+		submit(home, watch, &op, &sent);
+		plan("");
+		daemon = start_daemon(home, NULL);
+		CHECK(wait_done(home, sent.uuid[0], 30000));
+		CHECK(events_named("AAMkNew") == 1U);
+		CHECK(requests_to("GET /v1.0/me/events/") == 0U);
+		teardown(watch, accountd, daemon);
+	}
+}
+
 int
 main(
 	int argc,
@@ -1912,6 +2654,13 @@ main(
 	test_guests();
 	test_crossing();
 	test_later_gone();
+	test_split_gone();
+	test_split_moved();
+	test_split_misread();
+	test_split_rule();
+	test_split_faults();
+	test_split_probe();
+	test_split_none();
 
 	if (failures != 0) {
 		printf("calendarsync-turn-test: FAIL (%d)\n", failures);
