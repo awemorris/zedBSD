@@ -665,3 +665,18 @@ t(at(), box('a'), box('b')); $('c').style.transform = 'rotateY(170deg)'; t(at(),
 = true
 = true
 = true
+@@ document-constructor
+<script>
+const made = new Document(), root = made.createElement('Root');
+t(made, made.contentType, made.URL, made.childNodes.length, made.defaultView === null, Object.getPrototypeOf(made) === Document.prototype);
+made.appendChild(root);
+t(new XMLSerializer().serializeToString(made), root.namespaceURI === null, root.ownerDocument === made);
+class Own extends Document { answer() { return 5; } }
+const own = new Own();
+t(own instanceof Own, own.answer(), own.nodeType);
+try { Document(); } catch (error) { t(error.name); }
+</script>
+= [object Document] application/xml about:blank 0 true true
+= <Root/> true true
+= true 5 9
+= TypeError
