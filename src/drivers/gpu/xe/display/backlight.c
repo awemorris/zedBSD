@@ -1256,11 +1256,19 @@ xe_backlight_luminance(
 		}
 	}
 
-	kern_logf_debug(KERN_LOG_CLASS_XE,
-			"xe: backlight: Intel AUX interface, %u..%u nits (%s)\n",
-			(unsigned)backlight->nits_min,
-			(unsigned)backlight->nits_max,
-			from_edid ? "the EDID's HDR static metadata" : (length != 0U) ? "the EDID has none" : "the EDID was not read");
+	/* An EDID that was not read is for everyone; the range only for a reader of the diagnostics. */
+	if (length == 0U) {
+		kern_logf("xe: backlight: Intel AUX interface, %u..%u nits (%s)\n",
+		    (unsigned)backlight->nits_min,
+		    (unsigned)backlight->nits_max,
+		    from_edid ? "the EDID's HDR static metadata" : (length != 0U) ? "the EDID has none" : "the EDID was not read");
+	} else {
+		kern_logf_debug(KERN_LOG_CLASS_XE,
+				"xe: backlight: Intel AUX interface, %u..%u nits (%s)\n",
+				(unsigned)backlight->nits_min,
+				(unsigned)backlight->nits_max,
+				from_edid ? "the EDID's HDR static metadata" : (length != 0U) ? "the EDID has none" : "the EDID was not read");
+	}
 
 	/* The panel's range: minimum then maximum, two bytes each, low byte first. */
 	range[0] = (uint8_t)backlight->nits_min;
