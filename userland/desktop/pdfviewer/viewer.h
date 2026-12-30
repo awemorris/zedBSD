@@ -58,6 +58,7 @@ struct kl_text;
 #define PV_KEY_E		18U
 #define PV_KEY_O		24U
 #define PV_KEY_F		33U
+#define PV_KEY_G		34U
 #define PV_KEY_A		30U
 #define PV_KEY_C		46U
 #define PV_KEY_ENTER		28U
@@ -138,7 +139,8 @@ enum pv_action {
 	PV_ACTION_FIND_NEXT,
 	PV_ACTION_FIND_PREVIOUS,
 	PV_ACTION_COPY,
-	PV_ACTION_SELECT_ALL
+	PV_ACTION_SELECT_ALL,
+	PV_ACTION_GO_TO_PAGE
 };
 
 /*
@@ -280,6 +282,12 @@ struct pv_document {
  * selection are shown.  ws177-p043: the find field inside the window
  * (without the titlebar): whether it is open, and whether main.c is asked
  * to give it the keyboard.
+ *
+ * The same panel asks a page's number to go to (bar_page; bar_wrong: what
+ * was typed is no number).
+ *
+ * ask_print says the question whether to print is shown over the window,
+ * with its title and words; want_print_now that it was answered Print.
  */
 struct pv_app {
 	struct pv_document document;
@@ -372,6 +380,12 @@ struct pv_app {
 	int select_handles;
 	int bar_open;
 	int want_bar_focus;
+	int bar_page;
+	int bar_wrong;
+	int ask_print;
+	int want_print_now;
+	char ask_title[256];
+	char ask_body[256];
 
 	/*
 	 * Drag and drop out of the window (ws189-p003): a press in the
@@ -483,6 +497,13 @@ void pv_select_clear(struct pv_app *app);
 void pv_find_bar_open(struct pv_app *app);
 void pv_find_bar_close(struct pv_app *app);
 void pv_find_bar_place(const struct pv_app *app, struct pv_bar_place *place);
+
+/* Opens the panel for a page's number (Go to Page); closes it leaving Find's marks. */
+void pv_page_bar_open(struct pv_app *app);
+void pv_page_bar_close(struct pv_app *app);
+
+/* Reads a page's number as typed: its index, kept within the document; 0 when it is no number. */
+int pv_page_number(const char *text, size_t count, size_t *index);
 void pv_thumbnail_range(const struct pv_app *app, size_t *first, size_t *last);
 void pv_thumbnail_place(const struct pv_app *app, size_t index, int *x, int *y, int *width, int *height);
 void pv_password_layout(const struct pv_app *app, int *x, int *y, int *width, int *height);

@@ -155,7 +155,9 @@ static const char view_markup[] =
 	"#pdf-lock { position: fixed; top: 96px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; margin: 0; padding: 16px; background: #323639; }\n"
 	"#pdf-password { height: 40px; }\n"
 	"#pdf-pages { display: block; margin: 0 auto; touch-action: pan-x pan-y; }\n"
-	"#pdf-bar button:focus-visible, #pdf-page:focus-visible, #pdf-pages:focus-visible, #pdf-password:focus-visible, #pdf-open:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }\n"
+	"#pdf-bar button:focus-visible, #pdf-page:focus-visible, #pdf-password:focus-visible, #pdf-open:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }\n"
+	/* The pages fill the view and take the focus with no ring round them. */
+	"#pdf-pages:focus, #pdf-pages:focus-visible { outline: none; }\n"
 	"@media (prefers-color-scheme: light) { #pdf-bar, #pdf-lock { background: #f1f3f4; color: #202124; } }\n"
 	"@media (max-width: 420px) { #pdf-count, #pdf-zoom { display: none !important; } #pdf-bar { gap: 2px; } }\n"
 	"</style>\n</head>\n<body id=\"pdf-body\">\n"

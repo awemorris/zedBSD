@@ -48,9 +48,6 @@ struct pv_state {
 	int has_selection;
 };
 
-/* The action of the titlebar's page control ("Page 3 of 10"), which does nothing but show its state. */
-#define PV_ACTION_PAGE_INFO	98U
-
 /*
  * The window's menus as given to libkeiland (menu.c, WS131 p017): the
  * window, whether the menu was given (not without the compositor's System

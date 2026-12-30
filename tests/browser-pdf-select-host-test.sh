@@ -1,8 +1,8 @@
 #!/bin/sh
 # Checks selecting and copying text in the PDF viewer: the characters' helpers,
 # then the mouse's drags and clicks, the edge scroll, Control A and C, the menu
-# and a finger's long press, a zoom, a frame, the page field, a blank page and a
-# selection too long.
+# and a finger's long press, a zoom, a frame, the page field, a blank page, a
+# selection too long and no focus ring round the pages.
 # Last line: browser-pdf-select-host-test: PASS or FAIL.
 #   sh tests/browser-pdf-select-host-test.sh [BUILD]
 # BUILD is a Linux browser build directory (default build/browser-linux-entry),
