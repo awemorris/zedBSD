@@ -37,17 +37,21 @@ main(
 	int status;
 	int error;
 
+	/* The command line holds nothing the program reads. */
 	(void)argv;
 	if (argc > 1) {
 		fprintf(stderr, "usage: calculator\n");
 		return 2;
 	}
 
+	/* The application, its fonts and its settings. */
 	error = main_open(&app);
 	if (error != 0) {
 		main_close(&app);
 		return 1;
 	}
+
+	/* The one window. */
 	error = calc_window_open(&app);
 	if (error != 0) {
 		fprintf(stderr, "calculator: the window could not be opened: %s\n", strerror(error));
@@ -55,6 +59,7 @@ main(
 		return 1;
 	}
 
+	/* The events, until the window is closed or the display lost. */
 	status = main_run(&app);
 	main_close(&app);
 
@@ -70,6 +75,7 @@ main_open(
 	struct kl_app_options options;
 	int error;
 
+	/* The application under its name. */
 	memset(&options, 0, sizeof(options));
 	options.application = "calculator";
 	app->app = kl_app_open(&options);
@@ -78,6 +84,7 @@ main_open(
 		return EIO;
 	}
 
+	/* The fonts the words and the numbers are drawn with. */
 	error = kl_text_open(&app->text, KEILAND_DATADIR "/fonts/keiland.ttf", KEILAND_DATADIR "/fonts/keiland-fallback.ttf");
 	if (error != 0) {
 		fprintf(stderr, "calculator: the fonts could not be read: %s\n", strerror(error));
@@ -101,11 +108,16 @@ static void
 main_close(
 	struct calc_app *app)
 {
+	/* The window first, which draws with the rest; then the program's choices. */
 	calc_window_close(app);
 	if (app->own != NULL)
 		kl_settings_close(app->own);
+
+	/* The desktop's settings, where they are watched. */
 	if (app->desktop != NULL)
 		kl_settings_close(app->desktop);
+
+	/* The fonts, then the application they are drawn in. */
 	kl_text_close(&app->text);
 	if (app->app != NULL)
 		kl_app_close(app->app);
@@ -122,10 +134,13 @@ main_run(
 	int taken;
 	int error;
 
+	/* One frame, then the events that came. */
 	for (;;) {
 		ended = calc_window_ended(app);
 		if (ended != 0)
 			break;
+
+		/* Draws what changed. */
 		calc_window_draw(app);
 
 		/* A broken connection to the display leaves nothing to show. */
@@ -133,10 +148,14 @@ main_run(
 		error = kl_app_dispatch(app->app, timeout);
 		if (error != 0)
 			return 1;
+
+		/* Every event that waits. */
 		for (;;) {
 			taken = kl_app_take(app->app, &event);
-			if (!taken)
+			if (taken == 0)
 				break;
+
+			/* The window's part of it. */
 			main_event(app, &event);
 		}
 
