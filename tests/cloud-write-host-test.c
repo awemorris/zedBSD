@@ -105,6 +105,12 @@ static void test_opened_while_finishing(const char *base);
 static void test_settle_fails(const char *base);
 static void test_truncate(const char *base);
 static void test_set_time(const char *base);
+static void send_once(struct env *env);
+static void expect_gone(struct env *env, const char *path);
+static void test_names(const char *base);
+static void test_unlinked_then_written(const char *base);
+static void test_made_but_unsure_then_removed(const char *base);
+static void test_renamed_while_open(const char *base);
 static void scenario(struct env *env, int acks);
 static void ack(int acks, const char *name, const char *bytes);
 static void check_after_kill(const char *base, const char *name, struct cl_model *model, const char *acks);
@@ -1045,6 +1051,262 @@ test_each_line_killed(
 	CHECK(killed >= 30U);
 }
 
+/* One step of the sender, so that a fault leaves its change waiting. */
+static void
+send_once(
+	struct env *env)
+{
+	int64_t next_time;
+	int again;
+
+	test_advance(15000LL);
+	next_time = 0;
+	again = 0;
+	CHECK(cl_engine_sender_step(env->account, NULL, &next_time, &again) == 0);
+}
+
+static void
+expect_gone(
+	struct env *env,
+	const char *path)
+{
+	struct userfs_attr attr;
+	int error;
+
+	error = fake_stat(env->session, path, &attr);
+	if (error != ENOENT) {
+		fprintf(stderr, "stat %s: %s, not ENOENT\n", path, strerror(error));
+		exit(1);
+	}
+}
+
+/*
+ * Folders and names: made, moved and removed, and the same tree arrives.
+ */
+static void
+test_names(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_model_item item;
+	uint64_t replaced;
+	uint64_t made;
+	char folder_id[128];
+	char file_id[128];
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	CHECK(cl_model_mkdir(&model, model.root_id, "d", folder_id) == 0);
+	CHECK(cl_model_put_file(&model, folder_id, "x.txt", "there", 5U, 1000, file_id) == 0);
+	env_open(&env, base, "names", &model);
+	env_round(&env);
+
+	CHECK(fake_mkdir(env.session, "new") == 0);
+	CHECK(fake_mkdir(env.session, "new") == EEXIST);
+	CHECK(fake_mkdir(env.session, "d") == EEXIST);
+	program_create(&env, "new/a.txt", "inside");
+	CHECK(fake_mkdir(env.session, "new/sub") == 0);
+	CHECK(fake_rename(env.session, "new", "new/sub/new", 0U, NULL) == EINVAL);
+	replaced = 1U;
+	CHECK(fake_rename(env.session, "new", "moved", 0U, &replaced) == 0);
+	CHECK(replaced == 0U);
+	expect_gone(&env, "new");
+	expect_file(&env, "moved/a.txt", "inside");
+	CHECK(fake_rename(env.session, "moved/a.txt", "d/x.txt", USERFS_RENAME_NOREPLACE, NULL) == EEXIST);
+	CHECK(fake_rename(env.session, "moved/a.txt", "moved", 0U, NULL) == EISDIR);
+	CHECK(fake_rename(env.session, "moved", "d/x.txt", 0U, NULL) == ENOTDIR);
+	CHECK(fake_rmdir(env.session, "moved") == ENOTEMPTY);
+	CHECK(fake_rmdir(env.session, "moved/sub") == 0);
+	CHECK(fake_unlink(env.session, "d") == EISDIR);
+	CHECK(fake_rmdir(env.session, "d/x.txt") == ENOTDIR);
+	CHECK(fake_unlink(env.session, "d/y.txt") == ENOENT);
+	CHECK(fake_unlink(env.session, "d/x.txt") == 0);
+	expect_gone(&env, "d/x.txt");
+	CHECK(fake_rmdir(env.session, "d") == 0);
+	expect_gone(&env, "d");
+
+	/* A file moved into a folder made here. */
+	CHECK(fake_mkdir(env.session, "other") == 0);
+	CHECK(fake_rename(env.session, "moved/a.txt", "other/b.txt", 0U, NULL) == 0);
+	expect_file(&env, "other/b.txt", "inside");
+
+	wait_settled(&env);
+	send_changes(&env);
+	env_round(&env);
+	CHECK(cl_model_count_live(&model, model.root_id, "d") == 0U);
+	CHECK(cl_model_count_live(&model, model.root_id, "new") == 0U);
+	CHECK(cl_model_count_live(&model, model.root_id, "moved") == 1U);
+	CHECK(cl_model_find_live(&model, model.root_id, "other", &item) == 0);
+	(void)snprintf(folder_id, sizeof(folder_id), "%s", item.id);
+	free(item.bytes);
+	expect_model(&model, folder_id, "b.txt", "inside");
+	expect_file(&env, "other/b.txt", "inside");
+
+	/* What never reached the service leaves nothing there. */
+	made = model.make_count;
+	CHECK(fake_mkdir(env.session, "brief") == 0);
+	program_create(&env, "brief/t.txt", "brief");
+	CHECK(fake_unlink(env.session, "brief/t.txt") == 0);
+	CHECK(fake_rmdir(env.session, "brief") == 0);
+	wait_settled(&env);
+	send_changes(&env);
+	env_round(&env);
+	CHECK(model.make_count == made);
+	CHECK(cl_model_count_live(&model, model.root_id, "brief") == 0U);
+	expect_gone(&env, "brief");
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/*
+ * A file's name is removed while a program holds it, before or after its first
+ * write: the program writes and reads on, and the name does not come back.
+ */
+static void
+test_unlinked_then_written(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct cl_model_item item;
+	struct fake_file *file;
+	char bytes[64];
+	char name[32];
+	char path[512];
+	char id[128];
+	size_t got;
+	int existing;
+	int before;
+
+	for (existing = 0; existing < 2; existing++) {
+		for (before = 0; before < 2; before++) {
+			cl_model_init(&model, 'q', 0, 0, 0U);
+			CHECK(cl_model_put_file(&model, model.root_id, "e.txt", "there", 5U, 1000, id) == 0);
+			(void)snprintf(path, sizeof(path), "unlinked-%d-%d", existing, before);
+			env_open(&env, base, path, &model);
+			env_round(&env);
+			(void)snprintf(name, sizeof(name), "%s", existing != 0 ? "e.txt" : "n.txt");
+			if (existing != 0)
+				CHECK(fake_open(env.session, name, 0U, &file) == 0);
+			else
+				CHECK(fake_create(env.session, name, &file) == 0);
+			if (before != 0)
+				CHECK(fake_write(file, 0U, "early", 5U) == 0);
+			CHECK(fake_unlink(env.session, name) == 0);
+			expect_gone(&env, name);
+			CHECK(fake_write(file, 5U, " later", 6U) == 0);
+			fake_flush(file);
+			got = 0U;
+			CHECK(fake_read(file, 0U, bytes, sizeof(bytes), &got) == 0);
+			CHECK(got == 11U && memcmp(bytes + 5, " later", 6U) == 0);
+			CHECK(before == 0 || memcmp(bytes, "early", 5U) == 0);
+			CHECK(fake_size(file) == 11U);
+			fake_close(file);
+			expect_gone(&env, name);
+			wait_settled(&env);
+			send_changes(&env);
+			env_round(&env);
+			expect_gone(&env, name);
+			CHECK(cl_model_count_live(&model, model.root_id, name) == 0U);
+			CHECK(model.make_count == 0U);
+			CHECK(model.content_count == 0U);
+			if (existing != 0) {
+				CHECK(cl_model_get_item(&model, id, &item) == 0);
+				CHECK(item.trashed != 0);
+				free(item.bytes);
+			}
+			env_close(&env);
+			cl_model_destroy(&model);
+		}
+	}
+}
+
+/*
+ * A new file whose making may have arrived is removed: a removal follows it,
+ * and it does not come back with the next round.
+ */
+static void
+test_made_but_unsure_then_removed(
+	const char *base)
+{
+	struct cl_model model;
+	struct cl_model_fault fault;
+	struct env env;
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	env_open(&env, base, "unsure", &model);
+	env_round(&env);
+	memset(&fault, 0, sizeof(fault));
+	fault.active = 1;
+	fault.op_filter = 1;
+	fault.kind = CL_MODEL_FAULT_CUT_AFTER;
+	cl_model_add_fault(&model, &fault);
+	program_create(&env, "u.txt", "maybe");
+	wait_settled(&env);
+	send_once(&env);
+	CHECK(model.faults[0].active == 0);
+	CHECK(cl_model_count_live(&model, model.root_id, "u.txt") == 1U);
+	CHECK(fake_unlink(env.session, "u.txt") == 0);
+	expect_gone(&env, "u.txt");
+	send_changes(&env);
+	env_round(&env);
+	expect_gone(&env, "u.txt");
+	CHECK(cl_model_count_live(&model, model.root_id, "u.txt") == 0U);
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
+/*
+ * A file renamed while a program has it: the new name stays, whether the
+ * program changed its bytes or not.
+ */
+static void
+test_renamed_while_open(
+	const char *base)
+{
+	struct cl_model model;
+	struct env env;
+	struct fake_file *file;
+	char id[128];
+
+	cl_model_init(&model, 'q', 0, 0, 0U);
+	CHECK(cl_model_put_file(&model, model.root_id, "k.txt", "same", 4U, 1000, id) == 0);
+	env_open(&env, base, "renamed", &model);
+	env_round(&env);
+
+	/* Written back as it was: only the name changes. */
+	CHECK(fake_open(env.session, "k.txt", 0U, &file) == 0);
+	CHECK(fake_write(file, 0U, "same", 4U) == 0);
+	CHECK(fake_rename(env.session, "k.txt", "m.txt", 0U, NULL) == 0);
+	expect_gone(&env, "k.txt");
+	fake_close(file);
+	wait_settled(&env);
+	expect_file(&env, "m.txt", "same");
+
+	/* A new file renamed before its close. */
+	CHECK(fake_create(env.session, "t.tmp", &file) == 0);
+	CHECK(fake_write(file, 0U, "first", 5U) == 0);
+	CHECK(fake_rename(env.session, "t.tmp", "final.txt", 0U, NULL) == 0);
+	CHECK(fake_write(file, 5U, " second", 7U) == 0);
+	fake_close(file);
+	wait_settled(&env);
+	expect_gone(&env, "t.tmp");
+	expect_file(&env, "final.txt", "first second");
+
+	/* Renamed once more before anything went. */
+	CHECK(fake_rename(env.session, "final.txt", "last.txt", 0U, NULL) == 0);
+	send_changes(&env);
+	env_round(&env);
+	expect_model(&model, model.root_id, "m.txt", "same");
+	expect_model(&model, model.root_id, "last.txt", "first second");
+	CHECK(cl_model_count_live(&model, model.root_id, "k.txt") == 0U);
+	CHECK(cl_model_count_live(&model, model.root_id, "t.tmp") == 0U);
+	CHECK(cl_model_count_live(&model, model.root_id, "final.txt") == 0U);
+	CHECK(model.content_count == 0U);
+	env_close(&env);
+	cl_model_destroy(&model);
+}
+
 int
 main(
 	int argc,
@@ -1071,6 +1333,14 @@ main(
 	printf("cloud-write: truncate ok\n");
 	test_set_time(base);
 	printf("cloud-write: set_time ok\n");
+	test_names(base);
+	printf("cloud-write: names ok\n");
+	test_unlinked_then_written(base);
+	printf("cloud-write: unlinked_then_written ok\n");
+	test_made_but_unsure_then_removed(base);
+	printf("cloud-write: made_but_unsure_then_removed ok\n");
+	test_renamed_while_open(base);
+	printf("cloud-write: renamed_while_open ok\n");
 
 	printf("cloud-write: PASS\n");
 	return 0;

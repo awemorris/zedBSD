@@ -13,6 +13,11 @@
  * answered before the store has committed what the answer means, so a daemon
  * that dies at any point leaves every byte a program was told it wrote.
  *
+ * A name made, removed or moved is a change of the queue at once, under one
+ * lock of the account.  A thing the service never had is only forgotten: its
+ * MAKE is discarded, or followed by a removal when an earlier try may have
+ * arrived.  A content whose name is removed goes on as a file of its own.
+ *
  * After the last close, or ten seconds after a file no program opened was
  * made, the write is settled: cl_store_finish makes its bytes a change of the
  * queue.  Settling runs on the mount's own thread, one file at a time, and
@@ -36,12 +41,15 @@
 #include "userland/base/libuserfs/userfs.h"
 #include "userland/desktop/cloudsync/account.h"
 #include "userland/desktop/cloudsync/engine.h"
+#include "userland/desktop/cloudsync/item.h"
 #include "userland/desktop/cloudsync/mount-internal.h"
 #include "userland/desktop/cloudsync/names.h"
 #include "userland/desktop/cloudsync/order.h"
 #include "userland/desktop/cloudsync/remote.h"
 #include "userland/desktop/cloudsync/store.h"
 #include "userland/desktop/cloudsync/tree.h"
+#include "userland/desktop/libonline/db.h"
+#include "userland/desktop/libonline/sync.h"
 #include "userland/desktop/libonline/queue.h"
 #include "userland/desktop/libonline/tls.h"
 
@@ -77,6 +85,15 @@ struct cl_settle {
 };
 
 /*
+ * The versions a removal or a replacement accepts besides its base: what the
+ * changes still waiting on the thing may have left at the service.
+ */
+struct mount_sent {
+	char *versions[CL_SENT_MAX];	/* oldest first */
+	unsigned count;
+};
+
+/*
  * What MODIFY takes of a content while the table is locked, the strings being
  * renamed by the account at any time.
  */
@@ -91,12 +108,25 @@ struct mount_writing {
 };
 
 static int mount_write_begin(struct cl_mount *mount, struct cl_open *open_content);
-static int mount_write_modify(struct cl_mount *mount, const struct mount_writing *writing, char *fresh, size_t room);
+static int mount_write_modify(struct cl_mount *mount, const struct cl_open *open_content, const struct mount_writing *writing, char *fresh, size_t room);
 static int mount_write_fork(struct cl_mount *mount, const struct mount_writing *writing, const struct cl_write *as, char *fresh, size_t room);
 static int mount_writing_copy(const struct cl_open *open_content, struct mount_writing *writing);
 static void mount_writing_clear(struct mount_writing *writing);
 static void mount_write_unpin(struct cl_mount *mount, struct cl_open *open_content);
-static int mount_name_free(struct cl_account *account, const char *parent, const char *name);
+static int mount_name_free(struct cl_account *account, const char *parent, const char *name, const char *except);
+static int mount_add_folder(struct cl_account *account, const char *object, const char *parent, const char *name);
+static int mount_find_removable(struct cl_mount *mount, uint64_t directory, const char *name, int folder, char **object, uint64_t *node);
+static int mount_remove_name(struct cl_mount *mount, struct userfs_call *call, uint64_t directory, const char *name, int folder);
+static int mount_folder_empty(struct cl_account *account, const char *object);
+static int mount_move(struct cl_mount *mount, const char *object, int folder, const char *parent, const char *name);
+static int mount_unmake(struct cl_account *account, const char *object, int folder);
+static int mount_add_remove(struct cl_account *account, const char *object, const char *base, const struct mount_sent *sent, int folder, int tree);
+static int mount_add_removal_of(struct cl_account *account, const char *object, int folder, int tree);
+static int mount_service_version(struct cl_account *account, const char *object, char out[513]);
+static int mount_pending_versions(struct cl_account *account, const char *object, struct mount_sent *sent, int *making, int *pending);
+static int mount_sent_add(struct mount_sent *sent, const char *version);
+static void mount_sent_clear(struct mount_sent *sent);
+static void mount_gone(struct cl_mount *mount, uint64_t node);
 static int mount_set_time(struct cl_mount *mount, const struct cl_seen *seen, int64_t modified);
 static int mount_add_move(struct cl_account *account, const char *object, int folder, int64_t modified);
 static int mount_file_time(struct cl_mount *mount, uint64_t file, int64_t modified);
@@ -341,7 +371,7 @@ cl_mount_create(
 			error = ENOMEM;
 	}
 	if (error == 0)
-		error = mount_name_free(account, parent, name);
+		error = mount_name_free(account, parent, name, NULL);
 	if (error == 0)
 		error = cl_store_create(account->store, object, parent, name, &descriptor, &write);
 	if (error == 0)
@@ -367,6 +397,347 @@ cl_mount_create(
 
 	/* Answered. */
 	return 0;
+}
+
+/*
+ * MKDIR: a new folder, a change of the queue before the answer.
+ */
+int
+cl_mount_mkdir(
+	void *context,
+	struct userfs_call *call,
+	uint64_t directory,
+	const char *name,
+	uint32_t mode)
+{
+	struct cl_mount *mount;
+	struct cl_account *account;
+	struct userfs_attr attr;
+	struct cl_seen seen;
+	char object[64];
+	char uuid[37];
+	char *parent;
+	uint64_t node;
+	int error;
+
+	(void)mode;
+	mount = (struct cl_mount *)context;
+	account = mount->account;
+	if (mount->held != 0)
+		return EROFS;
+	error = mount_new_uuid(uuid);
+	if (error != 0)
+		return cl_mount_errno(error);
+	(void)snprintf(object, sizeof(object), "new-%s", uuid);
+
+	/* The folder and a free name, and the change, under one lock. */
+	parent = NULL;
+	node = 0U;
+	cl_account_lock(account);
+	error = cl_tree_node(account->tree, directory, &seen);
+	if (error == ENOENT)
+		error = ESTALE;
+	if (error == 0 && seen.kind != CL_FOLDER)
+		error = ENOTDIR;
+	if (error == 0 && seen.read_only != 0)
+		error = EACCES;
+	if (error == 0) {
+		parent = strdup(seen.object);
+		if (parent == NULL)
+			error = ENOMEM;
+	}
+	if (error == 0)
+		error = mount_name_free(account, parent, name, NULL);
+	if (error == 0)
+		error = mount_add_folder(account, object, parent, name);
+	if (error == 0)
+		error = cl_tree_get(account->tree, object, &seen);
+	if (error == 0)
+		node = seen.node;
+	cl_account_unlock(account);
+	free(parent);
+
+	if (error == 0)
+		error = cl_mount_node_answer(mount, node, &attr);
+	if (error != 0)
+		return cl_mount_errno(error);
+	(void)userfs_answer_attr(call, &attr);
+
+	/* Answered. */
+	return 0;
+}
+
+/*
+ * UNLINK: a file's name goes.  A content a program has open goes on.
+ */
+int
+cl_mount_unlink(
+	void *context,
+	struct userfs_call *call,
+	uint64_t directory,
+	const char *name)
+{
+	int error;
+
+	error = mount_remove_name((struct cl_mount *)context, call, directory, name, 0);
+	if (error != 0)
+		return cl_mount_errno(error);
+
+	/* Answered. */
+	return 0;
+}
+
+/*
+ * RMDIR: an empty folder's name goes.
+ */
+int
+cl_mount_rmdir(
+	void *context,
+	struct userfs_call *call,
+	uint64_t directory,
+	const char *name)
+{
+	int error;
+
+	error = mount_remove_name((struct cl_mount *)context, call, directory, name, 1);
+	if (error != 0)
+		return cl_mount_errno(error);
+
+	/* Answered. */
+	return 0;
+}
+
+/*
+ * RENAME.
+ */
+int
+cl_mount_rename_call(
+	void *context,
+	struct userfs_call *call,
+	uint64_t from,
+	const char *name,
+	uint64_t to,
+	const char *new_name,
+	uint32_t flags)
+{
+	struct cl_mount *mount;
+	struct cl_account *account;
+	struct userfs_attr attr;
+	struct cl_seen seen;
+	char *object;
+	char *parent;
+	uint64_t node;
+	uint64_t target;
+	uint64_t replaced;
+	int noreplace;
+	int error;
+
+	mount = (struct cl_mount *)context;
+	account = mount->account;
+	if (mount->held != 0)
+		return EROFS;
+	noreplace = (flags & USERFS_RENAME_NOREPLACE) != 0U;
+
+	/* What is renamed, where to, and what has the name there. */
+	object = NULL;
+	parent = NULL;
+	node = 0U;
+	target = 0U;
+	cl_account_lock(account);
+	error = cl_tree_node(account->tree, from, &seen);
+	if (error == ENOENT)
+		error = ESTALE;
+	if (error == 0 && seen.read_only != 0)
+		error = EACCES;
+	if (error == 0)
+		error = cl_tree_find(account->tree, seen.object, name, &seen);
+	if (error == 0) {
+		node = seen.node;
+		object = strdup(seen.object);
+		if (object == NULL)
+			error = ENOMEM;
+	}
+	if (error == 0) {
+		error = cl_tree_node(account->tree, to, &seen);
+		if (error == ENOENT)
+			error = ESTALE;
+	}
+	if (error == 0) {
+		parent = strdup(seen.object);
+		if (parent == NULL)
+			error = ENOMEM;
+	}
+	if (error == 0 && cl_tree_find(account->tree, parent, new_name, &seen) == 0 && seen.node != node)
+		target = seen.node;
+	cl_account_unlock(account);
+
+	/* The bytes being fetched for a replaced file are not wanted. */
+	if (error == 0 && target != 0U)
+		cl_mount_job_stop(mount, target);
+
+	replaced = 0U;
+	if (error == 0) {
+		cl_account_lock(account);
+		error = cl_mount_rename(mount, object, parent, new_name, noreplace, &replaced);
+		cl_account_unlock(account);
+	}
+	free(object);
+	free(parent);
+	if (error == 0)
+		error = cl_mount_node_answer(mount, node, &attr);
+	if (error != 0)
+		return cl_mount_errno(error);
+	(void)userfs_answer_rename(call, &attr, replaced, 0U);
+
+	/* Answered. */
+	return 0;
+}
+
+/*
+ * Takes the name of a thing away: a removal for one the service has or is to
+ * have, or only forgetting one it never had.  A write of it is dropped, after
+ * the changes are in.  Called with the account locked.
+ */
+int
+cl_mount_remove(
+	struct cl_mount *mount,
+	const char *object,
+	int tree)
+{
+	struct cl_account *account;
+	struct cl_write write;
+	struct cl_seen seen;
+	const char *service_parent;
+	const char *service_name;
+	uint64_t node;
+	int writing;
+	int folder;
+	int making;
+	int pending;
+	int service;
+	int error;
+
+	account = mount->account;
+	error = cl_tree_get(account->tree, object, &seen);
+	if (error != 0)
+		return error;
+	node = seen.node;
+	folder = seen.kind == CL_FOLDER;
+
+	/* The write of it, if any. */
+	writing = 0;
+	memset(&write, 0, sizeof(write));
+	error = cl_store_write_of(account->store, object, &write);
+	if (error == 0)
+		writing = 1;
+	else if (error != ENOENT)
+		return error;
+
+	/* What the write was to replace goes first, or it would show again. */
+	error = 0;
+	if (writing != 0 && write.replaces != NULL && write.replaces[0] != '\0')
+		error = mount_add_remove(account, write.replaces, write.replaces_version, NULL, 0, 0);
+
+	/* Then the thing: where the service has it or is to have it. */
+	making = 0;
+	pending = 0;
+	if (error == 0)
+		error = mount_pending_versions(account, object, NULL, &making, &pending);
+	service = cl_tree_service_at(account->tree, object, &service_parent, &service_name) == 0;
+	if (error == 0 && making != 0 && service == 0)
+		error = mount_unmake(account, object, folder);
+	else if (error == 0 && (service != 0 || pending != 0))
+		error = mount_add_removal_of(account, object, folder, tree);
+	if (error == 0)
+		error = cl_account_sync_locked(account);
+
+	/* The write goes once the changes are in. */
+	if (error == 0 && writing != 0)
+		error = cl_store_drop(account->store, write.file, CL_WHY_REMOVED);
+	if (writing != 0)
+		cl_write_clear(&write);
+	if (error == 0)
+		error = cl_account_sync_locked(account);
+	if (error == 0)
+		mount_gone(mount, node);
+	return error;
+}
+
+/*
+ * Gives a thing another name, in another folder or the same.  Called with the
+ * account locked.
+ */
+int
+cl_mount_rename(
+	struct cl_mount *mount,
+	const char *object,
+	const char *parent,
+	const char *name,
+	int noreplace,
+	uint64_t *replaced)
+{
+	struct cl_account *account;
+	struct cl_seen seen;
+	struct cl_seen into;
+	struct cl_seen target;
+	int folder;
+	int same;
+	int below;
+	int error;
+
+	account = mount->account;
+	if (replaced != NULL)
+		*replaced = 0U;
+	if (mount->held != 0)
+		return EROFS;
+
+	/* What is moved and where to. */
+	error = cl_tree_get(account->tree, object, &seen);
+	if (error != 0)
+		return error;
+	folder = seen.kind == CL_FOLDER;
+	error = cl_tree_get(account->tree, parent, &into);
+	if (error != 0)
+		return error;
+	if (into.kind != CL_FOLDER)
+		return ENOTDIR;
+	if (seen.read_only != 0 || into.read_only != 0)
+		return EACCES;
+	if (folder != 0) {
+		below = cl_tree_below(account->tree, into.object, seen.object);
+		if (below != 0)
+			return EINVAL;
+	}
+
+	/* Who has the name there. */
+	error = cl_tree_find(account->tree, into.object, name, &target);
+	if (error == ENOENT) {
+		/* A name a folding service would take for another's is taken. */
+		error = mount_name_free(account, into.object, name, seen.object);
+		if (error != 0)
+			return error;
+		return mount_move(mount, seen.object, folder, into.object, name);
+	}
+	if (error != 0)
+		return error;
+	same = strcmp(target.object, object);
+	if (same == 0)
+		return 0;
+	if (noreplace != 0)
+		return EEXIST;
+	if (folder != 0 && target.kind != CL_FOLDER)
+		return ENOTDIR;
+	if (folder == 0 && target.kind == CL_FOLDER)
+		return EISDIR;
+	if (target.kind == CL_DOCUMENT || target.kind == CL_SHORTCUT)
+		return EPERM;
+	if (target.read_only != 0)
+		return EACCES;
+	if (target.kind == CL_FOLDER && mount_folder_empty(account, target.object) == 0)
+		return ENOTEMPTY;
+
+	/* Taking a name over is not written yet. */
+	return EOPNOTSUPP;
 }
 
 /*
@@ -754,7 +1125,7 @@ mount_write_begin(
 		return error;
 
 	fresh[0] = '\0';
-	error = mount_write_modify(mount, &writing, fresh, sizeof(fresh));
+	error = mount_write_modify(mount, open_content, &writing, fresh, sizeof(fresh));
 	mount_writing_clear(&writing);
 	if (error != 0 || fresh[0] == '\0')
 		return error;
@@ -779,6 +1150,7 @@ mount_write_begin(
 static int
 mount_write_modify(
 	struct cl_mount *mount,
+	const struct cl_open *open_content,
 	const struct mount_writing *writing,
 	char *fresh,
 	size_t room)
@@ -792,12 +1164,23 @@ mount_write_modify(
 	const char *name;
 	int found;
 	int different;
+	int gone;
 	int error;
 
 	account = mount->account;
 	memset(&as, 0, sizeof(as));
 	memset(&write, 0, sizeof(write));
 	cl_account_lock(account);
+
+	/* The name may have been removed since the request began. */
+	(void)pthread_mutex_lock(&mount->lock);
+	gone = open_content->gone;
+	(void)pthread_mutex_unlock(&mount->lock);
+	if (gone != 0) {
+		error = cl_store_let_go(account->store, writing->file);
+		cl_account_unlock(account);
+		return error;
+	}
 
 	/* A file that is being written already (made, or written before) stays so. */
 	error = cl_store_write(account->store, writing->file, &write);
@@ -964,13 +1347,15 @@ mount_write_unpin(
 
 /*
  * EEXIST when the folder has the name, or, at a service that folds case, one
- * that differs from it only by case.  Called with the account locked.
+ * that differs from it only by case; except (may be NULL) is a thing whose
+ * name does not count.  Called with the account locked.
  */
 static int
 mount_name_free(
 	struct cl_account *account,
 	const char *parent,
-	const char *name)
+	const char *name,
+	const char *except)
 {
 	struct cl_seen seen;
 	size_t at;
@@ -990,12 +1375,562 @@ mount_name_free(
 			break;
 		if (error != 0)
 			return error;
+		if (except != NULL && strcmp(seen.object, except) == 0)
+			continue;
 		if (cl_name_same_folded(seen.name, name) != 0)
 			return EEXIST;
 	}
 
 	/* Succeeded: the name is free. */
 	return 0;
+}
+
+/* Adds the MAKE of a folder. */
+static int
+mount_add_folder(
+	struct cl_account *account,
+	const char *object,
+	const char *parent,
+	const char *name)
+{
+	struct ol_change change;
+	struct cl_edit edit;
+	uint64_t sequence;
+	char empty[1];
+	int error;
+
+	memset(&change, 0, sizeof(change));
+	error = mount_new_uuid(change.uuid);
+	if (error != 0)
+		return error;
+	empty[0] = '\0';
+	change.object = (char *)object;
+	change.base = empty;
+	memset(&edit, 0, sizeof(edit));
+	edit.op = CL_MAKE;
+	edit.folder = 1;
+	edit.parent = (char *)parent;
+	edit.name = (char *)name;
+	edit.modified = cl_account_wall_now(account);
+	sequence = 0ULL;
+	error = cl_engine_add(account, &change, &edit, &sequence);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the folder waits to be made. */
+	return 0;
+}
+
+/*
+ * The thing of a name that UNLINK (folder 0) or RMDIR (folder 1) may remove.
+ * object is the caller's to free.
+ */
+static int
+mount_find_removable(
+	struct cl_mount *mount,
+	uint64_t directory,
+	const char *name,
+	int folder,
+	char **object,
+	uint64_t *node)
+{
+	struct cl_account *account;
+	struct cl_seen dir;
+	struct cl_seen seen;
+	int error;
+
+	account = mount->account;
+	*object = NULL;
+	cl_account_lock(account);
+	error = cl_tree_node(account->tree, directory, &dir);
+	if (error == ENOENT)
+		error = ESTALE;
+	if (error == 0 && dir.kind != CL_FOLDER)
+		error = ENOTDIR;
+	if (error == 0 && dir.read_only != 0)
+		error = EACCES;
+	if (error == 0)
+		error = cl_tree_find(account->tree, dir.object, name, &seen);
+	if (error == 0 && folder == 0 && seen.kind == CL_FOLDER)
+		error = EISDIR;
+	if (error == 0 && folder != 0 && seen.kind != CL_FOLDER)
+		error = ENOTDIR;
+	if (error == 0 && (seen.kind == CL_DOCUMENT || seen.kind == CL_SHORTCUT))
+		error = EPERM;
+	if (error == 0 && seen.read_only != 0)
+		error = EACCES;
+	if (error == 0 && folder != 0 && mount_folder_empty(account, seen.object) == 0)
+		error = ENOTEMPTY;
+	if (error == 0) {
+		*node = seen.node;
+		*object = strdup(seen.object);
+		if (*object == NULL)
+			error = ENOMEM;
+	}
+	cl_account_unlock(account);
+	return error;
+}
+
+/* UNLINK and RMDIR: checks, takes the name away and answers. */
+static int
+mount_remove_name(
+	struct cl_mount *mount,
+	struct userfs_call *call,
+	uint64_t directory,
+	const char *name,
+	int folder)
+{
+	struct userfs_attr attr;
+	char *object;
+	uint64_t node;
+	uint64_t now;
+	int error;
+
+	if (mount->held != 0)
+		return EROFS;
+	error = mount_find_removable(mount, directory, name, folder, &object, &node);
+	if (error != 0)
+		return error;
+	free(object);
+
+	/* The attributes of what goes, and no fetch for it. */
+	error = cl_mount_node_answer(mount, node, &attr);
+	if (error != 0)
+		return error;
+	if (folder == 0)
+		cl_mount_job_stop(mount, node);
+
+	/* Again, the tree having been free meanwhile. */
+	error = mount_find_removable(mount, directory, name, folder, &object, &now);
+	if (error != 0)
+		return error;
+	cl_account_lock(mount->account);
+	error = cl_mount_remove(mount, object, 0);
+	cl_account_unlock(mount->account);
+	free(object);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the answer names the node whose name is gone. */
+	attr.node = now;
+	attr.nlink = 0U;
+	(void)userfs_answer_attr(call, &attr);
+	return 0;
+}
+
+/* Reports 1 for a folder that shows nothing.  Called with the account locked. */
+static int
+mount_folder_empty(
+	struct cl_account *account,
+	const char *object)
+{
+	struct cl_seen seen;
+	size_t at;
+	int error;
+
+	at = 0U;
+	error = cl_tree_each(account->tree, object, &at, &seen);
+	return error == ENOENT;
+}
+
+/*
+ * A rename onto a free name.  A thing the service has or is to have gets a
+ * MOVE; a write not settled yet is told its new name first, so that the
+ * settle does not take it back.  Called with the account locked.
+ */
+static int
+mount_move(
+	struct cl_mount *mount,
+	const char *object,
+	int folder,
+	const char *parent,
+	const char *name)
+{
+	struct cl_account *account;
+	struct cl_write write;
+	struct ol_change change;
+	struct cl_edit edit;
+	const char *service_parent;
+	const char *service_name;
+	uint64_t sequence;
+	char *kept;
+	char *moved_parent;
+	char *moved_name;
+	char empty[1];
+	int writing;
+	int making;
+	int pending;
+	int service;
+	int error;
+
+	account = mount->account;
+	kept = strdup(object);
+	moved_parent = strdup(parent);
+	moved_name = strdup(name);
+	error = 0;
+	if (kept == NULL || moved_parent == NULL || moved_name == NULL)
+		error = ENOMEM;
+
+	/* Whether anything but the write says where it is. */
+	making = 0;
+	pending = 0;
+	service = 0;
+	if (error == 0)
+		error = mount_pending_versions(account, kept, NULL, &making, &pending);
+	if (error == 0)
+		service = cl_tree_service_at(account->tree, kept, &service_parent, &service_name) == 0;
+
+	/* The write's record. */
+	writing = 0;
+	memset(&write, 0, sizeof(write));
+	if (error == 0) {
+		error = cl_store_write_of(account->store, kept, &write);
+		if (error == 0)
+			writing = 1;
+		else if (error == ENOENT)
+			error = 0;
+	}
+	if (error == 0 && writing != 0) {
+		free(write.parent);
+		free(write.name);
+		free(write.replaces);
+		free(write.replaces_version);
+		write.parent = moved_parent;
+		write.name = moved_name;
+		write.replaces = NULL;
+		write.replaces_version = NULL;
+		error = cl_store_write_changed(account->store, &write);
+		write.parent = NULL;
+		write.name = NULL;
+	}
+	if (writing != 0)
+		cl_write_clear(&write);
+
+	/* The MOVE. */
+	if (error == 0 && (service != 0 || pending != 0)) {
+		memset(&change, 0, sizeof(change));
+		error = mount_new_uuid(change.uuid);
+		if (error == 0) {
+			empty[0] = '\0';
+			change.object = kept;
+			change.base = empty;
+			memset(&edit, 0, sizeof(edit));
+			edit.op = CL_MOVE;
+			edit.folder = folder;
+			edit.parent = moved_parent;
+			edit.name = moved_name;
+			edit.modified = -1;
+			sequence = 0ULL;
+			error = cl_engine_add(account, &change, &edit, &sequence);
+		}
+	} else if (error == 0 && writing == 0) {
+		error = ENOENT;
+	}
+	if (error == 0)
+		error = cl_account_sync_locked(account);
+	free(kept);
+	free(moved_parent);
+	free(moved_name);
+	return error;
+}
+
+/*
+ * Stops the making of a thing the service does not have: its MAKE is discarded
+ * with what follows it, or, when an earlier try may have arrived, a removal
+ * follows it.  Called with the account locked.
+ */
+static int
+mount_unmake(
+	struct cl_account *account,
+	const char *object,
+	int folder)
+{
+	const struct cl_change *entry;
+	struct ol_change change;
+	char *targets[CL_SENT_MAX];
+	char *bases[CL_SENT_MAX];
+	unsigned count;
+	unsigned index;
+	uint64_t made;
+	size_t at;
+	int discard;
+	int error;
+
+	/* The MAKE, and what the discarded changes replace. */
+	made = 0ULL;
+	count = 0U;
+	error = 0;
+	at = 0U;
+	while (error == 0 && cl_order_of(account->order, object, &at, &entry) == 0) {
+		if (entry->edit->op == CL_MAKE && made == 0ULL)
+			made = entry->seq;
+		if (entry->edit->replaces == NULL || entry->edit->replaces[0] == '\0' || count == CL_SENT_MAX)
+			continue;
+		targets[count] = strdup(entry->edit->replaces);
+		bases[count] = strdup(entry->edit->replaces_version != NULL ? entry->edit->replaces_version : "");
+		if (targets[count] == NULL || bases[count] == NULL) {
+			free(targets[count]);
+			free(bases[count]);
+			error = ENOMEM;
+		} else {
+			count++;
+		}
+	}
+
+	/* Whether it can still be discarded. */
+	discard = 0;
+	if (error == 0 && made != 0ULL) {
+		memset(&change, 0, sizeof(change));
+		error = ol_queue_next(account->queue, NULL, made - 1ULL, &change);
+		if (error == 0 && change.seq == made)
+			discard = change.tried == 0 || change.unsure == 0;
+		if (error == 0)
+			ol_change_clear(&change);
+	}
+	if (error == 0 && discard != 0) {
+		for (index = 0U; error == 0 && index < count; index++)
+			error = mount_add_remove(account, targets[index], bases[index], NULL, 0, 0);
+		if (error == 0)
+			error = ol_queue_discard(account->queue, made);
+		if (error == EBUSY) {
+			discard = 0;
+			error = 0;
+		}
+	}
+	if (error == 0 && discard == 0)
+		error = mount_add_removal_of(account, object, folder, 0);
+	for (index = 0U; index < count; index++) {
+		free(targets[index]);
+		free(bases[index]);
+	}
+	if (error == 0)
+		error = cl_account_sync_locked(account);
+	return error;
+}
+
+/*
+ * Adds a removal of the thing as it is: the version the service last showed,
+ * and what the changes still waiting on it may leave there.  Called with the
+ * account locked.
+ */
+static int
+mount_add_removal_of(
+	struct cl_account *account,
+	const char *object,
+	int folder,
+	int tree)
+{
+	struct mount_sent sent;
+	char version[513];
+	const char *base;
+	int making;
+	int pending;
+	int error;
+
+	memset(&sent, 0, sizeof(sent));
+	error = mount_pending_versions(account, object, &sent, &making, &pending);
+	if (error == 0)
+		error = mount_service_version(account, object, version);
+	if (error == 0) {
+		base = version;
+		if (base[0] == '\0' && sent.count != 0U)
+			base = sent.versions[sent.count - 1U];
+		error = mount_add_remove(account, object, base, &sent, folder, tree);
+	}
+	mount_sent_clear(&sent);
+	return error;
+}
+
+/* Adds a REMOVE; sent may be NULL.  Called with the account locked. */
+static int
+mount_add_remove(
+	struct cl_account *account,
+	const char *object,
+	const char *base,
+	const struct mount_sent *sent,
+	int folder,
+	int tree)
+{
+	struct ol_change change;
+	struct cl_edit edit;
+	uint64_t sequence;
+	char *target;
+	char *version;
+	unsigned index;
+	int error;
+
+	/* The strings may belong to what the change makes the account forget. */
+	target = strdup(object);
+	version = strdup(base != NULL ? base : "");
+	if (target == NULL || version == NULL) {
+		free(target);
+		free(version);
+		return ENOMEM;
+	}
+	memset(&change, 0, sizeof(change));
+	error = mount_new_uuid(change.uuid);
+	if (error == 0) {
+		change.object = target;
+		change.base = version;
+		memset(&edit, 0, sizeof(edit));
+		edit.op = CL_REMOVE;
+		edit.folder = folder;
+		edit.tree = tree;
+		edit.modified = -1;
+		if (sent != NULL) {
+			for (index = 0U; index < sent->count; index++)
+				edit.sent[index].version = sent->versions[index];
+			edit.sent_count = sent->count;
+		}
+		sequence = 0ULL;
+		error = cl_engine_add(account, &change, &edit, &sequence);
+	}
+	free(target);
+	free(version);
+	return error;
+}
+
+/* The version of the service's item of a thing, or "" when it has none. */
+static int
+mount_service_version(
+	struct cl_account *account,
+	const char *object,
+	char out[513])
+{
+	struct cl_item item;
+	char key[OL_DB_KEY_MAX + 1U];
+	void *value;
+	size_t length;
+	int gone;
+	int error;
+
+	out[0] = '\0';
+	error = ol_key(key, sizeof(key), "drive", object);
+	if (error != 0)
+		return 0;
+	value = NULL;
+	length = 0U;
+	gone = 0;
+	error = ol_item_get(account->db, key, &value, &length, &gone);
+	if (error == ENOENT || (error == 0 && gone != 0)) {
+		free(value);
+		return 0;
+	}
+	if (error != 0)
+		return error;
+	memset(&item, 0, sizeof(item));
+	error = cl_item_read(value, length, &item);
+	free(value);
+	if (error != 0)
+		return error;
+	if (item.version != NULL)
+		(void)snprintf(out, 513U, "%s", item.version);
+	cl_item_clear(&item);
+
+	/* Succeeded: out holds the version. */
+	return 0;
+}
+
+/*
+ * What waits on a thing: whether it is being made, whether anything waits, and
+ * (sent not NULL) the versions that may be left at the service, the newest
+ * kept.  Called with the account locked.
+ */
+static int
+mount_pending_versions(
+	struct cl_account *account,
+	const char *object,
+	struct mount_sent *sent,
+	int *making,
+	int *pending)
+{
+	const struct cl_change *entry;
+	unsigned index;
+	size_t at;
+	int error;
+
+	*making = 0;
+	*pending = 0;
+	error = 0;
+	at = 0U;
+	while (error == 0 && cl_order_of(account->order, object, &at, &entry) == 0) {
+		*pending = 1;
+		if (entry->edit->op == CL_MAKE)
+			*making = 1;
+		if (sent == NULL)
+			continue;
+		for (index = 0U; error == 0 && index < entry->edit->sent_count; index++)
+			error = mount_sent_add(sent, entry->edit->sent[index].version);
+		if (error == 0)
+			error = mount_sent_add(sent, entry->edit->version);
+	}
+	return error;
+}
+
+/* Keeps one version, once; the oldest goes when there is no room. */
+static int
+mount_sent_add(
+	struct mount_sent *sent,
+	const char *version)
+{
+	char *copy;
+	unsigned index;
+
+	if (version == NULL || version[0] == '\0')
+		return 0;
+	for (index = 0U; index < sent->count; index++) {
+		if (strcmp(sent->versions[index], version) == 0)
+			return 0;
+	}
+	copy = strdup(version);
+	if (copy == NULL)
+		return ENOMEM;
+	if (sent->count == CL_SENT_MAX) {
+		free(sent->versions[0]);
+		memmove(sent->versions, sent->versions + 1, (CL_SENT_MAX - 1U) * sizeof(sent->versions[0]));
+		sent->count--;
+	}
+	sent->versions[sent->count++] = copy;
+	return 0;
+}
+
+/* Frees the versions. */
+static void
+mount_sent_clear(
+	struct mount_sent *sent)
+{
+	unsigned index;
+
+	for (index = 0U; index < sent->count; index++)
+		free(sent->versions[index]);
+	memset(sent, 0, sizeof(*sent));
+}
+
+/*
+ * The contents of a number whose name was removed: they keep their files and
+ * nothing of theirs is recorded from here on.  Called with the account locked.
+ */
+static void
+mount_gone(
+	struct cl_mount *mount,
+	uint64_t node)
+{
+	struct cl_open *open_content;
+
+	(void)pthread_mutex_lock(&mount->lock);
+	for (open_content = mount->opens; open_content != NULL; open_content = open_content->next) {
+		if (open_content->node == node) {
+			open_content->gone = 1;
+			open_content->written = 0;
+		}
+	}
+	for (open_content = mount->jobs; open_content != NULL; open_content = open_content->next) {
+		if (open_content->node == node) {
+			open_content->gone = 1;
+			open_content->written = 0;
+		}
+	}
+	(void)pthread_mutex_unlock(&mount->lock);
 }
 
 /*

@@ -62,5 +62,7 @@ void cl_mount_serving(struct cl_mount *mount, struct userfs_session *session, st
 void cl_mount_store_options(struct cl_account *account, struct cl_store_options *options);	/* hash, lock, unlock, last, add, context; the rest is the caller's */
 int cl_mount_settle(struct cl_mount *mount, uint64_t file);		/* the one way to finish a write: 0 done or nothing to do, EBUSY open, else why it failed */
 void cl_mount_settle_all(struct cl_mount *mount);			/* what recover found and what failed before, on the mount's own thread */
+int cl_mount_remove(struct cl_mount *mount, const char *object, int tree);	/* under the account's lock; tree: a folder with what is in it */
+int cl_mount_rename(struct cl_mount *mount, const char *object, const char *parent, const char *name, int noreplace, uint64_t *replaced);	/* under the account's lock; what RENAME does, also for the daemon's own command */
 
 #endif

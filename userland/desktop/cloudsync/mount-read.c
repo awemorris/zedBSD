@@ -78,10 +78,6 @@ static int mount_open(void *context, struct userfs_call *call, uint64_t node, ui
 static int mount_fetch(void *context, struct userfs_call *call, uint64_t node, uint64_t content, uint64_t offset, uint64_t length);
 static void mount_fetched(void *context, int error);
 static int mount_sync(void *context, struct userfs_call *call, uint64_t node, uint64_t content);
-static int mount_mkdir(void *context, struct userfs_call *call, uint64_t directory, const char *name, uint32_t mode);
-static int mount_unlink(void *context, struct userfs_call *call, uint64_t directory, const char *name);
-static int mount_rmdir(void *context, struct userfs_call *call, uint64_t directory, const char *name);
-static int mount_rename(void *context, struct userfs_call *call, uint64_t from, const char *name, uint64_t to, const char *new_name, uint32_t flags);
 static void mount_release(void *context, uint64_t node, uint64_t content, uint32_t flags, const struct userfs_attr *attr);
 static void mount_content_forget(struct cl_mount *mount, struct cl_open *open_content);
 static int mount_complete(struct cl_mount *mount, struct cl_open *open_content);
@@ -135,10 +131,10 @@ static const struct userfs_operations mount_operations = {
 	cl_mount_modify,
 	mount_sync,
 	cl_mount_create,
-	mount_mkdir,
-	mount_unlink,
-	mount_rmdir,
-	mount_rename,
+	cl_mount_mkdir,
+	cl_mount_unlink,
+	cl_mount_rmdir,
+	cl_mount_rename_call,
 	mount_release
 };
 
@@ -490,6 +486,8 @@ cl_mount_node_answer(
 	open_content = mount_find_node_locked(mount, node_number);
 	if (open_content != NULL) {
 		mount_attr_base(attr, node_number, 0, open_content->read_only != 0 || open_content->file == 0ULL, open_content->modified);
+		if (open_content->gone != 0)
+			attr->nlink = 0U;
 		attr->size = open_content->size;
 		attr->blocks = mount_blocks(mount_present(&open_content->ranges, open_content->size));
 		error = 0;
@@ -724,74 +722,6 @@ mount_sync(
 
 	/* Answered. */
 	return 0;
-}
-
-/* Making a folder is writing. */
-static int
-mount_mkdir(
-	void *context,
-	struct userfs_call *call,
-	uint64_t directory,
-	const char *name,
-	uint32_t mode)
-{
-	(void)context;
-	(void)call;
-	(void)directory;
-	(void)name;
-	(void)mode;
-	return EROFS;
-}
-
-/* Removing a file is writing. */
-static int
-mount_unlink(
-	void *context,
-	struct userfs_call *call,
-	uint64_t directory,
-	const char *name)
-{
-	(void)context;
-	(void)call;
-	(void)directory;
-	(void)name;
-	return EROFS;
-}
-
-/* Removing a folder is writing. */
-static int
-mount_rmdir(
-	void *context,
-	struct userfs_call *call,
-	uint64_t directory,
-	const char *name)
-{
-	(void)context;
-	(void)call;
-	(void)directory;
-	(void)name;
-	return EROFS;
-}
-
-/* Renaming is writing. */
-static int
-mount_rename(
-	void *context,
-	struct userfs_call *call,
-	uint64_t from,
-	const char *name,
-	uint64_t to,
-	const char *new_name,
-	uint32_t flags)
-{
-	(void)context;
-	(void)call;
-	(void)from;
-	(void)name;
-	(void)to;
-	(void)new_name;
-	(void)flags;
-	return EROFS;
 }
 
 /*

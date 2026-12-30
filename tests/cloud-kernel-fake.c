@@ -131,6 +131,7 @@ static int fake_wait(struct userfs_call *call, int seconds);
 static int fake_answer(struct userfs_call *call, int error);
 static int fake_lookup_path(struct userfs_session *session, const char *path, uint64_t *node, struct userfs_attr *attr);
 static void fake_snapshot(struct fake_content *content);
+static int fake_removal(struct userfs_session *session, struct userfs_call *call, int folder);
 static void fake_verify(struct userfs_session *session, struct fake_content *content);
 static struct fake_content *fake_find_content(struct userfs_session *session, uint64_t content);
 static int fake_fetch_range(struct userfs_session *session, struct fake_content *content, uint64_t offset, uint64_t length);
@@ -865,6 +866,24 @@ fake_create(
 	return fake_open(session, path, 0U, file);
 }
 
+/* The answer to UNLINK or RMDIR names the node whose name went. */
+static int
+fake_removal(
+	struct userfs_session *session,
+	struct userfs_call *call,
+	int folder)
+{
+	int error;
+
+	fake_queue(session, call);
+	error = fake_wait(call, FAKE_ANSWER_SECONDS);
+	if (error == 0 && (call->attr.node == USERFS_ROOT_NODE || call->attr.node == 0ULL ||
+	    (S_ISDIR(call->attr.mode) != 0) != (folder != 0)))
+		fake_violation("a removal answered with another node");
+	fake_call_free(call);
+	return error;
+}
+
 int
 fake_mkdir(
 	struct userfs_session *session,
@@ -900,7 +919,7 @@ fake_unlink(
 	call = fake_call_new(session, USERFS_UNLINK);
 	call->node = directory;
 	memcpy(call->name, name, sizeof(call->name));
-	return fake_simple(session, call);
+	return fake_removal(session, call, 0);
 }
 
 int
@@ -919,7 +938,7 @@ fake_rmdir(
 	call = fake_call_new(session, USERFS_RMDIR);
 	call->node = directory;
 	memcpy(call->name, name, sizeof(call->name));
-	return fake_simple(session, call);
+	return fake_removal(session, call, 1);
 }
 
 int

@@ -72,6 +72,10 @@ void cl_mount_write_stop(struct cl_mount *mount);
 int cl_mount_setattr(void *context, struct userfs_call *call, uint64_t node, uint32_t flags, const struct userfs_attr *attr);
 int cl_mount_modify(void *context, struct userfs_call *call, uint64_t node, uint64_t content);
 int cl_mount_create(void *context, struct userfs_call *call, uint64_t directory, const char *name, uint32_t mode);
+int cl_mount_mkdir(void *context, struct userfs_call *call, uint64_t directory, const char *name, uint32_t mode);
+int cl_mount_unlink(void *context, struct userfs_call *call, uint64_t directory, const char *name);
+int cl_mount_rmdir(void *context, struct userfs_call *call, uint64_t directory, const char *name);
+int cl_mount_rename_call(void *context, struct userfs_call *call, uint64_t from, const char *name, uint64_t to, const char *new_name, uint32_t flags);
 int cl_mount_truncate_ready(struct cl_mount *mount, uint64_t node);		/* before choosing, with no content of the node */
 int cl_mount_truncate(struct cl_mount *mount, struct cl_open *open_content);	/* choosing held: an empty file of its own */
 void cl_mount_write_closed(struct cl_mount *mount, uint64_t file, int64_t modified);	/* the RELEASE's time */
