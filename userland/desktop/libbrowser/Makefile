@@ -12,6 +12,9 @@ ifneq ($(LIBBROWSER_HEAP),old)
 STANDALONE_SHLIB_CFLAGS += -DVM_HEAP_NEW=1
 endif
 
+# Sums of a page's extreme lengths may leave an int's range: they wrap, rather than let the compiler assume they never do.
+STANDALONE_SHLIB_CFLAGS += -fwrapv
+
 LIBBROWSER_IMAGE_DATA := \
 	/usr/share/licenses/browser/WHATWG-entities=userland/base/licenses/browser/WHATWG-entities \
 	/usr/share/licenses/browser/WHATWG-encoding=userland/base/licenses/browser/WHATWG-encoding \
