@@ -1,15 +1,22 @@
 #!/usr/bin/python3
 # A fake of Microsoft Graph's calendars for tests/online-fake/server.py: the
 # list of calendars, paged with a link, the calendar view of one calendar,
-# whole or as a delta, and one event by its id, with the header a real request
-# needs.  Series are expanded on the clock of their zone.  A rule of the
-# server's plan may give "next_link" to send another next link.
+# whole or as a delta, one event by its id and a new event of a calendar,
+# with the header a real request needs.  Series are expanded on the clock of
+# their zone.  A rule of the server's plan may give "next_link" to send another
+# next link.
 #
 # Data: {"calendars":[...], "page_size": N, "events":[{"id", "calendar",
 # "type": "single"|"series", "subject", "location", "start", "end", "zone",
 # "all_day", "rule": {"pattern","range"}, "changes": {"YYYY-MM-DD": {...}},
 # "cancelled": ["YYYY-MM-DD"], "fields": {...}, "body_size": N}],
-# "master_in_delta": true, "no_delta": ["calendar id"], "page": N}.
+# "master_in_delta": true, "no_delta": ["calendar id"], "page": N,
+# "repeat": "same"|"conflict"|"forget"}.
+#
+# A new event with the transactionId of one made before is answered with that
+# one ("same"), refused with 409 ("conflict") or made a second time
+# ("forget").  get_stats gives the events made and the requests that repeated
+# a mark, get_data the bodies received and the mails sent to other people.
 #
 # Delta links carry "<generation>.<number>.<start>.<end>", next links
 # "<generation>.<snapshot>.<position>"; "expire_marks" starts a new
@@ -27,6 +34,10 @@ import zoneinfo
 JSON_HEADERS = {"Content-Type": "application/json"}
 UTC = datetime.timezone.utc
 DAY_NAMES = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+# The zones a request may name, and the names they are counted by.
+ZONES = {"UTC": "UTC", "Tokyo Standard Time": "Asia/Tokyo", "Romance Standard Time": "Europe/Paris",
+         "Eastern Standard Time": "America/New_York", "Asia/Tokyo": "Asia/Tokyo"}
 
 
 def reply(status, value):
@@ -97,6 +108,12 @@ class CalendarStore:
         self.generation = 1
         self.snapshots = {}
         self.snapshot_count = 0
+        self.repeat = "same"
+        self.marks = {}
+        self.bodies = []
+        self.mails = {}
+        self.created = 0
+        self.duplicates = 0
 
     def load(self, data):
         with self.lock:
@@ -106,6 +123,12 @@ class CalendarStore:
             self.master_in_delta = bool(data.get("master_in_delta", True))
             self.no_delta = list(data.get("no_delta", []))
             self.page = int(data.get("page", 0))
+            self.repeat = data.get("repeat", "same")
+            self.marks = {}
+            self.bodies = []
+            self.mails = {}
+            self.created = 0
+            self.duplicates = 0
             self.log = []
             self.snapshots = {}
             self.generation += 1
@@ -166,7 +189,8 @@ class CalendarStore:
         zone = event.get("zone", "UTC")
         all_day = bool(event.get("all_day", False))
         element = {"id": element_id, "@odata.etag": "W/\"e\"", "isAllDay": all_day,
-                   "originalStartTimeZone": zone, "originalEndTimeZone": zone,
+                   "originalStartTimeZone": event.get("zone_label", zone),
+                   "originalEndTimeZone": event.get("zone_label", zone),
                    "isOrganizer": True}
         if all_day:
             element["start"] = graph_time(start)
@@ -209,6 +233,8 @@ class CalendarStore:
             finish = local(change.get("end", (begin + length).isoformat()))
         element = self.base_element(event, begin, finish, self.turn_id(event, day))
         element["seriesMasterId"] = event["id"]
+        if "transactionId" in event.get("fields", {}):
+            element["transactionId"] = event["fields"]["transactionId"]
         if event.get("all_day", False):
             element["originalStart"] = stamp(original)
         else:
@@ -341,6 +367,53 @@ class CalendarStore:
             return reply(200, self.master_element(event))
         return reply(200, self.single_element(event))
 
+    def create(self, req, calendar_id):
+        """A new event of a calendar, from the body of a request."""
+        if not req["headers"].get("content-type", "").startswith("application/json"):
+            return error_reply(415, "unsupportedMediaType")
+        if not any(entry["id"] == calendar_id for entry in self.calendars):
+            return error_reply(404, "ErrorItemNotFound")
+        body = json.loads(req["body"].decode("utf-8"))
+        start = body["start"]
+        end = body["end"]
+        zone = ZONES.get(start.get("timeZone"))
+        if zone is None or end.get("timeZone") not in ZONES:
+            return error_reply(400, "ErrorTimeZone")
+        rule = body.get("recurrence")
+        if rule and rule["range"]["startDate"] != start["dateTime"][:10]:
+            return error_reply(400, "ErrorRecurrenceStart")
+        self.bodies.append(body)
+        if body.get("attendees"):
+            self.mails["create"] = self.mails.get("create", 0) + len(body["attendees"])
+        mark = body.get("transactionId")
+        if mark in self.marks and self.repeat != "forget":
+            self.duplicates += 1
+            if self.repeat == "conflict":
+                return error_reply(409, "ErrorIrresolvableConflict")
+            return reply(201, self.element_of(self.events[self.marks[mark]]))
+        self.created += 1
+        fields = {"body": body.get("body", {"contentType": "text", "content": ""})}
+        for key in ("transactionId", "isReminderOn", "reminderMinutesBeforeStart"):
+            if key in body:
+                fields[key] = body[key]
+        event = {"id": f"AAMkNew{self.created}", "calendar": calendar_id,
+                 "type": "series" if rule else "single", "subject": body.get("subject", ""),
+                 "location": body.get("location", {}).get("displayName", ""), "zone": zone,
+                 "zone_label": start["timeZone"], "start": start["dateTime"], "end": end["dateTime"],
+                 "all_day": bool(body.get("isAllDay", False)), "fields": fields}
+        if rule:
+            event["rule"] = rule
+        self.events[event["id"]] = event
+        if mark:
+            self.marks[mark] = event["id"]
+        self.note(calendar_id, self.element_ids(event))
+        return reply(201, self.element_of(event))
+
+    def element_of(self, event):
+        if event.get("type") == "series":
+            return self.master_element(event)
+        return self.single_element(event)
+
     def list_calendars(self, req):
         port = req["port"]
         query = req["query"]
@@ -362,6 +435,10 @@ class CalendarStore:
             return None
         if 'IdType="ImmutableId"' not in req["headers"].get("prefer", ""):
             return error_reply(400, "badPrefer")
+        made = re.match(r"^/v1\.0/me/calendars/([^/]+)/events$", path)
+        if req["method"] == "POST" and made:
+            with self.lock:
+                return self.create(req, urllib.parse.unquote(made.group(1)))
         if req["method"] != "GET":
             return error_reply(501, "notSupported")
         with self.lock:
@@ -394,3 +471,13 @@ def change(payload):
 
 def handle(req):
     return STORE.handle(req)
+
+
+def get_stats():
+    with STORE.lock:
+        return {"created": STORE.created, "duplicate_creates": STORE.duplicates}
+
+
+def get_data():
+    with STORE.lock:
+        return {"bodies": STORE.bodies, "mails": STORE.mails}
