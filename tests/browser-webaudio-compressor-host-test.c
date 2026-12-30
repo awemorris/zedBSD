@@ -477,7 +477,7 @@ model_reset(
 	model->channels = 1;
 }
 
-/* The curve in decibels, as the table of the request gives it. */
+/* The curve in decibels: unchanged, then the quadratic knee, then the slope 1/ratio. */
 static double
 model_curve(
 	const struct model *model,
@@ -519,12 +519,14 @@ model_frame(
 	double level;
 	double shaped;
 	double makeup;
+	double magnitude;
 	uint32_t channel;
 
 	loudest = 0.0;
 	for (channel = 0; channel < model->channels; channel++) {
-		if (fabs(in[channel]) > loudest)
-			loudest = fabs(in[channel]);
+		magnitude = fabs(in[channel]);
+		if (magnitude > loudest)
+			loudest = magnitude;
 	}
 	shaped = 1.0;
 	if (loudest > 0.0) {
@@ -591,6 +593,7 @@ run(
 	double in[2];
 	double out[2];
 	double wanted;
+	double off;
 	uint64_t start;
 	uint32_t quantum;
 	uint32_t frame;
@@ -611,12 +614,14 @@ run(
 			model_frame(model, in, out);
 			for (channel = 0; channel < channels; channel++) {
 				wanted = out[channel];
-				if (!(fabs((double)probe_samples[channel][frame] - wanted) <= 1.0e-6 + 1.0e-6 * fabs(wanted)))
+				off = fabs((double)probe_samples[channel][frame] - wanted);
+				if (!(off <= 1.0e-6 + 1.0e-6 * fabs(wanted)))
 					same = 0;
 			}
 		}
 		reduction = webaudio_compressor_reduction(compressor);
-		if (!(fabs((double)reduction - 20.0 * log10(model->gain)) <= 1.0e-4))
+		off = fabs((double)reduction - 20.0 * log10(model->gain));
+		if (!(off <= 1.0e-4))
 			same = 0;
 	}
 	return same;
@@ -631,6 +636,7 @@ render(
 	float right[WEBAUDIO_QUANTUM];
 	float *channels[2];
 	float loudest;
+	float magnitude;
 	uint32_t channel;
 	uint32_t frame;
 
@@ -640,8 +646,9 @@ render(
 	loudest = 0.0f;
 	for (channel = 0; channel < 2U; channel++) {
 		for (frame = 0; frame < WEBAUDIO_QUANTUM; frame++) {
-			if (fabsf(probe_samples[channel][frame]) > loudest)
-				loudest = fabsf(probe_samples[channel][frame]);
+			magnitude = fabsf(probe_samples[channel][frame]);
+			if (magnitude > loudest)
+				loudest = magnitude;
 		}
 	}
 	return loudest;
@@ -694,6 +701,7 @@ check_late(
 	struct webaudio_node *source;
 	struct model model;
 	double wanted;
+	double off;
 	uint32_t which;
 	uint32_t quantum;
 	uint32_t frame;
@@ -715,7 +723,8 @@ check_late(
 				at = quantum * WEBAUDIO_QUANTUM + frame;
 				sample = probe_samples[0][frame];
 				if (at == lates[which]) {
-					if (!(fabs((double)sample - wanted) <= 1.0e-7))
+					off = fabs((double)sample - wanted);
+					if (!(off <= 1.0e-7))
 						ok = 0;
 				} else if (sample != 0.0f) {
 					ok = 0;
@@ -834,6 +843,7 @@ check_quiet_and_ratio(
 	uint32_t quantum;
 	uint32_t frame;
 	uint64_t at;
+	float wanted;
 	int same;
 
 	signal_of = signal_tone;
@@ -857,9 +867,10 @@ check_quiet_and_ratio(
 		(void)render(graph);
 		for (frame = 0; frame < WEBAUDIO_QUANTUM; frame++) {
 			at = (uint64_t)quantum * WEBAUDIO_QUANTUM + frame;
-			if (at >= LATE && probe_samples[0][frame] != signal_tone(0, at - LATE))
-				same = 0;
-			if (at < LATE && probe_samples[0][frame] != 0.0f)
+			wanted = 0.0f;
+			if (at >= LATE)
+				wanted = signal_tone(0, at - LATE);
+			if (probe_samples[0][frame] != wanted)
 				same = 0;
 		}
 	}
@@ -912,6 +923,7 @@ check_curve(
 	double measured;
 	double previous;
 	double step;
+	double off;
 	uint32_t which;
 	int agrees;
 	int rises;
@@ -928,7 +940,8 @@ check_curve(
 		previous = -1.0e9;
 		for (level = -60.0; level <= 0.0; level += 0.5) {
 			measured = curve_measured((float)level, sets[which][0], sets[which][1], sets[which][2]);
-			if (!(fabs(measured - model_curve(&model, level)) <= 1.0e-3))
+			off = fabs(measured - model_curve(&model, level));
+			if (!(off <= 1.0e-3))
 				agrees = 0;
 			if (previous > -1.0e8) {
 				step = measured - previous;
@@ -1024,6 +1037,7 @@ check_tail(
 	struct model model;
 	double in;
 	double out;
+	double short_of;
 	float after[2][WEBAUDIO_QUANTUM];
 	float *channels[2];
 	uint32_t quantum;
@@ -1062,7 +1076,8 @@ check_tail(
 			quiet = 0;
 		else
 			quiet += WEBAUDIO_QUANTUM;
-		if (quiet >= LATE && fabs(1.0 - model.gain) < 1.0e-4) {
+		short_of = 1.0 - model.gain;
+		if (quiet >= LATE && short_of < 1.0e-4) {
 			wanted = quantum;
 			break;
 		}

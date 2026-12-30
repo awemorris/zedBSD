@@ -217,6 +217,8 @@ compressor_process(
 	if (!finite) {
 		compressor_reset(compressor);
 		webaudio_bus_silence(output);
+
+		/* A node that lingered has nothing left to give. */
 		if (node->lingering)
 			webaudio_graph_finish(node);
 		return;
@@ -388,6 +390,7 @@ compressor_run(
 			*held = sample;
 		}
 
+		/* The ring's next frame, from its start again after its end. */
 		compressor->position++;
 		if (compressor->position == compressor->length)
 			compressor->position = 0;
@@ -465,6 +468,7 @@ compressor_hear(
 
 	/* A node with nothing left starts from nothing the next time. */
 	if (compressor->quiet >= compressor->length && settled) {
+		/* A node that lingered ends; one that never did has nothing to end. */
 		if (compressor->node.lingering) {
 			compressor_reset(compressor);
 			webaudio_graph_finish(&compressor->node);
