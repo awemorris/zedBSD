@@ -1332,6 +1332,7 @@ layout_multicol_cut(
 	}
 
 	/* Each run is cut, then what spans the columns after it is laid out across them. */
+	box->multicol_used = 0;
 	cursor = 0;
 	below = 0;
 	spanned = 0;
@@ -1349,6 +1350,8 @@ layout_multicol_cut(
 		error = multicol_pack(&run, limit, &pieces, &used, &made->height, NULL);
 		if (error != 0)
 			goto done;
+		if (box->multicol_used < used)
+			box->multicol_used = used;
 
 		/* Balanced columns are no shorter than their share of the flow with the margin that ends it. */
 		if (balance && definite < 0 && made->count > 0) {

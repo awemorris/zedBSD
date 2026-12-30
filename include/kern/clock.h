@@ -145,6 +145,24 @@ kern_clock_getres(
 	struct timespec *result);
 
 /*
+ * Reads the processor time of the calling process (tid 0) or of one of its
+ * threads.  Gives EINVAL without a counter, and ESRCH for no such thread.
+ * The thread number is a tid_t, written as its type so that a host build of
+ * this header needs no tid_t.
+ */
+int
+kern_clock_cpu_time(
+	int32_t tid,
+	struct timespec *result);
+
+/* Converts counts of the monotonic counter to units of 1/rate second; false without a counter. */
+bool
+kern_clock_counts_to_rate(
+	uint64_t counts,
+	uint64_t rate,
+	uint64_t *result);
+
+/*
  * Read the monotonic counter and its frequency.
  *
  * The epoch is unspecified; only differences between samples are

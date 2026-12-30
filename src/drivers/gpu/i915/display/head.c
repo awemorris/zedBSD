@@ -109,6 +109,9 @@ enum i915_head_claim_way {
 	I915_HEAD_CLAIM_LIMIT
 };
 
+/* A head that did not come up this many times in a row is latched limited. */
+#define I915_HEAD_LIGHT_FAILURES	2U
+
 static int i915_head_light(struct i915_display *display);
 static int i915_head_light_once(struct i915_display *display, int *enable_rc);
 static int i915_head_buffers(struct i915_display *display);
@@ -250,6 +253,10 @@ drv_i915_head_claim(
 		kern_logf("i915: display head: claim of connector %u refused: a second output is shown already (the limit of outputs shown at once)\n", connector);
 		return ENOSPC;
 	}
+
+	/* Another connector, or the same one plugged again, starts its lighting failures over. */
+	if (head->connector != connector || head->generation != generation)
+		head->light_failures = 0U;
 
 	head->owner = session;
 	head->lease = *lease;
@@ -485,6 +492,51 @@ drv_i915_head_connector_state(
 }
 
 /*
+ * Reports the head's present mode when the connector is the head: its size
+ * and its refresh in millihertz.  0, or ENOENT when the connector is not
+ * the head.
+ */
+int
+drv_i915_head_mode(
+	struct i915_display *display,
+	unsigned connector,
+	uint32_t *width,
+	uint32_t *height,
+	uint32_t *refresh_millihz)
+{
+	struct i915_display_head *head;
+	struct i915_display_mode mode;
+	uint64_t pixels;
+	unsigned long irq;
+	int claimed;
+
+	head = &display->head;
+
+	/* The mode as the claim or the last present left it. */
+	irq = spin_lock_irqsave(&display->device->irq_lock);
+
+	claimed = head->claimed != 0 && head->connector == connector;
+	mode = head->output.mode;
+
+	spin_unlock_irqrestore(&display->device->irq_lock, irq);
+
+	/* Not the head's connector. */
+	if (!claimed)
+		return ENOENT;
+
+	/* The size, and the refresh its clock and totals give. */
+	pixels = (uint64_t)mode.htotal * mode.vtotal;
+	*width = mode.hdisplay;
+	*height = mode.vdisplay;
+	*refresh_millihz = 0U;
+	if (pixels != 0U)
+		*refresh_millihz = (uint32_t)(((uint64_t)mode.clock_khz * 1000000ULL + pixels / 2U) / pixels);
+
+	/* Succeeded: the head's mode. */
+	return 0;
+}
+
+/*
  * Gives the pipes besides the resident output's that the resident run is
  * to leave DBUF room for: BIT(the claimed head's pipe) while the head may
  * be lit (i915_head_may_light_locked), else 0.  Runs on the worker as the
@@ -584,8 +636,9 @@ drv_i915_head_needs_relight(
  * Shows one frame of the head from inside the window, lighting the head
  * first when it is not lit: a CPU copy, or the GPU copy the frame's
  * builder makes, into the back buffer, then a flip on the head's screen.
- * Returns 0, ENXIO when the head cannot be lit (it is latched limited) or
- * is not claimed, or EIO when the copy or the flip failed.
+ * Returns 0, ENXIO when the head cannot be lit (after two failures in a
+ * row it is latched limited) or is not claimed, or EIO when the copy or the
+ * flip failed.
  */
 int
 drv_i915_head_frame(
@@ -778,7 +831,7 @@ drv_i915_head_resume(
 /*
  * Lights the head: its run once, and at a lower DP link while the link
  * does not train (a bounded number of times).  A head that does not come
- * up is latched limited.  Returns 0, or ENXIO.
+ * up twice in a row is latched limited.  Returns 0, or ENXIO.
  */
 static int
 i915_head_light(
@@ -820,11 +873,19 @@ i915_head_light(
 			break;
 	}
 
-	/* A head that did not come up is the limit until the topology moves. */
+	/*
+	 * One failure leaves the head claimed, so that a change of mode can be
+	 * undone; a second in a row is the limit until the topology moves.
+	 */
 	if (error != 0) {
-		drv_i915_head_limit(display, "it could not be lit");
+		head->light_failures++;
+		if (head->light_failures >= I915_HEAD_LIGHT_FAILURES)
+			drv_i915_head_limit(display, "it could not be lit");
+		else
+			kern_logf("i915: display head: connector %u could not be lit; it may be lit once more\n", head->connector);
 		return ENXIO;
 	}
+	head->light_failures = 0U;
 
 	/* Succeeded: the head is lit; the DBUF state it left shows that both pipes have their share. */
 	i915_head_log_dbuf(display, "lit");

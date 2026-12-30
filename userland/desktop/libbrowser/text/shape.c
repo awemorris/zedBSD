@@ -39,6 +39,7 @@
 
 #include <string.h>
 
+static void shape_alternate(struct text_system *system, const struct text_font *font, struct text_glyph *glyph);
 static void shape_order_begin(struct text_shape_walk *walk, uint32_t code_point);
 static void shape_order_glyph(struct text_shape_walk *walk, struct text_shaped *shaped);
 static int shape_arabic(struct text_shape_walk *walk, struct text_shaped *shaped, uint32_t code_point);
@@ -208,6 +209,10 @@ text_shaped_glyph(
 	}
 	walk->next_code_point = 0;
 
+	/* The room of its ink alone, when the font is asked for that. */
+	if (walk->font->palt)
+		shape_alternate(walk->system, walk->font, glyph);
+
 	/* A part of a sign, and the last character of the text, have none after them to be kerned with. */
 	after = shaped->offset + shaped->units;
 	if (shaped->tail || after >= walk->length)
@@ -239,13 +244,23 @@ text_kern_before(
 {
 	struct text_face *face;
 	float size;
+	int orientation;
 	int error;
 
 	/* Only a glyph of an open face whose file has kerning; the letters set from the right are left alone. */
-	if (font->no_kern || glyph->index == 0 || glyph->face < 0 || glyph->face >= TEXT_FACES)
+	if (font->no_kern == TEXT_KERN_NONE || glyph->index == 0 || glyph->face < 0 || glyph->face >= TEXT_FACES)
 		return 0;
 	if (next >= 0x0590U && next < 0x0900U)
 		return 0;
+
+	/* Of vertical text only the characters that are turned are kerned. */
+	if (font->no_kern == TEXT_KERN_TURNED) {
+		orientation = text_orientation(next);
+		if (orientation != TEXT_ORIENTATION_R)
+			return 0;
+	}
+
+	/* The kerning of the face's file. */
 	face = &system->faces[glyph->face];
 	if (!text_face_open(system, glyph->face) || face->bytes == NULL)
 		return 0;
@@ -265,6 +280,33 @@ text_kern_before(
 	/* What the file says of the two, at the size the face is drawn at. */
 	size = text_face_size(system, glyph->face, font);
 	return text_kern_units(face->bytes, glyph->index, other->index, size);
+}
+
+/* Sets a glyph in its proportional alternate, when the file of its face has one: where it is drawn, and its advance. */
+static void
+shape_alternate(
+	struct text_system *system,
+	const struct text_font *font,
+	struct text_glyph *glyph)
+{
+	struct text_face *face;
+	int32_t place;
+	int32_t advance;
+	float size;
+
+	/* Only a glyph of an open face. */
+	if (glyph->index == 0 || glyph->face < 0 || glyph->face >= TEXT_FACES)
+		return;
+	face = &system->faces[glyph->face];
+	if (!text_face_open(system, glyph->face) || face->bytes == NULL)
+		return;
+	text_tables_read(system, face);
+
+	/* What the file says of it, at the size the face is drawn at. */
+	size = text_face_size(system, glyph->face, font);
+	text_palt_units(face->bytes, glyph->index, size, &place, &advance);
+	glyph->place_units = place;
+	glyph->advance_units += advance;
 }
 
 /*

@@ -224,6 +224,9 @@ struct text_adjust {
 	float weight;
 };
 
+/* How many metrics a face's ratios are kept for (those of text_font_adjust). */
+#define TEXT_FONT_ADJUSTS	5
+
 /*
  * One font file and its face.
  */
@@ -283,6 +286,9 @@ struct text_face {
 	const struct text_bytes *upright_bytes;
 	int upright_ascent;
 	int upright_height;
+	/* The font file its ratios of the metrics to the em were measured from (NULL before), and those ratios (text_face_aspect). */
+	const struct text_bytes *aspect_bytes;
+	float aspects[TEXT_FONT_ADJUSTS];
 };
 
 /* A range of code points, first to last inclusive. */
@@ -389,9 +395,29 @@ struct text_chain {
  * letter (the extra spacing after each grapheme cluster of a form control's
  * text, in 1/64 pixels; 0 for page text, ignored by shaping and the glyph
  * cache), and whether its glyphs lean (an italic or oblique style), which
- * those of a face declared as italic do not do again, and whether its pairs of
- * glyphs are not kerned (no_kern).
+ * those of a face declared as italic do not do again, and which of its pairs of
+ * glyphs are not kerned (no_kern): none of them (TEXT_KERN_ALL), all, or those
+ * whose second character stands upright in a vertical line, whose kerning
+ * across the line says nothing of the room along it.  And whether its
+ * full-width glyphs are set in the room their ink needs (palt, the font
+ * feature).  With a size adjustment (font_adjust_metric, text_font_adjust),
+ * each face draws at the size that makes its metric font_adjust times the
+ * font's size, in place of its size-adjust.
  */
+#define TEXT_KERN_ALL		0
+#define TEXT_KERN_NONE		1
+#define TEXT_KERN_TURNED	2
+
+/* What of a face a size adjustment holds to a share of the font's size (font-size-adjust; the order of css_font_adjust). */
+enum text_font_adjust {
+	TEXT_FONT_ADJUST_NONE,
+	TEXT_FONT_ADJUST_EX_HEIGHT,
+	TEXT_FONT_ADJUST_CAP_HEIGHT,
+	TEXT_FONT_ADJUST_CH_WIDTH,
+	TEXT_FONT_ADJUST_IC_WIDTH,
+	TEXT_FONT_ADJUST_IC_HEIGHT
+};
+
 struct text_font {
 	int face;
 	int composite;
@@ -404,6 +430,9 @@ struct text_font {
 	int letter;
 	int slant;
 	int no_kern;
+	int palt;
+	int font_adjust_metric;
+	float font_adjust;
 };
 
 /*
@@ -430,6 +459,8 @@ struct text_metrics {
  * glyph names that face (the number of the declared face plus one; 0 for
  * none).  bold tells whether the glyph is drawn bold (from its face's bold
  * companion, or emboldened), and slant whether it is drawn leaning.
+ * place_units is how far right of the pen it is drawn, in 1/64 pixels, which
+ * text_shaped_glyph sets (text_glyph: 0).
  */
 struct text_glyph {
 	int face;
@@ -439,6 +470,7 @@ struct text_glyph {
 	unsigned index;
 	int advance;
 	int32_t advance_units;
+	int32_t place_units;
 	int width;
 	int height;
 	int left;
@@ -458,7 +490,7 @@ struct text_glyph {
  */
 struct text_glyph_l1_slot {
 	uint64_t key;
-	unsigned look;
+	uint64_t look;
 	int used;
 	struct text_glyph glyph;
 };
@@ -591,6 +623,8 @@ struct text_bytes *text_face_bytes(const struct text_system *system, int face);
 void text_bytes_release(struct text_bytes *bytes);
 void text_face_adjust(const struct text_system *system, int face, struct text_adjust *adjust);
 float text_face_size(const struct text_system *system, int face, const struct text_font *font);
+/* Reports a face's ratio of a metric (text_font_adjust) to its em (always above 0). */
+float text_face_aspect(const struct text_system *system, int face, int metric);
 int text_system_use_face(struct text_system *system, int face, struct text_bytes *bytes, const struct text_adjust *adjust, int *changed);
 
 /* The most bytes a text system's cached glyphs hold before text_system_trim forgets them all. */
@@ -814,6 +848,7 @@ void text_tables_read(const struct text_system *system, struct text_face *face);
 /* The kerning of a font file (kern.c). */
 void text_kern_read(struct text_bytes *bytes);
 int32_t text_kern_units(const struct text_bytes *bytes, unsigned first, unsigned second, float size);
+void text_palt_units(const struct text_bytes *bytes, unsigned glyph, float size, int32_t *place, int32_t *advance);
 
 /* The glyphs of a text (shape.c). */
 void text_shape_begin(struct text_shape_walk *walk, struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t start, size_t end, unsigned joins);

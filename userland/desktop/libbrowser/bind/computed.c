@@ -1035,6 +1035,9 @@ static const char *const computed_unicode_bidis[] = { "normal", "embed", "isolat
 /* The writing mode names, by enum css_writing_mode. */
 static const char *const computed_writing_modes[] = { "horizontal-tb", "vertical-lr", "vertical-rl" };
 
+/* What a computed font-size-adjust writes before its ratio, by enum css_font_adjust (none, and the default ex-height: nothing). */
+static const char *const computed_font_adjusts[] = { "", "", "cap-height ", "ch-width ", "ic-width ", "ic-height " };
+
 /* The kerning names, by enum css_font_kerning. */
 static const char *const computed_font_kernings[] = { "auto", "normal", "none" };
 
@@ -5685,18 +5688,15 @@ computed_write_keyword(
 		}
 		break;
 	case COMPUTED_FONT_SIZE_ADJUST:
-		if (style->font_size_adjust != NULL) {
-			size_t si;
-			uint16_t su;
-
-			error = 0;
-			for (si = 0; si < style->font_size_adjust->length && error == 0; si++) {
-				su = vm_string_at(style->font_size_adjust, si);
-				error = wb_units_append(out, &su, 1U);
-			}
-		} else {
+		/* none, or the metric (ex-height unnamed) and the ratio. */
+		if (style->font_adjust_metric == CSS_FONT_ADJUST_NONE) {
 			error = computed_ascii("none", out);
+		} else {
+			error = computed_ascii(computed_font_adjusts[style->font_adjust_metric], out);
+			if (error == 0)
+				error = computed_number(style->font_adjust, out);
 		}
+
 		break;
 	case COMPUTED_FONT_STYLE:
 		/* The keyword, and for oblique the angle when one was given. */

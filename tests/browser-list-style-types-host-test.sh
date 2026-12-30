@@ -118,7 +118,7 @@ TEXT
 
 timeout 60 "$browser" --dump=paint --width=400 --height=900 "$work/test.html" > "$work/dump.txt" 2>&1
 grep -o 'TYPE .*' "$work/dump.txt" > "$work/actual"
-sed -n 's/^text .* "\(.*\)"$/MARK \1/p' "$work/dump.txt" >> "$work/actual"
+sed -n -e 's/^text .* "\(.*\)"$/MARK \1/p' -e 's/^rect .* #ff000000 radius .*/MARK •/p' "$work/dump.txt" >> "$work/actual"
 if diff -u "$work/expected" "$work/actual"; then
 	echo "$name: PASS"
 	exit 0

@@ -14,7 +14,7 @@
  * DVI mode.  The firmware's output on another interface is not lit by this
  * driver: the display is left as the firmware left it.  display= no longer
  * chooses.  display.mode=WxH[@R] picks the HDMI mode; without it the
- * sink's EDID picks its preferred mode.
+ * sink's EDID picks the default of the connector's modes (output-modes.c).
  */
 
 #ifndef DRIVERS_GPU_I915_DISPLAY_OUTPUT_H
@@ -23,6 +23,9 @@
 #include "internal.h"
 #include "output-timing.h"
 #include "hpd.h"
+
+/* The reference clock the port PLLs are planned from when the CDCLK state has none (kHz, non-SSC). */
+#define I915_OUTPUT_REF_KHZ		38400
 
 /* The panel's pipe when the firmware did not light it: pipe A. */
 #define I915_OUTPUT_PANEL_PIPE		0U
@@ -101,5 +104,8 @@ int drv_i915_output_link_hdmi(const struct i915_xd_platform *platform, unsigned 
 
 /* Plans the link and the M/N of an external DisplayPort mode within the fallback's limits (0: none): 0, EINVAL or ENOSPC. */
 int drv_i915_output_link_dp(const struct i915_xd_platform *platform, unsigned ddi, const struct i915_display_mode *mode, const struct i915_xd_dp_probe *sink, int max_rate_khz, int max_lanes, uint32_t ref_khz, struct i915_display_link *link);
+
+/* Reads display.mode=: 0 with the wanted size and rate (all 0 when not given), or EINVAL. */
+int drv_i915_output_wanted_mode(uint32_t *width, uint32_t *height, uint32_t *refresh_hz);
 
 #endif /* DRIVERS_GPU_I915_DISPLAY_OUTPUT_H */

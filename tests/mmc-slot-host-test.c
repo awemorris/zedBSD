@@ -611,6 +611,28 @@ test_partitions(
 	step_after(5000);
 	check(reloads == 2U, "partitions: and then once more only");
 
+	/* A table the card gives an error for is tried three times. */
+	reset();
+	register_slot(0);
+	units[0].check_result = ENXIO;
+	step_after(5000);
+	units[0].check_result = 0;
+	reload_result = EIO;
+	for (i = 0; i < 20U; i++)
+		step_after(5000);
+	check(reloads == 3U, "partitions: a table that cannot be read is given up");
+	check(mmc_slots[0].disk != NULL, "partitions: the disk without its table stays");
+
+	/* The next card's table is tried afresh. */
+	units[0].check_result = ENXIO;
+	step_after(5000);
+	units[0].check_result = 0;
+	reload_result = 0;
+	reloads = 0;
+	step_after(5000);
+	step_after(5000);
+	check(reloads == 1U, "partitions: the next card's table is read");
+
 	/* A table already published is left alone. */
 	reset();
 	register_slot(0);

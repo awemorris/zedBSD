@@ -2139,7 +2139,7 @@ page_start_scripts(
 	host.snap_place = page_snap_place;
 	host.scroll_rest = page_snap_rest;
 	host.scroll_script = page_scroll_motion_script;
-	host.scroll_motion = page_scroll_motion_step;
+	host.scroll_motion = page_motion_step;
 	host.rendering = page_rendering;
 	host.yield = page_yield;
 	host.frame_count = page_frame_count;

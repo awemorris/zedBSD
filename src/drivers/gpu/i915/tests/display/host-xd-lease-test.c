@@ -16,7 +16,10 @@
  * records, and a flip of an ended lease that latches after the next claim
  * adopts no number of the new lease; the wait answers from the adoption
  * (EAGAIN for a zero timeout, ETIMEDOUT, a latch, a stuck flip); the
- * adoption wait answers at once.  Nothing here presents a frame (the
+ * adoption wait answers at once; a firmware HDMI output left in another
+ * mode goes back to the firmware's mode when no lease holds it, and a mode
+ * that did not light goes back to the one before it, failing the lease.
+ * Nothing here presents a frame (the
  * worker is not modelled): the presentations' records are made with the
  * calls present.c makes.
  *
@@ -70,6 +73,8 @@ static void i915_hl_test_claim(void);
 static void i915_hl_test_adoption(void);
 static void i915_hl_test_wait(void);
 static void i915_hl_test_vblank(void);
+static void i915_hl_test_mode_back(void);
+static void i915_hl_hdmi_output(struct i915_display_output *output, uint16_t width, uint16_t height, int clock_khz, uint16_t htotal, uint16_t vtotal);
 static uint64_t i915_hl_claim(unsigned session, int *error);
 static int i915_hl_release(unsigned session, uint64_t lease);
 static int i915_hl_cursor(unsigned session, uint64_t lease);
@@ -93,6 +98,7 @@ main(void)
 	i915_hl_test_adoption();
 	i915_hl_test_wait();
 	i915_hl_test_vblank();
+	i915_hl_test_mode_back();
 
 	/* Reports the tally. */
 	status = i915_host_report("host_xd_lease_test");
@@ -327,6 +333,80 @@ i915_hl_test_vblank(void)
 
 	/* The panel down again. */
 	i915_hl_display.resident_up = 0;
+}
+
+/* Makes an HDMI output of a mode on connector 1. */
+static void
+i915_hl_hdmi_output(
+	struct i915_display_output *output,
+	uint16_t width,
+	uint16_t height,
+	int clock_khz,
+	uint16_t htotal,
+	uint16_t vtotal)
+{
+	/* An HDMI output on a connector, in the mode's size, clock and totals. */
+	memset(output, 0, sizeof(*output));
+	output->kind = I915_OUTPUT_KIND_HDMI;
+	output->has_connector = 1;
+	output->connector = 1U;
+	output->mode.hdisplay = width;
+	output->mode.vdisplay = height;
+	output->mode.clock_khz = clock_khz;
+	output->mode.htotal = htotal;
+	output->mode.vtotal = vtotal;
+}
+
+/* M1-M5: a changed mode goes back, to the firmware's without a lease, or to the one before it. */
+static void
+i915_hl_test_mode_back(void)
+{
+	struct i915_display_output before;
+	uint64_t lease;
+	unsigned session;
+	int error;
+
+	/* The lease an earlier family left held ends. */
+	for (session = 0U; session < 2U; session++) {
+		if (i915_hl_display.rd.owner == &i915_hl_session[session])
+			(void)i915_hl_release(session, i915_hl_display.rd.lease);
+	}
+
+	/* The firmware's HDMI output at 4K60, shown now at 1080p60, no lease held: 4K comes back. */
+	i915_hl_hdmi_output(&i915_hl_display.gop_output, 3840U, 2160U, 594000, 4400U, 2250U);
+	i915_hl_hdmi_output(&i915_hl_display.output, 1920U, 1080U, 148500, 2200U, 1125U);
+	drv_i915_display_output_back(&i915_hl_device);
+	i915_host_check(i915_hl_display.output.mode.hdisplay == 3840U, "M1: without a lease the firmware's mode comes back");
+
+	/* A lease held keeps the changed mode. */
+	lease = i915_hl_claim(0U, &error);
+	i915_host_check(error == 0, "M2: the lease is claimed");
+	i915_hl_hdmi_output(&i915_hl_display.output, 1920U, 1080U, 148500, 2200U, 1125U);
+	drv_i915_display_output_back(&i915_hl_device);
+	i915_host_check(i915_hl_display.output.mode.hdisplay == 1920U, "M2: a held lease keeps its mode");
+	(void)i915_hl_release(0U, lease);
+
+	/* The panel's output is left alone. */
+	memset(&i915_hl_display.gop_output, 0, sizeof(i915_hl_display.gop_output));
+	memset(&i915_hl_display.output, 0, sizeof(i915_hl_display.output));
+	i915_hl_display.output.mode.hdisplay = 1920U;
+	drv_i915_display_output_back(&i915_hl_device);
+	i915_host_check(i915_hl_display.output.mode.hdisplay == 1920U, "M3: the panel is not changed back");
+
+	/* A mode that did not light goes back to the one before it, and the lease fails. */
+	i915_hl_hdmi_output(&before, 1920U, 1080U, 148500, 2200U, 1125U);
+	i915_hl_hdmi_output(&i915_hl_display.output, 3840U, 2160U, 594000, 4400U, 2250U);
+	i915_hl_display.retime_from = before;
+	i915_hl_display.retimed = 1;
+	drv_i915_display_output_retime_back(&i915_hl_device);
+	i915_host_check(i915_hl_display.output.mode.hdisplay == 1920U && i915_hl_display.retimed == 0 &&
+	    i915_hl_display.window.lease_failed == 1, "M4: the mode before comes back and the lease fails");
+
+	/* The next claim's lease lights an output again. */
+	lease = i915_hl_claim(0U, &error);
+	i915_host_check(error == 0 && i915_hl_display.window.lease_failed == 0 && i915_hl_display.retimed == 0,
+	    "M5: the next claim clears the failure");
+	(void)i915_hl_release(0U, lease);
 }
 
 /* Claims the resident output for a session; returns the lease (0 on failure, with the error). */

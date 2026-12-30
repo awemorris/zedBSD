@@ -89,7 +89,7 @@ static int box_own_effects(struct layout_tree *tree, struct css_style *style);
 static int box_own_shape(struct layout_tree *tree, const struct css_shape **shape);
 static int box_find_layer_images(struct layout_tree *tree, struct layout_box *box);
 static int box_font_memo_holds(const struct layout_font_memo *memo, uint64_t serial, const struct css_style *style, int default_face);
-static int box_font_unkerned(const struct css_style *style);
+static int box_font_feature(const struct css_style *style, const char *name);
 static int box_own_rooms(struct layout_tree *tree, struct layout_box *box, struct css_style *style);
 static int box_intrinsic_unit(int unit);
 static int box_writable(const struct css_style *style, const struct dom_node *node, const struct layout_box *parent, int replaced, int out_of_flow, int floating, int atomic);
@@ -2336,6 +2336,12 @@ layout_measure_font(
 	if (font->language != CSS_LANGUAGE_DEFAULT)
 		picked->japanese = font->language == CSS_LANGUAGE_JAPANESE;
 
+	/* The units are of the adjusted size; the ratio of a face is asked of it with none. */
+	if (font->measure != CSS_FONT_MEASURE_ASPECT) {
+		picked->font_adjust_metric = font->font_adjust_metric;
+		picked->font_adjust = font->font_adjust;
+	}
+
 	/* The families of the list the page's web fonts have draw before the default face, a generic family (NULL) being it. */
 	if (text_family_count(text) != 0) {
 		for (index = 0; index < font->family_count; index++) {
@@ -2417,6 +2423,9 @@ layout_font_measure(
 		if (error == 0)
 			return (float)metrics.ascent;
 		break;
+	case CSS_FONT_MEASURE_ASPECT:
+		/* The ratio of the face that gives the font's measures. */
+		return text_face_aspect(text, picked.face, font->font_adjust_metric);
 	case CSS_FONT_MEASURE_IDEOGRAPH:
 		/* The advance of the ideograph, from the face that has it. */
 		error = text_glyph(text, &picked, 0x6c34U, 0, &glyph);
@@ -2466,37 +2475,72 @@ box_font_memo_holds(
 	return 1;
 }
 
-/* Tells whether a style sets its text without kerning: font-feature-settings names 'kern' as off, or font-kerning is none and it does not name it. */
+/*
+ * Reads what font-feature-settings says of a feature, whose tag is given in
+ * its quotes: the first digit of its value, 1 when it has none, and -1 when
+ * the feature is not named.
+ */
 static int
-box_font_unkerned(
-	const struct css_style *style)
+box_font_feature(
+	const struct css_style *style,
+	const char *name)
 {
-	static const char name[] = "\"kern\"";
 	const struct vm_string *settings;
+	size_t length;
 	size_t at;
 	size_t index;
 
 	/* The last setting of the feature counts; its value is after a space (none: 1). */
 	settings = style->font_feature_settings;
-	at = 0;
-	if (settings != NULL)
-		at = settings->length;
-	while (at > 0) {
-		at--;
-		for (index = 0; index < sizeof(name) - 1U; index++) {
-			if (at + index >= settings->length || vm_string_at(settings, at + index) != (uint16_t)name[index])
+	if (settings == NULL)
+		return -1;
+	length = strlen(name);
+	for (at = settings->length; at > 0; at--) {
+		for (index = 0; index < length; index++) {
+			if (at - 1U + index >= settings->length || vm_string_at(settings, at - 1U + index) != (uint16_t)name[index])
 				break;
 		}
-		if (index < sizeof(name) - 1U)
+		if (index < length)
 			continue;
-		index += at;
+		index += at - 1U;
 		if (index + 1U >= settings->length || vm_string_at(settings, index) != ' ')
-			return 0;
-		return vm_string_at(settings, index + 1U) == '0';
+			return 1;
+		return (int)vm_string_at(settings, index + 1U) - '0';
 	}
 
-	/* The property's word. */
-	return style->font_kerning == CSS_FONT_KERNING_NONE;
+	/* The feature is not named. */
+	return -1;
+}
+
+/*
+ * Gives a font what its style asks of it beyond the choice of a face: whether its pairs are not kerned, whether its
+ * full-width glyphs take the room of their ink, and its size adjustment.
+ */
+void
+layout_font_features(
+	const struct css_style *style,
+	struct text_font *font)
+{
+	int kern;
+	int palt;
+
+	/* font-size-adjust, whose metrics the style and the text count alike (css_font_adjust, text_font_adjust). */
+	font->font_adjust_metric = style->font_adjust_metric;
+	font->font_adjust = style->font_adjust;
+
+	/* What the style names goes before font-kerning. */
+	kern = box_font_feature(style, "\"kern\"");
+	font->no_kern = TEXT_KERN_ALL;
+	if (kern == 0)
+		font->no_kern = TEXT_KERN_NONE;
+	else if (kern < 0 && style->font_kerning == CSS_FONT_KERNING_NONE)
+		font->no_kern = TEXT_KERN_NONE;
+
+	/* The proportional alternates are of horizontal text. */
+	palt = box_font_feature(style, "\"palt\"");
+	font->palt = 0;
+	if (palt > 0 && style->writing_mode == CSS_WRITING_HORIZONTAL_TB)
+		font->palt = 1;
 }
 
 /*
@@ -2523,7 +2567,11 @@ layout_font_of(
 	text_select_font(tree->text, monospace, style->font_size, style->font_weight, font);
 	layout_font_language(style, font);
 	font->slant = style->font_italic;
-	font->no_kern = box_font_unkerned(style);
+	layout_font_features(style, font);
+
+	/* A vertical box, laid out as a horizontal one, has no proportional alternates across the line. */
+	if (tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
+		font->palt = 0;
 
 	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (text_family_count(tree->text) == 0)
@@ -5067,7 +5115,8 @@ box_counter_format(
 
 	switch (counter_style) {
 	case CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO:
-		return box_append_decimal(text, value, 2);
+		/* The sign counts among the two. */
+		return box_append_decimal(text, value, value < 0 ? 1 : 2);
 	case CSS_COUNTER_STYLE_LOWER_ROMAN:
 	case CSS_COUNTER_STYLE_UPPER_ROMAN:
 		if (value < 1 || value > 3999)
@@ -8396,6 +8445,8 @@ box_anonymous_style(
 	style->font_italic = parent->font_italic;
 	style->font_style = parent->font_style;
 	style->font_oblique = parent->font_oblique;
+	style->font_adjust_metric = parent->font_adjust_metric;
+	style->font_adjust = parent->font_adjust;
 	style->generic_family = parent->generic_family;
 	memcpy(style->families, parent->families, sizeof(style->families));
 	style->family_count = parent->family_count;
@@ -8736,12 +8787,15 @@ box_marker_text(
 	/* In a horizontal right-to-left list the marker is in its visual order: the period, the number, and a minus sign at the end. */
 	if (rtl && !ideographic) {
 		error = wb_units_append_code_point(text, '.');
-		if (error == 0 && number < 0 && number != INT_MIN && counter_style == CSS_COUNTER_STYLE_DECIMAL) {
-			error = box_append_decimal(text, -number, 0);
-			if (error == 0)
-				error = wb_units_append_code_point(text, '-');
-		} else if (error == 0) {
-			error = box_counter_format(text, number, counter_style);
+		if (error != 0)
+			return error;
+		length = text->length;
+		error = box_counter_format(text, number, counter_style);
+
+		/* The minus sign goes behind the digits, whatever the style they are of. */
+		if (error == 0 && text->length > length && text->data[length] == '-') {
+			memmove(&text->data[length], &text->data[length + 1U], (text->length - length - 1U) * sizeof(text->data[0]));
+			text->data[text->length - 1U] = '-';
 		}
 		return error;
 	}

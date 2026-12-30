@@ -913,6 +913,10 @@ struct layout_box {
 	int anchored;
 	/* The box its anchor function found (set when anchored): where a sticky anchor's move is followed. */
 	const struct layout_box *anchor_box;
+	/* How many floats the box's context had as the layout of its content started. */
+	size_t floats_before;
+	/* How many columns a multicol container's flow was cut into, those past its end edge too. */
+	int multicol_used;
 	/* A multicol container's flow cut the box between columns (it has more than one fragment). */
 	int fragmented;
 	/* The box of a ::before or ::after pseudo-element (CSS_PSEUDO_ELEMENT_BEFORE or _AFTER), in the element's box; LAYOUT_PSEUDO_CONTENTS for one of an element that has no box. */
@@ -2176,6 +2180,7 @@ int layout_position_box(struct layout_tree *tree, struct layout_box *box);
 /* Scroll containers' offsets (scroll.c): the content of each moves by its scroll, and a box anchored inside one follows it. */
 int layout_scroll_apply(struct layout_tree *tree);
 int layout_scroll_offset(const struct layout_box *box, double *x, double *y);
+void layout_scroll_flow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 void layout_scroll_measure(const struct layout_box *box, layout_unit moved_x, layout_unit moved_y, struct layout_scroll_extent *extent);
 const struct layout_box *layout_containing_box(const struct layout_box *box);
 /* Tells which ends of the axes a style's scrolling starts at (flow runs from the right or the bottom). */
@@ -2302,6 +2307,7 @@ int layout_shape_path(const struct css_shape *spec, float left, float top, float
 int layout_inline_border_union(const struct layout_box *block, const struct layout_box *box, struct layout_box *placed);
 /* The clip-path rectangle of an inline box over those spans, in the page's pixels. */
 int layout_inline_clip_shape(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, struct layout_clip_shape *out);
+void layout_marker_room(const struct layout_tree *tree, size_t count, layout_unit top, layout_unit width, layout_unit *left, layout_unit *right);
 void layout_line_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, layout_unit *left, layout_unit *right);
 /* The bottom of a band below which no float starts. */
 #define LAYOUT_BAND_ENDLESS	((layout_unit)1 << 30)
@@ -2435,6 +2441,7 @@ layout_unit layout_flex_content_width(const struct layout_box *box);
 int layout_flex_item_width(struct layout_tree *tree, const struct layout_box *box, struct layout_box *child, int (*measure)(struct layout_tree *, struct layout_box *, layout_unit *), layout_unit *width);
 int layout_flex_picture_width(struct layout_tree *tree, const struct layout_box *container, struct layout_box *child, layout_unit *width);
 void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
+void layout_font_features(const struct css_style *style, struct text_font *font);
 void layout_font_language(const struct css_style *style, struct text_font *font);
 /* The width in pixels of the digit 0 in a font (the ch unit); negative when the text cannot tell. */
 float layout_zero_width(struct text_system *text, uint32_t scope, const struct css_zero_font *font);
@@ -2454,6 +2461,20 @@ int layout_inline_split(const struct layout_box *box);
 size_t layout_inline_line_rects(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, size_t *line, size_t *item, struct layout_rect *rects, size_t max);
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
+
+/*
+ * The shape a list item's marker is drawn as in place of a character: the list style (a CSS_LIST value), how wide it is
+ * along the line, the room between it and the content, and how far its top and its bottom are above the baseline.
+ */
+struct layout_marker_symbol {
+	int kind;
+	layout_unit width;
+	layout_unit gap;
+	layout_unit top;
+	layout_unit bottom;
+};
+
+int layout_marker_symbol(const struct layout_tree *tree, const struct layout_box *box, const struct text_font *font, struct layout_marker_symbol *symbol);
 void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);
 layout_unit layout_empty_line_height(const struct layout_tree *tree, const struct layout_box *box);
 layout_unit layout_inline_empty_shift(const struct layout_tree *tree, const struct layout_line *line, const struct layout_box *box, int *edge);

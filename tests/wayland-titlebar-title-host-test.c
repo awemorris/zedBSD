@@ -13,6 +13,8 @@
  * A name keeps enough room to tell a document by before the controls of
  * the second rank and the search field's width do, takes what is left when
  * no path or tab can use it, and gives way to the controls that must stay.
+ * The search field being typed in stays shown while the controls beside it
+ * give way.
  */
 
 #include "userland/desktop/wayland/titlebar-shell.c"
@@ -76,6 +78,7 @@ add_control(
 
 	control = &test_model.shown.controls[test_model.shown.control_count];
 	test_model.shown.control_count++;
+	control->id = test_model.shown.control_count;
 	control->role = role;
 	control->priority = priority;
 	control->label = label;
@@ -97,7 +100,13 @@ check(
 int
 main(void)
 {
+	struct shell_item items[SHELL_ITEMS];
+	struct kwl_menu_area area;
+	int32_t crumb;
 	int32_t limit;
+	unsigned count;
+	unsigned overflow;
+	unsigned compact;
 	unsigned index;
 
 	/* A document's window: a few controls that stay, the zoom and the fits of the second rank, and a search. */
@@ -115,6 +124,17 @@ main(void)
 	/* A narrow window: the name gives way to the controls that stay, down to its least. */
 	limit = kwl_titlebar_title_limit(&test_server, &test_surface, 420);
 	check(limit >= 56 && limit <= 84, "a narrow window's name gives way", limit);
+
+	/* The same window with the search field being typed in: the field stays, whatever else gives way. */
+	memset(&area, 0, sizeof(area));
+	area.right = 560;
+	shell_titlebar.field.surface = &test_surface;
+	shell_titlebar.field.id = 7U;
+	count = shell_layout(&test_server, &test_surface, &test_model.shown, 0U, &area, 1U, items, &crumb, &overflow, &compact);
+	check(count == 7U && items[6].shown != 0U && compact == 0U, "the field typed in is shown", (int32_t)items[6].shown);
+	check(items[2].shown == 0U && overflow != 0U, "the page's number gives way to it", (int32_t)items[2].shown);
+	shell_titlebar.field.surface = NULL;
+	shell_titlebar.field.id = 0U;
 
 	/* A picture's window: few controls, and what is left is the name's. */
 	test_model.shown.control_count = 0;

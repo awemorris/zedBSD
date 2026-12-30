@@ -40,6 +40,7 @@ hand; an `app_id` is only the program's own word.
 | `k/found/<serial>/<key>` | one result of that search, with the record of a message |
 | `k/send/<uuid>` | how far the send of the change `<uuid>` has come (see Sending) |
 | `k/sent-draft/<uuid>` | for a draft written in Mail: `change`, the change that sent it, and `at` |
+| `k/drafts` | `mark`: what the drafts looked like when they were last counted before a removal (see Removing an account) |
 
 `<stream>` names a folder: the first sixteen hex digits of the SHA-256 of the
 folder's id at the service.  `<id>` is the service's id of the message, with
@@ -181,6 +182,18 @@ the table with the waiting changes laid over it, confirms it.  A change that
 cannot be stored is told, and the account is read and shown again as it is.
 The changes the service refused are counted on the status line; pressing it
 asks the resident to discard them (a refused message to send is left).
+
+### Writing
+
+The window keeps a message being written for such an account as a draft (see
+Drafts).  It hands what is written to the thread that reads the accounts
+2 seconds after the first change not yet saved, and at once before something
+else takes the place of the compose or the window closes; a message emptied
+entirely is removed.  A save that fails keeps the writing and is tried again,
+and holds closing the window once.  A kept draft opened again is composed from
+it, with the files it names.  When the account is gone, what is written is
+saved in the local `Drafts` folder (see Mail on this computer).  Sending from
+these accounts is not offered.
 
 ## A round
 
@@ -502,3 +515,37 @@ in the order of their names.
 
 As a message (`ml_compose_draft`), a draft has no `From` and no `Message-ID`,
 its receivers as written, and `X-Keiland-Unsure: 1` when it may have been sent.
+
+## Removing an account
+
+When an account is removed, or its use for mail is turned off, the resident is
+held and asked what is not at the service yet (`mailsync/keep.[ch]`, the
+kind's `unsent`, `keep` and `forget`).
+
+| Thing | Word | Kept |
+| --- | --- | --- |
+| a message waiting to be sent, in any state, but one the service accepted (stage `sent`) | `sending` | yes |
+| a draft that is the user's (see Drafts), and a damaged one | `draft` | yes |
+| a waiting mark as read, move or removal (not a blocked one) | `flag`, `moved`, `removed` | no |
+| a change the loop counts as damaged (`unreadable`, `damaged`) | the loop's `damaged` | no |
+
+Keeping writes them into `~/Documents/Mail/Unsent <address> <date>` (the
+address with `/` and control characters as `_`, at most 200 bytes), each as a
+draft of this computer (see Mail on this computer):
+
+| Thing | File |
+| --- | --- |
+| a message to send | its message without `Message-ID`, dated when it was queued |
+| a draft | `ml_compose_draft`, dated when it was saved |
+| either, when it may have been sent | `X-Keiland-Unsure: 1` first |
+| a damaged draft | its `.json` as `<date>-<16 hex>.txt` |
+
+All are kept or none: a message file that is missing or of another size, a
+full disk or a draft changed meanwhile (`EAGAIN`) leaves no folder, and the
+account stays.  With nothing to keep there is no folder.
+
+Counting records in `k/drafts` what the drafts look like (`mb_drafts_mark`),
+taken before they are read.  Keeping checks the bytes it writes against it,
+and `forget`, called when the removal is marked and again right before the
+account's copy goes, answers `EAGAIN` when the drafts differ or were never
+counted.  Nothing here changes or removes anything of the account.

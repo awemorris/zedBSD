@@ -282,6 +282,18 @@ layout_scroll_measure(
 	extent->height = scroll_clamp_unit((int64_t)bottom - top);
 }
 
+/* Widens a rectangle by the places a box's own lines and children take in its flow, where the scroll has moved them. */
+void
+layout_scroll_flow(
+	const struct layout_box *box,
+	layout_unit *left,
+	layout_unit *top,
+	layout_unit *right,
+	layout_unit *bottom)
+{
+	scroll_inflow(box, left, top, right, bottom);
+}
+
 /* Moves bounds (left, top, right and bottom) to the bounds of where a transform puts their corners. */
 void
 layout_map_bounds(
@@ -458,6 +470,7 @@ scroll_clamp(
 	double place_y;
 	const struct layout_box *ancestor;
 	int columns;
+	int marquee;
 	int skipped;
 	int beyond_x;
 	int beyond_y;
@@ -468,6 +481,11 @@ scroll_clamp(
 	 * inside them.
 	 */
 	if (box->control != 0 || box->continuation != 0 || box->fragmented != 0)
+		return 0;
+
+	/* A marquee's content goes past both ends (page/marquee.c). */
+	marquee = dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_MARQUEE);
+	if (marquee)
 		return 0;
 
 	/* A box whose content is skipped has no boxes to measure, and keeps its place for when they are made again. */

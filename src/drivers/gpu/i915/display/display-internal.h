@@ -424,7 +424,8 @@ struct i915_present_window {
 
 	/*
 	 * Nonzero once a moved output's run failed and the firmware's output
-	 * became the resident output again: the rest of the
+	 * became the resident output again, or a new mode did not come up and
+	 * the mode before came back: the rest of the
 	 * lease's presentations fail, and the next claimed lease clears it, so
 	 * its first frame lights an output again.  The worker sets it and the
 	 * claim clears it, both under the device IRQ lock.
