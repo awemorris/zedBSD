@@ -1536,8 +1536,12 @@ local_forget(
 		result = lstat(path, &cached);
 	if (result == 0)
 		result = lstat(item->placed, &placed);
-	if (result == 0 && cached.st_ino == placed.st_ino)
+
+	/* The name goes first: the store keeps a file that has a second name, and takes one that is gone as not kept. */
+	if (result == 0 && cached.st_ino == placed.st_ino && cached.st_dev == placed.st_dev) {
+		(void)unlink(path);
 		(void)cl_store_forget(run->store, item->object, copy.file);
+	}
 	cl_copy_clear(&copy);
 }
 

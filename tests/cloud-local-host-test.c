@@ -86,7 +86,7 @@ static void account_path(const struct stage *stage, const char *name, char *path
 static int holds(const char *path, const char *text);
 static int entries(const char *path);
 static int dir_holds(const char *path, const char *text);
-static void make_private(const struct stage *stage, const char *name);
+static void make_account(struct stage *stage);
 static void *save_later(void *argument);
 static void test_kinds(void);
 static void test_strays(void);
@@ -582,23 +582,18 @@ dir_holds(
 	return found;
 }
 
-/* Makes the account's own directory, with one of its directories, before the daemon starts. */
+/*
+ * A place whose account's own directory a daemon made and left, so that a test
+ * can put bytes there before the next daemon starts.
+ */
 static void
-make_private(
-	const struct stage *stage,
-	const char *name)
+make_account(
+	struct stage *stage)
 {
-	static const char *const parts[] = { ".local", ".local/share", ".local/share/keiland", ".local/share/keiland/cloud",
-					     ".local/share/keiland/cloud/" ID_A };
-	char path[1024];
-	size_t at;
-
-	for (at = 0; at < 5U; at++) {
-		(void)snprintf(path, sizeof(path), "%s/%s", stage->place.home, parts[at]);
-		(void)mkdir(path, 0700);
-	}
-	account_path(stage, name, path, sizeof(path));
-	CHECK(mkdir(path, 0700) == 0);
+	seed_graph();
+	make_place(&stage->place, "OneDrive", ACCOUNT_LINE);
+	start(stage);
+	finish(stage);
 }
 
 /* Writes a file a while after the daemon was asked to move it. */
@@ -746,9 +741,7 @@ test_strays(void)
 	int i;
 
 	printf("== test_strays\n");
-	seed_graph();
-	make_place(&stage.place, "OneDrive", ACCOUNT_LINE);
-	make_private(&stage, "edit");
+	make_account(&stage);
 	account_path(&stage, "edit/00000000000000a1", path, sizeof(path));
 	write_text(path, "stray one");
 	account_path(&stage, "edit/00000000000000a2", path, sizeof(path));
@@ -905,9 +898,11 @@ test_lost(void)
 	int i;
 
 	printf("== test_lost\n");
-	seed_graph();
-	make_place(&stage.place, "OneDrive", ACCOUNT_LINE);
-	make_private(&stage, "payload");
+	make_account(&stage);
+
+	/* The table is lost, five payloads are still there. */
+	account_path(&stage, "data.db", path, sizeof(path));
+	write_text(path, "");
 	for (i = 1; i <= 5; i++) {
 		(void)snprintf(name, sizeof(name), "payload/1111111%d-2222-4333-8444-555555555555", i);
 		account_path(&stage, name, path, sizeof(path));
