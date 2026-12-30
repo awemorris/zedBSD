@@ -403,6 +403,9 @@ enum glsl_node_kind {
 #define GLSL_NODE_SUBROUTINE_UNIFORM 0x0800U
 #define GLSL_NODE_SUBROUTINE_CALL 0x1000U
 
+/* A node of a long chain in a web page's shader that was checked before the node above it. */
+#define GLSL_NODE_PREPARED	0x2000U
+
 /*
  * A memory arena: the blocks one compile or one link allocates from, all
  * freed together.  An allocation that fails jumps to `failure`.
@@ -471,6 +474,9 @@ struct glsl_field {
 	const struct glsl_type *type;
 	unsigned row_major;
 	unsigned interpolation;
+
+	/* In a web page's shader, on a struct's first member: how deep the struct nests structs, itself counted. */
+	unsigned nesting;
 };
 
 /*
@@ -626,6 +632,9 @@ struct glsl_node {
 
 	/* The value of an expression that is constant. */
 	struct glsl_constant *constant;
+
+	/* In a web page's shader, the most nodes under this one on a way down the expression. */
+	unsigned height;
 
 	/* A selection: the member of a struct, or the components of a swizzle. */
 	unsigned field;
@@ -1010,6 +1019,9 @@ struct glsl_shader {
 	/* The GLSL_WEBGL_* extensions the page enabled. */
 	unsigned webgl_extensions;
 
+	/* The levels of a web page's shader being read right now. */
+	unsigned nesting;
+
 	/* The info log and the errors reported so far. */
 	struct glsl_text log;
 	unsigned errors;
@@ -1175,6 +1187,11 @@ int glsl_webgl_version(struct glsl_shader *shader, unsigned version, unsigned es
 int glsl_webgl_extension(struct glsl_shader *shader, const struct glsl_token *name, int enabled);
 void glsl_webgl_name(struct glsl_shader *shader, const char *name, unsigned line);
 void glsl_webgl_name_length(struct glsl_shader *shader, const struct glsl_token *token);
+void glsl_webgl_enter(struct glsl_shader *shader, unsigned line);
+void glsl_webgl_leave(struct glsl_shader *shader);
+void glsl_webgl_node(struct glsl_shader *shader, struct glsl_node *node);
+void glsl_webgl_parts(struct glsl_shader *shader, unsigned parts, unsigned line);
+void glsl_webgl_struct(struct glsl_shader *shader, struct glsl_type *type, unsigned line);
 
 /* preprocess.c: the preprocessed tokens of a source. */
 void glsl_preprocess(struct glsl_shader *shader, const char *source, unsigned default_version);

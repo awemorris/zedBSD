@@ -1343,7 +1343,9 @@ pp_primary(
 
 	/* A parenthesized expression. */
 	if (token->punct == GLSL_P_LPAREN) {
+		glsl_webgl_enter(state->shader, token->line);
 		status = pp_expression(state, tokens, count, at, 1U, value);
+		glsl_webgl_leave(state->shader);
 		if (status != 0)
 			return -1;
 		if (*at >= count || tokens[*at].kind != GLSL_TOKEN_PUNCT || tokens[*at].punct != GLSL_P_RPAREN) {
@@ -1366,7 +1368,9 @@ pp_primary(
 	}
 
 	/* The operand. */
+	glsl_webgl_enter(state->shader, token->line);
 	status = pp_primary(state, tokens, count, at, value);
+	glsl_webgl_leave(state->shader);
 	if (status != 0)
 		return -1;
 
@@ -1824,8 +1828,11 @@ pp_substitute(
 		if (pasting || before_paste) {
 			expanded = arguments[parameter];
 		} else {
+			/* An argument with macro calls of its own expands by a deeper call. */
 			memset(&expanded, 0, sizeof(expanded));
+			glsl_webgl_enter(state->shader, line);
 			pp_expand(state, arguments[parameter].tokens, arguments[parameter].count, &expanded);
+			glsl_webgl_leave(state->shader);
 		}
 
 		/* Its tokens; the first one is pasted onto what came before when ## was between them. */

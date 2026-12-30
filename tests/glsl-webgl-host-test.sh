@@ -12,7 +12,7 @@ mkdir -p "$out"
 sanitize="-g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all"
 
 ${CC:-cc} -std=c11 $sanitize -Wall -Wextra -Werror -I. -o "$out/test" \
-    tests/glsl-webgl-host-test.c userland/desktop/libglesv2/glsl/*.c -lm ||
+    tests/glsl-webgl-host-test.c userland/desktop/libglesv2/glsl/*.c -lm -pthread ||
 	{ echo "glsl-webgl-host-test: FAIL (build)"; exit 1; }
 if ASAN_OPTIONS=detect_leaks=1 timeout 600 "$out/test"; then
 	echo "glsl-webgl-host-test: PASS"

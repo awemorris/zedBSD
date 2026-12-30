@@ -426,6 +426,13 @@ struct emit_frame {
 	struct emit_frame *outer;
 };
 
+/* One link of an else-if chain being emitted: its merge block and what its then branch did. */
+struct emit_branch_end {
+	uint32_t merge;
+	int then_ended;
+	int has_else;
+};
+
 /*
  * One uniform of a program as the link laid it out: the name, the type,
  * its offset in the default uniform block or its sampler binding.
@@ -475,6 +482,10 @@ struct emit_state {
 
 	/* The current block: whether it ended with a branch, return or kill. */
 	int terminated;
+
+	/* A node of a web page's long chain emitted before the node above it, and its value. */
+	const struct glsl_node *prepared_node;
+	struct emit_value prepared_value;
 
 	/* The break targets and the inlined functions. */
 	struct emit_target targets[64];

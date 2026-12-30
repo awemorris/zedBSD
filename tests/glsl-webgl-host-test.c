@@ -15,8 +15,11 @@
  * usage: glsl-webgl-host-test   One line per check, PASS or FAIL.
  */
 
+#define _POSIX_C_SOURCE 200809L
+
 #include "userland/desktop/libglesv2/glsl/glsl.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,8 +27,26 @@
 /* The most bytes one generated source takes. */
 #define SOURCE_ROOM	(4U * 1024U * 1024U)
 
+/* The stack of the thread the long chains compile and link on: a small thread's. */
+#define SMALL_STACK	(512U * 1024U)
+
 /* The fragment shader header most cases start with. */
 #define FRAGMENT_HEADER	"precision mediump float;\n"
+
+/* A source being built. */
+struct source {
+	char *text;
+	size_t length;
+};
+
+/* One program to compile and link, and how it went. */
+struct job {
+	unsigned webgl;
+	const char *vertex;
+	const char *fragment;
+	int linked;
+	char *log;
+};
 
 /* The checks that failed. */
 static unsigned failures;
@@ -39,6 +60,15 @@ static void test_extensions(void);
 static void test_source_length(void);
 static void test_names(void);
 static void test_name_lengths(void);
+static void append(struct source *source, const char *text);
+static void append_times(struct source *source, const char *text, unsigned times);
+static void build_link(struct job *job);
+static void *run_link(void *argument);
+static void expect_link(const char *name, unsigned webgl, const char *vertex, const char *fragment, size_t stack);
+static void expect_nesting(const char *form, unsigned deep, const char *head, const char *open, const char *middle, const char *close, const char *tail);
+static void test_nesting(void);
+static void expect_length(const char *form, const char *head, const char *first, const char *part, const char *tail, unsigned parts, int compiles);
+static void test_lengths(void);
 
 int
 main(
@@ -50,6 +80,8 @@ main(
 	test_source_length();
 	test_names();
 	test_name_lengths();
+	test_nesting();
+	test_lengths();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -383,5 +415,327 @@ test_name_lengths(
 
 		snprintf(label, sizeof(label), "name length: webgl%u past %u, not WebGL", webgl, limits[webgl - 1U]);
 		expect_old_ok(label, GLSL_STAGE_VERTEX, source);
+	}
+}
+
+/* Appends text to a source. */
+static void
+append(
+	struct source *source,
+	const char *text)
+{
+	append_times(source, text, 1U);
+}
+
+/* Appends text to a source a number of times. */
+static void
+append_times(
+	struct source *source,
+	const char *text,
+	unsigned times)
+{
+	size_t length;
+	unsigned index;
+
+	/* The room is one buffer for every case, more than the longest takes. */
+	length = strlen(text);
+	if (source->text == NULL) {
+		source->text = malloc(SOURCE_ROOM);
+		if (source->text == NULL)
+			abort();
+		source->length = 0U;
+	}
+	if (source->length + length * times + 1U > SOURCE_ROOM)
+		abort();
+
+	/* Each copy. */
+	for (index = 0U; index < times; index++) {
+		memcpy(source->text + source->length, text, length);
+		source->length += length;
+	}
+	source->text[source->length] = '\0';
+}
+
+/* Compiles the two shaders of a web page and links them. */
+static void
+build_link(
+	struct job *job)
+{
+	struct glsl_shader *vertex;
+	struct glsl_shader *fragment;
+	struct glsl_program program;
+	int status;
+
+	/* Both shaders. */
+	job->linked = 0;
+	vertex = glsl_compile_webgl(GLSL_STAGE_VERTEX, job->vertex, job->webgl, GLSL_WEBGL_STANDARD_DERIVATIVES, &job->log);
+	if (vertex == NULL)
+		return;
+	free(job->log);
+	fragment = glsl_compile_webgl(GLSL_STAGE_FRAGMENT, job->fragment, job->webgl, GLSL_WEBGL_STANDARD_DERIVATIVES, &job->log);
+	if (fragment == NULL) {
+		glsl_shader_free(vertex);
+		return;
+	}
+	free(job->log);
+
+	/* The program. */
+	status = glsl_link(vertex, fragment, NULL, 0U, &program, &job->log);
+	if (status == 0) {
+		job->linked = 1;
+		glsl_program_free(&program);
+	}
+	glsl_shader_free(vertex);
+	glsl_shader_free(fragment);
+}
+
+/* A thread's start: compiles and links its job. */
+static void *
+run_link(
+	void *argument)
+{
+	build_link(argument);
+
+	/* Succeeded: the job says how it went. */
+	return NULL;
+}
+
+/* A web page's program that compiles and links, on a thread of the given stack (0: this one). */
+static void
+expect_link(
+	const char *name,
+	unsigned webgl,
+	const char *vertex,
+	const char *fragment,
+	size_t stack)
+{
+	pthread_attr_t attributes;
+	pthread_t thread;
+	struct job job;
+	int status;
+
+	memset(&job, 0, sizeof(job));
+	job.webgl = webgl;
+	job.vertex = vertex;
+	job.fragment = fragment;
+
+	/* Here, or on a small thread. */
+	if (stack == 0U) {
+		build_link(&job);
+	} else {
+		status = pthread_attr_init(&attributes);
+		if (status == 0)
+			status = pthread_attr_setstacksize(&attributes, stack);
+		if (status == 0)
+			status = pthread_create(&thread, &attributes, run_link, &job);
+		if (status == 0)
+			status = pthread_join(thread, NULL);
+		(void)pthread_attr_destroy(&attributes);
+		if (status != 0)
+			job.linked = 0;
+	}
+
+	report(name, job.linked, job.log);
+	free(job.log);
+}
+
+/*
+ * One form of nesting: deep levels compile and link, 100000 are refused
+ * without a crash.  The source is head, open the given times, middle, close
+ * the given times, tail.
+ */
+static void
+expect_nesting(
+	const char *form,
+	unsigned deep,
+	const char *head,
+	const char *open,
+	const char *middle,
+	const char *close,
+	const char *tail)
+{
+	unsigned depths[2];
+	static const char *vertex = "void main() { gl_Position = vec4(0.0); }\n";
+	struct source source;
+	char label[128];
+	unsigned depth;
+	unsigned index;
+
+	depths[0] = deep;
+	depths[1] = 100000U;
+	for (index = 0U; index < 2U; index++) {
+		depth = depths[index];
+
+		/* A source as deep as asked (no longer than WebGL takes). */
+		memset(&source, 0, sizeof(source));
+		append(&source, head);
+		if (strlen(open) * depth + strlen(close) * depth > GLSL_WEBGL_SOURCE_BYTES - 4096U)
+			depth = (GLSL_WEBGL_SOURCE_BYTES - 4096U) / (unsigned)(strlen(open) + strlen(close));
+		append_times(&source, open, depth);
+		append(&source, middle);
+		append_times(&source, close, depth);
+		append(&source, tail);
+
+		snprintf(label, sizeof(label), "nesting: %s %u levels", form, depth);
+		if (index == 0U) {
+			expect_link(label, 2U, vertex, source.text, 0U);
+		} else {
+			expect_log(label, 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, "the shader nests deeper than 128 levels");
+		}
+		free(source.text);
+	}
+}
+
+/* Every way a source nests. */
+static void
+test_nesting(
+	void)
+{
+	static const char *head = "#version 300 es\nprecision mediump float;\nuniform float u;\nuniform int n;\n"
+		"out vec4 color;\nfloat f(float x) { return x; }\nvoid main() { float a = u; bool b = u > 0.0; int i[4]; i[n] = n; ";
+	struct source source;
+	char name[16];
+	unsigned index;
+
+	expect_nesting("parentheses", 120U, head, "(", "u", ")", "; color = vec4(a); }\n");
+	source.text = NULL;
+	append(&source, head);
+	append(&source, "a = ");
+	expect_nesting("parentheses in an expression", 120U, source.text, "(", "u", " + u)", "; color = vec4(a); }\n");
+	free(source.text);
+	source.text = NULL;
+	append(&source, head);
+	append(&source, "a = ");
+	expect_nesting("unary", 120U, source.text, "- ", "u", "", "; color = vec4(a); }\n");
+	expect_nesting("ternary chain", 120U, source.text, "b ? u : ", "u", "", "; color = vec4(a); }\n");
+	expect_nesting("ternary inside", 120U, source.text, "b ? ", "u", " : u", "; color = vec4(a); }\n");
+	expect_nesting("assignment", 120U, source.text, "a = ", "u", "", "; color = vec4(a); }\n");
+	expect_nesting("function calls", 120U, source.text, "f(", "u", ")", "; color = vec4(a); }\n");
+	expect_nesting("constructors", 120U, source.text, "float(", "u", ")", "; color = vec4(a); }\n");
+	free(source.text);
+	source.text = NULL;
+	append(&source, head);
+	append(&source, "a = float(");
+	expect_nesting("subscripts", 120U, source.text, "i[", "n", "]", "); color = vec4(a); }\n");
+	free(source.text);
+	expect_nesting("blocks", 120U, head, "{", "", "}", " color = vec4(a); }\n");
+	expect_nesting("ifs", 120U, head, "if (b) ", "a = u;", "", " color = vec4(a); }\n");
+
+	/* The checker takes 64 loops, one inside another, at the most. */
+	expect_nesting("loops", 60U, head, "for (int k = 0; k < 1; k++) ", "a += u;", "", " color = vec4(a); }\n");
+	expect_nesting("#if parentheses", 120U, "#version 300 es\n#if ", "(", "1", ")",
+		       "\n#endif\nprecision mediump float;\nout vec4 color;\nvoid main() { color = vec4(0.0); }\n");
+	expect_nesting("macro arguments", 120U, "#version 300 es\n#define G(x) x\nprecision mediump float;\nout vec4 color;\nvoid main() { color = vec4(",
+		       "G(", "1.0", ")", "); }\n");
+	expect_log("nesting: array sizes 100000 levels", 2U, GLSL_STAGE_FRAGMENT, 0U,
+		   "#version 300 es\nvoid main() { float a[float[float[float[float[float[float[float[float[float[float[float[float[float[float["
+		   "float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float["
+		   "float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float["
+		   "float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float["
+		   "float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float["
+		   "float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float["
+		   "float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[float[",
+		   0, "the shader nests deeper than 128 levels");
+
+	/* Struct types that each hold the one before: the types are walked by calls too. */
+	for (index = 0U; index < 2U; index++) {
+		unsigned count;
+		unsigned level;
+
+		count = 120U;
+		if (index == 1U)
+			count = 2000U;
+		source.text = NULL;
+		append(&source, "#version 300 es\nprecision mediump float;\nstruct s0 { float x; };\n");
+		for (level = 1U; level < count; level++) {
+			char line[64];
+
+			snprintf(line, sizeof(line), "struct s%u { s%u m; };\n", level, level - 1U);
+			append(&source, line);
+		}
+		snprintf(name, sizeof(name), "s%u", count - 1U);
+		append(&source, "uniform ");
+		append(&source, name);
+		append(&source, " deep;\nout vec4 color;\nvoid main() { ");
+		append(&source, name);
+		append(&source, " copy = deep; color = vec4(copy == deep); }\n");
+		if (index == 0U) {
+			expect_link("nesting: struct types 120 levels", 2U, "#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n",
+				    source.text, 0U);
+		} else {
+			expect_log("nesting: struct types 2000 levels", 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0,
+				   "the shader nests deeper than 128 levels");
+		}
+		free(source.text);
+	}
+
+	/* Struct definitions inside struct definitions. */
+	source.text = NULL;
+	append(&source, "#version 300 es\nprecision mediump float;\n");
+	append_times(&source, "struct { ", 100000U);
+	expect_log("nesting: struct definitions 100000 levels", 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0,
+		   "the shader nests deeper than 128 levels");
+	free(source.text);
+}
+
+/*
+ * One form of a long chain of a fragment shader: head, first, part repeated
+ * to the given parts, tail.  It compiles and links on a small thread, or is
+ * refused.
+ */
+static void
+expect_length(
+	const char *form,
+	const char *head,
+	const char *first,
+	const char *part,
+	const char *tail,
+	unsigned parts,
+	int compiles)
+{
+	static const char *vertex = "#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n";
+	struct source source;
+	char label[128];
+
+	source.text = NULL;
+	append(&source, head);
+	append(&source, first);
+	append_times(&source, part, parts - 1U);
+	append(&source, tail);
+	snprintf(label, sizeof(label), "length: %s %u parts", form, parts);
+	if (compiles) {
+		expect_link(label, 2U, vertex, source.text, SMALL_STACK);
+	} else {
+		expect_log(label, 2U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, "the expression has more than 4096 parts");
+	}
+	free(source.text);
+}
+
+/* Long chains that take no deeper calls, up to the most a shader may have. */
+static void
+test_lengths(
+	void)
+{
+	static const char *head = "#version 300 es\nprecision mediump float;\nuniform float u;\nuniform vec4 w;\nout vec4 color;\n"
+		"vec2 g() { return w.xy; }\nvoid main() { float a = u; vec4 v = w; bool b = u > 0.0; int i = int(u); ";
+	static const char *tail = "; color = vec4(a) + v; }\n";
+	static const unsigned counts[] = { 4000U, 5000U };
+	unsigned parts;
+	unsigned index;
+	int compiles;
+
+	for (index = 0U; index < 2U; index++) {
+		parts = counts[index];
+		compiles = index == 0U;
+		expect_length("sum", head, "a = a", "+a", tail, parts, compiles);
+		expect_length("sum of uniforms", head, "a = u", "+u", tail, parts, compiles);
+		expect_length("comma", head, "a = (a", ",u", ")\n; color = vec4(a) + v; }\n", parts, compiles);
+		expect_length("swizzles", head, "a = v.xy", ".yx", ".x; color = vec4(a) + v; }\n", parts - 1U, compiles);
+		expect_length("swizzles written", head, "v.xy", ".yx", " = vec2(u); color = v; }\n", parts - 1U, compiles);
+		expect_length("swizzles of a call", head, "a = g()", ".yx", ".x; color = vec4(a); }\n", parts - 1U, compiles);
+		expect_length("logical and", head, "b = b", " && b", "; color = vec4(b); }\n", parts, compiles);
+		expect_length("logical with side effects", head, "b = b", " || (i++ > 0)", "; color = vec4(b, i, 0.0, 0.0); }\n", parts - 2U, compiles);
+		expect_length("cheap ternary", head, "a = b ? u", "+u", " : 0.0; color = vec4(a); }\n", parts - 1U, compiles);
+		expect_length("else if", head, "if (u > 1.0) a = 1.0;", " else if (u > 2.0) a = 2.0;", " else a = 3.0; color = vec4(a); }\n", parts, compiles);
 	}
 }
