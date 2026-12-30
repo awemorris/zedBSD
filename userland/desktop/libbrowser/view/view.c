@@ -3522,9 +3522,9 @@ view_pointer_button_run(
 	/* The page as the listeners and the focus left it is drawn again. */
 	view_changed(view);
 
-	/* The click of a mouse an element captured comes however far from the press the release was. */
+	/* The main button's click comes however far from the press the release was, unless the press could have begun a drag and drop. */
 	if (!pressed && contact == 0U && view->page != NULL) {
-		if (view->page->pointers[0].click_captured)
+		if (view->page->pointers[0].click_far)
 			clicked = 1;
 	}
 

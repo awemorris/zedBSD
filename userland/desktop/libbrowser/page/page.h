@@ -530,8 +530,8 @@ struct page_pointer_state {
 	/* The root element (documentElement) of the document the first button's press landed in, which holds moves and releases in that document until every button is let go (NULL for none). */
 	struct dom_node *down_root;
 	struct dom_node *click;
-	/* Whether that click is a captured mouse's, which comes however far from its press the release was. */
-	int click_captured;
+	/* Whether that click comes however far from its press the release was. */
+	int click_far;
 	/* Whether the main button's press could begin a drag and drop (of a link, an image or a draggable element): a move is that drag's then, and only a release near the press clicks. */
 	int down_drags;
 	/* Where the main button went down (as struct page_pointer has it), and whether a move from there tried to begin a drag. */
