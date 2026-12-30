@@ -166,7 +166,16 @@ static int line_add(void *context, const struct ce_event *event, const struct ce
 static int line_compare(const void *a, const void *b);
 static void lines_free(struct lines *lines);
 static void lines_check(struct ol_worker *worker, int64_t from, int64_t to, const char *const *expected, size_t count, int line);
+static char *numbered_events(unsigned count, const char *extra);
+static size_t requests_count(const char *member, const char *value);
+static void test_list(void);
 static void test_events(void);
+static void test_resume(void);
+static void test_changes(void);
+static void test_order(void);
+static void test_expired(void);
+static void test_answers(void);
+static void test_large(void);
 
 /* January 2027 of the base events: Delta is at 10:00 in New York, Alpha at 09:00 in Tokyo. */
 static const char *const base_month[] = {
@@ -212,7 +221,14 @@ main(
 
 	start_accountd();
 
+	test_list();
 	test_events();
+	test_resume();
+	test_changes();
+	test_order();
+	test_expired();
+	test_answers();
+	test_large();
 
 	stop_accountd();
 	closelog();
@@ -893,5 +909,361 @@ test_events(void)
 	item = item_read(&worker, MAIN_ID, "w1_20270125T150000Z");
 	CHECK(item != NULL && item->kind == CE_ITEM_GONE && strcmp(item->event->original, "20270125T100000") == 0);
 	ce_item_free(item);
+	worker_close(&worker);
+}
+
+/* Events "e00" and on, one an hour from the first of January 2027, each with extra members. */
+static char *
+numbered_events(
+	unsigned count,
+	const char *extra)
+{
+	char *text;
+	size_t room;
+	size_t used;
+	unsigned at;
+
+	room = (size_t)count * (strlen(extra) + 256U) + 1U;
+	text = calloc(1U, room);
+	used = 0U;
+	for (at = 0; at < count; at++) {
+		used += (size_t)snprintf(text + used, room - used,
+					 "%s{\"id\":\"e%02u\",\"status\":\"confirmed\",\"summary\":\"E%02u\","
+					 "\"start\":{\"dateTime\":\"2027-01-%02uT%02u:00:00Z\"},"
+					 "\"end\":{\"dateTime\":\"2027-01-%02uT%02u:30:00Z\"}%s}",
+					 at == 0U ? "" : ",", at, at, 1U + at / 24U, at % 24U, 1U + at / 24U, at % 24U, extra);
+	}
+	return text;
+}
+
+/* How many requests since the last forgetting have a member of a value. */
+static size_t
+requests_count(
+	const char *member,
+	const char *value)
+{
+	struct mj_value *root;
+	struct mj_value *requests;
+	struct mj_value *request;
+	struct mj_value *found;
+	size_t count;
+
+	root = requests_read();
+	if (root == NULL)
+		return 0U;
+	requests = mj_get(root, "requests");
+	count = 0U;
+	for (request = requests != NULL ? requests->child : NULL; request != NULL; request = request->next) {
+		found = mj_get(request, member);
+		if (found != NULL && found->text != NULL && strcmp(found->text, value) == 0)
+			count++;
+	}
+	mj_free(root);
+	return count;
+}
+
+/* The calendars of the list: the main one first, at most 200, and a failed list changes nothing. */
+static void
+test_list(void)
+{
+	struct ol_worker worker;
+	struct ce_calendar *calendars;
+	char *many;
+	char *before;
+	char *after;
+	size_t used;
+	size_t count;
+	unsigned at;
+
+	printf("== test_list\n");
+	load(HOLIDAY_CALENDAR "," MAIN_CALENDAR "," BUSY_CALENDAR, "", "", "");
+	worker_open(&worker, "list");
+	CHECK(list_read(&worker) == OL_DONE);
+	calendars = NULL;
+	count = 0U;
+	CHECK(cs_calendars_read(worker.db, &calendars, &count) == 0);
+	CHECK(count == 2U);
+	if (count == 2U) {
+		CHECK(strcmp(calendars[0].name, "Me") == 0 && calendars[0].first == 1 && calendars[0].order == 0);
+		CHECK(calendars[0].has_color == 1 && calendars[0].color == 0x112233U);
+		CHECK(calendars[0].alarm_count == 1U && calendars[0].alarms[0] == 10);
+		CHECK(calendars[0].can_write == 0 && calendars[1].can_write == 0);
+		CHECK(strcmp(calendars[1].name, "Holidays") == 0 && calendars[1].order == 1);
+		CHECK(calendars[1].color == 0x4caf6aU && calendars[1].alarm_count == 0U);
+	}
+	cs_calendars_free(calendars, count);
+
+	/* Three hundred on two pages give the first two hundred. */
+	many = calloc(1U, 64U * 1024U);
+	used = 0U;
+	for (at = 0; at < 300U; at++) {
+		used += (size_t)snprintf(many + used, 64U * 1024U - used,
+					 "%s{\"id\":\"c%03u\",\"summary\":\"N%u\",\"accessRole\":\"reader\"}",
+					 at == 0U ? "" : ",", at, at);
+	}
+	load(many, "", "", ",\"list_page\":150");
+	worker_close(&worker);
+	worker_open(&worker, "many");
+	CHECK(list_read(&worker) == OL_DONE);
+	CHECK(requests_count("kind", "list") == 2U);
+	CHECK(cs_calendars_read(worker.db, &calendars, &count) == 0);
+	CHECK(count == 200U);
+	cs_calendars_free(calendars, count);
+	free(many);
+
+	/* A page that fails, or comes without its items, leaves the table as it was. */
+	before = table_dump(&worker, "k/");
+	change("{\"op\":\"set\",\"key\":\"list_page\",\"value\":100}");
+	plan("{\"path\":\"/calendarList$\",\"from\":2,\"count\":null,\"do\":{\"status\":500,\"reason\":\"backendError\",\"retry_after\":120}}");
+	CHECK(list_read(&worker) == OL_SERVER);
+	after = table_dump(&worker, "k/");
+	CHECK(strcmp(before, after) == 0);
+	free(after);
+	worker_again(&worker);
+	plan("");
+	change("{\"op\":\"set\",\"key\":\"drop_list_items\",\"value\":2}");
+	CHECK(list_read(&worker) == OL_BROKEN);
+	after = table_dump(&worker, "k/");
+	CHECK(strcmp(before, after) == 0);
+	free(after);
+	free(before);
+	worker_close(&worker);
+}
+
+/* A reading that fails half way goes on where it stopped; a change made meanwhile comes next time. */
+static void
+test_resume(void)
+{
+	struct ol_worker worker;
+	struct ce_item *item;
+	char *events;
+
+	printf("== test_resume\n");
+	events = numbered_events(45U, "");
+	load(MAIN_CALENDAR, events, "", ",\"page\":10");
+	free(events);
+	worker_open(&worker, "resume");
+	CHECK(list_read(&worker) == OL_DONE);
+	plan("{\"path\":\"/events$\",\"from\":3,\"count\":null,\"do\":{\"status\":500,\"reason\":\"backendError\",\"retry_after\":120}}");
+	CHECK(events_read(&worker, MAIN_ID) == OL_SERVER);
+	CHECK(items_count(&worker, MAIN_ID) == 20U);
+	change("{\"op\":\"event_put\",\"calendar\":\"" MAIN_ID "\",\"event\":{\"id\":\"e00\",\"status\":\"confirmed\","
+	       "\"summary\":\"E00 changed\",\"start\":{\"dateTime\":\"2027-01-01T00:00:00Z\"},\"end\":{\"dateTime\":\"2027-01-01T00:30:00Z\"}}}");
+	worker_again(&worker);
+	plan("");
+	change("{\"op\":\"forget_requests\"}");
+	CHECK(events_read(&worker, MAIN_ID) == OL_DONE);
+	CHECK(items_count(&worker, MAIN_ID) == 45U);
+	CHECK(requests_count("page", "false") == 0U);
+	item = item_read(&worker, MAIN_ID, "e00");
+	CHECK(item != NULL && strcmp(item->event->title, "E00") == 0);
+	ce_item_free(item);
+	CHECK(events_read(&worker, MAIN_ID) == OL_DONE);
+	item = item_read(&worker, MAIN_ID, "e00");
+	CHECK(item != NULL && strcmp(item->event->title, "E00 changed") == 0);
+	ce_item_free(item);
+	CHECK(items_count(&worker, MAIN_ID) == 45U);
+	worker_close(&worker);
+}
+
+/* Events added, changed and removed, a series removed, and events that ended before the first day. */
+static void
+test_changes(void)
+{
+	static const char *const after_changes[] = {
+		"Holidays|Holiday||2027-01-11T00:00|2027-01-12T00:00",
+		"Me|Alpha2|Room 1|2027-01-12T00:00|2027-01-12T01:00",
+		"Me|Echo|Room 1|2027-01-13T00:00|2027-01-13T01:00"
+	};
+	struct ol_worker worker;
+	struct ce_item *item;
+	char name[32];
+	unsigned late;
+
+	printf("== test_changes\n");
+	for (late = 0; late < 2U; late++) {
+		load(MAIN_CALENDAR "," HOLIDAY_CALENDAR, BASE_MAIN, E_HOLIDAY, late != 0U ? "" : ",\"late_min\":false");
+		(void)snprintf(name, sizeof(name), "changes%u", late);
+		worker_open(&worker, name);
+		sync_all(&worker);
+
+		/* An event that ended before the first day does not come in. */
+		change("{\"op\":\"event_put\",\"calendar\":\"" MAIN_ID "\",\"event\":"
+		       TIMED("old2", "Old", "", TOKYO("2025-03-01", "10:00:00"), TOKYO("2025-03-01", "11:00:00")) "}");
+		CHECK(events_read(&worker, MAIN_ID) == OL_DONE);
+		CHECK(item_read(&worker, MAIN_ID, "old2") == NULL);
+
+		/* Added, changed, removed, and a series removed with its turns. */
+		change("{\"op\":\"event_put\",\"calendar\":\"" MAIN_ID "\",\"event\":"
+		       TIMED("s4", "Echo", "Room 1", TOKYO("2027-01-13", "09:00:00"), TOKYO("2027-01-13", "10:00:00")) "}");
+		change("{\"op\":\"event_put\",\"calendar\":\"" MAIN_ID "\",\"event\":" E_ALPHA("Alpha2") "}");
+		change("{\"op\":\"event_remove\",\"calendar\":\"" MAIN_ID "\",\"id\":\"s2\"}");
+		change("{\"op\":\"event_remove\",\"calendar\":\"" MAIN_ID "\",\"id\":\"w1\"}");
+		CHECK(events_read(&worker, MAIN_ID) == OL_DONE);
+		lines_check(&worker, MONTH_FROM, MONTH_TO, after_changes, COUNT(after_changes), __LINE__);
+		CHECK(item_read(&worker, MAIN_ID, "w1") == NULL);
+		CHECK(item_read(&worker, MAIN_ID, "w1_20270118T150000Z") == NULL);
+		CHECK(item_read(&worker, MAIN_ID, "w1_20270125T150000Z") == NULL);
+		CHECK(items_count(&worker, MAIN_ID) == 2U);
+
+		/* One moved to before the first day goes, when the service tells it. */
+		change("{\"op\":\"event_put\",\"calendar\":\"" MAIN_ID "\",\"event\":"
+		       TIMED("s4", "Echo", "Room 1", TOKYO("2025-03-01", "09:00:00"), TOKYO("2025-03-01", "10:00:00")) "}");
+		CHECK(events_read(&worker, MAIN_ID) == OL_DONE);
+		item = item_read(&worker, MAIN_ID, "s4");
+		CHECK((item == NULL) == (late != 0U));
+		ce_item_free(item);
+		worker_close(&worker);
+	}
+}
+
+/* A turn told on an earlier page than its master, and one told later, with the master in the table. */
+static void
+test_order(void)
+{
+	static const char *const first_month[] = {
+		"Me|Delta moved|Room 2|2027-01-19T17:00|2027-01-19T18:00",
+		"Me|Delta|Room W|2027-01-04T15:00|2027-01-04T16:00",
+		"Me|Delta|Room W|2027-01-11T15:00|2027-01-11T16:00"
+	};
+	static const char *const later_month[] = {
+		"Me|Delta late|Room 3|2027-01-11T18:00|2027-01-11T19:00",
+		"Me|Delta moved|Room 2|2027-01-19T17:00|2027-01-19T18:00",
+		"Me|Delta|Room W|2027-01-04T15:00|2027-01-04T16:00"
+	};
+	struct ol_worker worker;
+	struct ce_item *item;
+
+	printf("== test_order\n");
+	load(MAIN_CALENDAR, E_MOVED "," E_CANCELLED("w1_20270125T150000Z", "2027-01-25") "," E_WEEKLY, "", ",\"page\":1");
+	worker_open(&worker, "order");
+	sync_all(&worker);
+	lines_check(&worker, MONTH_FROM, MONTH_TO, first_month, COUNT(first_month), __LINE__);
+	item = item_read(&worker, MAIN_ID, "w1_20270118T150000Z");
+	CHECK(item != NULL && strcmp(item->event->original, "20270118T100000") == 0);
+	ce_item_free(item);
+
+	/* Its original start given in another zone is named on the clock of the table's master. */
+	change("{\"op\":\"event_put\",\"calendar\":\"" MAIN_ID "\",\"event\":{\"id\":\"w1_20270111T150000Z\","
+	       "\"status\":\"confirmed\",\"recurringEventId\":\"w1\",\"originalStartTime\":{\"dateTime\":\"2027-01-11T15:00:00Z\"},"
+	       "\"summary\":\"Delta late\",\"location\":\"Room 3\",\"start\":" NEW_YORK("2027-01-11", "13:00:00")
+	       ",\"end\":" NEW_YORK("2027-01-11", "14:00:00") "}}");
+	CHECK(events_read(&worker, MAIN_ID) == OL_DONE);
+	item = item_read(&worker, MAIN_ID, "w1_20270111T150000Z");
+	CHECK(item != NULL && strcmp(item->event->original, "20270111T100000") == 0);
+	ce_item_free(item);
+	lines_check(&worker, MONTH_FROM, MONTH_TO, later_month, COUNT(later_month), __LINE__);
+	worker_close(&worker);
+}
+
+/* A sync token that expired: all is read again, and what was removed stays away. */
+static void
+test_expired(void)
+{
+	static const char *const after_expired[] = {
+		"Holidays|Holiday||2027-01-11T00:00|2027-01-12T00:00",
+		"Me|Bravo||2027-01-15T00:00|2027-01-16T00:00",
+		"Me|Delta moved|Room 2|2027-01-19T17:00|2027-01-19T18:00",
+		"Me|Delta|Room W|2027-01-04T15:00|2027-01-04T16:00"
+	};
+	struct ol_worker worker;
+
+	printf("== test_expired\n");
+	load(MAIN_CALENDAR "," HOLIDAY_CALENDAR, BASE_MAIN, E_HOLIDAY, "");
+	worker_open(&worker, "expired");
+	sync_all(&worker);
+	change("{\"op\":\"event_put\",\"calendar\":\"" MAIN_ID "\",\"event\":" E_CANCELLED("w1_20270111T150000Z", "2027-01-11") "}");
+	CHECK(events_read(&worker, MAIN_ID) == OL_DONE);
+	change("{\"op\":\"event_remove\",\"calendar\":\"" MAIN_ID "\",\"id\":\"s1\"}");
+	change("{\"op\":\"expire_marks\"}");
+	change("{\"op\":\"forget_requests\"}");
+	CHECK(events_read(&worker, MAIN_ID) == OL_DONE);
+	CHECK(requests_count("sync", "true") == 1U);
+	CHECK(requests_count("min", "true") == 1U);
+	lines_check(&worker, MONTH_FROM, MONTH_TO, after_expired, COUNT(after_expired), __LINE__);
+	CHECK(item_read(&worker, MAIN_ID, "s1") == NULL);
+	worker_close(&worker);
+}
+
+/* What each refusal means, a calendar that went and an answer with no way on. */
+static void
+test_answers(void)
+{
+	static const struct {
+		const char *word;
+		unsigned expected;
+	} table[] = {
+		{ "rateLimitExceeded", OL_WAIT },
+		{ "userRateLimitExceeded", OL_WAIT },
+		{ "quotaExceeded", OL_WAIT },
+		{ "dailyLimitExceeded", OL_WAIT },
+		{ "insufficientPermissions", OL_DENIED },
+		{ "forbiddenForNonOrganizer", OL_REFUSED },
+		{ "forbidden", OL_REFUSED }
+	};
+	struct ol_worker worker;
+	struct ol_reply reply;
+	char *before;
+	char *after;
+	unsigned kind;
+	size_t at;
+
+	printf("== test_answers\n");
+	for (at = 0; at < COUNT(table); at++) {
+		memset(&reply, 0, sizeof(reply));
+		reply.status = 403;
+		kind = gc_classify(NULL, &reply, table[at].word, strcmp(table[at].word, "insufficientPermissions") == 0 ? OL_DENIED : OL_FULL);
+		CHECK(kind == table[at].expected);
+	}
+
+	load(MAIN_CALENDAR "," HOLIDAY_CALENDAR, BASE_MAIN, E_HOLIDAY, "");
+	worker_open(&worker, "answers");
+	sync_all(&worker);
+	plan("{\"path\":\"/events$\",\"from\":1,\"count\":null,\"do\":{\"status\":403,\"reason\":\"quotaExceeded\","
+	     "\"error_shape\":\"google\",\"retry_after\":120}}");
+	CHECK(events_read(&worker, MAIN_ID) == OL_WAIT);
+	worker_again(&worker);
+	plan("");
+
+	/* A calendar that went is missing. */
+	change("{\"op\":\"calendar_remove\",\"id\":\"" HOLIDAY_ID "\"}");
+	change("{\"op\":\"forget_requests\"}");
+	CHECK(events_read(&worker, HOLIDAY_ID) == OL_MISSING);
+	CHECK(requests_count("kind", "events") == 2U);
+
+	/* A last page with no sync token keeps the mark. */
+	before = table_dump(&worker, "m/");
+	change("{\"op\":\"set\",\"key\":\"drop_token\",\"value\":true}");
+	CHECK(events_read(&worker, MAIN_ID) == OL_BROKEN);
+	after = table_dump(&worker, "m/");
+	CHECK(strcmp(before, after) == 0);
+	free(before);
+	free(after);
+	worker_close(&worker);
+}
+
+/* A page too large to take is asked for with fewer events; a change asks no first day. */
+static void
+test_large(void)
+{
+	struct ol_worker worker;
+	char *events;
+
+	printf("== test_large\n");
+	events = numbered_events(100U, ",\"fill\":200000");
+	load(MAIN_CALENDAR, events, "", "");
+	free(events);
+	worker_open(&worker, "large");
+	CHECK(list_read(&worker) == OL_DONE);
+	CHECK(events_read(&worker, MAIN_ID) == OL_DONE);
+	CHECK(items_count(&worker, MAIN_ID) == 100U);
+	CHECK(requests_count("max", "50") == 1U);
+	change("{\"op\":\"event_put\",\"calendar\":\"" MAIN_ID "\",\"event\":{\"id\":\"e99\",\"status\":\"confirmed\","
+	       "\"summary\":\"Large\",\"start\":{\"dateTime\":\"2027-01-05T00:00:00Z\"},\"end\":{\"dateTime\":\"2027-01-05T00:30:00Z\"}}}");
+	change("{\"op\":\"forget_requests\"}");
+	CHECK(events_read(&worker, MAIN_ID) == OL_DONE);
+	CHECK(requests_count("sync", "true") == 1U);
+	CHECK(requests_count("min", "true") == 0U);
+	CHECK(items_count(&worker, MAIN_ID) == 100U);
 	worker_close(&worker);
 }

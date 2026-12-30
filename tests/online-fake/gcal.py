@@ -151,7 +151,7 @@ class GoogleStore:
 
     def calendar_list(self, query):
         token = query.get("pageToken")
-        start = int(token.split(".")[1]) if token else 0
+        start = int(token.rstrip("=").split(".")[1]) if token else 0
         size = min(self.list_page, int(query.get("maxResults", "100")))
         page = start // size + 1
         value = {"kind": "calendar#calendarList"}
