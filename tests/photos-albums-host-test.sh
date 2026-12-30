@@ -29,6 +29,39 @@ timeout 120 "$CC" $FLAGS -c -DPHOTOS_ALBUMS_STUBS tests/photos-albums-host-test.
 timeout 120 "$CC" $FLAGS $M/main.c $M/database.c $M/json.c $P/cache-folders.c $P/library.c $P/snapshot.c "$OUT/stubs.o" \
 	-o "$OUT/mediastorage" || exit 2
 
-timeout 120 "$CC" $FLAGS tests/photos-albums-host-test.c $P/library.c $P/snapshot.c \
-	-o "$OUT/photos-albums-host-test" || exit 2
+# Photos' window code (main.c, built into the test) with its view and libkeiland's
+# drawing and widgets; the window itself and the compositor are stood in for.
+for name in crypto ssl png zlib webp jpeglib.h gif_lib.h; do
+	ln -sfn "$ROOT/include/libc/$name" "$OUT/inc/$name" || exit 2
+done
+mkdir -p "$OUT/obj" || exit 2
+L=$U/libkeiland
+K=$L/ui
+SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
+STRICT="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-format-truncation -ffunction-sections -fdata-sections $SAN -I$OUT/inc -I. -I$P -I$L"
+UI_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -Wall -Wextra -Werror -Wno-maybe-uninitialized -ffunction-sections -fdata-sections $SAN -I$OUT/inc -I. -I$K -I$L -I$U/libtruetype"
+TT_FLAGS="-std=c11 -D_GNU_SOURCE -g -O1 -w -ffunction-sections -fdata-sections $SAN -I$OUT/inc -I. -I$U/libtruetype"
+OBJECTS=""
+compile() {
+	prefix=$1
+	flags=$2
+	shift 2
+	for src in "$@"; do
+		obj="$OUT/obj/$prefix-$(basename "$src" .c).o"
+		timeout 120 "$CC" $flags -c "$src" -o "$obj" || exit 2
+		OBJECTS="$OBJECTS $obj"
+	done
+}
+compile app "$STRICT" tests/photos-albums-host-test.c $P/view.c $P/pick.c $P/zoom.c $P/library.c $P/snapshot.c \
+	$U/panes/panes.c $U/panes/panes-keep.c $U/drop-path/drop-path.c
+compile ui "$UI_FLAGS" \
+	$K/canvas.c $K/text.c $K/icons.c $K/icons-line.c $K/theme.c $K/input.c $K/scroll.c $K/scroll-bar.c \
+	$K/text-touch.c $K/text-bar.c $K/text-select.c $K/ui.c $K/widgets.c $K/field.c $K/text-area.c $K/list.c $K/cards.c
+compile kl "$UI_FLAGS" \
+	$L/gesture.c $L/motion.c $L/scroll.c $L/translate.c $L/settings-cache.c $L/settings-app.c \
+	$U/settings-keys/settings-keys.c $U/picture/color-glyph.c $U/picture/png-write.c \
+	userland/base/libz/inflate.c userland/base/libz/inflate-huffman.c userland/base/libz/checksum.c \
+	$U/libpng/read.c
+compile tt "$TT_FLAGS" $U/libtruetype/*.c
+timeout 120 "$CC" $SAN -Wl,--gc-sections -o "$OUT/photos-albums-host-test" $OBJECTS -lm || exit 2
 timeout 300 "$OUT/photos-albums-host-test" "$OUT/mediastorage" "$HOME_DIR"

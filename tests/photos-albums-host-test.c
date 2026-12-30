@@ -11,7 +11,10 @@
  * (built for the host by photos-albums-host-test.sh): the rows that take a
  * photo out of an album (X) and delete an album (D) leave every photo's
  * record and file, the other albums and the fields mediastorage does not
- * know.
+ * know.  Photos' window code (main.c, built into this test) sends what the
+ * model lost: a removal stays noted until an update that carried it is
+ * saved, also across a failed update and one made while another is under
+ * way.
  *
  *   photos-albums-host-test MEDIASTORAGE HOME_DIR
  *
@@ -55,16 +58,12 @@ media_db_notify(void)
 
 #else
 
-#include "userland/desktop/photos/photos.h"
+#define main photos_unused_main
+#include "userland/desktop/photos/main.c"
+#undef main
 
-#include <errno.h>
-#include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
-#include <unistd.h>
 
 /* The photos' and the albums' ids of the library the checks make. */
 #define PHOTO_1		"11111111111111111111111111111111"
@@ -90,6 +89,16 @@ static char library_root[PH_PATH_MAX];
 static char rows_path[PH_PATH_MAX];
 static char output_path[PH_PATH_MAX];
 
+/* The window of Photos under test. */
+static struct ph_window window_under_test;
+
+/* The update the compositor holds: its rows, its number (0 for none) and the number to give the next. */
+static char update_rows[65536];
+static uint32_t update_request;
+static uint32_t update_next = 1U;
+static int update_answer_ready;
+static int update_answer;
+
 static void expect(int good, const char *what);
 static void library_write(void);
 static void file_write(const char *path, const char *text);
@@ -99,6 +108,10 @@ static void reload(void);
 static const struct ph_album *album_of(const char *id);
 static void check_files(const char *what);
 static void check_cli(void);
+static void window_open(void);
+static void update_finish(int error);
+static int update_has(const char *row);
+static void check_sending(void);
 
 /*
  * Runs the checks.
@@ -118,6 +131,7 @@ main(
 	(void)snprintf(output_path, sizeof(output_path), "%s/snapshot", argv[2]);
 
 	check_cli();
+	check_sending();
 
 	if (failures != 0) {
 		printf("photos-albums-host-test: FAIL (%d)\n", failures);
@@ -127,13 +141,81 @@ main(
 	return 0;
 }
 
-/* The log of the program under test, not asked for. */
-void
-ph_log(
-	const char *format,
-	...)
+/* The stand-in for the compositor: it takes an update's rows and holds them until the check answers. */
+int
+kl_system_media_apply_begin(
+	struct kl_system *system,
+	int descriptor,
+	uint32_t *request)
 {
-	(void)format;
+	ssize_t got;
+	size_t used;
+
+	(void)system;
+	used = 0U;
+	for (;;) {
+		got = read(descriptor, update_rows + used, sizeof(update_rows) - 1U - used);
+		if (got <= 0)
+			break;
+		used += (size_t)got;
+	}
+	update_rows[used] = '\0';
+	update_request = update_next++;
+	update_answer_ready = 0;
+	*request = update_request;
+	return 0;
+}
+
+/* The stand-in for the compositor's answers: the one the check gave, once. */
+int
+kl_system_media_take(
+	struct kl_system *system,
+	uint32_t *request,
+	int *error,
+	int *descriptor)
+{
+	(void)system;
+	if (!update_answer_ready)
+		return 0;
+	update_answer_ready = 0;
+	*request = update_request;
+	*error = update_answer;
+	*descriptor = -1;
+	return 1;
+}
+
+/* The stand-in for the clock. */
+uint64_t
+kl_clock_us(void)
+{
+	return 1000000000U;
+}
+
+/* The media worker's stand-ins: idle, and nothing asked of it matters here. */
+int
+ph_media_worker_busy(void)
+{
+	return 0;
+}
+
+int
+ph_media_worker_queue(
+	const char *path,
+	int notice)
+{
+	(void)path;
+	(void)notice;
+	return 0;
+}
+
+int
+ph_media_worker_remove(
+	const char (*ids)[PH_ID_SIZE],
+	size_t count)
+{
+	(void)ids;
+	(void)count;
+	return 0;
 }
 
 /* Counts a check, and says one that failed. */
@@ -362,6 +444,138 @@ check_cli(void)
 	expect(status != 0, "a broken database is refused");
 	after = file_read(database);
 	expect(after != NULL && strcmp(after, "{\"version\":1,\"media\":[") == 0, "and not replaced");
+}
+
+/* The window anew, on the library read, with the compositor reached. */
+static void
+window_open(void)
+{
+	memset(&window_under_test, 0, sizeof(window_under_test));
+	window_under_test.system = (struct kl_system *)&window_under_test;
+	update_request = 0U;
+	update_rows[0] = '\0';
+}
+
+/* Ends the update under way: with error 0 mediastorage saves its rows first. */
+static void
+update_finish(
+	int error)
+{
+	int status;
+
+	if (error == 0) {
+		status = run("apply", update_rows);
+		expect(status == 0, "mediastorage saves the update");
+	}
+	update_answer = error;
+	update_answer_ready = 1;
+	ph_marks_taken(&window_under_test);
+}
+
+/* Whether the update holds a row, whole. */
+static int
+update_has(
+	const char *row)
+{
+	const char *found;
+
+	found = strstr(update_rows, row);
+	return found != NULL && (found == update_rows || found[-1] == '\n');
+}
+
+/* The removals reach the database once, also past a failure and an update under way. */
+static void
+check_sending(void)
+{
+	const struct ph_album *album;
+	const char *album_id;
+	const char *photo_id;
+	size_t count;
+	size_t index;
+	size_t trip;
+	int status;
+	int more;
+
+	library_write();
+	reload();
+	window_open();
+	trip = (size_t)(album_of(ALBUM_TRIP) - ph_albums(&count));
+
+	/* One photo out of Trip: the update says only that, so no other album is made again. */
+	status = ph_album_drop(trip, PHOTO_2);
+	expect(status == 0, "the photo is taken out of the model");
+	expect(ph_album_drop(trip, PHOTO_2) == ENOENT, "and not twice");
+	window_under_test.view.save = 1;
+	ph_marks(&window_under_test);
+	expect(update_has("X\t" ALBUM_TRIP "\t" PHOTO_2 "\n"), "the update takes it out");
+	expect(strstr(update_rows, "A\t") == NULL && strstr(update_rows, "M\t") == NULL, "and writes no album");
+
+	/* The update fails: the person is told, and the removal waits. */
+	update_finish(EIO);
+	expect(window_under_test.marks_failed == 1, "the failure is kept");
+	expect(strcmp(window_under_test.view.notice, "The media changes could not be saved.") == 0, "and said");
+
+	/* The next save carries it again (as a refresh asks). */
+	update_rows[0] = '\0';
+	window_under_test.view.save = 1;
+	ph_marks(&window_under_test);
+	expect(update_has("X\t" ALBUM_TRIP "\t" PHOTO_2 "\n"), "the next update takes it out again");
+
+	/* An album deleted while that update is under way waits for the next one. */
+	index = (size_t)(album_of(ALBUM_TESTS) - ph_albums(&count));
+	status = ph_album_delete(index);
+	expect(status == 0, "Tests is deleted");
+	window_under_test.view.save = 1;
+	ph_marks(&window_under_test);
+	expect(strstr(update_rows, "D\t") == NULL, "no second update while one is under way");
+	update_finish(0);
+	more = ph_unlinked_row(0U, &album_id, &photo_id);
+	expect(more == 1 && strcmp(album_id, ALBUM_TESTS) == 0 && photo_id[0] == '\0', "the deletion is still noted");
+	expect(ph_unlinked_row(1U, &album_id, &photo_id) == 0, "and the saved removal is not");
+	ph_marks(&window_under_test);
+	expect(update_has("D\t" ALBUM_TESTS "\n"), "the next update deletes it");
+	expect(strstr(update_rows, "X\t") == NULL, "and only that");
+	update_finish(0);
+	expect(ph_unlinked_row(0U, &album_id, &photo_id) == 0, "nothing is left to save");
+	reload();
+	album = album_of(ALBUM_TRIP);
+	expect(album != NULL && album->count == 2U && !ph_album_has(album, PHOTO_2), "the database has Trip without the photo");
+	expect(album_of(ALBUM_TESTS) == NULL, "and no Tests");
+	check_files("every photo stays");
+
+	/* Taken out and put back before the save: it stays in the album. */
+	trip = (size_t)(album_of(ALBUM_TRIP) - ph_albums(&count));
+	status = ph_album_drop(trip, PHOTO_1);
+	expect(status == 0, "a photo is taken out");
+	status = ph_album_add(trip, PHOTO_1);
+	expect(status == 0, "and put back");
+	window_under_test.view.save = 1;
+	ph_marks(&window_under_test);
+	update_finish(0);
+	reload();
+	album = album_of(ALBUM_TRIP);
+	expect(album != NULL && ph_album_has(album, PHOTO_1), "it is in the album");
+
+	/* A removal noted outlives the library read again; an album deleted needs none of its own. */
+	trip = (size_t)(album_of(ALBUM_TRIP) - ph_albums(&count));
+	status = ph_album_drop(trip, PHOTO_3);
+	expect(status == 0, "another photo is taken out");
+	ph_library_release();
+	more = ph_unlinked_row(0U, &album_id, &photo_id);
+	expect(more == 1 && strcmp(photo_id, PHOTO_3) == 0, "the note outlives the library");
+	reload();
+	trip = (size_t)(album_of(ALBUM_TRIP) - ph_albums(&count));
+	status = ph_album_delete(trip);
+	expect(status == 0, "then the album is deleted");
+	window_under_test.view.save = 1;
+	ph_marks(&window_under_test);
+	expect(update_has("D\t" ALBUM_TRIP "\n") && strstr(update_rows, "X\t") == NULL && strstr(update_rows, "A\t") == NULL,
+	    "the update deletes the album and writes nothing of it");
+	update_finish(0);
+	reload();
+	expect(album_of(ALBUM_TRIP) == NULL, "it is gone");
+	check_files("and every photo stays");
+	ph_library_release();
 }
 
 #endif

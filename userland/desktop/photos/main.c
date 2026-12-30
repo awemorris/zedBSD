@@ -1977,7 +1977,8 @@ ph_marks(
 /*
  * Keeps the identities of the photos and albums changed (the update
  * carries them) and clears their marks: edits made while it is under way
- * mark them again.  Returns 0 or ENOMEM.
+ * mark them again.  The removals the update carries are marked as sent.
+ * Returns 0 or ENOMEM.
  */
 static int
 ph_marks_record(
@@ -2022,11 +2023,14 @@ ph_marks_record(
 		albums[index].changed = 0;
 	}
 
+	/* The albums deleted and the photos taken out, all of them in the update. */
+	ph_unlinked_sending();
+
 	/* Succeeded: recorded. */
 	return 0;
 }
 
-/* Marks again what an update carried (it failed, or was not sent), and forgets it. */
+/* Marks again what an update carried (it failed, or was not sent), and forgets the record. */
 static void
 ph_marks_forget(
 	struct ph_window *photos)
@@ -2058,6 +2062,9 @@ ph_marks_forget(
 				albums[index].changed = 1;
 		}
 	}
+
+	/* The removals it carried are to be sent again. */
+	ph_unlinked_failed();
 
 	/* The record goes. */
 	free(photos->marks_photos);
@@ -2115,7 +2122,8 @@ ph_marks_answer(
 		return;
 	}
 
-	/* Saved: the record goes (without marking anything again). */
+	/* Saved: the removals sent are done, and the record goes (without marking anything again). */
+	ph_unlinked_saved();
 	photos->marks_photo_count = 0U;
 	photos->marks_album_count = 0U;
 	ph_marks_forget(photos);
