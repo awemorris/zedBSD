@@ -13181,7 +13181,7 @@ bind_javascript_url_allowed(
  * javascriptURLRun(source): runs the script of a javascript: URL the policies let in, as an inline script of the
  * document (it is no string made into code: eval's permission is not asked for).  Its errors are reported here.
  * When a framed window's script ends with a string and the same document still stands, the string replaces that
- * frame's document; top-level windows intentionally leave their document unchanged.
+ * frame's document; that of a top-level window is returned, for the caller to write in place of its document.
  */
 static int
 prelude_javascript_url_run(
@@ -13196,6 +13196,7 @@ prelude_javascript_url_run(
 	struct vm_cell *root;
 	struct wb_units source;
 	struct wb_units made;
+	struct vm_string *text;
 	int string;
 	int status;
 
@@ -13212,13 +13213,13 @@ prelude_javascript_url_run(
 	if (status != 0)
 		return status;
 
-	/* Runs the script; only a framed window captures a string return value (top-level keeps its document). */
+	/* Runs the script, and keeps the string it ends with when a document can be made of it. */
 	wb_units_init(&source);
 	wb_units_init(&made);
 	string = 0;
 	status = prelude_form_units(realm, js_argument(args, count, 0), &source);
 	if (status == 0) {
-		if (window->frame != NULL && window->host.frame_made != NULL)
+		if (window->frame == NULL || window->host.frame_made != NULL)
 			status = bind_javascript_url_run(window, source.data, source.length, &made, &string);
 		else
 			status = bind_javascript_url_run(window, source.data, source.length, NULL, NULL);
@@ -13234,6 +13235,12 @@ prelude_javascript_url_run(
 	    bind_frame_child(&window->frame->node) == window &&
 	    window->host.frame_made != NULL)
 		status = window->host.frame_made(window->host.context, window, made.data, made.length);
+	else if (status == 0 && string && !window->detached && window->frame == NULL && window->document == before_document) {
+		text = vm_string_from_units(realm->heap, made.data, made.length);
+		status = text == NULL ? ENOMEM : 0;
+		if (text != NULL)
+			*result = vm_value_cell(text);
+	}
 	wb_units_release(&made);
 	vm_heap_remove_root(realm->heap, &root);
 

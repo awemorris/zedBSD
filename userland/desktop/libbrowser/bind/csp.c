@@ -3968,7 +3968,10 @@ csp_event_queue(
 	struct bind_timer task;
 	const struct vm_script_source *source;
 	size_t sample_length;
+	double numbers[3];
 	size_t position;
+	uint32_t line;
+	uint32_t column;
 	int sampled;
 	vm_value target;
 	vm_value fields;
@@ -4027,12 +4030,16 @@ csp_event_queue(
 	if (error == 0)
 		error = csp_event_string(window, &event, policy->source, strlen(policy->source));
 
-	/* The script that did it, when one was running. */
+	/* The script that did it, and where it stands, when one was running. */
+	line = 0;
+	column = 0;
 	if (error == 0) {
 		wb_buffer_clear(&text);
 		source = vm_script_source_of(vm_running_source(window->realm));
 		if (source != NULL && source->url != NULL)
 			error = vm_string_to_utf8(source->url, &text);
+		if (text.length != 0)
+			vm_incumbent_frame_position(window->realm->heap, &line, &column);
 	}
 	if (error == 0)
 		error = csp_event_string(window, &event, wb_buffer_string(&text), text.length);
@@ -4067,9 +4074,12 @@ csp_event_queue(
 			error = csp_event_string(window, &event, "enforce", 7U);
 	}
 
-	/* The status code of the document's response; the line and the column are not known. */
+	/* The status code of the document's response, and the script's line and column (0 when no script did it). */
+	numbers[0] = (double)window->response_status;
+	numbers[1] = (double)line;
+	numbers[2] = (double)column;
 	for (position = 0; position < 3U && error == 0; position++) {
-		event.values[event.filled] = vm_value_number(position == 0 ? (double)window->response_status : 0.0);
+		event.values[event.filled] = vm_value_number(numbers[position]);
 		event.filled++;
 	}
 
