@@ -657,6 +657,7 @@ static const struct values_name values_names[] = {
 	{ "font-size-adjust", CSS_PROP_FONT_SIZE_ADJUST },
 	{ "font-language-override", CSS_PROP_FONT_LANGUAGE_OVERRIDE },
 	{ "font-palette", CSS_PROP_FONT_PALETTE },
+	{ "field-sizing", CSS_PROP_FIELD_SIZING },
 	{ "text-decoration", SHORT_TEXT_DECORATION },
 	{ "list-style", SHORT_LIST_STYLE },
 
@@ -1466,6 +1467,13 @@ static const struct values_keyword values_box_orient[] = {
 	{ "vertical", CSS_BOX_ORIENT_VERTICAL },
 	{ "inline-axis", CSS_BOX_ORIENT_HORIZONTAL },
 	{ "block-axis", CSS_BOX_ORIENT_VERTICAL },
+	{ NULL, 0 }
+};
+
+/* The keywords of field-sizing. */
+static const struct values_keyword values_field_sizing[] = {
+	{ "fixed", CSS_FIELD_SIZING_FIXED },
+	{ "content", CSS_FIELD_SIZING_CONTENT },
 	{ NULL, 0 }
 };
 
@@ -12151,6 +12159,9 @@ values_single(
 		break;
 	case CSS_PROP_APPEARANCE:
 		table = values_appearance;
+		break;
+	case CSS_PROP_FIELD_SIZING:
+		table = values_field_sizing;
 		break;
 	case CSS_PROP_WORD_BREAK:
 		table = values_word_break;

@@ -909,6 +909,12 @@ enum css_appearance {
 	CSS_APPEARANCE_NONE
 };
 
+/* field-sizing: a control of its own size, or one as large as what it shows. */
+enum css_field_sizing {
+	CSS_FIELD_SIZING_FIXED,
+	CSS_FIELD_SIZING_CONTENT
+};
+
 /* The computed keywords of word-break retained by each native style. */
 enum css_word_break {
 	CSS_WORD_BREAK_NORMAL,
@@ -2727,6 +2733,8 @@ struct css_style {
 	int box_orient;
 	int line_clamp;
 	int appearance;
+	/* field-sizing (css_field_sizing), which is not inherited. */
+	int field_sizing;
 	/* Of a <progress>, a <meter> and the boxes inside them: whether the theme's look stands (the appearance is not none, and the page's sheets give the element no background and no border). */
 	int native_look;
 	int word_break;

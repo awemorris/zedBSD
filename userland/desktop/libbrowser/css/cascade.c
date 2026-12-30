@@ -27681,6 +27681,9 @@ cascade_apply(
 	case CSS_PROP_APPEARANCE:
 		style->appearance = value->keyword;
 		break;
+	case CSS_PROP_FIELD_SIZING:
+		style->field_sizing = value->keyword;
+		break;
 	case CSS_PROP_WORD_BREAK:
 		style->word_break = value->keyword;
 		break;
@@ -29120,6 +29123,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_APPEARANCE:
 		style->appearance = parent->appearance;
+		break;
+	case CSS_PROP_FIELD_SIZING:
+		style->field_sizing = parent->field_sizing;
 		break;
 	case CSS_PROP_WORD_BREAK:
 		style->word_break = parent->word_break;

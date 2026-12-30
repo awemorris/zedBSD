@@ -350,8 +350,6 @@ struct list_caption_place {
 	layout_unit bottom;
 };
 
-/* The character a password field shows for each of its characters. */
-#define LIST_PASSWORD_BULLET	0x2022U
 
 /* A select's arrow: how far the square it is drawn in is from the padding box's side, and the side of that square, in pixels. */
 #define LIST_ARROW_GAP		3
@@ -880,7 +878,6 @@ static uint32_t list_placeholder_color(const struct layout_box *box);
 static uint32_t list_control_color(const struct css_style *style);
 static int list_caret_offset(const struct layout_units_line *line, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
 static void list_textarea(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
-static int list_textarea_placeholder(struct dom_element *element, struct wb_units *shown);
 static void list_list_box(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font);
 static void list_list_bar(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, const struct layout_list_bar *bar);
 static void list_select(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
@@ -12330,9 +12327,9 @@ list_suggest_indicator(
 }
 
 /*
- * Writes the text a field or a button shows: a button's label, a field's
- * value (a password's as bullets), or the placeholder in its own color
- * when the field is empty (hinted).
+ * Writes the text a control shows, as its text-transform makes it (a button's
+ * label, a field's value or placeholder), and the color it is drawn in.
+ * hinted says that it is the placeholder.
  */
 static int
 list_control_shown(
@@ -12343,57 +12340,27 @@ list_control_shown(
 	uint32_t *color,
 	int *hinted)
 {
-	struct vm_string *placeholder;
-	int transform;
 	struct wb_units value;
-	size_t index;
-	uint16_t unit;
-	int hint;
 	int error;
+
+	/* A field shows its value or its placeholder. */
+	*hinted = 0;
+	if (control != NULL) {
+		error = layout_control_field_text(box, element, shown, hinted);
+		if (error == 0 && *hinted)
+			*color = list_placeholder_color(box);
+		return error;
+	}
 
 	/* A button shows its label. */
 	wb_units_init(&value);
-	hint = 0;
-	if (control == NULL) {
-		error = dom_control_label(element, &value);
-	} else {
-		/* A field's value, which holds what an input method composes. */
-		error = dom_control_value(element, &value);
-
-		/* An empty field shows its placeholder. */
-		placeholder = dom_attribute_ascii(element, "placeholder");
-		if (error == 0 && value.length == 0 && placeholder != NULL) {
-			hint = 1;
-			*color = list_placeholder_color(box);
-			for (index = 0; index < placeholder->length && error == 0; index++) {
-				/* A one-line field leaves the line breaks out. */
-				unit = vm_string_at(placeholder, index);
-				if (unit == 0x0aU || unit == 0x0dU)
-					continue;
-				error = wb_units_append(&value, &unit, 1);
-			}
-		}
-	}
-
-	/* The text as its text-transform makes it. */
-	*hinted = hint;
-	transform = box->style->text_transform;
-	if (hint)
-		transform = list_placeholder_style(box)->text_transform;
+	error = dom_control_label(element, &value);
 	if (error == 0)
-		error = layout_shown_transform(transform, value.data, value.length, shown);
+		error = layout_shown_transform(box->style->text_transform, value.data, value.length, shown);
 	wb_units_release(&value);
-	if (error != 0)
-		return error;
 
-	/* A password shows a bullet for each unit. */
-	if (control != NULL && box->control == DOM_CONTROL_PASSWORD && !hint) {
-		for (index = 0; index < shown->text.length; index++)
-			shown->text.data[index] = LIST_PASSWORD_BULLET;
-	}
-
-	/* Succeeded: the text is written. */
-	return 0;
+	/* Reports whether the text is written. */
+	return error;
 }
 
 /*
@@ -12872,7 +12839,7 @@ list_textarea(
 				return;
 			}
 		}
-		error = list_textarea_placeholder(element, &value);
+		error = layout_control_textarea_placeholder(element, &value);
 		if (error != 0) {
 			wb_units_release(&value);
 			walk->error = error;
@@ -13005,44 +12972,6 @@ list_textarea(
 	list_control_record(walk, box, control, content, font, content->x, caret_x, caret_top, ascent);
 	if (grounded)
 		list_compose_caret(control, color);
-}
-
-/*
- * Appends a textarea's placeholder, if it has one, to the text it shows.
- * A carriage return, alone or before a line feed, is one line feed.
- */
-static int
-list_textarea_placeholder(
-	struct dom_element *element,
-	struct wb_units *shown)
-{
-	struct vm_string *placeholder;
-	size_t index;
-	uint16_t unit;
-	int error;
-
-	/* Nothing to show without the attribute. */
-	placeholder = dom_attribute_ascii(element, "placeholder");
-	if (placeholder == NULL)
-		return 0;
-
-	/* Each unit, but a line feed whose carriage return has already ended the line. */
-	error = 0;
-	for (index = 0; index < placeholder->length && error == 0; index++) {
-		unit = vm_string_at(placeholder, index);
-		if (unit == 0x0aU && index > 0 && vm_string_at(placeholder, index - 1U) == 0x0dU)
-			continue;
-
-		/* A carriage return ends a line as a line feed does. */
-		if (unit == 0x0dU)
-			unit = 0x0aU;
-
-		/* The unit joins the text. */
-		error = wb_units_append(shown, &unit, 1);
-	}
-
-	/* Reports whether the whole placeholder is written. */
-	return error;
 }
 
 /*
