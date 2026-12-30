@@ -91,6 +91,8 @@ static void test_parse(void);
 static void test_switch_ways(void);
 static void test_damaged(void);
 static void test_delete_dialog(void);
+static void test_failed_disk(void);
+static void test_failed_draw(const char *what, const char *state, const char *fail, int unchanged);
 static void test_draw(enum inst_screen screen);
 static const struct test_drawn *test_find(const char *words);
 static void test_record(const char *text, size_t length, kl_color color);
@@ -693,6 +695,7 @@ main(void)
 	test_switch_ways();
 	test_damaged();
 	test_delete_dialog();
+	test_failed_disk();
 	printf("installer-free-space-host-test: %s (%d failures)\n",
 	       test_failures == 0 ? "PASS" : "FAIL",
 	       test_failures);
@@ -1457,6 +1460,61 @@ test_delete_dialog(void)
 	test_draw(INST_S4);
 	test_check(test_dialog_accent == TEST_ACCENT && test_app.style.theme->accent == TEST_ACCENT, "the others keep the accent");
 	test_app.dialog = INST_DIALOG_NONE;
+}
+
+/*
+ * What S10 says of the disk after a failure: unchanged only on the helper's
+ * word, the warning of a begun installation otherwise, and on a second
+ * attempt after one that may have written.
+ */
+static void
+test_failed_disk(void)
+{
+	/* The disk refused as busy before any write. */
+	test_failed_draw("busy", "STATE disk unchanged", "FAIL table 16 another program is using the disk", 1);
+	test_check(test_app.state_count == 0U, "busy: the helper's word is not listed");
+
+	/* A failure after the table was written. */
+	test_failed_draw("after the table", "STATE table written", "FAIL format 5 Input/output error", 0);
+
+	/* A failure whose writes are not known. */
+	test_failed_draw("unknown", NULL, "FAIL table 5 Input/output error", 0);
+
+	/* A busy disk on the next attempt, after one that may have written. */
+	test_failed_draw("busy again", "STATE disk unchanged", "FAIL table 16 another program is using the disk", 0);
+}
+
+/* Starts over, gives the helper's lines of an installation's failure and checks what S10 says of the disk. */
+static void
+test_failed_draw(
+	const char *what,
+	const char *state,
+	const char *fail,
+	int unchanged)
+{
+	static const char began[] = "The installation began: the partition table and the partitions may have been changed and formatted. "
+		"The installed system does not start, for its start was not written. A restart may be needed before the disk is used again.";
+	char line[256];
+	char name[128];
+	int said;
+	int warned;
+
+	/* The attempt, on the whole disk. */
+	inst_start_over(&test_app);
+	test_app.whole = 1;
+	if (state != NULL) {
+		(void)snprintf(line, sizeof(line), "%s", state);
+		flow_install_line(&test_app, line);
+	}
+	(void)snprintf(line, sizeof(line), "%s", fail);
+	flow_install_line(&test_app, line);
+
+	/* One of the two sentences, never both. */
+	test_draw(INST_S10);
+	said = test_find("The disk was not changed.") != NULL;
+	warned = test_find(began) != NULL;
+	(void)snprintf(name, sizeof(name), "%s: S10 says of the disk what is known", what);
+	test_check(said == unchanged && warned == !unchanged, name);
 }
 
 /* Draws one frame of a screen, keeping its texts. */

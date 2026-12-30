@@ -124,14 +124,40 @@ wasm_api_throw(
 	return status;
 }
 
-/* Makes the namespace object with its tag, its error classes, Module, Instance, compile, instantiate and validate. */
+/*
+ * Puts an enumerable function of a name on an object, a slot the collector
+ * knows.  Returns 0, or an errno value.
+ */
+int
+wasm_api_add_function(
+	struct vm_realm *realm,
+	const vm_value *holder,
+	const char *name,
+	unsigned length,
+	vm_native native)
+{
+	struct vm_function *function;
+	int status;
+
+	/* The function, then its property. */
+	status = js_builtin_function(realm, name, length, native, NULL, &function);
+	if (status != 0)
+		return status;
+	status = js_builtin_value(realm, vm_object_of(*holder), name, vm_value_cell(function), VM_PROPERTY_DEFAULT);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object has the function. */
+	return 0;
+}
+
+/* Makes the namespace object with its tag, its functions, Module, Instance, Table, Memory, Global and its error classes. */
 static int
 api_make_space(
 	struct vm_realm *realm,
 	vm_value *value)
 {
 	vm_value space;
-	struct vm_function *validate;
 	size_t mark;
 	int status;
 
@@ -153,8 +179,8 @@ api_make_space(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
-	/* CompileError, LinkError and RuntimeError. */
-	status = js_builtin_install_wasm_errors(realm, vm_object_of(space));
+	/* compile, validate and instantiate, the first names scripts see. */
+	status = wasm_api_install_async(realm, &space);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -165,11 +191,6 @@ api_make_space(
 
 	/* Instance. */
 	status = wasm_api_install_instance(realm, &space);
-	if (status != 0)
-		return vm_pin_return(realm->heap, mark, status);
-
-	/* compile and instantiate. */
-	status = wasm_api_install_async(realm, &space);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
@@ -184,11 +205,19 @@ api_make_space(
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 
-	/* validate, which scripts enumerate, unlike a built-in method. */
-	status = js_builtin_function(realm, "validate", 1, wasm_api_validate, NULL, &validate);
+	/* Table, Memory and Global, whose prototypes are those just made. */
+	status = wasm_api_install_table(realm, &space);
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
-	status = js_builtin_value(realm, vm_object_of(space), "validate", vm_value_cell(validate), VM_PROPERTY_DEFAULT);
+	status = wasm_api_install_memory(realm, &space);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+	status = wasm_api_install_global(realm, &space);
+	if (status != 0)
+		return vm_pin_return(realm->heap, mark, status);
+
+	/* CompileError, LinkError and RuntimeError. */
+	status = js_builtin_install_wasm_errors(realm, vm_object_of(space));
 	if (status != 0)
 		return vm_pin_return(realm->heap, mark, status);
 

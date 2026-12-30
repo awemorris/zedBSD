@@ -8,10 +8,13 @@
 # many large buffers, as the collector usually runs and as it moves, where the process must stay under 600 MiB.  Of an
 # OfflineAudioContext's rendering, tests/browser-webaudio/offline.html checks the promise, the events, the stops and
 # the ended sources, as the collector usually runs and as it moves, and tests/browser-webaudio/offline-frames.html that
-# a rendering whose document goes stops, and that the browser does not wait for one when the page ends.  Of an
+# a rendering whose document goes stops, and that the browser does not wait for one when the page ends.  Of
+# decodeAudioData, tests/browser-webaudio/decode.html checks the promise, the callbacks, the refusals and the buffers,
+# and that the page ends without waiting for decodings.  Of an
 # AudioContext, computed in real time, tests/browser-webaudio/live.html checks the states, the time, the promises and the
 # leaving of documents, hidden, with BROWSER_AUTOPLAY=1 (which counts as the user's activation) as the collector usually
-# runs and as it moves, and as a page that ends with contexts still playing; and tests/browser-webaudio/live-gesture.html,
+# runs and as it moves, and as a page that ends with contexts still playing; tests/browser-webaudio/effect.html checks
+# the nodes that shape sound, as the collector usually runs and as it moves; and tests/browser-webaudio/live-gesture.html,
 # with a click from --click and without BROWSER_AUTOPLAY, what the user's first click changes.  A page prints WEBAUDIO
 # PASS name or WEBAUDIO FAIL name why on the console and WEBAUDIO DONE when it ran to the end.  The files in WORK_DIR are written
 # over, and none is removed.
@@ -79,6 +82,18 @@ judge source-hidden $? hidden
 	--width=200 --height=200 "$page" >/dev/null 2>source.log)
 judge source $? "s1" "s2" "s3" "s4" "s5" "s6" "s7" "s8" "s9" "s10" "s11" "s12" "s13" "s14" "s15" "s16"
 
+# The nodes that shape sound: hidden, as the collector usually runs, and as it moves.
+page=$root/tests/browser-webaudio/effect.html
+(cd "$work" && env -u BROWSER_WEBAUDIO timeout 120 "$browser" --render --settle-ms=500 --output=effect-hidden.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>effect-hidden.log)
+judge effect-hidden $? hidden
+(cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=10000 --output=effect.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>effect.log)
+judge effect $? "e1" "e2" "e3" "e4" "e5" "e6" "e7" "e8" "e9" "e10"
+(cd "$work" && BROWSER_WEBAUDIO=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 600 "$browser" --render --settle-ms=20000 \
+	--output=effect-moving.ppm --width=200 --height=200 "$page" >/dev/null 2>effect-moving.log)
+judge effect-moving $? "e1" "e2" "e3" "e4" "e5" "e6" "e7" "e8" "e9" "e10"
+
 # The offline renderings: as the collector usually runs, and as it moves.
 page=$root/tests/browser-webaudio/offline.html
 (cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=20000 --output=offline.ppm \
@@ -102,6 +117,32 @@ if [ "$spent" -ge 7000 ]; then
 	failures=$((failures + 1))
 else
 	echo "ok: frames left after ${spent} ms"
+fi
+
+# decodeAudioData: hidden, as the collector usually runs, and as it moves; and as a page that ends with decodings
+# still going, which the browser is not to wait for.
+page=$root/tests/browser-webaudio/decode.html
+(cd "$work" && env -u BROWSER_WEBAUDIO timeout 120 "$browser" --render --settle-ms=500 --output=decode-hidden.ppm \
+	--width=200 --height=200 "$page" >/dev/null 2>decode-hidden.log)
+judge decode-hidden $? hidden
+(cd "$work" && BROWSER_WEBAUDIO=1 BROWSER_AUTOPLAY=1 timeout 300 "$browser" --render --settle-ms=60000 \
+	--output=decode.ppm --width=200 --height=200 "$page" >/dev/null 2>decode.log)
+judge decode $? "d1" "d2" "d3" "d4" "d5" "d6" "d8" "d9" "d10" "d12" "d13"
+(cd "$work" && BROWSER_WEBAUDIO=1 BROWSER_AUTOPLAY=1 VM_GC_MOVE=64 VM_GC_BODIES=1 timeout 900 "$browser" --render \
+	--settle-ms=60000 --output=decode-moving.ppm --width=200 --height=200 "$page" >/dev/null 2>decode-moving.log)
+judge decode-moving $? "d1" "d2" "d3" "d4" "d5" "d6" "d8" "d9" "d10" "d12" "d13"
+sed "s/^var MODE = 'all';/var MODE = 'leave';/" "$page" >"$work/decode-leave.html"
+started=$(date +%s%N)
+(cd "$work" && BROWSER_WEBAUDIO=1 timeout 120 "$browser" --render --settle-ms=2000 --output=decode-leave.ppm \
+	--width=200 --height=200 decode-leave.html >/dev/null 2>decode-leave.log)
+status=$?
+spent=$(( ($(date +%s%N) - started) / 1000000 ))
+judge decode-leave "$status" "d11"
+if [ "$spent" -ge 7000 ]; then
+	echo "FAIL: decodings left after ${spent} ms"
+	failures=$((failures + 1))
+else
+	echo "ok: decodings left after ${spent} ms"
 fi
 
 # The contexts computed in real time, which need no audio device: hidden, as the collector usually runs, as it moves.

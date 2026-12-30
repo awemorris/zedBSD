@@ -112,8 +112,8 @@ command).
   sysinst still reads it, `zedbsd-system-ARCH.tar` with both. A part is taken
   from its own archive; a release with none is taken from the system archive,
   which has the part's files among the rest. The loader (`BOOTX64.EFI`) is in
-  the kernel archive as an `esp:` record, and the logo as `/boot/logo.ppm`;
-  `upgrade kernel` places both (see below).
+  the kernel archive as an `esp:` record; `upgrade kernel` places it (see
+  below).
 - `upgrade kernel` and `upgrade rootfs` each fetch the archive, check its
   size and SHA-256, read its index, stage the part (the unpacked units, or the
   kernel copied beside `/boot`, each checked against the index), and only then
@@ -122,9 +122,10 @@ command).
   the system as it was. What was fetched is removed at the end, together with
   what an older sysinst left in the helper's directory.
 - After the kernel is in place (also when it already was the release's, as
-  with `-f`), the loader and the logo of the same archive are placed, each
-  staged and checked like the kernel. The logo goes to `/boot/logo.ppm`. The
-  loader goes to the ESP that the kernel publishes at `/boot/efi`: to
+  with `-f`), the loader of the same archive is placed, staged and checked
+  like the kernel. A `/boot/logo.ppm` that an earlier release put there, and a
+  `logo=` line of `zedbsd.cfg`, are left as they are. The loader goes to the
+  ESP that the kernel publishes at `/boot/efi`: to
   `EFI/ZEDBSD/BOOTX64.EFI` if that file is there, else to
   `EFI/BOOT/BOOTX64.EFI`, but only when that file holds the UTF-16LE text
   `\ZEDBSD.CFG` (the mark of zedBSD's loader), so another system's loader is

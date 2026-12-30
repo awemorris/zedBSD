@@ -1605,6 +1605,7 @@ I	SpeechSynthesisErrorEvent	SpeechSynthesisEvent	2	new
 I	SpeechSynthesisEvent	Event	2	new
 I	SpeechSynthesisUtterance	EventTarget	0	new
 I	SpeechSynthesisVoice	Object	0	illegal
+I	AnalyserNode	AudioNode	1	new
 I	AudioBuffer	Object	1	new
 I	AudioBufferSourceNode	AudioScheduledSourceNode	1	new
 I	AudioContext	BaseAudioContext	0	new
@@ -1613,12 +1614,18 @@ I	AudioNode	EventTarget	0	illegal
 I	AudioParam	Object	0	illegal
 I	AudioScheduledSourceNode	AudioNode	0	illegal
 I	BaseAudioContext	EventTarget	0	illegal
+I	BiquadFilterNode	AudioNode	1	new
+I	ChannelMergerNode	AudioNode	1	new
+I	ChannelSplitterNode	AudioNode	1	new
 I	ConstantSourceNode	AudioScheduledSourceNode	1	new
+I	DelayNode	AudioNode	1	new
 I	GainNode	AudioNode	1	new
 I	OfflineAudioCompletionEvent	Event	2	new
 I	OfflineAudioContext	BaseAudioContext	1	new
 I	OscillatorNode	AudioScheduledSourceNode	1	new
 I	PeriodicWave	Object	1	new
+I	StereoPannerNode	AudioNode	1	new
+I	WaveShaperNode	AudioNode	1	new
 
 # Values referenced: the global names, their order and the members of
 # their prototypes as Chromium 156 (Linux, headless) reports them through
@@ -3874,6 +3881,16 @@ P	SpeechSynthesisVoice	lang	attr	-	DOMString
 P	SpeechSynthesisVoice	localService	attr	-	boolean
 P	SpeechSynthesisVoice	default	attr	-	boolean
 P	SpeechSynthesisVoice	constructor	op	0	-
+P	AnalyserNode	fftSize	attr-rw	-	unsigned long
+P	AnalyserNode	frequencyBinCount	attr	-	unsigned long
+P	AnalyserNode	minDecibels	attr-rw	-	double
+P	AnalyserNode	maxDecibels	attr-rw	-	double
+P	AnalyserNode	smoothingTimeConstant	attr-rw	-	double
+P	AnalyserNode	getByteFrequencyData	op	1	-
+P	AnalyserNode	getByteTimeDomainData	op	1	-
+P	AnalyserNode	getFloatFrequencyData	op	1	-
+P	AnalyserNode	getFloatTimeDomainData	op	1	-
+P	AnalyserNode	constructor	op	1	-
 P	AudioBuffer	length	attr	-	unsigned long
 P	AudioBuffer	duration	attr	-	double
 P	AudioBuffer	sampleRate	attr	-	float
@@ -3961,8 +3978,19 @@ P	BaseAudioContext	decodeAudioData	op	1	-
 P	BaseAudioContext	constructor	op	0	-
 P	BaseAudioContext	renderQuantumSize	attr	-	unsigned long
 P	BaseAudioContext	audioWorklet	attr	-	AudioWorklet
+P	BiquadFilterNode	type	attr-rw	-	BiquadFilterType
+P	BiquadFilterNode	frequency	attr	-	AudioParam
+P	BiquadFilterNode	detune	attr	-	AudioParam
+P	BiquadFilterNode	Q	attr	-	AudioParam
+P	BiquadFilterNode	gain	attr	-	AudioParam
+P	BiquadFilterNode	getFrequencyResponse	op	3	-
+P	BiquadFilterNode	constructor	op	1	-
+P	ChannelMergerNode	constructor	op	1	-
+P	ChannelSplitterNode	constructor	op	1	-
 P	ConstantSourceNode	offset	attr	-	AudioParam
 P	ConstantSourceNode	constructor	op	1	-
+P	DelayNode	delayTime	attr	-	AudioParam
+P	DelayNode	constructor	op	1	-
 P	GainNode	gain	attr	-	AudioParam
 P	GainNode	constructor	op	1	-
 P	OfflineAudioCompletionEvent	renderedBuffer	attr	-	AudioBuffer
@@ -3979,6 +4007,11 @@ P	OscillatorNode	detune	attr	-	AudioParam
 P	OscillatorNode	setPeriodicWave	op	1	-
 P	OscillatorNode	constructor	op	1	-
 P	PeriodicWave	constructor	op	1	-
+P	StereoPannerNode	pan	attr	-	AudioParam
+P	StereoPannerNode	constructor	op	1	-
+P	WaveShaperNode	curve	attr-rw	-	Float32Array?
+P	WaveShaperNode	oversample	attr-rw	-	OverSampleType
+P	WaveShaperNode	constructor	op	1	-
 
 # Values referenced: the global names, their order and the members of
 # their prototypes as Chromium 156 (Linux, headless) reports them through

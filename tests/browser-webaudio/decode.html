@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Audio: decodeAudioData, after the Web Audio API.  The checks are grouped by what they test: d1 the promise, the
+  buffer taken and the success callback, d2 a buffer detached already and arguments of other types, d3 a callback that
+  throws, d4 bytes that cannot be decoded, d5 the rate, d6 the channels and the samples, d8 a result too large, d9 a
+  document that is gone, d10 a closed context, d11 decodings left as the page ends (MODE 'leave'), d12 a hundred at
+  once, d13 a decoded buffer played.  The files are made here.  Prints WEBAUDIO PASS name / WEBAUDIO FAIL name why,
+  and WEBAUDIO DONE.
+-->
+<html><body>
+<script>
+var MODE = 'all';
+
+function check(name, ok, why) {
+  if (ok) console.log('WEBAUDIO PASS ' + name);
+  else console.log('WEBAUDIO FAIL ' + name + ' ' + (why || ''));
+}
+function equal(name, got, expected) {
+  check(name, got === expected, 'got ' + got + ' expected ' + expected);
+}
+function near(name, got, expected, slack) {
+  check(name, Math.abs(got - expected) <= slack, 'got ' + got + ' expected ' + expected);
+}
+// The name of the error a promise is rejected with.
+function rejected(promise) {
+  return promise.then(function () { return 'resolved'; }, function (e) { return e.name; });
+}
+
+// The sample of a made file: a sine of 440 Hz, louder on the left.
+function sample(frame, channel, rate) {
+  return Math.round(Math.sin(2 * Math.PI * 440 * frame / rate) * (channel === 0 ? 20000 : 9000));
+}
+
+// A RIFF WAVE file of 16-bit PCM, or of silent 8-bit PCM when asked for.
+function wave(rate, channels, frames, eight) {
+  var width = eight ? 1 : 2;
+  var length = frames * channels * width;
+  var bytes = new ArrayBuffer(44 + length);
+  var view = new DataView(bytes);
+  var text = function (at, value) { for (var i = 0; i < value.length; i++) view.setUint8(at + i, value.charCodeAt(i)); };
+  text(0, 'RIFF');
+  view.setUint32(4, 36 + length, true);
+  text(8, 'WAVEfmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, rate, true);
+  view.setUint32(28, rate * channels * width, true);
+  view.setUint16(32, channels * width, true);
+  view.setUint16(34, width * 8, true);
+  text(36, 'data');
+  view.setUint32(40, length, true);
+  if (eight) {
+    new Uint8Array(bytes, 44).fill(128);
+    return bytes;
+  }
+  for (var f = 0; f < frames; f++)
+    for (var c = 0; c < channels; c++) view.setInt16(44 + (f * channels + c) * 2, sample(f, c, rate), true);
+  return bytes;
+}
+
+function offline(rate) {
+  return new OfflineAudioContext(1, 128, rate || 48000);
+}
+
+// 1: the promise, the buffer taken at once, the success callback before the promise's reaction, the same object.
+async function d1() {
+  var c = offline();
+  var file = wave(44100, 2, 44100);
+  var order = [];
+  var told = null;
+  var promise = c.decodeAudioData(file, function (b) { order.push('success'); told = b; }, function () { order.push('failure'); });
+  check('d1 a promise', promise instanceof Promise);
+  equal('d1 the buffer is taken', file.byteLength, 0);
+  equal('d1 nothing yet', order.length, 0);
+  var buffer = await promise;
+  order.push('then');
+  equal('d1 the order', order.join(' '), 'success then');
+  check('d1 the same object', told === buffer);
+  check('d1 an AudioBuffer', buffer instanceof AudioBuffer);
+  equal('d1 the channels', buffer.numberOfChannels, 2);
+  equal('d1 the rate', buffer.sampleRate, 48000);
+  near('d1 the length', buffer.length, 48000, 1);
+  near('d1 the duration', buffer.duration, 1, 0.0001);
+  var again = await c.decodeAudioData(wave(48000, 2, 100), null, undefined);
+  equal('d1 no callbacks', again.length, 100);
+}
+
+// 2: a buffer detached already, and arguments of other types.
+async function d2() {
+  var c = offline();
+  var file = wave(48000, 1, 10);
+  structuredClone(file, {transfer: [file]});
+  var told = null;
+  var during = true;
+  var waited;
+  var told2 = new Promise(function (resolve) { waited = resolve; });
+  var promise = c.decodeAudioData(file, function () { check('d2 no success', false); }, function (e) { told = e; during = false; waited(); });
+  equal('d2 the failure is not told at once', told, null);
+  var error = await promise.then(function () { return null; }, function (e) { return e; });
+  await told2;
+  equal('d2 DataCloneError', error && error.name, 'DataCloneError');
+  check('d2 the same DOMException', error === told && error instanceof DOMException);
+  equal('d2 a view', await rejected(c.decodeAudioData(new Uint8Array(wave(48000, 1, 10)))), 'TypeError');
+  equal('d2 an object', await rejected(c.decodeAudioData({})), 'TypeError');
+  equal('d2 null', await rejected(c.decodeAudioData(null)), 'TypeError');
+  equal('d2 nothing', await rejected(c.decodeAudioData()), 'TypeError');
+  var kept = wave(48000, 1, 10);
+  equal('d2 success that is no function', await rejected(c.decodeAudioData(kept, 3)), 'TypeError');
+  equal('d2 failure that is no function', await rejected(c.decodeAudioData(kept, null, {})), 'TypeError');
+  equal('d2 a bad call takes nothing', kept.byteLength, 44 + 20);
+  equal('d2 another receiver', await rejected(BaseAudioContext.prototype.decodeAudioData.call({}, kept)), 'TypeError');
+}
+
+// 3: a callback that throws does not change the promise.
+async function d3() {
+  var c = offline();
+  var errors = [];
+  window.onerror = function (message) { errors.push(message); return true; };
+  var buffer = await c.decodeAudioData(wave(48000, 1, 10), function () { throw new Error('from success'); });
+  equal('d3 resolved', buffer.length, 10);
+  equal('d3 rejected', await rejected(c.decodeAudioData(new ArrayBuffer(20), null, function () { throw new Error('from failure'); })), 'EncodingError');
+  await new Promise(function (resolve) { setTimeout(resolve, 50); });
+  equal('d3 both reported', errors.length, 2);
+  window.onerror = null;
+}
+
+// 4: bytes that cannot be decoded.
+async function d4() {
+  var c = offline();
+  var bad = [new ArrayBuffer(0), new ArrayBuffer(4), new ArrayBuffer(100), wave(48000, 2, 0)];
+  var noise = new Uint8Array(4000);
+  for (var i = 0; i < noise.length; i++) noise[i] = (i * 7919) % 251;
+  bad.push(noise.buffer);
+  for (var k = 0; k < bad.length; k++) {
+    var told = null;
+    var bytes = bad[k];
+    var error = await c.decodeAudioData(bytes, function () { check('d4 no success', false); }, function (e) { told = e; })
+      .then(function () { return null; }, function (e) { return e; });
+    equal('d4 EncodingError ' + k, error && error.name, 'EncodingError');
+    check('d4 the same DOMException ' + k, error === told && error instanceof DOMException);
+    equal('d4 taken ' + k, bytes.byteLength, 0);
+  }
+}
+
+// 5: the context's rate, or the nearest rate the engine decodes at, which the buffer says.
+async function d5() {
+  var rates = [[96000, 96000], [8000, 8000], [3000, 8000], [768000, 192000], [22050, 22050]];
+  for (var i = 0; i < rates.length; i++) {
+    var buffer = await offline(rates[i][0]).decodeAudioData(wave(48000, 1, 4800));
+    equal('d5 the rate at ' + rates[i][0], buffer.sampleRate, rates[i][1]);
+    near('d5 the length at ' + rates[i][0], buffer.length, rates[i][1] / 10, 1);
+  }
+  var live = new AudioContext({sampleRate: 32000});
+  var buffer32 = await live.decodeAudioData(wave(48000, 1, 4800));
+  equal('d5 an AudioContext', buffer32.sampleRate, 32000);
+  await live.close();
+}
+
+// 6: a mono file is of one channel, another of two, and samples at the rate of the file are its own.
+async function d6() {
+  var c = offline();
+  var mono = await c.decodeAudioData(wave(48000, 1, 1000));
+  var stereo = await c.decodeAudioData(wave(48000, 2, 1000));
+  equal('d6 mono', mono.numberOfChannels, 1);
+  equal('d6 stereo', stereo.numberOfChannels, 2);
+  var worst = 0;
+  for (var ch = 0; ch < 2; ch++) {
+    var data = stereo.getChannelData(ch);
+    for (var f = 0; f < 1000; f++) worst = Math.max(worst, Math.abs(data[f] - sample(f, ch, 48000) / 32768));
+  }
+  check('d6 the samples', worst <= 1 / 32768, 'worst ' + worst);
+  var copy = new Float32Array(10);
+  mono.copyFromChannel(copy, 0, 5);
+  near('d6 copied', copy[0], sample(5, 0, 48000) / 32768, 1 / 32768);
+}
+
+// 8: more than 512 MiB of floats.
+async function d8() {
+  var file = wave(8000, 2, 2800000, true);
+  equal('d8 too large', await rejected(offline(192000).decodeAudioData(file)), 'EncodingError');
+  var fits = await offline(192000).decodeAudioData(wave(8000, 2, 8000, true));
+  near('d8 one that fits', fits.length, 192000, 1);
+}
+
+// 9: a context whose document is gone.
+async function d9() {
+  var frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  var live = new frame.contentWindow.AudioContext();
+  var computing = new frame.contentWindow.OfflineAudioContext(1, 128, 48000);
+  frame.remove();
+  var file = wave(48000, 1, 10);
+  equal('d9 an AudioContext', await rejected(live.decodeAudioData(file)), 'InvalidStateError');
+  equal('d9 an OfflineAudioContext', await rejected(computing.decodeAudioData(file)), 'InvalidStateError');
+  equal('d9 the buffer is left', file.byteLength, 44 + 20);
+}
+
+// 10: a context that was closed, and one whose rendering ended.
+async function d10() {
+  var live = new AudioContext();
+  await live.close();
+  var buffer = await live.decodeAudioData(wave(48000, 1, 10));
+  equal('d10 closed', buffer.length, 10);
+  var done = offline();
+  await done.startRendering();
+  buffer = await done.decodeAudioData(wave(48000, 1, 10));
+  equal('d10 rendered', buffer.length, 10);
+}
+
+// 12: a hundred at once; the calls return and every one comes to its own end.
+async function d12() {
+  var c = offline();
+  var ended = 0;
+  var promises = [];
+  for (var i = 0; i < 100; i++) {
+    var promise = c.decodeAudioData(wave(44100, 2, 2000 + i)).then(function (b) { ended++; return b.length; });
+    promises.push(promise);
+  }
+  equal('d12 none ended during the calls', ended, 0);
+  var lengths = await Promise.all(promises);
+  equal('d12 all ended', ended, 100);
+  var right = 0;
+  for (var k = 0; k < 100; k++) if (Math.abs(lengths[k] - Math.round((2000 + k) * 48000 / 44100)) <= 1) right++;
+  equal('d12 each its own', right, 100);
+}
+
+// 13: a decoded buffer played is heard as it is.
+async function d13() {
+  var c = new OfflineAudioContext(1, 1000, 48000);
+  var buffer = await c.decodeAudioData(wave(48000, 1, 1000));
+  var source = new AudioBufferSourceNode(c, {buffer: buffer});
+  source.connect(c.destination);
+  source.start();
+  var out = (await c.startRendering()).getChannelData(0);
+  near('d13 the played sample', out[100], sample(100, 0, 48000) / 32768, 1 / 32768);
+}
+
+// 11: decodings that are still going as the page ends, which the browser is not to wait for.
+function d11() {
+  var c = offline(192000);
+  for (var i = 0; i < 6; i++) c.decodeAudioData(wave(8000, 2, 2700000, true));
+  var frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  var other = new frame.contentWindow.OfflineAudioContext(1, 128, 192000);
+  other.decodeAudioData(wave(8000, 2, 2700000, true));
+  frame.remove();
+  check('d11 left', true);
+}
+
+async function run() {
+  if (typeof OfflineAudioContext === 'undefined') {
+    check('hidden names', typeof BaseAudioContext === 'undefined' && typeof AudioContext === 'undefined');
+    console.log('WEBAUDIO DONE');
+    return;
+  }
+  if (MODE === 'leave') {
+    d11();
+    console.log('WEBAUDIO DONE');
+    return;
+  }
+  var groups = [d1, d2, d3, d4, d5, d6, d8, d9, d10, d12, d13];
+  for (var i = 0; i < groups.length; i++) {
+    try {
+      await groups[i]();
+    } catch (e) {
+      check(groups[i].name + ' ran', false, e.name + ': ' + e.message);
+    }
+  }
+  console.log('WEBAUDIO DONE');
+}
+run();
+</script>
+</body></html>

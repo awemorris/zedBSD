@@ -9386,6 +9386,10 @@ script_needs_layout(
 	if (page->laid_out_visits != page->visits_generation)
 		return 1;
 
+	/* Another viewport, color scheme, screen or full screen: the document is the same, its media queries may not answer the same. */
+	if (page->laid_out_environment != page->environment_generation)
+		return 1;
+
 	/* A frame's document that changed (a document of no iframe, unchanged since the layout, still has none to walk). */
 	if (frames_too && (page->laid_out_iframes != 0 || page->frame_cache.count != 0)) {
 		frames = page_frames_generation(page);

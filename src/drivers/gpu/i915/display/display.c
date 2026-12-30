@@ -3586,6 +3586,12 @@ i915_display_edid_log(
 	kern_free(edid);
 }
 
+/*
+ * Changes the CD clock and the voltage level to what a screen's prepare
+ * found it needs, lower ones only when allow_lower is set.  The caller has
+ * every pipe dark.  A change the firmware refused leaves the record at what
+ * the hardware holds.  Returns 0 or an error.
+ */
 int
 drv_i915_display_cdclk_apply(
 	struct i915_display *display,
@@ -3595,6 +3601,7 @@ drv_i915_display_cdclk_apply(
 	struct i915_xd_cdclk state;
 	struct i915_xd_cdclk target;
 	struct i915_xd_cdclk_report report;
+	int error;
 
 	if (display == NULL || status == NULL || display->xd.choice.platform == NULL)
 		return EINVAL;
@@ -3622,8 +3629,16 @@ drv_i915_display_cdclk_apply(
 
 	kern_memset(&report, 0, sizeof(report));
 	drv_i915_xd_cdclk_set(&display->xd.io, display->xd.choice.platform, &state, &target, &report);
-	if (report.prepare_error != 0 || report.voltage_error != 0)
-		return report.prepare_error != 0 ? report.prepare_error : report.voltage_error;
+
+	/* The firmware refuses before the PLL moves or after it: the record follows the hardware either way. */
+	error = report.prepare_error;
+	if (error == 0)
+		error = report.voltage_error;
+	if (error != 0) {
+		drv_i915_cdclk_refresh(&display->cdclk);
+		kern_logf("i915: display: the CD clock could not be changed to %u kHz (%d)\n", target.cdclk_khz, error);
+		return error;
+	}
 
 	display->cdclk.hw.ref = state.ref_khz;
 	display->cdclk.hw.vco = state.vco_khz;

@@ -25,7 +25,7 @@ VARIANT                           ?=
 CONFIG_ROOTFS_DEVELOPMENT         ?= n
 
 # [Boot Splash]
-#  - Description: Show boot splash screen.
+#  - Description: Reserved; does nothing now.
 CONFIG_BOOT_SPLASH                ?= n
 
 # [Quiet Boot]

@@ -351,6 +351,8 @@ CONFIG_USERLAND_PROGRAMS          += \
 	printd \
 	rdp \
 	recorder \
+	remotefiles \
+	remotefilesd \
 	sessiond \
 	settings \
 	terminal \

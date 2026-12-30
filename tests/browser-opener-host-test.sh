@@ -150,7 +150,7 @@ run_view_variant() {
 	    -fsanitize="$sanitize" -fno-omit-frame-pointer -DOPENER_VIEW_TEST \
 	    -I. -Iapps/keiland/include -I"$build_dir/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
 	    tests/browser-opener-host-test.c userland/tests/browser-threads/threads-posix.c userland/desktop/libbrowser/bind/webgl-none.c $objects \
-	    -L"$build_dir/lib" -ltruetype -ljpeg -lpng -lz -lgif -l:libvulkan.so.1 \
+	    -L"$build_dir/lib" -ltruetype -ljpeg -lpng -lz -lgif -lzed-egl -lzed-gles -l:libvulkan.so.1 \
 	    -Wl,-rpath,"$root/$build_dir/lib" -Wl,-rpath-link,"$build_dir/lib" \
 	    -lm -ldl -lpthread -o "$work/view-$variant" 2>"$work/link-view-$variant.log" || {
 		echo "FAIL link-view-$variant (see $work/link-view-$variant.log)"
