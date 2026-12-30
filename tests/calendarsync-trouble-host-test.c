@@ -162,7 +162,10 @@ file_text(
 	(void)fclose(file);
 }
 
-/* The changes that wait: said when their number grows, once a day. */
+/*
+ * The changes that wait: said when their number grows, once a day.  The
+ * account succeeds on each day of the case, so that it is never behind.
+ */
 static void
 test_choices(
 	const char *directory)
@@ -195,21 +198,25 @@ test_choices(
 	CHECK(say == 0);
 
 	/* The next day it is. */
+	seen.last = NOW + DAY;
 	say = look(&seen, 1U, NOW + DAY, &what, &which, &changes);
 	CHECK(say == 1);
 	CHECK(changes == 2U);
 	said(&seen, CS_TROUBLE_CHOICES, NOW + DAY);
 
 	/* The same number is not news, a day later either. */
+	seen.last = NOW + 2 * DAY;
 	say = look(&seen, 1U, NOW + 2 * DAY, &what, &which, &changes);
 	CHECK(say == 0);
 
 	/* Three, then two, then three: the last three is news again. */
 	seen.choices = 3U;
+	seen.last = NOW + 3 * DAY;
 	say = look(&seen, 1U, NOW + 3 * DAY, &what, &which, &changes);
 	CHECK(say == 1);
 	said(&seen, CS_TROUBLE_CHOICES, NOW + 3 * DAY);
 	seen.choices = 2U;
+	seen.last = NOW + 4 * DAY;
 	say = look(&seen, 1U, NOW + 4 * DAY, &what, &which, &changes);
 	CHECK(say == 0);
 	seen.choices = 3U;
