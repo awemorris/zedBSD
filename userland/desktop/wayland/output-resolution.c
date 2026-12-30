@@ -803,16 +803,26 @@ static void
 output_resolution_places_restore(
 	struct kwl_server *server)
 {
+	const struct kwl_display_place *place;
+	struct kwl_compose *compose;
+	unsigned index;
 	int saved;
 	int error;
 
 	/* Owed no more. */
 	output_resolution.restore_soon = 0U;
-	if (server->compose == NULL)
+	compose = server->compose;
+	if (compose == NULL)
 		return;
 
+	/* A display closed meanwhile takes its place from before too. */
+	for (index = 0U; index < output_resolution.places.count; index++) {
+		place = &output_resolution.places.places[index];
+		(void)kwl_displays_set(&compose->config, place->key, place->x, place->y);
+	}
+
 	/* The places, applied as a choice of them. */
-	output_resolution.places.mode = server->compose->display_mode;
+	output_resolution.places.mode = compose->display_mode;
 	saved = 0;
 	error = kwl_displays_apply(server, &output_resolution.places, &saved);
 	printf("KWL RESOLUTION places back errno=%d saved=%d\n", error, saved);
