@@ -326,7 +326,7 @@ struct pv_app {
 	int turn_direction;
 	uint64_t turn_start;
 	double wheel;
-	char message[256];
+	char message[512];
 	int message_plain;
 	uint64_t message_until;
 	uint64_t indicator_until;
@@ -393,8 +393,8 @@ struct pv_app {
 	int bar_wrong;
 	int ask_print;
 	int want_print_now;
-	char ask_title[256];
-	char ask_body[256];
+	char ask_title[512];
+	char ask_body[512];
 	int contents;			/* the sidebar shows the table of contents */
 	double contents_scroll;
 	int sidebar_asked;		/* the document opened the sidebar, not the user */

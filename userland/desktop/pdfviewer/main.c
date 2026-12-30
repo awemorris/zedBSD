@@ -172,6 +172,9 @@ static void main_turn_frame(uint64_t started, uint64_t shown);
 static int main_canvas_make(void);
 static void main_state(struct pv_state *state);
 static void main_opened(void);
+static void main_title_refresh(void);
+static void main_words_open(const char *language);
+static void main_language(const char *language);
 static void main_annotate(void);
 static void main_print_ask(void);
 static void main_print(void);
@@ -220,9 +223,12 @@ main(
 		return 1;
 	}
 
+	/* The viewer's words in the desktop's language, before anything is named. */
+	main_words_open(kl_app_language(main_kl));
+
 	/* The window, its frames shown with Vulkan. */
 	memset(&window_options, 0, sizeof(window_options));
-	window_options.title = "PDF Viewer";
+	window_options.title = kl_tr("PDF Viewer");
 	window_options.width = options.width;
 	window_options.height = options.height;
 	window_options.present = KL_PRESENT_VULKAN;
@@ -524,6 +530,8 @@ main_loop(
 			taken = kl_app_take(main_kl, &app_event);
 			if (taken == 0)
 				break;
+			if (app_event.kind == KL_APP_LANGUAGE)
+				main_language(app_event.language);
 			if (app_event.kind == KL_APP_THEME)
 				main_appearance_changed();
 			if (app_event.kind == KL_APP_WINDOW && app_event.window == main_window.kui)
@@ -992,6 +1000,8 @@ main_choose(void)
 	static const struct kl_file_chooser_listener listener = {
 		main_chosen
 	};
+	struct kl_file_filter filters[sizeof(main_filters) / sizeof(main_filters[0])];
+	size_t index;
 
 	/* A chooser the viewer no longer waits for goes. */
 	if (!main_app.choosing) {
@@ -1013,8 +1023,13 @@ main_choose(void)
 	options.mode = KL_FILE_CHOOSER_OPEN;
 	options.application = MAIN_APPLICATION;
 	options.folder = main_app.chooser_folder;
-	options.filters = main_filters;
-	options.filter_count = sizeof(main_filters) / sizeof(main_filters[0]);
+
+	/* The filters' names in the desktop's language (the chooser copies them). */
+	memcpy(filters, main_filters, sizeof(filters));
+	for (index = 0; index < sizeof(filters) / sizeof(filters[0]); index++)
+		filters[index].label = kl_tr(filters[index].label);
+	options.filters = filters;
+	options.filter_count = sizeof(filters) / sizeof(filters[0]);
 	options.filter = 0;
 	options.font = main_font;
 
@@ -1073,8 +1088,6 @@ static void
 main_opened(void)
 {
 	char resolved[PATH_MAX];
-	char title[PV_PATH_MAX + 32];
-	const char *name;
 	char *absolute;
 	int error;
 
@@ -1083,17 +1096,8 @@ main_opened(void)
 		return;
 	main_app.opened = 0;
 
-	/* The title: the file's name and the application's. */
-	name = strrchr(main_app.document.path, '/');
-	if (name == NULL) {
-		name = main_app.document.path;
-	} else {
-		name++;
-	}
-
-	/* The window's title. */
-	snprintf(title, sizeof(title), "%s \xe2\x80\x94 PDF Viewer", name);
-	kl_window_set_title(main_window.kui, title);
+	/* The window's title names it. */
+	main_title_refresh();
 
 	/* The recent files, by the absolute path. */
 	absolute = realpath(main_app.document.path, resolved);
@@ -1102,6 +1106,62 @@ main_opened(void)
 	error = kl_recent_add(resolved, MAIN_APPLICATION);
 	if (error != 0)
 		pv_log("RECENT failed errno=%d", error);
+}
+
+/* Names the window in the desktop's language: the document's file and the application, or the application alone. */
+static void
+main_title_refresh(void)
+{
+	char title[PV_PATH_MAX + 256];
+	const char *name;
+
+	/* Without a document, the application's name. */
+	if (!main_app.has_document) {
+		kl_window_set_title(main_window.kui, kl_tr("PDF Viewer"));
+		return;
+	}
+
+	/* The file's name: the part of the path after its last slash. */
+	name = strrchr(main_app.document.path, '/');
+	if (name == NULL) {
+		name = main_app.document.path;
+	} else {
+		name++;
+	}
+
+	/* The title: the file's name and the application's. */
+	(void)kl_tr_format(title, sizeof(title), kl_tr("{1} \xe2\x80\x94 PDF Viewer"), name, (const char *)NULL);
+	kl_window_set_title(main_window.kui, title);
+}
+
+/* Opens the viewer's catalog and the shared one for a language (English when there is none). */
+static void
+main_words_open(
+	const char *language)
+{
+	int error;
+
+	/* The words; a failure leaves the English ones. */
+	error = kl_tr_open("pdfviewer", language);
+	if (error != 0)
+		pv_log("LANGUAGE error=%d", error);
+}
+
+/* The desktop's language changed: the words, the title, the menus, the find field and the frame follow. */
+static void
+main_language(
+	const char *language)
+{
+	/* The words. */
+	main_words_open(language);
+
+	/* The window's title, its menus and the find field's hint. */
+	main_title_refresh();
+	pv_menu_language(&main_menu);
+	pv_titlebar_language(&main_titlebar, &main_app);
+
+	/* A new frame with the new words. */
+	main_app.dirty = 1;
 }
 
 /* Starts Notes on the open document ("Annotate in Notes"). */
@@ -1188,6 +1248,8 @@ main_print_ask(void)
 	const char *slash;
 	const char *where;
 	const char *more;
+	char shortened[MAIN_ASK_NAME + 8];
+	char number[24];
 	unsigned long pages;
 	unsigned capabilities;
 	unsigned changed;
@@ -1252,13 +1314,13 @@ main_print_ask(void)
 		more = "\xe2\x80\xa6";
 	}
 
-	/* The question's words. */
-	(void)snprintf(main_app.ask_title, sizeof(main_app.ask_title), "Print \"%.*s%s\"?", (int)length, name, more);
+	/* The question's words, in the desktop's language. */
+	(void)snprintf(shortened, sizeof(shortened), "%.*s%s", (int)length, name, more);
+	(void)kl_tr_format(main_app.ask_title, sizeof(main_app.ask_title), kl_tr("Print \"{1}\"?"), shortened, (const char *)NULL);
 	pages = (unsigned long)main_app.document.count;
-	if (pages == 1UL)
-		(void)snprintf(main_app.ask_body, sizeof(main_app.ask_body), "1 page will be sent to %s.", where);
-	else
-		(void)snprintf(main_app.ask_body, sizeof(main_app.ask_body), "%lu pages will be sent to %s.", pages, where);
+	(void)snprintf(number, sizeof(number), "%lu", pages);
+	(void)kl_tr_format(main_app.ask_body, sizeof(main_app.ask_body), kl_trn("{1} page will be sent to {2}.", "{1} pages will be sent to {2}.", pages),
+			   number, where, (const char *)NULL);
 
 	/* Asked. */
 	main_app.ask_print = 1;
