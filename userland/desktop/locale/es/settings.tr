@@ -1915,3 +1915,60 @@ msg	Remove User	Eliminar usuario
 msg	Administrator	Administrador
 msg	Standard	Estándar
 msg	You	Usted
+# The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
+msg	Step {1} of {2}	Paso {1} de {2}
+msg	PIN (Software Security Key)	PIN (llave de seguridad por software)
+msg	Security Key	Llave de seguridad
+msg	Not set up: set a PIN on the Security Keys page.	Sin configurar: ponga un PIN en la página Llaves de seguridad.
+msg	No key registered: add one on the Security Keys page.	No hay ninguna llave registrada: añada una en la página Llaves de seguridad.
+msg	The password or a security key must stay on.	La contraseña o una llave de seguridad debe seguir activada.
+msg	Your password is changed. Use the new one from now on.	Su contraseña se ha cambiado. A partir de ahora use la nueva.
+msg	Sign-in methods	Métodos de inicio de sesión
+msg	Changed. The console, su, sudo and SSH still take your password.	Cambiado. La consola, su, sudo y SSH siguen aceptando su contraseña.
+msg	Change your password	Cambie su contraseña
+msg	Type the password you use now.	Escriba la contraseña que usa ahora.
+msg	Current password	Contraseña actual
+msg	Your password now	Su contraseña de ahora
+msg	Choose a new password of at least {1} characters, not the one you use now. Type it twice.	Elija una contraseña nueva de al menos {1} caracteres, distinta de la actual. Escríbala dos veces.
+msg	New password again	Repita la contraseña nueva
+msg	The same again	La misma otra vez
+msg	The login and locked screens will no longer take your password: only your security key (and your PIN after it). If you lose the key, sign in on the console with your password and turn the password on again here.	Las pantallas de inicio de sesión y de bloqueo ya no aceptarán su contraseña, solo su llave de seguridad (y después su PIN). Si pierde la llave, inicie sesión en la consola con su contraseña y vuelva a activar la contraseña aquí.
+msg	Continue	Continuar
+msg	The login and locked screens will take your {1}. Type your password to change it.	Las pantallas de inicio de sesión y de bloqueo aceptarán: {1}. Escriba su contraseña para cambiarlo.
+msg	The login and locked screens will no longer take your {1}. Type your password to change it.	Las pantallas de inicio de sesión y de bloqueo ya no aceptarán: {1}. Escriba su contraseña para cambiarlo.
+msg	For your security, type your password again.	Por su seguridad, vuelva a escribir su contraseña.
+msg	The new password and its repeat differ.	La contraseña nueva y su repetición no coinciden.
+msg	Use at least 8 characters.	Use al menos 8 caracteres.
+msg	Choose a password other than the one you use now.	Elija una contraseña distinta de la que usa ahora.
+msg	The desktop could not ask for the change.	El escritorio no pudo pedir el cambio.
+msg	Changing the password...	Cambiando la contraseña...
+msg	Changing how you sign in...	Cambiando la forma de iniciar sesión...
+msg	The current password is wrong.	La contraseña actual es incorrecta.
+msg	The new password is not accepted: use at least 8 characters, not the old password. Type your password again.	La contraseña nueva no se acepta: use al menos 8 caracteres y no la anterior. Vuelva a escribir su contraseña.
+msg	Another change of the password is under way. Try again in a moment.	Hay otro cambio de contraseña en curso. Vuelva a intentarlo en un momento.
+msg	The password could not be changed.	No se pudo cambiar la contraseña.
+msg	The password is wrong.	La contraseña es incorrecta.
+msg	Too many wrong attempts. Wait, then try again.	Demasiados intentos fallidos. Espere y vuelva a intentarlo.
+msg	That needs a security key registered on this computer.	Para eso hace falta una llave de seguridad registrada en este equipo.
+msg	Another check is under way, or the screen was locked. Try again in a moment.	Hay otra comprobación en curso o se bloqueó la pantalla. Vuelva a intentarlo en un momento.
+msg	The sign-in methods could not be changed.	No se pudieron cambiar los métodos de inicio de sesión.
+msg	Looking for your PIN...	Buscando su PIN...
+msg	No PIN is set. The login and locked screens take your password.	No hay ningún PIN. Las pantallas de inicio de sesión y bloqueo aceptan su contraseña.
+msg	A PIN is set. The login and locked screens ask for it first.	Hay un PIN. Las pantallas de inicio de sesión y bloqueo lo piden primero.
+msg	Set Up PIN	Configurar PIN
+msg	The PIN is set. The login and locked screens take it from now on.	El PIN está configurado. Desde ahora las pantallas de inicio de sesión y bloqueo lo aceptan.
+msg	The PIN is removed. The login and locked screens take your password.	Se ha quitado el PIN. Las pantallas de inicio de sesión y bloqueo aceptan su contraseña.
+msg	Your account is locked: it cannot have a PIN.	Su cuenta está bloqueada: no puede tener PIN.
+msg	The PIN is not accepted: use four to six digits.	El PIN no se acepta: use de cuatro a seis dígitos.
+msg	This desktop cannot set a PIN.	Este escritorio no puede configurar un PIN.
+msg	Another check is under way. Try again in a moment.	Hay otra comprobación en curso. Vuelva a intentarlo en un momento.
+msg	The PIN could not be changed.	No se pudo cambiar el PIN.
+msg	Remove the PIN	Quitar el PIN
+msg	Type your password to remove the PIN. The login and locked screens will take your password.	Escriba su contraseña para quitar el PIN. Las pantallas de inicio de sesión y bloqueo aceptarán su contraseña.
+msg	Type your password to set the PIN.	Escriba su contraseña para configurar el PIN.
+msg	Choose four to six digits.	Elija de cuatro a seis dígitos.
+msg	Set PIN	Establecer PIN
+msg	New PIN	PIN nuevo
+msg	Four to six digits	De cuatro a seis dígitos
+msg	New PIN again	Repita el PIN nuevo
+msg	Checking the password...	Comprobando la contraseña...

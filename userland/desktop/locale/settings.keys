@@ -326,3 +326,10 @@ msg	Add User
 msg	Set Password
 msg	Remove User
 msg	Change
+# The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
+msg	Password
+msg	PIN (Software Security Key)
+msg	Security Key
+msg	Not set up: set a PIN on the Security Keys page.
+msg	No key registered: add one on the Security Keys page.
+msg	The password or a security key must stay on.

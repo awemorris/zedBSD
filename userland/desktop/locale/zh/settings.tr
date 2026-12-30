@@ -1915,3 +1915,60 @@ msg	Remove User	移除用户
 msg	Administrator	管理员
 msg	Standard	标准
 msg	You	您
+# The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
+msg	Step {1} of {2}	第 {1} 步，共 {2} 步
+msg	PIN (Software Security Key)	PIN（软件安全密钥）
+msg	Security Key	安全密钥
+msg	Not set up: set a PIN on the Security Keys page.	未设置：请在“安全密钥”页面设置 PIN。
+msg	No key registered: add one on the Security Keys page.	未注册密钥：请在“安全密钥”页面添加。
+msg	The password or a security key must stay on.	密码或安全密钥必须保持开启。
+msg	Your password is changed. Use the new one from now on.	密码已更改。从现在起请使用新密码。
+msg	Sign-in methods	登录方式
+msg	Changed. The console, su, sudo and SSH still take your password.	已更改。控制台、su、sudo 和 SSH 仍使用您的密码。
+msg	Change your password	更改密码
+msg	Type the password you use now.	请输入您现在使用的密码。
+msg	Current password	当前密码
+msg	Your password now	现在的密码
+msg	Choose a new password of at least {1} characters, not the one you use now. Type it twice.	请设置至少 {1} 个字符且与当前不同的新密码，并输入两次。
+msg	New password again	再次输入新密码
+msg	The same again	再次输入相同内容
+msg	The login and locked screens will no longer take your password: only your security key (and your PIN after it). If you lose the key, sign in on the console with your password and turn the password on again here.	登录界面和锁定界面将不再接受您的密码，只接受安全密钥（及之后的 PIN）。如果丢失密钥，请在控制台用密码登录，然后在此重新开启密码。
+msg	Continue	继续
+msg	The login and locked screens will take your {1}. Type your password to change it.	登录界面和锁定界面将接受{1}。请输入密码以进行更改。
+msg	The login and locked screens will no longer take your {1}. Type your password to change it.	登录界面和锁定界面将不再接受{1}。请输入密码以进行更改。
+msg	For your security, type your password again.	为安全起见，请重新输入密码。
+msg	The new password and its repeat differ.	两次输入的新密码不一致。
+msg	Use at least 8 characters.	请至少使用 8 个字符。
+msg	Choose a password other than the one you use now.	请使用与当前不同的密码。
+msg	The desktop could not ask for the change.	桌面无法请求更改。
+msg	Changing the password...	正在更改密码...
+msg	Changing how you sign in...	正在更改登录方式...
+msg	The current password is wrong.	当前密码错误。
+msg	The new password is not accepted: use at least 8 characters, not the old password. Type your password again.	新密码不被接受：请至少使用 8 个字符且与旧密码不同。请重新输入密码。
+msg	Another change of the password is under way. Try again in a moment.	另一个密码更改正在进行。请稍后再试。
+msg	The password could not be changed.	无法更改密码。
+msg	The password is wrong.	密码错误。
+msg	Too many wrong attempts. Wait, then try again.	错误次数过多。请稍后再试。
+msg	That needs a security key registered on this computer.	此操作需要在本机注册的安全密钥。
+msg	Another check is under way, or the screen was locked. Try again in a moment.	另一项验证正在进行，或屏幕已锁定。请稍后再试。
+msg	The sign-in methods could not be changed.	无法更改登录方式。
+msg	Looking for your PIN...	正在查找您的 PIN...
+msg	No PIN is set. The login and locked screens take your password.	未设置 PIN。登录界面和锁定界面使用您的密码。
+msg	A PIN is set. The login and locked screens ask for it first.	已设置 PIN。登录界面和锁定界面会先要求输入它。
+msg	Set Up PIN	设置 PIN
+msg	The PIN is set. The login and locked screens take it from now on.	PIN 已设置。从现在起登录界面和锁定界面可使用它。
+msg	The PIN is removed. The login and locked screens take your password.	PIN 已移除。登录界面和锁定界面使用您的密码。
+msg	Your account is locked: it cannot have a PIN.	您的账户已锁定，无法设置 PIN。
+msg	The PIN is not accepted: use four to six digits.	PIN 不被接受：请使用 4 到 6 位数字。
+msg	This desktop cannot set a PIN.	此桌面无法设置 PIN。
+msg	Another check is under way. Try again in a moment.	另一项验证正在进行。请稍后再试。
+msg	The PIN could not be changed.	无法更改 PIN。
+msg	Remove the PIN	移除 PIN
+msg	Type your password to remove the PIN. The login and locked screens will take your password.	请输入密码以移除 PIN。登录界面和锁定界面将使用您的密码。
+msg	Type your password to set the PIN.	请输入密码以设置 PIN。
+msg	Choose four to six digits.	请选择 4 到 6 位数字。
+msg	Set PIN	设置 PIN
+msg	New PIN	新 PIN
+msg	Four to six digits	4 到 6 位数字
+msg	New PIN again	再次输入新 PIN
+msg	Checking the password...	正在验证密码...

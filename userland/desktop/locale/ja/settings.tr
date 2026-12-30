@@ -1915,3 +1915,60 @@ msg	Remove User	ユーザーを削除
 msg	Administrator	管理者
 msg	Standard	標準
 msg	You	あなた
+# The password's and the sign-in methods' popups (page-users-password.c), the PIN's (page-users-pin.c) and a popup's steps (dialog.c).
+msg	Step {1} of {2}	手順 {1} / {2}
+msg	PIN (Software Security Key)	PIN（ソフトウェアセキュリティキー）
+msg	Security Key	セキュリティキー
+msg	Not set up: set a PIN on the Security Keys page.	未設定: 「セキュリティキー」のページで PIN を設定してください。
+msg	No key registered: add one on the Security Keys page.	キーが登録されていません: 「セキュリティキー」のページで追加してください。
+msg	The password or a security key must stay on.	パスワードかセキュリティキーのどちらかはオンにしておく必要があります。
+msg	Your password is changed. Use the new one from now on.	パスワードを変更しました。これからは新しいパスワードを使ってください。
+msg	Sign-in methods	サインインの方法
+msg	Changed. The console, su, sudo and SSH still take your password.	変更しました。コンソール、su、sudo、SSH では引き続きパスワードを使います。
+msg	Change your password	パスワードを変更
+msg	Type the password you use now.	今使っているパスワードを入力してください。
+msg	Current password	現在のパスワード
+msg	Your password now	今のパスワード
+msg	Choose a new password of at least {1} characters, not the one you use now. Type it twice.	今のものとは違う、{1} 文字以上の新しいパスワードを決めて、2 回入力してください。
+msg	New password again	新しいパスワードをもう一度
+msg	The same again	同じものをもう一度
+msg	The login and locked screens will no longer take your password: only your security key (and your PIN after it). If you lose the key, sign in on the console with your password and turn the password on again here.	ログイン画面とロック画面はパスワードを受け付けなくなり、セキュリティキー（とその後の PIN）だけになります。キーをなくした場合は、コンソールでパスワードを使ってサインインし、ここでパスワードを再びオンにしてください。
+msg	Continue	続ける
+msg	The login and locked screens will take your {1}. Type your password to change it.	ログイン画面とロック画面で{1}を使えるようになります。変更するにはパスワードを入力してください。
+msg	The login and locked screens will no longer take your {1}. Type your password to change it.	ログイン画面とロック画面で{1}は使えなくなります。変更するにはパスワードを入力してください。
+msg	For your security, type your password again.	安全のため、パスワードをもう一度入力してください。
+msg	The new password and its repeat differ.	新しいパスワードと確認の入力が一致しません。
+msg	Use at least 8 characters.	8 文字以上にしてください。
+msg	Choose a password other than the one you use now.	今使っているものとは違うパスワードにしてください。
+msg	The desktop could not ask for the change.	デスクトップが変更を依頼できませんでした。
+msg	Changing the password...	パスワードを変更しています...
+msg	Changing how you sign in...	サインインの方法を変更しています...
+msg	The current password is wrong.	現在のパスワードが違います。
+msg	The new password is not accepted: use at least 8 characters, not the old password. Type your password again.	新しいパスワードは使えません。古いものと違う 8 文字以上にしてください。パスワードをもう一度入力してください。
+msg	Another change of the password is under way. Try again in a moment.	別のパスワード変更が進行中です。しばらくしてからやり直してください。
+msg	The password could not be changed.	パスワードを変更できませんでした。
+msg	The password is wrong.	パスワードが違います。
+msg	Too many wrong attempts. Wait, then try again.	間違いが多すぎます。しばらく待ってからやり直してください。
+msg	That needs a security key registered on this computer.	それには、このコンピュータに登録されたセキュリティキーが必要です。
+msg	Another check is under way, or the screen was locked. Try again in a moment.	別の確認が進行中か、画面がロックされました。しばらくしてからやり直してください。
+msg	The sign-in methods could not be changed.	サインインの方法を変更できませんでした。
+msg	Looking for your PIN...	PIN を確認しています...
+msg	No PIN is set. The login and locked screens take your password.	PIN は設定されていません。ログイン画面とロック画面ではパスワードを使います。
+msg	A PIN is set. The login and locked screens ask for it first.	PIN が設定されています。ログイン画面とロック画面ではまず PIN を求めます。
+msg	Set Up PIN	PIN を設定
+msg	The PIN is set. The login and locked screens take it from now on.	PIN を設定しました。これからログイン画面とロック画面で使えます。
+msg	The PIN is removed. The login and locked screens take your password.	PIN を削除しました。ログイン画面とロック画面ではパスワードを使います。
+msg	Your account is locked: it cannot have a PIN.	アカウントがロックされているため、PIN は設定できません。
+msg	The PIN is not accepted: use four to six digits.	この PIN は使えません。4〜6 桁の数字にしてください。
+msg	This desktop cannot set a PIN.	このデスクトップでは PIN を設定できません。
+msg	Another check is under way. Try again in a moment.	別の確認が進行中です。しばらくしてからやり直してください。
+msg	The PIN could not be changed.	PIN を変更できませんでした。
+msg	Remove the PIN	PIN を削除
+msg	Type your password to remove the PIN. The login and locked screens will take your password.	PIN を削除するにはパスワードを入力してください。ログイン画面とロック画面ではパスワードを使うようになります。
+msg	Type your password to set the PIN.	PIN を設定するにはパスワードを入力してください。
+msg	Choose four to six digits.	4〜6 桁の数字を決めてください。
+msg	Set PIN	PIN を設定
+msg	New PIN	新しい PIN
+msg	Four to six digits	4〜6 桁の数字
+msg	New PIN again	新しい PIN をもう一度
+msg	Checking the password...	パスワードを確認しています...
