@@ -15,3 +15,11 @@
 <div id=c style="overflow:clip hidden"><div style="float:left;width:5px;height:50px"></div></div>
 <script>t($('a').offsetHeight, $('b').offsetHeight, $('c').offsetHeight)</script>
 = 0 0 50
+@@ sticky-translate
+<div style="height:100px;overflow:auto" id=s><div style="height:50px"></div><div id=a style="position:sticky;top:0;height:10px;transform:translate(0,30px)"></div><div style="height:500px"></div></div>
+<div id=b style="position:sticky;top:5px;height:10px;transform:translate(10px,-50%)"></div><div style="height:5000px"></div>
+<script>t(box('a').split(',')[1]); $('s').scrollTop = 100; t(box('a').split(',')[1]); t(box('b').slice(0, 5)); scrollTo(0, 300); t(box('b').slice(0, 4))</script>
+= 80
+= 30
+= 10,95
+= 10,0
