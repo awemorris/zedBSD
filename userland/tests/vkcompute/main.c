@@ -104,7 +104,7 @@
 #define VKCOMPUTE_WAIT_NS	5000000000ULL
 
 /* The most storage buffers, descriptor sets, dispatches and push-constant words an oracle shader uses. */
-#define ORACLE_MAX_BUFFERS	4U
+#define ORACLE_MAX_BUFFERS	16U
 #define ORACLE_MAX_SETS		2U
 #define ORACLE_MAX_PASSES	3U
 #define ORACLE_MAX_PUSH_WORDS	4U
@@ -132,7 +132,7 @@
 #define ORACLE_REASON_BYTES	128U
 
 /* The usage line printed for a bad option. */
-#define ORACLE_USAGE		"usage: vkcompute [-a] [-s 1|2|3]... [-t NAME]... [-l] [-n] | -g [-n] [NAME]...\n"
+#define ORACLE_USAGE		"usage: vkcompute [-a] [-s 1|2|3]... [-t NAME]... [-l] [-n] [-f] | -g [-n] [-f] [NAME]...\n"
 
 /* Marks an argument a function must take but does not read. */
 #define UNUSED_PARAMETER(name)	((void)(name))
@@ -156,6 +156,7 @@ enum oracle_option {
 	ORACLE_OPTION_TEST,
 	ORACLE_OPTION_LIST,
 	ORACLE_OPTION_NEGATIVE,
+	ORACLE_OPTION_FORCE,
 	ORACLE_OPTION_UNKNOWN
 };
 
@@ -285,6 +286,9 @@ struct oracle_selection {
 	uint32_t name_count;
 	int list;
 	int corrupt;
+
+	/* Nonzero with -f: a shader with more storage buffers than the device reports runs all the same. */
+	int force;
 };
 
 /* The fill and check functions the shader table names (declared before it, as ANSI C needs). */
@@ -629,8 +633,8 @@ static enum oracle_option oracle_option_kind(const char *option);
 static int oracle_test_named(const char *name);
 static int oracle_selected(const struct oracle_test *test, const struct oracle_selection *selection);
 static void oracle_list(void);
-static int oracle_limit_refusal(const VkPhysicalDeviceLimits *limits, const struct oracle_test *test, char *reason);
-static enum oracle_outcome oracle_run_test(struct vkcompute *run, const struct oracle_test *test, int corrupt, int *lost);
+static int oracle_limit_refusal(const VkPhysicalDeviceLimits *limits, const struct oracle_test *test, int force, char *reason);
+static enum oracle_outcome oracle_run_test(struct vkcompute *run, const struct oracle_test *test, int corrupt, const char *exceeded, int *lost);
 static VkResult oracle_create_buffers(struct vkcompute *run, const struct oracle_test *test, struct oracle_objects *objects);
 static VkResult oracle_create_pipeline(struct vkcompute *run, const struct oracle_test *test, struct oracle_objects *objects);
 static VkResult oracle_bind_buffers(struct vkcompute *run, const struct oracle_test *test, struct oracle_objects *objects);
@@ -1188,6 +1192,8 @@ oracle_main(
 	struct oracle_tally tallies[ORACLE_STAGES + 1];
 	VkPhysicalDeviceProperties properties;
 	char refusal[ORACLE_REASON_BYTES];
+	char exceeded[ORACLE_REASON_BYTES];
+	const char *note;
 	const struct oracle_test *test;
 	enum oracle_outcome outcome;
 	struct oracle_tally *tally;
@@ -1249,7 +1255,7 @@ oracle_main(
 		selected++;
 
 		/* Leaves out a shader that needs more than the device reports; it does not count against the device. */
-		beyond = oracle_limit_refusal(&properties.limits, test, refusal);
+		beyond = oracle_limit_refusal(&properties.limits, test, selection.force, refusal);
 		if (beyond != 0) {
 			printf("vkcompute: %s: BEYOND LIMITS, %s\n", test->name, refusal);
 			tally->beyond_limits++;
@@ -1264,8 +1270,17 @@ oracle_main(
 			continue;
 		}
 
+		/* Names the limit a shader that -f let through exceeds, for the end of its line. */
+		note = NULL;
+		if (test->buffer_count > properties.limits.maxPerStageDescriptorStorageBuffers) {
+			sprintf(exceeded,
+				" (beyond maxPerStageDescriptorStorageBuffers %u)",
+				properties.limits.maxPerStageDescriptorStorageBuffers);
+			note = exceeded;
+		}
+
 		/* Runs the shader, which prints its own line. */
-		outcome = oracle_run_test(&run, test, selection.corrupt, &lost);
+		outcome = oracle_run_test(&run, test, selection.corrupt, note, &lost);
 
 		/* Counts the outcome in its stage. */
 		switch (outcome) {
@@ -1386,6 +1401,9 @@ oracle_parse(
 		case ORACLE_OPTION_NEGATIVE:
 			selection->corrupt = 1;
 			break;
+		case ORACLE_OPTION_FORCE:
+			selection->force = 1;
+			break;
 		default:
 			printf(ORACLE_USAGE);
 			return 1;
@@ -1435,6 +1453,11 @@ oracle_option_kind(
 	different = strcmp(option, "-n");
 	if (different == 0)
 		return ORACLE_OPTION_NEGATIVE;
+
+	/* -f runs what exceeds the reported storage buffers. */
+	different = strcmp(option, "-f");
+	if (different == 0)
+		return ORACLE_OPTION_FORCE;
 
 	/* Anything else is not an option. */
 	return ORACLE_OPTION_UNKNOWN;
@@ -1515,11 +1538,13 @@ oracle_list(
  * Writes the first limit it exceeds into reason (at least
  * ORACLE_REASON_BYTES long), as the limit's name, the reported value and
  * what the shader needs, and returns 1; returns 0 when the shader fits.
+ * With force set the storage buffer limit is not looked at.
  */
 static int
 oracle_limit_refusal(
 	const VkPhysicalDeviceLimits *limits,
 	const struct oracle_test *test,
+	int force,
 	char *reason)
 {
 	static const char axis_names[3] = { 'x', 'y', 'z' };
@@ -1562,8 +1587,8 @@ oracle_limit_refusal(
 		return 1;
 	}
 
-	/* Refuses more storage buffers than one stage may see. */
-	if (test->buffer_count > limits->maxPerStageDescriptorStorageBuffers) {
+	/* Refuses more storage buffers than one stage may see, unless -f asks to try all the same. */
+	if (force == 0 && test->buffer_count > limits->maxPerStageDescriptorStorageBuffers) {
 		sprintf(reason,
 			"maxPerStageDescriptorStorageBuffers %u < %u",
 			limits->maxPerStageDescriptorStorageBuffers,
@@ -1595,17 +1620,24 @@ oracle_limit_refusal(
 	return 0;
 }
 
-/* Runs one oracle shader, prints its line and returns its outcome; sets *lost when the device stops answering. */
+/* Runs one oracle shader, prints its line (ending with exceeded, when not NULL) and returns its outcome; sets *lost when the device stops answering. */
 static enum oracle_outcome
 oracle_run_test(
 	struct vkcompute *run,
 	const struct oracle_test *test,
 	int corrupt,
+	const char *exceeded,
 	int *lost)
 {
 	struct oracle_objects objects;
 	struct oracle_check check;
+	const char *note;
 	VkResult status;
+
+	/* Ends each line with what -f let through, if anything. */
+	note = "";
+	if (exceeded != NULL)
+		note = exceeded;
 
 	/* Starts with no objects, so the teardown can run from any point. */
 	memset(&objects, 0, sizeof(objects));
@@ -1613,7 +1645,7 @@ oracle_run_test(
 	/* Creates the buffers and fills them; a failure here is the driver's, not the shader's. */
 	status = oracle_create_buffers(run, test, &objects);
 	if (status != VK_SUCCESS) {
-		printf("vkcompute: %s: FAIL, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: FAIL, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		oracle_destroy(run, &objects);
 		return ORACLE_FAIL;
 	}
@@ -1621,7 +1653,7 @@ oracle_run_test(
 	/* Creates the pipeline; a driver that refuses it does not support the shader. */
 	status = oracle_create_pipeline(run, test, &objects);
 	if (status != VK_SUCCESS) {
-		printf("vkcompute: %s: UNSUPPORTED, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: UNSUPPORTED, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		oracle_destroy(run, &objects);
 		return ORACLE_UNSUPPORTED;
 	}
@@ -1631,7 +1663,7 @@ oracle_run_test(
 	if (status == VK_SUCCESS)
 		status = oracle_record(run, test, &objects);
 	if (status != VK_SUCCESS) {
-		printf("vkcompute: %s: FAIL, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: FAIL, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		oracle_destroy(run, &objects);
 		return ORACLE_FAIL;
 	}
@@ -1639,14 +1671,14 @@ oracle_run_test(
 	/* Submits and waits; a lost or hung device stops the run with its objects left in place. */
 	status = oracle_submit(run, &objects);
 	if (status == VK_TIMEOUT || status == VK_ERROR_DEVICE_LOST) {
-		printf("vkcompute: %s: FAIL, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: FAIL, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		*lost = 1;
 		return ORACLE_FAIL;
 	}
 
 	/* Reports any other failed submit. */
 	if (status != VK_SUCCESS) {
-		printf("vkcompute: %s: FAIL, %s %d\n", test->name, objects.failed_call, (int)status);
+		printf("vkcompute: %s: FAIL, %s %d%s\n", test->name, objects.failed_call, (int)status, note);
 		oracle_destroy(run, &objects);
 		return ORACLE_FAIL;
 	}
@@ -1659,19 +1691,20 @@ oracle_run_test(
 
 	/* Reports the first mismatch of a shader that left wrong words. */
 	if (check.bad != 0) {
-		printf("vkcompute: %s: FAIL, %u/%u words (buffer %u word %u: 0x%08x, expected 0x%08x)\n",
+		printf("vkcompute: %s: FAIL, %u/%u words (buffer %u word %u: 0x%08x, expected 0x%08x)%s\n",
 		       test->name,
 		       check.compared - check.bad,
 		       check.compared,
 		       check.first_buffer,
 		       check.first_index,
 		       check.first_got,
-		       check.first_expected);
+		       check.first_expected,
+		       note);
 		return ORACLE_FAIL;
 	}
 
 	/* Succeeded: every decided word matched. */
-	printf("vkcompute: %s: PASS, %u/%u words\n", test->name, check.compared, check.compared);
+	printf("vkcompute: %s: PASS, %u/%u words%s\n", test->name, check.compared, check.compared, note);
 	return ORACLE_PASS;
 }
 
