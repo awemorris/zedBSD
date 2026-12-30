@@ -143,7 +143,7 @@ kern_free(
 
 /* Never reached: the raw swap operations are only linked in. */
 int
-bio_flush(
+bio_flush_device(
 	struct disk *disk)
 {
 	(void)disk;

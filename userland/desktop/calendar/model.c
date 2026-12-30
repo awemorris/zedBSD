@@ -15,6 +15,9 @@
  * makes its result stale: it is thrown away and read again.  A change of the
  * store, of the range or of the calendars hidden makes the window thread
  * make a picture of the store itself at the next take.
+ *
+ * The accounts' events are a picture of their own (a part), so that a change
+ * of the store does not expand them again; a day's list merges the two.
  */
 
 #include "model.h"
@@ -70,10 +73,18 @@ struct cal_picture {
 	int partial;
 };
 
-/* What the walk of one item's turns holds. */
+/* The accounts' events: a picture of their turns and their calendars. */
+struct cal_part {
+	struct cal_picture *picture;
+	struct cal_calendar *calendars;
+	size_t calendar_count;
+};
+
+/* What the walk of one item's turns holds; joined is set for an account's event, item for the store's. */
 struct model_walk {
 	struct cal_picture *picture;
 	const struct cal_item *item;
+	const struct cal_joined *joined;
 	long index;
 	unsigned marks;
 	const struct ce_event *last_event;
@@ -116,6 +127,8 @@ static struct {
 	struct model_span want;
 	int ranged;
 	int loaded;
+	struct cal_part *part;
+	struct cal_calendar calendars[CAL_CALENDARS];
 } model = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER };
 
 static void *model_work(void *unused);
@@ -125,8 +138,12 @@ static void model_result_free(struct model_result *result);
 static void model_want(void);
 static void model_today(struct cal_date *today);
 static struct cal_picture *model_build(const struct cal_data *data, const struct model_span *span);
+static int model_today_outside(const struct model_span *span, struct cal_date *next);
+static int model_finish(struct cal_picture *picture);
 static void model_calendars(struct cal_picture *picture, unsigned hidden);
 static int model_expand(struct cal_picture *picture, const struct cal_data *data, const struct cal_date *from, const struct cal_date *to);
+static int model_expand_joined(struct cal_part *part, const struct cal_joined *events, size_t event_count, const struct cal_date *from, const struct cal_date *to);
+static int model_walk_group(struct model_walk *walk, const struct ce_group *group, int64_t first, int64_t last);
 static int model_memo_turn(struct model_walk *walk);
 static int model_take_turn(void *context, const struct ce_event *event, const struct ce_turn *turn, int64_t end);
 static int model_add(struct model_walk *walk, const struct cal_turn *turn);
@@ -134,11 +151,15 @@ static const char *model_word(struct cal_picture *picture, const char *text);
 static void model_trim(struct cal_picture *picture, int64_t center);
 static int model_time_compare(const void *left, const void *right);
 static int model_day_compare(const void *left, const void *right);
+static int model_head_compare(const struct cal_turn *one, const struct cal_turn *other);
 static int model_rank(const struct cal_turn *turn);
 static int model_index(struct cal_picture *picture);
 static void model_number(struct cal_picture *picture);
 static void model_picture_free(struct cal_picture *picture);
 static size_t model_day(const struct cal_picture *picture, const struct cal_date *date, int every, struct cal_turn *turns, size_t capacity, size_t *all);
+static void model_day_list(const struct cal_picture *picture, const struct cal_date *date, size_t *at, size_t *end);
+static const struct cal_turn *model_store_turn(const struct cal_picture *picture, size_t *at, size_t end, int every);
+static const struct cal_turn *model_part_turn(const struct cal_part *part, size_t *at, size_t end, int every);
 static int64_t model_midnight(const struct cal_date *date);
 static int64_t model_date_day(const struct cal_date *date);
 static void model_clock_date(int64_t instant, struct cal_date *date, int *minute);
@@ -193,6 +214,8 @@ cal_model_close(void)
 	model.result = NULL;
 	model_picture_free(model.picture);
 	model.picture = NULL;
+	cal_part_free(model.part);
+	model.part = NULL;
 	model.ranged = 0;
 	model.loaded = 0;
 	model.want.hidden = 0;
@@ -240,6 +263,123 @@ cal_model_take(void)
 }
 
 /*
+ * Makes a part of the accounts' events over some days, and today when it
+ * lies outside them.  It reads nothing of the model's, so that any thread may
+ * make one.
+ */
+struct cal_part *
+cal_part_make(
+	const struct cal_days *days,
+	const struct cal_calendar *calendars,
+	size_t calendar_count,
+	const struct cal_joined *events,
+	size_t event_count)
+{
+	struct cal_part *part;
+	struct cal_date next;
+	int outside;
+	int error;
+
+	/* Refuses missing arguments. */
+	if (days == NULL || (calendars == NULL && calendar_count != 0) || (events == NULL && event_count != 0))
+		return NULL;
+
+	/* The calendars that fit beside the local ones are copied. */
+	if (calendar_count > CAL_CALENDARS - CAL_LISTS)
+		calendar_count = CAL_CALENDARS - CAL_LISTS;
+	part = calloc(1U, sizeof(*part));
+	if (part == NULL)
+		return NULL;
+	part->calendars = calloc(calendar_count + 1U, sizeof(*part->calendars));
+	part->picture = calloc(1U, sizeof(*part->picture));
+	if (part->calendars == NULL || part->picture == NULL) {
+		cal_part_free(part);
+		return NULL;
+	}
+	if (calendar_count != 0)
+		memcpy(part->calendars, calendars, calendar_count * sizeof(*part->calendars));
+	part->calendar_count = calendar_count;
+
+	/* The turns over the days, made as the store's picture is. */
+	part->picture->span.from = days->from;
+	part->picture->span.to = days->to;
+	part->picture->span.today = days->today;
+	error = model_expand_joined(part, events, event_count, &days->from, &days->to);
+	outside = model_today_outside(&part->picture->span, &next);
+	if (error == 0 && outside != 0)
+		error = model_expand_joined(part, events, event_count, &days->today, &next);
+	if (error == 0)
+		error = model_finish(part->picture);
+	if (error != 0) {
+		cal_part_free(part);
+		return NULL;
+	}
+
+	/* Succeeded: the part is the caller's. */
+	return part;
+}
+
+/*
+ * Frees a part that was not given to the model.
+ */
+void
+cal_part_free(
+	struct cal_part *part)
+{
+	if (part == NULL)
+		return;
+	model_picture_free(part->picture);
+	free(part->calendars);
+	free(part);
+}
+
+/*
+ * Takes a part to show with the store's events, in place of the one before.
+ */
+void
+cal_model_join(
+	struct cal_part *part)
+{
+	if (part == model.part)
+		return;
+	cal_part_free(model.part);
+	model.part = part;
+}
+
+/*
+ * Reports the days pictures are wanted for.
+ */
+void
+cal_model_days(
+	struct cal_days *days)
+{
+	model_want();
+	days->from = model.want.from;
+	days->to = model.want.to;
+	days->today = model.want.today;
+}
+
+/*
+ * Gives a calendar of the part another color, at once.
+ */
+void
+cal_model_color(
+	const char *key,
+	kl_color color)
+{
+	size_t at;
+	int order;
+
+	if (model.part == NULL)
+		return;
+	for (at = 0; at < model.part->calendar_count; at++) {
+		order = strcmp(model.part->calendars[at].key, key);
+		if (order == 0)
+			model.part->calendars[at].color = color;
+	}
+}
+
+/*
  * Reports a day's turns of the calendars shown.
  */
 size_t
@@ -268,20 +408,31 @@ cal_picture_day_every(
 }
 
 /*
- * Reports the calendars of a picture.
+ * Reports the calendars of a picture, then those of the accounts' part; the
+ * list stays until the next call.
  */
 const struct cal_calendar *
 cal_picture_calendars(
 	const struct cal_picture *picture,
 	size_t *count)
 {
+	size_t total;
+
 	if (picture == NULL) {
 		*count = 0;
 		return NULL;
 	}
 
-	*count = CAL_LISTS;
-	return picture->calendars;
+	/* The local calendars, then the accounts'. */
+	memcpy(model.calendars, picture->calendars, sizeof(picture->calendars));
+	total = CAL_LISTS;
+	if (model.part != NULL && model.part->calendar_count != 0) {
+		memcpy(model.calendars + total, model.part->calendars, model.part->calendar_count * sizeof(*model.calendars));
+		total += model.part->calendar_count;
+	}
+	*count = total;
+
+	return model.calendars;
 }
 
 /*
@@ -304,7 +455,11 @@ int
 cal_picture_partial(
 	const struct cal_picture *picture)
 {
-	return picture != NULL && picture->partial;
+	if (picture == NULL)
+		return 0;
+	if (model.part != NULL && model.part->picture->partial)
+		return 1;
+	return picture->partial;
 }
 
 /*
@@ -364,6 +519,8 @@ cal_model_show(
 	int shown)
 {
 	char name[96];
+	size_t at;
+	int order;
 	int list;
 
 	for (list = 0; list < CAL_LISTS; list++) {
@@ -374,6 +531,15 @@ cal_model_show(
 			model.want.hidden &= ~(1U << list);
 		else
 			model.want.hidden |= 1U << list;
+	}
+
+	/* A calendar of an account's part changes without being made again. */
+	if (model.part == NULL)
+		return;
+	for (at = 0; at < model.part->calendar_count; at++) {
+		order = strcmp(model.part->calendars[at].key, key);
+		if (order == 0)
+			model.part->calendars[at].shown = shown != 0;
 	}
 }
 
@@ -629,6 +795,7 @@ model_build(
 {
 	struct cal_picture *picture;
 	struct cal_date next;
+	int outside;
 	int error;
 
 	picture = calloc(1U, sizeof(*picture));
@@ -639,20 +806,13 @@ model_build(
 
 	/* The range, and today's when it lies outside (the reminders look at it). */
 	error = model_expand(picture, data, &span->from, &span->to);
-	if (error == 0 &&
-	    (model_date_day(&span->today) < model_date_day(&span->from) ||
-	     model_date_day(&span->today) >= model_date_day(&span->to))) {
-		next = span->today;
-		cal_add_days(&next, 1);
+	outside = model_today_outside(span, &next);
+	if (error == 0 && outside != 0)
 		error = model_expand(picture, data, &span->today, &next);
-	}
 
-	if (error == 0) {
-		model_trim(picture, (model_midnight(&span->from) + model_midnight(&span->to)) / 2);
-		if (picture->count != 0)
-			qsort(picture->turns, picture->count, sizeof(*picture->turns), model_day_compare);
-		error = model_index(picture);
-	}
+	/* The turns cut to the most, sorted and listed for each day. */
+	if (error == 0)
+		error = model_finish(picture);
 	if (error != 0) {
 		model_picture_free(picture);
 		return NULL;
@@ -660,6 +820,45 @@ model_build(
 
 	/* Succeeded: the picture is the caller's. */
 	return picture;
+}
+
+/* Tells whether today lies outside a span's days, and gives the day after today. */
+static int
+model_today_outside(
+	const struct model_span *span,
+	struct cal_date *next)
+{
+	int64_t today;
+	int64_t from;
+	int64_t to;
+
+	*next = span->today;
+	cal_add_days(next, 1);
+	today = model_date_day(&span->today);
+	from = model_date_day(&span->from);
+	to = model_date_day(&span->to);
+
+	return today < from || today >= to;
+}
+
+/* Cuts a picture's turns to the most, sorts them and lists each day's. */
+static int
+model_finish(
+	struct cal_picture *picture)
+{
+	int64_t center;
+	int error;
+
+	center = (model_midnight(&picture->span.from) + model_midnight(&picture->span.to)) / 2;
+	model_trim(picture, center);
+	if (picture->count != 0)
+		qsort(picture->turns, picture->count, sizeof(*picture->turns), model_day_compare);
+	error = model_index(picture);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the picture is ready. */
+	return 0;
 }
 
 /* Puts the local calendars into a picture. */
@@ -690,8 +889,6 @@ model_expand(
 	const struct cal_date *to)
 {
 	struct model_walk walk;
-	const struct ce_group *group;
-	unsigned partly;
 	size_t count;
 	size_t index;
 	int64_t first;
@@ -707,8 +904,6 @@ model_expand(
 	for (index = 0; index < count; index++) {
 		walk.item = cal_data_item(data, index);
 		walk.index = (long)index;
-		walk.last_event = NULL;
-		walk.marks = 0;
 
 		/* A memo lies on its own day. */
 		if (walk.item->memo) {
@@ -721,18 +916,74 @@ model_expand(
 			continue;
 		}
 
-		group = cal_data_group(data, index);
-		if (group->rule_count != 0 || group->date_count != 0 || group->spread != 0 || group->change_count != 0 || group->master->original[0] != '\0')
-			walk.marks = CAL_TURN_REPEATS;
-		if (group->partly != 0)
-			walk.marks |= CAL_TURN_PARTLY;
-		partly = 0;
-		error = ce_group_each(group, first, last, ce_zone_system(), model_take_turn, &walk, &partly);
-		if (walk.error != 0)
-			return walk.error;
-		if (error == ENOMEM)
-			return ENOMEM;
+		error = model_walk_group(&walk, cal_data_group(data, index), first, last);
+		if (error != 0)
+			return error;
 	}
+
+	/* Succeeded: the turns are in. */
+	return 0;
+}
+
+/* Adds the turns of the accounts' events that touch a range of days. */
+static int
+model_expand_joined(
+	struct cal_part *part,
+	const struct cal_joined *events,
+	size_t event_count,
+	const struct cal_date *from,
+	const struct cal_date *to)
+{
+	struct model_walk walk;
+	size_t index;
+	int64_t first;
+	int64_t last;
+	int error;
+
+	first = model_midnight(from);
+	last = model_midnight(to);
+	memset(&walk, 0, sizeof(walk));
+	walk.picture = part->picture;
+	walk.center = (first + last) / 2;
+	for (index = 0; index < event_count; index++) {
+		/* An event of a calendar left out, or without its series, is not shown. */
+		if (events[index].calendar >= part->calendar_count || events[index].group == NULL || events[index].group->master == NULL)
+			continue;
+		walk.joined = &events[index];
+		walk.index = (long)index;
+		error = model_walk_group(&walk, events[index].group, first, last);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the turns are in. */
+	return 0;
+}
+
+/* Adds the turns of one series or event, marked as repeating or only partly shown. */
+static int
+model_walk_group(
+	struct model_walk *walk,
+	const struct ce_group *group,
+	int64_t first,
+	int64_t last)
+{
+	unsigned partly;
+	int error;
+
+	walk->last_event = NULL;
+	walk->marks = 0;
+	if (group->rule_count != 0 || group->date_count != 0 || group->spread != 0 || group->change_count != 0 || group->master->original[0] != '\0')
+		walk->marks = CAL_TURN_REPEATS;
+	if (group->partly != 0)
+		walk->marks |= CAL_TURN_PARTLY;
+
+	partly = 0;
+	error = ce_group_each(group, first, last, ce_zone_system(), model_take_turn, walk, &partly);
+	if (walk->error != 0)
+		return walk->error;
+	if (error == ENOMEM)
+		return ENOMEM;
 
 	/* Succeeded: the turns are in. */
 	return 0;
@@ -779,6 +1030,10 @@ model_take_turn(
 	walk = context;
 	memset(&made, 0, sizeof(made));
 
+	/* A declined turn of an account is left out, unless the declining was refused. */
+	if (walk->joined != NULL && event->answer == CE_ANSWER_NO && (walk->joined->marks & CAL_TURN_REFUSED) == 0U)
+		return 0;
+
 	/* The turns of one event share its title. */
 	if (walk->last_event != event) {
 		walk->last_title = model_word(walk->picture, event->title != NULL ? event->title : "");
@@ -789,12 +1044,21 @@ model_take_turn(
 		walk->last_event = event;
 	}
 	made.title = walk->last_title;
-	made.calendar = (unsigned)walk->item->list;
 	made.item = walk->index;
 	(void)snprintf(made.name, sizeof(made.name), "%s", turn->name);
 	made.instant = turn->instant;
 	made.marks = walk->marks;
 	made.all_day = event->start.all_day;
+
+	/* The store's turn takes its list; an account's its calendar and marks. */
+	if (walk->joined == NULL) {
+		made.calendar = (unsigned)walk->item->list;
+	} else {
+		made.calendar = walk->joined->calendar;
+		made.marks |= walk->joined->marks & (CAL_TURN_WAITING | CAL_TURN_REFUSED);
+		if ((event->can & CE_CAN_ANSWER) != 0U && event->answer == CE_ANSWER_NONE)
+			made.marks |= CAL_TURN_ASKED;
+	}
 
 	/* A date's turn ends at the midnight after its last day. */
 	if (made.all_day != 0) {
@@ -930,31 +1194,45 @@ model_day_compare(
 {
 	const struct cal_turn *one;
 	const struct cal_turn *other;
-	int64_t a;
-	int64_t b;
-	int words;
+	int order;
 
 	one = left;
 	other = right;
-	a = model_rank(one);
-	b = model_rank(other);
-	if (a != b)
-		return a < b ? -1 : 1;
-	if (one->memo == NULL) {
-		a = model_date_day(&one->first);
-		b = model_date_day(&other->first);
-		if (a != b)
-			return a < b ? -1 : 1;
-		if (one->start != other->start)
-			return one->start < other->start ? -1 : 1;
-		words = strcmp(one->title, other->title);
-		if (words != 0)
-			return words < 0 ? -1 : 1;
-	}
+	order = model_head_compare(one, other);
+	if (order != 0)
+		return order;
 	if (one->item != other->item)
 		return one->item < other->item ? -1 : 1;
 	if (one->instant != other->instant)
 		return one->instant < other->instant ? -1 : 1;
+	return 0;
+}
+
+/* Orders turns by what a day's order shows: their group, day, start and title. */
+static int
+model_head_compare(
+	const struct cal_turn *one,
+	const struct cal_turn *other)
+{
+	int64_t a;
+	int64_t b;
+	int words;
+
+	a = model_rank(one);
+	b = model_rank(other);
+	if (a != b)
+		return a < b ? -1 : 1;
+	if (one->memo != NULL)
+		return 0;
+	a = model_date_day(&one->first);
+	b = model_date_day(&other->first);
+	if (a != b)
+		return a < b ? -1 : 1;
+	if (one->start != other->start)
+		return one->start < other->start ? -1 : 1;
+	words = strcmp(one->title, other->title);
+	if (words != 0)
+		return words < 0 ? -1 : 1;
 	return 0;
 }
 
@@ -1072,7 +1350,7 @@ model_picture_free(
 	free(picture);
 }
 
-/* Lists a day's turns, the hidden calendars' too when every. */
+/* Lists a day's turns, the accounts' merged in, the hidden calendars' too when every. */
 static size_t
 model_day(
 	const struct cal_picture *picture,
@@ -1082,33 +1360,122 @@ model_day(
 	size_t capacity,
 	size_t *all)
 {
-	const struct cal_turn *turn;
-	int64_t day;
+	const struct cal_turn *one;
+	const struct cal_turn *other;
+	const struct cal_turn *next;
+	size_t at;
+	size_t end;
+	size_t joined_at;
+	size_t joined_end;
 	size_t written;
 	size_t total;
-	size_t at;
+	int order;
 
 	if (all != NULL)
 		*all = 0;
 	if (picture == NULL)
 		return 0;
-	day = model_date_day(date) - picture->first_day;
-	if (day < 0 || (size_t)day >= picture->day_count)
-		return 0;
+
+	/* The day's list of the store, and that of the accounts when there is one. */
+	model_day_list(picture, date, &at, &end);
+	joined_at = 0;
+	joined_end = 0;
+	if (model.part != NULL)
+		model_day_list(model.part->picture, date, &joined_at, &joined_end);
+
+	/* The two lists are in a day's order, and merged; of equals the store's is first. */
 	written = 0;
 	total = 0;
-	for (at = picture->day_start[day]; at < picture->day_start[day + 1]; at++) {
-		turn = &picture->turns[picture->day_turns[at]];
-		if (!every && turn->memo == NULL && (picture->span.hidden & (1U << turn->calendar)) != 0U)
-			continue;
+	for (;;) {
+		one = model_store_turn(picture, &at, end, every);
+		other = model_part_turn(model.part, &joined_at, joined_end, every);
+		if (one == NULL && other == NULL)
+			break;
+		order = -1;
+		if (one == NULL)
+			order = 1;
+		else if (other != NULL)
+			order = model_head_compare(one, other);
+		next = one;
+		if (order > 0) {
+			next = other;
+			joined_at++;
+		} else {
+			at++;
+		}
+
+		/* Every turn is counted; those there is room for are written. */
 		total++;
-		if (written < capacity)
-			turns[written++] = *turn;
+		if (written >= capacity)
+			continue;
+		turns[written] = *next;
+		if (order > 0) {
+			turns[written].calendar += CAL_LISTS;
+			turns[written].event = -1;
+		}
+		written++;
 	}
 	if (all != NULL)
 		*all = total;
 
 	return written;
+}
+
+/* The bounds of a day's list in a picture, none when the day is outside it. */
+static void
+model_day_list(
+	const struct cal_picture *picture,
+	const struct cal_date *date,
+	size_t *at,
+	size_t *end)
+{
+	int64_t day;
+
+	*at = 0;
+	*end = 0;
+	day = model_date_day(date) - picture->first_day;
+	if (day < 0 || (size_t)day >= picture->day_count)
+		return;
+	*at = picture->day_start[day];
+	*end = picture->day_start[day + 1];
+}
+
+/* The next of the store's turns in a day's list to be listed, or NULL; *at stays on it. */
+static const struct cal_turn *
+model_store_turn(
+	const struct cal_picture *picture,
+	size_t *at,
+	size_t end,
+	int every)
+{
+	const struct cal_turn *turn;
+
+	for (; *at < end; (*at)++) {
+		turn = &picture->turns[picture->day_turns[*at]];
+		if (every || turn->memo != NULL || (picture->span.hidden & (1U << turn->calendar)) == 0U)
+			return turn;
+	}
+
+	return NULL;
+}
+
+/* The next of the accounts' turns in a day's list to be listed, or NULL; *at stays on it. */
+static const struct cal_turn *
+model_part_turn(
+	const struct cal_part *part,
+	size_t *at,
+	size_t end,
+	int every)
+{
+	const struct cal_turn *turn;
+
+	for (; *at < end; (*at)++) {
+		turn = &part->picture->turns[part->picture->day_turns[*at]];
+		if (every || part->calendars[turn->calendar].shown)
+			return turn;
+	}
+
+	return NULL;
 }
 
 /* The moment a day begins on the system's clock. */

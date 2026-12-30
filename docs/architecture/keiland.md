@@ -242,7 +242,9 @@ plain look, which has no glass, draws the bar in `#21262f`, the average of the
 glass bar across its width. The rule is in one place (`glass_ground_dark` in
 `userland/desktop/wayland/glass.c`) and holds in all three looks. An
 application's own dark grounds (`kl_theme`) lie in the bar's range, and what it
-draws over the glass is a faint white, never a black.
+draws over the glass is a faint white, never a black. The white edge the
+compositor draws round glass is about a third as strong on dark glass as on
+light glass (`GLASS_DARK_EDGE`), so that it does not read as a hard line.
 
 A field and a lit button in a title bar (`kwl_titlebar_ground`) are the bar's
 black without the scene behind it, so they lie a little deeper than the title
@@ -1508,6 +1510,17 @@ frame staged again once; a canvas that still does not fit is drawn by the CPU.
 A record holds at most 1024 different parts, 8 MiB of them and 64 MiB of the
 pictures they are of. A part counts nothing against what a frame sends, as the
 GPU keeps it.
+
+A drawing under a `globalCompositeOperation` other than source-over, or with a
+shadow or a `filter`, is made into a picture of its own and laid on the
+canvas's pixels (`canvas/canvas-mode.c`), so a record is settled into pixels
+before it. With a shadow or a filter the picture's window is wider than the
+canvas: it reaches what the filter spreads, or casts a shadow, onto the pixels
+the clip leaves. The filter runs the functions the page's own `filter` runs
+(`paint/blend.h`) over the picture with its paint's alpha, before the global
+alpha. The shadow is the filtered picture's alpha blurred and moved, in the
+shadow's color (`canvas/canvas-shadow.c`), laid by the same mode before the
+drawing itself.
 
 ## libbrowser: drawing the page on the GPU
 

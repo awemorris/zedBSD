@@ -8,7 +8,7 @@
 /*
  * The kana the Japanese engine knows: UTF-8, hiragana and katakana, the
  * half-width forms, full-width letters, and which consonant and vowel each
- * kana is typed with (plan/ws095/design.md section 7).
+ * kana is typed with.
  *
  * The consonants follow the SKK dictionary's headwords as REmacs builds
  * them (tools/skkdict/expand.py): a verb's headword ends with the letter

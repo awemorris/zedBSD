@@ -102,6 +102,7 @@ struct script_left {
 struct net_loader;
 struct net_request;
 struct net_cookie_jar;
+struct net_cookie_watch;
 struct net_cache;
 struct browser_instance;
 struct view_video;
@@ -1169,6 +1170,16 @@ struct page_opener {
 	int blank;
 };
 
+/*
+ * The element a layout of the page is to leave where it is in the viewport (scroll anchoring): one is found in the layout
+ * that stands before the page is laid out, and the scroll is moved by as much as the new one moved it.
+ */
+struct page_anchor {
+	const struct dom_node *node;	/* the element held in place (NULL: none) */
+	layout_unit top;		/* its first box's y in the layout it was found in */
+	uint64_t path;			/* what of its style and its ancestors' says a move is the page's own */
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -1394,6 +1405,11 @@ struct page {
 	uint32_t images_pixels_generation;
 	uint32_t painted_images_pixels;
 	/*
+	 * Set when pictures the display list may have been made into a scene with let their pixels go (images.c): only a list
+	 * painted whole again gives a scene that does not hold them.  page_paint clears it.
+	 */
+	int paint_pixels_dropped;
+	/*
 	 * Whether the display list being made is the page's own (its inline svg pictures far from the viewport wait to be
 	 * drawn), whether some picture waits, and the scroll the waiting ones were last looked at for.
 	 */
@@ -1514,6 +1530,8 @@ struct page {
 	struct page_modules modules;
 	struct wb_vector frame_modules;
 	struct wb_vector fetches;
+	/* The WebSockets of its scripts that are not over (socket.c). */
+	struct wb_vector sockets;
 	/* The parser-blocking scripts the view fetched before the document was parsed (struct page_prefetched *). */
 	struct wb_vector prefetched;
 	/* The locations of the CORS scripts the view is still fetching for the parse, which have no entry there yet (char *). */
@@ -1532,6 +1550,10 @@ struct page {
 	struct wb_buffer embedder_origins;
 	/* The site for cookies page_cookie_send last gave (a copy of the top-level origin, or "null"). */
 	struct wb_buffer cookie_site;
+	/* The page's watch of the cookies (cookieStore's change events), the jar it is on, and how many windows watch. */
+	struct net_cookie_watch *cookie_watch;
+	struct net_cookie_jar *cookie_watch_jar;
+	unsigned cookie_watchers;
 	/* The painted documents of the page's iframes, the last ones made (struct frame_cache_entry *, each allocated on its own). */
 	struct wb_vector frame_cache;
 	/* Non-zero while an entry of frame_cache is held on a stack (page_frames_prune lets none go). */
@@ -1880,6 +1902,8 @@ struct page {
 	int frame_seen_any;
 	double frame_seen[4];
 	int scroll_requested;
+	/* The anchor of the layout being made (its node NULL outside page_layout). */
+	struct page_anchor anchor;
 	/* How far page_auto_hold moved the scroll with the content since the view last took it (device pixels). */
 	double scroll_held;
 	/* The URL's fragment was scrolled to after the parse, and where that put the scroll: the window's load scrolls to it
@@ -1967,6 +1991,8 @@ struct page {
 	struct page_transition_cache *transition_cache;
 	/* The document's shape_generation as the work that made the layout began: while it is the document's, every node of the layout is in the document. */
 	uint32_t laid_out_shape;
+	/* The device pixels in a CSS pixel the layout was made at (the boxes of one made at another are not measured against the scroll). */
+	double laid_out_scale;
 	/* The boxes still to visit as the collector walks a layout (page_trace_boxes), here for the walk to need no memory. */
 	const struct layout_box *trace_pending[PAGE_TRACE_DEPTH];
 };
@@ -2190,6 +2216,15 @@ int page_before_unload(struct page *page);
 /* Dynamic scripts (script.c). */
 void page_scripts_init(struct page *page);
 void page_scripts_release(struct page *page);
+/* What a script's connection is asked of (script.c): whether window's connect-src refuses a location, and the origin its request is made from. */
+int page_connect_refused(struct bind_window *window, const char *location, const char *reached);
+int page_request_origin(struct page *page, struct bind_window *window, struct wb_buffer *origin);
+/* The page's WebSockets (socket.c): bind_host.socket_open, socket_drop, socket_send and socket_close, and every socket dropped as the page goes. */
+int page_socket_open(void *context, struct bind_window *window, const char *url, const char *protocols, bind_socket_told told, void *told_context, void **handle);
+void page_socket_drop(void *context, void *handle);
+int page_socket_send(void *context, void *handle, int kind, const unsigned char *bytes, size_t length);
+int page_socket_close(void *context, void *handle, int code, const unsigned char *reason, size_t length);
+void page_sockets_release(struct page *page);
 void page_set_script_left(struct page *page, struct script_left *left);
 void page_script_left_release(struct script_left *left);
 void page_script_left_move(struct script_left *from, struct script_left *to, struct net_loader_client *client);
@@ -2858,6 +2893,7 @@ int page_net_fetch_send(struct net_loader *loader, const char *location, int kin
 int page_net_fetch_send_progress(struct net_loader *loader, const char *location, int kind, const struct net_send *send, page_request_done done, net_request_progress progress, void *context, struct net_request **request);
 void page_cookie_send(struct page *page, const char *initiator, struct net_send *send);
 void page_window_cookie_send(struct page *page, struct bind_window *window, struct net_send *send);
+void page_cookie_unwatch(struct page *page);
 const char *page_cookie_initiator(struct page *page);
 const char *page_cookie_site_of(struct wb_buffer *out, const char *own, const char *lines, size_t length);
 int page_cookie_context(struct page *page, struct bind_window *window, const struct net_url *url);
@@ -2918,12 +2954,7 @@ void page_observers_note(struct page *page, struct bind_window *from, int what);
 void page_frames_note(void *context, struct bind_window *window, int what);
 /* Tells whether an animation frame of a window below the page's waits for a present. */
 int page_frames_waiting(struct page *page);
-/* The element whose place in the viewport stays as content-visibility auto shows content above it (NULL: none), and its top in the layout it was found in. */
-struct page_anchor {
-	const struct dom_node *node;
-	layout_unit top;
-};
-/* Finds the element that is to stay where it is in the viewport while the page is laid out again as judged. */
+/* Finds the element that is to stay where it is in the viewport while the page is laid out again. */
 void page_auto_anchor(struct page *page, struct page_anchor *anchor);
 /* Moves the page's scroll by as much as the layout made since moved that element; its scroll event is due. */
 void page_auto_hold(struct page *page, const struct page_anchor *anchor);
@@ -3521,6 +3552,8 @@ void page_media_init(struct page *page);
 void page_media_release(struct page *page);
 int page_load_media(struct page *page);
 const struct img_bitmap *page_media_bitmap(const struct page *page, const struct dom_element *element);
+/* The poster attribute of a <video> that shows it now (NULL: it shows its media or has none). */
+const struct vm_string *page_media_poster(const struct page *page, const struct dom_element *element);
 size_t page_media_overlay(void *context, const struct dom_element *element, int width, int height, int dark, struct layout_overlay_rect *rects, size_t capacity, struct layout_overlay_text *text);
 const struct img_bitmap *page_media_picture(struct page *page, const struct dom_element *element, unsigned *flags);
 int page_url_own_origin(const struct page *page, const char *url);

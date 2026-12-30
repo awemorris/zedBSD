@@ -853,6 +853,12 @@ enum css_object_fit {
 	CSS_OBJECT_FIT_SCALE_DOWN
 };
 
+/* The keywords of overflow-anchor. */
+enum css_overflow_anchor {
+	CSS_OVERFLOW_ANCHOR_AUTO,
+	CSS_OVERFLOW_ANCHOR_NONE
+};
+
 /* The four CSS2 text-transform computed keywords retained by each native style. */
 enum css_text_transform {
 	CSS_TEXT_TRANSFORM_NONE,
@@ -2464,6 +2470,8 @@ struct css_style {
 	/* object-fit and object-position (pixels or a percentage of the free room; initially 50% 50%). */
 	int object_fit;
 	struct css_length object_position[2];
+	/* overflow-anchor: whether the element and what is inside may hold the scroll in place (css_overflow_anchor). */
+	int overflow_anchor;
 	int background_size_keyword;
 	struct css_length background_size[2];
 	/* The layers past the first of a multiple background (NULL when every list has one entry). */
@@ -2866,6 +2874,9 @@ int css_rule_model_rewrite_import(struct css_rule_model *model, const uint16_t *
 
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
+/* The same, of a document in quirks mode when quirks is nonzero; and whether a sheet was parsed so. */
+int css_sheet_create_quirks(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length, int quirks);
+int css_sheet_is_quirks(const struct css_sheet *sheet);
 /* One more holder of a sheet; css_sheet_destroy lets one go, and the last one frees it. */
 void css_sheet_destroy(struct css_sheet *sheet);
 struct css_sheet *css_sheet_hold(struct css_sheet *sheet);
@@ -2887,7 +2898,7 @@ int css_sheet_resolve_urls(struct css_sheet *sheet, css_url_resolver resolve, vo
 /* A sheet whose first part (no heap) was parsed on another thread (parser.c); css_sheet_prepare asks stop now and then and ends with ECANCELED once it returns non-zero. */
 struct css_prepared;
 int css_sheet_prepare(const uint16_t *units, size_t length, int (*stop)(void *context), void *stop_context, struct css_prepared **prepared);
-int css_sheet_finish(struct css_prepared *prepared, struct vm_heap *heap, struct css_sheet **sheet);
+int css_sheet_finish(struct css_prepared *prepared, struct vm_heap *heap, int quirks, struct css_sheet **sheet);
 void css_prepared_destroy(struct css_prepared *prepared);
 
 /* The selector lists of scripts (parser.c, cascade.c). */

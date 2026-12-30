@@ -1,0 +1,4 @@
+TT mute at = 1
+TT mute = open rs1 | close 1006,"",false rs3
+TT mute waited = 10 s
+TT end = 1

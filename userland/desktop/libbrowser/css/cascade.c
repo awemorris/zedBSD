@@ -3455,7 +3455,7 @@ css_engine_add_sheet_origin(
 	sheet = calloc(1, sizeof(*sheet));
 	if (sheet == NULL)
 		return ENOMEM;
-	error = css_parse_sheet(engine->heap, units, length, origin, sheet);
+	error = css_parse_sheet(engine->heap, units, length, origin, 0, sheet);
 	if (error != 0) {
 		css_sheet_destroy(sheet);
 		return error;
@@ -9645,6 +9645,7 @@ css_initial_style(
 	style->aspect_ratio = 0.0f;
 	style->aspect_auto = 1;
 	style->object_fit = CSS_OBJECT_FIT_FILL;
+	style->overflow_anchor = CSS_OVERFLOW_ANCHOR_AUTO;
 	style->object_position[0].unit = CSS_UNIT_PERCENT;
 	style->object_position[0].value = 50.0f;
 	style->object_position[0].offset = 0;
@@ -11684,7 +11685,11 @@ cascade_inline_quirks(
 	if (element->ns == DOM_NS_SVG || element->ns == DOM_NS_MATHML)
 		return 1;
 
-	/* HTML and unknown namespaces use standard mode. */
+	/* The others follow their document. */
+	if (element->node.document != NULL && element->node.document->quirks == DOM_QUIRKS)
+		return 1;
+
+	/* A document in standards mode. */
 	return 0;
 }
 
@@ -25993,6 +25998,9 @@ cascade_apply(
 	case CSS_PROP_OBJECT_FIT:
 		style->object_fit = value->keyword;
 		break;
+	case CSS_PROP_OVERFLOW_ANCHOR:
+		style->overflow_anchor = value->keyword;
+		break;
 	case CSS_PROP_OBJECT_POSITION_X:
 	case CSS_PROP_OBJECT_POSITION_Y:
 		style->object_position[property - CSS_PROP_OBJECT_POSITION_X] = cascade_length_on(engine, value, style->font_size, CASCADE_BASIS_LAYOUT);
@@ -27445,6 +27453,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_OBJECT_FIT:
 		style->object_fit = parent->object_fit;
+		break;
+	case CSS_PROP_OVERFLOW_ANCHOR:
+		style->overflow_anchor = parent->overflow_anchor;
 		break;
 	case CSS_PROP_OBJECT_POSITION_X:
 	case CSS_PROP_OBJECT_POSITION_Y:

@@ -7,7 +7,7 @@
   // (the last three from a MutationObserver whose records are delivered where the change's call ends).
   if (!g.customElements && typeof g.HTMLElement === 'function' && typeof document !== 'undefined') (function () {
     var Native = g.HTMLElement, NS = 'http://www.w3.org/1999/xhtml';
-    var byName = new Map(), byCtor = new Map(), waiting = new Map(), observed = new WeakMap(), live = new WeakSet(), touched = null;
+    var byName = new Map(), byCtor = new Map(), waiting = new Map(), observed = new SAFE_WEAK_MAP(), live = new SAFE_WEAK_MAP(), touched = null;
     var createElement = document.createElement, createElementNS = document.createElementNS;
     // The attribute callbacks pass the value the attribute has when they run, read with the element's own methods (a page may replace them).
     var getAttribute = g.Element.prototype.getAttribute, getAttributeNS = g.Element.prototype.getAttributeNS;
@@ -90,13 +90,13 @@
       } catch (e) { report(e); }
     }
     function connect(element) {
-      if (live.has(element)) return;
-      live.add(element);
+      if (WEAK_MAP_GET(live, element) !== undefined) return;
+      WEAK_MAP_SET(live, element, true);
       callback(element, 'connectedCallback', []);
     }
     function disconnect(element) {
-      if (!live.has(element)) return;
-      live.delete(element);
+      if (WEAK_MAP_GET(live, element) === undefined) return;
+      WEAK_MAP_DELETE(live, element);
       callback(element, 'disconnectedCallback', []);
     }
     // What a form-associated element was last told: its form owner and whether it was disabled (none and not, before the first).
@@ -135,7 +135,7 @@
     // HTMLUnknownElement of the name and prefix is returned, which keeps FAILED as its definition; an element the constructor built
     // stays built.  For the parser (sync null) the error is reported later (PARSE_ERRORS).
     function make(element, sync) {
-      var definition = byName.get(element.localName), p = WEAK_MAP_GET(CE_PRIVATE, definition), stack = p.stack, made, error, threw = false, wrong = false, prefix, failed;
+      var definition = byName.get(localNameGet(element)), p = WEAK_MAP_GET(CE_PRIVATE, definition), stack = p.stack, made, error, threw = false, wrong = false, prefix, failed;
       hidden(element, '_ce', definition);
       native.setCustomState(element, true, p.form);
       REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
@@ -189,7 +189,7 @@
       if (step === 1) {
         initial = observedAttributesOf(given._ce, given);
         for (i = 0; i < initial.length; i++) callback(given, 'attributeChangedCallback', initial[i]);
-      } else if (given.isConnected) {
+      } else if (isConnectedGet(given)) {
         connect(given);
         formNewsBuilt(given, WEAK_MAP_GET(CE_PRIVATE, given._ce));
       }
@@ -201,8 +201,8 @@
     // definition: it is not upgraded again, and no callback runs for it.
     // The attribute callbacks of an upgrade pass the values the attributes had before its constructor ran.
     function upgrade(element) {
-      var definition = byName.get(element.localName), i, p, stack, initial;
-      if (!definition || element._ce || element.namespaceURI !== NS) return;
+      var definition = byName.get(localNameGet(element)), i, p, stack, initial;
+      if (!definition || element._ce || namespaceGet(element) !== NS) return;
       p = WEAK_MAP_GET(CE_PRIVATE, definition);
       hidden(element, '_ce', FAILED);
       // It is a form-associated element from here, so that its constructor can give it a value and a validity.
@@ -227,7 +227,7 @@
       hidden(element, '_ce', definition);
       native.setCustomState(element, true);
       for (i = 0; i < initial.length; i++) callback(element, 'attributeChangedCallback', initial[i]);
-      if (element.isConnected) connect(element);
+      if (isConnectedGet(element)) connect(element);
       formNewsBuilt(element, p);
     }
     // The elements of root (when an element) and its shadow-including descendants a definition concerns (native.customTree), in
@@ -243,52 +243,66 @@
       list = concerned(root, null, true);
       for (i = 0; i < list.length; i++) visit(list[i]);
     }
-    function upgradeTree(root) { walk(root, function (e) { if (byName.has(e.localName)) upgrade(e); }); }
+    function upgradeTree(root) { walk(root, function (e) { if (byName.has(localNameGet(e))) upgrade(e); }); }
     // Whether an element is built by one of this registry's definitions (an element of another window's registry may come by too).
     function ours(e) { return !!e._ce && !!WEAK_MAP_GET(CE_PRIVATE, e._ce); }
     // Only the elements of this document are upgraded: one with no browsing context (createHTMLDocument, DOMParser) or another
     // window's has no definitions of this registry, though a built element moved into it still hears of its connection.
-    function connectedTree(root) { var mine = root.ownerDocument === document; walk(root, function (e) { if (mine && !e._ce && byName.has(e.localName)) upgrade(e); if (ours(e)) { touched.push(e); if (e.isConnected) connect(e); } }); }
-    function disconnectedTree(root) { walk(root, function (e) { if (ours(e)) { touched.push(e); disconnect(e); } }); }
+    function connectedTree(root) { var mine = ownerDocumentGet(root) === document; walk(root, function (e) { if (mine && !e._ce && byName.has(localNameGet(e))) upgrade(e); if (ours(e)) { append(touched, e); if (isConnectedGet(e)) connect(e); } }); }
+    function disconnectedTree(root) { walk(root, function (e) { if (ours(e)) { append(touched, e); disconnect(e); } }); }
     // A tree that moved inside its document: each built element hears of the move, or, without a callback for it, that it left and came back.
     function movedTree(root) {
       walk(root, function (e) {
-        if (!ours(e) || !e.isConnected) return;
-        touched.push(e);
+        if (!ours(e) || !isConnectedGet(e)) return;
+        append(touched, e);
         if (typeof WEAK_MAP_GET(CE_PRIVATE, e._ce).callbacks.connectedMoveCallback === 'function') callback(e, 'connectedMoveCallback', []);
         else { disconnect(e); connect(e); }
       });
     }
+    // What a record says, read with the platform's own getters (a page may replace them).
+    var RECORD = g.MutationRecord.prototype, recordType = nodeGetter(RECORD, 'type'), recordTarget = nodeGetter(RECORD, 'target'),
+        recordNext = nodeGetter(RECORD, 'nextSibling'), recordPrevious = nodeGetter(RECORD, 'previousSibling'),
+        recordOld = nodeGetter(RECORD, 'oldValue'), recordName = nodeGetter(RECORD, 'attributeName'),
+        recordNamespace = nodeGetter(RECORD, 'attributeNamespace'), recordAdded = nodeGetter(RECORD, 'addedNodes'),
+        recordRemoved = nodeGetter(RECORD, 'removedNodes'), listLength = nodeGetter(g.NodeList.prototype, 'length');
+    // Adds a value to the end of one of the prelude's arrays, without the methods and setters a page may put on Array.prototype.
+    function append(a, v) {
+      REFLECT_DEFINE_PROPERTY(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
+    }
     function handle(records) {
-      var i, j, r, n, e, outer = touched;
+      var i, j, r, n, e, type, target, removed, added, outer = touched;
       touched = [];
       for (i = 0; i < records.length; i++) {
         r = records[i];
-        if (r.type === 'attributes') {
-          n = r.target;
-          if (ours(n) && n._ce.observedAttributes.indexOf(r.attributeName) >= 0)
-            callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, r.attributeNamespace === null ? REFLECT_APPLY(getAttribute, n, [r.attributeName]) : REFLECT_APPLY(getAttributeNS, n, [r.attributeNamespace, r.attributeName]), r.attributeNamespace]);
+        type = recordType(r);
+        target = recordTarget(r);
+        if (type === 'attributes') {
+          n = target;
+          if (ours(n) && n._ce.observedAttributes.indexOf(recordName(r)) >= 0)
+            callback(n, 'attributeChangedCallback', [recordName(r), recordOld(r), recordNamespace(r) === null ? REFLECT_APPLY(getAttribute, n, [recordName(r)]) : REFLECT_APPLY(getAttributeNS, n, [recordNamespace(r), recordName(r)]), recordNamespace(r)]);
           continue;
         }
         // A built custom element that changed documents (the old one, then the new one).  The new document is watched from then
         // on, with the shadow roots it has, so a later move or removal in it is heard of.
-        if (r.type === 'adopted') {
-          n = r.target;
-          if (ours(n)) { watchDocument(r.nextSibling); callback(n, 'adoptedCallback', [r.previousSibling, r.nextSibling]); touched.push(n); }
+        if (type === 'adopted') {
+          n = target;
+          if (ours(n)) { watchDocument(recordNext(r)); callback(n, 'adoptedCallback', [recordPrevious(r), recordNext(r)]); append(touched, n); }
           continue;
         }
-        if (r.type === 'moved') { movedTree(r.target); continue; }
+        if (type === 'moved') { movedTree(target); continue; }
         // A form-associated element's form owner or disabledness may have changed: the record holds both as they were then.
-        if (r.type === 'forms') { n = r.target; if (ours(n)) formNews(n, r.previousSibling, r.nextSibling !== null, false); continue; }
-        if (r.type === 'formreset') { if (ours(r.target)) callback(r.target, 'formResetCallback', []); continue; }
+        if (type === 'forms') { n = target; if (ours(n)) formNews(n, recordPrevious(r), recordNext(r) !== null, false); continue; }
+        if (type === 'formreset') { if (ours(target)) callback(target, 'formResetCallback', []); continue; }
         // A copy or a parsed fragment a call made: its elements are built before the call returns.
-        if (r.type === 'made') { upgradeTree(r.target); continue; }
-        for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);
-        for (j = 0; j < r.addedNodes.length; j++) if (r.addedNodes[j].nodeType === 1 && r.addedNodes[j].isConnected) connectedTree(r.addedNodes[j]);
+        if (type === 'made') { upgradeTree(target); continue; }
+        removed = recordRemoved(r);
+        for (j = 0; j < listLength(removed); j++) if (nodeTypeGet(removed[j]) === 1) disconnectedTree(removed[j]);
+        added = recordAdded(r);
+        for (j = 0; j < listLength(added); j++) if (nodeTypeGet(added[j]) === 1 && isConnectedGet(added[j])) connectedTree(added[j]);
       }
       for (i = 0; i < touched.length; i++) {
         e = touched[i];
-        if (e.isConnected) connect(e); else disconnect(e);
+        if (isConnectedGet(e)) connect(e); else disconnect(e);
       }
       touched = outer;
     }
@@ -301,13 +315,13 @@
     var FILTER_MAX = 32;
     var observer = new MutationObserver(handle), watching = false, filterNames = [], unfiltered = false, swept = false;
     function watch(root) {
-      if (!watching || observed.has(root)) return;
-      observed.set(root, true);
+      if (!watching || WEAK_MAP_GET(observed, root) !== undefined) return;
+      WEAK_MAP_SET(observed, root, true);
       MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true });
     }
     // Another document a built element moved to, and the shadow roots in it (which may be older than the first definition).
     function watchDocument(other) {
-      if (observed.has(other)) return;
+      if (WEAK_MAP_GET(observed, other) !== undefined) return;
       watch(other);
       concerned(other, null, true);
     }
@@ -462,13 +476,13 @@
     def(g.Document.prototype, 'createElement', function createElement(localName) {
       if (arguments.length >= 2) checkRegistryOption(arguments[1], 'createElement', 'Document', 'ElementCreationOptions');
       var element = REFLECT_APPLY(createElementOriginal, this, arguments);
-      if (this === document && element && byName.has(element.localName) && element.namespaceURI === NS && !element._ce) return make(element, 'createElement');
+      if (this === document && element && byName.has(localNameGet(element)) && namespaceGet(element) === NS && !element._ce) return make(element, 'createElement');
       return element;
     });
     def(g.Document.prototype, 'createElementNS', function createElementNS(ns, name) {
       if (arguments.length >= 3) checkRegistryOption(arguments[2], 'createElementNS', 'Document', 'ElementCreationOptions');
       var element = REFLECT_APPLY(createElementNSOriginal, this, arguments);
-      if (this === document && element && ns === NS && byName.has(element.localName) && !element._ce) return make(element, 'createElementNS');
+      if (this === document && element && ns === NS && byName.has(localNameGet(element)) && !element._ce) return make(element, 'createElementNS');
       return element;
     });
     // importNode of this document builds its custom elements before it returns, in tree order (a template's content stamped into the page).
@@ -511,7 +525,7 @@
       var list = [], n, i;
       if (p === null) return;
       for (n = p[1] !== null ? nextGet(p[1]) : firstGet(p[0]); n !== null && n !== p[2]; n = nextGet(n))
-        if (nodeTypeGet(n) === 1 && ownerDocumentGet(n) === document) list.push(n);
+        if (nodeTypeGet(n) === 1 && ownerDocumentGet(n) === document) append(list, n);
       for (i = 0; i < list.length; i++) upgradeTree(list[i]);
     }
     function parsingSetter(P, name, where) {

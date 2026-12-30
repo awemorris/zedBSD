@@ -313,7 +313,7 @@ test_values(void)
 	test_written(value, "[]", __LINE__);
 	mj_free(value);
 	CHECK(ce_field_value(event, lines, 2, "rules", &value) == 0);
-	test_written(value, "[\"RRULE:FREQ=WEEKLY;BYDAY=TU\",\"EXDATE:20270112T100000\"]", __LINE__);
+	test_written(value, "[\"RRULE:FREQ=WEEKLY;BYDAY=TU\"]", __LINE__);
 	mj_free(value);
 
 	CHECK(ce_field_value(event, NULL, 0, "alarms", &value) == 0);

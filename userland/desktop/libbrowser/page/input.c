@@ -3028,7 +3028,7 @@ page_needs_paint(
 	const struct page *page)
 {
 	/* A page not painted needs it, as does one whose frames' documents changed since, or whose boxes changed. */
-	if (!page->painted || page->paint_frames_stale || page_paint_moves(page))
+	if (!page->painted || page->paint_frames_stale || page_paint_moves(page) || page->paint_pixels_dropped)
 		return 1;
 
 	/* A change of the focus since. */
@@ -3073,7 +3073,8 @@ page_paint_pixels_only(
 	const struct page *page)
 {
 	/* Only a list painted and taken into a scene, whose frames and boxes stand, and whose PDF items serve. */
-	if (!page->painted || !page->paint_taken || page->paint_frames_stale || page_paint_moves(page) || page->painted_pdf != page->pdf_generation)
+	if (!page->painted || !page->paint_taken || page->paint_frames_stale || page_paint_moves(page) || page->painted_pdf != page->pdf_generation ||
+	    page->paint_pixels_dropped)
 		return 0;
 
 	/* Nothing else moved since. */
@@ -3100,7 +3101,7 @@ page_paint_pixels_follow(
 	const struct page *page)
 {
 	/* Only a list painted and not taken into a scene, whose PDF items serve. */
-	if (!page->painted || page->paint_taken || page->painted_pdf != page->pdf_generation)
+	if (!page->painted || page->paint_taken || page->painted_pdf != page->pdf_generation || page->paint_pixels_dropped)
 		return 0;
 
 	/* Nothing else moved since (a video's picture may change the item that shows it). */
@@ -3125,7 +3126,8 @@ page_paint_reframable(
 	const struct page *page)
 {
 	/* Only a list painted and taken into a scene, whose frames or boxes moved on, and whose PDF items serve. */
-	if (!page->painted || !page->paint_taken || (!page->paint_frames_stale && !page_paint_moves(page)) || page->painted_pdf != page->pdf_generation)
+	if (!page->painted || !page->paint_taken || (!page->paint_frames_stale && !page_paint_moves(page)) || page->painted_pdf != page->pdf_generation ||
+	    page->paint_pixels_dropped)
 		return 0;
 
 	/* Nothing else moved since but the pixels of canvases and pictures, which the scene made again takes as they are now. */

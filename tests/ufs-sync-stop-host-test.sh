@@ -97,6 +97,11 @@ for name in ${SCENARIOS:-$("$WORK/test")}; do
 	if [ "$name" = tail ] || [ "$name" = truncate-tail ]; then
 		volume=tail
 	fi
+	case "$name" in
+	*-on-tail)
+		volume=tail
+		;;
+	esac
 	if [ "$name" = short-backpressure ] || [ "$name" = short-truncate-total ] || [ "$name" = short-map-loop ]; then
 		volume=large
 	fi

@@ -7,3 +7,10 @@
 MAILSYNC_SHARED_SOURCES := \
 	userland/desktop/mailsync/mailbox.c \
 	userland/desktop/mailsync/waiting.c
+
+# Only mailsync compiles these.
+MAILSYNC_REMOTE_SOURCES := \
+	userland/desktop/mailsync/graph-json.c \
+	userland/desktop/mailsync/graph.c \
+	userland/desktop/mailsync/graph-read.c \
+	userland/desktop/mailsync/graph-fetch.c

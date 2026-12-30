@@ -50,7 +50,9 @@ const struct ac_provider ac_providers[] = {
 		"Files.ReadWrite",
 		1,
 		1,
-		0
+		0,
+		"query",
+		"/organizations/v2.0/adminconsent"
 	},
 	{
 		KL_ONLINE_SERVICE_MICROSOFT_PERSONAL,
@@ -66,7 +68,9 @@ const struct ac_provider ac_providers[] = {
 		"Files.ReadWrite",
 		1,
 		1,
-		0
+		0,
+		"query",
+		NULL
 	},
 	{
 		KL_ONLINE_SERVICE_GOOGLE,
@@ -82,7 +86,9 @@ const struct ac_provider ac_providers[] = {
 		"https://www.googleapis.com/auth/drive",
 		0,
 		0,
-		1
+		1,
+		NULL,
+		NULL
 	}
 };
 

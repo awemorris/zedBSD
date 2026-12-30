@@ -248,6 +248,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/mse.c \
 	$(LIBBROWSER_DIR)/bind/streams-bytes.c \
 	$(LIBBROWSER_DIR)/bind/webauthn.c \
+	$(LIBBROWSER_DIR)/bind/websocket.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-core.c \
 	userland/desktop/website/webauthn-rules.c \
 	$(LIBBROWSER_DIR)/bind/webauthn-virtual.c \
@@ -309,6 +310,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/net/loader.c \
 	$(LIBBROWSER_DIR)/net/loader-h2.c \
 	$(LIBBROWSER_DIR)/net/loader-progress.c \
+	$(LIBBROWSER_DIR)/net/loader-ws.c \
+	$(LIBBROWSER_DIR)/net/ws.c \
 	$(LIBBROWSER_DIR)/net/record.c \
 	$(LIBBROWSER_DIR)/storage/records.c \
 	$(LIBBROWSER_DIR)/storage/files.c \
@@ -324,6 +327,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/frame-load.c \
 	$(LIBBROWSER_DIR)/page/frame-policy.c \
 	$(LIBBROWSER_DIR)/page/script.c \
+	$(LIBBROWSER_DIR)/page/socket.c \
 	$(LIBBROWSER_DIR)/page/integrity.c \
 	$(LIBBROWSER_DIR)/page/module.c \
 	$(LIBBROWSER_DIR)/page/importmap.c \
@@ -378,6 +382,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/image/mip.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-surface.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-mode.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-shadow.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-mask.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-log.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-glyph.c \

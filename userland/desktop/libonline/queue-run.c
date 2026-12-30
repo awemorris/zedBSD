@@ -32,6 +32,21 @@
 #define RUN_KEYED_PROBE_AGE_SEC	3600LL
 
 /*
+ * What session_blocked holds while no change of the queue is sent: a wait
+ * that ends at session_wait_until, or one that only ol_queue_wake ends
+ * because the user has to act.
+ */
+#define RUN_BLOCK_UNTIL		1
+#define RUN_BLOCK_FOR_WAKE	2
+
+/*
+ * The pause after a busy, failing or unreachable service named no time.  The
+ * session, which does name one, grows its own waits, so this one stays as
+ * it is.
+ */
+#define RUN_SESSION_PAUSE_MS	60000LL
+
+/*
  * Per-ol_queue_run memory of waits dependencies that have not changed.
  */
 struct run_wait_skip {
@@ -55,6 +70,8 @@ static void run_state_clear(struct run_state *rs);
 static int run_state_add_skip(struct run_state *rs, uint64_t waiter_seq, const struct ol_change *target);
 static int run_state_should_skip_waits_locked(struct ol_queue *queue, const struct run_state *rs, uint64_t waiter_seq);
 static void run_update_next_time(int64_t *next_time, int64_t candidate_mono);
+static int run_session_blocked_locked(struct ol_queue *queue, int64_t mono_now, int64_t *next_time);
+static void run_block_session_locked(struct ol_queue *queue, unsigned kind, int64_t retry_at);
 static struct ol_seq_mem *run_get_seq_mem_locked(struct ol_queue *queue, uint64_t seq, int create);
 static void run_drop_seq_mem_locked(struct ol_queue *queue, uint64_t seq);
 static int run_add_in_flight_locked(struct ol_queue *queue, uint64_t seq, const char *resolved_obj);
@@ -133,9 +150,7 @@ ol_queue_run(
 
 		/* Stops immediately if the session is globally paused until wake/deadline. */
 		ol_queue_lock(queue);
-		if (queue->session_blocked != 0) {
-			if (queue->session_wait_until > 0)
-				run_update_next_time(&local_next, queue->session_wait_until);
+		if (run_session_blocked_locked(queue, mono_now, &local_next) != 0) {
 			ol_queue_unlock(queue);
 			break;
 		}
@@ -274,6 +289,60 @@ run_update_next_time(
 		return;
 	if (*next_time == 0 || candidate_mono < *next_time)
 		*next_time = candidate_mono;
+}
+
+/*
+ * Reports whether the whole session still waits, ending a wait whose time has
+ * come.  A wait that goes on puts its end, if it has one, into next_time.
+ */
+static int
+run_session_blocked_locked(
+	struct ol_queue *queue,
+	int64_t mono_now,
+	int64_t *next_time)
+{
+	if (queue->session_blocked == 0)
+		return 0;
+
+	/* A time that has come is forgotten, so it is never reported again. */
+	if (queue->session_blocked == RUN_BLOCK_UNTIL && queue->session_wait_until <= mono_now) {
+		queue->session_blocked = 0;
+		queue->session_wait_until = 0;
+		return 0;
+	}
+
+	run_update_next_time(next_time, queue->session_wait_until);
+	return 1;
+}
+
+/*
+ * Holds back the whole queue after a failure that every change would meet.
+ */
+static void
+run_block_session_locked(
+	struct ol_queue *queue,
+	unsigned kind,
+	int64_t retry_at)
+{
+	int64_t until;
+
+	/* Signing in and allowing are the user's: no time ends such a wait. */
+	if (kind == OL_SIGN_IN || kind == OL_DENIED) {
+		queue->session_blocked = RUN_BLOCK_FOR_WAKE;
+		queue->session_wait_until = 0;
+		return;
+	}
+
+	/* Another thread may have found that the user is needed already. */
+	if (queue->session_blocked == RUN_BLOCK_FOR_WAKE)
+		return;
+
+	until = retry_at;
+	if (until <= 0)
+		until = ol_queue_mono_now() + RUN_SESSION_PAUSE_MS;
+	queue->session_blocked = RUN_BLOCK_UNTIL;
+	if (until > queue->session_wait_until)
+		queue->session_wait_until = until;
 }
 
 static struct ol_seq_mem *
@@ -1069,11 +1138,8 @@ run_pick_candidate(
 		struct ol_seq_mem *sm;
 		int64_t apart_until;
 
-		if (queue->session_blocked != 0) {
-			if (queue->session_wait_until > 0)
-				run_update_next_time(next_time, queue->session_wait_until);
+		if (run_session_blocked_locked(queue, mono_now, next_time) != 0)
 			break;
-		}
 
 		error = ol_db_next(queue->db, "q/", has_cursor != 0 ? cursor : NULL, qkey, sizeof(qkey));
 		if (error == ENOENT) {
@@ -1735,10 +1801,8 @@ run_handle_outcome(
 		}
 
 		ol_queue_lock(queue);
-		queue->session_blocked = 1;
-		if (outcome->retry_at > queue->session_wait_until)
-			queue->session_wait_until = outcome->retry_at;
-		run_update_next_time(next_time, outcome->retry_at);
+		run_block_session_locked(queue, eff_kind, outcome->retry_at);
+		run_update_next_time(next_time, queue->session_wait_until);
 		ol_queue_unlock(queue);
 		*stop_run = 1;
 		return run_commit_or_save_pending(queue, ch, resolved_obj, NULL, 0, 0, 0, serial_before, old_payload, mono_now, next_time, again);

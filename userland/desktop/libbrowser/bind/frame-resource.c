@@ -640,12 +640,20 @@ bind_frame_install(
 		host.request = parent->host.request;
 		host.request_cancel = parent->host.request_cancel;
 		host.request_leave = parent->host.request_leave;
+		host.socket_open = parent->host.socket_open;
+		host.socket_drop = parent->host.socket_drop;
+		host.socket_send = parent->host.socket_send;
+		host.socket_close = parent->host.socket_close;
 		host.fetch_sync = parent->host.fetch_sync;
 		host.request_sync = parent->host.request_sync;
 
 		/* Its document's cookies are kept in the page's jar, for its own URL. */
 		host.cookie_get = parent->host.cookie_get;
 		host.cookie_set = parent->host.cookie_set;
+		host.cookie_list = parent->host.cookie_list;
+		host.cookie_watch = parent->host.cookie_watch;
+		host.cookie_changed = parent->host.cookie_changed;
+		host.cookie_changes = parent->host.cookie_changes;
 
 		/* Its Web Storage is the page's too, the areas of its document's origin. */
 		host.storage = parent->host.storage;

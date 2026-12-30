@@ -1,0 +1,9 @@
+<!DOCTYPE html><meta charset="utf-8"><script src="lib.js"></script><script>
+var f = (name, url, p, on) => n => watch(name, url, p, on, n);
+steps([].concat(
+  [200, 302, 401, 404, 500].map(s => f('status ' + s, W + 'status?s=' + s)),
+  ['badaccept', 'noaccept', 'noupgrade', 'noconnection', 'garbage', 'drop', 'reset'].map(k => f(k, W + k)),
+  [f('proto unasked', W + 'echo?p=z'), f('proto other', W + 'echo?p=z', ['a']), f('proto missing', W + 'echo', ['a'], { open: s => { out('missing', JSON.stringify(s.protocol)); s.close(); } }), f('proto case', W + 'echo?p=A', ['a']), f('ext', W + 'echo?e=x-none'),
+  f('refused', 'ws://127.0.0.1:1/'), f('bad port', 'ws://127.0.0.1:22/'), f('dns', W.split(':')[0] + '://h.invalid/')]
+));
+</script>

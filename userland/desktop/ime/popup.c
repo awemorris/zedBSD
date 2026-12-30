@@ -6,7 +6,7 @@
  */
 
 /*
- * The candidate window (ws095-p005, plan/ws095/design.md section 5).
+ * The candidate window.
  *
  * The input method draws the candidates of the segment being converted
  * into a wl_shm buffer and attaches it to its input popup surface;

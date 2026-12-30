@@ -28,7 +28,7 @@ fail() {
 	exit 1
 }
 
-for file in $SOURCES userland/base/userfs-sample/main.c src/kern/fs/userfs-check.c tests/libuserfs-host-test.c; do
+for file in $SOURCES userland/base/userfs-sample/main.c userland/base/userfs-sample/journal.c src/kern/fs/userfs-check.c tests/libuserfs-host-test.c; do
 	[ -f "$file" ] || fail "missing $file"
 done
 
@@ -52,7 +52,7 @@ for spec in "gcc:gcc:" "clang:clang:" "gcc-m32:gcc:-m32"; do
 		continue
 	fi
 	if ! "$cc" $arch -std=c11 -fsyntax-only -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -Iinclude \
-	    userland/base/userfs-sample/main.c >"$out/sample.log" 2>&1; then
+	    userland/base/userfs-sample/main.c userland/base/userfs-sample/journal.c >"$out/sample.log" 2>&1; then
 		echo "$tag: FAIL (userfs-sample, see $out/sample.log)"
 		status=1
 		continue

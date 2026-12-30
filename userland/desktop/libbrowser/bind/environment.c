@@ -1319,6 +1319,9 @@ bind_environment_disconnect(
 	struct vm_cell **pending;
 	size_t index;
 
+	/* A detached window hears of no more changes of the cookies. */
+	bind_cookie_watch_end(window);
+
 	/* Saved observer objects can still inspect or change their backend later, but nothing waits for delivery. */
 	bind_mutation_disconnect(window);
 
@@ -8510,8 +8513,12 @@ bind_environment_release(
 	size_t index;
 #endif
 
+	/* A window that watched the cookies stops watching. */
+	bind_cookie_watch_end(window);
+
 	/* Each remaining host request has already been cancelled by the page. */
 	bind_requests_release(window);
+	bind_sockets_release(window);
 
 	/* The program is told the window's WebAuthn requests are over. */
 	bind_webauthn_end(window, 1);

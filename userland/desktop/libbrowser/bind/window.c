@@ -594,6 +594,9 @@ static const struct {
 	{ WINDOW_SECURE_SURFACE, "Crypto", "subtle" },
 	{ WINDOW_SECURE_SURFACE, "Crypto", "randomUUID" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "ClipboardItem" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "cookieStore" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "CookieStore" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "CookieChangeEvent" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "CryptoKey" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "Lock" },
 	{ WINDOW_SECURE_GLOBAL, NULL, "LockManager" },
@@ -727,8 +730,10 @@ bind_window_detach(
 	bind_worker_forget(window);
 
 	/* This context no longer delivers its own queued tasks, nor its requests' callbacks. */
-	if (window->realm->managed)
+	if (window->realm->managed) {
 		bind_requests_cancel(window);
+		bind_sockets_cancel(window);
+	}
 	bind_webauthn_end(window, 1);
 	bind_clipboard_end(window);
 	bind_timers_drop(window);
@@ -5826,6 +5831,7 @@ window_trace(
 	vm_heap_visit(heap, &window->media_hook);
 	vm_heap_visit(heap, &window->object_url_reader);
 	vm_heap_visit(heap, &window->media_query_hook);
+	vm_heap_visit(heap, &window->cookie_hook);
 	vm_heap_visit(heap, &window->viewport_hook);
 	vm_heap_visit(heap, &window->fullscreen_hook);
 	vm_heap_visit(heap, &window->fullscreen_asker);

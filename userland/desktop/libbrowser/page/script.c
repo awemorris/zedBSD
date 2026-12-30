@@ -365,6 +365,11 @@ static int script_url_set(void *context, const char *href, size_t length);
 static int script_cookie_url(struct page *page, const char *text, size_t length, struct net_url *url);
 static int script_cookie_get(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
 static int script_cookie_set(void *context, struct bind_window *window, const char *url, size_t url_length, const char *text, size_t length);
+static int script_cookie_list(void *context, struct bind_window *window, const char *url, size_t url_length, struct wb_buffer *out);
+static int script_cookie_watch(void *context, struct bind_window *window, int on);
+static void script_cookie_wake(void *context);
+static uint64_t script_cookie_changed(void *context);
+static int script_cookie_changes(void *context, struct bind_window *window, const char *url, size_t url_length, uint64_t *since, struct wb_buffer *out);
 static int script_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
 static int script_run_file(struct vm_cover cover, struct page *page, struct dom_element *element, const struct vm_string *src, const char *integrity, int *failed);
 static int script_range_equal_folded(const struct vm_string *string, size_t start, size_t end, const char *ascii);
@@ -445,11 +450,9 @@ static int script_preflight_check(struct page *page, const struct script_access 
 static int script_preflight_now(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names);
 static void script_preflight_send(struct page *page, const struct script_access *access, const char *lines, struct net_send *send);
 static int script_cors_send(struct page *page, struct bind_window *window, int cors, const char *location, struct wb_buffer *origin, struct wb_buffer *header, struct net_send *send);
-static int script_request_origin(struct page *page, struct bind_window *window, struct wb_buffer *origin);
 static int script_cors_check(struct page *page, int cors, const char *origin, const char *url, int origin_changes, int origin_tainted, const char *headers, size_t length);
 static void script_preflight_arrived(void *context, struct net_request *request);
 static int script_hop_init(struct script_hop *hop, const char *location, const struct bind_request *request);
-static int script_connect_refused(struct bind_window *window, const char *location, const char *reached);
 static int script_hop_govern(const struct bind_window *window, struct script_hop *hop);
 static int script_hop_tell(struct bind_window *window, const struct script_hop *hop);
 static void script_hop_release(struct script_hop *hop);
@@ -515,6 +518,7 @@ page_scripts_init(
 {
 	wb_vector_init(&page->scripts, sizeof(struct page_script *));
 	wb_vector_init(&page->fetches, sizeof(struct page_fetch_request *));
+	wb_vector_init(&page->sockets, sizeof(void *));
 	wb_vector_init(&page->prefetched, sizeof(struct page_prefetched *));
 	wb_vector_init(&page->prefetch_coming, sizeof(char *));
 }
@@ -600,6 +604,9 @@ page_scripts_release(
 		fetch = *(struct page_fetch_request **)wb_vector_at(&page->fetches, page->fetches.count - 1U);
 		script_fetch_leave(fetch);
 	}
+
+	/* The WebSockets are dropped (no callback runs). */
+	page_sockets_release(page);
 
 	/* The scripts fetched ahead own their location and bytes; one still on its way is cancelled, and the view told it is gone. */
 	for (index = 0; index < page->prefetched.count; index++) {
@@ -2089,6 +2096,10 @@ page_start_scripts(
 	host.url_set = script_url_set;
 	host.cookie_get = script_cookie_get;
 	host.cookie_set = script_cookie_set;
+	host.cookie_list = script_cookie_list;
+	host.cookie_watch = script_cookie_watch;
+	host.cookie_changed = script_cookie_changed;
+	host.cookie_changes = script_cookie_changes;
 	host.selector_engine = page_selector_engine;
 	host.user_states_settle = page_user_states_settle;
 	host.node_box = page_node_box;
@@ -2139,6 +2150,10 @@ page_start_scripts(
 	host.request = script_request;
 	host.request_cancel = script_request_cancel;
 	host.request_leave = script_request_leave;
+	host.socket_open = page_socket_open;
+	host.socket_drop = page_socket_drop;
+	host.socket_send = page_socket_send;
+	host.socket_close = page_socket_close;
 	host.fetch_sync = script_fetch_sync;
 	host.request_sync = script_request_sync;
 	host.import_script = script_import;
@@ -3379,15 +3394,15 @@ script_cors_send(
 	int error;
 
 	/* The origin the request is made from. */
-	error = script_request_origin(page, window, origin);
+	error = page_request_origin(page, window, origin);
 	if (error != 0)
 		return error;
 	return page_script_cors_fill(wb_buffer_string(origin), cors, location, header, send);
 }
 
 /* Serializes the origin a script's request is made from: the window's own when it names one, else the document's. */
-static int
-script_request_origin(
+int
+page_request_origin(
 	struct page *page,
 	struct bind_window *window,
 	struct wb_buffer *origin)
@@ -3533,7 +3548,7 @@ page_script_integrity(
 		readable = 0;
 		if (origin_changes == 0) {
 			wb_buffer_init(&origin);
-			error = script_request_origin(page, window, &origin);
+			error = page_request_origin(page, window, &origin);
 			if (error == 0)
 				readable = page_origin_owns(wb_buffer_string(&origin), url);
 			wb_buffer_release(&origin);
@@ -3742,8 +3757,8 @@ script_hop_release(
  * policies report it; a check that cannot be made refuses.  1 when the
  * request is refused.
  */
-static int
-script_connect_refused(
+int
+page_connect_refused(
 	struct bind_window *window,
 	const char *location,
 	const char *reached)
@@ -3830,14 +3845,14 @@ script_hop_tell(
 
 	/* A redirect stopped before it was followed. */
 	if (hop->stopped != NULL) {
-		(void)script_connect_refused(window, hop->first, hop->stopped);
+		(void)page_connect_refused(window, hop->first, hop->stopped);
 		return 1;
 	}
 
 	/* A request that was not redirected, or whose redirect is its response, was asked about at its start. */
 	if (hop->redirects == 0 || hop->opaque_redirect)
 		return 0;
-	return script_connect_refused(window, hop->first, hop->location);
+	return page_connect_refused(window, hop->first, hop->location);
 }
 
 /* Writes the origin a hop of a script's request goes out from: "null" once a redirect has crossed origins away from the request's. */
@@ -4525,7 +4540,7 @@ script_request_sync(
 	error = page_resolve_href(page, request->href, &location);
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	window = request->window != NULL ? request->window : page->window;
-	refused = error == 0 && !request->worker && script_connect_refused(window, wb_buffer_string(&location), NULL);
+	refused = error == 0 && !request->worker && page_connect_refused(window, wb_buffer_string(&location), NULL);
 	if (refused) {
 		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
 		wb_buffer_release(&location);
@@ -4636,7 +4651,7 @@ script_request(
 	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 	plain = request->method == NULL || strcmp(request->method, "GET") == 0;
 	window = request->window != NULL ? request->window : page->window;
-	refused = error == 0 && !request->worker && script_connect_refused(window, wb_buffer_string(&location), NULL);
+	refused = error == 0 && !request->worker && page_connect_refused(window, wb_buffer_string(&location), NULL);
 	if (refused) {
 		done(done_context, EACCES, 0, NULL, "", NULL, 0, BIND_RESPONSE_BASIC);
 		wb_buffer_release(&location);
@@ -6975,7 +6990,7 @@ script_prepare_external(
 		ahead = page_prefetched_find(page, entry->location);
 	if (ahead == NULL && !blank && window == page->window) {
 		wb_buffer_init(&origin);
-		status = cors != PAGE_CORS_NONE ? script_request_origin(page, window, &origin) : 0;
+		status = cors != PAGE_CORS_NONE ? page_request_origin(page, window, &origin) : 0;
 		if (status == 0)
 			taken = page_preload_take(page, entry->location, NET_FETCH_SCRIPT, cors, cors != PAGE_CORS_NONE ? wb_buffer_string(&origin) : NULL, 1);
 		wb_buffer_release(&origin);
@@ -9203,6 +9218,10 @@ script_requests_waiting(
 	if (page->fetches.count != 0)
 		return 1;
 
+	/* A WebSocket that is not over. */
+	if (page->sockets.count != 0)
+		return 1;
+
 	/* An inserted script that came and is being prepared. */
 	if (page_scripts_preparing(page))
 		return 1;
@@ -9634,6 +9653,120 @@ script_cookie_set(
 		return error;
 
 	/* Succeeded: the cookie is kept (or refused). */
+	return 0;
+}
+
+/* Writes the cookies a script may see for a URL, with their attributes (the window's host callback). */
+static int
+script_cookie_list(
+	void *context,
+	struct bind_window *window,
+	const char *location,
+	size_t location_length,
+	struct wb_buffer *out)
+{
+	struct net_url url;
+	int error;
+
+	/* A document without a URL has no cookies. */
+	error = script_cookie_url(context, location, location_length, &url);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		return 0;
+
+	/* The jar's cookies for the URL. */
+	error = net_cookie_list(page_cookies(context), &url, page_cookie_context(context, window, &url), out);
+	net_url_release(&url);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the cookies are written. */
+	return 0;
+}
+
+/* Starts or stops a window's watch of the cookies: the page watches its jar while any of its windows does. */
+static int
+script_cookie_watch(
+	void *context,
+	struct bind_window *window,
+	int on)
+{
+	struct page *page;
+	int error;
+
+	UNUSED_PARAMETER(window);
+	page = context;
+
+	/* One window less, and the page stops with the last. */
+	if (!on) {
+		if (page->cookie_watchers == 0U)
+			return 0;
+		page->cookie_watchers--;
+		if (page->cookie_watchers == 0U)
+			page_cookie_unwatch(page);
+		return 0;
+	}
+
+	/* The page's first window that watches starts the watch. */
+	if (page->cookie_watchers == 0U) {
+		page->cookie_watch_jar = page_cookies(page);
+		error = net_cookie_watch_add(page->cookie_watch_jar, script_cookie_wake, page, &page->cookie_watch);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: one window more. */
+	page->cookie_watchers++;
+	return 0;
+}
+
+/* Wakes a page's thread (context is the page) at a change of the cookies, under the jar's lock. */
+static void
+script_cookie_wake(
+	void *context)
+{
+	page_wake(context);
+}
+
+/* The number of the jar's last change (the window's host callback). */
+static uint64_t
+script_cookie_changed(
+	void *context)
+{
+	uint64_t changed;
+
+	changed = net_cookie_changed(page_cookies(context));
+	return changed;
+}
+
+/* Writes the changes of the cookies a script may see for a URL (the window's host callback). */
+static int
+script_cookie_changes(
+	void *context,
+	struct bind_window *window,
+	const char *location,
+	size_t location_length,
+	uint64_t *since,
+	struct wb_buffer *out)
+{
+	struct net_url url;
+	int error;
+
+	/* A document without a URL has no cookies. */
+	error = script_cookie_url(context, location, location_length, &url);
+	if (error == ENOMEM)
+		return error;
+	if (error != 0)
+		return 0;
+
+	/* The jar's changes for the URL. */
+	error = net_cookie_changes(page_cookies(context), &url, page_cookie_context(context, window, &url), since, out);
+	net_url_release(&url);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the changes are written. */
 	return 0;
 }
 

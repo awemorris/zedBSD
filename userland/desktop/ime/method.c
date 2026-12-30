@@ -6,8 +6,7 @@
  */
 
 /*
- * The input method's protocol side (ws095-p004, plan/ws095/design.md
- * sections 4 to 6): the input method object, its keyboard grab, the
+ * The input method's protocol side: the input method object, its keyboard grab, the
  * virtual keyboard it gives unused keys back on, and the compositor's status.
  *
  * Each key press the grab hears goes to the language chosen; what the
@@ -47,7 +46,7 @@
 #define METHOD_KEY_RIGHTMETA	126U
 
 /*
- * The room of the on-screen keyboard's words for one reading (ws166-p002):
+ * The room of the on-screen keyboard's words for one reading:
  * a Wayland message carries at most 4096 bytes with its header and the
  * serial.
  */
@@ -168,7 +167,7 @@ program_announce_language(
 	const char *id;
 	const char *label;
 
-	/* The language's ID and its short label: the engine's mode's when it has modes (WS154). */
+	/* The language's ID and its short label: the engine's mode's when it has modes. */
 	engine = &program->engines[program->current];
 	ops = engine->ops;
 	id = ops->id;
@@ -631,7 +630,7 @@ status_select(
 
 	UNUSED_PARAMETER(status);
 
-	/* Looks for the language, or an engine that has it as one of its modes (WS154). */
+	/* Looks for the language, or an engine that has it as one of its modes. */
 	program = data;
 	for (i = 0; i < program->engine_count; i++) {
 		/*
@@ -707,7 +706,7 @@ method_send(
 
 /*
  * Tells the compositor the language again when the engine chosen has changed its
- * mode since it was last told (WS154).
+ * mode since it was last told.
  */
 static void
 method_follow_mode(
@@ -866,7 +865,7 @@ method_repeats(
 
 /*
  * Answers the compositor's request for the on-screen keyboard's words for a
- * reading (ws166-p002): the first engine that predicts gives them, or none
+ * reading: the first engine that predicts gives them, or none
  * when no engine does (SKK, or no input method chosen).
  */
 static void
@@ -907,9 +906,9 @@ status_predict(
 }
 
 /*
- * Learns the word chosen on the on-screen keyboard for a reading
- * (ws166-p002), in the first engine that predicts; it is saved with the
- * engine's other choices once no key has come for a while.
+ * Learns the word chosen on the on-screen keyboard for a reading, in the
+ * first engine that predicts; it is saved with the engine's other choices
+ * once no key has come for a while.
  */
 static void
 status_learn(

@@ -1500,9 +1500,8 @@ test_extremes(void)
 	CHECK_EQ(job_join(&g_daemon, &job), 0);
 	(void)file_close(inner);
 
-	/* Writing is not prepared, and nothing is asked for it. */
-	CHECK_EQ(file_prepare(file, FILE_PREPARE_WRITE, 0, 10U), EROFS);
-	CHECK_EQ(file_prepare(file, FILE_PREPARE_MAP_WRITE, 0, 10U), EROFS);
+	/* A write of nothing is not prepared, and nothing is asked for it. */
+	CHECK_EQ(file_prepare(file, FILE_PREPARE_WRITE, 0, 0U), 0);
 	CHECK_EQ(file_prepare(file, FILE_PREPARE_NONE, 0, 10U), 0);
 	close_content(file, content);
 

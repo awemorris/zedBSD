@@ -244,6 +244,13 @@ struct disk {
 	uint64_t d_flush_failed_at;
 	unsigned d_flush_failures;
 	/*
+	 * On a leaf, how many failed flushes may have lost writes the device had
+	 * taken (0: none, and never 0 again while the disk is there), and the
+	 * writes the last good flush covered.  d_lock.
+	 */
+	volatile unsigned d_flush_lost;
+	uint64_t d_flush_covered;
+	/*
 	 * Where the last buf_sync pass of this disk stopped for lack of time,
 	 * and the block after the first line of metadata it failed to write
 	 * (0: none).  The buffer cache's dirty-index guard.
@@ -622,6 +629,37 @@ int
 bio_flush(
 	struct disk *disk);
 
+/* Flushes as bio_flush() does, but answers for this flush only. */
+int
+bio_flush_device(
+	struct disk *disk);
+
+/*
+ * Notes a flush the driver made by itself, and that failed.  A driver calls
+ * it before the next flush of the disk can be given: a flush that succeeds
+ * in between covers the writes this one lost, and the loss is not counted.
+ */
+void
+disk_flush_failed(
+	struct disk *disk,
+	int error);
+
+/*
+ * Notes a flush the driver made by itself, and that worked: a later failure
+ * does not count the writes it made safe.  It covers the writes completed
+ * when it is called, so a driver may call it only if no write has reached the
+ * device since before the flush was given to it, as when the driver still
+ * holds the port or takes no request.
+ */
+void
+disk_flush_succeeded(
+	struct disk *disk);
+
+/* Counts the failed flushes that may have lost writes of the disk's device. */
+unsigned
+disk_flush_lost(
+	struct disk *disk);
+
 /*
  * Pins cached file access against detach and partition reload.  The token
  * is the disk the access came through (a partition's reservation tells it
@@ -706,6 +744,11 @@ disk_resolve_range(
 
 int
 disk_sync(
+	struct disk *disk);
+
+/* Syncs as disk_sync() does, but answers for this sync's writes only. */
+int
+disk_sync_device(
 	struct disk *disk);
 #endif
 

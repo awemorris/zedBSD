@@ -199,6 +199,9 @@ static unsigned screen_reveals;
 /* What happens while the journal waits for its worker to end the next time (NULL: nothing). */
 static void (*during_join)(void);
 
+/* Runs at each sleep of a thread for a time. */
+static void (*during_sleep)(void);
+
 /* Where a pass of the journal's worker is left from, and whether one is under way. */
 static void *worker_leave[5];
 static int worker_passing;
@@ -250,6 +253,9 @@ static void *thread_argument;
 
 /* Set while a shutdown's measurement starts, whose thread is refused. */
 static int limit_beginning;
+
+/* Called with each line of the log, by a scenario that reads it. */
+static void (*during_log)(const char *line);
 
 /* The flusher's thread, and where one pass of it is left from. */
 static void (*flusher_entry)(void *);
@@ -1388,10 +1394,19 @@ kern_logf(
 	...)
 {
 	__builtin_va_list arguments;
+	char said[512];
 
 	__builtin_va_start(arguments, format);
 	(void)vprintf(format, arguments);
 	__builtin_va_end(arguments);
+
+	/* Hands the line to a scenario that reads the log. */
+	if (during_log != NULL) {
+		__builtin_va_start(arguments, format);
+		(void)vsnprintf(said, sizeof(said), format, arguments);
+		__builtin_va_end(arguments);
+		during_log(said);
+	}
 
 	/* Counts the lines about a volume left writing through. */
 	if (strstr(format, "writing through") != NULL)
@@ -1621,6 +1636,8 @@ sched_sleep(
 	return;
 #endif
 	ticks = deadline;
+	if (during_sleep != NULL)
+		during_sleep();
 	if (flusher_sleeps != 0 && --flusher_sleeps == 0)
 		__builtin_longjmp(flusher_leave, 1);
 }
@@ -1765,4 +1782,6 @@ vm_reclaim_wait_free(void)
 	if (in_reclaim_wait != NULL)
 		in_reclaim_wait();
 }
-int writeback_mount_active(struct mount *mountp) { (void)mountp; return 0; }
+/* Whether the journal at a volume's end writes its groups home later. */
+static int deferred_groups;
+int writeback_mount_active(struct mount *mountp) { (void)mountp; return deferred_groups; }

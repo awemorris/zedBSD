@@ -254,6 +254,7 @@ static void sheets_note_wide(struct sheets_gathering *gathering, unsigned wide);
 static int sheets_add_style(struct sheets_gathering *gathering, struct dom_element *element, int adopted);
 static int sheets_put_style(struct page *page, const struct sheets_pending *pending);
 static int sheets_style_entry(struct page *page, struct dom_element *element, struct page_sheet **found);
+static int sheets_quirks(const struct page *page);
 static int sheets_add_link(struct page *page, struct dom_element *element);
 static int sheets_is_style_preload(const struct dom_element *element);
 static int sheets_is_stylesheet_link(const struct dom_element *element);
@@ -947,6 +948,19 @@ sheets_put_style(
 	return 0;
 }
 
+/* Tells whether the page's document is in quirks mode, so its sheets take lengths without a unit and colors without a #. */
+static int
+sheets_quirks(
+	const struct page *page)
+{
+	/* Limited quirks reads values as standards mode does. */
+	if (page->document->quirks == DOM_QUIRKS)
+		return 1;
+
+	/* A document in standards mode. */
+	return 0;
+}
+
 /*
  * Finds the parsed sheet of a <style> element's (or constructed sheet's
  * owner's) text in the page's table, or parses it into a new entry.
@@ -965,6 +979,7 @@ sheets_style_entry(
 	uint32_t hash;
 	size_t index;
 	int differs;
+	int quirks;
 	int error;
 
 	/* A style element refused or awaiting initial Content-Security-Policy judgment yields an empty entry without parsing its text. */
@@ -1022,8 +1037,9 @@ sheets_style_entry(
 		entry->page = page;
 		wb_units_init(&units);
 
-		/* The parsed sheet; a sheet that does not parse is an empty one. */
-		error = css_sheet_create(&entry->sheet, page->heap, entry->text, entry->length);
+		/* The parsed sheet, read as the document's mode reads values; a sheet that does not parse is an empty one. */
+		quirks = sheets_quirks(page);
+		error = css_sheet_create_quirks(&entry->sheet, page->heap, entry->text, entry->length, quirks);
 		if (error == ENOMEM) {
 			sheets_free(entry);
 			return error;
@@ -2734,6 +2750,7 @@ sheets_parse(
 	size_t length)
 {
 	struct wb_units units;
+	int quirks;
 	int error;
 
 	/* Drops a UTF-8 byte order mark. */
@@ -2765,8 +2782,9 @@ sheets_parse(
 		return error;
 	}
 
-	/* Parses it. */
-	error = css_sheet_create(&entry->sheet, page->heap, units.data, units.length);
+	/* Parses it, as the document's mode reads values. */
+	quirks = sheets_quirks(page);
+	error = css_sheet_create_quirks(&entry->sheet, page->heap, units.data, units.length, quirks);
 	wb_units_release(&units);
 	if (error != 0)
 		return error;
@@ -3256,6 +3274,7 @@ sheets_parse_prepared(
 	struct page_sheet *entry,
 	struct page_sheet_job *job)
 {
+	int quirks;
 	int error;
 
 	/* The first part, waited for. */
@@ -3278,9 +3297,10 @@ sheets_parse_prepared(
 		return 0;
 	}
 
-	/* The rest of it, whatever the first part's result was. */
+	/* The rest of it, whatever the first part's result was, as the document's mode reads values. */
 	if (error == 0) {
-		error = css_sheet_finish(job->prepared, page->heap, &entry->sheet);
+		quirks = sheets_quirks(page);
+		error = css_sheet_finish(job->prepared, page->heap, quirks, &entry->sheet);
 		job->prepared = NULL;
 	}
 	wb_units_release(&job->units);
@@ -6044,6 +6064,7 @@ sheets_edited_entry(
 	struct sheets_resolving resolving;
 	uint32_t hash;
 	size_t index;
+	int quirks;
 	int error;
 
 	/* An entry made before from the same text and base. */
@@ -6078,7 +6099,8 @@ sheets_edited_entry(
 	wb_units_init(units);
 
 	/* The parsed sheet, its URLs against the link's sheet's location. */
-	error = css_sheet_create(&entry->sheet, page->heap, entry->text, entry->length);
+	quirks = sheets_quirks(page);
+	error = css_sheet_create_quirks(&entry->sheet, page->heap, entry->text, entry->length, quirks);
 	if (error == 0) {
 		resolving.page = page;
 		resolving.location = entry->base;
@@ -6131,10 +6153,12 @@ sheets_add_edited_owned(
 	struct sheets_resolving resolving;
 	struct css_sheet *sheet;
 	size_t layered;
+	int quirks;
 	int error;
 
 	/* The parsed sheet, its URLs against the link's sheet's location. */
-	error = css_sheet_create(&sheet, page->heap, units->data, units->length);
+	quirks = sheets_quirks(page);
+	error = css_sheet_create_quirks(&sheet, page->heap, units->data, units->length, quirks);
 	if (error != 0)
 		return error == ENOMEM ? error : 0;
 	resolving.page = page;
