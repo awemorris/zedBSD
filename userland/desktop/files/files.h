@@ -503,18 +503,23 @@ enum fm_cloud_state {
 };
 
 /*
- * One mounted cloud storage folder reported by the sync daemon.
+ * One mounted cloud storage folder reported by the sync daemon, the account
+ * it belongs to, and how that account is: its mark (enum fm_cloud_state) and
+ * whether it is offline or turned off.
  */
 struct fm_cloud_place {
+	char account[33];
 	char service[32];
 	char path[FM_PATH_MAX];
+	unsigned mark;
+	int quiet;
 };
 
 /*
  * One place in the sidebar: its section, icon, label and where it leads;
  * missing marks a favorite whose folder is not there, fixed one of the
  * two places that head the Favorites (Today and Home), and cloud a mounted
- * cloud storage folder.
+ * cloud storage folder, with its account's mark and whether it is quiet.
  */
 struct fm_place {
 	unsigned section;
@@ -525,6 +530,8 @@ struct fm_place {
 	int fixed;
 	int device;
 	int cloud;
+	unsigned mark;
+	int quiet;
 };
 
 /*

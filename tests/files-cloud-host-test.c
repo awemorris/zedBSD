@@ -78,6 +78,8 @@ struct fake_server {
 	char socket_path[FM_PATH_MAX];
 	char mounts_json[2048];
 	char marks_json[4096];
+	char status_json[1024];
+	int status_pending;
 	int drop_marks;
 	int download_fail;
 	int notify_pending;
@@ -174,6 +176,10 @@ static void test_trash_keeps_what_is_only_here(struct kl_text *text, const char 
 static void test_moved_out_link(struct kl_text *text, const char *work_dir);
 static void test_url_links_and_30_cases(struct kl_text *text, const char *work_dir);
 static void test_context_menu_combinations(struct kl_text *text, const char *work_dir);
+static void send_status(const char *first, const char *second);
+static void wait_status(const char *first);
+static void check_group_row(const char *name, const char *label, unsigned mark, int quiet);
+static void test_cloud_group(struct kl_text *text, const char *work_dir);
 
 /* Intercepts open() calls inside the watched cloud folder. */
 int
@@ -672,21 +678,24 @@ server_thread(
 	const char *path_arg;
 	size_t nfds;
 	int64_t now_ms;
-	char status_json[128];
+	char status_json[1024];
 	int timeout_ms;
 	int stop_now;
 	int rc;
 
 	(void)arg;
-	snprintf(status_json, sizeof(status_json), "{\"kind\":\"cloud\",\"accounts\":[]}");
 
 	for (;;) {
 		char n_acct[33];
 		uint64_t n_seq;
 		int do_notify;
+		int do_status;
 
 		(void)pthread_mutex_lock(&test_server.lock);
 		stop_now = test_server.stop;
+		snprintf(status_json, sizeof(status_json), "%s", test_server.status_json);
+		do_status = test_server.status_pending;
+		test_server.status_pending = 0;
 		do_notify = test_server.notify_pending;
 		if (do_notify != 0) {
 			snprintf(n_acct, sizeof(n_acct), "%s", test_server.notify_account);
@@ -698,6 +707,8 @@ server_thread(
 			break;
 		if (do_notify != 0)
 			ol_control_server_notify_store(test_server.server, n_acct, n_seq);
+		if (do_status != 0)
+			ol_control_server_notify_status(test_server.server);
 
 		now_ms = test_now_ms();
 		nfds = ol_control_server_fill_poll(test_server.server, fds, 32U);
@@ -863,6 +874,8 @@ server_start(
 	test_server.free_err = 0;
 	test_server.last_download_path[0] = '\0';
 	test_server.last_free_path[0] = '\0';
+	snprintf(test_server.status_json, sizeof(test_server.status_json), "{\"kind\":\"cloud\",\"accounts\":[]}");
+	test_server.status_pending = 0;
 	snprintf(test_server.mounts_json, sizeof(test_server.mounts_json), "%s", mounts_json);
 	snprintf(test_server.marks_json, sizeof(test_server.marks_json), "%s", marks_json);
 
@@ -2425,6 +2438,179 @@ test_context_menu_combinations(
 	fm_app_release(&test_app);
 }
 
+/*
+ * Sends the daemon's status: the first account as given, the second one
+ * always full (so a row that takes another account's state shows).
+ */
+static void
+send_status(
+	const char *first,
+	const char *second)
+{
+	(void)pthread_mutex_lock(&test_server.lock);
+	snprintf(test_server.status_json, sizeof(test_server.status_json),
+		 "{\"kind\":\"cloud\",\"accounts\":[{\"id\":\"a1\",%s},{\"id\":\"a2\",%s}]}", first, second);
+	test_server.status_pending = 1;
+	(void)pthread_mutex_unlock(&test_server.lock);
+}
+
+/*
+ * Sends a status with the first account as given and waits until Files has
+ * taken it and the mounts it asked again after it.
+ */
+static void
+wait_status(
+	const char *first)
+{
+	uint64_t deadline;
+	unsigned before;
+	unsigned after;
+
+	(void)pthread_mutex_lock(&test_server.lock);
+	before = test_server.mounts_calls;
+	(void)pthread_mutex_unlock(&test_server.lock);
+
+	send_status(first, "\"phase\":\"full\"");
+	deadline = (uint64_t)test_now_ms() + 3000U;
+	for (;;) {
+		fm_ui_tick(&test_app, (uint64_t)test_now_ms());
+		(void)pthread_mutex_lock(&test_server.lock);
+		after = test_server.mounts_calls;
+		(void)pthread_mutex_unlock(&test_server.lock);
+		if (after > before || (uint64_t)test_now_ms() > deadline)
+			break;
+		sleep_ms(10U);
+	}
+	pump_cloud(&test_app, 200U);
+}
+
+/* Checks the sidebar row named label: its mark and whether it is quiet. */
+static void
+check_group_row(
+	const char *name,
+	const char *label,
+	unsigned mark,
+	int quiet)
+{
+	const struct fm_place *place;
+	int index;
+
+	index = find_place(&test_app, label);
+	if (index < 0) {
+		check(name, 0);
+		return;
+	}
+	place = &test_app.places.items[index];
+	check(name, place->mark == mark && place->quiet == quiet);
+}
+
+/*
+ * Test 10: the sidebar's Cloud rows follow the daemon's account state (mark
+ * and quiet), each row its own account's, and draw the mark.
+ */
+static void
+test_cloud_group(
+	struct kl_text *text,
+	const char *work_dir)
+{
+	static const struct {
+		const char *name;
+		const char *account;
+		unsigned mark;
+		int quiet;
+	} cases[] = {
+		{ "t10_idle", "\"phase\":\"idle\"", FM_CLOUD_NONE, 0 },
+		{ "t10_sending", "\"phase\":\"syncing\",\"pending\":3", FM_CLOUD_MOVING, 0 },
+		{ "t10_long", "\"phase\":\"syncing\",\"pending\":0,\"total\":100", FM_CLOUD_MOVING, 0 },
+		{ "t10_polling", "\"phase\":\"syncing\",\"pending\":0", FM_CLOUD_NONE, 0 },
+		{ "t10_sign_in", "\"phase\":\"sign_in\"", FM_CLOUD_FAILED, 0 },
+		{ "t10_crowded", "\"phase\":\"waiting\",\"error\":\"crowded\"", FM_CLOUD_FAILED, 0 },
+		{ "t10_blocked", "\"phase\":\"idle\",\"blocked\":1,\"paused\":1", FM_CLOUD_FAILED, 0 },
+		{ "t10_offline", "\"phase\":\"offline\"", FM_CLOUD_NONE, 1 },
+		{ "t10_paused", "\"phase\":\"paused\",\"paused\":1,\"pending\":2", FM_CLOUD_NONE, 1 }
+	};
+	char home_dir[FM_PATH_MAX];
+	char local_dir[FM_PATH_MAX];
+	char onedrive[FM_PATH_MAX];
+	char gdrive[FM_PATH_MAX];
+	char mounts_json[2048];
+	struct kl_rect row;
+	uint32_t *moving;
+	uint32_t *idle;
+	uint64_t deadline;
+	size_t index;
+	int place;
+	int differs;
+	int y;
+
+	snprintf(home_dir, sizeof(home_dir), "%s/10", work_dir);
+	snprintf(local_dir, sizeof(local_dir), "%s/Local", home_dir);
+	snprintf(onedrive, sizeof(onedrive), "%s/OneDrive", home_dir);
+	snprintf(gdrive, sizeof(gdrive), "%s/Google Drive", home_dir);
+	check("t10_mkdir", mkdir_p(local_dir) == 0 && mkdir_p(onedrive) == 0 && mkdir_p(gdrive) == 0);
+	setenv("HOME", home_dir, 1);
+
+	snprintf(mounts_json, sizeof(mounts_json),
+		 "{\"mounts\":[{\"account\":\"a1\",\"service\":\"onedrive\",\"path\":\"%s\"},{\"account\":\"a2\",\"service\":\"gdrive\",\"path\":\"%s\"}]}",
+		 onedrive, gdrive);
+	check("t10_srv_start", server_start(home_dir, mounts_json, "{\"moving\":[],\"failed\":[]}") == 0);
+	check("t10_app", fm_app_init(&test_app, text, local_dir) == 0);
+	deadline = (uint64_t)test_now_ms() + 3000U;
+	while ((uint64_t)test_now_ms() < deadline) {
+		fm_ui_tick(&test_app, (uint64_t)test_now_ms());
+		if (find_place(&test_app, "Google Drive") >= 0)
+			break;
+		sleep_ms(10U);
+	}
+
+	/* Each state of the first account, the second account staying its own. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		wait_status(cases[index].account);
+		check_group_row(cases[index].name, "OneDrive", cases[index].mark, cases[index].quiet);
+		check_group_row("t10_other_account", "Google Drive", FM_CLOUD_FAILED, 0);
+	}
+
+	/* The mark is drawn at the right of the row, and only when there is one. */
+	moving = malloc((size_t)TEST_WIDTH * (size_t)TEST_HEIGHT * sizeof(*moving));
+	idle = malloc((size_t)TEST_WIDTH * (size_t)TEST_HEIGHT * sizeof(*idle));
+	if (moving != NULL && idle != NULL) {
+		wait_status("\"phase\":\"syncing\",\"pending\":3");
+		draw_frame(&test_app, &test_canvas, test_pixels);
+		memcpy(moving, test_pixels, (size_t)TEST_WIDTH * (size_t)TEST_HEIGHT * sizeof(*moving));
+		wait_status("\"phase\":\"idle\"");
+		draw_frame(&test_app, &test_canvas, test_pixels);
+		memcpy(idle, test_pixels, (size_t)TEST_WIDTH * (size_t)TEST_HEIGHT * sizeof(*idle));
+		place = find_place(&test_app, "OneDrive");
+		differs = 0;
+		if (place >= 0 && find_hit(&test_app, FM_HIT_PLACE, place, &row) != 0) {
+			for (y = row.y; y < row.y + row.height; y++) {
+				if (memcmp(moving + y * TEST_WIDTH + row.x + row.width - 24, idle + y * TEST_WIDTH + row.x + row.width - 24, 16U * sizeof(*moving)) != 0)
+					differs = 1;
+			}
+		}
+		check("t10_mark_drawn", differs != 0);
+	} else {
+		check("t10_mark_drawn", 0);
+	}
+	free(moving);
+	free(idle);
+
+	/* The same status again, and another status with the same mark, rebuild nothing. */
+	wait_status("\"phase\":\"syncing\",\"pending\":3");
+	test_app.dirty = 0;
+	send_status("\"phase\":\"syncing\",\"pending\":3", "\"phase\":\"full\"");
+	pump_cloud(&test_app, 500U);
+	check("t10_same_status_quiet", test_app.dirty == 0);
+	wait_status("\"phase\":\"syncing\",\"pending\":5");
+	test_app.dirty = 0;
+	wait_status("\"phase\":\"syncing\",\"pending\":6");
+	check("t10_same_state_quiet", test_app.dirty == 0);
+	check_group_row("t10_same_state_mark", "OneDrive", FM_CLOUD_MOVING, 0);
+
+	server_stop();
+	fm_app_release(&test_app);
+}
+
 /* Entry point for the cloud files host tests. */
 int
 main(
@@ -2467,6 +2653,7 @@ main(
 	test_moved_out_link(&text, argv[3]);
 	test_url_links_and_30_cases(&text, argv[3]);
 	test_context_menu_combinations(&text, argv[3]);
+	test_cloud_group(&text, argv[3]);
 
 	kl_text_close(&text);
 	kl_canvas_release(&test_canvas);
