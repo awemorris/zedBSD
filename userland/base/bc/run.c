@@ -361,7 +361,11 @@ compare_values(
 	return 0;
 }
 
-/* = and op=: the value stored is the value of the assignment. */
+/*
+ * = and op=: the value stored is the value of the assignment.  op= takes the
+ * value the variable has before the right side is evaluated, as bc of other
+ * systems does.
+ */
 static int
 evaluate_assignment(
 	struct bc_machine *machine,
@@ -371,6 +375,13 @@ evaluate_assignment(
 	struct bc_decimal value;
 	int status;
 
+	/* op= starts from the value the variable has. */
+	if (node->operation != BC_ASSIGN) {
+		status = read_variable(machine, node->left, result);
+		if (status != 0)
+			return -1;
+	}
+
 	/* The value on the right. */
 	bc_decimal_init(&value);
 	status = evaluate(machine, node->right, &value);
@@ -379,11 +390,9 @@ evaluate_assignment(
 		return -1;
 	}
 
-	/* op= starts from the value the variable has. */
+	/* The operation on the two, or the value on the right alone. */
 	if (node->operation != BC_ASSIGN) {
-		status = read_variable(machine, node->left, result);
-		if (status == 0)
-			status = apply(machine, node, node->operation, result, &value);
+		status = apply(machine, node, node->operation, result, &value);
 	} else {
 		status = bc_decimal_copy(result, &value);
 		if (status != 0)
