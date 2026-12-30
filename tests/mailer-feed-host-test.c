@@ -2523,6 +2523,30 @@ kl_window_follow_scale(
 	return 0;
 }
 
+/*
+ * Stub window title: the test shows none.
+ */
+void
+kl_window_set_title(
+	struct kl_window *window,
+	const char *title)
+{
+	UNUSED_PARAMETER(window);
+	UNUSED_PARAMETER(title);
+}
+
+/*
+ * Stub language: no desktop tells one, so Mail is in English.
+ */
+const char *
+kl_app_language(
+	const struct kl_app *app)
+{
+	UNUSED_PARAMETER(app);
+
+	return "en";
+}
+
 /* What was last put on the clipboard, for the tests that look at it. */
 static char window_copied[2048];
 

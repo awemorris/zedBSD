@@ -147,6 +147,8 @@ done
 # belongs to the window and is left out by the link.
 build_one writing "$MAILER/writing.c" -ffunction-sections
 build_one pending "$ONLINE/pending.c"
+# The store writes its dates and file lines in the window's language.
+build_one translate "$KEILAND/translate.c"
 
 # The three programs differ in the intervals of a round.
 build_one round "$MAIL/round.c"
@@ -173,7 +175,7 @@ done
 	"$OUT/obj/sync-core.o" "$OUT/obj/queue.o" "$OUT/obj/mjson.o" "$OUT/obj/mailbox.o" "$OUT/obj/waiting.o" "$OUT/obj/sha2.o" "$OUT/obj/stage.o" \
 	"$OUT/obj/pending.o" "$OUT/obj/feed.o" "$OUT/obj/account-read.o" "$OUT/obj/shown.o" "$OUT/obj/outbox.o" \
 	"$OUT/obj/store.o" "$OUT/obj/mime.o" "$OUT/obj/jis.o" "$OUT/obj/code.o" "$OUT/obj/restore.o" "$OUT/obj/parts.o" \
-	"$OUT/obj/writing.o" "$OUT/obj/draft.o" "$OUT/obj/local.o" "$OUT/obj/compose.o" \
+	"$OUT/obj/writing.o" "$OUT/obj/draft.o" "$OUT/obj/local.o" "$OUT/obj/compose.o" "$OUT/obj/translate.o" \
 	-Wl,--gc-sections -o "$OUT/mail-daemon-host-test" -lcrypto
 
 RUN=$(mktemp -d "$OUT/r.XXXXXX")

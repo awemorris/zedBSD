@@ -836,7 +836,7 @@ shown_sends_copy(
 	return 0;
 }
 
-/* Joins receivers as "name <address>, ..." and, when some were left out, " and N more". */
+/* Joins receivers as "name <address>, ..." and, when some were left out, " (+N)". */
 static int
 shown_people(
 	const struct mb_person *people,
@@ -891,7 +891,7 @@ shown_people(
 
 	/* How many more there are. */
 	if (more > 0)
-		(void)snprintf(words + at, room - at, " and %lld more", (long long)more);
+		(void)snprintf(words + at, room - at, " (+%lld)", (long long)more);
 
 	/* Succeeded: the caller's. */
 	*text = words;
