@@ -523,3 +523,83 @@ kl_backend_session_tick(
 	(void)backend;
 	(void)now_ms;
 }
+
+/*
+ * Asks for no change of the PIN.
+ */
+int
+kl_backend_session_change(
+	struct kl_backend *backend,
+	unsigned origin,
+	unsigned what)
+{
+	(void)origin;
+	(void)what;
+
+	/* Nothing to ask it of. */
+	if (backend == NULL)
+		return EINVAL;
+
+	/* Not on this system. */
+	return ENOTSUP;
+}
+
+/*
+ * Answers no question about who the person is; nothing of the secret is
+ * kept.
+ */
+int
+kl_backend_session_confirm(
+	struct kl_backend *backend,
+	uint32_t id,
+	unsigned style,
+	const char *secret)
+{
+	(void)id;
+	(void)style;
+	(void)secret;
+
+	/* Nothing to answer. */
+	if (backend == NULL)
+		return EINVAL;
+
+	/* Not on this system. */
+	return ENOTSUP;
+}
+
+/*
+ * Gives no new PIN; nothing of the secrets is kept.
+ */
+int
+kl_backend_session_give(
+	struct kl_backend *backend,
+	uint32_t id,
+	const char *pin,
+	const char *password)
+{
+	(void)id;
+	(void)pin;
+	(void)password;
+
+	/* Nothing to give it to. */
+	if (backend == NULL)
+		return EINVAL;
+
+	/* Not on this system. */
+	return ENOTSUP;
+}
+
+/*
+ * Gives up no change: none is ever under way.
+ */
+int
+kl_backend_session_change_cancel(
+	struct kl_backend *backend)
+{
+	/* Nothing to say it to. */
+	if (backend == NULL)
+		return EINVAL;
+
+	/* Not on this system. */
+	return ENOTSUP;
+}

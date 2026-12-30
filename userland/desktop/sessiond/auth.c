@@ -108,6 +108,15 @@ static int auth_tries_loaded;
 /* When sessiond last started a KEYOWNER (the monotonic milliseconds; 0 before the first), for its once a second. */
 static long long auth_owner_ms;
 
+/*
+ * When a person last signed in or unlocked the screen by typing a secret
+ * (the monotonic milliseconds; 0 for never, or once forgotten), and whose
+ * account it was.  Memory only; a change asked for just after is not
+ * confirmed again.
+ */
+static long long auth_recent_ms;
+static uid_t auth_recent_uid;
+
 static int auth_command_find(const char *line);
 static int auth_parse(struct sessiond_exchange *exchange, const char *line);
 static void auth_begin(struct sessiond_exchange *exchange);
@@ -118,6 +127,7 @@ static void auth_kill(struct sessiond_exchange *exchange, int signal_number);
 static void auth_finish(struct sessiond_exchange *exchange, int status);
 static void auth_listing(struct sessiond_exchange *exchange, int ok, const char *extra);
 static void auth_granted(struct sessiond_exchange *exchange, unsigned answer_uid, const char *extra);
+static void auth_recent_keep(const struct sessiond_exchange *exchange, uid_t uid);
 static void auth_refused(struct sessiond_exchange *exchange, const char *reason);
 static void auth_key_answer(struct sessiond_exchange *exchange, int ok, const char *reason, const char *extra);
 static void auth_owner_answer(struct sessiond_exchange *exchange, int ok, unsigned answer_uid, const char *reason, const char *extra);
@@ -324,6 +334,38 @@ sessiond_exchange_stop(
 	exchange->held[0] = '\0';
 	exchange->lines_wanted = 0U;
 	exchange->lines_have = 0U;
+}
+
+/*
+ * Gives when the account's person last signed in or unlocked the screen by
+ * typing a secret (monotonic milliseconds), or 0.
+ */
+long long
+sessiond_recent(
+	uid_t uid)
+{
+	/* Nobody has, or it was forgotten. */
+	if (auth_recent_ms == 0LL)
+		return 0LL;
+
+	/* It was another account's. */
+	if (uid != auth_recent_uid)
+		return 0LL;
+
+	/* When it was. */
+	return auth_recent_ms;
+}
+
+/*
+ * Forgets when the person last signed in or unlocked the screen.
+ */
+void
+sessiond_recent_forget(
+	void)
+{
+	/* Nothing is recent until a secret is typed again. */
+	auth_recent_ms = 0LL;
+	auth_recent_uid = (uid_t)-1;
 }
 
 /* Gives the enum sessiond_command of a line's first word, or -1. */
@@ -630,6 +672,13 @@ auth_begin(
 		   exchange->command == SESSIOND_COMMAND_KEYRESET || exchange->command == SESSIOND_COMMAND_SETOPTIONS ||
 		   exchange->command == SESSIOND_COMMAND_SETMETHODS) {
 		sessiond_policy_attempt(exchange->count, SESSIOND_STYLE_PASSWORD);
+	}
+
+	/* A sign-in or an unlock with a secret the person typed; a security key's line is empty without its PIN. */
+	exchange->typed = 0;
+	if (exchange->command == SESSIOND_COMMAND_AUTH || exchange->command == SESSIOND_COMMAND_UNLOCK) {
+		if (exchange->lines[0][0] != '\0')
+			exchange->typed = 1;
 	}
 
 	/* A PIN's try is in the file before passkey runs, so that a restart in the middle counts it too. */
@@ -1084,12 +1133,14 @@ auth_granted(
 
 		/* The login is granted and on record. */
 		exchange->logged_in = 1;
+		auth_recent_keep(exchange, (uid_t)answer_uid);
 		syslog(LOG_NOTICE, "login %s on the graphical seat (%s)", exchange->name, style);
 		sessiond_log("SESSIOND AUTH ok user=%s uid=%u style=%s", exchange->name, answer_uid, style);
 	}
 
 	/* A lock screen's unlock. */
 	if (exchange->command == SESSIOND_COMMAND_UNLOCK) {
+		auth_recent_keep(exchange, (uid_t)answer_uid);
 		syslog(LOG_NOTICE, "unlock %s on the graphical seat (%s)", exchange->name, style);
 		sessiond_log("SESSIOND UNLOCK ok user=%s style=%s", exchange->name, style);
 	}
@@ -1107,6 +1158,21 @@ auth_granted(
 	if (match == 0)
 		snprintf(reply, sizeof(reply), "OK %s", extra);
 	auth_reply(exchange, reply);
+}
+
+/* Keeps when the person of uid signed in or unlocked the screen, if a secret was typed for it. */
+static void
+auth_recent_keep(
+	const struct sessiond_exchange *exchange,
+	uid_t uid)
+{
+	/* A sign-in without a typed secret says nothing about who is there. */
+	if (!exchange->typed)
+		return;
+
+	/* The account and the time, on the clock the changes are judged by. */
+	auth_recent_uid = uid;
+	auth_recent_ms = sessiond_milliseconds();
 }
 
 /* passkey refused the request: on record, the answer held for the failure's delay. */

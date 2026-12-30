@@ -31,6 +31,11 @@
 #define TEXT_NO_RESET		"The firmware did not do it. Use the power button."
 #define TEXT_NO_SAVE		"Nothing can be saved here."
 
+/* The words shown while the firmware resets the machine, which can take many seconds. */
+#define TEXT_TO_SETTINGS	"Restarting into firmware settings..."
+#define TEXT_RESTART		"Restarting..."
+#define TEXT_POWER_OFF		"Turning off..."
+
 /* The pictures the menu is drawn on. */
 struct menu_pictures {
 	EFI_BOOT_SERVICES *boot;
@@ -48,8 +53,8 @@ static void pictures_close(struct menu_pictures *pictures);
 static void pictures_draw(struct menu_pictures *pictures, const struct zbl_uefi_menu_run *run);
 static int row_differs(const struct menu_pictures *pictures, uint32_t row);
 static void rows_write(const struct menu_pictures *pictures, EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, uint32_t first, uint32_t count);
-static void machine_reset(struct zbl_uefi_menu_run *run, enum zbl_uefi_reset kind);
-static void firmware_settings(struct zbl_uefi_menu_run *run);
+static void machine_reset(struct zbl_uefi_menu_run *run, struct menu_pictures *pictures, enum zbl_uefi_reset kind, const char *text);
+static void firmware_settings(struct zbl_uefi_menu_run *run, struct menu_pictures *pictures);
 
 /*
  * Shows the menu until a start or a leave is asked for, beginning with an
@@ -93,15 +98,15 @@ zbl_uefi_menu_run(
 			pictures_draw(&pictures, run);
 			break;
 		case ZBL_MENU_FIRMWARE:
-			firmware_settings(run);
+			firmware_settings(run, &pictures);
 			pictures_draw(&pictures, run);
 			break;
 		case ZBL_MENU_RESTART:
-			machine_reset(run, ZBL_UEFI_RESET_RESTART);
+			machine_reset(run, &pictures, ZBL_UEFI_RESET_RESTART, TEXT_RESTART);
 			pictures_draw(&pictures, run);
 			break;
 		case ZBL_MENU_POWER_OFF:
-			machine_reset(run, ZBL_UEFI_RESET_POWER_OFF);
+			machine_reset(run, &pictures, ZBL_UEFI_RESET_POWER_OFF, TEXT_POWER_OFF);
 			pictures_draw(&pictures, run);
 			break;
 		case ZBL_MENU_SAVE_AND_BOOT:
@@ -276,12 +281,22 @@ rows_write(
 	(void)zbl_uefi_screen_write(gop, pixels, pictures->width, 0, (int)first, (int)pictures->width, (int)count);
 }
 
-/* Restarts or turns off the machine; only a firmware that returns is told of. */
+/*
+ * Restarts or turns off the machine, with the text on the screen until it
+ * does; a firmware that returns is told of.
+ */
 static void
 machine_reset(
 	struct zbl_uefi_menu_run *run,
-	enum zbl_uefi_reset kind)
+	struct menu_pictures *pictures,
+	enum zbl_uefi_reset kind,
+	const char *text)
 {
+	/* The firmware may take seconds, so the menu says first what is happening. */
+	zbl_menu_refuse(run->menu, text);
+	pictures_draw(pictures, run);
+
+	/* Resets the machine; the text gives way to the reason when it does not. */
 	zbl_uefi_reset_system(run->system, kind);
 	zbl_menu_refuse(run->menu, TEXT_NO_RESET);
 }
@@ -289,7 +304,8 @@ machine_reset(
 /* Asks the firmware to open its settings at the next start, and restarts. */
 static void
 firmware_settings(
-	struct zbl_uefi_menu_run *run)
+	struct zbl_uefi_menu_run *run,
+	struct menu_pictures *pictures)
 {
 	EFI_STATUS status;
 
@@ -301,5 +317,5 @@ firmware_settings(
 	}
 
 	/* The settings open after the restart. */
-	machine_reset(run, ZBL_UEFI_RESET_RESTART);
+	machine_reset(run, pictures, ZBL_UEFI_RESET_RESTART, TEXT_TO_SETTINGS);
 }

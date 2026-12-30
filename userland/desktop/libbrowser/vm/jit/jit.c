@@ -611,6 +611,10 @@ vm_jit_flush_stats(
 	struct vm_jit_counts *counts;
 	unsigned index;
 
+	/* A script entered from another's native leaves the counts to the outermost one's end: a native may enter one many times. */
+	if (heap->script_depth != 0U)
+		return;
+
 	/* Nothing was added since the last time (machine code counts its links without marking dirty). */
 	counts = &heap->jit.counts;
 	if (counts->dirty == 0 && counts->opt_link == 0U)

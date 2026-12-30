@@ -360,9 +360,9 @@ credential, called styles:
 
 The PIN and the security key are conveniences for the person at the machine.
 `login` on the console, `su`, `passwd` and SSH do not take them now, and
-always take the password; [`sudo`](#sudo) takes the password, and a security
-key of the account in its place only when it is given `--passkey`. They are
-offered only for the people's
+always take the password; [`sudo`](#sudo) takes the password, and the PIN or
+a security key of the account in its place only when it is given `--passkey`.
+They are offered only for the people's
 accounts (user ID 1000 and up), never for root or a system account, and only
 while the account's password is neither locked nor expired.
 
@@ -374,7 +374,7 @@ greeter / lock screen (no privilege)
         v
 sessiond (root, resident)  -- chooses the style, counts failures, delays
         |                                  sudo --passkey (set-user-ID root)
-        |  request on stdin, answer on stdout      |  "enrolled", "auth-fido2"
+        |  request on stdin, answer on stdout      |  "enrolled", "auth", "auth-fido2"
         v                                          v
 /usr/sbin/passkey (root, short-lived)  -- password and PIN; /etc/passkey
         |  the same request format
@@ -432,6 +432,7 @@ NUL or another control character. Anything else is answered `bad-request`.
 | `styles` | none: the styles the account has enrolled and may use now |
 | `enrolled` | none: the account's PIN, keys and options, without secrets: `pin=0|1 fido2=N key-pin=0|1 key-touch=0|1 methods=N`, then `key=REF/LABEL` for each key (its reference and its label's bytes in hexadecimal) |
 | `enroll-pin` | the current password; the new PIN |
+| `set-pin` | the new PIN; the new password, or empty to leave it as it is (no current password: sessiond has confirmed the person; an account without a password, `*passkey`, must be given one). `tpm` and `recovery` lines go with the old PIN |
 | `remove-pin` | the current password |
 | `enroll-fido2` | the current password; a label; the key's PIN |
 | `remove-fido2` | the current password; the credential's ID, or its reference |
@@ -468,7 +469,8 @@ passkey-fido2 waits 30 seconds for the user to touch a key. sessiond gives
 passkey 10 seconds for a password, a PIN, `key-info` or `key-owner`, 35
 seconds for any other work with a key and 75 for a reset, then sends the
 process group `SIGTERM`, and `SIGKILL` 2 seconds later (`sudo --passkey`
-does the same with 10 seconds for `enrolled` and 35 for the key). passkey
+does the same with 10 seconds for `enrolled` and the account's PIN, and 35 for
+the key). passkey
 holds its signals while it rewrites `/etc/passkey`. The greeter and the lock
 screen can stop a security key attempt with `CANCEL`; the key's request is
 then cancelled, and the screen is told `timeout`.
@@ -505,7 +507,7 @@ disk before it looks at the PIN, and holds the file's lock until the check is
 done: a try cut short counts as wrong, and tries made at once get no more than
 five between them. At five every PIN is answered `pin-off`, the hash not being
 computed. passkey's count starts again after a right PIN, an `auth` with the
-password or a security key, `auth-fido2`, and `enroll-pin`, `remove-pin`,
+password or a security key, `auth-fido2`, and `enroll-pin`, `set-pin`, `remove-pin`,
 `enroll-fido2`, `remove-fido2`, `set-options`, `set-methods` or `key-reset`
 that ends well. A count that cannot be read, written or made sense of also
 answers `pin-off`; the password and the keys still sign in, and they repair a
@@ -636,6 +638,62 @@ never opens the chip.
 The key is not bound to the measurements of the start (PCRs): the loader makes
 none, and an update of the firmware would turn every Secure PIN off.
 
+### Changing the PIN from the desktop (not implemented yet)
+
+**Not implemented yet.** The interfaces are in the tree, nothing calls them,
+and Settings still asks for the current password in its own window. This
+section is the design; it becomes the description as the parts are written.
+
+Settings asks for a change of the PIN and hears how it ended. It handles no
+secret: who the person is, and the new PIN, are asked for by the compositor in
+a card over everything it draws, and `sessiond` decides and does the rest.
+
+```text
+Settings              compositor                    sessiond             passkey
+  | change (what) ------>|                              |                    |
+  |                      | CHANGE origin what --------->| styles ----------->|
+  |                      |<- ASK id styles (if needed) -|                    |
+  |                      | CONFIRM id style, secret --->| auth ------------->|
+  |                      |<- AGAIN id reason styles ----| (wrong)            |
+  |                      |<- NEED id pin ---------------| (right)            |
+  |                      | GIVE id pin, new PIN ------->| set-pin ---------->|
+  |<------ result -------|<- CHANGE OK / FAIL reason ---|                    |
+```
+
+| Part | Where |
+| --- | --- |
+| The application's calls | `kl_system_account_change` and `kl_system_account_pin_state` in [`<keiland/keiland_system.h>`](../../include/libc/keiland/keiland_system.h) (`KL_SYSTEM_HAS_SIGN_IN`) |
+| The card | [`confirm-form.h`](../../userland/desktop/wayland/confirm-form.h) (what each step takes), [`confirm-ask.h`](../../userland/desktop/wayland/confirm-ask.h) (the input and the drawing) |
+| The change under way | [`sessiond/confirm.h`](../../userland/desktop/sessiond/confirm.h); the lines and the rules in [`confirm-rules.h`](../../userland/desktop/sessiond/confirm-rules.h) |
+
+**Who decides.** `sessiond` keeps the change from the asking to its end and
+alone decides whether the person has to confirm who they are. Neither the
+application nor the compositor has a word for "confirmed": the compositor
+passes on what was typed and passkey judges it.
+
+**When nothing is asked.** A change within five minutes of the person typing
+a secret to sign in or to unlock the screen asks only for the new PIN. An
+automatic login, a security key alone and a swipe do not start the five
+minutes, and the lock, a sleep and the end of the session end them. A change
+that another program than Settings asks for, or that comes when nobody has
+pressed anything for ten seconds, is always confirmed.
+
+**What confirms.** The PIN or the Secure PIN, or the password; the recovery
+code for an account without a password. A wrong one counts and waits as a
+wrong one of the lock screen does. A security key does not confirm a change of
+the PIN yet.
+
+**The end.** The person's Cancel, a minute without a touch, the lock, a sleep,
+the program's window closing or five minutes in all end the change, and
+`sessiond` erases what it holds. passkey writes the change in one rewrite, so
+a change that was stopped is either not made or made whole. A change that was
+made is told in a notification and in syslog.
+
+What it does not protect against: someone who knows the PIN, or sits down
+within the five minutes, can change it (the notification tells the owner); a
+full-screen program can draw a card that looks the same; and a program of the
+same user can read the compositor's memory.
+
 ### The security key
 
 The relying party is `zedbsd.login`, a name that cannot collide with a web
@@ -728,8 +786,8 @@ turned off with `style-off` before it looks at the secret (passkey-fido2 does
 the same for a key, and leaves such an account out of a key's owners). The
 console, `su`, `passwd` and SSH do not ask passkey and always take the
 password; `sudo` asks it only with `--passkey`, and takes the password
-whenever the key does not sign the caller in. That is how a user who turned
-the password off and lost the key gets back in. `enrolled` tells the methods as bits after `key-touch=`
+whenever neither the PIN nor the key signs the caller in. That is how a user
+who turned the password off and lost the key gets back in. `enrolled` tells the methods as bits after `key-touch=`
 (`methods=N`: 1 the password, 2 the PIN, 4 a key).
 
 **The key's owner.** When a key is plugged in or held to a reader while the
@@ -883,8 +941,8 @@ only to a caller allowed any command (`ALL`). Without the file, someone not of
 
 ### The memory of an authentication
 
-For five minutes (or `timestamp_timeout`) after the password, or the security
-key of `--passkey`, `sudo` does not
+For five minutes (or `timestamp_timeout`) after the password, or the PIN or
+security key of `--passkey`, `sudo` does not
 ask again from the same session on the same controlling terminal; without a
 controlling terminal, from the same parent process; with `!tty_tickets`, from
 anywhere as that user. The terminal, the session and the parent are taken from
@@ -929,26 +987,35 @@ without a terminal, any program of the same parent process; with
 A rule that allows a command someone else can rewrite lets that person become
 root.
 
-### The security key
+### The PIN and the security key
 
-`sudo --passkey` knows the caller by a security key registered for the account
-in place of the password (`userland/base/sudo/passkey.c`). It is used only
-where a password would be asked: not for root, not under `NOPASSWD:`, not while
-a memory stands, and not with `-n`, which fails first. It is a usage error with
-`-S` (the PIN is read from the controlling terminal alone, so a password line
+`sudo --passkey` knows the caller by the account's PIN or a security key
+registered for the account in place of the password
+(`userland/base/sudo/passkey.c`), the PIN first. It is used only where a
+password would be asked: not for root, not under `NOPASSWD:`, not while a
+memory stands, and not with `-n`, which fails first. It is a usage error with
+`-S` (the PINs are read from the controlling terminal alone, so a password line
 can never reach a key, nor a PIN the password check), with `-K` and with `-k`
 alone. A locked or expired account is refused as without it.
 
-The order, each step falling back to the password when it cannot go on:
+The order, each step going on to the next way when it cannot go on, the
+password last:
 
 1. the caller's user ID is 1000 or more and `/usr/sbin/passkey` can be run;
 2. there is a controlling terminal, and `sudo` is in its foreground;
-3. `enrolled` answers for the caller, with a security key registered and the
-   security key among the account's sign-in methods;
-4. the key's PIN is asked at that terminal, unless the account's `key-pin` is
-   0 (the choice is made in one place, `passkey_pin_needed`); an empty PIN
-   asks for the password;
-5. `auth-fido2 NAME sudo PIN` asks the key. It always takes a touch. A USB
+3. `enrolled` answers for the caller, with a PIN set or a security key
+   registered, among the account's sign-in methods;
+4. with such a PIN, it is asked at that terminal, three tries, and checked by
+   `auth NAME pin PIN`. An empty one goes on to the key, or to the password
+   without one. One that is not four to six digits is not sent to `passkey`
+   but counts as a try. A wrong one (`bad-secret`) is asked again; `pin-off`
+   ([Failure counts and delays](#failure-counts-and-delays)) and any other
+   answer go on at once. `sudo` waits no delay between tries: `passkey` counts
+   the wrong PINs and turns the PIN off;
+5. with such a key, the key's PIN is asked at that terminal, unless the
+   account's `key-pin` is 0 (the choice is made in one place,
+   `passkey_pin_needed`); an empty PIN asks for the password;
+6. `auth-fido2 NAME sudo PIN` asks the key. It always takes a touch. A USB
    key of the account is used at once. Otherwise the touch is asked for, and
    only an NFC card or key that arrives after a reader was empty for 800 ms or
    more is powered and asked: one lying there from before is not
@@ -958,11 +1025,11 @@ The order, each step falling back to the password when it cannot go on:
 
 The caller is signed in only when the whole answer is `ok uid=` with the
 caller's user ID, nothing follows it and passkey ends with status 0. The
-memory is then written as after a password, and the log says
+memory is then written as after a password, and the log says `METHOD=pin` or
 `METHOD=security-key`. Anything else says why in one line, logs passkey's word
-as `passkey: WORD`, and asks for the password; a PIN prompt that is given up
-ends `sudo`, as the password's prompt does. A wrong PIN is not asked again (the
-key counts its own wrong PINs).
+as `passkey: WORD`, and goes on; a PIN prompt that is given up ends `sudo`, as
+the password's prompt does. A wrong key PIN is not asked again (the key counts
+its own wrong PINs).
 
 passkey is run in a session of its own, root in every ID, in `/`, with the
 descriptors 0 to 2 alone (2 on `/dev/null`), default signals and an empty
@@ -972,9 +1039,9 @@ terminal's echo is off and Enter gives the key up; `SIGINT`, `SIGQUIT`,
 `SIGHUP` and `SIGTERM` end passkey, put the terminal back and then end `sudo`,
 and `SIGTSTP` is held off.
 
-The keys are those of the machine `sudo` runs on, whatever the session: over
-SSH the key that lights is that machine's, not one at the side of the person
-who logged in. What it does not protect against:
+The PIN and the keys are those of the machine `sudo` runs on, whatever the
+session: over SSH the key that lights is that machine's, not one at the side of
+the person who logged in. What it does not protect against:
 
 - A key that waits does not say why. A `sudo --passkey` that another program
   started (left in the background with a terminal of its own, or in a session

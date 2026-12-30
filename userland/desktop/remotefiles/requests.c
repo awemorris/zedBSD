@@ -51,6 +51,9 @@
 /* How many registrations one LIST tells, when they fit in one message. */
 #define REQUESTS_LIST_MOST		6U
 
+/* How many shared folders one test tells, as many as a child gives. */
+#define REQUESTS_SHARES_MOST		256U
+
 /* The longest words of a notification, in bytes with the NUL. */
 #define REQUESTS_TITLE_SIZE		129U
 #define REQUESTS_BODY_SIZE		513U
@@ -143,6 +146,7 @@ static int requests_questions_add(const struct requests_question *question, stru
 static int requests_answer(struct rf_requests *requests, const struct ol_control_request *request, struct mj_value *root);
 static int requests_answer_send(struct rf_requests *requests, const struct requests_question *question, const char *action, struct mj_value *root);
 static int requests_test(struct rf_requests *requests, const struct ol_control_request *request, struct mj_value *root);
+static int requests_copy_shares(struct mj_value *from, struct mj_value *to);
 static int requests_commit(struct rf_requests *requests);
 static int requests_reply(struct rf_requests *requests, uint64_t client_id, unsigned op, uint32_t request, struct mj_value *body);
 static int requests_reply_field(struct rf_requests *requests, const struct ol_control_request *request, int error, const char *key, const char *field, int64_t number);
@@ -505,6 +509,8 @@ rf_requests_result(
 		error = ol_json_set_text(reply, "error", word);
 		if (error == 0)
 			error = ol_json_set_text(reply, "detail", detail != NULL ? detail : "");
+		if (error == 0)
+			error = requests_copy_shares(body, reply);
 		if (error != 0) {
 			mj_free(reply);
 			return;
@@ -1561,6 +1567,64 @@ requests_test(
 	(void)snprintf(pending->name, sizeof(pending->name), "%s", entry.name);
 
 	/* Succeeded: the result answers. */
+	return 0;
+}
+
+/* Gives a test's shared folders, when its child listed them, on to the answer.  0 or an errno. */
+static int
+requests_copy_shares(
+	struct mj_value *from,
+	struct mj_value *to)
+{
+	struct mj_value *list;
+	struct mj_value *array;
+	struct mj_value *item;
+	struct mj_value *copy;
+	const char *name;
+	const char *note;
+	size_t count;
+	int more;
+	int error;
+
+	list = ol_json_array(from, "shares");
+	if (list == NULL)
+		return 0;
+	array = mj_new(MJ_ARRAY);
+	if (array == NULL)
+		return ENOMEM;
+	error = mj_attach(to, "shares", array);
+	if (error != 0) {
+		mj_free(array);
+		return ENOMEM;
+	}
+
+	/* Only objects with a name and a note, as many as a child gives. */
+	count = 0;
+	for (item = list->child; item != NULL && count < REQUESTS_SHARES_MOST; item = item->next) {
+		if (item->type != MJ_OBJECT)
+			continue;
+		name = ol_json_text(item, "name");
+		note = ol_json_text(item, "note");
+		if (name == NULL || note == NULL)
+			continue;
+		copy = mj_new(MJ_OBJECT);
+		if (copy == NULL)
+			return ENOMEM;
+		mj_append(array, copy);
+		error = ol_json_set_text(copy, "name", name);
+		if (error == 0)
+			error = ol_json_set_text(copy, "note", note);
+		if (error != 0)
+			return error;
+		count++;
+	}
+
+	more = 0;
+	error = ol_json_boolean(from, "more", &more);
+	if (error == 0 && more != 0)
+		return ol_json_set_boolean(to, "more", 1);
+
+	/* Succeeded. */
 	return 0;
 }
 
