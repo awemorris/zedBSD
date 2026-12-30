@@ -46,6 +46,7 @@ struct gm_state {
 
 int gm_url(const struct mail_line *line, char *url, size_t room, const char *format, ...);	/* the address and the rest; EMSGSIZE */
 void gm_call_begin(const struct mail_line *line, struct ol_call *call, const char *url, unsigned flags, unsigned cost);	/* a GET */
+void gm_call_write(struct ol_call *call, const char *method, const char *body, size_t length);	/* JSON; after gm_call_begin; the bytes are the caller's until the call ends */
 void gm_get(struct mail_line *line, const char *url, unsigned flags, unsigned cost, struct mj_value **root, struct ol_outcome *outcome);	/* *root: the caller's object on OL_DONE, else NULL */
 void gm_outcome_end(struct ol_outcome *outcome, unsigned kind, const char *word);
 int gm_encode(const char *text, char *encoded, size_t room);	/* all but A-Z a-z 0-9 - . _ ~ as %XX; EMSGSIZE */
@@ -65,6 +66,11 @@ int gm_raw_decode(int json, uint64_t length, int output, uint64_t *written);
 /* struct mail_remote's body and search (gmail-fetch.c). */
 void gm_body(struct mail_line *line, const char *id, int output, struct ol_outcome *outcome);
 void gm_search(struct mail_line *line, const char *text, int64_t serial, struct ol_batch *batch, int *more, struct ol_outcome *outcome);
+
+/* struct mail_remote's read, move and where (gmail-write.c). */
+void gm_read(struct mail_line *line, const char *stream, const char *id, int read, struct ol_outcome *outcome);
+void gm_move(struct mail_line *line, const char *stream, const char *id, const struct mb_folder *to, char **new_id, struct ol_outcome *outcome);
+void gm_where(struct mail_line *line, const char *stream, const char *id, char now[MB_STREAM_ROOM], struct ol_outcome *outcome);
 
 /* struct mail_remote's page (gmail-read.c). */
 void gm_page(struct mail_line *line, const struct mb_folder *folder, const char *mark, int whole, struct ol_page *page, struct ol_outcome *outcome);

@@ -181,6 +181,15 @@ static void test_bodies(void);
 static void test_body_troubles(void);
 static void test_search(void);
 static void test_search_places(void);
+static void test_read_flag(void);
+static void test_moves(void);
+static void test_where(void);
+static void test_move_again(void);
+static void write_last(char *body, size_t room, size_t *count);
+static int message_labels(const char *id, struct gm_message *message);
+static unsigned move_call(struct mail_env *env, const char *from_id, const char *id, const char *to_id, char *word, size_t room);
+static unsigned read_call(struct mail_env *env, const char *id, int read);
+static void where_is(struct mail_env *env, const char *from_id, const char *id, const char *expected_id);
 static unsigned body_call(struct mail_env *env, const char *id, int output);
 static void check_body(int output, size_t size);
 static int scratch_file(struct mail_env *env);
@@ -249,6 +258,10 @@ main(
 	test_body_troubles();
 	test_search();
 	test_search_places();
+	test_read_flag();
+	test_moves();
+	test_where();
+	test_move_again();
 
 	ol_accounts_close(g_accounts);
 	printf("mail-gmail: all tests passed\n");
@@ -2568,5 +2581,376 @@ test_search_places(void)
 	found = found_read(&env, 9, "archive", "tri3", &item);
 	CHECK(found == 1);
 	mb_item_clear(&item);
+	env_close(&env);
+}
+
+/* One move of the table: the folder left, the folder gone to and the labels sent (NULL: refused). */
+struct move_case {
+	const char *from;
+	const char *to;
+	const char *body;
+};
+
+#define ADD(label)		"{\"addLabelIds\":[\"" label "\"]}"
+#define OFF(labels)		"{\"removeLabelIds\":[" labels "]}"
+#define BOTH(label, labels)	"{\"addLabelIds\":[\"" label "\"],\"removeLabelIds\":[" labels "]}"
+#define Q(label)		"\"" label "\""
+
+static const struct move_case move_cases[] = {
+	{ "INBOX", "INBOX", ADD("INBOX") },
+	{ "INBOX", "TRASH", BOTH("TRASH", Q("INBOX")) },
+	{ "INBOX", "SPAM", BOTH("SPAM", Q("INBOX")) },
+	{ "INBOX", "Label_7", BOTH("Label_7", Q("INBOX")) },
+	{ "INBOX", "archive", OFF(Q("INBOX")) },
+	{ "SPAM", "INBOX", BOTH("INBOX", Q("SPAM")) },
+	{ "SPAM", "TRASH", BOTH("TRASH", Q("INBOX") "," Q("SPAM")) },
+	{ "SPAM", "SPAM", BOTH("SPAM", Q("INBOX")) },
+	{ "SPAM", "Label_7", BOTH("Label_7", Q("SPAM")) },
+	{ "SPAM", "archive", OFF(Q("INBOX") "," Q("SPAM")) },
+	{ "TRASH", "INBOX", BOTH("INBOX", Q("TRASH")) },
+	{ "TRASH", "TRASH", BOTH("TRASH", Q("INBOX")) },
+	{ "TRASH", "SPAM", BOTH("SPAM", Q("INBOX") "," Q("TRASH")) },
+	{ "TRASH", "Label_7", BOTH("Label_7", Q("TRASH")) },
+	{ "TRASH", "archive", OFF(Q("INBOX") "," Q("TRASH")) },
+	{ "Label_8", "INBOX", BOTH("INBOX", Q("Label_8")) },
+	{ "Label_8", "TRASH", BOTH("TRASH", Q("INBOX") "," Q("Label_8")) },
+	{ "Label_8", "SPAM", BOTH("SPAM", Q("INBOX") "," Q("Label_8")) },
+	{ "Label_8", "Label_7", BOTH("Label_7", Q("Label_8")) },
+	{ "Label_8", "archive", OFF(Q("INBOX") "," Q("Label_8")) },
+	{ "archive", "INBOX", ADD("INBOX") },
+	{ "archive", "TRASH", BOTH("TRASH", Q("INBOX")) },
+	{ "archive", "SPAM", BOTH("SPAM", Q("INBOX")) },
+	{ "archive", "Label_7", ADD("Label_7") },
+	{ "archive", "archive", OFF(Q("INBOX")) },
+	{ "SENT", "TRASH", ADD("TRASH") },
+	{ "DRAFT", "TRASH", ADD("TRASH") },
+	{ "SENT", "INBOX", NULL },
+	{ "SENT", "SPAM", NULL },
+	{ "SENT", "Label_7", NULL },
+	{ "SENT", "archive", NULL },
+	{ "DRAFT", "INBOX", NULL },
+	{ "INBOX", "SENT", NULL },
+	{ "INBOX", "DRAFT", NULL }
+};
+
+/* The body of the last change the service was asked, and how many there were. */
+static void
+write_last(
+	char *body,
+	size_t room,
+	size_t *count)
+{
+	struct mj_value *root;
+	struct mj_value *writes;
+	struct mj_value *element;
+	const char *said;
+	const char *type;
+	size_t used;
+	size_t at;
+	int differs;
+
+	root = control_get("/data");
+	writes = ol_json_array(root, "writes");
+	CHECK(writes != NULL);
+	*count = 0U;
+	body[0] = '\0';
+	for (element = writes->child; element != NULL; element = element->next) {
+		said = ol_json_text(element, "body");
+		type = ol_json_text(element, "type");
+		CHECK(said != NULL && type != NULL);
+		differs = strcmp(type, "application/json");
+		CHECK(differs == 0);
+		/* The layout of the JSON is not part of it; no label has a space. */
+		used = 0U;
+		for (at = 0U; said[at] != '\0'; at++) {
+			if (said[at] == ' ' || said[at] == '\n' || said[at] == '\r' || said[at] == '\t')
+				continue;
+			CHECK(used + 1U < room);
+			body[used] = said[at];
+			used++;
+		}
+		body[used] = '\0';
+		(*count)++;
+	}
+	mj_free(root);
+}
+
+/* The labels the service has of a message; 0: it has no such message. */
+static int
+message_labels(
+	const char *id,
+	struct gm_message *message)
+{
+	static char texts[16][64];
+	static char *labels[16];
+	struct mj_value *root;
+	struct mj_value *all;
+	struct mj_value *list;
+	struct mj_value *element;
+	size_t count;
+
+	memset(message, 0, sizeof(*message));
+	root = control_get("/data");
+	all = ol_json_object(root, "labels");
+	CHECK(all != NULL);
+	list = ol_json_array(all, id);
+	if (list == NULL) {
+		mj_free(root);
+		return 0;
+	}
+	count = 0U;
+	for (element = list->child; element != NULL; element = element->next) {
+		CHECK(count < 16U && element->text != NULL);
+		(void)snprintf(texts[count], sizeof(texts[count]), "%s", element->text);
+		labels[count] = texts[count];
+		count++;
+	}
+	message->labels = labels;
+	message->label_count = count;
+	mj_free(root);
+	return 1;
+}
+
+/* Asks the adapter to move, as change.c does; gives the outcome and its word. */
+static unsigned
+move_call(
+	struct mail_env *env,
+	const char *from_id,
+	const char *id,
+	const char *to_id,
+	char *word,
+	size_t room)
+{
+	const struct mb_folder *to;
+	struct mb_folder *folders;
+	struct ol_outcome outcome;
+	char stream[MB_STREAM_ROOM];
+	char *new_id;
+	size_t count;
+	unsigned kind;
+
+	CHECK(mb_stream(from_id, stream) == 0);
+	folders = NULL;
+	count = 0U;
+	CHECK(mb_folders_read(env->db, &folders, &count) == 0);
+	to = find_folder(folders, count, to_id);
+	CHECK(to != NULL);
+	new_id = NULL;
+	memset(&outcome, 0, sizeof(outcome));
+	env->remote->move(&env->line, stream, id, to, &new_id, &outcome);
+	CHECK(new_id == NULL);
+	kind = outcome.kind;
+	if (word != NULL)
+		(void)snprintf(word, room, "%s", outcome.word);
+	ol_outcome_clear(&outcome);
+	mb_folders_free(folders, count);
+	return kind;
+}
+
+/* Asks the adapter to mark a message. */
+static unsigned
+read_call(
+	struct mail_env *env,
+	const char *id,
+	int read)
+{
+	struct ol_outcome outcome;
+	char stream[MB_STREAM_ROOM];
+	unsigned kind;
+
+	CHECK(mb_stream("INBOX", stream) == 0);
+	memset(&outcome, 0, sizeof(outcome));
+	env->remote->read(&env->line, stream, id, read, &outcome);
+	kind = outcome.kind;
+	ol_outcome_clear(&outcome);
+	return kind;
+}
+
+/* Checks the folder where finds a message the table has in from. */
+static void
+where_is(
+	struct mail_env *env,
+	const char *from_id,
+	const char *id,
+	const char *expected_id)
+{
+	struct ol_outcome outcome;
+	char stream[MB_STREAM_ROOM];
+	char expected[MB_STREAM_ROOM];
+	char now[MB_STREAM_ROOM];
+	int differs;
+
+	CHECK(mb_stream(from_id, stream) == 0);
+	CHECK(mb_stream(expected_id, expected) == 0);
+	memset(&outcome, 0, sizeof(outcome));
+	env->remote->where(&env->line, stream, id, now, &outcome);
+	CHECK(outcome.kind == OL_DONE);
+	differs = strcmp(now, expected);
+	if (differs != 0)
+		fprintf(stderr, "where from %s: expected %s\n", from_id, expected_id);
+	CHECK(differs == 0);
+	ol_outcome_clear(&outcome);
+}
+
+/* Marking read and unread changes the label UNREAD. */
+static void
+test_read_flag(void)
+{
+	static char data[DATA_ROOM];
+	struct mail_env env;
+	struct gm_message message;
+	char body[256];
+	size_t count;
+
+	data_begin(data, sizeof(data));
+	data_message(data, sizeof(data), "v1", "\"INBOX\",\"UNREAD\"", OLD_DATE, "");
+	data_end(data, sizeof(data));
+	serve(data);
+	env_open(&env, "v1");
+	folders_call(&env, OL_DONE);
+
+	CHECK(read_call(&env, "v1", 1) == OL_DONE);
+	write_last(body, sizeof(body), &count);
+	CHECK(count == 1U);
+	CHECK(strcmp(body, OFF(Q("UNREAD"))) == 0);
+	CHECK(message_labels("v1", &message) != 0);
+	CHECK(gm_message_has(&message, "UNREAD") == 0);
+
+	CHECK(read_call(&env, "v1", 0) == OL_DONE);
+	write_last(body, sizeof(body), &count);
+	CHECK(count == 2U);
+	CHECK(strcmp(body, ADD("UNREAD")) == 0);
+	CHECK(message_labels("v1", &message) != 0);
+	CHECK(gm_message_has(&message, "UNREAD") != 0);
+
+	CHECK(read_call(&env, "none", 1) == OL_MISSING);
+
+	/* A cut answer is not known, though the service made the change. */
+	plan("[{\"when\":{\"method\":\"POST\",\"path\":\"/modify$\",\"count\":1},\"do\":{\"cut_after\":true}}]");
+	CHECK(read_call(&env, "v1", 1) == OL_UNKNOWN);
+	CHECK(message_labels("v1", &message) != 0);
+	CHECK(gm_message_has(&message, "UNREAD") == 0);
+	env_close(&env);
+}
+
+/* Every move of the table sends its labels, and the message is then in the folder. */
+static void
+test_moves(void)
+{
+	static char data[DATA_ROOM];
+	const struct move_case *one;
+	struct mail_env env;
+	struct gm_message message;
+	char id[32];
+	char labels[64];
+	char body[256];
+	char word[64];
+	const char *now;
+	size_t before;
+	size_t after;
+	size_t at;
+	unsigned kind;
+
+	data_begin(data, sizeof(data));
+	data_end(data, sizeof(data));
+	serve(data);
+	env_open(&env, "v2");
+	folders_call(&env, OL_DONE);
+
+	for (at = 0U; at < sizeof(move_cases) / sizeof(move_cases[0]); at++) {
+		one = &move_cases[at];
+		(void)snprintf(id, sizeof(id), "m%zu", at);
+		labels[0] = '\0';
+		if (strcmp(one->from, "archive") != 0)
+			(void)snprintf(labels, sizeof(labels), "\"%s\"", one->from);
+		put_change(id, labels, OLD_DATE);
+		write_last(body, sizeof(body), &before);
+		kind = move_call(&env, one->from, id, one->to, word, sizeof(word));
+		write_last(body, sizeof(body), &after);
+		if (one->body == NULL) {
+			CHECK(kind == OL_REFUSED);
+			CHECK(strcmp(word, "refused") == 0);
+			CHECK(after == before);
+			continue;
+		}
+		if (kind != OL_DONE || after != before + 1U || strcmp(body, one->body) != 0)
+			fprintf(stderr, "move %zu %s to %s: outcome %u body %s\n", at, one->from, one->to, kind, body);
+		CHECK(kind == OL_DONE);
+		CHECK(after == before + 1U);
+		CHECK(strcmp(body, one->body) == 0);
+		CHECK(message_labels(id, &message) != 0);
+		CHECK(gm_message_in(&message, one->to) != 0);
+
+		/* A message the table had in the archive stays there with a label of the user's. */
+		now = one->to;
+		if (strcmp(one->from, "archive") == 0 && strcmp(one->to, "Label_7") == 0)
+			now = "archive";
+		where_is(&env, one->from, id, now);
+	}
+	env_close(&env);
+}
+
+/* Where a message is, when it has more than one label or is not where the table has it. */
+static void
+test_where(void)
+{
+	static char data[DATA_ROOM];
+	struct mail_env env;
+	struct ol_outcome outcome;
+	char stream[MB_STREAM_ROOM];
+	char now[MB_STREAM_ROOM];
+
+	data_begin(data, sizeof(data));
+	data_message(data, sizeof(data), "w1", "\"INBOX\",\"TRASH\"", OLD_DATE, "");
+	data_message(data, sizeof(data), "w2", "\"INBOX\",\"SPAM\"", OLD_DATE, "");
+	data_message(data, sizeof(data), "w3", "\"Label_7\",\"INBOX\"", OLD_DATE, "");
+	data_message(data, sizeof(data), "w4", "\"SENT\",\"DRAFT\"", OLD_DATE, "");
+	data_message(data, sizeof(data), "w5", "\"Label_7\",\"Label_8\"", OLD_DATE, "");
+	data_message(data, sizeof(data), "w6", "", OLD_DATE, "");
+	data_message(data, sizeof(data), "w7", "\"IMPORTANT\"", OLD_DATE, "");
+	data_end(data, sizeof(data));
+	serve(data);
+	env_open(&env, "v3");
+	folders_call(&env, OL_DONE);
+
+	where_is(&env, "Label_7", "w1", "TRASH");
+	where_is(&env, "Label_7", "w2", "SPAM");
+	where_is(&env, "SPAM", "w3", "INBOX");
+	where_is(&env, "Label_7", "w3", "Label_7");
+	where_is(&env, "INBOX", "w4", "DRAFT");
+	where_is(&env, "INBOX", "w5", "Label_8");
+	where_is(&env, "Label_7", "w5", "Label_7");
+	where_is(&env, "INBOX", "w6", "archive");
+	where_is(&env, "INBOX", "w7", "archive");
+	where_is(&env, "archive", "w6", "archive");
+
+	CHECK(mb_stream("INBOX", stream) == 0);
+	memset(&outcome, 0, sizeof(outcome));
+	env.remote->where(&env.line, stream, "none", now, &outcome);
+	CHECK(outcome.kind == OL_MISSING);
+	ol_outcome_clear(&outcome);
+	env_close(&env);
+}
+
+/* The same move again is done; a move into a label the service lost is refused. */
+static void
+test_move_again(void)
+{
+	static char data[DATA_ROOM];
+	struct mail_env env;
+	char word[64];
+
+	data_begin(data, sizeof(data));
+	data_message(data, sizeof(data), "a1", "\"INBOX\"", OLD_DATE, "");
+	data_end(data, sizeof(data));
+	serve(data);
+	env_open(&env, "v4");
+	folders_call(&env, OL_DONE);
+
+	CHECK(move_call(&env, "INBOX", "a1", "Label_7", NULL, 0U) == OL_DONE);
+	CHECK(move_call(&env, "INBOX", "a1", "Label_7", NULL, 0U) == OL_DONE);
+	change("{\"op\":\"label_remove\",\"id\":\"Label_7\"}");
+	CHECK(move_call(&env, "INBOX", "a1", "Label_7", word, sizeof(word)) == OL_REFUSED);
+	CHECK(strcmp(word, "refused") == 0);
 	env_close(&env);
 }

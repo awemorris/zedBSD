@@ -53,6 +53,7 @@ class GmailStore:
         self.records = []
         self.charges = []
         self.last_q = ""
+        self.writes = []
 
     def _charge(self, cost):
         self.units += cost
@@ -87,6 +88,7 @@ class GmailStore:
             self.records = []
             self.charges = []
             self.last_q = ""
+            self.writes = []
             for raw in data.get("labels", []):
                 self._put_label(raw)
             for raw in data.get("messages", []):
@@ -179,7 +181,9 @@ class GmailStore:
 
     def get_data(self):
         with self.lock:
-            return {"units": self.units, "gets": self.gets, "units_window": self._window(), "last_q": self.last_q}
+            labels = {i: list(m["labels"]) for i, m in self.messages.items()}
+            return {"units": self.units, "gets": self.gets, "units_window": self._window(), "last_q": self.last_q,
+                    "writes": list(self.writes), "labels": labels}
 
     def _system_object(self, name):
         return {"id": name, "name": name, "type": "system"}
@@ -323,7 +327,12 @@ class GmailStore:
                 return error(404, "notFound")
             if raw:
                 return self._raw_reply(message)
-            if query.get("format", ["full"])[0] != "metadata":
+            wanted = query.get("format", ["full"])[0]
+            if wanted == "minimal":
+                return reply(200, {"id": message["id"], "threadId": message["thread"], "labelIds": message["labels"],
+                                   "snippet": message["snippet"], "historyId": str(message["history"]),
+                                   "sizeEstimate": message["size"]})
+            if wanted != "metadata":
                 return error(400, "invalidArgument")
             asked = [name.lower() for name in query.get("metadataHeaders", [])]
             headers = [h for h in message["headers"] if h["name"].lower() in asked]
@@ -356,6 +365,27 @@ class GmailStore:
                 result["nextPageToken"] = "h;" + records[size - 1]["id"]
             return reply(200, result)
 
+    def _modify(self, message_id, req):
+        with self.lock:
+            self._charge(COST_LIST)
+            self.writes.append({"path": req["path"], "type": req["headers"].get("content-type", ""),
+                                "body": (req["body"] or b"").decode("utf-8")})
+            message = self.messages.get(message_id)
+            if message is None:
+                return error(404, "notFound")
+            try:
+                said = json.loads((req["body"] or b"").decode("utf-8"))
+                add = [str(name) for name in said.get("addLabelIds", [])]
+                remove = [str(name) for name in said.get("removeLabelIds", [])]
+            except (ValueError, AttributeError, TypeError):
+                return error(400, "invalidArgument")
+            # The sent and the drafts are the service's own to give and take.
+            for name in add + remove:
+                if name in ("SENT", "DRAFT") or (name not in self.system and name not in self.labels):
+                    return error(400, "invalidArgument")
+            self._msg_labels({"id": message_id, "add": add, "remove": remove})
+            return reply(200, {"id": message["id"], "threadId": message["thread"], "labelIds": message["labels"]})
+
     def handle(self, req):
         method = req["method"]
         path = req["path"]
@@ -371,6 +401,8 @@ class GmailStore:
             return self._list_messages(query)
         if method == "GET" and rest.startswith("/messages/"):
             return self._get_message(urllib.parse.unquote(rest[len("/messages/"):]), query)
+        if method == "POST" and rest.startswith("/messages/") and rest.endswith("/modify"):
+            return self._modify(urllib.parse.unquote(rest[len("/messages/"):-len("/modify")]), req)
         if method == "GET" and rest == "/history":
             return self._history(query)
 

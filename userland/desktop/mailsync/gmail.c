@@ -81,6 +81,11 @@ static const struct gm_place gm_places[GM_PLACES] = {
 	{ "SPAM", "Junk", MB_ROLE_JUNK }
 };
 
+/* The one head a request that writes JSON has. */
+static const struct ol_header gm_headers_json[] = {
+	{ "Content-Type", "application/json" }
+};
+
 static int gm_open(const char *base, void **state);
 static void gm_close(void *state);
 static void gm_folders(struct mail_line *line, struct ol_outcome *outcome);
@@ -107,10 +112,10 @@ static const struct mail_remote gm_table = {
 	gm_page,
 	gm_body,
 	gm_search,
-	NULL,		/* read */
-	NULL,		/* move */
+	gm_read,
+	gm_move,
 	NULL,		/* remove */
-	NULL,		/* where */
+	gm_where,
 	NULL		/* sender */
 };
 
@@ -181,6 +186,25 @@ gm_call_begin(
 	call->flags = flags;
 	call->cost = cost;
 	call->classify = gm_classify;
+}
+
+/*
+ * Makes a call one that writes JSON.  The session does not make it a second
+ * time: a cut answer is OL_UNKNOWN.
+ */
+void
+gm_call_write(
+	struct ol_call *call,
+	const char *method,
+	const char *body,
+	size_t length)
+{
+	call->request.method = method;
+	call->request.body = body;
+	call->request.body_length = length;
+	call->request.headers = gm_headers_json;
+	call->request.header_count = 1U;
+	call->flags |= OL_CALL_WRITE;
 }
 
 /*
