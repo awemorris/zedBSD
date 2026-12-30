@@ -1845,6 +1845,15 @@ struct kwl_server {
 	int32_t view_y;
 	uint32_t view_width;
 	uint32_t view_height;
+
+	/*
+	 * The picture a recorded window is drawn into (record-window.c): its
+	 * pixels and its scale in 120ths, read for the view in place of the
+	 * display's; zero otherwise.
+	 */
+	uint32_t view_pixels_width;
+	uint32_t view_pixels_height;
+	unsigned view_pixels_scale120;
 	unsigned modifier_keys;
 	uint32_t modifiers;
 	/* The Windows key pressed alone (super-tap.c, ws142-p002): armed from its press until something else happens. */
