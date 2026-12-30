@@ -1472,10 +1472,10 @@ node_value_set(
 	    node->type != DOM_COMMENT)
 		return 0;
 
-	/* The new text (null is the empty string). */
+	/* The new text (null, and undefined as of any nullable string, is the empty string). */
 	value = js_argument(args, count, 0);
 	wb_units_init(&units);
-	if (value != VM_VALUE_NULL) {
+	if (value != VM_VALUE_NULL && value != VM_VALUE_UNDEFINED) {
 		status = bind_value_to_units(realm, value, &units);
 		if (status != 0) {
 			wb_units_release(&units);
@@ -2773,7 +2773,7 @@ node_notify_style_parent(
 	return 0;
 }
 
-/* Gives an Attr a new value; null is the empty string.  prefix starts the exception of a document that requires trusted values. */
+/* Gives an Attr a new value; null or undefined is the empty string.  prefix starts the exception of a document that requires trusted values. */
 static int
 node_attr_value_set(
 	struct vm_realm *realm,
@@ -2788,7 +2788,7 @@ node_attr_value_set(
 	int status;
 
 	/* The value as a fixed string. */
-	if (value == VM_VALUE_NULL) {
+	if (value == VM_VALUE_NULL || value == VM_VALUE_UNDEFINED) {
 		string = vm_string_fixed_utf8(realm->heap, "", 0U);
 		if (string == NULL)
 			return ENOMEM;
