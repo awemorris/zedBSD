@@ -130,6 +130,8 @@ static void check_function(struct glsl_shader *shader, struct glsl_node *node, s
 static struct glsl_function *check_prototype(struct glsl_shader *shader, struct glsl_node *node);
 static struct glsl_symbol *check_parameter(struct glsl_shader *shader, struct glsl_node *parameter);
 static int check_same_parameters(const struct glsl_function *function, struct glsl_symbol **parameters, unsigned count);
+static int check_redefines_builtin(struct glsl_shader *shader, const char *name, struct glsl_symbol **parameters, unsigned count);
+static int check_builtin_fits(const struct glsl_shader *shader, const char *name, const struct glsl_type **types, unsigned count);
 static void check_early_return(struct glsl_shader *shader, struct glsl_function *function);
 static void check_statement(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
 static void check_if(struct glsl_shader *shader, struct glsl_node *node, struct check_breakables *breakables);
@@ -2509,12 +2511,11 @@ check_prototype(
 	struct glsl_symbol **parameters;
 	struct glsl_node *parameter;
 	const struct glsl_type *return_type;
-	const struct glsl_builtin *builtin;
-	unsigned versions;
 	unsigned count;
 	unsigned index;
 	int same;
 	int differs;
+	int redefined;
 
 	/* The return type. */
 	return_type = check_type(shader, node->child[0]);
@@ -2522,16 +2523,6 @@ check_prototype(
 	if (node->child[0]->storage != GLSL_STORAGE_NONE && node->child[0]->storage != GLSL_STORAGE_CONST)
 		glsl_error(shader, node->line, "a return type cannot have a storage qualifier");
 	check_reserved_name(shader, node->name, node->line);
-
-	/* OpenGL ES does not let a shader redefine a built-in function of its version (a later version's name is free). */
-	versions = glsl_version_mask(shader);
-	builtin = glsl_builtin_first(node->name);
-	while (builtin != NULL && (builtin->versions & versions) == 0U)
-		builtin = glsl_builtin_next(builtin);
-	if (builtin != NULL && shader->es) {
-		glsl_error(shader, node->line, "cannot redefine built-in function '%s'", node->name);
-		return NULL;
-	}
 
 	/* The parameters. */
 	count = 0U;
@@ -2542,6 +2533,13 @@ check_prototype(
 	for (parameter = node->child[1]; parameter != NULL; parameter = parameter->next) {
 		parameters[index] = check_parameter(shader, parameter);
 		index++;
+	}
+
+	/* A built-in the shader may not redefine. */
+	redefined = check_redefines_builtin(shader, node->name, parameters, count);
+	if (redefined) {
+		glsl_error(shader, node->line, "cannot redefine built-in function '%s'", node->name);
+		return NULL;
 	}
 
 	/* The name's symbol: a function (a variable or type of the name is an error). */
@@ -2682,6 +2680,74 @@ check_same_parameters(
 
 	/* Succeeded: the same signature. */
 	return 1;
+}
+
+/*
+ * Reports whether a function's name and parameters redefine a built-in of
+ * OpenGL ES: from 3.00 any built-in of its version's name (a later
+ * version's name is free), in 1.00 only one taking these parameter types,
+ * so that a shader may overload a built-in.
+ */
+static int
+check_redefines_builtin(
+	struct glsl_shader *shader,
+	const char *name,
+	struct glsl_symbol **parameters,
+	unsigned count)
+{
+	const struct glsl_builtin *builtin;
+	const struct glsl_type **types;
+	unsigned versions;
+	unsigned index;
+	int fits;
+
+	/* Only OpenGL ES holds a shader to its built-ins' names. */
+	if (!shader->es)
+		return 0;
+
+	/* 3.00 and later take no function of a built-in's name. */
+	if (shader->version != GLSL_VERSION_ES100) {
+		versions = glsl_version_mask(shader);
+		builtin = glsl_builtin_first(name);
+		while (builtin != NULL && (builtin->versions & versions) == 0U)
+			builtin = glsl_builtin_next(builtin);
+		if (builtin != NULL)
+			return 1;
+		return 0;
+	}
+
+	/* 1.00 takes one with parameter types no built-in of the name takes (their qualifiers aside). */
+	types = glsl_alloc(&shader->arena, (count + 1U) * sizeof(*types));
+	for (index = 0U; index < count; index++)
+		types[index] = parameters[index]->type;
+	fits = check_builtin_fits(shader, name, types, count);
+
+	/* Succeeded: whether a built-in takes them. */
+	return fits;
+}
+
+/* Reports whether a built-in of a name takes arguments of exactly these types, in the shader's version and stage. */
+static int
+check_builtin_fits(
+	const struct glsl_shader *shader,
+	const char *name,
+	const struct glsl_type **types,
+	unsigned count)
+{
+	const struct glsl_type *parameters[8];
+	const struct glsl_type *result;
+	const struct glsl_builtin *builtin;
+	int matched;
+
+	/* Each signature of the name (one of more arguments than a signature has does not match). */
+	for (builtin = glsl_builtin_first(name); builtin != NULL; builtin = glsl_builtin_next(builtin)) {
+		matched = glsl_builtin_match(shader, builtin, types, count, 0, parameters, &result);
+		if (matched)
+			return 1;
+	}
+
+	/* No signature takes them. */
+	return 0;
 }
 
 /* Marks a function whose body returns anywhere but as its last statement. */
@@ -3797,8 +3863,11 @@ check_call(
 	const struct glsl_type *type;
 	struct glsl_symbol *symbol;
 	const struct glsl_builtin *builtin;
+	const struct glsl_function *overload;
 	unsigned count;
 	int error;
+	int ambiguous;
+	int builtin_call;
 
 	/* A constructor. */
 	if ((node->flags & GLSL_NODE_CONSTRUCTOR) != 0U) {
@@ -3830,8 +3899,20 @@ check_call(
 		return glsl_type_error();
 	}
 
+	/*
+	 * OpenGL ES 1.00 lets a shader overload a built-in's name, so a call no
+	 * function of the shader's takes and a built-in does is the built-in's
+	 * (1.00 converts no argument).
+	 */
+	builtin_call = 0;
+	if (symbol != NULL && symbol->kind == GLSL_SYMBOL_FUNCTION && shader->es && shader->version == GLSL_VERSION_ES100) {
+		overload = check_overload(shader, symbol->functions, types, count, 0, &ambiguous);
+		if (overload == NULL)
+			builtin_call = check_builtin_fits(shader, node->name, types, count);
+	}
+
 	/* A user function of the name hides the built-ins; a variable of the name is not callable. */
-	if (symbol != NULL && symbol->kind == GLSL_SYMBOL_FUNCTION) {
+	if (symbol != NULL && symbol->kind == GLSL_SYMBOL_FUNCTION && !builtin_call) {
 		type = check_user_call(shader, node, symbol, types, count);
 		return type;
 	}

@@ -292,6 +292,9 @@ static int lookup_right(const uint32_t *words, size_t count, const struct lookup
 static void check_lookup_form(const struct lookup *form, const char *prefix, int fragment);
 static void expect_lookup_error(const struct lookup *form, int fragment, unsigned webgl, const char *offset, const char *message);
 static void test_texture_forms(void);
+static void expect_version(const char *name, unsigned version, const char *source, const char *message);
+static void test_overloads(void);
+static void test_draw_buffers(void);
 
 int
 main(
@@ -332,6 +335,8 @@ main(
 	test_fragment_outputs();
 	test_picked_components();
 	test_texture_forms();
+	test_overloads();
+	test_draw_buffers();
 
 	/* The verdict. */
 	if (failures != 0U) {
@@ -3419,6 +3424,211 @@ test_texture_forms(
 	report("lookup: an array of samplers is indexed at run time",
 	       lookups(words, count) == 1U && instructions(words, count, OP_F_DIV) == 2U, NULL);
 	glsl_program_free(&program);
+}
+
+/* A fragment shader outside a web page that compiles (message NULL) or whose log says message. */
+static void
+expect_version(
+	const char *name,
+	unsigned version,
+	const char *source,
+	const char *message)
+{
+	struct glsl_shader *shader;
+	const char *found;
+	char *log;
+	int passed;
+
+	/* Compiled, and the log's text when it must not. */
+	shader = glsl_compile(GLSL_STAGE_FRAGMENT, source, version, &log);
+	passed = shader != NULL;
+	if (message != NULL) {
+		found = NULL;
+		if (log != NULL)
+			found = strstr(log, message);
+		passed = shader == NULL && found != NULL;
+	}
+	report(name, passed, log);
+	glsl_shader_free(shader);
+	free(log);
+}
+
+/*
+ * OpenGL ES 1.00 lets a shader overload a built-in's name with other
+ * parameter types; the same types, and any from 3.00 or in another version's
+ * language, stay as they were.
+ */
+static void
+test_overloads(
+	void)
+{
+	static const char *head = FRAGMENT_HEADER "uniform float u;\nuniform sampler2D s;\n";
+	static const struct {
+		const char *name;
+		const char *body;
+		const char *message;
+	} cases[] = {
+		{ "overload: another parameter list",
+		  "float sin(vec2 a, float b) { return a.x * b; }\nvoid main() { gl_FragColor = vec4(sin(vec2(u), 2.0), sin(u), sin(1.0), 1.0); }\n", NULL },
+		{ "overload: a built-in's own parameters", "float sin(float x) { return x; }\nvoid main() { gl_FragColor = vec4(sin(u)); }\n",
+		  "cannot redefine built-in function 'sin'" },
+		{ "overload: a built-in's own parameters declared", "float sin(float x);\nvoid main() { gl_FragColor = vec4(u); }\n",
+		  "cannot redefine built-in function 'sin'" },
+		{ "overload: a built-in's parameters with other qualifiers", "float sin(out float x) { x = 1.0; return x; }\nvoid main() { gl_FragColor = vec4(u); }\n",
+		  "cannot redefine built-in function 'sin'" },
+		{ "overload: another result of a built-in's parameters", "int sin(float x) { return 1; }\nvoid main() { gl_FragColor = vec4(u); }\n",
+		  "cannot redefine built-in function 'sin'" },
+		{ "overload: declared and defined",
+		  "float sin(vec2 a, float b);\nfloat sin(vec2 a, float b) { return a.x * b; }\nvoid main() { gl_FragColor = vec4(sin(vec2(u), 2.0), sin(u), 0.0, 1.0); }\n", NULL },
+		{ "overload: only declared, never called",
+		  "float sin(vec2 a, float b);\nvoid main() { gl_FragColor = vec4(sin(u)); }\n", NULL },
+		{ "overload: only declared, called", "float sin(vec2 a, float b);\nvoid main() { gl_FragColor = vec4(sin(vec2(u), u)); }\n", "function 'sin' is declared but not defined" },
+		{ "overload: a built-in's call in a constant beside one",
+		  "float sin(vec2 a, float b) { return b; }\nconst float c = sin(0.0);\nvoid main() { float v[int(c) + 1]; v[0] = u; gl_FragColor = vec4(v[0], sin(vec2(u), u), 0.0, 1.0); }\n", NULL },
+		{ "overload: arguments neither takes",
+		  "float sin(vec2 a, float b) { return b; }\nvoid main() { gl_FragColor = vec4(sin(vec2(u), vec2(u))); }\n", "no overload of 'sin' takes these arguments" },
+		{ "overload: a lookup of one's own beside the built-in",
+		  "vec4 texture2D(sampler2D t, vec2 p, vec2 q) { return texture2D(t, p + q); }\n"
+		  "void main() { gl_FragColor = texture2D(s, vec2(u), vec2(u)) + texture2D(s, vec2(u)) + texture2D(s, vec2(u), 1.0); }\n", NULL },
+		{ "overload: the built-in lookup's own parameters",
+		  "vec4 texture2D(sampler2D t, vec2 p, float bias) { return vec4(bias); }\nvoid main() { gl_FragColor = vec4(u); }\n",
+		  "cannot redefine built-in function 'texture2D'" },
+	};
+	static const char *bias_in_vertex = "uniform sampler2D s;\nvec4 texture2D(sampler2D t, vec2 p, float bias) { return texture2DLod(t, p, bias); }\n"
+		"void main() { gl_Position = texture2D(s, vec2(0.0), 0.0); }\n";
+	static const char *redefined = "cannot redefine built-in function 'sin'";
+	struct subscripts check;
+	struct glsl_program program;
+	struct source source;
+	char label[160];
+	const uint32_t *words;
+	const char *refused;
+	size_t index;
+	size_t count;
+	unsigned ext;
+	unsigned sampled;
+	int linked;
+
+	/* Each body in a web page and outside one. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		source.text = NULL;
+		append(&source, head);
+		append(&source, cases[index].body);
+		if (cases[index].message == NULL) {
+			expect_ok(cases[index].name, 1U, GLSL_STAGE_FRAGMENT, 0U, source.text);
+			snprintf(label, sizeof(label), "%s, outside a web page", cases[index].name);
+			expect_version(label, 100U, source.text, NULL);
+		} else {
+			expect_log(cases[index].name, 1U, GLSL_STAGE_FRAGMENT, 0U, source.text, 0, cases[index].message);
+		}
+		free(source.text);
+	}
+
+	/* A vertex shader has no bias, so its own lookup of one's parameters is free. */
+	expect_ok("overload: the lookup with a bias in a vertex shader", 1U, GLSL_STAGE_VERTEX, 0U, bias_in_vertex);
+
+	/* 3.00 and 3.10 take no function of a built-in's name. */
+	expect_log("overload: none in 3.00", 2U, GLSL_STAGE_FRAGMENT, 0U,
+		   "#version 300 es\nprecision mediump float;\nfloat sin(vec2 a, float b) { return b; }\nout vec4 c;\nvoid main() { c = vec4(0.0); }\n",
+		   0, redefined);
+	expect_version("overload: none in 3.10", 310U,
+		       "#version 310 es\nprecision mediump float;\nfloat sin(vec2 a, float b) { return b; }\nout vec4 c;\nvoid main() { c = vec4(0.0); }\n",
+		       redefined);
+
+	/* The desktop's language keeps its own rule: a function of the name hides the built-ins. */
+	expect_version("overload: desktop, another parameter list", 110U,
+		       "#version 110\nuniform float u;\nfloat sin(vec2 a, float b) { return b; }\nvoid main() { gl_FragColor = vec4(sin(vec2(u), u)); }\n", NULL);
+	expect_version("overload: desktop, the built-ins hidden", 110U,
+		       "#version 110\nuniform float u;\nfloat sin(vec2 a, float b) { return b; }\nvoid main() { gl_FragColor = vec4(sin(u)); }\n",
+		       "no overload of 'sin' takes these arguments");
+
+	/* The calls are the shader's and the built-ins' in the modules. */
+	source.text = NULL;
+	append(&source, head);
+	append(&source, cases[0].body);
+	memset(&check, 0, sizeof(check));
+	check.name = "overload: the calls made";
+	check.webgl = 1U;
+	check.vertex = "attribute vec4 p;\nvoid main() { gl_Position = p; }\n";
+	check.fragment = source.text;
+	linked = link_case(&check, &program);
+	free(source.text);
+	if (!linked)
+		return;
+	words = program.code[GLSL_STAGE_FRAGMENT];
+	count = program.words[GLSL_STAGE_FRAGMENT];
+	write_module("overload sin", GLSL_STAGE_FRAGMENT, words, count);
+	ext = instructions(words, count, OP_EXT_INST);
+	refused = webgl_front_end(words, count, 1, 0);
+	report("overload: sin(u) is the built-in's, sin(v2, 2.0) the shader's", ext == 1U && refused == NULL, refused);
+	glsl_program_free(&program);
+
+	/* The lookup of one's own reads the texture with the built-in's: three lookups in all. */
+	source.text = NULL;
+	append(&source, head);
+	append(&source, cases[10].body);
+	check.name = "overload: the lookups made";
+	check.fragment = source.text;
+	linked = link_case(&check, &program);
+	free(source.text);
+	if (!linked)
+		return;
+	words = program.code[GLSL_STAGE_FRAGMENT];
+	count = program.words[GLSL_STAGE_FRAGMENT];
+	write_module("overload texture2D", GLSL_STAGE_FRAGMENT, words, count);
+	sampled = lookups(words, count);
+	refused = webgl_front_end(words, count, 1, 0);
+	report("overload: the shader's texture2D and the built-in's", sampled == 3U && refused == NULL, refused);
+	glsl_program_free(&program);
+}
+
+/* gl_MaxDrawBuffers is 1 in the old languages and 4 from OpenGL ES 3.00 and GLSL 1.30. */
+static void
+test_draw_buffers(
+	void)
+{
+	static const struct {
+		const char *name;
+		const char *head;
+		unsigned version;
+		unsigned buffers;
+	} cases[] = {
+		{ "1.00", FRAGMENT_HEADER, 100U, 1U },
+		{ "3.00", "#version 300 es\nprecision mediump float;\n", 300U, 4U },
+		{ "3.10", "#version 310 es\nprecision mediump float;\n", 310U, 4U },
+		{ "1.10", "#version 110\n", 110U, 1U },
+		{ "1.20", "#version 120\n", 120U, 1U },
+		{ "1.30", "#version 130\n", 130U, 4U },
+		{ "1.50", "#version 150\n", 150U, 4U },
+		{ "4.00", "#version 400\n", 400U, 4U },
+		{ "4.30", "#version 430\n", 430U, 4U },
+	};
+	struct source source;
+	char text[160];
+	char label[96];
+	char message[64];
+	size_t index;
+	unsigned buffers;
+
+	/* An array of gl_MaxDrawBuffers: its last element is in it, the one past it is not. */
+	for (index = 0U; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		buffers = cases[index].buffers;
+		source.text = NULL;
+		append(&source, cases[index].head);
+		snprintf(text, sizeof(text), "void main() { float a[gl_MaxDrawBuffers]; a[%u] = 1.0; }\n", buffers - 1U);
+		append(&source, text);
+		snprintf(label, sizeof(label), "draw buffers: %u in %s", buffers, cases[index].name);
+		expect_version(label, cases[index].version, source.text, NULL);
+
+		source.length = 0U;
+		append(&source, cases[index].head);
+		snprintf(text, sizeof(text), "void main() { float a[gl_MaxDrawBuffers]; a[%u] = 1.0; }\n", buffers);
+		append(&source, text);
+		snprintf(label, sizeof(label), "draw buffers: no more than %u in %s", buffers, cases[index].name);
+		snprintf(message, sizeof(message), "index %u is outside the %u elements", buffers, buffers);
+		expect_version(label, cases[index].version, source.text, message);
+		free(source.text);
+	}
 }
 
 #endif
