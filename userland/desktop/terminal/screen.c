@@ -66,6 +66,7 @@ static void screen_reverse_index(struct terminal_screen *screen);
 static void screen_scroll_up(struct terminal_screen *screen, unsigned top, unsigned bottom, unsigned count, int keep);
 static void screen_keep_line(struct terminal_screen *screen, unsigned row);
 static void screen_range_moved(struct terminal_screen *screen, unsigned top, unsigned bottom);
+static void screen_resize_grid(struct terminal_screen *screen, unsigned columns, unsigned rows);
 static void screen_shrink(struct terminal_screen *screen, unsigned rows);
 static void screen_grow(struct terminal_screen *screen, unsigned old_rows);
 static void screen_clear_grid(struct terminal_screen *screen);
@@ -149,13 +150,6 @@ terminal_screen_resize(
 	unsigned columns,
 	unsigned rows)
 {
-	static struct terminal_cell old[TERMINAL_MAX_COLUMNS * TERMINAL_MAX_ROWS];
-	unsigned old_columns;
-	unsigned old_rows;
-	unsigned copy_columns;
-	unsigned copy_rows;
-	unsigned row;
-
 	/* The new size, bounded like the first. */
 	if (columns == 0U)
 		columns = 1U;
@@ -170,51 +164,8 @@ terminal_screen_resize(
 	if (columns == screen->columns && rows == screen->rows)
 		return;
 
-	/* The top rows a lower grid pushes out, while the grid is still the old one. */
-	screen_shrink(screen, rows);
-
-	/* Keeps the old cells aside while the grid is laid out again. */
-	old_columns = screen->columns;
-	old_rows = screen->rows;
-	memcpy(old, screen->cells, (size_t)old_columns * old_rows * sizeof(old[0]));
-
-	/* Blanks the new grid. */
-	screen->columns = columns;
-	screen->rows = rows;
-	for (row = 0U; row < rows; row++)
-		screen_erase(screen, row, 0U, columns - 1U);
-
-	/* Copies back the part of the old grid that fits, row by row. */
-	copy_columns = columns;
-	if (old_columns < copy_columns)
-		copy_columns = old_columns;
-	copy_rows = rows;
-	if (old_rows < copy_rows)
-		copy_rows = old_rows;
-	for (row = 0U; row < copy_rows; row++)
-		memcpy(&screen->cells[row * columns], &old[row * old_columns], (size_t)copy_columns * sizeof(old[0]));
-
-	/* A higher grid takes rows back from the scrollback. */
-	screen_grow(screen, old_rows);
-
-	/* The cursor and the scrolling region stay inside the grid, and a wrap pending at the old margin is dropped. */
-	if (screen->cursor_column >= columns)
-		screen->cursor_column = columns - 1U;
-	if (screen->cursor_row >= rows)
-		screen->cursor_row = rows - 1U;
-	screen->wrap_pending = 0;
-	screen->scroll_top = 0U;
-	screen->scroll_bottom = rows - 1U;
-
-	/*
-	 * The rows were laid out again, so a range on them no longer names the
-	 * same text, and the view returns to the live screen.
-	 */
-	screen->range = 0;
-	screen->view = 0U;
-
-	/* The resized grid is drawn anew. */
-	screen->changed = 1;
+	/* Lays the screen shown out again in the new size. */
+	screen_resize_grid(screen, columns, rows);
 }
 
 /*
@@ -1167,6 +1118,67 @@ screen_scroll_down(
 	/* The rows that opened are blank. */
 	for (row = top; row < top + count; row++)
 		screen_erase(screen, row, 0U, screen->columns - 1U);
+}
+
+/* Lays one screen's cells out in a new size, keeping the cursor's row on it (columns and rows are bounded already). */
+static void
+screen_resize_grid(
+	struct terminal_screen *screen,
+	unsigned columns,
+	unsigned rows)
+{
+	static struct terminal_cell old[TERMINAL_MAX_COLUMNS * TERMINAL_MAX_ROWS];
+	unsigned old_columns;
+	unsigned old_rows;
+	unsigned copy_columns;
+	unsigned copy_rows;
+	unsigned row;
+
+	/* The top rows a lower grid pushes out, while the grid is still the old one. */
+	screen_shrink(screen, rows);
+
+	/* Keeps the old cells aside while the grid is laid out again. */
+	old_columns = screen->columns;
+	old_rows = screen->rows;
+	memcpy(old, screen->cells, (size_t)old_columns * old_rows * sizeof(old[0]));
+
+	/* Blanks the new grid. */
+	screen->columns = columns;
+	screen->rows = rows;
+	for (row = 0U; row < rows; row++)
+		screen_erase(screen, row, 0U, columns - 1U);
+
+	/* Copies back the part of the old grid that fits, row by row. */
+	copy_columns = columns;
+	if (old_columns < copy_columns)
+		copy_columns = old_columns;
+	copy_rows = rows;
+	if (old_rows < copy_rows)
+		copy_rows = old_rows;
+	for (row = 0U; row < copy_rows; row++)
+		memcpy(&screen->cells[row * columns], &old[row * old_columns], (size_t)copy_columns * sizeof(old[0]));
+
+	/* A higher grid takes rows back from the scrollback. */
+	screen_grow(screen, old_rows);
+
+	/* The cursor and the scrolling region stay inside the grid, and a wrap pending at the old margin is dropped. */
+	if (screen->cursor_column >= columns)
+		screen->cursor_column = columns - 1U;
+	if (screen->cursor_row >= rows)
+		screen->cursor_row = rows - 1U;
+	screen->wrap_pending = 0;
+	screen->scroll_top = 0U;
+	screen->scroll_bottom = rows - 1U;
+
+	/*
+	 * The rows were laid out again, so a range on them no longer names the
+	 * same text, and the view returns to the live screen.
+	 */
+	screen->range = 0;
+	screen->view = 0U;
+
+	/* The resized grid is drawn anew. */
+	screen->changed = 1;
 }
 
 /*
