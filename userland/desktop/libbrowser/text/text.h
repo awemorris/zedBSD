@@ -825,6 +825,8 @@ int text_face_inks(const struct text_system *system, int face);
 int text_system_open(struct text_system *system, const struct text_font_paths *paths);
 int text_system_open_with(struct text_system *system, const struct text_font_paths *paths, const struct text_font_companions *companions);
 const char *text_default_path(int face);
+int text_local_font(const uint16_t *name, size_t length, const char **path);
+int text_local_bytes(const char *path, struct text_bytes **bytes);
 void text_system_close(struct text_system *system);
 void text_small_font(const struct text_font *font, struct text_font *small);
 uint32_t text_glyph_small(const struct text_font *font, uint32_t character);

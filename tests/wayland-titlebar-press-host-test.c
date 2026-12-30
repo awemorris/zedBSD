@@ -163,6 +163,7 @@ TEST_TAKES_NOTHING(kwl_popup_button)
 TEST_TAKES_NOTHING(kwl_power_dialog_button)
 TEST_TAKES_NOTHING(kwl_power_menu_button)
 TEST_TAKES_NOTHING(kwl_status_panel_button)
+TEST_TAKES_NOTHING(kwl_record_panel_button)
 TEST_TAKES_NOTHING(kwl_switch_button)
 TEST_TAKES_NOTHING(kwl_volume_button)
 TEST_TAKES_NOTHING(kwl_admin_ask_key)
@@ -183,6 +184,7 @@ TEST_TAKES_NOTHING(kwl_power_dialog_key)
 TEST_TAKES_NOTHING(kwl_switch_key)
 TEST_TAKES_NOTHING(kwl_volume_key)
 TEST_TAKES_NOTHING(kwl_status_panel_key)
+TEST_TAKES_NOTHING(kwl_record_panel_key)
 TEST_TAKES_NOTHING(kwl_notify_log_key)
 TEST_TAKES_NOTHING(kwl_apps_bar_key)
 TEST_TAKES_NOTHING(kwl_edit_key)
@@ -195,6 +197,10 @@ int kwl_network_is_open(void) { return 0; }
 int kwl_power_menu_is_open(void) { return 0; }
 int kwl_status_panel_is_open(void) { return 0; }
 int kwl_volume_is_open(void) { return 0; }
+int kwl_record_panel_is_open(void) { return 0; }
+int kwl_record_panel_showing(void) { return 0; }
+int kwl_record_panel_motion(struct kwl_server *server) { (void)server; return 0; }
+void kwl_record_panel_draw(struct kwl_server *server, struct kwl_list *command) { (void)server; (void)command; }
 int kwl_toplevel_button(struct kwl_server *server, uint32_t state) { (void)server; (void)state; return 0; }
 int kwl_arrange_move_end(struct kwl_server *server) { (void)server; return 0; }
 float kwl_home_progress(struct kwl_server *server) { (void)server; return 0.0f; }
