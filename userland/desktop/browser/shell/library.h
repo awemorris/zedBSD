@@ -33,11 +33,12 @@
 enum shell_library_answer_kind {
 	SHELL_LIBRARY_HISTORY,		/* a load: list is the taker's */
 	SHELL_LIBRARY_ERASED,		/* an erase: removed, and error */
-	SHELL_LIBRARY_BOOKMARKS		/* a load or a change of the bookmarks: bookmarks is the taker's */
+	SHELL_LIBRARY_BOOKMARKS,	/* a load or a change of the bookmarks: bookmarks is the taker's */
+	SHELL_LIBRARY_EXPORTED		/* the bookmarks written to a file the person chose: error, and ticket */
 };
 
 /*
- * One finished load, erase or change; a history load's list is released with
+ * One finished load, erase, change, import or export; a history load's list is released with
  * history_release, and the bookmarks with bookmark_release (both may be called
  * on what an answer of another kind holds).  A change that failed gives no
  * bookmarks.
@@ -50,6 +51,9 @@ struct shell_library_answer {
 	int changed;			/* the bookmarks came of a change */
 	uint32_t made;			/* the id a change's addition made, or 0 */
 	uint32_t ticket;		/* the number a change was asked with, or 0 */
+	int import;			/* the change was the reading of a file (changed is set too) */
+	enum bookmark_import outcome;	/* how that reading went */
+	size_t imported;		/* the pages it put in */
 	struct bookmark_list bookmarks;
 };
 
@@ -86,13 +90,28 @@ int shell_library_bookmarks(struct shell_library *library);
 int shell_library_change(struct shell_library *library, const struct bookmark_change *change, uint32_t ticket);
 
 /*
+ * Asks to read another browser's file of bookmarks at path into a new folder
+ * of the root named folder; now_ms is the moment of what the file gives none.
+ * The answer is a change's (SHELL_LIBRARY_BOOKMARKS) with import set.  Returns
+ * 0 or an errno.
+ */
+int shell_library_import(struct shell_library *library, const char *path, const char *folder, int64_t now_ms, uint32_t ticket);
+
+/*
+ * Asks to write the bookmarks as they are in their file to the file at path, in
+ * the form other browsers read; the answer is SHELL_LIBRARY_EXPORTED.  Returns
+ * 0 or an errno.
+ */
+int shell_library_export(struct shell_library *library, const char *path, uint32_t ticket);
+
+/*
  * Gives a number for a library's window to ask its changes with, another at
  * each call, so that an answer to a window now closed is not taken for a new
  * one's; 0 with no library.  Called on the window's thread.
  */
 uint32_t shell_library_ticket(struct shell_library *library);
 
-/* Tells whether an answer is of a change asked with ticket. */
+/* Tells whether an answer is of a change or an export asked with ticket. */
 int shell_library_answers(const struct shell_library_answer *answer, uint32_t ticket);
 
 /* Takes the oldest answer: 1 with *answer, 0 when none waits. */
