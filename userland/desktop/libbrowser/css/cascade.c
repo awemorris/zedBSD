@@ -8873,6 +8873,7 @@ cascade_compute(
 		style->font_stretch = parent->font_stretch;
 		style->font_non_shorthand = parent->font_non_shorthand;
 		style->font_kerning = parent->font_kerning;
+		style->font_east_asian_proportional = parent->font_east_asian_proportional;
 		style->font_feature_settings = parent->font_feature_settings;
 		style->font_variation_settings = parent->font_variation_settings;
 		style->font_adjust_metric = parent->font_adjust_metric;
@@ -27137,6 +27138,7 @@ cascade_apply(
 		if (value->kind == CSS_VALUE_INHERIT && property == CSS_PROP_CONTENT) {
 			style->content_kind = CSS_CONTENT_NONE;
 			style->content = NULL;
+			style->content_none = 0;
 			return;
 		}
 
@@ -27581,6 +27583,11 @@ cascade_apply(
 			style->font_variation_settings = value->ident;
 		else if (property == CSS_PROP_FONT_SIZE_ADJUST)
 			cascade_font_adjust(engine, style, value);
+		else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
+			style->font_east_asian_proportional = 0;
+			if ((value->keyword & 2) != 0)
+				style->font_east_asian_proportional = 1;
+		}
 		break;
 	}
 	case CSS_PROP_FONT_FAMILY:
@@ -28468,9 +28475,10 @@ cascade_apply(
 		/* The alignment is set. */
 		break;
 	case CSS_PROP_CONTENT:
-		/* A list of items, or none (normal and none). */
+		/* A list of items, or none (normal and none, which are told apart for a ::marker). */
 		style->content_kind = CSS_CONTENT_NONE;
 		style->content = NULL;
+		style->content_none = value->kind == CSS_VALUE_KEYWORD && value->keyword == 1;
 		if (value->kind == CSS_VALUE_CONTENT) {
 			/* Kept in the engine's arena: the declaration's own arena may end with this cascade. */
 			style->content = cascade_keep_content(engine, value->content, style->font_size);
@@ -28622,6 +28630,7 @@ cascade_inherit(
 	case CSS_PROP_CONTENT:
 		style->content_kind = parent->content_kind;
 		style->content = parent->content;
+		style->content_none = parent->content_none;
 		break;
 	case CSS_PROP_QUOTES:
 		style->quotes = parent->quotes;
@@ -29146,6 +29155,8 @@ cascade_inherit(
 		else if (property == CSS_PROP_FONT_SIZE_ADJUST) {
 			style->font_adjust_metric = parent->font_adjust_metric;
 			style->font_adjust = parent->font_adjust;
+		} else if (property == CSS_PROP_FONT_VARIANT_EAST_ASIAN) {
+			style->font_east_asian_proportional = parent->font_east_asian_proportional;
 		}
 
 		break;

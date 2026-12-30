@@ -66,6 +66,8 @@ static void screen_reverse_index(struct terminal_screen *screen);
 static void screen_scroll_up(struct terminal_screen *screen, unsigned top, unsigned bottom, unsigned count, int keep);
 static void screen_keep_line(struct terminal_screen *screen, unsigned row);
 static void screen_range_moved(struct terminal_screen *screen, unsigned top, unsigned bottom);
+static void screen_shrink(struct terminal_screen *screen, unsigned rows);
+static void screen_grow(struct terminal_screen *screen, unsigned old_rows);
 static void screen_clear_grid(struct terminal_screen *screen);
 static void screen_scroll_down(struct terminal_screen *screen, unsigned top, unsigned bottom, unsigned count);
 static void screen_utf8(struct terminal_screen *screen, unsigned char byte);
@@ -136,7 +138,10 @@ terminal_screen_set_ambiguous_wide(
 }
 
 /*
- * Gives the grid a new size, keeping the cells at the top left that still fit.
+ * Gives the grid a new size.  The cursor's row stays on the grid: the rows a
+ * lower grid has no room for go to the scrollback, and a higher one takes
+ * them back when the text reached its last row.  A row's cells past a
+ * narrower grid's edge are lost.
  */
 void
 terminal_screen_resize(
@@ -165,6 +170,9 @@ terminal_screen_resize(
 	if (columns == screen->columns && rows == screen->rows)
 		return;
 
+	/* The top rows a lower grid pushes out, while the grid is still the old one. */
+	screen_shrink(screen, rows);
+
 	/* Keeps the old cells aside while the grid is laid out again. */
 	old_columns = screen->columns;
 	old_rows = screen->rows;
@@ -185,6 +193,9 @@ terminal_screen_resize(
 		copy_rows = old_rows;
 	for (row = 0U; row < copy_rows; row++)
 		memcpy(&screen->cells[row * columns], &old[row * old_columns], (size_t)copy_columns * sizeof(old[0]));
+
+	/* A higher grid takes rows back from the scrollback. */
+	screen_grow(screen, old_rows);
 
 	/* The cursor and the scrolling region stay inside the grid, and a wrap pending at the old margin is dropped. */
 	if (screen->cursor_column >= columns)
@@ -1025,6 +1036,7 @@ screen_mode(
 			screen->bracketed_paste = set;
 		} else if (screen->private_mode == '?' && (value == 1049 || value == 47 || value == 1047)) {
 			screen_clear_grid(screen);
+			screen->alternate = set;
 		}
 	}
 }
@@ -1201,6 +1213,82 @@ screen_keep_line(
 	oldest = screen->scrolled - screen->history_count;
 	if (screen->range && screen->range_from[1] < oldest)
 		screen->range = 0;
+}
+
+/*
+ * Scrolls the grid up before it gets lower, until the cursor's row is
+ * within the new number of rows.  The rows that leave the top go to the
+ * scrollback, except a program's on the alternate screen, which draws its
+ * screen again itself.
+ */
+static void
+screen_shrink(
+	struct terminal_screen *screen,
+	unsigned rows)
+{
+	unsigned count;
+
+	/* The program of the alternate screen draws again; a cursor that stays inside needs no scroll. */
+	if (screen->alternate || screen->cursor_row < rows)
+		return;
+
+	/* The rows above that have no room any more. */
+	count = screen->cursor_row + 1U - rows;
+	screen_scroll_up(screen, 0U, screen->rows - 1U, count, 1);
+
+	/* The cursor, and the place saved for it, stay on their text. */
+	screen->cursor_row -= count;
+	if (screen->saved_row >= count)
+		screen->saved_row -= count;
+	else
+		screen->saved_row = 0U;
+}
+
+/*
+ * Takes the scrollback's newest rows back at the top of a grid that has
+ * just become higher than old_rows, when the text reached the old grid's
+ * last row; the rows added at the bottom would be empty under it otherwise.
+ */
+static void
+screen_grow(
+	struct terminal_screen *screen,
+	unsigned old_rows)
+{
+	const struct terminal_cell *kept;
+	unsigned count;
+	unsigned row;
+	unsigned slot;
+
+	/* Only under text that reached the last row, and never a program's alternate screen. */
+	if (screen->alternate || screen->rows <= old_rows || screen->cursor_row + 1U < old_rows)
+		return;
+
+	/* As many rows as were added and the scrollback has. */
+	count = screen->rows - old_rows;
+	if (count > screen->history_count)
+		count = screen->history_count;
+	if (count == 0U)
+		return;
+
+	/* The rows on the grid move down, dropping the range as the resize does. */
+	screen_scroll_down(screen, 0U, screen->rows - 1U, count);
+
+	/* The newest rows of the scrollback, the oldest of them at the top. */
+	for (row = 0U; row < count; row++) {
+		slot = (screen->history_first + screen->history_count - count + row) % TERMINAL_HISTORY;
+		kept = &screen->history[(size_t)slot * TERMINAL_MAX_COLUMNS];
+		memcpy(terminal_screen_cell(screen, 0U, row), kept, (size_t)screen->columns * sizeof(*kept));
+	}
+
+	/* They are the scrollback's no more, and every line keeps its number. */
+	screen->history_count -= count;
+	screen->scrolled -= count;
+
+	/* The cursor, and the place saved for it, stay on their text. */
+	screen->cursor_row += count;
+	screen->saved_row += count;
+	if (screen->saved_row >= screen->rows)
+		screen->saved_row = screen->rows - 1U;
 }
 
 /*

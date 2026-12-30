@@ -420,6 +420,53 @@ notes_document_remove_page(
 }
 
 /*
+ * Puts a page that was taken out back before the page at an index, with
+ * everything drawn on it.
+ *
+ * The journal's record of an added page is a blank one, so the journal is
+ * written anew from the document with the page in it instead.  The document
+ * owns the page afterwards.  Returns 0, or an errno value with the document
+ * as it was (EINVAL, ENOMEM, or the journal's failure).
+ */
+int
+notes_document_restore_page(
+	struct notes_document *document,
+	size_t index,
+	struct notes_page *page)
+{
+	int error;
+
+	/* An index past the end names no place. */
+	if (index > document->page_count)
+		return EINVAL;
+
+	/* Room for one more page. */
+	error = grow((void **)&document->pages, &document->page_capacity, document->page_count + 1U, sizeof(document->pages[0]));
+	if (error != 0)
+		return error;
+
+	/* Moves the later pages up and puts the page in. */
+	memmove(&document->pages[index + 1U], &document->pages[index], (document->page_count - index) * sizeof(document->pages[0]));
+	document->pages[index] = page;
+	document->page_count++;
+
+	/* The journal holds the document with the page, or the page comes out again. */
+	if (document->journal != NULL) {
+		error = notes_journal_rewrite(document->journal, document);
+		if (error != 0) {
+			memmove(&document->pages[index], &document->pages[index + 1U], (document->page_count - index - 1U) * sizeof(document->pages[0]));
+			document->page_count--;
+			return error;
+		}
+	}
+
+	/* Succeeded: the document changed since its last save, and the pages moved. */
+	document->dirty = 1;
+	document->reshaped++;
+	return 0;
+}
+
+/*
  * Inserts a stroke on a page before the stroke at a place (the count appends).
  *
  * The primitive change: logged, applied, and not entered in the history.
@@ -642,6 +689,48 @@ notes_document_add_page(
 	}
 
 	/* Succeeded: the page is in the document. */
+	return 0;
+}
+
+/*
+ * Deletes a page Notes made, as a change the user can undo.
+ *
+ * The last page of a notebook stays, and so does a page of the PDF the
+ * notebook writes on (that PDF is never rewritten).  Returns 0, EINVAL for
+ * such a page, ENOMEM, or EIO when the journal could not log it.
+ */
+int
+notes_document_delete_page(
+	struct notes_document *document,
+	size_t index)
+{
+	struct notes_page *page;
+	struct notes_undo *entry;
+	int error;
+
+	/* A page Notes made, not the only one. */
+	if (index >= document->page_count || document->page_count < 2U)
+		return EINVAL;
+	if (document->pages[index]->origin != NOTES_ORIGIN_NEW)
+		return EINVAL;
+
+	/* The history's entry. */
+	error = undo_push(document, NOTES_UNDO_REMOVE_PAGE, index);
+	if (error != 0)
+		return error;
+
+	/* Takes the page out; the journal logs it first. */
+	page = notes_document_remove_page(document, index);
+	if (page == NULL) {
+		document->undo_done--;
+		document->undo_count--;
+		return EIO;
+	}
+
+	/* Succeeded: the history holds the page. */
+	entry = &document->undo[document->undo_done - 1U];
+	entry->page_held = page;
+	entry->owned = 1;
 	return 0;
 }
 
@@ -1346,6 +1435,14 @@ undo_revert(
 		entry->page_held = page;
 		entry->owned = 1;
 		break;
+	case NOTES_UNDO_REMOVE_PAGE:
+		/* The deleted page goes back with all on it. */
+		error = notes_document_restore_page(document, entry->page, entry->page_held);
+		if (error != 0)
+			return error;
+		entry->page_held = NULL;
+		entry->owned = 0;
+		break;
 	case NOTES_UNDO_ERASE_PARTS:
 		/* The cuts' changes, the last first: each piece comes off, each cut stroke goes back to its place. */
 		index = entry->count;
@@ -1386,6 +1483,7 @@ undo_apply(
 	struct notes_undo *entry)
 {
 	struct notes_stroke *stroke;
+	struct notes_page *page;
 	size_t place;
 	size_t index;
 	int error;
@@ -1420,6 +1518,14 @@ undo_apply(
 			return error;
 		entry->page_held = NULL;
 		entry->owned = 0;
+		break;
+	case NOTES_UNDO_REMOVE_PAGE:
+		/* The page comes out again, and the entry holds it. */
+		page = notes_document_remove_page(document, entry->page);
+		if (page == NULL)
+			return EIO;
+		entry->page_held = page;
+		entry->owned = 1;
 		break;
 	case NOTES_UNDO_ERASE_PARTS:
 		/* The cuts' changes again, in order: each cut stroke comes off, each piece goes to its place. */
