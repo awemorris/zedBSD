@@ -308,6 +308,7 @@ static int sheets_parse(struct page *page, struct page_sheet *entry, const unsig
 static int sheets_share(struct page *page, struct page_sheet *entry, const unsigned char *bytes, size_t length);
 static int sheets_same_base(const struct page_sheet *candidate, const char *location);
 static int sheets_resolve_url(void *context, const struct vm_string *url, struct vm_string **resolved);
+static int sheets_resolve_urls(struct sheets_resolving *resolving, struct css_sheet *sheet);
 static void sheets_arrived(void *context, struct net_request *request);
 static int sheets_request(struct page *page, struct page_sheet *entry);
 static int sheets_read_blob(struct page *page, struct page_sheet *entry);
@@ -1059,7 +1060,7 @@ sheets_style_entry(
 			resolving.page = page;
 			resolving.location = entry->style_base;
 			resolving.fragment = 0;
-			error = css_sheet_resolve_urls(entry->sheet, sheets_resolve_url, &resolving);
+			error = sheets_resolve_urls(&resolving, entry->sheet);
 			if (error != 0) {
 				/* A partly resolved sheet must not be published after an asynchronous failure. */
 				css_sheet_destroy(entry->sheet);
@@ -2808,7 +2809,7 @@ sheets_resolve_sheet(
 	resolving.page = page;
 	resolving.location = sheets_base_url(entry);
 	resolving.fragment = 0;
-	error = css_sheet_resolve_urls(entry->sheet, sheets_resolve_url, &resolving);
+	error = sheets_resolve_urls(&resolving, entry->sheet);
 	if (error != 0) {
 		/* A partly resolved sheet must not be published after an asynchronous failure. */
 		css_sheet_destroy(entry->sheet);
@@ -2895,6 +2896,31 @@ sheets_same_base(
 	return memcmp(base, location, length) == 0;
 }
 
+/* Resolves a URL a var() value ends with against the base of the declaration that used var(), as an atom (EINVAL: as written). */
+int
+page_style_base_url(
+	void *context,
+	const struct vm_string *base,
+	const struct vm_string *url,
+	struct vm_string **resolved)
+{
+	struct sheets_resolving resolving;
+	struct wb_buffer location;
+	int error;
+
+	/* The base as the location of a sheet, which its URLs are resolved against. */
+	wb_buffer_init(&location);
+	error = vm_string_to_utf8(base, &location);
+	if (error == 0) {
+		resolving.page = context;
+		resolving.location = wb_buffer_string(&location);
+		resolving.fragment = 0;
+		error = sheets_resolve_url(&resolving, url, resolved);
+	}
+	wb_buffer_release(&location);
+	return error;
+}
+
 /* Resolves a URL of an element's style attribute against the base URL of the epoch it was set in, as an atom (EINVAL: as written). */
 int
 page_style_url(
@@ -2936,7 +2962,7 @@ page_sheets_resolve_for_element(
 	resolving.page = page;
 	resolving.location = base;
 	resolving.fragment = 0;
-	return css_sheet_resolve_urls(sheet, sheets_resolve_url, &resolving);
+	return sheets_resolve_urls(&resolving, sheet);
 }
 
 /* Resolves a URL of an external sheet against the sheet's base URL, as an atom. */
@@ -3003,6 +3029,37 @@ sheets_resolve_url(
 
 	/* Succeeded: the URL is absolute. */
 	return 0;
+}
+
+/*
+ * Resolves a sheet's URLs against the location resolving names, which the
+ * sheet's var() and custom declarations keep, as an atom, for the URLs
+ * their values end with.
+ */
+static int
+sheets_resolve_urls(
+	struct sheets_resolving *resolving,
+	struct css_sheet *sheet)
+{
+	struct wb_units units;
+	struct vm_string *base;
+	int error;
+
+	/* The location as an atom; one that does not decode leaves those URLs to the element's base. */
+	base = NULL;
+	wb_units_init(&units);
+	error = wb_utf8_to_units((const unsigned char *)resolving->location, strlen(resolving->location), &units);
+	if (error == 0) {
+		base = vm_atom_from_units(resolving->page->heap, units.data, units.length);
+		if (base == NULL)
+			error = ENOMEM;
+	}
+	wb_units_release(&units);
+	if (error == ENOMEM)
+		return error;
+
+	/* The sheet's own URLs. */
+	return css_sheet_resolve_urls(sheet, base, sheets_resolve_url, resolving);
 }
 
 /*
@@ -6104,7 +6161,7 @@ sheets_edited_entry(
 	if (error == 0) {
 		resolving.page = page;
 		resolving.location = entry->base;
-		error = css_sheet_resolve_urls(entry->sheet, sheets_resolve_url, &resolving);
+		error = sheets_resolve_urls(&resolving, entry->sheet);
 		if (error != 0) {
 			css_sheet_destroy(entry->sheet);
 			entry->sheet = NULL;
@@ -6164,7 +6221,7 @@ sheets_add_edited_owned(
 	resolving.page = page;
 	resolving.location = location;
 	resolving.fragment = 0;
-	error = css_sheet_resolve_urls(sheet, sheets_resolve_url, &resolving);
+	error = sheets_resolve_urls(&resolving, sheet);
 	if (error != 0) {
 		css_sheet_destroy(sheet);
 		return error == ENOMEM ? error : 0;

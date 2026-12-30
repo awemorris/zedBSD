@@ -1089,6 +1089,11 @@ struct css_declaration {
 	int scheme_colors;
 	/* Nonzero for a pending declaration parsed in quirks mode, so var() substitution re-parses it in quirks mode. */
 	int quirks;
+	/*
+	 * The absolute URL of where a pending or custom declaration was written (an atom), which the URLs its value ends with are
+	 * resolved by; NULL: the element's own base.  Only those two kinds read it.
+	 */
+	struct vm_string *base;
 };
 
 /*

@@ -367,6 +367,7 @@ static int parser_initial_computed(struct wb_arena *arena, struct css_property_r
 static int parser_resolve_property_initial(struct css_sheet *sheet, struct css_property_rule *rule, css_url_resolver resolve, void *context);
 static int parser_resolve_image_set(struct css_image_set *set, css_url_resolver resolve, void *context);
 static int parser_resolve_declaration(struct css_declaration *declaration, css_url_resolver resolve, void *context);
+static void parser_keep_base(struct css_declaration *declaration, struct vm_string *base);
 static size_t parser_component_span(const struct css_token *tokens, size_t count);
 static int parser_ident_disallowed_custom(const struct css_token *token);
 static int parser_color_with_current(const struct css_token *tokens, size_t count, int *matched_out);
@@ -1331,6 +1332,7 @@ parser_resolve_declaration(
 {
 	struct css_value *item;
 	struct css_declared_filter *filter;
+	struct css_cursor_images *cursors;
 	struct vm_string *resolved;
 	size_t entry;
 	int error;
@@ -1376,6 +1378,21 @@ parser_resolve_declaration(
 				return error;
 			if (error == 0)
 				declaration->value.content->items[entry].text = resolved;
+		}
+		return 0;
+	}
+
+	/* A cursor carries a URL for each of its images. */
+	if (declaration->value.kind == CSS_VALUE_CURSOR && declaration->value.cursor_images != NULL) {
+		cursors = (struct css_cursor_images *)(uintptr_t)declaration->value.cursor_images;
+		for (entry = 0; entry < cursors->count && entry < CSS_CURSOR_IMAGES; entry++) {
+			if (cursors->urls[entry] == NULL)
+				continue;
+			error = resolve(context, cursors->urls[entry], &resolved);
+			if (error == ENOMEM)
+				return error;
+			if (error == 0)
+				cursors->urls[entry] = resolved;
 		}
 		return 0;
 	}
@@ -1427,11 +1444,13 @@ parser_resolve_declaration(
 /*
  * Resolves every URL the sheet's declarations name (those of its keyframes too, and its imports)
  * with the caller's resolver, so that they no longer depend on where the
- * sheet came from.
+ * sheet came from.  A declaration whose value is known only per element (one
+ * with var(), and a custom property) keeps base for that time.
  */
 int
 css_sheet_resolve_urls(
 	struct css_sheet *sheet,
+	struct vm_string *base,
 	css_url_resolver resolve,
 	void *context)
 {
@@ -1445,6 +1464,7 @@ css_sheet_resolve_urls(
 	/* The declarations of every rule. */
 	for (rule = 0; rule < sheet->rule_count; rule++) {
 		for (position = 0; position < sheet->rules[rule].declaration_count; position++) {
+			parser_keep_base(&sheet->rules[rule].declarations[position], base);
 			error = parser_resolve_declaration(&sheet->rules[rule].declarations[position], resolve, context);
 			if (error != 0)
 				return error;
@@ -1456,6 +1476,7 @@ css_sheet_resolve_urls(
 		for (entry = 0; entry < sheet->keyframes[rule].frame_count; entry++) {
 			frame = &sheet->keyframes[rule].frames[entry];
 			for (position = 0; position < frame->declaration_count; position++) {
+				parser_keep_base(&frame->declarations[position], base);
 				error = parser_resolve_declaration(&frame->declarations[position], resolve, context);
 				if (error != 0)
 					return error;
@@ -1492,6 +1513,17 @@ css_sheet_resolve_urls(
 
 	/* Succeeded: the URLs are resolved. */
 	return 0;
+}
+
+/* Keeps where a declaration was written when its value is known only per element. */
+static void
+parser_keep_base(
+	struct css_declaration *declaration,
+	struct vm_string *base)
+{
+	/* Only a var() declaration and a custom property end with values resolved later. */
+	if (declaration->property == CSS_PROP_PENDING || declaration->property == CSS_PROP_CUSTOM)
+		declaration->base = base;
 }
 
 /* Resolves relative <url> and <image> tokens inside a registered property's initial value. */
