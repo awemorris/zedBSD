@@ -1364,6 +1364,68 @@ test_leave(void)
 	check_booted(2, "rootpart=PARTUUID=" TEXT_A);
 }
 
+/* Paints what the firmware left on the screen before the loader ran. */
+static void
+paint_firmware_picture(void)
+{
+	size_t index;
+
+	for (index = 0; index < (size_t)mode_info.HorizontalResolution * mode_info.VerticalResolution; index++)
+		screen[index] = 0x00c0d0e0U ^ (uint32_t)(index % 251U);
+	memcpy(expected_screen, screen, sizeof(screen));
+}
+
+static int
+screen_is_black(void)
+{
+	size_t index;
+
+	for (index = 0; index < (size_t)mode_info.HorizontalResolution * mode_info.VerticalResolution; index++) {
+		if (screen[index] != 0U)
+			return 0;
+	}
+	return 1;
+}
+
+#define FIRMWARE_LOGO_TEXT USUAL "kmsg=quiet\nlogo=firmware\n"
+
+/* logo=firmware: the picture stays through a usual start, and is black after the menu. */
+static void
+test_firmware_logo(void)
+{
+	case_name = "firmware logo, no key";
+	world_reset();
+	set_text("zedbsd.cfg", FIRMWARE_LOGO_TEXT);
+	paint_firmware_picture();
+	run(5000);
+	check_booted(1, "logo=firmware");
+	check(memcmp(screen, expected_screen, (size_t)mode_info.HorizontalResolution * mode_info.VerticalResolution * 4U) == 0,
+	      "the firmware's picture is left");
+	check(console_used == 0U, "no text was written");
+
+	case_name = "firmware logo, Esc from the menu";
+	world_reset();
+	set_text("zedbsd.cfg", FIRMWARE_LOGO_TEXT);
+	paint_firmware_picture();
+	KEY_PLAIN(10);
+	KEY_ESC(20);
+	run(5000);
+	check_booted(1, "logo=firmware");
+	check(screen_is_black(), "the screen is black after the menu");
+
+	case_name = "firmware logo, booted from the menu";
+	world_reset();
+	set_text("zedbsd.cfg", FIRMWARE_LOGO_TEXT);
+	paint_firmware_picture();
+	KEY_PLAIN(10);
+	KEY_DOWN(20);
+	KEY_UP(30);
+	KEY_ENTER(40);
+	run(5000);
+	check_booted(1, "logo=firmware");
+	check(screen_is_black(), "the screen is black after the menu");
+}
+
 static void
 test_pictures(void)
 {
@@ -1833,6 +1895,7 @@ main(int argc, char **argv)
 	test_choices();
 	test_time();
 	test_leave();
+	test_firmware_logo();
 	test_pictures();
 	test_refusals();
 	test_sizes();

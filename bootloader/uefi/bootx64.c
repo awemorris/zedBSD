@@ -63,6 +63,9 @@
 /* The most keys one look at the keyboard takes. */
 #define TYPED_KEYS_MAX			64U
 
+/* The logo= word that keeps the picture the firmware left instead of naming a file. */
+#define LOGO_FIRMWARE			"firmware"
+
 /* The colour of the screen under a boot without a logo. */
 #define SCREEN_BLACK			0x000000U
 
@@ -142,6 +145,12 @@ struct loader_context {
 
 	/* The progress text is kept back; console_flush() writes it out and lets it flow. */
 	int quiet_console;
+
+	/*
+	 * Text or the boot menu was drawn on the screen, so the picture the
+	 * firmware left there (logo=firmware) is no longer whole.
+	 */
+	int screen_used;
 
 	/* The boot keys (Ctrl, Shift) read from the firmware while the loader runs. */
 	struct zbl_uefi_boot_keys keys;
@@ -396,6 +405,7 @@ static void __attribute__((noreturn)) fail_boot_allocations(struct loader_contex
 static int framebuffer_from_gop(EFI_GRAPHICS_OUTPUT_PROTOCOL *gop, struct zbl6_framebuffer *framebuffer, struct zbl_uefi_framebuffer_mapping *mapping);
 static int token_is(const char *text, size_t length, const char *literal);
 static int kernel_placement_parse(const char *text, size_t length, struct kernel_placement_policy *policy);
+static int logo_is_firmware(const char *path);
 static int show_logo(struct loader_context *context, struct discovered_volume *discovered, const struct zbl_uefi_kern_config *configuration, const struct zbl6_framebuffer *framebuffer);
 static EFI_STATUS apply_boot_keys(struct loader_context *context, struct zbl_uefi_kern_config *configuration, unsigned held);
 static void notice_boot_keys(struct loader_context *context, const struct zbl_uefi_kern_config *configuration, unsigned held);
@@ -493,6 +503,7 @@ efi_main(
 	context.system = system;
 	context.boot = system->BootServices;
 	context.quiet_console = 1;
+	context.screen_used = 0;
 	context.wait_seconds = ZBL_CONFIG_WAIT_DEFAULT;
 	context.runtime_pool = 0;
 	context.runtime_pool_pages = 0;
@@ -1086,8 +1097,9 @@ read_typed_keys(
  * When there is no video=, a boot with Ctrl held wishes for 640x480, where
  * the early console's 80 columns fill the screen.  Any other boot wishes for
  * the monitor's own size from its EDID, and, when the firmware has no EDID
- * or no mode that fits, a boot with a logo (logo=) for the GOP's 1920x1080,
- * the boot splash's size.
+ * or no mode that fits, a boot with a logo file (logo=PATH) for the GOP's
+ * 1920x1080, the boot splash's size.  logo=firmware asks for no size, as
+ * changing the mode would clear the firmware's picture.
  */
 static EFI_STATUS
 prepare_screen(
@@ -1107,6 +1119,7 @@ prepare_screen(
 	UINT32 monitor_height;
 	int monitor_known;
 	int logo_named;
+	int firmware_logo;
 	int gop_vertical;
 	int usable;
 
@@ -1115,6 +1128,11 @@ prepare_screen(
 				   logo_path,
 				   sizeof(logo_path));
 
+	/* A logo file is what asks for the splash's size. */
+	firmware_logo = 0;
+	if (logo_named > 0)
+		firmware_logo = logo_is_firmware(logo_path);
+
 	/* Chooses the mode to wish for when video= names none. */
 	monitor_width = 0U;
 	monitor_height = 0U;
@@ -1122,7 +1140,7 @@ prepare_screen(
 		/* Ctrl: the kernel messages are read on screen. */
 		wish_width = TEXT_MODE_WIDTH;
 		wish_height = TEXT_MODE_HEIGHT;
-	} else if (logo_named > 0) {
+	} else if (logo_named > 0 && !firmware_logo) {
 		gop_vertical = (gop != 0 && gop->Mode != 0 && gop->Mode->Info != 0 &&
 				gop->Mode->Info->VerticalResolution > gop->Mode->Info->HorizontalResolution);
 		if (gop_vertical) {
@@ -1284,6 +1302,7 @@ run_menu(
 
 	/* Text printed while the menu is up would draw over it. */
 	context->quiet_console = 1;
+	context->screen_used = 1;
 	byte_copy(&started_configuration, configuration, sizeof(*configuration));
 	byte_copy(&started_root_files, &discovered->root_files, sizeof(started_root_files));
 
@@ -1588,6 +1607,9 @@ console_ascii(
 	if (context->system->ConOut == 0 ||
 	    context->system->ConOut->OutputString == 0)
 		return;
+
+	/* The text draws over what is on the screen. */
+	context->screen_used = 1;
 
 	/* Converts the string to UTF-16 with CRLF line ends, writing out each full buffer. */
 	while (*string != 0) {
@@ -3639,7 +3661,9 @@ kernel_placement_parse(
  * Draws the boot logo zedbsd.cfg names (logo=PATH on the selected volume).
  *
  * Returns 1 when the logo is on the screen.  A missing or unreadable logo
- * is not an error: the boot goes on without it.
+ * is not an error: the boot goes on without it.  logo=firmware reads no
+ * file: the firmware's own picture is the logo while nothing else has been
+ * drawn over it.
  */
 static int
 show_logo(
@@ -3672,6 +3696,10 @@ show_logo(
 	/* There is no logo to draw. */
 	if (found <= 0)
 		return 0;
+
+	/* The firmware's picture is already there, unless something was drawn over it. */
+	if (logo_is_firmware(path))
+		return !context->screen_used;
 
 	/*
 	 * Selects logovert.ppm for a portrait (vertical) display, or logo.ppm
@@ -3725,6 +3753,24 @@ show_logo(
 
 	/* Reports whether the logo is on the screen. */
 	return drawn;
+}
+
+/* Reports whether a logo= path is the word that keeps the firmware's picture. */
+static int
+logo_is_firmware(
+	const char *path)
+{
+	size_t length;
+	int same;
+
+	/* Measures the path, which zbl_logo_path() ended with a NUL. */
+	length = 0U;
+	while (path[length] != '\0')
+		length++;
+
+	/* Compares it with the reserved word. */
+	same = token_is(path, length, LOGO_FIRMWARE);
+	return same;
 }
 
 /* Rewrites the boot parameters for the boot keys held so far. */
