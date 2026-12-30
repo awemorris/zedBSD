@@ -436,6 +436,14 @@ test_marks(
 	test_check("P ends the row", test_wrap_of(0U) == TERMINAL_WRAP_NONE);
 
 	test_init(10U, 5U);
+	test_write("abcdefghijX\x1b[1;2H\x1b[@");
+	test_check("@ pushes the row's end off and ends the row", test_wrap_of(0U) == TERMINAL_WRAP_NONE);
+
+	test_init(10U, 5U);
+	test_write("abcdefghijX\x1b[2;1H\x1b[2@");
+	test_check("@ on the next row keeps the mark above", test_wrap_of(0U) == TERMINAL_WRAP_FULL);
+
+	test_init(10U, 5U);
 	test_write("x\r\nabcdefghijX\x1b[3;1H\x1b[L");
 	test_check("L between two rows ends the first", test_wrap_of(1U) == TERMINAL_WRAP_NONE);
 
