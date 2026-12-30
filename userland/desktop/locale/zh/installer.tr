@@ -167,77 +167,77 @@ msg	Stale file handle	信息已过期（磁盘已发生变化）
 msg	Operation not supported	不支持此操作
 # userland/desktop/locale/installer.keys:93
 msg	File exists	文件已存在
-# userland/desktop/installer/flow.c:160, userland/desktop/installer/flow.c:175, userland/desktop/installer/flow.c:1197
+# userland/desktop/installer/flow.c:164, userland/desktop/installer/flow.c:179, userland/desktop/installer/flow.c:1202
 msg	The installer's helper did not answer.	安装程序助手未响应。
-# userland/desktop/installer/flow.c:191
+# userland/desktop/installer/flow.c:195
 msg	The installer's helper ended.	安装程序助手已退出。
-# userland/desktop/installer/flow.c:216, userland/desktop/installer/flow.c:241, userland/desktop/installer/screens.c:852
+# userland/desktop/installer/flow.c:220, userland/desktop/installer/flow.c:245, userland/desktop/installer/screens.c:852
 msg	Looking at the disks...	正在检查磁盘...
-# userland/desktop/installer/flow.c:218
+# userland/desktop/installer/flow.c:222
 msg	The disks could not be read.	无法读取磁盘。
-# userland/desktop/installer/flow.c:220
+# userland/desktop/installer/flow.c:224
 msg	The installer works only on a computer started with UEFI.	安装程序仅支持以 UEFI 启动的计算机。
-# userland/desktop/installer/flow.c:224, userland/desktop/installer/screens.c:911
+# userland/desktop/installer/flow.c:228, userland/desktop/installer/screens.c:911
 msg	Looking for the releases...	正在查找可用版本...
-# userland/desktop/installer/flow.c:226
-msg	The releases could not be read.	无法读取版本列表。
-# userland/desktop/installer/flow.c:228
-msg	No release can be installed.	没有可安装的版本。
 # userland/desktop/installer/flow.c:230
-msg	Choose a release.	请选择一个版本。
+msg	The releases could not be read.	无法读取版本列表。
 # userland/desktop/installer/flow.c:232
-msg	Downloading the system...	正在下载系统...
+msg	No release can be installed.	没有可安装的版本。
+# userland/desktop/installer/flow.c:234
+msg	Choose a release.	请选择一个版本。
 # userland/desktop/installer/flow.c:236
+msg	Downloading the system...	正在下载系统...
+# userland/desktop/installer/flow.c:240
 msg	Choose a disk.	请选择一个磁盘。
-# userland/desktop/installer/flow.c:245, userland/desktop/installer/flow.c:522
+# userland/desktop/installer/flow.c:249, userland/desktop/installer/flow.c:526
 msg	The disk is gone.	磁盘已移除。
-# userland/desktop/installer/flow.c:247
+# userland/desktop/installer/flow.c:251
 msg	Choose how to use the disk.	请选择如何使用该磁盘。
-# userland/desktop/installer/flow.c:266
+# userland/desktop/installer/flow.c:270
 msg	The system's partition is too small for what is chosen.	系统分区对于所选内容而言太小。
-# userland/desktop/installer/flow.c:269
+# userland/desktop/installer/flow.c:273
 msg	Agree to the firmware's licences, or leave the firmware out.	请同意固件许可协议，或忽略固件。
-# userland/desktop/installer/flow.c:278
+# userland/desktop/installer/flow.c:282
 msg	Agree that everything on the disk is erased.	请确认抹掉磁盘上的所有内容。
-# userland/desktop/installer/flow.c:287
-msg	Agree that the partitions listed are deleted.	请确认删除所列分区。
 # userland/desktop/installer/flow.c:291
+msg	Agree that the partitions listed are deleted.	请确认删除所列分区。
+# userland/desktop/installer/flow.c:295
 msg	Waiting for the installer's helper...	正在等待安装程序助手...
-# userland/desktop/installer/flow.c:539
+# userland/desktop/installer/flow.c:543
 msg	The disk's partition table has no room for three more partitions. Delete a partition.	分区表无法再容纳三个分区。请删除一个分区。
-# userland/desktop/installer/flow.c:546
+# userland/desktop/installer/flow.c:550
 msg	Choose a free space.	请选择可用空间。
-# userland/desktop/installer/flow.c:553
+# userland/desktop/installer/flow.c:557
 msg	Enter a size, such as 100 GiB.	请输入大小，例如 100 GiB。
-# userland/desktop/installer/flow.c:560
+# userland/desktop/installer/flow.c:564
 msg	The size does not fit in the free space chosen.	该大小超出了所选的可用空间。
-# userland/desktop/installer/flow.c:568
+# userland/desktop/installer/flow.c:572
 msg	At least {1} is needed. Choose a larger size, or delete a partition.	至少需要 {1}。请选择更大的大小，或删除一个分区。
-# userland/desktop/installer/flow.c:906
+# userland/desktop/installer/flow.c:911
 msg	The computer could not be restarted.	无法重启计算机。
-# userland/desktop/installer/flow.c:938
+# userland/desktop/installer/flow.c:943
 msg	The user name starts with a small letter; then small letters, digits, - and _.	用户名必须以小写字母开头，后跟小写字母、数字、- 和 _。
-# userland/desktop/installer/flow.c:945
+# userland/desktop/installer/flow.c:950
 msg	That user name is the system's own.	该用户名为系统保留。
-# userland/desktop/installer/flow.c:952
+# userland/desktop/installer/flow.c:957
 msg	The full name cannot hold a colon or control characters.	全名不能包含冒号或控制字符。
-# userland/desktop/installer/flow.c:959
+# userland/desktop/installer/flow.c:964
 msg	Type a password for the user.	请输入用户密码。
-# userland/desktop/installer/flow.c:966
+# userland/desktop/installer/flow.c:971
 msg	The user's two passwords differ.	两次输入的用户密码不一致。
-# userland/desktop/installer/flow.c:973
-msg	Type a password for root.	请输入 root 密码。
-# userland/desktop/installer/flow.c:980
-msg	Root's two passwords differ.	两次输入的 root 密码不一致。
-# userland/desktop/installer/flow.c:987
+# userland/desktop/installer/flow.c:978
+msg	The PIN is four to six digits.	PIN 为 4 到 6 位数字。
+# userland/desktop/installer/flow.c:985
+msg	The two PINs differ.	两次输入的 PIN 不一致。
+# userland/desktop/installer/flow.c:992
 msg	The computer's name takes small letters, digits and -, up to 63.	计算机名可包含小写字母、数字和 -，最多 63 个字符。
-# userland/desktop/installer/flow.c:1011, userland/desktop/installer/flow.c:1035, userland/desktop/installer/flow.c:1121
+# userland/desktop/installer/flow.c:1016, userland/desktop/installer/flow.c:1040, userland/desktop/installer/flow.c:1126
 msg	The installer's helper could not be started.	无法启动安装程序助手。
-# userland/desktop/installer/flow.c:1210
+# userland/desktop/installer/flow.c:1215
 msg	The downloaded system's list of what it holds cannot be read.	无法读取已下载系统的内容列表。
-# userland/desktop/installer/flow.c:1754, userland/desktop/installer/screens.c:2101
+# userland/desktop/installer/flow.c:1779, userland/desktop/installer/screens.c:2101
 msg	Deleted:	删除：
-# userland/desktop/installer/flow.c:1759
+# userland/desktop/installer/flow.c:1784
 msg	Three partitions were made in the free space.	已在可用空间中创建了三个分区。
 # userland/desktop/installer/main.c:138, userland/desktop/installer/main.c:790
 msg	Installer	安装程序
@@ -418,11 +418,11 @@ msg	Password again	再次输入密码
 # userland/desktop/installer/screens.c:1860, userland/desktop/installer/screens.c:1862
 msg	The same again	再次输入相同的密码
 # userland/desktop/installer/screens.c:1861
-msg	Root's password	Root 密码
+msg	PIN	PIN
 # userland/desktop/installer/screens.c:1861
-msg	The administrator's password	管理员密码
+msg	Four to six digits	4 到 6 位数字
 # userland/desktop/installer/screens.c:1862
-msg	Root's password again	再次输入 Root 密码
+msg	PIN again	再次输入 PIN
 # userland/desktop/installer/screens.c:1863, userland/desktop/installer/screens.c:2020
 msg	Computer's name	计算机名
 # userland/desktop/installer/screens.c:1866
@@ -490,7 +490,7 @@ msg	Restart and choose the disk in the firmware's boot menu; the firmware's sett
 # userland/desktop/installer/screens.c:2350
 msg	Start the installed system	启动已安装的系统
 # userland/desktop/installer/screens.c:2353
-msg	Log in as {1} with the password you chose.	使用您设置的密码以 {1} 登录。
+msg	Log in as {1} with the PIN or the password you chose.	使用您设置的 PIN 或密码以 {1} 登录。
 # userland/desktop/installer/screens.c:2357
 msg	Remove the drive this system started from	请移除启动本系统的驱动器
 # userland/desktop/installer/screens.c:2358
@@ -520,7 +520,7 @@ msg	What to install	安装内容
 # userland/desktop/installer/screens.c:2409
 msg	The base system, the desktop, the firmware and packages	基础系统、桌面、固件与软件包
 # userland/desktop/installer/screens.c:2413
-msg	The user, the passwords and the computer's name	用户、密码与计算机名
+msg	The user, the password, the PIN and the computer's name	用户、密码、PIN 与计算机名
 # userland/desktop/installer/screens.c:2416
 msg	Confirm	确认
 # userland/desktop/installer/screens.c:2417
