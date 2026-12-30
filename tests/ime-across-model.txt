@@ -68,6 +68,9 @@ lexeme	74	4	0	雨風
 lexeme	75	4	0	秋
 lexeme	76	4	0	空
 lexeme	77	4	0	秋空
+lexeme	78	4	0	置き書き
+lexeme	79	6	3000	お書きください
+lexeme	80	4	0	大人
 pair	ふく	16	1600
 pair	ふく	20	1280
 pair	を	17	160
@@ -130,6 +133,9 @@ pair	あめかぜ	74	2160
 pair	あき	75	1280
 pair	そら	76	1280
 pair	あきそら	77	3152
+pair	おかきください	78	1280
+pair	おかきください	79	1280
+pair	おとな	80	1280
 connect	default	1600
 connect	0	4	160
 connect	0	6	160
