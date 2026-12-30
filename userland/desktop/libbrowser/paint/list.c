@@ -127,6 +127,10 @@
 #define LIST_CLIP_PIXELS		(4.0f * 1024.0f * 1024.0f)
 #define LIST_CLIP_SIDE			65536
 
+/* The most rows a corner where two borders meet is drawn in (a taller one's rows are taller), and the most dashes along a side (a longer one's are further apart). */
+#define LIST_CORNER_ROWS	16384
+#define LIST_DASHES_MAX		262144
+
 /* A gradient's tile of this many pixels or more is painted from a color ramp; a smaller one is drawn whole. */
 #define LIST_RAMP_GRADIENT_PIXELS	(128 * 128)
 
@@ -898,6 +902,7 @@ static uint32_t list_control_color(const struct css_style *style);
 static int list_caret_offset(const struct layout_units_line *line, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
 static void list_textarea(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static void list_list_box(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font);
+static layout_unit list_corner_step(layout_unit tall);
 static layout_unit list_row_lead(const struct layout_list_row *entry, layout_unit wide, layout_unit label);
 static void list_list_bar(struct list_walk *walk, const struct layout_box *box, const struct list_area *content, const struct layout_list_bar *bar);
 static void list_select(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
@@ -4870,6 +4875,8 @@ list_dash_count(
 
 	/* The two counts around the length over a dash and a gap. */
 	fewer = (length + gap) / (dash + gap);
+	if (fewer > LIST_DASHES_MAX)
+		return LIST_DASHES_MAX;
 	more = fewer + 1;
 	if (more < 2)
 		return 1;
@@ -5013,6 +5020,19 @@ list_mitered(
 	return row_count != 1 || column_count != 1 || rows[0].color != columns[0].color;
 }
 
+/* Tells how tall the rows are that a corner (tall) is drawn in: a pixel, or more for one too tall for so many. */
+static layout_unit
+list_corner_step(
+	layout_unit tall)
+{
+	/* The rows of a corner of this height, a pixel each. */
+	if (tall / LAYOUT_UNIT <= LIST_CORNER_ROWS)
+		return LAYOUT_UNIT;
+
+	/* So many rows, and no more. */
+	return tall / LIST_CORNER_ROWS;
+}
+
 /*
  * Draws a mitered corner (across: the top or bottom, down: the left or
  * right), a pixel row at a time: the part of a row nearer the outer edge
@@ -5031,6 +5051,7 @@ list_corner(
 	layout_unit tall;
 	layout_unit wide;
 	layout_unit row;
+	layout_unit step;
 	layout_unit next;
 	layout_unit split;
 	layout_unit from;
@@ -5046,8 +5067,9 @@ list_corner(
 	wide = edges->side[down];
 	row_count = list_bands(edges, across, rows);
 	column_count = list_bands(edges, down, columns);
+	step = list_corner_step(tall);
 	for (row = 0; row < tall && walk->error == 0; row = next) {
-		next = row + LAYOUT_UNIT;
+		next = row + step;
 		if (next > tall)
 			next = tall;
 		split = (layout_unit)((int64_t)wide * (row + next) / 2 / tall);
@@ -6132,6 +6154,7 @@ list_point_borders(
 	layout_unit height;
 	layout_unit row;
 	layout_unit row_height;
+	layout_unit step;
 	layout_unit left;
 	layout_unit right;
 	layout_unit distance;
@@ -6151,8 +6174,9 @@ list_point_borders(
 		return 0;
 
 	/* Each row is split at the diagonals from the outer corners to the padding point. */
-	for (row = 0; row < height; row += LAYOUT_UNIT) {
-		row_height = LAYOUT_UNIT;
+	step = list_corner_step(height);
+	for (row = 0; row < height; row += step) {
+		row_height = step;
 		if (row + row_height > height)
 			row_height = height - row;
 
