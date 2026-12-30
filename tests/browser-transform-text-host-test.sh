@@ -21,7 +21,11 @@ browser, work = sys.argv[1:3]
 cases = [
 	('', 1, 1), ('transform:scaleX(.5)', .5, 1), ('transform:scaleY(.5)', 1, .5), ('transform:rotateY(60deg)', .5, 1),
 	('transform:matrix(1.5,0,0,1,0,0)', 1.5, 1), ('transform:scale(.5)', .5, .5),
-	('transform:scale(.5);writing-mode:vertical-rl;text-orientation:upright', .5, .5)
+	('transform:scale(.5);writing-mode:vertical-rl;text-orientation:upright', .5, .5),
+	# Edge-on, and almost: a card's turn passes here.
+	('transform:scaleX(0)', 0, 0), ('transform:rotateY(90deg)', 0, 0), ('transform:rotateY(89.9999deg)', 0, 0),
+	('transform:scale(0,1)', 0, 0), ('transform:scaleX(.00001)', 0, 0), ('transform:scale(0)', 0, 0),
+	('transform:scale(0) rotate(30deg)', 0, 0), ('transform:rotateY(89.9deg);filter:blur(1px)', 0, 0)
 ]
 page = work + '/page.html'
 with open(page, 'w') as f:

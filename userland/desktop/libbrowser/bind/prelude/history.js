@@ -779,11 +779,19 @@
       }
       return out + STRING_SLICE(s, from);
     }
+    // What writes the string a javascript: URL gave in place of a top-level window's document.
+    var OPEN_DOCUMENT = document.open, WRITE_DOCUMENT = document.write, CLOSE_DOCUMENT = document.close;
     function runJavascriptURL(url) {
       var source = percentDecode(STRING_SLICE(url, STRING_INDEX_OF(url, ':') + 1));
       // Inline code: a policy that does not allow it stops the URL, quietly (the policy has said so).
       if (!native.javascriptURLAllowed('javascript:' + source)) return;
-      SET_TIMEOUT(function () { native.javascriptURLRun(source); }, 0);
+      SET_TIMEOUT(function () {
+        var made = native.javascriptURLRun(source);
+        if (typeof made !== 'string') return;
+        REFLECT_APPLY(OPEN_DOCUMENT, document, []);
+        REFLECT_APPLY(WRITE_DOCUMENT, document, [made]);
+        REFLECT_APPLY(CLOSE_DOCUMENT, document, []);
+      }, 0);
     }
     // Whether the policy of this window lets a URL it navigates another window to run: a javascript: URL runs in the window it is navigated in,
     // but the window that started the navigation is the one whose policy says (the other window's own check stays, as well).

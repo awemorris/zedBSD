@@ -657,6 +657,7 @@ static const struct values_name values_names[] = {
 	{ "font-size-adjust", CSS_PROP_FONT_SIZE_ADJUST },
 	{ "font-language-override", CSS_PROP_FONT_LANGUAGE_OVERRIDE },
 	{ "font-palette", CSS_PROP_FONT_PALETTE },
+	{ "field-sizing", CSS_PROP_FIELD_SIZING },
 	{ "text-decoration", SHORT_TEXT_DECORATION },
 	{ "list-style", SHORT_LIST_STYLE },
 
@@ -1296,19 +1297,19 @@ static const struct values_keyword values_image_rendering[] = {
 	{ NULL, 0 }
 };
 
-/* The keywords of pointer-events (the SVG values target the box like auto, since only boxes are hit). */
+/* The keywords of pointer-events. */
 static const struct values_keyword values_pointer_events[] = {
-	{ "auto", 0 },
-	{ "none", 1 },
-	{ "visiblepainted", 0 },
-	{ "visiblefill", 0 },
-	{ "visiblestroke", 0 },
-	{ "visible", 0 },
-	{ "painted", 0 },
-	{ "fill", 0 },
-	{ "stroke", 0 },
-	{ "all", 0 },
-	{ "bounding-box", 0 },
+	{ "auto", CSS_POINTER_AUTO },
+	{ "none", CSS_POINTER_NONE },
+	{ "visiblepainted", CSS_POINTER_VISIBLE_PAINTED },
+	{ "visiblefill", CSS_POINTER_VISIBLE_FILL },
+	{ "visiblestroke", CSS_POINTER_VISIBLE_STROKE },
+	{ "visible", CSS_POINTER_VISIBLE },
+	{ "painted", CSS_POINTER_PAINTED },
+	{ "fill", CSS_POINTER_FILL },
+	{ "stroke", CSS_POINTER_STROKE },
+	{ "all", CSS_POINTER_ALL },
+	{ "bounding-box", CSS_POINTER_BOUNDING_BOX },
 	{ NULL, 0 }
 };
 
@@ -1466,6 +1467,13 @@ static const struct values_keyword values_box_orient[] = {
 	{ "vertical", CSS_BOX_ORIENT_VERTICAL },
 	{ "inline-axis", CSS_BOX_ORIENT_HORIZONTAL },
 	{ "block-axis", CSS_BOX_ORIENT_VERTICAL },
+	{ NULL, 0 }
+};
+
+/* The keywords of field-sizing. */
+static const struct values_keyword values_field_sizing[] = {
+	{ "fixed", CSS_FIELD_SIZING_FIXED },
+	{ "content", CSS_FIELD_SIZING_CONTENT },
 	{ NULL, 0 }
 };
 
@@ -12183,6 +12191,9 @@ values_single(
 		break;
 	case CSS_PROP_APPEARANCE:
 		table = values_appearance;
+		break;
+	case CSS_PROP_FIELD_SIZING:
+		table = values_field_sizing;
 		break;
 	case CSS_PROP_WORD_BREAK:
 		table = values_word_break;

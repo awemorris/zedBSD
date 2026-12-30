@@ -253,6 +253,9 @@
 #define GREETER_KEY_LEFTMETA	125U
 #define GREETER_KEY_RIGHTMETA	126U
 
+/* The Caps Lock bit of the seat's locked modifiers. */
+#define GREETER_CAPS		0x2U
+
 /* The mark's square at the bottom left, in pixels. */
 #define GREETER_BRAND_MARK	48
 
@@ -1832,6 +1835,9 @@ greeter_draw_card(
 		greeter_draw_centered(server, command, SIZE_TITLE, middle, baseline, kl_tr("Touch your security key."), limit, ink);
 	} else if (greeter_waiting && field) {
 		greeter_draw_centered(server, command, SIZE_TITLE, middle, baseline, kl_tr("Checking..."), limit, faint);
+	} else if (greeter_message[0] == '\0' && greeter_style == KL_BACKEND_STYLE_PASSWORD && (server->locked_modifiers & GREETER_CAPS) != 0U) {
+		/* Nothing else to say: why the letters of the password come out large. */
+		greeter_draw_centered(server, command, SIZE_TITLE, middle, baseline, kl_tr("Caps Lock is on."), limit, ink);
 	} else {
 		/* The message, on its lines. */
 		greeter_message_break(server, &lines, limit, layout->message_most);
@@ -2390,6 +2396,8 @@ greeter_submit(
 		printf("KWL GREETER send errno=%d\n", error);
 		greeter_waiting = 0;
 		(void)kwl_key_answer(&greeter_key, error, "internal", kwl_milliseconds());
+		if (greeter_style != KL_BACKEND_STYLE_KEY)
+			snprintf(greeter_message, sizeof(greeter_message), "%s", kl_tr("The login failed."));
 	}
 
 	/* The key's mode waits for the touch (or checks the key) from now. */

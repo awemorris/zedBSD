@@ -38,6 +38,7 @@
 #define MENU_OPEN_WITH		14U
 #define MENU_TRASH		15U
 #define MENU_TRASH_LINE		16U
+#define MENU_WALLPAPER		17U
 
 /*
  * The items of File > Open With (ws128-p005): one slot for each
@@ -79,6 +80,7 @@
 #define CONTEXT_OPEN		56U
 #define CONTEXT_TRASH		57U
 #define CONTEXT_TRASH_LINE	58U
+#define CONTEXT_WALLPAPER	59U
 
 /* The menus, in the order they are shown. */
 static const struct kl_menu_entry menu_items[] = {
@@ -93,6 +95,7 @@ static const struct kl_menu_entry menu_items[] = {
 	{ MENU_OPENER_FIRST + 5U, MENU_OPEN_WITH, KL_MENU_ITEM_NORMAL, "-", IV_ACTION_OPEN_WITH_FIRST + 5U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_OPENER_FIRST + 6U, MENU_OPEN_WITH, KL_MENU_ITEM_NORMAL, "-", IV_ACTION_OPEN_WITH_FIRST + 6U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_OPENER_FIRST + 7U, MENU_OPEN_WITH, KL_MENU_ITEM_NORMAL, "-", IV_ACTION_OPEN_WITH_FIRST + 7U, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ MENU_WALLPAPER, MENU_FILE, KL_MENU_ITEM_NORMAL, "Set as Wallpaper", IV_ACTION_WALLPAPER, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_FILE_LINE, MENU_FILE, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_TRASH, MENU_FILE, KL_MENU_ITEM_NORMAL, "Move to Trash", IV_ACTION_TRASH, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ MENU_TRASH_LINE, MENU_FILE, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
@@ -129,6 +132,7 @@ static const struct kl_menu_entry context_items[] = {
 	{ CONTEXT_FULLSCREEN, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Full Screen", IV_ACTION_FULLSCREEN, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ CONTEXT_LINE, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ CONTEXT_OPEN, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Open...", IV_ACTION_OPEN, KL_MENU_ROLE_NONE, 0U, 0U },
+	{ CONTEXT_WALLPAPER, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Set as Wallpaper", IV_ACTION_WALLPAPER, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ CONTEXT_TRASH_LINE, KL_MENU_ROOT, KL_MENU_ITEM_SEPARATOR, "", 0U, KL_MENU_ROLE_NONE, 0U, 0U },
 	{ CONTEXT_TRASH, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Move to Trash", IV_ACTION_TRASH, KL_MENU_ROLE_NONE, 0U, 0U }
 };
@@ -231,6 +235,9 @@ iv_menu_refresh(
 	menu_action_state(menu, IV_ACTION_OPEN_WITH_MENU, state->has_image, 0);
 	menu_action_state(menu, IV_ACTION_TRASH, state->has_image, 0);
 	menu_action_state(menu, IV_ACTION_SLIDESHOW, state->has_image, state->slideshow);
+
+	/* Only a PNG or a JPEG that was decoded can be a wallpaper. */
+	menu_action_state(menu, IV_ACTION_WALLPAPER, state->wallpaper, 0);
 
 	/* Shown. */
 	menu->shown = *state;

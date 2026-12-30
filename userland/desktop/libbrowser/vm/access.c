@@ -2303,12 +2303,13 @@ vm_delete_global(
  * Declares a script's top-level let or const in the realm's record of
  * them, holding the empty value until its declaration runs.  A name the
  * record has already (from this or an earlier script) is a SyntaxError.
+ * mode is one of vm_global_declaration: a check declares nothing.
  */
 int
 vm_define_global_lexical(
 	struct vm_realm *realm,
 	vm_key key,
-	int is_const)
+	uint32_t mode)
 {
 	struct vm_property property;
 	vm_value global;
@@ -2318,14 +2319,20 @@ vm_define_global_lexical(
 	uint32_t present;
 	size_t mark;
 	int found;
+	int is_function;
 	int status;
 
-	/* A name declared already. */
-	found = vm_object_get_own_ordinary(realm->lexicals, key, &property);
+	/* A name declared already (a script's functions are among the names checked as its vars). */
+	is_function = mode == VM_GLOBAL_CHECK_FUNCTION || mode == VM_GLOBAL_CHECK_EVAL_FUNCTION;
+	found = !is_function && vm_object_get_own_ordinary(realm->lexicals, key, &property);
 	if (found) {
-		status = vm_throw_redeclared(realm, key);
+		status = vm_throw_redeclared(realm, key, VM_ERROR_SYNTAX);
 		return status;
 	}
+
+	/* A var may share its name with any property. */
+	if (mode == VM_GLOBAL_CHECK_VAR)
+		return 0;
 
 	/* So is a property of the global object that cannot be redefined (undefined, a window's top, an earlier script's var). */
 	global = vm_value_cell(realm->global);
@@ -2338,13 +2345,21 @@ vm_define_global_lexical(
 		return status;
 	}
 	if (found && (present & VM_PROPERTY_CONFIGURABLE) == 0U) {
-		status = vm_throw_redeclared(realm, key);
+		/* A function takes the place of a variable all the same. */
+		attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE;
+		if (is_function && (present & (VM_PROPERTY_ACCESSOR | attributes)) == attributes)
+			return 0;
+		status = vm_throw_redeclared(realm, key, mode == VM_GLOBAL_CHECK_EVAL_FUNCTION ? VM_ERROR_TYPE : VM_ERROR_SYNTAX);
 		return status;
 	}
 
+	/* A name that is only checked may be declared. */
+	if (mode != VM_GLOBAL_DECLARE_LET && mode != VM_GLOBAL_DECLARE_CONST)
+		return 0;
+
 	/* A const is a property that cannot be written; a let one that can. */
 	attributes = VM_PROPERTY_ENUMERABLE;
-	if (!is_const)
+	if (mode == VM_GLOBAL_DECLARE_LET)
 		attributes |= VM_PROPERTY_WRITABLE;
 	uninitialized = VM_VALUE_EMPTY;
 	mark = vm_pin_enter(realm->heap);

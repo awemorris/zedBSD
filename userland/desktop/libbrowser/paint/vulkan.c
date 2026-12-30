@@ -215,6 +215,12 @@ struct gpu_level {
 	struct paint_gpu_job job;
 };
 
+/* A faded group that is drawn as its items: the index of its end, and the opacity each of them is drawn with (1 inside a picture that has the opacity itself). */
+struct gpu_fade {
+	size_t end;
+	float fade;
+};
+
 /*
  * What one staging of a frame keeps: the page's level and the levels of the groups drawn as pictures that are
  * open (the last depth of them), and the video state the keys of pictures and the items in them see (the page's
@@ -229,6 +235,9 @@ struct gpu_stager {
 	struct gpu_level *nested;
 	size_t depth;
 	struct paint_video_state inner;
+	/* The faded groups drawn as their items that are open, the innermost last: the index where each ends, and what its items are faded by. */
+	struct gpu_fade fades[PAINT_CLIP_DEPTH];
+	size_t fade_count;
 };
 
 /*
@@ -2903,6 +2912,21 @@ gpu_jobs_release(
 	wb_vector_clear(&gpu->commands);
 }
 
+/* Starts fading the items up to end by an opacity (those nested deeper than the frame keeps are faded by what is around them). */
+static void
+gpu_fade_open(
+	struct gpu_stager *stager,
+	size_t end,
+	float fade)
+{
+	/* The room is as deep as the clips'. */
+	if (stager->fade_count >= PAINT_CLIP_DEPTH)
+		return;
+	stager->fades[stager->fade_count].end = end;
+	stager->fades[stager->fade_count].fade = fade;
+	stager->fade_count++;
+}
+
 /*
  * Opens a transformed or filtered group (one the page draws turned or with
  * filters) as a picture of its own: the picture is the group's rectangle,
@@ -3254,9 +3278,10 @@ retry:
 	job.height = texel_height;
 	job.scale = scale;
 	job.fade = 1.0f;
+	if (group->faded)
+		job.fade = group->fade;
 	if (programmed) {
-		/* A <filter>'s program is measured from its box's border box, and the opacity goes on what it makes. */
-		job.fade = group->filter_fade;
+		/* A <filter>'s program is measured from its box's border box. */
 		job.filter_origin[0] = layout_to_px(group->x + group->filter_x) - (float)source_x;
 		job.filter_origin[1] = layout_to_px(group->y + group->filter_y - group_scroll) - (float)source_y;
 	}
@@ -3874,6 +3899,8 @@ gpu_stage(
 	int status;
 	int apart;
 	int holds;
+	int only;
+	int away;
 
 	/* Starts the frame's instances, commands and jobs empty, and what a frame drawn again would need. */
 	gpu->backdrop_now_count = 0;
@@ -3911,6 +3938,7 @@ gpu_stage(
 	stager.scroll = scroll;
 	stager.nested = NULL;
 	stager.depth = 0;
+	stager.fade_count = 0;
 	memset(&stager.inner, 0, sizeof(stager.inner));
 	if (video != NULL) {
 		stager.inner.picture = video->picture;
@@ -3964,10 +3992,19 @@ gpu_stage(
 		/* An item of the page at its scroll, or of a picture at the picture's coordinates (every item at the group's scroll, taken off with the picture's origin). */
 		level = gpu_level_top(&stager);
 		item = wb_vector_at(&list->items, index);
+		while (stager.fade_count > 0 && index >= stager.fades[stager.fade_count - 1U].end)
+			stager.fade_count--;
 
 		/* A group's mask items are not drawn by the GPU: the CPU covers the group by them. */
 		if (item->masking)
 			continue;
+
+		/* An item that draws only above or below the picture it is in is passed over (the picture's key leaves it out too). */
+		if (stager.depth > 0) {
+			away = layer_item_away(item, level->shift_y, (float)level->extent.height);
+			if (away)
+				continue;
+		}
 		used = item;
 		item_scroll = 0;
 		if (stager.depth == 0) {
@@ -3980,6 +4017,14 @@ gpu_stage(
 				shifted.map_x -= level->shift_x;
 				shifted.map_y -= level->shift_y;
 			}
+			used = &shifted;
+		}
+
+		/* An item of a faded group that has no picture is faded itself. */
+		if (stager.fade_count > 0) {
+			if (used == item)
+				shifted = *item;
+			paint_item_fade(&shifted, stager.fades[stager.fade_count - 1U].fade);
 			used = &shifted;
 		}
 
@@ -4020,8 +4065,13 @@ gpu_stage(
 			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
 			if (!apart && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
 				end = list->items.count;
-			if (paint_group_shows_layer(list, index, end, level->video))
+
+			/* One that is a hole's, or that only fades and holds a backdrop filter, is its items, each faded. */
+			only = paint_group_only_fades(used);
+			if (paint_group_shows_layer(list, index, end, level->video) || (only && holds)) {
+				gpu_fade_open(&stager, end, used->faded ? used->fade : 1.0f);
 				continue;
+			}
 			gpu->layer_short = 0;
 			if (!apart) {
 				status = gpu_stage_layer(&stager, index, end, used, item_scroll, &outcome);
@@ -4030,6 +4080,10 @@ gpu_stage(
 				if (outcome != GPU_LAYER_APART) {
 					if (outcome == GPU_LAYER_DONE || outcome == GPU_LAYER_SKIP)
 						index = end;
+					else if (outcome == GPU_LAYER_OPENED && stager.fade_count > 0)
+						gpu_fade_open(&stager, end, 1.0f);
+					else if (outcome == GPU_LAYER_FLAT && used->faded)
+						gpu_fade_open(&stager, end, used->fade);
 					continue;
 				}
 			}
