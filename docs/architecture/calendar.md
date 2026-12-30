@@ -607,7 +607,8 @@ Host test: `tests/calendar-compare-host-test.sh`.
 `calendarsync` (`usr/libexec`) runs while an account is used for calendars; the
 compositor starts it.  It is built on libonline's common daemon, with one row
 per service: Microsoft Graph for accounts of a company or a school and for
-personal ones.  An account of another service shows as broken.  A Microsoft
+personal ones, and Google Calendar.  An account of another service shows as
+broken.  Google's calendars are only looked at (`can_write` 0).  A Microsoft
 calendar the service says can be edited (`canEdit`) is written (`can_write` 1),
 and Calendar puts changes for it: new events, changes and removals of an event,
 a whole series or one turn, and answers to invitations are sent (below).  The
@@ -746,6 +747,34 @@ A calendar that only tells busy times, or that was removed from the list, is
 not shown.
 
 Host test: `tests/calendarsync-google-event-host-test.sh`.
+
+The list of calendars (`calendarsync/google.c`) is `users/me/calendarList`,
+page after page, the primary one first, at most 200.  A 403 is told apart by
+its reason: `rateLimitExceeded`, `userRateLimitExceeded`, `quotaExceeded`
+(here a count of requests) and `dailyLimitExceeded` are waited for, and
+`forbidden` and `forbiddenForNonOrganizer` refuse the one request.  The daemon
+keeps an account under 300 requests a minute.
+
+The events of a calendar (`calendarsync/google-read.c`) are first all of them
+that did not end before the first day (`timeMin`), as masters and their
+changed and removed turns (`singleEvents=false`, `showDeleted=true`), then the
+changes since the sync token that reading ended with.  A request with a sync
+token cannot have `timeMin`, so it has none, and an event that happens once and
+ended before the first day is left out, or removed when the table has it.  The
+first day is the record's `from`, else the first of this month a year ago; it
+stays when a month passes, and `to` is empty: there is no last day.  The scope
+of the marks is `v1`.
+
+A removed turn is kept as an item of its series (`gone`): the service need not
+tell it again.  When the service says an event is gone, the items of its series
+in the table and in the page go with it, as the service may not name them.  A
+turn told before its master is kept and shows once the master comes; its
+`original` is read on the zone of its master, of the page or of the table, or
+else of its own `originalStartTime`.  A sync token the service no longer takes
+(410) reads the calendar whole again, and what was shown stays until it is
+read.  A page too large to take is asked for again with 50 events.
+
+Host test: `tests/calendarsync-google-host-test.sh`.
 
 ### Sending to Microsoft Graph
 
