@@ -51,6 +51,7 @@ int rf_contents_start(struct rf_contents *contents, struct userfs_call *call, ui
 int rf_contents_fetch(struct rf_contents *contents, struct userfs_call *call, uint64_t content, uint64_t offset, uint64_t length);
 void rf_contents_release(struct rf_contents *contents, uint64_t content, uint32_t flags);
 int rf_contents_shown(struct rf_contents *contents, uint64_t number, struct rf_shown *shown);	/* 1: the node is open, and this is what it looks like */
+unsigned rf_contents_busy(struct rf_contents *contents);	/* how many files programs have open */
 
 /* What the server told of a node, in the kernel's words; node is the kernel's number. */
 void rf_contents_attributes(const struct rf_shown *shown, uint64_t node, struct userfs_attr *attr);

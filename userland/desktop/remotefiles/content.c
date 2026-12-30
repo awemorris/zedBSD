@@ -560,6 +560,33 @@ rf_contents_shown(
 }
 
 /*
+ * Counts the files programs have open: the contents the kernel has not
+ * released.  An open that is still on its way is not counted.
+ */
+unsigned
+rf_contents_busy(
+	struct rf_contents *contents)
+{
+	const struct rf_content *content;
+	unsigned count;
+
+	count = 0;
+
+	(void)pthread_mutex_lock(&contents->lock);
+
+	/* A released one only waits for its last transfer. */
+	for (content = contents->list; content != NULL; content = content->next) {
+		if (content->released == 0)
+			count++;
+	}
+
+	(void)pthread_mutex_unlock(&contents->lock);
+
+	/* Succeeded: how many there are. */
+	return count;
+}
+
+/*
  * Writes what the server told in the kernel's words.
  */
 void

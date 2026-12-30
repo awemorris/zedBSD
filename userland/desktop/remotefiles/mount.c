@@ -356,17 +356,18 @@ rf_mount_close(
 }
 
 /*
- * Counts the files programs have open in the mount.  The mount serves no file
- * contents yet, so none is ever open.
+ * Counts the files programs have open in the mount.
  */
 unsigned
 rf_mount_busy(
 	struct rf_mount *mount)
 {
-	(void)mount;
+	unsigned open;
 
-	/* Nothing to lose by taking the mount away. */
-	return 0U;
+	open = rf_contents_busy(mount->contents);
+
+	/* Succeeded: taking the mount away would lose this many. */
+	return open;
 }
 
 /* Asks the folders what a name is. */

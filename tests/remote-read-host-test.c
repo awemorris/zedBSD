@@ -164,6 +164,7 @@ static void test_young(void);
 static void test_truncate(void);
 static void test_held(void);
 static void test_close_midway(void);
+static void test_busy(void);
 static void test_remount(void);
 static void test_speed(void);
 
@@ -220,6 +221,7 @@ main(
 		test_young();
 		test_truncate();
 		test_held();
+		test_busy();
 		test_close_midway();
 		test_remount();
 	}
@@ -1373,6 +1375,38 @@ test_held(
 	good = read_good(file, 0, 2U * MIB, 1);
 	expect("third, after the releases", good);
 	fake_close(file);
+	rig_close(&rig);
+}
+
+/* The mount counts the files programs have open. */
+static void
+test_busy(
+	void)
+{
+	struct rig rig;
+	struct fake_file *first;
+	struct fake_file *again;
+	struct fake_file *other;
+	int64_t until;
+
+	rf_fake_reset("busy");
+	put_pattern("busy", "a", 100, 1, OLD_TIME);
+	put_pattern("busy", "b", 100, 2, OLD_TIME);
+	rig_start(&rig, "busy", "cache-busy", BOOT_A);
+	expect_number("nothing open", rf_mount_busy(rig.mount), 0);
+	first = open_file(&rig, "a");
+	expect_number("one open", rf_mount_busy(rig.mount), 1);
+	other = open_file(&rig, "b");
+	again = open_file(&rig, "a");
+	expect_number("two files open, one of them twice", rf_mount_busy(rig.mount), 2);
+	fake_close(again);
+	fake_close(other);
+	fake_close(first);
+	/* The RELEASE comes to the daemon a moment after the close. */
+	until = now_ms() + 5000;
+	while (rf_mount_busy(rig.mount) != 0U && now_ms() < until)
+		sleep_ms(1);
+	expect_number("closed", rf_mount_busy(rig.mount), 0);
 	rig_close(&rig);
 }
 
