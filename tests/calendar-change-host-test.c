@@ -53,6 +53,10 @@
 /* The record of the weekly series. */
 #define SERIES SERIES_HEAD(CAN_ALL) ",\"rules\":[\"" WEEKLY_RULE "\"]}"
 
+/* The weekly series renamed by another. */
+#define SERIES_RENAMED "{\"v\":1,\"kind\":\"series\",\"id\":\"m\",\"uid\":\"u1\",\"title\":\"Renamed\",\"can\":" CAN_ALL "," \
+	"\"start\":" TOKYO("20270105T100000") ",\"end\":" TOKYO("20270105T110000") ",\"rules\":[\"" WEEKLY_RULE "\"]}"
+
 /* The head of the series after a cut at 19 January. */
 #define CUT_RULE "RRULE:FREQ=WEEKLY;UNTIL=20270112T010000Z;BYDAY=TU"
 
@@ -1147,11 +1151,11 @@ test_again(
 
 	/* A removal takes the title and start there now. */
 	CHECK(ce_change_remove(&target, CE_REACH_ALL, "", 0, &changes) == 0);
-	now = test_series(SERIES_HEAD(CAN_ALL) ",\"title\":\"Renamed\",\"rules\":[\"" WEEKLY_RULE "\"]}");
+	now = test_series(SERIES_RENAMED);
 	error = ce_change_again(&changes.change[0], now, "etag-2", 1, &again);
 	CHECK(error == 0 && again.count == 1U && again.change[0].op == CE_OP_DELETE);
 	test_patch(&again.change[0], "{\"v\":1,\"was\":{\"title\":\"Renamed\",\"start\":" TOKYO_U("20270105T100000", "1799110800") "},\"tell\":1}", __LINE__);
-	test_free(&again, SERIES_HEAD(CAN_ALL) ",\"title\":\"Renamed\",\"rules\":[\"" WEEKLY_RULE "\"]}", __LINE__);
+	test_free(&again, SERIES_RENAMED, __LINE__);
 	ce_changes_clear(&again);
 	ce_changes_clear(&changes);
 
