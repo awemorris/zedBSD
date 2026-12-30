@@ -754,6 +754,8 @@ view_album_row(
 	if (album < 0) {
 		(void)mu_songs(&songs);
 		(void)snprintf(count_text, sizeof(count_text), "%lu songs", (unsigned long)songs);
+		if (songs == 1U)
+			(void)snprintf(count_text, sizeof(count_text), "1 song");
 		title = "All Songs";
 		artist = count_text;
 	} else {
