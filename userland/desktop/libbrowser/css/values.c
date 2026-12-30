@@ -21554,8 +21554,8 @@ values_content(
 
 /*
  * Parses counter-reset, counter-increment or counter-set: none, or counter names each with an optional integer (the
- * fallback when it is left out: 1 for counter-increment, else 0).  A name that is none or a reserved word, a number that is
- * not an integer and any other token make it invalid.  Operations past the room there is are dropped.
+ * fallback when it is left out: 1 for counter-increment, else 0), which may be a calculation.  A name that is none or a
+ * reserved word, a number that is not an integer and any other token make it invalid.  Operations past the room there is are dropped.
  */
 static int
 values_counters(
@@ -21566,8 +21566,11 @@ values_counters(
 	struct css_value *value)
 {
 	struct css_counter_list *list;
+	struct css_value calculated;
 	size_t index;
+	size_t used;
 	double number;
+	int error;
 
 	/* none. */
 	if (count == 1 && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "none")) {
@@ -21597,17 +21600,32 @@ values_counters(
 			list->ops[list->count].value = fallback;
 		}
 		index = values_skip_space(tokens, count, index + 1U);
+		used = 0;
+		number = 0.0;
 		if (index < count && tokens[index].type == CSS_TOKEN_NUMBER) {
 			if (!tokens[index].integer)
 				return EINVAL;
 			number = tokens[index].number;
+			used = 1;
+		} else if (index < count && tokens[index].type == CSS_TOKEN_FUNCTION) {
+			/* A calculation of numbers, rounded to an integer. */
+			used = values_function_length(tokens + index, count - index);
+			if (used == 0 || !values_unitless_function(tokens + index, used))
+				return EINVAL;
+			memset(&calculated, 0, sizeof(calculated));
+			error = values_calc(parse, CSS_PROP_ORDER, tokens + index, used, &calculated);
+			if (error != 0 || calculated.kind != CSS_VALUE_NUMBER)
+				return EINVAL;
+			number = floor((double)calculated.number + 0.5);
+		}
+		if (used != 0) {
 			if (number > 2147483647.0)
 				number = 2147483647.0;
 			if (number < -2147483647.0)
 				number = -2147483647.0;
 			if (list->count < CSS_COUNTER_OPS)
 				list->ops[list->count].value = (int)number;
-			index++;
+			index += used;
 		}
 		if (list->count < CSS_COUNTER_OPS)
 			list->count++;
