@@ -1428,8 +1428,8 @@ media_cue_wait(
 }
 
 /*
- * Tells whether a media of the page plays a sound that is heard now, or one
- * did within MEDIA_SOUNDED_HOLD_US (a page that was never heard has no such
+ * Tells whether a media of the page or a Web Audio context of it plays a sound
+ * that is heard now, or one did within MEDIA_SOUNDED_HOLD_US (a page that was never heard has no such
  * time).  A page that is not seen keeps its timers on time then.
  */
 int
@@ -1452,6 +1452,13 @@ page_media_sounding(
 			page->media_sounded_us = now;
 			return 1;
 		}
+	}
+
+	/* A Web Audio context that sounds is heard too. */
+	sounds = bind_web_audio_sounding(context);
+	if (sounds) {
+		page->media_sounded_us = now;
+		return 1;
 	}
 
 	/* None now: one a short while ago counts still. */
