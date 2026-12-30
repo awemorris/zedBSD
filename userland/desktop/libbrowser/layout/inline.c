@@ -5235,6 +5235,14 @@ inline_finish_pieces(
 	if (align == CSS_TEXT_ALIGN_RIGHT)
 		line.left = inline_pen_add(line_left, room);
 
+	/* An outside marker hangs from the start edge of the line's room, whatever the content's alignment and indent. */
+	if (has_marker && !marker_rtl && !box->style->list_style_inside) {
+		fragment = &line.fragments[piece_count];
+		fragment->x = inline_pen_add(fragment->x, inline_pen_sub(line_left, line.left));
+		if (box->style->direction != CSS_DIRECTION_RTL)
+			fragment->x = inline_pen_sub(fragment->x, layout_text_indent(box, 1));
+	}
+
 	/* Places a horizontal right-to-left marker on the right side: at the line's right end when inside, or outside the box's right edge when outside. */
 	if (has_marker && marker_rtl) {
 		if (box->style->list_style_inside)

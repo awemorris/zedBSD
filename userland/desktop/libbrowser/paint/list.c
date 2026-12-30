@@ -674,6 +674,7 @@ static void list_lines(struct list_walk *walk, const struct layout_box *box, con
 static int list_marker_baseline(const struct layout_box *box, int vertical, int depth, layout_unit *baseline);
 static layout_unit list_marker_relative_shift(const struct layout_box *box, int vertical);
 static void list_block_marker(struct list_walk *walk, const struct layout_box *box);
+static layout_unit list_marker_edge(const struct layout_box *box, int vertical);
 static int list_line_holds(const struct list_walk *walk, const struct layout_box *piece, const struct layout_box *block);
 static const struct layout_box *list_block_turn(const struct list_walk *walk, const struct layout_box *block);
 static void list_line_fragment(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit left, layout_unit top);
@@ -5801,6 +5802,14 @@ list_line_fragment(
 		vertical = 0;
 	}
 
+	/* An outside marker stands past the list item's own edge, not that of the block that holds the line. */
+	if (box->marker_length != 0 && fragment->text == box->marker && !box->style->list_style_inside) {
+		if (vertical == 0)
+			x = list_pen_add(x, list_marker_edge(box, vertical));
+		else
+			y = list_pen_add(y, list_marker_edge(box, vertical));
+	}
+
 	/* A marker's picture stands for its characters. */
 	if (box->marker_picture_width != 0 && fragment->text == box->marker) {
 		list_marker_picture(walk, box, x, y, vertical);
@@ -6284,6 +6293,52 @@ list_marker_baseline(
 	return 0;
 }
 
+/*
+ * Tells how far the edge an outside marker stands past, which is that of the
+ * list item's border box, is from the content edge of the block that carries
+ * the marker: along x, or along y for vertical lines.
+ */
+static layout_unit
+list_marker_edge(
+	const struct layout_box *box,
+	int vertical)
+{
+	const struct layout_box *owner;
+	layout_unit from;
+	layout_unit to;
+
+	/* The list item the marker is of. */
+	owner = box;
+	while (owner->style->display != CSS_DISPLAY_LIST_ITEM && owner->parent != NULL)
+		owner = owner->parent;
+	if (owner->style->display != CSS_DISPLAY_LIST_ITEM)
+		owner = box;
+
+	/* The top edges of vertical lines, or the bottom ones where they run up. */
+	if (vertical != 0) {
+		from = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+		to = owner->y;
+		if (vertical == 2) {
+			from += box->height;
+			to += owner->border[CSS_TOP] + owner->padding[CSS_TOP] + owner->height + owner->padding[CSS_BOTTOM] + owner->border[CSS_BOTTOM];
+		}
+		return to - from;
+	}
+
+	/* The left edges, or the right ones of a right-to-left item. */
+	from = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	to = owner->x;
+	if (owner->physical_style == NULL &&
+	    owner->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	    owner->style->direction == CSS_DIRECTION_RTL) {
+		from += box->width;
+		to += owner->border[CSS_LEFT] + owner->padding[CSS_LEFT] + owner->width + owner->padding[CSS_RIGHT] + owner->border[CSS_RIGHT];
+	}
+
+	/* The way from one to the other. */
+	return to - from;
+}
+
 /* Paints an outside marker stored on a list item that has no lines of its own, aligned to its first descendant baseline. */
 static void
 list_block_marker(
@@ -6389,6 +6444,12 @@ list_block_marker(
 		marker_x = content_left - (width + gap);
 		marker_y = baseline;
 	}
+
+	/* From the content edge to the edge of the list item. */
+	if (vertical != 0)
+		marker_y += list_marker_edge(box, vertical);
+	else
+		marker_x += list_marker_edge(box, vertical);
 
 	/* Its picture, or its characters. */
 	if (box->marker_picture_width != 0)
