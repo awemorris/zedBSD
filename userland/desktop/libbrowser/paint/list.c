@@ -54,6 +54,7 @@
 #include "svg/svg-filter-program.h"
 #include "vector/vec-raster.h"
 #include "paint/instance.h"
+#include "paint/mapping.h"
 #include "vector/vec-rrect.h"
 #include "userland/desktop/artwork/compose.h"
 #include "userland/desktop/portable.h"
@@ -676,6 +677,8 @@ static void list_group_fit(struct list_walk *walk, size_t start, size_t end);
 static int list_remap_run(struct paint_list *list, size_t first, size_t end, const struct layout_box *const *boxes, const struct layout_paint_map *maps, size_t count,
     size_t *found, struct wb_vector *edits);
 static void list_group_turned_bounds(const struct paint_item *group, layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height);
+static void list_group_map(struct paint_item *group, const struct layout_paint_map *map);
+static void list_group_map_scale(struct paint_item *group, float scale_x, float scale_y);
 static void list_group_begin(struct list_walk *walk, const struct layout_box *box);
 static int list_backdrop_before(const struct list_walk *walk, const struct layout_box *box);
 static void list_group_backdrop(struct list_walk *walk, const struct layout_box *box, int around);
@@ -1708,12 +1711,7 @@ paint_around_begin(
 				item.width = up->border[CSS_LEFT] + up->padding[CSS_LEFT] + up->width + up->padding[CSS_RIGHT] + up->border[CSS_RIGHT];
 				item.height = up->border[CSS_TOP] + up->padding[CSS_TOP] + up->height + up->padding[CSS_BOTTOM] + up->border[CSS_BOTTOM];
 				item.transformed = 1;
-				item.map[0] = map.a;
-				item.map[1] = map.b;
-				item.map[2] = map.c;
-				item.map[3] = map.d;
-				item.map_x = map.origin_x;
-				item.map_y = map.origin_y;
+				list_group_map(&item, &map);
 				item.turned_by = up;
 				item.magnify = list_magnify(up);
 				item.pin = layout_pin_of(tree, up);
@@ -3009,12 +3007,7 @@ list_group_begin(
 	layout_paint_map(box, &map);
 	item = wb_vector_at(&walk->list->items, at);
 	item->transformed = 1;
-	item->map[0] = map.a;
-	item->map[1] = map.b;
-	item->map[2] = map.c;
-	item->map[3] = map.d;
-	item->map_x = map.origin_x;
-	item->map_y = map.origin_y;
+	list_group_map(item, &map);
 	item->turned_by = box;
 	item->magnify = list_magnify(box);
 }
@@ -16369,12 +16362,7 @@ list_remap_run(
 					magnify = list_magnify(boxes[box]);
 					if (magnify != item->magnify)
 						return EAGAIN;
-					item->map[0] = maps[box].a;
-					item->map[1] = maps[box].b;
-					item->map[2] = maps[box].c;
-					item->map[3] = maps[box].d;
-					item->map_x = maps[box].origin_x;
-					item->map_y = maps[box].origin_y;
+					list_group_map(item, &maps[box]);
 					error = paint_edit_add(edits, index, index + 1U, 0);
 					if (error != 0)
 						return error;
@@ -16432,6 +16420,42 @@ list_remap_run(
 	return 0;
 }
 
+/* Gives a transformed group the map of its box, about the box's origin. */
+static void
+list_group_map(
+	struct paint_item *group,
+	const struct layout_paint_map *map)
+{
+	group->map[0] = map->a;
+	group->map[1] = map->b;
+	group->map[2] = map->c;
+	group->map[3] = map->d;
+	group->map[4] = map->e;
+	group->map[5] = map->f;
+	group->map[6] = map->g;
+	group->map[7] = map->h;
+	group->map_x = map->origin_x;
+	group->map_y = map->origin_y;
+}
+
+/*
+ * Puts a scale around a transformed group's map: the map then takes what is in the scaled group to where the scale puts
+ * what the map drew.  Its point is scaled by the caller.
+ */
+static void
+list_group_map_scale(
+	struct paint_item *group,
+	float scale_x,
+	float scale_y)
+{
+	group->map[1] = group->map[1] * scale_y / scale_x;
+	group->map[2] = group->map[2] * scale_x / scale_y;
+	group->map[4] *= scale_x;
+	group->map[5] *= scale_y;
+	group->map[6] /= scale_x;
+	group->map[7] /= scale_y;
+}
+
 /* Gives the bounds of where a group that turns what it holds draws its rectangle. */
 static void
 list_group_turned_bounds(
@@ -16451,8 +16475,11 @@ list_group_turned_bounds(
 	float dy;
 	float mapped_x;
 	float mapped_y;
+	float weight;
+	int divides;
 	int index;
 
+	divides = paint_map_divides(group->map);
 	corner_x[0] = (float)group->x;
 	corner_y[0] = (float)group->y;
 	corner_x[1] = (float)(group->x + group->width);
@@ -16468,8 +16495,17 @@ list_group_turned_bounds(
 	for (index = 0; index < 4; index++) {
 		dx = corner_x[index] - (float)group->map_x;
 		dy = corner_y[index] - (float)group->map_y;
-		mapped_x = (float)group->map_x + group->map[0] * dx + group->map[2] * dy;
-		mapped_y = (float)group->map_y + group->map[1] * dx + group->map[3] * dy;
+		if (divides) {
+			/* A corner behind the viewer is held at the nearest depth drawn. */
+			weight = 1.0f + group->map[6] * dx + group->map[7] * dy;
+			if (weight < LAYOUT_MAP_NEAR)
+				weight = LAYOUT_MAP_NEAR;
+			mapped_x = (float)group->map_x + (group->map[0] * dx + group->map[2] * dy + group->map[4]) / weight;
+			mapped_y = (float)group->map_y + (group->map[1] * dx + group->map[3] * dy + group->map[5]) / weight;
+		} else {
+			mapped_x = (float)group->map_x + group->map[0] * dx + group->map[2] * dy;
+			mapped_y = (float)group->map_y + group->map[1] * dx + group->map[3] * dy;
+		}
 		if (index == 0 || mapped_x < left)
 			left = mapped_x;
 		if (index == 0 || mapped_x > right)
@@ -17603,8 +17639,7 @@ list_scale(
 		if (item->kind == PAINT_GROUP && item->transformed && scale_x > 0.0f && scale_y > 0.0f) {
 			item->map_x = origin_x + (layout_unit)((float)(item->map_x - origin_x) * scale_x);
 			item->map_y = origin_y + (layout_unit)((float)(item->map_y - origin_y) * scale_y);
-			item->map[1] = item->map[1] * scale_y / scale_x;
-			item->map[2] = item->map[2] * scale_x / scale_y;
+			list_group_map_scale(item, scale_x, scale_y);
 		}
 		if (item->kind == PAINT_TEXT) {
 			unsigned pixels;
@@ -19982,10 +20017,8 @@ list_vt_remap(
 		if (item->kind == PAINT_GROUP && item->transformed) {
 			item->map_x = dx + list_vt_scale(item->map_x - from->x, dw, from->width);
 			item->map_y = dy + list_vt_scale(item->map_y - from->y, dh, from->height);
-			if (scale_x > 0.0f && scale_y > 0.0f) {
-				item->map[1] = item->map[1] * scale_y / scale_x;
-				item->map[2] = item->map[2] * scale_x / scale_y;
-			}
+			if (scale_x > 0.0f && scale_y > 0.0f)
+				list_group_map_scale(item, scale_x, scale_y);
 		}
 		if (item->kind != PAINT_TEXT) {
 			item->width = list_vt_scale(item->width, dw, from->width);

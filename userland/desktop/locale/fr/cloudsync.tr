@@ -1,0 +1,3 @@
+# The cloud storage daemon's texts in French (domain cloudsync).
+# userland/desktop/cloudsync/run.c
+msg	{1} Recovered Files	Fichiers récupérés de {1}

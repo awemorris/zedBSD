@@ -221,9 +221,13 @@ struct paint_item {
 	/* A group's blend with what is under it (PAINT_GROUP): 0 normal, 1 plus-lighter, 2 and up css_blend_names; and whether it is drawn apart over nothing (isolate), so that blends inside see only what it holds. */
 	uint8_t blend;
 	uint8_t isolate;
-	/* A group of a transformed box (PAINT_GROUP): what is in it is mapped by map (a, b, c, d: x' = a x + c y, y' = b x + d y) about the point (map_x, map_y). */
+	/*
+	 * A group of a transformed box (PAINT_GROUP): what is in it is mapped about the point (map_x, map_y) by map, which is
+	 * a, b, c, d, e, f, g, h: w = 1 + g x + h y, x' = (a x + c y + e) / w, y' = (b x + d y + f) / w.  e to h are 0 but
+	 * under a perspective (e and f in layout units, g and h for each layout unit).
+	 */
 	int transformed;
-	float map[4];
+	float map[8];
 	layout_unit map_x;
 	layout_unit map_y;
 	/* The box of the list's own tree whose transform a transformed group's map is (NULL: none, such as a group copied from a frame's list). */

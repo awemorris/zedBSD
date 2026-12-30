@@ -675,7 +675,7 @@ control_select_measure(
 	if (rows > 0) {
 		if (box->list_rows == NULL)
 			return ENOENT;
-		box->natural_width = box->list_rows->widest + layout_from_px((float)CONTROL_SCROLLBAR * box->style->zoom_eff);
+		box->natural_width = box->list_rows->widest + layout_from_px((float)control_list_bar_width(box->style) * box->style->zoom_eff);
 		box->natural_height = (layout_unit)box->list_rows->count * box->list_rows->item;
 		box->has_baseline = 0;
 		return 0;

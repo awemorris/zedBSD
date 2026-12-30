@@ -131,6 +131,8 @@ static void test_busy_mount(void);
 static void test_pause_and_place(void);
 static void test_removal(void);
 static void test_two_accounts(void);
+static void test_rescue(void);
+static void rescue_stray(const struct place *place, struct child *child, const char *file, const char *folder);
 static void measure_idle(void);
 static void daemon_script(void);
 static void *script_thread(void *argument);
@@ -187,6 +189,8 @@ main(
 		test_removal();
 	if (wanted(only, "two"))
 		test_two_accounts();
+	if (wanted(only, "rescue"))
+		test_rescue();
 
 	if (failures != 0) {
 		printf("cloud-run-test: FAIL (%d)\n", failures);
@@ -1482,6 +1486,78 @@ test_two_accounts(void)
 	stop_daemon(&child);
 	(void)kill(accountd, SIGTERM);
 	(void)waitpid(accountd, NULL, 0);
+}
+
+/*
+ * A file a daemon before left without a record goes into ~/Documents, in a
+ * folder named in the screen's language that is kept when the language
+ * changes; with nothing to restore, ~/Documents is not made.
+ */
+static void
+test_rescue(void)
+{
+	struct place place;
+	struct child child;
+	struct stat status;
+	char documents[600];
+	char english[700];
+	pid_t accountd;
+
+	printf("== test_rescue\n");
+	seed_graph();
+
+	/* English when no language is chosen. */
+	make_place(&place, "OneDrive", ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+	accountd = start_accountd(&place);
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+	stop_daemon(&child);
+	(void)snprintf(documents, sizeof(documents), "%s/Documents", place.home);
+	CHECK(stat(documents, &status) != 0);
+	rescue_stray(&place, &child, "00000000000000f1", "OneDrive Recovered Files");
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
+
+	/* Japanese, and the same folder when the language goes back to English. */
+	make_place(&place, "OneDrive", ID_A "\t1\t4\t0\talice@example.com\talice\tTOK_SECRET_1\t3600\n");
+	accountd = start_accountd(&place);
+	start_daemon(&child, &place, NULL);
+	wait_mounted(&child, place.mount);
+	stop_daemon(&child);
+	(void)setenv("CLOUD_RUN_LANG", "1", 1);
+	rescue_stray(&place, &child, "00000000000000f2", "OneDrive \xe3\x81\x8b\xe3\x82\x89\xe6\x88\xbb\xe3\x81\x97\xe3\x81\x9f\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xa4\xe3\x83\xab");
+	(void)unsetenv("CLOUD_RUN_LANG");
+	rescue_stray(&place, &child, "00000000000000f3", "OneDrive \xe3\x81\x8b\xe3\x82\x89\xe6\x88\xbb\xe3\x81\x97\xe3\x81\x9f\xe3\x83\x95\xe3\x82\xa1\xe3\x82\xa4\xe3\x83\xab");
+	(void)snprintf(english, sizeof(english), "%s/Documents/OneDrive Recovered Files", place.home);
+	CHECK(stat(english, &status) != 0);
+	(void)kill(accountd, SIGTERM);
+	(void)waitpid(accountd, NULL, 0);
+}
+
+/* Leaves a file in edit/, runs the daemon and waits for it in the folder. */
+static void
+rescue_stray(
+	const struct place *place,
+	struct child *child,
+	const char *file,
+	const char *folder)
+{
+	struct stat status;
+	char stray[700];
+	char restored[700];
+	int64_t deadline;
+
+	(void)snprintf(stray, sizeof(stray), "%s/.local/share/keiland/cloud/" ID_A "/edit/%s", place->home, file);
+	write_text(stray, "left behind");
+	(void)snprintf(restored, sizeof(restored), "%s/Documents/%s/%s", place->home, folder, file);
+	start_daemon(child, place, NULL);
+	wait_mounted(child, place->mount);
+	deadline = mono_ms() + 10000;
+	while (stat(restored, &status) != 0 && mono_ms() < deadline)
+		sleep_ms(50);
+	CHECK(stat(restored, &status) == 0 && status.st_size == 11);
+	stop_daemon(child);
+	CHECK(stat(stray, &status) != 0);
 }
 
 /* Time to MOUNTS and the requests of two idle minutes; built without TIME_DIV. */

@@ -271,7 +271,7 @@ struct kwl_draw_counts {
 #define KWL_GLASS_DOCK_PAD	8
 #define KWL_GLASS_DOCK_TOP	(KWL_GLASS_BAR + KWL_GLASS_DOCK_PAD)
 #define KWL_BUTTON_LEFT		0x110U
-#define KWL_TITLE_MAX		64U
+#define KWL_TITLE_MAX		256U
 
 struct kwl_server;
 struct kwl_client;
