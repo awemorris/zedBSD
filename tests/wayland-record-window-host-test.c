@@ -17,6 +17,11 @@
  *             window's popup, a see-through corner on the appearance's ground
  *   cursor    drawn while the pointer is over the window, not while another
  *             window is over that point
+ *   secret    no cursor while a dialog, the on-screen keyboard or a screen of
+ *             the compositor is at the pointer (the compositor's own rule of
+ *             a secret's place, input-secret.c)
+ *   drag      the window's own client's drag with its icon; another client's
+ *             drag only as the arrow
  *   hidden    half off the desktop and minimized, drawn whole
  *   scale     at 125 % an even picture of the window's size
  *   size      a window of another size ends the recording; one too small
@@ -98,6 +103,17 @@ static struct window sheet;
 static struct window other_menu;
 static struct kwl_import arrow;
 
+/* What the compositor shows over the desktop, played. */
+static int dialog_shows;
+static int keyboard_shows;
+static int menu_shows;
+static int power_shows;
+
+/* Another client, its drag's origin and its drag's icon. */
+static struct kwl_client other_client;
+static struct window drag_icon;
+static struct kwl_object other_origin;
+
 /* The stops record-window.c asked, and the checks. */
 static unsigned stops;
 static enum kwl_record_end stop_end;
@@ -120,6 +136,9 @@ static void expect_at(const char *what, VkExtent2D extent, int32_t x, int32_t y,
 static void draw_screen(int with_window, uint8_t *out);
 static void case_picture(void);
 static void case_cursor(void);
+static void case_secret(void);
+static void case_drag(void);
+static void expect_cursor(const char *what, int drawn);
 static void case_hidden(void);
 static void case_scale(void);
 static void case_screen(void);
@@ -135,6 +154,8 @@ main(
 	scene();
 	case_picture();
 	case_cursor();
+	case_secret();
+	case_drag();
 	case_hidden();
 	case_scale();
 	case_screen();
@@ -215,6 +236,95 @@ case_cursor(
 	check(draw_picture(extent, 1), "drawn");
 	expect_at("no cursor of a point under another window", extent, 81, 81, red);
 	server.arrow = NULL;
+}
+
+/* No cursor while something of the compositor's is at the pointer: its place would tell what is typed there. */
+static void
+case_secret(
+	void)
+{
+	server.arrow = &arrow;
+	server.pointer_x = 23;
+	server.pointer_y = 150;
+	expect_cursor("the cursor with nothing over it", 1);
+	dialog_shows = 1;
+	expect_cursor("no cursor while a dialog shows", 0);
+	dialog_shows = 0;
+	keyboard_shows = 1;
+	expect_cursor("no cursor on the on-screen keyboard", 0);
+	keyboard_shows = 0;
+	server.pointer_secret = 1U;
+	expect_cursor("no cursor of a place set while a secret was typed", 0);
+	server.pointer_secret = 0U;
+	menu_shows = 1;
+	expect_cursor("no cursor while a menu is open", 0);
+	menu_shows = 0;
+	power_shows = 1;
+	expect_cursor("no cursor while the power dialog shows", 0);
+	power_shows = 0;
+	server.home_to = 1.0f;
+	expect_cursor("no cursor over App Home", 0);
+	server.home_to = 0.0f;
+	server.wiseview = 1.0f;
+	expect_cursor("no cursor over Wiseview", 0);
+	server.wiseview = 0.0f;
+	expect_cursor("the cursor again", 1);
+	server.arrow = NULL;
+}
+
+/* A drag's icon goes into the picture only when the window's own client drags. */
+static void
+case_drag(
+	void)
+{
+	VkExtent2D extent = { 160U, 140U };
+
+	server.arrow = &arrow;
+	server.pointer_x = 23;
+	server.pointer_y = 120;
+	server.dnd_active = 1U;
+	server.dnd_icon = &drag_icon.surface;
+
+	/* The window's own client's drag: its icon and the arrow. */
+	drag_icon.surface.client = &client;
+	other_origin.client = &client;
+	server.dnd_origin = &other_origin;
+	check(draw_picture(extent, 1), "drawn");
+	expect_at("its own drag's icon", extent, 25, 115, cyan);
+
+	/* Another client's: the arrow alone. */
+	drag_icon.surface.client = &other_client;
+	other_origin.client = &other_client;
+	check(draw_picture(extent, 1), "drawn");
+	expect_at("not another's drag's icon", extent, 25, 115, red);
+	expect_at("the arrow of another's drag", extent, 4, 101, white);
+
+	/* Another's drag over something secret: nothing. */
+	dialog_shows = 1;
+	check(draw_picture(extent, 1), "drawn");
+	expect_at("no arrow of a drag over a dialog", extent, 4, 101, red);
+	dialog_shows = 0;
+
+	server.dnd_active = 0U;
+	server.dnd_icon = NULL;
+	server.dnd_origin = NULL;
+	server.arrow = NULL;
+}
+
+/* The arrow at the pointer's place in the picture, or the window there. */
+static void
+expect_cursor(
+	const char *what,
+	int drawn)
+{
+	VkExtent2D extent = { 160U, 140U };
+	struct colour colour;
+
+	colour = red;
+	if (drawn)
+		colour = white;
+	check(draw_picture(extent, 1), "drawn");
+	expect_at(what, extent, 4, 131, colour);
 }
 
 /* Hidden from the desktop, the picture is the same. */
@@ -554,6 +664,20 @@ scene(
 
 	/* The compositor's arrow. */
 	fill_image(&arrow, 8U, 8U, white, 0U);
+
+	/* A drag's icon, ten units off the pointer, of no window. */
+	other_client.server = &server;
+	fill_image(&drag_icon.image, 20U, 20U, cyan, 0U);
+	drag_icon.width = 20U;
+	drag_icon.height = 20U;
+	drag_icon.surface.kind = KWL_SURFACE;
+	drag_icon.surface.client = &client;
+	drag_icon.surface.current = &drag_icon.buffer;
+	drag_icon.surface.shm_image = &drag_icon.image;
+	drag_icon.surface.offset_x = 10;
+	drag_icon.surface.offset_y = 10;
+	drag_icon.buffer.client = &client;
+	drag_icon.buffer.shm = (void *)&drag_icon;
 }
 
 /* A surface with a buffer and an image of one colour, a toplevel, a popup or neither. */
@@ -992,7 +1116,138 @@ int
 kwl_system_dialog_showing(
 	void)
 {
+	return dialog_shows;
+}
+
+/* No rest of a security key's PIN. */
+int
+kwl_key_view_draining(
+	struct kwl_server *desktop)
+{
+	(void)desktop;
 	return 0;
+}
+
+/* No password field of an application, and an ordinary text field focused. */
+int
+kwl_text_input_secret(
+	struct kwl_server *desktop)
+{
+	(void)desktop;
+	return 0;
+}
+
+int
+kwl_text_input_enabled(
+	struct kwl_server *desktop)
+{
+	(void)desktop;
+	return 1;
+}
+
+int
+kwl_network_secret(
+	void)
+{
+	return 0;
+}
+
+/* The on-screen keyboard, played: it shows when a test says so, over every point. */
+int
+kwl_keyboard_at(
+	int32_t x,
+	int32_t y)
+{
+	(void)x;
+	(void)y;
+	return keyboard_shows;
+}
+
+int
+kwl_keyboard_showing(
+	void)
+{
+	return keyboard_shows;
+}
+
+/* The compositor's screens a test opens: a menu, and the others shut. */
+int
+kwl_menu_is_open(
+	void)
+{
+	return menu_shows;
+}
+
+int
+kwl_network_is_open(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_bluetooth_is_open(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_cloud_is_open(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_power_menu_is_open(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_volume_is_open(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_status_panel_is_open(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_arrange_showing(
+	struct kwl_server *desktop)
+{
+	(void)desktop;
+	return 0;
+}
+
+int
+kwl_notify_log_showing(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_bluetooth_ask_showing(
+	void)
+{
+	return 0;
+}
+
+int
+kwl_power_dialog_showing(
+	struct kwl_server *desktop)
+{
+	(void)desktop;
+	return power_shows;
 }
 
 int
@@ -1005,30 +1260,6 @@ kwl_bridge_cursor_takes(
 
 int
 kwl_scanout_cursor_hidden(
-	struct kwl_server *desktop)
-{
-	(void)desktop;
-	return 0;
-}
-
-int
-kwl_input_secret(
-	struct kwl_server *desktop)
-{
-	(void)desktop;
-	return 0;
-}
-
-int
-kwl_log_frames(
-	struct kwl_server *desktop)
-{
-	(void)desktop;
-	return 0;
-}
-
-int
-kwl_pointer_hidden(
 	struct kwl_server *desktop)
 {
 	(void)desktop;

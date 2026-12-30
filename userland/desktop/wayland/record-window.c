@@ -17,14 +17,23 @@
  * cursor while the pointer is over it.  The frame's blit into the recorder's
  * grab then takes that image as it takes the desktop's picture.  A window
  * hidden, minimized or on another desktop is drawn the same way.
+ *
+ * The pointer's place may tell what is typed with it (the keys of a dialog's
+ * keypad or of the on-screen keyboard), and none of those are in this
+ * picture.  So the cursor is taken only while the window has the pointer:
+ * not over the compositor's screens, menus and dialogs, nor while the
+ * pointer's place is one the log keeps quiet about (input-secret.c).  A drag
+ * of another client shows as the compositor's arrow alone, without its icon.
  */
 
 #include "record-window.h"
 
 #include "compose.h"
 #include "extras.h"
+#include "glass.h"
 #include "kwl.h"
 #include "menu.h"
+#include "notify-view.h"
 #include "popup.h"
 #include "record.h"
 #include "scale.h"
@@ -38,6 +47,11 @@
 /* The most popups and sheets one window's picture draws. */
 #define WINDOW_POPUPS	16U
 #define WINDOW_SHEETS	8U
+
+/* What a window's picture takes of the pointer. */
+#define WINDOW_POINTER_NONE	0U	/* nothing: it is not the window's, or its place tells a secret */
+#define WINDOW_POINTER_CURSOR	1U	/* the cursor and a drag's icon, as the frame draws them */
+#define WINDOW_POINTER_ARROW	2U	/* the compositor's arrow alone, over another client's drag */
 
 /* The kept window and its picture. */
 static struct {
@@ -59,6 +73,8 @@ static unsigned window_scale(const struct kwl_server *server, struct kwl_object 
 static unsigned window_sheets(const struct kwl_server *server, const struct kwl_object *window, struct kwl_object **sheets);
 static unsigned window_popups(struct kwl_server *server, const struct kwl_object *window, struct kwl_object **popups);
 static void window_draw_surface(struct kwl_server *server, struct kwl_list *command, struct kwl_object *surface, int32_t x, int32_t y);
+static int window_covered(struct kwl_server *server);
+static unsigned window_pointer(struct kwl_server *server, const struct kwl_object *window);
 static void window_draw_parts(struct kwl_server *server, struct kwl_list *command, struct kwl_object *window);
 static void window_pass(struct kwl_server *server, struct kwl_list *command, struct kwl_object *window, const VkRect2D *rect);
 static VkResult window_make_pass(struct kwl_compose *compose);
@@ -633,6 +649,107 @@ window_draw_surface(
 	kwl_subsurface_draw(server, command, surface, (float)x, (float)y, 1.0f, 1.0f, 1U);
 }
 
+/*
+ * Tells whether a screen, menu or dialog of the compositor's has the pointer:
+ * App Home, Wiseview, the switchers, an open menu or panel, or a dialog that
+ * is not a system one (those keep the pointer's place secret, input-secret.c).
+ */
+static int
+window_covered(
+	struct kwl_server *server)
+{
+	float home;
+	int open;
+
+	/* App Home, opening, open or closing. */
+	home = kwl_home_progress(server);
+	if (home > 0.0f || server->home_to > 0.0f)
+		return 1;
+
+	/* Wiseview, the application switcher and the placement's menu. */
+	if (server->wiseview_gesture || server->wiseview > 0.0f || server->wiseview_moving)
+		return 1;
+	if (server->switcher.on || server->apps_bar.state == KWL_APPS_SHOWN)
+		return 1;
+	open = kwl_arrange_showing(server);
+	if (open)
+		return 1;
+
+	/* A menu of a title bar, or of the system bar's parts. */
+	open = kwl_menu_is_open();
+	if (open)
+		return 1;
+	open = kwl_network_is_open();
+	if (open)
+		return 1;
+	open = kwl_bluetooth_is_open();
+	if (open)
+		return 1;
+	open = kwl_cloud_is_open();
+	if (open)
+		return 1;
+	open = kwl_power_menu_is_open();
+	if (open)
+		return 1;
+	open = kwl_volume_is_open();
+	if (open)
+		return 1;
+	open = kwl_status_panel_is_open();
+	if (open)
+		return 1;
+	open = kwl_notify_log_showing();
+	if (open)
+		return 1;
+
+	/* The pairing's window and the power dialog. */
+	open = kwl_bluetooth_ask_showing();
+	if (open)
+		return 1;
+	open = kwl_power_dialog_showing(server);
+	if (open)
+		return 1;
+
+	/* Succeeded: nothing of the compositor's holds it. */
+	return 0;
+}
+
+/* Tells what the window's picture takes of the pointer now. */
+static unsigned
+window_pointer(
+	struct kwl_server *server,
+	const struct kwl_object *window)
+{
+	struct kwl_object *under;
+	int hidden;
+	int on_keys;
+	int covered;
+
+	/* Only while the pointer is over this window. */
+	under = kwl_record_window_at(server, server->pointer_x, server->pointer_y);
+	if (under != window)
+		return WINDOW_POINTER_NONE;
+
+	/* A place that tells what is typed: a secret's, or a key of the on-screen keyboard. */
+	hidden = kwl_pointer_hidden(server);
+	if (hidden)
+		return WINDOW_POINTER_NONE;
+	on_keys = kwl_keyboard_at(server->pointer_x, server->pointer_y);
+	if (on_keys)
+		return WINDOW_POINTER_NONE;
+
+	/* A screen, menu or dialog of the compositor's over the window. */
+	covered = window_covered(server);
+	if (covered)
+		return WINDOW_POINTER_NONE;
+
+	/* Another client's drag, whose icon is not this window's to show. */
+	if (server->dnd_active && (server->dnd_origin == NULL || server->dnd_origin->client != window->client))
+		return WINDOW_POINTER_ARROW;
+
+	/* Succeeded: the cursor. */
+	return WINDOW_POINTER_CURSOR;
+}
+
 /* Draws what the window's picture holds: the window, its sheets, its popups and the cursor over it. */
 static void
 window_draw_parts(
@@ -643,9 +760,9 @@ window_draw_parts(
 	struct kwl_object *sheets[WINDOW_SHEETS];
 	struct kwl_object *popups[WINDOW_POPUPS];
 	struct kwl_object *root;
-	struct kwl_object *under;
 	unsigned count;
 	unsigned index;
+	unsigned pointer;
 	int32_t x;
 	int32_t y;
 	int32_t left;
@@ -672,10 +789,12 @@ window_draw_parts(
 		window_draw_surface(server, command, popups[index], x + left, y + top);
 	}
 
-	/* The cursor only while the pointer is over this window. */
-	under = kwl_record_window_at(server, server->pointer_x, server->pointer_y);
-	if (under == window)
+	/* The pointer, as far as it is the window's. */
+	pointer = window_pointer(server, window);
+	if (pointer == WINDOW_POINTER_CURSOR)
 		kwl_compose_cursor(server, command);
+	if (pointer == WINDOW_POINTER_ARROW)
+		kwl_compose_arrow(server, command);
 }
 
 /*
