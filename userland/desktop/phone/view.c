@@ -104,6 +104,14 @@
 #define PH_ID_CALL_KEYS		22U	/* to 33: the keypad's twelve keys */
 #define PH_ID_CALL_CARD		40U
 #define PH_ID_DELETE_DIALOG	41U
+#define PH_ID_DIAL		42U
+#define PH_ID_LINK		43U
+
+/* The most lines of links of one message that take a press, for their widgets' indexes. */
+#define PH_VIEW_LINK_SPOTS	64U
+
+/* The fewest digits a number typed into the search needs to start a conversation. */
+#define PH_VIEW_DIAL_DIGITS	3U
 #define PH_ID_PANES		0xfd00U
 
 /*
@@ -198,6 +206,12 @@ static void view_edit_open(struct ph_view *view);
 static void view_delete_open(struct ph_view *view);
 static void view_delete_dialog(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height);
 static const struct ph_contact *view_shown(const struct ph_view *view);
+static int view_number_words(const struct ph_view *view, char *number, size_t size);
+static void view_digits(const char *number, char *digits, size_t size);
+static int view_number_matches(const char *number, const char *typed);
+static int view_dial_number(const struct ph_view *view, char *number, size_t size);
+static void view_dial_open(struct ph_view *view, const char *number, uint64_t now_us);
+static void view_dial_row(const struct kl_style *style, const char *number, const struct kl_rect *row);
 static void view_sidebar(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *area, uint64_t now_us);
 static void view_row(const struct kl_style *style, const struct ph_contact *contact, const struct kl_rect *row, int selected, int unread);
 static void view_avatar(const struct kl_style *style, const struct ph_contact *contact, int cx, int cy, int radius);
@@ -205,7 +219,13 @@ static void view_conversation(struct ph_view *view, struct kl_ui *ui, const stru
 static void view_header(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, const struct ph_contact *contact, const struct kl_rect *area, uint64_t now_us);
 static void view_timeline(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, const struct ph_contact *contact, const struct kl_rect *area, uint64_t now_us);
 static int view_item(const struct kl_style *style, const struct ph_item *item, const struct ph_item *previous, int x, int y, int width, int draw, struct ph_view *view, struct kl_ui *ui, size_t slot, const struct kl_rect *viewport);
-static int view_text(const struct kl_style *style, const struct ph_item *item, int x, int y, int width, int draw);
+static int view_text(struct ph_view *view, struct kl_ui *ui, const struct kl_style *style, const struct ph_item *item, size_t slot, const struct kl_rect *viewport, int x, int y, int width, int draw);
+static size_t view_link_next(const char *text, size_t from, size_t *start);
+static int view_link_stops(const char *at);
+static size_t view_link_trim(const char *link, size_t scheme, size_t length);
+static void view_spot_add(struct ph_view *view, const struct kl_rect *rect, const struct kl_rect *viewport, unsigned long serial, size_t start, size_t length);
+static int view_rect_cut(struct kl_rect *rect, const struct kl_rect *viewport);
+static void view_menu_forget(struct ph_view *view);
 static int view_call(const struct kl_style *style, const struct ph_item *item, int x, int y, int width, int draw);
 static int view_photo(const struct kl_style *style, const struct ph_item *item, int x, int y, int width, int draw);
 static int view_file(const struct kl_style *style, const struct ph_item *item, int x, int y, int width, int draw);
@@ -284,9 +304,14 @@ ph_view_release(
 	kl_scroll_release(&view->timeline_scroll);
 	kl_scroll_release(&view->contacts_scroll);
 
-	/* A question not answered goes. */
+	/* What the context menu was about. */
+	view_menu_forget(view);
+
+	/* A question not answered goes, and a form not saved. */
 	free(view->delete_id);
 	view->delete_id = NULL;
+	free(view->editing_id);
+	view->editing_id = NULL;
 
 	/* The timeline's measured heights. */
 	free(view->item_heights);
@@ -397,11 +422,23 @@ ph_view_action(
 		/* The form of a new contact, in place of the timeline. */
 		view->adding = 1;
 		view->editing = 0;
+		free(view->editing_id);
+		view->editing_id = NULL;
 		view->adding_focus = 1;
 		view->opened = 1;
 		kl_field_set(&view->new_name, "");
 		kl_field_set(&view->new_number, "");
 		ph_log("ADD open");
+		break;
+	case PH_ACTION_COPY:
+		/* The message the context menu opened on. */
+		if (view->menu_text != NULL)
+			view_request(view, action, view->selected);
+		break;
+	case PH_ACTION_COPY_LINK:
+		/* The link it opened on. */
+		if (view->menu_link != NULL)
+			view_request(view, action, view->selected);
 		break;
 	case PH_ACTION_EDIT:
 		view_edit_open(view);
@@ -527,6 +564,74 @@ ph_view_key(
 }
 
 /*
+ * Takes a right press on a message: keeps its words, and the link under the
+ * press, for the context menu's Copy and Copy Link.  Returns 1 when a menu
+ * is to open.
+ */
+int
+ph_view_context(
+	struct ph_view *view,
+	double x,
+	double y)
+{
+	const struct ph_contact *contacts;
+	const struct ph_spot *spot;
+	const struct ph_spot *bubble;
+	const struct ph_spot *link;
+	const char *text;
+	size_t length;
+	size_t count;
+	size_t index;
+	size_t at;
+	long contact;
+	int error;
+
+	/* What an earlier menu was about goes. */
+	view_menu_forget(view);
+
+	/* A question, a call's card or the plus's choices stand over the timeline. */
+	if (view->delete_id != NULL || view->call_count != 0U || view->attach_choices)
+		return 0;
+
+	/* The message under the press, and the link under it. */
+	bubble = NULL;
+	link = NULL;
+	for (index = 0U; index < view->spot_count; index++) {
+		spot = &view->spots[index];
+		if (x < (double)spot->rect.x || x >= (double)(spot->rect.x + spot->rect.width))
+			continue;
+		if (y < (double)spot->rect.y || y >= (double)(spot->rect.y + spot->rect.height))
+			continue;
+		if (spot->length == 0U)
+			bubble = spot;
+		else
+			link = spot;
+	}
+	if (bubble == NULL)
+		return 0;
+
+	/* Its words, as the store keeps them now. */
+	error = ph_store_find_serial(bubble->serial, &contact, &at);
+	if (error != 0)
+		return 0;
+	contacts = ph_contacts(&count);
+	text = contacts[contact].items[at].text;
+	if (text == NULL)
+		return 0;
+	view->menu_text = strdup(text);
+	if (view->menu_text == NULL)
+		return 0;
+
+	/* The link, when the press is on one of this message's. */
+	length = strlen(text);
+	if (link != NULL && link->serial == bubble->serial && link->start + link->length <= length)
+		view->menu_link = strndup(text + link->start, link->length);
+
+	/* Succeeded: a menu for this message. */
+	return 1;
+}
+
+/*
  * Draws a frame of the view in a window of a size, between the caller's
  * kl_ui_begin and kl_ui_end, and takes what the input did to its widgets.
  */
@@ -546,6 +651,9 @@ ph_view_draw(
 	struct kl_rect between;
 	unsigned shown;
 	int normal;
+
+	/* The bubbles and links are recorded again as they are drawn. */
+	view->spot_count = 0U;
 
 	/* Resolves narrow mode and the contacts column width before laying out cards. */
 	view->narrow = 0;
@@ -757,7 +865,9 @@ view_layout(
 
 /*
  * Finds the contacts the search field's words match (all of them while it
- * is empty) and reports how many.
+ * is empty) and reports how many: the words in the name or the number, or,
+ * for a number typed with at least three digits, its digits in the number
+ * however either of them is written.
  */
 static size_t
 view_filtered(
@@ -769,17 +879,26 @@ view_filtered(
 	size_t found;
 	size_t count;
 	size_t i;
+	char typed[PH_NUMBER_KEY_MAX];
+	int numeric;
 	int name;
 	int number;
+	int digits;
 
-	/* Each contact whose name or number holds the words. */
+	/* Whether the words are a number. */
+	numeric = view_number_words(view, typed, sizeof(typed));
+
+	/* Each contact whose name or number holds the words, or their digits. */
 	contacts = ph_contacts(&count);
 	found = 0;
 	for (i = 0; i < count && found < size; i++) {
 		/* The name, then the number. */
 		name = view_contains(contacts[i].name, view->search.text);
 		number = view_contains(contacts[i].number, view->search.text);
-		if (name || number) {
+		digits = 0;
+		if (numeric)
+			digits = view_number_matches(contacts[i].number, typed);
+		if (name || number || digits) {
 			indices[found] = i;
 			found++;
 		}
@@ -856,6 +975,33 @@ ph_view_notice(
 }
 
 /*
+ * Reports the row of the contact the form changes, or -1 when it is no
+ * longer there.
+ */
+long
+ph_view_editing_row(
+	const struct ph_view *view)
+{
+	const struct ph_contact *contacts;
+	size_t count;
+	size_t at;
+	int same;
+
+	/* The contact of the ID taken when the form opened, wherever it is now. */
+	if (view->editing_id == NULL)
+		return -1;
+	contacts = ph_contacts(&count);
+	for (at = 0U; at < count; at++) {
+		same = strcmp(contacts[at].id, view->editing_id);
+		if (same == 0 && !contacts[at].conversation)
+			return (long)at;
+	}
+
+	/* Gone. */
+	return -1;
+}
+
+/*
  * Reports how the menu shows an action for the contact shown: a contact
  * with a number can be edited, and only a contact (not a number's
  * conversation) removed.
@@ -878,6 +1024,34 @@ ph_view_action_state(
 
 	/* Every other action as it is. */
 	return 0U;
+}
+
+/*
+ * Puts the latest conversation first.  The row shown stays the same
+ * conversation, and the list stays where it is scrolled.  Returns 1 when
+ * that row moved.
+ */
+int
+ph_view_sort(
+	struct ph_view *view)
+{
+	long selected;
+
+	/* The store's order, the chosen row followed. */
+	selected = view->selected;
+	ph_store_sort(&selected);
+	if (selected == view->selected)
+		return 0;
+
+	/* The timeline's place belongs to the conversation, not to its row. */
+	if (view->timeline_contact == view->selected)
+		view->timeline_contact = selected;
+	else
+		view->timeline_valid = 0;
+	view->selected = selected;
+
+	/* Succeeded: it moved. */
+	return 1;
 }
 
 /*
@@ -1093,7 +1267,14 @@ view_edit_open(
 	if (shown == NULL || shown->number[0] == '\0')
 		return;
 
-	/* The form, changing the contact or making one. */
+	/* The form, changing the contact or making one; a change remembers whom, as the list may move. */
+	free(view->editing_id);
+	view->editing_id = NULL;
+	if (!shown->conversation) {
+		view->editing_id = strdup(shown->id);
+		if (view->editing_id == NULL)
+			return;
+	}
 	view->adding = 1;
 	view->editing = !shown->conversation;
 	view->adding_focus = 1;
@@ -1185,6 +1366,203 @@ view_delete_dialog(
 	if (answer == 0)
 		view_request(view, PH_ACTION_DELETE, (long)at);
 	ph_log("DELETE answer=%d", answer == 0);
+}
+
+/*
+ * Tells whether the search's words are a number -- at least three digits,
+ * with spaces and -.() between them and a + in front allowed -- and gives
+ * them trimmed.
+ */
+static int
+view_number_words(
+	const struct ph_view *view,
+	char *number,
+	size_t size)
+{
+	const char *words;
+	const char *separator;
+	unsigned digits;
+	unsigned plus;
+	size_t length;
+	size_t at;
+
+	/* The words without the spaces around them. */
+	words = view->search.text;
+	while (*words == ' ')
+		words++;
+	length = strlen(words);
+	while (length > 0U && words[length - 1U] == ' ')
+		length--;
+	if (length == 0U || length >= size)
+		return 0;
+
+	/* Digits and the separators of a number only. */
+	digits = 0U;
+	plus = 0U;
+	for (at = 0U; at < length; at++) {
+		if (words[at] >= '0' && words[at] <= '9') {
+			digits++;
+			continue;
+		}
+		if (words[at] == '+' && digits == 0U && plus == 0U) {
+			plus++;
+			continue;
+		}
+		separator = strchr(" -.()", words[at]);
+		if (separator == NULL)
+			return 0;
+	}
+	if (digits < PH_VIEW_DIAL_DIGITS)
+		return 0;
+
+	/* Succeeded: a number. */
+	memcpy(number, words, length);
+	number[length] = '\0';
+	return 1;
+}
+
+/* Copies the digits of a number, what stands between them left out. */
+static void
+view_digits(
+	const char *number,
+	char *digits,
+	size_t size)
+{
+	size_t used;
+	size_t at;
+
+	/* Each digit, while there is room. */
+	used = 0U;
+	for (at = 0U; number[at] != '\0' && used + 1U < size; at++) {
+		if (number[at] < '0' || number[at] > '9')
+			continue;
+		digits[used] = number[at];
+		used++;
+	}
+	digits[used] = '\0';
+}
+
+/*
+ * Tells whether a contact's number holds the digits of a number typed into
+ * the search: as written, or with the country code on one side only (the
+ * number's key spells it out).
+ */
+static int
+view_number_matches(
+	const char *number,
+	const char *typed)
+{
+	char held[PH_NUMBER_KEY_MAX];
+	char wanted[PH_NUMBER_KEY_MAX];
+	char key[PH_NUMBER_KEY_MAX];
+	char typed_key[PH_NUMBER_KEY_MAX];
+	const char *found;
+	size_t length;
+	int error;
+	int same;
+
+	/* The digits of both, as written. */
+	view_digits(number, held, sizeof(held));
+	view_digits(typed, wanted, sizeof(wanted));
+	found = strstr(held, wanted);
+	if (found != NULL)
+		return 1;
+
+	/* A sender of words has no key that starts with the country code. */
+	error = ph_number_key(number, key, sizeof(key));
+	if (error != 0 || key[0] != '+')
+		return 0;
+
+	/* Typed with the country code: the start of the key. */
+	if (typed[0] == '+') {
+		length = strlen(wanted);
+		same = strncmp(key + 1, wanted, length);
+		if (same == 0)
+			return 1;
+	}
+
+	/* Typed as it is dialled here: its key is the start of the number's. */
+	error = ph_number_key(typed, typed_key, sizeof(typed_key));
+	if (error != 0 || typed_key[0] != '+')
+		return 0;
+	length = strlen(typed_key);
+	same = strncmp(key, typed_key, length);
+	if (same != 0)
+		return 0;
+
+	/* Succeeded: the same number's start. */
+	return 1;
+}
+
+/*
+ * Tells whether the search's words are a number to start a conversation
+ * with -- one that no conversation has -- and gives it trimmed.
+ */
+static int
+view_dial_number(
+	const struct ph_view *view,
+	char *number,
+	size_t size)
+{
+	long found;
+	int numeric;
+
+	/* A number typed. */
+	numeric = view_number_words(view, number, size);
+	if (!numeric)
+		return 0;
+
+	/* One no conversation has yet. */
+	found = ph_store_conversation(number, NULL, 0);
+	if (found >= 0)
+		return 0;
+
+	/* Succeeded: a number to start with. */
+	return 1;
+}
+
+/* Starts a number's conversation, shows it and empties the search. */
+static void
+view_dial_open(
+	struct ph_view *view,
+	const char *number,
+	uint64_t now_us)
+{
+	long contact;
+
+	/* The number's conversation, made. */
+	contact = ph_store_conversation(number, NULL, 1);
+	ph_log("DIAL open found=%d", contact >= 0);
+	if (contact < 0) {
+		ph_view_notice(view, "The conversation could not be started.", now_us);
+		return;
+	}
+
+	/* Shown, with the whole list again. */
+	kl_field_set(&view->search, "");
+	kl_scroll_move_to(&view->contacts_scroll, 0.0, 0.0, 0, now_us);
+	ph_view_select(view, contact);
+	view->opened = 1;
+}
+
+/* Draws the row that starts a conversation with a number typed. */
+static void
+view_dial_row(
+	const struct kl_style *style,
+	const char *number,
+	const struct kl_rect *row)
+{
+	char words[PH_FILTER_MAX + 32U];
+	int centre;
+
+	/* A plus where a contact's picture would be. */
+	centre = row->y + row->height / 2;
+	kl_canvas_circle(style->canvas, (float)row->x + 36.0f, (float)centre, 22.0f, style->theme->control);
+	view_centred(style, row->x + 36, centre + 6, "+", PH_VIEW_TEXT_NAME, 1, style->theme->accent);
+
+	/* The number and what a click does. */
+	(void)snprintf(words, sizeof(words), "%s \xe2\x80\x94 New conversation", number);
+	(void)kl_text_draw_fit(style->text, style->canvas, row->x + 70, centre + 5, words, PH_VIEW_TEXT_BODY, 0, row->width - 78, style->theme->text);
 }
 
 /* Reports the contact shown, or NULL for none. */
@@ -1285,14 +1663,17 @@ view_sidebar(
 	struct kl_rect row;
 	struct kl_rect button;
 	const char *nothing;
+	char number[PH_FILTER_MAX];
 	unsigned hit;
 	unsigned changes;
 	size_t shown;
 	size_t total;
+	size_t rows;
 	size_t i;
 	int selected;
 	int unread;
 	int clicked;
+	int dial;
 
 	/* The column's ground and its edge against the timeline (on glass, its card is drawn already). */
 	if (!view->glass) {
@@ -1338,14 +1719,24 @@ view_sidebar(
 	if ((changes & (KL_FIELD_SUBMITTED | KL_FIELD_CANCELLED)) != 0U)
 		kl_ui_clear_focus(ui);
 
+	/* Enter on a number no conversation has starts one. */
+	dial = view_dial_number(view, number, sizeof(number));
+	if (dial && (changes & KL_FIELD_SUBMITTED) != 0U) {
+		view_dial_open(view, number, now_us);
+		dial = 0;
+	}
+
 	/* The list's viewport, which scrolls. */
 	contacts = ph_contacts(&total);
 	shown = view_filtered(view, indices, PH_VIEW_CONTACTS_MAX);
+	rows = shown;
+	if (dial)
+		rows++;
 	list.x = area->x;
 	list.y = area->y + PH_VIEW_TITLE;
 	list.width = area->width - 1;
 	list.height = area->height - PH_VIEW_TITLE;
-	kl_scroll_set_size(&view->contacts_scroll, (double)list.width, (double)shown * PH_VIEW_ROW + 8.0, (double)list.width, (double)list.height);
+	kl_scroll_set_size(&view->contacts_scroll, (double)list.width, (double)rows * PH_VIEW_ROW + 8.0, (double)list.width, (double)list.height);
 	kl_ui_scroll_region(ui, PH_ID_CONTACTS, &list, &view->contacts_scroll);
 	kl_canvas_clip_push(style->canvas, &list);
 
@@ -1386,6 +1777,20 @@ view_sidebar(
 		view_row(style, &contacts[indices[i]], &row, selected, unread);
 	}
 
+	/* Below them, a new conversation with the number typed. */
+	if (dial) {
+		row.x = list.x + 8;
+		row.y = list.y + (int)shown * PH_VIEW_ROW - (int)view->contacts_scroll.y;
+		row.width = list.width - 16;
+		row.height = PH_VIEW_ROW - 4;
+		hit = kl_ui_hit(ui, PH_ID_DIAL, 0U, &row);
+		if ((hit & KL_HIT_HOT) != 0U)
+			kl_canvas_round(style->canvas, (float)row.x, (float)row.y, (float)row.width, (float)row.height, 10.0f, style->theme->hover);
+		view_dial_row(style, number, &row);
+		if ((hit & KL_HIT_CLICKED) != 0U)
+			view_dial_open(view, number, now_us);
+	}
+
 	/* The rows' clip goes, and the bar shows while the list moves. */
 	kl_canvas_clip_pop(style->canvas);
 	(void)kl_scroll_draw_bars(&view->contacts_scroll, style->canvas, &list, style->theme, now_us);
@@ -1394,7 +1799,7 @@ view_sidebar(
 	nothing = "No contacts match.";
 	if (view->search.length == 0U)
 		nothing = "No contacts yet.";
-	if (shown == 0U)
+	if (rows == 0U)
 		view_centred(style, area->x + area->width / 2, list.y + 40, nothing, PH_VIEW_TEXT_BODY, 0, style->theme->text_faint);
 }
 
@@ -1905,7 +2310,7 @@ view_item(
 		if (item->media_count > 0U &&
 		    (item->text == NULL || item->text[0] == '\0'))
 			break;
-		height += view_text(style, item, x, y + height, width, draw);
+		height += view_text(view, ui, style, item, slot, viewport, x, y + height, width, draw);
 		break;
 	case PH_CALL:
 		height += view_call(style, item, x, y + height, width, draw);
@@ -1940,12 +2345,17 @@ view_item(
 
 /*
  * Lays out (and draws) a message: its words broken into lines in a bubble
- * at its side, and under one's own its state.  Returns its height.
+ * at its side, and under one's own its state.  Its web links are underlined
+ * and take a click.  Returns its height.
  */
 static int
 view_text(
+	struct ph_view *view,
+	struct kl_ui *ui,
 	const struct kl_style *style,
 	const struct ph_item *item,
+	size_t slot,
+	const struct kl_rect *viewport,
 	int x,
 	int y,
 	int width,
@@ -1955,9 +2365,21 @@ view_text(
 	size_t starts[PH_VIEW_LINES_MAX];
 	size_t lengths[PH_VIEW_LINES_MAX];
 	const char *text;
+	struct ph_request *request;
+	struct kl_rect bubble;
+	struct kl_rect part;
+	struct kl_rect under;
 	kl_color ground;
 	kl_color ink;
 	float tail;
+	unsigned hit;
+	size_t link;
+	size_t link_length;
+	size_t from;
+	size_t to;
+	uint32_t parts;
+	int top;
+	int step;
 	size_t count;
 	size_t at;
 	size_t length;
@@ -2076,6 +2498,59 @@ view_text(
 				   ink);
 	}
 
+	/* The bubble takes a right press. */
+	bubble.x = left;
+	bubble.y = y;
+	bubble.width = bubble_width;
+	bubble.height = bubble_height;
+	view_spot_add(view, &bubble, viewport, item->serial, 0U, 0U);
+
+	/* Each link, wherever its lines broke it. */
+	top = y + (bubble_height - (int)count * (metrics.height + 2)) / 2;
+	step = metrics.height + 2;
+	parts = 0U;
+	link = 0U;
+	for (;;) {
+		link_length = view_link_next(text, link, &link);
+		if (link_length == 0U)
+			break;
+
+		/* The part of it on each line: underlined, clicked and pressed. */
+		for (i = 0; i < count && parts < PH_VIEW_LINK_SPOTS; i++) {
+			from = starts[i];
+			if (link > from)
+				from = link;
+			to = starts[i] + lengths[i];
+			if (link + link_length < to)
+				to = link + link_length;
+			if (from >= to)
+				continue;
+			part.x = left + PH_VIEW_PAD_X + kl_text_width(style->text, text + starts[i], from - starts[i], PH_VIEW_TEXT_BODY, 0);
+			part.y = top + (int)i * step;
+			part.width = kl_text_width(style->text, text + from, to - from, PH_VIEW_TEXT_BODY, 0);
+			part.height = step;
+			under = part;
+			under.y += metrics.ascent + 3;
+			under.height = 1;
+			kl_canvas_fill(style->canvas, &under, ink);
+			view_spot_add(view, &part, viewport, item->serial, link, link_length);
+
+			/* A click opens it (the second of a double click does not open it again). */
+			hit = 0U;
+			if (view_rect_cut(&part, viewport))
+				hit = kl_ui_hit_still(ui, PH_ID_LINK, (uint32_t)slot * PH_VIEW_LINK_SPOTS + parts, &part);
+			parts++;
+			if ((hit & KL_HIT_CLICKED) == 0U || (hit & KL_HIT_DOUBLE) != 0U)
+				continue;
+			if (view->request_count == PH_REQUESTS_MAX || link_length >= sizeof(request->path))
+				continue;
+			view_request(view, PH_ACTION_OPEN_LINK, view->selected);
+			request = &view->requests[view->request_count - 1U];
+			memcpy(request->path, text + link, link_length);
+		}
+		link += link_length;
+	}
+
 	/* One's own message's state, under it at the right. */
 	if (item->outgoing && item->detail != NULL) {
 		detail_width = kl_text_width(style->text, item->detail, strlen(item->detail), PH_VIEW_TEXT_SMALL - 1U, 0);
@@ -2084,6 +2559,165 @@ view_text(
 
 	/* The bubble's height, with the state. */
 	return height;
+}
+
+/*
+ * Finds the first web link of a message at or after a byte: http:// or
+ * https:// up to a space, a control character or one of "<>, without the
+ * marks that end a sentence.  Returns its length and gives its start, or 0
+ * for none.
+ */
+static size_t
+view_link_next(
+	const char *text,
+	size_t from,
+	size_t *start)
+{
+	const char *found;
+	size_t scheme;
+	size_t length;
+	int stops;
+	int same;
+
+	/* Each place "http" stands. */
+	found = strstr(text + from, "http");
+	while (found != NULL) {
+		/* One of the two schemes opened. */
+		scheme = 0U;
+		same = strncmp(found, "http://", 7U);
+		if (same == 0)
+			scheme = 7U;
+		same = strncmp(found, "https://", 8U);
+		if (same == 0)
+			scheme = 8U;
+
+		/* Its end, and something after the scheme. */
+		if (scheme != 0U) {
+			length = scheme;
+			stops = view_link_stops(found + length);
+			while (!stops) {
+				length++;
+				stops = view_link_stops(found + length);
+			}
+			length = view_link_trim(found, scheme, length);
+			if (length > scheme) {
+				*start = (size_t)(found - text);
+				return length;
+			}
+		}
+		found = strstr(found + 1, "http");
+	}
+
+	/* No link. */
+	return 0U;
+}
+
+/* Tells whether a link ends before this byte: a space, a control character, one of "<> or the end. */
+static int
+view_link_stops(
+	const char *at)
+{
+	unsigned char byte;
+	int wide;
+
+	byte = (unsigned char)*at;
+	if (byte <= 0x20U || byte == 0x7fU || byte == '"' || byte == '<' || byte == '>')
+		return 1;
+
+	/* The wide space of Japanese text. */
+	wide = strncmp(at, "\xe3\x80\x80", 3U);
+	if (wide == 0)
+		return 1;
+	return 0;
+}
+
+/* Gives a link's length without the marks at its end that belong to the sentence around it. */
+static size_t
+view_link_trim(
+	const char *link,
+	size_t scheme,
+	size_t length)
+{
+	static const char *const marks[] = {".", ",", ";", ":", "!", "?", ")", "\xe3\x80\x8d", "\xe3\x80\x82", "\xe3\x80\x81"};
+	size_t mark_length;
+	size_t index;
+	int same;
+
+	/* One mark after another, while any is at the end. */
+	index = 0U;
+	while (index < sizeof(marks) / sizeof(marks[0])) {
+		mark_length = strlen(marks[index]);
+		if (length >= scheme + mark_length) {
+			same = memcmp(link + length - mark_length, marks[index], mark_length);
+			if (same == 0) {
+				length -= mark_length;
+				index = 0U;
+				continue;
+			}
+		}
+		index++;
+	}
+
+	/* What is left. */
+	return length;
+}
+
+/* Keeps a bubble's or a link's visible place for a press (without room, it takes none). */
+static void
+view_spot_add(
+	struct ph_view *view,
+	const struct kl_rect *rect,
+	const struct kl_rect *viewport,
+	unsigned long serial,
+	size_t start,
+	size_t length)
+{
+	struct kl_rect shown;
+	int visible;
+
+	/* The part inside the timeline. */
+	shown = *rect;
+	visible = view_rect_cut(&shown, viewport);
+	if (!visible || view->spot_count == PH_SPOTS_MAX)
+		return;
+
+	/* Kept. */
+	view->spots[view->spot_count].rect = shown;
+	view->spots[view->spot_count].serial = serial;
+	view->spots[view->spot_count].start = start;
+	view->spots[view->spot_count].length = length;
+	view->spot_count++;
+}
+
+/* Cuts a rectangle to the viewport's height; 0 when none of it shows. */
+static int
+view_rect_cut(
+	struct kl_rect *rect,
+	const struct kl_rect *viewport)
+{
+	/* The top, then the bottom. */
+	if (rect->y < viewport->y) {
+		rect->height -= viewport->y - rect->y;
+		rect->y = viewport->y;
+	}
+	if (rect->y + rect->height > viewport->y + viewport->height)
+		rect->height = viewport->y + viewport->height - rect->y;
+	if (rect->height <= 0)
+		return 0;
+
+	/* Succeeded: some of it shows. */
+	return 1;
+}
+
+/* Frees the words and link the context menu was about. */
+static void
+view_menu_forget(
+	struct ph_view *view)
+{
+	free(view->menu_text);
+	view->menu_text = NULL;
+	free(view->menu_link);
+	view->menu_link = NULL;
 }
 
 /*

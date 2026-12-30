@@ -827,6 +827,8 @@ int text_font_underline(struct text_system *system, const struct text_font *font
 void text_select_math(struct text_system *system, struct text_font *font);
 /* What the face's MATH table says; ENOENT when the face has none (font.c). */
 int text_font_math(struct text_system *system, const struct text_font *font, struct text_math *math);
+/* The mirror image of a character shown by text read from the right, or the character itself (font.c). */
+uint32_t text_mirrored(uint32_t code_point);
 int text_math_stretch(struct text_system *system, const struct text_font *font, uint32_t code_point, int across, float target,
     struct text_math_shape *shape);
 int text_font_x_height(struct text_system *system, const struct text_font *font, float *x_height);

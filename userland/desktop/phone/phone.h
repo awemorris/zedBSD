@@ -153,6 +153,12 @@ struct ph_contact {
 #define PH_ACTION_CALL_SWAP	16U	/* the held and the active calls swapped */
 #define PH_ACTION_EDIT		17U	/* the form of the contact shown, filled (a number's conversation: of a new contact) */
 #define PH_ACTION_DELETE	18U	/* the contact shown removed, after asking; its messages stay */
+#define PH_ACTION_COPY		19U	/* the words of the message under the context menu */
+#define PH_ACTION_COPY_LINK	20U	/* the link under the context menu */
+#define PH_ACTION_OPEN_LINK	21U	/* a link clicked (the request's path), opened in the browser */
+
+/* The most bubbles and lines of links of one frame the view keeps for a press. */
+#define PH_SPOTS_MAX		128U
 
 /* The most requests the view queues for the window between two frames. */
 #define PH_REQUESTS_MAX		8U
@@ -241,6 +247,18 @@ struct ph_written {
 	char *text;
 };
 
+/*
+ * A message's bubble, or one line of a web link in it, as last drawn: its
+ * place, the item (by its serial), and the link's bytes in the item's words
+ * (length 0 for a bubble).
+ */
+struct ph_spot {
+	struct kl_rect rect;
+	unsigned long serial;
+	size_t start;
+	size_t length;
+};
+
 struct ph_view {
 	struct kl_field search;
 	int search_focus;	/* whether Ctrl+F was pressed: the search field takes the keyboard at the next frame, its words selected */
@@ -266,6 +284,7 @@ struct ph_view {
 	int adding;
 	int adding_focus;	/* whether the form just opened: its first field takes the keyboard at the next frame */
 	int editing;		/* whether the form changes the contact shown (1) or makes a new one (0) */
+	char *editing_id;	/* the ID of the contact the form changes (allocated; its row may move while the form is open) */
 	char *delete_id;	/* the ID of the contact the removal asks about (allocated; NULL when nothing is asked) */
 	int delete_focus;	/* whether the question just opened: Cancel takes the keyboard at the next frame */
 	struct kl_field new_name;
@@ -291,6 +310,12 @@ struct ph_view {
 	int keypad;
 	int cannot_send;
 	int quit;
+
+	/* The bubbles and links of the last frame, and the words and link the context menu is about (allocated, or NULL). */
+	struct ph_spot spots[PH_SPOTS_MAX];
+	size_t spot_count;
+	char *menu_text;
+	char *menu_link;
 
 	/* Resizable contacts sidebar width state and divider interaction. */
 	struct pn_panes panes;
@@ -347,6 +372,8 @@ int ph_preview(const char *path, int side, int cover, struct kl_image *image);
 void ph_preview_adopt(struct preview_picture *picture, struct kl_image *image);
 
 int ph_store_open(const char *root);
+/* Sorts the contacts, the latest first; *selected follows its contact. */
+void ph_store_sort(long *selected);
 void ph_store_close(void);
 int ph_store_add_contact(const char *name, const char *number, long *index);
 /* Changes a contact's name and number, its file written again; EINVAL without a number, EEXIST when another conversation has the number, or an errno value (nothing changed). */
@@ -406,6 +433,12 @@ int ph_view_media_follow(void);
 int ph_view_media_busy(void);
 int ph_view_take_request(struct ph_view *view, struct ph_request *request);
 void ph_view_notice(struct ph_view *view, const char *message, uint64_t now_us);
+/* Puts the latest conversation first, the row shown staying the same conversation; 1 when it moved. */
+int ph_view_sort(struct ph_view *view);
+/* Takes a right press at a place (in the view's units): 1 when a message is there, its words and link kept for the menu. */
+int ph_view_context(struct ph_view *view, double x, double y);
+/* The row of the contact the form changes, or -1 when it is no longer there. */
+long ph_view_editing_row(const struct ph_view *view);
 /* How the menu shows an action (KL_ACTION_* bits) for the contact shown. */
 unsigned ph_view_action_state(const struct ph_view *view, unsigned action);
 /* Moves what waits for a contact (its unsent words and files) to its new ID. */

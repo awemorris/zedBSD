@@ -1,0 +1,96 @@
+TT <mi mathcolor="red">x</mi> | rgb(255, 0, 0) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="red">x</mi> | rgb(17, 17, 17) rgb(255, 0, 0) 20px 0 compact ltr block math
+TT <mi mathcolor="#0f0">x</mi> | rgb(0, 255, 0) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="#0f0">x</mi> | rgb(17, 17, 17) rgb(0, 255, 0) 20px 0 compact ltr block math
+TT <mi mathcolor="#00ff0080">x</mi> | rgba(0, 255, 0, 0.5) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="#00ff0080">x</mi> | rgb(17, 17, 17) rgba(0, 255, 0, 0.5) 20px 0 compact ltr block math
+TT <mi mathcolor="transparent">x</mi> | rgba(0, 0, 0, 0) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="transparent">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathcolor="currentcolor">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="currentcolor">x</mi> | rgb(17, 17, 17) rgb(17, 17, 17) 20px 0 compact ltr block math
+TT <mi mathcolor="rgb(1,2,3)">x</mi> | rgb(1, 2, 3) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="rgb(1,2,3)">x</mi> | rgb(17, 17, 17) rgb(1, 2, 3) 20px 0 compact ltr block math
+TT <mi mathcolor="bogus">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="bogus">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathcolor="">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathcolor="ff0000">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="ff0000">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathcolor="RED">x</mi> | rgb(255, 0, 0) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="RED">x</mi> | rgb(17, 17, 17) rgb(255, 0, 0) 20px 0 compact ltr block math
+TT <mi mathcolor="color-mix(in srgb,red,blue)">x</mi> | color(srgb 0.5 0 0.5) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="color-mix(in srgb,red,blue)">x</mi> | rgb(17, 17, 17) color(srgb 0.5 0 0.5) 20px 0 compact ltr block math
+TT <mi mathcolor=" red ">x</mi> | rgb(255, 0, 0) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground=" red ">x</mi> | rgb(17, 17, 17) rgb(255, 0, 0) 20px 0 compact ltr block math
+TT <mi mathcolor="inherit">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="inherit">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathcolor="initial">x</mi> | rgb(0, 0, 0) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="initial">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathcolor="var(--x)">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathbackground="var(--x)">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathsize="30px">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 30px 0 compact ltr block math
+TT <mi mathsize="2em">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 40px 0 compact ltr block math
+TT <mi mathsize="150%">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 30px 0 compact ltr block math
+TT <mi mathsize="1in">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 96px 0 compact ltr block math
+TT <mi mathsize="10pt">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 13.3333px 0 compact ltr block math
+TT <mi mathsize="small">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathsize="normal">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathsize="big">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathsize="larger">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathsize="x-large">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathsize="30">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathsize="0">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 0px 0 compact ltr block math
+TT <mi mathsize="-5px">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathsize="1.5EM">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 30px 0 compact ltr block math
+TT <mi mathsize="calc(10px + 1em)">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 30px 0 compact ltr block math
+TT <mi mathsize=".5em">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 10px 0 compact ltr block math
+TT <mi mathsize="5.em">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathsize="+30px">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 30px 0 compact ltr block math
+TT <mi mathsize=" 30px ">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 30px 0 compact ltr block math
+TT <mi mathsize="1rem">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 16px 0 compact ltr block math
+TT <mi mathsize="inherit">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathsize="medium">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathsize="math">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mstyle scriptlevel="0"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mstyle scriptlevel="1"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 14.2px 1 compact ltr block math
+TT <mstyle scriptlevel="2"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 10.082px 2 compact ltr block math
+TT <mstyle scriptlevel="+1"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 14.2px 1 compact ltr block math
+TT <mstyle scriptlevel="-1"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 28.169px -1 compact ltr block math
+TT <mstyle scriptlevel="+0"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mstyle scriptlevel="3"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 7.15822px 3 compact ltr block math
+TT <mstyle scriptlevel="-3"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 55.8798px -3 compact ltr block math
+TT <mstyle scriptlevel=" 1 "><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mstyle scriptlevel="1.5"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mstyle scriptlevel="a"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mstyle scriptlevel=""><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mstyle scriptlevel="+"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mstyle scriptlevel="1px"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mstyle scriptlevel="calc(1)"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mstyle scriptlevel="add(1)"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mstyle scriptlevel="99999999999"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <msup><mi>a</mi><mstyle scriptlevel="0"><mi>x</mi></mstyle></msup> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <msup><mi>a</mi><mrow scriptlevel="-1"><mi>x</mi></mrow></msup> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 28.169px -1 compact ltr block math
+TT <mstyle scriptlevel="1" mathsize="30px"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 30px 1 compact ltr block math
+TT <mstyle scriptlevel=1 style="font-size:30px"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 30px 1 compact ltr block math
+TT <mstyle displaystyle="true"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 normal ltr block math
+TT <mstyle displaystyle="TRUE"><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 normal ltr block math
+TT <mstyle displaystyle=" true "><mi>x</mi></mstyle> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi dir="rtl">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact rtl block math
+TT <mi dir="ltr">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi dir="RTL">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact rtl block math
+TT <mi dir="auto">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi dir="x">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi color="red" background="red" fontsize="50px" fontfamily="serif" fontweight="bold" fontstyle="normal">x</mi> | rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT <mi mathcolor=red class=c style="color:lime">x</mi> | rgb(0, 255, 0) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT author rgb(0, 0, 255) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT math rgb(255, 0, 0) rgb(0, 0, 255) 20px 1 compact ltr math rgb(255, 0, 0) rgba(0, 0, 0, 0) 20px 1 compact ltr block math
+TT foo rgb(255, 0, 0) rgba(0, 0, 0, 0) 30px 0 compact ltr block math rgb(17, 17, 17) rgb(255, 0, 0) 20px 0 compact ltr block math
+TT html rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 0 normal ltr block
+TT set rgb(255, 0, 0) rgba(0, 0, 0, 0) 20px 0 compact ltr block math
+TT set rgb(255, 0, 0) rgba(0, 0, 0, 0) 40px 0 compact ltr block math
+TT set rgb(17, 17, 17) rgba(0, 0, 0, 0) 40px 0 compact ltr block math
+TT set rgb(17, 17, 17) rgba(0, 0, 0, 0) 20px 2 compact ltr block math
+TT var math-auto 400 normal
+TT var math-auto 400 normal
+TT var none 400 normal
+TT var none 400 normal

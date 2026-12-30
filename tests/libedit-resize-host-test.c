@@ -134,6 +134,7 @@ look(
 	static char shown[8192];
 	static char expected[1024];
 	size_t length;
+	size_t used;
 	unsigned row;
 	unsigned column;
 	int wrong;
@@ -142,12 +143,19 @@ look(
 	length = terminal_screen_text(&screen, shown, sizeof(shown) - 1U);
 	shown[length] = '\0';
 
-	/* The cursor after the prompt and the line up to point, an exactly full row's end at the next row's start. */
+	/*
+	 * The cursor after the prompt and the line up to point: at the next row's
+	 * start when the row is exactly full, or too full for the character there.
+	 */
 	row = OUTPUT_ROWS;
 	column = 0U;
 	lay_out(PROMPT, strlen(PROMPT), &row, &column);
 	lay_out(item->line, item->point, &row, &column);
 	if (column >= width) {
+		row++;
+		column = 0U;
+	}
+	if (item->line[item->point] != '\0' && column + cells_of(item->line + item->point, &used) > width) {
 		row++;
 		column = 0U;
 	}
@@ -494,6 +502,50 @@ e4_spare_cell(void)
 	edit(80U, more);
 }
 
+/* The cursor on the wide character that the new width, or the old one, wraps with one cell to spare. */
+static void
+e4_cursor_on_the_wrapped(void)
+{
+	char line[LINE_BYTES];
+	char more[LINE_BYTES * 2U];
+	size_t at;
+	unsigned index;
+
+	line[0] = '\0';
+	for (index = 0U; index < 30U; index++)
+		(void)strcat(line, WIDE);
+	at = 19U * 3U;
+
+	/* Put there at 80, then 41 columns wraps that character. */
+	keys(line);
+	repeat("\002", 30U - 19U);
+	expect(line, at);
+	resize(41U);
+	keys("z");
+	(void)snprintf(more, sizeof(more), "%.*sz%s", (int)at, line, line + at);
+	expect(more, at + 1U);
+
+	/* Put there while it is wrapped, then a width that does not wrap it. */
+	keys("\177");
+	expect(line, at);
+	resize(80U);
+	keys("w");
+	(void)snprintf(more, sizeof(more), "%.*sw%s", (int)at, line, line + at);
+	expect(more, at + 1U);
+
+	/* And one that wraps it again while the cursor is on it. */
+	keys("\177");
+	resize(41U);
+	keys("\006");
+	expect(line, at + 3U);
+	keys("\002");
+	resize(45U);
+	keys("\006");
+	expect(line, at + 3U);
+	keys("\r");
+	edit(80U, line);
+}
+
 static void
 e4_between_bytes(void)
 {
@@ -534,6 +586,7 @@ main(void)
 	e3();
 	e4_spare_cell();
 	e4_between_bytes();
+	e4_cursor_on_the_wrapped();
 
 	printf("checks %d, failures %d\n", checks, failures);
 	if (failures != 0) {

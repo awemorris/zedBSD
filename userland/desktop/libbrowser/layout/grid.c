@@ -3656,8 +3656,7 @@ grid_subgrid_line_names(
 {
 	struct css_style *own;
 	const struct css_subgrid_names *declared;
-	const struct css_name_lines *outer;
-	const struct css_line_names *outer_line;
+	struct css_line_names outer;
 	struct css_name_lines *lines;
 	int line;
 	int same;
@@ -3678,16 +3677,12 @@ grid_subgrid_line_names(
 	css_subgrid_lines(declared, count, lines->lines);
 
 	/* The parent's names of the same lines. */
-	outer = columns ? parent->style->column_names : parent->style->row_names;
-	for (line = 0; outer != NULL && line < count; line++) {
+	for (line = 0; line < count; line++) {
 		same = first + line;
 		if (grid_subgrid_flipped(sub, columns))
 			same = first + count - 1 - line;
-
-		/* Lines past the parent's template have no names of it. */
-		outer_line = css_name_line(outer, same);
-		if (outer_line != NULL)
-			grid_names_merge(&lines->lines[line], outer_line);
+		layout_grid_names_line(parent, columns, same, &outer);
+		grid_names_merge(&lines->lines[line], &outer);
 	}
 
 	own = layout_style_w(tree, sub);

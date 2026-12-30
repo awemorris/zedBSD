@@ -283,6 +283,8 @@ static void ph_imports_taken(struct ph_window *phone);
 static void ph_imports_failed(struct ph_window *phone, const struct ph_import *import, int error);
 static void ph_imports_free(struct ph_window *phone);
 static void ph_open_media(struct ph_window *phone, const struct ph_request *request);
+static void ph_open_link(struct ph_window *phone, const char *link);
+static void ph_context_menu(struct ph_window *phone, double x, double y);
 static void ph_viewer_ended(struct ph_window *phone, struct kl_process *process);
 static void ph_send(struct ph_window *phone, long contact);
 static void ph_call(struct ph_window *phone, long contact);
@@ -578,6 +580,7 @@ ph_loop(
 	int changed;
 	int status;
 	int taken;
+	int moved;
 	int wait;
 
 	/* The first frame. */
@@ -638,6 +641,11 @@ ph_loop(
 		/* The phone's events, and what the view asked. */
 		ph_phone_round(phone);
 		ph_requests(phone);
+
+		/* A conversation with a new item goes to the top, once no request holds a row's number. */
+		moved = ph_view_sort(&phone->view);
+		if (moved)
+			phone->dirty = 1;
 
 		/* The previews keiland-preview has made meanwhile (ws157-p015). */
 		changed = ph_view_media_follow();
@@ -786,6 +794,10 @@ ph_input(
 		(void)kl_ui_pointer_motion(phone->ui, ph_units(phone->scale, event->x), ph_units(phone->scale, event->y));
 		if (event->code == KL_BUTTON_LEFT)
 			(void)kl_ui_pointer_button(phone->ui, event->pressed, event->arrival_us);
+
+		/* The right button on a message opens its menu. */
+		if (event->code == KL_BUTTON_RIGHT && event->pressed)
+			ph_context_menu(phone, event->x, event->y);
 		break;
 	case KL_WINDOW_AXIS:
 	case KL_WINDOW_AXIS_STOP:
@@ -1709,6 +1721,15 @@ ph_requests(
 		case PH_ACTION_OPEN_MEDIA:
 			ph_open_media(phone, &request);
 			break;
+		case PH_ACTION_OPEN_LINK:
+			ph_open_link(phone, request.path);
+			break;
+		case PH_ACTION_COPY:
+			kl_window_copy(phone->window, phone->view.menu_text, strlen(phone->view.menu_text));
+			break;
+		case PH_ACTION_COPY_LINK:
+			kl_window_copy(phone->window, phone->view.menu_link, strlen(phone->view.menu_link));
+			break;
 		case PH_ACTION_ATTACH:
 			ph_file_choose(phone, request.contact);
 			break;
@@ -1754,6 +1775,61 @@ ph_requests(
 			break;
 		}
 	}
+}
+
+/* Opens a web link of a message in the browser (the address is not logged). */
+static void
+ph_open_link(
+	struct ph_window *phone,
+	const char *link)
+{
+	struct kl_launch_options options;
+	const char *arguments[3];
+	int error;
+
+	/* The browser, started apart from Phone, with the link as its one argument. */
+	arguments[0] = KEILAND_BINDIR "/browser";
+	arguments[1] = link;
+	arguments[2] = NULL;
+	memset(&options, 0, sizeof(options));
+	options.argv = arguments;
+	options.from = phone->window;
+	error = kl_launch(phone->app, &options);
+	if (error != 0)
+		ph_view_notice(&phone->view, "The browser could not be opened.", kl_clock_us());
+
+	/* Logs only the launch status. */
+	ph_log("BROWSER error=%d", error);
+}
+
+/* Opens the context menu of the message under a right press (a place in pixels). */
+static void
+ph_context_menu(
+	struct ph_window *phone,
+	double x,
+	double y)
+{
+	static const struct kl_menu_entry entries[] = {
+		{20U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy", PH_ACTION_COPY, KL_MENU_ROLE_COPY, 0U, 0U},
+		{21U, KL_MENU_ROOT, KL_MENU_ITEM_NORMAL, "Copy Link", PH_ACTION_COPY_LINK, KL_MENU_ROLE_NONE, 0U, 0U}};
+	size_t count;
+	int found;
+	int error;
+
+	/* Only a message has a menu. */
+	found = ph_view_context(&phone->view, ph_units(phone->scale, x), ph_units(phone->scale, y));
+	if (!found)
+		return;
+
+	/* Copy Link only on a link. */
+	count = 1U;
+	if (phone->view.menu_link != NULL)
+		count = 2U;
+
+	/* Without the System Menu nothing opens. */
+	error = kl_window_popup_menu(phone->window, entries, count, (int)x, (int)y);
+	if (error != 0)
+		ph_log("MENU popup-failed errno=%d", error);
 }
 
 /* Starts the viewer for the exact saved attachment, without passing paths through a shell. */
@@ -2196,8 +2272,18 @@ ph_change_contact(
 	long other;
 	int error;
 
+	/* The contact the form was opened on, wherever its row is now. */
+	if (!phone->view.adding)
+		return;
+	index = ph_view_editing_row(&phone->view);
+	if (index < 0) {
+		phone->view.adding = 0;
+		phone->view.editing = 0;
+		ph_view_notice(&phone->view, "The contact is no longer there.", kl_clock_us());
+		return;
+	}
+
 	/* Kept. */
-	index = phone->view.selected;
 	error = ph_store_change_contact(index, phone->view.new_name.text, phone->view.new_number.text);
 	ph_log("CONTACT changed error=%d", error);
 	if (error == EINVAL) {
