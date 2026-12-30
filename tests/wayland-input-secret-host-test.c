@@ -123,6 +123,7 @@ int kwl_keyboard_at(int32_t x, int32_t y) { (void)x; return test_keys_top != 0 &
 int kwl_text_input_enabled(struct kwl_server *server) { (void)server; return test_enabled; }
 int kwl_keyboard_showing(void) { return test_keys_top != 0; }
 int kwl_emit(struct kwl_client *client, uint32_t object, uint32_t opcode, const void *payload, size_t size) { (void)client; (void)object; (void)opcode; (void)payload; (void)size; return 0; }
+unsigned kwl_glass_covers(struct kwl_server *server) { (void)server; return 0U; }
 int kwl_keyboard_touch_down(struct kwl_server *server, uint32_t contact, int32_t x, int32_t y, uint32_t time) { (void)server; (void)contact; (void)x; (void)y; (void)time; return 0; }
 int kwl_keyboard_touch_motion(struct kwl_server *server, uint32_t contact, int32_t x, int32_t y, uint32_t time) { (void)server; (void)contact; (void)x; (void)y; (void)time; return 0; }
 int kwl_keyboard_touch_up(struct kwl_server *server, uint32_t contact, int32_t x, int32_t y, uint32_t time) { (void)server; (void)contact; (void)x; (void)y; (void)time; return 0; }

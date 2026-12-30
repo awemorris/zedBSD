@@ -136,8 +136,9 @@ glsl_compile_mode(
 	case 0:
 		break;
 	default:
-		/* The compile ended early: an error was fatal, or an allocation failed (no error counted, no log). */
+		/* The compile ended early: an error was fatal (the log has it), or an allocation failed (no error counted). */
 		glsl_give_log(shader, log);
+		*log = glsl_failure_log(&shader->arena, *log);
 		glsl_shader_free(shader);
 		return NULL;
 	}

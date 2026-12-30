@@ -70,6 +70,10 @@ glsl_module_id(
 {
 	uint32_t id;
 
+	/* A web page's module hands out no id past its limit. */
+	if (module->limited && module->next_id > GLSL_WEBGL_IDS)
+		glsl_give_up(module->arena, GLSL_TOO_LARGE);
+
 	/* The id, and the next one after it. */
 	id = module->next_id;
 	module->next_id++;
@@ -91,7 +95,12 @@ glsl_words_add(
 {
 	/* A longer instruction than SPIR-V's 16-bit word count allows fails the link. */
 	if (count >= 0xffffU)
-		longjmp(*module->arena->failure, 1);
+		glsl_give_up(module->arena, GLSL_TOO_LARGE);
+
+	/* A web page's module is bounded in all. */
+	module->words += (size_t)count + 1U;
+	if (module->limited && module->words > GLSL_WEBGL_WORDS)
+		glsl_give_up(module->arena, GLSL_TOO_LARGE);
 
 	/* Room for the instruction. */
 	module_grow(module, words, (size_t)count + 1U);

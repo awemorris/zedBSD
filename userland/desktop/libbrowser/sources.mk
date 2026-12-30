@@ -171,10 +171,13 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/forkjoin.c \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
+	$(LIBBROWSER_DIR)/webaudio/analyser.c \
+	$(LIBBROWSER_DIR)/webaudio/biquad.c \
 	$(LIBBROWSER_DIR)/webaudio/bus.c \
 	$(LIBBROWSER_DIR)/webaudio/channel.c \
 	$(LIBBROWSER_DIR)/webaudio/context.c \
 	$(LIBBROWSER_DIR)/webaudio/delay.c \
+	$(LIBBROWSER_DIR)/webaudio/fourier.c \
 	$(LIBBROWSER_DIR)/webaudio/graph.c \
 	$(LIBBROWSER_DIR)/webaudio/live.c \
 	$(LIBBROWSER_DIR)/webaudio/oscillator.c \

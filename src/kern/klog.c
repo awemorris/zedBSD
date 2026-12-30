@@ -135,20 +135,14 @@ struct klog_class_name {
 			  KLOG_CLASS_BIT(KERN_LOG_CLASS_UCSI))
 
 /*
- * The names kmsg.debug= knows.  Adding a class adds a line here, a line in
- * the table of docs/specs/kernel-boot-parameters.md.
+ * The names kmsg.debug= knows.  Adding a class adds a row to
+ * klog-classes.def, its bit to KLOG_CLASSES_ALL above and a line in the
+ * table of docs/specs/kernel-boot-parameters.md.
  */
 static const struct klog_class_name klog_class_names[] = {
-	{ "i915", KLOG_CLASS_BIT(KERN_LOG_CLASS_I915) },
-	{ "xe", KLOG_CLASS_BIT(KERN_LOG_CLASS_XE) },
-	{ "nvrtx", KLOG_CLASS_BIT(KERN_LOG_CLASS_NVRTX) },
-	{ "amdrdna", KLOG_CLASS_BIT(KERN_LOG_CLASS_AMDRDNA) },
-	{ "boot", KLOG_CLASS_BIT(KERN_LOG_CLASS_BOOT) },
-	{ "hal", KLOG_CLASS_BIT(KERN_LOG_CLASS_HAL) },
-	{ "ucsi", KLOG_CLASS_BIT(KERN_LOG_CLASS_UCSI) },
-	{ "gpu", KLOG_CLASSES_GPU },
-	{ "all", KLOG_CLASSES_ALL },
-	{ "off", 0U }
+#define KERN_LOG_CLASS_ROW(key, name, menu) { name, KLOG_CLASS_BIT(KERN_LOG_CLASS_##key) },
+#define KERN_LOG_CLASS_GROUP(name, bits, menu) { name, bits },
+#include "kern/klog-classes.def"
 };
 
 static struct spinlock klog_lock;
