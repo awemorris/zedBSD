@@ -202,8 +202,10 @@ struct values_bg_layer {
 	struct css_value width;
 	struct css_value height;
 
-	/* A mask's own: its origin box, compositing operator and mode (clip holds its clip box). */
+	/* The box the layer is placed in. */
 	struct css_value origin;
+
+	/* A mask's own: its compositing operator and mode (clip holds its clip box). */
 	struct css_value composite;
 	struct css_value mode;
 };
@@ -278,6 +280,8 @@ static const struct values_name values_names[] = {
 	{ "background-attachment", CSS_PROP_BACKGROUND_ATTACHMENT },
 	{ "background-clip", CSS_PROP_BACKGROUND_CLIP },
 	{ "-webkit-background-clip", CSS_PROP_BACKGROUND_CLIP },
+	{ "background-origin", CSS_PROP_BACKGROUND_ORIGIN },
+	{ "-webkit-background-origin", CSS_PROP_BACKGROUND_ORIGIN },
 	{ "background-position-x", CSS_PROP_BACKGROUND_POSITION_X },
 	{ "background-position-y", CSS_PROP_BACKGROUND_POSITION_Y },
 	{ "font-size", CSS_PROP_FONT_SIZE },
@@ -811,6 +815,7 @@ static const struct values_alias values_aliases[] = {
 	{ "-webkit-border-bottom-right-radius", "border-bottom-right-radius" },
 	{ "-webkit-border-bottom-left-radius", "border-bottom-left-radius" },
 	{ "-webkit-background-clip", "background-clip" },
+	{ "-webkit-background-origin", "background-origin" },
 	{ "-webkit-background-size", "background-size" },
 	{ "-webkit-mask", "mask" },
 	{ "-webkit-mask-image", "mask-image" },
@@ -1629,6 +1634,14 @@ static const struct values_keyword values_background_clip[] = {
 	{ "padding-box", 1 },
 	{ "content-box", 2 },
 	{ "text", 3 },
+	{ NULL, 0 }
+};
+
+/* The keywords of background-origin. */
+static const struct values_keyword values_background_origin[] = {
+	{ "padding-box", CSS_BACKGROUND_ORIGIN_PADDING },
+	{ "border-box", CSS_BACKGROUND_ORIGIN_BORDER },
+	{ "content-box", CSS_BACKGROUND_ORIGIN_CONTENT },
 	{ NULL, 0 }
 };
 
@@ -10095,6 +10108,7 @@ values_single(
 	    property == CSS_PROP_BACKGROUND_REPEAT ||
 	    property == CSS_PROP_BACKGROUND_ATTACHMENT ||
 	    property == CSS_PROP_BACKGROUND_CLIP ||
+	    property == CSS_PROP_BACKGROUND_ORIGIN ||
 	    property == CSS_PROP_BACKGROUND_POSITION_X ||
 	    property == CSS_PROP_BACKGROUND_POSITION_Y) &&
 	    values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) < count)
@@ -11952,6 +11966,9 @@ values_single(
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
 		table = values_background_clip;
+		break;
+	case CSS_PROP_BACKGROUND_ORIGIN:
+		table = values_background_origin;
 		break;
 	case CSS_PROP_BOX_SIZING:
 		table = values_box_sizing;
@@ -14237,6 +14254,7 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, value);
+		values_add(out, made, CSS_PROP_BACKGROUND_ORIGIN, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_CLIP, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, value);
@@ -14375,8 +14393,8 @@ values_background(
 	struct values_bg_layer layer;
 	struct values_bg_layer scratch;
 	struct values_bg_layer *target;
-	struct css_value_layers *lists[8];
-	struct css_value merged[8];
+	struct css_value_layers *lists[9];
+	struct css_value merged[9];
 	struct css_value color;
 	size_t next;
 	size_t start;
@@ -14397,6 +14415,7 @@ values_background(
 		values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, &layer.image);
 		values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, &layer.repeat);
 		values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, &layer.attachment);
+		values_add(out, made, CSS_PROP_BACKGROUND_ORIGIN, &layer.origin);
 		values_add(out, made, CSS_PROP_BACKGROUND_CLIP, &layer.clip);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, &layer.x);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, &layer.y);
@@ -14408,7 +14427,7 @@ values_background(
 	}
 
 	/* Several layers: a list for each longhand but the color, which only the last layer names. */
-	for (at = 0; at < 8U; at++) {
+	for (at = 0; at < 9U; at++) {
 		error = values_layers_value(parse, values_list_layers(tokens, count), &lists[at], &merged[at]);
 		if (error != 0)
 			return error;
@@ -14447,7 +14466,8 @@ values_background(
 			lists[5]->items[entry] = target->width;
 			lists[6]->items[entry] = target->height;
 			lists[7]->items[entry] = target->clip;
-			for (at = 0; at < 8U; at++)
+			lists[8]->items[entry] = target->origin;
+			for (at = 0; at < 9U; at++)
 				lists[at]->count = entry + 1U;
 		}
 		entry++;
@@ -14458,6 +14478,7 @@ values_background(
 	values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, &merged[0]);
 	values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, &merged[1]);
 	values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, &merged[2]);
+	values_add(out, made, CSS_PROP_BACKGROUND_ORIGIN, &merged[8]);
 	values_add(out, made, CSS_PROP_BACKGROUND_CLIP, &merged[7]);
 	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, &merged[3]);
 	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, &merged[4]);
@@ -14753,8 +14774,7 @@ values_layer_of(
 
 		/*
 		 * A background's box: the first is the origin and, unless a second
-		 * one follows, the clip as well; text is a clip only.  The origin is
-		 * not kept (images are placed in the padding box).
+		 * one follows, the clip as well; text is a clip only.
 		 */
 		named = values_keyword(values_background_clip, &tokens[index], &keyword);
 		if (mask)
@@ -14764,6 +14784,9 @@ values_layer_of(
 			if (!origin_seen && !is_text) {
 				origin_seen = 1;
 				origin = keyword;
+				named = values_keyword(values_background_origin, &tokens[index], &layer->origin.keyword);
+				if (!named)
+					return EINVAL;
 			} else {
 				if (clip_seen)
 					return EINVAL;
@@ -14839,10 +14862,11 @@ values_layer_of(
 	if (slash_seen && size_count == 0)
 		return EINVAL;
 
-	/* A single box is the clip too; a mask keeps the origin as well. */
+	/* A single box is the clip too; a mask's origin has the names of its clip. */
 	if (origin_seen && !clip_seen)
 		layer->clip.keyword = origin;
-	layer->origin.keyword = origin;
+	if (mask)
+		layer->origin.keyword = origin;
 
 	/* The repeat, the position and the size from their parts. */
 	error = values_repeat_parts(repeats, repeat_count, &layer->repeat);

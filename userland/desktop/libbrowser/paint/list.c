@@ -879,7 +879,8 @@ static int list_vt_left_out(const struct list_walk *walk, const struct layout_bo
 static int list_vt_inline_left_out(const struct list_walk *walk, const struct layout_box *node, const struct layout_box *block);
 static void list_vt_image(struct list_walk *walk, const struct layout_box *box);
 static int list_vt_paint(struct list_walk *walk, const struct layout_box *capture);
-static void list_background_image(struct list_walk *walk, const struct layout_box *box, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box);
+static void list_background_image(struct list_walk *walk, const struct layout_box *box, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box, const struct layout_box *origin_box);
+static void list_background_origin(const struct layout_box *box, int origin, const struct list_area *area, struct list_area *placed);
 static void list_background_layer(struct list_walk *walk, const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box, uint32_t tint);
 static int list_mask_solid(const struct layout_box *box);
 static void list_mask(struct list_walk *walk, const struct layout_box *box);
@@ -7105,7 +7106,7 @@ list_inline_paint(
 
 	/* The background image over the color, placed in the area it was given. */
 	if (area != NULL)
-		list_background_image(walk, placed, area, painting, placed);
+		list_background_image(walk, placed, area, painting, placed, placed);
 	else
 		list_box_background(walk, placed);
 
@@ -10438,7 +10439,7 @@ list_control(
 	area.y = box->y + box->border[CSS_TOP];
 	area.width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
 	area.height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
-	list_background_image(walk, box, &area, &painting, NULL);
+	list_background_image(walk, box, &area, &painting, NULL, box);
 
 	/* Inset box shadows go over the background and under the borders and text. */
 	list_inset_shadows(walk, box, 0);
@@ -14613,7 +14614,7 @@ list_box_background(
 	area.y = box->y + box->border[CSS_TOP];
 	area.width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
 	area.height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
-	list_background_image(walk, box, &area, &painting, box);
+	list_background_image(walk, box, &area, &painting, box, box);
 }
 
 /*
@@ -14896,14 +14897,16 @@ list_canvas_background(
 	area.width = root->padding[CSS_LEFT] + root->width + root->padding[CSS_RIGHT];
 	area.height = root->padding[CSS_TOP] + root->height + root->padding[CSS_BOTTOM];
 	list_fill_begin(walk, walk->canvas_box);
-	list_background_image(walk, walk->canvas_box, &area, &painting, NULL);
+	list_background_image(walk, walk->canvas_box, &area, &painting, NULL, root);
 	walk->fill_owner = NULL;
 }
 
 /*
  * Paints a box's background images, the last layer first so that the first
  * one is on top.  clip_box is the box whose layers' background-clip narrows
- * the painting area (NULL when it does not: the canvas, or a control).
+ * the painting area (NULL when it does not: the canvas, or a control).  area
+ * is the padding box of origin_box, which each layer's background-origin
+ * widens by its borders or narrows by its padding.
  */
 static void
 list_background_image(
@@ -14911,9 +14914,11 @@ list_background_image(
 	const struct layout_box *box,
 	const struct list_area *area,
 	const struct list_area *painting,
-	const struct layout_box *clip_box)
+	const struct layout_box *clip_box,
+	const struct layout_box *origin_box)
 {
 	struct css_background_layer layer;
+	struct list_area placed;
 	const struct img_bitmap *image;
 	int layers;
 	int index;
@@ -14930,7 +14935,38 @@ list_background_image(
 			if (box->background_layers != NULL)
 				image = box->background_layers[index];
 		}
-		list_background_layer(walk, box, &layer, image, area, painting, clip_box, 0);
+
+		/* Placed in the box its background-origin names. */
+		list_background_origin(origin_box, layer.origin, area, &placed);
+		list_background_layer(walk, box, &layer, image, &placed, painting, clip_box, 0);
+	}
+}
+
+/* Takes the box of a background-origin from a box's padding box: that one, the border box around it or the content box inside. */
+static void
+list_background_origin(
+	const struct layout_box *box,
+	int origin,
+	const struct list_area *area,
+	struct list_area *placed)
+{
+	/* The padding box is the area. */
+	*placed = *area;
+
+	/* With the borders. */
+	if (origin == CSS_BACKGROUND_ORIGIN_BORDER) {
+		placed->x -= box->border[CSS_LEFT];
+		placed->y -= box->border[CSS_TOP];
+		placed->width += box->border[CSS_LEFT] + box->border[CSS_RIGHT];
+		placed->height += box->border[CSS_TOP] + box->border[CSS_BOTTOM];
+	}
+
+	/* Within the padding. */
+	if (origin == CSS_BACKGROUND_ORIGIN_CONTENT) {
+		placed->x += box->padding[CSS_LEFT];
+		placed->y += box->padding[CSS_TOP];
+		placed->width -= box->padding[CSS_LEFT] + box->padding[CSS_RIGHT];
+		placed->height -= box->padding[CSS_TOP] + box->padding[CSS_BOTTOM];
 	}
 }
 
@@ -14957,6 +14993,7 @@ list_background_layer(
 	struct list_shape shape;
 	struct list_area fixed;
 	struct list_area local;
+	struct list_area placed;
 	struct list_area clipped;
 	struct layout_scroll_extent extent;
 	const struct list_area *positioning;
@@ -15047,7 +15084,10 @@ list_background_layer(
 			local.x += box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] - extent.width;
 		if (extent.flip_y)
 			local.y += box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] - extent.height;
-		positioning = &local;
+
+		/* Placed in the box of its background-origin in that area. */
+		list_background_origin(box, layer->origin, &local, &placed);
+		positioning = &placed;
 	}
 
 	/* A gradient has no size of its own: it fills the positioning area, which background-size may change. */

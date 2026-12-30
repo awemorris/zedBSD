@@ -6486,7 +6486,7 @@ css_style_paint_fits(
 	if (kept->background_density != style->background_density)
 		return 0;
 	if (kept->background_repeat != style->background_repeat || kept->background_clip != style->background_clip ||
-	    kept->background_attachment != style->background_attachment)
+	    kept->background_origin != style->background_origin || kept->background_attachment != style->background_attachment)
 		return 0;
 
 	/* The mask's layers: the same, by their contents (the box has a copy of its own). */
@@ -9753,6 +9753,7 @@ css_initial_style(
 	style->background_repeat = CSS_REPEAT_BOTH;
 	style->font_stretch = 100.0f;
 	style->background_attachment = CSS_BACKGROUND_SCROLL;
+	style->background_origin = CSS_BACKGROUND_ORIGIN_PADDING;
 	style->translate_own[0].unit = CSS_UNIT_PX;
 	style->translate_own[1].unit = CSS_UNIT_PX;
 	style->rotate_own[2] = 1.0f;
@@ -26064,6 +26065,7 @@ cascade_apply(
 	case CSS_PROP_BACKGROUND_IMAGE:
 	case CSS_PROP_BACKGROUND_REPEAT:
 	case CSS_PROP_BACKGROUND_CLIP:
+	case CSS_PROP_BACKGROUND_ORIGIN:
 	case CSS_PROP_BACKGROUND_ATTACHMENT:
 	case CSS_PROP_BACKGROUND_POSITION_X:
 	case CSS_PROP_BACKGROUND_POSITION_Y:
@@ -27584,6 +27586,10 @@ cascade_inherit(
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
 		style->background_clip = parent->background_clip;
+		cascade_background_inherit(engine, style, parent, property);
+		break;
+	case CSS_PROP_BACKGROUND_ORIGIN:
+		style->background_origin = parent->background_origin;
 		cascade_background_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_BACKGROUND_ATTACHMENT:
@@ -31349,6 +31355,7 @@ cascade_animation_background_keep(
 	style->background_repeat = more->repeat[0];
 	style->background_repeat_axes = more->repeat_axes[0];
 	style->background_clip = more->clip[0];
+	style->background_origin = more->origin[0];
 	style->background_attachment = more->attachment[0];
 	style->background_position[0] = more->position[0][0];
 	style->background_position[1] = more->position[1][0];
@@ -33725,6 +33732,9 @@ cascade_background_item(
 	case CSS_PROP_BACKGROUND_CLIP:
 		style->background_clip = value->keyword;
 		break;
+	case CSS_PROP_BACKGROUND_ORIGIN:
+		style->background_origin = value->keyword;
+		break;
 	case CSS_PROP_BACKGROUND_ATTACHMENT:
 		style->background_attachment = value->keyword;
 		break;
@@ -33765,6 +33775,8 @@ cascade_background_list(
 		return CSS_BG_LIST_REPEAT;
 	case CSS_PROP_BACKGROUND_CLIP:
 		return CSS_BG_LIST_CLIP;
+	case CSS_PROP_BACKGROUND_ORIGIN:
+		return CSS_BG_LIST_ORIGIN;
 	case CSS_PROP_BACKGROUND_ATTACHMENT:
 		return CSS_BG_LIST_ATTACHMENT;
 	case CSS_PROP_BACKGROUND_POSITION_X:
@@ -33803,6 +33815,7 @@ cascade_background_fields(
 	more->repeat[0] = style->background_repeat;
 	more->repeat_axes[0] = style->background_repeat_axes;
 	more->clip[0] = style->background_clip;
+	more->origin[0] = style->background_origin;
 	more->attachment[0] = style->background_attachment;
 	more->position[0][0] = style->background_position[0];
 	more->position[1][0] = style->background_position[1];
@@ -33837,6 +33850,9 @@ cascade_background_copy(
 		break;
 	case CSS_PROP_BACKGROUND_CLIP:
 		to->clip[to_slot] = from->clip[from_slot];
+		break;
+	case CSS_PROP_BACKGROUND_ORIGIN:
+		to->origin[to_slot] = from->origin[from_slot];
 		break;
 	case CSS_PROP_BACKGROUND_ATTACHMENT:
 		to->attachment[to_slot] = from->attachment[from_slot];
@@ -34755,6 +34771,7 @@ css_background_layer(
 		layer->repeat = style->background_repeat;
 		layer->repeat_axes = style->background_repeat_axes;
 		layer->clip = style->background_clip;
+		layer->origin = style->background_origin;
 		layer->attachment = style->background_attachment;
 		layer->position[0] = style->background_position[0];
 		layer->position[1] = style->background_position[1];
@@ -34775,6 +34792,7 @@ css_background_layer(
 	layer->repeat = more->repeat[index % more->count[CSS_BG_LIST_REPEAT]];
 	layer->repeat_axes = more->repeat_axes[index % more->count[CSS_BG_LIST_REPEAT]];
 	layer->clip = more->clip[index % more->count[CSS_BG_LIST_CLIP]];
+	layer->origin = more->origin[index % more->count[CSS_BG_LIST_ORIGIN]];
 	layer->attachment = more->attachment[index % more->count[CSS_BG_LIST_ATTACHMENT]];
 	layer->position[0] = more->position[0][index % more->count[CSS_BG_LIST_POSITION_X]];
 	layer->position[1] = more->position[1][index % more->count[CSS_BG_LIST_POSITION_Y]];

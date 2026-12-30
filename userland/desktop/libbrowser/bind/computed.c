@@ -240,6 +240,7 @@ enum computed_property {
 	COMPUTED_STROKE,
 	COMPUTED_BACKGROUND_REPEAT,
 	COMPUTED_BACKGROUND_ATTACHMENT,
+	COMPUTED_BACKGROUND_ORIGIN,
 	COMPUTED_BACKGROUND_CLIP,
 	COMPUTED_BACKGROUND_POSITION_X,
 	COMPUTED_BACKGROUND_POSITION_Y,
@@ -579,8 +580,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "print-color-adjust", "economy" },
 	{ "backface-visibility", "visible" },
 	{ "transform-style", "flat" },
-	/* The engine places every background image in the padding box. */
-	{ "background-origin", "padding-box" },
 	{ "mask-type", "luminance" },
 	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
@@ -757,6 +756,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "background-repeat", COMPUTED_BACKGROUND_REPEAT },
 	{ "background-attachment", COMPUTED_BACKGROUND_ATTACHMENT },
 	{ "background-clip", COMPUTED_BACKGROUND_CLIP },
+	{ "background-origin", COMPUTED_BACKGROUND_ORIGIN },
 	{ "background-position", COMPUTED_BACKGROUND_POSITION },
 	{ "background-size", COMPUTED_BACKGROUND_SIZE },
 	{ "mask", COMPUTED_MASK },
@@ -936,6 +936,9 @@ static const struct computed_entry computed_entries[] = {
 
 /* The names of background-attachment, by enum css_background_attachment. */
 static const char *const computed_attachments[] = { "scroll", "fixed", "local" };
+
+/* The names of background-origin, by the style's number for it. */
+static const char *const computed_origins[] = { "padding-box", "border-box", "content-box" };
 
 /* The names of background-clip, by the style's number for it. */
 static const char *const computed_clips[] = { "border-box", "padding-box", "content-box", "text" };
@@ -5438,6 +5441,7 @@ computed_write_keyword(
 		break;
 	case COMPUTED_BACKGROUND_REPEAT:
 	case COMPUTED_BACKGROUND_ATTACHMENT:
+	case COMPUTED_BACKGROUND_ORIGIN:
 	case COMPUTED_BACKGROUND_CLIP:
 	case COMPUTED_BACKGROUND_POSITION_X:
 	case COMPUTED_BACKGROUND_POSITION_Y:
@@ -7002,6 +7006,8 @@ computed_background_entry(
 	}
 	if (property == COMPUTED_BACKGROUND_ATTACHMENT)
 		return computed_name(computed_attachments, 3, layer->attachment, out);
+	if (property == COMPUTED_BACKGROUND_ORIGIN)
+		return computed_name(computed_origins, 3, layer->origin, out);
 	if (property == COMPUTED_BACKGROUND_CLIP)
 		return computed_name(computed_clips, 4, layer->clip, out);
 
