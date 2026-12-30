@@ -40,6 +40,7 @@ KEILAND_BROWSER_SOURCES := $(KEILAND_BROWSER_DIR)/main.c \
 	$(KEILAND_BROWSER_DIR)/shell/library.c \
 	$(KEILAND_BROWSER_DIR)/shell/library-rows.c \
 	$(KEILAND_BROWSER_DIR)/shell/library-view.c \
+	$(KEILAND_BROWSER_DIR)/shell/library-sheet.c \
 	$(KEILAND_BROWSER_DIR)/shell/library-side.c \
 	$(KEILAND_BROWSER_DIR)/shell/library-window.c \
 	$(KEILAND_BROWSER_DIR)/shell/unresponsive.c \

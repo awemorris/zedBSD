@@ -827,7 +827,7 @@ test_clear(void)
 	click(MAIN_X, row_y(1));
 	click_words("Clear History...");
 	body = find("The pages you visited are removed from this computer. Bookmarks, cookies and signed-in sites stay.");
-	check(view.asking && find("Clear history?") != NULL && body != NULL, "c5 the card with its title and words");
+	check(view.sheet && find("Clear history?") != NULL && body != NULL, "c5 the card with its title and words");
 	check(find("Last hour") != NULL && find("Today") != NULL && find("Last 7 days") != NULL && find("All time") != NULL &&
 	    find("Clear") != NULL && find("Cancel") != NULL, "c5 the four times and the two buttons");
 	check(rows_drawn == 0U && find("Cats") == NULL && find("Search history") == NULL, "c5 nothing of the list behind it");
@@ -838,15 +838,15 @@ test_clear(void)
 	press(KEY_DELETE_CODE, 0U);
 	check(chosen.kind == LIBRARY_ACT_NONE, "c5 Delete removes nothing behind the card");
 	press(KEY_ENTER_CODE, 0U);
-	check(!view.asking && chosen.kind == LIBRARY_ACT_NONE, "c7 Enter is Cancel's, and opens no page");
+	check(!view.sheet && chosen.kind == LIBRARY_ACT_NONE, "c7 Enter is Cancel's, and opens no page");
 	press(KEY_ENTER_CODE, 0U);
-	check(view.asking, "c7 the keyboard came back to Clear History...");
+	check(view.sheet, "c7 the keyboard came back to Clear History...");
 	press(KEY_ESC_CODE, 0U);
-	check(!view.asking && chosen.kind == LIBRARY_ACT_NONE && view.rows.count == 9U, "c7 Esc clears nothing");
+	check(!view.sheet && chosen.kind == LIBRARY_ACT_NONE && view.rows.count == 9U, "c7 Esc clears nothing");
 	frames();
 	click_words("Clear History...");
 	click_words("Cancel");
-	check(!view.asking && chosen.kind == LIBRARY_ACT_NONE, "c7 Cancel clears nothing");
+	check(!view.sheet && chosen.kind == LIBRARY_ACT_NONE, "c7 Cancel clears nothing");
 
 	for (index = 0U; index < 4U; index++) {
 		view_start();
@@ -857,9 +857,9 @@ test_clear(void)
 		check(view.span == (int)index, spans[index]);
 		click_words("Clear");
 		check(chosen.kind == LIBRARY_ACT_ERASE && chosen.erase.from_ms == from[index] && chosen.erase.to_ms == INT64_MAX &&
-		    chosen_url[0] == '\0' && chosen_host[0] == '\0' && !view.asking && view.busy, "c6 Clear asks for that time");
+		    chosen_url[0] == '\0' && chosen_host[0] == '\0' && !view.sheet && view.busy, "c6 Clear asks for that time");
 		click_words("Clear History...");
-		check(!view.asking, "c10 no card while the removal runs");
+		check(!view.sheet, "c10 no card while the removal runs");
 	}
 
 	view_start();
@@ -867,7 +867,7 @@ test_clear(void)
 	library_view_take(&view, &list, 0, NOW_MS);
 	frames();
 	click_words("Clear History...");
-	check(!view.asking && find("No pages yet") != NULL, "c13 nothing to clear with an empty history");
+	check(!view.sheet && find("No pages yet") != NULL, "c13 nothing to clear with an empty history");
 
 	/* The card in a narrow window: its words broken into lines inside the panel. */
 	width = 400;
@@ -881,7 +881,7 @@ test_clear(void)
 		if (drawn[item].x < 8 || drawn[item].x + drawn[item].width > width - 8 || drawn[item].baseline > height - 8)
 			inside = 0;
 	}
-	check(view.asking && inside && find("Cancel") != NULL, "c5 the card fits a narrow window");
+	check(view.sheet && inside && find("Cancel") != NULL, "c5 the card fits a narrow window");
 	write_picture("clear-card-narrow", width, height);
 	width = 900;
 	height = 620;

@@ -41,13 +41,11 @@
 #include <string.h>
 #include <time.h>
 
-/* The panel: its distance from the window's edges, its corner, and the room inside it. */
+/* The panel: its distance from the window's edges and its corner. */
 #define LIBRARY_MARGIN		8
 #define LIBRARY_PANEL_RADIUS	16
-#define LIBRARY_PADDING		12
 
-/* The space between the search and the list, and the room the list keeps beside its rows for the scroll bar. */
-#define LIBRARY_GAP		8
+/* The room the list keeps beside its rows for the scroll bar. */
 #define LIBRARY_ROW_BAR		8
 
 /* The sizes of the text: a heading, its count, the time and host, and a title. */
@@ -66,15 +64,6 @@
 /* The room of the words of a day. */
 #define LIBRARY_WORDS_MAX	128U
 
-/* The card: the sizes of its title and words, their lines' height, the items' width and the room between its parts. */
-#define LIBRARY_TEXT_CARD	16U
-#define LIBRARY_TEXT_BODY	13U
-#define LIBRARY_LINE		20
-#define LIBRARY_CARD_ITEMS	320
-#define LIBRARY_CARD_GAP	12
-#define LIBRARY_BODY_LINES	6
-#define LIBRARY_BODY_MAX	512U
-
 /* The left panel: its width when not chosen, the least and most it is dragged to, the least the right one keeps, the width below which it is not shown, and the gap on glass. */
 #define LIBRARY_SIDE_DEFAULT	200
 #define LIBRARY_SIDE_MIN	120
@@ -85,15 +74,6 @@
 
 /* The key F, which goes to the search with Control. */
 #define LIBRARY_KEY_F		33U
-
-/* The widgets' numbers. */
-#define LIBRARY_ID_SEARCH	1U
-#define LIBRARY_ID_LIST		2U
-#define LIBRARY_ID_CLEAR_OPEN	3U
-#define LIBRARY_ID_SPAN		4U
-#define LIBRARY_ID_CLEAR	5U
-#define LIBRARY_ID_CANCEL	6U
-#define LIBRARY_ID_PLACE	7U
 
 /* Where the parts of the right panel stand, in units. */
 struct library_layout {
@@ -116,10 +96,6 @@ static void view_top(struct library_view *view);
 static void view_row_bookmark(const struct kl_style *style, const struct bookmark *item, const struct kl_rect *row, int inner, kl_color ink, int selected);
 static int view_row_host(const struct kl_style *style, const char *url, int inner, int end, int baseline, kl_color color);
 static void view_clear_button(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect);
-static void view_ask(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel, struct library_act *act);
-static int view_body(const struct kl_style *style, const char *body, int x, int y, int width);
-static void view_ask_end(struct library_view *view);
-static void view_clear(struct library_view *view, struct library_act *act);
 static void view_search(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *rect, uint64_t now_us);
 static void view_rebuild(struct library_view *view, uint64_t now_us);
 static long view_first_page(const struct library_view *view);
@@ -134,7 +110,6 @@ static void view_clock_words(char *out, size_t size, int64_t when_ms);
 static void view_act(struct library_view *view, long index, enum library_act_kind kind, struct library_act *act);
 static void view_erase(struct library_view *view, long index, struct library_act *act);
 static void view_erase_site(struct library_view *view, struct library_act *act);
-static void view_erasing(struct library_view *view, long index);
 static void view_select_after(struct library_view *view);
 static void view_context_take(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, int width, int height, struct library_act *act);
 static void view_menu_row(struct kl_menu_entry *rows, size_t index, unsigned type, const char *label, unsigned action);
@@ -359,7 +334,7 @@ library_view_go(
 
 	/* The card and the words of the last place go. */
 	view->place = place;
-	view->asking = 0;
+	view->sheet = LIBRARY_SHEET_NONE;
 	view->message[0] = '\0';
 	view->opening = LIBRARY_ACT_NONE;
 	view->menu_wanted = 0;
@@ -480,11 +455,11 @@ library_view_draw(
 	/* The left panel first: what it chooses shows in the right one at once. */
 	view_side(view, ui, style, width, height);
 
-	/* The right panel; the card stands in it alone. */
+	/* The right panel; a sheet stands in it alone. */
 	view_layout(view, style, width, height, &layout);
 	kl_panel(style, &layout.panel, 0);
-	if (view->asking) {
-		view_ask(view, ui, style, &layout.panel, act);
+	if (view->sheet != LIBRARY_SHEET_NONE) {
+		library_sheet_draw(view, ui, style, &layout.panel, act);
 	} else {
 		/* The button that changes places without the left panel. */
 		if (view->compact) {
@@ -546,11 +521,11 @@ library_view_key(
 {
 	long first;
 
-	/* The card takes Esc to clear nothing, and nothing else goes to the rows behind it. */
-	if (view->asking) {
+	/* A sheet takes Esc to do nothing, and nothing else goes to the rows behind it. */
+	if (view->sheet != LIBRARY_SHEET_NONE) {
 		if (event->kind != KL_EVENT_KEY || event->code != KL_KEY_ESC || event->modifiers != 0U)
 			return 0;
-		view_ask_end(view);
+		library_sheet_close(view);
 		return 1;
 	}
 
@@ -624,9 +599,9 @@ library_view_row_at(
 	long index;
 	size_t count;
 
-	/* No rows while a word or the card stands in their place. */
+	/* No rows while a word or a sheet stands in their place. */
 	status = view_status(view);
-	if (status != NULL || view->asking)
+	if (status != NULL || view->sheet != LIBRARY_SHEET_NONE)
 		return -1;
 
 	/* The point has to be inside the list, beside its scroll bar's room. */
@@ -644,6 +619,22 @@ library_view_row_at(
 
 	/* Succeeded: the row under the point. */
 	return index;
+}
+
+/*
+ * A removal starts: its row is kept for after, and no other starts until it is
+ * read.
+ */
+void
+library_view_erasing(
+	struct library_view *view,
+	long index)
+{
+	/* The row chosen again once the history is read after it. */
+	view->busy = 1;
+	view->erased_row = index;
+	view->reading_after = 0;
+	view->message[0] = '\0';
 }
 
 /*
@@ -760,7 +751,7 @@ library_view_menu(
 	/* Nothing until the item says so, and nothing behind the card. */
 	memset(act, 0, sizeof(*act));
 	view->redraw = 1;
-	if (view->asking || view->place != LIBRARY_PLACE_HISTORY)
+	if (view->sheet != LIBRARY_SHEET_NONE || view->place != LIBRARY_PLACE_HISTORY)
 		return;
 
 	switch (item) {
@@ -1124,161 +1115,8 @@ view_clear_button(
 	if (!pressed)
 		return;
 
-	/* The card, the last hour chosen and the keyboard on Cancel. */
-	view->asking = 1;
-	view->span = LIBRARY_SPAN_HOUR;
-	view->message[0] = '\0';
-	view->opening = LIBRARY_ACT_NONE;
-	view->menu_wanted = 0;
-	view->focus_wanted = LIBRARY_ID_CANCEL;
-	view->redraw = 1;
-}
-
-/* Draws the card that asks how far back to clear, in the panel. */
-static void
-view_ask(
-	struct library_view *view,
-	struct kl_ui *ui,
-	const struct kl_style *style,
-	const struct kl_rect *panel,
-	struct library_act *act)
-{
-	static const enum kl_icon icons[LIBRARY_SPANS] = { KL_ICON_RECENTS, KL_ICON_TODAY, KL_ICON_LIST, KL_ICON_TRASH };
-	const char *labels[LIBRARY_SPANS];
-	struct kl_rect item;
-	struct kl_rect button;
-	int inner;
-	int index;
-	int current;
-	int pressed;
-	int x;
-	int y;
-
-	/* The title. */
-	x = panel->x + LIBRARY_PADDING;
-	y = panel->y + LIBRARY_PADDING;
-	inner = panel->width - 2 * LIBRARY_PADDING;
-	(void)kl_text_draw_fit(style->text, style->canvas, x, kl_text_center(LIBRARY_TEXT_CARD, y, style->theme->control_height),
-	    kl_tr("Clear history?"), LIBRARY_TEXT_CARD, 1, inner, style->theme->text);
-	y += style->theme->control_height;
-
-	/* What goes and what stays. */
-	y = view_body(style, kl_tr("The pages you visited are removed from this computer. Bookmarks, cookies and signed-in sites stay."), x, y, inner);
-	y += LIBRARY_GAP;
-
-	/* How far back. */
-	labels[LIBRARY_SPAN_HOUR] = kl_tr("Last hour");
-	labels[LIBRARY_SPAN_TODAY] = kl_tr("Today");
-	labels[LIBRARY_SPAN_WEEK] = kl_tr("Last 7 days");
-	labels[LIBRARY_SPAN_ALL] = kl_tr("All time");
-	item.x = x;
-	item.width = inner;
-	if (item.width > LIBRARY_CARD_ITEMS)
-		item.width = LIBRARY_CARD_ITEMS;
-	item.height = style->theme->row_height;
-	for (index = 0; index < LIBRARY_SPANS; index++) {
-		item.y = y;
-		current = 0;
-		if (index == view->span)
-			current = 1;
-		pressed = kl_sidebar_item(ui, style, LIBRARY_ID_SPAN, (uint32_t)index, &item, icons[index], labels[index], current);
-		if (pressed) {
-			view->span = index;
-			view->redraw = 1;
-		}
-		y += item.height;
-	}
-
-	/* Clear, and Cancel beside it. */
-	button.x = x;
-	button.y = y + LIBRARY_CARD_GAP;
-	button.width = kl_button_width(style, kl_tr("Clear"));
-	button.height = style->theme->control_height;
-	pressed = kl_button(ui, style, LIBRARY_ID_CLEAR, &button, kl_tr("Clear"), KL_BUTTON_DANGER);
-	if (pressed)
-		view_clear(view, act);
-	button.x += button.width + LIBRARY_GAP;
-	button.width = kl_button_width(style, kl_tr("Cancel"));
-	pressed = kl_button(ui, style, LIBRARY_ID_CANCEL, &button, kl_tr("Cancel"), 0U);
-	if (pressed && view->asking)
-		view_ask_end(view);
-}
-
-/* Writes the card's words broken into lines, and gives the height they end at. */
-static int
-view_body(
-	const struct kl_style *style,
-	const char *body,
-	int x,
-	int y,
-	int width)
-{
-	char line[LIBRARY_BODY_MAX];
-	size_t length;
-	int lines;
-
-	/* Each line holds what fits; the spaces that ended it are passed over. */
-	for (lines = 0; lines < LIBRARY_BODY_LINES && body[0] != '\0'; lines++) {
-		length = kl_text_break(style->text, body, LIBRARY_TEXT_BODY, 0, width);
-		if (length == 0U)
-			break;
-		if (length >= sizeof(line))
-			length = sizeof(line) - 1U;
-		memcpy(line, body, length);
-		line[length] = '\0';
-		(void)kl_text_draw_fit(style->text, style->canvas, x, kl_text_center(LIBRARY_TEXT_BODY, y, LIBRARY_LINE), line, LIBRARY_TEXT_BODY, 0, width, style->theme->text_secondary);
-		y += LIBRARY_LINE;
-		body += length;
-		while (body[0] == ' ')
-			body++;
-	}
-
-	/* Succeeded: where the words end. */
-	return y;
-}
-
-/* Takes the card away, the keyboard going back to the button that opened it. */
-static void
-view_ask_end(
-	struct library_view *view)
-{
-	view->asking = 0;
-	view->focus_wanted = LIBRARY_ID_CLEAR_OPEN;
-	view->redraw = 1;
-}
-
-/* Asks to remove every visit of the time the card chose, up to any later one (a clock that went back). */
-static void
-view_clear(
-	struct library_view *view,
-	struct library_act *act)
-{
-	int64_t today;
-	int64_t unused;
-	int64_t from;
-
-	/* One removal at a time. */
-	view_ask_end(view);
-	if (view->busy)
-		return;
-
-	/* Where the time begins. */
-	from = INT64_MIN;
-	if (view->span == LIBRARY_SPAN_HOUR)
-		from = view->now_ms - 60LL * 60LL * 1000LL;
-	if (view->span == LIBRARY_SPAN_TODAY) {
-		library_day(view->now_ms, &today, &unused);
-		from = today;
-	}
-	if (view->span == LIBRARY_SPAN_WEEK)
-		from = view->now_ms - 7LL * 24LL * 60LL * 60LL * 1000LL;
-
-	act->kind = LIBRARY_ACT_ERASE;
-	act->erase.from_ms = from;
-	act->erase.to_ms = INT64_MAX;
-	act->erase.url = NULL;
-	act->erase.host = NULL;
-	view_erasing(view, view->list.selected);
+	/* The sheet that asks how far back. */
+	library_sheet_clear(view);
 }
 
 /* Draws the search field and does what typing in it asks. */
@@ -1828,7 +1666,7 @@ view_erase(
 	act->erase.host = NULL;
 	if (!entry->heading)
 		act->erase.url = view->visits.visits[entry->visit].url;
-	view_erasing(view, index);
+	library_view_erasing(view, index);
 }
 
 /* Asks to remove every visit of the chosen page's host. */
@@ -1854,19 +1692,7 @@ view_erase_site(
 	act->erase.to_ms = INT64_MAX;
 	act->erase.url = NULL;
 	act->erase.host = view->erase_host;
-	view_erasing(view, view->list.selected);
-}
-
-/* A removal starts: its row is kept for after, and no other starts until it is read. */
-static void
-view_erasing(
-	struct library_view *view,
-	long index)
-{
-	view->busy = 1;
-	view->erased_row = index;
-	view->reading_after = 0;
-	view->message[0] = '\0';
+	library_view_erasing(view, view->list.selected);
 }
 
 /* Chooses, after a removal, the row at the removed one's place: the page under a heading there, else the one above. */
@@ -1913,7 +1739,7 @@ view_context_take(
 	if (!view->menu_wanted)
 		return;
 	view->menu_wanted = 0;
-	if (view->asking || view->place != LIBRARY_PLACE_HISTORY)
+	if (view->sheet != LIBRARY_SHEET_NONE || view->place != LIBRARY_PLACE_HISTORY)
 		return;
 
 	/* A menu only on a row, which is chosen with the keyboard. */

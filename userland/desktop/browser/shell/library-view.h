@@ -36,6 +36,19 @@
 #define LIBRARY_MENU_REMOVE		4U
 #define LIBRARY_MENU_REMOVE_SITE	5U
 
+/* The room inside a panel, and the space between its parts. */
+#define LIBRARY_PADDING			12
+#define LIBRARY_GAP			8
+
+/* The widgets' numbers of the right panel (library-view.c, library-sheet.c). */
+#define LIBRARY_ID_SEARCH		1U
+#define LIBRARY_ID_LIST			2U
+#define LIBRARY_ID_CLEAR_OPEN		3U
+#define LIBRARY_ID_SPAN			4U
+#define LIBRARY_ID_CLEAR		5U
+#define LIBRARY_ID_CANCEL		6U
+#define LIBRARY_ID_PLACE		7U
+
 /* The most glass panels the window lists. */
 #define LIBRARY_PANELS			2U
 
@@ -64,6 +77,16 @@ enum library_span {
 
 /* The number of them. */
 #define LIBRARY_SPANS			4
+
+/* What stands in the right panel in place of the search and the list (library-sheet.c). */
+enum library_sheet {
+	LIBRARY_SHEET_NONE,
+	LIBRARY_SHEET_CLEAR,		/* how far back to clear the history */
+	LIBRARY_SHEET_EDIT,		/* a bookmark's name and URL, or a folder's name */
+	LIBRARY_SHEET_FOLDER,		/* a new folder's name */
+	LIBRARY_SHEET_MOVE,		/* the folder an item goes to */
+	LIBRARY_SHEET_DELETE		/* whether a folder with bookmarks in it goes */
+};
 
 /* What the person chose in a frame. */
 enum library_act_kind {
@@ -105,7 +128,7 @@ struct library_view {
 	char message[256];		/* why the last removal failed, under the search ("" for none) */
 	char erase_host[LIBRARY_HOST_MAX];
 	char menu_label[LIBRARY_LABEL_MAX];
-	int asking;			/* the card that asks what to clear shows in place of the list */
+	int sheet;			/* what shows in place of the list (enum library_sheet) */
 	int span;			/* what it clears (enum library_span) */
 	int on_clear;			/* "Clear History..." has the keyboard */
 	int menu_wanted;		/* a menu was asked at a point, for the next frame */
@@ -210,5 +233,16 @@ size_t library_view_panels(const struct library_view *view, int width, int heigh
  */
 int library_side_build(struct library_view *view);
 void library_side_draw(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel);
+
+/*
+ * The sheets (library-sheet.c), for library-view.c: draws the one shown, shows
+ * the card that clears the history, and takes the sheet away.
+ */
+void library_sheet_draw(struct library_view *view, struct kl_ui *ui, const struct kl_style *style, const struct kl_rect *panel, struct library_act *act);
+void library_sheet_clear(struct library_view *view);
+void library_sheet_close(struct library_view *view);
+
+/* A removal of the history starts from a row (library-view.c). */
+void library_view_erasing(struct library_view *view, long index);
 
 #endif
