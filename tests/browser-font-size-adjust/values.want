@@ -1,0 +1,38 @@
+TT none: "none" none
+TT 0: "0" 0
+TT 0.5: "0.5" 0.5
+TT 1.25: "1.25" 1.25
+TT from-font: "from-font" 0.5
+TT ex-height 0.5: "0.5" 0.5
+TT ex-height from-font: "from-font" 0.5
+TT ex-height calc(0.5): "calc(0.5)" 0.5
+TT calc(0.5): "calc(0.5)" 0.5
+TT calc(-1): "calc(-1)" 0
+TT calc(1 / 3): "calc(0.333333)" 0.333333
+TT cap-height 0.7: "cap-height 0.7" cap-height 0.7
+TT cap-height from-font: "cap-height from-font" cap-height 0.7
+TT ch-width 0.5: "ch-width 0.5" ch-width 0.5
+TT ch-width from-font: "ch-width from-font" ch-width 0.8
+TT ic-width 1: "ic-width 1" ic-width 1
+TT ic-width from-font: "ic-width from-font" ic-width 1
+TT ic-height 1: "ic-height 1" ic-height 1
+TT ic-height from-font: "ic-height from-font" ic-height 1
+TT cap-height calc(0.25 * 2): "cap-height calc(0.5)" cap-height 0.5
+TT CAP-HEIGHT 0.5: "cap-height 0.5" cap-height 0.5
+TT -1: "" none
+TT 0.5 0.5: "" none
+TT 0.5 cap-height: "" none
+TT auto: "" none
+TT cap-height: "" none
+TT cap-height none: "" none
+TT from-font from-font: "" none
+TT 10px: "" none
+TT 50%: "" none
+TT sibling-index(): "sibling-index()" 1
+TT inherited: 0.5
+TT inherited, another font: 0.5
+TT own, another font: 0.25
+TT font shorthand resets: "none" none
+TT no table: 0.4
+TT no digit: ch-width 0.5
+TT done: 1

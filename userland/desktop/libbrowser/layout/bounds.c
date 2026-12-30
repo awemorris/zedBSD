@@ -1373,7 +1373,7 @@ bounds_inline_boxed(
 	return 0;
 }
 
-/* Tells whether two styles choose the same font: the same size, family, weight, slant and language. */
+/* Tells whether two styles choose the same font: the same size and size adjustment, family, weight, slant and language. */
 static int
 bounds_same_font(
 	const struct css_style *a,
@@ -1386,6 +1386,8 @@ bounds_same_font(
 	if (a->font_size != b->font_size || a->generic_family != b->generic_family || a->font_weight != b->font_weight ||
 	    a->font_italic != b->font_italic || a->language != b->language || a->family_count != b->family_count ||
 	    a->family_generics != b->family_generics)
+		return 0;
+	if (a->font_adjust_metric != b->font_adjust_metric || a->font_adjust != b->font_adjust)
 		return 0;
 	for (index = 0; index < a->family_count; index++) {
 		if (a->families[index] != b->families[index])
